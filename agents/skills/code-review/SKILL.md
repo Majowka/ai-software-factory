@@ -13,7 +13,9 @@ line; remarks on a line of the diff become inline comments there, and a blocker 
 ## Inputs
 
 - `/workspace/review-context.md`: title, description, linked issues, the CI state of the head commit and the trigger
-  comment (it may name what to focus on).
+  comment (it may name what to focus on). In the **independent review before auto-merge** it has no description and no
+  trigger comment: the factory wrote the pull request and merges it unless you find a blocker, so you judge it against
+  the linked issue and the code alone.
 - `/workspace/pr.diff`: the full diff of the pull request (`base...head`), `/workspace/pr-files.txt`: the changed files.
 - `/workspace/repo`: the repository checked out at the head commit, so you can open whole files, callers and tests.
 
@@ -51,8 +53,11 @@ You are slow and your output per answer is limited. A short report that exists b
 
 ## Rules for remarks
 
-- Every remark points to code: `path/to/file.py:123` (line in the head version) and says what goes wrong, in which
-  case, and how to fix it. Pick the line the problem is on, preferably an added or changed line of the diff (a `+` line
+- Every remark points to code you opened: `path/to/file.py:123` (line in the head version) and says what goes wrong, in
+  which case, and how to fix it. It also quotes that line (`quote` in `review.json`), copied from the file in
+  `/workspace/repo`, not from memory. The pipeline looks for the quote on that line of the checkout (a few lines around
+  it are accepted): a remark whose quote is not there is marked unverified and a blocker without a matching quote counts
+  only as major. A remark about missing code quotes the line where the code should be. Pick the line the problem is on, preferably an added or changed line of the diff (a `+` line
   of a hunk, counted with the `+start` of its `@@` header): only lines inside a hunk can carry an inline comment, the
   others are listed in the review body. "Consider improving error handling" is not a remark.
 - Severity: **blocker** (bug, security hole, data loss, the issue is not solved), **major** (likely bug in an edge
@@ -92,7 +97,8 @@ Valid JSON, nothing around it:
 {
   "verdict": "request_changes",
   "findings": [
-    {"severity": "blocker", "path": "src/app/orders.py", "line": 42, "body": "What is wrong, when it happens, how to fix it."}
+    {"severity": "blocker", "path": "src/app/orders.py", "line": 42, "quote": "total = sum(i.price for i in items)",
+     "body": "What is wrong, when it happens, how to fix it."}
   ]
 }
 ```
@@ -101,7 +107,8 @@ Valid JSON, nothing around it:
   `request_changes` (Changes needed: at least one blocker). It matches the verdict in `review.md`.
 - `findings`: one object per remark, `[]` when there are none. `severity` is `blocker`, `major` or `minor`; `path` is
   relative to the repository root as in the diff (no `a/` or `b/`); `line` is a number, the line in the head version;
-  `body` is the remark in Markdown without the severity and location (the pipeline adds them). A concrete fix may be a
+  `quote` is the text of that line in the head version (one line, at least a few characters, copied from the file;
+  leading whitespace does not matter, a part of the line is enough); `body` is the remark in Markdown without the severity and location (the pipeline adds them). A concrete fix may be a
   GitHub suggestion block replacing exactly that one line.
 - The pipeline decides what GitHub sees: a blocker requests changes; `approve` approves only in repositories where
   that is switched on, otherwise it is posted as a comment.
