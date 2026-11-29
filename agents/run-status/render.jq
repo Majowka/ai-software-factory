@@ -89,7 +89,8 @@ def step_state:
   | ($run.done | ts) as $t1
   | ($ann["ai-factory/pr-url"] // "") as $pr
   # The newest note of a pod that is still running says what the step is doing right now
-  | ([$mynotes[] | select((.ann["ai-factory/activity"] // "") != "")] | sort_by(.ann["ai-factory/updated"] // "") | last
+  # (an empty activity of the newest note clears it: no fallback to what an earlier step of another pod said)
+  | ([$mynotes[] | select(.ann | has("ai-factory/activity"))] | sort_by(.ann["ai-factory/updated"] // "") | last
       | .ann["ai-factory/activity"] // "") as $activity
   | {target: "\($run.repo)#\($run.number)", repo: $run.repo, number: ($run.number | tostring), name: $run.name,
      kind: (if $run.pipeline == "pr-comment-agent" then "pull request" else "issue" end),
