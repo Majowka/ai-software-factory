@@ -629,6 +629,9 @@ spec:
             - Failed
       taskRef:
         name: report-failure
+      workspaces:
+        - name: work
+          workspace: work
       params:
         - name: repo-full-name
           value: $(params.repo-full-name)

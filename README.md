@@ -622,7 +622,8 @@ With hosted models this also caps how much of your subscription limits parallel 
    contains the end of the build log.
 8. **`report-failure`** (`finally`): only when the run failed or timed out. Comments on the issue
    or pull request with the name of the `PipelineRun` and how to read its logs, so a failure is
-   not silent.
+   not silent. When the cause looks transient, it says that the run will be
+   resumed by itself (see "Auto-resume" in 6.12).
 
 ![A PipelineRun in the OpenShift console](docs/images/pipelinerun-graph.png)
 *A finished `issue-agent` run: `print-event`, `fetch-skills` and `implement-and-create-pr`.*
@@ -768,6 +769,33 @@ OpenCode retries a 429 by itself (it shows only in `$HOME/.local/share/opencode/
 busy runs spend half their time waiting. When OpenCode still exits on the provider's rate limit (HTTP 429, too many requests, overloaded), `agent-run.sh` runs
 the task again up to `LLM_RATE_RETRIES` (4) times, waiting `LLM_RATE_BACKOFF` (30) seconds, doubled every time, plus
 jitter, as long as the task's time limit allows. All these values are in `routing.env`.
+
+**Liveness guard.** An engine that writes no output and changes no file (its session files under `$HOME`, the
+repository) for `AGENT_STALL_MINUTES` (30) is stopped by `agent-run.sh`; the task ends as `stalled`.
+OpenCode answers HTTP 429 and a used-up OpenCode Go limit by sleeping until the provider's `Retry-After`, hours if need
+be, and prints nothing; only its own log (`~/.local/share/opencode/log`) shows it. The guard reads that log: a used-up
+limit ("weekly usage limit reached. It will reset in 3 days 15 hours") stops the engine at once (class `quota`), a 429
+with nothing else moving for `AGENT_RATE_QUIET_SECONDS` (180) stops it as `rate-limit`.
+
+**Used-up usage limit.** The reset time of a used-up OpenCode limit is kept as Lease `llm-block-opencode` (annotation
+`ai-factory/until`). Until then no task calls OpenCode: its tasks go to Claude Code (`LLM_QUOTA_FALLBACK=claude`, within
+`LLM_SLOTS_CLAUDE`; `none` makes them fail as `quota`). When the message names no reset, one task tries OpenCode again
+after `LLM_QUOTA_PROBE_SECONDS` (3600). To lift the block by hand: `kubectl delete lease llm-block-opencode -n <namespace>`.
+
+**Auto-resume.** A run of `issue-agent`, `issue-comment-agent` or `pr-comment-agent` (`RUN_RESUME_PIPELINES`) that
+failed on a cause that may pass is started again from the beginning, at most `RUN_RESUME_MAX` (2) times per request,
+after `RUN_RESUME_BACKOFF` (300, then 1200 seconds). Transient causes: the pod was evicted or preempted or its node went
+away (DiskPressure), the image could not be pulled, and in the last agent task the provider's rate limit after all
+retries, a provider outage (5xx, connection errors) or the liveness guard. Not transient: a timeout (another try ends
+the same way), a cancel, a failed build or an agent that made no changes, and anything after a push or a pull request.
+`report-failure` decides (`run-resume.sh` in `agent-config`; it reads the run's TaskRuns and pods with Role
+`run-resume`), writes the decision as its result `resume` and says in its comment "resume 1 of 2" with the cause. The
+`run-dispatcher` reads that result every `RESUME_EVERY` (6) rounds and, when the wait is over, creates
+`<run>-resume<n>`: the same spec, waiting like any new run, labelled `ai-factory/resume-attempt` and
+`ai-factory/failure-class`, annotated `ai-factory/resume-of`. When a person asked again in the meantime (a newer run of
+the same issue or pull request exists), there is no resume. The settings are in `routing.env`; `RUN_RESUME_MAX=0` turns
+it off. A run whose `finally` tasks cannot be scheduled (its node still under DiskPressure for 15 minutes) gets no
+decision and no resume.
 
 ### 6.13 Status comment on the issue or pull request
 
