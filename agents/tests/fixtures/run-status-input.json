@@ -1,40 +1,426 @@
-{"now": 1764364800, "namespace": "ai-factory",
+{
+ "now": 1764364800,
+ "namespace": "ai-factory",
  "runs": [
-  {"name":"issue-agent-run-a","pipeline":"issue-agent","created":"2025-11-28T20:50:00Z","pending":false,"start":"2025-11-28T20:50:05Z","done":null,
-   "cond":{"status":"Unknown","reason":"Running","message":""},"repo":"Majowka/x","number":"12","mode":"","comment":"",
-   "tasks":[{"name":"authorize","steps":[]},{"name":"print-event","steps":["print"]},{"name":"fetch-skills","steps":[]},
-            {"name":"implement-and-create-pr","steps":["prepare","plan","agent"]},{"name":"verify","steps":[]},{"name":"publish","steps":["publish"]}]},
-  {"name":"pr-comment-agent-run-b","pipeline":"pr-comment-agent","created":"2025-11-28T20:10:00Z","pending":false,"start":"2025-11-28T20:10:05Z","done":"2025-11-28T20:40:00Z",
-   "cond":{"status":"False","reason":"Failed","message":"Tasks Completed: 4 (Failed: 1)"},"repo":"Majowka/x","number":"15","mode":"ci-fix","comment":"",
-   "tasks":[{"name":"authorize","steps":[]},{"name":"handle-pr-comment","steps":["prepare","plan","agent"]},{"name":"verify","steps":[]},{"name":"publish","steps":["publish"]}]},
-  {"name":"issue-agent-run-c","pipeline":"issue-agent","created":"2025-11-28T20:00:00Z","pending":false,"start":"2025-11-28T20:00:05Z","done":"2025-11-28T20:30:00Z",
-   "cond":{"status":"True","reason":"Succeeded","message":""},"repo":"Majowka/x","number":"12","mode":"","comment":"",
-   "tasks":[{"name":"authorize","steps":[]},{"name":"implement-and-create-pr","steps":["prepare","plan","agent"]},{"name":"verify","steps":[]},{"name":"publish","steps":["publish"]}]},
-  {"name":"issue-comment-agent-run-d","pipeline":"issue-comment-agent","created":"2025-11-28T20:55:00Z","pending":false,"start":"2025-11-28T20:55:05Z","done":null,
-   "cond":{"status":"Unknown","reason":"Running","message":""},"repo":"Majowka/x","number":"20","mode":"","comment":"999",
-   "tasks":[{"name":"authorize","steps":[]}]},
-  {"name":"issue-agent-run-e","pipeline":"issue-agent","created":"2025-11-28T20:58:00Z","pending":true,"start":null,"done":null,
-   "cond":{},"repo":"Majowka/x","number":"21","mode":"","comment":"","tasks":[]}
+  {
+   "name": "issue-agent-run-a",
+   "pipeline": "issue-agent",
+   "created": "2025-11-28T20:50:00Z",
+   "pending": false,
+   "start": "2025-11-28T20:50:05Z",
+   "done": null,
+   "cond": {
+    "status": "Unknown",
+    "reason": "Running",
+    "message": ""
+   },
+   "repo": "Majowka/x",
+   "number": "12",
+   "mode": "",
+   "comment": "",
+   "tasks": [
+    {
+     "name": "authorize",
+     "steps": []
+    },
+    {
+     "name": "print-event",
+     "steps": [
+      "print"
+     ]
+    },
+    {
+     "name": "fetch-skills",
+     "steps": []
+    },
+    {
+     "name": "implement-and-create-pr",
+     "steps": [
+      "prepare",
+      "plan",
+      "agent"
+     ]
+    },
+    {
+     "name": "verify",
+     "steps": []
+    },
+    {
+     "name": "publish",
+     "steps": [
+      "publish"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "pr-comment-agent-run-b",
+   "pipeline": "pr-comment-agent",
+   "created": "2025-11-28T20:10:00Z",
+   "pending": false,
+   "start": "2025-11-28T20:10:05Z",
+   "done": "2025-11-28T20:40:00Z",
+   "cond": {
+    "status": "False",
+    "reason": "Failed",
+    "message": "Tasks Completed: 4 (Failed: 1)"
+   },
+   "repo": "Majowka/x",
+   "number": "15",
+   "mode": "ci-fix",
+   "comment": "",
+   "tasks": [
+    {
+     "name": "authorize",
+     "steps": []
+    },
+    {
+     "name": "handle-pr-comment",
+     "steps": [
+      "prepare",
+      "plan",
+      "agent"
+     ]
+    },
+    {
+     "name": "verify",
+     "steps": []
+    },
+    {
+     "name": "publish",
+     "steps": [
+      "publish"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "issue-agent-run-c",
+   "pipeline": "issue-agent",
+   "created": "2025-11-28T20:00:00Z",
+   "pending": false,
+   "start": "2025-11-28T20:00:05Z",
+   "done": "2025-11-28T20:30:00Z",
+   "cond": {
+    "status": "True",
+    "reason": "Succeeded",
+    "message": ""
+   },
+   "repo": "Majowka/x",
+   "number": "12",
+   "mode": "",
+   "comment": "",
+   "tasks": [
+    {
+     "name": "authorize",
+     "steps": []
+    },
+    {
+     "name": "implement-and-create-pr",
+     "steps": [
+      "prepare",
+      "plan",
+      "agent"
+     ]
+    },
+    {
+     "name": "verify",
+     "steps": []
+    },
+    {
+     "name": "publish",
+     "steps": [
+      "publish"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "issue-comment-agent-run-d",
+   "pipeline": "issue-comment-agent",
+   "created": "2025-11-28T20:55:00Z",
+   "pending": false,
+   "start": "2025-11-28T20:55:05Z",
+   "done": null,
+   "cond": {
+    "status": "Unknown",
+    "reason": "Running",
+    "message": ""
+   },
+   "repo": "Majowka/x",
+   "number": "20",
+   "mode": "",
+   "comment": "999",
+   "tasks": [
+    {
+     "name": "authorize",
+     "steps": []
+    }
+   ]
+  },
+  {
+   "name": "issue-agent-run-e",
+   "pipeline": "issue-agent",
+   "created": "2025-11-28T20:58:00Z",
+   "pending": true,
+   "start": null,
+   "done": null,
+   "cond": {},
+   "repo": "Majowka/x",
+   "number": "21",
+   "mode": "",
+   "comment": "",
+   "tasks": []
+  }
  ],
  "taskruns": [
-  {"name":"a-auth","run":"issue-agent-run-a","task":"authorize","pod":"a-auth-pod","cond":{"status":"True"},"specSteps":["check"],"steps":[{"name":"check","terminated":{"exitCode":0,"startedAt":"2025-11-28T20:50:10Z","finishedAt":"2025-11-28T20:50:20Z"}}]},
-  {"name":"a-impl","run":"issue-agent-run-a","task":"implement-and-create-pr","pod":"a-impl-pod","cond":{"status":"Unknown"},"specSteps":["prepare","plan","agent"],
-   "steps":[{"name":"prepare","terminated":{"exitCode":0,"startedAt":"2025-11-28T20:51:00Z","finishedAt":"2025-11-28T20:52:00Z"}},
-            {"name":"plan","terminated":{"exitCode":0,"startedAt":"2025-11-28T20:52:00Z","finishedAt":"2025-11-28T20:56:00Z"}},
-            {"name":"agent","running":{"startedAt":"2025-11-28T20:56:00Z"}}]},
-  {"name":"b-auth","run":"pr-comment-agent-run-b","task":"authorize","pod":"b-auth-pod","cond":{"status":"True"},"specSteps":["check"],"steps":[{"name":"check","terminated":{"exitCode":0,"startedAt":"2025-11-28T20:10:10Z","finishedAt":"2025-11-28T20:10:20Z"}}]},
-  {"name":"b-h","run":"pr-comment-agent-run-b","task":"handle-pr-comment","pod":"b-h-pod","cond":{"status":"True"},"specSteps":["prepare","plan","agent"],
-   "steps":[{"name":"prepare","terminated":{"exitCode":0,"startedAt":"2025-11-28T20:11:00Z","finishedAt":"2025-11-28T20:12:00Z"}},
-            {"name":"plan","terminated":{"exitCode":0,"startedAt":"2025-11-28T20:12:00Z","finishedAt":"2025-11-28T20:12:30Z"}},
-            {"name":"agent","terminated":{"exitCode":0,"startedAt":"2025-11-28T20:12:30Z","finishedAt":"2025-11-28T20:25:00Z"}}]},
-  {"name":"b-v","run":"pr-comment-agent-run-b","task":"verify","pod":"b-v-pod","cond":{"status":"False","reason":"Failed","message":"\"step-verify\" exited with code 137: OOMKilled | x"},"specSteps":["verify"],
-   "steps":[{"name":"verify","terminated":{"exitCode":137,"reason":"OOMKilled","startedAt":"2025-11-28T20:25:10Z","finishedAt":"2025-11-28T20:39:00Z"},"terminationReason":"Error"}]},
-  {"name":"c-auth","run":"issue-agent-run-c","task":"authorize","pod":"c-auth-pod","cond":{"status":"True"},"specSteps":["check"],"steps":[{"name":"check","terminated":{"exitCode":0,"startedAt":"2025-11-28T20:00:10Z","finishedAt":"2025-11-28T20:00:20Z"}}]},
-  {"name":"c-pub","run":"issue-agent-run-c","task":"publish","pod":"c-pub-pod","cond":{"status":"True"},"specSteps":["publish"],"steps":[{"name":"publish","terminated":{"exitCode":0,"startedAt":"2025-11-28T20:29:00Z","finishedAt":"2025-11-28T20:29:50Z"}}]},
-  {"name":"d-auth","run":"issue-comment-agent-run-d","task":"authorize","pod":"d-auth-pod","cond":{"status":"False"},"specSteps":["check"],"steps":[]}
+  {
+   "name": "a-auth",
+   "run": "issue-agent-run-a",
+   "task": "authorize",
+   "pod": "a-auth-pod",
+   "cond": {
+    "status": "True"
+   },
+   "specSteps": [
+    "check"
+   ],
+   "steps": [
+    {
+     "name": "check",
+     "terminated": {
+      "exitCode": 0,
+      "startedAt": "2025-11-28T20:50:10Z",
+      "finishedAt": "2025-11-28T20:50:20Z"
+     }
+    }
+   ]
+  },
+  {
+   "name": "a-impl",
+   "run": "issue-agent-run-a",
+   "task": "implement-and-create-pr",
+   "pod": "a-impl-pod",
+   "cond": {
+    "status": "Unknown"
+   },
+   "specSteps": [
+    "prepare",
+    "plan",
+    "agent"
+   ],
+   "steps": [
+    {
+     "name": "prepare",
+     "terminated": {
+      "exitCode": 0,
+      "startedAt": "2025-11-28T20:51:00Z",
+      "finishedAt": "2025-11-28T20:52:00Z"
+     }
+    },
+    {
+     "name": "plan",
+     "terminated": {
+      "exitCode": 0,
+      "startedAt": "2025-11-28T20:52:00Z",
+      "finishedAt": "2025-11-28T20:56:00Z"
+     }
+    },
+    {
+     "name": "agent",
+     "running": {
+      "startedAt": "2025-11-28T20:56:00Z"
+     }
+    }
+   ]
+  },
+  {
+   "name": "b-auth",
+   "run": "pr-comment-agent-run-b",
+   "task": "authorize",
+   "pod": "b-auth-pod",
+   "cond": {
+    "status": "True"
+   },
+   "specSteps": [
+    "check"
+   ],
+   "steps": [
+    {
+     "name": "check",
+     "terminated": {
+      "exitCode": 0,
+      "startedAt": "2025-11-28T20:10:10Z",
+      "finishedAt": "2025-11-28T20:10:20Z"
+     }
+    }
+   ]
+  },
+  {
+   "name": "b-h",
+   "run": "pr-comment-agent-run-b",
+   "task": "handle-pr-comment",
+   "pod": "b-h-pod",
+   "cond": {
+    "status": "True"
+   },
+   "specSteps": [
+    "prepare",
+    "plan",
+    "agent"
+   ],
+   "steps": [
+    {
+     "name": "prepare",
+     "terminated": {
+      "exitCode": 0,
+      "startedAt": "2025-11-28T20:11:00Z",
+      "finishedAt": "2025-11-28T20:12:00Z"
+     }
+    },
+    {
+     "name": "plan",
+     "terminated": {
+      "exitCode": 0,
+      "startedAt": "2025-11-28T20:12:00Z",
+      "finishedAt": "2025-11-28T20:12:30Z"
+     }
+    },
+    {
+     "name": "agent",
+     "terminated": {
+      "exitCode": 0,
+      "startedAt": "2025-11-28T20:12:30Z",
+      "finishedAt": "2025-11-28T20:25:00Z"
+     }
+    }
+   ]
+  },
+  {
+   "name": "b-v",
+   "run": "pr-comment-agent-run-b",
+   "task": "verify",
+   "pod": "b-v-pod",
+   "cond": {
+    "status": "False",
+    "reason": "Failed",
+    "message": "\"step-verify\" exited with code 137: OOMKilled | x"
+   },
+   "specSteps": [
+    "verify"
+   ],
+   "steps": [
+    {
+     "name": "verify",
+     "terminated": {
+      "exitCode": 137,
+      "reason": "OOMKilled",
+      "startedAt": "2025-11-28T20:25:10Z",
+      "finishedAt": "2025-11-28T20:39:00Z"
+     },
+     "terminationReason": "Error"
+    }
+   ]
+  },
+  {
+   "name": "c-auth",
+   "run": "issue-agent-run-c",
+   "task": "authorize",
+   "pod": "c-auth-pod",
+   "cond": {
+    "status": "True"
+   },
+   "specSteps": [
+    "check"
+   ],
+   "steps": [
+    {
+     "name": "check",
+     "terminated": {
+      "exitCode": 0,
+      "startedAt": "2025-11-28T20:00:10Z",
+      "finishedAt": "2025-11-28T20:00:20Z"
+     }
+    }
+   ]
+  },
+  {
+   "name": "c-pub",
+   "run": "issue-agent-run-c",
+   "task": "publish",
+   "pod": "c-pub-pod",
+   "cond": {
+    "status": "True"
+   },
+   "specSteps": [
+    "publish"
+   ],
+   "steps": [
+    {
+     "name": "publish",
+     "terminated": {
+      "exitCode": 0,
+      "startedAt": "2025-11-28T20:29:00Z",
+      "finishedAt": "2025-11-28T20:29:50Z"
+     }
+    }
+   ]
+  },
+  {
+   "name": "d-auth",
+   "run": "issue-comment-agent-run-d",
+   "task": "authorize",
+   "pod": "d-auth-pod",
+   "cond": {
+    "status": "False"
+   },
+   "specSteps": [
+    "check"
+   ],
+   "steps": []
+  },
+  {
+   "name": "standalone",
+   "run": null,
+   "task": null,
+   "pod": "standalone-pod",
+   "cond": {
+    "status": "True"
+   },
+   "specSteps": [
+    "x"
+   ],
+   "steps": []
+  }
  ],
  "notes": [
-  {"pod":"a-impl-pod","name":"run-note-a-impl-pod","ann":{"ai-factory/engine-plan":"claude opus","ai-factory/engine-implement":"opencode opencode-go/deepseek-v4.1-flash (fallback from claude)","ai-factory/activity":"implement: waiting for a free opencode slot (8/8 busy, 2 ahead)","ai-factory/updated":"2025-11-28T20:59:00Z"}},
-  {"pod":"b-v-pod","name":"run-note-b-v-pod","ann":{"ai-factory/engine-fix":"opencode deepseek","ai-factory/calls-fix":"2","ai-factory/engine-review":"opencode deepseek","ai-factory/activity":"Build and tests, attempt 3","ai-factory/updated":"2025-11-28T20:38:00Z"}},
-  {"pod":"c-pub-pod","name":"run-note-c-pub-pod","ann":{"ai-factory/pr-url":"https://github.com/Majowka/x/pull/13"}}
- ]}
+  {
+   "pod": "a-impl-pod",
+   "name": "run-note-a-impl-pod",
+   "ann": {
+    "ai-factory/engine-plan": "claude opus",
+    "ai-factory/engine-implement": "opencode opencode-go/deepseek-v4.1-flash (fallback from claude)",
+    "ai-factory/activity": "implement: waiting for a free opencode slot (8/8 busy, 2 ahead)",
+    "ai-factory/updated": "2025-11-28T20:59:00Z"
+   }
+  },
+  {
+   "pod": "b-v-pod",
+   "name": "run-note-b-v-pod",
+   "ann": {
+    "ai-factory/engine-fix": "opencode deepseek",
+    "ai-factory/calls-fix": "2",
+    "ai-factory/engine-review": "opencode deepseek",
+    "ai-factory/activity": "Build and tests, attempt 3",
+    "ai-factory/updated": "2025-11-28T20:38:00Z"
+   }
+  },
+  {
+   "pod": "c-pub-pod",
+   "name": "run-note-c-pub-pod",
+   "ann": {
+    "ai-factory/pr-url": "https://github.com/Majowka/x/pull/13"
+   }
+  }
+ ]
+}

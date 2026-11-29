@@ -34,7 +34,8 @@ def step_state:
   else "pending" end;
 
 .now as $now | .namespace as $ns | .notes as $notes
-| (.taskruns | group_by(.run) | map({key: .[0].run, value: .}) | from_entries) as $trs
+# A TaskRun started on its own (no PipelineRun label) has no run: from_entries rejects a null key
+| (.taskruns | map(select(.run != null)) | group_by(.run) | map({key: .[0].run, value: .}) | from_entries) as $trs
 | [.runs[] | select((.pending | not) and .repo != null and .number != null and .number != "")
   | . as $run
   | ($trs[$run.name] // []) as $tr
