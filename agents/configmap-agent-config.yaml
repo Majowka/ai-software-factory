@@ -246,7 +246,7 @@ data:
     if [ -n "${used:-}" ] && [ -d /workspace/out ]; then
       printf '%s %s\n' "$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')" "$used" >> /workspace/out/engines.txt 2>/dev/null || true
     fi
-    # One line per agent task for the run log (task record-run hands it to run-pruner, which keeps it on GitHub):
+    # One line per agent task for the run log (task record-run hands it to run-pruner, which keeps it in the R2 bucket):
     # task, engine chosen by routing/labels, engines that actually ran (a fallback adds one), why it fell back, exit code,
     # wall time in seconds (queue for an LLM slot included).
     if [ -d /workspace/out ] && command -v jq >/dev/null 2>&1; then
@@ -1034,12 +1034,14 @@ data:
       gh issue list --repo "$REPO_FULL_NAME" --label "req-$1" --state all --limit 200 --json number,title,state,body \
         | jq --arg n "$1" '[.[] | (.body | capture("<!-- requirements:" + $n + ":(?<id>[a-z0-9-]+) -->")?) as $m | select($m) | {id: $m.id, number, title, state}]'
     }
-  # Run log on GitHub (one JSON line per finished run), sourced by the run-pruner CronJob. See the comment inside.
+  # Run log in an S3 bucket (Cloudflare R2), one JSON object per finished run, sourced by the run-pruner CronJob. See inside.
   run-log.sh: |
-    # Run log: one JSON line per finished PipelineRun, kept on GitHub because run-pruner deletes the runs (and their
-    # logs and volumes) an hour after they finish. Sourced by run-pruner. Destination: RUN_LOG_REPO (owner/name) and
-    # RUN_LOG_BRANCH (an orphan branch, created on first use), one file per UTC day: runs/<yyyy>/<mm>/<yyyy-mm-dd>.jsonl.
-    # Needs GH_TOKEN with contents:write on RUN_LOG_REPO, jq and gh.
+    # Run log: one JSON object per finished PipelineRun, kept in an S3 bucket (Cloudflare R2) because run-pruner deletes
+    # the runs (and their logs and volumes) an hour after they finish. Sourced by run-pruner. Destination: RUN_LOG_URL,
+    # the bucket's S3 URL (https://<account>.r2.cloudflarestorage.com/<bucket>), with RUN_LOG_ACCESS_KEY_ID and
+    # RUN_LOG_SECRET_ACCESS_KEY (region RUN_LOG_REGION, `auto` on R2). One object per run, named by the UTC day it finished
+    # and its uid: runs/<yyyy>/<mm>/<dd>/<uid>.json, so writing a run again only overwrites it with the same content.
+    # Needs jq, curl and openssl.
     #
     # run_log_entry <pipelinerun.json> <taskruns.json>: prints the entry of one run. taskruns.json is the TaskRun list of
     # the run; the TaskRun of the finally task record-run carries the agents' side as its result `summary`.
@@ -1095,67 +1097,39 @@ data:
         | with_entries(select(.value != null))' "$1"
     }
 
-    # Creates RUN_LOG_BRANCH as an orphan branch with a README when it does not exist yet.
-    run_log_branch() {
-      local repo="$RUN_LOG_REPO" branch="$RUN_LOG_BRANCH" blob tree commit
-      if gh api "repos/${repo}/branches/${branch}" --silent 2>/tmp/run-log-err; then return 0; fi
-      if ! grep -q 'HTTP 404' /tmp/run-log-err; then cat /tmp/run-log-err >&2; return 1; fi
-      echo "run log: creating branch ${branch} in ${repo}"
-      cat > /tmp/run-log-readme.md <<'README'
-        # AI factory run log
+    # _run_log_hmac <hex key> <data>: HMAC-SHA256 of data, hex
+    _run_log_hmac() { printf '%s' "$2" | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$1" | sed 's/^.* //'; }
 
-        Written by the `run-pruner` CronJob of the AI factory (Majowka/ai-software-factory) before it deletes finished
-        PipelineRuns: one JSON line per run in `runs/<yyyy>/<mm>/<yyyy-mm-dd>.jsonl` (UTC day the run finished).
-        The fields are described in `run-log.sh` of the ConfigMap `agent-config`. Nothing else writes to this branch.
-
-        Examples (in a clone of this branch):
-
-            # runs per result in November 2026
-            cat runs/2026/11/*.jsonl | jq -s 'group_by(.result) | map({result: .[0].result, runs: length})'
-            # Claude Code tasks and minutes per day
-            for f in runs/2026/11/*.jsonl; do jq -s --arg d "$(basename "$f" .jsonl)" \
-              '{day: $d, tasks: (map(.claude.tasks // 0) | add), min: ((map(.claude.s // 0) | add) / 60 | floor)}' "$f"; done
-    README
-      sed -i 's/^    //' /tmp/run-log-readme.md
-      blob="$(jq -n --rawfile c /tmp/run-log-readme.md '{content: $c, encoding: "utf-8"}' \
-        | gh api -X POST "repos/${repo}/git/blobs" --input - --jq .sha)" || return 1
-      tree="$(jq -n --arg b "$blob" '{tree: [{path: "README.md", mode: "100644", type: "blob", sha: $b}]}' \
-        | gh api -X POST "repos/${repo}/git/trees" --input - --jq .sha)" || return 1
-      commit="$(jq -n --arg t "$tree" '{message: "run log: start", tree: $t, parents: []}' \
-        | gh api -X POST "repos/${repo}/git/commits" --input - --jq .sha)" || return 1
-      jq -n --arg r "refs/heads/${branch}" --arg s "$commit" '{ref: $r, sha: $s}' \
-        | gh api -X POST "repos/${repo}/git/refs" --input - --silent
-    }
-
-    # run_log_append <day yyyy-mm-dd> <file with entries>: adds the entries whose uid is not in that day's file yet.
-    # Retries when someone else changed the file in between (409/422 on the sha) or GitHub fails.
-    run_log_append() {
-      local day="$1" lines="$2" repo="$RUN_LOG_REPO" branch="$RUN_LOG_BRANCH" path sha attempt new
-      path="runs/${day:0:4}/${day:5:2}/${day}.jsonl"
-      for attempt in 1 2 3 4 5; do
-        [ "$attempt" -gt 1 ] && sleep $((attempt * 5))
-        if gh api "repos/${repo}/contents/${path}?ref=${branch}" > /tmp/run-log-meta.json 2>/tmp/run-log-err; then
-          sha="$(jq -r .sha /tmp/run-log-meta.json)"
-          gh api -H 'Accept: application/vnd.github.raw' "repos/${repo}/contents/${path}?ref=${branch}" > /tmp/run-log-old.jsonl \
-            2>/tmp/run-log-err || { cat /tmp/run-log-err >&2; continue; }
-        elif grep -q 'HTTP 404' /tmp/run-log-err; then
-          sha=""; : > /tmp/run-log-old.jsonl
-        else
-          cat /tmp/run-log-err >&2; continue
-        fi
-        jq -R -r 'fromjson? | .uid // empty' /tmp/run-log-old.jsonl > /tmp/run-log-uids.txt
-        jq -c --rawfile seen /tmp/run-log-uids.txt '. as $e | select(($seen | split("\n") | index($e.uid)) == null)' "$lines" \
-          > /tmp/run-log-new.jsonl
-        new="$(wc -l < /tmp/run-log-new.jsonl)"
-        [ "$new" -gt 0 ] || { echo "run log: ${path} already has these runs"; return 0; }
-        { cat /tmp/run-log-old.jsonl; [ -s /tmp/run-log-old.jsonl ] && [ -n "$(tail -c 1 /tmp/run-log-old.jsonl)" ] && echo;
-          cat /tmp/run-log-new.jsonl; } | base64 -w 0 > /tmp/run-log-content.b64
-        jq -n --arg m "run log: ${new} run(s) finished ${day}" --arg b "$branch" --arg s "$sha" --rawfile c /tmp/run-log-content.b64 \
-          '{message: $m, branch: $b, content: $c} + (if $s != "" then {sha: $s} else {} end)' > /tmp/run-log-body.json
-        if gh api -X PUT "repos/${repo}/contents/${path}" --input /tmp/run-log-body.json --silent 2>/tmp/run-log-err; then
-          echo "run log: ${new} run(s) added to ${path}"; return 0
-        fi
-        echo "run log: writing ${path} failed (attempt ${attempt}): $(head -c 300 /tmp/run-log-err)" >&2
+    # run_log_put <entry file>: uploads one entry (S3 PutObject, AWS Signature V4). Prints the object key; 1 on failure.
+    # RUN_LOG_DATE (yyyymmddThhmmssZ) only for tests.
+    run_log_put() {
+      local file="$1" uid day key url host path amzdate date scope hash creq sts k sig code attempt
+      uid="$(jq -r .uid "$file")"; day="$(jq -r '.finished[0:10]' "$file")"
+      [ -n "$uid" ] && [ "$uid" != null ] && [ ${#day} -eq 10 ] || { echo "run log: entry without uid or finish time" >&2; return 1; }
+      key="runs/${day:0:4}/${day:5:2}/${day:8:2}/${uid}.json"
+      url="${RUN_LOG_URL%/}/${key}"
+      host="$(printf '%s' "$url" | sed -E 's|^https?://([^/]+).*|\1|')"
+      path="/$(printf '%s' "$url" | sed -E 's|^https?://[^/]+/||')"
+      hash="$(openssl dgst -sha256 < "$file" | sed 's/^.* //')"
+      for attempt in 1 2 3 4; do
+        amzdate="${RUN_LOG_DATE:-$(date -u +%Y%m%dT%H%M%SZ)}"; date="${amzdate:0:8}"
+        scope="${date}/${RUN_LOG_REGION:-auto}/s3/aws4_request"
+        creq="$(printf 'PUT\n%s\n\nhost:%s\nx-amz-content-sha256:%s\nx-amz-date:%s\n\nhost;x-amz-content-sha256;x-amz-date\n%s' \
+          "$path" "$host" "$hash" "$amzdate" "$hash")"
+        sts="$(printf 'AWS4-HMAC-SHA256\n%s\n%s\n%s' "$amzdate" "$scope" "$(printf '%s' "$creq" | openssl dgst -sha256 | sed 's/^.* //')")"
+        k="$(printf '%s' "AWS4${RUN_LOG_SECRET_ACCESS_KEY}" | od -An -tx1 | tr -d ' \n')"
+        k="$(_run_log_hmac "$k" "$date")"; k="$(_run_log_hmac "$k" "${RUN_LOG_REGION:-auto}")"
+        k="$(_run_log_hmac "$k" s3)"; k="$(_run_log_hmac "$k" aws4_request)"
+        sig="$(_run_log_hmac "$k" "$sts")"
+        [ -n "${RUN_LOG_DEBUG:-}" ] && { echo "$sig"; return 0; }
+        code="$(curl -sS -o /tmp/run-log-resp.txt -w '%{http_code}' --max-time 30 -X PUT --data-binary "@${file}" \
+          -H "Content-Type: application/json" -H "x-amz-content-sha256: ${hash}" -H "x-amz-date: ${amzdate}" \
+          -H "Authorization: AWS4-HMAC-SHA256 Credential=${RUN_LOG_ACCESS_KEY_ID}/${scope}, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=${sig}" \
+          "$url" || true)"
+        if [ "$code" = 200 ]; then printf '%s\n' "$key"; return 0; fi
+        echo "run log: PUT ${key}: HTTP ${code:-000} $(head -c 300 /tmp/run-log-resp.txt 2>/dev/null)" >&2
+        case "$code" in 400|401|403|404) return 1 ;; esac
+        sleep $((attempt * 5))
       done
       return 1
     }

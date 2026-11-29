@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Test of run-log.sh in agents/configmap-agent-config.yaml: the entry built from a PipelineRun and its TaskRuns
-# (record-run summary, fallback, Claude time, result) and appending a day's file on GitHub without duplicates
-# (gh is replaced by a fake that keeps files in a temp directory). Needs jq and base64.
+# (record-run summary, fallback, Claude time, result), and the S3 (R2) upload: object key, request and the AWS
+# Signature V4, checked against a signature computed by botocore for the same request. Needs jq and openssl.
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
@@ -40,29 +40,27 @@ jq '.status.conditions[0] = {status: "False", reason: "Failed"}' "$w/run.json" >
 jq '.status.conditions[0] = {status: "False", reason: "PipelineRunTimeout"}' "$w/run.json" > "$w/timeout.json"
 [ "$(run_log_entry "$w/timeout.json" "$w/denied.json" | jq -r .result)" = timeout ] || fail "timeout"
 
-# Fake gh: contents API on files in $w/gh (sha = sha1 of the content, a stale sha is a 409)
-gh() {
-  shift
-  local raw="" method=GET input="" url="" p cur
-  while [ $# -gt 0 ]; do case "$1" in -H) [[ "$2" == *raw* ]] && raw=1; shift 2;; -X) method=$2; shift 2;;
-    --input) input=$2; shift 2;; --jq) shift 2;; --silent) shift;; *) url=$1; shift;; esac; done
-  case "$url" in *branches*) return 0;; esac
-  p="${url#repos/*/*/contents/}"; p="$w/gh/${p%%\?*}"
-  if [ "$method" = GET ]; then
-    [ -f "$p" ] || { echo "gh: Not Found (HTTP 404)" >&2; return 1; }
-    if [ -n "$raw" ]; then cat "$p"; else jq -n --arg s "$(sha1sum < "$p" | cut -c1-40)" '{sha: $s}'; fi
-  else
-    cur=""; [ -f "$p" ] && cur="$(sha1sum < "$p" | cut -c1-40)"
-    [ "$(jq -r '.sha // ""' "$input")" = "$cur" ] || { echo "gh: conflict (HTTP 409)" >&2; return 1; }
-    mkdir -p "$(dirname "$p")"; jq -r .content "$input" | base64 -d > "$p"
-  fi
-}
-RUN_LOG_REPO=o/log RUN_LOG_BRANCH=chore/factory-run-log
-printf '%s\n' "$e" > "$w/day.jsonl"
-run_log_append 2026-11-28 "$w/day.jsonl" >/dev/null
-run_log_entry "$w/timeout.json" "$w/denied.json" | jq -c '.uid = "u-2"' >> "$w/day.jsonl"
-run_log_append 2026-11-28 "$w/day.jsonl" >/dev/null
-run_log_append 2026-11-28 "$w/day.jsonl" >/dev/null
-f="$w/gh/runs/2026/11/2026-11-28.jsonl"
-[ "$(jq -r .uid "$f" | paste -sd ,)" = "u-1,u-2" ] || fail "day file: $(jq -r .uid "$f" | paste -sd ,)"
+# S3 upload: the signature must match botocore's for the same request (S3SigV4Auth, service s3, region auto)
+printf '{"uid":"u-1","finished":"2026-11-28T20:35:10Z"}\n' > "$w/fixed.json"
+sig="$(RUN_LOG_URL=https://acc.r2.cloudflarestorage.com/bucket RUN_LOG_ACCESS_KEY_ID=AKID RUN_LOG_SECRET_ACCESS_KEY='secret/Key+1' \
+  RUN_LOG_DATE=20261129T205129Z RUN_LOG_DEBUG=1 run_log_put "$w/fixed.json")"
+[ "$sig" = 45bfc2c96aa7525e1e65b59e89563cbfaa453d81d113527a1be057d31d434a99 ] || fail "signature $sig"
+
+# Upload through a fake curl: key from the finish day and uid, body and signed headers sent
+mkdir -p "$w/bin"
+cat > "$w/bin/curl" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$CURL_ARGS"
+out=/dev/null
+while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2;; *) shift;; esac; done
+: > "$out"; printf 200
+FAKE
+chmod +x "$w/bin/curl"
+key="$(CURL_ARGS="$w/curl-args" PATH="$w/bin:$PATH" RUN_LOG_URL=https://acc.r2.cloudflarestorage.com/bucket \
+  RUN_LOG_ACCESS_KEY_ID=AKID RUN_LOG_SECRET_ACCESS_KEY=x run_log_put "$w/fixed.json")"
+[ "$key" = runs/2026/11/28/u-1.json ] || fail "key $key"
+grep -qx 'https://acc.r2.cloudflarestorage.com/bucket/runs/2026/11/28/u-1.json' "$w/curl-args" || fail "url"
+grep -qx "@$w/fixed.json" "$w/curl-args" || fail "body"
+grep -q '^Authorization: AWS4-HMAC-SHA256 Credential=AKID/20[0-9]*/auto/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=' \
+  "$w/curl-args" || fail "auth header"
 echo "run-log test passed"

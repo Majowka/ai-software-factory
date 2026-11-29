@@ -9,7 +9,7 @@ spec:
     times (agent-tasks.jsonl, written by agent-run.sh), the pull request that was opened or the commit pushed to one,
     and whether the run had nothing to do. Writes it as the result `summary` (compact JSON) and never fails.
     Meant for the finally section of every pipeline. The run-pruner CronJob reads the result together with the
-    PipelineRun's own status and appends one line per run to the run log on GitHub before it deletes the run.
+    PipelineRun's own status and writes one entry per run to the run log (R2 bucket) before it deletes the run.
   workspaces:
     - name: work
       mountPath: /workspace

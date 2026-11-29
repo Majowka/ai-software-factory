@@ -1,8 +1,8 @@
 # Every 15 minutes: writes finished PipelineRuns to the run log, then deletes old ones, so the nodes do not run out of disk.
-# Run log: one JSON line per finished run (pipeline, repo and issue/PR, times, result, the engines of every agent task
-# and their fallbacks, the pull request) appended to RUN_LOG_REPO on the branch RUN_LOG_BRANCH, a file per UTC day
-# (run-log.sh in agent-config). A run that is in the log gets the annotation ai-factory/run-log. RUN_LOG_REPO empty: no
-# log. The log lives on GitHub, not in the cluster, so this job never deletes it.
+# Run log: one JSON object per finished run (pipeline, repo and issue/PR, times, result, the engines of every agent task
+# and their fallbacks, the pull request) put into the S3 bucket RUN_LOG_URL (Cloudflare R2) as
+# runs/<yyyy>/<mm>/<dd>/<uid>.json (run-log.sh in agent-config). A run that is in the log gets the annotation
+# ai-factory/run-log. RUN_LOG_URL empty: no log. The log lives outside the cluster, and this job only ever writes to it.
 # Every run gets its own `work` PVC from a volumeClaimTemplate, and Tekton removes it only together with the
 # PipelineRun. Nothing in plain Tekton prunes runs, so without this they and their volumes pile up for ever.
 # Deleting only the PVC does not help: the pods of the finished TaskRuns still name it, and the pvc-protection
@@ -10,7 +10,7 @@
 # its TaskRuns, pods, logs and PVCs (background propagation), once it finished more than RUN_KEEP_HOURS ago,
 # except the KEEP_LAST most recently finished runs. Runs that have not finished (no completionTime) are never touched.
 # With the run log on, a run is deleted only once it is in the log, or LOG_GRACE_HOURS after it would have been
-# deleted (GitHub unreachable for that long: the disks win, the run is reported as missing from the log).
+# deleted (the bucket unreachable for that long: the disks win, the run is reported as missing from the log).
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -49,32 +49,26 @@ spec:
                 # Print what would be deleted and logged without deleting or writing anything
                 - name: DRY_RUN
                   value: "false"
-                # Run log on GitHub: repository (owner/name, empty = no log) and branch. The GitHub App needs
-                # contents:write there. The log names repositories, issues and authors: keep it in a private repository
-                # when the factory works on private ones.
-                - name: RUN_LOG_REPO
+                # Run log: S3 URL of the bucket (https://<account>.r2.cloudflarestorage.com/<bucket>, empty = no log) and
+                # an S3 key that may write objects to it (R2 API token "Object Read & Write" for this bucket only),
+                # from the Secret factory-run-log. The log names repositories, issues and authors: keep the bucket private.
+                - name: RUN_LOG_URL
                   value: ""
-                - name: RUN_LOG_BRANCH
-                  value: chore/factory-run-log
+                - name: RUN_LOG_REGION
+                  value: auto
                 - name: LOG_GRACE_HOURS
                   value: "2"
-                - name: GITHUB_APP_ID
+                - name: RUN_LOG_ACCESS_KEY_ID
                   valueFrom:
                     secretKeyRef:
-                      name: github-app
-                      key: app-id
+                      name: factory-run-log
+                      key: access-key-id
                       optional: true
-                - name: GITHUB_APP_INSTALLATION_ID
+                - name: RUN_LOG_SECRET_ACCESS_KEY
                   valueFrom:
                     secretKeyRef:
-                      name: github-app
-                      key: installation-id
-                      optional: true
-                - name: GITHUB_APP_PRIVATE_KEY
-                  valueFrom:
-                    secretKeyRef:
-                      name: github-app
-                      key: private-key.pem
+                      name: factory-run-log
+                      key: secret-access-key
                       optional: true
                 - name: HOME
                   value: /tmp
@@ -132,8 +126,8 @@ spec:
 
                 # Finished runs as {name, completion time, in the log?}, read in pages of 20 (a run carries its whole
                 # pipeline spec). Runs not in the log yet are kept whole in /tmp/runs for the log entry.
-                log_on=""; [ -n "${RUN_LOG_REPO:-}" ] && log_on=1
-                mkdir -p /tmp/runs /tmp/days
+                log_on=""; [ -n "${RUN_LOG_URL:-}" ] && log_on=1
+                mkdir -p /tmp/runs
                 : > /tmp/finished.jsonl
                 total=0 cont=""
                 while :; do
@@ -159,47 +153,31 @@ spec:
                 failed=0
                 echo "runs: $total ($(wc -l < /tmp/finished.jsonl) finished, $(ls /tmp/runs | wc -l) not in the run log yet)"
 
-                # Run log: entries of the finished runs that are not in it yet, appended per day, then the annotation
+                # Run log: the entry of every finished run that is not in it yet, then the annotation
                 : > /tmp/logged.txt
                 if [ -n "$log_on" ] && [ -n "$(ls /tmp/runs)" ]; then
                   source /config/run-log.sh
-                  : > /tmp/run-days.txt
-                  for f in /tmp/runs/*.json; do
-                    run="$(basename "$f" .json)"
-                    code="$(api GET "/apis/tekton.dev/v1/namespaces/${NAMESPACE}/taskruns?labelSelector=tekton.dev%2FpipelineRun%3D${run}" /tmp/taskruns.json)"
-                    if [ "$code" != 200 ]; then echo "run log: could not list the TaskRuns of $run (HTTP $code), next time" >&2; continue; fi
-                    if ! entry="$(run_log_entry "$f" /tmp/taskruns.json)" || [ -z "$entry" ]; then
-                      echo "run log: could not build the entry of $run" >&2; failed=1; continue
-                    fi
-                    day="$(jq -r '.finished[0:10]' <<<"$entry")"
-                    printf '%s\n' "$entry" >> "/tmp/days/${day}.jsonl"
-                    printf '%s %s\n' "$run" "$day" >> /tmp/run-days.txt
-                  done
-                  if [ "$DRY_RUN" = "true" ]; then
-                    echo "would add to the run log:"; cat /tmp/days/*.jsonl 2>/dev/null || true
-                  elif ! GH_TOKEN="$(bash /config/gh-app-token.sh)"; then
-                    echo "run log: could not mint a GitHub token (secret github-app)" >&2; failed=1
+                  if [ -z "${RUN_LOG_ACCESS_KEY_ID:-}" ] || [ -z "${RUN_LOG_SECRET_ACCESS_KEY:-}" ]; then
+                    echo "run log: no S3 key (Secret factory-run-log), runs are not logged" >&2; failed=1
                   else
-                    export GH_TOKEN
-                    if ! run_log_branch; then
-                      echo "run log: no branch ${RUN_LOG_BRANCH} in ${RUN_LOG_REPO} and could not create it" >&2; failed=1
-                    else
-                      for d in /tmp/days/*.jsonl; do
-                        [ -e "$d" ] || continue
-                        day="$(basename "$d" .jsonl)"
-                        if ! run_log_append "$day" "$d"; then
-                          echo "run log: could not write the runs of $day, next time" >&2; failed=1; continue
-                        fi
-                        for run in $(awk -v d="$day" '$2 == d {print $1}' /tmp/run-days.txt); do
-                          printf '%s\n' "$run" >> /tmp/logged.txt
-                          code="$(API_CT=application/merge-patch+json api PATCH "$runs_path/$run" /tmp/response.json \
-                            --data "$(jq -cn --arg p "${RUN_LOG_REPO}@${RUN_LOG_BRANCH}:runs/${day:0:4}/${day:5:2}/${day}.jsonl" \
-                              '{metadata: {annotations: {"ai-factory/run-log": $p}}}')")"
-                          # Not marked: the next pass builds the entry again, and run_log_append skips a uid it has
-                          case "$code" in 200|404) ;; *) echo "run log: could not mark $run (HTTP $code)" >&2 ;; esac
-                        done
-                      done
-                    fi
+                    for f in /tmp/runs/*.json; do
+                      run="$(basename "$f" .json)"
+                      code="$(api GET "/apis/tekton.dev/v1/namespaces/${NAMESPACE}/taskruns?labelSelector=tekton.dev%2FpipelineRun%3D${run}" /tmp/taskruns.json)"
+                      if [ "$code" != 200 ]; then echo "run log: could not list the TaskRuns of $run (HTTP $code), next time" >&2; continue; fi
+                      if ! run_log_entry "$f" /tmp/taskruns.json > /tmp/entry.json || [ ! -s /tmp/entry.json ]; then
+                        echo "run log: could not build the entry of $run" >&2; failed=1; continue
+                      fi
+                      if [ "$DRY_RUN" = "true" ]; then echo "would log: $(cat /tmp/entry.json)"; continue; fi
+                      if ! key="$(run_log_put /tmp/entry.json)"; then
+                        echo "run log: could not write $run, next time" >&2; failed=1; continue
+                      fi
+                      echo "run log: $run -> $key"
+                      printf '%s\n' "$run" >> /tmp/logged.txt
+                      code="$(API_CT=application/merge-patch+json api PATCH "$runs_path/$run" /tmp/response.json \
+                        --data "$(jq -cn --arg k "$key" '{metadata: {annotations: {"ai-factory/run-log": $k}}}')")"
+                      # Not marked: the next pass writes the same object again, nothing is duplicated
+                      case "$code" in 200|404) ;; *) echo "run log: could not mark $run (HTTP $code)" >&2 ;; esac
+                    done
                   fi
                 fi
 
