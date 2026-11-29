@@ -101,7 +101,10 @@ spec:
         LOG=/workspace/verify.log
         MAX_FIX_ATTEMPTS="${MAX_FIX_ATTEMPTS:-3}"
         SELF_REVIEW_ROUNDS="${SELF_REVIEW_ROUNDS:-1}"
-        BUDGET_MINUTES="${VERIFY_BUDGET_MINUTES:-75}"
+        # No new phase (fix attempt, review round) starts after BUDGET_MINUTES; every agent call stops at AGENT_DEADLINE,
+        # 15 minutes before the 1h20m timeout of the verify task in the pipelines, so a fix cut short is still verified
+        BUDGET_MINUTES="${VERIFY_BUDGET_MINUTES:-50}"
+        AGENT_DEADLINE=$(( $(date +%s) + ${VERIFY_AGENT_MINUTES:-65} * 60 )); export AGENT_DEADLINE
         rm -f "$OUT/verify-note.md" "$OUT/verify-failed" "$OUT/self-review.md" "$OUT/regression-check.md" "$OUT/no-auto-merge" "$OUT/ci-gates.md"
         # Notes for the status comment on the issue / PR (run-note.sh)
         run_note() { :; }

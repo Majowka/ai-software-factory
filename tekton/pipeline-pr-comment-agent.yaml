@@ -144,6 +144,9 @@ spec:
         - name: skills
           workspace: skills
     - name: handle-pr-comment
+      # Without a timeout of its own the TaskRun gets Tekton's default of 1h and is killed with the agent's work.
+      # 1h25m here plus 1h20m for verify fit the run's 3h for all tasks (timeouts.tasks in the trigger templates).
+      timeout: 1h25m0s
       runAfter:
         - fetch-skills
       workspaces:
@@ -254,6 +257,10 @@ spec:
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
+
+              # The agent steps of this task stop on their own 20 minutes before its 1h25m timeout (AGENT_DEADLINE in agent-run.sh):
+              # the reserve covers waiting for a node before this step and the checks after the agent.
+              echo $(( $(date +%s) + 65 * 60 )) > /workspace/task-deadline
 
               # Skills and agents fetched by the fetch-skills task, installed for both engines
               bash /config/agent-home.sh /skills/opencode
@@ -424,6 +431,8 @@ spec:
               #!/usr/bin/env bash
               set -euo pipefail
 
+              AGENT_DEADLINE="$(cat /workspace/task-deadline 2>/dev/null || true)"; export AGENT_DEADLINE
+
               # The repo is cloned by the prepare step: a workingDir of /workspace/repo would be created as root by Tekton and could not be cloned into
               if [ -f /workspace/skip ]; then
                 echo "Nothing to do"
@@ -515,6 +524,8 @@ spec:
               #!/usr/bin/env bash
               set -euo pipefail
 
+              AGENT_DEADLINE="$(cat /workspace/task-deadline 2>/dev/null || true)"; export AGENT_DEADLINE
+
               # The repo is cloned by the prepare step: a workingDir of /workspace/repo would be created as root by Tekton and could not be cloned into
               if [ -f /workspace/skip ]; then
                 echo "Nothing to do"
@@ -574,7 +585,7 @@ spec:
               - When done, write a short summary to .agent-summary.md in the repository root (the pipeline posts it on the PR and removes it from the commit): the cause, what you changed, the local test result, and anything left for a human."
               fi
 
-              bash /config/agent-run.sh "$TASK" 3h /workspace/agent.log "$PROMPT" || echo "Continuing"
+              bash /config/agent-run.sh "$TASK" 65m /workspace/agent.log "$PROMPT" || echo "Continuing"
 
               # Only sources: never commit build output (target/ is tracked in this repo) or the agent summary
               if [ -f .agent-summary.md ]; then mv .agent-summary.md /workspace/out/summary.md; fi
@@ -582,9 +593,9 @@ spec:
     - name: verify
       runAfter:
         - handle-pr-comment
-      # Build, fix attempts, regression-test check and self-review rounds: the script budget is 75 minutes and the last
-      # phase may start just before it ends. Without this the TaskRun gets Tekton's default of 1h and is killed mid-run.
-      timeout: 2h30m0s
+      # Build, fix attempts, regression-test check and self-review rounds: no new phase starts after 50 minutes and every
+      # agent call stops 15 minutes before this timeout (verify-build). Without it the TaskRun gets Tekton's default of 1h.
+      timeout: 1h20m0s
       taskRef:
         name: verify-build
       workspaces:
