@@ -717,6 +717,7 @@ spec:
                 # A plain push: when someone pushed to the branch during the run it is rejected as non-fast-forward.
                 # The factory never force-pushes or rewrites the history of a pull request branch.
                 if git push origin "HEAD:refs/heads/${BRANCH}"; then
+                  ( source /config/run-note.sh && run_note pushed "$(git rev-parse --short HEAD)" ) || true
                   git rev-parse HEAD > /workspace/out/pushed || true  # for the run log (record-run)
                 else
                   { printf ':warning: **Not pushed.** The branch `%s` got new commits during the run (the agent started from `%s`), and the agent never force-pushes. Comment again to run on the new head.\n\n' \
