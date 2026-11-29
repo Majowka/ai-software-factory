@@ -17,11 +17,15 @@ resources:
   - rolebinding-run-pruner.yaml
   - cronjob-run-pruner.yaml
   - deployment-run-dispatcher.yaml
+  - deployment-run-status.yaml
   - deployment-verify-postgres.yaml
   - priorityclass-ai-factory.yaml
   - role-run-dispatcher.yaml
+  - role-run-status.yaml
   - rolebinding-run-dispatcher.yaml
+  - rolebinding-run-status.yaml
   - serviceaccount-run-dispatcher.yaml
+  - serviceaccount-run-status.yaml
   - role-llm-slots.yaml
   - rolebinding-llm-slots.yaml
   - serviceaccount-run-pruner.yaml
