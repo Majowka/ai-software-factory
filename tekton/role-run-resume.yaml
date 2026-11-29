@@ -1,0 +1,21 @@
+# report-failure (service account `pipeline`) reads the TaskRuns of its own PipelineRun and their pods, to tell a
+# transient failure (pod evicted, node gone, image pull) from a real one, and the resume count of the run (label
+# ai-factory/resume-attempt, which Tekton copies from the PipelineRun). Read only; run-dispatcher starts the resumed run.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: run-resume
+  namespace: agents
+rules:
+  - apiGroups:
+      - tekton.dev
+    resources:
+      - taskruns
+    verbs:
+      - list
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - get

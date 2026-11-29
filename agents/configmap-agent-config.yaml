@@ -146,6 +146,16 @@ data:
     # On HTTP 429 / overload from the provider: how many times a task runs again, and the first wait in seconds (doubles)
     LLM_RATE_RETRIES=4
     LLM_RATE_BACKOFF=30
+    # Liveness guard (agent-run.sh): an engine that writes no output and changes no file (its session files, the
+    # repository) for this many minutes is stopped and the task ends as `stalled`. 0 = off.
+    AGENT_STALL_MINUTES=30
+    # Auto-resume (report-failure + run-dispatcher): a run that failed on a transient cause (pod evicted / node gone,
+    # image pull, provider rate limit or outage, stalled engine) and pushed nothing is started again from the start,
+    # at most RUN_RESUME_MAX times per request, after the waits in RUN_RESUME_BACKOFF (seconds, one per resume).
+    # A timeout, a failed verify or an agent that made no changes is not transient. RUN_RESUME_MAX=0 turns it off.
+    RUN_RESUME_PIPELINES="issue-agent issue-comment-agent pr-comment-agent"
+    RUN_RESUME_MAX=2
+    RUN_RESUME_BACKOFF="300 1200"
   # Notes for the status comment on the issue / PR (Deployment run-status): source it, then
   # run_note <key> <value> [<key> <value> ...]. Sets the annotations ai-factory/<key> on the Lease run-note-<pod> of the
   # step's pod (service account `pipeline`, Role llm-slots). Keys: activity (what the step does now), engine-<task>,
@@ -181,6 +191,8 @@ data:
   # Bug issues (is_bug in regression-test.sh) look up <VAR>_<TASK>_BUG before <VAR>_<TASK>, e.g. AGENT_ENGINE_IMPLEMENT_BUG.
   # Claude falls back to OpenCode when there is no token, or when Claude Code fails on the subscription's usage or rate
   # limit, an overloaded API or a refused token (many runs share one subscription); a timeout or another error does not.
+  # A failure the run may be resumed from is written to the run log line as `transient`: rate-limit (the provider's
+  # 429 / overload after all retries), provider (5xx, connection errors) or stalled (liveness guard, AGENT_STALL_MINUTES).
   agent-run.sh: |
     #!/usr/bin/env bash
     set -uo pipefail
@@ -218,6 +230,53 @@ data:
     # Provider rate limit / overload in the engine's output: the task waits and runs again (LLM_RATE_RETRIES times,
     # backoff LLM_RATE_BACKOFF seconds doubled each time, plus jitter), within the task's own time limit.
     rate_re='(HTTP|status|error|code)[^0-9]{0,20}429|too many requests|rate[ _-]?limit|overloaded|(HTTP|status|error|code)[^0-9]{0,20}529'
+    # Provider outage in the engine's output (the run may be resumed later, see `transient`)
+    provider_re='(HTTP|status|error|code)[^0-9]{0,20}5(0[0-9]|2[0-9])|service unavailable|bad gateway|gateway time-?out|internal server error|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|socket hang up|fetch failed|connection (reset|refused)|network error'
+    transient=""
+    # Liveness guard: stall_guard_start before the engine, stall_guard_stop after it. When neither the output file $out,
+    # the engines' session files nor the repository (the step's working directory) changed for AGENT_STALL_MINUTES,
+    # it stops the engine's timeout(1) process (a child of this shell) and leaves a mark in $stall_flag.
+    stall_flag="$(mktemp)"; rm -f "$stall_flag"; stall_pid=""
+    stall_guard_start() {
+      # AGENT_STALL_SECONDS and AGENT_STALL_CHECK_SECONDS only for the test (agents/tests/run-resume-test.sh)
+      local mins="${AGENT_STALL_MINUTES:-30}" stamp me=$$ limit_s
+      [ "$mins" -gt 0 ] 2>/dev/null || return 0
+      limit_s="${AGENT_STALL_SECONDS:-$(( mins * 60 ))}"
+      rm -f "$stall_flag"; stamp="$(mktemp)"
+      (
+        while sleep "${AGENT_STALL_CHECK_SECONDS:-60}"; do
+          if [ -n "$(find "$out" "$HOME/.claude/projects" "$HOME/.local/share/opencode" . -newer "$stamp" -print -quit 2>/dev/null)" ]; then
+            touch "$stamp"; continue
+          fi
+          [ $(( $(date +%s) - $(stat -c %Y "$stamp") )) -ge "$limit_s" ] || continue
+          echo "Liveness guard: no output and no file change for ${mins} min, stopping the engine (stalled)" | tee -a "$log"
+          touch "$stall_flag"
+          for sig in TERM KILL; do
+            for st in /proc/[0-9]*/stat; do
+              read -r pid comm _ ppid _ < "$st" 2>/dev/null || continue
+              [ "$ppid" = "$me" ] && [ "$comm" = "(timeout)" ] && kill -s "$sig" "$pid" 2>/dev/null
+            done
+            sleep "${AGENT_STALL_CHECK_SECONDS:-20}"
+          done
+          break
+        done
+        rm -f "$stamp"
+      ) &
+      stall_pid=$!
+    }
+    stall_guard_stop() {
+      [ -n "$stall_pid" ] && { kill "$stall_pid" 2>/dev/null; wait "$stall_pid" 2>/dev/null; stall_pid=""; }
+      return 0
+    }
+    # classify_failure <output file>: sets `transient` when the engine failed (or answered almost nothing) on a cause
+    # that may pass: the liveness guard, a rate limit after all retries, a provider outage. A timeout is not transient.
+    classify_failure() {
+      transient=""
+      if [ -f "$stall_flag" ]; then transient=stalled; return; fi
+      [ "$rc" -ne 124 ] && { [ "$rc" -ne 0 ] || [ "$(wc -c < "$1")" -lt 500 ]; } || return 0
+      if grep -qiE "$rate_re" "$1"; then transient=rate-limit
+      elif grep -qiE "$provider_re" "$1"; then transient=provider; fi
+    }
     run_opencode() { # $1: note for the header
       local model variant attempt=0 out deadline left wait
       model="$(pick OPENCODE_MODEL '')"
@@ -230,9 +289,13 @@ data:
           "engine-${t_note}" "opencode ${model##*/}${variant:+ (${variant})}${1:+ $1}" "calls-${t_note}" "$calls"
         left=$(( deadline - $(date +%s) )); [ "$left" -gt 0 ] || left=1
         out="$(mktemp)"
+        stall_guard_start
         OPENCODE_CONFIG=/config/opencode.json timeout "$left" opencode run ${model:+-m "$model"} ${variant:+--variant "$variant"} \
           "$prompt" 2>&1 | tee -a "$log" "$out"
         rc=${PIPESTATUS[0]}
+        stall_guard_stop
+        classify_failure "$out"
+        if [ -z "$transient" ] || [ "$transient" = stalled ]; then rm -f "$out"; break; fi
         if [ "$rc" -ne 124 ] && { [ "$rc" -ne 0 ] || [ "$(wc -c < "$out")" -lt 500 ]; } && grep -qiE "$rate_re" "$out" \
            && [ "$attempt" -lt "${LLM_RATE_RETRIES:-4}" ]; then
           attempt=$((attempt + 1))
@@ -262,9 +325,12 @@ data:
           echo "=== ${task}: claude ${model}${bug:+ (bug)} ===" | tee -a "$log"
           run_note activity "" "engine-${t_note}" "claude ${model}" "calls-${t_note}" "$calls"
           out="$(mktemp)"
+          stall_guard_start
           timeout "$limit" claude -p "$prompt" --model "$model" --settings /config/claude-settings.json \
             --output-format text 2>&1 | tee -a "$log" "$out"
           rc=${PIPESTATUS[0]}
+          stall_guard_stop
+          classify_failure "$out"
           llm_slot_release
           used="claude ${model}"; ran+=("$used")
           # Usage / rate limit of the subscription, overloaded API, refused token: the run goes on with OpenCode.
@@ -280,6 +346,7 @@ data:
         echo "Unknown engine '${engine}' for task ${task} (routing.env)" | tee -a "$log"; rc=2 ;;
     esac
     [ "$rc" -eq 0 ] || echo "${engine} exited with ${rc} (timeout or error)" | tee -a "$log"
+    [ -z "$transient" ] || echo "Transient failure (${transient}): the run may be resumed automatically" | tee -a "$log"
     if [ "$rc" -eq 124 ]; then run_note activity "${t_note}: hit its ${limit} time limit"
     elif [ "$rc" -ne 0 ]; then run_note activity "${t_note}: engine exited with ${rc}"
     else run_note activity ""; fi
@@ -292,9 +359,10 @@ data:
     # wall time in seconds (queue for an LLM slot included).
     if [ -d /workspace/out ] && command -v jq >/dev/null 2>&1; then
       jq -cn --arg task "$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')" --arg engine "$engine" --arg bug "$bug" \
-        --arg fb "$fallback" --argjson rc "${rc:-0}" --argjson s "$(( $(date +%s) - t0 ))" \
+        --arg fb "$fallback" --argjson rc "${rc:-0}" --argjson s "$(( $(date +%s) - t0 ))" --arg tr "$transient" \
         --args '{task: $task, engine: $engine, ran: $ARGS.positional, rc: $rc, s: $s}
-          + (if $fb != "" then {fallback: $fb} else {} end) + (if $bug != "" then {bug: true} else {} end)' \
+          + (if $fb != "" then {fallback: $fb} else {} end) + (if $bug != "" then {bug: true} else {} end)
+          + (if $tr != "" then {transient: $tr} else {} end)' \
         "${ran[@]}" >> /workspace/out/agent-tasks.jsonl 2>/dev/null || true
     fi
     exit "$rc"
@@ -1218,4 +1286,62 @@ data:
         sleep $((attempt * 5))
       done
       return 1
+    }
+  # Auto-resume after a transient failure, sourced by report-failure (needs jq). The run-dispatcher Deployment reads the
+  # decision (result `resume` of the report-failure TaskRun) and creates the resumed PipelineRun when its wait is over.
+  #
+  # resume_class <taskruns.json> <pods.json> <out dir>: prints why the run failed when the cause may pass, or nothing.
+  # taskruns.json is the TaskRun list of the run, pods.json an object {pod name: {reason, disruption}} of the pods of the
+  # failed TaskRuns, out dir the run's /workspace/out (agent-tasks.jsonl, pr-url.txt, pushed). Classes: evicted (pod
+  # evicted, preempted or its node gone), image-pull, and from the last agent task (agent-run.sh): rate-limit, provider,
+  # stalled. A timeout or a cancel is never transient (another try ends the same way), nor is anything after a push.
+  run-resume.sh: |
+    resume_class() {
+      local c=""
+      if [ -s "$3/pr-url.txt" ] || [ -s "$3/pushed" ]; then return 0; fi
+      c="$(jq -r --slurpfile pods "$2" '
+        ($pods[0] // {}) as $pods
+        | [.items[]? | select((.metadata.labels["tekton.dev/pipelineTask"] // "") as $t | $t != "report-failure" and $t != "record-run")
+            | ((.status.conditions // []) | map(select(.type == "Succeeded")) | first // {}) as $c
+            | select($c.status == "False")
+            | {pod: (.status.podName // ""), reason: ($c.reason // ""), text: (($c.reason // "") + " " + ($c.message // ""))}] as $failed
+        | if any($failed[]; .reason | test("Timeout|Cancel"; "i")) then "none"
+          elif any($failed[]; ($pods[.pod] // {}) | (.reason == "Evicted" or .reason == "Preempting" or (.disruption // "") != "")) then "evicted"
+          elif any($failed[]; .text | test("evict|low on resource|DiskPressure|NodeLost|NodeShutdown|node .*not ready|preempt|pods? \"[^\"]*\" not found"; "i")) then "evicted"
+          elif any($failed[]; .text | test("ImagePull|pull image|ErrImage"; "i")) then "image-pull"
+          else "" end' "$1" 2>/dev/null)"
+      [ "$c" = none ] && return 0
+      if [ -z "$c" ] && [ -s "$3/agent-tasks.jsonl" ]; then
+        c="$(jq -rs '[.[] | objects] | last // {} | if (.rc // 0) != 0 or .transient then (.transient // "") else "" end' \
+          "$3/agent-tasks.jsonl" 2>/dev/null)"
+      fi
+      printf '%s' "$c"
+    }
+    # resume_plan <class> <attempt so far> <pipeline>: prints the decision as compact JSON. {} for no transient class;
+    # {class, attempt, max, wait_s, after} to resume; {class, attempt, max, exhausted: true} when the resumes are used up
+    # or the pipeline is not in RUN_RESUME_PIPELINES (max 0). Settings: RUN_RESUME_MAX, RUN_RESUME_BACKOFF, RUN_RESUME_PIPELINES.
+    resume_plan() {
+      local class="$1" n="${2:-0}" pipeline="$3" max="${RUN_RESUME_MAX:-2}" waits wait
+      [ -n "$class" ] || { echo '{}'; return 0; }
+      [[ "$n" =~ ^[0-9]+$ ]] || n=0
+      [[ " ${RUN_RESUME_PIPELINES:-issue-agent issue-comment-agent pr-comment-agent} " == *" $pipeline "* ]] || max=0
+      if [ "$n" -ge "$max" ]; then
+        jq -cn --arg c "$class" --argjson n "$n" --argjson m "$max" '{class: $c, attempt: $n, max: $m, exhausted: true}'
+        return 0
+      fi
+      read -ra waits <<< "${RUN_RESUME_BACKOFF:-300 1200}"
+      wait="${waits[$n]:-${waits[${#waits[@]}-1]:-300}}"
+      jq -cn --arg c "$class" --argjson n "$((n + 1))" --argjson m "$max" --argjson w "$wait" \
+        '{class: $c, attempt: $n, max: $m, wait_s: $w, after: ((now + $w) | floor | todate)}'
+    }
+    # resume_reason <class>: the class in words, for the comment on the issue / PR
+    resume_reason() {
+      case "$1" in
+        evicted) echo "the pod was evicted or its node went away" ;;
+        image-pull) echo "the agent image could not be pulled" ;;
+        rate-limit) echo "the model provider kept answering with its rate limit" ;;
+        provider) echo "the model provider was not reachable or answered with a server error" ;;
+        stalled) echo "the agent produced no output and changed no file for ${AGENT_STALL_MINUTES:-30} minutes" ;;
+        *) echo "$1" ;;
+      esac
     }
