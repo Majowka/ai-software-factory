@@ -44,7 +44,7 @@ def step_state:
      elif (.terminated.exitCode // 1) == 0 then "done" else "failed" end)
   else "pending" end;
 
-.now as $now | .namespace as $ns | .notes as $notes
+.now as $now | .namespace as $ns | .notes as $notes | .runs as $allruns
 # A TaskRun started on its own (no PipelineRun label) has no run: from_entries rejects a null key
 | (.taskruns | map(select(.run != null)) | group_by(.run) | map({key: .[0].run, value: .}) | from_entries) as $trs
 | [.runs[] | select((.pending | not) and .repo != null and .number != null and .number != "")
@@ -110,12 +110,22 @@ def step_state:
      else "" end) as $resumed
   # A failed run: whether the factory resumes it by itself
   | (if $finished and ($ok | not) and ($plan.class // "") != "" then
-       "\n\n" + (if $plan.after then
+       # Newer runs of the same issue / PR: the resume of this run, or another run that supersedes it (the dispatcher then
+       # skips the resume)
+       ([$allruns[] | select(.repo == $run.repo and (.number | tostring) == ($run.number | tostring) and .created > $run.created)]) as $newer
+       | ([$newer[] | select((.resume.of // "") == $run.name)] | first) as $resumedas
+       | "\n\n" + (if $resumedas then
+         ":repeat: Resumed as `\($resumedas.name)` (resume \($plan.attempt) of \($plan.max)): \($plan.class | resume_reason)."
+       elif ($newer | length) > 0 then
+         ":heavy_minus_sign: Not resumed: a newer run for this \(if $run.pipeline == "pr-comment-agent" then "pull request" else "issue" end) replaces it."
+       elif $plan.after then
          ":hourglass_flowing_sand: The factory resumes this run by itself (resume \($plan.attempt) of \($plan.max)) at about "
          + "\(($plan.after | ts) // $now | hhmm): \($plan.class | resume_reason)."
        elif $plan.too_long then
          ":no_entry: Not resumed automatically: \($plan.class | resume_reason)"
-         + (if ($plan.retry_after_s // 0) > 0 then ", and it resets only in \($plan.retry_after_s | dur)" else " with no known reset" end)
+         # retry_after_s was counted from the failure: shown as the time of the reset, not as a wait that never changes
+         + (if ($plan.retry_after_s // 0) > 0 then ", and it resets only at about \((($t1 // $now) + $plan.retry_after_s) | todate | .[0:10] + " " + .[11:16]) UTC"
+            else " with no known reset" end)
          + ". Comment `@ai` to try again later."
        elif $plan.exhausted then
          ":no_entry: Not resumed again: \($plan.class | resume_reason), and the automatic resumes (\($plan.max)) are used up."
