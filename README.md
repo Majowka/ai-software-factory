@@ -772,6 +772,15 @@ jitter, as long as the task's time limit allows. All these values are in `routin
 
 **Liveness guard.** An engine that writes no output and changes no file (its session files under `$HOME`, the
 repository) for `AGENT_STALL_MINUTES` (30) is stopped by `agent-run.sh`; the task ends as `stalled`.
+OpenCode answers HTTP 429 and a used-up OpenCode Go limit by sleeping until the provider's `Retry-After`, hours if need
+be, and prints nothing; only its own log (`~/.local/share/opencode/log`) shows it. The guard reads that log: a used-up
+limit ("weekly usage limit reached. It will reset in 3 days 15 hours") stops the engine at once (class `quota`), a 429
+with nothing else moving for `AGENT_RATE_QUIET_SECONDS` (180) stops it as `rate-limit`.
+
+**Used-up usage limit.** The reset time of a used-up OpenCode limit is kept as Lease `llm-block-opencode` (annotation
+`ai-factory/until`). Until then no task calls OpenCode: its tasks go to Claude Code (`LLM_QUOTA_FALLBACK=claude`, within
+`LLM_SLOTS_CLAUDE`; `none` makes them fail as `quota`). When the message names no reset, one task tries OpenCode again
+after `LLM_QUOTA_PROBE_SECONDS` (3600). To lift the block by hand: `kubectl delete lease llm-block-opencode -n <namespace>`.
 
 **Auto-resume.** A run of `issue-agent`, `issue-comment-agent` or `pr-comment-agent` (`RUN_RESUME_PIPELINES`) that
 failed on a cause that may pass is started again from the beginning, at most `RUN_RESUME_MAX` (2) times per request,

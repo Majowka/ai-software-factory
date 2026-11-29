@@ -111,7 +111,7 @@ spec:
         # Tekton copies the PipelineRun's labels to its TaskRuns: the resume count and the pipeline
         attempt="$(jq -r '[.items[].metadata.labels["ai-factory/resume-attempt"] // empty] | first // "0"' /tmp/taskruns.json)"
         pipeline="$(jq -r '[.items[].metadata.labels["tekton.dev/pipeline"] // empty] | first // ""' /tmp/taskruns.json)"
-        plan="$(resume_plan "$class" "$attempt" "$pipeline")"
+        plan="$(resume_plan "$class" "$attempt" "$pipeline" "$(resume_retry_after /workspace/out)")"
         printf '%s' "$plan" > "$(results.resume.path)"
         echo "Failure class: ${class:-none}, resume decision: ${plan}"
 
@@ -126,7 +126,12 @@ spec:
         else
           printf ':x: **The agent run failed.** %s\n\n%s\n\n' "$WHAT" "$logs" > /tmp/failure.md
           if [ -n "$class" ]; then
-            if [ "$(jq -r .max <<<"$plan")" -gt 0 ]; then
+            if [ "$(jq -r '.too_long // false' <<<"$plan")" = true ]; then
+              ra="$(jq -r .retry_after_s <<<"$plan")"
+              if [ "$ra" -gt 0 ]; then wait_txt="it resets in about $(resume_duration "$ra")"; else wait_txt="it does not say when it resets"; fi
+              printf 'The cause is on the provider'"'"'s side (%s), but %s, too long to wait for an automatic resume. %s\n' \
+                "$(resume_reason "$class")" "$wait_txt" "$RETRY_HINT" >> /tmp/failure.md
+            elif [ "$(jq -r .max <<<"$plan")" -gt 0 ]; then
               printf 'The cause looks transient (%s), but this request was already resumed %s times. %s\n' \
                 "$(resume_reason "$class")" "$(jq -r .attempt <<<"$plan")" "$RETRY_HINT" >> /tmp/failure.md
             else
