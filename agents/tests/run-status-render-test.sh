@@ -9,7 +9,7 @@ check() { # <description> <jq expression that must be true>
   if jq -e "$2" >/dev/null <<<"$out"; then echo "ok   $1"; else echo "FAIL $1"; fail=1; fi
 }
 body() { jq -r --arg t "$1" '.[] | select(.target == $t) | .body' <<<"$out"; }
-check "only the authorized, started runs get a comment" '[.[].target] | sort == ["Majowka/x#12", "Majowka/x#15"]'
+check "only the authorized, started runs get a comment" '[.[].target] | sort == ["Majowka/x#12", "Majowka/x#15", "Majowka/x#30", "Majowka/x#31", "Majowka/x#32"]'
 check "a target with a running run is active" '.[] | select(.target == "Majowka/x#12") | .active'
 check "the finished run of an active target is listed as finished" '.[] | select(.target == "Majowka/x#12") | .finished == ["issue-agent-run-c"]'
 check "every body starts with the marker" 'all(.[]; .body | startswith("<!-- ai-factory:run-status -->"))'
@@ -21,4 +21,9 @@ grep -q 'Failed\*\* at Verify' <<<"$b15" && echo "ok   failed stage is Verify" |
 grep -q 'exited with code 137' <<<"$b15" && echo "ok   failure reason shown" || { echo "FAIL failure reason"; fail=1; }
 grep -q 'fix: opencode deepseek ×2' <<<"$b15" && echo "ok   fix attempts counted" || { echo "FAIL fix count"; fail=1; }
 grep -q 'tkn pipelinerun logs pr-comment-agent-run-b -n ai-factory' <<<"$b15" && echo "ok   logs hint" || { echo "FAIL logs hint"; fail=1; }
+b30="$(body 'Majowka/x#30')"; b31="$(body 'Majowka/x#31')"; b32="$(body 'Majowka/x#32')"
+grep -q 'resumes this run by itself (resume 1 of 2) at about 21:25 UTC: the pod was evicted' <<<"$b30" && echo "ok   planned resume shown" || { echo "FAIL planned resume"; fail=1; }
+grep -q 'Resume 1 of 2: the agent produced no output .* (run `issue-agent-run-g` failed)' <<<"$b31" && echo "ok   resumed run says which resume" || { echo "FAIL resumed run"; fail=1; }
+grep -q "Not resumed automatically: the model provider's usage limit was used up, and it resets only in 3 h 10 min" <<<"$b32" && echo "ok   quota too long to wait" || { echo "FAIL quota too long"; fail=1; }
+grep -q 'Resume\|resume' <<<"$b12$b15" && { echo "FAIL resume text on runs without resume"; fail=1; } || echo "ok   no resume text without a resume"
 exit "$fail"

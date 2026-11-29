@@ -26,6 +26,14 @@ def stage_label($pipeline):
    publish: (if $pipeline == "pr-comment-agent" then "Push and reply" else "Pull request" end)}[.];
 # Agent tasks (agent-run.sh) whose engine is shown in a stage
 def stage_tasks: {plan: ["plan"], implement: ["implement", "ci-fix"], verify: ["fix", "review"]}[.] // [];
+# Why a run failed in a way that may pass (failure-class of auto-resume, run-resume.sh in agent-config)
+def resume_reason: {evicted: "the pod was evicted or its node went away", "image-pull": "the agent image could not be pulled",
+  "rate-limit": "the model provider kept answering with its rate limit", quota: "the model provider's usage limit was used up",
+  provider: "the model provider was not reachable or answered with a server error",
+  stalled: "the agent produced no output and changed no file for too long"}[.] // .;
+# The decision of report-failure (result `resume`, a JSON string); {} when there is none or it cannot be read
+def resume_plan: if . == null or . == "" then {} else (try fromjson catch {}) | if type == "object" then . else {} end end;
+def hhmm: todate | .[11:16] + " UTC";
 def icon: {done: ":white_check_mark:", running: ":hourglass_flowing_sand:", failed: ":x:", pending: ":white_circle:",
   skipped: ":heavy_minus_sign:"}[.] // ":white_circle:";
 
@@ -92,6 +100,28 @@ def step_state:
   # (an empty activity of the newest note clears it: no fallback to what an earlier step of another pod said)
   | ([$mynotes[] | select(.ann | has("ai-factory/activity"))] | sort_by(.ann["ai-factory/updated"] // "") | last
       | .ann["ai-factory/activity"] // "") as $activity
+  | (($bytask["report-failure"].resume // null) | resume_plan) as $plan
+  | ($run.resume // {}) as $rs
+  # A resumed run says which resume it is and why the run before it failed
+  | (if ($rs.attempt // "") != "" then
+       "\n\n:repeat: Resume \($rs.attempt) of \(if ($rs.max // "") != "" then $rs.max else "?" end)"
+       + (if ($rs.class // "") != "" then ": \($rs.class | resume_reason)" else "" end)
+       + (if ($rs.of // "") != "" then " (run `\($rs.of)` failed)" else "" end)
+     else "" end) as $resumed
+  # A failed run: whether the factory resumes it by itself
+  | (if $finished and ($ok | not) and ($plan.class // "") != "" then
+       "\n\n" + (if $plan.after then
+         ":hourglass_flowing_sand: The factory resumes this run by itself (resume \($plan.attempt) of \($plan.max)) at about "
+         + "\(($plan.after | ts) // $now | hhmm): \($plan.class | resume_reason)."
+       elif $plan.too_long then
+         ":no_entry: Not resumed automatically: \($plan.class | resume_reason)"
+         + (if ($plan.retry_after_s // 0) > 0 then ", and it resets only in \($plan.retry_after_s | dur)" else " with no known reset" end)
+         + ". Comment `@ai` to try again later."
+       elif $plan.exhausted then
+         ":no_entry: Not resumed again: \($plan.class | resume_reason), and the automatic resumes (\($plan.max)) are used up."
+         + " Comment `@ai` to try again."
+       else "" end)
+     else "" end) as $resumenote
   | {target: "\($run.repo)#\($run.number)", repo: $run.repo, number: ($run.number | tostring), name: $run.name,
      kind: (if $run.pipeline == "pr-comment-agent" then "pull request" else "issue" end),
      created: $run.created, active: ($finished | not), finished: $finished,
@@ -108,6 +138,7 @@ def step_state:
            ":x: **Failed**\(if $failedstage then " at \($failedstage.key | stage_label($run.pipeline))" else "" end)"
            + " after \((($t1 // $now) - ($t0 // $t1 // $now)) | dur)"
          end )
+       + $resumed
        + "\n\n| | Stage | Details |\n|---|---|---|\n"
        + ([ $stages[] | . as $s
             | ([ (($s.key | stage_tasks)[] as $k | $ann["ai-factory/engine-\($k)"] // empty
@@ -130,6 +161,7 @@ def step_state:
             "\n\n\(if $failedstage.message == null and $run.cond.message then "`\($run.cond.message | oneline | gsub("`"; "'"))`\n\n" else "" end)"
             + "Logs while the run is kept (about an hour): `tkn pipelinerun logs \($run.name) -n \($ns)`"
           else "" end)
+       + $resumenote
        + "\n\n<sub>Run `\($run.name)` (\($run.pipeline)\(if $run.mode != "" and $run.mode != "comment" then ", \($run.mode)" else "" end))"
        + (if ($run.comment // "") != "" then " for [this comment](https://github.com/\($run.repo)/issues/\($run.number)#issuecomment-\($run.comment))" else "" end)
        + "</sub>")}

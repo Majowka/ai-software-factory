@@ -831,6 +831,10 @@ Two parts, no AI:
   ended before it saw it. Several runs on one issue share the comment: every active run and the newest finished one.
   It deletes the notes of pods that are gone and restarts itself when its ConfigMap changes.
   `STATUS_PIPELINES` lists the pipelines that get the comment.
+- **Auto-resume in the comment.** A failed run whose `report-failure` decided on a resume (its result `resume`) says
+  when the factory resumes it and why it failed, or that it is not resumed (resumes used up, or a used-up quota that
+  resets too late). A resumed run (labels `ai-factory/resume-attempt`, `ai-factory/failure-class`, annotations
+  `ai-factory/resume-of`, `ai-factory/resume-max`) says "Resume n of max", the cause and the run it replaces.
 
 `agents/tests/run-status-render-test.sh` checks the renderer on a fixed set of runs.
 

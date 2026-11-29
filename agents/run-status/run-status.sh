@@ -112,12 +112,15 @@ reduce_runs='.items[] | select(.spec.pipelineRef.name as $n | $pipes | index($n)
      pending: (.spec.status == "PipelineRunPending"), start: .status.startTime, done: .status.completionTime,
      cond: ((.status.conditions // [])[0] // {} | {status, reason, message}),
      repo: $p["repo-full-name"], number: ($p.issue // $p["pr-number"]), mode: ($p.mode // ""), comment: ($p["comment-id"] // ""),
-     tasks: [(.status.pipelineSpec.tasks // [])[] | {name, steps: [(.taskSpec.steps // [])[].name]}]}'
+     tasks: [(.status.pipelineSpec.tasks // [])[] | {name, steps: [(.taskSpec.steps // [])[].name]}],
+     resume: {attempt: (.metadata.labels["ai-factory/resume-attempt"] // ""), class: (.metadata.labels["ai-factory/failure-class"] // ""),
+       of: (.metadata.annotations["ai-factory/resume-of"] // ""), max: (.metadata.annotations["ai-factory/resume-max"] // "")}}'
 # All TaskRuns, not only those of the shown pipelines: their pods keep their run notes until they are gone
 reduce_taskruns='.items[] | {name: .metadata.name, run: .metadata.labels["tekton.dev/pipelineRun"], task: .metadata.labels["tekton.dev/pipelineTask"],
      pod: .status.podName, cond: ((.status.conditions // [])[0] // {} | {status, reason, message}),
      specSteps: [(.status.taskSpec.steps // [])[].name],
-     steps: [(.status.steps // [])[] | {name, running, terminated, terminationReason}]}'
+     steps: [(.status.steps // [])[] | {name, running, terminated, terminationReason}],
+     resume: ((.status.results // []) | map(select(.name == "resume")) | first | .value // null)}'
 reduce_notes='.items[] | {pod: (.metadata.annotations["ai-factory/pod"] // ""), name: .metadata.name,
   created: .metadata.creationTimestamp, ann: (.metadata.annotations // {})}'
 
