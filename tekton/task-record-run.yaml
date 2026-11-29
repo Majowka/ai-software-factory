@@ -17,7 +17,7 @@ spec:
       optional: true
   results:
     - name: summary
-      description: 'JSON: {agents: [{task, engine, ran, rc, s, fallback?, bug?}], pr_url?, pushed?, skipped?, verify_failed?, truncated?}'
+      description: 'JSON: {agents: [{task, engine, ran, rc, s, fallback?, bug?}], pr_url?, pushed?, skipped?, questions?, verify_failed?, truncated?}'
   steps:
     - name: summary
       image: ghcr.io/majowka/factory-agent:latest
@@ -40,10 +40,12 @@ spec:
         summary="$(jq -cn --argjson agents "$agents" \
           --arg pr_url "$(first "$out/pr-url.txt")" --arg pushed "$(first "$out/pushed" | cut -c1-12)" \
           --arg skipped "$([ -f /workspace/skip ] && echo 1)" --arg verify_failed "$([ -f "$out/verify-failed" ] && echo 1)" \
+          --arg questions "$([ -s "$out/questions.md" ] && echo 1)" \
           '{agents: $agents}
            + (if $pr_url != "" then {pr_url: $pr_url} else {} end)
            + (if $pushed != "" then {pushed: $pushed} else {} end)
            + (if $skipped != "" then {skipped: true} else {} end)
+           + (if $questions != "" then {questions: true} else {} end)
            + (if $verify_failed != "" then {verify_failed: true} else {} end)' 2>/dev/null || echo '{"agents":[]}')"
         # A TaskRun's results share 4 KB (the termination message, with Tekton's own data): drop agent tasks from the end until it fits
         while [ "$(printf '%s' "$summary" | wc -c)" -gt 3000 ]; do

@@ -514,6 +514,48 @@ data:
       printf '%s\n' "$1" | grep -qE '(^|/)(tests?|__tests__|spec|testdata)/|(^|/)test_[^/]*\.py$|_test\.(py|go)$|(Test|Tests|IT)\.(java|kt)$|\.(test|spec)\.[cm]?[jt]sx?$'
     }
     REGRESSION_TEST_RULES="This issue is a bug. Before changing the code, find the root cause and write a regression test that reproduces the bug through the real code path (no mock or fake of the component that breaks). The test must fail on the current code and pass after your fix; run it both ways. Then write .agent-regression-test.txt in the repository root with one line 'command: <shell command, run from the repository root, that runs only the new test(s)>'. The pipeline runs that command on the base commit with your new test files copied in (it must fail) and on your change (it must pass), and removes the file from the commit. It runs in the same environment as the verify build (the verify script's Python virtualenv first on PATH, no Postgres, Redis or MQTT unless the verify script starts them), so the test must run there; prefer a unit-level test of the real code path over one that needs external services."
+  # Plan rules shared by the plan and agent steps of issue-agent and issue-comment-agent (source /config/plan-spec.sh):
+  # PLAN_CRITERIA_RULES asks for acceptance criteria in plan.md, each with its test or 'Not testable: <reason>';
+  # PLAN_CRITERIA_IMPLEMENT tells the agent to meet them; verify-build's self-review checks them one by one.
+  # plan_questions_rules: instead of a plan the agent may write at most 3 questions (needs clarification), once per
+  # issue; plan_post_questions posts them on the issue and stops the run (/workspace/skip, no pull request).
+  plan-spec.sh: |
+    QUESTIONS_MARKER='<!-- ai-factory:questions -->'
+    PLAN_CRITERIA_RULES="After the checklist add a blank line and the section '### Acceptance criteria': 2 to 6 numbered lines, each one observable result the finished change must have (behaviour, output, error, API or configuration effect; not an implementation step), taken from what the issue asks for. End each criterion with how it is checked: ' — Test: <test file and test name, new or existing, or the exact command>' or ' — Not testable: <reason>' (for example a manual step on real hardware). Prefer a test; write 'Not testable' only when no automated test in this repository can check it."
+    PLAN_CRITERIA_IMPLEMENT="The plan ends with acceptance criteria. Make every one of them true and write or update the test named for each testable one. In the '### Testing' section of .agent-summary.md list every criterion by its number with its result: the test and whether it passes, or 'not testable' with the reason."
+    # plan_questions_rules [conversation file]: the clarification paragraph of the plan prompt. Once the issue had its
+    # round of questions (the marker is in the conversation), it says to decide instead of asking again.
+    plan_questions_rules() {
+      if [ -n "${1:-}" ] && grep -qF "$QUESTIONS_MARKER" "$1" 2>/dev/null; then
+        printf '%s' "The factory already asked its questions on this issue (see the conversation); do not ask again. Where something is still unclear, choose the most reasonable reading, follow the answers given, and name your assumption in the plan."
+        return 0
+      fi
+      printf '%s' "Needs clarification: if the issue cannot be implemented without guessing, because reasonable readings of it lead to clearly different changes (behaviour, interface or data) and neither the issue nor the repository settles it, do not write a plan. Write /workspace/out/questions.md instead: the first line is '### Questions before implementing', then 1 to 3 numbered questions, each answerable in one sentence, each followed by the answer you would assume and what it changes. Ask only what blocks the implementation; details you can decide yourself are not questions. Most issues need no questions."
+    }
+    # plan_post_questions <issue>: when the plan step wrote questions.md, post at most 3 questions on the issue, drop
+    # the plan and mark the run as done (/workspace/skip: no implementation, verify or pull request). Returns 0 when
+    # the questions are on the issue; 1 when there are none or they could not be posted (the run then goes on).
+    # Needs GH_TOKEN and REPO_FULL_NAME.
+    plan_post_questions() {
+      local issue="$1" q=/workspace/out/questions.md body=/workspace/out/questions-comment.md
+      [ -s "$q" ] || return 1
+      # At most 3 questions: cut at the 4th numbered item
+      awk '/^[[:space:]]*[4-9][.)][[:space:]]/ {exit} {print}' "$q" > "$q.tmp" && mv "$q.tmp" "$q"
+      if ! grep -qE '^[[:space:]]*[1-3][.)][[:space:]]' "$q"; then
+        echo "questions.md has no numbered question; ignoring it"; rm -f "$q"; return 1
+      fi
+      {
+        cat "$q"
+        printf '\n\n_The factory did not implement this issue yet: the answers change what it would build. Reply with a comment that starts with `@ai` and answers the questions, or says to go ahead with the assumed answers; the factory then plans and implements. It asks only once per issue._\n\n%s\n' "$QUESTIONS_MARKER"
+      } > "$body"
+      if ! gh issue comment "$issue" --repo "$REPO_FULL_NAME" --body-file "$body"; then
+        echo "Could not post the questions; implementing with the assumed answers"; rm -f "$q"; return 1
+      fi
+      echo "Needs clarification: questions posted on issue #${issue}, no implementation in this run"
+      rm -f /workspace/out/plan.md
+      touch /workspace/skip
+      return 0
+    }
   # Per-repository verify scripts, used by verify-build when the pipeline gives no verify-command.
   # Key: verify--<owner>--<repo>.sh, lowercase. Run with bash in the repository root; exit 0 means green.
   # A repository without a script keeps the default: `mvn -B -ntp verify` when there is a pom.xml, otherwise nothing.
