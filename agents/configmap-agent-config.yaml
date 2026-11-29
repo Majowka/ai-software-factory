@@ -226,7 +226,7 @@ data:
       deadline=$(( $(date +%s) + $(secs "$limit") ))
       while :; do
         echo "=== ${task}: opencode ${model}${variant:+ (variant ${variant})}${1:+ $1}$([ "$attempt" -gt 0 ] && echo " (retry ${attempt})") ===" | tee -a "$log"
-        run_note activity "${t_note}: opencode ${model##*/}$([ "$attempt" -gt 0 ] && echo " (retry ${attempt} after a rate limit)")" \
+        run_note activity "$([ "$attempt" -gt 0 ] && echo "${t_note}: retry ${attempt} after a rate limit")" \
           "engine-${t_note}" "opencode ${model##*/}${variant:+ (${variant})}${1:+ $1}" "calls-${t_note}" "$calls"
         left=$(( deadline - $(date +%s) )); [ "$left" -gt 0 ] || left=1
         out="$(mktemp)"
@@ -260,7 +260,7 @@ data:
           model="$(pick CLAUDE_MODEL sonnet)"
           llm_slot_acquire claude "$log"
           echo "=== ${task}: claude ${model}${bug:+ (bug)} ===" | tee -a "$log"
-          run_note activity "${t_note}: claude ${model}" "engine-${t_note}" "claude ${model}" "calls-${t_note}" "$calls"
+          run_note activity "" "engine-${t_note}" "claude ${model}" "calls-${t_note}" "$calls"
           out="$(mktemp)"
           timeout "$limit" claude -p "$prompt" --model "$model" --settings /config/claude-settings.json \
             --output-format text 2>&1 | tee -a "$log" "$out"
