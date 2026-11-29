@@ -4,10 +4,19 @@ metadata:
   name: run-pruner
   namespace: agents
 rules:
+  # list and delete finished runs; patch: the annotation ai-factory/run-log once a run is in the run log
   - apiGroups:
       - tekton.dev
     resources:
       - pipelineruns
     verbs:
       - list
+      - patch
       - delete
+  # The TaskRuns of a run: task results (record-run) and statuses for the run log
+  - apiGroups:
+      - tekton.dev
+    resources:
+      - taskruns
+    verbs:
+      - list

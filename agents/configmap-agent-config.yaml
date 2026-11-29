@@ -156,6 +156,7 @@ data:
     #!/usr/bin/env bash
     set -uo pipefail
     task="$(printf '%s' "$1" | tr '[:lower:]-' '[:upper:]_')"; limit="$2"; log="$3"; prompt="$4"
+    t0="$(date +%s)"; ran=(); fallback=""
     set -a; source /config/routing.env; set +a
     bug=""
     if [ -f /config/regression-test.sh ]; then source /config/regression-test.sh; is_bug && bug=1; fi
@@ -208,7 +209,7 @@ data:
         rm -f "$out"; break
       done
       llm_slot_release
-      used="opencode${model:+ ${model}}"
+      used="opencode${model:+ ${model}}"; ran+=("$used")
     }
     case "$engine" in
       opencode)
@@ -216,6 +217,7 @@ data:
       claude)
         if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
           echo "No CLAUDE_CODE_OAUTH_TOKEN (secret claude-code-oauth): falling back to OpenCode" | tee -a "$log"
+          fallback="no token"
           run_opencode "(fallback from claude: no token)"
         else
           model="$(pick CLAUDE_MODEL sonnet)"
@@ -226,11 +228,12 @@ data:
             --output-format text 2>&1 | tee -a "$log" "$out"
           rc=${PIPESTATUS[0]}
           llm_slot_release
-          used="claude ${model}"
+          used="claude ${model}"; ran+=("$used")
           # Usage / rate limit of the subscription, overloaded API, refused token: the run goes on with OpenCode.
           limit_re='usage limit|rate[ _-]?limit|limit reached|hit your limit|limit will reset|API Error: (401|403|429|529)|overloaded|authentication_error|invalid (api key|bearer token)|OAuth token (has )?(expired|revoked)|credit balance'
           if [ "$rc" -ne 124 ] && { [ "$rc" -ne 0 ] || [ "$(wc -c < "$out")" -lt 500 ]; } && grep -qiE "$limit_re" "$out"; then
             echo "Claude Code hit a usage/rate limit or was refused (exit ${rc}): falling back to OpenCode" | tee -a "$log"
+            fallback="limit or refused (exit ${rc})"
             run_opencode "(fallback from claude)"
           fi
           rm -f "$out"
@@ -242,6 +245,16 @@ data:
     # Engine that actually ran each task (after a fallback too), for the pull request description
     if [ -n "${used:-}" ] && [ -d /workspace/out ]; then
       printf '%s %s\n' "$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')" "$used" >> /workspace/out/engines.txt 2>/dev/null || true
+    fi
+    # One line per agent task for the run log (task record-run hands it to run-pruner, which keeps it on GitHub):
+    # task, engine chosen by routing/labels, engines that actually ran (a fallback adds one), why it fell back, exit code,
+    # wall time in seconds (queue for an LLM slot included).
+    if [ -d /workspace/out ] && command -v jq >/dev/null 2>&1; then
+      jq -cn --arg task "$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')" --arg engine "$engine" --arg bug "$bug" \
+        --arg fb "$fallback" --argjson rc "${rc:-0}" --argjson s "$(( $(date +%s) - t0 ))" \
+        --args '{task: $task, engine: $engine, ran: $ARGS.positional, rc: $rc, s: $s}
+          + (if $fb != "" then {fallback: $fb} else {} end) + (if $bug != "" then {bug: true} else {} end)' \
+        "${ran[@]}" >> /workspace/out/agent-tasks.jsonl 2>/dev/null || true
     fi
     exit "$rc"
   # Caps parallel agent tasks per engine (FIFO queue on Leases), sourced by agent-run.sh. Limits: LLM_SLOTS_* in routing.env.
@@ -1020,4 +1033,129 @@ data:
     req_children() {
       gh issue list --repo "$REPO_FULL_NAME" --label "req-$1" --state all --limit 200 --json number,title,state,body \
         | jq --arg n "$1" '[.[] | (.body | capture("<!-- requirements:" + $n + ":(?<id>[a-z0-9-]+) -->")?) as $m | select($m) | {id: $m.id, number, title, state}]'
+    }
+  # Run log on GitHub (one JSON line per finished run), sourced by the run-pruner CronJob. See the comment inside.
+  run-log.sh: |
+    # Run log: one JSON line per finished PipelineRun, kept on GitHub because run-pruner deletes the runs (and their
+    # logs and volumes) an hour after they finish. Sourced by run-pruner. Destination: RUN_LOG_REPO (owner/name) and
+    # RUN_LOG_BRANCH (an orphan branch, created on first use), one file per UTC day: runs/<yyyy>/<mm>/<yyyy-mm-dd>.jsonl.
+    # Needs GH_TOKEN with contents:write on RUN_LOG_REPO, jq and gh.
+    #
+    # run_log_entry <pipelinerun.json> <taskruns.json>: prints the entry of one run. taskruns.json is the TaskRun list of
+    # the run; the TaskRun of the finally task record-run carries the agents' side as its result `summary`.
+    # Fields: v, finished, run, uid, pipeline, repo, kind (issue|pr), number, mode, author, created, started, queued_s
+    # (waiting for the dispatcher), duration_s, result (succeeded|skipped|failed|timeout|cancelled|unauthorized), reason,
+    # tasks {name: {r: reason, s: seconds}}, agents [{task, engine, ran, rc, s, fallback?, bug?}], claude {tasks, s},
+    # fallbacks, pr_url, pushed, verify_failed, truncated. Empty fields are left out.
+    run_log_entry() {
+      jq -c --slurpfile tr "$2" '
+        def secs(a; b): if a != null and b != null then ((b | fromdateiso8601) - (a | fromdateiso8601)) else null end;
+        def ptask: .metadata.labels["tekton.dev/pipelineTask"] // .metadata.name;
+        ($tr[0].items // []) as $items
+        | ([$items[] | select(ptask == "record-run") | .status.results[]? | select(.name == "summary")
+            | .value | (if type == "string" then (fromjson? // {}) else . end)] | first // {}) as $sum
+        | ([.spec.params[]? | {(.name): (.value | if type == "string" then . else tojson end)}] | add // {}) as $p
+        | (.status.conditions[0] // {}) as $c
+        | ($sum.agents // []) as $agents
+        | (($p.issue // $p["pr-number"]) as $n | if $n == null then null else ($n | tonumber? // $n) end) as $number
+        | {
+            v: 1,
+            finished: .status.completionTime,
+            run: .metadata.name,
+            uid: .metadata.uid,
+            pipeline: (.spec.pipelineRef.name // .metadata.labels["tekton.dev/pipeline"]),
+            repo: $p["repo-full-name"],
+            kind: (if $p["pr-number"] != null then "pr" elif $p.issue != null then "issue" else null end),
+            number: $number,
+            mode: ($p.mode // $p["event-type"]),
+            author: ($p["comment-author"] // $p["issue-author"]),
+            created: .metadata.creationTimestamp,
+            started: .status.startTime,
+            queued_s: secs(.metadata.creationTimestamp; .status.startTime),
+            duration_s: secs(.status.startTime; .status.completionTime),
+            result: (
+              if $c.status == "True" then (if $sum.skipped then "skipped" else "succeeded" end)
+              elif ($c.reason // "") == "PipelineRunTimeout" then "timeout"
+              elif ($c.reason // "") | test("Cancel|Stopped") then "cancelled"
+              elif [$items[] | select(ptask == "authorize") | .status.conditions[0].status] == ["False"] then "unauthorized"
+              else "failed" end),
+            reason: $c.reason,
+            tasks: ([$items[] | select(ptask != "record-run")
+              | {(ptask): ({r: .status.conditions[0].reason, s: secs(.status.startTime; .status.completionTime)}
+                  | with_entries(select(.value != null)))}] | add),
+            agents: (if $agents == [] then null else $agents end),
+            claude: ([$agents[] | select(any(.ran[]?; startswith("claude")))]
+              | if length == 0 then null else {tasks: length, s: (map(.s // 0) | add)} end),
+            fallbacks: ([$agents[] | select(.fallback != null)] | if length == 0 then null else length end),
+            pr_url: $sum.pr_url,
+            pushed: $sum.pushed,
+            verify_failed: $sum.verify_failed,
+            truncated: $sum.truncated
+          }
+        | with_entries(select(.value != null))' "$1"
+    }
+
+    # Creates RUN_LOG_BRANCH as an orphan branch with a README when it does not exist yet.
+    run_log_branch() {
+      local repo="$RUN_LOG_REPO" branch="$RUN_LOG_BRANCH" blob tree commit
+      if gh api "repos/${repo}/branches/${branch}" --silent 2>/tmp/run-log-err; then return 0; fi
+      if ! grep -q 'HTTP 404' /tmp/run-log-err; then cat /tmp/run-log-err >&2; return 1; fi
+      echo "run log: creating branch ${branch} in ${repo}"
+      cat > /tmp/run-log-readme.md <<'README'
+        # AI factory run log
+
+        Written by the `run-pruner` CronJob of the AI factory (Majowka/ai-software-factory) before it deletes finished
+        PipelineRuns: one JSON line per run in `runs/<yyyy>/<mm>/<yyyy-mm-dd>.jsonl` (UTC day the run finished).
+        The fields are described in `run-log.sh` of the ConfigMap `agent-config`. Nothing else writes to this branch.
+
+        Examples (in a clone of this branch):
+
+            # runs per result in November 2026
+            cat runs/2026/11/*.jsonl | jq -s 'group_by(.result) | map({result: .[0].result, runs: length})'
+            # Claude Code tasks and minutes per day
+            for f in runs/2026/11/*.jsonl; do jq -s --arg d "$(basename "$f" .jsonl)" \
+              '{day: $d, tasks: (map(.claude.tasks // 0) | add), min: ((map(.claude.s // 0) | add) / 60 | floor)}' "$f"; done
+    README
+      sed -i 's/^    //' /tmp/run-log-readme.md
+      blob="$(jq -n --rawfile c /tmp/run-log-readme.md '{content: $c, encoding: "utf-8"}' \
+        | gh api -X POST "repos/${repo}/git/blobs" --input - --jq .sha)" || return 1
+      tree="$(jq -n --arg b "$blob" '{tree: [{path: "README.md", mode: "100644", type: "blob", sha: $b}]}' \
+        | gh api -X POST "repos/${repo}/git/trees" --input - --jq .sha)" || return 1
+      commit="$(jq -n --arg t "$tree" '{message: "run log: start", tree: $t, parents: []}' \
+        | gh api -X POST "repos/${repo}/git/commits" --input - --jq .sha)" || return 1
+      jq -n --arg r "refs/heads/${branch}" --arg s "$commit" '{ref: $r, sha: $s}' \
+        | gh api -X POST "repos/${repo}/git/refs" --input - --silent
+    }
+
+    # run_log_append <day yyyy-mm-dd> <file with entries>: adds the entries whose uid is not in that day's file yet.
+    # Retries when someone else changed the file in between (409/422 on the sha) or GitHub fails.
+    run_log_append() {
+      local day="$1" lines="$2" repo="$RUN_LOG_REPO" branch="$RUN_LOG_BRANCH" path sha attempt new
+      path="runs/${day:0:4}/${day:5:2}/${day}.jsonl"
+      for attempt in 1 2 3 4 5; do
+        [ "$attempt" -gt 1 ] && sleep $((attempt * 5))
+        if gh api "repos/${repo}/contents/${path}?ref=${branch}" > /tmp/run-log-meta.json 2>/tmp/run-log-err; then
+          sha="$(jq -r .sha /tmp/run-log-meta.json)"
+          gh api -H 'Accept: application/vnd.github.raw' "repos/${repo}/contents/${path}?ref=${branch}" > /tmp/run-log-old.jsonl \
+            2>/tmp/run-log-err || { cat /tmp/run-log-err >&2; continue; }
+        elif grep -q 'HTTP 404' /tmp/run-log-err; then
+          sha=""; : > /tmp/run-log-old.jsonl
+        else
+          cat /tmp/run-log-err >&2; continue
+        fi
+        jq -R -r 'fromjson? | .uid // empty' /tmp/run-log-old.jsonl > /tmp/run-log-uids.txt
+        jq -c --rawfile seen /tmp/run-log-uids.txt '. as $e | select(($seen | split("\n") | index($e.uid)) == null)' "$lines" \
+          > /tmp/run-log-new.jsonl
+        new="$(wc -l < /tmp/run-log-new.jsonl)"
+        [ "$new" -gt 0 ] || { echo "run log: ${path} already has these runs"; return 0; }
+        { cat /tmp/run-log-old.jsonl; [ -s /tmp/run-log-old.jsonl ] && [ -n "$(tail -c 1 /tmp/run-log-old.jsonl)" ] && echo;
+          cat /tmp/run-log-new.jsonl; } | base64 -w 0 > /tmp/run-log-content.b64
+        jq -n --arg m "run log: ${new} run(s) finished ${day}" --arg b "$branch" --arg s "$sha" --rawfile c /tmp/run-log-content.b64 \
+          '{message: $m, branch: $b, content: $c} + (if $s != "" then {sha: $s} else {} end)' > /tmp/run-log-body.json
+        if gh api -X PUT "repos/${repo}/contents/${path}" --input /tmp/run-log-body.json --silent 2>/tmp/run-log-err; then
+          echo "run log: ${new} run(s) added to ${path}"; return 0
+        fi
+        echo "run log: writing ${path} failed (attempt ${attempt}): $(head -c 300 /tmp/run-log-err)" >&2
+      done
+      return 1
     }

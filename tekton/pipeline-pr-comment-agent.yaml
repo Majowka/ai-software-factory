@@ -716,7 +716,9 @@ spec:
                 git commit -m "$COMMIT_MSG" -m "Refs #${PR_NUMBER}"
                 # A plain push: when someone pushed to the branch during the run it is rejected as non-fast-forward.
                 # The factory never force-pushes or rewrites the history of a pull request branch.
-                if ! git push origin "HEAD:refs/heads/${BRANCH}"; then
+                if git push origin "HEAD:refs/heads/${BRANCH}"; then
+                  git rev-parse HEAD > /workspace/out/pushed || true  # for the run log (record-run)
+                else
                   { printf ':warning: **Not pushed.** The branch `%s` got new commits during the run (the agent started from `%s`), and the agent never force-pushes. Comment again to run on the new head.\n\n' \
                       "$BRANCH" "$(cut -c1-7 /workspace/start-sha 2>/dev/null || echo '?')"
                     cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.np.md
@@ -764,3 +766,10 @@ spec:
           value: $(context.pipelineRun.name)
         - name: namespace
           value: $(context.pipelineRun.namespace)
+    # Always: what the agents did (engines, fallbacks, times) and the PR, for the run log kept by run-pruner
+    - name: record-run
+      taskRef:
+        name: record-run
+      workspaces:
+        - name: work
+          workspace: work
