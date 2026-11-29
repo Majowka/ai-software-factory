@@ -573,6 +573,8 @@ spec:
                   --title "$PR_TITLE" \
                   --body-file /workspace/out/pr-body.md)"
                 echo "Created PR: $PR_URL"
+              # Link for the status comment on the issue (run-note.sh, run-status Deployment)
+              ( source /config/run-note.sh && run_note pr-url "$PR_URL${DRAFT_FLAG:+ (draft)}" ) || true
 
                 # Merge automatically once branch protection is satisfied (required review and checks); never fails the pipeline
                 if [ -n "$DRAFT_FLAG" ]; then

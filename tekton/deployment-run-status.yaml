@@ -1,0 +1,75 @@
+# One status comment per issue / pull request, edited while the factory works on it: which stage the run is in (start,
+# plan, implementation, verify, pull request), the engine of each agent task and its fallback, what the step does right
+# now (waiting for an LLM slot, build attempt, self-review), the link to the pull request, and where a failed run
+# stopped. Script and renderer: ConfigMap run-status (agents/run-status). The steps leave their notes with run-note.sh
+# (agent-config). Holds the GitHub App key, like the publish steps; the agent steps still get no GitHub credentials.
+# STATUS_PIPELINES: the pipelines that get a status comment (pr-review-agent posts one review, requirements-agent runs
+# from the scan, so neither is in it). Without this Deployment the runs go on as before, only without the comment.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: run-status
+  namespace: agents
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: run-status
+  template:
+    metadata:
+      labels:
+        app: run-status
+    spec:
+      serviceAccountName: run-status
+      containers:
+        - name: status
+          image: ghcr.io/majowka/factory-agent:latest
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 256Mi
+          env:
+            - name: POLL_SECONDS
+              value: "20"
+            - name: STATUS_PIPELINES
+              value: issue-agent issue-comment-agent pr-comment-agent
+            - name: HOME
+              value: /tmp
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: GITHUB_APP_ID
+              valueFrom:
+                secretKeyRef:
+                  name: github-app
+                  key: app-id
+            - name: GITHUB_APP_INSTALLATION_ID
+              valueFrom:
+                secretKeyRef:
+                  name: github-app
+                  key: installation-id
+            - name: GITHUB_APP_PRIVATE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: github-app
+                  key: private-key.pem
+          command: [bash, /run-status/run-status.sh]
+          volumeMounts:
+            - name: run-status
+              mountPath: /run-status
+              readOnly: true
+            - name: config
+              mountPath: /config
+              readOnly: true
+      volumes:
+        - name: run-status
+          configMap:
+            name: run-status
+        - name: config
+          configMap:
+            name: agent-config

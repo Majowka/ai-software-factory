@@ -111,6 +111,7 @@ official logos.
 │   ├── eventlistener-new-issue.yaml     the single EventListener with four triggers and their filters
 │   ├── cronjob-requirements-scan.yaml   hourly scan of `requirements` issues (section 6.9)
 │   ├── cronjob-run-pruner.yaml          deletes finished runs with their pods and PVCs (section 6.11)
+│   ├── deployment-run-status.yaml       keeps the status comment of each issue / PR up to date (section 6.13)
 │   ├── resourcequota-agents.yaml        optional cap on parallel runs
 │   └── serviceaccount-*, role*-*        service accounts and RBAC of the listener, the scan and the pruner
 ├── deploy/
@@ -749,6 +750,43 @@ OpenCode retries a 429 by itself (it shows only in `$HOME/.local/share/opencode/
 busy runs spend half their time waiting. When OpenCode still exits on the provider's rate limit (HTTP 429, too many requests, overloaded), `agent-run.sh` runs
 the task again up to `LLM_RATE_RETRIES` (4) times, waiting `LLM_RATE_BACKOFF` (30) seconds, doubled every time, plus
 jitter, as long as the task's time limit allows. All these values are in `routing.env`.
+
+### 6.13 Status comment on the issue or pull request
+
+While a run of `issue-agent`, `issue-comment-agent` or `pr-comment-agent` goes on, the issue or pull request has one
+comment of the factory that says where the run is, edited in place instead of new comments:
+
+| | Stage | Details |
+|---|---|---|
+| :white_check_mark: | Plan | claude opus · 4 min |
+| :hourglass_flowing_sand: | Implementation | opencode deepseek-v4.1-flash (fallback from claude opus: usage limit or refused) · running 12 min · _implement: waiting for a free opencode slot (8/8 busy, 2 ahead)_ |
+| :white_circle: | Verify | |
+| :white_circle: | Pull request | |
+
+The stages are Start, Plan, Implementation, Verify and Pull request (`pr-comment-agent`: Push and reply). For each one
+the comment shows the engine of its agent tasks (with the fallback and how many fix attempts ran), how long it took,
+what the step is doing right now (waiting for an LLM slot, a build attempt, the self-review, a rate-limit retry), the
+result of the build verification and the link to the pull request. A failed run shows the stage where it stopped, the
+reason Tekton gives (exit code, timeout, eviction) and the `tkn` command for its logs. The failure comment of
+`report-failure` is still posted as before, so a failure still notifies.
+
+Two parts, no AI:
+
+- **Run notes.** The steps write what Tekton cannot know into a `Lease` per step pod, `run-note-<pod>`, as annotations
+  (`run-note.sh` in `agent-config`, sourced by `agent-run.sh`, `llm-slot.sh`, `verify-build` and the publish steps;
+  the `pipeline` service account may `patch` Leases for it). It never stops a run: without the API it does nothing.
+  The agent steps still get no GitHub credentials.
+- **The `run-status` Deployment** (`tekton/deployment-run-status.yaml`, script and renderer in the `run-status`
+  ConfigMap built from `agents/run-status/`). Every `POLL_SECONDS` (20) it reads the PipelineRuns, TaskRuns and run
+  notes, renders the comment of every issue / PR with a run (`render.jq`) and edits the comment of a bot that starts
+  with `<!-- ai-factory:run-status -->`, or creates one. It writes only when the text changes (about once a minute
+  while a run goes on), shows a run only once its `authorize` task succeeded (a comment from someone without write
+  access gets no answer), writes a finished run once more with its result, and creates no comment for a run that
+  ended before it saw it. Several runs on one issue share the comment: every active run and the newest finished one.
+  It deletes the notes of pods that are gone and restarts itself when its ConfigMap changes.
+  `STATUS_PIPELINES` lists the pipelines that get the comment.
+
+`agents/tests/run-status-render-test.sh` checks the renderer on a fixed set of runs.
 
 ## 7. Connect GitHub to the cluster
 

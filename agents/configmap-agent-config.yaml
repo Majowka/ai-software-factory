@@ -146,6 +146,35 @@ data:
     # On HTTP 429 / overload from the provider: how many times a task runs again, and the first wait in seconds (doubles)
     LLM_RATE_RETRIES=4
     LLM_RATE_BACKOFF=30
+  # Notes for the status comment on the issue / PR (Deployment run-status): source it, then
+  # run_note <key> <value> [<key> <value> ...]. Sets the annotations ai-factory/<key> on the Lease run-note-<pod> of the
+  # step's pod (service account `pipeline`, Role llm-slots). Keys: activity (what the step does now), engine-<task>,
+  # calls-<task>, verify (result of verify-build), pr-url. Fail-open and quiet: a note never stops or slows a run.
+  run-note.sh: |
+    run_note() {
+      local sa="${RUN_NOTE_SA_DIR:-/var/run/secrets/kubernetes.io/serviceaccount}" pod="${HOSTNAME:-}" url patch code out
+      [ -r "$sa/token" ] && [ -n "$pod" ] && command -v jq >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 || return 0
+      url="https://${KUBERNETES_SERVICE_HOST:-kubernetes.default.svc}:${KUBERNETES_SERVICE_PORT:-443}/apis/coordination.k8s.io/v1/namespaces/$(cat "$sa/namespace")/leases"
+      patch="$(jq -cn --args '[$ARGS.positional | _nwise(2) | {key: ("ai-factory/" + .[0]), value: ((.[1] // "") | .[0:1000])}]
+        | from_entries | . + {"ai-factory/updated": (now | todate)} | {metadata: {annotations: .}}' "$@" 2>/dev/null)" || return 0
+      out="$(mktemp)" || return 0
+      code="$(curl -sS -o "$out" -w '%{http_code}' -X PATCH --max-time 10 --cacert "$sa/ca.crt" -H "Authorization: Bearer $(cat "$sa/token")" \
+        -H 'Content-Type: application/merge-patch+json' --data "$patch" "${url}/run-note-${pod}" 2>/dev/null || echo 000)"
+      if [ "$code" = 404 ]; then
+        curl -sS -o "$out" -X POST --max-time 10 --cacert "$sa/ca.crt" -H "Authorization: Bearer $(cat "$sa/token")" \
+          -H 'Content-Type: application/json' --data "$(jq -c --arg n "run-note-${pod}" --arg p "$pod" \
+            '{apiVersion: "coordination.k8s.io/v1", kind: "Lease", spec: {},
+              metadata: {name: $n, labels: {"ai-factory/run-note": "true"}, annotations: (.metadata.annotations + {"ai-factory/pod": $p})}}' <<<"$patch")" \
+          "$url" >/dev/null 2>&1 || true
+      fi
+      rm -f "$out"
+      return 0
+    }
+    # run_note_count <task>: how many times this container ran the agent task (calls-<task>)
+    run_note_count() {
+      local f="${TMPDIR:-/tmp}/run-note-calls-$1" n
+      n=$(( $(cat "$f" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$f" 2>/dev/null; echo "$n"
+    }
   # Runs one agent task with the engine chosen in routing.env: agent-run.sh <task> <timeout> <log file> <prompt>.
   # Returns the engine's exit code (124 on timeout). Credentials come from the environment of the step:
   # OPENCODE_API_KEY (secret opencode-go) and CLAUDE_CODE_OAUTH_TOKEN (secret claude-code-oauth).
@@ -174,6 +203,11 @@ data:
       if [ -n "$label" ]; then engine="${label#*:}"; echo "Engine from label ${label}" | tee -a "$log"; fi
     fi
     mkdir -p "$(dirname "$log")"
+    # Notes for the status comment on the issue / PR (run-note.sh, read by the run-status Deployment)
+    run_note() { :; }; run_note_count() { echo 1; }
+    [ -f /config/run-note.sh ] && source /config/run-note.sh
+    t_note="$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')"
+    calls="$(run_note_count "$t_note")"
     # At most LLM_SLOTS_<ENGINE> tasks talk to one engine at a time; the rest wait in a FIFO queue (llm-slot.sh).
     # Waiting in the queue does not count against the task's timeout.
     llm_slot_acquire() { :; }; llm_slot_release() { :; }
@@ -191,6 +225,8 @@ data:
       deadline=$(( $(date +%s) + $(secs "$limit") ))
       while :; do
         echo "=== ${task}: opencode ${model}${variant:+ (variant ${variant})}${1:+ $1}$([ "$attempt" -gt 0 ] && echo " (retry ${attempt})") ===" | tee -a "$log"
+        run_note activity "${t_note}: opencode ${model##*/}$([ "$attempt" -gt 0 ] && echo " (retry ${attempt} after a rate limit)")" \
+          "engine-${t_note}" "opencode ${model##*/}${variant:+ (${variant})}${1:+ $1}" "calls-${t_note}" "$calls"
         left=$(( deadline - $(date +%s) )); [ "$left" -gt 0 ] || left=1
         out="$(mktemp)"
         OPENCODE_CONFIG=/config/opencode.json timeout "$left" opencode run ${model:+-m "$model"} ${variant:+--variant "$variant"} \
@@ -202,6 +238,7 @@ data:
           wait=$(( ${LLM_RATE_BACKOFF:-30} * (1 << (attempt - 1)) + RANDOM % 15 ))
           if [ $(( $(date +%s) + wait + 60 )) -lt "$deadline" ]; then
             echo "opencode hit the provider's rate limit (exit ${rc}): retry ${attempt} in ${wait}s" | tee -a "$log"
+            run_note activity "${t_note}: opencode rate limit, retry ${attempt} in ${wait}s"
             rm -f "$out"; sleep "$wait"; continue
           fi
         fi
@@ -221,6 +258,7 @@ data:
           model="$(pick CLAUDE_MODEL sonnet)"
           llm_slot_acquire claude "$log"
           echo "=== ${task}: claude ${model}${bug:+ (bug)} ===" | tee -a "$log"
+          run_note activity "${t_note}: claude ${model}" "engine-${t_note}" "claude ${model}" "calls-${t_note}" "$calls"
           out="$(mktemp)"
           timeout "$limit" claude -p "$prompt" --model "$model" --settings /config/claude-settings.json \
             --output-format text 2>&1 | tee -a "$log" "$out"
@@ -231,7 +269,7 @@ data:
           limit_re='usage limit|rate[ _-]?limit|limit reached|hit your limit|limit will reset|API Error: (401|403|429|529)|overloaded|authentication_error|invalid (api key|bearer token)|OAuth token (has )?(expired|revoked)|credit balance'
           if [ "$rc" -ne 124 ] && { [ "$rc" -ne 0 ] || [ "$(wc -c < "$out")" -lt 500 ]; } && grep -qiE "$limit_re" "$out"; then
             echo "Claude Code hit a usage/rate limit or was refused (exit ${rc}): falling back to OpenCode" | tee -a "$log"
-            run_opencode "(fallback from claude)"
+            run_opencode "(fallback from claude ${model}: usage limit or refused)"
           fi
           rm -f "$out"
         fi ;;
@@ -239,6 +277,9 @@ data:
         echo "Unknown engine '${engine}' for task ${task} (routing.env)" | tee -a "$log"; rc=2 ;;
     esac
     [ "$rc" -eq 0 ] || echo "${engine} exited with ${rc} (timeout or error)" | tee -a "$log"
+    if [ "$rc" -eq 124 ]; then run_note activity "${t_note}: hit its ${limit} time limit"
+    elif [ "$rc" -ne 0 ]; then run_note activity "${t_note}: engine exited with ${rc}"
+    else run_note activity ""; fi
     # Engine that actually ran each task (after a fallback too), for the pull request description
     if [ -n "${used:-}" ] && [ -d /workspace/out ]; then
       printf '%s %s\n' "$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')" "$used" >> /workspace/out/engines.txt 2>/dev/null || true
@@ -365,6 +406,9 @@ data:
         if [ $(( $(date +%s) - last_note )) -ge 60 ]; then
           last_note="$(date +%s)"
           echo "LLM slots: waiting for ${engine} ($(wc -w <<< "$busy")/${max} busy, ${pos} ahead in the queue, $(( last_note - start ))s so far)" | tee -a "$log"
+          if declare -F run_note >/dev/null; then
+            run_note activity "${t_note:-agent}: waiting for a free ${engine} slot ($(wc -w <<< "$busy")/${max} busy, ${pos} ahead)"
+          fi
         fi
         sleep $(( 4 + RANDOM % 4 ))
       done
