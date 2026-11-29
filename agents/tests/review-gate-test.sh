@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+# Tests of the independent review before auto-merge (agents/configmap-agent-config.yaml):
+#   review-cite.sh   remarks must quote the line they point to, an unverified blocker counts as major
+#   review-publish.sh  REVIEW_MODE=auto: auto-merge on without a blocker, off + one fix round (event) with a blocker, hold after
+#   review-gate.sh   auto_merge_gate asks for the review on the other engine, AUTO_REVIEW=0 enables auto-merge right away
+# gh and curl are stubs: they log their calls and answer from fixtures. Needs bash, jq, awk, openssl, python3 (PyYAML).
+set -uo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+tmp="$(mktemp -d)"; trap "rm -rf \"$tmp\"" EXIT; [ -n "${KEEP:-}" ] && trap - EXIT
+fails=0
+ok() { echo "ok   $1"; }
+bad() { echo "FAIL $1"; fails=$((fails + 1)); }
+check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+
+# The scripts, as the ConfigMap mounts them
+export AGENT_CONFIG_DIR="$tmp/config"; mkdir -p "$AGENT_CONFIG_DIR"
+python3 - "$repo_root/agents/configmap-agent-config.yaml" "$AGENT_CONFIG_DIR" <<'EOF'
+import sys, yaml
+data = yaml.safe_load(open(sys.argv[1]))["data"]
+for key in ("review-cite.sh", "review-publish.sh", "review-gate.sh", "factory-event.sh", "review.env"):
+    open(f"{sys.argv[2]}/{key}", "w").write(data[key])
+EOF
+
+# Stubs: gh answers from $FIX (paths with / replaced by _), applying --jq / -q with the real jq; curl takes the event
+mkdir -p "$tmp/bin"
+cat > "$tmp/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "gh $*" >> "$FIX/calls.log"
+jqx=""; path=""; method=GET; input=""; args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  case "${args[i]}" in
+    --jq|-q) jqx="${args[i+1]}"; i=$((i + 1)) ;;
+    -X) method="${args[i+1]}"; i=$((i + 1)) ;;
+    --input) input="${args[i+1]}"; i=$((i + 1)) ;;
+    --repo|--json|-f|--body|--body-file|--match-head-commit) i=$((i + 1)) ;;
+    repos/*) [ -n "$path" ] || path="${args[i]%%\?*}" ;;
+  esac
+done
+if [ "$1" = pr ]; then
+  case "$2" in
+    view) f="$FIX/prview.json" ;;
+    merge) exit "${GH_MERGE_RC:-0}" ;;
+    comment) exit 0 ;;
+  esac
+else
+  key="$(printf '%s' "$method $path" | tr ' /' '__')"
+  if [ "$input" = - ]; then n=$(ls "$FIX" | grep -c '^posted-'); cat > "$FIX/posted-$n-$key.json"; fi
+  f="$FIX/$key.json"
+fi
+[ -f "$f" ] || { [ "$method" = GET ] && f=/dev/null || { echo '{}'; exit 0; }; echo '[]' > "$FIX/empty.json"; f="$FIX/empty.json"; }
+if [ -n "$jqx" ]; then jq -r "$jqx" "$f"; else cat "$f"; fi
+EOF
+cat > "$tmp/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+type=""; sig=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -H) case "$2" in "X-GitHub-Event: "*) type="${2#*: }" ;; "X-Hub-Signature-256: "*) sig="${2#*: }" ;; esac; shift ;;
+  esac
+  shift
+done
+cat > "$FIX/event-$type.json"; printf '%s' "$sig" > "$FIX/event-$type.sig"
+printf 202
+EOF
+chmod +x "$tmp/bin/gh" "$tmp/bin/curl"
+export PATH="$tmp/bin:$PATH" FACTORY_WEBHOOK_SECRET=test-secret REPO_FULL_NAME=Majowka/demo PR_NUMBER=7 COMMENT_AUTHOR='klaudiuszai[bot]'
+
+# A reviewed checkout and its diff
+w="$tmp/w"; mkdir -p "$w/out" "$w/repo/src"
+printf 'def total(items):\n    s = 0\n    for i in items:\n        s += i.price\n    return s\n' > "$w/repo/src/orders.py"
+cat > "$w/pr.diff" <<'EOF'
+diff --git a/src/orders.py b/src/orders.py
+--- /dev/null
++++ b/src/orders.py
+@@ -0,0 +1,5 @@
++def total(items):
++    s = 0
++    for i in items:
++        s += i.price
++    return s
+EOF
+HEAD_SHA=0123456789abcdef0123456789abcdef01234567
+printf '%s' "$HEAD_SHA" > "$w/head-sha"; echo "claude sonnet" > "$w/review-engine"
+printf '### Summary\nx\n\n### Remarks\n1. y\n' > "$w/out/review.md"
+export REVIEW_WORKDIR="$w"
+
+# --- review-cite.sh ---
+cat > "$tmp/raw.json" <<'EOF'
+{"verdict": "request_changes", "findings": [
+  {"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "exact"},
+  {"severity": "major", "path": "src/orders.py", "line": 1, "quote": "+        s  +=   i.price", "body": "moved, diff marker"},
+  {"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s -= i.price", "body": "wrong quote"},
+  {"severity": "blocker", "path": "../../etc/passwd", "line": 1, "quote": "root:x:0", "body": "traversal"},
+  {"severity": "minor", "path": "src/orders.py", "line": 2, "quote": "", "body": "no quote"}]}
+EOF
+bash "$AGENT_CONFIG_DIR/review-cite.sh" "$tmp/raw.json" "$w/repo" > "$tmp/cited.json"
+check "cite: exact quote verified, blocker kept" '[ "$(jq -r ".findings[0] | \"\(.verified) \(.severity) \(.line)\"" "$tmp/cited.json")" = "true blocker 4" ]'
+check "cite: quote 3 lines away, whitespace and + ignored, line moved" '[ "$(jq -r ".findings[1] | \"\(.verified) \(.line)\"" "$tmp/cited.json")" = "true 4" ]'
+check "cite: wrong quote demotes the blocker" '[ "$(jq -r ".findings[2] | \"\(.verified) \(.severity)\"" "$tmp/cited.json")" = "false major" ] && jq -r ".findings[2].body" "$tmp/cited.json" | grep -q "^_Unverified"'
+check "cite: path outside the checkout is unverified" '[ "$(jq -r ".findings[3] | \"\(.verified) \(.severity)\"" "$tmp/cited.json")" = "false major" ]'
+check "cite: no quote is unverified" '[ "$(jq -r ".findings[4].verified" "$tmp/cited.json")" = "false" ]'
+check "cite: verdict kept" '[ "$(jq -r .verdict "$tmp/cited.json")" = request_changes ]'
+
+# --- review-publish.sh, mode auto ---
+new_fix() { export FIX="$tmp/fix-$1"; rm -rf "$FIX"; mkdir -p "$FIX"
+  jq -n --arg h "$HEAD_SHA" '{state: "OPEN", isDraft: false, headRefOid: $h, baseRefName: "master", title: "feat: totals"}' > "$FIX/prview.json"
+  echo '{"id": 555, "html_url": "https://github.com/Majowka/demo/pull/7#pullrequestreview-555"}' > "$FIX/POST_repos_Majowka_demo_pulls_7_reviews.json"; }
+publish() { REVIEW_MODE="$1" IMPLEMENT_ENGINE=opencode REVIEW_CONFIG="$AGENT_CONFIG_DIR/review.env" bash "$AGENT_CONFIG_DIR/review-publish.sh" > "$FIX/out.log" 2>&1; }
+posted_body() { jq -r .body "$FIX"/posted-*POST_repos_Majowka_demo_pulls_7_reviews.json; }
+
+new_fix clean
+echo '{"verdict": "approve", "findings": [{"severity": "minor", "path": "src/orders.py", "line": 2, "quote": "s = 0", "body": "name"}]}' > "$w/out/review.json"
+publish auto
+check "auto, no blocker: auto-merge pinned to the reviewed commit" 'grep -q "pr merge 7 --repo Majowka/demo --auto --merge --match-head-commit $HEAD_SHA" "$FIX/calls.log"'
+check "auto, no blocker: review says auto-merge is on" 'posted_body | grep -q "Auto-merge:\*\* turned on"'
+check "auto, no blocker: no fix round" '[ ! -f "$FIX/event-factory_review_fix.json" ]'
+check "auto: header names both engines" 'posted_body | grep -q "reviewed by claude sonnet .*written by opencode"'
+
+new_fix moved
+jq '.headRefOid = "ffff"' "$FIX/prview.json" > "$FIX/p" && mv "$FIX/p" "$FIX/prview.json"
+publish auto
+check "auto, head moved after the review: no auto-merge" '! grep -q -- "--auto" "$FIX/calls.log"'
+
+new_fix blocker
+echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "price can be None"}]}' > "$w/out/review.json"
+publish auto
+check "auto, blocker: review requests changes" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = REQUEST_CHANGES ]'
+check "auto, blocker: auto-merge disabled" 'grep -q "pr merge 7 --repo Majowka/demo --disable-auto" "$FIX/calls.log" && ! grep -q -- "--auto --merge" "$FIX/calls.log"'
+check "auto, blocker: fix round event sent, signed" '[ "$(jq -r .review.id "$FIX/event-factory_review_fix.json")" = 555 ] && [ "$(cat "$FIX/event-factory_review_fix.sig")" = "sha256=$(openssl dgst -sha256 -hmac test-secret < "$FIX/event-factory_review_fix.json" | sed "s/^.* //")" ]'
+check "auto, blocker: fix round asks @ai fix with the review link" 'jq -r .comment_body "$FIX/event-factory_review_fix.json" | grep -q "^@ai fix the blocker remarks of the independent review https://github.com/Majowka/demo/pull/7#pullrequestreview-555 (automatic round 1 of 1)"'
+check "auto, blocker: review carries the fix marker" 'posted_body | grep -q "factory:auto-review-fix"'
+
+new_fix used-up
+printf '[{"user": {"type": "Bot"}, "body": "<!-- factory:auto-review-fix --> old"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_reviews.json"
+publish auto
+check "auto, blocker after the fix round: hold, no new round" '[ ! -f "$FIX/event-factory_review_fix.json" ] && posted_body | grep -q "fix rounds (1) are used up"'
+
+new_fix unverified
+echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s -= i.price", "body": "invented"}]}' > "$w/out/review.json"
+publish auto
+check "auto, blocker with a wrong quote cannot block: auto-merge on" 'grep -q -- "--auto --merge" "$FIX/calls.log" && [ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ]'
+
+new_fix invalid
+echo 'not json' > "$w/out/review.json"
+publish auto
+check "auto, no valid review.json: hold" '! grep -q -- "--auto --merge" "$FIX/calls.log" && posted_body | grep -q "no valid list of remarks"'
+
+new_fix manual
+echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "x"}]}' > "$w/out/review.json"
+publish comment
+check "@ai review: no auto-merge change, no fix round" '! grep -q "pr merge" "$FIX/calls.log" && [ ! -f "$FIX/event-factory_review_fix.json" ] && posted_body | grep -q "Requested by @"'
+
+# --- review-gate.sh ---
+export REVIEW_GATE_OUT="$tmp/gate"; mkdir -p "$REVIEW_GATE_OUT"
+printf 'plan claude opus\nimplement opencode opencode-go/deepseek-v4.1-flash\nreview opencode x\n' > "$REVIEW_GATE_OUT/engines.txt"
+new_fix gate
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
+check "gate: opencode implementation is reviewed by claude" '[ "$(jq -r .review_engine "$FIX/event-factory_review.json")" = claude ] && [ "$(jq -r .implement_engine "$FIX/event-factory_review.json")" = opencode ]'
+check "gate: event names PR and head" '[ "$(jq -r ".pull_request | \"\(.number) \(.head_short)\"" "$FIX/event-factory_review.json")" = "7 0123456789ab" ]'
+check "gate: auto-merge not enabled yet" '! grep -q "pr merge" "$FIX/calls.log"'
+check "gate: issue summary says it waits for the review" 'grep -q "waits for an independent review" "$REVIEW_GATE_OUT/summary.md"'
+
+printf 'implement claude sonnet\n' > "$REVIEW_GATE_OUT/engines.txt"
+new_fix gate-claude
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
+check "gate: claude implementation is reviewed by opencode" '[ "$(jq -r .review_engine "$FIX/event-factory_review.json")" = opencode ]'
+
+new_fix gate-off
+sed -i 's/^AUTO_REVIEW=1/AUTO_REVIEW=0/' "$AGENT_CONFIG_DIR/review.env"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
+check "gate: AUTO_REVIEW=0 enables auto-merge right away" 'grep -q "pr merge https://github.com/Majowka/demo/pull/7 --auto --merge" "$FIX/calls.log" && [ ! -f "$FIX/event-factory_review.json" ]'
+sed -i 's/^AUTO_REVIEW=0/AUTO_REVIEW=1/' "$AGENT_CONFIG_DIR/review.env"
+
+new_fix gate-nosecret
+( unset FACTORY_WEBHOOK_SECRET; source "$AGENT_CONFIG_DIR/review-gate.sh"; set -euo pipefail; auto_merge_gate https://github.com/Majowka/demo/pull/7; echo survived ) > "$FIX/out.log" 2>&1
+check "gate: no secret: auto-merge off, step goes on" 'grep -q survived "$FIX/out.log" && ! grep -q "pr merge" "$FIX/calls.log" && tail -n 2 "$REVIEW_GATE_OUT/summary.md" | grep -q "Auto-merge is off"'
+
+if [ "$fails" -gt 0 ]; then echo "$fails test(s) failed"; exit 1; fi
+echo "all tests passed"

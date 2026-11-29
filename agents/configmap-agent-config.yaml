@@ -1041,25 +1041,42 @@ data:
   # may APPROVE a pull request (verdict approve, no blocker or major remark, no failed check). Empty by default: with
   # branch protection that counts the App's approval, the factory could otherwise unblock the merge of its own code.
   # Blockers always request changes; everything else is a comment.
+  # AUTO_REVIEW=1: independent review before auto-merge. A pull request that issue-agent or issue-comment-agent would put on
+  # auto-merge gets a pr-review-agent run first (mode auto, review-gate.sh): on the other engine than the one that
+  # implemented it (AUTO_REVIEW_ENGINE_FOR_<ENGINE>), on a fresh clone of the pushed branch, with only the linked issue as
+  # context (no PR description, plan or agent notes). Auto-merge is enabled only when the review has no remark of a
+  # severity in AUTO_REVIEW_BLOCKING; otherwise it stays off and the review starts at most AUTO_REVIEW_FIX_ROUNDS
+  # pr-comment-agent rounds on the PR, after which a person merges. AUTO_REVIEW=0: auto-merge right away, as before.
   review.env: |
     REVIEW_APPROVE_REPOS=""
+    AUTO_REVIEW=1
+    AUTO_REVIEW_BLOCKING="blocker"
+    AUTO_REVIEW_FIX_ROUNDS=1
+    AUTO_REVIEW_ENGINE_FOR_OPENCODE=claude
+    AUTO_REVIEW_ENGINE_FOR_CLAUDE=opencode
   # Posts the review of pr-review-agent (publish step): review-publish.sh. Reads /workspace/out/review.md (report) and
   # /workspace/out/review.json (verdict and findings of the code-review skill), pr.diff, head-sha, ci-failures.md.
   # One GitHub review: inline comments on the diff lines of the findings (the others go to the body), REQUEST_CHANGES with
   # a blocker, APPROVE only where review.env allows it and all checks are green right now, else COMMENT. Falls back to a comment / no inline comments when
   # GitHub refuses (no verdict on the App's own PR, a line outside the diff), as a last resort to a plain PR comment. Then supersedes the earlier factory reviews
   # of the PR: dismisses their verdict, folds their body and hides their inline comments as outdated. Needs GH_TOKEN.
+  # Every finding is checked against the checkout in /workspace/repo first (review-cite.sh): one whose quote is not found
+  # there is marked unverified and cannot block. REVIEW_MODE=auto (independent review before auto-merge, review-gate.sh):
+  # no blocking remark → auto-merge on, pinned to the reviewed commit; blocking remarks → auto-merge off and, while the PR
+  # has had fewer than AUTO_REVIEW_FIX_ROUNDS such rounds, one pr-comment-agent round (event factory_review_fix).
   review-publish.sh: |
     #!/usr/bin/env bash
     set -euo pipefail
     w="${REVIEW_WORKDIR:-/workspace}"
     cfg="${REVIEW_CONFIG:-/config/review.env}"
-    REVIEW_APPROVE_REPOS=""
+    REVIEW_APPROVE_REPOS=""; AUTO_REVIEW_BLOCKING="blocker"; AUTO_REVIEW_FIX_ROUNDS=1
     # shellcheck disable=SC1090
     [ -f "$cfg" ] && . "$cfg"
+    MODE="${REVIEW_MODE:-comment}"; IMPL="${IMPLEMENT_ENGINE:-}"
     HEAD="$(cat "$w/head-sha")"
     ENGINE="$(cat "$w/review-engine" 2>/dev/null || true)"; ENGINE="${ENGINE:-unknown}"
     MARKER='<!-- factory:review -->'
+    FIX_MARKER='<!-- factory:auto-review-fix -->'
 
     # Lines of the head version a comment can sit on: added and context lines of the hunks of pr.diff ("path<TAB>line")
     awk '
@@ -1098,8 +1115,16 @@ data:
            | {severity: (.severity | ascii_downcase),
               path: ((.path // .file // "") | tostring | sub("^(\\./|b/)"; "")),
               line: ((.line // 0) | tonumber? // 0),
-              body: (.body // .message)}
-           | .inline = ($lines[0][(.path + ":" + (.line | tostring))] == true)]}' "$w/out/review.json" > "$w/findings.json"
+              quote: ((.quote // "") | tostring),
+              body: (.body // .message)}]}' "$w/out/review.json" > "$w/findings.raw.json"
+      # Remarks must quote the line they point to in the reviewed checkout; the rest is marked and cannot block
+      bash "${AGENT_CONFIG_DIR:-/config}/review-cite.sh" "$w/findings.raw.json" "$w/repo" > "$w/findings.cited.json" \
+        && jq -e '.findings | type == "array"' "$w/findings.cited.json" >/dev/null 2>&1 \
+        || { echo "Citation check failed; every remark counts as unverified"; jq '.findings |= map(.verified = false
+          | if .severity == "blocker" then .severity = "major" else . end)' "$w/findings.raw.json" > "$w/findings.cited.json"; }
+      jq --slurpfile lines "$w/diff-lines.json" '.findings |= map(.inline = ($lines[0][(.path + ":" + (.line | tostring))] == true))' \
+        "$w/findings.cited.json" > "$w/findings.json"
+      echo "Citations: $(jq '[.findings[] | select(.verified)] | length' "$w/findings.json") verified, $(jq '[.findings[] | select(.verified | not)] | length' "$w/findings.json") not"
       STRUCTURED=1
     else
       echo "Missing or invalid /workspace/out/review.json: posting the report as it is, without inline comments"
@@ -1111,6 +1136,33 @@ data:
     VERDICT="$(jq -r .verdict "$w/findings.json")"
     INLINE="$(jq '[.findings[] | select(.inline)] | length' "$w/findings.json")"
     echo "Findings: $(jq '.findings | length' "$w/findings.json") (blocker ${BLOCKERS}, major ${MAJORS}), ${INLINE} on diff lines, verdict ${VERDICT}"
+
+    # Independent review before auto-merge: what happens to the merge (GATE), decided before posting so the review says it.
+    # merge: no blocking remark. fix: blocking remarks, a fix round left. hold: blocking remarks, rounds used up, or no
+    # valid findings file (an unreadable review cannot clear the merge).
+    GATE=""; BLOCKING=0; ROUND=0
+    if [ "$MODE" = auto ]; then
+      BLOCKING="$(jq --arg sev " ${AUTO_REVIEW_BLOCKING} " '[.findings[] | select(.severity as $s | $sev | contains(" \($s) "))] | length' "$w/findings.json")"
+      if [ "$STRUCTURED" != 1 ]; then GATE=hold
+      elif [ "$BLOCKING" -eq 0 ]; then GATE=merge
+      else
+        # Rounds started so far: reviews and comments of the bot with the fix marker (a superseded review keeps it)
+        ROUND="$( { gh api --paginate "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}/reviews?per_page=100" --jq '.[] | select(.user.type == "Bot") | .body'
+          gh api --paginate "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments?per_page=100" --jq '.[] | select(.user.type == "Bot") | .body'
+          } | grep -cF "$FIX_MARKER" || true)"
+        ROUND=$(( ${ROUND:-0} + 1 ))
+        if [ "$ROUND" -le "$AUTO_REVIEW_FIX_ROUNDS" ]; then GATE=fix; else GATE=hold; fi
+      fi
+      echo "Independent review: ${BLOCKING} blocking remark(s) (${AUTO_REVIEW_BLOCKING}), gate ${GATE}"
+    fi
+    gate_text() {
+      case "$GATE" in
+        merge) printf '**Auto-merge:** turned on for commit %s: this independent review found no blocking remark. GitHub merges once branch protection is satisfied.\n\n' "${HEAD:0:7}" ;;
+        fix) printf '%s\n**Auto-merge:** off, %s blocking remark(s). The factory starts one automatic fix round on this pull request (round %s of %s); after it a person reviews and merges.\n\n' "$FIX_MARKER" "$BLOCKING" "$ROUND" "$AUTO_REVIEW_FIX_ROUNDS" ;;
+        hold) if [ "$STRUCTURED" != 1 ]; then printf '**Auto-merge:** off: the review left no valid list of remarks, so it cannot clear the merge. A person decides.\n\n'
+              else printf '**Auto-merge:** off, %s blocking remark(s), and the automatic fix rounds (%s) are used up. A person decides.\n\n' "$BLOCKING" "$AUTO_REVIEW_FIX_ROUNDS"; fi ;;
+      esac
+    }
 
     # Event: blockers request changes; approve only where the repository allows it, with no blocker or major remark and no failed check
     EVENT=COMMENT
@@ -1139,9 +1191,17 @@ data:
         *) if [ "$BLOCKERS" -gt 0 ]; then effect="It found ${BLOCKERS} blocker(s), but GitHub did not accept a review requesting changes here (for example on a pull request of the factory itself), so it is a comment."
            else effect="This review neither approves nor blocks the pull request."; fi ;;
       esac
-      printf '%s\n## Automated review\n\n' "$MARKER"
-      printf '_Requested by @%s. Commit %s, reviewed by %s. Read-only: the factory changed nothing on this branch._ %s\n\n' \
-        "$COMMENT_AUTHOR" "$HEAD" "$ENGINE" "$effect"
+      if [ "$MODE" = auto ]; then
+        printf '%s\n## Independent review before auto-merge\n\n' "$MARKER"
+        printf '_Commit %s, reviewed by %s on a fresh clone, with only the linked issue as context; the code was written by %s.%s Read-only: the factory changed nothing on this branch._ %s\n\n' \
+          "$HEAD" "$ENGINE" "${IMPL:-unknown}" \
+          "$([ -n "$IMPL" ] && [ "${ENGINE%% *}" = "$IMPL" ] && echo " Same engine as the implementation (the other one was not available), so this review is less independent.")" "$effect"
+        gate_text
+      else
+        printf '%s\n## Automated review\n\n' "$MARKER"
+        printf '_Requested by @%s. Commit %s, reviewed by %s. Read-only: the factory changed nothing on this branch._ %s\n\n' \
+          "$COMMENT_AUTHOR" "$HEAD" "$ENGINE" "$effect"
+      fi
       if [ "$STRUCTURED" = 1 ]; then
         awk '/^#+[[:space:]]+Remarks[[:space:]]*$/ { skip = 1; next } skip && /^#+[[:space:]]/ { skip = 0 } !skip' "$w/out/review.md" | head -c 50000
         printf '\n### Remarks\n'
@@ -1151,7 +1211,8 @@ data:
           | ($f | map(select((.inline and $inline == 1) | not))) as $rest
           | (if $n > 0 then "\($n) remark(s) are inline comments on the diff.\n" else "" end)
             + (if ($rest | length) > 0 then
-                 ($rest | to_entries | map("\(.key + 1). **\(.value.severity)** `\(.value.path):\(.value.line)`: \(.value.body)") | join("\n")) + "\n"
+                 ($rest | to_entries | map("\(.key + 1). **\(.value.severity)** `\(.value.path):\(.value.line)`: \(.value.body)"
+                   + (if (.value.quote // "") != "" and .value.verified then "\n   > `\(.value.quote | gsub("`"; "\u02cb"))`" else "" end)) | join("\n")) + "\n"
                elif $n == 0 then "_No remarks._\n" else "" end)' "$w/findings.json" | head -c 15000
       else
         head -c 60000 "$w/out/review.md"
@@ -1168,6 +1229,43 @@ data:
         | gh api -X POST "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}/reviews" --input - > "$w/review-posted.json"
     }
 
+    # Acts on GATE after the review is posted ($1: id for the name of the fix run). Never fails the step: what it could not
+    # do is said in a PR comment, and auto-merge stays off.
+    apply_gate() {
+      local fix_id="$1" now payload
+      [ -n "$GATE" ] || return 0
+      now="$(gh pr view "$PR_NUMBER" --repo "$REPO_FULL_NAME" --json state,isDraft,headRefOid,baseRefName,title 2>/dev/null || echo '{}')"
+      if [ "$GATE" = merge ]; then
+        if [ "$(jq -r .state <<<"$now")" != OPEN ] || [ "$(jq -r .isDraft <<<"$now")" = true ]; then
+          echo "Pull request is no longer open or is a draft: auto-merge not enabled"
+        elif [ "$(jq -r .headRefOid <<<"$now")" != "$HEAD" ]; then
+          echo "New commits since the reviewed ${HEAD}: auto-merge not enabled"
+          gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body "Auto-merge stays off: the branch got new commits after the independent review of \`${HEAD:0:7}\`. Merge by hand or comment \`@ai review\`." >/dev/null || true
+        elif gh pr merge "$PR_NUMBER" --repo "$REPO_FULL_NAME" --auto --merge --match-head-commit "$HEAD"; then
+          echo "auto-merge enabled for ${HEAD}"
+        else
+          echo "auto-merge could not be enabled"
+          gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body "The independent review found no blocker, but auto-merge could not be enabled; merge by hand." >/dev/null || true
+        fi
+        return 0
+      fi
+      # fix / hold: never leave auto-merge on (someone may have turned it on meanwhile)
+      gh pr merge "$PR_NUMBER" --repo "$REPO_FULL_NAME" --disable-auto >/dev/null 2>&1 && echo "auto-merge disabled" || true
+      [ "$GATE" = fix ] || return 0
+      payload="$(jq -cn --arg repo "$REPO_FULL_NAME" --arg n "$PR_NUMBER" --arg id "$fix_id" --arg url "$URL" \
+        --arg title "$(jq -r '.title // ""' <<<"$now")" --arg base "$(jq -r '.baseRefName // "master"' <<<"$now")" \
+        --arg round "$ROUND" --arg max "$AUTO_REVIEW_FIX_ROUNDS" \
+        '{repository: {full_name: $repo, clone_url: "https://github.com/\($repo).git", default_branch: $base},
+          pull_request: {number: ($n | tonumber), title: $title}, review: {id: $id, html_url: $url},
+          comment_body: "@ai fix the blocker remarks of the independent review \($url) (automatic round \($round) of \($max)). Fix every blocker it lists, with a test where the remark asks for one; take the major and minor remarks only when the fix is small and safe. If a blocker is wrong, leave the code and say why in your summary."}')"
+      # shellcheck disable=SC1091
+      if . "${AGENT_CONFIG_DIR:-/config}/factory-event.sh" && factory_event factory_review_fix "$payload"; then
+        echo "fix round ${ROUND} of ${AUTO_REVIEW_FIX_ROUNDS} requested"
+      else
+        gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body "The automatic fix round for the independent review could not be started. Comment \`@ai\` with what to fix, or fix it by hand." >/dev/null || true
+      fi
+    }
+
     # GitHub refuses to approve or request changes on a pull request of the App itself (factory PRs), and a line it does
     # not accept fails the whole review: fall back to a comment, then to a review without inline comments.
     POSTED=""
@@ -1182,13 +1280,16 @@ data:
       echo "GitHub refused every form of the review; posting the report as a PR comment"
       build_body COMMENT 0 > "$w/review-body.md"
       jq -n --rawfile body "$w/review-body.md" '{body: $body}' \
-        | gh api -X POST "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" --input - --jq .html_url
+        | gh api -X POST "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" --input - > "$w/comment-posted.json"
+      URL="$(jq -r .html_url "$w/comment-posted.json")"; echo "Posted the report as a comment: ${URL}"
+      apply_gate "c$(jq -r .id "$w/comment-posted.json")"
       exit 0
     fi
     EVENT="${POSTED% *}"
     URL="$(jq -r .html_url "$w/review-posted.json")"
     NEW_ID="$(jq -r .id "$w/review-posted.json")"
     echo "Posted ${EVENT} review: ${URL}"
+    apply_gate "$NEW_ID"
 
     # Earlier reviews of the factory on this pull request, listed after posting so that an overlapping run is seen too
     gh api --paginate "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}/reviews?per_page=100" \
@@ -1223,6 +1324,105 @@ data:
         || { echo "Could not update review ${id}"; continue; }
       echo "Superseded review ${id} (${state})"
     done
+  # Remarks must quote the code they point to: review-cite.sh <findings.json> <repo dir> prints findings.json with every
+  # finding checked against the checkout of the reviewed commit. A finding passes when its `quote` (one line copied from
+  # the file, whitespace may differ, at least 4 characters) is found on `line` or up to REVIEW_CITE_RADIUS lines around it;
+  # the line is then moved to where the quote is. A finding that fails (no quote, no such file, quote not there) gets
+  # verified=false and is demoted: a blocker becomes major, so an unchecked claim can never block a pull request.
+  review-cite.sh: |
+    #!/usr/bin/env bash
+    set -uo pipefail
+    findings="$1"; repo="$2"; radius="${REVIEW_CITE_RADIUS:-3}"
+    norm() { tr '\t\r' '  ' | sed -E 's/ +/ /g; s/^ //; s/ $//'; }
+    jq -c '.findings[]' "$findings" | while IFS= read -r f; do
+      path="$(jq -r '.path // ""' <<<"$f")"; line="$(jq -r '.line // 0' <<<"$f")"
+      quote="$(jq -r '.quote // "" | tostring' <<<"$f" | grep -v '^[[:space:]]*$' | head -n 1 | norm)"
+      found=""
+      case "$path" in
+        ""|/*|*..*) ;;
+        *) if [ "${#quote}" -ge 4 ] && [ -f "$repo/$path" ] && [ ! -L "$repo/$path" ]; then
+             # Nearest line holding the quote (also without a leading "+" copied from the diff)
+             found="$(Q="$quote" L="$line" R="$radius" awk '
+               BEGIN { q = ENVIRON["Q"]; q2 = q; sub(/^\+ ?/, "", q2); if (length(q2) < 4) q2 = q; l = ENVIRON["L"] + 0; r = ENVIRON["R"] + 0 }
+               NR > l + r { exit }
+               NR >= l - r { s = $0; gsub(/[\t\r]/, " ", s); gsub(/ +/, " ", s); sub(/^ /, "", s); sub(/ $/, "", s)
+                 if (index(s, q) || index(s, q2)) hit[NR] = 1 }
+               END { for (d = 0; d <= r; d++) { if ((l - d) in hit) { print l - d; exit } if ((l + d) in hit) { print l + d; exit } } }' "$repo/$path")"
+           fi ;;
+      esac
+      if [ -n "$found" ]; then
+        jq -c --argjson l "$found" --arg q "$quote" '.line = $l | .quote = $q | .verified = true' <<<"$f"
+      else
+        jq -c --arg q "$quote" '.quote = $q | .verified = false
+          | .body = "_Unverified: the quoted code was not found at `\(.path):\(.line)`"
+              + (if .severity == "blocker" then ", so this blocker counts as major" else "" end) + "._ " + .body
+          | if .severity == "blocker" then .severity = "major" else . end' <<<"$f"
+      fi
+    done | jq -s --slurpfile orig "$findings" '$orig[0] + {findings: .}'
+  # Internal events of the factory: source it, then factory_event <type> <JSON payload>. Posts the payload to the
+  # EventListener inside the cluster, signed like a GitHub delivery (X-Hub-Signature-256 with the webhook secret), so a
+  # trigger with that event type starts the run (GitHub never sends these types; the triggers drop events of bots, so a
+  # bot comment cannot do it). Needs FACTORY_WEBHOOK_SECRET (secret github-webhook-secret) in the step; FACTORY_EVENTS_URL
+  # overrides the listener. Returns non-zero when the listener did not accept it after 3 tries. The listener answers 202
+  # also when the filter of the trigger drops the event.
+  factory-event.sh: |
+    factory_event() {
+      local type="$1" payload="$2" url="${FACTORY_EVENTS_URL:-http://el-new-issue:8080}" sig code try
+      [ -n "${FACTORY_WEBHOOK_SECRET:-}" ] || { echo "factory_event: no FACTORY_WEBHOOK_SECRET in this step" >&2; return 1; }
+      sig="$(printf '%s' "$payload" | openssl dgst -sha256 -hmac "$FACTORY_WEBHOOK_SECRET" | sed 's/^.* //')"
+      for try in 1 2 3; do
+        code="$(printf '%s' "$payload" | curl -sS -o /dev/null -w '%{http_code}' --max-time 30 -X POST \
+          -H 'Content-Type: application/json' -H "X-GitHub-Event: ${type}" -H "X-GitHub-Delivery: factory-$(date +%s)-${RANDOM}" \
+          -H "X-Hub-Signature-256: sha256=${sig}" --data-binary @- "$url" 2>/dev/null || echo 000)"
+        case "$code" in 2??) return 0 ;; esac
+        echo "factory_event ${type}: listener answered HTTP ${code} (try ${try} of 3)" >&2
+        [ "$try" = 3 ] || sleep $((try * 10))
+      done
+      return 1
+    }
+  # Publish steps of issue-agent and issue-comment-agent: source it, then auto_merge_gate <PR URL> where they used to
+  # enable auto-merge. With AUTO_REVIEW=1 (review.env) it asks for the independent review instead (event factory_review →
+  # pr-review-agent in mode auto), which enables auto-merge itself when it finds no blocker; with AUTO_REVIEW=0 it enables
+  # auto-merge right away. Appends a line on it to /workspace/out/summary.md. Never fails. Needs GH_TOKEN, REPO_FULL_NAME
+  # and FACTORY_WEBHOOK_SECRET.
+  review-gate.sh: |
+    # Engine that wrote the code: the last `implement` task of the run (after a fallback, the engine that actually ran)
+    review_impl_engine() {
+      local e
+      e="$(awk '$1 == "implement" { e = $2 } END { print e }' "${1:-${REVIEW_GATE_OUT:-/workspace/out}/engines.txt}" 2>/dev/null || true)"
+      printf '%s' "${e:-opencode}"
+    }
+    auto_merge_gate() {
+      local pr_url="$1" number head impl rev var payload note
+      local AUTO_REVIEW=1 AUTO_REVIEW_ENGINE_FOR_OPENCODE=claude AUTO_REVIEW_ENGINE_FOR_CLAUDE=opencode
+      # shellcheck disable=SC1091
+      [ -f "${AGENT_CONFIG_DIR:-/config}/review.env" ] && . "${AGENT_CONFIG_DIR:-/config}/review.env"
+      if [ "$AUTO_REVIEW" != 1 ]; then
+        if gh pr merge "$pr_url" --auto --merge; then echo "auto-merge enabled (merges once the required review and checks pass)"
+        else echo "auto-merge could not be enabled; merge manually"; fi
+        return 0
+      fi
+      number="${pr_url##*/}"
+      head="$(gh pr view "$pr_url" --json headRefOid -q .headRefOid 2>/dev/null || true)"
+      impl="$(review_impl_engine)"
+      var="AUTO_REVIEW_ENGINE_FOR_$(printf '%s' "$impl" | tr '[:lower:]-' '[:upper:]_')"
+      rev="${!var:-}"
+      [ -n "$rev" ] || rev="$([ "$impl" = claude ] && echo opencode || echo claude)"
+      payload="$(jq -cn --arg repo "$REPO_FULL_NAME" --arg n "$number" --arg head "$head" --arg impl "$impl" --arg rev "$rev" \
+        '{repository: {full_name: $repo, clone_url: "https://github.com/\($repo).git"},
+          pull_request: {number: ($n | tonumber), head_sha: $head, head_short: $head[0:12]},
+          implement_engine: $impl, review_engine: $rev}')"
+      # shellcheck disable=SC1091
+      if [ -n "$head" ] && [ -n "$payload" ] && . "${AGENT_CONFIG_DIR:-/config}/factory-event.sh" && factory_event factory_review "$payload"; then
+        echo "auto-merge waits for the independent review (reviewer ${rev}, implementation ${impl})"
+        note="**Auto-merge** waits for an independent review of the pull request by **${rev}** (the code was written by ${impl}). It is turned on only when that review finds no blocker."
+      else
+        echo "the independent review could not be requested; auto-merge not enabled, merge manually"
+        note="**Auto-merge is off:** the independent review could not be started. Comment \`@ai review\` on the pull request for a review, then merge it by hand."
+      fi
+      [ -d "${REVIEW_GATE_OUT:-/workspace/out}" ] && printf '\n%s\n' "$note" >> "${REVIEW_GATE_OUT:-/workspace/out}/summary.md" 2>/dev/null || true
+      return 0
+    }
   # Failed CI checks of one commit with the tail of each log, as Markdown: ci-failures.sh <owner/repo> <sha> <output file>.
   # Needs GH_TOKEN of the GitHub App with Checks: read (check runs), Actions: read (job logs of GitHub Actions) and Commit statuses: read.
   # Missing permissions only make the report shorter: the script never fails the step. An empty file means nothing failed.

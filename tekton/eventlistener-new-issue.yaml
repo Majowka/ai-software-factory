@@ -214,3 +214,42 @@ spec:
       name: ci-failure
       template:
         ref: ci-fix
+    # Events of the factory itself, never sent by GitHub: posted inside the cluster by factory-event.sh (agent-config) and
+    # signed with the same webhook secret, so the github interceptor checks them like any delivery. factory_review: the
+    # independent review before auto-merge. factory_review_fix: the one fix round after a blocker of that review.
+    - bindings:
+        - kind: TriggerBinding
+          ref: factory-review
+      interceptors:
+        - params:
+            - name: secretRef
+              value:
+                secretKey: secret
+                secretName: github-webhook-secret
+            - name: eventTypes
+              value:
+                - factory_review
+          ref:
+            kind: ClusterInterceptor
+            name: github
+      name: factory-review
+      template:
+        ref: pr-review
+    - bindings:
+        - kind: TriggerBinding
+          ref: factory-review-fix
+      interceptors:
+        - params:
+            - name: secretRef
+              value:
+                secretKey: secret
+                secretName: github-webhook-secret
+            - name: eventTypes
+              value:
+                - factory_review_fix
+          ref:
+            kind: ClusterInterceptor
+            name: github
+      name: factory-review-fix
+      template:
+        ref: pr-comment

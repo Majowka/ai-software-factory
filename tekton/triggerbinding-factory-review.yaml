@@ -1,0 +1,28 @@
+# Event factory_review, sent by the factory itself (review-gate.sh in agent-config, publish steps of issue-agent and
+# issue-comment-agent) for a pull request it would put on auto-merge: the independent review (pr-review-agent, mode auto).
+# One run per head commit: the run name holds the PR number and the commit.
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerBinding
+metadata:
+  name: factory-review
+  namespace: agents
+spec:
+  params:
+    - name: repo-url
+      value: $(body.repository.clone_url)
+    - name: repo-full-name
+      value: $(body.repository.full_name)
+    - name: pr-number
+      value: $(body.pull_request.number)
+    - name: comment-id
+      value: auto-$(body.pull_request.number)-$(body.pull_request.head_short)
+    - name: comment-author
+      value: klaudiuszai[bot]
+    - name: comment-body
+      value: independent review before auto-merge
+    - name: mode
+      value: auto
+    - name: review-engine
+      value: $(body.review_engine)
+    - name: implement-engine
+      value: $(body.implement_engine)
