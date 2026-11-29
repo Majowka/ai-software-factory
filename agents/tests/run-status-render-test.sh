@@ -9,7 +9,7 @@ check() { # <description> <jq expression that must be true>
   if jq -e "$2" >/dev/null <<<"$out"; then echo "ok   $1"; else echo "FAIL $1"; fail=1; fi
 }
 body() { jq -r --arg t "$1" '.[] | select(.target == $t) | .body' <<<"$out"; }
-check "only the authorized, started runs get a comment" '[.[].target] | sort == ["Majowka/x#12", "Majowka/x#15", "Majowka/x#30", "Majowka/x#31", "Majowka/x#32", "Majowka/x#33", "Majowka/x#34"]'
+check "only the authorized, started runs get a comment" '[.[].target] | sort == ["Majowka/x#12", "Majowka/x#15", "Majowka/x#30", "Majowka/x#31", "Majowka/x#32", "Majowka/x#33", "Majowka/x#34", "Majowka/x#35"]'
 check "a target with a running run is active" '.[] | select(.target == "Majowka/x#12") | .active'
 check "the finished run of an active target is listed as finished" '.[] | select(.target == "Majowka/x#12") | .finished == ["issue-agent-run-c"]'
 check "every body starts with the marker" 'all(.[]; .body | startswith("<!-- ai-factory:run-status -->"))'
@@ -31,4 +31,8 @@ grep -q 'Resumed as `issue-agent-run-i-resume1` (resume 1 of 2)' <<<"$b33" && ! 
   && echo "ok   a resumed run is linked, no promise" || { echo "FAIL resumed as"; fail=1; }
 grep -q 'Not resumed: a newer run for this issue replaces it' <<<"$b34" && ! grep -q 'resumes this run by itself' <<<"$b34" \
   && echo "ok   a superseded resume is not promised" || { echo "FAIL superseded"; fail=1; }
+b35="$(body 'Majowka/x#35')"
+grep -q 'Not resumed: a newer run' <<<"$b35" && ! grep -q 'pr-review-agent-run-n' <<<"$b35" \
+  && echo "ok   a newer run of another pipeline cancels the promise, and gets no section" || { echo "FAIL other pipeline"; fail=1; }
+check "a run of another pipeline is not listed" 'all(.[]; .runs | index("pr-review-agent-run-n") | not)'
 exit "$fail"

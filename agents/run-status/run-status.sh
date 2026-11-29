@@ -106,9 +106,11 @@ upsert() {
 }
 
 # What of a PipelineRun the renderer needs (a run carries its whole pipeline spec)
-reduce_runs='.items[] | select(.spec.pipelineRef.name as $n | $pipes | index($n))
+# All runs: those of other pipelines (pr-review-agent, requirements-agent) get no comment of their own (shown false), but a
+# newer one of them on the same issue / PR makes the dispatcher skip a planned resume, which the comment has to say
+reduce_runs='.items[] | (.spec.pipelineRef.name as $n | $pipes | index($n) != null) as $shown
   | ((.spec.params // []) | map({key: .name, value: (.value | tostring)}) | from_entries) as $p
-  | {name: .metadata.name, pipeline: .spec.pipelineRef.name, created: .metadata.creationTimestamp,
+  | {name: .metadata.name, pipeline: .spec.pipelineRef.name, shown: $shown, created: .metadata.creationTimestamp,
      pending: (.spec.status == "PipelineRunPending"), start: .status.startTime, done: .status.completionTime,
      cond: ((.status.conditions // [])[0] // {} | {status, reason, message}),
      repo: $p["repo-full-name"], number: ($p.issue // $p["pr-number"]), mode: ($p.mode // ""), comment: ($p["comment-id"] // ""),
@@ -147,13 +149,14 @@ while :; do
   fi
 
   gh_token || echo "could not mint a GitHub token" >&2
-  # Targets with an active run, or with a finished run whose result is not written yet
+  # Targets with an active run, with a finished run whose result is not written yet, or whose comment this pod already
+  # wrote and that changed since (a finished run's resume note changes when a newer run, of any pipeline, replaces it)
   while IFS= read -r t; do
     repo="$(jq -r .repo <<<"$t")"; number="$(jq -r .number <<<"$t")"
     pending_final="$(jq -r '.finished[]' <<<"$t" | grep -vxF -f "$STATE/final.txt" || true)"
     active="$(jq -r .active <<<"$t")"
-    [ "$active" = true ] || [ -n "$pending_final" ] || continue
     key="$(printf '%s' "${repo}#${number}" | tr '/#' '__')"
+    [ "$active" = true ] || [ -n "$pending_final" ] || [ -s "$STATE/targets/${key}.hash" ] || continue
     jq -j .body <<<"$t" > "$STATE/body.md"
     hash="$(sha256sum < "$STATE/body.md")"
     if [ "$hash" != "$(cat "$STATE/targets/${key}.hash" 2>/dev/null)" ]; then

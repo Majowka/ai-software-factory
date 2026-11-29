@@ -470,6 +470,77 @@
      ]
     }
    ]
+  },
+  {
+   "name": "issue-agent-run-m",
+   "pipeline": "issue-agent",
+   "created": "2025-11-28T19:00:00Z",
+   "pending": false,
+   "start": "2025-11-28T19:00:05Z",
+   "done": "2025-11-28T19:41:00Z",
+   "cond": {
+    "status": "False",
+    "reason": "Failed",
+    "message": "Tasks Completed: 2 (Failed: 1)"
+   },
+   "repo": "Majowka/x",
+   "number": "35",
+   "mode": "",
+   "comment": "",
+   "tasks": [
+    {
+     "name": "authorize",
+     "steps": []
+    },
+    {
+     "name": "implement-and-create-pr",
+     "steps": [
+      "prepare",
+      "plan",
+      "agent"
+     ]
+    },
+    {
+     "name": "verify",
+     "steps": []
+    },
+    {
+     "name": "publish",
+     "steps": [
+      "publish"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "pr-review-agent-run-n",
+   "pipeline": "pr-review-agent",
+   "shown": false,
+   "created": "2025-11-28T21:00:00Z",
+   "pending": false,
+   "start": "2025-11-28T21:00:05Z",
+   "done": null,
+   "cond": {
+    "status": "Unknown",
+    "reason": "Running",
+    "message": ""
+   },
+   "repo": "Majowka/x",
+   "number": "35",
+   "mode": "",
+   "comment": "",
+   "tasks": [
+    {
+     "name": "authorize",
+     "steps": []
+    },
+    {
+     "name": "review",
+     "steps": [
+      "review"
+     ]
+    }
+   ]
   }
  ],
  "taskruns": [
@@ -1016,6 +1087,97 @@
    "run": "issue-agent-run-l",
    "task": "authorize",
    "pod": "l-auth-pod",
+   "cond": {
+    "status": "True"
+   },
+   "specSteps": [
+    "check"
+   ],
+   "steps": [
+    {
+     "name": "check",
+     "terminated": {
+      "exitCode": 0,
+      "startedAt": "2025-11-28T19:00:10Z",
+      "finishedAt": "2025-11-28T19:00:20Z"
+     }
+    }
+   ]
+  },
+  {
+   "name": "m-auth",
+   "run": "issue-agent-run-m",
+   "task": "authorize",
+   "pod": "m-auth-pod",
+   "cond": {
+    "status": "True"
+   },
+   "specSteps": [
+    "check"
+   ],
+   "steps": [
+    {
+     "name": "check",
+     "terminated": {
+      "exitCode": 0,
+      "startedAt": "2025-11-28T19:00:10Z",
+      "finishedAt": "2025-11-28T19:00:20Z"
+     }
+    }
+   ]
+  },
+  {
+   "name": "m-impl",
+   "run": "issue-agent-run-m",
+   "task": "implement-and-create-pr",
+   "pod": "m-impl-pod",
+   "cond": {
+    "status": "False",
+    "reason": "Failed",
+    "message": "pod evicted"
+   },
+   "specSteps": [
+    "prepare",
+    "plan",
+    "agent"
+   ],
+   "steps": [
+    {
+     "name": "agent",
+     "terminated": {
+      "exitCode": 1,
+      "startedAt": "2025-11-28T19:01:00Z",
+      "finishedAt": "2025-11-28T19:40:00Z"
+     }
+    }
+   ]
+  },
+  {
+   "name": "m-rf",
+   "run": "issue-agent-run-m",
+   "task": "report-failure",
+   "pod": "m-rf-pod",
+   "cond": {
+    "status": "True"
+   },
+   "specSteps": [
+    "report"
+   ],
+   "steps": [
+    {
+     "name": "report",
+     "terminated": {
+      "exitCode": 0
+     }
+    }
+   ],
+   "resume": "{\"class\": \"evicted\", \"attempt\": 1, \"max\": 2, \"wait_s\": 300, \"after\": \"2025-11-28T21:25:00Z\"}"
+  },
+  {
+   "name": "n-auth",
+   "run": "pr-review-agent-run-n",
+   "task": "authorize",
+   "pod": "n-auth-pod",
    "cond": {
     "status": "True"
    },

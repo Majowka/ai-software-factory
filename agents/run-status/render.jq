@@ -47,7 +47,7 @@ def step_state:
 .now as $now | .namespace as $ns | .notes as $notes | .runs as $allruns
 # A TaskRun started on its own (no PipelineRun label) has no run: from_entries rejects a null key
 | (.taskruns | map(select(.run != null)) | group_by(.run) | map({key: .[0].run, value: .}) | from_entries) as $trs
-| [.runs[] | select((.pending | not) and .repo != null and .number != null and .number != "")
+| [.runs[] | select(.shown != false and (.pending | not) and .repo != null and .number != null and .number != "")
   | . as $run
   | ($trs[$run.name] // []) as $tr
   # Authorized: the authorize task succeeded. Until then nothing is shown (a stranger's comment gets no answer).
