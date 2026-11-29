@@ -36,10 +36,10 @@ Ingress (k3s: Traefik) / Route (OpenShift) ──► EventListener (Tekton Trigg
 
 | Pipeline | Triggered by | What happens |
 |---|---|---|
-| `issue-agent` | a new issue (`issues` / `opened`) | Posts a plan as an issue comment (a checklist and acceptance criteria, each with its test or `Not testable: <reason>`), implements the issue on a new branch, opens a pull request, enables auto-merge and replies with a summary. When the issue cannot be built without guessing, it posts at most 3 questions instead and stops; an `@ai` reply with the answers starts the work (once per issue). |
+| `issue-agent` | a new issue (`issues` / `opened`) | Posts a plan as an issue comment (a checklist and acceptance criteria, each with its test or `Not testable: <reason>`), implements the issue on a new branch, opens a pull request, asks for the independent review (which turns auto-merge on, section 6.14) and replies with a summary. When the issue cannot be built without guessing, it posts at most 3 questions instead and stops; an `@ai` reply with the answers starts the work (once per issue). |
 | `issue-comment-agent` | an issue comment starting with `@ai` | Treats the comment as an instruction. A question gets an answer; a change request gets a plan, a branch and a pull request. |
 | `pr-comment-agent` | a review on a factory pull request (not an approval, unless its summary mentions `@ai`); on any pull request of the repository (also human ones) a PR comment, review or inline review comment starting with `@ai`. One run per review, one active run per pull request | Reads the whole PR conversation and the failing CI logs of the head commit, pushes the requested change to the PR branch as a new commit of the bot (never a force push; or answers a question) and replies on the PR. `@ai fix` alone fixes the failing CI. Pull requests from forks are refused. |
-| `pr-review-agent` | a PR comment starting with `@ai review`, on any open pull request of the repository | Read-only technical review (correctness, security, tests, match with the linked issue) with the `code-review` skill, posted as one PR review: remarks on diff lines as inline comments, **request changes** when there is a blocker, otherwise a comment. **Approve** only in repositories listed in `REVIEW_APPROVE_REPOS` (`review.env` in `agent-config`, empty by default), with no blocker or major remark and every check of the commit green when the review is posted. A new review supersedes the previous one of the factory (its verdict dismissed, its inline comments hidden as outdated). Never pushes. Text after `@ai review` sets the focus. |
+| `pr-review-agent` | a PR comment starting with `@ai review`, on any open pull request of the repository | Read-only technical review (correctness, security, tests, match with the linked issue) with the `code-review` skill, posted as one PR review: remarks on diff lines as inline comments, **request changes** when there is a blocker, otherwise a comment. **Approve** only in repositories listed in `REVIEW_APPROVE_REPOS` (`review.env` in `agent-config`, empty by default), with no blocker or major remark and every check of the commit green when the review is posted. A new review supersedes the previous one of the factory (its verdict dismissed, its inline comments hidden as outdated). Every remark quotes the line it points to; one whose quote is not in the checkout cannot block. Never pushes. Text after `@ai review` sets the focus. Also started by the factory itself for each pull request it would put on auto-merge (mode `auto`, section 6.14). |
 | `requirements-agent` | the hourly `requirements-scan` CronJob, for open issues labeled `requirements` | Compares the requirements with the code and creates the task issues in dependency order, at most 3 open at a time (section 6.9). Each task issue then runs through `issue-agent`. |
 
 Every pipeline starts with the `authorize` task, which goes on only when the author has `write`,
@@ -254,7 +254,7 @@ values: fill in a local copy, or create the secrets with `kubectl create secret`
 | Secret | Keys | Used by |
 |---|---|---|
 | `github-app` | `app-id`, `installation-id`, `private-key.pem` | `prepare`, `publish`, `create-issues`, `report-failure` and the scan: mint installation tokens |
-| `github-webhook-secret` | `secret` | the EventListener: verifies every delivery; same value as in the GitHub App |
+| `github-webhook-secret` | `secret` | the EventListener: verifies every delivery; same value as in the GitHub App. The publish steps sign the factory's own events with it (section 6.14) |
 | `opencode-go` | `api-key` | the `opencode` engine, as `OPENCODE_API_KEY` |
 | `claude-code-oauth` | `token` | the `claude` engine, as `CLAUDE_CODE_OAUTH_TOKEN` |
 
@@ -616,7 +616,7 @@ With hosted models this also caps how much of your subscription limits parallel 
    stay in their CI. Known failures of their CI that a change cannot fix (`ci-known--<owner>--<repo>.txt`) are marked
    as such in the CI failure report.
 7. **`publish`** (its own task): mints a fresh token, commits and pushes. The issue pipelines also open a
-   pull request and enable auto-merge; `pr-comment-agent` pushes to the existing PR branch. The agent's
+   pull request and ask for the independent review, which enables auto-merge (section 6.14); `pr-comment-agent` pushes to the existing PR branch. The agent's
    summary is then posted as a comment, preceded by the verification result. If the build stays
    red, the pull request is opened as a **draft**, auto-merge is not enabled and the comment
    contains the end of the build log.
@@ -806,6 +806,35 @@ Two parts, no AI:
 
 `agents/tests/run-status-render-test.sh` checks the renderer on a fixed set of runs.
 
+### 6.14 Independent review before auto-merge
+
+The factory does not merge its own code on the word of the agent that wrote it. When `issue-agent` or
+`issue-comment-agent` would enable auto-merge (green build, no self-review remark left, change not partial), the publish
+step asks for a review instead (`auto_merge_gate` in `review-gate.sh`):
+
+1. It sends the event `factory_review` to the EventListener inside the cluster (`factory-event.sh`), signed with the
+   webhook secret like a GitHub delivery. GitHub never sends this type, and the triggers drop events of bots, so a bot
+   comment could not do it. Trigger `factory-review` starts `pr-review-agent` in mode `auto`, one run per head commit.
+2. The reviewer runs on **the other engine** than the `IMPLEMENT` task of the run (`AUTO_REVIEW_ENGINE_FOR_OPENCODE=claude`,
+   `AUTO_REVIEW_ENGINE_FOR_CLAUDE=opencode` in `review.env`; an `engine-review:` label on the PR still wins). If that
+   engine is not available and the run falls back to the same one, the review says so.
+3. It works on a **fresh clone** of the pushed branch in its own workspace, with only the linked issue, the diff and the CI
+   state: no PR description, plan, self-review or notes of the agent that wrote the code.
+4. Every remark must **quote the line it points to** (`quote` in `review.json`). `review-cite.sh` looks for the quote on
+   that line of the reviewed commit (±3 lines, whitespace ignored); a remark whose quote is not there is marked unverified,
+   and an unverified blocker counts as major.
+5. `review-publish.sh` posts the review and decides:
+   - no remark of a severity in `AUTO_REVIEW_BLOCKING` (`blocker`): auto-merge on, pinned to the reviewed commit
+     (`--match-head-commit`); new commits after the review keep it off;
+   - a blocker: auto-merge off, and one fix round (`AUTO_REVIEW_FIX_ROUNDS`, 1): the event `factory_review_fix` starts
+     `pr-comment-agent` with `@ai fix the blocker remarks of the independent review <link>`. After that round a person
+     reviews and merges; the counter is the marker `<!-- factory:auto-review-fix -->` in the factory's reviews;
+   - no valid `review.json`, or the fix rounds used up: auto-merge stays off, a person decides.
+
+If the event cannot be sent, auto-merge stays off and the summary on the issue says so. `AUTO_REVIEW=0` in `review.env`
+goes back to auto-merge right after the pull request is opened. `agents/tests/review-gate-test.sh` covers the citation
+check, the decisions and the gate.
+
 ## 7. Connect GitHub to the cluster
 
 The public URL of the listener is the host of the Ingress (k3s) or the Route (OpenShift):
@@ -865,6 +894,7 @@ usually means a wrong secret, and a timeout means GitHub cannot reach the URL.
 | `agent` hangs or loops | The 3 hour limit of the step, the model you chose, and the repository's `AGENTS.md` rules. |
 | `publish` fails on push | App permissions (Contents write), branch protection rules, and that the branch does not already exist. |
 | Auto-merge could not be enabled | Repository setting *Allow auto-merge* and branch protection on the base branch. |
+| A factory pull request waits for the independent review that never comes | `kubectl get pipelinerun -l tekton.dev/pipeline=pr-review-agent`, the EventListener log (the `factory_review` event, its signature) and `FACTORY_WEBHOOK_SECRET` in the publish step. Comment `@ai review` for a review and merge by hand. |
 | The pull request is a draft | `verify` could not make the build pass. The comment shows the end of the build log. Fix it by hand or comment on the pull request. |
 | `verify` runs the wrong build | Set the `verify-command` parameter of the pipeline (for example `./gradlew build`), or `skip`. |
 | `TaskRunValidationFailed: more than one PersistentVolumeClaim is bound` | Turn the affinity assistant off: `coschedule: disabled` (section 1.2). |

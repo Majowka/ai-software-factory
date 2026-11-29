@@ -8,7 +8,9 @@ spec:
     Technical review of any open pull request, started by an `@ai review` comment. Read-only: the agent reads the diff
     and the repository with the code-review skill; the pipeline posts one PR review with inline comments on the diff,
     requesting changes when there is a blocker (approve only where agent-config review.env allows it, off by default).
-    Nothing is committed or pushed.
+    Nothing is committed or pushed. Mode auto: the independent review before auto-merge, started by issue-agent and
+    issue-comment-agent (event factory_review, review-gate.sh in agent-config) on another engine than the implementation,
+    with only the linked issue as context; it turns auto-merge on or starts one fix round (review-publish.sh).
   params:
     - name: repo-url
       type: string
@@ -22,6 +24,17 @@ spec:
       type: string
     - name: comment-body
       type: string
+    # comment: `@ai review` by a person. auto: independent review before auto-merge (no PR description, no trigger comment)
+    - name: mode
+      type: string
+      default: comment
+    # Mode auto: engine of the review (the other one than implement-engine), written as an engine-review label for agent-run.sh
+    - name: review-engine
+      type: string
+      default: ""
+    - name: implement-engine
+      type: string
+      default: ""
   workspaces:
     - name: work
   tasks:
@@ -52,6 +65,12 @@ spec:
           value: $(params.comment-author)
         - name: comment-body
           value: $(params.comment-body)
+        - name: mode
+          value: $(params.mode)
+        - name: review-engine
+          value: $(params.review-engine)
+        - name: implement-engine
+          value: $(params.implement-engine)
       taskSpec:
         params:
           - name: repo-url
@@ -65,6 +84,12 @@ spec:
           - name: comment-author
             type: string
           - name: comment-body
+            type: string
+          - name: mode
+            type: string
+          - name: review-engine
+            type: string
+          - name: implement-engine
             type: string
         workspaces:
           - name: work
@@ -117,6 +142,10 @@ spec:
                 value: $(params.comment-author)
               - name: COMMENT_BODY
                 value: $(params.comment-body)
+              - name: REVIEW_MODE
+                value: $(params.mode)
+              - name: REVIEW_ENGINE
+                value: $(params.review-engine)
               - name: HOME
                 value: /workspace/home
             script: |
@@ -131,13 +160,20 @@ spec:
 
               GH_TOKEN="$(bash /config/gh-app-token.sh)"
               export GH_TOKEN
-              # Seen: eyes on the trigger comment
-              gh api -X POST "repos/${REPO_FULL_NAME}/issues/comments/${COMMENT_ID}/reactions" -f content=eyes >/dev/null || true
+              # Seen: eyes on the trigger comment (mode auto has none)
+              if [ "$REVIEW_MODE" != auto ]; then
+                gh api -X POST "repos/${REPO_FULL_NAME}/issues/comments/${COMMENT_ID}/reactions" -f content=eyes >/dev/null || true
+              fi
               # Labels of the PR: engine:<opencode|claude> or engine-review:<engine> override routing.env (agent-run.sh)
               gh pr view "$PR_NUMBER" --repo "$REPO_FULL_NAME" --json labels -q '.labels[].name' > /workspace/agent-labels || true
+              # Mode auto: the reviewer runs on the other engine than the implementation; an engine-review label set by a
+              # person still wins, engine:<engine> (meant for the implementation) does not
+              if [ "$REVIEW_MODE" = auto ] && [ -n "$REVIEW_ENGINE" ] && ! grep -qE '^engine-review:' /workspace/agent-labels; then
+                printf 'engine-review:%s\n' "$REVIEW_ENGINE" >> /workspace/agent-labels
+              fi
 
               PR="$(gh pr view "$PR_NUMBER" --repo "$REPO_FULL_NAME" \
-                --json state,title,body,author,headRefName,headRefOid,baseRefName,isCrossRepository,additions,deletions,changedFiles,closingIssuesReferences)"
+                --json state,isDraft,title,body,author,headRefName,headRefOid,baseRefName,isCrossRepository,additions,deletions,changedFiles,closingIssuesReferences)"
               PR_STATE="$(jq -r .state <<<"$PR")"
               BRANCH="$(jq -r .headRefName <<<"$PR")"
               HEAD="$(jq -r .headRefOid <<<"$PR")"
@@ -146,6 +182,9 @@ spec:
               echo "+$(jq -r .additions <<<"$PR") -$(jq -r .deletions <<<"$PR") in $(jq -r .changedFiles <<<"$PR") files"
               if [ "$PR_STATE" != "OPEN" ]; then
                 echo "Pull request is not open; nothing to review"; touch /workspace/skip; exit 0
+              fi
+              if [ "$REVIEW_MODE" = auto ] && [ "$(jq -r .isDraft <<<"$PR")" = true ]; then
+                echo "Pull request is a draft (no auto-merge); no independent review"; touch /workspace/skip; exit 0
               fi
               if [ "$(jq -r .isCrossRepository <<<"$PR")" = "true" ]; then
                 # The review step runs code from the PR next to a model API key: no code from forks
@@ -172,7 +211,13 @@ spec:
                   "$(jq -r .author.login <<<"$PR")" "$BASE" "$BRANCH" "$HEAD"
                 printf '+%s -%s lines in %s files. Full diff: /workspace/pr.diff (%s lines).\n\n' \
                   "$(jq -r .additions <<<"$PR")" "$(jq -r .deletions <<<"$PR")" "$(jq -r .changedFiles <<<"$PR")" "$(wc -l < /workspace/pr.diff)"
-                printf '## Description\n\n%s\n\n' "$(jq -r '.body // ""' <<<"$PR" | head -c 12000)"
+                if [ "$REVIEW_MODE" = auto ]; then
+                  # Independent review: the description, plan and notes come from the agent that wrote the code. The reviewer
+                  # judges the change against the issue and the code alone.
+                  printf '## Independent review before auto-merge\n\nThe factory wrote this pull request and will merge it automatically unless you find a blocker. You get only the linked issue and the code: no description, plan or notes of the agent that wrote it. Judge whether the change solves the issue, and look for what its author would not see.\n\n'
+                else
+                  printf '## Description\n\n%s\n\n' "$(jq -r '.body // ""' <<<"$PR" | head -c 12000)"
+                fi
                 printf '## Linked issues\n\n'
                 issues="$(jq -r '.closingIssuesReferences[]?.number' <<<"$PR")"
                 if [ -z "$issues" ]; then printf '_No linked issue._\n\n'; fi
@@ -188,7 +233,9 @@ spec:
                 else
                   printf 'No failed checks (they may still be running).\n'
                 fi
-                printf '\n## Review request from %s\n\n%s\n' "$COMMENT_AUTHOR" "$COMMENT_BODY"
+                if [ "$REVIEW_MODE" != auto ]; then
+                  printf '\n## Review request from %s\n\n%s\n' "$COMMENT_AUTHOR" "$COMMENT_BODY"
+                fi
               } > /workspace/review-context.md
               cat /workspace/review-context.md
               cat /workspace/pr-files.txt
@@ -231,6 +278,7 @@ spec:
 
               PROMPT="Review the pull request described in /workspace/review-context.md. Load the 'code-review' skill with the skill tool and follow it exactly.
               The repository is checked out at the head commit of the pull request in /workspace/repo; the diff is /workspace/pr.diff and the changed files are listed in /workspace/pr-files.txt.
+              Every remark quotes the line it points to (field quote): the pipeline checks the quote against the checkout and a remark whose quote is not there cannot block.
               Pipeline context: you run non-interactively with no GitHub credentials. Write the report to /workspace/out/review.md and the findings to /workspace/out/review.json; the pipeline posts them as one review. Do not modify, commit or push repository files and do not run gh."
 
               bash /config/agent-run.sh review 30m /workspace/review.log "$PROMPT" || echo "Agent ended with an error; using what it wrote"
@@ -241,7 +289,8 @@ spec:
               cat /workspace/out/review.md
 
           # Posts one PR review pinned to the reviewed commit: inline comments on the diff, request changes on a blocker,
-          # approve only where review.env allows it; supersedes the earlier factory reviews (review-publish.sh). Mints a fresh token.
+          # approve only where review.env allows it; supersedes the earlier factory reviews (review-publish.sh). Remarks whose
+          # quote is not in the checkout cannot block. Mode auto: turns auto-merge on, or off plus one fix round. Mints a fresh token.
           - name: publish
             image: ghcr.io/majowka/factory-agent:latest
             workingDir: /workspace
@@ -271,10 +320,24 @@ spec:
                 value: $(params.pr-number)
               - name: COMMENT_AUTHOR
                 value: $(params.comment-author)
+              - name: REVIEW_MODE
+                value: $(params.mode)
+              - name: IMPLEMENT_ENGINE
+                value: $(params.implement-engine)
+              # Mode auto: signs the event that starts the fix round (factory-event.sh)
+              - name: FACTORY_WEBHOOK_SECRET
+                valueFrom:
+                  secretKeyRef:
+                    name: github-webhook-secret
+                    key: secret
+                    optional: true
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
               if [ -f /workspace/skip ]; then echo "Nothing to do"; exit 0; fi
+              # The citations are checked against the reviewed commit, not against what the agent may have changed in the checkout
+              git -c safe.directory=/workspace/repo -C /workspace/repo reset -q --hard "$(cat /workspace/head-sha)" \
+                && git -c safe.directory=/workspace/repo -C /workspace/repo clean -qfdx || echo "Could not reset the checkout"
               GH_TOKEN="$(bash /config/gh-app-token.sh)"
               export GH_TOKEN
               bash /config/review-publish.sh
