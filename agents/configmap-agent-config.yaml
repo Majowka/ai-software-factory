@@ -185,6 +185,7 @@ data:
     #!/usr/bin/env bash
     set -uo pipefail
     task="$(printf '%s' "$1" | tr '[:lower:]-' '[:upper:]_')"; limit="$2"; log="$3"; prompt="$4"
+    t0="$(date +%s)"; ran=(); fallback=""
     set -a; source /config/routing.env; set +a
     bug=""
     if [ -f /config/regression-test.sh ]; then source /config/regression-test.sh; is_bug && bug=1; fi
@@ -245,7 +246,7 @@ data:
         rm -f "$out"; break
       done
       llm_slot_release
-      used="opencode${model:+ ${model}}"
+      used="opencode${model:+ ${model}}"; ran+=("$used")
     }
     case "$engine" in
       opencode)
@@ -253,6 +254,7 @@ data:
       claude)
         if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
           echo "No CLAUDE_CODE_OAUTH_TOKEN (secret claude-code-oauth): falling back to OpenCode" | tee -a "$log"
+          fallback="no token"
           run_opencode "(fallback from claude: no token)"
         else
           model="$(pick CLAUDE_MODEL sonnet)"
@@ -264,11 +266,12 @@ data:
             --output-format text 2>&1 | tee -a "$log" "$out"
           rc=${PIPESTATUS[0]}
           llm_slot_release
-          used="claude ${model}"
+          used="claude ${model}"; ran+=("$used")
           # Usage / rate limit of the subscription, overloaded API, refused token: the run goes on with OpenCode.
           limit_re='usage limit|rate[ _-]?limit|limit reached|hit your limit|limit will reset|API Error: (401|403|429|529)|overloaded|authentication_error|invalid (api key|bearer token)|OAuth token (has )?(expired|revoked)|credit balance'
           if [ "$rc" -ne 124 ] && { [ "$rc" -ne 0 ] || [ "$(wc -c < "$out")" -lt 500 ]; } && grep -qiE "$limit_re" "$out"; then
             echo "Claude Code hit a usage/rate limit or was refused (exit ${rc}): falling back to OpenCode" | tee -a "$log"
+            fallback="limit or refused (exit ${rc})"
             run_opencode "(fallback from claude ${model}: usage limit or refused)"
           fi
           rm -f "$out"
@@ -283,6 +286,16 @@ data:
     # Engine that actually ran each task (after a fallback too), for the pull request description
     if [ -n "${used:-}" ] && [ -d /workspace/out ]; then
       printf '%s %s\n' "$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')" "$used" >> /workspace/out/engines.txt 2>/dev/null || true
+    fi
+    # One line per agent task for the run log (task record-run hands it to run-pruner, which keeps it in the R2 bucket):
+    # task, engine chosen by routing/labels, engines that actually ran (a fallback adds one), why it fell back, exit code,
+    # wall time in seconds (queue for an LLM slot included).
+    if [ -d /workspace/out ] && command -v jq >/dev/null 2>&1; then
+      jq -cn --arg task "$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')" --arg engine "$engine" --arg bug "$bug" \
+        --arg fb "$fallback" --argjson rc "${rc:-0}" --argjson s "$(( $(date +%s) - t0 ))" \
+        --args '{task: $task, engine: $engine, ran: $ARGS.positional, rc: $rc, s: $s}
+          + (if $fb != "" then {fallback: $fb} else {} end) + (if $bug != "" then {bug: true} else {} end)' \
+        "${ran[@]}" >> /workspace/out/agent-tasks.jsonl 2>/dev/null || true
     fi
     exit "$rc"
   # Caps parallel agent tasks per engine (FIFO queue on Leases), sourced by agent-run.sh. Limits: LLM_SLOTS_* in routing.env.
@@ -1064,4 +1077,103 @@ data:
     req_children() {
       gh issue list --repo "$REPO_FULL_NAME" --label "req-$1" --state all --limit 200 --json number,title,state,body \
         | jq --arg n "$1" '[.[] | (.body | capture("<!-- requirements:" + $n + ":(?<id>[a-z0-9-]+) -->")?) as $m | select($m) | {id: $m.id, number, title, state}]'
+    }
+  # Run log in an S3 bucket (Cloudflare R2), one JSON object per finished run, sourced by the run-pruner CronJob. See inside.
+  run-log.sh: |
+    # Run log: one JSON object per finished PipelineRun, kept in an S3 bucket (Cloudflare R2) because run-pruner deletes
+    # the runs (and their logs and volumes) an hour after they finish. Sourced by run-pruner. Destination: RUN_LOG_URL,
+    # the bucket's S3 URL (https://<account>.r2.cloudflarestorage.com/<bucket>), with RUN_LOG_ACCESS_KEY_ID and
+    # RUN_LOG_SECRET_ACCESS_KEY (region RUN_LOG_REGION, `auto` on R2). One object per run, named by the UTC day it finished
+    # and its uid: runs/<yyyy>/<mm>/<dd>/<uid>.json, so writing a run again only overwrites it with the same content.
+    # Needs jq, curl and openssl.
+    #
+    # run_log_entry <pipelinerun.json> <taskruns.json>: prints the entry of one run. taskruns.json is the TaskRun list of
+    # the run; the TaskRun of the finally task record-run carries the agents' side as its result `summary`.
+    # Fields: v, finished, run, uid, pipeline, repo, kind (issue|pr), number, mode, author, created, started, queued_s
+    # (waiting for the dispatcher), duration_s, result (succeeded|skipped|failed|timeout|cancelled|unauthorized), reason,
+    # tasks {name: {r: reason, s: seconds}}, agents [{task, engine, ran, rc, s, fallback?, bug?}], claude {tasks, s},
+    # fallbacks, pr_url, pushed, verify_failed, truncated. Empty fields are left out.
+    run_log_entry() {
+      jq -c --slurpfile tr "$2" '
+        def secs(a; b): if a != null and b != null then ((b | fromdateiso8601) - (a | fromdateiso8601)) else null end;
+        def ptask: .metadata.labels["tekton.dev/pipelineTask"] // .metadata.name;
+        ($tr[0].items // []) as $items
+        | ([$items[] | select(ptask == "record-run") | .status.results[]? | select(.name == "summary")
+            | .value | (if type == "string" then (fromjson? // {}) else . end)] | first // {}) as $sum
+        | ([.spec.params[]? | {(.name): (.value | if type == "string" then . else tojson end)}] | add // {}) as $p
+        | (.status.conditions[0] // {}) as $c
+        | ($sum.agents // []) as $agents
+        | (($p.issue // $p["pr-number"]) as $n | if $n == null then null else ($n | tonumber? // $n) end) as $number
+        | {
+            v: 1,
+            finished: .status.completionTime,
+            run: .metadata.name,
+            uid: .metadata.uid,
+            pipeline: (.spec.pipelineRef.name // .metadata.labels["tekton.dev/pipeline"]),
+            repo: $p["repo-full-name"],
+            kind: (if $p["pr-number"] != null then "pr" elif $p.issue != null then "issue" else null end),
+            number: $number,
+            mode: ($p.mode // $p["event-type"]),
+            author: ($p["comment-author"] // $p["issue-author"]),
+            created: .metadata.creationTimestamp,
+            started: .status.startTime,
+            queued_s: secs(.metadata.creationTimestamp; .status.startTime),
+            duration_s: secs(.status.startTime; .status.completionTime),
+            result: (
+              if $c.status == "True" then (if $sum.skipped then "skipped" else "succeeded" end)
+              elif ($c.reason // "") == "PipelineRunTimeout" then "timeout"
+              elif ($c.reason // "") | test("Cancel|Stopped") then "cancelled"
+              elif [$items[] | select(ptask == "authorize") | .status.conditions[0].status] == ["False"] then "unauthorized"
+              else "failed" end),
+            reason: $c.reason,
+            tasks: ([$items[] | select(ptask != "record-run")
+              | {(ptask): ({r: .status.conditions[0].reason, s: secs(.status.startTime; .status.completionTime)}
+                  | with_entries(select(.value != null)))}] | add),
+            agents: (if $agents == [] then null else $agents end),
+            claude: ([$agents[] | select(any(.ran[]?; startswith("claude")))]
+              | if length == 0 then null else {tasks: length, s: (map(.s // 0) | add)} end),
+            fallbacks: ([$agents[] | select(.fallback != null)] | if length == 0 then null else length end),
+            pr_url: $sum.pr_url,
+            pushed: $sum.pushed,
+            verify_failed: $sum.verify_failed,
+            truncated: $sum.truncated
+          }
+        | with_entries(select(.value != null))' "$1"
+    }
+
+    # _run_log_hmac <hex key> <data>: HMAC-SHA256 of data, hex
+    _run_log_hmac() { printf '%s' "$2" | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$1" | sed 's/^.* //'; }
+
+    # run_log_put <entry file>: uploads one entry (S3 PutObject, AWS Signature V4). Prints the object key; 1 on failure.
+    # RUN_LOG_DATE (yyyymmddThhmmssZ) only for tests.
+    run_log_put() {
+      local file="$1" uid day key url host path amzdate date scope hash creq sts k sig code attempt
+      uid="$(jq -r .uid "$file")"; day="$(jq -r '.finished[0:10]' "$file")"
+      [ -n "$uid" ] && [ "$uid" != null ] && [ ${#day} -eq 10 ] || { echo "run log: entry without uid or finish time" >&2; return 1; }
+      key="runs/${day:0:4}/${day:5:2}/${day:8:2}/${uid}.json"
+      url="${RUN_LOG_URL%/}/${key}"
+      host="$(printf '%s' "$url" | sed -E 's|^https?://([^/]+).*|\1|')"
+      path="/$(printf '%s' "$url" | sed -E 's|^https?://[^/]+/||')"
+      hash="$(openssl dgst -sha256 < "$file" | sed 's/^.* //')"
+      for attempt in 1 2 3 4; do
+        amzdate="${RUN_LOG_DATE:-$(date -u +%Y%m%dT%H%M%SZ)}"; date="${amzdate:0:8}"
+        scope="${date}/${RUN_LOG_REGION:-auto}/s3/aws4_request"
+        creq="$(printf 'PUT\n%s\n\nhost:%s\nx-amz-content-sha256:%s\nx-amz-date:%s\n\nhost;x-amz-content-sha256;x-amz-date\n%s' \
+          "$path" "$host" "$hash" "$amzdate" "$hash")"
+        sts="$(printf 'AWS4-HMAC-SHA256\n%s\n%s\n%s' "$amzdate" "$scope" "$(printf '%s' "$creq" | openssl dgst -sha256 | sed 's/^.* //')")"
+        k="$(printf '%s' "AWS4${RUN_LOG_SECRET_ACCESS_KEY}" | od -An -tx1 | tr -d ' \n')"
+        k="$(_run_log_hmac "$k" "$date")"; k="$(_run_log_hmac "$k" "${RUN_LOG_REGION:-auto}")"
+        k="$(_run_log_hmac "$k" s3)"; k="$(_run_log_hmac "$k" aws4_request)"
+        sig="$(_run_log_hmac "$k" "$sts")"
+        [ -n "${RUN_LOG_DEBUG:-}" ] && { echo "$sig"; return 0; }
+        code="$(curl -sS -o /tmp/run-log-resp.txt -w '%{http_code}' --max-time 30 -X PUT --data-binary "@${file}" \
+          -H "Content-Type: application/json" -H "x-amz-content-sha256: ${hash}" -H "x-amz-date: ${amzdate}" \
+          -H "Authorization: AWS4-HMAC-SHA256 Credential=${RUN_LOG_ACCESS_KEY_ID}/${scope}, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=${sig}" \
+          "$url" || true)"
+        if [ "$code" = 200 ]; then printf '%s\n' "$key"; return 0; fi
+        echo "run log: PUT ${key}: HTTP ${code:-000} $(head -c 300 /tmp/run-log-resp.txt 2>/dev/null)" >&2
+        case "$code" in 400|401|403|404) return 1 ;; esac
+        sleep $((attempt * 5))
+      done
+      return 1
     }

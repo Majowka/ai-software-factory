@@ -34,6 +34,7 @@ resources:
   - task-authorize-author.yaml
   - task-create-issues.yaml
   - task-fetch-skills.yaml
+  - task-record-run.yaml
   - task-report-failure.yaml
   - task-verify-build.yaml
   - triggerbinding-ci-failure.yaml

@@ -11,7 +11,7 @@ def oneline: tostring | gsub("[\r\n]+"; " ") | gsub("\\s+"; " ") | .[0:400];
 
 # Stage of a step: the pipelines share step names (prepare, plan, agent, verify, publish)
 def stage($task; $step):
-  if $task == "report-failure" then null
+  if $task == "report-failure" or $task == "record-run" then null
   elif $task == "verify" then "verify"
   elif $step == "plan" then "plan"
   elif $step == "agent" then "implement"

@@ -105,12 +105,12 @@ official logos.
 ├── tekton/                              pipelines and everything that triggers them (common to all platforms)
 │   ├── kustomization.yaml               all common manifests
 │   ├── pipeline-*.yaml                  the event pipelines and the requirements pipeline
-│   ├── task-*.yaml                      shared tasks: fetch-skills, verify-build, report-failure, create-issues
+│   ├── task-*.yaml                      shared tasks: fetch-skills, verify-build, report-failure, record-run, create-issues
 │   ├── triggerbinding-*.yaml            map webhook payloads to pipeline parameters
 │   ├── triggertemplate-*.yaml           create the PipelineRuns
 │   ├── eventlistener-new-issue.yaml     the single EventListener with four triggers and their filters
 │   ├── cronjob-requirements-scan.yaml   hourly scan of `requirements` issues (section 6.9)
-│   ├── cronjob-run-pruner.yaml          deletes finished runs with their pods and PVCs (section 6.11)
+│   ├── cronjob-run-pruner.yaml          writes finished runs to the run log (R2), deletes them with their pods and PVCs (section 6.11)
 │   ├── deployment-run-status.yaml       keeps the status comment of each issue / PR up to date (section 6.13)
 │   ├── resourcequota-agents.yaml        optional cap on parallel runs
 │   └── serviceaccount-*, role*-*        service accounts and RBAC of the listener, the scan and the pruner
@@ -724,6 +724,24 @@ is retried with backoff (honouring `Retry-After`), the run list is read in pages
 
 Runs still in progress (no `completionTime`) are never touched. `DRY_RUN=true` only prints what would be deleted.
 Run it on demand with `kubectl create job --from=cronjob/run-pruner prune-now -n <namespace>`.
+
+**Run log.** Deleting a run deletes its logs, so before that the pruner keeps one JSON object per finished run in an
+S3 bucket (Cloudflare R2): `RUN_LOG_URL` (`https://<account>.r2.cloudflarestorage.com/<bucket>`, empty = no log),
+object `runs/<yyyy>/<mm>/<dd>/<uid>.json` (UTC day the run finished), signed with the S3 key from the Secret
+`factory-run-log` (`access-key-id`, `secret-access-key`; an R2 API token with Object Read & Write on that bucket only).
+An entry holds the pipeline, repository, issue or PR number, author, times (`queued_s` waiting for the dispatcher,
+`duration_s`), the result (`succeeded`, `skipped`, `failed`, `timeout`, `cancelled`, `unauthorized`), every task's
+outcome and time, every agent task with the engine routing chose, the engines that actually ran (a fallback adds one),
+the fallback reason, exit code and time, `claude` (tasks and seconds on the Claude subscription), and the pull request
+opened or the commit pushed. The agents' side comes from `agent-run.sh` (`/workspace/out/agent-tasks.jsonl`) through
+the `record-run` finally task of every pipeline (result `summary`); the rest from the PipelineRun and its TaskRuns.
+The fields are described in `run-log.sh` in `agent-config`.
+
+A run in the log gets the annotation `ai-factory/run-log` (its object key); a pass writes every finished run that is
+not in it yet, so a run is in the log about 15 minutes after it ends. Writing a run again overwrites the same object.
+With the log on, the pruner deletes only runs that are in the log, or `LOG_GRACE_HOURS` (2) after they would have been
+deleted, so an outage of the bucket cannot fill the disks; such a run is reported in the job log. The log names
+repositories, issues and authors: keep the bucket private.
 
 ### 6.12 Queues: runs and LLM calls
 

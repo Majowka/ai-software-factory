@@ -1,10 +1,16 @@
-# Every 15 minutes: deletes finished PipelineRuns, so the nodes do not run out of disk.
+# Every 15 minutes: writes finished PipelineRuns to the run log, then deletes old ones, so the nodes do not run out of disk.
+# Run log: one JSON object per finished run (pipeline, repo and issue/PR, times, result, the engines of every agent task
+# and their fallbacks, the pull request) put into the S3 bucket RUN_LOG_URL (Cloudflare R2) as
+# runs/<yyyy>/<mm>/<dd>/<uid>.json (run-log.sh in agent-config). A run that is in the log gets the annotation
+# ai-factory/run-log. RUN_LOG_URL empty: no log. The log lives outside the cluster, and this job only ever writes to it.
 # Every run gets its own `work` PVC from a volumeClaimTemplate, and Tekton removes it only together with the
 # PipelineRun. Nothing in plain Tekton prunes runs, so without this they and their volumes pile up for ever.
 # Deleting only the PVC does not help: the pods of the finished TaskRuns still name it, and the pvc-protection
 # finalizer keeps it (and the local-path data on the node) until those pods are gone. So the whole run goes, with
 # its TaskRuns, pods, logs and PVCs (background propagation), once it finished more than RUN_KEEP_HOURS ago,
 # except the KEEP_LAST most recently finished runs. Runs that have not finished (no completionTime) are never touched.
+# With the run log on, a run is deleted only once it is in the log, or LOG_GRACE_HOURS after it would have been
+# deleted (the bucket unreachable for that long: the disks win, the run is reported as missing from the log).
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -24,6 +30,10 @@ spec:
         spec:
           serviceAccountName: run-pruner
           restartPolicy: Never
+          volumes:
+            - name: config
+              configMap:
+                name: agent-config
           containers:
             - name: prune
               image: ghcr.io/majowka/factory-agent:latest
@@ -36,15 +46,40 @@ spec:
                   value: "3"
                 - name: KEEP_LAST
                   value: "10"
-                # Print what would be deleted without deleting anything
+                # Print what would be deleted and logged without deleting or writing anything
                 - name: DRY_RUN
                   value: "false"
+                # Run log: S3 URL of the bucket (https://<account>.r2.cloudflarestorage.com/<bucket>, empty = no log) and
+                # an S3 key that may write objects to it (R2 API token "Object Read & Write" for this bucket only),
+                # from the Secret factory-run-log. The log names repositories, issues and authors: keep the bucket private.
+                - name: RUN_LOG_URL
+                  value: ""
+                - name: RUN_LOG_REGION
+                  value: auto
+                - name: LOG_GRACE_HOURS
+                  value: "2"
+                - name: RUN_LOG_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: factory-run-log
+                      key: access-key-id
+                      optional: true
+                - name: RUN_LOG_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: factory-run-log
+                      key: secret-access-key
+                      optional: true
                 - name: HOME
                   value: /tmp
                 - name: NAMESPACE
                   valueFrom:
                     fieldRef:
                       fieldPath: metadata.namespace
+              volumeMounts:
+                - name: config
+                  mountPath: /config
+                  readOnly: true
               command: [bash, -c]
               args:
               - |
@@ -59,9 +94,10 @@ spec:
                 # api METHOD PATH OUTFILE [curl args]: prints the final HTTP code (000 = no response)
                 api() {
                   local method="$1" path="$2" out="$3" code attempt wait; shift 3
+                  # API_CT: content type of the body (merge-patch for annotations)
                   for attempt in 1 2 3 4 5 6; do
                     code="$(curl -sS --connect-timeout 10 --max-time 60 --cacert "$sa/ca.crt" \
-                      -H "Authorization: Bearer $(cat "$sa/token")" -H 'Content-Type: application/json' \
+                      -H "Authorization: Bearer $(cat "$sa/token")" -H "Content-Type: ${API_CT:-application/json}" \
                       -D /tmp/headers.txt -o "$out" -w '%{http_code}' -X "$method" "https://kubernetes.default.svc${path}" "$@" \
                       || true)"
                     case "$code" in
@@ -88,7 +124,10 @@ spec:
                   sleep 1
                 }
 
-                # Finished runs as {name, completion time}, read in pages of 20 (a run carries its whole pipeline spec)
+                # Finished runs as {name, completion time, in the log?}, read in pages of 20 (a run carries its whole
+                # pipeline spec). Runs not in the log yet are kept whole in /tmp/runs for the log entry.
+                log_on=""; [ -n "${RUN_LOG_URL:-}" ] && log_on=1
+                mkdir -p /tmp/runs
                 : > /tmp/finished.jsonl
                 total=0 cont=""
                 while :; do
@@ -99,18 +138,63 @@ spec:
                   fi
                   total=$((total + $(jq '.items | length' /tmp/page.json)))
                   jq -c '.items[] | select(.status.completionTime != null)
-                    | {name: .metadata.name, done: (.status.completionTime | fromdateiso8601)}' /tmp/page.json >> /tmp/finished.jsonl
+                    | {name: .metadata.name, done: (.status.completionTime | fromdateiso8601),
+                       logged: (.metadata.annotations["ai-factory/run-log"] != null)}' /tmp/page.json >> /tmp/finished.jsonl
+                  if [ -n "$log_on" ]; then
+                    jq -c '.items[] | select(.status.completionTime != null and .metadata.annotations["ai-factory/run-log"] == null)' \
+                      /tmp/page.json | while IFS= read -r item; do
+                        printf '%s\n' "$item" > "/tmp/runs/$(jq -r .metadata.name <<<"$item").json"
+                      done
+                  fi
                   cont="$(jq -r '.metadata.continue // "" | @uri' /tmp/page.json)"
                   [ -n "$cont" ] || break
                 done
                 now="$(date +%s)"
                 failed=0
-                echo "runs: $total ($(wc -l < /tmp/finished.jsonl) finished)"
+                echo "runs: $total ($(wc -l < /tmp/finished.jsonl) finished, $(ls /tmp/runs | wc -l) not in the run log yet)"
 
-                # Runs that finished more than RUN_KEEP_HOURS ago, apart from the KEEP_LAST newest finished ones
+                # Run log: the entry of every finished run that is not in it yet, then the annotation
+                : > /tmp/logged.txt
+                if [ -n "$log_on" ] && [ -n "$(ls /tmp/runs)" ]; then
+                  source /config/run-log.sh
+                  if [ -z "${RUN_LOG_ACCESS_KEY_ID:-}" ] || [ -z "${RUN_LOG_SECRET_ACCESS_KEY:-}" ]; then
+                    echo "run log: no S3 key (Secret factory-run-log), runs are not logged" >&2; failed=1
+                  else
+                    for f in /tmp/runs/*.json; do
+                      run="$(basename "$f" .json)"
+                      code="$(api GET "/apis/tekton.dev/v1/namespaces/${NAMESPACE}/taskruns?labelSelector=tekton.dev%2FpipelineRun%3D${run}" /tmp/taskruns.json)"
+                      if [ "$code" != 200 ]; then echo "run log: could not list the TaskRuns of $run (HTTP $code), next time" >&2; continue; fi
+                      if ! run_log_entry "$f" /tmp/taskruns.json > /tmp/entry.json || [ ! -s /tmp/entry.json ]; then
+                        echo "run log: could not build the entry of $run" >&2; failed=1; continue
+                      fi
+                      if [ "$DRY_RUN" = "true" ]; then echo "would log: $(cat /tmp/entry.json)"; continue; fi
+                      if ! key="$(run_log_put /tmp/entry.json)"; then
+                        echo "run log: could not write $run, next time" >&2; failed=1; continue
+                      fi
+                      echo "run log: $run -> $key"
+                      printf '%s\n' "$run" >> /tmp/logged.txt
+                      code="$(API_CT=application/merge-patch+json api PATCH "$runs_path/$run" /tmp/response.json \
+                        --data "$(jq -cn --arg k "$key" '{metadata: {annotations: {"ai-factory/run-log": $k}}}')")"
+                      # Not marked: the next pass writes the same object again, nothing is duplicated
+                      case "$code" in 200|404) ;; *) echo "run log: could not mark $run (HTTP $code)" >&2 ;; esac
+                    done
+                  fi
+                fi
+
+                # Runs that finished more than RUN_KEEP_HOURS ago, apart from the KEEP_LAST newest finished ones; with the
+                # run log on, only those in it, or LOG_GRACE_HOURS past that point
                 jq -rs --argjson now "$now" --argjson keep "$((RUN_KEEP_HOURS * 3600))" --argjson last "$KEEP_LAST" \
-                  'sort_by(-.done) | .[$last:][] | select($now - .done > $keep) | .name' /tmp/finished.jsonl > /tmp/old-runs.txt
+                  --argjson grace "$(( ${LOG_GRACE_HOURS:-2} * 3600 ))" --arg log_on "$log_on" --rawfile just /tmp/logged.txt \
+                  '($just | split("\n")) as $just
+                  | sort_by(-.done) | .[$last:][] | select($now - .done > $keep)
+                  | (.logged or (.name as $n | $just | index($n) != null)) as $in_log
+                  | if $log_on == "" or $in_log then .name
+                    elif $now - .done > $keep + $grace then "\(.name) unlogged"
+                    else empty end' /tmp/finished.jsonl > /tmp/old-runs.txt
                 echo "to delete: $(wc -l < /tmp/old-runs.txt)"
-                while read -r run; do delete "$run"; done < /tmp/old-runs.txt
+                while read -r run flag; do
+                  [ -n "$flag" ] && echo "run log: $run is not in the run log, deleted after LOG_GRACE_HOURS" >&2
+                  delete "$run"
+                done < /tmp/old-runs.txt
 
                 exit "$failed"

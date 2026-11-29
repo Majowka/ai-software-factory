@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Test of run-log.sh in agents/configmap-agent-config.yaml: the entry built from a PipelineRun and its TaskRuns
+# (record-run summary, fallback, Claude time, result), and the S3 (R2) upload: object key, request and the AWS
+# Signature V4, checked against a signature computed by botocore for the same request. Needs jq and openssl.
+set -euo pipefail
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
+awk '/^  run-log\.sh: \|/ { inside = 1; next } inside && /^  [^ ]/ { inside = 0 } inside { sub(/^    /, ""); print }' \
+  "$repo_root/agents/configmap-agent-config.yaml" > "$w/run-log.sh"
+source "$w/run-log.sh"
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+cat > "$w/run.json" <<'EOF'
+{"metadata":{"name":"issue-agent-run-abc","uid":"u-1","creationTimestamp":"2026-11-28T20:00:00Z"},
+ "spec":{"pipelineRef":{"name":"issue-agent"},"params":[{"name":"repo-full-name","value":"o/r"},{"name":"issue","value":"12"},
+   {"name":"issue-body","value":"not logged"},{"name":"issue-author","value":"someone"}]},
+ "status":{"startTime":"2026-11-28T20:05:00Z","completionTime":"2026-11-28T20:35:10Z","conditions":[{"status":"True","reason":"Succeeded"}]}}
+EOF
+summary='{"agents":[{"task":"plan","engine":"claude","ran":["claude opus"],"rc":0,"s":120},{"task":"implement","engine":"claude","ran":["claude sonnet","opencode m"],"rc":0,"s":900,"fallback":"limit or refused (exit 1)"},{"task":"fix","engine":"opencode","ran":["opencode m"],"rc":0,"s":60}],"pr_url":"https://github.com/o/r/pull/13"}'
+jq -n --arg s "$summary" '{items: [
+  {metadata: {name: "t1", labels: {"tekton.dev/pipelineTask": "authorize"}},
+   status: {startTime: "2026-11-28T20:05:00Z", completionTime: "2026-11-28T20:05:20Z", conditions: [{status: "True", reason: "Succeeded"}]}},
+  {metadata: {name: "t2", labels: {"tekton.dev/pipelineTask": "record-run"}},
+   status: {conditions: [{status: "True", reason: "Succeeded"}], results: [{name: "summary", type: "string", value: $s}]}}]}' > "$w/taskruns.json"
+
+e="$(run_log_entry "$w/run.json" "$w/taskruns.json")"
+check() { [ "$(jq -c "$1" <<<"$e")" = "$2" ] || fail "$1: expected $2, got $(jq -c "$1" <<<"$e")"; }
+check '.result' '"succeeded"'
+check '[.repo, .kind, .number, .author]' '["o/r","issue",12,"someone"]'
+check '[.queued_s, .duration_s]' '[300,1810]'
+check '.claude' '{"tasks":2,"s":1020}'
+check '.fallbacks' '1'
+check '.pr_url' '"https://github.com/o/r/pull/13"'
+check '.tasks' '{"authorize":{"r":"Succeeded","s":20}}'
+check 'has("issue-body") or (tostring | test("not logged"))' 'false'
+
+echo '{"items":[{"metadata":{"labels":{"tekton.dev/pipelineTask":"authorize"}},"status":{"conditions":[{"status":"False","reason":"Failed"}]}}]}' > "$w/denied.json"
+jq '.status.conditions[0] = {status: "False", reason: "Failed"}' "$w/run.json" > "$w/failed.json"
+[ "$(run_log_entry "$w/failed.json" "$w/denied.json" | jq -r .result)" = unauthorized ] || fail "authorize failed: not unauthorized"
+jq '.status.conditions[0] = {status: "False", reason: "PipelineRunTimeout"}' "$w/run.json" > "$w/timeout.json"
+[ "$(run_log_entry "$w/timeout.json" "$w/denied.json" | jq -r .result)" = timeout ] || fail "timeout"
+
+# S3 upload: the signature must match botocore's for the same request (S3SigV4Auth, service s3, region auto)
+printf '{"uid":"u-1","finished":"2026-11-28T20:35:10Z"}\n' > "$w/fixed.json"
+sig="$(RUN_LOG_URL=https://acc.r2.cloudflarestorage.com/bucket RUN_LOG_ACCESS_KEY_ID=AKID RUN_LOG_SECRET_ACCESS_KEY='secret/Key+1' \
+  RUN_LOG_DATE=20261129T205129Z RUN_LOG_DEBUG=1 run_log_put "$w/fixed.json")"
+[ "$sig" = 45bfc2c96aa7525e1e65b59e89563cbfaa453d81d113527a1be057d31d434a99 ] || fail "signature $sig"
+
+# Upload through a fake curl: key from the finish day and uid, body and signed headers sent
+mkdir -p "$w/bin"
+cat > "$w/bin/curl" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$CURL_ARGS"
+out=/dev/null
+while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2;; *) shift;; esac; done
+: > "$out"; printf 200
+FAKE
+chmod +x "$w/bin/curl"
+key="$(CURL_ARGS="$w/curl-args" PATH="$w/bin:$PATH" RUN_LOG_URL=https://acc.r2.cloudflarestorage.com/bucket \
+  RUN_LOG_ACCESS_KEY_ID=AKID RUN_LOG_SECRET_ACCESS_KEY=x run_log_put "$w/fixed.json")"
+[ "$key" = runs/2026/11/28/u-1.json ] || fail "key $key"
+grep -qx 'https://acc.r2.cloudflarestorage.com/bucket/runs/2026/11/28/u-1.json' "$w/curl-args" || fail "url"
+grep -qx "@$w/fixed.json" "$w/curl-args" || fail "body"
+grep -q '^Authorization: AWS4-HMAC-SHA256 Credential=AKID/20[0-9]*/auto/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=' \
+  "$w/curl-args" || fail "auth header"
+echo "run-log test passed"

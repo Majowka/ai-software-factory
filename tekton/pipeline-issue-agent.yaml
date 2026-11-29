@@ -499,6 +499,7 @@ spec:
               echo "Created PR: $PR_URL"
               # Link for the status comment on the issue (run-note.sh, run-status Deployment)
               ( source /config/run-note.sh && run_note pr-url "$PR_URL${DRAFT_FLAG:+ (draft)}" ) || true
+              printf '%s\n' "$PR_URL" > /workspace/out/pr-url.txt || true  # for the run log (record-run)
 
               # Merge automatically once branch protection is satisfied (required review and checks); never fails the pipeline
               if [ -n "$DRAFT_FLAG" ]; then
@@ -545,3 +546,10 @@ spec:
           value: $(context.pipelineRun.name)
         - name: namespace
           value: $(context.pipelineRun.namespace)
+    # Always: what the agents did (engines, fallbacks, times) and the PR, for the run log kept by run-pruner
+    - name: record-run
+      taskRef:
+        name: record-run
+      workspaces:
+        - name: work
+          workspace: work

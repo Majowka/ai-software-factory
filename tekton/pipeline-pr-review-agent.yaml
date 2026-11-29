@@ -306,3 +306,10 @@ spec:
           value: $(context.pipelineRun.name)
         - name: namespace
           value: $(context.pipelineRun.namespace)
+    # Always: what the agents did (engines, fallbacks, times) and the PR, for the run log kept by run-pruner
+    - name: record-run
+      taskRef:
+        name: record-run
+      workspaces:
+        - name: work
+          workspace: work

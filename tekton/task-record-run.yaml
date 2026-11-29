@@ -1,0 +1,53 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: record-run
+  namespace: agents
+spec:
+  description: >-
+    Hands what happened inside the run to the run log: the agent tasks with their engines, fallbacks, exit codes and
+    times (agent-tasks.jsonl, written by agent-run.sh), the pull request that was opened or the commit pushed to one,
+    and whether the run had nothing to do. Writes it as the result `summary` (compact JSON) and never fails.
+    Meant for the finally section of every pipeline. The run-pruner CronJob reads the result together with the
+    PipelineRun's own status and writes one entry per run to the run log (R2 bucket) before it deletes the run.
+  workspaces:
+    - name: work
+      mountPath: /workspace
+      readOnly: true
+      optional: true
+  results:
+    - name: summary
+      description: 'JSON: {agents: [{task, engine, ran, rc, s, fallback?, bug?}], pr_url?, pushed?, skipped?, verify_failed?, truncated?}'
+  steps:
+    - name: summary
+      image: ghcr.io/majowka/factory-agent:latest
+      computeResources:
+        requests:
+          cpu: 10m
+          memory: 32Mi
+      env:
+        - name: HOME
+          value: /tmp
+      script: |
+        #!/usr/bin/env bash
+        set -uo pipefail
+        out=/workspace/out
+        agents='[]'
+        if [ -s "$out/agent-tasks.jsonl" ]; then
+          agents="$(jq -cs '[.[] | objects]' "$out/agent-tasks.jsonl" 2>/dev/null || echo '[]')"
+        fi
+        first() { [ -s "$1" ] && head -n 1 "$1" | tr -d '\r\n' | cut -c1-200; }
+        summary="$(jq -cn --argjson agents "$agents" \
+          --arg pr_url "$(first "$out/pr-url.txt")" --arg pushed "$(first "$out/pushed" | cut -c1-12)" \
+          --arg skipped "$([ -f /workspace/skip ] && echo 1)" --arg verify_failed "$([ -f "$out/verify-failed" ] && echo 1)" \
+          '{agents: $agents}
+           + (if $pr_url != "" then {pr_url: $pr_url} else {} end)
+           + (if $pushed != "" then {pushed: $pushed} else {} end)
+           + (if $skipped != "" then {skipped: true} else {} end)
+           + (if $verify_failed != "" then {verify_failed: true} else {} end)' 2>/dev/null || echo '{"agents":[]}')"
+        # A TaskRun's results share 4 KB (the termination message, with Tekton's own data): drop agent tasks from the end until it fits
+        while [ "$(printf '%s' "$summary" | wc -c)" -gt 3000 ]; do
+          summary="$(printf '%s' "$summary" | jq -c '.agents |= .[:-1] | .truncated = true')" || { summary='{"agents":[],"truncated":true}'; break; }
+        done
+        printf '%s' "$summary" > "$(results.summary.path)"
+        echo "run log summary: $summary"
