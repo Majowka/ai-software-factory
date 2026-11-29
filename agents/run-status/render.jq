@@ -6,6 +6,9 @@ def ts: if . == null or . == "" then null else (sub("\\.[0-9]+Z$"; "Z") | fromda
 def dur: (. // 0 | floor) as $s
   | if $s < 60 then "<1 min" elif $s < 3600 then "\($s / 60 | floor) min"
     else "\($s / 3600 | floor) h \(($s % 3600) / 60 | floor) min" end;
+# Time since $t for something still running, in whole clock minutes, so every running duration of the comment
+# changes at the same poll (one edit a minute, not one per duration)
+def since($now; $t): ((($now / 60) | floor) - (($t / 60) | floor)) * 60;
 def cell: tostring | gsub("[\r\n]+"; " ") | gsub("\\|"; "\\|") | .[0:300];
 def oneline: tostring | gsub("[\r\n]+"; " ") | gsub("\\s+"; " ") | .[0:400];
 
@@ -94,7 +97,7 @@ def step_state:
      text: (
        ( if $finished | not then
            ":hourglass_flowing_sand: **Running**\(if $current then ": \($current.key | stage_label($run.pipeline))" else "" end)"
-           + " · \(($now - ($t0 // $now)) | dur) so far"
+           + " · \(since($now; $t0 // $now) | dur) so far"
          elif $ok then
            ":white_check_mark: **Finished** in \((($t1 // $now) - ($t0 // $t1 // $now)) | dur)"
            + (if $pr != "" then " · pull request: \($pr)" else "" end)
@@ -110,7 +113,7 @@ def step_state:
                   | "\(if $s.key == "verify" then "\($k): " else "" end)\(.)"
                   + ($ann["ai-factory/calls-\($k)"] // "1" | if . != "1" then " ×\(.)" else "" end)),
                  (if $s.start then
-                    (if $s.state == "running" then "running \((($now - $s.start)) | dur)"
+                    (if $s.state == "running" then "running \(since($now; $s.start) | dur)"
                      elif $s.end then ($s.end - $s.start | dur) else empty end)
                   else empty end),
                  (if $s.key == "verify" and $s.state != "running" then ($ann["ai-factory/verify"] // empty) else empty end),
