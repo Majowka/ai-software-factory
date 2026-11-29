@@ -46,10 +46,11 @@ gh_token() {
     token_at="$(date +%s)"
   fi
 }
-# gapi METHOD PATH OUTFILE [curl args]: prints the HTTP code
+# gapi METHOD PATH OUTFILE [curl args]: prints the HTTP code. Runs in $(...) subshells, so it only uses the token;
+# the main loop renews it (gh_token) in this shell, where the renewal is kept.
 gapi() {
   local method="$1" path="$2" out="$3"; shift 3
-  gh_token || { echo 000; return; }
+  [ -n "$token" ] || { echo 000; return; }
   curl -sS --connect-timeout 10 --max-time 60 -H "Authorization: Bearer ${token}" -H 'Accept: application/vnd.github+json' \
     -o "$out" -w '%{http_code}' -X "$method" "${GITHUB_API:-https://api.github.com}/${path}" "$@" 2>/dev/null || echo 000
 }
@@ -142,6 +143,7 @@ while :; do
     echo "could not render the status" >&2; sleep "$POLL_SECONDS"; continue
   fi
 
+  gh_token || echo "could not mint a GitHub token" >&2
   # Targets with an active run, or with a finished run whose result is not written yet
   while IFS= read -r t; do
     repo="$(jq -r .repo <<<"$t")"; number="$(jq -r .number <<<"$t")"
