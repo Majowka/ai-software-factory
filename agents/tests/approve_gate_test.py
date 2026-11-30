@@ -47,11 +47,14 @@ def f(name, add=3, dele=0, prev=None):
 
 
 class Repo:
-    def __init__(self):
+    def __init__(self, extra=()):
         self.d = tempfile.mkdtemp()
         sh(self.d, "git", "init", "-q", "-b", "main")
         os.makedirs(os.path.join(self.d, "docs/archive"))
         open(os.path.join(self.d, "docs/archive/a.md"), "w").write("one\n")
+        for n in extra:
+            os.makedirs(os.path.dirname(os.path.join(self.d, n)) or self.d, exist_ok=True)
+            open(os.path.join(self.d, n), "w").write("base\n")
         sh(self.d, "git", "add", "-A"); sh(self.d, "git", "commit", "-qm", "base")
         self.base = rev(self.d, "HEAD")
         sh(self.d, "git", "checkout", "-qb", "pr")
@@ -73,6 +76,19 @@ def args(repo, review=None, preview=False, diff_text="+ok\n"):
 class T(unittest.TestCase):
     def setUp(self):
         Fake.files, Fake.allowlist, Fake.fail_files, Fake.fail_allow = [], "docs/archive/**\n", False, False
+
+    def pr_of(self, files, extra=()):
+        """A repo whose reviewed commit changes exactly what the API list says (renames as delete + add)."""
+        r = Repo(extra)
+        def fn(d):
+            for x in files:
+                n = x["filename"]
+                os.makedirs(os.path.dirname(os.path.join(d, n)) or d, exist_ok=True)
+                open(os.path.join(d, n), "a").write("pr\n")
+                if x.get("previous_filename"):
+                    os.remove(os.path.join(d, x["previous_filename"]))
+        Fake.files = files
+        return r.commit(fn)
 
     def edit_archive(self, r=None):
         r = r or Repo()
@@ -100,7 +116,7 @@ class T(unittest.TestCase):
         self.assertEqual((res["class"], res["approve_ok"]), ("C", False))
 
     def test_unknown_path_is_c(self):
-        r = self.edit_archive(); Fake.files = [f("docs/archive/a.md"), f("src/x.py")]
+        r = self.pr_of([f("docs/archive/a.md"), f("src/x.py")])
         self.assertEqual(g.classify(args(r))["class"], "C")
 
     def test_mixed_b_wins(self):
@@ -108,13 +124,13 @@ class T(unittest.TestCase):
         res = g.classify(args(r)); self.assertEqual(res["class"], "B"); self.assertFalse(res["approve_ok"])
 
     def test_rename_from_outside_the_list(self):
-        r = self.edit_archive(); Fake.files = [f("docs/archive/b.md", prev="src/secret.py")]
+        r = self.pr_of([f("docs/archive/b.md", prev="src/secret.py")], extra=["src/secret.py"])
         self.assertEqual(g.classify(args(r))["class"], "C")
-        Fake.files = [f("docs/archive/b.md", prev="tekton/x.yaml")]
+        r = self.pr_of([f("docs/archive/b.md", prev="tekton/x.yaml")], extra=["tekton/x.yaml"])
         self.assertEqual(g.classify(args(r))["class"], "B")
 
     def test_case_sensitive_allowlist(self):
-        r = self.edit_archive(); Fake.files = [f("Docs/archive/a.md")]
+        r = self.pr_of([f("Docs/archive/a.md")])
         self.assertEqual(g.classify(args(r))["class"], "C")
 
     # --- allowlist validation
@@ -171,11 +187,11 @@ class T(unittest.TestCase):
 
     # --- limits, coverage, secrets
     def test_size_limits(self):
-        r = self.edit_archive(); Fake.files = [f("docs/archive/a.md", add=301)]
+        r = self.pr_of([f("docs/archive/a.md", add=301)])
         res = g.classify(args(r, {"checked": ["docs/archive/a.md"]})); self.assertFalse(res["approve_ok"])
-        Fake.files = [f(f"docs/archive/{i}.md", add=1) for i in range(11)]
+        r = self.pr_of([f(f"docs/archive/{i}.md", add=1) for i in range(11)])
         res = g.classify(args(r, {"checked": [x["filename"] for x in Fake.files]})); self.assertFalse(res["approve_ok"])
-        Fake.files = [f(f"docs/archive/{i}.md", add=1) for i in range(10)]
+        r = self.pr_of([f(f"docs/archive/{i}.md", add=1) for i in range(10)])
         res = g.classify(args(r, {"checked": [x["filename"] for x in Fake.files]})); self.assertTrue(res["approve_ok"], res["reasons"])
 
     def test_coverage_required(self):
@@ -187,6 +203,18 @@ class T(unittest.TestCase):
         r = self.edit_archive(); Fake.files = [f("docs/archive/a.md")]
         res = g.classify(args(r, {"checked": ["docs/archive/a.md"]}, diff_text="+key = ghp_" + "a" * 30 + "\n"))
         self.assertFalse(res["approve_ok"]); self.assertIn("secret", " ".join(res["reasons"]))
+        # an added line that starts with `++` shows as `+++` in a diff and is still content
+        hunk = "diff --git a/docs/archive/a.md b/docs/archive/a.md\n--- a/docs/archive/a.md\n+++ b/docs/archive/a.md\n@@ -1 +1,2 @@\n one\n+++ghp_" + "a" * 30 + "\n"
+        res = g.classify(args(r, {"checked": ["docs/archive/a.md"]}, diff_text=hunk))
+        self.assertFalse(res["approve_ok"]); self.assertIn("secret", " ".join(res["reasons"]))
+        self.assertEqual(g.added_lines(hunk), ["++ghp_" + "a" * 30])
+
+    def test_api_list_differs_from_the_reviewed_commit(self):
+        r = self.pr_of([f("docs/archive/a.md"), f("tekton/x.yaml")])
+        Fake.files = [f("docs/archive/a.md")]  # the API list shown at another moment: benign only
+        res = g.classify(args(r, {"checked": ["docs/archive/a.md"]}))
+        self.assertEqual(res["class"], "B"); self.assertFalse(res["approve_ok"])
+        self.assertIn("tekton/x.yaml", [b["path"] for b in res["b_files"]])
 
     def test_preview_only_class(self):
         Fake.files = [f("tekton/x.yaml")]
@@ -244,6 +272,18 @@ class T(unittest.TestCase):
         one = self.advice({"opinion": "niepewna", "risks": [{"text": "x", "path": "tekton/a.yaml", "line": 2, "quote": "b: secretvalue"},
                                                            {"text": "y", "path": "tekton/a.yaml", "line": 2, "quote": "nothing here"}]})
         self.assertIn("`tekton/a.yaml:2`", one); self.assertIn("(niezweryfikowane)", one)
+
+    def test_quote_through_a_symlinked_directory(self):
+        d = tempfile.mkdtemp(); out = tempfile.mkdtemp(); open(os.path.join(out, "x.txt"), "w").write("outside the clone\n")
+        os.symlink(out, os.path.join(d, "docs"))
+        self.assertFalse(g.verify_quote(d, "docs/x.txt", 1, "outside the clone"))
+
+    def test_hostile_path_name_and_malformed_entries(self):
+        gate = self.gate()
+        gate["b_files"] = [{"path": "tekton/a``@someone``.yaml", "controls": "x"}]
+        out = self.advice({"opinion": "niepewna", "risks": [5, ["x"], None, {"text": "ok"}], "questions": [7]}, gate)
+        self.assertNotIn("@someone", out.replace("@\u200bsomeone", ""))
+        self.assertIn("Opinia:", out); self.assertIn("ok", out)
 
     def test_secret_quote_not_cited(self):
         d = tempfile.mkdtemp(); open(os.path.join(d, "k.txt"), "w").write("token = ghp_" + "c" * 30 + "\n")

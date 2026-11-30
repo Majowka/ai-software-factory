@@ -179,8 +179,16 @@ sed -i '/^REVIEW_APPROVE_REPOS="Majowka\/demo"$/d' "$AGENT_CONFIG_DIR/review.env
 
 # --- approve-gate in review-publish.sh (REVIEW_ADVICE_REPOS) ---
 export APPROVE_GATE="$repo_root/agents/approve-gate/approve_gate.py"
-BASE_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+# a real clone: the gate asks git for the changed paths of the reviewed commit and compares them with the API list
+git_q() { git -c user.name=t -c user.email=t@t -C "$w/repo" "$@" >/dev/null 2>&1; }
+git_q init -q -b main; git_q add -A; git_q commit -qm base
+BASE_SHA="$(git -C "$w/repo" rev-parse HEAD)"
 advice_fix() { new_fix "$1"
+  git_q checkout -q --detach "$BASE_SHA"
+  for n in $(printf '%s' "$2" | jq -r '.[].filename'); do mkdir -p "$w/repo/$(dirname "$n")"; echo "change $1" >> "$w/repo/$n"; done
+  git_q add -A; git_q commit -qm "pr $1"
+  PR_HEAD="$(git -C "$w/repo" rev-parse HEAD)"; printf '%s' "$PR_HEAD" > "$w/head-sha"
+  jq --arg h "$PR_HEAD" '.headRefOid = $h' "$FIX/prview.json" > "$FIX/p" && mv "$FIX/p" "$FIX/prview.json"
   jq -n --arg b "$BASE_SHA" '{base: {sha: $b}}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
   echo "$2" > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"; }
 sed -i 's/^REVIEW_ADVICE_REPOS=.*/REVIEW_ADVICE_REPOS="Majowka\/demo"/' "$AGENT_CONFIG_DIR/review.env"
@@ -202,8 +210,11 @@ advice_fix gatefail '[{"filename": "src/x.py", "status": "modified", "additions"
 rm -f "$FIX/GET_repos_Majowka_demo_pulls_7.json"
 publish auto
 check "gate cannot decide: class B, no auto-merge" '! grep -q -- "--auto --merge" "$FIX/calls.log" && grep -q "treating the pull request as class B" "$FIX/out.log"'
+check "gate cannot decide: the review says so (not protected paths) and no advice comment is posted" 'posted_body | grep -q "could not decide the class" && ! posted_body | grep -q "protected paths" && ! ls "$FIX"/posted-*issues_7_comments.json >/dev/null 2>&1'
+check "gate cannot decide: the needs-human reason is its own" '[ "$(cat "${REVIEW_GATE_OUT:-/workspace/out}/needs-human" 2>/dev/null)" = "bramka nie zdecydowała" ]'
 
 sed -i 's/^REVIEW_ADVICE_REPOS=.*/REVIEW_ADVICE_REPOS=""/' "$AGENT_CONFIG_DIR/review.env"
+printf '%s' "$HEAD_SHA" > "$w/head-sha"
 
 # --- review-gate.sh ---
 export REVIEW_GATE_OUT="$tmp/gate"; mkdir -p "$REVIEW_GATE_OUT"

@@ -1497,10 +1497,11 @@ data:
           --base-sha "$BASE_SHA" --head-sha "$HEAD" --clone "$w/repo" --diff "$w/pr.diff" --review-json "$w/out/review.json" \
           --out "$w/gate.json" && jq -e '.class' "$w/gate.json" >/dev/null 2>&1; then
         CLASS="$(jq -r .class "$w/gate.json")"; APPROVE_OK="$(jq -r .approve_ok "$w/gate.json")"
+        jq -e '.error == null' "$w/gate.json" >/dev/null 2>&1 || GATE_NOTE=gatefail
       else
         echo "The approve-gate could not decide: treating the pull request as class B"
         echo '{"class":"B","approve_ok":false,"files":[],"b_files":[],"lines":0,"n_files":0,"checked":0}' > "$w/gate.json"
-        CLASS=B; APPROVE_OK=false
+        CLASS=B; APPROVE_OK=false; GATE_NOTE=gatefail
       fi
       echo "approve-gate: class ${CLASS}, approve_ok ${APPROVE_OK}"
     fi
@@ -1522,16 +1523,24 @@ data:
         if [ "$ROUND" -le "$AUTO_REVIEW_FIX_ROUNDS" ]; then GATE=fix; else GATE=hold; fi
       fi
       # Class B (protected paths): a person decides, whatever the review says. A fix round for blockers still runs.
-      if [ "$GATE" = merge ] && [ "$CLASS" = B ]; then GATE=hold; GATE_NOTE=protected; fi
+      if [ "$GATE" = merge ] && [ "$CLASS" = B ]; then GATE=hold; [ "$GATE_NOTE" = gatefail ] || GATE_NOTE=protected; fi
       echo "Independent review: ${BLOCKING} blocking remark(s) (${AUTO_REVIEW_BLOCKING}), gate ${GATE}"
       # Auto-merge stays off and no fix round is left: the task waits for a person (label ai:needs-human, Powód)
-      [ "$GATE" = hold ] && { echo "bloker recenzji" > "${REVIEW_GATE_OUT:-/workspace/out}/needs-human"; } 2>/dev/null || true
+      if [ "$GATE" = hold ]; then
+        case "$GATE_NOTE" in
+          protected) reason="ścieżki chronione" ;;
+          gatefail) reason="bramka nie zdecydowała" ;;
+          *) reason="bloker recenzji" ;;
+        esac
+        { echo "$reason" > "${REVIEW_GATE_OUT:-/workspace/out}/needs-human"; } 2>/dev/null || true
+      fi
     fi
     gate_text() {
       case "$GATE" in
         merge) printf '**Auto-merge:** turned on for commit %s: this independent review found no blocking remark. GitHub merges once branch protection is satisfied.\n\n' "${HEAD:0:7}" ;;
         fix) printf '%s\n**Auto-merge:** off, %s blocking remark(s). The factory starts one automatic fix round on this pull request (round %s of %s); after it a person reviews and merges.\n\n' "$FIX_MARKER" "$BLOCKING" "$ROUND" "$AUTO_REVIEW_FIX_ROUNDS" ;;
-        hold) if [ "$GATE_NOTE" = protected ]; then printf '**Auto-merge:** off: the pull request changes protected paths (class B), so a person decides. See the separate AI opinion comment.\n\n'
+        hold) if [ "$GATE_NOTE" = gatefail ]; then printf '**Auto-merge:** off: the approve-gate could not decide the class of this pull request, so a person decides.\n\n'
+              elif [ "$GATE_NOTE" = protected ]; then printf '**Auto-merge:** off: the pull request changes protected paths (class B), so a person decides. See the separate AI opinion comment.\n\n'
               elif [ "$STRUCTURED" != 1 ]; then printf '**Auto-merge:** off: the review left no valid list of remarks, so it cannot clear the merge. A person decides.\n\n'
               else printf '**Auto-merge:** off, %s blocking remark(s), and the automatic fix rounds (%s) are used up. A person decides.\n\n' "$BLOCKING" "$AUTO_REVIEW_FIX_ROUNDS"; fi ;;
       esac
@@ -1651,7 +1660,7 @@ data:
     # Class B: the AI opinion as its own comment (marker factory:advice), updated in place. The facts come from the gate,
     # the text of the model is sanitized and cut to 2 kB there. Never fails the step; fix agents skip this comment.
     post_advice() {
-      [ "$CLASS" = B ] || return 0
+      [ "$CLASS" = B ] && [ "$GATE_NOTE" != gatefail ] || return 0
       python3 "$APPROVE_GATE" advice --gate "$w/gate.json" --review-json "$w/out/review.json" --findings "$w/findings.json" \
         --repo "$REPO_FULL_NAME" --clone "$w/repo" --out "$w/advice.md" || { echo "Could not build the advice comment"; return 0; }
       local old

@@ -209,8 +209,31 @@ def diff_modes(clone, base_sha, head_sha):
     return reasons
 
 
+def git_names(clone, base_sha, head_sha):
+    """Changed paths of the reviewed commit itself (not the live API list)."""
+    g = ["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "safe.directory=*", "-C", clone]
+    p = subprocess.run(g + ["diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", "-z", f"{base_sha}...{head_sha}"],
+                       capture_output=True)
+    if p.returncode != 0:
+        raise RuntimeError("git diff --name-only failed: " + p.stderr.decode(errors="replace")[:150])
+    return {n for n in p.stdout.decode(errors="replace").split("\0") if n}
+
+
 def added_lines(diff_text):
-    return [l[1:] for l in diff_text.splitlines() if l.startswith("+") and not l.startswith("+++")]
+    """Added content lines. A `+++` line is a file header only right after a `--- ` line outside a hunk: an added
+    line `++x` shows as `+++x` in a hunk and is still content (and so is every `+` line when headers are missing)."""
+    out, in_hunk, prev = [], False, ""
+    for l in diff_text.splitlines():
+        if l.startswith("diff --git "):
+            in_hunk = False
+        elif l.startswith("@@"):
+            in_hunk = True
+        elif not in_hunk and l.startswith("+++ ") and prev.startswith("--- "):
+            pass  # file header
+        elif l.startswith("+"):
+            out.append(l[1:])
+        prev = l
+    return out
 
 
 def secret_hits(diff_text):
@@ -256,6 +279,17 @@ def classify(a):
     if a.preview:
         return res
     why = res["reasons"]
+    # The class and the coverage came from the API list; the reviewed commit must say the same, else a person decides.
+    try:
+        gnames = git_names(a.clone, a.base_sha, a.head_sha)
+        if gnames != set(res["files"]):
+            res["files"] = sorted(set(res["files"]) | gnames)
+            res["b_files"] = [{"path": n, "controls": b_reason(n)} for n in res["files"] if b_reason(n)]
+            res["class"] = "B"
+            why.append("the file list of the API differs from the reviewed commit")
+    except Exception as e:
+        res["class"] = "B"
+        why.append(str(e))
     if res["class"] != "A":
         why.append(f"class {res['class']}")
     try:
@@ -318,7 +352,8 @@ def verify_quote(clone, path, line, quote, radius=3):
     if path.startswith("/") or ".." in path.split("/"):
         return False
     f = os.path.join(clone, path)
-    if not os.path.isfile(f) or os.path.islink(f):
+    root = os.path.realpath(clone)
+    if not os.path.isfile(f) or os.path.islink(f) or not os.path.realpath(f).startswith(root + os.sep):
         return False
     norm = lambda s: re.sub(r"\s+", " ", s).strip()
     q = norm(quote.lstrip("+"))
@@ -381,7 +416,7 @@ def build_advice(gate, review, findings, repo, clone):
     bf = gate.get("b_files", [])
     det = ["**Ścieżki chronione w tej zmianie** (stała lista bramki):"]
     for f in bf[:8]:
-        det.append(f"- `{f['path'][:80]}`: {f['controls']}")
+        det.append(f"- `{sanitize(f['path']).replace(chr(96), chr(0x2cb))[:80]}`: {f['controls']}")
     if len(bf) > 8:
         det.append(f"- …i {len(bf) - 8} więcej")
     det.append(f"Zmiana: {nfiles} plików, {lines} linii. Pokrycie wg deklaracji agenta (nie weryfikacja): "
@@ -397,7 +432,18 @@ def build_advice(gate, review, findings, repo, clone):
                        ("Czego nie sprawdzono", "could_not_check")):
         items = adv.get(key) or []
         if isinstance(items, list) and items:
-            sections.append((title, [item_text(i, clone, repo) for i in items[:4] if i]))
+            texts = []
+            for i in items:
+                if len(texts) >= 4:
+                    break
+                if not i or not isinstance(i, (str, dict)):
+                    continue
+                try:
+                    texts.append(item_text(i, clone, repo))
+                except Exception:
+                    continue  # one malformed entry does not cost the whole comment
+            if texts:
+                sections.append((title, texts))
     op, why = decide_opinion(adv, gate, findings, lines)
     reason = sanitize(adv.get("reason", ""), repo)[:200]
     conf = sanitize(adv.get("confidence", ""), repo)[:20]

@@ -349,7 +349,7 @@ spec:
               # Whole PR conversation: description, conversation comments, reviews and inline review comments. Not the opinion
               # comment of the reviewer (factory:advice): an AI opinion on protected paths is no instruction and no input for a fix.
               {
-                gh api --paginate "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" | jq -s 'add // [] | map(select((.body // "") | contains("<!-- factory:advice -->") | not) | {at: .created_at, who: .user.login, kind: "comment", text: .body})'
+                gh api --paginate "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" | jq -s 'add // [] | map(select((.user.type == "Bot" and ((.body // "") | contains("<!-- factory:advice -->"))) | not) | {at: .created_at, who: .user.login, kind: "comment", text: .body})'
                 gh api --paginate "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}/reviews" | jq -s 'add // [] | map(select((.body // "") != "") | {at: .submitted_at, who: .user.login, kind: ("review (" + .state + ")"), text: .body})'
                 gh api --paginate "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}/comments" | jq -s 'add // [] | map({at: .created_at, who: .user.login, kind: ("inline comment on " + .path + ":" + ((.line // .original_line // 0) | tostring)), text: .body})'
               } | jq -s 'add | sort_by(.at)' > /workspace/conversation.json
