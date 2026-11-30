@@ -14,6 +14,19 @@ rules:
       - create
       - patch
       - delete
+  # One Lease per task (task-<repo>-<nr>, agents/reconcile/task-lease.sh): who works on it, its resume count;
+  # reconcile-heartbeat (merge patch every tick); llm-block-* (the OpenCode Go quota gate)
+  - apiGroups:
+      - coordination.k8s.io
+    resources:
+      - leases
+    verbs:
+      - list
+      - get
+      - create
+      - update
+      - patch
+      - delete
   # Resume after a transient failure: the result `resume` of the report-failure TaskRuns
   - apiGroups:
       - tekton.dev
@@ -21,3 +34,19 @@ rules:
       - taskruns
     verbs:
       - list
+  # Wake-ups of the task reconciler (ConfigMaps wake-*, created by the EventListener): read and delete
+  - apiGroups:
+      - ""
+    resources:
+      - configmaps
+    verbs:
+      - list
+      - delete
+  # State label as input (agents/reconcile/input.sh): ai:queued / ai:triage set by a person create the run the webhook
+  # would (TriggerTemplate new-issue / triage, read to render it)
+  - apiGroups:
+      - triggers.tekton.dev
+    resources:
+      - triggertemplates
+    verbs:
+      - get

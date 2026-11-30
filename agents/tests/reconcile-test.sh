@@ -1,0 +1,936 @@
+#!/usr/bin/env bash
+# Test of the runs of closed issues / pull requests: agents/reconcile/reconcile.sh (container reconcile of
+# run-dispatcher) with stubbed Kubernetes and GitHub APIs, and the dispatch loop of tekton/deployment-run-dispatcher.yaml
+# (no start, no resume of a closed task) with a stubbed curl. Needs jq and python3 (to read the YAML).
+set -euo pipefail
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+w="$(mktemp -d)"; [ -n "${KEEP_TMP:-}" ] && echo "work dir: $w" >&2 || trap 'rm -rf "$w"' EXIT
+fail=0
+ok() { echo "ok   $*"; }
+bad() { echo "FAIL $*"; fail=1; }
+
+run() { # name key created pending done failed [status] [requested-at]: one PipelineRun as the API gives it
+  local repo="${2%#*}" nr="${2##*#}" param=issue
+  case "$1" in pr-*) param=pr-number ;; esac
+  jq -cn --arg n "$1" --arg repo "$repo" --arg nr "$nr" --arg p "$param" --arg c "$3" --arg pend "$4" --arg d "$5" --arg f "$6" \
+    --arg st "${7:-}" --arg rq "${8:-}" '{metadata: ({name: $n, creationTimestamp: $c, resourceVersion: "rv-\($n)"}
+        + (if $rq != "" then {annotations: {"ai-factory/requested-at": $rq}} else {} end)),
+      spec: ({pipelineRef: {name: ($n | sub("-run-.*$"; ""))}, params: [{name: "repo-full-name", value: $repo}, {name: $p, value: $nr}]}
+        + (if $pend == "true" then {status: "PipelineRunPending"} elif $st != "" then {status: $st} else {} end)),
+      status: (if $d != "" then {completionTime: $d, conditions: [{type: "Succeeded", status: (if $f == "true" then "False" else "True" end)}]}
+        else {} end)}'
+}
+now_iso() { date -u -d "@$(( $(date +%s) + $1 ))" +%FT%TZ; }
+
+# ---------------------------------------------------------------------------------------------------- reconcile.sh
+export STATE_DIR="$w/state" CLOSED_FILE="$w/closed-tasks.txt" OK_FILE="$w/reconcile-ok" TASK_OF_FILE="$w/task-of.txt" RECONCILE_LIB=1 NAMESPACE=ai-factory
+source "$repo_root/agents/reconcile/reconcile.sh"
+set +e
+T0="$(now_iso -7200)"; T1="$(now_iso -3600)"; T2="$(now_iso -600)"; T3="$(now_iso -300)"
+{
+  run issue-agent-run-a  o/r#1 "$T1" true  "" ""         # waiting, issue 1 closed at T2 -> deleted
+  run issue-agent-run-b  o/r#2 "$T1" false "" ""         # active, issue 2 closed -> cancelled (finally tasks still run)
+  run pr-comment-agent-run-c o/r#3 "$T1" false "" ""     # active, PR 3 open -> untouched
+  run issue-comment-agent-run-d o/r#4 "$T3" true "" ""   # waiting, created after issue 4 was closed (`@ai` on a closed issue)
+  run issue-agent-run-e  o/r#5 "$T1" false "$T3" true    # failed recently, issue 5 closed -> in the closed file
+  run issue-agent-run-f  o/r#6 "$T1" false "" ""         # active, GitHub answers 502 -> left alone
+  run issue-agent-run-g  o/r#7 "$T0" false "$T0" false   # succeeded long ago -> not asked at all
+  run pr-comment-agent-run-h o/r#8 "$T1" false "" "" CancelledRunFinally # already cancelling -> no second PATCH
+  run issue-agent-run-i-resume1 o/r#2 "$T3" true "" "" "" "$T1"  # resume created after the close of a run asked before -> deleted
+  run issue-agent-run-j  o/r#4 "$T2" true "" ""          # waiting, requested in the same second as the close -> deleted
+  run issue-agent-run-k  o/r#40 "$T1" true "" ""         # issue answers 404, repository 200 (issue deleted) -> deleted
+  run issue-agent-run-l  q/x#41 "$T1" false "" ""        # issue 404 and repository 404 (access lost) -> left alone
+  run issue-agent-run-m  o/r#42 "$T1" true "" ""         # issue 301, repository 200 (issue transferred) -> deleted
+  run pr-comment-agent-run-n o/r#11 "$T1" true "" ""     # PR closing #31 in its description, author with write -> task o/r#31
+  run pr-comment-agent-run-o o/r#12 "$T1" true "" ""     # PR without a reference -> its own task
+  run pr-comment-agent-run-pp o/r#13 "$T1" true "" ""    # PR that cannot be read -> no mapping
+  run pr-comment-agent-run-qq o/r#14 "$T1" true "" ""    # PR from a fork on branch issue-32 -> its own task
+  run pr-comment-agent-run-rr o/r#15 "$T1" true "" ""    # PR closing #33 by an author with read access only -> its own task
+} | jq -s '{items: ., metadata: {}}' > "$w/runs.json"
+
+kapi() { # METHOD PATH OUT [args]
+  echo "$1 $2 $*" >> "$w/k8s.log"
+  case "$1" in
+    GET) cp "$w/runs.json" "$3"; echo 200 ;;
+    DELETE|PATCH) echo '{}' > "$3"; echo 200 ;;
+  esac
+}
+declare -A gh_state=([1]="closed $T2" [2]="closed $T2" [3]=open [4]="closed $T2" [5]="closed $T2" [6]=error [8]="closed $T2"
+  [40]=404 [41]=404 [42]=301)
+declare -A repo_code=([o/r]=200 [q/x]=404)
+# Pull requests: number -> head branch | description | author (bot = a GitHub App) | head repository
+declare -A gh_pr=([3]="issue-30-fix-it||bot|o/r" [11]="feature-x|Some change.\n\nCloses #31|writer|o/r" [12]="feature-y|no reference|writer|o/r"
+  [13]="pr-error|||" [14]="issue-32-x||writer|fork/r" [15]="feature-z|Fixes #33|reader|o/r")
+declare -A gh_perm=([writer]=write [reader]=read)
+gapi_get() { # PATH ETAG OUT HEADERS
+  local path="$1" repo number s kind f
+  if [[ "$path" =~ ^repos/([^/]+/[^/]+)/collaborators/([^/]+)/permission$ ]]; then
+    echo "perm ${BASH_REMATCH[2]}" >> "$w/gh.log"
+    jq -cn --arg p "${gh_perm[${BASH_REMATCH[2]}]:-none}" '{permission: $p}' > "$3"; : > "$4"; echo 200; return
+  elif [[ "$path" =~ ^repos/([^/]+/[^/]+)/(issues|pulls)/([0-9]+)$ ]]; then repo="${BASH_REMATCH[1]}"; kind="${BASH_REMATCH[2]}"; number="${BASH_REMATCH[3]}"
+  else repo="${path#repos/}"; echo "repo ${repo}" >> "$w/gh.log"; printf 'HTTP/2 %s\r\n\r\n' "${repo_code[$repo]}" > "$4"; echo '{}' > "$3"; echo "${repo_code[$repo]}"; return; fi
+  echo "${kind} ${repo}#${number} etag=${2}" >> "$w/gh.log"
+  if [ "$kind" = pulls ]; then
+    IFS='|' read -r -a f <<< "${gh_pr[$number]}"
+    [ "${f[0]}" = pr-error ] && { echo 502; return; }
+    printf 'HTTP/2 200\r\nETag: "p%s"\r\n\r\n' "$number" > "$4"
+    jq -n --arg r "${f[0]}" --arg b "${f[1]:-}" --arg a "${f[2]:-}" --arg h "${f[3]:-}" \
+      '{head: {ref: $r, repo: {full_name: $h}}, body: ($b | gsub("\\\\n"; "\n")),
+        user: (if $a == "bot" then {login: "factory[bot]", type: "Bot"} else {login: $a, type: "User"} end)}' > "$3"
+    echo 200; return
+  fi
+  s="${gh_state[$number]:-open}"
+  case "$s" in
+    error) echo 502; return ;;
+    404|301) echo '{}' > "$3"; echo "$s"; return ;;
+    429) printf 'HTTP/2 429\r\nRetry-After: 120\r\n\r\n' > "$4"; echo '{}' > "$3"; echo 429; return ;;
+  esac
+  [ -n "$2" ] && [ "$2" = "\"e${number}-${s// /}\"" ] && { echo 304; return; }
+  printf 'HTTP/2 200\r\nETag: "e%s-%s"\r\n\r\n' "$number" "${s// /}" > "$4"
+  jq -cn --arg s "$s" --arg pr "${gh_pr[$number]:+yes}" '(if ($s | startswith("closed")) then {state: "closed", closed_at: ($s | ltrimstr("closed "))}
+    else {state: "open", closed_at: null} end) + (if $pr != "" then {pull_request: {url: "x"}} else {} end)' > "$3"
+  echo 200
+}
+gh_token() { token=x; }
+
+reconcile_tick
+grep -q "^DELETE .*/pipelineruns/issue-agent-run-a .*resourceVersion.*rv-issue-agent-run-a" "$w/k8s.log" \
+  && ok "a waiting run of a closed issue is deleted, only if unchanged (resourceVersion)" || bad "waiting run not deleted with a precondition"
+grep -q "^DELETE .*/pipelineruns/issue-agent-run-i-resume1 " "$w/k8s.log" && ok "a resume created after the close counts from its original request" \
+  || bad "resume of a closed issue not deleted"
+grep -q "^PATCH .*/pipelineruns/issue-agent-run-b .*CancelledRunFinally" "$w/k8s.log" && ok "an active run of a closed issue is cancelled, finally tasks still run" \
+  || bad "active run not cancelled with CancelledRunFinally"
+grep -q "pr-comment-agent-run-c" "$w/k8s.log" && bad "run of an open PR touched" || ok "a run of an open pull request is untouched"
+grep -q "^DELETE .*/pipelineruns/issue-agent-run-j " "$w/k8s.log" && ok "a run requested in the same second as the close counts as before it" \
+  || bad "same-second run not deleted"
+grep -q "issue-comment-agent-run-d" "$w/k8s.log" && bad "run asked on a closed issue touched" || ok "a run asked for after the issue was closed is untouched"
+grep -q "issue-agent-run-f" "$w/k8s.log" && bad "run touched on a GitHub error" || ok "a GitHub error changes nothing for that task"
+grep -q "pr-comment-agent-run-h" "$w/k8s.log" && bad "a cancelling run patched again" || ok "a run already cancelling is not patched again"
+grep -q "o/r#7 " "$w/gh.log" && bad "finished task asked" || ok "a task with only an old finished run is not asked"
+grep -qx "o/r#5 $T2" "$CLOSED_FILE" && ok "a recently failed run's closed task is in the closed file" || bad "closed file misses o/r#5: $(cat "$CLOSED_FILE")"
+grep -q "o/r#3" "$CLOSED_FILE" && bad "open task in the closed file" || ok "an open task is not in the closed file"
+grep -qx "o/r#6 unknown" "$CLOSED_FILE" && ok "a task GitHub did not answer for is unknown (nothing of it starts)" || bad "o/r#6 not unknown: $(cat "$CLOSED_FILE")"
+grep -q "^DELETE .*/pipelineruns/issue-agent-run-k " "$w/k8s.log" && ok "a deleted issue (404, repository answers) counts as closed" || bad "404 issue not stopped"
+grep -q "issue-agent-run-l" "$w/k8s.log" || grep -q "^q/x#41 [0-9]" "$CLOSED_FILE" && bad "404 without repository access stopped a run" \
+  || ok "a 404 without access to the repository changes nothing"
+grep -q "^DELETE .*/pipelineruns/issue-agent-run-m " "$w/k8s.log" && ok "a transferred issue (301) counts as closed" || bad "301 issue not stopped"
+[ -s "$OK_FILE" ] && ok "a complete round writes the heartbeat" || bad "no heartbeat"
+grep -qx "o/r#3 o/r#30" "$TASK_OF_FILE" && ok "a bot's PR on branch issue-30-... belongs to task o/r#30" || bad "branch mapping: $(cat "$TASK_OF_FILE")"
+grep -qx "o/r#11 o/r#31" "$TASK_OF_FILE" && ok "a PR (author with write) that closes #31 belongs to task o/r#31" || bad "Closes mapping: $(cat "$TASK_OF_FILE")"
+grep -qx "o/r#12 o/r#12" "$TASK_OF_FILE" && ok "a PR without a reference is its own task" || bad "own task: $(cat "$TASK_OF_FILE")"
+grep -q "^o/r#13 \|^o/r#1 \|^o/r#4 " "$TASK_OF_FILE" && bad "unreadable PR or plain issue mapped" || ok "no mapping for issues or an unreadable PR"
+grep -qx "o/r#14 o/r#14" "$TASK_OF_FILE" && ok "a PR from a fork does not take the task of its branch's issue" || bad "fork mapping: $(cat "$TASK_OF_FILE")"
+grep -qx "o/r#15 o/r#15" "$TASK_OF_FILE" && ok "a PR by an author without write does not take the issue's task" || bad "reader mapping: $(cat "$TASK_OF_FILE")"
+grep -q "perm factory" "$w/gh.log" && bad "permission asked for a bot" || ok "a bot's PR needs no permission check"
+
+# Second tick: conditional requests (ETag), and a GitHub error keeps the last known state
+: > "$w/k8s.log"; : > "$w/gh.log"
+gh_state[5]=error
+reconcile_tick
+grep -q 'issues o/r#1 etag="e1-closed' "$w/gh.log" && ok "the second request is conditional (ETag)" || bad "no ETag sent: $(cat "$w/gh.log")"
+grep -qx "o/r#5 unknown" "$CLOSED_FILE" && ok "a GitHub error makes a task closed before unknown (it may be reopened)" || bad "o/r#5 not unknown: $(cat "$CLOSED_FILE")"
+# Reopened issue: out of the closed file
+gh_state[2]=open
+reconcile_tick
+grep -q "^o/r#2 " "$CLOSED_FILE" && bad "reopened issue still closed" || ok "a reopened issue leaves the closed file"
+# GitHub refuses (429): the tick ends, the files and the heartbeat stay, no GitHub call until Retry-After
+gh_state[1]=429; echo 1 > "$OK_FILE"; cp "$CLOSED_FILE" "$w/before.txt"
+reconcile_tick 2>/dev/null
+cmp -s "$w/before.txt" "$CLOSED_FILE" && [ "$(cat "$OK_FILE")" = 1 ] && ok "429: the tick ends, nothing written, no heartbeat" || bad "429 changed state"
+: > "$w/gh.log"; reconcile_tick 2>/dev/null
+[ ! -s "$w/gh.log" ] && ok "429: no GitHub call before Retry-After" || bad "GitHub asked during the backoff"
+rm -f "$STATE_DIR/backoff"; gh_state[1]="closed $T2"
+# Kubernetes error: no GitHub call, closed file kept
+: > "$w/gh.log"; cp "$CLOSED_FILE" "$w/before.txt"
+kapi() { echo 503; }
+reconcile_tick 2>/dev/null
+[ ! -s "$w/gh.log" ] && cmp -s "$w/before.txt" "$CLOSED_FILE" && ok "no run list: nothing asked, nothing changed" || bad "Kubernetes error changed state"
+set -e
+
+# ----------------------------------------------------------------------------------------- dispatch loop (YAML)
+python3 - "$repo_root/tekton/deployment-run-dispatcher.yaml" > "$w/dispatch.sh" <<'EOF'
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+c = [c for c in d["spec"]["template"]["spec"]["containers"] if c["name"] == "dispatch"][0]
+print(c["args"][0])
+EOF
+mkdir -p "$w/d/tmp"
+{
+  run issue-agent-run-p o/r#1 "$T1" true "" ""            # waiting, issue closed later -> not started
+  run issue-comment-agent-run-q o/r#4 "$T3" true "" ""    # waiting, asked after the close -> started
+  run issue-agent-run-r o/r#9 "$T1" true "" ""            # waiting, open -> started
+  run issue-agent-run-s o/r#5 "$T1" false "$T3" true      # failed, resume due, issue closed -> not resumed
+  run issue-agent-run-t o/r#10 "$T0" false "$T0" true      # failed, resume due, open -> resumed
+  run issue-agent-run-u-resume1 o/r#1 "$T3" true "" "" "" "$T1"  # waiting resume of a run asked before the close -> not started
+  run issue-agent-run-v o/r#20 "$T1" true "" ""           # two waiting runs of one task: the older starts ...
+  run issue-comment-agent-run-w o/r#20 "$T2" true "" ""   # ... the newer waits
+  run pr-comment-agent-run-x o/r#21 "$T1" true "" ""      # PR of task o/r#20 (task-of) -> waits behind v
+  run pr-comment-agent-run-y o/r#22 "$(now_iso -30)" true "" ""  # new PR run, task not known yet -> waits
+  run pr-comment-agent-run-z o/r#23 "$T1" true "" ""      # PR run whose task stays unknown for long -> its own task, starts
+  run issue-agent-run-act o/r#25 "$T1" false "" ""        # active, started before task Leases -> takes its Lease
+  run issue-comment-agent-run-aw o/r#25 "$T2" true "" ""  # waits behind it
+  run issue-agent-run-bb o/r#26 "$T1" false "$T3" true    # failed, resume due, but task o/r#26 used its 2 resumes
+  run issue-agent-run-cc-resume2 o/r#28 "$T1" false "$T3" true  # failed again, resume due; the task has 2 resumes from before the Leases
+  run issue-agent-run-cc-resume1 o/r#28 "$T0" false "$T1" true
+  run issue-agent-run-dd o/r#29 "$T1" true "" ""           # waiting, state of o/r#29 unknown (GitHub error) -> not started
+  run issue-agent-run-ee o/r#29 "$T0" false "$T1" true      # failed, resume due, state unknown -> not resumed
+  run issue-agent-run-g404 o/r#36 "$T0" false "$T1" true    # failed, resume due, but the run is gone when read -> resume given back
+} | jq -s '{items: ., metadata: {}}' > "$w/d/runs.json"
+due="$(now_iso -60)"
+jq -n --arg d "$due" '{items: [
+  {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-s"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}},
+  {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-t"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}},
+  {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-bb"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}},
+  {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-ee"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}},
+  {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-g404"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}},
+  {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-cc-resume2"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 3, max: 3, after: $d} | tojson)}]}}]}' \
+  > "$w/d/taskruns.json"
+printf 'o/r#1 %s\no/r#4 %s\no/r#5 %s\no/r#29 unknown\n' "$T2" "$T2" "$T2" > "$w/d/closed.txt"
+printf 'o/r#21 o/r#20\n' > "$w/d/task-of.txt"
+mkdir -p "$w/d/leases"
+tln() { ( TL_DIR="$w/tlx"; source "$repo_root/agents/reconcile/task-lease.sh"; task_lease_name "$1" ); }
+lf() { echo "$w/d/leases/$(tln "$1").json"; }
+[ "$(tln o/r#20)" != "$(tln o/r-20)" ] && [ "$(tln "$(printf 'o/%080d#1' 0)" | wc -c)" -le 63 ] && tln o/r#20 | grep -qE '^task-o-r-20-[0-9a-f]{10}$' \
+  && ok "lease: task Lease names are unique per task and at most 63 characters" || bad "lease names: $(tln o/r#20) $(tln o/r-20)"
+lease() { # task holder resumes
+  set -- "$(tln "$1")" "$@"
+  jq -n --arg n "$1" --arg k "$2" --arg h "$3" --arg r "$4" --arg t "$T1" '{apiVersion: "coordination.k8s.io/v1", kind: "Lease",
+    metadata: {name: $n, resourceVersion: "5", creationTimestamp: $t, labels: {"ai-factory/task-lease": "true"},
+      annotations: {"ai-factory/task": $k, "ai-factory/resumes": $r}}, spec: {holderIdentity: $h, acquireTime: $t, renewTime: $t}}' > "$w/d/leases/$1.json"
+}
+lease o/r#24 issue-agent-run-gone 0    # its run is gone for long -> given back
+lease o/r#32 issue-agent-run-gone2 0   # its run is missing for the first time -> kept (the grace period starts)
+lease o/r#35 issue-agent-run-act 0     # held for 4 h by a run that still looks active -> stale, given back
+jq --arg t "$(now_iso -14400)" '.spec.acquireTime = $t' "$(lf o/r#35)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#35)"
+lease o/r#26 "" 2                      # resumes used up
+lease o/r#27 "" 1                      # idle for two days, no run -> deleted (its resume count starts over)
+jq --arg t "$(now_iso -172800)" '.spec.renewTime = $t' "$(lf o/r#27)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#27)"
+mkdir -p "$w/d/tl"; echo "issue-agent-run-gone $(( $(date +%s) - 1000 ))" > "$w/d/tl/missing.txt"
+cat > "$w/d/stub.sh" <<'EOF'
+# curl stub: answers the dispatcher's API calls from files, logs "METHOD URL"
+curl() {
+  local out="" method=GET url="" a body=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -o) out="$2"; shift ;; -X) method="$2"; shift ;; --data) body="${2#@}"; shift ;; -w|-H|--cacert|--connect-timeout|--max-time) shift ;;
+      http*) url="$1" ;;
+    esac; shift
+  done
+  echo "$method $url" >> "$D/calls.log"
+  [ "$method" = PATCH ] && printf '%s' "$body" > "$D/patch-${url##*/}.json"
+  case "$method $url" in
+    "GET "*taskruns*) cp "$D/taskruns.json" "$out" ;;
+    "GET "*pipelineruns/*-g404) echo '{}' > "$out"; printf 404; return ;;
+    "GET "*pipelineruns/*) a="${url##*/}"; jq --arg n "$a" '.items[] | select(.metadata.name == $n)' "$D/runs.json" > "$out" ;;
+    "GET "*pipelineruns*) cp "$D/runs.json" "$out" ;;
+    "GET "*"/leases?"*) jq -s '{items: .}' "$D"/leases/*.json > "$out" ;;
+    "GET "*/leases/*) a="${url##*/}"; [ -f "$D/leases/$a.json" ] || { echo '{}' > "$out"; printf 404; return; }; cp "$D/leases/$a.json" "$out" ;;
+    "POST "*/leases) a="$(jq -r .metadata.name "$body")"; echo '{}' > "$out"
+      [ -f "$D/leases/$a.json" ] && { printf 409; return; }
+      jq '.metadata.resourceVersion = "1"' "$body" > "$D/leases/$a.json"; printf 201; return ;;
+    "PUT "*/leases/*) a="${url##*/}"; echo '{}' > "$out"
+      [ "$(jq -r .metadata.resourceVersion "$body")" = "$(jq -r .metadata.resourceVersion "$D/leases/$a.json")" ] || { printf 409; return; }
+      jq '.metadata.resourceVersion |= (tonumber + 1 | tostring)' "$body" > "$D/leases/$a.json"; printf 200; return ;;
+    "DELETE "*/leases/*) rm -f "$D/leases/${url##*/}.json"; echo '{}' > "$out" ;;
+    "POST "*) cp "$body" "$D/posted.json"; echo '{}' > "$out"; printf 201; return ;;
+    *) echo '{}' > "$out" ;;
+  esac
+  printf 200
+}
+n=0
+sleep() { n=$((n + 1)); [ "$n" -le 1 ] || exit 0; }
+EOF
+mkdir -p "$w/sa"; : > "$w/sa/token"
+dispatch() { # OK_FILE content, switch lease, switch cancel
+  echo "$1" > "$w/d/ok"; : > "$w/d/calls.log"; rm -f "$w/d/tmp/"*
+  mkdir -p "$w/d/mode"; echo "${2:-enforce}" > "$w/d/mode/lease"; echo "${3:-enforce}" > "$w/d/mode/cancel"
+  ( export D="$w/d" MAX_ACTIVE=20 POLL_SECONDS=0 RESUME_EVERY=1 NAMESPACE=ai-factory CLOSED_FILE="$w/d/closed.txt" OK_FILE="$w/d/ok" \
+      TASK_OF_FILE="$w/d/task-of.txt" TASK_LEASE_SH="$repo_root/agents/reconcile/task-lease.sh" TL_DIR="$w/d/tl" \
+      MODE_DIR="$w/d/mode" MODE_SH="$repo_root/agents/reconcile/mode.sh" ROUTING_ENV="$w/d/routing.env"
+    cd "$w/d" && bash -c "source '$w/d/stub.sh'; $(sed "s#/tmp/#$w/d/tmp/#g; s#/var/run/secrets/kubernetes.io/serviceaccount#$w/sa#" "$w/dispatch.sh")" > "$w/d/out.log" 2>&1 ) || true
+  # The same pod's reconcile container resumes failed runs after a complete tick (resume.sh): only while reconcile works
+  [ $(( $(date +%s) - $1 )) -le 200 ] || return 0
+  ( export D="$w/d" NAMESPACE=ai-factory CLOSED_FILE="$w/d/closed.txt" TASK_OF_FILE="$w/d/task-of.txt" TL_DIR="$w/d/tl" \
+      MODE_DIR="$w/d/mode" STATE_DIR="$w/d/rstate" RS_DIR="$w/d/tmp" SA_DIR="$w/sa" RECONCILE_LIB=1 RUN_RESUME_MAX=2
+    cd "$w/d" && bash -c "source '$w/d/stub.sh'; source '$repo_root/agents/reconcile/reconcile.sh'; list_runs \"\$STATE/runs.jsonl\" && resume_tick" >> "$w/d/out.log" 2>&1 ) || true
+}
+printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=claude\nLLM_SLOTS_CLAUDE=3\n' > "$w/d/routing.env"
+cp -r "$w/d/leases" "$w/d/leases.orig"
+dispatch "$(( $(date +%s) - 600 ))"
+grep -q "PATCH\|POST" "$w/d/calls.log" && bad "runs started while reconcile is silent" \
+  || { grep -q "reconcile has not completed a round" "$w/d/out.log" && ok "dispatcher: nothing starts or resumes while reconcile is silent (fail-closed)"; } \
+  || bad "no fail-closed message: $(cat "$w/d/out.log")"
+dispatch "$(date +%s)"
+grep -q "PATCH .*/pipelineruns/issue-agent-run-p$" "$w/d/calls.log" && bad "waiting run of a closed issue started" || ok "dispatcher: no start for a run of a closed issue"
+grep -q "PATCH .*/pipelineruns/issue-comment-agent-run-q$" "$w/d/calls.log" && ok "dispatcher: a run asked after the close starts" || bad "run q not started"
+grep -q "PATCH .*/pipelineruns/issue-agent-run-r$" "$w/d/calls.log" && ok "dispatcher: a run of an open issue starts" || bad "run r not started"
+grep -q "not resuming issue-agent-run-s: its issue / pull request is closed" "$w/d/out.log" && ! grep -q "GET .*/pipelineruns/issue-agent-run-s$" "$w/d/calls.log" \
+  && ok "dispatcher: a failed run of a closed issue is not resumed" || bad "run s resumed: $(cat "$w/d/out.log")"
+grep -q "resumed issue-agent-run-t as issue-agent-run-t-resume1" "$w/d/out.log" && ok "dispatcher: a failed run of an open issue is resumed" || bad "run t not resumed: $(cat "$w/d/out.log")"
+[ "$(jq -r '.metadata.annotations["ai-factory/requested-at"]' "$w/d/posted.json" 2>/dev/null)" = "$T0" ] \
+  && ok "dispatcher: a resume keeps the time of the original request" || bad "resume without requested-at: $(cat "$w/d/posted.json" 2>/dev/null)"
+grep -q "PATCH .*/pipelineruns/issue-agent-run-u-resume1$" "$w/d/calls.log" && bad "resume of a closed issue started" \
+  || ok "dispatcher: no start for a resume of a run asked before the close"
+grep -q "PATCH .*/pipelineruns/issue-agent-run-dd$" "$w/d/calls.log" && bad "run of an unknown task started" || ok "dispatcher: no start for a run of a task in unknown state"
+grep -q "not resuming issue-agent-run-ee now: the state of its issue / pull request is unknown" "$w/d/out.log" \
+  && ! grep -qx issue-agent-run-ee-resume1 "$w/d/tmp/resumed.txt" && ok "dispatcher: no resume for a task in unknown state (tried again later)" \
+  || bad "unknown task resumed or marked: $(grep ee "$w/d/out.log")"
+
+grep -qx issue-agent-run-g404-resume1 "$w/d/tmp/resumed.txt" \
+  && [ "$(jq -r '.metadata.annotations["ai-factory/resumes"] + "|" + (.metadata.annotations["ai-factory/resumed-runs"] // "")' "$(lf o/r#36)")" = "0|" ] \
+  && ok "dispatcher: a resume whose run is gone is given back on its task, then marked done" \
+  || bad "gone run resume: $(jq -c .metadata.annotations "$(lf o/r#36)" 2>/dev/null) $(grep g404 "$w/d/out.log")"
+
+# Task Leases
+holder() { jq -r '.spec.holderIdentity' "$(lf "$1")" 2>/dev/null; }
+started() { grep -q "PATCH .*/pipelineruns/$1$" "$w/d/calls.log"; }
+started issue-agent-run-v && ! started issue-comment-agent-run-w && [ "$(holder o/r#20)" = issue-agent-run-v ] \
+  && ok "lease: of two waiting runs of one task only the older starts, holding the task Lease" || bad "two runs of one task: $(holder o/r#20)"
+started pr-comment-agent-run-x && bad "PR run of a held task started" || ok "lease: a PR run waits behind a run of its issue's task"
+started pr-comment-agent-run-y && bad "PR run without a task started" || ok "lease: a new PR run waits for its task to be known"
+started pr-comment-agent-run-z && [ "$(holder o/r#23)" = pr-comment-agent-run-z ] && ok "lease: a PR run whose task stays unknown is its own task" \
+  || bad "PR run z: $(holder o/r#23)"
+[ "$(holder o/r#24)" = "" ] && ok "lease: the Lease of a run gone for long is given back" || bad "lease of a gone run: $(holder o/r#24)"
+[ "$(holder o/r#35)" = "" ] && grep -q "task o/r#35 free (issue-agent-run-act held it past the pipeline timeout" "$w/d/out.log" \
+  && ok "lease: a Lease held past the pipeline timeout + 15 min is given back" || bad "stale lease: $(holder o/r#35)"
+[ "$(holder o/r#32)" = issue-agent-run-gone2 ] && grep -q "^issue-agent-run-gone2 " "$w/d/tl/missing.txt" && ! grep -q "^issue-agent-run-gone " "$w/d/tl/missing.txt" \
+  && ok "lease: a run missing for the first time keeps its task (grace period)" || bad "missing run: $(holder o/r#32) $(cat "$w/d/tl/missing.txt")"
+[ "$(holder o/r#25)" = issue-agent-run-act ] && ! started issue-comment-agent-run-aw \
+  && ok "lease: a run started before the Leases takes its task's Lease, the next run waits" || bad "adopt: $(holder o/r#25)"
+[ "$(jq -r '.metadata.annotations["ai-factory/resumes"]' "$(lf o/r#10)")" = 1 ] \
+  && ok "lease: a resume is counted on its task" || bad "resume not counted"
+[ ! -f "$(lf o/r#27)" ] && [ -f "$(lf o/r#26)" ] && ok "lease: an idle Lease without runs is deleted, a recent one kept" \
+  || bad "idle lease cleanup"
+grep -q "jq: error" "$w/d/out.log" && bad "jq error in the dispatch loop: $(grep 'jq: error' "$w/d/out.log")" || ok "dispatcher: no jq error"
+grep -q "not resuming issue-agent-run-bb: task o/r#26 used its 2 resumes" "$w/d/out.log" \
+  && ok "lease: a task resumes at most 2 times over all its runs" || bad "resume budget per task: $(grep bb "$w/d/out.log")"
+grep -q "not resuming issue-agent-run-cc-resume2: task o/r#28 used its 2 resumes" "$w/d/out.log" \
+  && ok "lease: resumes made before the Lease existed count against the task" || bad "resumes from before: $(grep cc- "$w/d/out.log")"
+[ "$(jq -r '.metadata.labels["ai-factory/task"]' "$w/d/patch-issue-agent-run-v.json")" = "$(tln o/r#20)" ] \
+  && [ "$(jq -r '.metadata.annotations["ai-factory/task"]' "$w/d/patch-issue-agent-run-v.json")" = "o/r#20" ] \
+  && [ "$(jq -c '.spec' "$w/d/patch-issue-agent-run-v.json")" = '{"status":null}' ] \
+  && ok "lease: a started run is labelled with its task" || bad "start patch: $(cat "$w/d/patch-issue-agent-run-v.json")"
+[ "$(jq -r '.metadata.labels["ai-factory/task"]' "$w/d/patch-issue-agent-run-act.json" 2>/dev/null)" = "$(tln o/r#25)" ] \
+  && ok "lease: an adopted run is labelled with its task" || bad "adopted run not labelled"
+
+# Used-up usage limit: OpenCode blocked, its tasks on Claude (3 slots): with 1 active run only 2 start
+reset_leases() { rm -rf "$w/d/leases"; cp -r "$w/d/leases.orig" "$w/d/leases"; rm -f "$w/d/patch-"*; }
+reset_leases
+jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-opencode", labels: {"ai-factory/llm-block": "opencode"},
+  annotations: {"ai-factory/until": $u}}, spec: {}}' > "$w/d/leases/llm-block-opencode.json"
+dispatch "$(date +%s)"
+[ "$(grep -c " started " "$w/d/out.log")" = 2 ] && grep -q "LLM: opencode used up, on claude: at most 3 active" "$w/d/out.log" \
+  && ok "llm: with OpenCode used up at most LLM_SLOTS_CLAUDE runs are active" || bad "llm cap: $(grep -E 'started|LLM' "$w/d/out.log")"
+[ "$(jq -r '.metadata.annotations["ai-factory/task"] // empty' "$w/d/leases/"*.json | grep -cx 'o/r#\(9\|20\|23\|4\)')" -le 2 ] && ok "llm: only started runs take their task" || bad "tasks taken without a slot: $(ls "$w/d/leases")"
+printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=none\n' > "$w/d/routing.env"; reset_leases
+cp "$w/d/leases.orig/"* "$w/d/leases/" 2>/dev/null
+jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-opencode", labels: {"ai-factory/llm-block": "opencode"},
+  annotations: {"ai-factory/until": $u}}, spec: {}}' > "$w/d/leases/llm-block-opencode.json"
+dispatch "$(date +%s)"
+grep -q " started " "$w/d/out.log" && bad "runs started with no usable engine" || ok "llm: no usable engine, nothing starts (the runs wait)"
+printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=claude\nLLM_SLOTS_CLAUDE=3\n' > "$w/d/routing.env"
+
+# Switch lease observe: Leases taken, but runs start by the old rule and resumes are not refused
+reset_leases
+dispatch "$(date +%s)" observe
+started issue-agent-run-v && started issue-comment-agent-run-w && grep -q "observe: task o/r#20 is held, issue-comment-agent-run-w starts anyway" "$w/d/out.log" \
+  && ok "observe: a second run of a held task still starts (logged)" || bad "observe start: $(grep -E 'run-w|run-v' "$w/d/out.log")"
+[ "$(jq -r '.metadata.annotations["ai-factory/task"]' "$w/d/patch-issue-comment-agent-run-w.json" 2>/dev/null)" = "o/r#20" ] \
+  && ok "observe: a run started without the Lease is still marked with its task" || bad "observe meta: $(cat "$w/d/patch-issue-comment-agent-run-w.json" 2>/dev/null)"
+# (the PR run of the task starts first: runs of pull requests take the free slots before new claims)
+[ "$(holder o/r#20)" = pr-comment-agent-run-x ] && ok "observe: the task Lease is still taken" || bad "observe lease: $(holder o/r#20)"
+grep -n "started pr-comment-agent-run-x\|started issue-agent-run-r" "$w/d/out.log" | head -n 1 | grep -q pr-comment-agent-run-x \
+  && ok "dispatcher: a run of a pull request takes a free slot before an older new claim" || bad "PR priority: $(grep started "$w/d/out.log")"
+grep -q "observe: task o/r#26 used its 2 resumes, resuming issue-agent-run-bb anyway" "$w/d/out.log" \
+  && ok "observe: a resume over the budget is logged, not refused" || bad "observe resume: $(grep bb "$w/d/out.log")"
+grep -q "jq: error" "$w/d/out.log" && bad "jq error in observe: $(grep 'jq: error' "$w/d/out.log")" || ok "observe: no jq error"
+
+# task_resume_take / task_resume_give against the stubbed API (their return codes are the point: no set -e)
+set +e
+reset_leases
+( export D="$w/d" NAMESPACE=ai-factory TL_DIR="$w/d/tl2"
+  source "$w/d/stub.sh"
+  api() { local m="$1" p="$2" o="$3"; shift 3; curl -s -o "$o" -w '%{http_code}' -X "$m" "https://k$p" "$@"; }
+  source "$repo_root/agents/reconcile/task-lease.sh"
+  task_resume_take o/r#33 2 0 a-resume1; r1=$?
+  task_resume_take o/r#33 2 0 a-resume1; r2=$?
+  n1="$(jq -r '.metadata.annotations["ai-factory/resumes"]' "$(lf o/r#33)")"
+  task_resume_take o/r#33 2 0 b-resume1; task_resume_take o/r#33 2 0 c-resume1; r3=$?
+  task_resume_give o/r#33 b-resume1
+  n2="$(jq -r '.metadata.annotations["ai-factory/resumes"] + " " + .metadata.annotations["ai-factory/resumed-runs"]' "$(lf o/r#33)")"
+  api() { echo '{}' > "$3"; printf 500; }
+  task_resume_take o/r#34 2 0 d-resume1; r4=$?
+  echo "$r1 $r2 $n1 $r3 $n2 $r4" ) > "$w/d/take.txt" 2>/dev/null
+[ "$(cat "$w/d/take.txt")" = "0 0 1 1 1 a-resume1 2" ] \
+  && ok "lease: a resume is counted once per run, the budget refuses (1), an API error is told apart (2), a failed resume is given back" \
+  || bad "resume take/give: $(cat "$w/d/take.txt")"
+
+# Switch lease off: no Lease call at all, the old rule
+reset_leases; : > "$w/d/calls.log"
+dispatch "$(date +%s)" off
+grep -q "/leases/task-\|POST .*/leases$" "$w/d/calls.log" && bad "lease off still writes Leases" || ok "lease off: no task Lease is read or written"
+started issue-comment-agent-run-w && ok "lease off: runs start by the old rule" || bad "lease off: run w not started"
+# Switch cancel: observe logs and starts, off ignores closed tasks
+reset_leases
+dispatch "$(date +%s)" enforce observe
+started issue-agent-run-p && grep -q "observe: would keep issue-agent-run-p waiting" "$w/d/out.log" \
+  && ok "cancel observe: the run of a closed task starts, the decision is logged" || bad "cancel observe: $(grep run-p "$w/d/out.log")"
+reset_leases
+dispatch "$(date +%s)" enforce off
+started issue-agent-run-dd && ! grep -q "would keep" "$w/d/out.log" && ok "cancel off: closed and unknown tasks are ignored, nothing logged" \
+  || bad "cancel off: $(grep -E 'run-dd|would keep' "$w/d/out.log")"
+
+# ------------------------------------------------------------------------------------------------- mode.sh, budget
+set +e
+source "$repo_root/agents/reconcile/mode.sh"
+MODE_DIR="$w/m"; mkdir -p "$MODE_DIR"
+[ "$(mode cancel)" = enforce ] && [ "$(mode lease)" = observe ] && [ "$(mode mirror)" = observe ] && [ "$(mode wake)" = off ] && ok "mode: defaults without the ConfigMap" || bad "mode defaults"
+printf ' observe\n' > "$MODE_DIR/mirror"; echo bogus > "$MODE_DIR/cancel"
+[ "$(mode mirror)" = observe ] && [ "$(mode cancel)" = enforce ] && ok "mode: a value is read on every call, a wrong one means the default" || bad "mode values"
+# reconcile with cancel observe: nothing deleted or cancelled, the decision logged
+echo observe > "$MODE_DIR/cancel"; rm -rf "$STATE_DIR"/cache/*; : > "$w/k8s.log"
+kapi() { echo "$1 $2 $*" >> "$w/k8s.log"; case "$1" in GET) cp "$w/runs.json" "$3"; echo 200 ;; *) echo '{}' > "$3"; echo 200 ;; esac; }
+gh_state[1]="closed $T2"; gh_state[2]="closed $T2"; gh_state[5]="closed $T2"
+out="$(reconcile_tick 2>/dev/null)"
+grep -q "^DELETE\|^PATCH" "$w/k8s.log" && bad "cancel observe wrote: $(cat "$w/k8s.log")" \
+  || { echo "$out" | grep -q "observe: would delete issue-agent-run-a: o/r#1" && echo "$out" | grep -q "observe: would cancel issue-agent-run-b" \
+    && ok "cancel observe: the same decisions are logged, nothing is deleted or cancelled"; } || bad "cancel observe log: $out"
+rm -f "$MODE_DIR/cancel"
+
+BUDGET_FILE="$w/b/writes.log" BUDGET_REMAINING_FILE="$w/b/remaining" BACKOFF_FILE="$w/b/backoff" GH_WRITE_BUDGET=5 GH_WRITE_PER_MIN=3
+mkdir -p "$w/b"; source "$repo_root/agents/reconcile/gh-budget.sh"
+budget_take 2 && budget_take 1 && ! budget_take 1 && [[ "$BUDGET_WHY" == *"last minute"* ]] && ok "budget: at most GH_WRITE_PER_MIN writes a minute" || bad "budget per minute: $BUDGET_WHY"
+for i in 1 2; do echo $(( $(date +%s) - 120 )) >> "$BUDGET_FILE"; done
+! budget_take 1 && [[ "$BUDGET_WHY" == *"last hour"* ]] && ok "budget: at most GH_WRITE_BUDGET writes an hour" || bad "budget per hour: $BUDGET_WHY"
+: > "$BUDGET_FILE"; echo $(( $(date +%s) + 60 )) > "$BACKOFF_FILE"
+! budget_take 1 && [[ "$BUDGET_WHY" == *"asked to wait"* ]] && ok "budget: no write while GitHub asks to wait (Retry-After)" || bad "budget backoff: $BUDGET_WHY"
+rm -f "$BACKOFF_FILE"; printf 'HTTP/2 200\r\nX-RateLimit-Remaining: 120\r\n\r\n' > "$w/b/h"; budget_note "$w/b/h"
+! budget_take 1 && [[ "$BUDGET_WHY" == *"remaining 120"* ]] && ok "budget: no write when the rate limit is nearly used up" || bad "budget remaining: $BUDGET_WHY"
+printf 'HTTP/2 200\r\nX-RateLimit-Remaining: 4000\r\n\r\n' > "$w/b/h"; budget_note "$w/b/h"
+budget_take 1 && [ "$(budget_count 3600)" = 1 ] && ok "budget: a write is counted" || bad "budget count: $(budget_count 3600)"
+
+# Heartbeat Lease: merge patch, created on 404
+: > "$w/k8s.log"; hb=404
+kapi() { echo "$1 $2 ${*: -1}" >> "$w/k8s.log"; echo '{}' > "$3"; if [ "$1" = PATCH ]; then echo "$hb"; else echo 201; fi; }
+heartbeat 0 7
+grep -q "^PATCH .*/leases/reconcile-heartbeat" "$w/k8s.log" && grep -q '^POST .*/leases .*"name":"reconcile-heartbeat"' "$w/k8s.log" \
+  && grep -q '"ai-factory/tick-seconds":"7"' "$w/k8s.log" && grep -q '"ai-factory/last-ok"' "$w/k8s.log" && grep -q 'mirror=observe' "$w/k8s.log" \
+  && ok "heartbeat: Lease with last-ok, tick time and switches, created when missing" || bad "heartbeat: $(cat "$w/k8s.log")"
+: > "$w/k8s.log"; hb=200; heartbeat 1 3
+grep -q '"ai-factory/last-ok"' "$w/k8s.log" && bad "failed tick moved last-ok" || ok "heartbeat: a failed tick keeps the last good time"
+
+# Outcomes: a finished run's outcome goes to its task Lease, then the run is marked reconciled
+rm -f "$MODE_DIR"/*; : > "$w/k8s.log"; mkdir -p "$w/o"
+printf 'o/r#61 o/r#60\n' > "$TASK_OF_FILE"
+jq -cn '{name: "issue-agent-run-z1", done: "2026-11-30T00:00:00Z", pipeline: "issue-agent", key: "o/r#62", status: "succeeded"},
+  {name: "pr-comment-agent-run-z2", done: "2026-11-30T00:01:00Z", pipeline: "pr-comment-agent", key: "o/r#61", status: "failed"},
+  {name: "requirements-scan-z3", done: "2026-11-30T00:02:00Z", pipeline: "requirements-scan", key: null, status: "succeeded"}' > "$STATE_DIR/unreconciled.jsonl"
+kapi() { # METHOD PATH OUT [args]: Leases in $w/o, TaskRuns per run
+  local a="${2##*/}" body=""; echo "$1 $2 ${*: -1}" >> "$w/k8s.log"
+  case "$1 $2" in
+    "GET "*taskruns*z1)
+      jq -n '{items: [{metadata: {labels: {"tekton.dev/pipelineTask": "record-run"}},
+        status: {results: [{name: "summary", value: ({agents: [], pr_url: "https://github.com/o/r/pull/61"} | tojson)}]}}]}' > "$3"; echo 200 ;;
+    "GET "*taskruns*z2)
+      jq -n '{items: [{metadata: {labels: {"tekton.dev/pipelineTask": "report-failure"}},
+        status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, after: "2026-11-30T00:10:00Z"} | tojson)}]}}]}' > "$3"; echo 200 ;;
+    "GET "*taskruns*) echo '{"items":[]}' > "$3"; echo 200 ;;
+    "GET "*/leases/*) [ -f "$w/o/$a.json" ] || { echo '{}' > "$3"; echo 404; return; }; cp "$w/o/$a.json" "$3"; echo 200 ;;
+    "POST "*/leases) body="${*: -1}"; body="${body#@}"; a="$(jq -r .metadata.name "$body")"; jq '.metadata.resourceVersion = "1"' "$body" > "$w/o/$a.json"; echo '{}' > "$3"; echo 201 ;;
+    "PUT "*/leases/*) body="${*: -1}"; body="${body#@}"; cp "$body" "$w/o/$a.json"; echo '{}' > "$3"; echo 200 ;;
+    "PATCH "*) echo '{}' > "$3"; echo 200 ;;
+  esac
+}
+outcomes_tick > "$w/o/out.log" 2>&1
+[ "$(jq -r '.metadata.annotations["ai-factory/outcome"] | fromjson | .pr_url' "$w/o/$(tln o/r#62).json" 2>/dev/null)" = "https://github.com/o/r/pull/61" ] \
+  && ok "outcome: the pull request of a finished run is in its task Lease" || bad "outcome z1: $(cat "$w/o/out.log")"
+[ "$(jq -r '.metadata.annotations["ai-factory/outcome"] | fromjson | "\(.status) \(.failure_class) \(.run)"' "$w/o/$(tln o/r#60).json" 2>/dev/null)" = "failed evicted pr-comment-agent-run-z2" ] \
+  && ok "outcome: a PR run's outcome (failure class) goes to the task of its issue" || bad "outcome z2: $(jq -c . "$w/o/$(tln o/r#60).json")"
+[ "$(grep -c '^PATCH .*/pipelineruns/.*ai-factory/reconciled' "$w/k8s.log")" = 3 ] && ok "outcome: every finished run is marked reconciled, also one without a task" \
+  || bad "reconciled marks: $(grep PATCH "$w/k8s.log")"
+# A Lease that cannot be written: the run is not marked (next tick)
+: > "$w/k8s.log"; tl_write() { return 1; }
+outcomes_tick > /dev/null 2>&1
+grep -q "^PATCH .*issue-agent-run-z1" "$w/k8s.log" && bad "run marked although its outcome was not written" || ok "outcome: no mark before the outcome is in the Lease"
+source "$repo_root/agents/reconcile/task-lease.sh"
+echo off > "$MODE_DIR/lease"; : > "$w/k8s.log"; rm -f "$w/o/task-"*
+outcomes_tick > /dev/null 2>&1
+ls "$w/o" | grep -q '^task-' && bad "lease off wrote an outcome" || ok "outcome: switch lease off writes no Lease, still marks the runs"
+rm -f "$MODE_DIR/lease"
+
+# Quota: an agent's report on its run note becomes llm-block-<engine>, written by reconcile only
+: > "$w/k8s.log"; now="$(date +%s)"
+jq -n --arg a "$((now + 7200)) usage limit used up" --arg b "$((now + 3600)) earlier" --arg c "$((now + 90 * 86400)) far" --arg d "$((now - 60)) past" \
+  '{items: [{metadata: {name: "run-note-p1", annotations: {"ai-factory/pod": "p1", "ai-factory/quota-opencode": $a}}},
+    {metadata: {name: "run-note-p2", annotations: {"ai-factory/pod": "p2", "ai-factory/quota-opencode": $b, "ai-factory/quota-claude": $c}}},
+    {metadata: {name: "run-note-p3", annotations: {"ai-factory/pod": "p3", "ai-factory/quota-gemini": $d, "ai-factory/quota-../x": $a}}}]}' > "$w/o/notes.json"
+kapi_o() { :; }
+kapi() {
+  local a="${2##*/}" body; echo "$1 $2" >> "$w/k8s.log"
+  case "$1 $2" in
+    "GET "*run-note*) cp "$w/o/notes.json" "$3"; echo 200 ;;
+    "GET "*/leases/*) [ -f "$w/o/$a.json" ] || { echo '{}' > "$3"; echo 404; return; }; cp "$w/o/$a.json" "$3"; echo 200 ;;
+    "POST "*) body="${*: -1}"; [[ "$body" == @* ]] && body="$(cat "${body#@}")"; a="$(jq -r .metadata.name <<<"$body")"; printf '%s' "$body" > "$w/o/$a.json"; echo '{}' > "$3"; echo 201 ;;
+    "PUT "*) body="${*: -1}"; [[ "$body" == @* ]] && body="$(cat "${body#@}")"; printf '%s' "$body" > "$w/o/$a.json"; echo '{}' > "$3"; echo 200 ;;
+    "PATCH "*) body="${*: -1}"; jq --argjson p "$body" '. * $p' "$w/o/$a.json" > "$w/o/p.json" && mv "$w/o/p.json" "$w/o/$a.json"; echo '{}' > "$3"; echo 200 ;;
+  esac
+}
+quota_tick > "$w/o/q.log" 2>&1
+[ "$(jq -r '.metadata.annotations["ai-factory/until"] | fromdateiso8601' "$w/o/llm-block-opencode.json" 2>/dev/null)" = "$((now + 7200))" ] \
+  && [ "$(jq -r '.metadata.labels["ai-factory/llm-block"]' "$w/o/llm-block-opencode.json")" = opencode ] \
+  && ok "quota: the latest reported reset becomes llm-block-opencode (written by reconcile)" || bad "quota: $(cat "$w/o/q.log")"
+cu="$(jq -r '.metadata.annotations["ai-factory/until"] | fromdateiso8601' "$w/o/llm-block-claude.json" 2>/dev/null || echo 0)"
+[ "$cu" -ge $((now + 8 * 86400)) ] && [ "$cu" -le $((now + 8 * 86400 + 30)) ] && [ ! -f "$w/o/llm-block-gemini.json" ] && ! ls "$w/o" | grep -q '\.\.' \
+  && ok "quota: a reset in the past or under a bad name is ignored, one more than 8 days ahead is cut to 8 days" || bad "quota filter: $(ls "$w/o") claude until $cu"
+: > "$w/k8s.log"; quota_tick > /dev/null 2>&1
+grep -q "^PATCH\|^POST\|^PUT" "$w/k8s.log" && bad "quota rewrote an equal block" || ok "quota: nothing written when the block already reaches as far"
+jq --arg u "$(date -u -d "@$((now + 9000))" +%FT%TZ)" '.metadata.annotations["ai-factory/until"] = $u | .metadata.annotations["ai-factory/set-by"] = "run-dispatcher"' \
+  "$w/o/llm-block-opencode.json" > "$w/o/p.json" && mv "$w/o/p.json" "$w/o/llm-block-opencode.json"
+: > "$w/k8s.log"; quota_tick > /dev/null 2>&1
+! grep -q "^PUT\|^POST" "$w/k8s.log" && [ "$(jq -r '.metadata.annotations["ai-factory/set-by"]' "$w/o/llm-block-opencode.json")" = run-dispatcher ] \
+  && ok "quota: a block written by the dispatcher further ahead is never shortened" || bad "quota shortened: $(cat "$w/k8s.log")"
+
+# --------------------------------------------------------------------------------------------- mirror.sh (labels)
+# Table: facts -> wanted label
+now="$(date +%s)"
+want() { mirror_want "$(jq -cn --argjson now "$now" "{now: \$now, active: false, pending: false, quota_until: 0, pr: null, outcome: null, issue: {state: \"open\", is_pr: false}} * ($1)")" | tr '\t' '|'; }
+while IFS=';' read -r facts expect name; do
+  [ -n "$facts" ] || continue
+  got="$(want "$facts")"
+  [ "$got" = "$expect" ] && ok "mirror rule: $name" || bad "mirror rule $name: got '$got', want '$expect'"
+done <<EOF2
+{active: true};ai:working|;an active run -> working
+{pending: true};ai:working|;a waiting run -> working
+{pending: true, quota_until: ($now + 3600)};ai:queued|czeka na limit do $(date -u -d "@$((now + 3600))" +%FT%TZ);a run waiting for the engine's limit -> queued with the reset
+{outcome: {status: "failed", failure_class: "evicted", resume_after: ($now + 300 | todate)}};ai:working|wznowienie;a scheduled resume -> working
+{outcome: {status: "succeeded", pr_url: "x"}, pr: {state: "open", merged: false, auto_merge: false}};ai:review|;finished with an open PR -> review
+{outcome: {status: "succeeded"}, pr: {state: "open", merged: false, auto_merge: true}};ai:merge|;auto-merge on -> merge
+{pr: {state: "closed", merged: true, auto_merge: false}};ai:done|;PR merged -> done
+{issue: {state: "closed", state_reason: "completed"}};ai:done|;issue closed as completed -> done
+{issue: {state: "closed", state_reason: "not_planned"}};ai:done|anulowane;not planned -> done, cancelled
+{issue: {state: "closed", state_reason: "duplicate"}, active: true};ai:done|anulowane;duplicate wins over a run -> done, cancelled
+{pr: {state: "closed", merged: false, auto_merge: false}};ai:needs-human|PR zamknięty;PR closed without merge, issue open -> needs-human
+{outcome: {status: "succeeded", questions: true}};ai:needs-human|pytania;questions -> needs-human
+{outcome: {status: "failed", failure_class: "quota"}};ai:needs-human|błąd: quota;failure without resume -> needs-human
+{outcome: {status: "cancelled"}};ai:needs-human|run anulowany;cancelled run -> needs-human
+{outcome: {status: "succeeded", skipped: true}};;nothing to say -> no write
+{issue: {state: "closed", is_pr: true, merged: false}};ai:done|anulowane;a PR task closed without merge -> done, cancelled
+EOF2
+
+# Tick: o/r#70 has an active run (labels: ai:review on the issue, none on PR o/r#71) -> working on both
+mrun() { jq -cn --arg n "$1" --arg k "$2" --argjson p "$3" '{name: $n, key: $k, pending: $p, done: null}'; }
+{ mrun issue-agent-run-m1 o/r#70 false; mrun issue-agent-run-m2 o/r#72 true; } > "$STATE_DIR/runs.jsonl"
+printf 'o/r#71 o/r#70\n' > "$TASK_OF_FILE"
+rm -rf "$STATE_DIR/mcache" "$STATE_DIR/mirror"; mkdir -p "$STATE_DIR/mcache" "$STATE_DIR/mirror"
+MIRROR_ECHO_FILE="$w/echo.log"; ROUTING_ENV="$w/routing.env"; printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=claude\n' > "$ROUTING_ENV"
+declare -A mi=([issues/70]='{"node_id":"I70","state":"open","labels":[{"name":"ai:review"},{"name":"bug"}]}'
+  [pulls/71]='{"node_id":"P71","state":"open","merged":false,"auto_merge":null,"labels":[],"head":{"ref":"issue-70-x"}}'
+  [issues/72]='{"node_id":"I72","state":"open","labels":[{"name":"ai:working"}]}')
+gapi_get() { local k="${1#repos/o/r/}"; echo "get $k" >> "$w/gh.log"; [ -n "${mi[$k]:-}" ] || { echo 404; return; }
+  printf 'HTTP/2 200\r\nETag: "x"\r\n\r\n' > "$4"; printf '%s' "${mi[$k]}" > "$3"; echo 200; }
+gql() { echo "$1" >> "$w/gql.log"
+  if [[ "$1" == *labels\(first* ]]; then jq -n '{data: {repository: {labels: {nodes: [
+    {id: "Lb", name: "ai:backlog"}, {id: "Lt", name: "ai:triage"}, {id: "Lq", name: "ai:queued"}, {id: "Lw", name: "ai:working"},
+    {id: "Lr", name: "ai:review"}, {id: "Lm", name: "ai:merge"}, {id: "Ld", name: "ai:done"}, {id: "Lh", name: "ai:needs-human"}]}}}}' > "$2"; fi
+  echo "${gql_code:-200}"; }
+gapi_post() { echo "post $1" >> "$w/gh.log"; echo 201; }
+kapi() { echo "$1 $2" >> "$w/k8s.log"
+  case "$2" in *task-lease*) jq -n '{items: [{metadata: {annotations: {"ai-factory/task": "o/r#70", "ai-factory/mirror": "ai:review"}}}]}' > "$3"; echo 200 ;;
+    *llm-block*) echo '{"items":[]}' > "$3"; echo 200 ;; *) echo '{}' > "$3"; echo 200 ;; esac; }
+tl_write() { echo "tl $1 $*" >> "$w/tl.log"; return 0; }
+gh_token() { token=x; }
+BUDGET_FILE="$w/mb.log"; : > "$BUDGET_FILE"; rm -f "$BUDGET_REMAINING_FILE" "$BACKOFF_FILE"; GH_WRITE_BUDGET=300 GH_WRITE_PER_MIN=70
+: > "$w/gql.log"; : > "$w/tl.log"
+echo observe > "$MODE_DIR/mirror"
+out="$(mirror_tick 2>&1)"
+grep -q mutation "$w/gql.log" && bad "observe wrote labels" || ok "mirror observe: nothing written"
+# Debounce: the first sighting waits MIRROR_DEBOUNCE seconds
+echo "$out" | grep -q "observe: o/r#70" && bad "no debounce: $out" || ok "mirror: a new wanted label waits for the debounce"
+for f in "$STATE_DIR"/mirror/*; do awk '{ print $1, $2 - 60 }' "$f" > "$f.t" && mv "$f.t" "$f"; done
+out="$(mirror_tick 2>&1)"
+echo "$out" | grep -q "observe: o/r#70 o/r#70: ai:review, o/r#71: - -> ai:working" && ok "mirror observe: the transition is logged" || bad "mirror observe log: $out"
+echo "$out" | grep -q "o/r#72" && bad "a task already right was logged" || ok "mirror: a task with the right label is left alone"
+echo enforce > "$MODE_DIR/mirror"; : > "$w/gql.log"
+out="$(mirror_tick 2>&1)"
+[ "$(grep -c '^{"query":"mutation' "$w/gql.log")" = 1 ] && grep -q 'r0: removeLabelsFromLabelable(input: {labelableId: \\"I70\\", labelIds: \[\\"Lr\\"\]})' "$w/gql.log" \
+  && grep -q 'a0: addLabelsToLabelable(input: {labelableId: \\"I70\\", labelIds: \[\\"Lw\\"\]})' "$w/gql.log" \
+  && grep -q 'a1: addLabelsToLabelable(input: {labelableId: \\"P71\\"' "$w/gql.log" \
+  && ok "mirror enforce: one transition = one GraphQL request (issue and PR)" || bad "mirror request: $(cat "$w/gql.log") $out"
+[ "$(budget_count 3600)" = 3 ] && ok "mirror: the mutations are counted in the write budget" || bad "budget after mirror: $(budget_count 3600)"
+i1="$(grep -nF 'tl o/r#70 o/r#70 .metadata.annotations["ai-factory/mirror-intent"] = $i' "$w/tl.log" | cut -d: -f1)"
+i2="$(grep -nF 'tl o/r#70 o/r#70 .metadata.annotations["ai-factory/mirror"] = $m' "$w/tl.log" | cut -d: -f1)"
+[ -n "$i1" ] && [ -n "$i2" ] && [ "$i1" -lt "$i2" ] \
+  && ok "mirror: the intent is in the Lease before the write, the result after it" || bad "mirror lease: $(cat "$w/tl.log")"
+grep -q "^o/r#70 ai:working \|^o/r#71 ai:working " "$w/echo.log" && ok "mirror: the bot's own writes are logged (echo)" || bad "echo log"
+# Labels changed between the tick read and the write: skipped
+: > "$w/gql.log"; mi[issues/70]='{"node_id":"I70","state":"closed","state_reason":"not_planned","labels":[{"name":"ai:working"}]}'
+for f in "$STATE_DIR"/mirror/*; do echo "ai:done 1" > "$f"; done
+mirror_fetch() { local f="$STATE_DIR/mcache/fx-$1-$3.json"
+  if [ "$1" = issues ] && [ -n "${flip:-}" ] && [ -f "$f" ]; then jq -c '.labels += ["by-person"]' "$f" > "$f.2"; echo "$f.2"; return; fi
+  jq -c '{node_id, state, state_reason: (.state_reason // null), merged: (.merged // false), auto_merge: (.auto_merge != null), labels: [.labels[]?.name], is_pr: (.head != null)}' \
+    <<<"${mi[$1/$3]}" > "$f"; echo "$f"; }
+flip=1 mirror_tick > "$w/m.out" 2>&1
+grep -q mutation "$w/gql.log" && bad "write despite a label changed meanwhile" || { grep -q "changed meanwhile" "$w/m.out" && ok "mirror: a label changed since the read is not overwritten"; } || bad "re-read: $(cat "$w/m.out")"
+# GitHub refuses: the tick stops, Retry-After honoured by the budget
+: > "$w/gql.log"; gql_code=429
+gql() { echo "$1" >> "$w/gql.log"; printf 'HTTP/2 429\r\nRetry-After: 120\r\n\r\n' > "$STATE_DIR/gql.headers"; backoff "$STATE_DIR/gql.headers" 2>/dev/null; echo 429; }
+mirror_tick > /dev/null 2>&1; rc=$?
+[ "$rc" = 1 ] && [ "$(cat "$BACKOFF_FILE")" -gt "$(date +%s)" ] && ! budget_take 1 && ok "mirror: 429 ends the tick and stops every write until Retry-After" || bad "mirror 429: rc=$rc"
+rm -f "$BACKOFF_FILE" "$MODE_DIR/mirror"
+: > "$w/gql.log"; mirror_tick; [ ! -s "$w/gql.log" ] && ok "mirror off: no GitHub call" || bad "mirror off called GitHub"
+
+# ------------------------------------------------------------------------------------------------- wake.sh
+WAKE_LOG="$w/wakes.jsonl"; : > "$WAKE_LOG"; GITHUB_APP_INSTALLATION_ID=7
+G1=0a1b2c3d-0000-4000-8000-000000000001; G2=0b1b2c3d-0000-4000-8000-000000000002; G3=0c1b2c3d-0000-4000-8000-000000000003
+G4=0d1b2c3d-0000-4000-8000-000000000004
+old=$(( $(date +%s) - 900 )); mid=$(( $(date +%s) - 300 ))
+wk_items() { jq -n --arg g1 "$G1" --arg g2 "$G2" --arg g3 "$G3" --arg g4 "$G4" --arg old "$(date -u -d "@$old" +%FT%TZ)" --arg mid "$(date -u -d "@$mid" +%FT%TZ)" --arg now "$(date -u +%FT%TZ)" '{items: [
+  {metadata: {name: "wake-0a", creationTimestamp: $now}, data: {delivery: $g1, sender: "forged"}},
+  {metadata: {name: "wake-0b", creationTimestamp: $mid}, data: {delivery: $g2}},
+  {metadata: {name: "wake-0d", creationTimestamp: $now}, data: {delivery: $g4}},
+  {metadata: {name: "wake-0c", creationTimestamp: $old}, data: {delivery: $g3}},
+  {metadata: {name: "wake-zz", creationTimestamp: $now}, data: {delivery: "not-a-guid"}}]}'; }
+kapi() { echo "$1 $2" >> "$w/k8s.log"; case "$1" in GET) wk_items > "$3"; echo 200 ;; *) echo '{}' > "$3"; echo 200 ;; esac; }
+app_jwt() { jwt=x; }
+app_get() { echo "app $1" >> "$w/gh.log"
+  case "$1" in
+    app/hook/deliveries\?*) jq -n --arg g1 "$G1" --arg g3 "$G3" '[{id: 11, guid: $g1}, {id: 13, guid: $g3}]' > "$2" ;;
+    app/hook/deliveries/11) jq -n --arg g "$G1" '{guid: $g, event: "issues", action: "labeled", delivered_at: "2026-11-30T00:00:00Z",
+      request: {payload: {action: "labeled", installation: {id: 7}, repository: {full_name: "o/r"}, issue: {number: 80},
+        sender: {login: "kamil", type: "User"}, label: {name: "ai:queued"}}}}' > "$2" ;;
+    app/hook/deliveries/13) jq -n --arg g "$G3" '{guid: $g, event: "issues", action: "closed",
+      request: {payload: {installation: {id: 999}, repository: {full_name: "x/y"}, issue: {number: 1}, sender: {login: "z"}}}}' > "$2" ;;
+  esac; echo 200; }
+rm -f "$STATE_DIR/deliveries.json"; : > "$w/k8s.log"; : > "$w/gh.log"
+echo enforce > "$MODE_DIR/wake"
+out="$(wake_check 2>&1)"; rc=$?
+[ "$rc" = 0 ] && echo "$out" | grep -q "wake: issues/labeled o/r#80 by kamil" && ok "wake: a known delivery asks for a tick now" || bad "wake enforce: rc=$rc $out"
+[ "$(jq -r '"\(.actor) \(.task) \(.label)"' "$WAKE_LOG")" = "kamil o/r#80 ai:queued" ] && ! grep -q forged "$WAKE_LOG" \
+  && ok "wake: the actor and task come from GitHub's delivery, not from the ConfigMap" || bad "wake log: $(cat "$WAKE_LOG")"
+echo "$out" | grep -q "delivery $G2 unknown to GitHub" && ok "wake: a delivery GitHub does not know is ignored (forged wake-up)" || bad "wake unknown: $out"
+echo "$out" | grep -q "delivery $G3 unknown to GitHub (or another installation)" && [ "$(wc -l < "$WAKE_LOG")" = 1 ] \
+  && ok "wake: a delivery of another installation is ignored" || bad "wake other installation: $out"
+[ "$(grep -c '^DELETE .*/configmaps/wake-' "$w/k8s.log")" = 4 ] && ! grep -q 'configmaps/wake-0d' "$w/k8s.log" && echo "$out" | grep -q "delivery $G4 not listed by GitHub yet, kept" \
+  && ok "wake: answered wake-ups are deleted, a delivery GitHub does not list yet is kept" || bad "wake deletes: $(cat "$w/k8s.log")"
+# GitHub does not answer: every wake-up with a valid id stays for the next poll (a person's move is not lost)
+app_get_ok="$(declare -f app_get)"; app_get() { echo "app $1" >> "$w/gh.log"; echo 502; }
+rm -f "$STATE_DIR/deliveries.json"; : > "$w/k8s.log"; : > "$WAKE_LOG"
+wake_check > /dev/null 2>&1
+[ "$(grep -c '^DELETE' "$w/k8s.log")" = 2 ] && grep -q 'configmaps/wake-0c' "$w/k8s.log" && grep -q 'configmaps/wake-zz' "$w/k8s.log" && [ ! -s "$WAKE_LOG" ] \
+  && ok "wake: no answer from GitHub keeps the wake-up (only the 10 min old one and the invalid one go)" || bad "wake 502: $(cat "$w/k8s.log")"
+eval "$app_get_ok"
+echo observe > "$MODE_DIR/wake"; : > "$WAKE_LOG"; rm -f "$STATE_DIR/deliveries.json"
+out="$(wake_check 2>&1)"; rc=$?
+[ "$rc" = 1 ] && echo "$out" | grep -q "observe: wake issues/labeled o/r#80 by kamil" && ok "wake observe: logged, the tick keeps its pace" || bad "wake observe: rc=$rc $out"
+rm -f "$MODE_DIR/wake"; : > "$w/k8s.log"; : > "$w/gh.log"
+wake_check; rc=$?
+[ "$rc" = 1 ] && [ "$(grep -c '^DELETE' "$w/k8s.log")" = 1 ] && grep -q "configmaps/wake-0c" "$w/k8s.log" && [ ! -s "$w/gh.log" ] \
+  && ok "wake off: only wake-ups older than 10 minutes are deleted, GitHub is not asked" || bad "wake off: $(cat "$w/k8s.log") $(cat "$w/gh.log")"
+
+
+# ------------------------------------------------------------------------------------------- input.sh (#61)
+# Mirror rules with a person's state and the accepted description
+while IFS=';' read -r facts expect name; do
+  [ -n "$facts" ] || continue
+  got="$(want "$facts")"
+  [ "$got" = "$expect" ] && ok "mirror rule: $name" || bad "mirror rule $name: got '$got', want '$expect'"
+done <<EOF2
+{human: {label: "ai:backlog", at: 1}, active: true};ai:backlog|;a person's backlog wins over an active run (it is being stopped)
+{human: {label: "ai:backlog", at: 1}, pending: true};ai:backlog|;backlog wins over a waiting run
+{human: {label: "ai:backlog", at: 1}, outcome: {status: "failed", resume_after: ($now + 300 | todate)}};ai:backlog|;backlog wins over a scheduled resume
+{human: {label: "ai:queued", at: 1}, outcome: {status: "failed", failure_class: "x"}};ai:queued|;a person's queued wins over an old failure
+{human: {label: "ai:triage", at: 1}, pr: {state: "closed", merged: false, auto_merge: false}};ai:triage|;a person's triage wins over a closed PR
+{human: {label: "ai:queued", at: 1}, active: true};ai:working|;queued followed by its run -> working
+{accepted: "aaa", issue: {sha: "bbb"}, outcome: {status: "succeeded"}, pr: {state: "open", merged: false, auto_merge: false}};ai:triage|opis zmieniony;description changed after acceptance -> triage
+{accepted: "aaa", issue: {sha: "aaa"}, outcome: {status: "succeeded"}, pr: {state: "open", merged: false, auto_merge: false}};ai:review|;description as accepted -> the bot's state
+{accepted: "aaa", issue: {sha: "bbb"}, active: true};ai:working|;a changed description does not interrupt a working run
+EOF2
+# mirror_tasks: a person's state is done once a run of the task is requested after it
+hat=$(( $(date +%s) - 100 ))
+printf '%s\n' "{\"key\":\"o/r#95\",\"outcome\":\"\",\"mirror\":\"\",\"intent\":\"\",\"human\":\"ai:queued ${hat} kamil\",\"accepted\":\"s1\"}" \
+  "{\"key\":\"o/r#96\",\"outcome\":\"\",\"mirror\":\"\",\"intent\":\"\",\"human\":\"ai:backlog ${hat} kamil\",\"accepted\":\"\"}" > "$w/ml.jsonl"
+{ jq -cn --arg c "$(date -u -d "@$((hat + 5))" +%FT%TZ)" '{name: "issue-agent-1-qa", key: "o/r#95", pending: true, done: null, created: $c, requested: $c}'
+  jq -cn --arg c "$(date -u -d "@$((hat - 50))" +%FT%TZ)" '{name: "issue-agent-2", key: "o/r#96", pending: false, done: null, created: $c, requested: $c}'; } > "$w/mr.jsonl"
+: > "$TASK_OF_FILE"
+mt="$(mirror_tasks "$w/ml.jsonl" "$w/mr.jsonl")"
+[ "$(jq -r 'select(.task == "o/r#95") | "\(.human.label) \(.human_done) \(.accepted)"' <<<"$mt")" = "ai:queued true s1" ] \
+  && [ "$(jq -r 'select(.task == "o/r#96") | "\(.human.label) \(.human_done)"' <<<"$mt")" = "ai:backlog false" ] \
+  && ok "mirror: a person's state holds until a run is requested after it" || bad "mirror_tasks human: $mt"
+# One writer per issue / pull request: a pull request that closes an issue is mirrored by the issue's task only, also
+# when an old run left a Lease of its own on the pull request (mesh-manager#6834: two tasks fought over its label)
+printf '%s\n' '{"key":"o/r#61","outcome":"{\"status\":\"failed\"}","mirror":"ai:needs-human błąd","intent":"","human":"","accepted":""}' \
+  '{"key":"o/r#60","outcome":"{\"status\":\"failed\",\"pr_url\":\"https://github.com/o/r/pull/62\"}","mirror":"","intent":"","human":"","accepted":""}' \
+  '{"key":"o/r#62","outcome":"{\"status\":\"failed\"}","mirror":"","intent":"","human":"","accepted":""}' > "$w/ml.jsonl"
+jq -cn --arg c "$(date -u +%FT%TZ)" '{name: "pr-comment-agent-i1", key: "o/r#61", pending: false, done: null, created: $c, requested: $c}' > "$w/mr.jsonl"
+echo "o/r#61 o/r#59" > "$TASK_OF_FILE"
+mt="$(mirror_tasks "$w/ml.jsonl" "$w/mr.jsonl")"
+[ "$(jq -r .task <<<"$mt" | sort | tr '\n' ' ')" = "o/r#59 o/r#60 " ] && [ "$(jq -r 'select(.task == "o/r#59") | "\(.active) \(.prs | join(","))"' <<<"$mt")" = "true o/r#61" ] \
+  && ok "mirror: a pull request of another task (mapped now, or its pull request in an outcome) is not mirrored by a Lease of its own" || bad "mirror_tasks ownership: $mt"
+: > "$TASK_OF_FILE"
+
+# needs-human: a new comment with a marker and the assignment
+: > "$w/gh.log"; NEEDS_HUMAN_ASSIGNEE=kamcio2603; BUDGET_FILE="$w/nh.log"; : > "$BUDGET_FILE"; rm -f "$BACKOFF_FILE"
+gapi_post() { printf 'post %s %s\n' "$1" "$2" >> "$w/gh.log"; echo 201; }
+nhc='[]'; gapi_get() { echo "get $1" >> "$w/gh.log"; echo "$nhc" > "$3"; : > "$4"; echo 200; }
+echo '{"assignees":[]}' > "$w/i.json"
+mirror_needs_human o/r#97 "błąd: quota" "$w/i.json"
+grep -q 'post repos/o/r/issues/97/comments .*<!-- ai-factory:needs-human [0-9]* -->.*@kamcio2603 Zadanie potrzebuje człowieka: \*\*błąd: quota\*\*' "$w/gh.log" \
+  && grep -q 'post repos/o/r/issues/97/assignees {"assignees":\["kamcio2603"\]}' "$w/gh.log" \
+  && ok "needs-human: entering it posts a new comment with a marker and assigns the person" || bad "needs-human: $(cat "$w/gh.log")"
+: > "$w/gh.log"; echo '{"assignees":["kamcio2603"]}' > "$w/i.json"
+mirror_needs_human o/r#97 "pytania" "$w/i.json"
+[ "$(grep -c '^post .*comments' "$w/gh.log")" = 1 ] && ! grep -q assignees "$w/gh.log" && ok "needs-human: an assigned person is not assigned again" || bad "needs-human again: $(cat "$w/gh.log")"
+# A needs-human comment from the last day: no second one (flapping, another task, a restart)
+: > "$w/gh.log"; nhc='[{"body":"<!-- ai-factory:needs-human 1 -->\n@kamcio2603 Zadanie potrzebuje człowieka: **błąd**."}]'
+mirror_needs_human o/r#97 "błąd" "$w/i.json" > /dev/null
+! grep -q '^post' "$w/gh.log" && grep -q '^get repos/o/r/issues/97/comments?per_page=100&since=' "$w/gh.log" \
+  && ok "needs-human: at most one comment a day per issue / pull request" || bad "needs-human dedupe: $(cat "$w/gh.log")"
+nhc='[]'
+
+# Daily digest of ai:needs-human
+printf '%s\n' '{"key":"o/r#97","mirror":"ai:needs-human błąd: quota"}' '{"key":"o/r#98","mirror":"ai:review"}' '{"key":"o/r#99","mirror":"ai:needs-human pytania"}' > "$w/dg.jsonl"
+: > "$w/gh.log"; : > "$w/k8s.log"; rm -f "$STATE_DIR/digest.date"; echo '{}' > "$STATE_DIR/hb.json"
+kapi() { echo "$1 $2 $*" >> "$w/k8s.log"; echo '{}' > "$3"; echo 200; }
+NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 mirror_digest "$w/dg.jsonl" > /dev/null
+NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 mirror_digest "$w/dg.jsonl" > /dev/null
+[ "$(grep -c 'post repos/o/r/issues/1/comments' "$w/gh.log")" = 1 ] && grep -q '@kamcio2603 Do mnie.*- o/r#97: błąd: quota\\n- o/r#99: pytania' "$w/gh.log" \
+  && ! grep -q 'o/r#98' "$w/gh.log" && grep -q 'digest-date' "$w/k8s.log" \
+  && ok "digest: once a day, the tasks in ai:needs-human with their reason" || bad "digest: $(cat "$w/gh.log") $(cat "$w/k8s.log")"
+# A restarted container (empty /tmp): the day on the heartbeat Lease keeps it to one digest
+: > "$w/gh.log"; rm -f "$STATE_DIR/digest.date"
+kapi() { echo "$1 $2" >> "$w/k8s.log"; jq -n --arg d "$(date -u +%F)" '{metadata: {annotations: {"ai-factory/digest-date": $d}}}' > "$3"; echo 200; }
+NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 mirror_digest "$w/dg.jsonl" > /dev/null
+[ ! -s "$w/gh.log" ] && ok "digest: after a restart the heartbeat Lease's day keeps it to one a day" || bad "digest after restart: $(cat "$w/gh.log")"
+kapi() { echo "$1 $2" >> "$w/k8s.log"; echo '{}' > "$3"; echo 503; }; rm -f "$STATE_DIR/digest.date"
+NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 mirror_digest "$w/dg.jsonl" > /dev/null
+[ ! -s "$w/gh.log" ] && ok "digest: no digest while the heartbeat Lease cannot be read" || bad "digest 503: $(cat "$w/gh.log")"
+
+# ------------------------------------------------------------------------------------------- #63: why a person must act
+while IFS=';' read -r facts expect name; do
+  [ -n "$facts" ] || continue
+  got="$(want "$facts")"
+  [ "$got" = "$expect" ] && ok "mirror rule: $name" || bad "mirror rule $name: got '$got', want '$expect'"
+done <<EOF2
+{outcome: {status: "succeeded", skipped: true, needs_human: "CI"}, pr: {state: "open", merged: false, auto_merge: false}};ai:needs-human|CI;ci-fix attempts used up -> needs-human CI
+{outcome: {status: "succeeded", needs_human: "bloker recenzji"}, pr: {state: "open", merged: false, auto_merge: false}};ai:needs-human|bloker recenzji;review blocker after the fix rounds -> needs-human
+{outcome: {status: "succeeded", needs_human: "bloker recenzji"}, pr: {state: "open", merged: false, auto_merge: true}};ai:merge|;a person turned auto-merge on -> merge
+{outcome: {status: "succeeded", needs_human: "budżet"}};ai:needs-human|budżet;over budget -> needs-human budżet
+{outcome: {status: "succeeded"}, pr: {state: "open", merged: false, auto_merge: false}, gate: "Maintainer Gate"};ai:needs-human|Maintainer Gate;a gate check waits for a person -> needs-human
+{outcome: {status: "succeeded"}, pr: {state: "closed", merged: true, auto_merge: false}, gate: "Maintainer Gate"};ai:done|;merged wins over a gate
+EOF2
+# mirror_gate: check runs of the head commit
+gapi_get() { echo "get $1" >> "$w/gh.log"; printf 'HTTP/2 200\r\nETag: "g"\r\n\r\n' > "$4"
+  case "$1" in *commits/s1/*) echo '{"check_runs":[{"status":"completed","conclusion":"action_required"}]}' > "$3" ;;
+    *commits/s2/*) echo '{"check_runs":[{"status":"in_progress","conclusion":null}]}' > "$3" ;;
+    *) echo '{"check_runs":[]}' > "$3" ;; esac; echo 200; }
+[ "$(mirror_gate x o/r s1)" = "Maintainer Gate" ] && [ -z "$(mirror_gate x o/r s2)" ] && [ -z "$(mirror_gate x o/r s3)" ] \
+  && grep -q 'get repos/o/r/commits/s1/check-runs?check_name=Maintainer%20Gate' "$w/gh.log" \
+  && ok "mirror_gate: a Maintainer Gate waiting for approval counts, a running or missing one does not" || bad "mirror_gate: $(cat "$w/gh.log")"
+[ "$(mirror_gate x o/r s2 "Maintainer Gate")" = "Maintainer Gate" ] && [ -z "$(mirror_gate x o/r s3 "Maintainer Gate")" ] \
+  && ok "mirror_gate: a task already waiting on the gate keeps waiting while it runs again after a push (no comment per push)" || bad "mirror_gate waiting"
+# Budget per task: counted once per run, over it -> needs_human budżet and budget-over
+bud() { jq -c --arg o "$1" --argjson use "$2" --arg run "$3" --argjson maxp 3 --argjson maxs 7200 "$budget_jq" <<<"$4"; }
+l0='{"metadata":{"annotations":{}}}'
+l1="$(bud '{"status":"succeeded"}' '{"plans":2,"secs":3000}' r1 "$l0")"
+l2="$(bud '{"status":"succeeded"}' '{"plans":2,"secs":3000}' r1 "$l1")"
+l3="$(bud '{"status":"failed"}' '{"plans":2,"secs":100}' r2 "$l2")"
+[ "$(jq -r '.metadata.annotations["ai-factory/budget"] | fromjson | "\(.plans) \(.secs)"' <<<"$l2")" = "2 3000" ] \
+  && [ "$(jq -r '.metadata.annotations["ai-factory/budget-over"]' <<<"$l2")" = false ] \
+  && [ "$(jq -r '.metadata.annotations["ai-factory/budget-over"]' <<<"$l3")" = true ] \
+  && [ "$(jq -r '.metadata.annotations["ai-factory/outcome"] | fromjson | .needs_human' <<<"$l3")" = "budżet" ] \
+  && ok "budget: a run is counted once, the 4th opus plan puts the task over (needs-human budżet)" || bad "budget: $l2 $l3"
+TASK_BUDGETS="o/r=1:60 x/y=5:9" ; [ "$(task_budget o/r#1 1) $(task_budget o/r#1 2) $(task_budget q/q#1 1)" = "1 60 3" ] \
+  && ok "budget: per repository (TASK_BUDGETS), else the defaults" || bad "task_budget: $(task_budget o/r#1 1) $(task_budget o/r#1 2) $(task_budget q/q#1 1)"
+unset TASK_BUDGETS
+
+# input_tick: labeled deliveries from the wake log
+python3 -c 'import json,sys,yaml; [print(json.dumps(yaml.safe_load(open(f)))) for f in sys.argv[1:]]' \
+  "$repo_root/tekton/triggertemplate-new-issue.yaml" > "$w/tt-new-issue.json"
+python3 -c 'import json,sys,yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))' "$repo_root/tekton/triggertemplate-triage.yaml" > "$w/tt-triage.json"
+wl() { jq -cn --arg d "$1" --arg e "$2" --arg t "$3" --arg a "$4" --arg ty "$5" --arg l "$6" --arg at "$(date -u +%FT%TZ)" \
+  '{delivery: $d, event: $e, action: (if $e == "issues" and $l == "" then "closed" else "labeled" end), at: $at, task: $t, actor: $a, actor_type: $ty, label: (if $l == "" then null else $l end)}'; }
+D() { printf '%08x-0000-4000-8000-%012x' "$1" "$1"; }
+WAKE_LOG="$w/input-wakes.jsonl"; MIRROR_ECHO_FILE="$w/in-echo.log"; printf 'o/r#85 ai:queued %s\n' "$(date +%s)" > "$MIRROR_ECHO_FILE"
+{ wl "$(D 1)" issues o/r#80 kamil User ai:queued
+  wl "$(D 2)" issues o/r#81 kamil User ai:triage
+  wl "$(D 3)" issues o/r#82 eve User ai:queued
+  wl "$(D 4)" issues o/r#83 renovate Bot ai:queued
+  wl "$(D 5)" issues o/r#84 kamil User ai:working
+  wl "$(D 6)" issues o/r#85 kamil User ai:queued
+  wl "$(D 7)" issues o/r#86 kamil User ai:backlog
+  wl "$(D 8)" issues o/r#87 kamil User ai:queued
+  wl "$(D 9)" issues o/r#88 kamil User ""; } > "$WAKE_LOG"
+jq -n '{items: [{metadata: {name: "issue-agent-87", creationTimestamp: "2026-11-30T00:00:00Z", resourceVersion: "1"},
+  spec: {params: [{name: "repo-full-name", value: "o/r"}, {name: "issue", value: "87"}]}, status: {}}], metadata: {}}' > "$w/in-runs.json"
+kapi() { echo "$1 $2" >> "$w/k8s.log"
+  case "$1 $2" in
+    "GET "*triggertemplates/new-issue) cp "$w/tt-new-issue.json" "$3"; echo 200 ;;
+    "GET "*triggertemplates/triage) cp "$w/tt-triage.json" "$3"; echo 200 ;;
+    "GET "*pipelineruns*) cp "$w/in-runs.json" "$3"; echo 200 ;;
+    "POST "*pipelineruns) shift 3; while [ $# -gt 0 ]; do [ "$1" = --data ] && cat "${2#@}" >> "$w/created.jsonl" && echo >> "$w/created.jsonl"; shift; done
+      echo '{}' > "$w/k8s-out"; echo 201 ;;
+    *) echo '{}' > "$3"; echo 200 ;;
+  esac; }
+gapi_get() { echo "get $1" >> "$w/gh.log"
+  case "$1" in
+    */collaborators/kamil/permission) echo '{"permission":"admin"}' > "$3"; echo 200 ;;
+    */collaborators/eve/permission) echo '{"permission":"read"}' > "$3"; echo 200 ;;
+    repos/o/r/issues/*) jq -n --arg n "${1##*/}" '{id: (1000 + ($n | tonumber)), number: ($n | tonumber), title: "T\($n)", body: "B", state: "open"}' > "$3"; echo 200 ;;
+    repos/o/r) echo '{"default_branch":"main"}' > "$3"; echo 200 ;;
+    *) echo 404 ;;
+  esac; }
+gapi_req() { echo "req $1 $2" >> "$w/gh.log"; echo 200; }
+gapi_post() { printf 'post %s %s\n' "$1" "$2" >> "$w/gh.log"; echo 201; }
+tl_write() { echo "tl $*" >> "$w/tl.log"; return 0; }
+BUDGET_FILE="$w/in-budget.log"; : > "$BUDGET_FILE"; rm -f "$BACKOFF_FILE" "$STATE_DIR/input.offset" "$STATE_DIR/input.seen" "$STATE_DIR"/perm-*
+: > "$w/k8s.log"; : > "$w/gh.log"; : > "$w/tl.log"; : > "$w/created.jsonl"
+echo observe > "$MODE_DIR/input"
+out="$(input_tick 2>&1)"
+[ ! -s "$w/created.jsonl" ] && ! grep -q '^req\|^post' "$w/gh.log" && [ ! -s "$w/tl.log" ] && echo "$out" | grep -q "observe: input: o/r#80 ai:queued by kamil: would act" \
+  && echo "$out" | grep -q "observe: input: would take ai:queued off o/r#82: eve has no write" \
+  && ok "input observe: logs the decisions, writes nothing" || bad "input observe: $out $(cat "$w/gh.log")"
+rm -f "$STATE_DIR/input.offset" "$STATE_DIR/input.seen"; : > "$w/gh.log"
+echo enforce > "$MODE_DIR/input"
+out="$(input_tick 2>&1)"
+n80="$(jq -r 'select(.spec.pipelineRef.name == "issue-agent") | .metadata.name' "$w/created.jsonl")"
+[ "$(jq -s 'map(select(.spec.pipelineRef.name == "issue-agent")) | length' "$w/created.jsonl")" = 1 ] && [ "$n80" = "issue-agent-1080-q0000000100" ] \
+  && [ "$(jq -r 'select(.spec.pipelineRef.name == "issue-agent") | .spec.params | from_entries | "\(.issue) \(.["issue-author"]) \(.["base-branch"]) \(.["repo-full-name"])"' "$w/created.jsonl")" = "80 kamil main o/r" ] \
+  && [ "$(jq -r 'select(.spec.pipelineRef.name == "issue-agent") | "\(.spec.status) \(.metadata.annotations["ai-factory/actor"]) \(.metadata.annotations["ai-factory/delivery"])"' "$w/created.jsonl")" = "PipelineRunPending kamil $(D 1)" ] \
+  && ok "input: ai:queued by a person with write starts exactly one waiting issue-agent run (actor in the run)" || bad "input queued: $(cat "$w/created.jsonl") $out"
+[ "$(jq -s 'map(select(.spec.pipelineRef.name == "triage-agent")) | length' "$w/created.jsonl")" = 1 ] \
+  && [ "$(jq -r 'select(.spec.pipelineRef.name == "triage-agent") | .spec.params | from_entries | "\(.issue) \(.["event-type"]) \(.["comment-author"])"' "$w/created.jsonl")" = "81 label kamil" ] \
+  && ok "input: ai:triage by a person with write starts exactly one triage run" || bad "input triage: $(cat "$w/created.jsonl")"
+grep -q 'req DELETE repos/o/r/issues/82/labels/ai%3Aqueued' "$w/gh.log" && grep -q 'post repos/o/r/issues/82/comments .*@eve.*prawo zapisu' "$w/gh.log" \
+  && ok "input: ai:queued without write is taken off again with a comment, nothing starts" || bad "input no write: $(cat "$w/gh.log")"
+! grep -q 'issues/83\|issues/85' "$w/gh.log" && ! grep -q 'o/r#83\|o/r#85' "$w/tl.log" && echo "$out" | grep -q "o/r#83 ai:queued by renovate (Bot): not a person" \
+  && ok "input: a bot's label and the factory's own label write (echo) start nothing" || bad "input bot/echo: $out $(cat "$w/gh.log")"
+grep -q 'req DELETE repos/o/r/issues/84/labels/ai%3Aworking' "$w/gh.log" && grep -q 'post repos/o/r/issues/84/comments .*ten stan ustawia fabryka' "$w/gh.log" \
+  && ok "input: a bot-owned state set by a person is reverted with a comment" || bad "input bot-owned: $(cat "$w/gh.log")"
+grep -q 'tl o/r#86 .metadata.annotations\["ai-factory/human"\] = $h --arg h ai:backlog [0-9]* kamil' "$w/tl.log" \
+  && grep -q 'tl o/r#80 .metadata.annotations\["ai-factory/accepted-sha"\]' "$w/tl.log" \
+  && ok "input: the person's state goes to the task Lease, ai:queued records the accepted description" || bad "input lease: $(cat "$w/tl.log")"
+echo "$out" | grep -q "o/r#87 ai:queued: a run of it waits or works, no new run" && ! jq -e 'select(.spec.params | from_entries | .issue == "87")' "$w/created.jsonl" >/dev/null \
+  && ok "input: ai:queued while a run of the task works starts no second run" || bad "input busy: $out"
+[ "$(jq -s length "$w/created.jsonl")" = 2 ] && ok "input: exactly two runs from nine deliveries" || bad "input runs: $(cat "$w/created.jsonl")"
+: > "$w/created.jsonl"; : > "$w/gh.log"
+input_tick > /dev/null 2>&1
+[ ! -s "$w/created.jsonl" ] && [ ! -s "$w/gh.log" ] && ok "input: a delivery is handled once" || bad "input twice: $(cat "$w/created.jsonl")"
+wl "$(D 10)" issues o/r#89 kamil User ai:queued >> "$WAKE_LOG"; echo off > "$MODE_DIR/input"
+input_tick > /dev/null 2>&1; echo enforce > "$MODE_DIR/input"; input_tick > /dev/null 2>&1
+[ ! -s "$w/created.jsonl" ] && ok "input off: deliveries meanwhile are skipped, not replayed later" || bad "input off replayed: $(cat "$w/created.jsonl")"
+
+# Backlog: reconcile_tick stops the runs requested up to it, like a close
+BT="$(now_iso -100)"
+{ run issue-agent-run-ba o/r#90 "$(now_iso -3600)" true "" ""
+  run issue-agent-run-bb o/r#90 "$(now_iso -3600)" false "" ""
+  run issue-agent-run-bc o/r#90 "$(now_iso -10)" true "" ""
+  run issue-agent-run-bd o/r#91 "$(now_iso -3600)" false "" ""; } | jq -s '{items: ., metadata: {}}' > "$w/b-runs.json"
+kapi() { echo "$1 $2" >> "$w/k8s.log"
+  case "$1 $2" in
+    "GET "*leases*) jq -n --arg h "ai:backlog $(date -d "$BT" +%s) kamil" '{items: [{metadata: {annotations: {"ai-factory/task": "o/r#90", "ai-factory/human": $h}}},
+      {metadata: {annotations: {"ai-factory/task": "o/r#91", "ai-factory/human": "ai:queued 1 kamil"}}}]}' > "$3"; echo 200 ;;
+    "GET "*pipelineruns*) cp "$w/b-runs.json" "$3"; echo 200 ;;
+    *) echo '{}' > "$3"; echo 200 ;;
+  esac; }
+gapi_get() { printf 'HTTP/2 200\r\n\r\n' > "$4"; echo '{"state":"open"}' > "$3"; echo 200; }
+rm -rf "$STATE_DIR/cache"; mkdir -p "$STATE_DIR/cache"; : > "$w/k8s.log"
+reconcile_tick > "$w/b.out" 2>&1
+grep -q 'DELETE .*/pipelineruns/issue-agent-run-ba' "$w/k8s.log" && grep -q 'PATCH .*/pipelineruns/issue-agent-run-bb' "$w/k8s.log" \
+  && ! grep -q 'run-bc\|run-bd' "$w/k8s.log" && grep -q "^o/r#90 $BT" "$CLOSED_FILE" \
+  && ok "backlog: runs requested before it are deleted / cancelled at once, a later run and other tasks are left alone" || bad "backlog: $(cat "$w/k8s.log") $(cat "$w/b.out")"
+echo observe > "$MODE_DIR/input"; : > "$w/k8s.log"
+reconcile_tick > /dev/null 2>&1
+! grep -q 'DELETE .*pipelineruns\|PATCH .*pipelineruns' "$w/k8s.log" && ok "backlog: only with switch input enforce" || bad "backlog observe: $(cat "$w/k8s.log")"
+rm -f "$MODE_DIR/input"
+
+# ------------------------------------------------------------------------------------------- conflict.sh (#63)
+want_c="$(want '{conflict: "human", pr: {state: "open", merged: false, auto_merge: false}, outcome: {status: "succeeded"}}')"
+[ "$want_c" = "ai:needs-human|konflikt" ] && ok "mirror rule: a second conflict -> needs-human konflikt" || bad "mirror rule conflict: $want_c"
+pj='{"state":"open","mergeable_state":"dirty","head_sha":"abcdef0123456789","head_ref":"issue-7-x","base_ref":"main","head_repo":"O/R","title":"T"}'
+ub=422; gapi_req() { echo "req $1 $2 $3" >> "$w/c.log"; echo "$ub"; }
+tl_write() { echo "tl $*" >> "$w/c.log"; return 0; }
+input_template_run() { echo "tt $1 $2 $3" >> "$w/c.log"; }
+BUDGET_FILE="$w/c-budget.log"; : > "$BUDGET_FILE"; rm -f "$BACKOFF_FILE"
+: > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$pj" "" observe 2>/dev/null)"
+[ -z "$r" ] && [ ! -s "$w/c.log" ] && ok "conflict observe: nothing written" || bad "conflict observe: $(cat "$w/c.log")"
+: > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$(jq -c '.head_ref = "feature-x"' <<<"$pj")" "" enforce 2>/dev/null)"
+[ ! -s "$w/c.log" ] && ok "conflict: a pull request that is not the factory's is left alone" || bad "conflict other PR: $(cat "$w/c.log")"
+ub=202; : > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$pj" "" enforce 2>/dev/null)"
+grep -q 'req PUT repos/O/R/pulls/8/update-branch {"expected_head_sha":"abcdef0123456789"}' "$w/c.log" && ! grep -q '^tt ' "$w/c.log" \
+  && grep -q 'ai-factory/conflict.*abcdef0123456789 0 merged' "$w/c.log" && [ -z "$r" ] \
+  && ok "conflict: GitHub merges the base without an LLM run when it can" || bad "conflict merged: $(cat "$w/c.log")"
+ub=422; : > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$pj" "" enforce 2>/dev/null)"
+grep -q '^tt pr-comment pr-comment-agent-conflict-o-r-8-abcdef01 ' "$w/c.log" && grep -q '"comment-body":"@ai fix: this pull request conflicts with main' "$w/c.log" \
+  && grep -q '"branch":"issue-7-x"' "$w/c.log" && grep -q 'abcdef0123456789 1 run' "$w/c.log" && [ -z "$r" ] \
+  && ok "conflict: a real conflict starts one conflict run of the task" || bad "conflict run: $(cat "$w/c.log")"
+: > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$pj" "abcdef0123456789 1 run" enforce 2>/dev/null)"
+[ ! -s "$w/c.log" ] && [ -z "$r" ] && ok "conflict: a head is handled once" || bad "conflict same head: $(cat "$w/c.log")"
+: > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$(jq -c '.head_sha = "1234567890abcdef"' <<<"$pj")" "abcdef0123456789 1 run" enforce 2>/dev/null)"
+[ "$r" = human ] && ! grep -q '^tt ' "$w/c.log" && grep -q '1234567890abcdef 1 human' "$w/c.log" \
+  && ok "conflict: the next conflict goes to a person, no second run" || bad "conflict second: $r $(cat "$w/c.log")"
+r="$(conflict_handle O/R#7 O/R#8 "$(jq -c '.head_sha = "1234567890abcdef"' <<<"$pj")" "1234567890abcdef 1 human" enforce 2>/dev/null)"
+[ "$r" = human ] && ok "conflict: the person's turn holds for that head" || bad "conflict human holds: $r"
+unset -f gapi_req tl_write input_template_run; source "$repo_root/agents/reconcile/input.sh"; source "$repo_root/agents/reconcile/mirror.sh"
+
+# ------------------------------------------------------------------------------------------- sync.sh (#62, board)
+SYNC_PROJECT_ID=PVT_test; mkdir -p "$SYNC_DIR"; rm -f "$SYNC_DIR"/*
+[ "$(sync_status ai:queued)|$(sync_label "Potrzebny człowiek")|$(sync_label "W pracy")" = "W kolejce|ai:needs-human|ai:working" ] \
+  && ok "sync: the eight columns map to the eight state labels and back" || bad "sync map"
+fields_json='{"data":{"node":{"title":"Fabryka","fields":{"nodes":[{"id":"FS","name":"Status","dataType":"SINGLE_SELECT","options":[
+  {"id":"o1","name":"Backlog"},{"id":"o2","name":"Triage"},{"id":"o3","name":"W kolejce"},{"id":"o4","name":"W pracy"},{"id":"o5","name":"Recenzja"},
+  {"id":"o6","name":"Merge"},{"id":"o7","name":"Done"},{"id":"o8","name":"Potrzebny człowiek"}]},
+  {"id":"FP","name":"Powód","dataType":"TEXT"},{"id":"FE","name":"Etap","dataType":"TEXT"},{"id":"FV","name":"Silnik","dataType":"TEXT"},{"id":"FW","name":"Wznowienia","dataType":"NUMBER"}]}}}}'
+items_json='{"data":{"node":{"items":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[
+  {"id":"IT1","isArchived":false,"status":{"name":"Backlog","updatedAt":"2026-11-30T01:00:00Z"},"etap":null,"silnik":null,"content":{"__typename":"Issue","id":"I101","number":101,"repository":{"nameWithOwner":"o/r"},"labels":{"nodes":[{"name":"ai:working"},{"name":"bug"}]}}},
+  {"id":"IT2","isArchived":false,"status":{"name":"Recenzja","updatedAt":"2026-11-30T01:00:00Z"},"etap":null,"silnik":null,"content":{"__typename":"Issue","id":"I102","number":102,"repository":{"nameWithOwner":"o/r"},"labels":{"nodes":[{"name":"ai:review"}]}}},
+  {"id":"IT3","isArchived":false,"status":{"name":"Done","updatedAt":"2026-11-30T01:00:00Z"},"etap":null,"silnik":null,"content":{"__typename":"Issue","id":"I103","number":103,"repository":{"nameWithOwner":"o/r"},"labels":{"nodes":[{"name":"ai:needs-human"}]}}},
+  {"id":"IT4","isArchived":false,"status":null,"etap":null,"silnik":null,"content":{"__typename":"DraftIssue"}}]}}}}'
+gql() { echo "$1" >> "$w/sgql.log"
+  case "$1" in
+    *"fields(first: 50)"*) echo "$fields_json" > "$2" ;;
+    *"items(first: 100"*) echo "$items_json" > "$2" ;;
+    *"ProjectV2Item { fieldValueByName"*) if [[ "$1" == *IT3* ]]; then at="2026-11-30T01:30:00Z"; else at="2026-11-30T01:00:00Z"; fi
+      jq -n --arg a "$at" '{data: {node: {fieldValueByName: {name: "x", updatedAt: $a}}}}' > "$2" ;;
+    *"node(id: \$c) { __typename"*) echo '{"data":{"node":{"__typename":"Issue","number":104,"repository":{"nameWithOwner":"o/r"}}}}' > "$2" ;;
+    *) echo '{"data":{}}' > "$2" ;;
+  esac; echo 200; }
+printf '%s\n' '{"key":"o/r#101","outcome":"{\"stage\":\"implement\",\"engines\":\"opencode x\"}"}' > "$STATE_DIR/mleases.jsonl"
+BUDGET_FILE="$w/sync-budget.log"; : > "$BUDGET_FILE"; rm -f "$BACKOFF_FILE"; : > "$w/sgql.log"
+echo observe > "$MODE_DIR/sync"
+out="$(sync_tick 2>&1)"
+echo "$out" | grep -q "observe: sync: card o/r#101: Backlog -> W pracy (Etap implement, Silnik opencode x)" && echo "$out" | grep -q "observe: sync: card o/r#103: Done -> Potrzebny człowiek" \
+  && ! echo "$out" | grep -q "o/r#102" && ! grep -q mutation "$w/sgql.log" \
+  && ok "sync observe: a card off its label's column is logged, nothing written" || bad "sync observe: $out"
+echo enforce > "$MODE_DIR/sync"; touch "$SYNC_DIR/now"; : > "$w/sgql.log"
+out="$(sync_tick 2>&1)"
+m1="$(grep '^{"query":"mutation' "$w/sgql.log" | grep -c 'IT1')"
+grep '^{"query":"mutation' "$w/sgql.log" | grep 'IT1' | grep -q 'singleSelectOptionId: \\"o4\\"' && [ "$m1" = 1 ] \
+  && grep '^{"query":"mutation' "$w/sgql.log" | grep 'IT1' | grep -q 'fieldId: \\"FE\\", value: {text: \\"implement\\"}' \
+  && ok "sync: label -> card: one request puts the card in its label's column with Etap and Silnik" || bad "sync enforce: $(cat "$w/sgql.log") $out"
+echo "$out" | grep -q "card o/r#103 moved meanwhile, left alone" && ! grep '^{"query":"mutation' "$w/sgql.log" | grep -q IT3 \
+  && ok "sync: a card moved by a person between the read and the write is not overwritten" || bad "sync re-read: $out"
+[ "$(sync_item_of I102)" = IT2 ] && [ -z "$(sync_item_of I999)" ] && ok "sync: the card of an issue from the full read" || bad "sync_item_of"
+mm="$(sync_mutations s0 IT2 ai:needs-human "pytania")"
+[ "$(grep -c . <<<"$mm")" = 2 ] && grep -q 'value: {singleSelectOptionId: "o8"}' <<<"$mm" && grep -q 'fieldId: "FP", value: {text: "pytania"}' <<<"$mm" \
+  && ok "sync: a transition's card mutations: column and Powód" || bad "sync_mutations: $mm"
+# card -> label: a move by a person with write is the label move of input.sh
+calls=""; input_apply() { calls="$1"; }
+sync_input '{"delivery":"d","event":"projects_v2_item","action":"edited","actor":"kamil","actor_type":"User","project":"PVT_test","content":"I104","field":"Status","to":"W kolejce"}'
+[ "$(jq -r '"\(.task) \(.label) \(.actor) \(.via)"' <<<"$calls")" = "o/r#104 ai:queued kamil card" ] && ok "sync: card -> label: a card moved to W kolejce is ai:queued by its actor" || bad "sync_input: $calls"
+calls=""; sync_input '{"project":"PVT_other","field":"Status","to":"W kolejce","content":"I104"}'
+sync_input '{"project":"PVT_test","field":"Etap","to":"x","content":"I104"}'
+sync_input '{"project":"PVT_test","field":"Status","to":"W kolejce","content":""}'
+[ -z "$calls" ] && ok "sync: another project, another field or a draft changes nothing" || bad "sync_input ignored: $calls"
+unset -f input_apply; source "$repo_root/agents/reconcile/input.sh"
+rm -f "$MODE_DIR/sync"; SYNC_PROJECT_ID=""
+
+# Lease guard (#75): the policy protects the names and labels the writers use, and only run-dispatcher may write them
+lg="$repo_root/tekton/lease-guard/validatingadmissionpolicy.yaml"
+grep -q '"ai-factory/task-lease": "true"' "$repo_root/agents/reconcile/task-lease.sh" && grep -q "'ai-factory/task-lease' in object.metadata.labels" "$lg" \
+  && grep -q 'ai-factory/llm-block' "$repo_root/agents/reconcile/llm-block.sh" && grep -q "'ai-factory/llm-block' in object.metadata.labels" "$lg" \
+  && grep -q "request.name.startsWith('task-')" "$lg" && grep -q "request.name.startsWith('llm-block-')" "$lg" \
+  && grep -q ":run-dispatcher'\"$" "$lg" && grep -q "serviceAccountName: run-dispatcher" "$repo_root/tekton/deployment-run-dispatcher.yaml" \
+  && ! grep -q "llm-slot\|run-note" <(grep -A12 'matchConditions' "$lg") \
+  && ok "lease guard: task-* / llm-block-* (names and labels) only by run-dispatcher, slots and run notes untouched" || bad "lease guard policy does not match the writers"
+
+exit "$fail"

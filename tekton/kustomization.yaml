@@ -9,7 +9,9 @@ resources:
   - pipeline-issue-comment-agent.yaml
   - pipeline-pr-comment-agent.yaml
   - pipeline-pr-review-agent.yaml
+  - networkpolicy-pr-review-agent.yaml
   - pipeline-requirements-agent.yaml
+  - pipeline-triage-agent.yaml
   - role-requirements-scheduler.yaml
   - rolebinding-issue-agent-listener.yaml
   - rolebinding-requirements-scheduler.yaml
@@ -18,6 +20,10 @@ resources:
   - role-run-resume.yaml
   - rolebinding-run-resume.yaml
   - cronjob-run-pruner.yaml
+  - cronjob-webhook-replay.yaml
+  - role-webhook-replay.yaml
+  - rolebinding-webhook-replay.yaml
+  - serviceaccount-webhook-replay.yaml
   - deployment-run-dispatcher.yaml
   - deployment-run-status.yaml
   - deployment-verify-postgres.yaml
@@ -26,6 +32,8 @@ resources:
   - role-run-status.yaml
   - rolebinding-run-dispatcher.yaml
   - rolebinding-run-status.yaml
+  - role-wake-listener.yaml
+  - rolebinding-wake-listener.yaml
   - serviceaccount-run-dispatcher.yaml
   - serviceaccount-run-status.yaml
   - role-llm-slots.yaml
@@ -48,10 +56,13 @@ resources:
   - triggerbinding-pr-review-comment.yaml
   - triggerbinding-pr-review-request.yaml
   - triggerbinding-pr-review.yaml
+  - triggerbinding-wake.yaml
   - triggertemplate-ci-fix.yaml
   - triggertemplate-issue-comment.yaml
   - triggertemplate-new-issue.yaml
   - triggertemplate-pr-comment.yaml
   - triggertemplate-pr-review.yaml
+  - triggertemplate-triage.yaml
+  - triggertemplate-wake.yaml
   # Optional cap on parallel runs (4 pods, see the file):
   # - resourcequota-agents.yaml

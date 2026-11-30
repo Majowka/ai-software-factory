@@ -1,0 +1,14 @@
+# The EventListener's service account creates the wake-up ConfigMaps of the task reconciler (TriggerTemplate wake).
+# Only it may create them; run-dispatcher (reconcile) lists and deletes them (role-run-dispatcher.yaml).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: wake-listener
+  namespace: agents
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - configmaps
+    verbs:
+      - create

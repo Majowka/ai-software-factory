@@ -40,11 +40,13 @@ Ingress (k3s: Traefik) / Route (OpenShift) ──► EventListener (Tekton Trigg
 | `issue-comment-agent` | an issue comment starting with `@ai` | Treats the comment as an instruction. A question gets an answer; a change request gets a plan, a branch and a pull request. |
 | `pr-comment-agent` | a review on a factory pull request (not an approval, unless its summary mentions `@ai`); on any pull request of the repository (also human ones) a PR comment, review or inline review comment starting with `@ai`. One run per review, one active run per pull request | Reads the whole PR conversation and the failing CI logs of the head commit, pushes the requested change to the PR branch as a new commit of the bot (never a force push; or answers a question) and replies on the PR. `@ai fix` alone fixes the failing CI. Pull requests from forks are refused. |
 | `pr-review-agent` | a PR comment starting with `@ai review`, on any open pull request of the repository | Read-only technical review (correctness, security, tests, match with the linked issue) with the `code-review` skill, posted as one PR review: remarks on diff lines as inline comments, **request changes** when there is a blocker, otherwise a comment. **Approve** only in repositories listed in `REVIEW_APPROVE_REPOS` (`review.env` in `agent-config`, empty by default), with no blocker or major remark and every check of the commit green when the review is posted. A new review supersedes the previous one of the factory (its verdict dismissed, its inline comments hidden as outdated). Every remark quotes the line it points to; one whose quote is not in the checkout cannot block. Never pushes. Text after `@ai review` sets the focus. Also started by the factory itself for each pull request it would put on auto-merge (mode `auto`, section 6.14). |
+| `triage-agent` | an issue comment starting with `@ai triage` | Turns the issue (often business language) into a technical spec for the workers and writes no code: a comment of the bot `## Specyfikacja techniczna` (business goal, scope and out of scope, modules and files, acceptance criteria, dependencies, size S/M/L). Size L or several goals: label `requirements`. Unclear: at most 3 questions and label `ai:needs-human` (section 6.15). |
 | `requirements-agent` | the hourly `requirements-scan` CronJob, for open issues labeled `requirements` | Compares the requirements with the code and creates the task issues in dependency order, at most 3 open at a time (section 6.9). Each task issue then runs through `issue-agent`. |
 
 Every pipeline starts with the `authorize` task, which goes on only when the author has `write`,
 `maintain` or `admin` permission on the repository (read through the GitHub App API), or is the GitHub
-App itself (the task issues that the requirements agent creates). The webhook's `author_association`
+App itself (the task issues that the requirements agent creates; such a task issue runs as the person who asked for
+its requirements issue, see 6.9). The webhook's `author_association`
 is not used: it says `NONE` for org members whose membership is private. A rejected run ends there
 without commenting. New issues are skipped when labeled `manual` or `requirements`. Comment and review
 triggers ignore bots. Forks and closed issues or pull requests are skipped, so an issue opened by a
@@ -111,6 +113,7 @@ official logos.
 │   ├── eventlistener-new-issue.yaml     the single EventListener with four triggers and their filters
 │   ├── cronjob-requirements-scan.yaml   hourly scan of `requirements` issues (section 6.9)
 │   ├── cronjob-run-pruner.yaml          writes finished runs to the run log (R2), deletes them with their pods and PVCs (section 6.11)
+│   ├── deployment-run-dispatcher.yaml   starts waiting runs (FIFO), resumes, stops runs of closed issues / PRs (section 6.12)
 │   ├── deployment-run-status.yaml       keeps the status comment of each issue / PR up to date (section 6.13)
 │   ├── resourcequota-agents.yaml        optional cap on parallel runs
 │   └── serviceaccount-*, role*-*        service accounts and RBAC of the listener, the scan and the pruner
@@ -543,13 +546,14 @@ That service is published over HTTPS by `deploy/k3s/ingress-new-issue.yaml` (Tra
 
 ### 6.6 How events become pipeline runs
 
-The `new-issue` EventListener has seven triggers. Each verifies the webhook signature with the
+The `new-issue` EventListener has eight triggers (plus two internal events of the factory). Each verifies the webhook signature with the
 `github-webhook-secret` secret, filters with CEL, and then maps the payload with a binding.
 
 | Trigger | GitHub event | CEL filter (all conditions) | Template, pipeline |
 |---|---|---|---|
 | `new-issue` | `issues` | action `opened`, issue **without** the `manual` or `requirements` label, repository on the automatic list (only `Majowka/ai-software-factory`; other repositories start runs with `@ai` comments only) | `new-issue`, `issue-agent` |
-| `issue-comment` | `issue_comment` | action `created`, issue open, **not a pull request**, not a bot, **body starts with `@ai`** | `issue-comment`, `issue-comment-agent` |
+| `issue-comment` | `issue_comment` | action `created`, issue open, **not a pull request**, not a bot, **body starts with `@ai`, but not `@ai triage`** | `issue-comment`, `issue-comment-agent` |
+| `issue-triage` | `issue_comment` | action `created`, issue open, **not a pull request**, not a bot, **body is `@ai triage` (optionally followed by answers or instructions)** | `triage`, `triage-agent` |
 | `pr-review-comment` | `pull_request_review_comment` | action `created`, PR open, not a bot, **body starts with `@ai`** (other inline comments reach the agent through their review) | `pr-comment`, `pr-comment-agent` |
 | `pr-review` | `pull_request_review` | action `submitted`, PR open, not a bot, **body starts with `@ai`**, or **PR opened by the factory** (author is a bot, branch `issue-*`) and the review is **not an approval** (an approval only when its body mentions `@ai`); a review without a summary counts | `pr-comment`, `pr-comment-agent` |
 | `pr-conversation-comment` | `issue_comment` | action `created`, open **pull request** (any author), not a bot, **body starts with `@ai`, but not `@ai review`** | `pr-comment`, `pr-comment-agent` |
@@ -662,6 +666,13 @@ CronJob requirements-scan (every hour, no AI)
    └─► PipelineRun requirements-agent:  analyze (prepare + agent) ─► create-issues ─► finally report-failure
 ```
 
+- **Who may ask (#76).** An issue form applies `requirements` without any permission, so the scan starts a run only
+  when the person who applied the label last (issue timeline) has `write`; when the bot applied it (triage of a size L
+  issue), the person is the `actor` in the bot's spec-meta comment. Otherwise the issue gets one comment and nothing
+  runs. The run carries the actor (param `actor`, annotation `ai-factory/actor`); `create-issues` checks it again and
+  writes `<!-- ai-factory:actor {"actor": "<login>", "from": "<repo>#<n>"} -->` into every task issue. The `authorize`
+  task of a task issue's runs authorizes that actor instead of the bot; a marker in an issue the bot did not write is
+  ignored.
 - **State** is a comment of the bot on the requirements issue: a table with the status of every task, plus the plan
   (task text and dependencies) in a hidden marker together with a hash of the requirements text. Task issues carry the
   label `req-<number>` and a marker `<!-- requirements:<number>:<task id> -->`.
@@ -738,6 +749,18 @@ opened or the commit pushed. The agents' side comes from `agent-run.sh` (`/works
 the `record-run` finally task of every pipeline (result `summary`); the rest from the PipelineRun and its TaskRuns.
 The fields are described in `run-log.sh` in `agent-config`.
 
+**Token usage.** `agent-run.sh` records the tokens of every agent task: Claude Code runs with `--output-format json` (its
+`usage` and `total_cost_usd`; the answer still goes to the log), OpenCode's tokens are read from its session database
+(`opencode db`, the assistant messages since the call started, sub-agents included). `tok` on the task's line in
+`agent-tasks.jsonl` has `i` input, `o` output, `r` reasoning, `cr` cache read, `cw` cache write, `t` the sum of the five, `usd`
+the cost the engine reports (for a Claude subscription a list price, not a bill). Every post of the factory ends with a
+footer (`usage-footer.sh`): the plan comment (plan), the pull request description and the issue / PR reply (everything
+since the plan), the review (review) and the questions of the plan step. A task is shown in one post only, and the hidden
+`<!-- ai-factory:usage {...} -->` marker carries the sums. The run log entry has `tokens` for the whole run;
+`run_log_usage <entries> [repo [issue]]` (run-log.sh) sums them per issue with its pull requests, reviews and fix rounds.
+The status comment of an issue / PR (run-status) ends with the running total of tokens of the task: every finished run adds its `tokens`, and the total lives in the comment (hidden `<!-- ai-factory:usage-total {...} -->`), so it survives restarts and the pruner. Tokens of a task whose engine was killed (timeout) are not known. The spec comment of `@ai triage` has no footer: the
+workers parse it.
+
 A run in the log gets the annotation `ai-factory/run-log` (its object key); a pass writes every finished run that is
 not in it yet, so a run is in the log about 15 minutes after it ends. Writing a run again overwrites the same object.
 With the log on, the pruner deletes only runs that are in the log, or `LOG_GRACE_HOURS` (2) after they would have been
@@ -751,10 +774,127 @@ Two queues keep the factory from starting more work than the cluster and the mod
 **Runs.** The trigger templates and the requirements scan create every PipelineRun with `status: PipelineRunPending`.
 Tekton does not start such a run: no pods, no PVCs, and its timeouts do not tick yet. The `run-dispatcher` Deployment
 (`tekton/deployment-run-dispatcher.yaml`, no AI) checks every `POLL_SECONDS` (10) how many runs are active (started,
-not finished) and starts the oldest waiting ones, until `MAX_ACTIVE` (6) are active. A `pr-comment-agent` run of a pull request that
-already has an active run stays waiting until that run ends, and a newer waiting comment run of the same pull request is
-deleted (folded): the older one has not started yet and reads the whole PR conversation when it starts. `@ai fix`
-requests and ci-fix runs are never folded. Without the dispatcher, new runs
+not finished) and starts the oldest waiting ones, until `MAX_ACTIVE` (6) are active. A newer waiting comment run of a
+pull request that already has a waiting one is deleted (folded): the older one has not started yet and reads the whole
+PR conversation when it starts. `@ai fix` requests and ci-fix runs are never folded.
+
+**One run per task.** A task is an issue; a pull request belongs to the task of its issue (its branch `issue-<nr>-...`,
+or the first `Closes / Fixes / Resolves #<nr>` of its description; only a pull request from the same repository, not a
+fork, by a bot or an author with write access; the container `reconcile` maps it, a PR run waits up to `TASK_MAP_WAIT`
+(180) seconds for that, then counts as its own task). Before it starts a run, the dispatcher takes
+the task's Lease `task-<repo>-<nr>-<hash>` (`agents/reconcile/task-lease.sh`: create, or update at the read
+`resourceVersion`, so a conflict means taken) with the run as `holderIdentity`, and gives it back when the run ended or
+is gone. A waiting run of a held task stays waiting: a comment on the issue, a review of its PR, a ci-fix or a resume
+never run next to another run of the same task. A holder whose run is missing from the listing keeps the task for
+`TASK_LEASE_MISSING_SECONDS` (15 min) before it is given back, and a Lease held longer than the pipeline timeout + 15 min
+(`TASK_LEASE_STALE_SECONDS`, 3h30m) is given back whatever its run shows. Runs that were already active when the Leases came take theirs in the
+first round. The Lease also counts the task's automatic resumes (annotation `ai-factory/resumes`): at most
+`RUN_RESUME_MAX` (2) over all its runs, each resumed run counted once (annotation `ai-factory/resumed-runs`) and taken
+back when it could not be created. A Lease without a holder and without runs is deleted after a day
+(`TASK_LEASE_IDLE_SECONDS`), and its resume count starts over. A started run gets label `ai-factory/task` (the Lease
+name) and annotation `ai-factory/task` (`<repo>#<nr>`). The switch `lease` (see below; `observe` for now) in `observe` takes and counts the
+Leases but starts runs by the old rule (one `pr-comment-agent` run per pull request) and only logs a resume over the
+budget; `enforce` applies both.
+
+**Switches, heartbeat, write budget.** ConfigMap `reconcile-mode` (`agents/reconcile/reconcile-mode.yaml`, mounted
+into both containers, read on every tick, so a change needs no restart) has one switch per feature of the task
+reconciler: `cancel` (stop runs of closed tasks, default `enforce`), `lease` (one run per task, `observe`), `mirror`,
+`input`, `wake` and `sync` (`enforce` since 2026-11-30). Each is `off`, `observe` (logs the decision of `enforce`, writes nothing) or
+`enforce`; rollback of a step = its switch to `off`. Every tick `reconcile` updates Lease `reconcile-heartbeat`:
+`ai-factory/last-tick`, `last-ok` (the last complete tick), `rate-remaining`, `writes-last-hour`, `tick-seconds` and
+the switches. Every GitHub write of the reconciler goes through one budget (`agents/reconcile/gh-budget.sh`, counter on
+the shared volume): 300 an hour (of 400 for the factory; 100 stay for the agents' own writes, which it cannot see) and
+70 a minute, 1 s apart, none while GitHub asked to wait (403 / 429, `Retry-After`) or while fewer than 500 rate limit
+points remain.
+
+**State labels (mirror).** With the switch `mirror` (`observe` for now) `reconcile` keeps exactly one state label on
+every task's issue and its pull request (`agents/reconcile/mirror.sh`): `ai:working` (a run waits or works, or a resume
+is due), `ai:queued` (a run waits for an engine's used-up limit), `ai:review` (open pull request), `ai:merge`
+(auto-merge on), `ai:done` (closed as completed or merged; not planned / duplicate: "anulowane"), `ai:needs-human`
+(questions, a failure without a resume, a cancelled run, or the pull request closed without a merge; entering it posts
+a new comment with a transition marker and assigns `NEEDS_HUMAN_ASSIGNEE`, and once a day a digest of these tasks goes
+to `NEEDS_HUMAN_DIGEST_ISSUE`). People own `ai:backlog`, `ai:triage` and `ai:queued`: a state a person set (input,
+below) wins until a run of the task is requested after it, and a description changed after `ai:queued` accepted it
+sends the task back to `ai:triage` ("opis zmieniony"). A transition is written only when the wanted label held for 30 s
+(`ai:backlog` and `ai:done` at once), as one GraphQL request with
+all its label mutations, within the write budget, after the intent went to the task Lease and the issue's labels were
+read again; its writes go to `/shared/mirror-echo.log` (for the input step). New tasks are adopted 20 a tick. `observe`
+logs each transition it would write.
+
+**Wake-ups.** Trigger `wake` of the EventListener turns `issues` / `pull_request` events that may change a task
+(closed, reopened, labeled, unlabeled, auto-merge) into a ConfigMap `wake-<delivery id>`
+(TriggerTemplate `wake`, one per signed delivery, only the listener's service account may create them) carrying only the
+delivery id. With the switch `wake` on, `reconcile` checks them every 5 s and reads each delivery from
+the App's webhook deliveries (`/app/hook/deliveries`, App JWT): event, task and actor come from GitHub only, so a forged
+wake-up changes nothing. A wake-up is deleted once GitHub answered for it (no answer: kept and asked again). `enforce` starts the next tick at once; `observe` only logs. Wake-ups older than 10 minutes are
+deleted whatever the switch; the 60 s tick (conditional REST requests) covers anything missed.
+
+**State label as input.** With the switch `input` (`observe` first; needs `wake` on) `reconcile` acts on the `labeled`
+deliveries the wake-ups logged (`agents/reconcile/input.sh`), so the actor is GitHub's, never a ConfigMap's; a change
+seen only by polling starts nothing. People own `ai:backlog`, `ai:triage` and `ai:queued` (and closing):
+- `ai:queued` by someone with write on the task's repository: one waiting `issue-agent` run from TriggerTemplate
+  `new-issue` (the same run a new issue starts, `issue-author` = the actor, annotation `ai-factory/actor`), unless a run of
+  the task waits or works; the title and description hash is recorded as accepted (`ai-factory/accepted-sha`).
+- `ai:triage` by someone with write: one `triage-agent` run (TriggerTemplate `triage`, `event-type` `label`).
+- `ai:backlog` by someone with write: stop at once, no debounce: the task counts as closed at that moment (waiting runs
+  deleted, active ones cancelled, none started or resumed); a run requested later works again.
+- A bot-owned state set by a person is taken off again with a comment "ten stan ustawia fabryka"; someone without write:
+  taken off again with a comment. Bots and the factory's own writes (`/shared/mirror-echo.log`) are ignored.
+The person's state goes to the task Lease (`ai-factory/human`). `observe` logs each decision.
+
+**Why a person must act, conflicts and budgets.** A run that leaves the task to a person says why (record-run
+`needs_human`, the outcome, label `ai:needs-human` with that Powód): CI still red after the ci-fix attempts ("CI"), the
+independent review's blockers after the fix rounds ("bloker recenzji"); a gate check waiting for a person on the open
+pull request (`MIRROR_GATE_CHECKS`, "Maintainer Gate") does the same, and a person turning auto-merge on wins. A factory
+pull request that conflicts with its base (`agents/reconcile/conflict.sh`, none while a gate waits) is first merged by
+GitHub itself (`update-branch`, a merge commit, no LLM); a real conflict gets one `pr-comment-agent` run that merges the
+base with git and resolves it (`CONFLICT_RUNS_MAX` 1 per task), the next one goes to a person ("konflikt"). Each task has
+a budget on its Lease: opus plans (`TASK_MAX_OPUS_PLANS` 3) and Claude seconds (`TASK_MAX_CLAUDE_SECONDS` 7200; per
+repository `TASK_BUDGETS`), counted once per run; over it the task waits for a person ("budżet") and is not resumed
+automatically. Runs of pull requests (fix, ci-fix, conflict) take the free slots before new claims.
+
+**Project board "Fabryka".** With the switch `sync` (`observe` first) `reconcile` keeps the org project
+`SYNC_PROJECT_ID` in step with the state labels (`agents/reconcile/sync.sh`). Columns: Backlog, Triage, W kolejce,
+W pracy, Recenzja, Merge, Done, Potrzebny człowiek (one per `ai:*` label); fields Powód, Etap (the last agent task),
+Silnik (the engines that ran), Wznowienia. The label stays the truth: a transition writes the card's column and Powód in
+the same GraphQL request as the label swap (and puts the issue on the board), and every 5 minutes one full read puts a
+card back in its label's column (re-read first: a card a person moved meanwhile is left alone; Etap and Silnik only when
+they changed and under 70 % of the write budget). A person's card move arrives as a `projects_v2_item` `edited`
+delivery (Worker `FACTORY_PROJECT_IDS`, EventListener trigger `wake`) and is the same move as the label: Backlog,
+Triage and W kolejce by someone with write on the item's repository, anything else is taken back. Draft issues, bots
+and other projects are ignored. Setup (enforce, once): the title, the eight columns and the fields are created when
+missing. Views (board, "Do mnie" = Potrzebny człowiek assigned to me, by repository), the project's base role
+(No access, write only for named people) and auto-archive of Done after 7 days are set by hand: GitHub has no API for
+them.
+
+**Who writes the state Leases.** Task Leases (`task-*`) and used-up limits (`llm-block-*`) are written only by
+run-dispatcher (its `dispatch` and `reconcile` containers, through `task-lease.sh` and the shared `llm-block.sh`); agent
+steps only read `llm-block-*` and report a used-up limit on their run note. `tekton/lease-guard` (a
+ValidatingAdmissionPolicy, Kubernetes 1.30+, deployed separately after `kubectl api-resources
+--api-group=admissionregistration.k8s.io` lists it, and only in the namespace labelled `ai-factory/lease-guard=true`)
+refuses any other service account of the namespace (such as `pipeline`, which keeps its own `llm-slot-*` and
+`run-note-*` Leases). Check on the cluster:
+`kubectl -n <ns> delete lease <a task-* Lease> --dry-run=server --as=system:serviceaccount:<ns>:pipeline` is refused.
+The reconcile container mints a narrower token (`GH_APP_TOKEN_REPOSITORY_IDS` = the factory's repositories,
+`GH_APP_TOKEN_PERMISSIONS` = issues, pull requests, checks read, metadata, organization projects); if GitHub refuses
+that scope, the full token is used and the refusal is logged.
+
+**Claude usage threshold.** The Claude Max subscription is shared with people: when Claude Code warns that the 5-hour
+window is at `CLAUDE_MAX_5H_PCT` (50) % or the week at `CLAUDE_MAX_7D_PCT` (70) % (routing.env), `agent-run.sh` reports
+the engine used up until the reset (`llm-block-claude`), and no task calls Claude before it: its tasks go to OpenCode,
+the run status shows "Claude czeka na limit do <reset>". A run waits for an LLM slot only inside a started run whose
+engines can work (the dispatcher's gate above); the wait for a slot does not count against the engine's timeout.
+
+**Outcomes and reported limits.** `reconcile` writes the outcome of every finished run (status, pull request,
+questions, failure class, resume) to its task's Lease (annotation `ai-factory/outcome`) and then marks the run
+`ai-factory/reconciled`; `run-pruner` deletes a run only after that (or `LOG_GRACE_HOURS` later, reported). Agents do not
+write `llm-block-*`: an agent that hits a used-up usage limit reports it on its run note (`ai-factory/quota-<engine>`,
+`llm_block_set` in `llm-slot.sh`) and `reconcile` writes Lease `llm-block-<engine>` from it within a minute (a reset in
+the past is ignored, one more than 8 days ahead is cut to 8 days); the reporting container remembers the block itself until then.
+
+**Used-up usage limits.** A run starts (and takes its task) only when its engines can work: while the default engine is
+blocked (Lease `llm-block-<engine>`, see below) its tasks run on `LLM_QUOTA_FALLBACK`, so at most `LLM_SLOTS_<FALLBACK>`
+runs are active; with no usable fallback nothing starts and the runs wait. Without the dispatcher, new runs
 stay pending; to start one by hand: `kubectl patch pipelinerun <name> -n <namespace> --type merge -p '{"spec":{"status":null}}'`.
 
 **LLM calls.** Every agent task goes through `agent-run.sh`, which first takes a slot of its engine (`llm-slot.sh`):
@@ -780,7 +920,13 @@ with nothing else moving for `AGENT_RATE_QUIET_SECONDS` (180) stops it as `rate-
 **Used-up usage limit.** The reset time of a used-up OpenCode limit is kept as Lease `llm-block-opencode` (annotation
 `ai-factory/until`). Until then no task calls OpenCode: its tasks go to Claude Code (`LLM_QUOTA_FALLBACK=claude`, within
 `LLM_SLOTS_CLAUDE`; `none` makes them fail as `quota`). When the message names no reset, one task tries OpenCode again
-after `LLM_QUOTA_PROBE_SECONDS` (3600). To lift the block by hand: `kubectl delete lease llm-block-opencode -n <namespace>`.
+after `LLM_QUOTA_PROBE_SECONDS` (3600). `run-dispatcher` keeps the same Lease from OpenCode Go's free usage endpoint
+(`GET https://opencode.ai/zen/go/v1/usage`, no model call, every `USAGE_POLL_SECONDS` = 300, key from the Secret
+`opencode-go`): closed until the latest `resetsAt` when a window is not `ok`, so no task has to hit the limit first.
+Two controllers write this Lease, both under the `run-dispatcher` account (the dispatcher from the usage endpoint,
+`reconcile` from agents' reports), through one writer (`agents/reconcile/llm-block.sh`): one format, an update at the
+read `resourceVersion`, and a block is never shortened (only a later `until` is written; it ends by itself when `until`
+passes). To lift the block by hand: `kubectl delete lease llm-block-opencode -n <namespace>`.
 
 **Auto-resume.** A run of `issue-agent`, `issue-comment-agent` or `pr-comment-agent` (`RUN_RESUME_PIPELINES`) that
 failed on a cause that may pass is started again from the beginning, at most `RUN_RESUME_MAX` (2) times per request,
@@ -796,6 +942,37 @@ the same way), a cancel, a failed build or an agent that made no changes, and an
 the same issue or pull request exists), there is no resume. The settings are in `routing.env`; `RUN_RESUME_MAX=0` turns
 it off. A run whose `finally` tasks cannot be scheduled (its node still under DiskPressure for 15 minutes) gets no
 decision and no resume.
+
+**Closed issues and pull requests.** The second container of `run-dispatcher`, `reconcile` (`agents/reconcile/reconcile.sh`,
+ConfigMap `reconcile`, GitHub App token like `run-status`), reads every `RECONCILE_SECONDS` (60) the state of each issue
+or pull request that has a waiting or active run, or a run that failed within the last hour (one REST call per task,
+conditional with its ETag, so an unchanged issue costs no rate limit). When the issue is closed or the pull request merged
+or closed, it deletes the waiting runs and cancels the active ones with `spec.status: CancelledRunFinally` (the
+`finally` tasks still run; a cancel is never resumed), and lists the task in `/shared/closed-tasks.txt`, from which the
+dispatcher starts no waiting run and resumes no failed run of it. `report-failure` posts nothing and plans no resume
+for a closed issue or pull request. Only runs requested before the close count (a resume keeps the time of the original request, annotation
+`ai-factory/requested-at`), and a waiting run is deleted only while unchanged: `@ai` on a closed issue still runs. A
+GitHub error leaves the task as it was until the next round; a 403 / 429 ends the round and waits `Retry-After`. A
+deleted (404) or transferred (301) issue counts as closed only while its repository still answers, so lost access stops
+nothing. Fail-closed: `reconcile` writes `/shared/reconcile-ok` after every complete round, and while it is older than
+`RECONCILE_MAX_AGE` (200 s) the dispatcher starts and resumes nothing (`0` turns this off); a livenessProbe restarts a
+`reconcile` loop that stopped. Test: `agents/tests/reconcile-test.sh`.
+
+**Lost webhook deliveries.** GitHub does not retry a failed delivery: while the EventListener or the tunnel is down, the
+relay Worker answers 502 and the `@ai` command, review, `check_suite` or new issue is gone. The CronJob `webhook-replay`
+(`agents/webhook-replay/webhook-replay.sh`, every 10 minutes, App JWT) lists the App's deliveries
+(`GET /app/hook/deliveries`, at most 10 pages, only back to the start of its watch and at most `READ_HOURS` (6): the
+App's webhook also serves the relay's other routes, so most deliveries are not the factory's) and replays (`POST /app/hook/deliveries/{id}/attempts`) the
+deliveries of the factory route (repositories in `FACTORY_REPO_IDS`, the events and `pull_request` actions the Worker
+forwards) whose every attempt failed with 5xx or no answer. Every run carries the delivery GUID (annotation
+`ai-factory/delivery` from the TriggerBindings, kept by resumes); the job remembers the GUIDs of the runs it saw in its
+ConfigMap `webhook-replay-state`, so a delivery that created a run despite the 502 is never replayed, even after the run
+was pruned. Only deliveries newer than the start of its gap-free watch are replayed (a gap longer than
+`SEEN_WINDOW_MINUTES`, below the run-pruner's keep time, restarts it). At most `MAX_REPLAYS` (5) per run, nothing while
+the EventListener does not answer or the newest factory delivery failed in the last 15 minutes; after `MAX_ATTEMPTS` (3)
+failures, for a lost delivery from before the watch, or one still lost after `READ_HOURS` minus 1 h, one `ALERT` log line and a failed Job (redeliver by hand in the
+App settings). `DRY_RUN=true` (the default in the manifest) only logs `would replay`. Test:
+`agents/tests/webhook-replay-test.sh`.
 
 ### 6.13 Status comment on the issue or pull request
 
@@ -825,8 +1002,8 @@ Two parts, no AI:
 - **The `run-status` Deployment** (`tekton/deployment-run-status.yaml`, script and renderer in the `run-status`
   ConfigMap built from `agents/run-status/`). Every `POLL_SECONDS` (20) it reads the PipelineRuns, TaskRuns and run
   notes, renders the comment of every issue / PR with a run (`render.jq`) and edits the comment of a bot that starts
-  with `<!-- ai-factory:run-status -->`, or creates one. It writes only when the text changes (about once a minute
-  while a run goes on), shows a run only once its `authorize` task succeeded (a comment from someone without write
+  with `<!-- ai-factory:run-status -->`, or creates one. It writes only when a run moves to another stage (a
+  running duration alone edits nothing: GitHub's content-write limits), shows a run only once its `authorize` task succeeded (a comment from someone without write
   access gets no answer), writes a finished run once more with its result, and creates no comment for a run that
   ended before it saw it. Several runs on one issue share the comment: every active run and the newest finished one.
   It deletes the notes of pods that are gone and restarts itself when its ConfigMap changes.
@@ -866,6 +1043,50 @@ step asks for a review instead (`auto_merge_gate` in `review-gate.sh`):
 If the event cannot be sent, auto-merge stays off and the summary on the issue says so. `AUTO_REVIEW=0` in `review.env`
 goes back to auto-merge right after the pull request is opened. `agents/tests/review-gate-test.sh` covers the citation
 check, the decisions and the gate.
+
+### 6.15 Triage: technical spec before the work
+
+`@ai triage` on an open issue starts `triage-agent` (only for a commenter with write access, checked by
+`authorize-author`; later the Triage column of the factory board will start it too, epic #57). It runs on the cheap
+engine (TRIAGE in `routing.env`: OpenCode, variant high) and writes no code. When OpenCode's usage limit is used up it
+falls back to Claude Code like the other tasks (its 3 slots apply; `LLM_QUOTA_FALLBACK_TRIAGE=none` would make it wait);
+a run that still fails on a transient cause is resumed like the other pipelines (`RUN_RESUME_PIPELINES`).
+
+The agent reads the issue, its comments and the repository and writes `spec.md`; the `publish` step
+(`triage_publish` in `triage-spec.sh`) posts it as a **comment of the factory bot**:
+
+```
+<!-- ai-factory:spec -->
+<!-- ai-factory:spec-meta {"sha": "<title + description>", "size": "M", "goals": 1, "actor": "<who asked>", "at": ...} -->
+## Specyfikacja techniczna
+### Cel biznesowy      one sentence
+### Zakres / ### Poza zakresem
+### Moduły i pliki     paths checked in the repository, new ones marked (nowy)
+### Kryteria akceptacji  same format as plan.md: — Test: ... / — Not testable: ...
+### Zależności
+### Rozmiar            S | M | L — reason
+```
+
+The description is never changed. Only a comment of `klaudiuszai[bot]` that starts with the marker counts as the spec
+(`spec_fetch` in `plan-spec.sh`); the same marker in anybody else's text is ignored. A new `@ai triage` edits that
+comment (and posts a one-line note, since an edit notifies nobody); the text after `@ai triage` goes to the agent,
+e.g. answers or corrections. `sha` fingerprints the title and description the spec was written from, so a later edit
+of the issue shows as a stale spec (the planner is told the current description wins; the board will use it to send an
+accepted issue back to triage). Then:
+
+- **Size L or more than one goal** (`triage.json`): label `requirements` on behalf of the person who asked (named in
+  the spec), so `requirements-agent` splits the issue into task issues (the repository must be in the `REPOS` of
+  `requirements-scan`).
+- **S or M**: the spec asks a person to check it and queue the issue (today: comment `@ai`). Size S is never queued
+  automatically: the size comes from a model reading untrusted text.
+- **Unclear**: instead of a spec at most 3 questions (same mechanism and marker as the planner, once per issue) and
+  label `ai:needs-human`; the answer is a comment `@ai triage <answers>`. A spec written later removes the label.
+- An incomplete spec (a missing section or no size) fails the run and `report-failure` comments on the issue.
+
+The planner of `issue-comment-agent` gets the spec (`plan_spec_rules`): its scope binds the plan and its acceptance
+criteria become the plan's. Without a spec its prompt is unchanged. `agents/tests/triage-test.sh` covers the spec
+comment, forged markers, the stale check, the size routing, the questions, the planner rule and the resume setting with
+a stubbed engine.
 
 ## 7. Connect GitHub to the cluster
 

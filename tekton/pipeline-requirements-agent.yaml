@@ -24,6 +24,10 @@ spec:
     - name: max-open
       type: string
       default: "3"
+    # Who asked (#76, checked by requirements-scan): written into every task issue created, whose runs authorize them
+    - name: actor
+      type: string
+      default: ""
   workspaces:
     - name: work
   tasks:
@@ -218,6 +222,8 @@ spec:
           value: $(params.mode)
         - name: max-open
           value: $(params.max-open)
+        - name: actor
+          value: $(params.actor)
   # Runs after the tasks, also when they failed or timed out: tells the requirements issue that nothing came out of this run
   finally:
     - name: report-failure

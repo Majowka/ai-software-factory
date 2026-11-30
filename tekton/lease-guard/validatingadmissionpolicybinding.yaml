@@ -1,0 +1,14 @@
+# Binds ai-factory-lease-guard only in the factory's namespace: the one labelled ai-factory/lease-guard=true (label it when
+# deploying, e.g. kubectl label ns <factory namespace> ai-factory/lease-guard=true). Leases named task-* or llm-block-*
+# of other namespaces (another app's leader election) are never touched.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: ai-factory-lease-guard
+spec:
+  policyName: ai-factory-lease-guard
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        ai-factory/lease-guard: "true"

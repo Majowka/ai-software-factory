@@ -1,7 +1,7 @@
 # Renders the status comment of every issue / pull request that has a run of the factory.
 # Input (one object): {runs: [...], taskruns: [...], notes: [...], now: <epoch>, namespace: "<ns>"}
 #   runs, taskruns: the reduced objects of run-status.sh (reduce_runs, reduce_taskruns); notes: [{pod, ann: {...}}].
-# Output: [{target, repo, number, active, runs: [names], finished: [names], body}], one per target with an authorized run.
+# Output: [{target, repo, number, active, runs: [names], finished: [names], stage, body}], one per target with an authorized run.
 def ts: if . == null or . == "" then null else (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) end;
 def dur: (. // 0 | floor) as $s
   | if $s < 60 then "<1 min" elif $s < 3600 then "\($s / 60 | floor) min"
@@ -135,6 +135,11 @@ def step_state:
   | {target: "\($run.repo)#\($run.number)", repo: $run.repo, number: ($run.number | tostring), name: $run.name,
      kind: (if $run.pipeline == "pr-comment-agent" then "pull request" else "issue" end),
      created: $run.created, active: ($finished | not), finished: $finished,
+     # What the comment says apart from the running durations: the comment is edited only when this changes
+     stage: {run: $run.name, finished: $finished, ok: $ok, reason: ($run.cond.reason // ""),
+       stages: [$stages[] | {key, state}], pr: $pr, pushed: ($ann["ai-factory/pushed"] // ""),
+       verify: ($ann["ai-factory/verify"] // ""), activity: $activity,
+       engines: [$ann | to_entries[] | select(.key | test("^ai-factory/(engine|calls)-")) | "\(.key)=\(.value)"] | sort},
      text: (
        ( if $finished | not then
            ":hourglass_flowing_sand: **Running**\(if $current then ": \($current.key | stage_label($run.pipeline))" else "" end)"
@@ -184,6 +189,7 @@ def step_state:
   | {target: .[0].target, repo: .[0].repo, number: .[0].number,
      active: any(.[]; .active),
      runs: map(.name), finished: map(select(.finished) | .name),
+     stage: ($shown | map(.stage)),
      body: ("<!-- ai-factory:run-status -->\n### :robot: AI factory status\n\n"
        + ($shown | map(.text) | join("\n\n---\n\n"))
-       + "\n\n<sub>This comment is edited while the factory works on this \(.[0].kind); it changes about once a minute while a run is going.</sub>\n")})
+       + "\n\n<sub>This comment is edited while the factory works on this \(.[0].kind); it changes when a run moves to another stage.</sub>\n")})

@@ -21,3 +21,6 @@ spec:
       value: $(body.issue.id)
     - name: issue-author
       value: $(body.issue.user.login)
+    # GUID of the webhook delivery (a redelivery keeps it): annotation ai-factory/delivery, CronJob webhook-replay
+    - name: delivery
+      value: $(header.X-Github-Delivery)

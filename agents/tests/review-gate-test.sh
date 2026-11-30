@@ -151,6 +151,74 @@ echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path"
 publish comment
 check "@ai review: no auto-merge change, no fix round" '! grep -q "pr merge" "$FIX/calls.log" && [ ! -f "$FIX/event-factory_review_fix.json" ] && posted_body | grep -q "Requested by @"'
 
+# --- review-publish.sh: head commit and engine come from the parameters ---
+new_fix params
+echo '{"verdict": "comment", "findings": []}' > "$w/out/review.json"
+( export REVIEW_HEAD_SHA=not-a-sha; publish comment ); rc=$?
+check "publish: an invalid REVIEW_HEAD_SHA stops the step before posting" '[ "$rc" != 0 ] && [ ! -f "$FIX"/posted-*reviews.json ] 2>/dev/null'
+new_fix params2
+OTHER=abcdefabcdefabcdefabcdefabcdefabcdefabcd
+REVIEW_HEAD_SHA=$OTHER REVIEW_ENGINE_LABEL=opencode publish comment
+check "publish: head and engine of the parameters win over the workspace files" '[ "$(jq -r .commit_id "$FIX"/posted-*reviews.json)" = "$OTHER" ] && posted_body | grep -q "reviewed by opencode"'
+
+# approve (only where review.env allows it): the head is asked again right before posting
+new_fix approve
+printf '%s\n' 'REVIEW_APPROVE_REPOS="Majowka/demo"' >> "$AGENT_CONFIG_DIR/review.env"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+echo '{"check_runs": []}' > "$FIX/GET_repos_Majowka_demo_commits_${HEAD_SHA}_check-runs.json"
+echo '{"state": "success", "statuses": []}' > "$FIX/GET_repos_Majowka_demo_commits_${HEAD_SHA}_status.json"
+publish comment
+check "approve: head unchanged -> APPROVE" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = APPROVE ]'
+new_fix approve-moved
+jq '.headRefOid = "ffff"' "$FIX/prview.json" > "$FIX/p" && mv "$FIX/p" "$FIX/prview.json"
+echo '{"check_runs": []}' > "$FIX/GET_repos_Majowka_demo_commits_${HEAD_SHA}_check-runs.json"
+echo '{"state": "success", "statuses": []}' > "$FIX/GET_repos_Majowka_demo_commits_${HEAD_SHA}_status.json"
+publish comment
+check "approve: head moved before posting -> COMMENT" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ]'
+sed -i '/^REVIEW_APPROVE_REPOS="Majowka\/demo"$/d' "$AGENT_CONFIG_DIR/review.env"
+
+# --- approve-gate in review-publish.sh (REVIEW_ADVICE_REPOS) ---
+export APPROVE_GATE="$repo_root/agents/approve-gate/approve_gate.py"
+# a real clone: the gate asks git for the changed paths of the reviewed commit and compares them with the API list
+git_q() { git -c user.name=t -c user.email=t@t -C "$w/repo" "$@" >/dev/null 2>&1; }
+git_q init -q -b main; git_q add -A; git_q commit -qm base
+BASE_SHA="$(git -C "$w/repo" rev-parse HEAD)"
+advice_fix() { new_fix "$1"
+  git_q checkout -q --detach "$BASE_SHA"
+  for n in $(printf '%s' "$2" | jq -r '.[].filename'); do mkdir -p "$w/repo/$(dirname "$n")"; echo "change $1" >> "$w/repo/$n"; done
+  git_q add -A; git_q commit -qm "pr $1"
+  PR_HEAD="$(git -C "$w/repo" rev-parse HEAD)"; printf '%s' "$PR_HEAD" > "$w/head-sha"
+  jq --arg h "$PR_HEAD" '.headRefOid = $h' "$FIX/prview.json" > "$FIX/p" && mv "$FIX/p" "$FIX/prview.json"
+  jq -n --arg b "$BASE_SHA" '{base: {sha: $b}}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+  echo "$2" > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"; }
+sed -i 's/^REVIEW_ADVICE_REPOS=.*/REVIEW_ADVICE_REPOS="Majowka\/demo"/' "$AGENT_CONFIG_DIR/review.env"
+echo '{"verdict": "approve", "findings": [], "advice": {"opinion": "raczej tak", "reason": "small"}}' > "$w/out/review.json"
+
+export REVIEW_GATE_OUT="$tmp/gate"; mkdir -p "$REVIEW_GATE_OUT"
+advice_fix classb '[{"filename": "tekton/a.yaml", "status": "modified", "additions": 3, "deletions": 0}]'
+rm -f "$REVIEW_GATE_OUT/needs-human"
+publish auto
+check "class B: the needs-human reason is protected paths" '[ "$(cat "$REVIEW_GATE_OUT/needs-human" 2>/dev/null)" = "ścieżki chronione" ]'
+check "class B, auto: the gate holds the merge, no auto-merge" '! grep -q -- "--auto --merge" "$FIX/calls.log" && posted_body | grep -q "protected paths (class B)"'
+check "class B: a separate advice comment with the marker is posted" 'jq -r .body "$FIX"/posted-*POST_repos_Majowka_demo_issues_7_comments.json | grep -q "<!-- factory:advice -->"'
+check "class B: the advice comment says it is not an approval" 'jq -r .body "$FIX"/posted-*POST_repos_Majowka_demo_issues_7_comments.json | grep -q "To nie jest zgoda na merge"'
+check "class B: the review itself is a comment, not an approval" '[ "$(jq -r .event "$FIX"/posted-*POST_repos_Majowka_demo_pulls_7_reviews.json)" = COMMENT ]'
+check "class B: the review does not carry the advice" '! posted_body | grep -q "Opinia"'
+
+advice_fix classc '[{"filename": "src/x.py", "status": "modified", "additions": 3, "deletions": 0}]'
+publish auto
+check "class C, auto, no blocker: auto-merge as before" 'grep -q -- "--auto --merge" "$FIX/calls.log" && ! ls "$FIX"/posted-*issues_7_comments.json >/dev/null 2>&1'
+
+advice_fix gatefail '[{"filename": "src/x.py", "status": "modified", "additions": 3, "deletions": 0}]'
+rm -f "$FIX/GET_repos_Majowka_demo_pulls_7.json" "$REVIEW_GATE_OUT/needs-human"
+publish auto
+check "gate cannot decide: class B, no auto-merge" '! grep -q -- "--auto --merge" "$FIX/calls.log" && grep -q "treating the pull request as class B" "$FIX/out.log"'
+check "gate cannot decide: the review says so (not protected paths) and no advice comment is posted" 'posted_body | grep -q "could not decide the class" && ! posted_body | grep -q "protected paths" && ! ls "$FIX"/posted-*issues_7_comments.json >/dev/null 2>&1'
+check "gate cannot decide: the needs-human reason is its own" '[ "$(cat "$REVIEW_GATE_OUT/needs-human" 2>/dev/null)" = "bramka nie zdecydowała" ]'
+
+sed -i 's/^REVIEW_ADVICE_REPOS=.*/REVIEW_ADVICE_REPOS=""/' "$AGENT_CONFIG_DIR/review.env"
+printf '%s' "$HEAD_SHA" > "$w/head-sha"
+
 # --- review-gate.sh ---
 export REVIEW_GATE_OUT="$tmp/gate"; mkdir -p "$REVIEW_GATE_OUT"
 printf 'plan claude opus\nimplement opencode opencode-go/deepseek-v4.1-flash\nreview opencode x\n' > "$REVIEW_GATE_OUT/engines.txt"
@@ -175,6 +243,11 @@ sed -i 's/^AUTO_REVIEW=0/AUTO_REVIEW=1/' "$AGENT_CONFIG_DIR/review.env"
 new_fix gate-nosecret
 ( unset FACTORY_WEBHOOK_SECRET; source "$AGENT_CONFIG_DIR/review-gate.sh"; set -euo pipefail; auto_merge_gate https://github.com/Majowka/demo/pull/7; echo survived ) > "$FIX/out.log" 2>&1
 check "gate: no secret: auto-merge off, step goes on" 'grep -q survived "$FIX/out.log" && ! grep -q "pr merge" "$FIX/calls.log" && tail -n 2 "$REVIEW_GATE_OUT/summary.md" | grep -q "Auto-merge is off"'
+
+# comment-agent filter: a human comment with the advice marker stays, the bot's own advice comment is dropped
+flt='map(select((.user.type == "Bot" and ((.body // "") | contains("<!-- factory:advice -->"))) | not) | .user.login)'
+got="$(echo '[{"user":{"type":"Bot","login":"bot"},"body":"x <!-- factory:advice -->"},{"user":{"type":"User","login":"human"},"body":"<!-- factory:advice --> hi"},{"user":{"type":"Bot","login":"b2"},"body":"plain"}]' | jq -c "$flt")"
+check "comment filter: bot advice dropped, human and other bot comments kept" '[ "$got" = "[\"human\",\"b2\"]" ]'
 
 if [ "$fails" -gt 0 ]; then echo "$fails test(s) failed"; exit 1; fi
 echo "all tests passed"

@@ -35,4 +35,9 @@ b35="$(body 'Majowka/x#35')"
 grep -q 'Not resumed: a newer run' <<<"$b35" && ! grep -q 'pr-review-agent-run-n' <<<"$b35" \
   && echo "ok   a newer run of another pipeline cancels the promise, and gets no section" || { echo "FAIL other pipeline"; fail=1; }
 check "a run of another pipeline is not listed" 'all(.[]; .runs | index("pr-review-agent-run-n") | not)'
+# The comment is edited only on a change of stage: two minutes later the running durations differ, the stage does not
+later="$(jq '.now += 120' agents/tests/fixtures/run-status-input.json | jq -f agents/run-status/render.jq)"
+[ "$(jq -c '[.[] | .stage]' <<<"$later")" = "$(jq -c '[.[] | .stage]' <<<"$out")" ] && [ "$(jq -c '[.[] | .body]' <<<"$later")" != "$(jq -c '[.[] | .body]' <<<"$out")" ] \
+  && echo "ok   a running duration alone does not change the stage" || { echo "FAIL stage changes with time"; fail=1; }
+check "every target has a stage" 'all(.[]; .stage | length > 0)'
 exit "$fail"

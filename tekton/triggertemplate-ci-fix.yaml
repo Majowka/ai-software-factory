@@ -15,6 +15,8 @@ spec:
     - default: ''
       name: check-app
     - name: base-branch
+    - default: ''
+      name: delivery
   resourcetemplates:
     - apiVersion: tekton.dev/v1
       kind: PipelineRun
@@ -22,6 +24,9 @@ spec:
         # One run per commit: every failed check suite of the same commit (one per workflow) maps to this name,
         # Tekton refuses the duplicates and the first run waits for the remaining checks before it reads the logs.
         name: pr-ci-fix-$(tt.params.head-sha)
+        # Delivery GUID: webhook-replay never replays a delivery that has a run
+        annotations:
+          ai-factory/delivery: $(tt.params.delivery)
       spec:
         # Created waiting; run-dispatcher starts it when fewer than MAX_ACTIVE runs are active (FIFO)
         status: PipelineRunPending

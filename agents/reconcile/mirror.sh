@@ -1,0 +1,422 @@
+#!/usr/bin/env bash
+# State labels as a mirror (switch `mirror`, ConfigMap reconcile-mode): the bot keeps exactly one ai:* state label on
+# every task's issue and on its pull request, derived from the runs, their outcomes (task Lease) and GitHub. People own
+# ai:backlog, ai:triage and ai:queued (input.sh, Lease ai-factory/human): such a state wins until a run of the task is
+# requested after it. Sourced by reconcile.sh; needs gapi_get, header, backoff, budget_take, kapi, tl_write,
+# task_lease_name, mode, STATE, ns, TASK_OF_FILE.
+#   ai:backlog      set by a person (wins over waiting / working runs and resumes: they are being stopped)
+#   ai:triage       set by a person, or the description changed after ai:queued accepted it (Powód: opis zmieniony)
+#   ai:queued       set by a person (until its run starts), or a run waits and the engine's usage limit is used up
+#                   (Powód: czeka na limit do <time>)
+#   ai:working      a run waits or works, or a resume is scheduled
+#   ai:review       the last run opened / pushed to a pull request that is open
+#   ai:merge        that pull request has auto-merge on
+#   ai:done         the issue was closed as completed, or its pull request merged; closed as not planned / duplicate:
+#                   ai:done with Powód "anulowane"
+#   ai:needs-human  questions to the author, a failure without a resume, a cancelled run, or the pull request closed
+#                   without a merge while the issue is open (Powód: "PR zamknięty")
+# Entering ai:needs-human posts a new comment with a transition marker and assigns NEEDS_HUMAN_ASSIGNEE; once a day a
+# digest of the tasks in it goes to NEEDS_HUMAN_DIGEST_ISSUE (mirror_digest).
+# Writes: only on a change, 30 s after the wanted label settled (debounce; ai:backlog and ai:done at once), at most MIRROR_PER_TICK transitions a tick
+# (tasks never mirrored before: at most MIRROR_ADOPT_PER_TICK), each one GraphQL request with all its label mutations
+# (issue and pull request), within the shared write budget (gh-budget.sh). Before it: the intent goes to the task Lease
+# (ai-factory/mirror-intent, finished by the next tick if the request dies half way) and the issue's labels are read
+# again (a change since the tick read skips the write). After it: ai-factory/mirror on the Lease, and the write in
+# MIRROR_ECHO_FILE (target, label, time) so the input step can tell the bot's own label events from people's.
+# observe: logs every transition it would write, writes nothing.
+
+MIRROR_LABELS="ai:backlog ai:triage ai:queued ai:working ai:review ai:merge ai:done ai:needs-human"
+MIRROR_DEBOUNCE="${MIRROR_DEBOUNCE:-30}"
+MIRROR_PER_TICK="${MIRROR_PER_TICK:-30}"
+MIRROR_ADOPT_PER_TICK="${MIRROR_ADOPT_PER_TICK:-20}"
+MIRROR_ECHO_FILE="${MIRROR_ECHO_FILE:-/shared/mirror-echo.log}"
+MCACHE="$STATE/mcache"
+mkdir -p "$MCACHE" "$STATE/mirror"
+
+# mirror_label_color NAME: the colour of a state label when it has to be created
+mirror_label_color() {
+  case "$1" in
+    ai:backlog) echo ededed ;; ai:triage) echo c5def5 ;; ai:queued) echo bfd4f2 ;; ai:working) echo fbca04 ;;
+    ai:review) echo 0e8a16 ;; ai:merge) echo 5319e7 ;; ai:done) echo 0b6e1f ;; ai:needs-human) echo d93f0b ;;
+  esac
+}
+
+# mirror_fetch KIND REPO NUMBER: conditional GET of an issue (KIND issues) or pull request (pulls), reduced into
+# $MCACHE/<repo>_<kind>_<nr>.json; prints the file, nothing on an error
+mirror_fetch() {
+  local kind="$1" repo="$2" number="$3" base code etag
+  base="$MCACHE/$(printf '%s' "${repo}_${kind}_${number}" | tr '/' '_')"
+  etag="$(cat "$base.etag" 2>/dev/null)"
+  code="$(gapi_get "repos/${repo}/${kind}/${number}" "$etag" "$STATE/m.json" "$STATE/m.headers")"
+  case "$code" in
+    200)
+      jq -c --arg sha "$(mirror_issue_sha "$STATE/m.json" 2>/dev/null)" '{node_id, state, state_reason: (.state_reason // null),
+        merged: (.merged // (.pull_request.merged_at != null)), auto_merge: (.auto_merge != null), labels: [.labels[]?.name],
+        is_pr: (.pull_request != null or .head != null), head_repo: (.head.repo.full_name // null), head_sha: (.head.sha // null),
+        head_ref: (.head.ref // null), base_ref: (.base.ref // null), mergeable_state: (.mergeable_state // null),
+        title: (if .head then .title else null end),
+        assignees: [.assignees[]?.login], sha: (if .pull_request == null and .head == null then $sha else null end)}' "$STATE/m.json" > "$base.json" 2>/dev/null || return
+      header "$STATE/m.headers" etag > "$base.etag"; echo "$base.json" ;;
+    304) [ -s "$base.json" ] && echo "$base.json" ;;
+    403|429) backoff "$STATE/m.headers" ;;
+    *) echo "mirror: could not read ${repo} ${kind} ${number} (HTTP ${code})" >&2 ;;
+  esac
+}
+
+# mirror_want FACTS: the wanted state label and its reason, as "<label>\t<reason>" (empty: no opinion, nothing written).
+# FACTS: {issue: {state, state_reason, is_pr, merged?, sha}, pr: {state, merged, auto_merge}|null, active, pending,
+#         quota_until, now, outcome: {status, pr_url, questions, skipped, failure_class, resume_after}|null,
+#         human: {label, at, actor}|null (a person's state not followed by a run yet, input.sh), accepted: <sha>|""}
+# A person's state wins over the bot's view of the past (outcome, pull request) until a run of the task starts after it:
+# ai:backlog even over waiting runs (they are being stopped) and a scheduled resume; ai:triage / ai:queued until their
+# run starts. A description changed after ai:queued accepted it sends the task back to ai:triage (Powód: opis zmieniony).
+mirror_want() {
+  jq -r '
+    def out($l; $r): "\($l)\t\($r)";
+    . as $f | ($f.outcome // {}) as $o | ($f.human // {}) as $h
+    | if $f.issue.state == "closed" then
+        (if $f.issue.is_pr then (if $f.issue.merged then out("ai:done"; "") else out("ai:done"; "anulowane") end)
+         elif ($f.issue.state_reason // "completed") == "completed" then out("ai:done"; "")
+         else out("ai:done"; "anulowane") end)
+      elif $f.active and ($h.label // "") != "ai:backlog" then out("ai:working"; "")
+      elif ($h.label // "") == "ai:backlog" then out("ai:backlog"; "")
+      elif $f.pending and ($f.quota_until // 0) > $f.now then out("ai:queued"; "czeka na limit do \($f.quota_until | todate)")
+      elif $f.pending then out("ai:working"; "")
+      elif (($o.resume_after // "") != "" and ($o.resume_after | fromdateiso8601? // 0) > ($f.now - 600)) then out("ai:working"; "wznowienie")
+      elif ($f.accepted // "") != "" and ($f.issue.sha // "") != "" and $f.issue.sha != $f.accepted and ($f.issue.is_pr | not)
+        then out("ai:triage"; "opis zmieniony")
+      elif ($h.label // "") == "ai:triage" or ($h.label // "") == "ai:queued" then out($h.label; "")
+      elif $f.pr != null and $f.pr.merged then out("ai:done"; "")
+      elif $f.pr != null and $f.pr.state == "closed" then out("ai:needs-human"; "PR zamknięty")
+      elif $o.questions then out("ai:needs-human"; "pytania")
+      elif ($o.status // "") == "failed" then out("ai:needs-human"; "błąd\(if ($o.failure_class // "") != "" then ": \($o.failure_class)" else "" end)")
+      elif ($o.status // "") == "cancelled" then out("ai:needs-human"; "run anulowany")
+      elif $f.pr != null and $f.pr.auto_merge then out("ai:merge"; "")
+      # A person turned auto-merge on: decided. Otherwise a run that left the task to a person (CI, bloker recenzji,
+      # konflikt, budżet) or a gate check waiting for one (Maintainer Gate) on the open pull request
+      elif ($o.needs_human // "") != "" then out("ai:needs-human"; $o.needs_human)
+      elif ($f.gate // "") != "" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; $f.gate)
+      elif ($f.conflict // "") == "human" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; "konflikt")
+      elif $f.pr != null and $f.pr.state == "open" then out("ai:review"; "")
+      else empty end' <<<"$1"
+}
+
+# mirror_gate PR_KEY REPO HEAD_SHA [WAITING_ON]: the name of a check of MIRROR_GATE_CHECKS ("Maintainer Gate"; several separated by
+# commas) that waits for a person on the head commit of the pull request (check run waiting, or completed as action
+# required / failed; one still running counts as nothing yet, unless the task already waits on it: WAITING_ON); empty when none does or on an error. Conditional requests (304 is free), cached per commit.
+mirror_gate() {
+  local repo="$2" sha="$3" name base code etag
+  [ -n "$sha" ] && [ -n "${MIRROR_GATE_CHECKS-Maintainer Gate}" ] || return 0
+  while IFS= read -r name; do
+    name="$(sed 's/^ *//; s/ *$//' <<<"$name")"; [ -n "$name" ] || continue
+    base="$MCACHE/$(printf '%s' "${repo}_gate_${sha}_${name}" | tr '/ ' '__')"
+    etag="$(cat "$base.etag" 2>/dev/null)"
+    code="$(gapi_get "repos/${repo}/commits/${sha}/check-runs?check_name=$(jq -rn --arg n "$name" '$n | @uri')" "$etag" "$STATE/g.json" "$STATE/g.headers")"
+    case "$code" in
+      200) jq -c '[.check_runs[]? | {status, conclusion}]' "$STATE/g.json" > "$base.json" 2>/dev/null; header "$STATE/g.headers" etag > "$base.etag" ;;
+      304) ;;
+      403|429) backoff "$STATE/g.headers"; return 0 ;;
+      *) continue ;;
+    esac
+    if jq -e 'any(.[]; .status == "waiting" or (.status == "completed" and (.conclusion | IN("action_required", "failure"))))' "$base.json" >/dev/null 2>&1; then
+      echo "$name"; return 0
+    fi
+    # Still running (a new push): a task already waiting on this gate keeps waiting, no new comment per push
+    if [ "${4:-}" = "$name" ] && jq -e 'any(.[]; .status | IN("queued", "in_progress", "pending", "requested"))' "$base.json" >/dev/null 2>&1; then
+      echo "$name"; return 0
+    fi
+  done < <(tr ',' '\n' <<<"${MIRROR_GATE_CHECKS-Maintainer Gate}")
+}
+
+# mirror_quota_until: epoch until which new runs wait for an engine (the default engine's usage limit used up and no
+# usable fallback, as the dispatcher decides), 0 when they do not
+mirror_quota_until() {
+  local env="${ROUTING_ENV:-/config/routing.env}" def fb
+  def="$(sed -n 's/^AGENT_ENGINE_DEFAULT=//p' "$env" 2>/dev/null | tail -n1)"; def="${def:-opencode}"
+  fb="$(sed -n 's/^LLM_QUOTA_FALLBACK=//p' "$env" 2>/dev/null | tail -n1)"; fb="${fb:-none}"
+  [ "$(kapi GET "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases?labelSelector=ai-factory%2Fllm-block" "$STATE/blocks.json")" = 200 ] || { echo 0; return; }
+  jq -r --arg d "$def" --arg fb "$fb" --argjson now "$(date +%s)" '
+    [.items[] | {key: .metadata.labels["ai-factory/llm-block"], value: (.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0)}
+      | select(.value > $now)] | from_entries as $b
+    | if ($b[$d] // 0) == 0 then 0
+      elif $fb == "none" or $fb == $d or ($b[$fb] // 0) > 0 then ([$b[$d], ($b[$fb] // $b[$d])] | min)
+      else 0 end' "$STATE/blocks.json" 2>/dev/null || echo 0
+}
+
+# mirror_repo_labels REPO: "name id" of the state labels of the repository (GraphQL, cached for an hour); creates the
+# missing ones (REST, within the budget). 1 on an error.
+mirror_repo_labels() {
+  local repo="$1" file l code q
+  file="$MCACHE/labels-$(printf '%s' "$repo" | tr '/' '_')"
+  if [ -s "$file" ] && [ $(( $(date +%s) - $(stat -c %Y "$file") )) -lt 3600 ] && [ "$(wc -l < "$file")" -ge 8 ]; then cat "$file"; return 0; fi
+  q="$(jq -cn --arg o "${repo%/*}" --arg n "${repo#*/}" '{query: "query($o: String!, $n: String!) { repository(owner: $o, name: $n) { labels(first: 100, query: \"ai:\") { nodes { id name } } } }", variables: {o: $o, n: $n}}')"
+  code="$(gql "$q" "$STATE/labels.json")"
+  [ "$code" = 200 ] || { echo "mirror: could not read the labels of ${repo} (HTTP ${code})" >&2; return 1; }
+  jq -r '.data.repository.labels.nodes[] | "\(.name) \(.id)"' "$STATE/labels.json" > "$file.tmp" 2>/dev/null || return 1
+  for l in $MIRROR_LABELS; do
+    grep -q "^${l} " "$file.tmp" && continue
+    budget_take 1 || { echo "mirror: label ${l} not created in ${repo}: ${BUDGET_WHY}" >&2; return 1; }
+    code="$(gapi_post "repos/${repo}/labels" "$(jq -cn --arg n "$l" --arg c "$(mirror_label_color "$l")" '{name: $n, color: $c, description: "AI factory: task state"}')" "$STATE/label.json")"
+    case "$code" in
+      201) jq -r '"\(.name) \(.node_id)"' "$STATE/label.json" >> "$file.tmp"; echo "$(date -u +%FT%TZ) mirror: created label ${l} in ${repo}" ;;
+      *) echo "mirror: could not create label ${l} in ${repo} (HTTP ${code})" >&2; return 1 ;;
+    esac
+  done
+  mv "$file.tmp" "$file"; cat "$file"
+}
+
+# gql BODY OUT: GraphQL request; prints the HTTP code (a 200 with errors is reported as 422)
+gql() {
+  local code
+  code="$(curl -sS --connect-timeout 10 --max-time 30 -H "Authorization: Bearer ${token}" -H 'Content-Type: application/json' \
+    -D "$STATE/gql.headers" -o "$2" -w '%{http_code}' --data "$1" "${GITHUB_API:-https://api.github.com}/graphql" 2>/dev/null || echo 000)"
+  budget_note "$STATE/gql.headers"
+  case "$code" in 403|429) backoff "$STATE/gql.headers" ;; esac
+  if [ "$code" = 200 ] && jq -e '(.errors // []) | length > 0' "$2" >/dev/null 2>&1; then
+    echo "graphql: $(jq -c '.errors' "$2" | cut -c1-300)" >&2; echo 422; return
+  fi
+  echo "$code"
+}
+# gapi_post PATH BODY OUT: REST POST; prints the HTTP code
+gapi_post() {
+  local code
+  code="$(curl -sS --connect-timeout 10 --max-time 30 -H "Authorization: Bearer ${token}" -H 'Accept: application/vnd.github+json' \
+    -D "$STATE/post.headers" -o "$3" -w '%{http_code}' --data "$2" "${GITHUB_API:-https://api.github.com}/$1" 2>/dev/null || echo 000)"
+  budget_note "$STATE/post.headers"
+  case "$code" in 403|429) backoff "$STATE/post.headers" ;; esac
+  echo "$code"
+}
+
+# gapi_req METHOD PATH BODY OUT: REST request with a body (empty: none); prints the HTTP code
+gapi_req() {
+  local code
+  code="$(curl -sS --connect-timeout 10 --max-time 30 -X "$1" -H "Authorization: Bearer ${token}" -H 'Accept: application/vnd.github+json' \
+    -D "$STATE/req.headers" -o "$4" -w '%{http_code}' ${3:+--data "$3"} "${GITHUB_API:-https://api.github.com}/$2" 2>/dev/null || echo 000)"
+  budget_note "$STATE/req.headers"
+  case "$code" in 403|429) backoff "$STATE/req.headers" ;; esac
+  echo "$code"
+}
+
+# mirror_issue_sha FILE: hash of an issue's title and description (GitHub answer): the description accepted by
+# ai:queued (Lease ai-factory/accepted-sha, input.sh) against the one now
+mirror_issue_sha() { jq -r '"\(.title // "")\n\(.body // "")"' "$1" | sha256sum | cut -c1-16; }
+
+# mirror_tasks LEASES RUNS: one line per task: {task, prs: [<repo>#<nr>], active, pending, outcome, mirror, intent}
+mirror_tasks() {
+  jq -c -n --slurpfile l "$1" --slurpfile r "$2" --rawfile m "$TASK_OF_FILE" '
+    ($m | split("\n") | map(select(length > 0) | split(" ") | {key: .[0], value: .[1]}) | from_entries) as $of
+    | ($r | map(select(.key != null) | . + {task: ($of[.key] // .key)})) as $runs
+    | ([$l[] | select(.key != "")] | map({key: .key, value: .}) | from_entries) as $leases
+    | (([$runs[].task] + ($leases | keys)) | unique)[] as $t
+    | ($leases[$t] // {}) as $lease | (($lease.outcome // "") | fromjson? // null) as $o
+    | {task: $t, active: any($runs[]; .task == $t and (.pending | not) and .done == null),
+       pending: any($runs[]; .task == $t and .pending and .done == null),
+       prs: ([$of | to_entries[] | select(.value == $t and .key != $t) | .key]
+         + ([$o.pr_url // "" | capture("github\\.com/(?<r>[^/]+/[^/]+)/pull/(?<n>[0-9]+)") | "\(.r)#\(.n)"])
+         | unique | map(select(startswith(($t | split("#"))[0] + "#")))),
+       outcome: $o, mirror: ($lease.mirror // ""), intent: ($lease.intent // ""), accepted: ($lease.accepted // ""),
+       conflict: ($lease.conflict // "")}
+    # The state a person set (input.sh: "<label> <epoch> <actor>") until a run of the task is requested after it
+    | (($lease.human // "") | split(" ")) as $hv | (($hv[1] // "0") | tonumber? // 0) as $hat
+    | . + {human: (if ($hv[0] // "") == "" then null else {label: $hv[0], at: $hat, actor: ($hv[2] // "")} end),
+           human_done: (($hv[0] // "") != "" and any($runs[]; .task == $t and ((.requested // .created) | fromdateiso8601? // 0) >= $hat))}' 2>/dev/null \
+  | jq -c -s --rawfile m "$TASK_OF_FILE" '
+    # One writer per issue / pull request: a key that belongs to another task (a pull request that closes an issue,
+    # mapped now or listed among that task'"'"'s pull requests) is mirrored by that task only, never by a Lease of its own
+    ($m | split("\n") | map(select(length > 0) | split(" ") | select(.[0] != .[1]) | {key: .[0], value: .[1]}) | from_entries) as $of
+    | ([.[] | .task as $t | .prs[] | select(. != $t)] | unique) as $owned
+    | .[] | select(($of[.task] // "") == "" and (.task as $t | $owned | index($t) | not))' 2>/dev/null
+}
+
+# mirror_tick: one round (switch mirror observe or enforce)
+mirror_tick() {
+  local m now quota line task repo number facts want label reason f issue_json pr_json pr labels cur n=0 adopted=0 gate conflict \
+    targets mutations ids ok
+  m="$(mode mirror)"; [ "$m" = off ] && return 0
+  [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && return 1
+  gh_token || return 1
+  task_leases_load_mirror "$STATE/mleases.jsonl" || return 1
+  now="$(date +%s)"; quota="$(mirror_quota_until)"
+  mirror_tasks "$STATE/mleases.jsonl" "$STATE/runs.jsonl" > "$STATE/mtasks.jsonl"
+  while IFS= read -r line; do
+    [ "$n" -lt "$MIRROR_PER_TICK" ] || break
+    task="$(jq -r .task <<<"$line")"; repo="${task%#*}"; number="${task##*#}"
+    # A person's state followed by a run: the run's state counts from now on
+    if [ "$(jq -r .human_done <<<"$line")" = true ] && [ "$m" = enforce ]; then
+      tl_write "$task" 'del(.metadata.annotations["ai-factory/human"])' >/dev/null 2>&1 || true
+    fi
+    # A finished task already mirrored as done is not asked again (its Lease goes after a day)
+    [ "$(jq -r '.mirror | split(" ")[0]' <<<"$line")" = ai:done ] && [ "$(jq -r '.active or .pending' <<<"$line")" = false ] && continue
+    if [ -z "$(jq -r .mirror <<<"$line")" ]; then
+      [ "$adopted" -lt "$MIRROR_ADOPT_PER_TICK" ] || continue
+      adopted=$((adopted + 1))
+    fi
+    issue_json="$(mirror_fetch issues "$repo" "$number")"
+    [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && return 1
+    [ -n "$issue_json" ] || continue
+    pr_json="null"; pr=""
+    if [ "$(jq -r .is_pr "$issue_json")" = true ]; then
+      # The task is a pull request of its own
+      f="$(mirror_fetch pulls "$repo" "$number")"; [ -n "$f" ] || continue
+      pr_json="$(cat "$f")"
+    else
+      for pr in $(jq -r '.prs[]' <<<"$line"); do
+        f="$(mirror_fetch pulls "${pr%#*}" "${pr##*#}")"; [ -n "$f" ] && pr_json="$(jq -c --arg k "$pr" '. + {key: $k}' "$f")"
+      done
+    fi
+    gate=""
+    [ "$pr_json" != null ] && [ "$(jq -r '.state' <<<"$pr_json")" = open ] && gate="$(mirror_gate "$(jq -r '.key // empty' <<<"$pr_json")" "$repo" "$(jq -r '.head_sha // empty' <<<"$pr_json")" \
+      "$(jq -r '.mirror | if startswith("ai:needs-human ") then ltrimstr("ai:needs-human ") else "" end' <<<"$line")")"
+    # A conflict of the factory's open pull request with its base (conflict.sh); none while a gate waits for a person
+    conflict=""
+    if [ "$pr_json" != null ] && [ -z "$gate" ] && [ "$(jq -r '"\(.state) \(.mergeable_state)"' <<<"$pr_json")" = "open dirty" ]; then
+      conflict="$(conflict_handle "$task" "$(jq -r '.key // empty' <<<"$pr_json")" "$pr_json" "$(jq -r .conflict <<<"$line")" "$m")"
+    fi
+    facts="$(jq -cn --slurpfile i "$issue_json" --argjson p "$pr_json" --argjson t "$line" --argjson q "${quota:-0}" --argjson now "$now" --arg gate "$gate" --arg conflict "$conflict" \
+      '{issue: ($i[0] + (if $i[0].is_pr then {merged: ($p.merged // false)} else {} end)),
+        pr: $p, active: $t.active, pending: $t.pending, quota_until: $q, now: $now, outcome: $t.outcome,
+        human: (if $t.human_done then null else $t.human end), accepted: ($t.accepted // ""), gate: $gate, conflict: $conflict}')"
+    want="$(mirror_want "$facts")"
+    [ -n "$want" ] || continue
+    label="${want%%$'\t'*}"; reason="${want#*$'\t'}"
+    # Labels now on the targets: the issue, and the pull request whose label mirrors it
+    targets="$(jq -cn --slurpfile i "$issue_json" --argjson p "$pr_json" --arg t "$task" \
+      '[{key: $t, id: $i[0].node_id, labels: $i[0].labels}] + (if $p != null and ($i[0].is_pr | not) then [{key: $p.key, id: $p.node_id, labels: $p.labels}] else [] end)')"
+    cur="$(jq -r --arg l "$label" '[.[] | select((.labels | map(select(startswith("ai:"))) | sort) != [$l])] | length' <<<"$targets")"
+    # Debounce: act only once the wanted label held for MIRROR_DEBOUNCE seconds
+    f="$STATE/mirror/$(printf '%s' "$task" | tr '/#' '__')"
+    if [ "$(awk '{ print $1 }' "$f" 2>/dev/null)" != "$label" ]; then echo "$label $now" > "$f"; fi
+    [ "$cur" -gt 0 ] || { [ "$(jq -r .mirror <<<"$line")" = "$label${reason:+ $reason}" ] || mirror_record "$task" "$label" "$reason" "$m"; continue; }
+    # Stop and close need no debounce (N7): ai:backlog is the person's own, ai:done follows a close
+    case "$label" in ai:backlog|ai:done) ;; *) [ $(( now - $(awk '{ print $2 }' "$f") )) -ge "$MIRROR_DEBOUNCE" ] || continue ;; esac
+    n=$((n + 1))
+    if [ "$m" = observe ]; then
+      echo "$(date -u +%FT%TZ) observe: ${task} $(jq -r '[.[] | "\(.key): \(.labels | map(select(startswith("ai:"))) | join(",") | if . == "" then "-" else . end)"] | join(", ")' <<<"$targets") -> ${label}${reason:+ (${reason})}"
+      continue
+    fi
+    mirror_write "$task" "$label" "$reason" "$targets" "$issue_json" || { [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && return 1; }
+  done < "$STATE/mtasks.jsonl"
+  # Old cache entries (tasks gone for two days)
+  find "$MCACHE" -type f -mmin +2880 -delete 2>/dev/null
+  [ "$m" = enforce ] && mirror_digest "$STATE/mleases.jsonl"
+  return 0
+}
+
+# mirror_digest LEASES: once a day from NEEDS_HUMAN_DIGEST_HOUR (UTC, 6), a comment on NEEDS_HUMAN_DIGEST_ISSUE
+# ("<repo>#<nr>") listing the tasks in ai:needs-human with their reason, mentioning NEEDS_HUMAN_ASSIGNEE. The day is
+# kept on Lease reconcile-heartbeat (ai-factory/digest-date), so a restart does not post it twice. No issue: no digest.
+mirror_digest() {
+  local issue="${NEEDS_HUMAN_DIGEST_ISSUE:-}" today list code body
+  [ -n "$issue" ] || return 0
+  today="$(date -u +%F)"
+  [ "$(date -u +%-H)" -ge "${NEEDS_HUMAN_DIGEST_HOUR:-6}" ] || return 0
+  [ "$(cat "$STATE/digest.date" 2>/dev/null)" != "$today" ] || return 0
+  # The day of the last digest lives on the heartbeat Lease (a restarted container has an empty /tmp): read it now, and
+  # post nothing when it cannot be read
+  code="$(kapi GET "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases/${HEARTBEAT_LEASE:-reconcile-heartbeat}" "$STATE/digest-hb.json")"
+  [ "$code" = 200 ] || [ "$code" = 404 ] || return 0
+  if [ "$code" = 200 ] && [ "$(jq -r '.metadata.annotations["ai-factory/digest-date"] // ""' "$STATE/digest-hb.json" 2>/dev/null)" = "$today" ]; then
+    echo "$today" > "$STATE/digest.date"; return 0
+  fi
+  list="$(jq -r 'select((.mirror | split(" ")[0]) == "ai:needs-human") | "- \(.key)\(.mirror | split(" ")[1:] | join(" ") | if . != "" then ": \(.)" else "" end)"' "$1" 2>/dev/null | sort)"
+  if [ -n "$list" ]; then
+    budget_take 1 || return 0
+    body="$(jq -cn --arg l "$list" --arg w "${NEEDS_HUMAN_ASSIGNEE:-}" --arg d "$today" '{body: ("<!-- ai-factory:digest \($d) -->\n"
+      + (if $w != "" then "@\($w) " else "" end) + "Do mnie (\($d)), zadania w `ai:needs-human`:\n\n\($l)")}')"
+    code="$(gapi_post "repos/${issue%#*}/issues/${issue##*#}/comments" "$body" "$STATE/out.json")"
+    [ "$code" = 201 ] || { echo "mirror: could not post the digest on ${issue} (HTTP ${code})" >&2; return 0; }
+    echo "$(date -u +%FT%TZ) mirror: digest of $(grep -c . <<<"$list") tasks in ai:needs-human on ${issue}"
+  fi
+  echo "$today" > "$STATE/digest.date"
+  kapi PATCH "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases/${HEARTBEAT_LEASE:-reconcile-heartbeat}" "$STATE/digest.json" \
+    -H 'Content-Type: application/merge-patch+json' --data "$(jq -cn --arg d "$today" '{metadata: {annotations: {"ai-factory/digest-date": $d}}}')" >/dev/null
+}
+
+# task_leases_load_mirror OUT: the task Leases with their outcome, mirror and intent annotations
+task_leases_load_mirror() {
+  local code
+  code="$(kapi GET "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases?labelSelector=ai-factory%2Ftask-lease%3Dtrue" "$STATE/ml.json")"
+  [ "$code" = 200 ] || { echo "mirror: could not list the task Leases (HTTP ${code})" >&2; return 1; }
+  jq -c '.items[] | {key: (.metadata.annotations["ai-factory/task"] // ""), outcome: (.metadata.annotations["ai-factory/outcome"] // ""),
+    mirror: (.metadata.annotations["ai-factory/mirror"] // ""), intent: (.metadata.annotations["ai-factory/mirror-intent"] // ""),
+    human: (.metadata.annotations["ai-factory/human"] // ""), accepted: (.metadata.annotations["ai-factory/accepted-sha"] // ""),
+    conflict: (.metadata.annotations["ai-factory/conflict"] // "")}' "$STATE/ml.json" > "$1"
+}
+
+# mirror_record TASK LABEL REASON MODE: the label the task has now, on its Lease (no GitHub write)
+mirror_record() {
+  [ "$4" = enforce ] || return 0
+  tl_write "$1" '.metadata.annotations["ai-factory/mirror"] = $m | del(.metadata.annotations["ai-factory/mirror-intent"])' \
+    --arg m "$2${3:+ $3}" >/dev/null 2>&1 || true
+}
+
+# mirror_write TASK LABEL REASON TARGETS ISSUE_JSON: one transition = one GraphQL request (remove the other state labels
+# and add LABEL on every target). 0 when written or nothing was to do.
+mirror_write() {
+  local task="$1" label="$2" reason="$3" targets="$4" issue_json="$5" repo="${1%#*}" ids want_id mutations count body code fresh card before
+  ids="$(mirror_repo_labels "$repo")" || return 1
+  want_id="$(awk -v l="$label" '$1 == l { print $2 }' <<<"$ids")"
+  [ -n "$want_id" ] || { echo "mirror: no label ${label} in ${repo}" >&2; return 1; }
+  # Re-read before the write: a label changed since this tick read it is left alone (next tick). mirror_fetch rewrites the
+  # same cache file, so the labels this tick read are kept aside first.
+  before="$(jq -c '.labels | sort' "$issue_json")"
+  fresh="$(mirror_fetch issues "$repo" "${task##*#}")" || return 1
+  if [ -z "$fresh" ] || [ "$(jq -c '.labels | sort' "$fresh")" != "$before" ]; then
+    echo "$(date -u +%FT%TZ) mirror: labels of ${task} changed meanwhile, next tick"; return 0
+  fi
+  mutations="$(jq -r --arg want "$label" --arg wid "$want_id" --rawfile ids <(printf '%s\n' "$ids") '
+    ($ids | split("\n") | map(select(length > 0) | split(" ") | {key: .[0], value: .[1]}) | from_entries) as $id
+    | to_entries[] | .key as $i | .value as $t
+    | ($t.labels | map(select(startswith("ai:") and . != $want and $id[.] != null) | $id[.])) as $rm
+    | (if ($rm | length) > 0 then "r\($i): removeLabelsFromLabelable(input: {labelableId: \"\($t.id)\", labelIds: \($rm | tojson)}) { clientMutationId }" else empty end),
+      (if ($t.labels | index($want)) == null then "a\($i): addLabelsToLabelable(input: {labelableId: \"\($t.id)\", labelIds: [\"\($wid)\"]}) { clientMutationId }" else empty end)' <<<"$targets")"
+  [ -n "$mutations" ] || return 0
+  # The card on the project board in the same request (sync.sh): its column and Powód, or the issue put on the board
+  if [ "$(mode sync)" = enforce ] && [ -n "${SYNC_PROJECT_ID:-}" ] && declare -F sync_mutations >/dev/null; then
+    card="$(sync_item_of "$(jq -r '.[0].id' <<<"$targets")")"
+    if [ -n "$card" ]; then mutations="$(printf '%s\n%s' "$mutations" "$(sync_mutations s0 "$card" "$label" "$reason")")"
+    else mutations="$(printf '%s\n%s' "$mutations" "$(sync_add "$(jq -r '.[0].id' <<<"$targets")")")"; touch "$SYNC_DIR/now"; fi
+    mutations="$(grep . <<<"$mutations")"
+  fi
+  count="$(grep -c . <<<"$mutations")"
+  budget_take "$count" || { echo "$(date -u +%FT%TZ) mirror: ${task} -> ${label} waits: ${BUDGET_WHY}"; return 1; }
+  # Intent first: the next tick finishes a transition this one did not
+  tl_write "$task" '.metadata.annotations["ai-factory/mirror-intent"] = $i' --arg i "$label${reason:+ $reason}" >/dev/null 2>&1 || true
+  body="$(jq -cn --arg m "mutation { $(tr '\n' ' ' <<<"$mutations")}" '{query: $m}')"
+  code="$(gql "$body" "$STATE/mut.json")"
+  if [ "$code" != 200 ]; then echo "mirror: ${task} -> ${label} failed (HTTP ${code})" >&2; return 1; fi
+  echo "$(date -u +%FT%TZ) mirror: ${task} -> ${label}${reason:+ (${reason})} ($count mutations, one request)"
+  jq -r --arg l "$label" --arg t "$(date +%s)" '.[] | "\(.key) \($l) \($t)"' <<<"$targets" >> "$MIRROR_ECHO_FILE" 2>/dev/null
+  if [ "$label" = ai:needs-human ]; then mirror_needs_human "$task" "$reason" "$issue_json"; fi
+  mirror_record "$task" "$label" "$reason" enforce
+  # Drop the cached issue: its labels changed (next read is a full one)
+  rm -f "$MCACHE/$(printf '%s' "${repo}_issues_${task##*#}" | tr '/' '_').etag"
+  return 0
+}
+
+# mirror_needs_human TASK REASON ISSUE_JSON: entering ai:needs-human notifies: a new comment (an edit notifies nobody)
+# with a transition marker, and NEEDS_HUMAN_ASSIGNEE assigned to the issue (unless assigned already). Within the budget;
+# a failure is logged, the label stays.
+mirror_needs_human() {
+  local task="$1" reason="$2" repo="${1%#*}" n="${1##*#}" who="${NEEDS_HUMAN_ASSIGNEE:-}" code body
+  budget_take 2 || { echo "mirror: ${task} needs-human comment waits: ${BUDGET_WHY}" >&2; return 0; }
+  # At most one needs-human comment a day per issue / pull request (whatever task, tick or restart wrote it): the
+  # label and the board card carry later changes
+  code="$(gapi_get "repos/${repo}/issues/${n}/comments?per_page=100&since=$(date -u -d "@$(( $(date +%s) - ${NEEDS_HUMAN_COMMENT_EVERY:-86400} ))" +%FT%TZ)" "" "$STATE/nhc.json" "$STATE/nhc.headers")"
+  if [ "$code" != 200 ]; then echo "mirror: could not read the comments of ${task} (HTTP ${code}): no needs-human comment this time" >&2; return 0; fi
+  if jq -e 'any(.[]?; (.body // "") | startswith("<!-- ai-factory:needs-human "))' "$STATE/nhc.json" >/dev/null 2>&1; then
+    echo "$(date -u +%FT%TZ) mirror: ${task} has a needs-human comment from the last day, none added"; return 0
+  fi
+  body="$(jq -cn --arg r "$reason" --arg w "$who" --arg t "$(date +%s)" '{body: ("<!-- ai-factory:needs-human \($t) -->\n"
+    + (if $w != "" then "@\($w) " else "" end) + "Zadanie potrzebuje człowieka"
+    + (if $r != "" then ": **\($r)**" else "" end)
+    + ".\n\nCo dalej: `ai:queued` (nowy run), `ai:triage` (nowa specyfikacja), `ai:backlog` (odłożyć) albo zamknięcie zadania."
+    + " Gdy pull request jest otwarty i blokada usunięta (np. konflikt), wystarczy `@ai fix` na PR.")}')"
+  code="$(gapi_post "repos/${repo}/issues/${n}/comments" "$body" "$STATE/out.json")"
+  [ "$code" = 201 ] || echo "mirror: could not comment needs-human on ${task} (HTTP ${code})" >&2
+  [ -n "$who" ] || return 0
+  jq -e --arg w "$who" '(.assignees // []) | index($w) != null' "$3" >/dev/null 2>&1 && return 0
+  code="$(gapi_post "repos/${repo}/issues/${n}/assignees" "$(jq -cn --arg w "$who" '{assignees: [$w]}')" "$STATE/out.json")"
+  [ "$code" = 201 ] || echo "mirror: could not assign ${who} to ${task} (HTTP ${code})" >&2
+  return 0
+}

@@ -20,6 +20,10 @@ spec:
     - name: max-open
       type: string
       default: "3"
+    - name: actor
+      type: string
+      default: ""
+      description: Who asked (requirements-scan checked write); written as a hidden marker into every task issue (#76).
   workspaces:
     - name: work
       mountPath: /workspace
@@ -58,6 +62,8 @@ spec:
           value: $(params.mode)
         - name: MAX_OPEN
           value: $(params.max-open)
+        - name: ACTOR
+          value: $(params.actor)
         - name: HOME
           value: /tmp
       script: |
@@ -67,6 +73,11 @@ spec:
 
         GH_TOKEN="$(bash /config/gh-app-token.sh)"
         export GH_TOKEN
+
+        # The task issues run as the person who asked (#76): no write, no issues
+        if ! actor_can_write "$ACTOR"; then
+          echo "The actor '${ACTOR}' has no write access to ${REPO_FULL_NAME}: no task issues are created."; exit 1
+        fi
 
         st="$(req_state "$ISSUE_NUMBER")"
         comment_id="$(jq .comment_id <<<"$st")"
@@ -144,7 +155,7 @@ spec:
           title="$(jq -r .title <<<"$task")"
           deps="$(jq -r --argjson c "$children" '.depends_on | map(. as $d | "#" + ($c | map(select(.id == $d)) | first | .number | tostring)) | join(", ")' <<<"$task")"
           {
-            printf '<!-- requirements:%s:%s -->\n\n' "$ISSUE_NUMBER" "$id"
+            printf '<!-- requirements:%s:%s -->\n%s\n\n' "$ISSUE_NUMBER" "$id" "$(req_actor_marker "$ACTOR" "${REPO_FULL_NAME}#${ISSUE_NUMBER}")"
             jq -r .body <<<"$task"
             printf '\n\n---\nPart of #%s.' "$ISSUE_NUMBER"
             if [ -n "$deps" ]; then printf ' Depends on %s, already merged.' "$deps"; fi

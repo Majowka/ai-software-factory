@@ -10,3 +10,4 @@ configMapGenerator:
     files:
       - run-status.sh
       - render.jq
+      - usage-total.sh
