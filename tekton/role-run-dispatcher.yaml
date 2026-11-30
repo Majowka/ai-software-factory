@@ -42,3 +42,11 @@ rules:
     verbs:
       - list
       - delete
+  # State label as input (agents/reconcile/input.sh): ai:queued / ai:triage set by a person create the run the webhook
+  # would (TriggerTemplate new-issue / triage, read to render it)
+  - apiGroups:
+      - triggers.tekton.dev
+    resources:
+      - triggertemplates
+    verbs:
+      - get

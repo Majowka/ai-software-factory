@@ -10,6 +10,6 @@ data:
   cancel: enforce
   lease: observe
   mirror: observe
-  input: "off"
+  input: observe
   sync: "off"
-  wake: "off"
+  wake: observe

@@ -20,3 +20,4 @@ configMapGenerator:
       - mirror.sh
       - wake.sh
       - llm-block.sh
+      - input.sh

@@ -411,6 +411,11 @@ spec:
               value: /shared/closed-tasks.txt
             - name: TASK_OF_FILE
               value: /shared/task-of.txt
+            # Entering ai:needs-human assigns this person (mirror.sh) and the daily digest mentions them
+            - name: NEEDS_HUMAN_ASSIGNEE
+              value: kamcio2603
+            - name: NEEDS_HUMAN_DIGEST_ISSUE
+              value: Majowka/ai-software-factory#85
             - name: HOME
               value: /tmp
             - name: NAMESPACE

@@ -197,6 +197,17 @@ pr_task() {
   esac
 }
 
+# backlog_load OUT: "<task> <time>" of the tasks a person put back to ai:backlog (Lease ai-factory/human, input.sh;
+# switch input enforce): runs requested up to then are stopped like those of a closed task. Empty on an error.
+backlog_load() {
+  : > "$1"
+  [ "$(mode input)" = enforce ] || return 0
+  [ "$(kapi GET "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases?labelSelector=ai-factory%2Ftask-lease%3Dtrue" "$STATE/bl.json")" = 200 ] || return 0
+  jq -r '.items[] | .metadata.annotations as $a | (($a["ai-factory/human"] // "") | split(" ")) as $h
+    | select($h[0] == "ai:backlog" and ($a["ai-factory/task"] // "") != "" and (($h[1] // "") | test("^[0-9]+$")))
+    | "\($a["ai-factory/task"]) \($h[1] | tonumber | todate)"' "$STATE/bl.json" > "$1" 2>/dev/null || : > "$1"
+}
+
 # reconcile_tick: one round. Writes CLOSED_FILE and TASK_OF_FILE and stops the runs of closed tasks.
 reconcile_tick() {
   local now key st closed_at name pending cancelling code task cancel
@@ -206,8 +217,10 @@ reconcile_tick() {
   gh_token || { echo "could not mint a GitHub token" >&2; return 1; }
   touch "$CLOSED_FILE" "$TASK_OF_FILE"
   : > "$STATE/closed.new"; : > "$STATE/taskof.new"
+  backlog_load "$STATE/backlog.txt"
   while read -r key; do
     [ -n "$key" ] || continue
+    task=""
     st="$(task_state "$key")"
     # Refused by GitHub: stop here, keep the files as they were
     [ -s "$BACKOFF_FILE" ] && [ "$(cat "$BACKOFF_FILE")" -gt "$(date +%s)" ] && return 1
@@ -225,8 +238,12 @@ reconcile_tick() {
       if [ -n "$task" ]; then echo "${key} ${task}" >> "$STATE/taskof.new"
       else awk -v k="$key" '$1 == k' "$TASK_OF_FILE" >> "$STATE/taskof.new"; fi
     fi
-    [ "${st%% *}" = closed ] || continue
-    closed_at="${st#closed }"
+    if [ "${st%% *}" = closed ]; then closed_at="${st#closed }"
+    else
+      # Put back to ai:backlog by a person (input.sh): stopped like a close at that moment
+      closed_at="$(awk -v k="${task:-$key}" '$1 == k { print $2 }' "$STATE/backlog.txt")"
+      [ -n "$closed_at" ] || continue
+    fi
     echo "${key} ${closed_at}" >> "$STATE/closed.new"
     # Runs of this task requested before it was closed and still waiting or working
     jq -r --arg k "$key" --arg c "$closed_at" \
@@ -244,7 +261,7 @@ reconcile_tick() {
           code="$(kapi DELETE "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns/${name}" "$STATE/out.json" \
             -H 'Content-Type: application/json' --data "{\"preconditions\":{\"resourceVersion\":\"${rv}\"}}")"
           case "$code" in
-            200|202) echo "$(date -u +%FT%TZ) deleted waiting run ${name}: ${key} was closed at ${closed_at}" ;;
+            200|202) echo "$(date -u +%FT%TZ) deleted waiting run ${name}: ${key} was closed (or put to backlog) at ${closed_at}" ;;
             404) ;;
             409) echo "$(date -u +%FT%TZ) ${name} changed (started?) before it could be deleted: next round" ;;
             *) echo "could not delete ${name} (HTTP ${code}): $(jq -r '.message // .' "$STATE/out.json" 2>/dev/null)" >&2 ;;
@@ -253,7 +270,7 @@ reconcile_tick() {
           code="$(kapi PATCH "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns/${name}" "$STATE/out.json" \
             -H 'Content-Type: application/merge-patch+json' --data '{"spec":{"status":"CancelledRunFinally"}}')"
           case "$code" in
-            200) echo "$(date -u +%FT%TZ) cancelled run ${name}: ${key} was closed at ${closed_at}" ;;
+            200) echo "$(date -u +%FT%TZ) cancelled run ${name}: ${key} was closed (or put to backlog) at ${closed_at}" ;;
             404) ;;
             *) echo "could not cancel ${name} (HTTP ${code}): $(jq -r '.message // .' "$STATE/out.json" 2>/dev/null)" >&2 ;;
           esac
@@ -349,6 +366,8 @@ source "$RDIR/mirror.sh"
 
 # wake_check / wake_sleep: wake-ups from webhook events (switch wake)
 source "$RDIR/wake.sh"
+# input_tick: ai:queued / ai:triage / ai:backlog set by people (switch input)
+source "$RDIR/input.sh"
 
 # heartbeat OK TICK_SECONDS: Lease HEARTBEAT_LEASE with the last tick, the last complete one (OK = 0), the remaining
 # GitHub rate limit, the writes of the last hour, the tick's duration and the switches (read by monitoring)
@@ -383,6 +402,8 @@ while :; do
     echo "$(date -u +%FT%TZ) configuration changed, restarting"; exec bash "$DIR/reconcile.sh"
   fi
   start="$(date +%s)"
+  # People first: a backlog stops in the reconcile round right after it
+  input_tick
   reconcile_tick; rc=$?
   # Kubernetes only, also while GitHub asks to wait
   quota_tick

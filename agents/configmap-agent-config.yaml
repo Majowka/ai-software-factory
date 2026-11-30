@@ -184,6 +184,11 @@ data:
     LLM_SLOTS_OPENCODE=8
     # Claude Max 5x: the limit is usage per 5 h window, not parallel calls; Claude falls back to OpenCode when it hits it.
     LLM_SLOTS_CLAUDE=3
+    # The subscription is shared with people: no task calls Claude while its 5-hour window is at CLAUDE_MAX_5H_PCT % or
+    # the week at CLAUDE_MAX_7D_PCT % (read from Claude Code's usage warnings; Lease llm-block-claude until the reset).
+    # Its tasks go to OpenCode meanwhile.
+    CLAUDE_MAX_5H_PCT=50
+    CLAUDE_MAX_7D_PCT=70
     # On HTTP 429 / overload from the provider: how many times a task runs again, and the first wait in seconds (doubles)
     LLM_RATE_RETRIES=4
     LLM_RATE_BACKOFF=30
@@ -452,10 +457,47 @@ data:
         echo "OpenCode usage limit used up: no task calls it until $(date -u -d "@${until_ts}" '+%F %H:%M UTC')" | tee -a "$log"
       fi
     }
+    # claude_usage FILE: Claude Code's usage warnings ("You've used 62% of your session limit · resets 3pm",
+    # "... of your weekly limit · resets Dec 2, 10am") against CLAUDE_MAX_5H_PCT (50) and CLAUDE_MAX_7D_PCT (70): at or
+    # above it, the usage is reported as used up until the reset (llm_block_set claude; an unknown reset: the window's
+    # length, 5 h or 24 h), so no task calls Claude before it. The reading goes to the run note (usage-claude-5h / -7d).
+    claude_usage() {
+      local line pct win max reset until_ts now_ts
+      now_ts="$(date +%s)"
+      while IFS= read -r line; do
+        pct="$(sed -nE 's/.*used ([0-9]{1,3}) ?% of (your )?(the )?(session|5-hour|weekly|week).*/\1/Ip' <<<"$line")"
+        [ -n "$pct" ] || continue
+        if grep -qiE '% of (your )?(the )?(session|5-hour)' <<<"$line"; then win=5h; max="$(pick CLAUDE_MAX_5H_PCT 50)"
+        else win=7d; max="$(pick CLAUDE_MAX_7D_PCT 70)"; fi
+        reset="$(sed -nE 's/.*resets? (at |on )?([^·()]+).*/\2/Ip' <<<"$line" | sed -E 's/ *\([^)]*\)//; s/[[:space:].]+$//')"
+        until_ts=""
+        [ -n "$reset" ] && until_ts="$(date -u -d "$reset" +%s 2>/dev/null)"
+        # A clock time already past today is tomorrow's; nothing readable: the window's length
+        if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -le "$now_ts" ]; then until_ts=$(( until_ts + 86400 )); fi
+        if ! [[ "$until_ts" =~ ^[0-9]+$ ]] || [ "$until_ts" -gt $(( now_ts + 8 * 86400 )) ]; then
+          if [ "$win" = 5h ]; then until_ts=$(( now_ts + 18000 )); else until_ts=$(( now_ts + 86400 )); fi
+        fi
+        run_note "usage-claude-${win}" "${pct} ${until_ts}"
+        echo "Claude usage: ${pct}% of the ${win} window (threshold ${max}%), resets $(date -u -d "@${until_ts}" '+%F %H:%M UTC')" | tee -a "$log"
+        if [ "$pct" -ge "$max" ] 2>/dev/null; then
+          llm_block_set claude "$until_ts" "Claude: ${pct}% okna ${win} (próg ${max}%)"
+          echo "Claude usage threshold reached: no task calls Claude until $(date -u -d "@${until_ts}" '+%F %H:%M UTC')" | tee -a "$log"
+        fi
+      done < <(grep -oiE "used [0-9]{1,3} ?% of (your )?(the )?(session|5-hour|weekly|week)[^\"]{0,80}" "$1" 2>/dev/null | sort -u)
+    }
     run_claude() { # $1: note for the header. Sets claude_limited when Claude Code hit its limit or was refused.
-      local model out raw err
+      local model out raw err until_ts now_ts
       claude_limited=""
       model="$(pick CLAUDE_MODEL sonnet)"
+      # The subscription is shared with people (Claude Max): above CLAUDE_MAX_5H_PCT of the 5-hour window or
+      # CLAUDE_MAX_7D_PCT of the week (claude_usage, Lease llm-block-claude) no task calls Claude before the reset
+      until_ts="$(llm_block_until claude)"; now_ts="$(date +%s)"
+      if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -gt "$now_ts" ]; then
+        echo "=== ${task}: Claude usage threshold reached until $(date -u -d "@${until_ts}" '+%F %H:%M UTC'): not calling it ===" | tee -a "$log"
+        run_note activity "${t_note}: Claude czeka na limit do $(date -u -d "@${until_ts}" '+%F %H:%M UTC')"
+        claude_limited="usage threshold until $(date -u -d "@${until_ts}" +%FT%TZ)"; rc=75; used="claude (usage threshold)"; ran+=("$used")
+        return
+      fi
       llm_slot_acquire claude "$log"
       echo "=== ${task}: claude ${model}${bug:+ (bug)}${1:+ $1} ===" | tee -a "$log"
       run_note activity "" "engine-${t_note}" "claude ${model}${1:+ $1}" "calls-${t_note}" "$calls"
@@ -479,6 +521,7 @@ data:
       rm -f "$raw" "$err"
       classify_failure "$out"
       llm_slot_release
+      claude_usage "$out"
       used="claude ${model}"; ran+=("$used")
       # Usage / rate limit of the subscription, overloaded API, refused token
       limit_re='usage limit|rate[ _-]?limit|limit reached|hit your limit|limit will reset|API Error: (401|403|429|529)|overloaded|authentication_error|invalid (api key|bearer token)|OAuth token (has )?(expired|revoked)|credit balance'

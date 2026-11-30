@@ -608,4 +608,156 @@ wake_check; rc=$?
 [ "$rc" = 1 ] && [ "$(grep -c '^DELETE' "$w/k8s.log")" = 1 ] && grep -q "configmaps/wake-0c" "$w/k8s.log" && [ ! -s "$w/gh.log" ] \
   && ok "wake off: only wake-ups older than 10 minutes are deleted, GitHub is not asked" || bad "wake off: $(cat "$w/k8s.log") $(cat "$w/gh.log")"
 
+
+# ------------------------------------------------------------------------------------------- input.sh (#61)
+# Mirror rules with a person's state and the accepted description
+while IFS=';' read -r facts expect name; do
+  [ -n "$facts" ] || continue
+  got="$(want "$facts")"
+  [ "$got" = "$expect" ] && ok "mirror rule: $name" || bad "mirror rule $name: got '$got', want '$expect'"
+done <<EOF2
+{human: {label: "ai:backlog", at: 1}, active: true};ai:backlog|;a person's backlog wins over an active run (it is being stopped)
+{human: {label: "ai:backlog", at: 1}, pending: true};ai:backlog|;backlog wins over a waiting run
+{human: {label: "ai:backlog", at: 1}, outcome: {status: "failed", resume_after: ($now + 300 | todate)}};ai:backlog|;backlog wins over a scheduled resume
+{human: {label: "ai:queued", at: 1}, outcome: {status: "failed", failure_class: "x"}};ai:queued|;a person's queued wins over an old failure
+{human: {label: "ai:triage", at: 1}, pr: {state: "closed", merged: false, auto_merge: false}};ai:triage|;a person's triage wins over a closed PR
+{human: {label: "ai:queued", at: 1}, active: true};ai:working|;queued followed by its run -> working
+{accepted: "aaa", issue: {sha: "bbb"}, outcome: {status: "succeeded"}, pr: {state: "open", merged: false, auto_merge: false}};ai:triage|opis zmieniony;description changed after acceptance -> triage
+{accepted: "aaa", issue: {sha: "aaa"}, outcome: {status: "succeeded"}, pr: {state: "open", merged: false, auto_merge: false}};ai:review|;description as accepted -> the bot's state
+{accepted: "aaa", issue: {sha: "bbb"}, active: true};ai:working|;a changed description does not interrupt a working run
+EOF2
+# mirror_tasks: a person's state is done once a run of the task is requested after it
+hat=$(( $(date +%s) - 100 ))
+printf '%s\n' "{\"key\":\"o/r#95\",\"outcome\":\"\",\"mirror\":\"\",\"intent\":\"\",\"human\":\"ai:queued ${hat} kamil\",\"accepted\":\"s1\"}" \
+  "{\"key\":\"o/r#96\",\"outcome\":\"\",\"mirror\":\"\",\"intent\":\"\",\"human\":\"ai:backlog ${hat} kamil\",\"accepted\":\"\"}" > "$w/ml.jsonl"
+{ jq -cn --arg c "$(date -u -d "@$((hat + 5))" +%FT%TZ)" '{name: "issue-agent-1-qa", key: "o/r#95", pending: true, done: null, created: $c, requested: $c}'
+  jq -cn --arg c "$(date -u -d "@$((hat - 50))" +%FT%TZ)" '{name: "issue-agent-2", key: "o/r#96", pending: false, done: null, created: $c, requested: $c}'; } > "$w/mr.jsonl"
+: > "$TASK_OF_FILE"
+mt="$(mirror_tasks "$w/ml.jsonl" "$w/mr.jsonl")"
+[ "$(jq -r 'select(.task == "o/r#95") | "\(.human.label) \(.human_done) \(.accepted)"' <<<"$mt")" = "ai:queued true s1" ] \
+  && [ "$(jq -r 'select(.task == "o/r#96") | "\(.human.label) \(.human_done)"' <<<"$mt")" = "ai:backlog false" ] \
+  && ok "mirror: a person's state holds until a run is requested after it" || bad "mirror_tasks human: $mt"
+
+# needs-human: a new comment with a marker and the assignment
+: > "$w/gh.log"; NEEDS_HUMAN_ASSIGNEE=kamcio2603; BUDGET_FILE="$w/nh.log"; : > "$BUDGET_FILE"; rm -f "$BACKOFF_FILE"
+gapi_post() { printf 'post %s %s\n' "$1" "$2" >> "$w/gh.log"; echo 201; }
+echo '{"assignees":[]}' > "$w/i.json"
+mirror_needs_human o/r#97 "błąd: quota" "$w/i.json"
+grep -q 'post repos/o/r/issues/97/comments .*<!-- ai-factory:needs-human [0-9]* -->.*@kamcio2603 Zadanie potrzebuje człowieka: \*\*błąd: quota\*\*' "$w/gh.log" \
+  && grep -q 'post repos/o/r/issues/97/assignees {"assignees":\["kamcio2603"\]}' "$w/gh.log" \
+  && ok "needs-human: entering it posts a new comment with a marker and assigns the person" || bad "needs-human: $(cat "$w/gh.log")"
+: > "$w/gh.log"; echo '{"assignees":["kamcio2603"]}' > "$w/i.json"
+mirror_needs_human o/r#97 "pytania" "$w/i.json"
+[ "$(grep -c comments "$w/gh.log")" = 1 ] && ! grep -q assignees "$w/gh.log" && ok "needs-human: an assigned person is not assigned again" || bad "needs-human again: $(cat "$w/gh.log")"
+
+# Daily digest of ai:needs-human
+printf '%s\n' '{"key":"o/r#97","mirror":"ai:needs-human błąd: quota"}' '{"key":"o/r#98","mirror":"ai:review"}' '{"key":"o/r#99","mirror":"ai:needs-human pytania"}' > "$w/dg.jsonl"
+: > "$w/gh.log"; : > "$w/k8s.log"; rm -f "$STATE_DIR/digest.date"; echo '{}' > "$STATE_DIR/hb.json"
+kapi() { echo "$1 $2 $*" >> "$w/k8s.log"; echo '{}' > "$3"; echo 200; }
+NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 mirror_digest "$w/dg.jsonl" > /dev/null
+NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 mirror_digest "$w/dg.jsonl" > /dev/null
+[ "$(grep -c 'post repos/o/r/issues/1/comments' "$w/gh.log")" = 1 ] && grep -q '@kamcio2603 Do mnie.*- o/r#97: błąd: quota\\n- o/r#99: pytania' "$w/gh.log" \
+  && ! grep -q 'o/r#98' "$w/gh.log" && grep -q 'digest-date' "$w/k8s.log" \
+  && ok "digest: once a day, the tasks in ai:needs-human with their reason" || bad "digest: $(cat "$w/gh.log") $(cat "$w/k8s.log")"
+
+# input_tick: labeled deliveries from the wake log
+python3 -c 'import json,sys,yaml; [print(json.dumps(yaml.safe_load(open(f)))) for f in sys.argv[1:]]' \
+  "$repo_root/tekton/triggertemplate-new-issue.yaml" > "$w/tt-new-issue.json"
+python3 -c 'import json,sys,yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))' "$repo_root/tekton/triggertemplate-triage.yaml" > "$w/tt-triage.json"
+wl() { jq -cn --arg d "$1" --arg e "$2" --arg t "$3" --arg a "$4" --arg ty "$5" --arg l "$6" --arg at "$(date -u +%FT%TZ)" \
+  '{delivery: $d, event: $e, action: (if $e == "issues" and $l == "" then "closed" else "labeled" end), at: $at, task: $t, actor: $a, actor_type: $ty, label: (if $l == "" then null else $l end)}'; }
+D() { printf '%08x-0000-4000-8000-%012x' "$1" "$1"; }
+WAKE_LOG="$w/input-wakes.jsonl"; MIRROR_ECHO_FILE="$w/in-echo.log"; printf 'o/r#85 ai:queued %s\n' "$(date +%s)" > "$MIRROR_ECHO_FILE"
+{ wl "$(D 1)" issues o/r#80 kamil User ai:queued
+  wl "$(D 2)" issues o/r#81 kamil User ai:triage
+  wl "$(D 3)" issues o/r#82 eve User ai:queued
+  wl "$(D 4)" issues o/r#83 renovate Bot ai:queued
+  wl "$(D 5)" issues o/r#84 kamil User ai:working
+  wl "$(D 6)" issues o/r#85 kamil User ai:queued
+  wl "$(D 7)" issues o/r#86 kamil User ai:backlog
+  wl "$(D 8)" issues o/r#87 kamil User ai:queued
+  wl "$(D 9)" issues o/r#88 kamil User ""; } > "$WAKE_LOG"
+jq -n '{items: [{metadata: {name: "issue-agent-87", creationTimestamp: "2026-11-30T00:00:00Z", resourceVersion: "1"},
+  spec: {params: [{name: "repo-full-name", value: "o/r"}, {name: "issue", value: "87"}]}, status: {}}], metadata: {}}' > "$w/in-runs.json"
+kapi() { echo "$1 $2" >> "$w/k8s.log"
+  case "$1 $2" in
+    "GET "*triggertemplates/new-issue) cp "$w/tt-new-issue.json" "$3"; echo 200 ;;
+    "GET "*triggertemplates/triage) cp "$w/tt-triage.json" "$3"; echo 200 ;;
+    "GET "*pipelineruns*) cp "$w/in-runs.json" "$3"; echo 200 ;;
+    "POST "*pipelineruns) shift 3; while [ $# -gt 0 ]; do [ "$1" = --data ] && cat "${2#@}" >> "$w/created.jsonl" && echo >> "$w/created.jsonl"; shift; done
+      echo '{}' > "$w/k8s-out"; echo 201 ;;
+    *) echo '{}' > "$3"; echo 200 ;;
+  esac; }
+gapi_get() { echo "get $1" >> "$w/gh.log"
+  case "$1" in
+    */collaborators/kamil/permission) echo '{"permission":"admin"}' > "$3"; echo 200 ;;
+    */collaborators/eve/permission) echo '{"permission":"read"}' > "$3"; echo 200 ;;
+    repos/o/r/issues/*) jq -n --arg n "${1##*/}" '{id: (1000 + ($n | tonumber)), number: ($n | tonumber), title: "T\($n)", body: "B", state: "open"}' > "$3"; echo 200 ;;
+    repos/o/r) echo '{"default_branch":"main"}' > "$3"; echo 200 ;;
+    *) echo 404 ;;
+  esac; }
+gapi_req() { echo "req $1 $2" >> "$w/gh.log"; echo 200; }
+gapi_post() { printf 'post %s %s\n' "$1" "$2" >> "$w/gh.log"; echo 201; }
+tl_write() { echo "tl $*" >> "$w/tl.log"; return 0; }
+BUDGET_FILE="$w/in-budget.log"; : > "$BUDGET_FILE"; rm -f "$BACKOFF_FILE" "$STATE_DIR/input.offset" "$STATE_DIR/input.seen" "$STATE_DIR"/perm-*
+: > "$w/k8s.log"; : > "$w/gh.log"; : > "$w/tl.log"; : > "$w/created.jsonl"
+echo observe > "$MODE_DIR/input"
+out="$(input_tick 2>&1)"
+[ ! -s "$w/created.jsonl" ] && ! grep -q '^req\|^post' "$w/gh.log" && [ ! -s "$w/tl.log" ] && echo "$out" | grep -q "observe: input: o/r#80 ai:queued by kamil: would act" \
+  && echo "$out" | grep -q "observe: input: would take ai:queued off o/r#82: eve has no write" \
+  && ok "input observe: logs the decisions, writes nothing" || bad "input observe: $out $(cat "$w/gh.log")"
+rm -f "$STATE_DIR/input.offset" "$STATE_DIR/input.seen"; : > "$w/gh.log"
+echo enforce > "$MODE_DIR/input"
+out="$(input_tick 2>&1)"
+n80="$(jq -r 'select(.spec.pipelineRef.name == "issue-agent") | .metadata.name' "$w/created.jsonl")"
+[ "$(jq -s 'map(select(.spec.pipelineRef.name == "issue-agent")) | length' "$w/created.jsonl")" = 1 ] && [ "$n80" = "issue-agent-1080-q0000000100" ] \
+  && [ "$(jq -r 'select(.spec.pipelineRef.name == "issue-agent") | .spec.params | from_entries | "\(.issue) \(.["issue-author"]) \(.["base-branch"]) \(.["repo-full-name"])"' "$w/created.jsonl")" = "80 kamil main o/r" ] \
+  && [ "$(jq -r 'select(.spec.pipelineRef.name == "issue-agent") | "\(.spec.status) \(.metadata.annotations["ai-factory/actor"]) \(.metadata.annotations["ai-factory/delivery"])"' "$w/created.jsonl")" = "PipelineRunPending kamil $(D 1)" ] \
+  && ok "input: ai:queued by a person with write starts exactly one waiting issue-agent run (actor in the run)" || bad "input queued: $(cat "$w/created.jsonl") $out"
+[ "$(jq -s 'map(select(.spec.pipelineRef.name == "triage-agent")) | length' "$w/created.jsonl")" = 1 ] \
+  && [ "$(jq -r 'select(.spec.pipelineRef.name == "triage-agent") | .spec.params | from_entries | "\(.issue) \(.["event-type"]) \(.["comment-author"])"' "$w/created.jsonl")" = "81 label kamil" ] \
+  && ok "input: ai:triage by a person with write starts exactly one triage run" || bad "input triage: $(cat "$w/created.jsonl")"
+grep -q 'req DELETE repos/o/r/issues/82/labels/ai%3Aqueued' "$w/gh.log" && grep -q 'post repos/o/r/issues/82/comments .*@eve.*prawo zapisu' "$w/gh.log" \
+  && ok "input: ai:queued without write is taken off again with a comment, nothing starts" || bad "input no write: $(cat "$w/gh.log")"
+! grep -q 'issues/83\|issues/85' "$w/gh.log" && ! grep -q 'o/r#83\|o/r#85' "$w/tl.log" && echo "$out" | grep -q "o/r#83 ai:queued by renovate (Bot): not a person" \
+  && ok "input: a bot's label and the factory's own label write (echo) start nothing" || bad "input bot/echo: $out $(cat "$w/gh.log")"
+grep -q 'req DELETE repos/o/r/issues/84/labels/ai%3Aworking' "$w/gh.log" && grep -q 'post repos/o/r/issues/84/comments .*ten stan ustawia fabryka' "$w/gh.log" \
+  && ok "input: a bot-owned state set by a person is reverted with a comment" || bad "input bot-owned: $(cat "$w/gh.log")"
+grep -q 'tl o/r#86 .metadata.annotations\["ai-factory/human"\] = $h --arg h ai:backlog [0-9]* kamil' "$w/tl.log" \
+  && grep -q 'tl o/r#80 .metadata.annotations\["ai-factory/accepted-sha"\]' "$w/tl.log" \
+  && ok "input: the person's state goes to the task Lease, ai:queued records the accepted description" || bad "input lease: $(cat "$w/tl.log")"
+echo "$out" | grep -q "o/r#87 ai:queued: a run of it waits or works, no new run" && ! jq -e 'select(.spec.params | from_entries | .issue == "87")' "$w/created.jsonl" >/dev/null \
+  && ok "input: ai:queued while a run of the task works starts no second run" || bad "input busy: $out"
+[ "$(jq -s length "$w/created.jsonl")" = 2 ] && ok "input: exactly two runs from nine deliveries" || bad "input runs: $(cat "$w/created.jsonl")"
+: > "$w/created.jsonl"; : > "$w/gh.log"
+input_tick > /dev/null 2>&1
+[ ! -s "$w/created.jsonl" ] && [ ! -s "$w/gh.log" ] && ok "input: a delivery is handled once" || bad "input twice: $(cat "$w/created.jsonl")"
+wl "$(D 10)" issues o/r#89 kamil User ai:queued >> "$WAKE_LOG"; echo off > "$MODE_DIR/input"
+input_tick > /dev/null 2>&1; echo enforce > "$MODE_DIR/input"; input_tick > /dev/null 2>&1
+[ ! -s "$w/created.jsonl" ] && ok "input off: deliveries meanwhile are skipped, not replayed later" || bad "input off replayed: $(cat "$w/created.jsonl")"
+
+# Backlog: reconcile_tick stops the runs requested up to it, like a close
+BT="$(now_iso -100)"
+{ run issue-agent-run-ba o/r#90 "$(now_iso -3600)" true "" ""
+  run issue-agent-run-bb o/r#90 "$(now_iso -3600)" false "" ""
+  run issue-agent-run-bc o/r#90 "$(now_iso -10)" true "" ""
+  run issue-agent-run-bd o/r#91 "$(now_iso -3600)" false "" ""; } | jq -s '{items: ., metadata: {}}' > "$w/b-runs.json"
+kapi() { echo "$1 $2" >> "$w/k8s.log"
+  case "$1 $2" in
+    "GET "*leases*) jq -n --arg h "ai:backlog $(date -d "$BT" +%s) kamil" '{items: [{metadata: {annotations: {"ai-factory/task": "o/r#90", "ai-factory/human": $h}}},
+      {metadata: {annotations: {"ai-factory/task": "o/r#91", "ai-factory/human": "ai:queued 1 kamil"}}}]}' > "$3"; echo 200 ;;
+    "GET "*pipelineruns*) cp "$w/b-runs.json" "$3"; echo 200 ;;
+    *) echo '{}' > "$3"; echo 200 ;;
+  esac; }
+gapi_get() { printf 'HTTP/2 200\r\n\r\n' > "$4"; echo '{"state":"open"}' > "$3"; echo 200; }
+rm -rf "$STATE_DIR/cache"; mkdir -p "$STATE_DIR/cache"; : > "$w/k8s.log"
+reconcile_tick > "$w/b.out" 2>&1
+grep -q 'DELETE .*/pipelineruns/issue-agent-run-ba' "$w/k8s.log" && grep -q 'PATCH .*/pipelineruns/issue-agent-run-bb' "$w/k8s.log" \
+  && ! grep -q 'run-bc\|run-bd' "$w/k8s.log" && grep -q "^o/r#90 $BT" "$CLOSED_FILE" \
+  && ok "backlog: runs requested before it are deleted / cancelled at once, a later run and other tasks are left alone" || bad "backlog: $(cat "$w/k8s.log") $(cat "$w/b.out")"
+echo observe > "$MODE_DIR/input"; : > "$w/k8s.log"
+reconcile_tick > /dev/null 2>&1
+! grep -q 'DELETE .*pipelineruns\|PATCH .*pipelineruns' "$w/k8s.log" && ok "backlog: only with switch input enforce" || bad "backlog observe: $(cat "$w/k8s.log")"
+rm -f "$MODE_DIR/input"
+
 exit "$fail"

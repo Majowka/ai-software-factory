@@ -799,7 +799,7 @@ budget; `enforce` applies both.
 **Switches, heartbeat, write budget.** ConfigMap `reconcile-mode` (`agents/reconcile/reconcile-mode.yaml`, mounted
 into both containers, read on every tick, so a change needs no restart) has one switch per feature of the task
 reconciler: `cancel` (stop runs of closed tasks, default `enforce`), `lease` (one run per task, `observe`), `mirror`,
-`input`, `sync`, `wake` (later steps, `off`). Each is `off`, `observe` (logs the decision of `enforce`, writes nothing) or
+`input` and `wake` (`observe`), `sync` (`off`). Each is `off`, `observe` (logs the decision of `enforce`, writes nothing) or
 `enforce`; rollback of a step = its switch to `off`. Every tick `reconcile` updates Lease `reconcile-heartbeat`:
 `ai-factory/last-tick`, `last-ok` (the last complete tick), `rate-remaining`, `writes-last-hour`, `tick-seconds` and
 the switches. Every GitHub write of the reconciler goes through one budget (`agents/reconcile/gh-budget.sh`, counter on
@@ -811,8 +811,12 @@ points remain.
 every task's issue and its pull request (`agents/reconcile/mirror.sh`): `ai:working` (a run waits or works, or a resume
 is due), `ai:queued` (a run waits for an engine's used-up limit), `ai:review` (open pull request), `ai:merge`
 (auto-merge on), `ai:done` (closed as completed or merged; not planned / duplicate: "anulowane"), `ai:needs-human`
-(questions, a failure without a resume, a cancelled run, or the pull request closed without a merge). The bot reads
-nothing from people yet. A transition is written only when the wanted label held for 30 s, as one GraphQL request with
+(questions, a failure without a resume, a cancelled run, or the pull request closed without a merge; entering it posts
+a new comment with a transition marker and assigns `NEEDS_HUMAN_ASSIGNEE`, and once a day a digest of these tasks goes
+to `NEEDS_HUMAN_DIGEST_ISSUE`). People own `ai:backlog`, `ai:triage` and `ai:queued`: a state a person set (input,
+below) wins until a run of the task is requested after it, and a description changed after `ai:queued` accepted it
+sends the task back to `ai:triage` ("opis zmieniony"). A transition is written only when the wanted label held for 30 s
+(`ai:backlog` and `ai:done` at once), as one GraphQL request with
 all its label mutations, within the write budget, after the intent went to the task Lease and the issue's labels were
 read again; its writes go to `/shared/mirror-echo.log` (for the input step). New tasks are adopted 20 a tick. `observe`
 logs each transition it would write.
@@ -824,6 +828,25 @@ delivery id. With the switch `wake` on, `reconcile` checks them every 5 s, delet
 the App's webhook deliveries (`/app/hook/deliveries`, App JWT): event, task and actor come from GitHub only, so a forged
 wake-up changes nothing. `enforce` starts the next tick at once; `observe` only logs. Wake-ups older than 10 minutes are
 deleted whatever the switch; the 60 s tick (conditional REST requests) covers anything missed.
+
+**State label as input.** With the switch `input` (`observe` first; needs `wake` on) `reconcile` acts on the `labeled`
+deliveries the wake-ups logged (`agents/reconcile/input.sh`), so the actor is GitHub's, never a ConfigMap's; a change
+seen only by polling starts nothing. People own `ai:backlog`, `ai:triage` and `ai:queued` (and closing):
+- `ai:queued` by someone with write on the task's repository: one waiting `issue-agent` run from TriggerTemplate
+  `new-issue` (the same run a new issue starts, `issue-author` = the actor, annotation `ai-factory/actor`), unless a run of
+  the task waits or works; the title and description hash is recorded as accepted (`ai-factory/accepted-sha`).
+- `ai:triage` by someone with write: one `triage-agent` run (TriggerTemplate `triage`, `event-type` `label`).
+- `ai:backlog` by someone with write: stop at once, no debounce: the task counts as closed at that moment (waiting runs
+  deleted, active ones cancelled, none started or resumed); a run requested later works again.
+- A bot-owned state set by a person is taken off again with a comment "ten stan ustawia fabryka"; someone without write:
+  taken off again with a comment. Bots and the factory's own writes (`/shared/mirror-echo.log`) are ignored.
+The person's state goes to the task Lease (`ai-factory/human`). `observe` logs each decision.
+
+**Claude usage threshold.** The Claude Max subscription is shared with people: when Claude Code warns that the 5-hour
+window is at `CLAUDE_MAX_5H_PCT` (50) % or the week at `CLAUDE_MAX_7D_PCT` (70) % (routing.env), `agent-run.sh` reports
+the engine used up until the reset (`llm-block-claude`), and no task calls Claude before it: its tasks go to OpenCode,
+the run status shows "Claude czeka na limit do <reset>". A run waits for an LLM slot only inside a started run whose
+engines can work (the dispatcher's gate above); the wait for a slot does not count against the engine's timeout.
 
 **Outcomes and reported limits.** `reconcile` writes the outcome of every finished run (status, pull request,
 questions, failure class, resume) to its task's Lease (annotation `ai-factory/outcome`) and then marks the run
