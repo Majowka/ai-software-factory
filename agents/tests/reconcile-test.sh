@@ -215,6 +215,11 @@ for k in o/r#91 o/r#93; do lease "$k" "" 0
   jq --arg t "$(now_iso -2678400)" '.spec.renewTime = $t | .metadata.annotations["ai-factory/mirror"] = "ai:needs-human błąd"' "$(lf "$k")" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf "$k")"; done
 lease o/r#90 "" 0; jq '.metadata.annotations["ai-factory/mirror"] = "ai:done"' "$(lf o/r#90)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#90)"
 lease o/r#92 "" 0; jq '.metadata.annotations["ai-factory/mirror"] = "ai:needs-human pytania"' "$(lf o/r#92)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#92)"
+# Not kept by the factory: never mirrored (o/r#96, 2 days idle: deleted; o/r#97, an hour: kept), a repository outside
+# FACTORY_REPOS (x/y#5, mirrored once, 2 days idle: deleted)
+lease o/r#96 "" 0; jq --arg t "$(now_iso -172800)" '.spec.renewTime = $t' "$(lf o/r#96)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#96)"
+lease o/r#97 "" 0; jq --arg t "$(now_iso -3600)" '.spec.renewTime = $t' "$(lf o/r#97)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#97)"
+lease x/y#5 "" 0; jq --arg t "$(now_iso -172800)" '.spec.renewTime = $t | .metadata.annotations["ai-factory/mirror"] = "ai:needs-human błąd"' "$(lf x/y#5)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf x/y#5)"
 mkdir -p "$w/d/tl"; echo "issue-agent-run-gone $(( $(date +%s) - 1000 ))" > "$w/d/tl/missing.txt"
 cat > "$w/d/stub.sh" <<'EOF'
 # curl stub: answers the dispatcher's API calls from files, logs "METHOD URL"
@@ -255,7 +260,7 @@ dispatch() { # OK_FILE content, switch lease, switch cancel
   echo "$1" > "$w/d/ok"; : > "$w/d/calls.log"; rm -f "$w/d/tmp/"*
   mkdir -p "$w/d/mode"; echo "${2:-enforce}" > "$w/d/mode/lease"; echo "${3:-enforce}" > "$w/d/mode/cancel"
   ( export D="$w/d" MAX_ACTIVE=20 POLL_SECONDS=0 RESUME_EVERY=1 NAMESPACE=ai-factory CLOSED_FILE="$w/d/closed.txt" OK_FILE="$w/d/ok" \
-      TASK_OF_FILE="$w/d/task-of.txt" TASK_LEASE_SH="$repo_root/agents/reconcile/task-lease.sh" TL_DIR="$w/d/tl" \
+      TASK_OF_FILE="$w/d/task-of.txt" TASK_LEASE_SH="$repo_root/agents/reconcile/task-lease.sh" TL_DIR="$w/d/tl" FACTORY_REPOS="o/r" \
       MODE_DIR="$w/d/mode" MODE_SH="$repo_root/agents/reconcile/mode.sh" ROUTING_ENV="$w/d/routing.env"
     cd "$w/d" && bash -c "source '$w/d/stub.sh'; $(sed "s#/tmp/#$w/d/tmp/#g; s#/var/run/secrets/kubernetes.io/serviceaccount#$w/sa#" "$w/dispatch.sh")" > "$w/d/out.log" 2>&1 ) || true
   # The same pod's reconcile container resumes failed runs after a complete tick (resume.sh): only while reconcile works
@@ -309,6 +314,8 @@ started pr-comment-agent-run-z && [ "$(holder o/r#23)" = pr-comment-agent-run-z 
   && ok "lease: a run started before the Leases takes its task's Lease, the next run waits" || bad "adopt: $(holder o/r#25)"
 [ "$(jq -r '.metadata.annotations["ai-factory/resumes"]' "$(lf o/r#10)")" = 1 ] \
   && ok "lease: a resume is counted on its task" || bad "resume not counted"
+[ ! -f "$(lf o/r#96)" ] && [ -f "$(lf o/r#97)" ] && [ ! -f "$(lf x/y#5)" ] \
+  && ok "lease: a task the factory does not keep (never mirrored, or outside FACTORY_REPOS) goes after a day idle" || bad "lease untracked GC"
 [ ! -f "$(lf o/r#91)" ] && [ -f "$(lf o/r#93)" ] && [ -f "$(lf o/r#90)" ] \
   && ok "lease: a PR's own Lease follows its owner task: deleted when the owner is done, kept while it needs a person" || bad "lease of a PR of another task"
 [ ! -f "$(lf o/r#27)" ] && [ -f "$(lf o/r#26)" ] && [ -f "$(lf o/r#28)" ] && [ -f "$(lf o/r#29)" ] \

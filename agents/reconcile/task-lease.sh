@@ -15,6 +15,9 @@
 # Needs api METHOD PATH OUTFILE [curl args] (prints the HTTP code) and NAMESPACE.
 
 TASK_LEASE_IDLE_SECONDS="${TASK_LEASE_IDLE_SECONDS:-2592000}"
+# A Lease of a task the factory does not keep (no ai-factory/mirror: never mirrored, e.g. no-auto-dispatch; or a
+# repository outside FACTORY_REPOS, which the reconcile token cannot read) goes after a day idle without runs
+TASK_LEASE_UNTRACKED_SECONDS="${TASK_LEASE_UNTRACKED_SECONDS:-86400}"
 TL_DIR="${TL_DIR:-/tmp/task-lease}"
 mkdir -p "$TL_DIR"
 tl_path() { echo "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases"; }
@@ -130,7 +133,8 @@ task_leases_tidy() {
   touch "$TL_DIR/missing.txt"; : > "$TL_DIR/missing.new"
   jq -rn --slurpfile l "$leases" --slurpfile r "$runs" --argjson now "$now" \
     --argjson idle "$TASK_LEASE_IDLE_SECONDS" --argjson stale "$TASK_LEASE_STALE_SECONDS" \
-    --rawfile m <(cat "${TASK_OF_FILE:-/dev/null}" 2>/dev/null || true) '
+    --rawfile m <(cat "${TASK_OF_FILE:-/dev/null}" 2>/dev/null || true) \
+    --argjson untracked "$TASK_LEASE_UNTRACKED_SECONDS" --arg repos "${FACTORY_REPOS:-}" '
     ($r | map({key: .name, value: .}) | from_entries) as $byname
     # A pull request mapped to another task (Resolves / Closes, TASK_OF_FILE) has a Lease of its own from an older run
     # only; that task decides: its Lease goes with the owner done or parked
@@ -143,9 +147,14 @@ task_leases_tidy() {
         ($byname[.holder]) as $run
         | if ($now - (.acquired | ts)) > $stale then "stale \(.name) \(.key) \(.holder)"
           elif $run == null then "missing \(.name) \(.key) \(.holder)" elif $run.done then "release \(.name) \(.key) \(.holder)" else empty end
-      elif (.key as $k | $tasks | index($k)) == null and ($now - (.renewed | ts)) > $idle
-        and (if ($of[.key] // "") != "" then ($of[.key] as $o | ($tasks | index($o)) == null and (($mirror[$o] // "") | test("^ai:(done|backlog)( |$)")))
-             else ((.mirror // "") | test("^ai:(done|backlog)( |$)")) end) then "delete \(.name) \(.key) -"
+      elif (.key as $k | $tasks | index($k)) != null then empty
+      elif ($of[.key] // "") != "" then
+        (if ($now - (.renewed | ts)) > $idle and ($of[.key] as $o | ($tasks | index($o)) == null and (($mirror[$o] // "") | test("^ai:(done|backlog)( |$)")))
+         then "delete \(.name) \(.key) -" else empty end)
+      # Not kept by the factory: never mirrored, or a repository outside FACTORY_REPOS
+      elif (.key | split("#")[0]) as $rp | (.mirror // "") == "" or ($repos != "" and ((" " + $repos + " ") | contains(" " + $rp + " ") | not)) then
+        (if ($now - (.renewed | ts)) > $untracked then "delete \(.name) \(.key) -" else empty end)
+      elif ($now - (.renewed | ts)) > $idle and ((.mirror // "") | test("^ai:(done|backlog)( |$)")) then "delete \(.name) \(.key) -"
       else empty end' > "$TL_DIR/tidy.txt"
   while read -r verb name key holder; do
     case "$verb" in
