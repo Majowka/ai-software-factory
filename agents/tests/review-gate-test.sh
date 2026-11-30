@@ -153,7 +153,8 @@ echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path"
 publish comment
 check "@ai review: no auto-merge change, no fix round" '! grep -q "pr merge" "$FIX/calls.log" && [ ! -f "$FIX/event-factory_review_fix.json" ] && posted_body | grep -q "Requested by @"'
 
-# --- review-publish.sh, mode observe (automatic review, trigger pr-auto-review): logs, writes nothing ---
+# --- review-publish.sh, mode observe (automatic review, trigger pr-auto-review): logs, writes nothing (REVIEW_AUTO_PUBLISH=0) ---
+sed -i 's/^REVIEW_AUTO_PUBLISH=.*/REVIEW_AUTO_PUBLISH=0/' "$AGENT_CONFIG_DIR/review.env"
 new_fix observe
 echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "price can be None"}]}' > "$w/out/review.json"
 printf '%s\n' 'REVIEW_APPROVE_REPOS="Majowka/demo"' >> "$AGENT_CONFIG_DIR/review.env"
@@ -165,6 +166,19 @@ new_fix observe-clean
 echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
 publish observe
 check "observe: a clean approve verdict is only logged, never posted" 'grep -q "verdict=approve blockers=0 .*would=COMMENT" "$FIX/out.log" && ! ls "$FIX"/posted-* >/dev/null 2>&1 && ! grep -q "pr merge" "$FIX/calls.log" 2>/dev/null'
+
+# --- mode observe with REVIEW_AUTO_PUBLISH=1: posted as a review, auto-merge and fix rounds untouched ---
+sed -i 's/^REVIEW_AUTO_PUBLISH=.*/REVIEW_AUTO_PUBLISH=1/' "$AGENT_CONFIG_DIR/review.env"
+new_fix pub-blocker
+echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "price can be None"}]}' > "$w/out/review.json"
+publish observe
+check "auto publish, blocker: REQUEST_CHANGES with the automatic-review header" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = REQUEST_CHANGES ] && posted_body | grep -q "Automatic review of this pull request" && ! posted_body | grep -q "Requested by"'
+check "auto publish: auto-merge and fix round untouched" '! grep -q "pr merge" "$FIX/calls.log" && [ ! -f "$FIX/event-factory_review_fix.json" ]'
+new_fix pub-clean
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+publish observe
+check "auto publish, clean: COMMENT, never APPROVE where approving is off" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ]'
+sed -i 's/^REVIEW_AUTO_PUBLISH=.*/REVIEW_AUTO_PUBLISH=0/' "$AGENT_CONFIG_DIR/review.env"
 
 # --- factory-protected.sh: .factory/ in a pull request ---
 fp() { ( source "$AGENT_CONFIG_DIR/factory-protected.sh"; factory_protected_touched Majowka/demo 7 ) > "$FIX/fp.out" 2>&1; echo $?; }

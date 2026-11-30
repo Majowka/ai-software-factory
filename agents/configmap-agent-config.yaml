@@ -1590,7 +1590,10 @@ data:
   # REVIEW_AUTO_REPOS: repositories where pr-review-agent reviews every pull request of a person by itself (trigger pr-auto-review:
   # opened, ready_for_review, synchronize; the webhook relay forwards them only for its own REVIEW_AUTO_REPOS). Empty by default:
   # nothing starts. The run is in mode observe: it only logs its verdict and writes nothing to the pull request.
+  # REVIEW_AUTO_PUBLISH: 1 = the automatic review (mode observe) of REVIEW_AUTO_REPOS is posted as a review (COMMENT, REQUEST_CHANGES
+  # for a blocker; APPROVE only where REVIEW_APPROVE_REPOS allows it; auto-merge is never touched). 0 = only logged.
   review.env: |
+    REVIEW_AUTO_PUBLISH=1
     REVIEW_AUTO_REPOS="Majowka/infrastructure"
     REVIEW_APPROVE_REPOS="Majowka/infrastructure"
     REVIEW_ADVICE_REPOS="Majowka/infrastructure"
@@ -1639,7 +1642,7 @@ data:
     set -euo pipefail
     w="${REVIEW_WORKDIR:-/workspace}"
     cfg="${REVIEW_CONFIG:-/config/review.env}"
-    REVIEW_APPROVE_REPOS=""; REVIEW_ADVICE_REPOS=""; AUTO_REVIEW_BLOCKING="blocker"; AUTO_REVIEW_FIX_ROUNDS=1
+    REVIEW_AUTO_PUBLISH=0; REVIEW_APPROVE_REPOS=""; REVIEW_ADVICE_REPOS=""; AUTO_REVIEW_BLOCKING="blocker"; AUTO_REVIEW_FIX_ROUNDS=1
     APPROVE_GATE="${APPROVE_GATE:-/opt/factory/approve_gate.py}"
     # shellcheck disable=SC1090
     [ -f "$cfg" ] && . "$cfg"
@@ -1731,8 +1734,9 @@ data:
       PATCH_ID="$(python3 "$APPROVE_GATE" patchid --clone "$w/repo" --base-sha "$BASE_SHA" --head-sha "$HEAD" 2>/dev/null || true)"
     fi
 
-    # Observation (REVIEW_MODE=observe, trigger pr-auto-review): the review ran, nothing is written to GitHub (no review, comment,
-    # advice, approval, auto-merge, fix round). One line for the log of the run: verdict, remarks, class, what the review would be.
+    # Automatic review (REVIEW_MODE=observe, trigger pr-auto-review). Without REVIEW_AUTO_PUBLISH the review ran and nothing is
+    # written to GitHub (no review, comment, advice, approval, auto-merge, fix round). One line for the log of the run: verdict,
+    # remarks, class, what the review would be.
     if [ "$MODE" = observe ]; then
       WOULD=COMMENT; [ "$BLOCKERS" -gt 0 ] && WOULD=REQUEST_CHANGES
       echo "observe: ${REPO_FULL_NAME}#${PR_NUMBER} head=${HEAD:0:12} engine=${ENGINE} verdict=${VERDICT} blockers=${BLOCKERS} majors=${MAJORS} findings=$(jq '.findings | length' "$w/findings.json") class=${CLASS:--} approve_ok=${APPROVE_OK} would=${WOULD} structured=${STRUCTURED}"
@@ -1742,8 +1746,13 @@ data:
           '{head: $head, engine: $engine, verdict: $verdict, blockers: $blockers, majors: $majors, findings: $findings, class: $class, would: $would}' \
           > "$REVIEW_OBSERVE_OUT" || true
       fi
-      echo "observe: nothing posted"
-      exit 0
+      # REVIEW_AUTO_PUBLISH=1 (review.env): the automatic review is posted like `@ai review` (COMMENT, REQUEST_CHANGES for a
+      # blocker, APPROVE only where REVIEW_APPROVE_REPOS allows, never any change of auto-merge or a fix round); else nothing
+      if [ "$REVIEW_AUTO_PUBLISH" != 1 ]; then
+        echo "observe: nothing posted"
+        exit 0
+      fi
+      echo "observe: publishing (REVIEW_AUTO_PUBLISH=1)"
     fi
 
     # Independent review before auto-merge: what happens to the merge (GATE), decided before posting so the review says it.
@@ -1842,6 +1851,9 @@ data:
           "$HEAD" "$ENGINE" "${IMPL:-unknown}" \
           "$([ -n "$IMPL" ] && [ "${ENGINE%% *}" = "$IMPL" ] && echo " Same engine as the implementation (the other one was not available), so this review is less independent.")" "$effect"
         gate_text
+      elif [ "$MODE" = observe ]; then
+        printf '%s\n## Automated review\n\n' "$MARKER"
+        printf '_Automatic review of this pull request, commit %s, by %s. Read-only: the factory changed nothing on this branch._ %s\n\n' "$HEAD" "$ENGINE" "$effect"
       else
         printf '%s\n## Automated review\n\n' "$MARKER"
         printf '_Requested by @%s. Commit %s, reviewed by %s. Read-only: the factory changed nothing on this branch._ %s\n\n' \
