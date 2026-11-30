@@ -138,6 +138,21 @@ reset; base_deliveries > "$w/deliveries.jsonl"; std_state
 MAX_REPLAYS=1 tick > "$w/out9.txt" 2>&1
 [ "$(posts)" = 1 ] && grep -q 'over MAX_REPLAYS=1' "$w/out9.txt" && ok "MAX_REPLAYS caps the replays of a tick" || bad "MAX_REPLAYS not applied"
 
+# A long watch: the list is read only READ_HOURS back; a lost delivery about to leave that window is reported, not replayed
+reset; { base_deliveries | grep -v '"guid":"gi"'; delivery 40 gx -19000 issues opened 100 502; delivery 41 gy -30000 issues opened 100 502; } > "$w/deliveries.jsonl"
+state "$(( now - 86400 ))" "$(( now - 600 ))" "{\"gj\": $(( now - 600 ))}"
+tick > "$w/out10.txt" 2>&1
+grep -q 'ALERT lost delivery older than 5 h, no more replays: issues.opened gx' "$w/out10.txt" && ! grep -q '/deliveries/40/attempts' "$w/gh.log" \
+  && ok "a lost delivery near the end of READ_HOURS is reported once, not replayed" || bad "expiring delivery: $(cat "$w/out10.txt")"
+grep -q 'gy' "$w/out10.txt" && bad "a delivery older than READ_HOURS was looked at" || ok "the list is read only READ_HOURS back"
+grep -q '"factory_deliveries":' "$w/out10.txt" && grep -q '"watch_fully_read":true' "$w/out10.txt" && ok "summary counts factory deliveries and whether the watch was read" || bad "summary fields missing"
+
+# MAX_PAGES reached before `since`: logged with the time reached, and the summary says the watch was not fully read
+reset; base_deliveries > "$w/deliveries.jsonl"; state "$(( now - 14400 ))" "$(( now - 600 ))"
+MAX_PAGES=1 tick > "$w/out11.txt" 2>&1
+grep -q 'delivery list cut at MAX_PAGES=1: reached ' "$w/out11.txt" && grep -q '"watch_fully_read":false' "$w/out11.txt" \
+  && ok "a cut list says how far it reached" || bad "cut list: $(cat "$w/out11.txt")"
+
 # ------------------------------------------------------------------------------------------- App JWT
 cm="$repo_root/agents/configmap-agent-config.yaml"
 python3 -c 'import sys,yaml; print(yaml.safe_load(open(sys.argv[1]))["data"]["gh-app-token.sh"], end="")' "$cm" > "$w/gh-app-token.sh"

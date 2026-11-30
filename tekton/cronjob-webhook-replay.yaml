@@ -46,6 +46,10 @@ spec:
                   value: "1471545507,1041602102"
                 - name: LOOKBACK_HOURS
                   value: "72"
+                # The App's webhook also serves the relay's other routes (~1000 deliveries in a short time): the list is
+                # read only this far back (and not before the start of the watch)
+                - name: READ_HOURS
+                  value: "6"
                 - name: MAX_PAGES
                   value: "10"
                 - name: MAX_REPLAYS
