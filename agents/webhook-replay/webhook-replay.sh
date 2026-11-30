@@ -13,7 +13,7 @@
 #      the latest of: READ_HOURS ago, `since` minus SINCE_MARGIN_MINUTES, LOOKBACK_HOURS ago. The App's webhook also
 #      serves the relay's other routes, so most of the list is not the factory's: it is read only as far as it matters.
 #      The deliveries are grouped by GUID (a redelivery keeps the GUID of the original);
-#   4. a delivery is lost when its event goes through the factory route (repository in FACTORY_REPO_IDS, event in
+#   4. a delivery is lost when its event goes through the factory route (repository in FACTORY_REPO_IDS, or any repository when it is `*`, event in
 #      FACTORY_EVENTS, pull_request only with an action in FACTORY_PR_ACTIONS, the same lists as the Worker) and every
 #      attempt failed with 5xx or no answer (a 4xx, such as a bad signature, never gets better and is not replayed);
 #   5. a lost delivery is replayed (POST /app/hook/deliveries/{id}/attempts) when it is newer than `since`, has no run
@@ -162,7 +162,8 @@ classify() {
     --arg repos "$FACTORY_REPO_IDS" --arg events "$FACTORY_EVENTS" --arg pr_actions "$FACTORY_PR_ACTIONS" \
     --argjson max_attempts "$MAX_ATTEMPTS" --argjson min_age "$MIN_AGE_SECONDS" --argjson gap "$((REPLAY_GAP_MINUTES * 60))" \
     --argjson expire "$(( (READ_HOURS - 1) * 3600 ))" '
-    ($repos | split(",") | map(select(. != "") | tonumber)) as $repos
+    ($repos == "*") as $all
+    | ($repos | split(",") | map(select(. != "" and . != "*") | tonumber)) as $repos
     | ($events | split(" ") | map(select(. != ""))) as $events
     | ($pr_actions | split(" ") | map(select(. != ""))) as $pr_actions
     | $st[0] as $st
@@ -172,7 +173,7 @@ classify() {
     | ($a | map(select(.redelivery | not)) | first) as $orig
     # The original attempt must be in the window: without it the number of attempts is not known
     | select($orig != null)
-    | select(($repos | index($orig.repository_id)) != null and ($events | index($orig.event)) != null
+    | select(($all or ($repos | index($orig.repository_id)) != null) and ($events | index($orig.event)) != null
         and ($orig.event != "pull_request" or ($pr_actions | index($orig.action // "")) != null))
     | select(all($a[]; failed))
     | {guid: $orig.guid, id: $a[-1].id, event: $orig.event, action: ($orig.action // ""), repo: $orig.repository_id,
@@ -188,8 +189,8 @@ classify() {
 # route_down DELIVERIES NOW: true when the newest factory delivery failed less than ROUTE_QUIET_SECONDS ago
 route_down() {
   jq -e --argjson now "$2" --argjson quiet "$ROUTE_QUIET_SECONDS" --arg repos "$FACTORY_REPO_IDS" --arg events "$FACTORY_EVENTS" '
-    ($repos | split(",") | map(select(. != "") | tonumber)) as $repos | ($events | split(" ")) as $events
-    | [.[] | select(.repository_id as $r | .event as $e | ($repos | index($r)) != null and ($events | index($e)) != null)]
+    ($repos == "*") as $all | ($repos | split(",") | map(select(. != "" and . != "*") | tonumber)) as $repos | ($events | split(" ")) as $events
+    | [.[] | select(.repository_id as $r | .event as $e | ($all or ($repos | index($r)) != null) and ($events | index($e)) != null)]
     | max_by(.at) // null
     | . != null and ((.status_code // 0) == 0 or .status_code >= 500) and .at > $now - $quiet' "$1" >/dev/null
 }
@@ -263,8 +264,8 @@ tick() {
   n="$(jq -s 'group_by(.verdict) | map({key: .[0].verdict, value: length}) | from_entries' "$W/lost.jsonl")"
   log "summary: $(jq -c --argjson d "$(jq length "$W/deliveries.json")" --argjson s "$(jq '.seen | length' "$W/state.json")" \
     --argjson r "$replayed" --arg dry "$DRY_RUN" --arg down "$down" --arg cut "$oldest" --argjson since "$since" \
-    --argjson factory "$(jq --arg repos "$FACTORY_REPO_IDS" '($repos | split(",") | map(tonumber)) as $r
-      | [.[] | .repository_id as $x | select($r | index($x))] | length' "$W/deliveries.json")" \
+    --argjson factory "$(jq --arg repos "$FACTORY_REPO_IDS" '($repos == "*") as $all | ($repos | split(",") | map(select(. != "*") | tonumber)) as $r
+      | [.[] | .repository_id as $x | select($all or ($r | index($x)))] | length' "$W/deliveries.json")" \
     '{deliveries: $d, factory_deliveries: $factory, runs_seen: $s, lost: ., replayed: $r, dry_run: ($dry == "true"),
       route_down: ($down != ""), watch_fully_read: ($cut == "" or ($cut | tonumber) <= $since)}' <<<"$n")"
   save_state || return 1

@@ -165,4 +165,11 @@ key_line="$(sed -n 2p "$w/key.pem")"
 grep -qF "$key_line" <<<"$out" && bad "the private key leaks into the output" || ok "the private key is not printed"
 cat "$w"/out*.txt | grep -qF "$key_line" && bad "the private key is in the job log" || ok "the private key is not in the job log"
 
+# FACTORY_REPO_IDS="*": every repository of the installation (fan-out of `@ai` commands, infrastructure#2126)
+{ base_deliveries; } > "$w/star.jsonl"; jq -s . "$w/star.jsonl" > "$w/star.json"
+echo '{"seen":{}}' > "$w/star-state.json"
+n_listed="$(FACTORY_REPO_IDS="100,200" classify "$w/star.json" "$w/star-state.json" "$now" "$(( now - 100000 ))" | jq -s 'map(select(.repo == 300)) | length')"
+n_star="$(FACTORY_REPO_IDS="*" classify "$w/star.json" "$w/star-state.json" "$now" "$(( now - 100000 ))" | jq -s 'map(select(.repo == 300)) | length')"
+[ "$n_listed" = 0 ] && [ "$n_star" = 1 ] && ok "* takes in a repository outside the list" || bad "repo 300: listed $n_listed, * $n_star"
+
 exit $fail
