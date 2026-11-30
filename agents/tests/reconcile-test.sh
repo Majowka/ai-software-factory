@@ -215,6 +215,12 @@ for k in o/r#91 o/r#93; do lease "$k" "" 0
   jq --arg t "$(now_iso -2678400)" '.spec.renewTime = $t | .metadata.annotations["ai-factory/mirror"] = "ai:needs-human błąd"' "$(lf "$k")" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf "$k")"; done
 lease o/r#90 "" 0; jq '.metadata.annotations["ai-factory/mirror"] = "ai:done"' "$(lf o/r#90)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#90)"
 lease o/r#92 "" 0; jq '.metadata.annotations["ai-factory/mirror"] = "ai:needs-human pytania"' "$(lf o/r#92)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#92)"
+# Not kept by the factory: never mirrored (o/r#96, 2 days idle: deleted; o/r#97, an hour: kept), a repository outside
+# FACTORY_REPOS (x/y#5, mirrored once, 2 days idle: deleted); never mirrored but holding an outcome (o/r#95): kept
+lease o/r#96 "" 0; jq --arg t "$(now_iso -172800)" '.spec.renewTime = $t' "$(lf o/r#96)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#96)"
+lease o/r#97 "" 0; jq --arg t "$(now_iso -3600)" '.spec.renewTime = $t' "$(lf o/r#97)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#97)"
+lease o/r#95 "" 0; jq --arg t "$(now_iso -172800)" '.spec.renewTime = $t | .metadata.annotations["ai-factory/outcome"] = "{}"' "$(lf o/r#95)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#95)"
+lease x/y#5 "" 0; jq --arg t "$(now_iso -172800)" '.spec.renewTime = $t | .metadata.annotations["ai-factory/mirror"] = "ai:needs-human błąd"' "$(lf x/y#5)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf x/y#5)"
 mkdir -p "$w/d/tl"; echo "issue-agent-run-gone $(( $(date +%s) - 1000 ))" > "$w/d/tl/missing.txt"
 cat > "$w/d/stub.sh" <<'EOF'
 # curl stub: answers the dispatcher's API calls from files, logs "METHOD URL"
@@ -253,9 +259,9 @@ EOF
 mkdir -p "$w/sa"; : > "$w/sa/token"
 dispatch() { # OK_FILE content, switch lease, switch cancel
   echo "$1" > "$w/d/ok"; : > "$w/d/calls.log"; rm -f "$w/d/tmp/"*
-  mkdir -p "$w/d/mode"; echo "${2:-enforce}" > "$w/d/mode/lease"; echo "${3:-enforce}" > "$w/d/mode/cancel"
+  mkdir -p "$w/d/mode"; echo "${2:-enforce}" > "$w/d/mode/lease"; echo "${3:-enforce}" > "$w/d/mode/cancel"; echo enforce > "$w/d/mode/mirror"
   ( export D="$w/d" MAX_ACTIVE=20 POLL_SECONDS=0 RESUME_EVERY=1 NAMESPACE=ai-factory CLOSED_FILE="$w/d/closed.txt" OK_FILE="$w/d/ok" \
-      TASK_OF_FILE="$w/d/task-of.txt" TASK_LEASE_SH="$repo_root/agents/reconcile/task-lease.sh" TL_DIR="$w/d/tl" \
+      TASK_OF_FILE="$w/d/task-of.txt" TASK_LEASE_SH="$repo_root/agents/reconcile/task-lease.sh" TL_DIR="$w/d/tl" FACTORY_REPOS="o/r" \
       MODE_DIR="$w/d/mode" MODE_SH="$repo_root/agents/reconcile/mode.sh" ROUTING_ENV="$w/d/routing.env"
     cd "$w/d" && bash -c "source '$w/d/stub.sh'; $(sed "s#/tmp/#$w/d/tmp/#g; s#/var/run/secrets/kubernetes.io/serviceaccount#$w/sa#" "$w/dispatch.sh")" > "$w/d/out.log" 2>&1 ) || true
   # The same pod's reconcile container resumes failed runs after a complete tick (resume.sh): only while reconcile works
@@ -309,6 +315,8 @@ started pr-comment-agent-run-z && [ "$(holder o/r#23)" = pr-comment-agent-run-z 
   && ok "lease: a run started before the Leases takes its task's Lease, the next run waits" || bad "adopt: $(holder o/r#25)"
 [ "$(jq -r '.metadata.annotations["ai-factory/resumes"]' "$(lf o/r#10)")" = 1 ] \
   && ok "lease: a resume is counted on its task" || bad "resume not counted"
+[ ! -f "$(lf o/r#96)" ] && [ -f "$(lf o/r#97)" ] && [ -f "$(lf o/r#95)" ] && [ ! -f "$(lf x/y#5)" ] \
+  && ok "lease: a task the factory does not keep (never mirrored, or outside FACTORY_REPOS) goes after a day idle" || bad "lease untracked GC"
 [ ! -f "$(lf o/r#91)" ] && [ -f "$(lf o/r#93)" ] && [ -f "$(lf o/r#90)" ] \
   && ok "lease: a PR's own Lease follows its owner task: deleted when the owner is done, kept while it needs a person" || bad "lease of a PR of another task"
 [ ! -f "$(lf o/r#27)" ] && [ -f "$(lf o/r#26)" ] && [ -f "$(lf o/r#28)" ] && [ -f "$(lf o/r#29)" ] \
@@ -989,6 +997,72 @@ sync_input '{"project":"PVT_test","field":"Status","to":"W kolejce","content":""
 [ -z "$calls" ] && ok "sync: another project, another field or a draft changes nothing" || bad "sync_input ignored: $calls"
 unset -f input_apply; source "$repo_root/agents/reconcile/input.sh"
 rm -f "$MODE_DIR/sync"; SYNC_PROJECT_ID=""
+
+# Review runs (switch review): newest automatic review per PR, limit per day, debounce, low priority
+rrun() { # name pr created pending(true|false) mode: a pr-review-agent run
+  jq -cn --arg n "$1" --arg nr "$2" --arg c "$3" --arg pend "$4" --arg m "$5" '{metadata: {name: $n, creationTimestamp: $c, resourceVersion: "rv-\($n)"},
+    spec: ({pipelineRef: {name: "pr-review-agent"}, params: [{name: "repo-full-name", value: "o/r"}, {name: "pr-number", value: $nr}, {name: "mode", value: $m}]}
+      + (if $pend == "true" then {status: "PipelineRunPending"} else {} end)), status: {}}'
+}
+{
+  rrun pr-review-agent-run-a1 50 "$T0" true auto      # older waiting auto review of PR 50 -> deleted
+  rrun pr-review-agent-run-a2 50 "$T1" true auto      # the newer one starts
+  rrun pr-review-agent-run-b1 51 "$T0" false auto     # active auto review of PR 51 ...
+  rrun pr-review-agent-run-b2 51 "$T1" true auto      # ... superseded by a newer one -> cancelled
+  rrun pr-review-agent-run-c1 52 "$T1" true auto      # PR 52 had 3 reviews today -> dropped
+  rrun pr-review-agent-run-m1 53 "$T1" true comment   # `@ai review` by a person on PR 53 with 3 reviews today -> starts
+  rrun pr-review-agent-run-m2 53 "$T2" true comment   # a second one of a person waits behind m1, is not superseded
+  rrun pr-review-agent-run-d1 54 "$(now_iso -600)" true auto  # PR 54: starts only after the debounce
+  run issue-agent-run-i1 o/r#60 "$T1" true "" ""      # an implement run starts before any auto review (one free slot)
+} | jq -s '{items: ., metadata: {}}' > "$w/d/runs.json"
+rm -rf "$w/d/leases" "$w/d/tl"; mkdir -p "$w/d/leases" "$w/d/tl"; rm -f "$w/d/patch-"*
+for nr in 52 53; do
+  lease o/r#$nr "" 0
+  jq --arg v "$(( $(date +%s) - 100 )):x1 $(( $(date +%s) - 200 )):x2 $(( $(date +%s) - 300 )):x3" '.metadata.annotations["ai-factory/review-starts"] = $v' \
+    "$(lf o/r#$nr)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#$nr)"
+done
+echo enforce > "$w/d/mode/review"; : > "$w/d/closed.txt"; : > "$w/d/task-of.txt"
+review_dispatch() { # review switch, debounce seconds, free slots
+  echo "$(date +%s)" > "$w/d/ok"; echo enforce > "$w/d/mode/lease"; echo enforce > "$w/d/mode/cancel"
+  echo "$1" > "$w/d/mode/review"; : > "$w/d/calls.log"; rm -f "$w/d/tmp/"*
+  ( export REVIEW_DEBOUNCE_SECONDS="$2" D="$w/d" MAX_ACTIVE="$3" POLL_SECONDS=0 NAMESPACE=ai-factory CLOSED_FILE="$w/d/closed.txt" OK_FILE="$w/d/ok" \
+      TASK_OF_FILE="$w/d/task-of.txt" TASK_LEASE_SH="$repo_root/agents/reconcile/task-lease.sh" TL_DIR="$w/d/tl" \
+      MODE_DIR="$w/d/mode" MODE_SH="$repo_root/agents/reconcile/mode.sh" ROUTING_ENV="$w/d/routing.env"
+    cd "$w/d" && bash -c "source '$w/d/stub.sh'; $(sed "s#/tmp/#$w/d/tmp/#g; s#/var/run/secrets/kubernetes.io/serviceaccount#$w/sa#" "$w/dispatch.sh")" > "$w/d/out.log" 2>&1 ) || true
+}
+printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=claude\nLLM_SLOTS_CLAUDE=3\n' > "$w/d/routing.env"
+review_dispatch enforce 3600 20
+grep -q "^DELETE .*/pipelineruns/pr-review-agent-run-a1$" "$w/d/calls.log" && started pr-review-agent-run-a2 \
+  && ok "review: of two waiting automatic reviews of a PR the older is deleted, the newer starts" || bad "supersede waiting: $(cat "$w/d/out.log")"
+[ "$(cat "$w/d/patch-pr-review-agent-run-b1.json" 2>/dev/null)" = '{"spec":{"status":"CancelledRunFinally"}}' ] \
+  && ok "review: an active automatic review superseded by a newer one is cancelled" || bad "supersede active: $(cat "$w/d/out.log")"
+grep -q "^DELETE .*/pipelineruns/pr-review-agent-run-c1$" "$w/d/calls.log" && ! started pr-review-agent-run-c1 && grep -q "review limit: pr-review-agent-run-c1 dropped" "$w/d/out.log" \
+  && ok "review: the 4th automatic review of a PR in 24 h is dropped" || bad "limit: $(cat "$w/d/out.log")"
+started pr-review-agent-run-m1 && ! grep -q "DELETE .*run-m" "$w/d/calls.log" \
+  && ok "review: \`@ai review\` by a person is neither limited nor superseded" || bad "manual reviews: $(cat "$w/d/out.log")"
+! started pr-review-agent-run-d1 && ok "review: a waiting automatic review waits for the debounce" || bad "debounce"
+[ "$(jq -r '.metadata.annotations["ai-factory/review-starts"] | split(" ") | length' "$(lf o/r#53)")" = 4 ] \
+  && ok "review: starts are counted on the Lease of the pull request" || bad "count: $(jq -c .metadata.annotations "$(lf o/r#53)")"
+review_dispatch enforce 0 3
+started issue-agent-run-i1 && ! started pr-review-agent-run-d1 && ! started pr-review-agent-run-a2 \
+  && ok "review: with one free slot an implement run goes before an automatic review" || bad "priority: $(tail -12 "$w/d/out.log")"
+rm -f "$w/d/patch-"*; rm -rf "$w/d/leases"; mkdir -p "$w/d/leases"; lease o/r#52 "" 0
+jq --arg v "$(( $(date +%s) - 100 )):x1 $(( $(date +%s) - 200 )):x2 $(( $(date +%s) - 300 )):x3" '.metadata.annotations["ai-factory/review-starts"] = $v' \
+  "$(lf o/r#52)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#52)"
+review_dispatch observe 3600 20
+! grep -q "^DELETE .*/pipelineruns/" "$w/d/calls.log" && ! grep -q Cancelled "$w/d/patch-pr-review-agent-run-b1.json" && started pr-review-agent-run-c1 \
+  && grep -q "observe: would delete pr-review-agent-run-a1" "$w/d/out.log" && grep -q "observe: would drop pr-review-agent-run-c1" "$w/d/out.log" \
+  && ok "review: observe logs the decisions and writes nothing" || bad "observe: $(tail -14 "$w/d/out.log")"
+[ "$(jq -r '.metadata.annotations["ai-factory/review-starts"] | split(" ") | length' "$(lf o/r#52)")" = 3 ] \
+  && ok "review: observe does not write the counter" || bad "observe wrote the counter"
+grep -q "jq: error" "$w/d/out.log" && bad "jq error: $(grep 'jq: error' "$w/d/out.log")" || ok "review: no jq error"
+
+# The review counter: a missing Lease counts 0, an unreadable one is "err" (nothing is admitted or superseded then)
+( source "$repo_root/agents/reconcile/task-lease.sh"; NAMESPACE=x TL_DIR="$w/rc"; mkdir -p "$TL_DIR"
+  api() { printf '%s' "$RC_CODE"; echo '{}' > "$3"; }
+  RC_CODE=404; [ "$(task_review_count o/r#1 86400)" = 0 ] && RC_CODE=500 && [ "$(task_review_count o/r#1 86400)" = err ] \
+    && RC_CODE=200 && echo 'not json' > "$TL_DIR/lease.json" && api() { printf 200; }; [ "$(task_review_count o/r#1 86400)" = err ] ) \
+  && ok "review: an unreadable counter is not an empty counter" || bad "review counter read errors"
 
 # Lease guard (#75): the policy protects the names and labels the writers use, and only run-dispatcher may write them
 lg="$repo_root/tekton/lease-guard/validatingadmissionpolicy.yaml"

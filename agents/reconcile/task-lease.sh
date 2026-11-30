@@ -15,6 +15,9 @@
 # Needs api METHOD PATH OUTFILE [curl args] (prints the HTTP code) and NAMESPACE.
 
 TASK_LEASE_IDLE_SECONDS="${TASK_LEASE_IDLE_SECONDS:-2592000}"
+# A Lease of a task the factory does not keep (no ai-factory/mirror: never mirrored, e.g. no-auto-dispatch; or a
+# repository outside FACTORY_REPOS, which the reconcile token cannot read) goes after a day idle without runs
+TASK_LEASE_UNTRACKED_SECONDS="${TASK_LEASE_UNTRACKED_SECONDS:-86400}"
 TL_DIR="${TL_DIR:-/tmp/task-lease}"
 mkdir -p "$TL_DIR"
 tl_path() { echo "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases"; }
@@ -30,7 +33,7 @@ task_lease_name() {
   printf 'task-%s-%s' "$n" "$h"
 }
 
-# task_leases_load OUTFILE: every task Lease as {name, key, holder, rv, acquired, renewed, resumes, mirror}, one per line;
+# task_leases_load OUTFILE: every task Lease as {name, key, holder, rv, acquired, renewed, resumes, mirror, state}, one per line;
 # 1 when they could not be listed (then nothing may be started)
 task_leases_load() {
   local code
@@ -40,7 +43,8 @@ task_leases_load() {
     holder: (.spec.holderIdentity // ""), rv: .metadata.resourceVersion,
     acquired: (.spec.acquireTime // .metadata.creationTimestamp), renewed: (.spec.renewTime // .spec.acquireTime // .metadata.creationTimestamp),
     resumes: ((.metadata.annotations["ai-factory/resumes"] // "0") | tonumber? // 0),
-    mirror: (.metadata.annotations["ai-factory/mirror"] // "")}' "$TL_DIR/list.json" > "$1"
+    mirror: (.metadata.annotations["ai-factory/mirror"] // ""),
+    state: ([.metadata.annotations // {} | to_entries[] | select(.value != "" and .value != "0" and (.key | test("^ai-factory/(outcome|human|accepted-sha|budget|budget-over|conflict|resumes|resumed-runs|mirror-intent|not-before)$")))] | length > 0)}' "$TL_DIR/list.json" > "$1"
 }
 
 # tl_get KEY: the Lease of the task from the API into $TL_DIR/lease.json; prints the HTTP code
@@ -109,6 +113,29 @@ task_resume_give() {
     --arg new "$2"
 }
 
+# task_review_take KEY RUN MAX WINDOW: counts the start of review run RUN of the pull request KEY in annotation
+# ai-factory/review-starts ("<epoch>:<run>" pairs, those of the last WINDOW seconds are kept). 0 when counted (or counted
+# before), 1 when MAX (> 0; 0 = only count) runs started in the window already, 2 when the Lease could not be read or written.
+task_review_take() {
+  tl_write "$1" '((.metadata.annotations["ai-factory/review-starts"] // "") | split(" ") | map(select(. != ""))
+      | map(select((split(":")[0] | tonumber? // 0) > ($now - ($win | tonumber))))) as $s
+    | if ($s | map(split(":")[1:] | join(":")) | index($run)) != null then .
+      elif ($max | tonumber) > 0 and ($s | length) >= ($max | tonumber) then empty
+      else .metadata.annotations["ai-factory/review-starts"] = ($s + ["\($now):\($run)"] | .[-([($max | tonumber) + 1, 50] | max):] | join(" ")) | .spec.renewTime = $t end' \
+    --arg run "$2" --arg max "$3" --arg win "$4" --argjson now "$(date +%s)"
+  case $? in 0) return 0 ;; 2) return 1 ;; *) return 2 ;; esac
+}
+
+# task_review_count KEY WINDOW: prints the review starts of the pull request KEY in the last WINDOW seconds (read only):
+# 0 when there is no Lease (404), "err" when it could not be read or parsed (callers then admit and supersede nothing)
+task_review_count() {
+  local code; code="$(tl_get "$1")"
+  [ "$code" = 404 ] && { echo 0; return 0; }
+  [ "$code" = 200 ] || { echo err; return 0; }
+  jq -er --argjson now "$(date +%s)" --argjson win "$2" '((.metadata.annotations["ai-factory/review-starts"] // "") | split(" ")
+    | map(select(. != "" and ((split(":")[0] | tonumber? // 0) > ($now - $win)))) | length)' "$TL_DIR/lease.json" 2>/dev/null || echo err
+}
+
 # task_label KEY: the value of label ai-factory/task of the task's runs (the Lease name, a valid label value)
 task_label() { task_lease_name "$1"; }
 
@@ -130,7 +157,9 @@ task_leases_tidy() {
   touch "$TL_DIR/missing.txt"; : > "$TL_DIR/missing.new"
   jq -rn --slurpfile l "$leases" --slurpfile r "$runs" --argjson now "$now" \
     --argjson idle "$TASK_LEASE_IDLE_SECONDS" --argjson stale "$TASK_LEASE_STALE_SECONDS" \
-    --rawfile m <(cat "${TASK_OF_FILE:-/dev/null}" 2>/dev/null || true) '
+    --rawfile m <(cat "${TASK_OF_FILE:-/dev/null}" 2>/dev/null || true) \
+    --argjson untracked "$TASK_LEASE_UNTRACKED_SECONDS" --arg repos "${FACTORY_REPOS:-}" \
+    --arg mm "$( (type mode >/dev/null 2>&1 && mode mirror) || echo observe)" '
     ($r | map({key: .name, value: .}) | from_entries) as $byname
     # A pull request mapped to another task (Resolves / Closes, TASK_OF_FILE) has a Lease of its own from an older run
     # only; that task decides: its Lease goes with the owner done or parked
@@ -143,9 +172,16 @@ task_leases_tidy() {
         ($byname[.holder]) as $run
         | if ($now - (.acquired | ts)) > $stale then "stale \(.name) \(.key) \(.holder)"
           elif $run == null then "missing \(.name) \(.key) \(.holder)" elif $run.done then "release \(.name) \(.key) \(.holder)" else empty end
-      elif (.key as $k | $tasks | index($k)) == null and ($now - (.renewed | ts)) > $idle
-        and (if ($of[.key] // "") != "" then ($of[.key] as $o | ($tasks | index($o)) == null and (($mirror[$o] // "") | test("^ai:(done|backlog)( |$)")))
-             else ((.mirror // "") | test("^ai:(done|backlog)( |$)")) end) then "delete \(.name) \(.key) -"
+      elif (.key as $k | $tasks | index($k)) != null then empty
+      elif ($of[.key] // "") != "" then
+        (if ($now - (.renewed | ts)) > $idle and ($of[.key] as $o | ($tasks | index($o)) == null and (($mirror[$o] // "") | test("^ai:(done|backlog)( |$)")))
+         then "delete \(.name) \(.key) -" else empty end)
+      # Not kept by the factory: a repository outside FACTORY_REPOS, or never mirrored (mirror on enforce) and holding no
+      # state of the task (outcome, human, budget, resumes ...: a Lease with any of them stays as before)
+      elif (.key | split("#")[0]) as $rp | ($repos != "" and ((" " + $repos + " ") | contains(" " + $rp + " ") | not))
+           or ($mm == "enforce" and (.mirror // "") == "" and (.state | not)) then
+        (if ($now - (.renewed | ts)) > $untracked then "delete \(.name) \(.key) -" else empty end)
+      elif ($now - (.renewed | ts)) > $idle and ((.mirror // "") | test("^ai:(done|backlog)( |$)")) then "delete \(.name) \(.key) -"
       else empty end' > "$TL_DIR/tidy.txt"
   while read -r verb name key holder; do
     case "$verb" in

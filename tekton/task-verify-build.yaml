@@ -24,6 +24,13 @@ spec:
     - name: max-fix-attempts
       type: string
       default: "3"
+    - name: factory-config
+      type: string
+      default: ""
+      description: >-
+        Result of the task load-factory-config (<commit>:<digest>:<status>): the bundle in /workspace/factory is used only
+        when its digest matches. Labels of the issue come from it (bug or not); FACTORY_CONFIG_MODE=observe only reports
+        what the repository's verify settings would change.
     - name: regression-test
       type: string
       default: auto
@@ -65,6 +72,8 @@ spec:
           value: $(params.repo-full-name)
         - name: VERIFY_COMMAND
           value: $(params.verify-command)
+        - name: FACTORY_CONFIG
+          value: $(params.factory-config)
         - name: MAX_FIX_ATTEMPTS
           value: $(params.max-fix-attempts)
         - name: SELF_REVIEW_ROUNDS
@@ -124,6 +133,12 @@ spec:
         # Notes for the status comment on the issue / PR (run-note.sh)
         run_note() { :; }
         [ -f /config/run-note.sh ] && source /config/run-note.sh
+        # Processes left behind by the agent, the build or the regression check (proc-sweep.sh): killed after each build and
+        # regression check (agent-run.sh does it around every engine call) and when the step ends, so nothing started from
+        # the working tree runs on into the next phase or changes the tree or /workspace/out after the verdict
+        proc_sweep() { :; }
+        [ -f /config/proc-sweep.sh ] && source /config/proc-sweep.sh
+        trap 'proc_sweep "end of verify"' EXIT
         # The agent names its regression test here; never committed
         take_regression_file() { if [ -f .agent-regression-test.txt ]; then mv .agent-regression-test.txt "$OUT/regression-test.txt"; fi; }
         take_regression_file
@@ -133,6 +148,12 @@ spec:
           echo "No changes, nothing to verify"; run_note verify "no changes to verify"; exit 0
         fi
 
+        # Factory configuration of the repository (observe): what its verify section would change; nothing is used yet
+        if [ -n "${FACTORY_CONFIG:-}" ]; then
+          fc_verify="$(python3 /opt/factory/factory_config.py get /workspace/factory verify --expect "$FACTORY_CONFIG" 2>/dev/null)" \
+            || fc_verify="(bundle changed since it was loaded: ignored)"
+          echo "Factory configuration ${FACTORY_CONFIG##*:} (observe): verify ${fc_verify:-null}"
+        fi
         # Command: the pipeline parameter, else the repository's script in agent-config, else Maven when there is a pom.xml
         cmd="${VERIFY_COMMAND:-}"
         script_text=""
@@ -300,14 +321,19 @@ spec:
           # fd 3 = the step's stdout: the verify script reports each gate there as it starts, so the pod log shows the
           # gate that was running when the container was OOM-killed (the log file is only printed after the build)
           exec 3>&1
-          if timeout "$(cap_s "$(build_secs)")" bash -c "$cmd" > "$LOG" 2>&1; then
+          build_rc=0
+          timeout "$(cap_s "$(build_secs)")" bash -c "$cmd" > "$LOG" 2>&1 || build_rc=$?
+          proc_sweep "after the build"
+          if [ "$build_rc" -eq 0 ]; then
             # Section headers and their timings (the verify scripts print them), then the end of the log
             grep -E '^=== ' "$LOG" || true
             echo "=== Build passed in $((SECONDS - build_start))s ==="
             tail -n 20 "$LOG"
             if [ "$regression_needed" = true ]; then
               regression_ok=true
-              if ! regression_check; then
+              rrc=0; regression_check || rrc=$?
+              proc_sweep "after the regression check"
+              if [ "$rrc" -ne 0 ]; then
                 regression_ok=false
                 if [ "$regression_fixes" -lt 2 ] && [ "$(date +%s)" -lt "$deadline" ]; then
                   regression_fixes=$((regression_fixes + 1))

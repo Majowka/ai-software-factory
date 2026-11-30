@@ -811,10 +811,12 @@ name) and annotation `ai-factory/task` (`<repo>#<nr>`). The switch `lease` (see 
 Leases but starts runs by the old rule (one `pr-comment-agent` run per pull request) and only logs a resume over the
 budget; `enforce` applies both.
 
+**Limits of automatic reviews (switch `review`).** Of the automatic review runs (`pr-review-agent`, `mode=auto` or `observe`) of one pull request only the newest counts: run-dispatcher deletes an older waiting one and cancels an older active one (a push made its head commit old). A waiting one starts after `REVIEW_DEBOUNCE_SECONDS` (300 in the Deployment), never while an engine is used up (`llm-block`), and after every other waiting run. At most `REVIEW_MAX_PER_DAY` (3) of them start per pull request in `REVIEW_WINDOW_SECONDS` (24 h), counted in annotation `ai-factory/review-starts` of the Lease of the pull request; a run over the limit is deleted, so the pull request is left to a person (no auto-merge). `@ai review` by a person is counted but never limited or superseded.
+
 **Switches, heartbeat, write budget.** ConfigMap `reconcile-mode` (`agents/reconcile/reconcile-mode.yaml`, mounted
 into both containers, read on every tick, so a change needs no restart) has one switch per feature of the task
 reconciler: `cancel` (stop runs of closed tasks, default `enforce`), `lease` (one run per task, `enforce`), `mirror`,
-`input`, `wake` and `sync` (`enforce` since 2026-11-30). Each is `off`, `observe` (logs the decision of `enforce`, writes nothing) or
+`input`, `wake` and `sync` (`enforce` since 2026-11-30), `review` (automatic review runs, see the next paragraph). Each is `off`, `observe` (logs the decision of `enforce`, writes nothing) or
 `enforce`; rollback of a step = its switch to `off`. Every tick `reconcile` updates Lease `reconcile-heartbeat`:
 `ai-factory/last-tick`, `last-ok` (the last complete tick), `rate-remaining`, `writes-last-hour`, `tick-seconds` and
 the switches. Every GitHub write of the reconciler goes through one budget (`agents/reconcile/gh-budget.sh`, counter on
@@ -1062,6 +1064,13 @@ step asks for a review instead (`auto_merge_gate` in `review-gate.sh`):
 If the event cannot be sent, auto-merge stays off and the summary on the issue says so. `AUTO_REVIEW=0` in `review.env`
 goes back to auto-merge right after the pull request is opened. `agents/tests/review-gate-test.sh` covers the citation
 check, the decisions and the gate.
+
+**Factory configuration is merged by a person.** A pull request that changes `.factory/` (the per-repository
+configuration the factory reads from the default branch) never gets auto-merge, in every repository and whatever
+`AUTO_REVIEW` says (`factory-protected.sh`, file list from the GitHub API, fail-closed when it cannot be read):
+`auto_merge_gate` asks for no review and leaves a comment, `review-publish.sh` in mode `auto` holds the merge (reason
+`konfiguracja fabryki`), and `pr-comment-agent` turns auto-merge off after it pushes a commit to a pull request that
+changes it.
 
 ### 6.15 Triage: technical spec before the work
 

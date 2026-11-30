@@ -143,18 +143,36 @@ spec:
       workspaces:
         - name: skills
           workspace: skills
+    # Factory configuration of the repository (.factory/factory.yaml from the default branch) and the labels of the
+    # issue / PR, as a bundle checked by digest: its own TaskRun, before any agent step (docs/factory-yaml.md)
+    - name: load-factory-config
+      runAfter:
+        - authorize
+      taskRef:
+        name: load-factory-config
+      params:
+        - name: repo-full-name
+          value: $(params.repo-full-name)
+        - name: number
+          value: $(params.pr-number)
+      workspaces:
+        - name: work
+          workspace: work
     - name: handle-pr-comment
       # Without a timeout of its own the TaskRun gets Tekton's default of 1h and is killed with the agent's work.
       # 1h25m here plus 1h20m for verify fit the run's 3h for all tasks (timeouts.tasks in the trigger templates).
       timeout: 1h25m0s
       runAfter:
         - fetch-skills
+        - load-factory-config
       workspaces:
         - name: skills
           workspace: skills
         - name: work
           workspace: work
       params:
+        - name: factory-config
+          value: $(tasks.load-factory-config.results.factory-config)
         - name: event-type
           value: $(params.event-type)
         - name: repo-url
@@ -179,6 +197,9 @@ spec:
           value: $(params.max-ci-fix-attempts)
       taskSpec:
         params:
+          - name: factory-config
+            type: string
+            default: ""
           - name: event-type
             type: string
           - name: repo-url
@@ -221,6 +242,8 @@ spec:
                 mountPath: /config
                 readOnly: true
             env:
+              - name: FACTORY_CONFIG
+                value: $(params.factory-config)
               - name: GITHUB_APP_ID
                 valueFrom:
                   secretKeyRef:
@@ -402,6 +425,8 @@ spec:
                 memory: 2Gi
                 cpu: "2"
             env:
+              - name: FACTORY_CONFIG
+                value: $(params.factory-config)
               - name: MODE
                 value: $(params.mode)
               - name: REPO_FULL_NAME
@@ -501,6 +526,8 @@ spec:
                 memory: 2Gi
                 cpu: "2"
             env:
+              - name: FACTORY_CONFIG
+                value: $(params.factory-config)
               - name: MODE
                 value: $(params.mode)
               - name: EVENT_TYPE
@@ -607,6 +634,8 @@ spec:
         - name: work
           workspace: work
       params:
+        - name: factory-config
+          value: $(tasks.load-factory-config.results.factory-config)
         - name: repo-full-name
           value: $(params.repo-full-name)
         - name: verify-command
@@ -730,11 +759,30 @@ spec:
               if [ -n "$(git status --porcelain -uall -- . ':(exclude)**/target/**')" ]; then
                 git add -A -- . ':(exclude)**/target/**'
                 git commit -m "$COMMIT_MSG" -m "Refs #${PR_NUMBER}"
+                # The commits of this run change the factory configuration (.factory/): auto-merge goes off BEFORE the push,
+                # so the change can never merge on its own. Compared with the head GitHub has now; when that commit is not
+                # here, the change counts as touching it. When GitHub does not confirm auto-merge is off, nothing is pushed.
+                REMOTE_HEAD="$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}" --jq .head.sha 2>/dev/null || true)"
+                if [[ ! "$REMOTE_HEAD" =~ ^[0-9a-f]{40}$ ]] || ! FP_LOCAL="$(git diff --name-only --no-renames "$REMOTE_HEAD" HEAD 2>/dev/null)" \
+                  || grep -qiE '^\.factory(/|$)' <<<"$FP_LOCAL"; then
+                  if (source /config/factory-protected.sh && factory_auto_merge_off "$REPO_FULL_NAME" "$PR_NUMBER"); then
+                    echo "Auto-merge is off before pushing (the commit may change .factory/)"
+                  else
+                    echo "Cannot confirm that auto-merge is off; the change to .factory/ is not pushed"
+                    { printf ':warning: **Not pushed.** This change touches the factory configuration (`.factory/`) and GitHub did not confirm that auto-merge of this pull request is off, so the factory did not push it. Turn auto-merge off and comment again.\n\n'
+                      cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.np.md
+                    mv /workspace/out/summary.np.md /workspace/out/summary.md
+                    NO_PUSH=1
+                  fi
+                fi
                 # A plain push: when someone pushed to the branch during the run it is rejected as non-fast-forward.
                 # The factory never force-pushes or rewrites the history of a pull request branch.
-                if git push origin "HEAD:refs/heads/${BRANCH}"; then
+                if [ "${NO_PUSH:-0}" = 1 ]; then
+                  :
+                elif git push origin "HEAD:refs/heads/${BRANCH}"; then
                   ( source /config/run-note.sh && run_note pushed "$(git rev-parse --short HEAD)" ) || true
                   git rev-parse HEAD > /workspace/out/pushed || true  # for the run log (record-run)
+                  PUSHED=1
                 else
                   { printf ':warning: **Not pushed.** The branch `%s` got new commits during the run (the agent started from `%s`), and the agent never force-pushes. Comment again to run on the new head.\n\n' \
                       "$BRANCH" "$(cut -c1-7 /workspace/start-sha 2>/dev/null || echo '?')"
@@ -750,12 +798,36 @@ spec:
                   && echo "auto-merge disabled (self-review remarks left or build red)" || echo "auto-merge was not enabled"
               fi
 
+              # A commit of this run that changes the factory configuration (.factory/, read from the default branch): a person
+              # merges it, so auto-merge that was on goes off (GitHub keeps it on after a push). Also on a person's pull
+              # request. Fail-closed: an unreadable file list counts as touching it.
+              if [ "${PUSHED:-0}" = 1 ]; then
+                fp_rc=0
+                fp_files="$(source /config/factory-protected.sh && factory_protected_touched "$REPO_FULL_NAME" "$PR_NUMBER")" || fp_rc=$?
+                if [ "$fp_rc" != 1 ]; then
+                  if (source /config/factory-protected.sh && factory_auto_merge_off "$REPO_FULL_NAME" "$PR_NUMBER"); then
+                    echo "The pull request changes the factory configuration (rc ${fp_rc}): auto-merge is off"
+                  else
+                    # Loud: the change is pushed and GitHub may still merge it on its own
+                    echo "The pull request changes the factory configuration and auto-merge could NOT be confirmed off" >&2
+                    gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body ':rotating_light: This pull request changes the factory configuration (`.factory/`) and the factory could not turn auto-merge off. Turn it off by hand; a person must merge this.' >/dev/null 2>&1 || true
+                    FP_FAILED=1
+                  fi
+                  { printf ':warning: **This pull request changes the factory configuration** (`.factory/`: %s). The factory reads it from the default branch once merged, so auto-merge is off and a person reviews and merges it.\n\n' \
+                      "$(printf '%s' "${fp_files:-file list unreadable}" | tr '\n' ' ' | sed 's/ $//')"
+                    cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.fp.md
+                  mv /workspace/out/summary.fp.md /workspace/out/summary.md
+                fi
+              fi
+
               echo "=== Replying on the pull request ==="
               if [ -s /workspace/out/summary.md ]; then
                 # Footer with the tokens and time of the work since the plan (usage-footer.sh)
                 { cat /workspace/out/summary.md; ( source /config/usage-footer.sh && usage_footer publish ) || true; } > /workspace/out/summary.post.md
                 gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body-file /workspace/out/summary.post.md
               fi
+              # The run fails (and says so on the PR) when a .factory/ change may still merge on its own
+              [ "${FP_FAILED:-0}" = 0 ] || exit 1
   # Runs after the tasks, also when they failed or timed out: tells the issue or pull request that nothing came out of this run
   finally:
     - name: report-failure
