@@ -15,8 +15,10 @@ FROM registry.access.redhat.com/ubi9/nodejs-22
 USER 0
 
 # gcc and glibc-devel: cgo for `go test -race` (verify of Majowka/mesh-manager bridge-go)
-RUN dnf install -y git jq tar gzip gcc glibc-devel \
-    && dnf clean all
+# util-linux-core: setsid, every engine call runs in a session of its own (agent-run.sh, proc-sweep.sh)
+RUN dnf install -y git jq tar gzip gcc glibc-devel util-linux-core \
+    && dnf clean all \
+    && command -v setsid
 
 # Both agent engines; agent-run.sh (ConfigMap agent-config) picks one per task
 RUN npm install -g opencode-ai @anthropic-ai/claude-code
