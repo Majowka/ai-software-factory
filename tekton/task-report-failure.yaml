@@ -9,7 +9,8 @@ spec:
     section of a pipeline. When the cause may pass (pod evicted, node gone, image pull, the model provider's rate limit or
     outage, a stalled agent; see run-resume.sh in agent-config) and the run pushed nothing, it decides on an automatic
     resume (at most RUN_RESUME_MAX per request, waits RUN_RESUME_BACKOFF) and says so in the comment; run-dispatcher
-    reads the result `resume` and creates the new run when the wait is over.
+    reads the result `resume` and creates the new run when the wait is over. Nothing is said or resumed when the issue
+    or pull request is closed by now.
   params:
     - name: repo-full-name
       type: string
@@ -117,6 +118,12 @@ spec:
 
         GH_TOKEN="$(bash /config/gh-app-token.sh)" || { echo "Could not mint a GitHub token, no comment posted"; exit 0; }
         export GH_TOKEN
+        # A closed issue or a merged / closed pull request (the container reconcile of run-dispatcher cancels its runs):
+        # nobody waits for this run any more, so no failure comment and no resume
+        if [ "$(gh api "repos/${REPO_FULL_NAME}/issues/${NUMBER}" --jq .state 2>/dev/null)" = closed ]; then
+          echo '{}' > "$(results.resume.path)"
+          echo "${REPO_FULL_NAME}#${NUMBER} is closed: no failure comment, no resume"; exit 0
+        fi
 
         logs="Pipeline run \`${PIPELINERUN}\` in namespace \`${PIPELINERUN_NAMESPACE}\`. Logs: \`tkn pipelinerun logs ${PIPELINERUN} -n ${PIPELINERUN_NAMESPACE}\`"
         if [ "$(jq -r '.after // empty' <<<"$plan")" != "" ]; then

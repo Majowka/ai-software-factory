@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# Stops the work of tasks that ended on GitHub (container `reconcile` of Deployment run-dispatcher).
+# Every RECONCILE_SECONDS: reads the PipelineRuns of the namespace and, for every task (issue or pull request, key
+# "<repo>#<number>") with a waiting or active run, or with a failed run that auto-resume may still pick up, its state on
+# GitHub (REST, conditional requests: an unchanged issue answers 304, which costs no rate limit). When the issue is
+# closed or the pull request merged or closed:
+#   - a waiting run is deleted (it never started: no pods, no volume),
+#   - an active run is cancelled with `spec.status: CancelledRunFinally` (the finally tasks report-failure and
+#     record-run still run; a cancel is never resumed),
+#   - the key goes to CLOSED_FILE (shared with the `dispatch` container), so the dispatcher neither starts a waiting
+#     run of it nor resumes a failed one.
+# Only runs created before the issue / PR was closed are stopped: `@ai` on a closed issue is a deliberate request.
+# A GitHub error leaves that task as it was in this tick (fail-safe); the file keeps its last known state.
+# Sourcing the script with RECONCILE_LIB=1 only defines the functions (agents/tests/reconcile-test.sh).
+set -uo pipefail
+
+RECONCILE_SECONDS="${RECONCILE_SECONDS:-60}"
+# A failed run may still be resumed this long after it ended (the longest auto-resume wait is 2700 s)
+RECONCILE_RESUME_WINDOW="${RECONCILE_RESUME_WINDOW:-3600}"
+STATE="${STATE_DIR:-/tmp/reconcile}"
+CLOSED_FILE="${CLOSED_FILE:-/shared/closed-tasks.txt}"
+mkdir -p "$STATE/cache"
+
+sa="${SA_DIR:-/var/run/secrets/kubernetes.io/serviceaccount}"
+k8s="https://${KUBERNETES_SERVICE_HOST:-kubernetes.default.svc}:${KUBERNETES_SERVICE_PORT:-443}"
+# kapi METHOD PATH OUTFILE [curl args]: prints the HTTP code (000 = no response)
+kapi() {
+  local method="$1" path="$2" out="$3"; shift 3
+  curl -sS --connect-timeout 10 --max-time 60 --cacert "$sa/ca.crt" \
+    -H "Authorization: Bearer $(cat "$sa/token")" -o "$out" -w '%{http_code}' -X "$method" "${k8s}${path}" "$@" 2>/dev/null || echo 000
+}
+# GitHub: installation token from gh-app-token.sh (agent-config), renewed every 45 minutes
+token="" token_at=0
+gh_token() {
+  if [ -z "$token" ] || [ $(( $(date +%s) - token_at )) -gt 2700 ]; then
+    token="$(bash "${GH_TOKEN_SCRIPT:-/config/gh-app-token.sh}")" || { token=""; return 1; }
+    token_at="$(date +%s)"
+  fi
+}
+# gapi_issue REPO NUMBER ETAG OUTFILE HEADERFILE: GET the issue (a pull request is an issue here); prints the HTTP code
+gapi_issue() {
+  [ -n "$token" ] || { echo 000; return; }
+  curl -sS --connect-timeout 10 --max-time 30 -H "Authorization: Bearer ${token}" -H 'Accept: application/vnd.github+json' \
+    ${3:+-H "If-None-Match: $3"} -D "$5" -o "$4" -w '%{http_code}' \
+    "${GITHUB_API:-https://api.github.com}/repos/$1/issues/$2" 2>/dev/null || echo 000
+}
+
+# What of a PipelineRun is needed (a run carries its whole pipeline spec)
+reduce_runs='.items[] | ((.spec.params // []) | map({key: .name, value: (.value | tostring)}) | from_entries) as $p
+  | select(($p["repo-full-name"] // "") != "" and (($p.issue // $p["pr-number"] // "") != ""))
+  | {name: .metadata.name, key: "\($p["repo-full-name"])#\($p.issue // $p["pr-number"])",
+     created: .metadata.creationTimestamp, pending: (.spec.status == "PipelineRunPending"),
+     cancelling: ((.spec.status // "") | startswith("Cancelled")),
+     done: .status.completionTime, failed: (((.status.conditions // [])[0].status // "") == "False")}'
+
+# list_runs OUTFILE: every run of the namespace, reduced; 0 when all pages came
+list_runs() {
+  local out="$1" cont="" code
+  : > "$out"
+  while :; do
+    code="$(kapi GET "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns?limit=50${cont:+&continue=$cont}" "$STATE/page.json")"
+    if [ "$code" != 200 ]; then echo "could not list PipelineRuns (HTTP ${code})" >&2; return 1; fi
+    jq -c "$reduce_runs" "$STATE/page.json" >> "$out" || return 1
+    cont="$(jq -r '.metadata.continue // "" | @uri' "$STATE/page.json")"
+    [ -n "$cont" ] || return 0
+  done
+}
+
+# task_keys RUNS NOW: the tasks worth a look: a run waits or works, or a failed run may still be resumed
+task_keys() {
+  jq -r --argjson now "$2" --argjson win "$RECONCILE_RESUME_WINDOW" \
+    'select(.done == null or (.failed and ($now - (.done | fromdateiso8601)) < $win)) | .key' "$1" | sort -u
+}
+
+# task_state KEY: prints "open", "closed <closed_at>" or nothing on an error. The answer is cached with its ETag.
+task_state() {
+  local key="$1" repo="${1%#*}" number="${1##*#}" file etag code
+  file="$STATE/cache/$(printf '%s' "$key" | tr '/#' '__')"
+  etag="$(sed -n 1p "$file" 2>/dev/null)"
+  code="$(gapi_issue "$repo" "$number" "$etag" "$STATE/issue.json" "$STATE/issue.headers")"
+  case "$code" in
+    200)
+      etag="$(tr -d '\r' < "$STATE/issue.headers" | sed -n 's/^[Ee][Tt][Aa][Gg]: *//p' | tail -n1)"
+      jq -r 'if .state == "closed" then "closed \(.closed_at // "1970-01-01T00:00:00Z")" else "open" end' "$STATE/issue.json" \
+        > "$STATE/state.txt" 2>/dev/null || { echo "unreadable answer for ${key}" >&2; return; }
+      printf '%s\n%s\n' "$etag" "$(cat "$STATE/state.txt")" > "$file"
+      cat "$STATE/state.txt" ;;
+    304)
+      sed -n 2p "$file" ;;
+    404|410)
+      # Deleted or transferred issue: nothing will ever finish it
+      printf '\nclosed 1970-01-01T00:00:00Z\n' > "$file"; echo "closed 1970-01-01T00:00:00Z" ;;
+    *)
+      echo "could not read ${key} (HTTP ${code})" >&2 ;;
+  esac
+}
+
+# reconcile_tick: one round. Writes CLOSED_FILE and stops the runs of closed tasks.
+reconcile_tick() {
+  local now key st closed_at name pending cancelling code
+  now="$(date +%s)"
+  list_runs "$STATE/runs.jsonl" || return 1
+  gh_token || { echo "could not mint a GitHub token" >&2; return 1; }
+  touch "$CLOSED_FILE"
+  : > "$STATE/closed.new"
+  while read -r key; do
+    [ -n "$key" ] || continue
+    st="$(task_state "$key")"
+    if [ -z "$st" ]; then
+      # Error: keep what the file said about this task
+      grep -F "${key} " "$CLOSED_FILE" | awk -v k="$key" '$1 == k' >> "$STATE/closed.new"
+      continue
+    fi
+    [ "${st%% *}" = closed ] || continue
+    closed_at="${st#closed }"
+    echo "${key} ${closed_at}" >> "$STATE/closed.new"
+    # Runs of this task created before it was closed and still waiting or working
+    jq -r --arg k "$key" --arg c "$closed_at" \
+      'select(.key == $k and .done == null and .created < $c) | "\(.name) \(.pending) \(.cancelling)"' "$STATE/runs.jsonl" \
+      | while read -r name pending cancelling; do
+        [ "$cancelling" = true ] && continue
+        if [ "$pending" = true ]; then
+          code="$(kapi DELETE "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns/${name}" "$STATE/out.json")"
+          case "$code" in
+            200|202) echo "$(date -u +%FT%TZ) deleted waiting run ${name}: ${key} was closed at ${closed_at}" ;;
+            404) ;;
+            *) echo "could not delete ${name} (HTTP ${code}): $(jq -r '.message // .' "$STATE/out.json" 2>/dev/null)" >&2 ;;
+          esac
+        else
+          code="$(kapi PATCH "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns/${name}" "$STATE/out.json" \
+            -H 'Content-Type: application/merge-patch+json' --data '{"spec":{"status":"CancelledRunFinally"}}')"
+          case "$code" in
+            200) echo "$(date -u +%FT%TZ) cancelled run ${name}: ${key} was closed at ${closed_at}" ;;
+            404) ;;
+            *) echo "could not cancel ${name} (HTTP ${code}): $(jq -r '.message // .' "$STATE/out.json" 2>/dev/null)" >&2 ;;
+          esac
+        fi
+      done
+  done < <(task_keys "$STATE/runs.jsonl" "$now")
+  sort -u "$STATE/closed.new" > "$STATE/closed.sorted"
+  mv "$STATE/closed.sorted" "$CLOSED_FILE"
+  # Forget the cache of tasks without runs (pruned)
+  jq -r '.key' "$STATE/runs.jsonl" | tr '/#' '__' | sort -u > "$STATE/known.txt"
+  for f in "$STATE"/cache/*; do
+    [ -e "$f" ] || continue
+    grep -qxF "$(basename "$f")" "$STATE/known.txt" || rm -f "$f"
+  done
+}
+
+ns="${NAMESPACE:-$(cat "$sa/namespace" 2>/dev/null)}"
+[ -z "${RECONCILE_LIB:-}" ] || return 0
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+self="$(cat "$DIR"/*.sh 2>/dev/null | sha256sum)"
+echo "reconcile: runs of closed issues / pull requests in ${ns}, every ${RECONCILE_SECONDS}s"
+while :; do
+  # A new version of the ConfigMap (mounted as a volume, updated in place): start over with it
+  if [ "$(cat "$DIR"/*.sh 2>/dev/null | sha256sum)" != "$self" ]; then
+    echo "$(date -u +%FT%TZ) configuration changed, restarting"; exec bash "$DIR/reconcile.sh"
+  fi
+  reconcile_tick
+  sleep "$RECONCILE_SECONDS"
+done
