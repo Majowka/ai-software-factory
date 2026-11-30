@@ -308,6 +308,47 @@ new_fix gate-factory-error
 ( export GH_FAIL_PATH=pulls/7/files; source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
 check "gate, file list unreadable: fail-closed" '[ ! -f "$FIX/event-factory_review.json" ] && ! grep -q "pr merge" "$FIX/calls.log"'
 
+# --- factory_hold: the repository's .factory/factory.yaml in mode enforce (PR C2) ---
+export FACTORY_CONFIG_PY="$repo_root/agents/factory-config/factory_config.py" FACTORY_BUNDLE_DIR="$tmp/bundle"
+fbundle() { python3 - "$repo_root/agents/factory-config" "$FACTORY_BUNDLE_DIR" "$1" <<'PY2'
+import json, sys; sys.path.insert(0, sys.argv[1]); import factory_config as fc
+meta = {"schema": 1, "repo": "Majowka/demo", "sha": "a" * 40, "status": "ok", "errors": [], "warnings": [], "config": json.loads(sys.argv[3])}
+print("%s:%s:ok" % ("a" * 40, fc.write_bundle(sys.argv[2], meta, None, [])))
+PY2
+}
+fh() { ( source "$AGENT_CONFIG_DIR/factory-protected.sh"; factory_hold Majowka/demo 7 ) > "$FIX/fh.out" 2>&1; echo $?; }
+printf 'FACTORY_CONFIG_MODE=enforce\n' > "$AGENT_CONFIG_DIR/factory-config.env"
+new_fix fh-protected
+echo '[{"filename": "src/x.py"}, {"filename": "deploy/prod.yaml"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"
+export FACTORY_CONFIG="$(fbundle '{"protected_paths": ["deploy/"]}')"
+check "factory_hold (enforce): a path under protected_paths -> 0 with the reason" '[ "$(fh)" = 0 ] && grep -q "protected path deploy/prod.yaml (protected_paths: deploy/)" "$FIX/fh.out"'
+echo '[{"filename": "src/x.py"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"
+check "factory_hold (enforce): other paths -> 1" '[ "$(fh)" = 1 ]'
+export FACTORY_CONFIG="$(fbundle '{"auto_merge": false}')"
+check "factory_hold (enforce): auto_merge false -> 0" '[ "$(fh)" = 0 ] && grep -q "auto_merge: false" "$FIX/fh.out"'
+echo x >> "$FACTORY_BUNDLE_DIR/config.json"
+check "factory_hold (enforce): bundle changed during the run -> 0 (fail-closed)" '[ "$(fh)" = 0 ] && grep -q "changed during the run" "$FIX/fh.out"'
+printf 'FACTORY_CONFIG_MODE=observe\n' > "$AGENT_CONFIG_DIR/factory-config.env"
+check "factory_hold (observe): the bundle is not used -> 1" '[ "$(fh)" = 1 ]'
+printf 'FACTORY_CONFIG_MODE=enforce\n' > "$AGENT_CONFIG_DIR/factory-config.env"
+export FACTORY_CONFIG="$(fbundle '{"protected_paths": ["deploy/"]}')"
+new_fix fh-publish
+echo '[{"filename": "deploy/prod.yaml"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+rm -f "$REVIEW_GATE_OUT/needs-human"
+publish auto
+check "auto, repository protected path, no blocker: hold, no auto-merge" '! grep -q -- "--auto --merge" "$FIX/calls.log"'
+check "auto, repository protected path: the review names the rule" 'posted_body | grep -q "keeps it off for this pull request (protected path deploy/prod.yaml"'
+check "repository protected path: no approval" 'grep -q "No approval: protected path deploy/prod.yaml" "$FIX/out.log"'
+check "auto, repository protected path: needs-human reason" '[ "$(cat "$REVIEW_GATE_OUT/needs-human" 2>/dev/null)" = "reguły repo (.factory/factory.yaml)" ]'
+new_fix fh-gate
+echo '[{"filename": "deploy/prod.yaml"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"
+: > "$REVIEW_GATE_OUT/summary.md"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
+check "gate, repository protected path: no review request, no auto-merge, summary names the rule" '[ ! -f "$FIX/event-factory_review.json" ] && ! grep -q "pr merge" "$FIX/calls.log" && grep -q "factory.yaml\`) keeps it off" "$REVIEW_GATE_OUT/summary.md"'
+unset FACTORY_CONFIG FACTORY_CONFIG_PY FACTORY_BUNDLE_DIR
+rm -f "$AGENT_CONFIG_DIR/factory-config.env"
+
 # comment-agent filter: a human comment with the advice marker stays, the bot's own advice comment is dropped
 flt='map(select((.user.type == "Bot" and ((.body // "") | contains("<!-- factory:advice -->"))) | not) | .user.login)'
 got="$(echo '[{"user":{"type":"Bot","login":"bot"},"body":"x <!-- factory:advice -->"},{"user":{"type":"User","login":"human"},"body":"<!-- factory:advice --> hi"},{"user":{"type":"Bot","login":"b2"},"body":"plain"}]' | jq -c "$flt")"

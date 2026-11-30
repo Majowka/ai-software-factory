@@ -522,6 +522,8 @@ spec:
         - name: work
           workspace: work
       params:
+        - name: factory-config
+          value: $(tasks.load-factory-config.results.factory-config)
         - name: repo-full-name
           value: $(params.repo-full-name)
         - name: issue
@@ -530,6 +532,9 @@ spec:
           value: $(params.base-branch)
       taskSpec:
         params:
+          - name: factory-config
+            type: string
+            default: ""
           - name: repo-full-name
             type: string
           - name: issue
@@ -553,6 +558,8 @@ spec:
                 mountPath: /config
                 readOnly: true
             env:
+              - name: FACTORY_CONFIG
+                value: $(params.factory-config)
               - name: GITHUB_APP_ID
                 valueFrom:
                   secretKeyRef:

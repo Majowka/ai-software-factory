@@ -652,6 +652,8 @@ spec:
         - name: work
           workspace: work
       params:
+        - name: factory-config
+          value: $(tasks.load-factory-config.results.factory-config)
         - name: repo-full-name
           value: $(params.repo-full-name)
         - name: pr-number
@@ -662,6 +664,9 @@ spec:
           value: $(params.max-ci-fix-attempts)
       taskSpec:
         params:
+          - name: factory-config
+            type: string
+            default: ""
           - name: repo-full-name
             type: string
           - name: pr-number
@@ -687,6 +692,8 @@ spec:
                 mountPath: /config
                 readOnly: true
             env:
+              - name: FACTORY_CONFIG
+                value: $(params.factory-config)
               - name: GITHUB_APP_ID
                 valueFrom:
                   secretKeyRef:
@@ -800,11 +807,26 @@ spec:
 
               # A commit of this run that changes the factory configuration (.factory/, read from the default branch): a person
               # merges it, so auto-merge that was on goes off (GitHub keeps it on after a push). Also on a person's pull
-              # request. Fail-closed: an unreadable file list counts as touching it.
+              # request. Fail-closed: an unreadable file list counts as touching it. In mode enforce also the repository's
+              # own rules (.factory/factory.yaml: auto_merge false, protected_paths), factory_hold.
               if [ "${PUSHED:-0}" = 1 ]; then
                 fp_rc=0
-                fp_files="$(source /config/factory-protected.sh && factory_protected_touched "$REPO_FULL_NAME" "$PR_NUMBER")" || fp_rc=$?
-                if [ "$fp_rc" != 1 ]; then
+                fp_files="$(source /config/factory-protected.sh && factory_hold "$REPO_FULL_NAME" "$PR_NUMBER")" || fp_rc=$?
+                if [ "$fp_rc" = 0 ] && ! grep -q '^factory configuration: ' <<<"$fp_files"; then
+                  # The repository's rules, not a change of .factory/: auto-merge off, said in the reply, the run goes on
+                  if (source /config/factory-protected.sh && factory_auto_merge_off "$REPO_FULL_NAME" "$PR_NUMBER"); then
+                    echo "The repository's factory configuration keeps auto-merge off: ${fp_files//$'\n'/; }"
+                  else
+                    echo "The repository's factory configuration keeps auto-merge off and it could NOT be confirmed off" >&2
+                    gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body ':rotating_light: The repository'"'"'s factory configuration (`.factory/factory.yaml`) keeps auto-merge off for this pull request, and the factory could not turn it off. Turn it off by hand; a person must merge this.' >/dev/null 2>&1 || true
+                    FP_FAILED=1
+                  fi
+                  { printf ':warning: **Auto-merge is off:** the repository'"'"'s factory configuration (`.factory/factory.yaml`) keeps it off for this pull request (%s). A person reviews and merges it.\n\n' \
+                      "$(printf '%s' "$fp_files" | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+                    cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.fp.md
+                  mv /workspace/out/summary.fp.md /workspace/out/summary.md
+                elif [ "$fp_rc" != 1 ]; then
+                  fp_files="$(printf '%s\n' "$fp_files" | sed 's/^factory configuration: //')"
                   if (source /config/factory-protected.sh && factory_auto_merge_off "$REPO_FULL_NAME" "$PR_NUMBER"); then
                     echo "The pull request changes the factory configuration (rc ${fp_rc}): auto-merge is off"
                   else

@@ -1711,6 +1711,13 @@ data:
     # merge: no blocking remark. fix: blocking remarks, a fix round left. hold: blocking remarks, rounds used up, or no
     # valid findings file (an unreadable review cannot clear the merge).
     GATE=""; BLOCKING=0; ROUND=0
+    # Reasons the factory configuration keeps auto-merge off (and an approval out) for this pull request (factory_hold);
+    # empty = none. Fail-closed: when the check cannot run, it is a reason.
+    FACTORY_HOLD=""
+    fh_rc=0; FACTORY_HOLD="$(. "${AGENT_CONFIG_DIR:-/config}/factory-protected.sh" && factory_hold "$REPO_FULL_NAME" "$PR_NUMBER")" || fh_rc=$?
+    [ "$fh_rc" = 1 ] && FACTORY_HOLD=""
+    [ "$fh_rc" = 0 ] || [ "$fh_rc" = 1 ] || FACTORY_HOLD="${FACTORY_HOLD:-factory configuration: the check could not run}"
+    if [ -n "$FACTORY_HOLD" ] && [ "$APPROVE_OK" = true ]; then APPROVE_OK=false; echo "No approval: ${FACTORY_HOLD//$'\n'/; }"; fi
     if [ "$MODE" = auto ]; then
       BLOCKING="$(jq --arg sev " ${AUTO_REVIEW_BLOCKING} " '[.findings[] | select(.severity as $s | $sev | contains(" \($s) "))] | length' "$w/findings.json")"
       if [ "$STRUCTURED" != 1 ]; then GATE=hold
@@ -1725,15 +1732,12 @@ data:
       fi
       # Class B (protected paths): a person decides, whatever the review says. A fix round for blockers still runs.
       if [ "$GATE" = merge ] && [ "$CLASS" = B ]; then GATE=hold; [ "$GATE_NOTE" = gatefail ] || GATE_NOTE=protected; fi
-      # Factory configuration (.factory/, read from the default branch): a person merges it, in every repository.
-      # Fail-closed: a file list that cannot be read counts as touching it.
-      if [ "$GATE" = merge ]; then
-        fp_rc=0
-        FACTORY_FILES="$(. "${AGENT_CONFIG_DIR:-/config}/factory-protected.sh" && factory_protected_touched "$REPO_FULL_NAME" "$PR_NUMBER")" || fp_rc=$?
-        if [ "$fp_rc" != 1 ]; then
-          GATE=hold; GATE_NOTE=factory
-          echo "Factory configuration in the pull request (rc ${fp_rc}): ${FACTORY_FILES:-file list unreadable}"
-        fi
+      # Factory configuration (.factory/, read from the default branch): a person merges it, in every repository; in
+      # mode enforce also the repository's own rules (auto_merge false, protected_paths). Fail-closed (factory_hold).
+      if [ "$GATE" = merge ] && [ -n "$FACTORY_HOLD" ]; then
+        GATE=hold
+        if grep -q '^factory configuration: ' <<<"$FACTORY_HOLD"; then GATE_NOTE=factory; else GATE_NOTE=repo; fi
+        echo "Auto-merge stays off: ${FACTORY_HOLD//$'\n'/; }"
       fi
       echo "Independent review: ${BLOCKING} blocking remark(s) (${AUTO_REVIEW_BLOCKING}), gate ${GATE}"
       # Auto-merge stays off and no fix round is left: the task waits for a person (label ai:needs-human, Powód)
@@ -1741,6 +1745,7 @@ data:
         case "$GATE_NOTE" in
           protected) reason="ścieżki chronione" ;;
           factory) reason="konfiguracja fabryki" ;;
+          repo) reason="reguły repo (.factory/factory.yaml)" ;;
           gatefail) reason="bramka nie zdecydowała" ;;
           *) reason="bloker recenzji" ;;
         esac
@@ -1754,6 +1759,7 @@ data:
         hold) if [ "$GATE_NOTE" = gatefail ]; then printf '**Auto-merge:** off: the approve-gate could not decide the class of this pull request, so a person decides.\n\n'
               elif [ "$GATE_NOTE" = protected ]; then printf '**Auto-merge:** off: the pull request changes protected paths (class B), so a person decides. See the separate AI opinion comment.\n\n'
               elif [ "$GATE_NOTE" = factory ]; then printf '**Auto-merge:** off: the pull request changes the factory configuration (`.factory/`), which only a person merges.\n\n'
+              elif [ "$GATE_NOTE" = repo ]; then printf '**Auto-merge:** off: the repository'"'"'s factory configuration (`.factory/factory.yaml`) keeps it off for this pull request (%s). A person decides.\n\n' "$(printf '%s' "$FACTORY_HOLD" | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
               elif [ "$STRUCTURED" != 1 ]; then printf '**Auto-merge:** off: the review left no valid list of remarks, so it cannot clear the merge. A person decides.\n\n'
               else printf '**Auto-merge:** off, %s blocking remark(s), and the automatic fix rounds (%s) are used up. A person decides.\n\n' "$BLOCKING" "$AUTO_REVIEW_FIX_ROUNDS"; fi ;;
       esac
@@ -2024,12 +2030,17 @@ data:
       # shellcheck disable=SC1091
       [ -f "${AGENT_CONFIG_DIR:-/config}/review.env" ] && . "${AGENT_CONFIG_DIR:-/config}/review.env"
       number="${pr_url##*/}"
-      # Factory configuration (.factory/): never auto-merged, not even after a review; fail-closed on an unreadable file list
+      # Factory configuration (.factory/): never auto-merged, not even after a review; fail-closed on an unreadable file
+      # list. In mode enforce also the repository's own rules (.factory/factory.yaml: auto_merge false, protected_paths).
       local fp_rc=0 fp_files
-      fp_files="$(. "${AGENT_CONFIG_DIR:-/config}/factory-protected.sh" && factory_protected_touched "$REPO_FULL_NAME" "$number")" || fp_rc=$?
+      fp_files="$(. "${AGENT_CONFIG_DIR:-/config}/factory-protected.sh" && factory_hold "$REPO_FULL_NAME" "$number")" || fp_rc=$?
       if [ "$fp_rc" != 1 ]; then
-        echo "the pull request changes the factory configuration (rc ${fp_rc}: ${fp_files//$'\n'/ }): no independent review, no auto-merge"
-        note="**Auto-merge is off:** this pull request changes the factory configuration (\`.factory/\`), which the factory reads from the default branch. A person reviews and merges it."
+        echo "auto-merge stays off (rc ${fp_rc}: ${fp_files//$'\n'/; }): no independent review, no auto-merge"
+        if [ "$fp_rc" != 0 ] || grep -q '^factory configuration: ' <<<"$fp_files"; then
+          note="**Auto-merge is off:** this pull request changes the factory configuration (\`.factory/\`), which the factory reads from the default branch. A person reviews and merges it."
+        else
+          note="**Auto-merge is off:** the repository's factory configuration (\`.factory/factory.yaml\`) keeps it off for this pull request ($(printf '%s' "$fp_files" | tr '\n' ';' | sed 's/;$//; s/;/; /g')). A person reviews and merges it."
+        fi
         gh pr comment "$pr_url" --body "$note" >/dev/null 2>&1 || true
         [ -d "${REVIEW_GATE_OUT:-/workspace/out}" ] && printf '\n%s\n' "$note" >> "${REVIEW_GATE_OUT:-/workspace/out}/summary.md" 2>/dev/null || true
         return 0
@@ -2067,15 +2078,46 @@ data:
   # reads .factory/ only from the default branch, so such a pull request changes what the factory does once merged:
   # it never gets auto-merge, a person merges it. Needs GH_TOKEN.
   factory-protected.sh: |
+    # factory_pr_paths <owner/repo> <pr number>: every changed path (filename and previous_filename), one per line;
+    # exit 2 when the list cannot be read or may be cut (3000 files)
+    factory_pr_paths() {
+      local files
+      files="$(gh api --paginate "repos/${1}/pulls/${2}/files?per_page=100" --jq '.[] | [.filename, (.previous_filename // "")] | @tsv' 2>/dev/null)" || return 2
+      [ "$(printf '%s' "$files" | grep -c '')" -lt 3000 ] || return 2
+      printf '%s\n' "$files" | tr '\t' '\n' | { grep -v '^$' || true; } | sort -u
+    }
     factory_protected_touched() {
       local repo="$1" pr="$2" files hits
-      # One line per changed file: filename<TAB>previous_filename (empty unless renamed)
-      files="$(gh api --paginate "repos/${repo}/pulls/${pr}/files?per_page=100" --jq '.[] | [.filename, (.previous_filename // "")] | @tsv' 2>/dev/null)" || return 2
-      [ "$(printf '%s' "$files" | grep -c '')" -lt 3000 ] || return 2
-      hits="$(printf '%s\n' "$files" | tr '\t' '\n' | grep -iE '^\.factory(/|$)' | sort -u || true)"
+      files="$(factory_pr_paths "$repo" "$pr")" || return 2
+      hits="$(printf '%s\n' "$files" | grep -iE '^\.factory(/|$)' || true)"
       [ -n "$hits" ] || return 1
       printf '%s\n' "$hits"
       return 0
+    }
+    # factory_hold <owner/repo> <pr number>: whether auto-merge must stay off, with the reasons on stdout (exit 0), or
+    # not (exit 1). Reasons: the pull request changes .factory/ (or its file list cannot be read), and in mode enforce
+    # the repository's .factory/factory.yaml (bundle of load-factory-config, FACTORY_CONFIG, checked by digest):
+    # auto_merge false or a changed path under its protected_paths. Fail-closed in enforce: a bundle changed during the
+    # run or a check that cannot run keeps auto-merge off.
+    factory_hold() {
+      local repo="$1" pr="$2" rc=0 out files cfg="${AGENT_CONFIG_DIR:-/config}"
+      out="$(factory_protected_touched "$repo" "$pr")" || rc=$?
+      if [ "$rc" != 1 ]; then
+        printf '%s\n' "${out:-file list of the pull request unreadable}" | sed 's/^/factory configuration: /'
+        return 0
+      fi
+      [ -n "${FACTORY_CONFIG:-}" ] || return 1
+      grep -qE '^[[:space:]]*FACTORY_CONFIG_MODE=["'"'"']?enforce' "$cfg/factory-config.env" 2>/dev/null || return 1
+      files="$(factory_pr_paths "$repo" "$pr")" || { echo "file list of the pull request unreadable"; return 0; }
+      rc=0
+      out="$(printf '%s\n' "$files" | python3 "${FACTORY_CONFIG_PY:-/opt/factory/factory_config.py}" hold "${FACTORY_BUNDLE_DIR:-/workspace/factory}" \
+        --expect "$FACTORY_CONFIG" --operator "$cfg/factory-config.env" --operator "$cfg/review.env" --operator "$cfg/routing.env" 2>/dev/null)" || rc=$?
+      case "$rc" in
+        0) printf '%s\n' "$out"; return 0 ;;
+        1) return 1 ;;
+        3) echo "the factory configuration changed during the run"; return 0 ;;
+        *) echo "the repository's factory configuration could not be checked"; return 0 ;;
+      esac
     }
     # factory_auto_merge_off <owner/repo> <pr number>: turns auto-merge off and checks with GitHub that it is off.
     # 0 = off, 1 = still on or unknown (the caller must not let a .factory/ change go on and must say so).
