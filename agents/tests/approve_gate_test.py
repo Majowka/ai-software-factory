@@ -84,7 +84,7 @@ class T(unittest.TestCase):
             for x in files:
                 n = x["filename"]
                 os.makedirs(os.path.dirname(os.path.join(d, n)) or d, exist_ok=True)
-                open(os.path.join(d, n), "a").write("pr\n")
+                open(os.path.join(d, n), "a").write("pr\n" * x.get("additions", 1))
                 if x.get("previous_filename"):
                     os.remove(os.path.join(d, x["previous_filename"]))
         Fake.files = files
@@ -193,6 +193,19 @@ class T(unittest.TestCase):
         res = g.classify(args(r, {"checked": [x["filename"] for x in Fake.files]})); self.assertFalse(res["approve_ok"])
         r = self.pr_of([f(f"docs/archive/{i}.md", add=1) for i in range(10)])
         res = g.classify(args(r, {"checked": [x["filename"] for x in Fake.files]})); self.assertTrue(res["approve_ok"], res["reasons"])
+
+    def test_lines_come_from_the_reviewed_commit(self):
+        r = self.pr_of([f("docs/archive/a.md", add=2)])
+        Fake.files = [f("docs/archive/a.md", add=1)]  # live API count is lower than the commit
+        res = g.classify(args(r, {"checked": ["docs/archive/a.md"]})); self.assertEqual(res["lines"], 2)
+        r = self.pr_of([f("docs/archive/a.md", add=301)])
+        Fake.files = [f("docs/archive/a.md", add=1)]  # API under-reports, git decides
+        res = g.classify(args(r, {"checked": ["docs/archive/a.md"]})); self.assertFalse(res["approve_ok"])
+
+    def test_git_failure_sets_error(self):
+        r = self.edit_archive(); Fake.files = [f("docs/archive/a.md")]
+        a = args(r, {"checked": ["docs/archive/a.md"]}); a.head_sha = "0" * 40
+        res = g.classify(a); self.assertEqual(res["class"], "B"); self.assertTrue(res.get("error"))
 
     def test_coverage_required(self):
         r = self.edit_archive(); Fake.files = [f("docs/archive/a.md"), f("docs/archive/b.md")]

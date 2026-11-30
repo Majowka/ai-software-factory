@@ -194,8 +194,11 @@ advice_fix() { new_fix "$1"
 sed -i 's/^REVIEW_ADVICE_REPOS=.*/REVIEW_ADVICE_REPOS="Majowka\/demo"/' "$AGENT_CONFIG_DIR/review.env"
 echo '{"verdict": "approve", "findings": [], "advice": {"opinion": "raczej tak", "reason": "small"}}' > "$w/out/review.json"
 
+export REVIEW_GATE_OUT="$tmp/gate"; mkdir -p "$REVIEW_GATE_OUT"
 advice_fix classb '[{"filename": "tekton/a.yaml", "status": "modified", "additions": 3, "deletions": 0}]'
+rm -f "$REVIEW_GATE_OUT/needs-human"
 publish auto
+check "class B: the needs-human reason is protected paths" '[ "$(cat "$REVIEW_GATE_OUT/needs-human" 2>/dev/null)" = "ścieżki chronione" ]'
 check "class B, auto: the gate holds the merge, no auto-merge" '! grep -q -- "--auto --merge" "$FIX/calls.log" && posted_body | grep -q "protected paths (class B)"'
 check "class B: a separate advice comment with the marker is posted" 'jq -r .body "$FIX"/posted-*POST_repos_Majowka_demo_issues_7_comments.json | grep -q "<!-- factory:advice -->"'
 check "class B: the advice comment says it is not an approval" 'jq -r .body "$FIX"/posted-*POST_repos_Majowka_demo_issues_7_comments.json | grep -q "To nie jest zgoda na merge"'
@@ -207,11 +210,11 @@ publish auto
 check "class C, auto, no blocker: auto-merge as before" 'grep -q -- "--auto --merge" "$FIX/calls.log" && ! ls "$FIX"/posted-*issues_7_comments.json >/dev/null 2>&1'
 
 advice_fix gatefail '[{"filename": "src/x.py", "status": "modified", "additions": 3, "deletions": 0}]'
-rm -f "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+rm -f "$FIX/GET_repos_Majowka_demo_pulls_7.json" "$REVIEW_GATE_OUT/needs-human"
 publish auto
 check "gate cannot decide: class B, no auto-merge" '! grep -q -- "--auto --merge" "$FIX/calls.log" && grep -q "treating the pull request as class B" "$FIX/out.log"'
 check "gate cannot decide: the review says so (not protected paths) and no advice comment is posted" 'posted_body | grep -q "could not decide the class" && ! posted_body | grep -q "protected paths" && ! ls "$FIX"/posted-*issues_7_comments.json >/dev/null 2>&1'
-check "gate cannot decide: the needs-human reason is its own" '[ "$(cat "${REVIEW_GATE_OUT:-/workspace/out}/needs-human" 2>/dev/null)" = "bramka nie zdecydowała" ]'
+check "gate cannot decide: the needs-human reason is its own" '[ "$(cat "$REVIEW_GATE_OUT/needs-human" 2>/dev/null)" = "bramka nie zdecydowała" ]'
 
 sed -i 's/^REVIEW_ADVICE_REPOS=.*/REVIEW_ADVICE_REPOS=""/' "$AGENT_CONFIG_DIR/review.env"
 printf '%s' "$HEAD_SHA" > "$w/head-sha"
@@ -240,6 +243,11 @@ sed -i 's/^AUTO_REVIEW=0/AUTO_REVIEW=1/' "$AGENT_CONFIG_DIR/review.env"
 new_fix gate-nosecret
 ( unset FACTORY_WEBHOOK_SECRET; source "$AGENT_CONFIG_DIR/review-gate.sh"; set -euo pipefail; auto_merge_gate https://github.com/Majowka/demo/pull/7; echo survived ) > "$FIX/out.log" 2>&1
 check "gate: no secret: auto-merge off, step goes on" 'grep -q survived "$FIX/out.log" && ! grep -q "pr merge" "$FIX/calls.log" && tail -n 2 "$REVIEW_GATE_OUT/summary.md" | grep -q "Auto-merge is off"'
+
+# comment-agent filter: a human comment with the advice marker stays, the bot's own advice comment is dropped
+flt='map(select((.user.type == "Bot" and ((.body // "") | contains("<!-- factory:advice -->"))) | not) | .user.login)'
+got="$(echo '[{"user":{"type":"Bot","login":"bot"},"body":"x <!-- factory:advice -->"},{"user":{"type":"User","login":"human"},"body":"<!-- factory:advice --> hi"},{"user":{"type":"Bot","login":"b2"},"body":"plain"}]' | jq -c "$flt")"
+check "comment filter: bot advice dropped, human and other bot comments kept" '[ "$got" = "[\"human\",\"b2\"]" ]'
 
 if [ "$fails" -gt 0 ]; then echo "$fails test(s) failed"; exit 1; fi
 echo "all tests passed"

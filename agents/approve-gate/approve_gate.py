@@ -219,6 +219,23 @@ def git_names(clone, base_sha, head_sha):
     return {n for n in p.stdout.decode(errors="replace").split("\0") if n}
 
 
+def git_numstat(clone, base_sha, head_sha):
+    """Changed lines and files of the reviewed commit itself."""
+    g = ["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "safe.directory=*", "-C", clone]
+    p = subprocess.run(g + ["diff", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv", "-z", f"{base_sha}...{head_sha}"],
+                       capture_output=True)
+    if p.returncode != 0:
+        raise RuntimeError("git diff --numstat failed: " + p.stderr.decode(errors="replace")[:150])
+    lines = files = 0
+    for rec in p.stdout.decode(errors="replace").split("\0"):
+        if not rec:
+            continue
+        add, dele, _ = (rec.split("\t", 2) + ["", ""])[:3]
+        files += 1
+        lines += (int(add) if add.isdigit() else 0) + (int(dele) if dele.isdigit() else 0)
+    return lines, files
+
+
 def added_lines(diff_text):
     """Added content lines. A `+++` line is a file header only right after a `--- ` line outside a hunk: an added
     line `++x` shows as `+++x` in a hunk and is still content (and so is every `+` line when headers are missing)."""
@@ -279,16 +296,19 @@ def classify(a):
     if a.preview:
         return res
     why = res["reasons"]
-    # The class and the coverage came from the API list; the reviewed commit must say the same, else a person decides.
+    # The class, the coverage and the size came from the API list; the reviewed commit must say the same. When git
+    # cannot say or says something else the gate does not decide (error: a person decides, no approval).
     try:
         gnames = git_names(a.clone, a.base_sha, a.head_sha)
+        glines, gfiles = git_numstat(a.clone, a.base_sha, a.head_sha)
         if gnames != set(res["files"]):
             res["files"] = sorted(set(res["files"]) | gnames)
             res["b_files"] = [{"path": n, "controls": b_reason(n)} for n in res["files"] if b_reason(n)]
-            res["class"] = "B"
-            why.append("the file list of the API differs from the reviewed commit")
+            raise RuntimeError("the file list of the API differs from the reviewed commit")
+        res["lines"], res["n_files"] = glines, gfiles  # the numbers of the reviewed commit, not of the live API
     except Exception as e:
         res["class"] = "B"
+        res["error"] = str(e)
         why.append(str(e))
     if res["class"] != "A":
         why.append(f"class {res['class']}")
