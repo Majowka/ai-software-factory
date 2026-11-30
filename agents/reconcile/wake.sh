@@ -24,25 +24,42 @@ app_jwt() {
     jwt_at="$(date +%s)"
   fi
 }
-# app_get PATH OUT: GET with the App JWT; prints the HTTP code
+# app_get PATH OUT [HEADERS]: GET with the App JWT; prints the HTTP code
 app_get() {
   [ -n "$jwt" ] || { echo 000; return; }
   curl -sS --connect-timeout 10 --max-time 30 -H "Authorization: Bearer ${jwt}" -H 'Accept: application/vnd.github+json' \
-    -o "$2" -w '%{http_code}' "${GITHUB_API:-https://api.github.com}/$1" 2>/dev/null || echo 000
+    ${3:+-D "$3"} -o "$2" -w '%{http_code}' "${GITHUB_API:-https://api.github.com}/$1" 2>/dev/null || echo 000
 }
+# The App's deliveries are listed newest first, 100 a page, for every installation and repository together: in a busy
+# hour a delivery leaves the first page within seconds. A delivery not on the pages read so far is looked for on the next
+# ones (cursor), at most WAKE_DELIVERY_PAGES, until the page reaches back before the wake-up was created.
+WAKE_DELIVERY_PAGES="${WAKE_DELIVERY_PAGES:-5}"
 
-# wake_delivery GUID: prints the delivery as {event, action, task, actor, actor_type, at} and returns 0. Returns 1 when
-# GitHub's answer says it is not ours (not listed, or another installation), 2 when there was no answer (no JWT, an HTTP
-# error): the wake-up then stays for the next poll, so a person's label or card move is not lost on a GitHub hiccup.
+# wake_delivery GUID [CREATED]: prints the delivery as {event, action, task, actor, actor_type, at} and returns 0. Returns 1
+# when GitHub's answer says it is not ours (not listed back to CREATED - 60 s, or another installation), 2 when there was
+# no answer (no JWT, an HTTP error): the wake-up then stays for the next poll, so a person's label or card move is not lost
+# on a GitHub hiccup. Pages read are kept for 4 s ($STATE/deliveries.json since deliveries.at, the next cursor in
+# deliveries.next).
 wake_delivery() {
-  local guid="$1" id code
+  local guid="$1" created="${2:-0}" id code pages next oldest
   [ -n "$jwt" ] || return 2
-  if [ ! -s "$STATE/deliveries.json" ] || [ $(( $(date +%s) - $(stat -c %Y "$STATE/deliveries.json") )) -gt 4 ]; then
-    code="$(app_get "app/hook/deliveries?per_page=100" "$STATE/deliveries.json")"
+  if [ ! -s "$STATE/deliveries.json" ] || [ $(( $(date +%s) - $(cat "$STATE/deliveries.at" 2>/dev/null || echo 0) )) -gt 4 ]; then
+    code="$(app_get "app/hook/deliveries?per_page=100" "$STATE/deliveries.json" "$STATE/deliveries.headers")"
     [ "$code" = 200 ] || { echo "wake: could not list the webhook deliveries (HTTP ${code})" >&2; rm -f "$STATE/deliveries.json"; return 2; }
+    wake_next_cursor > "$STATE/deliveries.next"; echo 1 > "$STATE/deliveries.pages"; date +%s > "$STATE/deliveries.at"
   fi
-  id="$(jq -r --arg g "$guid" '[.[] | select(.guid == $g) | .id] | first // empty' "$STATE/deliveries.json" 2>/dev/null)"
-  [ -n "$id" ] || return 1
+  while :; do
+    id="$(jq -r --arg g "$guid" '[.[] | select(.guid == $g) | .id] | first // empty' "$STATE/deliveries.json" 2>/dev/null)"
+    [ -z "$id" ] || break
+    # Not on the pages read so far: the next page, while the oldest read is younger than the wake-up (with a minute's slack)
+    pages="$(cat "$STATE/deliveries.pages" 2>/dev/null || echo 1)"; next="$(cat "$STATE/deliveries.next" 2>/dev/null)"
+    oldest="$(jq -r '[.[].delivered_at | fromdateiso8601? // empty] | min // 0' "$STATE/deliveries.json" 2>/dev/null || echo 0)"
+    [ -n "$next" ] && [ "$pages" -lt "$WAKE_DELIVERY_PAGES" ] && [ "$created" -gt 0 ] && [ "${oldest:-0}" -ge $(( created - 60 )) ] || return 1
+    code="$(app_get "app/hook/deliveries?per_page=100&cursor=${next}" "$STATE/deliveries.page" "$STATE/deliveries.headers")"
+    [ "$code" = 200 ] || { echo "wake: could not list the webhook deliveries, page $((pages + 1)) (HTTP ${code})" >&2; return 2; }
+    jq -s '.[0] + .[1]' "$STATE/deliveries.json" "$STATE/deliveries.page" > "$STATE/deliveries.tmp" && mv "$STATE/deliveries.tmp" "$STATE/deliveries.json"
+    wake_next_cursor > "$STATE/deliveries.next"; echo $((pages + 1)) > "$STATE/deliveries.pages"
+  done
   code="$(app_get "app/hook/deliveries/${id}" "$STATE/delivery.json")"
   [ "$code" = 200 ] || { echo "wake: could not read delivery ${id} (HTTP ${code})" >&2; return 2; }
   jq -ce --arg inst "${GITHUB_APP_INSTALLATION_ID:-}" '.request.payload as $p
@@ -55,6 +72,11 @@ wake_delivery() {
       + (if $p.projects_v2_item then {project: ($p.projects_v2_item.project_node_id // null), content: ($p.projects_v2_item.content_node_id // null),
           field: ($p.changes.field_value.field_name // null), to: ($p.changes.field_value.to.name // $p.changes.field_value.to // null)} else {} end)' "$STATE/delivery.json" 2>/dev/null \
     || return 1
+}
+
+# wake_next_cursor: the cursor of the next page from the Link header of the last listing (empty on the last page)
+wake_next_cursor() {
+  grep -i '^link:' "$STATE/deliveries.headers" 2>/dev/null | tr ',' '\n' | grep 'rel="next"' | sed -n 's/.*[?&]cursor=\([^&>]*\).*/\1/p' | head -n 1
 }
 
 # wake_check: 0 when a known delivery asks for a tick now (switch wake enforce)
@@ -78,7 +100,7 @@ wake_check() {
       echo "wake: ${name} without a valid delivery id, dropped" >&2; continue
     fi
     age=$(( $(date +%s) - created ))
-    rec="$(wake_delivery "$guid")"; rc=$?
+    rec="$(wake_delivery "$guid" "$created")"; rc=$?
     # No answer from GitHub, or not listed yet (GitHub lists a delivery a moment after sending it): kept for the next
     # poll, at most WAKE_MAX_AGE
     if [ "$rc" != 0 ] && { [ "$rc" = 2 ] || [ "$age" -lt "$WAKE_UNLISTED_GRACE" ]; } && [ "$age" -le "$WAKE_MAX_AGE" ]; then
