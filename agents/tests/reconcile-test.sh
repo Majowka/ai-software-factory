@@ -108,9 +108,10 @@ grep -q "issue-agent-run-f" "$w/k8s.log" && bad "run touched on a GitHub error" 
 grep -q "pr-comment-agent-run-h" "$w/k8s.log" && bad "a cancelling run patched again" || ok "a run already cancelling is not patched again"
 grep -q "o/r#7 " "$w/gh.log" && bad "finished task asked" || ok "a task with only an old finished run is not asked"
 grep -qx "o/r#5 $T2" "$CLOSED_FILE" && ok "a recently failed run's closed task is in the closed file" || bad "closed file misses o/r#5: $(cat "$CLOSED_FILE")"
-grep -q "o/r#3\|o/r#6" "$CLOSED_FILE" && bad "open / unknown task in the closed file" || ok "open and unknown tasks are not in the closed file"
+grep -q "o/r#3" "$CLOSED_FILE" && bad "open task in the closed file" || ok "an open task is not in the closed file"
+grep -qx "o/r#6 unknown" "$CLOSED_FILE" && ok "a task GitHub did not answer for is unknown (nothing of it starts)" || bad "o/r#6 not unknown: $(cat "$CLOSED_FILE")"
 grep -q "^DELETE .*/pipelineruns/issue-agent-run-k " "$w/k8s.log" && ok "a deleted issue (404, repository answers) counts as closed" || bad "404 issue not stopped"
-grep -q "issue-agent-run-l" "$w/k8s.log" || grep -q "^q/x#41 " "$CLOSED_FILE" && bad "404 without repository access stopped a run" \
+grep -q "issue-agent-run-l" "$w/k8s.log" || grep -q "^q/x#41 [0-9]" "$CLOSED_FILE" && bad "404 without repository access stopped a run" \
   || ok "a 404 without access to the repository changes nothing"
 grep -q "^DELETE .*/pipelineruns/issue-agent-run-m " "$w/k8s.log" && ok "a transferred issue (301) counts as closed" || bad "301 issue not stopped"
 [ -s "$OK_FILE" ] && ok "a complete round writes the heartbeat" || bad "no heartbeat"
@@ -171,15 +172,18 @@ mkdir -p "$w/d/tmp"
   run issue-agent-run-bb o/r#26 "$T1" false "$T3" true    # failed, resume due, but task o/r#26 used its 2 resumes
   run issue-agent-run-cc-resume2 o/r#28 "$T1" false "$T3" true  # failed again, resume due; the task has 2 resumes from before the Leases
   run issue-agent-run-cc-resume1 o/r#28 "$T0" false "$T1" true
+  run issue-agent-run-dd o/r#29 "$T1" true "" ""           # waiting, state of o/r#29 unknown (GitHub error) -> not started
+  run issue-agent-run-ee o/r#29 "$T0" false "$T1" true      # failed, resume due, state unknown -> not resumed
 } | jq -s '{items: ., metadata: {}}' > "$w/d/runs.json"
 due="$(now_iso -60)"
 jq -n --arg d "$due" '{items: [
   {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-s"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}},
   {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-t"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}},
   {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-bb"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}},
+  {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-ee"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}},
   {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-cc-resume2"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 3, max: 3, after: $d} | tojson)}]}}]}' \
   > "$w/d/taskruns.json"
-printf 'o/r#1 %s\no/r#4 %s\no/r#5 %s\n' "$T2" "$T2" "$T2" > "$w/d/closed.txt"
+printf 'o/r#1 %s\no/r#4 %s\no/r#5 %s\no/r#29 unknown\n' "$T2" "$T2" "$T2" > "$w/d/closed.txt"
 printf 'o/r#21 o/r#20\n' > "$w/d/task-of.txt"
 mkdir -p "$w/d/leases"
 lease() { # name task holder resumes
@@ -242,13 +246,16 @@ dispatch "$(date +%s)"
 grep -q "PATCH .*/pipelineruns/issue-agent-run-p$" "$w/d/calls.log" && bad "waiting run of a closed issue started" || ok "dispatcher: no start for a run of a closed issue"
 grep -q "PATCH .*/pipelineruns/issue-comment-agent-run-q$" "$w/d/calls.log" && ok "dispatcher: a run asked after the close starts" || bad "run q not started"
 grep -q "PATCH .*/pipelineruns/issue-agent-run-r$" "$w/d/calls.log" && ok "dispatcher: a run of an open issue starts" || bad "run r not started"
-grep -q "not resuming issue-agent-run-s: its issue / pull request is closed" "$w/d/out.log" && ! grep -q "GET .*/pipelineruns/issue-agent-run-s$" "$w/d/calls.log" \
+grep -q "not resuming issue-agent-run-s: its issue / pull request is closed (or its state unknown)" "$w/d/out.log" && ! grep -q "GET .*/pipelineruns/issue-agent-run-s$" "$w/d/calls.log" \
   && ok "dispatcher: a failed run of a closed issue is not resumed" || bad "run s resumed: $(cat "$w/d/out.log")"
 grep -q "resumed issue-agent-run-t as issue-agent-run-t-resume1" "$w/d/out.log" && ok "dispatcher: a failed run of an open issue is resumed" || bad "run t not resumed: $(cat "$w/d/out.log")"
 [ "$(jq -r '.metadata.annotations["ai-factory/requested-at"]' "$w/d/posted.json" 2>/dev/null)" = "$T0" ] \
   && ok "dispatcher: a resume keeps the time of the original request" || bad "resume without requested-at: $(cat "$w/d/posted.json" 2>/dev/null)"
 grep -q "PATCH .*/pipelineruns/issue-agent-run-u-resume1$" "$w/d/calls.log" && bad "resume of a closed issue started" \
   || ok "dispatcher: no start for a resume of a run asked before the close"
+grep -q "PATCH .*/pipelineruns/issue-agent-run-dd$" "$w/d/calls.log" && bad "run of an unknown task started" || ok "dispatcher: no start for a run of a task in unknown state"
+grep -q "not resuming issue-agent-run-ee: its issue / pull request is closed (or its state unknown)" "$w/d/out.log" && ok "dispatcher: no resume for a task in unknown state" \
+  || bad "unknown task resumed: $(grep ee "$w/d/out.log")"
 
 # Task Leases
 holder() { jq -r '.spec.holderIdentity' "$w/d/leases/$1.json" 2>/dev/null; }

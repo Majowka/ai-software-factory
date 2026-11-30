@@ -30,7 +30,8 @@
 # issue / PR with a run on GitHub every RECONCILE_SECONDS, deletes the waiting and cancels the active runs of a closed
 # issue or a merged / closed pull request, and writes those tasks to CLOSED_FILE ("<repo>#<nr> <closed_at>", volume
 # shared). The dispatcher starts no waiting run and resumes no failed run of such a task that was requested before it
-# was closed (`@ai` on a closed issue still works). A resumed run keeps the time of the original request (annotation
+# was closed (`@ai` on a closed issue still works), nor any run of a task whose state GitHub did not give in the last
+# round ("<key> unknown"). A resumed run keeps the time of the original request (annotation
 # ai-factory/requested-at), so a resume created after the close counts as requested before it.
 # Fail-closed: reconcile writes OK_FILE (epoch) after every complete round; while it is missing or older than
 # RECONCILE_MAX_AGE seconds (the container is down, GitHub refuses or does not answer) the dispatcher starts and resumes
@@ -132,8 +133,8 @@ spec:
                 grep -qxF "$new" /tmp/resumed.txt 2>/dev/null && continue
                 # The issue / PR was closed after this run started (container reconcile): no resume
                 if jq -se --arg r "$run" --slurpfile c /tmp/closed.json '(map(select(.name == $r)) | first) as $o
-                    | $o != null and $o.key != null and ($c[0][$o.key] // "") != "" and $o.requested <= $c[0][$o.key]' /tmp/runs.jsonl >/dev/null; then
-                  echo "$(date -u +%FT%TZ) not resuming ${run}: its issue / pull request is closed"; echo "$new" >> /tmp/resumed.txt; continue
+                    | $o != null and $o.key != null and ($c[0][$o.key] // "") != "" and ($c[0][$o.key] == "unknown" or $o.requested <= $c[0][$o.key])' /tmp/runs.jsonl >/dev/null; then
+                  echo "$(date -u +%FT%TZ) not resuming ${run}: its issue / pull request is closed (or its state unknown)"; echo "$new" >> /tmp/resumed.txt; continue
                 fi
                 # Already there (created earlier), or superseded by a newer run of the same issue / PR
                 if jq -se --arg n "$new" 'any(.[]; .name == $n)' /tmp/runs.jsonl >/dev/null; then echo "$new" >> /tmp/resumed.txt; continue; fi
@@ -273,7 +274,7 @@ spec:
                 ([.[] | select((.pending | not) and (.done | not)) | hold_key | select(. != null and . != "?") | {key: ., value: true}] | from_entries) as $busy
                 # A run of a task closed after it was requested is not started (reconcile deletes it)
                 | [.[] | select(.pending and (.done | not))
-                    | select(.key == null or ($closed[0][.key] // "") == "" or .requested > $closed[0][.key])] | sort_by(.created, .name)
+                    | select(.key == null or ($closed[0][.key] // "") == "" or ($closed[0][.key] != "unknown" and .requested > $closed[0][.key]))] | sort_by(.created, .name)
                 | reduce .[] as $r ({seen: {}, busy: $busy, out: []};
                     if $r.pr != null and .seen["\($r.pr) \($r.fold)"] then .out += ["fold \($r.name) \(.seen["\($r.pr) \($r.fold)"])"]
                     else (if $r.pr != null then .seen["\($r.pr) \($r.fold)"] = $r.name else . end)

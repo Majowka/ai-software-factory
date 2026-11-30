@@ -15,7 +15,9 @@
 # Only runs requested before the issue / PR was closed are stopped: `@ai` on a closed issue is a deliberate request. A
 # resumed run counts from its original request (annotation ai-factory/requested-at, set by the dispatcher).
 # Timestamps have whole seconds: a run requested in the same second as the close counts as requested before it.
-# A GitHub error leaves that task as it was in this tick (fail-safe); the file keeps its last known state. A 404 / 410
+# A GitHub error leaves that task's runs as they are in this tick; the file keeps its last known state, and a task not
+# known to be closed is written as "<key> unknown": the dispatcher starts and resumes none of its runs until GitHub
+# answers for it again (the heartbeat alone does not prove that every task was read). A 404 / 410
 # (or a 301 of a transferred issue) counts as closed only when the repository itself still answers 200: lost access or
 # a renamed repository stops nothing. A 403 / 429 ends the tick and waits Retry-After (or the rate limit reset, at least
 # 60 s) before GitHub is asked again.
@@ -192,8 +194,10 @@ reconcile_tick() {
     # Refused by GitHub: stop here, keep the files as they were
     [ -s "$STATE/backoff" ] && [ "$(cat "$STATE/backoff")" -gt "$(date +%s)" ] && return 1
     if [ -z "$st" ]; then
-      # Error: keep what the files said about this task
-      awk -v k="$key" '$1 == k' "$CLOSED_FILE" >> "$STATE/closed.new"
+      # Error: keep what the files said about this task; a task not known to be closed becomes "unknown" (the
+      # dispatcher starts and resumes none of its runs until GitHub answers again)
+      if grep -q "^${key} " "$CLOSED_FILE"; then awk -v k="$key" '$1 == k' "$CLOSED_FILE" >> "$STATE/closed.new"
+      else echo "${key} unknown" >> "$STATE/closed.new"; fi
       awk -v k="$key" '$1 == k' "$TASK_OF_FILE" >> "$STATE/taskof.new"
       continue
     fi
