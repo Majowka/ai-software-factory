@@ -100,11 +100,19 @@ reduce_runs='.items[] | ((.spec.params // []) | map({key: .name, value: (.value 
 # list_runs OUTFILE: every run of the namespace, reduced; 0 when all pages came
 list_runs() {
   local out="$1" cont="" code
-  : > "$out"
+  : > "$out"; : > "$STATE/unreconciled.jsonl"
   while :; do
     code="$(kapi GET "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns?limit=50${cont:+&continue=$cont}" "$STATE/page.json")"
     if [ "$code" != 200 ]; then echo "could not list PipelineRuns (HTTP ${code})" >&2; return 1; fi
     jq -c "$reduce_runs" "$STATE/page.json" >> "$out" || return 1
+    # Finished runs whose outcome is not recorded yet (outcomes_tick; run-pruner waits for ai-factory/reconciled)
+    jq -c '.items[] | select(.status.completionTime != null and .metadata.annotations["ai-factory/reconciled"] == null)
+      | ((.spec.params // []) | map({key: .name, value: (.value | tostring)}) | from_entries) as $p
+      | {name: .metadata.name, done: .status.completionTime, pipeline: (.spec.pipelineRef.name // ""),
+         key: (if ($p["repo-full-name"] // "") != "" and (($p.issue // $p["pr-number"] // "") != "")
+           then "\($p["repo-full-name"])#\($p.issue // $p["pr-number"])" else null end),
+         status: ((.status.conditions // [])[0] | if . == null then "unknown" elif .status == "True" then "succeeded"
+           elif ((.reason // "") | test("Cancel")) then "cancelled" else "failed" end)}' "$STATE/page.json" >> "$STATE/unreconciled.jsonl"
     cont="$(jq -r '.metadata.continue // "" | @uri' "$STATE/page.json")"
     [ -n "$cont" ] || return 0
   done
@@ -265,6 +273,88 @@ reconcile_tick() {
   done
 }
 
+# api: the name task-lease.sh calls the Kubernetes API by
+api() { kapi "$@"; }
+NAMESPACE="${NAMESPACE:-$(cat "$sa/namespace" 2>/dev/null)}"
+TL_DIR="${TL_DIR:-$STATE/task-lease}"
+# task_acquire / task_release / tl_write ... (the task Leases, shared with the dispatcher)
+source "$RDIR/task-lease.sh"
+OUTCOMES_PER_TICK="${OUTCOMES_PER_TICK:-20}"
+
+# outcomes_tick: the outcome of every finished run (status, pull request, questions, failure class, resume) goes to the
+# Lease of its task (annotation ai-factory/outcome, unless the switch lease is off), then the run is marked
+# ai-factory/reconciled; run-pruner deletes a run only after that. At most OUTCOMES_PER_TICK runs a tick, oldest first.
+outcomes_tick() {
+  local name key done pipeline status code summary resume outcome task
+  [ -s "$STATE/unreconciled.jsonl" ] || return 0
+  jq -sc "sort_by(.done) | .[:${OUTCOMES_PER_TICK}][]" "$STATE/unreconciled.jsonl" | while IFS= read -r run; do
+    name="$(jq -r .name <<<"$run")"; key="$(jq -r '.key // ""' <<<"$run")"
+    code="$(kapi GET "/apis/tekton.dev/v1/namespaces/${ns}/taskruns?labelSelector=tekton.dev%2FpipelineRun%3D${name}" "$STATE/taskruns.json")"
+    if [ "$code" != 200 ]; then echo "could not list the TaskRuns of ${name} (HTTP ${code})" >&2; continue; fi
+    outcome="$(jq -c --argjson r "$run" '
+      def result($task; $res): [.items[] | select(.metadata.labels["tekton.dev/pipelineTask"] == $task)
+        | .status.results[]? | select(.name == $res) | .value | (if type == "string" then (fromjson? // {}) else . end)] | first // {};
+      result("record-run"; "summary") as $s | result("report-failure"; "resume") as $f
+      | {run: $r.name, pipeline: $r.pipeline, status: $r.status, done: $r.done}
+        + (if $s.pr_url then {pr_url: $s.pr_url} else {} end)
+        + (if $s.pushed then {pushed: $s.pushed} else {} end)
+        + (if $s.questions then {questions: true} else {} end)
+        + (if $s.skipped then {skipped: true} else {} end)
+        + (if $s.verify_failed then {verify_failed: true} else {} end)
+        + (if ($f.class // "") != "" then {failure_class: $f.class} else {} end)
+        + (if ($f.after // "") != "" then {resume_after: $f.after, resume_attempt: $f.attempt} else {} end)' "$STATE/taskruns.json" 2>/dev/null)"
+    [ -n "$outcome" ] || { echo "could not read the outcome of ${name}" >&2; continue; }
+    if [ -n "$key" ] && [ "$(mode lease)" != off ]; then
+      task="$(awk -v k="$key" '$1 == k { print $2 }' "$TASK_OF_FILE" 2>/dev/null)"; task="${task:-$key}"
+      if ! tl_write "$task" '.metadata.annotations["ai-factory/outcome"] = $o' --arg o "$outcome"; then
+        echo "could not write the outcome of ${name} to the Lease of ${task}: next tick" >&2; continue
+      fi
+    fi
+    code="$(kapi PATCH "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns/${name}" "$STATE/out.json" \
+      -H 'Content-Type: application/merge-patch+json' \
+      --data "$(jq -cn --arg t "$(date -u +%FT%TZ)" '{metadata: {annotations: {"ai-factory/reconciled": $t}}}')")"
+    case "$code" in
+      200) echo "$(date -u +%FT%TZ) outcome of ${name}${key:+ (${task:-$key})}: ${outcome}" ;;
+      404) ;;
+      *) echo "could not mark ${name} reconciled (HTTP ${code})" >&2 ;;
+    esac
+  done
+}
+
+# quota_tick: a used-up usage limit reported by an agent (annotation ai-factory/quota-<engine> = "<until epoch> <reason>"
+# on its run-note Lease; agents do not write llm-block-*) becomes Lease llm-block-<engine> (annotation ai-factory/until),
+# when it reaches further than the block there. A reported time in the past or more than 31 days ahead is ignored.
+quota_tick() {
+  local code engine until reason pod cur
+  code="$(kapi GET "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases?labelSelector=ai-factory%2Frun-note%3Dtrue" "$STATE/notes.json")"
+  [ "$code" = 200 ] || { echo "could not list the run notes (HTTP ${code})" >&2; return 1; }
+  jq -r --argjson now "$(date +%s)" '[.items[] | .metadata.annotations as $a | ($a["ai-factory/pod"] // .metadata.name) as $pod
+      | $a | to_entries[] | select(.key | test("^ai-factory/quota-[a-z0-9-]{1,30}$"))
+      | (.value | split(" ")) as $v | ($v[0] | tonumber? // 0) as $u
+      | select($u > $now and $u <= $now + 31 * 86400)
+      | {engine: (.key | ltrimstr("ai-factory/quota-")), until: $u, reason: ($v[1:] | join(" ") | .[0:200]), pod: $pod}]
+    | group_by(.engine)[] | max_by(.until) | "\(.engine) \(.until) \(.pod) \(.reason)"' "$STATE/notes.json" 2>/dev/null \
+  | while read -r engine until pod reason; do
+    code="$(kapi GET "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases/llm-block-${engine}" "$STATE/block.json")"
+    cur=0
+    [ "$code" = 200 ] && cur="$(jq -r '.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0' "$STATE/block.json")"
+    [ "$until" -gt "${cur:-0}" ] || continue
+    patch="$(jq -cn --arg u "$(date -u -d "@${until}" +%FT%TZ)" --arg r "${reason:-usage limit used up}" --arg p "reconcile (reported by ${pod})" --arg e "$engine" \
+      '{metadata: {labels: {"ai-factory/llm-block": $e}, annotations: {"ai-factory/until": $u, "ai-factory/reason": $r, "ai-factory/set-by": $p}}}')"
+    if [ "$code" = 200 ]; then
+      code="$(kapi PATCH "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases/llm-block-${engine}" "$STATE/out.json" \
+        -H 'Content-Type: application/merge-patch+json' --data "$patch")"
+    else
+      code="$(kapi POST "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases" "$STATE/out.json" -H 'Content-Type: application/json' \
+        --data "$(jq -c --arg n "llm-block-${engine}" '. + {apiVersion: "coordination.k8s.io/v1", kind: "Lease", spec: {}} | .metadata.name = $n' <<<"$patch")")"
+    fi
+    case "$code" in
+      200|201) echo "$(date -u +%FT%TZ) ${engine} usage limit used up until $(date -u -d "@${until}" +%FT%TZ) (reported by ${pod})" ;;
+      *) echo "could not write llm-block-${engine} (HTTP ${code})" >&2 ;;
+    esac
+  done
+}
+
 # heartbeat OK TICK_SECONDS: Lease HEARTBEAT_LEASE with the last tick, the last complete one (OK = 0), the remaining
 # GitHub rate limit, the writes of the last hour, the tick's duration and the switches (read by monitoring)
 heartbeat() {
@@ -299,6 +389,10 @@ while :; do
   fi
   start="$(date +%s)"
   reconcile_tick; rc=$?
+  # Kubernetes only, also while GitHub asks to wait
+  quota_tick
+  [ "$rc" = 0 ] || list_runs "$STATE/runs.jsonl"
+  outcomes_tick
   date +%s > "$ALIVE_FILE"
   heartbeat "$rc" $(( $(date +%s) - start ))
   sleep "$RECONCILE_SECONDS"

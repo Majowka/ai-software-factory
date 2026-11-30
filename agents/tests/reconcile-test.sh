@@ -402,4 +402,68 @@ grep -q "^PATCH .*/leases/reconcile-heartbeat" "$w/k8s.log" && grep -q '^POST .*
 : > "$w/k8s.log"; hb=200; heartbeat 1 3
 grep -q '"ai-factory/last-ok"' "$w/k8s.log" && bad "failed tick moved last-ok" || ok "heartbeat: a failed tick keeps the last good time"
 
+# Outcomes: a finished run's outcome goes to its task Lease, then the run is marked reconciled
+rm -f "$MODE_DIR"/*; : > "$w/k8s.log"; mkdir -p "$w/o"
+printf 'o/r#61 o/r#60\n' > "$TASK_OF_FILE"
+jq -cn '{name: "issue-agent-run-z1", done: "2026-11-30T00:00:00Z", pipeline: "issue-agent", key: "o/r#62", status: "succeeded"},
+  {name: "pr-comment-agent-run-z2", done: "2026-11-30T00:01:00Z", pipeline: "pr-comment-agent", key: "o/r#61", status: "failed"},
+  {name: "requirements-scan-z3", done: "2026-11-30T00:02:00Z", pipeline: "requirements-scan", key: null, status: "succeeded"}' > "$STATE_DIR/unreconciled.jsonl"
+kapi() { # METHOD PATH OUT [args]: Leases in $w/o, TaskRuns per run
+  local a="${2##*/}" body=""; echo "$1 $2 ${*: -1}" >> "$w/k8s.log"
+  case "$1 $2" in
+    "GET "*taskruns*z1)
+      jq -n '{items: [{metadata: {labels: {"tekton.dev/pipelineTask": "record-run"}},
+        status: {results: [{name: "summary", value: ({agents: [], pr_url: "https://github.com/o/r/pull/61"} | tojson)}]}}]}' > "$3"; echo 200 ;;
+    "GET "*taskruns*z2)
+      jq -n '{items: [{metadata: {labels: {"tekton.dev/pipelineTask": "report-failure"}},
+        status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, after: "2026-11-30T00:10:00Z"} | tojson)}]}}]}' > "$3"; echo 200 ;;
+    "GET "*taskruns*) echo '{"items":[]}' > "$3"; echo 200 ;;
+    "GET "*/leases/*) [ -f "$w/o/$a.json" ] || { echo '{}' > "$3"; echo 404; return; }; cp "$w/o/$a.json" "$3"; echo 200 ;;
+    "POST "*/leases) body="${*: -1}"; body="${body#@}"; a="$(jq -r .metadata.name "$body")"; jq '.metadata.resourceVersion = "1"' "$body" > "$w/o/$a.json"; echo '{}' > "$3"; echo 201 ;;
+    "PUT "*/leases/*) body="${*: -1}"; body="${body#@}"; cp "$body" "$w/o/$a.json"; echo '{}' > "$3"; echo 200 ;;
+    "PATCH "*) echo '{}' > "$3"; echo 200 ;;
+  esac
+}
+outcomes_tick > "$w/o/out.log" 2>&1
+[ "$(jq -r '.metadata.annotations["ai-factory/outcome"] | fromjson | .pr_url' "$w/o/$(tln o/r#62).json" 2>/dev/null)" = "https://github.com/o/r/pull/61" ] \
+  && ok "outcome: the pull request of a finished run is in its task Lease" || bad "outcome z1: $(cat "$w/o/out.log")"
+[ "$(jq -r '.metadata.annotations["ai-factory/outcome"] | fromjson | "\(.status) \(.failure_class) \(.run)"' "$w/o/$(tln o/r#60).json" 2>/dev/null)" = "failed evicted pr-comment-agent-run-z2" ] \
+  && ok "outcome: a PR run's outcome (failure class) goes to the task of its issue" || bad "outcome z2: $(jq -c . "$w/o/$(tln o/r#60).json")"
+[ "$(grep -c '^PATCH .*/pipelineruns/.*ai-factory/reconciled' "$w/k8s.log")" = 3 ] && ok "outcome: every finished run is marked reconciled, also one without a task" \
+  || bad "reconciled marks: $(grep PATCH "$w/k8s.log")"
+# A Lease that cannot be written: the run is not marked (next tick)
+: > "$w/k8s.log"; tl_write() { return 1; }
+outcomes_tick > /dev/null 2>&1
+grep -q "^PATCH .*issue-agent-run-z1" "$w/k8s.log" && bad "run marked although its outcome was not written" || ok "outcome: no mark before the outcome is in the Lease"
+source "$repo_root/agents/reconcile/task-lease.sh"
+echo off > "$MODE_DIR/lease"; : > "$w/k8s.log"; rm -f "$w/o/task-"*
+outcomes_tick > /dev/null 2>&1
+ls "$w/o" | grep -q '^task-' && bad "lease off wrote an outcome" || ok "outcome: switch lease off writes no Lease, still marks the runs"
+rm -f "$MODE_DIR/lease"
+
+# Quota: an agent's report on its run note becomes llm-block-<engine>, written by reconcile only
+: > "$w/k8s.log"; now="$(date +%s)"
+jq -n --arg a "$((now + 7200)) usage limit used up" --arg b "$((now + 3600)) earlier" --arg c "$((now + 90 * 86400)) far" --arg d "$((now - 60)) past" \
+  '{items: [{metadata: {name: "run-note-p1", annotations: {"ai-factory/pod": "p1", "ai-factory/quota-opencode": $a}}},
+    {metadata: {name: "run-note-p2", annotations: {"ai-factory/pod": "p2", "ai-factory/quota-opencode": $b, "ai-factory/quota-claude": $c}}},
+    {metadata: {name: "run-note-p3", annotations: {"ai-factory/pod": "p3", "ai-factory/quota-gemini": $d, "ai-factory/quota-../x": $a}}}]}' > "$w/o/notes.json"
+kapi_o() { :; }
+kapi() {
+  local a="${2##*/}" body; echo "$1 $2" >> "$w/k8s.log"
+  case "$1 $2" in
+    "GET "*run-note*) cp "$w/o/notes.json" "$3"; echo 200 ;;
+    "GET "*/leases/*) [ -f "$w/o/$a.json" ] || { echo '{}' > "$3"; echo 404; return; }; cp "$w/o/$a.json" "$3"; echo 200 ;;
+    "POST "*) body="${*: -1}"; a="$(jq -r .metadata.name <<<"$body")"; printf '%s' "$body" > "$w/o/$a.json"; echo '{}' > "$3"; echo 201 ;;
+    "PATCH "*) body="${*: -1}"; jq --argjson p "$body" '. * $p' "$w/o/$a.json" > "$w/o/p.json" && mv "$w/o/p.json" "$w/o/$a.json"; echo '{}' > "$3"; echo 200 ;;
+  esac
+}
+quota_tick > "$w/o/q.log" 2>&1
+[ "$(jq -r '.metadata.annotations["ai-factory/until"] | fromdateiso8601' "$w/o/llm-block-opencode.json" 2>/dev/null)" = "$((now + 7200))" ] \
+  && [ "$(jq -r '.metadata.labels["ai-factory/llm-block"]' "$w/o/llm-block-opencode.json")" = opencode ] \
+  && ok "quota: the latest reported reset becomes llm-block-opencode (written by reconcile)" || bad "quota: $(cat "$w/o/q.log")"
+[ ! -f "$w/o/llm-block-claude.json" ] && [ ! -f "$w/o/llm-block-gemini.json" ] && ! ls "$w/o" | grep -q '\.\.' \
+  && ok "quota: a reset in the past, more than 31 days ahead or under a bad name is ignored" || bad "quota filter: $(ls "$w/o")"
+: > "$w/k8s.log"; quota_tick > /dev/null 2>&1
+grep -q "^PATCH\|^POST" "$w/k8s.log" && bad "quota rewrote an equal block" || ok "quota: nothing written when the block already reaches as far"
+
 exit "$fail"

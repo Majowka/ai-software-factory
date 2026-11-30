@@ -799,6 +799,13 @@ the shared volume): 300 an hour (of 400 for the factory; 100 stay for the agents
 70 a minute, 1 s apart, none while GitHub asked to wait (403 / 429, `Retry-After`) or while fewer than 500 rate limit
 points remain.
 
+**Outcomes and reported limits.** `reconcile` writes the outcome of every finished run (status, pull request,
+questions, failure class, resume) to its task's Lease (annotation `ai-factory/outcome`) and then marks the run
+`ai-factory/reconciled`; `run-pruner` deletes a run only after that (or `LOG_GRACE_HOURS` later, reported). Agents do not
+write `llm-block-*`: an agent that hits a used-up usage limit reports it on its run note (`ai-factory/quota-<engine>`,
+`llm_block_set` in `llm-slot.sh`) and `reconcile` writes Lease `llm-block-<engine>` from it within a minute (a reset in
+the past or more than 31 days ahead is ignored); the reporting container remembers the block itself until then.
+
 **Used-up usage limits.** A run starts (and takes its task) only when its engines can work: while the default engine is
 blocked (Lease `llm-block-<engine>`, see below) its tasks run on `LLM_QUOTA_FALLBACK`, so at most `LLM_SLOTS_<FALLBACK>`
 runs are active; with no usable fallback nothing starts and the runs wait. Without the dispatcher, new runs

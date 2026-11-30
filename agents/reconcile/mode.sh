@@ -13,6 +13,6 @@
 mode() {
   local v d
   case "$1" in cancel) d=enforce ;; lease) d=observe ;; *) d=off ;; esac
-  v="$(tr -d '[:space:]' < "${MODE_DIR:-/mode}/$1" 2>/dev/null)"
+  v="$(tr -d '[:space:]' 2>/dev/null < "${MODE_DIR:-/mode}/$1")"
   case "$v" in off|observe|enforce) echo "$v" ;; *) echo "$d" ;; esac
 }

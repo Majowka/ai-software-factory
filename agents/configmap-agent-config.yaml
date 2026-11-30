@@ -272,7 +272,8 @@ data:
     calls="$(run_note_count "$t_note")"
     # At most LLM_SLOTS_<ENGINE> tasks talk to one engine at a time; the rest wait in a FIFO queue (llm-slot.sh).
     # Waiting in the queue does not count against the task's timeout.
-    # A used-up usage limit is kept as Lease llm-block-<engine> (llm-slot.sh): no task calls that engine before the reset.
+    # A used-up usage limit is kept as Lease llm-block-<engine> (written by run-dispatcher's reconcile container from the
+    # agents' reports, llm-slot.sh): no task calls that engine before the reset.
     llm_slot_acquire() { :; }; llm_slot_release() { :; }; llm_block_until() { echo 0; }; llm_block_set() { :; }
     [ -f /config/llm-slot.sh ] && source /config/llm-slot.sh
     # Seconds of a timeout(1) duration: 90, 90s, 15m, 3h, 1d
@@ -687,31 +688,27 @@ data:
     # llm_block_until <engine>: epoch seconds until which the engine's usage limit is used up (Lease llm-block-<engine>,
     # annotation ai-factory/until), 0 when it is not or the API cannot be read (fail-open)
     llm_block_until() {
-      local out code u=0
-      [ -r "$_llm_sa/token" ] && command -v jq >/dev/null || { echo 0; return 0; }
+      local out code u=0 l
+      [ -r "$_llm_sa/token" ] && command -v jq >/dev/null || { cat "${TMPDIR:-/tmp}/llm-block-$1" 2>/dev/null || echo 0; return 0; }
       out="$(mktemp)"
       code="$(curl -sS -o "$out" -w '%{http_code}' --max-time 10 --cacert "$_llm_sa/ca.crt" -H "Authorization: Bearer $(cat "$_llm_sa/token")" \
         "${_llm_api}/apis/coordination.k8s.io/v1/namespaces/$(cat "$_llm_sa/namespace")/leases/llm-block-$1" 2>/dev/null || echo 000)"
       [ "$code" = 200 ] && u="$(jq -r '.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0' "$out" 2>/dev/null || echo 0)"
-      rm -f "$out"; echo "${u:-0}"
+      rm -f "$out"
+      # Reported by this container and not written to the Lease yet (llm_block_set)
+      l="$(cat "${TMPDIR:-/tmp}/llm-block-$1" 2>/dev/null || echo 0)"
+      [[ "$l" =~ ^[0-9]+$ ]] && [ "$l" -gt "${u:-0}" ] && u="$l"
+      echo "${u:-0}"
     }
-    # llm_block_set <engine> <until epoch> <reason>: marks the engine's usage limit used up until then (merge patch, or create)
+    # llm_block_set <engine> <until epoch> <reason>: reports the engine's usage limit used up until then. Agents do not
+    # write Lease llm-block-<engine>: the report goes to the run note of the pod (annotation ai-factory/quota-<engine> =
+    # "<until> <reason>", run-note.sh) and the reconcile container of run-dispatcher writes the block from it within a
+    # minute. Until then this container remembers it itself (llm_block_until).
     llm_block_set() {
-      local url patch code out
-      [ -r "$_llm_sa/token" ] && command -v jq >/dev/null || return 0
-      url="${_llm_api}/apis/coordination.k8s.io/v1/namespaces/$(cat "$_llm_sa/namespace")/leases"
-      patch="$(jq -cn --arg u "$(date -u -d "@$2" +%FT%TZ)" --arg r "$3" --arg p "${HOSTNAME:-}" \
-        '{metadata: {annotations: {"ai-factory/until": $u, "ai-factory/reason": $r, "ai-factory/set-by": $p}}}')"
-      out="$(mktemp)"
-      code="$(curl -sS -o "$out" -w '%{http_code}' -X PATCH --max-time 10 --cacert "$_llm_sa/ca.crt" -H "Authorization: Bearer $(cat "$_llm_sa/token")" \
-        -H 'Content-Type: application/merge-patch+json' --data "$patch" "${url}/llm-block-$1" 2>/dev/null || echo 000)"
-      if [ "$code" = 404 ]; then
-        curl -sS -o "$out" -X POST --max-time 10 --cacert "$_llm_sa/ca.crt" -H "Authorization: Bearer $(cat "$_llm_sa/token")" \
-          -H 'Content-Type: application/json' --data "$(jq -c --arg n "llm-block-$1" --arg e "$1" \
-            '{apiVersion: "coordination.k8s.io/v1", kind: "Lease", spec: {}, metadata: ({name: $n, labels: {"ai-factory/llm-block": $e}} + .metadata)}' <<<"$patch")" \
-          "$url" >/dev/null 2>&1 || true
-      fi
-      rm -f "$out"; return 0
+      echo "$2" > "${TMPDIR:-/tmp}/llm-block-$1" 2>/dev/null || true
+      if ! declare -F run_note >/dev/null; then [ -f /config/run-note.sh ] && source /config/run-note.sh; fi
+      declare -F run_note >/dev/null && run_note "quota-$1" "$2 $3"
+      return 0
     }
   # Puts skills and subagents (fetched by fetch-skills, OpenCode layout) where both engines look for them: agent-home.sh [skills dir]
   agent-home.sh: |
