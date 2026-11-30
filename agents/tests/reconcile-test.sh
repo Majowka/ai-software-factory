@@ -128,7 +128,7 @@ grep -q "perm factory" "$w/gh.log" && bad "permission asked for a bot" || ok "a 
 gh_state[5]=error
 reconcile_tick
 grep -q 'issues o/r#1 etag="e1-closed' "$w/gh.log" && ok "the second request is conditional (ETag)" || bad "no ETag sent: $(cat "$w/gh.log")"
-grep -qx "o/r#5 $T2" "$CLOSED_FILE" && ok "a GitHub error keeps the task's last state in the closed file" || bad "closed file lost o/r#5"
+grep -qx "o/r#5 unknown" "$CLOSED_FILE" && ok "a GitHub error makes a task closed before unknown (it may be reopened)" || bad "o/r#5 not unknown: $(cat "$CLOSED_FILE")"
 # Reopened issue: out of the closed file
 gh_state[2]=open
 reconcile_tick
@@ -186,15 +186,22 @@ jq -n --arg d "$due" '{items: [
 printf 'o/r#1 %s\no/r#4 %s\no/r#5 %s\no/r#29 unknown\n' "$T2" "$T2" "$T2" > "$w/d/closed.txt"
 printf 'o/r#21 o/r#20\n' > "$w/d/task-of.txt"
 mkdir -p "$w/d/leases"
-lease() { # name task holder resumes
+tln() { ( TL_DIR="$w/tlx"; source "$repo_root/agents/reconcile/task-lease.sh"; task_lease_name "$1" ); }
+lf() { echo "$w/d/leases/$(tln "$1").json"; }
+[ "$(tln o/r#20)" != "$(tln o/r-20)" ] && [ "$(tln "$(printf 'o/%080d#1' 0)" | wc -c)" -le 63 ] && tln o/r#20 | grep -qE '^task-o-r-20-[0-9a-f]{10}$' \
+  && ok "lease: task Lease names are unique per task and at most 63 characters" || bad "lease names: $(tln o/r#20) $(tln o/r-20)"
+lease() { # task holder resumes
+  set -- "$(tln "$1")" "$@"
   jq -n --arg n "$1" --arg k "$2" --arg h "$3" --arg r "$4" --arg t "$T1" '{apiVersion: "coordination.k8s.io/v1", kind: "Lease",
     metadata: {name: $n, resourceVersion: "5", creationTimestamp: $t, labels: {"ai-factory/task-lease": "true"},
       annotations: {"ai-factory/task": $k, "ai-factory/resumes": $r}}, spec: {holderIdentity: $h, acquireTime: $t, renewTime: $t}}' > "$w/d/leases/$1.json"
 }
-lease task-o-r-24 o/r#24 issue-agent-run-gone 0    # its run is gone -> given back
-lease task-o-r-26 o/r#26 "" 2                      # resumes used up
-lease task-o-r-27 o/r#27 "" 1                      # idle for two days, no run -> deleted (its resume count starts over)
-jq --arg t "$(now_iso -172800)" '.spec.renewTime = $t' "$w/d/leases/task-o-r-27.json" > "$w/d/l.json" && mv "$w/d/l.json" "$w/d/leases/task-o-r-27.json"
+lease o/r#24 issue-agent-run-gone 0    # its run is gone for long -> given back
+lease o/r#32 issue-agent-run-gone2 0   # its run is missing for the first time -> kept (the grace period starts)
+lease o/r#26 "" 2                      # resumes used up
+lease o/r#27 "" 1                      # idle for two days, no run -> deleted (its resume count starts over)
+jq --arg t "$(now_iso -172800)" '.spec.renewTime = $t' "$(lf o/r#27)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#27)"
+mkdir -p "$w/d/tl"; echo "issue-agent-run-gone $(( $(date +%s) - 1000 ))" > "$w/d/tl/missing.txt"
 cat > "$w/d/stub.sh" <<'EOF'
 # curl stub: answers the dispatcher's API calls from files, logs "METHOD URL"
 curl() {
@@ -246,7 +253,7 @@ dispatch "$(date +%s)"
 grep -q "PATCH .*/pipelineruns/issue-agent-run-p$" "$w/d/calls.log" && bad "waiting run of a closed issue started" || ok "dispatcher: no start for a run of a closed issue"
 grep -q "PATCH .*/pipelineruns/issue-comment-agent-run-q$" "$w/d/calls.log" && ok "dispatcher: a run asked after the close starts" || bad "run q not started"
 grep -q "PATCH .*/pipelineruns/issue-agent-run-r$" "$w/d/calls.log" && ok "dispatcher: a run of an open issue starts" || bad "run r not started"
-grep -q "not resuming issue-agent-run-s: its issue / pull request is closed (or its state unknown)" "$w/d/out.log" && ! grep -q "GET .*/pipelineruns/issue-agent-run-s$" "$w/d/calls.log" \
+grep -q "not resuming issue-agent-run-s: its issue / pull request is closed" "$w/d/out.log" && ! grep -q "GET .*/pipelineruns/issue-agent-run-s$" "$w/d/calls.log" \
   && ok "dispatcher: a failed run of a closed issue is not resumed" || bad "run s resumed: $(cat "$w/d/out.log")"
 grep -q "resumed issue-agent-run-t as issue-agent-run-t-resume1" "$w/d/out.log" && ok "dispatcher: a failed run of an open issue is resumed" || bad "run t not resumed: $(cat "$w/d/out.log")"
 [ "$(jq -r '.metadata.annotations["ai-factory/requested-at"]' "$w/d/posted.json" 2>/dev/null)" = "$T0" ] \
@@ -254,35 +261,38 @@ grep -q "resumed issue-agent-run-t as issue-agent-run-t-resume1" "$w/d/out.log" 
 grep -q "PATCH .*/pipelineruns/issue-agent-run-u-resume1$" "$w/d/calls.log" && bad "resume of a closed issue started" \
   || ok "dispatcher: no start for a resume of a run asked before the close"
 grep -q "PATCH .*/pipelineruns/issue-agent-run-dd$" "$w/d/calls.log" && bad "run of an unknown task started" || ok "dispatcher: no start for a run of a task in unknown state"
-grep -q "not resuming issue-agent-run-ee: its issue / pull request is closed (or its state unknown)" "$w/d/out.log" && ok "dispatcher: no resume for a task in unknown state" \
-  || bad "unknown task resumed: $(grep ee "$w/d/out.log")"
+grep -q "not resuming issue-agent-run-ee now: the state of its issue / pull request is unknown" "$w/d/out.log" \
+  && ! grep -qx issue-agent-run-ee-resume1 "$w/d/tmp/resumed.txt" && ok "dispatcher: no resume for a task in unknown state (tried again later)" \
+  || bad "unknown task resumed or marked: $(grep ee "$w/d/out.log")"
 
 # Task Leases
-holder() { jq -r '.spec.holderIdentity' "$w/d/leases/$1.json" 2>/dev/null; }
+holder() { jq -r '.spec.holderIdentity' "$(lf "$1")" 2>/dev/null; }
 started() { grep -q "PATCH .*/pipelineruns/$1$" "$w/d/calls.log"; }
-started issue-agent-run-v && ! started issue-comment-agent-run-w && [ "$(holder task-o-r-20)" = issue-agent-run-v ] \
-  && ok "lease: of two waiting runs of one task only the older starts, holding the task Lease" || bad "two runs of one task: $(holder task-o-r-20)"
+started issue-agent-run-v && ! started issue-comment-agent-run-w && [ "$(holder o/r#20)" = issue-agent-run-v ] \
+  && ok "lease: of two waiting runs of one task only the older starts, holding the task Lease" || bad "two runs of one task: $(holder o/r#20)"
 started pr-comment-agent-run-x && bad "PR run of a held task started" || ok "lease: a PR run waits behind a run of its issue's task"
 started pr-comment-agent-run-y && bad "PR run without a task started" || ok "lease: a new PR run waits for its task to be known"
-started pr-comment-agent-run-z && [ "$(holder task-o-r-23)" = pr-comment-agent-run-z ] && ok "lease: a PR run whose task stays unknown is its own task" \
-  || bad "PR run z: $(holder task-o-r-23)"
-[ "$(holder task-o-r-24)" = "" ] && ok "lease: the Lease of a run that is gone is given back" || bad "lease of a gone run: $(holder task-o-r-24)"
-[ "$(holder task-o-r-25)" = issue-agent-run-act ] && ! started issue-comment-agent-run-aw \
-  && ok "lease: a run started before the Leases takes its task's Lease, the next run waits" || bad "adopt: $(holder task-o-r-25)"
-[ "$(jq -r '.metadata.annotations["ai-factory/resumes"]' "$w/d/leases/task-o-r-10.json")" = 1 ] \
+started pr-comment-agent-run-z && [ "$(holder o/r#23)" = pr-comment-agent-run-z ] && ok "lease: a PR run whose task stays unknown is its own task" \
+  || bad "PR run z: $(holder o/r#23)"
+[ "$(holder o/r#24)" = "" ] && ok "lease: the Lease of a run gone for long is given back" || bad "lease of a gone run: $(holder o/r#24)"
+[ "$(holder o/r#32)" = issue-agent-run-gone2 ] && grep -q "^issue-agent-run-gone2 " "$w/d/tl/missing.txt" && ! grep -q "^issue-agent-run-gone " "$w/d/tl/missing.txt" \
+  && ok "lease: a run missing for the first time keeps its task (grace period)" || bad "missing run: $(holder o/r#32) $(cat "$w/d/tl/missing.txt")"
+[ "$(holder o/r#25)" = issue-agent-run-act ] && ! started issue-comment-agent-run-aw \
+  && ok "lease: a run started before the Leases takes its task's Lease, the next run waits" || bad "adopt: $(holder o/r#25)"
+[ "$(jq -r '.metadata.annotations["ai-factory/resumes"]' "$(lf o/r#10)")" = 1 ] \
   && ok "lease: a resume is counted on its task" || bad "resume not counted"
-[ ! -f "$w/d/leases/task-o-r-27.json" ] && [ -f "$w/d/leases/task-o-r-26.json" ] && ok "lease: an idle Lease without runs is deleted, a recent one kept" \
+[ ! -f "$(lf o/r#27)" ] && [ -f "$(lf o/r#26)" ] && ok "lease: an idle Lease without runs is deleted, a recent one kept" \
   || bad "idle lease cleanup"
 grep -q "jq: error" "$w/d/out.log" && bad "jq error in the dispatch loop: $(grep 'jq: error' "$w/d/out.log")" || ok "dispatcher: no jq error"
 grep -q "not resuming issue-agent-run-bb: task o/r#26 used its 2 resumes" "$w/d/out.log" \
   && ok "lease: a task resumes at most 2 times over all its runs" || bad "resume budget per task: $(grep bb "$w/d/out.log")"
 grep -q "not resuming issue-agent-run-cc-resume2: task o/r#28 used its 2 resumes" "$w/d/out.log" \
   && ok "lease: resumes made before the Lease existed count against the task" || bad "resumes from before: $(grep cc- "$w/d/out.log")"
-[ "$(jq -r '.metadata.labels["ai-factory/task"]' "$w/d/patch-issue-agent-run-v.json")" = task-o-r-20 ] \
+[ "$(jq -r '.metadata.labels["ai-factory/task"]' "$w/d/patch-issue-agent-run-v.json")" = "$(tln o/r#20)" ] \
   && [ "$(jq -r '.metadata.annotations["ai-factory/task"]' "$w/d/patch-issue-agent-run-v.json")" = "o/r#20" ] \
   && [ "$(jq -c '.spec' "$w/d/patch-issue-agent-run-v.json")" = '{"status":null}' ] \
   && ok "lease: a started run is labelled with its task" || bad "start patch: $(cat "$w/d/patch-issue-agent-run-v.json")"
-[ "$(jq -r '.metadata.labels["ai-factory/task"]' "$w/d/patch-issue-agent-run-act.json" 2>/dev/null)" = task-o-r-25 ] \
+[ "$(jq -r '.metadata.labels["ai-factory/task"]' "$w/d/patch-issue-agent-run-act.json" 2>/dev/null)" = "$(tln o/r#25)" ] \
   && ok "lease: an adopted run is labelled with its task" || bad "adopted run not labelled"
 
 # Used-up usage limit: OpenCode blocked, its tasks on Claude (3 slots): with 1 active run only 2 start
@@ -293,7 +303,7 @@ jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-opencode", labels:
 dispatch "$(date +%s)"
 [ "$(grep -c " started " "$w/d/out.log")" = 2 ] && grep -q "LLM: opencode used up, on claude: at most 3 active" "$w/d/out.log" \
   && ok "llm: with OpenCode used up at most LLM_SLOTS_CLAUDE runs are active" || bad "llm cap: $(grep -E 'started|LLM' "$w/d/out.log")"
-[ "$(ls "$w/d/leases" | grep -c '^task-o-r-\(9\|20\|23\|4\)\.json')" -le 2 ] && ok "llm: only started runs take their task" || bad "tasks taken without a slot: $(ls "$w/d/leases")"
+[ "$(jq -r '.metadata.annotations["ai-factory/task"] // empty' "$w/d/leases/"*.json | grep -cx 'o/r#\(9\|20\|23\|4\)')" -le 2 ] && ok "llm: only started runs take their task" || bad "tasks taken without a slot: $(ls "$w/d/leases")"
 printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=none\n' > "$w/d/routing.env"; reset_leases
 cp "$w/d/leases.orig/"* "$w/d/leases/" 2>/dev/null
 jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-opencode", labels: {"ai-factory/llm-block": "opencode"},
@@ -307,9 +317,31 @@ reset_leases
 dispatch "$(date +%s)" observe
 started issue-agent-run-v && started issue-comment-agent-run-w && grep -q "observe: task o/r#20 is held, issue-comment-agent-run-w starts anyway" "$w/d/out.log" \
   && ok "observe: a second run of a held task still starts (logged)" || bad "observe start: $(grep -E 'run-w|run-v' "$w/d/out.log")"
-[ "$(holder task-o-r-20)" = issue-agent-run-v ] && ok "observe: the task Lease is still taken" || bad "observe lease: $(holder task-o-r-20)"
+[ "$(jq -r '.metadata.annotations["ai-factory/task"]' "$w/d/patch-issue-comment-agent-run-w.json" 2>/dev/null)" = "o/r#20" ] \
+  && ok "observe: a run started without the Lease is still marked with its task" || bad "observe meta: $(cat "$w/d/patch-issue-comment-agent-run-w.json" 2>/dev/null)"
+[ "$(holder o/r#20)" = issue-agent-run-v ] && ok "observe: the task Lease is still taken" || bad "observe lease: $(holder o/r#20)"
 grep -q "observe: task o/r#26 used its 2 resumes, resuming issue-agent-run-bb anyway" "$w/d/out.log" \
   && ok "observe: a resume over the budget is logged, not refused" || bad "observe resume: $(grep bb "$w/d/out.log")"
 grep -q "jq: error" "$w/d/out.log" && bad "jq error in observe: $(grep 'jq: error' "$w/d/out.log")" || ok "observe: no jq error"
+
+# task_resume_take / task_resume_give against the stubbed API (their return codes are the point: no set -e)
+set +e
+reset_leases
+( export D="$w/d" NAMESPACE=ai-factory TL_DIR="$w/d/tl2"
+  source "$w/d/stub.sh"
+  api() { local m="$1" p="$2" o="$3"; shift 3; curl -s -o "$o" -w '%{http_code}' -X "$m" "https://k$p" "$@"; }
+  source "$repo_root/agents/reconcile/task-lease.sh"
+  task_resume_take o/r#33 2 0 a-resume1; r1=$?
+  task_resume_take o/r#33 2 0 a-resume1; r2=$?
+  n1="$(jq -r '.metadata.annotations["ai-factory/resumes"]' "$(lf o/r#33)")"
+  task_resume_take o/r#33 2 0 b-resume1; task_resume_take o/r#33 2 0 c-resume1; r3=$?
+  task_resume_give o/r#33 b-resume1
+  n2="$(jq -r '.metadata.annotations["ai-factory/resumes"] + " " + .metadata.annotations["ai-factory/resumed-runs"]' "$(lf o/r#33)")"
+  api() { echo '{}' > "$3"; printf 500; }
+  task_resume_take o/r#34 2 0 d-resume1; r4=$?
+  echo "$r1 $r2 $n1 $r3 $n2 $r4" ) > "$w/d/take.txt" 2>/dev/null
+[ "$(cat "$w/d/take.txt")" = "0 0 1 1 1 a-resume1 2" ] \
+  && ok "lease: a resume is counted once per run, the budget refuses (1), an API error is told apart (2), a failed resume is given back" \
+  || bad "resume take/give: $(cat "$w/d/take.txt")"
 
 exit "$fail"

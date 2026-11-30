@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One Lease per task (issue, or the issue of a pull request): Lease task-<repo>-<number>, label ai-factory/task-lease,
+# One Lease per task (issue, or the issue of a pull request): Lease task-<repo>-<number>-<hash> (task_lease_name), label ai-factory/task-lease,
 # annotation ai-factory/task = "<repo>#<number>". Sourced by the dispatch container of run-dispatcher.
 #   holderIdentity  the PipelineRun that works on the task now ("" = nobody). The dispatcher starts a waiting run only
 #                   after it took the Lease for it (create, or update at the read resourceVersion: a conflict = taken),
@@ -17,11 +17,14 @@ mkdir -p "$TL_DIR"
 tl_path() { echo "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases"; }
 tl_now() { date -u +%Y-%m-%dT%H:%M:%S.000000Z; }
 
-# task_lease_name KEY: a valid object name for the task
+# task_lease_name KEY: a valid object name for the task, unique per KEY: task-<slug of KEY, at most 40>-<10 hex of its
+# sha1> (at most 56 characters, so it is a valid label value as well; "o/a-b#1" and "o/a_b#1" get different names)
 task_lease_name() {
-  local n
+  local n h
   n="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
-  printf 'task-%s' "${n:0:240}"
+  n="${n:0:40}"; n="${n%-}"
+  h="$(printf '%s' "$1" | sha1sum | cut -c1-10)"
+  printf 'task-%s-%s' "$n" "$h"
 }
 
 # task_leases_load OUTFILE: every task Lease as {name, key, holder, rv, acquired, renewed, resumes}, one per line;
@@ -40,7 +43,7 @@ task_leases_load() {
 tl_get() { api GET "$(tl_path)/$(task_lease_name "$1")" "$TL_DIR/lease.json"; }
 
 # tl_write KEY JQ [args]: changes the Lease (read now) with JQ and writes it at its resourceVersion, or creates it.
-# 0 when written; 1 when someone else changed it in between (409), on an error, or when JQ says "skip" (empty output).
+# 0 when written; 1 when someone else changed it in between (409) or on an error; 2 when JQ says "skip" (empty output).
 tl_write() {
   local key="$1" filter="$2" code; shift 2
   code="$(tl_get "$key")"
@@ -53,7 +56,7 @@ tl_write() {
     *) echo "could not read the task Lease of ${key} (HTTP ${code})" >&2; return 1 ;;
   esac
   jq -c --arg t "$(tl_now)" "$@" "$filter" "$TL_DIR/lease.json" > "$TL_DIR/new.json" 2>/dev/null || return 1
-  [ -s "$TL_DIR/new.json" ] || return 1
+  [ -s "$TL_DIR/new.json" ] || return 2
   if [ "$code" = 200 ]; then
     code="$(api PUT "$(tl_path)/$(task_lease_name "$key")" "$TL_DIR/out.json" -H 'Content-Type: application/json' --data @"$TL_DIR/new.json")"
   else
@@ -77,29 +80,47 @@ task_release() {
   tl_write "$1" 'if (.spec.holderIdentity // "") != $run then empty else .spec.holderIdentity = "" | .spec.renewTime = $t end' --arg run "$2"
 }
 
-# task_resume_take KEY MAX [SEEN]: counts one automatic resume of the task; 1 when its MAX resumes are used up. SEEN:
-# resumes of the task that exist already (made before its Lease did), the count starts there at least.
+# task_resume_take KEY MAX SEEN NEW: counts the automatic resume NEW (the name of the resumed run) of the task. SEEN:
+# resumes of the task that exist already (made before its Lease did), the count starts there at least. NEW is kept in
+# annotation ai-factory/resumed-runs, so taking the same resume again counts it once. 0 when counted (or counted
+# before), 1 when the task's MAX resumes are used up, 2 when the Lease could not be read or written.
 task_resume_take() {
-  tl_write "$1" '([((.metadata.annotations["ai-factory/resumes"] // "0") | tonumber? // 0), ($seen | tonumber)] | max) as $n
-    | if $n >= ($max | tonumber) then empty else .metadata.annotations["ai-factory/resumes"] = ($n + 1 | tostring) end' \
-    --arg max "$2" --arg seen "${3:-0}"
+  tl_write "$1" '((.metadata.annotations["ai-factory/resumed-runs"] // "") | split(" ") | map(select(. != ""))) as $runs
+    | ([((.metadata.annotations["ai-factory/resumes"] // "0") | tonumber? // 0), ($seen | tonumber)] | max) as $n
+    | if ($runs | index($new)) != null then .
+      elif $n >= ($max | tonumber) then empty
+      else .metadata.annotations["ai-factory/resumes"] = ($n + 1 | tostring)
+        | .metadata.annotations["ai-factory/resumed-runs"] = ($runs + [$new] | .[-20:] | join(" ")) end' \
+    --arg max "$2" --arg seen "${3:-0}" --arg new "$4"
+  case $? in 0) return 0 ;; 2) return 1 ;; *) return 2 ;; esac
 }
 
-# task_label KEY: the value of label ai-factory/task of the task's runs (the Lease name; a hash past 63 characters)
-task_label() {
-  local n; n="$(task_lease_name "$1")"
-  if [ "${#n}" -le 63 ]; then printf '%s' "$n"; else printf 'task-%s' "$(printf '%s' "$1" | sha1sum | cut -c1-40)"; fi
+# task_resume_give KEY NEW: takes back the resume NEW counted by task_resume_take (the resumed run was not created)
+task_resume_give() {
+  tl_write "$1" '((.metadata.annotations["ai-factory/resumed-runs"] // "") | split(" ") | map(select(. != ""))) as $runs
+    | if ($runs | index($new)) == null then empty
+      else .metadata.annotations["ai-factory/resumed-runs"] = ($runs - [$new] | join(" "))
+        | .metadata.annotations["ai-factory/resumes"] = ([((.metadata.annotations["ai-factory/resumes"] // "0") | tonumber? // 0) - 1, 0] | max | tostring) end' \
+    --arg new "$2"
 }
+
+# task_label KEY: the value of label ai-factory/task of the task's runs (the Lease name, a valid label value)
+task_label() { task_lease_name "$1"; }
 
 # task_run_meta KEY: merge patch of a run's metadata: label ai-factory/task, annotation ai-factory/task = KEY
 task_run_meta() {
   jq -cn --arg l "$(task_label "$1")" --arg k "$1" '{metadata: {labels: {"ai-factory/task": $l}, annotations: {"ai-factory/task": $k}}}'
 }
 
-# task_leases_tidy LEASES RUNS: gives back the Leases whose run ended or is gone and deletes idle Leases. RUNS: the dispatcher's runs.jsonl ({name, done, task}). Prints what it did.
+# task_leases_tidy LEASES RUNS: gives back the Leases whose run ended, or is gone for TASK_LEASE_MISSING_SECONDS (a
+# run missing from one listing only keeps its task), and deletes idle Leases. RUNS: the dispatcher's runs.jsonl
+# ({name, done, task}). The time a holder was first seen missing is kept in $TL_DIR/missing.txt. Prints what it did.
+TASK_LEASE_MISSING_SECONDS="${TASK_LEASE_MISSING_SECONDS:-900}"
 task_leases_tidy() {
-  local leases="$1" runs="$2" name key holder verb
-  jq -rn --slurpfile l "$leases" --slurpfile r "$runs" --argjson now "$(date +%s)" \
+  local leases="$1" runs="$2" name key holder verb now since
+  now="$(date +%s)"
+  touch "$TL_DIR/missing.txt"; : > "$TL_DIR/missing.new"
+  jq -rn --slurpfile l "$leases" --slurpfile r "$runs" --argjson now "$now" \
     --argjson idle "$TASK_LEASE_IDLE_SECONDS" '
     ($r | map({key: .name, value: .}) | from_entries) as $byname
     | ($r | map(select(.task != null) | .task) | unique) as $tasks
@@ -107,12 +128,19 @@ task_leases_tidy() {
     $l[] | select(.key != "")
     | if .holder != "" then
         ($byname[.holder]) as $run
-        | if $run == null or $run.done then "release \(.name) \(.key) \(.holder)" else empty end
+        | if $run == null then "missing \(.name) \(.key) \(.holder)" elif $run.done then "release \(.name) \(.key) \(.holder)" else empty end
       elif (.key as $k | $tasks | index($k)) == null and ($now - (.renewed | ts)) > $idle then "delete \(.name) \(.key) -"
-      else empty end' | while read -r verb name key holder; do
+      else empty end' > "$TL_DIR/tidy.txt"
+  while read -r verb name key holder; do
     case "$verb" in
       release) task_release "$key" "$holder" && echo "$(date -u +%FT%TZ) task ${key} free (${holder} ended)" ;;
+      missing)
+        since="$(awk -v h="$holder" '$1 == h {print $2}' "$TL_DIR/missing.txt")"; since="${since:-$now}"
+        if [ $((now - since)) -ge "$TASK_LEASE_MISSING_SECONDS" ]; then
+          task_release "$key" "$holder" && echo "$(date -u +%FT%TZ) task ${key} free (${holder} gone)"
+        else echo "${holder} ${since}" >> "$TL_DIR/missing.new"; fi ;;
       delete) api DELETE "$(tl_path)/${name}" "$TL_DIR/out.json" >/dev/null ;;
     esac
-  done
+  done < "$TL_DIR/tidy.txt"
+  mv "$TL_DIR/missing.new" "$TL_DIR/missing.txt"
 }

@@ -5,7 +5,7 @@
 # One run per task at a time: a task is an issue, and a pull request belongs to the task of its issue (branch
 # issue-<nr>-..., or "Closes #<nr>"; the container reconcile writes the mapping to TASK_OF_FILE, and a PR run waits up to
 # TASK_MAP_WAIT seconds for it, then counts as its own task). Before it starts a run the dispatcher takes the task's
-# Lease task-<repo>-<nr> (agents/reconcile/task-lease.sh, atomic: create, or update at the read resourceVersion) and
+# Lease task-<repo>-<nr>-<hash> (agents/reconcile/task-lease.sh, atomic: create, or update at the read resourceVersion) and
 # gives it back when the run ended or is gone; a waiting run of a task that is held stays waiting (two runs on one issue
 # or one branch end in "Not pushed" or in two pull requests). A waiting comment run of a pull request that already has an
 # older waiting comment run is deleted: the older one has not started yet and reads the whole PR conversation when it
@@ -132,9 +132,14 @@ spec:
               while read -r run new attempt class max; do
                 grep -qxF "$new" /tmp/resumed.txt 2>/dev/null && continue
                 # The issue / PR was closed after this run started (container reconcile): no resume
-                if jq -se --arg r "$run" --slurpfile c /tmp/closed.json '(map(select(.name == $r)) | first) as $o
-                    | $o != null and $o.key != null and ($c[0][$o.key] // "") != "" and ($c[0][$o.key] == "unknown" or $o.requested <= $c[0][$o.key])' /tmp/runs.jsonl >/dev/null; then
-                  echo "$(date -u +%FT%TZ) not resuming ${run}: its issue / pull request is closed (or its state unknown)"; echo "$new" >> /tmp/resumed.txt; continue
+                # (state unknown: not now, maybe later, so it is not marked as done)
+                closed="$(jq -rs --arg r "$run" --slurpfile c /tmp/closed.json '(map(select(.name == $r)) | first) as $o
+                    | if $o == null or $o.key == null or ($c[0][$o.key] // "") == "" then "open"
+                      elif $c[0][$o.key] == "unknown" then "unknown" elif $o.requested <= $c[0][$o.key] then "closed" else "open" end' /tmp/runs.jsonl)"
+                if [ "$closed" = closed ]; then
+                  echo "$(date -u +%FT%TZ) not resuming ${run}: its issue / pull request is closed"; echo "$new" >> /tmp/resumed.txt; continue
+                elif [ "$closed" = unknown ]; then
+                  echo "$(date -u +%FT%TZ) not resuming ${run} now: the state of its issue / pull request is unknown"; continue
                 fi
                 # Already there (created earlier), or superseded by a newer run of the same issue / PR
                 if jq -se --arg n "$new" 'any(.[]; .name == $n)' /tmp/runs.jsonl >/dev/null; then echo "$new" >> /tmp/resumed.txt; continue; fi
@@ -145,19 +150,27 @@ spec:
                 # The resume budget of the task, over all its runs
                 # (resumes made before the Lease existed count as well: the task's runs named *-resume<n>)
                 task="$(jq -rs --arg r "$run" 'map(select(.name == $r)) | first | .task // "" | if . == "?" then "" else . end' /tmp/runs.jsonl)"
+                took=""
                 if [ -n "$task" ]; then
                   seen="$(jq -s --arg t "$task" '[.[] | select(.task == $t and (.name | test("-resume[0-9]+$")))] | length' /tmp/runs.jsonl)"
-                  if ! task_resume_take "$task" "${RUN_RESUME_MAX:-2}" "$seen"; then
-                    if [ "${LEASE_MODE:-observe}" = enforce ]; then
-                      echo "$(date -u +%FT%TZ) not resuming ${run}: task ${task} used its ${RUN_RESUME_MAX:-2} resumes (or its Lease could not be written)"
-                      echo "$new" >> /tmp/resumed.txt; continue
-                    fi
-                    echo "$(date -u +%FT%TZ) observe: task ${task} used its ${RUN_RESUME_MAX:-2} resumes, resuming ${run} anyway"
-                  fi
+                  task_resume_take "$task" "${RUN_RESUME_MAX:-2}" "$seen" "$new"
+                  case $? in
+                    0) took=1 ;;
+                    1) if [ "${LEASE_MODE:-observe}" = enforce ]; then
+                         echo "$(date -u +%FT%TZ) not resuming ${run}: task ${task} used its ${RUN_RESUME_MAX:-2} resumes"
+                         echo "$new" >> /tmp/resumed.txt; continue
+                       fi
+                       echo "$(date -u +%FT%TZ) observe: task ${task} used its ${RUN_RESUME_MAX:-2} resumes, resuming ${run} anyway" ;;
+                    *) if [ "${LEASE_MODE:-observe}" = enforce ]; then
+                         echo "$(date -u +%FT%TZ) not resuming ${run} now: the Lease of task ${task} could not be written"; continue
+                       fi
+                       echo "$(date -u +%FT%TZ) observe: the Lease of task ${task} could not be written, resuming ${run} anyway" ;;
+                  esac
                 fi
                 code="$(api GET "${runs_path}/${run}" /tmp/orig.json)"
                 if [ "$code" != 200 ]; then
                   echo "could not read ${run} to resume it (HTTP ${code})" >&2
+                  [ -z "$took" ] || task_resume_give "$task" "$new"
                   [ "$code" = 404 ] && echo "$new" >> /tmp/resumed.txt
                   continue
                 fi
@@ -172,7 +185,8 @@ spec:
                 case "$code" in
                   201) echo "$(date -u +%FT%TZ) resumed ${run} as ${new} (resume ${attempt}/${max}, ${class})"; echo "$new" >> /tmp/resumed.txt ;;
                   409) echo "$new" >> /tmp/resumed.txt ;;
-                  *) echo "could not create ${new} (HTTP ${code}): $(jq -r '.message // .' /tmp/created.json 2>/dev/null)" >&2 ;;
+                  *) echo "could not create ${new} (HTTP ${code}): $(jq -r '.message // .' /tmp/created.json 2>/dev/null)" >&2
+                     [ -z "$took" ] || task_resume_give "$task" "$new" ;;
                 esac
               done < /tmp/resume.txt
             }
@@ -302,12 +316,14 @@ spec:
               [ -z "$llm_cap" ] || [ $((llm_cap - active)) -ge "$free" ] || free=$((llm_cap - active))
               while [ "$free" -gt 0 ] && read -r run task; do
                 # The task first: taken by another run in the meantime, or the Lease API failing, the run waits
-                meta='{}'
+                # (observe: the run starts anyway and is still marked with its task; only a Lease it took is given back)
+                meta='{}'; took=""
                 if [ "$task" != - ]; then
-                  if task_acquire "$task" "$run"; then meta="$(task_run_meta "$task")"
+                  if task_acquire "$task" "$run"; then took=1
                   elif [ "${LEASE_MODE:-observe}" = enforce ]; then echo "$(date -u +%FT%TZ) ${run} waits: task ${task} is held"; continue
-                  else echo "$(date -u +%FT%TZ) observe: task ${task} is held, ${run} starts anyway"; task=-
+                  else echo "$(date -u +%FT%TZ) observe: task ${task} is held, ${run} starts anyway"
                   fi
+                  meta="$(task_run_meta "$task")"
                 fi
                 code="$(api PATCH "${runs_path}/${run}" /tmp/patch.json \
                   -H 'Content-Type: application/merge-patch+json' --data "$(jq -cn --argjson m "$meta" '$m + {spec: {status: null}}')")"
@@ -315,7 +331,7 @@ spec:
                   echo "$(date -u +%FT%TZ) started ${run}$([ "$task" = - ] || echo " (task ${task})")"; free=$((free - 1))
                 else
                   echo "could not start ${run} (HTTP ${code}): $(jq -r '.message // .' /tmp/patch.json 2>/dev/null)" >&2
-                  [ "$task" = - ] || task_release "$task" "$run"
+                  [ -z "$took" ] || task_release "$task" "$run"
                 fi
               done < /tmp/waiting.txt
             done

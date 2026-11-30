@@ -762,12 +762,14 @@ PR conversation when it starts. `@ai fix` requests and ci-fix runs are never fol
 or the first `Closes / Fixes / Resolves #<nr>` of its description; only a pull request from the same repository, not a
 fork, by a bot or an author with write access; the container `reconcile` maps it, a PR run waits up to `TASK_MAP_WAIT`
 (180) seconds for that, then counts as its own task). Before it starts a run, the dispatcher takes
-the task's Lease `task-<repo>-<nr>` (`agents/reconcile/task-lease.sh`: create, or update at the read
+the task's Lease `task-<repo>-<nr>-<hash>` (`agents/reconcile/task-lease.sh`: create, or update at the read
 `resourceVersion`, so a conflict means taken) with the run as `holderIdentity`, and gives it back when the run ended or
 is gone. A waiting run of a held task stays waiting: a comment on the issue, a review of its PR, a ci-fix or a resume
-never run next to another run of the same task. Runs that were already active when the Leases came take theirs in the
+never run next to another run of the same task. A holder whose run is missing from the listing keeps the task for
+`TASK_LEASE_MISSING_SECONDS` (15 min) before it is given back. Runs that were already active when the Leases came take theirs in the
 first round. The Lease also counts the task's automatic resumes (annotation `ai-factory/resumes`): at most
-`RUN_RESUME_MAX` (2) over all its runs. A Lease without a holder and without runs is deleted after a day
+`RUN_RESUME_MAX` (2) over all its runs, each resumed run counted once (annotation `ai-factory/resumed-runs`) and taken
+back when it could not be created. A Lease without a holder and without runs is deleted after a day
 (`TASK_LEASE_IDLE_SECONDS`), and its resume count starts over. A started run gets label `ai-factory/task` (the Lease
 name) and annotation `ai-factory/task` (`<repo>#<nr>`). `LEASE_MODE=observe` (the default for now) takes and counts the
 Leases but starts runs by the old rule (one `pr-comment-agent` run per pull request) and only logs a resume over the
