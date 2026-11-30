@@ -493,7 +493,7 @@ quota_tick > "$w/o/q.log" 2>&1
   && [ "$(jq -r '.metadata.labels["ai-factory/llm-block"]' "$w/o/llm-block-opencode.json")" = opencode ] \
   && ok "quota: the latest reported reset becomes llm-block-opencode (written by reconcile)" || bad "quota: $(cat "$w/o/q.log")"
 cu="$(jq -r '.metadata.annotations["ai-factory/until"] | fromdateiso8601' "$w/o/llm-block-claude.json" 2>/dev/null || echo 0)"
-[ "$cu" -ge $((now + 8 * 86400)) ] && [ "$cu" -le $((now + 8 * 86400 + 30)) ] && [ ! -f "$w/o/llm-block-gemini.json" ] && ! ls "$w/o" | grep -q '\.\.' \
+[ "$cu" -gt $((now + 8 * 86400 - 3600)) ] && [ "$cu" -le $((now + 8 * 86400 + 30)) ] && [ $((cu % 3600)) = 0 ] && [ ! -f "$w/o/llm-block-gemini.json" ] && ! ls "$w/o" | grep -q '\.\.' \
   && ok "quota: a reset in the past or under a bad name is ignored, one more than 8 days ahead is cut to 8 days" || bad "quota filter: $(ls "$w/o") claude until $cu"
 : > "$w/k8s.log"; quota_tick > /dev/null 2>&1
 grep -q "^PATCH\|^POST\|^PUT" "$w/k8s.log" && bad "quota rewrote an equal block" || ok "quota: nothing written when the block already reaches as far"

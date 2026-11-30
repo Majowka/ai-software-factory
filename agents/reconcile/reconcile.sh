@@ -381,7 +381,9 @@ quota_tick() {
   jq -r --argjson now "$(date +%s)" '[.items[] | .metadata.annotations as $a | ($a["ai-factory/pod"] // .metadata.name) as $pod
       | $a | to_entries[] | select(.key | test("^ai-factory/quota-[a-z0-9-]{1,30}$"))
       | (.value | split(" ")) as $v | ($v[0] | tonumber? // 0) as $u
-      | select($u > $now) | (if $u > $now + 8 * 86400 then $now + 8 * 86400 else $u end) as $u
+      # Cut to 8 days, rounded down to the hour: the cut is the same in every tick of that hour, so the block is not
+      # rewritten (pushed on by a minute) every tick
+      | select($u > $now) | (if $u > $now + 8 * 86400 then (($now + 8 * 86400) / 3600 | floor) * 3600 else $u end) as $u
       | {engine: (.key | ltrimstr("ai-factory/quota-")), until: $u, reason: ($v[1:] | join(" ") | .[0:200]), pod: $pod}]
     | group_by(.engine)[] | max_by(.until) | "\(.engine) \(.until) \(.pod) \(.reason)"' "$STATE/notes.json" 2>/dev/null \
   | while read -r engine until pod reason; do
