@@ -10,6 +10,7 @@ must not change with a pull request or with an agent in the workspace.
       ci-known.txt. Prints `<commit sha>:<sha256 of the bundle>:<status>` (also to --result, a Tekton result).
   factory_config.py validate FILE [--operator FILE ...]      checks a file before it is merged (exit 1 on errors)
   factory_config.py digest DIR                                 sha256 of a bundle
+  factory_config.py labels DIR --expect RESULT                 labels of the issue / PR kept in the bundle (--labels of load)
   factory_config.py get DIR FIELD [--expect RESULT] [--operator FILE ...]
       One value (dotted path, e.g. verify.max_fix_attempts) as JSON. The values are validated and clamped AGAIN with the
       operator's limits (a changed config.json cannot go past them), and with --expect the bundle's digest must match the
@@ -517,7 +518,7 @@ def bundle_digest(dirpath):
     return h.hexdigest()
 
 
-def write_bundle(outdir, meta, script_text=None):
+def write_bundle(outdir, meta, script_text=None, labels=None):
     os.makedirs(outdir, exist_ok=True)
     for name in os.listdir(outdir):
         p = os.path.join(outdir, name)
@@ -534,7 +535,16 @@ def write_bundle(outdir, meta, script_text=None):
     if script_text is not None:
         with open(os.path.join(outdir, "verify.sh"), "w", encoding="utf-8") as f:
             f.write(script_text)
+    if labels is not None:
+        with open(os.path.join(outdir, "labels"), "w", encoding="utf-8") as f:
+            f.write("".join(f"{l}\n" for l in labels))
     return bundle_digest(outdir)
+
+
+def read_labels(path):
+    """Labels of the issue / pull request, one per line (written by the load task from the API), at most 100."""
+    text = read_bytes(path).decode("utf-8", errors="replace")
+    return [l.strip() for l in text.splitlines() if l.strip() and len(l) <= 200][:100]
 
 
 # --- GitHub ---
@@ -631,7 +641,13 @@ def load(repo, outdir, op):
 def cmd_load(a):
     op = read_operator(a.operator or DEFAULT_OPERATOR_FILES)
     meta, script_text = load(a.repo, a.out, op)
-    digest = write_bundle(a.out, meta, script_text)
+    labels = None
+    if a.labels:
+        try:
+            labels = read_labels(a.labels)
+        except OSError:
+            labels = []
+    digest = write_bundle(a.out, meta, script_text, labels)
     line = f"{meta['sha'] or '-'}:{digest}:{meta['status']}"
     if a.result:
         with open(a.result, "w") as f:
@@ -665,15 +681,29 @@ def cmd_digest(a):
     return 0
 
 
+def expect_ok(dirpath, expect):
+    parts = (expect or "").split(":")
+    try:
+        return len(parts) == 3 and bundle_digest(dirpath) == parts[1]
+    except (ConfigError, OSError):
+        return False
+
+
+def cmd_labels(a):
+    """Labels from the bundle, only when its digest matches the load task's result (exit 3 otherwise)."""
+    if not expect_ok(a.dir, a.expect):
+        print("factory configuration bundle changed since it was loaded", file=sys.stderr)
+        return 3
+    p = os.path.join(a.dir, "labels")
+    if os.path.isfile(p):
+        sys.stdout.write("".join(f"{l}\n" for l in read_labels(p)))
+    return 0
+
+
 def cmd_get(a):
     op = read_operator(a.operator or DEFAULT_OPERATOR_FILES)
     if a.expect is not None:
-        parts = a.expect.split(":")
-        try:
-            ok = len(parts) == 3 and bundle_digest(a.dir) == parts[1]
-        except (ConfigError, OSError):
-            ok = False
-        if not ok:
+        if not expect_ok(a.dir, a.expect):
             print("factory configuration bundle changed since it was loaded", file=sys.stderr)
             return 3
     try:
@@ -702,6 +732,7 @@ def main(argv=None):
     s.add_argument("--out", required=True)
     s.add_argument("--result")
     s.add_argument("--operator", action="append")
+    s.add_argument("--labels", help="file with the labels of the issue / PR, one per line (kept in the bundle)")
     s = sub.add_parser("validate")
     s.add_argument("file")
     s.add_argument("--repo")
@@ -713,10 +744,13 @@ def main(argv=None):
     s.add_argument("field")
     s.add_argument("--expect")
     s.add_argument("--operator", action="append")
+    s = sub.add_parser("labels")
+    s.add_argument("dir")
+    s.add_argument("--expect", required=True)
     a = p.parse_args(argv)
     if a.cmd == "load" and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", a.repo):
         p.error("--repo must be owner/repo")
-    return {"load": cmd_load, "validate": cmd_validate, "digest": cmd_digest, "get": cmd_get}[a.cmd](a)
+    return {"load": cmd_load, "validate": cmd_validate, "digest": cmd_digest, "get": cmd_get, "labels": cmd_labels}[a.cmd](a)
 
 
 if __name__ == "__main__":

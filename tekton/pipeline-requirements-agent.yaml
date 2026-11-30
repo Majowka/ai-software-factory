@@ -31,11 +31,28 @@ spec:
   workspaces:
     - name: work
   tasks:
+    # Factory configuration of the repository (.factory/factory.yaml from the default branch) and the labels of the
+    # issue / PR, as a bundle checked by digest: its own TaskRun, before any agent step (docs/factory-yaml.md)
+    - name: load-factory-config
+      taskRef:
+        name: load-factory-config
+      params:
+        - name: repo-full-name
+          value: $(params.repo-full-name)
+        - name: number
+          value: $(params.issue)
+      workspaces:
+        - name: work
+          workspace: work
     - name: analyze
+      runAfter:
+        - load-factory-config
       workspaces:
         - name: work
           workspace: work
       params:
+        - name: factory-config
+          value: $(tasks.load-factory-config.results.factory-config)
         - name: repo-url
           value: $(params.repo-url)
         - name: repo-full-name
@@ -48,6 +65,9 @@ spec:
           value: $(params.mode)
       taskSpec:
         params:
+          - name: factory-config
+            type: string
+            default: ""
           - name: repo-url
             type: string
           - name: repo-full-name
@@ -81,6 +101,8 @@ spec:
                 mountPath: /requirements-skill
                 readOnly: true
             env:
+              - name: FACTORY_CONFIG
+                value: $(params.factory-config)
               - name: GITHUB_APP_ID
                 valueFrom:
                   secretKeyRef:
@@ -160,6 +182,8 @@ spec:
                 memory: 2Gi
                 cpu: "2"
             env:
+              - name: FACTORY_CONFIG
+                value: $(params.factory-config)
               - name: MODE
                 value: $(params.mode)
               - name: HOME

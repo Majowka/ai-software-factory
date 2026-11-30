@@ -24,6 +24,13 @@ spec:
     - name: max-fix-attempts
       type: string
       default: "3"
+    - name: factory-config
+      type: string
+      default: ""
+      description: >-
+        Result of the task load-factory-config (<commit>:<digest>:<status>): the bundle in /workspace/factory is used only
+        when its digest matches. Labels of the issue come from it (bug or not); FACTORY_CONFIG_MODE=observe only reports
+        what the repository's verify settings would change.
     - name: regression-test
       type: string
       default: auto
@@ -65,6 +72,8 @@ spec:
           value: $(params.repo-full-name)
         - name: VERIFY_COMMAND
           value: $(params.verify-command)
+        - name: FACTORY_CONFIG
+          value: $(params.factory-config)
         - name: MAX_FIX_ATTEMPTS
           value: $(params.max-fix-attempts)
         - name: SELF_REVIEW_ROUNDS
@@ -133,6 +142,12 @@ spec:
           echo "No changes, nothing to verify"; run_note verify "no changes to verify"; exit 0
         fi
 
+        # Factory configuration of the repository (observe): what its verify section would change; nothing is used yet
+        if [ -n "${FACTORY_CONFIG:-}" ]; then
+          fc_verify="$(python3 /opt/factory/factory_config.py get /workspace/factory verify --expect "$FACTORY_CONFIG" 2>/dev/null)" \
+            || fc_verify="(bundle changed since it was loaded: ignored)"
+          echo "Factory configuration ${FACTORY_CONFIG##*:} (observe): verify ${fc_verify:-null}"
+        fi
         # Command: the pipeline parameter, else the repository's script in agent-config, else Maven when there is a pom.xml
         cmd="${VERIFY_COMMAND:-}"
         script_text=""

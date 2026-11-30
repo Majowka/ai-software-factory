@@ -143,18 +143,36 @@ spec:
       workspaces:
         - name: skills
           workspace: skills
+    # Factory configuration of the repository (.factory/factory.yaml from the default branch) and the labels of the
+    # issue / PR, as a bundle checked by digest: its own TaskRun, before any agent step (docs/factory-yaml.md)
+    - name: load-factory-config
+      runAfter:
+        - authorize
+      taskRef:
+        name: load-factory-config
+      params:
+        - name: repo-full-name
+          value: $(params.repo-full-name)
+        - name: number
+          value: $(params.pr-number)
+      workspaces:
+        - name: work
+          workspace: work
     - name: handle-pr-comment
       # Without a timeout of its own the TaskRun gets Tekton's default of 1h and is killed with the agent's work.
       # 1h25m here plus 1h20m for verify fit the run's 3h for all tasks (timeouts.tasks in the trigger templates).
       timeout: 1h25m0s
       runAfter:
         - fetch-skills
+        - load-factory-config
       workspaces:
         - name: skills
           workspace: skills
         - name: work
           workspace: work
       params:
+        - name: factory-config
+          value: $(tasks.load-factory-config.results.factory-config)
         - name: event-type
           value: $(params.event-type)
         - name: repo-url
@@ -179,6 +197,9 @@ spec:
           value: $(params.max-ci-fix-attempts)
       taskSpec:
         params:
+          - name: factory-config
+            type: string
+            default: ""
           - name: event-type
             type: string
           - name: repo-url
@@ -221,6 +242,8 @@ spec:
                 mountPath: /config
                 readOnly: true
             env:
+              - name: FACTORY_CONFIG
+                value: $(params.factory-config)
               - name: GITHUB_APP_ID
                 valueFrom:
                   secretKeyRef:
@@ -402,6 +425,8 @@ spec:
                 memory: 2Gi
                 cpu: "2"
             env:
+              - name: FACTORY_CONFIG
+                value: $(params.factory-config)
               - name: MODE
                 value: $(params.mode)
               - name: REPO_FULL_NAME
@@ -501,6 +526,8 @@ spec:
                 memory: 2Gi
                 cpu: "2"
             env:
+              - name: FACTORY_CONFIG
+                value: $(params.factory-config)
               - name: MODE
                 value: $(params.mode)
               - name: EVENT_TYPE
@@ -607,6 +634,8 @@ spec:
         - name: work
           workspace: work
       params:
+        - name: factory-config
+          value: $(tasks.load-factory-config.results.factory-config)
         - name: repo-full-name
           value: $(params.repo-full-name)
         - name: verify-command
