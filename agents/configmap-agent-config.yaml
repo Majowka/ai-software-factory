@@ -765,6 +765,11 @@ data:
             run_note activity "${t_note:-agent}: waiting for a free ${engine} slot ($(wc -w <<< "$busy")/${max} busy, ${pos} ahead)"
           fi
         fi
+        # The task's deadline passed while waiting: stop queueing; the caller's out_of_time check then fails the engine call with 124
+        if [[ "${AGENT_DEADLINE:-}" =~ ^[0-9]+$ ]] && [ $(( AGENT_DEADLINE - $(date +%s) )) -lt 60 ]; then
+          echo "LLM slots: no time left before the task's deadline while waiting for ${engine}, leaving the queue" | tee -a "$log"
+          llm_slot_release; return 0
+        fi
         sleep $(( 4 + RANDOM % 4 ))
       done
     }
