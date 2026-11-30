@@ -481,9 +481,18 @@ The heart of `tekton/pipeline-issue-agent.yaml` (shortened):
 
 - name: agent                          # no GitHub credentials at all
   script: |
-    bash /config/agent-run.sh implement 3h /workspace/agent.log "Implement this GitHub issue ... $(cat /workspace/issue.txt)"
+    AGENT_DEADLINE="$(cat /workspace/task-deadline)"; export AGENT_DEADLINE   # written by prepare
+    bash /config/agent-run.sh implement 65m /workspace/agent.log "Implement this GitHub issue ... $(cat /workspace/issue.txt)"
     # the agent writes a short summary to .agent-summary.md; it is moved out of the repository
 ```
+
+**Time limits.** A run has 3 hours for all its tasks (`timeouts.tasks` in the trigger templates). The task that
+plans and implements (`implement-and-create-pr`, `handle-issue-comment`, `handle-pr-comment`) has a timeout of 1h25m
+and `verify` 1h20m; a task without its own timeout would get Tekton's default of 1 hour. `prepare` writes a deadline
+65 minutes after its start to `/workspace/task-deadline`, and `agent-run.sh` cuts every engine call to what is left
+before `AGENT_DEADLINE` (and starts none with under a minute left). The agent therefore stops on its own (exit 124)
+before Tekton would kill the pod, and what it changed so far still goes through verify into a draft pull request.
+Waiting for an LLM slot counts against the deadline. Test: `agents/tests/agent-deadline-test.sh`.
 
 `publish` then mints a fresh token, commits, pushes, opens the pull request (`Closes #<issue>`),
 enables auto-merge and posts the summary on the issue. The commit message and the PR title come from
@@ -601,7 +610,8 @@ With hosted models this also caps how much of your subscription limits parallel 
    its own diff against the task, looking for a symptom fixed instead of the root cause, broken error or
    rollback paths and tests that would pass with the bug. Only numbered remarks marked `[blocker]` or `[major]`, each tied to a concrete failing case, count; style and other minor points go under `Notes:` and do not trigger a fix. Remarks that need a change go back to the agent
    (task `FIX`) and the build and review run again, up to `self-review-rounds` (1) fix rounds, then a last review that only reports; all of it
-   within 75 minutes. The step never fails: it leaves a note with the result, and a blocker the last
+   within 50 minutes (no new phase starts later; every agent call stops 65 minutes after the start of verify, 15 minutes
+   before the 1h20m timeout of the task). The step never fails: it leaves a note with the result, and a blocker the last
    review still reports keeps the pull request a draft. A self-review cut off without a verdict turns auto-merge off.
    **Bug issues** (label `bug`, `type: bug`, `kind/bug`, `defect` or `regression`, see `regression-test.sh` in
    `agent-config`): the plan and the agent are told to find the root cause and write a regression test first, and

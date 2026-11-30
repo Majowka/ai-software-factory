@@ -310,6 +310,23 @@ data:
     [ -f /config/llm-slot.sh ] && source /config/llm-slot.sh
     # Seconds of a timeout(1) duration: 90, 90s, 15m, 3h, 1d
     secs() { local n="${1%[smhd]}"; case "$1" in *m) echo $((n * 60));; *h) echo $((n * 3600));; *d) echo $((n * 86400));; *) echo "$n";; esac; }
+    # Seconds the engine may run now: the task's own limit, cut to what is left before AGENT_DEADLINE (epoch seconds),
+    # which the step sets a few minutes before Tekton's timeout of its TaskRun. The engine then stops on its own
+    # (exit 124) and the step keeps its changes for verify and the pull request, instead of Tekton killing the pod.
+    # Waiting for an LLM slot does not count against the limit, but it does count against the deadline.
+    run_seconds() {
+      local s left; s="$(secs "$limit")"
+      if [ -n "${AGENT_DEADLINE:-}" ]; then
+        left=$(( AGENT_DEADLINE - $(date +%s) )); [ "$left" -lt "$s" ] && s="$left"
+      fi
+      [ "$s" -gt 0 ] || s=0; echo "$s"
+    }
+    # Under a minute left before the deadline: the engine is not started (exit 124, like a timeout)
+    out_of_time() {
+      [ "$(run_seconds)" -ge 60 ] && return 1
+      echo "=== ${task}: no time left before the task's deadline, engine not started ===" | tee -a "$log"
+      rc=124; return 0
+    }
     # Provider rate limit / overload in the engine's output: the task waits and runs again (LLM_RATE_RETRIES times,
     # backoff LLM_RATE_BACKOFF seconds doubled each time, plus jitter), within the task's own time limit.
     rate_re='(HTTP|status|error|code)[^0-9]{0,20}429|too many requests|rate[ _-]?limit|overloaded|(HTTP|status|error|code)[^0-9]{0,20}529'
@@ -445,8 +462,9 @@ data:
         return
       fi
       llm_slot_acquire opencode "$log"
+      if out_of_time; then llm_slot_release; return; fi
       oc_start_ms=$(( $(date +%s) * 1000 ))
-      deadline=$(( $(date +%s) + $(secs "$limit") ))
+      deadline=$(( $(date +%s) + $(run_seconds) ))
       while :; do
         echo "=== ${task}: opencode ${model}${variant:+ (variant ${variant})}${1:+ $1}$([ "$attempt" -gt 0 ] && echo " (retry ${attempt})") ===" | tee -a "$log"
         run_note activity "$([ "$attempt" -gt 0 ] && echo "${t_note}: retry ${attempt} after a rate limit")" \
@@ -526,6 +544,7 @@ data:
         return
       fi
       llm_slot_acquire claude "$log"
+      if out_of_time; then llm_slot_release; return; fi
       echo "=== ${task}: claude ${model}${bug:+ (bug)}${1:+ $1} ===" | tee -a "$log"
       run_note activity "" "engine-${t_note}" "claude ${model}${1:+ $1}" "calls-${t_note}" "$calls"
       out="$(mktemp)"; raw="$(mktemp)"; err="$(mktemp)"
@@ -534,7 +553,7 @@ data:
       # (timeout, crash): whatever the engine printed.
       # AGENT_ISOLATED=1 (review of a pull request): settings of the user level only (not those of the project directory)
       # and only the MCP servers of --mcp-config (none)
-      timeout "$limit" claude -p "$prompt" --model "$model" --settings /config/claude-settings.json \
+      timeout "$(run_seconds)" claude -p "$prompt" --model "$model" --settings /config/claude-settings.json \
         ${AGENT_ISOLATED:+--setting-sources user --strict-mcp-config} --output-format json > "$raw" 2> "$err"
       rc=$?
       stall_guard_stop
@@ -597,7 +616,7 @@ data:
     if [ -n "$nofb" ] && [ "$transient" = quota ] && [ "$rc" -eq 0 ]; then rc=75; fi
     [ "$rc" -eq 0 ] || echo "${engine} exited with ${rc} (timeout or error)" | tee -a "$log"
     [ -z "$transient" ] || echo "Transient failure (${transient}): the run may be resumed automatically" | tee -a "$log"
-    if [ "$rc" -eq 124 ]; then run_note activity "${t_note}: hit its ${limit} time limit"
+    if [ "$rc" -eq 124 ]; then run_note activity "${t_note}: hit its time limit, the step goes on with what it has"
     elif [ "$rc" -ne 0 ]; then run_note activity "${t_note}: engine exited with ${rc}"
     else run_note activity ""; fi
     # Engine that actually ran each task (after a fallback too), for the pull request description
@@ -745,6 +764,11 @@ data:
           if declare -F run_note >/dev/null; then
             run_note activity "${t_note:-agent}: waiting for a free ${engine} slot ($(wc -w <<< "$busy")/${max} busy, ${pos} ahead)"
           fi
+        fi
+        # The task's deadline passed while waiting: stop queueing; the caller's out_of_time check then fails the engine call with 124
+        if [[ "${AGENT_DEADLINE:-}" =~ ^[0-9]+$ ]] && [ $(( AGENT_DEADLINE - $(date +%s) )) -lt 60 ]; then
+          echo "LLM slots: no time left before the task's deadline while waiting for ${engine}, leaving the queue" | tee -a "$log"
+          llm_slot_release; return 0
         fi
         sleep $(( 4 + RANDOM % 4 ))
       done

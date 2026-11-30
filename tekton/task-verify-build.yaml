@@ -108,7 +108,18 @@ spec:
         LOG=/workspace/verify.log
         MAX_FIX_ATTEMPTS="${MAX_FIX_ATTEMPTS:-3}"
         SELF_REVIEW_ROUNDS="${SELF_REVIEW_ROUNDS:-1}"
-        BUDGET_MINUTES="${VERIFY_BUDGET_MINUTES:-75}"
+        # No new phase (fix attempt, review round) starts after BUDGET_MINUTES; every agent call stops at AGENT_DEADLINE,
+        # 15 minutes before the 1h20m timeout of the verify task in the pipelines, so a fix cut short is still verified
+        BUDGET_MINUTES="${VERIFY_BUDGET_MINUTES:-50}"
+        AGENT_DEADLINE=$(( $(date +%s) + ${VERIFY_AGENT_MINUTES:-65} * 60 )); export AGENT_DEADLINE
+        # Builds and regression checks are cut to what is left before HARD_END (4 minutes before the 1h20m task timeout), so the
+        # verify note and the verdict are always written instead of Tekton killing the step
+        HARD_END=$(( $(date +%s) + ${VERIFY_HARD_MINUTES:-76} * 60 ))
+        cap_s() { # <seconds wanted> -> seconds, at most what is left (at least 30)
+          local want="$1" left=$(( HARD_END - $(date +%s) ))
+          [ "$left" -lt "$want" ] && want="$left"; [ "$want" -ge 30 ] || want=30; echo "$want"
+        }
+        build_secs() { local t="${VERIFY_BUILD_TIMEOUT:-30m}" n; n="${t%[smh]}"; case "$t" in *m) echo $((n * 60));; *h) echo $((n * 3600));; *) echo "$n";; esac; }
         rm -f "$OUT/verify-note.md" "$OUT/verify-failed" "$OUT/self-review.md" "$OUT/regression-check.md" "$OUT/no-auto-merge" "$OUT/ci-gates.md"
         # Notes for the status comment on the issue / PR (run-note.sh)
         run_note() { :; }
@@ -240,7 +251,7 @@ spec:
             echo "=== Regression test: ${rcmd} ==="
             run_note activity "regression test check (fails on the base commit, passes with the change)"
             echo "Test files of the change:"; printf '  %s\n' $tests
-            if ! timeout 15m bash -c "${run_env}${rcmd}" > /workspace/regression-after.log 2>&1; then
+            if ! timeout "$(cap_s 900)" bash -c "${run_env}${rcmd}" > /workspace/regression-after.log 2>&1; then
               why="The regression test command fails with the change applied. Last lines:
         $(tail -n 60 /workspace/regression-after.log)"
             else
@@ -248,7 +259,7 @@ spec:
               git worktree remove --force "$base" 2>/dev/null || true
               git worktree add -q --detach "$base" HEAD
               while IFS= read -r f; do mkdir -p "$base/$(dirname "$f")"; cp "$f" "$base/$f"; done <<<"$tests"
-              if (cd "$base" && timeout 15m bash -c "${run_env}${rcmd}") > /workspace/regression-base.log 2>&1; then
+              if (cd "$base" && timeout "$(cap_s 900)" bash -c "${run_env}${rcmd}") > /workspace/regression-base.log 2>&1; then
                 why="The regression test passes on the base commit too (the code without your fix, with your test files copied in), so it does not reproduce the bug. Make it exercise the failing path through the real code. Last lines on the base commit:
         $(tail -n 40 /workspace/regression-base.log)"
               else
@@ -289,7 +300,7 @@ spec:
           # fd 3 = the step's stdout: the verify script reports each gate there as it starts, so the pod log shows the
           # gate that was running when the container was OOM-killed (the log file is only printed after the build)
           exec 3>&1
-          if timeout "${VERIFY_BUILD_TIMEOUT:-30m}" bash -c "$cmd" > "$LOG" 2>&1; then
+          if timeout "$(cap_s "$(build_secs)")" bash -c "$cmd" > "$LOG" 2>&1; then
             # Section headers and their timings (the verify scripts print them), then the end of the log
             grep -E '^=== ' "$LOG" || true
             echo "=== Build passed in $((SECONDS - build_start))s ==="
