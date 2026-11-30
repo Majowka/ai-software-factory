@@ -10,7 +10,8 @@
 # held Lease never outlives its run by more than a round). A Lease without a holder whose task has no run left and whose
 # task is finished or parked (annotation ai-factory/mirror ai:done or ai:backlog) is deleted after TASK_LEASE_IDLE_SECONDS
 # (30 days; the resume count starts over). A task in any other state (needs-human, review, merge, ...) keeps its Lease:
-# outcome, human, accepted-sha, budget and resumes live there and the daily digest reads them.
+# outcome, human, accepted-sha, budget and resumes live there and the daily digest reads them. The Lease of a pull request
+# that belongs to another task (TASK_OF_FILE) follows that task's state instead of its own.
 # Needs api METHOD PATH OUTFILE [curl args] (prints the HTTP code) and NAMESPACE.
 
 TASK_LEASE_IDLE_SECONDS="${TASK_LEASE_IDLE_SECONDS:-2592000}"
@@ -128,8 +129,13 @@ task_leases_tidy() {
   now="$(date +%s)"
   touch "$TL_DIR/missing.txt"; : > "$TL_DIR/missing.new"
   jq -rn --slurpfile l "$leases" --slurpfile r "$runs" --argjson now "$now" \
-    --argjson idle "$TASK_LEASE_IDLE_SECONDS" --argjson stale "$TASK_LEASE_STALE_SECONDS" '
+    --argjson idle "$TASK_LEASE_IDLE_SECONDS" --argjson stale "$TASK_LEASE_STALE_SECONDS" \
+    --rawfile m <(cat "${TASK_OF_FILE:-/dev/null}" 2>/dev/null || true) '
     ($r | map({key: .name, value: .}) | from_entries) as $byname
+    # A pull request mapped to another task (Resolves / Closes, TASK_OF_FILE) has a Lease of its own from an older run
+    # only; that task decides: its Lease goes with the owner done or parked
+    | ($m | split("\n") | map(select(length > 0) | split(" ") | select(length == 2 and .[0] != .[1]) | {key: .[0], value: .[1]}) | from_entries) as $of
+    | ([$l[] | select(.key != "") | {key: .key, value: (.mirror // "")}] | from_entries) as $mirror
     | ($r | map(select(.task != null) | .task) | unique) as $tasks
     | def ts: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
     $l[] | select(.key != "")
@@ -138,7 +144,8 @@ task_leases_tidy() {
         | if ($now - (.acquired | ts)) > $stale then "stale \(.name) \(.key) \(.holder)"
           elif $run == null then "missing \(.name) \(.key) \(.holder)" elif $run.done then "release \(.name) \(.key) \(.holder)" else empty end
       elif (.key as $k | $tasks | index($k)) == null and ($now - (.renewed | ts)) > $idle
-        and ((.mirror // "") | test("^ai:(done|backlog)( |$)")) then "delete \(.name) \(.key) -"
+        and (if ($of[.key] // "") != "" then ($of[.key] as $o | ($tasks | index($o)) == null and (($mirror[$o] // "") | test("^ai:(done|backlog)( |$)")))
+             else ((.mirror // "") | test("^ai:(done|backlog)( |$)")) end) then "delete \(.name) \(.key) -"
       else empty end' > "$TL_DIR/tidy.txt"
   while read -r verb name key holder; do
     case "$verb" in
