@@ -401,6 +401,8 @@ source "$RDIR/mirror.sh"
 source "$RDIR/wake.sh"
 # input_tick: ai:queued / ai:triage / ai:backlog set by people (switch input)
 source "$RDIR/input.sh"
+# conflict_handle: conflicts of the factory's pull requests with their base (from mirror_tick)
+source "$RDIR/conflict.sh"
 # sync_tick: the project board "Fabryka" (switch sync)
 source "$RDIR/sync.sh"
 

@@ -799,6 +799,35 @@ reconcile_tick > /dev/null 2>&1
 ! grep -q 'DELETE .*pipelineruns\|PATCH .*pipelineruns' "$w/k8s.log" && ok "backlog: only with switch input enforce" || bad "backlog observe: $(cat "$w/k8s.log")"
 rm -f "$MODE_DIR/input"
 
+# ------------------------------------------------------------------------------------------- conflict.sh (#63)
+want_c="$(want '{conflict: "human", pr: {state: "open", merged: false, auto_merge: false}, outcome: {status: "succeeded"}}')"
+[ "$want_c" = "ai:needs-human|konflikt" ] && ok "mirror rule: a second conflict -> needs-human konflikt" || bad "mirror rule conflict: $want_c"
+pj='{"state":"open","mergeable_state":"dirty","head_sha":"abcdef0123456789","head_ref":"issue-7-x","base_ref":"main","head_repo":"O/R","title":"T"}'
+ub=422; gapi_req() { echo "req $1 $2 $3" >> "$w/c.log"; echo "$ub"; }
+tl_write() { echo "tl $*" >> "$w/c.log"; return 0; }
+input_template_run() { echo "tt $1 $2 $3" >> "$w/c.log"; }
+BUDGET_FILE="$w/c-budget.log"; : > "$BUDGET_FILE"; rm -f "$BACKOFF_FILE"
+: > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$pj" "" observe 2>/dev/null)"
+[ -z "$r" ] && [ ! -s "$w/c.log" ] && ok "conflict observe: nothing written" || bad "conflict observe: $(cat "$w/c.log")"
+: > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$(jq -c '.head_ref = "feature-x"' <<<"$pj")" "" enforce 2>/dev/null)"
+[ ! -s "$w/c.log" ] && ok "conflict: a pull request that is not the factory's is left alone" || bad "conflict other PR: $(cat "$w/c.log")"
+ub=202; : > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$pj" "" enforce 2>/dev/null)"
+grep -q 'req PUT repos/O/R/pulls/8/update-branch {"expected_head_sha":"abcdef0123456789"}' "$w/c.log" && ! grep -q '^tt ' "$w/c.log" \
+  && grep -q 'ai-factory/conflict.*abcdef0123456789 0 merged' "$w/c.log" && [ -z "$r" ] \
+  && ok "conflict: GitHub merges the base without an LLM run when it can" || bad "conflict merged: $(cat "$w/c.log")"
+ub=422; : > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$pj" "" enforce 2>/dev/null)"
+grep -q '^tt pr-comment pr-comment-agent-conflict-o-r-8-abcdef01 ' "$w/c.log" && grep -q '"comment-body":"@ai fix: this pull request conflicts with main' "$w/c.log" \
+  && grep -q '"branch":"issue-7-x"' "$w/c.log" && grep -q 'abcdef0123456789 1 run' "$w/c.log" && [ -z "$r" ] \
+  && ok "conflict: a real conflict starts one conflict run of the task" || bad "conflict run: $(cat "$w/c.log")"
+: > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$pj" "abcdef0123456789 1 run" enforce 2>/dev/null)"
+[ ! -s "$w/c.log" ] && [ -z "$r" ] && ok "conflict: a head is handled once" || bad "conflict same head: $(cat "$w/c.log")"
+: > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$(jq -c '.head_sha = "1234567890abcdef"' <<<"$pj")" "abcdef0123456789 1 run" enforce 2>/dev/null)"
+[ "$r" = human ] && ! grep -q '^tt ' "$w/c.log" && grep -q '1234567890abcdef 1 human' "$w/c.log" \
+  && ok "conflict: the next conflict goes to a person, no second run" || bad "conflict second: $r $(cat "$w/c.log")"
+r="$(conflict_handle O/R#7 O/R#8 "$(jq -c '.head_sha = "1234567890abcdef"' <<<"$pj")" "1234567890abcdef 1 human" enforce 2>/dev/null)"
+[ "$r" = human ] && ok "conflict: the person's turn holds for that head" || bad "conflict human holds: $r"
+unset -f gapi_req tl_write input_template_run; source "$repo_root/agents/reconcile/input.sh"; source "$repo_root/agents/reconcile/mirror.sh"
+
 # ------------------------------------------------------------------------------------------- sync.sh (#62, board)
 SYNC_PROJECT_ID=PVT_test; mkdir -p "$SYNC_DIR"; rm -f "$SYNC_DIR"/*
 [ "$(sync_status ai:queued)|$(sync_label "Potrzebny człowiek")|$(sync_label "W pracy")" = "W kolejce|ai:needs-human|ai:working" ] \

@@ -842,6 +842,17 @@ seen only by polling starts nothing. People own `ai:backlog`, `ai:triage` and `a
   taken off again with a comment. Bots and the factory's own writes (`/shared/mirror-echo.log`) are ignored.
 The person's state goes to the task Lease (`ai-factory/human`). `observe` logs each decision.
 
+**Why a person must act, conflicts and budgets.** A run that leaves the task to a person says why (record-run
+`needs_human`, the outcome, label `ai:needs-human` with that Powód): CI still red after the ci-fix attempts ("CI"), the
+independent review's blockers after the fix rounds ("bloker recenzji"); a gate check waiting for a person on the open
+pull request (`MIRROR_GATE_CHECKS`, "Maintainer Gate") does the same, and a person turning auto-merge on wins. A factory
+pull request that conflicts with its base (`agents/reconcile/conflict.sh`, none while a gate waits) is first merged by
+GitHub itself (`update-branch`, a merge commit, no LLM); a real conflict gets one `pr-comment-agent` run that merges the
+base with git and resolves it (`CONFLICT_RUNS_MAX` 1 per task), the next one goes to a person ("konflikt"). Each task has
+a budget on its Lease: opus plans (`TASK_MAX_OPUS_PLANS` 3) and Claude seconds (`TASK_MAX_CLAUDE_SECONDS` 7200; per
+repository `TASK_BUDGETS`), counted once per run; over it the task waits for a person ("budżet") and is not resumed
+automatically. Runs of pull requests (fix, ci-fix, conflict) take the free slots before new claims.
+
 **Project board "Fabryka".** With the switch `sync` (`observe` first) `reconcile` keeps the org project
 `SYNC_PROJECT_ID` in step with the state labels (`agents/reconcile/sync.sh`). Columns: Backlog, Triage, W kolejce,
 W pracy, Recenzja, Merge, Done, Potrzebny człowiek (one per `ai:*` label); fields Powód, Etap (the last agent task),

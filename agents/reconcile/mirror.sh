@@ -53,6 +53,8 @@ mirror_fetch() {
       jq -c --arg sha "$(mirror_issue_sha "$STATE/m.json" 2>/dev/null)" '{node_id, state, state_reason: (.state_reason // null),
         merged: (.merged // (.pull_request.merged_at != null)), auto_merge: (.auto_merge != null), labels: [.labels[]?.name],
         is_pr: (.pull_request != null or .head != null), head_repo: (.head.repo.full_name // null), head_sha: (.head.sha // null),
+        head_ref: (.head.ref // null), base_ref: (.base.ref // null), mergeable_state: (.mergeable_state // null),
+        title: (if .head then .title else null end),
         assignees: [.assignees[]?.login], sha: (if .pull_request == null and .head == null then $sha else null end)}' "$STATE/m.json" > "$base.json" 2>/dev/null || return
       header "$STATE/m.headers" etag > "$base.etag"; echo "$base.json" ;;
     304) [ -s "$base.json" ] && echo "$base.json" ;;
@@ -94,6 +96,7 @@ mirror_want() {
       # konflikt, budżet) or a gate check waiting for one (Maintainer Gate) on the open pull request
       elif ($o.needs_human // "") != "" then out("ai:needs-human"; $o.needs_human)
       elif ($f.gate // "") != "" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; $f.gate)
+      elif ($f.conflict // "") == "human" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; "konflikt")
       elif $f.pr != null and $f.pr.state == "open" then out("ai:review"; "")
       else empty end' <<<"$1"
 }
@@ -207,7 +210,8 @@ mirror_tasks() {
        prs: ([$of | to_entries[] | select(.value == $t and .key != $t) | .key]
          + ([$o.pr_url // "" | capture("github\\.com/(?<r>[^/]+/[^/]+)/pull/(?<n>[0-9]+)") | "\(.r)#\(.n)"])
          | unique | map(select(startswith(($t | split("#"))[0] + "#")))),
-       outcome: $o, mirror: ($lease.mirror // ""), intent: ($lease.intent // ""), accepted: ($lease.accepted // "")}
+       outcome: $o, mirror: ($lease.mirror // ""), intent: ($lease.intent // ""), accepted: ($lease.accepted // ""),
+       conflict: ($lease.conflict // "")}
     # The state a person set (input.sh: "<label> <epoch> <actor>") until a run of the task is requested after it
     | (($lease.human // "") | split(" ")) as $hv | (($hv[1] // "0") | tonumber? // 0) as $hat
     | . + {human: (if ($hv[0] // "") == "" then null else {label: $hv[0], at: $hat, actor: ($hv[2] // "")} end),
@@ -216,7 +220,7 @@ mirror_tasks() {
 
 # mirror_tick: one round (switch mirror observe or enforce)
 mirror_tick() {
-  local m now quota line task repo number facts want label reason f issue_json pr_json pr labels cur n=0 adopted=0 gate \
+  local m now quota line task repo number facts want label reason f issue_json pr_json pr labels cur n=0 adopted=0 gate conflict \
     targets mutations ids ok
   m="$(mode mirror)"; [ "$m" = off ] && return 0
   [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && return 1
@@ -252,10 +256,15 @@ mirror_tick() {
     fi
     gate=""
     [ "$pr_json" != null ] && [ "$(jq -r '.state' <<<"$pr_json")" = open ] && gate="$(mirror_gate "$(jq -r '.key // empty' <<<"$pr_json")" "$repo" "$(jq -r '.head_sha // empty' <<<"$pr_json")")"
-    facts="$(jq -cn --slurpfile i "$issue_json" --argjson p "$pr_json" --argjson t "$line" --argjson q "${quota:-0}" --argjson now "$now" --arg gate "$gate" \
+    # A conflict of the factory's open pull request with its base (conflict.sh); none while a gate waits for a person
+    conflict=""
+    if [ "$pr_json" != null ] && [ -z "$gate" ] && [ "$(jq -r '"\(.state) \(.mergeable_state)"' <<<"$pr_json")" = "open dirty" ]; then
+      conflict="$(conflict_handle "$task" "$(jq -r '.key // empty' <<<"$pr_json")" "$pr_json" "$(jq -r .conflict <<<"$line")" "$m")"
+    fi
+    facts="$(jq -cn --slurpfile i "$issue_json" --argjson p "$pr_json" --argjson t "$line" --argjson q "${quota:-0}" --argjson now "$now" --arg gate "$gate" --arg conflict "$conflict" \
       '{issue: ($i[0] + (if $i[0].is_pr then {merged: ($p.merged // false)} else {} end)),
         pr: $p, active: $t.active, pending: $t.pending, quota_until: $q, now: $now, outcome: $t.outcome,
-        human: (if $t.human_done then null else $t.human end), accepted: ($t.accepted // ""), gate: $gate}')"
+        human: (if $t.human_done then null else $t.human end), accepted: ($t.accepted // ""), gate: $gate, conflict: $conflict}')"
     want="$(mirror_want "$facts")"
     [ -n "$want" ] || continue
     label="${want%%$'\t'*}"; reason="${want#*$'\t'}"
@@ -313,7 +322,8 @@ task_leases_load_mirror() {
   [ "$code" = 200 ] || { echo "mirror: could not list the task Leases (HTTP ${code})" >&2; return 1; }
   jq -c '.items[] | {key: (.metadata.annotations["ai-factory/task"] // ""), outcome: (.metadata.annotations["ai-factory/outcome"] // ""),
     mirror: (.metadata.annotations["ai-factory/mirror"] // ""), intent: (.metadata.annotations["ai-factory/mirror-intent"] // ""),
-    human: (.metadata.annotations["ai-factory/human"] // ""), accepted: (.metadata.annotations["ai-factory/accepted-sha"] // "")}' "$STATE/ml.json" > "$1"
+    human: (.metadata.annotations["ai-factory/human"] // ""), accepted: (.metadata.annotations["ai-factory/accepted-sha"] // ""),
+    conflict: (.metadata.annotations["ai-factory/conflict"] // "")}' "$STATE/ml.json" > "$1"
 }
 
 # mirror_record TASK LABEL REASON MODE: the label the task has now, on its Lease (no GitHub write)
