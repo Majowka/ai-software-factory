@@ -24,7 +24,9 @@ spec:
       type: string
     - name: comment-body
       type: string
-    # comment: `@ai review` by a person. auto: independent review before auto-merge (no PR description, no trigger comment)
+    # comment: `@ai review` by a person. auto: independent review before auto-merge (no PR description, no trigger comment).
+    # observe: automatic review of a person's pull request (trigger pr-auto-review, REVIEW_AUTO_REPOS of review.env): the review
+    # runs and its result is only logged: no review, comment, reaction, approval, auto-merge, failure comment or fix round
     - name: mode
       type: string
       default: comment
@@ -179,8 +181,8 @@ spec:
 
               GH_TOKEN="$(bash /config/gh-app-token.sh)"
               export GH_TOKEN
-              # Seen: eyes on the trigger comment (mode auto has none)
-              if [ "$REVIEW_MODE" != auto ]; then
+              # Seen: eyes on the trigger comment (modes auto and observe have none)
+              if [ "$REVIEW_MODE" = comment ]; then
                 gh api -X POST "repos/${REPO_FULL_NAME}/issues/comments/${COMMENT_ID}/reactions" -f content=eyes >/dev/null || true
               fi
 
@@ -204,6 +206,17 @@ spec:
               if [ "$REVIEW_MODE" = auto ] && [ "$IS_DRAFT" = true ]; then
                 skip "Pull request is a draft (no auto-merge); no independent review"
               fi
+              if [ "$REVIEW_MODE" = observe ]; then
+                # Automatic review (trigger pr-auto-review): only repositories of REVIEW_AUTO_REPOS (review.env, empty by default),
+                # open non-draft pull requests of a person from the same repository into its default branch. The webhook relay
+                # filters the same way; this is the check of the pinned configuration, which the relay variable cannot replace.
+                AUTO_REPOS="$([ -f /config/review.env ] && { set -a; . /config/review.env; printf '%s' "${REVIEW_AUTO_REPOS:-}"; } || true)"
+                printf ' %s ' $AUTO_REPOS | grep -qiF " ${REPO_FULL_NAME} " || skip "${REPO_FULL_NAME} is not in REVIEW_AUTO_REPOS; no automatic review"
+                if [ "$IS_DRAFT" = true ]; then skip "Pull request is a draft; no automatic review"; fi
+                [ "$FORK" = false ] || skip "Pull request from a fork; no automatic review"
+                [ "$(jq -r '.user.type // ""' <<<"$API")" = User ] || skip "Pull request not opened by a person; no automatic review"
+                [ "$BASE" = "$(jq -r '.base.repo.default_branch // "-"' <<<"$API")" ] || skip "Base is not the default branch; no automatic review"
+              fi
               if [ "$FORK" = "true" ]; then
                 # The review step runs code from the PR next to a model API key: no code from forks
                 gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body "Pull requests from forks are not reviewed by the factory."
@@ -224,8 +237,8 @@ spec:
               # Approval carried over (no model): when the last approval of the factory was for the same change (patch-id of
               # base...head) and the pull request is still class A with green checks and no open thread, approve the new head
               # without a new review (an "Update branch" or a rebase dismisses the approval). Only where approving is on;
-              # never in mode auto. Every condition is checked again by the gate; anything unclear = a normal review.
-              if [ "$REVIEW_MODE" != auto ]; then
+              # never in mode auto or observe. Every condition is checked again by the gate; anything unclear = a normal review.
+              if [ "$REVIEW_MODE" = comment ]; then
                 CARRY_APPROVE="$([ -f /config/review.env ] && { set -a; . /config/review.env; printf '%s' "${REVIEW_APPROVE_REPOS:-}"; } || true)"
                 CARRY_ADVICE="$([ -f /config/review.env ] && { set -a; . /config/review.env; printf '%s' "${REVIEW_ADVICE_REPOS:-}"; } || true)"
                 CARRY_BASE="$(jq -r '.base.sha // ""' <<<"$API")"
@@ -282,7 +295,7 @@ spec:
                 else
                   printf 'No failed checks (they may still be running).\n'
                 fi
-                if [ "$REVIEW_MODE" != auto ]; then
+                if [ "$REVIEW_MODE" = comment ]; then
                   printf '\n## Review request from %s\n\n%s\n' "$COMMENT_AUTHOR" "$COMMENT_BODY"
                 fi
               } > /workspace/review-context.md
@@ -552,6 +565,11 @@ spec:
           operator: notin
           values:
             - Failed
+        # Observation says nothing on the pull request, a failure included (it is in the run log)
+        - input: $(params.mode)
+          operator: notin
+          values:
+            - observe
       taskRef:
         name: report-failure
       params:

@@ -279,6 +279,41 @@ spec:
       name: wake
       template:
         ref: wake
+    # Automatic review of a person's pull request, observation only (TriggerBinding pr-auto-review, mode observe). The relay forwards
+    # these events only for its REVIEW_AUTO_REPOS and prepare checks REVIEW_AUTO_REPOS of review.env again; both are empty by default.
+    # Same repository (no fork), open, not a draft, a person as author, base = default branch. The run is named after the head commit.
+    - bindings:
+        - kind: TriggerBinding
+          ref: pr-auto-review
+      interceptors:
+        - params:
+            - name: secretRef
+              value:
+                secretKey: secret
+                secretName: github-webhook-secret
+            - name: eventTypes
+              value:
+                - pull_request
+          ref:
+            kind: ClusterInterceptor
+            name: github
+        - params:
+            - name: filter
+              value: >-
+                body.action in ['opened', 'ready_for_review', 'synchronize'] && body.pull_request.state == 'open'
+                && !body.pull_request.draft && body.pull_request.user.type == 'User'
+                && body.pull_request.head.repo.id == body.pull_request.base.repo.id
+                && body.pull_request.base.ref == body.repository.default_branch
+            - name: overlays
+              value:
+                - key: head_short
+                  expression: body.pull_request.head.sha.substring(0, 12)
+          ref:
+            kind: ClusterInterceptor
+            name: cel
+      name: pr-auto-review
+      template:
+        ref: pr-review
     # Events of the factory itself, never sent by GitHub: posted inside the cluster by factory-event.sh (agent-config) and
     # signed with the same webhook secret, so the github interceptor checks them like any delivery. factory_review: the
     # independent review before auto-merge. factory_review_fix: the one fix round after a blocker of that review.

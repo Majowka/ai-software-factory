@@ -1450,7 +1450,11 @@ data:
   # factory posts a separate comment `factory:advice` with an AI opinion for a person; auto-merge stays off), C (the rest).
   # In these repositories an approval also needs the gate's checks (class A, file modes, size, coverage, no secrets).
   # Elsewhere nothing changes.
+  # REVIEW_AUTO_REPOS: repositories where pr-review-agent reviews every pull request of a person by itself (trigger pr-auto-review:
+  # opened, ready_for_review, synchronize; the webhook relay forwards them only for its own REVIEW_AUTO_REPOS). Empty by default:
+  # nothing starts. The run is in mode observe: it only logs its verdict and writes nothing to the pull request.
   review.env: |
+    REVIEW_AUTO_REPOS=""
     REVIEW_APPROVE_REPOS=""
     REVIEW_ADVICE_REPOS="Majowka/infrastructure"
     AUTO_REVIEW=1
@@ -1563,6 +1567,15 @@ data:
       fi
       echo "approve-gate: class ${CLASS}, approve_ok ${APPROVE_OK}"
       PATCH_ID="$(python3 "$APPROVE_GATE" patchid --clone "$w/repo" --base-sha "$BASE_SHA" --head-sha "$HEAD" 2>/dev/null || true)"
+    fi
+
+    # Observation (REVIEW_MODE=observe, trigger pr-auto-review): the review ran, nothing is written to GitHub (no review, comment,
+    # advice, approval, auto-merge, fix round). One line for the log of the run: verdict, remarks, class, what the review would be.
+    if [ "$MODE" = observe ]; then
+      WOULD=COMMENT; [ "$BLOCKERS" -gt 0 ] && WOULD=REQUEST_CHANGES
+      echo "observe: ${REPO_FULL_NAME}#${PR_NUMBER} head=${HEAD:0:12} engine=${ENGINE} verdict=${VERDICT} blockers=${BLOCKERS} majors=${MAJORS} findings=$(jq '.findings | length' "$w/findings.json") class=${CLASS:--} approve_ok=${APPROVE_OK} would=${WOULD} structured=${STRUCTURED}"
+      echo "observe: nothing posted"
+      exit 0
     fi
 
     # Independent review before auto-merge: what happens to the merge (GATE), decided before posting so the review says it.
