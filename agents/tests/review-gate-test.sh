@@ -3,6 +3,7 @@
 #   review-cite.sh   remarks must quote the line they point to, an unverified blocker counts as major
 #   review-publish.sh  REVIEW_MODE=auto: auto-merge on without a blocker, off + one fix round (event) with a blocker, hold after
 #   review-gate.sh   auto_merge_gate asks for the review on the other engine, AUTO_REVIEW=0 enables auto-merge right away
+#   factory-protected.sh  a pull request that changes .factory/ never gets auto-merge (review-publish, auto_merge_gate)
 # gh and curl are stubs: they log their calls and answer from fixtures. Needs bash, jq, awk, openssl, python3 (PyYAML).
 set -uo pipefail
 
@@ -18,7 +19,7 @@ export AGENT_CONFIG_DIR="$tmp/config"; mkdir -p "$AGENT_CONFIG_DIR"
 python3 - "$repo_root/agents/configmap-agent-config.yaml" "$AGENT_CONFIG_DIR" <<'EOF'
 import sys, yaml
 data = yaml.safe_load(open(sys.argv[1]))["data"]
-for key in ("review-cite.sh", "review-publish.sh", "review-gate.sh", "factory-event.sh", "review.env"):
+for key in ("review-cite.sh", "review-publish.sh", "review-gate.sh", "factory-event.sh", "review.env", "factory-protected.sh"):
     open(f"{sys.argv[2]}/{key}", "w").write(data[key])
 EOF
 
@@ -37,6 +38,7 @@ for ((i = 0; i < ${#args[@]}; i++)); do
     repos/*) [ -n "$path" ] || path="${args[i]%%\?*}" ;;
   esac
 done
+if [ -n "${GH_FAIL_PATH:-}" ] && [[ "$path" == *"$GH_FAIL_PATH" ]]; then echo "HTTP 502" >&2; exit 1; fi
 if [ "$1" = pr ]; then
   case "$2" in
     view) f="$FIX/prview.json" ;;
@@ -151,6 +153,65 @@ echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path"
 publish comment
 check "@ai review: no auto-merge change, no fix round" '! grep -q "pr merge" "$FIX/calls.log" && [ ! -f "$FIX/event-factory_review_fix.json" ] && posted_body | grep -q "Requested by @"'
 
+# --- review-publish.sh, mode observe (automatic review, trigger pr-auto-review): logs, writes nothing ---
+new_fix observe
+echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "price can be None"}]}' > "$w/out/review.json"
+printf '%s\n' 'REVIEW_APPROVE_REPOS="Majowka/demo"' >> "$AGENT_CONFIG_DIR/review.env"
+publish observe; rc=$?
+sed -i '/^REVIEW_APPROVE_REPOS="Majowka\/demo"$/d' "$AGENT_CONFIG_DIR/review.env"
+check "observe: the step succeeds and logs the verdict, the blockers and what it would post" '[ "$rc" = 0 ] && grep -q "^observe: Majowka/demo#7 .*verdict=request_changes blockers=1 .*would=REQUEST_CHANGES" "$FIX/out.log" && grep -q "observe: nothing posted" "$FIX/out.log"'
+check "observe: no review, comment, merge change or fix round is written (not even where approving is on)" '! ls "$FIX"/posted-* >/dev/null 2>&1 && ! grep -q "pr merge\|pr comment\|-X POST\|-X PUT\|-X PATCH" "$FIX/calls.log" 2>/dev/null && [ ! -f "$FIX/event-factory_review_fix.json" ]'
+new_fix observe-clean
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+publish observe
+check "observe: a clean approve verdict is only logged, never posted" 'grep -q "verdict=approve blockers=0 .*would=COMMENT" "$FIX/out.log" && ! ls "$FIX"/posted-* >/dev/null 2>&1 && ! grep -q "pr merge" "$FIX/calls.log" 2>/dev/null'
+
+# --- factory-protected.sh: .factory/ in a pull request ---
+fp() { ( source "$AGENT_CONFIG_DIR/factory-protected.sh"; factory_protected_touched Majowka/demo 7 ) > "$FIX/fp.out" 2>&1; echo $?; }
+new_fix fp-none
+echo '[{"filename": "src/x.py"}, {"filename": "docs/factory.md"}, {"filename": "a/.factory/x"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"
+check "factory-protected: other paths -> 1" '[ "$(fp)" = 1 ]'
+new_fix fp-hit
+echo '[{"filename": "src/x.py"}, {"filename": ".factory/factory.yaml"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"
+check "factory-protected: .factory/factory.yaml -> 0 and the path" '[ "$(fp)" = 0 ] && [ "$(cat "$FIX/fp.out")" = .factory/factory.yaml ]'
+new_fix fp-rename
+echo '[{"filename": "old-config.yaml", "previous_filename": ".Factory/factory.yaml"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"
+check "factory-protected: renamed away from .factory (any case) -> 0" '[ "$(fp)" = 0 ]'
+new_fix fp-error
+check "factory-protected: unreadable file list -> 2" '[ "$(GH_FAIL_PATH=pulls/7/files fp)" = 2 ]'
+new_fix fp-cut
+jq -n '[range(3000) | {filename: "f\(.)"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"
+check "factory-protected: 3000 files (list may be cut) -> 2" '[ "$(fp)" = 2 ]'
+
+amo() { ( source "$AGENT_CONFIG_DIR/factory-protected.sh"; factory_auto_merge_off Majowka/demo 7 ) >/dev/null 2>&1; echo $?; }
+new_fix amo-off
+echo '{"auto_merge": null}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+check "auto-merge off: disable requested and confirmed -> 0" '[ "$(amo)" = 0 ] && grep -q "pr merge 7 --repo Majowka/demo --disable-auto" "$FIX/calls.log"'
+new_fix amo-on
+echo '{"auto_merge": {"merge_method": "merge"}}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+check "auto-merge off: GitHub still shows it on -> 1" '[ "$(GH_MERGE_RC=1 amo)" = 1 ]'
+new_fix amo-unknown
+echo '{"auto_merge": null}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+check "auto-merge off: state unreadable -> 1" '[ "$(GH_FAIL_PATH=pulls/7 amo)" = 1 ]'
+
+export REVIEW_GATE_OUT="$tmp/gate"; mkdir -p "$REVIEW_GATE_OUT"
+new_fix fp-publish
+echo '[{"filename": ".factory/verify.sh"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+rm -f "$REVIEW_GATE_OUT/needs-human"
+publish auto
+check "auto, .factory/ changed, no blocker: hold, auto-merge off" '! grep -q -- "--auto --merge" "$FIX/calls.log" && grep -q "pr merge 7 --repo Majowka/demo --disable-auto" "$FIX/calls.log"'
+check "auto, .factory/ changed: the review says why" 'posted_body | grep -q "changes the factory configuration"'
+check "auto, .factory/ changed: needs-human reason" '[ "$(cat "$REVIEW_GATE_OUT/needs-human" 2>/dev/null)" = "konfiguracja fabryki" ]'
+new_fix fp-publish-error
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+( export GH_FAIL_PATH=pulls/7/files; publish auto )
+check "auto, file list unreadable: fail-closed, no auto-merge" '! grep -q -- "--auto --merge" "$FIX/calls.log" && posted_body | grep -q "factory configuration"'
+new_fix fp-publish-comment
+echo '[{"filename": ".factory/verify.sh"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"
+publish comment
+check "@ai review on a .factory/ change: no merge calls (only mode auto acts)" '! grep -q "pr merge" "$FIX/calls.log"'
+
 # --- review-publish.sh: head commit and engine come from the parameters ---
 new_fix params
 echo '{"verdict": "comment", "findings": []}' > "$w/out/review.json"
@@ -243,6 +304,63 @@ sed -i 's/^AUTO_REVIEW=0/AUTO_REVIEW=1/' "$AGENT_CONFIG_DIR/review.env"
 new_fix gate-nosecret
 ( unset FACTORY_WEBHOOK_SECRET; source "$AGENT_CONFIG_DIR/review-gate.sh"; set -euo pipefail; auto_merge_gate https://github.com/Majowka/demo/pull/7; echo survived ) > "$FIX/out.log" 2>&1
 check "gate: no secret: auto-merge off, step goes on" 'grep -q survived "$FIX/out.log" && ! grep -q "pr merge" "$FIX/calls.log" && tail -n 2 "$REVIEW_GATE_OUT/summary.md" | grep -q "Auto-merge is off"'
+
+new_fix gate-factory
+echo '[{"filename": ".factory/factory.yaml"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"
+: > "$REVIEW_GATE_OUT/summary.md"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
+check "gate, .factory/ changed: no review request, no auto-merge" '[ ! -f "$FIX/event-factory_review.json" ] && ! grep -q "pr merge" "$FIX/calls.log"'
+check "gate, .factory/ changed: PR comment and issue summary say a person merges" 'grep -q "pr comment https://github.com/Majowka/demo/pull/7" "$FIX/calls.log" && grep -q "changes the factory configuration" "$REVIEW_GATE_OUT/summary.md"'
+new_fix gate-factory-off
+echo '[{"filename": ".factory/factory.yaml"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"
+sed -i 's/^AUTO_REVIEW=1/AUTO_REVIEW=0/' "$AGENT_CONFIG_DIR/review.env"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
+check "gate, AUTO_REVIEW=0 and .factory/ changed: still no auto-merge" '! grep -q "pr merge" "$FIX/calls.log"'
+sed -i 's/^AUTO_REVIEW=0/AUTO_REVIEW=1/' "$AGENT_CONFIG_DIR/review.env"
+new_fix gate-factory-error
+( export GH_FAIL_PATH=pulls/7/files; source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
+check "gate, file list unreadable: fail-closed" '[ ! -f "$FIX/event-factory_review.json" ] && ! grep -q "pr merge" "$FIX/calls.log"'
+
+# --- factory_hold: the repository's .factory/factory.yaml in mode enforce (PR C2) ---
+export FACTORY_CONFIG_PY="$repo_root/agents/factory-config/factory_config.py" FACTORY_BUNDLE_DIR="$tmp/bundle"
+fbundle() { python3 - "$repo_root/agents/factory-config" "$FACTORY_BUNDLE_DIR" "$1" <<'PY2'
+import json, sys; sys.path.insert(0, sys.argv[1]); import factory_config as fc
+meta = {"schema": 1, "repo": "Majowka/demo", "sha": "a" * 40, "status": "ok", "errors": [], "warnings": [], "config": json.loads(sys.argv[3])}
+print("%s:%s:ok" % ("a" * 40, fc.write_bundle(sys.argv[2], meta, None, [])))
+PY2
+}
+fh() { ( source "$AGENT_CONFIG_DIR/factory-protected.sh"; factory_hold Majowka/demo 7 ) > "$FIX/fh.out" 2>&1; echo $?; }
+printf 'FACTORY_CONFIG_MODE=enforce\n' > "$AGENT_CONFIG_DIR/factory-config.env"
+new_fix fh-protected
+echo '[{"filename": "src/x.py"}, {"filename": "deploy/prod.yaml"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"
+export FACTORY_CONFIG="$(fbundle '{"protected_paths": ["deploy/"]}')"
+check "factory_hold (enforce): a path under protected_paths -> 0 with the reason" '[ "$(fh)" = 0 ] && grep -q "protected path deploy/prod.yaml (protected_paths: deploy/)" "$FIX/fh.out"'
+echo '[{"filename": "src/x.py"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"
+check "factory_hold (enforce): other paths -> 1" '[ "$(fh)" = 1 ]'
+export FACTORY_CONFIG="$(fbundle '{"auto_merge": false}')"
+check "factory_hold (enforce): auto_merge false -> 0" '[ "$(fh)" = 0 ] && grep -q "auto_merge: false" "$FIX/fh.out"'
+echo x >> "$FACTORY_BUNDLE_DIR/config.json"
+check "factory_hold (enforce): bundle changed during the run -> 0 (fail-closed)" '[ "$(fh)" = 0 ] && grep -q "changed during the run" "$FIX/fh.out"'
+printf 'FACTORY_CONFIG_MODE=observe\n' > "$AGENT_CONFIG_DIR/factory-config.env"
+check "factory_hold (observe): the bundle is not used -> 1" '[ "$(fh)" = 1 ]'
+printf 'FACTORY_CONFIG_MODE=enforce\n' > "$AGENT_CONFIG_DIR/factory-config.env"
+export FACTORY_CONFIG="$(fbundle '{"protected_paths": ["deploy/"]}')"
+new_fix fh-publish
+echo '[{"filename": "deploy/prod.yaml"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+rm -f "$REVIEW_GATE_OUT/needs-human"
+publish auto
+check "auto, repository protected path, no blocker: hold, no auto-merge" '! grep -q -- "--auto --merge" "$FIX/calls.log"'
+check "auto, repository protected path: the review names the rule" 'posted_body | grep -q "keeps it off for this pull request (protected path deploy/prod.yaml"'
+check "repository protected path: no approval" 'grep -q "No approval: protected path deploy/prod.yaml" "$FIX/out.log"'
+check "auto, repository protected path: needs-human reason" '[ "$(cat "$REVIEW_GATE_OUT/needs-human" 2>/dev/null)" = "reguły repo (.factory/factory.yaml)" ]'
+new_fix fh-gate
+echo '[{"filename": "deploy/prod.yaml"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"
+: > "$REVIEW_GATE_OUT/summary.md"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
+check "gate, repository protected path: no review request, no auto-merge, summary names the rule" '[ ! -f "$FIX/event-factory_review.json" ] && ! grep -q "pr merge" "$FIX/calls.log" && grep -q "factory.yaml\`) keeps it off" "$REVIEW_GATE_OUT/summary.md"'
+unset FACTORY_CONFIG FACTORY_CONFIG_PY FACTORY_BUNDLE_DIR
+rm -f "$AGENT_CONFIG_DIR/factory-config.env"
 
 # comment-agent filter: a human comment with the advice marker stays, the bot's own advice comment is dropped
 flt='map(select((.user.type == "Bot" and ((.body // "") | contains("<!-- factory:advice -->"))) | not) | .user.login)'

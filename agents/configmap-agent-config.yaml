@@ -290,10 +290,18 @@ data:
     fi
     # GitHub labels of the issue / PR (written by the prepare steps) win over routing.env:
     # engine-<task>:<engine> for one task (e.g. engine-implement:opencode), engine:<engine> for all tasks.
-    if [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ -s /workspace/agent-labels ]; then
+    # With FACTORY_CONFIG only from the bundle checked by digest (factory_labels in regression-test.sh); a changed bundle: no label
+    labels=""
+    if [ -z "${AGENT_ENGINE_FIXED:-}" ] && declare -F factory_labels >/dev/null; then
+      lrc=0; labels="$(factory_labels)" || lrc=$?
+      if [ "$lrc" = 3 ]; then labels=""; echo "Labels ignored: the factory configuration bundle changed since it was loaded" | tee -a "$log"; fi
+    elif [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ -s /workspace/agent-labels ]; then
+      labels="$(cat /workspace/agent-labels)"
+    fi
+    if [ -n "$labels" ]; then
       t="$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')"
-      label="$(grep -xE "engine-${t}:(opencode|claude)" /workspace/agent-labels | head -n1 || true)"
-      [ -n "$label" ] || label="$(grep -xE 'engine:(opencode|claude)' /workspace/agent-labels | head -n1 || true)"
+      label="$(grep -xE "engine-${t}:(opencode|claude)" <<<"$labels" | head -n1 || true)"
+      [ -n "$label" ] || label="$(grep -xE 'engine:(opencode|claude)' <<<"$labels" | head -n1 || true)"
       if [ -n "$label" ]; then engine="${label#*:}"; echo "Engine from label ${label}" | tee -a "$log"; fi
     fi
     mkdir -p "$(dirname "$log")"
@@ -307,6 +315,21 @@ data:
     # A used-up usage limit is kept as Lease llm-block-<engine> (written by run-dispatcher's reconcile container from the
     # agents' reports, llm-slot.sh): no task calls that engine before the reset.
     llm_slot_acquire() { :; }; llm_slot_release() { :; }; llm_block_until() { echo 0; }; llm_block_set() { :; }
+    # Every engine call runs in a session of its own (setsid, its id in $engine_sid_file). As soon as the engine's
+    # timeout(1) returns, its wrapper kills what is left of that session and anything else it left in the container
+    # (proc-sweep.sh), before the pipe to tee can be held open by a leftover; agent-run.sh does it again before and after
+    # every engine call. So a process started by the agent never runs on during the build, the regression check or the
+    # self-review that follow.
+    proc_kill_session() { :; }; proc_sweep() { :; }
+    [ -f /config/proc-sweep.sh ] && source /config/proc-sweep.sh
+    engine_sid_file="$(mktemp)"
+    engine_session=(bash -c 'echo $$ > "$0"; lib="$1"; shift; "$@"; rc=$?
+      if [ -f "$lib" ]; then source "$lib"; proc_kill_session $$; proc_sweep "engine exit"; fi; exit $rc' "$engine_sid_file" /config/proc-sweep.sh)
+    command -v setsid >/dev/null && engine_session=(setsid "${engine_session[@]}")
+    engine_cleanup() {
+      local sid; sid="$(cat "$engine_sid_file" 2>/dev/null)"
+      proc_kill_session "$sid" "$log"; proc_sweep "after ${task}" "$log"; : > "$engine_sid_file"
+    }
     [ -f /config/llm-slot.sh ] && source /config/llm-slot.sh
     # Seconds of a timeout(1) duration: 90, 90s, 15m, 3h, 1d
     secs() { local n="${1%[smhd]}"; case "$1" in *m) echo $((n * 60));; *h) echo $((n * 3600));; *d) echo $((n * 86400));; *) echo "$n";; esac; }
@@ -386,7 +409,7 @@ data:
     stall_flag="$(mktemp)"; rm -f "$stall_flag"; stall_pid=""
     stall_guard_start() {
       # AGENT_STALL_SECONDS and AGENT_STALL_CHECK_SECONDS only for the test (agents/tests/run-resume-test.sh)
-      local mins="${AGENT_STALL_MINUTES:-30}" stamp t0 me=$$ limit_s quiet ocl="$HOME/.local/share/opencode/log" line ra
+      local mins="${AGENT_STALL_MINUTES:-30}" stamp t0 me=$$ limit_s quiet ocl="$HOME/.local/share/opencode/log" line ra sid sess
       [ "$mins" -gt 0 ] 2>/dev/null || return 0
       limit_s="${AGENT_STALL_SECONDS:-$(( mins * 60 ))}"
       rm -f "$stall_flag"; stamp="$(mktemp)"; t0="$(mktemp)"
@@ -417,10 +440,12 @@ data:
           else
             continue
           fi
+          sid="$(cat "$engine_sid_file" 2>/dev/null)"
           for sig in TERM KILL; do
             for st in /proc/[0-9]*/stat; do
-              read -r pid comm _ ppid _ < "$st" 2>/dev/null || continue
-              [ "$ppid" = "$me" ] && [ "$comm" = "(timeout)" ] && kill -s "$sig" "$pid" 2>/dev/null
+              read -r pid comm _ ppid _ sess _ < "$st" 2>/dev/null || continue
+              # The engine's timeout(1): a child of this shell, or in the engine's session (setsid wrapper)
+              [ "$comm" = "(timeout)" ] && { [ "$ppid" = "$me" ] || [ "$sess" = "$sid" ]; } && kill -s "$sig" "$pid" 2>/dev/null
             done
             sleep "${AGENT_STALL_CHECK_SECONDS:-20}"
           done
@@ -471,11 +496,14 @@ data:
           "engine-${t_note}" "opencode ${model##*/}${variant:+ (${variant})}${1:+ $1}" "calls-${t_note}" "$calls"
         left=$(( deadline - $(date +%s) )); [ "$left" -gt 0 ] || left=1
         out="$(mktemp)"
+        engine_cleanup
         stall_guard_start
-        env OPENCODE_CONFIG=/config/opencode.json ${AGENT_ISOLATED:+OPENCODE_DISABLE_PROJECT_CONFIG=true} timeout "$left" opencode run ${model:+-m "$model"} ${variant:+--variant "$variant"} \
+        env OPENCODE_CONFIG=/config/opencode.json ${AGENT_ISOLATED:+OPENCODE_DISABLE_PROJECT_CONFIG=true} \
+          "${engine_session[@]}" timeout "$left" opencode run ${model:+-m "$model"} ${variant:+--variant "$variant"} \
           "$prompt" 2>&1 | tee -a "$log" "$out"
         rc=${PIPESTATUS[0]}
         stall_guard_stop
+        engine_cleanup
         classify_failure "$out"
         # Stopped by the guard (stalled, or a long rate-limit wait): no retry within the task
         if [ -z "$transient" ] || [ -f "$stall_flag" ]; then rm -f "$out"; break; fi
@@ -548,15 +576,18 @@ data:
       echo "=== ${task}: claude ${model}${bug:+ (bug)}${1:+ $1} ===" | tee -a "$log"
       run_note activity "" "engine-${t_note}" "claude ${model}${1:+ $1}" "calls-${t_note}" "$calls"
       out="$(mktemp)"; raw="$(mktemp)"; err="$(mktemp)"
+      engine_cleanup
       stall_guard_start
       # JSON result (answer, usage, cost); the answer goes to the log and $out as the text format did. No result
       # (timeout, crash): whatever the engine printed.
       # AGENT_ISOLATED=1 (review of a pull request): settings of the user level only (not those of the project directory)
       # and only the MCP servers of --mcp-config (none)
-      timeout "$(run_seconds)" claude -p "$prompt" --model "$model" --settings /config/claude-settings.json \
+      "${engine_session[@]}" \
+        timeout "$(run_seconds)" claude -p "$prompt" --model "$model" --settings /config/claude-settings.json \
         ${AGENT_ISOLATED:+--setting-sources user --strict-mcp-config} --output-format json > "$raw" 2> "$err"
       rc=$?
       stall_guard_stop
+      engine_cleanup
       {
         if jq -e 'type == "object" and .type == "result"' "$raw" >/dev/null 2>&1; then
           jq -r '.result // ("Claude Code ended without an answer: " + (.subtype // "unknown"))' "$raw"
@@ -816,6 +847,79 @@ data:
       declare -F run_note >/dev/null && run_note "quota-$1" "$2 $3"
       return 0
     }
+  # Processes an agent left behind (W1, docs/factory-yaml.md): source /config/proc-sweep.sh.
+  # proc_sweep <label> [log file]: kills (KILL) every process of the step's container that is not PID 1 and not a
+  # descendant of the step's own top process (the child of PID 1 this shell runs under). Whatever an engine leaves running
+  # after it returns (`cmd &`, `nohup`, `setsid`, a double fork, a renamed process) has lost its parent and hangs under
+  # PID 1, so it goes; the step's own background loops (LLM slot lease, run notes) stay. Repeats until nothing is left
+  # (the children of a killed process move to PID 1). Zombies are skipped. Only in a step container of its own: PID 1 is
+  # Tekton's entrypoint (/tekton/bin/entrypoint), or PROC_SWEEP=1 (the test, in a PID namespace of its own); PROC_SWEEP=0
+  # or any other PID 1 (a developer's machine) does nothing.
+  # proc_kill_session <sid> [log file]: kills every process of that session (an engine started with setsid, agent-run.sh).
+  proc-sweep.sh: |
+    proc_stat_fields() { # <pid> -> ps_state ps_ppid ps_sid from /proc/<pid>/stat (the name may hold spaces and parens)
+      local line
+      read -r line < "/proc/$1/stat" 2>/dev/null || return 1
+      read -r ps_state ps_ppid _ ps_sid _ <<< "${line##*) }"
+    }
+    proc_name() { local n; read -r n < "/proc/$1/comm" 2>/dev/null; printf '%s' "${n:-?}"; }
+    proc_kill_session() {
+      local sid="$1" log="${2:-/dev/null}" st pid names=""
+      [[ "$sid" =~ ^[0-9]+$ ]] && [ "$sid" -gt 1 ] || return 0
+      for st in /proc/[0-9]*/stat; do
+        pid="${st#/proc/}"; pid="${pid%/stat}"
+        [ "$pid" = "$BASHPID" ] && continue
+        proc_stat_fields "$pid" || continue
+        if [ "$ps_sid" = "$sid" ] && [ "$ps_state" != Z ]; then
+          names+=" $(proc_name "$pid")"; kill -KILL "$pid" 2>/dev/null
+        fi
+      done
+      [ -z "$names" ] || echo "Engine session ${sid}: killed what was still running:${names}" >> "$log"
+      return 0
+    }
+    proc_sweep() {
+      local label="${1:-}" log="${2:-/dev/null}" me="$BASHPID" pass st pid p root changed names="" n=0
+      local -A par=() state=() desc=()
+      case "${PROC_SWEEP:-}" in
+        1) ;;
+        "") local init=""; IFS= read -r -d '' init < /proc/1/cmdline 2>/dev/null; [ "$init" = /tekton/bin/entrypoint ] || return 0 ;;
+        *) return 0 ;;
+      esac
+      for pass in 1 2 3 4 5 6 7 8 9 10; do
+        par=(); state=(); desc=()
+        for st in /proc/[0-9]*/stat; do
+          pid="${st#/proc/}"; pid="${pid%/stat}"
+          proc_stat_fields "$pid" || continue
+          par[$pid]="$ps_ppid"; state[$pid]="$ps_state"
+        done
+        # The step's top process: the ancestor of this shell right under PID 1
+        p="$me"; root=""
+        while [ -n "$p" ] && [ "$p" != 0 ] && [ "$p" != 1 ]; do
+          [ "${par[$p]:-}" = 1 ] && { root="$p"; break; }
+          p="${par[$p]:-}"
+        done
+        if [ -z "$root" ]; then
+          echo "Process sweep${label:+ (${label})}: skipped, this shell does not run under PID 1 of its own container" >> "$log"
+          return 0
+        fi
+        desc[$root]=1; changed=1
+        while [ -n "$changed" ]; do
+          changed=""
+          for pid in "${!par[@]}"; do
+            if [ -z "${desc[$pid]:-}" ] && [ -n "${desc[${par[$pid]}]:-}" ]; then desc[$pid]=1; changed=1; fi
+          done
+        done
+        changed=""
+        for pid in "${!par[@]}"; do
+          [ "$pid" = 1 ] || [ -n "${desc[$pid]:-}" ] || [ "${state[$pid]}" = Z ] && continue
+          names+=" $(proc_name "$pid")"; n=$((n + 1)); kill -KILL "$pid" 2>/dev/null; changed=1
+        done
+        [ -n "$changed" ] || break
+        sleep 0.2
+      done
+      [ "$n" -eq 0 ] || echo "Process sweep${label:+ (${label})}: killed ${n} process(es) left behind:${names}" | tee -a "$log" >&2
+      return 0
+    }
   # Puts skills and subagents (fetched by fetch-skills, OpenCode layout) where both engines look for them: agent-home.sh [skills dir]
   agent-home.sh: |
     #!/usr/bin/env bash
@@ -879,9 +983,22 @@ data:
   # Bug issues need a regression test: a new test that fails on the base commit and passes after the change.
   # Source it: is_bug tells from the labels in /workspace/agent-labels whether the issue is a bug; REGRESSION_TEST_RULES
   # is the paragraph for the agent prompt; is_test_path tells a test file from its path. verify-build checks the test.
+  # Labels: with FACTORY_CONFIG (the result of the task load-factory-config) only from its bundle, checked by digest, since
+  # /workspace/agent-labels is in reach of the agent; a changed bundle counts as a bug (the stricter verify).
   regression-test.sh: |
     is_bug() {
-      [ -s /workspace/agent-labels ] && grep -qixE '(type[:/ -]*)?(kind/)?bug|defect|regression' /workspace/agent-labels
+      local labels rc=0
+      labels="$(factory_labels)" || rc=$?
+      [ "$rc" = 3 ] && return 0
+      printf '%s\n' "$labels" | grep -qixE '(type[:/ -]*)?(kind/)?bug|defect|regression'
+    }
+    # factory_labels: the labels of the issue / PR of the run, one per line. Exit 3 = the bundle changed since it was loaded.
+    factory_labels() {
+      if [ -n "${FACTORY_CONFIG:-}" ]; then
+        python3 "${FACTORY_CONFIG_PY:-/opt/factory/factory_config.py}" labels "${FACTORY_BUNDLE_DIR:-/workspace/factory}" --expect "$FACTORY_CONFIG" 2>/dev/null
+        return $?
+      fi
+      cat /workspace/agent-labels 2>/dev/null || true
     }
     is_test_path() {
       printf '%s\n' "$1" | grep -qE '(^|/)(tests?|__tests__|spec|testdata)/|(^|/)test_[^/]*\.py$|_test\.(py|go)$|(Test|Tests|IT)\.(java|kt)$|\.(test|spec)\.[cm]?[jt]sx?$'
@@ -1450,7 +1567,11 @@ data:
   # factory posts a separate comment `factory:advice` with an AI opinion for a person; auto-merge stays off), C (the rest).
   # In these repositories an approval also needs the gate's checks (class A, file modes, size, coverage, no secrets).
   # Elsewhere nothing changes.
+  # REVIEW_AUTO_REPOS: repositories where pr-review-agent reviews every pull request of a person by itself (trigger pr-auto-review:
+  # opened, ready_for_review, synchronize; the webhook relay forwards them only for its own REVIEW_AUTO_REPOS). Empty by default:
+  # nothing starts. The run is in mode observe: it only logs its verdict and writes nothing to the pull request.
   review.env: |
+    REVIEW_AUTO_REPOS="Majowka/infrastructure"
     REVIEW_APPROVE_REPOS=""
     REVIEW_ADVICE_REPOS="Majowka/infrastructure"
     AUTO_REVIEW=1
@@ -1458,6 +1579,31 @@ data:
     AUTO_REVIEW_FIX_ROUNDS=1
     AUTO_REVIEW_ENGINE_FOR_OPENCODE=claude
     AUTO_REVIEW_ENGINE_FOR_CLAUDE=opencode
+  # Operator side of the per-repository configuration .factory/factory.yaml (docs/factory-yaml.md), read by the loader in
+  # the image (/opt/factory/factory_config.py, also with review.env and routing.env). A repository can stay below these
+  # limits, never above them; fields that only the operator sets are not in the file's schema at all.
+  # FACTORY_CONFIG_MODE: off (not read), observe (read, validated and reported in the run, nothing changes), enforce (used).
+  # FACTORY_CONFIG_IGNORE_REPOS: repositories whose file is not read (emergency switch); FACTORY_CONFIG_IGNORE_SECTIONS:
+  # "<owner/repo>:<section> ..." switches off single sections (migration of mesh-manager: "Majowka/mesh-manager:verify").
+  # FACTORY_ALLOWED_MODELS_<ENGINE>[_<TASK>]: models a repository may choose (Opus only for the plan).
+  # FACTORY_AUTO_RUN_REPOS: repositories (or *) whose file may turn on runs for every new issue (issues.auto_run_new).
+  factory-config.env: |
+    FACTORY_CONFIG_MODE=observe
+    FACTORY_CONFIG_IGNORE_REPOS=""
+    FACTORY_CONFIG_IGNORE_SECTIONS=""
+    FACTORY_MAX_BUILD_MINUTES=30
+    FACTORY_MAX_FIX_ATTEMPTS=3
+    FACTORY_MAX_SELF_REVIEW_FIX_ROUNDS=1
+    FACTORY_MAX_CI_WAIT_SECONDS=1800
+    FACTORY_MAX_REQUIREMENTS_OPEN=2
+    FACTORY_MAX_OPUS_PLANS=3
+    FACTORY_MAX_CLAUDE_SECONDS=7200
+    FACTORY_VERIFY_SERVICES="postgres"
+    FACTORY_AUTO_RUN_REPOS=""
+    FACTORY_ALLOWED_MODELS_CLAUDE="sonnet haiku"
+    FACTORY_ALLOWED_MODELS_CLAUDE_PLAN="opus sonnet haiku"
+    FACTORY_ALLOWED_MODELS_OPENCODE="opencode-go/deepseek-v4.1-flash"
+    FACTORY_ALLOWED_VARIANTS_OPENCODE="low high max"
   # Posts the review of pr-review-agent (publish step): review-publish.sh. Reads /workspace/out/review.md (report) and
   # /workspace/out/review.json (verdict and findings of the code-review skill), pr.diff, head-sha, ci-failures.md.
   # One GitHub review: inline comments on the diff lines of the findings (the others go to the body), REQUEST_CHANGES with
@@ -1565,10 +1711,32 @@ data:
       PATCH_ID="$(python3 "$APPROVE_GATE" patchid --clone "$w/repo" --base-sha "$BASE_SHA" --head-sha "$HEAD" 2>/dev/null || true)"
     fi
 
+    # Observation (REVIEW_MODE=observe, trigger pr-auto-review): the review ran, nothing is written to GitHub (no review, comment,
+    # advice, approval, auto-merge, fix round). One line for the log of the run: verdict, remarks, class, what the review would be.
+    if [ "$MODE" = observe ]; then
+      WOULD=COMMENT; [ "$BLOCKERS" -gt 0 ] && WOULD=REQUEST_CHANGES
+      echo "observe: ${REPO_FULL_NAME}#${PR_NUMBER} head=${HEAD:0:12} engine=${ENGINE} verdict=${VERDICT} blockers=${BLOCKERS} majors=${MAJORS} findings=$(jq '.findings | length' "$w/findings.json") class=${CLASS:--} approve_ok=${APPROVE_OK} would=${WOULD} structured=${STRUCTURED}"
+      if [ -n "${REVIEW_OBSERVE_OUT:-}" ]; then
+        jq -cn --arg head "${HEAD:0:12}" --arg engine "$ENGINE" --arg verdict "$VERDICT" --argjson blockers "$BLOCKERS" --argjson majors "$MAJORS" \
+          --argjson findings "$(jq '.findings | length' "$w/findings.json")" --arg class "${CLASS:--}" --arg would "$WOULD" \
+          '{head: $head, engine: $engine, verdict: $verdict, blockers: $blockers, majors: $majors, findings: $findings, class: $class, would: $would}' \
+          > "$REVIEW_OBSERVE_OUT" || true
+      fi
+      echo "observe: nothing posted"
+      exit 0
+    fi
+
     # Independent review before auto-merge: what happens to the merge (GATE), decided before posting so the review says it.
     # merge: no blocking remark. fix: blocking remarks, a fix round left. hold: blocking remarks, rounds used up, or no
     # valid findings file (an unreadable review cannot clear the merge).
     GATE=""; BLOCKING=0; ROUND=0
+    # Reasons the factory configuration keeps auto-merge off (and an approval out) for this pull request (factory_hold);
+    # empty = none. Fail-closed: when the check cannot run, it is a reason.
+    FACTORY_HOLD=""
+    fh_rc=0; FACTORY_HOLD="$(. "${AGENT_CONFIG_DIR:-/config}/factory-protected.sh" && factory_hold "$REPO_FULL_NAME" "$PR_NUMBER")" || fh_rc=$?
+    [ "$fh_rc" = 1 ] && FACTORY_HOLD=""
+    [ "$fh_rc" = 0 ] || [ "$fh_rc" = 1 ] || FACTORY_HOLD="${FACTORY_HOLD:-factory configuration: the check could not run}"
+    if [ -n "$FACTORY_HOLD" ] && [ "$APPROVE_OK" = true ]; then APPROVE_OK=false; echo "No approval: ${FACTORY_HOLD//$'\n'/; }"; fi
     if [ "$MODE" = auto ]; then
       BLOCKING="$(jq --arg sev " ${AUTO_REVIEW_BLOCKING} " '[.findings[] | select(.severity as $s | $sev | contains(" \($s) "))] | length' "$w/findings.json")"
       if [ "$STRUCTURED" != 1 ]; then GATE=hold
@@ -1583,11 +1751,20 @@ data:
       fi
       # Class B (protected paths): a person decides, whatever the review says. A fix round for blockers still runs.
       if [ "$GATE" = merge ] && [ "$CLASS" = B ]; then GATE=hold; [ "$GATE_NOTE" = gatefail ] || GATE_NOTE=protected; fi
+      # Factory configuration (.factory/, read from the default branch): a person merges it, in every repository; in
+      # mode enforce also the repository's own rules (auto_merge false, protected_paths). Fail-closed (factory_hold).
+      if [ "$GATE" = merge ] && [ -n "$FACTORY_HOLD" ]; then
+        GATE=hold
+        if grep -q '^factory configuration: ' <<<"$FACTORY_HOLD"; then GATE_NOTE=factory; else GATE_NOTE=repo; fi
+        echo "Auto-merge stays off: ${FACTORY_HOLD//$'\n'/; }"
+      fi
       echo "Independent review: ${BLOCKING} blocking remark(s) (${AUTO_REVIEW_BLOCKING}), gate ${GATE}"
       # Auto-merge stays off and no fix round is left: the task waits for a person (label ai:needs-human, Powód)
       if [ "$GATE" = hold ]; then
         case "$GATE_NOTE" in
           protected) reason="ścieżki chronione" ;;
+          factory) reason="konfiguracja fabryki" ;;
+          repo) reason="reguły repo (.factory/factory.yaml)" ;;
           gatefail) reason="bramka nie zdecydowała" ;;
           *) reason="bloker recenzji" ;;
         esac
@@ -1600,6 +1777,8 @@ data:
         fix) printf '%s\n**Auto-merge:** off, %s blocking remark(s). The factory starts one automatic fix round on this pull request (round %s of %s); after it a person reviews and merges.\n\n' "$FIX_MARKER" "$BLOCKING" "$ROUND" "$AUTO_REVIEW_FIX_ROUNDS" ;;
         hold) if [ "$GATE_NOTE" = gatefail ]; then printf '**Auto-merge:** off: the approve-gate could not decide the class of this pull request, so a person decides.\n\n'
               elif [ "$GATE_NOTE" = protected ]; then printf '**Auto-merge:** off: the pull request changes protected paths (class B), so a person decides. See the separate AI opinion comment.\n\n'
+              elif [ "$GATE_NOTE" = factory ]; then printf '**Auto-merge:** off: the pull request changes the factory configuration (`.factory/`), which only a person merges.\n\n'
+              elif [ "$GATE_NOTE" = repo ]; then printf '**Auto-merge:** off: the repository'"'"'s factory configuration (`.factory/factory.yaml`) keeps it off for this pull request (%s). A person decides.\n\n' "$(printf '%s' "$FACTORY_HOLD" | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
               elif [ "$STRUCTURED" != 1 ]; then printf '**Auto-merge:** off: the review left no valid list of remarks, so it cannot clear the merge. A person decides.\n\n'
               else printf '**Auto-merge:** off, %s blocking remark(s), and the automatic fix rounds (%s) are used up. A person decides.\n\n' "$BLOCKING" "$AUTO_REVIEW_FIX_ROUNDS"; fi ;;
       esac
@@ -1869,12 +2048,27 @@ data:
       local AUTO_REVIEW=1 AUTO_REVIEW_ENGINE_FOR_OPENCODE=claude AUTO_REVIEW_ENGINE_FOR_CLAUDE=opencode
       # shellcheck disable=SC1091
       [ -f "${AGENT_CONFIG_DIR:-/config}/review.env" ] && . "${AGENT_CONFIG_DIR:-/config}/review.env"
+      number="${pr_url##*/}"
+      # Factory configuration (.factory/): never auto-merged, not even after a review; fail-closed on an unreadable file
+      # list. In mode enforce also the repository's own rules (.factory/factory.yaml: auto_merge false, protected_paths).
+      local fp_rc=0 fp_files
+      fp_files="$(. "${AGENT_CONFIG_DIR:-/config}/factory-protected.sh" && factory_hold "$REPO_FULL_NAME" "$number")" || fp_rc=$?
+      if [ "$fp_rc" != 1 ]; then
+        echo "auto-merge stays off (rc ${fp_rc}: ${fp_files//$'\n'/; }): no independent review, no auto-merge"
+        if [ "$fp_rc" != 0 ] || grep -q '^factory configuration: ' <<<"$fp_files"; then
+          note="**Auto-merge is off:** this pull request changes the factory configuration (\`.factory/\`), which the factory reads from the default branch. A person reviews and merges it."
+        else
+          note="**Auto-merge is off:** the repository's factory configuration (\`.factory/factory.yaml\`) keeps it off for this pull request ($(printf '%s' "$fp_files" | tr '\n' ';' | sed 's/;$//; s/;/; /g')). A person reviews and merges it."
+        fi
+        gh pr comment "$pr_url" --body "$note" >/dev/null 2>&1 || true
+        [ -d "${REVIEW_GATE_OUT:-/workspace/out}" ] && printf '\n%s\n' "$note" >> "${REVIEW_GATE_OUT:-/workspace/out}/summary.md" 2>/dev/null || true
+        return 0
+      fi
       if [ "$AUTO_REVIEW" != 1 ]; then
         if gh pr merge "$pr_url" --auto --merge; then echo "auto-merge enabled (merges once the required review and checks pass)"
         else echo "auto-merge could not be enabled; merge manually"; fi
         return 0
       fi
-      number="${pr_url##*/}"
       head="$(gh pr view "$pr_url" --json headRefOid -q .headRefOid 2>/dev/null || true)"
       impl="$(review_impl_engine)"
       var="AUTO_REVIEW_ENGINE_FOR_$(printf '%s' "$impl" | tr '[:lower:]-' '[:upper:]_')"
@@ -1895,6 +2089,63 @@ data:
       [ -d "${REVIEW_GATE_OUT:-/workspace/out}" ] && printf '\n%s\n' "$note" >> "${REVIEW_GATE_OUT:-/workspace/out}/summary.md" 2>/dev/null || true
       return 0
     }
+  # Factory configuration in a pull request (.factory/factory.yaml design, PR A0): source it, then
+  # factory_protected_touched <owner/repo> <pr number>. Prints the changed paths of the pull request (filename and
+  # previous_filename, every page of the API list, case-insensitive) under .factory/; exit 0 = it changes them, 1 = it
+  # does not, 2 = the list could not be read or may be cut (3000 files), which callers treat like 0 (fail-closed).
+  # The list comes from the GitHub API, not from files in the workspace that an agent could have changed. The factory
+  # reads .factory/ only from the default branch, so such a pull request changes what the factory does once merged:
+  # it never gets auto-merge, a person merges it. Needs GH_TOKEN.
+  factory-protected.sh: |
+    # factory_pr_paths <owner/repo> <pr number>: every changed path (filename and previous_filename), one per line;
+    # exit 2 when the list cannot be read or may be cut (3000 files)
+    factory_pr_paths() {
+      local files
+      files="$(gh api --paginate "repos/${1}/pulls/${2}/files?per_page=100" --jq '.[] | [.filename, (.previous_filename // "")] | @tsv' 2>/dev/null)" || return 2
+      [ "$(printf '%s' "$files" | grep -c '')" -lt 3000 ] || return 2
+      printf '%s\n' "$files" | tr '\t' '\n' | { grep -v '^$' || true; } | sort -u
+    }
+    factory_protected_touched() {
+      local repo="$1" pr="$2" files hits
+      files="$(factory_pr_paths "$repo" "$pr")" || return 2
+      hits="$(printf '%s\n' "$files" | grep -iE '^\.factory(/|$)' || true)"
+      [ -n "$hits" ] || return 1
+      printf '%s\n' "$hits"
+      return 0
+    }
+    # factory_hold <owner/repo> <pr number>: whether auto-merge must stay off, with the reasons on stdout (exit 0), or
+    # not (exit 1). Reasons: the pull request changes .factory/ (or its file list cannot be read), and in mode enforce
+    # the repository's .factory/factory.yaml (bundle of load-factory-config, FACTORY_CONFIG, checked by digest):
+    # auto_merge false or a changed path under its protected_paths. Fail-closed in enforce: a bundle changed during the
+    # run or a check that cannot run keeps auto-merge off.
+    factory_hold() {
+      local repo="$1" pr="$2" rc=0 out files cfg="${AGENT_CONFIG_DIR:-/config}"
+      out="$(factory_protected_touched "$repo" "$pr")" || rc=$?
+      if [ "$rc" != 1 ]; then
+        printf '%s\n' "${out:-file list of the pull request unreadable}" | sed 's/^/factory configuration: /'
+        return 0
+      fi
+      [ -n "${FACTORY_CONFIG:-}" ] || return 1
+      grep -qE '^[[:space:]]*FACTORY_CONFIG_MODE=["'"'"']?enforce' "$cfg/factory-config.env" 2>/dev/null || return 1
+      files="$(factory_pr_paths "$repo" "$pr")" || { echo "file list of the pull request unreadable"; return 0; }
+      rc=0
+      out="$(printf '%s\n' "$files" | python3 "${FACTORY_CONFIG_PY:-/opt/factory/factory_config.py}" hold "${FACTORY_BUNDLE_DIR:-/workspace/factory}" \
+        --expect "$FACTORY_CONFIG" --operator "$cfg/factory-config.env" --operator "$cfg/review.env" --operator "$cfg/routing.env" 2>/dev/null)" || rc=$?
+      case "$rc" in
+        0) printf '%s\n' "$out"; return 0 ;;
+        1) return 1 ;;
+        3) echo "the factory configuration changed during the run"; return 0 ;;
+        *) echo "the repository's factory configuration could not be checked"; return 0 ;;
+      esac
+    }
+    # factory_auto_merge_off <owner/repo> <pr number>: turns auto-merge off and checks with GitHub that it is off.
+    # 0 = off, 1 = still on or unknown (the caller must not let a .factory/ change go on and must say so).
+    factory_auto_merge_off() {
+      local repo="$1" pr="$2" state
+      gh pr merge "$pr" --repo "$repo" --disable-auto >/dev/null 2>&1 || true
+      state="$(gh api "repos/${repo}/pulls/${pr}" --jq 'if .auto_merge == null then "off" else "on" end' 2>/dev/null || true)"
+      [ "$state" = off ]
+    }
   # Failed CI checks of one commit with the tail of each log, as Markdown: ci-failures.sh <owner/repo> <sha> <output file>.
   # Needs GH_TOKEN of the GitHub App with Checks: read (check runs), Actions: read (job logs of GitHub Actions) and Commit statuses: read.
   # Missing permissions only make the report shorter: the script never fails the step. An empty file means nothing failed.
@@ -1905,6 +2156,18 @@ data:
     repo="$1"; sha="$2"; out="$3"; lines="${CI_LOG_LINES:-150}"; max_bytes="${CI_REPORT_MAX_BYTES:-60000}"; wait_s="${CI_WAIT_SECONDS:-0}"
     : > "$out"
     known="/config/ci-known--$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]' | sed 's|/|--|').txt"
+    # .factory/factory.yaml (mode enforce, bundle checked against the load task's result): its ci.known_failures replace
+    # the agent-config key, and ci.wait_seconds can make the wait for running checks longer (never shorter than the caller's)
+    if [ -n "${FACTORY_CONFIG:-}" ] && fc="$(python3 "${FACTORY_CONFIG_PY:-/opt/factory/factory_config.py}" export "${FACTORY_BUNDLE_DIR:-/workspace/factory}" --expect "$FACTORY_CONFIG" \
+         --operator /config/factory-config.env --operator /config/review.env --operator /config/routing.env 2>/dev/null)" \
+       && [ "$(jq -r .mode <<<"$fc")" = enforce ]; then
+      if [ -n "$(jq -r .ci_known <<<"$fc")" ]; then
+        known="$(mktemp)"; jq -j .ci_known <<<"$fc" > "$known"
+        echo "Known CI failures from .factory/factory.yaml"
+      fi
+      fw="$(jq -r '.config.ci.wait_seconds // 0' <<<"$fc")"
+      [ "$fw" -gt "$wait_s" ] 2>/dev/null && wait_s="$fw"
+    fi
     list_runs() { gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null | jq -s '.'; }
     runs="$(list_runs)" || { echo "Cannot list check runs of ${sha} (GitHub App needs Checks: read)"; exit 0; }
     while [ "$wait_s" -gt 0 ] && [ "$(printf '%s' "$runs" | jq '[.[] | select(.status != "completed")] | length')" -gt 0 ]; do
@@ -2022,7 +2285,7 @@ data:
     # Fields: v, finished, run, uid, pipeline, repo, kind (issue|pr), number, mode, author, created, started, queued_s
     # (waiting for the dispatcher), duration_s, result (succeeded|skipped|failed|timeout|cancelled|unauthorized), reason,
     # tasks {name: {r: reason, s: seconds}}, agents [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], claude {tasks, s},
-    # tokens {i input, o output, r reasoning, cr cache read, cw cache write, t total, usd cost the engines report}, fallbacks, pr_url, pushed, verify_failed, truncated. Empty fields are left out.
+    # tokens {i input, o output, r reasoning, cr cache read, cw cache write, t total, usd cost the engines report}, fallbacks, pr_url, pushed, verify_failed, observe (mode observe: the verdict of the review that was only logged), truncated. Empty fields are left out.
     run_log_entry() {
       jq -c --slurpfile tr "$2" '
         def secs(a; b): if a != null and b != null then ((b | fromdateiso8601) - (a | fromdateiso8601)) else null end;
@@ -2033,6 +2296,8 @@ data:
         | ([.spec.params[]? | {(.name): (.value | if type == "string" then . else tojson end)}] | add // {}) as $p
         | (.status.conditions[0] // {}) as $c
         | ($sum.agents // []) as $agents
+        | ([$items[] | select(ptask == "publish") | .status.results[]? | select(.name == "observe")
+            | .value | (if type == "string" then (fromjson? // null) else . end)] | map(select(. != null)) | first) as $observe
         | (($p.issue // $p["pr-number"]) as $n | if $n == null then null else ($n | tonumber? // $n) end) as $number
         | {
             v: 1,
@@ -2067,6 +2332,7 @@ data:
             pr_url: $sum.pr_url,
             pushed: $sum.pushed,
             verify_failed: $sum.verify_failed,
+            observe: $observe,
             truncated: $sum.truncated
           }
         | with_entries(select(.value != null))' "$1"

@@ -34,6 +34,12 @@ check '.pr_url' '"https://github.com/o/r/pull/13"'
 check '.tasks' '{"authorize":{"r":"Succeeded","s":20}}'
 check 'has("issue-body") or (tostring | test("not logged"))' 'false'
 
+# Mode observe: the verdict of the publish task result is in the entry
+jq -n '{items: [{metadata: {name: "t3", labels: {"tekton.dev/pipelineTask": "publish"}}, status: {conditions: [{status: "True", reason: "Succeeded"}],
+  results: [{name: "observe", type: "string", value: "{\"verdict\":\"approve\",\"blockers\":0,\"would\":\"COMMENT\"}"}]}}]}' > "$w/observe.json"
+[ "$(run_log_entry "$w/run.json" "$w/observe.json" | jq -c '.observe')" = '{"verdict":"approve","blockers":0,"would":"COMMENT"}' ] || fail "observe result not in the run log entry"
+[ "$(run_log_entry "$w/run.json" "$w/taskruns.json" | jq -c 'has("observe")')" = false ] || fail "observe field without a result"
+
 echo '{"items":[{"metadata":{"labels":{"tekton.dev/pipelineTask":"authorize"}},"status":{"conditions":[{"status":"False","reason":"Failed"}]}}]}' > "$w/denied.json"
 jq '.status.conditions[0] = {status: "False", reason: "Failed"}' "$w/run.json" > "$w/failed.json"
 [ "$(run_log_entry "$w/failed.json" "$w/denied.json" | jq -r .result)" = unauthorized ] || fail "authorize failed: not unauthorized"

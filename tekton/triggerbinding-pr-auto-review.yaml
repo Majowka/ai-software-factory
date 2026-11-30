@@ -1,0 +1,29 @@
+# Event pull_request (opened, ready_for_review, synchronize) of a person's pull request: the automatic review in mode observe
+# (pr-review-agent logs its verdict and writes nothing to GitHub). Which repositories: the webhook relay (REVIEW_AUTO_REPOS) and
+# prepare (REVIEW_AUTO_REPOS of review.env), both empty by default. One run per head commit: a redelivery or a second event for
+# the same commit (opened, then ready_for_review) names the same run and is refused as a duplicate.
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerBinding
+metadata:
+  name: pr-auto-review
+  namespace: agents
+spec:
+  params:
+    - name: repo-url
+      value: $(body.repository.clone_url)
+    - name: repo-full-name
+      value: $(body.repository.full_name)
+    - name: pr-number
+      value: $(body.pull_request.number)
+    - name: comment-id
+      value: obs-$(body.repository.id)-$(body.pull_request.number)-$(extensions.head_short)
+    # authorize-author checks the author of the pull request (write access), not the sender of the event
+    - name: comment-author
+      value: $(body.pull_request.user.login)
+    - name: comment-body
+      value: automatic review (observation)
+    - name: mode
+      value: observe
+    # GUID of the webhook delivery (a redelivery keeps it): annotation ai-factory/delivery, CronJob webhook-replay
+    - name: delivery
+      value: $(header.X-Github-Delivery)

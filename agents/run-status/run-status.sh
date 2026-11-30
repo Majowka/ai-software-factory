@@ -110,7 +110,8 @@ upsert() {
 # What of a PipelineRun the renderer needs (a run carries its whole pipeline spec)
 # All runs: those of other pipelines (pr-review-agent, requirements-agent) get no comment of their own (shown false), but a
 # newer one of them on the same issue / PR makes the dispatcher skip a planned resume, which the comment has to say
-reduce_runs='.items[] | (.spec.pipelineRef.name as $n | $pipes | index($n) != null) as $shown
+reduce_runs='.items[] | select(((.spec.params // []) | any(.name == "mode" and .value == "observe")) | not)
+  | (.spec.pipelineRef.name as $n | $pipes | index($n) != null) as $shown
   | ((.spec.params // []) | map({key: .name, value: (.value | tostring)}) | from_entries) as $p
   | {name: .metadata.name, pipeline: .spec.pipelineRef.name, shown: $shown, created: .metadata.creationTimestamp,
      pending: (.spec.status == "PipelineRunPending"), start: .status.startTime, done: .status.completionTime,

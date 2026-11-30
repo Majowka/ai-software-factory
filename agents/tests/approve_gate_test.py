@@ -120,7 +120,7 @@ class T(unittest.TestCase):
                   "terraform/main.tf", "ans_inventory/hosts", "infragraph/a", "secrets/a", "CLAUDE.md", "docs/sub/CLAUDE.md", "a/AGENTS.md",
                   ".claude/settings.json", "x/.claude/s.json", ".mcp.json", "opencode.json", "docs/runbooks/a.md", "docs/gotchas/k3s.md",
                   "docs/conventions/a.md", "docs/obsidian-wiki/a.md", "todo/a.md", "TODO.md", "README.md", "group_vars/all/vault.yml",
-                  "tailscale/acl.hujson", "Tekton/a.yaml", "TOOLS/../x" and "scripts/A.PY"]:
+                  "tailscale/acl.hujson", "Tekton/a.yaml", ".factory/factory.yaml", ".Factory/verify.sh", "TOOLS/../x" and "scripts/A.PY"]:
             self.assertIsNotNone(g.b_reason(p), p)
         for p in ["docs/archive/a.md", "src/main.py", "docs/notes/a.md"]:
             self.assertIsNone(g.b_reason(p), p)
@@ -158,7 +158,7 @@ class T(unittest.TestCase):
         ok, err = g.parse_allowlist("docs/archive/**\n# c\n\ndocs/notes/a.md\n")
         self.assertEqual((ok, err), (["docs/archive/**", "docs/notes/a.md"], []))
         for bad in ["**", "**/*.md", "*.md", "/etc/x", "docs/../tekton/a", ".github/**", "tekton/**", "agents/a.sh", "docs/**",
-                    "docs/runbooks/a.md", "CLAUDE.md", "x/AGENTS.md", "docs/*/a.md/.claude/x", "a\\b"]:
+                    "docs/runbooks/a.md", "CLAUDE.md", "x/AGENTS.md", "docs/*/a.md/.claude/x", "a\\b", ".factory/**"]:
             ok, err = g.parse_allowlist(bad + "\n")
             self.assertEqual(ok, [], bad); self.assertTrue(err, bad)
 

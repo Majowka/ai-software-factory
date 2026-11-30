@@ -5,7 +5,8 @@ metadata:
   namespace: agents
 spec:
   description: >-
-    Technical review of any open pull request, started by an `@ai review` comment. Read-only: the agent reads the diff
+    Technical review of any open pull request, started by an `@ai review` comment (mode observe: started by the trigger
+    pr-auto-review for a person's pull request in REVIEW_AUTO_REPOS; the review only logs its verdict, nothing is posted). Read-only: the agent reads the diff
     and the repository with the code-review skill; the pipeline posts one PR review with inline comments on the diff,
     requesting changes when there is a blocker (approve only where agent-config review.env allows it, off by default).
     Nothing is committed or pushed. Mode auto: the independent review before auto-merge, started by issue-agent and
@@ -24,7 +25,9 @@ spec:
       type: string
     - name: comment-body
       type: string
-    # comment: `@ai review` by a person. auto: independent review before auto-merge (no PR description, no trigger comment)
+    # comment: `@ai review` by a person. auto: independent review before auto-merge (no PR description, no trigger comment).
+    # observe: automatic review of a person's pull request (trigger pr-auto-review, REVIEW_AUTO_REPOS of review.env): the review
+    # runs and its result is only logged: no review, comment, reaction, approval, auto-merge, failure comment or fix round
     - name: mode
       type: string
       default: comment
@@ -179,12 +182,13 @@ spec:
 
               GH_TOKEN="$(bash /config/gh-app-token.sh)"
               export GH_TOKEN
-              # Seen: eyes on the trigger comment (mode auto has none)
-              if [ "$REVIEW_MODE" != auto ]; then
+              # Seen: eyes on the trigger comment (modes auto and observe have none)
+              if [ "$REVIEW_MODE" = comment ]; then
                 gh api -X POST "repos/${REPO_FULL_NAME}/issues/comments/${COMMENT_ID}/reactions" -f content=eyes >/dev/null || true
               fi
 
               skip() { echo "$1"; touch /workspace/skip; exit 0; }
+              case "$REVIEW_MODE" in comment|auto|observe) ;; *) echo "Unknown review mode '${REVIEW_MODE}'"; exit 1 ;; esac
 
               # Head commit from the API (not from what the branch name or an earlier file says): 40 hex characters
               API="$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}")"
@@ -203,6 +207,18 @@ spec:
               if [ "$PR_STATE" != "open" ]; then skip "Pull request is not open; nothing to review"; fi
               if [ "$REVIEW_MODE" = auto ] && [ "$IS_DRAFT" = true ]; then
                 skip "Pull request is a draft (no auto-merge); no independent review"
+              fi
+              if [ "$REVIEW_MODE" = observe ]; then
+                # Automatic review (trigger pr-auto-review): only repositories of REVIEW_AUTO_REPOS (review.env, empty by default),
+                # open non-draft pull requests of a person from the same repository into its default branch. The webhook relay
+                # filters the same way; this is the check of the pinned configuration, which the relay variable cannot replace.
+                AUTO_REPOS="$([ -f /config/review.env ] && { set -a; . /config/review.env; printf '%s' "${REVIEW_AUTO_REPOS:-}"; } || true)"
+                AUTO_REPOS="${AUTO_REPOS//,/ }"
+                printf ' %s ' $AUTO_REPOS | grep -qiF " ${REPO_FULL_NAME} " || skip "${REPO_FULL_NAME} is not in REVIEW_AUTO_REPOS; no automatic review"
+                if [ "$IS_DRAFT" = true ]; then skip "Pull request is a draft; no automatic review"; fi
+                [ "$FORK" = false ] || skip "Pull request from a fork; no automatic review"
+                [ "$(jq -r '.user.type // ""' <<<"$API")" = User ] || skip "Pull request not opened by a person; no automatic review"
+                [ "$BASE" = "$(jq -r '.base.repo.default_branch // "-"' <<<"$API")" ] || skip "Base is not the default branch; no automatic review"
               fi
               if [ "$FORK" = "true" ]; then
                 # The review step runs code from the PR next to a model API key: no code from forks
@@ -224,8 +240,8 @@ spec:
               # Approval carried over (no model): when the last approval of the factory was for the same change (patch-id of
               # base...head) and the pull request is still class A with green checks and no open thread, approve the new head
               # without a new review (an "Update branch" or a rebase dismisses the approval). Only where approving is on;
-              # never in mode auto. Every condition is checked again by the gate; anything unclear = a normal review.
-              if [ "$REVIEW_MODE" != auto ]; then
+              # never in mode auto or observe. Every condition is checked again by the gate; anything unclear = a normal review.
+              if [ "$REVIEW_MODE" = comment ]; then
                 CARRY_APPROVE="$([ -f /config/review.env ] && { set -a; . /config/review.env; printf '%s' "${REVIEW_APPROVE_REPOS:-}"; } || true)"
                 CARRY_ADVICE="$([ -f /config/review.env ] && { set -a; . /config/review.env; printf '%s' "${REVIEW_ADVICE_REPOS:-}"; } || true)"
                 CARRY_BASE="$(jq -r '.base.sha // ""' <<<"$API")"
@@ -282,7 +298,7 @@ spec:
                 else
                   printf 'No failed checks (they may still be running).\n'
                 fi
-                if [ "$REVIEW_MODE" != auto ]; then
+                if [ "$REVIEW_MODE" = comment ]; then
                   printf '\n## Review request from %s\n\n%s\n' "$COMMENT_AUTHOR" "$COMMENT_BODY"
                 fi
               } > /workspace/review-context.md
@@ -402,10 +418,13 @@ spec:
     - name: publish
       runAfter:
         - review
+        - load-factory-config
       workspaces:
         - name: work
           workspace: work
       params:
+        - name: factory-config
+          value: $(tasks.load-factory-config.results.factory-config)
         - name: repo-full-name
           value: $(params.repo-full-name)
         - name: pr-number
@@ -423,7 +442,13 @@ spec:
         - name: engine
           value: $(tasks.prepare.results.engine)
       taskSpec:
+        results:
+          - name: observe
+            description: 'Mode observe: JSON {head, engine, verdict, blockers, majors, findings, class, would}; empty otherwise (read by run-pruner into the run log)'
         params:
+          - name: factory-config
+            type: string
+            default: ""
           - name: repo-full-name
             type: string
           - name: pr-number
@@ -457,6 +482,8 @@ spec:
                 mountPath: /config
                 readOnly: true
             env:
+              - name: FACTORY_CONFIG
+                value: $(params.factory-config)
               - name: GITHUB_APP_ID
                 valueFrom:
                   secretKeyRef:
@@ -488,6 +515,8 @@ spec:
                 value: $(params.skip)
               - name: REVIEW_ENGINE_LABEL
                 value: $(params.engine)
+              - name: REVIEW_OBSERVE_OUT
+                value: $(results.observe.path)
               # Own home and work directory in the pod, not in the workspace the agent wrote to (git config, hooks)
               - name: HOME
                 value: /tmp/publish-home
@@ -503,6 +532,7 @@ spec:
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
+              : > "$REVIEW_OBSERVE_OUT"
               if [ "$REVIEW_SKIP" != false ]; then echo "Nothing to do"; exit 0; fi
               case "$REVIEW_ENGINE_LABEL" in opencode|claude) ;; *) echo "Invalid engine parameter"; exit 1 ;; esac
               if ! [[ "$REVIEW_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then echo "Invalid head commit parameter"; exit 1; fi
@@ -541,6 +571,21 @@ spec:
               "${G[@]}" -C "$W/repo" diff --no-color "origin/${BASE}...${REVIEW_HEAD_SHA}" > "$W/pr.diff"
               bash /config/ci-failures.sh "$REPO_FULL_NAME" "$REVIEW_HEAD_SHA" "$W/ci-failures.md"
               bash /config/review-publish.sh
+    # Factory configuration of the repository (.factory/factory.yaml from the default branch) and the labels of the
+    # issue / PR, as a bundle checked by digest: its own TaskRun, before any agent step (docs/factory-yaml.md)
+    - name: load-factory-config
+      runAfter:
+        - authorize
+      taskRef:
+        name: load-factory-config
+      params:
+        - name: repo-full-name
+          value: $(params.repo-full-name)
+        - name: number
+          value: $(params.pr-number)
+      workspaces:
+        - name: work
+          workspace: work
   finally:
     - name: report-failure
       when:
@@ -552,6 +597,11 @@ spec:
           operator: notin
           values:
             - Failed
+        # Observation says nothing on the pull request, a failure included (it is in the run log)
+        - input: $(params.mode)
+          operator: notin
+          values:
+            - observe
       taskRef:
         name: report-failure
       params:

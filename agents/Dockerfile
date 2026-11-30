@@ -15,8 +15,10 @@ FROM registry.access.redhat.com/ubi9/nodejs-22
 USER 0
 
 # gcc and glibc-devel: cgo for `go test -race` (verify of Majowka/mesh-manager bridge-go)
-RUN dnf install -y git jq tar gzip gcc glibc-devel \
-    && dnf clean all
+# util-linux-core: setsid, every engine call runs in a session of its own (agent-run.sh, proc-sweep.sh)
+RUN dnf install -y git jq tar gzip gcc glibc-devel util-linux-core \
+    && dnf clean all \
+    && command -v setsid
 
 # Both agent engines; agent-run.sh (ConfigMap agent-config) picks one per task
 RUN npm install -g opencode-ai @anthropic-ai/claude-code
@@ -98,10 +100,21 @@ RUN npm install -g "pyright@${PYRIGHT_VERSION}" "typescript-language-server@${TS
 ENV OPENCODE_EXPERIMENTAL_LSP_TOOL=true \
     OPENCODE_DISABLE_LSP_DOWNLOAD=true
 
+# PyYAML for the loader of .factory/factory.yaml (pinned; the uv-managed Python is not a venv)
+ARG PYYAML_VERSION=6.0.3
+RUN uv pip install --python "$(command -v python3)" --system --break-system-packages --no-cache "pyyaml==${PYYAML_VERSION}" \
+    && chmod -R a+rX /opt/uv && python3 -c 'import yaml; print("PyYAML", yaml.__version__)'
+
 # approve-gate of the PR reviewer (classes of a pull request, approve checks, advice comment): in the image, which gitops pins by
 # digest, so neither a pull request nor an edit of agent-config changes what decides an approval
 COPY approve-gate/approve_gate.py /opt/factory/approve_gate.py
 RUN chmod 0555 /opt/factory/approve_gate.py && python3 -m py_compile /opt/factory/approve_gate.py \
     && rm -rf /opt/factory/__pycache__
+
+# Loader of the per-repository configuration .factory/factory.yaml (pillar 2): in the image for the same reason, it holds
+# the operator's limits that a repository cannot go past
+COPY factory-config/factory_config.py /opt/factory/factory_config.py
+RUN chmod 0555 /opt/factory/factory_config.py && python3 -m py_compile /opt/factory/factory_config.py \
+    && rm -rf /opt/factory/__pycache__ && python3 /opt/factory/factory_config.py --help >/dev/null
 
 USER 1001
