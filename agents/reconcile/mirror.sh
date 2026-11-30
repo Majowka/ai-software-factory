@@ -108,6 +108,10 @@ mirror_want() {
       elif ($f.gate // "") != "" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; $f.gate)
       elif ($f.conflict // "") == "human" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; "konflikt")
       elif $f.pr != null and $f.pr.state == "open" then out("ai:review"; "")
+      # A triage run that left neither a pull request nor questions: the spec waits for a person to accept it (P4); the
+      # requirements run of an issue too big for one run: Triage, Powód "epik"
+      elif ($o.status // "") == "succeeded" and ($o.pipeline // "") == "triage-agent" then out("ai:triage"; "")
+      elif ($o.status // "") == "succeeded" and ($o.pipeline // "") == "requirements-agent" then out("ai:triage"; "epik")
       else empty end' <<<"$1"
 }
 
