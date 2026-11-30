@@ -799,7 +799,7 @@ budget; `enforce` applies both.
 **Switches, heartbeat, write budget.** ConfigMap `reconcile-mode` (`agents/reconcile/reconcile-mode.yaml`, mounted
 into both containers, read on every tick, so a change needs no restart) has one switch per feature of the task
 reconciler: `cancel` (stop runs of closed tasks, default `enforce`), `lease` (one run per task, `observe`), `mirror`,
-`input`, `wake` and `sync` (`enforce` since 2026-11-30, after their `observe` rollout). Each is `off`, `observe` (logs the decision of `enforce`, writes nothing) or
+`input`, `wake` and `sync` (`enforce` since 2026-11-30). Each is `off`, `observe` (logs the decision of `enforce`, writes nothing) or
 `enforce`; rollback of a step = its switch to `off`. Every tick `reconcile` updates Lease `reconcile-heartbeat`:
 `ai-factory/last-tick`, `last-ok` (the last complete tick), `rate-remaining`, `writes-last-hour`, `tick-seconds` and
 the switches. Every GitHub write of the reconciler goes through one budget (`agents/reconcile/gh-budget.sh`, counter on
