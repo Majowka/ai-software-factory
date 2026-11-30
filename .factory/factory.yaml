@@ -1,0 +1,6 @@
+# Factory configuration of this repository (docs/factory-yaml.md). Read only from the default branch.
+version: 1
+
+verify:
+  script: .factory/verify.sh     # the tests in agents/tests and a compile check of the Python code
+  build_timeout_minutes: 20
