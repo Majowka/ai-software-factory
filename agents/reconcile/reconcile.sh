@@ -340,6 +340,9 @@ outcomes_tick() {
         + (if $s.skipped then {skipped: true} else {} end)
         + (if $s.verify_failed then {verify_failed: true} else {} end)
         + (if ($s.needs_human // "") != "" then {needs_human: $s.needs_human} else {} end)
+        # Etap and Silnik of the board (sync.sh): the last agent task of the run and the engines that ran
+        + (if (($s.agents // []) | length) > 0 then {stage: ($s.agents | last | .task // ""),
+            engines: ([$s.agents[].ran[]?] | unique | join(", ") | .[0:100])} else {} end)
         + (if ($f.class // "") != "" then {failure_class: $f.class} else {} end)
         + (if ($f.after // "") != "" then {resume_after: $f.after, resume_attempt: $f.attempt} else {} end)' "$STATE/taskruns.json" 2>/dev/null)"
     [ -n "$outcome" ] || { echo "could not read the outcome of ${name}" >&2; continue; }
@@ -398,6 +401,8 @@ source "$RDIR/mirror.sh"
 source "$RDIR/wake.sh"
 # input_tick: ai:queued / ai:triage / ai:backlog set by people (switch input)
 source "$RDIR/input.sh"
+# sync_tick: the project board "Fabryka" (switch sync)
+source "$RDIR/sync.sh"
 
 # heartbeat OK TICK_SECONDS: Lease HEARTBEAT_LEASE with the last tick, the last complete one (OK = 0), the remaining
 # GitHub rate limit, the writes of the last hour, the tick's duration and the switches (read by monitoring)
@@ -440,6 +445,7 @@ while :; do
   [ "$rc" = 0 ] || list_runs "$STATE/runs.jsonl"
   outcomes_tick
   mirror_tick
+  sync_tick
   date +%s > "$ALIVE_FILE"
   heartbeat "$rc" $(( $(date +%s) - start ))
   wake_sleep "$RECONCILE_SECONDS"

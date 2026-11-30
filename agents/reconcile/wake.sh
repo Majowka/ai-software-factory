@@ -44,7 +44,10 @@ wake_delivery() {
     | {delivery: .guid, event: .event, action: (.action // $p.action), at: .delivered_at,
        task: (if $p.repository.full_name and ($p.issue.number // $p.pull_request.number) then "\($p.repository.full_name)#\($p.issue.number // $p.pull_request.number)" else null end),
        actor: ($p.sender.login // null), actor_type: ($p.sender.type // null),
-       label: ($p.label.name // null)}' "$STATE/delivery.json" 2>/dev/null
+       label: ($p.label.name // null)}
+      # A card of the project board (projects_v2_item): the project, the issue node, the field and its new value
+      + (if $p.projects_v2_item then {project: ($p.projects_v2_item.project_node_id // null), content: ($p.projects_v2_item.content_node_id // null),
+          field: ($p.changes.field_value.field_name // null), to: ($p.changes.field_value.to.name // $p.changes.field_value.to // null)} else {} end)' "$STATE/delivery.json" 2>/dev/null
 }
 
 # wake_check: 0 when a known delivery asks for a tick now (switch wake enforce)

@@ -420,6 +420,9 @@ spec:
               value: Majowka/ai-software-factory#85
             # The reconcile token covers only the factory's repositories (the Worker's FACTORY_REPO_IDS:
             # ai-software-factory, mesh-manager) and what reconcile does (gh-app-token.sh; refused: the full token, logged)
+            # The org project board "Fabryka" (#62, agents/reconcile/sync.sh; switch sync)
+            - name: SYNC_PROJECT_ID
+              value: PVT_kwDOEDXnfs4BUW3b
             - name: GH_APP_TOKEN_REPOSITORY_IDS
               value: "1471545507,1041602102"
             - name: GH_APP_TOKEN_PERMISSIONS

@@ -11,5 +11,5 @@ data:
   lease: observe
   mirror: observe
   input: observe
-  sync: "off"
+  sync: observe
   wake: observe

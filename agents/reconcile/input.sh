@@ -49,13 +49,16 @@ input_echo() {
     '$1 == k && $2 == l && ($3 - t <= w) && (t - $3 <= w) { f = 1 } END { exit !f }' "$MIRROR_ECHO_FILE" 2>/dev/null
 }
 
-# input_revert REPO NUMBER LABEL MESSAGE: takes LABEL off the issue / pull request and explains it in a comment
+# input_revert REPO NUMBER LABEL MESSAGE [card]: takes LABEL off the issue / pull request and explains it in a comment
+# (a card move: only the comment; the full read of sync.sh puts the card back in its label's column)
 input_revert() {
   local repo="$1" n="$2" label="$3" msg="$4" code
   budget_take 2 || { echo "input: ${repo}#${n} ${label} not reverted: ${BUDGET_WHY}" >&2; return 1; }
-  code="$(gapi_req DELETE "repos/${repo}/issues/${n}/labels/$(jq -rn --arg l "$label" '$l | @uri')" "" "$STATE/out.json")"
-  case "$code" in 200|404) ;; *) echo "input: could not take ${label} off ${repo}#${n} (HTTP ${code})" >&2 ;; esac
-  printf '%s %s %s\n' "${repo}#${n}" "-${label}" "$(date +%s)" >> "$MIRROR_ECHO_FILE" 2>/dev/null
+  if [ "${5:-}" != card ]; then
+    code="$(gapi_req DELETE "repos/${repo}/issues/${n}/labels/$(jq -rn --arg l "$label" '$l | @uri')" "" "$STATE/out.json")"
+    case "$code" in 200|404) ;; *) echo "input: could not take ${label} off ${repo}#${n} (HTTP ${code})" >&2 ;; esac
+    printf '%s %s %s\n' "${repo}#${n}" "-${label}" "$(date +%s)" >> "$MIRROR_ECHO_FILE" 2>/dev/null
+  fi
   code="$(gapi_post "repos/${repo}/issues/${n}/comments" "$(jq -cn --arg b "$msg" '{body: $b}')" "$STATE/out.json")"
   [ "$code" = 201 ] || echo "input: could not comment on ${repo}#${n} (HTTP ${code})" >&2
 }
@@ -91,10 +94,10 @@ input_task_runs() {
 
 # input_apply REC: one labeled delivery (switch mode in $im)
 input_apply() {
-  local rec="$1" target label actor atype at repo n task trepo tn code why issue base name
+  local rec="$1" target label actor atype at repo n task trepo tn code why issue base name via
   target="$(jq -r '.task // ""' <<<"$rec")"; label="$(jq -r '.label // ""' <<<"$rec")"
   actor="$(jq -r '.actor // ""' <<<"$rec")"; atype="$(jq -r '.actor_type // ""' <<<"$rec")"
-  at="$(jq -r '.at // "" | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // 0' <<<"$rec")"
+  at="$(jq -r '.at // "" | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // 0' <<<"$rec")"; via="$(jq -r '.via // ""' <<<"$rec")"
   [ -n "$target" ] && [[ "$label" == ai:* ]] || return 0
   repo="${target%#*}"; n="${target##*#}"
   task="$(awk -v k="$target" '$1 == k { print $2 }' "$TASK_OF_FILE" 2>/dev/null)"; task="${task:-$target}"
@@ -107,14 +110,14 @@ input_apply() {
   if [[ " $INPUT_HUMAN_LABELS " != *" ${label} "* ]]; then
     why="ten stan ustawia fabryka"
     if [ "$im" = observe ]; then echo "$(date -u +%FT%TZ) observe: input: would take ${label} off ${target} (${actor}): ${why}"; return 0; fi
-    input_revert "$repo" "$n" "$label" "@${actor} \`${label}\`: ${why}. Możesz ustawić \`ai:backlog\`, \`ai:triage\` albo \`ai:queued\`, albo zamknąć zadanie."
+    input_revert "$repo" "$n" "$label" "@${actor} \`${label}\`: ${why}. Możesz ustawić \`ai:backlog\`, \`ai:triage\` albo \`ai:queued\` (na tablicy: Backlog, Triage, W kolejce), albo zamknąć zadanie." "$via"
     return 0
   fi
   input_can_write "$actor" "$trepo"; code=$?
   [ "$code" = 2 ] && return 2
   if [ "$code" != 0 ]; then
     if [ "$im" = observe ]; then echo "$(date -u +%FT%TZ) observe: input: would take ${label} off ${target}: ${actor} has no write"; return 0; fi
-    input_revert "$repo" "$n" "$label" "@${actor} \`${label}\` nie uruchamia fabryki: potrzebne jest prawo zapisu do ${trepo}."
+    input_revert "$repo" "$n" "$label" "@${actor} \`${label}\` nie uruchamia fabryki: potrzebne jest prawo zapisu do ${trepo}." "$via"
     return 0
   fi
   if [ "$im" = observe ]; then echo "$(date -u +%FT%TZ) observe: input: ${task} ${label} by ${actor}: would act"; return 0; fi
@@ -150,7 +153,7 @@ input_apply() {
 # input_tick: the labeled deliveries that wake.sh logged since the last tick (switch input observe or enforce; off: they
 # are skipped, so turning it on later does not replay old ones)
 input_tick() {
-  local off rec im
+  local off rec im ev
   im="$(mode input)"
   off="$(cat "$STATE/input.offset" 2>/dev/null || echo 0)"
   [ -f "$WAKE_LOG" ] || return 0
@@ -161,15 +164,20 @@ input_tick() {
   gh_token || return 1
   touch "$STATE/input.seen"
   # Something to do: the runs as they are now (one run per task)
-  if [ "$im" = enforce ] && tail -n +"$((off + 1))" "$WAKE_LOG" | grep -q '"action":"labeled"'; then
+  if [ "$im" = enforce ] && tail -n +"$((off + 1))" "$WAKE_LOG" | grep -q '"action":"labeled"\|"action":"edited"'; then
     list_runs "$STATE/runs.jsonl" || return 1
   fi
   while IFS= read -r rec; do
     off=$((off + 1))
-    [ "$(jq -r '"\(.event) \(.action)"' <<<"$rec" 2>/dev/null)" = "issues labeled" ] \
-      || [ "$(jq -r '"\(.event) \(.action)"' <<<"$rec" 2>/dev/null)" = "pull_request labeled" ] || continue
+    ev="$(jq -r '"\(.event) \(.action)"' <<<"$rec" 2>/dev/null)"
+    case "$ev" in "issues labeled"|"pull_request labeled"|"projects_v2_item edited") ;; *) continue ;; esac
     grep -qxF "$(jq -r .delivery <<<"$rec")" "$STATE/input.seen" && continue
-    input_apply "$rec"
+    # A card move on the project board (sync.sh) is the same move as the label
+    if [ "$ev" = "projects_v2_item edited" ]; then
+      if [ "$(jq -r '.actor_type // ""' <<<"$rec")" != User ]; then :; elif [ "$(mode sync)" = off ]; then :; else sync_input "$rec"; fi
+    else
+      input_apply "$rec"
+    fi
     # A GitHub error: this delivery again next tick
     if [ $? = 2 ]; then off=$((off - 1)); break; fi
     jq -r .delivery <<<"$rec" >> "$STATE/input.seen"

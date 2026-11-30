@@ -21,3 +21,4 @@ configMapGenerator:
       - wake.sh
       - llm-block.sh
       - input.sh
+      - sync.sh

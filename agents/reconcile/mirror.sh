@@ -326,7 +326,7 @@ mirror_record() {
 # mirror_write TASK LABEL REASON TARGETS ISSUE_JSON: one transition = one GraphQL request (remove the other state labels
 # and add LABEL on every target). 0 when written or nothing was to do.
 mirror_write() {
-  local task="$1" label="$2" reason="$3" targets="$4" issue_json="$5" repo="${1%#*}" ids want_id mutations count body code fresh
+  local task="$1" label="$2" reason="$3" targets="$4" issue_json="$5" repo="${1%#*}" ids want_id mutations count body code fresh card
   ids="$(mirror_repo_labels "$repo")" || return 1
   want_id="$(awk -v l="$label" '$1 == l { print $2 }' <<<"$ids")"
   [ -n "$want_id" ] || { echo "mirror: no label ${label} in ${repo}" >&2; return 1; }
@@ -342,6 +342,13 @@ mirror_write() {
     | (if ($rm | length) > 0 then "r\($i): removeLabelsFromLabelable(input: {labelableId: \"\($t.id)\", labelIds: \($rm | tojson)}) { clientMutationId }" else empty end),
       (if ($t.labels | index($want)) == null then "a\($i): addLabelsToLabelable(input: {labelableId: \"\($t.id)\", labelIds: [\"\($wid)\"]}) { clientMutationId }" else empty end)' <<<"$targets")"
   [ -n "$mutations" ] || return 0
+  # The card on the project board in the same request (sync.sh): its column and Powód, or the issue put on the board
+  if [ "$(mode sync)" = enforce ] && [ -n "${SYNC_PROJECT_ID:-}" ] && declare -F sync_mutations >/dev/null; then
+    card="$(sync_item_of "$(jq -r '.[0].id' <<<"$targets")")"
+    if [ -n "$card" ]; then mutations="$(printf '%s\n%s' "$mutations" "$(sync_mutations s0 "$card" "$label" "$reason")")"
+    else mutations="$(printf '%s\n%s' "$mutations" "$(sync_add "$(jq -r '.[0].id' <<<"$targets")")")"; touch "$SYNC_DIR/now"; fi
+    mutations="$(grep . <<<"$mutations")"
+  fi
   count="$(grep -c . <<<"$mutations")"
   budget_take "$count" || { echo "$(date -u +%FT%TZ) mirror: ${task} -> ${label} waits: ${BUDGET_WHY}"; return 1; }
   # Intent first: the next tick finishes a transition this one did not

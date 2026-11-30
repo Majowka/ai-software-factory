@@ -799,6 +799,58 @@ reconcile_tick > /dev/null 2>&1
 ! grep -q 'DELETE .*pipelineruns\|PATCH .*pipelineruns' "$w/k8s.log" && ok "backlog: only with switch input enforce" || bad "backlog observe: $(cat "$w/k8s.log")"
 rm -f "$MODE_DIR/input"
 
+# ------------------------------------------------------------------------------------------- sync.sh (#62, board)
+SYNC_PROJECT_ID=PVT_test; mkdir -p "$SYNC_DIR"; rm -f "$SYNC_DIR"/*
+[ "$(sync_status ai:queued)|$(sync_label "Potrzebny człowiek")|$(sync_label "W pracy")" = "W kolejce|ai:needs-human|ai:working" ] \
+  && ok "sync: the eight columns map to the eight state labels and back" || bad "sync map"
+fields_json='{"data":{"node":{"title":"Fabryka","fields":{"nodes":[{"id":"FS","name":"Status","dataType":"SINGLE_SELECT","options":[
+  {"id":"o1","name":"Backlog"},{"id":"o2","name":"Triage"},{"id":"o3","name":"W kolejce"},{"id":"o4","name":"W pracy"},{"id":"o5","name":"Recenzja"},
+  {"id":"o6","name":"Merge"},{"id":"o7","name":"Done"},{"id":"o8","name":"Potrzebny człowiek"}]},
+  {"id":"FP","name":"Powód","dataType":"TEXT"},{"id":"FE","name":"Etap","dataType":"TEXT"},{"id":"FV","name":"Silnik","dataType":"TEXT"},{"id":"FW","name":"Wznowienia","dataType":"NUMBER"}]}}}}'
+items_json='{"data":{"node":{"items":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[
+  {"id":"IT1","isArchived":false,"status":{"name":"Backlog","updatedAt":"2026-11-30T01:00:00Z"},"etap":null,"silnik":null,"content":{"__typename":"Issue","id":"I101","number":101,"repository":{"nameWithOwner":"o/r"},"labels":{"nodes":[{"name":"ai:working"},{"name":"bug"}]}}},
+  {"id":"IT2","isArchived":false,"status":{"name":"Recenzja","updatedAt":"2026-11-30T01:00:00Z"},"etap":null,"silnik":null,"content":{"__typename":"Issue","id":"I102","number":102,"repository":{"nameWithOwner":"o/r"},"labels":{"nodes":[{"name":"ai:review"}]}}},
+  {"id":"IT3","isArchived":false,"status":{"name":"Done","updatedAt":"2026-11-30T01:00:00Z"},"etap":null,"silnik":null,"content":{"__typename":"Issue","id":"I103","number":103,"repository":{"nameWithOwner":"o/r"},"labels":{"nodes":[{"name":"ai:needs-human"}]}}},
+  {"id":"IT4","isArchived":false,"status":null,"etap":null,"silnik":null,"content":{"__typename":"DraftIssue"}}]}}}}'
+gql() { echo "$1" >> "$w/sgql.log"
+  case "$1" in
+    *"fields(first: 50)"*) echo "$fields_json" > "$2" ;;
+    *"items(first: 100"*) echo "$items_json" > "$2" ;;
+    *"ProjectV2Item { fieldValueByName"*) if [[ "$1" == *IT3* ]]; then at="2026-11-30T01:30:00Z"; else at="2026-11-30T01:00:00Z"; fi
+      jq -n --arg a "$at" '{data: {node: {fieldValueByName: {name: "x", updatedAt: $a}}}}' > "$2" ;;
+    *"node(id: \$c) { __typename"*) echo '{"data":{"node":{"__typename":"Issue","number":104,"repository":{"nameWithOwner":"o/r"}}}}' > "$2" ;;
+    *) echo '{"data":{}}' > "$2" ;;
+  esac; echo 200; }
+printf '%s\n' '{"key":"o/r#101","outcome":"{\"stage\":\"implement\",\"engines\":\"opencode x\"}"}' > "$STATE_DIR/mleases.jsonl"
+BUDGET_FILE="$w/sync-budget.log"; : > "$BUDGET_FILE"; rm -f "$BACKOFF_FILE"; : > "$w/sgql.log"
+echo observe > "$MODE_DIR/sync"
+out="$(sync_tick 2>&1)"
+echo "$out" | grep -q "observe: sync: card o/r#101: Backlog -> W pracy (Etap implement, Silnik opencode x)" && echo "$out" | grep -q "observe: sync: card o/r#103: Done -> Potrzebny człowiek" \
+  && ! echo "$out" | grep -q "o/r#102" && ! grep -q mutation "$w/sgql.log" \
+  && ok "sync observe: a card off its label's column is logged, nothing written" || bad "sync observe: $out"
+echo enforce > "$MODE_DIR/sync"; touch "$SYNC_DIR/now"; : > "$w/sgql.log"
+out="$(sync_tick 2>&1)"
+m1="$(grep '^{"query":"mutation' "$w/sgql.log" | grep -c 'IT1')"
+grep '^{"query":"mutation' "$w/sgql.log" | grep 'IT1' | grep -q 'singleSelectOptionId: \\"o4\\"' && [ "$m1" = 1 ] \
+  && grep '^{"query":"mutation' "$w/sgql.log" | grep 'IT1' | grep -q 'fieldId: \\"FE\\", value: {text: \\"implement\\"}' \
+  && ok "sync: label -> card: one request puts the card in its label's column with Etap and Silnik" || bad "sync enforce: $(cat "$w/sgql.log") $out"
+echo "$out" | grep -q "card o/r#103 moved meanwhile, left alone" && ! grep '^{"query":"mutation' "$w/sgql.log" | grep -q IT3 \
+  && ok "sync: a card moved by a person between the read and the write is not overwritten" || bad "sync re-read: $out"
+[ "$(sync_item_of I102)" = IT2 ] && [ -z "$(sync_item_of I999)" ] && ok "sync: the card of an issue from the full read" || bad "sync_item_of"
+mm="$(sync_mutations s0 IT2 ai:needs-human "pytania")"
+[ "$(grep -c . <<<"$mm")" = 2 ] && grep -q 'value: {singleSelectOptionId: "o8"}' <<<"$mm" && grep -q 'fieldId: "FP", value: {text: "pytania"}' <<<"$mm" \
+  && ok "sync: a transition's card mutations: column and Powód" || bad "sync_mutations: $mm"
+# card -> label: a move by a person with write is the label move of input.sh
+calls=""; input_apply() { calls="$1"; }
+sync_input '{"delivery":"d","event":"projects_v2_item","action":"edited","actor":"kamil","actor_type":"User","project":"PVT_test","content":"I104","field":"Status","to":"W kolejce"}'
+[ "$(jq -r '"\(.task) \(.label) \(.actor) \(.via)"' <<<"$calls")" = "o/r#104 ai:queued kamil card" ] && ok "sync: card -> label: a card moved to W kolejce is ai:queued by its actor" || bad "sync_input: $calls"
+calls=""; sync_input '{"project":"PVT_other","field":"Status","to":"W kolejce","content":"I104"}'
+sync_input '{"project":"PVT_test","field":"Etap","to":"x","content":"I104"}'
+sync_input '{"project":"PVT_test","field":"Status","to":"W kolejce","content":""}'
+[ -z "$calls" ] && ok "sync: another project, another field or a draft changes nothing" || bad "sync_input ignored: $calls"
+unset -f input_apply; source "$repo_root/agents/reconcile/input.sh"
+rm -f "$MODE_DIR/sync"; SYNC_PROJECT_ID=""
+
 # Lease guard (#75): the policy protects the names and labels the writers use, and only run-dispatcher may write them
 lg="$repo_root/tekton/lease-guard/validatingadmissionpolicy.yaml"
 grep -q '"ai-factory/task-lease": "true"' "$repo_root/agents/reconcile/task-lease.sh" && grep -q "'ai-factory/task-lease' in object.metadata.labels" "$lg" \

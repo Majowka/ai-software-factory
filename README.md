@@ -842,6 +842,20 @@ seen only by polling starts nothing. People own `ai:backlog`, `ai:triage` and `a
   taken off again with a comment. Bots and the factory's own writes (`/shared/mirror-echo.log`) are ignored.
 The person's state goes to the task Lease (`ai-factory/human`). `observe` logs each decision.
 
+**Project board "Fabryka".** With the switch `sync` (`observe` first) `reconcile` keeps the org project
+`SYNC_PROJECT_ID` in step with the state labels (`agents/reconcile/sync.sh`). Columns: Backlog, Triage, W kolejce,
+W pracy, Recenzja, Merge, Done, Potrzebny człowiek (one per `ai:*` label); fields Powód, Etap (the last agent task),
+Silnik (the engines that ran), Wznowienia. The label stays the truth: a transition writes the card's column and Powód in
+the same GraphQL request as the label swap (and puts the issue on the board), and every 5 minutes one full read puts a
+card back in its label's column (re-read first: a card a person moved meanwhile is left alone; Etap and Silnik only when
+they changed and under 70 % of the write budget). A person's card move arrives as a `projects_v2_item` `edited`
+delivery (Worker `FACTORY_PROJECT_IDS`, EventListener trigger `wake`) and is the same move as the label: Backlog,
+Triage and W kolejce by someone with write on the item's repository, anything else is taken back. Draft issues, bots
+and other projects are ignored. Setup (enforce, once): the title, the eight columns and the fields are created when
+missing. Views (board, "Do mnie" = Potrzebny człowiek assigned to me, by repository), the project's base role
+(No access, write only for named people) and auto-archive of Done after 7 days are set by hand: GitHub has no API for
+them.
+
 **Who writes the state Leases.** Task Leases (`task-*`) and used-up limits (`llm-block-*`) are written only by
 run-dispatcher (its `dispatch` and `reconcile` containers, through `task-lease.sh` and the shared `llm-block.sh`); agent
 steps only read `llm-block-*` and report a used-up limit on their run note. `tekton/lease-guard` (a

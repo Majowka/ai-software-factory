@@ -258,12 +258,16 @@ spec:
               value:
                 - issues
                 - pull_request
+                # A card moved on the project board "Fabryka" (agents/reconcile/sync.sh)
+                - projects_v2_item
           ref:
             kind: ClusterInterceptor
             name: github
         - params:
             - name: filter
-              value: body.action in ['closed', 'reopened', 'labeled', 'unlabeled', 'auto_merge_enabled', 'auto_merge_disabled']
+              value: >-
+                (header.canonical('X-GitHub-Event') == 'projects_v2_item' ? body.action == 'edited'
+                : body.action in ['closed', 'reopened', 'labeled', 'unlabeled', 'auto_merge_enabled', 'auto_merge_disabled'])
                 && header.canonical('X-GitHub-Delivery').matches('^[0-9a-f]{2}')
             - name: overlays
               value:
