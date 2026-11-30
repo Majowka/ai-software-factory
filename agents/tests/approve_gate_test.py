@@ -19,6 +19,7 @@ def rev(cwd, ref):
 class Fake:
     """gh stub: files of the PR, allowlist text (None = 404), errors."""
     files, allowlist, fail_files, fail_allow = [], None, False, False
+    reviews, runs, status, threads, pr_head, posts, events = [], [], {"state": "success", "statuses": []}, [], "", [], []
 
     @classmethod
     def gh(cls, *args, check=True):
@@ -33,6 +34,23 @@ class Fake:
             if cls.allowlist is None:
                 return subprocess.CompletedProcess(args, 1, "", "HTTP 404 Not Found")
             return subprocess.CompletedProcess(args, 0, cls.allowlist, "")
+        if "/issues/1/events" in a:
+            return subprocess.CompletedProcess(args, 0, "\n".join(json.dumps(e) for e in cls.events), "")
+        if "/pulls/1/reviews" in a and "POST" in a:
+            cls.posts.append(a)
+            return subprocess.CompletedProcess(args, 0, "{}", "")
+        if "/pulls/1/reviews" in a:
+            return subprocess.CompletedProcess(args, 0, "\n".join(json.dumps(r) for r in cls.reviews), "")
+        if "/check-runs" in a:
+            return subprocess.CompletedProcess(args, 0, "\n".join(json.dumps(r) for r in cls.runs), "")
+        if "/status" in a:
+            return subprocess.CompletedProcess(args, 0, json.dumps(cls.status), "")
+        if "api graphql" in a:
+            nodes = [{"isResolved": x} for x in cls.threads]
+            return subprocess.CompletedProcess(args, 0, json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": {
+                "pageInfo": {"hasNextPage": False}, "nodes": nodes}}}}}), "")
+        if a.endswith("/pulls/1 --jq .head.sha"):
+            return subprocess.CompletedProcess(args, 0, cls.pr_head + "\n", "")
         raise AssertionError(a)
 
 
@@ -76,6 +94,8 @@ def args(repo, review=None, preview=False, diff_text="+ok\n"):
 class T(unittest.TestCase):
     def setUp(self):
         Fake.files, Fake.allowlist, Fake.fail_files, Fake.fail_allow = [], "docs/archive/**\n", False, False
+        Fake.reviews, Fake.runs, Fake.status, Fake.threads, Fake.pr_head, Fake.posts = [], [], {"state": "success", "statuses": []}, [], "", []
+        Fake.events = []
 
     def pr_of(self, files, extra=()):
         """A repo whose reviewed commit changes exactly what the API list says (renames as delete + add)."""
@@ -302,6 +322,115 @@ class T(unittest.TestCase):
         d = tempfile.mkdtemp(); open(os.path.join(d, "k.txt"), "w").write("token = ghp_" + "c" * 30 + "\n")
         t = g.item_text({"text": "leak", "path": "k.txt", "line": 1, "quote": "token = ghp_" + "c" * 30}, d, "o/r")
         self.assertNotIn("ghp_", t)
+
+    # --- N1: approval carried over to an unchanged change
+    BOT = "klaudiuszai[bot]"
+
+    def approval(self, ids, commit, state="APPROVED", **kw):
+        return {"id": 7, "state": state, "commit_id": commit, "login": self.BOT, "type": "Bot",
+                "body": f"<!-- factory:review -->\nok\n\n<!-- factory:approved-patch-id:{ids} -->\n", **kw}
+
+    def carried(self, mutate=None, edit=None):
+        """An approved PR (head1, approval dismissed by GitHub), then the base moves and the branch merges it (head2)."""
+        Fake.allowlist, Fake.fail_files, Fake.status = "docs/archive/**\n", False, {"state": "success", "statuses": []}
+        r = self.edit_archive()
+        head1 = r.head
+        ids = g.change_ids(r.d, r.base, head1)[0]
+        sh(r.d, "git", "checkout", "-q", "main")
+        os.makedirs(os.path.join(r.d, "src"), exist_ok=True)
+        open(os.path.join(r.d, "src/x.py"), "w").write("x\n")
+        sh(r.d, "git", "add", "-A"); sh(r.d, "git", "commit", "-qm", "base moves")
+        base2 = rev(r.d, "HEAD")
+        sh(r.d, "git", "checkout", "-q", "pr"); sh(r.d, "git", "merge", "-q", "--no-edit", "main")
+        if mutate:
+            mutate(r.d); sh(r.d, "git", "add", "-A"); sh(r.d, "git", "commit", "-qm", "more")
+        head2 = rev(r.d, "HEAD")
+        Fake.files = [f("docs/archive/a.md")]
+        Fake.reviews = [self.approval(ids, head1, "DISMISSED")]
+        Fake.events = [{"id": 7, "msg": None}]
+        Fake.pr_head, Fake.threads = head2, [True]
+        Fake.runs = [{"name": "ci", "status": "completed", "conclusion": "success", "started_at": "1"}]
+        a = args(r); a.base_sha, a.head_sha, a.post = base2, head2, False
+        return a
+
+    def refused(self, a, why=None):
+        res = g.carry(a)
+        self.assertFalse(res["carry"], res)
+        if why:
+            self.assertIn(why, " ".join(res["reasons"]))
+
+    def test_carry_unchanged_change(self):
+        a = self.carried(); res = g.carry(a)
+        self.assertTrue(res["carry"], res["reasons"])
+        self.assertEqual(Fake.posts, [])
+        a = self.carried(); Fake.reviews[0]["state"] = "APPROVED"; Fake.events = []  # dismiss_stale_reviews off
+        self.assertTrue(g.carry(a)["carry"])
+
+    def test_carry_posts_approval_with_marker(self):
+        a = self.carried(); a.post = True; res = g.carry(a)
+        self.assertTrue(res["carry"], res["reasons"])
+        self.assertEqual(len(Fake.posts), 1)
+        self.assertIn("event=APPROVE", Fake.posts[0]); self.assertIn("factory:approved-patch-id:" + res["patch_id"] + " -->", Fake.posts[0])
+        self.assertIn("factory:review -->", Fake.posts[0]); self.assertIn(f"commit_id={a.head_sha}", Fake.posts[0])
+        # the posted body is itself carryable: its last line is the marker
+        body = Fake.posts[0].split("body=", 1)[1]
+        self.assertEqual(g.approved_ids({"body": body}), tuple(res["patch_id"].split()))
+
+    def test_carry_refused_change(self):
+        self.refused(self.carried(lambda d: open(os.path.join(d, "docs/archive/a.md"), "a").write("new line\n")), "differs")
+        # whitespace only: git patch-id alone would call this identical
+        self.refused(self.carried(lambda d: open(os.path.join(d, "docs/archive/a.md"), "w").write("one\ntwo \n")), "differs")
+
+    def test_carry_refused_review_state(self):
+        a = self.carried(); Fake.reviews[0]["body"] = "<!-- factory:review -->\nno approval here"; self.refused(a, "not an approval")
+        a = self.carried(); Fake.reviews.append({"id": 9, "state": "COMMENTED", "commit_id": "x", "login": self.BOT, "type": "Bot",
+                                                 "body": "<!-- factory:review -->\nlater"}); self.refused(a, "not an approval")
+        a = self.carried(); Fake.reviews[0]["commit_id"] = a.head_sha; self.refused(a, "already")
+        a = self.carried(); Fake.reviews = []; self.refused(a, "no earlier")
+        # not the factory's App, not an approval state, marker not on the last line (quoted text)
+        a = self.carried(); Fake.reviews[0]["login"] = "github-actions[bot]"; self.refused(a, "no earlier")
+        a = self.carried(); Fake.reviews[0]["state"] = "COMMENTED"; self.refused(a, "not an approval")
+        a = self.carried(); Fake.reviews[0]["state"] = "CHANGES_REQUESTED"; self.refused(a, "not an approval")
+        a = self.carried(); Fake.reviews[0]["body"] += "footer line\n"; self.refused(a, "not an approval")
+        # dismissed by a person (message given) or the dismissal cannot be read
+        a = self.carried(); Fake.events = [{"id": 7, "msg": "I do not agree"}]; self.refused(a, "person")
+        a = self.carried(); Fake.events = []; self.refused(a, "person")
+        a = self.carried(); Fake.reviews.append({"id": 11, "state": "CHANGES_REQUESTED", "commit_id": "x", "login": "kamil", "type": "User", "body": ""})
+        self.refused(a, "requested changes")
+
+    def test_carry_refused_conditions(self):
+        a = self.carried(); Fake.pr_head = "0" * 40; self.refused(a, "moved")
+        a = self.carried(); Fake.runs[0]["conclusion"] = "failure"; self.refused(a, "checks")
+        a = self.carried(); Fake.runs[0]["status"] = "in_progress"; self.refused(a, "checks")
+        a = self.carried(); Fake.runs = []; self.refused(a, "checks")  # nothing registered yet
+        a = self.carried(); Fake.runs = []; Fake.status = {"state": "pending", "statuses": []}; self.refused(a, "checks")
+        a = self.carried(); Fake.status = {"state": "failure", "statuses": [{}]}; self.refused(a, "checks")
+        a = self.carried(); Fake.status = {"state": "pending", "statuses": [{}]}; self.refused(a, "checks")
+        a = self.carried(); Fake.threads = [True, False]; self.refused(a, "threads")
+        a = self.carried(); Fake.allowlist = None; self.refused(a, "gate")
+        a = self.carried(); Fake.files = [f("tekton/x.yaml")]; self.refused(a, "gate")
+        a = self.carried(); Fake.fail_files = True; self.refused(a, "could not be decided")
+
+    def test_carry_statuses_only_repo(self):
+        a = self.carried(); Fake.runs = []; Fake.status = {"state": "success", "statuses": [{}]}
+        self.assertTrue(g.carry(a)["carry"])
+
+    def test_carry_post_refused(self):
+        a = self.carried(); a.post = True
+        orig = Fake.gh
+        def deny(*args, check=True):
+            if "POST" in " ".join(args):
+                return subprocess.CompletedProcess(args, 1, "", "HTTP 422")
+            return orig(*args, check=check)
+        g.gh = deny
+        try:
+            self.refused(a, "refused")
+        finally:
+            g.gh = Fake.gh
+
+    def test_change_ids_ignore_base_movement(self):
+        r = self.edit_archive(); a = self.carried()
+        self.assertEqual(g.change_ids(r.d, r.base, r.head)[0], g.change_ids(a.clone, a.base_sha, a.head_sha)[0])
 
 
 if __name__ == "__main__":
