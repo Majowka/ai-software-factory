@@ -92,9 +92,16 @@ input_task_runs() {
     "$STATE/runs.jsonl" 2>/dev/null
 }
 
+# input_human TASK LABEL EPOCH ACTOR: a person's state on the task Lease (mirror.sh keeps it until a run starts after it)
+input_human() {
+  tl_write "$1" '.metadata.annotations["ai-factory/human"] = $h' --arg h "$2 $3 $4" >/dev/null 2>&1 \
+    || echo "input: could not record $2 on the Lease of $1" >&2
+  return 0
+}
+
 # input_apply REC: one labeled delivery (switch mode in $im)
 input_apply() {
-  local rec="$1" target label actor atype at repo n task trepo tn code why issue base name via
+  local rec="$1" target label actor atype at repo n task trepo tn code why issue base name via hat
   target="$(jq -r '.task // ""' <<<"$rec")"; label="$(jq -r '.label // ""' <<<"$rec")"
   actor="$(jq -r '.actor // ""' <<<"$rec")"; atype="$(jq -r '.actor_type // ""' <<<"$rec")"
   at="$(jq -r '.at // "" | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // 0' <<<"$rec")"; via="$(jq -r '.via // ""' <<<"$rec")"
@@ -121,18 +128,22 @@ input_apply() {
     return 0
   fi
   if [ "$im" = observe ]; then echo "$(date -u +%FT%TZ) observe: input: ${task} ${label} by ${actor}: would act"; return 0; fi
-  tl_write "$task" '.metadata.annotations["ai-factory/human"] = $h' --arg h "${label} $(date +%s) ${actor}" >/dev/null 2>&1 \
-    || echo "input: could not record ${label} on the Lease of ${task}" >&2
+  hat="$(date +%s)"
   case "$label" in
     # Stop: reconcile_tick (the same loop, right after this) treats the task as closed at this moment: its waiting runs
     # are deleted, its active runs cancelled, none of them started or resumed (CLOSED_FILE)
-    ai:backlog) echo "$(date -u +%FT%TZ) input: ${task} to backlog by ${actor}: its runs stop" ;;
+    ai:backlog)
+      input_human "$task" "$label" "$hat" "$actor"
+      echo "$(date -u +%FT%TZ) input: ${task} to backlog by ${actor}: its runs stop" ;;
+    # A person's ai:queued / ai:triage is recorded on the Lease only once its run exists, so the label never outlives a
+    # run that was not started (the mirror then shows the run, then its outcome)
     ai:queued|ai:triage)
       if [ -n "$(input_task_runs "$task")" ]; then echo "$(date -u +%FT%TZ) input: ${task} ${label}: a run of it waits or works, no new run"; return 0; fi
       code="$(gapi_get "repos/${trepo}/issues/${tn}" "" "$STATE/issue.json" "$STATE/issue.headers")"
       [ "$code" = 200 ] || { echo "input: could not read ${task} (HTTP ${code})" >&2; return 2; }
       [ "$(jq -r .state "$STATE/issue.json")" = open ] || { echo "$(date -u +%FT%TZ) input: ${task} is closed, no run"; return 0; }
       code="$(gapi_get "repos/${trepo}" "" "$STATE/repo.json" "$STATE/repo.headers")"
+      [ "$code" = 200 ] || { echo "input: could not read ${trepo} (HTTP ${code})" >&2; return 2; }
       base="$(jq -r '.default_branch // "master"' "$STATE/repo.json" 2>/dev/null)"
       name="$(jq -r '.delivery // ""' <<<"$rec" | tr -cd 'a-f0-9' | cut -c1-10)"
       if [ "$label" = ai:queued ]; then
@@ -140,12 +151,14 @@ input_apply() {
         input_template_run new-issue "issue-agent-$(jq -r .id "$STATE/issue.json")-q${name}" "$(jq -c --arg r "$trepo" --arg b "$base" --arg a "$actor" --arg d "$(jq -r '.delivery // ""' <<<"$rec")" \
           '{"repo-url": "https://github.com/\($r).git", "repo-full-name": $r, issue: (.number | tostring), "issue-title": .title,
             "issue-body": (.body // ""), "base-branch": $b, "issue-id": (.id | tostring), "issue-author": $a, delivery: $d}' "$STATE/issue.json")" \
-          "$(jq -cn --arg a "$actor" '{"ai-factory/actor": $a, "ai-factory/started-by": "label ai:queued"}')"
+          "$(jq -cn --arg a "$actor" '{"ai-factory/actor": $a, "ai-factory/started-by": "label ai:queued"}')" \
+          && input_human "$task" "$label" "$hat" "$actor"
       else
         input_template_run triage "triage-agent-l${name}" "$(jq -c --arg r "$trepo" --arg b "$base" --arg a "$actor" --arg d "$(jq -r '.delivery // ""' <<<"$rec")" --arg c "l${name}" \
           '{"event-type": "label", "repo-url": "https://github.com/\($r).git", "repo-full-name": $r, issue: (.number | tostring),
             "issue-title": .title, "comment-id": $c, "comment-author": $a, "comment-body": "", "base-branch": $b, delivery: $d}' "$STATE/issue.json")" \
-          "$(jq -cn --arg a "$actor" '{"ai-factory/actor": $a, "ai-factory/started-by": "label ai:triage"}')"
+          "$(jq -cn --arg a "$actor" '{"ai-factory/actor": $a, "ai-factory/started-by": "label ai:triage"}')" \
+          && input_human "$task" "$label" "$hat" "$actor"
       fi ;;
   esac
 }

@@ -535,10 +535,13 @@ data:
         fi
         cat "$err"
       } 2>&1 | tee -a "$log" "$out"
-      rm -f "$raw" "$err"
+      # The usage warnings come from Claude Code itself (stderr, or its output when there is no JSON result), never from
+      # the model's answer: a task's text quoting "used 99% of your weekly limit" blocks nothing
+      if jq -e 'type == "object" and .type == "result"' "$raw" >/dev/null 2>&1; then cp "$err" "$raw.usage"; else cat "$raw" "$err" > "$raw.usage"; fi
+      claude_usage "$raw.usage"
+      rm -f "$raw" "$err" "$raw.usage"
       classify_failure "$out"
       llm_slot_release
-      claude_usage "$out"
       used="claude ${model}"; ran+=("$used")
       # Usage / rate limit of the subscription, overloaded API, refused token
       limit_re='usage limit|rate[ _-]?limit|limit reached|hit your limit|limit will reset|API Error: (401|403|429|529)|overloaded|authentication_error|invalid (api key|bearer token)|OAuth token (has )?(expired|revoked)|credit balance'

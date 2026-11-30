@@ -101,9 +101,9 @@ mirror_want() {
       else empty end' <<<"$1"
 }
 
-# mirror_gate PR_KEY REPO HEAD_SHA: the name of a check of MIRROR_GATE_CHECKS ("Maintainer Gate"; several separated by
+# mirror_gate PR_KEY REPO HEAD_SHA [WAITING_ON]: the name of a check of MIRROR_GATE_CHECKS ("Maintainer Gate"; several separated by
 # commas) that waits for a person on the head commit of the pull request (check run waiting, or completed as action
-# required / failed; one still running counts as nothing yet); empty when none does or on an error. Conditional requests (304 is free), cached per commit.
+# required / failed; one still running counts as nothing yet, unless the task already waits on it: WAITING_ON); empty when none does or on an error. Conditional requests (304 is free), cached per commit.
 mirror_gate() {
   local repo="$2" sha="$3" name base code etag
   [ -n "$sha" ] && [ -n "${MIRROR_GATE_CHECKS-Maintainer Gate}" ] || return 0
@@ -119,6 +119,10 @@ mirror_gate() {
       *) continue ;;
     esac
     if jq -e 'any(.[]; .status == "waiting" or (.status == "completed" and (.conclusion | IN("action_required", "failure"))))' "$base.json" >/dev/null 2>&1; then
+      echo "$name"; return 0
+    fi
+    # Still running (a new push): a task already waiting on this gate keeps waiting, no new comment per push
+    if [ "${4:-}" = "$name" ] && jq -e 'any(.[]; .status | IN("queued", "in_progress", "pending", "requested"))' "$base.json" >/dev/null 2>&1; then
       echo "$name"; return 0
     fi
   done < <(tr ',' '\n' <<<"${MIRROR_GATE_CHECKS-Maintainer Gate}")
@@ -255,7 +259,8 @@ mirror_tick() {
       done
     fi
     gate=""
-    [ "$pr_json" != null ] && [ "$(jq -r '.state' <<<"$pr_json")" = open ] && gate="$(mirror_gate "$(jq -r '.key // empty' <<<"$pr_json")" "$repo" "$(jq -r '.head_sha // empty' <<<"$pr_json")")"
+    [ "$pr_json" != null ] && [ "$(jq -r '.state' <<<"$pr_json")" = open ] && gate="$(mirror_gate "$(jq -r '.key // empty' <<<"$pr_json")" "$repo" "$(jq -r '.head_sha // empty' <<<"$pr_json")" \
+      "$(jq -r '.mirror | if startswith("ai:needs-human ") then ltrimstr("ai:needs-human ") else "" end' <<<"$line")")"
     # A conflict of the factory's open pull request with its base (conflict.sh); none while a gate waits for a person
     conflict=""
     if [ "$pr_json" != null ] && [ -z "$gate" ] && [ "$(jq -r '"\(.state) \(.mergeable_state)"' <<<"$pr_json")" = "open dirty" ]; then
@@ -299,8 +304,14 @@ mirror_digest() {
   [ -n "$issue" ] || return 0
   today="$(date -u +%F)"
   [ "$(date -u +%-H)" -ge "${NEEDS_HUMAN_DIGEST_HOUR:-6}" ] || return 0
-  [ "$(jq -r '.metadata.annotations["ai-factory/digest-date"] // ""' "$STATE/hb.json" 2>/dev/null)" != "$today" ] || return 0
   [ "$(cat "$STATE/digest.date" 2>/dev/null)" != "$today" ] || return 0
+  # The day of the last digest lives on the heartbeat Lease (a restarted container has an empty /tmp): read it now, and
+  # post nothing when it cannot be read
+  code="$(kapi GET "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases/${HEARTBEAT_LEASE:-reconcile-heartbeat}" "$STATE/digest-hb.json")"
+  [ "$code" = 200 ] || [ "$code" = 404 ] || return 0
+  if [ "$code" = 200 ] && [ "$(jq -r '.metadata.annotations["ai-factory/digest-date"] // ""' "$STATE/digest-hb.json" 2>/dev/null)" = "$today" ]; then
+    echo "$today" > "$STATE/digest.date"; return 0
+  fi
   list="$(jq -r 'select((.mirror | split(" ")[0]) == "ai:needs-human") | "- \(.key)\(.mirror | split(" ")[1:] | join(" ") | if . != "" then ": \(.)" else "" end)"' "$1" 2>/dev/null | sort)"
   if [ -n "$list" ]; then
     budget_take 1 || return 0
@@ -336,13 +347,15 @@ mirror_record() {
 # mirror_write TASK LABEL REASON TARGETS ISSUE_JSON: one transition = one GraphQL request (remove the other state labels
 # and add LABEL on every target). 0 when written or nothing was to do.
 mirror_write() {
-  local task="$1" label="$2" reason="$3" targets="$4" issue_json="$5" repo="${1%#*}" ids want_id mutations count body code fresh card
+  local task="$1" label="$2" reason="$3" targets="$4" issue_json="$5" repo="${1%#*}" ids want_id mutations count body code fresh card before
   ids="$(mirror_repo_labels "$repo")" || return 1
   want_id="$(awk -v l="$label" '$1 == l { print $2 }' <<<"$ids")"
   [ -n "$want_id" ] || { echo "mirror: no label ${label} in ${repo}" >&2; return 1; }
-  # Re-read before the write: a label changed since this tick read it is left alone (next tick)
+  # Re-read before the write: a label changed since this tick read it is left alone (next tick). mirror_fetch rewrites the
+  # same cache file, so the labels this tick read are kept aside first.
+  before="$(jq -c '.labels | sort' "$issue_json")"
   fresh="$(mirror_fetch issues "$repo" "${task##*#}")" || return 1
-  if [ "$(jq -c '.labels | sort' "$fresh")" != "$(jq -c '.labels | sort' "$issue_json")" ]; then
+  if [ -z "$fresh" ] || [ "$(jq -c '.labels | sort' "$fresh")" != "$before" ]; then
     echo "$(date -u +%FT%TZ) mirror: labels of ${task} changed meanwhile, next tick"; return 0
   fi
   mutations="$(jq -r --arg want "$label" --arg wid "$want_id" --rawfile ids <(printf '%s\n' "$ids") '

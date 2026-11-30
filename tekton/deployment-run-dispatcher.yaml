@@ -164,7 +164,8 @@ spec:
                 code="$(api GET "${runs_path}?limit=50${cont:+&continue=$cont}" /tmp/page.json)"
                 if [ "$code" != 200 ]; then echo "could not list PipelineRuns (HTTP $code)" >&2; ok=0; break; fi
                 # pr: "<repo>#<number>" for pr-comment-agent runs (one active per PR). fold: runs with the same pr and fold
-                # are interchangeable while waiting (plain comment runs); `@ai fix` requests and ci-fix runs get a unique key.
+                # are interchangeable while waiting (plain comment runs); `@ai fix` requests, ci-fix runs and conflict runs
+                # (reconcile conflict.sh, event-type conflict) get a unique key.
                 jq -c '.items[] | ((.spec.params // []) | map({key: .name, value: .value}) | from_entries) as $p
                   | {name: .metadata.name, created: .metadata.creationTimestamp,
                   requested: (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp),
@@ -174,7 +175,7 @@ spec:
                   prrun: (($p["pr-number"] // "") != ""),
                   pr: (if .spec.pipelineRef.name == "pr-comment-agent" and ($p["pr-number"] // "") != ""
                     then "\($p["repo-full-name"])#\($p["pr-number"])" else null end),
-                  fold: (if ($p.mode // "comment") == "comment"
+                  fold: (if ($p.mode // "comment") == "comment" and ($p["event-type"] // "") != "conflict"
                     and ((($p["comment-body"] // "" | tostring) + "\n" | split("\n")[0] | ascii_downcase | gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" "))
                       | test("^@ai fix( ci)?$") | not)
                     then "comment" else .metadata.name end)}' \

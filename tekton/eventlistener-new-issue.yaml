@@ -268,11 +268,11 @@ spec:
               value: >-
                 (header.canonical('X-GitHub-Event') == 'projects_v2_item' ? body.action == 'edited'
                 : body.action in ['closed', 'reopened', 'labeled', 'unlabeled', 'auto_merge_enabled', 'auto_merge_disabled'])
-                && header.canonical('X-GitHub-Delivery').matches('^[0-9a-f]{2}')
+                && header.canonical('X-GitHub-Delivery').matches('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
             - name: overlays
               value:
                 - key: wake_slot
-                  expression: header.canonical('X-GitHub-Delivery').substring(0, 2)
+                  expression: header.canonical('X-GitHub-Delivery')
           ref:
             kind: ClusterInterceptor
             name: cel

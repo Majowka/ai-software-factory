@@ -151,7 +151,7 @@ task_state() {
         printf '\nclosed 9999-12-31T23:59:59Z\n' > "$file"; echo "closed 9999-12-31T23:59:59Z"
       else
         case "$code" in 403|429) backoff "$STATE/repo.headers" ;; esac
-        echo "${key} answers HTTP ${issue_code} and its repository HTTP ${code}: left as it is" >&2
+        echo "${key} answers HTTP ${issue_code} and its repository HTTP ${code}: left as it is (a repository outside GH_APP_TOKEN_REPOSITORY_IDS? keep it in step with FACTORY_REPOS)" >&2
       fi ;;
     403|429)
       backoff "$STATE/issue.headers" ;;
@@ -373,7 +373,7 @@ outcomes_tick() {
 
 # quota_tick: a used-up usage limit reported by an agent (annotation ai-factory/quota-<engine> = "<until epoch> <reason>"
 # on its run-note Lease; agents do not write llm-block-*) becomes Lease llm-block-<engine> (annotation ai-factory/until),
-# through the shared writer llm-block.sh (also used by the dispatcher's OpenCode Go gate), when it reaches further. A reported time in the past or more than 31 days ahead is ignored.
+# through the shared writer llm-block.sh (also used by the dispatcher's OpenCode Go gate), when it reaches further. A reported time in the past is ignored; one more than 8 days ahead (no usage window is longer than a week) is cut to 8 days, so a bogus report cannot block an engine for long.
 quota_tick() {
   local code engine until reason pod cur
   code="$(kapi GET "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases?labelSelector=ai-factory%2Frun-note%3Dtrue" "$STATE/notes.json")"
@@ -381,7 +381,7 @@ quota_tick() {
   jq -r --argjson now "$(date +%s)" '[.items[] | .metadata.annotations as $a | ($a["ai-factory/pod"] // .metadata.name) as $pod
       | $a | to_entries[] | select(.key | test("^ai-factory/quota-[a-z0-9-]{1,30}$"))
       | (.value | split(" ")) as $v | ($v[0] | tonumber? // 0) as $u
-      | select($u > $now and $u <= $now + 31 * 86400)
+      | select($u > $now) | (if $u > $now + 8 * 86400 then $now + 8 * 86400 else $u end) as $u
       | {engine: (.key | ltrimstr("ai-factory/quota-")), until: $u, reason: ($v[1:] | join(" ") | .[0:200]), pod: $pod}]
     | group_by(.engine)[] | max_by(.until) | "\(.engine) \(.until) \(.pod) \(.reason)"' "$STATE/notes.json" 2>/dev/null \
   | while read -r engine until pod reason; do

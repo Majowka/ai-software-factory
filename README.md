@@ -822,11 +822,11 @@ read again; its writes go to `/shared/mirror-echo.log` (for the input step). New
 logs each transition it would write.
 
 **Wake-ups.** Trigger `wake` of the EventListener turns `issues` / `pull_request` events that may change a task
-(closed, reopened, labeled, unlabeled, auto-merge) into a ConfigMap `wake-<first two hex digits of the delivery id>`
-(TriggerTemplate `wake`, at most 256 at a time, only the listener's service account may create them) carrying only the
-delivery id. With the switch `wake` on, `reconcile` checks them every 5 s, deletes them, and reads each delivery from
+(closed, reopened, labeled, unlabeled, auto-merge) into a ConfigMap `wake-<delivery id>`
+(TriggerTemplate `wake`, one per signed delivery, only the listener's service account may create them) carrying only the
+delivery id. With the switch `wake` on, `reconcile` checks them every 5 s and reads each delivery from
 the App's webhook deliveries (`/app/hook/deliveries`, App JWT): event, task and actor come from GitHub only, so a forged
-wake-up changes nothing. `enforce` starts the next tick at once; `observe` only logs. Wake-ups older than 10 minutes are
+wake-up changes nothing. A wake-up is deleted once GitHub answered for it (no answer: kept and asked again). `enforce` starts the next tick at once; `observe` only logs. Wake-ups older than 10 minutes are
 deleted whatever the switch; the 60 s tick (conditional REST requests) covers anything missed.
 
 **State label as input.** With the switch `input` (`observe` first; needs `wake` on) `reconcile` acts on the `labeled`
@@ -871,8 +871,9 @@ them.
 run-dispatcher (its `dispatch` and `reconcile` containers, through `task-lease.sh` and the shared `llm-block.sh`); agent
 steps only read `llm-block-*` and report a used-up limit on their run note. `tekton/lease-guard` (a
 ValidatingAdmissionPolicy, Kubernetes 1.30+, deployed separately after `kubectl api-resources
---api-group=admissionregistration.k8s.io` lists it) refuses any other service account of the namespace (such as
-`pipeline`, which keeps its own `llm-slot-*` and `run-note-*` Leases). Check on the cluster:
+--api-group=admissionregistration.k8s.io` lists it, and only in the namespace labelled `ai-factory/lease-guard=true`)
+refuses any other service account of the namespace (such as `pipeline`, which keeps its own `llm-slot-*` and
+`run-note-*` Leases). Check on the cluster:
 `kubectl -n <ns> delete lease <a task-* Lease> --dry-run=server --as=system:serviceaccount:<ns>:pipeline` is refused.
 The reconcile container mints a narrower token (`GH_APP_TOKEN_REPOSITORY_IDS` = the factory's repositories,
 `GH_APP_TOKEN_PERMISSIONS` = issues, pull requests, checks read, metadata, organization projects); if GitHub refuses
@@ -889,7 +890,7 @@ questions, failure class, resume) to its task's Lease (annotation `ai-factory/ou
 `ai-factory/reconciled`; `run-pruner` deletes a run only after that (or `LOG_GRACE_HOURS` later, reported). Agents do not
 write `llm-block-*`: an agent that hits a used-up usage limit reports it on its run note (`ai-factory/quota-<engine>`,
 `llm_block_set` in `llm-slot.sh`) and `reconcile` writes Lease `llm-block-<engine>` from it within a minute (a reset in
-the past or more than 31 days ahead is ignored); the reporting container remembers the block itself until then.
+the past is ignored, one more than 8 days ahead is cut to 8 days); the reporting container remembers the block itself until then.
 
 **Used-up usage limits.** A run starts (and takes its task) only when its engines can work: while the default engine is
 blocked (Lease `llm-block-<engine>`, see below) its tasks run on `LLM_QUOTA_FALLBACK`, so at most `LLM_SLOTS_<FALLBACK>`

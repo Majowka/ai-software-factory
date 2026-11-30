@@ -479,8 +479,9 @@ quota_tick > "$w/o/q.log" 2>&1
 [ "$(jq -r '.metadata.annotations["ai-factory/until"] | fromdateiso8601' "$w/o/llm-block-opencode.json" 2>/dev/null)" = "$((now + 7200))" ] \
   && [ "$(jq -r '.metadata.labels["ai-factory/llm-block"]' "$w/o/llm-block-opencode.json")" = opencode ] \
   && ok "quota: the latest reported reset becomes llm-block-opencode (written by reconcile)" || bad "quota: $(cat "$w/o/q.log")"
-[ ! -f "$w/o/llm-block-claude.json" ] && [ ! -f "$w/o/llm-block-gemini.json" ] && ! ls "$w/o" | grep -q '\.\.' \
-  && ok "quota: a reset in the past, more than 31 days ahead or under a bad name is ignored" || bad "quota filter: $(ls "$w/o")"
+cu="$(jq -r '.metadata.annotations["ai-factory/until"] | fromdateiso8601' "$w/o/llm-block-claude.json" 2>/dev/null || echo 0)"
+[ "$cu" -ge $((now + 8 * 86400)) ] && [ "$cu" -le $((now + 8 * 86400 + 30)) ] && [ ! -f "$w/o/llm-block-gemini.json" ] && ! ls "$w/o" | grep -q '\.\.' \
+  && ok "quota: a reset in the past or under a bad name is ignored, one more than 8 days ahead is cut to 8 days" || bad "quota filter: $(ls "$w/o") claude until $cu"
 : > "$w/k8s.log"; quota_tick > /dev/null 2>&1
 grep -q "^PATCH\|^POST\|^PUT" "$w/k8s.log" && bad "quota rewrote an equal block" || ok "quota: nothing written when the block already reaches as far"
 jq --arg u "$(date -u -d "@$((now + 9000))" +%FT%TZ)" '.metadata.annotations["ai-factory/until"] = $u | .metadata.annotations["ai-factory/set-by"] = "run-dispatcher"' \
@@ -581,10 +582,12 @@ rm -f "$BACKOFF_FILE" "$MODE_DIR/mirror"
 # ------------------------------------------------------------------------------------------------- wake.sh
 WAKE_LOG="$w/wakes.jsonl"; : > "$WAKE_LOG"; GITHUB_APP_INSTALLATION_ID=7
 G1=0a1b2c3d-0000-4000-8000-000000000001; G2=0b1b2c3d-0000-4000-8000-000000000002; G3=0c1b2c3d-0000-4000-8000-000000000003
-old=$(( $(date +%s) - 900 ))
-wk_items() { jq -n --arg g1 "$G1" --arg g2 "$G2" --arg g3 "$G3" --arg old "$(date -u -d "@$old" +%FT%TZ)" --arg now "$(date -u +%FT%TZ)" '{items: [
+G4=0d1b2c3d-0000-4000-8000-000000000004
+old=$(( $(date +%s) - 900 )); mid=$(( $(date +%s) - 300 ))
+wk_items() { jq -n --arg g1 "$G1" --arg g2 "$G2" --arg g3 "$G3" --arg g4 "$G4" --arg old "$(date -u -d "@$old" +%FT%TZ)" --arg mid "$(date -u -d "@$mid" +%FT%TZ)" --arg now "$(date -u +%FT%TZ)" '{items: [
   {metadata: {name: "wake-0a", creationTimestamp: $now}, data: {delivery: $g1, sender: "forged"}},
-  {metadata: {name: "wake-0b", creationTimestamp: $now}, data: {delivery: $g2}},
+  {metadata: {name: "wake-0b", creationTimestamp: $mid}, data: {delivery: $g2}},
+  {metadata: {name: "wake-0d", creationTimestamp: $now}, data: {delivery: $g4}},
   {metadata: {name: "wake-0c", creationTimestamp: $old}, data: {delivery: $g3}},
   {metadata: {name: "wake-zz", creationTimestamp: $now}, data: {delivery: "not-a-guid"}}]}'; }
 kapi() { echo "$1 $2" >> "$w/k8s.log"; case "$1" in GET) wk_items > "$3"; echo 200 ;; *) echo '{}' > "$3"; echo 200 ;; esac; }
@@ -607,7 +610,15 @@ out="$(wake_check 2>&1)"; rc=$?
 echo "$out" | grep -q "delivery $G2 unknown to GitHub" && ok "wake: a delivery GitHub does not know is ignored (forged wake-up)" || bad "wake unknown: $out"
 echo "$out" | grep -q "delivery $G3 unknown to GitHub (or another installation)" && [ "$(wc -l < "$WAKE_LOG")" = 1 ] \
   && ok "wake: a delivery of another installation is ignored" || bad "wake other installation: $out"
-[ "$(grep -c '^DELETE .*/configmaps/wake-' "$w/k8s.log")" = 4 ] && ok "wake: every wake-up is deleted after reading" || bad "wake deletes: $(cat "$w/k8s.log")"
+[ "$(grep -c '^DELETE .*/configmaps/wake-' "$w/k8s.log")" = 4 ] && ! grep -q 'configmaps/wake-0d' "$w/k8s.log" && echo "$out" | grep -q "delivery $G4 not listed by GitHub yet, kept" \
+  && ok "wake: answered wake-ups are deleted, a delivery GitHub does not list yet is kept" || bad "wake deletes: $(cat "$w/k8s.log")"
+# GitHub does not answer: every wake-up with a valid id stays for the next poll (a person's move is not lost)
+app_get_ok="$(declare -f app_get)"; app_get() { echo "app $1" >> "$w/gh.log"; echo 502; }
+rm -f "$STATE_DIR/deliveries.json"; : > "$w/k8s.log"; : > "$WAKE_LOG"
+wake_check > /dev/null 2>&1
+[ "$(grep -c '^DELETE' "$w/k8s.log")" = 2 ] && grep -q 'configmaps/wake-0c' "$w/k8s.log" && grep -q 'configmaps/wake-zz' "$w/k8s.log" && [ ! -s "$WAKE_LOG" ] \
+  && ok "wake: no answer from GitHub keeps the wake-up (only the 10 min old one and the invalid one go)" || bad "wake 502: $(cat "$w/k8s.log")"
+eval "$app_get_ok"
 echo observe > "$MODE_DIR/wake"; : > "$WAKE_LOG"; rm -f "$STATE_DIR/deliveries.json"
 out="$(wake_check 2>&1)"; rc=$?
 [ "$rc" = 1 ] && echo "$out" | grep -q "observe: wake issues/labeled o/r#80 by kamil" && ok "wake observe: logged, the tick keeps its pace" || bad "wake observe: rc=$rc $out"
@@ -667,6 +678,14 @@ NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 mirror_digest "$w/dg.js
 [ "$(grep -c 'post repos/o/r/issues/1/comments' "$w/gh.log")" = 1 ] && grep -q '@kamcio2603 Do mnie.*- o/r#97: błąd: quota\\n- o/r#99: pytania' "$w/gh.log" \
   && ! grep -q 'o/r#98' "$w/gh.log" && grep -q 'digest-date' "$w/k8s.log" \
   && ok "digest: once a day, the tasks in ai:needs-human with their reason" || bad "digest: $(cat "$w/gh.log") $(cat "$w/k8s.log")"
+# A restarted container (empty /tmp): the day on the heartbeat Lease keeps it to one digest
+: > "$w/gh.log"; rm -f "$STATE_DIR/digest.date"
+kapi() { echo "$1 $2" >> "$w/k8s.log"; jq -n --arg d "$(date -u +%F)" '{metadata: {annotations: {"ai-factory/digest-date": $d}}}' > "$3"; echo 200; }
+NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 mirror_digest "$w/dg.jsonl" > /dev/null
+[ ! -s "$w/gh.log" ] && ok "digest: after a restart the heartbeat Lease's day keeps it to one a day" || bad "digest after restart: $(cat "$w/gh.log")"
+kapi() { echo "$1 $2" >> "$w/k8s.log"; echo '{}' > "$3"; echo 503; }; rm -f "$STATE_DIR/digest.date"
+NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 mirror_digest "$w/dg.jsonl" > /dev/null
+[ ! -s "$w/gh.log" ] && ok "digest: no digest while the heartbeat Lease cannot be read" || bad "digest 503: $(cat "$w/gh.log")"
 
 # ------------------------------------------------------------------------------------------- #63: why a person must act
 while IFS=';' read -r facts expect name; do
@@ -689,6 +708,8 @@ gapi_get() { echo "get $1" >> "$w/gh.log"; printf 'HTTP/2 200\r\nETag: "g"\r\n\r
 [ "$(mirror_gate x o/r s1)" = "Maintainer Gate" ] && [ -z "$(mirror_gate x o/r s2)" ] && [ -z "$(mirror_gate x o/r s3)" ] \
   && grep -q 'get repos/o/r/commits/s1/check-runs?check_name=Maintainer%20Gate' "$w/gh.log" \
   && ok "mirror_gate: a Maintainer Gate waiting for approval counts, a running or missing one does not" || bad "mirror_gate: $(cat "$w/gh.log")"
+[ "$(mirror_gate x o/r s2 "Maintainer Gate")" = "Maintainer Gate" ] && [ -z "$(mirror_gate x o/r s3 "Maintainer Gate")" ] \
+  && ok "mirror_gate: a task already waiting on the gate keeps waiting while it runs again after a push (no comment per push)" || bad "mirror_gate waiting"
 # Budget per task: counted once per run, over it -> needs_human budżet and budget-over
 bud() { jq -c --arg o "$1" --argjson use "$2" --arg run "$3" --argjson maxp 3 --argjson maxs 7200 "$budget_jq" <<<"$4"; }
 l0='{"metadata":{"annotations":{}}}'
