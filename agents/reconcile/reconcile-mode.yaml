@@ -9,7 +9,7 @@ metadata:
 data:
   cancel: enforce
   lease: observe
-  mirror: enforce
+  mirror: observe
   input: enforce
   sync: enforce
   wake: enforce
