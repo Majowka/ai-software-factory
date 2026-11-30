@@ -1112,7 +1112,7 @@ data:
     export GOTOOLCHAIN=auto
     # The Go gates must not size themselves by the node (GOMAXPROCS = all its CPUs, race detector, parallel packages):
     # the step is limited to a few CPUs and some GiB, and an OOM kill ends the whole run (2026-11-30, mesh-manager)
-    export GOMAXPROCS="${GOMAXPROCS:-2}" GOMEMLIMIT="${GOMEMLIMIT:-3GiB}" GOFLAGS="${GOFLAGS:--p=2}"
+    export GOMAXPROCS="${GOMAXPROCS:-2}" GOMEMLIMIT="${GOMEMLIMIT:-1GiB}" GOFLAGS="${GOFLAGS:--p=2}"
     SECRET_KEY_CI=f0e1d2c3b4a5968778695a4b3c2d1e0f
 
     # ---- what changed: against the merge base with the base branch (covers the commits of a PR branch) plus the tree

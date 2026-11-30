@@ -76,10 +76,10 @@ spec:
         # Go tools size themselves by the node's CPU count; cap them (see the verify scripts, gate go)
         - name: GOMAXPROCS
           value: "2"
+        # Per Go process (soft limit): two packages run at once (-p=2 in the verify script), so keep 2 x this well below
+        # the container limit (3Gi here, 6Gi in the gitops overlay)
         - name: GOMEMLIMIT
-          value: 3GiB
-        - name: GOFLAGS
-          value: -p=2
+          value: 1GiB
         - name: OPENCODE_API_KEY
           valueFrom:
             secretKeyRef:
