@@ -2095,6 +2095,18 @@ data:
     repo="$1"; sha="$2"; out="$3"; lines="${CI_LOG_LINES:-150}"; max_bytes="${CI_REPORT_MAX_BYTES:-60000}"; wait_s="${CI_WAIT_SECONDS:-0}"
     : > "$out"
     known="/config/ci-known--$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]' | sed 's|/|--|').txt"
+    # .factory/factory.yaml (mode enforce, bundle checked against the load task's result): its ci.known_failures replace
+    # the agent-config key, and ci.wait_seconds can make the wait for running checks longer (never shorter than the caller's)
+    if [ -n "${FACTORY_CONFIG:-}" ] && fc="$(python3 "${FACTORY_CONFIG_PY:-/opt/factory/factory_config.py}" export "${FACTORY_BUNDLE_DIR:-/workspace/factory}" --expect "$FACTORY_CONFIG" \
+         --operator /config/factory-config.env --operator /config/review.env --operator /config/routing.env 2>/dev/null)" \
+       && [ "$(jq -r .mode <<<"$fc")" = enforce ]; then
+      if [ -n "$(jq -r .ci_known <<<"$fc")" ]; then
+        known="$(mktemp)"; jq -j .ci_known <<<"$fc" > "$known"
+        echo "Known CI failures from .factory/factory.yaml"
+      fi
+      fw="$(jq -r '.config.ci.wait_seconds // 0' <<<"$fc")"
+      [ "$fw" -gt "$wait_s" ] 2>/dev/null && wait_s="$fw"
+    fi
     list_runs() { gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null | jq -s '.'; }
     runs="$(list_runs)" || { echo "Cannot list check runs of ${sha} (GitHub App needs Checks: read)"; exit 0; }
     while [ "$wait_s" -gt 0 ] && [ "$(printf '%s' "$runs" | jq '[.[] | select(.status != "completed")] | length')" -gt 0 ]; do

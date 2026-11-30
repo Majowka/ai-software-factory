@@ -8,8 +8,9 @@ the ConfigMap `agent-config`, pinned in gitops).
 **State:** the loader (`agents/factory-config/factory_config.py`, in the image as `/opt/factory/factory_config.py`) and
 the schema are in place, and a pull request that changes `.factory/` never gets auto-merge (README 6.14). The task
 `load-factory-config` loads the file in `observe` mode (logged, nothing used yet), and the processes an agent leaves
-behind are killed after each engine call (a condition of `enforce`). Next comes `enforce` section by section
-(verify and known CI failures, protected paths and auto-merge, engines and review, then settings outside a run).
+behind are killed after each engine call (a condition of `enforce`). With `FACTORY_CONFIG_MODE=enforce` the sections
+`verify` and `ci` are used (verify step, `ci-failures.sh`); the other sections follow (protected paths and auto-merge,
+engines and review, then settings outside a run).
 
 ## Trust
 
@@ -67,7 +68,7 @@ ci:
   known_failures:                # R: failures of the repository's own CI; the CI fix tells the agent not to change code for them
     - pattern: 'mosquitto-ci.*(manifest unknown|not found)'   # extended regex, <= 512 bytes, at most 50 entries
       reason: "The mosquitto-ci image tag of this PR was never pushed."
-  wait_seconds: 0                # R: 0 .. FACTORY_MAX_CI_WAIT_SECONDS
+  wait_seconds: 0                # R: 0 .. FACTORY_MAX_CI_WAIT_SECONDS; lengthens the wait for running checks, never shortens it
 
 protected_paths:                 # S: added to the fixed list of the approve-gate; prefixes or globs (* ? **)
   - deploy/

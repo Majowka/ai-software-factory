@@ -509,13 +509,7 @@ def normalize(data, op, repo, res=None):
 
 # --- bundle ---
 def bundle_digest(dirpath):
-    h = hashlib.sha256()
-    for name in sorted(os.listdir(dirpath)):
-        p = os.path.join(dirpath, name)
-        if os.path.islink(p) or not os.path.isfile(p):
-            raise ConfigError(f"{name}: not a regular file")
-        h.update(name.encode() + b"\0" + hashlib.sha256(read_bytes(p)).hexdigest().encode() + b"\n")
-    return h.hexdigest()
+    return digest_of(read_bundle(dirpath))
 
 
 def write_bundle(outdir, meta, script_text=None, labels=None):
@@ -724,6 +718,53 @@ def cmd_get(a):
     return 0
 
 
+def read_bundle(dirpath):
+    """-> {name: bytes} of the bundle, read once (a symlink or anything but a regular file is refused)."""
+    files = {}
+    for name in sorted(os.listdir(dirpath)):
+        p = os.path.join(dirpath, name)
+        if os.path.islink(p) or not os.path.isfile(p):
+            raise ConfigError(f"{name}: not a regular file")
+        files[name] = read_bytes(p)
+    return files
+
+
+def digest_of(files):
+    h = hashlib.sha256()
+    for name in sorted(files):
+        h.update(name.encode() + b"\0" + hashlib.sha256(files[name]).hexdigest().encode() + b"\n")
+    return h.hexdigest()
+
+
+def cmd_export(a):
+    """Everything a consumer uses, from one read of the bundle checked against the load task's result: mode (the
+    operator's, never the bundle's), status, the configuration clamped again with the operator's limits, the verify
+    script and the known CI failures. Exit 3 (nothing printed) when the bundle changed since it was loaded."""
+    op = read_operator(a.operator or DEFAULT_OPERATOR_FILES)
+    parts = (a.expect or "").split(":")
+    try:
+        files = read_bundle(a.dir)
+        ok = len(parts) == 3 and digest_of(files) == parts[1]
+        meta = json.loads(files.get("config.json", b"{}").decode("utf-8")) if ok else None
+    except (ConfigError, OSError, ValueError):
+        ok = False
+    if not ok or not isinstance(meta, dict):
+        print("factory configuration bundle changed since it was loaded", file=sys.stderr)
+        return 3
+    status = meta.get("status", "")
+    out = {"mode": op.get("FACTORY_CONFIG_MODE", "observe"), "status": status, "sha": meta.get("sha", ""),
+           "config": {}, "verify_script": None, "ci_known": ""}
+    if status in ("ok", "partial"):
+        cfg, _ = normalize(meta.get("config") or {}, op, meta.get("repo", ""))
+        out["config"] = cfg
+        if cfg.get("verify", {}).get("script") and "verify.sh" in files:
+            out["verify_script"] = files["verify.sh"].decode("utf-8", errors="replace")
+        kf = cfg.get("ci", {}).get("known_failures") or []
+        out["ci_known"] = "".join(f"{e['pattern']}\t{e['reason']}\n" for e in kf)
+    print(json.dumps(out, sort_keys=True, ensure_ascii=False))
+    return 0
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -747,10 +788,14 @@ def main(argv=None):
     s = sub.add_parser("labels")
     s.add_argument("dir")
     s.add_argument("--expect", required=True)
+    s = sub.add_parser("export")
+    s.add_argument("dir")
+    s.add_argument("--expect", required=True)
+    s.add_argument("--operator", action="append")
     a = p.parse_args(argv)
     if a.cmd == "load" and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", a.repo):
         p.error("--repo must be owner/repo")
-    return {"load": cmd_load, "validate": cmd_validate, "digest": cmd_digest, "get": cmd_get, "labels": cmd_labels}[a.cmd](a)
+    return {"load": cmd_load, "validate": cmd_validate, "digest": cmd_digest, "get": cmd_get, "labels": cmd_labels, "export": cmd_export}[a.cmd](a)
 
 
 if __name__ == "__main__":
