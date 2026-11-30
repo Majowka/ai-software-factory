@@ -23,3 +23,4 @@ configMapGenerator:
       - input.sh
       - sync.sh
       - conflict.sh
+      - resume.sh

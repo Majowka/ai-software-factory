@@ -401,6 +401,8 @@ source "$RDIR/mirror.sh"
 source "$RDIR/wake.sh"
 # input_tick: ai:queued / ai:triage / ai:backlog set by people (switch input)
 source "$RDIR/input.sh"
+# resume_tick: auto-resume after a transient failure (moved here from the dispatch container)
+source "$RDIR/resume.sh"
 # conflict_handle: conflicts of the factory's pull requests with their base (from mirror_tick)
 source "$RDIR/conflict.sh"
 # sync_tick: the project board "Fabryka" (switch sync)
@@ -446,6 +448,8 @@ while :; do
   quota_tick
   [ "$rc" = 0 ] || list_runs "$STATE/runs.jsonl"
   outcomes_tick
+  # Only after a complete tick: the closed tasks are known (fail-closed, as the dispatcher did)
+  [ "$rc" = 0 ] && resume_tick
   mirror_tick
   sync_tick
   date +%s > "$ALIVE_FILE"

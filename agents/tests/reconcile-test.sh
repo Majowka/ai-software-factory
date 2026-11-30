@@ -248,6 +248,11 @@ dispatch() { # OK_FILE content, switch lease, switch cancel
       TASK_OF_FILE="$w/d/task-of.txt" TASK_LEASE_SH="$repo_root/agents/reconcile/task-lease.sh" TL_DIR="$w/d/tl" \
       MODE_DIR="$w/d/mode" MODE_SH="$repo_root/agents/reconcile/mode.sh" ROUTING_ENV="$w/d/routing.env"
     cd "$w/d" && bash -c "source '$w/d/stub.sh'; $(sed "s#/tmp/#$w/d/tmp/#g; s#/var/run/secrets/kubernetes.io/serviceaccount#$w/sa#" "$w/dispatch.sh")" > "$w/d/out.log" 2>&1 ) || true
+  # The same pod's reconcile container resumes failed runs after a complete tick (resume.sh): only while reconcile works
+  [ $(( $(date +%s) - $1 )) -le 200 ] || return 0
+  ( export D="$w/d" NAMESPACE=ai-factory CLOSED_FILE="$w/d/closed.txt" TASK_OF_FILE="$w/d/task-of.txt" TL_DIR="$w/d/tl" \
+      MODE_DIR="$w/d/mode" STATE_DIR="$w/d/rstate" RS_DIR="$w/d/tmp" SA_DIR="$w/sa" RECONCILE_LIB=1 RUN_RESUME_MAX=2
+    cd "$w/d" && bash -c "source '$w/d/stub.sh'; source '$repo_root/agents/reconcile/reconcile.sh'; list_runs \"\$STATE/runs.jsonl\" && resume_tick" >> "$w/d/out.log" 2>&1 ) || true
 }
 printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=claude\nLLM_SLOTS_CLAUDE=3\n' > "$w/d/routing.env"
 cp -r "$w/d/leases" "$w/d/leases.orig"

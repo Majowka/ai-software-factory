@@ -19,7 +19,8 @@
 # Without it, runs stay pending: to start one by hand,
 #   kubectl -n <ns> patch pipelinerun <name> --type merge -p '{"spec":{"status":null}}'
 # Agent steps that talk to an LLM are capped per engine as well (llm-slot.sh, LLM_SLOTS_* in routing.env).
-# Auto-resume: every RESUME_EVERY rounds it reads the result `resume` of the report-failure TaskRuns. A failed run whose
+# Auto-resume (the reconcile container, agents/reconcile/resume.sh, after each complete tick): it reads the result
+# `resume` of the report-failure TaskRuns. A failed run whose
 # cause was transient (report-failure decides, see run-resume.sh in agent-config) is created again once its wait is over:
 # the same spec, waiting (FIFO like any other run), named <run>-resume<n> (n = 1, 2; the name makes it idempotent),
 # labelled ai-factory/resume-attempt=<n> and ai-factory/failure-class, annotated ai-factory/resume-of and
@@ -68,8 +69,6 @@ spec:
               value: "6"
             - name: POLL_SECONDS
               value: "10"
-            - name: RESUME_EVERY
-              value: "6"
             # OpenCode Go quota gate: every USAGE_POLL_SECONDS read the free usage endpoint (no model call) and keep the
             # Lease llm-block-opencode (annotation ai-factory/until, ISO time) that agent-run.sh reads before every
             # OpenCode task (its tasks go to Claude Code until then). Without the key the gate is left to agent-run.sh.
@@ -91,8 +90,6 @@ spec:
               value: /shared/task-of.txt
             - name: TASK_MAP_WAIT
               value: "180"
-            - name: RUN_RESUME_MAX
-              value: "2"
             - name: HOME
               value: /tmp
             - name: NAMESPACE
@@ -130,83 +127,7 @@ spec:
             source "${TASK_LEASE_SH:-/reconcile/task-lease.sh}"
             # mode NAME: live switches (ConfigMap reconcile-mode): cancel and lease, off | observe | enforce
             source "${MODE_SH:-/reconcile/mode.sh}"
-            # resume_runs: creates the resumed runs whose wait is over (see the header); needs /tmp/runs.jsonl of this round
-            resume_runs() {
-              local code run new attempt task seen
-              code="$(api GET "/apis/tekton.dev/v1/namespaces/${NAMESPACE}/taskruns?labelSelector=tekton.dev%2FpipelineTask%3Dreport-failure" /tmp/rf.json)"
-              if [ "$code" != 200 ]; then echo "could not list report-failure TaskRuns (HTTP $code)" >&2; return; fi
-              # Due resumes: run, new name, attempt, class, max
-              jq -r '.items[] | .metadata.labels["tekton.dev/pipelineRun"] as $run
-                | ([.status.results[]? | select(.name == "resume") | .value | (if type == "string" then (fromjson? // {}) else . end)] | first // {}) as $r
-                | select($run != null and ($r.after // "") != "" and ($r.attempt // 0) > 0 and ($r.after | fromdateiso8601) <= now)
-                | "\($run) \($run | sub("-resume[0-9]+$"; ""))-resume\($r.attempt) \($r.attempt) \($r.class // "transient") \($r.max // 0)"' \
-                /tmp/rf.json 2>/dev/null > /tmp/resume.txt
-              while read -r run new attempt class max; do
-                grep -qxF "$new" /tmp/resumed.txt 2>/dev/null && continue
-                # The issue / PR was closed after this run started (container reconcile): no resume
-                # (state unknown: not now, maybe later, so it is not marked as done)
-                closed="$(jq -rs --arg r "$run" --slurpfile c /tmp/closed.json '(map(select(.name == $r)) | first) as $o
-                    | if $o == null or $o.key == null or ($c[0][$o.key] // "") == "" then "open"
-                      elif $c[0][$o.key] == "unknown" then "unknown" elif $o.requested <= $c[0][$o.key] then "closed" else "open" end' /tmp/runs.jsonl)"
-                if [ "$closed" = closed ]; then
-                  echo "$(date -u +%FT%TZ) not resuming ${run}: its issue / pull request is closed"; echo "$new" >> /tmp/resumed.txt; continue
-                elif [ "$closed" = unknown ]; then
-                  echo "$(date -u +%FT%TZ) not resuming ${run} now: the state of its issue / pull request is unknown"; continue
-                fi
-                # Already there (created earlier), or superseded by a newer run of the same issue / PR
-                if jq -se --arg n "$new" 'any(.[]; .name == $n)' /tmp/runs.jsonl >/dev/null; then echo "$new" >> /tmp/resumed.txt; continue; fi
-                if jq -se --arg r "$run" '(map(select(.name == $r)) | first) as $o | $o != null and $o.key != null
-                    and any(.[]; .key == $o.key and .created > $o.created and .name != $o.name)' /tmp/runs.jsonl >/dev/null; then
-                  echo "$(date -u +%FT%TZ) not resuming ${run}: a newer run of the same issue / PR exists"; echo "$new" >> /tmp/resumed.txt; continue
-                fi
-                # The resume budget of the task, over all its runs
-                # (resumes made before the Lease existed count as well: the task's runs named *-resume<n>)
-                task="$(jq -rs --arg r "$run" 'map(select(.name == $r)) | first | .task // "" | if . == "?" then "" else . end' /tmp/runs.jsonl)"
-                took=""
-                if [ -n "$task" ] && [ "$lmode" != off ]; then
-                  seen="$(jq -s --arg t "$task" '[.[] | select(.task == $t and (.name | test("-resume[0-9]+$")))] | length' /tmp/runs.jsonl)"
-                  task_resume_take "$task" "${RUN_RESUME_MAX:-2}" "$seen" "$new"
-                  case $? in
-                    0) took=1 ;;
-                    1) if [ "$lmode" = enforce ]; then
-                         echo "$(date -u +%FT%TZ) not resuming ${run}: task ${task} used its ${RUN_RESUME_MAX:-2} resumes or its budget"
-                         echo "$new" >> /tmp/resumed.txt; continue
-                       fi
-                       echo "$(date -u +%FT%TZ) observe: task ${task} used its ${RUN_RESUME_MAX:-2} resumes, resuming ${run} anyway" ;;
-                    *) if [ "$lmode" = enforce ]; then
-                         echo "$(date -u +%FT%TZ) not resuming ${run} now: the Lease of task ${task} could not be written"; continue
-                       fi
-                       echo "$(date -u +%FT%TZ) observe: the Lease of task ${task} could not be written, resuming ${run} anyway" ;;
-                  esac
-                fi
-                code="$(api GET "${runs_path}/${run}" /tmp/orig.json)"
-                if [ "$code" != 200 ]; then
-                  echo "could not read ${run} to resume it (HTTP ${code})" >&2
-                  # Its counted resume is given back; the original run gone (404), the resume is done, but only once
-                  # that worked (otherwise the next round takes it again, which counts nothing new, and gives it back)
-                  gave=0
-                  if [ -n "$took" ]; then task_resume_give "$task" "$new"; [ $? = 1 ] && gave=1; fi
-                  [ "$code" = 404 ] && [ "$gave" = 0 ] && echo "$new" >> /tmp/resumed.txt
-                  continue
-                fi
-                jq -c --arg n "$new" --arg a "$attempt" --arg c "$class" --arg m "$max" '{apiVersion, kind,
-                  metadata: {name: $n,
-                    labels: ((.metadata.labels // {}) | with_entries(select(.key | startswith("tekton.dev/") | not))
-                      + {"ai-factory/resume-attempt": $a, "ai-factory/failure-class": $c}),
-                    annotations: ({"ai-factory/resume-of": .metadata.name, "ai-factory/resume-max": $m,
-                      "ai-factory/requested-at": (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp)}
-                      # The webhook delivery of the original request: webhook-replay must still see that it has a run
-                      + (if .metadata.annotations["ai-factory/delivery"] then {"ai-factory/delivery": .metadata.annotations["ai-factory/delivery"]} else {} end))},
-                  spec: (.spec | .status = "PipelineRunPending")}' /tmp/orig.json > /tmp/resume.json
-                code="$(api POST "${runs_path}" /tmp/created.json -H 'Content-Type: application/json' --data @/tmp/resume.json)"
-                case "$code" in
-                  201) echo "$(date -u +%FT%TZ) resumed ${run} as ${new} (resume ${attempt}/${max}, ${class})"; echo "$new" >> /tmp/resumed.txt ;;
-                  409) echo "$new" >> /tmp/resumed.txt ;;
-                  *) echo "could not create ${new} (HTTP ${code}): $(jq -r '.message // .' /tmp/created.json 2>/dev/null)" >&2
-                     [ -z "$took" ] || task_resume_give "$task" "$new" ;;
-                esac
-              done < /tmp/resume.txt
-            }
+            # Auto-resume runs in the reconcile container now (agents/reconcile/resume.sh, #63), after each complete tick
             # set_gate <engine> <until epoch, 0 = free> <reason>: Lease llm-block-<engine> through the shared writer
             # (agents/reconcile/llm-block.sh: one format, a block is never shortened, reconcile writes the same Lease).
             # Free (0): nothing is written, the block ends by itself at its until (the resetsAt it was closed with).
@@ -315,7 +236,6 @@ spec:
                   api PATCH "${runs_path}/${run}" /tmp/label.json -H 'Content-Type: application/merge-patch+json' \
                     --data "$(task_run_meta "$task")" > /dev/null
                 done
-              [ $((round % ${RESUME_EVERY:-6})) -ne 0 ] || resume_runs
               active="$(jq -s '[.[] | select((.pending | not) and (.done | not))] | length' /tmp/runs.jsonl)"
               # Used-up usage limits (Lease llm-block-<engine>, llm-slot.sh): a run is started (and its task taken) only when
               # its engines can work. The default engine blocked: its tasks go to LLM_QUOTA_FALLBACK, so at most
@@ -413,6 +333,9 @@ spec:
               value: /shared/closed-tasks.txt
             - name: TASK_OF_FILE
               value: /shared/task-of.txt
+            # Auto-resume (resume.sh): at most this many automatic resumes per task, over all its runs
+            - name: RUN_RESUME_MAX
+              value: "2"
             # Entering ai:needs-human assigns this person (mirror.sh) and the daily digest mentions them
             - name: NEEDS_HUMAN_ASSIGNEE
               value: kamcio2603
