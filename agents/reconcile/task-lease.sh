@@ -114,26 +114,31 @@ task_run_meta() {
 
 # task_leases_tidy LEASES RUNS: gives back the Leases whose run ended, or is gone for TASK_LEASE_MISSING_SECONDS (a
 # run missing from one listing only keeps its task), and deletes idle Leases. RUNS: the dispatcher's runs.jsonl
-# ({name, done, task}). The time a holder was first seen missing is kept in $TL_DIR/missing.txt. Prints what it did.
+# ({name, done, task}). The time a holder was first seen missing is kept in $TL_DIR/missing.txt. A Lease held longer
+# than TASK_LEASE_STALE_SECONDS (the pipeline timeout 3h15m + 15 min) is stale and given back whatever its run shows
+# (a run stuck past its timeout no longer blocks the task). Prints what it did.
 TASK_LEASE_MISSING_SECONDS="${TASK_LEASE_MISSING_SECONDS:-900}"
+TASK_LEASE_STALE_SECONDS="${TASK_LEASE_STALE_SECONDS:-12600}"
 task_leases_tidy() {
   local leases="$1" runs="$2" name key holder verb now since
   now="$(date +%s)"
   touch "$TL_DIR/missing.txt"; : > "$TL_DIR/missing.new"
   jq -rn --slurpfile l "$leases" --slurpfile r "$runs" --argjson now "$now" \
-    --argjson idle "$TASK_LEASE_IDLE_SECONDS" '
+    --argjson idle "$TASK_LEASE_IDLE_SECONDS" --argjson stale "$TASK_LEASE_STALE_SECONDS" '
     ($r | map({key: .name, value: .}) | from_entries) as $byname
     | ($r | map(select(.task != null) | .task) | unique) as $tasks
     | def ts: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
     $l[] | select(.key != "")
     | if .holder != "" then
         ($byname[.holder]) as $run
-        | if $run == null then "missing \(.name) \(.key) \(.holder)" elif $run.done then "release \(.name) \(.key) \(.holder)" else empty end
+        | if ($now - (.acquired | ts)) > $stale then "stale \(.name) \(.key) \(.holder)"
+          elif $run == null then "missing \(.name) \(.key) \(.holder)" elif $run.done then "release \(.name) \(.key) \(.holder)" else empty end
       elif (.key as $k | $tasks | index($k)) == null and ($now - (.renewed | ts)) > $idle then "delete \(.name) \(.key) -"
       else empty end' > "$TL_DIR/tidy.txt"
   while read -r verb name key holder; do
     case "$verb" in
       release) task_release "$key" "$holder" && echo "$(date -u +%FT%TZ) task ${key} free (${holder} ended)" ;;
+      stale) task_release "$key" "$holder" && echo "$(date -u +%FT%TZ) task ${key} free (${holder} held it past the pipeline timeout + 15 min)" ;;
       missing)
         since="$(awk -v h="$holder" '$1 == h {print $2}' "$TL_DIR/missing.txt")"; since="${since:-$now}"
         if [ $((now - since)) -ge "$TASK_LEASE_MISSING_SECONDS" ]; then

@@ -766,7 +766,8 @@ the task's Lease `task-<repo>-<nr>-<hash>` (`agents/reconcile/task-lease.sh`: cr
 `resourceVersion`, so a conflict means taken) with the run as `holderIdentity`, and gives it back when the run ended or
 is gone. A waiting run of a held task stays waiting: a comment on the issue, a review of its PR, a ci-fix or a resume
 never run next to another run of the same task. A holder whose run is missing from the listing keeps the task for
-`TASK_LEASE_MISSING_SECONDS` (15 min) before it is given back. Runs that were already active when the Leases came take theirs in the
+`TASK_LEASE_MISSING_SECONDS` (15 min) before it is given back, and a Lease held longer than the pipeline timeout + 15 min
+(`TASK_LEASE_STALE_SECONDS`, 3h30m) is given back whatever its run shows. Runs that were already active when the Leases came take theirs in the
 first round. The Lease also counts the task's automatic resumes (annotation `ai-factory/resumes`): at most
 `RUN_RESUME_MAX` (2) over all its runs, each resumed run counted once (annotation `ai-factory/resumed-runs`) and taken
 back when it could not be created. A Lease without a holder and without runs is deleted after a day

@@ -198,6 +198,8 @@ lease() { # task holder resumes
 }
 lease o/r#24 issue-agent-run-gone 0    # its run is gone for long -> given back
 lease o/r#32 issue-agent-run-gone2 0   # its run is missing for the first time -> kept (the grace period starts)
+lease o/r#35 issue-agent-run-act 0     # held for 4 h by a run that still looks active -> stale, given back
+jq --arg t "$(now_iso -14400)" '.spec.acquireTime = $t' "$(lf o/r#35)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#35)"
 lease o/r#26 "" 2                      # resumes used up
 lease o/r#27 "" 1                      # idle for two days, no run -> deleted (its resume count starts over)
 jq --arg t "$(now_iso -172800)" '.spec.renewTime = $t' "$(lf o/r#27)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#27)"
@@ -275,6 +277,8 @@ started pr-comment-agent-run-y && bad "PR run without a task started" || ok "lea
 started pr-comment-agent-run-z && [ "$(holder o/r#23)" = pr-comment-agent-run-z ] && ok "lease: a PR run whose task stays unknown is its own task" \
   || bad "PR run z: $(holder o/r#23)"
 [ "$(holder o/r#24)" = "" ] && ok "lease: the Lease of a run gone for long is given back" || bad "lease of a gone run: $(holder o/r#24)"
+[ "$(holder o/r#35)" = "" ] && grep -q "task o/r#35 free (issue-agent-run-act held it past the pipeline timeout" "$w/d/out.log" \
+  && ok "lease: a Lease held past the pipeline timeout + 15 min is given back" || bad "stale lease: $(holder o/r#35)"
 [ "$(holder o/r#32)" = issue-agent-run-gone2 ] && grep -q "^issue-agent-run-gone2 " "$w/d/tl/missing.txt" && ! grep -q "^issue-agent-run-gone " "$w/d/tl/missing.txt" \
   && ok "lease: a run missing for the first time keeps its task (grace period)" || bad "missing run: $(holder o/r#32) $(cat "$w/d/tl/missing.txt")"
 [ "$(holder o/r#25)" = issue-agent-run-act ] && ! started issue-comment-agent-run-aw \
