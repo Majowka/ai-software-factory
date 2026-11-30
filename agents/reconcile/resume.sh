@@ -40,7 +40,7 @@ resume_runs() {
   code="$(api GET "/apis/tekton.dev/v1/namespaces/${NAMESPACE}/taskruns?labelSelector=tekton.dev%2FpipelineTask%3Dreport-failure" ${RS_DIR}/rf.json)"
   if [ "$code" != 200 ]; then echo "could not list report-failure TaskRuns (HTTP $code)" >&2; return; fi
   # Due resumes: run, new name, attempt, class, max, not-before (epoch, 0 = none). An engine limit longer than
-  # RUN_RESUME_MAX_WAIT (too_long, class quota or rate-limit) is resumed at once as a waiting run with annotation
+  # RUN_RESUME_MAX_WAIT (too_long, class quota or rate-limit, with a known reset) is resumed at once as a waiting run with annotation
   # ai-factory/not-before = the end of the report + the provider's wait: the dispatcher starts it only after that (and only
   # when an engine is usable), the mirror shows it as ai:queued "czeka na limit do X" (I5), and run-pruner cannot lose it.
   jq -r '.items[] | .metadata.labels["tekton.dev/pipelineRun"] as $run
@@ -48,7 +48,8 @@ resume_runs() {
     | ((.status.completionTime // .metadata.creationTimestamp) | fromdateiso8601? // now) as $end
     | if $run != null and ($r.after // "") != "" and ($r.attempt // 0) > 0 and ($r.after | fromdateiso8601) <= now then
         "\($run) \($run | sub("-resume[0-9]+$"; ""))-resume\($r.attempt) \($r.attempt) \($r.class // "transient") \($r.max // 0) 0"
-      elif $run != null and ($r.too_long // false) and (($r.class // "") | IN("quota", "rate-limit")) and (($r.attempt // 0) < ($r.max // 0)) then
+      elif $run != null and ($r.too_long // false) and (($r.class // "") | IN("quota", "rate-limit")) and (($r.retry_after_s // 0) > 0)
+        and (($r.attempt // 0) < ($r.max // 0)) then
         "\($run) \($run | sub("-resume[0-9]+$"; ""))-resume\(($r.attempt // 0) + 1) \(($r.attempt // 0) + 1) \($r.class) \($r.max) \($end + ($r.retry_after_s // 0) | floor)"
       else empty end' \
     ${RS_DIR}/rf.json 2>/dev/null > ${RS_DIR}/resume.txt
