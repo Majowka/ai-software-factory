@@ -527,6 +527,8 @@ data:
       *)
         echo "Unknown engine '${engine}' for task ${task} (routing.env)" | tee -a "$log"; rc=2 ;;
     esac
+    # No fallback and the quota is used up: the task fails even when the engine exited with 0 after a short quota message
+    if [ -n "$nofb" ] && [ "$transient" = quota ] && [ "$rc" -eq 0 ]; then rc=75; fi
     [ "$rc" -eq 0 ] || echo "${engine} exited with ${rc} (timeout or error)" | tee -a "$log"
     [ -z "$transient" ] || echo "Transient failure (${transient}): the run may be resumed automatically" | tee -a "$log"
     if [ "$rc" -eq 124 ]; then run_note activity "${t_note}: hit its ${limit} time limit"

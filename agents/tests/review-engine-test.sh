@@ -18,7 +18,7 @@ long() { head -c 600 /dev/zero | tr '\0' x; }
 stub() { printf '#!/usr/bin/env bash\necho "$0" >> "%s/calls"\n%s\n' "$w" "$2" > "$w/bin/$1"; chmod +x "$w/bin/$1"; }
 run() { # <env assignments...>: runs the review task, leaves rc in $rc and the calls in $w/calls
   : > "$w/calls"; : > "$w/workspace/out/agent-tasks.jsonl"; : > "$w/log"; rc=0
-  (cd "$w/repo" && env PATH="$w/bin:$PATH" HOME="$w/home" "$@" bash "$w/agent-run.sh" review 60 "$w/log" prompt > /dev/null 2>&1) || rc=$?
+  (cd "$w/repo" && env PATH="$w/bin:$PATH" HOME="$w/home" CLAUDE_CODE_OAUTH_TOKEN= AGENT_NO_FALLBACK= AGENT_ENGINE_FIXED= "$@" bash "$w/agent-run.sh" review 60 "$w/log" prompt > /dev/null 2>&1) || rc=$?
 }
 called() { grep -q "/$1\$" "$w/calls"; }
 
@@ -33,6 +33,12 @@ stub opencode 'echo "Error: weekly usage limit reached. It will reset in 3 hours
 run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
 [ "$rc" != 0 ] && called opencode && ! called claude || fail "opencode quota must not fall back to claude (rc $rc): $(cat "$w/calls")"
 ok "opencode quota: no fallback to claude, the task fails"
+# a short quota message with exit 0 counts as a failure too
+stub opencode 'echo "usage limit reached. It will reset in 3 hours"'
+run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
+[ "$rc" != 0 ] && ! called claude || fail "quota message with exit 0 must fail without fallback (rc $rc)"
+ok "opencode quota message with exit 0: the task fails"
+stub opencode 'echo "Error: weekly usage limit reached. It will reset in 3 hours"; exit 1'
 # the same without the no-fallback flag still falls back (other pipelines)
 run AGENT_ENGINE_FIXED=opencode CLAUDE_CODE_OAUTH_TOKEN=t
 called claude || fail "without AGENT_NO_FALLBACK the quota fallback is gone"
