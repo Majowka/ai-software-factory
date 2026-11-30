@@ -52,7 +52,7 @@ mirror_fetch() {
     200)
       jq -c --arg sha "$(mirror_issue_sha "$STATE/m.json" 2>/dev/null)" '{node_id, state, state_reason: (.state_reason // null),
         merged: (.merged // (.pull_request.merged_at != null)), auto_merge: (.auto_merge != null), labels: [.labels[]?.name],
-        is_pr: (.pull_request != null or .head != null), head_repo: (.head.repo.full_name // null),
+        is_pr: (.pull_request != null or .head != null), head_repo: (.head.repo.full_name // null), head_sha: (.head.sha // null),
         assignees: [.assignees[]?.login], sha: (if .pull_request == null and .head == null then $sha else null end)}' "$STATE/m.json" > "$base.json" 2>/dev/null || return
       header "$STATE/m.headers" etag > "$base.etag"; echo "$base.json" ;;
     304) [ -s "$base.json" ] && echo "$base.json" ;;
@@ -90,8 +90,35 @@ mirror_want() {
       elif ($o.status // "") == "failed" then out("ai:needs-human"; "błąd\(if ($o.failure_class // "") != "" then ": \($o.failure_class)" else "" end)")
       elif ($o.status // "") == "cancelled" then out("ai:needs-human"; "run anulowany")
       elif $f.pr != null and $f.pr.auto_merge then out("ai:merge"; "")
+      # A person turned auto-merge on: decided. Otherwise a run that left the task to a person (CI, bloker recenzji,
+      # konflikt, budżet) or a gate check waiting for one (Maintainer Gate) on the open pull request
+      elif ($o.needs_human // "") != "" then out("ai:needs-human"; $o.needs_human)
+      elif ($f.gate // "") != "" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; $f.gate)
       elif $f.pr != null and $f.pr.state == "open" then out("ai:review"; "")
       else empty end' <<<"$1"
+}
+
+# mirror_gate PR_KEY REPO HEAD_SHA: the name of a check of MIRROR_GATE_CHECKS ("Maintainer Gate"; several separated by
+# commas) that waits for a person on the head commit of the pull request (check run waiting, or completed as action
+# required / failed; one still running counts as nothing yet); empty when none does or on an error. Conditional requests (304 is free), cached per commit.
+mirror_gate() {
+  local repo="$2" sha="$3" name base code etag
+  [ -n "$sha" ] && [ -n "${MIRROR_GATE_CHECKS-Maintainer Gate}" ] || return 0
+  while IFS= read -r name; do
+    name="$(sed 's/^ *//; s/ *$//' <<<"$name")"; [ -n "$name" ] || continue
+    base="$MCACHE/$(printf '%s' "${repo}_gate_${sha}_${name}" | tr '/ ' '__')"
+    etag="$(cat "$base.etag" 2>/dev/null)"
+    code="$(gapi_get "repos/${repo}/commits/${sha}/check-runs?check_name=$(jq -rn --arg n "$name" '$n | @uri')" "$etag" "$STATE/g.json" "$STATE/g.headers")"
+    case "$code" in
+      200) jq -c '[.check_runs[]? | {status, conclusion}]' "$STATE/g.json" > "$base.json" 2>/dev/null; header "$STATE/g.headers" etag > "$base.etag" ;;
+      304) ;;
+      403|429) backoff "$STATE/g.headers"; return 0 ;;
+      *) continue ;;
+    esac
+    if jq -e 'any(.[]; .status == "waiting" or (.status == "completed" and (.conclusion | IN("action_required", "failure"))))' "$base.json" >/dev/null 2>&1; then
+      echo "$name"; return 0
+    fi
+  done < <(tr ',' '\n' <<<"${MIRROR_GATE_CHECKS-Maintainer Gate}")
 }
 
 # mirror_quota_until: epoch until which new runs wait for an engine (the default engine's usage limit used up and no
@@ -189,7 +216,7 @@ mirror_tasks() {
 
 # mirror_tick: one round (switch mirror observe or enforce)
 mirror_tick() {
-  local m now quota line task repo number facts want label reason f issue_json pr_json pr labels cur n=0 adopted=0 \
+  local m now quota line task repo number facts want label reason f issue_json pr_json pr labels cur n=0 adopted=0 gate \
     targets mutations ids ok
   m="$(mode mirror)"; [ "$m" = off ] && return 0
   [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && return 1
@@ -223,10 +250,12 @@ mirror_tick() {
         f="$(mirror_fetch pulls "${pr%#*}" "${pr##*#}")"; [ -n "$f" ] && pr_json="$(jq -c --arg k "$pr" '. + {key: $k}' "$f")"
       done
     fi
-    facts="$(jq -cn --slurpfile i "$issue_json" --argjson p "$pr_json" --argjson t "$line" --argjson q "${quota:-0}" --argjson now "$now" \
+    gate=""
+    [ "$pr_json" != null ] && [ "$(jq -r '.state' <<<"$pr_json")" = open ] && gate="$(mirror_gate "$(jq -r '.key // empty' <<<"$pr_json")" "$repo" "$(jq -r '.head_sha // empty' <<<"$pr_json")")"
+    facts="$(jq -cn --slurpfile i "$issue_json" --argjson p "$pr_json" --argjson t "$line" --argjson q "${quota:-0}" --argjson now "$now" --arg gate "$gate" \
       '{issue: ($i[0] + (if $i[0].is_pr then {merged: ($p.merged // false)} else {} end)),
         pr: $p, active: $t.active, pending: $t.pending, quota_until: $q, now: $now, outcome: $t.outcome,
-        human: (if $t.human_done then null else $t.human end), accepted: ($t.accepted // "")}')"
+        human: (if $t.human_done then null else $t.human end), accepted: ($t.accepted // ""), gate: $gate}')"
     want="$(mirror_want "$facts")"
     [ -n "$want" ] || continue
     label="${want%%$'\t'*}"; reason="${want#*$'\t'}"

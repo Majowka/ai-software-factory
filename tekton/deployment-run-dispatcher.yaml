@@ -169,7 +169,7 @@ spec:
                   case $? in
                     0) took=1 ;;
                     1) if [ "$lmode" = enforce ]; then
-                         echo "$(date -u +%FT%TZ) not resuming ${run}: task ${task} used its ${RUN_RESUME_MAX:-2} resumes"
+                         echo "$(date -u +%FT%TZ) not resuming ${run}: task ${task} used its ${RUN_RESUME_MAX:-2} resumes or its budget"
                          echo "$new" >> /tmp/resumed.txt; continue
                        fi
                        echo "$(date -u +%FT%TZ) observe: task ${task} used its ${RUN_RESUME_MAX:-2} resumes, resuming ${run} anyway" ;;
@@ -368,7 +368,9 @@ spec:
                   echo "could not delete ${run} (HTTP ${code}): $(jq -r '.message // .' /tmp/delete.json 2>/dev/null)" >&2
                 fi
               done < /tmp/plan.txt
-              sed -n 's/^start //p' /tmp/plan.txt > /tmp/waiting.txt
+              # Runs of pull requests (fix, ci-fix, review: work already claimed) take the free slots before new claims,
+              # each group oldest first
+              { sed -n 's/^start \(pr-\)/\1/p' /tmp/plan.txt; sed -n '/^start pr-/d; s/^start //p' /tmp/plan.txt; } > /tmp/waiting.txt
               state="active ${active}/${MAX_ACTIVE}, waiting ${waiting} (${held} held behind a run of the same task)"
               [ "$state" = "$last" ] || { echo "$(date -u +%FT%TZ) ${state}"; last="$state"; }
               free=$((MAX_ACTIVE - active))

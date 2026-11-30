@@ -332,7 +332,10 @@ started issue-agent-run-v && started issue-comment-agent-run-w && grep -q "obser
   && ok "observe: a second run of a held task still starts (logged)" || bad "observe start: $(grep -E 'run-w|run-v' "$w/d/out.log")"
 [ "$(jq -r '.metadata.annotations["ai-factory/task"]' "$w/d/patch-issue-comment-agent-run-w.json" 2>/dev/null)" = "o/r#20" ] \
   && ok "observe: a run started without the Lease is still marked with its task" || bad "observe meta: $(cat "$w/d/patch-issue-comment-agent-run-w.json" 2>/dev/null)"
-[ "$(holder o/r#20)" = issue-agent-run-v ] && ok "observe: the task Lease is still taken" || bad "observe lease: $(holder o/r#20)"
+# (the PR run of the task starts first: runs of pull requests take the free slots before new claims)
+[ "$(holder o/r#20)" = pr-comment-agent-run-x ] && ok "observe: the task Lease is still taken" || bad "observe lease: $(holder o/r#20)"
+grep -n "started pr-comment-agent-run-x\|started issue-agent-run-r" "$w/d/out.log" | head -n 1 | grep -q pr-comment-agent-run-x \
+  && ok "dispatcher: a run of a pull request takes a free slot before an older new claim" || bad "PR priority: $(grep started "$w/d/out.log")"
 grep -q "observe: task o/r#26 used its 2 resumes, resuming issue-agent-run-bb anyway" "$w/d/out.log" \
   && ok "observe: a resume over the budget is logged, not refused" || bad "observe resume: $(grep bb "$w/d/out.log")"
 grep -q "jq: error" "$w/d/out.log" && bad "jq error in observe: $(grep 'jq: error' "$w/d/out.log")" || ok "observe: no jq error"
@@ -659,6 +662,42 @@ NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 mirror_digest "$w/dg.js
 [ "$(grep -c 'post repos/o/r/issues/1/comments' "$w/gh.log")" = 1 ] && grep -q '@kamcio2603 Do mnie.*- o/r#97: błąd: quota\\n- o/r#99: pytania' "$w/gh.log" \
   && ! grep -q 'o/r#98' "$w/gh.log" && grep -q 'digest-date' "$w/k8s.log" \
   && ok "digest: once a day, the tasks in ai:needs-human with their reason" || bad "digest: $(cat "$w/gh.log") $(cat "$w/k8s.log")"
+
+# ------------------------------------------------------------------------------------------- #63: why a person must act
+while IFS=';' read -r facts expect name; do
+  [ -n "$facts" ] || continue
+  got="$(want "$facts")"
+  [ "$got" = "$expect" ] && ok "mirror rule: $name" || bad "mirror rule $name: got '$got', want '$expect'"
+done <<EOF2
+{outcome: {status: "succeeded", skipped: true, needs_human: "CI"}, pr: {state: "open", merged: false, auto_merge: false}};ai:needs-human|CI;ci-fix attempts used up -> needs-human CI
+{outcome: {status: "succeeded", needs_human: "bloker recenzji"}, pr: {state: "open", merged: false, auto_merge: false}};ai:needs-human|bloker recenzji;review blocker after the fix rounds -> needs-human
+{outcome: {status: "succeeded", needs_human: "bloker recenzji"}, pr: {state: "open", merged: false, auto_merge: true}};ai:merge|;a person turned auto-merge on -> merge
+{outcome: {status: "succeeded", needs_human: "budżet"}};ai:needs-human|budżet;over budget -> needs-human budżet
+{outcome: {status: "succeeded"}, pr: {state: "open", merged: false, auto_merge: false}, gate: "Maintainer Gate"};ai:needs-human|Maintainer Gate;a gate check waits for a person -> needs-human
+{outcome: {status: "succeeded"}, pr: {state: "closed", merged: true, auto_merge: false}, gate: "Maintainer Gate"};ai:done|;merged wins over a gate
+EOF2
+# mirror_gate: check runs of the head commit
+gapi_get() { echo "get $1" >> "$w/gh.log"; printf 'HTTP/2 200\r\nETag: "g"\r\n\r\n' > "$4"
+  case "$1" in *commits/s1/*) echo '{"check_runs":[{"status":"completed","conclusion":"action_required"}]}' > "$3" ;;
+    *commits/s2/*) echo '{"check_runs":[{"status":"in_progress","conclusion":null}]}' > "$3" ;;
+    *) echo '{"check_runs":[]}' > "$3" ;; esac; echo 200; }
+[ "$(mirror_gate x o/r s1)" = "Maintainer Gate" ] && [ -z "$(mirror_gate x o/r s2)" ] && [ -z "$(mirror_gate x o/r s3)" ] \
+  && grep -q 'get repos/o/r/commits/s1/check-runs?check_name=Maintainer%20Gate' "$w/gh.log" \
+  && ok "mirror_gate: a Maintainer Gate waiting for approval counts, a running or missing one does not" || bad "mirror_gate: $(cat "$w/gh.log")"
+# Budget per task: counted once per run, over it -> needs_human budżet and budget-over
+bud() { jq -c --arg o "$1" --argjson use "$2" --arg run "$3" --argjson maxp 3 --argjson maxs 7200 "$budget_jq" <<<"$4"; }
+l0='{"metadata":{"annotations":{}}}'
+l1="$(bud '{"status":"succeeded"}' '{"plans":2,"secs":3000}' r1 "$l0")"
+l2="$(bud '{"status":"succeeded"}' '{"plans":2,"secs":3000}' r1 "$l1")"
+l3="$(bud '{"status":"failed"}' '{"plans":2,"secs":100}' r2 "$l2")"
+[ "$(jq -r '.metadata.annotations["ai-factory/budget"] | fromjson | "\(.plans) \(.secs)"' <<<"$l2")" = "2 3000" ] \
+  && [ "$(jq -r '.metadata.annotations["ai-factory/budget-over"]' <<<"$l2")" = false ] \
+  && [ "$(jq -r '.metadata.annotations["ai-factory/budget-over"]' <<<"$l3")" = true ] \
+  && [ "$(jq -r '.metadata.annotations["ai-factory/outcome"] | fromjson | .needs_human' <<<"$l3")" = "budżet" ] \
+  && ok "budget: a run is counted once, the 4th opus plan puts the task over (needs-human budżet)" || bad "budget: $l2 $l3"
+TASK_BUDGETS="o/r=1:60 x/y=5:9" ; [ "$(task_budget o/r#1 1) $(task_budget o/r#1 2) $(task_budget q/q#1 1)" = "1 60 3" ] \
+  && ok "budget: per repository (TASK_BUDGETS), else the defaults" || bad "task_budget: $(task_budget o/r#1 1) $(task_budget o/r#1 2) $(task_budget q/q#1 1)"
+unset TASK_BUDGETS
 
 # input_tick: labeled deliveries from the wake log
 python3 -c 'import json,sys,yaml; [print(json.dumps(yaml.safe_load(open(f)))) for f in sys.argv[1:]]' \

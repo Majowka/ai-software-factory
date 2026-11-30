@@ -1455,6 +1455,8 @@ data:
         if [ "$ROUND" -le "$AUTO_REVIEW_FIX_ROUNDS" ]; then GATE=fix; else GATE=hold; fi
       fi
       echo "Independent review: ${BLOCKING} blocking remark(s) (${AUTO_REVIEW_BLOCKING}), gate ${GATE}"
+      # Auto-merge stays off and no fix round is left: the task waits for a person (label ai:needs-human, Powód)
+      [ "$GATE" = hold ] && { echo "bloker recenzji" > "${REVIEW_GATE_OUT:-/workspace/out}/needs-human"; } 2>/dev/null || true
     fi
     gate_text() {
       case "$GATE" in

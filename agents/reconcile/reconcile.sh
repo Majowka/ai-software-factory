@@ -298,6 +298,27 @@ TL_DIR="${TL_DIR:-$STATE/task-lease}"
 source "$RDIR/task-lease.sh"
 OUTCOMES_PER_TICK="${OUTCOMES_PER_TICK:-20}"
 
+# task_budget TASK FIELD: the budget of a task's repository, field 1 opus plans, field 2 Claude seconds (TASK_BUDGETS
+# "<repo>=<plans>:<seconds> ...", else TASK_MAX_OPUS_PLANS 3 and TASK_MAX_CLAUDE_SECONDS 7200)
+task_budget() {
+  local v
+  v="$(tr ' ' '\n' <<<"${TASK_BUDGETS:-}" | awk -F= -v r="${1%#*}" '$1 == r { print $2 }' | tail -n1)"
+  if [ -n "$v" ]; then cut -d: -f"$2" <<<"$v" | grep -E '^[0-9]+$' || echo 0; return; fi
+  if [ "$2" = 1 ]; then echo "${TASK_MAX_OPUS_PLANS:-3}"; else echo "${TASK_MAX_CLAUDE_SECONDS:-7200}"; fi
+}
+# The outcome and the budget of a task Lease, in one write: ai-factory/budget {plans, secs, runs: [counted runs]},
+# ai-factory/budget-over "true" once over it (the dispatcher resumes nothing then), and the outcome (needs_human
+# "budżet" when over)
+budget_jq='((.metadata.annotations["ai-factory/budget"] // "{}") | fromjson? // {}) as $b
+  | (($b.runs // []) | index($run) != null) as $seen
+  | ($b | .plans = ((.plans // 0) + (if $seen then 0 else $use.plans end)) | .secs = ((.secs // 0) + (if $seen then 0 else $use.secs end))
+      | .runs = (((.runs // []) + (if $seen then [] else [$run] end)) | .[-30:])) as $nb
+  | ($nb.plans > $maxp or $nb.secs > $maxs) as $over
+  | .metadata.annotations["ai-factory/budget"] = ($nb | tojson)
+  | .metadata.annotations["ai-factory/budget-over"] = (if $over then "true" else "false" end)
+  | .metadata.annotations["ai-factory/outcome"] = (if $over and (($o | fromjson).needs_human // "") == ""
+      then ($o | fromjson | .needs_human = "budżet" | tojson) else $o end)'
+
 # outcomes_tick: the outcome of every finished run (status, pull request, questions, failure class, resume) goes to the
 # Lease of its task (annotation ai-factory/outcome, unless the switch lease is off), then the run is marked
 # ai-factory/reconciled; run-pruner deletes a run only after that. At most OUTCOMES_PER_TICK runs a tick, oldest first.
@@ -318,12 +339,21 @@ outcomes_tick() {
         + (if $s.questions then {questions: true} else {} end)
         + (if $s.skipped then {skipped: true} else {} end)
         + (if $s.verify_failed then {verify_failed: true} else {} end)
+        + (if ($s.needs_human // "") != "" then {needs_human: $s.needs_human} else {} end)
         + (if ($f.class // "") != "" then {failure_class: $f.class} else {} end)
         + (if ($f.after // "") != "" then {resume_after: $f.after, resume_attempt: $f.attempt} else {} end)' "$STATE/taskruns.json" 2>/dev/null)"
     [ -n "$outcome" ] || { echo "could not read the outcome of ${name}" >&2; continue; }
     if [ -n "$key" ] && [ "$(mode lease)" != off ]; then
       task="$(awk -v k="$key" '$1 == k { print $2 }' "$TASK_OF_FILE" 2>/dev/null)"; task="${task:-$key}"
-      if ! tl_write "$task" '.metadata.annotations["ai-factory/outcome"] = $o' --arg o "$outcome"; then
+      # The task's budget (counted once per run): opus plans and Claude seconds; over it the task waits for a person
+      if ! tl_write "$task" "$budget_jq" --arg o "$outcome" --argjson use "$(jq -c '
+          def result($task; $res): [.items[] | select(.metadata.labels["tekton.dev/pipelineTask"] == $task)
+            | .status.results[]? | select(.name == $res) | .value | (if type == "string" then (fromjson? // {}) else . end)] | first // {};
+          (result("record-run"; "summary").agents // []) as $a
+          | {plans: [$a[] | select(.task == "plan" and any(.ran[]?; test("^claude .*opus"; "i")))] | length,
+             secs: ([$a[] | select(any(.ran[]?; startswith("claude ") and (test("usage threshold") | not))) | .s // 0] | add // 0)}' \
+          "$STATE/taskruns.json" 2>/dev/null || echo '{"plans":0,"secs":0}')" --arg run "$name" \
+          --argjson maxp "$(task_budget "$task" 1)" --argjson maxs "$(task_budget "$task" 2)"; then
         echo "could not write the outcome of ${name} to the Lease of ${task}: next tick" >&2; continue
       fi
     fi
