@@ -1,0 +1,12 @@
+# Builds the reconcile ConfigMap (container `reconcile` of Deployment run-dispatcher in tekton/: stops the runs of
+# closed issues and merged / closed pull requests). No name hash: the Deployment mounts it as a volume and the script
+# restarts itself when it changes.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: agents
+generatorOptions:
+  disableNameSuffixHash: true
+configMapGenerator:
+  - name: reconcile
+    files:
+      - reconcile.sh

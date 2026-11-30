@@ -15,6 +15,11 @@
 # labelled ai-factory/resume-attempt=<n> and ai-factory/failure-class, annotated ai-factory/resume-of and
 # ai-factory/resume-max. It is not created when a newer run of the same issue / PR exists (a person asked again).
 # The new run is started from the next round on, by the rules above.
+# Closed tasks: the container `reconcile` (agents/reconcile/reconcile.sh, ConfigMap reconcile) reads the state of every
+# issue / PR with a run on GitHub every RECONCILE_SECONDS, deletes the waiting and cancels the active runs of a closed
+# issue or a merged / closed pull request, and writes those tasks to CLOSED_FILE ("<repo>#<nr> <closed_at>", volume
+# shared). The dispatcher starts no waiting run and resumes no failed run of such a task that was created before it was
+# closed (`@ai` on a closed issue still works).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -49,12 +54,17 @@ spec:
               value: "10"
             - name: RESUME_EVERY
               value: "6"
+            - name: CLOSED_FILE
+              value: /shared/closed-tasks.txt
             - name: HOME
               value: /tmp
             - name: NAMESPACE
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+          volumeMounts:
+            - name: shared
+              mountPath: /shared
           command: [bash, -c]
           args:
           - |
@@ -83,6 +93,11 @@ spec:
                 /tmp/rf.json 2>/dev/null > /tmp/resume.txt
               while read -r run new attempt class max; do
                 grep -qxF "$new" /tmp/resumed.txt 2>/dev/null && continue
+                # The issue / PR was closed after this run started (container reconcile): no resume
+                if jq -se --arg r "$run" --slurpfile c /tmp/closed.json '(map(select(.name == $r)) | first) as $o
+                    | $o != null and $o.key != null and ($c[0][$o.key] // "") != "" and $o.created < $c[0][$o.key]' /tmp/runs.jsonl >/dev/null; then
+                  echo "$(date -u +%FT%TZ) not resuming ${run}: its issue / pull request is closed"; echo "$new" >> /tmp/resumed.txt; continue
+                fi
                 # Already there (created earlier), or superseded by a newer run of the same issue / PR
                 if jq -se --arg n "$new" 'any(.[]; .name == $n)' /tmp/runs.jsonl >/dev/null; then echo "$new" >> /tmp/resumed.txt; continue; fi
                 if jq -se --arg r "$run" '(map(select(.name == $r)) | first) as $o | $o != null and $o.key != null
@@ -137,13 +152,18 @@ spec:
                 [ -n "$cont" ] || break
               done
               [ "$ok" = 1 ] || continue
+              # Closed tasks ({"<repo>#<nr>": closed_at}) from the container reconcile
+              { cat "$CLOSED_FILE" 2>/dev/null || true; } | jq -Rn '[inputs | split(" ") | select(length == 2) | {key: .[0], value: .[1]}] | from_entries' \
+                > /tmp/closed.json 2>/dev/null || echo '{}' > /tmp/closed.json
               [ $((round % ${RESUME_EVERY:-6})) -ne 0 ] || resume_runs
               active="$(jq -s '[.[] | select((.pending | not) and (.done | not))] | length' /tmp/runs.jsonl)"
               # Oldest first: a run without a PR is a candidate; a PR run is folded into an older waiting run of the same PR,
               # or held while its PR has an active run (or an older candidate in this round)
-              jq -rs '
+              jq -rs --slurpfile closed /tmp/closed.json '
                 ([.[] | select((.pending | not) and (.done | not) and .pr != null) | {key: .pr, value: true}] | from_entries) as $busy
-                | [.[] | select(.pending and (.done | not))] | sort_by(.created, .name)
+                # A run of a task closed after it was created is not started (reconcile deletes it)
+                | [.[] | select(.pending and (.done | not))
+                    | select(.key == null or ($closed[0][.key] // "") == "" or .created >= $closed[0][.key])] | sort_by(.created, .name)
                 | reduce .[] as $r ({seen: {}, busy: $busy, out: []};
                     if $r.pr == null then .out += ["start \($r.name)"]
                     elif .seen["\($r.pr) \($r.fold)"] then .out += ["fold \($r.name) \(.seen["\($r.pr) \($r.fold)"])"]
@@ -176,3 +196,58 @@ spec:
                 fi
               done < /tmp/waiting.txt
             done
+        # Stops the runs of closed issues and merged / closed pull requests (see the header). Holds the GitHub App key,
+        # like run-status; reads only issue state.
+        - name: reconcile
+          image: ghcr.io/majowka/factory-agent:latest
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          env:
+            - name: RECONCILE_SECONDS
+              value: "60"
+            - name: CLOSED_FILE
+              value: /shared/closed-tasks.txt
+            - name: HOME
+              value: /tmp
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: GITHUB_APP_ID
+              valueFrom:
+                secretKeyRef:
+                  name: github-app
+                  key: app-id
+            - name: GITHUB_APP_INSTALLATION_ID
+              valueFrom:
+                secretKeyRef:
+                  name: github-app
+                  key: installation-id
+            - name: GITHUB_APP_PRIVATE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: github-app
+                  key: private-key.pem
+          command: [bash, /reconcile/reconcile.sh]
+          volumeMounts:
+            - name: shared
+              mountPath: /shared
+            - name: reconcile
+              mountPath: /reconcile
+              readOnly: true
+            - name: config
+              mountPath: /config
+              readOnly: true
+      volumes:
+        - name: shared
+          emptyDir: {}
+        - name: reconcile
+          configMap:
+            name: reconcile
+        - name: config
+          configMap:
+            name: agent-config

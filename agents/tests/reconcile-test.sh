@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# Test of the runs of closed issues / pull requests: agents/reconcile/reconcile.sh (container reconcile of
+# run-dispatcher) with stubbed Kubernetes and GitHub APIs, and the dispatch loop of tekton/deployment-run-dispatcher.yaml
+# (no start, no resume of a closed task) with a stubbed curl. Needs jq and python3 (to read the YAML).
+set -euo pipefail
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
+fail=0
+ok() { echo "ok   $*"; }
+bad() { echo "FAIL $*"; fail=1; }
+
+run() { # name key created pending done failed [status]: one PipelineRun as the API gives it
+  local repo="${2%#*}" nr="${2##*#}" param=issue
+  case "$1" in pr-*) param=pr-number ;; esac
+  jq -cn --arg n "$1" --arg repo "$repo" --arg nr "$nr" --arg p "$param" --arg c "$3" --arg pend "$4" --arg d "$5" --arg f "$6" \
+    --arg st "${7:-}" '{metadata: {name: $n, creationTimestamp: $c},
+      spec: ({pipelineRef: {name: ($n | sub("-run-.*$"; ""))}, params: [{name: "repo-full-name", value: $repo}, {name: $p, value: $nr}]}
+        + (if $pend == "true" then {status: "PipelineRunPending"} elif $st != "" then {status: $st} else {} end)),
+      status: (if $d != "" then {completionTime: $d, conditions: [{type: "Succeeded", status: (if $f == "true" then "False" else "True" end)}]}
+        else {} end)}'
+}
+now_iso() { date -u -d "@$(( $(date +%s) + $1 ))" +%FT%TZ; }
+
+# ---------------------------------------------------------------------------------------------------- reconcile.sh
+export STATE_DIR="$w/state" CLOSED_FILE="$w/closed-tasks.txt" RECONCILE_LIB=1 NAMESPACE=ai-factory
+source "$repo_root/agents/reconcile/reconcile.sh"
+set +e
+T0="$(now_iso -7200)"; T1="$(now_iso -3600)"; T2="$(now_iso -600)"; T3="$(now_iso -300)"
+{
+  run issue-agent-run-a  o/r#1 "$T1" true  "" ""         # waiting, issue 1 closed at T2 -> deleted
+  run issue-agent-run-b  o/r#2 "$T1" false "" ""         # active, issue 2 closed -> cancelled (finally tasks still run)
+  run pr-comment-agent-run-c o/r#3 "$T1" false "" ""     # active, PR 3 open -> untouched
+  run issue-comment-agent-run-d o/r#4 "$T3" true "" ""   # waiting, created after issue 4 was closed (`@ai` on a closed issue)
+  run issue-agent-run-e  o/r#5 "$T1" false "$T3" true    # failed recently, issue 5 closed -> in the closed file
+  run issue-agent-run-f  o/r#6 "$T1" false "" ""         # active, GitHub answers 502 -> left alone
+  run issue-agent-run-g  o/r#7 "$T0" false "$T0" false   # succeeded long ago -> not asked at all
+  run pr-comment-agent-run-h o/r#8 "$T1" false "" "" CancelledRunFinally # already cancelling -> no second PATCH
+} | jq -s '{items: ., metadata: {}}' > "$w/runs.json"
+
+kapi() { # METHOD PATH OUT [args]
+  echo "$1 $2 $*" >> "$w/k8s.log"
+  case "$1" in
+    GET) cp "$w/runs.json" "$3"; echo 200 ;;
+    DELETE|PATCH) echo '{}' > "$3"; echo 200 ;;
+  esac
+}
+declare -A gh_state=([1]="closed $T2" [2]="closed $T2" [3]=open [4]="closed $T2" [5]="closed $T2" [6]=error [8]="closed $T2")
+gapi_issue() { # REPO NUMBER ETAG OUT HEADERS
+  echo "$1#$2 etag=${3}" >> "$w/gh.log"
+  local s="${gh_state[$2]:-open}"
+  [ "$s" = error ] && { echo 502; return; }
+  [ -n "$3" ] && [ "$3" = "\"e$2-${s// /}\"" ] && { echo 304; return; }
+  printf 'HTTP/2 200\r\nETag: "e%s-%s"\r\n\r\n' "$2" "${s// /}" > "$5"
+  if [ "${s%% *}" = closed ]; then jq -cn --arg c "${s#closed }" '{state: "closed", closed_at: $c}' > "$4"
+  else echo '{"state":"open","closed_at":null}' > "$4"; fi
+  echo 200
+}
+gh_token() { token=x; }
+
+reconcile_tick
+grep -q "^DELETE .*/pipelineruns/issue-agent-run-a " "$w/k8s.log" && ok "a waiting run of a closed issue is deleted" || bad "waiting run not deleted"
+grep -q "^PATCH .*/pipelineruns/issue-agent-run-b .*CancelledRunFinally" "$w/k8s.log" && ok "an active run of a closed issue is cancelled, finally tasks still run" \
+  || bad "active run not cancelled with CancelledRunFinally"
+grep -q "pr-comment-agent-run-c" "$w/k8s.log" && bad "run of an open PR touched" || ok "a run of an open pull request is untouched"
+grep -q "issue-comment-agent-run-d" "$w/k8s.log" && bad "run asked on a closed issue touched" || ok "a run asked for after the issue was closed is untouched"
+grep -q "issue-agent-run-f" "$w/k8s.log" && bad "run touched on a GitHub error" || ok "a GitHub error changes nothing for that task"
+grep -q "pr-comment-agent-run-h" "$w/k8s.log" && bad "a cancelling run patched again" || ok "a run already cancelling is not patched again"
+grep -q "o/r#7" "$w/gh.log" && bad "finished task asked" || ok "a task with only an old finished run is not asked"
+grep -qx "o/r#5 $T2" "$CLOSED_FILE" && ok "a recently failed run's closed task is in the closed file" || bad "closed file misses o/r#5: $(cat "$CLOSED_FILE")"
+grep -q "o/r#3\|o/r#6" "$CLOSED_FILE" && bad "open / unknown task in the closed file" || ok "open and unknown tasks are not in the closed file"
+
+# Second tick: conditional requests (ETag), and a GitHub error keeps the last known state
+: > "$w/k8s.log"; : > "$w/gh.log"
+gh_state[5]=error
+reconcile_tick
+grep -q 'o/r#1 etag="e1-closed' "$w/gh.log" && ok "the second request is conditional (ETag)" || bad "no ETag sent: $(cat "$w/gh.log")"
+grep -qx "o/r#5 $T2" "$CLOSED_FILE" && ok "a GitHub error keeps the task's last state in the closed file" || bad "closed file lost o/r#5"
+# Reopened issue: out of the closed file
+gh_state[2]=open
+reconcile_tick
+grep -q "^o/r#2 " "$CLOSED_FILE" && bad "reopened issue still closed" || ok "a reopened issue leaves the closed file"
+# Kubernetes error: no GitHub call, closed file kept
+: > "$w/gh.log"; cp "$CLOSED_FILE" "$w/before.txt"
+kapi() { echo 503; }
+reconcile_tick 2>/dev/null
+[ ! -s "$w/gh.log" ] && cmp -s "$w/before.txt" "$CLOSED_FILE" && ok "no run list: nothing asked, nothing changed" || bad "Kubernetes error changed state"
+set -e
+
+# ----------------------------------------------------------------------------------------- dispatch loop (YAML)
+python3 - "$repo_root/tekton/deployment-run-dispatcher.yaml" > "$w/dispatch.sh" <<'EOF'
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+c = [c for c in d["spec"]["template"]["spec"]["containers"] if c["name"] == "dispatch"][0]
+print(c["args"][0])
+EOF
+mkdir -p "$w/d/tmp"
+{
+  run issue-agent-run-p o/r#1 "$T1" true "" ""            # waiting, issue closed later -> not started
+  run issue-comment-agent-run-q o/r#4 "$T3" true "" ""    # waiting, asked after the close -> started
+  run issue-agent-run-r o/r#9 "$T1" true "" ""            # waiting, open -> started
+  run issue-agent-run-s o/r#5 "$T1" false "$T3" true      # failed, resume due, issue closed -> not resumed
+  run issue-agent-run-t o/r#10 "$T0" false "$T0" true      # failed, resume due, open -> resumed
+} | jq -s '{items: ., metadata: {}}' > "$w/d/runs.json"
+due="$(now_iso -60)"
+jq -n --arg d "$due" '{items: [
+  {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-s"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}},
+  {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-t"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}}]}' \
+  > "$w/d/taskruns.json"
+printf 'o/r#1 %s\no/r#4 %s\no/r#5 %s\n' "$T2" "$T2" "$T2" > "$w/d/closed.txt"
+cat > "$w/d/stub.sh" <<'EOF'
+# curl stub: answers the dispatcher's API calls from files, logs "METHOD URL"
+curl() {
+  local out="" method=GET url="" a
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -o) out="$2"; shift ;; -X) method="$2"; shift ;; -w|-H|--data|--cacert|--connect-timeout|--max-time) shift ;;
+      http*) url="$1" ;;
+    esac; shift
+  done
+  echo "$method $url" >> "$D/calls.log"
+  case "$method $url" in
+    "GET "*taskruns*) cp "$D/taskruns.json" "$out" ;;
+    "GET "*pipelineruns/*) a="${url##*/}"; jq --arg n "$a" '.items[] | select(.metadata.name == $n)' "$D/runs.json" > "$out" ;;
+    "GET "*pipelineruns*) cp "$D/runs.json" "$out" ;;
+    "POST "*) echo '{}' > "$out"; printf 201; return ;;
+    *) echo '{}' > "$out" ;;
+  esac
+  printf 200
+}
+n=0
+sleep() { n=$((n + 1)); [ "$n" -le 1 ] || exit 0; }
+EOF
+mkdir -p "$w/sa"; : > "$w/sa/token"
+( export D="$w/d" MAX_ACTIVE=6 POLL_SECONDS=0 RESUME_EVERY=1 NAMESPACE=ai-factory CLOSED_FILE="$w/d/closed.txt"
+  cd "$w/d" && bash -c "source '$w/d/stub.sh'; $(sed "s#/var/run/secrets/kubernetes.io/serviceaccount#$w/sa#; s#/tmp/#$w/d/tmp/#g" "$w/dispatch.sh")" > "$w/d/out.log" 2>&1 ) || true
+grep -q "PATCH .*/pipelineruns/issue-agent-run-p$" "$w/d/calls.log" && bad "waiting run of a closed issue started" || ok "dispatcher: no start for a run of a closed issue"
+grep -q "PATCH .*/pipelineruns/issue-comment-agent-run-q$" "$w/d/calls.log" && ok "dispatcher: a run asked after the close starts" || bad "run q not started"
+grep -q "PATCH .*/pipelineruns/issue-agent-run-r$" "$w/d/calls.log" && ok "dispatcher: a run of an open issue starts" || bad "run r not started"
+grep -q "not resuming issue-agent-run-s: its issue / pull request is closed" "$w/d/out.log" && ! grep -q "GET .*/pipelineruns/issue-agent-run-s$" "$w/d/calls.log" \
+  && ok "dispatcher: a failed run of a closed issue is not resumed" || bad "run s resumed: $(cat "$w/d/out.log")"
+grep -q "resumed issue-agent-run-t as issue-agent-run-t-resume1" "$w/d/out.log" && ok "dispatcher: a failed run of an open issue is resumed" || bad "run t not resumed: $(cat "$w/d/out.log")"
+
+exit "$fail"

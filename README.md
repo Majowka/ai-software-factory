@@ -111,6 +111,7 @@ official logos.
 │   ├── eventlistener-new-issue.yaml     the single EventListener with four triggers and their filters
 │   ├── cronjob-requirements-scan.yaml   hourly scan of `requirements` issues (section 6.9)
 │   ├── cronjob-run-pruner.yaml          writes finished runs to the run log (R2), deletes them with their pods and PVCs (section 6.11)
+│   ├── deployment-run-dispatcher.yaml   starts waiting runs (FIFO), resumes, stops runs of closed issues / PRs (section 6.12)
 │   ├── deployment-run-status.yaml       keeps the status comment of each issue / PR up to date (section 6.13)
 │   ├── resourcequota-agents.yaml        optional cap on parallel runs
 │   └── serviceaccount-*, role*-*        service accounts and RBAC of the listener, the scan and the pruner
@@ -796,6 +797,16 @@ the same way), a cancel, a failed build or an agent that made no changes, and an
 the same issue or pull request exists), there is no resume. The settings are in `routing.env`; `RUN_RESUME_MAX=0` turns
 it off. A run whose `finally` tasks cannot be scheduled (its node still under DiskPressure for 15 minutes) gets no
 decision and no resume.
+
+**Closed issues and pull requests.** The second container of `run-dispatcher`, `reconcile` (`agents/reconcile/reconcile.sh`,
+ConfigMap `reconcile`, GitHub App token like `run-status`), reads every `RECONCILE_SECONDS` (60) the state of each issue
+or pull request that has a waiting or active run, or a run that failed within the last hour (one REST call per task,
+conditional with its ETag, so an unchanged issue costs no rate limit). When the issue is closed or the pull request merged
+or closed, it deletes the waiting runs and cancels the active ones with `spec.status: CancelledRunFinally` (the
+`finally` tasks still run; a cancel is never resumed), and lists the task in `/shared/closed-tasks.txt`, from which the
+dispatcher starts no waiting run and resumes no failed run of it. `report-failure` posts nothing and plans no resume
+for a closed issue or pull request. Only runs created before the close count: `@ai` on a closed issue still runs. A
+GitHub error leaves the task as it was until the next round. Test: `agents/tests/reconcile-test.sh`.
 
 ### 6.13 Status comment on the issue or pull request
 

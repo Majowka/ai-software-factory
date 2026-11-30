@@ -1,7 +1,8 @@
-# Agent configuration (agent-config), the skill ConfigMaps and the run-status ConfigMap.
+# Agent configuration (agent-config), the skill ConfigMaps, the run-status and the reconcile ConfigMap.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - configmap-agent-config.yaml
   - skills
   - run-status
+  - reconcile
