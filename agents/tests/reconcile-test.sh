@@ -930,6 +930,18 @@ grep '^{"query":"mutation' "$w/sgql.log" | grep 'IT1' | grep -q 'singleSelectOpt
   && ok "sync: label -> card: one request puts the card in its label's column with Etap and Silnik" || bad "sync enforce: $(cat "$w/sgql.log") $out"
 echo "$out" | grep -q "card o/r#103 moved meanwhile, left alone" && ! grep '^{"query":"mutation' "$w/sgql.log" | grep -q IT3 \
   && ok "sync: a card moved by a person between the read and the write is not overwritten" || bad "sync re-read: $out"
+# A person's move the label has not followed yet: neither a card moved seconds ago nor one whose task has a newer human
+# move on its Lease is put back (no flicker W kolejce -> Backlog -> W pracy, I4)
+items_saved="$items_json"
+items_json="$(jq -c --arg a "$(date -u -d '-10 seconds' +%FT%TZ)" '.data.node.items.nodes = [
+  {id: "IT5", isArchived: false, status: {name: "W kolejce", updatedAt: $a}, etap: null, silnik: null, content: {__typename: "Issue", id: "I105", number: 105, repository: {nameWithOwner: "o/r"}, labels: {nodes: [{name: "ai:backlog"}]}}},
+  {id: "IT6", isArchived: false, status: {name: "W kolejce", updatedAt: "2026-11-30T01:00:00Z"}, etap: null, silnik: null, content: {__typename: "Issue", id: "I106", number: 106, repository: {nameWithOwner: "o/r"}, labels: {nodes: [{name: "ai:backlog"}]}}}]' <<<"$items_json")"
+printf '%s\n' "{\"key\":\"o/r#106\",\"human\":\"ai:queued $(date -u -d 2026-11-30T01:00:05Z +%s) kamil\"}" > "$STATE_DIR/mleases.jsonl"
+touch "$SYNC_DIR/now"; : > "$w/sgql.log"
+out="$(sync_tick 2>&1)"
+! grep -q '^{"query":"mutation' "$w/sgql.log" && echo "$out" | grep -q "card o/r#105 moved by a person" && echo "$out" | grep -q "card o/r#106 moved by a person" \
+  && ok "sync: a card a person just moved, or whose move the label has not followed yet, is left alone" || bad "sync flicker: $out $(cat "$w/sgql.log")"
+items_json="$items_saved"; touch "$SYNC_DIR/now"; sync_tick >/dev/null 2>&1
 [ "$(sync_item_of I102)" = IT2 ] && [ -z "$(sync_item_of I999)" ] && ok "sync: the card of an issue from the full read" || bad "sync_item_of"
 mm="$(sync_mutations s0 IT2 ai:needs-human "pytania")"
 [ "$(grep -c . <<<"$mm")" = 2 ] && grep -q 'value: {singleSelectOptionId: "o8"}' <<<"$mm" && grep -q 'fieldId: "FP", value: {text: "pytania"}' <<<"$mm" \

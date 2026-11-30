@@ -144,7 +144,7 @@ sync_add() {
 
 # sync_tick: setup and the full read every SYNC_EVERY seconds (switch sync observe or enforce)
 sync_tick() {
-  local m line item task label want status at cur muts count body code now es e sv
+  local m line item task label want status at cur muts count body code now es e sv at_s human_at
   m="$(mode sync)"; [ "$m" = off ] && return 0
   [ -n "$SYNC_PROJECT_ID" ] || return 0
   now="$(date +%s)"
@@ -172,6 +172,16 @@ sync_tick() {
     if [ -n "$es" ] && [ "$es" != $'\t' ] && { [ "$e" != "$(jq -r .etap <<<"$line")" ] || [ "$sv" != "$(jq -r .silnik <<<"$line")" ]; } \
        && [ "$(budget_count 3600)" -lt $(( GH_WRITE_BUDGET * 7 / 10 )) ]; then :; else es=""; fi
     [ "$status" != "$want" ] || [ -n "$es" ] || continue
+    # A card moved just now, or a person's move the label has not followed yet (input.sh started the run, the mirror waits
+    # MIRROR_DEBOUNCE): the label is behind the card, not the other way round. Left alone, so the card does not flicker
+    # back to the old column and on again (I4); the next full read puts right what is still off.
+    if [ "$status" != "$want" ]; then
+      at_s="$(jq -r '(.status_at // "") | fromdateiso8601? // 0' <<<"$line")"
+      human_at="$(jq -r --arg t "$task" 'select(.key == $t) | .human // "" | split(" ")[1] // "0" | tonumber? // 0' "$STATE/mleases.jsonl" 2>/dev/null | head -n 1)"
+      if [ $(( now - at_s )) -lt $(( ${MIRROR_DEBOUNCE:-30} + 60 )) ] || { [ "${human_at:-0}" -gt 0 ] && [ "${human_at:-0}" -ge "$at_s" ]; }; then
+        echo "$(date -u +%FT%TZ) sync: card ${task} moved by a person (${status:--}), the label follows; left alone"; continue
+      fi
+    fi
     if [ "$m" = observe ]; then echo "$(date -u +%FT%TZ) observe: sync: card ${task}: ${status:--} -> ${want}${es:+ (Etap ${e:--}, Silnik ${sv:--})}"; continue; fi
     # Read again right before the write: a card moved meanwhile (a person) is left to the input step
     at="$(jq -r '.status_at // ""' <<<"$line")"
