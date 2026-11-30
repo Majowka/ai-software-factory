@@ -741,6 +741,18 @@ opened or the commit pushed. The agents' side comes from `agent-run.sh` (`/works
 the `record-run` finally task of every pipeline (result `summary`); the rest from the PipelineRun and its TaskRuns.
 The fields are described in `run-log.sh` in `agent-config`.
 
+**Token usage.** `agent-run.sh` records the tokens of every agent task: Claude Code runs with `--output-format json` (its
+`usage` and `total_cost_usd`; the answer still goes to the log), OpenCode's tokens are read from its session database
+(`opencode db`, the assistant messages since the call started, sub-agents included). `tok` on the task's line in
+`agent-tasks.jsonl` has `i` input, `o` output, `r` reasoning, `cr` cache read, `cw` cache write, `t` the sum of the five, `usd`
+the cost the engine reports (for a Claude subscription a list price, not a bill). Every post of the factory ends with a
+footer (`usage-footer.sh`): the plan comment (plan), the pull request description and the issue / PR reply (everything
+since the plan), the review (review) and the questions of the plan step. A task is shown in one post only, and the hidden
+`<!-- ai-factory:usage {...} -->` marker carries the sums. The run log entry has `tokens` for the whole run;
+`run_log_usage <entries> [repo [issue]]` (run-log.sh) sums them per issue with its pull requests, reviews and fix rounds.
+Tokens of a task whose engine was killed (timeout) are not known. The spec comment of `@ai triage` has no footer: the
+workers parse it.
+
 A run in the log gets the annotation `ai-factory/run-log` (its object key); a pass writes every finished run that is
 not in it yet, so a run is in the log about 15 minutes after it ends. Writing a run again overwrites the same object.
 With the log on, the pruner deletes only runs that are in the log, or `LOG_GRACE_HOURS` (2) after they would have been
