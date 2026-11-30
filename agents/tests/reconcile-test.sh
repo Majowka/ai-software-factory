@@ -671,6 +671,15 @@ wake_check; rc=$?
   && ok "wake off: only wake-ups older than 10 minutes are deleted, GitHub is not asked" || bad "wake off: $(cat "$w/k8s.log") $(cat "$w/gh.log")"
 
 
+# WAKE_LOG is cut only behind the input step's offset (I8)
+( WAKE_LOG="$w/trim.jsonl"; STATE="$w/trim"; mkdir -p "$STATE"
+  seq 1 1100 > "$WAKE_LOG"; echo 300 > "$STATE/input.offset"; wake_log_trim
+  a="$(wc -l < "$WAKE_LOG") $(cat "$STATE/input.offset") $(head -n 1 "$WAKE_LOG")"
+  seq 1 1100 > "$WAKE_LOG"; echo 1000 > "$STATE/input.offset"; wake_log_trim
+  b="$(wc -l < "$WAKE_LOG") $(cat "$STATE/input.offset") $(sed -n 401p "$WAKE_LOG")"
+  [ "$a" = "800 0 301" ] && [ "$b" = "500 400 1001" ] ) \
+  && ok "wake: the log is cut only behind the input offset, which moves back with it" || bad "wake log trim"
+
 # ------------------------------------------------------------------------------------------- input.sh (#61)
 # Mirror rules with a person's state and the accepted description
 while IFS=';' read -r facts expect name; do
@@ -799,7 +808,7 @@ WAKE_LOG="$w/input-wakes.jsonl"; MIRROR_ECHO_FILE="$w/in-echo.log"; printf 'o/r#
   wl "$(D 3)" issues o/r#82 eve User ai:queued
   wl "$(D 4)" issues o/r#83 renovate Bot ai:queued
   wl "$(D 5)" issues o/r#84 kamil User ai:working
-  wl "$(D 6)" issues o/r#85 kamil User ai:queued
+  wl "$(D 6)" issues o/r#85 "klaudiuszai[bot]" Bot ai:queued
   wl "$(D 7)" issues o/r#86 kamil User ai:backlog
   wl "$(D 8)" issues o/r#87 kamil User ai:queued
   wl "$(D 9)" issues o/r#88 kamil User ""; } > "$WAKE_LOG"
@@ -853,7 +862,8 @@ grep -q 'tl o/r#86 .metadata.annotations\["ai-factory/human"\] = $h --arg h ai:b
   && grep -q 'tl o/r#80 .metadata.annotations\["ai-factory/accepted-sha"\]' "$w/tl.log" \
   && ok "input: the person's state goes to the task Lease, ai:queued records the accepted description" || bad "input lease: $(cat "$w/tl.log")"
 echo "$out" | grep -q "o/r#87 ai:queued: a run of it waits or works, no new run" && ! jq -e 'select(.spec.params | from_entries | .issue == "87")' "$w/created.jsonl" >/dev/null \
-  && ok "input: ai:queued while a run of the task works starts no second run" || bad "input busy: $out"
+  && grep -q 'req DELETE repos/o/r/issues/87/labels/ai%3Aqueued' "$w/gh.log" && grep -q 'post repos/o/r/issues/87/comments .*run tego zadania już trwa' "$w/gh.log" \
+  && ok "input: ai:queued while a run of the task works starts no second run, the label goes with a comment" || bad "input busy: $out $(cat "$w/gh.log")"
 [ "$(jq -s length "$w/created.jsonl")" = 2 ] && ok "input: exactly two runs from nine deliveries" || bad "input runs: $(cat "$w/created.jsonl")"
 : > "$w/created.jsonl"; : > "$w/gh.log"
 input_tick > /dev/null 2>&1

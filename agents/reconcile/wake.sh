@@ -115,9 +115,21 @@ wake_check() {
     if [ "$m" = enforce ]; then echo "$(date -u +%FT%TZ) wake: ${what}"; woke=0
     else echo "$(date -u +%FT%TZ) observe: wake ${what} (the tick keeps its pace)"; fi
   done < "$STATE/wakes.txt"
-  # Keep the log short
-  [ "$(wc -l < "$WAKE_LOG" 2>/dev/null || echo 0)" -le 1000 ] || { tail -n 500 "$WAKE_LOG" > "$WAKE_LOG.tmp" && mv "$WAKE_LOG.tmp" "$WAKE_LOG"; }
+  wake_log_trim
+
   return "$woke"
+}
+
+# wake_log_trim: keeps WAKE_LOG short (over 1000 lines: down to 500), cutting only lines the input step already read
+# (STATE/input.offset), and moves that offset back by as many lines: a backlog of unread moves is never cut (I8)
+wake_log_trim() {
+  local lines off drop
+  lines="$(wc -l < "$WAKE_LOG" 2>/dev/null || echo 0)"
+  [ "$lines" -gt 1000 ] || return 0
+  off="$(cat "$STATE/input.offset" 2>/dev/null || echo 0)"; [[ "$off" =~ ^[0-9]+$ ]] && [ "$off" -le "$lines" ] || off=0
+  drop=$(( lines - 500 )); [ "$drop" -le "$off" ] || drop="$off"
+  [ "$drop" -gt 0 ] || return 0
+  tail -n +"$((drop + 1))" "$WAKE_LOG" > "$WAKE_LOG.tmp" && mv "$WAKE_LOG.tmp" "$WAKE_LOG" && echo $(( off - drop )) > "$STATE/input.offset"
 }
 
 # wake_sleep SECONDS: sleeps up to SECONDS, in WAKE_POLL_SECONDS steps; returns early when wake_check asks for a tick

@@ -110,7 +110,8 @@ input_apply() {
   task="$(awk -v k="$target" '$1 == k { print $2 }' "$TASK_OF_FILE" 2>/dev/null)"; task="${task:-$target}"
   trepo="${task%#*}"; tn="${task##*#}"
   if [ "$atype" != User ]; then echo "$(date -u +%FT%TZ) input: ${target} ${label} by ${actor:-?} (${atype:-?}): not a person, ignored"; return 0; fi
-  if input_echo "$target" "$label" "$at"; then return 0; fi
+  # (no echo check here: the factory's own label writes come from the App, a Bot, and are ignored above; a person setting
+  # the same label as the bot a moment later is a person's move, I12)
   if [ -n "$FACTORY_REPOS" ] && [[ " $FACTORY_REPOS " != *" ${repo} "* ]]; then
     echo "$(date -u +%FT%TZ) input: ${target} is outside FACTORY_REPOS, ignored"; return 0
   fi
@@ -138,7 +139,12 @@ input_apply() {
     # A person's ai:queued / ai:triage is recorded on the Lease only once its run exists, so the label never outlives a
     # run that was not started (the mirror then shows the run, then its outcome)
     ai:queued|ai:triage)
-      if [ -n "$(input_task_runs "$task")" ]; then echo "$(date -u +%FT%TZ) input: ${task} ${label}: a run of it waits or works, no new run"; return 0; fi
+      # A run of the task waits or works: no second run; the label goes and a comment says why (I10)
+      if [ -n "$(input_task_runs "$task")" ]; then
+        echo "$(date -u +%FT%TZ) input: ${task} ${label}: a run of it waits or works, no new run"
+        input_revert "$repo" "$n" "$label" "@${actor} \`${label}\`: run tego zadania już trwa albo czeka, drugi nie startuje. Żeby go przerwać, ustaw \`ai:backlog\` (na tablicy: Backlog)." "$via"
+        return 0
+      fi
       code="$(gapi_get "repos/${trepo}/issues/${tn}" "" "$STATE/issue.json" "$STATE/issue.headers")"
       [ "$code" = 200 ] || { echo "input: could not read ${task} (HTTP ${code})" >&2; return 2; }
       [ "$(jq -r .state "$STATE/issue.json")" = open ] || { echo "$(date -u +%FT%TZ) input: ${task} is closed, no run"; return 0; }
