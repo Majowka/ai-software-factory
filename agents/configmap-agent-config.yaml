@@ -1146,7 +1146,7 @@ data:
       { echo "=== gate ${name}: start (cgroup memory $(gate_mem)) ===" >&3; } 2>/dev/null || true
       # While the gate runs: every 20 s its memory and the biggest processes to the step's stdout (fd 3), so that an OOM
       # kill leaves the culprit in the pod log (the 2026-11-30 OOM happened in the backend gate, not in Go)
-      ( while sleep 20; do { echo "--- ${name} +$((SECONDS - start))s cgroup memory $(gate_mem): $(ps -eo rss=,args= --sort=-rss 2>/dev/null | head -n 3 | awk '{r=$1; $1=""; printf "[%dMi%s] ", r/1024, substr($0,1,90)}')" >&3; } 2>/dev/null; done ) &
+      ( while sleep 20; do { echo "--- ${name} +$((SECONDS - start))s cgroup memory $(gate_mem): $(ps -eo rss=,pid=,comm= --sort=-rss 2>/dev/null | head -n 3 | awk '{r=$1; $1=""; printf "[%dMi%s] ", r/1024, substr($0,1,90)}')" >&3; } 2>/dev/null; done ) &
       local sampler=$!
       ( "$fn" ) > "${GATE_LOGS}/${name}.log" 2>&1 || rc=$?
       kill "$sampler" 2>/dev/null; wait "$sampler" 2>/dev/null
@@ -1161,7 +1161,7 @@ data:
         record "$name" FAIL $((SECONDS - start)) "$(grep -vE '^\s*$' "${GATE_LOGS}/${name}.log" | tail -n 1 | cut -c1-160)"
       fi
       echo "=== gate ${name}: $(case "$rc" in 0) echo pass ;; 3) echo warn ;; *) echo FAIL ;; esac) in $((SECONDS - start))s ==="
-      { echo "=== gate ${name}: $(case "$rc" in 0) echo pass ;; 3) echo warn ;; *) echo FAIL ;; esac) in $((SECONDS - start))s (cgroup memory peak $(gate_mem peak)) ===" >&3; } 2>/dev/null || true
+      { echo "=== gate ${name}: $(case "$rc" in 0) echo pass ;; 3) echo warn ;; *) echo FAIL ;; esac) in $((SECONDS - start))s (container memory peak since start: $(gate_mem peak)) ===" >&3; } 2>/dev/null || true
       return 0
     }
     # Current (or peak since the container started) memory of the step's cgroup, for finding the gate that hits the limit
@@ -1352,7 +1352,7 @@ data:
         local r=0 s=$SECONDS
         "$backend_venv/bin/python" -m pytest -q --no-header -p no:cacheprovider --timeout=120 --maxfail=5 ${deselect[@]+"${deselect[@]}"} "$@" || r=$?
         echo "--- shard done in $((SECONDS - s))s (exit ${r}) ---"
-        { echo "=== backend shard done in $((SECONDS - s))s, exit ${r} (cgroup memory peak $(gate_mem peak)) ===" >&3; } 2>/dev/null || true
+        { echo "=== backend shard done in $((SECONDS - s))s, exit ${r} (container memory peak since start: $(gate_mem peak)) ===" >&3; } 2>/dev/null || true
         # 5 = no tests collected: a branch older than these test paths, not a failure of the change
         [ "$r" -eq 5 ] && r=0
         return "$r"
