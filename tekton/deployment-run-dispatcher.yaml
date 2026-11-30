@@ -13,7 +13,7 @@
 # request by a bot or an author with write access is mapped to an issue's task. A started run gets label and annotation
 # ai-factory/task. Switch `lease` (ConfigMap reconcile-mode, read every round): observe takes and counts the Leases but starts runs by the old rule (one pr-comment-agent
 # run per PR) and resumes over the budget anyway (logged); enforce applies the task rules.
-# Automatic review runs (pr-review-agent, mode auto; switch `review`, default observe): per pull request only the newest
+# Automatic review runs (pr-review-agent, mode auto or observe; switch `review`, default observe): per pull request only the newest
 # counts (an older waiting one is deleted, an older active one cancelled), a waiting one starts after
 # REVIEW_DEBOUNCE_SECONDS, never while an engine is used up, and after every other waiting run; at most
 # REVIEW_MAX_PER_DAY (3) start per REVIEW_WINDOW_SECONDS (24 h) per pull request, counted in annotation ai-factory/review-starts of the
@@ -74,6 +74,9 @@ spec:
               value: "6"
             - name: POLL_SECONDS
               value: "10"
+            # Automatic review runs (pr-review-agent, mode auto or observe): a waiting one starts after this many seconds of quiet
+            - name: REVIEW_DEBOUNCE_SECONDS
+              value: "300"
             # OpenCode Go quota gate: every USAGE_POLL_SECONDS read the free usage endpoint (no model call) and keep the
             # Lease llm-block-opencode (annotation ai-factory/until, ISO time) that agent-run.sh reads before every
             # OpenCode task (its tasks go to Claude Code until then). Without the key the gate is left to agent-run.sh.
@@ -180,7 +183,7 @@ spec:
                   prrun: (($p["pr-number"] // "") != ""),
                   review: (if .spec.pipelineRef.name == "pr-review-agent" and ($p["pr-number"] // "") != ""
                     then "\($p["repo-full-name"])#\($p["pr-number"])" else null end),
-                  auto: (($p.mode // "comment") == "auto"),
+                  auto: ((($p.mode // "comment") == "auto") or (($p.mode // "comment") == "observe")),
                   cancelling: ((.spec.status // "") | startswith("Cancelled")),
                   pr: (if .spec.pipelineRef.name == "pr-comment-agent" and ($p["pr-number"] // "") != ""
                     then "\($p["repo-full-name"])#\($p["pr-number"])" else null end),
