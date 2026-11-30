@@ -936,7 +936,8 @@ items_saved="$items_json"
 items_json="$(jq -c --arg a "$(date -u -d '-10 seconds' +%FT%TZ)" '.data.node.items.nodes = [
   {id: "IT5", isArchived: false, status: {name: "W kolejce", updatedAt: $a}, etap: null, silnik: null, content: {__typename: "Issue", id: "I105", number: 105, repository: {nameWithOwner: "o/r"}, labels: {nodes: [{name: "ai:backlog"}]}}},
   {id: "IT6", isArchived: false, status: {name: "W kolejce", updatedAt: "2026-11-30T01:00:00Z"}, etap: null, silnik: null, content: {__typename: "Issue", id: "I106", number: 106, repository: {nameWithOwner: "o/r"}, labels: {nodes: [{name: "ai:backlog"}]}}}]' <<<"$items_json")"
-printf '%s\n' "{\"key\":\"o/r#106\",\"human\":\"ai:queued $(date -u -d 2026-11-30T01:00:05Z +%s) kamil\"}" > "$STATE_DIR/mleases.jsonl"
+items_json="$(jq -c --arg a "$(date -u -d '-300 seconds' +%FT%TZ)" '.data.node.items.nodes[1].status.updatedAt = $a' <<<"$items_json")"
+printf '%s\n' "{\"key\":\"o/r#106\",\"human\":\"ai:queued $(( $(date +%s) - 200 )) kamil\"}" > "$STATE_DIR/mleases.jsonl"
 touch "$SYNC_DIR/now"; : > "$w/sgql.log"
 out="$(sync_tick 2>&1)"
 ! grep -q '^{"query":"mutation' "$w/sgql.log" && echo "$out" | grep -q "card o/r#105 moved by a person" && echo "$out" | grep -q "card o/r#106 moved by a person" \

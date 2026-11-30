@@ -178,7 +178,9 @@ sync_tick() {
     if [ "$status" != "$want" ]; then
       at_s="$(jq -r '(.status_at // "") | fromdateiso8601? // 0' <<<"$line")"
       human_at="$(jq -r --arg t "$task" 'select(.key == $t) | .human // "" | split(" ")[1] // "0" | tonumber? // 0' "$STATE/mleases.jsonl" 2>/dev/null | head -n 1)"
-      if [ $(( now - at_s )) -lt $(( ${MIRROR_DEBOUNCE:-30} + 60 )) ] || { [ "${human_at:-0}" -gt 0 ] && [ "${human_at:-0}" -ge "$at_s" ]; }; then
+      # (the person's move counts for SYNC_HUMAN_HOLD seconds only: a label that changed later, a merge, a close, wins)
+      if [ $(( now - at_s )) -lt $(( ${MIRROR_DEBOUNCE:-30} + 60 )) ] \
+         || { [ "${human_at:-0}" -gt 0 ] && [ "${human_at:-0}" -ge "$at_s" ] && [ $(( now - human_at )) -lt "${SYNC_HUMAN_HOLD:-900}" ]; }; then
         echo "$(date -u +%FT%TZ) sync: card ${task} moved by a person (${status:--}), the label follows; left alone"; continue
       fi
     fi
