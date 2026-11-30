@@ -1168,7 +1168,12 @@ data:
       # fd 3 is the step's real stdout (verify-build task): the log file is only printed after the build, so an OOM kill
       # would otherwise not show which gate was running
       { echo "=== gate ${name}: start (cgroup memory $(gate_mem)) ===" >&3; } 2>/dev/null || true
+      # While the gate runs: every 20 s its memory and the biggest processes to the step's stdout (fd 3), so that an OOM
+      # kill leaves the culprit in the pod log (the 2026-11-30 OOM happened in the backend gate, not in Go)
+      ( while sleep 20; do { echo "--- ${name} +$((SECONDS - start))s cgroup memory $(gate_mem): $(ps -eo rss=,pid=,comm= --sort=-rss 2>/dev/null | head -n 3 | awk '{r=$1; $1=""; printf "[%dMi%s] ", r/1024, substr($0,1,90)}') | last: $(tail -n 1 "${GATE_LOGS}/${name}.log" 2>/dev/null | cut -c1-140)" >&3; } 2>/dev/null; done ) &
+      local sampler=$!
       ( "$fn" ) > "${GATE_LOGS}/${name}.log" 2>&1 || rc=$?
+      kill "$sampler" 2>/dev/null; wait "$sampler" 2>/dev/null
       if [ "$rc" -eq 0 ]; then
         tail -n 5 "${GATE_LOGS}/${name}.log"
         record "$name" pass $((SECONDS - start))
@@ -1180,7 +1185,7 @@ data:
         record "$name" FAIL $((SECONDS - start)) "$(grep -vE '^\s*$' "${GATE_LOGS}/${name}.log" | tail -n 1 | cut -c1-160)"
       fi
       echo "=== gate ${name}: $(case "$rc" in 0) echo pass ;; 3) echo warn ;; *) echo FAIL ;; esac) in $((SECONDS - start))s ==="
-      { echo "=== gate ${name}: $(case "$rc" in 0) echo pass ;; 3) echo warn ;; *) echo FAIL ;; esac) in $((SECONDS - start))s (cgroup memory peak $(gate_mem peak)) ===" >&3; } 2>/dev/null || true
+      { echo "=== gate ${name}: $(case "$rc" in 0) echo pass ;; 3) echo warn ;; *) echo FAIL ;; esac) in $((SECONDS - start))s (container memory peak since start: $(gate_mem peak)) ===" >&3; } 2>/dev/null || true
       return 0
     }
     # Current (or peak since the container started) memory of the step's cgroup, for finding the gate that hits the limit
@@ -1350,6 +1355,8 @@ data:
       # No CI markers and no database URL: conftest.py then uses SQLite instead of the CI Postgres service
       unset CI GITHUB_ACTIONS POSTGRES_AVAILABLE DATABASE_URL DATABASE_URL_SYNC
       export TESTING=1 SKIP_ENV_VALIDATION=1 BCRYPT_ROUNDS=4
+      # pytest-xdist "-n auto" would start one worker per CPU of the node (each with its own app and SQLite)
+      export PYTEST_XDIST_AUTO_NUM_WORKERS=2
       local rc=0 deselect=() t nb
       # A base branch that is already forked (several Alembic heads) fails test_alembic_single_head for every change: not
       # this change's fault, so that one test is left out (the base-sync gate checks that the change adds no head)
@@ -1364,11 +1371,24 @@ data:
       SECRET_KEY="$SECRET_KEY_CI" DATABASE_URL="sqlite+aiosqlite:///:memory:" ENVIRONMENT=ci PYTHONPATH=. \
         "$backend_venv/bin/python" ../scripts/ci/check-api-contract.py || rc=1
       shard() {
-        echo "--- ${1} ---"; shift
+        local shard_name="$1" shard_log="${GATE_LOGS:-/tmp}/shard-${1}.log"
+        echo "--- ${1} ---"; { echo "=== backend shard ${1}: start (cgroup memory $(gate_mem)) ===" >&3; } 2>/dev/null || true; shift
         rm -f test*.db
         local r=0 s=$SECONDS
-        "$backend_venv/bin/python" -m pytest -q --no-header -p no:cacheprovider --timeout=120 --maxfail=5 ${deselect[@]+"${deselect[@]}"} "$@" || r=$?
+        # -v: the log (and the sampler's "last:" line) names the running test. The address-space cap (per process, 2.5 GiB:
+        # with at most 2 xdist workers plus the main process that stays under the 6Gi step limit even when two grow) makes a
+        # runaway test fail with MemoryError (its name in the log) instead of the kernel killing the whole step
+        # (2026-11-30: one pytest process of unit-services grew to 5.95 GiB in tests/unit/services).
+        # the output streams into the gate log as it is produced (the sampler's "last:" line reads it, so an OOM kill still leaves the
+        # running test visible) and into the per-shard log (its tail is printed when the shard fails)
+        rm -f "${shard_log}.rc"
+        ( ulimit -v "${VERIFY_SHARD_MEM_KB:-2621440}"; PYTHONUNBUFFERED=1 "$backend_venv/bin/python" -m pytest -v --no-header -p no:cacheprovider --timeout=120 --maxfail=5 ${deselect[@]+"${deselect[@]}"} "$@"; echo $? > "${shard_log}.rc" ) 2>&1 | tee "${shard_log}" || true
+        r=$(cat "${shard_log}.rc" 2>/dev/null || echo 137)
+        # a failed shard prints its own tail to the step log now: the combined gate log is capped, and a later shard's output
+        # would otherwise push the failing test and its traceback out of it
+        if [ "$r" -ne 0 ] && [ "$r" -ne 5 ]; then { echo "=== backend shard ${shard_name} FAILED (exit ${r}), last 80 lines ==="; tail -n 80 "${shard_log}"; } >&3 2>/dev/null || true; fi
         echo "--- shard done in $((SECONDS - s))s (exit ${r}) ---"
+        { echo "=== backend shard done in $((SECONDS - s))s, exit ${r} (container memory peak since start: $(gate_mem peak)) ===" >&3; } 2>/dev/null || true
         # 5 = no tests collected: a branch older than these test paths, not a failure of the change
         [ "$r" -eq 5 ] && r=0
         return "$r"
