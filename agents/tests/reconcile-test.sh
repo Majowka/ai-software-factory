@@ -174,6 +174,7 @@ mkdir -p "$w/d/tmp"
   run issue-agent-run-cc-resume1 o/r#28 "$T0" false "$T1" true
   run issue-agent-run-dd o/r#29 "$T1" true "" ""           # waiting, state of o/r#29 unknown (GitHub error) -> not started
   run issue-agent-run-ee o/r#29 "$T0" false "$T1" true      # failed, resume due, state unknown -> not resumed
+  run issue-agent-run-g404 o/r#36 "$T0" false "$T1" true    # failed, resume due, but the run is gone when read -> resume given back
 } | jq -s '{items: ., metadata: {}}' > "$w/d/runs.json"
 due="$(now_iso -60)"
 jq -n --arg d "$due" '{items: [
@@ -181,6 +182,7 @@ jq -n --arg d "$due" '{items: [
   {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-t"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}},
   {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-bb"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}},
   {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-ee"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}},
+  {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-g404"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}},
   {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-cc-resume2"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 3, max: 3, after: $d} | tojson)}]}}]}' \
   > "$w/d/taskruns.json"
 printf 'o/r#1 %s\no/r#4 %s\no/r#5 %s\no/r#29 unknown\n' "$T2" "$T2" "$T2" > "$w/d/closed.txt"
@@ -218,6 +220,7 @@ curl() {
   [ "$method" = PATCH ] && printf '%s' "$body" > "$D/patch-${url##*/}.json"
   case "$method $url" in
     "GET "*taskruns*) cp "$D/taskruns.json" "$out" ;;
+    "GET "*pipelineruns/*-g404) echo '{}' > "$out"; printf 404; return ;;
     "GET "*pipelineruns/*) a="${url##*/}"; jq --arg n "$a" '.items[] | select(.metadata.name == $n)' "$D/runs.json" > "$out" ;;
     "GET "*pipelineruns*) cp "$D/runs.json" "$out" ;;
     "GET "*"/leases?"*) jq -s '{items: .}' "$D"/leases/*.json > "$out" ;;
@@ -267,6 +270,11 @@ grep -q "PATCH .*/pipelineruns/issue-agent-run-dd$" "$w/d/calls.log" && bad "run
 grep -q "not resuming issue-agent-run-ee now: the state of its issue / pull request is unknown" "$w/d/out.log" \
   && ! grep -qx issue-agent-run-ee-resume1 "$w/d/tmp/resumed.txt" && ok "dispatcher: no resume for a task in unknown state (tried again later)" \
   || bad "unknown task resumed or marked: $(grep ee "$w/d/out.log")"
+
+grep -qx issue-agent-run-g404-resume1 "$w/d/tmp/resumed.txt" \
+  && [ "$(jq -r '.metadata.annotations["ai-factory/resumes"] + "|" + (.metadata.annotations["ai-factory/resumed-runs"] // "")' "$(lf o/r#36)")" = "0|" ] \
+  && ok "dispatcher: a resume whose run is gone is given back on its task, then marked done" \
+  || bad "gone run resume: $(jq -c .metadata.annotations "$(lf o/r#36)" 2>/dev/null) $(grep g404 "$w/d/out.log")"
 
 # Task Leases
 holder() { jq -r '.spec.holderIdentity' "$(lf "$1")" 2>/dev/null; }

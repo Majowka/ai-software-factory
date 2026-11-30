@@ -182,8 +182,11 @@ spec:
                 code="$(api GET "${runs_path}/${run}" /tmp/orig.json)"
                 if [ "$code" != 200 ]; then
                   echo "could not read ${run} to resume it (HTTP ${code})" >&2
-                  [ -z "$took" ] || task_resume_give "$task" "$new"
-                  [ "$code" = 404 ] && echo "$new" >> /tmp/resumed.txt
+                  # Its counted resume is given back; the original run gone (404), the resume is done, but only once
+                  # that worked (otherwise the next round takes it again, which counts nothing new, and gives it back)
+                  gave=0
+                  if [ -n "$took" ]; then task_resume_give "$task" "$new"; [ $? = 1 ] && gave=1; fi
+                  [ "$code" = 404 ] && [ "$gave" = 0 ] && echo "$new" >> /tmp/resumed.txt
                   continue
                 fi
                 jq -c --arg n "$new" --arg a "$attempt" --arg c "$class" --arg m "$max" '{apiVersion, kind,
