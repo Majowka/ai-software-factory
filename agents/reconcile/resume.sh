@@ -39,13 +39,20 @@ resume_runs() {
   local code run new attempt task seen
   code="$(api GET "/apis/tekton.dev/v1/namespaces/${NAMESPACE}/taskruns?labelSelector=tekton.dev%2FpipelineTask%3Dreport-failure" ${RS_DIR}/rf.json)"
   if [ "$code" != 200 ]; then echo "could not list report-failure TaskRuns (HTTP $code)" >&2; return; fi
-  # Due resumes: run, new name, attempt, class, max
+  # Due resumes: run, new name, attempt, class, max, not-before (epoch, 0 = none). An engine limit longer than
+  # RUN_RESUME_MAX_WAIT (too_long, class quota or rate-limit) is resumed at once as a waiting run with annotation
+  # ai-factory/not-before = the end of the report + the provider's wait: the dispatcher starts it only after that (and only
+  # when an engine is usable), the mirror shows it as ai:queued "czeka na limit do X" (I5), and run-pruner cannot lose it.
   jq -r '.items[] | .metadata.labels["tekton.dev/pipelineRun"] as $run
     | ([.status.results[]? | select(.name == "resume") | .value | (if type == "string" then (fromjson? // {}) else . end)] | first // {}) as $r
-    | select($run != null and ($r.after // "") != "" and ($r.attempt // 0) > 0 and ($r.after | fromdateiso8601) <= now)
-    | "\($run) \($run | sub("-resume[0-9]+$"; ""))-resume\($r.attempt) \($r.attempt) \($r.class // "transient") \($r.max // 0)"' \
+    | ((.status.completionTime // .metadata.creationTimestamp) | fromdateiso8601? // now) as $end
+    | if $run != null and ($r.after // "") != "" and ($r.attempt // 0) > 0 and ($r.after | fromdateiso8601) <= now then
+        "\($run) \($run | sub("-resume[0-9]+$"; ""))-resume\($r.attempt) \($r.attempt) \($r.class // "transient") \($r.max // 0) 0"
+      elif $run != null and ($r.too_long // false) and (($r.class // "") | IN("quota", "rate-limit")) and (($r.attempt // 0) < ($r.max // 0)) then
+        "\($run) \($run | sub("-resume[0-9]+$"; ""))-resume\(($r.attempt // 0) + 1) \(($r.attempt // 0) + 1) \($r.class) \($r.max) \($end + ($r.retry_after_s // 0) | floor)"
+      else empty end' \
     ${RS_DIR}/rf.json 2>/dev/null > ${RS_DIR}/resume.txt
-  while read -r run new attempt class max; do
+  while read -r run new attempt class max notbefore; do
     grep -qxF "$new" ${RS_DIR}/resumed.txt 2>/dev/null && continue
     # The issue / PR was closed after this run started (container reconcile): no resume
     # (state unknown: not now, maybe later, so it is not marked as done)
@@ -93,14 +100,15 @@ resume_runs() {
       [ "$code" = 404 ] && [ "$gave" = 0 ] && echo "$new" >> ${RS_DIR}/resumed.txt
       continue
     fi
-    jq -c --arg n "$new" --arg a "$attempt" --arg c "$class" --arg m "$max" '{apiVersion, kind,
+    jq -c --arg n "$new" --arg a "$attempt" --arg c "$class" --arg m "$max" --arg nb "${notbefore:-0}" '{apiVersion, kind,
       metadata: {name: $n,
         labels: ((.metadata.labels // {}) | with_entries(select(.key | startswith("tekton.dev/") | not))
           + {"ai-factory/resume-attempt": $a, "ai-factory/failure-class": $c}),
         annotations: ({"ai-factory/resume-of": .metadata.name, "ai-factory/resume-max": $m,
           "ai-factory/requested-at": (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp)}
           # The webhook delivery of the original request: webhook-replay must still see that it has a run
-          + (if .metadata.annotations["ai-factory/delivery"] then {"ai-factory/delivery": .metadata.annotations["ai-factory/delivery"]} else {} end))},
+          + (if .metadata.annotations["ai-factory/delivery"] then {"ai-factory/delivery": .metadata.annotations["ai-factory/delivery"]} else {} end)
+          + (if ($nb | tonumber) > 0 then {"ai-factory/not-before": ($nb | tonumber | todate)} else {} end))},
       spec: (.spec | .status = "PipelineRunPending")}' ${RS_DIR}/orig.json > ${RS_DIR}/resume.json
     code="$(api POST "${runs_path}" ${RS_DIR}/created.json -H 'Content-Type: application/json' --data @${RS_DIR}/resume.json)"
     case "$code" in

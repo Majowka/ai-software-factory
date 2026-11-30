@@ -94,6 +94,7 @@ reduce_runs='.items[] | ((.spec.params // []) | map({key: .name, value: (.value 
   | {name: .metadata.name, key: "\($p["repo-full-name"])#\($p.issue // $p["pr-number"])",
      created: .metadata.creationTimestamp, rv: .metadata.resourceVersion,
      requested: (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp), pending: (.spec.status == "PipelineRunPending"),
+     not_before: ((.metadata.annotations["ai-factory/not-before"] // "") | fromdateiso8601? // 0),
      cancelling: ((.spec.status // "") | startswith("Cancelled")),
      done: .status.completionTime, failed: (((.status.conditions // [])[0].status // "") == "False")}'
 
@@ -350,7 +351,10 @@ outcomes_tick() {
         # authorize-author failed: the author (or commenter) has no write on the repository (N8)
         + (if any(.items[]; .metadata.labels["tekton.dev/pipelineTask"] == "authorize"
             and any(.status.conditions[]?; .type == "Succeeded" and .status == "False")) then {rejected: true} else {} end)
-        + (if ($f.after // "") != "" then {resume_after: $f.after, resume_attempt: $f.attempt} else {} end)' "$STATE/taskruns.json" 2>/dev/null)"
+        + (if ($f.after // "") != "" then {resume_after: $f.after, resume_attempt: $f.attempt} else {} end)
+        # An engine limit longer than the resume wait (resume.sh resumes it at once, waiting until then): ai:queued
+        + (if ($f.too_long // false) and (($f.class // "") | IN("quota", "rate-limit")) and (($f.attempt // 0) < ($f.max // 0))
+            then {limit_until: ((($r.done // "") | fromdateiso8601? // now) + ($f.retry_after_s // 0) | floor)} else {} end)' "$STATE/taskruns.json" 2>/dev/null)"
     [ -n "$outcome" ] || { echo "could not read the outcome of ${name}" >&2; continue; }
     if [ -n "$key" ] && [ "$(mode lease)" != off ]; then
       task="$(awk -v k="$key" '$1 == k { print $2 }' "$TASK_OF_FILE" 2>/dev/null)"; task="${task:-$key}"

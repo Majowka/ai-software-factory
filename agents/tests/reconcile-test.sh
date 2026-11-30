@@ -526,6 +526,8 @@ done <<EOF2
 {outcome: {status: "succeeded", questions: true}};ai:needs-human|pytania;questions -> needs-human
 {outcome: {status: "failed", failure_class: "quota"}};ai:needs-human|błąd: quota;failure without resume -> needs-human
 {outcome: {status: "cancelled"}};ai:needs-human|run anulowany;cancelled run -> needs-human
+{outcome: {status: "failed", failure_class: "quota", limit_until: ($now + 7200)}};ai:queued|czeka na limit do $(date -u -d "@$((now + 7200))" +%FT%TZ);an engine limit longer than the resume wait -> queued until it (I5)
+{pending: true, not_before: 0, quota_until: ($now + 7200)};ai:queued|czeka na limit do $(date -u -d "@$((now + 7200))" +%FT%TZ);the resumed run waiting for its not-before -> queued
 {outcome: {status: "failed", rejected: true}};ai:backlog|autor bez uprawnień;author refused by authorize -> backlog, no needs-human (N8)
 {outcome: {status: "failed", rejected: true}, pr: {state: "open", merged: false, auto_merge: false}};ai:review|;a refused comment on a task with an open PR -> stays in review
 {outcome: {status: "succeeded", skipped: true}};;nothing to say -> no write

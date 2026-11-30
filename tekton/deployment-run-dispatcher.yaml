@@ -170,6 +170,7 @@ spec:
                   | {name: .metadata.name, created: .metadata.creationTimestamp,
                   requested: (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp),
                   pending: (.spec.status == "PipelineRunPending"), done: (.status.completionTime != null),
+                  not_before: ((.metadata.annotations["ai-factory/not-before"] // "") | fromdateiso8601? // 0),
                   key: (if ($p["repo-full-name"] // "") != "" and (($p.issue // $p["pr-number"] // "") != "")
                     then "\($p["repo-full-name"])#\($p.issue // $p["pr-number"])" else null end),
                   prrun: (($p["pr-number"] // "") != ""),
@@ -267,7 +268,8 @@ spec:
                 def lease: if .task == null or .task == "?" then "-" else .task end;
                 ([.[] | select((.pending | not) and (.done | not)) | hold_key | select(. != null and . != "?") | {key: ., value: true}] | from_entries) as $busy
                 # A run of a task closed after it was requested is not started (reconcile deletes it)
-                | [.[] | select(.pending and (.done | not))
+                # A resume after an engine limit (annotation ai-factory/not-before, resume.sh) waits until then
+                | [.[] | select(.pending and (.done | not)) | select((.not_before // 0) <= now)
                     | select(.key == null or ($closed[0][.key] // "") == "" or ($closed[0][.key] != "unknown" and .requested > $closed[0][.key]))] | sort_by(.created, .name)
                 | reduce .[] as $r ({seen: {}, busy: $busy, out: []};
                     if $r.pr != null and .seen["\($r.pr) \($r.fold)"] then .out += ["fold \($r.name) \(.seen["\($r.pr) \($r.fold)"])"]

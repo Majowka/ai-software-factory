@@ -70,7 +70,7 @@ mirror_fetch() {
 
 # mirror_want FACTS: the wanted state label and its reason, as "<label>\t<reason>" (empty: no opinion, nothing written).
 # FACTS: {issue: {state, state_reason, is_pr, merged?, sha}, pr: {state, merged, auto_merge}|null, active, pending,
-#         quota_until, now, outcome: {status, pr_url, questions, skipped, failure_class, resume_after, rejected}|null,
+#         quota_until, now, outcome: {status, pr_url, questions, skipped, failure_class, resume_after, rejected, limit_until}|null,
 #         human: {label, at, actor}|null (a person's state not followed by a run yet, input.sh), accepted: <sha>|""}
 # A person's state wins over the bot's view of the past (outcome, pull request) until a run of the task starts after it:
 # ai:backlog even over waiting runs (they are being stopped) and a scheduled resume; ai:triage / ai:queued until their
@@ -88,6 +88,8 @@ mirror_want() {
       elif $f.pending and ($f.quota_until // 0) > $f.now then out("ai:queued"; "czeka na limit do \($f.quota_until | todate)")
       elif $f.pending then out("ai:working"; "")
       elif (($o.resume_after // "") != "" and ($o.resume_after | fromdateiso8601? // 0) > ($f.now - 600)) then out("ai:working"; "wznowienie")
+      # An engine limit (too_long): resumed as a waiting run that starts after the limit (resume.sh), not a job for a person
+      elif ($o.limit_until // 0) > 0 and $o.limit_until > ($f.now - 600) then out("ai:queued"; "czeka na limit do \([$o.limit_until, $f.now] | max | todate)")
       elif ($f.accepted // "") != "" and ($f.issue.sha // "") != "" and $f.issue.sha != $f.accepted and ($f.issue.is_pr | not)
         then out("ai:triage"; "opis zmieniony")
       elif ($h.label // "") == "ai:triage" or ($h.label // "") == "ai:queued" then out($h.label; "")
@@ -219,6 +221,7 @@ mirror_tasks() {
     | ($leases[$t] // {}) as $lease | (($lease.outcome // "") | fromjson? // null) as $o
     | {task: $t, active: any($runs[]; .task == $t and (.pending | not) and .done == null),
        pending: any($runs[]; .task == $t and .pending and .done == null),
+       not_before: ([$runs[] | select(.task == $t and .pending and .done == null) | .not_before // 0] | max // 0),
        prs: ([$of | to_entries[] | select(.value == $t and .key != $t) | .key]
          + ([$o.pr_url // "" | capture("github\\.com/(?<r>[^/]+/[^/]+)/pull/(?<n>[0-9]+)") | "\(.r)#\(.n)"])
          | unique | map(select(startswith(($t | split("#"))[0] + "#")))),
@@ -282,7 +285,7 @@ mirror_tick() {
     fi
     facts="$(jq -cn --slurpfile i "$issue_json" --argjson p "$pr_json" --argjson t "$line" --argjson q "${quota:-0}" --argjson now "$now" --arg gate "$gate" --arg conflict "$conflict" \
       '{issue: ($i[0] + (if $i[0].is_pr then {merged: ($p.merged // false)} else {} end)),
-        pr: $p, active: $t.active, pending: $t.pending, quota_until: $q, now: $now, outcome: $t.outcome,
+        pr: $p, active: $t.active, pending: $t.pending, quota_until: ([$q, ($t.not_before // 0)] | max), now: $now, outcome: $t.outcome,
         human: (if $t.human_done then null else $t.human end), accepted: ($t.accepted // ""), gate: $gate, conflict: $conflict}')"
     want="$(mirror_want "$facts")"
     [ -n "$want" ] || continue
