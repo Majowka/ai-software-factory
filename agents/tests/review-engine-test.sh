@@ -96,7 +96,7 @@ import sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))
 tasks = {t["name"]: t for t in d["spec"]["tasks"]}
 assert [t for t in tasks if t in ("prepare", "review", "publish")] == ["prepare", "review", "publish"], list(tasks)
-assert tasks["review"]["runAfter"] == ["prepare"] and tasks["publish"]["runAfter"] == ["review"]
+assert tasks["review"]["runAfter"] == ["prepare"] and tasks["publish"]["runAfter"] == ["review", "load-factory-config"]
 # every task is its own pod with its own steps; prepare is the only one with a clone step
 for n in ("prepare", "review", "publish"):
     assert len(tasks[n]["taskSpec"]["steps"]) == 1, n

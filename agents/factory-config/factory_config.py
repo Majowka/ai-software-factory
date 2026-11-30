@@ -765,6 +765,74 @@ def cmd_export(a):
     return 0
 
 
+def glob_regex(pattern):
+    """* ? within a path segment, ** over directories (case-insensitive, like the approve-gate's protected paths)."""
+    out, i = "", 0
+    while i < len(pattern):
+        if pattern.startswith("**", i):
+            out += ".*"; i += 2
+        elif pattern[i] == "*":
+            out += "[^/]*"; i += 1
+        elif pattern[i] == "?":
+            out += "[^/]"; i += 1
+        else:
+            out += re.escape(pattern[i]); i += 1
+    return re.compile("^" + out + "$", re.I)
+
+
+def protected_match(path, patterns):
+    """-> the protected_paths entry that covers path, or None. 'dir/' is a prefix, a glob matches the whole path (or a
+    directory it names), a plain path matches itself and everything under it."""
+    low = path.lower()
+    for p in patterns:
+        pl = p.lower()
+        if pl.endswith("/"):
+            if low.startswith(pl):
+                return p
+        elif re.search(r"[*?]", pl):
+            rx = glob_regex(pl)
+            if rx.match(low) or any(rx.match(low[:i]) for i in range(len(low)) if low[i] == "/"):
+                return p
+        elif low == pl or low.startswith(pl + "/"):
+            return p
+    return None
+
+
+def cmd_hold(a):
+    """Why the repository's .factory/factory.yaml keeps auto-merge off for a pull request whose changed paths come on
+    stdin (one per line): auto_merge false, or a path under its protected_paths. Mode enforce only. Exit 0 with the
+    reasons, 1 = no reason (or not enforce), 3 = the bundle changed since it was loaded."""
+    op = read_operator(a.operator or DEFAULT_OPERATOR_FILES)
+    if op.get("FACTORY_CONFIG_MODE", "observe") != "enforce":
+        return 1
+    parts = (a.expect or "").split(":")
+    try:
+        files = read_bundle(a.dir)
+        if len(parts) != 3 or digest_of(files) != parts[1]:
+            raise ConfigError("digest")
+        meta = json.loads(files.get("config.json", b"{}").decode("utf-8"))
+    except (ConfigError, OSError, ValueError):
+        print("factory configuration bundle changed since it was loaded", file=sys.stderr)
+        return 3
+    if meta.get("status") not in ("ok", "partial"):
+        return 1
+    cfg, _ = normalize(meta.get("config") or {}, op, meta.get("repo", ""))
+    reasons = []
+    if cfg.get("auto_merge") is False:
+        reasons.append("auto_merge: false in .factory/factory.yaml")
+    patterns = cfg.get("protected_paths") or []
+    hits = []
+    for line in sys.stdin.read().splitlines():
+        path = line.strip()
+        if path and (m := protected_match(path, patterns)):
+            hits.append(f"{path} (protected_paths: {m})")
+    reasons += [f"protected path {h}" for h in sorted(set(hits))[:20]]
+    if not reasons:
+        return 1
+    print("\n".join(reasons))
+    return 0
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -788,6 +856,10 @@ def main(argv=None):
     s = sub.add_parser("labels")
     s.add_argument("dir")
     s.add_argument("--expect", required=True)
+    s = sub.add_parser("hold")
+    s.add_argument("dir")
+    s.add_argument("--expect", required=True)
+    s.add_argument("--operator", action="append")
     s = sub.add_parser("export")
     s.add_argument("dir")
     s.add_argument("--expect", required=True)
@@ -795,7 +867,7 @@ def main(argv=None):
     a = p.parse_args(argv)
     if a.cmd == "load" and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", a.repo):
         p.error("--repo must be owner/repo")
-    return {"load": cmd_load, "validate": cmd_validate, "digest": cmd_digest, "get": cmd_get, "labels": cmd_labels, "export": cmd_export}[a.cmd](a)
+    return {"load": cmd_load, "validate": cmd_validate, "digest": cmd_digest, "get": cmd_get, "labels": cmd_labels, "export": cmd_export, "hold": cmd_hold}[a.cmd](a)
 
 
 if __name__ == "__main__":

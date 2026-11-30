@@ -418,10 +418,13 @@ spec:
     - name: publish
       runAfter:
         - review
+        - load-factory-config
       workspaces:
         - name: work
           workspace: work
       params:
+        - name: factory-config
+          value: $(tasks.load-factory-config.results.factory-config)
         - name: repo-full-name
           value: $(params.repo-full-name)
         - name: pr-number
@@ -443,6 +446,9 @@ spec:
           - name: observe
             description: 'Mode observe: JSON {head, engine, verdict, blockers, majors, findings, class, would}; empty otherwise (read by run-pruner into the run log)'
         params:
+          - name: factory-config
+            type: string
+            default: ""
           - name: repo-full-name
             type: string
           - name: pr-number
@@ -476,6 +482,8 @@ spec:
                 mountPath: /config
                 readOnly: true
             env:
+              - name: FACTORY_CONFIG
+                value: $(params.factory-config)
               - name: GITHUB_APP_ID
                 valueFrom:
                   secretKeyRef:

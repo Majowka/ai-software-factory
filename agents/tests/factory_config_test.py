@@ -257,6 +257,45 @@ class Bundle(unittest.TestCase):
         rc, e = self.export(f"{SHA}:{d}:absent")
         self.assertEqual((rc, e["config"], e["verify_script"], e["ci_known"]), (0, {}, None, ""))
 
+    def hold(self, expect, paths, mode="enforce"):
+        op = os.path.join(self.d, "op-hold.env")
+        open(op, "w").write(f"FACTORY_CONFIG_MODE={mode}\n")
+        out = io.StringIO()
+        old = sys.stdin
+        sys.stdin = io.StringIO("".join(p + "\n" for p in paths))
+        try:
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                rc = fc.main(["hold", self.b, "--expect", expect, "--operator", op])
+        finally:
+            sys.stdin = old
+        return rc, out.getvalue().splitlines()
+
+    def test_hold_protected_paths_and_auto_merge(self):
+        d = fc.write_bundle(self.b, self.meta({"protected_paths": ["deploy/", "charts/**/values.yaml", "Makefile"]}))
+        e = f"{SHA}:{d}:ok"
+        self.assertEqual(self.hold(e, ["src/a.py", "README.md"]), (1, []))
+        rc, out = self.hold(e, ["Deploy/x.yaml", "charts/a/b/values.yaml", "makefile", "src/Makefile.old"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(out), 3, out)
+        d = fc.write_bundle(self.b, self.meta({"auto_merge": False}))
+        self.assertEqual(self.hold(f"{SHA}:{d}:ok", ["src/a.py"]), (0, ["auto_merge: false in .factory/factory.yaml"]))
+
+    def test_hold_only_in_enforce_and_checks_the_digest(self):
+        d = fc.write_bundle(self.b, self.meta({"auto_merge": False}))
+        self.assertEqual(self.hold(f"{SHA}:{d}:ok", [], mode="observe")[0], 1)
+        open(os.path.join(self.b, "config.json"), "a").write(" ")
+        self.assertEqual(self.hold(f"{SHA}:{d}:ok", [])[0], 3)
+
+    def test_protected_match(self):
+        pats = ["deploy/", "infra/*.tf", "docs/**", "Dockerfile"]
+        self.assertEqual(fc.protected_match("deploy/a/b", pats), "deploy/")
+        self.assertEqual(fc.protected_match("infra/main.tf", pats), "infra/*.tf")
+        self.assertIsNone(fc.protected_match("infra/sub/main.tf", pats))
+        self.assertEqual(fc.protected_match("docs/x/y.md", pats), "docs/**")
+        self.assertEqual(fc.protected_match("dockerfile", pats), "Dockerfile")
+        self.assertIsNone(fc.protected_match("Dockerfile.dev", pats))
+        self.assertIsNone(fc.protected_match("src/deploy/x", pats))
+
 class Labels(unittest.TestCase):
     def test_labels_in_bundle_only_with_the_digest(self):
         d = tempfile.mkdtemp()
