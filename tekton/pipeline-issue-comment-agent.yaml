@@ -120,8 +120,9 @@ spec:
     # Factory configuration of the repository (.factory/factory.yaml from the default branch) and the labels of the
     # issue / PR, as a bundle checked by digest: its own TaskRun, before any agent step (docs/factory-yaml.md)
     - name: load-factory-config
+      # After fetch-skills and with its volume: `work` must be bound on the node of `skills` (task-load-factory-config.yaml)
       runAfter:
-        - authorize
+        - fetch-skills
       taskRef:
         name: load-factory-config
       params:
@@ -132,6 +133,8 @@ spec:
       workspaces:
         - name: work
           workspace: work
+        - name: skills
+          workspace: skills
     - name: handle-issue-comment
       # Without a timeout of its own the TaskRun gets Tekton's default of 1h and is killed with the agent's work.
       # 1h25m here plus 1h20m for verify fit the run's 3h for all tasks (timeouts.tasks in the trigger templates).
