@@ -12,15 +12,24 @@
 # Only runs requested before the issue / PR was closed are stopped: `@ai` on a closed issue is a deliberate request. A
 # resumed run counts from its original request (annotation ai-factory/requested-at, set by the dispatcher).
 # Timestamps have whole seconds: a run requested in the same second as the close counts as requested before it.
-# A GitHub error leaves that task as it was in this tick (fail-safe); the file keeps its last known state.
+# A GitHub error leaves that task as it was in this tick (fail-safe); the file keeps its last known state. A 404 / 410
+# (or a 301 of a transferred issue) counts as closed only when the repository itself still answers 200: lost access or
+# a renamed repository stops nothing. A 403 / 429 ends the tick and waits Retry-After (or the rate limit reset, at least
+# 60 s) before GitHub is asked again.
+# Heartbeats in the shared volume: ALIVE_FILE (epoch) after every loop, for the livenessProbe; OK_FILE (epoch) after a
+# complete tick. The dispatcher starts and resumes nothing while OK_FILE is missing or old (fail-closed: without the
+# reconcile container it cannot know which tasks are closed).
 # Sourcing the script with RECONCILE_LIB=1 only defines the functions (agents/tests/reconcile-test.sh).
 set -uo pipefail
 
 RECONCILE_SECONDS="${RECONCILE_SECONDS:-60}"
-# A failed run may still be resumed this long after it ended (the longest auto-resume wait is 2700 s)
-RECONCILE_RESUME_WINDOW="${RECONCILE_RESUME_WINDOW:-3600}"
+# A failed run may still be resumed this long after it ended (the longest auto-resume wait is 2700 s; run-pruner keeps
+# finished runs 1 h, so this outlasts every run it can still see)
+RECONCILE_RESUME_WINDOW="${RECONCILE_RESUME_WINDOW:-7200}"
 STATE="${STATE_DIR:-/tmp/reconcile}"
 CLOSED_FILE="${CLOSED_FILE:-/shared/closed-tasks.txt}"
+OK_FILE="${OK_FILE:-/shared/reconcile-ok}"
+ALIVE_FILE="${ALIVE_FILE:-/shared/reconcile-alive}"
 mkdir -p "$STATE/cache"
 
 sa="${SA_DIR:-/var/run/secrets/kubernetes.io/serviceaccount}"
@@ -39,12 +48,27 @@ gh_token() {
     token_at="$(date +%s)"
   fi
 }
-# gapi_issue REPO NUMBER ETAG OUTFILE HEADERFILE: GET the issue (a pull request is an issue here); prints the HTTP code
-gapi_issue() {
+# gapi_get PATH ETAG OUTFILE HEADERFILE: conditional GET (an unchanged answer is a 304, free); prints the HTTP code
+gapi_get() {
   [ -n "$token" ] || { echo 000; return; }
+  : > "$4"
   curl -sS --connect-timeout 10 --max-time 30 -H "Authorization: Bearer ${token}" -H 'Accept: application/vnd.github+json' \
-    ${3:+-H "If-None-Match: $3"} -D "$5" -o "$4" -w '%{http_code}' \
-    "${GITHUB_API:-https://api.github.com}/repos/$1/issues/$2" 2>/dev/null || echo 000
+    ${2:+-H "If-None-Match: $2"} -D "$4" -o "$3" -w '%{http_code}' \
+    "${GITHUB_API:-https://api.github.com}/$1" 2>/dev/null || echo 000
+}
+# header FILE NAME: the value of a response header
+header() { tr -d '\r' < "$1" | awk -v n="$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')" -F': *' 'tolower($1) == n { v = $2 } END { print v }'; }
+# backoff HEADERFILE: GitHub refused (403 / 429): no GitHub call before Retry-After, the rate limit reset, or 60 s
+backoff() {
+  local wait reset
+  wait="$(header "$1" retry-after)"
+  if [ -z "$wait" ]; then
+    reset="$(header "$1" x-ratelimit-reset)"
+    [ -n "$reset" ] && wait=$(( reset - $(date +%s) ))
+  fi
+  [ "${wait:-0}" -ge 60 ] 2>/dev/null || wait=60
+  echo $(( $(date +%s) + wait )) > "$STATE/backoff"
+  echo "GitHub refused (rate limit or abuse protection): next GitHub call in ${wait}s" >&2
 }
 
 # What of a PipelineRun is needed (a run carries its whole pipeline spec)
@@ -80,19 +104,30 @@ task_state() {
   local key="$1" repo="${1%#*}" number="${1##*#}" file etag code
   file="$STATE/cache/$(printf '%s' "$key" | tr '/#' '__')"
   etag="$(sed -n 1p "$file" 2>/dev/null)"
-  code="$(gapi_issue "$repo" "$number" "$etag" "$STATE/issue.json" "$STATE/issue.headers")"
+  code="$(gapi_get "repos/${repo}/issues/${number}" "$etag" "$STATE/issue.json" "$STATE/issue.headers")"
   case "$code" in
     200)
-      etag="$(tr -d '\r' < "$STATE/issue.headers" | sed -n 's/^[Ee][Tt][Aa][Gg]: *//p' | tail -n1)"
-      jq -r 'if .state == "closed" then "closed \(.closed_at // "1970-01-01T00:00:00Z")" else "open" end' "$STATE/issue.json" \
+      etag="$(header "$STATE/issue.headers" etag)"
+      jq -r 'if .state == "closed" then "closed \(.closed_at // "9999-12-31T23:59:59Z")" else "open" end' "$STATE/issue.json" \
         > "$STATE/state.txt" 2>/dev/null || { echo "unreadable answer for ${key}" >&2; return; }
       printf '%s\n%s\n' "$etag" "$(cat "$STATE/state.txt")" > "$file"
       cat "$STATE/state.txt" ;;
     304)
       sed -n 2p "$file" ;;
-    404|410)
-      # Deleted or transferred issue: nothing will ever finish it
-      printf '\nclosed 1970-01-01T00:00:00Z\n' > "$file"; echo "closed 1970-01-01T00:00:00Z" ;;
+    301|404|410)
+      # Deleted (404, 410) or transferred (301) issue: nothing will ever finish it here, but only if the repository
+      # itself answers (lost access or a renamed repository change nothing). Closed "at the end of time": every run of it
+      # counts as requested before the close, so none starts again.
+      local issue_code="$code"
+      code="$(gapi_get "repos/${repo}" "" "$STATE/repo.json" "$STATE/repo.headers")"
+      if [ "$code" = 200 ]; then
+        printf '\nclosed 9999-12-31T23:59:59Z\n' > "$file"; echo "closed 9999-12-31T23:59:59Z"
+      else
+        case "$code" in 403|429) backoff "$STATE/repo.headers" ;; esac
+        echo "${key} answers HTTP ${issue_code} and its repository HTTP ${code}: left as it is" >&2
+      fi ;;
+    403|429)
+      backoff "$STATE/issue.headers" ;;
     *)
       echo "could not read ${key} (HTTP ${code})" >&2 ;;
   esac
@@ -102,6 +137,7 @@ task_state() {
 reconcile_tick() {
   local now key st closed_at name pending cancelling code
   now="$(date +%s)"
+  if [ "$(cat "$STATE/backoff" 2>/dev/null || echo 0)" -gt "$now" ]; then return 1; fi
   list_runs "$STATE/runs.jsonl" || return 1
   gh_token || { echo "could not mint a GitHub token" >&2; return 1; }
   touch "$CLOSED_FILE"
@@ -109,6 +145,8 @@ reconcile_tick() {
   while read -r key; do
     [ -n "$key" ] || continue
     st="$(task_state "$key")"
+    # Refused by GitHub: stop here, keep the files as they were
+    [ -s "$STATE/backoff" ] && [ "$(cat "$STATE/backoff")" -gt "$(date +%s)" ] && return 1
     if [ -z "$st" ]; then
       # Error: keep what the file said about this task
       grep -F "${key} " "$CLOSED_FILE" | awk -v k="$key" '$1 == k' >> "$STATE/closed.new"
@@ -146,6 +184,7 @@ reconcile_tick() {
   done < <(task_keys "$STATE/runs.jsonl" "$now")
   sort -u "$STATE/closed.new" > "$STATE/closed.sorted"
   mv "$STATE/closed.sorted" "$CLOSED_FILE"
+  date +%s > "$OK_FILE.tmp" && mv "$OK_FILE.tmp" "$OK_FILE"
   # Forget the cache of tasks without runs (pruned)
   jq -r '.key' "$STATE/runs.jsonl" | tr '/#' '__' | sort -u > "$STATE/known.txt"
   for f in "$STATE"/cache/*; do
@@ -166,5 +205,6 @@ while :; do
     echo "$(date -u +%FT%TZ) configuration changed, restarting"; exec bash "$DIR/reconcile.sh"
   fi
   reconcile_tick
+  date +%s > "$ALIVE_FILE"
   sleep "$RECONCILE_SECONDS"
 done

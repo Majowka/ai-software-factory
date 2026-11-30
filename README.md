@@ -809,7 +809,11 @@ or closed, it deletes the waiting runs and cancels the active ones with `spec.st
 dispatcher starts no waiting run and resumes no failed run of it. `report-failure` posts nothing and plans no resume
 for a closed issue or pull request. Only runs requested before the close count (a resume keeps the time of the original request, annotation
 `ai-factory/requested-at`), and a waiting run is deleted only while unchanged: `@ai` on a closed issue still runs. A
-GitHub error leaves the task as it was until the next round. Test: `agents/tests/reconcile-test.sh`.
+GitHub error leaves the task as it was until the next round; a 403 / 429 ends the round and waits `Retry-After`. A
+deleted (404) or transferred (301) issue counts as closed only while its repository still answers, so lost access stops
+nothing. Fail-closed: `reconcile` writes `/shared/reconcile-ok` after every complete round, and while it is older than
+`RECONCILE_MAX_AGE` (200 s) the dispatcher starts and resumes nothing (`0` turns this off); a livenessProbe restarts a
+`reconcile` loop that stopped. Test: `agents/tests/reconcile-test.sh`.
 
 ### 6.13 Status comment on the issue or pull request
 

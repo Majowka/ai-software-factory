@@ -23,7 +23,7 @@ run() { # name key created pending done failed [status] [requested-at]: one Pipe
 now_iso() { date -u -d "@$(( $(date +%s) + $1 ))" +%FT%TZ; }
 
 # ---------------------------------------------------------------------------------------------------- reconcile.sh
-export STATE_DIR="$w/state" CLOSED_FILE="$w/closed-tasks.txt" RECONCILE_LIB=1 NAMESPACE=ai-factory
+export STATE_DIR="$w/state" CLOSED_FILE="$w/closed-tasks.txt" OK_FILE="$w/reconcile-ok" RECONCILE_LIB=1 NAMESPACE=ai-factory
 source "$repo_root/agents/reconcile/reconcile.sh"
 set +e
 T0="$(now_iso -7200)"; T1="$(now_iso -3600)"; T2="$(now_iso -600)"; T3="$(now_iso -300)"
@@ -38,6 +38,9 @@ T0="$(now_iso -7200)"; T1="$(now_iso -3600)"; T2="$(now_iso -600)"; T3="$(now_is
   run pr-comment-agent-run-h o/r#8 "$T1" false "" "" CancelledRunFinally # already cancelling -> no second PATCH
   run issue-agent-run-i-resume1 o/r#2 "$T3" true "" "" "" "$T1"  # resume created after the close of a run asked before -> deleted
   run issue-agent-run-j  o/r#4 "$T2" true "" ""          # waiting, requested in the same second as the close -> deleted
+  run issue-agent-run-k  o/r#40 "$T1" true "" ""         # issue answers 404, repository 200 (issue deleted) -> deleted
+  run issue-agent-run-l  q/x#41 "$T1" false "" ""        # issue 404 and repository 404 (access lost) -> left alone
+  run issue-agent-run-m  o/r#42 "$T1" true "" ""         # issue 301, repository 200 (issue transferred) -> deleted
 } | jq -s '{items: ., metadata: {}}' > "$w/runs.json"
 
 kapi() { # METHOD PATH OUT [args]
@@ -47,15 +50,24 @@ kapi() { # METHOD PATH OUT [args]
     DELETE|PATCH) echo '{}' > "$3"; echo 200 ;;
   esac
 }
-declare -A gh_state=([1]="closed $T2" [2]="closed $T2" [3]=open [4]="closed $T2" [5]="closed $T2" [6]=error [8]="closed $T2")
-gapi_issue() { # REPO NUMBER ETAG OUT HEADERS
-  echo "$1#$2 etag=${3}" >> "$w/gh.log"
-  local s="${gh_state[$2]:-open}"
-  [ "$s" = error ] && { echo 502; return; }
-  [ -n "$3" ] && [ "$3" = "\"e$2-${s// /}\"" ] && { echo 304; return; }
-  printf 'HTTP/2 200\r\nETag: "e%s-%s"\r\n\r\n' "$2" "${s// /}" > "$5"
-  if [ "${s%% *}" = closed ]; then jq -cn --arg c "${s#closed }" '{state: "closed", closed_at: $c}' > "$4"
-  else echo '{"state":"open","closed_at":null}' > "$4"; fi
+declare -A gh_state=([1]="closed $T2" [2]="closed $T2" [3]=open [4]="closed $T2" [5]="closed $T2" [6]=error [8]="closed $T2"
+  [40]=404 [41]=404 [42]=301)
+declare -A repo_code=([o/r]=200 [q/x]=404)
+gapi_get() { # PATH ETAG OUT HEADERS
+  local path="$1" repo number s
+  if [[ "$path" =~ ^repos/([^/]+/[^/]+)/issues/([0-9]+)$ ]]; then repo="${BASH_REMATCH[1]}"; number="${BASH_REMATCH[2]}"
+  else repo="${path#repos/}"; echo "repo ${repo}" >> "$w/gh.log"; printf 'HTTP/2 %s\r\n\r\n' "${repo_code[$repo]}" > "$4"; echo '{}' > "$3"; echo "${repo_code[$repo]}"; return; fi
+  echo "${repo}#${number} etag=${2}" >> "$w/gh.log"
+  s="${gh_state[$number]:-open}"
+  case "$s" in
+    error) echo 502; return ;;
+    404|301) echo '{}' > "$3"; echo "$s"; return ;;
+    429) printf 'HTTP/2 429\r\nRetry-After: 120\r\n\r\n' > "$4"; echo '{}' > "$3"; echo 429; return ;;
+  esac
+  [ -n "$2" ] && [ "$2" = "\"e${number}-${s// /}\"" ] && { echo 304; return; }
+  printf 'HTTP/2 200\r\nETag: "e%s-%s"\r\n\r\n' "$number" "${s// /}" > "$4"
+  if [ "${s%% *}" = closed ]; then jq -cn --arg c "${s#closed }" '{state: "closed", closed_at: $c}' > "$3"
+  else echo '{"state":"open","closed_at":null}' > "$3"; fi
   echo 200
 }
 gh_token() { token=x; }
@@ -73,20 +85,32 @@ grep -q "^DELETE .*/pipelineruns/issue-agent-run-j " "$w/k8s.log" && ok "a run r
 grep -q "issue-comment-agent-run-d" "$w/k8s.log" && bad "run asked on a closed issue touched" || ok "a run asked for after the issue was closed is untouched"
 grep -q "issue-agent-run-f" "$w/k8s.log" && bad "run touched on a GitHub error" || ok "a GitHub error changes nothing for that task"
 grep -q "pr-comment-agent-run-h" "$w/k8s.log" && bad "a cancelling run patched again" || ok "a run already cancelling is not patched again"
-grep -q "o/r#7" "$w/gh.log" && bad "finished task asked" || ok "a task with only an old finished run is not asked"
+grep -q "o/r#7 " "$w/gh.log" && bad "finished task asked" || ok "a task with only an old finished run is not asked"
 grep -qx "o/r#5 $T2" "$CLOSED_FILE" && ok "a recently failed run's closed task is in the closed file" || bad "closed file misses o/r#5: $(cat "$CLOSED_FILE")"
 grep -q "o/r#3\|o/r#6" "$CLOSED_FILE" && bad "open / unknown task in the closed file" || ok "open and unknown tasks are not in the closed file"
+grep -q "^DELETE .*/pipelineruns/issue-agent-run-k " "$w/k8s.log" && ok "a deleted issue (404, repository answers) counts as closed" || bad "404 issue not stopped"
+grep -q "issue-agent-run-l" "$w/k8s.log" || grep -q "^q/x#41 " "$CLOSED_FILE" && bad "404 without repository access stopped a run" \
+  || ok "a 404 without access to the repository changes nothing"
+grep -q "^DELETE .*/pipelineruns/issue-agent-run-m " "$w/k8s.log" && ok "a transferred issue (301) counts as closed" || bad "301 issue not stopped"
+[ -s "$OK_FILE" ] && ok "a complete round writes the heartbeat" || bad "no heartbeat"
 
 # Second tick: conditional requests (ETag), and a GitHub error keeps the last known state
 : > "$w/k8s.log"; : > "$w/gh.log"
 gh_state[5]=error
 reconcile_tick
-grep -q 'o/r#1 etag="e1-closed' "$w/gh.log" && ok "the second request is conditional (ETag)" || bad "no ETag sent: $(cat "$w/gh.log")"
+grep -q '^o/r#1 etag="e1-closed' "$w/gh.log" && ok "the second request is conditional (ETag)" || bad "no ETag sent: $(cat "$w/gh.log")"
 grep -qx "o/r#5 $T2" "$CLOSED_FILE" && ok "a GitHub error keeps the task's last state in the closed file" || bad "closed file lost o/r#5"
 # Reopened issue: out of the closed file
 gh_state[2]=open
 reconcile_tick
 grep -q "^o/r#2 " "$CLOSED_FILE" && bad "reopened issue still closed" || ok "a reopened issue leaves the closed file"
+# GitHub refuses (429): the tick ends, the files and the heartbeat stay, no GitHub call until Retry-After
+gh_state[1]=429; echo 1 > "$OK_FILE"; cp "$CLOSED_FILE" "$w/before.txt"
+reconcile_tick 2>/dev/null
+cmp -s "$w/before.txt" "$CLOSED_FILE" && [ "$(cat "$OK_FILE")" = 1 ] && ok "429: the tick ends, nothing written, no heartbeat" || bad "429 changed state"
+: > "$w/gh.log"; reconcile_tick 2>/dev/null
+[ ! -s "$w/gh.log" ] && ok "429: no GitHub call before Retry-After" || bad "GitHub asked during the backoff"
+rm -f "$STATE_DIR/backoff"; gh_state[1]="closed $T2"
 # Kubernetes error: no GitHub call, closed file kept
 : > "$w/gh.log"; cp "$CLOSED_FILE" "$w/before.txt"
 kapi() { echo 503; }
@@ -140,8 +164,16 @@ n=0
 sleep() { n=$((n + 1)); [ "$n" -le 1 ] || exit 0; }
 EOF
 mkdir -p "$w/sa"; : > "$w/sa/token"
-( export D="$w/d" MAX_ACTIVE=6 POLL_SECONDS=0 RESUME_EVERY=1 NAMESPACE=ai-factory CLOSED_FILE="$w/d/closed.txt"
-  cd "$w/d" && bash -c "source '$w/d/stub.sh'; $(sed "s#/var/run/secrets/kubernetes.io/serviceaccount#$w/sa#; s#/tmp/#$w/d/tmp/#g" "$w/dispatch.sh")" > "$w/d/out.log" 2>&1 ) || true
+dispatch() { # OK_FILE content
+  echo "$1" > "$w/d/ok"; : > "$w/d/calls.log"; rm -f "$w/d/tmp/"*
+  ( export D="$w/d" MAX_ACTIVE=6 POLL_SECONDS=0 RESUME_EVERY=1 NAMESPACE=ai-factory CLOSED_FILE="$w/d/closed.txt" OK_FILE="$w/d/ok"
+    cd "$w/d" && bash -c "source '$w/d/stub.sh'; $(sed "s#/tmp/#$w/d/tmp/#g; s#/var/run/secrets/kubernetes.io/serviceaccount#$w/sa#" "$w/dispatch.sh")" > "$w/d/out.log" 2>&1 ) || true
+}
+dispatch "$(( $(date +%s) - 600 ))"
+grep -q "PATCH\|POST" "$w/d/calls.log" && bad "runs started while reconcile is silent" \
+  || { grep -q "reconcile has not completed a round" "$w/d/out.log" && ok "dispatcher: nothing starts or resumes while reconcile is silent (fail-closed)"; } \
+  || bad "no fail-closed message: $(cat "$w/d/out.log")"
+dispatch "$(date +%s)"
 grep -q "PATCH .*/pipelineruns/issue-agent-run-p$" "$w/d/calls.log" && bad "waiting run of a closed issue started" || ok "dispatcher: no start for a run of a closed issue"
 grep -q "PATCH .*/pipelineruns/issue-comment-agent-run-q$" "$w/d/calls.log" && ok "dispatcher: a run asked after the close starts" || bad "run q not started"
 grep -q "PATCH .*/pipelineruns/issue-agent-run-r$" "$w/d/calls.log" && ok "dispatcher: a run of an open issue starts" || bad "run r not started"
