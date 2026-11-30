@@ -96,7 +96,7 @@ spec:
                 grep -qxF "$new" /tmp/resumed.txt 2>/dev/null && continue
                 # The issue / PR was closed after this run started (container reconcile): no resume
                 if jq -se --arg r "$run" --slurpfile c /tmp/closed.json '(map(select(.name == $r)) | first) as $o
-                    | $o != null and $o.key != null and ($c[0][$o.key] // "") != "" and $o.requested < $c[0][$o.key]' /tmp/runs.jsonl >/dev/null; then
+                    | $o != null and $o.key != null and ($c[0][$o.key] // "") != "" and $o.requested <= $c[0][$o.key]' /tmp/runs.jsonl >/dev/null; then
                   echo "$(date -u +%FT%TZ) not resuming ${run}: its issue / pull request is closed"; echo "$new" >> /tmp/resumed.txt; continue
                 fi
                 # Already there (created earlier), or superseded by a newer run of the same issue / PR
@@ -166,7 +166,7 @@ spec:
                 ([.[] | select((.pending | not) and (.done | not) and .pr != null) | {key: .pr, value: true}] | from_entries) as $busy
                 # A run of a task closed after it was requested is not started (reconcile deletes it)
                 | [.[] | select(.pending and (.done | not))
-                    | select(.key == null or ($closed[0][.key] // "") == "" or .requested >= $closed[0][.key])] | sort_by(.created, .name)
+                    | select(.key == null or ($closed[0][.key] // "") == "" or .requested > $closed[0][.key])] | sort_by(.created, .name)
                 | reduce .[] as $r ({seen: {}, busy: $busy, out: []};
                     if $r.pr == null then .out += ["start \($r.name)"]
                     elif .seen["\($r.pr) \($r.fold)"] then .out += ["fold \($r.name) \(.seen["\($r.pr) \($r.fold)"])"]

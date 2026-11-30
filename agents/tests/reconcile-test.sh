@@ -37,6 +37,7 @@ T0="$(now_iso -7200)"; T1="$(now_iso -3600)"; T2="$(now_iso -600)"; T3="$(now_is
   run issue-agent-run-g  o/r#7 "$T0" false "$T0" false   # succeeded long ago -> not asked at all
   run pr-comment-agent-run-h o/r#8 "$T1" false "" "" CancelledRunFinally # already cancelling -> no second PATCH
   run issue-agent-run-i-resume1 o/r#2 "$T3" true "" "" "" "$T1"  # resume created after the close of a run asked before -> deleted
+  run issue-agent-run-j  o/r#4 "$T2" true "" ""          # waiting, requested in the same second as the close -> deleted
 } | jq -s '{items: ., metadata: {}}' > "$w/runs.json"
 
 kapi() { # METHOD PATH OUT [args]
@@ -67,6 +68,8 @@ grep -q "^DELETE .*/pipelineruns/issue-agent-run-i-resume1 " "$w/k8s.log" && ok 
 grep -q "^PATCH .*/pipelineruns/issue-agent-run-b .*CancelledRunFinally" "$w/k8s.log" && ok "an active run of a closed issue is cancelled, finally tasks still run" \
   || bad "active run not cancelled with CancelledRunFinally"
 grep -q "pr-comment-agent-run-c" "$w/k8s.log" && bad "run of an open PR touched" || ok "a run of an open pull request is untouched"
+grep -q "^DELETE .*/pipelineruns/issue-agent-run-j " "$w/k8s.log" && ok "a run requested in the same second as the close counts as before it" \
+  || bad "same-second run not deleted"
 grep -q "issue-comment-agent-run-d" "$w/k8s.log" && bad "run asked on a closed issue touched" || ok "a run asked for after the issue was closed is untouched"
 grep -q "issue-agent-run-f" "$w/k8s.log" && bad "run touched on a GitHub error" || ok "a GitHub error changes nothing for that task"
 grep -q "pr-comment-agent-run-h" "$w/k8s.log" && bad "a cancelling run patched again" || ok "a run already cancelling is not patched again"
