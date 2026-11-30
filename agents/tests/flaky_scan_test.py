@@ -183,6 +183,76 @@ class Levels(unittest.TestCase):
         self.assertEqual((stats["findings"], stats["created"], stats["decision_skip"]), (2, 1, 1))
 
 
+class FakeResp:
+    def __init__(self, code, body, headers):
+        self.status, self._b, self.headers = code, body, headers
+
+    def read(self):
+        return self._b
+
+
+class Budgeting(unittest.TestCase):
+    def gh(self, responses, **kw):
+        g = fs.GitHub("t", **kw)
+        it = iter(responses)
+        g._open = lambda req: next(it)
+        return g
+
+    def test_remaining_below_reserve_stops_the_next_request(self):
+        g = self.gh([FakeResp(200, b"{}", {"X-RateLimit-Remaining": "1500"})], reserve=2000)
+        g.json("GET", "/a")
+        with self.assertRaises(fs.Budget):
+            g.json("GET", "/b")
+
+    def test_request_cap(self):
+        g = self.gh([FakeResp(200, b"{}", {})] * 3, max_requests=2)
+        g.json("GET", "/a"); g.json("GET", "/b")
+        with self.assertRaises(fs.Budget):
+            g.json("GET", "/c")
+
+    def test_rate_limit_answers_stop_without_retry(self):
+        for code, hdr in ((429, {}), (403, {"Retry-After": "60"}), (403, {"X-RateLimit-Remaining": "0"})):
+            g = self.gh([FakeResp(code, b"{}", hdr)])
+            with self.assertRaises(fs.Budget):
+                g.json("GET", "/a")
+        g = self.gh([FakeResp(403, b"{}", {"X-RateLimit-Remaining": "4000"})])   # an ordinary 403 is not a limit
+        self.assertEqual(g.json("GET", "/a")[0], 403)
+
+    def test_start_does_not_count_and_checks_reserve(self):
+        g = self.gh([FakeResp(200, json.dumps({"resources": {"core": {"remaining": 900}}}).encode(), {})], reserve=2000)
+        with self.assertRaises(fs.Budget):
+            g.start()
+        self.assertEqual(g.requests, 0)
+
+    def test_main_skips_the_pass_and_writes_nothing(self):
+        import tempfile
+        class Low(Stub):
+            def start(self):
+                raise fs.Budget("only 100 points of the installation left")
+        st = Low()
+        with tempfile.TemporaryDirectory() as d:
+            json.dump({"repos": {REPO: {"workflows": ["CI Backend"]}}}, open(os.path.join(d, "flaky.json"), "w"))
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = fs.main(gh=st, env={"STANDING_MODE": "issue", "STANDING_CONFIG_DIR": d})
+        self.assertEqual(rc, 0)
+        self.assertIn("budget_stop=1", buf.getvalue())
+        self.assertEqual(st.writes, [])
+
+    def test_budget_hit_in_the_middle_stops_without_an_error(self):
+        import tempfile
+        class Mid(Stub):
+            def json(self, *a, **k):
+                raise fs.Budget("429")
+        with tempfile.TemporaryDirectory() as d:
+            json.dump({"repos": {REPO: {"workflows": ["CI Backend"]}}}, open(os.path.join(d, "flaky.json"), "w"))
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = fs.main(gh=Mid(), env={"STANDING_MODE": "observe", "STANDING_CONFIG_DIR": d})
+        self.assertEqual(rc, 0)
+        self.assertIn("budget_stop=1", buf.getvalue())
+
+
 class Main(unittest.TestCase):
     def run_main(self, mode, config, st):
         import tempfile

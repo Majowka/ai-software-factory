@@ -14,8 +14,12 @@ workflow is on the operator's list. A rerun made by the shepherd (App) is an eve
 Levels (ConfigMap standing-mode): observe logs `observe:` lines and writes nothing; issue creates the issue of a finding
 that crossed the threshold. The text of an issue is a template with counters, names and links.
 
+Budget: the App installation has one rate limit (5000 points/h) for the whole factory. A pass starts only when GET /rate_limit
+shows at least STANDING_RATE_RESERVE (2000) points, makes at most STANDING_MAX_REQUESTS (150) requests, stops at once when the
+remaining points fall below the reserve or GitHub answers 429 / a secondary limit, and never retries.
+
 Environment: GH_TOKEN (narrowed to the repository: actions read, issues write), STANDING_CONFIG_DIR, STANDING_MODE,
-FACTORY_BOT_LOGIN. Standard library only.
+FACTORY_BOT_LOGIN, STANDING_RATE_RESERVE, STANDING_MAX_REQUESTS. Standard library only.
 """
 import datetime
 import hashlib
@@ -42,6 +46,11 @@ LABEL_AGENT = "standing:flaky"
 LABEL_NO_DISPATCH = "no-auto-dispatch"
 
 
+class Budget(Exception):
+    """The shared rate limit of the App installation (5000 points per hour for everything the factory does) is not ours to
+    spend: the pass stops, without a retry, and tries again at the next schedule."""
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *a, **k):
         return None
@@ -50,9 +59,32 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 class GitHub:
     """The GitHub REST API. A redirect (job logs) is followed WITHOUT the token, so it never reaches the blob host."""
 
-    def __init__(self, token, api="https://api.github.com"):
+    def __init__(self, token, api="https://api.github.com", reserve=2000, max_requests=150):
         self.token, self.api = token, api
+        self.reserve, self.max_requests, self.requests, self.remaining = reserve, max_requests, 0, None
         self.opener = urllib.request.build_opener(NoRedirect)
+
+    def check_budget(self):
+        """Before a request: the pass has its own cap, and the installation must keep `reserve` points for the rest of the factory."""
+        if self.requests >= self.max_requests:
+            raise Budget(f"request cap of the pass reached ({self.max_requests})")
+        if self.remaining is not None and self.remaining < self.reserve:
+            raise Budget(f"only {self.remaining} points of the installation left (reserve {self.reserve})")
+
+    def note(self, code, headers):
+        rem = headers.get("X-RateLimit-Remaining")
+        if rem is not None and str(rem).isdigit():
+            self.remaining = int(rem)
+        if code in (403, 429) and (headers.get("Retry-After") or self.remaining == 0
+                                    or code == 429):
+            raise Budget(f"GitHub answered {code} (rate limit or secondary limit), stopping")
+
+    def start(self):
+        """GET /rate_limit does not count against the limit: no pass starts when the installation is below the reserve."""
+        code, d = self.json("GET", "/rate_limit", count=False)
+        if code == 200 and d:
+            self.remaining = (d.get("resources", {}).get("core") or {}).get("remaining")
+            self.check_budget()
 
     def _open(self, req):
         try:
@@ -60,7 +92,8 @@ class GitHub:
         except urllib.error.HTTPError as e:
             return e
 
-    def request(self, method, path, params=None, body=None):
+    def request(self, method, path, params=None, body=None, count=True):
+        self.check_budget()
         url = self.api + path + ("?" + urllib.parse.urlencode(params) if params else "")
         req = urllib.request.Request(url, method=method, data=json.dumps(body).encode() if body is not None else None)
         req.add_header("Authorization", "Bearer " + self.token)
@@ -68,10 +101,13 @@ class GitHub:
         req.add_header("X-GitHub-Api-Version", "2022-11-28")
         r = self._open(req)
         data = r.read()
-        return r.status if hasattr(r, "status") else r.code, data, r.headers
+        code = r.status if hasattr(r, "status") else r.code
+        self.requests += 1 if count else 0
+        self.note(code, r.headers)
+        return code, data, r.headers
 
-    def json(self, method, path, params=None, body=None):
-        code, data, _ = self.request(method, path, params, body)
+    def json(self, method, path, params=None, body=None, count=True):
+        code, data, _ = self.request(method, path, params, body, count)
         try:
             return code, json.loads(data) if data else None
         except ValueError:
@@ -311,10 +347,20 @@ def main(argv=None, gh=None, env=None):
     except (OSError, ValueError):
         log(f"{AGENT}: no usable config")
         config = {}
-    gh = gh or GitHub(env.get("GH_TOKEN", ""))
+    gh = gh or GitHub(env.get("GH_TOKEN", ""), reserve=int(env.get("STANDING_RATE_RESERVE", "2000")),
+                      max_requests=int(env.get("STANDING_MAX_REQUESTS", "150")))
     bot = env.get("FACTORY_BOT_LOGIN", "klaudiuszai[bot]")
     stats = {k: 0 for k in ("repos", "candidate_runs", "untrusted", "events", "findings", "no_test_name", "not_test_step",
                             "decision_create", "decision_skip", "created", "errors")}
+    stats["budget_stop"] = 0
+    try:
+        if hasattr(gh, "start"):
+            gh.start()
+    except Budget as e:
+        log(f"{AGENT}: budget: {e}; skipping this pass")
+        stats["budget_stop"] = 1
+        print("STAT " + " ".join(f"{k}={v}" for k, v in stats.items()))
+        return 0
     for repo, rcfg in sorted((config.get("repos") or {}).items()):
         # a repository may allow at most its own level: the lower of the switch and max_level
         order = ["observe", "issue", "triage", "run"]
@@ -324,6 +370,10 @@ def main(argv=None, gh=None, env=None):
         stats["repos"] += 1
         try:
             scan_repo(gh, repo, rcfg, order[level], bot, stats, log)
+        except Budget as e:
+            log(f"{AGENT}: budget: {e}; stopping the pass")
+            stats["budget_stop"] = 1
+            break
         except RuntimeError as e:
             stats["errors"] += 1
             log(f"{AGENT}: {repo}: {e}")

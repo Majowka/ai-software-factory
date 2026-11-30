@@ -26,6 +26,10 @@ Nothing is stored outside GitHub and the Leases. The design and its reviews:
 - The token is narrowed to the repositories of the config (actions read, issues write, metadata read). The script checks
   `/installation/repositories` and refuses to run with a wider token (`gh-app-token.sh` falls back to the full token when GitHub
   refuses the narrow one). Each repository of the config needs a `repo_id`.
+- Budget of the App installation (one limit of 5000 points/hour for the whole factory): a pass starts only if `GET /rate_limit` shows
+  at least 2000 points left (`STANDING_RATE_RESERVE`), makes at most 150 requests (`STANDING_MAX_REQUESTS`, 3% of an hour, once per
+  6 hours), stops at once when the remaining points fall below the reserve or GitHub answers 429 or a secondary limit, and never
+  retries. A stopped pass is not an error: the heartbeat counter `budget_stop` is 1.
 - Decision rule: after 14 days in `observe`, with no key over the threshold, the level stays `observe`; the threshold is not lowered.
 
 ## Switches and configuration
