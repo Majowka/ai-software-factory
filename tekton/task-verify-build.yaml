@@ -133,6 +133,12 @@ spec:
         # Notes for the status comment on the issue / PR (run-note.sh)
         run_note() { :; }
         [ -f /config/run-note.sh ] && source /config/run-note.sh
+        # Processes left behind by the agent, the build or the regression check (proc-sweep.sh): killed after each build and
+        # regression check (agent-run.sh does it around every engine call) and when the step ends, so nothing started from
+        # the working tree runs on into the next phase or changes the tree or /workspace/out after the verdict
+        proc_sweep() { :; }
+        [ -f /config/proc-sweep.sh ] && source /config/proc-sweep.sh
+        trap 'proc_sweep "end of verify"' EXIT
         # The agent names its regression test here; never committed
         take_regression_file() { if [ -f .agent-regression-test.txt ]; then mv .agent-regression-test.txt "$OUT/regression-test.txt"; fi; }
         take_regression_file
@@ -315,14 +321,19 @@ spec:
           # fd 3 = the step's stdout: the verify script reports each gate there as it starts, so the pod log shows the
           # gate that was running when the container was OOM-killed (the log file is only printed after the build)
           exec 3>&1
-          if timeout "$(cap_s "$(build_secs)")" bash -c "$cmd" > "$LOG" 2>&1; then
+          build_rc=0
+          timeout "$(cap_s "$(build_secs)")" bash -c "$cmd" > "$LOG" 2>&1 || build_rc=$?
+          proc_sweep "after the build"
+          if [ "$build_rc" -eq 0 ]; then
             # Section headers and their timings (the verify scripts print them), then the end of the log
             grep -E '^=== ' "$LOG" || true
             echo "=== Build passed in $((SECONDS - build_start))s ==="
             tail -n 20 "$LOG"
             if [ "$regression_needed" = true ]; then
               regression_ok=true
-              if ! regression_check; then
+              rrc=0; regression_check || rrc=$?
+              proc_sweep "after the regression check"
+              if [ "$rrc" -ne 0 ]; then
                 regression_ok=false
                 if [ "$regression_fixes" -lt 2 ] && [ "$(date +%s)" -lt "$deadline" ]; then
                   regression_fixes=$((regression_fixes + 1))

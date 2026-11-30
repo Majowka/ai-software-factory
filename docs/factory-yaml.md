@@ -6,8 +6,9 @@ factory's own security and cost policy stays with the operator (`factory-config.
 the ConfigMap `agent-config`, pinned in gitops).
 
 **State:** the loader (`agents/factory-config/factory_config.py`, in the image as `/opt/factory/factory_config.py`) and
-the schema are in place, and a pull request that changes `.factory/` never gets auto-merge (README 6.14). The pipelines
-do not read the file yet: next come the task `load-factory-config` in `observe` mode, then `enforce` section by section
+the schema are in place, and a pull request that changes `.factory/` never gets auto-merge (README 6.14). The task
+`load-factory-config` loads the file in `observe` mode (logged, nothing used yet), and the processes an agent leaves
+behind are killed after each engine call (a condition of `enforce`). Next comes `enforce` section by section
 (verify and known CI failures, protected paths and auto-merge, engines and review, then settings outside a run).
 
 ## Trust
@@ -128,5 +129,11 @@ file, because other files of the working tree are under the agent's control like
   step's own output (progress lines that should not go to the build log).
 - Caches: `$HOME/.cache/verify-gates` (gate logs), `$HOME/.cache/verify-venv/<repo>` (a Python venv the regression check
   reuses).
+
+- Processes: nothing the agent, the build or the regression check starts outlives its phase. Every engine call runs in
+  a session of its own (`setsid`); when it returns, that session and every process of the step's container that is not
+  a descendant of the step itself are killed (`proc-sweep.sh` in `agent-config`, `agents/tests/proc-sweep-test.sh`). The
+  verify step does the same after each build and regression check and when it ends. A gate that needs a server starts
+  and stops it within the script.
 
 A change of any of these is a change of the contract and comes with a test in `agents/tests`.

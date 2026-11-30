@@ -315,6 +315,21 @@ data:
     # A used-up usage limit is kept as Lease llm-block-<engine> (written by run-dispatcher's reconcile container from the
     # agents' reports, llm-slot.sh): no task calls that engine before the reset.
     llm_slot_acquire() { :; }; llm_slot_release() { :; }; llm_block_until() { echo 0; }; llm_block_set() { :; }
+    # Every engine call runs in a session of its own (setsid, its id in $engine_sid_file). As soon as the engine's
+    # timeout(1) returns, its wrapper kills what is left of that session and anything else it left in the container
+    # (proc-sweep.sh), before the pipe to tee can be held open by a leftover; agent-run.sh does it again before and after
+    # every engine call. So a process started by the agent never runs on during the build, the regression check or the
+    # self-review that follow.
+    proc_kill_session() { :; }; proc_sweep() { :; }
+    [ -f /config/proc-sweep.sh ] && source /config/proc-sweep.sh
+    engine_sid_file="$(mktemp)"
+    engine_session=(bash -c 'echo $$ > "$0"; lib="$1"; shift; "$@"; rc=$?
+      if [ -f "$lib" ]; then source "$lib"; proc_kill_session $$; proc_sweep "engine exit"; fi; exit $rc' "$engine_sid_file" /config/proc-sweep.sh)
+    command -v setsid >/dev/null && engine_session=(setsid "${engine_session[@]}")
+    engine_cleanup() {
+      local sid; sid="$(cat "$engine_sid_file" 2>/dev/null)"
+      proc_kill_session "$sid" "$log"; proc_sweep "after ${task}" "$log"; : > "$engine_sid_file"
+    }
     [ -f /config/llm-slot.sh ] && source /config/llm-slot.sh
     # Seconds of a timeout(1) duration: 90, 90s, 15m, 3h, 1d
     secs() { local n="${1%[smhd]}"; case "$1" in *m) echo $((n * 60));; *h) echo $((n * 3600));; *d) echo $((n * 86400));; *) echo "$n";; esac; }
@@ -394,7 +409,7 @@ data:
     stall_flag="$(mktemp)"; rm -f "$stall_flag"; stall_pid=""
     stall_guard_start() {
       # AGENT_STALL_SECONDS and AGENT_STALL_CHECK_SECONDS only for the test (agents/tests/run-resume-test.sh)
-      local mins="${AGENT_STALL_MINUTES:-30}" stamp t0 me=$$ limit_s quiet ocl="$HOME/.local/share/opencode/log" line ra
+      local mins="${AGENT_STALL_MINUTES:-30}" stamp t0 me=$$ limit_s quiet ocl="$HOME/.local/share/opencode/log" line ra sid sess
       [ "$mins" -gt 0 ] 2>/dev/null || return 0
       limit_s="${AGENT_STALL_SECONDS:-$(( mins * 60 ))}"
       rm -f "$stall_flag"; stamp="$(mktemp)"; t0="$(mktemp)"
@@ -425,10 +440,12 @@ data:
           else
             continue
           fi
+          sid="$(cat "$engine_sid_file" 2>/dev/null)"
           for sig in TERM KILL; do
             for st in /proc/[0-9]*/stat; do
-              read -r pid comm _ ppid _ < "$st" 2>/dev/null || continue
-              [ "$ppid" = "$me" ] && [ "$comm" = "(timeout)" ] && kill -s "$sig" "$pid" 2>/dev/null
+              read -r pid comm _ ppid _ sess _ < "$st" 2>/dev/null || continue
+              # The engine's timeout(1): a child of this shell, or in the engine's session (setsid wrapper)
+              [ "$comm" = "(timeout)" ] && { [ "$ppid" = "$me" ] || [ "$sess" = "$sid" ]; } && kill -s "$sig" "$pid" 2>/dev/null
             done
             sleep "${AGENT_STALL_CHECK_SECONDS:-20}"
           done
@@ -479,11 +496,14 @@ data:
           "engine-${t_note}" "opencode ${model##*/}${variant:+ (${variant})}${1:+ $1}" "calls-${t_note}" "$calls"
         left=$(( deadline - $(date +%s) )); [ "$left" -gt 0 ] || left=1
         out="$(mktemp)"
+        engine_cleanup
         stall_guard_start
-        env OPENCODE_CONFIG=/config/opencode.json ${AGENT_ISOLATED:+OPENCODE_DISABLE_PROJECT_CONFIG=true} timeout "$left" opencode run ${model:+-m "$model"} ${variant:+--variant "$variant"} \
+        env OPENCODE_CONFIG=/config/opencode.json ${AGENT_ISOLATED:+OPENCODE_DISABLE_PROJECT_CONFIG=true} \
+          "${engine_session[@]}" timeout "$left" opencode run ${model:+-m "$model"} ${variant:+--variant "$variant"} \
           "$prompt" 2>&1 | tee -a "$log" "$out"
         rc=${PIPESTATUS[0]}
         stall_guard_stop
+        engine_cleanup
         classify_failure "$out"
         # Stopped by the guard (stalled, or a long rate-limit wait): no retry within the task
         if [ -z "$transient" ] || [ -f "$stall_flag" ]; then rm -f "$out"; break; fi
@@ -556,15 +576,18 @@ data:
       echo "=== ${task}: claude ${model}${bug:+ (bug)}${1:+ $1} ===" | tee -a "$log"
       run_note activity "" "engine-${t_note}" "claude ${model}${1:+ $1}" "calls-${t_note}" "$calls"
       out="$(mktemp)"; raw="$(mktemp)"; err="$(mktemp)"
+      engine_cleanup
       stall_guard_start
       # JSON result (answer, usage, cost); the answer goes to the log and $out as the text format did. No result
       # (timeout, crash): whatever the engine printed.
       # AGENT_ISOLATED=1 (review of a pull request): settings of the user level only (not those of the project directory)
       # and only the MCP servers of --mcp-config (none)
-      timeout "$(run_seconds)" claude -p "$prompt" --model "$model" --settings /config/claude-settings.json \
+      "${engine_session[@]}" \
+        timeout "$(run_seconds)" claude -p "$prompt" --model "$model" --settings /config/claude-settings.json \
         ${AGENT_ISOLATED:+--setting-sources user --strict-mcp-config} --output-format json > "$raw" 2> "$err"
       rc=$?
       stall_guard_stop
+      engine_cleanup
       {
         if jq -e 'type == "object" and .type == "result"' "$raw" >/dev/null 2>&1; then
           jq -r '.result // ("Claude Code ended without an answer: " + (.subtype // "unknown"))' "$raw"
@@ -822,6 +845,79 @@ data:
       echo "$2" > "${TMPDIR:-/tmp}/llm-block-$1" 2>/dev/null || true
       if ! declare -F run_note >/dev/null; then [ -f /config/run-note.sh ] && source /config/run-note.sh; fi
       declare -F run_note >/dev/null && run_note "quota-$1" "$2 $3"
+      return 0
+    }
+  # Processes an agent left behind (W1, docs/factory-yaml.md): source /config/proc-sweep.sh.
+  # proc_sweep <label> [log file]: kills (KILL) every process of the step's container that is not PID 1 and not a
+  # descendant of the step's own top process (the child of PID 1 this shell runs under). Whatever an engine leaves running
+  # after it returns (`cmd &`, `nohup`, `setsid`, a double fork, a renamed process) has lost its parent and hangs under
+  # PID 1, so it goes; the step's own background loops (LLM slot lease, run notes) stay. Repeats until nothing is left
+  # (the children of a killed process move to PID 1). Zombies are skipped. Only in a step container of its own: PID 1 is
+  # Tekton's entrypoint (/tekton/bin/entrypoint), or PROC_SWEEP=1 (the test, in a PID namespace of its own); PROC_SWEEP=0
+  # or any other PID 1 (a developer's machine) does nothing.
+  # proc_kill_session <sid> [log file]: kills every process of that session (an engine started with setsid, agent-run.sh).
+  proc-sweep.sh: |
+    proc_stat_fields() { # <pid> -> ps_state ps_ppid ps_sid from /proc/<pid>/stat (the name may hold spaces and parens)
+      local line
+      read -r line < "/proc/$1/stat" 2>/dev/null || return 1
+      read -r ps_state ps_ppid _ ps_sid _ <<< "${line##*) }"
+    }
+    proc_name() { local n; read -r n < "/proc/$1/comm" 2>/dev/null; printf '%s' "${n:-?}"; }
+    proc_kill_session() {
+      local sid="$1" log="${2:-/dev/null}" st pid names=""
+      [[ "$sid" =~ ^[0-9]+$ ]] && [ "$sid" -gt 1 ] || return 0
+      for st in /proc/[0-9]*/stat; do
+        pid="${st#/proc/}"; pid="${pid%/stat}"
+        [ "$pid" = "$BASHPID" ] && continue
+        proc_stat_fields "$pid" || continue
+        if [ "$ps_sid" = "$sid" ] && [ "$ps_state" != Z ]; then
+          names+=" $(proc_name "$pid")"; kill -KILL "$pid" 2>/dev/null
+        fi
+      done
+      [ -z "$names" ] || echo "Engine session ${sid}: killed what was still running:${names}" >> "$log"
+      return 0
+    }
+    proc_sweep() {
+      local label="${1:-}" log="${2:-/dev/null}" me="$BASHPID" pass st pid p root changed names="" n=0
+      local -A par=() state=() desc=()
+      case "${PROC_SWEEP:-}" in
+        1) ;;
+        "") local init=""; IFS= read -r -d '' init < /proc/1/cmdline 2>/dev/null; [ "$init" = /tekton/bin/entrypoint ] || return 0 ;;
+        *) return 0 ;;
+      esac
+      for pass in 1 2 3 4 5 6 7 8 9 10; do
+        par=(); state=(); desc=()
+        for st in /proc/[0-9]*/stat; do
+          pid="${st#/proc/}"; pid="${pid%/stat}"
+          proc_stat_fields "$pid" || continue
+          par[$pid]="$ps_ppid"; state[$pid]="$ps_state"
+        done
+        # The step's top process: the ancestor of this shell right under PID 1
+        p="$me"; root=""
+        while [ -n "$p" ] && [ "$p" != 0 ] && [ "$p" != 1 ]; do
+          [ "${par[$p]:-}" = 1 ] && { root="$p"; break; }
+          p="${par[$p]:-}"
+        done
+        if [ -z "$root" ]; then
+          echo "Process sweep${label:+ (${label})}: skipped, this shell does not run under PID 1 of its own container" >> "$log"
+          return 0
+        fi
+        desc[$root]=1; changed=1
+        while [ -n "$changed" ]; do
+          changed=""
+          for pid in "${!par[@]}"; do
+            if [ -z "${desc[$pid]:-}" ] && [ -n "${desc[${par[$pid]}]:-}" ]; then desc[$pid]=1; changed=1; fi
+          done
+        done
+        changed=""
+        for pid in "${!par[@]}"; do
+          [ "$pid" = 1 ] || [ -n "${desc[$pid]:-}" ] || [ "${state[$pid]}" = Z ] && continue
+          names+=" $(proc_name "$pid")"; n=$((n + 1)); kill -KILL "$pid" 2>/dev/null; changed=1
+        done
+        [ -n "$changed" ] || break
+        sleep 0.2
+      done
+      [ "$n" -eq 0 ] || echo "Process sweep${label:+ (${label})}: killed ${n} process(es) left behind:${names}" | tee -a "$log" >&2
       return 0
     }
   # Puts skills and subagents (fetched by fetch-skills, OpenCode layout) where both engines look for them: agent-home.sh [skills dir]
