@@ -69,7 +69,7 @@ gapi() {
   curl -sS --connect-timeout 10 --max-time 30 -H "Authorization: Bearer ${jwt}" -H 'Accept: application/vnd.github+json' \
     -H 'X-GitHub-Api-Version: 2022-11-28' -X "$1" -D "$4" -o "$3" -w '%{http_code}' "$2" 2>/dev/null || echo 000
 }
-# el_live: prints the HTTP code of the EventListener's liveness endpoint (200 when no URL is set)
+# el_live: prints the HTTP code of the EventListener (200 when no URL is set)
 el_live() {
   [ -n "$EL_LIVE_URL" ] || { echo 200; return; }
   curl -sS --connect-timeout 5 --max-time 10 -o /dev/null -w '%{http_code}' "$EL_LIVE_URL" 2>/dev/null || echo 000
@@ -205,7 +205,10 @@ tick() {
 
   local down=""
   if route_down "$W/deliveries.json" "$now"; then down="the newest factory delivery failed less than ${ROUTE_QUIET_SECONDS}s ago"
-  else code="$(el_live)"; [ "$code" = 200 ] || down="the EventListener does not answer (HTTP ${code})"; fi
+  else
+    # Any answer below 500 means the EventListener is up (the path may differ between Tekton Triggers versions)
+    code="$(el_live)"; case "$code" in 000|5??) down="the EventListener does not answer (HTTP ${code})" ;; esac
+  fi
 
   while IFS= read -r d; do
     IFS=$'\t' read -r verdict guid id event action repo attempts status first < <(jq -r \
