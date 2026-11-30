@@ -57,12 +57,7 @@ for p in issue-agent:implement-and-create-pr:new-issue issue-comment-agent:handl
   h="$(task_timeout "$f" "$task")"; v="$(task_timeout "$f" verify)"
   [ -n "$h" ] || fail "$pipeline: task $task has no timeout (Tekton's default 1h kills the agent)"
   [ -n "$v" ] || fail "$pipeline: task verify has no timeout"
-  budget="$(awk '/^          tasks: / { print $2; # verify: builds and regression checks are cut to the time left before the hard end; slot queue gives up at the deadline
-grep -q 'cap_s "\$(build_secs)"' tekton/task-verify-build.yaml && ! grep -q 'timeout 15m bash' tekton/task-verify-build.yaml \
-  && echo "ok   verify build and regression checks are capped by the hard end" || { echo "FAIL verify cap"; fail=1; }
-grep -q 'leaving the queue' agents/configmap-agent-config.yaml \
-  && echo "ok   waiting for an LLM slot stops at the deadline" || { echo "FAIL slot wait deadline"; fail=1; }
-exit }' "$repo_root/tekton/triggertemplate-$trigger.yaml")"
+  budget="$(awk '/^          tasks: / { print $2; exit }' "$repo_root/tekton/triggertemplate-$trigger.yaml")"
   [ -n "$budget" ] || fail "$trigger: no timeouts.tasks"
   # 15 minutes for authorize, print-event, fetch-skills and publish
   [ $(( $(dur "$h") + $(dur "$v") + 900 )) -le "$(dur "$budget")" ] \
@@ -79,3 +74,8 @@ for pipeline in issue-agent issue-comment-agent pr-comment-agent; do
 done
 ok "verify: agent deadline ${vd} min"
 echo "All agent deadline checks passed"
+grep -q 'cap_s "\$(build_secs)"' "$repo_root/tekton/task-verify-build.yaml" && ! grep -q 'timeout 15m bash' "$repo_root/tekton/task-verify-build.yaml" \
+  || fail "verify: build and regression checks are not capped by the hard end"
+ok "verify: build and regression checks capped by the hard end"
+grep -q 'leaving the queue' "$repo_root/agents/configmap-agent-config.yaml" || fail "waiting for an LLM slot does not stop at the deadline"
+ok "waiting for an LLM slot stops at the deadline"
