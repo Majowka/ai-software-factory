@@ -2325,7 +2325,7 @@ data:
     # Fields: v, finished, run, uid, pipeline, repo, kind (issue|pr), number, mode, author, created, started, queued_s
     # (waiting for the dispatcher), duration_s, result (succeeded|skipped|failed|timeout|cancelled|unauthorized), reason,
     # tasks {name: {r: reason, s: seconds}}, agents [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], claude {tasks, s},
-    # tokens {i input, o output, r reasoning, cr cache read, cw cache write, t total, usd cost the engines report}, fallbacks, pr_url, pushed, verify_failed, fail {cls (timeout|eviction|ci|review-blocker|budget|conflict|hold|verify|limit|other), gate (first red gate of the last verify attempt, [a-z0-9._-]{1,40})}, image (12 hex of the first step image digest), observe (mode observe: the verdict of the review that was only logged), truncated. Empty fields are left out.
+    # tokens {i input, o output, r reasoning, cr cache read, cw cache write, t total, usd cost the engines report}, fallbacks, pr_url, pushed, verify_failed, fail {cls (timeout|eviction|ci|review-blocker|budget|conflict|hold|verify|limit|other), gate (first red gate of the last verify attempt, [a-z0-9._-]{1,40})}, image (12 hex of the first step image digest), origin (where the run came from, e.g. standing:flaky: label ai-factory/origin or param origin of the PipelineRun, [a-z0-9:._-]{1,40}; absent = a person or a webhook), observe (mode observe: the verdict of the review that was only logged), truncated. Empty fields are left out.
     run_log_entry() {
       jq -c --slurpfile tr "$2" '
         def secs(a; b): if a != null and b != null then ((b | fromdateiso8601) - (a | fromdateiso8601)) else null end;
@@ -2357,6 +2357,7 @@ data:
         | (($sum.gate // "") | if test("^[a-z0-9][a-z0-9._-]{0,39}$") then . else "" end) as $gate
         | ([$items[] | select(ptask != "record-run" and ptask != "authorize") | .status.steps[]?.imageID // empty
             | select(test("sha256:[0-9a-f]{12}")) | capture("sha256:(?<d>[0-9a-f]{12})").d] | first) as $image
+        | ((.metadata.labels["ai-factory/origin"] // $p.origin // "") | if test("^[a-z0-9][a-z0-9:._-]{0,39}$") then . else "" end) as $origin
         | {
             v: 1,
             finished: .status.completionTime,
@@ -2392,6 +2393,7 @@ data:
             verify_failed: $sum.verify_failed,
             fail: (if $cls == "" then null else ({cls: $cls} + (if $gate != "" then {gate: $gate} else {} end)) end),
             image: $image,
+            origin: (if $origin == "" then null else $origin end),
             observe: $observe,
             truncated: $sum.truncated
           }

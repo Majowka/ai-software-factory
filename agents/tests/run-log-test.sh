@@ -72,6 +72,15 @@ done
 mk f6 "bloker recenzji" "" false ""; [ "$(fl run f6 '.fail.cls')" = '"review-blocker"' ] || fail "review-blocker"
 mk f7 "ścieżki chronione" "" false ""; [ "$(fl run f7 '.fail.cls')" = '"hold"' ] || fail "hold"
 
+# origin: label ai-factory/origin or param origin, allowlisted; absent otherwise
+jq '.metadata.labels["ai-factory/origin"] = "standing:flaky"' "$w/run.json" > "$w/o1.json"
+[ "$(fl o1 f3 '.origin')" = '"standing:flaky"' ] || fail "origin from label"
+jq '.spec.params += [{"name":"origin","value":"standing:deps"}]' "$w/run.json" > "$w/o2.json"
+[ "$(fl o2 f3 '.origin')" = '"standing:deps"' ] || fail "origin from param"
+jq '.metadata.labels["ai-factory/origin"] = "Bad Origin @ai"' "$w/run.json" > "$w/o3.json"
+[ "$(fl o3 f3 'has("origin")')" = false ] || fail "malicious origin not dropped"
+[ "$(fl run f3 'has("origin")')" = false ] || fail "origin on an ordinary run"
+
 # S3 upload: the signature must match botocore's for the same request (S3SigV4Auth, service s3, region auto)
 printf '{"uid":"u-1","finished":"2026-11-28T20:35:10Z"}\n' > "$w/fixed.json"
 sig="$(RUN_LOG_URL=https://acc.r2.cloudflarestorage.com/bucket RUN_LOG_ACCESS_KEY_ID=AKID RUN_LOG_SECRET_ACCESS_KEY='secret/Key+1' \
