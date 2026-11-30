@@ -1,0 +1,11 @@
+# Cap on the ConfigMaps of the namespace (I7): every signed issues / pull_request / projects_v2_item delivery creates a
+# wake-up ConfigMap wake-<delivery id> (TriggerTemplate wake). reconcile deletes them within seconds and drops any older
+# than 10 minutes, but while it is down they pile up; this keeps a burst (or a flood of deliveries) from filling etcd. At
+# the cap the wake-up is refused and the 60 s tick covers the event. The factory's own ConfigMaps are a handful.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: configmaps
+spec:
+  hard:
+    count/configmaps: "500"

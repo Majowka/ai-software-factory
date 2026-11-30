@@ -7,4 +7,9 @@ resources:
   - serviceaccount-pipeline.yaml
   - ../../agents
   - ../../tekton
+  # The Lease guard (tekton/lease-guard, cluster-scoped VAP) is NOT listed here: an overlay with `namespace:` would stamp
+  # a namespace on the policy (kustomize does not know the kind is cluster-scoped). Deploy it as its own path without
+  # a namespace (ArgoCD: a second source / application on tekton/lease-guard).
+  # Cap on ConfigMaps (wake-* wake-ups pile up while reconcile is down)
+  - resourcequota-configmaps.yaml
   - ingress-new-issue.yaml
