@@ -315,8 +315,10 @@ spec:
               # while its task has an active run (or an older candidate in this round) or while its PR waits for its task
               # Switch lease observe / off: the old rule (one pr-comment-agent run per PR), the task is only recorded
               # A waiting automatic review run is low priority: it waits for the debounce (REVIEW_DEBOUNCE_SECONDS since its
-              # creation; a newer push replaces it meanwhile) and while an engine is used up ($llm_why), and starts last.
-              jq -rs --slurpfile closed /tmp/closed.json --arg mode "$lmode" --arg rvmode "$rvmode" --arg yield "$llm_why" \
+              # creation; a newer push replaces it meanwhile) and while no engine can take it ($llm_cap 0: the default engine
+              # used up with no usable fallback), and starts last. On the fallback it starts within its slots (LLM_SLOTS_<FALLBACK>).
+              llm_yield=""; [ "$llm_cap" != 0 ] || llm_yield="$llm_why"
+              jq -rs --slurpfile closed /tmp/closed.json --arg mode "$lmode" --arg rvmode "$rvmode" --arg yield "$llm_yield" \
                 --argjson now "$(date +%s)" --argjson deb "${REVIEW_DEBOUNCE_SECONDS:-0}" '
                 def rev: if .review == null then "-" elif .auto then "A:\(.review)" else "M:\(.review)" end;
                 def hold_key: if $mode == "enforce" then .task else .pr end;
