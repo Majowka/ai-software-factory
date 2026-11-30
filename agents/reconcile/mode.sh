@@ -7,12 +7,13 @@
 #   input   the state label as input: a person moves a task (reconcile)
 #   sync    the project board <-> label sync (reconcile)
 #   wake    wake-ups from webhook events (reconcile)
+#   review  automatic review runs: newest per PR, limit per day, debounce (dispatch)
 # observe logs the same decision as enforce and writes nothing. A missing file or another value means the default.
 
 # mode NAME: the switch of a feature
 mode() {
   local v d
-  case "$1" in cancel) d=enforce ;; lease|mirror) d=observe ;; *) d=off ;; esac
+  case "$1" in cancel) d=enforce ;; lease|mirror|review) d=observe ;; *) d=off ;; esac
   v="$(tr -d '[:space:]' 2>/dev/null < "${MODE_DIR:-/mode}/$1")"
   case "$v" in off|observe|enforce) echo "$v" ;; *) echo "$d" ;; esac
 }
