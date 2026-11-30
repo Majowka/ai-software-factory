@@ -118,6 +118,14 @@ task_review_take() {
   case $? in 0) return 0 ;; 2) return 1 ;; *) return 2 ;; esac
 }
 
+# task_review_count KEY WINDOW: prints the review starts of the pull request KEY in the last WINDOW seconds (read only; 0 when
+# there is no Lease or it cannot be read)
+task_review_count() {
+  [ "$(tl_get "$1")" = 200 ] || { echo 0; return 0; }
+  jq -r --argjson now "$(date +%s)" --argjson win "$2" '((.metadata.annotations["ai-factory/review-starts"] // "") | split(" ")
+    | map(select(. != "" and ((split(":")[0] | tonumber? // 0) > ($now - $win)))) | length)' "$TL_DIR/lease.json" 2>/dev/null || echo 0
+}
+
 # task_label KEY: the value of label ai-factory/task of the task's runs (the Lease name, a valid label value)
 task_label() { task_lease_name "$1"; }
 

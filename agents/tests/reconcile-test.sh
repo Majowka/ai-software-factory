@@ -979,6 +979,8 @@ review_dispatch observe 3600 20
 ! grep -q "^DELETE .*/pipelineruns/" "$w/d/calls.log" && ! grep -q Cancelled "$w/d/patch-pr-review-agent-run-b1.json" && started pr-review-agent-run-c1 \
   && grep -q "observe: would delete pr-review-agent-run-a1" "$w/d/out.log" && grep -q "observe: would drop pr-review-agent-run-c1" "$w/d/out.log" \
   && ok "review: observe logs the decisions and writes nothing" || bad "observe: $(tail -14 "$w/d/out.log")"
+[ "$(jq -r '.metadata.annotations["ai-factory/review-starts"] | split(" ") | length' "$(lf o/r#52)")" = 3 ] \
+  && ok "review: observe does not write the counter" || bad "observe wrote the counter"
 grep -q "jq: error" "$w/d/out.log" && bad "jq error: $(grep 'jq: error' "$w/d/out.log")" || ok "review: no jq error"
 
 # Lease guard (#75): the policy protects the names and labels the writers use, and only run-dispatcher may write them
