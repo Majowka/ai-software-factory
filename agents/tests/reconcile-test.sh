@@ -526,6 +526,8 @@ done <<EOF2
 {outcome: {status: "succeeded", questions: true}};ai:needs-human|pytania;questions -> needs-human
 {outcome: {status: "failed", failure_class: "quota"}};ai:needs-human|błąd: quota;failure without resume -> needs-human
 {outcome: {status: "cancelled"}};ai:needs-human|run anulowany;cancelled run -> needs-human
+{outcome: {status: "failed", rejected: true}};ai:backlog|autor bez uprawnień;author refused by authorize -> backlog, no needs-human (N8)
+{outcome: {status: "failed", rejected: true}, pr: {state: "open", merged: false, auto_merge: false}};ai:review|;a refused comment on a task with an open PR -> stays in review
 {outcome: {status: "succeeded", skipped: true}};;nothing to say -> no write
 {issue: {state: "closed", is_pr: true, merged: false}};ai:done|anulowane;a PR task closed without merge -> done, cancelled
 EOF2

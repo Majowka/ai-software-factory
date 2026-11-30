@@ -70,7 +70,7 @@ mirror_fetch() {
 
 # mirror_want FACTS: the wanted state label and its reason, as "<label>\t<reason>" (empty: no opinion, nothing written).
 # FACTS: {issue: {state, state_reason, is_pr, merged?, sha}, pr: {state, merged, auto_merge}|null, active, pending,
-#         quota_until, now, outcome: {status, pr_url, questions, skipped, failure_class, resume_after}|null,
+#         quota_until, now, outcome: {status, pr_url, questions, skipped, failure_class, resume_after, rejected}|null,
 #         human: {label, at, actor}|null (a person's state not followed by a run yet, input.sh), accepted: <sha>|""}
 # A person's state wins over the bot's view of the past (outcome, pull request) until a run of the task starts after it:
 # ai:backlog even over waiting runs (they are being stopped) and a scheduled resume; ai:triage / ai:queued until their
@@ -94,6 +94,9 @@ mirror_want() {
       elif $f.pr != null and $f.pr.merged then out("ai:done"; "")
       elif $f.pr != null and $f.pr.state == "closed" then out("ai:needs-human"; "PR zamknięty")
       elif $o.questions then out("ai:needs-human"; "pytania")
+      # authorize-author refused the author (no write on the repository, N8): parked, no comment, no assignee, no card
+      elif $o.rejected and ($f.issue.is_pr | not) and $f.pr == null then out("ai:backlog"; "autor bez uprawnień")
+      elif $o.rejected then (if $f.pr != null and $f.pr.state == "open" then out("ai:review"; "") else empty end)
       elif ($o.status // "") == "failed" then out("ai:needs-human"; "błąd\(if ($o.failure_class // "") != "" then ": \($o.failure_class)" else "" end)")
       elif ($o.status // "") == "cancelled" then out("ai:needs-human"; "run anulowany")
       elif $f.pr != null and $f.pr.auto_merge then out("ai:merge"; "")
@@ -380,6 +383,8 @@ mirror_write() {
   if [ "$(mode sync)" = enforce ] && [ -n "${SYNC_PROJECT_ID:-}" ] && declare -F sync_mutations >/dev/null; then
     card="$(sync_item_of "$(jq -r '.[0].id' <<<"$targets")")"
     if [ -n "$card" ]; then mutations="$(printf '%s\n%s' "$mutations" "$(sync_mutations s0 "$card" "$label" "$reason")")"
+    # An issue of an author the factory refused (N8) is not put on the board
+    elif [ "$reason" = "autor bez uprawnień" ]; then :
     else mutations="$(printf '%s\n%s' "$mutations" "$(sync_add "$(jq -r '.[0].id' <<<"$targets")")")"; touch "$SYNC_DIR/now"; fi
     mutations="$(grep . <<<"$mutations")"
   fi

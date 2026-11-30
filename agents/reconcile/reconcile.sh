@@ -317,7 +317,10 @@ budget_jq='((.metadata.annotations["ai-factory/budget"] // "{}") | fromjson? // 
   | .metadata.annotations["ai-factory/budget"] = ($nb | tojson)
   | .metadata.annotations["ai-factory/budget-over"] = (if $over then "true" else "false" end)
   | .metadata.annotations["ai-factory/outcome"] = (if $over and (($o | fromjson).needs_human // "") == ""
-      then ($o | fromjson | .needs_human = "budżet" | tojson) else $o end)'
+      then ($o | fromjson | .needs_human = "budżet" | tojson)
+      # A refused run (author without write, e.g. a stranger commenting @ai) does not replace the outcome of a real run
+      elif (($o | fromjson).rejected // false) and (.metadata.annotations["ai-factory/outcome"] // "") != "" then .metadata.annotations["ai-factory/outcome"]
+      else $o end)'
 
 # outcomes_tick: the outcome of every finished run (status, pull request, questions, failure class, resume) goes to the
 # Lease of its task (annotation ai-factory/outcome, unless the switch lease is off), then the run is marked
@@ -344,6 +347,9 @@ outcomes_tick() {
         + (if (($s.agents // []) | length) > 0 then {stage: ($s.agents | last | .task // ""),
             engines: ([$s.agents[].ran[]?] | unique | join(", ") | .[0:100])} else {} end)
         + (if ($f.class // "") != "" then {failure_class: $f.class} else {} end)
+        # authorize-author failed: the author (or commenter) has no write on the repository (N8)
+        + (if any(.items[]; .metadata.labels["tekton.dev/pipelineTask"] == "authorize"
+            and any(.status.conditions[]?; .type == "Succeeded" and .status == "False")) then {rejected: true} else {} end)
         + (if ($f.after // "") != "" then {resume_after: $f.after, resume_attempt: $f.attempt} else {} end)' "$STATE/taskruns.json" 2>/dev/null)"
     [ -n "$outcome" ] || { echo "could not read the outcome of ${name}" >&2; continue; }
     if [ -n "$key" ] && [ "$(mode lease)" != off ]; then
