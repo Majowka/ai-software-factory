@@ -257,6 +257,13 @@ mirror_tick() {
   while IFS= read -r line; do
     [ "$n" -lt "$MIRROR_PER_TICK" ] || break
     task="$(jq -r .task <<<"$line")"; repo="${task%#*}"; number="${task##*#}"
+    # A task of a repository outside FACTORY_REPOS (FACTORY_ALL_REPOS runs): the reconcile token cannot read it, so it is
+    # not mirrored (its Lease goes after a day, task-lease.sh); said once every 6 hours
+    if [ -n "${FACTORY_REPOS:-}" ] && [[ " $FACTORY_REPOS " != *" ${repo} "* ]]; then
+      f="$MCACHE/$(printf '%s' "$repo" | tr '/' '_').outside"
+      [ -n "$(find "$f" -mmin -360 2>/dev/null)" ] || { echo "$(date -u +%FT%TZ) mirror: ${repo} is outside FACTORY_REPOS, its tasks are not mirrored (said once in 6 hours)"; : > "$f"; }
+      continue
+    fi
     # A person's state followed by a run: the run's state counts from now on
     if [ "$(jq -r .human_done <<<"$line")" = true ] && [ "$m" = enforce ]; then
       tl_write "$task" 'del(.metadata.annotations["ai-factory/human"])' >/dev/null 2>&1 || true
