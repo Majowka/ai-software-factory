@@ -13,6 +13,11 @@
 # request by a bot or an author with write access is mapped to an issue's task. A started run gets label and annotation
 # ai-factory/task. Switch `lease` (ConfigMap reconcile-mode, read every round): observe takes and counts the Leases but starts runs by the old rule (one pr-comment-agent
 # run per PR) and resumes over the budget anyway (logged); enforce applies the task rules.
+# Automatic review runs (pr-review-agent, mode auto; switch `review`, default observe): per pull request only the newest
+# counts (an older waiting one is deleted, an older active one cancelled), a waiting one starts after
+# REVIEW_DEBOUNCE_SECONDS, never while an engine is used up, and after every other waiting run; at most
+# REVIEW_MAX_PER_DAY (3) start per REVIEW_WINDOW_SECONDS (24 h) per pull request, counted in annotation ai-factory/review-starts of the
+# Lease of the pull request (a run over the limit is deleted). `@ai review` by a person is counted but never refused or superseded.
 # Used-up usage limits (Lease llm-block-<engine>): while the default engine (routing.env) is blocked, at most
 # LLM_SLOTS_<LLM_QUOTA_FALLBACK> runs are active; with no usable fallback nothing starts. A run takes its task only when
 # it starts, so a run that waits for an engine holds no task.
@@ -173,6 +178,10 @@ spec:
                   key: (if ($p["repo-full-name"] // "") != "" and (($p.issue // $p["pr-number"] // "") != "")
                     then "\($p["repo-full-name"])#\($p.issue // $p["pr-number"])" else null end),
                   prrun: (($p["pr-number"] // "") != ""),
+                  review: (if .spec.pipelineRef.name == "pr-review-agent" and ($p["pr-number"] // "") != ""
+                    then "\($p["repo-full-name"])#\($p["pr-number"])" else null end),
+                  auto: (($p.mode // "comment") == "auto"),
+                  cancelling: ((.spec.status // "") | startswith("Cancelled")),
                   pr: (if .spec.pipelineRef.name == "pr-comment-agent" and ($p["pr-number"] // "") != ""
                     then "\($p["repo-full-name"])#\($p["pr-number"])" else null end),
                   fold: (if ($p.mode // "comment") == "comment" and ($p["event-type"] // "") != "conflict"
@@ -237,6 +246,36 @@ spec:
                   api PATCH "${runs_path}/${run}" /tmp/label.json -H 'Content-Type: application/merge-patch+json' \
                     --data "$(task_run_meta "$task")" > /dev/null
                 done
+              # Switch review: automatic review runs (mode auto) of one pull request. Only the newest counts: an older waiting
+              # one is deleted, an older active one is cancelled (a push made its head commit old). Observe logs once, off does nothing.
+              rvmode="$(mode review)"
+              [ "$rvmode" = "${rvmode_last:-}" ] || { echo "$(date -u +%FT%TZ) switch review: ${rvmode}"; rvmode_last="$rvmode"; }
+              if [ "$rvmode" != off ]; then
+                jq -rs '[.[] | select(.review != null and .auto and (.done | not) and (.cancelling | not))] | group_by(.review)[]
+                  | sort_by(.created, .name) | .[-1].name as $new | .[:-1][] | "\(if .pending then "delete" else "cancel" end) \(.name) \($new)"' \
+                  /tmp/runs.jsonl > /tmp/supersede.txt
+                : > /tmp/gone.txt
+                while read -r verb run newer; do
+                  if [ "$rvmode" != enforce ]; then
+                    grep -qxF "$run" /tmp/review-observed.txt 2>/dev/null && continue
+                    echo "$run" >> /tmp/review-observed.txt
+                    echo "$(date -u +%FT%TZ) observe: would ${verb} ${run} (superseded by ${newer}, a newer review of the same pull request)"
+                    continue
+                  fi
+                  if [ "$verb" = delete ]; then
+                    code="$(api DELETE "${runs_path}/${run}" /tmp/delete.json)"
+                    case "$code" in 200|202|404) echo "$run" >> /tmp/gone.txt; echo "$(date -u +%FT%TZ) deleted ${run}: superseded by ${newer} (waiting review of the same pull request)" ;;
+                      *) echo "could not delete ${run} (HTTP ${code}): $(jq -r '.message // .' /tmp/delete.json 2>/dev/null)" >&2 ;; esac
+                  else
+                    code="$(api PATCH "${runs_path}/${run}" /tmp/cancel.json -H 'Content-Type: application/merge-patch+json' --data '{"spec":{"status":"CancelledRunFinally"}}')"
+                    if [ "$code" = 200 ]; then echo "$(date -u +%FT%TZ) cancelled ${run}: superseded by ${newer} (active review of the same pull request)"
+                    else echo "could not cancel ${run} (HTTP ${code}): $(jq -r '.message // .' /tmp/cancel.json 2>/dev/null)" >&2; fi
+                  fi
+                done < /tmp/supersede.txt
+                if [ -s /tmp/gone.txt ]; then
+                  jq -c --rawfile g /tmp/gone.txt '($g | split("\n")) as $gone | select(.name as $n | $gone | index($n) | not)' /tmp/runs.jsonl > /tmp/runs.tmp && mv /tmp/runs.tmp /tmp/runs.jsonl
+                fi
+              fi
               active="$(jq -s '[.[] | select((.pending | not) and (.done | not))] | length' /tmp/runs.jsonl)"
               # Used-up usage limits (Lease llm-block-<engine>, llm-slot.sh): a run is started (and its task taken) only when
               # its engines can work. The default engine blocked: its tasks go to LLM_QUOTA_FALLBACK, so at most
@@ -262,20 +301,25 @@ spec:
               # Oldest first: a waiting comment run of a PR is folded into an older waiting run of the same PR; a run is held
               # while its task has an active run (or an older candidate in this round) or while its PR waits for its task
               # Switch lease observe / off: the old rule (one pr-comment-agent run per PR), the task is only recorded
-              jq -rs --slurpfile closed /tmp/closed.json --arg mode "$lmode" '
+              # A waiting automatic review run is low priority: it waits for the debounce (REVIEW_DEBOUNCE_SECONDS since its
+              # creation; a newer push replaces it meanwhile) and while an engine is used up ($llm_why), and starts last.
+              jq -rs --slurpfile closed /tmp/closed.json --arg mode "$lmode" --arg rvmode "$rvmode" --arg yield "$llm_why" \
+                --argjson now "$(date +%s)" --argjson deb "${REVIEW_DEBOUNCE_SECONDS:-0}" '
+                def rev: if .review == null then "-" elif .auto then "A:\(.review)" else "M:\(.review)" end;
                 def hold_key: if $mode == "enforce" then .task else .pr end;
                 def lease: if .task == null or .task == "?" then "-" else .task end;
                 ([.[] | select((.pending | not) and (.done | not)) | hold_key | select(. != null and . != "?") | {key: ., value: true}] | from_entries) as $busy
                 # A run of a task closed after it was requested is not started (reconcile deletes it)
                 | [.[] | select(.pending and (.done | not))
+                    | select($rvmode != "enforce" or (.review != null and .auto | not) or ($yield == "" and ($now - (.created | fromdateiso8601)) >= $deb))
                     | select(.key == null or ($closed[0][.key] // "") == "" or ($closed[0][.key] != "unknown" and .requested > $closed[0][.key]))] | sort_by(.created, .name)
                 | reduce .[] as $r ({seen: {}, busy: $busy, out: []};
                     if $r.pr != null and .seen["\($r.pr) \($r.fold)"] then .out += ["fold \($r.name) \(.seen["\($r.pr) \($r.fold)"])"]
                     else (if $r.pr != null then .seen["\($r.pr) \($r.fold)"] = $r.name else . end)
                       | ($r | hold_key) as $h
-                      | if $h == null then .out += ["start \($r.name) \($r | lease)"]
+                      | if $h == null then .out += ["start \($r.name) \($r | lease) \($r | rev)"]
                         elif $h == "?" or .busy[$h] then .out += ["hold \($r.name)"]
-                        else .busy[$h] = true | .out += ["start \($r.name) \($r | lease)"] end
+                        else .busy[$h] = true | .out += ["start \($r.name) \($r | lease) \($r | rev)"] end
                     end)
                 | .out[]' /tmp/runs.jsonl > /tmp/plan.txt
               waiting="$(grep -c '^start \|^hold ' /tmp/plan.txt)"
@@ -291,12 +335,31 @@ spec:
               done < /tmp/plan.txt
               # Runs of pull requests (fix, ci-fix, review: work already claimed) take the free slots before new claims,
               # each group oldest first
-              { sed -n 's/^start \(pr-\)/\1/p' /tmp/plan.txt; sed -n '/^start pr-/d; s/^start //p' /tmp/plan.txt; } > /tmp/waiting.txt
+              # and the automatic review runs (field 3 "A:<pr>") come last
+              sed -n 's/^start //p' /tmp/plan.txt > /tmp/startall.txt
+              { grep '^pr-' /tmp/startall.txt | grep -v ' A:'; grep -v '^pr-' /tmp/startall.txt | grep -v ' A:'; grep ' A:' /tmp/startall.txt; } > /tmp/waiting.txt
               state="active ${active}/${MAX_ACTIVE}, waiting ${waiting} (${held} held behind a run of the same task)"
               [ "$state" = "$last" ] || { echo "$(date -u +%FT%TZ) ${state}"; last="$state"; }
               free=$((MAX_ACTIVE - active))
               [ -z "$llm_cap" ] || [ $((llm_cap - active)) -ge "$free" ] || free=$((llm_cap - active))
-              while [ "$free" -gt 0 ] && read -r run task; do
+              while [ "$free" -gt 0 ] && read -r run task rev; do
+                # Reviews of one pull request: counted in annotation ai-factory/review-starts of its Lease (every started run);
+                # an automatic one over REVIEW_MAX_PER_DAY in REVIEW_WINDOW_SECONDS is deleted (enforce) or only logged (observe).
+                # `@ai review` by a person (M:) is counted, never refused.
+                if [ "${rev:--}" != - ] && [ "$rvmode" != off ]; then
+                  rmax=0; [ "${rev%%:*}" = A ] && rmax="${REVIEW_MAX_PER_DAY:-3}"
+                  task_review_take "${rev#?:}" "$run" "$rmax" "${REVIEW_WINDOW_SECONDS:-86400}"; rc=$?
+                  if [ "$rc" = 1 ]; then
+                    if [ "$rvmode" = enforce ]; then
+                      code="$(api DELETE "${runs_path}/${run}" /tmp/delete.json)"
+                      echo "$(date -u +%FT%TZ) review limit: ${run} dropped, ${rev#?:} had ${rmax} reviews in the last $((${REVIEW_WINDOW_SECONDS:-86400} / 3600)) h (HTTP ${code})"
+                      continue
+                    fi
+                    echo "$(date -u +%FT%TZ) observe: would drop ${run}, ${rev#?:} had ${rmax} reviews in the last $((${REVIEW_WINDOW_SECONDS:-86400} / 3600)) h"
+                  elif [ "$rc" = 2 ]; then
+                    echo "$(date -u +%FT%TZ) ${run} waits: the review counter of ${rev#?:} could not be written"; continue
+                  fi
+                fi
                 # The task first: taken by another run in the meantime, or the Lease API failing, the run waits
                 # (observe: the run starts anyway and is still marked with its task; only a Lease it took is given back)
                 meta='{}'; took=""

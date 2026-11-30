@@ -105,6 +105,19 @@ task_resume_give() {
     --arg new "$2"
 }
 
+# task_review_take KEY RUN MAX WINDOW: counts the start of review run RUN of the pull request KEY in annotation
+# ai-factory/review-starts ("<epoch>:<run>" pairs, those of the last WINDOW seconds are kept). 0 when counted (or counted
+# before), 1 when MAX (> 0; 0 = only count) runs started in the window already, 2 when the Lease could not be read or written.
+task_review_take() {
+  tl_write "$1" '((.metadata.annotations["ai-factory/review-starts"] // "") | split(" ") | map(select(. != ""))
+      | map(select((split(":")[0] | tonumber? // 0) > ($now - ($win | tonumber))))) as $s
+    | if ($s | map(split(":")[1:] | join(":")) | index($run)) != null then .
+      elif ($max | tonumber) > 0 and ($s | length) >= ($max | tonumber) then empty
+      else .metadata.annotations["ai-factory/review-starts"] = ($s + ["\($now):\($run)"] | .[-50:] | join(" ")) | .spec.renewTime = $t end' \
+    --arg run "$2" --arg max "$3" --arg win "$4" --argjson now "$(date +%s)"
+  case $? in 0) return 0 ;; 2) return 1 ;; *) return 2 ;; esac
+}
+
 # task_label KEY: the value of label ai-factory/task of the task's runs (the Lease name, a valid label value)
 task_label() { task_lease_name "$1"; }
 
