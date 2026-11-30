@@ -172,4 +172,12 @@ n_listed="$(FACTORY_REPO_IDS="100,200" classify "$w/star.json" "$w/star-state.js
 n_star="$(FACTORY_REPO_IDS="*" classify "$w/star.json" "$w/star-state.json" "$now" "$(( now - 100000 ))" | jq -s 'map(select(.repo == 300)) | length')"
 [ "$n_listed" = 0 ] && [ "$n_star" = 1 ] && ok "* takes in a repository outside the list" || bad "repo 300: listed $n_listed, * $n_star"
 
+# ROUTE_SHARED_REPO_IDS: a failed delivery of a repository that also has another route (OpenBot) never marks the factory route
+# down and is replayed after the others
+{ delivery 31 sa -400 issue_comment created 100 502; delivery 32 sb -500 issue_comment created 300 502; } | jq -s "map(. + {at: (.delivered_at | fromdateiso8601)})" > "$w/shared.json"
+[ -n "$(FACTORY_REPO_IDS='*' ROUTE_SHARED_REPO_IDS='' route_down "$w/shared.json" "$now" && echo down)" ] && ok "without shared repos a recent failure marks the route down" || bad "route_down baseline"
+FACTORY_REPO_IDS='100' ROUTE_SHARED_REPO_IDS='100' route_down "$w/shared.json" "$now" && bad "shared repo failure marked the route down" || ok "a shared repository does not mark the route down"
+first="$(FACTORY_REPO_IDS='*' ROUTE_SHARED_REPO_IDS='300' classify "$w/shared.json" "$w/star-state.json" "$now" "$(( now - 100000 ))" | head -1 | jq -r .repo)"
+[ "$first" = 100 ] && ok "shared repository replays come last" || bad "order: first repo $first"
+
 exit $fail

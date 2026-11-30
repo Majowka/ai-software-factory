@@ -45,6 +45,10 @@ MIN_AGE_SECONDS="${MIN_AGE_SECONDS:-300}"
 REPLAY_GAP_MINUTES="${REPLAY_GAP_MINUTES:-30}"
 SEEN_WINDOW_MINUTES="${SEEN_WINDOW_MINUTES:-50}"
 ROUTE_QUIET_SECONDS="${ROUTE_QUIET_SECONDS:-900}"
+# Repositories whose deliveries also go through another route of the relay (infrastructure: OpenBot). A failed delivery
+# there may not be the factory's: it never decides "the factory route is down", and its replays go after all others, so
+# it cannot use up MAX_REPLAYS ahead of a command of another repository.
+ROUTE_SHARED_REPO_IDS="${ROUTE_SHARED_REPO_IDS:-}"
 EL_LIVE_URL="${EL_LIVE_URL-http://el-new-issue:8080/live}"
 STATE_CM="${STATE_CM:-webhook-replay-state}"
 GITHUB_API="${GITHUB_API:-https://api.github.com}"
@@ -184,13 +188,16 @@ classify() {
         elif .attempts >= $max_attempts then "gave-up"
         elif ($st.replayed[.guid] // 0) > $now - $gap then "replayed-recently"
         elif .last > $now - $min_age then "too-recent"
-        else "replay" end)' "$1"
+        else "replay" end)' "$1" \
+    | jq -c -s --arg shared "$ROUTE_SHARED_REPO_IDS" '
+        ($shared | split(",") | map(select(. != ""))) as $shared
+        | sort_by(.repo as $r | if ($shared | index($r | tostring)) != null then 1 else 0 end)[]'
 }
 # route_down DELIVERIES NOW: true when the newest factory delivery failed less than ROUTE_QUIET_SECONDS ago
 route_down() {
-  jq -e --argjson now "$2" --argjson quiet "$ROUTE_QUIET_SECONDS" --arg repos "$FACTORY_REPO_IDS" --arg events "$FACTORY_EVENTS" '
-    ($repos == "*") as $all | ($repos | split(",") | map(select(. != "" and . != "*") | tonumber)) as $repos | ($events | split(" ")) as $events
-    | [.[] | select(.repository_id as $r | .event as $e | ($all or ($repos | index($r)) != null) and ($events | index($e)) != null)]
+  jq -e --argjson now "$2" --argjson quiet "$ROUTE_QUIET_SECONDS" --arg repos "$FACTORY_REPO_IDS" --arg events "$FACTORY_EVENTS" --arg shared "$ROUTE_SHARED_REPO_IDS" '
+    ($shared | split(",") | map(select(. != ""))) as $shared | ($repos == "*") as $all | ($repos | split(",") | map(select(. != "" and . != "*") | tonumber)) as $repos | ($events | split(" ")) as $events
+    | [.[] | select(.repository_id as $r | .event as $e | ($shared | index($r | tostring)) == null and ($all or ($repos | index($r)) != null) and ($events | index($e)) != null)]
     | max_by(.at) // null
     | . != null and ((.status_code // 0) == 0 or .status_code >= 500) and .at > $now - $quiet' "$1" >/dev/null
 }

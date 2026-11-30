@@ -44,6 +44,10 @@ spec:
                 # (Majowka/infrastructure, workers/github-openbot-relay/wrangler.jsonc)
                 - name: FACTORY_REPO_IDS
                   value: "*"
+                # Repositories that also have another relay route (OpenBot: Majowka/infrastructure): their failures do not
+                # decide "route down" and their replays go last. The same ID as ALLOWED_REPO_ID of the relay Worker
+                - name: ROUTE_SHARED_REPO_IDS
+                  value: "1195616591"
                 - name: LOOKBACK_HOURS
                   value: "72"
                 # The App's webhook also serves the relay's other routes (~1000 deliveries in a short time): the list is
