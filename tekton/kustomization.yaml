@@ -10,6 +10,7 @@ resources:
   - pipeline-pr-comment-agent.yaml
   - pipeline-pr-review-agent.yaml
   - pipeline-requirements-agent.yaml
+  - pipeline-triage-agent.yaml
   - role-requirements-scheduler.yaml
   - rolebinding-issue-agent-listener.yaml
   - rolebinding-requirements-scheduler.yaml
@@ -53,5 +54,6 @@ resources:
   - triggertemplate-new-issue.yaml
   - triggertemplate-pr-comment.yaml
   - triggertemplate-pr-review.yaml
+  - triggertemplate-triage.yaml
   # Optional cap on parallel runs (4 pods, see the file):
   # - resourcequota-agents.yaml

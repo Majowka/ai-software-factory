@@ -278,6 +278,7 @@ spec:
 
               1. Write the plan to /workspace/out/plan.md. The first line is '### Implementation plan', followed by a GitHub markdown checklist: one '- [ ] ' line per concrete step, in the order you will carry the steps out (code changes, tests, build verification), 3 to 10 lines. ${PLAN_CRITERIA_RULES} No other text.
               $(plan_questions_rules)
+              $(plan_spec_rules /workspace/issue.txt)
               The pipeline posts the plan or the questions for you: do not run gh. Do not modify any file in the repository and do not write .agent-summary.md.
 
               $(cat /workspace/issue.txt)"

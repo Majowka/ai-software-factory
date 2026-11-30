@@ -40,6 +40,7 @@ Ingress (k3s: Traefik) / Route (OpenShift) ──► EventListener (Tekton Trigg
 | `issue-comment-agent` | an issue comment starting with `@ai` | Treats the comment as an instruction. A question gets an answer; a change request gets a plan, a branch and a pull request. |
 | `pr-comment-agent` | a review on a factory pull request (not an approval, unless its summary mentions `@ai`); on any pull request of the repository (also human ones) a PR comment, review or inline review comment starting with `@ai`. One run per review, one active run per pull request | Reads the whole PR conversation and the failing CI logs of the head commit, pushes the requested change to the PR branch as a new commit of the bot (never a force push; or answers a question) and replies on the PR. `@ai fix` alone fixes the failing CI. Pull requests from forks are refused. |
 | `pr-review-agent` | a PR comment starting with `@ai review`, on any open pull request of the repository | Read-only technical review (correctness, security, tests, match with the linked issue) with the `code-review` skill, posted as one PR review: remarks on diff lines as inline comments, **request changes** when there is a blocker, otherwise a comment. **Approve** only in repositories listed in `REVIEW_APPROVE_REPOS` (`review.env` in `agent-config`, empty by default), with no blocker or major remark and every check of the commit green when the review is posted. A new review supersedes the previous one of the factory (its verdict dismissed, its inline comments hidden as outdated). Every remark quotes the line it points to; one whose quote is not in the checkout cannot block. Never pushes. Text after `@ai review` sets the focus. Also started by the factory itself for each pull request it would put on auto-merge (mode `auto`, section 6.14). |
+| `triage-agent` | an issue comment starting with `@ai triage` | Turns the issue (often business language) into a technical spec for the workers and writes no code: section `## Specyfikacja techniczna` at the end of the description (business goal, scope and out of scope, modules and files, acceptance criteria, dependencies, size S/M/L). Size L or several goals: label `requirements`. Unclear: at most 3 questions and label `ai:needs-human` (section 6.15). |
 | `requirements-agent` | the hourly `requirements-scan` CronJob, for open issues labeled `requirements` | Compares the requirements with the code and creates the task issues in dependency order, at most 3 open at a time (section 6.9). Each task issue then runs through `issue-agent`. |
 
 Every pipeline starts with the `authorize` task, which goes on only when the author has `write`,
@@ -544,13 +545,14 @@ That service is published over HTTPS by `deploy/k3s/ingress-new-issue.yaml` (Tra
 
 ### 6.6 How events become pipeline runs
 
-The `new-issue` EventListener has seven triggers. Each verifies the webhook signature with the
+The `new-issue` EventListener has eight triggers (plus two internal events of the factory). Each verifies the webhook signature with the
 `github-webhook-secret` secret, filters with CEL, and then maps the payload with a binding.
 
 | Trigger | GitHub event | CEL filter (all conditions) | Template, pipeline |
 |---|---|---|---|
 | `new-issue` | `issues` | action `opened`, issue **without** the `manual` or `requirements` label, repository on the automatic list (only `Majowka/ai-software-factory`; other repositories start runs with `@ai` comments only) | `new-issue`, `issue-agent` |
-| `issue-comment` | `issue_comment` | action `created`, issue open, **not a pull request**, not a bot, **body starts with `@ai`** | `issue-comment`, `issue-comment-agent` |
+| `issue-comment` | `issue_comment` | action `created`, issue open, **not a pull request**, not a bot, **body starts with `@ai`, but not `@ai triage`** | `issue-comment`, `issue-comment-agent` |
+| `issue-triage` | `issue_comment` | action `created`, issue open, **not a pull request**, not a bot, **body is `@ai triage` (optionally followed by answers or instructions)** | `triage`, `triage-agent` |
 | `pr-review-comment` | `pull_request_review_comment` | action `created`, PR open, not a bot, **body starts with `@ai`** (other inline comments reach the agent through their review) | `pr-comment`, `pr-comment-agent` |
 | `pr-review` | `pull_request_review` | action `submitted`, PR open, not a bot, **body starts with `@ai`**, or **PR opened by the factory** (author is a bot, branch `issue-*`) and the review is **not an approval** (an approval only when its body mentions `@ai`); a review without a summary counts | `pr-comment`, `pr-comment-agent` |
 | `pr-conversation-comment` | `issue_comment` | action `created`, open **pull request** (any author), not a bot, **body starts with `@ai`, but not `@ai review`** | `pr-comment`, `pr-comment-agent` |
@@ -873,6 +875,42 @@ step asks for a review instead (`auto_merge_gate` in `review-gate.sh`):
 If the event cannot be sent, auto-merge stays off and the summary on the issue says so. `AUTO_REVIEW=0` in `review.env`
 goes back to auto-merge right after the pull request is opened. `agents/tests/review-gate-test.sh` covers the citation
 check, the decisions and the gate.
+
+### 6.15 Triage: technical spec before the work
+
+`@ai triage` on an open issue starts `triage-agent` (TRIAGE in `routing.env`: OpenCode, variant high; it writes no
+code). Later the Triage column of the factory board will start it too (epic #57). The agent reads the issue, its
+comments and the repository and writes `spec.md`; the `publish` step (`triage_publish` in `triage-spec.sh`) puts it at
+the end of the issue description, after the marker `<!-- ai-factory:spec -->`:
+
+```
+<original description>
+
+<!-- ai-factory:spec -->
+## Specyfikacja techniczna
+### Cel biznesowy      one sentence
+### Zakres / ### Poza zakresem
+### Moduły i pliki     paths checked in the repository, new ones marked (nowy)
+### Kryteria akceptacji  same format as plan.md: — Test: ... / — Not testable: ...
+### Zależności
+### Rozmiar            S | M | L — reason
+```
+
+A new `@ai triage` replaces the section (the description above the marker is kept, also edits made during the run);
+the text after `@ai triage` goes to the agent, e.g. answers or corrections. Then:
+
+- **Size L or more than one goal** (`triage.json`): label `requirements`, so `requirements-agent` splits the issue into
+  task issues (the repository must be in the `REPOS` of `requirements-scan`).
+- **S or M**: a comment asks a person to check the spec and queue the issue (today: comment `@ai`). Repositories in
+  `TRIAGE_AUTO_QUEUE_S` (`triage.env` in `agent-config`, empty by default) get label `ai:queued` for size S right away.
+- **Unclear**: instead of a spec at most 3 questions (same mechanism and marker as the planner, once per issue) and
+  label `ai:needs-human`; the answer is a comment `@ai triage <answers>`. A spec written later removes the label.
+- An incomplete spec (a missing section or no size) fails the run and `report-failure` comments on the issue.
+
+The planners of `issue-agent` and `issue-comment-agent` plan from the spec when the description has the marker
+(`plan_spec_rules` in `plan-spec.sh`): its scope binds them and its acceptance criteria become the plan's. Without the
+marker their prompt is unchanged. `agents/tests/triage-test.sh` covers the spec, the size routing, the questions and
+the planner rule with a stubbed engine.
 
 ## 7. Connect GitHub to the cluster
 
