@@ -9,8 +9,10 @@
 #      TriggerBindings put the X-GitHub-Delivery header there; resumes keep it). Runs are deleted 1 h after they end
 #      (run-pruner), so `seen` is what still knows them later. A gap of more than SEEN_WINDOW_MINUTES between ticks
 #      (job down, state lost) restarts `since`: a run created and pruned during the gap could have been missed;
-#   3. lists the App's deliveries (GET /app/hook/deliveries, App JWT, newest first, at most MAX_PAGES pages of 100, back to
-#      LOOKBACK_HOURS) and groups them by GUID (a redelivery keeps the GUID of the original);
+#   3. lists the App's deliveries (GET /app/hook/deliveries, App JWT, newest first, at most MAX_PAGES pages of 100) back to
+#      the latest of: READ_HOURS ago, `since` minus SINCE_MARGIN_MINUTES, LOOKBACK_HOURS ago. The App's webhook also
+#      serves the relay's other routes, so most of the list is not the factory's: it is read only as far as it matters.
+#      The deliveries are grouped by GUID (a redelivery keeps the GUID of the original);
 #   4. a delivery is lost when its event goes through the factory route (repository in FACTORY_REPO_IDS, event in
 #      FACTORY_EVENTS, pull_request only with an action in FACTORY_PR_ACTIONS, the same lists as the Worker) and every
 #      attempt failed with 5xx or no answer (a 4xx, such as a bad signature, never gets better and is not replayed);
@@ -46,6 +48,13 @@ ROUTE_QUIET_SECONDS="${ROUTE_QUIET_SECONDS:-900}"
 EL_LIVE_URL="${EL_LIVE_URL-http://el-new-issue:8080/live}"
 STATE_CM="${STATE_CM:-webhook-replay-state}"
 GITHUB_API="${GITHUB_API:-https://api.github.com}"
+# The list is read back to `since` minus this margin (lost deliveries just before the watch are still reported), and never
+# further than LOOKBACK_HOURS
+SINCE_MARGIN_MINUTES="${SINCE_MARGIN_MINUTES:-60}"
+# How far back the list is read at most. A lost delivery older than READ_HOURS minus one hour that is still lost is
+# reported once (ALERT "expiring") and not replayed any more: an `@ai` command hours late would surprise more than help.
+READ_HOURS="${READ_HOURS:-6}"
+oldest=""
 W="${WORK_DIR:-/tmp/webhook-replay}"
 mkdir -p "$W"
 
@@ -118,10 +127,11 @@ run_deliveries() {
     [ -n "$cont" ] || return 0
   done
 }
-# list_deliveries OUTFILE NOW: the App's deliveries back to LOOKBACK_HOURS as one JSON array; 0 = ok, 1 = failed,
-# 2 = GitHub refused (403 / 429: nothing more this tick)
+# list_deliveries OUTFILE CUTOFF: the App's deliveries back to CUTOFF (epoch) as one JSON array; 0 = ok, 1 = failed,
+# 2 = GitHub refused (403 / 429: nothing more this tick). The App's webhook serves other routes too (the relay's OpenBot
+# route), so the list is much longer than the factory's share of it: it is read only as far back as it can matter.
 list_deliveries() {
-  local url="${GITHUB_API}/app/hook/deliveries?per_page=100" page=0 code cutoff=$(( $2 - LOOKBACK_HOURS * 3600 ))
+  local url="${GITHUB_API}/app/hook/deliveries?per_page=100" page=0 code cutoff="$2"
   : > "$W/deliveries.jsonl"
   while [ -n "$url" ] && [ "$page" -lt "$MAX_PAGES" ]; do
     page=$((page + 1))
@@ -137,17 +147,21 @@ list_deliveries() {
         | sub("[+-]00:00$"; "Z") | fromdateiso8601) < $c then "stop" else "more" end' "$W/page.json")" = more ] || { url=""; break; }
     url="$(next_link "$W/page.headers")"
   done
-  [ -z "$url" ] || log "delivery list cut at MAX_PAGES=${MAX_PAGES}: older deliveries not checked this tick"
+  if [ -n "$url" ]; then
+    oldest="$(jq -s 'map(.at) | min // 0' "$W/deliveries.jsonl")"
+    log "delivery list cut at MAX_PAGES=${MAX_PAGES}: reached $(date -u -d "@$oldest" +%FT%TZ), not back to $(date -u -d "@$cutoff" +%FT%TZ)"
+  fi
   jq -s --argjson c "$cutoff" '[.[] | select(.at >= $c)]' "$W/deliveries.jsonl" > "$1"
 }
 
 # classify DELIVERIES STATE NOW SINCE: one JSON object per lost factory delivery:
 #   {guid, id (of the attempt to replay), event, action, repo, first, last, attempts, verdict}
-#   verdict: has-run | before-since | gave-up | replayed-recently | too-recent | replay
+#   verdict: has-run | before-since | expiring | gave-up | replayed-recently | too-recent | replay
 classify() {
   jq -c --slurpfile st "$2" --argjson now "$3" --argjson since "$4" \
     --arg repos "$FACTORY_REPO_IDS" --arg events "$FACTORY_EVENTS" --arg pr_actions "$FACTORY_PR_ACTIONS" \
-    --argjson max_attempts "$MAX_ATTEMPTS" --argjson min_age "$MIN_AGE_SECONDS" --argjson gap "$((REPLAY_GAP_MINUTES * 60))" '
+    --argjson max_attempts "$MAX_ATTEMPTS" --argjson min_age "$MIN_AGE_SECONDS" --argjson gap "$((REPLAY_GAP_MINUTES * 60))" \
+    --argjson expire "$(( (READ_HOURS - 1) * 3600 ))" '
     ($repos | split(",") | map(select(. != "") | tonumber)) as $repos
     | ($events | split(" ") | map(select(. != ""))) as $events
     | ($pr_actions | split(" ") | map(select(. != ""))) as $pr_actions
@@ -165,6 +179,7 @@ classify() {
        first: $orig.at, last: $a[-1].at, attempts: ($a | length), status: ($a[-1].status_code // 0)}
     | .verdict = (if $st.seen[.guid] != null then "has-run"
         elif .first < $since then "before-since"
+        elif .first < $now - $expire then "expiring"
         elif .attempts >= $max_attempts then "gave-up"
         elif ($st.replayed[.guid] // 0) > $now - $gap then "replayed-recently"
         elif .last > $now - $min_age then "too-recent"
@@ -199,7 +214,11 @@ tick() {
     | .alerted |= with_entries(select(.value > $now - $keep))' "$W/state.json" > "$W/state.new" && mv "$W/state.new" "$W/state.json" || return 1
 
   if ! gh_jwt; then log "could not sign an App JWT" >&2; save_state; return 1; fi
-  list_deliveries "$W/deliveries.json" "$now"; code=$?
+  local cutoff=$(( since - SINCE_MARGIN_MINUTES * 60 ))
+  [ "$cutoff" -ge $(( now - LOOKBACK_HOURS * 3600 )) ] || cutoff=$(( now - LOOKBACK_HOURS * 3600 ))
+  [ "$cutoff" -ge $(( now - READ_HOURS * 3600 )) ] || cutoff=$(( now - READ_HOURS * 3600 ))
+  oldest=""
+  list_deliveries "$W/deliveries.json" "$cutoff"; code=$?
   if [ "$code" != 0 ]; then save_state || true; return 1; fi
   classify "$W/deliveries.json" "$W/state.json" "$now" "$since" > "$W/lost.jsonl"
 
@@ -216,9 +235,10 @@ tick() {
     local what="${event}${action:+.$action} ${guid} (repository ${repo}, ${attempts} attempt(s), last HTTP ${status}, first ${first})"
     case "$verdict" in
       has-run) log "lost but has a run, not replayed: ${what}" ;;
-      before-since|gave-up)
+      before-since|expiring|gave-up)
         if [ "$(jq -r --arg g "$guid" '.alerted[$g] // ""' "$W/state.json")" = "" ]; then
           if [ "$verdict" = gave-up ]; then log "ALERT delivery failed ${attempts} times, no more replays: ${what}"
+          elif [ "$verdict" = expiring ]; then log "ALERT lost delivery older than $((READ_HOURS - 1)) h, no more replays: ${what}; redeliver it by hand if still wanted"
           else log "ALERT lost delivery older than the watch (since $(date -u -d "@$since" +%FT%TZ)), not replayed: ${what}; redeliver it by hand if it has no run"; fi
           alert=1
           jq --arg g "$guid" --argjson now "$now" '.alerted[$g] = $now' "$W/state.json" > "$W/state.new" && mv "$W/state.new" "$W/state.json"
@@ -242,8 +262,11 @@ tick() {
 
   n="$(jq -s 'group_by(.verdict) | map({key: .[0].verdict, value: length}) | from_entries' "$W/lost.jsonl")"
   log "summary: $(jq -c --argjson d "$(jq length "$W/deliveries.json")" --argjson s "$(jq '.seen | length' "$W/state.json")" \
-    --argjson r "$replayed" --arg dry "$DRY_RUN" --arg down "$down" \
-    '{deliveries: $d, runs_seen: $s, lost: ., replayed: $r, dry_run: ($dry == "true"), route_down: ($down != "")}' <<<"$n")"
+    --argjson r "$replayed" --arg dry "$DRY_RUN" --arg down "$down" --arg cut "$oldest" --argjson since "$since" \
+    --argjson factory "$(jq --arg repos "$FACTORY_REPO_IDS" '($repos | split(",") | map(tonumber)) as $r
+      | [.[] | .repository_id as $x | select($r | index($x))] | length' "$W/deliveries.json")" \
+    '{deliveries: $d, factory_deliveries: $factory, runs_seen: $s, lost: ., replayed: $r, dry_run: ($dry == "true"),
+      route_down: ($down != ""), watch_fully_read: ($cut == "" or ($cut | tonumber) <= $since)}' <<<"$n")"
   save_state || return 1
   [ "$alert" = 0 ] || return 2
   return "$rc"
