@@ -807,7 +807,8 @@ conditional with its ETag, so an unchanged issue costs no rate limit). When the 
 or closed, it deletes the waiting runs and cancels the active ones with `spec.status: CancelledRunFinally` (the
 `finally` tasks still run; a cancel is never resumed), and lists the task in `/shared/closed-tasks.txt`, from which the
 dispatcher starts no waiting run and resumes no failed run of it. `report-failure` posts nothing and plans no resume
-for a closed issue or pull request. Only runs created before the close count: `@ai` on a closed issue still runs. A
+for a closed issue or pull request. Only runs requested before the close count (a resume keeps the time of the original request, annotation
+`ai-factory/requested-at`), and a waiting run is deleted only while unchanged: `@ai` on a closed issue still runs. A
 GitHub error leaves the task as it was until the next round. Test: `agents/tests/reconcile-test.sh`.
 
 ### 6.13 Status comment on the issue or pull request

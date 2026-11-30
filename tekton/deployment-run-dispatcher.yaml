@@ -18,8 +18,9 @@
 # Closed tasks: the container `reconcile` (agents/reconcile/reconcile.sh, ConfigMap reconcile) reads the state of every
 # issue / PR with a run on GitHub every RECONCILE_SECONDS, deletes the waiting and cancels the active runs of a closed
 # issue or a merged / closed pull request, and writes those tasks to CLOSED_FILE ("<repo>#<nr> <closed_at>", volume
-# shared). The dispatcher starts no waiting run and resumes no failed run of such a task that was created before it was
-# closed (`@ai` on a closed issue still works).
+# shared). The dispatcher starts no waiting run and resumes no failed run of such a task that was requested before it
+# was closed (`@ai` on a closed issue still works). A resumed run keeps the time of the original request (annotation
+# ai-factory/requested-at), so a resume created after the close counts as requested before it.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -95,7 +96,7 @@ spec:
                 grep -qxF "$new" /tmp/resumed.txt 2>/dev/null && continue
                 # The issue / PR was closed after this run started (container reconcile): no resume
                 if jq -se --arg r "$run" --slurpfile c /tmp/closed.json '(map(select(.name == $r)) | first) as $o
-                    | $o != null and $o.key != null and ($c[0][$o.key] // "") != "" and $o.created < $c[0][$o.key]' /tmp/runs.jsonl >/dev/null; then
+                    | $o != null and $o.key != null and ($c[0][$o.key] // "") != "" and $o.requested < $c[0][$o.key]' /tmp/runs.jsonl >/dev/null; then
                   echo "$(date -u +%FT%TZ) not resuming ${run}: its issue / pull request is closed"; echo "$new" >> /tmp/resumed.txt; continue
                 fi
                 # Already there (created earlier), or superseded by a newer run of the same issue / PR
@@ -114,7 +115,8 @@ spec:
                   metadata: {name: $n,
                     labels: ((.metadata.labels // {}) | with_entries(select(.key | startswith("tekton.dev/") | not))
                       + {"ai-factory/resume-attempt": $a, "ai-factory/failure-class": $c}),
-                    annotations: {"ai-factory/resume-of": .metadata.name, "ai-factory/resume-max": $m}},
+                    annotations: {"ai-factory/resume-of": .metadata.name, "ai-factory/resume-max": $m,
+                      "ai-factory/requested-at": (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp)}},
                   spec: (.spec | .status = "PipelineRunPending")}' /tmp/orig.json > /tmp/resume.json
                 code="$(api POST "${runs_path}" /tmp/created.json -H 'Content-Type: application/json' --data @/tmp/resume.json)"
                 case "$code" in
@@ -138,6 +140,7 @@ spec:
                 # are interchangeable while waiting (plain comment runs); `@ai fix` requests and ci-fix runs get a unique key.
                 jq -c '.items[] | ((.spec.params // []) | map({key: .name, value: .value}) | from_entries) as $p
                   | {name: .metadata.name, created: .metadata.creationTimestamp,
+                  requested: (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp),
                   pending: (.spec.status == "PipelineRunPending"), done: (.status.completionTime != null),
                   key: (if ($p["repo-full-name"] // "") != "" and (($p.issue // $p["pr-number"] // "") != "")
                     then "\($p["repo-full-name"])#\($p.issue // $p["pr-number"])" else null end),
@@ -161,9 +164,9 @@ spec:
               # or held while its PR has an active run (or an older candidate in this round)
               jq -rs --slurpfile closed /tmp/closed.json '
                 ([.[] | select((.pending | not) and (.done | not) and .pr != null) | {key: .pr, value: true}] | from_entries) as $busy
-                # A run of a task closed after it was created is not started (reconcile deletes it)
+                # A run of a task closed after it was requested is not started (reconcile deletes it)
                 | [.[] | select(.pending and (.done | not))
-                    | select(.key == null or ($closed[0][.key] // "") == "" or .created >= $closed[0][.key])] | sort_by(.created, .name)
+                    | select(.key == null or ($closed[0][.key] // "") == "" or .requested >= $closed[0][.key])] | sort_by(.created, .name)
                 | reduce .[] as $r ({seen: {}, busy: $busy, out: []};
                     if $r.pr == null then .out += ["start \($r.name)"]
                     elif .seen["\($r.pr) \($r.fold)"] then .out += ["fold \($r.name) \(.seen["\($r.pr) \($r.fold)"])"]
