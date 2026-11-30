@@ -7,11 +7,14 @@
 #   ai-factory/resumes  automatic resumes of the task so far (all its runs together), at most RUN_RESUME_MAX.
 # A run that took the task gets label ai-factory/task (task_label) and annotation ai-factory/task = "<repo>#<number>".
 # The holder is given back as soon as its run ended or is gone (Tekton's pipeline timeout, 3h15m, ends every run, so a
-# held Lease never outlives its run by more than a round). A Lease without a holder whose task has no run left is
-# deleted after TASK_LEASE_IDLE_SECONDS (the resume count starts over).
+# held Lease never outlives its run by more than a round). A Lease without a holder whose task has no run left and whose
+# task is finished or parked (annotation ai-factory/mirror ai:done or ai:backlog) is deleted after TASK_LEASE_IDLE_SECONDS
+# (30 days; the resume count starts over). A task in any other state (needs-human, review, merge, ...) keeps its Lease:
+# outcome, human, accepted-sha, budget and resumes live there and the daily digest reads them. The Lease of a pull request
+# that belongs to another task (TASK_OF_FILE) follows that task's state instead of its own.
 # Needs api METHOD PATH OUTFILE [curl args] (prints the HTTP code) and NAMESPACE.
 
-TASK_LEASE_IDLE_SECONDS="${TASK_LEASE_IDLE_SECONDS:-86400}"
+TASK_LEASE_IDLE_SECONDS="${TASK_LEASE_IDLE_SECONDS:-2592000}"
 TL_DIR="${TL_DIR:-/tmp/task-lease}"
 mkdir -p "$TL_DIR"
 tl_path() { echo "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases"; }
@@ -27,7 +30,7 @@ task_lease_name() {
   printf 'task-%s-%s' "$n" "$h"
 }
 
-# task_leases_load OUTFILE: every task Lease as {name, key, holder, rv, acquired, renewed, resumes}, one per line;
+# task_leases_load OUTFILE: every task Lease as {name, key, holder, rv, acquired, renewed, resumes, mirror}, one per line;
 # 1 when they could not be listed (then nothing may be started)
 task_leases_load() {
   local code
@@ -36,7 +39,8 @@ task_leases_load() {
   jq -c '.items[] | {name: .metadata.name, key: (.metadata.annotations["ai-factory/task"] // ""),
     holder: (.spec.holderIdentity // ""), rv: .metadata.resourceVersion,
     acquired: (.spec.acquireTime // .metadata.creationTimestamp), renewed: (.spec.renewTime // .spec.acquireTime // .metadata.creationTimestamp),
-    resumes: ((.metadata.annotations["ai-factory/resumes"] // "0") | tonumber? // 0)}' "$TL_DIR/list.json" > "$1"
+    resumes: ((.metadata.annotations["ai-factory/resumes"] // "0") | tonumber? // 0),
+    mirror: (.metadata.annotations["ai-factory/mirror"] // "")}' "$TL_DIR/list.json" > "$1"
 }
 
 # tl_get KEY: the Lease of the task from the API into $TL_DIR/lease.json; prints the HTTP code
@@ -114,7 +118,7 @@ task_run_meta() {
 }
 
 # task_leases_tidy LEASES RUNS: gives back the Leases whose run ended, or is gone for TASK_LEASE_MISSING_SECONDS (a
-# run missing from one listing only keeps its task), and deletes idle Leases. RUNS: the dispatcher's runs.jsonl
+# run missing from one listing only keeps its task), and deletes idle Leases of done or backlog tasks. RUNS: the dispatcher's runs.jsonl
 # ({name, done, task}). The time a holder was first seen missing is kept in $TL_DIR/missing.txt. A Lease held longer
 # than TASK_LEASE_STALE_SECONDS (the pipeline timeout 3h15m + 15 min) is stale and given back whatever its run shows
 # (a run stuck past its timeout no longer blocks the task). Prints what it did.
@@ -125,8 +129,13 @@ task_leases_tidy() {
   now="$(date +%s)"
   touch "$TL_DIR/missing.txt"; : > "$TL_DIR/missing.new"
   jq -rn --slurpfile l "$leases" --slurpfile r "$runs" --argjson now "$now" \
-    --argjson idle "$TASK_LEASE_IDLE_SECONDS" --argjson stale "$TASK_LEASE_STALE_SECONDS" '
+    --argjson idle "$TASK_LEASE_IDLE_SECONDS" --argjson stale "$TASK_LEASE_STALE_SECONDS" \
+    --rawfile m <(cat "${TASK_OF_FILE:-/dev/null}" 2>/dev/null || true) '
     ($r | map({key: .name, value: .}) | from_entries) as $byname
+    # A pull request mapped to another task (Resolves / Closes, TASK_OF_FILE) has a Lease of its own from an older run
+    # only; that task decides: its Lease goes with the owner done or parked
+    | ($m | split("\n") | map(select(length > 0) | split(" ") | select(length == 2 and .[0] != .[1]) | {key: .[0], value: .[1]}) | from_entries) as $of
+    | ([$l[] | select(.key != "") | {key: .key, value: (.mirror // "")}] | from_entries) as $mirror
     | ($r | map(select(.task != null) | .task) | unique) as $tasks
     | def ts: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
     $l[] | select(.key != "")
@@ -134,7 +143,9 @@ task_leases_tidy() {
         ($byname[.holder]) as $run
         | if ($now - (.acquired | ts)) > $stale then "stale \(.name) \(.key) \(.holder)"
           elif $run == null then "missing \(.name) \(.key) \(.holder)" elif $run.done then "release \(.name) \(.key) \(.holder)" else empty end
-      elif (.key as $k | $tasks | index($k)) == null and ($now - (.renewed | ts)) > $idle then "delete \(.name) \(.key) -"
+      elif (.key as $k | $tasks | index($k)) == null and ($now - (.renewed | ts)) > $idle
+        and (if ($of[.key] // "") != "" then ($of[.key] as $o | ($tasks | index($o)) == null and (($mirror[$o] // "") | test("^ai:(done|backlog)( |$)")))
+             else ((.mirror // "") | test("^ai:(done|backlog)( |$)")) end) then "delete \(.name) \(.key) -"
       else empty end' > "$TL_DIR/tidy.txt"
   while read -r verb name key holder; do
     case "$verb" in

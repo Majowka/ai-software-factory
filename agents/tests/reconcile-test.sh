@@ -186,7 +186,7 @@ jq -n --arg d "$due" '{items: [
   {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-cc-resume2"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 3, max: 3, after: $d} | tojson)}]}}]}' \
   > "$w/d/taskruns.json"
 printf 'o/r#1 %s\no/r#4 %s\no/r#5 %s\no/r#29 unknown\n' "$T2" "$T2" "$T2" > "$w/d/closed.txt"
-printf 'o/r#21 o/r#20\n' > "$w/d/task-of.txt"
+printf 'o/r#21 o/r#20\no/r#91 o/r#90\no/r#93 o/r#92\n' > "$w/d/task-of.txt"
 mkdir -p "$w/d/leases"
 tln() { ( TL_DIR="$w/tlx"; source "$repo_root/agents/reconcile/task-lease.sh"; task_lease_name "$1" ); }
 lf() { echo "$w/d/leases/$(tln "$1").json"; }
@@ -203,8 +203,18 @@ lease o/r#32 issue-agent-run-gone2 0   # its run is missing for the first time -
 lease o/r#35 issue-agent-run-act 0     # held for 4 h by a run that still looks active -> stale, given back
 jq --arg t "$(now_iso -14400)" '.spec.acquireTime = $t' "$(lf o/r#35)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#35)"
 lease o/r#26 "" 2                      # resumes used up
-lease o/r#27 "" 1                      # idle for two days, no run -> deleted (its resume count starts over)
-jq --arg t "$(now_iso -172800)" '.spec.renewTime = $t' "$(lf o/r#27)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#27)"
+lease o/r#27 "" 1                      # done, idle for 31 days, no run -> deleted (its resume count starts over)
+jq --arg t "$(now_iso -2678400)" '.spec.renewTime = $t | .metadata.annotations["ai-factory/mirror"] = "ai:done"' "$(lf o/r#27)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#27)"
+lease o/r#28 "" 1                      # needs-human, idle for 31 days, no run -> kept (outcome, budget, digest)
+jq --arg t "$(now_iso -2678400)" '.spec.renewTime = $t | .metadata.annotations["ai-factory/mirror"] = "ai:needs-human błąd"' "$(lf o/r#28)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#28)"
+lease o/r#29 "" 1                      # backlog, idle for two days only -> kept
+jq --arg t "$(now_iso -172800)" '.spec.renewTime = $t | .metadata.annotations["ai-factory/mirror"] = "ai:backlog"' "$(lf o/r#29)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#29)"
+# Pull requests of another task (task-of), own Lease from an old run, idle 31 days, own mirror needs-human: deleted once
+# the owner is done (o/r#91 of o/r#90), kept while the owner needs a person (o/r#93 of o/r#92)
+for k in o/r#91 o/r#93; do lease "$k" "" 0
+  jq --arg t "$(now_iso -2678400)" '.spec.renewTime = $t | .metadata.annotations["ai-factory/mirror"] = "ai:needs-human błąd"' "$(lf "$k")" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf "$k")"; done
+lease o/r#90 "" 0; jq '.metadata.annotations["ai-factory/mirror"] = "ai:done"' "$(lf o/r#90)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#90)"
+lease o/r#92 "" 0; jq '.metadata.annotations["ai-factory/mirror"] = "ai:needs-human pytania"' "$(lf o/r#92)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#92)"
 mkdir -p "$w/d/tl"; echo "issue-agent-run-gone $(( $(date +%s) - 1000 ))" > "$w/d/tl/missing.txt"
 cat > "$w/d/stub.sh" <<'EOF'
 # curl stub: answers the dispatcher's API calls from files, logs "METHOD URL"
@@ -299,7 +309,10 @@ started pr-comment-agent-run-z && [ "$(holder o/r#23)" = pr-comment-agent-run-z 
   && ok "lease: a run started before the Leases takes its task's Lease, the next run waits" || bad "adopt: $(holder o/r#25)"
 [ "$(jq -r '.metadata.annotations["ai-factory/resumes"]' "$(lf o/r#10)")" = 1 ] \
   && ok "lease: a resume is counted on its task" || bad "resume not counted"
-[ ! -f "$(lf o/r#27)" ] && [ -f "$(lf o/r#26)" ] && ok "lease: an idle Lease without runs is deleted, a recent one kept" \
+[ ! -f "$(lf o/r#91)" ] && [ -f "$(lf o/r#93)" ] && [ -f "$(lf o/r#90)" ] \
+  && ok "lease: a PR's own Lease follows its owner task: deleted when the owner is done, kept while it needs a person" || bad "lease of a PR of another task"
+[ ! -f "$(lf o/r#27)" ] && [ -f "$(lf o/r#26)" ] && [ -f "$(lf o/r#28)" ] && [ -f "$(lf o/r#29)" ] \
+  && ok "lease: only a done/backlog Lease idle for 30 days is deleted; needs-human and recent ones are kept" \
   || bad "idle lease cleanup"
 grep -q "jq: error" "$w/d/out.log" && bad "jq error in the dispatch loop: $(grep 'jq: error' "$w/d/out.log")" || ok "dispatcher: no jq error"
 grep -q "not resuming issue-agent-run-bb: task o/r#26 used its 2 resumes" "$w/d/out.log" \

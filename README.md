@@ -800,8 +800,10 @@ never run next to another run of the same task. A holder whose run is missing fr
 (`TASK_LEASE_STALE_SECONDS`, 3h30m) is given back whatever its run shows. Runs that were already active when the Leases came take theirs in the
 first round. The Lease also counts the task's automatic resumes (annotation `ai-factory/resumes`): at most
 `RUN_RESUME_MAX` (2) over all its runs, each resumed run counted once (annotation `ai-factory/resumed-runs`) and taken
-back when it could not be created. A Lease without a holder and without runs is deleted after a day
-(`TASK_LEASE_IDLE_SECONDS`), and its resume count starts over. A started run gets label `ai-factory/task` (the Lease
+back when it could not be created. A Lease without a holder and without runs is deleted after 30 days
+(`TASK_LEASE_IDLE_SECONDS`) only when its task is `ai:done` or `ai:backlog` (annotation `ai-factory/mirror`), and its
+resume count starts over; a task in `ai:needs-human`, `ai:review`, `ai:merge` or any other state keeps its Lease (outcome,
+human move, accepted SHA, budget and resumes live there). A started run gets label `ai-factory/task` (the Lease
 name) and annotation `ai-factory/task` (`<repo>#<nr>`). The switch `lease` (see below; `enforce` since 2026-11-30) in `observe` takes and counts the
 Leases but starts runs by the old rule (one `pr-comment-agent` run per pull request) and only logs a resume over the
 budget; `enforce` applies both.
