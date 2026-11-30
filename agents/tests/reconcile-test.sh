@@ -656,10 +656,22 @@ mt="$(mirror_tasks "$w/ml.jsonl" "$w/mr.jsonl")"
 [ "$(jq -r 'select(.task == "o/r#95") | "\(.human.label) \(.human_done) \(.accepted)"' <<<"$mt")" = "ai:queued true s1" ] \
   && [ "$(jq -r 'select(.task == "o/r#96") | "\(.human.label) \(.human_done)"' <<<"$mt")" = "ai:backlog false" ] \
   && ok "mirror: a person's state holds until a run is requested after it" || bad "mirror_tasks human: $mt"
+# One writer per issue / pull request: a pull request that closes an issue is mirrored by the issue's task only, also
+# when an old run left a Lease of its own on the pull request (mesh-manager#6834: two tasks fought over its label)
+printf '%s\n' '{"key":"o/r#61","outcome":"{\"status\":\"failed\"}","mirror":"ai:needs-human błąd","intent":"","human":"","accepted":""}' \
+  '{"key":"o/r#60","outcome":"{\"status\":\"failed\",\"pr_url\":\"https://github.com/o/r/pull/62\"}","mirror":"","intent":"","human":"","accepted":""}' \
+  '{"key":"o/r#62","outcome":"{\"status\":\"failed\"}","mirror":"","intent":"","human":"","accepted":""}' > "$w/ml.jsonl"
+jq -cn --arg c "$(date -u +%FT%TZ)" '{name: "pr-comment-agent-i1", key: "o/r#61", pending: false, done: null, created: $c, requested: $c}' > "$w/mr.jsonl"
+echo "o/r#61 o/r#59" > "$TASK_OF_FILE"
+mt="$(mirror_tasks "$w/ml.jsonl" "$w/mr.jsonl")"
+[ "$(jq -r .task <<<"$mt" | sort | tr '\n' ' ')" = "o/r#59 o/r#60 " ] && [ "$(jq -r 'select(.task == "o/r#59") | "\(.active) \(.prs | join(","))"' <<<"$mt")" = "true o/r#61" ] \
+  && ok "mirror: a pull request of another task (mapped now, or its pull request in an outcome) is not mirrored by a Lease of its own" || bad "mirror_tasks ownership: $mt"
+: > "$TASK_OF_FILE"
 
 # needs-human: a new comment with a marker and the assignment
 : > "$w/gh.log"; NEEDS_HUMAN_ASSIGNEE=kamcio2603; BUDGET_FILE="$w/nh.log"; : > "$BUDGET_FILE"; rm -f "$BACKOFF_FILE"
 gapi_post() { printf 'post %s %s\n' "$1" "$2" >> "$w/gh.log"; echo 201; }
+nhc='[]'; gapi_get() { echo "get $1" >> "$w/gh.log"; echo "$nhc" > "$3"; : > "$4"; echo 200; }
 echo '{"assignees":[]}' > "$w/i.json"
 mirror_needs_human o/r#97 "błąd: quota" "$w/i.json"
 grep -q 'post repos/o/r/issues/97/comments .*<!-- ai-factory:needs-human [0-9]* -->.*@kamcio2603 Zadanie potrzebuje człowieka: \*\*błąd: quota\*\*' "$w/gh.log" \
@@ -667,7 +679,13 @@ grep -q 'post repos/o/r/issues/97/comments .*<!-- ai-factory:needs-human [0-9]* 
   && ok "needs-human: entering it posts a new comment with a marker and assigns the person" || bad "needs-human: $(cat "$w/gh.log")"
 : > "$w/gh.log"; echo '{"assignees":["kamcio2603"]}' > "$w/i.json"
 mirror_needs_human o/r#97 "pytania" "$w/i.json"
-[ "$(grep -c comments "$w/gh.log")" = 1 ] && ! grep -q assignees "$w/gh.log" && ok "needs-human: an assigned person is not assigned again" || bad "needs-human again: $(cat "$w/gh.log")"
+[ "$(grep -c '^post .*comments' "$w/gh.log")" = 1 ] && ! grep -q assignees "$w/gh.log" && ok "needs-human: an assigned person is not assigned again" || bad "needs-human again: $(cat "$w/gh.log")"
+# A needs-human comment from the last day: no second one (flapping, another task, a restart)
+: > "$w/gh.log"; nhc='[{"body":"<!-- ai-factory:needs-human 1 -->\n@kamcio2603 Zadanie potrzebuje człowieka: **błąd**."}]'
+mirror_needs_human o/r#97 "błąd" "$w/i.json" > /dev/null
+! grep -q '^post' "$w/gh.log" && grep -q '^get repos/o/r/issues/97/comments?per_page=100&since=' "$w/gh.log" \
+  && ok "needs-human: at most one comment a day per issue / pull request" || bad "needs-human dedupe: $(cat "$w/gh.log")"
+nhc='[]'
 
 # Daily digest of ai:needs-human
 printf '%s\n' '{"key":"o/r#97","mirror":"ai:needs-human błąd: quota"}' '{"key":"o/r#98","mirror":"ai:review"}' '{"key":"o/r#99","mirror":"ai:needs-human pytania"}' > "$w/dg.jsonl"

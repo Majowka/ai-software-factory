@@ -219,7 +219,13 @@ mirror_tasks() {
     # The state a person set (input.sh: "<label> <epoch> <actor>") until a run of the task is requested after it
     | (($lease.human // "") | split(" ")) as $hv | (($hv[1] // "0") | tonumber? // 0) as $hat
     | . + {human: (if ($hv[0] // "") == "" then null else {label: $hv[0], at: $hat, actor: ($hv[2] // "")} end),
-           human_done: (($hv[0] // "") != "" and any($runs[]; .task == $t and ((.requested // .created) | fromdateiso8601? // 0) >= $hat))}' 2>/dev/null
+           human_done: (($hv[0] // "") != "" and any($runs[]; .task == $t and ((.requested // .created) | fromdateiso8601? // 0) >= $hat))}' 2>/dev/null \
+  | jq -c -s --rawfile m "$TASK_OF_FILE" '
+    # One writer per issue / pull request: a key that belongs to another task (a pull request that closes an issue,
+    # mapped now or listed among that task'"'"'s pull requests) is mirrored by that task only, never by a Lease of its own
+    ($m | split("\n") | map(select(length > 0) | split(" ") | select(.[0] != .[1]) | {key: .[0], value: .[1]}) | from_entries) as $of
+    | ([.[] | .task as $t | .prs[] | select(. != $t)] | unique) as $owned
+    | .[] | select(($of[.task] // "") == "" and (.task as $t | $owned | index($t) | not))' 2>/dev/null
 }
 
 # mirror_tick: one round (switch mirror observe or enforce)
@@ -394,6 +400,13 @@ mirror_write() {
 mirror_needs_human() {
   local task="$1" reason="$2" repo="${1%#*}" n="${1##*#}" who="${NEEDS_HUMAN_ASSIGNEE:-}" code body
   budget_take 2 || { echo "mirror: ${task} needs-human comment waits: ${BUDGET_WHY}" >&2; return 0; }
+  # At most one needs-human comment a day per issue / pull request (whatever task, tick or restart wrote it): the
+  # label and the board card carry later changes
+  code="$(gapi_get "repos/${repo}/issues/${n}/comments?per_page=100&since=$(date -u -d "@$(( $(date +%s) - ${NEEDS_HUMAN_COMMENT_EVERY:-86400} ))" +%FT%TZ)" "" "$STATE/nhc.json" "$STATE/nhc.headers")"
+  if [ "$code" != 200 ]; then echo "mirror: could not read the comments of ${task} (HTTP ${code}): no needs-human comment this time" >&2; return 0; fi
+  if jq -e 'any(.[]?; (.body // "") | startswith("<!-- ai-factory:needs-human "))' "$STATE/nhc.json" >/dev/null 2>&1; then
+    echo "$(date -u +%FT%TZ) mirror: ${task} has a needs-human comment from the last day, none added"; return 0
+  fi
   body="$(jq -cn --arg r "$reason" --arg w "$who" --arg t "$(date +%s)" '{body: ("<!-- ai-factory:needs-human \($t) -->\n"
     + (if $w != "" then "@\($w) " else "" end) + "Zadanie potrzebuje człowieka"
     + (if $r != "" then ": **\($r)**" else "" end)
