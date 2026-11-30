@@ -365,9 +365,10 @@ started issue-agent-run-dd && ! grep -q "would keep" "$w/d/out.log" && ok "cance
   || bad "cancel off: $(grep -E 'run-dd|would keep' "$w/d/out.log")"
 
 # ------------------------------------------------------------------------------------------------- mode.sh, budget
+set +e
 source "$repo_root/agents/reconcile/mode.sh"
 MODE_DIR="$w/m"; mkdir -p "$MODE_DIR"
-[ "$(mode cancel)" = enforce ] && [ "$(mode lease)" = observe ] && [ "$(mode mirror)" = off ] && ok "mode: defaults without the ConfigMap" || bad "mode defaults"
+[ "$(mode cancel)" = enforce ] && [ "$(mode lease)" = observe ] && [ "$(mode mirror)" = observe ] && [ "$(mode wake)" = off ] && ok "mode: defaults without the ConfigMap" || bad "mode defaults"
 printf ' observe\n' > "$MODE_DIR/mirror"; echo bogus > "$MODE_DIR/cancel"
 [ "$(mode mirror)" = observe ] && [ "$(mode cancel)" = enforce ] && ok "mode: a value is read on every call, a wrong one means the default" || bad "mode values"
 # reconcile with cancel observe: nothing deleted or cancelled, the decision logged
@@ -465,5 +466,94 @@ quota_tick > "$w/o/q.log" 2>&1
   && ok "quota: a reset in the past, more than 31 days ahead or under a bad name is ignored" || bad "quota filter: $(ls "$w/o")"
 : > "$w/k8s.log"; quota_tick > /dev/null 2>&1
 grep -q "^PATCH\|^POST" "$w/k8s.log" && bad "quota rewrote an equal block" || ok "quota: nothing written when the block already reaches as far"
+
+# --------------------------------------------------------------------------------------------- mirror.sh (labels)
+# Table: facts -> wanted label
+now="$(date +%s)"
+want() { mirror_want "$(jq -cn --argjson now "$now" "{now: \$now, active: false, pending: false, quota_until: 0, pr: null, outcome: null, issue: {state: \"open\", is_pr: false}} * ($1)")" | tr '\t' '|'; }
+while IFS=';' read -r facts expect name; do
+  [ -n "$facts" ] || continue
+  got="$(want "$facts")"
+  [ "$got" = "$expect" ] && ok "mirror rule: $name" || bad "mirror rule $name: got '$got', want '$expect'"
+done <<EOF2
+{active: true};ai:working|;an active run -> working
+{pending: true};ai:working|;a waiting run -> working
+{pending: true, quota_until: ($now + 3600)};ai:queued|czeka na limit do $(date -u -d "@$((now + 3600))" +%FT%TZ);a run waiting for the engine's limit -> queued with the reset
+{outcome: {status: "failed", failure_class: "evicted", resume_after: ($now + 300 | todate)}};ai:working|wznowienie;a scheduled resume -> working
+{outcome: {status: "succeeded", pr_url: "x"}, pr: {state: "open", merged: false, auto_merge: false}};ai:review|;finished with an open PR -> review
+{outcome: {status: "succeeded"}, pr: {state: "open", merged: false, auto_merge: true}};ai:merge|;auto-merge on -> merge
+{pr: {state: "closed", merged: true, auto_merge: false}};ai:done|;PR merged -> done
+{issue: {state: "closed", state_reason: "completed"}};ai:done|;issue closed as completed -> done
+{issue: {state: "closed", state_reason: "not_planned"}};ai:done|anulowane;not planned -> done, cancelled
+{issue: {state: "closed", state_reason: "duplicate"}, active: true};ai:done|anulowane;duplicate wins over a run -> done, cancelled
+{pr: {state: "closed", merged: false, auto_merge: false}};ai:needs-human|PR zamknięty;PR closed without merge, issue open -> needs-human
+{outcome: {status: "succeeded", questions: true}};ai:needs-human|pytania;questions -> needs-human
+{outcome: {status: "failed", failure_class: "quota"}};ai:needs-human|błąd: quota;failure without resume -> needs-human
+{outcome: {status: "cancelled"}};ai:needs-human|run anulowany;cancelled run -> needs-human
+{outcome: {status: "succeeded", skipped: true}};;nothing to say -> no write
+{issue: {state: "closed", is_pr: true, merged: false}};ai:done|anulowane;a PR task closed without merge -> done, cancelled
+EOF2
+
+# Tick: o/r#70 has an active run (labels: ai:review on the issue, none on PR o/r#71) -> working on both
+mrun() { jq -cn --arg n "$1" --arg k "$2" --argjson p "$3" '{name: $n, key: $k, pending: $p, done: null}'; }
+{ mrun issue-agent-run-m1 o/r#70 false; mrun issue-agent-run-m2 o/r#72 true; } > "$STATE_DIR/runs.jsonl"
+printf 'o/r#71 o/r#70\n' > "$TASK_OF_FILE"
+rm -rf "$STATE_DIR/mcache" "$STATE_DIR/mirror"; mkdir -p "$STATE_DIR/mcache" "$STATE_DIR/mirror"
+MIRROR_ECHO_FILE="$w/echo.log"; ROUTING_ENV="$w/routing.env"; printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=claude\n' > "$ROUTING_ENV"
+declare -A mi=([issues/70]='{"node_id":"I70","state":"open","labels":[{"name":"ai:review"},{"name":"bug"}]}'
+  [pulls/71]='{"node_id":"P71","state":"open","merged":false,"auto_merge":null,"labels":[],"head":{"ref":"issue-70-x"}}'
+  [issues/72]='{"node_id":"I72","state":"open","labels":[{"name":"ai:working"}]}')
+gapi_get() { local k="${1#repos/o/r/}"; echo "get $k" >> "$w/gh.log"; [ -n "${mi[$k]:-}" ] || { echo 404; return; }
+  printf 'HTTP/2 200\r\nETag: "x"\r\n\r\n' > "$4"; printf '%s' "${mi[$k]}" > "$3"; echo 200; }
+gql() { echo "$1" >> "$w/gql.log"
+  if [[ "$1" == *labels\(first* ]]; then jq -n '{data: {repository: {labels: {nodes: [
+    {id: "Lb", name: "ai:backlog"}, {id: "Lt", name: "ai:triage"}, {id: "Lq", name: "ai:queued"}, {id: "Lw", name: "ai:working"},
+    {id: "Lr", name: "ai:review"}, {id: "Lm", name: "ai:merge"}, {id: "Ld", name: "ai:done"}, {id: "Lh", name: "ai:needs-human"}]}}}}' > "$2"; fi
+  echo "${gql_code:-200}"; }
+gapi_post() { echo "post $1" >> "$w/gh.log"; echo 201; }
+kapi() { echo "$1 $2" >> "$w/k8s.log"
+  case "$2" in *task-lease*) jq -n '{items: [{metadata: {annotations: {"ai-factory/task": "o/r#70", "ai-factory/mirror": "ai:review"}}}]}' > "$3"; echo 200 ;;
+    *llm-block*) echo '{"items":[]}' > "$3"; echo 200 ;; *) echo '{}' > "$3"; echo 200 ;; esac; }
+tl_write() { echo "tl $1 $*" >> "$w/tl.log"; return 0; }
+gh_token() { token=x; }
+BUDGET_FILE="$w/mb.log"; : > "$BUDGET_FILE"; rm -f "$BUDGET_REMAINING_FILE" "$BACKOFF_FILE"; GH_WRITE_BUDGET=300 GH_WRITE_PER_MIN=70
+: > "$w/gql.log"; : > "$w/tl.log"
+echo observe > "$MODE_DIR/mirror"
+out="$(mirror_tick 2>&1)"
+grep -q mutation "$w/gql.log" && bad "observe wrote labels" || ok "mirror observe: nothing written"
+# Debounce: the first sighting waits MIRROR_DEBOUNCE seconds
+echo "$out" | grep -q "observe: o/r#70" && bad "no debounce: $out" || ok "mirror: a new wanted label waits for the debounce"
+for f in "$STATE_DIR"/mirror/*; do awk '{ print $1, $2 - 60 }' "$f" > "$f.t" && mv "$f.t" "$f"; done
+out="$(mirror_tick 2>&1)"
+echo "$out" | grep -q "observe: o/r#70 o/r#70: ai:review, o/r#71: - -> ai:working" && ok "mirror observe: the transition is logged" || bad "mirror observe log: $out"
+echo "$out" | grep -q "o/r#72" && bad "a task already right was logged" || ok "mirror: a task with the right label is left alone"
+echo enforce > "$MODE_DIR/mirror"; : > "$w/gql.log"
+out="$(mirror_tick 2>&1)"
+[ "$(grep -c '^{"query":"mutation' "$w/gql.log")" = 1 ] && grep -q 'r0: removeLabelsFromLabelable(input: {labelableId: \\"I70\\", labelIds: \[\\"Lr\\"\]})' "$w/gql.log" \
+  && grep -q 'a0: addLabelsToLabelable(input: {labelableId: \\"I70\\", labelIds: \[\\"Lw\\"\]})' "$w/gql.log" \
+  && grep -q 'a1: addLabelsToLabelable(input: {labelableId: \\"P71\\"' "$w/gql.log" \
+  && ok "mirror enforce: one transition = one GraphQL request (issue and PR)" || bad "mirror request: $(cat "$w/gql.log") $out"
+[ "$(budget_count 3600)" = 3 ] && ok "mirror: the mutations are counted in the write budget" || bad "budget after mirror: $(budget_count 3600)"
+i1="$(grep -nF 'tl o/r#70 o/r#70 .metadata.annotations["ai-factory/mirror-intent"] = $i' "$w/tl.log" | cut -d: -f1)"
+i2="$(grep -nF 'tl o/r#70 o/r#70 .metadata.annotations["ai-factory/mirror"] = $m' "$w/tl.log" | cut -d: -f1)"
+[ -n "$i1" ] && [ -n "$i2" ] && [ "$i1" -lt "$i2" ] \
+  && ok "mirror: the intent is in the Lease before the write, the result after it" || bad "mirror lease: $(cat "$w/tl.log")"
+grep -q "^o/r#70 ai:working \|^o/r#71 ai:working " "$w/echo.log" && ok "mirror: the bot's own writes are logged (echo)" || bad "echo log"
+# Labels changed between the tick read and the write: skipped
+: > "$w/gql.log"; mi[issues/70]='{"node_id":"I70","state":"closed","state_reason":"not_planned","labels":[{"name":"ai:working"}]}'
+for f in "$STATE_DIR"/mirror/*; do echo "ai:done 1" > "$f"; done
+mirror_fetch() { local f="$STATE_DIR/mcache/fx-$1-$3.json"
+  if [ "$1" = issues ] && [ -n "${flip:-}" ] && [ -f "$f" ]; then jq -c '.labels += ["by-person"]' "$f" > "$f.2"; echo "$f.2"; return; fi
+  jq -c '{node_id, state, state_reason: (.state_reason // null), merged: (.merged // false), auto_merge: (.auto_merge != null), labels: [.labels[]?.name], is_pr: (.head != null)}' \
+    <<<"${mi[$1/$3]}" > "$f"; echo "$f"; }
+flip=1 mirror_tick > "$w/m.out" 2>&1
+grep -q mutation "$w/gql.log" && bad "write despite a label changed meanwhile" || { grep -q "changed meanwhile" "$w/m.out" && ok "mirror: a label changed since the read is not overwritten"; } || bad "re-read: $(cat "$w/m.out")"
+# GitHub refuses: the tick stops, Retry-After honoured by the budget
+: > "$w/gql.log"; gql_code=429
+gql() { echo "$1" >> "$w/gql.log"; printf 'HTTP/2 429\r\nRetry-After: 120\r\n\r\n' > "$STATE_DIR/gql.headers"; backoff "$STATE_DIR/gql.headers" 2>/dev/null; echo 429; }
+mirror_tick > /dev/null 2>&1; rc=$?
+[ "$rc" = 1 ] && [ "$(cat "$BACKOFF_FILE")" -gt "$(date +%s)" ] && ! budget_take 1 && ok "mirror: 429 ends the tick and stops every write until Retry-After" || bad "mirror 429: rc=$rc"
+rm -f "$BACKOFF_FILE" "$MODE_DIR/mirror"
+: > "$w/gql.log"; mirror_tick; [ ! -s "$w/gql.log" ] && ok "mirror off: no GitHub call" || bad "mirror off called GitHub"
 
 exit "$fail"

@@ -17,3 +17,4 @@ configMapGenerator:
       - task-lease.sh
       - mode.sh
       - gh-budget.sh
+      - mirror.sh

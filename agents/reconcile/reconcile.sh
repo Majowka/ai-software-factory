@@ -355,6 +355,9 @@ quota_tick() {
   done
 }
 
+# mirror_tick: state labels ai:* as a mirror of the task state (switch mirror)
+source "$RDIR/mirror.sh"
+
 # heartbeat OK TICK_SECONDS: Lease HEARTBEAT_LEASE with the last tick, the last complete one (OK = 0), the remaining
 # GitHub rate limit, the writes of the last hour, the tick's duration and the switches (read by monitoring)
 heartbeat() {
@@ -393,6 +396,7 @@ while :; do
   quota_tick
   [ "$rc" = 0 ] || list_runs "$STATE/runs.jsonl"
   outcomes_tick
+  mirror_tick
   date +%s > "$ALIVE_FILE"
   heartbeat "$rc" $(( $(date +%s) - start ))
   sleep "$RECONCILE_SECONDS"

@@ -799,6 +799,16 @@ the shared volume): 300 an hour (of 400 for the factory; 100 stay for the agents
 70 a minute, 1 s apart, none while GitHub asked to wait (403 / 429, `Retry-After`) or while fewer than 500 rate limit
 points remain.
 
+**State labels (mirror).** With the switch `mirror` (`observe` for now) `reconcile` keeps exactly one state label on
+every task's issue and its pull request (`agents/reconcile/mirror.sh`): `ai:working` (a run waits or works, or a resume
+is due), `ai:queued` (a run waits for an engine's used-up limit), `ai:review` (open pull request), `ai:merge`
+(auto-merge on), `ai:done` (closed as completed or merged; not planned / duplicate: "anulowane"), `ai:needs-human`
+(questions, a failure without a resume, a cancelled run, or the pull request closed without a merge). The bot reads
+nothing from people yet. A transition is written only when the wanted label held for 30 s, as one GraphQL request with
+all its label mutations, within the write budget, after the intent went to the task Lease and the issue's labels were
+read again; its writes go to `/shared/mirror-echo.log` (for the input step). New tasks are adopted 20 a tick. `observe`
+logs each transition it would write.
+
 **Outcomes and reported limits.** `reconcile` writes the outcome of every finished run (status, pull request,
 questions, failure class, resume) to its task's Lease (annotation `ai-factory/outcome`) and then marks the run
 `ai-factory/reconciled`; `run-pruner` deletes a run only after that (or `LOG_GRACE_HOURS` later, reported). Agents do not
