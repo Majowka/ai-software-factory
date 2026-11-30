@@ -121,6 +121,9 @@ spec:
         - name: skills
           workspace: skills
     - name: implement-and-create-pr
+      # Without a timeout of its own the TaskRun gets Tekton's default of 1h and is killed with the agent's work.
+      # 1h25m here plus 1h20m for verify fit the run's 3h for all tasks (timeouts.tasks in the trigger templates).
+      timeout: 1h25m0s
       runAfter:
         - fetch-skills
       workspaces:
@@ -208,6 +211,10 @@ spec:
               #!/usr/bin/env bash
               set -euo pipefail
 
+              # The agent steps of this task stop on their own 20 minutes before its 1h25m timeout (AGENT_DEADLINE in agent-run.sh):
+              # the reserve covers waiting for a node before this step and the checks after the agent.
+              echo $(( $(date +%s) + 65 * 60 )) > /workspace/task-deadline
+
               # Skills and agents fetched by the fetch-skills task, installed for both engines
               bash /config/agent-home.sh /skills/opencode
               printf '# Issue #%s: %s\n\n%s\n' "$ISSUE_NUMBER" "$ISSUE_TITLE" "$ISSUE_BODY" > /workspace/issue.txt
@@ -267,6 +274,8 @@ spec:
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
+
+              AGENT_DEADLINE="$(cat /workspace/task-deadline 2>/dev/null || true)"; export AGENT_DEADLINE
 
               # The repo is cloned by the prepare step: a workingDir of /workspace/repo would be created as root by Tekton and could not be cloned into
               cd /workspace/repo
@@ -340,6 +349,8 @@ spec:
               #!/usr/bin/env bash
               set -euo pipefail
 
+              AGENT_DEADLINE="$(cat /workspace/task-deadline 2>/dev/null || true)"; export AGENT_DEADLINE
+
               # The plan step asked questions on the issue instead of planning: nothing to implement in this run
               if [ -f /workspace/skip ]; then
                 echo "Waiting for answers on the issue; nothing to do"
@@ -375,7 +386,7 @@ spec:
               ${REGRESSION_TEST_RULES}"
               fi
 
-              bash /config/agent-run.sh implement 3h /workspace/agent.log "$PROMPT" || echo "Continuing"
+              bash /config/agent-run.sh implement 65m /workspace/agent.log "$PROMPT" || echo "Continuing"
 
               # Title proposal for the commit and the pull request; never committed
               if [ -f .agent-pr.txt ]; then mv .agent-pr.txt /workspace/out/pr.txt; fi
@@ -391,9 +402,9 @@ spec:
     - name: verify
       runAfter:
         - implement-and-create-pr
-      # Build, fix attempts, regression-test check and self-review rounds: the script budget is 75 minutes and the last
-      # phase may start just before it ends. Without this the TaskRun gets Tekton's default of 1h and is killed mid-run.
-      timeout: 2h30m0s
+      # Build, fix attempts, regression-test check and self-review rounds: no new phase starts after 50 minutes and every
+      # agent call stops 15 minutes before this timeout (verify-build). Without it the TaskRun gets Tekton's default of 1h.
+      timeout: 1h20m0s
       taskRef:
         name: verify-build
       workspaces:
