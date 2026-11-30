@@ -1110,6 +1110,9 @@ data:
     mkdir -p "$GATE_LOGS" "$OUT"
     ROOT="$(pwd)"
     export GOTOOLCHAIN=auto
+    # The Go gates must not size themselves by the node (GOMAXPROCS = all its CPUs, race detector, parallel packages):
+    # the step is limited to a few CPUs and some GiB, and an OOM kill ends the whole run (2026-11-30, mesh-manager)
+    export GOMAXPROCS="${GOMAXPROCS:-2}" GOMEMLIMIT="${GOMEMLIMIT:-3GiB}" GOFLAGS="${GOFLAGS:--p=2}"
     SECRET_KEY_CI=f0e1d2c3b4a5968778695a4b3c2d1e0f
 
     # ---- what changed: against the merge base with the base branch (covers the commits of a PR branch) plus the tree
@@ -1138,6 +1141,9 @@ data:
     run_gate() {
       local name="$1" fn="$2" rc=0 start=$SECONDS
       echo "=== gate ${name}: start ==="
+      # fd 3 is the step's real stdout (verify-build task): the log file is only printed after the build, so an OOM kill
+      # would otherwise not show which gate was running
+      { echo "=== gate ${name}: start (cgroup memory $(gate_mem)) ===" >&3; } 2>/dev/null || true
       ( "$fn" ) > "${GATE_LOGS}/${name}.log" 2>&1 || rc=$?
       if [ "$rc" -eq 0 ]; then
         tail -n 5 "${GATE_LOGS}/${name}.log"
@@ -1150,7 +1156,15 @@ data:
         record "$name" FAIL $((SECONDS - start)) "$(grep -vE '^\s*$' "${GATE_LOGS}/${name}.log" | tail -n 1 | cut -c1-160)"
       fi
       echo "=== gate ${name}: $(case "$rc" in 0) echo pass ;; 3) echo warn ;; *) echo FAIL ;; esac) in $((SECONDS - start))s ==="
+      { echo "=== gate ${name}: $(case "$rc" in 0) echo pass ;; 3) echo warn ;; *) echo FAIL ;; esac) in $((SECONDS - start))s (cgroup memory peak $(gate_mem peak)) ===" >&3; } 2>/dev/null || true
       return 0
+    }
+    # Current (or peak since the container started) memory of the step's cgroup, for finding the gate that hits the limit
+    gate_mem() {
+      local f=/sys/fs/cgroup/memory.current v
+      [ "${1:-}" = peak ] && f=/sys/fs/cgroup/memory.peak
+      v="$(cat "$f" 2>/dev/null)" || { echo n/a; return 0; }
+      echo "$((v / 1048576))Mi"
     }
     skip_gate() { record "$1" skip 0 "$2"; echo "=== gate $1: skipped ($2) ==="; }
 
@@ -1249,9 +1263,9 @@ data:
       cd bridge-go
       go vet ./... && go vet -tags openwrt ./... && go vet -printf.funcs=Info,Debug,Warn,Critical ./... || return 1
       echo "go vet: ok"
-      golangci-lint run --timeout=5m || return 1
+      golangci-lint run --timeout=5m --concurrency=2 || return 1
       CGO_ENABLED=0 go build -tags openwrt -o /dev/null ./cmd/bridge || return 1
-      CGO_ENABLED=1 go test -race -count=1 -timeout 300s ./... || return 1
+      CGO_ENABLED=1 go test -race -count=1 -timeout 300s -p=2 ./... || return 1
       CGO_ENABLED=0 go test -tags openwrt -count=1 -timeout 300s ./...
     }
 

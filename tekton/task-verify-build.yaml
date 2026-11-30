@@ -73,6 +73,13 @@ spec:
           value: $(params.regression-test)
         - name: HOME
           value: /workspace/home
+        # Go tools size themselves by the node's CPU count; cap them (see the verify scripts, gate go)
+        - name: GOMAXPROCS
+          value: "2"
+        - name: GOMEMLIMIT
+          value: 3GiB
+        - name: GOFLAGS
+          value: -p=2
         - name: OPENCODE_API_KEY
           valueFrom:
             secretKeyRef:
@@ -279,6 +286,9 @@ spec:
           echo "=== Verify: ${cmd} (fix attempts used: ${attempt}/${MAX_FIX_ATTEMPTS}) ==="
           run_note activity "build and tests$([ "$attempt" -gt 0 ] && echo " after fix attempt ${attempt} of ${MAX_FIX_ATTEMPTS}")$([ "$review_fixes" -gt 0 ] && echo " after the self-review fix")"
           build_start=$SECONDS
+          # fd 3 = the step's stdout: the verify script reports each gate there as it starts, so the pod log shows the
+          # gate that was running when the container was OOM-killed (the log file is only printed after the build)
+          exec 3>&1
           if timeout "${VERIFY_BUILD_TIMEOUT:-30m}" bash -c "$cmd" > "$LOG" 2>&1; then
             # Section headers and their timings (the verify scripts print them), then the end of the log
             grep -E '^=== ' "$LOG" || true
