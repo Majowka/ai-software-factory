@@ -454,7 +454,8 @@ kapi() {
   case "$1 $2" in
     "GET "*run-note*) cp "$w/o/notes.json" "$3"; echo 200 ;;
     "GET "*/leases/*) [ -f "$w/o/$a.json" ] || { echo '{}' > "$3"; echo 404; return; }; cp "$w/o/$a.json" "$3"; echo 200 ;;
-    "POST "*) body="${*: -1}"; a="$(jq -r .metadata.name <<<"$body")"; printf '%s' "$body" > "$w/o/$a.json"; echo '{}' > "$3"; echo 201 ;;
+    "POST "*) body="${*: -1}"; [[ "$body" == @* ]] && body="$(cat "${body#@}")"; a="$(jq -r .metadata.name <<<"$body")"; printf '%s' "$body" > "$w/o/$a.json"; echo '{}' > "$3"; echo 201 ;;
+    "PUT "*) body="${*: -1}"; [[ "$body" == @* ]] && body="$(cat "${body#@}")"; printf '%s' "$body" > "$w/o/$a.json"; echo '{}' > "$3"; echo 200 ;;
     "PATCH "*) body="${*: -1}"; jq --argjson p "$body" '. * $p' "$w/o/$a.json" > "$w/o/p.json" && mv "$w/o/p.json" "$w/o/$a.json"; echo '{}' > "$3"; echo 200 ;;
   esac
 }
@@ -465,7 +466,12 @@ quota_tick > "$w/o/q.log" 2>&1
 [ ! -f "$w/o/llm-block-claude.json" ] && [ ! -f "$w/o/llm-block-gemini.json" ] && ! ls "$w/o" | grep -q '\.\.' \
   && ok "quota: a reset in the past, more than 31 days ahead or under a bad name is ignored" || bad "quota filter: $(ls "$w/o")"
 : > "$w/k8s.log"; quota_tick > /dev/null 2>&1
-grep -q "^PATCH\|^POST" "$w/k8s.log" && bad "quota rewrote an equal block" || ok "quota: nothing written when the block already reaches as far"
+grep -q "^PATCH\|^POST\|^PUT" "$w/k8s.log" && bad "quota rewrote an equal block" || ok "quota: nothing written when the block already reaches as far"
+jq --arg u "$(date -u -d "@$((now + 9000))" +%FT%TZ)" '.metadata.annotations["ai-factory/until"] = $u | .metadata.annotations["ai-factory/set-by"] = "run-dispatcher"' \
+  "$w/o/llm-block-opencode.json" > "$w/o/p.json" && mv "$w/o/p.json" "$w/o/llm-block-opencode.json"
+: > "$w/k8s.log"; quota_tick > /dev/null 2>&1
+! grep -q "^PUT\|^POST" "$w/k8s.log" && [ "$(jq -r '.metadata.annotations["ai-factory/set-by"]' "$w/o/llm-block-opencode.json")" = run-dispatcher ] \
+  && ok "quota: a block written by the dispatcher further ahead is never shortened" || bad "quota shortened: $(cat "$w/k8s.log")"
 
 # --------------------------------------------------------------------------------------------- mirror.sh (labels)
 # Table: facts -> wanted label

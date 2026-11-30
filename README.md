@@ -854,8 +854,11 @@ with nothing else moving for `AGENT_RATE_QUIET_SECONDS` (180) stops it as `rate-
 `LLM_SLOTS_CLAUDE`; `none` makes them fail as `quota`). When the message names no reset, one task tries OpenCode again
 after `LLM_QUOTA_PROBE_SECONDS` (3600). `run-dispatcher` keeps the same Lease from OpenCode Go's free usage endpoint
 (`GET https://opencode.ai/zen/go/v1/usage`, no model call, every `USAGE_POLL_SECONDS` = 300, key from the Secret
-`opencode-go`): closed until the latest `resetsAt` when a window is not `ok`, open again when all are, so no task has to
-hit the limit first. To lift the block by hand: `kubectl delete lease llm-block-opencode -n <namespace>`.
+`opencode-go`): closed until the latest `resetsAt` when a window is not `ok`, so no task has to hit the limit first.
+Two controllers write this Lease, both under the `run-dispatcher` account (the dispatcher from the usage endpoint,
+`reconcile` from agents' reports), through one writer (`agents/reconcile/llm-block.sh`): one format, an update at the
+read `resourceVersion`, and a block is never shortened (only a later `until` is written; it ends by itself when `until`
+passes). To lift the block by hand: `kubectl delete lease llm-block-opencode -n <namespace>`.
 
 **Auto-resume.** A run of `issue-agent`, `issue-comment-agent` or `pr-comment-agent` (`RUN_RESUME_PIPELINES`) that
 failed on a cause that may pass is started again from the beginning, at most `RUN_RESUME_MAX` (2) times per request,

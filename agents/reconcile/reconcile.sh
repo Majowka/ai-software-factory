@@ -323,7 +323,7 @@ outcomes_tick() {
 
 # quota_tick: a used-up usage limit reported by an agent (annotation ai-factory/quota-<engine> = "<until epoch> <reason>"
 # on its run-note Lease; agents do not write llm-block-*) becomes Lease llm-block-<engine> (annotation ai-factory/until),
-# when it reaches further than the block there. A reported time in the past or more than 31 days ahead is ignored.
+# through the shared writer llm-block.sh (also used by the dispatcher's OpenCode Go gate), when it reaches further. A reported time in the past or more than 31 days ahead is ignored.
 quota_tick() {
   local code engine until reason pod cur
   code="$(kapi GET "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases?labelSelector=ai-factory%2Frun-note%3Dtrue" "$STATE/notes.json")"
@@ -335,25 +335,14 @@ quota_tick() {
       | {engine: (.key | ltrimstr("ai-factory/quota-")), until: $u, reason: ($v[1:] | join(" ") | .[0:200]), pod: $pod}]
     | group_by(.engine)[] | max_by(.until) | "\(.engine) \(.until) \(.pod) \(.reason)"' "$STATE/notes.json" 2>/dev/null \
   | while read -r engine until pod reason; do
-    code="$(kapi GET "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases/llm-block-${engine}" "$STATE/block.json")"
-    cur=0
-    [ "$code" = 200 ] && cur="$(jq -r '.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0' "$STATE/block.json")"
-    [ "$until" -gt "${cur:-0}" ] || continue
-    patch="$(jq -cn --arg u "$(date -u -d "@${until}" +%FT%TZ)" --arg r "${reason:-usage limit used up}" --arg p "reconcile (reported by ${pod})" --arg e "$engine" \
-      '{metadata: {labels: {"ai-factory/llm-block": $e}, annotations: {"ai-factory/until": $u, "ai-factory/reason": $r, "ai-factory/set-by": $p}}}')"
-    if [ "$code" = 200 ]; then
-      code="$(kapi PATCH "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases/llm-block-${engine}" "$STATE/out.json" \
-        -H 'Content-Type: application/merge-patch+json' --data "$patch")"
-    else
-      code="$(kapi POST "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases" "$STATE/out.json" -H 'Content-Type: application/json' \
-        --data "$(jq -c --arg n "llm-block-${engine}" '. + {apiVersion: "coordination.k8s.io/v1", kind: "Lease", spec: {}} | .metadata.name = $n' <<<"$patch")")"
-    fi
-    case "$code" in
-      200|201) echo "$(date -u +%FT%TZ) ${engine} usage limit used up until $(date -u -d "@${until}" +%FT%TZ) (reported by ${pod})" ;;
-      *) echo "could not write llm-block-${engine} (HTTP ${code})" >&2 ;;
-    esac
+    llm_block_write "$engine" "$until" "${reason:-usage limit used up}" "reconcile (reported by ${pod})" \
+      && echo "$(date -u +%FT%TZ) ${engine} usage limit used up until $(date -u -d "@${until}" +%FT%TZ) (reported by ${pod})"
   done
 }
+
+# llm_block_write: Lease llm-block-<engine>, one format, never shortened (shared with the dispatcher)
+LB_DIR="${LB_DIR:-$STATE/llm-block}"
+source "$RDIR/llm-block.sh"
 
 # mirror_tick: state labels ai:* as a mirror of the task state (switch mirror)
 source "$RDIR/mirror.sh"

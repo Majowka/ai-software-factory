@@ -19,3 +19,4 @@ configMapGenerator:
       - gh-budget.sh
       - mirror.sh
       - wake.sh
+      - llm-block.sh
