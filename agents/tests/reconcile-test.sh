@@ -685,8 +685,9 @@ wake_check; rc=$?
   a="$(wc -l < "$WAKE_LOG") $(cat "$STATE/input.offset") $(head -n 1 "$WAKE_LOG")"
   seq 1 1100 > "$WAKE_LOG"; echo 1000 > "$STATE/input.offset"; wake_log_trim
   b="$(wc -l < "$WAKE_LOG") $(cat "$STATE/input.offset") $(sed -n 401p "$WAKE_LOG")"
-  [ "$a" = "800 0 301" ] && [ "$b" = "500 400 1001" ] ) \
-  && ok "wake: the log is cut only behind the input offset, which moves back with it" || bad "wake log trim"
+  rm -f "$WAKE_LOG"; c="$(wake_log_trim 2>&1; echo "rc=$?")"
+  [ "$a" = "800 0 301" ] && [ "$b" = "500 400 1001" ] && [ "$c" = "rc=0" ] ) \
+  && ok "wake: the log is cut only behind the input offset, which moves back with it; no log yet: silent" || bad "wake log trim"
 
 # ------------------------------------------------------------------------------------------- input.sh (#61)
 # Mirror rules with a person's state and the accepted description
