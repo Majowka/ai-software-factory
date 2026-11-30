@@ -2,7 +2,7 @@ name: agent-image
 
 on:
   push:
-    paths: [agents/Dockerfile, .github/workflows/agent-image.yml]
+    paths: [agents/Dockerfile, agents/approve-gate/**, .github/workflows/agent-image.yml]
   workflow_dispatch:
 
 permissions:

@@ -98,4 +98,10 @@ RUN npm install -g "pyright@${PYRIGHT_VERSION}" "typescript-language-server@${TS
 ENV OPENCODE_EXPERIMENTAL_LSP_TOOL=true \
     OPENCODE_DISABLE_LSP_DOWNLOAD=true
 
+# approve-gate of the PR reviewer (classes of a pull request, approve checks, advice comment): in the image, which gitops pins by
+# digest, so neither a pull request nor an edit of agent-config changes what decides an approval
+COPY approve-gate/approve_gate.py /opt/factory/approve_gate.py
+RUN chmod 0555 /opt/factory/approve_gate.py && python3 -m py_compile /opt/factory/approve_gate.py \
+    && rm -rf /opt/factory/__pycache__
+
 USER 1001
