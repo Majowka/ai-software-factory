@@ -11,6 +11,7 @@
 #     run of it nor resumes a failed one.
 # Only runs requested before the issue / PR was closed are stopped: `@ai` on a closed issue is a deliberate request. A
 # resumed run counts from its original request (annotation ai-factory/requested-at, set by the dispatcher).
+# Timestamps have whole seconds: a run requested in the same second as the close counts as requested before it.
 # A GitHub error leaves that task as it was in this tick (fail-safe); the file keeps its last known state.
 # Sourcing the script with RECONCILE_LIB=1 only defines the functions (agents/tests/reconcile-test.sh).
 set -uo pipefail
@@ -118,7 +119,7 @@ reconcile_tick() {
     echo "${key} ${closed_at}" >> "$STATE/closed.new"
     # Runs of this task requested before it was closed and still waiting or working
     jq -r --arg k "$key" --arg c "$closed_at" \
-      'select(.key == $k and .done == null and .requested < $c) | "\(.name) \(.pending) \(.cancelling) \(.rv)"' "$STATE/runs.jsonl" \
+      'select(.key == $k and .done == null and .requested <= $c) | "\(.name) \(.pending) \(.cancelling) \(.rv)"' "$STATE/runs.jsonl" \
       | while read -r name pending cancelling rv; do
         [ "$cancelling" = true ] && continue
         if [ "$pending" = true ]; then
