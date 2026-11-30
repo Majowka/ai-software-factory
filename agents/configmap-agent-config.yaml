@@ -1571,7 +1571,7 @@ data:
   # opened, ready_for_review, synchronize; the webhook relay forwards them only for its own REVIEW_AUTO_REPOS). Empty by default:
   # nothing starts. The run is in mode observe: it only logs its verdict and writes nothing to the pull request.
   review.env: |
-    REVIEW_AUTO_REPOS=""
+    REVIEW_AUTO_REPOS="Majowka/infrastructure"
     REVIEW_APPROVE_REPOS=""
     REVIEW_ADVICE_REPOS="Majowka/infrastructure"
     AUTO_REVIEW=1
