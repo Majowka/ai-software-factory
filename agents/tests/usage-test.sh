@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# Test of the token accounting: agent-run.sh (tokens of Claude Code's JSON result and of OpenCode's session database
+# into agent-tasks.jsonl), usage-footer.sh (the footer under factory posts, once per task) and the sums per issue
+# (run_log_usage in run-log.sh). Engines are stubs. Needs jq.
+set -euo pipefail
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
+fail() { echo "FAIL: $*" >&2; exit 1; }
+ok() { echo "ok: $*"; }
+key() { awk -v k="$1" '$0 == "  " k ": |" { inside = 1; next } inside && /^  [^ ]/ { inside = 0 } inside { sub(/^    /, ""); print }' \
+  "$repo_root/agents/configmap-agent-config.yaml"; }
+
+# --- agent-run.sh -----------------------------------------------------------------------------------------------
+mkdir -p "$w/config" "$w/workspace/out" "$w/bin" "$w/home" "$w/repo"
+key agent-run.sh | sed -e "s#/config/#$w/config/#g" -e "s#/workspace/#$w/workspace/#g" > "$w/agent-run.sh"
+printf 'AGENT_ENGINE_DEFAULT=opencode\nAGENT_ENGINE_PLAN=claude\nLLM_RATE_RETRIES=0\n' > "$w/config/routing.env"
+# Claude Code stub: the --output-format json result (usage of a real 2.x run, thinking inside output_tokens)
+cat > "$w/bin/claude" <<'STUB'
+#!/usr/bin/env bash
+[[ " $* " == *" --output-format json "* ]] || { echo "stub: no --output-format json" >&2; exit 2; }
+echo '{"type":"result","subtype":"success","is_error":false,"result":"the plan","total_cost_usd":0.00847,"usage":{"input_tokens":3000,"cache_creation_input_tokens":500,"cache_read_input_tokens":8000,"output_tokens":42,"output_tokens_details":{"thinking_tokens":12}}}'
+STUB
+# OpenCode stub: `opencode db <query> --format json` answers like the real one (checked with 1.19.6)
+cat > "$w/bin/opencode" <<'STUB'
+#!/usr/bin/env bash
+if [ "$1" = db ]; then
+  [[ "$2" == *"time_created >= "* ]] || { echo "stub: no time filter" >&2; exit 2; }
+  echo '[{"i":200,"o":55,"r":30,"cr":1000,"cw":0,"usd":0}]'; exit 0
+fi
+echo "opencode did the work"; head -c 600 /dev/zero | tr '\0' x
+STUB
+chmod +x "$w/bin/claude" "$w/bin/opencode"
+run() { # <task>: the line of the run log
+  : > "$w/workspace/out/agent-tasks.jsonl"; : > "$w/log"
+  (cd "$w/repo" && PATH="$w/bin:$PATH" HOME="$w/home" CLAUDE_CODE_OAUTH_TOKEN=x AGENT_STALL_MINUTES=0 \
+    bash "$w/agent-run.sh" "$1" 60 "$w/log" prompt > "$w/run.out" 2>&1) || true
+  tail -n 1 "$w/workspace/out/agent-tasks.jsonl"
+}
+mkdir -p "$w/home/.local/share/opencode"; : > "$w/home/.local/share/opencode/opencode.db"
+l="$(run plan)"
+[ "$(jq -c '.tok' <<<"$l")" = '{"i":3000,"o":30,"r":12,"cr":8000,"cw":500,"t":11542}' ] || fail "claude tokens: $l"
+[ "$(jq -c '.usd' <<<"$l")" = 0.0085 ] || fail "claude cost: $l"
+grep -q '^the plan$' "$w/log" || fail "the answer is not in the log: $(cat "$w/log")"
+ok "claude: tokens, cost and the answer from the JSON result"
+l="$(run implement)"
+[ "$(jq -c '.tok' <<<"$l")" = '{"i":200,"o":55,"r":30,"cr":1000,"cw":0,"t":1285}' ] || fail "opencode tokens: $l"
+[ "$(jq -c 'has("usd")' <<<"$l")" = true ] || fail "usd missing: $l"
+ok "opencode: tokens from the session database"
+# a fallback adds both engines' tokens
+printf '#!/usr/bin/env bash\nif [ "$1" = db ]; then echo "[{\\"i\\":10,\\"o\\":5,\\"r\\":0,\\"cr\\":0,\\"cw\\":0,\\"usd\\":0}]"; exit 0; fi\necho "Error: 503 Service Unavailable"; exit 1\n' > "$w/bin/opencode"
+printf '#!/usr/bin/env bash\necho "Claude AI usage limit reached"; exit 1\n' > "$w/bin/claude"
+l="$(run plan)"
+[ "$(jq -c '.tok.t' <<<"$l")" = 15 ] || fail "fallback tokens: $l"
+rm -f "$w/home/.local/share/opencode/opencode.db"
+l="$(run implement)"
+[ "$(jq -c 'has("tok")' <<<"$l")" = false ] || fail "tokens without a database: $l"
+ok "no tokens known: the line has no tok"
+
+# --- Claude usage threshold (CLAUDE_MAX_5H_PCT / CLAUDE_MAX_7D_PCT, stubbed usage reading) ------------------------
+key llm-slot.sh > "$w/config/llm-slot.sh"
+mkdir -p "$w/tmp"; export TMPDIR="$w/tmp"
+printf 'AGENT_ENGINE_DEFAULT=opencode\nAGENT_ENGINE_PLAN=claude\nLLM_RATE_RETRIES=0\nCLAUDE_MAX_5H_PCT=50\nCLAUDE_MAX_7D_PCT=70\n' > "$w/config/routing.env"
+printf '#!/usr/bin/env bash\nif [ "$1" = db ]; then echo "[]"; exit 0; fi\necho "opencode did the work"; head -c 600 /dev/zero | tr "\\0" x\n' > "$w/bin/opencode"
+cat > "$w/bin/claude" <<STUB
+#!/usr/bin/env bash
+touch "$w/claude-called"
+echo '{"type":"result","subtype":"success","is_error":false,"result":"the plan","usage":{"input_tokens":1,"output_tokens":1}}'
+cat "$w/warning" >&2 2>/dev/null
+exit 0
+STUB
+chmod +x "$w/bin/opencode" "$w/bin/claude"
+echo "You've used 65% of your weekly limit · resets Dec 2, 10am" > "$w/warning"
+run plan > /dev/null
+[ ! -s "$w/tmp/llm-block-claude" ] || fail "65% of the week (threshold 70%) blocked Claude"
+echo "⚠ You've used 62% of your session limit · resets 3pm (Europe/Warsaw)" > "$w/warning"
+run plan > /dev/null
+u="$(cat "$w/tmp/llm-block-claude" 2>/dev/null || echo 0)"
+[ "$u" -gt "$(date +%s)" ] && [ "$u" -le $(( $(date +%s) + 86400 )) ] || fail "62% of the 5-hour window did not block Claude until the reset: $u"
+grep -q 'Claude usage: 62% of the 5h window (threshold 50%)' "$w/log" || fail "no usage line: $(cat "$w/log")"
+rm -f "$w/claude-called"
+l="$(run plan)"
+[ ! -e "$w/claude-called" ] || fail "Claude was called above the threshold"
+[ "$(jq -c '.ran' <<<"$l")" = '["claude (usage threshold)","opencode"]' ] || fail "no fallback to OpenCode above the threshold: $l $(cat "$w/run.out" "$w/log")"
+grep -q 'Claude usage threshold reached until' "$w/log" || fail "no reset time in the log: $(cat "$w/log")"
+ok "claude: at 62% of the 5-hour window (threshold 50%) no new Claude call until the reset, the task goes to OpenCode"
+unset TMPDIR
+
+# --- usage-footer.sh --------------------------------------------------------------------------------------------
+key usage-footer.sh | sed "s#/workspace/out#$w/out#g" > "$w/usage-footer.sh"; source "$w/usage-footer.sh"
+mkdir -p "$w/out"
+printf '%s\n' '{"task":"plan","engine":"claude","ran":["claude sonnet"],"rc":0,"s":75,"tok":{"i":3000,"o":30,"r":12,"cr":8000,"cw":500,"t":11542},"usd":0.0085}' \
+  '{"task":"implement","engine":"opencode","ran":["opencode opencode-go/deepseek-v4.1-flash"],"rc":0,"s":372,"tok":{"i":200,"o":55,"r":30,"cr":1381000,"cw":0,"t":1381285},"usd":0}' \
+  '{"task":"review","engine":"opencode","ran":["opencode m"],"rc":0,"s":5}' > "$w/out/agent-tasks.jsonl"
+head -n 1 "$w/out/agent-tasks.jsonl" > "$w/out/plan-only.jsonl"
+cp "$w/out/agent-tasks.jsonl" "$w/out/all.jsonl"; cp "$w/out/plan-only.jsonl" "$w/out/agent-tasks.jsonl"
+f="$(usage_footer plan)"
+grep -q '1 \?tokens\|11,542 tokens' <<<"$f" || fail "plan footer: $f"
+grep -q 'plan claude sonnet 11,542' <<<"$f" || fail "plan footer task: $f"
+[ "$(sed -n 's/^<!-- ai-factory:usage \(.*\) -->$/\1/p' <<<"$f" | jq -c '[.t, .tasks]')" = '[11542,["plan"]]' ] || fail "plan marker: $f"
+[ "$(cat "$w/out/usage-reported")" = 1 ] || fail "reported pointer"
+cp "$w/out/all.jsonl" "$w/out/agent-tasks.jsonl"
+f="$(usage_footer publish)"
+[ "$(sed -n 's/^<!-- ai-factory:usage \(.*\) -->$/\1/p' <<<"$f" | jq -c '[.t, .tasks]')" = '[1381285,["implement"]]' ] || fail "publish only the new tasks: $f"
+grep -q '1,381,285 tokens' <<<"$f" || fail "number format: $f"
+f2="$(usage_footer publish)"
+grep -q 'ai-factory:usage' <<<"$f2" && fail "second call of a stage repeats the marker"
+grep -q '1,381,285 tokens' <<<"$f2" || fail "second call of a stage has the text: $f2"
+[ -z "$(usage_footer review)" ] || fail "task without tokens: footer expected empty"
+ok "footer: tokens per post, each task once, the marker once per stage"
+
+# --- run_log_usage ----------------------------------------------------------------------------------------------
+key run-log.sh > "$w/run-log.sh"; source "$w/run-log.sh"
+cat > "$w/entries.jsonl" <<'EOF'
+{"repo":"o/r","kind":"issue","number":12,"pipeline":"issue-agent","duration_s":100,"pr_url":"https://github.com/o/r/pull/13","tokens":{"i":10,"o":5,"r":1,"cr":100,"cw":0,"t":116,"usd":0.5}}
+{"repo":"o/r","kind":"pr","number":13,"pipeline":"pr-review-agent","duration_s":20,"tokens":{"i":1,"o":1,"r":0,"cr":8,"cw":0,"t":10}}
+{"repo":"o/r","kind":"pr","number":13,"pipeline":"pr-comment-agent","duration_s":30,"tokens":{"i":2,"o":2,"r":0,"cr":16,"cw":0,"t":20,"usd":0.25}}
+{"repo":"o/r","kind":"pr","number":99,"pipeline":"pr-comment-agent","duration_s":5}
+{"repo":"o/r","kind":"issue","number":12,"pipeline":"issue-comment-agent","duration_s":7}
+EOF
+u="$(run_log_usage "$w/entries.jsonl" o/r 12)"
+[ "$(jq -c '.[0] | [.task, .runs, .s, .tokens.t, .tokens.usd]' <<<"$u")" = '["o/r#12",4,157,146,0.75]' ] || fail "issue 12: $u"
+[ "$(jq -c '.[0].by_pipeline' <<<"$u")" = '{"issue-agent":116,"issue-comment-agent":0,"pr-comment-agent":20,"pr-review-agent":10}' ] || fail "by pipeline: $u"
+[ "$(run_log_usage "$w/entries.jsonl" | jq -c 'map(.task)')" = '["o/r#12","o/r#pr99"]' ] || fail "all tasks"
+ok "run_log_usage: issue + its pull request runs, orphan pull request on its own"
+
+# --- run-log entry carries the run's tokens ---------------------------------------------------------------------
+echo '{"metadata":{"name":"r","uid":"u","creationTimestamp":"2026-11-28T20:00:00Z"},"spec":{"pipelineRef":{"name":"issue-agent"},"params":[{"name":"repo-full-name","value":"o/r"},{"name":"issue","value":"12"}]},"status":{"startTime":"2026-11-28T20:05:00Z","completionTime":"2026-11-28T20:35:10Z","conditions":[{"status":"True"}]}}' > "$w/run.json"
+jq -n '{items: [{metadata: {labels: {"tekton.dev/pipelineTask": "record-run"}}, status: {results: [{name: "summary", value: ({agents: [], tokens: {i: 1, o: 2, r: 0, cr: 3, cw: 0, t: 6, usd: 0.1}} | tojson)}]}}]}' > "$w/taskruns.json"
+[ "$(run_log_entry "$w/run.json" "$w/taskruns.json" | jq -c .tokens.t)" = 6 ] || fail "entry tokens"
+ok "run log entry has tokens"
+echo "usage test passed"

@@ -17,7 +17,7 @@ spec:
       optional: true
   results:
     - name: summary
-      description: 'JSON: {agents: [{task, engine, ran, rc, s, fallback?, bug?}], pr_url?, pushed?, skipped?, verify_failed?, truncated?}'
+      description: 'JSON: {agents: [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], tokens?: {i, o, r, cr, cw, t, usd}, pr_url?, pushed?, skipped?, questions?, verify_failed?, needs_human? (why a person must act: CI, bloker recenzji, konflikt, budżet), truncated?}'
   steps:
     - name: summary
       image: ghcr.io/majowka/factory-agent:latest
@@ -37,14 +37,22 @@ spec:
           agents="$(jq -cs '[.[] | objects]' "$out/agent-tasks.jsonl" 2>/dev/null || echo '[]')"
         fi
         first() { [ -s "$1" ] && head -n 1 "$1" | tr -d '\r\n' | cut -c1-200; }
-        summary="$(jq -cn --argjson agents "$agents" \
+        # Tokens of the whole run (the agent lines keep their own `tok`, but are dropped from the end when the result is too big)
+        tokens="$(jq -c '[.[] | select(.tok != null)] | if length == 0 then null else
+          {i: (map(.tok.i) | add), o: (map(.tok.o) | add), r: (map(.tok.r) | add), cr: (map(.tok.cr) | add), cw: (map(.tok.cw) | add),
+           t: (map(.tok.t) | add), usd: ((map(.usd // 0) | add) * 10000 | round / 10000)} end' <<<"$agents" 2>/dev/null || echo null)"
+        summary="$(jq -cn --argjson agents "$agents" --argjson tokens "${tokens:-null}" \
           --arg pr_url "$(first "$out/pr-url.txt")" --arg pushed "$(first "$out/pushed" | cut -c1-12)" \
           --arg skipped "$([ -f /workspace/skip ] && echo 1)" --arg verify_failed "$([ -f "$out/verify-failed" ] && echo 1)" \
+          --arg questions "$([ -s "$out/questions.md" ] && echo 1)" --arg needs_human "$(first "$out/needs-human" | cut -c1-60)" \
           '{agents: $agents}
            + (if $pr_url != "" then {pr_url: $pr_url} else {} end)
            + (if $pushed != "" then {pushed: $pushed} else {} end)
+           + (if $tokens != null then {tokens: $tokens} else {} end)
            + (if $skipped != "" then {skipped: true} else {} end)
-           + (if $verify_failed != "" then {verify_failed: true} else {} end)' 2>/dev/null || echo '{"agents":[]}')"
+           + (if $questions != "" then {questions: true} else {} end)
+           + (if $verify_failed != "" then {verify_failed: true} else {} end)
+           + (if $needs_human != "" then {needs_human: $needs_human} else {} end)' 2>/dev/null || echo '{"agents":[]}')"
         # A TaskRun's results share 4 KB (the termination message, with Tekton's own data): drop agent tasks from the end until it fits
         while [ "$(printf '%s' "$summary" | wc -c)" -gt 3000 ]; do
           summary="$(printf '%s' "$summary" | jq -c '.agents |= .[:-1] | .truncated = true')" || { summary='{"agents":[],"truncated":true}'; break; }

@@ -25,3 +25,6 @@ spec:
       value: $(body.comment.body)
     - name: base-branch
       value: $(body.repository.default_branch)
+    # GUID of the webhook delivery (a redelivery keeps it): annotation ai-factory/delivery, CronJob webhook-replay
+    - name: delivery
+      value: $(header.X-Github-Delivery)
