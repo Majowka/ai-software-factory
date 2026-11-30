@@ -842,6 +842,17 @@ seen only by polling starts nothing. People own `ai:backlog`, `ai:triage` and `a
   taken off again with a comment. Bots and the factory's own writes (`/shared/mirror-echo.log`) are ignored.
 The person's state goes to the task Lease (`ai-factory/human`). `observe` logs each decision.
 
+**Who writes the state Leases.** Task Leases (`task-*`) and used-up limits (`llm-block-*`) are written only by
+run-dispatcher (its `dispatch` and `reconcile` containers, through `task-lease.sh` and the shared `llm-block.sh`); agent
+steps only read `llm-block-*` and report a used-up limit on their run note. `tekton/lease-guard` (a
+ValidatingAdmissionPolicy, Kubernetes 1.30+, deployed separately after `kubectl api-resources
+--api-group=admissionregistration.k8s.io` lists it) refuses any other service account of the namespace (such as
+`pipeline`, which keeps its own `llm-slot-*` and `run-note-*` Leases). Check on the cluster:
+`kubectl -n <ns> delete lease <a task-* Lease> --dry-run=server --as=system:serviceaccount:<ns>:pipeline` is refused.
+The reconcile container mints a narrower token (`GH_APP_TOKEN_REPOSITORY_IDS` = the factory's repositories,
+`GH_APP_TOKEN_PERMISSIONS` = issues, pull requests, checks read, metadata, organization projects); if GitHub refuses
+that scope, the full token is used and the refusal is logged.
+
 **Claude usage threshold.** The Claude Max subscription is shared with people: when Claude Code warns that the 5-hour
 window is at `CLAUDE_MAX_5H_PCT` (50) % or the week at `CLAUDE_MAX_7D_PCT` (70) % (routing.env), `agent-run.sh` reports
 the engine used up until the reset (`llm-block-claude`), and no task calls Claude before it: its tasks go to OpenCode,

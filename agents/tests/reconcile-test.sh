@@ -799,4 +799,13 @@ reconcile_tick > /dev/null 2>&1
 ! grep -q 'DELETE .*pipelineruns\|PATCH .*pipelineruns' "$w/k8s.log" && ok "backlog: only with switch input enforce" || bad "backlog observe: $(cat "$w/k8s.log")"
 rm -f "$MODE_DIR/input"
 
+# Lease guard (#75): the policy protects the names and labels the writers use, and only run-dispatcher may write them
+lg="$repo_root/tekton/lease-guard/validatingadmissionpolicy.yaml"
+grep -q '"ai-factory/task-lease": "true"' "$repo_root/agents/reconcile/task-lease.sh" && grep -q "'ai-factory/task-lease' in object.metadata.labels" "$lg" \
+  && grep -q 'ai-factory/llm-block' "$repo_root/agents/reconcile/llm-block.sh" && grep -q "'ai-factory/llm-block' in object.metadata.labels" "$lg" \
+  && grep -q "request.name.startsWith('task-')" "$lg" && grep -q "request.name.startsWith('llm-block-')" "$lg" \
+  && grep -q ":run-dispatcher'\"$" "$lg" && grep -q "serviceAccountName: run-dispatcher" "$repo_root/tekton/deployment-run-dispatcher.yaml" \
+  && ! grep -q "llm-slot\|run-note" <(grep -A12 'matchConditions' "$lg") \
+  && ok "lease guard: task-* / llm-block-* (names and labels) only by run-dispatcher, slots and run notes untouched" || bad "lease guard policy does not match the writers"
+
 exit "$fail"

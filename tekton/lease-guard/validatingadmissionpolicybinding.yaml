@@ -1,0 +1,9 @@
+# Binds ai-factory-lease-guard everywhere: the policy itself acts only on the protected Leases written by another
+# service account of the same namespace (see the policy)
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: ai-factory-lease-guard
+spec:
+  policyName: ai-factory-lease-guard
+  validationActions: ["Deny"]
