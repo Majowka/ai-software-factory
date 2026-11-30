@@ -14,6 +14,17 @@ rules:
       - create
       - patch
       - delete
+  # One Lease per task (task-<repo>-<nr>, agents/reconcile/task-lease.sh): who works on it, its resume count
+  - apiGroups:
+      - coordination.k8s.io
+    resources:
+      - leases
+    verbs:
+      - list
+      - get
+      - create
+      - update
+      - delete
   # Resume after a transient failure: the result `resume` of the report-failure TaskRuns
   - apiGroups:
       - tekton.dev

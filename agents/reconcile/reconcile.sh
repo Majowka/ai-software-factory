@@ -9,6 +9,9 @@
 #     record-run still run; a cancel is never resumed),
 #   - the key goes to CLOSED_FILE (shared with the `dispatch` container), so the dispatcher neither starts a waiting
 #     run of it nor resumes a failed one.
+# Every pull request with a run is also mapped to its task (TASK_OF_FILE, "<repo>#<pr> <repo>#<issue>"): the issue of
+# its branch issue-<nr>-... or the first issue its description closes, else the pull request itself. The dispatcher
+# runs one run per task at a time.
 # Only runs requested before the issue / PR was closed are stopped: `@ai` on a closed issue is a deliberate request. A
 # resumed run counts from its original request (annotation ai-factory/requested-at, set by the dispatcher).
 # Timestamps have whole seconds: a run requested in the same second as the close counts as requested before it.
@@ -30,6 +33,8 @@ STATE="${STATE_DIR:-/tmp/reconcile}"
 CLOSED_FILE="${CLOSED_FILE:-/shared/closed-tasks.txt}"
 OK_FILE="${OK_FILE:-/shared/reconcile-ok}"
 ALIVE_FILE="${ALIVE_FILE:-/shared/reconcile-alive}"
+# "<repo>#<pr> <repo>#<issue>": the task of each pull request with a run (read by the dispatcher)
+TASK_OF_FILE="${TASK_OF_FILE:-/shared/task-of.txt}"
 mkdir -p "$STATE/cache"
 
 sa="${SA_DIR:-/var/run/secrets/kubernetes.io/serviceaccount}"
@@ -99,7 +104,8 @@ task_keys() {
     'select(.done == null or (.failed and ($now - (.done | fromdateiso8601)) < $win)) | .key' "$1" | sort -u
 }
 
-# task_state KEY: prints "open", "closed <closed_at>" or nothing on an error. The answer is cached with its ETag.
+# task_state KEY: prints "open", "closed <closed_at>" or nothing on an error. The answer is cached with its ETag
+# (cache file: ETag, state, kind issue|pr).
 task_state() {
   local key="$1" repo="${1%#*}" number="${1##*#}" file etag code
   file="$STATE/cache/$(printf '%s' "$key" | tr '/#' '__')"
@@ -108,10 +114,11 @@ task_state() {
   case "$code" in
     200)
       etag="$(header "$STATE/issue.headers" etag)"
-      jq -r 'if .state == "closed" then "closed \(.closed_at // "9999-12-31T23:59:59Z")" else "open" end' "$STATE/issue.json" \
+      jq -r '(if .state == "closed" then "closed \(.closed_at // "9999-12-31T23:59:59Z")" else "open" end),
+          (if .pull_request then "pr" else "issue" end)' "$STATE/issue.json" \
         > "$STATE/state.txt" 2>/dev/null || { echo "unreadable answer for ${key}" >&2; return; }
-      printf '%s\n%s\n' "$etag" "$(cat "$STATE/state.txt")" > "$file"
-      cat "$STATE/state.txt" ;;
+      { echo "$etag"; cat "$STATE/state.txt"; } > "$file"
+      sed -n 1p "$STATE/state.txt" ;;
     304)
       sed -n 2p "$file" ;;
     301|404|410)
@@ -133,24 +140,69 @@ task_state() {
   esac
 }
 
-# reconcile_tick: one round. Writes CLOSED_FILE and stops the runs of closed tasks.
+# pr_task KEY: the task of a pull request: the issue of its branch (issue-<nr>-..., the factory's branches) or the first
+# issue its description closes (Closes / Fixes / Resolves #<nr>), else the pull request itself. Nothing on an error.
+# Only a pull request from this repository (no fork) whose author is a bot or has write access may name its task: anyone
+# else would block the issue's task with their pull request. Cached with its ETag (cache file <key>.pr: ETag, task).
+pr_task() {
+  local key="$1" repo="${1%#*}" number="${1##*#}" file etag code task author
+  file="$STATE/cache/$(printf '%s' "$key" | tr '/#' '__').pr"
+  etag="$(sed -n 1p "$file" 2>/dev/null)"
+  code="$(gapi_get "repos/${repo}/pulls/${number}" "$etag" "$STATE/pull.json" "$STATE/pull.headers")"
+  case "$code" in
+    200)
+      etag="$(header "$STATE/pull.headers" etag)"
+      jq -r --arg repo "$repo" --arg key "$key" '
+        ((.head.ref // "") | capture("^issue-(?<n>[0-9]+)(-|$)").n // null) as $branch
+        | ([(.body // "") | scan("(?i)\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\s*:?\\s+#([0-9]+)")[0]] | first) as $closes
+        | (if ((.head.repo.full_name // "") | ascii_downcase) != ($repo | ascii_downcase) then $key
+           elif $branch then "\($repo)#\($branch)" elif $closes then "\($repo)#\($closes)" else $key end),
+          (if .user.type == "Bot" then "" else (.user.login // "") end)' "$STATE/pull.json" > "$STATE/task.txt" 2>/dev/null \
+        || { echo "unreadable pull request ${key}" >&2; return; }
+      task="$(sed -n 1p "$STATE/task.txt")"; author="$(sed -n 2p "$STATE/task.txt")"
+      if [ "$task" != "$key" ] && [ -n "$author" ]; then
+        code="$(gapi_get "repos/${repo}/collaborators/${author}/permission" "" "$STATE/perm.json" "$STATE/perm.headers")"
+        case "$code" in
+          200) jq -e '.permission == "admin" or .permission == "write"' "$STATE/perm.json" > /dev/null 2>&1 || task="$key" ;;
+          403|429) backoff "$STATE/perm.headers"; return ;;
+          404) task="$key" ;;
+          *) echo "could not read the permission of ${author} on ${repo} (HTTP ${code})" >&2; return ;;
+        esac
+      fi
+      printf '%s\n%s\n' "$etag" "$task" > "$file"
+      echo "$task" ;;
+    304) sed -n 2p "$file" ;;
+    403|429) backoff "$STATE/pull.headers" ;;
+    *) echo "could not read pull request ${key} (HTTP ${code})" >&2 ;;
+  esac
+}
+
+# reconcile_tick: one round. Writes CLOSED_FILE and TASK_OF_FILE and stops the runs of closed tasks.
 reconcile_tick() {
-  local now key st closed_at name pending cancelling code
+  local now key st closed_at name pending cancelling code task
   now="$(date +%s)"
   if [ "$(cat "$STATE/backoff" 2>/dev/null || echo 0)" -gt "$now" ]; then return 1; fi
   list_runs "$STATE/runs.jsonl" || return 1
   gh_token || { echo "could not mint a GitHub token" >&2; return 1; }
-  touch "$CLOSED_FILE"
-  : > "$STATE/closed.new"
+  touch "$CLOSED_FILE" "$TASK_OF_FILE"
+  : > "$STATE/closed.new"; : > "$STATE/taskof.new"
   while read -r key; do
     [ -n "$key" ] || continue
     st="$(task_state "$key")"
     # Refused by GitHub: stop here, keep the files as they were
     [ -s "$STATE/backoff" ] && [ "$(cat "$STATE/backoff")" -gt "$(date +%s)" ] && return 1
     if [ -z "$st" ]; then
-      # Error: keep what the file said about this task
-      grep -F "${key} " "$CLOSED_FILE" | awk -v k="$key" '$1 == k' >> "$STATE/closed.new"
+      # Error: keep what the files said about this task
+      awk -v k="$key" '$1 == k' "$CLOSED_FILE" >> "$STATE/closed.new"
+      awk -v k="$key" '$1 == k' "$TASK_OF_FILE" >> "$STATE/taskof.new"
       continue
+    fi
+    # A pull request belongs to the task of its issue (one run per task at a time, run-dispatcher)
+    if [ "$(sed -n 3p "$STATE/cache/$(printf '%s' "$key" | tr '/#' '__')" 2>/dev/null)" = pr ]; then
+      task="$(pr_task "$key")"
+      [ -s "$STATE/backoff" ] && [ "$(cat "$STATE/backoff")" -gt "$(date +%s)" ] && return 1
+      if [ -n "$task" ]; then echo "${key} ${task}" >> "$STATE/taskof.new"
+      else awk -v k="$key" '$1 == k' "$TASK_OF_FILE" >> "$STATE/taskof.new"; fi
     fi
     [ "${st%% *}" = closed ] || continue
     closed_at="${st#closed }"
@@ -184,12 +236,14 @@ reconcile_tick() {
   done < <(task_keys "$STATE/runs.jsonl" "$now")
   sort -u "$STATE/closed.new" > "$STATE/closed.sorted"
   mv "$STATE/closed.sorted" "$CLOSED_FILE"
+  sort -u "$STATE/taskof.new" > "$STATE/taskof.sorted"
+  mv "$STATE/taskof.sorted" "$TASK_OF_FILE"
   date +%s > "$OK_FILE.tmp" && mv "$OK_FILE.tmp" "$OK_FILE"
   # Forget the cache of tasks without runs (pruned)
   jq -r '.key' "$STATE/runs.jsonl" | tr '/#' '__' | sort -u > "$STATE/known.txt"
   for f in "$STATE"/cache/*; do
     [ -e "$f" ] || continue
-    grep -qxF "$(basename "$f")" "$STATE/known.txt" || rm -f "$f"
+    grep -qxF "$(basename "$f" .pr)" "$STATE/known.txt" || rm -f "$f"
   done
 }
 

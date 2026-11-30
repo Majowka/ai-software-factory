@@ -1,5 +1,6 @@
-# Builds the reconcile ConfigMap (container `reconcile` of Deployment run-dispatcher in tekton/: stops the runs of
-# closed issues and merged / closed pull requests). No name hash: the Deployment mounts it as a volume and the script
+# Builds the reconcile ConfigMap (Deployment run-dispatcher in tekton/: reconcile.sh stops the runs of closed issues and
+# merged / closed pull requests and maps pull requests to their task; task-lease.sh, sourced by the dispatch container,
+# keeps one Lease per task). No name hash: the Deployment mounts it as a volume and the script
 # restarts itself when it changes.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
@@ -10,3 +11,4 @@ configMapGenerator:
   - name: reconcile
     files:
       - reconcile.sh
+      - task-lease.sh
