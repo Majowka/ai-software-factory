@@ -46,7 +46,10 @@ spec:
           value: $(params.repo-full-name)
         - name: author
           value: $(params.comment-author)
-    - name: review
+    # Facts about the pull request, the context for the agent and a clone at the head commit. Own pod, so the agent cannot
+    # change what it hands on: the later tasks take head SHA, skip and engine from these results (params), never from
+    # files of the workspace, which the agent can write.
+    - name: prepare
       runAfter:
         - authorize
       workspaces:
@@ -69,8 +72,6 @@ spec:
           value: $(params.mode)
         - name: review-engine
           value: $(params.review-engine)
-        - name: implement-engine
-          value: $(params.implement-engine)
       taskSpec:
         params:
           - name: repo-url
@@ -89,8 +90,13 @@ spec:
             type: string
           - name: review-engine
             type: string
-          - name: implement-engine
-            type: string
+        results:
+          - name: head-sha
+            description: 40-hex head commit of the pull request, read from the API ("none" when there is nothing to review)
+          - name: skip
+            description: '"true" when there is nothing to review (closed, draft in mode auto, fork), else "false"'
+          - name: engine
+            description: Engine that reviews (opencode or claude), fixed here; agent-run.sh does not choose it for a review
         workspaces:
           - name: work
             mountPath: /workspace
@@ -102,8 +108,7 @@ spec:
             configMap:
               name: code-review-skill
         steps:
-          # PR facts, linked issues, CI state, the diff and a clone at the head commit. Holds the GitHub App key, the
-          # review step does not. Writes no token to the workspace.
+          # Holds the GitHub App key, the review step does not. Writes no token to the workspace.
           - name: prepare
             image: ghcr.io/majowka/factory-agent:latest
             workingDir: /workspace
@@ -152,6 +157,20 @@ spec:
               #!/usr/bin/env bash
               set -euo pipefail
 
+              # Results first: a path that ends early leaves "nothing to review", never an empty or stale value
+              R_HEAD="$(results.head-sha.path)"; R_SKIP="$(results.skip.path)"; R_ENGINE="$(results.engine.path)"
+              printf '%s' none > "$R_HEAD"; printf '%s' true > "$R_SKIP"; printf '%s' '' > "$R_ENGINE"
+              rm -f /workspace/skip
+
+              # The engine is decided here, from the parameter of the run (mode auto: the other engine than the one that
+              # wrote the code) or from routing.env of the pinned agent-config. Labels of the pull request do not choose it:
+              # its author can set them.
+              ENGINE="$REVIEW_ENGINE"
+              if [ -z "$ENGINE" ]; then
+                ENGINE="$(set -a; . /config/routing.env; printf '%s' "${AGENT_ENGINE_REVIEW:-${AGENT_ENGINE_DEFAULT:-opencode}}")"
+              fi
+              case "$ENGINE" in opencode|claude) ;; *) echo "Unknown review engine '${ENGINE}'"; exit 1 ;; esac
+
               # Only the code-review skill: the shared skills artifact is not needed for a review
               for d in "$HOME/.config/opencode/skills/code-review" "$HOME/.claude/skills/code-review"; do
                 mkdir -p "$d"; cp /code-review-skill/SKILL.md "$d/SKILL.md"
@@ -164,34 +183,32 @@ spec:
               if [ "$REVIEW_MODE" != auto ]; then
                 gh api -X POST "repos/${REPO_FULL_NAME}/issues/comments/${COMMENT_ID}/reactions" -f content=eyes >/dev/null || true
               fi
-              # Labels of the PR: engine:<opencode|claude> or engine-review:<engine> override routing.env (agent-run.sh)
-              gh pr view "$PR_NUMBER" --repo "$REPO_FULL_NAME" --json labels -q '.labels[].name' > /workspace/agent-labels || true
-              # Mode auto: the reviewer runs on the other engine than the implementation; an engine-review label set by a
-              # person still wins, engine:<engine> (meant for the implementation) does not
-              if [ "$REVIEW_MODE" = auto ] && [ -n "$REVIEW_ENGINE" ] && ! grep -qE '^engine-review:' /workspace/agent-labels; then
-                printf 'engine-review:%s\n' "$REVIEW_ENGINE" >> /workspace/agent-labels
-              fi
 
+              skip() { echo "$1"; touch /workspace/skip; exit 0; }
+
+              # Head commit from the API (not from what the branch name or an earlier file says): 40 hex characters
+              API="$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}")"
+              HEAD="$(jq -r '.head.sha // ""' <<<"$API")"
+              BASE="$(jq -r '.base.ref // ""' <<<"$API")"
+              if ! [[ "$HEAD" =~ ^[0-9a-f]{40}$ ]]; then echo "The API gave no valid head commit (${HEAD})"; exit 1; fi
+              # A fork has another repository on the head side (null when it was deleted)
+              FORK="$(jq -r 'if (.head.repo.full_name // "") == (.base.repo.full_name // "-") then "false" else "true" end' <<<"$API")"
+              PR_STATE="$(jq -r .state <<<"$API")"
+              IS_DRAFT="$(jq -r .draft <<<"$API")"
               PR="$(gh pr view "$PR_NUMBER" --repo "$REPO_FULL_NAME" \
-                --json state,isDraft,title,body,author,headRefName,headRefOid,baseRefName,isCrossRepository,additions,deletions,changedFiles,closingIssuesReferences)"
-              PR_STATE="$(jq -r .state <<<"$PR")"
+                --json title,body,author,headRefName,additions,deletions,changedFiles,closingIssuesReferences)"
               BRANCH="$(jq -r .headRefName <<<"$PR")"
-              HEAD="$(jq -r .headRefOid <<<"$PR")"
-              BASE="$(jq -r .baseRefName <<<"$PR")"
-              echo "PR #${PR_NUMBER} state=${PR_STATE} ${BASE} <- ${BRANCH} head=${HEAD} fork=$(jq -r .isCrossRepository <<<"$PR")"
+              echo "PR #${PR_NUMBER} state=${PR_STATE} ${BASE} <- ${BRANCH} head=${HEAD} fork=${FORK}"
               echo "+$(jq -r .additions <<<"$PR") -$(jq -r .deletions <<<"$PR") in $(jq -r .changedFiles <<<"$PR") files"
-              if [ "$PR_STATE" != "OPEN" ]; then
-                echo "Pull request is not open; nothing to review"; touch /workspace/skip; exit 0
+              if [ "$PR_STATE" != "open" ]; then skip "Pull request is not open; nothing to review"; fi
+              if [ "$REVIEW_MODE" = auto ] && [ "$IS_DRAFT" = true ]; then
+                skip "Pull request is a draft (no auto-merge); no independent review"
               fi
-              if [ "$REVIEW_MODE" = auto ] && [ "$(jq -r .isDraft <<<"$PR")" = true ]; then
-                echo "Pull request is a draft (no auto-merge); no independent review"; touch /workspace/skip; exit 0
-              fi
-              if [ "$(jq -r .isCrossRepository <<<"$PR")" = "true" ]; then
+              if [ "$FORK" = "true" ]; then
                 # The review step runs code from the PR next to a model API key: no code from forks
                 gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body "Pull requests from forks are not reviewed by the factory."
-                touch /workspace/skip; exit 0
+                skip "Pull request from a fork; not reviewed"
               fi
-              printf '%s' "$HEAD" > /workspace/head-sha
 
               echo "=== Cloning ${REPO_FULL_NAME} at ${HEAD} ==="
               # The credential helper calls gh, which has no token in the review step
@@ -199,6 +216,7 @@ spec:
               git clone --no-tags -- "$REPO_URL" /workspace/repo
               git -C /workspace/repo fetch -q origin "refs/pull/${PR_NUMBER}/head"
               git -C /workspace/repo checkout -q --detach "$HEAD"
+              if [ "$(git -C /workspace/repo rev-parse HEAD)" != "$HEAD" ]; then echo "The checkout is not at ${HEAD}"; exit 1; fi
               git -C /workspace/repo diff --no-color "origin/${BASE}...${HEAD}" > /workspace/pr.diff
               git -C /workspace/repo diff --stat=200 "origin/${BASE}...${HEAD}" > /workspace/pr-files.txt
               echo "Diff: $(wc -l < /workspace/pr.diff) lines"
@@ -240,7 +258,36 @@ spec:
               cat /workspace/review-context.md
               cat /workspace/pr-files.txt
 
-          # Agent run. No GitHub credentials in this step; commit, push and gh are denied in opencode.json and claude-settings.json.
+              # Everything went through: hand on the head commit and the engine
+              printf '%s' "$HEAD" > "$R_HEAD"; printf '%s' false > "$R_SKIP"; printf '%s' "$ENGINE" > "$R_ENGINE"
+
+    # Agent run, in its own pod. No GitHub credentials in this step; commit, push and gh are denied in opencode.json and
+    # claude-settings.json. The engine comes from prepare and is final: no fallback to the other engine, no label, no routing.env.
+    - name: review
+      runAfter:
+        - prepare
+      workspaces:
+        - name: work
+          workspace: work
+      params:
+        - name: skip
+          value: $(tasks.prepare.results.skip)
+        - name: engine
+          value: $(tasks.prepare.results.engine)
+      taskSpec:
+        params:
+          - name: skip
+            type: string
+          - name: engine
+            type: string
+        workspaces:
+          - name: work
+            mountPath: /workspace
+        volumes:
+          - name: config
+            configMap:
+              name: agent-config
+        steps:
           - name: review
             image: ghcr.io/majowka/factory-agent:latest
             workingDir: /workspace
@@ -258,6 +305,13 @@ spec:
             env:
               - name: HOME
                 value: /workspace/home
+              - name: REVIEW_SKIP
+                value: $(params.skip)
+              # Fixed engine without a fallback (agent-run.sh): a review that cannot run on it is not posted
+              - name: AGENT_ENGINE_FIXED
+                value: $(params.engine)
+              - name: AGENT_NO_FALLBACK
+                value: "1"
               - name: OPENCODE_API_KEY
                 valueFrom:
                   secretKeyRef:
@@ -273,7 +327,7 @@ spec:
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
-              if [ -f /workspace/skip ]; then echo "Nothing to do"; exit 0; fi
+              if [ "$REVIEW_SKIP" != false ]; then echo "Nothing to do"; exit 0; fi
               cd /workspace/repo
 
               PROMPT="Review the pull request described in /workspace/review-context.md. Load the 'code-review' skill with the skill tool and follow it exactly.
@@ -281,19 +335,71 @@ spec:
               Every remark quotes the line it points to (field quote): the pipeline checks the quote against the checkout and a remark whose quote is not there cannot block.
               Pipeline context: you run non-interactively with no GitHub credentials. Write the report to /workspace/out/review.md and the findings to /workspace/out/review.json; the pipeline posts them as one review. Do not modify, commit or push repository files and do not run gh."
 
-              bash /config/agent-run.sh review 30m /workspace/review.log "$PROMPT" || echo "Agent ended with an error; using what it wrote"
-              sed -nE 's/^=== REVIEW: (.*) ===$/\1/p' /workspace/review.log | tail -n 1 > /workspace/review-engine || true
+              # No "|| true": a review that the engine did not finish (quota, limit, timeout, no token) is not published
+              bash /config/agent-run.sh review 30m /workspace/review.log "$PROMPT"
               # The review must not change the checkout (it is thrown away anyway, nothing is pushed)
               git status --short | head -n 20
               test -s /workspace/out/review.md || { echo "The agent wrote no review"; exit 1; }
               cat /workspace/out/review.md
 
-          # Posts one PR review pinned to the reviewed commit: inline comments on the diff, request changes on a blocker,
-          # approve only where review.env allows it; supersedes the earlier factory reviews (review-publish.sh). Remarks whose
-          # quote is not in the checkout cannot block. Mode auto: turns auto-merge on, or off plus one fix round. Mints a fresh token.
+    # Posts one PR review pinned to the reviewed commit: inline comments on the diff, request changes on a blocker,
+    # approve only where review.env allows it; supersedes the earlier factory reviews (review-publish.sh). Remarks whose
+    # quote is not in the checkout cannot block. Mode auto: turns auto-merge on, or off plus one fix round. Mints a fresh token.
+    # Trusts only the parameters (head SHA, skip, engine) and the files out/review.json, out/review.md and
+    # out/agent-tasks.jsonl, which it validates and cuts to size; the diff, the CI report and the clone it recomputes.
+    - name: publish
+      runAfter:
+        - review
+      workspaces:
+        - name: work
+          workspace: work
+      params:
+        - name: repo-full-name
+          value: $(params.repo-full-name)
+        - name: pr-number
+          value: $(params.pr-number)
+        - name: comment-author
+          value: $(params.comment-author)
+        - name: mode
+          value: $(params.mode)
+        - name: implement-engine
+          value: $(params.implement-engine)
+        - name: head-sha
+          value: $(tasks.prepare.results.head-sha)
+        - name: skip
+          value: $(tasks.prepare.results.skip)
+        - name: engine
+          value: $(tasks.prepare.results.engine)
+      taskSpec:
+        params:
+          - name: repo-full-name
+            type: string
+          - name: pr-number
+            type: string
+          - name: comment-author
+            type: string
+          - name: mode
+            type: string
+          - name: implement-engine
+            type: string
+          - name: head-sha
+            type: string
+          - name: skip
+            type: string
+          - name: engine
+            type: string
+        workspaces:
+          - name: work
+            mountPath: /workspace
+            readOnly: true
+        volumes:
+          - name: config
+            configMap:
+              name: agent-config
+        steps:
           - name: publish
             image: ghcr.io/majowka/factory-agent:latest
-            workingDir: /workspace
+            workingDir: /tmp
             volumeMounts:
               - name: config
                 mountPath: /config
@@ -324,6 +430,17 @@ spec:
                 value: $(params.mode)
               - name: IMPLEMENT_ENGINE
                 value: $(params.implement-engine)
+              - name: REVIEW_HEAD_SHA
+                value: $(params.head-sha)
+              - name: REVIEW_SKIP
+                value: $(params.skip)
+              - name: REVIEW_ENGINE_LABEL
+                value: $(params.engine)
+              # Own home and work directory in the pod, not in the workspace the agent wrote to (git config, hooks)
+              - name: HOME
+                value: /tmp/publish-home
+              - name: REVIEW_WORKDIR
+                value: /tmp/publish
               # Mode auto: signs the event that starts the fix round (factory-event.sh)
               - name: FACTORY_WEBHOOK_SECRET
                 valueFrom:
@@ -334,12 +451,43 @@ spec:
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
-              if [ -f /workspace/skip ]; then echo "Nothing to do"; exit 0; fi
-              # The citations are checked against the reviewed commit, not against what the agent may have changed in the checkout
-              git -c safe.directory=/workspace/repo -C /workspace/repo reset -q --hard "$(cat /workspace/head-sha)" \
-                && git -c safe.directory=/workspace/repo -C /workspace/repo clean -qfdx || echo "Could not reset the checkout"
+              if [ "$REVIEW_SKIP" != false ]; then echo "Nothing to do"; exit 0; fi
+              case "$REVIEW_ENGINE_LABEL" in opencode|claude) ;; *) echo "Invalid engine parameter"; exit 1 ;; esac
+              if ! [[ "$REVIEW_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then echo "Invalid head commit parameter"; exit 1; fi
+              mkdir -p "$HOME" "$REVIEW_WORKDIR/out"
               GH_TOKEN="$(bash /config/gh-app-token.sh)"
               export GH_TOKEN
+              AGENT_OUT=/workspace/out
+              W="$REVIEW_WORKDIR"
+
+              # Allowed inputs from the workspace: the report, the findings and the task log, nothing else. Regular files
+              # (no links), cut to size; the task log is rebuilt with known fields only (it ends up in the footer of the review).
+              for f in review.md review.json; do
+                if [ -f "$AGENT_OUT/$f" ] && [ ! -L "$AGENT_OUT/$f" ]; then head -c 200000 "$AGENT_OUT/$f" > "$W/out/$f"; fi
+              done
+              if [ -f "$AGENT_OUT/agent-tasks.jsonl" ] && [ ! -L "$AGENT_OUT/agent-tasks.jsonl" ]; then
+                head -c 100000 "$AGENT_OUT/agent-tasks.jsonl" | jq -c '
+                  def clean: tostring | gsub("[^A-Za-z0-9 ._/:()-]"; "") | .[:80];
+                  def n: if type == "number" then . else 0 end;
+                  objects | {task: (.task // "" | clean), engine: (.engine // "" | clean), ran: [(.ran // [])[:5][] | clean],
+                    s: (.s | n), usd: (.usd | n),
+                    tok: (if (.tok | type) == "object" then {i: (.tok.i | n), o: (.tok.o | n), r: (.tok.r | n), cr: (.tok.cr | n), cw: (.tok.cw | n), t: (.tok.t | n)} else null end)}' \
+                  > "$W/out/agent-tasks.jsonl" 2>/dev/null || : > "$W/out/agent-tasks.jsonl"
+              fi
+              export USAGE_OUT_DIR="$W/out"
+
+              # Recomputed here: the base from the API, a clean clone at the reviewed commit, the diff and the CI report
+              BASE="$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}" --jq .base.ref)"
+              [ -n "$BASE" ] || { echo "No base branch from the API"; exit 1; }
+              gh auth setup-git
+              G=(git -c core.fsmonitor= -c core.hooksPath=/dev/null)
+              "${G[@]}" clone -q --no-tags -- "https://github.com/${REPO_FULL_NAME}.git" "$W/repo"
+              "${G[@]}" -C "$W/repo" fetch -q origin "refs/pull/${PR_NUMBER}/head" || true
+              "${G[@]}" -C "$W/repo" checkout -q --detach "$REVIEW_HEAD_SHA" \
+                || { "${G[@]}" -C "$W/repo" fetch -q origin "$REVIEW_HEAD_SHA" && "${G[@]}" -C "$W/repo" checkout -q --detach "$REVIEW_HEAD_SHA"; }
+              [ "$("${G[@]}" -C "$W/repo" rev-parse HEAD)" = "$REVIEW_HEAD_SHA" ] || { echo "The clean clone is not at the reviewed commit"; exit 1; }
+              "${G[@]}" -C "$W/repo" diff --no-color "origin/${BASE}...${REVIEW_HEAD_SHA}" > "$W/pr.diff"
+              bash /config/ci-failures.sh "$REPO_FULL_NAME" "$REVIEW_HEAD_SHA" "$W/ci-failures.md"
               bash /config/review-publish.sh
   finally:
     - name: report-failure
