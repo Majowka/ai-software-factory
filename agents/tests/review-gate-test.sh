@@ -170,6 +170,17 @@ new_fix fp-cut
 jq -n '[range(3000) | {filename: "f\(.)"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"
 check "factory-protected: 3000 files (list may be cut) -> 2" '[ "$(fp)" = 2 ]'
 
+amo() { ( source "$AGENT_CONFIG_DIR/factory-protected.sh"; factory_auto_merge_off Majowka/demo 7 ) >/dev/null 2>&1; echo $?; }
+new_fix amo-off
+echo '{"auto_merge": null}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+check "auto-merge off: disable requested and confirmed -> 0" '[ "$(amo)" = 0 ] && grep -q "pr merge 7 --repo Majowka/demo --disable-auto" "$FIX/calls.log"'
+new_fix amo-on
+echo '{"auto_merge": {"merge_method": "merge"}}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+check "auto-merge off: GitHub still shows it on -> 1" '[ "$(GH_MERGE_RC=1 amo)" = 1 ]'
+new_fix amo-unknown
+echo '{"auto_merge": null}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+check "auto-merge off: state unreadable -> 1" '[ "$(GH_FAIL_PATH=pulls/7 amo)" = 1 ]'
+
 export REVIEW_GATE_OUT="$tmp/gate"; mkdir -p "$REVIEW_GATE_OUT"
 new_fix fp-publish
 echo '[{"filename": ".factory/verify.sh"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"

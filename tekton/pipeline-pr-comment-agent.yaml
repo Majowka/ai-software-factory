@@ -730,9 +730,27 @@ spec:
               if [ -n "$(git status --porcelain -uall -- . ':(exclude)**/target/**')" ]; then
                 git add -A -- . ':(exclude)**/target/**'
                 git commit -m "$COMMIT_MSG" -m "Refs #${PR_NUMBER}"
+                # The commits of this run change the factory configuration (.factory/): auto-merge goes off BEFORE the push,
+                # so the change can never merge on its own. Compared with the head GitHub has now; when that commit is not
+                # here, the change counts as touching it. When GitHub does not confirm auto-merge is off, nothing is pushed.
+                REMOTE_HEAD="$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}" --jq .head.sha 2>/dev/null || true)"
+                if [[ ! "$REMOTE_HEAD" =~ ^[0-9a-f]{40}$ ]] || ! FP_LOCAL="$(git diff --name-only --no-renames "$REMOTE_HEAD" HEAD 2>/dev/null)" \
+                  || grep -qiE '^\.factory(/|$)' <<<"$FP_LOCAL"; then
+                  if (source /config/factory-protected.sh && factory_auto_merge_off "$REPO_FULL_NAME" "$PR_NUMBER"); then
+                    echo "Auto-merge is off before pushing (the commit may change .factory/)"
+                  else
+                    echo "Cannot confirm that auto-merge is off; the change to .factory/ is not pushed"
+                    { printf ':warning: **Not pushed.** This change touches the factory configuration (`.factory/`) and GitHub did not confirm that auto-merge of this pull request is off, so the factory did not push it. Turn auto-merge off and comment again.\n\n'
+                      cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.np.md
+                    mv /workspace/out/summary.np.md /workspace/out/summary.md
+                    NO_PUSH=1
+                  fi
+                fi
                 # A plain push: when someone pushed to the branch during the run it is rejected as non-fast-forward.
                 # The factory never force-pushes or rewrites the history of a pull request branch.
-                if git push origin "HEAD:refs/heads/${BRANCH}"; then
+                if [ "${NO_PUSH:-0}" = 1 ]; then
+                  :
+                elif git push origin "HEAD:refs/heads/${BRANCH}"; then
                   ( source /config/run-note.sh && run_note pushed "$(git rev-parse --short HEAD)" ) || true
                   git rev-parse HEAD > /workspace/out/pushed || true  # for the run log (record-run)
                   PUSHED=1
@@ -758,8 +776,14 @@ spec:
                 fp_rc=0
                 fp_files="$(source /config/factory-protected.sh && factory_protected_touched "$REPO_FULL_NAME" "$PR_NUMBER")" || fp_rc=$?
                 if [ "$fp_rc" != 1 ]; then
-                  echo "The pull request changes the factory configuration (rc ${fp_rc}): auto-merge off"
-                  gh pr merge "$PR_NUMBER" --repo "$REPO_FULL_NAME" --disable-auto >/dev/null 2>&1 && echo "auto-merge disabled" || true
+                  if (source /config/factory-protected.sh && factory_auto_merge_off "$REPO_FULL_NAME" "$PR_NUMBER"); then
+                    echo "The pull request changes the factory configuration (rc ${fp_rc}): auto-merge is off"
+                  else
+                    # Loud: the change is pushed and GitHub may still merge it on its own
+                    echo "The pull request changes the factory configuration and auto-merge could NOT be confirmed off" >&2
+                    gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body ':rotating_light: This pull request changes the factory configuration (`.factory/`) and the factory could not turn auto-merge off. Turn it off by hand; a person must merge this.' >/dev/null 2>&1 || true
+                    FP_FAILED=1
+                  fi
                   { printf ':warning: **This pull request changes the factory configuration** (`.factory/`: %s). The factory reads it from the default branch once merged, so auto-merge is off and a person reviews and merges it.\n\n' \
                       "$(printf '%s' "${fp_files:-file list unreadable}" | tr '\n' ' ' | sed 's/ $//')"
                     cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.fp.md
@@ -773,6 +797,8 @@ spec:
                 { cat /workspace/out/summary.md; ( source /config/usage-footer.sh && usage_footer publish ) || true; } > /workspace/out/summary.post.md
                 gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body-file /workspace/out/summary.post.md
               fi
+              # The run fails (and says so on the PR) when a .factory/ change may still merge on its own
+              [ "${FP_FAILED:-0}" = 0 ] || exit 1
   # Runs after the tasks, also when they failed or timed out: tells the issue or pull request that nothing came out of this run
   finally:
     - name: report-failure

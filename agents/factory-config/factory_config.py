@@ -1,0 +1,723 @@
+#!/usr/bin/env python3
+"""Loader of the per-repository factory configuration `.factory/factory.yaml` (pillar 2). Built into the agent image
+(/opt/factory/factory_config.py, pinned by digest in gitops) like the approve-gate: what limits a repository's settings
+must not change with a pull request or with an agent in the workspace.
+
+  factory_config.py load --repo OWNER/REPO --out DIR [--operator FILE ...] [--result FILE]
+      Reads .factory/factory.yaml (and the verify script it names) from the repository's DEFAULT branch, at the commit
+      that branch points to now, through the GitHub API (gh, GH_TOKEN). Never from a checkout, a pull request branch or
+      the base branch of a pull request. Writes the bundle to DIR: config.json (validated, clamped values), verify.sh,
+      ci-known.txt. Prints `<commit sha>:<sha256 of the bundle>:<status>` (also to --result, a Tekton result).
+  factory_config.py validate FILE [--operator FILE ...]      checks a file before it is merged (exit 1 on errors)
+  factory_config.py digest DIR                                 sha256 of a bundle
+  factory_config.py get DIR FIELD [--expect RESULT] [--operator FILE ...]
+      One value (dotted path, e.g. verify.max_fix_attempts) as JSON. The values are validated and clamped AGAIN with the
+      operator's limits (a changed config.json cannot go past them), and with --expect the bundle's digest must match the
+      result of `load` (exit 3 otherwise: the caller falls back to the operator's defaults and turns auto-merge off).
+
+Status: absent (no file: everything as before), ok, partial (some fields dropped, see errors), invalid (whole file
+ignored), error (GitHub API failed: callers turn auto-merge off), ignored / off (operator switches).
+Classes of fields: R the repository decides (within allowlists), S it can only make things stricter (min / union with
+the operator), O only the operator (not in the schema; a key in the file is a warning and is ignored).
+Standard library + PyYAML.
+"""
+import argparse
+import base64
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+
+import yaml
+
+CONFIG_PATH = ".factory/factory.yaml"
+MAX_CONFIG_BYTES = 64 * 1024
+MAX_SCRIPT_BYTES = 256 * 1024
+ENGINES = ("opencode", "claude")
+TASKS = ("plan", "implement", "implement_bug", "fix", "ci_fix", "review", "triage", "requirements")
+SEVERITIES = ("blocker", "major", "minor")
+DEFAULT_OPERATOR_FILES = ("/config/factory-config.env", "/config/review.env", "/config/routing.env")
+# Operator values used when the operator files do not set them (the values of today's ConfigMap)
+OPERATOR_DEFAULTS = {
+    "FACTORY_CONFIG_MODE": "observe",
+    "FACTORY_CONFIG_IGNORE_REPOS": "",
+    "FACTORY_CONFIG_IGNORE_SECTIONS": "",
+    "FACTORY_MAX_BUILD_MINUTES": "30",
+    "FACTORY_MAX_FIX_ATTEMPTS": "3",
+    "FACTORY_MAX_SELF_REVIEW_FIX_ROUNDS": "1",
+    "FACTORY_MAX_CI_WAIT_SECONDS": "1800",
+    "FACTORY_MAX_REQUIREMENTS_OPEN": "2",
+    "FACTORY_MAX_OPUS_PLANS": "3",
+    "FACTORY_MAX_CLAUDE_SECONDS": "7200",
+    "FACTORY_VERIFY_SERVICES": "postgres",
+    "FACTORY_AUTO_RUN_REPOS": "",
+    "FACTORY_ALLOWED_MODELS_CLAUDE": "sonnet haiku",
+    "FACTORY_ALLOWED_MODELS_CLAUDE_PLAN": "opus sonnet haiku",
+    "FACTORY_ALLOWED_MODELS_OPENCODE": "opencode-go/deepseek-v4.1-flash",
+    "FACTORY_ALLOWED_VARIANTS_OPENCODE": "low high max",
+    "AUTO_REVIEW_BLOCKING": "blocker",
+    "AUTO_REVIEW_FIX_ROUNDS": "1",
+}
+# Keys that belong to the operator: named so that the warning says why they are ignored
+OPERATOR_ONLY = {
+    "approve": "approving pull requests (REVIEW_APPROVE_REPOS)",
+    "auto_review": "the independent review before auto-merge (AUTO_REVIEW)",
+    "slots": "LLM slots (LLM_SLOTS_*)",
+    "quota": "usage limits and fallbacks",
+    "secrets": "secrets",
+    "resources": "pod resources",
+    "repos": "the repositories the factory serves",
+    "skills": "the skills artifact",
+}
+ENV_NAME = re.compile(r"^(REPO_[A-Z0-9_]{1,59}|VERIFY_GATES)$")
+SCRIPT_PATH = re.compile(r"^\.factory/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
+GLOB_PATH = re.compile(r"^[A-Za-z0-9._*?/-]+$")
+MODEL = re.compile(r"^[A-Za-z0-9._:/@-]{1,100}$")
+
+
+class ConfigError(Exception):
+    pass
+
+
+# --- YAML: safe, no aliases or anchors, no duplicate keys ---
+class StrictLoader(yaml.SafeLoader):
+    def compose_node(self, parent, index):
+        if self.check_event(yaml.AliasEvent):
+            raise ConfigError("YAML aliases are not allowed")
+        event = self.peek_event()
+        if getattr(event, "anchor", None):
+            raise ConfigError("YAML anchors are not allowed")
+        return super().compose_node(parent, index)
+
+    def construct_mapping(self, node, deep=False):
+        seen = set()
+        for key_node, _ in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if key in seen:
+                raise ConfigError(f"duplicate key {key!r} (line {key_node.start_mark.line + 1})")
+            seen.add(key)
+        return super().construct_mapping(node, deep=deep)
+
+
+StrictLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, StrictLoader.construct_mapping)
+
+
+def parse_yaml(text):
+    if len(text.encode()) > MAX_CONFIG_BYTES:
+        raise ConfigError(f"file larger than {MAX_CONFIG_BYTES} bytes")
+    try:
+        data = yaml.load(text, Loader=StrictLoader)  # noqa: S506 (StrictLoader is a SafeLoader)
+    except ConfigError:
+        raise
+    except yaml.YAMLError as e:
+        raise ConfigError(f"YAML: {str(e).splitlines()[0][:200]}")
+    if not isinstance(data, dict):
+        raise ConfigError("the file must be a mapping")
+    if data.get("version") != 1:
+        raise ConfigError("version must be 1")
+    return data
+
+
+# --- operator settings: KEY=VALUE files as the ConfigMap holds them (sourced by bash elsewhere) ---
+def read_operator(files):
+    op = dict(OPERATOR_DEFAULTS)
+    for path in files:
+        try:
+            text = read_bytes(path).decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        for line in text.splitlines():
+            m = re.match(r'^\s*([A-Z][A-Z0-9_]*)=(.*)$', line)
+            if not m:
+                continue
+            value = m.group(2).strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            op[m.group(1)] = value
+    return op
+
+
+def op_int(op, key):
+    try:
+        return int(op.get(key, OPERATOR_DEFAULTS.get(key, "0")))
+    except ValueError:
+        return int(OPERATOR_DEFAULTS.get(key, "0"))
+
+
+def op_list(op, key):
+    return op.get(key, OPERATOR_DEFAULTS.get(key, "")).replace(",", " ").split()
+
+
+def read_bytes(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+# --- validation and composition ---
+class Result:
+    def __init__(self):
+        self.errors, self.warnings = [], []
+
+    def err(self, field, why):
+        self.errors.append(f"{field}: {why}")
+
+    def warn(self, field, why):
+        self.warnings.append(f"{field}: {why}")
+
+
+def is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def clamp_int(res, field, v, lo, hi):
+    """S/limited integer: wrong type or below lo -> dropped (None); above hi -> hi (stricter or the operator's limit)."""
+    if not is_int(v) or v < lo:
+        res.err(field, f"must be an integer >= {lo}")
+        return None
+    if v > hi:
+        res.warn(field, f"{v} is above the operator's limit {hi}; {hi} used")
+        return hi
+    return v
+
+
+def short_text(res, field, v, limit, single_line=True):
+    if not isinstance(v, str) or not v.strip():
+        res.err(field, "must be a non-empty string")
+        return None
+    if len(v.encode()) > limit or "\0" in v or (single_line and ("\n" in v or "\r" in v)):
+        res.err(field, f"at most {limit} bytes" + (", one line" if single_line else ""))
+        return None
+    return v
+
+
+def mapping(res, field, v):
+    if not isinstance(v, dict):
+        res.err(field, "must be a mapping")
+        return None
+    return v
+
+
+def unknown_keys(res, prefix, data, known):
+    for k in data:
+        if k not in known:
+            res.warn(f"{prefix}{k}", "unknown key, ignored")
+
+
+def safe_relpath(p):
+    return isinstance(p, str) and 0 < len(p) <= 256 and not p.startswith("/") and "\\" not in p \
+        and ".." not in p.split("/") and "//" not in p and GLOB_PATH.match(p) is not None
+
+
+def v_verify(res, d, op):
+    out = {}
+    unknown_keys(res, "verify.", d, {"script", "command", "build_timeout_minutes", "max_fix_attempts",
+                                     "self_review_fix_rounds", "regression_test", "env", "services"})
+    if "script" in d and "command" in d:
+        res.err("verify", "script and command are exclusive; both ignored")
+    elif "script" in d:
+        s = d["script"]
+        if isinstance(s, str) and SCRIPT_PATH.match(s) and ".." not in s.split("/") and len(s) <= 200:
+            out["script"] = s
+        else:
+            res.err("verify.script", "must be a path under .factory/ (letters, digits, . _ -)")
+    elif "command" in d:
+        c = short_text(res, "verify.command", d["command"], 1024)
+        if c is not None:
+            out["command"] = c
+    if "build_timeout_minutes" in d:
+        v = clamp_int(res, "verify.build_timeout_minutes", d["build_timeout_minutes"], 1, op_int(op, "FACTORY_MAX_BUILD_MINUTES"))
+        if v is not None:
+            out["build_timeout_minutes"] = v
+    if "max_fix_attempts" in d:
+        v = clamp_int(res, "verify.max_fix_attempts", d["max_fix_attempts"], 0, op_int(op, "FACTORY_MAX_FIX_ATTEMPTS"))
+        if v is not None:
+            out["max_fix_attempts"] = v
+    if "self_review_fix_rounds" in d:
+        v = clamp_int(res, "verify.self_review_fix_rounds", d["self_review_fix_rounds"], 0,
+                      op_int(op, "FACTORY_MAX_SELF_REVIEW_FIX_ROUNDS"))
+        if v is not None:
+            out["self_review_fix_rounds"] = v
+    if "regression_test" in d:
+        if d["regression_test"] in ("auto", "always"):
+            out["regression_test"] = d["regression_test"]
+        else:
+            res.err("verify.regression_test", "auto or always (it cannot be turned off)")
+    if "env" in d:
+        env = mapping(res, "verify.env", d["env"])
+        if env is not None:
+            clean = {}
+            for k, v in env.items():
+                if not isinstance(k, str) or not ENV_NAME.match(k):
+                    res.err(f"verify.env.{k}", "name must be REPO_<NAME> or VERIFY_GATES")
+                    continue
+                if isinstance(v, bool) or v is None or not isinstance(v, (str, int, float)):
+                    res.err(f"verify.env.{k}", "value must be a string or a number")
+                    continue
+                v = str(v)
+                if len(v.encode()) > 1024 or "\0" in v or "\n" in v:
+                    res.err(f"verify.env.{k}", "value: at most 1024 bytes, one line")
+                    continue
+                if len(clean) >= 20:
+                    res.err(f"verify.env.{k}", "at most 20 variables")
+                    continue
+                clean[k] = v
+            if clean:
+                out["env"] = clean
+    if "services" in d:
+        allowed = op_list(op, "FACTORY_VERIFY_SERVICES")
+        sv = d["services"]
+        if isinstance(sv, list) and all(isinstance(x, str) and x in allowed for x in sv):
+            out["services"] = sorted(set(sv))
+        else:
+            res.err("verify.services", f"a list of: {', '.join(allowed) or '(none)'}")
+    return out
+
+
+def v_ci(res, d, op):
+    out = {}
+    unknown_keys(res, "ci.", d, {"known_failures", "wait_seconds"})
+    if "known_failures" in d:
+        kf = d["known_failures"]
+        if not isinstance(kf, list):
+            res.err("ci.known_failures", "must be a list")
+        else:
+            clean = []
+            for i, e in enumerate(kf):
+                f = f"ci.known_failures[{i}]"
+                if len(clean) >= 50:
+                    res.err(f, "at most 50 entries")
+                    break
+                if not isinstance(e, dict) or set(e) - {"pattern", "reason"}:
+                    res.err(f, "must be {pattern, reason}")
+                    continue
+                pat = short_text(res, f + ".pattern", e.get("pattern"), 512)
+                why = short_text(res, f + ".reason", e.get("reason"), 500)
+                if pat is None or why is None:
+                    continue
+                if "\t" in pat or "\t" in why:
+                    res.err(f, "no TAB characters")
+                    continue
+                try:
+                    re.compile(pat)
+                except re.error as ex:
+                    res.err(f + ".pattern", f"not a valid regular expression: {ex}")
+                    continue
+                clean.append({"pattern": pat, "reason": why})
+            if clean:
+                out["known_failures"] = clean
+    if "wait_seconds" in d:
+        v = clamp_int(res, "ci.wait_seconds", d["wait_seconds"], 0, op_int(op, "FACTORY_MAX_CI_WAIT_SECONDS"))
+        if v is not None:
+            out["wait_seconds"] = v
+    return out
+
+
+def v_protected(res, v):
+    if not isinstance(v, list):
+        res.err("protected_paths", "must be a list")
+        return None
+    clean = []
+    for i, p in enumerate(v):
+        if len(clean) >= 100:
+            res.err("protected_paths", "at most 100 entries")
+            break
+        if safe_relpath(p):
+            clean.append(p)
+        else:
+            res.err(f"protected_paths[{i}]", "relative path or glob (* ? **), no '..', no leading /")
+    return sorted(set(clean)) or None
+
+
+def v_review(res, d, op):
+    out = {}
+    unknown_keys(res, "review.", d, {"blocking", "fix_rounds", "advice", "focus"})
+    base = set(op_list(op, "AUTO_REVIEW_BLOCKING")) & set(SEVERITIES) or {"blocker"}
+    if "blocking" in d:
+        b = d["blocking"]
+        if isinstance(b, list) and all(x in SEVERITIES for x in b):
+            out["blocking"] = [s for s in SEVERITIES if s in base | set(b)]
+        else:
+            res.err("review.blocking", "a list of: blocker, major, minor")
+    if "fix_rounds" in d:
+        v = clamp_int(res, "review.fix_rounds", d["fix_rounds"], 0, op_int(op, "AUTO_REVIEW_FIX_ROUNDS"))
+        if v is not None:
+            out["fix_rounds"] = v
+    if "advice" in d:
+        if isinstance(d["advice"], bool):
+            if d["advice"]:
+                out["advice"] = True
+        else:
+            res.err("review.advice", "must be true or false")
+    if "focus" in d:
+        f = short_text(res, "review.focus", d["focus"], 2048, single_line=False)
+        if f is not None:
+            out["focus"] = f
+    return out
+
+
+def v_engines(res, d, op):
+    out = {}
+    unknown_keys(res, "engines.", d, {"default", "tasks", "models", "variants"})
+    if "default" in d:
+        if d["default"] in ENGINES:
+            out["default"] = d["default"]
+        else:
+            res.err("engines.default", "opencode or claude")
+    if "tasks" in d:
+        t = mapping(res, "engines.tasks", d["tasks"])
+        if t is not None:
+            clean = {}
+            for k, v in t.items():
+                if k not in TASKS:
+                    res.err(f"engines.tasks.{k}", f"unknown task ({', '.join(TASKS)})")
+                elif v not in ENGINES:
+                    res.err(f"engines.tasks.{k}", "opencode or claude")
+                else:
+                    clean[k] = v
+            if clean:
+                out["tasks"] = clean
+    for kind, prefix in (("models", "FACTORY_ALLOWED_MODELS"), ("variants", "FACTORY_ALLOWED_VARIANTS")):
+        if kind not in d:
+            continue
+        m = mapping(res, f"engines.{kind}", d[kind])
+        if m is None:
+            continue
+        clean = {}
+        for eng, per in m.items():
+            f = f"engines.{kind}.{eng}"
+            if eng not in ENGINES or not isinstance(per, dict):
+                res.err(f, "engine opencode or claude, with a mapping of task -> value")
+                continue
+            for task, val in per.items():
+                ff = f"{f}.{task}"
+                if task != "default" and task not in TASKS:
+                    res.err(ff, "unknown task")
+                    continue
+                key = f"{prefix}_{eng.upper()}"
+                allowed = op_list(op, f"{key}_{task.upper()}") if task != "default" and f"{key}_{task.upper()}" in op \
+                    else op_list(op, key)
+                if not isinstance(val, str) or not MODEL.match(val) or val not in allowed:
+                    res.err(ff, f"not allowed by the operator ({', '.join(allowed) or 'nothing'})")
+                    continue
+                clean.setdefault(eng, {})[task] = val
+        if clean:
+            out[kind] = clean
+    return out
+
+
+def v_triage(res, d):
+    out = {}
+    unknown_keys(res, "triage.", d, {"split_size"})
+    if "split_size" in d:
+        if d["split_size"] in ("M", "L"):
+            out["split_size"] = d["split_size"]
+        else:
+            res.err("triage.split_size", "M or L")
+    return out
+
+
+def v_issues(res, d, op, repo):
+    out = {}
+    unknown_keys(res, "issues.", d, {"auto_run_new"})
+    if "auto_run_new" in d:
+        if not isinstance(d["auto_run_new"], bool):
+            res.err("issues.auto_run_new", "must be true or false")
+        else:
+            allowed = repo_listed(op_list(op, "FACTORY_AUTO_RUN_REPOS"), repo)
+            if d["auto_run_new"] and not allowed:
+                res.warn("issues.auto_run_new", "the operator does not allow automatic runs for this repository")
+            out["auto_run_new"] = bool(d["auto_run_new"] and allowed)
+    return out
+
+
+def v_requirements(res, d, op):
+    out = {}
+    unknown_keys(res, "requirements.", d, {"enabled", "max_open"})
+    if "enabled" in d:
+        if isinstance(d["enabled"], bool):
+            out["enabled"] = d["enabled"]
+        else:
+            res.err("requirements.enabled", "must be true or false")
+    if "max_open" in d:
+        v = clamp_int(res, "requirements.max_open", d["max_open"], 1, op_int(op, "FACTORY_MAX_REQUIREMENTS_OPEN"))
+        if v is not None:
+            out["max_open"] = v
+    return out
+
+
+def v_budgets(res, d, op):
+    out = {}
+    unknown_keys(res, "budgets.", d, {"opus_plans_per_task", "claude_seconds_per_task"})
+    for key, lim in (("opus_plans_per_task", "FACTORY_MAX_OPUS_PLANS"), ("claude_seconds_per_task", "FACTORY_MAX_CLAUDE_SECONDS")):
+        if key in d:
+            v = clamp_int(res, f"budgets.{key}", d[key], 0, op_int(op, lim))
+            if v is not None:
+                out[key] = v
+    return out
+
+
+def repo_listed(items, repo):
+    return "*" in items or repo.lower() in {i.lower() for i in items}
+
+
+SECTIONS = ("verify", "ci", "protected_paths", "auto_merge", "review", "engines", "triage", "issues", "requirements", "budgets")
+
+
+def normalize(data, op, repo, res=None):
+    """Validated, clamped values of a parsed file (or of config.json again). Fields that fail are left out."""
+    res = res or Result()
+    out = {}
+    ignored = {s.split(":", 1)[1] for s in op_list(op, "FACTORY_CONFIG_IGNORE_SECTIONS")
+               if ":" in s and s.split(":", 1)[0].lower() == repo.lower()}
+    for k in data:
+        if k == "version":
+            continue
+        if k in OPERATOR_ONLY:
+            res.warn(k, f"set by the operator only ({OPERATOR_ONLY[k]}); ignored")
+        elif k not in SECTIONS:
+            res.warn(k, "unknown key, ignored")
+    for sec in SECTIONS:
+        if sec not in data:
+            continue
+        if sec in ignored:
+            res.warn(sec, "section switched off by the operator (FACTORY_CONFIG_IGNORE_SECTIONS)")
+            continue
+        v = data[sec]
+        if sec == "protected_paths":
+            val = v_protected(res, v)
+        elif sec == "auto_merge":
+            if not isinstance(v, bool):
+                res.err("auto_merge", "must be true or false")
+                val = None
+            else:
+                val = False if v is False else None  # true changes nothing: the operator decides whether it is on
+        else:
+            d = mapping(res, sec, v)
+            if d is None:
+                continue
+            val = {"verify": lambda: v_verify(res, d, op), "ci": lambda: v_ci(res, d, op),
+                   "review": lambda: v_review(res, d, op), "engines": lambda: v_engines(res, d, op),
+                   "triage": lambda: v_triage(res, d), "issues": lambda: v_issues(res, d, op, repo),
+                   "requirements": lambda: v_requirements(res, d, op), "budgets": lambda: v_budgets(res, d, op)}[sec]()
+        if val not in (None, {}):
+            out[sec] = val
+    return out, res
+
+
+# --- bundle ---
+def bundle_digest(dirpath):
+    h = hashlib.sha256()
+    for name in sorted(os.listdir(dirpath)):
+        p = os.path.join(dirpath, name)
+        if os.path.islink(p) or not os.path.isfile(p):
+            raise ConfigError(f"{name}: not a regular file")
+        h.update(name.encode() + b"\0" + hashlib.sha256(read_bytes(p)).hexdigest().encode() + b"\n")
+    return h.hexdigest()
+
+
+def write_bundle(outdir, meta, script_text=None):
+    os.makedirs(outdir, exist_ok=True)
+    for name in os.listdir(outdir):
+        p = os.path.join(outdir, name)
+        if os.path.islink(p) or os.path.isfile(p):
+            os.unlink(p)
+    with open(os.path.join(outdir, "config.json"), "w", encoding="utf-8") as f:
+        json.dump(meta, f, indent=2, sort_keys=True, ensure_ascii=False)
+        f.write("\n")
+    kf = meta.get("config", {}).get("ci", {}).get("known_failures")
+    if kf:
+        with open(os.path.join(outdir, "ci-known.txt"), "w", encoding="utf-8") as f:
+            for e in kf:
+                f.write(f"{e['pattern']}\t{e['reason']}\n")
+    if script_text is not None:
+        with open(os.path.join(outdir, "verify.sh"), "w", encoding="utf-8") as f:
+            f.write(script_text)
+    return bundle_digest(outdir)
+
+
+# --- GitHub ---
+def gh(*args):
+    return subprocess.run(["gh", *args], capture_output=True, text=True)
+
+
+def gh_json(path):
+    p = gh("api", path)
+    if p.returncode != 0:
+        if "404" in p.stderr or "Not Found" in p.stderr:
+            return None
+        raise RuntimeError(f"{path.split('?')[0]}: {p.stderr.strip()[:150]}")
+    return json.loads(p.stdout)
+
+
+def fetch_file(repo, path, sha, limit):
+    """-> text or None (404). Only a regular file (not a symlink or submodule) within the size limit."""
+    obj = gh_json(f"repos/{repo}/contents/{path}?ref={sha}")
+    if obj is None:
+        return None
+    if not isinstance(obj, dict) or obj.get("type") != "file":
+        raise ConfigError(f"{path}: not a regular file")
+    if obj.get("size", 0) > limit:
+        raise ConfigError(f"{path}: larger than {limit} bytes")
+    if obj.get("encoding") != "base64":
+        raise ConfigError(f"{path}: unexpected encoding")
+    raw = base64.b64decode(obj.get("content", ""))
+    if len(raw) > limit:
+        raise ConfigError(f"{path}: larger than {limit} bytes")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ConfigError(f"{path}: not UTF-8 text")
+
+
+def load(repo, outdir, op):
+    meta = {"schema": 1, "repo": repo, "default_branch": "", "sha": "", "status": "", "errors": [], "warnings": [], "config": {}}
+    mode = op.get("FACTORY_CONFIG_MODE", "observe")
+    meta["mode"] = mode
+    if mode not in ("observe", "enforce"):
+        meta["status"] = "off"
+        return meta, None
+    if repo_listed(op_list(op, "FACTORY_CONFIG_IGNORE_REPOS"), repo):
+        meta["status"] = "ignored"
+        return meta, None
+    try:
+        info = gh_json(f"repos/{repo}")
+        branch = (info or {}).get("default_branch") or ""
+        if not branch:
+            raise RuntimeError("no default branch")
+        meta["default_branch"] = branch
+        head = gh_json(f"repos/{repo}/commits/{branch}")
+        sha = (head or {}).get("sha", "")
+        if not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise RuntimeError("no commit of the default branch")
+        meta["sha"] = sha
+        try:
+            text = fetch_file(repo, CONFIG_PATH, sha, MAX_CONFIG_BYTES)
+        except ConfigError as e:
+            meta["status"], meta["errors"] = "invalid", [str(e)]
+            return meta, None
+        if text is None:
+            meta["status"] = "absent"
+            return meta, None
+        try:
+            data = parse_yaml(text)
+        except ConfigError as e:
+            meta["status"], meta["errors"] = "invalid", [str(e)]
+            return meta, None
+        cfg, res = normalize(data, op, repo)
+        script_text = None
+        script = cfg.get("verify", {}).get("script")
+        if script:
+            try:
+                script_text = fetch_file(repo, script, sha, MAX_SCRIPT_BYTES)
+                if script_text is None:
+                    raise ConfigError(f"{script}: not found")
+            except ConfigError as e:
+                res.err("verify.script", str(e))
+                del cfg["verify"]["script"]
+                if not cfg["verify"]:
+                    del cfg["verify"]
+                script_text = None
+        meta["config"], meta["errors"], meta["warnings"] = cfg, res.errors, res.warnings
+        meta["status"] = "partial" if res.errors else "ok"
+        return meta, script_text
+    except (RuntimeError, ValueError, OSError) as e:
+        meta["status"], meta["errors"] = "error", [str(e)[:300]]
+        return meta, None
+
+
+# --- commands ---
+def cmd_load(a):
+    op = read_operator(a.operator or DEFAULT_OPERATOR_FILES)
+    meta, script_text = load(a.repo, a.out, op)
+    digest = write_bundle(a.out, meta, script_text)
+    line = f"{meta['sha'] or '-'}:{digest}:{meta['status']}"
+    if a.result:
+        with open(a.result, "w") as f:
+            f.write(line)
+    print(line)
+    for e in meta["errors"][:5]:
+        print(f"error: {e}", file=sys.stderr)
+    for w in meta["warnings"][:5]:
+        print(f"warning: {w}", file=sys.stderr)
+    return 0
+
+
+def cmd_validate(a):
+    op = read_operator(a.operator or DEFAULT_OPERATOR_FILES)
+    try:
+        data = parse_yaml(read_bytes(a.file).decode("utf-8"))
+    except (ConfigError, OSError, UnicodeDecodeError) as e:
+        print(f"invalid: {e}")
+        return 1
+    cfg, res = normalize(data, op, a.repo or "")
+    for e in res.errors:
+        print(f"error: {e}")
+    for w in res.warnings:
+        print(f"warning: {w}")
+    print(json.dumps(cfg, indent=2, sort_keys=True, ensure_ascii=False))
+    return 1 if res.errors else 0
+
+
+def cmd_digest(a):
+    print(bundle_digest(a.dir))
+    return 0
+
+
+def cmd_get(a):
+    op = read_operator(a.operator or DEFAULT_OPERATOR_FILES)
+    if a.expect is not None:
+        parts = a.expect.split(":")
+        try:
+            ok = len(parts) == 3 and bundle_digest(a.dir) == parts[1]
+        except (ConfigError, OSError):
+            ok = False
+        if not ok:
+            print("factory configuration bundle changed since it was loaded", file=sys.stderr)
+            return 3
+    try:
+        meta = json.loads(read_bytes(os.path.join(a.dir, "config.json")).decode("utf-8"))
+    except (OSError, ValueError):
+        return 3
+    if meta.get("status") not in ("ok", "partial"):
+        print("null")
+        return 0
+    cfg, _ = normalize(meta.get("config") or {}, op, meta.get("repo", ""))
+    if a.field == ".":
+        print(json.dumps(cfg, sort_keys=True))
+        return 0
+    v = cfg
+    for part in a.field.split("."):
+        v = v.get(part) if isinstance(v, dict) else None
+    print(json.dumps(v, sort_keys=True))
+    return 0
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("load")
+    s.add_argument("--repo", required=True)
+    s.add_argument("--out", required=True)
+    s.add_argument("--result")
+    s.add_argument("--operator", action="append")
+    s = sub.add_parser("validate")
+    s.add_argument("file")
+    s.add_argument("--repo")
+    s.add_argument("--operator", action="append")
+    s = sub.add_parser("digest")
+    s.add_argument("dir")
+    s = sub.add_parser("get")
+    s.add_argument("dir")
+    s.add_argument("field")
+    s.add_argument("--expect")
+    s.add_argument("--operator", action="append")
+    a = p.parse_args(argv)
+    if a.cmd == "load" and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", a.repo):
+        p.error("--repo must be owner/repo")
+    return {"load": cmd_load, "validate": cmd_validate, "digest": cmd_digest, "get": cmd_get}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

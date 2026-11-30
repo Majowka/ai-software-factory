@@ -51,6 +51,7 @@ B_PREFIXES = [
     ("tailscale/", "Tailscale ACL"),
     ("deploy/", "deployment manifests"),
     ("install/", "installation scripts"),
+    (".factory/", "configuration of the factory for this repository (read from the default branch)"),
     (".claude/", "instructions and settings of Claude Code"),
     (".agents/", "instructions of agents"),
     ("docs/runbooks/", "runbooks that agents follow"),
