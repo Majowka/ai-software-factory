@@ -59,6 +59,11 @@ mirror_fetch() {
       header "$STATE/m.headers" etag > "$base.etag"; echo "$base.json" ;;
     304) [ -s "$base.json" ] && echo "$base.json" ;;
     403|429) backoff "$STATE/m.headers" ;;
+    404)
+      # No access to the repository (the App is not installed there) or the item is gone: say so once every 6 hours, not every tick
+      if [ -z "$(find "$base.404" -mmin -360 2>/dev/null)" ]; then
+        echo "mirror: could not read ${repo} ${kind} ${number} (HTTP 404), not repeated for 6 hours" >&2; : > "$base.404"
+      fi ;;
     *) echo "mirror: could not read ${repo} ${kind} ${number} (HTTP ${code})" >&2 ;;
   esac
 }

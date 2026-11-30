@@ -933,4 +933,11 @@ grep -q '"ai-factory/task-lease": "true"' "$repo_root/agents/reconcile/task-leas
   && ! grep -q "llm-slot\|run-note" <(grep -A12 'matchConditions' "$lg") \
   && ok "lease guard: task-* / llm-block-* (names and labels) only by run-dispatcher, slots and run notes untouched" || bad "lease guard policy does not match the writers"
 
+# mirror_fetch: an HTTP 404 (no access to the repository) is logged once in 6 hours, not on every tick
+( MCACHE="$w/m404"; STATE="$w/m404s"; mkdir -p "$MCACHE" "$STATE"; gapi_get() { echo 404; }
+  e1="$(mirror_fetch issues o/x 5 2>&1 >/dev/null)"; e2="$(mirror_fetch issues o/x 5 2>&1 >/dev/null)"
+  touch -d '7 hours ago' "$MCACHE/o_x_issues_5.404"; e3="$(mirror_fetch issues o/x 5 2>&1 >/dev/null)"
+  [[ "$e1" == *"HTTP 404"* ]] && [ -z "$e2" ] && [[ "$e3" == *"HTTP 404"* ]] ) \
+  && ok "mirror: a 404 is logged once in 6 hours" || bad "mirror 404 noise"
+
 exit "$fail"
