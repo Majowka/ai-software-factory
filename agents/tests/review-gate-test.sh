@@ -177,6 +177,34 @@ publish comment
 check "approve: head moved before posting -> COMMENT" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ]'
 sed -i '/^REVIEW_APPROVE_REPOS="Majowka\/demo"$/d' "$AGENT_CONFIG_DIR/review.env"
 
+# --- approve-gate in review-publish.sh (REVIEW_ADVICE_REPOS) ---
+export APPROVE_GATE="$repo_root/agents/approve-gate/approve_gate.py"
+BASE_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+advice_fix() { new_fix "$1"
+  jq -n --arg b "$BASE_SHA" '{base: {sha: $b}}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+  echo "$2" > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"; }
+sed -i 's/^REVIEW_ADVICE_REPOS=.*/REVIEW_ADVICE_REPOS="Majowka\/demo"/' "$AGENT_CONFIG_DIR/review.env"
+echo '{"verdict": "approve", "findings": [], "advice": {"opinion": "raczej tak", "reason": "small"}}' > "$w/out/review.json"
+
+advice_fix classb '[{"filename": "tekton/a.yaml", "status": "modified", "additions": 3, "deletions": 0}]'
+publish auto
+check "class B, auto: the gate holds the merge, no auto-merge" '! grep -q -- "--auto --merge" "$FIX/calls.log" && posted_body | grep -q "protected paths (class B)"'
+check "class B: a separate advice comment with the marker is posted" 'jq -r .body "$FIX"/posted-*POST_repos_Majowka_demo_issues_7_comments.json | grep -q "<!-- factory:advice -->"'
+check "class B: the advice comment says it is not an approval" 'jq -r .body "$FIX"/posted-*POST_repos_Majowka_demo_issues_7_comments.json | grep -q "To nie jest zgoda na merge"'
+check "class B: the review itself is a comment, not an approval" '[ "$(jq -r .event "$FIX"/posted-*POST_repos_Majowka_demo_pulls_7_reviews.json)" = COMMENT ]'
+check "class B: the review does not carry the advice" '! posted_body | grep -q "Opinia"'
+
+advice_fix classc '[{"filename": "src/x.py", "status": "modified", "additions": 3, "deletions": 0}]'
+publish auto
+check "class C, auto, no blocker: auto-merge as before" 'grep -q -- "--auto --merge" "$FIX/calls.log" && ! ls "$FIX"/posted-*issues_7_comments.json >/dev/null 2>&1'
+
+advice_fix gatefail '[{"filename": "src/x.py", "status": "modified", "additions": 3, "deletions": 0}]'
+rm -f "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+publish auto
+check "gate cannot decide: class B, no auto-merge" '! grep -q -- "--auto --merge" "$FIX/calls.log" && grep -q "treating the pull request as class B" "$FIX/out.log"'
+
+sed -i 's/^REVIEW_ADVICE_REPOS=.*/REVIEW_ADVICE_REPOS=""/' "$AGENT_CONFIG_DIR/review.env"
+
 # --- review-gate.sh ---
 export REVIEW_GATE_OUT="$tmp/gate"; mkdir -p "$REVIEW_GATE_OUT"
 printf 'plan claude opus\nimplement opencode opencode-go/deepseek-v4.1-flash\nreview opencode x\n' > "$REVIEW_GATE_OUT/engines.txt"

@@ -269,6 +269,15 @@ spec:
                   printf '\n## Review request from %s\n\n%s\n' "$COMMENT_AUTHOR" "$COMMENT_BODY"
                 fi
               } > /workspace/review-context.md
+              # Protected paths (class B, approve-gate of the image): the agent also writes an opinion for a person (advice).
+              # The class is only a hint for the agent here; publish decides it again.
+              ADVICE_REPOS="$(set -a; . /config/review.env; printf '%s' "${REVIEW_ADVICE_REPOS:-}")"
+              BASE_SHA="$(jq -r '.base.sha // ""' <<<"$API")"
+              if printf ' %s ' $ADVICE_REPOS | grep -qiF " ${REPO_FULL_NAME} " && [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] \
+                && python3 /opt/factory/approve_gate.py classify --preview --repo "$REPO_FULL_NAME" --pr "$PR_NUMBER" --base-sha "$BASE_SHA" \
+                  --out /tmp/gate-preview.json >/dev/null 2>&1 && [ "$(jq -r .class /tmp/gate-preview.json)" = B ]; then
+                printf '\n## Advice requested\n\nThis pull request changes protected paths (class B). Besides the review, write the `advice` object and the `checked` list of `/workspace/out/review.json` as the code-review skill describes.\n' >> /workspace/review-context.md
+              fi
               cat /workspace/review-context.md
               cat /workspace/pr-files.txt
 
