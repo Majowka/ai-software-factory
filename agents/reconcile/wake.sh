@@ -124,7 +124,9 @@ wake_check() {
 # (STATE/input.offset), and moves that offset back by as many lines: a backlog of unread moves is never cut (I8)
 wake_log_trim() {
   local lines off drop
-  lines="$(wc -l < "$WAKE_LOG" 2>/dev/null || echo 0)"
+  # No wake-up logged yet (a fresh pod): nothing to cut. `2>/dev/null` after `< FILE` does not hide a missing FILE
+  [ -f "$WAKE_LOG" ] || return 0
+  lines="$(wc -l < "$WAKE_LOG")"
   [ "$lines" -gt 1000 ] || return 0
   off="$(cat "$STATE/input.offset" 2>/dev/null || echo 0)"; [[ "$off" =~ ^[0-9]+$ ]] && [ "$off" -le "$lines" ] || off=0
   drop=$(( lines - 500 )); [ "$drop" -le "$off" ] || drop="$off"
