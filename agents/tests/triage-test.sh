@@ -9,6 +9,7 @@
 #   - questions instead of a spec: posted once, label ai:needs-human
 #   - an incomplete spec fails the run
 #   - the planner prompt: no spec -> nothing added (works as today); with a spec -> plan from it
+#   - quota: per-task fallback setting, triage on the default; triage-agent is resumed
 # Needs bash, jq, awk, sha256sum, python3 (PyYAML). Uses /workspace/out like the pipeline (files it creates are removed).
 set -uo pipefail
 
@@ -228,9 +229,9 @@ check "planner: no spec -> prompt unchanged" '[ ! -s "$tmp/rules-empty" ] && [ !
 check "planner: spec -> plan from the spec, spec text included" 'grep -q "acceptance criteria are the plan" "$tmp/rules-spec" && grep -qxF "### Kryteria akceptacji" "$tmp/rules-spec" && ! grep -q "spec-meta" "$tmp/rules-spec"'
 check "planner: stale spec noted" 'grep -q "changed after this specification" "$tmp/rules-stale" && ! grep -q "changed after" "$tmp/rules-spec"'
 
-# 11. Quota: triage does not fall back to Claude (LLM_QUOTA_FALLBACK_TRIAGE=none), other tasks still do
+# 11. Quota: the fallback is looked up per task (LLM_QUOTA_FALLBACK_<TASK>); triage keeps the default (Claude)
 ( set -a; source "$AGENT_CONFIG_DIR/routing.env"; set +a
-  check "routing: triage waits for the quota reset" '[ "${LLM_QUOTA_FALLBACK_TRIAGE:-}" = none ] && [ "$LLM_QUOTA_FALLBACK" = claude ]'
+  check "routing: triage falls back to Claude on a used-up OpenCode limit (default)" '[ -z "${LLM_QUOTA_FALLBACK_TRIAGE:-}" ] && [ "$LLM_QUOTA_FALLBACK" = claude ]'
   check "routing: triage is resumed" '[[ " $RUN_RESUME_PIPELINES " == *" triage-agent "* ]]' ) || fails=$((fails + 1))
 grep -q '"$(pick LLM_QUOTA_FALLBACK claude)" = claude' "$repo_root/agents/configmap-agent-config.yaml" \
   && ok "agent-run: quota fallback looked up per task" || bad "agent-run: quota fallback looked up per task"

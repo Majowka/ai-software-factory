@@ -154,8 +154,6 @@ data:
     # per task: LLM_QUOTA_FALLBACK_<TASK>).
     # Reset unknown: one task tries again after LLM_QUOTA_PROBE_SECONDS.
     LLM_QUOTA_FALLBACK=claude
-    # Triage waits for the reset instead (not urgent, and it should not take Claude's slots); it is resumed like any run
-    LLM_QUOTA_FALLBACK_TRIAGE=none
     LLM_QUOTA_PROBE_SECONDS=3600
     # Liveness guard (agent-run.sh): an engine that writes no output and changes no file (its session files, the
     # repository) for this many minutes is stopped and the task ends as `stalled`. 0 = off.

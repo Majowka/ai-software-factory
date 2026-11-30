@@ -8,7 +8,7 @@ spec:
     Triage of an issue: a comment `@ai triage` (later also the Triage column of the board). The agent reads the issue and
     the repository and writes a technical spec (business goal, scope and out of scope, modules and files, acceptance
     criteria, dependencies, size S/M/L); it writes no code and runs on the cheap engine (TRIAGE in routing.env; on a
-    used-up OpenCode limit it waits and is resumed, no Claude fallback). The spec is a comment of the factory bot that
+    used-up OpenCode limit Claude Code takes it, like the other tasks). The spec is a comment of the factory bot that
     starts with <!-- ai-factory:spec --> ('## Specyfikacja techniczna'), edited on a new triage; the description is never
     changed. The planner of issue-comment-agent plans from it. Size L or several goals: label `requirements`
     (requirements-agent splits it). Unclear: at most 3 questions and label ai:needs-human.

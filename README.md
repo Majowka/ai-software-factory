@@ -886,8 +886,8 @@ check, the decisions and the gate.
 `@ai triage` on an open issue starts `triage-agent` (only for a commenter with write access, checked by
 `authorize-author`; later the Triage column of the factory board will start it too, epic #57). It runs on the cheap
 engine (TRIAGE in `routing.env`: OpenCode, variant high) and writes no code. When OpenCode's usage limit is used up it
-does not fall back to Claude (`LLM_QUOTA_FALLBACK_TRIAGE=none`): the run fails as `quota` and is resumed like the other
-pipelines (`RUN_RESUME_PIPELINES`) or retried with `@ai triage`.
+falls back to Claude Code like the other tasks (its 3 slots apply; `LLM_QUOTA_FALLBACK_TRIAGE=none` would make it wait);
+a run that still fails on a transient cause is resumed like the other pipelines (`RUN_RESUME_PIPELINES`).
 
 The agent reads the issue, its comments and the repository and writes `spec.md`; the `publish` step
 (`triage_publish` in `triage-spec.sh`) posts it as a **comment of the factory bot**:
@@ -922,7 +922,7 @@ accepted issue back to triage). Then:
 
 The planner of `issue-comment-agent` gets the spec (`plan_spec_rules`): its scope binds the plan and its acceptance
 criteria become the plan's. Without a spec its prompt is unchanged. `agents/tests/triage-test.sh` covers the spec
-comment, forged markers, the stale check, the size routing, the questions, the planner rule and the quota setting with
+comment, forged markers, the stale check, the size routing, the questions, the planner rule and the resume setting with
 a stubbed engine.
 
 ## 7. Connect GitHub to the cluster
