@@ -89,7 +89,10 @@ backoff() {
 }
 
 # What of a PipelineRun is needed (a run carries its whole pipeline spec)
-reduce_runs='.items[] | ((.spec.params // []) | map({key: .name, value: (.value | tostring)}) | from_entries) as $p
+# Runs of mode observe (automatic review, trigger pr-auto-review) are invisible here: they write nothing to GitHub, so no label, card,
+# resume decision or task outcome comes from them
+reduce_runs='.items[] | select(((.spec.params // []) | any(.name == "mode" and .value == "observe")) | not)
+  | ((.spec.params // []) | map({key: .name, value: (.value | tostring)}) | from_entries) as $p
   | select(($p["repo-full-name"] // "") != "" and (($p.issue // $p["pr-number"] // "") != ""))
   | {name: .metadata.name, key: "\($p["repo-full-name"])#\($p.issue // $p["pr-number"])",
      created: .metadata.creationTimestamp, rv: .metadata.resourceVersion,
@@ -110,7 +113,7 @@ list_runs() {
     jq -c '.items[] | select(.status.completionTime != null and .metadata.annotations["ai-factory/reconciled"] == null)
       | ((.spec.params // []) | map({key: .name, value: (.value | tostring)}) | from_entries) as $p
       | {name: .metadata.name, done: .status.completionTime, pipeline: (.spec.pipelineRef.name // ""),
-         key: (if ($p["repo-full-name"] // "") != "" and (($p.issue // $p["pr-number"] // "") != "")
+         key: (if ($p.mode // "") != "observe" and ($p["repo-full-name"] // "") != "" and (($p.issue // $p["pr-number"] // "") != "")
            then "\($p["repo-full-name"])#\($p.issue // $p["pr-number"])" else null end),
          status: ((.status.conditions // [])[0] | if . == null then "unknown" elif .status == "True" then "succeeded"
            elif ((.reason // "") | test("Cancel")) then "cancelled" else "failed" end)}' "$STATE/page.json" >> "$STATE/unreconciled.jsonl"

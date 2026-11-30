@@ -1567,7 +1567,11 @@ data:
   # factory posts a separate comment `factory:advice` with an AI opinion for a person; auto-merge stays off), C (the rest).
   # In these repositories an approval also needs the gate's checks (class A, file modes, size, coverage, no secrets).
   # Elsewhere nothing changes.
+  # REVIEW_AUTO_REPOS: repositories where pr-review-agent reviews every pull request of a person by itself (trigger pr-auto-review:
+  # opened, ready_for_review, synchronize; the webhook relay forwards them only for its own REVIEW_AUTO_REPOS). Empty by default:
+  # nothing starts. The run is in mode observe: it only logs its verdict and writes nothing to the pull request.
   review.env: |
+    REVIEW_AUTO_REPOS=""
     REVIEW_APPROVE_REPOS=""
     REVIEW_ADVICE_REPOS="Majowka/infrastructure"
     AUTO_REVIEW=1
@@ -1705,6 +1709,21 @@ data:
       fi
       echo "approve-gate: class ${CLASS}, approve_ok ${APPROVE_OK}"
       PATCH_ID="$(python3 "$APPROVE_GATE" patchid --clone "$w/repo" --base-sha "$BASE_SHA" --head-sha "$HEAD" 2>/dev/null || true)"
+    fi
+
+    # Observation (REVIEW_MODE=observe, trigger pr-auto-review): the review ran, nothing is written to GitHub (no review, comment,
+    # advice, approval, auto-merge, fix round). One line for the log of the run: verdict, remarks, class, what the review would be.
+    if [ "$MODE" = observe ]; then
+      WOULD=COMMENT; [ "$BLOCKERS" -gt 0 ] && WOULD=REQUEST_CHANGES
+      echo "observe: ${REPO_FULL_NAME}#${PR_NUMBER} head=${HEAD:0:12} engine=${ENGINE} verdict=${VERDICT} blockers=${BLOCKERS} majors=${MAJORS} findings=$(jq '.findings | length' "$w/findings.json") class=${CLASS:--} approve_ok=${APPROVE_OK} would=${WOULD} structured=${STRUCTURED}"
+      if [ -n "${REVIEW_OBSERVE_OUT:-}" ]; then
+        jq -cn --arg head "${HEAD:0:12}" --arg engine "$ENGINE" --arg verdict "$VERDICT" --argjson blockers "$BLOCKERS" --argjson majors "$MAJORS" \
+          --argjson findings "$(jq '.findings | length' "$w/findings.json")" --arg class "${CLASS:--}" --arg would "$WOULD" \
+          '{head: $head, engine: $engine, verdict: $verdict, blockers: $blockers, majors: $majors, findings: $findings, class: $class, would: $would}' \
+          > "$REVIEW_OBSERVE_OUT" || true
+      fi
+      echo "observe: nothing posted"
+      exit 0
     fi
 
     # Independent review before auto-merge: what happens to the merge (GATE), decided before posting so the review says it.
@@ -2212,7 +2231,7 @@ data:
     # Fields: v, finished, run, uid, pipeline, repo, kind (issue|pr), number, mode, author, created, started, queued_s
     # (waiting for the dispatcher), duration_s, result (succeeded|skipped|failed|timeout|cancelled|unauthorized), reason,
     # tasks {name: {r: reason, s: seconds}}, agents [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], claude {tasks, s},
-    # tokens {i input, o output, r reasoning, cr cache read, cw cache write, t total, usd cost the engines report}, fallbacks, pr_url, pushed, verify_failed, truncated. Empty fields are left out.
+    # tokens {i input, o output, r reasoning, cr cache read, cw cache write, t total, usd cost the engines report}, fallbacks, pr_url, pushed, verify_failed, observe (mode observe: the verdict of the review that was only logged), truncated. Empty fields are left out.
     run_log_entry() {
       jq -c --slurpfile tr "$2" '
         def secs(a; b): if a != null and b != null then ((b | fromdateiso8601) - (a | fromdateiso8601)) else null end;
@@ -2223,6 +2242,8 @@ data:
         | ([.spec.params[]? | {(.name): (.value | if type == "string" then . else tojson end)}] | add // {}) as $p
         | (.status.conditions[0] // {}) as $c
         | ($sum.agents // []) as $agents
+        | ([$items[] | select(ptask == "publish") | .status.results[]? | select(.name == "observe")
+            | .value | (if type == "string" then (fromjson? // null) else . end)] | map(select(. != null)) | first) as $observe
         | (($p.issue // $p["pr-number"]) as $n | if $n == null then null else ($n | tonumber? // $n) end) as $number
         | {
             v: 1,
@@ -2257,6 +2278,7 @@ data:
             pr_url: $sum.pr_url,
             pushed: $sum.pushed,
             verify_failed: $sum.verify_failed,
+            observe: $observe,
             truncated: $sum.truncated
           }
         | with_entries(select(.value != null))' "$1"
