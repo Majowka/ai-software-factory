@@ -50,4 +50,13 @@ t2="$(REFUSE=1 GH_APP_TOKEN_PERMISSIONS="bogus=write" tok)"
   && echo "ok   narrowed token refused: the full token, said on stderr" || { echo "FAIL refused: $t2 $(cat "$tmp/err" "$tmp/curl.log")"; fail=1; }
 : > "$tmp/curl.log"
 t3="$(tok)"; [ "$t3" = full ] && [ "$(cat "$tmp/curl.log")" = "<none>" ] && echo "ok   no narrowing: one request without a body" || { echo "FAIL plain: $t3"; fail=1; }
+# Repository names, and the strict switch (just-in-time token of conflict.sh)
+: > "$tmp/curl.log"
+t4="$(GH_APP_TOKEN_REPOSITORIES="mesh-manager" GH_APP_TOKEN_PERMISSIONS="contents=write,pull_requests=write" tok)"
+[ "$t4" = narrow ] && [ "$(head -n1 "$tmp/curl.log")" = '{"repositories":["mesh-manager"],"permissions":{"contents":"write","pull_requests":"write"}}' ] \
+  && echo "ok   repository names in the request" || { echo "FAIL repository names: $t4 $(cat "$tmp/curl.log")"; fail=1; }
+: > "$tmp/curl.log"
+t5="$(REFUSE=1 GH_APP_TOKEN_STRICT=1 GH_APP_TOKEN_PERMISSIONS="contents=write" tok)"; rc5=$?
+[ -z "$t5" ] && [ "$rc5" != 0 ] && grep -q "GH_APP_TOKEN_STRICT" "$tmp/err" && [ "$(wc -l < "$tmp/curl.log")" = 1 ] \
+  && echo "ok   strict: a refused narrowed token is an error, the full token is never minted" || { echo "FAIL strict: [$t5] rc=$rc5 $(cat "$tmp/err" "$tmp/curl.log")"; fail=1; }
 exit $fail

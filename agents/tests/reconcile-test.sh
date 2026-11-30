@@ -932,6 +932,28 @@ grep -q '^tt pr-comment pr-comment-agent-conflict-o-r-8-abcdef01 ' "$w/c.log" &&
   && ok "conflict: the next conflict goes to a person, no second run" || bad "conflict second: $r $(cat "$w/c.log")"
 r="$(conflict_handle O/R#7 O/R#8 "$(jq -c '.head_sha = "1234567890abcdef"' <<<"$pj")" "1234567890abcdef 1 human" enforce 2>/dev/null)"
 [ "$r" = human ] && ok "conflict: the person's turn holds for that head" || bad "conflict human holds: $r"
+# Failed update-branch calls (not 202 / 422): logged with GitHub's message, counted per head; the second one on the head = a real conflict
+ub=403; echo '{"message":"Resource not accessible by integration"}' > "$STATE/ub.json"
+: > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$pj" "" enforce 2>"$w/c.err")"
+! grep -q '^tt ' "$w/c.log" && grep -q 'abcdef0123456789 0 ubfail1' "$w/c.log" && grep -q 'HTTP 403: Resource not accessible by integration' "$w/c.err" \
+  && ok "conflict: a failed update-branch is logged with GitHub's message and counted for the head" || bad "conflict ubfail1: $(cat "$w/c.log" "$w/c.err")"
+: > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$pj" "abcdef0123456789 0 ubfail1" enforce 2>/dev/null)"
+grep -q '^tt pr-comment ' "$w/c.log" && grep -q 'abcdef0123456789 1 run' "$w/c.log" \
+  && ok "conflict: the second failure on a head is handled like a real conflict" || bad "conflict ubfail2: $(cat "$w/c.log")"
+# JIT token: only listed pull requests, the real call mints, uses and revokes
+conflict_jit_call() { echo "jit $1 $2 $3" >> "$w/c.log"; echo "$ub"; }
+ub=202; : > "$w/c.log"; CONFLICT_JIT_TOKEN=1 CONFLICT_JIT_PRS="O/R#99" conflict_handle O/R#7 O/R#8 "$pj" "" enforce 2>/dev/null
+! grep -q 'jit\|^req ' "$w/c.log" && ok "conflict JIT: a pull request that is not listed waits" || bad "conflict JIT unlisted: $(cat "$w/c.log")"
+: > "$w/c.log"; CONFLICT_JIT_TOKEN=1 CONFLICT_JIT_PRS="O/R#8" conflict_handle O/R#7 O/R#8 "$pj" "" enforce 2>/dev/null
+grep -q 'jit O/R 8 {"expected_head_sha":"abcdef0123456789"}' "$w/c.log" && ! grep -q '^req ' "$w/c.log" && grep -q 'abcdef0123456789 0 merged' "$w/c.log" \
+  && ok "conflict JIT: a listed pull request is updated with the JIT token, not the reconcile token" || bad "conflict JIT: $(cat "$w/c.log")"
+unset -f conflict_jit_call; source "$repo_root/agents/reconcile/conflict.sh"
+mkdir -p "$w/jbin"; printf '#!/bin/sh\necho "args: $*" >> "%s/jit.log"; echo "{}" > /dev/null\nfor a in "$@"; do [ "$a" = -w ] && printf 200; done\nexit 0\n' "$w" > "$w/jbin/curl"; chmod +x "$w/jbin/curl"
+printf '#!/bin/sh\necho "env: $GH_APP_TOKEN_STRICT $GH_APP_TOKEN_REPOSITORIES $GH_APP_TOKEN_PERMISSIONS" >> "%s/jit.log"; echo jittoken\n' "$w" > "$w/jit-token.sh"
+: > "$w/jit.log"; : > "$STATE/ub.headers"
+code="$(PATH="$w/jbin:$PATH" GH_TOKEN_SCRIPT="$w/jit-token.sh" conflict_jit_call O/R 8 '{"expected_head_sha":"x"}' "$STATE/ub.json")"
+[ "$code" = 200 ] && grep -q 'env: 1 R contents=write,pull_requests=write,metadata=read' "$w/jit.log" && grep -q 'Bearer jittoken.*update-branch' "$w/jit.log" \
+  && grep -q 'DELETE.*installation/token' "$w/jit.log" && ok "conflict JIT: minted strict for one repository, used once, revoked" || bad "conflict JIT call: $code $(cat "$w/jit.log")"
 unset -f gapi_req tl_write input_template_run; source "$repo_root/agents/reconcile/input.sh"; source "$repo_root/agents/reconcile/mirror.sh"
 
 # ------------------------------------------------------------------------------------------- sync.sh (#62, board)
