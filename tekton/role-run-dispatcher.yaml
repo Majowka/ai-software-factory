@@ -14,7 +14,8 @@ rules:
       - create
       - patch
       - delete
-  # One Lease per task (task-<repo>-<nr>, agents/reconcile/task-lease.sh): who works on it, its resume count
+  # One Lease per task (task-<repo>-<nr>, agents/reconcile/task-lease.sh): who works on it, its resume count;
+  # reconcile-heartbeat (merge patch every tick); llm-block-* (read)
   - apiGroups:
       - coordination.k8s.io
     resources:
@@ -24,6 +25,7 @@ rules:
       - get
       - create
       - update
+      - patch
       - delete
   # Resume after a transient failure: the result `resume` of the report-failure TaskRuns
   - apiGroups:

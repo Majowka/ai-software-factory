@@ -784,9 +784,20 @@ first round. The Lease also counts the task's automatic resumes (annotation `ai-
 `RUN_RESUME_MAX` (2) over all its runs, each resumed run counted once (annotation `ai-factory/resumed-runs`) and taken
 back when it could not be created. A Lease without a holder and without runs is deleted after a day
 (`TASK_LEASE_IDLE_SECONDS`), and its resume count starts over. A started run gets label `ai-factory/task` (the Lease
-name) and annotation `ai-factory/task` (`<repo>#<nr>`). `LEASE_MODE=observe` (the default for now) takes and counts the
+name) and annotation `ai-factory/task` (`<repo>#<nr>`). The switch `lease` (see below; `observe` for now) in `observe` takes and counts the
 Leases but starts runs by the old rule (one `pr-comment-agent` run per pull request) and only logs a resume over the
 budget; `enforce` applies both.
+
+**Switches, heartbeat, write budget.** ConfigMap `reconcile-mode` (`agents/reconcile/reconcile-mode.yaml`, mounted
+into both containers, read on every tick, so a change needs no restart) has one switch per feature of the task
+reconciler: `cancel` (stop runs of closed tasks, default `enforce`), `lease` (one run per task, `observe`), `mirror`,
+`input`, `sync`, `wake` (later steps, `off`). Each is `off`, `observe` (logs the decision of `enforce`, writes nothing) or
+`enforce`; rollback of a step = its switch to `off`. Every tick `reconcile` updates Lease `reconcile-heartbeat`:
+`ai-factory/last-tick`, `last-ok` (the last complete tick), `rate-remaining`, `writes-last-hour`, `tick-seconds` and
+the switches. Every GitHub write of the reconciler goes through one budget (`agents/reconcile/gh-budget.sh`, counter on
+the shared volume): 300 an hour (of 400 for the factory; 100 stay for the agents' own writes, which it cannot see) and
+70 a minute, 1 s apart, none while GitHub asked to wait (403 / 429, `Retry-After`) or while fewer than 500 rate limit
+points remain.
 
 **Used-up usage limits.** A run starts (and takes its task) only when its engines can work: while the default engine is
 blocked (Lease `llm-block-<engine>`, see below) its tasks run on `LLM_QUOTA_FALLBACK`, so at most `LLM_SLOTS_<FALLBACK>`

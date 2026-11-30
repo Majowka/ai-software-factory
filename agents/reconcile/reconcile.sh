@@ -38,6 +38,13 @@ ALIVE_FILE="${ALIVE_FILE:-/shared/reconcile-alive}"
 # "<repo>#<pr> <repo>#<issue>": the task of each pull request with a run (read by the dispatcher)
 TASK_OF_FILE="${TASK_OF_FILE:-/shared/task-of.txt}"
 mkdir -p "$STATE/cache"
+BACKOFF_FILE="${BACKOFF_FILE:-$STATE/backoff}"
+BUDGET_FILE="${BUDGET_FILE:-/shared/gh-writes.log}"
+HEARTBEAT_LEASE="${HEARTBEAT_LEASE:-reconcile-heartbeat}"
+RDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# mode NAME (live switches, ConfigMap reconcile-mode); budget_take / budget_note / budget_count (GitHub write budget)
+source "$RDIR/mode.sh"
+source "$RDIR/gh-budget.sh"
 
 sa="${SA_DIR:-/var/run/secrets/kubernetes.io/serviceaccount}"
 k8s="https://${KUBERNETES_SERVICE_HOST:-kubernetes.default.svc}:${KUBERNETES_SERVICE_PORT:-443}"
@@ -58,10 +65,13 @@ gh_token() {
 # gapi_get PATH ETAG OUTFILE HEADERFILE: conditional GET (an unchanged answer is a 304, free); prints the HTTP code
 gapi_get() {
   [ -n "$token" ] || { echo 000; return; }
+  local code
   : > "$4"
-  curl -sS --connect-timeout 10 --max-time 30 -H "Authorization: Bearer ${token}" -H 'Accept: application/vnd.github+json' \
+  code="$(curl -sS --connect-timeout 10 --max-time 30 -H "Authorization: Bearer ${token}" -H 'Accept: application/vnd.github+json' \
     ${2:+-H "If-None-Match: $2"} -D "$4" -o "$3" -w '%{http_code}' \
-    "${GITHUB_API:-https://api.github.com}/$1" 2>/dev/null || echo 000
+    "${GITHUB_API:-https://api.github.com}/$1" 2>/dev/null || echo 000)"
+  budget_note "$4"
+  echo "$code"
 }
 # header FILE NAME: the value of a response header
 header() { tr -d '\r' < "$1" | awk -v n="$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')" -F': *' 'tolower($1) == n { v = $2 } END { print v }'; }
@@ -74,7 +84,7 @@ backoff() {
     [ -n "$reset" ] && wait=$(( reset - $(date +%s) ))
   fi
   [ "${wait:-0}" -ge 60 ] 2>/dev/null || wait=60
-  echo $(( $(date +%s) + wait )) > "$STATE/backoff"
+  echo $(( $(date +%s) + wait )) > "$BACKOFF_FILE"
   echo "GitHub refused (rate limit or abuse protection): next GitHub call in ${wait}s" >&2
 }
 
@@ -181,9 +191,9 @@ pr_task() {
 
 # reconcile_tick: one round. Writes CLOSED_FILE and TASK_OF_FILE and stops the runs of closed tasks.
 reconcile_tick() {
-  local now key st closed_at name pending cancelling code task
-  now="$(date +%s)"
-  if [ "$(cat "$STATE/backoff" 2>/dev/null || echo 0)" -gt "$now" ]; then return 1; fi
+  local now key st closed_at name pending cancelling code task cancel
+  now="$(date +%s)"; cancel="$(mode cancel)"
+  if [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$now" ]; then return 1; fi
   list_runs "$STATE/runs.jsonl" || return 1
   gh_token || { echo "could not mint a GitHub token" >&2; return 1; }
   touch "$CLOSED_FILE" "$TASK_OF_FILE"
@@ -192,7 +202,7 @@ reconcile_tick() {
     [ -n "$key" ] || continue
     st="$(task_state "$key")"
     # Refused by GitHub: stop here, keep the files as they were
-    [ -s "$STATE/backoff" ] && [ "$(cat "$STATE/backoff")" -gt "$(date +%s)" ] && return 1
+    [ -s "$BACKOFF_FILE" ] && [ "$(cat "$BACKOFF_FILE")" -gt "$(date +%s)" ] && return 1
     if [ -z "$st" ]; then
       # Error: the task becomes "unknown", also when it was closed before (it may have been reopened): the dispatcher
       # starts and resumes none of its runs until GitHub answers again
@@ -203,7 +213,7 @@ reconcile_tick() {
     # A pull request belongs to the task of its issue (one run per task at a time, run-dispatcher)
     if [ "$(sed -n 3p "$STATE/cache/$(printf '%s' "$key" | tr '/#' '__')" 2>/dev/null)" = pr ]; then
       task="$(pr_task "$key")"
-      [ -s "$STATE/backoff" ] && [ "$(cat "$STATE/backoff")" -gt "$(date +%s)" ] && return 1
+      [ -s "$BACKOFF_FILE" ] && [ "$(cat "$BACKOFF_FILE")" -gt "$(date +%s)" ] && return 1
       if [ -n "$task" ]; then echo "${key} ${task}" >> "$STATE/taskof.new"
       else awk -v k="$key" '$1 == k' "$TASK_OF_FILE" >> "$STATE/taskof.new"; fi
     fi
@@ -215,6 +225,11 @@ reconcile_tick() {
       'select(.key == $k and .done == null and .requested <= $c) | "\(.name) \(.pending) \(.cancelling) \(.rv)"' "$STATE/runs.jsonl" \
       | while read -r name pending cancelling rv; do
         [ "$cancelling" = true ] && continue
+        [ "$cancel" = off ] && continue
+        if [ "$cancel" = observe ]; then
+          echo "$(date -u +%FT%TZ) observe: would $([ "$pending" = true ] && echo delete || echo cancel) ${name}: ${key} was closed at ${closed_at}"
+          continue
+        fi
         if [ "$pending" = true ]; then
           # Only if it is still the waiting run that was listed: started by the dispatcher in the meantime, it changed
           # (409) and is cancelled in the next round instead
@@ -250,6 +265,27 @@ reconcile_tick() {
   done
 }
 
+# heartbeat OK TICK_SECONDS: Lease HEARTBEAT_LEASE with the last tick, the last complete one (OK = 0), the remaining
+# GitHub rate limit, the writes of the last hour, the tick's duration and the switches (read by monitoring)
+heartbeat() {
+  local ok="$1" secs="$2" t patch code m modes=""
+  t="$(date -u +%FT%TZ)"
+  for m in cancel lease mirror input sync wake; do modes="${modes}${m}=$(mode "$m") "; done
+  patch="$(jq -cn --arg t "$t" --arg ok "$([ "$ok" = 0 ] && echo "$t" || echo "")" --arg rem "$(awk '{ print $1 }' "$BUDGET_REMAINING_FILE" 2>/dev/null)" \
+    --arg w "$(budget_count 3600)" --arg s "$secs" --arg m "${modes% }" '
+    {metadata: {labels: {"ai-factory/heartbeat": "true"}, annotations: ({"ai-factory/last-tick": $t, "ai-factory/rate-remaining": $rem,
+      "ai-factory/writes-last-hour": $w, "ai-factory/tick-seconds": $s, "ai-factory/modes": $m}
+      + (if $ok != "" then {"ai-factory/last-ok": $ok} else {} end))},
+     spec: {holderIdentity: "reconcile", renewTime: ($t | sub("Z$"; ".000000Z"))}}')"
+  code="$(kapi PATCH "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases/${HEARTBEAT_LEASE}" "$STATE/hb.json" \
+    -H 'Content-Type: application/merge-patch+json' --data "$patch")"
+  if [ "$code" = 404 ]; then
+    code="$(kapi POST "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases" "$STATE/hb.json" -H 'Content-Type: application/json' \
+      --data "$(jq -c --arg n "$HEARTBEAT_LEASE" '. + {apiVersion: "coordination.k8s.io/v1", kind: "Lease"} | .metadata.name = $n' <<<"$patch")")"
+  fi
+  case "$code" in 200|201) ;; *) echo "could not write the heartbeat Lease (HTTP ${code})" >&2 ;; esac
+}
+
 ns="${NAMESPACE:-$(cat "$sa/namespace" 2>/dev/null)}"
 [ -z "${RECONCILE_LIB:-}" ] || return 0
 
@@ -261,7 +297,9 @@ while :; do
   if [ "$(cat "$DIR"/*.sh 2>/dev/null | sha256sum)" != "$self" ]; then
     echo "$(date -u +%FT%TZ) configuration changed, restarting"; exec bash "$DIR/reconcile.sh"
   fi
-  reconcile_tick
+  start="$(date +%s)"
+  reconcile_tick; rc=$?
   date +%s > "$ALIVE_FILE"
+  heartbeat "$rc" $(( $(date +%s) - start ))
   sleep "$RECONCILE_SECONDS"
 done

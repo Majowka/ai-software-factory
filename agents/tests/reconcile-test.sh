@@ -238,11 +238,12 @@ n=0
 sleep() { n=$((n + 1)); [ "$n" -le 1 ] || exit 0; }
 EOF
 mkdir -p "$w/sa"; : > "$w/sa/token"
-dispatch() { # OK_FILE content, LEASE_MODE
+dispatch() { # OK_FILE content, switch lease, switch cancel
   echo "$1" > "$w/d/ok"; : > "$w/d/calls.log"; rm -f "$w/d/tmp/"*
+  mkdir -p "$w/d/mode"; echo "${2:-enforce}" > "$w/d/mode/lease"; echo "${3:-enforce}" > "$w/d/mode/cancel"
   ( export D="$w/d" MAX_ACTIVE=20 POLL_SECONDS=0 RESUME_EVERY=1 NAMESPACE=ai-factory CLOSED_FILE="$w/d/closed.txt" OK_FILE="$w/d/ok" \
       TASK_OF_FILE="$w/d/task-of.txt" TASK_LEASE_SH="$repo_root/agents/reconcile/task-lease.sh" TL_DIR="$w/d/tl" \
-      LEASE_MODE="${2:-enforce}" ROUTING_ENV="$w/d/routing.env"
+      MODE_DIR="$w/d/mode" MODE_SH="$repo_root/agents/reconcile/mode.sh" ROUTING_ENV="$w/d/routing.env"
     cd "$w/d" && bash -c "source '$w/d/stub.sh'; $(sed "s#/tmp/#$w/d/tmp/#g; s#/var/run/secrets/kubernetes.io/serviceaccount#$w/sa#" "$w/dispatch.sh")" > "$w/d/out.log" 2>&1 ) || true
 }
 printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=claude\nLLM_SLOTS_CLAUDE=3\n' > "$w/d/routing.env"
@@ -316,7 +317,7 @@ dispatch "$(date +%s)"
 grep -q " started " "$w/d/out.log" && bad "runs started with no usable engine" || ok "llm: no usable engine, nothing starts (the runs wait)"
 printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=claude\nLLM_SLOTS_CLAUDE=3\n' > "$w/d/routing.env"
 
-# LEASE_MODE=observe: Leases taken, but runs start by the old rule and resumes are not refused
+# Switch lease observe: Leases taken, but runs start by the old rule and resumes are not refused
 reset_leases
 dispatch "$(date +%s)" observe
 started issue-agent-run-v && started issue-comment-agent-run-w && grep -q "observe: task o/r#20 is held, issue-comment-agent-run-w starts anyway" "$w/d/out.log" \
@@ -347,5 +348,58 @@ reset_leases
 [ "$(cat "$w/d/take.txt")" = "0 0 1 1 1 a-resume1 2" ] \
   && ok "lease: a resume is counted once per run, the budget refuses (1), an API error is told apart (2), a failed resume is given back" \
   || bad "resume take/give: $(cat "$w/d/take.txt")"
+
+# Switch lease off: no Lease call at all, the old rule
+reset_leases; : > "$w/d/calls.log"
+dispatch "$(date +%s)" off
+grep -q "/leases/task-\|POST .*/leases$" "$w/d/calls.log" && bad "lease off still writes Leases" || ok "lease off: no task Lease is read or written"
+started issue-comment-agent-run-w && ok "lease off: runs start by the old rule" || bad "lease off: run w not started"
+# Switch cancel: observe logs and starts, off ignores closed tasks
+reset_leases
+dispatch "$(date +%s)" enforce observe
+started issue-agent-run-p && grep -q "observe: would keep issue-agent-run-p waiting" "$w/d/out.log" \
+  && ok "cancel observe: the run of a closed task starts, the decision is logged" || bad "cancel observe: $(grep run-p "$w/d/out.log")"
+reset_leases
+dispatch "$(date +%s)" enforce off
+started issue-agent-run-dd && ! grep -q "would keep" "$w/d/out.log" && ok "cancel off: closed and unknown tasks are ignored, nothing logged" \
+  || bad "cancel off: $(grep -E 'run-dd|would keep' "$w/d/out.log")"
+
+# ------------------------------------------------------------------------------------------------- mode.sh, budget
+source "$repo_root/agents/reconcile/mode.sh"
+MODE_DIR="$w/m"; mkdir -p "$MODE_DIR"
+[ "$(mode cancel)" = enforce ] && [ "$(mode lease)" = observe ] && [ "$(mode mirror)" = off ] && ok "mode: defaults without the ConfigMap" || bad "mode defaults"
+printf ' observe\n' > "$MODE_DIR/mirror"; echo bogus > "$MODE_DIR/cancel"
+[ "$(mode mirror)" = observe ] && [ "$(mode cancel)" = enforce ] && ok "mode: a value is read on every call, a wrong one means the default" || bad "mode values"
+# reconcile with cancel observe: nothing deleted or cancelled, the decision logged
+echo observe > "$MODE_DIR/cancel"; rm -rf "$STATE_DIR"/cache/*; : > "$w/k8s.log"
+kapi() { echo "$1 $2 $*" >> "$w/k8s.log"; case "$1" in GET) cp "$w/runs.json" "$3"; echo 200 ;; *) echo '{}' > "$3"; echo 200 ;; esac; }
+gh_state[1]="closed $T2"; gh_state[2]="closed $T2"; gh_state[5]="closed $T2"
+out="$(reconcile_tick 2>/dev/null)"
+grep -q "^DELETE\|^PATCH" "$w/k8s.log" && bad "cancel observe wrote: $(cat "$w/k8s.log")" \
+  || { echo "$out" | grep -q "observe: would delete issue-agent-run-a: o/r#1" && echo "$out" | grep -q "observe: would cancel issue-agent-run-b" \
+    && ok "cancel observe: the same decisions are logged, nothing is deleted or cancelled"; } || bad "cancel observe log: $out"
+rm -f "$MODE_DIR/cancel"
+
+BUDGET_FILE="$w/b/writes.log" BUDGET_REMAINING_FILE="$w/b/remaining" BACKOFF_FILE="$w/b/backoff" GH_WRITE_BUDGET=5 GH_WRITE_PER_MIN=3
+mkdir -p "$w/b"; source "$repo_root/agents/reconcile/gh-budget.sh"
+budget_take 2 && budget_take 1 && ! budget_take 1 && [[ "$BUDGET_WHY" == *"last minute"* ]] && ok "budget: at most GH_WRITE_PER_MIN writes a minute" || bad "budget per minute: $BUDGET_WHY"
+for i in 1 2; do echo $(( $(date +%s) - 120 )) >> "$BUDGET_FILE"; done
+! budget_take 1 && [[ "$BUDGET_WHY" == *"last hour"* ]] && ok "budget: at most GH_WRITE_BUDGET writes an hour" || bad "budget per hour: $BUDGET_WHY"
+: > "$BUDGET_FILE"; echo $(( $(date +%s) + 60 )) > "$BACKOFF_FILE"
+! budget_take 1 && [[ "$BUDGET_WHY" == *"asked to wait"* ]] && ok "budget: no write while GitHub asks to wait (Retry-After)" || bad "budget backoff: $BUDGET_WHY"
+rm -f "$BACKOFF_FILE"; printf 'HTTP/2 200\r\nX-RateLimit-Remaining: 120\r\n\r\n' > "$w/b/h"; budget_note "$w/b/h"
+! budget_take 1 && [[ "$BUDGET_WHY" == *"remaining 120"* ]] && ok "budget: no write when the rate limit is nearly used up" || bad "budget remaining: $BUDGET_WHY"
+printf 'HTTP/2 200\r\nX-RateLimit-Remaining: 4000\r\n\r\n' > "$w/b/h"; budget_note "$w/b/h"
+budget_take 1 && [ "$(budget_count 3600)" = 1 ] && ok "budget: a write is counted" || bad "budget count: $(budget_count 3600)"
+
+# Heartbeat Lease: merge patch, created on 404
+: > "$w/k8s.log"; hb=404
+kapi() { echo "$1 $2 ${*: -1}" >> "$w/k8s.log"; echo '{}' > "$3"; if [ "$1" = PATCH ]; then echo "$hb"; else echo 201; fi; }
+heartbeat 0 7
+grep -q "^PATCH .*/leases/reconcile-heartbeat" "$w/k8s.log" && grep -q '^POST .*/leases .*"name":"reconcile-heartbeat"' "$w/k8s.log" \
+  && grep -q '"ai-factory/tick-seconds":"7"' "$w/k8s.log" && grep -q '"ai-factory/last-ok"' "$w/k8s.log" && grep -q 'mirror=observe' "$w/k8s.log" \
+  && ok "heartbeat: Lease with last-ok, tick time and switches, created when missing" || bad "heartbeat: $(cat "$w/k8s.log")"
+: > "$w/k8s.log"; hb=200; heartbeat 1 3
+grep -q '"ai-factory/last-ok"' "$w/k8s.log" && bad "failed tick moved last-ok" || ok "heartbeat: a failed tick keeps the last good time"
 
 exit "$fail"
