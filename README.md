@@ -268,6 +268,7 @@ kubectl create secret generic github-app -n agents \
 kubectl create secret generic github-webhook-secret -n agents --from-literal=secret=<WEBHOOK_SECRET>
 kubectl create secret generic opencode-go -n agents --from-literal=api-key=<OPENCODE_GO_API_KEY>
 kubectl create secret generic claude-code-oauth -n agents --from-literal=token=<CLAUDE_CODE_OAUTH_TOKEN>
+kubectl create secret generic antigravity-auth -n agents --from-literal=auth.tgz.b64="$(tar czf - -C ~ --exclude=conversations --exclude=brain --exclude=log --exclude=cache --exclude=annotations .gemini/antigravity-cli | base64 -w0)"
 ```
 
 Create the model secret of every engine you route tasks to; the keys are optional in the pods, so an
@@ -280,6 +281,13 @@ engine without its secret only fails when a task is actually sent to it.
   Enterprise); it is not stored anywhere else. The token shares the usage limits of that subscription,
   so parallel agent runs count against your own Claude usage. For heavy use an API key
   (`ANTHROPIC_API_KEY`) is the alternative. Put a reminder in your calendar before the token expires.
+- **agy login (optional, last resort)**: on a Linux machine (WSL works) install Antigravity CLI
+  (`curl -fsSL https://antigravity.google/cli/install.sh | bash`), run `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true agy`
+  and sign in with the Google account of your Google AI Pro plan. The login is then a file under
+  `~/.gemini/antigravity-cli`, which the command above packs into the secret `antigravity-auth` (without
+  conversations and logs). On Windows and macOS agy keeps the login in the system keyring, which cannot be copied.
+  agy uses the Antigravity quota of that account (refreshed every 5 hours within a weekly limit, shared with
+  your own Antigravity use); using it from a server may break Google's terms, so it is off unless you set it up.
 
 **Private images.** If the agent image or the skills artifact is private, create a pull secret and
 attach it to the `pipeline` service account:
@@ -366,6 +374,7 @@ mounted at `/config`:
 | `agent-home.sh` | Installs the fetched skills for both engines. |
 | `opencode.json` | OpenCode permissions and the OpenCode Go provider (key from `OPENCODE_API_KEY`). |
 | `claude-settings.json` | Claude Code permissions, the same rules as `opencode.json`. |
+| `agy-settings.json` | agy permissions: commands and files allowed, `git commit`, `git push`, `gh`, web, browser and MCP denied. |
 | `gh-app-token.sh` | Mints a GitHub App installation token (valid 1h). |
 | `ci-failures.sh` | Failed checks of a commit with their log tails, as Markdown (section 6.10). |
 | `requirements-lib.sh` | Helpers of the requirements scan and the requirements agent. |
@@ -799,6 +808,13 @@ after `LLM_QUOTA_PROBE_SECONDS` (3600). `run-dispatcher` keeps the same Lease fr
 (`GET https://opencode.ai/zen/go/v1/usage`, no model call, every `USAGE_POLL_SECONDS` = 300, key from the Secret
 `opencode-go`): closed until the latest `resetsAt` when a window is not `ok`, open again when all are, so no task has to
 hit the limit first. To lift the block by hand: `kubectl delete lease llm-block-opencode -n <namespace>`.
+
+**Last resort: agy.** With `LLM_LAST_RESORT=agy` (and the secret `antigravity-auth`), a task that neither OpenCode nor
+Claude Code could take because of a usage limit runs once more with agy, one task at a time (`LLM_SLOTS_AGY`, 1).
+A used-up Antigravity quota ("You have exhausted your quota on this model") closes Lease `llm-block-agy` until the reset
+time in the message, or for `LLM_QUOTA_PROBE_SECONDS`. Every agy task logs one line `agy: status …, N turns, T s, usage
+{…}` and its tokens go to `agent-tasks.jsonl`, so the real capacity of the plan can be read from there. Empty
+`LLM_LAST_RESORT` turns it off.
 
 **Auto-resume.** A run of `issue-agent`, `issue-comment-agent` or `pr-comment-agent` (`RUN_RESUME_PIPELINES`) that
 failed on a cause that may pass is started again from the beginning, at most `RUN_RESUME_MAX` (2) times per request,
