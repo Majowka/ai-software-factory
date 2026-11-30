@@ -302,7 +302,7 @@ spec:
               value: >-
                 body.action in ['opened', 'ready_for_review', 'synchronize'] && body.pull_request.state == 'open'
                 && !body.pull_request.draft && body.pull_request.user.type == 'User'
-                && body.pull_request.head.repo.id == body.pull_request.base.repo.id
+                && body.pull_request.head.repo != null && body.pull_request.head.repo.id == body.pull_request.base.repo.id
                 && body.pull_request.base.ref == body.repository.default_branch
             - name: overlays
               value:

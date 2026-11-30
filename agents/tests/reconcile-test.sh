@@ -1006,4 +1006,12 @@ grep -q '"ai-factory/task-lease": "true"' "$repo_root/agents/reconcile/task-leas
   [[ "$e1" == *"HTTP 404"* ]] && [ -z "$e2" ] && [[ "$e3" == *"HTTP 404"* ]] ) \
   && ok "mirror: a 404 is logged once in 6 hours" || bad "mirror 404 noise"
 
+# --- runs of mode observe (automatic review) are invisible to reconcile ---
+obs_items='{"items":[
+ {"metadata":{"name":"r-obs","creationTimestamp":"2026-11-30T10:00:00Z"},"spec":{"pipelineRef":{"name":"pr-review-agent"},"params":[{"name":"repo-full-name","value":"o/r"},{"name":"pr-number","value":"7"},{"name":"mode","value":"observe"}]}},
+ {"metadata":{"name":"r-cmt","creationTimestamp":"2026-11-30T10:00:00Z"},"spec":{"pipelineRef":{"name":"pr-review-agent"},"params":[{"name":"repo-full-name","value":"o/r"},{"name":"pr-number","value":"7"},{"name":"mode","value":"comment"}]}}]}'
+obs_jq="$(sed -n "/^reduce_runs='/,/^  *done: .status.completionTime/p" "$repo_root/agents/reconcile/reconcile.sh" | sed "1s/^reduce_runs='//; \$s/'\$//")"
+[ -n "$obs_jq" ] && [ "$(jq -c "$obs_jq | .name" <<<"$obs_items" 2>/dev/null | tr -d '\n')" = '"r-cmt"' ] \
+  && ok "reconcile: a run of mode observe is not listed (no label, card, resume or outcome from it)" || bad "observe run listed: $(jq -c "$obs_jq | .name" <<<"$obs_items" 2>&1 | head -3)"
+
 exit "$fail"

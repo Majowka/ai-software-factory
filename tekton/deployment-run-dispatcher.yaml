@@ -171,7 +171,7 @@ spec:
                   requested: (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp),
                   pending: (.spec.status == "PipelineRunPending"), done: (.status.completionTime != null),
                   not_before: ((.metadata.annotations["ai-factory/not-before"] // "") | fromdateiso8601? // 0),
-                  key: (if ($p["repo-full-name"] // "") != "" and (($p.issue // $p["pr-number"] // "") != "")
+                  key: (if ($p.mode // "") != "observe" and ($p["repo-full-name"] // "") != "" and (($p.issue // $p["pr-number"] // "") != "")
                     then "\($p["repo-full-name"])#\($p.issue // $p["pr-number"])" else null end),
                   prrun: (($p["pr-number"] // "") != ""),
                   pr: (if .spec.pipelineRef.name == "pr-comment-agent" and ($p["pr-number"] // "") != ""

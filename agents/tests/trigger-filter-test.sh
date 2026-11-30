@@ -54,7 +54,7 @@ if t:
             __getattr__ = dict.get
         body = D(action=action, repository=D(default_branch=default), pull_request=D(state=state, draft=draft, user=D(type=utype),
                  head=D(repo=D(id=head_repo)), base=D(repo=D(id=base_repo), ref=base_ref)))
-        py = flt.replace("&&", " and ").replace("!body", "not body").replace("true", "True")
+        py = flt.replace("&&", " and ").replace("!body", "not body").replace("!= null", "is not None").replace("true", "True")
         return bool(eval(py, {"body": body}))
     check("pr-auto-review: opened, ready_for_review and synchronize of a person's PR in the same repo match", all(ev(a) for a in ("opened", "ready_for_review", "synchronize")))
     check("pr-auto-review: other actions do not match", not any(ev(a) for a in ("closed", "edited", "labeled", "reopened", "converted_to_draft")))
@@ -65,7 +65,7 @@ if t:
 bind = yaml.safe_load(open(os.path.join(root, "tekton/triggerbinding-pr-auto-review.yaml")))
 bp = {p["name"]: p["value"] for p in bind["spec"]["params"]}
 check("pr-auto-review: mode observe, author is the PR author, run named after the head commit", bp["mode"] == "observe"
-      and bp["comment-author"] == "$(body.pull_request.user.login)" and bp["comment-id"] == "obs-$(body.pull_request.number)-$(extensions.head_short)")
+      and bp["comment-author"] == "$(body.pull_request.user.login)" and bp["comment-id"] == "obs-$(body.repository.id)-$(body.pull_request.number)-$(extensions.head_short)")
 check("pr-auto-review: binding is in the kustomization", "triggerbinding-pr-auto-review.yaml" in open(os.path.join(root, "tekton/kustomization.yaml")).read())
 cm = yaml.safe_load(open(os.path.join(root, "agents/configmap-agent-config.yaml")))["data"]["review.env"]
 check("pr-auto-review: REVIEW_AUTO_REPOS is empty by default", 'REVIEW_AUTO_REPOS=""' in cm)

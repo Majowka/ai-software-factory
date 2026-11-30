@@ -5,7 +5,8 @@ metadata:
   namespace: agents
 spec:
   description: >-
-    Technical review of any open pull request, started by an `@ai review` comment. Read-only: the agent reads the diff
+    Technical review of any open pull request, started by an `@ai review` comment (mode observe: started by the trigger
+    pr-auto-review for a person's pull request in REVIEW_AUTO_REPOS; the review only logs its verdict, nothing is posted). Read-only: the agent reads the diff
     and the repository with the code-review skill; the pipeline posts one PR review with inline comments on the diff,
     requesting changes when there is a blocker (approve only where agent-config review.env allows it, off by default).
     Nothing is committed or pushed. Mode auto: the independent review before auto-merge, started by issue-agent and
@@ -187,6 +188,7 @@ spec:
               fi
 
               skip() { echo "$1"; touch /workspace/skip; exit 0; }
+              case "$REVIEW_MODE" in comment|auto|observe) ;; *) echo "Unknown review mode '${REVIEW_MODE}'"; exit 1 ;; esac
 
               # Head commit from the API (not from what the branch name or an earlier file says): 40 hex characters
               API="$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}")"
@@ -211,6 +213,7 @@ spec:
                 # open non-draft pull requests of a person from the same repository into its default branch. The webhook relay
                 # filters the same way; this is the check of the pinned configuration, which the relay variable cannot replace.
                 AUTO_REPOS="$([ -f /config/review.env ] && { set -a; . /config/review.env; printf '%s' "${REVIEW_AUTO_REPOS:-}"; } || true)"
+                AUTO_REPOS="${AUTO_REPOS//,/ }"
                 printf ' %s ' $AUTO_REPOS | grep -qiF " ${REPO_FULL_NAME} " || skip "${REPO_FULL_NAME} is not in REVIEW_AUTO_REPOS; no automatic review"
                 if [ "$IS_DRAFT" = true ]; then skip "Pull request is a draft; no automatic review"; fi
                 [ "$FORK" = false ] || skip "Pull request from a fork; no automatic review"
@@ -436,6 +439,9 @@ spec:
         - name: engine
           value: $(tasks.prepare.results.engine)
       taskSpec:
+        results:
+          - name: observe
+            description: 'Mode observe: JSON {head, engine, verdict, blockers, majors, findings, class, would}; empty otherwise (read by run-pruner into the run log)'
         params:
           - name: repo-full-name
             type: string
@@ -501,6 +507,8 @@ spec:
                 value: $(params.skip)
               - name: REVIEW_ENGINE_LABEL
                 value: $(params.engine)
+              - name: REVIEW_OBSERVE_OUT
+                value: $(results.observe.path)
               # Own home and work directory in the pod, not in the workspace the agent wrote to (git config, hooks)
               - name: HOME
                 value: /tmp/publish-home
@@ -516,6 +524,7 @@ spec:
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
+              : > "$REVIEW_OBSERVE_OUT"
               if [ "$REVIEW_SKIP" != false ]; then echo "Nothing to do"; exit 0; fi
               case "$REVIEW_ENGINE_LABEL" in opencode|claude) ;; *) echo "Invalid engine parameter"; exit 1 ;; esac
               if ! [[ "$REVIEW_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then echo "Invalid head commit parameter"; exit 1; fi
