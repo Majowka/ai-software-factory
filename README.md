@@ -870,8 +870,12 @@ automatically. Runs of pull requests (fix, ci-fix, conflict) take the free slots
 W pracy, Recenzja, Merge, Done, Potrzebny człowiek (one per `ai:*` label); fields Powód, Etap (the last agent task),
 Silnik (the engines that ran), Wznowienia. The label stays the truth: a transition writes the card's column and Powód in
 the same GraphQL request as the label swap (and puts the issue on the board), and every 5 minutes one full read puts a
-card back in its label's column (re-read first: a card a person moved meanwhile is left alone; Etap and Silnik only when
-they changed and under 70 % of the write budget). A person's card move arrives as a `projects_v2_item` `edited`
+card back in its label's column (re-read first: a card a person moved meanwhile is left alone, and so is a card moved
+in the last `MIRROR_DEBOUNCE` + 60 s or whose task has a person's move the label has not followed yet; Etap and Silnik
+only when they changed and under 70 % of the write budget). Order of work: runs start oldest request first (FIFO by the
+time the run was created), not by a card's position in a column. A task waiting for a free slot is W pracy
+(`ai:working`); W kolejce holds a task only between a person's move and its run, and while its run waits for an
+engine's used-up limit (Powód "czeka na limit do X"). A person's card move arrives as a `projects_v2_item` `edited`
 delivery (Worker `FACTORY_PROJECT_IDS`, EventListener trigger `wake`) and is the same move as the label: Backlog,
 Triage and W kolejce by someone with write on the item's repository, anything else is taken back. Draft issues, bots
 and other projects are ignored. Setup (enforce, once): the title, the eight columns and the fields are created when
