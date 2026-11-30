@@ -4,7 +4,9 @@
 # run-note-<pod>, written by run-note.sh: engine, fallback, what the step is doing, PR link), renders the status of
 # every issue / PR with a run (render.jq) and edits the comment of the factory that carries the marker
 # <!-- ai-factory:run-status -->, or creates it. Only runs whose authorize task succeeded are shown, so a comment of
-# someone without write access gets no answer. The comment ends with the running token total of the issue / PR (usage-total.sh). Nothing is written while a run's status does not change; a finished
+# someone without write access gets no answer. The comment ends with the running token total of the issue / PR
+# (usage-total.sh). Nothing is written while a run's stage and the token total do not change (a running duration alone
+# does not edit the comment: GitHub's content-write limits); a finished
 # run is written once more with its result and then left alone. The script restarts itself when its ConfigMap changes.
 set -uo pipefail
 
@@ -156,7 +158,8 @@ while :; do
     jq -j .body <<<"$t" > "$STATE/body.md"
     # Running token total of the task, kept in the comment itself (usage-total.sh); unreadable comments: try again next round
     usage_total "$key" "$repo" "$number" "$t" || { echo "could not read the comments of ${repo}#${number} for the token total" >&2; continue; }
-    hash="$(sha256sum < "$STATE/body.md")"
+    # Only a change of stage or of the token total (not of a running duration) edits the comment: GitHub's content-write limits
+    hash="$({ jq -c .stage <<<"$t"; grep -F '<!-- ai-factory:usage-total' "$STATE/body.md"; } | sha256sum)"
     if [ "$hash" != "$(cat "$STATE/targets/${key}.hash" 2>/dev/null)" ]; then
       # A new comment only for a run that is still going: a run that ended before this pod saw it gets none
       if upsert "$repo" "$number" "$STATE/body.md" "$active"; then

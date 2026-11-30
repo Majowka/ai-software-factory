@@ -1,0 +1,7 @@
+# Lease guard (#75): only run-dispatcher writes task-* and llm-block-* Leases. Cluster-scoped, Kubernetes 1.30+; added
+# to the deployment separately, after the API check in validatingadmissionpolicy.yaml.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - validatingadmissionpolicy.yaml
+  - validatingadmissionpolicybinding.yaml

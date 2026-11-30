@@ -45,7 +45,8 @@ Ingress (k3s: Traefik) / Route (OpenShift) ──► EventListener (Tekton Trigg
 
 Every pipeline starts with the `authorize` task, which goes on only when the author has `write`,
 `maintain` or `admin` permission on the repository (read through the GitHub App API), or is the GitHub
-App itself (the task issues that the requirements agent creates). The webhook's `author_association`
+App itself (the task issues that the requirements agent creates; such a task issue runs as the person who asked for
+its requirements issue, see 6.9). The webhook's `author_association`
 is not used: it says `NONE` for org members whose membership is private. A rejected run ends there
 without commenting. New issues are skipped when labeled `manual` or `requirements`. Comment and review
 triggers ignore bots. Forks and closed issues or pull requests are skipped, so an issue opened by a
@@ -665,6 +666,13 @@ CronJob requirements-scan (every hour, no AI)
    └─► PipelineRun requirements-agent:  analyze (prepare + agent) ─► create-issues ─► finally report-failure
 ```
 
+- **Who may ask (#76).** An issue form applies `requirements` without any permission, so the scan starts a run only
+  when the person who applied the label last (issue timeline) has `write`; when the bot applied it (triage of a size L
+  issue), the person is the `actor` in the bot's spec-meta comment. Otherwise the issue gets one comment and nothing
+  runs. The run carries the actor (param `actor`, annotation `ai-factory/actor`); `create-issues` checks it again and
+  writes `<!-- ai-factory:actor {"actor": "<login>", "from": "<repo>#<n>"} -->` into every task issue. The `authorize`
+  task of a task issue's runs authorizes that actor instead of the bot; a marker in an issue the bot did not write is
+  ignored.
 - **State** is a comment of the bot on the requirements issue: a table with the status of every task, plus the plan
   (task text and dependencies) in a hidden marker together with a hash of the requirements text. Task issues carry the
   label `req-<number>` and a marker `<!-- requirements:<number>:<task id> -->`.
@@ -784,9 +792,105 @@ first round. The Lease also counts the task's automatic resumes (annotation `ai-
 `RUN_RESUME_MAX` (2) over all its runs, each resumed run counted once (annotation `ai-factory/resumed-runs`) and taken
 back when it could not be created. A Lease without a holder and without runs is deleted after a day
 (`TASK_LEASE_IDLE_SECONDS`), and its resume count starts over. A started run gets label `ai-factory/task` (the Lease
-name) and annotation `ai-factory/task` (`<repo>#<nr>`). `LEASE_MODE=observe` (the default for now) takes and counts the
+name) and annotation `ai-factory/task` (`<repo>#<nr>`). The switch `lease` (see below; `observe` for now) in `observe` takes and counts the
 Leases but starts runs by the old rule (one `pr-comment-agent` run per pull request) and only logs a resume over the
 budget; `enforce` applies both.
+
+**Switches, heartbeat, write budget.** ConfigMap `reconcile-mode` (`agents/reconcile/reconcile-mode.yaml`, mounted
+into both containers, read on every tick, so a change needs no restart) has one switch per feature of the task
+reconciler: `cancel` (stop runs of closed tasks, default `enforce`), `lease` (one run per task, `observe`), `mirror`,
+`input` and `wake` (`observe`), `sync` (`off`). Each is `off`, `observe` (logs the decision of `enforce`, writes nothing) or
+`enforce`; rollback of a step = its switch to `off`. Every tick `reconcile` updates Lease `reconcile-heartbeat`:
+`ai-factory/last-tick`, `last-ok` (the last complete tick), `rate-remaining`, `writes-last-hour`, `tick-seconds` and
+the switches. Every GitHub write of the reconciler goes through one budget (`agents/reconcile/gh-budget.sh`, counter on
+the shared volume): 300 an hour (of 400 for the factory; 100 stay for the agents' own writes, which it cannot see) and
+70 a minute, 1 s apart, none while GitHub asked to wait (403 / 429, `Retry-After`) or while fewer than 500 rate limit
+points remain.
+
+**State labels (mirror).** With the switch `mirror` (`observe` for now) `reconcile` keeps exactly one state label on
+every task's issue and its pull request (`agents/reconcile/mirror.sh`): `ai:working` (a run waits or works, or a resume
+is due), `ai:queued` (a run waits for an engine's used-up limit), `ai:review` (open pull request), `ai:merge`
+(auto-merge on), `ai:done` (closed as completed or merged; not planned / duplicate: "anulowane"), `ai:needs-human`
+(questions, a failure without a resume, a cancelled run, or the pull request closed without a merge; entering it posts
+a new comment with a transition marker and assigns `NEEDS_HUMAN_ASSIGNEE`, and once a day a digest of these tasks goes
+to `NEEDS_HUMAN_DIGEST_ISSUE`). People own `ai:backlog`, `ai:triage` and `ai:queued`: a state a person set (input,
+below) wins until a run of the task is requested after it, and a description changed after `ai:queued` accepted it
+sends the task back to `ai:triage` ("opis zmieniony"). A transition is written only when the wanted label held for 30 s
+(`ai:backlog` and `ai:done` at once), as one GraphQL request with
+all its label mutations, within the write budget, after the intent went to the task Lease and the issue's labels were
+read again; its writes go to `/shared/mirror-echo.log` (for the input step). New tasks are adopted 20 a tick. `observe`
+logs each transition it would write.
+
+**Wake-ups.** Trigger `wake` of the EventListener turns `issues` / `pull_request` events that may change a task
+(closed, reopened, labeled, unlabeled, auto-merge) into a ConfigMap `wake-<delivery id>`
+(TriggerTemplate `wake`, one per signed delivery, only the listener's service account may create them) carrying only the
+delivery id. With the switch `wake` on, `reconcile` checks them every 5 s and reads each delivery from
+the App's webhook deliveries (`/app/hook/deliveries`, App JWT): event, task and actor come from GitHub only, so a forged
+wake-up changes nothing. A wake-up is deleted once GitHub answered for it (no answer: kept and asked again). `enforce` starts the next tick at once; `observe` only logs. Wake-ups older than 10 minutes are
+deleted whatever the switch; the 60 s tick (conditional REST requests) covers anything missed.
+
+**State label as input.** With the switch `input` (`observe` first; needs `wake` on) `reconcile` acts on the `labeled`
+deliveries the wake-ups logged (`agents/reconcile/input.sh`), so the actor is GitHub's, never a ConfigMap's; a change
+seen only by polling starts nothing. People own `ai:backlog`, `ai:triage` and `ai:queued` (and closing):
+- `ai:queued` by someone with write on the task's repository: one waiting `issue-agent` run from TriggerTemplate
+  `new-issue` (the same run a new issue starts, `issue-author` = the actor, annotation `ai-factory/actor`), unless a run of
+  the task waits or works; the title and description hash is recorded as accepted (`ai-factory/accepted-sha`).
+- `ai:triage` by someone with write: one `triage-agent` run (TriggerTemplate `triage`, `event-type` `label`).
+- `ai:backlog` by someone with write: stop at once, no debounce: the task counts as closed at that moment (waiting runs
+  deleted, active ones cancelled, none started or resumed); a run requested later works again.
+- A bot-owned state set by a person is taken off again with a comment "ten stan ustawia fabryka"; someone without write:
+  taken off again with a comment. Bots and the factory's own writes (`/shared/mirror-echo.log`) are ignored.
+The person's state goes to the task Lease (`ai-factory/human`). `observe` logs each decision.
+
+**Why a person must act, conflicts and budgets.** A run that leaves the task to a person says why (record-run
+`needs_human`, the outcome, label `ai:needs-human` with that Powód): CI still red after the ci-fix attempts ("CI"), the
+independent review's blockers after the fix rounds ("bloker recenzji"); a gate check waiting for a person on the open
+pull request (`MIRROR_GATE_CHECKS`, "Maintainer Gate") does the same, and a person turning auto-merge on wins. A factory
+pull request that conflicts with its base (`agents/reconcile/conflict.sh`, none while a gate waits) is first merged by
+GitHub itself (`update-branch`, a merge commit, no LLM); a real conflict gets one `pr-comment-agent` run that merges the
+base with git and resolves it (`CONFLICT_RUNS_MAX` 1 per task), the next one goes to a person ("konflikt"). Each task has
+a budget on its Lease: opus plans (`TASK_MAX_OPUS_PLANS` 3) and Claude seconds (`TASK_MAX_CLAUDE_SECONDS` 7200; per
+repository `TASK_BUDGETS`), counted once per run; over it the task waits for a person ("budżet") and is not resumed
+automatically. Runs of pull requests (fix, ci-fix, conflict) take the free slots before new claims.
+
+**Project board "Fabryka".** With the switch `sync` (`observe` first) `reconcile` keeps the org project
+`SYNC_PROJECT_ID` in step with the state labels (`agents/reconcile/sync.sh`). Columns: Backlog, Triage, W kolejce,
+W pracy, Recenzja, Merge, Done, Potrzebny człowiek (one per `ai:*` label); fields Powód, Etap (the last agent task),
+Silnik (the engines that ran), Wznowienia. The label stays the truth: a transition writes the card's column and Powód in
+the same GraphQL request as the label swap (and puts the issue on the board), and every 5 minutes one full read puts a
+card back in its label's column (re-read first: a card a person moved meanwhile is left alone; Etap and Silnik only when
+they changed and under 70 % of the write budget). A person's card move arrives as a `projects_v2_item` `edited`
+delivery (Worker `FACTORY_PROJECT_IDS`, EventListener trigger `wake`) and is the same move as the label: Backlog,
+Triage and W kolejce by someone with write on the item's repository, anything else is taken back. Draft issues, bots
+and other projects are ignored. Setup (enforce, once): the title, the eight columns and the fields are created when
+missing. Views (board, "Do mnie" = Potrzebny człowiek assigned to me, by repository), the project's base role
+(No access, write only for named people) and auto-archive of Done after 7 days are set by hand: GitHub has no API for
+them.
+
+**Who writes the state Leases.** Task Leases (`task-*`) and used-up limits (`llm-block-*`) are written only by
+run-dispatcher (its `dispatch` and `reconcile` containers, through `task-lease.sh` and the shared `llm-block.sh`); agent
+steps only read `llm-block-*` and report a used-up limit on their run note. `tekton/lease-guard` (a
+ValidatingAdmissionPolicy, Kubernetes 1.30+, deployed separately after `kubectl api-resources
+--api-group=admissionregistration.k8s.io` lists it, and only in the namespace labelled `ai-factory/lease-guard=true`)
+refuses any other service account of the namespace (such as `pipeline`, which keeps its own `llm-slot-*` and
+`run-note-*` Leases). Check on the cluster:
+`kubectl -n <ns> delete lease <a task-* Lease> --dry-run=server --as=system:serviceaccount:<ns>:pipeline` is refused.
+The reconcile container mints a narrower token (`GH_APP_TOKEN_REPOSITORY_IDS` = the factory's repositories,
+`GH_APP_TOKEN_PERMISSIONS` = issues, pull requests, checks read, metadata, organization projects); if GitHub refuses
+that scope, the full token is used and the refusal is logged.
+
+**Claude usage threshold.** The Claude Max subscription is shared with people: when Claude Code warns that the 5-hour
+window is at `CLAUDE_MAX_5H_PCT` (50) % or the week at `CLAUDE_MAX_7D_PCT` (70) % (routing.env), `agent-run.sh` reports
+the engine used up until the reset (`llm-block-claude`), and no task calls Claude before it: its tasks go to OpenCode,
+the run status shows "Claude czeka na limit do <reset>". A run waits for an LLM slot only inside a started run whose
+engines can work (the dispatcher's gate above); the wait for a slot does not count against the engine's timeout.
+
+**Outcomes and reported limits.** `reconcile` writes the outcome of every finished run (status, pull request,
+questions, failure class, resume) to its task's Lease (annotation `ai-factory/outcome`) and then marks the run
+`ai-factory/reconciled`; `run-pruner` deletes a run only after that (or `LOG_GRACE_HOURS` later, reported). Agents do not
+write `llm-block-*`: an agent that hits a used-up usage limit reports it on its run note (`ai-factory/quota-<engine>`,
+`llm_block_set` in `llm-slot.sh`) and `reconcile` writes Lease `llm-block-<engine>` from it within a minute (a reset in
+the past is ignored, one more than 8 days ahead is cut to 8 days); the reporting container remembers the block itself until then.
 
 **Used-up usage limits.** A run starts (and takes its task) only when its engines can work: while the default engine is
 blocked (Lease `llm-block-<engine>`, see below) its tasks run on `LLM_QUOTA_FALLBACK`, so at most `LLM_SLOTS_<FALLBACK>`
@@ -818,8 +922,11 @@ with nothing else moving for `AGENT_RATE_QUIET_SECONDS` (180) stops it as `rate-
 `LLM_SLOTS_CLAUDE`; `none` makes them fail as `quota`). When the message names no reset, one task tries OpenCode again
 after `LLM_QUOTA_PROBE_SECONDS` (3600). `run-dispatcher` keeps the same Lease from OpenCode Go's free usage endpoint
 (`GET https://opencode.ai/zen/go/v1/usage`, no model call, every `USAGE_POLL_SECONDS` = 300, key from the Secret
-`opencode-go`): closed until the latest `resetsAt` when a window is not `ok`, open again when all are, so no task has to
-hit the limit first. To lift the block by hand: `kubectl delete lease llm-block-opencode -n <namespace>`.
+`opencode-go`): closed until the latest `resetsAt` when a window is not `ok`, so no task has to hit the limit first.
+Two controllers write this Lease, both under the `run-dispatcher` account (the dispatcher from the usage endpoint,
+`reconcile` from agents' reports), through one writer (`agents/reconcile/llm-block.sh`): one format, an update at the
+read `resourceVersion`, and a block is never shortened (only a later `until` is written; it ends by itself when `until`
+passes). To lift the block by hand: `kubectl delete lease llm-block-opencode -n <namespace>`.
 
 **Auto-resume.** A run of `issue-agent`, `issue-comment-agent` or `pr-comment-agent` (`RUN_RESUME_PIPELINES`) that
 failed on a cause that may pass is started again from the beginning, at most `RUN_RESUME_MAX` (2) times per request,
@@ -895,8 +1002,8 @@ Two parts, no AI:
 - **The `run-status` Deployment** (`tekton/deployment-run-status.yaml`, script and renderer in the `run-status`
   ConfigMap built from `agents/run-status/`). Every `POLL_SECONDS` (20) it reads the PipelineRuns, TaskRuns and run
   notes, renders the comment of every issue / PR with a run (`render.jq`) and edits the comment of a bot that starts
-  with `<!-- ai-factory:run-status -->`, or creates one. It writes only when the text changes (about once a minute
-  while a run goes on), shows a run only once its `authorize` task succeeded (a comment from someone without write
+  with `<!-- ai-factory:run-status -->`, or creates one. It writes only when a run moves to another stage (a
+  running duration alone edits nothing: GitHub's content-write limits), shows a run only once its `authorize` task succeeded (a comment from someone without write
   access gets no answer), writes a finished run once more with its result, and creates no comment for a run that
   ended before it saw it. Several runs on one issue share the comment: every active run and the newest finished one.
   It deletes the notes of pods that are gone and restarts itself when its ConfigMap changes.

@@ -33,7 +33,7 @@ chmod +x "$w/bin/claude" "$w/bin/opencode"
 run() { # <task>: the line of the run log
   : > "$w/workspace/out/agent-tasks.jsonl"; : > "$w/log"
   (cd "$w/repo" && PATH="$w/bin:$PATH" HOME="$w/home" CLAUDE_CODE_OAUTH_TOKEN=x AGENT_STALL_MINUTES=0 \
-    bash "$w/agent-run.sh" "$1" 60 "$w/log" prompt > /dev/null 2>&1) || true
+    bash "$w/agent-run.sh" "$1" 60 "$w/log" prompt > "$w/run.out" 2>&1) || true
   tail -n 1 "$w/workspace/out/agent-tasks.jsonl"
 }
 mkdir -p "$w/home/.local/share/opencode"; : > "$w/home/.local/share/opencode/opencode.db"
@@ -55,6 +55,35 @@ rm -f "$w/home/.local/share/opencode/opencode.db"
 l="$(run implement)"
 [ "$(jq -c 'has("tok")' <<<"$l")" = false ] || fail "tokens without a database: $l"
 ok "no tokens known: the line has no tok"
+
+# --- Claude usage threshold (CLAUDE_MAX_5H_PCT / CLAUDE_MAX_7D_PCT, stubbed usage reading) ------------------------
+key llm-slot.sh > "$w/config/llm-slot.sh"
+mkdir -p "$w/tmp"; export TMPDIR="$w/tmp"
+printf 'AGENT_ENGINE_DEFAULT=opencode\nAGENT_ENGINE_PLAN=claude\nLLM_RATE_RETRIES=0\nCLAUDE_MAX_5H_PCT=50\nCLAUDE_MAX_7D_PCT=70\n' > "$w/config/routing.env"
+printf '#!/usr/bin/env bash\nif [ "$1" = db ]; then echo "[]"; exit 0; fi\necho "opencode did the work"; head -c 600 /dev/zero | tr "\\0" x\n' > "$w/bin/opencode"
+cat > "$w/bin/claude" <<STUB
+#!/usr/bin/env bash
+touch "$w/claude-called"
+echo '{"type":"result","subtype":"success","is_error":false,"result":"the plan","usage":{"input_tokens":1,"output_tokens":1}}'
+cat "$w/warning" >&2 2>/dev/null
+exit 0
+STUB
+chmod +x "$w/bin/opencode" "$w/bin/claude"
+echo "You've used 65% of your weekly limit · resets Dec 2, 10am" > "$w/warning"
+run plan > /dev/null
+[ ! -s "$w/tmp/llm-block-claude" ] || fail "65% of the week (threshold 70%) blocked Claude"
+echo "⚠ You've used 62% of your session limit · resets 3pm (Europe/Warsaw)" > "$w/warning"
+run plan > /dev/null
+u="$(cat "$w/tmp/llm-block-claude" 2>/dev/null || echo 0)"
+[ "$u" -gt "$(date +%s)" ] && [ "$u" -le $(( $(date +%s) + 86400 )) ] || fail "62% of the 5-hour window did not block Claude until the reset: $u"
+grep -q 'Claude usage: 62% of the 5h window (threshold 50%)' "$w/log" || fail "no usage line: $(cat "$w/log")"
+rm -f "$w/claude-called"
+l="$(run plan)"
+[ ! -e "$w/claude-called" ] || fail "Claude was called above the threshold"
+[ "$(jq -c '.ran' <<<"$l")" = '["claude (usage threshold)","opencode"]' ] || fail "no fallback to OpenCode above the threshold: $l $(cat "$w/run.out" "$w/log")"
+grep -q 'Claude usage threshold reached until' "$w/log" || fail "no reset time in the log: $(cat "$w/log")"
+ok "claude: at 62% of the 5-hour window (threshold 50%) no new Claude call until the reset, the task goes to OpenCode"
+unset TMPDIR
 
 # --- usage-footer.sh --------------------------------------------------------------------------------------------
 key usage-footer.sh | sed "s#/workspace/out#$w/out#g" > "$w/usage-footer.sh"; source "$w/usage-footer.sh"

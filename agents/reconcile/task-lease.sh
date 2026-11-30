@@ -83,12 +83,13 @@ task_release() {
 # task_resume_take KEY MAX SEEN NEW: counts the automatic resume NEW (the name of the resumed run) of the task. SEEN:
 # resumes of the task that exist already (made before its Lease did), the count starts there at least. NEW is kept in
 # annotation ai-factory/resumed-runs, so taking the same resume again counts it once. 0 when counted (or counted
-# before), 1 when the task's MAX resumes are used up, 2 when the Lease could not be read or written.
+# before), 1 when the task's MAX resumes are used up (or the task is over its budget, ai-factory/budget-over), 2 when the Lease could not be read or written.
 task_resume_take() {
   tl_write "$1" '((.metadata.annotations["ai-factory/resumed-runs"] // "") | split(" ") | map(select(. != ""))) as $runs
     | ([((.metadata.annotations["ai-factory/resumes"] // "0") | tonumber? // 0), ($seen | tonumber)] | max) as $n
     | if ($runs | index($new)) != null then .
       elif $n >= ($max | tonumber) then empty
+      elif (.metadata.annotations["ai-factory/budget-over"] // "") == "true" then empty
       else .metadata.annotations["ai-factory/resumes"] = ($n + 1 | tostring)
         | .metadata.annotations["ai-factory/resumed-runs"] = ($runs + [$new] | .[-20:] | join(" ")) end' \
     --arg max "$2" --arg seen "${3:-0}" --arg new "$4"

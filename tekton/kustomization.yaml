@@ -31,6 +31,8 @@ resources:
   - role-run-status.yaml
   - rolebinding-run-dispatcher.yaml
   - rolebinding-run-status.yaml
+  - role-wake-listener.yaml
+  - rolebinding-wake-listener.yaml
   - serviceaccount-run-dispatcher.yaml
   - serviceaccount-run-status.yaml
   - role-llm-slots.yaml
@@ -53,11 +55,13 @@ resources:
   - triggerbinding-pr-review-comment.yaml
   - triggerbinding-pr-review-request.yaml
   - triggerbinding-pr-review.yaml
+  - triggerbinding-wake.yaml
   - triggertemplate-ci-fix.yaml
   - triggertemplate-issue-comment.yaml
   - triggertemplate-new-issue.yaml
   - triggertemplate-pr-comment.yaml
   - triggertemplate-pr-review.yaml
   - triggertemplate-triage.yaml
+  - triggertemplate-wake.yaml
   # Optional cap on parallel runs (4 pods, see the file):
   # - resourcequota-agents.yaml

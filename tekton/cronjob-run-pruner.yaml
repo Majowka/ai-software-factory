@@ -11,6 +11,8 @@
 # except the KEEP_LAST most recently finished runs. Runs that have not finished (no completionTime) are never touched.
 # With the run log on, a run is deleted only once it is in the log, or LOG_GRACE_HOURS after it would have been
 # deleted (the bucket unreachable for that long: the disks win, the run is reported as missing from the log).
+# A run is deleted only once run-dispatcher's reconcile container recorded its outcome (annotation ai-factory/reconciled),
+# or LOG_GRACE_HOURS after it would have been deleted (reconcile down that long: the disks win, the run is reported).
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -139,7 +141,8 @@ spec:
                   total=$((total + $(jq '.items | length' /tmp/page.json)))
                   jq -c '.items[] | select(.status.completionTime != null)
                     | {name: .metadata.name, done: (.status.completionTime | fromdateiso8601),
-                       logged: (.metadata.annotations["ai-factory/run-log"] != null)}' /tmp/page.json >> /tmp/finished.jsonl
+                       logged: (.metadata.annotations["ai-factory/run-log"] != null),
+                       reconciled: (.metadata.annotations["ai-factory/reconciled"] != null)}' /tmp/page.json >> /tmp/finished.jsonl
                   if [ -n "$log_on" ]; then
                     jq -c '.items[] | select(.status.completionTime != null and .metadata.annotations["ai-factory/run-log"] == null)' \
                       /tmp/page.json | while IFS= read -r item; do
@@ -188,12 +191,15 @@ spec:
                   '($just | split("\n")) as $just
                   | sort_by(-.done) | .[$last:][] | select($now - .done > $keep)
                   | (.logged or (.name as $n | $just | index($n) != null)) as $in_log
-                  | if $log_on == "" or $in_log then .name
-                    elif $now - .done > $keep + $grace then "\(.name) unlogged"
+                  | if ($log_on == "" or $in_log) and .reconciled then .name
+                    elif $now - .done > $keep + $grace then (if .reconciled then "\(.name) unlogged" else "\(.name) unreconciled" end)
                     else empty end' /tmp/finished.jsonl > /tmp/old-runs.txt
                 echo "to delete: $(wc -l < /tmp/old-runs.txt)"
                 while read -r run flag; do
-                  [ -n "$flag" ] && echo "run log: $run is not in the run log, deleted after LOG_GRACE_HOURS" >&2
+                  case "$flag" in
+                    unlogged) echo "run log: $run is not in the run log, deleted after LOG_GRACE_HOURS" >&2 ;;
+                    unreconciled) echo "$run: its outcome is not in its task Lease (reconcile down?), deleted after LOG_GRACE_HOURS" >&2 ;;
+                  esac
                   delete "$run"
                 done < /tmp/old-runs.txt
 

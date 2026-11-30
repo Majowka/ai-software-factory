@@ -330,6 +330,8 @@ spec:
                     gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body "<!-- factory:ci-fix-gave-up -->
               CI is still failing after ${ATTEMPTS} automatic fix attempts, so the factory stops trying on this pull request. Comment with a review to give the agent directions." || true
                   fi
+                  # The task waits for a person (record-run -> outcome -> label ai:needs-human, Powód CI)
+                  mkdir -p /workspace/out && echo CI > /workspace/out/needs-human
                   touch /workspace/skip; exit 0
                 fi
                 echo "$((ATTEMPTS + 1))" > /workspace/ci-fix-attempt

@@ -1,0 +1,13 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: wake-listener
+  namespace: agents
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: wake-listener
+subjects:
+  - kind: ServiceAccount
+    name: issue-agent-listener
+    namespace: agents

@@ -5,6 +5,9 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: agents
+resources:
+  # Live switches (mode.sh), edited by hand or in git: not generated, so it has no hash and no restart
+  - reconcile-mode.yaml
 generatorOptions:
   disableNameSuffixHash: true
 configMapGenerator:
@@ -12,3 +15,12 @@ configMapGenerator:
     files:
       - reconcile.sh
       - task-lease.sh
+      - mode.sh
+      - gh-budget.sh
+      - mirror.sh
+      - wake.sh
+      - llm-block.sh
+      - input.sh
+      - sync.sh
+      - conflict.sh
+      - resume.sh

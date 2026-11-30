@@ -7,7 +7,9 @@ spec:
   description: >-
     Lets the pipeline go on only when the author of the issue or comment may write to the repository (permission
     admin, maintain or write, read through the GitHub App), or is the factory's own bot. The CEL filters cannot do
-    this: the webhook's author_association says NONE for org members whose membership is private.
+    this: the webhook's author_association says NONE for org members whose membership is private. An issue the bot
+    created for a requirements issue (req-N, #76) runs as the person who asked for it: its hidden actor marker (only in an
+    issue the bot wrote) names that person, who must have write. Result `actor`: who the run is authorized as.
   params:
     - name: repo-full-name
       type: string
@@ -16,6 +18,13 @@ spec:
     - name: bot-login
       type: string
       default: klaudiuszai[bot]
+    - name: issue
+      type: string
+      default: ""
+      description: The issue of the run, when the author is the bot (req-N issues carry the actor who asked).
+  results:
+    - name: actor
+      description: The login the run is authorized as.
   volumes:
     - name: config
       configMap:
@@ -49,19 +58,36 @@ spec:
           value: $(params.author)
         - name: BOT_LOGIN
           value: $(params.bot-login)
+        - name: ISSUE
+          value: $(params.issue)
       script: |
         #!/usr/bin/env bash
         set -euo pipefail
+        printf '%s' "$AUTHOR" > "$(results.actor.path)"
+        GH_TOKEN=""
         if [ "$AUTHOR" = "$BOT_LOGIN" ]; then
-          echo "Author ${AUTHOR} is the factory bot: allowed."
-          exit 0
+          # A task issue of a requirements issue (req-N): authorized as the person in its actor marker
+          actor=""
+          if [[ "$ISSUE" =~ ^[0-9]+$ ]]; then
+            GH_TOKEN="$(bash /config/gh-app-token.sh)"; export GH_TOKEN
+            FACTORY_BOT_LOGIN="$BOT_LOGIN"; source /config/requirements-lib.sh
+            issue_json="$(gh api "repos/${REPO_FULL_NAME}/issues/${ISSUE}" --jq '{user: {login: .user.login}, body}')" \
+              || { echo "Could not read ${REPO_FULL_NAME}#${ISSUE}: rejected." >&2; exit 1; }
+            actor="$(issue_actor "$issue_json")"
+          fi
+          if [ -z "$actor" ]; then
+            echo "Author ${AUTHOR} is the factory bot: allowed."
+            exit 0
+          fi
+          echo "Issue #${ISSUE} was created by the bot for ${actor} (requirements): checking ${actor}."
+          AUTHOR="$actor"
+          printf '%s' "$AUTHOR" > "$(results.actor.path)"
         fi
         if ! printf '%s' "$AUTHOR" | grep -Eq '^[A-Za-z0-9-]{1,39}$'; then
           echo "Author '${AUTHOR}' is not a valid GitHub login: rejected." >&2
           exit 1
         fi
-        GH_TOKEN="$(bash /config/gh-app-token.sh)"
-        export GH_TOKEN
+        if [ -z "$GH_TOKEN" ]; then GH_TOKEN="$(bash /config/gh-app-token.sh)"; export GH_TOKEN; fi
         permission="$(gh api "repos/${REPO_FULL_NAME}/collaborators/${AUTHOR}/permission" --jq .permission 2>/dev/null || echo none)"
         case "$permission" in
           admin|maintain|write)
