@@ -1350,10 +1350,11 @@ data:
         echo "--- ${1} ---"; { echo "=== backend shard ${1}: start (cgroup memory $(gate_mem)) ===" >&3; } 2>/dev/null || true; shift
         rm -f test*.db
         local r=0 s=$SECONDS
-        # -v: the log (and the sampler's "last:" line) names the running test. The address-space cap makes a runaway test
-        # fail with MemoryError (its name in the log) instead of the kernel killing the whole step at the 6Gi limit
+        # -v: the log (and the sampler's "last:" line) names the running test. The address-space cap (per process, 2.5 GiB:
+        # with at most 2 xdist workers plus the main process that stays under the 6Gi step limit even when two grow) makes a
+        # runaway test fail with MemoryError (its name in the log) instead of the kernel killing the whole step
         # (2026-11-30: one pytest process of unit-services grew to 5.95 GiB in tests/unit/services).
-        ( ulimit -v "${VERIFY_SHARD_MEM_KB:-5242880}"; PYTHONUNBUFFERED=1 "$backend_venv/bin/python" -m pytest -v --no-header -p no:cacheprovider --timeout=120 --maxfail=5 ${deselect[@]+"${deselect[@]}"} "$@" ) || r=$?
+        ( ulimit -v "${VERIFY_SHARD_MEM_KB:-2621440}"; PYTHONUNBUFFERED=1 "$backend_venv/bin/python" -m pytest -v --no-header -p no:cacheprovider --timeout=120 --maxfail=5 ${deselect[@]+"${deselect[@]}"} "$@" ) || r=$?
         echo "--- shard done in $((SECONDS - s))s (exit ${r}) ---"
         { echo "=== backend shard done in $((SECONDS - s))s, exit ${r} (container memory peak since start: $(gate_mem peak)) ===" >&3; } 2>/dev/null || true
         # 5 = no tests collected: a branch older than these test paths, not a failure of the change
