@@ -24,6 +24,13 @@ spec:
   workspaces:
     - name: work
       mountPath: /workspace
+    # Not read. Bound only so that the pod lands on the node of the skills volume: both workspaces are local-path
+    # volumes (coschedule disabled), and the agent task needs both on one node. The first pod that uses `work` binds
+    # it to its node, so it must be a pod that also uses `skills` (agents/tests/workspace-node-test.sh).
+    - name: skills
+      mountPath: /skills-unused
+      readOnly: true
+      optional: true
   volumes:
     - name: config
       configMap:

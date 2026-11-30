@@ -1572,7 +1572,7 @@ data:
   # nothing starts. The run is in mode observe: it only logs its verdict and writes nothing to the pull request.
   review.env: |
     REVIEW_AUTO_REPOS="Majowka/infrastructure"
-    REVIEW_APPROVE_REPOS=""
+    REVIEW_APPROVE_REPOS="Majowka/infrastructure"
     REVIEW_ADVICE_REPOS="Majowka/infrastructure"
     AUTO_REVIEW=1
     AUTO_REVIEW_BLOCKING="blocker"
