@@ -740,17 +740,21 @@ data:
       return 1
     }
 
-    # _llm_tidy_slots: in the slot list in $_llm_out, a slot whose holder has not renewed it for an hour (its pod died
-    # without llm_slot_release: OOM kill, eviction, node loss) loses the holder, so it no longer shows as held. It was
-    # free to take already (expired); a 409 means a task took it meanwhile. $_llm_out keeps the list.
+    # _llm_tidy_slots: a slot of any engine whose holder has not renewed it for an hour (its pod died without
+    # llm_slot_release: OOM kill, eviction, node loss) loses the holder, so it no longer shows as held. It was free to
+    # take already (expired); a 409 means a task took it meanwhile. Every engine, since the stale slot may be of an
+    # engine nobody queues for now (a used-up OpenCode while tasks run on Claude Code). Leaves $_llm_out alone.
     _llm_tidy_slots() {
-      local list o
-      list="$(cat "$_llm_out")"
-      while read -r o; do
-        [ -n "$o" ] && _llm_k PUT "/$(jq -r '.metadata.name' <<<"$o")" "$o" >/dev/null
-      done < <(jq -c '.items[] | select((.spec.holderIdentity // "") != "" and ((((.spec.renewTime // "1970-01-01T00:00:00Z")
-        | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) + 3600) < now)) | del(.spec.holderIdentity)' <<<"$list" 2>/dev/null)
-      printf '%s\n' "$list" > "$_llm_out"
+      local keep list o
+      keep="$(cat "$_llm_out" 2>/dev/null)"
+      if [ "$(_llm_k GET "?labelSelector=ai-factory%2Fllm-slot")" = 200 ]; then
+        list="$(cat "$_llm_out")"
+        while read -r o; do
+          [ -n "$o" ] && _llm_k PUT "/$(jq -r '.metadata.name' <<<"$o")" "$o" >/dev/null
+        done < <(jq -c '.items[] | select((.spec.holderIdentity // "") != "" and ((((.spec.renewTime // "1970-01-01T00:00:00Z")
+          | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) + 3600) < now)) | del(.spec.holderIdentity)' <<<"$list" 2>/dev/null)
+      fi
+      printf '%s\n' "$keep" > "$_llm_out"
     }
 
     llm_slot_acquire() { # <engine> <log>
@@ -770,6 +774,7 @@ data:
         return 0
       fi
       echo "$ticket" > "$_llm_cur"
+      _llm_tidy_slots
       _llm_heartbeat & _llm_hb_pid=$!
       trap 'llm_slot_release' EXIT
       start="$(date +%s)"
@@ -782,7 +787,6 @@ data:
           for t in $(jq -r '.items[] | select((((.spec.renewTime // "1970-01-01T00:00:00Z") | sub("\\.[0-9]+Z$"; "Z")
               | fromdateiso8601) + 3600) < now) | .metadata.name' "$_llm_out"); do _llm_k DELETE "/$t" >/dev/null; done
           code="$(_llm_k GET "?labelSelector=ai-factory%2Fllm-slot%3D${engine}")"
-          [ "$code" = 200 ] && _llm_tidy_slots
         fi
         if [ "$code" != 200 ]; then
           echo "LLM slots: Kubernetes API answered HTTP ${code}, running ${engine} without a slot" | tee -a "$log"
