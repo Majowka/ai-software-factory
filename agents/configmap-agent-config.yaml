@@ -105,6 +105,42 @@ data:
       else
         printf '\n---\n_Opened by the AI factory._\n'
       fi
+      # Tokens and time of the work behind this description (usage-footer.sh); the issue comment repeats it
+      if [ -f /config/usage-footer.sh ]; then ( source /config/usage-footer.sh && usage_footer publish ) || true; fi
+    }
+  # Footer with the tokens and time of the agent tasks behind a post (plan, summary, pull request description, review),
+  # sourced by the publishing steps (needs jq). Reads agent-tasks.jsonl (agent-run.sh: tok, usd, s, ran).
+  #   usage_footer <stage>: the footer for the tasks since the last stage, as markdown (empty when no tokens are known).
+  # The first call for a stage takes the tasks the earlier stages have not reported and marks them reported
+  # (usage-reported), so a task shows up in one post only. It also keeps the text in usage-footer.<stage>.md: a later call for
+  # the same stage (the issue comment next to the pull request description) prints that text again, without the hidden
+  # marker, so the marker counts every task once. The marker `<!-- ai-factory:usage {...} -->` carries the sums, the footer
+  # says "tokens include cache and reasoning". Tokens: input + output + reasoning + cache read + cache write.
+  usage-footer.sh: |
+    usage_footer() {
+      local out=/workspace/out tasks="/workspace/out/agent-tasks.jsonl" stage="$1" cache done n text
+      cache="$out/usage-footer.${stage}.md"
+      if [ -f "$cache" ]; then grep -v '^<!-- ai-factory:usage ' "$cache"; return 0; fi
+      [ -s "$tasks" ] && command -v jq >/dev/null 2>&1 || return 0
+      done="$(cat "$out/usage-reported" 2>/dev/null || echo 0)"; [[ "$done" =~ ^[0-9]+$ ]] || done=0
+      n="$(jq -s '[.[] | objects] | length' "$tasks" 2>/dev/null)" || return 0
+      text="$(jq -rs --argjson from "$done" '
+        def num: tostring | if length <= 3 then . else (.[:-3] | num) + "," + .[-3:] end;
+        def dur: if . >= 3600 then "\(. / 3600 | floor)h \(. % 3600 / 60 | floor)m" elif . >= 60 then "\(. / 60 | floor)m \(. % 60)s" else "\(.)s" end;
+        [.[] | objects][$from:] as $t
+        | [$t[] | select((.tok.t // 0) > 0)] as $u
+        | if ($u | length) == 0 then empty else
+            ($u | map(.tok.t) | add) as $total
+            | ($u | map(.s // 0) | add) as $secs
+            | ($u | map(.usd // 0) | add) as $usd
+            | "\n---\n<sub>AI factory: spent \($secs | floor | dur) and \($total | num) tokens on this (\([$u[] | "\(.task) \(.ran | last // .engine | sub("^(?<e>\\S+) \\S+/"; "\(.e) ")) \(.tok.t | num)"] | join(", ")); usage includes cache and reasoning\(if $usd > 0 then "; list-price cost $\($usd * 100 | round / 100)" else "" end)).</sub>\n<!-- ai-factory:usage \(
+              {t: $total, i: ($u | map(.tok.i) | add), o: ($u | map(.tok.o) | add), r: ($u | map(.tok.r) | add), cr: ($u | map(.tok.cr) | add),
+               cw: ($u | map(.tok.cw) | add), s: $secs, usd: $usd, tasks: ($u | map(.task))} | tojson) -->"
+          end' "$tasks" 2>/dev/null)" || return 0
+      printf '%s' "$n" > "$out/usage-reported" 2>/dev/null || true
+      [ -n "$text" ] || return 0
+      printf '%s\n' "$text" > "$cache" 2>/dev/null || true
+      printf '%s\n' "$text"
     }
   # Which engine runs which agent task. Change it here and apply the ConfigMap; the next run picks it up.
   # A label on the issue / PR overrides it for that issue: engine:claude, engine:opencode, engine-implement:opencode, ...
@@ -247,6 +283,33 @@ data:
     # Provider outage in the engine's output (the run may be resumed later, see `transient`)
     provider_re='(HTTP|status|error|code)[^0-9]{0,20}5(0[0-9]|2[0-9])|service unavailable|bad gateway|gateway time-?out|internal server error|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|socket hang up|fetch failed|connection (reset|refused)|network error'
     transient=""
+    # Tokens and cost of every engine call of this task (one JSON line each: i input, o output, r reasoning, cr cache read,
+    # cw cache write, usd), summed into `tok` / `usd` of the task's line in agent-tasks.jsonl (run log, post footers).
+    # Claude Code reports them in its `--output-format json` result, OpenCode in its session database.
+    usage_file="$(mktemp)"
+    usage_add() { # i o r cr cw usd
+      jq -cn --argjson i "${1:-0}" --argjson o "${2:-0}" --argjson r "${3:-0}" --argjson cr "${4:-0}" --argjson cw "${5:-0}" --argjson usd "${6:-0}" \
+        '{i: $i, o: $o, r: $r, cr: $cr, cw: $cw, usd: $usd}' >> "$usage_file" 2>/dev/null || true
+    }
+    # usage_claude <json result file>: Claude Code counts thinking tokens inside output_tokens; split them out like OpenCode does
+    usage_claude() {
+      local row
+      row="$(jq -r '[(.usage.input_tokens // 0), ((.usage.output_tokens // 0) - (.usage.output_tokens_details.thinking_tokens // 0)),
+        (.usage.output_tokens_details.thinking_tokens // 0), (.usage.cache_read_input_tokens // 0),
+        (.usage.cache_creation_input_tokens // 0), (.total_cost_usd // 0)] | map(tostring) | join(" ")' "$1" 2>/dev/null)" || return 0
+      [ -n "$row" ] && usage_add $row
+    }
+    # usage_opencode <ms>: the assistant messages OpenCode stored since <ms> (sub-agent sessions included)
+    usage_opencode() {
+      local db="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db" row
+      [ -f "$db" ] || return 0
+      row="$(opencode db "select coalesce(sum(json_extract(data,'\$.tokens.input')),0) as i, coalesce(sum(json_extract(data,'\$.tokens.output')),0) as o,
+        coalesce(sum(json_extract(data,'\$.tokens.reasoning')),0) as r, coalesce(sum(json_extract(data,'\$.tokens.cache.read')),0) as cr,
+        coalesce(sum(json_extract(data,'\$.tokens.cache.write')),0) as cw, coalesce(sum(json_extract(data,'\$.cost')),0) as usd
+        from message where json_extract(data,'\$.role') = 'assistant' and time_created >= ${1}" --format json 2>/dev/null \
+        | jq -r '.[0] | [.i, .o, .r, .cr, .cw, .usd] | map(tostring) | join(" ")' 2>/dev/null)" || return 0
+      [ -n "$row" ] && usage_add $row
+    }
     # Used-up quota of the provider: waiting a few minutes does not help, only its reset (or another engine)
     quota_re='usage limit reached|turn on extra usage|upgrade to go plus|insufficient (balance|credits?)|quota (exceeded|exhausted)|GoUsageLimitError'
     # reset_seconds <text>: seconds until the reset named in a quota message ("resets in 3d 15h", "reset in 2 days
@@ -349,6 +412,7 @@ data:
         return
       fi
       llm_slot_acquire opencode "$log"
+      oc_start_ms=$(( $(date +%s) * 1000 ))
       deadline=$(( $(date +%s) + $(secs "$limit") ))
       while :; do
         echo "=== ${task}: opencode ${model}${variant:+ (variant ${variant})}${1:+ $1}$([ "$attempt" -gt 0 ] && echo " (retry ${attempt})") ===" | tee -a "$log"
@@ -377,6 +441,7 @@ data:
         rm -f "$out"; break
       done
       llm_slot_release
+      usage_opencode "$oc_start_ms"
       used="opencode${model:+ ${model}}"; ran+=("$used")
       # Used-up usage limit: no task calls OpenCode until the reset; when the reset is unknown, one task tries again
       # after LLM_QUOTA_PROBE_SECONDS (an hour)
@@ -387,18 +452,30 @@ data:
       fi
     }
     run_claude() { # $1: note for the header. Sets claude_limited when Claude Code hit its limit or was refused.
-      local model out
+      local model out raw err
       claude_limited=""
       model="$(pick CLAUDE_MODEL sonnet)"
       llm_slot_acquire claude "$log"
       echo "=== ${task}: claude ${model}${bug:+ (bug)}${1:+ $1} ===" | tee -a "$log"
       run_note activity "" "engine-${t_note}" "claude ${model}${1:+ $1}" "calls-${t_note}" "$calls"
-      out="$(mktemp)"
+      out="$(mktemp)"; raw="$(mktemp)"; err="$(mktemp)"
       stall_guard_start
+      # JSON result (answer, usage, cost); the answer goes to the log and $out as the text format did. No result
+      # (timeout, crash): whatever the engine printed.
       timeout "$limit" claude -p "$prompt" --model "$model" --settings /config/claude-settings.json \
-        --output-format text 2>&1 | tee -a "$log" "$out"
-      rc=${PIPESTATUS[0]}
+        --output-format json > "$raw" 2> "$err"
+      rc=$?
       stall_guard_stop
+      {
+        if jq -e 'type == "object" and .type == "result"' "$raw" >/dev/null 2>&1; then
+          jq -r '.result // ("Claude Code ended without an answer: " + (.subtype // "unknown"))' "$raw"
+          usage_claude "$raw"
+        else
+          cat "$raw"
+        fi
+        cat "$err"
+      } 2>&1 | tee -a "$log" "$out"
+      rm -f "$raw" "$err"
       classify_failure "$out"
       llm_slot_release
       used="claude ${model}"; ran+=("$used")
@@ -448,10 +525,15 @@ data:
     # task, engine chosen by routing/labels, engines that actually ran (a fallback adds one), why it fell back, exit code,
     # wall time in seconds (queue for an LLM slot included).
     if [ -d /workspace/out ] && command -v jq >/dev/null 2>&1; then
+      # tok: tokens of the task's engine calls (i input, o output, r reasoning, cr cache read, cw cache write, t total), usd: cost the engine reports
+      tok="$(jq -cs 'if length == 0 then null else {i: (map(.i) | add), o: (map(.o) | add), r: (map(.r) | add), cr: (map(.cr) | add), cw: (map(.cw) | add), usd: (map(.usd) | add)}
+        | .t = (.i + .o + .r + .cr + .cw) end' "$usage_file" 2>/dev/null || echo null)"
       jq -cn --arg task "$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')" --arg engine "$engine" --arg bug "$bug" \
         --arg fb "$fallback" --argjson rc "${rc:-0}" --argjson s "$(( $(date +%s) - t0 ))" --arg tr "$transient" --argjson ra "${retry_after:-0}" \
+        --argjson tok "${tok:-null}" \
         --args '{task: $task, engine: $engine, ran: $ARGS.positional, rc: $rc, s: $s}
           + (if $fb != "" then {fallback: $fb} else {} end) + (if $bug != "" then {bug: true} else {} end)
+          + (if $tok != null and $tok.t > 0 then {tok: ($tok | del(.usd)), usd: ($tok.usd * 10000 | round / 10000)} else {} end)
           + (if $tr != "" then {transient: $tr} else {} end) + (if $ra > 0 then {retry_after_s: $ra} else {} end)' \
         "${ran[@]}" >> /workspace/out/agent-tasks.jsonl 2>/dev/null || true
     fi
@@ -772,6 +854,7 @@ data:
       {
         cat "$q"
         printf '\n\n_%s_\n\n%s\n' "$footer" "$QUESTIONS_MARKER"
+        if [ -f "${AGENT_CONFIG_DIR:-/config}/usage-footer.sh" ]; then ( source "${AGENT_CONFIG_DIR:-/config}/usage-footer.sh" && usage_footer plan ) || true; fi
       } > "$body"
       if ! gh issue comment "$issue" --repo "$REPO_FULL_NAME" --body-file "$body"; then
         echo "Could not post the questions; implementing with the assumed answers"; rm -f "$q"; return 1
@@ -1401,6 +1484,10 @@ data:
     }
     post_review() { # $1 event, $2 inline 1/0
       build_body "$1" "$2" > "$w/review-body.md"
+      # Tokens and time of the review (usage-footer.sh, reads $w/out/agent-tasks.jsonl)
+      if [ -f "${AGENT_CONFIG_DIR:-/config}/usage-footer.sh" ]; then
+        ( source "${AGENT_CONFIG_DIR:-/config}/usage-footer.sh" && usage_footer review ) >> "$w/review-body.md" || true
+      fi
       if [ "$2" = 1 ]; then comments_json; else echo '[]'; fi > "$w/review-comments.json"
       jq -n --arg sha "$HEAD" --arg event "$1" --rawfile body "$w/review-body.md" --slurpfile c "$w/review-comments.json" \
         '{commit_id: $sha, event: $event, body: $body} + (if ($c[0] | length) > 0 then {comments: $c[0]} else {} end)' \
@@ -1693,8 +1780,8 @@ data:
     # the run; the TaskRun of the finally task record-run carries the agents' side as its result `summary`.
     # Fields: v, finished, run, uid, pipeline, repo, kind (issue|pr), number, mode, author, created, started, queued_s
     # (waiting for the dispatcher), duration_s, result (succeeded|skipped|failed|timeout|cancelled|unauthorized), reason,
-    # tasks {name: {r: reason, s: seconds}}, agents [{task, engine, ran, rc, s, fallback?, bug?}], claude {tasks, s},
-    # fallbacks, pr_url, pushed, verify_failed, truncated. Empty fields are left out.
+    # tasks {name: {r: reason, s: seconds}}, agents [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], claude {tasks, s},
+    # tokens {i input, o output, r reasoning, cr cache read, cw cache write, t total, usd cost the engines report}, fallbacks, pr_url, pushed, verify_failed, truncated. Empty fields are left out.
     run_log_entry() {
       jq -c --slurpfile tr "$2" '
         def secs(a; b): if a != null and b != null then ((b | fromdateiso8601) - (a | fromdateiso8601)) else null end;
@@ -1735,12 +1822,37 @@ data:
             claude: ([$agents[] | select(any(.ran[]?; startswith("claude")))]
               | if length == 0 then null else {tasks: length, s: (map(.s // 0) | add)} end),
             fallbacks: ([$agents[] | select(.fallback != null)] | if length == 0 then null else length end),
+            tokens: $sum.tokens,
             pr_url: $sum.pr_url,
             pushed: $sum.pushed,
             verify_failed: $sum.verify_failed,
             truncated: $sum.truncated
           }
         | with_entries(select(.value != null))' "$1"
+    }
+
+    # run_log_usage <entries file: one entry per line, or a JSON array> [repo [issue]]: tokens per task as a JSON array,
+    # biggest first. A task is an issue with its pull requests: the runs on the issue, the runs on the pull requests its
+    # runs opened (pr_url), the independent reviews and fix rounds among them. A pull request nobody knows an issue for
+    # is a task of its own (key repo#pr<number>). Fields: task, repo, number, runs, s (run time), tokens {i, o, r, cr,
+    # cw, t, usd}, by_pipeline {name: t}. Runs without tokens count as runs. Entries come from the R2 bucket (runs/...json).
+    run_log_usage() {
+      jq -s --arg repo "${2:-}" --arg n "${3:-}" '
+        (map(if type == "array" then .[] else . end)) as $e
+        | ([$e[] | select(.kind == "issue" and .pr_url != null)
+            | (.pr_url | capture("/pull/(?<p>[0-9]+)$")?) as $m | select($m != null)
+            | {key: "\(.repo)#pr\($m.p)", value: "\(.repo)#\(.number)"}] | from_entries) as $pr_issue
+        | [$e[] | . + {task: (if .kind == "issue" then "\(.repo)#\(.number)"
+                              else ($pr_issue["\(.repo)#pr\(.number)"] // "\(.repo)#pr\(.number)") end)}]
+        | group_by(.task)
+        | map({task: .[0].task, repo: .[0].repo, number: (.[0].task | capture("#(?<n>(pr)?[0-9]+)$").n),
+               runs: length, s: (map(.duration_s // 0) | add),
+               tokens: ({i: (map(.tokens.i // 0) | add), o: (map(.tokens.o // 0) | add), r: (map(.tokens.r // 0) | add),
+                         cr: (map(.tokens.cr // 0) | add), cw: (map(.tokens.cw // 0) | add), t: (map(.tokens.t // 0) | add),
+                         usd: ((map(.tokens.usd // 0) | add) * 10000 | round / 10000)}),
+               by_pipeline: (group_by(.pipeline) | map({key: (.[0].pipeline // "?"), value: (map(.tokens.t // 0) | add)}) | from_entries)})
+        | map(select(($repo == "" or .repo == $repo) and ($n == "" or .number == $n)))
+        | sort_by(-.tokens.t)' "$1"
     }
 
     # _run_log_hmac <hex key> <data>: HMAC-SHA256 of data, hex

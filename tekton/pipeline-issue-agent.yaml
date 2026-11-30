@@ -294,7 +294,9 @@ spec:
               if GH_TOKEN="$PLAN_GH_TOKEN" plan_post_questions "$ISSUE_NUMBER"; then
                 :
               elif [ -s /workspace/out/plan.md ]; then
-                GH_TOKEN="$PLAN_GH_TOKEN" gh issue comment "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --body-file /workspace/out/plan.md \
+                # Footer with the tokens and time of the plan (usage-footer.sh); not part of plan.md, which goes into the pull request description
+                { cat /workspace/out/plan.md; ( source /config/usage-footer.sh && usage_footer plan ) || true; } > /workspace/out/plan-post.md
+                GH_TOKEN="$PLAN_GH_TOKEN" gh issue comment "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --body-file /workspace/out/plan-post.md \
                   || echo "Could not post the plan"
               fi
 
@@ -545,7 +547,9 @@ spec:
 
               echo "=== Commenting on the issue ==="
               if [ -s /workspace/out/summary.md ]; then
-                gh issue comment "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --body-file /workspace/out/summary.md
+                # Footer with the tokens and time of the work since the plan (usage-footer.sh)
+                { cat /workspace/out/summary.md; ( source /config/usage-footer.sh && usage_footer publish ) || true; } > /workspace/out/summary.post.md
+                gh issue comment "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --body-file /workspace/out/summary.post.md
               fi
   # Runs after the tasks, also when they failed or timed out: tells the issue or pull request that nothing came out of this run
   finally:
