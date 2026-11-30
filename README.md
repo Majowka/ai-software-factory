@@ -922,7 +922,8 @@ stay pending; to start one by hand: `kubectl patch pipelinerun <name> -n <namesp
 at most `LLM_SLOTS_OPENCODE` (8) tasks talk to OpenCode and `LLM_SLOTS_CLAUDE` (3) to Claude Code at the same time,
 across all runs. The others wait in arrival order (FIFO) and say so in their log every minute. Slots and the queue
 are `Lease` objects in the namespace (`llm-slot-<engine>-<i>`, `llm-q-<engine>-...`, Role `llm-slots` for the
-`pipeline` service account); a step renews its lease every 20 s, so a slot of a pod that died comes free after 90 s.
+`pipeline` service account); a step renews its lease every 20 s, so a slot of a pod that died comes free after 90 s;
+the next task that queues drops the holder of a slot not renewed for an hour, so it no longer shows as held.
 Waiting does not count against the task's own time limit. When the API cannot be used, the task runs without a slot.
 A Claude task that falls back to OpenCode gives its Claude slot back and queues for an OpenCode one.
 
