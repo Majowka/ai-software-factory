@@ -802,13 +802,13 @@ first round. The Lease also counts the task's automatic resumes (annotation `ai-
 `RUN_RESUME_MAX` (2) over all its runs, each resumed run counted once (annotation `ai-factory/resumed-runs`) and taken
 back when it could not be created. A Lease without a holder and without runs is deleted after a day
 (`TASK_LEASE_IDLE_SECONDS`), and its resume count starts over. A started run gets label `ai-factory/task` (the Lease
-name) and annotation `ai-factory/task` (`<repo>#<nr>`). The switch `lease` (see below; `observe` for now) in `observe` takes and counts the
+name) and annotation `ai-factory/task` (`<repo>#<nr>`). The switch `lease` (see below; `enforce` since 2026-11-30) in `observe` takes and counts the
 Leases but starts runs by the old rule (one `pr-comment-agent` run per pull request) and only logs a resume over the
 budget; `enforce` applies both.
 
 **Switches, heartbeat, write budget.** ConfigMap `reconcile-mode` (`agents/reconcile/reconcile-mode.yaml`, mounted
 into both containers, read on every tick, so a change needs no restart) has one switch per feature of the task
-reconciler: `cancel` (stop runs of closed tasks, default `enforce`), `lease` (one run per task, `observe`), `mirror`,
+reconciler: `cancel` (stop runs of closed tasks, default `enforce`), `lease` (one run per task, `enforce`), `mirror`,
 `input`, `wake` and `sync` (`enforce` since 2026-11-30). Each is `off`, `observe` (logs the decision of `enforce`, writes nothing) or
 `enforce`; rollback of a step = its switch to `off`. Every tick `reconcile` updates Lease `reconcile-heartbeat`:
 `ai-factory/last-tick`, `last-ok` (the last complete tick), `rate-remaining`, `writes-last-hour`, `tick-seconds` and

@@ -8,7 +8,7 @@ metadata:
   namespace: agents
 data:
   cancel: enforce
-  lease: observe
+  lease: enforce
   mirror: enforce
   input: enforce
   sync: enforce
