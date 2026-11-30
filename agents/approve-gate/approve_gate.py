@@ -153,17 +153,22 @@ def on_allowlist(path, patterns):
     return any(pattern_regex(p).match(path) for p in patterns)
 
 
-def fetch_files(repo, pr):
-    p = gh("api", "--paginate", f"repos/{repo}/pulls/{pr}/files?per_page=100", "--jq",
-           ".[] | {filename, previous_filename, status, additions, deletions}")
-    files, dec, text, i = [], json.JSONDecoder(), p.stdout, 0
-    while True:  # a stream of JSON values (one per line from gh, possibly pretty-printed)
+def parse_stream(text):
+    """A stream of JSON values (one per line from gh, possibly pretty-printed)."""
+    out, dec, i = [], json.JSONDecoder(), 0
+    while True:
         while i < len(text) and text[i].isspace():
             i += 1
         if i >= len(text):
-            break
+            return out
         obj, i = dec.raw_decode(text, i)
-        files.append(obj)
+        out.append(obj)
+
+
+def fetch_files(repo, pr):
+    p = gh("api", "--paginate", f"repos/{repo}/pulls/{pr}/files?per_page=100", "--jq",
+           ".[] | {filename, previous_filename, status, additions, deletions}")
+    files = parse_stream(p.stdout)
     if len(files) >= API_FILES_CAP:
         raise RuntimeError(f"{len(files)} files: the API list may be cut")
     return files
@@ -320,14 +325,15 @@ def classify(a):
         why.append(f"{res['lines']} lines (limit {MAX_LINES})")
     if res["n_files"] > MAX_FILES:
         why.append(f"{res['n_files']} files (limit {MAX_FILES})")
-    try:
-        review = json.load(open(a.review_json))
-        checked = {c for c in review.get("checked", []) if isinstance(c, str)}
-    except Exception:
-        checked = set()
-    res["checked"] = len(checked & set(res["files"]))
-    if not set(res["files"]) <= checked:
-        why.append(f"the agent declared {res['checked']} of {len(res['files'])} changed files as read")
+    if not getattr(a, "carried", False):  # a carried approval has no agent run: the content was read in the earlier review
+        try:
+            review = json.load(open(a.review_json))
+            checked = {c for c in review.get("checked", []) if isinstance(c, str)}
+        except Exception:
+            checked = set()
+        res["checked"] = len(checked & set(res["files"]))
+        if not set(res["files"]) <= checked:
+            why.append(f"the agent declared {res['checked']} of {len(res['files'])} changed files as read")
     try:
         n = secret_hits(open(a.diff, errors="replace").read())
         if n:
@@ -335,6 +341,113 @@ def classify(a):
     except Exception as e:
         why.append(f"diff unreadable: {e}")
     res["approve_ok"] = not why
+    return res
+
+
+# ---------------------------------------------------------------------------------------------------------------- carry
+REVIEW_MARKER = "<!-- factory:review -->"
+PATCH_ID_RE = re.compile(r"<!-- factory:approved-patch-id:([0-9a-f]{40}) -->")
+
+
+def patch_id(clone, base_sha, head_sha):
+    """Stable patch-id of the change of the head against the merge base (what the review saw), not of the base itself."""
+    g = ["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "safe.directory=*", "-C", clone]
+    d = subprocess.run(g + ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--binary", f"{base_sha}...{head_sha}"], capture_output=True)
+    if d.returncode != 0:
+        raise RuntimeError("git diff failed: " + d.stderr.decode(errors="replace")[:150])
+    p = subprocess.run(["git", "patch-id", "--stable"], input=d.stdout, capture_output=True)
+    m = re.match(rb"[0-9a-f]{40}", p.stdout)
+    if p.returncode != 0 or not m:
+        raise RuntimeError("no patch-id (empty diff)")
+    return m.group(0).decode()
+
+
+def last_factory_review(repo, pr):
+    """The latest review of a bot that carries the factory marker (superseded ones lost it), or None."""
+    p = gh("api", "--paginate", f"repos/{repo}/pulls/{pr}/reviews?per_page=100", "--jq",
+           '.[] | select(.user.type == "Bot") | {id, state, commit_id, body}')
+    last = None
+    for r in parse_stream(p.stdout):
+        if REVIEW_MARKER in (r.get("body") or ""):
+            last = r
+    return last
+
+
+def checks_green(repo, head):
+    """Every check of the commit completed without failing, and the combined status is not failing; unreadable = not green."""
+    p = gh("api", "--paginate", f"repos/{repo}/commits/{head}/check-runs?per_page=100", "--jq", ".check_runs[]")
+    latest = {}
+    for c in parse_stream(p.stdout):
+        k = c.get("name")
+        if k not in latest or (c.get("started_at") or "") >= (latest[k].get("started_at") or ""):
+            latest[k] = c
+    for c in latest.values():
+        if c.get("status") != "completed" or c.get("conclusion") not in ("success", "neutral", "skipped"):
+            return False
+    st = json.loads(gh("api", f"repos/{repo}/commits/{head}/status").stdout)
+    return st.get("state") == "success" or not st.get("statuses")
+
+
+def threads_resolved(repo, pr):
+    owner, name = repo.split("/", 1)
+    q = ("query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p){"
+         "reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved}}}}}")
+    d = json.loads(gh("api", "graphql", "-f", f"query={q}", "-f", f"o={owner}", "-f", f"n={name}", "-F", f"p={int(pr)}").stdout)
+    t = d["data"]["repository"]["pullRequest"]["reviewThreads"]
+    return not t["pageInfo"]["hasNextPage"] and all(n["isResolved"] for n in t["nodes"])
+
+
+def carry_body(pid, old, head):
+    return (f"{REVIEW_MARKER}\n{'<!-- factory:approved-patch-id:' + pid + ' -->'}\n## Approval carried over\n\n"
+            f"Commit {head}: the approval of review {old['id']} (commit {old['commit_id']}) is carried over. The change against the "
+            f"base is identical (patch-id {pid[:12]}), so no new review was made. Class A, checks green, no open threads; the "
+            f"allowlist, file modes, size and secret scan were checked again now.\n\n"
+            "_Nothing new was read here: this repeats an earlier approval for the same content._\n")
+
+
+def carry(a):
+    """N1: carry an approval over to a new head whose change is identical. No model; all conditions are checked again.
+    Returns {carry, reasons}. With a.post the approval is posted when every condition holds."""
+    res = {"carry": False, "reasons": [], "patch_id": ""}
+    why = res["reasons"]
+    try:
+        old = last_factory_review(a.repo, a.pr)
+        if not old:
+            why.append("no earlier review of the factory")
+            return res
+        m = PATCH_ID_RE.search(old.get("body") or "")
+        if not m:
+            why.append("the last review of the factory is not an approval")
+            return res
+        if old.get("commit_id") == a.head_sha:
+            why.append("the last approval is for this commit already (a dismissal of it is not undone here)")
+            return res
+        res["patch_id"] = patch_id(a.clone, a.base_sha, a.head_sha)
+        if res["patch_id"] != m.group(1):
+            why.append("the change differs from the approved one")
+            return res
+        cur = gh("api", f"repos/{a.repo}/pulls/{a.pr}", "--jq", ".head.sha").stdout.strip()
+        if cur != a.head_sha:
+            why.append("the head of the pull request moved")
+        a.carried = True
+        a.preview = False
+        a.review_json = ""
+        c = classify(a)
+        if c["class"] != "A" or not c["approve_ok"]:
+            why.append("the gate does not allow an approval now: " + "; ".join(c["reasons"]))
+        if not checks_green(a.repo, a.head_sha):
+            why.append("checks are not all green")
+        if not threads_resolved(a.repo, a.pr):
+            why.append("there are unresolved review threads")
+    except Exception as e:  # fail-closed
+        why.append(f"could not decide: {e}")
+    res["carry"] = not why
+    if res["carry"] and getattr(a, "post", False):
+        body = carry_body(res["patch_id"], old, a.head_sha)
+        if gh("api", "-X", "POST", f"repos/{a.repo}/pulls/{a.pr}/reviews", "-f", f"commit_id={a.head_sha}", "-f", "event=APPROVE",
+              "-f", f"body={body}", check=False).returncode != 0:
+            res["carry"] = False
+            why.append("GitHub refused the approval")
     return res
 
 
@@ -499,6 +612,13 @@ def main():
     c.add_argument("--clone", default=""); c.add_argument("--diff", default="")
     c.add_argument("--review-json", default=""); c.add_argument("--out", required=True)
     c.add_argument("--preview", action="store_true")
+    k = sub.add_parser("carry")
+    k.add_argument("--repo", required=True); k.add_argument("--pr", required=True)
+    k.add_argument("--base-sha", required=True); k.add_argument("--head-sha", required=True)
+    k.add_argument("--clone", required=True); k.add_argument("--diff", required=True)
+    k.add_argument("--out", required=True); k.add_argument("--post", action="store_true")
+    pi = sub.add_parser("patchid")
+    pi.add_argument("--clone", required=True); pi.add_argument("--base-sha", required=True); pi.add_argument("--head-sha", required=True)
     d = sub.add_parser("advice")
     d.add_argument("--gate", required=True); d.add_argument("--review-json", required=True)
     d.add_argument("--findings", required=True); d.add_argument("--repo", required=True)
@@ -511,6 +631,20 @@ def main():
         res = classify(a)
         json.dump(res, open(a.out, "w"))
         print(f"class {res['class']}, approve_ok {res['approve_ok']}: " + ("; ".join(res["reasons"]) or "no reason against"))
+        return 0
+    if a.cmd == "patchid":
+        try:
+            print(patch_id(a.clone, a.base_sha, a.head_sha))
+        except Exception as e:
+            print(e, file=sys.stderr); return 1
+        return 0
+    if a.cmd == "carry":
+        for sha in (a.base_sha, a.head_sha):
+            if not re.fullmatch(r"[0-9a-f]{40}", sha):
+                print("invalid sha", file=sys.stderr); return 2
+        res = carry(a)
+        json.dump(res, open(a.out, "w"))
+        print(f"carry {res['carry']}: " + ("; ".join(res["reasons"]) or "all conditions hold"))
         return 0
     gate = json.load(open(a.gate))
     try:

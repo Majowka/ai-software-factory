@@ -1528,7 +1528,7 @@ data:
     # approve-gate of the image: class of the pull request (A allowlist, B protected paths, C the rest) and the deterministic
     # checks of an approval. Only for REVIEW_ADVICE_REPOS. Fail-closed: when it cannot decide, the class is B (no auto-merge,
     # no approval) and the reason is said in the review.
-    CLASS=""; APPROVE_OK=true; GATE_NOTE=""
+    CLASS=""; APPROVE_OK=true; GATE_NOTE=""; PATCH_ID=""
     if printf ' %s ' $REVIEW_ADVICE_REPOS | grep -qiF " ${REPO_FULL_NAME} "; then
       BASE_SHA="$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}" --jq .base.sha 2>/dev/null || true)"
       if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && python3 "$APPROVE_GATE" classify --repo "$REPO_FULL_NAME" --pr "$PR_NUMBER" \
@@ -1542,6 +1542,7 @@ data:
         CLASS=B; APPROVE_OK=false; GATE_NOTE=gatefail
       fi
       echo "approve-gate: class ${CLASS}, approve_ok ${APPROVE_OK}"
+      PATCH_ID="$(python3 "$APPROVE_GATE" patchid --clone "$w/repo" --base-sha "$BASE_SHA" --head-sha "$HEAD" 2>/dev/null || true)"
     fi
 
     # Independent review before auto-merge: what happens to the merge (GATE), decided before posting so the review says it.
@@ -1652,6 +1653,8 @@ data:
       if [ -f "${AGENT_CONFIG_DIR:-/config}/usage-footer.sh" ]; then
         ( source "${AGENT_CONFIG_DIR:-/config}/usage-footer.sh" && usage_footer review ) >> "$w/review-body.md" || true
       fi
+      # An approval carries the patch-id of what it approved, so a later run can carry it over to an identical change (N1)
+      if [ "$1" = APPROVE ] && [ -n "${PATCH_ID:-}" ]; then printf '\n<!-- factory:approved-patch-id:%s -->\n' "$PATCH_ID" >> "$w/review-body.md"; fi
       if [ "$2" = 1 ]; then comments_json; else echo '[]'; fi > "$w/review-comments.json"
       jq -n --arg sha "$HEAD" --arg event "$1" --rawfile body "$w/review-body.md" --slurpfile c "$w/review-comments.json" \
         '{commit_id: $sha, event: $event, body: $body} + (if ($c[0] | length) > 0 then {comments: $c[0]} else {} end)' \
