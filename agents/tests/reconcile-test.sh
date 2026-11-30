@@ -633,6 +633,28 @@ echo "$out" | grep -q "delivery $G3 unknown to GitHub (or another installation)"
   && ok "wake: a delivery of another installation is ignored" || bad "wake other installation: $out"
 [ "$(grep -c '^DELETE .*/configmaps/wake-' "$w/k8s.log")" = 4 ] && ! grep -q 'configmaps/wake-0d' "$w/k8s.log" && echo "$out" | grep -q "delivery $G4 not listed by GitHub yet, kept" \
   && ok "wake: answered wake-ups are deleted, a delivery GitHub does not list yet is kept" || bad "wake deletes: $(cat "$w/k8s.log")"
+# A delivery off the first page (a busy hour, all installations together): the next pages are read, by cursor, while
+# they reach back to the wake-up (I9)
+app_get_ok="$(declare -f app_get)"
+app_get() { echo "app $1" >> "$w/gh.log"
+  case "$1" in
+    "app/hook/deliveries?per_page=100") jq -n --arg t "$(date -u +%FT%TZ)" '[{id: 11, guid: "x", delivered_at: $t}]' > "$2"
+      [ -z "${3:-}" ] || printf 'HTTP/2 200\r\nlink: <https://api.github.com/app/hook/deliveries?per_page=100&cursor=c2>; rel="next"\r\n\r\n' > "$3" ;;
+    *cursor=c2) jq -n --arg g "$G2" --arg t "$(date -u -d '-5 minutes' +%FT%TZ)" '[{id: 12, guid: $g, delivered_at: $t}]' > "$2"
+      [ -z "${3:-}" ] || printf 'HTTP/2 200\r\n\r\n' > "$3" ;;
+    app/hook/deliveries/12) jq -n --arg g "$G2" '{guid: $g, event: "issues", action: "labeled", delivered_at: "2026-11-30T00:00:00Z",
+      request: {payload: {action: "labeled", installation: {id: 7}, repository: {full_name: "o/r"}, issue: {number: 81},
+        sender: {login: "kamil", type: "User"}, label: {name: "ai:triage"}}}}' > "$2" ;;
+    *) echo 404; return ;;
+  esac; echo 200; }
+rm -f "$STATE_DIR/deliveries.json" "$STATE_DIR/deliveries.at"; : > "$w/gh.log"
+jwt=x; rec="$(wake_delivery "$G2" "$(( $(date +%s) - 300 ))")"; rc=$?
+[ "$rc" = 0 ] && [ "$(jq -r '"\(.actor) \(.task)"' <<<"$rec")" = "kamil o/r#81" ] && grep -q 'cursor=c2' "$w/gh.log" \
+  && ok "wake: a delivery on a later page is found by cursor" || bad "wake pages: rc=$rc $rec $(cat "$w/gh.log")"
+rm -f "$STATE_DIR/deliveries.json" "$STATE_DIR/deliveries.at"; : > "$w/gh.log"
+wake_delivery "$G4" "$(( $(date +%s) + 600 ))" >/dev/null; rc=$?
+[ "$rc" = 1 ] && ! grep -q 'cursor=c2' "$w/gh.log" && ok "wake: no further page once the first reaches back before the wake-up" || bad "wake pages stop: rc=$rc $(cat "$w/gh.log")"
+eval "$app_get_ok"; rm -f "$STATE_DIR/deliveries.json" "$STATE_DIR/deliveries.at"
 # GitHub does not answer: every wake-up with a valid id stays for the next poll (a person's move is not lost)
 app_get_ok="$(declare -f app_get)"; app_get() { echo "app $1" >> "$w/gh.log"; echo 502; }
 rm -f "$STATE_DIR/deliveries.json"; : > "$w/k8s.log"; : > "$WAKE_LOG"
