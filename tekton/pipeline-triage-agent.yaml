@@ -7,10 +7,11 @@ spec:
   description: >-
     Triage of an issue: a comment `@ai triage` (later also the Triage column of the board). The agent reads the issue and
     the repository and writes a technical spec (business goal, scope and out of scope, modules and files, acceptance
-    criteria, dependencies, size S/M/L); it writes no code and runs on the cheap engine (TRIAGE in routing.env). The
-    spec goes into the issue description under the marker <!-- ai-factory:spec --> as the section
-    '## Specyfikacja techniczna'; the planners of issue-agent and issue-comment-agent plan from it. Size L or several
-    goals: label `requirements` (requirements-agent splits it). Unclear: at most 3 questions and label ai:needs-human.
+    criteria, dependencies, size S/M/L); it writes no code and runs on the cheap engine (TRIAGE in routing.env; on a
+    used-up OpenCode limit it waits and is resumed, no Claude fallback). The spec is a comment of the factory bot that
+    starts with <!-- ai-factory:spec --> ('## Specyfikacja techniczna'), edited on a new triage; the description is never
+    changed. The planner of issue-comment-agent plans from it. Size L or several goals: label `requirements`
+    (requirements-agent splits it). Unclear: at most 3 questions and label ai:needs-human.
     Logic: triage-spec.sh in agent-config.
   params:
     - name: event-type
@@ -60,6 +61,8 @@ spec:
           value: $(params.issue-title)
         - name: comment-body
           value: $(params.comment-body)
+        - name: comment-author
+          value: $(params.comment-author)
         - name: base-branch
           value: $(params.base-branch)
       taskSpec:
@@ -74,6 +77,8 @@ spec:
             type: string
           - name: comment-body
             type: string
+          - name: comment-author
+            type: string
           - name: base-branch
             type: string
         workspaces:
@@ -84,7 +89,7 @@ spec:
             configMap:
               name: agent-config
         steps:
-          # The issue (description without an earlier spec, comments) and the clone. Holds the GitHub App key, the agent step does not.
+          # The issue (description, comments) and the clone. Holds the GitHub App key, the agent step does not.
           - name: prepare
             image: ghcr.io/majowka/factory-agent:latest
             workingDir: /workspace
@@ -139,14 +144,16 @@ spec:
                 exit 0
               fi
               jq -r '.body // ""' /workspace/issue.json > /workspace/body.md
-              # An earlier spec is shown to the agent apart from the description it was written from
-              triage_spec_of < /workspace/body.md > /workspace/out/prev-spec.md
+              # An earlier spec (only the bot's own spec comment counts) is shown to the agent on its own
+              spec_fetch "$ISSUE_NUMBER" /workspace/out/prev-spec.md
               {
                 printf '# Issue #%s: %s\n\n' "$ISSUE_NUMBER" "$ISSUE_TITLE"
-                triage_strip_spec < /workspace/body.md
+                cat /workspace/body.md
                 printf '\n\n## Comments (oldest first)\n\n'
                 gh api --paginate "repos/${REPO_FULL_NAME}/issues/${ISSUE_NUMBER}/comments" \
-                  | jq -s -r 'add // [] | sort_by(.created_at) | .[] | select(.body | startswith("<!-- ai-factory:run-status -->") | not) | "### \(.user.login), \(.created_at)\n\(.body)\n"'
+                  | jq -s -r --arg bot "$SPEC_BOT" --arg m "$SPEC_MARKER" 'add // [] | sort_by(.created_at) | .[]
+                      | select((.body | startswith("<!-- ai-factory:run-status -->")) or (.user.login == $bot and (.body | startswith($m))) | not)
+                      | "### \(.user.login), \(.created_at)\n\(.body)\n"'
               } > /workspace/issue.md
               echo "=== Issue ==="
               cat /workspace/issue.md
@@ -201,7 +208,7 @@ spec:
               ls -l /workspace/out
               [ ! -s /workspace/out/spec.md ] || cat /workspace/out/spec.md
 
-          # Writes the spec into the issue, labels and the comment. Mints a fresh token: the analysis may outlast the first one.
+          # Posts the spec (the bot's spec comment, edited on a new triage) and the labels. Mints a fresh token: the analysis may outlast the first one.
           - name: publish
             image: ghcr.io/majowka/factory-agent:latest
             workingDir: /workspace
@@ -229,6 +236,9 @@ spec:
                 value: $(params.repo-full-name)
               - name: ISSUE_NUMBER
                 value: $(params.issue)
+              # Who asked (authorize-author checked write access): named in the spec, `requirements` is set on their behalf
+              - name: TRIAGE_ACTOR
+                value: $(params.comment-author)
               - name: HOME
                 value: /workspace/home
             script: |
