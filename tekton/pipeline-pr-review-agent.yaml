@@ -226,10 +226,11 @@ spec:
               # without a new review (an "Update branch" or a rebase dismisses the approval). Only where approving is on;
               # never in mode auto. Every condition is checked again by the gate; anything unclear = a normal review.
               if [ "$REVIEW_MODE" != auto ]; then
-                CARRY_REPOS="$(set -a; . /config/review.env; printf '%s|%s' "${REVIEW_APPROVE_REPOS:-}" "${REVIEW_ADVICE_REPOS:-}")"
+                CARRY_APPROVE="$([ -f /config/review.env ] && { set -a; . /config/review.env; printf '%s' "${REVIEW_APPROVE_REPOS:-}"; } || true)"
+                CARRY_ADVICE="$([ -f /config/review.env ] && { set -a; . /config/review.env; printf '%s' "${REVIEW_ADVICE_REPOS:-}"; } || true)"
                 CARRY_BASE="$(jq -r '.base.sha // ""' <<<"$API")"
-                if printf ' %s ' ${CARRY_REPOS%%|*} | grep -qiF " ${REPO_FULL_NAME} " \
-                  && printf ' %s ' ${CARRY_REPOS##*|} | grep -qiF " ${REPO_FULL_NAME} " && [[ "$CARRY_BASE" =~ ^[0-9a-f]{40}$ ]] \
+                if printf ' %s ' "$CARRY_APPROVE" | grep -qiF " ${REPO_FULL_NAME} " \
+                  && printf ' %s ' "$CARRY_ADVICE" | grep -qiF " ${REPO_FULL_NAME} " && [[ "$CARRY_BASE" =~ ^[0-9a-f]{40}$ ]] \
                   && python3 /opt/factory/approve_gate.py carry --post --repo "$REPO_FULL_NAME" --pr "$PR_NUMBER" --base-sha "$CARRY_BASE" \
                     --head-sha "$HEAD" --clone /workspace/repo --diff /workspace/pr.diff --out /tmp/carry.json \
                   && [ "$(jq -r .carry /tmp/carry.json)" = true ]; then

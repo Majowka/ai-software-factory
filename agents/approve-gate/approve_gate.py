@@ -18,6 +18,8 @@ Standard library only; gh (GH_TOKEN) is the only way to the API.
 """
 import argparse
 import base64
+import hashlib
+import tempfile
 import json
 import os
 import re
@@ -346,11 +348,14 @@ def classify(a):
 
 # ---------------------------------------------------------------------------------------------------------------- carry
 REVIEW_MARKER = "<!-- factory:review -->"
-PATCH_ID_RE = re.compile(r"<!-- factory:approved-patch-id:([0-9a-f]{40}) -->")
+BOT_LOGIN = os.environ.get("FACTORY_BOT_LOGIN", "klaudiuszai[bot]")
+# The marker is the last line of an approval: patch-id of the change and a hash of its exact +/- lines (the patch-id
+# ignores whitespace, so it alone would carry an approval over to a change that only moves spaces or tabs).
+PATCH_ID_RE = re.compile(r"<!-- factory:approved-patch-id:([0-9a-f]{40}) ([0-9a-f]{64}) -->")
 
 
-def patch_id(clone, base_sha, head_sha):
-    """Stable patch-id of the change of the head against the merge base (what the review saw), not of the base itself."""
+def change_ids(clone, base_sha, head_sha):
+    """'patch-id exact-hash' of the change of the head against the merge base (what the review saw), not of the base itself."""
     g = ["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "safe.directory=*", "-C", clone]
     d = subprocess.run(g + ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--binary", f"{base_sha}...{head_sha}"], capture_output=True)
     if d.returncode != 0:
@@ -359,22 +364,43 @@ def patch_id(clone, base_sha, head_sha):
     m = re.match(rb"[0-9a-f]{40}", p.stdout)
     if p.returncode != 0 or not m:
         raise RuntimeError("no patch-id (empty diff)")
-    return m.group(0).decode()
+    keep = [ln for ln in d.stdout.split(b"\n") if not ln.startswith((b"index ", b"@@ ", b" "))]
+    exact = hashlib.sha256(b"\n".join(keep)).hexdigest()
+    return f"{m.group(0).decode()} {exact}", d.stdout
 
 
 def last_factory_review(repo, pr):
-    """The latest review of a bot that carries the factory marker (superseded ones lost it), or None."""
+    """The latest review of the factory's own App that carries the factory marker (superseded ones lost it), or None.
+    Also returns the humans' latest review state per person."""
     p = gh("api", "--paginate", f"repos/{repo}/pulls/{pr}/reviews?per_page=100", "--jq",
-           '.[] | select(.user.type == "Bot") | {id, state, commit_id, body}')
-    last = None
+           ".[] | {id, state, commit_id, body, login: .user.login, type: .user.type}")
+    last, humans = None, {}
     for r in parse_stream(p.stdout):
-        if REVIEW_MARKER in (r.get("body") or ""):
+        if r.get("login") == BOT_LOGIN and REVIEW_MARKER in (r.get("body") or ""):
             last = r
-    return last
+        elif r.get("type") != "Bot" and r.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+            humans[r.get("login")] = r["state"]
+    return last, humans
+
+
+def approved_ids(review):
+    """(patch-id, exact hash) of an approval of the factory: only when its last line is the marker, and the review was
+    not dismissed by a person (GitHub's own dismissal of a stale approval has no message; a person must give one)."""
+    lines = [ln for ln in (review.get("body") or "").splitlines() if ln.strip()]
+    m = PATCH_ID_RE.fullmatch(lines[-1].strip()) if lines else None
+    return m.groups() if m else None
+
+
+def dismissed_by_person(repo, pr, review_id):
+    p = gh("api", "--paginate", f"repos/{repo}/issues/{pr}/events?per_page=100", "--jq",
+           '.[] | select(.event == "review_dismissed") | {id: .dismissed_review.review_id, msg: .dismissed_review.dismissal_message}')
+    found = [e for e in parse_stream(p.stdout) if e.get("id") == review_id]
+    return not found or any((e.get("msg") or "").strip() for e in found)
 
 
 def checks_green(repo, head):
-    """Every check of the commit completed without failing, and the combined status is not failing; unreadable = not green."""
+    """At least one check or status exists, every check completed without failing and the combined status is success.
+    Nothing registered yet (right after a push) or unreadable = not green."""
     p = gh("api", "--paginate", f"repos/{repo}/commits/{head}/check-runs?per_page=100", "--jq", ".check_runs[]")
     latest = {}
     for c in parse_stream(p.stdout):
@@ -385,6 +411,8 @@ def checks_green(repo, head):
         if c.get("status") != "completed" or c.get("conclusion") not in ("success", "neutral", "skipped"):
             return False
     st = json.loads(gh("api", f"repos/{repo}/commits/{head}/status").stdout)
+    if not latest and not st.get("statuses"):
+        return False
     return st.get("state") == "success" or not st.get("statuses")
 
 
@@ -397,12 +425,14 @@ def threads_resolved(repo, pr):
     return not t["pageInfo"]["hasNextPage"] and all(n["isResolved"] for n in t["nodes"])
 
 
-def carry_body(pid, old, head):
-    return (f"{REVIEW_MARKER}\n{'<!-- factory:approved-patch-id:' + pid + ' -->'}\n## Approval carried over\n\n"
+def carry_body(ids, old, head):
+    pid = ids.split()[0]
+    return (f"{REVIEW_MARKER}\n## Approval carried over\n\n"
             f"Commit {head}: the approval of review {old['id']} (commit {old['commit_id']}) is carried over. The change against the "
             f"base is identical (patch-id {pid[:12]}), so no new review was made. Class A, checks green, no open threads; the "
             f"allowlist, file modes, size and secret scan were checked again now.\n\n"
-            "_Nothing new was read here: this repeats an earlier approval for the same content._\n")
+            "_Nothing new was read here: this repeats an earlier approval for the same content._\n\n"
+            f"<!-- factory:approved-patch-id:{ids} -->\n")
 
 
 def carry(a):
@@ -411,21 +441,30 @@ def carry(a):
     res = {"carry": False, "reasons": [], "patch_id": ""}
     why = res["reasons"]
     try:
-        old = last_factory_review(a.repo, a.pr)
+        old, humans = last_factory_review(a.repo, a.pr)
         if not old:
             why.append("no earlier review of the factory")
             return res
-        m = PATCH_ID_RE.search(old.get("body") or "")
-        if not m:
+        prev = approved_ids(old) if old.get("state") in ("APPROVED", "DISMISSED") else None
+        if not prev:
             why.append("the last review of the factory is not an approval")
             return res
-        if old.get("commit_id") == a.head_sha:
-            why.append("the last approval is for this commit already (a dismissal of it is not undone here)")
+        if old.get("state") == "DISMISSED" and dismissed_by_person(a.repo, a.pr, old["id"]):
+            why.append("the approval was dismissed by a person (or the dismissal could not be read)")
             return res
-        res["patch_id"] = patch_id(a.clone, a.base_sha, a.head_sha)
-        if res["patch_id"] != m.group(1):
+        if old.get("commit_id") == a.head_sha:
+            why.append("the last approval is for this commit already")
+            return res
+        if "CHANGES_REQUESTED" in humans.values():
+            why.append("a person requested changes")
+            return res
+        ids, diff_bytes = change_ids(a.clone, a.base_sha, a.head_sha)
+        res["patch_id"] = ids
+        if ids != " ".join(prev):
             why.append("the change differs from the approved one")
             return res
+        # The secret scan reads the diff of these two commits, not the file the caller made from a moving base
+        a.diff = os.path.join(tempfile.mkdtemp(), "carry.diff"); open(a.diff, "wb").write(diff_bytes)
         cur = gh("api", f"repos/{a.repo}/pulls/{a.pr}", "--jq", ".head.sha").stdout.strip()
         if cur != a.head_sha:
             why.append("the head of the pull request moved")
@@ -634,7 +673,7 @@ def main():
         return 0
     if a.cmd == "patchid":
         try:
-            print(patch_id(a.clone, a.base_sha, a.head_sha))
+            print(change_ids(a.clone, a.base_sha, a.head_sha)[0])
         except Exception as e:
             print(e, file=sys.stderr); return 1
         return 0
