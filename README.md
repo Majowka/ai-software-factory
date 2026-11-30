@@ -854,7 +854,8 @@ nothing. Fail-closed: `reconcile` writes `/shared/reconcile-ok` after every comp
 **Lost webhook deliveries.** GitHub does not retry a failed delivery: while the EventListener or the tunnel is down, the
 relay Worker answers 502 and the `@ai` command, review, `check_suite` or new issue is gone. The CronJob `webhook-replay`
 (`agents/webhook-replay/webhook-replay.sh`, every 10 minutes, App JWT) lists the App's deliveries
-(`GET /app/hook/deliveries`, back to 72 h, at most 10 pages) and replays (`POST /app/hook/deliveries/{id}/attempts`) the
+(`GET /app/hook/deliveries`, at most 10 pages, only back to the start of its watch and at most `READ_HOURS` (6): the
+App's webhook also serves the relay's other routes, so most deliveries are not the factory's) and replays (`POST /app/hook/deliveries/{id}/attempts`) the
 deliveries of the factory route (repositories in `FACTORY_REPO_IDS`, the events and `pull_request` actions the Worker
 forwards) whose every attempt failed with 5xx or no answer. Every run carries the delivery GUID (annotation
 `ai-factory/delivery` from the TriggerBindings, kept by resumes); the job remembers the GUIDs of the runs it saw in its
@@ -862,7 +863,7 @@ ConfigMap `webhook-replay-state`, so a delivery that created a run despite the 5
 was pruned. Only deliveries newer than the start of its gap-free watch are replayed (a gap longer than
 `SEEN_WINDOW_MINUTES`, below the run-pruner's keep time, restarts it). At most `MAX_REPLAYS` (5) per run, nothing while
 the EventListener does not answer or the newest factory delivery failed in the last 15 minutes; after `MAX_ATTEMPTS` (3)
-failures, or for a lost delivery from before the watch, one `ALERT` log line and a failed Job (redeliver by hand in the
+failures, for a lost delivery from before the watch, or one still lost after `READ_HOURS` minus 1 h, one `ALERT` log line and a failed Job (redeliver by hand in the
 App settings). `DRY_RUN=true` (the default in the manifest) only logs `would replay`. Test:
 `agents/tests/webhook-replay-test.sh`.
 
