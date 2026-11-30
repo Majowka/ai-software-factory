@@ -998,6 +998,72 @@ sync_input '{"project":"PVT_test","field":"Status","to":"W kolejce","content":""
 unset -f input_apply; source "$repo_root/agents/reconcile/input.sh"
 rm -f "$MODE_DIR/sync"; SYNC_PROJECT_ID=""
 
+# Review runs (switch review): newest automatic review per PR, limit per day, debounce, low priority
+rrun() { # name pr created pending(true|false) mode: a pr-review-agent run
+  jq -cn --arg n "$1" --arg nr "$2" --arg c "$3" --arg pend "$4" --arg m "$5" '{metadata: {name: $n, creationTimestamp: $c, resourceVersion: "rv-\($n)"},
+    spec: ({pipelineRef: {name: "pr-review-agent"}, params: [{name: "repo-full-name", value: "o/r"}, {name: "pr-number", value: $nr}, {name: "mode", value: $m}]}
+      + (if $pend == "true" then {status: "PipelineRunPending"} else {} end)), status: {}}'
+}
+{
+  rrun pr-review-agent-run-a1 50 "$T0" true auto      # older waiting auto review of PR 50 -> deleted
+  rrun pr-review-agent-run-a2 50 "$T1" true auto      # the newer one starts
+  rrun pr-review-agent-run-b1 51 "$T0" false auto     # active auto review of PR 51 ...
+  rrun pr-review-agent-run-b2 51 "$T1" true auto      # ... superseded by a newer one -> cancelled
+  rrun pr-review-agent-run-c1 52 "$T1" true auto      # PR 52 had 3 reviews today -> dropped
+  rrun pr-review-agent-run-m1 53 "$T1" true comment   # `@ai review` by a person on PR 53 with 3 reviews today -> starts
+  rrun pr-review-agent-run-m2 53 "$T2" true comment   # a second one of a person waits behind m1, is not superseded
+  rrun pr-review-agent-run-d1 54 "$(now_iso -600)" true auto  # PR 54: starts only after the debounce
+  run issue-agent-run-i1 o/r#60 "$T1" true "" ""      # an implement run starts before any auto review (one free slot)
+} | jq -s '{items: ., metadata: {}}' > "$w/d/runs.json"
+rm -rf "$w/d/leases" "$w/d/tl"; mkdir -p "$w/d/leases" "$w/d/tl"; rm -f "$w/d/patch-"*
+for nr in 52 53; do
+  lease o/r#$nr "" 0
+  jq --arg v "$(( $(date +%s) - 100 )):x1 $(( $(date +%s) - 200 )):x2 $(( $(date +%s) - 300 )):x3" '.metadata.annotations["ai-factory/review-starts"] = $v' \
+    "$(lf o/r#$nr)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#$nr)"
+done
+echo enforce > "$w/d/mode/review"; : > "$w/d/closed.txt"; : > "$w/d/task-of.txt"
+review_dispatch() { # review switch, debounce seconds, free slots
+  echo "$(date +%s)" > "$w/d/ok"; echo enforce > "$w/d/mode/lease"; echo enforce > "$w/d/mode/cancel"
+  echo "$1" > "$w/d/mode/review"; : > "$w/d/calls.log"; rm -f "$w/d/tmp/"*
+  ( export REVIEW_DEBOUNCE_SECONDS="$2" D="$w/d" MAX_ACTIVE="$3" POLL_SECONDS=0 NAMESPACE=ai-factory CLOSED_FILE="$w/d/closed.txt" OK_FILE="$w/d/ok" \
+      TASK_OF_FILE="$w/d/task-of.txt" TASK_LEASE_SH="$repo_root/agents/reconcile/task-lease.sh" TL_DIR="$w/d/tl" \
+      MODE_DIR="$w/d/mode" MODE_SH="$repo_root/agents/reconcile/mode.sh" ROUTING_ENV="$w/d/routing.env"
+    cd "$w/d" && bash -c "source '$w/d/stub.sh'; $(sed "s#/tmp/#$w/d/tmp/#g; s#/var/run/secrets/kubernetes.io/serviceaccount#$w/sa#" "$w/dispatch.sh")" > "$w/d/out.log" 2>&1 ) || true
+}
+printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=claude\nLLM_SLOTS_CLAUDE=3\n' > "$w/d/routing.env"
+review_dispatch enforce 3600 20
+grep -q "^DELETE .*/pipelineruns/pr-review-agent-run-a1$" "$w/d/calls.log" && started pr-review-agent-run-a2 \
+  && ok "review: of two waiting automatic reviews of a PR the older is deleted, the newer starts" || bad "supersede waiting: $(cat "$w/d/out.log")"
+[ "$(cat "$w/d/patch-pr-review-agent-run-b1.json" 2>/dev/null)" = '{"spec":{"status":"CancelledRunFinally"}}' ] \
+  && ok "review: an active automatic review superseded by a newer one is cancelled" || bad "supersede active: $(cat "$w/d/out.log")"
+grep -q "^DELETE .*/pipelineruns/pr-review-agent-run-c1$" "$w/d/calls.log" && ! started pr-review-agent-run-c1 && grep -q "review limit: pr-review-agent-run-c1 dropped" "$w/d/out.log" \
+  && ok "review: the 4th automatic review of a PR in 24 h is dropped" || bad "limit: $(cat "$w/d/out.log")"
+started pr-review-agent-run-m1 && ! grep -q "DELETE .*run-m" "$w/d/calls.log" \
+  && ok "review: \`@ai review\` by a person is neither limited nor superseded" || bad "manual reviews: $(cat "$w/d/out.log")"
+! started pr-review-agent-run-d1 && ok "review: a waiting automatic review waits for the debounce" || bad "debounce"
+[ "$(jq -r '.metadata.annotations["ai-factory/review-starts"] | split(" ") | length' "$(lf o/r#53)")" = 4 ] \
+  && ok "review: starts are counted on the Lease of the pull request" || bad "count: $(jq -c .metadata.annotations "$(lf o/r#53)")"
+review_dispatch enforce 0 3
+started issue-agent-run-i1 && ! started pr-review-agent-run-d1 && ! started pr-review-agent-run-a2 \
+  && ok "review: with one free slot an implement run goes before an automatic review" || bad "priority: $(tail -12 "$w/d/out.log")"
+rm -f "$w/d/patch-"*; rm -rf "$w/d/leases"; mkdir -p "$w/d/leases"; lease o/r#52 "" 0
+jq --arg v "$(( $(date +%s) - 100 )):x1 $(( $(date +%s) - 200 )):x2 $(( $(date +%s) - 300 )):x3" '.metadata.annotations["ai-factory/review-starts"] = $v' \
+  "$(lf o/r#52)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#52)"
+review_dispatch observe 3600 20
+! grep -q "^DELETE .*/pipelineruns/" "$w/d/calls.log" && ! grep -q Cancelled "$w/d/patch-pr-review-agent-run-b1.json" && started pr-review-agent-run-c1 \
+  && grep -q "observe: would delete pr-review-agent-run-a1" "$w/d/out.log" && grep -q "observe: would drop pr-review-agent-run-c1" "$w/d/out.log" \
+  && ok "review: observe logs the decisions and writes nothing" || bad "observe: $(tail -14 "$w/d/out.log")"
+[ "$(jq -r '.metadata.annotations["ai-factory/review-starts"] | split(" ") | length' "$(lf o/r#52)")" = 3 ] \
+  && ok "review: observe does not write the counter" || bad "observe wrote the counter"
+grep -q "jq: error" "$w/d/out.log" && bad "jq error: $(grep 'jq: error' "$w/d/out.log")" || ok "review: no jq error"
+
+# The review counter: a missing Lease counts 0, an unreadable one is "err" (nothing is admitted or superseded then)
+( source "$repo_root/agents/reconcile/task-lease.sh"; NAMESPACE=x TL_DIR="$w/rc"; mkdir -p "$TL_DIR"
+  api() { printf '%s' "$RC_CODE"; echo '{}' > "$3"; }
+  RC_CODE=404; [ "$(task_review_count o/r#1 86400)" = 0 ] && RC_CODE=500 && [ "$(task_review_count o/r#1 86400)" = err ] \
+    && RC_CODE=200 && echo 'not json' > "$TL_DIR/lease.json" && api() { printf 200; }; [ "$(task_review_count o/r#1 86400)" = err ] ) \
+  && ok "review: an unreadable counter is not an empty counter" || bad "review counter read errors"
+
 # Lease guard (#75): the policy protects the names and labels the writers use, and only run-dispatcher may write them
 lg="$repo_root/tekton/lease-guard/validatingadmissionpolicy.yaml"
 grep -q '"ai-factory/task-lease": "true"' "$repo_root/agents/reconcile/task-lease.sh" && grep -q "'ai-factory/task-lease' in object.metadata.labels" "$lg" \
@@ -1013,5 +1079,13 @@ grep -q '"ai-factory/task-lease": "true"' "$repo_root/agents/reconcile/task-leas
   touch -d '7 hours ago' "$MCACHE/o_x_issues_5.404"; e3="$(mirror_fetch issues o/x 5 2>&1 >/dev/null)"
   [[ "$e1" == *"HTTP 404"* ]] && [ -z "$e2" ] && [[ "$e3" == *"HTTP 404"* ]] ) \
   && ok "mirror: a 404 is logged once in 6 hours" || bad "mirror 404 noise"
+
+# --- runs of mode observe (automatic review) are invisible to reconcile ---
+obs_items='{"items":[
+ {"metadata":{"name":"r-obs","creationTimestamp":"2026-11-30T10:00:00Z"},"spec":{"pipelineRef":{"name":"pr-review-agent"},"params":[{"name":"repo-full-name","value":"o/r"},{"name":"pr-number","value":"7"},{"name":"mode","value":"observe"}]}},
+ {"metadata":{"name":"r-cmt","creationTimestamp":"2026-11-30T10:00:00Z"},"spec":{"pipelineRef":{"name":"pr-review-agent"},"params":[{"name":"repo-full-name","value":"o/r"},{"name":"pr-number","value":"7"},{"name":"mode","value":"comment"}]}}]}'
+obs_jq="$(sed -n "/^reduce_runs='/,/^  *done: .status.completionTime/p" "$repo_root/agents/reconcile/reconcile.sh" | sed "1s/^reduce_runs='//; \$s/'\$//")"
+[ -n "$obs_jq" ] && [ "$(jq -c "$obs_jq | .name" <<<"$obs_items" 2>/dev/null | tr -d '\n')" = '"r-cmt"' ] \
+  && ok "reconcile: a run of mode observe is not listed (no label, card, resume or outcome from it)" || bad "observe run listed: $(jq -c "$obs_jq | .name" <<<"$obs_items" 2>&1 | head -3)"
 
 exit "$fail"

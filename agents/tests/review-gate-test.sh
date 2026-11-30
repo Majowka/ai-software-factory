@@ -153,6 +153,19 @@ echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path"
 publish comment
 check "@ai review: no auto-merge change, no fix round" '! grep -q "pr merge" "$FIX/calls.log" && [ ! -f "$FIX/event-factory_review_fix.json" ] && posted_body | grep -q "Requested by @"'
 
+# --- review-publish.sh, mode observe (automatic review, trigger pr-auto-review): logs, writes nothing ---
+new_fix observe
+echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "price can be None"}]}' > "$w/out/review.json"
+printf '%s\n' 'REVIEW_APPROVE_REPOS="Majowka/demo"' >> "$AGENT_CONFIG_DIR/review.env"
+publish observe; rc=$?
+sed -i '/^REVIEW_APPROVE_REPOS="Majowka\/demo"$/d' "$AGENT_CONFIG_DIR/review.env"
+check "observe: the step succeeds and logs the verdict, the blockers and what it would post" '[ "$rc" = 0 ] && grep -q "^observe: Majowka/demo#7 .*verdict=request_changes blockers=1 .*would=REQUEST_CHANGES" "$FIX/out.log" && grep -q "observe: nothing posted" "$FIX/out.log"'
+check "observe: no review, comment, merge change or fix round is written (not even where approving is on)" '! ls "$FIX"/posted-* >/dev/null 2>&1 && ! grep -q "pr merge\|pr comment\|-X POST\|-X PUT\|-X PATCH" "$FIX/calls.log" 2>/dev/null && [ ! -f "$FIX/event-factory_review_fix.json" ]'
+new_fix observe-clean
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+publish observe
+check "observe: a clean approve verdict is only logged, never posted" 'grep -q "verdict=approve blockers=0 .*would=COMMENT" "$FIX/out.log" && ! ls "$FIX"/posted-* >/dev/null 2>&1 && ! grep -q "pr merge" "$FIX/calls.log" 2>/dev/null'
+
 # --- factory-protected.sh: .factory/ in a pull request ---
 fp() { ( source "$AGENT_CONFIG_DIR/factory-protected.sh"; factory_protected_touched Majowka/demo 7 ) > "$FIX/fp.out" 2>&1; echo $?; }
 new_fix fp-none

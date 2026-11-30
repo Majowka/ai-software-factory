@@ -13,3 +13,4 @@ data:
   input: enforce
   sync: enforce
   wake: enforce
+  review: enforce

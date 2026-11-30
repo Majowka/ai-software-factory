@@ -49,6 +49,7 @@ resources:
   - task-report-failure.yaml
   - task-verify-build.yaml
   - triggerbinding-ci-failure.yaml
+  - triggerbinding-pr-auto-review.yaml
   - triggerbinding-factory-review.yaml
   - triggerbinding-factory-review-fix.yaml
   - triggerbinding-issue-comment.yaml

@@ -39,6 +39,37 @@ for name, f in filters:
         for text in ("@ai please fix", "@ai", "@ai\nsecond line"):
             check(f"{name}: {pat!r} matches {text!r}", re.search(pat, text) is not None)
 
+# --- pr-auto-review (automatic review in mode observe): the CEL filter, translated to Python, and the wiring ---
+import os
+root = os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[1])))
+trigs = {t["name"]: t for el in docs for t in el["spec"]["triggers"]}
+t = trigs.get("pr-auto-review")
+check("pr-auto-review: trigger exists, uses template pr-review and binding pr-auto-review", bool(t) and t["template"]["ref"] == "pr-review" and t["bindings"][0]["ref"] == "pr-auto-review")
+if t:
+    params = {p["name"]: p["value"] for ic in t["interceptors"] for p in ic.get("params", [])}
+    flt = " ".join(params["filter"].split())
+    check("pr-auto-review: only the pull_request event of the github interceptor", any(p["name"] == "eventTypes" and p["value"] == ["pull_request"] for ic in t["interceptors"] for p in ic["params"]))
+    def ev(action="opened", state="open", draft=False, utype="User", head_repo=1, base_repo=1, base_ref="main", default="main"):
+        class D(dict):
+            __getattr__ = dict.get
+        body = D(action=action, repository=D(default_branch=default), pull_request=D(state=state, draft=draft, user=D(type=utype),
+                 head=D(repo=D(id=head_repo)), base=D(repo=D(id=base_repo), ref=base_ref)))
+        py = flt.replace("&&", " and ").replace("!body", "not body").replace("!= null", "is not None").replace("true", "True")
+        return bool(eval(py, {"body": body}))
+    check("pr-auto-review: opened, ready_for_review and synchronize of a person's PR in the same repo match", all(ev(a) for a in ("opened", "ready_for_review", "synchronize")))
+    check("pr-auto-review: other actions do not match", not any(ev(a) for a in ("closed", "edited", "labeled", "reopened", "converted_to_draft")))
+    check("pr-auto-review: draft, closed, bot author, fork and non-default base do not match",
+          not ev(draft=True) and not ev(state="closed") and not ev(utype="Bot") and not ev(head_repo=2) and not ev(base_ref="dev"))
+    ov = [o for p in t["interceptors"][1]["params"] if p["name"] == "overlays" for o in p["value"]]
+    check("pr-auto-review: head_short is the first 12 characters of the head commit", len(ov) == 1 and ov[0]["key"] == "head_short" and "substring(0, 12)" in ov[0]["expression"])
+bind = yaml.safe_load(open(os.path.join(root, "tekton/triggerbinding-pr-auto-review.yaml")))
+bp = {p["name"]: p["value"] for p in bind["spec"]["params"]}
+check("pr-auto-review: mode observe, author is the PR author, run named after the head commit", bp["mode"] == "observe"
+      and bp["comment-author"] == "$(body.pull_request.user.login)" and bp["comment-id"] == "obs-$(body.repository.id)-$(body.pull_request.number)-$(extensions.head_short)")
+check("pr-auto-review: binding is in the kustomization", "triggerbinding-pr-auto-review.yaml" in open(os.path.join(root, "tekton/kustomization.yaml")).read())
+cm = yaml.safe_load(open(os.path.join(root, "agents/configmap-agent-config.yaml")))["data"]["review.env"]
+check("pr-auto-review: REVIEW_AUTO_REPOS is empty by default", 'REVIEW_AUTO_REPOS=""' in cm)
+
 print(f"{fails} failure(s)")
 sys.exit(1 if fails else 0)
 PY
