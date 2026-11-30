@@ -809,6 +809,14 @@ all its label mutations, within the write budget, after the intent went to the t
 read again; its writes go to `/shared/mirror-echo.log` (for the input step). New tasks are adopted 20 a tick. `observe`
 logs each transition it would write.
 
+**Wake-ups.** Trigger `wake` of the EventListener turns `issues` / `pull_request` events that may change a task
+(closed, reopened, labeled, unlabeled, auto-merge) into a ConfigMap `wake-<first two hex digits of the delivery id>`
+(TriggerTemplate `wake`, at most 256 at a time, only the listener's service account may create them) carrying only the
+delivery id. With the switch `wake` on, `reconcile` checks them every 5 s, deletes them, and reads each delivery from
+the App's webhook deliveries (`/app/hook/deliveries`, App JWT): event, task and actor come from GitHub only, so a forged
+wake-up changes nothing. `enforce` starts the next tick at once; `observe` only logs. Wake-ups older than 10 minutes are
+deleted whatever the switch; the 60 s tick (conditional REST requests) covers anything missed.
+
 **Outcomes and reported limits.** `reconcile` writes the outcome of every finished run (status, pull request,
 questions, failure class, resume) to its task's Lease (annotation `ai-factory/outcome`) and then marks the run
 `ai-factory/reconciled`; `run-pruner` deletes a run only after that (or `LOG_GRACE_HOURS` later, reported). Agents do not

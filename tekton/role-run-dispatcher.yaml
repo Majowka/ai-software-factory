@@ -15,7 +15,7 @@ rules:
       - patch
       - delete
   # One Lease per task (task-<repo>-<nr>, agents/reconcile/task-lease.sh): who works on it, its resume count;
-  # reconcile-heartbeat (merge patch every tick); llm-block-* (read)
+  # reconcile-heartbeat (merge patch every tick); llm-block-* (the OpenCode Go quota gate)
   - apiGroups:
       - coordination.k8s.io
     resources:
@@ -34,12 +34,11 @@ rules:
       - taskruns
     verbs:
       - list
-  # OpenCode Go quota gate: Lease llm-block-opencode, read by agent-run.sh (llm-slot.sh)
+  # Wake-ups of the task reconciler (ConfigMaps wake-*, created by the EventListener): read and delete
   - apiGroups:
-      - coordination.k8s.io
+      - ""
     resources:
-      - leases
+      - configmaps
     verbs:
-      - get
-      - create
-      - patch
+      - list
+      - delete

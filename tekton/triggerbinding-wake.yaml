@@ -1,0 +1,13 @@
+# Wake-up of the task reconciler (trigger `wake` of the EventListener, TriggerTemplate wake): only the delivery id of the
+# webhook and its slot. Nothing of the payload: the reconciler reads the event and its actor from GitHub itself.
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerBinding
+metadata:
+  name: wake
+  namespace: agents
+spec:
+  params:
+    - name: delivery
+      value: $(header.X-Github-Delivery)
+    - name: slot
+      value: $(extensions.wake_slot)

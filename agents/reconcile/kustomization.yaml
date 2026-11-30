@@ -18,3 +18,4 @@ configMapGenerator:
       - mode.sh
       - gh-budget.sh
       - mirror.sh
+      - wake.sh

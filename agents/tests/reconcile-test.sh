@@ -556,4 +556,42 @@ mirror_tick > /dev/null 2>&1; rc=$?
 rm -f "$BACKOFF_FILE" "$MODE_DIR/mirror"
 : > "$w/gql.log"; mirror_tick; [ ! -s "$w/gql.log" ] && ok "mirror off: no GitHub call" || bad "mirror off called GitHub"
 
+# ------------------------------------------------------------------------------------------------- wake.sh
+WAKE_LOG="$w/wakes.jsonl"; : > "$WAKE_LOG"; GITHUB_APP_INSTALLATION_ID=7
+G1=0a1b2c3d-0000-4000-8000-000000000001; G2=0b1b2c3d-0000-4000-8000-000000000002; G3=0c1b2c3d-0000-4000-8000-000000000003
+old=$(( $(date +%s) - 900 ))
+wk_items() { jq -n --arg g1 "$G1" --arg g2 "$G2" --arg g3 "$G3" --arg old "$(date -u -d "@$old" +%FT%TZ)" --arg now "$(date -u +%FT%TZ)" '{items: [
+  {metadata: {name: "wake-0a", creationTimestamp: $now}, data: {delivery: $g1, sender: "forged"}},
+  {metadata: {name: "wake-0b", creationTimestamp: $now}, data: {delivery: $g2}},
+  {metadata: {name: "wake-0c", creationTimestamp: $old}, data: {delivery: $g3}},
+  {metadata: {name: "wake-zz", creationTimestamp: $now}, data: {delivery: "not-a-guid"}}]}'; }
+kapi() { echo "$1 $2" >> "$w/k8s.log"; case "$1" in GET) wk_items > "$3"; echo 200 ;; *) echo '{}' > "$3"; echo 200 ;; esac; }
+app_jwt() { jwt=x; }
+app_get() { echo "app $1" >> "$w/gh.log"
+  case "$1" in
+    app/hook/deliveries\?*) jq -n --arg g1 "$G1" --arg g3 "$G3" '[{id: 11, guid: $g1}, {id: 13, guid: $g3}]' > "$2" ;;
+    app/hook/deliveries/11) jq -n --arg g "$G1" '{guid: $g, event: "issues", action: "labeled", delivered_at: "2026-11-30T00:00:00Z",
+      request: {payload: {action: "labeled", installation: {id: 7}, repository: {full_name: "o/r"}, issue: {number: 80},
+        sender: {login: "kamil", type: "User"}, label: {name: "ai:queued"}}}}' > "$2" ;;
+    app/hook/deliveries/13) jq -n --arg g "$G3" '{guid: $g, event: "issues", action: "closed",
+      request: {payload: {installation: {id: 999}, repository: {full_name: "x/y"}, issue: {number: 1}, sender: {login: "z"}}}}' > "$2" ;;
+  esac; echo 200; }
+rm -f "$STATE_DIR/deliveries.json"; : > "$w/k8s.log"; : > "$w/gh.log"
+echo enforce > "$MODE_DIR/wake"
+out="$(wake_check 2>&1)"; rc=$?
+[ "$rc" = 0 ] && echo "$out" | grep -q "wake: issues/labeled o/r#80 by kamil" && ok "wake: a known delivery asks for a tick now" || bad "wake enforce: rc=$rc $out"
+[ "$(jq -r '"\(.actor) \(.task) \(.label)"' "$WAKE_LOG")" = "kamil o/r#80 ai:queued" ] && ! grep -q forged "$WAKE_LOG" \
+  && ok "wake: the actor and task come from GitHub's delivery, not from the ConfigMap" || bad "wake log: $(cat "$WAKE_LOG")"
+echo "$out" | grep -q "delivery $G2 unknown to GitHub" && ok "wake: a delivery GitHub does not know is ignored (forged wake-up)" || bad "wake unknown: $out"
+echo "$out" | grep -q "delivery $G3 unknown to GitHub (or another installation)" && [ "$(wc -l < "$WAKE_LOG")" = 1 ] \
+  && ok "wake: a delivery of another installation is ignored" || bad "wake other installation: $out"
+[ "$(grep -c '^DELETE .*/configmaps/wake-' "$w/k8s.log")" = 4 ] && ok "wake: every wake-up is deleted after reading" || bad "wake deletes: $(cat "$w/k8s.log")"
+echo observe > "$MODE_DIR/wake"; : > "$WAKE_LOG"; rm -f "$STATE_DIR/deliveries.json"
+out="$(wake_check 2>&1)"; rc=$?
+[ "$rc" = 1 ] && echo "$out" | grep -q "observe: wake issues/labeled o/r#80 by kamil" && ok "wake observe: logged, the tick keeps its pace" || bad "wake observe: rc=$rc $out"
+rm -f "$MODE_DIR/wake"; : > "$w/k8s.log"; : > "$w/gh.log"
+wake_check; rc=$?
+[ "$rc" = 1 ] && [ "$(grep -c '^DELETE' "$w/k8s.log")" = 1 ] && grep -q "configmaps/wake-0c" "$w/k8s.log" && [ ! -s "$w/gh.log" ] \
+  && ok "wake off: only wake-ups older than 10 minutes are deleted, GitHub is not asked" || bad "wake off: $(cat "$w/k8s.log") $(cat "$w/gh.log")"
+
 exit "$fail"
