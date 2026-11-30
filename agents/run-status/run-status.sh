@@ -4,8 +4,9 @@
 # run-note-<pod>, written by run-note.sh: engine, fallback, what the step is doing, PR link), renders the status of
 # every issue / PR with a run (render.jq) and edits the comment of the factory that carries the marker
 # <!-- ai-factory:run-status -->, or creates it. Only runs whose authorize task succeeded are shown, so a comment of
-# someone without write access gets no answer. Nothing is written while a run's stage does not change (a running
-# duration alone does not edit the comment: GitHub's content-write limits); a finished
+# someone without write access gets no answer. The comment ends with the running token total of the issue / PR
+# (usage-total.sh). Nothing is written while a run's stage and the token total do not change (a running duration alone
+# does not edit the comment: GitHub's content-write limits); a finished
 # run is written once more with its result and then left alone. The script restarts itself when its ConfigMap changes.
 set -uo pipefail
 
@@ -116,12 +117,14 @@ reduce_runs='.items[] | select(.spec.pipelineRef.name as $n | $pipes | index($n)
      tasks: [(.status.pipelineSpec.tasks // [])[] | {name, steps: [(.taskSpec.steps // [])[].name]}]}'
 # All TaskRuns, not only those of the shown pipelines: their pods keep their run notes until they are gone
 reduce_taskruns='.items[] | {name: .metadata.name, run: .metadata.labels["tekton.dev/pipelineRun"], task: .metadata.labels["tekton.dev/pipelineTask"],
-     pod: .status.podName, cond: ((.status.conditions // [])[0] // {} | {status, reason, message}),
+     pod: .status.podName, summary: ([(.status.results // [])[] | select(.name == "summary") | .value] | first),
+     cond: ((.status.conditions // [])[0] // {} | {status, reason, message}),
      specSteps: [(.status.taskSpec.steps // [])[].name],
      steps: [(.status.steps // [])[] | {name, running, terminated, terminationReason}]}'
 reduce_notes='.items[] | {pod: (.metadata.annotations["ai-factory/pod"] // ""), name: .metadata.name,
   created: .metadata.creationTimestamp, ann: (.metadata.annotations // {})}'
 
+source "$DIR/usage-total.sh"
 pipes_json="$(printf '%s\n' $PIPELINES | jq -R . | jq -sc .)"
 ns="${NAMESPACE:-$(cat "$sa/namespace")}"
 self="$(cat "$DIR"/*.sh "$DIR"/*.jq 2>/dev/null | sha256sum)"
@@ -153,8 +156,10 @@ while :; do
     [ "$active" = true ] || [ -n "$pending_final" ] || continue
     key="$(printf '%s' "${repo}#${number}" | tr '/#' '__')"
     jq -j .body <<<"$t" > "$STATE/body.md"
-    # Only a change of stage (not of a running duration) edits the comment: GitHub's content-write limits
-    hash="$(jq -c .stage <<<"$t" | sha256sum)"
+    # Running token total of the task, kept in the comment itself (usage-total.sh); unreadable comments: try again next round
+    usage_total "$key" "$repo" "$number" "$t" || { echo "could not read the comments of ${repo}#${number} for the token total" >&2; continue; }
+    # Only a change of stage or of the token total (not of a running duration) edits the comment: GitHub's content-write limits
+    hash="$({ jq -c .stage <<<"$t"; grep -F '<!-- ai-factory:usage-total' "$STATE/body.md"; } | sha256sum)"
     if [ "$hash" != "$(cat "$STATE/targets/${key}.hash" 2>/dev/null)" ]; then
       # A new comment only for a run that is still going: a run that ended before this pod saw it gets none
       if upsert "$repo" "$number" "$STATE/body.md" "$active"; then
