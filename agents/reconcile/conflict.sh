@@ -8,11 +8,45 @@
 #      and resolves the conflict, keeping the intent of the branch (its plan.md and pull request), CONFLICT_RUNS_MAX (1)
 #      per task.
 #   3. The next conflict: the task waits for a person (label ai:needs-human, Powód konflikt).
+# The merge needs Contents:write, which the narrowed reconcile token does not have (every call answered 403, 2026-11-30).
+# CONFLICT_JIT_TOKEN=1: step 1 uses a just-in-time token minted for that one call (contents + pull requests write on that
+# repository only, fail-closed: never the full token), revoked right after it (DELETE /installation/token). CONFLICT_JIT_PRS
+# ("owner/repo#nr ...", empty = every pull request) limits the first use to a few pull requests. A pull request not listed
+# waits (nothing is done). Without the switch the call is made with the reconcile token as before.
+# Any answer other than 202 / 422 (a 403 from a ruleset or a missing permission, a 404, a 5xx) is logged with GitHub's
+# message and counted per head: the second one on the same head goes the way of a real conflict (step 2), so the task
+# never waits for ever on a call that cannot succeed.
 # Each head commit is handled once (Lease annotation ai-factory/conflict = "<head sha> <runs> <merged|run|human>").
 # observe: logs what it would do. Prints "human" when the task waits for a person on this head, else nothing.
 # Sourced by reconcile.sh; needs gapi_req, budget_take, tl_write, input_template_run, FACTORY_BOT_LOGIN, STATE.
 
 CONFLICT_RUNS_MAX="${CONFLICT_RUNS_MAX:-1}"
+
+# conflict_jit_call REPO NUMBER BODY OUT: PUT update-branch with a token minted for this call only, revoked after it; prints
+# the HTTP code (000: no token / no answer). A 403 is not a rate limit unless GitHub says so (Retry-After, remaining 0).
+conflict_jit_call() {
+  local repo="$1" n="$2" body="$3" out="$4" tok code hdr="$STATE/ub.headers" api="${GITHUB_API:-https://api.github.com}"
+  tok="$(GH_APP_TOKEN_STRICT=1 GH_APP_TOKEN_REPOSITORIES="${repo#*/}" GH_APP_TOKEN_PERMISSIONS="contents=write,pull_requests=write,metadata=read" \
+    bash "${GH_TOKEN_SCRIPT:-/config/gh-app-token.sh}" 2>/dev/null)" || { echo "conflict: could not mint the update-branch token for ${repo}" >&2; echo 000; return; }
+  [ -n "$tok" ] || { echo 000; return; }
+  code="$(curl -sS --connect-timeout 10 --max-time 30 -X PUT -H "Authorization: Bearer ${tok}" -H 'Accept: application/vnd.github+json' \
+    -D "$hdr" -o "$out" -w '%{http_code}' --data "$body" "${api}/repos/${repo}/pulls/${n}/update-branch" 2>/dev/null || echo 000)"
+  budget_note "$hdr"
+  curl -sS --connect-timeout 10 --max-time 20 -X DELETE -H "Authorization: Bearer ${tok}" -H 'Accept: application/vnd.github+json' \
+    -o /dev/null "${api}/installation/token" >/dev/null 2>&1 || true
+  case "$code" in 403|429) if grep -qiE '^(retry-after:|x-ratelimit-remaining: 0)' "$hdr" 2>/dev/null; then backoff "$hdr"; fi ;; esac
+  echo "$code"
+}
+
+# conflict_update_branch REPO NUMBER SHA: the update-branch call (JIT token or the reconcile token); prints the HTTP code,
+# "skip" when the JIT switch is on and this pull request is not on CONFLICT_JIT_PRS
+conflict_update_branch() {
+  local repo="$1" n="$2" sha="$3" body
+  body="$(jq -cn --arg s "$sha" '{expected_head_sha: $s}')"
+  if [ "${CONFLICT_JIT_TOKEN:-0}" != 1 ]; then gapi_req PUT "repos/${repo}/pulls/${n}/update-branch" "$body" "$STATE/ub.json"; return; fi
+  if [ -n "${CONFLICT_JIT_PRS:-}" ] && [[ " $CONFLICT_JIT_PRS " != *" ${repo}#${n} "* ]]; then echo skip; return; fi
+  conflict_jit_call "$repo" "$n" "$body" "$STATE/ub.json"
+}
 
 # conflict_handle TASK PR_KEY PR_JSON LEASE_CONFLICT MODE
 conflict_handle() {
@@ -24,20 +58,29 @@ conflict_handle() {
   [[ "$ref" =~ ^issue-[0-9]+(-|$) ]] && [ "$(jq -r '.head_repo // ""' <<<"$pj")" = "$repo" ] || return 0
   read -r _ runs state <<<"$cur"; runs="${runs:-0}"; [[ "$runs" =~ ^[0-9]+$ ]] || runs=0
   # This head was handled already
-  if [ "${cur%% *}" = "$sha" ]; then [ "$state" = human ] && echo human; return 0; fi
+  # (a head whose update-branch call failed once is tried again, see ubfail1 below)
+  if [ "${cur%% *}" = "$sha" ] && [ "$state" != ubfail1 ]; then [ "$state" = human ] && echo human; return 0; fi
   if [ "$m" != enforce ]; then
     echo "$(date -u +%FT%TZ) observe: conflict: ${pr} (${task}) conflicts with ${base}: would let GitHub merge it, else $([ "$runs" -lt "$CONFLICT_RUNS_MAX" ] && echo "start a conflict run" || echo "hand it to a person")" >&2
     return 0
   fi
   budget_take 1 || { echo "$(date -u +%FT%TZ) conflict: ${pr} waits: ${BUDGET_WHY}" >&2; return 0; }
-  code="$(gapi_req PUT "repos/${repo}/pulls/${n}/update-branch" "$(jq -cn --arg s "$sha" '{expected_head_sha: $s}')" "$STATE/ub.json")"
+  code="$(conflict_update_branch "$repo" "$n" "$sha")"
   case "$code" in
     202)
       echo "$(date -u +%FT%TZ) conflict: ${pr} merged with ${base} by GitHub (no LLM)" >&2
       tl_write "$task" '.metadata.annotations["ai-factory/conflict"] = $c' --arg c "$sha $runs merged" >/dev/null 2>&1 || true
       return 0 ;;
     422) ;;
-    *) echo "conflict: update-branch of ${pr} answered HTTP ${code}: next tick" >&2; return 0 ;;
+    skip) echo "$(date -u +%FT%TZ) conflict: ${pr} is not on CONFLICT_JIT_PRS: left as it is" >&2; return 0 ;;
+    000) echo "conflict: update-branch of ${pr}: no answer, next tick" >&2; return 0 ;;
+    *)
+      echo "conflict: update-branch of ${pr} answered HTTP ${code}: $(jq -r '.message // empty' "$STATE/ub.json" 2>/dev/null | head -c 200)" >&2
+      if [ "${cur%% *}" != "$sha" ] || [ "$state" != ubfail1 ]; then
+        tl_write "$task" '.metadata.annotations["ai-factory/conflict"] = $c' --arg c "$sha $runs ubfail1" >/dev/null 2>&1 || true
+        return 0
+      fi
+      echo "$(date -u +%FT%TZ) conflict: update-branch of ${pr} failed twice on this head: handled like a real conflict" >&2 ;;
   esac
   if [ "$runs" -ge "$CONFLICT_RUNS_MAX" ]; then
     echo "$(date -u +%FT%TZ) conflict: ${pr} conflicts again with ${base}: the task waits for a person" >&2

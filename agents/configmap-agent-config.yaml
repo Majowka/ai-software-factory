@@ -28,14 +28,17 @@ data:
     signature="$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -sign <(pem_normalize "$GITHUB_APP_PRIVATE_KEY") | b64url)"
     # GH_APP_JWT_ONLY=1: print the App JWT itself (App endpoints such as /app/hook/deliveries, CronJob webhook-replay)
     if [ -n "${GH_APP_JWT_ONLY:-}" ]; then printf '%s\n' "${header}.${payload}.${signature}"; exit 0; fi
+    # GH_APP_TOKEN_REPOSITORIES: repository names (no owner), like the ids. GH_APP_TOKEN_STRICT=1: a refused narrowed token is an
+    # error (exit 1), never the full token (the just-in-time token of conflict.sh).
     # A narrower token (the reconcile container): GH_APP_TOKEN_REPOSITORY_IDS (ids, separated by commas or spaces) and
     # GH_APP_TOKEN_PERMISSIONS ("issues=write,checks=read,..."). Refused by GitHub (a permission the App lacks, a
     # repository outside the installation): said on stderr, and the full token is minted instead, so the caller keeps
     # working (fail-open on scope, never on authentication).
     body=""
-    if [ -n "${GH_APP_TOKEN_REPOSITORY_IDS:-}${GH_APP_TOKEN_PERMISSIONS:-}" ]; then
-      body="$(jq -cn --arg r "${GH_APP_TOKEN_REPOSITORY_IDS:-}" --arg p "${GH_APP_TOKEN_PERMISSIONS:-}" '
+    if [ -n "${GH_APP_TOKEN_REPOSITORY_IDS:-}${GH_APP_TOKEN_REPOSITORIES:-}${GH_APP_TOKEN_PERMISSIONS:-}" ]; then
+      body="$(jq -cn --arg r "${GH_APP_TOKEN_REPOSITORY_IDS:-}" --arg n "${GH_APP_TOKEN_REPOSITORIES:-}" --arg p "${GH_APP_TOKEN_PERMISSIONS:-}" '
         (if $r != "" then {repository_ids: ($r | [splits("[ ,]+")] | map(select(. != "") | tonumber))} else {} end)
+        + (if $n != "" then {repositories: ($n | [splits("[ ,]+")] | map(select(. != "")))} else {} end)
         + (if $p != "" then {permissions: ($p | [splits("[ ,]+")] | map(select(. != "") | split("=") | {key: .[0], value: .[1]}) | from_entries)} else {} end)')"
     fi
     mint() {
@@ -47,6 +50,7 @@ data:
     }
     if [ -n "$body" ]; then
       mint "$body" && exit 0
+      [ -z "${GH_APP_TOKEN_STRICT:-}" ] || { echo "gh-app-token: the narrowed token (${body}) was refused and GH_APP_TOKEN_STRICT is set" >&2; exit 1; }
       echo "gh-app-token: the narrowed token (${body}) was refused; minting the full token" >&2
     fi
     mint ""

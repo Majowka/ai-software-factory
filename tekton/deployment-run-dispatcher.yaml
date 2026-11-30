@@ -432,6 +432,13 @@ spec:
             # Auto-resume (resume.sh): at most this many automatic resumes per task, over all its runs
             - name: RUN_RESUME_MAX
               value: "2"
+            # conflict.sh: update-branch with a just-in-time token (contents + pull requests write for the one repository, revoked
+            # after the call; fail-closed). Off until the 403 backoff fix is deployed; then switch on for one pull request first
+            # (CONFLICT_JIT_PRS = "owner/repo#nr", empty = every pull request)
+            - name: CONFLICT_JIT_TOKEN
+              value: "0"
+            - name: CONFLICT_JIT_PRS
+              value: ""
             # Entering ai:needs-human assigns this person (mirror.sh) and the daily digest mentions them
             - name: NEEDS_HUMAN_ASSIGNEE
               value: kamcio2603
