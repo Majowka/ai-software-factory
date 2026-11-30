@@ -19,6 +19,10 @@ resources:
   - role-run-resume.yaml
   - rolebinding-run-resume.yaml
   - cronjob-run-pruner.yaml
+  - cronjob-webhook-replay.yaml
+  - role-webhook-replay.yaml
+  - rolebinding-webhook-replay.yaml
+  - serviceaccount-webhook-replay.yaml
   - deployment-run-dispatcher.yaml
   - deployment-run-status.yaml
   - deployment-verify-postgres.yaml

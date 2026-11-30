@@ -17,3 +17,6 @@ spec:
       value: $(body.comment.user.login)
     - name: comment-body
       value: $(body.comment.body)
+    # GUID of the webhook delivery (a redelivery keeps it): annotation ai-factory/delivery, CronJob webhook-replay
+    - name: delivery
+      value: $(header.X-Github-Delivery)

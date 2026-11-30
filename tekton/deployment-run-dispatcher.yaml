@@ -122,8 +122,10 @@ spec:
                   metadata: {name: $n,
                     labels: ((.metadata.labels // {}) | with_entries(select(.key | startswith("tekton.dev/") | not))
                       + {"ai-factory/resume-attempt": $a, "ai-factory/failure-class": $c}),
-                    annotations: {"ai-factory/resume-of": .metadata.name, "ai-factory/resume-max": $m,
-                      "ai-factory/requested-at": (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp)}},
+                    annotations: ({"ai-factory/resume-of": .metadata.name, "ai-factory/resume-max": $m,
+                      "ai-factory/requested-at": (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp)}
+                      # The webhook delivery of the original request: webhook-replay must still see that it has a run
+                      + (if .metadata.annotations["ai-factory/delivery"] then {"ai-factory/delivery": .metadata.annotations["ai-factory/delivery"]} else {} end))},
                   spec: (.spec | .status = "PipelineRunPending")}' /tmp/orig.json > /tmp/resume.json
                 code="$(api POST "${runs_path}" /tmp/created.json -H 'Content-Type: application/json' --data @/tmp/resume.json)"
                 case "$code" in

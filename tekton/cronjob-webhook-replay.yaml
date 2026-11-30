@@ -1,0 +1,83 @@
+# Every 10 minutes: replays webhook deliveries of the factory route that never arrived (GitHub does not retry; when the
+# EventListener or the tunnel is down the relay Worker answers 502 and the `@ai` command, review, check_suite or new
+# issue is lost). Script and rules: agents/webhook-replay/webhook-replay.sh (ConfigMap webhook-replay).
+# Starts in observation: DRY_RUN=true only logs what it would replay (switch it off with a patch in gitops).
+# State: ConfigMap webhook-replay-state, created by the job (deliveries that have a run, replays, alerts).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: webhook-replay
+  namespace: agents
+spec:
+  schedule: "*/10 * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 480
+      template:
+        spec:
+          serviceAccountName: webhook-replay
+          restartPolicy: Never
+          volumes:
+            - name: script
+              configMap:
+                name: webhook-replay
+            - name: config
+              configMap:
+                name: agent-config
+          containers:
+            - name: replay
+              image: ghcr.io/majowka/factory-agent:latest
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 64Mi
+              env:
+                # Log "would replay" instead of replaying
+                - name: DRY_RUN
+                  value: "true"
+                # The repositories of the factory route: the same IDs as FACTORY_REPO_IDS of the relay Worker
+                # (Majowka/infrastructure, workers/github-openbot-relay/wrangler.jsonc)
+                - name: FACTORY_REPO_IDS
+                  value: "1471545507,1041602102"
+                - name: LOOKBACK_HOURS
+                  value: "72"
+                - name: MAX_PAGES
+                  value: "10"
+                - name: MAX_REPLAYS
+                  value: "5"
+                - name: MAX_ATTEMPTS
+                  value: "3"
+                # Must stay below the shortest time a finished run is kept (run-pruner RUN_KEEP_HOURS)
+                - name: SEEN_WINDOW_MINUTES
+                  value: "50"
+                - name: EL_LIVE_URL
+                  value: http://el-new-issue:8080/live
+                - name: HOME
+                  value: /tmp
+                - name: NAMESPACE
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.namespace
+                - name: GITHUB_APP_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: github-app
+                      key: app-id
+                - name: GITHUB_APP_PRIVATE_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: github-app
+                      key: private-key.pem
+              command: [bash, /script/webhook-replay.sh]
+              volumeMounts:
+                - name: script
+                  mountPath: /script
+                  readOnly: true
+                - name: config
+                  mountPath: /config
+                  readOnly: true

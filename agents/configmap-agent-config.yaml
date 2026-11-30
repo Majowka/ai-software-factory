@@ -26,6 +26,8 @@ data:
     header="$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)"
     payload="$(printf '{"iat":%s,"exp":%s,"iss":"%s"}' "$((now - 60))" "$((now + 540))" "$GITHUB_APP_ID" | b64url)"
     signature="$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -sign <(pem_normalize "$GITHUB_APP_PRIVATE_KEY") | b64url)"
+    # GH_APP_JWT_ONLY=1: print the App JWT itself (App endpoints such as /app/hook/deliveries, CronJob webhook-replay)
+    if [ -n "${GH_APP_JWT_ONLY:-}" ]; then printf '%s\n' "${header}.${payload}.${signature}"; exit 0; fi
     # Retries: a GitHub 5xx while minting the token failed whole runs (2026-11-25)
     curl -fsS --retry 4 --retry-all-errors --retry-delay 5 -X POST \
       -H "Authorization: Bearer ${header}.${payload}.${signature}" \

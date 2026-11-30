@@ -1,0 +1,29 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: webhook-replay
+  namespace: agents
+rules:
+  # The annotation ai-factory/delivery of every run (metadata only): a delivery with a run is never replayed
+  - apiGroups:
+      - tekton.dev
+    resources:
+      - pipelineruns
+    verbs:
+      - list
+  # Its state (ConfigMap webhook-replay-state, created by the job itself; create cannot be limited to a name)
+  - apiGroups:
+      - ""
+    resources:
+      - configmaps
+    resourceNames:
+      - webhook-replay-state
+    verbs:
+      - get
+      - update
+  - apiGroups:
+      - ""
+    resources:
+      - configmaps
+    verbs:
+      - create
