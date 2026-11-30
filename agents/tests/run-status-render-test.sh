@@ -21,4 +21,9 @@ grep -q 'Failed\*\* at Verify' <<<"$b15" && echo "ok   failed stage is Verify" |
 grep -q 'exited with code 137' <<<"$b15" && echo "ok   failure reason shown" || { echo "FAIL failure reason"; fail=1; }
 grep -q 'fix: opencode deepseek ×2' <<<"$b15" && echo "ok   fix attempts counted" || { echo "FAIL fix count"; fail=1; }
 grep -q 'tkn pipelinerun logs pr-comment-agent-run-b -n ai-factory' <<<"$b15" && echo "ok   logs hint" || { echo "FAIL logs hint"; fail=1; }
+# The comment is edited only on a change of stage: two minutes later the running durations differ, the stage does not
+later="$(jq '.now += 120' agents/tests/fixtures/run-status-input.json | jq -f agents/run-status/render.jq)"
+[ "$(jq -c '[.[] | .stage]' <<<"$later")" = "$(jq -c '[.[] | .stage]' <<<"$out")" ] && [ "$(jq -c '[.[] | .body]' <<<"$later")" != "$(jq -c '[.[] | .body]' <<<"$out")" ] \
+  && echo "ok   a running duration alone does not change the stage" || { echo "FAIL stage changes with time"; fail=1; }
+check "every target has a stage" 'all(.[]; .stage | length > 0)'
 exit "$fail"

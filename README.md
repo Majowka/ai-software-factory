@@ -930,8 +930,8 @@ Two parts, no AI:
 - **The `run-status` Deployment** (`tekton/deployment-run-status.yaml`, script and renderer in the `run-status`
   ConfigMap built from `agents/run-status/`). Every `POLL_SECONDS` (20) it reads the PipelineRuns, TaskRuns and run
   notes, renders the comment of every issue / PR with a run (`render.jq`) and edits the comment of a bot that starts
-  with `<!-- ai-factory:run-status -->`, or creates one. It writes only when the text changes (about once a minute
-  while a run goes on), shows a run only once its `authorize` task succeeded (a comment from someone without write
+  with `<!-- ai-factory:run-status -->`, or creates one. It writes only when a run moves to another stage (a
+  running duration alone edits nothing: GitHub's content-write limits), shows a run only once its `authorize` task succeeded (a comment from someone without write
   access gets no answer), writes a finished run once more with its result, and creates no comment for a run that
   ended before it saw it. Several runs on one issue share the comment: every active run and the newest finished one.
   It deletes the notes of pods that are gone and restarts itself when its ConfigMap changes.
