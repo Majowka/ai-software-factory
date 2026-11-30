@@ -58,6 +58,17 @@ spec:
               value: "10"
             - name: RESUME_EVERY
               value: "6"
+            # OpenCode Go quota gate: every USAGE_POLL_SECONDS read the free usage endpoint (no model call) and keep the
+            # Lease llm-block-opencode (annotation ai-factory/until, ISO time) that agent-run.sh reads before every
+            # OpenCode task (its tasks go to Claude Code until then). Without the key the gate is left to agent-run.sh.
+            - name: USAGE_POLL_SECONDS
+              value: "300"
+            - name: OPENCODE_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: opencode-go
+                  key: api-key
+                  optional: true
             - name: CLOSED_FILE
               value: /shared/closed-tasks.txt
             - name: OK_FILE
@@ -135,11 +146,55 @@ spec:
                 esac
               done < /tmp/resume.txt
             }
+            # set_gate <engine> <until epoch, 0 = free> <reason>: writes Lease llm-block-<engine> (ai-factory/until in ISO, as
+            # llm_block_set in llm-slot.sh does). Opening an existing gate sets until to now; no Lease and free: nothing to do.
+            leases_path="/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases"
+            set_gate() {
+              local name="llm-block-$1" until="$2" reason="$3" iso code cur
+              if [ "$until" = 0 ]; then iso="$(date -u +%FT%TZ)"; else iso="$(date -u -d "@${until}" +%FT%TZ)"; fi
+              code="$(api GET "${leases_path}/${name}" /tmp/gate.json)"
+              if [ "$code" = 404 ]; then
+                [ "$until" = 0 ] && return 0
+                code="$(api POST "$leases_path" /tmp/gate-out.json -H 'Content-Type: application/json' --data "$(jq -cn \
+                  --arg n "$name" --arg e "$1" --arg u "$iso" --arg r "$reason" '{apiVersion: "coordination.k8s.io/v1", kind: "Lease", spec: {},
+                    metadata: {name: $n, labels: {"ai-factory/llm-block": $e},
+                      annotations: {"ai-factory/until": $u, "ai-factory/reason": $r, "ai-factory/set-by": "run-dispatcher"}}}')")"
+              elif [ "$code" = 200 ]; then
+                cur="$(jq -r '.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0' /tmp/gate.json 2>/dev/null || echo 0)"
+                # Open and staying open, or closed until the same time: nothing to write
+                if [ "$until" = 0 ] && [ "$cur" -le "$(date +%s)" ]; then return 0; fi
+                [ "$cur" = "$until" ] && return 0
+                code="$(api PATCH "${leases_path}/${name}" /tmp/gate-out.json -H 'Content-Type: application/merge-patch+json' \
+                  --data "$(jq -cn --arg u "$iso" --arg r "$reason" \
+                    '{metadata: {annotations: {"ai-factory/until": $u, "ai-factory/reason": $r, "ai-factory/set-by": "run-dispatcher"}}}')")"
+              else
+                echo "could not read the $1 quota gate (HTTP ${code})" >&2; return 0
+              fi
+              case "$code" in
+                200|201) if [ "$until" = 0 ]; then echo "$(date -u +%FT%TZ) $1 quota gate open (${reason})"
+                         else echo "$(date -u +%FT%TZ) $1 quota gate closed until ${iso} (${reason})"; fi ;;
+                *) echo "could not write the $1 quota gate (HTTP ${code})" >&2 ;;
+              esac
+            }
+            # OpenCode Go usage endpoint: {usage: {<window>: {status: "ok"|..., percent, resetsAt}}}. Every window ok: gate
+            # open; otherwise closed until the latest resetsAt of the windows that are not ok. Fail-open on any error.
+            check_opencode_usage() {
+              local st
+              [ -n "${OPENCODE_API_KEY:-}" ] || return 0
+              curl -sf --max-time 15 -H "Authorization: Bearer ${OPENCODE_API_KEY}" -o /tmp/usage.json \
+                "${OPENCODE_USAGE_URL:-https://opencode.ai/zen/go/v1/usage}" || { echo "OpenCode usage endpoint did not answer" >&2; return 0; }
+              st="$(jq -r '[.usage | to_entries[] | select(.value.status != "ok")]
+                | if length == 0 then "0 all windows ok" else (map(.value.resetsAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) | max | floor | tostring)
+                  + " usage endpoint: " + (map(.key + " " + (.value.percent | tostring) + "% " + .value.status) | join(", ")) end' /tmp/usage.json 2>/dev/null)" || return 0
+              [[ "$st" =~ ^[0-9]+\  ]] && set_gate opencode "${st%% *}" "${st#* }"
+              return 0
+            }
             echo "run-dispatcher: at most ${MAX_ACTIVE} active runs, FIFO"
-            last=""; round=0; gate=""
+            last=""; round=0; gate=""; usage_at=0
             while :; do
               sleep "$POLL_SECONDS"
               round=$((round + 1))
+              if [ $(( $(date +%s) - usage_at )) -ge "${USAGE_POLL_SECONDS:-300}" ]; then usage_at="$(date +%s)"; check_opencode_usage; fi
               # Only what is needed from each run (a run carries its whole pipeline spec), read in pages
               : > /tmp/runs.jsonl; cont=""; ok=1
               while :; do

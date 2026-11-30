@@ -21,3 +21,12 @@ rules:
       - taskruns
     verbs:
       - list
+  # OpenCode Go quota gate: Lease llm-block-opencode, read by agent-run.sh (llm-slot.sh)
+  - apiGroups:
+      - coordination.k8s.io
+    resources:
+      - leases
+    verbs:
+      - get
+      - create
+      - patch
