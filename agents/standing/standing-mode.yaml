@@ -1,0 +1,10 @@
+# Live switches of the standing agents (agents/standing/standing-lib.sh): one file per agent, off | observe | issue.
+# Read on every pass of the detector, so a change needs no restart. `off` (also a missing file or another value) = nothing.
+# Raising a level (observe -> issue -> triage -> run) is a decision of the operator, after at least 3 clean passes.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: standing-mode
+  namespace: agents
+data:
+  flaky: observe

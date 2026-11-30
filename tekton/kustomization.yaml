@@ -4,6 +4,10 @@ kind: Kustomization
 resources:
   - clusterrolebinding-issue-agent-listener.yaml
   - cronjob-requirements-scan.yaml
+  - cronjob-standing-flaky.yaml
+  - role-standing-detector.yaml
+  - rolebinding-standing-detector.yaml
+  - serviceaccount-standing-detector.yaml
   - eventlistener-new-issue.yaml
   - pipeline-issue-agent.yaml
   - pipeline-issue-comment-agent.yaml

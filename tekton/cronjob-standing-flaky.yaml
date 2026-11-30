@@ -1,0 +1,47 @@
+# Standing agent `flaky` (docs/standing-agents.md), every 6 hours. Step A0a: the skeleton only, it logs what it would watch and
+# renews the Lease standing-heartbeat-flaky. No AI, no GitHub call, no token: the pod has no Secret. The switch is the
+# ConfigMap standing-mode (key flaky), the operator's list of repositories the ConfigMap standing-config (flaky.json).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: standing-flaky
+  namespace: agents
+spec:
+  schedule: "17 */6 * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 900
+      template:
+        spec:
+          serviceAccountName: standing-detector
+          restartPolicy: Never
+          volumes:
+            - name: scripts
+              configMap:
+                name: standing
+            - name: mode
+              configMap:
+                name: standing-mode
+            - name: config
+              configMap:
+                name: standing-config
+          containers:
+            - name: detect
+              image: ghcr.io/majowka/factory-agent:latest
+              volumeMounts:
+                - {name: scripts, mountPath: /standing, readOnly: true}
+                - {name: mode, mountPath: /mode, readOnly: true}
+                - {name: config, mountPath: /standing-config, readOnly: true}
+              env:
+                - name: HOME
+                  value: /tmp
+                - name: NAMESPACE
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.namespace
+              command: [bash, /standing/standing-flaky.sh]
