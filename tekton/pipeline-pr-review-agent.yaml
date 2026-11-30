@@ -541,6 +541,21 @@ spec:
               "${G[@]}" -C "$W/repo" diff --no-color "origin/${BASE}...${REVIEW_HEAD_SHA}" > "$W/pr.diff"
               bash /config/ci-failures.sh "$REPO_FULL_NAME" "$REVIEW_HEAD_SHA" "$W/ci-failures.md"
               bash /config/review-publish.sh
+    # Factory configuration of the repository (.factory/factory.yaml from the default branch) and the labels of the
+    # issue / PR, as a bundle checked by digest: its own TaskRun, before any agent step (docs/factory-yaml.md)
+    - name: load-factory-config
+      runAfter:
+        - authorize
+      taskRef:
+        name: load-factory-config
+      params:
+        - name: repo-full-name
+          value: $(params.repo-full-name)
+        - name: number
+          value: $(params.pr-number)
+      workspaces:
+        - name: work
+          workspace: work
   finally:
     - name: report-failure
       when:

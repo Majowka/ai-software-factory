@@ -1,0 +1,94 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: load-factory-config
+  namespace: agents
+spec:
+  description: >-
+    Loads the repository's factory configuration (.factory/factory.yaml, docs/factory-yaml.md) from its DEFAULT branch at
+    the commit that branch points to now, and the labels of the issue / pull request of the run, into the bundle
+    /workspace/factory (loader in the image: /opt/factory/factory_config.py). Runs as its own TaskRun, before any agent
+    step: the result `factory-config` (<commit>:<sha256 of the bundle>:<status>) cannot be changed by an agent afterwards,
+    and every consumer checks the bundle against it. Never fails the run: a failure to read gives status `error`, which
+    the consumers treat as "operator defaults, no auto-merge".
+  params:
+    - name: repo-full-name
+      type: string
+    - name: number
+      type: string
+      default: ""
+      description: The issue or pull request of the run; its labels go into the bundle (empty = no labels).
+  results:
+    - name: factory-config
+      description: <commit sha of the default branch or ->:<sha256 of the bundle>:<status>
+  workspaces:
+    - name: work
+      mountPath: /workspace
+  volumes:
+    - name: config
+      configMap:
+        name: agent-config
+  steps:
+    - name: load
+      image: ghcr.io/majowka/factory-agent:latest
+      workingDir: /workspace
+      volumeMounts:
+        - name: config
+          mountPath: /config
+          readOnly: true
+      computeResources:
+        requests:
+          cpu: 10m
+          memory: 64Mi
+      env:
+        - name: GITHUB_APP_ID
+          valueFrom:
+            secretKeyRef:
+              name: github-app
+              key: app-id
+        - name: GITHUB_APP_INSTALLATION_ID
+          valueFrom:
+            secretKeyRef:
+              name: github-app
+              key: installation-id
+        - name: GITHUB_APP_PRIVATE_KEY
+          valueFrom:
+            secretKeyRef:
+              name: github-app
+              key: private-key.pem
+        - name: REPO_FULL_NAME
+          value: $(params.repo-full-name)
+        - name: NUMBER
+          value: $(params.number)
+        - name: HOME
+          value: /tmp
+      script: |
+        #!/usr/bin/env bash
+        set -uo pipefail
+        result="$(results.factory-config.path)"
+        labels=/tmp/labels
+        : > "$labels"
+        if GH_TOKEN="$(bash /config/gh-app-token.sh)"; then
+          export GH_TOKEN
+          if [[ "$NUMBER" =~ ^[0-9]+$ ]]; then
+            # Labels of the issue or pull request (an issue number also answers for a pull request)
+            gh api "repos/${REPO_FULL_NAME}/issues/${NUMBER}/labels?per_page=100" --jq '.[].name' > "$labels" 2>/dev/null || : > "$labels"
+          fi
+        else
+          echo "No GitHub token: the configuration cannot be read"
+        fi
+        if ! python3 /opt/factory/factory_config.py load --repo "$REPO_FULL_NAME" --out /workspace/factory \
+            --labels "$labels" --result "$result" \
+            --operator /config/factory-config.env --operator /config/review.env --operator /config/routing.env; then
+          # The loader itself failed: an empty bundle with status error, so the consumers fall back to the operator
+          rm -rf /workspace/factory; mkdir -p /workspace/factory
+          printf '{"status": "error", "errors": ["loader failed"], "config": {}}\n' > /workspace/factory/config.json
+          cp "$labels" /workspace/factory/labels
+          printf -- '-:%s:error' "$(python3 /opt/factory/factory_config.py digest /workspace/factory 2>/dev/null || echo none)" > "$result"
+        fi
+        status="$(cut -d: -f3 "$result")"; sha="$(cut -d: -f1 "$result")"
+        echo "Factory configuration of ${REPO_FULL_NAME}: ${status} (default branch at ${sha:0:12}, mode $(jq -r '.mode // "?"' /workspace/factory/config.json 2>/dev/null))"
+        jq -r '((.errors // [])[] | "error: \(.)"), ((.warnings // [])[] | "warning: \(.)")' /workspace/factory/config.json 2>/dev/null | head -n 20
+        # Note for the status comment of the run (run-note.sh)
+        ( source /config/run-note.sh && run_note config "${status} ${sha:0:7}" ) 2>/dev/null || true
+        exit 0

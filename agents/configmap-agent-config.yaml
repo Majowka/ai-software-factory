@@ -290,10 +290,18 @@ data:
     fi
     # GitHub labels of the issue / PR (written by the prepare steps) win over routing.env:
     # engine-<task>:<engine> for one task (e.g. engine-implement:opencode), engine:<engine> for all tasks.
-    if [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ -s /workspace/agent-labels ]; then
+    # With FACTORY_CONFIG only from the bundle checked by digest (factory_labels in regression-test.sh); a changed bundle: no label
+    labels=""
+    if [ -z "${AGENT_ENGINE_FIXED:-}" ] && declare -F factory_labels >/dev/null; then
+      lrc=0; labels="$(factory_labels)" || lrc=$?
+      if [ "$lrc" = 3 ]; then labels=""; echo "Labels ignored: the factory configuration bundle changed since it was loaded" | tee -a "$log"; fi
+    elif [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ -s /workspace/agent-labels ]; then
+      labels="$(cat /workspace/agent-labels)"
+    fi
+    if [ -n "$labels" ]; then
       t="$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')"
-      label="$(grep -xE "engine-${t}:(opencode|claude)" /workspace/agent-labels | head -n1 || true)"
-      [ -n "$label" ] || label="$(grep -xE 'engine:(opencode|claude)' /workspace/agent-labels | head -n1 || true)"
+      label="$(grep -xE "engine-${t}:(opencode|claude)" <<<"$labels" | head -n1 || true)"
+      [ -n "$label" ] || label="$(grep -xE 'engine:(opencode|claude)' <<<"$labels" | head -n1 || true)"
       if [ -n "$label" ]; then engine="${label#*:}"; echo "Engine from label ${label}" | tee -a "$log"; fi
     fi
     mkdir -p "$(dirname "$log")"
@@ -879,9 +887,22 @@ data:
   # Bug issues need a regression test: a new test that fails on the base commit and passes after the change.
   # Source it: is_bug tells from the labels in /workspace/agent-labels whether the issue is a bug; REGRESSION_TEST_RULES
   # is the paragraph for the agent prompt; is_test_path tells a test file from its path. verify-build checks the test.
+  # Labels: with FACTORY_CONFIG (the result of the task load-factory-config) only from its bundle, checked by digest, since
+  # /workspace/agent-labels is in reach of the agent; a changed bundle counts as a bug (the stricter verify).
   regression-test.sh: |
     is_bug() {
-      [ -s /workspace/agent-labels ] && grep -qixE '(type[:/ -]*)?(kind/)?bug|defect|regression' /workspace/agent-labels
+      local labels rc=0
+      labels="$(factory_labels)" || rc=$?
+      [ "$rc" = 3 ] && return 0
+      printf '%s\n' "$labels" | grep -qixE '(type[:/ -]*)?(kind/)?bug|defect|regression'
+    }
+    # factory_labels: the labels of the issue / PR of the run, one per line. Exit 3 = the bundle changed since it was loaded.
+    factory_labels() {
+      if [ -n "${FACTORY_CONFIG:-}" ]; then
+        python3 "${FACTORY_CONFIG_PY:-/opt/factory/factory_config.py}" labels "${FACTORY_BUNDLE_DIR:-/workspace/factory}" --expect "$FACTORY_CONFIG" 2>/dev/null
+        return $?
+      fi
+      cat /workspace/agent-labels 2>/dev/null || true
     }
     is_test_path() {
       printf '%s\n' "$1" | grep -qE '(^|/)(tests?|__tests__|spec|testdata)/|(^|/)test_[^/]*\.py$|_test\.(py|go)$|(Test|Tests|IT)\.(java|kt)$|\.(test|spec)\.[cm]?[jt]sx?$'

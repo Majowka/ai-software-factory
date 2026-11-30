@@ -218,6 +218,26 @@ class Bundle(unittest.TestCase):
         self.assertEqual(self.get("verify.command"), (0, "null"))
 
 
+class Labels(unittest.TestCase):
+    def test_labels_in_bundle_only_with_the_digest(self):
+        d = tempfile.mkdtemp()
+        b = os.path.join(d, "b")
+        lf = os.path.join(d, "l")
+        with open(lf, "w") as f:
+            f.write("bug\nengine:claude\n\n")
+        digest = fc.write_bundle(b, {"status": "absent", "config": {}}, None, fc.read_labels(lf))
+        def labels(expect):
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                rc = fc.main(["labels", b, "--expect", expect])
+            return rc, out.getvalue()
+        self.assertEqual(labels(f"{SHA}:{digest}:absent"), (0, "bug\nengine:claude\n"))
+        with open(os.path.join(b, "labels"), "w") as f:
+            f.write("engine:opencode\n")
+        self.assertEqual(labels(f"{SHA}:{digest}:absent")[0], 3)
+        self.assertEqual(labels("")[0], 3)
+
+
 class Load(unittest.TestCase):
     """load() against a gh stub."""
     def setUp(self):
