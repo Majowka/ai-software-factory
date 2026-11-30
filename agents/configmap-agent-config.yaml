@@ -108,7 +108,8 @@ data:
   # A label on the issue / PR overrides it for that issue: engine:claude, engine:opencode, engine-implement:opencode, ...
   # Tasks: PLAN (plan steps of all three event pipelines), IMPLEMENT (agent steps), FIX (build-fix attempts in
   # verify-build), CI_FIX (pr-comment-agent started by a red CI check), REQUIREMENTS (requirements-agent analysis),
-  # REVIEW (pr-review-agent, `@ai review`; best on another engine than IMPLEMENT, so the author does not review itself).
+  # REVIEW (pr-review-agent, `@ai review`; best on another engine than IMPLEMENT, so the author does not review itself),
+  # TRIAGE (triage-agent, `@ai triage`: the technical spec of an issue, no code; a cheap engine is enough).
   # Values: opencode | claude. Label for one task: engine-<task>:<engine>, e.g. engine-ci-fix:opencode.
   routing.env: |
     AGENT_ENGINE_DEFAULT=opencode
@@ -121,6 +122,7 @@ data:
     AGENT_ENGINE_CI_FIX=opencode
     AGENT_ENGINE_REQUIREMENTS=opencode
     AGENT_ENGINE_REVIEW=opencode
+    AGENT_ENGINE_TRIAGE=opencode
     # Models per engine. OpenCode: provider/model (OpenCode Go: opencode-go/<model-id>, list with
     # curl -H "Authorization: Bearer $OPENCODE_API_KEY" https://opencode.ai/inference/go/v1/models).
     # Claude Code: an alias (sonnet, opus, haiku) or a full model id. Per-task overrides: OPENCODE_MODEL_<TASK>, CLAUDE_MODEL_<TASK>
@@ -134,6 +136,7 @@ data:
     OPENCODE_VARIANT_REVIEW=high
     OPENCODE_VARIANT_FIX=high
     OPENCODE_VARIANT_CI_FIX=high
+    OPENCODE_VARIANT_TRIAGE=high
     CLAUDE_MODEL=sonnet
     CLAUDE_MODEL_PLAN=opus
     # How many agent tasks may talk to one engine at the same time (all runs together); the rest wait in a FIFO queue
@@ -701,8 +704,17 @@ data:
   # PLAN_CRITERIA_IMPLEMENT tells the agent to meet them; verify-build's self-review checks them one by one.
   # plan_questions_rules: instead of a plan the agent may write at most 3 questions (needs clarification), once per
   # issue; plan_post_questions posts them on the issue and stops the run (/workspace/skip, no pull request).
+  # plan_spec_rules: when triage-agent wrote a technical spec into the issue (SPEC_MARKER), the planner plans from it.
   plan-spec.sh: |
     QUESTIONS_MARKER='<!-- ai-factory:questions -->'
+    SPEC_MARKER='<!-- ai-factory:spec -->'
+    # plan_spec_rules <issue text file>: the paragraph of the plan prompt for an issue with a technical spec (section
+    # '## Specyfikacja techniczna' after SPEC_MARKER, written by triage-agent). Prints nothing without one, so the
+    # planner then works from the description as before.
+    plan_spec_rules() {
+      grep -qF "$SPEC_MARKER" "${1:-/dev/null}" 2>/dev/null || return 0
+      printf '%s' "The issue has a technical specification (the section '## Specyfikacja techniczna' at the end of its description, agreed before implementation). Plan from the specification rather than from the raw description above it: its scope and out-of-scope bind you, start from the modules and files it names (check them, they may be incomplete), and its acceptance criteria are the plan's acceptance criteria (keep their meaning and order, name the concrete test for each). Where a later comment contradicts the specification, the comment wins."
+    }
     PLAN_CRITERIA_RULES="After the checklist add a blank line and the section '### Acceptance criteria': 2 to 6 numbered lines, each one observable result the finished change must have (behaviour, output, error, API or configuration effect; not an implementation step), taken from what the issue asks for. End each criterion with how it is checked: ' — Test: <test file and test name, new or existing, or the exact command>' or ' — Not testable: <reason>' (for example a manual step on real hardware). Prefer a test; write 'Not testable' only when no automated test in this repository can check it."
     PLAN_CRITERIA_IMPLEMENT="The plan ends with acceptance criteria. Make every one of them true and write or update the test named for each testable one. In the '### Testing' section of .agent-summary.md list every criterion by its number with its result: the test and whether it passes, or 'not testable' with the reason."
     # plan_questions_rules [conversation file]: the clarification paragraph of the plan prompt. Once the issue had its
@@ -717,9 +729,10 @@ data:
     # plan_post_questions <issue>: when the plan step wrote questions.md, post at most 3 questions on the issue, drop
     # the plan and mark the run as done (/workspace/skip: no implementation, verify or pull request). Returns 0 when
     # the questions are on the issue; 1 when there are none or they could not be posted (the run then goes on).
-    # Needs GH_TOKEN and REPO_FULL_NAME.
+    # Needs GH_TOKEN and REPO_FULL_NAME. [footer]: the note under the questions (default: answer with `@ai`).
     plan_post_questions() {
       local issue="$1" q=/workspace/out/questions.md body=/workspace/out/questions-comment.md
+      local footer="${2:-The factory did not implement this issue yet: the answers change what it would build. Reply with a comment that starts with \`@ai\` and answers the questions, or says to go ahead with the assumed answers; the factory then plans and implements. It asks only once per issue.}"
       [ -s "$q" ] || return 1
       # At most 3 questions: cut at the 4th numbered item
       awk '/^[[:space:]]*[4-9][.)][[:space:]]/ {exit} {print}' "$q" > "$q.tmp" && mv "$q.tmp" "$q"
@@ -728,7 +741,7 @@ data:
       fi
       {
         cat "$q"
-        printf '\n\n_The factory did not implement this issue yet: the answers change what it would build. Reply with a comment that starts with `@ai` and answers the questions, or says to go ahead with the assumed answers; the factory then plans and implements. It asks only once per issue._\n\n%s\n' "$QUESTIONS_MARKER"
+        printf '\n\n_%s_\n\n%s\n' "$footer" "$QUESTIONS_MARKER"
       } > "$body"
       if ! gh issue comment "$issue" --repo "$REPO_FULL_NAME" --body-file "$body"; then
         echo "Could not post the questions; implementing with the assumed answers"; rm -f "$q"; return 1
@@ -736,6 +749,145 @@ data:
       echo "Needs clarification: questions posted on issue #${issue}, no implementation in this run"
       rm -f /workspace/out/plan.md
       touch /workspace/skip
+      return 0
+    }
+  # Triage (pipeline triage-agent, `@ai triage` on an issue): source /config/triage-spec.sh. The agent turns the
+  # issue (often business language) into a technical spec for the workers and writes no code. The script puts the spec
+  # into the issue description under SPEC_MARKER (section '## Specyfikacja techniczna', replaced on the next triage),
+  # labels a size L or multi-goal issue `requirements` (requirements-agent splits it) and comments the result. Unclear
+  # issue: at most 3 questions (plan-spec.sh, once per issue), label ai:needs-human, no spec.
+  # TRIAGE_AUTO_QUEUE_S in triage.env: repositories (owner/name, space separated) whose size S issues are queued for
+  # implementation right away (label ai:queued) instead of waiting for a person to accept the spec.
+  triage.env: |
+    TRIAGE_AUTO_QUEUE_S=""
+  triage-spec.sh: |
+    source "${AGENT_CONFIG_DIR:-/config}/plan-spec.sh"
+    TRIAGE_OUT="${TRIAGE_OUT:-/workspace/out}"
+    # Headings of the spec, in this order (the script checks them)
+    TRIAGE_HEADINGS=("Cel biznesowy" "Zakres" "Poza zakresem" "Moduły i pliki" "Kryteria akceptacji" "Zależności" "Rozmiar")
+    # triage_strip_spec: stdin = issue body, stdout = the body without the spec section (from SPEC_MARKER on)
+    triage_strip_spec() {
+      awk -v m="$SPEC_MARKER" 'index($0, m) {exit} {print}' | sed -e :a -e '/^[[:space:]]*$/{$d;N;ba' -e '}'
+    }
+    # triage_spec_of: stdin = issue body, stdout = the spec section after SPEC_MARKER (empty without one)
+    triage_spec_of() {
+      awk -v m="$SPEC_MARKER" 'f {print} index($0, m) {f = 1}'
+    }
+    # triage_prompt <issue file> <comment body> [previous spec file]: the prompt of the triage agent
+    triage_prompt() {
+      local issue="$1" comment="$2" prev="${3:-}" q
+      if grep -qF "$QUESTIONS_MARKER" "$issue" 2>/dev/null; then
+        q="The factory already asked its questions on this issue (see the comments); do not ask again. Where something is still unclear, choose the most reasonable reading, follow the answers given, and name the assumption in the scope."
+      else
+        q="Needs clarification: if you cannot write the spec without guessing, because reasonable readings of the issue lead to clearly different work (behaviour, interface, data or who it is for) and neither the issue nor the repository settles it, do not write spec.md. Write ${TRIAGE_OUT}/questions.md instead: the first line is '### Questions before the technical spec', then 1 to 3 numbered questions, each answerable in one sentence, each followed by the answer you would assume and what it changes. Ask only what blocks the spec; details you can decide yourself are not questions. Most issues need no questions."
+      fi
+      cat <<PROMPT
+    You are the triage agent of a software factory. Turn the GitHub issue below, often written in business language, into a technical specification that a coding agent can implement without asking. Read the repository (AGENTS.md, README, the structure and the code the issue touches) to name real modules and files. Do not implement anything and do not modify any file in the repository.
+
+    Write ${TRIAGE_OUT}/spec.md in GitHub Markdown with exactly these sections, in this order, each starting with its heading line (the headings stay in Polish; write the content in the language of the issue description):
+    ### Cel biznesowy
+    One sentence: what the person or the business gains when this is done.
+    ### Zakres
+    Bullets: what will change, as observable behaviour or effects.
+    ### Poza zakresem
+    Bullets: what a worker might reasonably do but must not in this issue ('Brak.' when nothing).
+    ### Moduły i pliki
+    Bullets: the existing paths to change or extend (and new ones to add), each with a few words on why. Only paths you checked in the repository, or new files marked '(nowy)'.
+    ### Kryteria akceptacji
+    2 to 6 numbered lines, each one observable result the finished change must have (behaviour, output, error, API or configuration effect; not an implementation step). End each with how it is checked: ' — Test: <test file and test name, new or existing, or the exact command>' or ' — Not testable: <reason>'. Prefer a test.
+    ### Zależności
+    Bullets: other issues, pull requests, services, migrations, credentials or decisions this needs first ('Brak.' when none).
+    ### Rozmiar
+    One line: S, M or L, then ' — ' and the reason. S: one module, a small change, one pull request. M: a few modules, still one pull request. L: several pull requests, or it is several separate goals.
+
+    Also write ${TRIAGE_OUT}/triage.json: {"size": "S" | "M" | "L", "goals": <number of separate business goals in the issue>}. An issue with more than one goal is split into several issues later, so count goals that could ship on their own.
+
+    ${q}
+
+    Pipeline context: you run non-interactively with no GitHub credentials; the pipeline puts the spec into the issue for you, so do not run gh and do not write anything except the files named above. Be brief: the spec is read by people and agents, not a design document.
+    PROMPT
+      if [ -n "$comment" ]; then
+        printf '\nThe triage was asked for in this comment (it may answer earlier questions or add instructions):\n----- COMMENT -----\n%s\n-------------------\n' "$comment"
+      fi
+      if [ -n "$prev" ] && [ -s "$prev" ]; then
+        printf '\nAn earlier triage wrote this spec; write it again from scratch, keeping what still holds:\n----- PREVIOUS SPEC -----\n%s\n-------------------------\n' "$(cat "$prev")"
+      fi
+      printf '\n%s\n' "$(cat "$issue")"
+    }
+    # triage_check: checks spec.md (every heading, in order) and reads the size and the number of goals into
+    # TRIAGE_SIZE (S|M|L) and TRIAGE_GOALS. triage.json wins; without it the size comes from the '### Rozmiar' section.
+    # Returns 1 (with the reason on stderr) when the spec is missing or incomplete.
+    triage_check() {
+      local spec="$TRIAGE_OUT/spec.md" meta="$TRIAGE_OUT/triage.json" h line last=0
+      TRIAGE_SIZE=""; TRIAGE_GOALS=1
+      [ -s "$spec" ] || { echo "The agent wrote no ${spec}" >&2; return 1; }
+      for h in "${TRIAGE_HEADINGS[@]}"; do
+        line="$(grep -nxE "###[[:space:]]+${h}[[:space:]]*" "$spec" | head -n 1 | cut -d: -f1)"
+        [ -n "$line" ] || { echo "spec.md has no section '### ${h}'" >&2; return 1; }
+        [ "$line" -gt "$last" ] || { echo "spec.md: section '### ${h}' is out of order" >&2; return 1; }
+        last="$line"
+      done
+      if jq -e 'type == "object"' "$meta" >/dev/null 2>&1; then
+        TRIAGE_SIZE="$(jq -r '.size // "" | ascii_upcase' "$meta")"
+        TRIAGE_GOALS="$(jq -r '.goals // 1 | tonumber? // 1 | floor' "$meta" 2>/dev/null || echo 1)"
+      fi
+      if ! [[ "$TRIAGE_SIZE" =~ ^[SML]$ ]]; then
+        TRIAGE_SIZE="$(awk '/^###[[:space:]]+Rozmiar/ {f = 1; next} f && /[^[:space:]]/ {print; exit}' "$spec" \
+          | grep -oE '^[^A-Za-z]*[SML]\b' | grep -oE '[SML]$' || true)"
+      fi
+      [[ "$TRIAGE_SIZE" =~ ^[SML]$ ]] || { echo "spec.md: no size S, M or L in '### Rozmiar'" >&2; return 1; }
+      [[ "$TRIAGE_GOALS" =~ ^[0-9]+$ ]] && [ "$TRIAGE_GOALS" -ge 1 ] || TRIAGE_GOALS=1
+      return 0
+    }
+    # triage_split: 0 when the issue goes to the requirements agent (size L or more than one goal)
+    triage_split() { [ "$TRIAGE_SIZE" = L ] || [ "${TRIAGE_GOALS:-1}" -gt 1 ]; }
+    # triage_body <body file> [engine]: stdout = the description with the new spec (the old one replaced)
+    triage_body() {
+      triage_strip_spec < "$1"
+      printf '\n\n%s\n## Specyfikacja techniczna\n\n_Written by the factory triage%s. Edit it freely; `@ai triage` writes it again and replaces this section, so keep the original description above it._\n\n' \
+        "$SPEC_MARKER" "${2:+ (${2})}"
+      cat "$TRIAGE_OUT/spec.md"
+    }
+    # triage_gh_label <issue> add|remove <label>: fail-open (a missing label is created by GitHub when added)
+    triage_gh_label() {
+      if [ "$2" = add ]; then
+        gh api -X POST "repos/${REPO_FULL_NAME}/issues/$1/labels" -f "labels[]=$3" >/dev/null || echo "Could not add label $3"
+      else
+        gh api -X DELETE "repos/${REPO_FULL_NAME}/issues/$1/labels/$(jq -rn --arg l "$3" '$l | @uri')" >/dev/null 2>&1 || true
+      fi
+    }
+    # triage_publish <issue> [engine]: the result on GitHub. Questions: posted (plan_post_questions), ai:needs-human.
+    # Spec: written into the description (read again just before, so an edit made during the run is kept), size L or
+    # several goals labeled `requirements`, size S queued when the repository is in TRIAGE_AUTO_QUEUE_S, a comment with
+    # the result. Needs GH_TOKEN and REPO_FULL_NAME. Returns 1 when the spec is invalid or could not be written.
+    triage_publish() {
+      local issue="$1" engine="${2:-}" next
+      [ -f "${AGENT_CONFIG_DIR:-/config}/triage.env" ] && source "${AGENT_CONFIG_DIR:-/config}/triage.env"
+      if grep -qF "$QUESTIONS_MARKER" "${TRIAGE_ISSUE_FILE:-/workspace/issue.md}" 2>/dev/null && [ -s "$TRIAGE_OUT/questions.md" ]; then
+        echo "Questions were already asked on this issue; ignoring new ones"; rm -f "$TRIAGE_OUT/questions.md"
+      fi
+      if plan_post_questions "$issue" "The factory did not write the technical spec yet: the answers change it. Reply with a comment that starts with \`@ai triage\` and answers the questions, or says to go ahead with the assumed answers. It asks only once per issue."; then
+        triage_gh_label "$issue" add ai:needs-human
+        return 0
+      fi
+      triage_check || return 1
+      gh api "repos/${REPO_FULL_NAME}/issues/${issue}" --jq '.body // ""' > "$TRIAGE_OUT/body.md" || return 1
+      triage_body "$TRIAGE_OUT/body.md" "$engine" > "$TRIAGE_OUT/new-body.md"
+      jq -n --rawfile b "$TRIAGE_OUT/new-body.md" '{body: $b}' \
+        | gh api -X PATCH "repos/${REPO_FULL_NAME}/issues/${issue}" --input - >/dev/null || { echo "Could not write the spec into the issue" >&2; return 1; }
+      echo "Spec written into issue #${issue}: size ${TRIAGE_SIZE}, goals ${TRIAGE_GOALS}"
+      triage_gh_label "$issue" remove ai:needs-human
+      if triage_split; then
+        triage_gh_label "$issue" add requirements
+        next="Size ${TRIAGE_SIZE}$([ "${TRIAGE_GOALS:-1}" -le 1 ] || echo ", ${TRIAGE_GOALS} goals"): labeled \`requirements\`, so the requirements agent splits it into task issues on its next scan."
+      elif [ "$TRIAGE_SIZE" = S ] && [[ " ${TRIAGE_AUTO_QUEUE_S:-} " == *" ${REPO_FULL_NAME} "* ]]; then
+        triage_gh_label "$issue" add ai:queued
+        next="Size S: queued for implementation right away (this repository auto-queues size S)."
+      else
+        next="Size ${TRIAGE_SIZE}: check the spec and correct it if needed, then queue the issue for implementation (comment \`@ai\` to start it now)."
+      fi
+      printf '### Technical spec ready\n\nThe section **Specyfikacja techniczna** is now at the end of the description.\n\n%s\n' "$next" > "$TRIAGE_OUT/comment.md"
+      gh issue comment "$issue" --repo "$REPO_FULL_NAME" --body-file "$TRIAGE_OUT/comment.md" >/dev/null || echo "Could not post the comment"
       return 0
     }
   # Per-repository verify scripts, used by verify-build when the pipeline gives no verify-command.

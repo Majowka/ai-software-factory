@@ -1,0 +1,63 @@
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerTemplate
+metadata:
+  name: triage
+  namespace: agents
+spec:
+  params:
+    - name: event-type
+    - name: repo-url
+    - name: repo-full-name
+    - name: issue
+    - name: issue-title
+    - name: comment-id
+    - name: comment-author
+    - name: comment-body
+    - name: base-branch
+  resourcetemplates:
+    - apiVersion: tekton.dev/v1
+      kind: PipelineRun
+      metadata:
+        # Fixed name: a redelivered webhook cannot start a second run for the same comment
+        name: triage-agent-$(tt.params.comment-id)
+      spec:
+        # Created waiting; run-dispatcher starts it when fewer than MAX_ACTIVE runs are active (FIFO)
+        status: PipelineRunPending
+        params:
+          - name: event-type
+            value: $(tt.params.event-type)
+          - name: repo-url
+            value: $(tt.params.repo-url)
+          - name: repo-full-name
+            value: $(tt.params.repo-full-name)
+          - name: issue
+            value: $(tt.params.issue)
+          - name: issue-title
+            value: $(tt.params.issue-title)
+          - name: comment-id
+            value: $(tt.params.comment-id)
+          - name: comment-author
+            value: $(tt.params.comment-author)
+          - name: comment-body
+            value: $(tt.params.comment-body)
+          - name: base-branch
+            value: $(tt.params.base-branch)
+        pipelineRef:
+          name: triage-agent
+        taskRunTemplate:
+          serviceAccountName: pipeline
+          podTemplate:
+            priorityClassName: ai-factory
+        timeouts:
+          pipeline: 1h15m0s
+          tasks: 1h0m0s
+          finally: 15m0s
+        workspaces:
+          - name: work
+            volumeClaimTemplate:
+              spec:
+                accessModes:
+                  - ReadWriteOnce
+                resources:
+                  requests:
+                    storage: 5Gi
