@@ -526,6 +526,14 @@ done <<EOF2
 {outcome: {status: "succeeded", questions: true}};ai:needs-human|pytania;questions -> needs-human
 {outcome: {status: "failed", failure_class: "quota"}};ai:needs-human|błąd: quota;failure without resume -> needs-human
 {outcome: {status: "cancelled"}};ai:needs-human|run anulowany;cancelled run -> needs-human
+{outcome: {status: "failed", failure_class: "quota", limit_until: ($now + 7200)}};ai:queued|czeka na limit do $(date -u -d "@$((now + 7200))" +%FT%TZ);an engine limit longer than the resume wait -> queued until it (I5)
+{pending: true, not_before: 0, quota_until: ($now + 7200)};ai:queued|czeka na limit do $(date -u -d "@$((now + 7200))" +%FT%TZ);the resumed run waiting for its not-before -> queued
+{outcome: {status: "succeeded", pipeline: "triage-agent"}};ai:triage|;a triage run without PR or questions -> triage, waits for a person (P4)
+{outcome: {status: "succeeded", pipeline: "requirements-agent"}};ai:triage|epik;a requirements run (too big) -> triage, epik
+{outcome: {status: "succeeded", pipeline: "triage-agent", questions: true}};ai:needs-human|pytania;a triage run with questions -> needs-human
+{outcome: {status: "failed", rejected: true, pipeline: "issue-comment-agent"}};;a stranger's refused @ai comment parks nothing
+{outcome: {status: "failed", rejected: true, pipeline: "issue-agent"}};ai:backlog|autor bez uprawnień;author refused by authorize -> backlog, no needs-human (N8)
+{outcome: {status: "failed", rejected: true}, pr: {state: "open", merged: false, auto_merge: false}};ai:review|;a refused comment on a task with an open PR -> stays in review
 {outcome: {status: "succeeded", skipped: true}};;nothing to say -> no write
 {issue: {state: "closed", is_pr: true, merged: false}};ai:done|anulowane;a PR task closed without merge -> done, cancelled
 EOF2
