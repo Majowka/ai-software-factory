@@ -25,6 +25,11 @@ resources:
   - rolebinding-run-resume.yaml
   - cronjob-run-pruner.yaml
   - cronjob-webhook-replay.yaml
+  - cronjob-run-learner.yaml
+  - configmap-run-learner-registry.yaml
+  - role-run-learner.yaml
+  - rolebinding-run-learner.yaml
+  - serviceaccount-run-learner.yaml
   - role-webhook-replay.yaml
   - rolebinding-webhook-replay.yaml
   - serviceaccount-webhook-replay.yaml

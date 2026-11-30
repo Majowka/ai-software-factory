@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""run-learner (pillar 5, L1): reads the run log (R2 bucket, read-only key), counts, and posts a weekly report as an issue.
+
+No LLM, no free text from runs: the run log holds enums, numbers and names of repositories, and every string that goes
+into the report is checked against an allowlist. Candidates (a failure signature seen in at least MIN_TASKS different tasks)
+are listed in the report only; lessons come in a later step. Runs on the artifacts of this job (its issues) are excluded
+through a registry (ConfigMap run-learner-registry) that is written BEFORE an issue is created.
+
+Environment: RUN_LOG_URL, RUN_LOG_ACCESS_KEY_ID, RUN_LOG_SECRET_ACCESS_KEY, RUN_LOG_REGION (auto), WINDOW_DAYS (28),
+MIN_TASKS (3), MIN_N (10), REPORT_REPO (owner/name), DRY_RUN (true: print the report only), GH_TOKEN_CMD (prints a token).
+"""
+import datetime as dt
+import hashlib
+import hmac
+import json
+import os
+import re
+import statistics
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+
+SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._/#-]{0,79}$")
+GATE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
+LEARNER_TITLE = "Raport tygodniowy fabryki"
+
+
+def safe(text):
+    """A value from the log as it may appear in the report: allowlisted, else a placeholder."""
+    text = "" if text is None else str(text)
+    return text if SAFE.match(text) else "?"
+
+
+# ---- S3 (R2) with AWS Signature V4, GET only -------------------------------------------------------------------------
+def _hmac(key, data):
+    return hmac.new(key, data.encode(), hashlib.sha256).digest()
+
+
+def s3_get(base_url, key_id, secret, region, path, query="", now=None):
+    """GET <base_url><path>?<query> (path starts with /, query already canonical). Returns bytes; raises on non-200."""
+    u = urllib.parse.urlsplit(base_url)
+    host, base_path = u.netloc, u.path.rstrip("/")
+    full_path = base_path + path
+    now = now or dt.datetime.now(dt.timezone.utc)
+    amz, day = now.strftime("%Y%m%dT%H%M%SZ"), now.strftime("%Y%m%d")
+    empty = hashlib.sha256(b"").hexdigest()
+    creq = "\n".join(["GET", urllib.parse.quote(full_path, safe="/~"), query, f"host:{host}",
+                      f"x-amz-content-sha256:{empty}", f"x-amz-date:{amz}", "",
+                      "host;x-amz-content-sha256;x-amz-date", empty])
+    scope = f"{day}/{region}/s3/aws4_request"
+    sts = "\n".join(["AWS4-HMAC-SHA256", amz, scope, hashlib.sha256(creq.encode()).hexdigest()])
+    k = _hmac(("AWS4" + secret).encode(), day)
+    for part in (region, "s3", "aws4_request"):
+        k = _hmac(k, part)
+    sig = hmac.new(k, sts.encode(), hashlib.sha256).hexdigest()
+    req = urllib.request.Request(
+        f"{u.scheme}://{host}{urllib.parse.quote(full_path, safe='/~')}" + (f"?{query}" if query else ""),
+        headers={"x-amz-date": amz, "x-amz-content-sha256": empty,
+                 "Authorization": f"AWS4-HMAC-SHA256 Credential={key_id}/{scope}, "
+                                  f"SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature={sig}"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return r.read()
+
+
+class RunLog:
+    def __init__(self, url, key_id, secret, region="auto"):
+        self.url, self.key_id, self.secret, self.region = url, key_id, secret, region
+
+    def list_keys(self, prefix):
+        keys, token = [], None
+        while True:
+            q = {"list-type": "2", "prefix": prefix}
+            if token:
+                q["continuation-token"] = token
+            query = "&".join(f"{urllib.parse.quote(k, safe='')}={urllib.parse.quote(v, safe='')}" for k, v in sorted(q.items()))
+            root = ET.fromstring(s3_get(self.url, self.key_id, self.secret, self.region, "/", query))
+            ns = {"s": root.tag.split("}")[0].strip("{")} if root.tag.startswith("{") else {}
+            find = (lambda e, n: e.findall(f"s:{n}", ns)) if ns else (lambda e, n: e.findall(n))
+            keys += [find(c, "Key")[0].text for c in find(root, "Contents")]
+            trunc = find(root, "IsTruncated")
+            nxt = find(root, "NextContinuationToken")
+            if trunc and trunc[0].text == "true" and nxt:
+                token = nxt[0].text
+            else:
+                return keys
+
+    def get_json(self, key):
+        return json.loads(s3_get(self.url, self.key_id, self.secret, self.region, "/" + key))
+
+
+def load_entries(log, days, today, max_objects=5000):
+    entries = []
+    for i in range(days):
+        d = today - dt.timedelta(days=i)
+        for key in log.list_keys(f"runs/{d:%Y}/{d:%m}/{d:%d}/"):
+            if len(entries) >= max_objects:
+                return entries
+            try:
+                e = log.get_json(key)
+            except (urllib.error.URLError, ValueError) as ex:
+                print(f"skipped {key}: {ex}", file=sys.stderr)
+                continue
+            if isinstance(e, dict):
+                entries.append(e)
+    return entries
+
+
+# ---- analysis (deterministic) ------------------------------------------------------------------------------------------
+def task_keys(entries):
+    """Task of a run: the issue, or the PR mapped to its issue through the pr_url of the issue runs (like run_log_usage)."""
+    pr_issue = {}
+    for e in entries:
+        m = re.search(r"/pull/(\d+)$", e.get("pr_url") or "")
+        if e.get("kind") == "issue" and m:
+            pr_issue[f"{e.get('repo')}#pr{m.group(1)}"] = f"{e.get('repo')}#{e.get('number')}"
+
+    def key(e):
+        if e.get("kind") == "issue":
+            return f"{e.get('repo')}#{e.get('number')}"
+        raw = f"{e.get('repo')}#pr{e.get('number')}"
+        return pr_issue.get(raw, raw)
+    return key
+
+
+def excluded(e, registry):
+    return any(e.get("repo") == r.get("repo") and e.get("kind") == r.get("kind") and e.get("number") == r.get("number")
+               for r in registry)
+
+
+def analyse(entries, registry, min_tasks=3):
+    entries = [e for e in entries if not excluded(e, registry)]
+    key = task_keys(entries)
+    groups = {}
+    for e in entries:
+        groups.setdefault((e.get("pipeline") or "?", e.get("repo") or "?"), []).append(e)
+    rows = []
+    for (pipeline, repo), es in sorted(groups.items()):
+        results = {}
+        for e in es:
+            results[e.get("result", "?")] = results.get(e.get("result", "?"), 0) + 1
+        durs = [e["duration_s"] for e in es if isinstance(e.get("duration_s"), (int, float))]
+        queued = [e["queued_s"] for e in es if isinstance(e.get("queued_s"), (int, float))]
+        tokens = [e["tokens"]["t"] for e in es if isinstance(e.get("tokens"), dict) and "t" in e["tokens"]]
+        rows.append({
+            "pipeline": pipeline, "repo": repo, "n": len(es), "results": results,
+            "median_s": round(statistics.median(durs)) if durs else None,
+            "p90_s": round(sorted(durs)[min(len(durs) - 1, int(len(durs) * 0.9))]) if durs else None,
+            "median_queue_s": round(statistics.median(queued)) if queued else None,
+            "fallback_runs": sum(1 for e in es if e.get("fallbacks")),
+            "tokens": sum(tokens) if tokens else None, "runs_without_tokens": len(es) - len(tokens),
+            "truncated": sum(1 for e in es if e.get("truncated")),
+        })
+    sigs = {}
+    for e in entries:
+        f = e.get("fail")
+        if not isinstance(f, dict) or not f.get("cls"):
+            continue
+        gate = f.get("gate") if GATE.match(str(f.get("gate", ""))) else ""
+        s = (e.get("pipeline") or "?", e.get("repo") or "?", f["cls"], gate)
+        sigs.setdefault(s, set()).add(key(e))
+    candidates = [{"pipeline": p, "repo": r, "cls": c, "gate": g, "tasks": len(t)}
+                  for (p, r, c, g), t in sorted(sigs.items(), key=lambda kv: -len(kv[1])) if len(t) >= min_tasks]
+    return {"entries": len(entries), "excluded": 0, "rows": rows, "candidates": candidates,
+            "all_signatures": [{"pipeline": p, "repo": r, "cls": c, "gate": g, "tasks": len(t)}
+                               for (p, r, c, g), t in sorted(sigs.items(), key=lambda kv: -len(kv[1]))]}
+
+
+def render(stats, window_days, today, min_n=10, llm_note="Etap LLM nie jest używany (wersja bez modelu)."):
+    out = [f"{LEARNER_TITLE} ({today:%Y-%m-%d})", ""]
+    out.append(f"Okno: {window_days} dni, wpisów dziennika: {stats['entries']}. Metryki czasu i kolejki pokazuję dla n≥{min_n}. {llm_note}")
+    out += ["", "## Pipeline'y i repozytoria", "",
+            "| pipeline | repo | n | wyniki | mediana | p90 | kolejka | fallbacki | tokeny |", "|---|---|---|---|---|---|---|---|---|"]
+    for r in stats["rows"]:
+        big = r["n"] >= min_n
+        res = ", ".join(f"{safe(k)} {v}" for k, v in sorted(r["results"].items()))
+        fmt = lambda v: f"{v}s" if big and v is not None else "n<%d" % min_n if not big else "-"
+        tok = "-" if r["tokens"] is None else f"{r['tokens']} (brak w {r['runs_without_tokens']} z {r['n']} runów)"
+        out.append(f"| {safe(r['pipeline'])} | {safe(r['repo'])} | {r['n']} | {res} | {fmt(r['median_s'])} | {fmt(r['p90_s'])} | "
+                   f"{fmt(r['median_queue_s'])} | {r['fallback_runs']} | {tok} |")
+    out += ["", "## Kandydaci (sygnatura w ≥ kilku różnych zadaniach)", ""]
+    if stats["candidates"]:
+        out += ["| pipeline | repo | klasa | bramka | zadań |", "|---|---|---|---|---|"]
+        for c in stats["candidates"]:
+            out.append(f"| {safe(c['pipeline'])} | {safe(c['repo'])} | {safe(c['cls'])} | {'`' + c['gate'] + '`' if c['gate'] else '-'} | {c['tasks']} |")
+    else:
+        out.append("Brak kandydatów (to normalne przy małej liczbie runów).")
+    rest = [s for s in stats["all_signatures"] if s not in stats["candidates"]]
+    out += ["", f"Sygnatury poniżej progu: {len(rest)}.", "",
+            "Raport nie zawiera tekstu z runów. Nie wpisuj tu poleceń `@ai` na podstawie tego issue bez sprawdzenia danych."]
+    return "\n".join(out).replace("<!--", "").replace("@", "")
+
+
+# ---- registry and GitHub -------------------------------------------------------------------------------------------------
+def k8s(method, path, body=None, ct="application/json"):
+    sa = "/var/run/secrets/kubernetes.io/serviceaccount"
+    req = urllib.request.Request("https://kubernetes.default.svc" + path, method=method,
+                                 data=None if body is None else json.dumps(body).encode(),
+                                 headers={"Authorization": "Bearer " + open(f"{sa}/token").read(), "Content-Type": ct})
+    import ssl
+    with urllib.request.urlopen(req, timeout=30, context=ssl.create_default_context(cafile=f"{sa}/ca.crt")) as r:
+        return json.loads(r.read() or b"{}")
+
+
+def gh(method, path, token, body=None):
+    req = urllib.request.Request("https://api.github.com" + path, method=method,
+                                 data=None if body is None else json.dumps(body).encode(),
+                                 headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.loads(r.read() or b"{}")
+
+
+def main(env=os.environ, now=None):
+    today = (now or dt.datetime.now(dt.timezone.utc)).date()
+    days, min_tasks, min_n = int(env.get("WINDOW_DAYS", 28)), int(env.get("MIN_TASKS", 3)), int(env.get("MIN_N", 10))
+    log = RunLog(env["RUN_LOG_URL"], env["RUN_LOG_ACCESS_KEY_ID"], env["RUN_LOG_SECRET_ACCESS_KEY"], env.get("RUN_LOG_REGION", "auto"))
+    ns = env.get("NAMESPACE", "agents")
+    registry, dry = [], env.get("DRY_RUN", "true") == "true"
+    try:
+        cm = k8s("GET", f"/api/v1/namespaces/{ns}/configmaps/run-learner-registry")
+        registry = json.loads((cm.get("data") or {}).get("items", "[]"))
+    except Exception as ex:  # fail-open for reading: without the registry the report may count its own issues once
+        print(f"registry unreadable: {ex}", file=sys.stderr)
+    entries = load_entries(log, days, today)
+    stats = analyse(entries, registry, min_tasks)
+    stats["excluded"] = len(entries) - stats["entries"]
+    report = render(stats, days, today, min_n)
+    print(report)
+    if dry:
+        print("DRY_RUN: no issue created", file=sys.stderr)
+        return 0
+    repo = env["REPORT_REPO"]
+    token = subprocess.run(env["GH_TOKEN_CMD"], shell=True, check=True, capture_output=True, text=True).stdout.strip()
+    title, body = report.split("\n", 1)
+    # Register first, create after: a crash between the two leaves an entry for an issue that does not exist (harmless)
+    # and never an issue the next run would count.
+    nxt = gh("GET", f"/repos/{repo}/issues?per_page=1&state=all", token)
+    guess = (nxt[0]["number"] + 1) if nxt else 1
+    item = {"repo": repo, "kind": "issue", "number": guess}
+    k8s("PATCH", f"/api/v1/namespaces/{ns}/configmaps/run-learner-registry",
+        {"data": {"items": json.dumps((registry + [item])[-200:])}}, "application/merge-patch+json")
+    issue = gh("POST", f"/repos/{repo}/issues", token, {"title": title, "body": body})  # no labels, no project
+    if issue.get("number") != guess:
+        k8s("PATCH", f"/api/v1/namespaces/{ns}/configmaps/run-learner-registry",
+            {"data": {"items": json.dumps((registry + [item, {**item, "number": issue.get("number")}])[-200:])}},
+            "application/merge-patch+json")
+    print(f"issue {repo}#{issue.get('number')}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

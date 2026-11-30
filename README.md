@@ -996,6 +996,17 @@ failures, for a lost delivery from before the watch, or one still lost after `RE
 App settings). `DRY_RUN=true` (the default in the manifest) only logs `would replay`. Test:
 `agents/tests/webhook-replay-test.sh`.
 
+**Weekly report from the run log (pillar 5, learning loop).** The CronJob `run-learner` (`agents/learner/learner.py`,
+Sunday 03:23 UTC) reads the last `WINDOW_DAYS` (28) of the run log with a key that can only read (Secret
+`factory-run-log-read`; the pruner's key writes), counts per pipeline and repository (n, results, median and p90, queue,
+fallbacks, tokens with the runs that have none; time metrics only for n >= `MIN_N` (10)), and lists the failure
+signatures (pipeline, repository, `fail.cls`, `fail.gate`) seen in at least `MIN_TASKS` (3) different tasks (an issue with
+its pull requests, as in `run_log_usage`; retries of one issue are one task). The report goes out as an issue in
+`REPORT_REPO` (private) without labels and project, so it starts no run. Nothing from a run's text is in it: the run log
+holds enums, numbers and names, and every string is allowlisted. Runs on the job's own issues are left out through the
+ConfigMap `run-learner-registry`, written before the issue is created. No LLM, no lessons yet. `DRY_RUN=true` only prints
+the report. Run log fields it relies on: `fail {cls, gate}`, `image`, `origin`. Test: `agents/tests/learner_test.py`.
+
 ### 6.13 Status comment on the issue or pull request
 
 While a run of `issue-agent`, `issue-comment-agent` or `pr-comment-agent` goes on, the issue or pull request has one
