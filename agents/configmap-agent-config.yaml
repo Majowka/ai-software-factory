@@ -1808,18 +1808,23 @@ data:
     EVENT=COMMENT
     if [ "$BLOCKERS" -gt 0 ]; then
       EVENT=REQUEST_CHANGES
-    elif [ "$VERDICT" = "approve" ] && [ "$MAJORS" -eq 0 ] && [ ! -s "$w/ci-failures.md" ] && [ "$APPROVE_OK" = true ] \
+    elif [ "$VERDICT" = "approve" ] && [ "$MAJORS" -eq 0 ] && [ "$APPROVE_OK" = true ] \
       && printf ' %s ' $REVIEW_APPROVE_REPOS | grep -qiF " ${REPO_FULL_NAME} "; then
-      # ci-failures.md is a snapshot from before the review: ask again now. Approve only when every check of the commit has
+      # ci-failures.md is only a snapshot from before the review (a check that was still running or re-run then shows up in it
+      # although it is green now), so it does not decide: ask again now. Approve only when every check of the commit has
       # completed without failing and the queries worked; anything else (running, failed, API error) stays a comment.
+      [ ! -s "$w/ci-failures.md" ] || echo "ci-failures.md of the start is not empty ($(wc -c < "$w/ci-failures.md") bytes): asking GitHub again for the checks of ${HEAD}"
       if runs="$(gh api --paginate "repos/${REPO_FULL_NAME}/commits/${HEAD}/check-runs?per_page=100" --jq '.check_runs[]' | jq -s .)" \
         && combined="$(gh api "repos/${REPO_FULL_NAME}/commits/${HEAD}/status" --jq .state)" \
         && [ "$(jq '[group_by(.name)[] | max_by(.started_at // "") | select(.status != "completed" or (.conclusion | IN("success", "neutral", "skipped") | not))] | length' <<<"$runs")" -eq 0 ] \
         && { [ "$combined" = success ] || [ "$(gh api "repos/${REPO_FULL_NAME}/commits/${HEAD}/status" --jq '.statuses | length')" = 0 ]; }; then
         EVENT=APPROVE
       else
-        echo "Checks of ${HEAD} are not all green (or could not be read): no approval, posting a comment"
+        echo "No approval: checks of ${HEAD} are not all green (or could not be read): posting a comment"
       fi
+    elif [ "$VERDICT" = "approve" ] && [ "$BLOCKERS" -eq 0 ] \
+      && printf ' %s ' $REVIEW_APPROVE_REPOS | grep -qiF " ${REPO_FULL_NAME} "; then
+      echo "No approval: ${MAJORS} major remark(s) or the approve-gate said no (approve_ok ${APPROVE_OK})"
     fi
     # An approval only for the commit that was reviewed: ask for the head again right before posting
     if [ "$EVENT" = APPROVE ] && [ "$(gh pr view "$PR_NUMBER" --repo "$REPO_FULL_NAME" --json headRefOid -q .headRefOid 2>/dev/null || true)" != "$HEAD" ]; then
@@ -2197,7 +2202,10 @@ data:
     done
     # Latest run per check name (a re-run that passed hides the older failure), only the failed ones
     failed="$(printf '%s' "$runs" | jq -c '[group_by(.name)[] | max_by(.started_at // "") | select(.status == "completed" and (.conclusion | IN("failure", "timed_out", "action_required", "startup_failure")))] | .[]')"
-    statuses="$(gh api "repos/${repo}/commits/${sha}/status" --jq '.statuses[] | select(.state == "failure" or .state == "error") | "- **\(.context)**: \(.state), \(.description // "") \(.target_url // "")"' 2>/dev/null || true)"
+    # An API error (for example 403: the App lacks "Commit statuses: read") is not a failed status: it is said on stderr and
+    # leaves the report empty; the approval re-reads the statuses itself and then says why it does not approve
+    if statuses="$(gh api "repos/${repo}/commits/${sha}/status" --jq '.statuses[] | select(.state == "failure" or .state == "error") | "- **\(.context)**: \(.state), \(.description // "") \(.target_url // "")"' 2>&1)"; then :
+    else echo "Cannot read the commit statuses of ${sha} (GitHub App needs Commit statuses: read): $(printf '%s' "$statuses" | head -c 200)" >&2; statuses=""; fi
     [ -n "$failed" ] || [ -n "$statuses" ] || exit 0
     {
       printf 'Failed checks of commit %s:\n' "$sha"
