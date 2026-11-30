@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# Test of agents/webhook-replay/webhook-replay.sh (CronJob webhook-replay) with stubbed Kubernetes and GitHub APIs, and
+# of the App JWT mode of gh-app-token.sh (agent-config). Needs jq, openssl and python3 (to read the YAML).
+set -uo pipefail
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+w="$(mktemp -d)"; [ -n "${KEEP_TMP:-}" ] && echo "work dir: $w" || trap 'rm -rf "$w"' EXIT
+fail=0
+ok() { echo "ok   $*"; }
+bad() { echo "FAIL $*"; fail=1; }
+
+export WEBHOOK_REPLAY_LIB=1 WORK_DIR="$w/work" NAMESPACE=agents FACTORY_REPO_IDS="100,200" DRY_RUN=false EL_LIVE_URL=""
+source "$repo_root/agents/webhook-replay/webhook-replay.sh"
+now="$(date +%s)"
+iso() { date -u -d "@$(( now + $1 ))" +%FT%TZ; }
+
+# delivery ID GUID OFFSET EVENT ACTION REPO STATUS [redelivery]
+delivery() {
+  jq -cn --argjson id "$1" --arg g "$2" --arg at "$(iso "$3")" --arg ev "$4" --arg ac "$5" --argjson repo "$6" --argjson st "$7" \
+    --arg re "${8:-false}" '{id: $id, guid: $g, delivered_at: $at, redelivery: ($re == "true"), status: "x", status_code: $st,
+      event: $ev, action: (if $ac == "" then null else $ac end), installation_id: 1, repository_id: $repo}'
+}
+base_deliveries() {
+  delivery 1  ga  -900  issue_comment created 100 502        # lost -> replayed
+  delivery 2  gb  -900  issue_comment created 100 502        # lost, but a run has it -> not replayed
+  delivery 3  gc  -1200 issue_comment created 100 502        # lost, then redelivered by hand with success
+  delivery 4  gc  -1100 issue_comment created 100 200 true
+  delivery 5  gd  -3000 issue_comment created 100 502        # failed 3 times -> alert, no replay
+  delivery 6  gd  -2400 issue_comment created 100 502 true
+  delivery 7  gd  -1800 issue_comment created 100 0 true
+  delivery 8  ge  -900  issue_comment created 300 502        # another repository (route of the OpenBot) -> ignored
+  delivery 9  gf  -900  pull_request synchronize 100 502     # an action the Worker does not forward -> ignored
+  delivery 10 gg  -900  pull_request closed 200 502          # forwarded action -> replayed
+  delivery 11 gh  -900  issue_comment created 100 401        # a 4xx does not get better -> not replayed
+  delivery 12 gi  -9000 issues opened 100 502                # before `since` -> alert, no replay
+  delivery 13 gj  -900  issues opened 100 502                # replayed 10 minutes ago -> waits
+  delivery 14 gk  -800  check_suite completed 100 200        # newest factory delivery is fine (route up)
+}
+state() { # SINCE LAST_TICK [replayed json]
+  jq -cn --arg s "$1" --arg l "$2" --arg r "${3:-{\}}" '{metadata: {resourceVersion: "7"},
+    data: {since: $s, last_tick: $l, seen: "{}", replayed: $r, alerted: "{}"}}' > "$w/cm.json"
+}
+runs_annotations='["gb","factory-123-1",""]'
+
+kapi() { # METHOD PATH OUT [args]
+  echo "$1 $2" >> "$w/k8s.log"
+  case "$1 $2" in
+    "GET /api/v1/namespaces/agents/configmaps/webhook-replay-state")
+      [ -s "$w/cm.json" ] || { echo '{}' > "$3"; echo 404; return; }; cp "$w/cm.json" "$3"; echo 200 ;;
+    "GET /apis/tekton.dev/v1/"*)
+      jq -n --argjson a "$runs_annotations" '{metadata: {}, items: [$a[] | {metadata: {annotations: {"ai-factory/delivery": .}}}] }' > "$3"; echo 200 ;;
+    "PUT "*|"POST "*)
+      local data; data="$(printf '%s\n' "$@" | sed -n '/^--data$/{n;p}')"
+      jq --arg rv "$((RANDOM + 8))" '.metadata.resourceVersion = $rv' <<<"$data" > "$w/cm.json"; echo '{}' > "$3"; echo 200 ;;
+  esac
+}
+gh_jwt() { jwt=test; }
+el_live() { echo "${EL_CODE:-200}"; }
+gapi() { # METHOD URL OUT HEADERS
+  echo "$1 $2" >> "$w/gh.log"
+  case "$1" in
+    GET)
+      if [[ "$2" == *cursor=p2* ]]; then echo '[]' > "$3"; echo 200; return; fi
+      jq -s 'sort_by(.delivered_at) | reverse' "$w/deliveries.jsonl" > "$3"
+      printf 'HTTP/2 200\r\nLink: <https://api.github.com/app/hook/deliveries?per_page=100&cursor=p2>; rel="next"\r\n\r\n' > "$4"
+      echo 200 ;;
+    POST) echo '{}' > "$3"; echo 202 ;;
+  esac
+}
+reset() { rm -rf "$w/work" "$w/k8s.log" "$w/gh.log"; mkdir -p "$w/work"; }
+posts() { grep -c '^POST .*/attempts$' "$w/gh.log" 2>/dev/null || true; }
+
+# ------------------------------------------------------------------------------------------- tick 1: replays
+reset; base_deliveries > "$w/deliveries.jsonl"
+state "$(( now - 7200 ))" "$(( now - 600 ))" "{\"gj\": $(( now - 600 ))}"
+tick > "$w/out1.txt" 2>&1; rc=$?
+grep -q '^POST .*/app/hook/deliveries/1/attempts$' "$w/gh.log" && ok "a failed issue_comment delivery is replayed" || bad "lost delivery not replayed"
+grep -q '^POST .*/app/hook/deliveries/10/attempts$' "$w/gh.log" && ok "a failed pull_request.closed of a factory repository is replayed" || bad "pull_request.closed not replayed"
+[ "$(posts)" = 2 ] && ok "nothing else is replayed (has a run, redelivered, 3 failures, other repo, 4xx, old, recent replay)" \
+  || { bad "expected 2 replays, got $(posts)"; cat "$w/gh.log"; }
+grep -q 'lost but has a run, not replayed: issue_comment.created gb' "$w/out1.txt" && ok "a delivery whose run exists is not replayed" || bad "run not seen"
+grep -q 'ALERT delivery failed 3 times.*gd' "$w/out1.txt" && ok "the third failure of a delivery is an alert" || bad "no alert for gd"
+grep -q 'ALERT lost delivery older than the watch.*gi' "$w/out1.txt" && ok "a lost delivery from before the watch is reported, not replayed" || bad "no alert for gi"
+grep -q 'waiting (replayed-recently).*gj' "$w/out1.txt" && ok "a delivery replayed recently waits" || bad "gj not waiting"
+grep -q 'ge\|gf\|gh' "$w/out1.txt" && bad "other repo / action / 4xx mentioned" || ok "other repositories, unforwarded actions and 4xx are not lost deliveries"
+[ "$rc" = 2 ] && ok "an alert fails the job" || bad "exit code $rc, expected 2"
+grep -q 'cursor=p2' "$w/gh.log" && ok "the delivery list is paged" || bad "no second page"
+jq -e '.data.seen | fromjson | has("gb") and (has("factory-123-1") | not)' "$w/cm.json" >/dev/null && ok "the state keeps the deliveries of the runs (in-cluster events left out)" || bad "seen not saved"
+jq -e --argjson n "$now" '.data.replayed | fromjson | .ga >= $n and .gg >= $n' "$w/cm.json" >/dev/null && ok "replays are recorded" || bad "replays not recorded"
+
+# ------------------------------------------------------------------------------------------- tick 2: no duplicates
+# GitHub lists the replay of ga (now a success); the replay of gg failed again and has not created a run
+cp "$w/cm.json" "$w/cm-after1.json"
+rm -f "$w/gh.log" "$w/k8s.log"; rm -rf "$w/work"; mkdir -p "$w/work"
+{ base_deliveries; delivery 20 ga -100 issue_comment created 100 200 true; delivery 21 gg -100 pull_request closed 200 502 true; } > "$w/deliveries.jsonl"
+runs_annotations='["gb","ga"]'
+tick > "$w/out2.txt" 2>&1; rc=$?
+[ "$(posts)" = 0 ] && ok "second tick: no replay into a duplicate (replayed delivery has a run, the other was replayed just now)" || { bad "second tick replayed $(posts)"; cat "$w/gh.log"; }
+grep -q 'ALERT' "$w/out2.txt" && bad "an alert was repeated" || ok "an alert is reported once"
+[ "$rc" = 0 ] && ok "second tick succeeds" || bad "second tick exit $rc"
+
+# ------------------------------------------------------------------------------------------- the run of a replay
+# The replay of ga started a run that has since been pruned: `seen` still knows it, the delivery is not replayed again
+rm -f "$w/gh.log"; rm -rf "$w/work"; mkdir -p "$w/work"
+runs_annotations='[]'
+{ base_deliveries | grep -v '"id":1,'; delivery 1 ga -900 issue_comment created 100 502; } > "$w/deliveries.jsonl"
+state "$(( now - 7200 ))" "$(( now - 600 ))"; jq --argjson n "$now" '.data.seen = ({ga: $n} | tojson)' "$w/cm.json" > "$w/cm2" && mv "$w/cm2" "$w/cm.json"
+tick > "$w/out3.txt" 2>&1
+grep -q '/deliveries/1/attempts' "$w/gh.log" && bad "a delivery whose run was pruned was replayed" || ok "a delivery whose run was pruned is not replayed (state)"
+
+# ------------------------------------------------------------------------------------------- route down, dry run, gap
+std_state() { state "$(( now - 7200 ))" "$(( now - ${1:-600} ))" "{\"gj\": $(( now - 600 ))}"; }
+runs_annotations='["gb"]'
+reset; { base_deliveries; delivery 30 gz -60 issue_comment created 100 502; } > "$w/deliveries.jsonl"
+std_state
+tick > "$w/out4.txt" 2>&1
+[ "$(posts)" = 0 ] && grep -q 'not replayed now (the newest factory delivery failed' "$w/out4.txt" \
+  && ok "nothing is replayed while the newest factory delivery has just failed" || bad "replayed while the route is down"
+
+reset; base_deliveries > "$w/deliveries.jsonl"; std_state
+EL_CODE=503 tick > "$w/out5.txt" 2>&1
+[ "$(posts)" = 0 ] && grep -q 'the EventListener does not answer (HTTP 503)' "$w/out5.txt" \
+  && ok "nothing is replayed while the EventListener does not answer" || bad "replayed with the EventListener down"
+
+reset; base_deliveries > "$w/deliveries.jsonl"; std_state
+DRY_RUN=true tick > "$w/out6.txt" 2>&1
+[ "$(posts)" = 0 ] && [ "$(grep -c 'would replay' "$w/out6.txt")" = 2 ] && ok "DRY_RUN only logs the replays" || bad "dry run posted or logged wrong"
+grep -q '"dry_run":true' "$w/out6.txt" && ok "summary line with counts" || bad "no summary"
+
+reset; base_deliveries > "$w/deliveries.jsonl"; std_state 4000
+tick > "$w/out7.txt" 2>&1
+[ "$(posts)" = 0 ] && grep -q 'watching from now on' "$w/out7.txt" && ok "after a gap longer than SEEN_WINDOW nothing older is replayed" || bad "replayed after a gap"
+
+reset; base_deliveries > "$w/deliveries.jsonl"; rm -f "$w/cm.json"
+tick > "$w/out8.txt" 2>&1
+[ "$(posts)" = 0 ] && grep -q '^POST /api/v1/namespaces/agents/configmaps$' "$w/k8s.log" && ok "first tick: creates its state, replays nothing" || bad "first tick wrong"
+
+reset; base_deliveries > "$w/deliveries.jsonl"; std_state
+MAX_REPLAYS=1 tick > "$w/out9.txt" 2>&1
+[ "$(posts)" = 1 ] && grep -q 'over MAX_REPLAYS=1' "$w/out9.txt" && ok "MAX_REPLAYS caps the replays of a tick" || bad "MAX_REPLAYS not applied"
+
+# ------------------------------------------------------------------------------------------- App JWT
+cm="$repo_root/agents/configmap-agent-config.yaml"
+python3 -c 'import sys,yaml; print(yaml.safe_load(open(sys.argv[1]))["data"]["gh-app-token.sh"], end="")' "$cm" > "$w/gh-app-token.sh"
+openssl genrsa -traditional -out "$w/key.pem" 2048 2>/dev/null
+out="$(GH_APP_JWT_ONLY=1 GITHUB_APP_ID=42 GITHUB_APP_PRIVATE_KEY="$(cat "$w/key.pem")" bash "$w/gh-app-token.sh" 2>&1)"
+if [[ "$out" =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]] \
+  && [ "$(cut -d. -f2 <<<"$out" | tr '_-' '/+' | base64 -d 2>/dev/null | jq -r .iss)" = 42 ]; then ok "GH_APP_JWT_ONLY prints a signed App JWT"
+else bad "GH_APP_JWT_ONLY output: $out"; fi
+key_line="$(sed -n 2p "$w/key.pem")"
+grep -qF "$key_line" <<<"$out" && bad "the private key leaks into the output" || ok "the private key is not printed"
+cat "$w"/out*.txt | grep -qF "$key_line" && bad "the private key is in the job log" || ok "the private key is not in the job log"
+
+exit $fail

@@ -36,10 +36,11 @@ Ingress (k3s: Traefik) / Route (OpenShift) ──► EventListener (Tekton Trigg
 
 | Pipeline | Triggered by | What happens |
 |---|---|---|
-| `issue-agent` | a new issue (`issues` / `opened`) | Posts a checklist plan as an issue comment, implements the issue on a new branch, opens a pull request, enables auto-merge and replies with a summary. |
+| `issue-agent` | a new issue (`issues` / `opened`) | Posts a plan as an issue comment (a checklist and acceptance criteria, each with its test or `Not testable: <reason>`), implements the issue on a new branch, opens a pull request, asks for the independent review (which turns auto-merge on, section 6.14) and replies with a summary. When the issue cannot be built without guessing, it posts at most 3 questions instead and stops; an `@ai` reply with the answers starts the work (once per issue). |
 | `issue-comment-agent` | an issue comment starting with `@ai` | Treats the comment as an instruction. A question gets an answer; a change request gets a plan, a branch and a pull request. |
 | `pr-comment-agent` | a review on a factory pull request (not an approval, unless its summary mentions `@ai`); on any pull request of the repository (also human ones) a PR comment, review or inline review comment starting with `@ai`. One run per review, one active run per pull request | Reads the whole PR conversation and the failing CI logs of the head commit, pushes the requested change to the PR branch as a new commit of the bot (never a force push; or answers a question) and replies on the PR. `@ai fix` alone fixes the failing CI. Pull requests from forks are refused. |
-| `pr-review-agent` | a PR comment starting with `@ai review`, on any open pull request of the repository | Read-only technical review (correctness, security, tests, match with the linked issue) with the `code-review` skill, posted as one PR review: remarks on diff lines as inline comments, **request changes** when there is a blocker, otherwise a comment. **Approve** only in repositories listed in `REVIEW_APPROVE_REPOS` (`review.env` in `agent-config`, empty by default), with no blocker or major remark and every check of the commit green when the review is posted. A new review supersedes the previous one of the factory (its verdict dismissed, its inline comments hidden as outdated). Never pushes. Text after `@ai review` sets the focus. |
+| `pr-review-agent` | a PR comment starting with `@ai review`, on any open pull request of the repository | Read-only technical review (correctness, security, tests, match with the linked issue) with the `code-review` skill, posted as one PR review: remarks on diff lines as inline comments, **request changes** when there is a blocker, otherwise a comment. **Approve** only in repositories listed in `REVIEW_APPROVE_REPOS` (`review.env` in `agent-config`, empty by default), with no blocker or major remark and every check of the commit green when the review is posted. A new review supersedes the previous one of the factory (its verdict dismissed, its inline comments hidden as outdated). Every remark quotes the line it points to; one whose quote is not in the checkout cannot block. Never pushes. Text after `@ai review` sets the focus. Also started by the factory itself for each pull request it would put on auto-merge (mode `auto`, section 6.14). |
+| `triage-agent` | an issue comment starting with `@ai triage` | Turns the issue (often business language) into a technical spec for the workers and writes no code: a comment of the bot `## Specyfikacja techniczna` (business goal, scope and out of scope, modules and files, acceptance criteria, dependencies, size S/M/L). Size L or several goals: label `requirements`. Unclear: at most 3 questions and label `ai:needs-human` (section 6.15). |
 | `requirements-agent` | the hourly `requirements-scan` CronJob, for open issues labeled `requirements` | Compares the requirements with the code and creates the task issues in dependency order, at most 3 open at a time (section 6.9). Each task issue then runs through `issue-agent`. |
 
 Every pipeline starts with the `authorize` task, which goes on only when the author has `write`,
@@ -105,12 +106,14 @@ official logos.
 ├── tekton/                              pipelines and everything that triggers them (common to all platforms)
 │   ├── kustomization.yaml               all common manifests
 │   ├── pipeline-*.yaml                  the event pipelines and the requirements pipeline
-│   ├── task-*.yaml                      shared tasks: fetch-skills, verify-build, report-failure, create-issues
+│   ├── task-*.yaml                      shared tasks: fetch-skills, verify-build, report-failure, record-run, create-issues
 │   ├── triggerbinding-*.yaml            map webhook payloads to pipeline parameters
 │   ├── triggertemplate-*.yaml           create the PipelineRuns
 │   ├── eventlistener-new-issue.yaml     the single EventListener with four triggers and their filters
 │   ├── cronjob-requirements-scan.yaml   hourly scan of `requirements` issues (section 6.9)
-│   ├── cronjob-run-pruner.yaml          deletes finished runs with their pods and PVCs (section 6.11)
+│   ├── cronjob-run-pruner.yaml          writes finished runs to the run log (R2), deletes them with their pods and PVCs (section 6.11)
+│   ├── deployment-run-dispatcher.yaml   starts waiting runs (FIFO), resumes, stops runs of closed issues / PRs (section 6.12)
+│   ├── deployment-run-status.yaml       keeps the status comment of each issue / PR up to date (section 6.13)
 │   ├── resourcequota-agents.yaml        optional cap on parallel runs
 │   └── serviceaccount-*, role*-*        service accounts and RBAC of the listener, the scan and the pruner
 ├── deploy/
@@ -253,7 +256,7 @@ values: fill in a local copy, or create the secrets with `kubectl create secret`
 | Secret | Keys | Used by |
 |---|---|---|
 | `github-app` | `app-id`, `installation-id`, `private-key.pem` | `prepare`, `publish`, `create-issues`, `report-failure` and the scan: mint installation tokens |
-| `github-webhook-secret` | `secret` | the EventListener: verifies every delivery; same value as in the GitHub App |
+| `github-webhook-secret` | `secret` | the EventListener: verifies every delivery; same value as in the GitHub App. The publish steps sign the factory's own events with it (section 6.14) |
 | `opencode-go` | `api-key` | the `opencode` engine, as `OPENCODE_API_KEY` |
 | `claude-code-oauth` | `token` | the `claude` engine, as `CLAUDE_CODE_OAUTH_TOKEN` |
 
@@ -278,15 +281,13 @@ engine without its secret only fails when a task is actually sent to it.
   Enterprise); it is not stored anywhere else. The token shares the usage limits of that subscription,
   so parallel agent runs count against your own Claude usage. For heavy use an API key
   (`ANTHROPIC_API_KEY`) is the alternative. Put a reminder in your calendar before the token expires.
-- **Antigravity CLI (agy) login**: Google ended Gemini CLI for Google AI Pro accounts ("This client is no longer
-  supported for Gemini Code Assist for individuals"); agy is its successor. On Linux (WSL works), install it with
-  `curl -fsSL https://antigravity.google/cli/install.sh | bash`, run `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true agy`, sign
-  in with the Google account and send one prompt. The login is then a file under `~/.gemini/antigravity-cli` instead of
-  the system keyring; the secret is that directory as a base64 tar.gz (command above). Every run unpacks it into its own
-  `$HOME` and agy refreshes the token there. agy uses the account's Antigravity quota (refreshed every 5 h within a
-  weekly limit, shared with your own Antigravity use), so the factory sends it one task at a time and only as the last
-  fallback. Google's terms allow agy for an individual's own use; a factory run on a cluster is close to that line, so
-  keep `LLM_SLOTS_AGY=1`.
+- **agy login (optional, last resort)**: on a Linux machine (WSL works) install Antigravity CLI
+  (`curl -fsSL https://antigravity.google/cli/install.sh | bash`), run `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true agy`
+  and sign in with the Google account of your Google AI Pro plan. The login is then a file under
+  `~/.gemini/antigravity-cli`, which the command above packs into the secret `antigravity-auth` (without
+  conversations and logs). On Windows and macOS agy keeps the login in the system keyring, which cannot be copied.
+  agy uses the Antigravity quota of that account (refreshed every 5 hours within a weekly limit, shared with
+  your own Antigravity use); using it from a server may break Google's terms, so it is off unless you set it up.
 
 **Private images.** If the agent image or the skills artifact is private, create a pull secret and
 attach it to the `pipeline` service account:
@@ -304,7 +305,7 @@ kubectl patch serviceaccount pipeline -n agents -p '{"imagePullSecrets":[{"name"
 The pipelines use `ghcr.io/majowka/factory-agent:latest`, built from [`agents/Dockerfile`](agents/Dockerfile)
 by the `agent-image` GitHub Actions workflow. Every build is tagged with its commit SHA; `latest` is
 only pushed from `master`. The image runs in the `prepare`, `plan`, `agent`, `verify` and `publish`
-steps and contains the agent engines (OpenCode, Claude Code and Antigravity CLI `agy`), the GitHub CLI, a JDK, Maven,
+steps and contains both agent engines (OpenCode and Claude Code), the GitHub CLI, a JDK, Maven,
 `skaffold` and `kubectl`.
 
 To test a branch before it is merged, point the pipelines at the SHA tag of its build:
@@ -368,12 +369,12 @@ mounted at `/config`:
 
 | Key | Purpose |
 |---|---|
-| `routing.env` | Which engine (`opencode`, `claude` or `agy`) runs which task, the model of each engine and the fallback chains. |
+| `routing.env` | Which engine (`opencode` or `claude`) runs which task, and the model of each engine. |
 | `agent-run.sh` | Runs one task with the chosen engine: `agent-run.sh <task> <timeout> <log> <prompt>`. Every agent call in the pipelines goes through it. |
-| `agent-home.sh` | Installs the fetched skills for all engines. |
+| `agent-home.sh` | Installs the fetched skills for both engines. |
 | `opencode.json` | OpenCode permissions and the OpenCode Go provider (key from `OPENCODE_API_KEY`). |
 | `claude-settings.json` | Claude Code permissions, the same rules as `opencode.json`. |
-| `agy-settings.json` | agy permissions (`--settings`), the same rules as `opencode.json`. |
+| `agy-settings.json` | agy permissions: commands and files allowed, `git commit`, `git push`, `gh`, web, browser and MCP denied. |
 | `gh-app-token.sh` | Mints a GitHub App installation token (valid 1h). |
 | `ci-failures.sh` | Failed checks of a commit with their log tails, as Markdown (section 6.10). |
 | `requirements-lib.sh` | Helpers of the requirements scan and the requirements agent. |
@@ -394,24 +395,15 @@ AGENT_ENGINE_DEFAULT=opencode
 AGENT_ENGINE_PLAN=claude
 AGENT_ENGINE_IMPLEMENT=opencode
 AGENT_ENGINE_IMPLEMENT_BUG=claude       # bug issues (labels as in regression-test.sh): <VAR>_<TASK>_BUG first
-LLM_FALLBACK_OPENCODE="claude agy"      # next engines when one cannot take the task
-LLM_FALLBACK_CLAUDE="opencode agy"
-LLM_FALLBACK_AGY="opencode claude"
 OPENCODE_MODEL=opencode-go/deepseek-v4.1-flash # per task: OPENCODE_MODEL_<TASK>
 CLAUDE_MODEL=sonnet                     # per task: CLAUDE_MODEL_<TASK>
 CLAUDE_MODEL_PLAN=opus
-AGY_MODEL=                              # empty = agy's default; per task: AGY_MODEL_<TASK>
 ```
 
-agy (Antigravity CLI on a Google AI Pro account) is the last fallback: it takes a task only when OpenCode and Claude
-cannot.
-
-**Fallback.** A task goes on with the next engine of `LLM_FALLBACK_<ENGINE>` when its engine has no secret in the
-step, its quota is used up (OpenCode Go weekly limit, Antigravity quota; also when the quota gate below is closed),
-Claude Code fails on the subscription's usage or rate limit, an overloaded API or a refused token, or agy
-refuses the Google login. Engines already tried for the task are skipped. The log then shows
-`Going on with claude after opencode` and a second header `=== IMPLEMENT: claude ... (fallback from opencode) ===`.
-A timeout or any other error does not fall back.
+**Fallback.** A task routed to `claude` runs on OpenCode instead when the `claude-code-oauth` secret is missing, or
+when Claude Code fails on the subscription's usage or rate limit, an overloaded API or a refused token (several runs
+share one subscription). The log then shows `falling back to OpenCode` and a second header
+`=== IMPLEMENT: opencode ... (fallback from claude) ===`. A timeout or any other error does not fall back.
 
 To move a task to the other engine, change its line and `kubectl apply -k agents`; the next run uses it.
 
@@ -562,13 +554,14 @@ That service is published over HTTPS by `deploy/k3s/ingress-new-issue.yaml` (Tra
 
 ### 6.6 How events become pipeline runs
 
-The `new-issue` EventListener has seven triggers. Each verifies the webhook signature with the
+The `new-issue` EventListener has eight triggers (plus two internal events of the factory). Each verifies the webhook signature with the
 `github-webhook-secret` secret, filters with CEL, and then maps the payload with a binding.
 
 | Trigger | GitHub event | CEL filter (all conditions) | Template, pipeline |
 |---|---|---|---|
 | `new-issue` | `issues` | action `opened`, issue **without** the `manual` or `requirements` label, repository on the automatic list (only `Majowka/ai-software-factory`; other repositories start runs with `@ai` comments only) | `new-issue`, `issue-agent` |
-| `issue-comment` | `issue_comment` | action `created`, issue open, **not a pull request**, not a bot, **body starts with `@ai`** | `issue-comment`, `issue-comment-agent` |
+| `issue-comment` | `issue_comment` | action `created`, issue open, **not a pull request**, not a bot, **body starts with `@ai`, but not `@ai triage`** | `issue-comment`, `issue-comment-agent` |
+| `issue-triage` | `issue_comment` | action `created`, issue open, **not a pull request**, not a bot, **body is `@ai triage` (optionally followed by answers or instructions)** | `triage`, `triage-agent` |
 | `pr-review-comment` | `pull_request_review_comment` | action `created`, PR open, not a bot, **body starts with `@ai`** (other inline comments reach the agent through their review) | `pr-comment`, `pr-comment-agent` |
 | `pr-review` | `pull_request_review` | action `submitted`, PR open, not a bot, **body starts with `@ai`**, or **PR opened by the factory** (author is a bot, branch `issue-*`) and the review is **not an approval** (an approval only when its body mentions `@ai`); a review without a summary counts | `pr-comment`, `pr-comment-agent` |
 | `pr-conversation-comment` | `issue_comment` | action `created`, open **pull request** (any author), not a bot, **body starts with `@ai`, but not `@ai review`** | `pr-comment`, `pr-comment-agent` |
@@ -635,13 +628,14 @@ With hosted models this also caps how much of your subscription limits parallel 
    stay in their CI. Known failures of their CI that a change cannot fix (`ci-known--<owner>--<repo>.txt`) are marked
    as such in the CI failure report.
 7. **`publish`** (its own task): mints a fresh token, commits and pushes. The issue pipelines also open a
-   pull request and enable auto-merge; `pr-comment-agent` pushes to the existing PR branch. The agent's
+   pull request and ask for the independent review, which enables auto-merge (section 6.14); `pr-comment-agent` pushes to the existing PR branch. The agent's
    summary is then posted as a comment, preceded by the verification result. If the build stays
    red, the pull request is opened as a **draft**, auto-merge is not enabled and the comment
    contains the end of the build log.
 8. **`report-failure`** (`finally`): only when the run failed or timed out. Comments on the issue
    or pull request with the name of the `PipelineRun` and how to read its logs, so a failure is
-   not silent.
+   not silent. When the cause looks transient, it says that the run will be
+   resumed by itself (see "Auto-resume" in 6.12).
 
 ![A PipelineRun in the OpenShift console](docs/images/pipelinerun-graph.png)
 *A finished `issue-agent` run: `print-event`, `fetch-skills` and `implement-and-create-pr`.*
@@ -744,6 +738,36 @@ is retried with backoff (honouring `Retry-After`), the run list is read in pages
 Runs still in progress (no `completionTime`) are never touched. `DRY_RUN=true` only prints what would be deleted.
 Run it on demand with `kubectl create job --from=cronjob/run-pruner prune-now -n <namespace>`.
 
+**Run log.** Deleting a run deletes its logs, so before that the pruner keeps one JSON object per finished run in an
+S3 bucket (Cloudflare R2): `RUN_LOG_URL` (`https://<account>.r2.cloudflarestorage.com/<bucket>`, empty = no log),
+object `runs/<yyyy>/<mm>/<dd>/<uid>.json` (UTC day the run finished), signed with the S3 key from the Secret
+`factory-run-log` (`access-key-id`, `secret-access-key`; an R2 API token with Object Read & Write on that bucket only).
+An entry holds the pipeline, repository, issue or PR number, author, times (`queued_s` waiting for the dispatcher,
+`duration_s`), the result (`succeeded`, `skipped`, `failed`, `timeout`, `cancelled`, `unauthorized`), every task's
+outcome and time, every agent task with the engine routing chose, the engines that actually ran (a fallback adds one),
+the fallback reason, exit code and time, `claude` (tasks and seconds on the Claude subscription), and the pull request
+opened or the commit pushed. The agents' side comes from `agent-run.sh` (`/workspace/out/agent-tasks.jsonl`) through
+the `record-run` finally task of every pipeline (result `summary`); the rest from the PipelineRun and its TaskRuns.
+The fields are described in `run-log.sh` in `agent-config`.
+
+**Token usage.** `agent-run.sh` records the tokens of every agent task: Claude Code runs with `--output-format json` (its
+`usage` and `total_cost_usd`; the answer still goes to the log), OpenCode's tokens are read from its session database
+(`opencode db`, the assistant messages since the call started, sub-agents included). `tok` on the task's line in
+`agent-tasks.jsonl` has `i` input, `o` output, `r` reasoning, `cr` cache read, `cw` cache write, `t` the sum of the five, `usd`
+the cost the engine reports (for a Claude subscription a list price, not a bill). Every post of the factory ends with a
+footer (`usage-footer.sh`): the plan comment (plan), the pull request description and the issue / PR reply (everything
+since the plan), the review (review) and the questions of the plan step. A task is shown in one post only, and the hidden
+`<!-- ai-factory:usage {...} -->` marker carries the sums. The run log entry has `tokens` for the whole run;
+`run_log_usage <entries> [repo [issue]]` (run-log.sh) sums them per issue with its pull requests, reviews and fix rounds.
+Tokens of a task whose engine was killed (timeout) are not known. The spec comment of `@ai triage` has no footer: the
+workers parse it.
+
+A run in the log gets the annotation `ai-factory/run-log` (its object key); a pass writes every finished run that is
+not in it yet, so a run is in the log about 15 minutes after it ends. Writing a run again overwrites the same object.
+With the log on, the pruner deletes only runs that are in the log, or `LOG_GRACE_HOURS` (2) after they would have been
+deleted, so an outage of the bucket cannot fill the disks; such a run is reported in the job log. The log names
+repositories, issues and authors: keep the bucket private.
+
 ### 6.12 Queues: runs and LLM calls
 
 Two queues keep the factory from starting more work than the cluster and the model providers take.
@@ -758,32 +782,194 @@ requests and ci-fix runs are never folded. Without the dispatcher, new runs
 stay pending; to start one by hand: `kubectl patch pipelinerun <name> -n <namespace> --type merge -p '{"spec":{"status":null}}'`.
 
 **LLM calls.** Every agent task goes through `agent-run.sh`, which first takes a slot of its engine (`llm-slot.sh`):
-at most `LLM_SLOTS_OPENCODE` (8) tasks talk to OpenCode, `LLM_SLOTS_CLAUDE` (3) to Claude Code and
-`LLM_SLOTS_AGY` (1) to agy at the same time,
+at most `LLM_SLOTS_OPENCODE` (8) tasks talk to OpenCode and `LLM_SLOTS_CLAUDE` (3) to Claude Code at the same time,
 across all runs. The others wait in arrival order (FIFO) and say so in their log every minute. Slots and the queue
 are `Lease` objects in the namespace (`llm-slot-<engine>-<i>`, `llm-q-<engine>-...`, Role `llm-slots` for the
 `pipeline` service account); a step renews its lease every 20 s, so a slot of a pod that died comes free after 90 s.
 Waiting does not count against the task's own time limit. When the API cannot be used, the task runs without a slot.
-A task that falls back to another engine gives its slot back and queues for one of the next engine.
+A Claude task that falls back to OpenCode gives its Claude slot back and queues for an OpenCode one.
 
 OpenCode retries a 429 by itself (it shows only in `$HOME/.local/share/opencode/log/`), which made tasks of
 busy runs spend half their time waiting. When OpenCode still exits on the provider's rate limit (HTTP 429, too many requests, overloaded), `agent-run.sh` runs
 the task again up to `LLM_RATE_RETRIES` (4) times, waiting `LLM_RATE_BACKOFF` (30) seconds, doubled every time, plus
 jitter, as long as the task's time limit allows. All these values are in `routing.env`.
 
-A used-up quota is different: OpenCode Go answers "usage limit reached (weekly, resets in 3d 15h)", writes it only
-to its own log and then sits idle until the task's timeout. `agent-run.sh` watches that log, ends the task at once and
-marks the engine used up until the reset for every run (Lease `llm-block-opencode`, annotation `ai-factory/until`;
-delete the Lease to try again earlier). The same Lease is the global quota gate: `run-dispatcher`
-reads OpenCode Go's free usage endpoint every `USAGE_POLL_SECONDS` (300; `GET https://opencode.ai/zen/go/v1/usage`, no
-model call) and closes the gate until the latest `resetsAt` when a 5 h, weekly or monthly window is not `ok`, or opens it
-when all are `ok`, so tasks only read the Lease and nobody has to hit the limit first. With `LLM_QUOTA_ACTION=fallback` the task, and every OpenCode task until the
-reset, runs on the next engine of `LLM_FALLBACK_OPENCODE` instead; with `fail` it ends with exit 75.
+**Liveness guard.** An engine that writes no output and changes no file (its session files under `$HOME`, the
+repository) for `AGENT_STALL_MINUTES` (30) is stopped by `agent-run.sh`; the task ends as `stalled`.
+OpenCode answers HTTP 429 and a used-up OpenCode Go limit by sleeping until the provider's `Retry-After`, hours if need
+be, and prints nothing; only its own log (`~/.local/share/opencode/log`) shows it. The guard reads that log: a used-up
+limit ("weekly usage limit reached. It will reset in 3 days 15 hours") stops the engine at once (class `quota`), a 429
+with nothing else moving for `AGENT_RATE_QUIET_SECONDS` (180) stops it as `rate-limit`.
 
-agy reports a used-up quota of the plan at once ("You have exhausted your quota on this model.", "model X is out of
-quota until <time>"); `agent-run.sh` closes the Lease `llm-block-agy` until that time (1 h when agy names none) and the
-task goes on with `LLM_FALLBACK_AGY`. agy runs with `--output-format json`; the log shows its answer and one line
-`agy: status SUCCESS, 7 turns, 42 s, usage {...}` per task, which is how to measure what the plan gives.
+**Used-up usage limit.** The reset time of a used-up OpenCode limit is kept as Lease `llm-block-opencode` (annotation
+`ai-factory/until`). Until then no task calls OpenCode: its tasks go to Claude Code (`LLM_QUOTA_FALLBACK=claude`, within
+`LLM_SLOTS_CLAUDE`; `none` makes them fail as `quota`). When the message names no reset, one task tries OpenCode again
+after `LLM_QUOTA_PROBE_SECONDS` (3600). `run-dispatcher` keeps the same Lease from OpenCode Go's free usage endpoint
+(`GET https://opencode.ai/zen/go/v1/usage`, no model call, every `USAGE_POLL_SECONDS` = 300, key from the Secret
+`opencode-go`): closed until the latest `resetsAt` when a window is not `ok`, open again when all are, so no task has to
+hit the limit first. To lift the block by hand: `kubectl delete lease llm-block-opencode -n <namespace>`.
+
+**Last resort: agy.** With `LLM_LAST_RESORT=agy` (and the secret `antigravity-auth`), a task that neither OpenCode nor
+Claude Code could take because of a usage limit runs once more with agy, one task at a time (`LLM_SLOTS_AGY`, 1).
+A used-up Antigravity quota ("You have exhausted your quota on this model") closes Lease `llm-block-agy` until the reset
+time in the message, or for `LLM_QUOTA_PROBE_SECONDS`. Every agy task logs one line `agy: status …, N turns, T s, usage
+{…}` and its tokens go to `agent-tasks.jsonl`, so the real capacity of the plan can be read from there. Empty
+`LLM_LAST_RESORT` turns it off.
+
+**Auto-resume.** A run of `issue-agent`, `issue-comment-agent` or `pr-comment-agent` (`RUN_RESUME_PIPELINES`) that
+failed on a cause that may pass is started again from the beginning, at most `RUN_RESUME_MAX` (2) times per request,
+after `RUN_RESUME_BACKOFF` (300, then 1200 seconds). Transient causes: the pod was evicted or preempted or its node went
+away (DiskPressure), the image could not be pulled, and in the last agent task the provider's rate limit after all
+retries, a provider outage (5xx, connection errors) or the liveness guard. Not transient: a timeout (another try ends
+the same way), a cancel, a failed build or an agent that made no changes, and anything after a push or a pull request.
+`report-failure` decides (`run-resume.sh` in `agent-config`; it reads the run's TaskRuns and pods with Role
+`run-resume`), writes the decision as its result `resume` and says in its comment "resume 1 of 2" with the cause. The
+`run-dispatcher` reads that result every `RESUME_EVERY` (6) rounds and, when the wait is over, creates
+`<run>-resume<n>`: the same spec, waiting like any new run, labelled `ai-factory/resume-attempt` and
+`ai-factory/failure-class`, annotated `ai-factory/resume-of`. When a person asked again in the meantime (a newer run of
+the same issue or pull request exists), there is no resume. The settings are in `routing.env`; `RUN_RESUME_MAX=0` turns
+it off. A run whose `finally` tasks cannot be scheduled (its node still under DiskPressure for 15 minutes) gets no
+decision and no resume.
+
+**Closed issues and pull requests.** The second container of `run-dispatcher`, `reconcile` (`agents/reconcile/reconcile.sh`,
+ConfigMap `reconcile`, GitHub App token like `run-status`), reads every `RECONCILE_SECONDS` (60) the state of each issue
+or pull request that has a waiting or active run, or a run that failed within the last hour (one REST call per task,
+conditional with its ETag, so an unchanged issue costs no rate limit). When the issue is closed or the pull request merged
+or closed, it deletes the waiting runs and cancels the active ones with `spec.status: CancelledRunFinally` (the
+`finally` tasks still run; a cancel is never resumed), and lists the task in `/shared/closed-tasks.txt`, from which the
+dispatcher starts no waiting run and resumes no failed run of it. `report-failure` posts nothing and plans no resume
+for a closed issue or pull request. Only runs requested before the close count (a resume keeps the time of the original request, annotation
+`ai-factory/requested-at`), and a waiting run is deleted only while unchanged: `@ai` on a closed issue still runs. A
+GitHub error leaves the task as it was until the next round; a 403 / 429 ends the round and waits `Retry-After`. A
+deleted (404) or transferred (301) issue counts as closed only while its repository still answers, so lost access stops
+nothing. Fail-closed: `reconcile` writes `/shared/reconcile-ok` after every complete round, and while it is older than
+`RECONCILE_MAX_AGE` (200 s) the dispatcher starts and resumes nothing (`0` turns this off); a livenessProbe restarts a
+`reconcile` loop that stopped. Test: `agents/tests/reconcile-test.sh`.
+
+**Lost webhook deliveries.** GitHub does not retry a failed delivery: while the EventListener or the tunnel is down, the
+relay Worker answers 502 and the `@ai` command, review, `check_suite` or new issue is gone. The CronJob `webhook-replay`
+(`agents/webhook-replay/webhook-replay.sh`, every 10 minutes, App JWT) lists the App's deliveries
+(`GET /app/hook/deliveries`, back to 72 h, at most 10 pages) and replays (`POST /app/hook/deliveries/{id}/attempts`) the
+deliveries of the factory route (repositories in `FACTORY_REPO_IDS`, the events and `pull_request` actions the Worker
+forwards) whose every attempt failed with 5xx or no answer. Every run carries the delivery GUID (annotation
+`ai-factory/delivery` from the TriggerBindings, kept by resumes); the job remembers the GUIDs of the runs it saw in its
+ConfigMap `webhook-replay-state`, so a delivery that created a run despite the 502 is never replayed, even after the run
+was pruned. Only deliveries newer than the start of its gap-free watch are replayed (a gap longer than
+`SEEN_WINDOW_MINUTES`, below the run-pruner's keep time, restarts it). At most `MAX_REPLAYS` (5) per run, nothing while
+the EventListener does not answer or the newest factory delivery failed in the last 15 minutes; after `MAX_ATTEMPTS` (3)
+failures, or for a lost delivery from before the watch, one `ALERT` log line and a failed Job (redeliver by hand in the
+App settings). `DRY_RUN=true` (the default in the manifest) only logs `would replay`. Test:
+`agents/tests/webhook-replay-test.sh`.
+
+### 6.13 Status comment on the issue or pull request
+
+While a run of `issue-agent`, `issue-comment-agent` or `pr-comment-agent` goes on, the issue or pull request has one
+comment of the factory that says where the run is, edited in place instead of new comments:
+
+| | Stage | Details |
+|---|---|---|
+| :white_check_mark: | Plan | claude opus · 4 min |
+| :hourglass_flowing_sand: | Implementation | opencode deepseek-v4.1-flash (fallback from claude opus: usage limit or refused) · running 12 min · _implement: waiting for a free opencode slot (8/8 busy, 2 ahead)_ |
+| :white_circle: | Verify | |
+| :white_circle: | Pull request | |
+
+The stages are Start, Plan, Implementation, Verify and Pull request (`pr-comment-agent`: Push and reply). For each one
+the comment shows the engine of its agent tasks (with the fallback and how many fix attempts ran), how long it took,
+what the step is doing right now (waiting for an LLM slot, a build attempt, the self-review, a rate-limit retry), the
+result of the build verification and the link to the pull request. A failed run shows the stage where it stopped, the
+reason Tekton gives (exit code, timeout, eviction) and the `tkn` command for its logs. The failure comment of
+`report-failure` is still posted as before, so a failure still notifies.
+
+Two parts, no AI:
+
+- **Run notes.** The steps write what Tekton cannot know into a `Lease` per step pod, `run-note-<pod>`, as annotations
+  (`run-note.sh` in `agent-config`, sourced by `agent-run.sh`, `llm-slot.sh`, `verify-build` and the publish steps;
+  the `pipeline` service account may `patch` Leases for it). It never stops a run: without the API it does nothing.
+  The agent steps still get no GitHub credentials.
+- **The `run-status` Deployment** (`tekton/deployment-run-status.yaml`, script and renderer in the `run-status`
+  ConfigMap built from `agents/run-status/`). Every `POLL_SECONDS` (20) it reads the PipelineRuns, TaskRuns and run
+  notes, renders the comment of every issue / PR with a run (`render.jq`) and edits the comment of a bot that starts
+  with `<!-- ai-factory:run-status -->`, or creates one. It writes only when the text changes (about once a minute
+  while a run goes on), shows a run only once its `authorize` task succeeded (a comment from someone without write
+  access gets no answer), writes a finished run once more with its result, and creates no comment for a run that
+  ended before it saw it. Several runs on one issue share the comment: every active run and the newest finished one.
+  It deletes the notes of pods that are gone and restarts itself when its ConfigMap changes.
+  `STATUS_PIPELINES` lists the pipelines that get the comment.
+
+`agents/tests/run-status-render-test.sh` checks the renderer on a fixed set of runs.
+
+### 6.14 Independent review before auto-merge
+
+The factory does not merge its own code on the word of the agent that wrote it. When `issue-agent` or
+`issue-comment-agent` would enable auto-merge (green build, no self-review remark left, change not partial), the publish
+step asks for a review instead (`auto_merge_gate` in `review-gate.sh`):
+
+1. It sends the event `factory_review` to the EventListener inside the cluster (`factory-event.sh`), signed with the
+   webhook secret like a GitHub delivery. GitHub never sends this type, and the triggers drop events of bots, so a bot
+   comment could not do it. Trigger `factory-review` starts `pr-review-agent` in mode `auto`, one run per head commit.
+2. The reviewer runs on **the other engine** than the `IMPLEMENT` task of the run (`AUTO_REVIEW_ENGINE_FOR_OPENCODE=claude`,
+   `AUTO_REVIEW_ENGINE_FOR_CLAUDE=opencode` in `review.env`; an `engine-review:` label on the PR still wins). If that
+   engine is not available and the run falls back to the same one, the review says so.
+3. It works on a **fresh clone** of the pushed branch in its own workspace, with only the linked issue, the diff and the CI
+   state: no PR description, plan, self-review or notes of the agent that wrote the code.
+4. Every remark must **quote the line it points to** (`quote` in `review.json`). `review-cite.sh` looks for the quote on
+   that line of the reviewed commit (±3 lines, whitespace ignored); a remark whose quote is not there is marked unverified,
+   and an unverified blocker counts as major.
+5. `review-publish.sh` posts the review and decides:
+   - no remark of a severity in `AUTO_REVIEW_BLOCKING` (`blocker`): auto-merge on, pinned to the reviewed commit
+     (`--match-head-commit`); new commits after the review keep it off;
+   - a blocker: auto-merge off, and one fix round (`AUTO_REVIEW_FIX_ROUNDS`, 1): the event `factory_review_fix` starts
+     `pr-comment-agent` with `@ai fix the blocker remarks of the independent review <link>`. After that round a person
+     reviews and merges; the counter is the marker `<!-- factory:auto-review-fix -->` in the factory's reviews;
+   - no valid `review.json`, or the fix rounds used up: auto-merge stays off, a person decides.
+
+If the event cannot be sent, auto-merge stays off and the summary on the issue says so. `AUTO_REVIEW=0` in `review.env`
+goes back to auto-merge right after the pull request is opened. `agents/tests/review-gate-test.sh` covers the citation
+check, the decisions and the gate.
+
+### 6.15 Triage: technical spec before the work
+
+`@ai triage` on an open issue starts `triage-agent` (only for a commenter with write access, checked by
+`authorize-author`; later the Triage column of the factory board will start it too, epic #57). It runs on the cheap
+engine (TRIAGE in `routing.env`: OpenCode, variant high) and writes no code. When OpenCode's usage limit is used up it
+falls back to Claude Code like the other tasks (its 3 slots apply; `LLM_QUOTA_FALLBACK_TRIAGE=none` would make it wait);
+a run that still fails on a transient cause is resumed like the other pipelines (`RUN_RESUME_PIPELINES`).
+
+The agent reads the issue, its comments and the repository and writes `spec.md`; the `publish` step
+(`triage_publish` in `triage-spec.sh`) posts it as a **comment of the factory bot**:
+
+```
+<!-- ai-factory:spec -->
+<!-- ai-factory:spec-meta {"sha": "<title + description>", "size": "M", "goals": 1, "actor": "<who asked>", "at": ...} -->
+## Specyfikacja techniczna
+### Cel biznesowy      one sentence
+### Zakres / ### Poza zakresem
+### Moduły i pliki     paths checked in the repository, new ones marked (nowy)
+### Kryteria akceptacji  same format as plan.md: — Test: ... / — Not testable: ...
+### Zależności
+### Rozmiar            S | M | L — reason
+```
+
+The description is never changed. Only a comment of `klaudiuszai[bot]` that starts with the marker counts as the spec
+(`spec_fetch` in `plan-spec.sh`); the same marker in anybody else's text is ignored. A new `@ai triage` edits that
+comment (and posts a one-line note, since an edit notifies nobody); the text after `@ai triage` goes to the agent,
+e.g. answers or corrections. `sha` fingerprints the title and description the spec was written from, so a later edit
+of the issue shows as a stale spec (the planner is told the current description wins; the board will use it to send an
+accepted issue back to triage). Then:
+
+- **Size L or more than one goal** (`triage.json`): label `requirements` on behalf of the person who asked (named in
+  the spec), so `requirements-agent` splits the issue into task issues (the repository must be in the `REPOS` of
+  `requirements-scan`).
+- **S or M**: the spec asks a person to check it and queue the issue (today: comment `@ai`). Size S is never queued
+  automatically: the size comes from a model reading untrusted text.
+- **Unclear**: instead of a spec at most 3 questions (same mechanism and marker as the planner, once per issue) and
+  label `ai:needs-human`; the answer is a comment `@ai triage <answers>`. A spec written later removes the label.
+- An incomplete spec (a missing section or no size) fails the run and `report-failure` comments on the issue.
+
+The planner of `issue-comment-agent` gets the spec (`plan_spec_rules`): its scope binds the plan and its acceptance
+criteria become the plan's. Without a spec its prompt is unchanged. `agents/tests/triage-test.sh` covers the spec
+comment, forged markers, the stale check, the size routing, the questions, the planner rule and the resume setting with
+a stubbed engine.
 
 ## 7. Connect GitHub to the cluster
 
@@ -844,6 +1030,7 @@ usually means a wrong secret, and a timeout means GitHub cannot reach the URL.
 | `agent` hangs or loops | The 3 hour limit of the step, the model you chose, and the repository's `AGENTS.md` rules. |
 | `publish` fails on push | App permissions (Contents write), branch protection rules, and that the branch does not already exist. |
 | Auto-merge could not be enabled | Repository setting *Allow auto-merge* and branch protection on the base branch. |
+| A factory pull request waits for the independent review that never comes | `kubectl get pipelinerun -l tekton.dev/pipeline=pr-review-agent`, the EventListener log (the `factory_review` event, its signature) and `FACTORY_WEBHOOK_SECRET` in the publish step. Comment `@ai review` for a review and merge by hand. |
 | The pull request is a draft | `verify` could not make the build pass. The comment shows the end of the build log. Fix it by hand or comment on the pull request. |
 | `verify` runs the wrong build | Set the `verify-command` parameter of the pipeline (for example `./gradlew build`), or `skip`. |
 | `TaskRunValidationFailed: more than one PersistentVolumeClaim is bound` | Turn the affinity assistant off: `coschedule: disabled` (section 1.2). |

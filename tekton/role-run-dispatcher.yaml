@@ -10,9 +10,18 @@ rules:
       - pipelineruns
     verbs:
       - list
+      - get
+      - create
       - patch
       - delete
-  # Quota gate Leases (llm-block-<engine>) read by agent-run.sh
+  # Resume after a transient failure: the result `resume` of the report-failure TaskRuns
+  - apiGroups:
+      - tekton.dev
+    resources:
+      - taskruns
+    verbs:
+      - list
+  # OpenCode Go quota gate: Lease llm-block-opencode, read by agent-run.sh (llm-slot.sh)
   - apiGroups:
       - coordination.k8s.io
     resources:
@@ -20,4 +29,4 @@ rules:
     verbs:
       - get
       - create
-      - update
+      - patch

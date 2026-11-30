@@ -109,13 +109,16 @@ spec:
         SELF_REVIEW_ROUNDS="${SELF_REVIEW_ROUNDS:-1}"
         BUDGET_MINUTES="${VERIFY_BUDGET_MINUTES:-75}"
         rm -f "$OUT/verify-note.md" "$OUT/verify-failed" "$OUT/self-review.md" "$OUT/regression-check.md" "$OUT/no-auto-merge" "$OUT/ci-gates.md"
+        # Notes for the status comment on the issue / PR (run-note.sh)
+        run_note() { :; }
+        [ -f /config/run-note.sh ] && source /config/run-note.sh
         # The agent names its regression test here; never committed
         take_regression_file() { if [ -f .agent-regression-test.txt ]; then mv .agent-regression-test.txt "$OUT/regression-test.txt"; fi; }
         take_regression_file
 
         if [ -f /workspace/skip ]; then echo "Nothing to do"; exit 0; fi
         if [ -z "$(git status --porcelain -uall -- . ':(exclude)**/target/**')" ]; then
-          echo "No changes, nothing to verify"; exit 0
+          echo "No changes, nothing to verify"; run_note verify "no changes to verify"; exit 0
         fi
 
         # Command: the pipeline parameter, else the repository's script in agent-config, else Maven when there is a pom.xml
@@ -127,9 +130,9 @@ spec:
           script_text="$(cat "$repo_script")"
         fi
         if [ -z "$cmd" ]; then
-          if [ -f pom.xml ]; then cmd="mvn -B -ntp verify"; else echo "No build detected, skipping verification"; exit 0; fi
+          if [ -f pom.xml ]; then cmd="mvn -B -ntp verify"; else echo "No build detected, skipping verification"; run_note verify "no build for this repository"; exit 0; fi
         fi
-        if [ "$cmd" = "skip" ]; then echo "Verification disabled"; exit 0; fi
+        if [ "$cmd" = "skip" ]; then echo "Verification disabled"; run_note verify "disabled"; exit 0; fi
         script_note=""
         if [ -n "$script_text" ]; then
           script_note="
@@ -175,6 +178,7 @@ spec:
           fi
           rm -f "$OUT/self-review.md"
           echo "=== Self-review round ${round} ($(wc -l < "$diff_file") diff lines) ==="
+          run_note activity "self-review, round ${round}"
           REVIEW_PROMPT="You are a senior reviewer. Another engineer made the change below in this repository (the working tree at /workspace/repo has it applied; the diff against the last commit is in ${diff_file}). The build and tests pass: ${cmd}
 
         ${gates_note}Decide whether this change can be merged as it is. A good change gets VERDICT: ok; do not look for something to say. Read the diff, then open the changed code, its callers and its tests; do not run any tests. You have 5 minutes and at most 15 tool calls: write a first version of /workspace/out/self-review.md after your first few reads, then refine it; read whole functions in one go instead of many small slices. Check, in this order:
@@ -182,10 +186,12 @@ spec:
         2. Correctness of the new code: error and rollback paths, transactions and sessions, async/await and threads, None/empty values, existing callers.
         3. Tests: would the new or changed tests fail without the fix? A test that only exercises a mock or a fake of the very thing that broke proves nothing.
         4. Scope: requirements of the task that are not done; changes the task did not ask for.
+        5. Acceptance criteria, when the plan has them: go through them one by one. A criterion is met when the change makes it true and, for a testable one, the test named for it exists and would fail without the change. An unmet criterion, or a testable one without such a test, is a major remark that names the criterion number.
 
         Write /workspace/out/self-review.md and nothing else (do not modify any other file, do not run git commit or gh). Its first line is exactly 'VERDICT: fix' when there is at least one blocker or major remark, otherwise exactly 'VERDICT: ok'. Then one numbered line per remark, in the form '1. [blocker] path:line: <concrete case: input or state, and the wrong result it gives>. Fix: <how>' (use [major] for a major one).
         - blocker: the change does not fix the cause of the task, or it breaks existing behaviour, loses or corrupts data, or crashes in a normal case.
-        - major: a real bug in a realistic case, a requirement of the task that is not done, or a new test that would still pass without the fix.
+        - major: a real bug in a realistic case, a requirement of the task that is not done (an unmet acceptance criterion included), or a new test that would still pass without the fix.
+        When the plan has acceptance criteria, add after the remarks (before any Notes) the heading 'Acceptance criteria:' and one line per criterion: '- [x] <number>. <short criterion>: <test, or not testable>' when met, '- [ ] <number>. <short criterion>: <why not>' when not.
         Not a remark at all: style, naming, comments, docs, logging, refactors, extra tests that would be nice, and anything you cannot tie to a concrete failing case you verified in the code. If you want, list such minor points after the remarks under a 'Notes:' heading; they do not change the verdict and nobody acts on them.
 
         The task:
@@ -231,6 +237,7 @@ spec:
             why="There is no .agent-regression-test.txt with a 'command: ...' line that runs the new test(s)."
           else
             echo "=== Regression test: ${rcmd} ==="
+            run_note activity "regression test check (fails on the base commit, passes with the change)"
             echo "Test files of the change:"; printf '  %s\n' $tests
             if ! timeout 15m bash -c "${run_env}${rcmd}" > /workspace/regression-after.log 2>&1; then
               why="The regression test command fails with the change applied. Last lines:
@@ -276,6 +283,7 @@ spec:
         review_fixes=0
         while true; do
           echo "=== Verify: ${cmd} (fix attempts used: ${attempt}/${MAX_FIX_ATTEMPTS}) ==="
+          run_note activity "build and tests$([ "$attempt" -gt 0 ] && echo " after fix attempt ${attempt} of ${MAX_FIX_ATTEMPTS}")$([ "$review_fixes" -gt 0 ] && echo " after the self-review fix")"
           build_start=$SECONDS
           if timeout "${VERIFY_BUILD_TIMEOUT:-30m}" bash -c "$cmd" > "$LOG" 2>&1; then
             # Section headers and their timings (the verify scripts print them), then the end of the log
@@ -333,6 +341,11 @@ spec:
               suffix="${suffix}; self-review: ${review_round} round(s), ${review_fixes} fix round(s)"
             fi
             printf ':white_check_mark: Build verification passed (`%s`)%s.\n' "$cmd" "$suffix" > "$OUT/verify-note.md"
+            vnote="${suffix# after }"; vnote="build green${vnote:+ (${vnote#; })}"
+            if [ "$verdict" -eq 1 ] || [ "$verdict" -eq 2 ]; then vnote="${vnote}; the last self-review still asks for changes"
+            elif [ "$verdict" -eq 3 ]; then vnote="${vnote}; self-review did not finish"; fi
+            if [ "$regression_needed" = true ] && [ "$regression_ok" != true ]; then vnote="${vnote}; no valid regression test"; fi
+            run_note verify "$vnote" activity ""
             gates_details >> "$OUT/verify-note.md"
             if [ "$verdict" -ne 0 ] && [ -s "$OUT/self-review.md" ]; then
               {
@@ -391,3 +404,4 @@ spec:
           gates_details
         } > "$OUT/verify-note.md"
         cp "$OUT/verify-note.md" "$OUT/verify-failed"
+        run_note verify "build red after ${attempt} fix attempt(s): draft pull request" activity ""

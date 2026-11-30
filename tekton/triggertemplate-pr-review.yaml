@@ -11,12 +11,24 @@ spec:
     - name: comment-id
     - name: comment-author
     - name: comment-body
+    # Independent review before auto-merge (trigger factory-review): mode auto and the engines; `@ai review` keeps the defaults
+    - name: mode
+      default: comment
+    - name: review-engine
+      default: ""
+    - name: implement-engine
+      default: ""
+    - default: ''
+      name: delivery
   resourcetemplates:
     - apiVersion: tekton.dev/v1
       kind: PipelineRun
       metadata:
         # Fixed name: a redelivered webhook cannot start a second review for the same comment
         name: pr-review-agent-$(tt.params.comment-id)
+        # Delivery GUID: webhook-replay never replays a delivery that has a run
+        annotations:
+          ai-factory/delivery: $(tt.params.delivery)
       spec:
         # Created waiting; run-dispatcher starts it when fewer than MAX_ACTIVE runs are active (FIFO)
         status: PipelineRunPending
@@ -33,6 +45,12 @@ spec:
             value: $(tt.params.comment-author)
           - name: comment-body
             value: $(tt.params.comment-body)
+          - name: mode
+            value: $(tt.params.mode)
+          - name: review-engine
+            value: $(tt.params.review-engine)
+          - name: implement-engine
+            value: $(tt.params.implement-engine)
         pipelineRef:
           name: pr-review-agent
         taskRunTemplate:

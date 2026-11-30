@@ -469,7 +469,9 @@ spec:
 
               bash /config/agent-run.sh plan 15m /workspace/plan.log "$PLAN_PROMPT" || echo "Continuing without a plan"
               if [ -s /workspace/out/plan.md ]; then
-                GH_TOKEN="$PLAN_GH_TOKEN" gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body-file /workspace/out/plan.md \
+                # Footer with the tokens and time of the plan (usage-footer.sh); not part of plan.md, which goes into the pull request description
+                { cat /workspace/out/plan.md; ( source /config/usage-footer.sh && usage_footer plan ) || true; } > /workspace/out/plan-post.md
+                GH_TOKEN="$PLAN_GH_TOKEN" gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body-file /workspace/out/plan-post.md \
                   || echo "Could not post the plan"
               fi
 
@@ -728,7 +730,10 @@ spec:
                 git commit -m "$COMMIT_MSG" -m "Refs #${PR_NUMBER}"
                 # A plain push: when someone pushed to the branch during the run it is rejected as non-fast-forward.
                 # The factory never force-pushes or rewrites the history of a pull request branch.
-                if ! git push origin "HEAD:refs/heads/${BRANCH}"; then
+                if git push origin "HEAD:refs/heads/${BRANCH}"; then
+                  ( source /config/run-note.sh && run_note pushed "$(git rev-parse --short HEAD)" ) || true
+                  git rev-parse HEAD > /workspace/out/pushed || true  # for the run log (record-run)
+                else
                   { printf ':warning: **Not pushed.** The branch `%s` got new commits during the run (the agent started from `%s`), and the agent never force-pushes. Comment again to run on the new head.\n\n' \
                       "$BRANCH" "$(cut -c1-7 /workspace/start-sha 2>/dev/null || echo '?')"
                     cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.np.md
@@ -745,7 +750,9 @@ spec:
 
               echo "=== Replying on the pull request ==="
               if [ -s /workspace/out/summary.md ]; then
-                gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body-file /workspace/out/summary.md
+                # Footer with the tokens and time of the work since the plan (usage-footer.sh)
+                { cat /workspace/out/summary.md; ( source /config/usage-footer.sh && usage_footer publish ) || true; } > /workspace/out/summary.post.md
+                gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body-file /workspace/out/summary.post.md
               fi
   # Runs after the tasks, also when they failed or timed out: tells the issue or pull request that nothing came out of this run
   finally:
@@ -761,6 +768,9 @@ spec:
             - Failed
       taskRef:
         name: report-failure
+      workspaces:
+        - name: work
+          workspace: work
       params:
         - name: repo-full-name
           value: $(params.repo-full-name)
@@ -776,3 +786,10 @@ spec:
           value: $(context.pipelineRun.name)
         - name: namespace
           value: $(context.pipelineRun.namespace)
+    # Always: what the agents did (engines, fallbacks, times) and the PR, for the run log kept by run-pruner
+    - name: record-run
+      taskRef:
+        name: record-run
+      workspaces:
+        - name: work
+          workspace: work

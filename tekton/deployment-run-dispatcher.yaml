@@ -9,6 +9,21 @@
 # Without it, runs stay pending: to start one by hand,
 #   kubectl -n <ns> patch pipelinerun <name> --type merge -p '{"spec":{"status":null}}'
 # Agent steps that talk to an LLM are capped per engine as well (llm-slot.sh, LLM_SLOTS_* in routing.env).
+# Auto-resume: every RESUME_EVERY rounds it reads the result `resume` of the report-failure TaskRuns. A failed run whose
+# cause was transient (report-failure decides, see run-resume.sh in agent-config) is created again once its wait is over:
+# the same spec, waiting (FIFO like any other run), named <run>-resume<n> (n = 1, 2; the name makes it idempotent),
+# labelled ai-factory/resume-attempt=<n> and ai-factory/failure-class, annotated ai-factory/resume-of and
+# ai-factory/resume-max. It is not created when a newer run of the same issue / PR exists (a person asked again).
+# The new run is started from the next round on, by the rules above.
+# Closed tasks: the container `reconcile` (agents/reconcile/reconcile.sh, ConfigMap reconcile) reads the state of every
+# issue / PR with a run on GitHub every RECONCILE_SECONDS, deletes the waiting and cancels the active runs of a closed
+# issue or a merged / closed pull request, and writes those tasks to CLOSED_FILE ("<repo>#<nr> <closed_at>", volume
+# shared). The dispatcher starts no waiting run and resumes no failed run of such a task that was requested before it
+# was closed (`@ai` on a closed issue still works). A resumed run keeps the time of the original request (annotation
+# ai-factory/requested-at), so a resume created after the close counts as requested before it.
+# Fail-closed: reconcile writes OK_FILE (epoch) after every complete round; while it is missing or older than
+# RECONCILE_MAX_AGE seconds (the container is down, GitHub refuses or does not answer) the dispatcher starts and resumes
+# nothing. RECONCILE_MAX_AGE=0 turns the gate off (and with it the protection against runs of closed tasks).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -41,8 +56,11 @@ spec:
               value: "6"
             - name: POLL_SECONDS
               value: "10"
-            # Global quota gate: every USAGE_POLL_SECONDS read OpenCode Go's free usage endpoint (no model call) and keep
-            # the Lease llm-block-opencode (annotation ai-factory/until) that agent-run.sh reads before every OpenCode task.
+            - name: RESUME_EVERY
+              value: "6"
+            # OpenCode Go quota gate: every USAGE_POLL_SECONDS read the free usage endpoint (no model call) and keep the
+            # Lease llm-block-opencode (annotation ai-factory/until, ISO time) that agent-run.sh reads before every
+            # OpenCode task (its tasks go to Claude Code until then). Without the key the gate is left to agent-run.sh.
             - name: USAGE_POLL_SECONDS
               value: "300"
             - name: OPENCODE_API_KEY
@@ -51,12 +69,21 @@ spec:
                   name: opencode-go
                   key: api-key
                   optional: true
+            - name: CLOSED_FILE
+              value: /shared/closed-tasks.txt
+            - name: OK_FILE
+              value: /shared/reconcile-ok
+            - name: RECONCILE_MAX_AGE
+              value: "200"
             - name: HOME
               value: /tmp
             - name: NAMESPACE
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+          volumeMounts:
+            - name: shared
+              mountPath: /shared
           command: [bash, -c]
           args:
           - |
@@ -72,46 +99,102 @@ spec:
                 -H "Authorization: Bearer $(cat "$sa/token")" -o "$out" -w '%{http_code}' -X "$method" \
                 "https://kubernetes.default.svc${path}" "$@" 2>/dev/null || echo 000
             }
+            # resume_runs: creates the resumed runs whose wait is over (see the header); needs /tmp/runs.jsonl of this round
+            resume_runs() {
+              local code run new attempt
+              code="$(api GET "/apis/tekton.dev/v1/namespaces/${NAMESPACE}/taskruns?labelSelector=tekton.dev%2FpipelineTask%3Dreport-failure" /tmp/rf.json)"
+              if [ "$code" != 200 ]; then echo "could not list report-failure TaskRuns (HTTP $code)" >&2; return; fi
+              # Due resumes: run, new name, attempt, class, max
+              jq -r '.items[] | .metadata.labels["tekton.dev/pipelineRun"] as $run
+                | ([.status.results[]? | select(.name == "resume") | .value | (if type == "string" then (fromjson? // {}) else . end)] | first // {}) as $r
+                | select($run != null and ($r.after // "") != "" and ($r.attempt // 0) > 0 and ($r.after | fromdateiso8601) <= now)
+                | "\($run) \($run | sub("-resume[0-9]+$"; ""))-resume\($r.attempt) \($r.attempt) \($r.class // "transient") \($r.max // 0)"' \
+                /tmp/rf.json 2>/dev/null > /tmp/resume.txt
+              while read -r run new attempt class max; do
+                grep -qxF "$new" /tmp/resumed.txt 2>/dev/null && continue
+                # The issue / PR was closed after this run started (container reconcile): no resume
+                if jq -se --arg r "$run" --slurpfile c /tmp/closed.json '(map(select(.name == $r)) | first) as $o
+                    | $o != null and $o.key != null and ($c[0][$o.key] // "") != "" and $o.requested <= $c[0][$o.key]' /tmp/runs.jsonl >/dev/null; then
+                  echo "$(date -u +%FT%TZ) not resuming ${run}: its issue / pull request is closed"; echo "$new" >> /tmp/resumed.txt; continue
+                fi
+                # Already there (created earlier), or superseded by a newer run of the same issue / PR
+                if jq -se --arg n "$new" 'any(.[]; .name == $n)' /tmp/runs.jsonl >/dev/null; then echo "$new" >> /tmp/resumed.txt; continue; fi
+                if jq -se --arg r "$run" '(map(select(.name == $r)) | first) as $o | $o != null and $o.key != null
+                    and any(.[]; .key == $o.key and .created > $o.created and .name != $o.name)' /tmp/runs.jsonl >/dev/null; then
+                  echo "$(date -u +%FT%TZ) not resuming ${run}: a newer run of the same issue / PR exists"; echo "$new" >> /tmp/resumed.txt; continue
+                fi
+                code="$(api GET "${runs_path}/${run}" /tmp/orig.json)"
+                if [ "$code" != 200 ]; then
+                  echo "could not read ${run} to resume it (HTTP ${code})" >&2
+                  [ "$code" = 404 ] && echo "$new" >> /tmp/resumed.txt
+                  continue
+                fi
+                jq -c --arg n "$new" --arg a "$attempt" --arg c "$class" --arg m "$max" '{apiVersion, kind,
+                  metadata: {name: $n,
+                    labels: ((.metadata.labels // {}) | with_entries(select(.key | startswith("tekton.dev/") | not))
+                      + {"ai-factory/resume-attempt": $a, "ai-factory/failure-class": $c}),
+                    annotations: ({"ai-factory/resume-of": .metadata.name, "ai-factory/resume-max": $m,
+                      "ai-factory/requested-at": (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp)}
+                      # The webhook delivery of the original request: webhook-replay must still see that it has a run
+                      + (if .metadata.annotations["ai-factory/delivery"] then {"ai-factory/delivery": .metadata.annotations["ai-factory/delivery"]} else {} end))},
+                  spec: (.spec | .status = "PipelineRunPending")}' /tmp/orig.json > /tmp/resume.json
+                code="$(api POST "${runs_path}" /tmp/created.json -H 'Content-Type: application/json' --data @/tmp/resume.json)"
+                case "$code" in
+                  201) echo "$(date -u +%FT%TZ) resumed ${run} as ${new} (resume ${attempt}/${max}, ${class})"; echo "$new" >> /tmp/resumed.txt ;;
+                  409) echo "$new" >> /tmp/resumed.txt ;;
+                  *) echo "could not create ${new} (HTTP ${code}): $(jq -r '.message // .' /tmp/created.json 2>/dev/null)" >&2 ;;
+                esac
+              done < /tmp/resume.txt
+            }
+            # set_gate <engine> <until epoch, 0 = free> <reason>: writes Lease llm-block-<engine> (ai-factory/until in ISO, as
+            # llm_block_set in llm-slot.sh does). Opening an existing gate sets until to now; no Lease and free: nothing to do.
             leases_path="/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases"
-            # Writes the quota gate of an engine: until = epoch (0 = free), reason = text for the logs
             set_gate() {
-              local name="llm-block-$1" until="$2" reason="$3" code now
-              now="$(date -u +%Y-%m-%dT%H:%M:%S.%6NZ)"
+              local name="llm-block-$1" until="$2" reason="$3" iso code cur
+              if [ "$until" = 0 ]; then iso="$(date -u +%FT%TZ)"; else iso="$(date -u -d "@${until}" +%FT%TZ)"; fi
               code="$(api GET "${leases_path}/${name}" /tmp/gate.json)"
               if [ "$code" = 404 ]; then
                 [ "$until" = 0 ] && return 0
-                jq -cn --arg n "$name" --arg u "$until" --arg r "$reason" --arg t "$now" \
-                  '{apiVersion:"coordination.k8s.io/v1",kind:"Lease",metadata:{name:$n,annotations:{"ai-factory/until":$u,"ai-factory/reason":$r}},
-                    spec:{holderIdentity:"run-dispatcher",acquireTime:$t,renewTime:$t}}' > /tmp/gate-new.json
-                code="$(api POST "$leases_path" /tmp/gate-out.json -H 'Content-Type: application/json' --data @/tmp/gate-new.json)"
+                code="$(api POST "$leases_path" /tmp/gate-out.json -H 'Content-Type: application/json' --data "$(jq -cn \
+                  --arg n "$name" --arg e "$1" --arg u "$iso" --arg r "$reason" '{apiVersion: "coordination.k8s.io/v1", kind: "Lease", spec: {},
+                    metadata: {name: $n, labels: {"ai-factory/llm-block": $e},
+                      annotations: {"ai-factory/until": $u, "ai-factory/reason": $r, "ai-factory/set-by": "run-dispatcher"}}}')")"
               elif [ "$code" = 200 ]; then
-                [ "$(jq -r '.metadata.annotations["ai-factory/until"] // ""' /tmp/gate.json)" = "$until" ] && return 0
-                jq -c --arg u "$until" --arg r "$reason" --arg t "$now" '.metadata.annotations["ai-factory/until"] = $u
-                  | .metadata.annotations["ai-factory/reason"] = $r | .spec.renewTime = $t' /tmp/gate.json > /tmp/gate-new.json
-                code="$(api PUT "${leases_path}/${name}" /tmp/gate-out.json -H 'Content-Type: application/json' --data @/tmp/gate-new.json)"
+                cur="$(jq -r '.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0' /tmp/gate.json 2>/dev/null || echo 0)"
+                # Open and staying open, or closed until the same time: nothing to write
+                if [ "$until" = 0 ] && [ "$cur" -le "$(date +%s)" ]; then return 0; fi
+                [ "$cur" = "$until" ] && return 0
+                code="$(api PATCH "${leases_path}/${name}" /tmp/gate-out.json -H 'Content-Type: application/merge-patch+json' \
+                  --data "$(jq -cn --arg u "$iso" --arg r "$reason" \
+                    '{metadata: {annotations: {"ai-factory/until": $u, "ai-factory/reason": $r, "ai-factory/set-by": "run-dispatcher"}}}')")"
+              else
+                echo "could not read the $1 quota gate (HTTP ${code})" >&2; return 0
               fi
               case "$code" in
                 200|201) if [ "$until" = 0 ]; then echo "$(date -u +%FT%TZ) $1 quota gate open (${reason})"
-                         else echo "$(date -u +%FT%TZ) $1 quota gate closed until $(date -u -d "@${until}" '+%F %H:%M UTC') (${reason})"; fi ;;
+                         else echo "$(date -u +%FT%TZ) $1 quota gate closed until ${iso} (${reason})"; fi ;;
                 *) echo "could not write the $1 quota gate (HTTP ${code})" >&2 ;;
               esac
             }
+            # OpenCode Go usage endpoint: {usage: {<window>: {status: "ok"|..., percent, resetsAt}}}. Every window ok: gate
+            # open; otherwise closed until the latest resetsAt of the windows that are not ok. Fail-open on any error.
             check_opencode_usage() {
               local st
               [ -n "${OPENCODE_API_KEY:-}" ] || return 0
               curl -sf --max-time 15 -H "Authorization: Bearer ${OPENCODE_API_KEY}" -o /tmp/usage.json \
                 "${OPENCODE_USAGE_URL:-https://opencode.ai/zen/go/v1/usage}" || { echo "OpenCode usage endpoint did not answer" >&2; return 0; }
-              # Every window "ok": gate open; otherwise closed until the latest resetsAt of the used-up windows
               st="$(jq -r '[.usage | to_entries[] | select(.value.status != "ok")]
-                | if length == 0 then "0 ok" else (map(.value.resetsAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) | max | tostring)
-                  + " " + (map(.key + " " + (.value.percent | tostring) + "% " + .value.status) | join(", ")) end' /tmp/usage.json 2>/dev/null)" || return 0
-              [ -n "$st" ] && set_gate opencode "${st%% *}" "usage endpoint: ${st#* }"
+                | if length == 0 then "0 all windows ok" else (map(.value.resetsAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) | max | floor | tostring)
+                  + " usage endpoint: " + (map(.key + " " + (.value.percent | tostring) + "% " + .value.status) | join(", ")) end' /tmp/usage.json 2>/dev/null)" || return 0
+              [[ "$st" =~ ^[0-9]+\  ]] && set_gate opencode "${st%% *}" "${st#* }"
+              return 0
             }
             echo "run-dispatcher: at most ${MAX_ACTIVE} active runs, FIFO"
-            last=""; usage_at=0
+            last=""; round=0; gate=""; usage_at=0
             while :; do
               sleep "$POLL_SECONDS"
-              if [ $(( $(date +%s) - usage_at )) -ge "$USAGE_POLL_SECONDS" ]; then usage_at="$(date +%s)"; check_opencode_usage; fi
+              round=$((round + 1))
+              if [ $(( $(date +%s) - usage_at )) -ge "${USAGE_POLL_SECONDS:-300}" ]; then usage_at="$(date +%s)"; check_opencode_usage; fi
               # Only what is needed from each run (a run carries its whole pipeline spec), read in pages
               : > /tmp/runs.jsonl; cont=""; ok=1
               while :; do
@@ -121,7 +204,10 @@ spec:
                 # are interchangeable while waiting (plain comment runs); `@ai fix` requests and ci-fix runs get a unique key.
                 jq -c '.items[] | ((.spec.params // []) | map({key: .name, value: .value}) | from_entries) as $p
                   | {name: .metadata.name, created: .metadata.creationTimestamp,
+                  requested: (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp),
                   pending: (.spec.status == "PipelineRunPending"), done: (.status.completionTime != null),
+                  key: (if ($p["repo-full-name"] // "") != "" and (($p.issue // $p["pr-number"] // "") != "")
+                    then "\($p["repo-full-name"])#\($p.issue // $p["pr-number"])" else null end),
                   pr: (if .spec.pipelineRef.name == "pr-comment-agent" and ($p["pr-number"] // "") != ""
                     then "\($p["repo-full-name"])#\($p["pr-number"])" else null end),
                   fold: (if ($p.mode // "comment") == "comment"
@@ -133,12 +219,28 @@ spec:
                 [ -n "$cont" ] || break
               done
               [ "$ok" = 1 ] || continue
+              # Fail-closed while reconcile has not completed a round lately (see the header)
+              if [ "${RECONCILE_MAX_AGE:-200}" -gt 0 ]; then
+                age=$(( $(date +%s) - $(cat "$OK_FILE" 2>/dev/null || echo 0) ))
+                if [ "$age" -gt "${RECONCILE_MAX_AGE:-200}" ]; then
+                  [ "$gate" = closed ] || echo "$(date -u +%FT%TZ) reconcile has not completed a round for ${age}s: no run is started or resumed until it does"
+                  gate=closed; continue
+                fi
+                [ "$gate" = closed ] && echo "$(date -u +%FT%TZ) reconcile is back: runs start again"
+                gate=open
+              fi
+              # Closed tasks ({"<repo>#<nr>": closed_at}) from the container reconcile
+              { cat "$CLOSED_FILE" 2>/dev/null || true; } | jq -Rn '[inputs | split(" ") | select(length == 2) | {key: .[0], value: .[1]}] | from_entries' \
+                > /tmp/closed.json 2>/dev/null || echo '{}' > /tmp/closed.json
+              [ $((round % ${RESUME_EVERY:-6})) -ne 0 ] || resume_runs
               active="$(jq -s '[.[] | select((.pending | not) and (.done | not))] | length' /tmp/runs.jsonl)"
               # Oldest first: a run without a PR is a candidate; a PR run is folded into an older waiting run of the same PR,
               # or held while its PR has an active run (or an older candidate in this round)
-              jq -rs '
+              jq -rs --slurpfile closed /tmp/closed.json '
                 ([.[] | select((.pending | not) and (.done | not) and .pr != null) | {key: .pr, value: true}] | from_entries) as $busy
-                | [.[] | select(.pending and (.done | not))] | sort_by(.created, .name)
+                # A run of a task closed after it was requested is not started (reconcile deletes it)
+                | [.[] | select(.pending and (.done | not))
+                    | select(.key == null or ($closed[0][.key] // "") == "" or .requested > $closed[0][.key])] | sort_by(.created, .name)
                 | reduce .[] as $r ({seen: {}, busy: $busy, out: []};
                     if $r.pr == null then .out += ["start \($r.name)"]
                     elif .seen["\($r.pr) \($r.fold)"] then .out += ["fold \($r.name) \(.seen["\($r.pr) \($r.fold)"])"]
@@ -171,3 +273,65 @@ spec:
                 fi
               done < /tmp/waiting.txt
             done
+        # Stops the runs of closed issues and merged / closed pull requests (see the header). Holds the GitHub App key,
+        # like run-status; reads only issue state.
+        - name: reconcile
+          image: ghcr.io/majowka/factory-agent:latest
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          env:
+            - name: RECONCILE_SECONDS
+              value: "60"
+            - name: CLOSED_FILE
+              value: /shared/closed-tasks.txt
+            - name: HOME
+              value: /tmp
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: GITHUB_APP_ID
+              valueFrom:
+                secretKeyRef:
+                  name: github-app
+                  key: app-id
+            - name: GITHUB_APP_INSTALLATION_ID
+              valueFrom:
+                secretKeyRef:
+                  name: github-app
+                  key: installation-id
+            - name: GITHUB_APP_PRIVATE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: github-app
+                  key: private-key.pem
+          command: [bash, /reconcile/reconcile.sh]
+          # The loop writes /shared/reconcile-alive every round, whatever GitHub answers
+          livenessProbe:
+            exec:
+              command: [bash, -c, 'test $(( $(date +%s) - $(cat /shared/reconcile-alive 2>/dev/null || echo 0) )) -lt 600']
+            initialDelaySeconds: 300
+            periodSeconds: 60
+            failureThreshold: 2
+          volumeMounts:
+            - name: shared
+              mountPath: /shared
+            - name: reconcile
+              mountPath: /reconcile
+              readOnly: true
+            - name: config
+              mountPath: /config
+              readOnly: true
+      volumes:
+        - name: shared
+          emptyDir: {}
+        - name: reconcile
+          configMap:
+            name: reconcile
+        - name: config
+          configMap:
+            name: agent-config

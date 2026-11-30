@@ -120,13 +120,42 @@ spec:
             - name: filter
               value: body.action == 'created' && body.issue.state == 'open'
                 && !has(body.issue.pull_request) && body.sender.type != 'Bot'
-                && body.comment.body.startsWith('@ai')
+                && body.comment.body.matches('^@ai(\\s|$)')
+                && !body.comment.body.matches('^@ai\\s+triage(\\s|$)')
           ref:
             kind: ClusterInterceptor
             name: cel
       name: issue-comment
       template:
         ref: issue-comment
+    # `@ai triage` on an open issue: triage-agent writes the technical spec into the description (no code, no pull
+    # request). The text after it may answer the triage questions. authorize-author checks the commenter.
+    - bindings:
+        - kind: TriggerBinding
+          ref: issue-comment
+      interceptors:
+        - params:
+            - name: secretRef
+              value:
+                secretKey: secret
+                secretName: github-webhook-secret
+            - name: eventTypes
+              value:
+                - issue_comment
+          ref:
+            kind: ClusterInterceptor
+            name: github
+        - params:
+            - name: filter
+              value: body.action == 'created' && body.issue.state == 'open'
+                && !has(body.issue.pull_request) && body.sender.type != 'Bot'
+                && body.comment.body.matches('^@ai\\s+triage(\\s|$)')
+          ref:
+            kind: ClusterInterceptor
+            name: cel
+      name: issue-triage
+      template:
+        ref: triage
     # Read-only technical review of any open pull request (also human-authored ones): a comment starting with
     # `@ai review` on the PR conversation. authorize-author checks the commenter; the pipeline never pushes.
     - bindings:
@@ -214,3 +243,42 @@ spec:
       name: ci-failure
       template:
         ref: ci-fix
+    # Events of the factory itself, never sent by GitHub: posted inside the cluster by factory-event.sh (agent-config) and
+    # signed with the same webhook secret, so the github interceptor checks them like any delivery. factory_review: the
+    # independent review before auto-merge. factory_review_fix: the one fix round after a blocker of that review.
+    - bindings:
+        - kind: TriggerBinding
+          ref: factory-review
+      interceptors:
+        - params:
+            - name: secretRef
+              value:
+                secretKey: secret
+                secretName: github-webhook-secret
+            - name: eventTypes
+              value:
+                - factory_review
+          ref:
+            kind: ClusterInterceptor
+            name: github
+      name: factory-review
+      template:
+        ref: pr-review
+    - bindings:
+        - kind: TriggerBinding
+          ref: factory-review-fix
+      interceptors:
+        - params:
+            - name: secretRef
+              value:
+                secretKey: secret
+                secretName: github-webhook-secret
+            - name: eventTypes
+              value:
+                - factory_review_fix
+          ref:
+            kind: ClusterInterceptor
+            name: github
+      name: factory-review-fix
+      template:
+        ref: pr-comment

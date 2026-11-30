@@ -16,12 +16,17 @@ spec:
     - name: comment-author
     - name: comment-body
     - name: base-branch
+    - default: ''
+      name: delivery
   resourcetemplates:
     - apiVersion: tekton.dev/v1
       kind: PipelineRun
       metadata:
         # Fixed name: a redelivered webhook cannot start a second run for the same review or review comment
         name: pr-comment-agent-$(tt.params.event-id)
+        # Delivery GUID: webhook-replay never replays a delivery that has a run
+        annotations:
+          ai-factory/delivery: $(tt.params.delivery)
       spec:
         # Created waiting; run-dispatcher starts it when fewer than MAX_ACTIVE runs are active (FIFO)
         status: PipelineRunPending

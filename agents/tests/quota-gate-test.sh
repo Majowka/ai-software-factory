@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Test of the OpenCode Go quota gate in tekton/deployment-run-dispatcher.yaml (set_gate, check_opencode_usage): the usage
+# endpoint closes Lease llm-block-opencode until the latest resetsAt of a window that is not ok (ISO, as agent-run.sh reads
+# it), opens it when all windows are ok, and writes nothing when nothing changed. Kubernetes API and curl are stubbed.
+set -euo pipefail
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
+fail() { echo "FAIL: $*" >&2; exit 1; }
+python3 -c "import sys,yaml;d=yaml.safe_load(open(sys.argv[1]));print(d['spec']['template']['spec']['containers'][0]['args'][0])" \
+  "$repo_root/tekton/deployment-run-dispatcher.yaml" | awk '/^leases_path=/,/^echo "run-dispatcher: at most/' | sed '$d' > "$w/gate.sh"
+NAMESPACE=ns; LEASE="$w/lease.json"; writes=0
+api() { local m="$1" out="$3" data=""; shift 3
+  while [ $# -gt 0 ]; do [ "$1" = --data ] && data="$2"; shift; done
+  case "$m" in
+    GET) if [ -f "$LEASE" ]; then cp "$LEASE" "$out"; echo 200; else echo '{}' > "$out"; echo 404; fi ;;
+    POST) writes=$((writes + 1)); echo "$data" > "$LEASE"; echo 201 ;;
+    PATCH) writes=$((writes + 1)); jq --argjson p "$data" '.metadata.annotations += $p.metadata.annotations' "$LEASE" > "$LEASE.n" && mv "$LEASE.n" "$LEASE"; echo 200 ;;
+  esac; }
+curl() { local o=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && o="$2"; shift; done; cp "$w/usage.json" "$o"; }
+source "$w/gate.sh"
+OPENCODE_API_KEY=k
+usage() { echo "$1" > "$w/usage.json"; check_opencode_usage > /dev/null; }
+until_of() { jq -r '.metadata.annotations["ai-factory/until"]' "$LEASE"; }
+
+usage '{"usage":{"rolling":{"status":"ok","percent":10,"resetsAt":"2026-11-30T05:00:00.123Z"}}}'
+[ ! -f "$LEASE" ] && [ "$writes" = 0 ] || fail "all ok and no Lease: nothing should be written"
+usage '{"usage":{"rolling":{"status":"ok","percent":10,"resetsAt":"2026-11-30T05:00:00.123Z"},"weekly":{"status":"rate-limited","percent":100,"resetsAt":"2099-12-07T00:00:00.500Z"}}}'
+[ "$(until_of)" = 2099-12-07T00:00:00Z ] || fail "closed: until $(until_of)"
+[ "$(jq -r '.metadata.labels["ai-factory/llm-block"]' "$LEASE")" = opencode ] || fail "label"
+n="$writes"; usage "$(cat "$w/usage.json")"; [ "$writes" = "$n" ] || fail "unchanged gate written again"
+usage '{"usage":{"weekly":{"status":"ok","percent":0,"resetsAt":"2099-12-14T00:00:00Z"}}}'
+d=$(( $(date +%s) - $(date -d "$(until_of)" +%s) )); [ "$d" -ge 0 ] && [ "$d" -le 5 ] || fail "opened: until $(until_of)"
+n="$writes"; usage "$(cat "$w/usage.json")"; [ "$writes" = "$n" ] || fail "open gate written again"
+echo '{"error":"x"}' > "$w/usage.json"; check_opencode_usage > /dev/null 2>&1; [ "$writes" = "$n" ] || fail "bad answer changed the gate"
+echo "all quota-gate tests passed"

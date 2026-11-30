@@ -1,0 +1,12 @@
+# Builds the run-status ConfigMap (script and renderer of the status comment, Deployment run-status in tekton/).
+# No name hash: the Deployment mounts it as a volume and the script restarts itself when the files change.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: agents
+generatorOptions:
+  disableNameSuffixHash: true
+configMapGenerator:
+  - name: run-status
+    files:
+      - run-status.sh
+      - render.jq
