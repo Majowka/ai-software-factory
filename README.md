@@ -865,7 +865,12 @@ independent review's blockers after the fix rounds ("bloker recenzji"); a gate c
 pull request (`MIRROR_GATE_CHECKS`, "Maintainer Gate") does the same, and a person turning auto-merge on wins. A factory
 pull request that conflicts with its base (`agents/reconcile/conflict.sh`, none while a gate waits) is first merged by
 GitHub itself (`update-branch`, a merge commit, no LLM); a real conflict gets one `pr-comment-agent` run that merges the
-base with git and resolves it (`CONFLICT_RUNS_MAX` 1 per task), the next one goes to a person ("konflikt"). Each task has
+base with git and resolves it (`CONFLICT_RUNS_MAX` 1 per task), the next one goes to a person ("konflikt"). `update-branch`
+needs Contents:write, which the narrowed reconcile token lacks (it answered 403 every time in production, 2026-11-30):
+with `CONFLICT_JIT_TOKEN=1` the call uses a token minted for that call only (contents + pull requests write on that one
+repository, `GH_APP_TOKEN_STRICT=1` so a refused scope never falls back to the full token) and revoked right after it;
+`CONFLICT_JIT_PRS` ("owner/repo#nr ...") limits it to listed pull requests for the first use. Any other answer is logged
+with GitHub's message and counted per head; the second failure on a head is handled like a real conflict. Each task has
 a budget on its Lease: opus plans (`TASK_MAX_OPUS_PLANS` 3) and Claude seconds (`TASK_MAX_CLAUDE_SECONDS` 7200; per
 repository `TASK_BUDGETS`), counted once per run; over it the task waits for a person ("budżet") and is not resumed
 automatically. Runs of pull requests (fix, ci-fix, conflict) take the free slots before new claims.
