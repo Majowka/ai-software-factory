@@ -1,5 +1,6 @@
-# Lease guard (#75): only run-dispatcher writes task-* and llm-block-* Leases. Cluster-scoped, Kubernetes 1.30+; added
-# to the deployment separately, after the API check in validatingadmissionpolicy.yaml.
+# Lease guard (#75): only run-dispatcher writes task-*, llm-block-* and reconcile-heartbeat Leases. Cluster-scoped,
+# Kubernetes 1.30+ (k3s runs v1.35). Deployed as its own path WITHOUT a `namespace:` transformer (kustomize would stamp a
+# namespace on the cluster-scoped policy); deploy/k3s/namespace.yaml carries the label ai-factory/lease-guard=true.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:

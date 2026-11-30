@@ -94,6 +94,7 @@ reduce_runs='.items[] | ((.spec.params // []) | map({key: .name, value: (.value 
   | {name: .metadata.name, key: "\($p["repo-full-name"])#\($p.issue // $p["pr-number"])",
      created: .metadata.creationTimestamp, rv: .metadata.resourceVersion,
      requested: (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp), pending: (.spec.status == "PipelineRunPending"),
+     not_before: ((.metadata.annotations["ai-factory/not-before"] // "") | fromdateiso8601? // 0),
      cancelling: ((.spec.status // "") | startswith("Cancelled")),
      done: .status.completionTime, failed: (((.status.conditions // [])[0].status // "") == "False")}'
 
@@ -317,7 +318,10 @@ budget_jq='((.metadata.annotations["ai-factory/budget"] // "{}") | fromjson? // 
   | .metadata.annotations["ai-factory/budget"] = ($nb | tojson)
   | .metadata.annotations["ai-factory/budget-over"] = (if $over then "true" else "false" end)
   | .metadata.annotations["ai-factory/outcome"] = (if $over and (($o | fromjson).needs_human // "") == ""
-      then ($o | fromjson | .needs_human = "budżet" | tojson) else $o end)'
+      then ($o | fromjson | .needs_human = "budżet" | tojson)
+      # A refused run (author without write, e.g. a stranger commenting @ai) does not replace the outcome of a real run
+      elif (($o | fromjson).rejected // false) and (.metadata.annotations["ai-factory/outcome"] // "") != "" then .metadata.annotations["ai-factory/outcome"]
+      else $o end)'
 
 # outcomes_tick: the outcome of every finished run (status, pull request, questions, failure class, resume) goes to the
 # Lease of its task (annotation ai-factory/outcome, unless the switch lease is off), then the run is marked
@@ -344,7 +348,14 @@ outcomes_tick() {
         + (if (($s.agents // []) | length) > 0 then {stage: ($s.agents | last | .task // ""),
             engines: ([$s.agents[].ran[]?] | unique | join(", ") | .[0:100])} else {} end)
         + (if ($f.class // "") != "" then {failure_class: $f.class} else {} end)
-        + (if ($f.after // "") != "" then {resume_after: $f.after, resume_attempt: $f.attempt} else {} end)' "$STATE/taskruns.json" 2>/dev/null)"
+        # authorize-author failed: the author (or commenter) has no write on the repository (N8)
+        # (not when the failure has a transient class: an eviction or a GitHub error is no refusal)
+        + (if ($f.class // "") == "" and any(.items[]; .metadata.labels["tekton.dev/pipelineTask"] == "authorize"
+            and any(.status.conditions[]?; .type == "Succeeded" and .status == "False")) then {rejected: true} else {} end)
+        + (if ($f.after // "") != "" then {resume_after: $f.after, resume_attempt: $f.attempt} else {} end)
+        # An engine limit longer than the resume wait (resume.sh resumes it at once, waiting until then): ai:queued
+        + (if ($f.too_long // false) and (($f.class // "") | IN("quota", "rate-limit")) and (($f.retry_after_s // 0) > 0) and (($f.attempt // 0) < ($f.max // 0))
+            then {limit_until: ((($r.done // "") | fromdateiso8601? // now) + ($f.retry_after_s // 0) | floor)} else {} end)' "$STATE/taskruns.json" 2>/dev/null)"
     [ -n "$outcome" ] || { echo "could not read the outcome of ${name}" >&2; continue; }
     if [ -n "$key" ] && [ "$(mode lease)" != off ]; then
       task="$(awk -v k="$key" '$1 == k { print $2 }' "$TASK_OF_FILE" 2>/dev/null)"; task="${task:-$key}"
@@ -381,7 +392,9 @@ quota_tick() {
   jq -r --argjson now "$(date +%s)" '[.items[] | .metadata.annotations as $a | ($a["ai-factory/pod"] // .metadata.name) as $pod
       | $a | to_entries[] | select(.key | test("^ai-factory/quota-[a-z0-9-]{1,30}$"))
       | (.value | split(" ")) as $v | ($v[0] | tonumber? // 0) as $u
-      | select($u > $now) | (if $u > $now + 8 * 86400 then $now + 8 * 86400 else $u end) as $u
+      # Cut to 8 days, rounded down to the hour: the cut is the same in every tick of that hour, so the block is not
+      # rewritten (pushed on by a minute) every tick
+      | select($u > $now) | (if $u > $now + 8 * 86400 then (($now + 8 * 86400) / 3600 | floor) * 3600 else $u end) as $u
       | {engine: (.key | ltrimstr("ai-factory/quota-")), until: $u, reason: ($v[1:] | join(" ") | .[0:200]), pod: $pod}]
     | group_by(.engine)[] | max_by(.until) | "\(.engine) \(.until) \(.pod) \(.reason)"' "$STATE/notes.json" 2>/dev/null \
   | while read -r engine until pod reason; do

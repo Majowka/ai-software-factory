@@ -493,7 +493,7 @@ quota_tick > "$w/o/q.log" 2>&1
   && [ "$(jq -r '.metadata.labels["ai-factory/llm-block"]' "$w/o/llm-block-opencode.json")" = opencode ] \
   && ok "quota: the latest reported reset becomes llm-block-opencode (written by reconcile)" || bad "quota: $(cat "$w/o/q.log")"
 cu="$(jq -r '.metadata.annotations["ai-factory/until"] | fromdateiso8601' "$w/o/llm-block-claude.json" 2>/dev/null || echo 0)"
-[ "$cu" -ge $((now + 8 * 86400)) ] && [ "$cu" -le $((now + 8 * 86400 + 30)) ] && [ ! -f "$w/o/llm-block-gemini.json" ] && ! ls "$w/o" | grep -q '\.\.' \
+[ "$cu" -gt $((now + 8 * 86400 - 3600)) ] && [ "$cu" -le $((now + 8 * 86400 + 30)) ] && [ $((cu % 3600)) = 0 ] && [ ! -f "$w/o/llm-block-gemini.json" ] && ! ls "$w/o" | grep -q '\.\.' \
   && ok "quota: a reset in the past or under a bad name is ignored, one more than 8 days ahead is cut to 8 days" || bad "quota filter: $(ls "$w/o") claude until $cu"
 : > "$w/k8s.log"; quota_tick > /dev/null 2>&1
 grep -q "^PATCH\|^POST\|^PUT" "$w/k8s.log" && bad "quota rewrote an equal block" || ok "quota: nothing written when the block already reaches as far"
@@ -526,6 +526,14 @@ done <<EOF2
 {outcome: {status: "succeeded", questions: true}};ai:needs-human|pytania;questions -> needs-human
 {outcome: {status: "failed", failure_class: "quota"}};ai:needs-human|błąd: quota;failure without resume -> needs-human
 {outcome: {status: "cancelled"}};ai:needs-human|run anulowany;cancelled run -> needs-human
+{outcome: {status: "failed", failure_class: "quota", limit_until: ($now + 7200)}};ai:queued|czeka na limit do $(date -u -d "@$((now + 7200))" +%FT%TZ);an engine limit longer than the resume wait -> queued until it (I5)
+{pending: true, not_before: 0, quota_until: ($now + 7200)};ai:queued|czeka na limit do $(date -u -d "@$((now + 7200))" +%FT%TZ);the resumed run waiting for its not-before -> queued
+{outcome: {status: "succeeded", pipeline: "triage-agent"}};ai:triage|;a triage run without PR or questions -> triage, waits for a person (P4)
+{outcome: {status: "succeeded", pipeline: "requirements-agent"}};ai:triage|epik;a requirements run (too big) -> triage, epik
+{outcome: {status: "succeeded", pipeline: "triage-agent", questions: true}};ai:needs-human|pytania;a triage run with questions -> needs-human
+{outcome: {status: "failed", rejected: true, pipeline: "issue-comment-agent"}};;a stranger's refused @ai comment parks nothing
+{outcome: {status: "failed", rejected: true, pipeline: "issue-agent"}};ai:backlog|autor bez uprawnień;author refused by authorize -> backlog, no needs-human (N8)
+{outcome: {status: "failed", rejected: true}, pr: {state: "open", merged: false, auto_merge: false}};ai:review|;a refused comment on a task with an open PR -> stays in review
 {outcome: {status: "succeeded", skipped: true}};;nothing to say -> no write
 {issue: {state: "closed", is_pr: true, merged: false}};ai:done|anulowane;a PR task closed without merge -> done, cancelled
 EOF2
@@ -625,6 +633,28 @@ echo "$out" | grep -q "delivery $G3 unknown to GitHub (or another installation)"
   && ok "wake: a delivery of another installation is ignored" || bad "wake other installation: $out"
 [ "$(grep -c '^DELETE .*/configmaps/wake-' "$w/k8s.log")" = 4 ] && ! grep -q 'configmaps/wake-0d' "$w/k8s.log" && echo "$out" | grep -q "delivery $G4 not listed by GitHub yet, kept" \
   && ok "wake: answered wake-ups are deleted, a delivery GitHub does not list yet is kept" || bad "wake deletes: $(cat "$w/k8s.log")"
+# A delivery off the first page (a busy hour, all installations together): the next pages are read, by cursor, while
+# they reach back to the wake-up (I9)
+app_get_ok="$(declare -f app_get)"
+app_get() { echo "app $1" >> "$w/gh.log"
+  case "$1" in
+    "app/hook/deliveries?per_page=100") jq -n --arg t "$(date -u +%FT%TZ)" '[{id: 11, guid: "x", delivered_at: $t}]' > "$2"
+      [ -z "${3:-}" ] || printf 'HTTP/2 200\r\nlink: <https://api.github.com/app/hook/deliveries?per_page=100&cursor=c2>; rel="next"\r\n\r\n' > "$3" ;;
+    *cursor=c2) jq -n --arg g "$G2" --arg t "$(date -u -d '-5 minutes' +%FT%TZ)" '[{id: 12, guid: $g, delivered_at: $t}]' > "$2"
+      [ -z "${3:-}" ] || printf 'HTTP/2 200\r\n\r\n' > "$3" ;;
+    app/hook/deliveries/12) jq -n --arg g "$G2" '{guid: $g, event: "issues", action: "labeled", delivered_at: "2026-11-30T00:00:00Z",
+      request: {payload: {action: "labeled", installation: {id: 7}, repository: {full_name: "o/r"}, issue: {number: 81},
+        sender: {login: "kamil", type: "User"}, label: {name: "ai:triage"}}}}' > "$2" ;;
+    *) echo 404; return ;;
+  esac; echo 200; }
+rm -f "$STATE_DIR/deliveries.json" "$STATE_DIR/deliveries.at"; : > "$w/gh.log"
+jwt=x; rec="$(wake_delivery "$G2" "$(( $(date +%s) - 300 ))")"; rc=$?
+[ "$rc" = 0 ] && [ "$(jq -r '"\(.actor) \(.task)"' <<<"$rec")" = "kamil o/r#81" ] && grep -q 'cursor=c2' "$w/gh.log" \
+  && ok "wake: a delivery on a later page is found by cursor" || bad "wake pages: rc=$rc $rec $(cat "$w/gh.log")"
+rm -f "$STATE_DIR/deliveries.json" "$STATE_DIR/deliveries.at"; : > "$w/gh.log"
+wake_delivery "$G4" "$(( $(date +%s) + 600 ))" >/dev/null; rc=$?
+[ "$rc" = 1 ] && ! grep -q 'cursor=c2' "$w/gh.log" && ok "wake: no further page once the first reaches back before the wake-up" || bad "wake pages stop: rc=$rc $(cat "$w/gh.log")"
+eval "$app_get_ok"; rm -f "$STATE_DIR/deliveries.json" "$STATE_DIR/deliveries.at"
 # GitHub does not answer: every wake-up with a valid id stays for the next poll (a person's move is not lost)
 app_get_ok="$(declare -f app_get)"; app_get() { echo "app $1" >> "$w/gh.log"; echo 502; }
 rm -f "$STATE_DIR/deliveries.json"; : > "$w/k8s.log"; : > "$WAKE_LOG"
@@ -640,6 +670,15 @@ wake_check; rc=$?
 [ "$rc" = 1 ] && [ "$(grep -c '^DELETE' "$w/k8s.log")" = 1 ] && grep -q "configmaps/wake-0c" "$w/k8s.log" && [ ! -s "$w/gh.log" ] \
   && ok "wake off: only wake-ups older than 10 minutes are deleted, GitHub is not asked" || bad "wake off: $(cat "$w/k8s.log") $(cat "$w/gh.log")"
 
+
+# WAKE_LOG is cut only behind the input step's offset (I8)
+( WAKE_LOG="$w/trim.jsonl"; STATE="$w/trim"; mkdir -p "$STATE"
+  seq 1 1100 > "$WAKE_LOG"; echo 300 > "$STATE/input.offset"; wake_log_trim
+  a="$(wc -l < "$WAKE_LOG") $(cat "$STATE/input.offset") $(head -n 1 "$WAKE_LOG")"
+  seq 1 1100 > "$WAKE_LOG"; echo 1000 > "$STATE/input.offset"; wake_log_trim
+  b="$(wc -l < "$WAKE_LOG") $(cat "$STATE/input.offset") $(sed -n 401p "$WAKE_LOG")"
+  [ "$a" = "800 0 301" ] && [ "$b" = "500 400 1001" ] ) \
+  && ok "wake: the log is cut only behind the input offset, which moves back with it" || bad "wake log trim"
 
 # ------------------------------------------------------------------------------------------- input.sh (#61)
 # Mirror rules with a person's state and the accepted description
@@ -769,7 +808,7 @@ WAKE_LOG="$w/input-wakes.jsonl"; MIRROR_ECHO_FILE="$w/in-echo.log"; printf 'o/r#
   wl "$(D 3)" issues o/r#82 eve User ai:queued
   wl "$(D 4)" issues o/r#83 renovate Bot ai:queued
   wl "$(D 5)" issues o/r#84 kamil User ai:working
-  wl "$(D 6)" issues o/r#85 kamil User ai:queued
+  wl "$(D 6)" issues o/r#85 "klaudiuszai[bot]" Bot ai:queued
   wl "$(D 7)" issues o/r#86 kamil User ai:backlog
   wl "$(D 8)" issues o/r#87 kamil User ai:queued
   wl "$(D 9)" issues o/r#88 kamil User ""; } > "$WAKE_LOG"
@@ -823,7 +862,8 @@ grep -q 'tl o/r#86 .metadata.annotations\["ai-factory/human"\] = $h --arg h ai:b
   && grep -q 'tl o/r#80 .metadata.annotations\["ai-factory/accepted-sha"\]' "$w/tl.log" \
   && ok "input: the person's state goes to the task Lease, ai:queued records the accepted description" || bad "input lease: $(cat "$w/tl.log")"
 echo "$out" | grep -q "o/r#87 ai:queued: a run of it waits or works, no new run" && ! jq -e 'select(.spec.params | from_entries | .issue == "87")' "$w/created.jsonl" >/dev/null \
-  && ok "input: ai:queued while a run of the task works starts no second run" || bad "input busy: $out"
+  && grep -q 'req DELETE repos/o/r/issues/87/labels/ai%3Aqueued' "$w/gh.log" && grep -q 'post repos/o/r/issues/87/comments .*run tego zadania już trwa' "$w/gh.log" \
+  && ok "input: ai:queued while a run of the task works starts no second run, the label goes with a comment" || bad "input busy: $out $(cat "$w/gh.log")"
 [ "$(jq -s length "$w/created.jsonl")" = 2 ] && ok "input: exactly two runs from nine deliveries" || bad "input runs: $(cat "$w/created.jsonl")"
 : > "$w/created.jsonl"; : > "$w/gh.log"
 input_tick > /dev/null 2>&1
@@ -922,6 +962,19 @@ grep '^{"query":"mutation' "$w/sgql.log" | grep 'IT1' | grep -q 'singleSelectOpt
   && ok "sync: label -> card: one request puts the card in its label's column with Etap and Silnik" || bad "sync enforce: $(cat "$w/sgql.log") $out"
 echo "$out" | grep -q "card o/r#103 moved meanwhile, left alone" && ! grep '^{"query":"mutation' "$w/sgql.log" | grep -q IT3 \
   && ok "sync: a card moved by a person between the read and the write is not overwritten" || bad "sync re-read: $out"
+# A person's move the label has not followed yet: neither a card moved seconds ago nor one whose task has a newer human
+# move on its Lease is put back (no flicker W kolejce -> Backlog -> W pracy, I4)
+items_saved="$items_json"
+items_json="$(jq -c --arg a "$(date -u -d '-10 seconds' +%FT%TZ)" '.data.node.items.nodes = [
+  {id: "IT5", isArchived: false, status: {name: "W kolejce", updatedAt: $a}, etap: null, silnik: null, content: {__typename: "Issue", id: "I105", number: 105, repository: {nameWithOwner: "o/r"}, labels: {nodes: [{name: "ai:backlog"}]}}},
+  {id: "IT6", isArchived: false, status: {name: "W kolejce", updatedAt: "2026-11-30T01:00:00Z"}, etap: null, silnik: null, content: {__typename: "Issue", id: "I106", number: 106, repository: {nameWithOwner: "o/r"}, labels: {nodes: [{name: "ai:backlog"}]}}}]' <<<"$items_json")"
+items_json="$(jq -c --arg a "$(date -u -d '-300 seconds' +%FT%TZ)" '.data.node.items.nodes[1].status.updatedAt = $a' <<<"$items_json")"
+printf '%s\n' "{\"key\":\"o/r#106\",\"human\":\"ai:queued $(( $(date +%s) - 200 )) kamil\"}" > "$STATE_DIR/mleases.jsonl"
+touch "$SYNC_DIR/now"; : > "$w/sgql.log"
+out="$(sync_tick 2>&1)"
+! grep -q '^{"query":"mutation' "$w/sgql.log" && echo "$out" | grep -q "card o/r#105 moved by a person" && echo "$out" | grep -q "card o/r#106 moved by a person" \
+  && ok "sync: a card a person just moved, or whose move the label has not followed yet, is left alone" || bad "sync flicker: $out $(cat "$w/sgql.log")"
+items_json="$items_saved"; touch "$SYNC_DIR/now"; sync_tick >/dev/null 2>&1
 [ "$(sync_item_of I102)" = IT2 ] && [ -z "$(sync_item_of I999)" ] && ok "sync: the card of an issue from the full read" || bad "sync_item_of"
 mm="$(sync_mutations s0 IT2 ai:needs-human "pytania")"
 [ "$(grep -c . <<<"$mm")" = 2 ] && grep -q 'value: {singleSelectOptionId: "o8"}' <<<"$mm" && grep -q 'fieldId: "FP", value: {text: "pytania"}' <<<"$mm" \
