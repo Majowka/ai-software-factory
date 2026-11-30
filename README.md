@@ -45,7 +45,8 @@ Ingress (k3s: Traefik) / Route (OpenShift) ──► EventListener (Tekton Trigg
 
 Every pipeline starts with the `authorize` task, which goes on only when the author has `write`,
 `maintain` or `admin` permission on the repository (read through the GitHub App API), or is the GitHub
-App itself (the task issues that the requirements agent creates). The webhook's `author_association`
+App itself (the task issues that the requirements agent creates; such a task issue runs as the person who asked for
+its requirements issue, see 6.9). The webhook's `author_association`
 is not used: it says `NONE` for org members whose membership is private. A rejected run ends there
 without commenting. New issues are skipped when labeled `manual` or `requirements`. Comment and review
 triggers ignore bots. Forks and closed issues or pull requests are skipped, so an issue opened by a
@@ -665,6 +666,13 @@ CronJob requirements-scan (every hour, no AI)
    └─► PipelineRun requirements-agent:  analyze (prepare + agent) ─► create-issues ─► finally report-failure
 ```
 
+- **Who may ask (#76).** An issue form applies `requirements` without any permission, so the scan starts a run only
+  when the person who applied the label last (issue timeline) has `write`; when the bot applied it (triage of a size L
+  issue), the person is the `actor` in the bot's spec-meta comment. Otherwise the issue gets one comment and nothing
+  runs. The run carries the actor (param `actor`, annotation `ai-factory/actor`); `create-issues` checks it again and
+  writes `<!-- ai-factory:actor {"actor": "<login>", "from": "<repo>#<n>"} -->` into every task issue. The `authorize`
+  task of a task issue's runs authorizes that actor instead of the bot; a marker in an issue the bot did not write is
+  ignored.
 - **State** is a comment of the bot on the requirements issue: a table with the status of every task, plus the plan
   (task text and dependencies) in a hidden marker together with a hash of the requirements text. Task issues carry the
   label `req-<number>` and a marker `<!-- requirements:<number>:<task id> -->`.

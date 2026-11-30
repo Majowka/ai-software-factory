@@ -1,5 +1,6 @@
 # Every hour: looks at the open issues labeled `requirements` and starts a requirements-agent PipelineRun for each one
-# that needs work. No AI here, only the decision. The PipelineRun name is derived from the state of the issue, so the same
+# that needs work, when the person who applied the label has write (#76; the run carries that actor to the task issues
+# it creates). No AI here, only the decision. The PipelineRun name is derived from the state of the issue, so the same
 # state never starts a second run (a failed run is not retried until it is deleted or the state changes).
 apiVersion: batch/v1
 kind: CronJob
@@ -70,11 +71,11 @@ spec:
                 export GH_TOKEN
 
                 start_run() {
-                  local repo="$1" base="$2" n="$3" mode="$4" key="$5" name
+                  local repo="$1" base="$2" n="$3" mode="$4" key="$5" actor="$6" name
                   name="requirements-${n}-${mode}-${key}"
-                  jq -n --arg ns "$NAMESPACE" --arg name "$name" --arg repo "$repo" --arg base "$base" --arg n "$n" --arg mode "$mode" --arg max "$MAX_OPEN" '{
+                  jq -n --arg ns "$NAMESPACE" --arg name "$name" --arg repo "$repo" --arg base "$base" --arg n "$n" --arg mode "$mode" --arg max "$MAX_OPEN" --arg actor "$actor" '{
                     apiVersion: "tekton.dev/v1", kind: "PipelineRun",
-                    metadata: {name: $name, namespace: $ns},
+                    metadata: {name: $name, namespace: $ns, annotations: {"ai-factory/actor": $actor}},
                     spec: {
                       status: "PipelineRunPending",
                       pipelineRef: {name: "requirements-agent"},
@@ -85,7 +86,8 @@ spec:
                         {name: "issue", value: $n},
                         {name: "base-branch", value: $base},
                         {name: "mode", value: $mode},
-                        {name: "max-open", value: $max}
+                        {name: "max-open", value: $max},
+                        {name: "actor", value: $actor}
                       ],
                       timeouts: {pipeline: "1h15m0s", tasks: "1h0m0s", finally: "15m0s"},
                       workspaces: [{name: "work", volumeClaimTemplate: {spec: {accessModes: ["ReadWriteOnce"], resources: {requests: {storage: "5Gi"}}}}}]
@@ -127,8 +129,20 @@ spec:
                     echo "#${n}: nothing to do (${open_children} open, ${pending} waiting)"
                     return 0
                   fi
-                  echo "#${n}: ${mode}"
-                  start_run "$repo" "$base" "$n" "$mode" "$(printf '%s|%s|%s|%s|%s' "$mode" "$hash" "$pending" "$created" "$closed_count" | sha256sum | cut -c1-8)"
+                  # Who asked (#76): the person who applied `requirements` (or, applied by the bot's triage, the person in its
+                  # spec-meta) must have write; an issue form applies the label without any permission
+                  actor="$(req_actor "$n")"
+                  if ! actor_can_write "$actor"; then
+                    echo "#${n}: ${mode} refused, ${actor:-nobody known} applied requirements without write"
+                    if ! gh api --paginate "repos/${repo}/issues/${n}/comments" --jq '.[].body' | grep -qF "<!-- ai-factory:requirements-unauthorized ${actor:-unknown} -->"; then
+                      printf '<!-- ai-factory:requirements-unauthorized %s -->\nThe factory does not break this issue into tasks: the `requirements` label was applied by %s, who has no write access to this repository. A maintainer can remove and apply the label again.\n' \
+                        "${actor:-unknown}" "${actor:+@}${actor:-an unknown account}" > /tmp/refused.md
+                      gh api "repos/${repo}/issues/${n}/comments" -F body=@/tmp/refused.md > /dev/null || true
+                    fi
+                    return 0
+                  fi
+                  echo "#${n}: ${mode} (asked by ${actor})"
+                  start_run "$repo" "$base" "$n" "$mode" "$(printf '%s|%s|%s|%s|%s' "$mode" "$hash" "$pending" "$created" "$closed_count" | sha256sum | cut -c1-8)" "$actor"
                 }
 
                 for repo in $REPOS; do

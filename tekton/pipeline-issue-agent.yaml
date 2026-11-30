@@ -48,6 +48,8 @@ spec:
           value: $(params.repo-full-name)
         - name: author
           value: $(params.issue-author)
+        - name: issue
+          value: $(params.issue)
     - name: print-event
       runAfter:
         - authorize
