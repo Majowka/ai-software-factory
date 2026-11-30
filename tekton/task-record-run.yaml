@@ -17,7 +17,7 @@ spec:
       optional: true
   results:
     - name: summary
-      description: 'JSON: {agents: [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], tokens?: {i, o, r, cr, cw, t, usd}, pr_url?, pushed?, skipped?, questions?, verify_failed?, needs_human? (why a person must act: CI, bloker recenzji, konflikt, budżet), factory_config? (<status>@<commit> of .factory/factory.yaml), truncated?}'
+      description: 'JSON: {agents: [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], tokens?: {i, o, r, cr, cw, t, usd}, pr_url?, pushed?, skipped?, questions?, verify_failed?, gate?, needs_human? (why a person must act: CI, bloker recenzji, konflikt, budżet), factory_config? (<status>@<commit> of .factory/factory.yaml), truncated?}'
   steps:
     - name: summary
       image: ghcr.io/majowka/factory-agent:latest
@@ -36,6 +36,11 @@ spec:
         if [ -s "$out/agent-tasks.jsonl" ]; then
           agents="$(jq -cs '[.[] | objects]' "$out/agent-tasks.jsonl" 2>/dev/null || echo '[]')"
         fi
+        # First red gate of the last verify attempt (ci-gates.md is rewritten on every attempt); a name outside [a-z0-9._-]{1,40} is dropped
+        gate=""
+        if [ -s "$out/ci-gates.md" ]; then
+          gate="$(awk -F'|' '/:x:/ { g = $2; gsub(/^ +| +$/, "", g); print g; exit }' "$out/ci-gates.md" | grep -E '^[a-z0-9][a-z0-9._-]{0,39}$' || true)"
+        fi
         first() { [ -s "$1" ] && head -n 1 "$1" | tr -d '\r\n' | cut -c1-200; }
         # Tokens of the whole run (the agent lines keep their own `tok`, but are dropped from the end when the result is too big)
         tokens="$(jq -c '[.[] | select(.tok != null)] | if length == 0 then null else
@@ -45,6 +50,7 @@ spec:
           --arg pr_url "$(first "$out/pr-url.txt")" --arg pushed "$(first "$out/pushed" | cut -c1-12)" \
           --arg skipped "$([ -f /workspace/skip ] && echo 1)" --arg verify_failed "$([ -f "$out/verify-failed" ] && echo 1)" \
           --arg questions "$([ -s "$out/questions.md" ] && echo 1)" --arg needs_human "$(first "$out/needs-human" | cut -c1-60)" \
+          --arg gate "$gate" \
           --arg fc "$(jq -r '"\(.status // "")@\((.sha // "")[0:12])"' /workspace/factory/config.json 2>/dev/null | cut -c1-40)" \
           '{agents: $agents}
            + (if $pr_url != "" then {pr_url: $pr_url} else {} end)
@@ -53,6 +59,7 @@ spec:
            + (if $skipped != "" then {skipped: true} else {} end)
            + (if $questions != "" then {questions: true} else {} end)
            + (if $verify_failed != "" then {verify_failed: true} else {} end)
+           + (if $gate != "" then {gate: $gate} else {} end)
            + (if $needs_human != "" then {needs_human: $needs_human} else {} end)
            + (if ($fc | startswith("@")) or $fc == "" then {} else {factory_config: $fc} end)' 2>/dev/null || echo '{"agents":[]}')"
         # A TaskRun's results share 4 KB (the termination message, with Tekton's own data): drop agent tasks from the end until it fits
