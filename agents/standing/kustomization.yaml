@@ -13,3 +13,4 @@ configMapGenerator:
     files:
       - standing-lib.sh
       - standing-flaky.sh
+      - flaky_scan.py

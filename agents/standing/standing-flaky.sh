@@ -1,24 +1,47 @@
 #!/usr/bin/env bash
 # Standing agent `flaky` (docs/standing-agents.md): finds tests that fail and pass again on the same commit.
-# Step A0a: the skeleton only. It reads the switch and the config, logs what it would watch and writes its heartbeat.
-# It calls neither GitHub nor an LLM, and creates nothing. The detector itself follows in step A1.
-set -euo pipefail
+# Mints a token narrowed to the repositories of standing-config (actions read, issues write), runs flaky_scan.py and writes
+# the heartbeat. No LLM. The level comes from the ConfigMap standing-mode; `off` does nothing (no token either).
+set -uo pipefail
 AGENT=flaky
 NAMESPACE="${NAMESPACE:-$(cat "${SA_DIR:-/var/run/secrets/kubernetes.io/serviceaccount}/namespace" 2>/dev/null)}"
 source "${STANDING_LIB:-/standing/standing-lib.sh}"
+SCAN="${FLAKY_SCAN:-/standing/flaky_scan.py}"
 
 start="$(date +%s)"
 md="$(standing_mode "$AGENT")"
 repos="$(standing_repos "$AGENT")"
-n=0
+n="$(printf '%s\n' "$repos" | grep -c .)"
+rc=0 stat=""
 if [ "$md" = off ]; then
   echo "$(date -u +%FT%TZ) ${AGENT}: switch is off, nothing to do"
+elif [ "$n" -eq 0 ]; then
+  echo "$(date -u +%FT%TZ) ${AGENT}: no repository in standing-config"
 else
-  while IFS= read -r repo; do
-    [ -n "$repo" ] || continue
-    n=$((n + 1))
-    echo "$(date -u +%FT%TZ) observe: ${AGENT}: would scan ${repo} (mode ${md}; detector not implemented yet)"
-  done <<<"$repos"
-  [ "$n" -gt 0 ] || echo "$(date -u +%FT%TZ) ${AGENT}: no repository in standing-config"
+  ids="$(standing_config "$AGENT" | jq -r '[.repos[] | .repo_id // empty] | join(",")')"
+  if [ -z "$ids" ] || [ "$(tr ',' '\n' <<<"$ids" | grep -c .)" -ne "$n" ]; then
+    echo "$(date -u +%FT%TZ) ${AGENT}: every repository needs a repo_id in standing-config, refusing to run" >&2; rc=1
+  else
+    GH_TOKEN="$(GH_APP_TOKEN_REPOSITORY_IDS="$ids" GH_APP_TOKEN_PERMISSIONS="actions=read,issues=write,metadata=read" \
+      bash "${GH_TOKEN_SCRIPT:-/config/gh-app-token.sh}")" || { echo "${AGENT}: could not mint the token" >&2; rc=1; }
+    export GH_TOKEN
+    if [ "$rc" = 0 ]; then
+      # gh-app-token.sh falls back to the full token when GitHub refuses the narrow one: never run with that
+      seen="$(curl -sS --max-time 30 -H "Authorization: Bearer ${GH_TOKEN}" -H 'Accept: application/vnd.github+json' \
+        "${GITHUB_API:-https://api.github.com}/installation/repositories?per_page=100" | jq -r '.total_count // empty')"
+      if [ "$seen" != "$n" ]; then
+        echo "${AGENT}: the token sees ${seen:-?} repositories, expected ${n}: not narrowed, refusing to run" >&2; rc=1
+      fi
+    fi
+    if [ "$rc" = 0 ]; then
+      out="$(STANDING_MODE="$md" python3 "$SCAN" 2>&1)" || rc=$?
+      printf '%s\n' "$out" | grep -v '^STAT '
+      stat="$(printf '%s\n' "$out" | sed -n 's/^STAT //p' | tail -n 1)"
+    fi
+    unset GH_TOKEN
+  fi
 fi
-standing_heartbeat "$AGENT" 0 "$(( $(date +%s) - start ))" "$md" "repos=${n}"
+extra=()
+for kv in $stat; do extra+=("$kv"); done
+standing_heartbeat "$AGENT" "$rc" "$(( $(date +%s) - start ))" "$md" "repos=${n}" "${extra[@]}"
+exit "$rc"

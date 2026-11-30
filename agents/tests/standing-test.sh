@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Test of the standing agents' skeleton (agents/standing): the switch (a typo means off), the key, the config of repos and
 # the heartbeat Lease (created when missing, patched when present), with a stubbed curl. Needs jq.
-set -euo pipefail
+set -uo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 w="$(mktemp -d)"; [ -n "${KEEP_TMP:-}" ] && echo "work dir: $w" >&2 || trap 'rm -rf "$w"' EXIT
 fail=0
@@ -37,8 +37,9 @@ eq "repos are validated" "$(standing_repos flaky | tr '\n' ' ')" "a/b o/r "
 # heartbeat with a stubbed curl: PATCH answers 404 first, then the POST creates the Lease
 cat > "$w/bin/curl" <<'EOS'
 #!/usr/bin/env bash
-out="" method="" data=""
-while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift ;; -X) method="$2"; shift ;; --data) data="$2"; shift ;; esac; shift; done
+out="" method="" data="" url=""
+while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift ;; -X) method="$2"; shift ;; --data) data="$2"; shift ;; http*) url="$1" ;; esac; shift; done
+case "$url" in */installation/repositories*) echo "GITHUB ${url##*/}" >> "$STUB_LOG"; printf '{"total_count": %s}' "${STUB_SEEN:-1}"; exit 0 ;; esac
 echo "$method $data" >> "$STUB_LOG"
 code=200
 if [ "$method" = PATCH ] && [ "${STUB_PATCH:-404}" = 404 ]; then code=404; fi
@@ -60,20 +61,34 @@ patch="$(cut -d' ' -f2- "$STUB_LOG")"
 eq "failed pass does not renew last-ok" "$(jq -r '.metadata.annotations["ai-factory/last-ok"] // "none"' <<<"$patch")" none
 eq "bad extra annotations dropped" "$(jq -r '.metadata.annotations | keys | length' <<<"$patch")" 3
 
-# the detector script: off writes the heartbeat only, observe logs the repos
+# the detector script: off writes the heartbeat only; observe needs a repo_id, mints a narrowed token (refuses a wider one)
+# and runs the scanner
 export STANDING_LIB="$repo_root/agents/standing/standing-lib.sh"
-echo '{"repos": {"o/r": {}}}' > "$w/cfg/flaky.json"
+printf 'import os\nprint("ran scan mode=%%s token=%%s" %% (os.environ["STANDING_MODE"], os.environ["GH_TOKEN"]))\nprint("STAT events=4 findings=1")\n' > "$w/scan.sh"
+printf '#!/usr/bin/env bash\necho "ids=$GH_APP_TOKEN_REPOSITORY_IDS perms=$GH_APP_TOKEN_PERMISSIONS" >> "$STUB_LOG"; echo tok123\n' > "$w/token.sh"
+export FLAKY_SCAN="$w/scan.sh" GH_TOKEN_SCRIPT="$w/token.sh"
+chmod +x "$w/scan.sh" "$w/token.sh"
+script() { bash "$repo_root/agents/standing/standing-flaky.sh" 2>&1; }
+echo '{"repos": {"o/r": {"repo_id": 42}}}' > "$w/cfg/flaky.json"
 printf off > "$w/mode/flaky"; : > "$STUB_LOG"
-out="$(bash "$repo_root/agents/standing/standing-flaky.sh" 2>&1)"
+out="$(script)"; rc=$?
 case "$out" in *"switch is off"*) ok "off: nothing to do" ;; *) bad "off: $out" ;; esac
+grep -q 'ids=' "$STUB_LOG" && bad "off minted a token" || ok "off: no token"
 printf observe > "$w/mode/flaky"; : > "$STUB_LOG"
-out="$(bash "$repo_root/agents/standing/standing-flaky.sh" 2>&1)"
-case "$out" in *"observe: flaky: would scan o/r"*) ok "observe: logs the repo" ;; *) bad "observe: $out" ;; esac
-grep -qE '^(POST|PATCH)' "$STUB_LOG" && ok "heartbeat written by the script" || bad "no heartbeat from the script"
-[ "$(grep -vcE '^(PATCH|POST) ' "$STUB_LOG")" = 0 ] && ok "only Lease calls (no GitHub, no runs)" || bad "unexpected calls"
+out="$(script)"
+case "$out" in *"ran scan mode=observe token=tok123"*) ok "observe: runs the scanner with the narrowed token" ;; *) bad "observe: $out" ;; esac
+grep -q 'ids=42 perms=actions=read,issues=write,metadata=read' "$STUB_LOG" && ok "token narrowed to the repo id and three permissions" || bad "token request"
+grep -q '"ai-factory/events":"4"' <<<"$(grep '^PATCH\|^POST' "$STUB_LOG")" && ok "STAT counters go to the heartbeat" || bad "STAT counters missing"
+grep -q 'ai-factory/last-ok' <<<"$(grep '^PATCH\|^POST' "$STUB_LOG")" && ok "last-ok renewed on success" || bad "no last-ok"
+: > "$STUB_LOG"; out="$(STUB_SEEN=7 script)"
+case "$out" in *"not narrowed, refusing to run"*) ok "a wider token is refused" ;; *) bad "wider token: $out" ;; esac
+grep -q 'ai-factory/last-ok' "$STUB_LOG" && bad "last-ok renewed after a refused token" || ok "no last-ok after a refusal"
+echo '{"repos": {"o/r": {}}}' > "$w/cfg/flaky.json"; : > "$STUB_LOG"
+out="$(script)"
+case "$out" in *"needs a repo_id"*) ok "missing repo_id is refused" ;; *) bad "repo_id: $out" ;; esac
 
-# manifests: the detector's role has no PipelineRun / Secret rights and the CronJob mounts no Secret
-python3 - "$repo_root" <<'EOP' && ok "manifests: no run / secret rights, no secret env" || bad "manifests"
+# manifests: the detector's role has Lease rights only; the CronJob's only Secret is the App's (env), no secret volume
+python3 - "$repo_root" <<'EOP' && ok "manifests" || bad "manifests"
 import sys, yaml
 r = sys.argv[1]
 role = yaml.safe_load(open(f"{r}/tekton/role-standing-detector.yaml"))
@@ -82,6 +97,8 @@ assert res == {"leases"}, res
 cj = yaml.safe_load(open(f"{r}/tekton/cronjob-standing-flaky.yaml"))
 c = cj["spec"]["jobTemplate"]["spec"]["template"]["spec"]
 assert not any("secret" in v for v in c["volumes"]), "secret volume"
-assert not any("valueFrom" in e and "secretKeyRef" in e["valueFrom"] for e in c["containers"][0]["env"]), "secret env"
+assert {e["valueFrom"]["secretKeyRef"]["name"] for e in c["containers"][0]["env"] if "valueFrom" in e and "secretKeyRef" in e["valueFrom"]} == {"github-app"}, "secret env"
+cfg = yaml.safe_load(open(f"{r}/agents/standing/standing-config.yaml"))["data"]["flaky.json"]
+import json; assert all("repo_id" in v for v in json.loads(cfg)["repos"].values()), "repo_id"
 EOP
 [ "$fail" = 0 ] && echo "all ok" || { echo "FAILED"; exit 1; }

@@ -1,6 +1,7 @@
-# Standing agent `flaky` (docs/standing-agents.md), every 6 hours. Step A0a: the skeleton only, it logs what it would watch and
-# renews the Lease standing-heartbeat-flaky. No AI, no GitHub call, no token: the pod has no Secret. The switch is the
-# ConfigMap standing-mode (key flaky), the operator's list of repositories the ConfigMap standing-config (flaky.json).
+# Standing agent `flaky` (docs/standing-agents.md), every 6 hours. Reads the Actions runs of the repositories of
+# standing-config with a token narrowed to them (actions read, issues write; the script refuses a wider one), finds tests that
+# failed and passed in the next attempt, and renews the Lease standing-heartbeat-flaky. No AI. The level is the ConfigMap
+# standing-mode (key flaky): observe logs only, issue creates the issues of findings over the threshold.
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -30,6 +31,9 @@ spec:
             - name: config
               configMap:
                 name: standing-config
+            - name: agent-config
+              configMap:
+                name: agent-config
           containers:
             - name: detect
               image: ghcr.io/majowka/factory-agent:latest
@@ -37,7 +41,25 @@ spec:
                 - {name: scripts, mountPath: /standing, readOnly: true}
                 - {name: mode, mountPath: /mode, readOnly: true}
                 - {name: config, mountPath: /standing-config, readOnly: true}
+                - {name: agent-config, mountPath: /config, readOnly: true}
               env:
+                - name: GITHUB_APP_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: github-app
+                      key: app-id
+                - name: GITHUB_APP_INSTALLATION_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: github-app
+                      key: installation-id
+                - name: GITHUB_APP_PRIVATE_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: github-app
+                      key: private-key.pem
+                - name: FACTORY_BOT_LOGIN
+                  value: klaudiuszai[bot]
                 - name: HOME
                   value: /tmp
                 - name: NAMESPACE
