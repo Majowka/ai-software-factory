@@ -1583,11 +1583,22 @@ data:
       fi
       # Class B (protected paths): a person decides, whatever the review says. A fix round for blockers still runs.
       if [ "$GATE" = merge ] && [ "$CLASS" = B ]; then GATE=hold; [ "$GATE_NOTE" = gatefail ] || GATE_NOTE=protected; fi
+      # Factory configuration (.factory/, read from the default branch): a person merges it, in every repository.
+      # Fail-closed: a file list that cannot be read counts as touching it.
+      if [ "$GATE" = merge ]; then
+        fp_rc=0
+        FACTORY_FILES="$(. "${AGENT_CONFIG_DIR:-/config}/factory-protected.sh" && factory_protected_touched "$REPO_FULL_NAME" "$PR_NUMBER")" || fp_rc=$?
+        if [ "$fp_rc" != 1 ]; then
+          GATE=hold; GATE_NOTE=factory
+          echo "Factory configuration in the pull request (rc ${fp_rc}): ${FACTORY_FILES:-file list unreadable}"
+        fi
+      fi
       echo "Independent review: ${BLOCKING} blocking remark(s) (${AUTO_REVIEW_BLOCKING}), gate ${GATE}"
       # Auto-merge stays off and no fix round is left: the task waits for a person (label ai:needs-human, Powód)
       if [ "$GATE" = hold ]; then
         case "$GATE_NOTE" in
           protected) reason="ścieżki chronione" ;;
+          factory) reason="konfiguracja fabryki" ;;
           gatefail) reason="bramka nie zdecydowała" ;;
           *) reason="bloker recenzji" ;;
         esac
@@ -1600,6 +1611,7 @@ data:
         fix) printf '%s\n**Auto-merge:** off, %s blocking remark(s). The factory starts one automatic fix round on this pull request (round %s of %s); after it a person reviews and merges.\n\n' "$FIX_MARKER" "$BLOCKING" "$ROUND" "$AUTO_REVIEW_FIX_ROUNDS" ;;
         hold) if [ "$GATE_NOTE" = gatefail ]; then printf '**Auto-merge:** off: the approve-gate could not decide the class of this pull request, so a person decides.\n\n'
               elif [ "$GATE_NOTE" = protected ]; then printf '**Auto-merge:** off: the pull request changes protected paths (class B), so a person decides. See the separate AI opinion comment.\n\n'
+              elif [ "$GATE_NOTE" = factory ]; then printf '**Auto-merge:** off: the pull request changes the factory configuration (`.factory/`), which only a person merges.\n\n'
               elif [ "$STRUCTURED" != 1 ]; then printf '**Auto-merge:** off: the review left no valid list of remarks, so it cannot clear the merge. A person decides.\n\n'
               else printf '**Auto-merge:** off, %s blocking remark(s), and the automatic fix rounds (%s) are used up. A person decides.\n\n' "$BLOCKING" "$AUTO_REVIEW_FIX_ROUNDS"; fi ;;
       esac
@@ -1869,12 +1881,22 @@ data:
       local AUTO_REVIEW=1 AUTO_REVIEW_ENGINE_FOR_OPENCODE=claude AUTO_REVIEW_ENGINE_FOR_CLAUDE=opencode
       # shellcheck disable=SC1091
       [ -f "${AGENT_CONFIG_DIR:-/config}/review.env" ] && . "${AGENT_CONFIG_DIR:-/config}/review.env"
+      number="${pr_url##*/}"
+      # Factory configuration (.factory/): never auto-merged, not even after a review; fail-closed on an unreadable file list
+      local fp_rc=0 fp_files
+      fp_files="$(. "${AGENT_CONFIG_DIR:-/config}/factory-protected.sh" && factory_protected_touched "$REPO_FULL_NAME" "$number")" || fp_rc=$?
+      if [ "$fp_rc" != 1 ]; then
+        echo "the pull request changes the factory configuration (rc ${fp_rc}: ${fp_files//$'\n'/ }): no independent review, no auto-merge"
+        note="**Auto-merge is off:** this pull request changes the factory configuration (\`.factory/\`), which the factory reads from the default branch. A person reviews and merges it."
+        gh pr comment "$pr_url" --body "$note" >/dev/null 2>&1 || true
+        [ -d "${REVIEW_GATE_OUT:-/workspace/out}" ] && printf '\n%s\n' "$note" >> "${REVIEW_GATE_OUT:-/workspace/out}/summary.md" 2>/dev/null || true
+        return 0
+      fi
       if [ "$AUTO_REVIEW" != 1 ]; then
         if gh pr merge "$pr_url" --auto --merge; then echo "auto-merge enabled (merges once the required review and checks pass)"
         else echo "auto-merge could not be enabled; merge manually"; fi
         return 0
       fi
-      number="${pr_url##*/}"
       head="$(gh pr view "$pr_url" --json headRefOid -q .headRefOid 2>/dev/null || true)"
       impl="$(review_impl_engine)"
       var="AUTO_REVIEW_ENGINE_FOR_$(printf '%s' "$impl" | tr '[:lower:]-' '[:upper:]_')"
@@ -1893,6 +1915,24 @@ data:
         note="**Auto-merge is off:** the independent review could not be started. Comment \`@ai review\` on the pull request for a review, then merge it by hand."
       fi
       [ -d "${REVIEW_GATE_OUT:-/workspace/out}" ] && printf '\n%s\n' "$note" >> "${REVIEW_GATE_OUT:-/workspace/out}/summary.md" 2>/dev/null || true
+      return 0
+    }
+  # Factory configuration in a pull request (.factory/factory.yaml design, PR A0): source it, then
+  # factory_protected_touched <owner/repo> <pr number>. Prints the changed paths of the pull request (filename and
+  # previous_filename, every page of the API list, case-insensitive) under .factory/; exit 0 = it changes them, 1 = it
+  # does not, 2 = the list could not be read or may be cut (3000 files), which callers treat like 0 (fail-closed).
+  # The list comes from the GitHub API, not from files in the workspace that an agent could have changed. The factory
+  # reads .factory/ only from the default branch, so such a pull request changes what the factory does once merged:
+  # it never gets auto-merge, a person merges it. Needs GH_TOKEN.
+  factory-protected.sh: |
+    factory_protected_touched() {
+      local repo="$1" pr="$2" files hits
+      # One line per changed file: filename<TAB>previous_filename (empty unless renamed)
+      files="$(gh api --paginate "repos/${repo}/pulls/${pr}/files?per_page=100" --jq '.[] | [.filename, (.previous_filename // "")] | @tsv' 2>/dev/null)" || return 2
+      [ "$(printf '%s' "$files" | grep -c '')" -lt 3000 ] || return 2
+      hits="$(printf '%s\n' "$files" | tr '\t' '\n' | grep -iE '^\.factory(/|$)' | sort -u || true)"
+      [ -n "$hits" ] || return 1
+      printf '%s\n' "$hits"
       return 0
     }
   # Failed CI checks of one commit with the tail of each log, as Markdown: ci-failures.sh <owner/repo> <sha> <output file>.

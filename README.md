@@ -1060,6 +1060,13 @@ If the event cannot be sent, auto-merge stays off and the summary on the issue s
 goes back to auto-merge right after the pull request is opened. `agents/tests/review-gate-test.sh` covers the citation
 check, the decisions and the gate.
 
+**Factory configuration is merged by a person.** A pull request that changes `.factory/` (the per-repository
+configuration the factory reads from the default branch) never gets auto-merge, in every repository and whatever
+`AUTO_REVIEW` says (`factory-protected.sh`, file list from the GitHub API, fail-closed when it cannot be read):
+`auto_merge_gate` asks for no review and leaves a comment, `review-publish.sh` in mode `auto` holds the merge (reason
+`konfiguracja fabryki`), and `pr-comment-agent` turns auto-merge off after it pushes a commit to a pull request that
+changes it.
+
 ### 6.15 Triage: technical spec before the work
 
 `@ai triage` on an open issue starts `triage-agent` (only for a commenter with write access, checked by
