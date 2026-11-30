@@ -4,7 +4,7 @@
 # (no start, no resume of a closed task) with a stubbed curl. Needs jq and python3 (to read the YAML).
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
+w="$(mktemp -d)"; [ -n "${KEEP_TMP:-}" ] && echo "work dir: $w" >&2 || trap 'rm -rf "$w"' EXIT
 fail=0
 ok() { echo "ok   $*"; }
 bad() { echo "FAIL $*"; fail=1; }
@@ -23,7 +23,7 @@ run() { # name key created pending done failed [status] [requested-at]: one Pipe
 now_iso() { date -u -d "@$(( $(date +%s) + $1 ))" +%FT%TZ; }
 
 # ---------------------------------------------------------------------------------------------------- reconcile.sh
-export STATE_DIR="$w/state" CLOSED_FILE="$w/closed-tasks.txt" OK_FILE="$w/reconcile-ok" RECONCILE_LIB=1 NAMESPACE=ai-factory
+export STATE_DIR="$w/state" CLOSED_FILE="$w/closed-tasks.txt" OK_FILE="$w/reconcile-ok" TASK_OF_FILE="$w/task-of.txt" RECONCILE_LIB=1 NAMESPACE=ai-factory
 source "$repo_root/agents/reconcile/reconcile.sh"
 set +e
 T0="$(now_iso -7200)"; T1="$(now_iso -3600)"; T2="$(now_iso -600)"; T3="$(now_iso -300)"
@@ -41,6 +41,11 @@ T0="$(now_iso -7200)"; T1="$(now_iso -3600)"; T2="$(now_iso -600)"; T3="$(now_is
   run issue-agent-run-k  o/r#40 "$T1" true "" ""         # issue answers 404, repository 200 (issue deleted) -> deleted
   run issue-agent-run-l  q/x#41 "$T1" false "" ""        # issue 404 and repository 404 (access lost) -> left alone
   run issue-agent-run-m  o/r#42 "$T1" true "" ""         # issue 301, repository 200 (issue transferred) -> deleted
+  run pr-comment-agent-run-n o/r#11 "$T1" true "" ""     # PR closing #31 in its description, author with write -> task o/r#31
+  run pr-comment-agent-run-o o/r#12 "$T1" true "" ""     # PR without a reference -> its own task
+  run pr-comment-agent-run-pp o/r#13 "$T1" true "" ""    # PR that cannot be read -> no mapping
+  run pr-comment-agent-run-qq o/r#14 "$T1" true "" ""    # PR from a fork on branch issue-32 -> its own task
+  run pr-comment-agent-run-rr o/r#15 "$T1" true "" ""    # PR closing #33 by an author with read access only -> its own task
 } | jq -s '{items: ., metadata: {}}' > "$w/runs.json"
 
 kapi() { # METHOD PATH OUT [args]
@@ -53,11 +58,27 @@ kapi() { # METHOD PATH OUT [args]
 declare -A gh_state=([1]="closed $T2" [2]="closed $T2" [3]=open [4]="closed $T2" [5]="closed $T2" [6]=error [8]="closed $T2"
   [40]=404 [41]=404 [42]=301)
 declare -A repo_code=([o/r]=200 [q/x]=404)
+# Pull requests: number -> head branch | description | author (bot = a GitHub App) | head repository
+declare -A gh_pr=([3]="issue-30-fix-it||bot|o/r" [11]="feature-x|Some change.\n\nCloses #31|writer|o/r" [12]="feature-y|no reference|writer|o/r"
+  [13]="pr-error|||" [14]="issue-32-x||writer|fork/r" [15]="feature-z|Fixes #33|reader|o/r")
+declare -A gh_perm=([writer]=write [reader]=read)
 gapi_get() { # PATH ETAG OUT HEADERS
-  local path="$1" repo number s
-  if [[ "$path" =~ ^repos/([^/]+/[^/]+)/issues/([0-9]+)$ ]]; then repo="${BASH_REMATCH[1]}"; number="${BASH_REMATCH[2]}"
+  local path="$1" repo number s kind f
+  if [[ "$path" =~ ^repos/([^/]+/[^/]+)/collaborators/([^/]+)/permission$ ]]; then
+    echo "perm ${BASH_REMATCH[2]}" >> "$w/gh.log"
+    jq -cn --arg p "${gh_perm[${BASH_REMATCH[2]}]:-none}" '{permission: $p}' > "$3"; : > "$4"; echo 200; return
+  elif [[ "$path" =~ ^repos/([^/]+/[^/]+)/(issues|pulls)/([0-9]+)$ ]]; then repo="${BASH_REMATCH[1]}"; kind="${BASH_REMATCH[2]}"; number="${BASH_REMATCH[3]}"
   else repo="${path#repos/}"; echo "repo ${repo}" >> "$w/gh.log"; printf 'HTTP/2 %s\r\n\r\n' "${repo_code[$repo]}" > "$4"; echo '{}' > "$3"; echo "${repo_code[$repo]}"; return; fi
-  echo "${repo}#${number} etag=${2}" >> "$w/gh.log"
+  echo "${kind} ${repo}#${number} etag=${2}" >> "$w/gh.log"
+  if [ "$kind" = pulls ]; then
+    IFS='|' read -r -a f <<< "${gh_pr[$number]}"
+    [ "${f[0]}" = pr-error ] && { echo 502; return; }
+    printf 'HTTP/2 200\r\nETag: "p%s"\r\n\r\n' "$number" > "$4"
+    jq -n --arg r "${f[0]}" --arg b "${f[1]:-}" --arg a "${f[2]:-}" --arg h "${f[3]:-}" \
+      '{head: {ref: $r, repo: {full_name: $h}}, body: ($b | gsub("\\\\n"; "\n")),
+        user: (if $a == "bot" then {login: "factory[bot]", type: "Bot"} else {login: $a, type: "User"} end)}' > "$3"
+    echo 200; return
+  fi
   s="${gh_state[$number]:-open}"
   case "$s" in
     error) echo 502; return ;;
@@ -66,8 +87,8 @@ gapi_get() { # PATH ETAG OUT HEADERS
   esac
   [ -n "$2" ] && [ "$2" = "\"e${number}-${s// /}\"" ] && { echo 304; return; }
   printf 'HTTP/2 200\r\nETag: "e%s-%s"\r\n\r\n' "$number" "${s// /}" > "$4"
-  if [ "${s%% *}" = closed ]; then jq -cn --arg c "${s#closed }" '{state: "closed", closed_at: $c}' > "$3"
-  else echo '{"state":"open","closed_at":null}' > "$3"; fi
+  jq -cn --arg s "$s" --arg pr "${gh_pr[$number]:+yes}" '(if ($s | startswith("closed")) then {state: "closed", closed_at: ($s | ltrimstr("closed "))}
+    else {state: "open", closed_at: null} end) + (if $pr != "" then {pull_request: {url: "x"}} else {} end)' > "$3"
   echo 200
 }
 gh_token() { token=x; }
@@ -87,19 +108,27 @@ grep -q "issue-agent-run-f" "$w/k8s.log" && bad "run touched on a GitHub error" 
 grep -q "pr-comment-agent-run-h" "$w/k8s.log" && bad "a cancelling run patched again" || ok "a run already cancelling is not patched again"
 grep -q "o/r#7 " "$w/gh.log" && bad "finished task asked" || ok "a task with only an old finished run is not asked"
 grep -qx "o/r#5 $T2" "$CLOSED_FILE" && ok "a recently failed run's closed task is in the closed file" || bad "closed file misses o/r#5: $(cat "$CLOSED_FILE")"
-grep -q "o/r#3\|o/r#6" "$CLOSED_FILE" && bad "open / unknown task in the closed file" || ok "open and unknown tasks are not in the closed file"
+grep -q "o/r#3" "$CLOSED_FILE" && bad "open task in the closed file" || ok "an open task is not in the closed file"
+grep -qx "o/r#6 unknown" "$CLOSED_FILE" && ok "a task GitHub did not answer for is unknown (nothing of it starts)" || bad "o/r#6 not unknown: $(cat "$CLOSED_FILE")"
 grep -q "^DELETE .*/pipelineruns/issue-agent-run-k " "$w/k8s.log" && ok "a deleted issue (404, repository answers) counts as closed" || bad "404 issue not stopped"
-grep -q "issue-agent-run-l" "$w/k8s.log" || grep -q "^q/x#41 " "$CLOSED_FILE" && bad "404 without repository access stopped a run" \
+grep -q "issue-agent-run-l" "$w/k8s.log" || grep -q "^q/x#41 [0-9]" "$CLOSED_FILE" && bad "404 without repository access stopped a run" \
   || ok "a 404 without access to the repository changes nothing"
 grep -q "^DELETE .*/pipelineruns/issue-agent-run-m " "$w/k8s.log" && ok "a transferred issue (301) counts as closed" || bad "301 issue not stopped"
 [ -s "$OK_FILE" ] && ok "a complete round writes the heartbeat" || bad "no heartbeat"
+grep -qx "o/r#3 o/r#30" "$TASK_OF_FILE" && ok "a bot's PR on branch issue-30-... belongs to task o/r#30" || bad "branch mapping: $(cat "$TASK_OF_FILE")"
+grep -qx "o/r#11 o/r#31" "$TASK_OF_FILE" && ok "a PR (author with write) that closes #31 belongs to task o/r#31" || bad "Closes mapping: $(cat "$TASK_OF_FILE")"
+grep -qx "o/r#12 o/r#12" "$TASK_OF_FILE" && ok "a PR without a reference is its own task" || bad "own task: $(cat "$TASK_OF_FILE")"
+grep -q "^o/r#13 \|^o/r#1 \|^o/r#4 " "$TASK_OF_FILE" && bad "unreadable PR or plain issue mapped" || ok "no mapping for issues or an unreadable PR"
+grep -qx "o/r#14 o/r#14" "$TASK_OF_FILE" && ok "a PR from a fork does not take the task of its branch's issue" || bad "fork mapping: $(cat "$TASK_OF_FILE")"
+grep -qx "o/r#15 o/r#15" "$TASK_OF_FILE" && ok "a PR by an author without write does not take the issue's task" || bad "reader mapping: $(cat "$TASK_OF_FILE")"
+grep -q "perm factory" "$w/gh.log" && bad "permission asked for a bot" || ok "a bot's PR needs no permission check"
 
 # Second tick: conditional requests (ETag), and a GitHub error keeps the last known state
 : > "$w/k8s.log"; : > "$w/gh.log"
 gh_state[5]=error
 reconcile_tick
-grep -q '^o/r#1 etag="e1-closed' "$w/gh.log" && ok "the second request is conditional (ETag)" || bad "no ETag sent: $(cat "$w/gh.log")"
-grep -qx "o/r#5 $T2" "$CLOSED_FILE" && ok "a GitHub error keeps the task's last state in the closed file" || bad "closed file lost o/r#5"
+grep -q 'issues o/r#1 etag="e1-closed' "$w/gh.log" && ok "the second request is conditional (ETag)" || bad "no ETag sent: $(cat "$w/gh.log")"
+grep -qx "o/r#5 unknown" "$CLOSED_FILE" && ok "a GitHub error makes a task closed before unknown (it may be reopened)" || bad "o/r#5 not unknown: $(cat "$CLOSED_FILE")"
 # Reopened issue: out of the closed file
 gh_state[2]=open
 reconcile_tick
@@ -133,13 +162,48 @@ mkdir -p "$w/d/tmp"
   run issue-agent-run-s o/r#5 "$T1" false "$T3" true      # failed, resume due, issue closed -> not resumed
   run issue-agent-run-t o/r#10 "$T0" false "$T0" true      # failed, resume due, open -> resumed
   run issue-agent-run-u-resume1 o/r#1 "$T3" true "" "" "" "$T1"  # waiting resume of a run asked before the close -> not started
+  run issue-agent-run-v o/r#20 "$T1" true "" ""           # two waiting runs of one task: the older starts ...
+  run issue-comment-agent-run-w o/r#20 "$T2" true "" ""   # ... the newer waits
+  run pr-comment-agent-run-x o/r#21 "$T1" true "" ""      # PR of task o/r#20 (task-of) -> waits behind v
+  run pr-comment-agent-run-y o/r#22 "$(now_iso -30)" true "" ""  # new PR run, task not known yet -> waits
+  run pr-comment-agent-run-z o/r#23 "$T1" true "" ""      # PR run whose task stays unknown for long -> its own task, starts
+  run issue-agent-run-act o/r#25 "$T1" false "" ""        # active, started before task Leases -> takes its Lease
+  run issue-comment-agent-run-aw o/r#25 "$T2" true "" ""  # waits behind it
+  run issue-agent-run-bb o/r#26 "$T1" false "$T3" true    # failed, resume due, but task o/r#26 used its 2 resumes
+  run issue-agent-run-cc-resume2 o/r#28 "$T1" false "$T3" true  # failed again, resume due; the task has 2 resumes from before the Leases
+  run issue-agent-run-cc-resume1 o/r#28 "$T0" false "$T1" true
+  run issue-agent-run-dd o/r#29 "$T1" true "" ""           # waiting, state of o/r#29 unknown (GitHub error) -> not started
+  run issue-agent-run-ee o/r#29 "$T0" false "$T1" true      # failed, resume due, state unknown -> not resumed
 } | jq -s '{items: ., metadata: {}}' > "$w/d/runs.json"
 due="$(now_iso -60)"
 jq -n --arg d "$due" '{items: [
   {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-s"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}},
-  {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-t"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}}]}' \
+  {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-t"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}},
+  {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-bb"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}},
+  {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-ee"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}},
+  {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-cc-resume2"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 3, max: 3, after: $d} | tojson)}]}}]}' \
   > "$w/d/taskruns.json"
-printf 'o/r#1 %s\no/r#4 %s\no/r#5 %s\n' "$T2" "$T2" "$T2" > "$w/d/closed.txt"
+printf 'o/r#1 %s\no/r#4 %s\no/r#5 %s\no/r#29 unknown\n' "$T2" "$T2" "$T2" > "$w/d/closed.txt"
+printf 'o/r#21 o/r#20\n' > "$w/d/task-of.txt"
+mkdir -p "$w/d/leases"
+tln() { ( TL_DIR="$w/tlx"; source "$repo_root/agents/reconcile/task-lease.sh"; task_lease_name "$1" ); }
+lf() { echo "$w/d/leases/$(tln "$1").json"; }
+[ "$(tln o/r#20)" != "$(tln o/r-20)" ] && [ "$(tln "$(printf 'o/%080d#1' 0)" | wc -c)" -le 63 ] && tln o/r#20 | grep -qE '^task-o-r-20-[0-9a-f]{10}$' \
+  && ok "lease: task Lease names are unique per task and at most 63 characters" || bad "lease names: $(tln o/r#20) $(tln o/r-20)"
+lease() { # task holder resumes
+  set -- "$(tln "$1")" "$@"
+  jq -n --arg n "$1" --arg k "$2" --arg h "$3" --arg r "$4" --arg t "$T1" '{apiVersion: "coordination.k8s.io/v1", kind: "Lease",
+    metadata: {name: $n, resourceVersion: "5", creationTimestamp: $t, labels: {"ai-factory/task-lease": "true"},
+      annotations: {"ai-factory/task": $k, "ai-factory/resumes": $r}}, spec: {holderIdentity: $h, acquireTime: $t, renewTime: $t}}' > "$w/d/leases/$1.json"
+}
+lease o/r#24 issue-agent-run-gone 0    # its run is gone for long -> given back
+lease o/r#32 issue-agent-run-gone2 0   # its run is missing for the first time -> kept (the grace period starts)
+lease o/r#35 issue-agent-run-act 0     # held for 4 h by a run that still looks active -> stale, given back
+jq --arg t "$(now_iso -14400)" '.spec.acquireTime = $t' "$(lf o/r#35)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#35)"
+lease o/r#26 "" 2                      # resumes used up
+lease o/r#27 "" 1                      # idle for two days, no run -> deleted (its resume count starts over)
+jq --arg t "$(now_iso -172800)" '.spec.renewTime = $t' "$(lf o/r#27)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#27)"
+mkdir -p "$w/d/tl"; echo "issue-agent-run-gone $(( $(date +%s) - 1000 ))" > "$w/d/tl/missing.txt"
 cat > "$w/d/stub.sh" <<'EOF'
 # curl stub: answers the dispatcher's API calls from files, logs "METHOD URL"
 curl() {
@@ -151,10 +215,20 @@ curl() {
     esac; shift
   done
   echo "$method $url" >> "$D/calls.log"
+  [ "$method" = PATCH ] && printf '%s' "$body" > "$D/patch-${url##*/}.json"
   case "$method $url" in
     "GET "*taskruns*) cp "$D/taskruns.json" "$out" ;;
     "GET "*pipelineruns/*) a="${url##*/}"; jq --arg n "$a" '.items[] | select(.metadata.name == $n)' "$D/runs.json" > "$out" ;;
     "GET "*pipelineruns*) cp "$D/runs.json" "$out" ;;
+    "GET "*"/leases?"*) jq -s '{items: .}' "$D"/leases/*.json > "$out" ;;
+    "GET "*/leases/*) a="${url##*/}"; [ -f "$D/leases/$a.json" ] || { echo '{}' > "$out"; printf 404; return; }; cp "$D/leases/$a.json" "$out" ;;
+    "POST "*/leases) a="$(jq -r .metadata.name "$body")"; echo '{}' > "$out"
+      [ -f "$D/leases/$a.json" ] && { printf 409; return; }
+      jq '.metadata.resourceVersion = "1"' "$body" > "$D/leases/$a.json"; printf 201; return ;;
+    "PUT "*/leases/*) a="${url##*/}"; echo '{}' > "$out"
+      [ "$(jq -r .metadata.resourceVersion "$body")" = "$(jq -r .metadata.resourceVersion "$D/leases/$a.json")" ] || { printf 409; return; }
+      jq '.metadata.resourceVersion |= (tonumber + 1 | tostring)' "$body" > "$D/leases/$a.json"; printf 200; return ;;
+    "DELETE "*/leases/*) rm -f "$D/leases/${url##*/}.json"; echo '{}' > "$out" ;;
     "POST "*) cp "$body" "$D/posted.json"; echo '{}' > "$out"; printf 201; return ;;
     *) echo '{}' > "$out" ;;
   esac
@@ -164,11 +238,15 @@ n=0
 sleep() { n=$((n + 1)); [ "$n" -le 1 ] || exit 0; }
 EOF
 mkdir -p "$w/sa"; : > "$w/sa/token"
-dispatch() { # OK_FILE content
+dispatch() { # OK_FILE content, LEASE_MODE
   echo "$1" > "$w/d/ok"; : > "$w/d/calls.log"; rm -f "$w/d/tmp/"*
-  ( export D="$w/d" MAX_ACTIVE=6 POLL_SECONDS=0 RESUME_EVERY=1 NAMESPACE=ai-factory CLOSED_FILE="$w/d/closed.txt" OK_FILE="$w/d/ok"
+  ( export D="$w/d" MAX_ACTIVE=20 POLL_SECONDS=0 RESUME_EVERY=1 NAMESPACE=ai-factory CLOSED_FILE="$w/d/closed.txt" OK_FILE="$w/d/ok" \
+      TASK_OF_FILE="$w/d/task-of.txt" TASK_LEASE_SH="$repo_root/agents/reconcile/task-lease.sh" TL_DIR="$w/d/tl" \
+      LEASE_MODE="${2:-enforce}" ROUTING_ENV="$w/d/routing.env"
     cd "$w/d" && bash -c "source '$w/d/stub.sh'; $(sed "s#/tmp/#$w/d/tmp/#g; s#/var/run/secrets/kubernetes.io/serviceaccount#$w/sa#" "$w/dispatch.sh")" > "$w/d/out.log" 2>&1 ) || true
 }
+printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=claude\nLLM_SLOTS_CLAUDE=3\n' > "$w/d/routing.env"
+cp -r "$w/d/leases" "$w/d/leases.orig"
 dispatch "$(( $(date +%s) - 600 ))"
 grep -q "PATCH\|POST" "$w/d/calls.log" && bad "runs started while reconcile is silent" \
   || { grep -q "reconcile has not completed a round" "$w/d/out.log" && ok "dispatcher: nothing starts or resumes while reconcile is silent (fail-closed)"; } \
@@ -184,5 +262,90 @@ grep -q "resumed issue-agent-run-t as issue-agent-run-t-resume1" "$w/d/out.log" 
   && ok "dispatcher: a resume keeps the time of the original request" || bad "resume without requested-at: $(cat "$w/d/posted.json" 2>/dev/null)"
 grep -q "PATCH .*/pipelineruns/issue-agent-run-u-resume1$" "$w/d/calls.log" && bad "resume of a closed issue started" \
   || ok "dispatcher: no start for a resume of a run asked before the close"
+grep -q "PATCH .*/pipelineruns/issue-agent-run-dd$" "$w/d/calls.log" && bad "run of an unknown task started" || ok "dispatcher: no start for a run of a task in unknown state"
+grep -q "not resuming issue-agent-run-ee now: the state of its issue / pull request is unknown" "$w/d/out.log" \
+  && ! grep -qx issue-agent-run-ee-resume1 "$w/d/tmp/resumed.txt" && ok "dispatcher: no resume for a task in unknown state (tried again later)" \
+  || bad "unknown task resumed or marked: $(grep ee "$w/d/out.log")"
+
+# Task Leases
+holder() { jq -r '.spec.holderIdentity' "$(lf "$1")" 2>/dev/null; }
+started() { grep -q "PATCH .*/pipelineruns/$1$" "$w/d/calls.log"; }
+started issue-agent-run-v && ! started issue-comment-agent-run-w && [ "$(holder o/r#20)" = issue-agent-run-v ] \
+  && ok "lease: of two waiting runs of one task only the older starts, holding the task Lease" || bad "two runs of one task: $(holder o/r#20)"
+started pr-comment-agent-run-x && bad "PR run of a held task started" || ok "lease: a PR run waits behind a run of its issue's task"
+started pr-comment-agent-run-y && bad "PR run without a task started" || ok "lease: a new PR run waits for its task to be known"
+started pr-comment-agent-run-z && [ "$(holder o/r#23)" = pr-comment-agent-run-z ] && ok "lease: a PR run whose task stays unknown is its own task" \
+  || bad "PR run z: $(holder o/r#23)"
+[ "$(holder o/r#24)" = "" ] && ok "lease: the Lease of a run gone for long is given back" || bad "lease of a gone run: $(holder o/r#24)"
+[ "$(holder o/r#35)" = "" ] && grep -q "task o/r#35 free (issue-agent-run-act held it past the pipeline timeout" "$w/d/out.log" \
+  && ok "lease: a Lease held past the pipeline timeout + 15 min is given back" || bad "stale lease: $(holder o/r#35)"
+[ "$(holder o/r#32)" = issue-agent-run-gone2 ] && grep -q "^issue-agent-run-gone2 " "$w/d/tl/missing.txt" && ! grep -q "^issue-agent-run-gone " "$w/d/tl/missing.txt" \
+  && ok "lease: a run missing for the first time keeps its task (grace period)" || bad "missing run: $(holder o/r#32) $(cat "$w/d/tl/missing.txt")"
+[ "$(holder o/r#25)" = issue-agent-run-act ] && ! started issue-comment-agent-run-aw \
+  && ok "lease: a run started before the Leases takes its task's Lease, the next run waits" || bad "adopt: $(holder o/r#25)"
+[ "$(jq -r '.metadata.annotations["ai-factory/resumes"]' "$(lf o/r#10)")" = 1 ] \
+  && ok "lease: a resume is counted on its task" || bad "resume not counted"
+[ ! -f "$(lf o/r#27)" ] && [ -f "$(lf o/r#26)" ] && ok "lease: an idle Lease without runs is deleted, a recent one kept" \
+  || bad "idle lease cleanup"
+grep -q "jq: error" "$w/d/out.log" && bad "jq error in the dispatch loop: $(grep 'jq: error' "$w/d/out.log")" || ok "dispatcher: no jq error"
+grep -q "not resuming issue-agent-run-bb: task o/r#26 used its 2 resumes" "$w/d/out.log" \
+  && ok "lease: a task resumes at most 2 times over all its runs" || bad "resume budget per task: $(grep bb "$w/d/out.log")"
+grep -q "not resuming issue-agent-run-cc-resume2: task o/r#28 used its 2 resumes" "$w/d/out.log" \
+  && ok "lease: resumes made before the Lease existed count against the task" || bad "resumes from before: $(grep cc- "$w/d/out.log")"
+[ "$(jq -r '.metadata.labels["ai-factory/task"]' "$w/d/patch-issue-agent-run-v.json")" = "$(tln o/r#20)" ] \
+  && [ "$(jq -r '.metadata.annotations["ai-factory/task"]' "$w/d/patch-issue-agent-run-v.json")" = "o/r#20" ] \
+  && [ "$(jq -c '.spec' "$w/d/patch-issue-agent-run-v.json")" = '{"status":null}' ] \
+  && ok "lease: a started run is labelled with its task" || bad "start patch: $(cat "$w/d/patch-issue-agent-run-v.json")"
+[ "$(jq -r '.metadata.labels["ai-factory/task"]' "$w/d/patch-issue-agent-run-act.json" 2>/dev/null)" = "$(tln o/r#25)" ] \
+  && ok "lease: an adopted run is labelled with its task" || bad "adopted run not labelled"
+
+# Used-up usage limit: OpenCode blocked, its tasks on Claude (3 slots): with 1 active run only 2 start
+reset_leases() { rm -rf "$w/d/leases"; cp -r "$w/d/leases.orig" "$w/d/leases"; rm -f "$w/d/patch-"*; }
+reset_leases
+jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-opencode", labels: {"ai-factory/llm-block": "opencode"},
+  annotations: {"ai-factory/until": $u}}, spec: {}}' > "$w/d/leases/llm-block-opencode.json"
+dispatch "$(date +%s)"
+[ "$(grep -c " started " "$w/d/out.log")" = 2 ] && grep -q "LLM: opencode used up, on claude: at most 3 active" "$w/d/out.log" \
+  && ok "llm: with OpenCode used up at most LLM_SLOTS_CLAUDE runs are active" || bad "llm cap: $(grep -E 'started|LLM' "$w/d/out.log")"
+[ "$(jq -r '.metadata.annotations["ai-factory/task"] // empty' "$w/d/leases/"*.json | grep -cx 'o/r#\(9\|20\|23\|4\)')" -le 2 ] && ok "llm: only started runs take their task" || bad "tasks taken without a slot: $(ls "$w/d/leases")"
+printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=none\n' > "$w/d/routing.env"; reset_leases
+cp "$w/d/leases.orig/"* "$w/d/leases/" 2>/dev/null
+jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-opencode", labels: {"ai-factory/llm-block": "opencode"},
+  annotations: {"ai-factory/until": $u}}, spec: {}}' > "$w/d/leases/llm-block-opencode.json"
+dispatch "$(date +%s)"
+grep -q " started " "$w/d/out.log" && bad "runs started with no usable engine" || ok "llm: no usable engine, nothing starts (the runs wait)"
+printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=claude\nLLM_SLOTS_CLAUDE=3\n' > "$w/d/routing.env"
+
+# LEASE_MODE=observe: Leases taken, but runs start by the old rule and resumes are not refused
+reset_leases
+dispatch "$(date +%s)" observe
+started issue-agent-run-v && started issue-comment-agent-run-w && grep -q "observe: task o/r#20 is held, issue-comment-agent-run-w starts anyway" "$w/d/out.log" \
+  && ok "observe: a second run of a held task still starts (logged)" || bad "observe start: $(grep -E 'run-w|run-v' "$w/d/out.log")"
+[ "$(jq -r '.metadata.annotations["ai-factory/task"]' "$w/d/patch-issue-comment-agent-run-w.json" 2>/dev/null)" = "o/r#20" ] \
+  && ok "observe: a run started without the Lease is still marked with its task" || bad "observe meta: $(cat "$w/d/patch-issue-comment-agent-run-w.json" 2>/dev/null)"
+[ "$(holder o/r#20)" = issue-agent-run-v ] && ok "observe: the task Lease is still taken" || bad "observe lease: $(holder o/r#20)"
+grep -q "observe: task o/r#26 used its 2 resumes, resuming issue-agent-run-bb anyway" "$w/d/out.log" \
+  && ok "observe: a resume over the budget is logged, not refused" || bad "observe resume: $(grep bb "$w/d/out.log")"
+grep -q "jq: error" "$w/d/out.log" && bad "jq error in observe: $(grep 'jq: error' "$w/d/out.log")" || ok "observe: no jq error"
+
+# task_resume_take / task_resume_give against the stubbed API (their return codes are the point: no set -e)
+set +e
+reset_leases
+( export D="$w/d" NAMESPACE=ai-factory TL_DIR="$w/d/tl2"
+  source "$w/d/stub.sh"
+  api() { local m="$1" p="$2" o="$3"; shift 3; curl -s -o "$o" -w '%{http_code}' -X "$m" "https://k$p" "$@"; }
+  source "$repo_root/agents/reconcile/task-lease.sh"
+  task_resume_take o/r#33 2 0 a-resume1; r1=$?
+  task_resume_take o/r#33 2 0 a-resume1; r2=$?
+  n1="$(jq -r '.metadata.annotations["ai-factory/resumes"]' "$(lf o/r#33)")"
+  task_resume_take o/r#33 2 0 b-resume1; task_resume_take o/r#33 2 0 c-resume1; r3=$?
+  task_resume_give o/r#33 b-resume1
+  n2="$(jq -r '.metadata.annotations["ai-factory/resumes"] + " " + .metadata.annotations["ai-factory/resumed-runs"]' "$(lf o/r#33)")"
+  api() { echo '{}' > "$3"; printf 500; }
+  task_resume_take o/r#34 2 0 d-resume1; r4=$?
+  echo "$r1 $r2 $n1 $r3 $n2 $r4" ) > "$w/d/take.txt" 2>/dev/null
+[ "$(cat "$w/d/take.txt")" = "0 0 1 1 1 a-resume1 2" ] \
+  && ok "lease: a resume is counted once per run, the budget refuses (1), an API error is told apart (2), a failed resume is given back" \
+  || bad "resume take/give: $(cat "$w/d/take.txt")"
 
 exit "$fail"

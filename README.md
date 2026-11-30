@@ -766,10 +766,31 @@ Two queues keep the factory from starting more work than the cluster and the mod
 **Runs.** The trigger templates and the requirements scan create every PipelineRun with `status: PipelineRunPending`.
 Tekton does not start such a run: no pods, no PVCs, and its timeouts do not tick yet. The `run-dispatcher` Deployment
 (`tekton/deployment-run-dispatcher.yaml`, no AI) checks every `POLL_SECONDS` (10) how many runs are active (started,
-not finished) and starts the oldest waiting ones, until `MAX_ACTIVE` (6) are active. A `pr-comment-agent` run of a pull request that
-already has an active run stays waiting until that run ends, and a newer waiting comment run of the same pull request is
-deleted (folded): the older one has not started yet and reads the whole PR conversation when it starts. `@ai fix`
-requests and ci-fix runs are never folded. Without the dispatcher, new runs
+not finished) and starts the oldest waiting ones, until `MAX_ACTIVE` (6) are active. A newer waiting comment run of a
+pull request that already has a waiting one is deleted (folded): the older one has not started yet and reads the whole
+PR conversation when it starts. `@ai fix` requests and ci-fix runs are never folded.
+
+**One run per task.** A task is an issue; a pull request belongs to the task of its issue (its branch `issue-<nr>-...`,
+or the first `Closes / Fixes / Resolves #<nr>` of its description; only a pull request from the same repository, not a
+fork, by a bot or an author with write access; the container `reconcile` maps it, a PR run waits up to `TASK_MAP_WAIT`
+(180) seconds for that, then counts as its own task). Before it starts a run, the dispatcher takes
+the task's Lease `task-<repo>-<nr>-<hash>` (`agents/reconcile/task-lease.sh`: create, or update at the read
+`resourceVersion`, so a conflict means taken) with the run as `holderIdentity`, and gives it back when the run ended or
+is gone. A waiting run of a held task stays waiting: a comment on the issue, a review of its PR, a ci-fix or a resume
+never run next to another run of the same task. A holder whose run is missing from the listing keeps the task for
+`TASK_LEASE_MISSING_SECONDS` (15 min) before it is given back, and a Lease held longer than the pipeline timeout + 15 min
+(`TASK_LEASE_STALE_SECONDS`, 3h30m) is given back whatever its run shows. Runs that were already active when the Leases came take theirs in the
+first round. The Lease also counts the task's automatic resumes (annotation `ai-factory/resumes`): at most
+`RUN_RESUME_MAX` (2) over all its runs, each resumed run counted once (annotation `ai-factory/resumed-runs`) and taken
+back when it could not be created. A Lease without a holder and without runs is deleted after a day
+(`TASK_LEASE_IDLE_SECONDS`), and its resume count starts over. A started run gets label `ai-factory/task` (the Lease
+name) and annotation `ai-factory/task` (`<repo>#<nr>`). `LEASE_MODE=observe` (the default for now) takes and counts the
+Leases but starts runs by the old rule (one `pr-comment-agent` run per pull request) and only logs a resume over the
+budget; `enforce` applies both.
+
+**Used-up usage limits.** A run starts (and takes its task) only when its engines can work: while the default engine is
+blocked (Lease `llm-block-<engine>`, see below) its tasks run on `LLM_QUOTA_FALLBACK`, so at most `LLM_SLOTS_<FALLBACK>`
+runs are active; with no usable fallback nothing starts and the runs wait. Without the dispatcher, new runs
 stay pending; to start one by hand: `kubectl patch pipelinerun <name> -n <namespace> --type merge -p '{"spec":{"status":null}}'`.
 
 **LLM calls.** Every agent task goes through `agent-run.sh`, which first takes a slot of its engine (`llm-slot.sh`):
