@@ -84,7 +84,7 @@ PY
 sed -i "s#/workspace/repo#$w/tree#g" "$w/strip.sh"
 mkdir -p "$w/tree/.git/hooks" "$w/tree/.claude/skills" "$w/tree/sub/deep/.opencode" "$w/tree/sub/.agents" "$w/tree/src"
 touch "$w/tree/CLAUDE.md" "$w/tree/sub/AGENTS.md" "$w/tree/sub/deep/CLAUDE.md" "$w/tree/opencode.json" "$w/tree/sub/.mcp.json" "$w/tree/.windsurf"   "$w/tree/src/main.py" "$w/tree/.git/hooks/pre-commit" "$w/tree/README.md" "$w/tree/sub/claude.md.txt"
-( set -euo pipefail; source "$w/strip.sh" ) || fail "strip script failed"
+bash -euo pipefail "$w/strip.sh" || fail "strip script failed"
 left="$(cd "$w/tree" && find . -mindepth 1 -not -path './.git/*' | sort | tr '\n' ' ')"
 [ "$left" = "./.git ./README.md ./src ./src/main.py ./sub ./sub/claude.md.txt ./sub/deep " ] || fail "strip left: $left"
 [ -f "$w/tree/.git/hooks/pre-commit" ] || fail ".git was touched"

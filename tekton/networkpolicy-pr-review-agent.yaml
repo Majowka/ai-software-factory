@@ -29,7 +29,28 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
-    # Kubernetes API (after the service address is translated: node address, port 6443)
+    # OpenShift: the DNS pods listen on 5353
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-dns
+      ports:
+        - protocol: UDP
+          port: 5353
+        - protocol: TCP
+          port: 5353
+    # Kubernetes API, whichever address the CNI evaluates: the service address of the `kubernetes` service on 443 (k3s
+    # 10.43.0.1, OpenShift 172.30.0.1; change it if the cluster uses another service CIDR) or the API server itself on 6443
+    # (node addresses in the private ranges, which are not known here). Other services of the cluster listen on other ports.
+    - to:
+        - ipBlock:
+            cidr: 10.43.0.1/32
+        - ipBlock:
+            cidr: 172.30.0.1/32
+      ports:
+        - protocol: TCP
+          port: 443
+    # API server on 6443 (after the service address is translated)
     - to:
         - ipBlock:
             cidr: 10.0.0.0/8
