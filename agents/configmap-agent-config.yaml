@@ -454,7 +454,7 @@ data:
         left=$(( deadline - $(date +%s) )); [ "$left" -gt 0 ] || left=1
         out="$(mktemp)"
         stall_guard_start
-        OPENCODE_CONFIG=/config/opencode.json timeout "$left" opencode run ${model:+-m "$model"} ${variant:+--variant "$variant"} \
+        env OPENCODE_CONFIG=/config/opencode.json ${AGENT_ISOLATED:+OPENCODE_DISABLE_PROJECT_CONFIG=true} timeout "$left" opencode run ${model:+-m "$model"} ${variant:+--variant "$variant"} \
           "$prompt" 2>&1 | tee -a "$log" "$out"
         rc=${PIPESTATUS[0]}
         stall_guard_stop
@@ -532,8 +532,10 @@ data:
       stall_guard_start
       # JSON result (answer, usage, cost); the answer goes to the log and $out as the text format did. No result
       # (timeout, crash): whatever the engine printed.
+      # AGENT_ISOLATED=1 (review of a pull request): settings of the user level only (not those of the project directory)
+      # and only the MCP servers of --mcp-config (none)
       timeout "$limit" claude -p "$prompt" --model "$model" --settings /config/claude-settings.json \
-        --output-format json > "$raw" 2> "$err"
+        ${AGENT_ISOLATED:+--setting-sources user --strict-mcp-config} --output-format json > "$raw" 2> "$err"
       rc=$?
       stall_guard_stop
       {

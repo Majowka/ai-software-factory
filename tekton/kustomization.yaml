@@ -9,6 +9,7 @@ resources:
   - pipeline-issue-comment-agent.yaml
   - pipeline-pr-comment-agent.yaml
   - pipeline-pr-review-agent.yaml
+  - networkpolicy-pr-review-agent.yaml
   - pipeline-requirements-agent.yaml
   - pipeline-triage-agent.yaml
   - role-requirements-scheduler.yaml
