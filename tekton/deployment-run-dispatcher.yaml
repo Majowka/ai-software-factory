@@ -178,6 +178,7 @@ spec:
                   | {name: .metadata.name, created: .metadata.creationTimestamp,
                   requested: (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp),
                   pending: (.spec.status == "PipelineRunPending"), done: (.status.completionTime != null),
+                  not_before: ((.metadata.annotations["ai-factory/not-before"] // "") | fromdateiso8601? // 0),
                   key: (if ($p["repo-full-name"] // "") != "" and (($p.issue // $p["pr-number"] // "") != "")
                     then "\($p["repo-full-name"])#\($p.issue // $p["pr-number"])" else null end),
                   prrun: (($p["pr-number"] // "") != ""),
@@ -270,7 +271,7 @@ spec:
                   if [ "$verb" = delete ]; then
                     code="$(api DELETE "${runs_path}/${run}" /tmp/delete.json)"
                     case "$code" in 200|202|404) echo "$run" >> /tmp/gone.txt; echo "$(date -u +%FT%TZ) deleted ${run}: superseded by ${newer} (waiting review of the same pull request)" ;;
-                      *) echo "could not delete ${run} (HTTP ${code}): $(jq -r '.message // .' /tmp/delete.json 2>/dev/null)" >&2 ;; esac
+                      *) echo "$run" >> /tmp/gone.txt; echo "could not delete ${run} (HTTP ${code}), it is not started and the delete is tried again: $(jq -r '.message // .' /tmp/delete.json 2>/dev/null)" >&2 ;; esac
                   else
                     code="$(api PATCH "${runs_path}/${run}" /tmp/cancel.json -H 'Content-Type: application/merge-patch+json' --data '{"spec":{"status":"CancelledRunFinally"}}')"
                     if [ "$code" = 200 ]; then echo "$(date -u +%FT%TZ) cancelled ${run}: superseded by ${newer} (active review of the same pull request)"
@@ -315,9 +316,10 @@ spec:
                 def lease: if .task == null or .task == "?" then "-" else .task end;
                 ([.[] | select((.pending | not) and (.done | not)) | hold_key | select(. != null and . != "?") | {key: ., value: true}] | from_entries) as $busy
                 # A run of a task closed after it was requested is not started (reconcile deletes it)
-                | [.[] | select(.pending and (.done | not))
+                # A resume after an engine limit (annotation ai-factory/not-before, resume.sh) waits until then
+                | [.[] | select(.pending and (.done | not)) | select((.not_before // 0) <= now)
                     | select($rvmode != "enforce" or (.review != null and .auto | not) or ($yield == "" and ($now - (.created | fromdateiso8601)) >= $deb))
-                    | select(.key == null or ($closed[0][.key] // "") == "" or ($closed[0][.key] != "unknown" and .requested > $closed[0][.key]))] | sort_by(.created, .name)
+                    | select(.key == null or ($closed[0][.key] // "") == "" or ($closed[0][.key] != "unknown" and .requested > $closed[0][.key]))] | sort_by([(.review != null and .auto), .created, .name])
                 | reduce .[] as $r ({seen: {}, busy: $busy, out: []};
                     if $r.pr != null and .seen["\($r.pr) \($r.fold)"] then .out += ["fold \($r.name) \(.seen["\($r.pr) \($r.fold)"])"]
                     else (if $r.pr != null then .seen["\($r.pr) \($r.fold)"] = $r.name else . end)

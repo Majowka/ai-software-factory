@@ -186,7 +186,7 @@ jq -n --arg d "$due" '{items: [
   {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-cc-resume2"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 3, max: 3, after: $d} | tojson)}]}}]}' \
   > "$w/d/taskruns.json"
 printf 'o/r#1 %s\no/r#4 %s\no/r#5 %s\no/r#29 unknown\n' "$T2" "$T2" "$T2" > "$w/d/closed.txt"
-printf 'o/r#21 o/r#20\n' > "$w/d/task-of.txt"
+printf 'o/r#21 o/r#20\no/r#91 o/r#90\no/r#93 o/r#92\n' > "$w/d/task-of.txt"
 mkdir -p "$w/d/leases"
 tln() { ( TL_DIR="$w/tlx"; source "$repo_root/agents/reconcile/task-lease.sh"; task_lease_name "$1" ); }
 lf() { echo "$w/d/leases/$(tln "$1").json"; }
@@ -203,8 +203,18 @@ lease o/r#32 issue-agent-run-gone2 0   # its run is missing for the first time -
 lease o/r#35 issue-agent-run-act 0     # held for 4 h by a run that still looks active -> stale, given back
 jq --arg t "$(now_iso -14400)" '.spec.acquireTime = $t' "$(lf o/r#35)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#35)"
 lease o/r#26 "" 2                      # resumes used up
-lease o/r#27 "" 1                      # idle for two days, no run -> deleted (its resume count starts over)
-jq --arg t "$(now_iso -172800)" '.spec.renewTime = $t' "$(lf o/r#27)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#27)"
+lease o/r#27 "" 1                      # done, idle for 31 days, no run -> deleted (its resume count starts over)
+jq --arg t "$(now_iso -2678400)" '.spec.renewTime = $t | .metadata.annotations["ai-factory/mirror"] = "ai:done"' "$(lf o/r#27)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#27)"
+lease o/r#28 "" 1                      # needs-human, idle for 31 days, no run -> kept (outcome, budget, digest)
+jq --arg t "$(now_iso -2678400)" '.spec.renewTime = $t | .metadata.annotations["ai-factory/mirror"] = "ai:needs-human błąd"' "$(lf o/r#28)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#28)"
+lease o/r#29 "" 1                      # backlog, idle for two days only -> kept
+jq --arg t "$(now_iso -172800)" '.spec.renewTime = $t | .metadata.annotations["ai-factory/mirror"] = "ai:backlog"' "$(lf o/r#29)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#29)"
+# Pull requests of another task (task-of), own Lease from an old run, idle 31 days, own mirror needs-human: deleted once
+# the owner is done (o/r#91 of o/r#90), kept while the owner needs a person (o/r#93 of o/r#92)
+for k in o/r#91 o/r#93; do lease "$k" "" 0
+  jq --arg t "$(now_iso -2678400)" '.spec.renewTime = $t | .metadata.annotations["ai-factory/mirror"] = "ai:needs-human błąd"' "$(lf "$k")" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf "$k")"; done
+lease o/r#90 "" 0; jq '.metadata.annotations["ai-factory/mirror"] = "ai:done"' "$(lf o/r#90)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#90)"
+lease o/r#92 "" 0; jq '.metadata.annotations["ai-factory/mirror"] = "ai:needs-human pytania"' "$(lf o/r#92)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#92)"
 mkdir -p "$w/d/tl"; echo "issue-agent-run-gone $(( $(date +%s) - 1000 ))" > "$w/d/tl/missing.txt"
 cat > "$w/d/stub.sh" <<'EOF'
 # curl stub: answers the dispatcher's API calls from files, logs "METHOD URL"
@@ -299,7 +309,10 @@ started pr-comment-agent-run-z && [ "$(holder o/r#23)" = pr-comment-agent-run-z 
   && ok "lease: a run started before the Leases takes its task's Lease, the next run waits" || bad "adopt: $(holder o/r#25)"
 [ "$(jq -r '.metadata.annotations["ai-factory/resumes"]' "$(lf o/r#10)")" = 1 ] \
   && ok "lease: a resume is counted on its task" || bad "resume not counted"
-[ ! -f "$(lf o/r#27)" ] && [ -f "$(lf o/r#26)" ] && ok "lease: an idle Lease without runs is deleted, a recent one kept" \
+[ ! -f "$(lf o/r#91)" ] && [ -f "$(lf o/r#93)" ] && [ -f "$(lf o/r#90)" ] \
+  && ok "lease: a PR's own Lease follows its owner task: deleted when the owner is done, kept while it needs a person" || bad "lease of a PR of another task"
+[ ! -f "$(lf o/r#27)" ] && [ -f "$(lf o/r#26)" ] && [ -f "$(lf o/r#28)" ] && [ -f "$(lf o/r#29)" ] \
+  && ok "lease: only a done/backlog Lease idle for 30 days is deleted; needs-human and recent ones are kept" \
   || bad "idle lease cleanup"
 grep -q "jq: error" "$w/d/out.log" && bad "jq error in the dispatch loop: $(grep 'jq: error' "$w/d/out.log")" || ok "dispatcher: no jq error"
 grep -q "not resuming issue-agent-run-bb: task o/r#26 used its 2 resumes" "$w/d/out.log" \
@@ -480,7 +493,7 @@ quota_tick > "$w/o/q.log" 2>&1
   && [ "$(jq -r '.metadata.labels["ai-factory/llm-block"]' "$w/o/llm-block-opencode.json")" = opencode ] \
   && ok "quota: the latest reported reset becomes llm-block-opencode (written by reconcile)" || bad "quota: $(cat "$w/o/q.log")"
 cu="$(jq -r '.metadata.annotations["ai-factory/until"] | fromdateiso8601' "$w/o/llm-block-claude.json" 2>/dev/null || echo 0)"
-[ "$cu" -ge $((now + 8 * 86400)) ] && [ "$cu" -le $((now + 8 * 86400 + 30)) ] && [ ! -f "$w/o/llm-block-gemini.json" ] && ! ls "$w/o" | grep -q '\.\.' \
+[ "$cu" -gt $((now + 8 * 86400 - 3600)) ] && [ "$cu" -le $((now + 8 * 86400 + 30)) ] && [ $((cu % 3600)) = 0 ] && [ ! -f "$w/o/llm-block-gemini.json" ] && ! ls "$w/o" | grep -q '\.\.' \
   && ok "quota: a reset in the past or under a bad name is ignored, one more than 8 days ahead is cut to 8 days" || bad "quota filter: $(ls "$w/o") claude until $cu"
 : > "$w/k8s.log"; quota_tick > /dev/null 2>&1
 grep -q "^PATCH\|^POST\|^PUT" "$w/k8s.log" && bad "quota rewrote an equal block" || ok "quota: nothing written when the block already reaches as far"
@@ -513,6 +526,14 @@ done <<EOF2
 {outcome: {status: "succeeded", questions: true}};ai:needs-human|pytania;questions -> needs-human
 {outcome: {status: "failed", failure_class: "quota"}};ai:needs-human|błąd: quota;failure without resume -> needs-human
 {outcome: {status: "cancelled"}};ai:needs-human|run anulowany;cancelled run -> needs-human
+{outcome: {status: "failed", failure_class: "quota", limit_until: ($now + 7200)}};ai:queued|czeka na limit do $(date -u -d "@$((now + 7200))" +%FT%TZ);an engine limit longer than the resume wait -> queued until it (I5)
+{pending: true, not_before: 0, quota_until: ($now + 7200)};ai:queued|czeka na limit do $(date -u -d "@$((now + 7200))" +%FT%TZ);the resumed run waiting for its not-before -> queued
+{outcome: {status: "succeeded", pipeline: "triage-agent"}};ai:triage|;a triage run without PR or questions -> triage, waits for a person (P4)
+{outcome: {status: "succeeded", pipeline: "requirements-agent"}};ai:triage|epik;a requirements run (too big) -> triage, epik
+{outcome: {status: "succeeded", pipeline: "triage-agent", questions: true}};ai:needs-human|pytania;a triage run with questions -> needs-human
+{outcome: {status: "failed", rejected: true, pipeline: "issue-comment-agent"}};;a stranger's refused @ai comment parks nothing
+{outcome: {status: "failed", rejected: true, pipeline: "issue-agent"}};ai:backlog|autor bez uprawnień;author refused by authorize -> backlog, no needs-human (N8)
+{outcome: {status: "failed", rejected: true}, pr: {state: "open", merged: false, auto_merge: false}};ai:review|;a refused comment on a task with an open PR -> stays in review
 {outcome: {status: "succeeded", skipped: true}};;nothing to say -> no write
 {issue: {state: "closed", is_pr: true, merged: false}};ai:done|anulowane;a PR task closed without merge -> done, cancelled
 EOF2
