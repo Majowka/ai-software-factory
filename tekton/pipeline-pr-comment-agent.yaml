@@ -735,6 +735,7 @@ spec:
                 if git push origin "HEAD:refs/heads/${BRANCH}"; then
                   ( source /config/run-note.sh && run_note pushed "$(git rev-parse --short HEAD)" ) || true
                   git rev-parse HEAD > /workspace/out/pushed || true  # for the run log (record-run)
+                  PUSHED=1
                 else
                   { printf ':warning: **Not pushed.** The branch `%s` got new commits during the run (the agent started from `%s`), and the agent never force-pushes. Comment again to run on the new head.\n\n' \
                       "$BRANCH" "$(cut -c1-7 /workspace/start-sha 2>/dev/null || echo '?')"
@@ -748,6 +749,22 @@ spec:
               if [ -f /workspace/out/no-auto-merge ] || [ -f /workspace/out/verify-failed ]; then
                 gh pr merge "$PR_NUMBER" --repo "$REPO_FULL_NAME" --disable-auto \
                   && echo "auto-merge disabled (self-review remarks left or build red)" || echo "auto-merge was not enabled"
+              fi
+
+              # A commit of this run that changes the factory configuration (.factory/, read from the default branch): a person
+              # merges it, so auto-merge that was on goes off (GitHub keeps it on after a push). Also on a person's pull
+              # request. Fail-closed: an unreadable file list counts as touching it.
+              if [ "${PUSHED:-0}" = 1 ]; then
+                fp_rc=0
+                fp_files="$(source /config/factory-protected.sh && factory_protected_touched "$REPO_FULL_NAME" "$PR_NUMBER")" || fp_rc=$?
+                if [ "$fp_rc" != 1 ]; then
+                  echo "The pull request changes the factory configuration (rc ${fp_rc}): auto-merge off"
+                  gh pr merge "$PR_NUMBER" --repo "$REPO_FULL_NAME" --disable-auto >/dev/null 2>&1 && echo "auto-merge disabled" || true
+                  { printf ':warning: **This pull request changes the factory configuration** (`.factory/`: %s). The factory reads it from the default branch once merged, so auto-merge is off and a person reviews and merges it.\n\n' \
+                      "$(printf '%s' "${fp_files:-file list unreadable}" | tr '\n' ' ' | sed 's/ $//')"
+                    cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.fp.md
+                  mv /workspace/out/summary.fp.md /workspace/out/summary.md
+                fi
               fi
 
               echo "=== Replying on the pull request ==="
