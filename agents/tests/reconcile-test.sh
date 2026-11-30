@@ -1047,6 +1047,19 @@ started pr-review-agent-run-m1 && ! grep -q "DELETE .*run-m" "$w/d/calls.log" \
 review_dispatch enforce 0 3
 started issue-agent-run-i1 && ! started pr-review-agent-run-d1 && ! started pr-review-agent-run-a2 \
   && ok "review: with one free slot an implement run goes before an automatic review" || bad "priority: $(tail -12 "$w/d/out.log")"
+# OpenCode used up: on the Claude fallback an automatic review starts (within the fallback's slots); with no usable
+# fallback it waits
+llm_used_up() { jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-opencode", labels: {"ai-factory/llm-block": "opencode"},
+  annotations: {"ai-factory/until": $u}}, spec: {}}' > "$w/d/leases/llm-block-opencode.json"; }
+printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=claude\nLLM_SLOTS_CLAUDE=10\n' > "$w/d/routing.env"
+rm -f "$w/d/patch-"*; llm_used_up; review_dispatch enforce 0 20
+started pr-review-agent-run-d1 && grep -q "LLM: opencode used up, on claude: at most 10 active" "$w/d/out.log" \
+  && ok "review: with OpenCode used up an automatic review starts on the Claude fallback" || bad "review on fallback: $(grep -v llm-block.sh "$w/d/out.log" | tail -30)"
+printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=none\n' > "$w/d/routing.env"
+rm -f "$w/d/patch-"*; llm_used_up; review_dispatch enforce 0 20
+! started pr-review-agent-run-d1 && grep -q "LLM: opencode used up, no usable fallback" "$w/d/out.log" \
+  && ok "review: with no usable engine an automatic review waits" || bad "review without engine: $(tail -12 "$w/d/out.log")"
+printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=claude\nLLM_SLOTS_CLAUDE=3\n' > "$w/d/routing.env"
 rm -f "$w/d/patch-"*; rm -rf "$w/d/leases"; mkdir -p "$w/d/leases"; lease o/r#52 "" 0
 jq --arg v "$(( $(date +%s) - 100 )):x1 $(( $(date +%s) - 200 )):x2 $(( $(date +%s) - 300 )):x3" '.metadata.annotations["ai-factory/review-starts"] = $v' \
   "$(lf o/r#52)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#52)"
