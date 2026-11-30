@@ -151,6 +151,32 @@ echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path"
 publish comment
 check "@ai review: no auto-merge change, no fix round" '! grep -q "pr merge" "$FIX/calls.log" && [ ! -f "$FIX/event-factory_review_fix.json" ] && posted_body | grep -q "Requested by @"'
 
+# --- review-publish.sh: head commit and engine come from the parameters ---
+new_fix params
+echo '{"verdict": "comment", "findings": []}' > "$w/out/review.json"
+( export REVIEW_HEAD_SHA=not-a-sha; publish comment ); rc=$?
+check "publish: an invalid REVIEW_HEAD_SHA stops the step before posting" '[ "$rc" != 0 ] && [ ! -f "$FIX"/posted-*reviews.json ] 2>/dev/null'
+new_fix params2
+OTHER=abcdefabcdefabcdefabcdefabcdefabcdefabcd
+REVIEW_HEAD_SHA=$OTHER REVIEW_ENGINE_LABEL=opencode publish comment
+check "publish: head and engine of the parameters win over the workspace files" '[ "$(jq -r .commit_id "$FIX"/posted-*reviews.json)" = "$OTHER" ] && posted_body | grep -q "reviewed by opencode"'
+
+# approve (only where review.env allows it): the head is asked again right before posting
+new_fix approve
+printf '%s\n' 'REVIEW_APPROVE_REPOS="Majowka/demo"' >> "$AGENT_CONFIG_DIR/review.env"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+echo '{"check_runs": []}' > "$FIX/GET_repos_Majowka_demo_commits_${HEAD_SHA}_check-runs.json"
+echo '{"state": "success", "statuses": []}' > "$FIX/GET_repos_Majowka_demo_commits_${HEAD_SHA}_status.json"
+publish comment
+check "approve: head unchanged -> APPROVE" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = APPROVE ]'
+new_fix approve-moved
+jq '.headRefOid = "ffff"' "$FIX/prview.json" > "$FIX/p" && mv "$FIX/p" "$FIX/prview.json"
+echo '{"check_runs": []}' > "$FIX/GET_repos_Majowka_demo_commits_${HEAD_SHA}_check-runs.json"
+echo '{"state": "success", "statuses": []}' > "$FIX/GET_repos_Majowka_demo_commits_${HEAD_SHA}_status.json"
+publish comment
+check "approve: head moved before posting -> COMMENT" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ]'
+sed -i '/^REVIEW_APPROVE_REPOS="Majowka\/demo"$/d' "$AGENT_CONFIG_DIR/review.env"
+
 # --- review-gate.sh ---
 export REVIEW_GATE_OUT="$tmp/gate"; mkdir -p "$REVIEW_GATE_OUT"
 printf 'plan claude opus\nimplement opencode opencode-go/deepseek-v4.1-flash\nreview opencode x\n' > "$REVIEW_GATE_OUT/engines.txt"
