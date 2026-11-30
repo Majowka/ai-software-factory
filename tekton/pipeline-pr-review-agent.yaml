@@ -223,6 +223,20 @@ spec:
 
               bash /config/ci-failures.sh "$REPO_FULL_NAME" "$HEAD" /workspace/ci-failures.md
 
+              # The agent must not read configuration that the pull request brings along: instructions (CLAUDE.md, AGENTS.md),
+              # settings, hooks, MCP servers and skills of any agent, at any depth (Claude Code also loads CLAUDE.md files of
+              # the subdirectories it reads). The diff above is already taken, so the review still sees those files as changes.
+              # Done after the clone is verified, and the review step gets the checkout read-only (see the review task).
+              find /workspace/repo -name .git -prune -o \( -name CLAUDE.md -o -name AGENTS.md -o -name .claude -o -name .opencode \
+                -o -name opencode.json -o -name opencode.jsonc -o -name .mcp.json -o -name .agents -o -name .windsurf \) -print0 \
+                | xargs -0 -r rm -rf --
+              if find /workspace/repo -name .git -prune -o \( -name CLAUDE.md -o -name AGENTS.md -o -name .claude -o -name .opencode \
+                -o -name opencode.json -o -name opencode.jsonc -o -name .mcp.json -o -name .agents -o -name .windsurf \) -print | grep -q .; then
+                echo "Agent configuration is still in the checkout"; exit 1
+              fi
+              # Working directory of the agent: outside the repository, empty
+              rm -rf /workspace/review; mkdir -p /workspace/review
+
               {
                 printf '# Pull request #%s: %s\n\n' "$PR_NUMBER" "$(jq -r .title <<<"$PR")"
                 printf 'Author: %s. Base branch `%s`, head branch `%s`, head commit %s.\n' \
@@ -269,6 +283,10 @@ spec:
       workspaces:
         - name: work
           workspace: work
+        # The checkout from prepare, mounted over /workspace/repo read-only: the agent cannot change what the pull request holds
+        - name: repo
+          workspace: work
+          subPath: repo
       params:
         - name: skip
           value: $(tasks.prepare.results.skip)
@@ -283,6 +301,9 @@ spec:
         workspaces:
           - name: work
             mountPath: /workspace
+          - name: repo
+            mountPath: /workspace/repo
+            readOnly: true
         volumes:
           - name: config
             configMap:
@@ -312,6 +333,9 @@ spec:
                 value: $(params.engine)
               - name: AGENT_NO_FALLBACK
                 value: "1"
+              # Engines read no configuration of the project (agent-run.sh): only /config
+              - name: AGENT_ISOLATED
+                value: "1"
               - name: OPENCODE_API_KEY
                 valueFrom:
                   secretKeyRef:
@@ -328,7 +352,9 @@ spec:
               #!/usr/bin/env bash
               set -euo pipefail
               if [ "$REVIEW_SKIP" != false ]; then echo "Nothing to do"; exit 0; fi
-              cd /workspace/repo
+              # Working directory outside the repository (and without any file of it): no configuration of the pull request
+              # is picked up by the engines from there, the checkout at /workspace/repo is read-only
+              cd /workspace/review
 
               PROMPT="Review the pull request described in /workspace/review-context.md. Load the 'code-review' skill with the skill tool and follow it exactly.
               The repository is checked out at the head commit of the pull request in /workspace/repo; the diff is /workspace/pr.diff and the changed files are listed in /workspace/pr-files.txt.
@@ -337,8 +363,8 @@ spec:
 
               # No "|| true": a review that the engine did not finish (quota, limit, timeout, no token) is not published
               bash /config/agent-run.sh review 30m /workspace/review.log "$PROMPT"
-              # The review must not change the checkout (it is thrown away anyway, nothing is pushed)
-              git status --short | head -n 20
+              # The checkout is read-only; this only shows that nothing changed it
+              git -c safe.directory='*' -C /workspace/repo --no-optional-locks status --short | head -n 20 || true
               test -s /workspace/out/review.md || { echo "The agent wrote no review"; exit 1; }
               cat /workspace/out/review.md
 
