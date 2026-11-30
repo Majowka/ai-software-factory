@@ -1458,6 +1458,31 @@ data:
     AUTO_REVIEW_FIX_ROUNDS=1
     AUTO_REVIEW_ENGINE_FOR_OPENCODE=claude
     AUTO_REVIEW_ENGINE_FOR_CLAUDE=opencode
+  # Operator side of the per-repository configuration .factory/factory.yaml (docs/factory-yaml.md), read by the loader in
+  # the image (/opt/factory/factory_config.py, also with review.env and routing.env). A repository can stay below these
+  # limits, never above them; fields that only the operator sets are not in the file's schema at all.
+  # FACTORY_CONFIG_MODE: off (not read), observe (read, validated and reported in the run, nothing changes), enforce (used).
+  # FACTORY_CONFIG_IGNORE_REPOS: repositories whose file is not read (emergency switch); FACTORY_CONFIG_IGNORE_SECTIONS:
+  # "<owner/repo>:<section> ..." switches off single sections (migration of mesh-manager: "Majowka/mesh-manager:verify").
+  # FACTORY_ALLOWED_MODELS_<ENGINE>[_<TASK>]: models a repository may choose (Opus only for the plan).
+  # FACTORY_AUTO_RUN_REPOS: repositories (or *) whose file may turn on runs for every new issue (issues.auto_run_new).
+  factory-config.env: |
+    FACTORY_CONFIG_MODE=observe
+    FACTORY_CONFIG_IGNORE_REPOS=""
+    FACTORY_CONFIG_IGNORE_SECTIONS=""
+    FACTORY_MAX_BUILD_MINUTES=30
+    FACTORY_MAX_FIX_ATTEMPTS=3
+    FACTORY_MAX_SELF_REVIEW_FIX_ROUNDS=1
+    FACTORY_MAX_CI_WAIT_SECONDS=1800
+    FACTORY_MAX_REQUIREMENTS_OPEN=2
+    FACTORY_MAX_OPUS_PLANS=3
+    FACTORY_MAX_CLAUDE_SECONDS=7200
+    FACTORY_VERIFY_SERVICES="postgres"
+    FACTORY_AUTO_RUN_REPOS=""
+    FACTORY_ALLOWED_MODELS_CLAUDE="sonnet haiku"
+    FACTORY_ALLOWED_MODELS_CLAUDE_PLAN="opus sonnet haiku"
+    FACTORY_ALLOWED_MODELS_OPENCODE="opencode-go/deepseek-v4.1-flash"
+    FACTORY_ALLOWED_VARIANTS_OPENCODE="low high max"
   # Posts the review of pr-review-agent (publish step): review-publish.sh. Reads /workspace/out/review.md (report) and
   # /workspace/out/review.json (verdict and findings of the code-review skill), pr.diff, head-sha, ci-failures.md.
   # One GitHub review: inline comments on the diff lines of the findings (the others go to the body), REQUEST_CHANGES with
