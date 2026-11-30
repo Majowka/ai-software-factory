@@ -750,7 +750,7 @@ footer (`usage-footer.sh`): the plan comment (plan), the pull request descriptio
 since the plan), the review (review) and the questions of the plan step. A task is shown in one post only, and the hidden
 `<!-- ai-factory:usage {...} -->` marker carries the sums. The run log entry has `tokens` for the whole run;
 `run_log_usage <entries> [repo [issue]]` (run-log.sh) sums them per issue with its pull requests, reviews and fix rounds.
-Tokens of a task whose engine was killed (timeout) are not known. The spec comment of `@ai triage` has no footer: the
+The status comment of an issue / PR (run-status) ends with the running total of tokens of the task: every finished run adds its `tokens`, and the total lives in the comment (hidden `<!-- ai-factory:usage-total {...} -->`), so it survives restarts and the pruner. Tokens of a task whose engine was killed (timeout) are not known. The spec comment of `@ai triage` has no footer: the
 workers parse it.
 
 A run in the log gets the annotation `ai-factory/run-log` (its object key); a pass writes every finished run that is
