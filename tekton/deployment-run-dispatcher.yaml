@@ -261,7 +261,11 @@ spec:
                 : > /tmp/gone.txt
                 while read -r verb run newer rkey; do
                   # Not while the newer run would be dropped by the limit: the older review is then the only one the pull request gets
-                  if [ "$verb" = cancel ] && [ "$(task_review_count "$rkey" "${REVIEW_WINDOW_SECONDS:-86400}")" -ge "${REVIEW_MAX_PER_DAY:-3}" ]; then continue; fi
+                  if [ "$verb" = cancel ]; then
+                    rc="$(task_review_count "$rkey" "${REVIEW_WINDOW_SECONDS:-86400}")"
+                    # Counter unreadable or at the limit: keep the older review
+                    [[ "$rc" =~ ^[0-9]+$ ]] && [ "$rc" -lt "${REVIEW_MAX_PER_DAY:-3}" ] || continue
+                  fi
                   if [ "$rvmode" != enforce ]; then
                     grep -qxF "$run" /tmp/review-observed.txt 2>/dev/null && continue
                     echo "$run" >> /tmp/review-observed.txt
@@ -319,7 +323,7 @@ spec:
                 # A resume after an engine limit (annotation ai-factory/not-before, resume.sh) waits until then
                 | [.[] | select(.pending and (.done | not)) | select((.not_before // 0) <= now)
                     | select($rvmode != "enforce" or (.review != null and .auto | not) or ($yield == "" and ($now - (.created | fromdateiso8601)) >= $deb))
-                    | select(.key == null or ($closed[0][.key] // "") == "" or ($closed[0][.key] != "unknown" and .requested > $closed[0][.key]))] | sort_by([(.review != null and .auto), .created, .name])
+                    | select(.key == null or ($closed[0][.key] // "") == "" or ($closed[0][.key] != "unknown" and .requested > $closed[0][.key]))] | sort_by([($rvmode == "enforce" and .review != null and .auto), .created, .name])
                 | reduce .[] as $r ({seen: {}, busy: $busy, out: []};
                     if $r.pr != null and .seen["\($r.pr) \($r.fold)"] then .out += ["fold \($r.name) \(.seen["\($r.pr) \($r.fold)"])"]
                     else (if $r.pr != null then .seen["\($r.pr) \($r.fold)"] = $r.name else . end)
@@ -343,8 +347,20 @@ spec:
               # Runs of pull requests (fix, ci-fix, review: work already claimed) take the free slots before new claims,
               # each group oldest first
               # and the automatic review runs (field 3 "A:<pr>") come last
-              sed -n 's/^start //p' /tmp/plan.txt > /tmp/startall.txt
-              { grep '^pr-' /tmp/startall.txt | grep -v ' A:'; grep -v '^pr-' /tmp/startall.txt | grep -v ' A:'; grep ' A:' /tmp/startall.txt; } > /tmp/waiting.txt
+              if [ "$rvmode" = enforce ]; then
+                sed -n 's/^start //p' /tmp/plan.txt > /tmp/startall.txt
+                { grep '^pr-' /tmp/startall.txt | grep -v ' A:'; grep -v '^pr-' /tmp/startall.txt | grep -v ' A:'; grep ' A:' /tmp/startall.txt; } > /tmp/waiting.txt
+              else
+                { sed -n 's/^start \(pr-\)/\1/p' /tmp/plan.txt; sed -n '/^start pr-/d; s/^start //p' /tmp/plan.txt; } > /tmp/waiting.txt
+              fi
+              # Counter writes that failed after a start are retried first; while one is open no automatic review is admitted
+              if [ -s /tmp/review-unrecorded.txt ]; then
+                : > /tmp/review-unrecorded.new
+                while read -r uk ur; do
+                  task_review_take "$uk" "$ur" 0 "${REVIEW_WINDOW_SECONDS:-86400}" || echo "$uk $ur" >> /tmp/review-unrecorded.new
+                done < /tmp/review-unrecorded.txt
+                mv /tmp/review-unrecorded.new /tmp/review-unrecorded.txt
+              fi
               state="active ${active}/${MAX_ACTIVE}, waiting ${waiting} (${held} held behind a run of the same task)"
               [ "$state" = "$last" ] || { echo "$(date -u +%FT%TZ) ${state}"; last="$state"; }
               free=$((MAX_ACTIVE - active))
@@ -356,6 +372,10 @@ spec:
                 if [ "${rev:--}" = - ] || [ "$rvmode" = off ]; then rkey=""; else rkey="${rev#?:}"; fi
                 if [ -n "$rkey" ] && [ "${rev%%:*}" = A ]; then
                   rcount="$(task_review_count "$rkey" "${REVIEW_WINDOW_SECONDS:-86400}")"
+                  # The counter cannot be read, or a counter write of a started review is open: wait, admit nothing
+                  if ! [[ "$rcount" =~ ^[0-9]+$ ]] || [ -s /tmp/review-unrecorded.txt ]; then
+                    echo "$(date -u +%FT%TZ) ${run} waits: the review counter of ${rkey} is not reliable now"; continue
+                  fi
                   if [ "$rcount" -ge "${REVIEW_MAX_PER_DAY:-3}" ]; then
                     if [ "$rvmode" = enforce ]; then
                       code="$(api DELETE "${runs_path}/${run}" /tmp/delete.json)"
@@ -380,7 +400,7 @@ spec:
                 if [ "$code" = 200 ]; then
                   echo "$(date -u +%FT%TZ) started ${run}$([ "$task" = - ] || echo " (task ${task})")"; free=$((free - 1))
                   # Counted when it started (enforce only: observe writes nothing); a person's review (M:) is counted too
-                  [ "$rvmode" = enforce ] && [ -n "$rkey" ] && { task_review_take "$rkey" "$run" 0 "${REVIEW_WINDOW_SECONDS:-86400}" || echo "could not count the review ${run} of ${rkey}" >&2; }
+                  [ "$rvmode" = enforce ] && [ -n "$rkey" ] && { task_review_take "$rkey" "$run" 0 "${REVIEW_WINDOW_SECONDS:-86400}" || task_review_take "$rkey" "$run" 0 "${REVIEW_WINDOW_SECONDS:-86400}" || { echo "could not count the review ${run} of ${rkey}, tried again next round" >&2; echo "$rkey $run" >> /tmp/review-unrecorded.txt; }; }
                 else
                   echo "could not start ${run} (HTTP ${code}): $(jq -r '.message // .' /tmp/patch.json 2>/dev/null)" >&2
                   [ -z "$took" ] || task_release "$task" "$run"

@@ -1004,6 +1004,13 @@ review_dispatch observe 3600 20
   && ok "review: observe does not write the counter" || bad "observe wrote the counter"
 grep -q "jq: error" "$w/d/out.log" && bad "jq error: $(grep 'jq: error' "$w/d/out.log")" || ok "review: no jq error"
 
+# The review counter: a missing Lease counts 0, an unreadable one is "err" (nothing is admitted or superseded then)
+( source "$repo_root/agents/reconcile/task-lease.sh"; NAMESPACE=x TL_DIR="$w/rc"; mkdir -p "$TL_DIR"
+  api() { printf '%s' "$RC_CODE"; echo '{}' > "$3"; }
+  RC_CODE=404; [ "$(task_review_count o/r#1 86400)" = 0 ] && RC_CODE=500 && [ "$(task_review_count o/r#1 86400)" = err ] \
+    && RC_CODE=200 && echo 'not json' > "$TL_DIR/lease.json" && api() { printf 200; }; [ "$(task_review_count o/r#1 86400)" = err ] ) \
+  && ok "review: an unreadable counter is not an empty counter" || bad "review counter read errors"
+
 # Lease guard (#75): the policy protects the names and labels the writers use, and only run-dispatcher may write them
 lg="$repo_root/tekton/lease-guard/validatingadmissionpolicy.yaml"
 grep -q '"ai-factory/task-lease": "true"' "$repo_root/agents/reconcile/task-lease.sh" && grep -q "'ai-factory/task-lease' in object.metadata.labels" "$lg" \
