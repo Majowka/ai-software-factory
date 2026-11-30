@@ -96,7 +96,7 @@ spec:
               value: "200"
             # Task Leases of repositories outside these (FACTORY_ALL_REPOS runs) go after a day idle (task-lease.sh)
             - name: FACTORY_REPOS
-              value: "Majowka/ai-software-factory Majowka/mesh-manager"
+              value: "Majowka/ai-software-factory Majowka/mesh-manager Majowka/infrastructure"
             - name: TASK_OF_FILE
               value: /shared/task-of.txt
             - name: TASK_MAP_WAIT
@@ -436,15 +436,15 @@ spec:
             - name: NEEDS_HUMAN_DIGEST_ISSUE
               value: Majowka/ai-software-factory#85
             # The reconcile token covers only the factory's repositories (the Worker's FACTORY_REPO_IDS:
-            # ai-software-factory, mesh-manager) and what reconcile does (gh-app-token.sh; refused: the full token, logged)
+            # ai-software-factory, mesh-manager, infrastructure) and what reconcile does (gh-app-token.sh; refused: the full token, logged)
             # The org project board "Fabryka" (#62, agents/reconcile/sync.sh; switch sync)
             - name: SYNC_PROJECT_ID
               value: PVT_kwDOEDXnfs4BUW3b
             - name: GH_APP_TOKEN_REPOSITORY_IDS
-              value: "1471545507,1041602102"
+              value: "1471545507,1041602102,1195616591"
             # The same repositories by name: input and sync act only on these (I11)
             - name: FACTORY_REPOS
-              value: "Majowka/ai-software-factory Majowka/mesh-manager"
+              value: "Majowka/ai-software-factory Majowka/mesh-manager Majowka/infrastructure"
             - name: GH_APP_TOKEN_PERMISSIONS
               value: "issues=write,pull_requests=write,checks=read,metadata=read,organization_projects=write"
             - name: HOME
