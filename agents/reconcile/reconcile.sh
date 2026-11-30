@@ -9,7 +9,8 @@
 #     record-run still run; a cancel is never resumed),
 #   - the key goes to CLOSED_FILE (shared with the `dispatch` container), so the dispatcher neither starts a waiting
 #     run of it nor resumes a failed one.
-# Only runs created before the issue / PR was closed are stopped: `@ai` on a closed issue is a deliberate request.
+# Only runs requested before the issue / PR was closed are stopped: `@ai` on a closed issue is a deliberate request. A
+# resumed run counts from its original request (annotation ai-factory/requested-at, set by the dispatcher).
 # A GitHub error leaves that task as it was in this tick (fail-safe); the file keeps its last known state.
 # Sourcing the script with RECONCILE_LIB=1 only defines the functions (agents/tests/reconcile-test.sh).
 set -uo pipefail
@@ -49,7 +50,8 @@ gapi_issue() {
 reduce_runs='.items[] | ((.spec.params // []) | map({key: .name, value: (.value | tostring)}) | from_entries) as $p
   | select(($p["repo-full-name"] // "") != "" and (($p.issue // $p["pr-number"] // "") != ""))
   | {name: .metadata.name, key: "\($p["repo-full-name"])#\($p.issue // $p["pr-number"])",
-     created: .metadata.creationTimestamp, pending: (.spec.status == "PipelineRunPending"),
+     created: .metadata.creationTimestamp, rv: .metadata.resourceVersion,
+     requested: (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp), pending: (.spec.status == "PipelineRunPending"),
      cancelling: ((.spec.status // "") | startswith("Cancelled")),
      done: .status.completionTime, failed: (((.status.conditions // [])[0].status // "") == "False")}'
 
@@ -114,16 +116,20 @@ reconcile_tick() {
     [ "${st%% *}" = closed ] || continue
     closed_at="${st#closed }"
     echo "${key} ${closed_at}" >> "$STATE/closed.new"
-    # Runs of this task created before it was closed and still waiting or working
+    # Runs of this task requested before it was closed and still waiting or working
     jq -r --arg k "$key" --arg c "$closed_at" \
-      'select(.key == $k and .done == null and .created < $c) | "\(.name) \(.pending) \(.cancelling)"' "$STATE/runs.jsonl" \
-      | while read -r name pending cancelling; do
+      'select(.key == $k and .done == null and .requested < $c) | "\(.name) \(.pending) \(.cancelling) \(.rv)"' "$STATE/runs.jsonl" \
+      | while read -r name pending cancelling rv; do
         [ "$cancelling" = true ] && continue
         if [ "$pending" = true ]; then
-          code="$(kapi DELETE "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns/${name}" "$STATE/out.json")"
+          # Only if it is still the waiting run that was listed: started by the dispatcher in the meantime, it changed
+          # (409) and is cancelled in the next round instead
+          code="$(kapi DELETE "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns/${name}" "$STATE/out.json" \
+            -H 'Content-Type: application/json' --data "{\"preconditions\":{\"resourceVersion\":\"${rv}\"}}")"
           case "$code" in
             200|202) echo "$(date -u +%FT%TZ) deleted waiting run ${name}: ${key} was closed at ${closed_at}" ;;
             404) ;;
+            409) echo "$(date -u +%FT%TZ) ${name} changed (started?) before it could be deleted: next round" ;;
             *) echo "could not delete ${name} (HTTP ${code}): $(jq -r '.message // .' "$STATE/out.json" 2>/dev/null)" >&2 ;;
           esac
         else

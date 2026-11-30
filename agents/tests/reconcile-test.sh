@@ -9,11 +9,12 @@ fail=0
 ok() { echo "ok   $*"; }
 bad() { echo "FAIL $*"; fail=1; }
 
-run() { # name key created pending done failed [status]: one PipelineRun as the API gives it
+run() { # name key created pending done failed [status] [requested-at]: one PipelineRun as the API gives it
   local repo="${2%#*}" nr="${2##*#}" param=issue
   case "$1" in pr-*) param=pr-number ;; esac
   jq -cn --arg n "$1" --arg repo "$repo" --arg nr "$nr" --arg p "$param" --arg c "$3" --arg pend "$4" --arg d "$5" --arg f "$6" \
-    --arg st "${7:-}" '{metadata: {name: $n, creationTimestamp: $c},
+    --arg st "${7:-}" --arg rq "${8:-}" '{metadata: ({name: $n, creationTimestamp: $c, resourceVersion: "rv-\($n)"}
+        + (if $rq != "" then {annotations: {"ai-factory/requested-at": $rq}} else {} end)),
       spec: ({pipelineRef: {name: ($n | sub("-run-.*$"; ""))}, params: [{name: "repo-full-name", value: $repo}, {name: $p, value: $nr}]}
         + (if $pend == "true" then {status: "PipelineRunPending"} elif $st != "" then {status: $st} else {} end)),
       status: (if $d != "" then {completionTime: $d, conditions: [{type: "Succeeded", status: (if $f == "true" then "False" else "True" end)}]}
@@ -35,6 +36,7 @@ T0="$(now_iso -7200)"; T1="$(now_iso -3600)"; T2="$(now_iso -600)"; T3="$(now_is
   run issue-agent-run-f  o/r#6 "$T1" false "" ""         # active, GitHub answers 502 -> left alone
   run issue-agent-run-g  o/r#7 "$T0" false "$T0" false   # succeeded long ago -> not asked at all
   run pr-comment-agent-run-h o/r#8 "$T1" false "" "" CancelledRunFinally # already cancelling -> no second PATCH
+  run issue-agent-run-i-resume1 o/r#2 "$T3" true "" "" "" "$T1"  # resume created after the close of a run asked before -> deleted
 } | jq -s '{items: ., metadata: {}}' > "$w/runs.json"
 
 kapi() { # METHOD PATH OUT [args]
@@ -58,7 +60,10 @@ gapi_issue() { # REPO NUMBER ETAG OUT HEADERS
 gh_token() { token=x; }
 
 reconcile_tick
-grep -q "^DELETE .*/pipelineruns/issue-agent-run-a " "$w/k8s.log" && ok "a waiting run of a closed issue is deleted" || bad "waiting run not deleted"
+grep -q "^DELETE .*/pipelineruns/issue-agent-run-a .*resourceVersion.*rv-issue-agent-run-a" "$w/k8s.log" \
+  && ok "a waiting run of a closed issue is deleted, only if unchanged (resourceVersion)" || bad "waiting run not deleted with a precondition"
+grep -q "^DELETE .*/pipelineruns/issue-agent-run-i-resume1 " "$w/k8s.log" && ok "a resume created after the close counts from its original request" \
+  || bad "resume of a closed issue not deleted"
 grep -q "^PATCH .*/pipelineruns/issue-agent-run-b .*CancelledRunFinally" "$w/k8s.log" && ok "an active run of a closed issue is cancelled, finally tasks still run" \
   || bad "active run not cancelled with CancelledRunFinally"
 grep -q "pr-comment-agent-run-c" "$w/k8s.log" && bad "run of an open PR touched" || ok "a run of an open pull request is untouched"
@@ -100,6 +105,7 @@ mkdir -p "$w/d/tmp"
   run issue-agent-run-r o/r#9 "$T1" true "" ""            # waiting, open -> started
   run issue-agent-run-s o/r#5 "$T1" false "$T3" true      # failed, resume due, issue closed -> not resumed
   run issue-agent-run-t o/r#10 "$T0" false "$T0" true      # failed, resume due, open -> resumed
+  run issue-agent-run-u-resume1 o/r#1 "$T3" true "" "" "" "$T1"  # waiting resume of a run asked before the close -> not started
 } | jq -s '{items: ., metadata: {}}' > "$w/d/runs.json"
 due="$(now_iso -60)"
 jq -n --arg d "$due" '{items: [
@@ -110,10 +116,10 @@ printf 'o/r#1 %s\no/r#4 %s\no/r#5 %s\n' "$T2" "$T2" "$T2" > "$w/d/closed.txt"
 cat > "$w/d/stub.sh" <<'EOF'
 # curl stub: answers the dispatcher's API calls from files, logs "METHOD URL"
 curl() {
-  local out="" method=GET url="" a
+  local out="" method=GET url="" a body=""
   while [ $# -gt 0 ]; do
     case "$1" in
-      -o) out="$2"; shift ;; -X) method="$2"; shift ;; -w|-H|--data|--cacert|--connect-timeout|--max-time) shift ;;
+      -o) out="$2"; shift ;; -X) method="$2"; shift ;; --data) body="${2#@}"; shift ;; -w|-H|--cacert|--connect-timeout|--max-time) shift ;;
       http*) url="$1" ;;
     esac; shift
   done
@@ -122,7 +128,7 @@ curl() {
     "GET "*taskruns*) cp "$D/taskruns.json" "$out" ;;
     "GET "*pipelineruns/*) a="${url##*/}"; jq --arg n "$a" '.items[] | select(.metadata.name == $n)' "$D/runs.json" > "$out" ;;
     "GET "*pipelineruns*) cp "$D/runs.json" "$out" ;;
-    "POST "*) echo '{}' > "$out"; printf 201; return ;;
+    "POST "*) cp "$body" "$D/posted.json"; echo '{}' > "$out"; printf 201; return ;;
     *) echo '{}' > "$out" ;;
   esac
   printf 200
@@ -139,5 +145,9 @@ grep -q "PATCH .*/pipelineruns/issue-agent-run-r$" "$w/d/calls.log" && ok "dispa
 grep -q "not resuming issue-agent-run-s: its issue / pull request is closed" "$w/d/out.log" && ! grep -q "GET .*/pipelineruns/issue-agent-run-s$" "$w/d/calls.log" \
   && ok "dispatcher: a failed run of a closed issue is not resumed" || bad "run s resumed: $(cat "$w/d/out.log")"
 grep -q "resumed issue-agent-run-t as issue-agent-run-t-resume1" "$w/d/out.log" && ok "dispatcher: a failed run of an open issue is resumed" || bad "run t not resumed: $(cat "$w/d/out.log")"
+[ "$(jq -r '.metadata.annotations["ai-factory/requested-at"]' "$w/d/posted.json" 2>/dev/null)" = "$T0" ] \
+  && ok "dispatcher: a resume keeps the time of the original request" || bad "resume without requested-at: $(cat "$w/d/posted.json" 2>/dev/null)"
+grep -q "PATCH .*/pipelineruns/issue-agent-run-u-resume1$" "$w/d/calls.log" && bad "resume of a closed issue started" \
+  || ok "dispatcher: no start for a resume of a run asked before the close"
 
 exit "$fail"
