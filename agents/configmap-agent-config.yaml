@@ -1859,12 +1859,12 @@ data:
   # for a blocker; APPROVE only where REVIEW_APPROVE_REPOS allows it; auto-merge is never touched). 0 = only logged.
   review.env: |
     REVIEW_AUTO_PUBLISH=1
-    REVIEW_AUTO_REPOS="Majowka/infrastructure"
+    REVIEW_AUTO_REPOS="Majowka/infrastructure Majowka/gitops Majowka/ai-software-factory"
     REVIEW_APPROVE_REPOS="Majowka/infrastructure"
-    REVIEW_ADVICE_REPOS="Majowka/infrastructure"
+    REVIEW_ADVICE_REPOS="Majowka/infrastructure Majowka/gitops Majowka/ai-software-factory"
     REVIEW_AUTOMERGE_REPOS="Majowka/gitops Majowka/ai-software-factory"
     AUTO_MERGE_REPOS="Majowka/gitops Majowka/ai-software-factory"
-    REVIEW_REQUIRED_CHECKS=""
+    REVIEW_REQUIRED_CHECKS="Majowka/gitops:kustomize Majowka/ai-software-factory:tests"
     GH_APP_TOKEN_STRICT_REPOS="Majowka/gitops Majowka/ai-software-factory"
     AUTO_REVIEW=1
     AUTO_REVIEW_BLOCKING="blocker"
