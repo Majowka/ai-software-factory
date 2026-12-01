@@ -1073,17 +1073,27 @@ data:
     test could not run, say so in the '### Testing' section instead of writing that tests passed.
     RULES
     exit 0
-  # Puts skills and subagents (fetched by fetch-skills, OpenCode layout) where both engines look for them: agent-home.sh [skills dir]
+  # Installs the factory's own skills (the image holds them in /opt/factory/skills/<pack>/<skill>/SKILL.md) for both engines:
+  # agent-home.sh [--none]. Step 0 of the skills pack installs the pack `core` only; per-repository packs come later.
+  # --none: no skills (triage). Only skills/<name>/ is copied, never settings, subagents or plugins.
   agent-home.sh: |
     #!/usr/bin/env bash
     set -euo pipefail
-    src="${1:-/skills/opencode}"
-    mkdir -p "$HOME/.config/opencode" "$HOME/.claude/skills" /workspace/out
-    if [ -d "$src" ]; then
-      cp -R "$src/." "$HOME/.config/opencode/"
-      # Claude Code reads the same SKILL.md format. OpenCode subagents (agents/*.md) use another frontmatter and are not copied.
-      if [ -d "$src/skills" ]; then cp -R "$src/skills/." "$HOME/.claude/skills/"; fi
+    mkdir -p "$HOME/.config/opencode/skills" "$HOME/.claude/skills" "${FACTORY_OUT_DIR:-/workspace/out}"
+    [ "${1:-}" = "--none" ] && exit 0
+    root="${FACTORY_SKILLS_DIR:-/opt/factory/skills}"
+    names=""
+    if [ -d "$root/core" ]; then
+      for d in "$root"/core/*/; do
+        [ -f "${d}SKILL.md" ] || continue
+        n="$(basename "$d")"
+        cp -R "${d%/}" "$HOME/.claude/skills/" && cp -R "${d%/}" "$HOME/.config/opencode/skills/"
+        names="$names $n"
+      done
     fi
+    # No `core` in the image (pin of the manifests ahead of the image tag): a warning, the run goes on without skills
+    if [ -z "$names" ]; then echo "agent-home: no skills of pack core in $root: the run has no skills" >&2
+    else echo "Skills installed (packs=core):$names"; fi
   # OpenCode permissions for every agent task: no commit, no push, no gh, no web. The model comes from routing.env.
   opencode.json: |
     {
