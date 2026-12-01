@@ -333,17 +333,21 @@ spec:
               PLAN_PROMPT="$PLAN_PROMPT$(plan_history_rules)"
 
               bash /config/agent-run.sh plan 15m /workspace/plan.log "$PLAN_PROMPT" || echo "Continuing without a plan"
+              # plan.json (see plan-spec.sh): validated and recorded by record-run; the plan gate reads its size
+              plan_json_check || true
+              # Plan gate (PLAN_GATE, plan-spec.sh): a size L plan waits for @ai go (enforce) or is only logged (observe)
+              if plan_gate_check "$REPO_FULL_NAME"; then PLAN_HOLD=1; else PLAN_HOLD=""; fi
               # Needs clarification: the questions go on the issue instead of a plan, and the run stops here (no pull request)
               if GH_TOKEN="$PLAN_GH_TOKEN" plan_post_questions "$ISSUE_NUMBER"; then
-                :
+                rm -f /workspace/out/plan-gate.json
               elif [ -s /workspace/out/plan.md ]; then
-                # Footer with the tokens and time of the plan (usage-footer.sh); not part of plan.md, which goes into the pull request description
-                { cat /workspace/out/plan.md; ( source /config/usage-footer.sh && usage_footer plan ) || true; } > /workspace/out/plan-post.md
-                GH_TOKEN="$PLAN_GH_TOKEN" gh issue comment "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --body-file /workspace/out/plan-post.md \
-                  || echo "Could not post the plan"
+                # The plan comment: the plan, plan-end marker, usage footer (plan_post); not part of plan.md, which goes into the pull request description
+                GH_TOKEN="$PLAN_GH_TOKEN" plan_post "$ISSUE_NUMBER" "$PLAN_HOLD" || true
+                if [ -n "$PLAN_HOLD" ]; then plan_gate_hold; fi
+              elif [ -n "$PLAN_HOLD" ]; then
+                # A person's size L and no plan file: held all the same, nothing to approve (plan_gate_hold)
+                plan_gate_hold
               fi
-
-              # plan.json (observe only, see plan-spec.sh): validated, recorded by record-run, steers nothing
               plan_json_check || true
 
               # Planning must not leave changes behind

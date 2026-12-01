@@ -22,7 +22,7 @@ spec:
       optional: true
   results:
     - name: summary
-      description: 'JSON: {agents: [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], tokens?: {i, o, r, cr, cw, t, usd}, pr_url?, pushed?, skipped?, questions?, verify_failed?, gate?, oom? (out/oom of verify), plan_json? (ok|invalid|absent: plan.json of the plan step), size? (S|M|L), confidence? (high|low), approach? (one sentence, <=200 chars, untrusted text), plan_sha? (16 hex of plan.md), plan_engine?, needs_human? (why a person must act: CI, bloker recenzji, konflikt, budżet), factory_config? (<status>@<commit> of .factory/factory.yaml), tsize? (s|m|l of the task), tsize_src? (human|plan|triage), diff_gate? ({mode: off|observe|enforce, reasons: [factory|protected|classB|count], files: N} of the diff gate in publish), truncated?}'
+      description: 'JSON: {agents: [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], tokens?: {i, o, r, cr, cw, t, usd}, pr_url?, pushed?, skipped?, questions?, verify_failed?, gate?, oom? (out/oom of verify), plan_json? (ok|invalid|absent: plan.json of the plan step), size? (S|M|L), confidence? (high|low), approach? (one sentence, <=200 chars, untrusted text), plan_sha? (16 hex of plan.md), plan_engine?, plan_comment_id? (id of the posted plan comment), awaiting_go? (the plan gate held the run: the plan waits for @ai go), plan_gate? ({mode: off|observe|enforce, size: s|m|l|null, hold: bool}), needs_human? (why a person must act: CI, bloker recenzji, konflikt, budżet), factory_config? (<status>@<commit> of .factory/factory.yaml), tsize? (s|m|l of the task), tsize_src? (human|plan|triage), diff_gate? ({mode: off|observe|enforce, reasons: [factory|protected|classB|count], files: N} of the diff gate in publish), truncated?}'
   steps:
     - name: summary
       image: ghcr.io/majowka/factory-agent:latest
@@ -69,6 +69,15 @@ spec:
         fi
         plan_sha=""
         if [ -s "$out/plan.md" ]; then plan_sha="$(sha256sum "$out/plan.md" 2>/dev/null | cut -c1-16)"; fi
+        # The plan comment (plan_post, plan-spec.sh): its id, only when the sha the poster wrote is the sha of plan.md as it is now;
+        # awaiting_go: the plan gate held the run (plan_gate_hold) and the comment is there, so a person can approve it
+        plan_comment_id=""; awaiting_go=""
+        if [ -n "$plan_sha" ] && [ "$(head -c 20 "$out/plan-sha" 2>/dev/null | tr -d '\r\n')" = "$plan_sha" ]; then
+          plan_comment_id="$(head -c 24 "$out/plan-comment-id" 2>/dev/null | tr -d '\r\n' | grep -E '^[0-9]{1,20}$' || true)"
+        fi
+        if [ -n "$plan_comment_id" ] && [ -f "$out/awaiting-go" ]; then awaiting_go=1; fi
+        # The plan gate of the plan step (plan_gate_check): closed values only
+        pg="$(jq -c 'select(.mode | IN("off", "observe", "enforce")) | {mode, size: (.size | if IN("s", "m", "l") then . else null end), hold: (.hold == true)}' "$out/plan-gate.json" 2>/dev/null || true)"
         # The engine of the plan task (agents[] keeps the order of the run: the plan comes first)
         plan_engine="$(jq -r '[.[] | select(.task == "plan")] | first | .engine // "" | tostring | gsub("[^A-Za-z0-9._:/ -]"; "") | .[0:40]' <<<"$agents" 2>/dev/null || true)"
         # The size of the task (@ai size) from the bundle of load-factory-config, only when its digest matches that task's result
@@ -90,7 +99,7 @@ spec:
           --arg skipped "$([ -f /workspace/skip ] && echo 1)" --arg verify_failed "$([ -f "$out/verify-failed" ] && echo 1)" \
           --arg questions "$([ -s "$out/questions.md" ] && echo 1)" --arg needs_human "$(first "$out/needs-human" | cut -c1-60)" \
           --arg gate "$gate" --arg oom "$oom" --arg plan_json "$plan_json" --argjson plan_meta "$plan_meta" \
-          --arg plan_sha "$plan_sha" --arg plan_engine "$plan_engine" \
+          --arg plan_sha "$plan_sha" --arg plan_engine "$plan_engine" --arg plan_comment_id "$plan_comment_id" --arg awaiting_go "$awaiting_go" --argjson pg "${pg:-null}" \
           --arg size "$(printf '%s' "$size_line" | cut -d' ' -f1 | grep -E '^[sml]$' || true)" \
           --arg size_src "$(printf '%s' "$size_line" | cut -d' ' -f2 | grep -E '^(human|plan|triage)$' || true)" \
           --arg fc "$(jq -r '"\(.status // "")@\((.sha // "")[0:12])"' /workspace/factory/config.json 2>/dev/null | cut -c1-40)" \
@@ -107,6 +116,9 @@ spec:
            + ($plan_meta | with_entries(select(.value != null and .value != "")))
            + (if $plan_sha != "" then {plan_sha: $plan_sha} else {} end)
            + (if $plan_engine != "" then {plan_engine: $plan_engine} else {} end)
+           + (if $plan_comment_id != "" then {plan_comment_id: $plan_comment_id} else {} end)
+           + (if $awaiting_go != "" then {awaiting_go: true} else {} end)
+           + (if $pg != null then {plan_gate: $pg} else {} end)
            + (if $needs_human != "" then {needs_human: $needs_human} else {} end)
            + (if $dg != null then {diff_gate: $dg} else {} end)
            + (if ($fc | startswith("@")) or $fc == "" then {} else {factory_config: $fc} end)
