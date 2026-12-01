@@ -454,9 +454,10 @@ data:
       local db="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db"
       [ -f "$db" ] || return 0
       opencode db "select json_extract(data,'\$.tool') as tool, json_extract(data,'\$.state.status') as st, json_extract(data,'\$.state.input') as input,
-        (json_extract(data,'\$.state.time.end') - json_extract(data,'\$.state.time.start')) as ms
+        (json_extract(data,'\$.state.time.end') - json_extract(data,'\$.state.time.start')) as ms,
+        length(json_extract(data,'\$.state.output')) as ob
         from part where json_extract(data,'\$.type') = 'tool' and time_created >= ${1} order by time_created" --format json 2>/dev/null \
-        | jq -c "${tool_args}"' .[]? | select(type == "object" and (.tool | type) == "string") | {tool, st, ms, a: (.input | sm)}' >> "$tools_file" 2>/dev/null || true
+        | jq -c "${tool_args}"' .[]? | select(type == "object" and (.tool | type) == "string") | {tool, st, ms, ob, a: (.input | sm)}' >> "$tools_file" 2>/dev/null || true
     }
     tool_calls_claude() { # <marker file older than the run>
       local f
@@ -465,10 +466,11 @@ data:
           | {tool: (.name | ascii_downcase), a: (.input | sm)}' "$f" >> "$tools_file" 2>/dev/null || true
       done < <(find "$HOME/.claude/projects" -name '*.jsonl' -newer "$1" 2>/dev/null)
     }
-    # tool_summary: {n, by: {tool: count}, bash_reads (bash calls that print file parts: sed -n, cat, head, tail), reads: [{f, n}] (files read more than once, at most 5)} of tools_file, or null
+    # tool_summary: {n, by: {tool: count}, out_chars: {tool: characters of the results kept in the context (OpenCode only)}, bash_reads (bash calls that print file parts: sed -n, cat, head, tail), reads: [{f, n}] (files read more than once, at most 5)} of tools_file, or null
     tool_summary() {
       [ -s "$tools_file" ] || { echo null; return; }
       jq -cs '{n: length, by: (group_by(.tool) | map({(.[0].tool): length}) | add),
+        out_chars: ([.[] | select(.ob != null)] | group_by(.tool) | map({(.[0].tool): (map(.ob) | add)}) | add),
         bash_reads: ([.[] | select(.tool == "bash" and ((.a.c // "") | test("(^|[;&| ])(sed -n|cat|head|tail|nl) "))) ] | length),
         reads: ([.[] | select(.tool == "read") | .a.f | select(. != null)] | group_by(.) | map({f: .[0], n: length}) | map(select(.n > 1)) | sort_by(-.n) | .[0:5])}' \
         "$tools_file" 2>/dev/null || echo null
