@@ -193,4 +193,10 @@ grep -q -- "--plugin-dir $w/lsp-plugins" "$w/claude-args" || fail "no --plugin-d
 FACTORY_LSP_PLUGINS="$w/none" run plan > /dev/null
 grep -q -- "--plugin-dir" "$w/claude-args" && fail "--plugin-dir without the directory"
 ok "claude: LSP plugins loaded with --plugin-dir, LSP tool allowed"
+# The review of a pull request (AGENT_ISOLATED) runs no code from the repository's node_modules: no language servers, no LSP plugins
+key opencode-isolated.json | jq -e '.lsp == false' >/dev/null || fail "opencode-isolated.json: lsp is not off"
+[ "$(key opencode.json | jq -cS 'del(.lsp)')" = "$(key opencode-isolated.json | jq -cS 'del(.lsp)')" ] || fail "opencode-isolated.json differs from opencode.json by more than lsp"
+FACTORY_LSP_PLUGINS="$w/lsp-plugins" AGENT_ISOLATED=1 run plan > /dev/null
+grep -q -- "--plugin-dir" "$w/claude-args" && fail "--plugin-dir in an isolated run: $(cat "$w/claude-args")"
+ok "isolated run: no language servers for OpenCode, no --plugin-dir for Claude Code"
 echo "usage test passed"
