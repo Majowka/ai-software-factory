@@ -110,6 +110,7 @@ check "cite: verdict kept" '[ "$(jq -r .verdict "$tmp/cited.json")" = request_ch
 # --- review-publish.sh, mode auto ---
 new_fix() { export FIX="$tmp/fix-$1"; rm -rf "$FIX"; mkdir -p "$FIX"
   jq -n --arg h "$HEAD_SHA" '{state: "OPEN", isDraft: false, headRefOid: $h, baseRefName: "master", title: "feat: totals"}' > "$FIX/prview.json"
+  echo '{"user": {"type": "Bot", "login": "klaudiuszai[bot]"}}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
   echo '{"id": 555, "html_url": "https://github.com/Majowka/demo/pull/7#pullrequestreview-555"}' > "$FIX/POST_repos_Majowka_demo_pulls_7_reviews.json"; }
 publish() { REVIEW_MODE="$1" IMPLEMENT_ENGINE=opencode REVIEW_CONFIG="$AGENT_CONFIG_DIR/review.env" bash "$AGENT_CONFIG_DIR/review-publish.sh" > "$FIX/out.log" 2>&1; }
 posted_body() { jq -r .body "$FIX"/posted-*POST_repos_Majowka_demo_pulls_7_reviews.json; }
@@ -127,6 +128,18 @@ sed -i 's|^AUTO_MERGE_REPOS=.*|AUTO_MERGE_REPOS="Majowka/gitops"|' "$AGENT_CONFI
 publish auto
 check "auto, no blocker, repo not in AUTO_MERGE_REPOS: no auto-merge enabled, a person merges" '! grep -q -- "--auto --merge" "$FIX/calls.log" && grep -q "pr merge 7 --repo Majowka/demo --disable-auto" "$FIX/calls.log" && posted_body | grep -q "not enabled for this repository"'
 sed -i 's|^AUTO_MERGE_REPOS=.*|AUTO_MERGE_REPOS="Majowka/gitops Majowka/demo"|' "$AGENT_CONFIG_DIR/review.env"
+
+new_fix human
+echo '{"user": {"type": "User", "login": "kamcio2603"}}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+publish auto
+check "auto, PR of a person, no blocker: no auto-merge enabled and none disabled, review says advice only" '! grep -q "pr merge" "$FIX/calls.log" && posted_body | grep -q "not opened by the factory"'
+new_fix human-blocker
+echo '{"user": {"type": "User", "login": "kamcio2603"}}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "price can be None"}]}' > "$w/out/review.json"
+publish auto
+check "auto, PR of a person, blocker: review requests changes, no fix round, no auto-merge change" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = REQUEST_CHANGES ] && [ ! -f "$FIX/event-factory_review_fix.json" ] && ! grep -q "pr merge" "$FIX/calls.log"'
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
 
 new_fix moved
 jq '.headRefOid = "ffff"' "$FIX/prview.json" > "$FIX/p" && mv "$FIX/p" "$FIX/prview.json"
@@ -290,7 +303,7 @@ advice_fix() { new_fix "$1"
   git_q add -A; git_q commit -qm "pr $1"
   PR_HEAD="$(git -C "$w/repo" rev-parse HEAD)"; printf '%s' "$PR_HEAD" > "$w/head-sha"
   jq --arg h "$PR_HEAD" '.headRefOid = $h' "$FIX/prview.json" > "$FIX/p" && mv "$FIX/p" "$FIX/prview.json"
-  jq -n --arg b "$BASE_SHA" '{base: {sha: $b, ref: "main"}}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+  jq -n --arg b "$BASE_SHA" '{base: {sha: $b, ref: "main"}, user: {type: "Bot"}}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
   jq -n --arg b "$BASE_SHA" '{sha: $b}' > "$FIX/GET_repos_Majowka_demo_commits_main.json"  # tip of the base branch (allowlist is read there)
   echo '[]' > "$FIX/GET_repos_Majowka_demo_pulls_7_commits.json"  # no commit of the factory itself in the PR
   echo "$2" > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"; }
