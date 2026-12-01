@@ -2121,11 +2121,13 @@ data:
   # PLAN_GATE: off|observe|enforce, the plan gate (plan-spec.sh plan_gate_check): a size L plan (the person's size, else the plan's own) stops before
   # the implementation and waits for `@ai go` (result awaiting_go). observe only logs "would hold". PLAN_GATE_REPOS: repositories (or *) it
   # runs for, the format of FACTORY_AUTO_RUN_REPOS (empty = none). Read by the plan step and by reconcile; the mode of a run is fixed in its plan step.
-  # Skills packs (agents/skills/packs): the operator's side. `python` and `gitops` may be chosen; core is always installed.
+  # Skills packs (agents/skills/packs): the operator's side. `python`, `gitops` and `go` may be chosen; core is always installed.
   # FACTORY_SKILLS_MODE: observe only logs the selection (agent-home.sh), enforce installs the packs of the repository besides core.
   skills.env: |
     FACTORY_SKILLS_MODE=enforce
-    FACTORY_ALLOWED_SKILL_PACKS="python gitops"
+    # on: besides the packs above, the packs of the languages found in the repository's tree (go.mod -> go, pyproject.toml and the like -> python), only from the allowlist
+    FACTORY_SKILLS_AUTODETECT=on
+    FACTORY_ALLOWED_SKILL_PACKS="python gitops go"
     FACTORY_SKILL_PACKS_DEFAULT=""
     FACTORY_SKILL_PACKS="Majowka/mesh-manager:python Majowka/gitops:gitops Majowka/ai-software-factory:python"
   factory-config.env: |

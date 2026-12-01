@@ -6,4 +6,5 @@ packs:
   core: [diagnose-bug, verify-before-done, review-triage, work-with-factory-ci]
   python: [python-pytest, python-style]
   gitops: [kustomize-gitops, k8s-manifests]
-selectable: [python, gitops]
+  go: [go-test]
+selectable: [python, gitops, go]

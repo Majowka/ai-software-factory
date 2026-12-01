@@ -79,6 +79,7 @@ OPERATOR_DEFAULTS = {
     "FACTORY_ALLOWED_SKILL_PACKS": "",
     "FACTORY_SKILL_PACKS_DEFAULT": "",
     "FACTORY_SKILL_PACKS": "",
+    "FACTORY_SKILLS_AUTODETECT": "off",   # on: packs of the languages found in the repository (go.mod -> go, pyproject.toml -> python)
     "FACTORY_SKILLS_MODE": "observe",   # observe: the selection is only logged; enforce: the packs are installed
 }
 # Keys that belong to the operator: named so that the warning says why they are ignored
@@ -463,7 +464,38 @@ def v_skills(res, d, op):
     return out
 
 
-def select_skill_packs(cfg, op, repo):
+# Files that show the language of (a part of) a repository, anywhere in its tree up to STACK_MAX_DEPTH directories deep
+STACK_MARKERS = {"go.mod": "go", "pyproject.toml": "python", "setup.py": "python", "setup.cfg": "python",
+                 "pytest.ini": "python", "tox.ini": "python", "requirements.txt": "python"}
+STACK_SKIP_DIRS = {"vendor", "node_modules", "testdata", "third_party", "site-packages", ".git", ".venv", "venv"}
+STACK_MAX_DEPTH = 4
+
+
+def stacks_from_tree(paths):
+    """-> sorted languages whose marker file is in the list of paths (outside vendored or test-data directories)."""
+    found = set()
+    for path in paths:
+        parts = path.split("/")
+        if len(parts) - 1 > STACK_MAX_DEPTH or any(d in STACK_SKIP_DIRS for d in parts[:-1]):
+            continue
+        if parts[-1] in STACK_MARKERS:
+            found.add(STACK_MARKERS[parts[-1]])
+    return sorted(found)
+
+
+def detect_stacks(repo, sha):
+    """-> (languages, truncated) of the commit's tree, from the API (one call); a failure gives ([], True)."""
+    try:
+        tree = gh_json(f"repos/{repo}/git/trees/{sha}?recursive=1")
+    except (RuntimeError, ValueError):
+        return [], True
+    if not isinstance(tree, dict):
+        return [], True
+    paths = [e.get("path", "") for e in tree.get("tree", []) if e.get("type") == "blob"]
+    return stacks_from_tree(paths), bool(tree.get("truncated"))
+
+
+def select_skill_packs(cfg, op, repo, stacks=None):
     """-> packs to install for a repository: core, then the operator's packs for it (its entry in FACTORY_SKILL_PACKS, else
     FACTORY_SKILL_PACKS_DEFAULT), then the packs of the file; all but core only from FACTORY_ALLOWED_SKILL_PACKS."""
     allowed = op_list(op, "FACTORY_ALLOWED_SKILL_PACKS")
@@ -474,6 +506,8 @@ def select_skill_packs(cfg, op, repo):
             mine = [x for x in packs.split(",") if x]
     chosen = mine if mine is not None else op_list(op, "FACTORY_SKILL_PACKS_DEFAULT")
     chosen = list(chosen) + list((cfg.get("skills") or {}).get("packs") or [])
+    if op.get("FACTORY_SKILLS_AUTODETECT", "off") == "on":
+        chosen += [x for x in (stacks or []) if isinstance(x, str)]
     out = ["core"]
     for p in chosen:
         if p != "core" and p in allowed and p not in out:
@@ -809,6 +843,9 @@ def load(repo, outdir, op):
         if not re.fullmatch(r"[0-9a-f]{40}", sha):
             raise RuntimeError("no commit of the default branch")
         meta["sha"] = sha
+        meta["stacks"], truncated = detect_stacks(repo, sha)
+        if truncated:
+            meta["stacks_incomplete"] = True
         try:
             text = fetch_file(repo, CONFIG_PATH, sha, MAX_CONFIG_BYTES)
         except ConfigError as e:
@@ -963,19 +1000,21 @@ def cmd_skills(a):
     which installs them in mode enforce). Exit 3 when the bundle changed since it was loaded; a bundle that cannot be used
     gives core only."""
     op = read_operator(a.operator or DEFAULT_OPERATOR_FILES)
-    cfg = {}
+    cfg, stacks = {}, []
     if a.expect is not None:
         if not expect_ok(a.dir, a.expect):
             print("factory configuration bundle changed since it was loaded", file=sys.stderr)
             return 3
         try:
             meta = json.loads(read_bytes(os.path.join(a.dir, "config.json")).decode("utf-8"))
+            if isinstance(meta.get("stacks"), list):
+                stacks = [x for x in meta["stacks"] if isinstance(x, str) and PACK_NAME.match(x)]
             if meta.get("status") in ("ok", "partial"):
                 cfg, _ = normalize(meta.get("config") or {}, op, a.repo)
         except (OSError, ValueError):
             cfg = {}
     mode = op.get("FACTORY_SKILLS_MODE", "observe")
-    print(f"mode={mode if mode in ('observe', 'enforce') else 'observe'} packs=" + " ".join(select_skill_packs(cfg, op, a.repo)))
+    print(f"mode={mode if mode in ('observe', 'enforce') else 'observe'} packs=" + " ".join(select_skill_packs(cfg, op, a.repo, stacks)))
     return 0
 
 

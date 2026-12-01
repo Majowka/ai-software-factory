@@ -702,6 +702,52 @@ class Skills(unittest.TestCase):
     def test_selection_never_beyond_allowlist(self):
         op = {**OP, "FACTORY_SKILL_PACKS_DEFAULT": "java", "FACTORY_ALLOWED_SKILL_PACKS": "python"}
         self.assertEqual(fc.select_skill_packs({"skills": {"packs": ["java"]}}, op, "o/r"), ["core"])
+    def test_stacks_from_tree_finds_go_module_in_subdirectory(self):
+        self.assertEqual(fc.stacks_from_tree(["README.md", "bridge-go/go.mod", "bridge-go/main.go", "app/pyproject.toml"]), ["go", "python"])
+
+    def test_stacks_ignore_vendored_and_deep_paths(self):
+        self.assertEqual(fc.stacks_from_tree(["vendor/x/go.mod", "web/node_modules/p/setup.py", "a/b/c/d/e/go.mod", "testdata/pytest.ini"]), [])
+
+    def test_detect_stacks_uses_the_tree(self):
+        old = fc.gh_json
+        try:
+            fc.gh_json = lambda path: {"tree": [{"type": "blob", "path": "bridge-go/go.mod"}, {"type": "tree", "path": "go.mod"}], "truncated": False}
+            self.assertEqual(fc.detect_stacks("o/r", "a" * 40), (["go"], False))
+            fc.gh_json = lambda path: {"tree": [], "truncated": True}
+            self.assertEqual(fc.detect_stacks("o/r", "a" * 40), ([], True))
+            def boom(path): raise RuntimeError("x")
+            fc.gh_json = boom
+            self.assertEqual(fc.detect_stacks("o/r", "a" * 40), ([], True))
+        finally:
+            fc.gh_json = old
+
+    def test_selection_autodetect(self):
+        op = {**self.OPS, "FACTORY_ALLOWED_SKILL_PACKS": "python gitops go"}
+        self.assertEqual(fc.select_skill_packs({}, op, "o/r", ["go"]), ["core"])  # off by default
+        on = {**op, "FACTORY_SKILLS_AUTODETECT": "on"}
+        self.assertEqual(fc.select_skill_packs({}, on, "Majowka/mesh-manager", ["go", "python"]), ["core", "python", "go"])
+        self.assertEqual(fc.select_skill_packs({}, {**on, "FACTORY_ALLOWED_SKILL_PACKS": "python"}, "o/r", ["go", "python"]), ["core", "python"])
+
+    def test_skills_command_reads_stacks_from_the_bundle(self):
+        import argparse
+        with tempfile.TemporaryDirectory() as d:
+            meta = {"schema": 1, "repo": "Majowka/mesh-manager", "status": "absent", "sha": SHA, "errors": [], "warnings": [],
+                    "config": {}, "stacks": ["go", "python", "Bad Name"]}
+            digest = fc.write_bundle(d, meta)
+            opf = os.path.join(d, "..", "skills-test.env")
+            with open(opf, "w") as f:
+                f.write('FACTORY_ALLOWED_SKILL_PACKS="python go"\nFACTORY_SKILLS_AUTODETECT=on\nFACTORY_SKILLS_MODE=enforce\n')
+            try:
+                a = argparse.Namespace(dir=d, repo="Majowka/mesh-manager", expect=f"{SHA}:{digest}:absent", operator=[opf])
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    rc = fc.cmd_skills(a)
+                self.assertEqual((rc, out.getvalue().strip()), (0, "mode=enforce packs=core go python"))
+                a.expect = f"{SHA}:{'0' * 64}:absent"
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    self.assertEqual(fc.cmd_skills(a), 3)
+            finally:
+                os.unlink(opf)
 
 
 class Validate(unittest.TestCase):
