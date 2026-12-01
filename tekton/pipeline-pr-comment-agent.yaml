@@ -925,5 +925,7 @@ spec:
         - name: work
           workspace: work
       params:
+        - name: run-uid
+          value: $(context.pipelineRun.uid)
         - name: factory-config
           value: $(tasks.load-factory-config.results.factory-config)

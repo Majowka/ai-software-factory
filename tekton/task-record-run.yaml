@@ -11,6 +11,10 @@ spec:
     Meant for the finally section of every pipeline. The run-pruner CronJob reads the result together with the
     PipelineRun's own status and writes one entry per run to the run log (R2 bucket) before it deletes the run.
   params:
+    - name: run-uid
+      description: 'uid of the PipelineRun (the pipeline passes $(context.pipelineRun.uid): that variable does not exist inside a Task): the key of the debug record in the bucket'
+      type: string
+      default: ""
     - name: factory-config
       description: 'Result of load-factory-config (sha:digest:status); the size file of the bundle is read only when the digest matches'
       type: string
@@ -157,7 +161,7 @@ spec:
         - name: HOME
           value: /tmp
         - name: RUN_UID
-          value: $(context.pipelineRun.uid)
+          value: $(params.run-uid)
         - name: RUN_LOG_URL
           valueFrom:
             secretKeyRef:
@@ -183,9 +187,11 @@ spec:
         set -uo pipefail
         d=/workspace/out/debug
         ls "$d"/* >/dev/null 2>&1 || exit 0
-        if [ -z "${RUN_LOG_URL:-}" ] || [ -z "${RUN_LOG_ACCESS_KEY_ID:-}" ] || [ -z "${RUN_LOG_SECRET_ACCESS_KEY:-}" ] \
-           || ! [[ "${RUN_UID:-}" =~ ^[0-9a-f-]{36}$ ]]; then
+        if [ -z "${RUN_LOG_URL:-}" ] || [ -z "${RUN_LOG_ACCESS_KEY_ID:-}" ] || [ -z "${RUN_LOG_SECRET_ACCESS_KEY:-}" ]; then
           echo "debug record: no bucket (Secret factory-run-log with url, access-key-id, secret-access-key), not saved"; exit 0
+        fi
+        if ! [[ "${RUN_UID:-}" =~ ^[0-9a-f-]{36}$ ]]; then
+          echo "debug record: the run uid is missing or malformed (param run-uid: '${RUN_UID:-}'), not saved"; exit 0
         fi
         source /config/run-log.sh
         source /config/debug-scrub.sh
