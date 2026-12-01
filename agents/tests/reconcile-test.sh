@@ -140,6 +140,29 @@ cmp -s "$w/before.txt" "$CLOSED_FILE" && [ "$(cat "$OK_FILE")" = 1 ] && ok "429:
 : > "$w/gh.log"; reconcile_tick 2>/dev/null
 [ ! -s "$w/gh.log" ] && ok "429: no GitHub call before Retry-After" || bad "GitHub asked during the backoff"
 rm -f "$STATE_DIR/backoff"; gh_state[1]="closed $T2"
+# backoff: a 403 without a sign of the rate limit is not a backoff; Retry-After, remaining 0 or a body that says so are
+bo="$w/bo"; mkdir -p "$bo"; BACKOFF_FILE="$bo/backoff"; rm -f "$BACKOFF_FILE"
+printf 'HTTP/2 403
+x-ratelimit-remaining: 4996
+x-ratelimit-reset: 9999999999
+
+' > "$bo/h"; echo '{"message":"Resource not accessible by integration"}' > "$bo/b"
+backoff "$bo/h" "$bo/b" 2>/dev/null; rc=$?
+[ "$rc" = 1 ] && [ ! -e "$BACKOFF_FILE" ] && ok "backoff: a permission 403 sets none" || bad "backoff permission 403: rc=$rc"
+echo '{"message":"You have exceeded a secondary rate limit"}' > "$bo/b"; backoff "$bo/h" "$bo/b" 2>/dev/null
+[ -s "$BACKOFF_FILE" ] && ok "backoff: a secondary rate limit body sets it" || bad "backoff secondary body"
+rm -f "$BACKOFF_FILE"; printf 'HTTP/2 403
+x-ratelimit-remaining: 0
+x-ratelimit-reset: 9999999999
+
+' > "$bo/h"; echo '{}' > "$bo/b"; backoff "$bo/h" "$bo/b" 2>/dev/null
+[ -s "$BACKOFF_FILE" ] && ok "backoff: remaining 0 sets it" || bad "backoff remaining 0"
+rm -f "$BACKOFF_FILE"; printf 'HTTP/2 403
+x-ratelimit-remaining: 4000
+
+' > "$bo/h"; backoff "$bo/h" 2>/dev/null
+[ -s "$BACKOFF_FILE" ] && ok "backoff: without a body file it stays a backoff (callers that cannot tell)" || bad "backoff no body"
+rm -f "$BACKOFF_FILE"; BACKOFF_FILE="$STATE_DIR/backoff"
 # Kubernetes error: no GitHub call, closed file kept
 : > "$w/gh.log"; cp "$CLOSED_FILE" "$w/before.txt"
 kapi() { echo 503; }
@@ -1010,13 +1033,17 @@ grep -q '^tt pr-comment pr-comment-agent-conflict-o-r-8-abcdef01 ' "$w/c.log" &&
 r="$(conflict_handle O/R#7 O/R#8 "$(jq -c '.head_sha = "1234567890abcdef"' <<<"$pj")" "1234567890abcdef 1 human" enforce 2>/dev/null)"
 [ "$r" = human ] && ok "conflict: the person's turn holds for that head" || bad "conflict human holds: $r"
 # Failed update-branch calls (not 202 / 422): logged with GitHub's message, counted per head; the second one on the head = a real conflict
-ub=403; echo '{"message":"Resource not accessible by integration"}' > "$STATE/ub.json"
+ub=500; echo '{"message":"Server Error"}' > "$STATE/ub.json"
 : > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$pj" "" enforce 2>"$w/c.err")"
-! grep -q '^tt ' "$w/c.log" && grep -q 'abcdef0123456789 0 ubfail1' "$w/c.log" && grep -q 'HTTP 403: Resource not accessible by integration' "$w/c.err" \
+! grep -q '^tt ' "$w/c.log" && grep -q 'abcdef0123456789 0 ubfail1' "$w/c.log" && grep -q 'HTTP 500: Server Error' "$w/c.err" \
   && ok "conflict: a failed update-branch is logged with GitHub's message and counted for the head" || bad "conflict ubfail1: $(cat "$w/c.log" "$w/c.err")"
 : > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$pj" "abcdef0123456789 0 ubfail1" enforce 2>/dev/null)"
 grep -q '^tt pr-comment ' "$w/c.log" && grep -q 'abcdef0123456789 1 run' "$w/c.log" \
   && ok "conflict: the second failure on a head is handled like a real conflict" || bad "conflict ubfail2: $(cat "$w/c.log")"
+# a 403 that is not the rate limit (the App may not write this repository): the head is parked for a person, no global backoff
+ub=403; echo '{"message":"Resource not accessible by integration"}' > "$STATE/ub.json"; : > "$w/c.log"; rm -f "$BACKOFF_FILE"
+r="$(conflict_handle O/R#7 O/R#8 "$pj" "" enforce 2>/dev/null)"
+[ "$r" = human ] && grep -q 'abcdef0123456789 0 human' "$w/c.log" && ! grep -q '^tt ' "$w/c.log"   && ok "conflict: a 403 without rate limit parks the head for a person" || bad "conflict 403: $r $(cat "$w/c.log")"
 # JIT token: only listed pull requests, the real call mints, uses and revokes
 conflict_jit_call() { echo "jit $1 $2 $3" >> "$w/c.log"; echo "$ub"; }
 ub=202; : > "$w/c.log"; CONFLICT_JIT_TOKEN=1 CONFLICT_JIT_PRS="O/R#99" conflict_handle O/R#7 O/R#8 "$pj" "" enforce 2>/dev/null
@@ -1031,6 +1058,21 @@ printf '#!/bin/sh\necho "env: $GH_APP_TOKEN_STRICT $GH_APP_TOKEN_REPOSITORIES $G
 code="$(PATH="$w/jbin:$PATH" GH_TOKEN_SCRIPT="$w/jit-token.sh" conflict_jit_call O/R 8 '{"expected_head_sha":"x"}' "$STATE/ub.json")"
 [ "$code" = 200 ] && grep -q 'env: 1 R contents=write,pull_requests=write,metadata=read' "$w/jit.log" && grep -q 'Bearer jittoken.*update-branch' "$w/jit.log" \
   && grep -q 'DELETE.*installation/token' "$w/jit.log" && ok "conflict JIT: minted strict for one repository, used once, revoked" || bad "conflict JIT call: $code $(cat "$w/jit.log")"
+# JIT: a 403 whose body (not a header) says secondary rate limit sets the backoff; a permission 403 does not
+cat > "$w/jbin/curl" <<'STUB'
+#!/bin/sh
+out=; hdr=; put=; wflag=
+while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift;; -D) hdr="$2"; shift;; -X) [ "$2" = PUT ] && put=1; shift;; -w) wflag=1; shift;; esac; shift; done
+[ -n "$put" ] || exit 0
+printf 'HTTP/2 403\r\nx-ratelimit-remaining: 4000\r\n\r\n' > "$hdr"; printf '%s' "$JIT_BODY" > "$out"; [ -n "$wflag" ] && printf 403; exit 0
+STUB
+chmod +x "$w/jbin/curl"; BACKOFF_FILE="$w/jit-backoff"; rm -f "$BACKOFF_FILE"
+JIT_BODY='{"message":"You have exceeded a secondary rate limit"}' PATH="$w/jbin:$PATH" GH_TOKEN_SCRIPT="$w/jit-token.sh" conflict_jit_call O/R 8 '{}' "$STATE/ub.json" >/dev/null 2>&1
+[ -s "$BACKOFF_FILE" ] && ok "conflict JIT: a secondary rate limit named only in the body sets the backoff" || bad "JIT body-only backoff"
+rm -f "$BACKOFF_FILE"
+JIT_BODY='{"message":"Resource not accessible by integration"}' PATH="$w/jbin:$PATH" GH_TOKEN_SCRIPT="$w/jit-token.sh" conflict_jit_call O/R 8 '{}' "$STATE/ub.json" >/dev/null 2>&1
+[ ! -e "$BACKOFF_FILE" ] && ok "conflict JIT: a permission 403 sets no backoff" || bad "JIT permission backoff"
+rm -f "$BACKOFF_FILE"; BACKOFF_FILE="$STATE_DIR/backoff"
 unset -f gapi_req tl_write input_template_run; source "$repo_root/agents/reconcile/input.sh"; source "$repo_root/agents/reconcile/mirror.sh"
 
 # ------------------------------------------------------------------------------------------- sync.sh (#62, board)
