@@ -1861,7 +1861,7 @@ data:
     REVIEW_ADVICE_REPOS="Majowka/infrastructure"
     REVIEW_AUTOMERGE_REPOS="Majowka/gitops Majowka/ai-software-factory"
     REVIEW_REQUIRED_CHECKS=""
-    GH_APP_TOKEN_STRICT_REPOS="Majowka/gitops"
+    GH_APP_TOKEN_STRICT_REPOS="Majowka/gitops Majowka/ai-software-factory"
     AUTO_REVIEW=1
     AUTO_REVIEW_BLOCKING="blocker"
     AUTO_REVIEW_FIX_ROUNDS=1
@@ -1922,6 +1922,8 @@ data:
     APPROVE_GATE="${APPROVE_GATE:-/opt/factory/approve_gate.py}"
     # shellcheck disable=SC1090
     [ -f "$cfg" ] && . "$cfg"
+    # approve_gate.py reads it from the environment (a plain shell variable of review.env does not reach it)
+    export REVIEW_REQUIRED_CHECKS
     # .factory/factory.yaml (review section, factory-overlay.sh): only stricter in mode enforce, logged in observe
     FACTORY_REVIEW_HOLD=""
     if [ -f "${AGENT_CONFIG_DIR:-/config}/factory-overlay.sh" ]; then

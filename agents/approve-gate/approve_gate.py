@@ -417,6 +417,7 @@ def dismissed_by_person(repo, pr, review_id):
 
 
 ACTIONS_SLUG = "github-actions"
+ACTIONS_APP_ID = 15368
 
 
 def required_checks(repo):
@@ -430,7 +431,7 @@ def required_checks(repo):
 
 
 def ruleset_contexts(repo, base_ref):
-    """Contexts the branch rules (rulesets) of the base branch require, or None when they cannot be read."""
+    """Contexts the branch rules (rulesets) of the base branch require from GitHub Actions (integration_id 15368), or None when they cannot be read."""
     p = gh("api", f"repos/{repo}/rules/branches/{base_ref}", check=False)
     if p.returncode != 0:
         return None
@@ -442,7 +443,9 @@ def ruleset_contexts(repo, base_ref):
     for r in rules:
         if r.get("type") == "required_status_checks":
             for c in (r.get("parameters") or {}).get("required_status_checks") or []:
-                ctx.add(c.get("context"))
+                # a rule without integration_id is satisfied by a status or a check of any app: it does not count
+                if c.get("integration_id") == ACTIONS_APP_ID:
+                    ctx.add(c.get("context"))
     return ctx
 
 

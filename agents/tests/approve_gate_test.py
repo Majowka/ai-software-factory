@@ -548,7 +548,7 @@ class ChecksTest(unittest.TestCase):
 
     def test_required_needs_actions_app(self):
         os.environ["REVIEW_REQUIRED_CHECKS"] = "o/r:tests p/q:other"
-        Fake.rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "tests"}]}}]
+        Fake.rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "tests", "integration_id": 15368}]}}]
         Fake.runs = [run("tests", app=7, slug="evil")]
         ok, why = self.verdict()
         self.assertFalse(ok); self.assertIn("tests", why)
@@ -560,6 +560,8 @@ class ChecksTest(unittest.TestCase):
         Fake.runs = [run("tests")]
         Fake.rules = []
         self.assertIn("do not require", self.verdict()[1])
+        Fake.rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "tests"}]}}]
+        self.assertIn("do not require", self.verdict()[1])  # no integration_id: any app could satisfy the rule
         Fake.rules = None
         self.assertIn("could not be read", self.verdict()[1])
         Fake.rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "tests", "integration_id": 15368}]}}]

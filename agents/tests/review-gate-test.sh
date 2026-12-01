@@ -319,6 +319,12 @@ cls_a classa-ok "$RUN_OK"; echo '{"verdict": "approve", "findings": [], "checked
 check "class A, a successful Actions check -> APPROVE" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = APPROVE ]'
 cls_a classa-zero '{"check_runs": []}'; publish comment
 check "class A, no check at all -> COMMENT, reason logged" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ]'
+# REVIEW_REQUIRED_CHECKS of review.env reaches the gate: the required context must be a GitHub Actions run (and the rules must
+# require it: here the rules cannot be read, so even a good run is no approval)
+printf '%s\n' 'REVIEW_REQUIRED_CHECKS="Majowka/demo:kustomize"' >> "$AGENT_CONFIG_DIR/review.env"
+cls_a classa-req "$RUN_OK"; echo '{"verdict": "approve", "findings": [], "checked": ["docs/archive/a.md"], "advice": {"opinion": "raczej tak", "reason": "small"}}' > "$w/out/review.json"; publish comment
+check "class A, required context missing (only another check succeeded) -> COMMENT, reason names it" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ] && grep -q "required check(s) without a successful GitHub Actions run: kustomize" "$FIX/out.log"'
+sed -i '/^REVIEW_REQUIRED_CHECKS=/d' "$AGENT_CONFIG_DIR/review.env"
 sed -i '/^REVIEW_APPROVE_REPOS="Majowka\/demo"$/d' "$AGENT_CONFIG_DIR/review.env"
 
 sed -i 's/^REVIEW_ADVICE_REPOS=.*/REVIEW_ADVICE_REPOS=""/' "$AGENT_CONFIG_DIR/review.env"
