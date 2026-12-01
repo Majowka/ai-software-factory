@@ -288,6 +288,11 @@ data:
     set -uo pipefail
     task="$(printf '%s' "$1" | tr '[:lower:]-' '[:upper:]_')"; limit="$2"; log="$3"; prompt="$4"
     t0="$(date +%s)"; ran=(); fallback=""
+    # Project configuration of the checkout (settings and hooks of Claude Code, MCP servers, OpenCode project config and
+    # plugins) is never loaded by an engine: the checkout may be a pull request branch written by anyone with write access,
+    # and the engines run with the factory's secrets. On by default for every task; only AGENT_ISOLATED=0 turns it off
+    # (an empty or any other value keeps it on). $iso is "1" or empty, used as ${iso:+...}.
+    case "${AGENT_ISOLATED-1}" in 0) iso="" ;; *) iso=1 ;; esac
     set -a; source /config/routing.env; set +a
     bug=""
     if [ -f /config/regression-test.sh ]; then source /config/regression-test.sh; is_bug && bug=1; fi
@@ -409,7 +414,7 @@ data:
     usage_opencode() {
       local db="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db" row
       [ -f "$db" ] || return 0
-      row="$(opencode db "select coalesce(sum(json_extract(data,'\$.tokens.input')),0) as i, coalesce(sum(json_extract(data,'\$.tokens.output')),0) as o,
+      row="$(cd / && env OPENCODE_CONFIG=/config/opencode.json ${iso:+OPENCODE_DISABLE_PROJECT_CONFIG=true} opencode db "select coalesce(sum(json_extract(data,'\$.tokens.input')),0) as i, coalesce(sum(json_extract(data,'\$.tokens.output')),0) as o,
         coalesce(sum(json_extract(data,'\$.tokens.reasoning')),0) as r, coalesce(sum(json_extract(data,'\$.tokens.cache.read')),0) as cr,
         coalesce(sum(json_extract(data,'\$.tokens.cache.write')),0) as cw, coalesce(sum(json_extract(data,'\$.cost')),0) as usd
         from message where json_extract(data,'\$.role') = 'assistant' and time_created >= ${1}" --format json 2>/dev/null \
@@ -531,7 +536,7 @@ data:
         out="$(mktemp)"
         engine_cleanup
         stall_guard_start
-        env OPENCODE_CONFIG=/config/opencode.json ${AGENT_ISOLATED:+OPENCODE_DISABLE_PROJECT_CONFIG=true} \
+        env OPENCODE_CONFIG=/config/opencode.json ${iso:+OPENCODE_DISABLE_PROJECT_CONFIG=true} \
           "${engine_session[@]}" timeout "$left" opencode run ${model:+-m "$model"} ${variant:+--variant "$variant"} \
           "$prompt" 2>&1 | tee -a "$log" "$out"
         rc=${PIPESTATUS[0]}
@@ -613,11 +618,11 @@ data:
       stall_guard_start
       # JSON result (answer, usage, cost); the answer goes to the log and $out as the text format did. No result
       # (timeout, crash): whatever the engine printed.
-      # AGENT_ISOLATED=1 (review of a pull request): settings of the user level only (not those of the project directory)
+      # Isolated (the default, see $iso): settings of the user level only (not those of the project directory)
       # and only the MCP servers of --mcp-config (none)
       "${engine_session[@]}" \
         timeout "$(run_seconds)" claude -p "$prompt" --model "$model" --settings /config/claude-settings.json \
-        ${AGENT_ISOLATED:+--setting-sources user --strict-mcp-config} --output-format json > "$raw" 2> "$err"
+        ${iso:+--setting-sources user --strict-mcp-config} --output-format json > "$raw" 2> "$err"
       rc=$?
       stall_guard_stop
       engine_cleanup

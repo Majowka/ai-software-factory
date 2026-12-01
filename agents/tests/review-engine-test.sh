@@ -62,16 +62,23 @@ ok "unknown fixed engine fails"
 stub opencode 'echo "OPENCODE_DISABLE_PROJECT_CONFIG=${OPENCODE_DISABLE_PROJECT_CONFIG:-unset} OPENCODE_CONFIG=${OPENCODE_CONFIG}" >> "'$w'/opencode-env"; head -c 600 /dev/zero | tr "\0" x'
 stub claude 'echo "$*" >> "'$w'/claude-args"; echo "{\"type\":\"result\",\"result\":\"ok\"}"'
 : > "$w/opencode-env"; : > "$w/claude-args"
-run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1 AGENT_ISOLATED=1
-grep -q "OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_CONFIG=$w/config/opencode.json" "$w/opencode-env" || fail "opencode isolated: $(cat "$w/opencode-env")"
-run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1
-grep -q "OPENCODE_DISABLE_PROJECT_CONFIG=unset" "$w/opencode-env" || fail "opencode not isolated sets the variable"
-ok "opencode: project config disabled only when isolated"
-run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 AGENT_ISOLATED=1 CLAUDE_CODE_OAUTH_TOKEN=t
-grep -q -- "--setting-sources user --strict-mcp-config" "$w/claude-args" || fail "claude isolated: $(cat "$w/claude-args")"
-: > "$w/claude-args"; run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
-grep -q -- "--setting-sources" "$w/claude-args" && fail "claude not isolated got the flags"
-ok "claude: --setting-sources user and --strict-mcp-config only when isolated"
+# Isolation is the default for every task; only AGENT_ISOLATED=0 turns it off (empty or any other value keeps it on)
+iso_oc() { grep -q "OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_CONFIG=$w/config/opencode.json" "$w/opencode-env"; }
+for v in unset 1 ""; do
+  : > "$w/opencode-env"; : > "$w/claude-args"
+  if [ "$v" = unset ]; then run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1; else run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1 AGENT_ISOLATED="$v"; fi
+  iso_oc || fail "opencode AGENT_ISOLATED=${v}: not isolated: $(cat "$w/opencode-env")"
+  if [ "$v" = unset ]; then run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
+  else run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t AGENT_ISOLATED="$v"; fi
+  grep -q -- "--setting-sources user --strict-mcp-config" "$w/claude-args" || fail "claude AGENT_ISOLATED=${v}: $(cat "$w/claude-args")"
+done
+ok "both engines are isolated by default (variable unset, 1 or empty)"
+: > "$w/opencode-env"; : > "$w/claude-args"
+run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1 AGENT_ISOLATED=0
+grep -q "OPENCODE_DISABLE_PROJECT_CONFIG=unset" "$w/opencode-env" || fail "opencode AGENT_ISOLATED=0 must not set the variable: $(cat "$w/opencode-env")"
+run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t AGENT_ISOLATED=0
+grep -q -- "--setting-sources" "$w/claude-args" && fail "claude AGENT_ISOLATED=0 got the flags"
+ok "AGENT_ISOLATED=0 is the only opt-out"
 
 # The strip step of prepare removes agent configuration at any depth, and nothing else
 python3 - "$repo_root/tekton/pipeline-pr-review-agent.yaml" > "$w/strip.sh" <<'PY'
@@ -115,7 +122,7 @@ rev = tasks["review"]["taskSpec"]["steps"][0]
 env = {e["name"]: e.get("value") for e in rev["env"]}
 assert env["AGENT_NO_FALLBACK"] == "1" and env["AGENT_ENGINE_FIXED"] == "$(params.engine)"
 assert not any(e["name"].startswith("GITHUB_APP") for e in rev["env"]), "the review step must not hold the App key"
-assert env["AGENT_ISOLATED"] == "1"
+assert env["AGENT_ISOLATED"] == "1"  # explicit in the review; it is also the default of agent-run.sh
 spec_ws = {w["name"]: w for w in tasks["review"]["taskSpec"]["workspaces"]}
 assert spec_ws["repo"]["readOnly"] is True and spec_ws["repo"]["mountPath"] == "/workspace/repo", "checkout must be read-only"
 bind = {w["name"]: w for w in tasks["review"]["workspaces"]}

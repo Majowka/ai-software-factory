@@ -353,6 +353,14 @@ Which engine and model handle which task is set in `routing.env` (section 6.1). 
 usage limits (OpenCode Go: a 5-hour, a weekly and a monthly allowance; Claude: the limits of your plan).
 Code and issue text are sent to the provider of the engine that runs the task.
 
+Project configuration of the checkout is never loaded by an engine, in any task (`agent-run.sh`, `AGENT_ISOLATED`, on by
+default; only `AGENT_ISOLATED=0` turns it off): Claude Code runs with `--setting-sources user --strict-mcp-config`
+(no project settings or hooks, no `.mcp.json`, no project skills) and OpenCode with `OPENCODE_DISABLE_PROJECT_CONFIG=true`
+(no `opencode.json`, `.opencode`). The checkout may be a pull request branch written by anyone with write access, and the
+engines run with the factory's secrets. Skills and settings of the user level (`~/.claude`, `~/.config/opencode`, from the
+agent image and `fetch-skills`) are still read. `AGENTS.md` is read by the agent as a file; Claude Code's own loading of a
+project `CLAUDE.md` follows `--setting-sources`, so put instructions that matter in `AGENTS.md`.
+
 ## 6. Tekton: pipelines, triggers and the listener
 
 ### 6.1 Agent configuration (ConfigMap)
