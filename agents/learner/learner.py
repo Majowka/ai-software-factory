@@ -289,18 +289,13 @@ def main(env=os.environ, now=None):
     repo = env["REPORT_REPO"]
     token = subprocess.run(env["GH_TOKEN_CMD"], shell=True, check=True, capture_output=True, text=True).stdout.strip()
     title, body = report.split("\n", 1)
-    # Register first, create after: a crash between the two leaves an entry for an issue that does not exist (harmless)
-    # and never an issue the next run would count.
-    nxt = gh("GET", f"/repos/{repo}/issues?per_page=1&state=all", token)
-    guess = (nxt[0]["number"] + 1) if nxt else 1
-    item = {"repo": repo, "kind": "issue", "number": guess}
+    # Create first, register the number it really got (a guessed number went wrong: infrastructure#2192 was a pull request of
+    # somebody else that took the number in between). The issue starts no run, and the next job is a week away, so the
+    # registry only has to be right by then; a failed write is reported and fails the job.
+    issue = gh("POST", f"/repos/{repo}/issues", token, {"title": title, "body": body, "labels": [REPORT_LABEL]})  # no project, no ai:* label
+    item = {"repo": repo, "kind": "issue", "number": issue.get("number")}
     k8s("PATCH", f"/api/v1/namespaces/{ns}/configmaps/run-learner-registry",
         {"data": {"items": json.dumps((registry + [item])[-200:])}}, "application/merge-patch+json")
-    issue = gh("POST", f"/repos/{repo}/issues", token, {"title": title, "body": body, "labels": [REPORT_LABEL]})  # no project, no ai:* label
-    if issue.get("number") != guess:
-        k8s("PATCH", f"/api/v1/namespaces/{ns}/configmaps/run-learner-registry",
-            {"data": {"items": json.dumps((registry + [item, {**item, "number": issue.get("number")}])[-200:])}},
-            "application/merge-patch+json")
     print(f"issue {repo}#{issue.get('number')}", file=sys.stderr)
     return 0
 
