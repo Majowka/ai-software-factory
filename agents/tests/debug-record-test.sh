@@ -106,4 +106,26 @@ grep -q '"next":"kept"' "$w/pem.out" || fail "the line after a one-line key was 
 printf 'x\n-----BEGIN PRIVATE KEY-----\nBBBBBBBBBBBBBBBBBBBB\ncut here, no END\n' | debug_scrub_patterns > "$w/pem.out"
 grep -q BBBBBBBBBB "$w/pem.out" && fail "unterminated key left: $(cat "$w/pem.out")"
 ok "private keys: several lines, one jsonl line (next line kept), no END line"
+
+# --- the run uid reaches the upload step: $(context.pipelineRun.uid) exists only in a Pipeline, never inside a Task --------------------
+python3 - "$repo_root" <<'PY'
+import glob, sys, yaml
+root = sys.argv[1]
+task = open(root + "/tekton/task-record-run.yaml").read()
+assert "context.pipelineRun" not in task.replace("# ", "").split("steps:")[1], "a Task step uses a Pipeline variable"
+d = yaml.safe_load(task)
+assert any(p["name"] == "run-uid" for p in d["spec"]["params"]), "record-run has no param run-uid"
+env = {e["name"]: e for s in d["spec"]["steps"] for e in s.get("env", [])}
+assert env["RUN_UID"]["value"] == "$(params.run-uid)", env["RUN_UID"]
+n = 0
+for f in glob.glob(root + "/tekton/pipeline-*.yaml"):
+    p = yaml.safe_load(open(f))
+    rr = [t for t in p["spec"].get("finally", []) + p["spec"]["tasks"] if t["name"] == "record-run"]
+    assert len(rr) == 1, f
+    ps = {x["name"]: x["value"] for x in rr[0].get("params", [])}
+    assert ps.get("run-uid") == "$(context.pipelineRun.uid)", (f, ps)
+    n += 1
+assert n == 6, n
+PY
+ok "every pipeline hands the run uid to record-run as a param"
 echo "debug record test passed"
