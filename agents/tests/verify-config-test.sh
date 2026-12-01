@@ -114,6 +114,14 @@ check "observe: the agent-config script ran, not the bundle's" 'grep -qx configm
 check "observe: the configuration is logged" 'grep -q "(observe): verify" "$w/step.log"'
 check "observe: no no-auto-merge" '[ ! -e "$w/workspace/out/no-auto-merge" ]'
 
+# 6b. a gate that could not get its environment (infrastructure): the build is green, no fix attempt, no auto-merge, a note
+setup enforce
+script_infra="printf '| Gate | Result |\\n|---|---|\\n| bridge | :construction: infrastructure, not run |\\n' > $w/workspace/out/ci-gates.md; exit 0"
+FC="$(bundle '{"verify": {"script": ".factory/verify.sh"}}' "$script_infra")"
+run_verify
+check "infrastructure gate: no fix attempt" '! grep -q "^fix" "$w/agent-calls"'
+check "infrastructure gate: no-auto-merge and a note" '[ -e "$w/workspace/out/no-auto-merge" ] && grep -q "could not run because of the factory" "$w/workspace/out/verify-note.md"'
+
 # 7. ci-failures.sh: known failures of the bundle (enforce) replace the agent-config key
 python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w" <<'PY2'
 import sys, yaml

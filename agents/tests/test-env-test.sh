@@ -22,17 +22,19 @@ key verify--majowka--mesh-manager.sh > "$w/mm.sh"
 # "installed". go, git, pytest and mvn record their calls.
 cat > "$w/bin/uv" <<EOF2
 #!/usr/bin/env bash
-echo "uv \$*" >> "$w/calls"
+echo "uv \$* UVDIR=\${UV_PYTHON_INSTALL_DIR:-}" >> "$w/calls"
 case "\$1 \$2" in
   "pip install")
+    [ -n "\${UV_FAIL_PIP:-}" ] && { echo "\$UV_FAIL_PIP" >&2; exit 1; }
     case "\${VIRTUAL_ENV:-}" in *bridge) [ "\${UV_FAIL:-}" = bridge ] && exit 1 ;; esac
     mkdir -p "\$VIRTUAL_ENV/lib"; echo "pkg==1" > "\$VIRTUAL_ENV/lib/installed" ;;
   "pip freeze") v="\${@: -1}"; v="\${v%/bin/python}"; cat "\$v/lib/installed" 2>/dev/null ;;
-  venv*) for a; do :; done; mkdir -p "\$a" ;;
+  venv*) [ -n "\${UV_FAIL_VENV:-}" ] && { echo "\$UV_FAIL_VENV" >&2; exit 1; }; for a; do :; done; mkdir -p "\$a" ;;
 esac
 exit 0
 EOF2
-for t in go git pytest mvn; do printf '#!/usr/bin/env bash\necho "%s $*" >> "%s/calls"\nexit 0\n' "$t" "$w" > "$w/bin/$t"; done
+for t in go pytest mvn; do printf '#!/usr/bin/env bash\necho "%s $*" >> "%s/calls"\nexit 0\n' "$t" "$w" > "$w/bin/$t"; done
+printf '#!/usr/bin/env bash\necho "git $*" >> "%s/calls"\nexec /usr/bin/git "$@"\n' "$w" > "$w/bin/git"
 chmod +x "$w/bin/"*
 export PATH="$w/bin:$PATH"
 
@@ -55,6 +57,23 @@ run_mm prepare > "$w/prep2.out" 2>&1
 check "a venv that differs from its install is recreated" "grep -q 'differs from its install' \"$w/home/.cache/verify-gates/prepare-backend.log\" && [ ! -e \"$w/home/.cache/verify-venv/mesh-manager/evil.pth\" ]"
 UV_FAIL=bridge run_mm prepare > "$w/prep3.out" 2>&1; rc=$?
 check "a failing environment: exit 1 and fail in prepare.tsv, the others are done" "[ $rc -eq 1 ] && grep -q '^bridge	fail' \"$w/out/prepare.tsv\" && grep -q '^go	ok' \"$w/out/prepare.tsv\""
+
+# Python 3.11 is downloaded into a directory the step may write to, not the image's /opt/uv/python
+check "bridge: uv downloads Python 3.11 into a writable directory" "grep -q 'venv.* -p 3.11 .*UVDIR=$w/home/.cache/uv-python' \"$w/calls\""
+check "other environments keep the image's Python dir" "! grep -E 'venv.* -p 3.13' \"$w/calls\" | grep -q 'uv-python'"
+
+# Full mode: an environment that cannot be built for reasons of the infrastructure is `infra` (no FAIL, exit 0, a
+# construction row), a broken dependency stays FAIL
+mkdir -p "$r/scripts/ci" "$r/tests/unit"
+printf 'import sys\nsys.exit(0)\n' > "$r/scripts/ci/check-test-shard-coverage.py"
+( cd "$r" && git init -q . && git config user.email t@t && git config user.name t && git add -A && git commit -qm init && echo x >> backend/requirements_ci.txt )
+run_full() { ( cd "$r" && HOME="$w/full-home" VERIFY_OUT="$w/out" VERIFY_GATES=guards VERIFY_MODE=full bash "$w/mm.sh" ); }
+rm -rf "$w/full-home"
+UV_FAIL_VENV="error: Failed to create directory /opt/uv/python: Permission denied (os error 13)" run_full > "$w/full1.out" 2>&1; rc=$?
+check "an environment that cannot be built (permission denied): gate infra, exit 0" "[ $rc -eq 0 ] && grep -q ':construction: infrastructure, not run' \"$w/out/ci-gates.md\" && grep -q 'gate guards: infra' \"$w/full1.out\" && ! grep -q ':x:' \"$w/out/ci-gates.md\""
+rm -rf "$w/full-home"
+UV_FAIL_PIP="error: No solution found when resolving dependencies: foo conflicts with bar" run_full > "$w/full2.out" 2>&1; rc=$?
+check "a dependency conflict is the change's: gate FAIL, exit 1" "[ $rc -eq 1 ] && grep -q ':x: fail' \"$w/out/ci-gates.md\""
 
 # ---- test-env.sh
 mkdir -p "$w/c" "$w/ws/out" "$w/ws/repo" "$w/ws/factory"
@@ -119,19 +138,26 @@ rm -f "$w/c/verify--majowka--demo.sh"; touch "$w/ws/repo/pom.xml"
 : > "$w/calls"; out="$(te)"
 check "pom.xml without a script: Maven dependencies, ready" "grep -q 'started): ready' <<<\"\$out\" && grep -q 'dependency:resolve' \"$w/calls\""
 rm -f "$w/ws/repo/pom.xml"; out="$(te)"; check "no script, no pom.xml: nothing" "[ -z \"\$out\" ]"
-# The pipeline step calls it fail-open, after the plan's early exit and before the engine
-python3 - "$repo_root/tekton/pipeline-issue-agent.yaml" <<'PY' && ok_step=1 || ok_step=0
+# Every pipeline with an implement / fix step calls it fail-open, after the plan's early exit and before the engine
+python3 - "$repo_root/tekton" <<'PY' && ok_step=1 || ok_step=0
 import sys, yaml
-d = yaml.safe_load(open(sys.argv[1]))
-t = [x for x in d["spec"]["tasks"] if x["name"] == "implement-and-create-pr"][0]["taskSpec"]
-step = [x for x in t["steps"] if x["name"] == "agent"][0]
-sc = step["script"]
-assert sc.index("/workspace/skip") < sc.index("test-env.sh") < sc.index("agent-run.sh implement")
-assert '|| TEST_ENV_BLOCK=""' in sc
-env = {e["name"]: e.get("value") for e in step["env"]}
-assert env["VERIFY_COMMAND"] == "$(params.verify-command)" and env["REPO_FULL_NAME"] == "$(params.repo-full-name)" and env["GOMEMLIMIT"]
-assert step["computeResources"]["limits"]["memory"] == "3Gi"
-assert any(p["name"] == "verify-command" for p in t["params"])
+for f, task, run in (("pipeline-issue-agent", "implement-and-create-pr", "agent-run.sh implement"),
+                     ("pipeline-issue-comment-agent", "handle-issue-comment", "agent-run.sh implement"),
+                     ("pipeline-pr-comment-agent", "handle-pr-comment", 'agent-run.sh "$TASK"')):
+    d = yaml.safe_load(open("%s/%s.yaml" % (sys.argv[1], f)))
+    t = [x for x in d["spec"]["tasks"] if x["name"] == task][0]
+    spec = t["taskSpec"]
+    step = [x for x in spec["steps"] if x["name"] == "agent"][0]
+    sc = step["script"]
+    assert sc.index("test-env.sh") < sc.index(run), f
+    assert '|| TEST_ENV_BLOCK=""' in sc, f
+    env = {e["name"]: e.get("value") for e in step["env"]}
+    assert env["VERIFY_COMMAND"] == "$(params.verify-command)" and env["REPO_FULL_NAME"] == "$(params.repo-full-name)" and env["GOMEMLIMIT"], f
+    assert step["computeResources"]["limits"]["memory"] == "3Gi", f
+    assert any(p["name"] == "verify-command" for p in spec["params"]), f
+    assert any(p["name"] == "verify-command" for p in t["params"]), f
+    if f == "pipeline-issue-agent":
+        assert sc.index("/workspace/skip") < sc.index("test-env.sh")
 PY
-check "pipeline-issue-agent: step order, fail-open, env, 3Gi, verify-command passed" "[ $ok_step -eq 1 ]"
+check "the pipelines with an implement step: order, fail-open, env, 3Gi, verify-command passed" "[ $ok_step -eq 1 ]"
 [ "$fails" -eq 0 ] && echo "all tests passed" || { echo "$fails check(s) failed"; exit 1; }
