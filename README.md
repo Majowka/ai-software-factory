@@ -356,7 +356,8 @@ Code and issue text are sent to the provider of the engine that runs the task.
 Project configuration of the checkout is never loaded by an engine, in any task (`agent-run.sh`, `AGENT_ISOLATED`, on by
 default; only `AGENT_ISOLATED=0` turns it off): Claude Code runs with `--setting-sources user --strict-mcp-config`
 (no project settings or hooks, no `.mcp.json`, no project skills) and OpenCode with `OPENCODE_DISABLE_PROJECT_CONFIG=true`
-(no `opencode.json`, `.opencode`). The checkout may be a pull request branch written by anyone with write access, and the
+(no `opencode.json`, `.opencode`) plus `OPENCODE_DISABLE_EXTERNAL_SKILLS=true` (OpenCode scans `.claude/skills` and `.agents/skills` of the
+checkout even without project config; `skills.paths` in `opencode.json` lists the user-level skills again). The checkout may be a pull request branch written by anyone with write access, and the
 engines run with the factory's secrets. Skills and settings of the user level (`~/.claude`, `~/.config/opencode`, from the
 agent image and `fetch-skills`) are still read. `CLAUDE.md` and `AGENTS.md` of the repository root are not taken from the
 branch the agent works on: `agent-run.sh` puts their text from the default branch (`origin/HEAD` of the clone) in front of the

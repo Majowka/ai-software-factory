@@ -59,11 +59,11 @@ run AGENT_ENGINE_FIXED=gemini AGENT_NO_FALLBACK=1
 ok "unknown fixed engine fails"
 
 # --- isolation: AGENT_ISOLATED=1 keeps project configuration out of the engines ---
-stub opencode 'echo "OPENCODE_DISABLE_PROJECT_CONFIG=${OPENCODE_DISABLE_PROJECT_CONFIG:-unset} OPENCODE_CONFIG=${OPENCODE_CONFIG}" >> "'$w'/opencode-env"; head -c 600 /dev/zero | tr "\0" x'
+stub opencode 'echo "OPENCODE_DISABLE_PROJECT_CONFIG=${OPENCODE_DISABLE_PROJECT_CONFIG:-unset} OPENCODE_DISABLE_EXTERNAL_SKILLS=${OPENCODE_DISABLE_EXTERNAL_SKILLS:-unset} OPENCODE_CONFIG=${OPENCODE_CONFIG}" >> "'$w'/opencode-env"; head -c 600 /dev/zero | tr "\0" x'
 stub claude 'echo "$*" >> "'$w'/claude-args"; echo "{\"type\":\"result\",\"result\":\"ok\"}"'
 : > "$w/opencode-env"; : > "$w/claude-args"
 # Isolation is the default for every task; only AGENT_ISOLATED=0 turns it off (empty or any other value keeps it on)
-iso_oc() { grep -q "OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_CONFIG=$w/config/opencode.json" "$w/opencode-env"; }
+iso_oc() { grep -q "OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true OPENCODE_CONFIG=$w/config/opencode.json" "$w/opencode-env"; }
 for v in unset 1 ""; do
   : > "$w/opencode-env"; : > "$w/claude-args"
   if [ "$v" = unset ]; then run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1; else run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1 AGENT_ISOLATED="$v"; fi
@@ -75,10 +75,19 @@ done
 ok "both engines are isolated by default (variable unset, 1 or empty)"
 : > "$w/opencode-env"; : > "$w/claude-args"
 run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1 AGENT_ISOLATED=0
-grep -q "OPENCODE_DISABLE_PROJECT_CONFIG=unset" "$w/opencode-env" || fail "opencode AGENT_ISOLATED=0 must not set the variable: $(cat "$w/opencode-env")"
+grep -q "OPENCODE_DISABLE_PROJECT_CONFIG=unset OPENCODE_DISABLE_EXTERNAL_SKILLS=unset" "$w/opencode-env" || fail "opencode AGENT_ISOLATED=0 must not set the variable: $(cat "$w/opencode-env")"
 run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t AGENT_ISOLATED=0
 grep -q -- "--setting-sources" "$w/claude-args" && fail "claude AGENT_ISOLATED=0 got the flags"
 ok "AGENT_ISOLATED=0 is the only opt-out"
+# OpenCode scans .claude/skills and .agents/skills of the checkout even with the project config disabled (checked with opencode 1.19:
+# `opencode debug skill`); only OPENCODE_DISABLE_EXTERNAL_SKILLS stops it, and it also drops the skills of the home, which the
+# factory's config lists again as skills.paths
+python3 - "$repo_root/agents/configmap-agent-config.yaml" <<'PY' || fail "opencode.json skills.paths"
+import sys, yaml, json
+c = json.loads(yaml.safe_load(open(sys.argv[1]))["data"]["opencode.json"])
+assert c["skills"]["paths"] == ["~/.claude/skills", "~/.config/opencode/skills"], c.get("skills")
+PY
+ok "isolated OpenCode: external skill scan off, the user-level skills listed in opencode.json"
 
 # --- CLAUDE.md and AGENTS.md come from the default branch, not from the pull request branch ---
 stub opencode 'echo "$*" >> "'$w'/opencode-args"; head -c 600 /dev/zero | tr "\0" x'

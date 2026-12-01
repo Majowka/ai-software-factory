@@ -441,7 +441,7 @@ data:
     usage_opencode() {
       local db="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db" row
       [ -f "$db" ] || return 0
-      row="$(cd / && env OPENCODE_CONFIG=/config/opencode.json ${iso:+OPENCODE_DISABLE_PROJECT_CONFIG=true} opencode db "select coalesce(sum(json_extract(data,'\$.tokens.input')),0) as i, coalesce(sum(json_extract(data,'\$.tokens.output')),0) as o,
+      row="$(cd / && env OPENCODE_CONFIG=/config/opencode.json ${iso:+OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true} opencode db "select coalesce(sum(json_extract(data,'\$.tokens.input')),0) as i, coalesce(sum(json_extract(data,'\$.tokens.output')),0) as o,
         coalesce(sum(json_extract(data,'\$.tokens.reasoning')),0) as r, coalesce(sum(json_extract(data,'\$.tokens.cache.read')),0) as cr,
         coalesce(sum(json_extract(data,'\$.tokens.cache.write')),0) as cw, coalesce(sum(json_extract(data,'\$.cost')),0) as usd
         from message where json_extract(data,'\$.role') = 'assistant' and time_created >= ${1}" --format json 2>/dev/null \
@@ -563,7 +563,7 @@ data:
         out="$(mktemp)"
         engine_cleanup
         stall_guard_start
-        env OPENCODE_CONFIG=/config/opencode.json ${iso:+OPENCODE_DISABLE_PROJECT_CONFIG=true} \
+        env OPENCODE_CONFIG=/config/opencode.json ${iso:+OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true} \
           "${engine_session[@]}" timeout "$left" opencode run ${model:+-m "$model"} ${variant:+--variant "$variant"} \
           "$prompt" 2>&1 | tee -a "$log" "$out"
         rc=${PIPESTATUS[0]}
@@ -1015,10 +1015,16 @@ data:
       if [ -d "$src/skills" ]; then cp -R "$src/skills/." "$HOME/.claude/skills/"; fi
     fi
   # OpenCode permissions for every agent task: no commit, no push, no gh, no web. The model comes from routing.env.
+  # skills.paths: an isolated run (OPENCODE_DISABLE_EXTERNAL_SKILLS=true) does not scan .claude/skills and .agents/skills, of
+  # the checkout (OPENCODE_DISABLE_PROJECT_CONFIG does not stop that scan: checked with opencode 1.19) and of the home; the
+  # factory's own skills at the user level are listed here instead.
   opencode.json: |
     {
       "$schema": "https://opencode.ai/config.json",
       "model": "opencode-go/deepseek-v4.1-flash",
+      "skills": {
+        "paths": ["~/.claude/skills", "~/.config/opencode/skills"]
+      },
       "permission": {
         "edit": "allow",
         "skill": "allow",
