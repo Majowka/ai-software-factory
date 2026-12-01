@@ -2720,8 +2720,51 @@ data:
       e="$(awk '$1 == "implement" { e = $2 } END { print e }' "${1:-${REVIEW_GATE_OUT:-/workspace/out}/engines.txt}" 2>/dev/null || true)"
       printf '%s' "${e:-opencode}"
     }
+    # review_request <PR number> <head sha>: sends the event factory_review (pr-review-agent, mode auto) for that head
+    # commit, with the reviewer on the other engine than the implementation. Sets rev and impl for the caller (dynamic
+    # scope); needs AUTO_REVIEW_ENGINE_FOR_* from review.env and REPO_FULL_NAME. Exit 0 = the listener took the event.
+    review_request() {
+      local number="$1" head="$2" var payload
+      impl="$(review_impl_engine)"
+      var="AUTO_REVIEW_ENGINE_FOR_$(printf '%s' "$impl" | tr '[:lower:]-' '[:upper:]_')"
+      rev="${!var:-}"
+      [ -n "$rev" ] || rev="$([ "$impl" = claude ] && echo opencode || echo claude)"
+      payload="$(jq -cn --arg repo "$REPO_FULL_NAME" --arg n "$number" --arg head "$head" --arg impl "$impl" --arg rev "$rev" \
+        '{repository: {full_name: $repo, clone_url: "https://github.com/\($repo).git"},
+          pull_request: {number: ($n | tonumber), head_sha: $head, head_short: $head[0:12]},
+          implement_engine: $impl, review_engine: $rev}')"
+      # shellcheck disable=SC1091
+      [ -n "$head" ] && [ -n "$payload" ] && . "${AGENT_CONFIG_DIR:-/config}/factory-event.sh" && factory_event factory_review "$payload"
+    }
+    # rereview_after_push <PR URL> <pushed head sha>: pr-comment-agent (and its ci-fix and fix rounds) pushed to an existing
+    # pull request, so the earlier review is for an old commit. Asks for the independent review of the NEW head (the same
+    # event as auto_merge_gate; the dispatcher keeps one run per PR and commit, the review limits and the Lease). Whether
+    # auto-merge turns on is decided by that review, as for a new pull request. Skips: AUTO_REVIEW=0, and a pull request
+    # whose factory configuration holds auto-merge off (the publish step already said so). Appends a line to summary.md.
+    # Never fails. Needs GH_TOKEN, REPO_FULL_NAME and FACTORY_WEBHOOK_SECRET.
+    rereview_after_push() {
+      local pr_url="$1" head="$2" number note rev impl
+      local AUTO_REVIEW=1 AUTO_REVIEW_ENGINE_FOR_OPENCODE=claude AUTO_REVIEW_ENGINE_FOR_CLAUDE=opencode
+      # shellcheck disable=SC1091
+      [ -f "${AGENT_CONFIG_DIR:-/config}/review.env" ] && . "${AGENT_CONFIG_DIR:-/config}/review.env"
+      number="${pr_url##*/}"
+      [ "$AUTO_REVIEW" = 1 ] || { echo "no independent review of the new head: AUTO_REVIEW is not 1"; return 0; }
+      local fp_rc=0
+      ( . "${AGENT_CONFIG_DIR:-/config}/factory-protected.sh" && factory_hold "$REPO_FULL_NAME" "$number" ) >/dev/null 2>&1 || fp_rc=$?
+      if [ "$fp_rc" != 1 ]; then echo "no independent review of the new head (factory configuration holds, rc ${fp_rc})"; return 0; fi
+      [[ "$head" =~ ^[0-9a-f]{40}$ ]] || head="$(gh pr view "$pr_url" --json headRefOid -q .headRefOid 2>/dev/null || true)"
+      if review_request "$number" "$head"; then
+        echo "independent review of the new head ${head:0:12} requested (reviewer ${rev}, implementation ${impl})"
+        note="**Independent review** of the new head \`${head:0:7}\` is requested from **${rev}**; the earlier review was for an older commit."
+      else
+        echo "the independent review of the new head could not be requested"
+        note="**No independent review of the new head** \`${head:0:7}\`: it could not be started. Comment \`@ai review\` on the pull request."
+      fi
+      [ -d "${REVIEW_GATE_OUT:-/workspace/out}" ] && printf '\n%s\n' "$note" >> "${REVIEW_GATE_OUT:-/workspace/out}/summary.md" 2>/dev/null || true
+      return 0
+    }
     auto_merge_gate() {
-      local pr_url="$1" number head impl rev var payload note
+      local pr_url="$1" number head impl rev note
       local AUTO_REVIEW=1 AUTO_REVIEW_ENGINE_FOR_OPENCODE=claude AUTO_REVIEW_ENGINE_FOR_CLAUDE=opencode
       # shellcheck disable=SC1091
       [ -f "${AGENT_CONFIG_DIR:-/config}/review.env" ] && . "${AGENT_CONFIG_DIR:-/config}/review.env"
@@ -2757,16 +2800,7 @@ data:
         return 0
       fi
       head="$(gh pr view "$pr_url" --json headRefOid -q .headRefOid 2>/dev/null || true)"
-      impl="$(review_impl_engine)"
-      var="AUTO_REVIEW_ENGINE_FOR_$(printf '%s' "$impl" | tr '[:lower:]-' '[:upper:]_')"
-      rev="${!var:-}"
-      [ -n "$rev" ] || rev="$([ "$impl" = claude ] && echo opencode || echo claude)"
-      payload="$(jq -cn --arg repo "$REPO_FULL_NAME" --arg n "$number" --arg head "$head" --arg impl "$impl" --arg rev "$rev" \
-        '{repository: {full_name: $repo, clone_url: "https://github.com/\($repo).git"},
-          pull_request: {number: ($n | tonumber), head_sha: $head, head_short: $head[0:12]},
-          implement_engine: $impl, review_engine: $rev}')"
-      # shellcheck disable=SC1091
-      if [ -n "$head" ] && [ -n "$payload" ] && . "${AGENT_CONFIG_DIR:-/config}/factory-event.sh" && factory_event factory_review "$payload"; then
+      if review_request "$number" "$head"; then
         echo "auto-merge waits for the independent review (reviewer ${rev}, implementation ${impl})"
         note="**Auto-merge** waits for an independent review of the pull request by **${rev}** (the code was written by ${impl}). It is turned on only when that review finds no blocker."
       else

@@ -400,6 +400,35 @@ new_fix gate-factory-error
 ( export GH_FAIL_PATH=pulls/7/files; source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
 check "gate, file list unreadable: fail-closed" '[ ! -f "$FIX/event-factory_review.json" ] && ! grep -q "pr merge" "$FIX/calls.log"'
 
+# --- rereview_after_push: pr-comment-agent pushed to an existing PR, the new head gets its own review ---
+NEW_HEAD=fedcba9876543210fedcba9876543210fedcba98
+printf 'implement claude sonnet\n' > "$REVIEW_GATE_OUT/engines.txt"; : > "$REVIEW_GATE_OUT/summary.md"
+new_fix rereview
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; rereview_after_push https://github.com/Majowka/demo/pull/7 "$NEW_HEAD" ) > "$FIX/out.log" 2>&1
+check "rereview: event for the pushed head, not the old one" '[ "$(jq -r ".pull_request | \"\(.number) \(.head_sha) \(.head_short)\"" "$FIX/event-factory_review.json")" = "7 $NEW_HEAD fedcba987654" ]'
+check "rereview: reviewer is the other engine than the one that pushed" '[ "$(jq -r .review_engine "$FIX/event-factory_review.json")" = opencode ] && [ "$(jq -r .implement_engine "$FIX/event-factory_review.json")" = claude ]'
+check "rereview: event is signed, auto-merge untouched, reply says so" '[ -s "$FIX/event-factory_review.sig" ] && ! grep -q "pr merge" "$FIX/calls.log" && grep -q "Independent review\*\* of the new head" "$REVIEW_GATE_OUT/summary.md"'
+
+new_fix rereview-nohead
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; rereview_after_push https://github.com/Majowka/demo/pull/7 "" ) > "$FIX/out.log" 2>&1
+check "rereview: no head given -> head read from the PR" '[ "$(jq -r .pull_request.head_sha "$FIX/event-factory_review.json")" = "$HEAD_SHA" ]'
+
+new_fix rereview-off
+sed -i 's/^AUTO_REVIEW=1/AUTO_REVIEW=0/' "$AGENT_CONFIG_DIR/review.env"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; rereview_after_push https://github.com/Majowka/demo/pull/7 "$NEW_HEAD" ) > "$FIX/out.log" 2>&1
+check "rereview: AUTO_REVIEW=0 -> no event" '[ ! -f "$FIX/event-factory_review.json" ]'
+sed -i 's/^AUTO_REVIEW=0/AUTO_REVIEW=1/' "$AGENT_CONFIG_DIR/review.env"
+
+new_fix rereview-factory
+echo '[{"filename": ".factory/factory.yaml"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; rereview_after_push https://github.com/Majowka/demo/pull/7 "$NEW_HEAD" ) > "$FIX/out.log" 2>&1
+check "rereview: .factory/ changed -> no event (a person reviews)" '[ ! -f "$FIX/event-factory_review.json" ]'
+
+new_fix rereview-nosecret
+: > "$REVIEW_GATE_OUT/summary.md"
+( unset FACTORY_WEBHOOK_SECRET; source "$AGENT_CONFIG_DIR/review-gate.sh"; set -euo pipefail; rereview_after_push https://github.com/Majowka/demo/pull/7 "$NEW_HEAD"; echo survived ) > "$FIX/out.log" 2>&1
+check "rereview: no secret -> step goes on, reply asks for @ai review" 'grep -q survived "$FIX/out.log" && grep -q "No independent review of the new head" "$REVIEW_GATE_OUT/summary.md"'
+
 # --- factory_hold: the repository's .factory/factory.yaml in mode enforce (PR C2) ---
 export FACTORY_CONFIG_PY="$repo_root/agents/factory-config/factory_config.py" FACTORY_BUNDLE_DIR="$tmp/bundle"
 fbundle() { python3 - "$repo_root/agents/factory-config" "$FACTORY_BUNDLE_DIR" "$1" <<'PY2'
