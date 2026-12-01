@@ -62,7 +62,7 @@ stranger on a public repository does nothing.
 | **OpenCode** | Open-source coding agent that works with many model providers. Permissions are declared in a config file. |
 | **Claude Code** | Anthropic's coding agent, run non-interactively (`claude -p`) with the same permission rules. |
 | **GitHub App** | Short-lived installation tokens instead of personal access tokens, with fine-grained permissions and its own bot identity. |
-| **OCI artifact for skills** | Skills and subagents are versioned and pulled from the same registry as images, with no extra infrastructure. |
+| **Skills in the agent image** | Skills are versioned with the code and ship in the image that gitops pins by digest, with no extra registry or pull. |
 
 ## Showcase
 
@@ -173,8 +173,8 @@ oc patch tektonconfig config --type merge -p '{"spec":{"pipeline":{"coschedule":
 
 ### 1.3 Local tools
 
-`kubectl` (on OpenShift `oc` works the same), optionally `tkn` and `gh`. `podman` and `oras` are only
-needed if you build your own agent image or publish your own skills artifact (section 4). To create
+`kubectl` (on OpenShift `oc` works the same), optionally `tkn` and `gh`. `podman` is only
+needed if you build your own agent image (section 4). To create
 the Claude Code token you need the `claude` CLI once on your own machine (section 3).
 
 ### 1.4 Namespace
@@ -282,7 +282,7 @@ engine without its secret only fails when a task is actually sent to it.
   so parallel agent runs count against your own Claude usage. For heavy use an API key
   (`ANTHROPIC_API_KEY`) is the alternative. Put a reminder in your calendar before the token expires.
 
-**Private images.** If the agent image or the skills artifact is private, create a pull secret and
+**Private images.** If the agent image is private, create a pull secret and
 attach it to the `pipeline` service account:
 
 ```bash
@@ -321,26 +321,22 @@ Kubernetes. They do nothing by default: the agent pods have no kubeconfig or RBA
 is a separate and security-sensitive step, and `skaffold` also needs a builder (Jib, buildpacks
 or Kaniko) and a registry to push to.
 
-### 4.2 Skills artifact
+### 4.2 Skills
 
-Skills and subagents are distributed as an OCI artifact: one `tar.gz` with `skills/` and
-`agents/` directories in OpenCode format. The `fetch-skills` task pulls it with `oras` and unpacks it
-to `/skills/opencode`. The `prepare` step (`agent-home.sh`) installs it for both engines: everything
-into `~/.config/opencode`, and the skills (the `SKILL.md` format is the same) into `~/.claude/skills`.
-OpenCode subagents (`agents/*.md`) use another format and are only available to OpenCode.
+The factory's own skills are in the repository (`agents/skills/packs/<pack>/<skill>/SKILL.md`) and are copied into the
+agent image (`/opt/factory/skills`), so their version is the image digest that gitops pins and no run pulls them from
+outside. The `prepare` step (`agent-home.sh`) installs the pack `core` for both engines: into `~/.claude/skills` and
+`~/.config/opencode/skills` (the `SKILL.md` format is the same). `triage-agent` installs none (`agent-home.sh --none`).
+The pipelines `pr-review-agent` and `requirements-agent` copy their one skill from a ConfigMap (`code-review-skill`,
+`requirements-skill`).
 
-By default the pipelines load **no** skills: the `skills-artifact` parameter is empty. An artifact is
-built for one stack (the former default held Java/Spring Boot skills), and the factory serves repositories
-in any language, so a shared default put skills for the wrong language into the runs of other repositories.
-
-**Only if you want skills**, publish them as an artifact and set the `skills-artifact`
-parameter of the pipelines to it (it applies to every repository the pipeline serves, so use skills
-that fit all of them):
-
-```bash
-tar -czf skills.tar.gz skills agents
-oras push quay.io/<org>/<skills-repo>:<version> skills.tar.gz
-```
+Today `core` holds `review-triage` (how to triage review remarks, and the format of the plan's `Not doing` section and
+of the reply). A repository gets no skills of another language or stack: there is no shared artifact any more (the
+former default, a Java/Spring Boot artifact, put those skills into the runs of every repository). The `fetch-skills`
+task only binds the `skills` volume to a node. A change under `agents/skills/**` builds a new image (`agent-image`
+workflow); gitops must pin the manifests and the image tag together, because `agent-home.sh` only warns when the image
+has no `core`, and the prompt of `pr-comment-agent` expects `review-triage`.
+OpenCode subagents are not provided; the built-in `general` one serves the `task` tool.
 
 ## 5. The AI models
 
@@ -450,7 +446,7 @@ pipeline are shared `Task` resources (`tekton/task-*.yaml`), referenced with `ta
 
 | Task | Used for |
 |---|---|
-| `fetch-skills` | pulls and unpacks the skills artifact |
+| `fetch-skills` | binds the `skills` volume to a node (skills themselves come from the image) |
 | `verify-build` | builds and tests the result, the agent fixes a red build, then reviews and fixes its own change |
 | `report-failure` | comments on the issue or pull request when the run failed |
 
@@ -595,7 +591,7 @@ With hosted models this also caps how much of your subscription limits parallel 
 ### 6.7 What a run does
 
 1. **`print-event`**: prints the key facts of the event to the log.
-2. **`fetch-skills`**: `oras pull` of the skills artifact, then unpack.
+2. **`fetch-skills`**: binds the `skills` volume to a node; pulls nothing.
 3. **`prepare`**: mints a GitHub App installation token, saves the labels of the issue or PR (they can
    choose the engine), fetches the issue or PR conversation, installs the skills for both engines,
    clones the repository and creates the working branch. This is the only step besides `publish` that
@@ -604,7 +600,7 @@ With hosted models this also caps how much of your subscription limits parallel 
    checklist (`- [ ] ...`) to `/workspace/out/plan.md`, and the script posts it as a comment on the issue
    or pull request. Questions are not planned (`issue-agent` always plans, because a new issue is always
    a task). In `pr-comment-agent` review remarks are not taken blindly: both steps load the
-   `review-triage` skill from the skills artifact, each remark is checked against the code and the plan
+   `review-triage` skill from the image, each remark is checked against the code and the plan
    has a `Not doing` section with the reasons for rejected or partly accepted points. The `agent` step
    implements only the checklist and its summary says, point by point, what was and was not done.
 5. **`agent`**: the agent (task `IMPLEMENT`) implements the change, following the plan and the
@@ -1192,7 +1188,7 @@ usually means a wrong secret, and a timeout means GitHub cannot reach the URL.
 |---|---|
 | No `PipelineRun` is created | Webhook deliveries on GitHub; `kubectl logs deployment/el-new-issue -n agents`; the CEL filter. A run that stops at `authorize` shows the author's permission in that task's log. |
 | GitHub shows a timeout for every delivery | The Ingress host is not reachable from the internet: DNS, the published Traefik entry point, TLS. |
-| `fetch-skills` fails | `skills-artifact` reference and registry access; the artifact must contain a `.tar.gz`. |
+| `fetch-skills` fails | the `skills` volume cannot be bound (see the node of the `work` volume); skills come from the image, not from a registry. |
 | Pods fail with `ImagePullBackOff` | The agent image tag exists (only `master` builds push `latest`), and the GHCR package is public or the `pipeline` service account has a pull secret (section 3). |
 | `prepare` fails when minting a token | App ID, installation ID, key format of the `github-app` secret; the app must be installed on the repository. |
 | An agent step ends at once with an authentication error | The secret of the engine the task was routed to (`opencode-go` or `claude-code-oauth`) exists and is valid; the Claude token expires after one year. The first log line names the engine. |
@@ -1224,7 +1220,7 @@ usually means a wrong secret, and a timeout means GitHub cannot reach the URL.
 - Both engines run on subscriptions with usage limits. Many parallel runs can exhaust them; a run that hits
   a limit fails and reports it. The Claude token is personal and expires after one year.
 - Code and issue text are sent to the model provider of each engine.
-- OpenCode subagents from the skills artifact are not translated for Claude Code; skills work in both.
+- No OpenCode subagents are provided (the built-in `general` one serves the `task` tool); skills work in both engines.
 - Comments on pull requests that start with `@ai` are not handled by `issue-comment-agent`
   (the trigger skips pull requests). `@ai review` starts `pr-review-agent` (read-only); any other
   `@ai ...` on a pull request starts `pr-comment-agent`, which pushes to the PR branch. On pull requests

@@ -151,7 +151,7 @@ spec:
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
-              bash /config/agent-home.sh /nonexistent
+              bash /config/agent-home.sh --none
               source /config/triage-spec.sh
 
               GH_TOKEN="$(bash /config/gh-app-token.sh)"

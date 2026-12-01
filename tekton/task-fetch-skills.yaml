@@ -5,51 +5,18 @@ metadata:
   namespace: agents
 spec:
   description: >-
-    Pulls the skills artifact (skills and subagents in OpenCode format) and unpacks it to /skills/opencode.
-    With an empty skills-artifact it pulls nothing and leaves /skills/opencode empty: a run then gets no skills
-    instead of skills for another language or stack. The task still runs, because it binds the `skills` volume
-    to a node (task-load-factory-config.yaml).
-  params:
-    - name: skills-artifact
-      type: string
-      default: ""
+    Binds the `skills` volume to a node (task-load-factory-config.yaml explains why the pipelines need it) and creates
+    /skills/opencode. It pulls nothing: the factory's own skills are in the agent image (/opt/factory/skills,
+    installed by agent-home.sh), so no run loads another stack's skills from a shared artifact.
   workspaces:
     - name: skills
       mountPath: /skills
   steps:
-    # The oras image has no shell, so an empty artifact is not tested here: oras fails on an empty reference and
-    # the failure is ignored. The unpack step fails the task when an artifact was set but nothing was pulled.
-    - name: pull
-      image: ghcr.io/oras-project/oras:v1.3.0
-      workingDir: /skills
-      onError: continue
-      command:
-        - oras
-      args:
-        - pull
-        - $(params.skills-artifact)
-        - --output
-        - /skills/artifact
-    - name: unpack
+    - name: bind
       image: registry.access.redhat.com/ubi9/ubi:latest
       workingDir: /skills
-      env:
-        - name: SKILLS_ARTIFACT
-          value: $(params.skills-artifact)
       script: |
         #!/usr/bin/env bash
         set -euo pipefail
-        if [ -z "$SKILLS_ARTIFACT" ]; then
-          echo "No skills artifact configured: the run gets no skills"
-          mkdir -p /skills/opencode
-          exit 0
-        fi
-        ls /skills/artifact/*.tar.gz >/dev/null 2>&1 || { echo "Pulling $SKILLS_ARTIFACT failed or it holds no .tar.gz" >&2; exit 1; }
-        # artifact: one tar.gz holding skills/ and agents/ in OpenCode format
         mkdir -p /skills/opencode
-        for f in /skills/artifact/*.tar.gz; do
-          [ -e "$f" ] || continue
-          tar -xzf "$f" -C /skills/opencode
-        done
-        echo "Installed skills: $(ls /skills/opencode/skills 2>/dev/null | tr '\n' ' ')"
-        echo "Installed agents: $(ls /skills/opencode/agents 2>/dev/null | tr '\n' ' ')"
+        echo "Skills come from the agent image (/opt/factory/skills): nothing to fetch"
