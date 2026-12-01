@@ -40,6 +40,16 @@ jq -n '{items: [{metadata: {name: "t3", labels: {"tekton.dev/pipelineTask": "pub
 [ "$(run_log_entry "$w/run.json" "$w/observe.json" | jq -c '.observe')" = '{"verdict":"approve","blockers":0,"would":"COMMENT"}' ] || fail "observe result not in the run log entry"
 [ "$(run_log_entry "$w/run.json" "$w/taskruns.json" | jq -c 'has("observe")')" = false ] || fail "observe field without a result"
 
+# .factory/factory.yaml: the record-run summary's factory_config (<status>@<sha>) reaches the entry; a malformed value does not
+check 'has("factory_config")' 'false'
+for fc in 'ok@c3d7c04d19d0' 'bad value@x'; do
+  jq -n --arg s "$(jq -c --arg f "$fc" '. + {factory_config: $f}' <<<"$summary")" '{items: [{metadata: {name: "t2", labels: {"tekton.dev/pipelineTask": "record-run"}},
+    status: {conditions: [{status: "True", reason: "Succeeded"}], results: [{name: "summary", type: "string", value: $s}]}}]}' > "$w/fc.json"
+  got="$(run_log_entry "$w/run.json" "$w/fc.json" | jq -c '.factory_config')"
+  if [ "$fc" = 'ok@c3d7c04d19d0' ]; then [ "$got" = '"ok@c3d7c04d19d0"' ] || fail "factory_config not in the entry: $got"
+  else [ "$got" = null ] || fail "malformed factory_config kept: $got"; fi
+done
+
 echo '{"items":[{"metadata":{"labels":{"tekton.dev/pipelineTask":"authorize"}},"status":{"conditions":[{"status":"False","reason":"Failed"}]}}]}' > "$w/denied.json"
 jq '.status.conditions[0] = {status: "False", reason: "Failed"}' "$w/run.json" > "$w/failed.json"
 [ "$(run_log_entry "$w/failed.json" "$w/denied.json" | jq -r .result)" = unauthorized ] || fail "authorize failed: not unauthorized"
