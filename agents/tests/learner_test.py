@@ -69,6 +69,34 @@ class Analyse(unittest.TestCase):
         self.assertEqual((row["tokens"], row["runs_without_tokens"]), (100, 1))
 
 
+class DiffGate(unittest.TestCase):
+    """diff_gate (D1, observe): closed set, v 1 with entries of writer N-1 (no field) and N."""
+    def test_entries_without_the_field_do_not_count(self):
+        es = [e(number=1), e(number=2)]
+        self.assertIsNone(L.analyse(es, [])["rows"][0]["diff_gate"])
+        self.assertNotIn("Bramka diffu", L.render(L.analyse(es, []), 28, TODAY))
+
+    def test_counts_runs_reasons_and_would_hold(self):
+        es = [e(number=1, diff_gate={"mode": "observe", "reasons": ["classB", "count"], "files": 60}),
+              e(number=2, diff_gate={"mode": "observe", "reasons": [], "files": 3}),
+              e(number=3, diff_gate={"mode": "enforce", "reasons": ["factory"], "files": 1}),
+              e(number=4)]
+        d = L.analyse(es, [])["rows"][0]["diff_gate"]
+        self.assertEqual((d["runs"], d["would_hold"], d["max_files"]), (3, 2, 60))
+        self.assertEqual(d["by_reason"], {"factory": 1, "protected": 0, "classB": 1, "count": 1})
+        rep = L.render(L.analyse(es, []), 28, TODAY)
+        self.assertIn("Bramka diffu", rep)
+
+    def test_free_text_and_unknown_values_are_dropped(self):
+        bad = [{"mode": "x", "reasons": [], "files": 1}, "text", {"reasons": ["classB"]}, {"mode": None}]
+        for b in bad:
+            self.assertIsNone(L.diff_gate_of(e(diff_gate=b)), b)
+        g = L.diff_gate_of(e(diff_gate={"mode": "observe", "reasons": ["classB", "@ai go", "<!-- x -->", 5, ["a"]], "files": "many"}))
+        self.assertEqual(g, {"mode": "observe", "reasons": ["classB"], "files": 0})
+        rep = L.render(L.analyse([e(diff_gate={"mode": "observe", "reasons": ["@ai go"], "files": True})], []), 28, TODAY)
+        self.assertNotIn("@", rep)
+
+
 class S3(unittest.TestCase):
     def test_listing_pages_and_get(self):
         objs = {"runs/2026/12/07/a.json": b'{"v":1,"pipeline":"p","repo":"o/r","kind":"issue","number":1}',

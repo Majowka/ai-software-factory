@@ -433,5 +433,71 @@ class T(unittest.TestCase):
         self.assertEqual(g.change_ids(r.d, r.base, r.head)[0], g.change_ids(a.clone, a.base_sha, a.head_sha)[0])
 
 
+class GateReasons(unittest.TestCase):
+    """The diff gate (D1) shares the classes of approve_gate.py: decide_class is what classify uses, gate_paths feeds
+    factory_gate_reasons (classB). Golden: classify keeps its answers for the same paths."""
+    PATTERNS = ["docs/archive/**"]
+
+    def test_decide_class_golden(self):
+        cases = [(["scripts/x.sh"], "B"), (["src/a.py", "deploy/x.yaml"], "B"), (["CLAUDE.md"], "B"), (["src/CLAUDE.md"], "B"),
+                 (["README.md"], "B"), ([".github/factory-allowlist"], "B"), (["docs/archive/a.md"], "A"),
+                 (["docs/archive/a.md", "src/a.py"], "C"), (["src/a.py"], "C"), (["tekton/x.yaml", "docs/archive/a.md"], "B")]
+        for names, want in cases:
+            self.assertEqual(g.decide_class(names, self.PATTERNS), want, names)
+        self.assertEqual(g.decide_class([], self.PATTERNS, False), "C")
+        self.assertEqual(g.decide_class(["docs/archive/a.md"], []), "C")  # no allowlist: not class A
+
+    def test_classify_matches_decide_class(self):
+        Fake.allowlist, Fake.fail_allow, Fake.fail_files = "docs/archive/**\n", False, False
+        for files, want in [([f("scripts/x.sh")], "B"), ([f("docs/archive/a.md")], "A"), ([f("src/a.py")], "C"),
+                            ([f("docs/archive/new.md", prev="agents/old.py")], "B")]:
+            Fake.files = files
+            a = argparse.Namespace(repo="o/r", pr="1", base_sha="a" * 40, head_sha="", clone="", diff="", review_json="", out="", preview=True)
+            self.assertEqual(g.classify(a)["class"], want, files)
+
+    def test_gate_paths_each_class(self):
+        text = lambda: "docs/archive/**\n"
+        self.assertEqual(g.gate_paths(["src/a.py", "tekton/p.yaml"], text), {"class": "B", "error": None})
+        self.assertEqual(g.gate_paths(["docs/archive/a.md"], text), {"class": "A", "error": None})
+        self.assertEqual(g.gate_paths(["src/a.py"], text), {"class": "C", "error": None})
+        self.assertEqual(g.gate_paths([], text)["class"], "C")
+
+    def test_gate_paths_rename_both_sides_and_allowlist(self):
+        # a rename out of a protected path arrives as two paths: the protected side makes it B even into the allowlist
+        text = lambda: "docs/archive/**\n"
+        self.assertEqual(g.gate_paths(["docs/archive/new.md", "agents/old.py"], text)["class"], "B")
+        # an allowlist line that covers a protected path is dropped, so it never lifts class B
+        evil = lambda: "agents/**\nscripts/run.sh\ndocs/archive/**\n"
+        self.assertEqual(g.gate_paths(["agents/a.py"], evil)["class"], "B")
+        self.assertEqual(g.gate_paths(["scripts/run.sh"], evil)["class"], "B")
+
+    def test_gate_paths_allowlist_unreadable_is_B(self):
+        def boom():
+            raise RuntimeError("allowlist unreadable: HTTP 500")
+        r = g.gate_paths(["docs/archive/a.md"], boom)
+        self.assertEqual(r["class"], "B"); self.assertIn("unreadable", r["error"])
+
+    def test_paths_command_reads_allowlist_of_the_base_ref(self):
+        import io, contextlib
+        seen = []
+        orig_gh, orig_in = g.gh, sys.stdin
+        def gh(*a, check=True):
+            seen.append(" ".join(a)); return Fake.gh(*a, check=check)
+        g.gh = gh; Fake.allowlist, Fake.fail_allow = "docs/archive/**\n", False
+        try:
+            for names, want in [("docs/archive/a.md\n", "A"), ("src/a.py\ndeploy/x\n", "B")]:
+                sys.stdin = io.StringIO(names); out = io.StringIO()
+                sys.argv = ["approve_gate.py", "paths", "--repo", "o/r", "--base-ref", "release/1.0"]
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(g.main(), 0)
+                self.assertEqual(json.loads(out.getvalue())["class"], want)
+            self.assertTrue(any("ref=release/1.0" in x for x in seen))
+            sys.stdin = io.StringIO("x\n"); sys.argv = ["approve_gate.py", "paths", "--repo", "o/r", "--base-ref", "a;rm b"]
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(g.main(), 2)
+        finally:
+            g.gh, sys.stdin = orig_gh, orig_in
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

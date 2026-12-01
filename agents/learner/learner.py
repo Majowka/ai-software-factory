@@ -130,6 +130,32 @@ def excluded(e, registry):
                for r in registry)
 
 
+DG_MODES = ("off", "observe", "enforce")
+DG_REASONS = ("factory", "protected", "classB", "count")
+
+
+def diff_gate_of(e):
+    """The diff_gate field of a run log entry (D1, observe), reduced to the closed set; None when absent or malformed.
+    An entry without the field (writer N-1) simply does not count; unknown values are dropped, never shown."""
+    d = e.get("diff_gate")
+    if not isinstance(d, dict) or d.get("mode") not in DG_MODES:
+        return None
+    reasons = d.get("reasons") if isinstance(d.get("reasons"), list) else []
+    files = d.get("files")
+    return {"mode": d["mode"], "reasons": sorted({r for r in reasons if r in DG_REASONS}),
+            "files": files if isinstance(files, int) and not isinstance(files, bool) and files >= 0 else 0}
+
+
+def diff_gate_stats(es):
+    """Per pipeline and repo: runs with the diff gate, runs that would be held and runs per reason."""
+    gs = [g for g in map(diff_gate_of, es) if g]
+    if not gs:
+        return None
+    by = {r: sum(1 for g in gs if r in g["reasons"]) for r in DG_REASONS}
+    return {"runs": len(gs), "would_hold": sum(1 for g in gs if g["reasons"]), "by_reason": by,
+            "max_files": max(g["files"] for g in gs)}
+
+
 def analyse(entries, registry, min_tasks=3):
     entries = [e for e in entries if not excluded(e, registry)]
     key = task_keys(entries)
@@ -152,6 +178,7 @@ def analyse(entries, registry, min_tasks=3):
             "fallback_runs": sum(1 for e in es if e.get("fallbacks")),
             "tokens": sum(tokens) if tokens else None, "runs_without_tokens": len(es) - len(tokens),
             "truncated": sum(1 for e in es if e.get("truncated")),
+            "diff_gate": diff_gate_stats(es),
         })
     sigs = {}
     for e in entries:
@@ -180,6 +207,14 @@ def render(stats, window_days, today, min_n=10, llm_note="Etap LLM nie jest uży
         tok = "-" if r["tokens"] is None else f"{r['tokens']} (brak w {r['runs_without_tokens']} z {r['n']} runów)"
         out.append(f"| {safe(r['pipeline'])} | {safe(r['repo'])} | {r['n']} | {res} | {fmt(r['median_s'])} | {fmt(r['p90_s'])} | "
                    f"{fmt(r['median_queue_s'])} | {r['fallback_runs']} | {tok} |")
+    dg_rows = [r for r in stats["rows"] if r.get("diff_gate")]
+    if dg_rows:
+        out += ["", "## Bramka diffu (observe: tylko zliczenie, nic nie jest wstrzymywane)", "",
+                "| pipeline | repo | runów | wstrzymałaby | factory | protected | classB | count | max plików |", "|---|---|---|---|---|---|---|---|---|"]
+        for r in dg_rows:
+            d = r["diff_gate"]
+            out.append(f"| {safe(r['pipeline'])} | {safe(r['repo'])} | {d['runs']} | {d['would_hold']} | " +
+                       " | ".join(str(d["by_reason"][k]) for k in DG_REASONS) + f" | {d['max_files']} |")
     out += ["", "## Kandydaci (sygnatura w ≥ kilku różnych zadaniach)", ""]
     if stats["candidates"]:
         out += ["| pipeline | repo | klasa | bramka | zadań |", "|---|---|---|---|---|"]

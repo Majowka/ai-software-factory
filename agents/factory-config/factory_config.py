@@ -803,7 +803,7 @@ def cmd_hold(a):
     stdin (one per line): auto_merge false, or a path under its protected_paths. Mode enforce only. Exit 0 with the
     reasons, 1 = no reason (or not enforce), 3 = the bundle changed since it was loaded."""
     op = read_operator(a.operator or DEFAULT_OPERATOR_FILES)
-    if op.get("FACTORY_CONFIG_MODE", "observe") != "enforce":
+    if op.get("FACTORY_CONFIG_MODE", "observe") != "enforce" and not getattr(a, "any_mode", False):
         return 1
     parts = (a.expect or "").split(":")
     try:
@@ -859,6 +859,7 @@ def main(argv=None):
     s = sub.add_parser("hold")
     s.add_argument("dir")
     s.add_argument("--expect", required=True)
+    s.add_argument("--any-mode", action="store_true", help="also in mode observe (diff gate, which only logs)")
     s.add_argument("--operator", action="append")
     s = sub.add_parser("export")
     s.add_argument("dir")

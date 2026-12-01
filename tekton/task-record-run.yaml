@@ -17,7 +17,7 @@ spec:
       optional: true
   results:
     - name: summary
-      description: 'JSON: {agents: [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], tokens?: {i, o, r, cr, cw, t, usd}, pr_url?, pushed?, skipped?, questions?, verify_failed?, gate?, needs_human? (why a person must act: CI, bloker recenzji, konflikt, budżet), factory_config? (<status>@<commit> of .factory/factory.yaml), truncated?}'
+      description: 'JSON: {agents: [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], tokens?: {i, o, r, cr, cw, t, usd}, pr_url?, pushed?, skipped?, questions?, verify_failed?, gate?, needs_human? (why a person must act: CI, bloker recenzji, konflikt, budżet), factory_config? (<status>@<commit> of .factory/factory.yaml), diff_gate? ({mode: off|observe|enforce, reasons: [factory|protected|classB|count], files: N} of the diff gate in publish), truncated?}'
   steps:
     - name: summary
       image: ghcr.io/majowka/factory-agent:latest
@@ -46,7 +46,11 @@ spec:
         tokens="$(jq -c '[.[] | select(.tok != null)] | if length == 0 then null else
           {i: (map(.tok.i) | add), o: (map(.tok.o) | add), r: (map(.tok.r) | add), cr: (map(.tok.cr) | add), cw: (map(.tok.cw) | add),
            t: (map(.tok.t) | add), usd: ((map(.usd // 0) | add) * 10000 | round / 10000)} end' <<<"$agents" 2>/dev/null || echo null)"
-        summary="$(jq -cn --argjson agents "$agents" --argjson tokens "${tokens:-null}" \
+        # Diff gate of publish (factory_diff_gate, observe): a closed set only, anything else is dropped
+        dg="$(jq -c 'select(.mode | IN("off", "observe", "enforce"))
+          | {mode, reasons: ([.reasons[]? | select(IN("factory", "protected", "classB", "count"))] | unique),
+             files: (.files | if type == "number" and . >= 0 then floor else 0 end)}' "$out/diff-gate.json" 2>/dev/null || true)"
+        summary="$(jq -cn --argjson dg "${dg:-null}" --argjson agents "$agents" --argjson tokens "${tokens:-null}" \
           --arg pr_url "$(first "$out/pr-url.txt")" --arg pushed "$(first "$out/pushed" | cut -c1-12)" \
           --arg skipped "$([ -f /workspace/skip ] && echo 1)" --arg verify_failed "$([ -f "$out/verify-failed" ] && echo 1)" \
           --arg questions "$([ -s "$out/questions.md" ] && echo 1)" --arg needs_human "$(first "$out/needs-human" | cut -c1-60)" \
@@ -61,6 +65,7 @@ spec:
            + (if $verify_failed != "" then {verify_failed: true} else {} end)
            + (if $gate != "" then {gate: $gate} else {} end)
            + (if $needs_human != "" then {needs_human: $needs_human} else {} end)
+           + (if $dg != null then {diff_gate: $dg} else {} end)
            + (if ($fc | startswith("@")) or $fc == "" then {} else {factory_config: $fc} end)' 2>/dev/null || echo '{"agents":[]}')"
         # A TaskRun's results share 4 KB (the termination message, with Tekton's own data): drop agent tasks from the end until it fits
         while [ "$(printf '%s' "$summary" | wc -c)" -gt 3000 ]; do
