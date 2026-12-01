@@ -5,6 +5,7 @@ distinct tasks, hidden metrics for n<10, malicious gate names, no text from runs
 import datetime as dt
 import http.server
 import importlib.util
+import json
 import os
 import sys
 import threading
@@ -90,11 +91,11 @@ class AwaitingGo(unittest.TestCase):
 
 
 class Publish(unittest.TestCase):
-    def test_report_issue_is_created_with_the_label_and_registered_first(self):
+    def test_report_issue_has_the_label_and_the_registry_gets_the_number_it_really_got(self):
         calls = []
         saved = (L.gh, L.k8s, L.load_entries)
         self.addCleanup(lambda: (setattr(L, "gh", saved[0]), setattr(L, "k8s", saved[1]), setattr(L, "load_entries", saved[2])))
-        L.gh = lambda m, path, tok, body=None: (calls.append(("gh", m, path, body)) or ([{"number": 41}] if m == "GET" else {"number": 42}))
+        L.gh = lambda m, path, tok, body=None: (calls.append(("gh", m, path, body)) or {"number": 42})
         L.k8s = lambda m, path, body=None, ct="application/json": (calls.append(("k8s", m, path, body)) or {"data": {"items": "[]"}})
         L.load_entries = lambda *a, **k: [e()]
         env = {"RUN_LOG_URL": "https://x/b", "RUN_LOG_ACCESS_KEY_ID": "a", "RUN_LOG_SECRET_ACCESS_KEY": "s", "DRY_RUN": "false",
@@ -102,8 +103,9 @@ class Publish(unittest.TestCase):
         L.main(env)
         post = [c for c in calls if c[0] == "gh" and c[1] == "POST"][0]
         self.assertEqual(post[3]["labels"], ["factory-report"])
-        order = [c[0] + c[1] for c in calls]
-        self.assertLess(order.index("k8sPATCH"), order.index("ghPOST"))  # registered before the issue exists
+        patches = [c for c in calls if c[0] == "k8s" and c[1] == "PATCH"]
+        self.assertEqual(len(patches), 1)  # exactly the real number, no guess next to it
+        self.assertEqual(json.loads(patches[0][3]["data"]["items"]), [{"repo": "o/infra", "kind": "issue", "number": 42}])
 
 
 class DiffGate(unittest.TestCase):
