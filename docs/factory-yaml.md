@@ -36,8 +36,9 @@ content never comes from the repository. The operator decides in `skills.env` (`
 repository may choose; `FACTORY_SKILL_PACKS_DEFAULT`: packs of every repository without an entry; `FACTORY_SKILL_PACKS`:
 `owner/repo:pack[,pack]` entries separated by spaces). The selection is `core`, the operator's packs for the repository
 and the packs of the file, the last two only from the allowlist; a key such as `allow` in the file is ignored with a
-warning. State: the selection is only logged in the `prepare` step (`Skills selection (observe, not installed yet)`);
-every run installs `core` only until the packs exist and the enforce step.
+warning. `FACTORY_SKILLS_MODE` in `skills.env`: `observe` only logs the selection in the `prepare` step
+(`Skills selection (observe, not installed yet)`) and installs `core`; `enforce` also installs the selected packs
+(`Skills installed (packs=..., enforce)`). A pack that the image lacks is skipped with a warning.
 
 ## Trust
 

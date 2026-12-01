@@ -48,7 +48,7 @@ PY2
 printf 'FACTORY_ALLOWED_SKILL_PACKS="python"\nFACTORY_SKILL_PACKS="Majowka/mesh-manager:python,java"\n' > /tmp/skills-op.$$
 sel="$(python3 "$repo_root/agents/factory-config/factory_config.py" skills --repo majowka/mesh-manager --operator /tmp/skills-op.$$ 2>&1)"
 rm -f /tmp/skills-op.$$
-[ "$sel" = "packs=core python" ] && ok "selection command: $sel" || fail "selection command gave '$sel'"
+[ "$sel" = "mode=observe packs=core python" ] && ok "selection command: $sel" || fail "selection command gave '$sel'"
 
 # 1d. skills.env of the ConfigMap: parses, allows only selectable packs, and selects what the repositories need
 python3 - "$repo_root" <<'PY3' || fails=$((fails + 1))
@@ -107,6 +107,26 @@ out="$(run_home 2 "$tmp/skills" --none)"
 [ -z "$(find "$tmp/h2/.claude/skills" "$tmp/h2/.config/opencode/skills" -mindepth 1 2>/dev/null)" ] && ok "--none installs nothing" || fail "--none installed something: $out"
 out="$(run_home 3 "$tmp/missing")"; rc=$?
 { [ "$rc" -eq 0 ] && echo "$out" | grep -q "no skills of pack core"; } && ok "missing core: warning, exit 0" || fail "missing core: rc=$rc out=$out"
+
+# 2b. S3: with a selection, observe logs it and installs core only; enforce installs the selected packs; no selection: core only
+cat > "$tmp/fake_fc.py" <<'PYF'
+import os, sys
+print(os.environ.get("FAKE_SEL", ""))
+PYF
+run_sel() { ( cd "$tmp" && HOME="$tmp/h$1" FACTORY_OUT_DIR="$tmp/out" FACTORY_SKILLS_DIR="$tmp/skills" FACTORY_CONFIG="x:y:ok" \
+  REPO_FULL_NAME=o/r FACTORY_CONFIG_PY="$tmp/fake_fc.py" FAKE_SEL="$2" bash "$tmp/agent-home.sh" 2>&1 ); }
+out="$(run_sel 4 "mode=observe packs=core python")"
+{ [ -e "$tmp/h4/.claude/skills/alpha" ] && [ ! -e "$tmp/h4/.claude/skills/beta" ] && echo "$out" | grep -q "observe, not installed yet): packs=core python"; } \
+  && ok "observe: the selection is logged, core only is installed" || fail "observe selection: $out"
+out="$(run_sel 5 "mode=enforce packs=core python")"
+{ [ -e "$tmp/h5/.claude/skills/alpha" ] && [ -e "$tmp/h5/.claude/skills/beta/SKILL.md" ] && [ -e "$tmp/h5/.config/opencode/skills/beta/SKILL.md" ] \
+  && echo "$out" | grep -q "enforce): alpha beta"; } && ok "enforce: the packs of the selection are installed for both engines" || fail "enforce selection: $out"
+out="$(run_sel 6 "mode=enforce packs=core java")"
+{ [ -e "$tmp/h6/.claude/skills/alpha" ] && [ ! -e "$tmp/h6/.claude/skills/java" ] && echo "$out" | grep -q "pack java is not in the image"; } \
+  && ok "enforce: a pack that the image lacks is skipped with a warning" || fail "enforce missing pack: $out"
+out="$(run_sel 7 "")"
+{ [ -e "$tmp/h7/.claude/skills/alpha" ] && [ ! -e "$tmp/h7/.claude/skills/beta" ] && echo "$out" | grep -q "unavailable"; } \
+  && ok "no selection: core only" || fail "no selection: $out"
 
 # 3. prompt <-> skill: skills named in a pipeline's prompt are installed by that pipeline
 python3 - "$repo_root" <<'PY' || fails=$((fails + 1))

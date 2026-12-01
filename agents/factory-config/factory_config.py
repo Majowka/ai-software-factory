@@ -79,6 +79,7 @@ OPERATOR_DEFAULTS = {
     "FACTORY_ALLOWED_SKILL_PACKS": "",
     "FACTORY_SKILL_PACKS_DEFAULT": "",
     "FACTORY_SKILL_PACKS": "",
+    "FACTORY_SKILLS_MODE": "observe",   # observe: the selection is only logged; enforce: the packs are installed
 }
 # Keys that belong to the operator: named so that the warning says why they are ignored
 OPERATOR_ONLY = {
@@ -958,8 +959,8 @@ def cmd_get(a):
 
 
 def cmd_skills(a):
-    """The packs of skills selected for a repository, as one line `packs=core python` (observe: logged by agent-home.sh,
-    which still installs core only). Exit 3 when the bundle changed since it was loaded; a bundle that cannot be used
+    """The packs of skills selected for a repository, as one line `mode=enforce packs=core python` (observe: logged by agent-home.sh,
+    which installs them in mode enforce). Exit 3 when the bundle changed since it was loaded; a bundle that cannot be used
     gives core only."""
     op = read_operator(a.operator or DEFAULT_OPERATOR_FILES)
     cfg = {}
@@ -973,7 +974,8 @@ def cmd_skills(a):
                 cfg, _ = normalize(meta.get("config") or {}, op, a.repo)
         except (OSError, ValueError):
             cfg = {}
-    print("packs=" + " ".join(select_skill_packs(cfg, op, a.repo)))
+    mode = op.get("FACTORY_SKILLS_MODE", "observe")
+    print(f"mode={mode if mode in ('observe', 'enforce') else 'observe'} packs=" + " ".join(select_skill_packs(cfg, op, a.repo)))
     return 0
 
 
