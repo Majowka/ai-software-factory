@@ -122,6 +122,15 @@ grep -q "^o/r#13 \|^o/r#1 \|^o/r#4 " "$TASK_OF_FILE" && bad "unreadable PR or pl
 grep -qx "o/r#14 o/r#14" "$TASK_OF_FILE" && ok "a PR from a fork does not take the task of its branch's issue" || bad "fork mapping: $(cat "$TASK_OF_FILE")"
 grep -qx "o/r#15 o/r#15" "$TASK_OF_FILE" && ok "a PR by an author without write does not take the issue's task" || bad "reader mapping: $(cat "$TASK_OF_FILE")"
 grep -q "perm factory" "$w/gh.log" && bad "permission asked for a bot" || ok "a bot's PR needs no permission check"
+# A finished run whose outcome is not written yet keeps its pull request -> task line until outcomes_tick wrote it
+cp "$TASK_OF_FILE" "$w/task-of.keep"; cp "$STATE_DIR/runs.jsonl" "$w/runs.keep"
+printf 'o/r#91 o/r#90\no/r#93 o/r#92\n' >> "$TASK_OF_FILE"
+list_runs_orig="$(declare -f list_runs)"
+list_runs() { cp "$w/runs.keep" "$1"; jq -cn '{name: "pr-review-agent-run-u1", done: "2026-11-30T00:00:00Z", pipeline: "pr-review-agent", key: "o/r#91", status: "succeeded"}' > "$STATE/unreconciled.jsonl"; }
+reconcile_tick > /dev/null 2>&1
+grep -qx "o/r#91 o/r#90" "$TASK_OF_FILE" && ok "a finished, not yet reconciled PR run keeps its task mapping" || bad "mapping of unreconciled run lost: $(cat "$TASK_OF_FILE")"
+grep -q "^o/r#93 " "$TASK_OF_FILE" && bad "mapping of a reconciled run kept" || ok "a reconciled run's mapping goes once nothing runs"
+eval "$list_runs_orig"; cp "$w/task-of.keep" "$TASK_OF_FILE"; cp "$w/runs.keep" "$STATE_DIR/runs.jsonl"
 
 # Second tick: conditional requests (ETag), and a GitHub error keeps the last known state
 : > "$w/k8s.log"; : > "$w/gh.log"
