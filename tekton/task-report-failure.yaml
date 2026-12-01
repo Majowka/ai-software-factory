@@ -132,6 +132,8 @@ spec:
             "$(( $(jq -r .wait_s <<<"$plan") / 60 ))" "$logs" > /tmp/failure.md
         else
           printf ':x: **The agent run failed.** %s\n\n%s\n\n' "$WHAT" "$logs" > /tmp/failure.md
+          summary="$(failed_summary /tmp/taskruns.json)"
+          [ -z "$summary" ] || printf 'What failed:\n%s\n\n' "$summary" >> /tmp/failure.md
           if [ -n "$class" ]; then
             if [ "$(jq -r '.too_long // false' <<<"$plan")" = true ]; then
               ra="$(jq -r .retry_after_s <<<"$plan")"
@@ -145,8 +147,12 @@ spec:
               printf 'The cause looks transient (%s). %s\n' "$(resume_reason "$class")" "$RETRY_HINT" >> /tmp/failure.md
             fi
           else
-            printf 'Usual causes: the model endpoint was not available, the run hit its timeout, or the agent produced no changes. %s\n' \
-              "$RETRY_HINT" >> /tmp/failure.md
+            if grep -q 'OOMKilled' /tmp/failure.md; then
+              printf 'A step was killed for lack of memory: look at the tests of the change (a mock or patch that turns a waiting loop into a busy loop is a usual cause). %s\n' "$RETRY_HINT" >> /tmp/failure.md
+            else
+              printf 'Usual causes: the model endpoint was not available, the run hit its timeout, or the agent produced no changes. %s\n' \
+                "$RETRY_HINT" >> /tmp/failure.md
+            fi
           fi
         fi
 

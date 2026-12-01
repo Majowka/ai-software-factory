@@ -46,7 +46,7 @@ task_leases_load() {
     acquired: (.spec.acquireTime // .metadata.creationTimestamp), renewed: (.spec.renewTime // .spec.acquireTime // .metadata.creationTimestamp),
     resumes: ((.metadata.annotations["ai-factory/resumes"] // "0") | tonumber? // 0),
     mirror: (.metadata.annotations["ai-factory/mirror"] // ""),
-    state: ([.metadata.annotations // {} | to_entries[] | select(.value != "" and .value != "0" and (.key | test("^ai-factory/(outcome|human|accepted-sha|budget|budget-over|conflict|resumes|resumed-runs|mirror-intent|not-before|history|size|plan)$")))] | length > 0)}' "$TL_DIR/list.json" > "$1"
+    state: ([.metadata.annotations // {} | to_entries[] | select(.value != "" and .value != "0" and (.key | test("^ai-factory/(outcome|human|accepted-sha|budget|budget-over|conflict|resumes|resumed-runs|mirror-intent|not-before|size|plan|history|cmd-pending)$")))] | length > 0)}' "$TL_DIR/list.json" > "$1"
 }
 
 # tl_get KEY: the Lease of the task from the API into $TL_DIR/lease.json; prints the HTTP code

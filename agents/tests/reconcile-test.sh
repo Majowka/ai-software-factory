@@ -473,7 +473,7 @@ kapi() { # METHOD PATH OUT [args]: Leases in $w/o, TaskRuns per run
   case "$1 $2" in
     "GET "*taskruns*z1)
       jq -n '{items: [{metadata: {labels: {"tekton.dev/pipelineTask": "record-run"}},
-        status: {results: [{name: "summary", value: ({agents: [], pr_url: "https://github.com/o/r/pull/61"} | tojson)}]}}]}' > "$3"; echo 200 ;;
+        status: {results: [{name: "summary", value: ({agents: [{task: "plan", ran: ["claude opus"]}, {task: "implement", ran: []}], pr_url: "https://github.com/o/r/pull/61"} | tojson)}]}}]}' > "$3"; echo 200 ;;
     "GET "*taskruns*z2)
       jq -n '{items: [{metadata: {labels: {"tekton.dev/pipelineTask": "report-failure"}},
         status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, after: "2026-11-30T00:10:00Z"} | tojson)}]}}]}' > "$3"; echo 200 ;;
@@ -487,6 +487,8 @@ kapi() { # METHOD PATH OUT [args]: Leases in $w/o, TaskRuns per run
 outcomes_tick > "$w/o/out.log" 2>&1
 [ "$(jq -r '.metadata.annotations["ai-factory/outcome"] | fromjson | .pr_url' "$w/o/$(tln o/r#62).json" 2>/dev/null)" = "https://github.com/o/r/pull/61" ] \
   && ok "outcome: the pull request of a finished run is in its task Lease" || bad "outcome z1: $(cat "$w/o/out.log")"
+[ "$(jq -r '.metadata.annotations["ai-factory/outcome"] | fromjson | "\(.stage) \(.engines)"' "$w/o/$(tln o/r#62).json" 2>/dev/null)" = "implement none started" ] \
+  && ok "outcome: Silnik is the engines of the last task (the plan's Opus is not the implementation's engine)" || bad "outcome engines: $(jq -c . "$w/o/$(tln o/r#62).json")"
 [ "$(jq -r '.metadata.annotations["ai-factory/outcome"] | fromjson | "\(.status) \(.failure_class) \(.run)"' "$w/o/$(tln o/r#60).json" 2>/dev/null)" = "failed evicted pr-comment-agent-run-z2" ] \
   && ok "outcome: a PR run's outcome (failure class) goes to the task of its issue" || bad "outcome z2: $(jq -c . "$w/o/$(tln o/r#60).json")"
 [ "$(grep -c '^PATCH .*/pipelineruns/.*ai-factory/reconciled' "$w/k8s.log")" = 3 ] && ok "outcome: every finished run is marked reconciled, also one without a task" \

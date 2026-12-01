@@ -360,9 +360,11 @@ outcomes_tick() {
         + (if $s.skipped then {skipped: true} else {} end)
         + (if $s.verify_failed then {verify_failed: true} else {} end)
         + (if ($s.needs_human // "") != "" then {needs_human: $s.needs_human} else {} end)
-        # Etap and Silnik of the board (sync.sh): the last agent task of the run and the engines that ran
+        # Etap and Silnik of the board (sync.sh): the last agent task of the run and the engines of THAT task (a fallback
+        # adds one); "none started" when its engine never ran (the task died before the model, e.g. on a usage limit).
+        # Not the engines of the whole run: the plan on Opus would show as the engine of a failed implementation.
         + (if (($s.agents // []) | length) > 0 then {stage: ($s.agents | last | .task // ""),
-            engines: ([$s.agents[].ran[]?] | unique | join(", ") | .[0:100])} else {} end)
+            engines: (($s.agents | last | .ran // []) | unique | join(", ") | if . == "" then "none started" else .[0:100] end)} else {} end)
         + (if ($f.class // "") != "" then {failure_class: $f.class} else {} end)
         # authorize-author failed: the author (or commenter) has no write on the repository (N8)
         # (not when the failure has a transient class: an eviction or a GitHub error is no refusal)
@@ -446,6 +448,8 @@ source "$RDIR/mirror.sh"
 source "$RDIR/wake.sh"
 # input_tick: ai:queued / ai:triage / ai:backlog set by people (switch input)
 source "$RDIR/input.sh"
+# commands.sh: `@ai size` in comments (scan, size, reactions; switch commands)
+source "$RDIR/commands.sh"
 # resume_tick: auto-resume after a transient failure (moved here from the dispatch container)
 source "$RDIR/resume.sh"
 # conflict_handle: conflicts of the factory's pull requests with their base (from mirror_tick)
@@ -489,6 +493,8 @@ while :; do
   # People first: a backlog stops in the reconcile round right after it
   input_tick
   reconcile_tick; rc=$?
+  # The comment commands: after reconcile_tick, which refreshes the pull request -> task map they use
+  cmd_scan
   # Kubernetes only, also while GitHub asks to wait
   quota_tick
   [ "$rc" = 0 ] || list_runs "$STATE/runs.jsonl"

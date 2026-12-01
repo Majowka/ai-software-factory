@@ -508,6 +508,9 @@ spec:
                 GH_TOKEN="$PLAN_GH_TOKEN" gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body-file /workspace/out/plan-post.md \
                   || echo "Could not post the plan"
               fi
+              # One `approach` line cut out of plan.md for the run log (observe only; the PR plan has no plan.json)
+              source /config/plan-spec.sh
+              plan_pr_approach || true
 
               # Planning must not leave changes behind
               git reset -q --hard
@@ -768,6 +771,9 @@ spec:
 
               if [ -n "$(git status --porcelain -uall -- . ':(exclude)**/target/**')" ]; then
                 git add -A -- . ':(exclude)**/target/**'
+                # Diff gate, observe only (D1): what the staged change would hold for a person; logs and writes out/diff-gate.json, never stops the publish.
+                # Measured from the head of the PR before the run (delta), so a fix does not count what the PR already touched.
+                ( source /config/factory-protected.sh && factory_diff_gate "$REPO_FULL_NAME" "$(cat /workspace/base-branch 2>/dev/null)" "$(cat /workspace/start-sha 2>/dev/null)" ) || true
                 git commit -m "$COMMIT_MSG" -m "Refs #${PR_NUMBER}"
                 # The commits of this run change the factory configuration (.factory/): auto-merge goes off BEFORE the push,
                 # so the change can never merge on its own. Compared with the head GitHub has now; when that commit is not

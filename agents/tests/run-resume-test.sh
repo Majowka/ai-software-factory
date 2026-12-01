@@ -77,6 +77,21 @@ expect "" "timeout wins over oom"
 { ftr verify Failed 'x' | jq -c '.status.steps = [{name: "verify", terminated: {reason: "OOMKilled", exitCode: 137}}]'; ftr report-failure Failed 'x'; } | items
 expect oom "oom of the verify step, report-failure itself ignored"
 rm -rf "$w/out"
+# --- failed_summary: which task and step failed, and why the container ended -------------------------------------
+jq -cn '{items: [
+  {metadata: {labels: {"tekton.dev/pipelineTask": "plan"}}, status: {conditions: [{type: "Succeeded", status: "True"}]}},
+  {metadata: {labels: {"tekton.dev/pipelineTask": "verify"}}, status: {conditions: [{type: "Succeeded", status: "False", reason: "Failed"}],
+    steps: [{name: "step-prepare", terminated: {exitCode: 0}}, {name: "step-verify", terminated: {exitCode: 137, reason: "OOMKilled"}}]}},
+  {metadata: {labels: {"tekton.dev/pipelineTask": "publish"}}, status: {conditions: [{type: "Succeeded", status: "False", reason: "Failed"}],
+    steps: [{name: "step-push", terminated: {exitCode: 1, reason: "Error"}}]}},
+  {metadata: {labels: {"tekton.dev/pipelineTask": "fetch"}}, status: {conditions: [{type: "Succeeded", status: "False", reason: "TaskRunTimeout"}]}},
+  {metadata: {labels: {"tekton.dev/pipelineTask": "report-failure"}}, status: {conditions: [{type: "Succeeded", status: "False", reason: "Failed"}]}}]}' > "$w/fs.json"
+fs="$(failed_summary "$w/fs.json")"
+grep -q '^- task `verify`, step `verify`: OOMKilled (exit 137' <<<"$fs" || fail "OOM line: $fs"
+grep -q '^- task `publish`, step `push`: Error (exit 1)' <<<"$fs" || fail "exit line: $fs"
+grep -q '^- task `fetch`: TaskRunTimeout' <<<"$fs" || fail "TaskRun without steps: $fs"
+! grep -qE 'plan|report-failure' <<<"$fs" || fail "succeeded and report-failure tasks left out: $fs"
+ok "failed_summary names the task, the step and the end of the container"
 
 # --- resume_plan ------------------------------------------------------------------------------------------------
 [ "$(resume_plan "" 0 issue-agent)" = '{}' ] || fail "no class: expected {}"
@@ -108,8 +123,9 @@ ok "resume_plan: provider waits (Retry-After, quota reset)"
 p="$(resume_plan oom 0 issue-agent)"
 [ "$(jq -c '[.class, .attempt, .max, .wait_s]' <<<"$p")" = '["oom",1,2,0]' ] || fail "oom first resume: $p"
 d=$(( $(jq -r '.after | fromdateiso8601' <<<"$p") - $(date +%s) )); [ "$d" -le 1 ] || fail "oom after: $d s"
-p="$(resume_plan oom 1 pr-comment-agent)"; [ "$(jq -c '[.attempt, .wait_s]' <<<"$p")" = '[2,0]' ] || fail "oom second resume: $p"
-p="$(resume_plan oom 2 issue-agent)"; [ "$(jq -c '[.exhausted, .after]' <<<"$p")" = '[true,null]' ] || fail "eviction + oom use up the same counter: $p"
+p="$(resume_plan oom 1 pr-comment-agent)"; [ "$(jq -c '[.exhausted]' <<<"$p")" = '[true]' ] || fail "oom capped at one resume: $p"
+p="$(RUN_RESUME_OOM_MAX=2 resume_plan oom 1 pr-comment-agent)"; [ "$(jq -c '[.attempt, .wait_s]' <<<"$p")" = '[2,0]' ] || fail "oom second resume with RUN_RESUME_OOM_MAX=2: $p"
+p="$(RUN_RESUME_OOM_MAX=2 resume_plan oom 2 issue-agent)"; [ "$(jq -c '[.exhausted, .after]' <<<"$p")" = '[true,null]' ] || fail "eviction + oom use up the same counter: $p"
 p="$(RUN_RESUME_BACKOFF="900" resume_plan oom 0 issue-agent 600)"; [ "$(jq -c .wait_s <<<"$p")" = 0 ] || fail "oom wait with a backoff setting: $p"
 [ "$(resume_plan evicted 0 issue-agent | jq -c .wait_s)" = 300 ] || fail "other classes keep their wait"
 resume_reason oom | grep -q "re-plan" && resume_reason oom | grep -q "not a plain repeat" || fail "oom reason: $(resume_reason oom)"

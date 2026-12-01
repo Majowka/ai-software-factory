@@ -17,7 +17,7 @@ spec:
       optional: true
   results:
     - name: summary
-      description: 'JSON: {agents: [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], tokens?: {i, o, r, cr, cw, t, usd}, pr_url?, pushed?, skipped?, questions?, verify_failed?, gate?, oom? (out/oom of verify), needs_human? (why a person must act: CI, bloker recenzji, konflikt, budżet), factory_config? (<status>@<commit> of .factory/factory.yaml), truncated?}'
+      description: 'JSON: {agents: [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], tokens?: {i, o, r, cr, cw, t, usd}, pr_url?, pushed?, skipped?, questions?, verify_failed?, gate?, oom? (out/oom of verify), plan_json? (ok|invalid|absent: plan.json of the plan step), size? (S|M|L), confidence? (high|low), approach? (one sentence, <=200 chars, untrusted text), plan_sha? (16 hex of plan.md), plan_engine?, needs_human? (why a person must act: CI, bloker recenzji, konflikt, budżet), factory_config? (<status>@<commit> of .factory/factory.yaml), tsize? (s|m|l of the task), tsize_src? (human|plan|triage), diff_gate? ({mode: off|observe|enforce, reasons: [factory|protected|classB|count], files: N} of the diff gate in publish), truncated?}'
   steps:
     - name: summary
       image: ghcr.io/majowka/factory-agent:latest
@@ -47,16 +47,42 @@ spec:
         if [ -z "$gate" ] && [ -n "$oom" ]; then
           gate="$(head -n 1 "$out/oom" | tr -d '\r\n' | grep -E '^[a-z0-9][a-z0-9._-]{0,39}$' || true)"
         fi
+        # plan.json (observe only, B1): plan_json_check (plan-spec.sh) leaves plan-json-status `ok` or `invalid`, no status =
+        # absent. size / confidence / approach are read again here with the same limits (approach: no control characters or
+        # backticks, <=200 chars; it is untrusted model text, kept in this summary only). pr-comment-agent has no plan.json:
+        # its approach line is approach.txt (cut out of plan.md by plan_pr_approach).
+        plan_json=absent; plan_meta='{}'
+        case "$(head -c 20 "$out/plan-json-status" 2>/dev/null | tr -d '\r\n')" in
+          ok)
+            plan_meta="$(jq -c 'select(type == "object" and (.size | IN("S", "M", "L")) and (.confidence | IN("high", "low")) and (.approach | type == "string"))
+              | {size, confidence, approach: (.approach | gsub("[\u0001-\u001f\u007f`]"; " ") | .[0:200])}' "$out/plan.json" 2>/dev/null)" || plan_meta=""
+            if [ -n "$plan_meta" ]; then plan_json=ok; else plan_json=invalid; plan_meta='{}'; fi ;;
+          invalid) plan_json=invalid ;;
+        esac
+        if [ "$plan_json" != ok ] && [ -s "$out/approach.txt" ]; then
+          plan_meta="$(head -c 800 "$out/approach.txt" | jq -Rsc '{approach: (gsub("[\u0001-\u001f\u007f`]"; " ") | .[0:200])}' 2>/dev/null || echo '{}')"
+        fi
+        plan_sha=""
+        if [ -s "$out/plan.md" ]; then plan_sha="$(sha256sum "$out/plan.md" 2>/dev/null | cut -c1-16)"; fi
+        # The engine of the plan task (agents[] keeps the order of the run: the plan comes first)
+        plan_engine="$(jq -r '[.[] | select(.task == "plan")] | first | .engine // "" | tostring | gsub("[^A-Za-z0-9._:/ -]"; "") | .[0:40]' <<<"$agents" 2>/dev/null || true)"
         first() { [ -s "$1" ] && head -n 1 "$1" | tr -d '\r\n' | cut -c1-200; }
         # Tokens of the whole run (the agent lines keep their own `tok`, but are dropped from the end when the result is too big)
         tokens="$(jq -c '[.[] | select(.tok != null)] | if length == 0 then null else
           {i: (map(.tok.i) | add), o: (map(.tok.o) | add), r: (map(.tok.r) | add), cr: (map(.tok.cr) | add), cw: (map(.tok.cw) | add),
            t: (map(.tok.t) | add), usd: ((map(.usd // 0) | add) * 10000 | round / 10000)} end' <<<"$agents" 2>/dev/null || echo null)"
-        summary="$(jq -cn --argjson agents "$agents" --argjson tokens "${tokens:-null}" \
+        # Diff gate of publish (factory_diff_gate, observe): a closed set only, anything else is dropped
+        dg="$(jq -c 'select(.mode | IN("off", "observe", "enforce"))
+          | {mode, reasons: ([.reasons[]? | select(IN("factory", "protected", "classB", "count"))] | unique),
+             files: (.files | if type == "number" and . >= 0 then floor else 0 end)}' "$out/diff-gate.json" 2>/dev/null || true)"
+        summary="$(jq -cn --argjson dg "${dg:-null}" --argjson agents "$agents" --argjson tokens "${tokens:-null}" \
           --arg pr_url "$(first "$out/pr-url.txt")" --arg pushed "$(first "$out/pushed" | cut -c1-12)" \
           --arg skipped "$([ -f /workspace/skip ] && echo 1)" --arg verify_failed "$([ -f "$out/verify-failed" ] && echo 1)" \
           --arg questions "$([ -s "$out/questions.md" ] && echo 1)" --arg needs_human "$(first "$out/needs-human" | cut -c1-60)" \
-          --arg gate "$gate" --arg oom "$oom" \
+          --arg gate "$gate" --arg oom "$oom" --arg plan_json "$plan_json" --argjson plan_meta "$plan_meta" \
+          --arg plan_sha "$plan_sha" --arg plan_engine "$plan_engine" \
+          --arg size "$(cut -d' ' -f1 /workspace/factory/size 2>/dev/null | grep -E '^[sml]$' || true)" \
+          --arg size_src "$(cut -d' ' -f2 /workspace/factory/size 2>/dev/null | grep -E '^(human|plan|triage)$' || true)" \
           --arg fc "$(jq -r '"\(.status // "")@\((.sha // "")[0:12])"' /workspace/factory/config.json 2>/dev/null | cut -c1-40)" \
           '{agents: $agents}
            + (if $pr_url != "" then {pr_url: $pr_url} else {} end)
@@ -67,10 +93,22 @@ spec:
            + (if $verify_failed != "" then {verify_failed: true} else {} end)
            + (if $gate != "" then {gate: $gate} else {} end)
            + (if $oom != "" then {oom: true} else {} end)
+           + {plan_json: $plan_json}
+           + ($plan_meta | with_entries(select(.value != null and .value != "")))
+           + (if $plan_sha != "" then {plan_sha: $plan_sha} else {} end)
+           + (if $plan_engine != "" then {plan_engine: $plan_engine} else {} end)
            + (if $needs_human != "" then {needs_human: $needs_human} else {} end)
-           + (if ($fc | startswith("@")) or $fc == "" then {} else {factory_config: $fc} end)' 2>/dev/null || echo '{"agents":[]}')"
+           + (if $dg != null then {diff_gate: $dg} else {} end)
+           + (if ($fc | startswith("@")) or $fc == "" then {} else {factory_config: $fc} end)
+           + (if $size != "" and $size_src != "" then {tsize: $size, tsize_src: $size_src} else {} end)' 2>/dev/null || echo '{"agents":[]}')"
         # A TaskRun's results share 4 KB (the termination message, with Tekton's own data): drop agent tasks from the end until it fits
+        # The plan fields (~400 B at most) stay while agent lines are dropped; with no agent line left, approach goes too
         while [ "$(printf '%s' "$summary" | wc -c)" -gt 3000 ]; do
+          if [ "$(printf '%s' "$summary" | jq '.agents | length' 2>/dev/null || echo 0)" -eq 0 ]; then
+            summary="$(printf '%s' "$summary" | jq -c 'del(.approach) | .truncated = true')" || summary='{"agents":[],"truncated":true}'
+            [ "$(printf '%s' "$summary" | wc -c)" -gt 3000 ] && summary='{"agents":[],"truncated":true}'
+            break
+          fi
           summary="$(printf '%s' "$summary" | jq -c '.agents |= .[:-1] | .truncated = true')" || { summary='{"agents":[],"truncated":true}'; break; }
         done
         printf '%s' "$summary" > "$(results.summary.path)"

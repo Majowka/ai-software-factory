@@ -105,6 +105,9 @@ input_apply() {
   target="$(jq -r '.task // ""' <<<"$rec")"; label="$(jq -r '.label // ""' <<<"$rec")"
   actor="$(jq -r '.actor // ""' <<<"$rec")"; atype="$(jq -r '.actor_type // ""' <<<"$rec")"
   at="$(jq -r '.at // "" | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // 0' <<<"$rec")"; via="$(jq -r '.via // ""' <<<"$rec")"
+  # size:* is written by the bot from the Lease (commands.sh) and only shows it: a person adding or taking one off changes
+  # nothing (the Lease rules), so the delivery is ignored; its echo and `unlabeled` never get here
+  if [[ "$label" == size:* ]]; then echo "$(date -u +%FT%TZ) input: ${target} ${label}: a size label does not set the size (\`@ai size\` does), ignored"; return 0; fi
   [ -n "$target" ] && [[ "$label" == ai:* ]] || return 0
   repo="${target%#*}"; n="${target##*#}"
   task="$(awk -v k="$target" '$1 == k { print $2 }' "$TASK_OF_FILE" 2>/dev/null)"; task="${task:-$target}"
@@ -189,8 +192,10 @@ input_tick() {
   while IFS= read -r rec; do
     off=$((off + 1))
     ev="$(jq -r '"\(.event) \(.action)"' <<<"$rec" 2>/dev/null)"
-    case "$ev" in "issues labeled"|"pull_request labeled"|"projects_v2_item edited") ;; *) continue ;; esac
+    case "$ev" in "issues labeled"|"pull_request labeled"|"projects_v2_item edited"|"issue_comment created") ;; *) continue ;; esac
     grep -qxF "$(jq -r .delivery <<<"$rec")" "$STATE/input.seen" && continue
+    # A reserved command in a comment (commands.sh): the scan runs now; the scan reads the comment itself
+    if [ "$ev" = "issue_comment created" ]; then cmd_wake "$rec"; jq -r .delivery <<<"$rec" >> "$STATE/input.seen"; continue; fi
     # A card move on the project board (sync.sh) is the same move as the label
     if [ "$ev" = "projects_v2_item edited" ]; then
       if [ "$(jq -r '.actor_type // ""' <<<"$rec")" != User ]; then :; elif [ "$(mode sync)" = off ]; then :; else sync_input "$rec"; fi

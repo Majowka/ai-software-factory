@@ -50,6 +50,30 @@ for fc in 'ok@c3d7c04d19d0' 'bad value@x'; do
   else [ "$got" = null ] || fail "malformed factory_config kept: $got"; fi
 done
 
+# diff_gate (D1, observe): closed set from the record-run summary; v stays 1; anything else is dropped
+check 'has("diff_gate")' 'false'
+dg() { jq -n --arg s "$(jq -c --argjson d "$1" '. + {diff_gate: $d}' <<<"$summary")" '{items: [{metadata: {name: "t2", labels: {"tekton.dev/pipelineTask": "record-run"}},
+    status: {conditions: [{status: "True", reason: "Succeeded"}], results: [{name: "summary", type: "string", value: $s}]}}]}' > "$w/dg.json"
+  run_log_entry "$w/run.json" "$w/dg.json" | jq -c "${2:-.diff_gate}"; }
+[ "$(dg '{"mode":"observe","reasons":["classB","count"],"files":60}')" = '{"mode":"observe","reasons":["classB","count"],"files":60}' ] || fail "diff_gate not in the entry"
+[ "$(dg '{"mode":"observe","reasons":[],"files":0}')" = '{"mode":"observe","reasons":[],"files":0}' ] || fail "empty diff_gate"
+[ "$(dg '{"mode":"enforce","reasons":["protected","x y","@ai go"],"files":"many"}')" = '{"mode":"enforce","reasons":["protected"],"files":0}' ] || fail "free text kept in diff_gate"
+[ "$(dg '{"mode":"hack","reasons":["classB"],"files":1}')" = null ] || fail "unknown mode kept"
+[ "$(dg '"text"')" = null ] || fail "string diff_gate kept"
+[ "$(dg '{"mode":"observe","reasons":["classB"],"files":1}' .v)" = 1 ] || fail "v changed"
+# size and size_src (@ai size, from the bundle through record-run): only the enums, and only as a pair
+check 'has("size") or has("size_src")' 'false'
+for sz in 's human' 'L human' 'm plan' 'l triage' 'm robot' 'xl human' 'm' ''; do
+  set -- $sz
+  jq -n --arg s "$(jq -c --arg a "${1:-}" --arg b "${2:-}" '. + (if $a != "" then {tsize: $a} else {} end) + (if $b != "" then {tsize_src: $b} else {} end)' <<<"$summary")" '{items: [{metadata: {name: "t2", labels: {"tekton.dev/pipelineTask": "record-run"}},
+    status: {conditions: [{status: "True", reason: "Succeeded"}], results: [{name: "summary", type: "string", value: $s}]}}]}' > "$w/sz.json"
+  got="$(run_log_entry "$w/run.json" "$w/sz.json" | jq -c '[.size, .size_src]')"
+  case "$sz" in
+    's human'|'m plan'|'l triage') [ "$got" = "[\"$1\",\"$2\"]" ] || fail "size '$sz' not in the entry: $got" ;;
+    *) [ "$got" = '[null,null]' ] || fail "size '$sz' kept: $got" ;;
+  esac
+done
+
 echo '{"items":[{"metadata":{"labels":{"tekton.dev/pipelineTask":"authorize"}},"status":{"conditions":[{"status":"False","reason":"Failed"}]}}]}' > "$w/denied.json"
 jq '.status.conditions[0] = {status: "False", reason: "Failed"}' "$w/run.json" > "$w/failed.json"
 [ "$(run_log_entry "$w/failed.json" "$w/denied.json" | jq -r .result)" = unauthorized ] || fail "authorize failed: not unauthorized"

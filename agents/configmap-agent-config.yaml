@@ -186,7 +186,7 @@ data:
     # Models per engine. OpenCode: provider/model (OpenCode Go: opencode-go/<model-id>, list with
     # curl -H "Authorization: Bearer $OPENCODE_API_KEY" https://opencode.ai/inference/go/v1/models).
     # Claude Code: an alias (sonnet, opus, haiku) or a full model id. Per-task overrides: OPENCODE_MODEL_<TASK>, CLAUDE_MODEL_<TASK>
-    # (bug issues: <VAR>_<TASK>_BUG first).
+    # (bug issues: <VAR>_<TASK>_BUG first, then <VAR>_<TASK>_<SIZE> of the size below).
     OPENCODE_MODEL=opencode-go/deepseek-v4.1-flash
     # Reasoning effort of OpenCode (`opencode run --variant`), per task: OPENCODE_VARIANT_<TASK>, default OPENCODE_VARIANT
     # (empty = the provider's default). The values are the model's variants in OpenCode's model list
@@ -199,6 +199,11 @@ data:
     OPENCODE_VARIANT_TRIAGE=high
     CLAUDE_MODEL=sonnet
     CLAUDE_MODEL_PLAN=opus
+    # Size of the task (@ai size s|m|l, Lease ai-factory/size, in the bundle of load-factory-config): <VAR>_<TASK>_<SIZE> is
+    # looked up after <VAR>_<TASK>_BUG and before <VAR>_<TASK>, e.g. a small task is planned on Sonnet. No size: as before.
+    CLAUDE_MODEL_PLAN_S=sonnet
+    # The technical spec of triage-agent needs no Opus (the engine for it is AGENT_ENGINE_TRIAGE; the model matters when Claude runs it)
+    CLAUDE_MODEL_TRIAGE=haiku
     # How many agent tasks may talk to one engine at the same time (all runs together); the rest wait in a FIFO queue
     # (llm-slot.sh). 0 = no limit. More parallel calls than the provider allows end in HTTP 429: OpenCode Go
     # (deepseek-v4.1-flash) took 9-11 parallel tasks without 429 and answered "Rate limit exceeded" from 13 on
@@ -277,9 +282,15 @@ data:
     set -a; source /config/routing.env; set +a
     bug=""
     if [ -f /config/regression-test.sh ]; then source /config/regression-test.sh; is_bug && bug=1; fi
+    # Size of the task from the bundle of load-factory-config (checked by digest: factory_size in regression-test.sh): s | m | l,
+    # empty without one (routing as before). Order of the lookup: <VAR>_<TASK>_BUG, <VAR>_<TASK>_<SIZE>, <VAR>_<TASK>, <VAR>.
+    size=""
+    if declare -F factory_size >/dev/null; then size="$(factory_size 2>/dev/null | cut -d' ' -f1 | tr '[:lower:]' '[:upper:]')" || size=""; fi
+    case "$size" in S|M|L) ;; *) size="" ;; esac
     pick() {
       local v
       if [ -n "$bug" ]; then v="${1}_${task}_BUG"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; return; fi; fi
+      if [ -n "$size" ]; then v="${1}_${task}_${size}"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; return; fi; fi
       v="${1}_${task}"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; else v="$1"; printf '%s' "${!v:-$2}"; fi
     }
     engine="$(pick AGENT_ENGINE "${AGENT_ENGINE_DEFAULT:-opencode}")"
@@ -1031,6 +1042,12 @@ data:
       fi
       cat /workspace/agent-labels 2>/dev/null || true
     }
+    # factory_size: "<s|m|l> <human|plan|triage>" of the task (Lease ai-factory/size, kept in the bundle by load-factory-config), or
+    # nothing. Exit 3 = the bundle changed since it was loaded (the caller routes as without a size).
+    factory_size() {
+      [ -n "${FACTORY_CONFIG:-}" ] || return 0
+      python3 "${FACTORY_CONFIG_PY:-/opt/factory/factory_config.py}" file "${FACTORY_BUNDLE_DIR:-/workspace/factory}" size --expect "$FACTORY_CONFIG" 2>/dev/null
+    }
     is_test_path() {
       printf '%s\n' "$1" | grep -qE '(^|/)(tests?|__tests__|spec|testdata)/|(^|/)test_[^/]*\.py$|_test\.(py|go)$|(Test|Tests|IT)\.(java|kt)$|\.(test|spec)\.[cm]?[jt]sx?$'
     }
@@ -1115,6 +1132,51 @@ data:
       echo "Needs clarification: questions posted on issue #${issue}, no implementation in this run"
       rm -f /workspace/out/plan.md
       touch /workspace/skip
+      return 0
+    }
+    # plan.json (B1, observe only: the file is recorded in the run log summary and steers nothing). PLAN_JSON_RULES is
+    # the paragraph of the plan prompt of issue-agent and issue-comment-agent that asks for it. plan_json_check
+    # validates /workspace/out/plan.json right after the plan step and leaves /workspace/out/plan-json-status: `ok`
+    # (the file is rewritten to the five known keys) or `invalid` (the file is removed); no file or no plan.md = no
+    # status (record-run: plan_json absent). No retry: a missing or bad file is today's behaviour.
+    PLAN_JSON_RULES="Also write /workspace/out/plan.json: one JSON object on a single line, {\"size\":\"S|M|L\",\"confidence\":\"high|low\",\"approach\":\"...\",\"files\":[...],\"checks\":[...]}. size is your estimate of the change (S: a few lines in one or two files; M: several files or one module; L: cross-cutting, risky or large); confidence is low when you are guessing; approach is one sentence of at most 200 characters, without backticks or line breaks, saying how you will solve it; files are the repository-relative paths you expect to change (no leading slash, no '..'); checks are at most 10 commands or tests that verify the change. The factory only records this file; it changes nothing about how the task runs. If you write questions instead of a plan, do not write plan.json."
+    PLAN_JSON_MAX_FILES=100
+    PLAN_JSON_MAX_CHECKS=10
+    plan_json_check() {
+      local out="${PLAN_OUT:-/workspace/out}" f
+      f="$out/plan.json"
+      rm -f "$out/plan-json-status" "$f.tmp"
+      if [ ! -s "$out/plan.md" ]; then rm -f "$f"; return 0; fi
+      [ -e "$f" ] || return 0
+      if [ -f "$f" ] && [ ! -L "$f" ] && [ "$(wc -c < "$f")" -le 20000 ] \
+        && jq -ce --argjson mf "$PLAN_JSON_MAX_FILES" --argjson mc "$PLAN_JSON_MAX_CHECKS" '
+          def line: type == "string" and length >= 1 and length <= 200 and (test("[\u0001-\u001f\u007f`]") | not);
+          select(type == "object"
+            and (.size | IN("S", "M", "L")) and (.confidence | IN("high", "low"))
+            and (.approach | line)
+            and ((.files // []) | type == "array" and length <= $mf
+                 and all(.[]; line and (startswith("/") | not) and (test("(^|/)\\.\\.(/|$)") | not)))
+            and ((.checks // []) | type == "array" and length <= $mc and all(.[]; line)))
+          | {size, confidence, approach, files: (.files // []), checks: (.checks // [])}' "$f" > "$f.tmp" 2>/dev/null \
+        && [ -s "$f.tmp" ]; then
+        mv "$f.tmp" "$f"; echo ok > "$out/plan-json-status"
+      else
+        rm -f "$f" "$f.tmp"; echo invalid > "$out/plan-json-status"
+        echo "plan.json is missing a field or invalid; continuing without it"
+      fi
+      return 0
+    }
+    # plan_pr_approach: pr-comment-agent has no plan.json; the `approach` line is cut out of plan.md: the first item of
+    # the '### Implementation plan' section, control characters and backticks replaced by spaces, at most 200 characters
+    # -> /workspace/out/approach.txt (nothing when there is no item, e.g. '_No code changes._'). Never fails.
+    plan_pr_approach() {
+      local out="${PLAN_OUT:-/workspace/out}" a
+      rm -f "$out/approach.txt"
+      [ -s "$out/plan.md" ] || return 0
+      a="$(awk '/^###[[:space:]]+Implementation plan/ { s = 1; next } /^###/ { s = 0 }
+        s && /^[[:space:]]*[-*][[:space:]]+(\[.\][[:space:]]+)?[^[:space:]]/ { sub(/^[[:space:]]*[-*][[:space:]]+(\[.\][[:space:]]+)?/, ""); print; exit }' "$out/plan.md" \
+        | jq -Rrs 'gsub("[\u0001-\u001f\u007f`]"; " ") | gsub("^ +| +$"; "") | .[0:200]' 2>/dev/null)" || a=""
+      if [ -n "$a" ]; then printf '%s' "$a" > "$out/approach.txt"; fi
       return 0
     }
   # Triage (pipeline triage-agent, `@ai triage` on an issue): source /config/triage-spec.sh. The agent turns the
@@ -1628,6 +1690,9 @@ data:
   # "<owner/repo>:<section> ..." switches off single sections (migration of mesh-manager: "Majowka/mesh-manager:verify").
   # FACTORY_ALLOWED_MODELS_<ENGINE>[_<TASK>]: models a repository may choose (Opus only for the plan).
   # FACTORY_AUTO_RUN_REPOS: repositories (or *) whose file may turn on runs for every new issue (issues.auto_run_new).
+  # DIFF_GATE: off|observe|enforce, the diff gate of publish (factory_gate_reasons). Only observe works (it logs "would hold" and
+  # the reasons to the run log); enforce acts like observe until D2. DIFF_GATE_REPOS: repositories (or *) it runs for, same
+  # format as FACTORY_AUTO_RUN_REPOS (empty = none; default * = collect data in observe). DIFF_GATE_MAX_FILES: more files than this is reason "count".
   factory-config.env: |
     FACTORY_CONFIG_MODE=observe
     FACTORY_CONFIG_IGNORE_REPOS=""
@@ -1641,6 +1706,9 @@ data:
     FACTORY_MAX_CLAUDE_SECONDS=7200
     FACTORY_VERIFY_SERVICES="postgres"
     FACTORY_AUTO_RUN_REPOS=""
+    DIFF_GATE=observe
+    DIFF_GATE_REPOS="*"
+    DIFF_GATE_MAX_FILES=50
     FACTORY_ALLOWED_MODELS_CLAUDE="sonnet haiku"
     FACTORY_ALLOWED_MODELS_CLAUDE_PLAN="opus sonnet haiku"
     FACTORY_ALLOWED_MODELS_OPENCODE="opencode-go/deepseek-v4.1-flash"
@@ -2199,6 +2267,58 @@ data:
         *) echo "the repository's factory configuration could not be checked"; return 0 ;;
       esac
     }
+    # factory_gate_reasons <owner/repo> <base ref>: why a change would be held for a person (diff gate, D1: observe only,
+    # nothing calls it for a decision). The changed paths come on stdin, one per line (both sides of a rename). Prints
+    # the reasons, one of factory, protected, classB, count per line, nothing when there is none; always exit 0.
+    #   factory    a path under .factory/ (case-insensitive)
+    #   protected  a path under protected_paths of the repository's factory.yaml (bundle checked by digest, any mode)
+    #   classB     class B of approve_gate.py (same B_PREFIXES, allowlist .github/factory-allowlist of <base ref>)
+    #   count      more than DIFF_GATE_MAX_FILES paths (factory-config.env, default 50)
+    # It runs beside factory_hold and does not replace it: factory_hold keeps its exit codes and messages.
+    factory_gate_reasons() {
+      local repo="$1" base="$2" cfg="${AGENT_CONFIG_DIR:-/config}" names n max cls
+      names="$(grep -v '^$' | sort -u || true)"
+      [ -n "$names" ] || return 0
+      if printf '%s\n' "$names" | grep -qiE '^\.factory(/|$)'; then echo factory; fi
+      if [ -n "${FACTORY_CONFIG:-}" ] && printf '%s\n' "$names" | python3 "${FACTORY_CONFIG_PY:-/opt/factory/factory_config.py}" hold "${FACTORY_BUNDLE_DIR:-/workspace/factory}" \
+          --expect "$FACTORY_CONFIG" --any-mode --operator "$cfg/factory-config.env" --operator "$cfg/review.env" --operator "$cfg/routing.env" 2>/dev/null \
+          | grep -q '^protected path '; then
+        echo protected
+      fi
+      if [ -f "${APPROVE_GATE_PY:-/opt/factory/approve_gate.py}" ]; then
+        cls="$(printf '%s\n' "$names" | python3 "${APPROVE_GATE_PY:-/opt/factory/approve_gate.py}" paths --repo "$repo" --base-ref "$base" 2>/dev/null | jq -r '.class // empty' 2>/dev/null || true)"
+        [ "$cls" != B ] || echo classB
+      fi
+      n="$(printf '%s\n' "$names" | grep -c '')"
+      max="$(sed -n 's/^[[:space:]]*DIFF_GATE_MAX_FILES=["'"'"']\{0,1\}\([0-9]\{1,6\}\).*/\1/p' "$cfg/factory-config.env" 2>/dev/null | tail -n 1)"
+      if [ "$n" -gt "${max:-50}" ]; then echo count; fi
+      return 0
+    }
+    # factory_diff_gate <owner/repo> <base ref> [diff ref]: the diff gate of publish, before git commit and git push, on the
+    # staged change of the working directory: git diff --cached --name-only --no-renames [diff ref], without **/target/**.
+    # Diff ref: where the change is measured from (issue agents: the base branch; pr-comment-agent: the head of the pull
+    # request before the run, so only what this run adds counts); not resolvable = HEAD. Mode from DIFF_GATE (off|observe|
+    # enforce, default observe) in factory-config.env, only for repositories of DIFF_GATE_REPOS (* or a list, like
+    # FACTORY_AUTO_RUN_REPOS; empty = none). D1 has no enforce: enforce acts like observe and says so. Writes
+    # ${DIFF_GATE_OUT:-/workspace/out}/diff-gate.json {mode, reasons, files} for record-run (closed values only) and never
+    # fails or changes anything else.
+    factory_diff_gate() {
+      local repo="$1" base="$2" ref="${3:-}" cfg="${AGENT_CONFIG_DIR:-/config}" out="${DIFF_GATE_OUT:-/workspace/out}" mode repos names reasons n
+      mode="$(sed -n 's/^[[:space:]]*DIFF_GATE=["'"'"']\{0,1\}\([A-Za-z]*\).*/\1/p' "$cfg/factory-config.env" 2>/dev/null | tail -n 1)"
+      case "${mode:-observe}" in off|observe|enforce) mode="${mode:-observe}" ;; *) mode=off ;; esac
+      [ "$mode" != off ] || return 0
+      repos="$(sed -n 's/^[[:space:]]*DIFF_GATE_REPOS=["'"'"']\{0,1\}\([^"'"'"']*\).*/\1/p' "$cfg/factory-config.env" 2>/dev/null | tail -n 1 | tr ',' ' ')"
+      printf ' %s ' "$repos" | tr 'A-Z' 'a-z' | grep -qE " (\*|$(printf '%s' "$repo" | tr 'A-Z' 'a-z' | sed 's/[][\.*^$/]/\\&/g')) " || return 0
+      [ -z "$ref" ] || git rev-parse -q --verify "${ref}^{commit}" >/dev/null 2>&1 || ref=""
+      names="$(git diff --cached --name-only --no-renames ${ref:+"$ref"} -- . ':(exclude)**/target/**' 2>/dev/null)" || { echo "diff gate: the staged change could not be read"; return 0; }
+      n="$(printf '%s\n' "$names" | grep -c . || true)"
+      reasons="$(printf '%s\n' "$names" | factory_gate_reasons "$repo" "$base" | jq -Rn '[inputs | select(IN("factory","protected","classB","count"))]')"
+      [ "$mode" != enforce ] || echo "diff gate: enforce is not implemented yet (waits for D2), treated as observe"
+      if [ "$reasons" = '[]' ]; then echo "diff gate (observe): no reason to hold ($n files)"
+      else echo "diff gate (observe): would hold: $(jq -r 'join(", ")' <<<"$reasons") ($n files)"; fi
+      jq -cn --arg m "$mode" --argjson r "$reasons" --argjson n "${n:-0}" '{mode: $m, reasons: $r, files: $n}' > "$out/diff-gate.json" 2>/dev/null || true
+      return 0
+    }
     # factory_auto_merge_off <owner/repo> <pr number>: turns auto-merge off and checks with GitHub that it is off.
     # 0 = off, 1 = still on or unknown (the caller must not let a .factory/ change go on and must say so).
     factory_auto_merge_off() {
@@ -2453,7 +2573,7 @@ data:
     # Fields: v, finished, run, uid, pipeline, repo, kind (issue|pr), number, mode, author, created, started, queued_s
     # (waiting for the dispatcher), duration_s, result (succeeded|skipped|failed|timeout|cancelled|unauthorized), reason,
     # tasks {name: {r: reason, s: seconds}}, agents [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], claude {tasks, s},
-    # tokens {i input, o output, r reasoning, cr cache read, cw cache write, t total, usd cost the engines report}, fallbacks, pr_url, pushed, verify_failed, fail {cls (timeout|eviction|oom|ci|review-blocker|budget|conflict|hold|verify|limit|other; oom added with the same v:1, readers ignore a class they do not know: N and N-1), gate (first red gate of the last verify attempt, [a-z0-9._-]{1,40})}, image (12 hex of the first step image digest), origin (where the run came from, e.g. standing:flaky: label ai-factory/origin or param origin of the PipelineRun, [a-z0-9:._-]{1,40}; absent = a person or a webhook), observe (mode observe: the verdict of the review that was only logged), factory_config (<status>@<12 hex of the default branch> of .factory/factory.yaml, from record-run), truncated. Empty fields are left out.
+    # tokens {i input, o output, r reasoning, cr cache read, cw cache write, t total, usd cost the engines report}, fallbacks, pr_url, pushed, verify_failed, fail {cls (timeout|eviction|oom|ci|review-blocker|budget|conflict|hold|verify|limit|other), gate (first red gate of the last verify attempt, [a-z0-9._-]{1,40})}, image (12 hex of the first step image digest), origin (where the run came from, e.g. standing:flaky: label ai-factory/origin or param origin of the PipelineRun, [a-z0-9:._-]{1,40}; absent = a person or a webhook), observe (mode observe: the verdict of the review that was only logged), factory_config (<status>@<12 hex of the default branch> of .factory/factory.yaml, from record-run), diff_gate ({mode: off|observe|enforce, reasons: [factory|protected|classB|count], files: N}, from record-run; closed values only, v stays 1: readers N and N-1 ignore a missing or unknown field), size (s|m|l of the task) and size_src (human|plan|triage), from record-run, truncated. Empty fields are left out.
     run_log_entry() {
       jq -c --slurpfile tr "$2" '
         def secs(a; b): if a != null and b != null then ((b | fromdateiso8601) - (a | fromdateiso8601)) else null end;
@@ -2489,6 +2609,12 @@ data:
             | select(test("sha256:[0-9a-f]{12}")) | capture("sha256:(?<d>[0-9a-f]{12})").d] | first) as $image
         | ((.metadata.labels["ai-factory/origin"] // $p.origin // "") | if test("^[a-z0-9][a-z0-9:._-]{0,39}$") then . else "" end) as $origin
         | (($sum.factory_config // "") | if test("^[a-z]{1,12}@[0-9a-f]{0,12}$") then . else null end) as $fc
+        | ($sum.diff_gate | if type == "object" and (.mode | IN("off", "observe", "enforce"))
+            then {mode, reasons: ([.reasons[]? | select(IN("factory", "protected", "classB", "count"))] | unique),
+                  files: (.files | if type == "number" and . >= 0 then floor else 0 end)}
+            else null end) as $dg
+        | (($sum.tsize // "") | if test("^[sml]$") then . else null end) as $size
+        | (($sum.tsize_src // "") | if test("^(human|plan|triage)$") then . else null end) as $size_src
         | {
             v: 1,
             finished: .status.completionTime,
@@ -2527,6 +2653,9 @@ data:
             origin: (if $origin == "" then null else $origin end),
             observe: $observe,
             factory_config: $fc,
+            diff_gate: $dg,
+            size: (if $size != null and $size_src != null then $size else null end),
+            size_src: (if $size != null then $size_src else null end),
             truncated: $sum.truncated
           }
         | with_entries(select(.value != null))' "$1"
@@ -2648,6 +2777,8 @@ data:
       [ -n "$class" ] || { echo '{}'; return 0; }
       [[ "$n" =~ ^[0-9]+$ ]] || n=0
       [[ " ${RUN_RESUME_PIPELINES:-issue-agent issue-comment-agent pr-comment-agent} " == *" $pipeline "* ]] || max=0
+      # oom: one re-plan at most (RUN_RESUME_OOM_MAX) until the history is in the prompts of the plans (B2): without it a retry is blind
+      if [ "$class" = oom ] && [ "$max" -gt "${RUN_RESUME_OOM_MAX:-1}" ]; then max="${RUN_RESUME_OOM_MAX:-1}"; fi
       if [ "$n" -ge "$max" ]; then
         jq -cn --arg c "$class" --argjson n "$n" --argjson m "$max" '{class: $c, attempt: $n, max: $m, exhausted: true}'
         return 0
@@ -2672,6 +2803,21 @@ data:
       if [ "$s" -ge 86400 ]; then echo "$(( s / 86400 )) d $(( s % 86400 / 3600 )) h"
       elif [ "$s" -ge 3600 ]; then echo "$(( s / 3600 )) h $(( s % 3600 / 60 )) min"
       else echo "$(( (s + 59) / 60 )) min"; fi
+    }
+    # failed_summary <taskruns.json>: one line per failed TaskRun (other than report-failure): the task, the step that
+    # ended badly and why the container ended (Tekton keeps terminated.reason and exitCode of every step in the TaskRun,
+    # no pod log needed). OOMKilled / exit 137 is named, because a build killed for memory leaves no note of its own.
+    failed_summary() {
+      jq -r '.items[]
+        | select(.metadata.labels["tekton.dev/pipelineTask"] != "report-failure")
+        | select(any(.status.conditions[]?; .type == "Succeeded" and .status == "False"))
+        | (.metadata.labels["tekton.dev/pipelineTask"] // "?") as $t
+        | ([.status.steps[]? | select((.terminated.exitCode // 0) != 0)] | first) as $s
+        | "- task `" + $t + "`" + (if $s then ", step `" + ($s.name | sub("^step-"; "")) + "`: "
+            + (if $s.terminated.reason == "OOMKilled" or $s.terminated.exitCode == 137
+               then "OOMKilled (exit " + ($s.terminated.exitCode | tostring) + ", the container ran out of memory, e.g. a test stuck in a busy loop)"
+               else ($s.terminated.reason // "Error") + " (exit " + ($s.terminated.exitCode | tostring) + ")" end)
+          else ": " + ((.status.conditions[]? | select(.type == "Succeeded") | (.reason // "") ) // "failed") end)' "$1" 2>/dev/null
     }
     # resume_reason <class>: the class in words, for the comment on the issue / PR
     resume_reason() {
