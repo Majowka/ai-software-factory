@@ -878,11 +878,11 @@ automatically. Runs of pull requests (fix, ci-fix, conflict) take the free slots
 **Project board "Fabryka".** With the switch `sync` (`observe` first) `reconcile` keeps the org project
 `SYNC_PROJECT_ID` in step with the state labels (`agents/reconcile/sync.sh`). Columns: Backlog, Triage, W kolejce,
 W pracy, Recenzja, Merge, Done, Potrzebny człowiek (one per `ai:*` label); fields Powód, Etap (the last agent task),
-Silnik (the engines that ran), Wznowienia. The label stays the truth: a transition writes the card's column and Powód in
+Silnik (the engines that ran), Porażka (the failure class), PR (the pull request), Wznowienia. The label stays the truth: a transition writes the card's column and Powód in
 the same GraphQL request as the label swap (and puts the issue on the board), and every 5 minutes one full read puts a
 card back in its label's column (re-read first: a card a person moved meanwhile is left alone, and so is a card moved
-in the last `MIRROR_DEBOUNCE` + 60 s or whose task has a person's move the label has not followed yet; Etap and Silnik
-only when they changed and under 70 % of the write budget). Order of work: runs start oldest request first (FIFO by the
+in the last `MIRROR_DEBOUNCE` + 60 s or whose task has a person's move the label has not followed yet; Etap, Silnik, Porażka and PR
+each only when it changed (an empty one cleared) and under 70 % of the write budget). Order of work: runs start oldest request first (FIFO by the
 time the run was created), not by a card's position in a column. A task waiting for a free slot is W pracy
 (`ai:working`); W kolejce holds a task only between a person's move and its run, and while its run waits for an
 engine's used-up limit (Powód "czeka na limit do X"). A person's card move arrives as a `projects_v2_item` `edited`

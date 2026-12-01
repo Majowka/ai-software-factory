@@ -963,7 +963,7 @@ SYNC_PROJECT_ID=PVT_test; mkdir -p "$SYNC_DIR"; rm -f "$SYNC_DIR"/*
 fields_json='{"data":{"node":{"title":"Fabryka","fields":{"nodes":[{"id":"FS","name":"Status","dataType":"SINGLE_SELECT","options":[
   {"id":"o1","name":"Backlog"},{"id":"o2","name":"Triage"},{"id":"o3","name":"W kolejce"},{"id":"o4","name":"W pracy"},{"id":"o5","name":"Recenzja"},
   {"id":"o6","name":"Merge"},{"id":"o7","name":"Done"},{"id":"o8","name":"Potrzebny człowiek"}]},
-  {"id":"FP","name":"Powód","dataType":"TEXT"},{"id":"FE","name":"Etap","dataType":"TEXT"},{"id":"FV","name":"Silnik","dataType":"TEXT"},{"id":"FW","name":"Wznowienia","dataType":"NUMBER"}]}}}}'
+  {"id":"FP","name":"Powód","dataType":"TEXT"},{"id":"FE","name":"Etap","dataType":"TEXT"},{"id":"FV","name":"Silnik","dataType":"TEXT"},{"id":"FF","name":"Porażka","dataType":"TEXT"},{"id":"FR","name":"PR","dataType":"TEXT"},{"id":"FW","name":"Wznowienia","dataType":"NUMBER"}]}}}}'
 items_json='{"data":{"node":{"items":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[
   {"id":"IT1","isArchived":false,"status":{"name":"Backlog","updatedAt":"2026-11-30T01:00:00Z"},"etap":null,"silnik":null,"content":{"__typename":"Issue","id":"I101","number":101,"repository":{"nameWithOwner":"o/r"},"labels":{"nodes":[{"name":"ai:working"},{"name":"bug"}]}}},
   {"id":"IT2","isArchived":false,"status":{"name":"Recenzja","updatedAt":"2026-11-30T01:00:00Z"},"etap":null,"silnik":null,"content":{"__typename":"Issue","id":"I102","number":102,"repository":{"nameWithOwner":"o/r"},"labels":{"nodes":[{"name":"ai:review"}]}}},
@@ -978,11 +978,11 @@ gql() { echo "$1" >> "$w/sgql.log"
     *"node(id: \$c) { __typename"*) echo '{"data":{"node":{"__typename":"Issue","number":104,"repository":{"nameWithOwner":"o/r"}}}}' > "$2" ;;
     *) echo '{"data":{}}' > "$2" ;;
   esac; echo 200; }
-printf '%s\n' '{"key":"o/r#101","outcome":"{\"stage\":\"implement\",\"engines\":\"opencode x\"}"}' > "$STATE_DIR/mleases.jsonl"
+printf '%s\n' '{"key":"o/r#101","outcome":"{\"stage\":\"implement\",\"engines\":\"opencode x\",\"failure_class\":\"evicted\",\"pr_url\":\"https://github.com/o/r/pull/9\"}"}' > "$STATE_DIR/mleases.jsonl"
 BUDGET_FILE="$w/sync-budget.log"; : > "$BUDGET_FILE"; rm -f "$BACKOFF_FILE"; : > "$w/sgql.log"
 echo observe > "$MODE_DIR/sync"
 out="$(sync_tick 2>&1)"
-echo "$out" | grep -q "observe: sync: card o/r#101: Backlog -> W pracy (Etap implement, Silnik opencode x)" && echo "$out" | grep -q "observe: sync: card o/r#103: Done -> Potrzebny człowiek" \
+echo "$out" | grep -q "observe: sync: card o/r#101: Backlog -> W pracy (Etap implement, Silnik opencode x, Porażka evicted, PR https://github.com/o/r/pull/9)" && echo "$out" | grep -q "observe: sync: card o/r#103: Done -> Potrzebny człowiek" \
   && ! echo "$out" | grep -q "o/r#102" && ! grep -q mutation "$w/sgql.log" \
   && ok "sync observe: a card off its label's column is logged, nothing written" || bad "sync observe: $out"
 echo enforce > "$MODE_DIR/sync"; touch "$SYNC_DIR/now"; : > "$w/sgql.log"
@@ -990,7 +990,9 @@ out="$(sync_tick 2>&1)"
 m1="$(grep '^{"query":"mutation' "$w/sgql.log" | grep -c 'IT1')"
 grep '^{"query":"mutation' "$w/sgql.log" | grep 'IT1' | grep -q 'singleSelectOptionId: \\"o4\\"' && [ "$m1" = 1 ] \
   && grep '^{"query":"mutation' "$w/sgql.log" | grep 'IT1' | grep -q 'fieldId: \\"FE\\", value: {text: \\"implement\\"}' \
-  && ok "sync: label -> card: one request puts the card in its label's column with Etap and Silnik" || bad "sync enforce: $(cat "$w/sgql.log") $out"
+  && grep '^{"query":"mutation' "$w/sgql.log" | grep 'IT1' | grep -q 'fieldId: \\"FF\\", value: {text: \\"evicted\\"}' \
+  && grep '^{"query":"mutation' "$w/sgql.log" | grep 'IT1' | grep -q 'fieldId: \\"FR\\", value: {text: \\"https://github.com/o/r/pull/9\\"}' \
+  && ok "sync: label -> card: one request puts the card in its label's column with Etap, Silnik, Porażka and PR" || bad "sync enforce: $(cat "$w/sgql.log") $out"
 echo "$out" | grep -q "card o/r#103 moved meanwhile, left alone" && ! grep '^{"query":"mutation' "$w/sgql.log" | grep -q IT3 \
   && ok "sync: a card moved by a person between the read and the write is not overwritten" || bad "sync re-read: $out"
 # A person's move the label has not followed yet: neither a card moved seconds ago nor one whose task has a newer human
@@ -1010,6 +1012,24 @@ items_json="$items_saved"; touch "$SYNC_DIR/now"; sync_tick >/dev/null 2>&1
 mm="$(sync_mutations s0 IT2 ai:needs-human "pytania")"
 [ "$(grep -c . <<<"$mm")" = 2 ] && grep -q 'value: {singleSelectOptionId: "o8"}' <<<"$mm" && grep -q 'fieldId: "FP", value: {text: "pytania"}' <<<"$mm" \
   && ok "sync: a transition's card mutations: column and Powód" || bad "sync_mutations: $mm"
+mm="$(sync_mutations s0 IT2 ai:needs-human "x" "plan" "claude" "" "https://github.com/o/r/pull/9")"
+[ "$(grep -c . <<<"$mm")" = 6 ] && grep -q '^s0f: clearProjectV2ItemFieldValue(input: {projectId: "PVT_test", itemId: "IT2", fieldId: "FF"})' <<<"$mm" \
+  && grep -q '^s0r: .*fieldId: "FR", value: {text: "https://github.com/o/r/pull/9"}' <<<"$mm" \
+  && ok "sync: Etap, Silnik, Porażka and PR in the card mutations, an empty one cleared" || bad "sync_mutations fields: $mm"
+# Status right, only Porażka changed (a success after a failure): one write, Porażka cleared; nothing changed: no write
+items_saved2="$items_json"
+items_json="$(jq -c '.data.node.items.nodes = [{id: "IT7", isArchived: false, status: {name: "W pracy", updatedAt: "2026-11-30T01:00:00Z"},
+  etap: {text: "implement"}, silnik: {text: "opencode x"}, porazka: {text: "evicted"}, pr: {text: "https://github.com/o/r/pull/9"},
+  content: {__typename: "Issue", id: "I107", number: 107, repository: {nameWithOwner: "o/r"}, labels: {nodes: [{name: "ai:working"}]}}}]' <<<"$items_json")"
+printf '%s\n' '{"key":"o/r#107","outcome":"{\"stage\":\"implement\",\"engines\":\"opencode x\",\"pr_url\":\"https://github.com/o/r/pull/9\"}"}' > "$STATE_DIR/mleases.jsonl"
+touch "$SYNC_DIR/now"; : > "$w/sgql.log"; sync_tick >/dev/null 2>&1
+mq="$(grep '^{"query":"mutation' "$w/sgql.log" || true)"
+[ "$(grep -c . <<<"$mq")" = 1 ] && grep -q 'cf: clearProjectV2ItemFieldValue' <<<"$mq" && ! grep -q 'c[sevrp]: ' <<<"$mq" \
+  && ok "sync: only the field that changed is written (Porażka cleared after a success)" || bad "sync changed fields: $mq"
+items_json="$(jq -c '.data.node.items.nodes[0].porazka = null' <<<"$items_json")"
+touch "$SYNC_DIR/now"; : > "$w/sgql.log"; sync_tick >/dev/null 2>&1
+! grep -q '^{"query":"mutation' "$w/sgql.log" && ok "sync: a card whose fields match its Lease is not written" || bad "sync no-op: $(cat "$w/sgql.log")"
+items_json="$items_saved2"
 # card -> label: a move by a person with write is the label move of input.sh
 calls=""; input_apply() { calls="$1"; }
 sync_input '{"delivery":"d","event":"projects_v2_item","action":"edited","actor":"kamil","actor_type":"User","project":"PVT_test","content":"I104","field":"Status","to":"W kolejce"}'
