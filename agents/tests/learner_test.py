@@ -69,6 +69,23 @@ class Analyse(unittest.TestCase):
         self.assertEqual((row["tokens"], row["runs_without_tokens"]), (100, 1))
 
 
+class Publish(unittest.TestCase):
+    def test_report_issue_is_created_with_the_label_and_registered_first(self):
+        calls = []
+        saved = (L.gh, L.k8s, L.load_entries)
+        self.addCleanup(lambda: (setattr(L, "gh", saved[0]), setattr(L, "k8s", saved[1]), setattr(L, "load_entries", saved[2])))
+        L.gh = lambda m, path, tok, body=None: (calls.append(("gh", m, path, body)) or ([{"number": 41}] if m == "GET" else {"number": 42}))
+        L.k8s = lambda m, path, body=None, ct="application/json": (calls.append(("k8s", m, path, body)) or {"data": {"items": "[]"}})
+        L.load_entries = lambda *a, **k: [e()]
+        env = {"RUN_LOG_URL": "https://x/b", "RUN_LOG_ACCESS_KEY_ID": "a", "RUN_LOG_SECRET_ACCESS_KEY": "s", "DRY_RUN": "false",
+               "REPORT_REPO": "o/infra", "GH_TOKEN_CMD": "echo tok"}
+        L.main(env)
+        post = [c for c in calls if c[0] == "gh" and c[1] == "POST"][0]
+        self.assertEqual(post[3]["labels"], ["factory-report"])
+        order = [c[0] + c[1] for c in calls]
+        self.assertLess(order.index("k8sPATCH"), order.index("ghPOST"))  # registered before the issue exists
+
+
 class S3(unittest.TestCase):
     def test_listing_pages_and_get(self):
         objs = {"runs/2026/12/07/a.json": b'{"v":1,"pipeline":"p","repo":"o/r","kind":"issue","number":1}',
