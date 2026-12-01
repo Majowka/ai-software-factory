@@ -22,6 +22,9 @@ data = yaml.safe_load(open(sys.argv[1]))["data"]
 for key in ("review-cite.sh", "review-publish.sh", "review-gate.sh", "factory-event.sh", "review.env", "factory-protected.sh"):
     open(f"{sys.argv[2]}/{key}", "w").write(data[key])
 EOF
+# The demo repository is opted in to auto-merge (AUTO_MERGE_REPOS); the tests of the opt-in itself take it out again
+sed -i 's|^AUTO_MERGE_REPOS=.*|AUTO_MERGE_REPOS="Majowka/gitops Majowka/demo"|' "$AGENT_CONFIG_DIR/review.env"
+grep -q '^AUTO_MERGE_REPOS="Majowka/gitops Majowka/demo"$' "$AGENT_CONFIG_DIR/review.env" || { echo "FAIL review.env has no AUTO_MERGE_REPOS"; exit 1; }
 
 # Stubs: gh answers from $FIX (paths with / replaced by _), applying --jq / -q with the real jq; curl takes the event
 mkdir -p "$tmp/bin"
@@ -118,6 +121,12 @@ check "auto, no blocker: auto-merge pinned to the reviewed commit" 'grep -q "pr 
 check "auto, no blocker: review says auto-merge is on" 'posted_body | grep -q "Auto-merge:\*\* turned on"'
 check "auto, no blocker: no fix round" '[ ! -f "$FIX/event-factory_review_fix.json" ]'
 check "auto: header names both engines" 'posted_body | grep -q "reviewed by claude sonnet .*written by opencode"'
+
+new_fix optout
+sed -i 's|^AUTO_MERGE_REPOS=.*|AUTO_MERGE_REPOS="Majowka/gitops"|' "$AGENT_CONFIG_DIR/review.env"
+publish auto
+check "auto, no blocker, repo not in AUTO_MERGE_REPOS: no auto-merge enabled, a person merges" '! grep -q -- "--auto --merge" "$FIX/calls.log" && grep -q "pr merge 7 --repo Majowka/demo --disable-auto" "$FIX/calls.log" && posted_body | grep -q "not enabled for this repository"'
+sed -i 's|^AUTO_MERGE_REPOS=.*|AUTO_MERGE_REPOS="Majowka/gitops Majowka/demo"|' "$AGENT_CONFIG_DIR/review.env"
 
 new_fix moved
 jq '.headRefOid = "ffff"' "$FIX/prview.json" > "$FIX/p" && mv "$FIX/p" "$FIX/prview.json"
@@ -355,6 +364,19 @@ printf '%s\n' 'REVIEW_AUTOMERGE_REPOS="Majowka/demo"' >> "$AGENT_CONFIG_DIR/revi
 check "gate: AUTO_REVIEW=0 in a REVIEW_AUTOMERGE_REPOS repo: no auto-merge (no class gate)" '! grep -q "pr merge" "$FIX/calls.log" && grep -q "stays off" "$FIX/out.log"'
 sed -i '/^REVIEW_AUTOMERGE_REPOS="Majowka\/demo"$/d' "$AGENT_CONFIG_DIR/review.env"
 sed -i 's/^AUTO_REVIEW=0/AUTO_REVIEW=1/' "$AGENT_CONFIG_DIR/review.env"
+
+# Not opted in (AUTO_MERGE_REPOS): no review request, no auto-merge, in both modes of AUTO_REVIEW
+sed -i 's|^AUTO_MERGE_REPOS=.*|AUTO_MERGE_REPOS="Majowka/gitops"|' "$AGENT_CONFIG_DIR/review.env"
+new_fix gate-optout
+: > "$REVIEW_GATE_OUT/summary.md"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
+check "gate, repo not in AUTO_MERGE_REPOS: no review request, no auto-merge, summary says so" '[ ! -f "$FIX/event-factory_review.json" ] && ! grep -q "pr merge" "$FIX/calls.log" && grep -q "not enabled for this repository" "$REVIEW_GATE_OUT/summary.md"'
+sed -i 's/^AUTO_REVIEW=1/AUTO_REVIEW=0/' "$AGENT_CONFIG_DIR/review.env"
+new_fix gate-optout-nr
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
+check "gate, repo not in AUTO_MERGE_REPOS, AUTO_REVIEW=0: still no auto-merge" '! grep -q "pr merge" "$FIX/calls.log"'
+sed -i 's/^AUTO_REVIEW=0/AUTO_REVIEW=1/' "$AGENT_CONFIG_DIR/review.env"
+sed -i 's|^AUTO_MERGE_REPOS=.*|AUTO_MERGE_REPOS="Majowka/gitops Majowka/demo"|' "$AGENT_CONFIG_DIR/review.env"
 
 new_fix gate-nosecret
 ( unset FACTORY_WEBHOOK_SECRET; source "$AGENT_CONFIG_DIR/review-gate.sh"; set -euo pipefail; auto_merge_gate https://github.com/Majowka/demo/pull/7; echo survived ) > "$FIX/out.log" 2>&1
