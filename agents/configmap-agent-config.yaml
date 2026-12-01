@@ -1247,6 +1247,39 @@ data:
       if [ -n "$id" ]; then printf '%s' "$id" > "$out/plan-comment-id"; else echo "The plan was posted but its comment id is unknown"; fi
       return 0
     }
+    # plan_body_text: stdin = the body of a plan comment; prints its text before PLAN_END_MARKER the way plan_normalize leaves
+    # plan.md (no carriage returns, no trailing blank lines, one final newline). Status 1 and nothing without the marker.
+    plan_body_text() {
+      local body; body="$(cat; printf x)"; body="${body%x}"
+      case "$body" in *"$PLAN_END_MARKER"*) ;; *) return 1 ;; esac
+      printf '%s' "$body" | awk -v m="$PLAN_END_MARKER" 'index($0, m) { exit } { print }' | tr -d '\r' \
+        | awk '{ l[NR] = $0 } END { n = NR; while (n > 0 && l[n] ~ /^[[:space:]]*$/) n--; for (i = 1; i <= n; i++) print l[i] }'
+    }
+    # plan_body_sha: the same text, its sha (16 hex); the same function as plan-state.sh of reconcile
+    plan_body_sha() { local t; t="$(plan_body_text; printf x)" || return 1; [ "$t" != x ] || return 1; printf '%s' "${t%x}" | sha256sum | cut -c1-16; }
+    # plan_go_prepare <issue> <sha7> <pipelinerun>: the prepare step of a `go` run (approved-plan). The plan this run executes
+    # must be consumed by it in the Lease (factory_config.py plan-approval: this run's name or the run it resumes; waits for
+    # reconcile to write it), and the plan comment, read by its id, must be the bot's own comment on this issue whose text before
+    # the marker has the sha of the Lease. Then that text becomes /workspace/out/plan.md (the sha, the comment id and the sha7 are
+    # written next to it). Needs GH_TOKEN and REPO_FULL_NAME. Any doubt (also a GitHub or Lease error): status 1, the run fails.
+    plan_go_prepare() {
+      local issue="$1" sha7="$2" run="$3" out="${PLAN_OUT:-/workspace/out}" ap id sha c text
+      [[ "$sha7" =~ ^[0-9a-f]{7}$ ]] || { echo "go: approved-plan is not a sha7"; return 1; }
+      ap="$(python3 "${FACTORY_CONFIG_PY:-/opt/factory/factory_config.py}" plan-approval --repo "$REPO_FULL_NAME" --number "$issue" --run "$run" --sha7 "$sha7" --wait "${PLAN_GO_WAIT:-240}")" \
+        || { echo "go: the plan ${sha7} is not approved for ${run}"; return 1; }
+      id="$(jq -r '.comment_id' <<<"$ap")"; sha="$(jq -r '.sha' <<<"$ap")"
+      c="$(gh api "repos/${REPO_FULL_NAME}/issues/comments/${id}")" || { echo "go: could not read the plan comment ${id}"; return 1; }
+      jq -e --arg bot "${FACTORY_BOT_LOGIN:-klaudiuszai[bot]}" --arg n "$issue" --arg r "$REPO_FULL_NAME" \
+        '.user.login == $bot and ((.issue_url // "") | endswith("/repos/\($r)/issues/\($n)"))' <<<"$c" >/dev/null \
+        || { echo "go: comment ${id} is not the bot's plan comment of this issue"; return 1; }
+      text="$(jq -r '.body // ""' <<<"$c" | plan_body_text; printf x)" || { echo "go: comment ${id} has no plan end marker"; return 1; }
+      text="${text%x}"
+      [ -n "$text" ] && [ "$(printf '%s' "$text" | sha256sum | cut -c1-16)" = "$sha" ] || { echo "go: the plan comment ${id} is not the approved plan ${sha} (edited?)"; return 1; }
+      mkdir -p "$out"
+      printf '%s' "$text" > "$out/plan.md"
+      printf '%s\n' "$sha" > "$out/plan-sha"; printf '%s' "$id" > "$out/plan-comment-id"; printf '%s\n' "$sha7" > "$out/approved-plan"
+      echo "go: executing the approved plan ${sha} (comment ${id})"
+    }
     # plan_gate_conf <owner/repo>: off, observe or enforce for the repository (PLAN_GATE, default observe; off for a
     # repository outside PLAN_GATE_REPOS). Reads ${PLAN_GATE_ENV:-/config/factory-config.env}.
     plan_gate_conf() {

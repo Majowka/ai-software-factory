@@ -578,6 +578,94 @@ class TaskState(unittest.TestCase):
         self.assertEqual(open(d + "/b/size").read(), "m human\n")
 
 
+class PlanApproval(TaskState):
+    """`plan-approval`: the pipeline of a go run reads the live Lease and accepts a plan consumed by its own run name or the
+    run it resumes; every other state is a refusal (3), an unreadable Lease is a refusal too (4, fail-closed)."""
+    def setUp(self):
+        super().setUp()
+        self.sleeps = []
+        self.orig_sleep = fc.time.sleep
+        fc.time.sleep = lambda s: self.sleeps.append(s)
+        self.api["repos/Majowka/demo/issues/12"] = {"number": 12}
+
+    def tearDown(self):
+        fc.time.sleep = self.orig_sleep
+        super().tearDown()
+
+    def ask(self, run="issue-go-77-0a1b2c3", sha7="0a1b2c3", wait=0):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = fc.main(["plan-approval", "--repo", "Majowka/demo", "--number", "12", "--run", run, "--sha7", sha7, "--wait", str(wait), "--interval", "1"])
+        return rc, out.getvalue().strip(), err.getvalue()
+
+    def plan(self, **kw):
+        d = {"sha": "0a1b2c3d4e5f6071", "comment_id": 99, "state": "consumed", "by": "issue-go-77-0a1b2c3", "returns": 0}
+        d.update(kw)
+        self.lease = ("ok", {"ai-factory/plan": json.dumps(d)})
+
+    def test_consumed_by_the_run_itself(self):
+        self.plan()
+        rc, out, _ = self.ask()
+        self.assertEqual((rc, json.loads(out)), (0, {"by": "issue-go-77-0a1b2c3", "comment_id": 99, "sha": "0a1b2c3d4e5f6071"}))
+        self.assertEqual(self.lease_names, [fc.task_lease_name("Majowka/demo#12")])
+
+    def test_a_resumed_run_is_accepted_with_the_prefix(self):
+        self.plan()
+        self.assertEqual(self.ask(run="issue-go-77-0a1b2c3-resume1")[0], 0)
+        self.assertEqual(self.ask(run="issue-go-77-0a1b2c3-resume2")[0], 0)
+        self.plan(by="issue-go-77-0a1b2c3-r1")
+        self.assertEqual(self.ask(run="issue-go-77-0a1b2c3-r1-resume1")[0], 0)
+        self.assertEqual(self.ask(run="issue-go-77-0a1b2c3")[0], 3)  # the first run of the plan is not the one that was consumed
+
+    def test_anything_but_consumed_by_this_run_is_refused(self):
+        for kw, text in (({"state": "awaiting"}, "awaiting"), ({"state": "executed"}, "executed"), ({"state": "stale"}, "stale"),
+                         ({"by": "issue-go-77-ffffff0"}, "another run"), ({"by": "issue-go-77-0a1b2c3-resume1x"}, "another run"),
+                         ({"sha": "ffffffffffffffff"}, "sha"), ({"comment_id": "99"}, "no comment"), ({"sha": "0a1b2c3"}, "sha")):
+            self.plan(**kw)
+            rc, out, err = self.ask()
+            self.assertEqual((rc, out), (3, ""), kw)
+            self.assertIn(text, err)
+        self.lease = ("ok", {})
+        self.assertEqual(self.ask()[0], 3)
+        self.lease = ("ok", {"ai-factory/plan": "[1]"})
+        self.assertEqual(self.ask()[0], 3)
+
+    def test_an_unreadable_lease_is_a_refusal_not_an_approval(self):
+        for status in ("error", "absent"):
+            self.lease = (status, {})
+            rc, out, err = self.ask()
+            self.assertEqual((rc, out), (4, ""))
+            self.assertIn("could not be read", err)
+
+    def test_it_waits_for_reconcile_to_write_consumed(self):
+        # reconcile writes `consumed` after it created the run: the pipeline may be first
+        states = [("ok", {"ai-factory/plan": json.dumps({"sha": "0a1b2c3d4e5f6071", "comment_id": 99, "state": "awaiting"})})] * 2
+        states.append(("ok", {"ai-factory/plan": json.dumps({"sha": "0a1b2c3d4e5f6071", "comment_id": 99, "state": "consumed", "by": "issue-go-77-0a1b2c3"})}))
+        it = iter(states)
+        self.read_lease = lambda name: next(it)
+        fc.read_lease_annotations = self.read_lease
+        rc, out, _ = self.ask(wait=60)
+        self.assertEqual((rc, self.sleeps), (0, [1, 1]))
+
+    def test_it_gives_up_after_the_wait(self):
+        self.plan(state="awaiting")
+        t = [1000.0]
+        orig = fc.time.time
+        fc.time.time = lambda: t[0]
+        fc.time.sleep = lambda s: t.__setitem__(0, t[0] + s)
+        try:
+            rc, _, err = self.ask(wait=3)
+        finally:
+            fc.time.time = orig
+        self.assertEqual(rc, 3)
+        self.assertGreaterEqual(t[0], 1003.0)
+
+    def test_malformed_arguments_are_refused_by_the_parser(self):
+        for kw in ({"run": "Bad Name"}, {"sha7": "xyz"}, {"sha7": "0a1b2c"}):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.ask(**kw)
+
+
 class Validate(unittest.TestCase):
     def run_validate(self, text):
         d = tempfile.mkdtemp()
