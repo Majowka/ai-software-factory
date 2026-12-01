@@ -50,6 +50,36 @@ sel="$(python3 "$repo_root/agents/factory-config/factory_config.py" skills --rep
 rm -f /tmp/skills-op.$$
 [ "$sel" = "packs=core python" ] && ok "selection command: $sel" || fail "selection command gave '$sel'"
 
+# 1d. skills.env of the ConfigMap: parses, allows only selectable packs, and selects what the repositories need
+python3 - "$repo_root" <<'PY3' || fails=$((fails + 1))
+import os, sys, tempfile, yaml
+root = sys.argv[1]
+sys.path.insert(0, root + "/agents/factory-config")
+import factory_config as fc
+env = next(d["data"]["skills.env"] for d in yaml.safe_load_all(open(root + "/agents/configmap-agent-config.yaml"))
+           if d and "skills.env" in (d.get("data") or {}))
+with tempfile.NamedTemporaryFile("w", suffix=".env", delete=False) as f:
+    f.write(env)
+op = fc.read_operator([f.name]); os.unlink(f.name)
+cfg = yaml.safe_load(open(root + "/agents/skills/packs/packs.yaml"))
+bad = 0
+if sorted(op["FACTORY_ALLOWED_SKILL_PACKS"].split()) != sorted(cfg["selectable"]):
+    print("FAIL skills.env allows", op["FACTORY_ALLOWED_SKILL_PACKS"], "but packs.yaml selects", cfg["selectable"]); bad += 1
+want = {"Majowka/mesh-manager": ["core", "python"], "Majowka/gitops": ["core", "gitops"],
+        "Majowka/ai-software-factory": ["core", "python"], "Majowka/infrastructure": ["core"]}
+for repo, packs in want.items():
+    got = fc.select_skill_packs({}, op, repo)
+    if got != packs:
+        print(f"FAIL {repo}: selected {got}, expected {packs}"); bad += 1
+for pack in op["FACTORY_SKILL_PACKS"].replace(",", " ").split():
+    for p in pack.split(":")[1:]:
+        for q in p.split():
+            if q not in cfg["packs"]:
+                print("FAIL unknown pack in FACTORY_SKILL_PACKS:", q); bad += 1
+print("ok   skills.env selects the packs of the repositories" if not bad else "")
+sys.exit(1 if bad else 0)
+PY3
+
 # 2. agent-home.sh installs core for both engines, --none nothing, no core: a warning and exit 0
 extract_home() {
   python3 - "$repo_root/agents/configmap-agent-config.yaml" <<'PY'
