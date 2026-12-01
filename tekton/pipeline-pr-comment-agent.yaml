@@ -508,6 +508,9 @@ spec:
                 GH_TOKEN="$PLAN_GH_TOKEN" gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body-file /workspace/out/plan-post.md \
                   || echo "Could not post the plan"
               fi
+              # One `approach` line cut out of plan.md for the run log (observe only; the PR plan has no plan.json)
+              source /config/plan-spec.sh
+              plan_pr_approach || true
 
               # Planning must not leave changes behind
               git reset -q --hard
