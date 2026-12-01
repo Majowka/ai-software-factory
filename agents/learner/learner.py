@@ -25,6 +25,8 @@ import xml.etree.ElementTree as ET
 
 SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._/#-]{0,79}$")
 GATE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
+SIZES = ("s", "m", "l")
+SIZE_SRC = ("human", "plan", "triage")
 LEARNER_TITLE = "Raport tygodniowy fabryki"
 
 
@@ -190,7 +192,14 @@ def analyse(entries, registry, min_tasks=3):
         sigs.setdefault(s, set()).add(key(e))
     candidates = [{"pipeline": p, "repo": r, "cls": c, "gate": g, "tasks": len(t)}
                   for (p, r, c, g), t in sorted(sigs.items(), key=lambda kv: -len(kv[1])) if len(t) >= min_tasks]
-    return {"entries": len(entries), "excluded": 0, "rows": rows, "candidates": candidates,
+    # Size of the task (@ai size, planning flow): only the enums of the log, runs without a valid pair are left out
+    by_size = {}
+    for e in entries:
+        if e.get("size") in SIZES and e.get("size_src") in SIZE_SRC:
+            r = by_size.setdefault((e["size"], e["size_src"]), {})
+            r[e.get("result", "?")] = r.get(e.get("result", "?"), 0) + 1
+    sizes = [{"size": z, "src": src, "n": sum(r.values()), "results": r} for (z, src), r in sorted(by_size.items())]
+    return {"entries": len(entries), "excluded": 0, "rows": rows, "candidates": candidates, "sizes": sizes,
             "all_signatures": [{"pipeline": p, "repo": r, "cls": c, "gate": g, "tasks": len(t)}
                                for (p, r, c, g), t in sorted(sigs.items(), key=lambda kv: -len(kv[1]))]}
 
@@ -215,6 +224,10 @@ def render(stats, window_days, today, min_n=10, llm_note="Etap LLM nie jest uży
             d = r["diff_gate"]
             out.append(f"| {safe(r['pipeline'])} | {safe(r['repo'])} | {d['runs']} | {d['would_hold']} | " +
                        " | ".join(str(d["by_reason"][k]) for k in DG_REASONS) + f" | {d['max_files']} |")
+    if stats.get("sizes"):
+        out += ["", "## Rozmiar zadania (`@ai size`)", "", "| rozmiar | źródło | n | wyniki |", "|---|---|---|---|"]
+        for z in stats["sizes"]:
+            out.append(f"| {safe(z['size'])} | {safe(z['src'])} | {z['n']} | " + ", ".join(f"{safe(k)} {v}" for k, v in sorted(z["results"].items())) + " |")
     out += ["", "## Kandydaci (sygnatura w ≥ kilku różnych zadaniach)", ""]
     if stats["candidates"]:
         out += ["| pipeline | repo | klasa | bramka | zadań |", "|---|---|---|---|---|"]

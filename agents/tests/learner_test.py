@@ -95,6 +95,24 @@ class DiffGate(unittest.TestCase):
         self.assertEqual(g, {"mode": "observe", "reasons": ["classB"], "files": 0})
         rep = L.render(L.analyse([e(diff_gate={"mode": "observe", "reasons": ["@ai go"], "files": True})], []), 28, TODAY)
         self.assertNotIn("@", rep)
+class Sizes(unittest.TestCase):
+    def test_size_enums_are_counted_and_anything_else_is_left_out(self):
+        entries = [
+            {"pipeline": "issue-agent", "repo": "o/r", "kind": "issue", "number": 1, "result": "succeeded", "size": "s", "size_src": "human"},
+            {"pipeline": "issue-agent", "repo": "o/r", "kind": "issue", "number": 2, "result": "failed", "size": "s", "size_src": "human"},
+            {"pipeline": "issue-agent", "repo": "o/r", "kind": "issue", "number": 3, "result": "succeeded", "size": "l", "size_src": "plan"},
+            {"pipeline": "issue-agent", "repo": "o/r", "kind": "issue", "number": 4, "result": "succeeded", "size": "xl", "size_src": "human"},
+            {"pipeline": "issue-agent", "repo": "o/r", "kind": "issue", "number": 5, "result": "succeeded", "size": "m", "size_src": "<!-- x -->@evil"},
+            {"pipeline": "issue-agent", "repo": "o/r", "kind": "issue", "number": 6, "result": "succeeded", "size": "m"},
+        ]
+        stats = L.analyse(entries, [])
+        self.assertEqual([(z["size"], z["src"], z["n"]) for z in stats["sizes"]], [("l", "plan", 1), ("s", "human", 2)])
+        self.assertEqual(stats["sizes"][1]["results"], {"succeeded": 1, "failed": 1})
+        report = L.render(stats, 28, dt.date(2026, 12, 1))
+        self.assertIn("| s | human | 2 | failed 1, succeeded 1 |", report)
+        self.assertNotIn("xl", report)
+        self.assertNotIn("evil", report)
+        self.assertNotIn("Rozmiar zadania", L.render(L.analyse(entries[3:], []), 28, dt.date(2026, 12, 1)))
 
 
 class S3(unittest.TestCase):

@@ -186,7 +186,7 @@ data:
     # Models per engine. OpenCode: provider/model (OpenCode Go: opencode-go/<model-id>, list with
     # curl -H "Authorization: Bearer $OPENCODE_API_KEY" https://opencode.ai/inference/go/v1/models).
     # Claude Code: an alias (sonnet, opus, haiku) or a full model id. Per-task overrides: OPENCODE_MODEL_<TASK>, CLAUDE_MODEL_<TASK>
-    # (bug issues: <VAR>_<TASK>_BUG first).
+    # (bug issues: <VAR>_<TASK>_BUG first, then <VAR>_<TASK>_<SIZE> of the size below).
     OPENCODE_MODEL=opencode-go/deepseek-v4.1-flash
     # Reasoning effort of OpenCode (`opencode run --variant`), per task: OPENCODE_VARIANT_<TASK>, default OPENCODE_VARIANT
     # (empty = the provider's default). The values are the model's variants in OpenCode's model list
@@ -199,6 +199,11 @@ data:
     OPENCODE_VARIANT_TRIAGE=high
     CLAUDE_MODEL=sonnet
     CLAUDE_MODEL_PLAN=opus
+    # Size of the task (@ai size s|m|l, Lease ai-factory/size, in the bundle of load-factory-config): <VAR>_<TASK>_<SIZE> is
+    # looked up after <VAR>_<TASK>_BUG and before <VAR>_<TASK>, e.g. a small task is planned on Sonnet. No size: as before.
+    CLAUDE_MODEL_PLAN_S=sonnet
+    # The technical spec of triage-agent needs no Opus (the engine for it is AGENT_ENGINE_TRIAGE; the model matters when Claude runs it)
+    CLAUDE_MODEL_TRIAGE=haiku
     # How many agent tasks may talk to one engine at the same time (all runs together); the rest wait in a FIFO queue
     # (llm-slot.sh). 0 = no limit. More parallel calls than the provider allows end in HTTP 429: OpenCode Go
     # (deepseek-v4.1-flash) took 9-11 parallel tasks without 429 and answered "Rate limit exceeded" from 13 on
@@ -277,9 +282,15 @@ data:
     set -a; source /config/routing.env; set +a
     bug=""
     if [ -f /config/regression-test.sh ]; then source /config/regression-test.sh; is_bug && bug=1; fi
+    # Size of the task from the bundle of load-factory-config (checked by digest: factory_size in regression-test.sh): s | m | l,
+    # empty without one (routing as before). Order of the lookup: <VAR>_<TASK>_BUG, <VAR>_<TASK>_<SIZE>, <VAR>_<TASK>, <VAR>.
+    size=""
+    if declare -F factory_size >/dev/null; then size="$(factory_size 2>/dev/null | cut -d' ' -f1 | tr '[:lower:]' '[:upper:]')" || size=""; fi
+    case "$size" in S|M|L) ;; *) size="" ;; esac
     pick() {
       local v
       if [ -n "$bug" ]; then v="${1}_${task}_BUG"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; return; fi; fi
+      if [ -n "$size" ]; then v="${1}_${task}_${size}"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; return; fi; fi
       v="${1}_${task}"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; else v="$1"; printf '%s' "${!v:-$2}"; fi
     }
     engine="$(pick AGENT_ENGINE "${AGENT_ENGINE_DEFAULT:-opencode}")"
@@ -1030,6 +1041,12 @@ data:
         return $?
       fi
       cat /workspace/agent-labels 2>/dev/null || true
+    }
+    # factory_size: "<s|m|l> <human|plan|triage>" of the task (Lease ai-factory/size, kept in the bundle by load-factory-config), or
+    # nothing. Exit 3 = the bundle changed since it was loaded (the caller routes as without a size).
+    factory_size() {
+      [ -n "${FACTORY_CONFIG:-}" ] || return 0
+      python3 "${FACTORY_CONFIG_PY:-/opt/factory/factory_config.py}" file "${FACTORY_BUNDLE_DIR:-/workspace/factory}" size --expect "$FACTORY_CONFIG" 2>/dev/null
     }
     is_test_path() {
       printf '%s\n' "$1" | grep -qE '(^|/)(tests?|__tests__|spec|testdata)/|(^|/)test_[^/]*\.py$|_test\.(py|go)$|(Test|Tests|IT)\.(java|kt)$|\.(test|spec)\.[cm]?[jt]sx?$'
@@ -2556,7 +2573,7 @@ data:
     # Fields: v, finished, run, uid, pipeline, repo, kind (issue|pr), number, mode, author, created, started, queued_s
     # (waiting for the dispatcher), duration_s, result (succeeded|skipped|failed|timeout|cancelled|unauthorized), reason,
     # tasks {name: {r: reason, s: seconds}}, agents [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], claude {tasks, s},
-    # tokens {i input, o output, r reasoning, cr cache read, cw cache write, t total, usd cost the engines report}, fallbacks, pr_url, pushed, verify_failed, fail {cls (timeout|eviction|ci|review-blocker|budget|conflict|hold|verify|limit|other), gate (first red gate of the last verify attempt, [a-z0-9._-]{1,40})}, image (12 hex of the first step image digest), origin (where the run came from, e.g. standing:flaky: label ai-factory/origin or param origin of the PipelineRun, [a-z0-9:._-]{1,40}; absent = a person or a webhook), observe (mode observe: the verdict of the review that was only logged), factory_config (<status>@<12 hex of the default branch> of .factory/factory.yaml, from record-run), diff_gate ({mode: off|observe|enforce, reasons: [factory|protected|classB|count], files: N}, from record-run; closed values only, v stays 1: readers N and N-1 ignore a missing or unknown field), truncated. Empty fields are left out.
+    # tokens {i input, o output, r reasoning, cr cache read, cw cache write, t total, usd cost the engines report}, fallbacks, pr_url, pushed, verify_failed, fail {cls (timeout|eviction|ci|review-blocker|budget|conflict|hold|verify|limit|other), gate (first red gate of the last verify attempt, [a-z0-9._-]{1,40})}, image (12 hex of the first step image digest), origin (where the run came from, e.g. standing:flaky: label ai-factory/origin or param origin of the PipelineRun, [a-z0-9:._-]{1,40}; absent = a person or a webhook), observe (mode observe: the verdict of the review that was only logged), factory_config (<status>@<12 hex of the default branch> of .factory/factory.yaml, from record-run), diff_gate ({mode: off|observe|enforce, reasons: [factory|protected|classB|count], files: N}, from record-run; closed values only, v stays 1: readers N and N-1 ignore a missing or unknown field), size (s|m|l of the task) and size_src (human|plan|triage), from record-run, truncated. Empty fields are left out.
     run_log_entry() {
       jq -c --slurpfile tr "$2" '
         def secs(a; b): if a != null and b != null then ((b | fromdateiso8601) - (a | fromdateiso8601)) else null end;
@@ -2594,6 +2611,8 @@ data:
             then {mode, reasons: ([.reasons[]? | select(IN("factory", "protected", "classB", "count"))] | unique),
                   files: (.files | if type == "number" and . >= 0 then floor else 0 end)}
             else null end) as $dg
+        | (($sum.tsize // "") | if test("^[sml]$") then . else null end) as $size
+        | (($sum.tsize_src // "") | if test("^(human|plan|triage)$") then . else null end) as $size_src
         | {
             v: 1,
             finished: .status.completionTime,
@@ -2633,6 +2652,8 @@ data:
             observe: $observe,
             factory_config: $fc,
             diff_gate: $dg,
+            size: (if $size != null and $size_src != null then $size else null end),
+            size_src: (if $size != null then $size_src else null end),
             truncated: $sum.truncated
           }
         | with_entries(select(.value != null))' "$1"

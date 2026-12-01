@@ -10,14 +10,16 @@ spec:
     /workspace/factory (loader in the image: /opt/factory/factory_config.py). Runs as its own TaskRun, before any agent
     step: the result `factory-config` (<commit>:<sha256 of the bundle>:<status>) cannot be changed by an agent afterwards,
     and every consumer checks the bundle against it. Never fails the run: a failure to read gives status `error`, which
-    the consumers treat as "operator defaults, no auto-merge".
+    the consumers treat as "operator defaults, no auto-merge". With a number the same call reads the task's Lease
+    (annotations ai-factory/size, history, plan; a pull request is resolved to its issue) into the bundle: files `size`,
+    `history.json`, `approved-plan.json`, covered by the digest. An unreadable Lease is fail-open (no such files).
   params:
     - name: repo-full-name
       type: string
     - name: number
       type: string
       default: ""
-      description: The issue or pull request of the run; its labels go into the bundle (empty = no labels).
+      description: The issue or pull request of the run; its labels and its task's size, history and plan go into the bundle (empty = none).
   results:
     - name: factory-config
       description: <commit sha of the default branch or ->:<sha256 of the bundle>:<status>
@@ -85,7 +87,7 @@ spec:
           echo "No GitHub token: the configuration cannot be read"
         fi
         if ! python3 /opt/factory/factory_config.py load --repo "$REPO_FULL_NAME" --out /workspace/factory \
-            --labels "$labels" --result "$result" \
+            --labels "$labels" --number "$NUMBER" --result "$result" \
             --operator /config/factory-config.env --operator /config/review.env --operator /config/routing.env; then
           # The loader itself failed: an empty bundle with status error, so the consumers fall back to the operator
           rm -rf /workspace/factory; mkdir -p /workspace/factory
