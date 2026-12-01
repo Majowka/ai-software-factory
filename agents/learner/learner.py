@@ -25,6 +25,9 @@ import xml.etree.ElementTree as ET
 
 SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._/#-]{0,79}$")
 GATE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
+# The closed set of fail.cls of the run log (run-log.sh, v:1). A new class is added to both in one PR; a class this version
+# does not know (a newer writer, N / N-1) is counted as "other", never passed on as free text.
+FAIL_CLASSES = frozenset(["timeout", "eviction", "oom", "ci", "review-blocker", "budget", "conflict", "hold", "verify", "limit", "other"])
 SIZES = ("s", "m", "l")
 SIZE_SRC = ("human", "plan", "triage")
 LEARNER_TITLE = "Raport tygodniowy fabryki"
@@ -188,7 +191,8 @@ def analyse(entries, registry, min_tasks=3):
         if not isinstance(f, dict) or not f.get("cls"):
             continue
         gate = f.get("gate") if GATE.match(str(f.get("gate", ""))) else ""
-        s = (e.get("pipeline") or "?", e.get("repo") or "?", f["cls"], gate)
+        cls = f["cls"] if f["cls"] in FAIL_CLASSES else "other"
+        s = (e.get("pipeline") or "?", e.get("repo") or "?", cls, gate)
         sigs.setdefault(s, set()).add(key(e))
     candidates = [{"pipeline": p, "repo": r, "cls": c, "gate": g, "tasks": len(t)}
                   for (p, r, c, g), t in sorted(sigs.items(), key=lambda kv: -len(kv[1])) if len(t) >= min_tasks]

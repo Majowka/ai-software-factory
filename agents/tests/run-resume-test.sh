@@ -54,6 +54,29 @@ expect "" "an ordinary failure"
 rm -rf "$w/out"
 expect "" "no work volume"
 
+# oom: marker out/oom (variant b), step terminated OOMKilled or exit 137 (state.terminated of the TaskRun step), not lastState
+mkdir -p "$w/out"; : > "$w/out/agent-tasks.jsonl"; echo '{}' > "$w/pods.json"
+{ ftr verify Failed '"step-verify" exited with code 1'; } | items
+echo backend > "$w/out/oom"
+expect oom "marker out/oom"
+rm "$w/out/oom"; expect "" "no marker, an ordinary failure"
+echo 'https://github.com/o/r/pull/1' > "$w/out/pr-url.txt"; echo x > "$w/out/oom"
+expect "" "a marker after a pull request was opened: no resume"
+rm "$w/out/pr-url.txt" "$w/out/oom"
+{ ftr verify Failed 'x' | jq -c '.status.steps = [{name: "verify", terminated: {reason: "OOMKilled", exitCode: 137}}]'; } | items
+expect oom "step terminated OOMKilled"
+{ ftr verify Failed 'x' | jq -c '.status.steps = [{name: "verify", terminated: {reason: "Error", exitCode: 137}}]'; } | items
+expect oom "step terminated with exit code 137 and no other explanation"
+echo '{"pod-x": {"reason": "Evicted", "disruption": ""}}' > "$w/pods.json"
+expect evicted "exit code 137 of an evicted pod is an eviction, not oom"
+echo '{}' > "$w/pods.json"
+{ ftr verify Failed 'x' | jq -c '.status.steps = [{name: "verify", terminated: {reason: "Completed", exitCode: 1}}]'; } | items
+expect "" "step terminated with another code"
+{ ftr verify TaskRunTimeout 'x' | jq -c '.status.steps = [{name: "verify", terminated: {reason: "OOMKilled", exitCode: 137}}]'; } | items
+expect "" "timeout wins over oom"
+{ ftr verify Failed 'x' | jq -c '.status.steps = [{name: "verify", terminated: {reason: "OOMKilled", exitCode: 137}}]'; ftr report-failure Failed 'x'; } | items
+expect oom "oom of the verify step, report-failure itself ignored"
+rm -rf "$w/out"
 # --- failed_summary: which task and step failed, and why the container ended -------------------------------------
 jq -cn '{items: [
   {metadata: {labels: {"tekton.dev/pipelineTask": "plan"}}, status: {conditions: [{type: "Succeeded", status: "True"}]}},
@@ -95,6 +118,19 @@ p="$(resume_plan quota 0 issue-agent 1200)"
 [ "$(jq -c '[.attempt, .wait_s]' <<<"$p")" = '[1,1230]' ] || fail "quota that resets soon: $p"
 [ "$(resume_duration 300000)" = "3 d 11 h" ] && [ "$(resume_duration 2700)" = "45 min" ] || fail "resume_duration"
 ok "resume_plan: provider waits (Retry-After, quota reset)"
+
+# oom: no wait, the same counter as the transient classes, a re-plan (not a repeat) in the reason
+p="$(resume_plan oom 0 issue-agent)"
+[ "$(jq -c '[.class, .attempt, .max, .wait_s]' <<<"$p")" = '["oom",1,2,0]' ] || fail "oom first resume: $p"
+d=$(( $(jq -r '.after | fromdateiso8601' <<<"$p") - $(date +%s) )); [ "$d" -le 1 ] || fail "oom after: $d s"
+p="$(resume_plan oom 1 pr-comment-agent)"; [ "$(jq -c '[.exhausted]' <<<"$p")" = '[true]' ] || fail "oom capped at one resume: $p"
+p="$(RUN_RESUME_OOM_MAX=2 resume_plan oom 1 pr-comment-agent)"; [ "$(jq -c '[.attempt, .wait_s]' <<<"$p")" = '[2,0]' ] || fail "oom second resume with RUN_RESUME_OOM_MAX=2: $p"
+p="$(RUN_RESUME_OOM_MAX=2 resume_plan oom 2 issue-agent)"; [ "$(jq -c '[.exhausted, .after]' <<<"$p")" = '[true,null]' ] || fail "eviction + oom use up the same counter: $p"
+p="$(RUN_RESUME_BACKOFF="900" resume_plan oom 0 issue-agent 600)"; [ "$(jq -c .wait_s <<<"$p")" = 0 ] || fail "oom wait with a backoff setting: $p"
+[ "$(resume_plan evicted 0 issue-agent | jq -c .wait_s)" = 300 ] || fail "other classes keep their wait"
+resume_reason oom | grep -q "re-plan" && resume_reason oom | grep -q "not a plain repeat" || fail "oom reason: $(resume_reason oom)"
+[ "$(resume_reason evicted)" = "the pod was evicted or its node went away" ] || fail "other reasons changed"
+ok "resume_plan / resume_reason: oom (wait 0, shared counter, a re-plan)"
 
 # --- agent-run.sh: class in the run log and the liveness guard ---------------------------------------------------
 mkdir -p "$w/config" "$w/workspace/out" "$w/bin" "$w/home" "$w/repo"

@@ -5,6 +5,8 @@
 #                   after it took the Lease for it (create, or update at the read resourceVersion: a conflict = taken),
 #                   and gives it back when the run ended or is gone.
 #   ai-factory/resumes  automatic resumes of the task so far (all its runs together), at most RUN_RESUME_MAX.
+#   ai-factory/history  the last 8 runs of the task as enums and short hashes (outcomes_tick, at most 1 KB, no free text);
+#   ai-factory/size, ai-factory/plan  size and plan of the task (planning flow). All three count as state (never GC'd as untracked).
 # A run that took the task gets label ai-factory/task (task_label) and annotation ai-factory/task = "<repo>#<number>".
 # The holder is given back as soon as its run ended or is gone (Tekton's pipeline timeout, 3h15m, ends every run, so a
 # held Lease never outlives its run by more than a round). A Lease without a holder whose task has no run left and whose

@@ -98,7 +98,7 @@ reduce_runs='.items[] | select(((.spec.params // []) | any(.name == "mode" and .
      created: .metadata.creationTimestamp, rv: .metadata.resourceVersion,
      requested: (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp), pending: (.spec.status == "PipelineRunPending"),
      not_before: ((.metadata.annotations["ai-factory/not-before"] // "") | fromdateiso8601? // 0),
-     cancelling: ((.spec.status // "") | startswith("Cancelled")),
+     cancelling: ((.spec.status // "") | startswith("Cancelled")), reconciled: (.metadata.annotations["ai-factory/reconciled"] // null),
      done: .status.completionTime, failed: (((.status.conditions // [])[0].status // "") == "False")}'
 
 # list_runs OUTFILE: every run of the namespace, reduced; 0 when all pages came
@@ -326,6 +326,19 @@ budget_jq='((.metadata.annotations["ai-factory/budget"] // "{}") | fromjson? // 
       elif (($o | fromjson).rejected // false) and (.metadata.annotations["ai-factory/outcome"] // "") != "" then .metadata.annotations["ai-factory/outcome"]
       else $o end)'
 
+# The history of a task (planning flow, A2): annotation ai-factory/history of its Lease = JSON [{run, cls, gate?, exit?,
+# plan_sha?}], the last HISTORY_ENTRIES (8) runs, at most HISTORY_MAX_BYTES (1024: the oldest go first). Only enums and short
+# hashes from the fields the record-run summary and the outcome already have (class: oom | failure class | verify | the
+# run's status; gate; exit code of the last agent task; plan_sha when the summary has it): no free text, no approach. The
+# plan of the next run reads it through the prepare step. A run is in it once (a repeated tick does not add it again).
+HISTORY_ENTRIES="${HISTORY_ENTRIES:-8}"
+HISTORY_MAX_BYTES="${HISTORY_MAX_BYTES:-1024}"
+history_jq='(.metadata.annotations["ai-factory/history"] // "[]" | fromjson? // []) as $old
+  | ([$old[]? | select(type == "object" and (.run | type) == "string")]) as $h
+  | ((if ($h | map(.run) | index($he.run)) != null then $h else $h + [$he] end)
+     | .[-($maxn | tonumber):] | until((tojson | length) <= ($maxb | tonumber) or length <= 1; .[1:])) as $new
+  | .metadata.annotations["ai-factory/history"] = ($new | tojson)'
+
 # outcomes_tick: the outcome of every finished run (status, pull request, questions, failure class, resume) goes to the
 # Lease of its task (annotation ai-factory/outcome, unless the switch lease is off), then the run is marked
 # ai-factory/reconciled; run-pruner deletes a run only after that. At most OUTCOMES_PER_TICK runs a tick, oldest first.
@@ -362,10 +375,26 @@ outcomes_tick() {
         + (if ($f.too_long // false) and (($f.class // "") | IN("quota", "rate-limit")) and (($f.retry_after_s // 0) > 0) and (($f.attempt // 0) < ($f.max // 0))
             then {limit_until: ((($r.done // "") | fromdateiso8601? // now) + ($f.retry_after_s // 0) | floor)} else {} end)' "$STATE/taskruns.json" 2>/dev/null)"
     [ -n "$outcome" ] || { echo "could not read the outcome of ${name}" >&2; continue; }
+    # The history entry of the run (null: none, e.g. a refused run)
+    hentry="$(jq -c --argjson o "$outcome" '
+      def result($task; $res): [.items[] | select(.metadata.labels["tekton.dev/pipelineTask"] == $task)
+        | .status.results[]? | select(.name == $res) | .value | (if type == "string" then (fromjson? // {}) else . end)] | first // {};
+      result("record-run"; "summary") as $s
+      | (if $o.rejected // false then null
+         else (if ($s.oom // false) then "oom" elif ($o.failure_class // "") != "" then $o.failure_class
+               elif $o.verify_failed then "verify" else ($o.status // "") end) as $cls
+           | ($s.agents // [] | last | .rc) as $rc
+           | {run: ($o.run | tostring | .[0:63]), cls: $cls}
+             + (if ($s.gate // "" | test("^[a-z0-9][a-z0-9._-]{0,39}$")) then {gate: $s.gate} else {} end)
+             + (if ($rc | type) == "number" and $rc >= 0 and $rc <= 255 then {exit: ($rc | floor)} else {} end)
+             + (if ($s.plan_sha // "" | tostring | test("^[0-9a-f]{7,64}$")) then {plan_sha: ($s.plan_sha | .[0:12])} else {} end)
+           | select(.cls | test("^[a-z0-9-]{1,20}$")) end)' "$STATE/taskruns.json" 2>/dev/null)"
+    [ -n "$hentry" ] || hentry=null
     if [ -n "$key" ] && [ "$(mode lease)" != off ]; then
       task="$(awk -v k="$key" '$1 == k { print $2 }' "$TASK_OF_FILE" 2>/dev/null)"; task="${task:-$key}"
       # The task's budget (counted once per run): opus plans and Claude seconds; over it the task waits for a person
-      if ! tl_write "$task" "$budget_jq" --arg o "$outcome" --argjson use "$(jq -c '
+      if ! tl_write "$task" "${budget_jq}
+        | (if \$he == null then . else (${history_jq}) end)" --argjson he "$hentry" --arg maxn "$HISTORY_ENTRIES" --arg maxb "$HISTORY_MAX_BYTES" --arg o "$outcome" --argjson use "$(jq -c '
           def result($task; $res): [.items[] | select(.metadata.labels["tekton.dev/pipelineTask"] == $task)
             | .status.results[]? | select(.name == $res) | .value | (if type == "string" then (fromjson? // {}) else . end)] | first // {};
           (result("record-run"; "summary").agents // []) as $a

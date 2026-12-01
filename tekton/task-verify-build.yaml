@@ -105,7 +105,10 @@ spec:
       # (up to MAX_FIX_ATTEMPTS times, within VERIFY_BUDGET_MINUTES). A green build goes to a self-review; remarks that
       # need a change go back to the agent and the build runs again (up to SELF_REVIEW_ROUNDS times). It never fails the
       # step: the outcome is written to /workspace/out/verify-note.md (always) and /workspace/out/verify-failed (when the
-      # build stays red or the last review still has a blocker).
+      # build stays red or the last review still has a blocker). One exception: a child process of the build killed for
+      # lack of memory (OOM) again after the one fix attempt with an OOM hint: /workspace/out/oom (the failing gate, may
+      # be empty) and the step fails, so that publish is skipped (no pull request with code that kills the process) and the
+      # container reconcile re-plans the run (run-resume.sh, class oom).
       script: |
         #!/usr/bin/env bash
         set -uo pipefail
@@ -129,7 +132,7 @@ spec:
           [ "$left" -lt "$want" ] && want="$left"; [ "$want" -ge 30 ] || want=30; echo "$want"
         }
         build_secs() { local t="${VERIFY_BUILD_TIMEOUT:-30m}" n; n="${t%[smh]}"; case "$t" in *m) echo $((n * 60));; *h) echo $((n * 3600));; *) echo "$n";; esac; }
-        rm -f "$OUT/verify-note.md" "$OUT/verify-failed" "$OUT/self-review.md" "$OUT/regression-check.md" "$OUT/no-auto-merge" "$OUT/ci-gates.md"
+        rm -f "$OUT/verify-note.md" "$OUT/verify-failed" "$OUT/self-review.md" "$OUT/regression-check.md" "$OUT/no-auto-merge" "$OUT/ci-gates.md" "$OUT/oom"
         # Notes for the status comment on the issue / PR (run-note.sh)
         run_note() { :; }
         [ -f /config/run-note.sh ] && source /config/run-note.sh
@@ -363,6 +366,35 @@ spec:
           fi
         }
 
+        # OOM of a child process of the build (pytest, a Go test binary): bash reports "Killed" in the gate log, the build ends
+        # with 137 or the cgroup counter oom_kill grew. Not the KILL of proc_sweep: that runs after the build and reports
+        # to stderr, never into $LOG.
+        CGROUP_DIR="${CGROUP_DIR:-/sys/fs/cgroup}"
+        oom_kills() { local v; v="$(awk '/^oom_kill /{ print $2 }' "$CGROUP_DIR/memory.events" 2>/dev/null)"; echo "${v:-0}"; }
+        mem_limit() { # the limit of this container (memory.max, cgroup v1: memory.limit_in_bytes), "unknown" when none
+          local v; v="$(cat "$CGROUP_DIR/memory.max" 2>/dev/null || cat "$CGROUP_DIR/memory/memory.limit_in_bytes" 2>/dev/null)"
+          if [[ "$v" =~ ^[0-9]+$ ]] && [ "$v" -lt 1125899906842624 ]; then echo "$((v / 1048576))Mi"; else echo unknown; fi
+        }
+        build_oom() { # <build rc> <oom_kill before the build>
+          [ "$1" -eq 137 ] && return 0
+          [ "$(oom_kills)" -gt "$2" ] && return 0
+          grep -qE '(: line [0-9]+: +[0-9]+ Killed( |$))|(^Killed$)' "$LOG"
+        }
+        first_red_gate() { # first red gate of the last attempt (ci-gates.md), only an allowed name
+          local g=""
+          if [ -s "$OUT/ci-gates.md" ]; then g="$(awk -F'|' '/:x:/ { g = $2; gsub(/^ +| +$/, "", g); print g; exit }' "$OUT/ci-gates.md" | grep -E '^[a-z0-9][a-z0-9._-]{0,39}$' || true)"; fi
+          # No red gate (the whole verify script was killed before it wrote ci-gates.md): the gate that started and did not end
+          if [ -z "$g" ]; then
+            g="$(awk '/^=== gate [^ ]+: start/ { n = $3; sub(/:$/, "", n); run = n } /^=== gate [^ ]+: (pass|warn|FAIL|skipped)/ { run = "" } END { print run }' "$LOG" 2>/dev/null \
+              | grep -E '^[a-z0-9][a-z0-9._-]{0,39}$' || true)"
+          fi
+          printf '%s' "$g"
+        }
+        oom_hinted=false
+        oom_final=false
+        oom_gate=""
+        oom_note=""
+
         deadline=$(( $(date +%s) + BUDGET_MINUTES * 60 ))
         regression_fixes=0
         regression_ok=true
@@ -377,6 +409,7 @@ spec:
           # gate that was running when the container was OOM-killed (the log file is only printed after the build)
           exec 3>&1
           build_rc=0
+          oom_before="$(oom_kills)"
           if [ -n "$fc_script" ]; then
             env -- "${fc_env[@]}" timeout "$(cap_s "$(build_secs)")" bash /dev/fd/4 4<<<"$fc_script" > "$LOG" 2>&1 || build_rc=$?
           else
@@ -483,6 +516,18 @@ spec:
           grep -E '^=== ' "$LOG" || true
           echo "=== Build failed after $((SECONDS - build_start))s ==="
           tail -n 100 "$LOG"
+          # OOM: one fix attempt with the OOM hint forced; when the build is OOM-killed again (or no attempt is left):
+          # the marker out/oom and no pull request
+          oom_note=""
+          if build_oom "$build_rc" "$oom_before"; then
+            oom_gate="$(first_red_gate)"
+            echo "=== A process of the build was killed for lack of memory (OOM), gate: ${oom_gate:-unknown}, container limit $(mem_limit) ==="
+            if [ "$oom_hinted" = true ] || [ "$attempt" -ge "$MAX_FIX_ATTEMPTS" ] || [ "$(date +%s)" -ge "$deadline" ]; then oom_final=true; break; fi
+            oom_hinted=true
+            oom_note="
+
+        IMPORTANT: the failure is an out-of-memory kill (OOM, exit 137 or \"Killed\"): the kernel killed a process of the build in the gate ${oom_gate:-of the build} because the container limit of $(mem_limit) was reached. It is not an ordinary test failure. Look for what your change makes use too much memory or never end: an endless or busy loop (for example a wait replaced by a loop), a list or cache that grows without limit, a huge fixture or a file read whole. Fix that cause; do not raise limits and do not skip or weaken tests."
+          fi
           if [ "$attempt" -ge "$MAX_FIX_ATTEMPTS" ] || [ "$(date +%s)" -ge "$deadline" ]; then break; fi
 
           attempt=$((attempt + 1))
@@ -492,11 +537,27 @@ spec:
         Keep the change minimal. Do not delete or weaken tests just to make them pass. Re-run the failing tests to check your fix, not the whole command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; do not write .agent-summary.md.${script_note}
 
         Last lines of the output:
-        $(tail -n 150 "$LOG")"
+        $(tail -n 150 "$LOG")${oom_note}"
           bash /config/agent-run.sh fix 15m /workspace/agent.log "$PROMPT" || echo "Continuing"
           rm -f .agent-summary.md .agent-pr.txt
           take_regression_file
         done
+
+        if [ "$oom_final" = true ]; then
+          # The marker is read by run-resume.sh (the workspace is visible in report-failure): first line = the gate (may be empty)
+          printf '%s\n' "$oom_gate" > "$OUT/oom"
+          {
+            printf ':x: **Build verification: a process was killed for lack of memory (OOM)** (`%s`) in the gate `%s` (container limit %s), also after %s fix attempt(s) with an OOM hint. No pull request is opened; the factory plans the task again.\n\n' \
+              "$cmd" "${oom_gate:-unknown}" "$(mem_limit)" "$attempt"
+            printf '<details><summary>Last lines of the build log</summary>\n\n```\n'
+            tail -n 40 "$LOG"
+            printf '```\n\n</details>\n'
+            gates_details
+          } > "$OUT/verify-note.md"
+          cp "$OUT/verify-note.md" "$OUT/verify-failed"
+          run_note verify "build killed by OOM (gate ${oom_gate:-unknown}) after ${attempt} fix attempt(s): no pull request" activity ""
+          exit 1
+        fi
 
         {
           printf ':warning: **Build verification failed** (`%s`) after %s fix attempt(s). Review the code before merging.\n\n' "$cmd" "$attempt"
