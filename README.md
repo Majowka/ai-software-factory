@@ -329,11 +329,13 @@ to `/skills/opencode`. The `prepare` step (`agent-home.sh`) installs it for both
 into `~/.config/opencode`, and the skills (the `SKILL.md` format is the same) into `~/.claude/skills`.
 OpenCode subagents (`agents/*.md`) use another format and are only available to OpenCode.
 
-The pipelines pull `quay.io/pminkows/claude-ai-spring-boot:1.3.2` by default (the
-`skills-artifact` parameter), so there is nothing to publish to get started.
+By default the pipelines load **no** skills: the `skills-artifact` parameter is empty. An artifact is
+built for one stack (the former default held Java/Spring Boot skills), and the factory serves repositories
+in any language, so a shared default put skills for the wrong language into the runs of other repositories.
 
-**Only if you want your own skills**, publish them as an artifact and set the `skills-artifact`
-parameter of the pipelines to it:
+**Only if you want skills**, publish them as an artifact and set the `skills-artifact`
+parameter of the pipelines to it (it applies to every repository the pipeline serves, so use skills
+that fit all of them):
 
 ```bash
 tar -czf skills.tar.gz skills agents
