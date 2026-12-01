@@ -25,9 +25,6 @@ spec:
     - name: issue-author
       type: string
       default: ""
-    - name: skills-artifact
-      type: string
-      default: quay.io/pminkows/claude-ai-spring-boot:1.3.2
     # Build and test command run after the agent step. Empty: the verify--<owner>--<repo>.sh script from agent-config when
     # there is one, otherwise `mvn -B -ntp verify` when there is a pom.xml, otherwise nothing. `skip` disables it.
     - name: verify-command
@@ -114,9 +111,6 @@ spec:
         - print-event
       taskRef:
         name: fetch-skills
-      params:
-        - name: skills-artifact
-          value: $(params.skills-artifact)
       workspaces:
         - name: skills
           workspace: skills
@@ -165,8 +159,13 @@ spec:
           value: $(params.issue-body)
         - name: base-branch
           value: $(params.base-branch)
+        - name: verify-command
+          value: $(params.verify-command)
       taskSpec:
         params:
+          - name: verify-command
+            type: string
+            default: ""
           - name: factory-config
             type: string
             default: ""
@@ -242,7 +241,7 @@ spec:
               echo $(( $(date +%s) + 65 * 60 )) > /workspace/task-deadline
 
               # Skills and agents fetched by the fetch-skills task, installed for both engines
-              bash /config/agent-home.sh /skills/opencode
+              bash /config/agent-home.sh
               printf '# Issue #%s: %s\n\n%s\n' "$ISSUE_NUMBER" "$ISSUE_TITLE" "$ISSUE_BODY" > /workspace/issue.txt
 
               GH_TOKEN="$(bash /config/gh-app-token.sh)"
@@ -367,13 +366,24 @@ spec:
                 memory: 256Mi
                 cpu: 100m
               limits:
-                memory: 2Gi
+                memory: 3Gi
                 cpu: "2"
             env:
               - name: FACTORY_CONFIG
                 value: $(params.factory-config)
               - name: HOME
                 value: /workspace/home
+              - name: REPO_FULL_NAME
+                value: $(params.repo-full-name)
+              - name: VERIFY_COMMAND
+                value: $(params.verify-command)
+              # Tests the agent runs must not size themselves by the node (the step has 3Gi): same limits as verify
+              - name: GOMAXPROCS
+                value: "2"
+              - name: GOMEMLIMIT
+                value: 1GiB
+              - name: GOFLAGS
+                value: -p=2
               - name: OPENCODE_API_KEY
                 valueFrom:
                   secretKeyRef:
@@ -417,6 +427,15 @@ spec:
 
               ${PLAN_CRITERIA_IMPLEMENT}"
                 fi
+              fi
+
+              # Dependencies of the repository, ready before the engine starts (test-env.sh: the verify script in mode prepare, fail-open)
+              TEST_ENV_BLOCK=""
+              if [ -f /config/test-env.sh ]; then
+                TEST_ENV_BLOCK="$(bash /config/test-env.sh 2>> /workspace/out/test-env.log)" || TEST_ENV_BLOCK=""
+              fi
+              if [ -n "${TEST_ENV_BLOCK}" ]; then
+                PROMPT="$PROMPT"$'\n\n'"${TEST_ENV_BLOCK}"
               fi
 
               # Bug issues: root cause first, and a regression test that verify-build checks against the base commit

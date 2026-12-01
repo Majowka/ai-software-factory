@@ -117,4 +117,9 @@ COPY factory-config/factory_config.py /opt/factory/factory_config.py
 RUN chmod 0555 /opt/factory/factory_config.py && python3 -m py_compile /opt/factory/factory_config.py \
     && rm -rf /opt/factory/__pycache__ && python3 /opt/factory/factory_config.py --help >/dev/null
 
+# Skills of the factory (packs/<pack>/<skill>/SKILL.md), installed for both engines by agent-home.sh: in the image, so their
+# version is the digest that gitops pins and no run pulls them from outside
+COPY skills/packs /opt/factory/skills
+RUN chmod -R a+rX,go-w /opt/factory/skills && test -f /opt/factory/skills/core/review-triage/SKILL.md
+
 USER 1001
