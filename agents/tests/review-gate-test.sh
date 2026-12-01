@@ -237,16 +237,33 @@ REVIEW_HEAD_SHA=$OTHER REVIEW_ENGINE_LABEL=opencode publish comment
 check "publish: head and engine of the parameters win over the workspace files" '[ "$(jq -r .commit_id "$FIX"/posted-*reviews.json)" = "$OTHER" ] && posted_body | grep -q "reviewed by opencode"'
 
 # approve (only where review.env allows it): the head is asked again right before posting
+export APPROVE_GATE="$repo_root/agents/approve-gate/approve_gate.py"
+RUN_OK='{"check_runs": [{"name": "tests", "status": "completed", "conclusion": "success", "started_at": "1", "app": {"id": 15368, "slug": "github-actions"}}]}'
 new_fix approve
 printf '%s\n' 'REVIEW_APPROVE_REPOS="Majowka/demo"' >> "$AGENT_CONFIG_DIR/review.env"
 echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
-echo '{"check_runs": []}' > "$FIX/GET_repos_Majowka_demo_commits_${HEAD_SHA}_check-runs.json"
+echo "$RUN_OK" > "$FIX/GET_repos_Majowka_demo_commits_${HEAD_SHA}_check-runs.json"
 echo '{"state": "success", "statuses": []}' > "$FIX/GET_repos_Majowka_demo_commits_${HEAD_SHA}_status.json"
 publish comment
-check "approve: head unchanged -> APPROVE" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = APPROVE ]'
+check "approve: repo in APPROVE but not in ADVICE (no class gate) -> class B, COMMENT" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ]'
+new_fix approve-zero
+printf '%s\n' 'REVIEW_APPROVE_REPOS="Majowka/demo"' >> "$AGENT_CONFIG_DIR/review.env"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+echo '{"check_runs": [{"name": "CodeRabbit", "status": "completed", "conclusion": "neutral", "started_at": "1", "app": {"id": 1, "slug": "coderabbitai"}}]}' > "$FIX/GET_repos_Majowka_demo_commits_${HEAD_SHA}_check-runs.json"
+echo '{"state": "pending", "statuses": []}' > "$FIX/GET_repos_Majowka_demo_commits_${HEAD_SHA}_status.json"
+publish comment
+check "approve: only a neutral check (no CI) -> COMMENT" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ]'
+new_fix approve-no-advice
+printf '%s\n' 'REVIEW_AUTOMERGE_REPOS="Majowka/demo"' >> "$AGENT_CONFIG_DIR/review.env"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+echo "$RUN_OK" > "$FIX/GET_repos_Majowka_demo_commits_${HEAD_SHA}_check-runs.json"
+echo '{"state": "success", "statuses": []}' > "$FIX/GET_repos_Majowka_demo_commits_${HEAD_SHA}_status.json"
+publish comment
+check "approve: repo in APPROVE/AUTOMERGE but not in ADVICE -> class B, COMMENT" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ]'
+sed -i '/^REVIEW_AUTOMERGE_REPOS="Majowka\/demo"$/d' "$AGENT_CONFIG_DIR/review.env"
 new_fix approve-moved
 jq '.headRefOid = "ffff"' "$FIX/prview.json" > "$FIX/p" && mv "$FIX/p" "$FIX/prview.json"
-echo '{"check_runs": []}' > "$FIX/GET_repos_Majowka_demo_commits_${HEAD_SHA}_check-runs.json"
+echo "$RUN_OK" > "$FIX/GET_repos_Majowka_demo_commits_${HEAD_SHA}_check-runs.json"
 echo '{"state": "success", "statuses": []}' > "$FIX/GET_repos_Majowka_demo_commits_${HEAD_SHA}_status.json"
 publish comment
 check "approve: head moved before posting -> COMMENT" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ]'
@@ -291,6 +308,19 @@ check "gate cannot decide: class B, no auto-merge" '! grep -q -- "--auto --merge
 check "gate cannot decide: the review says so (not protected paths) and no advice comment is posted" 'posted_body | grep -q "could not decide the class" && ! posted_body | grep -q "protected paths" && ! ls "$FIX"/posted-*issues_7_comments.json >/dev/null 2>&1'
 check "gate cannot decide: the needs-human reason is its own" '[ "$(cat "$REVIEW_GATE_OUT/needs-human" 2>/dev/null)" = "bramka nie zdecydowała" ]'
 
+# class A with the gate: approve needs a successful check (neutral only / no check = comment)
+printf '%s\n' 'REVIEW_APPROVE_REPOS="Majowka/demo"' >> "$AGENT_CONFIG_DIR/review.env"
+echo 'docs/archive/**' > "$FIX/../allow.txt"
+cls_a() { advice_fix "$1" '[{"filename": "docs/archive/a.md", "status": "modified", "additions": 3, "deletions": 0}]'
+  echo 'docs/archive/**' > "$FIX/GET_repos_Majowka_demo_contents_.github_factory-allowlist.json"
+  echo '{"state": "success", "statuses": []}' > "$FIX/GET_repos_Majowka_demo_commits_${PR_HEAD}_status.json"
+  echo "$2" > "$FIX/GET_repos_Majowka_demo_commits_${PR_HEAD}_check-runs.json"; }
+cls_a classa-ok "$RUN_OK"; echo '{"verdict": "approve", "findings": [], "checked": ["docs/archive/a.md"], "advice": {"opinion": "raczej tak", "reason": "small"}}' > "$w/out/review.json"; publish comment
+check "class A, a successful Actions check -> APPROVE" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = APPROVE ]'
+cls_a classa-zero '{"check_runs": []}'; publish comment
+check "class A, no check at all -> COMMENT, reason logged" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ]'
+sed -i '/^REVIEW_APPROVE_REPOS="Majowka\/demo"$/d' "$AGENT_CONFIG_DIR/review.env"
+
 sed -i 's/^REVIEW_ADVICE_REPOS=.*/REVIEW_ADVICE_REPOS=""/' "$AGENT_CONFIG_DIR/review.env"
 printf '%s' "$HEAD_SHA" > "$w/head-sha"
 
@@ -313,6 +343,11 @@ new_fix gate-off
 sed -i 's/^AUTO_REVIEW=1/AUTO_REVIEW=0/' "$AGENT_CONFIG_DIR/review.env"
 ( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
 check "gate: AUTO_REVIEW=0 enables auto-merge right away" 'grep -q "pr merge https://github.com/Majowka/demo/pull/7 --auto --merge" "$FIX/calls.log" && [ ! -f "$FIX/event-factory_review.json" ]'
+new_fix gate-off-automerge-repo
+printf '%s\n' 'REVIEW_AUTOMERGE_REPOS="Majowka/demo"' >> "$AGENT_CONFIG_DIR/review.env"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
+check "gate: AUTO_REVIEW=0 in a REVIEW_AUTOMERGE_REPOS repo: no auto-merge (no class gate)" '! grep -q "pr merge" "$FIX/calls.log" && grep -q "stays off" "$FIX/out.log"'
+sed -i '/^REVIEW_AUTOMERGE_REPOS="Majowka\/demo"$/d' "$AGENT_CONFIG_DIR/review.env"
 sed -i 's/^AUTO_REVIEW=0/AUTO_REVIEW=1/' "$AGENT_CONFIG_DIR/review.env"
 
 new_fix gate-nosecret

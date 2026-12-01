@@ -416,22 +416,74 @@ def dismissed_by_person(repo, pr, review_id):
     return not found or any((e.get("msg") or "").strip() for e in found)
 
 
-def checks_green(repo, head):
-    """At least one check or status exists, every check completed without failing and the combined status is success.
-    Nothing registered yet (right after a push) or unreadable = not green."""
+ACTIONS_SLUG = "github-actions"
+
+
+def required_checks(repo):
+    """Required contexts of the repository from REVIEW_REQUIRED_CHECKS ("owner/repo:context ..."; a context has no spaces)."""
+    out = []
+    for tok in os.environ.get("REVIEW_REQUIRED_CHECKS", "").split():
+        r, _, ctx = tok.partition(":")
+        if ctx and r.lower() == repo.lower():
+            out.append(ctx)
+    return out
+
+
+def ruleset_contexts(repo, base_ref):
+    """Contexts the branch rules (rulesets) of the base branch require, or None when they cannot be read."""
+    p = gh("api", f"repos/{repo}/rules/branches/{base_ref}", check=False)
+    if p.returncode != 0:
+        return None
+    try:
+        rules = json.loads(p.stdout or "[]")
+    except ValueError:
+        return None
+    ctx = set()
+    for r in rules:
+        if r.get("type") == "required_status_checks":
+            for c in (r.get("parameters") or {}).get("required_status_checks") or []:
+                ctx.add(c.get("context"))
+    return ctx
+
+
+def checks_verdict(repo, head, base_ref=""):
+    """(ok, reason). Checks are told apart by (app, name): a check of another app (or a commit status) with the name of a
+    required one does not replace it. Every latest check must have completed without failing, and at least one must have
+    succeeded (neutral and skipped are no evidence of CI). A repository with required contexts (REVIEW_REQUIRED_CHECKS)
+    needs each of them as a successful check of GitHub Actions, and the branch rules must require them too (a mismatch means
+    the gate and the rules disagree: no approval). Unreadable = not green."""
     p = gh("api", "--paginate", f"repos/{repo}/commits/{head}/check-runs?per_page=100", "--jq", ".check_runs[]")
     latest = {}
     for c in parse_stream(p.stdout):
-        k = c.get("name")
+        k = ((c.get("app") or {}).get("id"), c.get("name"))
         if k not in latest or (c.get("started_at") or "") >= (latest[k].get("started_at") or ""):
             latest[k] = c
     for c in latest.values():
         if c.get("status") != "completed" or c.get("conclusion") not in ("success", "neutral", "skipped"):
-            return False
+            return False, f"check {c.get('name')} is not green"
     st = json.loads(gh("api", f"repos/{repo}/commits/{head}/status").stdout)
-    if not latest and not st.get("statuses"):
-        return False
-    return st.get("state") == "success" or not st.get("statuses")
+    if st.get("statuses") and st.get("state") != "success":
+        return False, "the combined commit status is not success"
+    ok_runs = [c for c in latest.values() if c.get("conclusion") == "success"]
+    req = required_checks(repo)
+    if req:
+        actions = {c.get("name") for c in ok_runs if (c.get("app") or {}).get("slug") == ACTIONS_SLUG}
+        missing = [r for r in req if r not in actions]
+        if missing:
+            return False, "required check(s) without a successful GitHub Actions run: " + ", ".join(missing)
+        rs = ruleset_contexts(repo, base_ref) if base_ref else None
+        if rs is None:
+            return False, "the branch rules could not be read to compare the required checks"
+        gap = [r for r in req if r not in rs]
+        if gap:
+            return False, "the branch rules do not require: " + ", ".join(gap)
+    elif not ok_runs:
+        return False, "no check has succeeded yet"
+    return True, ""
+
+
+def checks_green(repo, head, base_ref=""):
+    return checks_verdict(repo, head, base_ref)[0]
 
 
 def threads_resolved(repo, pr):
@@ -492,8 +544,10 @@ def carry(a):
         c = classify(a)
         if c["class"] != "A" or not c["approve_ok"]:
             why.append("the gate does not allow an approval now: " + "; ".join(c["reasons"]))
-        if not checks_green(a.repo, a.head_sha):
-            why.append("checks are not all green")
+        bref = gh("api", f"repos/{a.repo}/pulls/{a.pr}", "--jq", ".base.ref").stdout.strip()
+        ok, reason = checks_verdict(a.repo, a.head_sha, bref)
+        if not ok:
+            why.append("checks are not all green: " + reason)
         if not threads_resolved(a.repo, a.pr):
             why.append("there are unresolved review threads")
     except Exception as e:  # fail-closed
@@ -678,6 +732,8 @@ def main():
     g.add_argument("--repo", required=True); g.add_argument("--base-ref", required=True)
     pi = sub.add_parser("patchid")
     pi.add_argument("--clone", required=True); pi.add_argument("--base-sha", required=True); pi.add_argument("--head-sha", required=True)
+    ck = sub.add_parser("checks")  # exit 0 = the checks of the commit allow an approval, 1 = not (reason on stdout)
+    ck.add_argument("--repo", required=True); ck.add_argument("--head-sha", required=True); ck.add_argument("--base-ref", default="")
     d = sub.add_parser("advice")
     d.add_argument("--gate", required=True); d.add_argument("--review-json", required=True)
     d.add_argument("--findings", required=True); d.add_argument("--repo", required=True)
@@ -697,6 +753,15 @@ def main():
         res = gate_paths(sys.stdin.read().splitlines(), lambda: fetch_allowlist(a.repo, a.base_ref))
         print(json.dumps(res))
         return 0
+    if a.cmd == "checks":
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}", a.base_ref or "x"):
+            print("invalid ref"); return 1
+        try:
+            ok, reason = checks_verdict(a.repo, a.head_sha, a.base_ref)
+        except Exception as e:  # fail-closed
+            ok, reason = False, f"could not read the checks: {e}"
+        print(reason or "all green")
+        return 0 if ok else 1
     if a.cmd == "patchid":
         try:
             print(change_ids(a.clone, a.base_sha, a.head_sha)[0])

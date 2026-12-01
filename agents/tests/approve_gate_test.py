@@ -19,6 +19,7 @@ def rev(cwd, ref):
 class Fake:
     """gh stub: files of the PR, allowlist text (None = 404), errors."""
     files, allowlist, fail_files, fail_allow = [], None, False, False
+    rules = []
     reviews, runs, status, threads, pr_head, posts, events = [], [], {"state": "success", "statuses": []}, [], "", [], []
 
     @classmethod
@@ -49,6 +50,12 @@ class Fake:
             nodes = [{"isResolved": x} for x in cls.threads]
             return subprocess.CompletedProcess(args, 0, json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": {
                 "pageInfo": {"hasNextPage": False}, "nodes": nodes}}}}}), "")
+        if "/rules/branches/" in a:
+            if cls.rules is None:
+                return subprocess.CompletedProcess(args, 1, "", "HTTP 403")
+            return subprocess.CompletedProcess(args, 0, json.dumps(cls.rules), "")
+        if a.endswith("/pulls/1 --jq .base.ref"):
+            return subprocess.CompletedProcess(args, 0, "main\n", "")
         if a.endswith("/pulls/1 --jq .head.sha"):
             return subprocess.CompletedProcess(args, 0, cls.pr_head + "\n", "")
         raise AssertionError(a)
@@ -411,9 +418,12 @@ class T(unittest.TestCase):
         a = self.carried(); Fake.files = [f("tekton/x.yaml")]; self.refused(a, "gate")
         a = self.carried(); Fake.fail_files = True; self.refused(a, "could not be decided")
 
-    def test_carry_statuses_only_repo(self):
+    def test_carry_statuses_only_is_no_ci(self):
         a = self.carried(); Fake.runs = []; Fake.status = {"state": "success", "statuses": [{}]}
-        self.assertTrue(g.carry(a)["carry"])
+        self.refused(a, "checks")
+
+    def test_carry_neutral_only_is_no_ci(self):
+        a = self.carried(); Fake.runs[0]["conclusion"] = "neutral"; self.refused(a, "no check has succeeded")
 
     def test_carry_post_refused(self):
         a = self.carried(); a.post = True
@@ -501,3 +511,61 @@ class GateReasons(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
+
+
+def run(name, concl="success", app=15368, slug="github-actions", t="1", status="completed"):
+    return {"name": name, "status": status, "conclusion": concl, "started_at": t, "app": {"id": app, "slug": slug}}
+
+
+class ChecksTest(unittest.TestCase):
+    """checks_verdict: told apart by (app, name); required contexts; zero / neutral checks; branch rules."""
+    def setUp(self):
+        Fake.runs, Fake.status, Fake.rules = [], {"state": "success", "statuses": []}, []
+        os.environ.pop("REVIEW_REQUIRED_CHECKS", None)
+
+    def verdict(self):
+        return g.checks_verdict("o/r", "a" * 40, "main")
+
+    def test_no_checks_or_neutral_only(self):
+        self.assertFalse(self.verdict()[0])
+        Fake.runs = [run("CodeRabbit", "neutral"), run("x", "skipped")]
+        self.assertFalse(self.verdict()[0])
+        Fake.runs.append(run("tests"))
+        self.assertTrue(self.verdict()[0])
+
+    def test_statuses_are_no_evidence(self):
+        Fake.status = {"state": "success", "statuses": [{"context": "kustomize"}]}
+        self.assertFalse(self.verdict()[0])
+
+    def test_failing_other_app_with_same_name_blocks(self):
+        Fake.runs = [run("tests"), run("tests", "failure", app=7, slug="evil", t="2")]
+        self.assertFalse(self.verdict()[0])
+
+    def test_green_other_app_does_not_replace_red_actions_run(self):
+        # same name, other app is newer and green: the latest per (app, name) of Actions is still red
+        Fake.runs = [run("tests", "failure", t="1"), run("tests", "success", app=7, slug="evil", t="2")]
+        self.assertFalse(self.verdict()[0])
+
+    def test_required_needs_actions_app(self):
+        os.environ["REVIEW_REQUIRED_CHECKS"] = "o/r:tests p/q:other"
+        Fake.rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "tests"}]}}]
+        Fake.runs = [run("tests", app=7, slug="evil")]
+        ok, why = self.verdict()
+        self.assertFalse(ok); self.assertIn("tests", why)
+        Fake.runs = [run("tests")]
+        self.assertTrue(self.verdict()[0])
+
+    def test_required_ruleset_mismatch_or_unreadable(self):
+        os.environ["REVIEW_REQUIRED_CHECKS"] = "o/r:tests"
+        Fake.runs = [run("tests")]
+        Fake.rules = []
+        self.assertIn("do not require", self.verdict()[1])
+        Fake.rules = None
+        self.assertIn("could not be read", self.verdict()[1])
+        Fake.rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "tests", "integration_id": 15368}]}}]
+        self.assertTrue(self.verdict()[0])
+
+    def test_pending_combined_status_blocks(self):
+        Fake.runs = [run("tests")]
+        Fake.status = {"state": "pending", "statuses": [{}]}
+        self.assertFalse(self.verdict()[0])
