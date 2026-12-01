@@ -20,6 +20,7 @@ import argparse
 import base64
 import hashlib
 import tempfile
+import urllib.parse
 import json
 import os
 import re
@@ -291,6 +292,15 @@ def gate_paths(names, fetch_text):
     return {"class": decide_class(names, patterns, bool(names)), "error": None}
 
 
+def factory_commits(repo, pr, bot=None):
+    """Short shas of commits of the PR written or committed by the factory's own App. The factory must not approve code it
+    wrote itself (e.g. `@ai fix` pushed to a person's PR); an unreadable list raises (fail-closed in the caller)."""
+    bot = bot or BOT_LOGIN
+    p = gh("api", "--paginate", f"repos/{repo}/pulls/{pr}/commits?per_page=100", "--jq",
+           ".[] | {sha, author: .author.login, committer: .committer.login}")
+    return [c["sha"][:8] for c in parse_stream(p.stdout) if bot in (c.get("author"), c.get("committer"))]
+
+
 def classify(a):
     res = {"class": "C", "approve_ok": False, "reasons": [], "files": [], "b_files": [], "lines": 0, "n_files": 0,
            "checked": 0, "allowlist_errors": [], "error": None}
@@ -337,6 +347,12 @@ def classify(a):
         why.append(str(e))
     if res["class"] != "A":
         why.append(f"class {res['class']}")
+    try:
+        own = factory_commits(a.repo, a.pr)
+        if own:
+            why.append("the pull request has commit(s) of the factory itself (" + ", ".join(own[:3]) + "): a person must approve")
+    except Exception as e:
+        why.append(f"the commits of the pull request could not be read: {e}")
     try:
         why += diff_modes(a.clone, a.base_sha, a.head_sha)
     except Exception as e:
@@ -421,12 +437,12 @@ ACTIONS_APP_ID = 15368
 
 
 def required_checks(repo):
-    """Required contexts of the repository from REVIEW_REQUIRED_CHECKS ("owner/repo:context ..."; a context has no spaces)."""
+    """Required contexts of the repository from REVIEW_REQUIRED_CHECKS ("owner/repo:context ..."; spaces in a context are written %20)."""
     out = []
     for tok in os.environ.get("REVIEW_REQUIRED_CHECKS", "").split():
         r, _, ctx = tok.partition(":")
         if ctx and r.lower() == repo.lower():
-            out.append(ctx)
+            out.append(urllib.parse.unquote(ctx))  # %20 = space ("Majowka/mesh-manager:CI%20/%20Backend")
     return out
 
 
