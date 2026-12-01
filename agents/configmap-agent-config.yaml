@@ -236,6 +236,9 @@ data:
     # Size of the task (@ai size s|m|l, Lease ai-factory/size, in the bundle of load-factory-config): <VAR>_<TASK>_<SIZE> is
     # looked up after <VAR>_<TASK>_BUG and before <VAR>_<TASK>, e.g. a small task is planned on Sonnet. No size: as before.
     CLAUDE_MODEL_PLAN_S=sonnet
+    # The plan of a fix on a pull request (pr-comment-agent) is small by nature (test #4: an Opus plan was 95% of a run's cost):
+    # Sonnet, unless the task was sized M or L.
+    CLAUDE_MODEL_PLAN_PR=sonnet
     # The technical spec of triage-agent needs no Opus (the engine for it is AGENT_ENGINE_TRIAGE; the model matters when Claude runs it)
     CLAUDE_MODEL_TRIAGE=haiku
     # How many agent tasks may talk to one engine at the same time (all runs together); the rest wait in a FIFO queue
@@ -325,6 +328,9 @@ data:
       local v
       if [ -n "$bug" ]; then v="${1}_${task}_BUG"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; return; fi; fi
       if [ -n "$size" ]; then v="${1}_${task}_${size}"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; return; fi; fi
+      # AGENT_ROUTE_TAG=PR (the plan of pr-comment-agent: a fix on an existing pull request, no size of its own): <VAR>_<TASK>_PR
+      # applies unless the task was sized M or L.
+      if [ -n "${AGENT_ROUTE_TAG:-}" ] && { [ -z "$size" ] || [ "$size" = S ]; }; then v="${1}_${task}_${AGENT_ROUTE_TAG}"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; return; fi; fi
       v="${1}_${task}"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; else v="$1"; printf '%s' "${!v:-$2}"; fi
     }
     engine="$(pick AGENT_ENGINE "${AGENT_ENGINE_DEFAULT:-opencode}")"
