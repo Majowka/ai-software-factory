@@ -39,5 +39,6 @@ grep -q '\${PLAN_PR_CRITERIA_RULES}' "$plan" && ok "plan prompt asks for accepta
 agent="$(grep -l 'PLAN_PR_CRITERIA_IMPLEMENT' "$w"/pr-*.sh | head -n 1)"
 [ -n "$agent" ] && ok "agent step hands the criteria to the implementer" || bad "agent step lacks PLAN_PR_CRITERIA_IMPLEMENT"
 grep -q "5b. Requested points, always" "$w/verify.sh" && ok "self-review checks every requested point" || bad "self-review lacks the requested-points check"
+grep -q "Known limitations" "$w/verify.sh" && grep -q 'scope: partial' "$w/verify.sh" && ok "deliberately partial scope is not a remark" || bad "no exception for partial scope"
 grep -q "even when the plan has no acceptance criteria" "$w/verify.sh" && ok "...also without criteria" || bad "requested-points check depends on criteria"
 [ "$fail" -eq 0 ] && echo "all tests passed" || { echo "tests failed"; exit 1; }
