@@ -23,6 +23,33 @@ for f in "$repo_root"/agents/skills/packs/*/*/SKILL.md; do
 done
 [ "$fails" -eq 0 ] && ok "SKILL.md files are well formed"
 
+# 1b. packs.yaml lists exactly the skills that the pack directories hold; `selectable` names existing packs
+python3 - "$repo_root" <<'PY2' || fails=$((fails + 1))
+import os, sys, yaml
+root = sys.argv[1] + "/agents/skills/packs"
+cfg = yaml.safe_load(open(root + "/packs.yaml"))
+bad = 0
+dirs = sorted(d for d in os.listdir(root) if os.path.isdir(f"{root}/{d}"))
+for pack, skills in cfg["packs"].items():
+    have = sorted(os.listdir(f"{root}/{pack}")) if os.path.isdir(f"{root}/{pack}") else []
+    if sorted(skills) != have:
+        print(f"FAIL pack {pack}: packs.yaml lists {sorted(skills)}, the directory holds {have}"); bad += 1
+for d in dirs:
+    if d not in cfg["packs"]:
+        print(f"FAIL directory {d} is not in packs.yaml"); bad += 1
+for p in cfg.get("selectable") or []:
+    if p not in cfg["packs"] or p == "core":
+        print(f"FAIL selectable pack {p} is unknown or core"); bad += 1
+print("ok   packs.yaml matches the pack directories" if not bad else "")
+sys.exit(1 if bad else 0)
+PY2
+
+# 1c. the selection command of the loader: core always, the operator's packs only from the allowlist
+printf 'FACTORY_ALLOWED_SKILL_PACKS="python"\nFACTORY_SKILL_PACKS="Majowka/mesh-manager:python,java"\n' > /tmp/skills-op.$$
+sel="$(python3 "$repo_root/agents/factory-config/factory_config.py" skills --repo majowka/mesh-manager --operator /tmp/skills-op.$$ 2>&1)"
+rm -f /tmp/skills-op.$$
+[ "$sel" = "packs=core python" ] && ok "selection command: $sel" || fail "selection command gave '$sel'"
+
 # 2. agent-home.sh installs core for both engines, --none nothing, no core: a warning and exit 0
 extract_home() {
   python3 - "$repo_root/agents/configmap-agent-config.yaml" <<'PY'

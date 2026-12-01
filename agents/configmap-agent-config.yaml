@@ -995,7 +995,7 @@ data:
     if [ "$cmd" = skip ]; then log "verification disabled, nothing to prepare"; exit 0; fi
     if [ -z "$cmd" ] && [ -n "${FACTORY_CONFIG:-}" ] && grep -qE '^[[:space:]]*FACTORY_CONFIG_MODE=["'"'"']?enforce' /config/factory-config.env 2>/dev/null; then
       if fc="$(python3 /opt/factory/factory_config.py export /workspace/factory --expect "$FACTORY_CONFIG" \
-           --operator /config/factory-config.env --operator /config/review.env --operator /config/routing.env 2>/dev/null)" \
+           --operator /config/factory-config.env --operator /config/review.env --operator /config/routing.env --operator /config/skills.env 2>/dev/null)" \
          && [ "$(jq -r .mode <<<"$fc")" = enforce ]; then
         if [ "$(jq -r '.verify_script != null' <<<"$fc")" = true ]; then
           text="$(jq -r .verify_script <<<"$fc")"
@@ -1094,6 +1094,13 @@ data:
     # No `core` in the image (pin of the manifests ahead of the image tag): a warning, the run goes on without skills
     if [ -z "$names" ]; then echo "agent-home: no skills of pack core in $root: the run has no skills" >&2
     else echo "Skills installed (packs=core):$names"; fi
+    # Observe (S1): what the selection for this repository would install; the packs themselves are installed from S3
+    if [ -n "${FACTORY_CONFIG:-}" ] && [ -n "${REPO_FULL_NAME:-}" ] && [ -f /opt/factory/factory_config.py ]; then
+      sel="$(python3 /opt/factory/factory_config.py skills --repo "$REPO_FULL_NAME" --dir "${FACTORY_CONFIG_DIR:-/workspace/factory}" \
+        --expect "$FACTORY_CONFIG" --operator /config/factory-config.env --operator /config/review.env --operator /config/routing.env \
+        --operator /config/skills.env 2>/dev/null)" || sel="unavailable"
+      echo "Skills selection (observe, not installed yet): ${sel:-unavailable}"
+    fi
   # OpenCode permissions for every agent task: no commit, no push, no gh, no web. The model comes from routing.env.
   opencode.json: |
     {
@@ -2052,6 +2059,12 @@ data:
   # PLAN_GATE: off|observe|enforce, the plan gate (plan-spec.sh plan_gate_check): a size L plan (the person's size, else the plan's own) stops before
   # the implementation and waits for `@ai go` (result awaiting_go). observe only logs "would hold". PLAN_GATE_REPOS: repositories (or *) it
   # runs for, the format of FACTORY_AUTO_RUN_REPOS (empty = none). Read by the plan step and by reconcile; the mode of a run is fixed in its plan step.
+  # Skills packs (agents/skills/packs): the operator's side. Only `python` and `gitops` may be chosen; core is always installed.
+  # Step S1 only logs the selection (agent-home.sh); the packs are installed from S3.
+  skills.env: |
+    FACTORY_ALLOWED_SKILL_PACKS=""
+    FACTORY_SKILL_PACKS_DEFAULT=""
+    FACTORY_SKILL_PACKS=""
   factory-config.env: |
     FACTORY_CONFIG_MODE=observe
     FACTORY_CONFIG_IGNORE_REPOS=""
@@ -2830,7 +2843,7 @@ data:
     # .factory/factory.yaml (mode enforce, bundle checked against the load task's result): its ci.known_failures replace
     # the agent-config key, and ci.wait_seconds can make the wait for running checks longer (never shorter than the caller's)
     if [ -n "${FACTORY_CONFIG:-}" ] && fc="$(python3 "${FACTORY_CONFIG_PY:-/opt/factory/factory_config.py}" export "${FACTORY_BUNDLE_DIR:-/workspace/factory}" --expect "$FACTORY_CONFIG" \
-         --operator /config/factory-config.env --operator /config/review.env --operator /config/routing.env 2>/dev/null)" \
+         --operator /config/factory-config.env --operator /config/review.env --operator /config/routing.env --operator /config/skills.env 2>/dev/null)" \
        && [ "$(jq -r .mode <<<"$fc")" = enforce ]; then
       if [ -n "$(jq -r .ci_known <<<"$fc")" ]; then
         known="$(mktemp)"; jq -j .ci_known <<<"$fc" > "$known"

@@ -88,7 +88,8 @@ spec:
         fi
         if ! python3 /opt/factory/factory_config.py load --repo "$REPO_FULL_NAME" --out /workspace/factory \
             --labels "$labels" --number "$NUMBER" --result "$result" \
-            --operator /config/factory-config.env --operator /config/review.env --operator /config/routing.env; then
+            --operator /config/factory-config.env --operator /config/review.env --operator /config/routing.env \
+            --operator /config/skills.env; then
           # The loader itself failed: an empty bundle with status error, so the consumers fall back to the operator
           rm -rf /workspace/factory; mkdir -p /workspace/factory
           printf '{"status": "error", "errors": ["loader failed"], "config": {}}\n' > /workspace/factory/config.json
