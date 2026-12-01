@@ -52,7 +52,7 @@ data:
     fi
     mint() {
       # Retries: a GitHub 5xx while minting the token failed whole runs (2026-11-25)
-      curl -fsS --retry 4 --retry-all-errors --retry-delay 5 -X POST \
+      curl -q -fsS --retry 4 --retry-all-errors --retry-delay 5 -X POST \
         -H "Authorization: Bearer ${header}.${payload}.${signature}" \
         -H "Accept: application/vnd.github+json" ${1:+--data "$1"} \
         "${GITHUB_API:-https://api.github.com}/app/installations/${GITHUB_APP_INSTALLATION_ID}/access_tokens" | jq -er .token
@@ -94,6 +94,31 @@ data:
   # Sections: issue link, the agent's summary (what changed and why, testing, known limitations), the pipeline's build
   # verification, the CI gates of the verify script (ci-gates.md), the regression-test check, the self-review verdict, the plan, the engines used. Each part is capped
   # so the body stays below GitHub's 65536-character limit.
+  # Hardening of a step that holds the GitHub App key and commits and pushes what an earlier step left in the workspace
+  # (publish of issue-agent, issue-comment-agent, pr-comment-agent). The workspace is one volume: the build and tests of the
+  # pull request branch (verify) and the agent run with the home /workspace/home on it, so ~/.gitconfig (credential helper,
+  # aliases), ~/.curlrc, .git/config (credential.helper, core.sshCommand, filter.*), .git/hooks and the like can hold commands
+  # that git, curl or gh would run in this step with the key or its token. Source it with HOME already outside the workspace
+  # and call: publish_harden <checkout dir> <https remote url>. It
+  #   - unsets the App key and ids (the token is already minted: GH_TOKEN),
+  #   - replaces .git/config by a minimal one (remote origin only), removes hooks, per-worktree config, attributes and alternates,
+  #   - makes `git` a function that never runs hooks or fsmonitor, and sets up the credential helper in the new home.
+  # A commit in the step must use --no-verify.
+  publish-harden.sh: |
+    publish_harden() {
+      local d="$1" url="$2"
+      [[ "$url" =~ ^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\.git$ ]] || { echo "publish_harden: bad remote url"; return 1; }
+      [ -d "$d/.git" ] && [ ! -L "$d/.git" ] || { echo "publish_harden: $d/.git is not a plain directory"; return 1; }
+      case "$HOME" in /workspace|/workspace/*) echo "publish_harden: HOME is on the workspace"; return 1 ;; esac
+      mkdir -p "$HOME"
+      unset GITHUB_APP_PRIVATE_KEY GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID
+      rm -rf "$d/.git/hooks" "$d/.git/config.worktree" "$d/.git/info/attributes" "$d/.git/objects/info/alternates"
+      printf '[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n[remote "origin"]\n\turl = %s\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n' "$url" > "$d/.git/config"
+      export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$HOME/.gitconfig"
+      unset GIT_DIR GIT_WORK_TREE GIT_SSH_COMMAND GIT_ASKPASS GIT_EXTERNAL_DIFF GIT_PAGER GIT_EDITOR GIT_CONFIG_COUNT
+      git() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
+      gh auth setup-git
+    }
   pr-body.sh: |
     pr_body() {
       local issue="$1" out=/workspace/out part
