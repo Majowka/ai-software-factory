@@ -96,7 +96,7 @@ import sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))
 tasks = {t["name"]: t for t in d["spec"]["tasks"]}
 assert [t for t in tasks if t in ("prepare", "review", "publish")] == ["prepare", "review", "publish"], list(tasks)
-assert tasks["review"]["runAfter"] == ["prepare"] and tasks["publish"]["runAfter"] == ["review", "load-factory-config"]
+assert tasks["review"]["runAfter"] == ["prepare", "load-factory-config"] and tasks["publish"]["runAfter"] == ["review", "load-factory-config"]
 # every task is its own pod with its own steps; prepare is the only one with a clone step
 for n in ("prepare", "review", "publish"):
     assert len(tasks[n]["taskSpec"]["steps"]) == 1, n
@@ -106,6 +106,8 @@ for k in ("head-sha", "skip", "engine"):
 rp = {p["name"]: p["value"] for p in tasks["review"]["params"]}
 for k in ("skip", "engine"):
     assert rp[k] == f"$(tasks.prepare.results.{k})", (k, rp[k])
+# the review gets only the load task's result (bundle checked by digest), nothing the pull request controls
+assert rp["factory-config"] == "$(tasks.load-factory-config.results.factory-config)", rp
 pub = tasks["publish"]["taskSpec"]["steps"][0]["script"]
 for bad in ("/workspace/head-sha", "/workspace/skip", "/workspace/review-engine", "/workspace/pr.diff", "/workspace/ci-failures", "/workspace/repo"):
     assert bad not in pub, f"publish reads {bad}"
