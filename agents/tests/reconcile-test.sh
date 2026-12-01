@@ -122,6 +122,15 @@ grep -q "^o/r#13 \|^o/r#1 \|^o/r#4 " "$TASK_OF_FILE" && bad "unreadable PR or pl
 grep -qx "o/r#14 o/r#14" "$TASK_OF_FILE" && ok "a PR from a fork does not take the task of its branch's issue" || bad "fork mapping: $(cat "$TASK_OF_FILE")"
 grep -qx "o/r#15 o/r#15" "$TASK_OF_FILE" && ok "a PR by an author without write does not take the issue's task" || bad "reader mapping: $(cat "$TASK_OF_FILE")"
 grep -q "perm factory" "$w/gh.log" && bad "permission asked for a bot" || ok "a bot's PR needs no permission check"
+# A finished run whose outcome is not written yet keeps its pull request -> task line until outcomes_tick wrote it
+cp "$TASK_OF_FILE" "$w/task-of.keep"; cp "$STATE_DIR/runs.jsonl" "$w/runs.keep"
+printf 'o/r#91 o/r#90\no/r#93 o/r#92\n' >> "$TASK_OF_FILE"
+list_runs_orig="$(declare -f list_runs)"
+list_runs() { cp "$w/runs.keep" "$1"; jq -cn '{name: "pr-review-agent-run-u1", done: "2026-11-30T00:00:00Z", pipeline: "pr-review-agent", key: "o/r#91", status: "succeeded"}' > "$STATE/unreconciled.jsonl"; }
+reconcile_tick > /dev/null 2>&1
+grep -qx "o/r#91 o/r#90" "$TASK_OF_FILE" && ok "a finished, not yet reconciled PR run keeps its task mapping" || bad "mapping of unreconciled run lost: $(cat "$TASK_OF_FILE")"
+grep -q "^o/r#93 " "$TASK_OF_FILE" && bad "mapping of a reconciled run kept" || ok "a reconciled run's mapping goes once nothing runs"
+eval "$list_runs_orig"; cp "$w/task-of.keep" "$TASK_OF_FILE"; cp "$w/runs.keep" "$STATE_DIR/runs.jsonl"
 
 # Second tick: conditional requests (ETag), and a GitHub error keeps the last known state
 : > "$w/k8s.log"; : > "$w/gh.log"
@@ -514,6 +523,8 @@ outcomes_tick > "$w/o/out.log" 2>&1
   && ok "outcome: Silnik is the engines of the last task (the plan's Opus is not the implementation's engine)" || bad "outcome engines: $(jq -c . "$w/o/$(tln o/r#62).json")"
 [ "$(jq -r '.metadata.annotations["ai-factory/outcome"] | fromjson | "\(.status) \(.failure_class) \(.run)"' "$w/o/$(tln o/r#60).json" 2>/dev/null)" = "failed evicted pr-comment-agent-run-z2" ] \
   && ok "outcome: a PR run's outcome (failure class) goes to the task of its issue" || bad "outcome z2: $(jq -c . "$w/o/$(tln o/r#60).json")"
+[ "$(jq -r '.metadata.annotations["ai-factory/outcome"] | fromjson | .pr_url' "$w/o/$(tln o/r#60).json" 2>/dev/null)" = "https://github.com/o/r/pull/61" ] \
+  && ok "outcome: a PR run's outcome names its pull request (the mirror keeps the link after the run is gone)" || bad "outcome z2 pr_url: $(jq -c . "$w/o/$(tln o/r#60).json")"
 [ "$(grep -c '^PATCH .*/pipelineruns/.*ai-factory/reconciled' "$w/k8s.log")" = 3 ] && ok "outcome: every finished run is marked reconciled, also one without a task" \
   || bad "reconciled marks: $(grep PATCH "$w/k8s.log")"
 # A Lease that cannot be written: the run is not marked (next tick)

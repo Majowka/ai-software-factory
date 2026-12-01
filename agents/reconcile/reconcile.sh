@@ -299,6 +299,11 @@ reconcile_tick() {
   done < <(task_keys "$STATE/runs.jsonl" "$now")
   sort -u "$STATE/closed.new" > "$STATE/closed.sorted"
   mv "$STATE/closed.sorted" "$CLOSED_FILE"
+  # A finished run whose outcome is not written yet keeps its pull request -> task line: task_keys no longer lists it,
+  # but outcomes_tick needs the task to write the outcome to (and the pull request into it), also on a later tick
+  jq -r '.key // empty' "$STATE/unreconciled.jsonl" 2>/dev/null | sort -u | while IFS= read -r key; do
+    awk -v k="$key" '$1 == k { f = 1 } END { exit !f }' "$STATE/taskof.new" || awk -v k="$key" '$1 == k' "$TASK_OF_FILE" >> "$STATE/taskof.new"
+  done
   sort -u "$STATE/taskof.new" > "$STATE/taskof.sorted"
   mv "$STATE/taskof.sorted" "$TASK_OF_FILE"
   date +%s > "$OK_FILE.tmp" && mv "$OK_FILE.tmp" "$OK_FILE"
@@ -422,6 +427,13 @@ outcomes_tick() {
     fi
     if [ -n "$key" ] && [ "$(mode lease)" != off ]; then
       task="$(awk -v k="$key" '$1 == k { print $2 }' "$TASK_OF_FILE" 2>/dev/null)"; task="${task:-$key}"
+      # A run of a pull request that belongs to another task (a review or fix of the PR of an issue): its outcome names
+      # that pull request. The mapping (TASK_OF_FILE) lists only pull requests with a live run, so without the link the
+      # mirror would lose the task's pull request once this run is gone, and leave the issue at ai:working for good.
+      if [ "$task" != "$key" ]; then
+        outcome="$(jq -c --arg k "$key" 'if (.pr_url // "") == "" and ($k | test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+$"))
+          then .pr_url = "https://github.com/\($k | split("#")[0])/pull/\($k | split("#")[1])" else . end' <<<"$outcome")"
+      fi
       # The task's budget (counted once per run): opus plans and Claude seconds; over it the task waits for a person
       if ! tl_write "$task" "${budget_jq}
         | (if \$he == null then . else (${history_jq}) end)
