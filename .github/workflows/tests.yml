@@ -1,0 +1,33 @@
+name: tests
+
+# Required check of the approve-gate (REVIEW_REQUIRED_CHECKS "Majowka/ai-software-factory:tests"): tests of the approve-gate
+# and of the review scripts. No `paths:` filter on purpose (a required check that is never created leaves the PR "Expected").
+# pull_request (not pull_request_target), read-only token, GitHub-hosted runner (the repository is public).
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Tests of the approve-gate and the factory configuration
+        run: |
+          set -euo pipefail
+          python3 -m unittest agents/tests/approve_gate_test.py agents/tests/factory_config_test.py
+      - name: Shell tests of the review scripts
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -qq jq >/dev/null
+          for t in review-gate-test review-engine-test factory-overlay-test test-gh-app-token; do
+            echo "=== $t"
+            bash "agents/tests/$t.sh"
+          done
