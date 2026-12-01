@@ -301,18 +301,10 @@ data:
       instr=""
       for f in CLAUDE.md AGENTS.md; do
         c="$(git show "${ref}:${f}" 2>/dev/null | head -c 60000)"
-        [ -n "$c" ] && instr="${instr}
-### ${f}
-
-${c}
-"
+        [ -n "$c" ] && instr="$(printf '%s\n### %s\n\n%s\n' "$instr" "$f" "$c")"
       done
       if [ -n "$instr" ]; then
-        prompt="Instructions of the repository (CLAUDE.md and AGENTS.md of the default branch ${ref}, not of the branch you work on). They describe the project; the task below and its pipeline rules win where they differ.
-${instr}
----
-
-${prompt}"
+        prompt="$(printf 'Instructions of the repository (CLAUDE.md and AGENTS.md of the default branch %s, not of the branch you work on). They describe the project; the task below and its pipeline rules win where they differ.\n%s\n\n---\n\n%s' "$ref" "$instr" "$prompt")"
       fi
     fi
     set -a; source /config/routing.env; set +a
