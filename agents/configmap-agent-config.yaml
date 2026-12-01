@@ -2660,6 +2660,21 @@ data:
       elif [ "$s" -ge 3600 ]; then echo "$(( s / 3600 )) h $(( s % 3600 / 60 )) min"
       else echo "$(( (s + 59) / 60 )) min"; fi
     }
+    # failed_summary <taskruns.json>: one line per failed TaskRun (other than report-failure): the task, the step that
+    # ended badly and why the container ended (Tekton keeps terminated.reason and exitCode of every step in the TaskRun,
+    # no pod log needed). OOMKilled / exit 137 is named, because a build killed for memory leaves no note of its own.
+    failed_summary() {
+      jq -r '.items[]
+        | select(.metadata.labels["tekton.dev/pipelineTask"] != "report-failure")
+        | select(any(.status.conditions[]?; .type == "Succeeded" and .status == "False"))
+        | (.metadata.labels["tekton.dev/pipelineTask"] // "?") as $t
+        | ([.status.steps[]? | select((.terminated.exitCode // 0) != 0)] | first) as $s
+        | "- task `" + $t + "`" + (if $s then ", step `" + ($s.name | sub("^step-"; "")) + "`: "
+            + (if $s.terminated.reason == "OOMKilled" or $s.terminated.exitCode == 137
+               then "OOMKilled (exit " + ($s.terminated.exitCode | tostring) + ", the container ran out of memory, e.g. a test stuck in a busy loop)"
+               else ($s.terminated.reason // "Error") + " (exit " + ($s.terminated.exitCode | tostring) + ")" end)
+          else ": " + ((.status.conditions[]? | select(.type == "Succeeded") | (.reason // "") ) // "failed") end)' "$1" 2>/dev/null
+    }
     # resume_reason <class>: the class in words, for the comment on the issue / PR
     resume_reason() {
       case "$1" in
