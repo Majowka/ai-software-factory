@@ -10,6 +10,11 @@ spec:
     and whether the run had nothing to do. Writes it as the result `summary` (compact JSON) and never fails.
     Meant for the finally section of every pipeline. The run-pruner CronJob reads the result together with the
     PipelineRun's own status and writes one entry per run to the run log (R2 bucket) before it deletes the run.
+  params:
+    - name: factory-config
+      description: 'Result of load-factory-config (sha:digest:status); the size file of the bundle is read only when the digest matches'
+      type: string
+      default: ""
   workspaces:
     - name: work
       mountPath: /workspace
@@ -66,6 +71,11 @@ spec:
         if [ -s "$out/plan.md" ]; then plan_sha="$(sha256sum "$out/plan.md" 2>/dev/null | cut -c1-16)"; fi
         # The engine of the plan task (agents[] keeps the order of the run: the plan comes first)
         plan_engine="$(jq -r '[.[] | select(.task == "plan")] | first | .engine // "" | tostring | gsub("[^A-Za-z0-9._:/ -]"; "") | .[0:40]' <<<"$agents" 2>/dev/null || true)"
+        # The size of the task (@ai size) from the bundle of load-factory-config, only when its digest matches that task's result
+        size_line=""
+        if [ -n "$(params.factory-config)" ]; then
+          size_line="$(python3 /opt/factory/factory_config.py file /workspace/factory size --expect "$(params.factory-config)" 2>/dev/null | head -n 1 || true)"
+        fi
         first() { [ -s "$1" ] && head -n 1 "$1" | tr -d '\r\n' | cut -c1-200; }
         # Tokens of the whole run (the agent lines keep their own `tok`, but are dropped from the end when the result is too big)
         tokens="$(jq -c '[.[] | select(.tok != null)] | if length == 0 then null else
@@ -81,8 +91,8 @@ spec:
           --arg questions "$([ -s "$out/questions.md" ] && echo 1)" --arg needs_human "$(first "$out/needs-human" | cut -c1-60)" \
           --arg gate "$gate" --arg oom "$oom" --arg plan_json "$plan_json" --argjson plan_meta "$plan_meta" \
           --arg plan_sha "$plan_sha" --arg plan_engine "$plan_engine" \
-          --arg size "$(cut -d' ' -f1 /workspace/factory/size 2>/dev/null | grep -E '^[sml]$' || true)" \
-          --arg size_src "$(cut -d' ' -f2 /workspace/factory/size 2>/dev/null | grep -E '^(human|plan|triage)$' || true)" \
+          --arg size "$(printf '%s' "$size_line" | cut -d' ' -f1 | grep -E '^[sml]$' || true)" \
+          --arg size_src "$(printf '%s' "$size_line" | cut -d' ' -f2 | grep -E '^(human|plan|triage)$' || true)" \
           --arg fc "$(jq -r '"\(.status // "")@\((.sha // "")[0:12])"' /workspace/factory/config.json 2>/dev/null | cut -c1-40)" \
           '{agents: $agents}
            + (if $pr_url != "" then {pr_url: $pr_url} else {} end)

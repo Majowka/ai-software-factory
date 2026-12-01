@@ -138,7 +138,7 @@ for t, want in (("@ai size l", False), ("@ai go", False), ("@ai go ahead.", Fals
           run_started("issue-comment", t) == want and run_started("pr-conversation-comment", t) == want)
 f = flt("wake")
 check("wake: issue_comment created with the reserved prefix, the GUID condition kept, event type listed",
-      "== 'issue_comment' ? body.action == 'created' && body.comment.body.matches(" in f and "X-GitHub-Delivery" in f
+      "== 'issue_comment' ? body.action == 'created' && body.sender.type != 'Bot' && body.comment.body.matches(" in f and "X-GitHub-Delivery" in f
       and "issue_comment" in [e for ic in trig["wake"]["interceptors"] for p in ic.get("params", []) if p["name"] == "eventTypes" for e in p["value"]])
 
 # --- the size command itself
@@ -244,8 +244,11 @@ rm -f "$STATE"/perm-* "$STATE"/cmd-* "$STATE/cmd.scan-now" "$BACKOFF_FILE"; : > 
 # observe: nothing is written
 echo observe > "$MODE_DIR/commands"; CMD_SCAN_EVERY=1; cmd_ticks=0; : > "$w/gh.log"
 out="$(cmd_scan 2>&1)"
-! grep -q '^post\|^req' "$w/gh.log" && ! grep -q 'PATCH\|leases/task' "$w/k8s.log" && [ "$(echo "$out" | grep -c 'would handle')" = 6 ] \
-  && ok "commands observe: logs the 6 reserved comments of people, writes nothing (no GitHub write, no Lease)" || bad "observe: $out $(cat "$w/gh.log")"
+! grep '^post\|^req' "$w/gh.log" | grep -qv 'reactions {"content":"eyes"}' && ! grep -q 'PATCH\|leases/task' "$w/k8s.log" && [ "$(echo "$out" | grep -c 'would handle')" = 6 ] \
+  && [ "$(grep -c 'reactions {"content":"eyes"}' "$w/gh.log")" = 6 ] \
+  && ok "commands observe: logs the 6 reserved comments of people, only an eyes reaction on each (no comment, no label, no Lease)" || bad "observe: $out $(cat "$w/gh.log")"
+: > "$w/gh.log"; cmd_ticks=0; cmd_scan >/dev/null 2>&1
+[ "$(grep -c 'reactions' "$w/gh.log")" = 0 ] && ok "commands observe: the eyes reaction once per comment" || bad "observe repeats the reaction: $(cat "$w/gh.log")"
 
 echo enforce > "$MODE_DIR/commands"; : > "$w/gh.log"; : > "$w/k8s.log"; cmd_ticks=0; rm -f "$STATE"/cmd-etag-* "$STATE"/cmd-help-*
 out="$(cmd_scan 2>&1)"; echo "$out" | sed 's/^/     | /'
@@ -263,8 +266,8 @@ grep -q 'post repos/o/r/issues/comments/107/reactions {"content":"confused"}' "$
 grep -q 'issues/comments/10[45]/' "$w/gh.log" && bad "a Bot's comment or an ordinary instruction was handled" || ok "a Bot's comment and an ordinary instruction (@ai go through the logs) are left alone"
 [ "$(lease_ann o/r#30 size | jq -r .v)" = m ] && ! [ -f "$w/leases/$(task_lease_name o/r#12)" ] && ok "a size on a pull request goes to the task it belongs to (o/r#30)" || bad "PR mapping"
 grep -q 'issues/8/comments {"body":"<!-- ai-factory:cmd-reply 108 -->.*go' "$w/gh.log" && ok "go forms (handled by a later step) get the help reply too" || bad "go help: $(cat "$w/gh.log")"
-[ "$(grep -c 'list repos/o/r/issues/comments?since=' "$w/gh.log")" = 1 ] && grep -q 'sort=created' "$w/gh.log" && grep -q "etag=$" "$w/gh.log" \
-  && ok "scan: one GET per repository of FACTORY_REPOS (since, sort=created)" || bad "scan GETs: $(grep list "$w/gh.log")"
+[ "$(grep -c 'list repos/o/r/issues/comments?since=' "$w/gh.log")" = 1 ] && grep -q 'sort=updated' "$w/gh.log" && grep -q "etag=$" "$w/gh.log" \
+  && ok "scan: one GET per repository of FACTORY_REPOS (since, sort=updated)" || bad "scan GETs: $(grep list "$w/gh.log")"
 hb_since="$(jq -r '.metadata.annotations["ai-factory/cmd-scan-at"]' "$HB")"; hb_handled="$(jq -r '.metadata.annotations["ai-factory/cmd-handled"]' "$HB")"
 [ -n "$hb_since" ] && [ "$(echo "$hb_handled" | wc -w)" = 6 ] && ok "state: cmd-scan-at and 6 handled (comment id : updated_at : hash) in the heartbeat Lease annotations" || bad "heartbeat state: $hb_since $hb_handled"
 
@@ -285,6 +288,11 @@ cmd_scan > /dev/null 2>&1
 { com 101 kamil User '@ai  SIZE  S' "$E2" 5 "$(T 300)"; } | jq -s . > "$comments"; : > "$w/gh.log"; cmd_ticks=0
 cmd_scan > /dev/null 2>&1
 ! grep -q '^post\|^req' "$w/gh.log" && [ "$(lease_ann o/r#5 size | jq -r .at)" = "$E1" ] && ok "edit: the same text (case and spacing aside) with a new updated_at does nothing" || bad "touched edit: $(cat "$w/gh.log")"
+# A -> B -> A: only the last executed text counts, so going back to A is a new command (not "the same as once before")
+E3="$(T 40)"; E4="$(T 30)"
+{ com 101 kamil User '@ai size m' "$E3" 5 "$(T 300)"; } | jq -s . > "$comments"; cmd_ticks=0; cmd_scan > /dev/null 2>&1
+{ com 101 kamil User '@ai size s' "$E4" 5 "$(T 300)"; } | jq -s . > "$comments"; cmd_ticks=0; cmd_scan > /dev/null 2>&1
+[ "$(lease_ann o/r#5 size | jq -r '"\(.v) \(.at)"')" = "s $E4" ] && ok "edit: s -> m -> s runs the last edit again (only the last executed entry is compared)" || bad "A-B-A: $(lease_ann o/r#5 size)"
 # an older command does not overwrite a newer one
 { com 120 kamil User '@ai size m' "$(T 400)" 5; } | jq -s . > "$comments"; : > "$w/gh.log"; cmd_ticks=0
 out="$(cmd_scan 2>&1)"

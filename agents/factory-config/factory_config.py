@@ -536,7 +536,7 @@ def task_lease_name(key):
 def resolve_task_key(repo, number):
     """The task of an issue or pull request of REPO: an issue is its own task; a pull request belongs to the issue of its
     branch (issue-<nr>-...) or the first one its description closes, as reconcile.sh pr_task does (same repository, an
-    author that is a bot or has write access); anything else, an unreadable pull request included: the key of the number."""
+    author that is a bot or has write access by the permission API); anything else, an unreadable pull request included: the key of the number."""
     key = f"{repo}#{number}"
     try:
         obj = gh_json(f"repos/{repo}/issues/{number}")  # an issue number also answers for a pull request
@@ -552,8 +552,15 @@ def resolve_task_key(repo, number):
         if not m:
             return key
         user = pr.get("user") or {}
-        if user.get("type") != "Bot" and pr.get("author_association") not in ("OWNER", "MEMBER", "COLLABORATOR"):
-            return key
+        if user.get("type") != "Bot":
+            # A person names the task only with write access, read from the API like reconcile.sh pr_task does (author_association
+            # says nothing about the permission on the repository: a member of the organisation may only read it)
+            login = user.get("login") or ""
+            if not re.match(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}$", login):
+                return key
+            perm = gh_json(f"repos/{repo}/collaborators/{login}/permission")
+            if not isinstance(perm, dict) or perm.get("permission") not in ("admin", "write"):
+                return key
         return f"{repo}#{m.group(1)}"
     except (RuntimeError, ValueError, OSError):
         return key

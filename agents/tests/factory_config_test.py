@@ -439,10 +439,12 @@ class TaskState(unittest.TestCase):
         self.lease_names.append(name)
         return self.lease
 
-    def pr(self, number, ref="feature-x", body="", user="User", assoc="NONE", head_repo="Majowka/demo"):
+    def pr(self, number, ref="feature-x", body="", user="User", perm=None, head_repo="Majowka/demo", login="alice"):
         self.api[f"repos/Majowka/demo/issues/{number}"] = {"number": number, "pull_request": {}}
         self.api[f"repos/Majowka/demo/pulls/{number}"] = {"head": {"ref": ref, "repo": {"full_name": head_repo}}, "body": body,
-                                                          "user": {"type": user}, "author_association": assoc}
+                                                          "user": {"type": user, "login": login}}
+        if perm:
+            self.api[f"repos/Majowka/demo/collaborators/{login}/permission"] = {"permission": perm}
 
     def test_lease_name_is_the_one_of_task_lease_sh(self):
         script = os.path.join(os.path.dirname(__file__), "..", "reconcile", "task-lease.sh")
@@ -458,16 +460,23 @@ class TaskState(unittest.TestCase):
         self.assertEqual(fc.resolve_task_key("Majowka/demo", "7"), "Majowka/demo#7")
         self.pr(8, ref="issue-30-fix-it", user="Bot")
         self.assertEqual(fc.resolve_task_key("Majowka/demo", "8"), "Majowka/demo#30")
-        self.pr(9, body="Some change.\n\nCloses #31", assoc="COLLABORATOR")
+        self.pr(9, body="Some change.\n\nCloses #31", perm="write")
         self.assertEqual(fc.resolve_task_key("Majowka/demo", "9"), "Majowka/demo#31")
-        self.pr(10, body="resolves: #32", assoc="MEMBER")
+        self.pr(10, body="resolves: #32", perm="admin")
         self.assertEqual(fc.resolve_task_key("Majowka/demo", "10"), "Majowka/demo#32")
 
     def test_no_mapping_is_the_key_of_the_pull_request(self):
         self.pr(11, ref="feature-y", body="no reference")
         self.assertEqual(fc.resolve_task_key("Majowka/demo", "11"), "Majowka/demo#11")
-        self.pr(12, ref="issue-32-x", user="User", assoc="NONE")          # a stranger names no task
+        self.pr(12, ref="issue-32-x", user="User")          # a stranger names no task
         self.assertEqual(fc.resolve_task_key("Majowka/demo", "12"), "Majowka/demo#12")
+        self.pr(16, ref="issue-32-x", perm="read")          # a member of the organisation that can only read
+        self.assertEqual(fc.resolve_task_key("Majowka/demo", "16"), "Majowka/demo#16")
+        self.pr(17, ref="issue-32-x", perm="triage")
+        self.assertEqual(fc.resolve_task_key("Majowka/demo", "17"), "Majowka/demo#17")
+        self.pr(18, ref="issue-32-x", perm="write")
+        self.api["repos/Majowka/demo/collaborators/alice/permission"] = "HTTP 502"  # the permission cannot be read: fail closed
+        self.assertEqual(fc.resolve_task_key("Majowka/demo", "18"), "Majowka/demo#18")
         self.pr(13, ref="issue-32-x", user="Bot", head_repo="fork/demo")  # a fork
         self.assertEqual(fc.resolve_task_key("Majowka/demo", "13"), "Majowka/demo#13")
         self.pr(14, ref="issue-32-x", user="Bot")

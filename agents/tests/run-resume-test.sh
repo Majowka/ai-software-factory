@@ -121,7 +121,7 @@ ok "resume_plan: provider waits (Retry-After, quota reset)"
 
 # oom: no wait, the same counter as the transient classes, a re-plan (not a repeat) in the reason
 p="$(resume_plan oom 0 issue-agent)"
-[ "$(jq -c '[.class, .attempt, .max, .wait_s]' <<<"$p")" = '["oom",1,2,0]' ] || fail "oom first resume: $p"
+[ "$(jq -c '[.class, .attempt, .max, .wait_s]' <<<"$p")" = '["oom",1,1,0]' ] || fail "oom first resume: $p"
 d=$(( $(jq -r '.after | fromdateiso8601' <<<"$p") - $(date +%s) )); [ "$d" -le 1 ] || fail "oom after: $d s"
 p="$(resume_plan oom 1 pr-comment-agent)"; [ "$(jq -c '[.exhausted]' <<<"$p")" = '[true]' ] || fail "oom capped at one resume: $p"
 p="$(RUN_RESUME_OOM_MAX=2 resume_plan oom 1 pr-comment-agent)"; [ "$(jq -c '[.attempt, .wait_s]' <<<"$p")" = '[2,0]' ] || fail "oom second resume with RUN_RESUME_OOM_MAX=2: $p"

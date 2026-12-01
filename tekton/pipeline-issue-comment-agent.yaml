@@ -718,3 +718,6 @@ spec:
       workspaces:
         - name: work
           workspace: work
+      params:
+        - name: factory-config
+          value: $(tasks.load-factory-config.results.factory-config)
