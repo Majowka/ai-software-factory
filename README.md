@@ -358,8 +358,9 @@ default; only `AGENT_ISOLATED=0` turns it off): Claude Code runs with `--setting
 (no project settings or hooks, no `.mcp.json`, no project skills) and OpenCode with `OPENCODE_DISABLE_PROJECT_CONFIG=true`
 (no `opencode.json`, `.opencode`). The checkout may be a pull request branch written by anyone with write access, and the
 engines run with the factory's secrets. Skills and settings of the user level (`~/.claude`, `~/.config/opencode`, from the
-agent image and `fetch-skills`) are still read. `AGENTS.md` is read by the agent as a file; Claude Code's own loading of a
-project `CLAUDE.md` follows `--setting-sources`, so put instructions that matter in `AGENTS.md`.
+agent image and `fetch-skills`) are still read. `CLAUDE.md` and `AGENTS.md` of the repository root are not taken from the
+branch the agent works on: `agent-run.sh` puts their text from the default branch (`origin/HEAD` of the clone) in front of the
+task prompt, for both engines.
 
 ## 6. Tekton: pipelines, triggers and the listener
 

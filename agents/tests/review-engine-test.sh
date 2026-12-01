@@ -80,6 +80,28 @@ run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t AGEN
 grep -q -- "--setting-sources" "$w/claude-args" && fail "claude AGENT_ISOLATED=0 got the flags"
 ok "AGENT_ISOLATED=0 is the only opt-out"
 
+# --- CLAUDE.md and AGENTS.md come from the default branch, not from the pull request branch ---
+stub opencode 'echo "$*" >> "'$w'/opencode-args"; head -c 600 /dev/zero | tr "\0" x'
+remote="$w/remote.git"; git init -q --bare -b main "$remote"
+git clone -q "$remote" "$w/seed" 2>/dev/null
+( cd "$w/seed" && git config user.email t@t && git config user.name t && git checkout -q -b main \
+  && echo "RULES-FROM-DEFAULT" > CLAUDE.md && echo "AGENTS-FROM-DEFAULT" > AGENTS.md && git add -A && git commit -qm base && git push -q origin main \
+  && git checkout -q -b pr && echo "RULES-FROM-PR-BRANCH" > CLAUDE.md && echo "AGENTS-FROM-PR-BRANCH" > AGENTS.md && git add -A && git commit -qm pr && git push -q origin pr )
+git --git-dir="$remote" symbolic-ref HEAD refs/heads/main
+rm -rf "$w/repo"; git clone -q --branch pr "$remote" "$w/repo" 2>/dev/null
+: > "$w/claude-args"; : > "$w/opencode-args"
+run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
+for x in RULES-FROM-DEFAULT AGENTS-FROM-DEFAULT; do grep -q "$x" "$w/claude-args" || fail "claude prompt lacks $x"; done
+grep -q "FROM-PR-BRANCH" "$w/claude-args" && fail "claude prompt has text of the PR branch"
+run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1
+grep -q "RULES-FROM-DEFAULT" "$w/opencode-args" && ! grep -q "FROM-PR-BRANCH" "$w/opencode-args" || fail "opencode prompt: $(cat "$w/opencode-args")"
+: > "$w/claude-args"; run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t AGENT_ISOLATED=0
+grep -q "RULES-FROM" "$w/claude-args" && fail "AGENT_ISOLATED=0 must not inject (the engine reads the project itself)"
+rm -rf "$w/repo"; mkdir -p "$w/repo"; : > "$w/claude-args"
+run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
+grep -q "Instructions of the repository" "$w/claude-args" && fail "no repository: nothing must be injected"
+ok "CLAUDE.md and AGENTS.md are injected from the default branch (both engines); none from the PR branch, none without isolation or repository"
+
 # The strip step of prepare removes agent configuration at any depth, and nothing else
 python3 - "$repo_root/tekton/pipeline-pr-review-agent.yaml" > "$w/strip.sh" <<'PY'
 import sys, yaml

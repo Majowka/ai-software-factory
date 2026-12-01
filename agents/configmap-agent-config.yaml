@@ -293,6 +293,28 @@ data:
     # and the engines run with the factory's secrets. On by default for every task; only AGENT_ISOLATED=0 turns it off
     # (an empty or any other value keeps it on). $iso is "1" or empty, used as ${iso:+...}.
     case "${AGENT_ISOLATED-1}" in 0) iso="" ;; *) iso=1 ;; esac
+    # An isolated engine does not load CLAUDE.md natively, and the one in a pull request branch is not trusted. The agent gets
+    # CLAUDE.md and AGENTS.md of the repository root as of the default branch (origin/HEAD of the clone, i.e. reviewed and
+    # merged text), in front of the task prompt. No repository in the working directory (the review runs outside the
+    # checkout and strips these files on purpose): nothing is added.
+    if [ -n "$iso" ] && ref="$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)" && [ -n "$ref" ]; then
+      instr=""
+      for f in CLAUDE.md AGENTS.md; do
+        c="$(git show "${ref}:${f}" 2>/dev/null | head -c 60000)"
+        [ -n "$c" ] && instr="${instr}
+### ${f}
+
+${c}
+"
+      done
+      if [ -n "$instr" ]; then
+        prompt="Instructions of the repository (CLAUDE.md and AGENTS.md of the default branch ${ref}, not of the branch you work on). They describe the project; the task below and its pipeline rules win where they differ.
+${instr}
+---
+
+${prompt}"
+      fi
+    fi
     set -a; source /config/routing.env; set +a
     bug=""
     if [ -f /config/regression-test.sh ]; then source /config/regression-test.sh; is_bug && bug=1; fi
