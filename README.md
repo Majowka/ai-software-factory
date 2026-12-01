@@ -362,6 +362,10 @@ engines run with the factory's secrets. Skills and settings of the user level (`
 agent image and `fetch-skills`) are still read. `CLAUDE.md` and `AGENTS.md` of the repository root are not taken from the
 branch the agent works on: `agent-run.sh` puts their text from the default branch (`origin/HEAD` of the clone) in front of the
 task prompt, for both engines.
+The review task is the exception: it runs from `/workspace/review`, outside the clone, and its prepare step strips every
+instruction file and agent configuration from the checkout, so nothing is injected there. Instruction files in
+subdirectories of the checkout (`src/AGENTS.md`) are plain text that an engine may still load when the agent reads a file
+there; they cannot run code, but a pull request branch can steer the model through them, like through any file it reads.
 
 ## 6. Tekton: pipelines, triggers and the listener
 
