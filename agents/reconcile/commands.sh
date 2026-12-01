@@ -3,7 +3,7 @@
 # never a run: the EventListener leaves the reserved prefix (reserved-command.sh) out of the conversation filters, the filter
 # of trigger `wake` lets the comment through, and this file scans the comments and answers.
 #   scan    every CMD_SCAN_EVERY ticks, and at once after a `wake` delivery of such a comment (cmd_wake): one
-#           `GET repos/{r}/issues/comments?since=<cmd-scan-at>&sort=created` per repository of FACTORY_REPOS (ETag, at most
+#           `GET repos/{r}/issues/comments?since=<cmd-scan-at>&sort=updated` per repository of FACTORY_REPOS (ETag, at most
 #           CMD_MAX_PAGES pages, comments of Bots dropped on the client). Issue and pull request conversations both come.
 #   state   annotations of Lease reconcile-heartbeat (written by the reconciler only, a merge patch, only on a change):
 #           ai-factory/cmd-scan-at (the `since` of the next scan) and ai-factory/cmd-handled (the last CMD_HANDLED_MAX
@@ -72,7 +72,7 @@ cmd_state_write() {
 cmd_react() {
   local code
   code="$(gapi_post "repos/$1/issues/comments/$2/reactions" "$(jq -cn --arg c "$3" '{content: $c}')" "$STATE/out.json")"
-  case "$code" in 200|201) ;; *) echo "commands: reaction $3 on comment $2 failed (HTTP ${code})" >&2 ;; esac
+  case "$code" in 200|201) ;; *) echo "commands: reaction $3 on comment $2 failed (HTTP ${code})" >&2; return 1 ;; esac
 }
 
 # cmd_help_text KIND: the help reply ("size": malformed size command, "go": approval forms, handled later)
@@ -128,7 +128,7 @@ cmd_size() {
 
 # cmd_handle REC: one reserved comment. 0 = handled (or nothing to do), 2 = try again at the next scan.
 cmd_handle() {
-  local rec="$1" id upd at body login url x repo n key hash old task code v kind cm
+  local rec="$1" id upd at body login url x repo n key hash old last task code v kind cm
   cm="$(mode commands)"
   id="$(jq -r .id <<<"$rec")"; upd="$(jq -r .updated_at <<<"$rec")"; login="$(jq -r .login <<<"$rec")"
   body="$(jq -r .body <<<"$rec")"; url="$(jq -r .issue_url <<<"$rec")"
@@ -138,13 +138,22 @@ cmd_handle() {
   at="$upd"; key="${id}:$(date -d "$upd" +%s):"; hash="$(cmd_norm "$body")"
   [[ " $cmd_handled " == *" ${key}"* ]] && return 0
   # The same text edited (or only touched): the new updated_at is noted, nothing runs again
-  for old in $cmd_handled; do
-    if [ "${old%%:*}" = "$id" ] && [ "${old##*:}" = "$hash" ]; then
-      cmd_handled="$cmd_handled ${key}${hash}"; cmd_dirty=1; return 0
-    fi
-  done
+  # (only the last entry of this comment counts: A -> B -> A is a new command A, not "the same text as before")
+  last=""
+  for old in $cmd_handled; do [ "${old%%:*}" = "$id" ] && last="$old"; done
+  if [ -n "$last" ] && [ "${last##*:}" = "$hash" ]; then
+    cmd_handled="$cmd_handled ${key}${hash}"; cmd_dirty=1; return 0
+  fi
   task="$(awk -v k="${repo}#${n}" '$1 == k { print $2 }' "$TASK_OF_FILE" 2>/dev/null)"; task="${task:-${repo}#${n}}"
-  if [ "$cm" = observe ]; then echo "$(date -u +%FT%TZ) observe: commands: ${repo}#${n} comment ${id} by ${login} (${at}): would handle"; return 0; fi
+  if [ "$cm" = observe ]; then
+    echo "$(date -u +%FT%TZ) observe: commands: ${repo}#${n} comment ${id} by ${login} (${at}): would handle"
+    # A visible sign that the command was seen and not executed: an `eyes` reaction, once per comment (the observe scan
+    # starts from a fixed look-back every time, so the ids already marked are kept in a file of the pod)
+    if ! grep -qx "$id" "$STATE/cmd-observe-seen" 2>/dev/null; then
+      budget_take 1 && cmd_react "$repo" "$id" eyes && echo "$id" >> "$STATE/cmd-observe-seen"
+    fi
+    return 0
+  fi
   input_can_write "$login" "${task%#*}"; code=$?
   [ "$code" = 2 ] && return 2
   if [ "$code" != 0 ]; then
@@ -167,7 +176,7 @@ cmd_handle() {
 # author), cmd_cand (where the next scan may start), cmd_fail. 1 on GitHub's request to wait.
 cmd_scan_repo() {
   local repo="$1" url page=1 etagf etag code last
-  url="repos/${repo}/issues/comments?since=${cmd_since}&sort=created&direction=asc&per_page=100"
+  url="repos/${repo}/issues/comments?since=${cmd_since}&sort=updated&direction=asc&per_page=100"
   etagf="$STATE/cmd-etag-$(printf '%s %s' "$repo" "$cmd_since" | sha1sum | cut -c1-16)"
   while :; do
     etag=""; [ "$page" = 1 ] && etag="$(cat "$etagf" 2>/dev/null)"
@@ -184,8 +193,8 @@ cmd_scan_repo() {
       | {id, updated_at, created_at, login: .user.login, body, issue_url}' "$STATE/cmd.page.json" >> "$STATE/cmd.items.jsonl"
     if grep -qi '^link:.*rel="next"' "$STATE/cmd.page.headers"; then
       if [ "$page" -ge "$CMD_MAX_PAGES" ]; then
-        # Cut short: the next scan starts where this one stopped (sorted by creation, so nothing before it is missed)
-        last="$(jq -r '.[-1].created_at // ""' "$STATE/cmd.page.json")"
+        # Cut short: the next scan starts where this one stopped (sorted by update, as `since` filters by it, so nothing before it is missed)
+        last="$(jq -r '.[-1].updated_at // ""' "$STATE/cmd.page.json")"
         echo "commands: ${repo} has more than ${CMD_MAX_PAGES} pages of comments since ${cmd_since}, the rest at the next scan" >&2
         [ -z "$last" ] || [[ -n "$cmd_cand" && "$cmd_cand" < "$last" ]] || cmd_cand="$last"
         return 0
