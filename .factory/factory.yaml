@@ -5,7 +5,8 @@ verify:
   script: .factory/verify.sh     # the tests in agents/tests and a compile check of the Python code
   build_timeout_minutes: 20
 
-# Observe pilot of factory-overlay.sh (2026-12-01): the values match today's operator settings, so enforce changes nothing
+# Observe pilot of factory-overlay.sh (2026-12-01): blocking, fix_rounds, engines and split_size match today's operator
+# settings; in enforce only review.focus changes something (it is added to the review prompt)
 review:
   blocking: [blocker]            # S: union with AUTO_REVIEW_BLOCKING
   fix_rounds: 1                  # S: at most AUTO_REVIEW_FIX_ROUNDS
