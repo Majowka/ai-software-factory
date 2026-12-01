@@ -638,7 +638,7 @@ spec:
               fi
 
               # Dependencies of the repository, ready before the engine starts (test-env.sh: the verify script in mode prepare, fail-open)
-              TEST_ENV_BLOCK=""
+              TEST_ENV_BLOCK=""; TEST_ENV_START=$SECONDS
               if [ -f /config/test-env.sh ]; then
                 TEST_ENV_BLOCK="$(bash /config/test-env.sh 2>> /workspace/out/test-env.log)" || TEST_ENV_BLOCK=""
               fi
@@ -647,6 +647,8 @@ spec:
               fi
               echo "[test-env] $(printf '%s' "${TEST_ENV_BLOCK}" | head -n 1)"
               [ ! -s /workspace/out/test-env.log ] || sed 's/^/[test-env] /' /workspace/out/test-env.log
+              [ ! -s /workspace/out/prepare.tsv ] || sed 's/^/[test-env] prepare.tsv: /' /workspace/out/prepare.tsv
+              echo "[test-env] took $((SECONDS - TEST_ENV_START))s, prompt block: $(printf '%s' "${TEST_ENV_BLOCK}" | wc -c) bytes"
 
               bash /config/agent-run.sh "$TASK" 65m /workspace/agent.log "$PROMPT" || echo "Continuing"
 
