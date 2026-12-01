@@ -1868,6 +1868,9 @@ ${prompt}"
   # factory posts a separate comment `factory:advice` with an AI opinion for a person; auto-merge stays off), C (the rest).
   # In these repositories an approval also needs the gate's checks (class A, file modes, size, coverage, no secrets).
   # Elsewhere nothing changes.
+  # AUTO_MERGE_REPOS: the only repositories where the factory turns auto-merge on (explicit opt-in by the operator; the
+  # repository's own .factory/factory.yaml can only switch it off). Empty or absent = never: the pull request waits for a
+  # person, also when the independent review is clean. A repository without .factory/factory.yaml is not on the list by default.
   # REVIEW_AUTOMERGE_REPOS: repositories where the class gate must govern approval and auto-merge (gitops, ai-software-factory).
   # Invariant: such a repository (and every one in REVIEW_APPROVE_REPOS) must be in REVIEW_ADVICE_REPOS; when it is not, the
   # class is B (no approval, no auto-merge) and, with AUTO_REVIEW=0, auto-merge is not enabled either. Repositories outside both
@@ -1887,6 +1890,7 @@ ${prompt}"
     REVIEW_APPROVE_REPOS="Majowka/infrastructure"
     REVIEW_ADVICE_REPOS="Majowka/infrastructure"
     REVIEW_AUTOMERGE_REPOS="Majowka/gitops Majowka/ai-software-factory"
+    AUTO_MERGE_REPOS="Majowka/gitops Majowka/ai-software-factory"
     REVIEW_REQUIRED_CHECKS=""
     GH_APP_TOKEN_STRICT_REPOS="Majowka/gitops Majowka/ai-software-factory"
     AUTO_REVIEW=1
@@ -1945,7 +1949,7 @@ ${prompt}"
     set -euo pipefail
     w="${REVIEW_WORKDIR:-/workspace}"
     cfg="${REVIEW_CONFIG:-/config/review.env}"
-    REVIEW_AUTO_PUBLISH=0; REVIEW_APPROVE_REPOS=""; REVIEW_ADVICE_REPOS=""; REVIEW_AUTOMERGE_REPOS=""; REVIEW_REQUIRED_CHECKS=""; AUTO_REVIEW_BLOCKING="blocker"; AUTO_REVIEW_FIX_ROUNDS=1
+    REVIEW_AUTO_PUBLISH=0; REVIEW_APPROVE_REPOS=""; REVIEW_ADVICE_REPOS=""; REVIEW_AUTOMERGE_REPOS=""; AUTO_MERGE_REPOS=""; REVIEW_REQUIRED_CHECKS=""; AUTO_REVIEW_BLOCKING="blocker"; AUTO_REVIEW_FIX_ROUNDS=1
     APPROVE_GATE="${APPROVE_GATE:-/opt/factory/approve_gate.py}"
     # shellcheck disable=SC1090
     [ -f "$cfg" ] && . "$cfg"
@@ -2102,12 +2106,18 @@ ${prompt}"
         if grep -q '^factory configuration: ' <<<"$FACTORY_HOLD"; then GATE_NOTE=factory; else GATE_NOTE=repo; fi
         echo "Auto-merge stays off: ${FACTORY_HOLD//$'\n'/; }"
       fi
+      # Auto-merge is an explicit opt-in per repository (AUTO_MERGE_REPOS): a clean review alone never turns it on
+      if [ "$GATE" = merge ] && ! printf ' %s ' $AUTO_MERGE_REPOS | grep -qiF " ${REPO_FULL_NAME} "; then
+        GATE=hold; GATE_NOTE=optin
+        echo "Auto-merge stays off: ${REPO_FULL_NAME} is not in AUTO_MERGE_REPOS"
+      fi
       echo "Independent review: ${BLOCKING} blocking remark(s) (${AUTO_REVIEW_BLOCKING}), gate ${GATE}"
       # Auto-merge stays off and no fix round is left: the task waits for a person (label ai:needs-human, Powód)
       if [ "$GATE" = hold ]; then
         case "$GATE_NOTE" in
           protected) reason="ścieżki chronione" ;;
           factory) reason="konfiguracja fabryki" ;;
+          optin) reason="auto-merge nie jest włączony dla repo" ;;
           repo) reason="reguły repo (.factory/factory.yaml)" ;;
           gatefail) reason="bramka nie zdecydowała" ;;
           *) reason="bloker recenzji" ;;
@@ -2121,6 +2131,7 @@ ${prompt}"
         fix) printf '%s\n**Auto-merge:** off, %s blocking remark(s). The factory starts one automatic fix round on this pull request (round %s of %s); after it a person reviews and merges.\n\n' "$FIX_MARKER" "$BLOCKING" "$ROUND" "$AUTO_REVIEW_FIX_ROUNDS" ;;
         hold) if [ "$GATE_NOTE" = gatefail ]; then printf '**Auto-merge:** off: the approve-gate could not decide the class of this pull request, so a person decides.\n\n'
               elif [ "$GATE_NOTE" = protected ]; then printf '**Auto-merge:** off: the pull request changes protected paths (class B), so a person decides. See the separate AI opinion comment.\n\n'
+              elif [ "$GATE_NOTE" = optin ]; then printf '**Auto-merge:** off: auto-merge is not enabled for this repository (the operator opts repositories in), so the review found no blocker but a person merges.\n\n'
               elif [ "$GATE_NOTE" = factory ]; then printf '**Auto-merge:** off: the pull request changes the factory configuration (`.factory/`), which only a person merges.\n\n'
               elif [ "$GATE_NOTE" = repo ]; then printf '**Auto-merge:** off: the repository'"'"'s factory configuration (`.factory/factory.yaml`) keeps it off for this pull request (%s). A person decides.\n\n' "$(printf '%s' "$FACTORY_HOLD" | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
               elif [ "$STRUCTURED" != 1 ]; then printf '**Auto-merge:** off: the review left no valid list of remarks, so it cannot clear the merge. A person decides.\n\n'
@@ -2401,6 +2412,13 @@ ${prompt}"
       # shellcheck disable=SC1091
       [ -f "${AGENT_CONFIG_DIR:-/config}/review.env" ] && . "${AGENT_CONFIG_DIR:-/config}/review.env"
       number="${pr_url##*/}"
+      # Auto-merge is an explicit opt-in per repository (AUTO_MERGE_REPOS in review.env); absent = never
+      if ! printf ' %s ' ${AUTO_MERGE_REPOS:-} | grep -qiF " ${REPO_FULL_NAME} "; then
+        echo "auto-merge stays off: ${REPO_FULL_NAME} is not in AUTO_MERGE_REPOS; a person merges"
+        note="**Auto-merge is off:** it is not enabled for this repository. Comment \`@ai review\` for a review, then merge by hand."
+        [ -d "${REVIEW_GATE_OUT:-/workspace/out}" ] && printf '\n%s\n' "$note" >> "${REVIEW_GATE_OUT:-/workspace/out}/summary.md" 2>/dev/null || true
+        return 0
+      fi
       # Factory configuration (.factory/): never auto-merged, not even after a review; fail-closed on an unreadable file
       # list. In mode enforce also the repository's own rules (.factory/factory.yaml: auto_merge false, protected_paths).
       local fp_rc=0 fp_files

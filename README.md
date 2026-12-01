@@ -1099,6 +1099,10 @@ If the event cannot be sent, auto-merge stays off and the summary on the issue s
 goes back to auto-merge right after the pull request is opened. `agents/tests/review-gate-test.sh` covers the citation
 check, the decisions and the gate.
 
+Auto-merge is an explicit opt-in per repository: only repositories listed in `AUTO_MERGE_REPOS` (`review.env`) get it, whatever
+`AUTO_REVIEW` says and even after a clean review. Elsewhere (and when the variable is absent) the pull request waits for a person.
+`.factory/factory.yaml` can only switch auto-merge off, never on.
+
 **Factory configuration is merged by a person.** A pull request that changes `.factory/` (the per-repository
 configuration the factory reads from the default branch) never gets auto-merge, in every repository and whatever
 `AUTO_REVIEW` says (`factory-protected.sh`, file list from the GitHub API, fail-closed when it cannot be read):
