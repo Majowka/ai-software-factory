@@ -313,6 +313,10 @@ mirror_tick() {
     f="$STATE/mirror/$(printf '%s' "$task" | tr '/#' '__')"
     if [ "$(awk '{ print $1 }' "$f" 2>/dev/null)" != "$label" ]; then echo "$label $now" > "$f"; fi
     [ "$cur" -gt 0 ] || { [ "$(jq -r .mirror <<<"$line")" = "$label${reason:+ $reason}" ] || mirror_record "$task" "$label" "$reason" "$m"; continue; }
+    # A person's state (backlog / triage / queued) is not written while a webhook delivery waits for GitHub to list it: it may
+    # be a newer move of the same card, which input.sh has not taken yet (a second move seconds after the first)
+    case "$label" in ai:backlog|ai:triage|ai:queued)
+      if mirror_wakes_pending; then echo "$(date -u +%FT%TZ) mirror: ${task} -> ${label} waits: a webhook delivery is not listed by GitHub yet"; continue; fi ;; esac
     # Stop and close need no debounce (N7): ai:backlog is the person's own, ai:done follows a close
     case "$label" in ai:backlog|ai:done) ;; *) [ $(( now - $(awk '{ print $2 }' "$f") )) -ge "$MIRROR_DEBOUNCE" ] || continue ;; esac
     n=$((n + 1))
@@ -376,6 +380,28 @@ mirror_record() {
     --arg m "$2${3:+ $3}" >/dev/null 2>&1 || true
 }
 
+# mirror_wakes_pending: 0 while wake.sh keeps a delivery it could not look up yet (the file is rewritten every poll; one
+# older than WAKE_MAX_AGE is a dead poller's and counts for nothing)
+mirror_wakes_pending() {
+  local f="${WAKE_PENDING_FILE:-$STATE/wake.pending}"
+  [ -s "$f" ] && [ -n "$(find "$f" -mmin -"$(( ${WAKE_MAX_AGE:-600} / 60 ))" 2>/dev/null)" ]
+}
+
+# mirror_card_moved CARD TASK LABEL: 0 when the card now sits in a person's column (Backlog, Triage, W kolejce) other than
+# LABEL's, set within SYNC_HUMAN_HOLD seconds and later than the bot's last label write of the task: a person's move the
+# input step has not taken yet. The card is read again (1 on an error or otherwise).
+mirror_card_moved() {
+  local cur name at_s last
+  cur="$(sync_item_status "$1")" || return 1
+  name="${cur%%$'\t'*}"
+  case "$name" in Backlog|Triage|"W kolejce") ;; *) return 1 ;; esac
+  [ "$name" != "$(sync_status "$3")" ] || return 1
+  at_s="$(jq -rn --arg t "${cur#*$'\t'}" '$t | fromdateiso8601? // 0')"
+  [ $(( $(date +%s) - at_s )) -lt "${SYNC_HUMAN_HOLD:-900}" ] || return 1
+  last="$(awk -v k="$2" '$1 == k && $3 > t { t = $3 } END { print t + 0 }' "$MIRROR_ECHO_FILE" 2>/dev/null)"
+  [ "$at_s" -gt $(( ${last:-0} + 2 )) ]
+}
+
 # mirror_write TASK LABEL REASON TARGETS ISSUE_JSON: one transition = one GraphQL request (remove the other state labels
 # and add LABEL on every target). 0 when written or nothing was to do.
 mirror_write() {
@@ -400,6 +426,10 @@ mirror_write() {
   # The card on the project board in the same request (sync.sh): its column and Powód, or the issue put on the board
   if [ "$(mode sync)" = enforce ] && [ -n "${SYNC_PROJECT_ID:-}" ] && declare -F sync_mutations >/dev/null; then
     card="$(sync_item_of "$(jq -r '.[0].id' <<<"$targets")")"
+    # The card moved by a person after the state this write is from (input.sh has not taken the move yet): not overwritten
+    if [ -n "$card" ] && mirror_card_moved "$card" "$task" "$label"; then
+      echo "$(date -u +%FT%TZ) mirror: card of ${task} moved by a person meanwhile, ${label} not written"; return 0
+    fi
     if [ -n "$card" ]; then mutations="$(printf '%s\n%s' "$mutations" "$(sync_mutations s0 "$card" "$label" "$reason")")"
     # An issue of an author the factory refused (N8) is not put on the board
     elif [ "$reason" = "autor bez uprawnień" ]; then :
