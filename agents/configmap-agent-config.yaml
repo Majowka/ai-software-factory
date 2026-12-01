@@ -441,6 +441,40 @@ data:
         | jq -r '.[0] | [.i, .o, .r, .cr, .cw, .usd] | map(tostring) | join(" ")' 2>/dev/null)" || return 0
       [ -n "$row" ] && usage_add $row
     }
+    # Tool calls of every engine call of this task (one JSON line each: tool, st status, ms, a = the arguments that matter:
+    # f file, o offset, l limit, c command (200 characters), p pattern). They answer "how did the agent spend its turns"
+    # (reads of the same file, bash instead of lsp) and are summed by tool_summary into `tools` of the task's line in
+    # agent-tasks.jsonl (run log). OpenCode: the `part` table of its session database; Claude Code: the session
+    # transcript it writes under $HOME/.claude/projects. Never fails the task (fail-open).
+    tools_file="$(mktemp)"
+    tool_args='def sm: (if type == "string" then (fromjson? // {}) else (. // {}) end) as $x
+      | ({f: ($x.filePath // $x.file_path // $x.path), o: $x.offset, l: $x.limit, c: ($x.command | if . == null then null else tostring | gsub("(gh[pousr]_|github_pat_|sk-|[Bb]earer )[A-Za-z0-9_.=-]{8,}"; "[redacted]") | .[0:200] end),
+          p: ($x.pattern | if . == null then null else tostring | .[0:100] end)} | with_entries(select(.value != null)));'
+    tool_calls_opencode() { # <ms>
+      local db="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db"
+      [ -f "$db" ] || return 0
+      opencode db "select json_extract(data,'\$.tool') as tool, json_extract(data,'\$.state.status') as st, json_extract(data,'\$.state.input') as input,
+        (json_extract(data,'\$.state.time.end') - json_extract(data,'\$.state.time.start')) as ms,
+        length(json_extract(data,'\$.state.output')) as ob
+        from part where json_extract(data,'\$.type') = 'tool' and time_created >= ${1} order by time_created" --format json 2>/dev/null \
+        | jq -c "${tool_args}"' .[]? | select(type == "object" and (.tool | type) == "string") | {tool, st, ms, ob, a: (.input | sm)}' >> "$tools_file" 2>/dev/null || true
+    }
+    tool_calls_claude() { # <marker file older than the run>
+      local f
+      while IFS= read -r f; do
+        jq -c "${tool_args}"' select(.type == "assistant") | .message.content? | arrays | .[] | select(.type == "tool_use")
+          | {tool: (.name | ascii_downcase), a: (.input | sm)}' "$f" >> "$tools_file" 2>/dev/null || true
+      done < <(find "$HOME/.claude/projects" -name '*.jsonl' -newer "$1" 2>/dev/null)
+    }
+    # tool_summary: {n, by: {tool: count}, out_chars: {tool: characters of the results kept in the context (OpenCode only)}, bash_reads (bash calls that print file parts: sed -n, cat, head, tail), reads: [{f, n}] (files read more than once, at most 3, the last 50 characters of the path: the summary shares 4 KB with the rest of the run's results)} of tools_file, or null
+    tool_summary() {
+      [ -s "$tools_file" ] || { echo null; return; }
+      jq -cs '{n: length, by: (group_by(.tool) | map({(.[0].tool): length}) | add),
+        out_chars: ([.[] | select(.ob != null)] | group_by(.tool) | map({(.[0].tool): (map(.ob) | add)}) | add),
+        bash_reads: ([.[] | select(.tool == "bash" and ((.a.c // "") | test("(^|[;&| ])(sed -n|cat|head|tail|nl) "))) ] | length),
+        reads: ([.[] | select(.tool == "read") | .a.f | select(. != null)] | group_by(.) | map({f: (.[0] | .[-50:]), n: length}) | map(select(.n > 1)) | sort_by(-.n) | .[0:3])}' \
+        "$tools_file" 2>/dev/null || echo null
+    }
     # Used-up quota of the provider: waiting a few minutes does not help, only its reset (or another engine)
     quota_re='usage limit reached|turn on extra usage|upgrade to go plus|insufficient (balance|credits?)|quota (exceeded|exhausted)|GoUsageLimitError'
     # reset_seconds <text>: seconds until the reset named in a quota message ("resets in 3d 15h", "reset in 2 days
@@ -579,6 +613,7 @@ data:
       done
       llm_slot_release
       usage_opencode "$oc_start_ms"
+      tool_calls_opencode "$oc_start_ms"
       used="opencode${model:+ ${model}}"; ran+=("$used")
       # Used-up usage limit: no task calls OpenCode until the reset; when the reset is unknown, one task tries again
       # after LLM_QUOTA_PROBE_SECONDS (an hour)
@@ -633,7 +668,7 @@ data:
       if out_of_time; then llm_slot_release; return; fi
       echo "=== ${task}: claude ${model}${bug:+ (bug)}${1:+ $1} ===" | tee -a "$log"
       run_note activity "" "engine-${t_note}" "claude ${model}${1:+ $1}" "calls-${t_note}" "$calls"
-      out="$(mktemp)"; raw="$(mktemp)"; err="$(mktemp)"
+      out="$(mktemp)"; raw="$(mktemp)"; err="$(mktemp)"; cl_mark="$(mktemp)"
       engine_cleanup
       stall_guard_start
       # JSON result (answer, usage, cost); the answer goes to the log and $out as the text format did. No result
@@ -660,6 +695,7 @@ data:
       if jq -e 'type == "object" and .type == "result"' "$raw" >/dev/null 2>&1; then cp "$err" "$raw.usage"; else cat "$raw" "$err" > "$raw.usage"; fi
       claude_usage "$raw.usage"
       rm -f "$raw" "$err" "$raw.usage"
+      tool_calls_claude "$cl_mark"; rm -f "$cl_mark"
       classify_failure "$out"
       llm_slot_release
       used="claude ${model}"; ran+=("$used")
@@ -722,9 +758,11 @@ data:
       jq -cn --arg task "$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')" --arg engine "$engine" --arg bug "$bug" \
         --arg fb "$fallback" --argjson rc "${rc:-0}" --argjson s "$(( $(date +%s) - t0 ))" --arg tr "$transient" --argjson ra "${retry_after:-0}" \
         --argjson tok "${tok:-null}" \
+        --argjson tools "$(tool_summary)" \
         --args '{task: $task, engine: $engine, ran: $ARGS.positional, rc: $rc, s: $s}
           + (if $fb != "" then {fallback: $fb} else {} end) + (if $bug != "" then {bug: true} else {} end)
           + (if $tok != null and $tok.t > 0 then {tok: ($tok | del(.usd)), usd: ($tok.usd * 10000 | round / 10000)} else {} end)
+          + (if $tools != null then {tools: $tools} else {} end)
           + (if $tr != "" then {transient: $tr} else {} end) + (if $ra > 0 then {retry_after_s: $ra} else {} end)' \
         "${ran[@]}" >> /workspace/out/agent-tasks.jsonl 2>/dev/null || true
     fi
@@ -1131,6 +1169,7 @@ data:
     {
       "$schema": "https://opencode.ai/config.json",
       "model": "opencode-go/deepseek-v4.1-flash",
+      "lsp": true,
       "permission": {
         "edit": "allow",
         "skill": "allow",

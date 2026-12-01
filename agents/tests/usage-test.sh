@@ -128,4 +128,54 @@ echo '{"metadata":{"name":"r","uid":"u","creationTimestamp":"2026-11-28T20:00:00
 jq -n '{items: [{metadata: {labels: {"tekton.dev/pipelineTask": "record-run"}}, status: {results: [{name: "summary", value: ({agents: [], tokens: {i: 1, o: 2, r: 0, cr: 3, cw: 0, t: 6, usd: 0.1}} | tojson)}]}}]}' > "$w/taskruns.json"
 [ "$(run_log_entry "$w/run.json" "$w/taskruns.json" | jq -c .tokens.t)" = 6 ] || fail "entry tokens"
 ok "run log entry has tokens"
+
+# --- tool calls of the task (tool_calls_opencode / tool_calls_claude -> `tools` of the line in agent-tasks.jsonl) -------
+mkdir -p "$w/home/.local/share/opencode" "$w/home/.claude/projects/p"
+: > "$w/home/.local/share/opencode/opencode.db"
+printf 'AGENT_ENGINE_DEFAULT=opencode\nAGENT_ENGINE_PLAN=claude\nLLM_RATE_RETRIES=0\n' > "$w/config/routing.env"
+cat > "$w/bin/opencode" <<'STUB'
+#!/usr/bin/env bash
+if [ "$1" = db ]; then
+  if [[ "$2" == *"from part"* ]]; then
+    echo '[{"tool":"read","st":"completed","input":"{\"filePath\":\"/w/admin/client.go\",\"offset\":10,\"limit\":50}","ms":12,"ob":1000},
+      {"tool":"read","st":"completed","input":{"filePath":"/w/admin/client.go","offset":900},"ms":9},
+      {"tool":"bash","st":"completed","input":{"command":"sed -n 1,20p admin/config.go"},"ms":30,"ob":300},{"tool":"lsp","st":"completed","input":{},"ms":5},{"tool":null}]'
+  else echo '[{"i":1,"o":1,"r":0,"cr":0,"cw":0,"usd":0}]'; fi
+  exit 0
+fi
+echo "opencode did the work"; head -c 600 /dev/zero | tr '\0' x
+STUB
+chmod +x "$w/bin/opencode"
+l="$(run implement)"
+[ "$(jq -c '.tools.n' <<<"$l")" = 4 ] || fail "tool count: $l"
+[ "$(jq -c '.tools.by' <<<"$l")" = '{"bash":1,"lsp":1,"read":2}' ] || fail "tools by kind: $l"
+[ "$(jq -c '.tools.reads' <<<"$l")" = '[{"f":"/w/admin/client.go","n":2}]' ] || fail "files read twice: $l"
+[ "$(jq -c '.tools.out_chars' <<<"$l")" = '{"bash":300,"read":1000}' ] || fail "result sizes: $l"
+[ "$(jq -c '.tools.bash_reads' <<<"$l")" = 1 ] || fail "sed -n in bash not counted: $l"
+ok "opencode: tool calls from the session database, reads of the same file counted"
+# Claude Code: tool_use blocks of the session transcript written during the run
+cat > "$w/bin/claude" <<STUB
+#!/usr/bin/env bash
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"x"},{"type":"tool_use","name":"Read","input":{"file_path":"/w/a.py"}},{"type":"tool_use","name":"Read","input":{"file_path":"/w/a.py"}},{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}' > "$w/home/.claude/projects/p/s.jsonl"
+echo '{"type":"result","subtype":"success","is_error":false,"result":"the plan","usage":{"input_tokens":1,"output_tokens":1}}'
+STUB
+chmod +x "$w/bin/claude"
+l="$(run plan)"
+[ "$(jq -c '.tools.by' <<<"$l")" = '{"bash":1,"read":2}' ] || fail "claude tools: $l"
+[ "$(jq -c '.tools.reads[0]' <<<"$l")" = '{"f":"/w/a.py","n":2}' ] || fail "claude reads: $l"
+ok "claude: tool calls from the session transcript"
+rm -f "$w/home/.local/share/opencode/opencode.db"
+l="$(run implement)"
+[ "$(jq -c 'has("tools")' <<<"$l")" = false ] || fail "tools without a database: $l"
+ok "no tool calls known: the line has no tools"
+# a token in a bash command never reaches the run log
+printf '#!/usr/bin/env bash\nif [ "$1" = db ]; then if [[ "$2" == *"from part"* ]]; then echo '"'"'[{"tool":"bash","st":"completed","input":{"command":"curl -H \\"Authorization: Bearer abcdefgh12345678\\" https://x"},"ms":1}]'"'"'; else echo "[]"; fi; exit 0; fi\necho ok; head -c 600 /dev/zero | tr "\\0" x\n' > "$w/bin/opencode"
+: > "$w/home/.local/share/opencode/opencode.db"
+l="$(run implement)"
+grep -q abcdefgh12345678 <<<"$l" && fail "token in the run log line: $l"
+[ "$(jq -c '.tools.bash_reads' <<<"$l")" = 0 ] || fail "curl counted as a file read: $l"
+ok "tokens in bash commands are redacted"
+# OpenCode starts no language server unless `lsp` is true (opencode.ai/docs/lsp: "If `lsp` is omitted, all LSP servers are disabled")
+key opencode.json | jq -e '.lsp == true and .permission.lsp == "allow"' >/dev/null || fail "opencode.json: lsp is not enabled"
+ok "opencode.json enables the language servers"
 echo "usage test passed"
