@@ -1673,6 +1673,9 @@ data:
   # "<owner/repo>:<section> ..." switches off single sections (migration of mesh-manager: "Majowka/mesh-manager:verify").
   # FACTORY_ALLOWED_MODELS_<ENGINE>[_<TASK>]: models a repository may choose (Opus only for the plan).
   # FACTORY_AUTO_RUN_REPOS: repositories (or *) whose file may turn on runs for every new issue (issues.auto_run_new).
+  # DIFF_GATE: off|observe|enforce, the diff gate of publish (factory_gate_reasons). Only observe works (it logs "would hold" and
+  # the reasons to the run log); enforce acts like observe until D2. DIFF_GATE_REPOS: repositories (or *) it runs for, same
+  # format as FACTORY_AUTO_RUN_REPOS (empty = none; default * = collect data in observe). DIFF_GATE_MAX_FILES: more files than this is reason "count".
   factory-config.env: |
     FACTORY_CONFIG_MODE=observe
     FACTORY_CONFIG_IGNORE_REPOS=""
@@ -1686,6 +1689,9 @@ data:
     FACTORY_MAX_CLAUDE_SECONDS=7200
     FACTORY_VERIFY_SERVICES="postgres"
     FACTORY_AUTO_RUN_REPOS=""
+    DIFF_GATE=observe
+    DIFF_GATE_REPOS="*"
+    DIFF_GATE_MAX_FILES=50
     FACTORY_ALLOWED_MODELS_CLAUDE="sonnet haiku"
     FACTORY_ALLOWED_MODELS_CLAUDE_PLAN="opus sonnet haiku"
     FACTORY_ALLOWED_MODELS_OPENCODE="opencode-go/deepseek-v4.1-flash"
@@ -2244,6 +2250,58 @@ data:
         *) echo "the repository's factory configuration could not be checked"; return 0 ;;
       esac
     }
+    # factory_gate_reasons <owner/repo> <base ref>: why a change would be held for a person (diff gate, D1: observe only,
+    # nothing calls it for a decision). The changed paths come on stdin, one per line (both sides of a rename). Prints
+    # the reasons, one of factory, protected, classB, count per line, nothing when there is none; always exit 0.
+    #   factory    a path under .factory/ (case-insensitive)
+    #   protected  a path under protected_paths of the repository's factory.yaml (bundle checked by digest, any mode)
+    #   classB     class B of approve_gate.py (same B_PREFIXES, allowlist .github/factory-allowlist of <base ref>)
+    #   count      more than DIFF_GATE_MAX_FILES paths (factory-config.env, default 50)
+    # It runs beside factory_hold and does not replace it: factory_hold keeps its exit codes and messages.
+    factory_gate_reasons() {
+      local repo="$1" base="$2" cfg="${AGENT_CONFIG_DIR:-/config}" names n max cls
+      names="$(grep -v '^$' | sort -u || true)"
+      [ -n "$names" ] || return 0
+      if printf '%s\n' "$names" | grep -qiE '^\.factory(/|$)'; then echo factory; fi
+      if [ -n "${FACTORY_CONFIG:-}" ] && printf '%s\n' "$names" | python3 "${FACTORY_CONFIG_PY:-/opt/factory/factory_config.py}" hold "${FACTORY_BUNDLE_DIR:-/workspace/factory}" \
+          --expect "$FACTORY_CONFIG" --any-mode --operator "$cfg/factory-config.env" --operator "$cfg/review.env" --operator "$cfg/routing.env" 2>/dev/null \
+          | grep -q '^protected path '; then
+        echo protected
+      fi
+      if [ -f "${APPROVE_GATE_PY:-/opt/factory/approve_gate.py}" ]; then
+        cls="$(printf '%s\n' "$names" | python3 "${APPROVE_GATE_PY:-/opt/factory/approve_gate.py}" paths --repo "$repo" --base-ref "$base" 2>/dev/null | jq -r '.class // empty' 2>/dev/null || true)"
+        [ "$cls" != B ] || echo classB
+      fi
+      n="$(printf '%s\n' "$names" | grep -c '')"
+      max="$(sed -n 's/^[[:space:]]*DIFF_GATE_MAX_FILES=["'"'"']\{0,1\}\([0-9]\{1,6\}\).*/\1/p' "$cfg/factory-config.env" 2>/dev/null | tail -n 1)"
+      if [ "$n" -gt "${max:-50}" ]; then echo count; fi
+      return 0
+    }
+    # factory_diff_gate <owner/repo> <base ref> [diff ref]: the diff gate of publish, before git commit and git push, on the
+    # staged change of the working directory: git diff --cached --name-only --no-renames [diff ref], without **/target/**.
+    # Diff ref: where the change is measured from (issue agents: the base branch; pr-comment-agent: the head of the pull
+    # request before the run, so only what this run adds counts); not resolvable = HEAD. Mode from DIFF_GATE (off|observe|
+    # enforce, default observe) in factory-config.env, only for repositories of DIFF_GATE_REPOS (* or a list, like
+    # FACTORY_AUTO_RUN_REPOS; empty = none). D1 has no enforce: enforce acts like observe and says so. Writes
+    # ${DIFF_GATE_OUT:-/workspace/out}/diff-gate.json {mode, reasons, files} for record-run (closed values only) and never
+    # fails or changes anything else.
+    factory_diff_gate() {
+      local repo="$1" base="$2" ref="${3:-}" cfg="${AGENT_CONFIG_DIR:-/config}" out="${DIFF_GATE_OUT:-/workspace/out}" mode repos names reasons n
+      mode="$(sed -n 's/^[[:space:]]*DIFF_GATE=["'"'"']\{0,1\}\([A-Za-z]*\).*/\1/p' "$cfg/factory-config.env" 2>/dev/null | tail -n 1)"
+      case "${mode:-observe}" in off|observe|enforce) mode="${mode:-observe}" ;; *) mode=off ;; esac
+      [ "$mode" != off ] || return 0
+      repos="$(sed -n 's/^[[:space:]]*DIFF_GATE_REPOS=["'"'"']\{0,1\}\([^"'"'"']*\).*/\1/p' "$cfg/factory-config.env" 2>/dev/null | tail -n 1 | tr ',' ' ')"
+      printf ' %s ' "$repos" | tr 'A-Z' 'a-z' | grep -qE " (\*|$(printf '%s' "$repo" | tr 'A-Z' 'a-z' | sed 's/[][\.*^$/]/\\&/g')) " || return 0
+      [ -z "$ref" ] || git rev-parse -q --verify "${ref}^{commit}" >/dev/null 2>&1 || ref=""
+      names="$(git diff --cached --name-only --no-renames ${ref:+"$ref"} -- . ':(exclude)**/target/**' 2>/dev/null)" || { echo "diff gate: the staged change could not be read"; return 0; }
+      n="$(printf '%s\n' "$names" | grep -c . || true)"
+      reasons="$(printf '%s\n' "$names" | factory_gate_reasons "$repo" "$base" | jq -Rn '[inputs | select(IN("factory","protected","classB","count"))]')"
+      [ "$mode" != enforce ] || echo "diff gate: enforce is not implemented yet (waits for D2), treated as observe"
+      if [ "$reasons" = '[]' ]; then echo "diff gate (observe): no reason to hold ($n files)"
+      else echo "diff gate (observe): would hold: $(jq -r 'join(", ")' <<<"$reasons") ($n files)"; fi
+      jq -cn --arg m "$mode" --argjson r "$reasons" --argjson n "${n:-0}" '{mode: $m, reasons: $r, files: $n}' > "$out/diff-gate.json" 2>/dev/null || true
+      return 0
+    }
     # factory_auto_merge_off <owner/repo> <pr number>: turns auto-merge off and checks with GitHub that it is off.
     # 0 = off, 1 = still on or unknown (the caller must not let a .factory/ change go on and must say so).
     factory_auto_merge_off() {
@@ -2498,7 +2556,7 @@ data:
     # Fields: v, finished, run, uid, pipeline, repo, kind (issue|pr), number, mode, author, created, started, queued_s
     # (waiting for the dispatcher), duration_s, result (succeeded|skipped|failed|timeout|cancelled|unauthorized), reason,
     # tasks {name: {r: reason, s: seconds}}, agents [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], claude {tasks, s},
-    # tokens {i input, o output, r reasoning, cr cache read, cw cache write, t total, usd cost the engines report}, fallbacks, pr_url, pushed, verify_failed, fail {cls (timeout|eviction|ci|review-blocker|budget|conflict|hold|verify|limit|other), gate (first red gate of the last verify attempt, [a-z0-9._-]{1,40})}, image (12 hex of the first step image digest), origin (where the run came from, e.g. standing:flaky: label ai-factory/origin or param origin of the PipelineRun, [a-z0-9:._-]{1,40}; absent = a person or a webhook), observe (mode observe: the verdict of the review that was only logged), factory_config (<status>@<12 hex of the default branch> of .factory/factory.yaml, from record-run), truncated. Empty fields are left out.
+    # tokens {i input, o output, r reasoning, cr cache read, cw cache write, t total, usd cost the engines report}, fallbacks, pr_url, pushed, verify_failed, fail {cls (timeout|eviction|ci|review-blocker|budget|conflict|hold|verify|limit|other), gate (first red gate of the last verify attempt, [a-z0-9._-]{1,40})}, image (12 hex of the first step image digest), origin (where the run came from, e.g. standing:flaky: label ai-factory/origin or param origin of the PipelineRun, [a-z0-9:._-]{1,40}; absent = a person or a webhook), observe (mode observe: the verdict of the review that was only logged), factory_config (<status>@<12 hex of the default branch> of .factory/factory.yaml, from record-run), diff_gate ({mode: off|observe|enforce, reasons: [factory|protected|classB|count], files: N}, from record-run; closed values only, v stays 1: readers N and N-1 ignore a missing or unknown field), truncated. Empty fields are left out.
     run_log_entry() {
       jq -c --slurpfile tr "$2" '
         def secs(a; b): if a != null and b != null then ((b | fromdateiso8601) - (a | fromdateiso8601)) else null end;
@@ -2532,6 +2590,10 @@ data:
             | select(test("sha256:[0-9a-f]{12}")) | capture("sha256:(?<d>[0-9a-f]{12})").d] | first) as $image
         | ((.metadata.labels["ai-factory/origin"] // $p.origin // "") | if test("^[a-z0-9][a-z0-9:._-]{0,39}$") then . else "" end) as $origin
         | (($sum.factory_config // "") | if test("^[a-z]{1,12}@[0-9a-f]{0,12}$") then . else null end) as $fc
+        | ($sum.diff_gate | if type == "object" and (.mode | IN("off", "observe", "enforce"))
+            then {mode, reasons: ([.reasons[]? | select(IN("factory", "protected", "classB", "count"))] | unique),
+                  files: (.files | if type == "number" and . >= 0 then floor else 0 end)}
+            else null end) as $dg
         | {
             v: 1,
             finished: .status.completionTime,
@@ -2570,6 +2632,7 @@ data:
             origin: (if $origin == "" then null else $origin end),
             observe: $observe,
             factory_config: $fc,
+            diff_gate: $dg,
             truncated: $sum.truncated
           }
         | with_entries(select(.value != null))' "$1"

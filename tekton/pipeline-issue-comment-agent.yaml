@@ -642,6 +642,8 @@ spec:
                 pr_body "$ISSUE_NUMBER" > /workspace/out/pr-body.md || printf '%s #%s\n' "$PR_KEYWORD" "$ISSUE_NUMBER" > /workspace/out/pr-body.md
 
                 git add -A -- . ':(exclude)**/target/**'
+                # Diff gate, observe only (D1): what the staged change would hold for a person; logs and writes out/diff-gate.json, never stops the publish
+                ( source /config/factory-protected.sh && factory_diff_gate "$REPO_FULL_NAME" "$BASE_BRANCH" "origin/${BASE_BRANCH}" ) || true
                 git commit -m "$PR_TITLE" -m "Refs #${ISSUE_NUMBER}"
                 git push origin "$BRANCH"
 

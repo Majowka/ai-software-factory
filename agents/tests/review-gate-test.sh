@@ -376,6 +376,98 @@ check "gate, repository protected path: no review request, no auto-merge, summar
 unset FACTORY_CONFIG FACTORY_CONFIG_PY FACTORY_BUNDLE_DIR
 rm -f "$AGENT_CONFIG_DIR/factory-config.env"
 
+# --- diff gate (D1, observe): factory_gate_reasons and factory_diff_gate; factory_hold stays as it is ---
+export FACTORY_CONFIG_PY="$repo_root/agents/factory-config/factory_config.py" FACTORY_BUNDLE_DIR="$tmp/bundle-dg" APPROVE_GATE_PY="$repo_root/agents/approve-gate/approve_gate.py"
+dgbundle() { python3 - "$repo_root/agents/factory-config" "$FACTORY_BUNDLE_DIR" "$1" <<'PY2'
+import json, sys; sys.path.insert(0, sys.argv[1]); import factory_config as fc
+meta = {"schema": 1, "repo": "Majowka/demo", "sha": "a" * 40, "status": "ok", "errors": [], "warnings": [], "config": json.loads(sys.argv[3])}
+print("%s:%s:ok" % ("a" * 40, fc.write_bundle(sys.argv[2], meta, None, [])))
+PY2
+}
+new_fix dg
+printf 'FACTORY_CONFIG_MODE=observe\nDIFF_GATE=observe\nDIFF_GATE_REPOS="Majowka/demo"\n' > "$AGENT_CONFIG_DIR/factory-config.env"
+echo 'docs/archive/**' > "$FIX/GET_repos_Majowka_demo_contents_.github_factory-allowlist.json"
+gr() { printf '%s\n' "$@" | ( source "$AGENT_CONFIG_DIR/factory-protected.sh"; factory_gate_reasons Majowka/demo master ) | tr '\n' ' '; }
+unset FACTORY_CONFIG
+check "gate reasons: ordinary paths -> none" '[ "$(gr src/a.py docs/readme.txt)" = "" ]'
+check "gate reasons: no paths -> none" '[ "$(gr)" = "" ]'
+check "gate reasons: .factory/ -> factory (and classB, it is in B_PREFIXES)" '[ "$(gr .factory/factory.yaml src/a.py)" = "factory classB " ]'
+check "gate reasons: .FACTORY/ in any case -> factory" '[ "$(gr .Factory/x)" = "factory classB " ]'
+check "gate reasons: class B path -> classB" '[ "$(gr src/a.py scripts/x.sh)" = "classB " ]'
+check "gate reasons: tekton/ and agents/ -> classB" '[ "$(gr tekton/pipeline.yaml)" = "classB " ] && [ "$(gr agents/x.py)" = "classB " ]'
+check "gate reasons: root *.md and CLAUDE.md -> classB (the same code as approve-gate)" '[ "$(gr README.md)" = "classB " ] && [ "$(gr src/CLAUDE.md)" = "classB " ]'
+check "gate reasons: allowlist of the base branch, path on it -> none" '[ "$(gr docs/archive/a.md)" = "" ]'
+check "gate reasons: a rename between B and allowlist counts both sides -> classB" '[ "$(gr docs/archive/new.md agents/old.py)" = "classB " ]'
+check "gate reasons: repeated paths are one file" '[ "$(gr src/a.py src/a.py src/a.py)" = "" ]'
+apy="$APPROVE_GATE_PY"; export APPROVE_GATE_PY="$tmp/missing.py"
+check "gate reasons: approve_gate.py absent from the image -> no classB, no failure" '[ "$(gr scripts/x.sh)" = "" ]'
+export APPROVE_GATE_PY="$apy"
+files50="$(seq -f 'src/f%g.py' 1 50)"; files51="$(seq -f 'src/f%g.py' 1 51)"
+check "gate reasons: 50 files (the default limit) -> none" '[ "$(gr $files50)" = "" ]'
+check "gate reasons: 51 files -> count" '[ "$(gr $files51)" = "count " ]'
+printf 'DIFF_GATE_MAX_FILES=3\n' >> "$AGENT_CONFIG_DIR/factory-config.env"
+check "gate reasons: DIFF_GATE_MAX_FILES=3, 4 files -> count, 3 files -> none" '[ "$(gr a b c d)" = "count " ] && [ "$(gr a b c)" = "" ]'
+check "gate reasons: several reasons keep a fixed order" '[ "$(gr .factory/x scripts/a b c)" = "factory classB count " ]'
+printf 'DIFF_GATE=observe\nDIFF_GATE_REPOS="Majowka/demo"\n' > "$AGENT_CONFIG_DIR/factory-config.env"
+export FACTORY_CONFIG="$(dgbundle '{"protected_paths": ["docs/"]}')"
+check "gate reasons: protected_paths of factory.yaml -> protected (also in mode observe)" '[ "$(gr docs/x.md)" = "protected " ]'
+check "gate reasons: path outside protected_paths -> none" '[ "$(gr src/a.py)" = "" ]'
+export FACTORY_CONFIG="$(dgbundle '{"auto_merge": false}')"
+check "gate reasons: auto_merge false alone is not a path reason" '[ "$(gr src/a.py)" = "" ]'
+echo x >> "$FACTORY_BUNDLE_DIR/config.json"
+check "gate reasons: bundle changed -> no protected reason, no failure" '[ "$(gr docs/x.md)" = "" ]'
+export FACTORY_CONFIG="$(dgbundle '{"protected_paths": ["docs/"]}')"
+
+# factory_diff_gate on a real git repository: staged change, renames, target/, base branch vs head of the PR before the run
+g="$tmp/dgrepo"; mkdir -p "$g"; export DIFF_GATE_OUT="$tmp/dgout"; mkdir -p "$DIFF_GATE_OUT"
+gg() { git -C "$g" -c user.name=t -c user.email=t@t "$@"; }
+gg init -q -b master; mkdir -p "$g/scripts" "$g/src"; echo a > "$g/scripts/old.sh"; echo a > "$g/src/a.py"; gg add -A; gg commit -qm base
+dgate() { rm -f "$DIFF_GATE_OUT/diff-gate.json"; ( cd "$g" && source "$AGENT_CONFIG_DIR/factory-protected.sh" && factory_diff_gate Majowka/demo master "$@" ) > "$FIX/dg.log" 2>&1; echo $?; }
+dgj() { jq -c . "$DIFF_GATE_OUT/diff-gate.json" 2>/dev/null; }
+gg mv scripts/old.sh src/new.sh; mkdir -p "$g/src/target"; echo x > "$g/src/target/out.bin"; echo y > "$g/src/b.py"; gg add -A  # target/ staged on purpose: the gate leaves it out
+check "diff gate: rename out of scripts/ counts both sides (classB); target/ is not counted" '[ "$(dgate master)" = 0 ] && [ "$(dgj)" = "{\"mode\":\"observe\",\"reasons\":[\"classB\"],\"files\":3}" ]'
+check "diff gate: the log says would hold, reasons and files" 'grep -q "would hold: classB (3 files)" "$FIX/dg.log"'
+check "diff gate: the staged change is untouched (target/ included, the gate only reads)" '[ "$(gg diff --cached --name-only --no-renames | wc -l)" = 4 ]'
+check "diff gate: a ref that does not resolve falls back to HEAD" '[ "$(dgate nope)" = 0 ] && [ "$(dgj)" = "{\"mode\":\"observe\",\"reasons\":[\"classB\"],\"files\":3}" ]'
+gg checkout -qb pr; gg commit -qm "pr: moves script"; pre="$(gg rev-parse HEAD)"; echo z > "$g/src/c.py"; gg add -A
+check "diff gate, PR delta: against the head before the run the earlier B path is not counted -> none" '[ "$(dgate "$pre")" = 0 ] && [ "$(dgj)" = "{\"mode\":\"observe\",\"reasons\":[],\"files\":1}" ]'
+check "diff gate, PR delta: no reasons says so" 'grep -q "no reason to hold (1 files)" "$FIX/dg.log"'
+echo 'echo hi' > "$g/scripts/new.sh"; gg add -A
+check "diff gate, PR delta: a new B path in the run -> classB" '[ "$(dgate "$pre")" = 0 ] && [ "$(dgj)" = "{\"mode\":\"observe\",\"reasons\":[\"classB\"],\"files\":2}" ]'
+check "diff gate, base branch: everything since the base counts" '[ "$(dgate master)" = 0 ] && jq -e ".reasons == [\"classB\"] and .files == 5" "$DIFF_GATE_OUT/diff-gate.json" >/dev/null'
+mkdir -p "$g/.factory"; echo "version: 1" > "$g/.factory/factory.yaml"; gg add -A
+check "diff gate: .factory/ -> factory and classB, only enums" '[ "$(dgate "$pre")" = 0 ] && jq -e ".reasons == [\"classB\",\"factory\"] or .reasons == [\"factory\",\"classB\"]" "$DIFF_GATE_OUT/diff-gate.json" >/dev/null'
+check "diff gate: the file has only mode, reasons and files" '[ "$(jq -c "keys" "$DIFF_GATE_OUT/diff-gate.json")" = "[\"files\",\"mode\",\"reasons\"]" ]'
+printf 'DIFF_GATE=enforce\nDIFF_GATE_REPOS="*"\n' > "$AGENT_CONFIG_DIR/factory-config.env"
+check "diff gate: enforce acts like observe and says it waits for D2" '[ "$(dgate "$pre")" = 0 ] && grep -q "enforce is not implemented yet (waits for D2)" "$FIX/dg.log" && [ "$(jq -r .mode "$DIFF_GATE_OUT/diff-gate.json")" = enforce ]'
+printf 'DIFF_GATE=off\nDIFF_GATE_REPOS="*"\n' > "$AGENT_CONFIG_DIR/factory-config.env"
+check "diff gate: off -> nothing written" '[ "$(dgate "$pre")" = 0 ] && [ ! -f "$DIFF_GATE_OUT/diff-gate.json" ]'
+printf 'DIFF_GATE=bogus\nDIFF_GATE_REPOS="*"\n' > "$AGENT_CONFIG_DIR/factory-config.env"
+check "diff gate: unknown mode -> off" '[ "$(dgate "$pre")" = 0 ] && [ ! -f "$DIFF_GATE_OUT/diff-gate.json" ]'
+printf 'DIFF_GATE_REPOS="Majowka/demo"\n' > "$AGENT_CONFIG_DIR/factory-config.env"
+check "diff gate: no DIFF_GATE line -> observe by default" '[ "$(dgate "$pre")" = 0 ] && [ "$(jq -r .mode "$DIFF_GATE_OUT/diff-gate.json")" = observe ]'
+printf 'DIFF_GATE=observe\nDIFF_GATE_REPOS="Majowka/other, majowka/DEMO"\n' > "$AGENT_CONFIG_DIR/factory-config.env"
+check "diff gate: DIFF_GATE_REPOS list, any case, comma separated" '[ "$(dgate "$pre")" = 0 ] && [ -f "$DIFF_GATE_OUT/diff-gate.json" ]'
+printf 'DIFF_GATE=observe\nDIFF_GATE_REPOS="Majowka/other"\n' > "$AGENT_CONFIG_DIR/factory-config.env"
+check "diff gate: repository not on the list -> nothing written" '[ "$(dgate "$pre")" = 0 ] && [ ! -f "$DIFF_GATE_OUT/diff-gate.json" ]'
+printf 'DIFF_GATE=observe\nDIFF_GATE_REPOS=""\n' > "$AGENT_CONFIG_DIR/factory-config.env"
+check "diff gate: empty DIFF_GATE_REPOS -> nothing written" '[ "$(dgate "$pre")" = 0 ] && [ ! -f "$DIFF_GATE_OUT/diff-gate.json" ]'
+printf 'DIFF_GATE=observe\nDIFF_GATE_REPOS="*"\n' > "$AGENT_CONFIG_DIR/factory-config.env"
+check "diff gate: not a git repository -> exit 0, nothing written" '( cd "$tmp" && source "$AGENT_CONFIG_DIR/factory-protected.sh" && factory_diff_gate Majowka/demo master ) >/dev/null 2>&1 && [ ! -f "$DIFF_GATE_OUT/diff-gate.json" ]'
+
+# Golden: factory_hold and the protected check keep their codes and messages while the diff gate exists
+printf 'FACTORY_CONFIG_MODE=enforce\nDIFF_GATE=observe\nDIFF_GATE_REPOS="*"\n' > "$AGENT_CONFIG_DIR/factory-config.env"
+new_fix dg-golden
+echo '[{"filename": "src/x.py"}, {"filename": ".factory/factory.yaml", "previous_filename": "src/y.py"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"
+export FACTORY_CONFIG="$(dgbundle '{"protected_paths": ["deploy/"]}')"
+check "golden factory_hold: .factory/ -> 0, every line starts with 'factory configuration: '" '[ "$(fh)" = 0 ] && [ "$(cat "$FIX/fh.out")" = "factory configuration: .factory/factory.yaml" ]'
+check "golden factory_hold: unreadable file list -> 0 with the fixed message" '[ "$(GH_FAIL_PATH=pulls/7/files fh)" = 0 ] && [ "$(cat "$FIX/fh.out")" = "factory configuration: file list of the pull request unreadable" ]'
+echo '[{"filename": "scripts/x.sh"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"
+check "golden factory_hold: a class B path alone is not a hold (approve-gate's business) -> 1" '[ "$(fh)" = 1 ]'
+check "golden factory_hold: a path of protected_paths -> 0 with the reason (unchanged text)" '{ echo "[{\"filename\": \"deploy/p.yaml\"}]" > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"; [ "$(fh)" = 0 ] && grep -q "^protected path deploy/p.yaml (protected_paths: deploy/)$" "$FIX/fh.out"; }'
+unset FACTORY_CONFIG FACTORY_CONFIG_PY FACTORY_BUNDLE_DIR APPROVE_GATE_PY DIFF_GATE_OUT
+rm -f "$AGENT_CONFIG_DIR/factory-config.env"
+
 # comment-agent filter: a human comment with the advice marker stays, the bot's own advice comment is dropped
 flt='map(select((.user.type == "Bot" and ((.body // "") | contains("<!-- factory:advice -->"))) | not) | .user.login)'
 got="$(echo '[{"user":{"type":"Bot","login":"bot"},"body":"x <!-- factory:advice -->"},{"user":{"type":"User","login":"human"},"body":"<!-- factory:advice --> hi"},{"user":{"type":"Bot","login":"b2"},"body":"plain"}]' | jq -c "$flt")"
