@@ -370,7 +370,7 @@ sed -i 's|^AUTO_MERGE_REPOS=.*|AUTO_MERGE_REPOS="Majowka/gitops"|' "$AGENT_CONFI
 new_fix gate-optout
 : > "$REVIEW_GATE_OUT/summary.md"
 ( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
-check "gate, repo not in AUTO_MERGE_REPOS: no review request, no auto-merge, summary says so" '[ ! -f "$FIX/event-factory_review.json" ] && ! grep -q "pr merge" "$FIX/calls.log" && grep -q "not enabled for this repository" "$REVIEW_GATE_OUT/summary.md"'
+check "gate, repo not in AUTO_MERGE_REPOS: independent review is still requested, no auto-merge" '[ -f "$FIX/event-factory_review.json" ] && ! grep -q "pr merge" "$FIX/calls.log"'
 sed -i 's/^AUTO_REVIEW=1/AUTO_REVIEW=0/' "$AGENT_CONFIG_DIR/review.env"
 new_fix gate-optout-nr
 ( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
