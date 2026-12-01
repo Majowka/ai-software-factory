@@ -75,9 +75,25 @@ gapi_get() {
 }
 # header FILE NAME: the value of a response header
 header() { tr -d '\r' < "$1" | awk -v n="$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')" -F': *' 'tolower($1) == n { v = $2 } END { print v }'; }
-# backoff HEADERFILE: GitHub refused (403 / 429): no GitHub call before Retry-After, the rate limit reset, or 60 s
+# rate_limited HEADERFILE [BODYFILE]: a 403 / 429 is GitHub's rate limit or abuse protection only with one of its signs: HTTP 429,
+# Retry-After, x-ratelimit-remaining 0, or (when the body is given) a body that says so. Any other 403 (the App lacks a permission on one
+# repository, a protected branch) belongs to that one request and must not stop every GitHub call of the factory.
+# Without BODYFILE the answer cannot be told apart: it counts as a rate limit (the old behaviour).
+rate_limited() {
+  local rem
+  [ -n "${2:-}" ] || return 0
+  head -1 "$1" | grep -q ' 429' && return 0
+  [ -n "$(header "$1" retry-after)" ] && return 0
+  rem="$(header "$1" x-ratelimit-remaining)"
+  [ "$rem" = 0 ] && return 0
+  grep -qiE 'rate limit|abuse|secondary' "$2" 2>/dev/null && return 0
+  return 1
+}
+# backoff HEADERFILE [BODYFILE]: GitHub refused (403 / 429): no GitHub call before Retry-After, the rate limit reset, or 60 s.
+# Returns 1 (and writes nothing) for a 403 that is not a rate limit, see rate_limited
 backoff() {
   local wait reset
+  rate_limited "$@" || { echo "GitHub answered 403 without a rate limit sign (x-ratelimit-remaining $(header "$1" x-ratelimit-remaining)): no backoff" >&2; return 1; }
   wait="$(header "$1" retry-after)"
   if [ -z "$wait" ]; then
     reset="$(header "$1" x-ratelimit-reset)"

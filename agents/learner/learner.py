@@ -31,6 +31,9 @@ FAIL_CLASSES = frozenset(["timeout", "eviction", "oom", "ci", "review-blocker", 
 SIZES = ("s", "m", "l")
 SIZE_SRC = ("human", "plan", "triage")
 LEARNER_TITLE = "Raport tygodniowy fabryki"
+# A labelled issue is skipped by the repository's Auto-Triage (skip_labeled_issues): without a label it got auto-dispatch
+# and status:available, an invitation for an AI worker (2026-12-01, infrastructure#2190). Not an ai:* label: it starts nothing.
+REPORT_LABEL = "factory-report"
 
 
 def safe(text):
@@ -293,7 +296,7 @@ def main(env=os.environ, now=None):
     item = {"repo": repo, "kind": "issue", "number": guess}
     k8s("PATCH", f"/api/v1/namespaces/{ns}/configmaps/run-learner-registry",
         {"data": {"items": json.dumps((registry + [item])[-200:])}}, "application/merge-patch+json")
-    issue = gh("POST", f"/repos/{repo}/issues", token, {"title": title, "body": body})  # no labels, no project
+    issue = gh("POST", f"/repos/{repo}/issues", token, {"title": title, "body": body, "labels": [REPORT_LABEL]})  # no project, no ai:* label
     if issue.get("number") != guess:
         k8s("PATCH", f"/api/v1/namespaces/{ns}/configmaps/run-learner-registry",
             {"data": {"items": json.dumps((registry + [item, {**item, "number": issue.get("number")}])[-200:])}},

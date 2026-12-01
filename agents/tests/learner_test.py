@@ -89,6 +89,23 @@ class AwaitingGo(unittest.TestCase):
         self.assertEqual(st["rows"][0]["results"], {"awaiting_go": 3, "succeeded": 1})
 
 
+class Publish(unittest.TestCase):
+    def test_report_issue_is_created_with_the_label_and_registered_first(self):
+        calls = []
+        saved = (L.gh, L.k8s, L.load_entries)
+        self.addCleanup(lambda: (setattr(L, "gh", saved[0]), setattr(L, "k8s", saved[1]), setattr(L, "load_entries", saved[2])))
+        L.gh = lambda m, path, tok, body=None: (calls.append(("gh", m, path, body)) or ([{"number": 41}] if m == "GET" else {"number": 42}))
+        L.k8s = lambda m, path, body=None, ct="application/json": (calls.append(("k8s", m, path, body)) or {"data": {"items": "[]"}})
+        L.load_entries = lambda *a, **k: [e()]
+        env = {"RUN_LOG_URL": "https://x/b", "RUN_LOG_ACCESS_KEY_ID": "a", "RUN_LOG_SECRET_ACCESS_KEY": "s", "DRY_RUN": "false",
+               "REPORT_REPO": "o/infra", "GH_TOKEN_CMD": "echo tok"}
+        L.main(env)
+        post = [c for c in calls if c[0] == "gh" and c[1] == "POST"][0]
+        self.assertEqual(post[3]["labels"], ["factory-report"])
+        order = [c[0] + c[1] for c in calls]
+        self.assertLess(order.index("k8sPATCH"), order.index("ghPOST"))  # registered before the issue exists
+
+
 class DiffGate(unittest.TestCase):
     """diff_gate (D1, observe): closed set, v 1 with entries of writer N-1 (no field) and N."""
     def test_entries_without_the_field_do_not_count(self):
@@ -115,6 +132,8 @@ class DiffGate(unittest.TestCase):
         self.assertEqual(g, {"mode": "observe", "reasons": ["classB"], "files": 0})
         rep = L.render(L.analyse([e(diff_gate={"mode": "observe", "reasons": ["@ai go"], "files": True})], []), 28, TODAY)
         self.assertNotIn("@", rep)
+
+
 class Sizes(unittest.TestCase):
     def test_size_enums_are_counted_and_anything_else_is_left_out(self):
         entries = [

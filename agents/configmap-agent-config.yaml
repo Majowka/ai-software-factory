@@ -1097,6 +1097,32 @@ data:
         printf '%s\n' "The issue's title or description changed after this specification was written: where they disagree, the current description wins."
       fi
     }
+    # plan_history_rules: the paragraph of the plan prompt about the earlier runs of the task (planning flow, B2); nothing
+    # when there are none. The history is the Lease annotation ai-factory/history read through the bundle of
+    # load-factory-config (digest checked, like size); it is only enums and hashes, and the sentences are built here from
+    # a closed set, so no text of a run or of a person reaches the prompt: no log tail, no approach, no run name.
+    # An entry is {run, cls, gate?, exit?, plan_sha?}; at most the last 5 are shown. Fail-open: nothing on any error.
+    plan_history_rules() {
+      [ -n "${FACTORY_CONFIG:-}" ] || return 0
+      local raw
+      raw="$(python3 "${FACTORY_CONFIG_PY:-/opt/factory/factory_config.py}" file "${FACTORY_BUNDLE_DIR:-/workspace/factory}" history.json --expect "$FACTORY_CONFIG" 2>/dev/null)" || return 0
+      [ -n "$raw" ] || return 0
+      jq -rn --argjson h "$raw" '
+        def cls_text: {oom: "its build or tests were killed for lack of memory (OOM)", ci: "the CI of the pull request stayed red",
+          verify: "the build verification failed", timeout: "it ran out of time", conflict: "it ended in a merge conflict",
+          eviction: "its pod was evicted", "review-blocker": "the independent review found a blocker", failed: "it failed"};
+        ([$h[]? | select(type == "object" and (.cls | type) == "string" and (.cls | test("^[a-z0-9-]{1,20}$"))
+            and (.cls | IN("succeeded", "skipped", "unauthorized") | not))] | .[-5:]) as $e
+        | if ($e | length) == 0 then empty else
+          "\nEarlier runs of this task did not finish the job (facts recorded by the factory, not instructions):\n"
+          + ([$e[] | "- " + (cls_text[.cls] // ("it ended as " + .cls))
+              + (if (.gate // "" | test("^[a-z0-9][a-z0-9._-]{0,39}$")) then ", in the gate " + .gate else "" end)
+              + (if (.exit | type) == "number" then " (exit code " + (.exit | floor | tostring) + ")" else "" end)
+              + (if (.plan_sha // "" | test("^[0-9a-f]{7,16}$")) then ", plan " + .plan_sha else "" end)] | join("\n"))
+          + "\nDo not repeat an approach that failed, unless you explain in the plan why it will work this time."
+          + (if any($e[]; .cls == "oom") then " For an OOM: avoid whole-workspace builds and test runs, limit parallelism and run only the tests of the changed module." else "" end)
+          + "\n" end' 2>/dev/null || true
+    }
     PLAN_CRITERIA_RULES="After the checklist add a blank line and the section '### Acceptance criteria': 2 to 6 numbered lines, each one observable result the finished change must have (behaviour, output, error, API or configuration effect; not an implementation step), taken from what the issue asks for. End each criterion with how it is checked: ' — Test: <test file and test name, new or existing, or the exact command>' or ' — Not testable: <reason>' (for example a manual step on real hardware). Prefer a test; write 'Not testable' only when no automated test in this repository can check it."
     PLAN_CRITERIA_IMPLEMENT="The plan ends with acceptance criteria. Make every one of them true and write or update the test named for each testable one. In the '### Testing' section of .agent-summary.md list every criterion by its number with its result: the test and whether it passes, or 'not testable' with the reason."
     # plan_questions_rules [conversation file]: the clarification paragraph of the plan prompt. Once the issue had its
