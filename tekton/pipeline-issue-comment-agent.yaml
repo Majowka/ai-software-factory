@@ -382,6 +382,9 @@ spec:
               This issue is a bug: the plan starts with finding the root cause (name the file and function where it is) and writing a regression test that fails on the current code, before the fix."
               fi
 
+              # Earlier runs of the task (B2): facts from the Lease history, sentences from a closed set
+              PLAN_PROMPT="${PLAN_PROMPT}$(plan_history_rules)"
+
               bash /config/agent-run.sh plan 15m /workspace/plan.log "$PLAN_PROMPT" || echo "Continuing without a plan"
               # Needs clarification (only once per issue): the questions go on the issue instead of a plan, and the run stops here
               if [ -s /workspace/out/questions.md ] && grep -qF "$QUESTIONS_MARKER" /workspace/issue-conversation.md; then

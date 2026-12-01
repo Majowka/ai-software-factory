@@ -501,6 +501,10 @@ spec:
                    '### Not doing' followed by one '- ' line per point that is rejected or only partly accepted: quote or name the point in a few words, then the reason in one sentence. When every point is accepted, write '_Nothing skipped._'.
               The pipeline posts the plan for you: do not run gh. Do not modify any file in the repository and do not write .agent-summary.md."
 
+              # Earlier runs of the task (B2): facts from the Lease history, sentences from a closed set
+              source /config/plan-spec.sh
+              PLAN_PROMPT="${PLAN_PROMPT}$(plan_history_rules)"
+
               bash /config/agent-run.sh plan 15m /workspace/plan.log "$PLAN_PROMPT" || echo "Continuing without a plan"
               if [ -s /workspace/out/plan.md ]; then
                 # Footer with the tokens and time of the plan (usage-footer.sh); not part of plan.md, which goes into the pull request description
