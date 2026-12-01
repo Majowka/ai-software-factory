@@ -1117,6 +1117,51 @@ data:
       touch /workspace/skip
       return 0
     }
+    # plan.json (B1, observe only: the file is recorded in the run log summary and steers nothing). PLAN_JSON_RULES is
+    # the paragraph of the plan prompt of issue-agent and issue-comment-agent that asks for it. plan_json_check
+    # validates /workspace/out/plan.json right after the plan step and leaves /workspace/out/plan-json-status: `ok`
+    # (the file is rewritten to the five known keys) or `invalid` (the file is removed); no file or no plan.md = no
+    # status (record-run: plan_json absent). No retry: a missing or bad file is today's behaviour.
+    PLAN_JSON_RULES="Also write /workspace/out/plan.json: one JSON object on a single line, {\"size\":\"S|M|L\",\"confidence\":\"high|low\",\"approach\":\"...\",\"files\":[...],\"checks\":[...]}. size is your estimate of the change (S: a few lines in one or two files; M: several files or one module; L: cross-cutting, risky or large); confidence is low when you are guessing; approach is one sentence of at most 200 characters, without backticks or line breaks, saying how you will solve it; files are the repository-relative paths you expect to change (no leading slash, no '..'); checks are at most 10 commands or tests that verify the change. The factory only records this file; it changes nothing about how the task runs. If you write questions instead of a plan, do not write plan.json."
+    PLAN_JSON_MAX_FILES=100
+    PLAN_JSON_MAX_CHECKS=10
+    plan_json_check() {
+      local out="${PLAN_OUT:-/workspace/out}" f
+      f="$out/plan.json"
+      rm -f "$out/plan-json-status" "$f.tmp"
+      if [ ! -s "$out/plan.md" ]; then rm -f "$f"; return 0; fi
+      [ -e "$f" ] || return 0
+      if [ -f "$f" ] && [ ! -L "$f" ] && [ "$(wc -c < "$f")" -le 20000 ] \
+        && jq -ce --argjson mf "$PLAN_JSON_MAX_FILES" --argjson mc "$PLAN_JSON_MAX_CHECKS" '
+          def line: type == "string" and length >= 1 and length <= 200 and (test("[\u0001-\u001f\u007f`]") | not);
+          select(type == "object"
+            and (.size | IN("S", "M", "L")) and (.confidence | IN("high", "low"))
+            and (.approach | line)
+            and ((.files // []) | type == "array" and length <= $mf
+                 and all(.[]; line and (startswith("/") | not) and (test("(^|/)\\.\\.(/|$)") | not)))
+            and ((.checks // []) | type == "array" and length <= $mc and all(.[]; line)))
+          | {size, confidence, approach, files: (.files // []), checks: (.checks // [])}' "$f" > "$f.tmp" 2>/dev/null \
+        && [ -s "$f.tmp" ]; then
+        mv "$f.tmp" "$f"; echo ok > "$out/plan-json-status"
+      else
+        rm -f "$f" "$f.tmp"; echo invalid > "$out/plan-json-status"
+        echo "plan.json is missing a field or invalid; continuing without it"
+      fi
+      return 0
+    }
+    # plan_pr_approach: pr-comment-agent has no plan.json; the `approach` line is cut out of plan.md: the first item of
+    # the '### Implementation plan' section, control characters and backticks replaced by spaces, at most 200 characters
+    # -> /workspace/out/approach.txt (nothing when there is no item, e.g. '_No code changes._'). Never fails.
+    plan_pr_approach() {
+      local out="${PLAN_OUT:-/workspace/out}" a
+      rm -f "$out/approach.txt"
+      [ -s "$out/plan.md" ] || return 0
+      a="$(awk '/^###[[:space:]]+Implementation plan/ { s = 1; next } /^###/ { s = 0 }
+        s && /^[[:space:]]*[-*][[:space:]]+(\[.\][[:space:]]+)?[^[:space:]]/ { sub(/^[[:space:]]*[-*][[:space:]]+(\[.\][[:space:]]+)?/, ""); print; exit }' "$out/plan.md" \
+        | jq -Rrs 'gsub("[\u0001-\u001f\u007f`]"; " ") | gsub("^ +| +$"; "") | .[0:200]' 2>/dev/null)" || a=""
+      if [ -n "$a" ]; then printf '%s' "$a" > "$out/approach.txt"; fi
+      return 0
+    }
   # Triage (pipeline triage-agent, `@ai triage` on an issue): source /config/triage-spec.sh. The agent turns the
   # issue (often business language) into a technical spec for the workers and writes no code. The spec is a comment of
   # the factory bot that starts with SPEC_MARKER and a spec-meta line (sha of the title and description it was written
@@ -2722,6 +2767,21 @@ data:
       if [ "$s" -ge 86400 ]; then echo "$(( s / 86400 )) d $(( s % 86400 / 3600 )) h"
       elif [ "$s" -ge 3600 ]; then echo "$(( s / 3600 )) h $(( s % 3600 / 60 )) min"
       else echo "$(( (s + 59) / 60 )) min"; fi
+    }
+    # failed_summary <taskruns.json>: one line per failed TaskRun (other than report-failure): the task, the step that
+    # ended badly and why the container ended (Tekton keeps terminated.reason and exitCode of every step in the TaskRun,
+    # no pod log needed). OOMKilled / exit 137 is named, because a build killed for memory leaves no note of its own.
+    failed_summary() {
+      jq -r '.items[]
+        | select(.metadata.labels["tekton.dev/pipelineTask"] != "report-failure")
+        | select(any(.status.conditions[]?; .type == "Succeeded" and .status == "False"))
+        | (.metadata.labels["tekton.dev/pipelineTask"] // "?") as $t
+        | ([.status.steps[]? | select((.terminated.exitCode // 0) != 0)] | first) as $s
+        | "- task `" + $t + "`" + (if $s then ", step `" + ($s.name | sub("^step-"; "")) + "`: "
+            + (if $s.terminated.reason == "OOMKilled" or $s.terminated.exitCode == 137
+               then "OOMKilled (exit " + ($s.terminated.exitCode | tostring) + ", the container ran out of memory, e.g. a test stuck in a busy loop)"
+               else ($s.terminated.reason // "Error") + " (exit " + ($s.terminated.exitCode | tostring) + ")" end)
+          else ": " + ((.status.conditions[]? | select(.type == "Succeeded") | (.reason // "") ) // "failed") end)' "$1" 2>/dev/null
     }
     # resume_reason <class>: the class in words, for the comment on the issue / PR
     resume_reason() {
