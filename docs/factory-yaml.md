@@ -148,6 +148,25 @@ file, because other files of the working tree are under the agent's control like
 - Caches: `$HOME/.cache/verify-gates` (gate logs), `$HOME/.cache/verify-venv/<repo>` (a Python venv the regression check
   reuses).
 
+- Modes: `VERIFY_MODE` is `full` (default, everything above), `prepare` or `describe`. A script that supports the other two
+  says so in its first 30 lines (`# verify-modes: prepare describe`); one that does not is never called with them. Both exit
+  before anything that touches git, the database or the tests. `prepare` installs the dependencies only and writes
+  `$VERIFY_OUT/prepare.tsv` (`<name> <ok|fail|skip> <seconds>`); `describe` prints how to run single tests.
+
+## Test environment of the agent
+
+Before the engine of the implement step starts, `test-env.sh` (agent-config, called by the agent step of `issue-agent`;
+`agents/tests/test-env-test.sh`) picks the verify script like the verify step does, runs it with `VERIFY_MODE=prepare` and
+`describe` from memory, and adds a block to the prompt: status (`ready`, `partial`, `unavailable`), what is installed, how to
+run single tests, and the rules (only the tests of the changed code; no full shards, which stay in verify; no installing
+packages; no editing CI or verify scripts; say in "Testing" when the environment was not ready). It runs without the engines'
+secrets and without `verify.env`, in a session of its own that is killed with its children after `TEST_ENV_TIMEOUT` seconds
+(480), and only when the agent keeps at least 40 minutes of its deadline. Nothing is run when the run's `verify-command` is
+set (or `skip`), when the repository sets `verify.command`, when the script lacks the declaration, or when the plan step asked
+questions. A failure never stops the run. The venvs live in `$HOME/.cache/verify-venv`, shared with the verify step: a venv that
+no longer matches its recorded install (package added, `.pth` or `sitecustomize` planted) is recreated before use.
+Maven repositories without a script get `mvn dependency:resolve`.
+
 - Processes: nothing the agent, the build or the regression check starts outlives its phase. Every engine call runs in
   a session of its own (`setsid`); when it returns, that session and every process of the step's container that is not
   a descendant of the step itself are killed (`proc-sweep.sh` in `agent-config`, `agents/tests/proc-sweep-test.sh`). The
