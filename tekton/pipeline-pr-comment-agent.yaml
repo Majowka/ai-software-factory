@@ -753,6 +753,12 @@ spec:
               # Outside the workspace: nothing the build or the agent wrote there is read in this step (publish-harden.sh)
               - name: HOME
                 value: /tmp/publish-home
+              - name: FACTORY_WEBHOOK_SECRET
+                valueFrom:
+                  secretKeyRef:
+                    name: github-webhook-secret
+                    key: secret
+                    optional: true
               - name: GIT_AUTHOR_NAME
                 value: klaudiuszai[bot]
               - name: GIT_AUTHOR_EMAIL
@@ -879,6 +885,12 @@ spec:
                     cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.fp.md
                   mv /workspace/out/summary.fp.md /workspace/out/summary.md
                 fi
+              fi
+
+              # The push made the earlier independent review stale (it is for an older commit): ask for a review of the new head.
+              # The dispatcher keeps one run per PR and commit and the review limits (review-gate.sh); never fails the step.
+              if [ "${PUSHED:-0}" = 1 ]; then
+                ( source /config/review-gate.sh && rereview_after_push "https://github.com/${REPO_FULL_NAME}/pull/${PR_NUMBER}" "$(git rev-parse HEAD)" ) || true
               fi
 
               echo "=== Replying on the pull request ==="
