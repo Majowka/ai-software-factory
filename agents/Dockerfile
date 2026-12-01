@@ -125,4 +125,9 @@ RUN chmod 0555 /opt/factory/factory_config.py && python3 -m py_compile /opt/fact
 COPY skills/packs /opt/factory/skills
 RUN chmod -R a+rX,go-w /opt/factory/skills && test -f /opt/factory/skills/core/review-triage/SKILL.md
 
+# LSP plugins for Claude Code (manifests only: the servers are the gopls, pyright and typescript-language-server above): in the
+# image, so no run installs anything and HOME (empty in every run) holds no plugin; run_claude loads them with --plugin-dir
+COPY lsp-plugins /opt/factory/lsp-plugins
+RUN chmod -R a+rX,go-w /opt/factory/lsp-plugins && for f in /opt/factory/lsp-plugins/*/.claude-plugin/plugin.json; do python3 -m json.tool "$f" >/dev/null; done
+
 USER 1001

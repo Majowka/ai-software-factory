@@ -178,4 +178,19 @@ ok "tokens in bash commands are redacted"
 # OpenCode starts no language server unless `lsp` is true (opencode.ai/docs/lsp: "If `lsp` is omitted, all LSP servers are disabled")
 key opencode.json | jq -e '.lsp == true and .permission.lsp == "allow"' >/dev/null || fail "opencode.json: lsp is not enabled"
 ok "opencode.json enables the language servers"
+# Claude Code gets the LSP plugins of the image (--plugin-dir) and may call the LSP tool
+key claude-settings.json | jq -e '.permissions.allow | index("LSP") != null' >/dev/null || fail "claude-settings.json: LSP not allowed"
+for f in "$repo_root"/agents/lsp-plugins/*/.claude-plugin/plugin.json; do jq -e '.name and (.lspServers | length > 0)' "$f" >/dev/null || fail "bad LSP plugin manifest $f"; done
+mkdir -p "$w/lsp-plugins"
+cat > "$w/bin/claude" <<STUB
+#!/usr/bin/env bash
+echo "\$*" > "$w/claude-args"
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","usage":{"input_tokens":1,"output_tokens":1}}'
+STUB
+chmod +x "$w/bin/claude"
+FACTORY_LSP_PLUGINS="$w/lsp-plugins" run plan > /dev/null
+grep -q -- "--plugin-dir $w/lsp-plugins" "$w/claude-args" || fail "no --plugin-dir: $(cat "$w/claude-args")"
+FACTORY_LSP_PLUGINS="$w/none" run plan > /dev/null
+grep -q -- "--plugin-dir" "$w/claude-args" && fail "--plugin-dir without the directory"
+ok "claude: LSP plugins loaded with --plugin-dir, LSP tool allowed"
 echo "usage test passed"

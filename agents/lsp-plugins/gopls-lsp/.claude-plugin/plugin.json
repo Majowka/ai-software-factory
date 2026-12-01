@@ -1,0 +1,1 @@
+{"name":"gopls-lsp","version":"1.0.0","description":"Go language server (gopls) for Claude Code","lspServers":{"gopls":{"command":"gopls","extensionToLanguage":{".go":"go"}}}}

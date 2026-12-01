@@ -1,0 +1,1 @@
+{"name":"typescript-lsp","version":"1.0.0","description":"TypeScript/JavaScript language server for Claude Code","lspServers":{"typescript":{"command":"typescript-language-server","args":["--stdio"],"extensionToLanguage":{".ts":"typescript",".tsx":"typescriptreact",".js":"javascript",".jsx":"javascriptreact",".mjs":"javascript",".cjs":"javascript"}}}}
