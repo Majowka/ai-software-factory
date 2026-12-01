@@ -666,6 +666,44 @@ class PlanApproval(TaskState):
                 self.ask(**kw)
 
 
+class Skills(unittest.TestCase):
+    OPS = {**OP, "FACTORY_ALLOWED_SKILL_PACKS": "python gitops",
+           "FACTORY_SKILL_PACKS": "Majowka/mesh-manager:python Majowka/gitops:gitops,python Majowka/ai-software-factory:python"}
+
+    def test_section_is_not_operator_only(self):
+        cfg, res = norm("version: 1\nskills: {packs: [python]}\n", self.OPS)
+        self.assertEqual(cfg["skills"], {"packs": ["python"]})
+        self.assertEqual(res.errors, [])
+
+    def test_pack_not_allowed_or_malformed_is_dropped(self):
+        cfg, res = norm("version: 1\nskills: {packs: [python, java, 'Bad Name', python]}\n", self.OPS)
+        self.assertEqual(cfg["skills"], {"packs": ["python"]})
+        self.assertEqual(len(res.errors), 2)
+
+    def test_allow_key_in_file_is_ignored(self):
+        cfg, res = norm("version: 1\nskills: {packs: [java], allow: [java]}\n", self.OPS)
+        self.assertNotIn("skills", cfg)
+        self.assertTrue(res.warnings)
+
+    def test_selection_core_always(self):
+        self.assertEqual(fc.select_skill_packs({}, OP, "Majowka/x"), ["core"])
+        self.assertEqual(fc.select_skill_packs({}, self.OPS, "Majowka/x"), ["core"])
+
+    def test_selection_operator_entry_with_hyphenated_names(self):
+        self.assertEqual(fc.select_skill_packs({}, self.OPS, "majowka/mesh-manager"), ["core", "python"])
+        self.assertEqual(fc.select_skill_packs({}, self.OPS, "Majowka/ai-software-factory"), ["core", "python"])
+        self.assertEqual(fc.select_skill_packs({}, self.OPS, "Majowka/gitops"), ["core", "gitops", "python"])
+
+    def test_selection_default_and_file(self):
+        op = {**self.OPS, "FACTORY_SKILL_PACKS_DEFAULT": "gitops"}
+        self.assertEqual(fc.select_skill_packs({}, op, "Majowka/other"), ["core", "gitops"])
+        self.assertEqual(fc.select_skill_packs({"skills": {"packs": ["python"]}}, op, "Majowka/other"), ["core", "gitops", "python"])
+
+    def test_selection_never_beyond_allowlist(self):
+        op = {**OP, "FACTORY_SKILL_PACKS_DEFAULT": "java", "FACTORY_ALLOWED_SKILL_PACKS": "python"}
+        self.assertEqual(fc.select_skill_packs({"skills": {"packs": ["java"]}}, op, "o/r"), ["core"])
+
+
 class Validate(unittest.TestCase):
     def run_validate(self, text):
         d = tempfile.mkdtemp()

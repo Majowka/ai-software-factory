@@ -53,7 +53,7 @@ MAX_SCRIPT_BYTES = 256 * 1024
 ENGINES = ("opencode", "claude")
 TASKS = ("plan", "implement", "implement_bug", "fix", "ci_fix", "review", "triage", "requirements")
 SEVERITIES = ("blocker", "major", "minor")
-DEFAULT_OPERATOR_FILES = ("/config/factory-config.env", "/config/review.env", "/config/routing.env")
+DEFAULT_OPERATOR_FILES = ("/config/factory-config.env", "/config/review.env", "/config/routing.env", "/config/skills.env")
 # Operator values used when the operator files do not set them (the values of today's ConfigMap)
 OPERATOR_DEFAULTS = {
     "FACTORY_CONFIG_MODE": "observe",
@@ -74,6 +74,11 @@ OPERATOR_DEFAULTS = {
     "FACTORY_ALLOWED_VARIANTS_OPENCODE": "low high max",
     "AUTO_REVIEW_BLOCKING": "blocker",
     "AUTO_REVIEW_FIX_ROUNDS": "1",
+    # skills packs (agents/skills/packs): which packs a repository may choose, the packs of every repository without an
+    # entry, and the packs per repository as a list "owner/repo:pack[,pack] ..." (the pack core is always installed)
+    "FACTORY_ALLOWED_SKILL_PACKS": "",
+    "FACTORY_SKILL_PACKS_DEFAULT": "",
+    "FACTORY_SKILL_PACKS": "",
 }
 # Keys that belong to the operator: named so that the warning says why they are ignored
 OPERATOR_ONLY = {
@@ -84,7 +89,6 @@ OPERATOR_ONLY = {
     "secrets": "secrets",
     "resources": "pod resources",
     "repos": "the repositories the factory serves",
-    "skills": "the skills artifact",
 }
 ENV_NAME = re.compile(r"^(REPO_[A-Z0-9_]{1,59}|VERIFY_GATES)$")
 SCRIPT_PATH = re.compile(r"^\.factory/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
@@ -433,6 +437,49 @@ def v_triage(res, d):
     return out
 
 
+PACK_NAME = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
+
+
+def v_skills(res, d, op):
+    out = {}
+    unknown_keys(res, "skills.", d, {"packs"})
+    if "packs" in d:
+        allowed = op_list(op, "FACTORY_ALLOWED_SKILL_PACKS")
+        v = d["packs"]
+        if not isinstance(v, list) or len(v) > 10:
+            res.err("skills.packs", "a list of at most 10 pack names")
+        else:
+            clean = []
+            for p in v:
+                if not isinstance(p, str) or not PACK_NAME.match(p):
+                    res.err("skills.packs", "a pack name is lowercase letters, digits and -")
+                elif p not in allowed:
+                    res.err("skills.packs", f"{p!r} not allowed by the operator ({', '.join(allowed) or 'nothing'})")
+                elif p not in clean:
+                    clean.append(p)
+            if clean:
+                out["packs"] = clean
+    return out
+
+
+def select_skill_packs(cfg, op, repo):
+    """-> packs to install for a repository: core, then the operator's packs for it (its entry in FACTORY_SKILL_PACKS, else
+    FACTORY_SKILL_PACKS_DEFAULT), then the packs of the file; all but core only from FACTORY_ALLOWED_SKILL_PACKS."""
+    allowed = op_list(op, "FACTORY_ALLOWED_SKILL_PACKS")
+    mine = None
+    for entry in op.get("FACTORY_SKILL_PACKS", "").split():
+        name, _, packs = entry.partition(":")
+        if name.lower() == repo.lower():
+            mine = [x for x in packs.split(",") if x]
+    chosen = mine if mine is not None else op_list(op, "FACTORY_SKILL_PACKS_DEFAULT")
+    chosen = list(chosen) + list((cfg.get("skills") or {}).get("packs") or [])
+    out = ["core"]
+    for p in chosen:
+        if p != "core" and p in allowed and p not in out:
+            out.append(p)
+    return out
+
+
 def v_issues(res, d, op, repo):
     out = {}
     unknown_keys(res, "issues.", d, {"auto_run_new"})
@@ -477,7 +524,7 @@ def repo_listed(items, repo):
     return "*" in items or repo.lower() in {i.lower() for i in items}
 
 
-SECTIONS = ("verify", "ci", "protected_paths", "auto_merge", "review", "engines", "triage", "issues", "requirements", "budgets")
+SECTIONS = ("verify", "ci", "protected_paths", "auto_merge", "review", "engines", "triage", "issues", "requirements", "budgets", "skills")
 
 
 def normalize(data, op, repo, res=None):
@@ -515,7 +562,8 @@ def normalize(data, op, repo, res=None):
             val = {"verify": lambda: v_verify(res, d, op), "ci": lambda: v_ci(res, d, op),
                    "review": lambda: v_review(res, d, op), "engines": lambda: v_engines(res, d, op),
                    "triage": lambda: v_triage(res, d), "issues": lambda: v_issues(res, d, op, repo),
-                   "requirements": lambda: v_requirements(res, d, op), "budgets": lambda: v_budgets(res, d, op)}[sec]()
+                   "requirements": lambda: v_requirements(res, d, op), "budgets": lambda: v_budgets(res, d, op),
+                   "skills": lambda: v_skills(res, d, op)}[sec]()
         if val not in (None, {}):
             out[sec] = val
     return out, res
@@ -909,6 +957,26 @@ def cmd_get(a):
     return 0
 
 
+def cmd_skills(a):
+    """The packs of skills selected for a repository, as one line `packs=core python` (observe: logged by agent-home.sh,
+    which still installs core only). Exit 3 when the bundle changed since it was loaded; a bundle that cannot be used
+    gives core only."""
+    op = read_operator(a.operator or DEFAULT_OPERATOR_FILES)
+    cfg = {}
+    if a.expect is not None:
+        if not expect_ok(a.dir, a.expect):
+            print("factory configuration bundle changed since it was loaded", file=sys.stderr)
+            return 3
+        try:
+            meta = json.loads(read_bytes(os.path.join(a.dir, "config.json")).decode("utf-8"))
+            if meta.get("status") in ("ok", "partial"):
+                cfg, _ = normalize(meta.get("config") or {}, op, a.repo)
+        except (OSError, ValueError):
+            cfg = {}
+    print("packs=" + " ".join(select_skill_packs(cfg, op, a.repo)))
+    return 0
+
+
 def read_bundle(dirpath):
     """-> {name: bytes} of the bundle, read once (a symlink or anything but a regular file is refused)."""
     files = {}
@@ -1056,6 +1124,11 @@ def main(argv=None):
     s.add_argument("field")
     s.add_argument("--expect")
     s.add_argument("--operator", action="append")
+    s = sub.add_parser("skills")
+    s.add_argument("--dir", default="/workspace/factory")
+    s.add_argument("--repo", required=True)
+    s.add_argument("--expect")
+    s.add_argument("--operator", action="append")
     s = sub.add_parser("labels")
     s.add_argument("dir")
     s.add_argument("--expect", required=True)
@@ -1077,7 +1150,7 @@ def main(argv=None):
         if not (re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", a.repo) and re.fullmatch(r"[0-9]{1,9}", a.number)
                 and re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,62}", a.run) and re.fullmatch(r"[0-9a-f]{7}", a.sha7)):
             p.error("plan-approval: repo, number, run or sha7 malformed")
-    return {"plan-approval": cmd_plan_approval, "load": cmd_load, "validate": cmd_validate, "digest": cmd_digest, "get": cmd_get, "labels": cmd_labels, "file": cmd_file, "export": cmd_export, "hold": cmd_hold}[a.cmd](a)
+    return {"plan-approval": cmd_plan_approval, "load": cmd_load, "validate": cmd_validate, "digest": cmd_digest, "get": cmd_get, "labels": cmd_labels, "file": cmd_file, "export": cmd_export, "hold": cmd_hold, "skills": cmd_skills}[a.cmd](a)
 
 
 if __name__ == "__main__":

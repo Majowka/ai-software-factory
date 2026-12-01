@@ -163,7 +163,7 @@ spec:
         fc=""; fc_enforce=""; fc_script=""; fc_env=()
         if [ -n "${FACTORY_CONFIG:-}" ]; then
           if fc="$(python3 /opt/factory/factory_config.py export /workspace/factory --expect "$FACTORY_CONFIG" \
-               --operator /config/factory-config.env --operator /config/review.env --operator /config/routing.env 2>/dev/null)"; then
+               --operator /config/factory-config.env --operator /config/review.env --operator /config/routing.env --operator /config/skills.env 2>/dev/null)"; then
             echo "Factory configuration ${FACTORY_CONFIG##*:} ($(jq -r .mode <<<"$fc")): verify $(jq -c '.config.verify // null' <<<"$fc")"
             [ "$(jq -r .mode <<<"$fc")" = enforce ] && fc_enforce=1
           else

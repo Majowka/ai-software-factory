@@ -29,6 +29,16 @@ run (`issues`, `requirements`, `budgets`) follow in a later step.
   `enforce` the review then keeps auto-merge off. The reviewer image (pinned by digest in gitops) uses the review
   settings once its digest includes the loader; until then a run in `enforce` holds auto-merge (`factory_hold`).
 
+### Skills packs (`skills`)
+
+The factory's own skills are in its image (`agents/skills/packs`, README 4.2). `skills.packs` only names packs; the
+content never comes from the repository. The operator decides in `skills.env` (`FACTORY_ALLOWED_SKILL_PACKS`: what a
+repository may choose; `FACTORY_SKILL_PACKS_DEFAULT`: packs of every repository without an entry; `FACTORY_SKILL_PACKS`:
+`owner/repo:pack[,pack]` entries separated by spaces). The selection is `core`, the operator's packs for the repository
+and the packs of the file, the last two only from the allowlist; a key such as `allow` in the file is ignored with a
+warning. State: the selection is only logged in the `prepare` step (`Skills selection (observe, not installed yet)`);
+every run installs `core` only until the packs exist and the enforce step.
+
 ## Trust
 
 - The file is read **only from the repository's default branch**, at the commit that branch points to when the run
@@ -109,6 +119,9 @@ engines:                         # R; labels engine:* on the issue / PR and AGEN
 
 triage:
   split_size: L                  # R: M | L, the size from which triage labels the issue `requirements`
+
+skills:                          # R: which packs of skills (agents/skills/packs) the runs on this repository get
+  packs: [python]                #    only names the operator allows (FACTORY_ALLOWED_SKILL_PACKS in skills.env); core is always there
 
 # Read outside a run (later step):
 issues:
