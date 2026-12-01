@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Test of the debug record of the agent tasks: agent-run.sh copies the session of the engine to out/debug with long strings cut and
+# secrets scrubbed (the step's own secret values and token shapes); the upload step of record-run scrubs again and PUTs gzip files into
+# the bucket of the run log, only files with the names agent-run.sh writes. Engines and curl are stubs. Needs jq.
+set -euo pipefail
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
+fail() { echo "FAIL: $*" >&2; exit 1; }
+ok() { echo "ok: $*"; }
+key() { awk -v k="$1" '$0 == "  " k ": |" { inside = 1; next } inside && /^  [^ ]/ { inside = 0 } inside { sub(/^    /, ""); print }' \
+  "$repo_root/agents/configmap-agent-config.yaml"; }
+
+mkdir -p "$w/config" "$w/workspace/out" "$w/bin" "$w/home/.local/share/opencode/log" "$w/home/.claude/projects/p" "$w/repo"
+key agent-run.sh | sed -e "s#/config/#$w/config/#g" -e "s#/workspace/#$w/workspace/#g" > "$w/agent-run.sh"
+key debug-scrub.sh > "$w/config/debug-scrub.sh"
+printf 'AGENT_ENGINE_DEFAULT=opencode\nAGENT_ENGINE_PLAN=claude\nLLM_RATE_RETRIES=0\n' > "$w/config/routing.env"
+: > "$w/home/.local/share/opencode/opencode.db"
+echo "provider error 429 ... lsp gopls started" > "$w/home/.local/share/opencode/log/run.log"
+long="$(head -c 9000 /dev/zero | tr '\0' x)"
+cat > "$w/bin/opencode" <<STUB
+#!/usr/bin/env bash
+if [ "\$1" = db ]; then
+  if [[ "\$2" == *"from part"* ]]; then
+    echo '[{"k":"part","t":1,"id":"p1","s":"s1","data":"{\\"type\\":\\"reasoning\\",\\"text\\":\\"think with token sk-ABCDEFGHIJKLMNOPQRSTUV and key SECRETVALUE12345\\"}"},
+      {"k":"part","t":2,"id":"p2","s":"s1","data":{"type":"tool","state":{"output":"$long"}}}]'
+  else echo '[]'; fi
+  exit 0
+fi
+echo "opencode did the work"; head -c 600 /dev/zero | tr '\0' x
+STUB
+chmod +x "$w/bin/opencode"
+run() { # <task>
+  : > "$w/workspace/out/agent-tasks.jsonl"; : > "$w/log"
+  (cd "$w/repo" && PATH="$w/bin:$PATH" HOME="$w/home" OPENCODE_API_KEY=SECRETVALUE12345 CLAUDE_CODE_OAUTH_TOKEN=x AGENT_STALL_MINUTES=0 \
+    bash "$w/agent-run.sh" "$1" 60 "$w/log" prompt > "$w/run.out" 2>&1) || true
+}
+run implement
+f="$w/workspace/out/debug/implement-opencode.jsonl"
+[ -s "$f" ] || fail "no debug record: $(cat "$w/run.out")"
+grep -q SECRETVALUE12345 "$f" && fail "the step's own secret value is in the record"
+grep -q 'sk-ABCDEFGHIJKLMNOP' "$f" && fail "a token shape is in the record"
+grep -q 'redacted' "$f" || fail "nothing was scrubbed: $(head -c 300 "$f")"
+grep -q 'think with token' "$f" || fail "the reasoning part is missing"
+grep -q 'cut, 9000 characters' "$f" || fail "long string not cut"
+[ -s "$w/workspace/out/debug/implement-opencode.log" ] || fail "no engine log"
+ok "opencode: session rows scrubbed and cut, reasoning kept, engine log saved"
+
+# Claude Code: the transcript written during the call
+cat > "$w/bin/claude" <<STUB
+#!/usr/bin/env bash
+echo '{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"Bearer abcdefghijklmnopqrstuvwx why"},{"type":"tool_use","name":"Read","input":{"file_path":"/w/a.py"}}]}}' > "$w/home/.claude/projects/p/s.jsonl"
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","usage":{"input_tokens":1,"output_tokens":1}}'
+STUB
+chmod +x "$w/bin/claude"
+run plan
+c="$w/workspace/out/debug/plan-claude.jsonl"
+[ -s "$c" ] && grep -q 'why' "$c" && ! grep -q abcdefghijklmnopqrstuvwx "$c" || fail "claude record: $(cat "$c" 2>/dev/null)"
+ok "claude: transcript with thinking, bearer value scrubbed"
+
+# AGENT_DEBUG=0
+rm -rf "$w/workspace/out/debug"; echo AGENT_DEBUG=0 >> "$w/config/routing.env"
+run implement
+[ ! -e "$w/workspace/out/debug" ] || fail "AGENT_DEBUG=0 still wrote a record"
+ok "AGENT_DEBUG=0 writes nothing"
+
+# --- upload step of record-run --------------------------------------------------------------------------------------
+python3 - "$repo_root/tekton/task-record-run.yaml" "$w/upload.sh" <<'PY'
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+step = [s for s in d["spec"]["steps"] if s["name"] == "debug-upload"][0]
+open(sys.argv[2], "w").write(step["script"])
+PY
+sed -i -e "s#/config/#$w/config/#g" -e "s#/workspace/#$w/workspace/#g" "$w/upload.sh"
+key run-log.sh > "$w/config/run-log.sh"
+mkdir -p "$w/workspace/out/debug"
+echo '{"a":"Bearer abcdefghijklmnopqrstuvwx"}' > "$w/workspace/out/debug/plan-claude.jsonl"
+echo x > "$w/workspace/out/debug/evil.txt"; echo y > "$w/workspace/out/debug/Plan-claude.jsonl"
+cat > "$w/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+url="${@: -1}"; echo "$url" >> "$CURL_LOG"
+file="$(printf '%s\n' "$@" | grep '^@' | head -n 1 | cut -c2-)"
+gzip -dc "$file" > "$CURL_LOG.body" 2>/dev/null || true
+printf '%s' 200
+STUB
+chmod +x "$w/bin/curl"
+export CURL_LOG="$w/curl.log"; : > "$CURL_LOG"
+env PATH="$w/bin:$PATH" RUN_UID=11111111-2222-3333-4444-555555555555 RUN_LOG_URL=https://acc.r2.example/bucket RUN_LOG_ACCESS_KEY_ID=a \
+  RUN_LOG_SECRET_ACCESS_KEY=b bash "$w/upload.sh" > "$w/upload.out" 2>&1 || fail "upload step failed: $(cat "$w/upload.out")"
+[ "$(wc -l < "$CURL_LOG")" = 1 ] || fail "expected one PUT, got: $(cat "$CURL_LOG")"
+grep -q '/debug/[0-9/]*/11111111-2222-3333-4444-555555555555/plan-claude.jsonl.gz$' "$CURL_LOG" || fail "key: $(cat "$CURL_LOG")"
+grep -q abcdefghijklmnopqrstuvwx "$CURL_LOG.body" && fail "token uploaded"
+ok "upload: only agent-run.sh's names, scrubbed again, key under the run's uid"
+: > "$CURL_LOG"
+env PATH="$w/bin:$PATH" RUN_UID=11111111-2222-3333-4444-555555555555 bash "$w/upload.sh" > "$w/upload.out" 2>&1 || fail "no-bucket case failed"
+[ ! -s "$CURL_LOG" ] || fail "uploaded without a bucket"
+ok "upload: no bucket, nothing happens and the step does not fail"
+echo "debug record test passed"

@@ -475,6 +475,45 @@ data:
         reads: ([.[] | select(.tool == "read") | .a.f | select(. != null)] | group_by(.) | map({f: (.[0] | .[-50:]), n: length}) | map(select(.n > 1)) | sort_by(-.n) | .[0:3])}' \
         "$tools_file" 2>/dev/null || echo null
     }
+    # Debug record of the task (AGENT_DEBUG in routing.env, on by default; 0 switches it off): what the agent did and thought, kept for
+    # the run's own look afterwards. Both engines already store the whole session under HOME: OpenCode the message and part rows
+    # (tool calls and results, reasoning when the provider returns it) in its database, Claude Code a transcript with thinking blocks and
+    # tool calls. After each engine call it is copied to /workspace/out/debug/<task>-<engine>.jsonl with long strings cut and known
+    # secrets scrubbed (the values of this step's own secrets, then token shapes); the upload step of record-run scrubs again and puts the
+    # files into the private bucket of the run log, because the volume is deleted an hour after the run and the repositories are public.
+    debug_dir=/workspace/out/debug
+    [ -f /config/debug-scrub.sh ] && source /config/debug-scrub.sh
+    debug_on() { [ "$(pick AGENT_DEBUG 1)" = 1 ] && [ -d /workspace/out ] && declare -F debug_scrub_patterns >/dev/null; }
+    debug_scrub() { # stdin -> stdout
+      local a=() v name
+      for name in OPENCODE_API_KEY CLAUDE_CODE_OAUTH_TOKEN GH_TOKEN GITHUB_TOKEN; do
+        v="${!name:-}"; [ "${#v}" -ge 8 ] && [[ "$v" != *$'\n'* ]] || continue
+        a+=(-e "s|$(printf '%s' "$v" | sed 's/[][\\.*^$|&\/(){}+?]/\\&/g')|[redacted]|g")
+      done
+      if [ "${#a[@]}" -gt 0 ]; then sed -E "${a[@]}" | debug_scrub_patterns; else debug_scrub_patterns; fi
+    }
+    debug_trim() { jq -c 'walk(if type == "string" and length > 6000 then .[0:6000] + "…[cut, " + (length | tostring) + " characters]" else . end)' 2>/dev/null; }
+    debug_name() { printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-' | tr -cd 'a-z0-9-' | cut -c1-30; }
+    debug_save_opencode() { # <ms>
+      debug_on || return 0
+      local db="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db" n
+      [ -f "$db" ] || return 0
+      n="$(debug_name)"; mkdir -p "$debug_dir" 2>/dev/null || return 0
+      opencode db "select 'message' as k, time_created as t, id, session_id as s, data from message where time_created >= ${1}
+        union all select 'part', time_created, id, session_id, data from part where time_created >= ${1} order by t" --format json 2>/dev/null \
+        | jq -c '.[]? | .data |= (if type == "string" then (fromjson? // .) else . end)' 2>/dev/null | debug_trim | head -c 26214400 \
+        | debug_scrub >> "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || true
+      # OpenCode's own log of the call: provider errors, which language servers started
+      find "${XDG_DATA_HOME:-$HOME/.local/share}/opencode/log" -name '*.log' -newermt "@$(( ${1} / 1000 ))" 2>/dev/null | sort | tail -n 3 \
+        | while IFS= read -r f; do tail -c 1000000 "$f"; done | debug_scrub >> "$debug_dir/${n}-opencode.log" 2>/dev/null || true
+    }
+    debug_save_claude() { # <marker file older than the call>
+      debug_on || return 0
+      local f n; n="$(debug_name)"; mkdir -p "$debug_dir" 2>/dev/null || return 0
+      while IFS= read -r f; do
+        debug_trim < "$f" | head -c 26214400 | debug_scrub >> "$debug_dir/${n}-claude.jsonl" 2>/dev/null || true
+      done < <(find "$HOME/.claude/projects" -name '*.jsonl' -newer "$1" 2>/dev/null)
+    }
     # Used-up quota of the provider: waiting a few minutes does not help, only its reset (or another engine)
     quota_re='usage limit reached|turn on extra usage|upgrade to go plus|insufficient (balance|credits?)|quota (exceeded|exhausted)|GoUsageLimitError'
     # reset_seconds <text>: seconds until the reset named in a quota message ("resets in 3d 15h", "reset in 2 days
@@ -614,6 +653,7 @@ data:
       llm_slot_release
       usage_opencode "$oc_start_ms"
       tool_calls_opencode "$oc_start_ms"
+      debug_save_opencode "$oc_start_ms"
       used="opencode${model:+ ${model}}"; ran+=("$used")
       # Used-up usage limit: no task calls OpenCode until the reset; when the reset is unknown, one task tries again
       # after LLM_QUOTA_PROBE_SECONDS (an hour)
@@ -700,7 +740,7 @@ data:
       if jq -e 'type == "object" and .type == "result"' "$raw" >/dev/null 2>&1; then cp "$err" "$raw.usage"; else cat "$raw" "$err" > "$raw.usage"; fi
       claude_usage "$raw.usage"
       rm -f "$raw" "$err" "$raw.usage"
-      tool_calls_claude "$cl_mark"; rm -f "$cl_mark"
+      tool_calls_claude "$cl_mark"; debug_save_claude "$cl_mark"; rm -f "$cl_mark"
       classify_failure "$out"
       llm_slot_release
       used="claude ${model}"; ran+=("$used")
@@ -3078,6 +3118,14 @@ data:
         | jq --arg n "$1" '[.[] | (.body | capture("<!-- requirements:" + $n + ":(?<id>[a-z0-9-]+) -->")?) as $m | select($m) | {id: $m.id, number, title, state}]'
     }
   # Run log in an S3 bucket (Cloudflare R2), one JSON object per finished run, sourced by the run-pruner CronJob. See inside.
+  # Patterns of secrets that must never reach the debug record of a run (sourced by agent-run.sh when it saves the record and by the
+  # upload step of record-run, which scrubs again): GitHub and API tokens, bearer values, private keys. stdin -> stdout.
+  debug-scrub.sh: |
+    debug_scrub_patterns() {
+      sed -E -e 's/(gh[pousr]_|github_pat_|sk-|glpat-)[A-Za-z0-9_-]{16,}/[redacted]/g' \
+        -e 's/([Bb]earer )[A-Za-z0-9._~+\/=-]{16,}/\1[redacted]/g' \
+        -e 's/-----BEGIN [A-Z ]*PRIVATE KEY-----[^"]*/[redacted private key]/g'
+    }
   run-log.sh: |
     # Run log: one JSON object per finished PipelineRun, kept in an S3 bucket (Cloudflare R2) because run-pruner deletes
     # the runs (and their logs and volumes) an hour after they finish. Sourced by run-pruner. Destination: RUN_LOG_URL,
@@ -3213,10 +3261,14 @@ data:
     # run_log_put <entry file>: uploads one entry (S3 PutObject, AWS Signature V4). Prints the object key; 1 on failure.
     # RUN_LOG_DATE (yyyymmddThhmmssZ) only for tests.
     run_log_put() {
-      local file="$1" uid day key url host path amzdate date scope hash creq sts k sig code attempt
+      local file="$1" uid day
       uid="$(jq -r .uid "$file")"; day="$(jq -r '.finished[0:10]' "$file")"
       [ -n "$uid" ] && [ "$uid" != null ] && [ ${#day} -eq 10 ] || { echo "run log: entry without uid or finish time" >&2; return 1; }
-      key="runs/${day:0:4}/${day:5:2}/${day:8:2}/${uid}.json"
+      run_log_put_key "$file" "runs/${day:0:4}/${day:5:2}/${day:8:2}/${uid}.json" application/json
+    }
+    # run_log_put_key <file> <key> <content type>: PUT of one object into the bucket; prints the key
+    run_log_put_key() {
+      local file="$1" key="$2" ctype="$3" url host path amzdate date scope hash creq sts k sig code attempt
       url="${RUN_LOG_URL%/}/${key}"
       host="$(printf '%s' "$url" | sed -E 's|^https?://([^/]+).*|\1|')"
       path="/$(printf '%s' "$url" | sed -E 's|^https?://[^/]+/||')"
@@ -3233,7 +3285,7 @@ data:
         sig="$(_run_log_hmac "$k" "$sts")"
         [ -n "${RUN_LOG_DEBUG:-}" ] && { echo "$sig"; return 0; }
         code="$(curl -sS -o /tmp/run-log-resp.txt -w '%{http_code}' --max-time 30 -X PUT --data-binary "@${file}" \
-          -H "Content-Type: application/json" -H "x-amz-content-sha256: ${hash}" -H "x-amz-date: ${amzdate}" \
+          -H "Content-Type: ${ctype}" -H "x-amz-content-sha256: ${hash}" -H "x-amz-date: ${amzdate}" \
           -H "Authorization: AWS4-HMAC-SHA256 Credential=${RUN_LOG_ACCESS_KEY_ID}/${scope}, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=${sig}" \
           "$url" || true)"
         if [ "$code" = 200 ]; then printf '%s\n' "$key"; return 0; fi

@@ -23,6 +23,10 @@ spec:
   results:
     - name: summary
       description: 'JSON: {agents: [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], tokens?: {i, o, r, cr, cw, t, usd}, pr_url?, pushed?, skipped?, questions?, verify_failed?, gate?, oom? (out/oom of verify), plan_json? (ok|invalid|absent: plan.json of the plan step), size? (S|M|L), confidence? (high|low), approach? (one sentence, <=200 chars, untrusted text), plan_sha? (16 hex of plan.md), plan_engine?, plan_comment_id? (id of the posted plan comment), awaiting_go? (the plan gate held the run: the plan waits for @ai go), plan_gate? ({mode: off|observe|enforce, size: s|m|l|null, hold: bool}), needs_human? (why a person must act: CI, bloker recenzji, konflikt, budżet), factory_config? (<status>@<commit> of .factory/factory.yaml), tsize? (s|m|l of the task), tsize_src? (human|plan|triage), diff_gate? ({mode: off|observe|enforce, reasons: [factory|protected|classB|count], files: N} of the diff gate in publish), truncated?}'
+  volumes:
+    - name: config
+      configMap:
+        name: agent-config
   steps:
     - name: summary
       image: ghcr.io/majowka/factory-agent:latest
@@ -135,3 +139,65 @@ spec:
         done
         printf '%s' "$summary" > "$(results.summary.path)"
         echo "run log summary: $summary"
+    # Debug record of the agent tasks (agent-run.sh, out/debug/*): what the agent did and thought, scrubbed again here and put into the
+    # private bucket of the run log under debug/<yyyy>/<mm>/<dd>/<run uid>/, because the volume goes an hour after the run. Needs the
+    # key `url` (S3 URL of the bucket, the same as RUN_LOG_URL of run-pruner) next to the keys in the Secret factory-run-log; without
+    # them nothing is uploaded. Never fails the run.
+    - name: debug-upload
+      image: ghcr.io/majowka/factory-agent:latest
+      computeResources:
+        requests:
+          cpu: 10m
+          memory: 64Mi
+      volumeMounts:
+        - name: config
+          mountPath: /config
+          readOnly: true
+      env:
+        - name: HOME
+          value: /tmp
+        - name: RUN_UID
+          value: $(context.pipelineRun.uid)
+        - name: RUN_LOG_URL
+          valueFrom:
+            secretKeyRef:
+              name: factory-run-log
+              key: url
+              optional: true
+        - name: RUN_LOG_REGION
+          value: auto
+        - name: RUN_LOG_ACCESS_KEY_ID
+          valueFrom:
+            secretKeyRef:
+              name: factory-run-log
+              key: access-key-id
+              optional: true
+        - name: RUN_LOG_SECRET_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: factory-run-log
+              key: secret-access-key
+              optional: true
+      script: |
+        #!/usr/bin/env bash
+        set -uo pipefail
+        d=/workspace/out/debug
+        ls "$d"/* >/dev/null 2>&1 || exit 0
+        if [ -z "${RUN_LOG_URL:-}" ] || [ -z "${RUN_LOG_ACCESS_KEY_ID:-}" ] || [ -z "${RUN_LOG_SECRET_ACCESS_KEY:-}" ] \
+           || ! [[ "${RUN_UID:-}" =~ ^[0-9a-f-]{36}$ ]]; then
+          echo "debug record: no bucket (Secret factory-run-log with url, access-key-id, secret-access-key), not saved"; exit 0
+        fi
+        source /config/run-log.sh
+        source /config/debug-scrub.sh
+        day="$(date -u +%Y/%m/%d)"; n=0
+        for f in "$d"/*; do
+          [ -f "$f" ] && [ ! -L "$f" ] || continue
+          b="$(basename "$f")"
+          # Names written by agent-run.sh only; the agent could have put anything else there
+          [[ "$b" =~ ^[a-z0-9][a-z0-9-]{0,40}-(opencode|claude)\.(jsonl|log)$ ]] || continue
+          n=$((n + 1)); [ "$n" -le 20 ] || break
+          head -c 26214400 "$f" | debug_scrub_patterns | gzip -c > /tmp/debug-upload.gz || continue
+          run_log_put_key /tmp/debug-upload.gz "debug/${day}/${RUN_UID}/${b}.gz" application/gzip >/dev/null \
+            && echo "debug record: ${b} saved" || echo "debug record: ${b} not saved" >&2
+        done
+        exit 0
