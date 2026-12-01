@@ -2610,13 +2610,6 @@ data:
       # shellcheck disable=SC1091
       [ -f "${AGENT_CONFIG_DIR:-/config}/review.env" ] && . "${AGENT_CONFIG_DIR:-/config}/review.env"
       number="${pr_url##*/}"
-      # Auto-merge is an explicit opt-in per repository (AUTO_MERGE_REPOS in review.env); absent = never
-      if ! printf ' %s ' ${AUTO_MERGE_REPOS:-} | grep -qiF " ${REPO_FULL_NAME} "; then
-        echo "auto-merge stays off: ${REPO_FULL_NAME} is not in AUTO_MERGE_REPOS; a person merges"
-        note="**Auto-merge is off:** it is not enabled for this repository. Comment \`@ai review\` for a review, then merge by hand."
-        [ -d "${REVIEW_GATE_OUT:-/workspace/out}" ] && printf '\n%s\n' "$note" >> "${REVIEW_GATE_OUT:-/workspace/out}/summary.md" 2>/dev/null || true
-        return 0
-      fi
       # Factory configuration (.factory/): never auto-merged, not even after a review; fail-closed on an unreadable file
       # list. In mode enforce also the repository's own rules (.factory/factory.yaml: auto_merge false, protected_paths).
       local fp_rc=0 fp_files
@@ -2633,6 +2626,11 @@ data:
         return 0
       fi
       if [ "$AUTO_REVIEW" != 1 ]; then
+        # Auto-merge is an explicit opt-in per repository (AUTO_MERGE_REPOS in review.env); absent = never
+        if ! printf ' %s ' ${AUTO_MERGE_REPOS:-} | grep -qiF " ${REPO_FULL_NAME} "; then
+          echo "auto-merge stays off: ${REPO_FULL_NAME} is not in AUTO_MERGE_REPOS; a person merges"
+          return 0
+        fi
         # No class gate on this path: not for repositories whose auto-merge the class gate governs
         if printf ' %s ' ${REVIEW_AUTOMERGE_REPOS:-} | grep -qiF " ${REPO_FULL_NAME} "; then
           echo "auto-merge stays off: ${REPO_FULL_NAME} is in REVIEW_AUTOMERGE_REPOS and AUTO_REVIEW is not 1 (no class gate); merge manually"
