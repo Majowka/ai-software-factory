@@ -60,7 +60,7 @@ standing_heartbeat() {
     {metadata: {labels: {"ai-factory/heartbeat": "true", "ai-factory/standing": $a},
       annotations: ({"ai-factory/last-tick": $t, "ai-factory/tick-seconds": $s, "ai-factory/mode": $m}
         + (if $ok != "" then {"ai-factory/last-ok": $ok} else {} end)
-        + ($ARGS.positional | map(select(test("^[a-z0-9-]+=[0-9]+$")) | split("=") | {key: ("ai-factory/" + .[0]), value: .[1]}) | from_entries))},
+        + ($ARGS.positional | map(select(test("^[a-z0-9_-]+=[0-9]+$")) | split("=") | {key: ("ai-factory/" + (.[0] | gsub("_"; "-"))), value: .[1]}) | from_entries))},
      spec: {holderIdentity: ("standing-" + $a), renewTime: ($t | sub("Z$"; ".000000Z"))}}' "${extra[@]}")"
   code="$(standing_kapi PATCH "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases/${name}" "$out" \
     -H 'Content-Type: application/merge-patch+json' --data "$patch")"
