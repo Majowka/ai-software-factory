@@ -21,7 +21,10 @@ RUN dnf install -y git jq tar gzip gcc glibc-devel util-linux-core \
     && command -v setsid
 
 # Both agent engines; agent-run.sh (ConfigMap agent-config) picks one per task
-RUN npm install -g opencode-ai @anthropic-ai/claude-code
+# Pinned, so an image rebuild does not change the engine (stable A/B measurements); bump on purpose.
+ARG OPENCODE_VERSION=1.19.6
+ARG CLAUDE_CODE_VERSION=2.1.333
+RUN npm install -g "opencode-ai@${OPENCODE_VERSION}" "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
 
 # GitHub CLI z oficjalnego archiwum
 ARG GH_VERSION=2.83.2
