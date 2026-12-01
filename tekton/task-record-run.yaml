@@ -17,7 +17,7 @@ spec:
       optional: true
   results:
     - name: summary
-      description: 'JSON: {agents: [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], tokens?: {i, o, r, cr, cw, t, usd}, pr_url?, pushed?, skipped?, questions?, verify_failed?, gate?, plan_json? (ok|invalid|absent: plan.json of the plan step), size? (S|M|L), confidence? (high|low), approach? (one sentence, <=200 chars, untrusted text), plan_sha? (16 hex of plan.md), plan_engine?, needs_human? (why a person must act: CI, bloker recenzji, konflikt, budżet), factory_config? (<status>@<commit> of .factory/factory.yaml), diff_gate? ({mode: off|observe|enforce, reasons: [factory|protected|classB|count], files: N} of the diff gate in publish), truncated?}'
+      description: 'JSON: {agents: [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], tokens?: {i, o, r, cr, cw, t, usd}, pr_url?, pushed?, skipped?, questions?, verify_failed?, gate?, plan_json? (ok|invalid|absent: plan.json of the plan step), size? (S|M|L), confidence? (high|low), approach? (one sentence, <=200 chars, untrusted text), plan_sha? (16 hex of plan.md), plan_engine?, needs_human? (why a person must act: CI, bloker recenzji, konflikt, budżet), factory_config? (<status>@<commit> of .factory/factory.yaml), tsize? (s|m|l of the task), tsize_src? (human|plan|triage), diff_gate? ({mode: off|observe|enforce, reasons: [factory|protected|classB|count], files: N} of the diff gate in publish), truncated?}'
   steps:
     - name: summary
       image: ghcr.io/majowka/factory-agent:latest
@@ -75,6 +75,8 @@ spec:
           --arg questions "$([ -s "$out/questions.md" ] && echo 1)" --arg needs_human "$(first "$out/needs-human" | cut -c1-60)" \
           --arg gate "$gate" --arg plan_json "$plan_json" --argjson plan_meta "$plan_meta" \
           --arg plan_sha "$plan_sha" --arg plan_engine "$plan_engine" \
+          --arg size "$(cut -d' ' -f1 /workspace/factory/size 2>/dev/null | grep -E '^[sml]$' || true)" \
+          --arg size_src "$(cut -d' ' -f2 /workspace/factory/size 2>/dev/null | grep -E '^(human|plan|triage)$' || true)" \
           --arg fc "$(jq -r '"\(.status // "")@\((.sha // "")[0:12])"' /workspace/factory/config.json 2>/dev/null | cut -c1-40)" \
           '{agents: $agents}
            + (if $pr_url != "" then {pr_url: $pr_url} else {} end)
@@ -90,7 +92,8 @@ spec:
            + (if $plan_engine != "" then {plan_engine: $plan_engine} else {} end)
            + (if $needs_human != "" then {needs_human: $needs_human} else {} end)
            + (if $dg != null then {diff_gate: $dg} else {} end)
-           + (if ($fc | startswith("@")) or $fc == "" then {} else {factory_config: $fc} end)' 2>/dev/null || echo '{"agents":[]}')"
+           + (if ($fc | startswith("@")) or $fc == "" then {} else {factory_config: $fc} end)
+           + (if $size != "" and $size_src != "" then {tsize: $size, tsize_src: $size_src} else {} end)' 2>/dev/null || echo '{"agents":[]}')"
         # A TaskRun's results share 4 KB (the termination message, with Tekton's own data): drop agent tasks from the end until it fits
         # The plan fields (~400 B at most) stay while agent lines are dropped; with no agent line left, approach goes too
         while [ "$(printf '%s' "$summary" | wc -c)" -gt 3000 ]; do
