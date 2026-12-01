@@ -322,6 +322,7 @@ spec:
     - name: review
       runAfter:
         - prepare
+        - load-factory-config
       workspaces:
         - name: work
           workspace: work
@@ -334,12 +335,17 @@ spec:
           value: $(tasks.prepare.results.skip)
         - name: engine
           value: $(tasks.prepare.results.engine)
+        - name: factory-config
+          value: $(tasks.load-factory-config.results.factory-config)
       taskSpec:
         params:
           - name: skip
             type: string
           - name: engine
             type: string
+          - name: factory-config
+            type: string
+            default: ""
         workspaces:
           - name: work
             mountPath: /workspace
@@ -378,6 +384,9 @@ spec:
               # Engines read no configuration of the project (agent-run.sh): only /config
               - name: AGENT_ISOLATED
                 value: "1"
+              # .factory/factory.yaml of the default branch (load-factory-config): models of the review, review.focus
+              - name: FACTORY_CONFIG
+                value: $(params.factory-config)
               - name: OPENCODE_API_KEY
                 valueFrom:
                   secretKeyRef:
@@ -402,6 +411,15 @@ spec:
               The repository is checked out at the head commit of the pull request in /workspace/repo; the diff is /workspace/pr.diff and the changed files are listed in /workspace/pr-files.txt.
               Every remark quotes the line it points to (field quote): the pipeline checks the quote against the checkout and a remark whose quote is not there cannot block.
               Pipeline context: you run non-interactively with no GitHub credentials. Write the report to /workspace/out/review.md and the findings to /workspace/out/review.json; the pipeline posts them as one review. Do not modify, commit or push repository files and do not run gh."
+
+              # review.focus of .factory/factory.yaml (default branch, mode enforce): what this repository wants the review to check
+              : > /tmp/focus.txt
+              if [ -f /config/factory-overlay.sh ]; then { . /config/factory-overlay.sh && factory_review_focus > /tmp/focus.txt; } || true; fi
+              if [ -s /tmp/focus.txt ]; then
+                printf '\n## Focus of this repository\n\nFrom .factory/factory.yaml on the default branch (set by the repository, not by this pull request):\n\n%s\n' \
+                  "$(head -c 2048 /tmp/focus.txt)" >> /workspace/review-context.md
+                echo "Review focus from .factory/factory.yaml added ($(wc -c < /tmp/focus.txt) bytes)"
+              fi
 
               # No "|| true": a review that the engine did not finish (quota, limit, timeout, no token) is not published
               bash /config/agent-run.sh review 30m /workspace/review.log "$PROMPT"

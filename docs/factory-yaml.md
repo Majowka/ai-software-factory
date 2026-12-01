@@ -9,8 +9,25 @@ the ConfigMap `agent-config`, pinned in gitops).
 the schema are in place, and a pull request that changes `.factory/` never gets auto-merge (README 6.14). The task
 `load-factory-config` loads the file in `observe` mode (logged, nothing used yet), and the processes an agent leaves
 behind are killed after each engine call (a condition of `enforce`). With `FACTORY_CONFIG_MODE=enforce` the sections
-`verify` and `ci` are used (verify step, `ci-failures.sh`); the other sections follow (protected paths and auto-merge,
-engines and review, then settings outside a run).
+`verify` and `ci` are used (verify step, `ci-failures.sh`), `protected_paths` and `auto_merge` hold auto-merge
+(`factory_hold`), and `engines`, `review` and `triage` are used by `factory-overlay.sh` (below). Settings read outside a
+run (`issues`, `requirements`, `budgets`) follow in a later step.
+
+### Engines, review and triage (`factory-overlay.sh`)
+
+- `engines` (agent-run.sh, every agent task): the engine of the task (`tasks.<task>`, for a bug `implement_bug` first,
+  then `default`), the Claude and OpenCode models and the OpenCode variant (`<task>`, then `default`) replace
+  `routing.env`. A `default` value is used for a task only when the operator's list for that task
+  (`FACTORY_ALLOWED_MODELS_<ENGINE>_<TASK>`, `FACTORY_ALLOWED_VARIANTS_OPENCODE_<TASK>`) allows it too. Labels
+  (`engine:*`, `engine-<task>:*`) and the review's fixed engine still win; a fallback to the other engine keeps working.
+- `review` (review-publish.sh): `blocking` is the union with `AUTO_REVIEW_BLOCKING`, `fix_rounds` the lower of the two,
+  `advice: true` adds the repository to `REVIEW_ADVICE_REPOS` (class B for protected paths, the approve-gate's checks for
+  an approval; the advice comment then has no opinion of the agent unless the operator's list has the repository too).
+  `focus` is added to the review context under "Focus of this repository".
+- `triage.split_size: M`: an issue of size M also goes to the requirements agent.
+- In `observe` each consumer logs what it would use. A bundle that cannot be read leaves the operator's values; in
+  `enforce` the review then keeps auto-merge off. The reviewer image (pinned by digest in gitops) uses the review
+  settings once its digest includes the loader; until then a run in `enforce` holds auto-merge (`factory_hold`).
 
 ## Trust
 
