@@ -178,4 +178,33 @@ ok "tokens in bash commands are redacted"
 # OpenCode starts no language server unless `lsp` is true (opencode.ai/docs/lsp: "If `lsp` is omitted, all LSP servers are disabled")
 key opencode.json | jq -e '.lsp == true and .permission.lsp == "allow"' >/dev/null || fail "opencode.json: lsp is not enabled"
 ok "opencode.json enables the language servers"
+# Claude Code gets the LSP plugins of the image (--plugin-dir) and may call the LSP tool
+key claude-settings.json | jq -e '.permissions.allow | index("LSP") != null' >/dev/null || fail "claude-settings.json: LSP not allowed"
+for f in "$repo_root"/agents/lsp-plugins/*/.claude-plugin/plugin.json; do jq -e '.name and (.lspServers | length > 0)' "$f" >/dev/null || fail "bad LSP plugin manifest $f"; done
+mkdir -p "$w/lsp-plugins"
+cat > "$w/bin/claude" <<STUB
+#!/usr/bin/env bash
+echo "\$*" > "$w/claude-args"
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","usage":{"input_tokens":1,"output_tokens":1}}'
+STUB
+chmod +x "$w/bin/claude"
+FACTORY_LSP_PLUGINS="$w/lsp-plugins" run plan > /dev/null
+grep -q -- "--plugin-dir $w/lsp-plugins" "$w/claude-args" || fail "no --plugin-dir: $(cat "$w/claude-args")"
+FACTORY_LSP_PLUGINS="$w/none" run plan > /dev/null
+grep -q -- "--plugin-dir" "$w/claude-args" && fail "--plugin-dir without the directory"
+ok "claude: LSP plugins loaded with --plugin-dir, LSP tool allowed"
+# The review of a pull request (AGENT_ISOLATED) runs no code from the repository's node_modules: no language servers, no LSP plugins
+key opencode-isolated.json | jq -e '.lsp == false' >/dev/null || fail "opencode-isolated.json: lsp is not off"
+[ "$(key opencode.json | jq -cS 'del(.lsp)')" = "$(key opencode-isolated.json | jq -cS 'del(.lsp)')" ] || fail "opencode-isolated.json differs from opencode.json by more than lsp"
+FACTORY_LSP_PLUGINS="$w/lsp-plugins" AGENT_ISOLATED=1 run plan > /dev/null
+grep -q -- "--plugin-dir" "$w/claude-args" && fail "--plugin-dir in an isolated run: $(cat "$w/claude-args")"
+ok "isolated run: no language servers for OpenCode, no --plugin-dir for Claude Code"
+# the review does not even see the lsp tool (it would answer with empty results while the servers are off)
+printf '#!/usr/bin/env bash\nif [ "$1" = db ]; then echo "[]"; exit 0; fi\necho "LSP_TOOL=[${OPENCODE_EXPERIMENTAL_LSP_TOOL-unset}]" > "%s/oc-env"\necho ok; head -c 600 /dev/zero | tr "\\0" x\n' "$w" > "$w/bin/opencode"
+chmod +x "$w/bin/opencode"
+OPENCODE_EXPERIMENTAL_LSP_TOOL=true AGENT_ISOLATED=1 run implement > /dev/null
+grep -qx 'LSP_TOOL=\[\]' "$w/oc-env" || fail "isolated run still has the lsp tool: $(cat "$w/oc-env")"
+OPENCODE_EXPERIMENTAL_LSP_TOOL=true run implement > /dev/null
+grep -qx 'LSP_TOOL=\[true\]' "$w/oc-env" || fail "normal run lost the lsp tool: $(cat "$w/oc-env")"
+ok "isolated run: OPENCODE_EXPERIMENTAL_LSP_TOOL emptied, normal run keeps it"
 echo "usage test passed"

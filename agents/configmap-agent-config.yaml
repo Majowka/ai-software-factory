@@ -590,7 +590,7 @@ data:
         out="$(mktemp)"
         engine_cleanup
         stall_guard_start
-        env OPENCODE_CONFIG=/config/opencode.json ${AGENT_ISOLATED:+OPENCODE_DISABLE_PROJECT_CONFIG=true} \
+        env OPENCODE_CONFIG=/config/opencode${AGENT_ISOLATED:+-isolated}.json ${AGENT_ISOLATED:+OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_EXPERIMENTAL_LSP_TOOL=} \
           "${engine_session[@]}" timeout "$left" opencode run ${model:+-m "$model"} ${variant:+--variant "$variant"} \
           "$prompt" 2>&1 | tee -a "$log" "$out"
         rc=${PIPESTATUS[0]}
@@ -654,6 +654,10 @@ data:
     run_claude() { # $1: note for the header. Sets claude_limited when Claude Code hit its limit or was refused.
       local model out raw err until_ts now_ts
       claude_limited=""
+      # Language-server plugins of the image (manifests for gopls, pyright, typescript-language-server): the LSP tool of Claude Code
+      lsp_plugins="${FACTORY_LSP_PLUGINS:-/opt/factory/lsp-plugins}"; [ -d "$lsp_plugins" ] || lsp_plugins=""
+      # Not in the review of a pull request: typescript-language-server runs the tsserver of the repository's node_modules
+      [ -z "${AGENT_ISOLATED:-}" ] || lsp_plugins=""
       model="${fc_model_claude:-$(pick CLAUDE_MODEL sonnet)}"
       # The subscription is shared with people (Claude Max): above CLAUDE_MAX_5H_PCT of the 5-hour window or
       # CLAUDE_MAX_7D_PCT of the week (claude_usage, Lease llm-block-claude) no task calls Claude before the reset
@@ -677,6 +681,7 @@ data:
       # and only the MCP servers of --mcp-config (none)
       "${engine_session[@]}" \
         timeout "$(run_seconds)" claude -p "$prompt" --model "$model" --settings /config/claude-settings.json \
+        ${lsp_plugins:+--plugin-dir "$lsp_plugins"} \
         ${AGENT_ISOLATED:+--setting-sources user --strict-mcp-config} --output-format json > "$raw" 2> "$err"
       rc=$?
       stall_guard_stop
@@ -1195,12 +1200,44 @@ data:
         }
       }
     }
+  # opencode.json for the review of a pull request (AGENT_ISOLATED): the same, with the language servers off. typescript-language-server
+  # takes tsserver from the node_modules of the repository, so with them on a pull request could run code in the reviewer's pod.
+  opencode-isolated.json: |
+    {
+      "$schema": "https://opencode.ai/config.json",
+      "model": "opencode-go/deepseek-v4.1-flash",
+      "lsp": false,
+      "permission": {
+        "edit": "allow",
+        "skill": "allow",
+        "task": "allow",
+        "lsp": "allow",
+        "webfetch": "deny",
+        "external_directory": "allow",
+        "bash": {
+          "*": "allow",
+          "git commit*": "deny",
+          "git push*": "deny",
+          "gh *": "deny"
+        }
+      },
+      "tools": {
+        "todowrite": false
+      },
+      "provider": {
+        "opencode-go": {
+          "options": {
+            "apiKey": "{env:OPENCODE_API_KEY}"
+          }
+        }
+      }
+    }
   # Claude Code permissions, the same rules as opencode.json. Deny rules win over allow rules; in -p mode anything
   # not allowed is refused instead of prompting.
   claude-settings.json: |
     {
       "permissions": {
-        "allow": ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Skill", "Task", "TodoWrite"],
+        "allow": ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Skill", "Task", "TodoWrite", "LSP"],
         "deny": [
           "Bash(git commit:*)",
           "Bash(git push:*)",

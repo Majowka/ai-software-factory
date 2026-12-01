@@ -63,7 +63,7 @@ stub opencode 'echo "OPENCODE_DISABLE_PROJECT_CONFIG=${OPENCODE_DISABLE_PROJECT_
 stub claude 'echo "$*" >> "'$w'/claude-args"; echo "{\"type\":\"result\",\"result\":\"ok\"}"'
 : > "$w/opencode-env"; : > "$w/claude-args"
 run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1 AGENT_ISOLATED=1
-grep -q "OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_CONFIG=$w/config/opencode.json" "$w/opencode-env" || fail "opencode isolated: $(cat "$w/opencode-env")"
+grep -q "OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_CONFIG=$w/config/opencode-isolated.json" "$w/opencode-env" || fail "opencode isolated: $(cat "$w/opencode-env")"
 run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1
 grep -q "OPENCODE_DISABLE_PROJECT_CONFIG=unset" "$w/opencode-env" || fail "opencode not isolated sets the variable"
 ok "opencode: project config disabled only when isolated"
