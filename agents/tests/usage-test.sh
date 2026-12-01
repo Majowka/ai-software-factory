@@ -175,4 +175,7 @@ l="$(run implement)"
 grep -q abcdefgh12345678 <<<"$l" && fail "token in the run log line: $l"
 [ "$(jq -c '.tools.bash_reads' <<<"$l")" = 0 ] || fail "curl counted as a file read: $l"
 ok "tokens in bash commands are redacted"
+# OpenCode starts no language server unless `lsp` is true (opencode.ai/docs/lsp: "If `lsp` is omitted, all LSP servers are disabled")
+key opencode.json | jq -e '.lsp == true and .permission.lsp == "allow"' >/dev/null || fail "opencode.json: lsp is not enabled"
+ok "opencode.json enables the language servers"
 echo "usage test passed"
