@@ -483,6 +483,7 @@ spec:
 
               BRANCH="$(cat /workspace/branch)"
               BASE_BRANCH="$(cat /workspace/base-branch 2>/dev/null || echo "$BASE_BRANCH")"
+              source /config/plan-spec.sh
               PLAN_PROMPT="You are working on the pull request below, on its head branch '${BRANCH}' (base branch '${BASE_BRANCH}').
               A new ${EVENT_TYPE} event was triggered by a comment from ${COMMENT_AUTHOR}:
 
@@ -495,8 +496,9 @@ spec:
               Decide whether this comment requires changes in the code. Do not implement anything yet.
               - If it is only a question or needs no code change, do nothing: do not write a plan and do not post anything.
               - If it contains review remarks or change requests, do NOT accept them blindly. First load the 'review-triage' skill with the skill tool and follow it to triage every remark as a separate point; inspect the repository (including what the PR already changes, with 'git diff origin/${BASE_BRANCH}...HEAD') to verify each remark against the actual code. Then:
-                1. Write the result to /workspace/out/plan.md with exactly these two sections and no other text:
+                1. Write the result to /workspace/out/plan.md with exactly these sections and no other text:
                    '### Implementation plan' followed by a GitHub markdown checklist: one '- [ ] ' line per concrete step, in the order you will carry the steps out (code changes, tests), up to 10 lines. When nothing is accepted, write the single line '_No code changes._' instead of the checklist.
+                   ${PLAN_PR_CRITERIA_RULES}
                    '### Not doing' followed by one '- ' line per point that is rejected or only partly accepted: quote or name the point in a few words, then the reason in one sentence. When every point is accepted, write '_Nothing skipped._'.
               The pipeline posts the plan for you: do not run gh. Do not modify any file in the repository and do not write .agent-summary.md."
 
@@ -608,6 +610,8 @@ spec:
                 PROMPT="$PROMPT
 
               A triage of the remarks was already done and posted on the pull request. Implement exactly the items of the checklist under 'Implementation plan'. Do not implement anything listed under 'Not doing' (unless it turns out to be needed for a checklist item; then say so in the summary), and report those points as not done with their reason. If the plan says no code changes, do not modify any file.
+
+              $(source /config/plan-spec.sh; printf '%s' "${PLAN_PR_CRITERIA_IMPLEMENT}")
 
               $(cat /workspace/out/plan.md)"
               fi
