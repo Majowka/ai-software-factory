@@ -35,7 +35,7 @@ else
     fi
     if [ "$rc" = 0 ]; then
       out="$(STANDING_MODE="$md" python3 "$SCAN" 2>&1)" || rc=$?
-      printf '%s\n' "$out" | grep -v '^STAT '
+      printf '%s\n' "$out"   # includes the line `STAT ...`: the one summary line of a pass
       stat="$(printf '%s\n' "$out" | sed -n 's/^STAT //p' | tail -n 1)"
     fi
     unset GH_TOKEN
