@@ -752,6 +752,8 @@ echo "$out" | grep -q "delivery $G3 unknown to GitHub (or another installation)"
   && ok "wake: a delivery of another installation is ignored" || bad "wake other installation: $out"
 [ "$(grep -c '^DELETE .*/configmaps/wake-' "$w/k8s.log")" = 4 ] && ! grep -q 'configmaps/wake-0d' "$w/k8s.log" && echo "$out" | grep -q "delivery $G4 not listed by GitHub yet, kept" \
   && ok "wake: answered wake-ups are deleted, a delivery GitHub does not list yet is kept" || bad "wake deletes: $(cat "$w/k8s.log")"
+# A kept delivery (not listed yet) may be a person's newer card move: the mirror writes no person's state meanwhile
+[ "$(cat "$STATE_DIR/wake.pending")" = "$G4" ] && mirror_wakes_pending && ok "wake: a kept delivery is in wake.pending and the mirror sees it" || bad "wake.pending: $(cat "$STATE_DIR/wake.pending" 2>&1)"
 # A delivery off the first page (a busy hour, all installations together): the next pages are read, by cursor, while
 # they reach back to the wake-up (I9)
 app_get_ok="$(declare -f app_get)"
@@ -781,6 +783,7 @@ wake_check > /dev/null 2>&1
 [ "$(grep -c '^DELETE' "$w/k8s.log")" = 2 ] && grep -q 'configmaps/wake-0c' "$w/k8s.log" && grep -q 'configmaps/wake-zz' "$w/k8s.log" && [ ! -s "$WAKE_LOG" ] \
   && ok "wake: no answer from GitHub keeps the wake-up (only the 10 min old one and the invalid one go)" || bad "wake 502: $(cat "$w/k8s.log")"
 eval "$app_get_ok"
+grep -qx "$G1" "$STATE_DIR/wake.pending" && grep -qx "$G4" "$STATE_DIR/wake.pending" && ok "wake: no answer from GitHub keeps the delivery pending too" || bad "wake.pending 502: $(cat "$STATE_DIR/wake.pending")"
 echo observe > "$MODE_DIR/wake"; : > "$WAKE_LOG"; rm -f "$STATE_DIR/deliveries.json"
 out="$(wake_check 2>&1)"; rc=$?
 [ "$rc" = 1 ] && echo "$out" | grep -q "observe: wake issues/labeled o/r#80 by kamil" && ok "wake observe: logged, the tick keeps its pace" || bad "wake observe: rc=$rc $out"
@@ -1273,5 +1276,23 @@ obs_items='{"items":[
 obs_jq="$(sed -n "/^reduce_runs='/,/^  *done: .status.completionTime/p" "$repo_root/agents/reconcile/reconcile.sh" | sed "1s/^reduce_runs='//; \$s/'\$//")"
 [ -n "$obs_jq" ] && [ "$(jq -c "$obs_jq | .name" <<<"$obs_items" 2>/dev/null | tr -d '\n')" = '"r-cmt"' ] \
   && ok "reconcile: a run of mode observe is not listed (no label, card, resume or outcome from it)" || bad "observe run listed: $(jq -c "$obs_jq | .name" <<<"$obs_items" 2>&1 | head -3)"
+
+# --- a card moved twice within seconds: the mirror does not put the older move back (mesh-manager#6955) ---
+echo observe > "$MODE_DIR/wake"; printf 'x\n' > "$STATE_DIR/wake.pending"; touch "$STATE_DIR/wake.pending"
+mirror_wakes_pending && ok "mirror: a fresh wake.pending holds person's states back" || bad "wake.pending fresh"
+touch -d '-11 minutes' "$STATE_DIR/wake.pending"
+! mirror_wakes_pending && ok "mirror: a wake.pending of a dead poller (older than WAKE_MAX_AGE) counts for nothing" || bad "wake.pending stale"
+: > "$STATE_DIR/wake.pending"; ! mirror_wakes_pending && ok "mirror: an empty wake.pending holds nothing back" || bad "wake.pending empty"
+card_name="Triage"; card_at="$(date -u -d '-9 seconds' +%FT%TZ)"
+gql() { jq -n --arg n "$card_name" --arg a "$card_at" '{data: {node: {fieldValueByName: {name: $n, updatedAt: $a}}}}' > "$2"; echo 200; }
+MIRROR_ECHO_FILE="$w/card-echo.log"; printf 'o/r#200 ai:backlog %s\n' "$(( $(date +%s) - 40 ))" > "$MIRROR_ECHO_FILE"
+mirror_card_moved IT200 o/r#200 ai:backlog \
+  && ok "mirror: a card moved to Triage after the bot's last write is a person's move, ai:backlog is not written over it" || bad "card moved"
+card_name="Backlog"; ! mirror_card_moved IT200 o/r#200 ai:backlog && ok "mirror: a card already in the wanted column is not a move" || bad "card same column"
+card_name="Recenzja"; ! mirror_card_moved IT200 o/r#200 ai:backlog && ok "mirror: a bot's column (Recenzja) is never held back" || bad "card bot column"
+card_name="Triage"; card_at="$(date -u -d '-30 minutes' +%FT%TZ)"
+! mirror_card_moved IT200 o/r#200 ai:backlog && ok "mirror: a move older than SYNC_HUMAN_HOLD no longer holds the mirror back" || bad "card old move"
+card_at="$(date -u -d '-9 seconds' +%FT%TZ)"; printf 'o/r#200 ai:triage %s\n' "$(date +%s)" > "$MIRROR_ECHO_FILE"
+! mirror_card_moved IT200 o/r#200 ai:backlog && ok "mirror: the card write of the bot itself (echo at the same time) is not a person's move" || bad "card own write"
 
 exit "$fail"
