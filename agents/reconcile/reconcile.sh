@@ -347,9 +347,11 @@ outcomes_tick() {
         + (if $s.skipped then {skipped: true} else {} end)
         + (if $s.verify_failed then {verify_failed: true} else {} end)
         + (if ($s.needs_human // "") != "" then {needs_human: $s.needs_human} else {} end)
-        # Etap and Silnik of the board (sync.sh): the last agent task of the run and the engines that ran
+        # Etap and Silnik of the board (sync.sh): the last agent task of the run and the engines of THAT task (a fallback
+        # adds one); "none started" when its engine never ran (the task died before the model, e.g. on a usage limit).
+        # Not the engines of the whole run: the plan on Opus would show as the engine of a failed implementation.
         + (if (($s.agents // []) | length) > 0 then {stage: ($s.agents | last | .task // ""),
-            engines: ([$s.agents[].ran[]?] | unique | join(", ") | .[0:100])} else {} end)
+            engines: (($s.agents | last | .ran // []) | unique | join(", ") | if . == "" then "none started" else .[0:100] end)} else {} end)
         + (if ($f.class // "") != "" then {failure_class: $f.class} else {} end)
         # authorize-author failed: the author (or commenter) has no write on the repository (N8)
         # (not when the failure has a transient class: an eviction or a GitHub error is no refusal)
