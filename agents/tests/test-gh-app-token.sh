@@ -59,4 +59,18 @@ t4="$(GH_APP_TOKEN_REPOSITORIES="mesh-manager" GH_APP_TOKEN_PERMISSIONS="content
 t5="$(REFUSE=1 GH_APP_TOKEN_STRICT=1 GH_APP_TOKEN_PERMISSIONS="contents=write" tok)"; rc5=$?
 [ -z "$t5" ] && [ "$rc5" != 0 ] && grep -q "GH_APP_TOKEN_STRICT" "$tmp/err" && [ "$(wc -l < "$tmp/curl.log")" = 1 ] \
   && echo "ok   strict: a refused narrowed token is an error, the full token is never minted" || { echo "FAIL strict: [$t5] rc=$rc5 $(cat "$tmp/err" "$tmp/curl.log")"; fail=1; }
+# GH_APP_TOKEN_STRICT_REPOS (review.env): a run on a listed repository gets a token narrowed to it and never the full one
+mkdir -p "$tmp/cfg"; echo 'GH_APP_TOKEN_STRICT_REPOS="Majowka/gitops"' > "$tmp/cfg/review.env"
+: > "$tmp/curl.log"
+t6="$(AGENT_CONFIG_DIR="$tmp/cfg" REPO_FULL_NAME=Majowka/gitops tok)"
+[ "$t6" = narrow ] && [ "$(head -n1 "$tmp/curl.log")" = '{"repositories":["gitops"]}' ] \
+  && echo "ok   strict repo: token narrowed to the repository of the run" || { echo "FAIL strict repo: $t6 $(cat "$tmp/curl.log")"; fail=1; }
+: > "$tmp/curl.log"
+t7="$(REFUSE=1 AGENT_CONFIG_DIR="$tmp/cfg" REPO_FULL_NAME=Majowka/gitops tok)"; rc7=$?
+[ -z "$t7" ] && [ "$rc7" != 0 ] && [ "$(wc -l < "$tmp/curl.log")" = 1 ] \
+  && echo "ok   strict repo: narrowing refused = error, no full token" || { echo "FAIL strict repo refused: [$t7] rc=$rc7 $(cat "$tmp/curl.log")"; fail=1; }
+: > "$tmp/curl.log"
+t8="$(AGENT_CONFIG_DIR="$tmp/cfg" REPO_FULL_NAME=Majowka/infrastructure tok)"
+[ "$t8" = full ] && [ "$(cat "$tmp/curl.log")" = "<none>" ] \
+  && echo "ok   other repo: the full token as before" || { echo "FAIL other repo: $t8"; fail=1; }
 exit $fail

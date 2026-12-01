@@ -1,0 +1,2 @@
+# Class A of the approve-gate (read from the base branch): text files only. PNG/binary files are never class A (diff_modes).
+docs/diagrams/**
