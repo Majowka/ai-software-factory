@@ -2453,7 +2453,7 @@ data:
     # Fields: v, finished, run, uid, pipeline, repo, kind (issue|pr), number, mode, author, created, started, queued_s
     # (waiting for the dispatcher), duration_s, result (succeeded|skipped|failed|timeout|cancelled|unauthorized), reason,
     # tasks {name: {r: reason, s: seconds}}, agents [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], claude {tasks, s},
-    # tokens {i input, o output, r reasoning, cr cache read, cw cache write, t total, usd cost the engines report}, fallbacks, pr_url, pushed, verify_failed, fail {cls (timeout|eviction|ci|review-blocker|budget|conflict|hold|verify|limit|other), gate (first red gate of the last verify attempt, [a-z0-9._-]{1,40})}, image (12 hex of the first step image digest), origin (where the run came from, e.g. standing:flaky: label ai-factory/origin or param origin of the PipelineRun, [a-z0-9:._-]{1,40}; absent = a person or a webhook), observe (mode observe: the verdict of the review that was only logged), factory_config (<status>@<12 hex of the default branch> of .factory/factory.yaml, from record-run), truncated. Empty fields are left out.
+    # tokens {i input, o output, r reasoning, cr cache read, cw cache write, t total, usd cost the engines report}, fallbacks, pr_url, pushed, verify_failed, fail {cls (timeout|eviction|oom|ci|review-blocker|budget|conflict|hold|verify|limit|other; oom added with the same v:1, readers ignore a class they do not know: N and N-1), gate (first red gate of the last verify attempt, [a-z0-9._-]{1,40})}, image (12 hex of the first step image digest), origin (where the run came from, e.g. standing:flaky: label ai-factory/origin or param origin of the PipelineRun, [a-z0-9:._-]{1,40}; absent = a person or a webhook), observe (mode observe: the verdict of the review that was only logged), factory_config (<status>@<12 hex of the default branch> of .factory/factory.yaml, from record-run), truncated. Empty fields are left out.
     run_log_entry() {
       jq -c --slurpfile tr "$2" '
         def secs(a; b): if a != null and b != null then ((b | fromdateiso8601) - (a | fromdateiso8601)) else null end;
@@ -2470,9 +2470,11 @@ data:
         | (if ($c.reason // "") == "PipelineRunTimeout" then "timeout" else "" end) as $c_timeout
         | ([$items[] | select(ptask != "record-run") | .status.conditions[0] // {} | select(.status == "False")
             | ((.reason // "") + " " + (.message // ""))] | any(test("evict|low on resource|DiskPressure|NodeLost|NodeShutdown|preempt"; "i"))) as $evicted
+        | ([$items[] | select(ptask != "record-run") | .status.steps[]? | select((.terminated.reason // "") == "OOMKilled")] | length > 0) as $oomk
         | ($sum.needs_human // "") as $nh
         | (if $c_timeout != "" then "timeout"
            elif $evicted then "eviction"
+           elif ($sum.oom // false) or $oomk then "oom"
            elif $nh == "CI" then "ci"
            elif $nh == "bloker recenzji" then "review-blocker"
            elif $nh == "budżet" then "budget"
@@ -2596,22 +2598,31 @@ data:
   # resume_class <taskruns.json> <pods.json> <out dir>: prints why the run failed when the cause may pass, or nothing.
   # taskruns.json is the TaskRun list of the run, pods.json an object {pod name: {reason, disruption}} of the pods of the
   # failed TaskRuns, out dir the run's /workspace/out (agent-tasks.jsonl, pr-url.txt, pushed). Classes: evicted (pod
-  # evicted, preempted or its node gone), image-pull, and from the last agent task (agent-run.sh): rate-limit, provider,
+  # evicted, preempted or its node gone), image-pull, oom, and from the last agent task (agent-run.sh): rate-limit, provider,
   # stalled. A timeout or a cancel is never transient (another try ends the same way), nor is anything after a push.
+  # oom: the marker <out dir>/oom (written by the verify task when a child process of the build was OOM-killed again after
+  # its one fix with the OOM hint; the workspace is visible here) or a failed TaskRun step that terminated with reason
+  # OOMKilled (state.terminated: the Tekton container has restartPolicy Never, so not lastState) or, when nothing else
+  # explains it (no eviction, no image pull), with exit code 137. The resume of an oom is a re-plan with the history of the
+  # task (ai-factory/history), not a repeat; it has no wait and shares RUN_RESUME_MAX with the other classes.
   run-resume.sh: |
     resume_class() {
       local c=""
       if [ -s "$3/pr-url.txt" ] || [ -s "$3/pushed" ]; then return 0; fi
-      c="$(jq -r --slurpfile pods "$2" '
+      c="$(jq -r --slurpfile pods "$2" --argjson marker "$([ -f "$3/oom" ] && echo true || echo false)" '
         ($pods[0] // {}) as $pods
         | [.items[]? | select((.metadata.labels["tekton.dev/pipelineTask"] // "") as $t | $t != "report-failure" and $t != "record-run")
             | ((.status.conditions // []) | map(select(.type == "Succeeded")) | first // {}) as $c
             | select($c.status == "False")
-            | {pod: (.status.podName // ""), reason: ($c.reason // ""), text: (($c.reason // "") + " " + ($c.message // ""))}] as $failed
+            | {pod: (.status.podName // ""), reason: ($c.reason // ""), text: (($c.reason // "") + " " + ($c.message // "")),
+               oomkilled: any(.status.steps[]?; (.terminated.reason // "") == "OOMKilled"),
+               k137: any(.status.steps[]?; (.terminated.exitCode // 0) == 137)}] as $failed
         | if any($failed[]; .reason | test("Timeout|Cancel"; "i")) then "none"
+          elif $marker or any($failed[]; .oomkilled) then "oom"
           elif any($failed[]; ($pods[.pod] // {}) | (.reason == "Evicted" or .reason == "Preempting" or (.disruption // "") != "")) then "evicted"
           elif any($failed[]; .text | test("evict|low on resource|DiskPressure|NodeLost|NodeShutdown|node .*not ready|preempt|pods? \"[^\"]*\" not found"; "i")) then "evicted"
           elif any($failed[]; .text | test("ImagePull|pull image|ErrImage"; "i")) then "image-pull"
+          elif any($failed[]; .k137) then "oom"
           else "" end' "$1" 2>/dev/null)"
       [ "$c" = none ] && return 0
       if [ -z "$c" ] && [ -s "$3/agent-tasks.jsonl" ]; then
@@ -2629,7 +2640,8 @@ data:
     # transient class; {class, attempt, max, wait_s, after} to resume (the wait is at least the provider's Retry-After);
     # {class, attempt, max, exhausted: true} when the resumes are used up or the pipeline is not in RUN_RESUME_PIPELINES
     # (max 0); {class, attempt, max, retry_after_s, too_long: true} when the provider asked for a longer wait than
-    # RUN_RESUME_MAX_WAIT (the failed run is pruned after an hour, so its resume would be lost).
+    # RUN_RESUME_MAX_WAIT (the failed run is pruned after an hour, so its resume would be lost). Class oom: wait 0 (nothing
+    # to wait for), the same counter RUN_RESUME_MAX as the transient classes (an eviction and an OOM together use it up).
     # Settings: RUN_RESUME_MAX, RUN_RESUME_BACKOFF, RUN_RESUME_PIPELINES, RUN_RESUME_MAX_WAIT.
     resume_plan() {
       local class="$1" n="${2:-0}" pipeline="$3" ra="${4:-0}" max="${RUN_RESUME_MAX:-2}" waits wait
@@ -2650,6 +2662,7 @@ data:
         return 0
       fi
       [ "$ra" -gt "$wait" ] && wait=$(( ra + 30 ))
+      [ "$class" = oom ] && wait=0
       jq -cn --arg c "$class" --argjson n "$((n + 1))" --argjson m "$max" --argjson w "$wait" \
         '{class: $c, attempt: $n, max: $m, wait_s: $w, after: ((now + $w) | floor | todate)}'
     }
@@ -2669,6 +2682,7 @@ data:
         quota) echo "the model provider's usage limit is used up" ;;
         provider) echo "the model provider was not reachable or answered with a server error" ;;
         stalled) echo "the agent produced no output and changed no file for ${AGENT_STALL_MINUTES:-30} minutes" ;;
+        oom) echo "a process of the build or the container ran out of memory (OOM); the new run is a re-plan that is told about it, not a plain repeat" ;;
         *) echo "$1" ;;
       esac
     }

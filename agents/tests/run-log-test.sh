@@ -82,6 +82,20 @@ done
 mk f6 "bloker recenzji" "" false ""; [ "$(fl run f6 '.fail.cls')" = '"review-blocker"' ] || fail "review-blocker"
 mk f7 "ścieżki chronione" "" false ""; [ "$(fl run f7 '.fail.cls')" = '"hold"' ] || fail "hold"
 
+# oom: out/oom of verify (record-run summary oom) -> fail.cls oom with the gate; a step OOMKilled (state.terminated) too;
+# before verify / other, after timeout; v stays 1
+mk f8 "" "backend" true ""
+jq '(.items[] | select(.metadata.name == "t2") | .status.results[0].value) |= (fromjson | .oom = true | tojson)' "$w/f8.json" > "$w/f8o.json"
+[ "$(fl run f8o '.fail')" = '{"cls":"oom","gate":"backend"}' ] || fail "oom from the summary: $(fl run f8o .fail)"
+[ "$(fl run f8o '.v')" = 1 ] || fail "oom changed v"
+mk f9 "" "" false "step failed"
+jq '(.items[] | select(.metadata.name == "t4") | .status.steps[0]) += {terminated: {reason: "OOMKilled", exitCode: 137}}' "$w/f9.json" > "$w/f9o.json"
+[ "$(fl failed f9o '.fail.cls')" = '"oom"' ] || fail "oom from a step OOMKilled: $(fl failed f9o .fail)"
+[ "$(fl failed f9 '.fail.cls')" = '"other"' ] || fail "failed step without OOM"
+[ "$(fl timeout f8o '.fail.cls')" = '"timeout"' ] || fail "timeout before oom"
+mk f10 "" "" false ""; jq '(.items[] | select(.metadata.name == "t4") | .status.steps[0]) += {terminated: {reason: "Error", exitCode: 137}}' "$w/f10.json" > "$w/f10o.json"
+[ "$(fl run f10o 'has("fail")')" = false ] || fail "exit 137 alone is not oom in the run log"
+
 # origin: label ai-factory/origin or param origin, allowlisted; absent otherwise
 jq '.metadata.labels["ai-factory/origin"] = "standing:flaky"' "$w/run.json" > "$w/o1.json"
 [ "$(fl o1 f3 '.origin')" = '"standing:flaky"' ] || fail "origin from label"

@@ -35,6 +35,7 @@ setup() { # <mode> : fresh workspace, config and repository with one uncommitted
   printf 'echo configmap-script >> %s/ran\nexit 0\n' "$w" > "$w/config/verify--majowka--demo.sh"
   # Fake agent: records the task and whether REPO_SHARDS reached it; the review writes the verdict of $REVIEW_VERDICT
   cat > "$w/config/agent-run.sh" <<EOF
+printf '%s' "\$4" > "$w/last-prompt-\$1"
 echo "\$1 REPO_SHARDS=\${REPO_SHARDS:-unset}" >> "$w/agent-calls"
 if [ "\$1" = review ]; then printf '%b\n' "\${REVIEW_VERDICT:-VERDICT: ok}" > "$w/workspace/out/self-review.md"; fi
 exit 0
@@ -140,6 +141,37 @@ sed -i 's/=enforce/=observe/' "$w/config/factory-config.env"
 PATH="$w/bin:$PATH" FACTORY_CONFIG="$FC" FACTORY_CONFIG_PY="$loader" FACTORY_BUNDLE_DIR="$w/workspace/factory" \
   bash "$w/ci-failures.sh" Majowka/demo abc "$w/ci.md" > /dev/null 2>&1
 check "ci-failures (observe): the agent-config list, not the bundle's" '[ -s "$w/ci.md" ] && ! grep -q "Tag never pushed." "$w/ci.md"'
+
+# 8. OOM of a child process of the build (bash: "Killed", exit 137, cgroup counter): one fix attempt with an OOM hint
+# (the limit of memory.max of the container), then out/oom, no pull request (the step fails); an ordinary red build is unchanged
+export CGROUP_DIR="$w/cg"; mkdir -p "$CGROUP_DIR"; echo 3221225472 > "$CGROUP_DIR/memory.max"; printf 'oom_kill 0\n' > "$CGROUP_DIR/memory.events"
+setup enforce
+FC="$(bundle '{"verify": {"command": "printf \"x.sh: line 3: 4242 Killed   pytest -q\\n\"; exit 1", "max_fix_attempts": 3}}')"
+run_verify; rc=$?
+check "oom: the step fails (publish is skipped)" '[ "$rc" -ne 0 ]'
+check "oom: exactly one fix attempt, then out/oom" '[ "$(grep -c "^fix" "$w/agent-calls")" = 1 ] && [ -e "$w/workspace/out/oom" ]'
+check "oom: the hint names the limit of the container, not a fixed 3Gi" 'grep -q "out-of-memory" "$w/last-prompt-fix" && grep -q "limit of 3072Mi" "$w/last-prompt-fix"'
+check "oom: the note says so, verify-failed is set" 'grep -q "lack of memory" "$w/workspace/out/verify-note.md" && [ -e "$w/workspace/out/verify-failed" ]'
+setup enforce; echo 1073741824 > "$CGROUP_DIR/memory.max"
+FC="$(bundle '{"verify": {"command": "exit 137", "max_fix_attempts": 3}}')"
+run_verify; rc=$?
+check "oom: exit 137 alone counts, the hint has the other limit (1024Mi)" '[ "$rc" -ne 0 ] && [ -e "$w/workspace/out/oom" ] && grep -q "limit of 1024Mi" "$w/last-prompt-fix"'
+setup enforce; echo 3221225472 > "$CGROUP_DIR/memory.max"
+printf 'n=$(awk "/^oom_kill/{print \\$2}" %s/memory.events); echo "oom_kill $((n + 1))" > %s/memory.events; exit 1\n' "$CGROUP_DIR" "$CGROUP_DIR" > "$w/inc.sh"
+FC="$(bundle "{\"verify\": {\"command\": \"bash $w/inc.sh\", \"max_fix_attempts\": 3}}")"
+run_verify; rc=$?
+check "oom: the cgroup counter oom_kill growing during the build counts" '[ "$rc" -ne 0 ] && [ -e "$w/workspace/out/oom" ] && [ "$(grep -c "^fix" "$w/agent-calls")" = 1 ]'
+printf 'oom_kill 0\n' > "$CGROUP_DIR/memory.events"
+setup enforce
+FC="$(bundle "{\"verify\": {\"command\": \"if [ -e $w/second ]; then exit 0; fi; touch $w/second; printf 'x.sh: line 3: 1 Killed pytest\\\\n'; exit 1\", \"max_fix_attempts\": 3}}")"
+rm -f "$w/second"; run_verify; rc=$?
+check "oom: green after the one fix attempt -> no marker, the run goes on" '[ "$rc" = 0 ] && [ ! -e "$w/workspace/out/oom" ] && [ "$(grep -c "^fix" "$w/agent-calls")" = 1 ] && grep -q "Build verification passed" "$w/workspace/out/verify-note.md"'
+setup enforce
+FC="$(bundle '{"verify": {"command": "echo FAILED tests/test_x.py::test_a; exit 1", "max_fix_attempts": 3}}')"
+run_verify; rc=$?
+check "ordinary red build: unchanged (3 fix attempts, draft verdict, step ends 0, no oom marker)" \
+  '[ "$rc" = 0 ] && [ "$(grep -c "^fix" "$w/agent-calls")" = 3 ] && [ ! -e "$w/workspace/out/oom" ] && [ -e "$w/workspace/out/verify-failed" ] && ! grep -q "out-of-memory" "$w/last-prompt-fix"'
+unset CGROUP_DIR
 
 if [ "$fails" -gt 0 ]; then echo "$fails test(s) failed"; echo "--- last step log:"; tail -n 30 "$w/step.log"; exit 1; fi
 echo "all tests passed"
