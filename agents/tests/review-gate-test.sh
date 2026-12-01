@@ -290,7 +290,9 @@ advice_fix() { new_fix "$1"
   git_q add -A; git_q commit -qm "pr $1"
   PR_HEAD="$(git -C "$w/repo" rev-parse HEAD)"; printf '%s' "$PR_HEAD" > "$w/head-sha"
   jq --arg h "$PR_HEAD" '.headRefOid = $h' "$FIX/prview.json" > "$FIX/p" && mv "$FIX/p" "$FIX/prview.json"
-  jq -n --arg b "$BASE_SHA" '{base: {sha: $b}}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+  jq -n --arg b "$BASE_SHA" '{base: {sha: $b, ref: "main"}}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+  jq -n --arg b "$BASE_SHA" '{sha: $b}' > "$FIX/GET_repos_Majowka_demo_commits_main.json"  # tip of the base branch (allowlist is read there)
+  echo '[]' > "$FIX/GET_repos_Majowka_demo_pulls_7_commits.json"  # no commit of the factory itself in the PR
   echo "$2" > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"; }
 sed -i 's/^REVIEW_ADVICE_REPOS=.*/REVIEW_ADVICE_REPOS="Majowka\/demo"/' "$AGENT_CONFIG_DIR/review.env"
 echo '{"verdict": "approve", "findings": [], "advice": {"opinion": "raczej tak", "reason": "small"}}' > "$w/out/review.json"
@@ -370,7 +372,7 @@ sed -i 's|^AUTO_MERGE_REPOS=.*|AUTO_MERGE_REPOS="Majowka/gitops"|' "$AGENT_CONFI
 new_fix gate-optout
 : > "$REVIEW_GATE_OUT/summary.md"
 ( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
-check "gate, repo not in AUTO_MERGE_REPOS: no review request, no auto-merge, summary says so" '[ ! -f "$FIX/event-factory_review.json" ] && ! grep -q "pr merge" "$FIX/calls.log" && grep -q "not enabled for this repository" "$REVIEW_GATE_OUT/summary.md"'
+check "gate, repo not in AUTO_MERGE_REPOS: independent review is still requested, no auto-merge" '[ -f "$FIX/event-factory_review.json" ] && ! grep -q "pr merge" "$FIX/calls.log"'
 sed -i 's/^AUTO_REVIEW=1/AUTO_REVIEW=0/' "$AGENT_CONFIG_DIR/review.env"
 new_fix gate-optout-nr
 ( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1

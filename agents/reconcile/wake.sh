@@ -16,6 +16,9 @@ WAKE_MAX_AGE="${WAKE_MAX_AGE:-600}"
 # A delivery GitHub does not list yet is kept this long before it counts as unknown
 WAKE_UNLISTED_GRACE="${WAKE_UNLISTED_GRACE:-120}"
 WAKE_LOG="${WAKE_LOG:-$STATE/wakes.jsonl}"
+# Deliveries kept for the next poll (not listed by GitHub yet, or no answer), one guid a line, rewritten by every wake_check:
+# a person's move may be among them, so the mirror (mirror.sh) writes no person's state (backlog / triage / queued) meanwhile
+WAKE_PENDING_FILE="${WAKE_PENDING_FILE:-$STATE/wake.pending}"
 
 # app_jwt: the App's JWT (GH_APP_JWT_ONLY=1 gh-app-token.sh), renewed every 8 minutes
 jwt="" jwt_at=0
@@ -93,7 +96,8 @@ wake_check() {
   [ "$code" = 200 ] || return 1
   jq -r '.items[] | "\(.metadata.name) \(.data.delivery // "-") \(.metadata.creationTimestamp | fromdateiso8601)"' "$STATE/wakes.json" 2>/dev/null \
     > "$STATE/wakes.txt" || return 1
-  [ -s "$STATE/wakes.txt" ] || return 1
+  [ -s "$STATE/wakes.txt" ] || { : > "$WAKE_PENDING_FILE"; return 1; }
+  : > "$WAKE_PENDING_FILE.new"
   [ "$m" = off ] || app_jwt || echo "wake: could not mint the App JWT" >&2
   while read -r name guid created; do
     if [ "$m" = off ]; then
@@ -111,6 +115,7 @@ wake_check() {
     # poll, at most WAKE_MAX_AGE
     if [ "$rc" != 0 ] && { [ "$rc" = 2 ] || [ "$age" -lt "$WAKE_UNLISTED_GRACE" ]; } && [ "$age" -le "$WAKE_MAX_AGE" ]; then
       [ "$rc" = 2 ] || echo "$(date -u +%FT%TZ) wake: delivery ${guid} not listed by GitHub yet, kept" >&2
+      echo "$guid" >> "$WAKE_PENDING_FILE.new"
       continue
     fi
     kapi DELETE "/api/v1/namespaces/${ns}/configmaps/${name}" "$STATE/out.json" >/dev/null
@@ -121,6 +126,7 @@ wake_check() {
     if [ "$m" = enforce ]; then echo "$(date -u +%FT%TZ) wake: ${what}"; woke=0
     else echo "$(date -u +%FT%TZ) observe: wake ${what} (the tick keeps its pace)"; fi
   done < "$STATE/wakes.txt"
+  mv "$WAKE_PENDING_FILE.new" "$WAKE_PENDING_FILE"
   wake_log_trim
 
   return "$woke"

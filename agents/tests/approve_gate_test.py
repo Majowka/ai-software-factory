@@ -20,6 +20,7 @@ class Fake:
     """gh stub: files of the PR, allowlist text (None = 404), errors."""
     files, allowlist, fail_files, fail_allow = [], None, False, False
     rules = []
+    commits = []
     reviews, runs, status, threads, pr_head, posts, events = [], [], {"state": "success", "statuses": []}, [], "", [], []
 
     @classmethod
@@ -35,6 +36,10 @@ class Fake:
             if cls.allowlist is None:
                 return subprocess.CompletedProcess(args, 1, "", "HTTP 404 Not Found")
             return subprocess.CompletedProcess(args, 0, cls.allowlist, "")
+        if a.endswith("/commits/main --jq .sha"):
+            return subprocess.CompletedProcess(args, 0, "c" * 40 + "\n", "")
+        if "/pulls/1/commits" in a:
+            return subprocess.CompletedProcess(args, 0, "\n".join(json.dumps(c) for c in cls.commits), "")
         if "/issues/1/events" in a:
             return subprocess.CompletedProcess(args, 0, "\n".join(json.dumps(e) for e in cls.events), "")
         if "/pulls/1/reviews" in a and "POST" in a:
@@ -102,7 +107,40 @@ class T(unittest.TestCase):
     def setUp(self):
         Fake.files, Fake.allowlist, Fake.fail_files, Fake.fail_allow = [], "docs/archive/**\n", False, False
         Fake.reviews, Fake.runs, Fake.status, Fake.threads, Fake.pr_head, Fake.posts = [], [], {"state": "success", "statuses": []}, [], "", []
-        Fake.events = []
+        Fake.events = []; Fake.commits = []
+
+    def test_factory_commit_blocks_approve(self):
+        r = self.edit_archive(); Fake.files = [f("docs/archive/a.md")]
+        Fake.commits = [{"sha": "a" * 40, "author": "someone", "committer": "klaudiuszai[bot]"}]
+        res = g.classify(args(r, {"checked": ["docs/archive/a.md"]}))
+        self.assertFalse(res["approve_ok"]); self.assertIn("factory itself", " ".join(res["reasons"]))
+        Fake.commits = [{"sha": "b" * 40, "author": "claude", "committer": "web-flow"}]
+        res = g.classify(args(r, {"checked": ["docs/archive/a.md"]}))
+        self.assertTrue(res["approve_ok"], res["reasons"])
+
+    def test_allowlist_read_at_tip_of_base_branch(self):
+        seen = []
+        orig = g.fetch_allowlist
+        g.fetch_allowlist = lambda repo, ref: (seen.append(ref), "docs/archive/**\n")[1]
+        try:
+            r = self.edit_archive(); Fake.files = [f("docs/archive/a.md")]
+            g.classify(args(r, {"checked": ["docs/archive/a.md"]}))
+        finally:
+            g.fetch_allowlist = orig
+        self.assertEqual(seen, ["c" * 40])  # the tip of main, not the base.sha of the arguments
+
+    def test_mesh_manager_allowlist_is_valid_and_narrow(self):
+        text = open(os.path.join(os.path.dirname(__file__), "mm-allowlist.fixture")).read()
+        pats, errs = g.parse_allowlist(text)
+        self.assertEqual(errs, [])
+        for ok in ["backend/app/services/alert_service.py", "backend/tests/unit/services/test_alert_service.py", "frontend/src/pages/A.tsx",
+                   "bridge-go/internal/mqtt/x.go", "docs/adr/0001.md"]:
+            self.assertTrue(g.on_allowlist(ok, pats), ok)
+        for bad in ["backend/pytest.ini", "backend/tests/unit/conftest.py", "backend/alembic/versions/x.py", "backend/requirements.txt",
+                    "backend/Dockerfile", "bridge/update-public-key.pub", "bridge/signing.py", "bridge/install.sh", "tools/fleet_cli/x.py",
+                    "frontend/package.json", "frontend/vitest.config.ts", "frontend/nginx.conf", "tests/unit/test_ci_workflow_guards.py",
+                    "bridge-go/.golangci.yml", "Makefile", ".github/workflows/ci.yml", "frontend/src/setupTests.tsx"]:
+            self.assertFalse(g.on_allowlist(bad, pats), bad)
 
     def pr_of(self, files, extra=()):
         """A repo whose reviewed commit changes exactly what the API list says (renames as delete + add)."""
@@ -553,6 +591,16 @@ class ChecksTest(unittest.TestCase):
         ok, why = self.verdict()
         self.assertFalse(ok); self.assertIn("tests", why)
         Fake.runs = [run("tests")]
+        self.assertTrue(self.verdict()[0])
+
+    def test_required_context_with_spaces_and_emoji(self):
+        os.environ["REVIEW_REQUIRED_CHECKS"] = "o/r:CI%20/%20Backend o/r:\U0001F4CA%20Quality%20Gates"
+        self.assertEqual(g.required_checks("o/r"), ["CI / Backend", "\U0001F4CA Quality Gates"])
+        Fake.rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [
+            {"context": "CI / Backend", "integration_id": 15368}, {"context": "\U0001F4CA Quality Gates", "integration_id": 15368}]}}]
+        Fake.runs = [run("CI / Backend")]
+        self.assertIn("Quality Gates", self.verdict()[1])
+        Fake.runs.append(run("\U0001F4CA Quality Gates"))
         self.assertTrue(self.verdict()[0])
 
     def test_required_ruleset_mismatch_or_unreadable(self):

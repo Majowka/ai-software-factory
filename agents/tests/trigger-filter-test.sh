@@ -70,7 +70,8 @@ check("pr-auto-review: mode observe, author is the PR author, run named after th
       and bp["comment-author"] == "$(body.pull_request.user.login)" and bp["comment-id"] == "obs-$(body.repository.id)-$(body.pull_request.number)-$(extensions.head_short)")
 check("pr-auto-review: binding is in the kustomization", "triggerbinding-pr-auto-review.yaml" in open(os.path.join(root, "tekton/kustomization.yaml")).read())
 cm = yaml.safe_load(open(os.path.join(root, "agents/configmap-agent-config.yaml")))["data"]["review.env"]
-check("pr-auto-review: REVIEW_AUTO_REPOS lists only Majowka/infrastructure (observation)", 'REVIEW_AUTO_REPOS="Majowka/infrastructure"' in cm)
+check("pr-auto-review: REVIEW_AUTO_REPOS lists the repositories of the automatic review (infrastructure, gitops, ai-software-factory)",
+      'REVIEW_AUTO_REPOS="Majowka/infrastructure Majowka/gitops Majowka/ai-software-factory"' in cm)
 
 print(f"{fails} failure(s)")
 sys.exit(1 if fails else 0)

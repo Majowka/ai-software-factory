@@ -169,7 +169,7 @@ file, because other files of the working tree are under the agent's control like
 
 ## Test environment of the agent
 
-Before the engine of the implement step starts, `test-env.sh` (agent-config, called by the agent step of `issue-agent`;
+Before the engine of the implement step starts, `test-env.sh` (agent-config, called by the agent step of `issue-agent`, `issue-comment-agent` and `pr-comment-agent`;
 `agents/tests/test-env-test.sh`) picks the verify script like the verify step does, runs it with `VERIFY_MODE=prepare` and
 `describe` from memory, and adds a block to the prompt: status (`ready`, `partial`, `unavailable`), what is installed, how to
 run single tests, and the rules (only the tests of the changed code; no full shards, which stay in verify; no installing
@@ -180,6 +180,11 @@ set (or `skip`), when the repository sets `verify.command`, when the script lack
 questions. A failure never stops the run. The venvs live in `$HOME/.cache/verify-venv`, shared with the verify step: a venv that
 no longer matches its recorded install (package added, `.pth` or `sitecustomize` planted) is recreated before use.
 Maven repositories without a script get `mvn dependency:resolve`.
+
+A gate that cannot build its environment for reasons of the infrastructure (permission denied, no network, no disk; the
+verify script decides, `mesh-manager` uses exit 4 of a gate) is shown as `:construction: infrastructure, not run`, not as a
+failure: no fix attempt is spent on it, the script still exits 0, and verify-build adds a note and keeps the pull request off
+auto-merge. A broken dependency (a conflict the change caused) stays a failure.
 
 - Processes: nothing the agent, the build or the regression check starts outlives its phase. Every engine call runs in
   a session of its own (`setsid`); when it returns, that session and every process of the step's container that is not
