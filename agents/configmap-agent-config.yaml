@@ -2066,7 +2066,7 @@ data:
   # REVIEW_AUTOMERGE_REPOS: repositories where the class gate must govern approval and auto-merge (gitops, ai-software-factory).
   # Invariant: such a repository (and every one in REVIEW_APPROVE_REPOS) must be in REVIEW_ADVICE_REPOS; when it is not, the
   # class is B (no approval, no auto-merge) and, with AUTO_REVIEW=0, auto-merge is not enabled either. Repositories outside both
-  # lists (e.g. mesh-manager) keep their behaviour. REVIEW_REQUIRED_CHECKS: "owner/repo:context ..." contexts that must be
+  # lists keep their behaviour (mesh-manager is in REVIEW_APPROVE_REPOS and ADVICE only: no auto-merge, review on `@ai review`). REVIEW_REQUIRED_CHECKS: "owner/repo:context ..." contexts (spaces written %20) that must be
   # successful check-runs of GitHub Actions for an approval, and must also be required by the branch rules of the base branch
   # (a difference = no approval). A repository without an entry needs at least one successful check (neutral/skipped/statuses are
   # no evidence of CI). GH_APP_TOKEN_STRICT_REPOS: for these repositories gh-app-token.sh mints a token narrowed to the repository
@@ -2079,12 +2079,12 @@ data:
   review.env: |
     REVIEW_AUTO_PUBLISH=1
     REVIEW_AUTO_REPOS="Majowka/infrastructure Majowka/gitops Majowka/ai-software-factory"
-    REVIEW_APPROVE_REPOS="Majowka/infrastructure"
-    REVIEW_ADVICE_REPOS="Majowka/infrastructure Majowka/gitops Majowka/ai-software-factory"
+    REVIEW_APPROVE_REPOS="Majowka/infrastructure Majowka/mesh-manager"
+    REVIEW_ADVICE_REPOS="Majowka/infrastructure Majowka/gitops Majowka/ai-software-factory Majowka/mesh-manager"
     REVIEW_AUTOMERGE_REPOS="Majowka/gitops Majowka/ai-software-factory"
     AUTO_MERGE_REPOS="Majowka/gitops Majowka/ai-software-factory"
-    REVIEW_REQUIRED_CHECKS="Majowka/gitops:kustomize Majowka/ai-software-factory:tests"
-    GH_APP_TOKEN_STRICT_REPOS="Majowka/gitops Majowka/ai-software-factory"
+    REVIEW_REQUIRED_CHECKS="Majowka/gitops:kustomize Majowka/ai-software-factory:tests Majowka/mesh-manager:CI%20/%20Detect%20Contract Majowka/mesh-manager:CI%20/%20Frontend Majowka/mesh-manager:CI%20/%20Backend Majowka/mesh-manager:CI%20/%20Smoke Majowka/mesh-manager:CI%20/%20Artifacts Majowka/mesh-manager:CI%20/%20Release Majowka/mesh-manager:📊%20Quality%20Gates"
+    GH_APP_TOKEN_STRICT_REPOS="Majowka/gitops Majowka/ai-software-factory Majowka/mesh-manager"
     AUTO_REVIEW=1
     AUTO_REVIEW_BLOCKING="blocker"
     AUTO_REVIEW_FIX_ROUNDS=1
