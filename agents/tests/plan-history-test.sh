@@ -49,7 +49,7 @@ for p in issue issue-comment pr-comment; do
   if python3 - "$f" <<'PY'
 import sys, re
 s = open(sys.argv[1]).read()
-i = s.index('PLAN_PROMPT="${PLAN_PROMPT}$(plan_history_rules)"')
+i = s.index('PLAN_PROMPT="$PLAN_PROMPT$(plan_history_rules)"')
 j = s.index('bash /config/agent-run.sh plan 15m', i)
 assert s.count('plan_history_rules') == 1 and j - i < 200
 k = s.rindex('source /config/plan-spec.sh', 0, i)

@@ -503,7 +503,7 @@ spec:
 
               # Earlier runs of the task (B2): facts from the Lease history, sentences from a closed set
               source /config/plan-spec.sh
-              PLAN_PROMPT="${PLAN_PROMPT}$(plan_history_rules)"
+              PLAN_PROMPT="$PLAN_PROMPT$(plan_history_rules)"
 
               bash /config/agent-run.sh plan 15m /workspace/plan.log "$PLAN_PROMPT" || echo "Continuing without a plan"
               if [ -s /workspace/out/plan.md ]; then

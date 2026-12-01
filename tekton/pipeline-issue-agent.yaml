@@ -330,7 +330,7 @@ spec:
               fi
 
               # Earlier runs of the task (B2): facts from the Lease history, sentences from a closed set
-              PLAN_PROMPT="${PLAN_PROMPT}$(plan_history_rules)"
+              PLAN_PROMPT="$PLAN_PROMPT$(plan_history_rules)"
 
               bash /config/agent-run.sh plan 15m /workspace/plan.log "$PLAN_PROMPT" || echo "Continuing without a plan"
               # Needs clarification: the questions go on the issue instead of a plan, and the run stops here (no pull request)
