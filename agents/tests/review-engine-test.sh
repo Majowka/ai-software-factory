@@ -97,6 +97,21 @@ run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1
 grep -q "RULES-FROM-DEFAULT" "$w/opencode-args" && ! grep -q "FROM-PR-BRANCH" "$w/opencode-args" || fail "opencode prompt: $(cat "$w/opencode-args")"
 : > "$w/claude-args"; run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t AGENT_ISOLATED=0
 grep -q "RULES-FROM" "$w/claude-args" && fail "AGENT_ISOLATED=0 must not inject (the engine reads the project itself)"
+# a shallow single-branch clone of the base branch (triage, requirements) has no origin/HEAD: origin/<checked-out branch> is used
+rm -rf "$w/repo"; git clone -q --depth 1 --branch main "file://$remote" "$w/repo" 2>/dev/null
+git -C "$w/repo" symbolic-ref -q refs/remotes/origin/HEAD >/dev/null && git -C "$w/repo" remote set-head origin -d >/dev/null
+: > "$w/claude-args"; run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
+grep -q "RULES-FROM-DEFAULT" "$w/claude-args" || fail "shallow clone without origin/HEAD: no instructions: $(cat "$w/claude-args")"
+# no ref at all (a detached, unnamed checkout): said in the log, nothing injected
+git -C "$w/repo" checkout -q --detach; : > "$w/claude-args"; run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
+grep -q "RULES-FROM" "$w/claude-args" && fail "detached checkout: nothing may be injected"
+grep -q "No default branch ref" "$w/log" || fail "the missing ref must be said in the log"
+# a huge file is cut, so the prompt stays far below the 128 KiB limit of one argument
+rm -rf "$w/seed2" "$w/repo"; git clone -q "$remote" "$w/seed2" 2>/dev/null
+( cd "$w/seed2" && git config user.email t@t && git config user.name t && git checkout -q main && head -c 150000 /dev/zero | tr '\0' 'x' > CLAUDE.md && git add -A && git commit -qm big && git push -q origin main )
+git clone -q --branch main "$remote" "$w/repo" 2>/dev/null
+: > "$w/claude-args"; run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
+[ "$(wc -c < "$w/claude-args")" -lt 60000 ] && [ "$(wc -c < "$w/claude-args")" -gt 20000 ] || fail "oversized CLAUDE.md not cut to 20000 bytes: $(wc -c < "$w/claude-args")"
 rm -rf "$w/repo"; mkdir -p "$w/repo"; : > "$w/claude-args"
 run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
 grep -q "Instructions of the repository" "$w/claude-args" && fail "no repository: nothing must be injected"

@@ -297,10 +297,23 @@ data:
     # CLAUDE.md and AGENTS.md of the repository root as of the default branch (origin/HEAD of the clone, i.e. reviewed and
     # merged text), in front of the task prompt. No repository in the working directory (the review runs outside the
     # checkout and strips these files on purpose): nothing is added.
-    if [ -n "$iso" ] && ref="$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)" && [ -n "$ref" ]; then
+    if [ -n "$iso" ] && git rev-parse --git-dir >/dev/null 2>&1; then
+      # origin/HEAD of a full clone; a shallow single-branch clone of the base branch (triage, requirements) has none, and its
+      # checked-out branch is the default branch there, so its origin/<branch> is used. Neither: said in the log, nothing injected.
+      ref="$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)" || ref=""
+      if [ -z "$ref" ]; then
+        br="$(git symbolic-ref -q --short HEAD 2>/dev/null)" || br=""
+        [ -n "$br" ] && git rev-parse -q --verify "refs/remotes/origin/${br}" >/dev/null 2>&1 && ref="origin/${br}"
+      fi
+      if [ -z "$ref" ]; then
+        mkdir -p "$(dirname "$log")"
+        echo "No default branch ref in the checkout: CLAUDE.md and AGENTS.md are not added to the prompt" | tee -a "$log"
+      fi
       instr=""
+      # At most 20000 bytes of each file: an argument over the kernel limit (128 KiB) would stop the engine from starting
       for f in CLAUDE.md AGENTS.md; do
-        c="$(git show "${ref}:${f}" 2>/dev/null | head -c 60000)"
+        [ -n "$ref" ] || break
+        c="$(git show "${ref}:${f}" 2>/dev/null | head -c 20000)"
         [ -n "$c" ] && instr="$(printf '%s\n### %s\n\n%s\n' "$instr" "$f" "$c")"
       done
       if [ -n "$instr" ]; then
