@@ -36,6 +36,8 @@ class Fake:
             if cls.allowlist is None:
                 return subprocess.CompletedProcess(args, 1, "", "HTTP 404 Not Found")
             return subprocess.CompletedProcess(args, 0, cls.allowlist, "")
+        if a.endswith("/commits/main --jq .sha"):
+            return subprocess.CompletedProcess(args, 0, "c" * 40 + "\n", "")
         if "/pulls/1/commits" in a:
             return subprocess.CompletedProcess(args, 0, "\n".join(json.dumps(c) for c in cls.commits), "")
         if "/issues/1/events" in a:
@@ -115,6 +117,17 @@ class T(unittest.TestCase):
         Fake.commits = [{"sha": "b" * 40, "author": "claude", "committer": "web-flow"}]
         res = g.classify(args(r, {"checked": ["docs/archive/a.md"]}))
         self.assertTrue(res["approve_ok"], res["reasons"])
+
+    def test_allowlist_read_at_tip_of_base_branch(self):
+        seen = []
+        orig = g.fetch_allowlist
+        g.fetch_allowlist = lambda repo, ref: (seen.append(ref), "docs/archive/**\n")[1]
+        try:
+            r = self.edit_archive(); Fake.files = [f("docs/archive/a.md")]
+            g.classify(args(r, {"checked": ["docs/archive/a.md"]}))
+        finally:
+            g.fetch_allowlist = orig
+        self.assertEqual(seen, ["c" * 40])  # the tip of main, not the base.sha of the arguments
 
     def test_mesh_manager_allowlist_is_valid_and_narrow(self):
         text = open(os.path.join(os.path.dirname(__file__), "mm-allowlist.fixture")).read()

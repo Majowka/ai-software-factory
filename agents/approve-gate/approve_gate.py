@@ -178,6 +178,17 @@ def fetch_files(repo, pr):
     return files
 
 
+def allowlist_ref(repo, pr):
+    """The allowlist is read from the CURRENT tip of the PR's base branch, not from the PR's own base.sha: a pull request that is
+    behind its base (rulesets without strict checks) keeps the base.sha of the time it was opened and would not see an allowlist
+    merged since. The tip is a commit of the protected branch (a person merged it), never of the PR. Unreadable raises (class B)."""
+    ref = gh("api", f"repos/{repo}/pulls/{pr}", "--jq", ".base.ref").stdout.strip()
+    sha = gh("api", f"repos/{repo}/commits/{urllib.parse.quote(ref, safe='')}", "--jq", ".sha").stdout.strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise RuntimeError(f"tip of {ref} unreadable")
+    return sha
+
+
 def fetch_allowlist(repo, base_sha):
     p = gh("api", "-H", "Accept: application/vnd.github.raw", f"repos/{repo}/contents/.github/factory-allowlist?ref={base_sha}", check=False)
     if p.returncode != 0:
@@ -320,7 +331,7 @@ def classify(a):
             if why:
                 b.append({"path": n, "controls": why})
         res["b_files"] = b
-        patterns, errors = parse_allowlist(fetch_allowlist(a.repo, a.base_sha))
+        patterns, errors = parse_allowlist(fetch_allowlist(a.repo, allowlist_ref(a.repo, a.pr)))
         res["allowlist_errors"] = errors
         res["class"] = decide_class(res["files"], patterns, bool(files))
     except Exception as e:  # fail-closed: no class A, no approval
