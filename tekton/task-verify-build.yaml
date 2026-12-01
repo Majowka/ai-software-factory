@@ -360,7 +360,7 @@ spec:
         gates_details() {
           if [ -s "$OUT/ci-gates.md" ]; then
             printf '\n<details><summary>CI gates (%s)</summary>\n\n' \
-              "$(grep -cE '\| :white_check_mark:' "$OUT/ci-gates.md") passed, $(grep -cE '\| :x:' "$OUT/ci-gates.md") failed, $(grep -cE '\| :warning:' "$OUT/ci-gates.md") repository problem"
+              "$(grep -cE '\| :white_check_mark:' "$OUT/ci-gates.md") passed, $(grep -cE '\| :x:' "$OUT/ci-gates.md") failed, $(grep -cE '\| :warning:' "$OUT/ci-gates.md") repository problem, $(grep -cE '\| :construction:' "$OUT/ci-gates.md") not run (infrastructure)"
             cat "$OUT/ci-gates.md"
             printf '\n</details>\n'
           fi
@@ -421,6 +421,13 @@ spec:
             grep -E '^=== ' "$LOG" || true
             echo "=== Build passed in $((SECONDS - build_start))s ==="
             tail -n 20 "$LOG"
+            # A gate that could not get its environment (infrastructure, not the change): it is no failure for the fix agent, but
+            # the change was not checked by it, so the PR says so and stays off auto-merge
+            if grep -q ':construction:' "$OUT/ci-gates.md" 2>/dev/null; then
+              touch "$OUT/no-auto-merge"
+              fc_note="${fc_note:+${fc_note} }:construction: **A CI gate could not run because of the factory's infrastructure (not because of this change)**, see the CI gates table. Auto-merge is off; check that gate in the repository's CI before merging."
+              echo "=== A gate was not run (infrastructure): no auto-merge ==="
+            fi
             if [ "$regression_needed" = true ]; then
               regression_ok=true
               rrc=0; regression_check || rrc=$?

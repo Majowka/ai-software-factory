@@ -169,8 +169,13 @@ spec:
           value: $(params.base-branch)
         - name: approved-plan
           value: $(params.approved-plan)
+        - name: verify-command
+          value: $(params.verify-command)
       taskSpec:
         params:
+          - name: verify-command
+            type: string
+            default: ""
           - name: factory-config
             type: string
             default: ""
@@ -446,11 +451,22 @@ spec:
                 memory: 256Mi
                 cpu: 100m
               limits:
-                memory: 2Gi
+                memory: 3Gi
                 cpu: "2"
             env:
               - name: FACTORY_CONFIG
                 value: $(params.factory-config)
+              - name: REPO_FULL_NAME
+                value: $(params.repo-full-name)
+              - name: VERIFY_COMMAND
+                value: $(params.verify-command)
+              # Tests the agent runs must not size themselves by the node (the step has 3Gi): same limits as verify
+              - name: GOMAXPROCS
+                value: "2"
+              - name: GOMEMLIMIT
+                value: 1GiB
+              - name: GOFLAGS
+                value: -p=2
               - name: EVENT_TYPE
                 value: $(params.event-type)
               - name: COMMENT_AUTHOR
@@ -535,6 +551,15 @@ spec:
                 PROMPT="$PROMPT
 
               ${REGRESSION_TEST_RULES}"
+              fi
+
+              # Dependencies of the repository, ready before the engine starts (test-env.sh: the verify script in mode prepare, fail-open)
+              TEST_ENV_BLOCK=""
+              if [ -f /config/test-env.sh ]; then
+                TEST_ENV_BLOCK="$(bash /config/test-env.sh 2>> /workspace/out/test-env.log)" || TEST_ENV_BLOCK=""
+              fi
+              if [ -n "${TEST_ENV_BLOCK}" ]; then
+                PROMPT="$PROMPT"$'\n\n'"${TEST_ENV_BLOCK}"
               fi
 
               bash /config/agent-run.sh implement 65m /workspace/agent.log "$PROMPT" || echo "Continuing"

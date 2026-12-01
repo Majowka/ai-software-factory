@@ -1694,19 +1694,34 @@ data:
     }
     venv_done() { venv_state "$1" > "$1.state"; }
     backend_env() {
-      venv_fresh "$backend_venv" 3.13
+      venv_fresh "$backend_venv" 3.13 || return 1
       VIRTUAL_ENV="$backend_venv" uv pip install -q -r "${ROOT}/backend/requirements_ci.txt" && venv_done "$backend_venv"
     }
     env_guards() {
-      venv_fresh "$guards_venv" 3.13
+      venv_fresh "$guards_venv" 3.13 || return 1
       VIRTUAL_ENV="$guards_venv" uv pip install -q pytest==8.3.4 pyyaml==6.0.3 requests==2.32.5 \
         "$(grep -E '^coverage==' "${ROOT}/backend/requirements_ci.txt")" && venv_done "$guards_venv"
     }
     env_bridge() {
-      venv_fresh "$bridge_venv" 3.11
+      # Python 3.11 is not in the image: uv downloads it, and the image's install dir (/opt/uv/python) is root's
+      UV_PYTHON_INSTALL_DIR="${HOME}/.cache/uv-python" venv_fresh "$bridge_venv" 3.11 || return 1
       VIRTUAL_ENV="$bridge_venv" uv pip install -q -r "${ROOT}/bridge/requirements-dev.txt" flake8 bandit && venv_done "$bridge_venv"
     }
     env_go() { ( cd "${ROOT}/bridge-go" && go mod download ); }
+
+    # env_run <env function>: an environment that cannot be built for reasons of the infrastructure (permissions, network,
+    # disk) gives exit 4 (the gate is `infra`, not FAIL); any other failure (a dependency the change broke) stays exit 1
+    infra_re='permission denied|read-only file system|no space left|name resolution|could not resolve|network is unreachable|connection (refused|reset|timed out)|timed out|failed to (download|fetch)|error sending request|operation not permitted'
+    env_run() {
+      local f rc=0; f="$(mktemp)"
+      "$@" > "$f" 2>&1 || rc=$?
+      cat "$f"
+      if [ "$rc" -ne 0 ] && grep -qiE "$infra_re" "$f"; then
+        echo "infrastructure: environment for the gate could not be built ($1): $(grep -iE "$infra_re" "$f" | tail -n 1 | cut -c1-160)"
+        rm -f "$f"; return 4
+      fi
+      rm -f "$f"; return "$rc"
+    }
 
     case "${VERIFY_MODE:-full}" in
       prepare)
@@ -1777,6 +1792,11 @@ data:
       if [ "$rc" -eq 0 ]; then
         tail -n 5 "${GATE_LOGS}/${name}.log"
         record "$name" pass $((SECONDS - start))
+      elif [ "$rc" -eq 4 ]; then
+        # Infrastructure, not the change: the gate could not get its environment (no permission, no network, no disk). The
+        # fix agent cannot repair that, so it is not a FAIL: the gate is shown as not run and the pull request stays off auto-merge
+        tail -n 20 "${GATE_LOGS}/${name}.log"
+        record "$name" infra $((SECONDS - start)) "$(grep -E '^infrastructure:' "${GATE_LOGS}/${name}.log" | tail -n 1 | cut -c1-200)"
       elif [ "$rc" -eq 3 ]; then
         tail -n 5 "${GATE_LOGS}/${name}.log"
         record "$name" warn $((SECONDS - start)) "$(grep -E '^warning:' "${GATE_LOGS}/${name}.log" | tail -n 1 | cut -c1-200)"
@@ -1784,8 +1804,8 @@ data:
         tail -n 80 "${GATE_LOGS}/${name}.log"
         record "$name" FAIL $((SECONDS - start)) "$(grep -vE '^\s*$' "${GATE_LOGS}/${name}.log" | tail -n 1 | cut -c1-160)"
       fi
-      echo "=== gate ${name}: $(case "$rc" in 0) echo pass ;; 3) echo warn ;; *) echo FAIL ;; esac) in $((SECONDS - start))s ==="
-      { echo "=== gate ${name}: $(case "$rc" in 0) echo pass ;; 3) echo warn ;; *) echo FAIL ;; esac) in $((SECONDS - start))s (container memory peak since start: $(gate_mem peak)) ===" >&3; } 2>/dev/null || true
+      echo "=== gate ${name}: $(case "$rc" in 0) echo pass ;; 3) echo warn ;; 4) echo infra ;; *) echo FAIL ;; esac) in $((SECONDS - start))s ==="
+      { echo "=== gate ${name}: $(case "$rc" in 0) echo pass ;; 3) echo warn ;; 4) echo infra ;; *) echo FAIL ;; esac) in $((SECONDS - start))s (container memory peak since start: $(gate_mem peak)) ===" >&3; } 2>/dev/null || true
       return 0
     }
     # Current (or peak since the container started) memory of the step's cgroup, for finding the gate that hits the limit
@@ -1870,7 +1890,7 @@ data:
     gate_guards() {
       python3 scripts/ci/check-test-shard-coverage.py --self-test > /dev/null
       python3 scripts/ci/check-test-shard-coverage.py
-      env_guards
+      env_run env_guards || return $?
       local v="$guards_venv"
       local log="${GATE_LOGS}/guards-pytest.log"
       "$v/bin/python" -m pytest tests/unit scripts/ci -q -rs -p no:cacheprovider 2>&1 | tee "$log" | tail -n 40
@@ -1890,7 +1910,7 @@ data:
     }
 
     gate_bridge() {
-      env_bridge
+      env_run env_bridge || return $?
       local v="$bridge_venv"
       local rc=0
       echo "--- flake8 (E9,F63,F7,F82) ---"
@@ -1903,7 +1923,7 @@ data:
     }
 
     gate_alembic() {
-      backend_env
+      env_run backend_env || return $?
       local host="${VERIFY_PG_HOST:-verify-postgres}" db
       db="verify_$(date +%s)_$$"
       local admin="postgresql://mesh_user:${VERIFY_PG_PASSWORD:-mesh_test_pass_secure_2024}@${host}:5432/postgres"
@@ -1940,7 +1960,7 @@ data:
     }
 
     gate_backend() {
-      backend_env
+      env_run backend_env || return $?
       cd backend
       # No CI markers and no database URL: conftest.py then uses SQLite instead of the CI Postgres service
       unset CI GITHUB_ACTIONS POSTGRES_AVAILABLE DATABASE_URL DATABASE_URL_SYNC
@@ -2017,7 +2037,7 @@ data:
     {
       printf '| Gate | Result | Time | Note |\n|---|---|---|---|\n'
       for i in "${!G_NAME[@]}"; do
-        case "${G_STATUS[$i]}" in pass) icon=':white_check_mark: pass' ;; warn) icon=':warning: repo problem' ;; FAIL) icon=':x: fail'; failed=1 ;; *) icon=':heavy_minus_sign: skipped' ;; esac
+        case "${G_STATUS[$i]}" in pass) icon=':white_check_mark: pass' ;; warn) icon=':warning: repo problem' ;; infra) icon=':construction: infrastructure, not run' ;; FAIL) icon=':x: fail'; failed=1 ;; *) icon=':heavy_minus_sign: skipped' ;; esac
         printf '| %s | %s | %ss | %s |\n' "${G_NAME[$i]}" "$icon" "${G_SECS[$i]}" "$(printf '%s' "${G_NOTE[$i]}" | tr '|' '/')"
       done
       printf '\nNot run here (left to the repository CI): real-integration shards, bridge-go integration (MQTT), QEMU/OpenWRT, image builds, smoke, frontend.\n'
