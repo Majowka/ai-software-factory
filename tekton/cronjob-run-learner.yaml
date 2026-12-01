@@ -1,6 +1,6 @@
 # Weekly (Sunday 03:23 UTC, off the */15 and */10 minutes of run-pruner and webhook-replay): reads the run log (R2, key with
 # Object Read only), counts per pipeline and repository, lists failure signatures seen in several different tasks and posts
-# the report as an issue (no labels, no project) in REPORT_REPO. No LLM, no text from runs. Script: agents/learner/learner.py.
+# the report as an issue (label factory-report, no project) in REPORT_REPO. No LLM, no text from runs. Script: agents/learner/learner.py.
 # Starts with DRY_RUN=true (prints the report only); the switch is a patch in gitops.
 apiVersion: batch/v1
 kind: CronJob
