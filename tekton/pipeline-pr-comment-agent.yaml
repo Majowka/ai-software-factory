@@ -135,6 +135,12 @@ spec:
     - name: fetch-skills
       runAfter:
         - print-event
+      # No skills artifact, no skills: the task is skipped (an empty reference would fail oras). load-factory-config
+      # uses both volumes, so `work` still lands on the node of `skills`.
+      when:
+        - input: $(params.skills-artifact)
+          operator: notin
+          values: [""]
       taskRef:
         name: fetch-skills
       params:

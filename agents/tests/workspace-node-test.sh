@@ -26,6 +26,14 @@ for f in sys.argv[1:]:
         if "work" in u and "skills" not in u and not any({"skills", "work"} <= uses[a] for a in ancestors(n)):
             print(f"FAIL {f.split('/')[-1]}: task {n} uses work without skills and before any task that uses both")
             fails += 1
+    # fetch-skills with an empty skills-artifact must be skipped, not fail (oras pull "" is an error)
+    fs = tasks.get("fetch-skills")
+    if fs is not None:
+        w = fs.get("when") or []
+        ok = any(x.get("input") == "$(params.skills-artifact)" and x.get("operator") == "notin" and "" in x.get("values", []) for x in w)
+        if not ok:
+            print(f"FAIL {f.split('/')[-1]}: fetch-skills has no when guard on an empty skills-artifact")
+            fails += 1
     # finally tasks run after all tasks
     print(f"ok   {f.split('/')[-1]}: work is first bound by a pod that also has skills")
 sys.exit(1 if fails else 0)

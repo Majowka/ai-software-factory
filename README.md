@@ -334,7 +334,7 @@ built for one stack (the former default held Java/Spring Boot skills), and the f
 in any language, so a shared default put skills for the wrong language into the runs of other repositories.
 
 **Only if you want skills**, publish them as an artifact and set the `skills-artifact`
-parameter of the pipelines to it (it applies to every repository the pipeline serves, so use skills
+parameter of the pipelines to it (without it `fetch-skills` is skipped; it applies to every repository the pipeline serves, so use skills
 that fit all of them):
 
 ```bash
