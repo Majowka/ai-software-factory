@@ -34,7 +34,7 @@ conflict_jit_call() {
   budget_note "$hdr"
   curl -sS --connect-timeout 10 --max-time 20 -X DELETE -H "Authorization: Bearer ${tok}" -H 'Accept: application/vnd.github+json' \
     -o /dev/null "${api}/installation/token" >/dev/null 2>&1 || true
-  case "$code" in 403|429) if grep -qiE '^(retry-after:|x-ratelimit-remaining: 0)' "$hdr" 2>/dev/null; then backoff "$hdr"; fi ;; esac
+  case "$code" in 403|429) backoff "$hdr" "$out" || true ;; esac
   echo "$code"
 }
 

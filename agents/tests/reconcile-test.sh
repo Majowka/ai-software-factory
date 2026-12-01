@@ -981,6 +981,21 @@ printf '#!/bin/sh\necho "env: $GH_APP_TOKEN_STRICT $GH_APP_TOKEN_REPOSITORIES $G
 code="$(PATH="$w/jbin:$PATH" GH_TOKEN_SCRIPT="$w/jit-token.sh" conflict_jit_call O/R 8 '{"expected_head_sha":"x"}' "$STATE/ub.json")"
 [ "$code" = 200 ] && grep -q 'env: 1 R contents=write,pull_requests=write,metadata=read' "$w/jit.log" && grep -q 'Bearer jittoken.*update-branch' "$w/jit.log" \
   && grep -q 'DELETE.*installation/token' "$w/jit.log" && ok "conflict JIT: minted strict for one repository, used once, revoked" || bad "conflict JIT call: $code $(cat "$w/jit.log")"
+# JIT: a 403 whose body (not a header) says secondary rate limit sets the backoff; a permission 403 does not
+cat > "$w/jbin/curl" <<'STUB'
+#!/bin/sh
+out=; hdr=; put=; wflag=
+while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift;; -D) hdr="$2"; shift;; -X) [ "$2" = PUT ] && put=1; shift;; -w) wflag=1; shift;; esac; shift; done
+[ -n "$put" ] || exit 0
+printf 'HTTP/2 403\r\nx-ratelimit-remaining: 4000\r\n\r\n' > "$hdr"; printf '%s' "$JIT_BODY" > "$out"; [ -n "$wflag" ] && printf 403; exit 0
+STUB
+chmod +x "$w/jbin/curl"; BACKOFF_FILE="$w/jit-backoff"; rm -f "$BACKOFF_FILE"
+JIT_BODY='{"message":"You have exceeded a secondary rate limit"}' PATH="$w/jbin:$PATH" GH_TOKEN_SCRIPT="$w/jit-token.sh" conflict_jit_call O/R 8 '{}' "$STATE/ub.json" >/dev/null 2>&1
+[ -s "$BACKOFF_FILE" ] && ok "conflict JIT: a secondary rate limit named only in the body sets the backoff" || bad "JIT body-only backoff"
+rm -f "$BACKOFF_FILE"
+JIT_BODY='{"message":"Resource not accessible by integration"}' PATH="$w/jbin:$PATH" GH_TOKEN_SCRIPT="$w/jit-token.sh" conflict_jit_call O/R 8 '{}' "$STATE/ub.json" >/dev/null 2>&1
+[ ! -e "$BACKOFF_FILE" ] && ok "conflict JIT: a permission 403 sets no backoff" || bad "JIT permission backoff"
+rm -f "$BACKOFF_FILE"; BACKOFF_FILE="$STATE_DIR/backoff"
 unset -f gapi_req tl_write input_template_run; source "$repo_root/agents/reconcile/input.sh"; source "$repo_root/agents/reconcile/mirror.sh"
 
 # ------------------------------------------------------------------------------------------- sync.sh (#62, board)
