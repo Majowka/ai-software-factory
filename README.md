@@ -364,7 +364,8 @@ branch the agent works on: `agent-run.sh` puts their text from the default branc
 task prompt, for both engines.
 The `pr-review-agent` review task is the exception: it runs from `/workspace/review`, outside the clone, and its prepare step strips every
 instruction file and agent configuration from the checkout, so nothing is injected there. The self-review in `verify-build` runs in the
-clone and does get the default-branch `CLAUDE.md` and `AGENTS.md`. Instruction files in
+clone and does get the default-branch `CLAUDE.md` and `AGENTS.md`. This holds only while isolation is on: with `AGENT_ISOLATED=0`,
+or when the clone has no `origin/HEAD` or `origin/<branch>` ref, nothing is injected, and each injected file is cut at 20,000 bytes. Instruction files in
 subdirectories of the checkout (`src/AGENTS.md`) are plain text that an engine may still load when the agent reads a file
 there; they cannot run code, but a pull request branch can steer the model through them, like through any file it reads.
 
