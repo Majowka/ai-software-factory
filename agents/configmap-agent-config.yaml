@@ -1249,19 +1249,26 @@ data:
       return 0
     }
     # plan_gate_check <owner/repo>: the decision, after plan_json_check. Writes out/plan-gate.json {mode, size, hold} (none
-    # when the gate is off for the repository or there is no plan; hold = a size L plan) and returns 0 only when the plan
-    # must be held now (enforce and size L). observe: logs "would hold" and returns 1.
+    # when the gate is off for the repository, or there is no plan and the size is not a person's L; hold = a size L) and
+    # returns 0 only when the run must be held now (enforce and size L). A person's L without a plan file holds too (no plan
+    # comment: "plan nieopublikowany"). observe: logs "would hold" and returns 1.
     plan_gate_check() {
-      local repo="$1" out="${PLAN_OUT:-/workspace/out}" mode size v hold=false
+      local repo="$1" out="${PLAN_OUT:-/workspace/out}" mode size v hold=false noplan=""
       rm -f "$out/plan-gate.json"
       mode="$(plan_gate_conf "$repo")"
-      [ "$mode" != off ] && [ -s "$out/plan.md" ] || return 1
+      [ "$mode" != off ] || return 1
       size="$(plan_effective_size)"; v="${size%% *}"
+      if [ ! -s "$out/plan.md" ]; then
+        # No plan file: only a person's size L still holds (an L the person asked for must not go on to implementation unplanned and
+        # unapproved); the hold has no plan comment, so nothing can be approved (plan_gate_hold: "plan nieopublikowany")
+        [ "$size" = "l human" ] || return 1
+        noplan=1
+      fi
       [ "$v" != l ] || hold=true
       jq -cn --arg m "$mode" --arg s "$v" --argjson h "$hold" '{mode: $m, size: (if $s == "" then null else $s end), hold: $h}' > "$out/plan-gate.json" 2>/dev/null || true
       [ "$hold" = true ] || return 1
-      if [ "$mode" = enforce ]; then echo "plan gate (enforce): size L (${size#* }), the plan waits for @ai go"; return 0; fi
-      echo "plan gate (observe): would hold: size L (${size#* }), the run goes on"
+      if [ "$mode" = enforce ]; then echo "plan gate (enforce): size L (${size#* }), $([ -n "$noplan" ] && echo "there is no plan to approve: held" || echo "the plan waits for @ai go")"; return 0; fi
+      echo "plan gate (observe): would hold: size L (${size#* }), $([ -n "$noplan" ] && echo "no plan, " || true)the run goes on"
       return 1
     }
     # plan_gate_hold: the run stops here, a person approves the plan. /workspace/skip makes the later steps do nothing,

@@ -397,12 +397,18 @@ outcomes_tick() {
     # The plan the run posted (null: none): awaiting when the gate stopped it, else executed (plan-state.sh)
     plan_in="$(jq -c --arg run "$name" --argjson o "$outcome" --arg gm "$(plan_gate_conf "${key%#*}")" "$plan_fact_jq" "$STATE/taskruns.json" 2>/dev/null)"
     [ -n "$plan_in" ] || plan_in=null
+    # A run held by the gate without a plan comment: the plan that waited before it is stale
+    hold_in=null
+    if [ "$plan_in" = null ]; then
+      hold_in="$(jq -c --arg run "$name" --argjson o "$outcome" "$plan_hold_fact_jq" "$STATE/taskruns.json" 2>/dev/null)"; [ -n "$hold_in" ] || hold_in=null
+    fi
     if [ -n "$key" ] && [ "$(mode lease)" != off ]; then
       task="$(awk -v k="$key" '$1 == k { print $2 }' "$TASK_OF_FILE" 2>/dev/null)"; task="${task:-$key}"
       # The task's budget (counted once per run): opus plans and Claude seconds; over it the task waits for a person
       if ! tl_write "$task" "${budget_jq}
         | (if \$he == null then . else (${history_jq}) end)
-        | (if \$pl == null then . else (${plan_jq}) end)" --argjson pl "$plan_in" --argjson he "$hentry" --arg maxn "$HISTORY_ENTRIES" --arg maxb "$HISTORY_MAX_BYTES" --arg o "$outcome" --argjson use "$(jq -c '
+        | (if \$pl == null then . else (${plan_jq}) end)
+        | (if \$hf == null then . else (${plan_stale_jq}) end)" --argjson pl "$plan_in" --argjson hf "$hold_in" --argjson he "$hentry" --arg maxn "$HISTORY_ENTRIES" --arg maxb "$HISTORY_MAX_BYTES" --arg o "$outcome" --argjson use "$(jq -c '
           def result($task; $res): [.items[] | select(.metadata.labels["tekton.dev/pipelineTask"] == $task)
             | .status.results[]? | select(.name == $res) | .value | (if type == "string" then (fromjson? // {}) else . end)] | first // {};
           (result("record-run"; "summary").agents // []) as $a

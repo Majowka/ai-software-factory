@@ -61,3 +61,24 @@ plan_jq='((.metadata.annotations["ai-factory/plan"] // "") | (try fromjson catch
   | if $cur != null and ($cur.at // "") > $pl.at then .
     else .metadata.annotations["ai-factory/plan"] = ({sha: $pl.sha, comment_id: $pl.comment_id, at: $pl.at,
         state: (if $pl.awaiting then "awaiting" else "executed" end), returns: 0, gate_mode: $pl.gate_mode, run: $pl.run} | tojson) end'
+
+# plan_hold_fact_jq: jq program for the TaskRuns list ($run, $o). Prints {at} when the run was held by the plan gate (enforce)
+# without publishing a plan comment ("plan nieopublikowany": no awaiting_go), else null. A `go` run makes none.
+plan_hold_fact_jq='def result($task; $res): [.items[] | select(.metadata.labels["tekton.dev/pipelineTask"] == $task)
+    | .status.results[]? | select(.name == $res) | .value | (if type == "string" then (fromjson? // {}) else . end)] | first // {};
+  result("record-run"; "summary") as $s
+  | if ($run | test("^issue-go-")) then null
+    elif (($s.plan_gate.hold // false) == true) and (($s.plan_gate.mode // "") == "enforce") and (($s.awaiting_go // false) | not)
+    then {at: ($o.done // "")} else null end'
+
+# plan_stale_jq: jq program for tl_write ($hf: the fact above). The plan that awaited approval before that run is no longer
+# the plan of the task: the run that held it published none, so `@ai go` must not approve the old one (stale).
+plan_stale_jq='((.metadata.annotations["ai-factory/plan"] // "") | (try fromjson catch null) | if type == "object" then . else null end) as $cur
+  | if $cur == null or $cur.state != "awaiting" or ($cur.at // "") > $hf.at then .
+    else .metadata.annotations["ai-factory/plan"] = ($cur + {state: "stale"} | tojson) end'
+
+# TODO (before PLAN_GATE=enforce is switched on): staleness by the issue description. The plan should also go stale when the title
+# or the description of the issue changed after the plan was written: keep desc_sha (sha of title + description) in
+# ai-factory/plan when the plan is recorded, and let `@ai go` (commands.sh go_apply) compare it with the issue it reads anyway
+# (go-issue.json); a mismatch = stale + "plan zmienił się". Not implemented yet: today an edited or deleted plan comment, a newer
+# plan, a hold without a plan comment and failed approvals are the only ways a plan goes stale.

@@ -114,6 +114,18 @@ new_run L; rm "$PLAN_OUT/plan.md"; plan_gate_check o/r > /dev/null; [ $? = 1 ] &
 new_run L; echo "l triage" > /dev/null
 printf '%s' '{"size":"XL"}' > "$PLAN_OUT/plan.json"; plan_json_check > /dev/null; plan_gate_check o/r > /dev/null
 [ $? = 1 ] && ok "gate: an invalid plan.json says nothing about the size (no hold)" || bad "gate invalid plan.json"
+# a person's L without a plan file: held in enforce (nothing to approve), only logged in observe, nothing for other sizes
+export FACTORY_CONFIG="$(bundle "l human")"; new_run L; rm "$PLAN_OUT/plan.md" "$PLAN_OUT/plan.json"; plan_json_check > /dev/null; out="$(plan_gate_check o/r)"; rc=$?
+[ "$rc" = 0 ] && grep -q 'no plan to approve' <<<"$out" && [ "$(jq -c . "$PLAN_OUT/plan-gate.json")" = '{"mode":"enforce","size":"l","hold":true}' ] \
+  && ok "gate enforce: a person's L (@ai size l) without plan.md is held, not silently implemented" || bad "gate human L no plan: rc=$rc $out"
+rm -f "$PLAN_SKIP_FILE"; plan_gate_hold
+[ -e "$PLAN_SKIP_FILE" ] && [ ! -e "$PLAN_OUT/awaiting-go" ] && [ "$(cat "$PLAN_OUT/needs-human")" = "plan nieopublikowany" ] \
+  && ok "hold without plan.md: 'plan nieopublikowany', skip, no awaiting_go (nothing to approve)" || bad "hold no plan file"
+export FACTORY_CONFIG="$(bundle "m human")"; new_run L; rm "$PLAN_OUT/plan.md"; plan_gate_check o/r > /dev/null; [ $? = 1 ] && ok "gate: a person's M without plan.md goes on as before" || bad "human M no plan"
+export FACTORY_CONFIG="$(bundle "l triage")"; new_run L; rm "$PLAN_OUT/plan.md"; plan_gate_check o/r > /dev/null; [ $? = 1 ] && ok "gate: an L from triage (not a person) without plan.md goes on as before" || bad "triage L no plan"
+export FACTORY_CONFIG="$(bundle "l human")"; cfg_with 'PLAN_GATE=observe' 'PLAN_GATE_REPOS="*"'; new_run L; rm "$PLAN_OUT/plan.md"; out="$(plan_gate_check o/r)"; rc=$?
+[ "$rc" = 1 ] && grep -q 'would hold' <<<"$out" && ok "gate observe: a person's L without plan.md only logs 'would hold'" || bad "observe human L no plan: $rc $out"
+cfg_with 'PLAN_GATE=enforce' 'PLAN_GATE_REPOS="*"'; export FACTORY_CONFIG="$(bundle "")"
 
 # the plan comment: marker, sha, comment id
 new_run L; : > "$w/gh.log"; COMMENT_ID_NEXT=987654321 plan_post 5 1; rc=$?
@@ -248,6 +260,18 @@ unrec issue-agent-r8 2026-11-30T16:00:00Z o/r#81 > "$STATE_DIR/unreconciled.json
 [ "$(lease o/r#81 plan | jq -r .state)" = executed ] && [ "$(lease o/r#80 plan | jq -r .comment_id)" = 1005 ] && ok "outcomes: the plan is per task" || bad "per task"
 # the state pattern keeps the Lease with the plan
 grep -q 'size|plan|history|cmd-pending' "$repo_root/agents/reconcile/task-lease.sh" && ok "task-lease.sh: plan, size, history and cmd-pending count as task state" || bad "task-lease state pattern"
+# a run held without a plan comment: the plan that waited before it is stale (P8: no approvable plan without a newer one)
+summary_of issue-agent-r30 '{"agents":[],"skipped":true,"needs_human":"plan nieopublikowany","plan_gate":{"mode":"enforce","size":"l","hold":true}}'
+tl_write o/r#85 '.metadata.annotations["ai-factory/plan"] = $p' --arg p '{"sha":"aaaaaaaaaaaaaaaa","comment_id":3001,"at":"2026-11-30T10:00:00Z","state":"awaiting","returns":0,"gate_mode":"enforce","run":"issue-agent-r1"}' > /dev/null
+unrec issue-agent-r30 2026-11-30T18:00:00Z o/r#85 > "$STATE_DIR/unreconciled.jsonl"; tick
+[ "$(lease o/r#85 plan | jq -r .state)" = stale ] && [ "$(lease o/r#85 outcome | jq -r .needs_human)" = "plan nieopublikowany" ] \
+  && ok "outcomes: an enforce hold without a plan comment makes the earlier awaiting plan stale (it cannot be approved any more)" || bad "hold stales: $(lease o/r#85 plan) $(cat "$w/tick.out")"
+tl_write o/r#85 '.metadata.annotations["ai-factory/plan"] = $p' --arg p '{"sha":"bbbbbbbbbbbbbbbb","comment_id":3002,"at":"2026-11-30T19:00:00Z","state":"awaiting","returns":0,"gate_mode":"enforce","run":"issue-agent-r2"}' > /dev/null
+unrec issue-agent-r30 2026-11-30T18:00:00Z o/r#85 > "$STATE_DIR/unreconciled.jsonl"; tick
+[ "$(lease o/r#85 plan | jq -r .state)" = awaiting ] && ok "outcomes: a hold that ended before the plan in the Lease does not stale it" || bad "old hold"
+summary_of issue-agent-r31 '{"agents":[],"plan_gate":{"mode":"observe","size":"l","hold":true}}'
+unrec issue-agent-r31 2026-11-30T20:00:00Z o/r#85 > "$STATE_DIR/unreconciled.jsonl"; tick
+[ "$(lease o/r#85 plan | jq -r .state)" = awaiting ] && ok "outcomes: an observe 'would hold' touches no plan" || bad "observe stales"
 
 # the mirror
 mwant() { mirror_want "$(jq -cn "$1")" | tr '\t' '|'; }
