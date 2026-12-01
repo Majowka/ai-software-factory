@@ -251,6 +251,7 @@ out="$(cmd_scan 2>&1)"
 [ "$(grep -c 'reactions' "$w/gh.log")" = 0 ] && ok "commands observe: the eyes reaction once per comment" || bad "observe repeats the reaction: $(cat "$w/gh.log")"
 
 echo enforce > "$MODE_DIR/commands"; : > "$w/gh.log"; : > "$w/k8s.log"; cmd_ticks=0; rm -f "$STATE"/cmd-etag-* "$STATE"/cmd-help-*
+: > "$STATE/runs.jsonl"   # no runs known: a go is not deferred
 out="$(cmd_scan 2>&1)"; echo "$out" | sed 's/^/     | /'
 [ "$(lease_ann o/r#5 size | jq -r '"\(.v) \(.src) \(.comment_id)"')" = "l human 101" ] && ok "size: @ai size L by a person with write -> ai-factory/size {v: l, src: human, comment_id}" || bad "size lease: $(lease_ann o/r#5 size)"
 grep -q 'post repos/o/r/issues/comments/101/reactions {"content":"+1"}' "$w/gh.log" && grep -q 'post repos/o/r/issues/5/labels {"labels":\["size:l"\]}' "$w/gh.log" \
@@ -265,11 +266,11 @@ grep -q 'post repos/o/r/issues/comments/107/reactions {"content":"confused"}' "$
   && ok "help replies: one per task and author in 10 minutes (the second one only gets the reaction)" || bad "help limit: $out"
 grep -q 'issues/comments/10[45]/' "$w/gh.log" && bad "a Bot's comment or an ordinary instruction was handled" || ok "a Bot's comment and an ordinary instruction (@ai go through the logs) are left alone"
 [ "$(lease_ann o/r#30 size | jq -r .v)" = m ] && ! [ -f "$w/leases/$(task_lease_name o/r#12)" ] && ok "a size on a pull request goes to the task it belongs to (o/r#30)" || bad "PR mapping"
-grep -q 'issues/8/comments {"body":"<!-- ai-factory:cmd-reply 108 -->.*go' "$w/gh.log" && ok "go forms (handled by a later step) get the help reply too" || bad "go help: $(cat "$w/gh.log")"
+grep -q 'issues/8/comments {"body":"<!-- ai-factory:cmd-reply 108 -->.*Brak planu' "$w/gh.log" && ok "go with no plan to approve: one reply (details in go-test.sh)" || bad "go help: $(cat "$w/gh.log")"
 [ "$(grep -c 'list repos/o/r/issues/comments?since=' "$w/gh.log")" = 1 ] && grep -q 'sort=updated' "$w/gh.log" && grep -q "etag=$" "$w/gh.log" \
   && ok "scan: one GET per repository of FACTORY_REPOS (since, sort=updated)" || bad "scan GETs: $(grep list "$w/gh.log")"
 hb_since="$(jq -r '.metadata.annotations["ai-factory/cmd-scan-at"]' "$HB")"; hb_handled="$(jq -r '.metadata.annotations["ai-factory/cmd-handled"]' "$HB")"
-[ -n "$hb_since" ] && [ "$(echo "$hb_handled" | wc -w)" = 6 ] && ok "state: cmd-scan-at and 6 handled (comment id : updated_at : hash) in the heartbeat Lease annotations" || bad "heartbeat state: $hb_since $hb_handled"
+[ -n "$hb_since" ] && [ "$(echo "$hb_handled" | wc -w)" = 7 ] && ok "state: cmd-scan-at and 7 handled (the go instruction too) (comment id : updated_at : hash) in the heartbeat Lease annotations" || bad "heartbeat state: $hb_since $hb_handled"
 
 # a restart (empty memory), the same comments: nothing is repeated
 : > "$w/gh.log"; : > "$w/k8s.log"; cmd_ticks=0; cmd_since=""; cmd_handled=""

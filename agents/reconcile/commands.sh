@@ -15,7 +15,17 @@
 #           overwrites a newer one), label size:<v> written by the bot, reaction +1. No write: reaction -1 only, no comment.
 #           A malformed command (`@ai size`, `@ai size xl`): reaction confused and one help comment (marker
 #           <!-- ai-factory:cmd-reply <comment id> -->, at most one per task and author in 10 minutes).
-#   go      the approval forms are reserved too but handled by a later step: here they get the same help comment.
+#   go      the approval forms (`go`, `go <hex7>`, `go!`, `go ahead|on|now`; planning flow D2b) approve the plan of the task that
+#           the plan gate stopped (plan-state.sh: annotation ai-factory/plan, state awaiting). A person with write; the plan
+#           comment is read again by its id and must be the bot's own comment on this issue whose text before the end marker has
+#           the sha of the plan (an edit or a deletion makes the plan stale); `go <hex7>` must be the sha of that plan. Then
+#           reconcile creates the run issue-go-<issue id>-<sha7> (TriggerTemplate issue-comment, parameter approved-plan; 201 and
+#           409 both mean it exists) and only AFTER that writes `consumed {by: <run name>}` (a crash in between: the next tick
+#           gets the 409 and writes it). A go while a run of the task waits, works or is not reconciled yet is deferred (Lease
+#           annotation ai-factory/cmd-pending {comment_id, at}, go_tick resolves it, after GO_PENDING_LIMIT seconds the person
+#           gets "try again"); without a plan in state awaiting it gets "no plan to approve". Anything longer than the forms
+#           (`@ai go ahead and refactor`) is an instruction (the EventListener starts its run); when the task waits for approval
+#           it gets one reply that this is not an approval. Errors reading the Lease or GitHub: nothing is approved (fail-closed).
 # observe: logs what it would do, writes nothing (no state either, the scan then looks back CMD_OBSERVE_SECONDS).
 # Sourced by reconcile.sh after input.sh; needs kapi, gapi_get, gapi_post, gapi_req, header, backoff, budget_take, tl_write,
 # input_can_write, mode, gh_token, ns, STATE, TASK_OF_FILE, HEARTBEAT_LEASE, BACKOFF_FILE.
@@ -28,6 +38,7 @@ CMD_FIRST_SCAN_SECONDS="${CMD_FIRST_SCAN_SECONDS:-3600}"
 CMD_OBSERVE_SECONDS="${CMD_OBSERVE_SECONDS:-600}"
 CMD_SINCE_LAG="${CMD_SINCE_LAG:-1800}"
 CMD_HELP_WINDOW="${CMD_HELP_WINDOW:-600}"
+GO_PENDING_LIMIT="${GO_PENDING_LIMIT:-600}"
 cmd_ticks=0 cmd_since="" cmd_handled=""
 
 # cmd_wake REC: a `wake` delivery of a reserved comment (issue_comment created): scan now. The comment itself is read by
@@ -75,17 +86,23 @@ cmd_react() {
   case "$code" in 200|201) ;; *) echo "commands: reaction $3 on comment $2 failed (HTTP ${code})" >&2; return 1 ;; esac
 }
 
-# cmd_help_text KIND: the help reply ("size": malformed size command, "go": approval forms, handled later)
+# cmd_help_text KIND [ARG]: the reply: "size" (malformed size command) or a refusal of `go`
 cmd_help_text() {
   case "$1" in
-    go) printf '%s' 'Zatwierdzanie planu komendą `go` nie jest jeszcze włączone. Instrukcję dla agenta napisz zwykłym komentarzem zaczynającym się od `@ai`.' ;;
+    go-none) printf '%s' 'Brak planu do zatwierdzenia. `@ai go` zatwierdza plan, który zatrzymała bramka planu (rozmiar L); żeby zaplanować coś nowego, napisz komentarz `@ai ...` z instrukcją.' ;;
+    go-old) printf 'Ten plan jest nieaktualny: obowiązuje plan o sha7 `%s`. Napisz samo `@ai go`.' "${2:-?}" ;;
+    go-changed) printf '%s' 'Plan zmienił się po tym komentarzu: nie zatwierdzam planu, którego nie było widać w chwili `@ai go`. Przeczytaj obecny plan i napisz `@ai go` jeszcze raz.' ;;
+    go-gone) printf '%s' 'Komentarz z planem został usunięty albo zmieniony po opublikowaniu, więc nie ma zatwierdzonego planu. Napisz komentarz `@ai ...` z instrukcją, żeby zaplanować od nowa.' ;;
+    go-busy) printf '%s' 'Nie udało się zatwierdzić planu: run tego zadania jeszcze trwa albo jego wynik nie jest zaksięgowany. Spróbuj ponownie za chwilę.' ;;
+    go-pr) printf '%s' '`@ai go` dotyczy planu zadania (issue), nie pull requesta. Napisz je w komentarzu na issue.' ;;
+    go-notapproval) printf '%s' 'To nie jest zatwierdzenie planu: komentarz z dalszym tekstem to instrukcja i zaplanuje zadanie od nowa. Żeby zatwierdzić obecny plan, napisz samo `@ai go`.' ;;
     *) printf '%s' 'Nie rozpoznałem komendy. Ustawienie rozmiaru to osobny komentarz z samym `@ai size s`, `@ai size m` albo `@ai size l` (bez dalszego tekstu). Komentarz zaczynający się od `@ai size` nie uruchamia agenta.' ;;
   esac
 }
 
-# cmd_help REPO N TASK AUTHOR COMMENT_ID KIND: confused reaction and, unless limited, one help comment. 2 = try again later.
+# cmd_help REPO N TASK AUTHOR COMMENT_ID KIND [ARG]: confused reaction and, unless limited, one help comment. 2 = try again later.
 cmd_help() {
-  local repo="$1" n="$2" task="$3" author="$4" id="$5" kind="$6" f code need=2
+  local repo="$1" n="$2" task="$3" author="$4" id="$5" kind="$6" arg="${7:-}" f code need=2
   f="$STATE/cmd-help-$(printf '%s %s' "$task" "$author" | sha1sum | cut -c1-16)"
   if [ -e "$f" ] && [ $(( $(date +%s) - $(stat -c %Y "$f") )) -lt "$CMD_HELP_WINDOW" ]; then need=1; fi
   budget_take "$need" || { echo "commands: help for comment ${id} waits: ${BUDGET_WHY}" >&2; return 2; }
@@ -95,7 +112,7 @@ cmd_help() {
   code="$(gapi_get "repos/${repo}/issues/${n}/comments?per_page=100&since=$(date -u -d "@$(( $(date +%s) - 86400 ))" +%FT%TZ)" "" "$STATE/cmd-replies.json" "$STATE/cmd-replies.headers")"
   if [ "$code" = 200 ] && jq -e --arg m "<!-- ai-factory:cmd-reply ${id} -->" 'any(.[]; (.body // "") | contains($m))' "$STATE/cmd-replies.json" >/dev/null 2>&1; then return 0; fi
   code="$(gapi_post "repos/${repo}/issues/${n}/comments" "$(jq -cn --arg b "<!-- ai-factory:cmd-reply ${id} -->
-@${author} $(cmd_help_text "$kind")" '{body: $b}')" "$STATE/out.json")"
+@${author} $(cmd_help_text "$kind" "$arg")" '{body: $b}')" "$STATE/out.json")"
   [ "$code" = 201 ] && : > "$f" || echo "commands: could not post the help reply on ${repo}#${n} (HTTP ${code})" >&2
   return 0
 }
@@ -126,6 +143,222 @@ cmd_size() {
   return 0
 }
 
+# cmd_kind BODY: size (a reserved `@ai size ...`), go (an approval form), goinstr (`@ai go ...` that is an instruction) or none
+cmd_kind() {
+  jq -rn --arg b "$1" --arg r "$RESERVED_CMD_RE" --arg g "$GO_ANY_RE" \
+    'if ($b | test($g)) then (if ($b | test($r)) then "go" else "goinstr" end) elif ($b | test($r)) then "size" else "none" end' 2>/dev/null || echo none
+}
+
+# go_plan_read TASK: the plan annotation of the task Lease into go_plan (a JSON object, or empty); 2 when it could not be read
+go_plan_read() {
+  local code; go_plan=""
+  code="$(tl_get "$1")"
+  case "$code" in
+    200) go_plan="$(jq -c '(.metadata.annotations["ai-factory/plan"] // "") | (try fromjson catch null) | select(type == "object")' "$TL_DIR/lease.json" 2>/dev/null)" ;;
+    404) ;;
+    *) echo "commands: could not read the Lease of $1 (HTTP ${code}): nothing is approved" >&2; return 2 ;;
+  esac
+  return 0
+}
+# go_state: the state of go_plan ("" without a plan)
+go_state() { jq -r '.state // ""' <<<"${go_plan:-null}" 2>/dev/null; }
+
+# go_busy TASK: 0 when a run of the task waits, works, or ended and is not in the Lease yet (no ai-factory/reconciled), 1 when
+# none does, 2 when the runs are not known (runs.jsonl of reconcile_tick)
+go_busy() {
+  [ -e "$STATE/runs.jsonl" ] || return 2
+  jq -e --arg t "$1" --rawfile m "$TASK_OF_FILE" '
+    ($m | split("\n") | map(select(length > 0) | split(" ") | {key: .[0], value: .[1]}) | from_entries) as $of
+    | select(.key != null and ($of[.key] // .key) == $t and (.done == null or .reconciled == null))' "$STATE/runs.jsonl" >/dev/null 2>&1
+  case $? in 0) return 0 ;; 4|1) return 1 ;; *) return 2 ;; esac
+}
+
+# go_pending_set TASK COMMENT_ID: the go waits for the run of the task (ai-factory/cmd-pending {comment_id, at}; the time of the
+# first deferral of that comment stays). 0 written or there already, 1 on an error.
+go_pending_set() {
+  tl_write "$1" '((.metadata.annotations["ai-factory/cmd-pending"] // "") | (try fromjson catch null)) as $c
+    | if $c != null and ($c.comment_id // 0) == ($id | tonumber) then empty
+      else .metadata.annotations["ai-factory/cmd-pending"] = ({comment_id: ($id | tonumber), at: $t} | tojson) end' --arg id "$2"
+  case $? in 0|2) return 0 ;; *) return 1 ;; esac
+}
+# go_finish_set TASK COMMENT_ID RUN SHA: the run RUN of the approval exists but consumed could not be written: go_tick finishes it
+# (it writes consumed without waiting for any run; a plan that is not awaiting that sha any more ends it). 0 written, 1 error.
+go_finish_set() {
+  tl_write "$1" '.metadata.annotations["ai-factory/cmd-pending"] = ({comment_id: ($id | tonumber), at: $t, finish: {run: $run, sha: $sha}} | tojson)' \
+    --arg id "$2" --arg run "$3" --arg sha "$4" >/dev/null 2>&1
+}
+# go_consume TASK SHA RUN: awaiting plan SHA -> consumed {by: RUN}. 0 written, 2 the plan is not awaiting that sha (consumed by RUN
+# already, replaced, stale), 1 error. Idempotent.
+go_consume() {
+  tl_write "$1" '((.metadata.annotations["ai-factory/plan"] // "") | (try fromjson catch null)) as $p
+    | if $p == null then empty
+      elif $p.state == "consumed" and $p.by == $name then empty
+      elif $p.state == "awaiting" and $p.sha == $sha then .metadata.annotations["ai-factory/plan"] = ($p + {state: "consumed", by: $name, at: $t} | tojson)
+      else empty end' --arg name "$3" --arg sha "$2"
+}
+# go_pending_clear TASK COMMENT_ID
+go_pending_clear() {
+  tl_write "$1" '((.metadata.annotations["ai-factory/cmd-pending"] // "") | (try fromjson catch null)) as $c
+    | if $c != null and ($c.comment_id // 0) == ($id | tonumber) then del(.metadata.annotations["ai-factory/cmd-pending"]) else empty end' --arg id "$2" >/dev/null 2>&1
+  return 0
+}
+# go_plan_stale TASK SHA: the plan with that sha is gone or was edited: it needs new planning
+go_plan_stale() {
+  tl_write "$1" '((.metadata.annotations["ai-factory/plan"] // "") | (try fromjson catch null)) as $p
+    | if $p != null and $p.state == "awaiting" and $p.sha == $sha then .metadata.annotations["ai-factory/plan"] = ($p + {state: "stale"} | tojson) else empty end' --arg sha "$2" >/dev/null 2>&1
+  return 0
+}
+
+# go_apply TASK REPO N ID LOGIN WANT: the approval of the plan of TASK by the comment ID of LOGIN (who has write; N: the issue of
+# the comment, = the task); WANT: the sha7 the person named, or empty; GOAT: created_at of the go comment (the plan comment must not be newer). 0 handled, 2 try again (nothing was approved).
+go_apply() {
+  local task="$1" repo="$2" n="$3" id="$4" login="$5" want="$6" goat="${7:-}" trepo tn sha cid returns name code base params pat
+  trepo="${task%#*}"; tn="${task##*#}"
+  go_plan_read "$task" || return 2
+  if [ "$(go_state)" != awaiting ]; then
+    cmd_help "$repo" "$n" "$task" "$login" "$id" go-none; return $?
+  fi
+  sha="$(jq -r '.sha // ""' <<<"$go_plan")"; cid="$(jq -r '.comment_id // ""' <<<"$go_plan")"; returns="$(jq -r '.returns // 0' <<<"$go_plan")"
+  [[ "$sha" =~ ^[0-9a-f]{16}$ && "$cid" =~ ^[0-9]+$ && "$returns" =~ ^[0-9]+$ ]] || { echo "commands: the plan of ${task} is malformed: nothing is approved" >&2; return 2; }
+  if [ -n "$want" ] && [ "$want" != "${sha:0:7}" ]; then
+    cmd_help "$repo" "$n" "$task" "$login" "$id" go-old "${sha:0:7}"; return $?
+  fi
+  # The plan comment, read again by its id: the bot's own, on this issue, with the text the plan has the sha of
+  code="$(gapi_get "repos/${trepo}/issues/comments/${cid}" "" "$STATE/go-plan.json" "$STATE/go-plan.headers")"
+  case "$code" in
+    200) ;;
+    404|410) go_plan_stale "$task" "$sha"; cmd_help "$repo" "$n" "$task" "$login" "$id" go-gone; return $? ;;
+    403|429) backoff "$STATE/go-plan.headers"; return 2 ;;
+    *) echo "commands: could not read the plan comment ${cid} of ${task} (HTTP ${code}): nothing is approved" >&2; return 2 ;;
+  esac
+  if ! jq -e --arg bot "${FACTORY_BOT_LOGIN:-klaudiuszai[bot]}" --arg u "$trepo" --arg n "$tn" \
+      '.user.login == $bot and ((.issue_url // "") | endswith("/repos/\($u)/issues/\($n)"))' "$STATE/go-plan.json" >/dev/null 2>&1 \
+    || [ "$(jq -r '.body // ""' "$STATE/go-plan.json" | plan_body_sha)" != "$sha" ]; then
+    echo "$(date -u +%FT%TZ) commands: the plan comment ${cid} of ${task} is not the bot's plan with sha ${sha}: the plan is stale"
+    go_plan_stale "$task" "$sha"; cmd_help "$repo" "$n" "$task" "$login" "$id" go-gone; return $?
+  fi
+  # The plan the person saw is older than their go: a plan comment newer than the go was never looked at (empty or unparsable time: not approved)
+  pat="$(jq -r '.created_at // ""' "$STATE/go-plan.json")"
+  if [ -z "$goat" ] || [ -z "$pat" ] || [ "$(date -d "$pat" +%s 2>/dev/null || echo 1)" -gt "$(date -d "$goat" +%s 2>/dev/null || echo 0)" ]; then
+    echo "$(date -u +%FT%TZ) commands: the plan comment ${cid} of ${task} (${pat:-?}) is newer than the go ${id} (${goat:-?}): not approved"
+    cmd_help "$repo" "$n" "$task" "$login" "$id" go-changed; return $?
+  fi
+  code="$(gapi_get "repos/${trepo}/issues/${tn}" "" "$STATE/go-issue.json" "$STATE/go-issue.headers")"
+  [ "$code" = 200 ] || { echo "commands: could not read ${task} (HTTP ${code}): nothing is approved" >&2; return 2; }
+  if [ "$(jq -r .state "$STATE/go-issue.json")" != open ]; then echo "$(date -u +%FT%TZ) commands: ${task} is closed: go ignored"; return 0; fi
+  code="$(gapi_get "repos/${trepo}" "" "$STATE/go-repo.json" "$STATE/go-repo.headers")"
+  [ "$code" = 200 ] || { echo "commands: could not read ${trepo} (HTTP ${code}): nothing is approved" >&2; return 2; }
+  base="$(jq -r '.default_branch // "master"' "$STATE/go-repo.json")"
+  budget_take 1 || { echo "commands: go of ${task} waits: ${BUDGET_WHY}" >&2; return 2; }
+  name="issue-go-$(jq -r .id "$STATE/go-issue.json")-${sha:0:7}"; [ "$returns" -eq 0 ] || name="${name}-r${returns}"
+  params="$(jq -c --arg r "$trepo" --arg b "$base" --arg a "$login" --arg c "$id" --arg p "${sha:0:7}" \
+    '{"event-type": "issue_comment", "repo-url": "https://github.com/\($r).git", "repo-full-name": $r, issue: (.number | tostring), "issue-title": .title,
+      "comment-id": $c, "comment-author": $a, "comment-body": "@ai go", "base-branch": $b, "approved-plan": $p}' "$STATE/go-issue.json")"
+  # 1. the run (201 and 409 are both "it exists"); 2. only then the plan is consumed: a crash in between is repaired by the next
+  # try, which gets the 409 and writes it
+  input_template_run issue-comment "$name" "$params" "$(jq -cn --arg a "$login" '{"ai-factory/actor": $a, "ai-factory/started-by": "@ai go"}')" || return 2
+  go_consume "$task" "$sha" "$name"
+  case $? in
+    0) echo "$(date -u +%FT%TZ) commands: ${task} plan ${sha:0:7} approved by ${login} (comment ${id}): consumed by ${name}" ;;
+    2) echo "$(date -u +%FT%TZ) commands: ${task} plan is not awaiting ${sha:0:7} any more (consumed by ${name} before, or replaced)" ;;
+    *) echo "commands: could not write consumed for ${name} on ${task}: go_tick finishes it" >&2
+       # The run exists: a note on the task (cmd-pending finish) lets every tick finish the approval, whatever happens to the comment
+       go_finish_set "$task" "$id" "$name" "$sha" || true
+       return 2 ;;
+  esac
+  cmd_react "$repo" "$id" +1
+  return 0
+}
+
+# cmd_go TASK REPO N ID LOGIN WANT: `@ai go` of a person with write. A pull request: "go is about the plan of the task". A
+# run of the task that waits, works or is not reconciled: deferred. 0 handled, 2 try again at the next scan.
+cmd_go() {
+  local task="$1" repo="$2" n="$3" id="$4" login="$5" want="$6" goat="${7:-}"
+  if [ "$task" != "${repo}#${n}" ]; then cmd_help "$repo" "$n" "$task" "$login" "$id" go-pr; return $?; fi
+  go_busy "$task"
+  case $? in
+    0) go_pending_set "$task" "$id" || { echo "commands: could not defer the go of ${task}" >&2; return 2; }
+       echo "$(date -u +%FT%TZ) commands: ${task} go (comment ${id}) deferred: a run of the task is not finished and reconciled yet"
+       return 0 ;;
+    2) return 2 ;;
+  esac
+  go_apply "$task" "$repo" "$n" "$id" "$login" "$want" "$goat"
+}
+
+# cmd_goinstr TASK REPO N LOGIN ID: an instruction that starts with `go` (it starts its own run): for a task that waits for approval
+# the one reply "this is not an approval". 0 handled, 2 try again.
+cmd_goinstr() {
+  go_plan_read "$1" || return 2
+  [ "$(go_state)" = awaiting ] || return 0
+  cmd_help "$2" "$3" "$1" "$4" "$5" go-notapproval
+}
+
+# go_tick: the deferred go commands (annotation ai-factory/cmd-pending of the task Leases), after outcomes_tick. The comment is read
+# again by its id (author, text), the person's write permission checked again, then go_apply. After GO_PENDING_LIMIT seconds
+# of waiting (or of errors) the person gets "try again" and the deferral ends.
+go_tick() {
+  local fin_run fin_sha code line task cid at age trepo tn n repo login body want rc
+  [ "$(mode commands)" = enforce ] || return 0
+  [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && return 1
+  code="$(kapi GET "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases?labelSelector=ai-factory%2Ftask-lease%3Dtrue" "$STATE/go-leases.json")"
+  [ "$code" = 200 ] || return 0
+  jq -c '.items[] | (.metadata.annotations["ai-factory/task"] // "") as $t
+    | ((.metadata.annotations["ai-factory/cmd-pending"] // "") | (try fromjson catch null)) as $p
+    | select($t != "" and $p != null and ($p.comment_id | type) == "number") | {task: $t, id: $p.comment_id, at: ($p.at // ""), fin_run: ($p.finish.run // ""), fin_sha: ($p.finish.sha // "")}' "$STATE/go-leases.json" > "$STATE/go-pending.jsonl" 2>/dev/null || return 0
+  [ -s "$STATE/go-pending.jsonl" ] || return 0
+  gh_token || return 1
+  while IFS= read -r line; do
+    task="$(jq -r .task <<<"$line")"; cid="$(jq -r .id <<<"$line")"; at="$(jq -r .at <<<"$line")"
+    trepo="${task%#*}"; tn="${task##*#}"
+    [[ "$cid" =~ ^[0-9]+$ && "$trepo" =~ ^[^/]+/[^/]+$ && "$tn" =~ ^[0-9]+$ ]] || continue
+    if [ -n "$FACTORY_REPOS" ] && [[ " $FACTORY_REPOS " != *" ${trepo} "* ]]; then continue; fi
+    age=$(( $(date +%s) - $(date -d "${at}" +%s 2>/dev/null || echo 0) ))
+    fin_run="$(jq -r .fin_run <<<"$line")"; fin_sha="$(jq -r .fin_sha <<<"$line")"
+    if [ -n "$fin_run" ]; then
+      # The run of this approval exists, only consumed is missing
+      [[ "$fin_sha" =~ ^[0-9a-f]{16}$ ]] || { go_pending_clear "$task" "$cid"; continue; }
+      go_consume "$task" "$fin_sha" "$fin_run"; rc=$?
+      if [ "$rc" = 1 ]; then echo "commands: could not write consumed for ${fin_run} on ${task}: next tick" >&2; continue; fi
+      [ "$rc" != 0 ] || { echo "$(date -u +%FT%TZ) commands: ${task} consumed by ${fin_run} (finished by go_tick)"; budget_take 1 && cmd_react "$trepo" "$cid" +1; }
+      go_pending_clear "$task" "$cid"; continue
+    fi
+    code="$(gapi_get "repos/${trepo}/issues/comments/${cid}" "" "$STATE/go-cmd.json" "$STATE/go-cmd.headers")"
+    case "$code" in
+      200) ;;
+      404|410) go_pending_clear "$task" "$cid"; continue ;;
+      403|429) backoff "$STATE/go-cmd.headers"; return 1 ;;
+      *) echo "commands: could not read the deferred go comment ${cid} (HTTP ${code})" >&2; continue ;;
+    esac
+    login="$(jq -r '.user.login // ""' "$STATE/go-cmd.json")"; body="$(jq -r '.body // ""' "$STATE/go-cmd.json")"; n="$tn"
+    repo="$trepo"
+    want="$(jq -rn --arg b "$body" --arg re "$GO_CMD_RE" '$b | match($re) | .captures[0].string // empty' 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+    if ! jq -en --arg b "$body" --arg re "$GO_CMD_RE" '$b | test($re)' >/dev/null 2>&1; then
+      echo "$(date -u +%FT%TZ) commands: the deferred go comment ${cid} of ${task} is no approval any more (edited): dropped"; go_pending_clear "$task" "$cid"; continue
+    fi
+    go_busy "$task"; rc=$?
+    if [ "$rc" != 1 ]; then
+      # Still busy (or the runs unknown): wait, up to the limit
+      if [ "$age" -ge "$GO_PENDING_LIMIT" ]; then
+        echo "$(date -u +%FT%TZ) commands: the go of ${task} (comment ${cid}) waited ${age}s: try again"
+        cmd_help "$repo" "$n" "$task" "$login" "$cid" go-busy; [ $? = 2 ] || go_pending_clear "$task" "$cid"
+      fi
+      continue
+    fi
+    input_can_write "$login" "$trepo"; code=$?
+    [ "$code" = 2 ] && continue
+    if [ "$code" != 0 ]; then
+      budget_take 1 && cmd_react "$repo" "$cid" -1
+      go_pending_clear "$task" "$cid"; continue
+    fi
+    go_apply "$task" "$repo" "$n" "$cid" "$login" "$want" "$(jq -r '.created_at // ""' "$STATE/go-cmd.json")"; rc=$?
+    if [ "$rc" = 0 ]; then go_pending_clear "$task" "$cid"
+    elif [ "$age" -ge "$GO_PENDING_LIMIT" ]; then
+      cmd_help "$repo" "$n" "$task" "$login" "$cid" go-busy; [ $? = 2 ] || go_pending_clear "$task" "$cid"
+    fi
+  done < "$STATE/go-pending.jsonl"
+  return 0
+}
+
 # cmd_handle REC: one reserved comment. 0 = handled (or nothing to do), 2 = try again at the next scan.
 cmd_handle() {
   local rec="$1" id upd at body login url x repo n key hash old last task code v kind cm
@@ -145,7 +378,10 @@ cmd_handle() {
     cmd_handled="$cmd_handled ${key}${hash}"; cmd_dirty=1; return 0
   fi
   task="$(awk -v k="${repo}#${n}" '$1 == k { print $2 }' "$TASK_OF_FILE" 2>/dev/null)"; task="${task:-${repo}#${n}}"
+  kind="$(cmd_kind "$body")"
   if [ "$cm" = observe ]; then
+    # An instruction that starts with `go` is no command: observe has nothing to show for it
+    [ "$kind" != goinstr ] || return 0
     echo "$(date -u +%FT%TZ) observe: commands: ${repo}#${n} comment ${id} by ${login} (${at}): would handle"
     # A visible sign that the command was seen and not executed: an `eyes` reaction, once per comment (the observe scan
     # starts from a fixed look-back every time, so the ids already marked are kept in a file of the pod)
@@ -154,18 +390,28 @@ cmd_handle() {
     fi
     return 0
   fi
+  [ "$kind" != none ] || return 0
   input_can_write "$login" "${task%#*}"; code=$?
   [ "$code" = 2 ] && return 2
   if [ "$code" != 0 ]; then
-    budget_take 1 || { echo "commands: -1 on comment ${id} waits: ${BUDGET_WHY}" >&2; return 2; }
-    cmd_react "$repo" "$id" -1
-    echo "$(date -u +%FT%TZ) commands: ${repo}#${n} comment ${id}: ${login} has no write"
+    # An instruction that starts with `go` of a person without write: its run is refused by authorize-author, nothing to add
+    if [ "$kind" != goinstr ]; then
+      budget_take 1 || { echo "commands: -1 on comment ${id} waits: ${BUDGET_WHY}" >&2; return 2; }
+      cmd_react "$repo" "$id" -1
+      echo "$(date -u +%FT%TZ) commands: ${repo}#${n} comment ${id}: ${login} has no write"
+    fi
   else
-    v="$(jq -rn --arg b "$body" --arg re "$SIZE_CMD_RE" '$b | match($re) | .captures[0].string // empty' 2>/dev/null | tr '[:upper:]' '[:lower:]')"
-    kind=size; [[ "$body" =~ ^@ai[[:space:]]+[Gg][Oo] ]] && kind=go
-    case "$v" in
-      s|m|l) cmd_size "$task" "$repo" "$n" "$v" "$id" "$at" "$login"; [ $? = 2 ] && return 2 ;;
-      *) cmd_help "$repo" "$n" "$task" "$login" "$id" "$kind"; [ $? = 2 ] && return 2 ;;
+    case "$kind" in
+      go)
+        v="$(jq -rn --arg b "$body" --arg re "$GO_CMD_RE" '$b | match($re) | .captures[0].string // empty' 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+        cmd_go "$task" "$repo" "$n" "$id" "$login" "$v" "$(jq -r '.created_at // ""' <<<"$rec")"; [ $? = 2 ] && return 2 ;;
+      goinstr) cmd_goinstr "$task" "$repo" "$n" "$login" "$id"; [ $? = 2 ] && return 2 ;;
+      *)
+        v="$(jq -rn --arg b "$body" --arg re "$SIZE_CMD_RE" '$b | match($re) | .captures[0].string // empty' 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+        case "$v" in
+          s|m|l) cmd_size "$task" "$repo" "$n" "$v" "$id" "$at" "$login"; [ $? = 2 ] && return 2 ;;
+          *) cmd_help "$repo" "$n" "$task" "$login" "$id" size; [ $? = 2 ] && return 2 ;;
+        esac ;;
     esac
   fi
   cmd_handled="$cmd_handled ${key}${hash}"; cmd_dirty=1
@@ -189,7 +435,7 @@ cmd_scan_repo() {
     esac
     [ "$page" != 1 ] || header "$STATE/cmd.page.headers" etag > "$etagf"
     cmd_seen=$(( cmd_seen + $(jq 'length' "$STATE/cmd.page.json") ))
-    jq -c --arg re "$RESERVED_CMD_RE" '.[] | select((.user.type // "") != "Bot" and (.body // "") != "" and ((.body | test($re)) // false))
+    jq -c --arg re "$RESERVED_CMD_RE" --arg gre "$GO_ANY_RE" '.[] | select((.user.type // "") != "Bot" and (.body // "") != "" and (((.body | test($re)) or (.body | test($gre))) // false))
       | {id, updated_at, created_at, login: .user.login, body, issue_url}' "$STATE/cmd.page.json" >> "$STATE/cmd.items.jsonl"
     if grep -qi '^link:.*rel="next"' "$STATE/cmd.page.headers"; then
       if [ "$page" -ge "$CMD_MAX_PAGES" ]; then

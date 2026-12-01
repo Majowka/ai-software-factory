@@ -62,6 +62,27 @@ plan_jq='((.metadata.annotations["ai-factory/plan"] // "") | (try fromjson catch
     else .metadata.annotations["ai-factory/plan"] = ({sha: $pl.sha, comment_id: $pl.comment_id, at: $pl.at,
         state: (if $pl.awaiting then "awaiting" else "executed" end), returns: 0, gate_mode: $pl.gate_mode, run: $pl.run} | tojson) end'
 
+# plan_go_fact_jq: jq program ($o: the outcome of the run). Prints {by: <name of the go run, without -resume<n>>} when the run
+# is a FAILED `go` run (issue-go-<issue id>-<sha7>[-r<returns>], or its resume) that left nothing behind: no pull request, no
+# pushed branch, and no resume or limit wait to come (P2: a run that pushed or opened a pull request has started the change,
+# the plan is not returned). Otherwise null.
+plan_go_fact_jq='if ($o.run // "" | test("^issue-go-[0-9]+-[0-9a-f]{7}(-r[0-9]+)?(-resume[0-9]+)?$")) and ($o.status // "") == "failed"
+    and (($o.pr_url // "") == "") and (($o.pushed // "") == "") and (($o.resume_after // "") == "") and (($o.limit_until // 0) == 0)
+  then {by: ($o.run | sub("-resume[0-9]+$"; ""))} else null end'
+
+# plan_return_jq: jq program for tl_write ($gf: the fact above, $maxr: PLAN_MAX_RETURNS). The plan consumed by that very run
+# returns to awaiting (returns + 1; `@ai go` may approve it again), or after PLAN_MAX_RETURNS returns goes stale (needs new
+# planning). The outcome of the task says so (needs_human, quiet: nobody is pinged). Any other plan state (a newer plan, an
+# earlier return) changes nothing, so a repeated tick does not count twice.
+plan_return_jq='((.metadata.annotations["ai-factory/plan"] // "") | (try fromjson catch null) | if type == "object" then . else null end) as $cur
+  | if $cur == null or $cur.state != "consumed" or ($cur.by // "") != $gf.by then .
+    else (if ($cur.returns // 0) < ($maxr | tonumber) then ($cur | .state = "awaiting" | .returns = ((.returns // 0) + 1) | del(.by))
+          else ($cur | .state = "stale") end) as $new
+      | .metadata.annotations["ai-factory/plan"] = ($new | tojson)
+      | .metadata.annotations["ai-factory/outcome"] = (((.metadata.annotations["ai-factory/outcome"] // "") | (try fromjson catch {}) | if type == "object" then . else {} end)
+          + (if $new.state == "awaiting" then {needs_human: "plan do zatwierdzenia", awaiting_go: true, quiet: true}
+             else {needs_human: "plan wymaga nowego planowania", quiet: true} end) | tojson) end'
+
 # plan_hold_fact_jq: jq program for the TaskRuns list ($run, $o). Prints {at} when the run was held by the plan gate (enforce)
 # without publishing a plan comment ("plan nieopublikowany": no awaiting_go), else null. A `go` run makes none.
 plan_hold_fact_jq='def result($task; $res): [.items[] | select(.metadata.labels["tekton.dev/pipelineTask"] == $task)

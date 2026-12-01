@@ -413,6 +413,8 @@ outcomes_tick() {
     # The plan the run posted (null: none): awaiting when the gate stopped it, else executed (plan-state.sh)
     plan_in="$(jq -c --arg run "$name" --argjson o "$outcome" --arg gm "$(plan_gate_conf "${key%#*}")" "$plan_fact_jq" "$STATE/taskruns.json" 2>/dev/null)"
     [ -n "$plan_in" ] || plan_in=null
+    # A failed `go` run that left nothing behind (no pull request, nothing pushed): its plan returns to awaiting (P2)
+    go_in="$(jq -cn --argjson o "$outcome" "$plan_go_fact_jq" 2>/dev/null)"; [ -n "$go_in" ] || go_in=null
     # A run held by the gate without a plan comment: the plan that waited before it is stale
     hold_in=null
     if [ "$plan_in" = null ]; then
@@ -424,7 +426,8 @@ outcomes_tick() {
       if ! tl_write "$task" "${budget_jq}
         | (if \$he == null then . else (${history_jq}) end)
         | (if \$pl == null then . else (${plan_jq}) end)
-        | (if \$hf == null then . else (${plan_stale_jq}) end)" --argjson pl "$plan_in" --argjson hf "$hold_in" --argjson he "$hentry" --arg maxn "$HISTORY_ENTRIES" --arg maxb "$HISTORY_MAX_BYTES" --arg o "$outcome" --argjson use "$(jq -c '
+        | (if \$hf == null then . else (${plan_stale_jq}) end)
+        | (if \$gf == null then . else (${plan_return_jq}) end)" --argjson pl "$plan_in" --argjson hf "$hold_in" --argjson gf "$go_in" --arg maxr "$PLAN_MAX_RETURNS" --argjson he "$hentry" --arg maxn "$HISTORY_ENTRIES" --arg maxb "$HISTORY_MAX_BYTES" --arg o "$outcome" --argjson use "$(jq -c '
           def result($task; $res): [.items[] | select(.metadata.labels["tekton.dev/pipelineTask"] == $task)
             | .status.results[]? | select(.name == $res) | .value | (if type == "string" then (fromjson? // {}) else . end)] | first // {};
           (result("record-run"; "summary").agents // []) as $a
@@ -529,6 +532,8 @@ while :; do
   quota_tick
   [ "$rc" = 0 ] || list_runs "$STATE/runs.jsonl"
   outcomes_tick
+  # The `@ai go` commands that waited for a run of their task (commands.sh): after the outcomes are in the Leases
+  go_tick
   # Only after a complete tick: the closed tasks are known (fail-closed, as the dispatcher did)
   [ "$rc" = 0 ] && resume_tick
   mirror_tick

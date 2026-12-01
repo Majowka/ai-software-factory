@@ -15,6 +15,12 @@ must not change with a pull request or with an agent in the workspace.
       bundle as `size` ("<s|m|l> <human|plan|triage>"), `history.json` and `approved-plan.json`, so they are covered by
       the digest like every file of the bundle. A Lease that cannot be read: fail-open (no such files, the status is
       in config.json under task.lease and on stderr).
+  factory_config.py plan-approval --repo OWNER/REPO --number N --run NAME --sha7 HEX7 [--wait SECONDS]
+      The pipeline of a `go` run (parameter approved-plan, planning flow D2b) asks which plan it executes: the plan of the
+      task's Lease (read now, not from the bundle: reconcile writes `consumed` just after it created the run) must be
+      `consumed` with `by` equal to NAME or to NAME without its -resume<n> suffix, and its sha must start with HEX7. Waits up
+      to --wait seconds for that. Prints {sha, comment_id, by}; exit 3 when the plan is not consumed by this run, 4 when the
+      Lease could not be read (fail-closed: no approval is assumed).
   factory_config.py digest DIR                                 sha256 of a bundle
   factory_config.py file DIR NAME --expect RESULT              one of the task files (size, history.json, approved-plan.json)
   factory_config.py labels DIR --expect RESULT                 labels of the issue / PR kept in the bundle (--labels of load)
@@ -37,6 +43,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 import yaml
 
@@ -625,6 +632,40 @@ def task_files(repo, number):
     return {"key": key, "lease": status, "files": sorted(files)}, files
 
 
+def cmd_plan_approval(a):
+    """The plan a `go` run executes, from the live Lease: consumed by this run (or the run it resumes) and sha7 as asked."""
+    deadline = time.time() + max(0, a.wait)
+    key = resolve_task_key(a.repo, a.number)
+    base = re.sub(r"-resume[0-9]+$", "", a.run)
+    why = "unknown"
+    while True:
+        status, ann = read_lease_annotations(task_lease_name(key))
+        if status == "ok":
+            try:
+                plan = json.loads(ann.get(LEASE_ANNOTATIONS["approved-plan.json"]) or "")
+            except (TypeError, ValueError):
+                plan = None
+            if not isinstance(plan, dict):
+                why = "the task has no plan"
+            elif plan.get("state") != "consumed":
+                why = "the plan is %s, not consumed" % (plan.get("state") or "unknown")
+            elif plan.get("by") not in (a.run, base):
+                why = "the plan was consumed by another run"
+            elif not str(plan.get("sha", "")).startswith(a.sha7) or not re.fullmatch(r"[0-9a-f]{16}", str(plan.get("sha", ""))):
+                why = "the plan has another sha than %s" % a.sha7
+            elif not isinstance(plan.get("comment_id"), int):
+                why = "the plan has no comment"
+            else:
+                print(json.dumps({"sha": plan["sha"], "comment_id": plan["comment_id"], "by": plan["by"]}, sort_keys=True))
+                return 0
+        else:
+            why = "the Lease of the task could not be read (%s)" % status
+        if time.time() >= deadline:
+            print("plan-approval: " + why, file=sys.stderr)
+            return 4 if status != "ok" else 3
+        time.sleep(a.interval)
+
+
 # --- bundle ---
 def bundle_digest(dirpath):
     return digest_of(read_bundle(dirpath))
@@ -997,6 +1038,13 @@ def main(argv=None):
     s.add_argument("dir")
     s.add_argument("name")
     s.add_argument("--expect", required=True)
+    s = sub.add_parser("plan-approval")
+    s.add_argument("--repo", required=True)
+    s.add_argument("--number", required=True)
+    s.add_argument("--run", required=True)
+    s.add_argument("--sha7", required=True)
+    s.add_argument("--wait", type=int, default=0)
+    s.add_argument("--interval", type=int, default=5)
     s = sub.add_parser("validate")
     s.add_argument("file")
     s.add_argument("--repo")
@@ -1025,7 +1073,11 @@ def main(argv=None):
         p.error("--repo must be owner/repo")
     if a.cmd == "load" and a.number and not re.fullmatch(r"[0-9]{1,9}", a.number):
         a.number = None  # a run without an issue / pull request number: no task state
-    return {"load": cmd_load, "validate": cmd_validate, "digest": cmd_digest, "get": cmd_get, "labels": cmd_labels, "file": cmd_file, "export": cmd_export, "hold": cmd_hold}[a.cmd](a)
+    if a.cmd == "plan-approval":
+        if not (re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", a.repo) and re.fullmatch(r"[0-9]{1,9}", a.number)
+                and re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,62}", a.run) and re.fullmatch(r"[0-9a-f]{7}", a.sha7)):
+            p.error("plan-approval: repo, number, run or sha7 malformed")
+    return {"plan-approval": cmd_plan_approval, "load": cmd_load, "validate": cmd_validate, "digest": cmd_digest, "get": cmd_get, "labels": cmd_labels, "file": cmd_file, "export": cmd_export, "hold": cmd_hold}[a.cmd](a)
 
 
 if __name__ == "__main__":
