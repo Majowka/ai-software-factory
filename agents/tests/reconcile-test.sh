@@ -514,6 +514,8 @@ outcomes_tick > "$w/o/out.log" 2>&1
   && ok "outcome: Silnik is the engines of the last task (the plan's Opus is not the implementation's engine)" || bad "outcome engines: $(jq -c . "$w/o/$(tln o/r#62).json")"
 [ "$(jq -r '.metadata.annotations["ai-factory/outcome"] | fromjson | "\(.status) \(.failure_class) \(.run)"' "$w/o/$(tln o/r#60).json" 2>/dev/null)" = "failed evicted pr-comment-agent-run-z2" ] \
   && ok "outcome: a PR run's outcome (failure class) goes to the task of its issue" || bad "outcome z2: $(jq -c . "$w/o/$(tln o/r#60).json")"
+[ "$(jq -r '.metadata.annotations["ai-factory/outcome"] | fromjson | .pr_url' "$w/o/$(tln o/r#60).json" 2>/dev/null)" = "https://github.com/o/r/pull/61" ] \
+  && ok "outcome: a PR run's outcome names its pull request (the mirror keeps the link after the run is gone)" || bad "outcome z2 pr_url: $(jq -c . "$w/o/$(tln o/r#60).json")"
 [ "$(grep -c '^PATCH .*/pipelineruns/.*ai-factory/reconciled' "$w/k8s.log")" = 3 ] && ok "outcome: every finished run is marked reconciled, also one without a task" \
   || bad "reconciled marks: $(grep PATCH "$w/k8s.log")"
 # A Lease that cannot be written: the run is not marked (next tick)
