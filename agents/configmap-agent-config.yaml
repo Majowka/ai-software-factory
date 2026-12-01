@@ -1630,7 +1630,7 @@ data:
   # FACTORY_AUTO_RUN_REPOS: repositories (or *) whose file may turn on runs for every new issue (issues.auto_run_new).
   # DIFF_GATE: off|observe|enforce, the diff gate of publish (factory_gate_reasons). Only observe works (it logs "would hold" and
   # the reasons to the run log); enforce acts like observe until D2. DIFF_GATE_REPOS: repositories (or *) it runs for, same
-  # format as FACTORY_AUTO_RUN_REPOS (empty = none). DIFF_GATE_MAX_FILES: more files than this is reason "count".
+  # format as FACTORY_AUTO_RUN_REPOS (empty = none; default * = collect data in observe). DIFF_GATE_MAX_FILES: more files than this is reason "count".
   factory-config.env: |
     FACTORY_CONFIG_MODE=observe
     FACTORY_CONFIG_IGNORE_REPOS=""
@@ -1645,7 +1645,7 @@ data:
     FACTORY_VERIFY_SERVICES="postgres"
     FACTORY_AUTO_RUN_REPOS=""
     DIFF_GATE=observe
-    DIFF_GATE_REPOS=""
+    DIFF_GATE_REPOS="*"
     DIFF_GATE_MAX_FILES=50
     FACTORY_ALLOWED_MODELS_CLAUDE="sonnet haiku"
     FACTORY_ALLOWED_MODELS_CLAUDE_PLAN="opus sonnet haiku"
