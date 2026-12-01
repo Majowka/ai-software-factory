@@ -414,6 +414,170 @@ class Load(unittest.TestCase):
         self.assertTrue(os.path.exists(d + "/b/ci-known.txt"))
 
 
+class TaskState(unittest.TestCase):
+    """Size, history and plan of the task Lease in the bundle (load --number), the PR -> issue resolution, fail-open."""
+    def setUp(self):
+        self.api, self.lease = {}, ("ok", {})
+        self.lease_names = []
+        self.orig_gh, self.orig_lease = fc.gh, fc.read_lease_annotations
+        fc.gh = self.gh
+        fc.read_lease_annotations = self.read_lease
+
+    def tearDown(self):
+        fc.gh, fc.read_lease_annotations = self.orig_gh, self.orig_lease
+
+    def gh(self, *args):
+        path = args[-1]
+        v = self.api.get(path)
+        if isinstance(v, str):
+            return subprocess.CompletedProcess(args, 1, "", v)
+        if v is None:
+            return subprocess.CompletedProcess(args, 1, "", "HTTP 404: Not Found")
+        return subprocess.CompletedProcess(args, 0, json.dumps(v), "")
+
+    def read_lease(self, name):
+        self.lease_names.append(name)
+        return self.lease
+
+    def pr(self, number, ref="feature-x", body="", user="User", perm=None, head_repo="Majowka/demo", login="alice"):
+        self.api[f"repos/Majowka/demo/issues/{number}"] = {"number": number, "pull_request": {}}
+        self.api[f"repos/Majowka/demo/pulls/{number}"] = {"head": {"ref": ref, "repo": {"full_name": head_repo}}, "body": body,
+                                                          "user": {"type": user, "login": login}}
+        if perm:
+            self.api[f"repos/Majowka/demo/collaborators/{login}/permission"] = {"permission": perm}
+
+    def test_lease_name_is_the_one_of_task_lease_sh(self):
+        script = os.path.join(os.path.dirname(__file__), "..", "reconcile", "task-lease.sh")
+        keys = ["Majowka/demo#12", "o/a-b#1", "o/a_b#1", "Majowka/a-very-long-repository-name-that-goes-on-and-on#123456", "o/r#5"]
+        for k in keys:
+            out = subprocess.run(["bash", "-c", 'TL_DIR=$(mktemp -d) NAMESPACE=x; source "$1"; task_lease_name "$2"', "_", script, k],
+                                 capture_output=True, text=True).stdout
+            self.assertEqual(fc.task_lease_name(k), out, k)
+        self.assertNotEqual(fc.task_lease_name("o/a-b#1"), fc.task_lease_name("o/a_b#1"))
+
+    def test_resolve_issue_and_pull_request(self):
+        self.api["repos/Majowka/demo/issues/7"] = {"number": 7}
+        self.assertEqual(fc.resolve_task_key("Majowka/demo", "7"), "Majowka/demo#7")
+        self.pr(8, ref="issue-30-fix-it", user="Bot")
+        self.assertEqual(fc.resolve_task_key("Majowka/demo", "8"), "Majowka/demo#30")
+        self.pr(9, body="Some change.\n\nCloses #31", perm="write")
+        self.assertEqual(fc.resolve_task_key("Majowka/demo", "9"), "Majowka/demo#31")
+        self.pr(10, body="resolves: #32", perm="admin")
+        self.assertEqual(fc.resolve_task_key("Majowka/demo", "10"), "Majowka/demo#32")
+
+    def test_no_mapping_is_the_key_of_the_pull_request(self):
+        self.pr(11, ref="feature-y", body="no reference")
+        self.assertEqual(fc.resolve_task_key("Majowka/demo", "11"), "Majowka/demo#11")
+        self.pr(12, ref="issue-32-x", user="User")          # a stranger names no task
+        self.assertEqual(fc.resolve_task_key("Majowka/demo", "12"), "Majowka/demo#12")
+        self.pr(16, ref="issue-32-x", perm="read")          # a member of the organisation that can only read
+        self.assertEqual(fc.resolve_task_key("Majowka/demo", "16"), "Majowka/demo#16")
+        self.pr(17, ref="issue-32-x", perm="triage")
+        self.assertEqual(fc.resolve_task_key("Majowka/demo", "17"), "Majowka/demo#17")
+        self.pr(18, ref="issue-32-x", perm="write")
+        self.api["repos/Majowka/demo/collaborators/alice/permission"] = "HTTP 502"  # the permission cannot be read: fail closed
+        self.assertEqual(fc.resolve_task_key("Majowka/demo", "18"), "Majowka/demo#18")
+        self.pr(13, ref="issue-32-x", user="Bot", head_repo="fork/demo")  # a fork
+        self.assertEqual(fc.resolve_task_key("Majowka/demo", "13"), "Majowka/demo#13")
+        self.pr(14, ref="issue-32-x", user="Bot")
+        self.api["repos/Majowka/demo/pulls/14"] = "HTTP 502"                # unreadable
+        self.assertEqual(fc.resolve_task_key("Majowka/demo", "14"), "Majowka/demo#14")
+        self.api["repos/Majowka/demo/issues/15"] = "HTTP 502"
+        self.assertEqual(fc.resolve_task_key("Majowka/demo", "15"), "Majowka/demo#15")
+
+    def test_normalisers(self):
+        self.assertEqual(fc.norm_size('{"v": "L", "src": "human", "comment_id": 1}'), "l human\n")
+        for bad in (None, "", "x", '{"v": "xl", "src": "human"}', '{"v": "m", "src": "robot"}', '[1]', '{"v": "m"}'):
+            self.assertIsNone(fc.norm_size(bad), bad)
+        self.assertEqual(fc.norm_json('{"b": 1, "a": [1]}', dict), '{"a":[1],"b":1}\n')
+        self.assertIsNone(fc.norm_json("[1]", dict))
+        self.assertIsNone(fc.norm_json("not json", (list, dict)))
+        self.assertIsNone(fc.norm_json(json.dumps({"x": "y" * fc.MAX_TASK_JSON}), dict))
+
+    def load_bundle(self, args=("--number", "12")):
+        d = tempfile.mkdtemp()
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = fc.main(["load", "--repo", "Majowka/demo", "--out", d + "/b", "--result", d + "/r", "--operator", "/nonexistent", *args])
+        return d, rc, out.getvalue().strip(), err.getvalue()
+
+    def test_load_keeps_size_history_and_plan_in_the_digested_bundle(self):
+        self.api["repos/Majowka/demo"] = {"default_branch": "main"}
+        self.api["repos/Majowka/demo/commits/main"] = {"sha": SHA}
+        self.api["repos/Majowka/demo/issues/12"] = {"number": 12}
+        self.lease = ("ok", {"ai-factory/size": '{"v": "s", "src": "human", "comment_id": 5, "at": "2026-12-01T10:00:00Z"}',
+                             "ai-factory/history": '[{"run": "a", "o": "ok"}]',
+                             "ai-factory/plan": '{"sha": "0123456789abcdef", "state": "awaiting"}', "ai-factory/other": "x"})
+        d, rc, line, err = self.load_bundle()
+        b = d + "/b"
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.lease_names, [fc.task_lease_name("Majowka/demo#12")])
+        self.assertEqual(sorted(os.listdir(b)), ["approved-plan.json", "config.json", "history.json", "size"])
+        self.assertEqual(open(b + "/size").read(), "s human\n")
+        self.assertEqual(json.load(open(b + "/history.json")), [{"o": "ok", "run": "a"}])
+        self.assertEqual(json.load(open(b + "/approved-plan.json"))["state"], "awaiting")
+        self.assertEqual(json.load(open(b + "/config.json"))["task"], {"key": "Majowka/demo#12", "lease": "ok", "files": ["approved-plan.json", "history.json", "size"]})
+        self.assertIn("Lease ok", err)
+        digest = line.split(":")[1]
+        self.assertEqual(digest, fc.bundle_digest(b))
+        def file(name, expect):
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                rc = fc.main(["file", b, name, "--expect", expect])
+            return rc, out.getvalue()
+        self.assertEqual(file("size", line), (0, "s human\n"))
+        self.assertEqual(file("approved-plan.json", line)[0], 0)
+        self.assertEqual(file("config.json", line)[0], 2)  # only the task files
+        with open(b + "/size", "w") as f:
+            f.write("l human\n")                          # changed after the load: refused
+        self.assertEqual(file("size", line), (3, ""))
+        # write_bundle clears the directory: a later load without the files does not keep the old ones
+        self.lease = ("ok", {})
+        _, rc2, _, _ = self.load_bundle(("--number", "12"))
+        self.assertEqual(rc2, 0)
+
+    def test_bundle_directory_is_cleared(self):
+        d = tempfile.mkdtemp()
+        b = d + "/b"
+        fc.write_bundle(b, {"status": "ok", "config": {}}, None, [], {"size": "m human\n"})
+        self.assertIn("size", os.listdir(b))
+        fc.write_bundle(b, {"status": "ok", "config": {}}, None, [], None)
+        self.assertEqual(sorted(os.listdir(b)), ["config.json", "labels"])
+        with self.assertRaises(fc.ConfigError):
+            fc.write_bundle(b, {"status": "ok", "config": {}}, None, [], {"evil.sh": "x"})
+
+    def test_a_lease_that_cannot_be_read_is_fail_open(self):
+        self.api["repos/Majowka/demo"] = {"default_branch": "main"}
+        self.api["repos/Majowka/demo/commits/main"] = {"sha": SHA}
+        self.api["repos/Majowka/demo/issues/12"] = {"number": 12}
+        for lease in (("error", {}), ("absent", {}), ("ok", {"ai-factory/size": "garbage", "ai-factory/history": "{", "ai-factory/plan": "[1]"})):
+            self.lease = lease
+            d, rc, line, err = self.load_bundle()
+            self.assertEqual(rc, 0, lease)
+            self.assertEqual(sorted(os.listdir(d + "/b")), ["config.json"], lease)
+            self.assertEqual(line.split(":")[2], "absent")
+        self.lease = ("error", {})
+        self.assertIn("Lease error", self.load_bundle()[3])
+
+    def test_without_a_number_there_is_no_task_state(self):
+        self.api["repos/Majowka/demo"] = {"default_branch": "main"}
+        self.api["repos/Majowka/demo/commits/main"] = {"sha": SHA}
+        self.lease = ("ok", {"ai-factory/size": '{"v": "s", "src": "human"}'})
+        d, rc, _, _ = self.load_bundle(())
+        self.assertEqual((rc, sorted(os.listdir(d + "/b")), self.lease_names), (0, ["config.json"], []))
+        d, rc, _, _ = self.load_bundle(("--number", "x/y"))
+        self.assertEqual((sorted(os.listdir(d + "/b")), self.lease_names), (["config.json"], []))
+
+    def test_a_pull_request_reads_the_lease_of_its_issue(self):
+        self.api["repos/Majowka/demo"] = {"default_branch": "main"}
+        self.api["repos/Majowka/demo/commits/main"] = {"sha": SHA}
+        self.pr(40, ref="issue-30-fix-it", user="Bot")
+        self.lease = ("ok", {"ai-factory/size": '{"v": "m", "src": "human"}'})
+        d, rc, _, _ = self.load_bundle(("--number", "40"))
+        self.assertEqual(self.lease_names, [fc.task_lease_name("Majowka/demo#30")])
+        self.assertEqual(open(d + "/b/size").read(), "m human\n")
+
+
 class Validate(unittest.TestCase):
     def run_validate(self, text):
         d = tempfile.mkdtemp()

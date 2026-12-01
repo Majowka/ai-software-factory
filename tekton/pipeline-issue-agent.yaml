@@ -316,6 +316,7 @@ spec:
               PLAN_PROMPT="Analyze this repository and write an implementation plan for the GitHub issue below. Do not implement anything yet.
 
               1. Write the plan to /workspace/out/plan.md. The first line is '### Implementation plan', followed by a GitHub markdown checklist: one '- [ ] ' line per concrete step, in the order you will carry the steps out (code changes, tests, build verification), 3 to 10 lines. ${PLAN_CRITERIA_RULES} No other text.
+              ${PLAN_JSON_RULES}
               $(plan_questions_rules)
               The pipeline posts the plan or the questions for you: do not run gh. Do not modify any file in the repository and do not write .agent-summary.md.
 
@@ -338,6 +339,9 @@ spec:
                 GH_TOKEN="$PLAN_GH_TOKEN" gh issue comment "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --body-file /workspace/out/plan-post.md \
                   || echo "Could not post the plan"
               fi
+
+              # plan.json (observe only, see plan-spec.sh): validated, recorded by record-run, steers nothing
+              plan_json_check || true
 
               # Planning must not leave changes behind
               git reset -q --hard
@@ -569,6 +573,8 @@ spec:
               pr_body "$ISSUE_NUMBER" > /workspace/out/pr-body.md || printf '%s #%s\n' "$PR_KEYWORD" "$ISSUE_NUMBER" > /workspace/out/pr-body.md
 
               git add -A -- . ':(exclude)**/target/**'
+              # Diff gate, observe only (D1): what the staged change would hold for a person; logs and writes out/diff-gate.json, never stops the publish
+              ( source /config/factory-protected.sh && factory_diff_gate "$REPO_FULL_NAME" "$BASE_BRANCH" "origin/${BASE_BRANCH}" ) || true
               git commit -m "$PR_TITLE" -m "Refs #${ISSUE_NUMBER}"
               git push origin "$BRANCH"
 
@@ -642,3 +648,6 @@ spec:
       workspaces:
         - name: work
           workspace: work
+      params:
+        - name: factory-config
+          value: $(tasks.load-factory-config.results.factory-config)

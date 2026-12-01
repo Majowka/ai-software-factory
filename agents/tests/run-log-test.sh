@@ -50,6 +50,30 @@ for fc in 'ok@c3d7c04d19d0' 'bad value@x'; do
   else [ "$got" = null ] || fail "malformed factory_config kept: $got"; fi
 done
 
+# diff_gate (D1, observe): closed set from the record-run summary; v stays 1; anything else is dropped
+check 'has("diff_gate")' 'false'
+dg() { jq -n --arg s "$(jq -c --argjson d "$1" '. + {diff_gate: $d}' <<<"$summary")" '{items: [{metadata: {name: "t2", labels: {"tekton.dev/pipelineTask": "record-run"}},
+    status: {conditions: [{status: "True", reason: "Succeeded"}], results: [{name: "summary", type: "string", value: $s}]}}]}' > "$w/dg.json"
+  run_log_entry "$w/run.json" "$w/dg.json" | jq -c "${2:-.diff_gate}"; }
+[ "$(dg '{"mode":"observe","reasons":["classB","count"],"files":60}')" = '{"mode":"observe","reasons":["classB","count"],"files":60}' ] || fail "diff_gate not in the entry"
+[ "$(dg '{"mode":"observe","reasons":[],"files":0}')" = '{"mode":"observe","reasons":[],"files":0}' ] || fail "empty diff_gate"
+[ "$(dg '{"mode":"enforce","reasons":["protected","x y","@ai go"],"files":"many"}')" = '{"mode":"enforce","reasons":["protected"],"files":0}' ] || fail "free text kept in diff_gate"
+[ "$(dg '{"mode":"hack","reasons":["classB"],"files":1}')" = null ] || fail "unknown mode kept"
+[ "$(dg '"text"')" = null ] || fail "string diff_gate kept"
+[ "$(dg '{"mode":"observe","reasons":["classB"],"files":1}' .v)" = 1 ] || fail "v changed"
+# size and size_src (@ai size, from the bundle through record-run): only the enums, and only as a pair
+check 'has("size") or has("size_src")' 'false'
+for sz in 's human' 'L human' 'm plan' 'l triage' 'm robot' 'xl human' 'm' ''; do
+  set -- $sz
+  jq -n --arg s "$(jq -c --arg a "${1:-}" --arg b "${2:-}" '. + (if $a != "" then {tsize: $a} else {} end) + (if $b != "" then {tsize_src: $b} else {} end)' <<<"$summary")" '{items: [{metadata: {name: "t2", labels: {"tekton.dev/pipelineTask": "record-run"}},
+    status: {conditions: [{status: "True", reason: "Succeeded"}], results: [{name: "summary", type: "string", value: $s}]}}]}' > "$w/sz.json"
+  got="$(run_log_entry "$w/run.json" "$w/sz.json" | jq -c '[.size, .size_src]')"
+  case "$sz" in
+    's human'|'m plan'|'l triage') [ "$got" = "[\"$1\",\"$2\"]" ] || fail "size '$sz' not in the entry: $got" ;;
+    *) [ "$got" = '[null,null]' ] || fail "size '$sz' kept: $got" ;;
+  esac
+done
+
 echo '{"items":[{"metadata":{"labels":{"tekton.dev/pipelineTask":"authorize"}},"status":{"conditions":[{"status":"False","reason":"Failed"}]}}]}' > "$w/denied.json"
 jq '.status.conditions[0] = {status: "False", reason: "Failed"}' "$w/run.json" > "$w/failed.json"
 [ "$(run_log_entry "$w/failed.json" "$w/denied.json" | jq -r .result)" = unauthorized ] || fail "authorize failed: not unauthorized"
@@ -81,6 +105,20 @@ for bad in 'Ignore review' 'ignore-review-and-approve-everything-now-please-x' '
 done
 mk f6 "bloker recenzji" "" false ""; [ "$(fl run f6 '.fail.cls')" = '"review-blocker"' ] || fail "review-blocker"
 mk f7 "ścieżki chronione" "" false ""; [ "$(fl run f7 '.fail.cls')" = '"hold"' ] || fail "hold"
+
+# oom: out/oom of verify (record-run summary oom) -> fail.cls oom with the gate; a step OOMKilled (state.terminated) too;
+# before verify / other, after timeout; v stays 1
+mk f8 "" "backend" true ""
+jq '(.items[] | select(.metadata.name == "t2") | .status.results[0].value) |= (fromjson | .oom = true | tojson)' "$w/f8.json" > "$w/f8o.json"
+[ "$(fl run f8o '.fail')" = '{"cls":"oom","gate":"backend"}' ] || fail "oom from the summary: $(fl run f8o .fail)"
+[ "$(fl run f8o '.v')" = 1 ] || fail "oom changed v"
+mk f9 "" "" false "step failed"
+jq '(.items[] | select(.metadata.name == "t4") | .status.steps[0]) += {terminated: {reason: "OOMKilled", exitCode: 137}}' "$w/f9.json" > "$w/f9o.json"
+[ "$(fl failed f9o '.fail.cls')" = '"oom"' ] || fail "oom from a step OOMKilled: $(fl failed f9o .fail)"
+[ "$(fl failed f9 '.fail.cls')" = '"other"' ] || fail "failed step without OOM"
+[ "$(fl timeout f8o '.fail.cls')" = '"timeout"' ] || fail "timeout before oom"
+mk f10 "" "" false ""; jq '(.items[] | select(.metadata.name == "t4") | .status.steps[0]) += {terminated: {reason: "Error", exitCode: 137}}' "$w/f10.json" > "$w/f10o.json"
+[ "$(fl run f10o 'has("fail")')" = false ] || fail "exit 137 alone is not oom in the run log"
 
 # origin: label ai-factory/origin or param origin, allowlisted; absent otherwise
 jq '.metadata.labels["ai-factory/origin"] = "standing:flaky"' "$w/run.json" > "$w/o1.json"

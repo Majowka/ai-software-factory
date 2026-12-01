@@ -25,6 +25,11 @@ import xml.etree.ElementTree as ET
 
 SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._/#-]{0,79}$")
 GATE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
+# The closed set of fail.cls of the run log (run-log.sh, v:1). A new class is added to both in one PR; a class this version
+# does not know (a newer writer, N / N-1) is counted as "other", never passed on as free text.
+FAIL_CLASSES = frozenset(["timeout", "eviction", "oom", "ci", "review-blocker", "budget", "conflict", "hold", "verify", "limit", "other"])
+SIZES = ("s", "m", "l")
+SIZE_SRC = ("human", "plan", "triage")
 LEARNER_TITLE = "Raport tygodniowy fabryki"
 # A labelled issue is skipped by the repository's Auto-Triage (skip_labeled_issues): without a label it got auto-dispatch
 # and status:available, an invitation for an AI worker (2026-12-01, infrastructure#2190). Not an ai:* label: it starts nothing.
@@ -133,6 +138,32 @@ def excluded(e, registry):
                for r in registry)
 
 
+DG_MODES = ("off", "observe", "enforce")
+DG_REASONS = ("factory", "protected", "classB", "count")
+
+
+def diff_gate_of(e):
+    """The diff_gate field of a run log entry (D1, observe), reduced to the closed set; None when absent or malformed.
+    An entry without the field (writer N-1) simply does not count; unknown values are dropped, never shown."""
+    d = e.get("diff_gate")
+    if not isinstance(d, dict) or d.get("mode") not in DG_MODES:
+        return None
+    reasons = d.get("reasons") if isinstance(d.get("reasons"), list) else []
+    files = d.get("files")
+    return {"mode": d["mode"], "reasons": sorted({r for r in reasons if r in DG_REASONS}),
+            "files": files if isinstance(files, int) and not isinstance(files, bool) and files >= 0 else 0}
+
+
+def diff_gate_stats(es):
+    """Per pipeline and repo: runs with the diff gate, runs that would be held and runs per reason."""
+    gs = [g for g in map(diff_gate_of, es) if g]
+    if not gs:
+        return None
+    by = {r: sum(1 for g in gs if r in g["reasons"]) for r in DG_REASONS}
+    return {"runs": len(gs), "would_hold": sum(1 for g in gs if g["reasons"]), "by_reason": by,
+            "max_files": max(g["files"] for g in gs)}
+
+
 def analyse(entries, registry, min_tasks=3):
     entries = [e for e in entries if not excluded(e, registry)]
     key = task_keys(entries)
@@ -155,6 +186,7 @@ def analyse(entries, registry, min_tasks=3):
             "fallback_runs": sum(1 for e in es if e.get("fallbacks")),
             "tokens": sum(tokens) if tokens else None, "runs_without_tokens": len(es) - len(tokens),
             "truncated": sum(1 for e in es if e.get("truncated")),
+            "diff_gate": diff_gate_stats(es),
         })
     sigs = {}
     for e in entries:
@@ -162,11 +194,19 @@ def analyse(entries, registry, min_tasks=3):
         if not isinstance(f, dict) or not f.get("cls"):
             continue
         gate = f.get("gate") if GATE.match(str(f.get("gate", ""))) else ""
-        s = (e.get("pipeline") or "?", e.get("repo") or "?", f["cls"], gate)
+        cls = f["cls"] if f["cls"] in FAIL_CLASSES else "other"
+        s = (e.get("pipeline") or "?", e.get("repo") or "?", cls, gate)
         sigs.setdefault(s, set()).add(key(e))
     candidates = [{"pipeline": p, "repo": r, "cls": c, "gate": g, "tasks": len(t)}
                   for (p, r, c, g), t in sorted(sigs.items(), key=lambda kv: -len(kv[1])) if len(t) >= min_tasks]
-    return {"entries": len(entries), "excluded": 0, "rows": rows, "candidates": candidates,
+    # Size of the task (@ai size, planning flow): only the enums of the log, runs without a valid pair are left out
+    by_size = {}
+    for e in entries:
+        if e.get("size") in SIZES and e.get("size_src") in SIZE_SRC:
+            r = by_size.setdefault((e["size"], e["size_src"]), {})
+            r[e.get("result", "?")] = r.get(e.get("result", "?"), 0) + 1
+    sizes = [{"size": z, "src": src, "n": sum(r.values()), "results": r} for (z, src), r in sorted(by_size.items())]
+    return {"entries": len(entries), "excluded": 0, "rows": rows, "candidates": candidates, "sizes": sizes,
             "all_signatures": [{"pipeline": p, "repo": r, "cls": c, "gate": g, "tasks": len(t)}
                                for (p, r, c, g), t in sorted(sigs.items(), key=lambda kv: -len(kv[1]))]}
 
@@ -183,6 +223,18 @@ def render(stats, window_days, today, min_n=10, llm_note="Etap LLM nie jest uży
         tok = "-" if r["tokens"] is None else f"{r['tokens']} (brak w {r['runs_without_tokens']} z {r['n']} runów)"
         out.append(f"| {safe(r['pipeline'])} | {safe(r['repo'])} | {r['n']} | {res} | {fmt(r['median_s'])} | {fmt(r['p90_s'])} | "
                    f"{fmt(r['median_queue_s'])} | {r['fallback_runs']} | {tok} |")
+    dg_rows = [r for r in stats["rows"] if r.get("diff_gate")]
+    if dg_rows:
+        out += ["", "## Bramka diffu (observe: tylko zliczenie, nic nie jest wstrzymywane)", "",
+                "| pipeline | repo | runów | wstrzymałaby | factory | protected | classB | count | max plików |", "|---|---|---|---|---|---|---|---|---|"]
+        for r in dg_rows:
+            d = r["diff_gate"]
+            out.append(f"| {safe(r['pipeline'])} | {safe(r['repo'])} | {d['runs']} | {d['would_hold']} | " +
+                       " | ".join(str(d["by_reason"][k]) for k in DG_REASONS) + f" | {d['max_files']} |")
+    if stats.get("sizes"):
+        out += ["", "## Rozmiar zadania (`@ai size`)", "", "| rozmiar | źródło | n | wyniki |", "|---|---|---|---|"]
+        for z in stats["sizes"]:
+            out.append(f"| {safe(z['size'])} | {safe(z['src'])} | {z['n']} | " + ", ".join(f"{safe(k)} {v}" for k, v in sorted(z["results"].items())) + " |")
     out += ["", "## Kandydaci (sygnatura w ≥ kilku różnych zadaniach)", ""]
     if stats["candidates"]:
         out += ["| pipeline | repo | klasa | bramka | zadań |", "|---|---|---|---|---|"]

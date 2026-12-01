@@ -5,6 +5,7 @@
 #   lease   one run per task (task Leases) and the resume budget per task (dispatch)
 #   mirror  state labels ai:* on the issue and its PR, written by the bot (reconcile)
 #   input   the state label as input: a person moves a task (reconcile)
+#   commands  the `@ai size` commands in comments (commands.sh; its scan and reactions)
 #   sync    the project board <-> label sync (reconcile)
 #   wake    wake-ups from webhook events (reconcile)
 #   review  automatic review runs: newest per PR, limit per day, debounce (dispatch)

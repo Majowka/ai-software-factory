@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Wake-ups of the task reconciler (switch `wake`, ConfigMap reconcile-mode). The EventListener turns a webhook event that
-# may change a task (issues / pull_request: closed, reopened, labeled, unlabeled, auto-merge) into a ConfigMap
+# may change a task (issues / pull_request: closed, reopened, labeled, unlabeled, auto-merge; issue_comment: a reserved
+# `@ai size` / `@ai go` command) into a ConfigMap
 # wake-<delivery id> (TriggerTemplate wake) carrying only the delivery id. Every WAKE_POLL_SECONDS the reconciler reads
 # them and looks every delivery up in the App's webhook deliveries (GET /app/hook/deliveries, App JWT): the
 # event, the task and the actor come from GitHub only, never from the ConfigMap. A delivery GitHub does not know, or one
@@ -35,7 +36,8 @@ app_get() {
 # ones (cursor), at most WAKE_DELIVERY_PAGES, until the page reaches back before the wake-up was created.
 WAKE_DELIVERY_PAGES="${WAKE_DELIVERY_PAGES:-5}"
 
-# wake_delivery GUID [CREATED]: prints the delivery as {event, action, task, actor, actor_type, at} and returns 0. Returns 1
+# wake_delivery GUID [CREATED]: prints the delivery as {event, action, task, actor, actor_type, at, label} (issue_comment:
+# also comment_id, comment_created_at, comment_head) and returns 0. Returns 1
 # when GitHub's answer says it is not ours (not listed back to CREATED - 60 s, or another installation), 2 when there was
 # no answer (no JWT, an HTTP error): the wake-up then stays for the next poll, so a person's label or card move is not lost
 # on a GitHub hiccup. Pages read are kept for 4 s ($STATE/deliveries.json since deliveries.at, the next cursor in
@@ -68,6 +70,10 @@ wake_delivery() {
        task: (if $p.repository.full_name and ($p.issue.number // $p.pull_request.number) then "\($p.repository.full_name)#\($p.issue.number // $p.pull_request.number)" else null end),
        actor: ($p.sender.login // null), actor_type: ($p.sender.type // null),
        label: ($p.label.name // null)}
+      # A comment with the reserved `@ai size` / `@ai go` prefix (issue_comment created): its id, creation time and the first
+      # 80 characters (for the log only; commands.sh reads the whole comment from GitHub)
+      + (if .event == "issue_comment" and $p.comment then {comment_id: ($p.comment.id // null), comment_created_at: ($p.comment.created_at // null),
+          comment_head: (($p.comment.body // "")[0:80])} else {} end)
       # A card of the project board (projects_v2_item): the project, the issue node, the field and its new value
       + (if $p.projects_v2_item then {project: ($p.projects_v2_item.project_node_id // null), content: ($p.projects_v2_item.content_node_id // null),
           field: ($p.changes.field_value.field_name // null), to: ($p.changes.field_value.to.name // $p.changes.field_value.to // null)} else {} end)' "$STATE/delivery.json" 2>/dev/null \

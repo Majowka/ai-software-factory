@@ -269,6 +269,28 @@ def secret_hits(diff_text):
     return hits
 
 
+def decide_class(names, patterns, has_files=True):
+    """Class of a change from its paths and the validated allowlist patterns: B when any path is protected, A when every
+    path is on the allowlist, else C. One definition for classify and for the diff gate (factory_gate_reasons)."""
+    if any(b_reason(n) for n in names):
+        return "B"
+    if patterns and has_files and all(on_allowlist(n, patterns) for n in names):
+        return "A"
+    return "C"
+
+
+def gate_paths(names, fetch_text):
+    """Class of the paths of a change that is not a pull request yet (publish, before git commit), for the diff gate:
+    {"class": A|B|C, "error": str|None}. Same rules as classify; the allowlist text comes from fetch_text() (base branch).
+    An allowlist that cannot be read is class B (fail-closed), as in classify."""
+    names = sorted({n for n in names if n})
+    try:
+        patterns, _ = parse_allowlist(fetch_text())
+    except Exception as e:
+        return {"class": "B", "error": str(e)[:120]}
+    return {"class": decide_class(names, patterns, bool(names)), "error": None}
+
+
 def classify(a):
     res = {"class": "C", "approve_ok": False, "reasons": [], "files": [], "b_files": [], "lines": 0, "n_files": 0,
            "checked": 0, "allowlist_errors": [], "error": None}
@@ -290,12 +312,7 @@ def classify(a):
         res["b_files"] = b
         patterns, errors = parse_allowlist(fetch_allowlist(a.repo, a.base_sha))
         res["allowlist_errors"] = errors
-        if b:
-            res["class"] = "B"
-        elif patterns and files and all(on_allowlist(n, patterns) for n in res["files"]):
-            res["class"] = "A"
-        else:
-            res["class"] = "C"
+        res["class"] = decide_class(res["files"], patterns, bool(files))
     except Exception as e:  # fail-closed: no class A, no approval
         res["error"] = str(e)
         res["reasons"].append(f"the class could not be decided: {e}")
@@ -657,6 +674,8 @@ def main():
     k.add_argument("--base-sha", required=True); k.add_argument("--head-sha", required=True)
     k.add_argument("--clone", required=True); k.add_argument("--diff", required=True)
     k.add_argument("--out", required=True); k.add_argument("--post", action="store_true")
+    g = sub.add_parser("paths")  # diff gate: class of the paths on stdin (one per line), allowlist from the base ref
+    g.add_argument("--repo", required=True); g.add_argument("--base-ref", required=True)
     pi = sub.add_parser("patchid")
     pi.add_argument("--clone", required=True); pi.add_argument("--base-sha", required=True); pi.add_argument("--head-sha", required=True)
     d = sub.add_parser("advice")
@@ -671,6 +690,12 @@ def main():
         res = classify(a)
         json.dump(res, open(a.out, "w"))
         print(f"class {res['class']}, approve_ok {res['approve_ok']}: " + ("; ".join(res["reasons"]) or "no reason against"))
+        return 0
+    if a.cmd == "paths":
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}", a.base_ref):
+            print("invalid ref", file=sys.stderr); return 2
+        res = gate_paths(sys.stdin.read().splitlines(), lambda: fetch_allowlist(a.repo, a.base_ref))
+        print(json.dumps(res))
         return 0
     if a.cmd == "patchid":
         try:

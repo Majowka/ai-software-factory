@@ -122,6 +122,7 @@ spec:
                 && !has(body.issue.pull_request) && body.sender.type != 'Bot'
                 && body.comment.body.matches('^@ai(\\s|$)')
                 && !body.comment.body.matches('^@ai\\s+triage(\\s|$)')
+                && !body.comment.body.matches('\\A@ai[ \\t\\r\\n\\f]+(?i:size(?:[^0-9A-Za-z_]|\\z)|go(?:[ \\t\\r\\n\\f]+[0-9a-f]{7}|[ \\t\\r\\n\\f]*!|[ \\t\\r\\n\\f]+(?:ahead|on|now)[ \\t\\r\\n\\f]*[.!]?)?[ \\t\\r\\n\\f]*\\z)')
           ref:
             kind: ClusterInterceptor
             name: cel
@@ -208,6 +209,7 @@ spec:
                 && has(body.issue.pull_request) && body.sender.type != 'Bot'
                 && body.comment.body.matches('^@ai(\\s|$)')
                 && !body.comment.body.matches('^@ai\\s+review(\\s|$)')
+                && !body.comment.body.matches('\\A@ai[ \\t\\r\\n\\f]+(?i:size(?:[^0-9A-Za-z_]|\\z)|go(?:[ \\t\\r\\n\\f]+[0-9a-f]{7}|[ \\t\\r\\n\\f]*!|[ \\t\\r\\n\\f]+(?:ahead|on|now)[ \\t\\r\\n\\f]*[.!]?)?[ \\t\\r\\n\\f]*\\z)')
           ref:
             kind: ClusterInterceptor
             name: cel
@@ -260,6 +262,9 @@ spec:
                 - pull_request
                 # A card moved on the project board "Fabryka" (agents/reconcile/sync.sh)
                 - projects_v2_item
+                # A comment with the reserved `@ai size` / `@ai go` prefix (agents/reconcile/reserved-command.sh): the
+                # reconciler's command scan runs now, and a malformed command gets its help reply
+                - issue_comment
           ref:
             kind: ClusterInterceptor
             name: github
@@ -267,6 +272,7 @@ spec:
             - name: filter
               value: >-
                 (header.canonical('X-GitHub-Event') == 'projects_v2_item' ? body.action == 'edited'
+                : header.canonical('X-GitHub-Event') == 'issue_comment' ? body.action == 'created' && body.sender.type != 'Bot' && body.comment.body.matches('\\A@ai[ \\t\\r\\n\\f]+(?i:size(?:[^0-9A-Za-z_]|\\z)|go(?:[ \\t\\r\\n\\f]+[0-9a-f]{7}|[ \\t\\r\\n\\f]*!|[ \\t\\r\\n\\f]+(?:ahead|on|now)[ \\t\\r\\n\\f]*[.!]?)?[ \\t\\r\\n\\f]*\\z)')
                 : body.action in ['closed', 'reopened', 'labeled', 'unlabeled', 'auto_merge_enabled', 'auto_merge_disabled'])
                 && header.canonical('X-GitHub-Delivery').matches('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
             - name: overlays

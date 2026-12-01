@@ -3,13 +3,20 @@
 (/opt/factory/factory_config.py, pinned by digest in gitops) like the approve-gate: what limits a repository's settings
 must not change with a pull request or with an agent in the workspace.
 
-  factory_config.py load --repo OWNER/REPO --out DIR [--operator FILE ...] [--result FILE]
+  factory_config.py load --repo OWNER/REPO --out DIR [--operator FILE ...] [--result FILE] [--labels FILE] [--number N]
       Reads .factory/factory.yaml (and the verify script it names) from the repository's DEFAULT branch, at the commit
       that branch points to now, through the GitHub API (gh, GH_TOKEN). Never from a checkout, a pull request branch or
       the base branch of a pull request. Writes the bundle to DIR: config.json (validated, clamped values), verify.sh,
       ci-known.txt. Prints `<commit sha>:<sha256 of the bundle>:<status>` (also to --result, a Tekton result).
   factory_config.py validate FILE [--operator FILE ...]      checks a file before it is merged (exit 1 on errors)
+      With --number (the issue or pull request of the run) the same call also reads the annotations ai-factory/size,
+      ai-factory/history and ai-factory/plan of the task's Lease (get; a pull request is first resolved to its issue:
+      branch issue-<nr>-..., else Closes / Fixes / Resolves #<nr>, else the pull request itself) and keeps them in the
+      bundle as `size` ("<s|m|l> <human|plan|triage>"), `history.json` and `approved-plan.json`, so they are covered by
+      the digest like every file of the bundle. A Lease that cannot be read: fail-open (no such files, the status is
+      in config.json under task.lease and on stderr).
   factory_config.py digest DIR                                 sha256 of a bundle
+  factory_config.py file DIR NAME --expect RESULT              one of the task files (size, history.json, approved-plan.json)
   factory_config.py labels DIR --expect RESULT                 labels of the issue / PR kept in the bundle (--labels of load)
   factory_config.py get DIR FIELD [--expect RESULT] [--operator FILE ...]
       One value (dotted path, e.g. verify.max_fix_attempts) as JSON. The values are validated and clamped AGAIN with the
@@ -507,12 +514,123 @@ def normalize(data, op, repo, res=None):
     return out, res
 
 
+# --- task state of the Lease (size, history, plan) ---
+LEASE_ANNOTATIONS = {"size": "ai-factory/size", "history.json": "ai-factory/history", "approved-plan.json": "ai-factory/plan"}
+TASK_FILES = ("size", "history.json", "approved-plan.json")
+SIZES = ("s", "m", "l")
+SIZE_SRC = ("human", "plan", "triage")
+MAX_TASK_JSON = 16 * 1024
+BRANCH_ISSUE = re.compile(r"^issue-([0-9]+)(-|$)")
+CLOSES_ISSUE = re.compile(r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#([0-9]+)")
+SA_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
+
+
+def task_lease_name(key):
+    """The name of the task Lease of KEY: the same as task_lease_name of agents/reconcile/task-lease.sh."""
+    n = re.sub(r"[^a-z0-9]+", "-", key.lower()).strip("-")[:40]
+    if n.endswith("-"):
+        n = n[:-1]
+    return "task-%s-%s" % (n, hashlib.sha1(key.encode()).hexdigest()[:10])
+
+
+def resolve_task_key(repo, number):
+    """The task of an issue or pull request of REPO: an issue is its own task; a pull request belongs to the issue of its
+    branch (issue-<nr>-...) or the first one its description closes, as reconcile.sh pr_task does (same repository, an
+    author that is a bot or has write access by the permission API); anything else, an unreadable pull request included: the key of the number."""
+    key = f"{repo}#{number}"
+    try:
+        obj = gh_json(f"repos/{repo}/issues/{number}")  # an issue number also answers for a pull request
+        if not isinstance(obj, dict) or "pull_request" not in obj:
+            return key
+        pr = gh_json(f"repos/{repo}/pulls/{number}")
+        if not isinstance(pr, dict):
+            return key
+        head = pr.get("head") or {}
+        if ((head.get("repo") or {}).get("full_name") or "").lower() != repo.lower():
+            return key
+        m = BRANCH_ISSUE.match(head.get("ref") or "") or CLOSES_ISSUE.search(pr.get("body") or "")
+        if not m:
+            return key
+        user = pr.get("user") or {}
+        if user.get("type") != "Bot":
+            # A person names the task only with write access, read from the API like reconcile.sh pr_task does (author_association
+            # says nothing about the permission on the repository: a member of the organisation may only read it)
+            login = user.get("login") or ""
+            if not re.match(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}$", login):
+                return key
+            perm = gh_json(f"repos/{repo}/collaborators/{login}/permission")
+            if not isinstance(perm, dict) or perm.get("permission") not in ("admin", "write"):
+                return key
+        return f"{repo}#{m.group(1)}"
+    except (RuntimeError, ValueError, OSError):
+        return key
+
+
+def read_lease_annotations(name):
+    """-> (status, annotations): GET of Lease NAME with the service account of the pod. ok / absent (404) / error."""
+    import ssl
+    import urllib.error
+    import urllib.request
+    try:
+        host, port = os.environ.get("KUBERNETES_SERVICE_HOST", "kubernetes.default.svc"), os.environ.get("KUBERNETES_SERVICE_PORT", "443")
+        ns = open(f"{SA_DIR}/namespace").read().strip()
+        req = urllib.request.Request(f"https://{host}:{port}/apis/coordination.k8s.io/v1/namespaces/{ns}/leases/{name}",
+                                     headers={"Authorization": "Bearer " + open(f"{SA_DIR}/token").read().strip()})
+        with urllib.request.urlopen(req, timeout=10, context=ssl.create_default_context(cafile=f"{SA_DIR}/ca.crt")) as r:
+            return "ok", ((json.loads(r.read()).get("metadata") or {}).get("annotations") or {})
+    except urllib.error.HTTPError as e:
+        return ("absent", {}) if e.code == 404 else ("error", {})
+    except Exception:  # fail-open: no state of the task is no routing by size
+        return "error", {}
+
+
+def norm_size(raw):
+    """ai-factory/size {v, src, ...} -> "<s|m|l> <human|plan|triage>" or None."""
+    try:
+        d = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(d, dict):
+        return None
+    v, src = str(d.get("v", "")).lower(), d.get("src")
+    return f"{v} {src}\n" if v in SIZES and src in SIZE_SRC else None
+
+
+def norm_json(raw, want):
+    """A JSON annotation (history: list or object, plan: object) -> compact text, or None when it is not valid, of the wrong
+    kind or longer than MAX_TASK_JSON."""
+    try:
+        d = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(d, want):
+        return None
+    text = json.dumps(d, sort_keys=True, ensure_ascii=False, separators=(",", ":")) + "\n"
+    return text if len(text.encode()) <= MAX_TASK_JSON else None
+
+
+def task_files(repo, number):
+    """-> (task info for config.json, {file name: text}) of the task of NUMBER (issue or pull request). Never raises."""
+    key = resolve_task_key(repo, number)
+    status, ann = read_lease_annotations(task_lease_name(key))
+    files = {}
+    if status == "ok":
+        n = norm_size(ann.get(LEASE_ANNOTATIONS["size"]))
+        if n:
+            files["size"] = n
+        for name, want in (("history.json", (list, dict)), ("approved-plan.json", dict)):
+            t = norm_json(ann.get(LEASE_ANNOTATIONS[name]), want)
+            if t:
+                files[name] = t
+    return {"key": key, "lease": status, "files": sorted(files)}, files
+
+
 # --- bundle ---
 def bundle_digest(dirpath):
     return digest_of(read_bundle(dirpath))
 
 
-def write_bundle(outdir, meta, script_text=None, labels=None):
+def write_bundle(outdir, meta, script_text=None, labels=None, extra=None):
     os.makedirs(outdir, exist_ok=True)
     for name in os.listdir(outdir):
         p = os.path.join(outdir, name)
@@ -532,6 +650,11 @@ def write_bundle(outdir, meta, script_text=None, labels=None):
     if labels is not None:
         with open(os.path.join(outdir, "labels"), "w", encoding="utf-8") as f:
             f.write("".join(f"{l}\n" for l in labels))
+    for name, text in sorted((extra or {}).items()):
+        if name not in TASK_FILES:
+            raise ConfigError(f"{name}: not a task file")
+        with open(os.path.join(outdir, name), "w", encoding="utf-8") as f:
+            f.write(text)
     return bundle_digest(outdir)
 
 
@@ -641,7 +764,12 @@ def cmd_load(a):
             labels = read_labels(a.labels)
         except OSError:
             labels = []
-    digest = write_bundle(a.out, meta, script_text, labels)
+    extra = None
+    if a.number:
+        info, extra = task_files(a.repo, a.number)
+        meta["task"] = info
+        print(f"task {info['key']}: Lease {info['lease']}, files {', '.join(info['files']) or '-'}", file=sys.stderr)
+    digest = write_bundle(a.out, meta, script_text, labels, extra)
     line = f"{meta['sha'] or '-'}:{digest}:{meta['status']}"
     if a.result:
         with open(a.result, "w") as f:
@@ -651,6 +779,28 @@ def cmd_load(a):
         print(f"error: {e}", file=sys.stderr)
     for w in meta["warnings"][:5]:
         print(f"warning: {w}", file=sys.stderr)
+    return 0
+
+
+def cmd_file(a):
+    """One task file of the bundle (size, history.json, approved-plan.json), only when the digest of the bundle matches the
+    load task's result (exit 3 otherwise). Nothing printed when the file is not there; the size file is checked again."""
+    if a.name not in TASK_FILES:
+        print("not a task file", file=sys.stderr)
+        return 2
+    try:
+        files = read_bundle(a.dir)
+        ok = digest_of(files) == (a.expect or "").split(":")[1]
+    except (ConfigError, OSError, IndexError):
+        ok = False
+    if not ok:
+        print("factory configuration bundle changed since it was loaded", file=sys.stderr)
+        return 3
+    text = files.get(a.name, b"").decode("utf-8", errors="replace")
+    if a.name == "size":
+        v, _, src = text.strip().partition(" ")
+        text = f"{v} {src}\n" if v in SIZES and src in SIZE_SRC else ""
+    sys.stdout.write(text)
     return 0
 
 
@@ -803,7 +953,7 @@ def cmd_hold(a):
     stdin (one per line): auto_merge false, or a path under its protected_paths. Mode enforce only. Exit 0 with the
     reasons, 1 = no reason (or not enforce), 3 = the bundle changed since it was loaded."""
     op = read_operator(a.operator or DEFAULT_OPERATOR_FILES)
-    if op.get("FACTORY_CONFIG_MODE", "observe") != "enforce":
+    if op.get("FACTORY_CONFIG_MODE", "observe") != "enforce" and not getattr(a, "any_mode", False):
         return 1
     parts = (a.expect or "").split(":")
     try:
@@ -842,6 +992,11 @@ def main(argv=None):
     s.add_argument("--result")
     s.add_argument("--operator", action="append")
     s.add_argument("--labels", help="file with the labels of the issue / PR, one per line (kept in the bundle)")
+    s.add_argument("--number", help="the issue or pull request of the run: its task's size, history and plan are kept in the bundle")
+    s = sub.add_parser("file")
+    s.add_argument("dir")
+    s.add_argument("name")
+    s.add_argument("--expect", required=True)
     s = sub.add_parser("validate")
     s.add_argument("file")
     s.add_argument("--repo")
@@ -859,6 +1014,7 @@ def main(argv=None):
     s = sub.add_parser("hold")
     s.add_argument("dir")
     s.add_argument("--expect", required=True)
+    s.add_argument("--any-mode", action="store_true", help="also in mode observe (diff gate, which only logs)")
     s.add_argument("--operator", action="append")
     s = sub.add_parser("export")
     s.add_argument("dir")
@@ -867,7 +1023,9 @@ def main(argv=None):
     a = p.parse_args(argv)
     if a.cmd == "load" and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", a.repo):
         p.error("--repo must be owner/repo")
-    return {"load": cmd_load, "validate": cmd_validate, "digest": cmd_digest, "get": cmd_get, "labels": cmd_labels, "export": cmd_export, "hold": cmd_hold}[a.cmd](a)
+    if a.cmd == "load" and a.number and not re.fullmatch(r"[0-9]{1,9}", a.number):
+        a.number = None  # a run without an issue / pull request number: no task state
+    return {"load": cmd_load, "validate": cmd_validate, "digest": cmd_digest, "get": cmd_get, "labels": cmd_labels, "file": cmd_file, "export": cmd_export, "hold": cmd_hold}[a.cmd](a)
 
 
 if __name__ == "__main__":

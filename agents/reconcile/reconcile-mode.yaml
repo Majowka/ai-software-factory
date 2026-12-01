@@ -11,6 +11,8 @@ data:
   lease: enforce
   mirror: enforce
   input: enforce
+  # `@ai size` in comments (agents/reconcile/commands.sh): observe logs what it would do, writes nothing
+  commands: observe
   sync: enforce
   wake: enforce
   review: enforce
