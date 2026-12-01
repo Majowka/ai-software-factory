@@ -79,6 +79,16 @@ class Analyse(unittest.TestCase):
         self.assertEqual((row["tokens"], row["runs_without_tokens"]), (100, 1))
 
 
+class AwaitingGo(unittest.TestCase):
+    def test_a_plan_waiting_for_go_is_no_failure(self):
+        # result awaiting_go (planning flow D2) has no fail class: three tasks of it make no candidate, and it is counted as its own result
+        es = [e(number=n, result="awaiting_go") for n in (1, 2, 3)] + [e(number=4, result="succeeded")]
+        st = L.analyse(es, [])
+        self.assertEqual(st["candidates"], [])
+        self.assertEqual(st["all_signatures"], [])
+        self.assertEqual(st["rows"][0]["results"], {"awaiting_go": 3, "succeeded": 1})
+
+
 class DiffGate(unittest.TestCase):
     """diff_gate (D1, observe): closed set, v 1 with entries of writer N-1 (no field) and N."""
     def test_entries_without_the_field_do_not_count(self):

@@ -26,3 +26,4 @@ configMapGenerator:
       - resume.sh
       - reserved-command.sh
       - commands.sh
+      - plan-state.sh

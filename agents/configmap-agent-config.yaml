@@ -1179,6 +1179,105 @@ data:
       if [ -n "$a" ]; then printf '%s' "$a" > "$out/approach.txt"; fi
       return 0
     }
+    # --- plan gate (planning flow D2) ---
+    # A size L plan stops before the implementation until a person approves it (`@ai go`, handled by reconcile).
+    # PLAN_GATE=off|observe|enforce and PLAN_GATE_REPOS (* or a list, the format of FACTORY_AUTO_RUN_REPOS; empty = none) are
+    # read from factory-config.env of this ConfigMap, by the pod (here) and by reconcile (the same file through its volume).
+    # The mode is decided once, in the plan step, and written to out/plan-gate.json: a change of the file during the run
+    # does not act on this run. observe only logs "would hold".
+    # The plan comment is plan.md, then PLAN_END_MARKER on its own line, then the footer. The sha of a plan is the first
+    # 16 hex of sha256 of plan.md as plan_normalize leaves it, which is also the text of the comment before the marker
+    # (reconcile recomputes it from the comment, agents/reconcile/plan-state.sh plan_body_sha): `@ai go` approves that text only.
+    PLAN_END_MARKER='<!-- ai-factory:plan-end -->'
+    # plan_normalize: plan.md without carriage returns, without the marker (the agent cannot forge an end of its plan) and
+    # without trailing blank lines, one final newline
+    plan_normalize() {
+      local f="${PLAN_OUT:-/workspace/out}/plan.md"
+      [ -s "$f" ] || return 0
+      tr -d '\r' < "$f" | { grep -vF -- "$PLAN_END_MARKER" || true; } | awk '{ l[NR] = $0 } END { n = NR; while (n > 0 && l[n] ~ /^[[:space:]]*$/) n--; for (i = 1; i <= n; i++) print l[i] }' > "$f.tmp" \
+        && mv "$f.tmp" "$f" || rm -f "$f.tmp"
+      return 0
+    }
+    # plan_post <issue> [hold]: posts plan.md as the plan comment (needs GH_TOKEN, REPO_FULL_NAME): the plan, the marker,
+    # the usage footer, and with `hold` the line that says what to write to approve it. Leaves out/plan-sha (16 hex) and
+    # out/plan-comment-id of the comment that was posted; returns 1 when nothing was posted.
+    plan_post() {
+      local issue="$1" hold="${2:-}" out="${PLAN_OUT:-/workspace/out}" url id
+      rm -f "$out/plan-sha" "$out/plan-comment-id"
+      [ -s "$out/plan.md" ] || return 1
+      plan_normalize
+      {
+        cat "$out/plan.md"
+        printf '%s\n' "$PLAN_END_MARKER"
+        # Footer with the tokens and time of the plan (usage-footer.sh); not part of plan.md, which goes into the pull request description
+        if [ -f "${AGENT_CONFIG_DIR:-/config}/usage-footer.sh" ]; then ( source "${AGENT_CONFIG_DIR:-/config}/usage-footer.sh" && usage_footer plan ) || true; fi
+        if [ -n "$hold" ]; then
+          printf '\n**Plan czeka na zatwierdzenie** (rozmiar L). Żeby go wykonać, napisz w osobnym komentarzu samo `@ai go`. Żeby go zmienić, napisz komentarz `@ai ...` z instrukcją: powstanie nowy plan, a ten przestanie obowiązywać.\n'
+        fi
+      } > "$out/plan-post.md"
+      url="$(gh issue comment "$issue" --repo "$REPO_FULL_NAME" --body-file "$out/plan-post.md")" || { echo "Could not post the plan"; return 1; }
+      id="$(printf '%s\n' "$url" | sed -n 's/.*#issuecomment-\([0-9]\{1,20\}\)[[:space:]]*$/\1/p' | tail -n 1)"
+      sha256sum "$out/plan.md" | cut -c1-16 > "$out/plan-sha"
+      if [ -n "$id" ]; then printf '%s' "$id" > "$out/plan-comment-id"; else echo "The plan was posted but its comment id is unknown"; fi
+      return 0
+    }
+    # plan_gate_conf <owner/repo>: off, observe or enforce for the repository (PLAN_GATE, default observe; off for a
+    # repository outside PLAN_GATE_REPOS). Reads ${PLAN_GATE_ENV:-/config/factory-config.env}.
+    plan_gate_conf() {
+      local f="${PLAN_GATE_ENV:-${AGENT_CONFIG_DIR:-/config}/factory-config.env}" mode repos
+      mode="$(sed -n 's/^[[:space:]]*PLAN_GATE=["'"'"']\{0,1\}\([A-Za-z]*\).*/\1/p' "$f" 2>/dev/null | tail -n 1)"
+      case "${mode:-observe}" in off|observe|enforce) mode="${mode:-observe}" ;; *) mode=off ;; esac
+      [ "$mode" != off ] || { echo off; return 0; }
+      repos="$(sed -n 's/^[[:space:]]*PLAN_GATE_REPOS=["'"'"']\{0,1\}\([^"'"'"']*\).*/\1/p' "$f" 2>/dev/null | tail -n 1 | tr ',' ' ')"
+      if printf ' %s ' "$repos" | tr 'A-Z' 'a-z' | grep -qE " (\*|$(printf '%s' "$1" | tr 'A-Z' 'a-z' | sed 's/[][\.*^$/]/\\&/g')) "; then echo "$mode"; else echo off; fi
+    }
+    # plan_effective_size: "<s|m|l> <human|plan|triage>" of the task, or nothing: a person's size (@ai size, the `size` file of
+    # the bundle of load-factory-config, checked against FACTORY_CONFIG) wins, then the plan's own (plan.json, validated by
+    # plan_json_check), then the triage's. A bundle that changed since it was loaded counts as no size.
+    plan_effective_size() {
+      local out="${PLAN_OUT:-/workspace/out}" line="" v src ps=""
+      if [ -n "${FACTORY_CONFIG:-}" ]; then
+        line="$(python3 "${FACTORY_CONFIG_PY:-/opt/factory/factory_config.py}" file "${FACTORY_BUNDLE_DIR:-/workspace/factory}" size --expect "$FACTORY_CONFIG" 2>/dev/null | head -n 1 || true)"
+      fi
+      v="${line%% *}"; src="${line#* }"
+      [[ "$v" =~ ^[sml]$ && "$src" =~ ^(human|plan|triage)$ ]] || { v=""; src=""; }
+      if [ "$(cat "$out/plan-json-status" 2>/dev/null)" = ok ]; then ps="$(jq -r '.size // "" | ascii_downcase' "$out/plan.json" 2>/dev/null || true)"; fi
+      [[ "$ps" =~ ^[sml]$ ]] || ps=""
+      if [ "$src" = human ]; then echo "$v human"
+      elif [ -n "$ps" ]; then echo "$ps plan"
+      elif [ -n "$v" ]; then echo "$v $src"; fi
+      return 0
+    }
+    # plan_gate_check <owner/repo>: the decision, after plan_json_check. Writes out/plan-gate.json {mode, size, hold} (none
+    # when the gate is off for the repository or there is no plan; hold = a size L plan) and returns 0 only when the plan
+    # must be held now (enforce and size L). observe: logs "would hold" and returns 1.
+    plan_gate_check() {
+      local repo="$1" out="${PLAN_OUT:-/workspace/out}" mode size v hold=false
+      rm -f "$out/plan-gate.json"
+      mode="$(plan_gate_conf "$repo")"
+      [ "$mode" != off ] && [ -s "$out/plan.md" ] || return 1
+      size="$(plan_effective_size)"; v="${size%% *}"
+      [ "$v" != l ] || hold=true
+      jq -cn --arg m "$mode" --arg s "$v" --argjson h "$hold" '{mode: $m, size: (if $s == "" then null else $s end), hold: $h}' > "$out/plan-gate.json" 2>/dev/null || true
+      [ "$hold" = true ] || return 1
+      if [ "$mode" = enforce ]; then echo "plan gate (enforce): size L (${size#* }), the plan waits for @ai go"; return 0; fi
+      echo "plan gate (observe): would hold: size L (${size#* }), the run goes on"
+      return 1
+    }
+    # plan_gate_hold: the run stops here, a person approves the plan. /workspace/skip makes the later steps do nothing,
+    # out/awaiting-go and out/needs-human are read by record-run (summary awaiting_go, needs_human). Without a posted
+    # plan comment nothing can be approved: held all the same (an L plan is never implemented unapproved), as a failure
+    # for a person to look at.
+    plan_gate_hold() {
+      local out="${PLAN_OUT:-/workspace/out}"
+      mkdir -p "$out"
+      if [ -s "$out/plan-comment-id" ]; then
+        echo 1 > "$out/awaiting-go"; echo "plan do zatwierdzenia" > "$out/needs-human"
+      else
+        echo "plan nieopublikowany" > "$out/needs-human"
+      fi
+      touch "${PLAN_SKIP_FILE:-/workspace/skip}"
+    }
   # Triage (pipeline triage-agent, `@ai triage` on an issue): source /config/triage-spec.sh. The agent turns the
   # issue (often business language) into a technical spec for the workers and writes no code. The spec is a comment of
   # the factory bot that starts with SPEC_MARKER and a spec-meta line (sha of the title and description it was written
@@ -1693,6 +1792,9 @@ data:
   # DIFF_GATE: off|observe|enforce, the diff gate of publish (factory_gate_reasons). Only observe works (it logs "would hold" and
   # the reasons to the run log); enforce acts like observe until D2. DIFF_GATE_REPOS: repositories (or *) it runs for, same
   # format as FACTORY_AUTO_RUN_REPOS (empty = none; default * = collect data in observe). DIFF_GATE_MAX_FILES: more files than this is reason "count".
+  # PLAN_GATE: off|observe|enforce, the plan gate (plan-spec.sh plan_gate_check): a size L plan (the person's size, else the plan's own) stops before
+  # the implementation and waits for `@ai go` (result awaiting_go). observe only logs "would hold". PLAN_GATE_REPOS: repositories (or *) it
+  # runs for, the format of FACTORY_AUTO_RUN_REPOS (empty = none). Read by the plan step and by reconcile; the mode of a run is fixed in its plan step.
   factory-config.env: |
     FACTORY_CONFIG_MODE=observe
     FACTORY_CONFIG_IGNORE_REPOS=""
@@ -1709,6 +1811,8 @@ data:
     DIFF_GATE=observe
     DIFF_GATE_REPOS="*"
     DIFF_GATE_MAX_FILES=50
+    PLAN_GATE=observe
+    PLAN_GATE_REPOS="*"
     FACTORY_ALLOWED_MODELS_CLAUDE="sonnet haiku"
     FACTORY_ALLOWED_MODELS_CLAUDE_PLAN="opus sonnet haiku"
     FACTORY_ALLOWED_MODELS_OPENCODE="opencode-go/deepseek-v4.1-flash"
@@ -2571,9 +2675,9 @@ data:
     # run_log_entry <pipelinerun.json> <taskruns.json>: prints the entry of one run. taskruns.json is the TaskRun list of
     # the run; the TaskRun of the finally task record-run carries the agents' side as its result `summary`.
     # Fields: v, finished, run, uid, pipeline, repo, kind (issue|pr), number, mode, author, created, started, queued_s
-    # (waiting for the dispatcher), duration_s, result (succeeded|skipped|failed|timeout|cancelled|unauthorized), reason,
+    # (waiting for the dispatcher), duration_s, result (succeeded|skipped|awaiting_go|failed|timeout|cancelled|unauthorized), reason,
     # tasks {name: {r: reason, s: seconds}}, agents [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], claude {tasks, s},
-    # tokens {i input, o output, r reasoning, cr cache read, cw cache write, t total, usd cost the engines report}, fallbacks, pr_url, pushed, verify_failed, fail {cls (timeout|eviction|oom|ci|review-blocker|budget|conflict|hold|verify|limit|other), gate (first red gate of the last verify attempt, [a-z0-9._-]{1,40})}, image (12 hex of the first step image digest), origin (where the run came from, e.g. standing:flaky: label ai-factory/origin or param origin of the PipelineRun, [a-z0-9:._-]{1,40}; absent = a person or a webhook), observe (mode observe: the verdict of the review that was only logged), factory_config (<status>@<12 hex of the default branch> of .factory/factory.yaml, from record-run), diff_gate ({mode: off|observe|enforce, reasons: [factory|protected|classB|count], files: N}, from record-run; closed values only, v stays 1: readers N and N-1 ignore a missing or unknown field), size (s|m|l of the task) and size_src (human|plan|triage), from record-run, truncated. Empty fields are left out.
+    # tokens {i input, o output, r reasoning, cr cache read, cw cache write, t total, usd cost the engines report}, fallbacks, pr_url, pushed, verify_failed, fail {cls (timeout|eviction|oom|ci|review-blocker|budget|conflict|hold|verify|limit|other), gate (first red gate of the last verify attempt, [a-z0-9._-]{1,40})}, image (12 hex of the first step image digest), origin (where the run came from, e.g. standing:flaky: label ai-factory/origin or param origin of the PipelineRun, [a-z0-9:._-]{1,40}; absent = a person or a webhook), observe (mode observe: the verdict of the review that was only logged), factory_config (<status>@<12 hex of the default branch> of .factory/factory.yaml, from record-run), diff_gate ({mode: off|observe|enforce, reasons: [factory|protected|classB|count], files: N}, from record-run; closed values only, v stays 1: readers N and N-1 ignore a missing or unknown field), size (s|m|l of the task) and size_src (human|plan|triage), from record-run, plan_gate ({mode: off|observe|enforce, size: s|m|l|null, hold: bool}, the plan gate of the plan step, from record-run; hold = a size L plan, held in enforce, only logged in observe), truncated. result `awaiting_go`: the plan waits for @ai go (planning flow D2), no fail class. Empty fields are left out.
     run_log_entry() {
       jq -c --slurpfile tr "$2" '
         def secs(a; b): if a != null and b != null then ((b | fromdateiso8601) - (a | fromdateiso8601)) else null end;
@@ -2599,7 +2703,8 @@ data:
            elif $nh == "bloker recenzji" then "review-blocker"
            elif $nh == "budżet" then "budget"
            elif $nh == "konflikt" then "conflict"
-           elif $nh != "" then "hold"
+           # A plan that waits for a person (awaiting_go) is not a failure: no class, whatever needs_human says
+           elif $nh != "" and (($sum.awaiting_go // false) | not) then "hold"
            elif $sum.verify_failed then "verify"
            elif any($agents[]?; (.fallback // "") | test("limit")) and $c.status != "True" then "limit"
            elif $c.status == "False" and (($c.reason // "") | test("Cancel|Stopped") | not) then "other"
@@ -2613,6 +2718,8 @@ data:
             then {mode, reasons: ([.reasons[]? | select(IN("factory", "protected", "classB", "count"))] | unique),
                   files: (.files | if type == "number" and . >= 0 then floor else 0 end)}
             else null end) as $dg
+        | ($sum.plan_gate | if type == "object" and (.mode | IN("off", "observe", "enforce"))
+            then {mode, size: (.size | if IN("s", "m", "l") then . else null end), hold: (.hold == true)} else null end) as $pg
         | (($sum.tsize // "") | if test("^[sml]$") then . else null end) as $size
         | (($sum.tsize_src // "") | if test("^(human|plan|triage)$") then . else null end) as $size_src
         | {
@@ -2631,7 +2738,7 @@ data:
             queued_s: secs(.metadata.creationTimestamp; .status.startTime),
             duration_s: secs(.status.startTime; .status.completionTime),
             result: (
-              if $c.status == "True" then (if $sum.skipped then "skipped" else "succeeded" end)
+              if $c.status == "True" then (if $sum.awaiting_go then "awaiting_go" elif $sum.skipped then "skipped" else "succeeded" end)
               elif ($c.reason // "") == "PipelineRunTimeout" then "timeout"
               elif ($c.reason // "") | test("Cancel|Stopped") then "cancelled"
               elif [$items[] | select(ptask == "authorize") | .status.conditions[0].status] == ["False"] then "unauthorized"
@@ -2654,6 +2761,7 @@ data:
             observe: $observe,
             factory_config: $fc,
             diff_gate: $dg,
+            plan_gate: $pg,
             size: (if $size != null and $size_src != null then $size else null end),
             size_src: (if $size != null then $size_src else null end),
             truncated: $sum.truncated

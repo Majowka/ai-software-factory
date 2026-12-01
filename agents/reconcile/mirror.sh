@@ -95,6 +95,9 @@ mirror_want() {
       elif ($h.label // "") == "ai:triage" or ($h.label // "") == "ai:queued" then out($h.label; "")
       elif $f.pr != null and $f.pr.merged then out("ai:done"; "")
       elif $f.pr != null and $f.pr.state == "closed" then out("ai:needs-human"; "PR zamknięty")
+      # A plan that waits for @ai go, or one that needs new planning (the approval failed twice): a person has to act, but
+      # nobody is pinged (quiet: the outcome says so, mirror_needs_human has its own text); also after a failed `go` run
+      elif ($o.quiet // false) and ($o.needs_human // "") != "" then out("ai:needs-human"; $o.needs_human)
       elif $o.questions then out("ai:needs-human"; "pytania")
       # authorize-author refused the author (no write on the repository, N8): parked, no comment, no assignee, no card
       # (only the run a new issue started: a refused @ai comment of a stranger on another issue parks nothing)
@@ -423,7 +426,13 @@ mirror_write() {
 # with a transition marker, and NEEDS_HUMAN_ASSIGNEE assigned to the issue (unless assigned already). Within the budget;
 # a failure is logged, the label stays.
 mirror_needs_human() {
-  local task="$1" reason="$2" repo="${1%#*}" n="${1##*#}" who="${NEEDS_HUMAN_ASSIGNEE:-}" code body
+  local task="$1" reason="$2" repo="${1%#*}" n="${1##*#}" who="${NEEDS_HUMAN_ASSIGNEE:-}" code body text=""
+  # A plan that waits for a person and a plan that needs new planning (plan-state.sh): own text, no @who and no assignment
+  # (the daily digest is where they are pinged)
+  case "$reason" in
+    "plan do zatwierdzenia") who=""; text='Plan czeka na zatwierdzenie. Żeby go wykonać, napisz w osobnym komentarzu samo `@ai go`; żeby go zmienić, komentarz `@ai ...` z instrukcją (nowy plan). `@ai size s|m|l` ustawia rozmiar zadania.' ;;
+    "plan wymaga nowego planowania") who=""; text='Zatwierdzony plan nie doprowadził do zmiany (run `go` padł przed wypchnięciem commita, limit powrotów wyczerpany). Plan wymaga nowego planowania: napisz komentarz `@ai ...` z instrukcją.' ;;
+  esac
   budget_take 2 || { echo "mirror: ${task} needs-human comment waits: ${BUDGET_WHY}" >&2; return 0; }
   # At most one needs-human comment a day per issue / pull request (whatever task, tick or restart wrote it): the
   # label and the board card carry later changes
@@ -432,11 +441,12 @@ mirror_needs_human() {
   if jq -e 'any(.[]?; (.body // "") | startswith("<!-- ai-factory:needs-human "))' "$STATE/nhc.json" >/dev/null 2>&1; then
     echo "$(date -u +%FT%TZ) mirror: ${task} has a needs-human comment from the last day, none added"; return 0
   fi
-  body="$(jq -cn --arg r "$reason" --arg w "$who" --arg t "$(date +%s)" '{body: ("<!-- ai-factory:needs-human \($t) -->\n"
-    + (if $w != "" then "@\($w) " else "" end) + "Zadanie potrzebuje człowieka"
-    + (if $r != "" then ": **\($r)**" else "" end)
-    + ".\n\nCo dalej: `ai:queued` (nowy run), `ai:triage` (nowa specyfikacja), `ai:backlog` (odłożyć) albo zamknięcie zadania."
-    + " Gdy pull request jest otwarty i blokada usunięta (np. konflikt), wystarczy `@ai fix` na PR.")}')"
+  body="$(jq -cn --arg r "$reason" --arg w "$who" --arg t "$(date +%s)" --arg x "$text" '{body: ("<!-- ai-factory:needs-human \($t) -->\n"
+    + (if $x != "" then $x else
+      (if $w != "" then "@\($w) " else "" end) + "Zadanie potrzebuje człowieka"
+      + (if $r != "" then ": **\($r)**" else "" end)
+      + ".\n\nCo dalej: `ai:queued` (nowy run), `ai:triage` (nowa specyfikacja), `ai:backlog` (odłożyć) albo zamknięcie zadania."
+      + " Gdy pull request jest otwarty i blokada usunięta (np. konflikt), wystarczy `@ai fix` na PR." end))}')"
   code="$(gapi_post "repos/${repo}/issues/${n}/comments" "$body" "$STATE/out.json")"
   [ "$code" = 201 ] || echo "mirror: could not comment needs-human on ${task} (HTTP ${code})" >&2
   [ -n "$who" ] || return 0

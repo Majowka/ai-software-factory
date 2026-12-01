@@ -300,6 +300,8 @@ NAMESPACE="${NAMESPACE:-$(cat "$sa/namespace" 2>/dev/null)}"
 TL_DIR="${TL_DIR:-$STATE/task-lease}"
 # task_acquire / task_release / tl_write ... (the task Leases, shared with the dispatcher)
 source "$RDIR/task-lease.sh"
+# The plan of a task and its states (plan_jq, plan_fact_jq, plan_gate_conf, plan_body_sha)
+source "$RDIR/plan-state.sh"
 OUTCOMES_PER_TICK="${OUTCOMES_PER_TICK:-20}"
 
 # task_budget TASK FIELD: the budget of a task's repository, field 1 opus plans, field 2 Claude seconds (TASK_BUDGETS
@@ -360,6 +362,8 @@ outcomes_tick() {
         + (if $s.skipped then {skipped: true} else {} end)
         + (if $s.verify_failed then {verify_failed: true} else {} end)
         + (if ($s.needs_human // "") != "" then {needs_human: $s.needs_human} else {} end)
+        # The plan gate stopped the run: a plan waits for @ai go. Not a failure, and the mirror says it without a ping (quiet)
+        + (if $s.awaiting_go then {awaiting_go: true, quiet: true} else {} end)
         # Etap and Silnik of the board (sync.sh): the last agent task of the run and the engines of THAT task (a fallback
         # adds one); "none started" when its engine never ran (the task died before the model, e.g. on a usage limit).
         # Not the engines of the whole run: the plan on Opus would show as the engine of a failed implementation.
@@ -390,11 +394,15 @@ outcomes_tick() {
              + (if ($s.plan_sha // "" | tostring | test("^[0-9a-f]{7,64}$")) then {plan_sha: ($s.plan_sha | .[0:12])} else {} end)
            | select(.cls | test("^[a-z0-9-]{1,20}$")) end)' "$STATE/taskruns.json" 2>/dev/null)"
     [ -n "$hentry" ] || hentry=null
+    # The plan the run posted (null: none): awaiting when the gate stopped it, else executed (plan-state.sh)
+    plan_in="$(jq -c --arg run "$name" --argjson o "$outcome" --arg gm "$(plan_gate_conf "${key%#*}")" "$plan_fact_jq" "$STATE/taskruns.json" 2>/dev/null)"
+    [ -n "$plan_in" ] || plan_in=null
     if [ -n "$key" ] && [ "$(mode lease)" != off ]; then
       task="$(awk -v k="$key" '$1 == k { print $2 }' "$TASK_OF_FILE" 2>/dev/null)"; task="${task:-$key}"
       # The task's budget (counted once per run): opus plans and Claude seconds; over it the task waits for a person
       if ! tl_write "$task" "${budget_jq}
-        | (if \$he == null then . else (${history_jq}) end)" --argjson he "$hentry" --arg maxn "$HISTORY_ENTRIES" --arg maxb "$HISTORY_MAX_BYTES" --arg o "$outcome" --argjson use "$(jq -c '
+        | (if \$he == null then . else (${history_jq}) end)
+        | (if \$pl == null then . else (${plan_jq}) end)" --argjson pl "$plan_in" --argjson he "$hentry" --arg maxn "$HISTORY_ENTRIES" --arg maxb "$HISTORY_MAX_BYTES" --arg o "$outcome" --argjson use "$(jq -c '
           def result($task; $res): [.items[] | select(.metadata.labels["tekton.dev/pipelineTask"] == $task)
             | .status.results[]? | select(.name == $res) | .value | (if type == "string" then (fromjson? // {}) else . end)] | first // {};
           (result("record-run"; "summary").agents // []) as $a
