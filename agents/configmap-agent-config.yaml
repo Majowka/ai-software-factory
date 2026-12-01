@@ -590,7 +590,7 @@ data:
         out="$(mktemp)"
         engine_cleanup
         stall_guard_start
-        env OPENCODE_CONFIG=/config/opencode${AGENT_ISOLATED:+-isolated}.json ${AGENT_ISOLATED:+OPENCODE_DISABLE_PROJECT_CONFIG=true} \
+        env OPENCODE_CONFIG=/config/opencode${AGENT_ISOLATED:+-isolated}.json ${AGENT_ISOLATED:+OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_EXPERIMENTAL_LSP_TOOL=} \
           "${engine_session[@]}" timeout "$left" opencode run ${model:+-m "$model"} ${variant:+--variant "$variant"} \
           "$prompt" 2>&1 | tee -a "$log" "$out"
         rc=${PIPESTATUS[0]}

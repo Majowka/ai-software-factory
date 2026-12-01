@@ -199,4 +199,12 @@ key opencode-isolated.json | jq -e '.lsp == false' >/dev/null || fail "opencode-
 FACTORY_LSP_PLUGINS="$w/lsp-plugins" AGENT_ISOLATED=1 run plan > /dev/null
 grep -q -- "--plugin-dir" "$w/claude-args" && fail "--plugin-dir in an isolated run: $(cat "$w/claude-args")"
 ok "isolated run: no language servers for OpenCode, no --plugin-dir for Claude Code"
+# the review does not even see the lsp tool (it would answer with empty results while the servers are off)
+printf '#!/usr/bin/env bash\nif [ "$1" = db ]; then echo "[]"; exit 0; fi\necho "LSP_TOOL=[${OPENCODE_EXPERIMENTAL_LSP_TOOL-unset}]" > "%s/oc-env"\necho ok; head -c 600 /dev/zero | tr "\\0" x\n' "$w" > "$w/bin/opencode"
+chmod +x "$w/bin/opencode"
+OPENCODE_EXPERIMENTAL_LSP_TOOL=true AGENT_ISOLATED=1 run implement > /dev/null
+grep -qx 'LSP_TOOL=\[\]' "$w/oc-env" || fail "isolated run still has the lsp tool: $(cat "$w/oc-env")"
+OPENCODE_EXPERIMENTAL_LSP_TOOL=true run implement > /dev/null
+grep -qx 'LSP_TOOL=\[true\]' "$w/oc-env" || fail "normal run lost the lsp tool: $(cat "$w/oc-env")"
+ok "isolated run: OPENCODE_EXPERIMENTAL_LSP_TOOL emptied, normal run keeps it"
 echo "usage test passed"
