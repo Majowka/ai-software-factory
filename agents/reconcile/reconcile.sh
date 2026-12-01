@@ -419,6 +419,8 @@ source "$RDIR/mirror.sh"
 source "$RDIR/wake.sh"
 # input_tick: ai:queued / ai:triage / ai:backlog set by people (switch input)
 source "$RDIR/input.sh"
+# commands.sh: `@ai size` in comments (scan, size, reactions; switch commands)
+source "$RDIR/commands.sh"
 # resume_tick: auto-resume after a transient failure (moved here from the dispatch container)
 source "$RDIR/resume.sh"
 # conflict_handle: conflicts of the factory's pull requests with their base (from mirror_tick)
@@ -462,6 +464,8 @@ while :; do
   # People first: a backlog stops in the reconcile round right after it
   input_tick
   reconcile_tick; rc=$?
+  # The comment commands: after reconcile_tick, which refreshes the pull request -> task map they use
+  cmd_scan
   # Kubernetes only, also while GitHub asks to wait
   quota_tick
   [ "$rc" = 0 ] || list_runs "$STATE/runs.jsonl"

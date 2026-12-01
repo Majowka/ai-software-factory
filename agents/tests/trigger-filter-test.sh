@@ -29,7 +29,9 @@ for name, f in filters:
     check(f"{name}: no prefix check startsWith('@ai')", not re.search(r"startsWith\('@ai", f))
     # CEL string literal -> regex: '\\s' in the YAML is \s for RE2
     pats = [m.replace("\\\\", "\\") for m in re.findall(r"\.matches\('([^']*@ai[^']*)'\)", f)]
-    check(f"{name}: has an @ai regex", bool(pats))
+    # the reserved command prefix (\A ... \z, RE2 only) is tested on real RE2 in commands-test.sh, not with Python `re`
+    pats = [p for p in pats if not p.startswith("\\A@ai")]
+    check(f"{name}: has an @ai regex", bool(pats) or name == "wake")  # wake: only the reserved prefix
     for pat in pats:
         for text in ("@aidevops approve issue 12", "@aibot hi", "@ai_x review", "hi @aidevops review"):
             check(f"{name}: {pat!r} ignores {text!r}", re.search(pat, text) is None)
