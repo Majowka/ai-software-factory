@@ -72,6 +72,14 @@ conflict_handle() {
       tl_write "$task" '.metadata.annotations["ai-factory/conflict"] = $c' --arg c "$sha $runs merged" >/dev/null 2>&1 || true
       return 0 ;;
     422) ;;
+    403) # Not the rate limit (that sets the backoff and the next tick retries): the App may not write this repository or branch.
+         # Remember the head so the same refusal is not asked every tick; a new head asks again
+      if ! [ "$(cat "${BACKOFF_FILE:-/dev/null}" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] 2>/dev/null; then
+        echo "$(date -u +%FT%TZ) conflict: update-branch of ${pr} forbidden (HTTP 403, no rate limit): left for a person" >&2
+        tl_write "$task" '.metadata.annotations["ai-factory/conflict"] = $c' --arg c "$sha $runs human" >/dev/null 2>&1 || true
+        echo human
+      fi
+      return 0 ;;
     skip) echo "$(date -u +%FT%TZ) conflict: ${pr} is not on CONFLICT_JIT_PRS: left as it is" >&2; return 0 ;;
     000) echo "conflict: update-branch of ${pr}: no answer, next tick" >&2; return 0 ;;
     *)
