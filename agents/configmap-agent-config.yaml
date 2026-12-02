@@ -1350,6 +1350,8 @@ data:
     }
   # Claude Code permissions, the same rules as opencode.json. Deny rules win over allow rules; in -p mode anything
   # not allowed is refused instead of prompting.
+  # ENABLE_TOOL_SEARCH=false: Claude Code lists LSP as a deferred tool (name only, schema loaded through ToolSearch); the agents never
+  # called ToolSearch, so they never had the LSP schema (run a8fe40e9: LSP 0 calls, ToolSearch 0). Off: every tool has its schema from the start.
   claude-settings.json: |
     {
       "permissions": {
@@ -1381,7 +1383,8 @@ data:
       },
       "env": {
         "DISABLE_AUTOUPDATER": "1",
-        "DISABLE_TELEMETRY": "1"
+        "DISABLE_TELEMETRY": "1",
+        "ENABLE_TOOL_SEARCH": "false"
       }
     }
   # Bug issues need a regression test: a new test that fails on the base commit and passes after the change.
