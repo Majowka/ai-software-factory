@@ -3705,8 +3705,8 @@ data:
     run_log_loki() {
       local file="$1" ns code t0
       [ -n "${LOKI_URL:-}" ] && [ -n "${LOKI_USER:-}" ] && [ -n "${LOKI_TOKEN:-}" ] || return 0
-      # Time budget for all pushes of one job (LOKI_BUDGET_S, default 120 s), so a slow Loki cannot eat the time the job needs to prune
-      if [ "${_loki_spent:-0}" -ge "${LOKI_BUDGET_S:-120}" ]; then
+      # Time budget for all pushes of one job (LOKI_BUDGET_S, default 30 s), so a slow Loki cannot eat the time the job needs to prune
+      if [ "${_loki_spent:-0}" -ge "${LOKI_BUDGET_S:-30}" ]; then
         [ -n "${_loki_budget_said:-}" ] || echo "loki: time budget spent, the rest of the entries are not pushed (R2 has them)" >&2
         _loki_budget_said=1; return 1
       fi
