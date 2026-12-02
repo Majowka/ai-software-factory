@@ -25,7 +25,8 @@ for i in "\${!G_NAME[@]}"; do printf '%s:%s ' "\${G_NAME[\$i]}" "\${G_STATUS[\$i
 DRIVER
 t0=$SECONDS; out="$(bash "$w/driver.sh" 2>&1)"; dt=$((SECONDS - t0))
 check "all five gates recorded in the table order, base-sync kept" "[ \"\$out\" = 'base-sync:pass guards:pass go:pass bridge:pass alembic:pass backend:FAIL ' ]"
-check "two lanes overlap (5 gates of 1 s take 3 s, not 5)" "[ $dt -le 4 ]"
+# the first gate of each lane (go, guards) must have started before the other ended (1 s each): their start times are close
+check "two lanes overlap (the first gates of both lanes start within 1 s)" "[ \$(( \$(cat $w/start-guards) - \$(cat $w/start-go) )) -lt 900000000 ] && [ \$(( \$(cat $w/start-go) - \$(cat $w/start-guards) )) -lt 900000000 ]"
 t0=$SECONDS; out="$(VERIFY_GATE_LANES=1 bash "$w/driver.sh" 2>&1)"; dt=$((SECONDS - t0))
 check "lanes=1: one after the other" "[ $dt -ge 5 ]"
 check "lanes=1: all gates recorded" "[ \$(grep -o ':' <<<\"\$out\" | wc -l) -eq 6 ]"
