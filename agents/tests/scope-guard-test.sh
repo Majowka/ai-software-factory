@@ -34,8 +34,8 @@ reverted="$(scope_guard "$before" | sort | tr '\n' ' ')"
 grep -q "Stay within the scope of the task" "$w/verify.sh" && grep -q "Out of scope: the fix can touch" "$w/verify.sh" && ok "review and fix prompts state the scope" || bad "prompts lack the scope"
 # renames, non-ASCII names, agent file, manifests
 git add -A; git commit -qm r; echo 3 >> go/a.go; git add -A; before="$(git write-tree)"
-git mv bridge/x.py bridge/z.py; echo n > backend/é.py; echo n > .agent-regression-test.txt; echo n > backend/go.sum
+git mv bridge/x.py bridge/z.py; echo n > backend/é.py; echo n > 'backend/a"b.py'; echo n > .agent-regression-test.txt; echo n > backend/go.sum
 reverted="$(scope_guard "$before" | sort | tr '\n' ' ')"
-[ "$reverted" = "backend/é.py bridge/x.py bridge/z.py " ] && [ "$(cat bridge/x.py)" = 1 ] && [ ! -e bridge/z.py ] && [ ! -e backend/é.py ] && ok "rename and non-ASCII reverted ($reverted)" || bad "rename/non-ASCII: '$reverted'"
+[ "$reverted" = 'backend/a"b.py backend/é.py bridge/x.py bridge/z.py ' ] && [ ! -e 'backend/a"b.py' ] && [ "$(cat bridge/x.py)" = 1 ] && [ ! -e bridge/z.py ] && [ ! -e backend/é.py ] && ok "rename and non-ASCII reverted ($reverted)" || bad "rename/non-ASCII: '$reverted'"
 [ -f .agent-regression-test.txt ] && [ -f backend/go.sum ] && ok "agent file and manifest kept" || bad "agent file or manifest lost"
 exit $fail

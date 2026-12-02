@@ -154,12 +154,12 @@ spec:
         scope_guard() {
           local before="$1" f d ok a ad
           local -a allow=()
-          while IFS= read -r f; do [ -n "$f" ] && allow+=("$f"); done < <(git -c core.quotepath=off diff --no-renames --name-only HEAD "$before")
+          while IFS= read -r -d '' f; do [ -n "$f" ] && allow+=("$f"); done < <(git diff --no-renames --name-only -z HEAD "$before")
           if [ -s "$OUT/plan.json" ]; then
             while IFS= read -r f; do [ -n "$f" ] && allow+=("$f"); done < <(jq -r '(.files // [])[] | strings' "$OUT/plan.json" 2>/dev/null || true)
           fi
           git add -A -- . ':(exclude)**/target/**'
-          while IFS= read -r f; do
+          while IFS= read -r -d '' f; do
             [ -n "$f" ] || continue
             ok=""; d="$(dirname "$f")"
             # the agent's own files and dependency manifests / lockfiles belong to any change
@@ -172,7 +172,7 @@ spec:
               if git cat-file -e "$before:$f" 2>/dev/null; then git checkout "$before" -- "$f"; else git rm -qf --cached -- "$f" 2>/dev/null || true; rm -f -- "$f"; fi
               echo "$f"
             fi
-          done < <(git -c core.quotepath=off diff --no-renames --name-only "$before")
+          done < <(git diff --no-renames --name-only -z "$before")
         }
         trap on_exit EXIT
         # The agent names its regression test here; never committed
@@ -579,7 +579,7 @@ spec:
           echo "=== Build failed, asking the agent to fix it (attempt ${attempt}) ==="
           PROMPT="The build and tests of this repository fail after your changes. Fix the code so that this command passes: ${cmd}
 
-        Keep the change minimal. Do not delete or weaken tests just to make them pass. Re-run the failing tests to check your fix, not the whole command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; do not write .agent-summary.md.${script_note}
+        Keep the change minimal and within the scope of the task: repair the code the change touches rather than adding files in other components. Do not delete or weaken tests just to make them pass. Re-run the failing tests to check your fix, not the whole command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; do not write .agent-summary.md.${script_note}
 
         Last lines of the output:
         $(tail -n 150 "$LOG")${oom_note}"
