@@ -500,6 +500,9 @@ data:
     }
     debug_trim() { jq -c 'walk(if type == "string" and length > 6000 then .[0:6000] + "…[cut, " + (length | tostring) + " characters]" else . end)' 2>/dev/null; }
     debug_name() { printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-' | tr -cd 'a-z0-9-' | cut -c1-30; }
+    debug_room() { # <file>: bytes left under the 25 MB cap of the whole file (all sessions and calls of the task)
+      local sz; sz="$(stat -c %s "$1" 2>/dev/null || echo 0)"; echo $(( sz < 26214400 ? 26214400 - sz : 0 ))
+    }
     debug_save_opencode() { # <ms>
       debug_on || return 0
       local db="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db" n tmp sid sids nsess=0 nok=0 start_bytes
@@ -517,14 +520,14 @@ data:
         if timeout 120 opencode export "$sid" > "$tmp/export.json" 2>/dev/null && jq -e '.messages | type == "array"' "$tmp/export.json" >/dev/null 2>&1; then
           nok=$((nok + 1))
           jq -c --arg s "$sid" '{k: "session", s: $s, info: .info}, (.messages[]? | {k: "message", s: $s, info: .info, parts: .parts})' "$tmp/export.json" 2>/dev/null \
-            | debug_trim | { head -c 26214400; echo; } | debug_scrub >> "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || true
+            | debug_trim | { head -c "$(debug_room "$debug_dir/${n}-opencode.jsonl")"; echo; } | debug_scrub >> "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || true
         fi
       done
       # No session exported (older/newer OpenCode, a broken export): the rows of the database, the part table in full (data = the part itself), written to a file too
       if [ "$nok" -eq 0 ]; then
         timeout 120 opencode db "select 'message' as k, time_created as t, id, session_id as s, data from message where time_created >= ${1}
           union all select 'part', time_created, id, session_id, data from part where time_created >= ${1} order by t" --format json > "$tmp/rows.json" 2>/dev/null || true
-        jq -c '.[]? | .data |= (if type == "string" then (fromjson? // .) else . end)' "$tmp/rows.json" 2>/dev/null | debug_trim | { head -c 26214400; echo; } \
+        jq -c '.[]? | .data |= (if type == "string" then (fromjson? // .) else . end)' "$tmp/rows.json" 2>/dev/null | debug_trim | { head -c "$(debug_room "$debug_dir/${n}-opencode.jsonl")"; echo; } \
           | debug_scrub >> "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || true
       fi
       # What was saved, so a record without content explains itself: sessions found / exported, lines and bytes, parts by type
