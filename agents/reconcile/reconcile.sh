@@ -21,6 +21,8 @@
 # (or a 301 of a transferred issue) counts as closed only when the repository itself still answers 200: lost access or
 # a renamed repository stops nothing. A 403 / 429 ends the tick and waits Retry-After (or the rate limit reset, at least
 # 60 s) before GitHub is asked again.
+# A task of a repository outside FACTORY_REPOS (when set) is not asked (the token cannot read it): its runs are neither
+# stopped nor held, the task is its own.
 # Heartbeats in the shared volume: ALIVE_FILE (epoch) after every loop, for the livenessProbe; OK_FILE (epoch) after a
 # complete tick. The dispatcher starts and resumes nothing while OK_FILE is missing or old (fail-closed: without the
 # reconcile container it cannot know which tasks are closed).
@@ -241,6 +243,16 @@ reconcile_tick() {
   while read -r key; do
     [ -n "$key" ] || continue
     task=""
+    # A task of a repository outside FACTORY_REPOS (a FACTORY_ALL_REPOS run): the reconcile token cannot read it (HTTP
+    # 404), so its state is not asked. It is not "unknown" either (that would hold its runs forever, as PipelineRunPending
+    # that nothing counts): it is its own task, and the run itself needs the full App token for that repository (agent-config:
+    # no access fails the run at once, with report-failure). Said once every 6 hours per repository.
+    if [ -n "${FACTORY_REPOS:-}" ] && [[ " $FACTORY_REPOS " != *" ${key%#*} "* ]]; then
+      echo "${key} ${key}" >> "$STATE/taskof.new"
+      f="$STATE/outside_$(printf '%s' "${key%#*}" | tr '/' '_')"
+      [ -n "$(find "$f" -mmin -360 2>/dev/null)" ] || { echo "$(date -u +%FT%TZ) reconcile: ${key%#*} is outside FACTORY_REPOS: its closed state is not checked, its runs are not held (said once in 6 hours)"; : > "$f"; }
+      continue
+    fi
     st="$(task_state "$key")"
     # Refused by GitHub: stop here, keep the files as they were
     [ -s "$BACKOFF_FILE" ] && [ "$(cat "$BACKOFF_FILE")" -gt "$(date +%s)" ] && return 1

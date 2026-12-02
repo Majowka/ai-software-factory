@@ -23,7 +23,7 @@ run() { # name key created pending done failed [status] [requested-at]: one Pipe
 now_iso() { date -u -d "@$(( $(date +%s) + $1 ))" +%FT%TZ; }
 
 # ---------------------------------------------------------------------------------------------------- reconcile.sh
-export STATE_DIR="$w/state" CLOSED_FILE="$w/closed-tasks.txt" OK_FILE="$w/reconcile-ok" TASK_OF_FILE="$w/task-of.txt" RECONCILE_LIB=1 NAMESPACE=ai-factory
+export FACTORY_REPOS="o/r q/x" STATE_DIR="$w/state" CLOSED_FILE="$w/closed-tasks.txt" OK_FILE="$w/reconcile-ok" TASK_OF_FILE="$w/task-of.txt" RECONCILE_LIB=1 NAMESPACE=ai-factory
 source "$repo_root/agents/reconcile/reconcile.sh"
 set +e
 T0="$(now_iso -7200)"; T1="$(now_iso -3600)"; T2="$(now_iso -600)"; T3="$(now_iso -300)"
@@ -46,6 +46,7 @@ T0="$(now_iso -7200)"; T1="$(now_iso -3600)"; T2="$(now_iso -600)"; T3="$(now_is
   run pr-comment-agent-run-pp o/r#13 "$T1" true "" ""    # PR that cannot be read -> no mapping
   run pr-comment-agent-run-qq o/r#14 "$T1" true "" ""    # PR from a fork on branch issue-32 -> its own task
   run pr-comment-agent-run-rr o/r#15 "$T1" true "" ""    # PR closing #33 by an author with read access only -> its own task
+  run pr-comment-agent-run-ss z/z#50 "$T1" true "" ""   # repository outside FACTORY_REPOS (token cannot read it) -> not asked, not held
 } | jq -s '{items: ., metadata: {}}' > "$w/runs.json"
 
 kapi() { # METHOD PATH OUT [args]
@@ -114,6 +115,9 @@ grep -q "^DELETE .*/pipelineruns/issue-agent-run-k " "$w/k8s.log" && ok "a delet
 grep -q "issue-agent-run-l" "$w/k8s.log" || grep -q "^q/x#41 [0-9]" "$CLOSED_FILE" && bad "404 without repository access stopped a run" \
   || ok "a 404 without access to the repository changes nothing"
 grep -q "^DELETE .*/pipelineruns/issue-agent-run-m " "$w/k8s.log" && ok "a transferred issue (301) counts as closed" || bad "301 issue not stopped"
+grep -q "z/z" "$w/gh.log" && bad "a repository outside FACTORY_REPOS was asked" || ok "a repository outside FACTORY_REPOS is not asked"
+grep -qx "z/z#50 z/z#50" "$TASK_OF_FILE" && ! grep -q "z/z#50" "$CLOSED_FILE" && ok "a task outside FACTORY_REPOS is its own task and not unknown (its run is not held)" \
+  || bad "outside task: $(cat "$TASK_OF_FILE") / $(cat "$CLOSED_FILE")"
 [ -s "$OK_FILE" ] && ok "a complete round writes the heartbeat" || bad "no heartbeat"
 grep -qx "o/r#3 o/r#30" "$TASK_OF_FILE" && ok "a bot's PR on branch issue-30-... belongs to task o/r#30" || bad "branch mapping: $(cat "$TASK_OF_FILE")"
 grep -qx "o/r#11 o/r#31" "$TASK_OF_FILE" && ok "a PR (author with write) that closes #31 belongs to task o/r#31" || bad "Closes mapping: $(cat "$TASK_OF_FILE")"
