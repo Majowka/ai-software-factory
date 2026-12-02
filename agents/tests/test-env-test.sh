@@ -117,13 +117,14 @@ out="$(te)"; check "one environment failed: partial" "grep -q 'started): partial
 good 1 'backend\tfail\t2\n' > "$w/c/verify--majowka--demo.sh"
 out="$(te)"; check "none ready: unavailable" "grep -q 'started): unavailable' <<<\"\$out\""
 printf '#!/usr/bin/env bash\n# no declaration\nexit 0\n' > "$w/c/verify--majowka--demo.sh"
-out="$(te)"; rc=$?; check "a script without the declaration: empty block, exit 0" "[ $rc -eq 0 ] && [ -z \"\$out\" ]"
+out="$(te)"; rc=$?; check "a script without the declaration: a block that says why, exit 0" "[ $rc -eq 0 ] && grep -q 'not prepared by the pipeline (the verify script of the repository does not support the prepare mode)' <<<\"\$out\""
 good 0 'backend\tok\t3\n' > "$w/c/verify--majowka--demo.sh"
 out="$(te VERIFY_COMMAND=skip)"; check "verify-command skip: nothing" "[ -z \"\$out\" ]"
-out="$(te VERIFY_COMMAND='make test')"; check "verify-command set by the run: nothing" "[ -z \"\$out\" ]"
+out="$(te VERIFY_COMMAND='make test')"; check "verify-command set by the run: a block that says why" "grep -q 'not prepared by the pipeline (the run sets its own verify command)' <<<\"\$out\""
 touch "$w/ws/skip"; out="$(te)"; check "/workspace/skip (the plan asked questions): nothing" "[ -z \"\$out\" ]"; rm -f "$w/ws/skip"
-out="$(te AGENT_DEADLINE=$(( $(date +%s) + 100 )))"; check "too little time before the agent deadline: nothing" "[ -z \"\$out\" ] && grep -q 'not enough time' \"$w/te.err\""
-out="$(env -i PATH="$PATH" bash "$w/test-env.sh" 2>/dev/null)"; rc=$?; check "no variables at all (set -u): exit 0, nothing" "[ $rc -eq 0 ] && [ -z \"\$out\" ]"
+out="$(te AGENT_DEADLINE=$(( $(date +%s) + 100 )))"; check "too little time before the agent deadline: a block that says why" "grep -q 'not prepared by the pipeline (not enough time' <<<\"\$out\" && grep -q 'not enough time' \"$w/te.err\""
+out="$(te AGENT_DEADLINE=$(( $(date +%s) + 1500 )) TEST_ENV_MIN_SECONDS=60)"; check "15 minutes of margin are kept, the rest may be used" "grep -q 'started): ready' <<<\"\$out\""
+out="$(env -i PATH="$PATH" bash "$w/test-env.sh" 2>/dev/null)"; rc=$?; check "no variables at all (set -u): exit 0, a block that says why" "[ $rc -eq 0 ] && grep -q 'not prepared by the pipeline (no verify script' <<<\"\$out\""
 # An enforce bundle wins over the agent-config key; one that changed since loading (the loader fails) falls back to the key
 printf 'FACTORY_CONFIG_MODE=enforce\n' > "$w/c/factory-config.env"
 printf '#!/usr/bin/env bash\n# verify-modes: prepare\nprintf "backend\\tok\\t9\\n" > "$VERIFY_OUT/prepare.tsv"\n' > "$w/bundle.sh"
@@ -145,7 +146,7 @@ check "an overrun: unavailable, the child killed, the venv cache discarded" "gre
 rm -f "$w/c/verify--majowka--demo.sh"; touch "$w/ws/repo/pom.xml"
 : > "$w/calls"; out="$(te)"
 check "pom.xml without a script: Maven dependencies, ready" "grep -q 'started): ready' <<<\"\$out\" && grep -q 'dependency:resolve' \"$w/calls\""
-rm -f "$w/ws/repo/pom.xml"; out="$(te)"; check "no script, no pom.xml: nothing" "[ -z \"\$out\" ]"
+rm -f "$w/ws/repo/pom.xml"; out="$(te)"; check "no script, no pom.xml: a block that says why" "grep -q 'not prepared by the pipeline (no verify script for the repository and no Maven build)' <<<\"\$out\""
 # Every pipeline with an implement / fix step calls it fail-open, after the plan's early exit and before the engine
 python3 - "$repo_root/tekton" <<'PY' && ok_step=1 || ok_step=0
 import sys, yaml
@@ -159,6 +160,7 @@ for f, task, run in (("pipeline-issue-agent", "implement-and-create-pr", "agent-
     sc = step["script"]
     assert sc.index("test-env.sh") < sc.index(run), f
     assert '|| TEST_ENV_BLOCK=""' in sc, f
+    assert "[test-env] prepare.tsv: " in sc and "[test-env] took" in sc and "test-env.log" in sc, f   # the result reaches the pod log
     env = {e["name"]: e.get("value") for e in step["env"]}
     assert env["VERIFY_COMMAND"] == "$(params.verify-command)" and env["REPO_FULL_NAME"] == "$(params.repo-full-name)" and env["GOMEMLIMIT"], f
     assert step["computeResources"]["limits"]["memory"] == "3Gi", f

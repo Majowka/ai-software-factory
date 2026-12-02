@@ -1156,13 +1156,20 @@ data:
   test-env.sh: |
     #!/usr/bin/env bash
     # Test environment for the implement step (docs/factory-yaml.md, "Test environment of the agent"). Called by the agent step
-    # of pipeline-issue-agent before the engine starts. Prints to stdout a block for the prompt (empty = nothing to add) and
-    # logs to stderr. Never fails: every error gives an empty block or a "not ready" status, and the run goes on as before.
+    # of the three pipelines with an implement step, before the engine starts. Prints to stdout a block for the prompt (a skip
+    # prints a block that says why; empty only for a plan that waits for answers, or verification switched off) and logs to
+    # stderr. Never fails: every error gives such a block or a "not ready" status, and the run goes on as before.
     # Picks the verify script like verify-build (parameter, bundle in enforce mode with a matching digest, agent-config key),
     # runs it with VERIFY_MODE=prepare (dependencies only: no tests, no git, no database) and VERIFY_MODE=describe, from
     # memory, without the engines' secrets and without verify.env (that is for the build only).
     set -uo pipefail
     log() { echo "test-env: $*" >&2; }
+    # not_prepared <reason>: the agent and the run log both learn why there is no prepared environment (a silent skip hid it)
+    not_prepared() {
+      log "not prepared: $1"
+      printf 'Test environment: not prepared by the pipeline (%s). The pipeline did not install dependencies for you: if you cannot run the tests, say so in the "### Testing" section instead of writing that tests passed.\n' "$1"
+      exit 0
+    }
     trap 'exit 0' EXIT
     OUT=/workspace/out
     mkdir -p "$OUT" 2>/dev/null
@@ -1182,21 +1189,21 @@ data:
         if [ "$(jq -r '.verify_script != null' <<<"$fc")" = true ]; then
           text="$(jq -r .verify_script <<<"$fc")"
         elif [ -n "$(jq -r '.config.verify.command // empty' <<<"$fc")" ]; then
-          log "the repository sets its own verify command, nothing to prepare"; exit 0
+          not_prepared "the repository sets its own verify command"
         fi
       fi
     fi
-    [ -n "$cmd" ] && { log "verify-command is set by the run, nothing to prepare"; exit 0; }
+    [ -n "$cmd" ] && not_prepared "the run sets its own verify command"
     repo_script="/config/verify--$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]' | sed 's|/|--|').sh"
     if [ -z "$text" ] && [ -n "$repo" ] && [ -f "$repo_script" ]; then text="$(cat "$repo_script")"; fi
 
-    # Time: the preparation must leave the agent at least 40 minutes of its deadline (the verify step keeps its reserve)
+    # Time: the preparation must leave the agent at least 15 minutes of its deadline (the verify step keeps its reserve)
     limit="${TEST_ENV_TIMEOUT:-480}"
     if [[ "${AGENT_DEADLINE:-}" =~ ^[0-9]+$ ]]; then
-      left=$(( AGENT_DEADLINE - $(date +%s) - 2400 ))
+      left=$(( AGENT_DEADLINE - $(date +%s) - 930 ))   # 15 minutes for the agent after prepare, plus the 30 s of describe
       [ "$left" -lt "$limit" ] && limit="$left"
     fi
-    if [ "$limit" -lt "${TEST_ENV_MIN_SECONDS:-60}" ]; then log "not enough time before the agent deadline, skipping"; exit 0; fi
+    if [ "$limit" -lt "${TEST_ENV_MIN_SECONDS:-60}" ]; then not_prepared "not enough time before the agent deadline"; fi
 
     # run_mode <mode> <seconds> <outfile>: the verify script in a session of its own, from memory, with a reduced environment
     run_mode() {
@@ -1220,7 +1227,7 @@ data:
     status=""; detail=""; howto=""
     if [ -n "$text" ]; then
       if ! sed -n '1,30p' <<<"$text" | grep -qE '^# verify-modes:.*\bprepare\b'; then
-        log "the verify script does not declare VERIFY_MODE=prepare"; exit 0
+        not_prepared "the verify script of the repository does not support the prepare mode"
       fi
       rm -f "$OUT/prepare.tsv"
       run_mode prepare "$limit" "$OUT/prepare.log"; rc=$?
@@ -1244,7 +1251,7 @@ data:
       detail="Maven dependencies"
       howto="Run single tests with: mvn -B -ntp test -Dtest=<TestClass>"
     else
-      exit 0
+      not_prepared "no verify script for the repository and no Maven build"
     fi
     log "status ${status}: ${detail}"
     printf 'Test environment (prepared before you started): %s\n%s\n\n%s\n\n' "$status" "${detail%; }" "$howto"
