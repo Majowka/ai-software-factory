@@ -89,6 +89,11 @@ export FACTORY_CONFIG="$(bundle "l human" "")"
 check "routing.env, size l: plan stays opus" '[ "$(model plan)" = opus ]'
 export FACTORY_CONFIG="$(bundle - "engine-triage:claude")"
 check "routing.env: triage on Claude uses haiku" '[ "$(model triage)" = haiku ]'
+export FACTORY_CONFIG="$(bundle "s human" "engine-review:claude")"
+check "routing.env: self-review (AGENT_ROUTE_TAG=SELF) of a size s task uses haiku" '[ "$(AGENT_ROUTE_TAG=SELF model review)" = haiku ]'
+check "routing.env: the independent review (no route tag) keeps sonnet" '[ "$(model review)" = sonnet ]'
+export FACTORY_CONFIG="$(bundle "m human" "engine-review:claude")"
+check "routing.env: self-review of a size m task stays sonnet" '[ "$(AGENT_ROUTE_TAG=SELF model review)" = sonnet ]'
 
 if [ "$fails" -gt 0 ]; then echo "$fails test(s) failed"; tail -n 20 "$w/agent.log"; exit 1; fi
 echo "all tests passed"

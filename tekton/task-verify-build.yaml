@@ -342,7 +342,7 @@ spec:
           git worktree remove --force "$review_tree" 2>/dev/null || true
           git worktree add -q --detach "$review_tree" "$(git -c user.name=factory -c user.email=factory@localhost commit-tree "$snapshot" -p HEAD -m self-review)"
           # own session: the whole process group can be stopped with it (the agent has children of its own)
-          ( cd "$review_tree" && exec setsid bash /config/agent-run.sh review "${SELF_REVIEW_MINUTES:-6}m" /workspace/self-review.log "$REVIEW_PROMPT" ) > /workspace/self-review-run.log 2>&1 &
+          ( cd "$review_tree" && exec setsid env AGENT_ROUTE_TAG=SELF bash /config/agent-run.sh review "${SELF_REVIEW_MINUTES:-6}m" /workspace/self-review.log "$REVIEW_PROMPT" ) > /workspace/self-review-run.log 2>&1 &
           review_pid=$!
         }
         # Stops a review that is no longer wanted (the tree changed under it, the step ends)
