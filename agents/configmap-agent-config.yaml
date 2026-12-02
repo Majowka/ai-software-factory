@@ -1121,8 +1121,9 @@ data:
   test-env.sh: |
     #!/usr/bin/env bash
     # Test environment for the implement step (docs/factory-yaml.md, "Test environment of the agent"). Called by the agent step
-    # of pipeline-issue-agent before the engine starts. Prints to stdout a block for the prompt (empty = nothing to add) and
-    # logs to stderr. Never fails: every error gives an empty block or a "not ready" status, and the run goes on as before.
+    # of the three pipelines with an implement step, before the engine starts. Prints to stdout a block for the prompt (a skip
+    # prints a block that says why; empty only for a plan that waits for answers, or verification switched off) and logs to
+    # stderr. Never fails: every error gives such a block or a "not ready" status, and the run goes on as before.
     # Picks the verify script like verify-build (parameter, bundle in enforce mode with a matching digest, agent-config key),
     # runs it with VERIFY_MODE=prepare (dependencies only: no tests, no git, no database) and VERIFY_MODE=describe, from
     # memory, without the engines' secrets and without verify.env (that is for the build only).
@@ -1131,7 +1132,7 @@ data:
     # not_prepared <reason>: the agent and the run log both learn why there is no prepared environment (a silent skip hid it)
     not_prepared() {
       log "not prepared: $1"
-      printf 'Test environment: not prepared (%s). The dependencies of the repository are not installed for you: if you cannot run the tests, say so in the "### Testing" section instead of writing that tests passed.\n' "$1"
+      printf 'Test environment: not prepared by the pipeline (%s). The pipeline did not install dependencies for you: if you cannot run the tests, say so in the "### Testing" section instead of writing that tests passed.\n' "$1"
       exit 0
     }
     trap 'exit 0' EXIT
@@ -1215,7 +1216,7 @@ data:
       detail="Maven dependencies"
       howto="Run single tests with: mvn -B -ntp test -Dtest=<TestClass>"
     else
-      exit 0
+      not_prepared "no verify script for the repository and no Maven build"
     fi
     log "status ${status}: ${detail}"
     printf 'Test environment (prepared before you started): %s\n%s\n\n%s\n\n' "$status" "${detail%; }" "$howto"
