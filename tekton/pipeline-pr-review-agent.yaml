@@ -172,6 +172,25 @@ spec:
               if [ -z "$ENGINE" ]; then
                 ENGINE="$(set -a; . /config/routing.env; printf '%s' "${AGENT_ENGINE_REVIEW:-${AGENT_ENGINE_DEFAULT:-opencode}}")"
               fi
+              # OpenCode's usage limit is used up (Lease llm-block-opencode): the review step has no fallback, so it would fail
+              # with 75 until the reset, for an automatic review too (mode auto names the engine that did not write the code,
+              # opencode after a Claude implementation). It moves to Claude when that is allowed (LLM_QUOTA_FALLBACK_REVIEW, else
+              # LLM_QUOTA_FALLBACK, = claude) and Claude has no block of its own. After a Claude implementation that is the same
+              # engine: the review then says it is less independent (IMPLEMENT_ENGINE, review-publish.sh). Never the other way.
+              if [ "$ENGINE" = opencode ] && [ -f /config/llm-slot.sh ]; then
+                ( set -a; . /config/routing.env; set +a
+                  source /config/llm-slot.sh
+                  now_ts="$(date +%s)"; oc="$(llm_block_until opencode)"; cl="$(llm_block_until claude)"
+                  if [ "${LLM_QUOTA_FALLBACK_REVIEW:-${LLM_QUOTA_FALLBACK:-}}" = claude ] && [[ "$oc" =~ ^[0-9]+$ ]] && [ "$oc" -gt "$now_ts" ] \
+                     && ! { [[ "$cl" =~ ^[0-9]+$ ]] && [ "$cl" -gt "$now_ts" ]; }; then
+                    echo claude
+                  fi ) > /workspace/engine-switch 2>/dev/null || true
+                if [ "$(cat /workspace/engine-switch 2>/dev/null)" = claude ]; then
+                  echo "OpenCode usage limit is used up and Claude is free: the review runs on Claude"
+                  ENGINE=claude
+                fi
+                rm -f /workspace/engine-switch
+              fi
               case "$ENGINE" in opencode|claude) ;; *) echo "Unknown review engine '${ENGINE}'"; exit 1 ;; esac
 
               # Only the code-review skill: the shared skills artifact is not needed for a review
@@ -645,3 +664,6 @@ spec:
       workspaces:
         - name: work
           workspace: work
+      params:
+        - name: run-uid
+          value: $(context.pipelineRun.uid)

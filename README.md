@@ -629,7 +629,10 @@ With hosted models this also caps how much of your subscription limits parallel 
    (`backend/`: API contract and the four unit shards). The table of results (`/workspace/out/ci-gates.md`) goes to
    the self-review prompt and to the pull request description. Integration shards, MQTT, QEMU, image builds and smoke
    stay in their CI. Known failures of their CI that a change cannot fix (`ci-known--<owner>--<repo>.txt`) are marked
-   as such in the CI failure report.
+   as such in the CI failure report. For every repository, `stub-scan.sh` (`STUB_SCAN=observe`, never fails) scans the added
+   lines of Go, Python and TypeScript files outside tests for leftover stubs (`TODO: implement`, "not implemented" thrown,
+   `NotImplementedError`, `pass  # TODO`, mock libraries in production code) in seconds; the findings go to the self-review
+   prompt and to the verify note (`/workspace/out/stub-scan.md`).
 7. **`publish`** (its own task): mints a fresh token, commits and pushes. The issue pipelines also open a
    pull request and ask for the independent review, which enables auto-merge (section 6.14); `pr-comment-agent` pushes to the existing PR branch. The agent's
    summary is then posted as a comment, preceded by the verification result. If the build stays
@@ -1070,7 +1073,8 @@ step asks for a review instead (`auto_merge_gate` in `review-gate.sh`):
    comment could not do it. Trigger `factory-review` starts `pr-review-agent` in mode `auto`, one run per head commit.
 2. The reviewer runs on **the other engine** than the `IMPLEMENT` task of the run (`AUTO_REVIEW_ENGINE_FOR_OPENCODE=claude`,
    `AUTO_REVIEW_ENGINE_FOR_CLAUDE=opencode` in `review.env`; an `engine-review:` label on the PR still wins). If that
-   engine is not available and the run falls back to the same one, the review says so.
+   engine is not available (OpenCode's usage limit is used up and Claude is free, `LLM_QUOTA_FALLBACK[_REVIEW]=claude`) the
+   review moves to the same one (Claude) and says so, instead of failing with 75 until the reset.
 3. It works on a **fresh clone** of the pushed branch in its own workspace, with only the linked issue, the diff and the CI
    state: no PR description, plan, self-review or notes of the agent that wrote the code.
 4. Every remark must **quote the line it points to** (`quote` in `review.json`). `review-cite.sh` looks for the quote on

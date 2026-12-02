@@ -146,11 +146,14 @@ wake_log_trim() {
   tail -n +"$((drop + 1))" "$WAKE_LOG" > "$WAKE_LOG.tmp" && mv "$WAKE_LOG.tmp" "$WAKE_LOG" && echo $(( off - drop )) > "$STATE/input.offset"
 }
 
-# wake_sleep SECONDS: sleeps up to SECONDS, in WAKE_POLL_SECONDS steps; returns early when wake_check asks for a tick
+# wake_sleep SECONDS: sleeps up to SECONDS, in WAKE_POLL_SECONDS steps; returns early when wake_check asks for a tick, or when
+# the dispatcher asks for one (file TASK_OF_FILE.now, removed here): a new pull request run waits for its task in TASK_OF_FILE,
+# which only a tick writes. Independent of the switch wake: it concerns no webhook delivery.
 wake_sleep() {
   local end=$(( $(date +%s) + $1 ))
   while [ "$(date +%s)" -lt "$end" ]; do
     sleep "$WAKE_POLL_SECONDS"
+    [ -e "${TASK_OF_FILE}.now" ] && { rm -f "${TASK_OF_FILE}.now"; return 0; }
     wake_check && return 0
   done
   return 0

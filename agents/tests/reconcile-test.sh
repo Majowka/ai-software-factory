@@ -356,6 +356,11 @@ started issue-agent-run-v && ! started issue-comment-agent-run-w && [ "$(holder 
   && ok "lease: of two waiting runs of one task only the older starts, holding the task Lease" || bad "two runs of one task: $(holder o/r#20)"
 started pr-comment-agent-run-x && bad "PR run of a held task started" || ok "lease: a PR run waits behind a run of its issue's task"
 started pr-comment-agent-run-y && bad "PR run without a task started" || ok "lease: a new PR run waits for its task to be known"
+# ... and it is not "held behind a run of the same task": the log says it waits for the task of its pull request, and the
+# dispatcher asks reconcile for a tick now (it waited a whole tick, 90+ s, for the mapping), once per run
+grep -Eq "\([0-9]+ held behind a run of the same task, 1 waiting for the task of their pull request\)" "$w/d/out.log" \
+  && ok "dispatcher: a PR run waiting for its task is not counted as held behind a run of the same task" || bad "mapwait state: $(grep active "$w/d/out.log")"
+[ -e "$w/d/task-of.txt.now" ] && grep -qx pr-comment-agent-run-y "$w/d/tmp/mapwait-nudged.txt" && [ "$(wc -l < "$w/d/tmp/mapwait-nudged.txt")" = 1 ]   && ok "dispatcher: a PR run waiting for its task asks reconcile for a tick now, once" || bad "no tick request: $(cat "$w/d/tmp/mapwait-nudged.txt" 2>/dev/null)"
 started pr-comment-agent-run-z && [ "$(holder o/r#23)" = pr-comment-agent-run-z ] && ok "lease: a PR run whose task stays unknown is its own task" \
   || bad "PR run z: $(holder o/r#23)"
 [ "$(holder o/r#24)" = "" ] && ok "lease: the Lease of a run gone for long is given back" || bad "lease of a gone run: $(holder o/r#24)"
@@ -742,6 +747,10 @@ app_get() { echo "app $1" >> "$w/gh.log"
       request: {payload: {installation: {id: 999}, repository: {full_name: "x/y"}, issue: {number: 1}, sender: {login: "z"}}}}' > "$2" ;;
   esac; echo 200; }
 rm -f "$STATE_DIR/deliveries.json"; : > "$w/k8s.log"; : > "$w/gh.log"
+# The dispatcher's request for a tick (TASK_OF_FILE.now) ends the sleep within one poll and is removed, whatever the switch wake says
+echo off > "$MODE_DIR/wake"; TASK_OF_FILE="$w/task-of.txt"; : > "$TASK_OF_FILE.now"; t0=$(date +%s)
+( sleep() { :; }; WAKE_POLL_SECONDS=0; wake_sleep 30 )
+[ ! -e "$TASK_OF_FILE.now" ] && [ $(( $(date +%s) - t0 )) -lt 5 ] && ok "wake_sleep: a tick request of the dispatcher ends the sleep at once and is consumed" || bad "wake_sleep did not return on TASK_OF_FILE.now"
 echo enforce > "$MODE_DIR/wake"
 out="$(wake_check 2>&1)"; rc=$?
 [ "$rc" = 0 ] && echo "$out" | grep -q "wake: issues/labeled o/r#80 by kamil" && ok "wake: a known delivery asks for a tick now" || bad "wake enforce: rc=$rc $out"

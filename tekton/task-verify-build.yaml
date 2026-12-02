@@ -65,7 +65,7 @@ spec:
           memory: 1Gi
           cpu: 500m
         limits:
-          memory: 3Gi
+          memory: 4Gi
           cpu: "2"
       env:
         - name: REPO_FULL_NAME
@@ -132,7 +132,7 @@ spec:
           [ "$left" -lt "$want" ] && want="$left"; [ "$want" -ge 30 ] || want=30; echo "$want"
         }
         build_secs() { local t="${VERIFY_BUILD_TIMEOUT:-30m}" n; n="${t%[smh]}"; case "$t" in *m) echo $((n * 60));; *h) echo $((n * 3600));; *) echo "$n";; esac; }
-        rm -f "$OUT/verify-note.md" "$OUT/verify-failed" "$OUT/self-review.md" "$OUT/regression-check.md" "$OUT/no-auto-merge" "$OUT/ci-gates.md" "$OUT/oom"
+        rm -f "$OUT/verify-note.md" "$OUT/verify-failed" "$OUT/self-review.md" "$OUT/regression-check.md" "$OUT/no-auto-merge" "$OUT/ci-gates.md" "$OUT/stub-scan.md" "$OUT/oom"
         # Notes for the status comment on the issue / PR (run-note.sh)
         run_note() { :; }
         [ -f /config/run-note.sh ] && source /config/run-note.sh
@@ -141,10 +141,54 @@ spec:
         # the working tree runs on into the next phase or changes the tree or /workspace/out after the verdict
         proc_sweep() { :; }
         [ -f /config/proc-sweep.sh ] && source /config/proc-sweep.sh
-        fc_note=""
+        # Leftover stubs in the added lines (stub-scan.sh, observe): a report only, never a failure
+        stub_scan() { :; }
+        [ -f /config/stub-scan.sh ] && source /config/stub-scan.sh
+        fc_note=""; scope_note=""; scope_forbidden=()
         on_exit() {
+          if declare -F review_reap >/dev/null; then review_reap; fi
           proc_sweep "end of verify"
           if [ -n "$fc_note" ] && [ -f "$OUT/verify-note.md" ]; then printf '\n%s\n' "$fc_note" >> "$OUT/verify-note.md"; fi
+          if [ -n "$scope_note" ] && [ -f "$OUT/verify-note.md" ]; then printf '\n%s\n' "$scope_note" >> "$OUT/verify-note.md"; fi
+        }
+        # Scope of the self-review fix: a fix round may touch only the files the change already touches, files in the same
+        # directories (a new test next to the code) and the files the plan names. Anything else the fix changed is put back
+        # to the state before the fix and listed in scope_note (a remark outside the scope is a note for the person, not work).
+        # scope_guard <tree before the fix>: the reverted paths on stdout.
+        scope_guard() {
+          local before="$1" f d ok a ad
+          local -a allow=()
+          while IFS= read -r -d '' f; do [ -n "$f" ] && allow+=("$f"); done < <(git diff --no-renames --name-only -z HEAD "$before")
+          if [ -s "$OUT/plan.json" ]; then
+            while IFS= read -r f; do [ -n "$f" ] && allow+=("$f"); done < <(jq -r '(.files // [])[] | strings' "$OUT/plan.json" 2>/dev/null || true)
+          fi
+          git add -A -- . ':(exclude)**/target/**'
+          while IFS= read -r -d '' f; do
+            [ -n "$f" ] || continue
+            ok=""; d="$(dirname "$f")"
+            # the agent's own files and dependency manifests / lockfiles belong to any change
+            case "${f##*/}" in .agent-*|go.mod|go.sum|package.json|package-lock.json|yarn.lock|pnpm-lock.yaml|Cargo.lock|poetry.lock|uv.lock) ok=1;; esac
+            for a in "${allow[@]}"; do
+              ad="$(dirname "$a")"
+              if [ "$f" = "$a" ] || [ "$d" = "$ad" ] || { [ "$ad" != "." ] && case "$d/" in "$ad/"*) true;; *) false;; esac; }; then ok=1; break; fi
+            done
+            if [ -z "$ok" ]; then
+              if git cat-file -e "$before:$f" 2>/dev/null; then git checkout "$before" -- "$f"; else git rm -qf --cached -- "$f" 2>/dev/null || true; rm -f -- "$f"; fi
+              echo "$f"
+            fi
+          done < <(git diff --no-renames --name-only -z "$before")
+        }
+        # scope_reguard <tree before the attempt>: a build-fix attempt may not bring back the paths scope_guard reverted
+        # (it has to repair the in-scope code that uses them instead); other edits of the attempt are kept.
+        scope_reguard() {
+          local before="$1" f
+          [ "${#scope_forbidden[@]}" -gt 0 ] || return 0
+          git add -A -- . ':(exclude)**/target/**'
+          for f in "${scope_forbidden[@]}"; do
+            git diff --cached --quiet "$before" -- "$f" 2>/dev/null && continue
+            if git cat-file -e "$before:$f" 2>/dev/null; then git checkout "$before" -- "$f"; else git rm -qf --cached -- "$f" 2>/dev/null || true; rm -f -- "$f"; fi
+            echo "$f"
+          done
         }
         trap on_exit EXIT
         # The agent names its regression test here; never committed
@@ -237,11 +281,16 @@ spec:
           done
         }
 
-        # Self-review of the change in the working tree (task REVIEW). Writes $OUT/self-review.md; returns 0 when it
-        # needs no change, 1 when it asks for a fix, 2 when that includes a blocker, 3 when it wrote nothing (timeout).
-        self_review() {
+        # Self-review of the change (task REVIEW), run in two parts so that it overlaps with the build: self_review_start
+        # stages the change, makes a copy of it in its own worktree and starts the reviewer in the background (the reviewer is
+        # an LLM and the build is CPU, so neither waits for the other); self_review_finish waits for it and reads the result.
+        # It writes $OUT/self-review.md; the finish returns 0 when it needs no change, 1 when it asks for a fix, 2 when that
+        # includes a blocker, 3 when it wrote nothing (timeout).
+        review_pid=""; review_tree=/workspace/review-tree
+        self_review_start() {
           local round="$1" diff_file=/workspace/self-review.diff previous=
-          # Stage the change (publish commits the same set) and keep a snapshot of it: the reviewer must not change the tree
+          # Stage the change (publish commits the same set) and keep a snapshot of it: the reviewer reads a copy of the snapshot,
+          # never the tree that the build runs in
           git add -A -- . ':(exclude)**/target/**'
           local snapshot; snapshot="$(git write-tree)"
           git diff --cached HEAD > "$diff_file"
@@ -256,38 +305,53 @@ spec:
         $(cat "$OUT/self-review.md")"
           fi
           last_review_tree="$snapshot"
-          # The CI gates of the verify script (which ran, which were skipped because the change does not touch them)
-          local gates_note=""
-          if [ -s "$OUT/ci-gates.md" ]; then
-            gates_note="The verify script ran these CI gates of the repository (all selected gates passed). Gates marked skipped did not run because the change does not touch their paths; raise one only with a concrete case where the change breaks what a skipped gate or a check listed as not run checks.
-        $(cat "$OUT/ci-gates.md")
+          local stubs_note=""
+          stub_scan "$OUT/stub-scan.md" || true
+          if [ -s "$OUT/stub-scan.md" ]; then
+            stubs_note="A cheap scan of the added lines found possible leftover stubs (not test files). Check each one: raise it only when it is real unfinished work in code the task needed, not an intended abstract method or a documented placeholder.
+        $(cat "$OUT/stub-scan.md")
 
         "
           fi
           rm -f "$OUT/self-review.md"
           echo "=== Self-review round ${round} ($(wc -l < "$diff_file") diff lines) ==="
           run_note activity "self-review, round ${round}"
-          REVIEW_PROMPT="You are a senior reviewer. Another engineer made the change below in this repository (the working tree at /workspace/repo has it applied; the diff against the last commit is in ${diff_file}). The build and tests pass: ${cmd}
+          REVIEW_PROMPT="You are a senior reviewer. Another engineer made the change below in this repository (the working tree at ${review_tree} has it applied; the diff against the last commit is in ${diff_file}). The build and tests of the repository (${cmd}) run in parallel with your review and their result is not known yet: do not run them, and do not raise anything that a build or a test would show by itself (a failing test, a syntax error); review the code.
 
-        ${gates_note}Decide whether this change can be merged as it is. A good change gets VERDICT: ok; do not look for something to say. Read the diff, then open the changed code, its callers and its tests; do not run any tests. You have 5 minutes and at most 15 tool calls: write a first version of /workspace/out/self-review.md after your first few reads, then refine it; read whole functions in one go instead of many small slices. Check, in this order:
+        ${stubs_note}Decide whether this change can be merged as it is. A good change gets VERDICT: ok; do not look for something to say. Read the diff, then open the changed code, its callers and its tests; do not run any tests. You have 5 minutes and at most 15 tool calls: write a first version of /workspace/out/self-review.md after your first few reads, then refine it; read whole functions in one go instead of many small slices. Check, in this order:
         1. Root cause: does the change fix the cause of the problem described in the task, or only hide a symptom (a retry, a broad try/except, a guard in the wrong layer, an early return)? Follow the failing path through the real code, including other processes or workers that run the same code.
         2. Correctness of the new code: error and rollback paths, transactions and sessions, async/await and threads, None/empty values, existing callers.
         3. Tests: would the new or changed tests fail without the fix? A test that only exercises a mock or a fake of the very thing that broke proves nothing.
         4. Scope: requirements of the task that are not done; changes the task did not ask for.
         5. Acceptance criteria, when the plan has them: go through them one by one. A criterion is met when the change makes it true and, for a testable one, the test named for it exists and would fail without the change. An unmet criterion, or a testable one without such a test, is a major remark that names the criterion number.
+        5b. Requested points, always: split what the task asks for (the issue, or the comment that started this run, in the task text below) into its separate points; a comment that names several files, functions, tests or counters is several points. Check each point against the diff. A point that the change does not address and that the plan did not reject under 'Not doing' is a major remark that quotes the point (for example: two tests were asked for and the diff changes one). A point that the task itself leaves out on purpose (named under 'Known limitations', or the task or plan says `scope: partial`) is not a remark. This check applies even when the plan has no acceptance criteria.
 
         Write /workspace/out/self-review.md and nothing else (do not modify any other file, do not run git commit or gh). Its first line is exactly 'VERDICT: fix' when there is at least one blocker or major remark, otherwise exactly 'VERDICT: ok'. Then one numbered line per remark, in the form '1. [blocker] path:line: <concrete case: input or state, and the wrong result it gives>. Fix: <how>' (use [major] for a major one).
         - blocker: the change does not fix the cause of the task, or it breaks existing behaviour, loses or corrupts data, or crashes in a normal case.
         - major: a real bug in a realistic case, a requirement of the task that is not done (an unmet acceptance criterion included), or a new test that would still pass without the fix.
         When the plan has acceptance criteria, add after the remarks (before any Notes) the heading 'Acceptance criteria:' and one line per criterion: '- [x] <number>. <short criterion>: <test, or not testable>' when met, '- [ ] <number>. <short criterion>: <why not>' when not.
+        Out of scope: the fix can touch only the files of this change, files in the same directories and files the plan names. A problem that needs a change elsewhere (another component or language, a different layer) is not a blocker or major remark; list it under 'Notes:'. A comment that limits the scope of the task (for example to two functions) limits the remarks too.
         Not a remark at all: style, naming, comments, docs, logging, refactors, extra tests that would be nice, and anything you cannot tie to a concrete failing case you verified in the code. If you want, list such minor points after the remarks under a 'Notes:' heading; they do not change the verdict and nobody acts on them.
 
         The task:
         $(task_context)${previous}"
           # Hard budget: a self-review of one change must stay short; a review cut off by the timeout keeps what it wrote
-          bash /config/agent-run.sh review "${SELF_REVIEW_MINUTES:-6}m" /workspace/self-review.log "$REVIEW_PROMPT" || echo "Self-review ended with an error; using what it wrote"
-          # Drop anything the reviewer changed: back to the snapshot (index and files), untracked leftovers removed
-          git read-tree "$snapshot" && git checkout-index -a -f && git clean -qfd -- . ':(exclude)**/target/**'
+          git worktree remove --force "$review_tree" 2>/dev/null || true
+          git worktree add -q --detach "$review_tree" "$(git -c user.name=factory -c user.email=factory@localhost commit-tree "$snapshot" -p HEAD -m self-review)"
+          # own session: the whole process group can be stopped with it (the agent has children of its own)
+          ( cd "$review_tree" && exec setsid bash /config/agent-run.sh review "${SELF_REVIEW_MINUTES:-6}m" /workspace/self-review.log "$REVIEW_PROMPT" ) > /workspace/self-review-run.log 2>&1 &
+          review_pid=$!
+        }
+        # Stops a review that is no longer wanted (the tree changed under it, the step ends)
+        review_reap() {
+          if [ -n "$review_pid" ]; then kill -TERM -- "-$review_pid" 2>/dev/null || true; kill "$review_pid" 2>/dev/null || true; wait "$review_pid" 2>/dev/null || true; review_pid=""; fi
+          git worktree remove --force "$review_tree" 2>/dev/null || true
+        }
+        self_review_finish() {
+          wait "$review_pid" 2>/dev/null || echo "Self-review ended with an error; using what it wrote"
+          review_pid=""
+          tail -n 5 /workspace/self-review-run.log 2>/dev/null || true
+          git worktree remove --force "$review_tree" 2>/dev/null || true
           if [ ! -s "$OUT/self-review.md" ]; then echo "Self-review wrote nothing (no auto-merge)"; return 3; fi
           cat "$OUT/self-review.md"
           if ! head -n 3 "$OUT/self-review.md" | grep -qiE '^[[:space:]]*VERDICT:[[:space:]]*(ok|fix)'; then
@@ -358,6 +422,12 @@ spec:
 
         # The CI gates table of the verify script (ci-gates.md), for the verify note (PR description and comment)
         gates_details() {
+          stub_scan "$OUT/stub-scan.md" || true
+          if [ -s "$OUT/stub-scan.md" ]; then
+            printf '\n<details><summary>Possible leftover stubs (%s, observe)</summary>\n\n' "$(( $(wc -l < "$OUT/stub-scan.md") - 2 )) found"
+            cat "$OUT/stub-scan.md"
+            printf '\n</details>\n'
+          fi
           if [ -s "$OUT/ci-gates.md" ]; then
             printf '\n<details><summary>CI gates (%s)</summary>\n\n' \
               "$(grep -cE '\| :white_check_mark:' "$OUT/ci-gates.md") passed, $(grep -cE '\| :x:' "$OUT/ci-gates.md") failed, $(grep -cE '\| :warning:' "$OUT/ci-gates.md") repository problem, $(grep -cE '\| :construction:' "$OUT/ci-gates.md") not run (infrastructure)"
@@ -402,6 +472,13 @@ spec:
         review_round=0
         review_fixes=0
         while true; do
+          # A review of an earlier tree that nobody collected (a regression fix changed the tree): stop it, it does not count
+          if [ -n "$review_pid" ]; then review_reap; rm -f "$OUT/self-review.md"; review_round=$((review_round - 1)); fi
+          # The self-review of this tree runs while it is built (rounds as before: at most SELF_REVIEW_FIX_ROUNDS + 1 reviews)
+          if [ "$review_round" -le "$SELF_REVIEW_FIX_ROUNDS" ] && [ "$SELF_REVIEW_ROUNDS" -gt 0 ] && [ "$(date +%s)" -lt "$deadline" ]; then
+            review_round=$((review_round + 1))
+            self_review_start "$review_round"
+          fi
           echo "=== Verify: ${cmd} (fix attempts used: ${attempt}/${MAX_FIX_ATTEMPTS}) ==="
           run_note activity "build and tests$([ "$attempt" -gt 0 ] && echo " after fix attempt ${attempt} of ${MAX_FIX_ATTEMPTS}")$([ "$review_fixes" -gt 0 ] && echo " after the self-review fix")"
           build_start=$SECONDS
@@ -454,25 +531,34 @@ spec:
             fi
             verdict=0
             if [ "$review_fixes" -gt 0 ]; then verdict=3; fi  # a fix after review remarks counts as unreviewed until a review runs
-            # SELF_REVIEW_ROUNDS > 0 (operator): the self-review runs; SELF_REVIEW_FIX_ROUNDS (repository, at most that):
-            # how often its remarks go back to the agent. Remarks left after the last fix round: no auto-merge.
-            if [ "$review_round" -le "$SELF_REVIEW_FIX_ROUNDS" ] && [ "$SELF_REVIEW_ROUNDS" -gt 0 ] && [ "$(date +%s)" -lt "$deadline" ]; then
-              review_round=$((review_round + 1))
-              self_review "$review_round"; verdict=$?
+            # SELF_REVIEW_ROUNDS > 0 (operator): the self-review ran with the build (self_review_start at the top of the loop);
+            # SELF_REVIEW_FIX_ROUNDS (repository, at most that): how often its remarks go back to the agent. Remarks left after
+            # the last fix round: no auto-merge.
+            if [ -n "$review_pid" ]; then
+              self_review_finish; verdict=$?
               if { [ "$verdict" -eq 1 ] || [ "$verdict" -eq 2 ]; } && [ "$review_fixes" -lt "$SELF_REVIEW_FIX_ROUNDS" ] && [ "$(date +%s)" -lt "$deadline" ]; then
                 review_fixes=$((review_fixes + 1))
                 echo "=== Self-review asks for changes, asking the agent to fix them (round ${review_fixes}/${SELF_REVIEW_FIX_ROUNDS}) ==="
                 PROMPT="A reviewer checked your change in this repository and found problems. Fix them in the code and tests; the build must still pass: ${cmd}
 
-        Address every blocker and major remark. If a remark is wrong, leave the code as it is and say why in one line in .agent-review-reply.md. Do not delete or weaken tests. Run only the tests that cover what you change (one file or a -k filter), never the whole build command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; do not write .agent-summary.md.
+        Stay within the scope of the task and of the change: edit only the files the change already touches, files in the same directories and files the plan names. A remark that needs a change anywhere else is out of scope: do not implement it, say so in one line in .agent-review-reply.md. Edits outside that scope are reverted by the pipeline.
+
+        Address every blocker and major remark. You have 10 minutes and at most 40 tool calls: open only the files the remarks or the failure name, change them, run one targeted test, stop. Do not explore other components. If a remark is wrong, leave the code as it is and say why in one line in .agent-review-reply.md. Do not delete or weaken tests. Run only the tests that cover what you change (one file or a -k filter), never the whole build command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; do not write .agent-summary.md.
 
         The review:
         $(cat "$OUT/self-review.md")
 
         The task:
         $(task_context)"
-                bash /config/agent-run.sh fix 20m /workspace/agent.log "$PROMPT" || echo "Continuing"
+                bash /config/agent-run.sh fix "${VERIFY_REVIEW_FIX_MINUTES:-10}m" /workspace/agent.log "$PROMPT" || echo "Continuing"
                 rm -f .agent-summary.md .agent-pr.txt .agent-review-reply.md
+                take_regression_file
+                reverted="$(scope_guard "${last_review_tree:?}")"
+                if [ -n "$reverted" ]; then
+                  while IFS= read -r f; do [ -n "$f" ] && scope_forbidden+=("$f"); done <<<"$reverted"
+                  echo "Self-review fix touched files outside the scope of the change; reverted: $(echo "$reverted" | tr '\n' ' ')"
+                  scope_note="${scope_note:+$scope_note$'\n'}:information_source: The self-review fix also changed files outside the scope of the change; those edits were reverted, so a remark that needs them is still open: $(echo "$reverted" | sed 's/.*/`&`/' | paste -sd, -)"
+                fi
                 take_regression_file
                 continue
               fi
@@ -537,17 +623,54 @@ spec:
           fi
           if [ "$attempt" -ge "$MAX_FIX_ATTEMPTS" ] || [ "$(date +%s)" -ge "$deadline" ]; then break; fi
 
+          # The review that ran with this build: its blockers and major remarks go into the same fix call (one fix and one build
+          # instead of two rounds). Without remarks the review of this tree does not count; the fixed tree is reviewed again.
+          review_note=""
+          if [ -n "$review_pid" ]; then
+            self_review_finish; rv=$?
+            if { [ "$rv" -eq 1 ] || [ "$rv" -eq 2 ]; } && [ "$review_fixes" -lt "$SELF_REVIEW_FIX_ROUNDS" ]; then
+              review_fixes=$((review_fixes + 1))
+              review_note="
+
+        A reviewer also checked the change (the review ran next to the build) and found problems. Fix them in the same go (the limits of tool calls and time above cover both); if a remark is wrong, leave the code as it is and say why in one line in .agent-review-reply.md. Do not delete or weaken tests.
+
+        The review:
+        $(cat "$OUT/self-review.md")
+
+        The task:
+        $(task_context)"
+            else
+              review_round=$((review_round - 1)); rm -f "$OUT/self-review.md"
+            fi
+          fi
           attempt=$((attempt + 1))
           echo "=== Build failed, asking the agent to fix it (attempt ${attempt}) ==="
           PROMPT="The build and tests of this repository fail after your changes. Fix the code so that this command passes: ${cmd}
 
-        Keep the change minimal. Do not delete or weaken tests just to make them pass. Re-run the failing tests to check your fix, not the whole command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; do not write .agent-summary.md.${script_note}
+        Keep the change minimal and within the scope of the task: repair the code the change touches rather than adding files in other components. You have 10 minutes and at most 40 tool calls: open only the files the remarks or the failure name, change them, run one targeted test, stop. Do not explore other components. Do not delete or weaken tests just to make them pass. Re-run the failing tests to check your fix, not the whole command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; do not write .agent-summary.md.${script_note}$([ "${#scope_forbidden[@]}" -gt 0 ] && printf '\n\n        These files are outside the scope of the change and must stay as they are (edits to them are reverted): %s. Repair the code that uses them instead.' "${scope_forbidden[*]}")
 
         Last lines of the output:
-        $(tail -n 150 "$LOG")${oom_note}"
-          bash /config/agent-run.sh fix 15m /workspace/agent.log "$PROMPT" || echo "Continuing"
+        $(tail -n 150 "$LOG")${oom_note}${review_note}"
+          git add -A -- . ':(exclude)**/target/**'; fix_base="$(git write-tree)"
+          bash /config/agent-run.sh fix "${VERIFY_BUILD_FIX_MINUTES:-10}m" /workspace/agent.log "$PROMPT" || echo "Continuing"
+          rm -f .agent-review-reply.md
           rm -f .agent-summary.md .agent-pr.txt
           take_regression_file
+          # The fix also answered review remarks: the same scope as a review-only fix (edits elsewhere are put back and listed)
+          if [ -n "$review_note" ] && [ -n "${last_review_tree:-}" ]; then
+            reverted="$(scope_guard "$last_review_tree")"
+            if [ -n "$reverted" ]; then
+              while IFS= read -r f; do [ -n "$f" ] && scope_forbidden+=("$f"); done <<<"$reverted"
+              echo "Fix touched files outside the scope of the change; reverted: $(echo "$reverted" | tr '\n' ' ')"
+              scope_note="${scope_note:+$scope_note$'\n'}:information_source: The fix also changed files outside the scope of the change; those edits were reverted, so a remark that needs them is still open: $(echo "$reverted" | sed 's/.*/`&`/' | paste -sd, -)"
+            fi
+            take_regression_file
+          fi
+          reverted="$(scope_reguard "$fix_base")"
+          if [ -n "$reverted" ]; then
+            echo "Build fix brought back files outside the scope of the change; reverted: $(echo "$reverted" | tr '\n' ' ')"
+            scope_note="${scope_note:+$scope_note$'\n'}:information_source: A build fix brought back files that the scope guard had reverted; those edits were reverted again: $(echo "$reverted" | sed 's/.*/`&`/' | paste -sd, -)"
+          fi
         done
 
         if [ "$oom_final" = true ]; then

@@ -81,6 +81,10 @@ export FACTORY_CONFIG="$(bundle - "")"
 check "routing.env, no size: plan on claude opus as today" '[ "$(model plan)" = opus ]'
 export FACTORY_CONFIG="$(bundle "s human" "")"
 check "routing.env, size s: plan on claude sonnet" '[ "$(model plan)" = sonnet ]'
+export FACTORY_CONFIG="$(bundle - "")"
+check "routing.env, pr-comment-agent plan without size (AGENT_ROUTE_TAG=PR): sonnet" '[ "$(AGENT_ROUTE_TAG=PR model plan)" = sonnet ]'
+export FACTORY_CONFIG="$(bundle "l human" "")"
+check "routing.env, pr-comment-agent plan sized l: stays opus" '[ "$(AGENT_ROUTE_TAG=PR model plan)" = opus ]'
 export FACTORY_CONFIG="$(bundle "l human" "")"
 check "routing.env, size l: plan stays opus" '[ "$(model plan)" = opus ]'
 export FACTORY_CONFIG="$(bundle - "engine-triage:claude")"

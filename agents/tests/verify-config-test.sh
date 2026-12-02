@@ -37,7 +37,7 @@ setup() { # <mode> : fresh workspace, config and repository with one uncommitted
   cat > "$w/config/agent-run.sh" <<EOF
 printf '%s' "\$4" > "$w/last-prompt-\$1"
 echo "\$1 REPO_SHARDS=\${REPO_SHARDS:-unset}" >> "$w/agent-calls"
-if [ "\$1" = review ]; then printf '%b\n' "\${REVIEW_VERDICT:-VERDICT: ok}" > "$w/workspace/out/self-review.md"; fi
+if [ "\$1" = review ]; then date +%s%N > "$w/review-at"; sleep \${REVIEW_SLEEP:-0}; printf '%b\n' "\${REVIEW_VERDICT:-VERDICT: ok}" > "$w/workspace/out/self-review.md"; fi
 exit 0
 EOF
   git -C "$w/workspace" init -q repo && cd "$w/workspace/repo" || exit 1
@@ -180,6 +180,38 @@ run_verify; rc=$?
 check "ordinary red build: unchanged (3 fix attempts, draft verdict, step ends 0, no oom marker)" \
   '[ "$rc" = 0 ] && [ "$(grep -c "^fix" "$w/agent-calls")" = 3 ] && [ ! -e "$w/workspace/out/oom" ] && [ -e "$w/workspace/out/verify-failed" ] && ! grep -q "out-of-memory" "$w/last-prompt-fix"'
 unset CGROUP_DIR
+
+# 12. the self-review runs next to the build (not after it); on a red build its remarks go into the same fix call
+setup enforce
+slow_build="date +%s%N > $w/build-at; sleep 3; date +%s%N > $w/build-end; exit 0"
+FC="$(bundle '{"verify": {"script": ".factory/verify.sh"}}' "$slow_build")"
+run_verify
+check "parallel review: it started before the build ended" '[ "$(cat "$w/review-at")" -lt "$(cat "$w/build-end")" ]'
+check "parallel review: one review, green, no fix" '[ "$(grep -c "^review" "$w/agent-calls")" = 1 ] && ! grep -q "^fix" "$w/agent-calls" && grep -q "Build verification passed" "$w/workspace/out/verify-note.md"'
+check "parallel review: the review prompt says the build runs alongside" 'grep -q "run in parallel with your review" "$w/last-prompt-review"'
+check "parallel review: no worktree left behind" '[ ! -e "$w/workspace/review-tree" ]'
+setup enforce
+FC="$(bundle '{"verify": {"command": "false", "max_fix_attempts": 1}}')"
+REVIEW_VERDICT='VERDICT: fix\n1. [major] a.txt:1: wrong. Fix: right' run_verify
+check "red build + review remarks: one fix call carries the log and the review" '[ "$(grep -c "^fix" "$w/agent-calls")" = 1 ] && grep -q "Last lines of the output" "$w/last-prompt-fix" && grep -q "1. \[major\] a.txt:1" "$w/last-prompt-fix"'
+setup enforce
+FC="$(bundle '{"verify": {"script": ".factory/verify.sh"}}' "$script_ok")"
+REVIEW_VERDICT='VERDICT: fix\n1. [major] a.txt:1: wrong. Fix: right' run_verify
+check "green build + review remarks: fix round as before, then a second review" '[ "$(grep -c "^fix" "$w/agent-calls")" = 1 ] && [ "$(grep -c "^review" "$w/agent-calls")" = 2 ]'
+
+# 13. a review nobody collected is stopped with its children and writes nothing later; a red build whose review has no remarks
+# does not use up a round (the fixed tree is reviewed again)
+setup enforce
+FC="$(bundle '{"verify": {"command": "false", "max_fix_attempts": 0}}')"
+t0=$SECONDS; REVIEW_SLEEP=23 MAX_FIX_ATTEMPTS=0 run_verify; dt=$((SECONDS - t0))
+check "uncollected review: the step does not wait for it" '[ "$dt" -lt 15 ]'
+sleep 1
+check "uncollected review: its child process is gone" '! pgrep -f "sleep 23" >/dev/null'
+setup enforce
+FC="$(bundle '{"verify": {"command": "false", "max_fix_attempts": 1}}')"
+run_verify
+check "red build, review without remarks: the fixed tree is reviewed again (2 reviews, 1 fix)" '[ "$(grep -c "^review" "$w/agent-calls")" = 2 ] && [ "$(grep -c "^fix" "$w/agent-calls")" = 1 ]'
+check "red build, review without remarks: the fix prompt has no review section" '! grep -q "The review:" "$w/last-prompt-fix"'
 
 if [ "$fails" -gt 0 ]; then echo "$fails test(s) failed"; echo "--- last step log:"; tail -n 30 "$w/step.log"; exit 1; fi
 echo "all tests passed"
