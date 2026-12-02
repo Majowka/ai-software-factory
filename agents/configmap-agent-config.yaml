@@ -1283,12 +1283,33 @@ data:
     # No `core` in the image (pin of the manifests ahead of the image tag): a warning, the run goes on without skills
     if [ -z "$names" ]; then echo "agent-home: no skills of pack core in $root: the run has no skills" >&2
     else echo "Skills installed (packs=core):$names"; fi
-    # Observe (S1): what the selection for this repository would install; the packs themselves are installed from S3
-    if [ -n "${FACTORY_CONFIG:-}" ] && [ -n "${REPO_FULL_NAME:-}" ] && [ -f /opt/factory/factory_config.py ]; then
-      sel="$(python3 /opt/factory/factory_config.py skills --repo "$REPO_FULL_NAME" --dir "${FACTORY_CONFIG_DIR:-/workspace/factory}" \
+    # Skills packs of the repository (S3): the selection (core + the packs of the operator and of factory.yaml) comes from the
+    # loader's bundle; FACTORY_SKILLS_MODE=observe only logs it, enforce installs the packs besides core
+    if [ -n "${FACTORY_CONFIG:-}" ] && [ -n "${REPO_FULL_NAME:-}" ] && [ -f "${FACTORY_CONFIG_PY:-/opt/factory/factory_config.py}" ]; then
+      sel="$(python3 "${FACTORY_CONFIG_PY:-/opt/factory/factory_config.py}" skills --repo "$REPO_FULL_NAME" --dir "${FACTORY_CONFIG_DIR:-/workspace/factory}" \
         --expect "$FACTORY_CONFIG" --operator /config/factory-config.env --operator /config/review.env --operator /config/routing.env \
-        --operator /config/skills.env 2>/dev/null)" || sel="unavailable"
-      echo "Skills selection (observe, not installed yet): ${sel:-unavailable}"
+        --operator /config/skills.env 2>/dev/null)" || sel=""
+      mode="$(sed -n 's/^mode=\([a-z]*\) .*/\1/p' <<<"$sel")"
+      packs="$(sed -n 's/^mode=[a-z]* packs=//p' <<<"$sel")"
+      grep -q '^stacks=incomplete' <<<"$sel" && echo "agent-home: the tree of the repository was incomplete or unreadable, language detection may have missed packs" >&2
+      if [ "$mode" = enforce ]; then
+        extra=""
+        for pack in $packs; do
+          [ "$pack" = core ] && continue
+          if [ ! -d "$root/$pack" ]; then echo "agent-home: pack $pack is not in the image, skipped" >&2; continue; fi
+          for d in "$root/$pack"/*/; do
+            [ -f "${d}SKILL.md" ] || continue
+            n="$(basename "$d")"
+            # a skill with the name of an installed one (core first) is not merged into its directory
+            case " $names$extra " in *" $n "*) echo "agent-home: skill $n of pack $pack has the name of an installed skill, skipped" >&2; continue ;; esac
+            cp -R "${d%/}" "$HOME/.claude/skills/" && cp -R "${d%/}" "$HOME/.config/opencode/skills/"
+            extra="$extra $n"
+          done
+        done
+        echo "Skills installed (packs=${packs:-core}, enforce):$names$extra"
+      else
+        if [ -n "$packs" ]; then echo "Skills selection (observe, not installed yet): packs=$packs"; else echo "Skills selection (observe, not installed yet): unavailable"; fi
+      fi
     fi
   # OpenCode permissions for every agent task: no commit, no push, no gh, no web. The model comes from routing.env.
   # skills.paths: an isolated run (OPENCODE_DISABLE_EXTERNAL_SKILLS=true) does not scan .claude/skills and .agents/skills, of
@@ -2501,8 +2522,11 @@ data:
   # the implementation and waits for `@ai go` (result awaiting_go). observe only logs "would hold". PLAN_GATE_REPOS: repositories (or *) it
   # runs for, the format of FACTORY_AUTO_RUN_REPOS (empty = none). Read by the plan step and by reconcile; the mode of a run is fixed in its plan step.
   # Skills packs (agents/skills/packs): the operator's side. `python`, `gitops` and `go` may be chosen; core is always installed.
-  # Until the enforce step (S3) the selection is only logged (agent-home.sh); every run installs core only.
+  # FACTORY_SKILLS_MODE: observe only logs the selection (agent-home.sh), enforce installs the packs of the repository besides core.
   skills.env: |
+    FACTORY_SKILLS_MODE=enforce
+    # on: besides the packs above, the packs of the languages found in the repository's tree (go.mod -> go, pyproject.toml and the like -> python), only from the allowlist
+    FACTORY_SKILLS_AUTODETECT=on
     FACTORY_ALLOWED_SKILL_PACKS="python gitops go"
     FACTORY_SKILL_PACKS_DEFAULT=""
     FACTORY_SKILL_PACKS="Majowka/mesh-manager:python,go Majowka/gitops:gitops Majowka/ai-software-factory:python"
