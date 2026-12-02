@@ -1813,7 +1813,7 @@ data:
       local list; list="$(mktemp)" || return 0
       {
         git diff HEAD -U0 --no-color --no-ext-diff -- . ':(exclude)**/target/**' 2>/dev/null | awk '
-          /^\+\+\+ / { f = ($2 == "/dev/null") ? "" : substr($2, 3); next }
+          /^\+\+\+ / { f = substr($0, 5); sub(/\t.*$/, "", f); f = (f == "/dev/null") ? "" : substr(f, 3); next }
           /^@@ / { if (match($0, /\+[0-9]+/)) n = substr($0, RSTART + 1, RLENGTH - 1) + 0; next }
           /^\+/ { if (f != "") printf "%s\t%d\t%s\n", f, n, substr($0, 2); n++ }'
         git ls-files -o --exclude-standard -- . ':(exclude)**/target/**' 2>/dev/null | while IFS= read -r f; do

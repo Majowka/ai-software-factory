@@ -26,6 +26,8 @@ printf 'def test_a():\n    raise NotImplementedError\n' > tests/test_a.py
 printf '// TODO: implement docs\n' > docs/example.ts
 printf 'TODO: implement this in a text file\n' > pkg/notes.md
 printf 'jest.fn()\n' > pkg/new.test.ts
+printf 'package pkg\n' > "pkg/a b.go"; git add "pkg/a b.go"; git commit -qm space
+printf 'package pkg\nfunc S() { panic("not implemented") }\n' > "pkg/a b.go"
 
 out="$w/out.md"
 STUB_SCAN= bash -c "source '$w/stub-scan.sh'; stub_scan '$out'"; rc=$?
@@ -41,6 +43,7 @@ check "TS TODO implement reported" "grep -q 'pkg/new.ts:2.*TODO implement' '$out
 check "jest.fn in production code reported" "grep -q 'pkg/new.ts:3.*mock' '$out'"
 check "mock import reported" "grep -q 'pkg/mock_user.py:1' '$out'"
 check "test files, tests dir, docs and markdown ignored" "! grep -qE 'x_test.go|test_a.py|docs/|notes.md|new.test.ts' '$out'"
+check "a path with a space is scanned" "grep -q 'pkg/a b.go:2.*not implemented' '$out'"
 check "clean line not reported" "! grep -q 'pkg/new.ts:4' '$out'"
 
 git add -A && git commit -qm all
