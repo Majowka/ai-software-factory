@@ -625,6 +625,15 @@ spec:
           rm -f .agent-review-reply.md
           rm -f .agent-summary.md .agent-pr.txt
           take_regression_file
+          # The fix also answered review remarks: the same scope as a review-only fix (edits elsewhere are put back and listed)
+          if [ -n "$review_note" ] && [ -n "${last_review_tree:-}" ]; then
+            reverted="$(scope_guard "$last_review_tree")"
+            if [ -n "$reverted" ]; then
+              echo "Fix touched files outside the scope of the change; reverted: $(echo "$reverted" | tr '\n' ' ')"
+              scope_note="${scope_note:+$scope_note$'\n'}:information_source: The fix also changed files outside the scope of the change; those edits were reverted, so a remark that needs them is still open: $(echo "$reverted" | sed 's/.*/`&`/' | paste -sd, -)"
+            fi
+            take_regression_file
+          fi
         done
 
         if [ "$oom_final" = true ]; then
