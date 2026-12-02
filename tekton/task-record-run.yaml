@@ -26,7 +26,7 @@ spec:
       optional: true
   results:
     - name: summary
-      description: 'JSON: {agents: [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], tokens?: {i, o, r, cr, cw, t, usd}, pr_url?, pushed?, skipped?, questions?, verify_failed?, gate?, oom? (out/oom of verify), plan_json? (ok|invalid|absent: plan.json of the plan step), size? (S|M|L), confidence? (high|low), approach? (one sentence, <=200 chars, untrusted text), plan_sha? (16 hex of plan.md), plan_engine?, plan_comment_id? (id of the posted plan comment), awaiting_go? (the plan gate held the run: the plan waits for @ai go), plan_gate? ({mode: off|observe|enforce, size: s|m|l|null, hold: bool}), needs_human? (why a person must act: CI, bloker recenzji, konflikt, budżet), factory_config? (<status>@<commit> of .factory/factory.yaml), tsize? (s|m|l of the task), tsize_src? (human|plan|triage), diff_gate? ({mode: off|observe|enforce, reasons: [factory|protected|classB|count], files: N} of the diff gate in publish), truncated?}'
+      description: 'JSON: {agents: [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], tokens?: {i, o, r, cr, cw, t, usd}, pr_url?, pushed?, skipped?, questions?, verify_failed?, gate?, gates? ([[name, p|f|w|i, seconds]] of the last verify attempt), oom? (out/oom of verify), plan_json? (ok|invalid|absent: plan.json of the plan step), size? (S|M|L), confidence? (high|low), approach? (one sentence, <=200 chars, untrusted text), plan_sha? (16 hex of plan.md), plan_engine?, plan_comment_id? (id of the posted plan comment), awaiting_go? (the plan gate held the run: the plan waits for @ai go), plan_gate? ({mode: off|observe|enforce, size: s|m|l|null, hold: bool}), needs_human? (why a person must act: CI, bloker recenzji, konflikt, budżet), factory_config? (<status>@<commit> of .factory/factory.yaml), tsize? (s|m|l of the task), tsize_src? (human|plan|triage), diff_gate? ({mode: off|observe|enforce, reasons: [factory|protected|classB|count], files: N} of the diff gate in publish), truncated?}'
   volumes:
     - name: config
       configMap:
@@ -54,6 +54,14 @@ spec:
         if [ -s "$out/ci-gates.md" ]; then
           gate="$(awk -F'|' '/:x:/ { g = $2; gsub(/^ +| +$/, "", g); print g; exit }' "$out/ci-gates.md" | grep -E '^[a-z0-9][a-z0-9._-]{0,39}$' || true)"
         fi
+        # Time of every CI gate of the last verify attempt (ci-gates.md: `| name | result emoji | <n>s | note |`, the note column is optional): [[name, p|f|w|i, seconds]]
+        # for the run log, so that "where did the build time go" is answered per gate (skipped gates are left out)
+        gates=$(awk -F'|' 'NR > 2 && NF >= 4 {
+            n = $2; r = $3; t = $4; gsub(/^ +| +$/, "", n); gsub(/^ +| +$/, "", t)
+            sub(/s$/, "", t)
+            st = (r ~ /:white_check_mark:/) ? "p" : (r ~ /:x:/) ? "f" : (r ~ /:warning:/) ? "w" : (r ~ /:construction:/) ? "i" : ""
+            if (st != "" && n ~ /^[a-z0-9][a-z0-9._-]{0,39}$/ && t ~ /^[0-9]+$/) printf "%s%s\t%s\t%s", (c++ ? "\n" : ""), n, st, t
+          }' "$out/ci-gates.md" 2>/dev/null | head -n 12 | jq -Rsc '[split("\n")[] | select(length > 0) | split("\t") | [.[0], .[1], (.[2] | tonumber)]]' 2>/dev/null || echo '[]')
         # out/oom (verify: a child process of the build was OOM-killed again after the fix with the OOM hint): the class oom
         # in the run log; its first line is the gate that was running when ci-gates.md has no red one
         oom=""; if [ -f "$out/oom" ]; then oom=1; fi
@@ -106,7 +114,7 @@ spec:
           --arg pr_url "$(first "$out/pr-url.txt")" --arg pushed "$(first "$out/pushed" | cut -c1-12)" \
           --arg skipped "$([ -f /workspace/skip ] && echo 1)" --arg verify_failed "$([ -f "$out/verify-failed" ] && echo 1)" \
           --arg questions "$([ -s "$out/questions.md" ] && echo 1)" --arg needs_human "$(first "$out/needs-human" | cut -c1-60)" \
-          --arg gate "$gate" --arg oom "$oom" --arg plan_json "$plan_json" --argjson plan_meta "$plan_meta" \
+          --argjson gates "${gates:-[]}" --arg gate "$gate" --arg oom "$oom" --arg plan_json "$plan_json" --argjson plan_meta "$plan_meta" \
           --arg plan_sha "$plan_sha" --arg plan_engine "$plan_engine" --arg plan_comment_id "$plan_comment_id" --arg awaiting_go "$awaiting_go" --argjson pg "${pg:-null}" \
           --arg size "$(printf '%s' "$size_line" | cut -d' ' -f1 | grep -E '^[sml]$' || true)" \
           --arg size_src "$(printf '%s' "$size_line" | cut -d' ' -f2 | grep -E '^(human|plan|triage)$' || true)" \
@@ -119,6 +127,7 @@ spec:
            + (if $questions != "" then {questions: true} else {} end)
            + (if $verify_failed != "" then {verify_failed: true} else {} end)
            + (if $gate != "" then {gate: $gate} else {} end)
+           + (if ($gates | length) > 0 then {gates: $gates} else {} end)
            + (if $oom != "" then {oom: true} else {} end)
            + {plan_json: $plan_json}
            + ($plan_meta | with_entries(select(.value != null and .value != "")))

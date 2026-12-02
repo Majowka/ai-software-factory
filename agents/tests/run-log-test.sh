@@ -153,3 +153,17 @@ grep -qx "@$w/fixed.json" "$w/curl-args" || fail "body"
 grep -q '^Authorization: AWS4-HMAC-SHA256 Credential=AKID/20[0-9]*/auto/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=' \
   "$w/curl-args" || fail "auth header"
 echo "run-log test passed"
+
+# gates (time per CI gate of the last verify attempt): well-formed rows pass, the rest is dropped
+gs() { jq -n --arg s "$(jq -c --argjson g "$1" '. + {gates: $g}' <<<"$summary")" '{items: [{metadata: {name: "t2", labels: {"tekton.dev/pipelineTask": "record-run"}},
+    status: {conditions: [{status: "True", reason: "Succeeded"}], results: [{name: "summary", type: "string", value: $s}]}}]}' > "$w/gs.json"; run_log_entry "$w/run.json" "$w/gs.json" | jq -c '.gates'; }
+[ "$(gs '[["guards","p",41],["go","f",120],["BAD NAME","p",1],["x","z",1],["y","p","1"]]')" = '[["guards","p",41],["go","f",120]]' ] || fail "gates: $(gs '[["guards","p",41],["go","f",120],["BAD NAME","p",1],["x","z",1],["y","p","1"]]')"
+[ "$(gs '[]')" = 'null' ] || fail "gates: an empty list stays out of the entry"
+echo "run-log gates OK"
+
+# record-run: gates from ci-gates.md (4 columns of the mesh-manager script, 3 columns of .factory/verify.sh)
+gates_of() { local out="$w"; printf '%s' "$1" > "$w/ci-gates.md"
+  eval "$(sed -n '/^        gates=\$(awk/,/echo .\[\].)$/p' "$repo_root/tekton/task-record-run.yaml" | sed 's/^        //')"; printf '%s' "$gates"; }
+[ "$(gates_of $'| Gate | Result | Time | Note |\n|---|---|---|---|\n| guards | :white_check_mark: pass | 41s |  |\n| go | :x: fail | 120s | boom |\n| b | :heavy_minus_sign: skipped | 0s | n |\n| c | :construction: infrastructure, not run | 5s | x |\n| d | :warning: repo problem | 7s | w |\n')" = '[["guards","p",41],["go","f",120],["c","i",5],["d","w",7]]' ] || fail "gates_of 4 columns"
+[ "$(gates_of $'| Gate | Result | Time |\n|---|---|---|\n| a | :white_check_mark: | 3s |\n| b | :x: (exit 2) | 4s |\n')" = '[["a","p",3],["b","f",4]]' ] || fail "gates_of 3 columns"
+echo "record-run gates OK"
