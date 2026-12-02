@@ -361,7 +361,7 @@ spec:
               done < /tmp/plan.txt
               # Runs of pull requests (fix, ci-fix, review: work already claimed) take the free slots before new claims,
               # each group oldest first
-              # and the automatic review runs (field 3 "A:<pr>") come last
+              # and the automatic review runs (field 3 "A:<pr>") come last, except one that waited REVIEW_AGED_SECONDS (a trailing field " aged"; keep it the last field of the plan line), which comes first
               if [ "$rvmode" = enforce ]; then
                 sed -n 's/^start //p' /tmp/plan.txt > /tmp/startall.txt
                 { grep ' aged$' /tmp/startall.txt; grep -v ' aged$' /tmp/startall.txt | grep '^pr-' | grep -v ' A:'; grep -v ' aged$' /tmp/startall.txt | grep -v '^pr-' | grep -v ' A:'; grep -v ' aged$' /tmp/startall.txt | grep ' A:'; } > /tmp/waiting.txt
