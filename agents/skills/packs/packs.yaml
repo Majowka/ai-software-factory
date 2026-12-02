@@ -3,7 +3,7 @@
 # skills.packs) or the operator (skills.env) may choose.
 version: 1
 packs:
-  core: [diagnose-bug, verify-before-done, review-triage, work-with-factory-ci]
+  core: [diagnose-bug, verify-before-done, review-triage, work-with-factory-ci, navigate-code]
   python: [python-pytest, python-style]
   gitops: [kustomize-gitops, k8s-manifests]
 selectable: [python, gitops]
