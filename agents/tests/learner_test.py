@@ -293,6 +293,12 @@ class Daily(unittest.TestCase):
         self.assertEqual((r["n"], r["over_n"]), (3, 1))
         self.assertIn("(1 ponad 15 min)", L.render_daily(L.daily_stats(es, self.NOW), TODAY))
 
+    def test_a_truncated_load_does_not_flag_a_regression(self):
+        es = [self.run_at(2 + i, 1200) for i in range(4)] + [self.run_at(30 + i, 600) for i in range(4)]
+        d = L.daily_stats(es, self.NOW, incomplete=True)
+        self.assertFalse(d["rows"][0]["regress"])
+        self.assertIn("niepełne", L.render_daily(d, TODAY))
+
     def test_old_entries_and_bad_timestamps_are_ignored(self):
         es = [self.run_at(100, 900), e(finished="garbage", duration_s=5), e(duration_s=5)]
         d = L.daily_stats(es, self.NOW)

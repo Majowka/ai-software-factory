@@ -99,13 +99,15 @@ class RunLog:
         return json.loads(s3_get(self.url, self.key_id, self.secret, self.region, "/" + key))
 
 
-def load_entries(log, days, today, max_objects=5000):
+def load_entries(log, days, today, max_objects=5000, capped=None):
     entries = []
     for i in range(days):
         d = today - dt.timedelta(days=i)
         for key in log.list_keys(f"runs/{d:%Y}/{d:%m}/{d:%d}/"):
             if len(entries) >= max_objects:
                 print(f"run log: the cap of {max_objects} entries is reached, older days are incomplete", file=sys.stderr)
+                if capped is not None:
+                    capped.append(True)
                 return entries
             try:
                 e = log.get_json(key)
@@ -344,7 +346,7 @@ def _p90(xs):
     return round(sorted(xs)[min(len(xs) - 1, int(len(xs) * 0.9))]) if xs else None
 
 
-def daily_stats(entries, now, min_n=3):
+def daily_stats(entries, now, min_n=3, incomplete=False):
     """Last 24 h against the 24 h before, per pipeline: runs, median, p90, change of the median, regression flag, and the three biggest
     consumers of time in the last 24 h (Tekton tasks and agent tasks by share of run time). Numbers and allowlisted names only."""
     cur, prev = [], []
@@ -363,7 +365,7 @@ def daily_stats(entries, now, min_n=3):
         c = [e["duration_s"] for e in cur if (e.get("pipeline") or "?") == pipeline]
         p = [e["duration_s"] for e in prev if (e.get("pipeline") or "?") == pipeline]
         mc, mp = _med(c), _med(p)
-        regress = bool(len(c) >= min_n and len(p) >= min_n and mc - mp >= REGRESS_MIN_S and mc * 100 >= mp * (100 + REGRESS_PCT))
+        regress = bool(not incomplete and len(c) >= min_n and len(p) >= min_n and mc - mp >= REGRESS_MIN_S and mc * 100 >= mp * (100 + REGRESS_PCT))
         rows.append({"pipeline": pipeline, "n": len(c), "median_s": mc, "p90_s": _p90(c), "prev_n": len(p), "prev_median_s": mp,
                      "regress": regress, "over_target": mc > TARGET_S, "over_n": sum(1 for x in c if x > TARGET_S)})
     top = []
@@ -371,7 +373,7 @@ def daily_stats(entries, now, min_n=3):
         for kind, items in (("tekton", t["tasks"]), ("agent", t["agent_tasks"])):
             top += [{"pipeline": t["pipeline"], "kind": kind, "name": x["name"], "share": x["share"], "median_s": x["median_s"]} for x in items]
     top.sort(key=lambda x: -x["share"])
-    return {"rows": rows, "top": top[:3], "runs": len(cur), "prev_runs": len(prev)}
+    return {"rows": rows, "top": top[:3], "runs": len(cur), "prev_runs": len(prev), "incomplete": incomplete}
 
 
 def render_daily(d, today, min_n=3):
@@ -386,6 +388,8 @@ def render_daily(d, today, min_n=3):
     if d["top"]:
         out += ["", "Trzy największe pochłaniacze czasu:", ""]
         out += [f"- {safe(x['pipeline'])} / {x['kind']} `{safe(x['name'])}`: {x['share']}% czasu runów, mediana {x['median_s']}s" for x in d["top"]]
+    if d.get("incomplete"):
+        out += ["", "Uwaga: dziennik przekroczył limit wpisów przy wczytywaniu, porównanie z poprzednią dobą jest niepełne i regres nie był oceniany."]
     out += ["", "Raport nie zawiera tekstu z runów. Szczegóły i trend: dashboard w Grafanie oraz raport tygodniowy."]
     return "\n".join(out).replace("<!--", "").replace("@", "")
 
@@ -420,9 +424,10 @@ def main(env=os.environ, now=None):
     except Exception as ex:  # fail-open for reading: without the registry the report may count its own issues once
         print(f"registry unreadable: {ex}", file=sys.stderr)
     daily = env.get("MODE", "weekly") == "daily"
-    entries = load_entries(log, 3 if daily else days, today, max_objects=20000 if daily else 5000)
+    capped = []
+    entries = load_entries(log, 3 if daily else days, today, max_objects=20000 if daily else 5000, capped=capped)
     if daily:  # last 24 h against the 24 h before, without the learner's own artifacts
-        d = daily_stats([e for e in entries if not excluded(e, registry)], (now or dt.datetime.now(dt.timezone.utc)), min_tasks)
+        d = daily_stats([e for e in entries if not excluded(e, registry)], (now or dt.datetime.now(dt.timezone.utc)), min_tasks, incomplete=bool(capped))
         report = render_daily(d, today, min_tasks)
         if d["runs"] == 0:
             print(report); print("no runs in the last 24 h: no issue", file=sys.stderr)
