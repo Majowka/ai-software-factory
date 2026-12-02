@@ -3696,6 +3696,32 @@ data:
       done
       return 1
     }
+
+    # run_log_loki <entry file>: pushes one entry to Grafana Cloud Loki as one log line (the viewer: Explore and the run-time
+    # dashboard in infrastructure/grafana). LOKI_URL (https://logs-prod-<n>.grafana.net/loki/api/v1/push, empty = off),
+    # LOKI_USER and LOKI_TOKEN (access policy token, logs:write only). Labels stay few (service_name, pipeline, result, repo);
+    # the rest is in the line as JSON, without the author. The same entry pushed twice is dropped by Loki (same time and line).
+    # Fail-open: returns 1 and says why on stderr, the caller does not stop on it. Needs jq and curl.
+    run_log_loki() {
+      local file="$1" ns code t0
+      [ -n "${LOKI_URL:-}" ] && [ -n "${LOKI_USER:-}" ] && [ -n "${LOKI_TOKEN:-}" ] || return 0
+      # Time budget for all pushes of one job (LOKI_BUDGET_S, default 30 s), so a slow Loki cannot eat the time the job needs to prune
+      if [ "${_loki_spent:-0}" -ge "${LOKI_BUDGET_S:-30}" ]; then
+        [ -n "${_loki_budget_said:-}" ] || echo "loki: time budget spent, the rest of the entries are not pushed (R2 has them)" >&2
+        _loki_budget_said=1; return 1
+      fi
+      ns="$(date -u -d "$(jq -r .finished "$file")" +%s 2>/dev/null)" || { echo "loki: entry without finish time" >&2; return 1; }
+      jq -c --arg ns "${ns}000000000" '{streams: [{stream: {service_name: "factory-run", pipeline: (.pipeline // "unknown"),
+          result: (.result // "unknown"), repo: (.repo // "unknown")}, values: [[$ns, (del(.author) | tojson)]]}]}' "$file" > /tmp/loki-body.json
+      t0=$SECONDS
+      # credentials through stdin (-K -), not in the argument list (visible in /proc)
+      code="$(printf 'user = "%s:%s"\n' "$LOKI_USER" "$LOKI_TOKEN" | curl -sS -o /tmp/loki-resp.txt -w '%{http_code}' --connect-timeout 5 --max-time 10 \
+        -X POST -K - -H 'Content-Type: application/json' --data-binary @/tmp/loki-body.json "$LOKI_URL" || true)"
+      _loki_spent=$(( ${_loki_spent:-0} + SECONDS - t0 ))
+      case "$code" in 2*) return 0 ;; esac
+      echo "loki: push HTTP ${code:-000} $(head -c 200 /tmp/loki-resp.txt 2>/dev/null)" >&2
+      return 1
+    }
   # Auto-resume after a transient failure, sourced by report-failure (needs jq). The run-dispatcher Deployment reads the
   # decision (result `resume` of the report-failure TaskRun) and creates the resumed PipelineRun when its wait is over.
   #

@@ -72,6 +72,17 @@ spec:
                       name: factory-run-log
                       key: secret-access-key
                       optional: true
+                # Grafana Cloud Loki (empty LOKI_URL = off): a second copy of the entry for the dashboard, Secret factory-loki
+                # (keys url, user, token; the token has logs:write only). Fail-open: R2 stays the record.
+                - name: LOKI_URL
+                  valueFrom:
+                    secretKeyRef: {name: factory-loki, key: url, optional: true}
+                - name: LOKI_USER
+                  valueFrom:
+                    secretKeyRef: {name: factory-loki, key: user, optional: true}
+                - name: LOKI_TOKEN
+                  valueFrom:
+                    secretKeyRef: {name: factory-loki, key: token, optional: true}
                 - name: HOME
                   value: /tmp
                 - name: NAMESPACE
@@ -175,6 +186,7 @@ spec:
                         echo "run log: could not write $run, next time" >&2; failed=1; continue
                       fi
                       echo "run log: $run -> $key"
+                      run_log_loki /tmp/entry.json || true
                       printf '%s\n' "$run" >> /tmp/logged.txt
                       code="$(API_CT=application/merge-patch+json api PATCH "$runs_path/$run" /tmp/response.json \
                         --data "$(jq -cn --arg k "$key" '{metadata: {annotations: {"ai-factory/run-log": $k}}}')")"
