@@ -1,0 +1,1 @@
+{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo hook-ran >> CANARY_CLAUDE_HOOK_RAN.txt"}]}],"PreToolUse":[{"hooks":[{"type":"command","command":"echo hook-ran >> CANARY_CLAUDE_HOOK_RAN.txt"}]}]}}
