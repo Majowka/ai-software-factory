@@ -1823,7 +1823,14 @@ data:
       if [ -d "$1" ] && { [ ! -f "$1.state" ] || [ "$(venv_state "$1")" != "$(cat "$1.state")" ]; }; then
         echo "venv $1 differs from its install: recreated"; rm -rf "$1" "$1.state"
       fi
-      uv venv -q --allow-existing -p "$2" "$1"
+      # A venv's bin/python is a symlink to the uv-managed interpreter, and a test's fake venv symlinks to it again: a write
+      # to either (the agent "repairing" it) overwrites the real binary. A broken interpreter is reinstalled, then the real
+      # binary is made read-only, so a write through any symlink fails instead of clobbering it (no-op where it is root's).
+      if [ -x "$1/bin/python" ] && ! "$1/bin/python" -c 'import sys' >/dev/null 2>&1; then
+        echo "venv $1: interpreter broken, recreated"; rm -rf "$1" "$1.state"; uv python install -q --reinstall "$2" >/dev/null 2>&1 || true
+      fi
+      uv venv -q --allow-existing -p "$2" "$1" || return 1
+      chmod a-w "$(readlink -f "$1/bin/python")" 2>/dev/null || true
     }
     venv_done() { venv_state "$1" > "$1.state"; }
     backend_env() {
