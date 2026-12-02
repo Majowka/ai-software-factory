@@ -17,7 +17,7 @@ operation, even when it ignores them (send 1 and 1).
 
 | You want | Call | Answer |
 |---|---|---|
-| The outline of a file (before you read any of it) | `documentSymbol`, the file, line 1, character 1 | every function, type and method with its start and end line; methods are qualified, e.g. `(*Client).PostHeartbeat` |
+| The outline of a file (before you read any of it) | `documentSymbol`, the file, line 1, character 1 | every function and method with its start and end line (the whole body); methods are qualified, e.g. `(*Client).PostHeartbeat`; a type gives only its name line |
 | Where is it defined | `goToDefinition` with the position of a use | file and line of the definition |
 | Who uses it, what breaks if I change it | `findReferences` with the position of the name | every use, in every file |
 | Who calls this function | `incomingCalls` (what it calls: `outgoingCalls`) | the calling functions |
