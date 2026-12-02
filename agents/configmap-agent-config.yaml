@@ -2198,6 +2198,8 @@ data:
   # (a difference = no approval). A repository without an entry needs at least one successful check (neutral/skipped/statuses are
   # no evidence of CI). GH_APP_TOKEN_STRICT_REPOS: for these repositories gh-app-token.sh mints a token narrowed to the repository
   # of the run (REPO_FULL_NAME) and fails instead of falling back to the full token.
+  # REVIEW_DEFAULT_ALLOW_REPOS: repositories (subset of REVIEW_ADVICE_REPOS) with no allowlist: every change without a protected path
+  # is class A; only exclusions (.github/factory-exclude of the base branch, globs) make it class C. Empty = allowlist mode.
   # REVIEW_AUTO_REPOS: repositories where pr-review-agent reviews every pull request of a person by itself (trigger pr-auto-review:
   # opened, ready_for_review, synchronize; the webhook relay forwards them only for its own REVIEW_AUTO_REPOS). Empty by default:
   # nothing starts. The run is in mode observe: it only logs its verdict and writes nothing to the pull request.
@@ -2209,6 +2211,7 @@ data:
     REVIEW_APPROVE_REPOS="Majowka/infrastructure Majowka/mesh-manager"
     REVIEW_ADVICE_REPOS="Majowka/infrastructure Majowka/gitops Majowka/ai-software-factory Majowka/mesh-manager"
     REVIEW_AUTOMERGE_REPOS="Majowka/gitops Majowka/ai-software-factory"
+    REVIEW_DEFAULT_ALLOW_REPOS="Majowka/infrastructure"
     AUTO_MERGE_REPOS="Majowka/gitops Majowka/ai-software-factory"
     REVIEW_REQUIRED_CHECKS="Majowka/gitops:kustomize Majowka/ai-software-factory:tests Majowka/mesh-manager:CI%20/%20Detect%20Contract Majowka/mesh-manager:CI%20/%20Frontend Majowka/mesh-manager:CI%20/%20Backend Majowka/mesh-manager:CI%20/%20Smoke Majowka/mesh-manager:CI%20/%20Artifacts Majowka/mesh-manager:CI%20/%20Release Majowka/mesh-manager:📊%20Quality%20Gates"
     GH_APP_TOKEN_STRICT_REPOS="Majowka/gitops Majowka/ai-software-factory Majowka/mesh-manager"
@@ -2274,12 +2277,12 @@ data:
     set -euo pipefail
     w="${REVIEW_WORKDIR:-/workspace}"
     cfg="${REVIEW_CONFIG:-/config/review.env}"
-    REVIEW_AUTO_PUBLISH=0; REVIEW_APPROVE_REPOS=""; REVIEW_ADVICE_REPOS=""; REVIEW_AUTOMERGE_REPOS=""; AUTO_MERGE_REPOS=""; REVIEW_REQUIRED_CHECKS=""; AUTO_REVIEW_BLOCKING="blocker"; AUTO_REVIEW_FIX_ROUNDS=1
+    REVIEW_AUTO_PUBLISH=0; REVIEW_APPROVE_REPOS=""; REVIEW_ADVICE_REPOS=""; REVIEW_AUTOMERGE_REPOS=""; AUTO_MERGE_REPOS=""; REVIEW_REQUIRED_CHECKS=""; REVIEW_DEFAULT_ALLOW_REPOS=""; AUTO_REVIEW_BLOCKING="blocker"; AUTO_REVIEW_FIX_ROUNDS=1
     APPROVE_GATE="${APPROVE_GATE:-/opt/factory/approve_gate.py}"
     # shellcheck disable=SC1090
     [ -f "$cfg" ] && . "$cfg"
     # approve_gate.py reads it from the environment (a plain shell variable of review.env does not reach it)
-    export REVIEW_REQUIRED_CHECKS
+    export REVIEW_REQUIRED_CHECKS REVIEW_DEFAULT_ALLOW_REPOS
     # .factory/factory.yaml (review section, factory-overlay.sh): only stricter in mode enforce, logged in observe
     FACTORY_REVIEW_HOLD=""
     if [ -f "${AGENT_CONFIG_DIR:-/config}/factory-overlay.sh" ]; then

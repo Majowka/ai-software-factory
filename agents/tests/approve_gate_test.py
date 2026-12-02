@@ -495,6 +495,20 @@ class GateReasons(unittest.TestCase):
         self.assertEqual(g.decide_class([], self.PATTERNS, False), "C")
         self.assertEqual(g.decide_class(["docs/archive/a.md"], []), "C")  # no allowlist: not class A
 
+    def test_default_allow_mode(self):
+        d = lambda names, ex=(): g.decide_class(names, [], True, True, ex)
+        self.assertEqual(d(["src/a.py", "docs/x.md"]), "A")
+        self.assertEqual(d(["src/a.py", "scripts/x.sh"]), "B")  # protected paths stay class B
+        self.assertEqual(d(["src/a.py", "secret/x.txt"], ["secret/**"]), "C")  # exclusion
+        self.assertEqual(g.decide_class([], [], False, True, []), "C")
+        self.assertEqual(g.parse_excludes("# c\n\nsecret/**\n/abs\n../x\n*.key\n"), ["secret/**", "*.key"])
+        os.environ["REVIEW_DEFAULT_ALLOW_REPOS"] = "O/Infra other/x"
+        try:
+            self.assertTrue(g.default_allow("o/infra")); self.assertFalse(g.default_allow("o/in"))
+        finally:
+            del os.environ["REVIEW_DEFAULT_ALLOW_REPOS"]
+        self.assertFalse(g.default_allow("o/infra"))
+
     def test_classify_matches_decide_class(self):
         Fake.allowlist, Fake.fail_allow, Fake.fail_files = "docs/archive/**\n", False, False
         for files, want in [([f("scripts/x.sh")], "B"), ([f("docs/archive/a.md")], "A"), ([f("src/a.py")], "C"),

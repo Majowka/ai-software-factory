@@ -11,6 +11,9 @@ Class of a pull request (stronger wins, B > C > A):
      an approval is possible when all the deterministic checks below pass
   B  a changed file is on the fixed list of protected paths (below): a recommendation for a person, never an approval
   C  anything else: an ordinary review, no approval
+Default-allow repositories (env REVIEW_DEFAULT_ALLOW_REPOS, set by the operator in review.env): no allowlist is needed. Every
+change without a protected path is class A, except a path matched by a line of .github/factory-exclude (base tip; globs as in
+the allowlist), which makes the change class C. Protected paths stay class B. Unreadable exclusions fail closed (class B).
 Deterministic approve checks (approve_ok): class A, file list from the API complete (fail-closed on an error or 3000 files),
 no symlink / submodule / mode change / binary in `git diff --raw`, at most 300 changed lines and 10 files, the agent declared
 (`checked` in review.json) every changed file, no secret pattern in the added lines.
@@ -281,11 +284,38 @@ def secret_hits(diff_text):
     return hits
 
 
-def decide_class(names, patterns, has_files=True):
+def default_allow(repo):
+    return bool(repo) and f" {repo.lower()} " in f" {' '.join(os.environ.get('REVIEW_DEFAULT_ALLOW_REPOS', '').lower().split())} "
+
+
+def parse_excludes(text):
+    """Exclusion globs of a default-allow repository: any non-comment line (a root wildcard is fine here, an exclusion only narrows)."""
+    out = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line and not line.startswith("#") and not line.startswith("/") and ".." not in line.split("/") and "\\" not in line:
+            out.append(line)
+    return out
+
+
+def fetch_excludes(repo, base_sha):
+    p = gh("api", "-H", "Accept: application/vnd.github.raw", f"repos/{repo}/contents/.github/factory-exclude?ref={base_sha}", check=False)
+    if p.returncode != 0:
+        if "404" in p.stderr or "Not Found" in p.stderr:
+            return ""
+        raise RuntimeError("exclusions unreadable: " + p.stderr.strip()[:120])
+    return p.stdout
+
+
+def decide_class(names, patterns, has_files=True, default_allow_mode=False, excludes=()):
     """Class of a change from its paths and the validated allowlist patterns: B when any path is protected, A when every
     path is on the allowlist, else C. One definition for classify and for the diff gate (factory_gate_reasons)."""
     if any(b_reason(n) for n in names):
         return "B"
+    if default_allow_mode:
+        if has_files and not any(on_allowlist(n, list(excludes)) for n in names):
+            return "A"
+        return "C"
     if patterns and has_files and all(on_allowlist(n, patterns) for n in names):
         return "A"
     return "C"
@@ -331,9 +361,12 @@ def classify(a):
             if why:
                 b.append({"path": n, "controls": why})
         res["b_files"] = b
-        patterns, errors = parse_allowlist(fetch_allowlist(a.repo, allowlist_ref(a.repo, a.pr)))
+        ref = allowlist_ref(a.repo, a.pr)
+        patterns, errors = parse_allowlist(fetch_allowlist(a.repo, ref))
         res["allowlist_errors"] = errors
-        res["class"] = decide_class(res["files"], patterns, bool(files))
+        da = default_allow(a.repo)
+        excl = parse_excludes(fetch_excludes(a.repo, ref)) if da else []
+        res["class"] = decide_class(res["files"], patterns, bool(files), da, excl)
     except Exception as e:  # fail-closed: no class A, no approval
         res["error"] = str(e)
         res["reasons"].append(f"the class could not be decided: {e}")
