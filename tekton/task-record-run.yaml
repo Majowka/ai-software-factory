@@ -54,11 +54,13 @@ spec:
         if [ -s "$out/ci-gates.md" ]; then
           gate="$(awk -F'|' '/:x:/ { g = $2; gsub(/^ +| +$/, "", g); print g; exit }' "$out/ci-gates.md" | grep -E '^[a-z0-9][a-z0-9._-]{0,39}$' || true)"
         fi
-        # Time of every CI gate of the last verify attempt (ci-gates.md: `| name | result | <n>s | note |`): [[name, p|f|w|i, seconds]]
+        # Time of every CI gate of the last verify attempt (ci-gates.md: `| name | result emoji | <n>s | note |`, the note column is optional): [[name, p|f|w|i, seconds]]
         # for the run log, so that "where did the build time go" is answered per gate (skipped gates are left out)
-        gates=$(awk -F'|' 'NR > 2 && NF >= 5 {
-            n = $2; r = $3; t = $4; gsub(/^ +| +$/, "", n); gsub(/^ +| +$/, "", t); sub(/s$/, "", t)
-            st = (r ~ /pass/) ? "p" : (r ~ /fail/) ? "f" : (r ~ /repo problem/) ? "w" : (r ~ /infrastructure/) ? "i" : ""
+        gates=$(awk -F'|' 'NR > 2 && NF >= 4 {
+            n = $2; r = $3; t = $4; gsub(/^ +| +$/, "", n); gsub(/^ +| +$/, "", t)
+            if (t !~ /^[0-9]+s$/ && NF >= 5) { r = $3; t = $4 }
+            sub(/s$/, "", t)
+            st = (r ~ /:white_check_mark:/) ? "p" : (r ~ /:x:/) ? "f" : (r ~ /:warning:/) ? "w" : (r ~ /:construction:/) ? "i" : ""
             if (st != "" && n ~ /^[a-z0-9][a-z0-9._-]{0,39}$/ && t ~ /^[0-9]+$/) printf "%s%s\t%s\t%s", (c++ ? "\n" : ""), n, st, t
           }' "$out/ci-gates.md" 2>/dev/null | head -n 12 | jq -Rsc '[split("\n")[] | select(length > 0) | split("\t") | [.[0], .[1], (.[2] | tonumber)]]' 2>/dev/null || echo '[]')
         # out/oom (verify: a child process of the build was OOM-killed again after the fix with the OOM hint): the class oom
