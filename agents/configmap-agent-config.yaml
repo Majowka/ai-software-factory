@@ -2185,11 +2185,44 @@ data:
     # ---- run
     echo "=== changed files: $(grep -c . <<<"$CHANGED") (base ${base_ref}) ==="
     if want base-sync '^backend/alembic/versions/'; then run_gate base-sync gate_base_sync backend/alembic/versions; CHANGED="$(changed)"; else skip_gate base-sync "no new migration"; fi
-    if want guards .; then run_gate guards gate_guards .; else skip_gate guards "not selected"; fi
-    if want go '^bridge-go/'; then run_gate go gate_go bridge-go; else skip_gate go "no change in bridge-go/"; fi
-    if want bridge '^bridge/'; then run_gate bridge gate_bridge bridge scripts; else skip_gate bridge "no change in bridge/"; fi
-    if want alembic '^backend/(alembic/|app/models/|app/core/database|requirements)'; then run_gate alembic gate_alembic backend; else skip_gate alembic "no migration or model change"; fi
-    if want backend '^backend/|^frontend/src/services/'; then run_gate backend gate_backend backend frontend/src/services scripts; else skip_gate backend "no change in backend/"; fi
+    # The gates run in two lanes next to each other (VERIFY_GATE_LANES=1: one after the other, as before). The pod has 2 CPUs and
+    # most of a gate is one process (pytest, golangci-lint), so two lanes take about half the time of one. The lanes are
+    # balanced by their usual time (go 1-3.5 min, bridge 3 min | guards 1.5, alembic, backend 5 min). A lane keeps its own records
+    # (the arrays of a background shell are lost), the summary below reads them back in the fixed order of the table.
+    lane_go_bridge() {
+      if want go '^bridge-go/'; then run_gate go gate_go bridge-go; else skip_gate go "no change in bridge-go/"; fi
+      if want bridge '^bridge/'; then run_gate bridge gate_bridge bridge scripts; else skip_gate bridge "no change in bridge/"; fi
+    }
+    lane_guards_backend() {
+      if want guards .; then run_gate guards gate_guards .; else skip_gate guards "not selected"; fi
+      if want alembic '^backend/(alembic/|app/models/|app/core/database|requirements)'; then run_gate alembic gate_alembic backend; else skip_gate alembic "no migration or model change"; fi
+      if want backend '^backend/|^frontend/src/services/'; then run_gate backend gate_backend backend frontend/src/services scripts; else skip_gate backend "no change in backend/"; fi
+    }
+    dump_records() { local i; for i in "${!G_NAME[@]}"; do printf '%s\t%s\t%s\t%s\n' "${G_NAME[$i]}" "${G_STATUS[$i]}" "${G_SECS[$i]}" "$(printf '%s' "${G_NOTE[$i]}" | tr '\t\n' '  ')"; done > "$1"; }
+    if [ "${VERIFY_GATE_LANES:-2}" -ge 2 ]; then
+      rm -f "${GATE_LOGS}"/lane-*.rec
+      ( lane_go_bridge; dump_records "${GATE_LOGS}/lane-1.rec" ) &
+      lane1=$!
+      ( lane_guards_backend; dump_records "${GATE_LOGS}/lane-2.rec" ) &
+      lane2=$!
+      wait "$lane1" "$lane2"
+      # Back into the arrays: base-sync (recorded before the lanes) stays, the lane records are added in the order of the table
+      declare -A rec_line=()
+      for f in "${GATE_LOGS}"/lane-1.rec "${GATE_LOGS}"/lane-2.rec; do
+        while IFS=$'\t' read -r n st sc nt; do rec_line[$n]="$st"$'\t'"$sc"$'\t'"$nt"; done < "$f" 2>/dev/null || true
+      done
+      for n in guards go bridge alembic backend; do
+        if [ -n "${rec_line[$n]:-}" ]; then
+          IFS=$'\t' read -r st sc nt <<< "${rec_line[$n]}"
+          record "$n" "$st" "$sc" "$nt"
+        else
+          # a lane that died before it recorded: the gate did not run, which must not look like a pass
+          record "$n" FAIL 0 "the gate lane ended without a result"
+        fi
+      done
+    else
+      lane_guards_backend; lane_go_bridge
+    fi
 
     # ---- summary (stdout and ci-gates.md)
     failed=0
