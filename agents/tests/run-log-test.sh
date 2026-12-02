@@ -167,3 +167,19 @@ gates_of() { local out="$w"; printf '%s' "$1" > "$w/ci-gates.md"
 [ "$(gates_of $'| Gate | Result | Time | Note |\n|---|---|---|---|\n| guards | :white_check_mark: pass | 41s |  |\n| go | :x: fail | 120s | boom |\n| b | :heavy_minus_sign: skipped | 0s | n |\n| c | :construction: infrastructure, not run | 5s | x |\n| d | :warning: repo problem | 7s | w |\n')" = '[["guards","p",41],["go","f",120],["c","i",5],["d","w",7]]' ] || fail "gates_of 4 columns"
 [ "$(gates_of $'| Gate | Result | Time |\n|---|---|---|\n| a | :white_check_mark: | 3s |\n| b | :x: (exit 2) | 4s |\n')" = '[["a","p",3],["b","f",4]]' ] || fail "gates_of 3 columns"
 echo "record-run gates OK"
+
+# Loki: one stream, labels few, line without the author, off without a URL
+mkdir -p "$w/lbin"; cat > "$w/lbin/curl" <<'FAKE'
+#!/usr/bin/env bash
+out=""; while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2 ;; -w) shift 2 ;; -u) echo "user $2" >> "$CURL_ARGS"; shift 2 ;; --data-binary) cp "${2#@}" "$CURL_ARGS.body"; shift 2 ;; -*) shift ;; *) echo "$1" >> "$CURL_ARGS"; shift ;; esac; done
+: > "$out"; printf 204
+FAKE
+chmod +x "$w/lbin/curl"
+echo "$e" > "$w/entry.json"
+PATH="$w/lbin:$PATH" CURL_ARGS="$w/lc" run_log_loki "$w/entry.json"; [ ! -e "$w/lc" ] || fail "loki: pushed without LOKI_URL"
+PATH="$w/lbin:$PATH" CURL_ARGS="$w/lc" LOKI_URL=https://logs.example/loki/api/v1/push LOKI_USER=1 LOKI_TOKEN=t run_log_loki "$w/entry.json" || fail "loki push"
+grep -qx 'user 1:t' "$w/lc" && grep -qx 'https://logs.example/loki/api/v1/push' "$w/lc" || fail "loki auth/url"
+[ "$(jq -c '.streams[0].stream' "$w/lc.body")" = '{"service_name":"factory-run","pipeline":"issue-agent","result":"succeeded","repo":"o/r"}' ] || fail "loki labels"
+[ "$(jq -r '.streams[0].values[0][0]' "$w/lc.body")" = 1795898110000000000 ] || fail "loki ts $(jq -r '.streams[0].values[0][0]' "$w/lc.body")"
+jq -r '.streams[0].values[0][1]' "$w/lc.body" | jq -e '(has("author") | not) and .uid == "u-1"' >/dev/null || fail "loki line"
+echo "run-log loki OK"

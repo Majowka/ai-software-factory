@@ -3696,6 +3696,24 @@ data:
       done
       return 1
     }
+
+    # run_log_loki <entry file>: pushes one entry to Grafana Cloud Loki as one log line (the viewer: Explore and the run-time
+    # dashboard in infrastructure/grafana). LOKI_URL (https://logs-prod-<n>.grafana.net/loki/api/v1/push, empty = off),
+    # LOKI_USER and LOKI_TOKEN (access policy token, logs:write only). Labels stay few (service_name, pipeline, result, repo);
+    # the rest is in the line as JSON, without the author. The same entry pushed twice is dropped by Loki (same time and line).
+    # Fail-open: returns 1 and says why on stderr, the caller does not stop on it. Needs jq and curl.
+    run_log_loki() {
+      local file="$1" ns code
+      [ -n "${LOKI_URL:-}" ] && [ -n "${LOKI_USER:-}" ] && [ -n "${LOKI_TOKEN:-}" ] || return 0
+      ns="$(date -u -d "$(jq -r .finished "$file")" +%s 2>/dev/null)" || { echo "loki: entry without finish time" >&2; return 1; }
+      jq -c --arg ns "${ns}000000000" '{streams: [{stream: {service_name: "factory-run", pipeline: (.pipeline // "unknown"),
+          result: (.result // "unknown"), repo: (.repo // "unknown")}, values: [[$ns, (del(.author) | tojson)]]}]}' "$file" > /tmp/loki-body.json
+      code="$(curl -sS -o /tmp/loki-resp.txt -w '%{http_code}' --max-time 20 -X POST -u "${LOKI_USER}:${LOKI_TOKEN}" \
+        -H 'Content-Type: application/json' --data-binary @/tmp/loki-body.json "$LOKI_URL" || true)"
+      case "$code" in 2*) return 0 ;; esac
+      echo "loki: push HTTP ${code:-000} $(head -c 200 /tmp/loki-resp.txt 2>/dev/null)" >&2
+      return 1
+    }
   # Auto-resume after a transient failure, sourced by report-failure (needs jq). The run-dispatcher Deployment reads the
   # decision (result `resume` of the report-failure TaskRun) and creates the resumed PipelineRun when its wait is over.
   #
