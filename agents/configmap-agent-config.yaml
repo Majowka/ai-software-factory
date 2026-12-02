@@ -1879,7 +1879,7 @@ data:
     - backend (Python 3.13): cd backend && env -u CI -u GITHUB_ACTIONS -u POSTGRES_AVAILABLE -u DATABASE_URL -u DATABASE_URL_SYNC \\
         TESTING=1 SKIP_ENV_VALIDATION=1 BCRYPT_ROUNDS=4 PYTEST_XDIST_AUTO_NUM_WORKERS=2 ${backend_venv}/bin/python -m pytest -p no:cacheprovider --timeout=120 <test file or dir>
       (SQLite, no Postgres or MQTT; tests/unit/bridge/ must run on its own, never together with other test directories)
-    - bridge (Python 3.11): PYTHONPATH=${bridge_pythonpath} ${bridge_venv}/bin/python -m pytest bridge/tests/unit/<file>   (flake8 and bandit are in that venv)
+    - bridge (Python 3.11): PYTHONPATH=${bridge_pythonpath}\${PYTHONPATH:+:\$PYTHONPATH} ${bridge_venv}/bin/python -m pytest bridge/tests/unit/<file>   (flake8 and bandit are in that venv)
     - root guard tests: ${guards_venv}/bin/python -m pytest tests/unit/<file> scripts/ci
     - Go: cd bridge-go && go test ./<package>/...   (modules are downloaded; no -race, no integration tag)
     Not available to you: the verify-postgres database (alembic), the real-integration shards. Do not install packages.
