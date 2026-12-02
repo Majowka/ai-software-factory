@@ -113,6 +113,7 @@ reduce_runs='.items[] | select(((.spec.params // []) | any(.name == "mode" and .
   | {name: .metadata.name, key: "\($p["repo-full-name"])#\($p.issue // $p["pr-number"])",
      created: .metadata.creationTimestamp, rv: .metadata.resourceVersion,
      requested: (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp), pending: (.spec.status == "PipelineRunPending"),
+     pipeline: (.spec.pipelineRef.name // ""),
      not_before: ((.metadata.annotations["ai-factory/not-before"] // "") | fromdateiso8601? // 0),
      cancelling: ((.spec.status // "") | startswith("Cancelled")), reconciled: (.metadata.annotations["ai-factory/reconciled"] // null),
      done: .status.completionTime, failed: (((.status.conditions // [])[0].status // "") == "False")}'

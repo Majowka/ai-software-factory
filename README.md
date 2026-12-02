@@ -824,7 +824,7 @@ points remain.
 
 **State labels (mirror).** With the switch `mirror` (`observe` for now) `reconcile` keeps exactly one state label on
 every task's issue and its pull request (`agents/reconcile/mirror.sh`): `ai:working` (a run waits or works, or a resume
-is due), `ai:queued` (a run waits for an engine's used-up limit), `ai:review` (open pull request), `ai:merge`
+is due; a review run (`pr-review-agent`) of the task's open pull request does not count, so the task stays in `ai:review`), `ai:queued` (a run waits for an engine's used-up limit), `ai:review` (open pull request), `ai:merge`
 (auto-merge on), `ai:done` (closed as completed or merged; not planned / duplicate: "anulowane"), `ai:needs-human`
 (questions, a failure without a resume, a cancelled run, or the pull request closed without a merge; entering it posts
 a new comment with a transition marker and assigns `NEEDS_HUMAN_ASSIGNEE`, and once a day a digest of these tasks goes

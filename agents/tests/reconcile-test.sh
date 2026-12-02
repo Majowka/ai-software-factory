@@ -702,6 +702,25 @@ i2="$(grep -nF 'tl o/r#70 o/r#70 .metadata.annotations["ai-factory/mirror"] = $m
 [ -n "$i1" ] && [ -n "$i2" ] && [ "$i1" -lt "$i2" ] \
   && ok "mirror: the intent is in the Lease before the write, the result after it" || bad "mirror lease: $(cat "$w/tl.log")"
 grep -q "^o/r#70 ai:working \|^o/r#71 ai:working " "$w/echo.log" && ok "mirror: the bot's own writes are logged (echo)" || bad "echo log"
+# A review run (pr-review-agent) of the task's open pull request does not hold ai:working: the task stays in / returns to ai:review
+mrunp() { jq -cn --arg n "$1" --arg k "$2" --arg pl "$3" --argjson p "$4" '{name: $n, key: $k, pipeline: $pl, pending: $p, done: null}'; }
+mi[issues/70]='{"node_id":"I70","state":"open","labels":[{"name":"ai:working"},{"name":"bug"}]}'
+mirror_fetch() { local f="$STATE_DIR/mcache/fy-$1-$3.json"
+  jq -c '{node_id, state, state_reason: (.state_reason // null), merged: (.merged // false), auto_merge: (.auto_merge != null), labels: [.labels[]?.name], is_pr: (.head != null)}' \
+    <<<"${mi[$1/$3]}" > "$f"; echo "$f"; }
+for pend in false true; do
+  mrunp pr-review-agent-auto-71-abc o/r#71 pr-review-agent "$pend" > "$STATE_DIR/runs.jsonl"
+  rm -rf "$STATE_DIR/mirror"; mkdir -p "$STATE_DIR/mirror"; : > "$w/gql.log"
+  mirror_tick > /dev/null 2>&1
+  for f in "$STATE_DIR"/mirror/*; do [ -f "$f" ] && awk '{ print $1, $2 - 60 }' "$f" > "$f.t" && mv "$f.t" "$f"; done
+  mirror_tick > /dev/null 2>&1
+  grep -q 'a0: addLabelsToLabelable(input: {labelableId: \\"I70\\", labelIds: \[\\"Lr\\"\]})' "$w/gql.log" \
+    && ok "mirror: a review run (pending=$pend) of the open pull request -> ai:review, not ai:working" || bad "review run (pending=$pend): $(cat "$w/gql.log")"
+done
+mrunp issue-comment-agent-x o/r#71 issue-comment-agent false > "$STATE_DIR/runs.jsonl"
+rm -rf "$STATE_DIR/mirror"; mkdir -p "$STATE_DIR/mirror"; : > "$w/gql.log"; mirror_tick > /dev/null 2>&1
+grep -q 'Lr' "$w/gql.log" && bad "another run of the task turned into ai:review: $(cat "$w/gql.log")" || ok "mirror: any other run of the task still means ai:working"
+
 # Labels changed between the tick read and the write: skipped
 : > "$w/gql.log"; mi[issues/70]='{"node_id":"I70","state":"closed","state_reason":"not_planned","labels":[{"name":"ai:working"}]}'
 for f in "$STATE_DIR"/mirror/*; do echo "ai:done 1" > "$f"; done

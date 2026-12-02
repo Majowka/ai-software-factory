@@ -8,7 +8,7 @@
 #   ai:triage       set by a person, or the description changed after ai:queued accepted it (Powód: opis zmieniony)
 #   ai:queued       set by a person (until its run starts), or a run waits and the engine's usage limit is used up
 #                   (Powód: czeka na limit do <time>)
-#   ai:working      a run waits or works, or a resume is scheduled
+#   ai:working      a run waits or works, or a resume is scheduled (not a review run of the task's open pull request)
 #   ai:review       the last run opened / pushed to a pull request that is open
 #   ai:merge        that pull request has auto-merge on
 #   ai:done         the issue was closed as completed, or its pull request merged; closed as not planned / duplicate:
@@ -219,7 +219,9 @@ gapi_req() {
 # ai:queued (Lease ai-factory/accepted-sha, input.sh) against the one now
 mirror_issue_sha() { jq -r '"\(.title // "")\n\(.body // "")"' "$1" | sha256sum | cut -c1-16; }
 
-# mirror_tasks LEASES RUNS: one line per task: {task, prs: [<repo>#<nr>], active, pending, outcome, mirror, intent}
+# mirror_tasks LEASES RUNS: one line per task: {task, prs: [<repo>#<nr>], active, pending, active_other, pending_other, outcome, mirror, intent}
+# (active_other / pending_other: runs other than pr-review-agent; mirror_tick lets a review of the task's open pull request
+# keep the task in ai:review instead of ai:working, whether it waits or works)
 mirror_tasks() {
   jq -c -n --slurpfile l "$1" --slurpfile r "$2" --rawfile m "$TASK_OF_FILE" '
     ($m | split("\n") | map(select(length > 0) | split(" ") | {key: .[0], value: .[1]}) | from_entries) as $of
@@ -229,6 +231,8 @@ mirror_tasks() {
     | ($leases[$t] // {}) as $lease | (($lease.outcome // "") | fromjson? // null) as $o
     | {task: $t, active: any($runs[]; .task == $t and (.pending | not) and .done == null),
        pending: any($runs[]; .task == $t and .pending and .done == null),
+       active_other: any($runs[]; .task == $t and (.pending | not) and .done == null and (.pipeline // "") != "pr-review-agent"),
+       pending_other: any($runs[]; .task == $t and .pending and .done == null and (.pipeline // "") != "pr-review-agent"),
        not_before: ([$runs[] | select(.task == $t and .pending and .done == null) | .not_before // 0] | max // 0),
        prs: ([$of | to_entries[] | select(.value == $t and .key != $t) | .key]
          + ([$o.pr_url // "" | capture("github\\.com/(?<r>[^/]+/[^/]+)/pull/(?<n>[0-9]+)") | "\(.r)#\(.n)"])
@@ -300,7 +304,8 @@ mirror_tick() {
     fi
     facts="$(jq -cn --slurpfile i "$issue_json" --argjson p "$pr_json" --argjson t "$line" --argjson q "${quota:-0}" --argjson now "$now" --arg gate "$gate" --arg conflict "$conflict" \
       '{issue: ($i[0] + (if $i[0].is_pr then {merged: ($p.merged // false)} else {} end)),
-        pr: $p, active: $t.active, pending: $t.pending, quota_until: ([$q, ($t.not_before // 0)] | max), now: $now, outcome: $t.outcome,
+        pr: $p, active: ($t.active_other or ($t.active and ($p == null or $p.state != "open"))),
+        pending: ($t.pending_other or ($t.pending and ($p == null or $p.state != "open"))), quota_until: ([$q, ($t.not_before // 0)] | max), now: $now, outcome: $t.outcome,
         human: (if $t.human_done then null else $t.human end), accepted: ($t.accepted // ""), gate: $gate, conflict: $conflict}')"
     want="$(mirror_want "$facts")"
     [ -n "$want" ] || continue
