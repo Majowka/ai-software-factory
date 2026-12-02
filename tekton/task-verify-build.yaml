@@ -143,6 +143,7 @@ spec:
         [ -f /config/proc-sweep.sh ] && source /config/proc-sweep.sh
         fc_note=""
         on_exit() {
+          if declare -F review_reap >/dev/null; then review_reap; fi
           proc_sweep "end of verify"
           if [ -n "$fc_note" ] && [ -f "$OUT/verify-note.md" ]; then printf '\n%s\n' "$fc_note" >> "$OUT/verify-note.md"; fi
         }
@@ -237,11 +238,16 @@ spec:
           done
         }
 
-        # Self-review of the change in the working tree (task REVIEW). Writes $OUT/self-review.md; returns 0 when it
-        # needs no change, 1 when it asks for a fix, 2 when that includes a blocker, 3 when it wrote nothing (timeout).
-        self_review() {
+        # Self-review of the change (task REVIEW), run in two parts so that it overlaps with the build: self_review_start
+        # stages the change, makes a copy of it in its own worktree and starts the reviewer in the background (the reviewer is
+        # an LLM and the build is CPU, so neither waits for the other); self_review_finish waits for it and reads the result.
+        # It writes $OUT/self-review.md; the finish returns 0 when it needs no change, 1 when it asks for a fix, 2 when that
+        # includes a blocker, 3 when it wrote nothing (timeout).
+        review_pid=""; review_tree=/workspace/review-tree
+        self_review_start() {
           local round="$1" diff_file=/workspace/self-review.diff previous=
-          # Stage the change (publish commits the same set) and keep a snapshot of it: the reviewer must not change the tree
+          # Stage the change (publish commits the same set) and keep a snapshot of it: the reviewer reads a copy of the snapshot,
+          # never the tree that the build runs in
           git add -A -- . ':(exclude)**/target/**'
           local snapshot; snapshot="$(git write-tree)"
           git diff --cached HEAD > "$diff_file"
@@ -256,20 +262,12 @@ spec:
         $(cat "$OUT/self-review.md")"
           fi
           last_review_tree="$snapshot"
-          # The CI gates of the verify script (which ran, which were skipped because the change does not touch them)
-          local gates_note=""
-          if [ -s "$OUT/ci-gates.md" ]; then
-            gates_note="The verify script ran these CI gates of the repository (all selected gates passed). Gates marked skipped did not run because the change does not touch their paths; raise one only with a concrete case where the change breaks what a skipped gate or a check listed as not run checks.
-        $(cat "$OUT/ci-gates.md")
-
-        "
-          fi
           rm -f "$OUT/self-review.md"
           echo "=== Self-review round ${round} ($(wc -l < "$diff_file") diff lines) ==="
           run_note activity "self-review, round ${round}"
-          REVIEW_PROMPT="You are a senior reviewer. Another engineer made the change below in this repository (the working tree at /workspace/repo has it applied; the diff against the last commit is in ${diff_file}). The build and tests pass: ${cmd}
+          REVIEW_PROMPT="You are a senior reviewer. Another engineer made the change below in this repository (the working tree at ${review_tree} has it applied; the diff against the last commit is in ${diff_file}). The build and tests of the repository (${cmd}) run in parallel with your review and their result is not known yet: do not run them, and do not raise anything that a build or a test would show by itself (a failing test, a syntax error); review the code.
 
-        ${gates_note}Decide whether this change can be merged as it is. A good change gets VERDICT: ok; do not look for something to say. Read the diff, then open the changed code, its callers and its tests; do not run any tests. You have 5 minutes and at most 15 tool calls: write a first version of /workspace/out/self-review.md after your first few reads, then refine it; read whole functions in one go instead of many small slices. Check, in this order:
+        Decide whether this change can be merged as it is. A good change gets VERDICT: ok; do not look for something to say. Read the diff, then open the changed code, its callers and its tests; do not run any tests. You have 5 minutes and at most 15 tool calls: write a first version of /workspace/out/self-review.md after your first few reads, then refine it; read whole functions in one go instead of many small slices. Check, in this order:
         1. Root cause: does the change fix the cause of the problem described in the task, or only hide a symptom (a retry, a broad try/except, a guard in the wrong layer, an early return)? Follow the failing path through the real code, including other processes or workers that run the same code.
         2. Correctness of the new code: error and rollback paths, transactions and sessions, async/await and threads, None/empty values, existing callers.
         3. Tests: would the new or changed tests fail without the fix? A test that only exercises a mock or a fake of the very thing that broke proves nothing.
@@ -286,9 +284,21 @@ spec:
         The task:
         $(task_context)${previous}"
           # Hard budget: a self-review of one change must stay short; a review cut off by the timeout keeps what it wrote
-          bash /config/agent-run.sh review "${SELF_REVIEW_MINUTES:-6}m" /workspace/self-review.log "$REVIEW_PROMPT" || echo "Self-review ended with an error; using what it wrote"
-          # Drop anything the reviewer changed: back to the snapshot (index and files), untracked leftovers removed
-          git read-tree "$snapshot" && git checkout-index -a -f && git clean -qfd -- . ':(exclude)**/target/**'
+          git worktree remove --force "$review_tree" 2>/dev/null || true
+          git worktree add -q --detach "$review_tree" "$(git -c user.name=factory -c user.email=factory@localhost commit-tree "$snapshot" -p HEAD -m self-review)"
+          ( cd "$review_tree" && exec bash /config/agent-run.sh review "${SELF_REVIEW_MINUTES:-6}m" /workspace/self-review.log "$REVIEW_PROMPT" ) > /workspace/self-review-run.log 2>&1 &
+          review_pid=$!
+        }
+        # Stops a review that is no longer wanted (the tree changed under it, the step ends)
+        review_reap() {
+          if [ -n "$review_pid" ]; then pkill -TERM -P "$review_pid" 2>/dev/null || true; kill "$review_pid" 2>/dev/null || true; wait "$review_pid" 2>/dev/null || true; review_pid=""; fi
+          git worktree remove --force "$review_tree" 2>/dev/null || true
+        }
+        self_review_finish() {
+          wait "$review_pid" 2>/dev/null || echo "Self-review ended with an error; using what it wrote"
+          review_pid=""
+          tail -n 5 /workspace/self-review-run.log 2>/dev/null || true
+          git worktree remove --force "$review_tree" 2>/dev/null || true
           if [ ! -s "$OUT/self-review.md" ]; then echo "Self-review wrote nothing (no auto-merge)"; return 3; fi
           cat "$OUT/self-review.md"
           if ! head -n 3 "$OUT/self-review.md" | grep -qiE '^[[:space:]]*VERDICT:[[:space:]]*(ok|fix)'; then
@@ -403,6 +413,13 @@ spec:
         review_round=0
         review_fixes=0
         while true; do
+          # A review of an earlier tree that nobody collected (a regression fix changed the tree): stop it, it does not count
+          if [ -n "$review_pid" ]; then review_reap; rm -f "$OUT/self-review.md"; review_round=$((review_round - 1)); fi
+          # The self-review of this tree runs while it is built (rounds as before: at most SELF_REVIEW_FIX_ROUNDS + 1 reviews)
+          if [ "$review_round" -le "$SELF_REVIEW_FIX_ROUNDS" ] && [ "$SELF_REVIEW_ROUNDS" -gt 0 ] && [ "$(date +%s)" -lt "$deadline" ]; then
+            review_round=$((review_round + 1))
+            self_review_start "$review_round"
+          fi
           echo "=== Verify: ${cmd} (fix attempts used: ${attempt}/${MAX_FIX_ATTEMPTS}) ==="
           run_note activity "build and tests$([ "$attempt" -gt 0 ] && echo " after fix attempt ${attempt} of ${MAX_FIX_ATTEMPTS}")$([ "$review_fixes" -gt 0 ] && echo " after the self-review fix")"
           build_start=$SECONDS
@@ -455,11 +472,11 @@ spec:
             fi
             verdict=0
             if [ "$review_fixes" -gt 0 ]; then verdict=3; fi  # a fix after review remarks counts as unreviewed until a review runs
-            # SELF_REVIEW_ROUNDS > 0 (operator): the self-review runs; SELF_REVIEW_FIX_ROUNDS (repository, at most that):
-            # how often its remarks go back to the agent. Remarks left after the last fix round: no auto-merge.
-            if [ "$review_round" -le "$SELF_REVIEW_FIX_ROUNDS" ] && [ "$SELF_REVIEW_ROUNDS" -gt 0 ] && [ "$(date +%s)" -lt "$deadline" ]; then
-              review_round=$((review_round + 1))
-              self_review "$review_round"; verdict=$?
+            # SELF_REVIEW_ROUNDS > 0 (operator): the self-review ran with the build (self_review_start at the top of the loop);
+            # SELF_REVIEW_FIX_ROUNDS (repository, at most that): how often its remarks go back to the agent. Remarks left after
+            # the last fix round: no auto-merge.
+            if [ -n "$review_pid" ]; then
+              self_review_finish; verdict=$?
               if { [ "$verdict" -eq 1 ] || [ "$verdict" -eq 2 ]; } && [ "$review_fixes" -lt "$SELF_REVIEW_FIX_ROUNDS" ] && [ "$(date +%s)" -lt "$deadline" ]; then
                 review_fixes=$((review_fixes + 1))
                 echo "=== Self-review asks for changes, asking the agent to fix them (round ${review_fixes}/${SELF_REVIEW_FIX_ROUNDS}) ==="
@@ -472,7 +489,7 @@ spec:
 
         The task:
         $(task_context)"
-                bash /config/agent-run.sh fix 20m /workspace/agent.log "$PROMPT" || echo "Continuing"
+                bash /config/agent-run.sh fix "${VERIFY_REVIEW_FIX_MINUTES:-12}m" /workspace/agent.log "$PROMPT" || echo "Continuing"
                 rm -f .agent-summary.md .agent-pr.txt .agent-review-reply.md
                 take_regression_file
                 continue
@@ -538,6 +555,26 @@ spec:
           fi
           if [ "$attempt" -ge "$MAX_FIX_ATTEMPTS" ] || [ "$(date +%s)" -ge "$deadline" ]; then break; fi
 
+          # The review that ran with this build: its blockers and major remarks go into the same fix call (one fix and one build
+          # instead of two rounds). Without remarks the review of this tree does not count; the fixed tree is reviewed again.
+          review_note=""
+          if [ -n "$review_pid" ]; then
+            self_review_finish; rv=$?
+            if { [ "$rv" -eq 1 ] || [ "$rv" -eq 2 ]; } && [ "$review_fixes" -lt "$SELF_REVIEW_FIX_ROUNDS" ]; then
+              review_fixes=$((review_fixes + 1))
+              review_note="
+
+        A reviewer also checked the change (the review ran next to the build) and found problems. Fix them in the same go; if a remark is wrong, leave the code as it is and say why in one line in .agent-review-reply.md. Do not delete or weaken tests.
+
+        The review:
+        $(cat "$OUT/self-review.md")
+
+        The task:
+        $(task_context)"
+            else
+              review_round=$((review_round - 1)); rm -f "$OUT/self-review.md"
+            fi
+          fi
           attempt=$((attempt + 1))
           echo "=== Build failed, asking the agent to fix it (attempt ${attempt}) ==="
           PROMPT="The build and tests of this repository fail after your changes. Fix the code so that this command passes: ${cmd}
@@ -545,8 +582,9 @@ spec:
         Keep the change minimal. Do not delete or weaken tests just to make them pass. Re-run the failing tests to check your fix, not the whole command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; do not write .agent-summary.md.${script_note}
 
         Last lines of the output:
-        $(tail -n 150 "$LOG")${oom_note}"
-          bash /config/agent-run.sh fix 15m /workspace/agent.log "$PROMPT" || echo "Continuing"
+        $(tail -n 150 "$LOG")${oom_note}${review_note}"
+          bash /config/agent-run.sh fix "${VERIFY_BUILD_FIX_MINUTES:-12}m" /workspace/agent.log "$PROMPT" || echo "Continuing"
+          rm -f .agent-review-reply.md
           rm -f .agent-summary.md .agent-pr.txt
           take_regression_file
         done
