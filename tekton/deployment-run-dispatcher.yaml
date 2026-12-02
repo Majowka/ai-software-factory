@@ -15,7 +15,7 @@
 # run per PR) and resumes over the budget anyway (logged); enforce applies the task rules.
 # Automatic review runs (pr-review-agent, mode auto or observe; switch `review`, default observe): per pull request only the newest
 # counts (an older waiting one is deleted, an older active one cancelled), a waiting one starts after
-# REVIEW_DEBOUNCE_SECONDS, never while an engine is used up, and after every other waiting run; at most
+# REVIEW_DEBOUNCE_SECONDS, never while an engine is used up, and after every other waiting run (once it has waited REVIEW_AGED_SECONDS, default 600 s, it queues like the others so a steady flow of runs cannot starve it); at most
 # REVIEW_MAX_PER_DAY (3) start per REVIEW_WINDOW_SECONDS (24 h) per pull request, counted in annotation ai-factory/review-starts of the
 # Lease of the pull request when they start (a run over the limit is deleted; observe only logs). `@ai review` by a person is counted but never refused or superseded.
 # Used-up usage limits (Lease llm-block-<engine>): while the default engine (routing.env) is blocked, at most
@@ -319,8 +319,8 @@ spec:
               # used up with no usable fallback), and starts last. On the fallback it starts within its slots (LLM_SLOTS_<FALLBACK>).
               llm_yield=""; [ "$llm_cap" != 0 ] || llm_yield="$llm_why"
               jq -rs --slurpfile closed /tmp/closed.json --arg mode "$lmode" --arg rvmode "$rvmode" --arg yield "$llm_yield" \
-                --argjson now "$(date +%s)" --argjson deb "${REVIEW_DEBOUNCE_SECONDS:-0}" '
-                def rev: if .review == null then "-" elif .auto then "A:\(.review)" else "M:\(.review)" end;
+                --argjson now "$(date +%s)" --argjson deb "${REVIEW_DEBOUNCE_SECONDS:-0}" --argjson aged "${REVIEW_AGED_SECONDS:-600}" '
+                def rev: if .review == null then "-" elif .auto then "A:\(.review)" + (if ($now - (.created | fromdateiso8601)) >= $aged then " aged" else "" end) else "M:\(.review)" end;
                 def hold_key: if $mode == "enforce" then .task else .pr end;
                 def lease: if .task == null or .task == "?" then "-" else .task end;
                 ([.[] | select((.pending | not) and (.done | not)) | hold_key | select(. != null and . != "?") | {key: ., value: true}] | from_entries) as $busy
@@ -328,7 +328,7 @@ spec:
                 # A resume after an engine limit (annotation ai-factory/not-before, resume.sh) waits until then
                 | [.[] | select(.pending and (.done | not)) | select((.not_before // 0) <= now)
                     | select($rvmode != "enforce" or (.review != null and .auto | not) or ($yield == "" and ($now - (.created | fromdateiso8601)) >= $deb))
-                    | select(.key == null or ($closed[0][.key] // "") == "" or ($closed[0][.key] != "unknown" and .requested > $closed[0][.key]))] | sort_by([($rvmode == "enforce" and .review != null and .auto), .created, .name])
+                    | select(.key == null or ($closed[0][.key] // "") == "" or ($closed[0][.key] != "unknown" and .requested > $closed[0][.key]))] | sort_by([($rvmode == "enforce" and .review != null and .auto and (($now - (.created | fromdateiso8601)) < $aged)), .created, .name])
                 | reduce .[] as $r ({seen: {}, busy: $busy, out: []};
                     if $r.pr != null and .seen["\($r.pr) \($r.fold)"] then .out += ["fold \($r.name) \(.seen["\($r.pr) \($r.fold)"])"]
                     else (if $r.pr != null then .seen["\($r.pr) \($r.fold)"] = $r.name else . end)
@@ -361,10 +361,10 @@ spec:
               done < /tmp/plan.txt
               # Runs of pull requests (fix, ci-fix, review: work already claimed) take the free slots before new claims,
               # each group oldest first
-              # and the automatic review runs (field 3 "A:<pr>") come last
+              # and the automatic review runs (field 3 "A:<pr>") come last, except one that waited REVIEW_AGED_SECONDS (a trailing field " aged"; keep it the last field of the plan line), which comes first
               if [ "$rvmode" = enforce ]; then
                 sed -n 's/^start //p' /tmp/plan.txt > /tmp/startall.txt
-                { grep '^pr-' /tmp/startall.txt | grep -v ' A:'; grep -v '^pr-' /tmp/startall.txt | grep -v ' A:'; grep ' A:' /tmp/startall.txt; } > /tmp/waiting.txt
+                { grep ' aged$' /tmp/startall.txt; grep -v ' aged$' /tmp/startall.txt | grep '^pr-' | grep -v ' A:'; grep -v ' aged$' /tmp/startall.txt | grep -v '^pr-' | grep -v ' A:'; grep -v ' aged$' /tmp/startall.txt | grep ' A:'; } > /tmp/waiting.txt
               else
                 { sed -n 's/^start \(pr-\)/\1/p' /tmp/plan.txt; sed -n '/^start pr-/d; s/^start //p' /tmp/plan.txt; } > /tmp/waiting.txt
               fi
@@ -380,7 +380,7 @@ spec:
               [ "$state" = "$last" ] || { echo "$(date -u +%FT%TZ) ${state}"; last="$state"; }
               free=$((MAX_ACTIVE - active))
               [ -z "$llm_cap" ] || [ $((llm_cap - active)) -ge "$free" ] || free=$((llm_cap - active))
-              while [ "$free" -gt 0 ] && read -r run task rev; do
+              while [ "$free" -gt 0 ] && read -r run task rev _; do
                 # Reviews of one pull request: counted in annotation ai-factory/review-starts of its Lease (every started run);
                 # an automatic one over REVIEW_MAX_PER_DAY in REVIEW_WINDOW_SECONDS is deleted (enforce) or only logged (observe).
                 # `@ai review` by a person (M:) is counted, never refused.
