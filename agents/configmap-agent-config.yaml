@@ -245,6 +245,10 @@ data:
     # plan on Sonnet it was the second biggest cost of a small run; the independent review of the pull request (pr-review-agent)
     # has no route tag and keeps CLAUDE_MODEL. Measured on real runs before it stays (A/B, see the pull request).
     CLAUDE_MODEL_REVIEW_SELF=haiku
+    # Implementation of a small (size S) task on Claude (OpenCode's limit is used up, or engine-implement:claude): Haiku, about 20x
+    # cheaper per token than Sonnet and faster. M and L stay on Sonnet, as do the fix rounds. Measured A/B first
+    # (time, fix rounds, cost); remove this line to go back to Sonnet.
+    CLAUDE_MODEL_IMPLEMENT_S=haiku
     # How many agent tasks may talk to one engine at the same time (all runs together); the rest wait in a FIFO queue
     # (llm-slot.sh). 0 = no limit. More parallel calls than the provider allows end in HTTP 429: OpenCode Go
     # (deepseek-v4.1-flash) took 9-11 parallel tasks without 429 and answered "Rate limit exceeded" from 13 on
@@ -320,6 +324,41 @@ data:
     set -uo pipefail
     task="$(printf '%s' "$1" | tr '[:lower:]-' '[:upper:]_')"; limit="$2"; log="$3"; prompt="$4"
     t0="$(date +%s)"; ran=(); fallback=""
+    # Project configuration of the checkout (settings and hooks of Claude Code, MCP servers, OpenCode project config and
+    # plugins) is never loaded by an engine: the checkout may be a pull request branch written by anyone with write access,
+    # and the engines run with the factory's secrets. On by default for every task; only AGENT_ISOLATED=0 turns it off
+    # (an empty or any other value keeps it on). $iso is "1" or empty, used as ${iso:+...}.
+    case "${AGENT_ISOLATED-1}" in 0) iso="" ;; *) iso=1 ;; esac
+    # $rev: the review of a pull request sets AGENT_ISOLATED=1 itself; it also runs without language servers (their tsserver
+    # comes from the checkout's node_modules). The default-on isolation of the other tasks keeps the lsp tool.
+    case "${AGENT_ISOLATED:-}" in ""|0) rev="" ;; *) rev=1 ;; esac
+    # An isolated engine does not load CLAUDE.md natively, and the one in a pull request branch is not trusted. The agent gets
+    # CLAUDE.md and AGENTS.md of the repository root as of the default branch (origin/HEAD of the clone, i.e. reviewed and
+    # merged text), in front of the task prompt. No repository in the working directory (the review runs outside the
+    # checkout and strips these files on purpose): nothing is added.
+    if [ -n "$iso" ] && git rev-parse --git-dir >/dev/null 2>&1; then
+      # origin/HEAD of a full clone; a shallow single-branch clone of the base branch (triage, requirements) has none, and its
+      # checked-out branch is the default branch there, so its origin/<branch> is used. Neither: said in the log, nothing injected.
+      ref="$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)" || ref=""
+      if [ -z "$ref" ]; then
+        br="$(git symbolic-ref -q --short HEAD 2>/dev/null)" || br=""
+        [ -n "$br" ] && git rev-parse -q --verify "refs/remotes/origin/${br}" >/dev/null 2>&1 && ref="origin/${br}"
+      fi
+      if [ -z "$ref" ]; then
+        mkdir -p "$(dirname "$log")"
+        echo "No default branch ref in the checkout: CLAUDE.md and AGENTS.md are not added to the prompt" | tee -a "$log"
+      fi
+      instr=""
+      # At most 20000 bytes of each file: an argument over the kernel limit (128 KiB) would stop the engine from starting
+      for f in CLAUDE.md AGENTS.md; do
+        [ -n "$ref" ] || break
+        c="$(git show "${ref}:${f}" 2>/dev/null | head -c 20000)"
+        [ -n "$c" ] && instr="$(printf '%s\n### %s\n\n%s\n' "$instr" "$f" "$c")"
+      done
+      if [ -n "$instr" ]; then
+        prompt="$(printf 'Instructions of the repository (CLAUDE.md and AGENTS.md of the default branch %s, not of the branch you work on). They describe the project; the task below and its pipeline rules win where they differ.\n%s\n\n---\n\n%s' "$ref" "$instr" "$prompt")"
+      fi
+    fi
     set -a; source /config/routing.env; set +a
     bug=""
     if [ -f /config/regression-test.sh ]; then source /config/regression-test.sh; is_bug && bug=1; fi
@@ -391,6 +430,21 @@ data:
     proc_kill_session() { :; }; proc_sweep() { :; }
     [ -f /config/proc-sweep.sh ] && source /config/proc-sweep.sh
     engine_sid_file="$(mktemp)"
+    # otel_env_for <task> <model>: sets the array otel_env, the OTEL_* variables for the Claude Code process, only when
+    # FACTORY_OTLP_ENDPOINT is set (empty = off, then the array is empty and `env` changes nothing). The endpoint is the
+    # in-cluster collector, which holds the Grafana Cloud token and redacts; the agent never gets a token. Native Claude Code
+    # telemetry: metrics (tokens, cost, active time per model), events (api requests, tool results with duration, errors).
+    # Prompts, tool arguments and the account e-mail are not exported (switched off explicitly), and the session id stays
+    # off the metrics (series count on the free Grafana Cloud tier).
+    otel_env_for() {
+      otel_env=()
+      [ -n "${FACTORY_OTLP_ENDPOINT:-}" ] || return 0
+      otel_env=(CLAUDE_CODE_ENABLE_TELEMETRY=1 OTEL_METRICS_EXPORTER=otlp OTEL_LOGS_EXPORTER=otlp
+        OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf OTEL_EXPORTER_OTLP_ENDPOINT="$FACTORY_OTLP_ENDPOINT"
+        OTEL_LOG_USER_PROMPTS=0 OTEL_LOG_TOOL_DETAILS=0 OTEL_METRICS_INCLUDE_SESSION_ID=false
+        OTEL_METRICS_INCLUDE_ACCOUNT_UUID=false OTEL_METRIC_EXPORT_INTERVAL=30000
+        OTEL_RESOURCE_ATTRIBUTES="service.name=factory-agent,factory.task=$1,factory.model=$2,factory.pod=${HOSTNAME:-unknown}")
+    }
     engine_session=(bash -c 'echo $$ > "$0"; lib="$1"; shift; "$@"; rc=$?
       if [ -f "$lib" ]; then source "$lib"; proc_kill_session $$; proc_sweep "engine exit"; fi; exit $rc' "$engine_sid_file" /config/proc-sweep.sh)
     command -v setsid >/dev/null && engine_session=(setsid "${engine_session[@]}")
@@ -444,7 +498,7 @@ data:
     usage_opencode() {
       local db="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db" row
       [ -f "$db" ] || return 0
-      row="$(opencode db "select coalesce(sum(json_extract(data,'\$.tokens.input')),0) as i, coalesce(sum(json_extract(data,'\$.tokens.output')),0) as o,
+      row="$(cd / && env OPENCODE_CONFIG=/config/opencode.json ${iso:+OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true} opencode db "select coalesce(sum(json_extract(data,'\$.tokens.input')),0) as i, coalesce(sum(json_extract(data,'\$.tokens.output')),0) as o,
         coalesce(sum(json_extract(data,'\$.tokens.reasoning')),0) as r, coalesce(sum(json_extract(data,'\$.tokens.cache.read')),0) as cr,
         coalesce(sum(json_extract(data,'\$.tokens.cache.write')),0) as cw, coalesce(sum(json_extract(data,'\$.cost')),0) as usd
         from message where json_extract(data,'\$.role') = 'assistant' and time_created >= ${1}" --format json 2>/dev/null \
@@ -668,7 +722,7 @@ data:
         out="$(mktemp)"
         engine_cleanup
         stall_guard_start
-        env OPENCODE_CONFIG=/config/opencode${AGENT_ISOLATED:+-isolated}.json ${AGENT_ISOLATED:+OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_EXPERIMENTAL_LSP_TOOL=} \
+        env OPENCODE_CONFIG=/config/opencode${rev:+-isolated}.json ${iso:+OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true} ${rev:+OPENCODE_EXPERIMENTAL_LSP_TOOL=} \
           "${engine_session[@]}" timeout "$left" opencode run ${model:+-m "$model"} ${variant:+--variant "$variant"} \
           "$prompt" 2>&1 | tee -a "$log" "$out"
         rc=${PIPESTATUS[0]}
@@ -736,7 +790,7 @@ data:
       # Language-server plugins of the image (manifests for gopls, pyright, typescript-language-server): the LSP tool of Claude Code
       lsp_plugins="${FACTORY_LSP_PLUGINS:-/opt/factory/lsp-plugins}"; [ -d "$lsp_plugins" ] || lsp_plugins=""
       # Not in the review of a pull request: typescript-language-server runs the tsserver of the repository's node_modules
-      [ -z "${AGENT_ISOLATED:-}" ] || lsp_plugins=""
+      [ -z "$rev" ] || lsp_plugins=""
       model="${fc_model_claude:-$(pick CLAUDE_MODEL sonnet)}"
       # The subscription is shared with people (Claude Max): above CLAUDE_MAX_5H_PCT of the 5-hour window or
       # CLAUDE_MAX_7D_PCT of the week (claude_usage, Lease llm-block-claude) no task calls Claude before the reset
@@ -756,12 +810,13 @@ data:
       stall_guard_start
       # JSON result (answer, usage, cost); the answer goes to the log and $out as the text format did. No result
       # (timeout, crash): whatever the engine printed.
-      # AGENT_ISOLATED=1 (review of a pull request): settings of the user level only (not those of the project directory)
+      # Isolated (the default, see $iso): settings of the user level only (not those of the project directory)
       # and only the MCP servers of --mcp-config (none)
+      otel_env_for "$task" "$model"
       "${engine_session[@]}" \
-        timeout "$(run_seconds)" claude -p "$prompt" --model "$model" --settings /config/claude-settings.json \
+        env ${otel_env[@]+"${otel_env[@]}"} timeout "$(run_seconds)" claude -p "$prompt" --model "$model" --settings /config/claude-settings.json \
         ${lsp_plugins:+--plugin-dir "$lsp_plugins"} \
-        ${AGENT_ISOLATED:+--setting-sources user --strict-mcp-config} --output-format json > "$raw" 2> "$err"
+        ${iso:+--setting-sources user --strict-mcp-config} --output-format json > "$raw" 2> "$err"
       rc=$?
       stall_guard_stop
       engine_cleanup
@@ -1125,13 +1180,20 @@ data:
   test-env.sh: |
     #!/usr/bin/env bash
     # Test environment for the implement step (docs/factory-yaml.md, "Test environment of the agent"). Called by the agent step
-    # of pipeline-issue-agent before the engine starts. Prints to stdout a block for the prompt (empty = nothing to add) and
-    # logs to stderr. Never fails: every error gives an empty block or a "not ready" status, and the run goes on as before.
+    # of the three pipelines with an implement step, before the engine starts. Prints to stdout a block for the prompt (a skip
+    # prints a block that says why; empty only for a plan that waits for answers, or verification switched off) and logs to
+    # stderr. Never fails: every error gives such a block or a "not ready" status, and the run goes on as before.
     # Picks the verify script like verify-build (parameter, bundle in enforce mode with a matching digest, agent-config key),
     # runs it with VERIFY_MODE=prepare (dependencies only: no tests, no git, no database) and VERIFY_MODE=describe, from
     # memory, without the engines' secrets and without verify.env (that is for the build only).
     set -uo pipefail
     log() { echo "test-env: $*" >&2; }
+    # not_prepared <reason>: the agent and the run log both learn why there is no prepared environment (a silent skip hid it)
+    not_prepared() {
+      log "not prepared: $1"
+      printf 'Test environment: not prepared by the pipeline (%s). The pipeline did not install dependencies for you: if you cannot run the tests, say so in the "### Testing" section instead of writing that tests passed.\n' "$1"
+      exit 0
+    }
     trap 'exit 0' EXIT
     OUT=/workspace/out
     mkdir -p "$OUT" 2>/dev/null
@@ -1151,21 +1213,21 @@ data:
         if [ "$(jq -r '.verify_script != null' <<<"$fc")" = true ]; then
           text="$(jq -r .verify_script <<<"$fc")"
         elif [ -n "$(jq -r '.config.verify.command // empty' <<<"$fc")" ]; then
-          log "the repository sets its own verify command, nothing to prepare"; exit 0
+          not_prepared "the repository sets its own verify command"
         fi
       fi
     fi
-    [ -n "$cmd" ] && { log "verify-command is set by the run, nothing to prepare"; exit 0; }
+    [ -n "$cmd" ] && not_prepared "the run sets its own verify command"
     repo_script="/config/verify--$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]' | sed 's|/|--|').sh"
     if [ -z "$text" ] && [ -n "$repo" ] && [ -f "$repo_script" ]; then text="$(cat "$repo_script")"; fi
 
-    # Time: the preparation must leave the agent at least 40 minutes of its deadline (the verify step keeps its reserve)
+    # Time: the preparation must leave the agent at least 15 minutes of its deadline (the verify step keeps its reserve)
     limit="${TEST_ENV_TIMEOUT:-480}"
     if [[ "${AGENT_DEADLINE:-}" =~ ^[0-9]+$ ]]; then
-      left=$(( AGENT_DEADLINE - $(date +%s) - 2400 ))
+      left=$(( AGENT_DEADLINE - $(date +%s) - 930 ))   # 15 minutes for the agent after prepare, plus the 30 s of describe
       [ "$left" -lt "$limit" ] && limit="$left"
     fi
-    if [ "$limit" -lt "${TEST_ENV_MIN_SECONDS:-60}" ]; then log "not enough time before the agent deadline, skipping"; exit 0; fi
+    if [ "$limit" -lt "${TEST_ENV_MIN_SECONDS:-60}" ]; then not_prepared "not enough time before the agent deadline"; fi
 
     # run_mode <mode> <seconds> <outfile>: the verify script in a session of its own, from memory, with a reduced environment
     run_mode() {
@@ -1189,7 +1251,7 @@ data:
     status=""; detail=""; howto=""
     if [ -n "$text" ]; then
       if ! sed -n '1,30p' <<<"$text" | grep -qE '^# verify-modes:.*\bprepare\b'; then
-        log "the verify script does not declare VERIFY_MODE=prepare"; exit 0
+        not_prepared "the verify script of the repository does not support the prepare mode"
       fi
       rm -f "$OUT/prepare.tsv"
       run_mode prepare "$limit" "$OUT/prepare.log"; rc=$?
@@ -1213,7 +1275,7 @@ data:
       detail="Maven dependencies"
       howto="Run single tests with: mvn -B -ntp test -Dtest=<TestClass>"
     else
-      exit 0
+      not_prepared "no verify script for the repository and no Maven build"
     fi
     log "status ${status}: ${detail}"
     printf 'Test environment (prepared before you started): %s\n%s\n\n%s\n\n' "$status" "${detail%; }" "$howto"
@@ -1245,14 +1307,38 @@ data:
     # No `core` in the image (pin of the manifests ahead of the image tag): a warning, the run goes on without skills
     if [ -z "$names" ]; then echo "agent-home: no skills of pack core in $root: the run has no skills" >&2
     else echo "Skills installed (packs=core):$names"; fi
-    # Observe (S1): what the selection for this repository would install; the packs themselves are installed from S3
-    if [ -n "${FACTORY_CONFIG:-}" ] && [ -n "${REPO_FULL_NAME:-}" ] && [ -f /opt/factory/factory_config.py ]; then
-      sel="$(python3 /opt/factory/factory_config.py skills --repo "$REPO_FULL_NAME" --dir "${FACTORY_CONFIG_DIR:-/workspace/factory}" \
+    # Skills packs of the repository (S3): the selection (core + the packs of the operator and of factory.yaml) comes from the
+    # loader's bundle; FACTORY_SKILLS_MODE=observe only logs it, enforce installs the packs besides core
+    if [ -n "${FACTORY_CONFIG:-}" ] && [ -n "${REPO_FULL_NAME:-}" ] && [ -f "${FACTORY_CONFIG_PY:-/opt/factory/factory_config.py}" ]; then
+      sel="$(python3 "${FACTORY_CONFIG_PY:-/opt/factory/factory_config.py}" skills --repo "$REPO_FULL_NAME" --dir "${FACTORY_CONFIG_DIR:-/workspace/factory}" \
         --expect "$FACTORY_CONFIG" --operator /config/factory-config.env --operator /config/review.env --operator /config/routing.env \
-        --operator /config/skills.env 2>/dev/null)" || sel="unavailable"
-      echo "Skills selection (observe, not installed yet): ${sel:-unavailable}"
+        --operator /config/skills.env 2>/dev/null)" || sel=""
+      mode="$(sed -n 's/^mode=\([a-z]*\) .*/\1/p' <<<"$sel")"
+      packs="$(sed -n 's/^mode=[a-z]* packs=//p' <<<"$sel")"
+      grep -q '^stacks=incomplete' <<<"$sel" && echo "agent-home: the tree of the repository was incomplete or unreadable, language detection may have missed packs" >&2
+      if [ "$mode" = enforce ]; then
+        extra=""
+        for pack in $packs; do
+          [ "$pack" = core ] && continue
+          if [ ! -d "$root/$pack" ]; then echo "agent-home: pack $pack is not in the image, skipped" >&2; continue; fi
+          for d in "$root/$pack"/*/; do
+            [ -f "${d}SKILL.md" ] || continue
+            n="$(basename "$d")"
+            # a skill with the name of an installed one (core first) is not merged into its directory
+            case " $names$extra " in *" $n "*) echo "agent-home: skill $n of pack $pack has the name of an installed skill, skipped" >&2; continue ;; esac
+            cp -R "${d%/}" "$HOME/.claude/skills/" && cp -R "${d%/}" "$HOME/.config/opencode/skills/"
+            extra="$extra $n"
+          done
+        done
+        echo "Skills installed (packs=${packs:-core}, enforce):$names$extra"
+      else
+        if [ -n "$packs" ]; then echo "Skills selection (observe, not installed yet): packs=$packs"; else echo "Skills selection (observe, not installed yet): unavailable"; fi
+      fi
     fi
   # OpenCode permissions for every agent task: no commit, no push, no gh, no web. The model comes from routing.env.
+  # skills.paths: an isolated run (OPENCODE_DISABLE_EXTERNAL_SKILLS=true) does not scan .claude/skills and .agents/skills, of
+  # the checkout (OPENCODE_DISABLE_PROJECT_CONFIG does not stop that scan: checked with opencode 1.19) and of the home; the
+  # factory's own skills at the user level are listed here instead.
   # Printing parts of source files in bash (sed -n, nl, cat/head/tail of a .go/.py/.ts/.tsx/.js file) is refused (the last matching rule wins):
   # the agent reads with the read tool (offset, limit) or asks the lsp tool, instead of piping the repository through the shell (test #5:
   # 99 such calls, 10.7 M tokens). The skill navigate-code explains the alternatives.
@@ -1260,6 +1346,9 @@ data:
     {
       "$schema": "https://opencode.ai/config.json",
       "model": "opencode-go/deepseek-v4.1-flash",
+      "skills": {
+        "paths": ["~/.claude/skills", "~/.config/opencode/skills"]
+      },
       "lsp": true,
       "permission": {
         "edit": "allow",
@@ -1309,6 +1398,9 @@ data:
     {
       "$schema": "https://opencode.ai/config.json",
       "model": "opencode-go/deepseek-v4.1-flash",
+      "skills": {
+        "paths": ["~/.claude/skills", "~/.config/opencode/skills"]
+      },
       "lsp": false,
       "permission": {
         "edit": "allow",
@@ -1354,6 +1446,8 @@ data:
     }
   # Claude Code permissions, the same rules as opencode.json. Deny rules win over allow rules; in -p mode anything
   # not allowed is refused instead of prompting.
+  # ENABLE_TOOL_SEARCH=false: Claude Code lists LSP as a deferred tool (name only, schema loaded through ToolSearch); the agents never
+  # called ToolSearch, so they never had the LSP schema (run a8fe40e9: LSP 0 calls, ToolSearch 0). Off: every tool has its schema from the start.
   claude-settings.json: |
     {
       "permissions": {
@@ -1385,7 +1479,8 @@ data:
       },
       "env": {
         "DISABLE_AUTOUPDATER": "1",
-        "DISABLE_TELEMETRY": "1"
+        "DISABLE_TELEMETRY": "1",
+        "ENABLE_TOOL_SEARCH": "false"
       }
     }
   # Bug issues need a regression test: a new test that fails on the base commit and passes after the change.
@@ -2453,12 +2548,15 @@ data:
   # PLAN_GATE: off|observe|enforce, the plan gate (plan-spec.sh plan_gate_check): a size L plan (the person's size, else the plan's own) stops before
   # the implementation and waits for `@ai go` (result awaiting_go). observe only logs "would hold". PLAN_GATE_REPOS: repositories (or *) it
   # runs for, the format of FACTORY_AUTO_RUN_REPOS (empty = none). Read by the plan step and by reconcile; the mode of a run is fixed in its plan step.
-  # Skills packs (agents/skills/packs): the operator's side. `python` and `gitops` may be chosen; core is always installed.
-  # Until the enforce step (S3) the selection is only logged (agent-home.sh); every run installs core only.
+  # Skills packs (agents/skills/packs): the operator's side. `python`, `gitops` and `go` may be chosen; core is always installed.
+  # FACTORY_SKILLS_MODE: observe only logs the selection (agent-home.sh), enforce installs the packs of the repository besides core.
   skills.env: |
-    FACTORY_ALLOWED_SKILL_PACKS="python gitops"
+    FACTORY_SKILLS_MODE=enforce
+    # on: besides the packs above, the packs of the languages found in the repository's tree (go.mod -> go, pyproject.toml and the like -> python), only from the allowlist
+    FACTORY_SKILLS_AUTODETECT=on
+    FACTORY_ALLOWED_SKILL_PACKS="python gitops go"
     FACTORY_SKILL_PACKS_DEFAULT=""
-    FACTORY_SKILL_PACKS="Majowka/mesh-manager:python Majowka/gitops:gitops Majowka/ai-software-factory:python"
+    FACTORY_SKILL_PACKS="Majowka/mesh-manager:python,go Majowka/gitops:gitops Majowka/ai-software-factory:python"
   factory-config.env: |
     FACTORY_CONFIG_MODE=observe
     FACTORY_CONFIG_IGNORE_REPOS=""
@@ -2971,6 +3069,25 @@ data:
       e="$(awk '$1 == "implement" { e = $2 } END { print e }' "${1:-${REVIEW_GATE_OUT:-/workspace/out}/engines.txt}" 2>/dev/null || true)"
       printf '%s' "${e:-opencode}"
     }
+    # review_engine_effective <engine>: the engine that will really review. OpenCode with a used-up usage limit
+    # (Lease llm-block-opencode) falls back to Claude Code unless LLM_QUOTA_FALLBACK_REVIEW / LLM_QUOTA_FALLBACK is none (best effort: the token of Claude Code is not visible here, and an unreadable Lease counts as no limit); every other engine is itself.
+    review_engine_effective() {
+      local e="$1" until=0 fb=claude cfg="${AGENT_CONFIG_DIR:-/config}"
+      if [ "$e" = opencode ]; then
+        # The task's own value (LLM_QUOTA_FALLBACK_REVIEW) before the global one, as pick() does in agent-run.sh
+        local k
+        for k in LLM_QUOTA_FALLBACK_REVIEW LLM_QUOTA_FALLBACK; do
+          [ -f "$cfg/routing.env" ] && fb="$(sed -n 's/^[[:space:]]*'"$k"'=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)"
+          [ -n "$fb" ] && break
+        done
+        [ -n "$fb" ] || fb=claude
+        if [ -f "$cfg/llm-slot.sh" ]; then until="$( . "$cfg/llm-slot.sh" >/dev/null 2>&1; llm_block_until opencode 2>/dev/null )" || until=0; fi
+        if [[ "$until" =~ ^[0-9]+$ ]] && [ "$until" -gt "$(date +%s)" ] && [ "$fb" != none ]; then e="$fb"; fi
+      fi
+      printf '%s' "$e"
+    }
+    # review_pr_is_draft <PR URL>: exit 0 when the pull request is a draft (pr-review-agent in mode auto skips drafts)
+    review_pr_is_draft() { [ "$(gh pr view "$1" --json isDraft -q .isDraft 2>/dev/null || true)" = true ]; }
     # review_request <PR number> <head sha>: sends the event factory_review (pr-review-agent, mode auto) for that head
     # commit, with the reviewer on the other engine than the implementation. Sets rev and impl for the caller (dynamic
     # scope); needs AUTO_REVIEW_ENGINE_FOR_* from review.env and REPO_FULL_NAME. Exit 0 = the listener took the event.
@@ -3004,7 +3121,12 @@ data:
       ( . "${AGENT_CONFIG_DIR:-/config}/factory-protected.sh" && factory_hold "$REPO_FULL_NAME" "$number" ) >/dev/null 2>&1 || fp_rc=$?
       if [ "$fp_rc" != 1 ]; then echo "no independent review of the new head (factory configuration holds, rc ${fp_rc})"; return 0; fi
       [[ "$head" =~ ^[0-9a-f]{40}$ ]] || head="$(gh pr view "$pr_url" --json headRefOid -q .headRefOid 2>/dev/null || true)"
+      if review_pr_is_draft "$pr_url"; then
+        echo "the pull request is a draft: no independent review of the new head requested"
+        return 0
+      fi
       if review_request "$number" "$head"; then
+        rev="$(review_engine_effective "$rev")"
         echo "independent review of the new head ${head:0:12} requested (reviewer ${rev}, implementation ${impl})"
         note="**Independent review** of the new head \`${head:0:7}\` is requested from **${rev}**; the earlier review was for an older commit."
       else
@@ -3050,8 +3172,16 @@ data:
         else echo "auto-merge could not be enabled; merge manually"; fi
         return 0
       fi
+      if review_pr_is_draft "$pr_url"; then
+        echo "the pull request is a draft: no independent review requested, auto-merge not enabled"
+        note="**Auto-merge is off while this pull request is a draft:** no independent review is started for a draft. Mark it ready for review, then comment \`@ai review\`."
+        gh pr comment "$pr_url" --body "$note" >/dev/null 2>&1 || true
+        [ -d "${REVIEW_GATE_OUT:-/workspace/out}" ] && printf '\n%s\n' "$note" >> "${REVIEW_GATE_OUT:-/workspace/out}/summary.md" 2>/dev/null || true
+        return 0
+      fi
       head="$(gh pr view "$pr_url" --json headRefOid -q .headRefOid 2>/dev/null || true)"
       if review_request "$number" "$head"; then
+        rev="$(review_engine_effective "$rev")"
         echo "auto-merge waits for the independent review (reviewer ${rev}, implementation ${impl})"
         note="**Auto-merge** waits for an independent review of the pull request by **${rev}** (the code was written by ${impl}). It is turned on only when that review finds no blocker."
       else
@@ -3427,7 +3557,7 @@ data:
     # Fields: v, finished, run, uid, pipeline, repo, kind (issue|pr), number, mode, author, created, started, queued_s
     # (waiting for the dispatcher), duration_s, result (succeeded|skipped|awaiting_go|failed|timeout|cancelled|unauthorized), reason,
     # tasks {name: {r: reason, s: seconds}}, agents [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], claude {tasks, s},
-    # tokens {i input, o output, r reasoning, cr cache read, cw cache write, t total, usd cost the engines report}, fallbacks, pr_url, pushed, verify_failed, fail {cls (timeout|eviction|oom|ci|review-blocker|budget|conflict|hold|verify|limit|other), gate (first red gate of the last verify attempt, [a-z0-9._-]{1,40})}, image (12 hex of the first step image digest), origin (where the run came from, e.g. standing:flaky: label ai-factory/origin or param origin of the PipelineRun, [a-z0-9:._-]{1,40}; absent = a person or a webhook), observe (mode observe: the verdict of the review that was only logged), factory_config (<status>@<12 hex of the default branch> of .factory/factory.yaml, from record-run), diff_gate ({mode: off|observe|enforce, reasons: [factory|protected|classB|count], files: N}, from record-run; closed values only, v stays 1: readers N and N-1 ignore a missing or unknown field), size (s|m|l of the task) and size_src (human|plan|triage), from record-run, plan_gate ({mode: off|observe|enforce, size: s|m|l|null, hold: bool}, the plan gate of the plan step, from record-run; hold = a size L plan, held in enforce, only logged in observe), truncated. result `awaiting_go`: the plan waits for @ai go (planning flow D2), no fail class. Empty fields are left out.
+    # tokens {i input, o output, r reasoning, cr cache read, cw cache write, t total, usd cost the engines report}, fallbacks, pr_url, pushed, verify_failed, gates ([[name, p pass|f fail|w repo problem|i infrastructure, seconds]] of the last verify attempt, from record-run), fail {cls (timeout|eviction|oom|ci|review-blocker|budget|conflict|hold|verify|limit|other), gate (first red gate of the last verify attempt, [a-z0-9._-]{1,40})}, image (12 hex of the first step image digest), origin (where the run came from, e.g. standing:flaky: label ai-factory/origin or param origin of the PipelineRun, [a-z0-9:._-]{1,40}; absent = a person or a webhook), observe (mode observe: the verdict of the review that was only logged), factory_config (<status>@<12 hex of the default branch> of .factory/factory.yaml, from record-run), diff_gate ({mode: off|observe|enforce, reasons: [factory|protected|classB|count], files: N}, from record-run; closed values only, v stays 1: readers N and N-1 ignore a missing or unknown field), size (s|m|l of the task) and size_src (human|plan|triage), from record-run, plan_gate ({mode: off|observe|enforce, size: s|m|l|null, hold: bool}, the plan gate of the plan step, from record-run; hold = a size L plan, held in enforce, only logged in observe), truncated. result `awaiting_go`: the plan waits for @ai go (planning flow D2), no fail class. Empty fields are left out.
     run_log_entry() {
       jq -c --slurpfile tr "$2" '
         def secs(a; b): if a != null and b != null then ((b | fromdateiso8601) - (a | fromdateiso8601)) else null end;
@@ -3470,6 +3600,8 @@ data:
             else null end) as $dg
         | ($sum.plan_gate | if type == "object" and (.mode | IN("off", "observe", "enforce"))
             then {mode, size: (.size | if IN("s", "m", "l") then . else null end), hold: (.hold == true)} else null end) as $pg
+        | ($sum.gates | if type == "array" then [.[]? | select(type == "array" and length == 3 and (.[0] | type == "string" and test("^[a-z0-9][a-z0-9._-]{0,39}$"))
+            and (.[1] | IN("p", "f", "w", "i")) and (.[2] | type == "number" and . >= 0))][0:12] | if length == 0 then null else . end else null end) as $gates
         | (($sum.tsize // "") | if test("^[sml]$") then . else null end) as $size
         | (($sum.tsize_src // "") | if test("^(human|plan|triage)$") then . else null end) as $size_src
         | {
@@ -3505,6 +3637,7 @@ data:
             pr_url: $sum.pr_url,
             pushed: $sum.pushed,
             verify_failed: $sum.verify_failed,
+            gates: $gates,
             fail: (if $cls == "" then null else ({cls: $cls} + (if $gate != "" then {gate: $gate} else {} end)) end),
             image: $image,
             origin: (if $origin == "" then null else $origin end),
@@ -3581,6 +3714,32 @@ data:
         case "$code" in 400|401|403|404) return 1 ;; esac
         sleep $((attempt * 5))
       done
+      return 1
+    }
+
+    # run_log_loki <entry file>: pushes one entry to Grafana Cloud Loki as one log line (the viewer: Explore and the run-time
+    # dashboard in infrastructure/grafana). LOKI_URL (https://logs-prod-<n>.grafana.net/loki/api/v1/push, empty = off),
+    # LOKI_USER and LOKI_TOKEN (access policy token, logs:write only). Labels stay few (service_name, pipeline, result, repo);
+    # the rest is in the line as JSON, without the author. The same entry pushed twice is dropped by Loki (same time and line).
+    # Fail-open: returns 1 and says why on stderr, the caller does not stop on it. Needs jq and curl.
+    run_log_loki() {
+      local file="$1" ns code t0
+      [ -n "${LOKI_URL:-}" ] && [ -n "${LOKI_USER:-}" ] && [ -n "${LOKI_TOKEN:-}" ] || return 0
+      # Time budget for all pushes of one job (LOKI_BUDGET_S, default 30 s), so a slow Loki cannot eat the time the job needs to prune
+      if [ "${_loki_spent:-0}" -ge "${LOKI_BUDGET_S:-30}" ]; then
+        [ -n "${_loki_budget_said:-}" ] || echo "loki: time budget spent, the rest of the entries are not pushed (R2 has them)" >&2
+        _loki_budget_said=1; return 1
+      fi
+      ns="$(date -u -d "$(jq -r .finished "$file")" +%s 2>/dev/null)" || { echo "loki: entry without finish time" >&2; return 1; }
+      jq -c --arg ns "${ns}000000000" '{streams: [{stream: {service_name: "factory-run", pipeline: (.pipeline // "unknown"),
+          result: (.result // "unknown"), repo: (.repo // "unknown")}, values: [[$ns, (del(.author) | tojson)]]}]}' "$file" > /tmp/loki-body.json
+      t0=$SECONDS
+      # credentials through stdin (-K -), not in the argument list (visible in /proc)
+      code="$(printf 'user = "%s:%s"\n' "$LOKI_USER" "$LOKI_TOKEN" | curl -sS -o /tmp/loki-resp.txt -w '%{http_code}' --connect-timeout 5 --max-time 10 \
+        -X POST -K - -H 'Content-Type: application/json' --data-binary @/tmp/loki-body.json "$LOKI_URL" || true)"
+      _loki_spent=$(( ${_loki_spent:-0} + SECONDS - t0 ))
+      case "$code" in 2*) return 0 ;; esac
+      echo "loki: push HTTP ${code:-000} $(head -c 200 /tmp/loki-resp.txt 2>/dev/null)" >&2
       return 1
     }
   # Auto-resume after a transient failure, sourced by report-failure (needs jq). The run-dispatcher Deployment reads the

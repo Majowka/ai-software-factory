@@ -36,8 +36,11 @@ content never comes from the repository. The operator decides in `skills.env` (`
 repository may choose; `FACTORY_SKILL_PACKS_DEFAULT`: packs of every repository without an entry; `FACTORY_SKILL_PACKS`:
 `owner/repo:pack[,pack]` entries separated by spaces). The selection is `core`, the operator's packs for the repository
 and the packs of the file, the last two only from the allowlist; a key such as `allow` in the file is ignored with a
-warning. State: the selection is only logged in the `prepare` step (`Skills selection (observe, not installed yet)`);
-every run installs `core` only until the packs exist and the enforce step.
+warning. With `FACTORY_SKILLS_AUTODETECT=on` the packs of the languages found in the repository are added (from the tree of the default
+branch, read by the load task: `go.mod` gives `go`, `pyproject.toml`, `setup.py`, `pytest.ini` and the like give `python`, in a
+subdirectory too, not under `vendor/` or `node_modules/`), only when the operator allows the pack. `FACTORY_SKILLS_MODE` in `skills.env`: `observe` only logs the selection in the `prepare` step
+(`Skills selection (observe, not installed yet)`) and installs `core`; `enforce` also installs the selected packs
+(`Skills installed (packs=..., enforce)`). A pack that the image lacks is skipped with a warning.
 
 ## Trust
 
@@ -174,7 +177,7 @@ Before the engine of the implement step starts, `test-env.sh` (agent-config, cal
 run single tests, and the rules (only the tests of the changed code; no full shards, which stay in verify; no installing
 packages; no editing CI or verify scripts; say in "Testing" when the environment was not ready). It runs without the engines'
 secrets and without `verify.env`, in a session of its own that is killed with its children after `TEST_ENV_TIMEOUT` seconds
-(480), and only when the agent keeps at least 40 minutes of its deadline. Nothing is run when the run's `verify-command` is
+(480), and only when the agent keeps at least 15 minutes of its deadline. Nothing is prepared (the prompt then says why: "not prepared by the pipeline (reason)") when the run's `verify-command` is
 set (or `skip`), when the repository sets `verify.command`, when the script lacks the declaration, or when the plan step asked
 questions. A failure never stops the run. The venvs live in `$HOME/.cache/verify-venv`, shared with the verify step: a venv that
 no longer matches its recorded install (package added, `.pth` or `sitecustomize` planted) is recreated before use.

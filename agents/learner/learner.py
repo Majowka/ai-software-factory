@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""run-learner (pillar 5, L1): reads the run log (R2 bucket, read-only key), counts, and posts a weekly report as an issue.
+"""run-learner (pillar 5, L1): reads the run log (R2 bucket, read-only key), counts, and posts a weekly report as an issue (MODE=daily: a daily time report, with an optional analysis by a model).
 
-No LLM, no free text from runs: the run log holds enums, numbers and names of repositories, and every string that goes
+No free text from runs reaches a model or the report (weekly: no LLM; daily: the optional analysis sees only the numeric report): the run log holds enums, numbers and names of repositories, and every string that goes
 into the report is checked against an allowlist. Candidates (a failure signature seen in at least MIN_TASKS different tasks)
 are listed in the report only; lessons come in a later step. Runs on the artifacts of this job (its issues) are excluded
 through a registry (ConfigMap run-learner-registry) that is written BEFORE an issue is created.
 
 Environment: RUN_LOG_URL, RUN_LOG_ACCESS_KEY_ID, RUN_LOG_SECRET_ACCESS_KEY, RUN_LOG_REGION (auto), WINDOW_DAYS (28),
-MIN_TASKS (3), MIN_N (10), REPORT_REPO (owner/name), DRY_RUN (true: print the report only), GH_TOKEN_CMD (prints a token).
+MIN_TASKS (3), MIN_N (10), MODE (weekly|daily), LLM_ANALYSIS (1: daily analysis by Claude, default 0), LLM_MODEL (claude-sonnet-5-5), LLM_TIMEOUT (240 s), CLAUDE_CODE_OAUTH_TOKEN (for it), REPORT_REPO (owner/name), DRY_RUN (true: print the report only), GH_TOKEN_CMD (prints a token).
 """
 import datetime as dt
 import hashlib
@@ -99,12 +99,15 @@ class RunLog:
         return json.loads(s3_get(self.url, self.key_id, self.secret, self.region, "/" + key))
 
 
-def load_entries(log, days, today, max_objects=5000):
+def load_entries(log, days, today, max_objects=5000, capped=None):
     entries = []
     for i in range(days):
         d = today - dt.timedelta(days=i)
         for key in log.list_keys(f"runs/{d:%Y}/{d:%m}/{d:%d}/"):
             if len(entries) >= max_objects:
+                print(f"run log: the cap of {max_objects} entries is reached, older days are incomplete", file=sys.stderr)
+                if capped is not None:
+                    capped.append(True)
                 return entries
             try:
                 e = log.get_json(key)
@@ -164,6 +167,62 @@ def diff_gate_stats(es):
             "max_files": max(g["files"] for g in gs)}
 
 
+def _num(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else None
+
+
+def _med(xs):
+    return round(statistics.median(xs)) if xs else None
+
+
+def time_stats(entries):
+    """Where the time of a run goes and where its agents wander, per pipeline (all repos together), from fields the run log already
+    has: tasks {name: {s}} (Tekton tasks), agents [{task, s, tools}] (plan / implement / fix / review ...), gates [[name, p|f|w|i, s]].
+    Names are allowlisted; only numbers and names reach the report."""
+    out = []
+    for pipeline in sorted({e.get("pipeline") or "?" for e in entries}):
+        es = [e for e in entries if (e.get("pipeline") or "?") == pipeline and _num(e.get("duration_s"))]
+        if not es:
+            continue
+        total = sum(e["duration_s"] for e in es)
+        tasks, atasks, gates, tools, fixes, reads = {}, {}, {}, {}, [], 0
+        bash_reads = tool_calls = 0
+        for e in es:
+            for name, t in (e.get("tasks") or {}).items() if isinstance(e.get("tasks"), dict) else []:
+                if isinstance(t, dict) and _num(t.get("s")) is not None and GATE.match(str(name)):
+                    tasks.setdefault(name, []).append(t["s"])
+            agents = [a for a in (e.get("agents") or []) if isinstance(a, dict)]
+            per = {}
+            for a in agents:
+                if GATE.match(str(a.get("task", ""))) and _num(a.get("s")) is not None:
+                    per[a["task"]] = per.get(a["task"], 0) + a["s"]
+                tl = a.get("tools")
+                if isinstance(tl, dict):
+                    tool_calls += _num(tl.get("n")) or 0
+                    bash_reads += _num(tl.get("bash_reads")) or 0
+                    reads += sum(r.get("n", 0) - 1 for r in tl.get("reads", []) if isinstance(r, dict) and isinstance(r.get("n"), int))
+                    for k, v in (tl.get("by") or {}).items() if isinstance(tl.get("by"), dict) else []:
+                        if re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$", str(k)) and _num(v) is not None:
+                            tools[k] = tools.get(k, 0) + v
+            for k, v in per.items():
+                atasks.setdefault(k, []).append(v)
+            fixes.append(sum(1 for a in agents if a.get("task") == "fix"))
+            for g in e.get("gates") or []:
+                if isinstance(g, list) and len(g) == 3 and GATE.match(str(g[0])) and _num(g[2]) is not None:
+                    r = gates.setdefault(g[0], {"s": [], "fail": 0})
+                    r["s"].append(g[2]); r["fail"] += 1 if g[1] == "f" else 0
+        share = lambda d: sorted(({"name": k, "n": len(v), "median_s": _med(v), "share": round(100 * sum(v) / total) if total else 0}
+                                  for k, v in d.items()), key=lambda r: -r["share"])
+        out.append({"pipeline": pipeline, "n": len(es), "median_s": _med([e["duration_s"] for e in es]), "tasks": share(tasks)[:8],
+                    "agent_tasks": share(atasks)[:8],
+                    "gates": sorted(({"name": k, "n": len(v["s"]), "median_s": _med(v["s"]), "p_fail": round(100 * v["fail"] / len(v["s"]))}
+                                     for k, v in gates.items()), key=lambda r: -(r["median_s"] or 0))[:8],
+                    "fix_rounds": round(sum(fixes) / len(fixes), 2) if fixes else None,
+                    "tools": {"calls": tool_calls, "bash_reads": bash_reads, "repeat_reads": reads,
+                              "by": sorted(tools.items(), key=lambda kv: -kv[1])[:6]}})
+    return out
+
+
 def analyse(entries, registry, min_tasks=3):
     entries = [e for e in entries if not excluded(e, registry)]
     key = task_keys(entries)
@@ -206,7 +265,7 @@ def analyse(entries, registry, min_tasks=3):
             r = by_size.setdefault((e["size"], e["size_src"]), {})
             r[e.get("result", "?")] = r.get(e.get("result", "?"), 0) + 1
     sizes = [{"size": z, "src": src, "n": sum(r.values()), "results": r} for (z, src), r in sorted(by_size.items())]
-    return {"entries": len(entries), "excluded": 0, "rows": rows, "candidates": candidates, "sizes": sizes,
+    return {"entries": len(entries), "excluded": 0, "rows": rows, "time": time_stats(entries), "candidates": candidates, "sizes": sizes,
             "all_signatures": [{"pipeline": p, "repo": r, "cls": c, "gate": g, "tasks": len(t)}
                                for (p, r, c, g), t in sorted(sigs.items(), key=lambda kv: -len(kv[1]))]}
 
@@ -223,6 +282,27 @@ def render(stats, window_days, today, min_n=10, llm_note="Etap LLM nie jest uży
         tok = "-" if r["tokens"] is None else f"{r['tokens']} (brak w {r['runs_without_tokens']} z {r['n']} runów)"
         out.append(f"| {safe(r['pipeline'])} | {safe(r['repo'])} | {r['n']} | {res} | {fmt(r['median_s'])} | {fmt(r['p90_s'])} | "
                    f"{fmt(r['median_queue_s'])} | {r['fallback_runs']} | {tok} |")
+    time_heading = False
+    for t in stats.get("time", []):
+        if t["n"] < min_n:
+            continue
+        if not time_heading:
+            time_heading = True
+            out += ["", "## Gdzie uciekł czas (udział w czasie runów, mediana na run)", ""]
+        out += [f"**{safe(t['pipeline'])}**: {t['n']} runów, mediana {t['median_s']}s, rund fix na run: {t['fix_rounds']}", "",
+                "| etap | n | mediana | udział |", "|---|---|---|---|"]
+        out += [f"| Tekton `{safe(x['name'])}` | {x['n']} | {x['median_s']}s | {x['share']}% |" for x in t["tasks"]]
+        out += [f"| agent `{safe(x['name'])}` | {x['n']} | {x['median_s']}s | {x['share']}% |" for x in t["agent_tasks"]]
+        if t["gates"]:
+            out += ["", "| bramka verify | n | mediana | czerwona |", "|---|---|---|---|"]
+            out += [f"| `{safe(x['name'])}` | {x['n']} | {x['median_s']}s | {x['p_fail']}% |" for x in t["gates"]]
+        out.append("")
+    behav = [t for t in stats.get("time", []) if t["n"] >= min_n and t["tools"]["calls"]]
+    if behav:
+        out += ["", "## Gdzie agent błądzi (wywołania narzędzi)", "", "| pipeline | wywołań | bash zamiast read | powtórne odczyty tego samego pliku | najczęstsze narzędzia |", "|---|---|---|---|---|"]
+        for t in behav:
+            k = t["tools"]
+            out.append(f"| {safe(t['pipeline'])} | {k['calls']} | {k['bash_reads']} | {k['repeat_reads']} | " + ", ".join(f"{safe(a)} {b}" for a, b in k["by"]) + " |")
     dg_rows = [r for r in stats["rows"] if r.get("diff_gate")]
     if dg_rows:
         out += ["", "## Bramka diffu (observe: tylko zliczenie, nic nie jest wstrzymywane)", "",
@@ -249,6 +329,111 @@ def render(stats, window_days, today, min_n=10, llm_note="Etap LLM nie jest uży
 
 
 # ---- registry and GitHub -------------------------------------------------------------------------------------------------
+DAILY_TITLE = "Raport dzienny fabryki"
+TARGET_S = 900  # the goal of the factory: a small fix in under 15 minutes
+REGRESS_PCT, REGRESS_MIN_S = 20, 60
+
+
+def _finished(e):
+    try:
+        f = dt.datetime.fromisoformat(str(e.get("finished")).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return f if f.tzinfo else f.replace(tzinfo=dt.timezone.utc)  # a value without a zone is read as UTC
+
+
+def _p90(xs):
+    return round(sorted(xs)[min(len(xs) - 1, int(len(xs) * 0.9))]) if xs else None
+
+
+def daily_stats(entries, now, min_n=3, incomplete=False):
+    """Last 24 h against the 24 h before, per pipeline: runs, median, p90, change of the median, regression flag, and the three biggest
+    consumers of time in the last 24 h (Tekton tasks and agent tasks by share of run time). Numbers and allowlisted names only."""
+    cur, prev = [], []
+    for e in entries:
+        f = _finished(e)
+        if f is None or _num(e.get("duration_s")) is None:  # a zero duration is a run too
+            continue
+        age = (now - f).total_seconds()
+        # an entry that finished in the future (clock skew) or before the two windows is left out
+        if 0 <= age < 86400:
+            cur.append(e)
+        elif 86400 <= age < 172800:
+            prev.append(e)
+    rows = []
+    for pipeline in sorted({e.get("pipeline") or "?" for e in cur}):
+        c = [e["duration_s"] for e in cur if (e.get("pipeline") or "?") == pipeline]
+        p = [e["duration_s"] for e in prev if (e.get("pipeline") or "?") == pipeline]
+        mc, mp = _med(c), _med(p)
+        regress = bool(not incomplete and len(c) >= min_n and len(p) >= min_n and mc - mp >= REGRESS_MIN_S and mc * 100 >= mp * (100 + REGRESS_PCT))
+        rows.append({"pipeline": pipeline, "n": len(c), "median_s": mc, "p90_s": _p90(c), "prev_n": len(p), "prev_median_s": mp,
+                     "regress": regress, "over_target": mc > TARGET_S, "over_n": sum(1 for x in c if x > TARGET_S)})
+    top = []
+    for t in time_stats(cur):
+        for kind, items in (("tekton", t["tasks"]), ("agent", t["agent_tasks"])):
+            top += [{"pipeline": t["pipeline"], "kind": kind, "name": x["name"], "share": x["share"], "median_s": x["median_s"]} for x in items]
+    top.sort(key=lambda x: -x["share"])
+    return {"rows": rows, "top": top[:3], "runs": len(cur), "prev_runs": len(prev), "incomplete": incomplete}
+
+
+def render_daily(d, today, min_n=3):
+    out = [f"{DAILY_TITLE} ({today:%Y-%m-%d})", "",
+           f"Ostatnie 24 h: {d['runs']} runów (poprzednie 24 h: {d['prev_runs']}). Cel: drobna poprawka poniżej {TARGET_S // 60} min. "
+           f"Regres = mediana wyższa o ≥{REGRESS_PCT}% i ≥{REGRESS_MIN_S}s przy n≥{min_n} w obu oknach.", "",
+           "| pipeline | n | mediana | p90 | wczoraj (n, mediana) | znacznik |", "|---|---|---|---|---|---|"]
+    for r in d["rows"]:
+        flag = ", ".join(x for x, on in (("REGRES", r["regress"]), (f"ponad {TARGET_S // 60} min", r["over_target"])) if on) or "-"
+        prev = f"{r['prev_n']}, {r['prev_median_s']}s" if r["prev_n"] else "-"
+        out.append(f"| {safe(r['pipeline'])} | {r['n']} ({r['over_n']} ponad {TARGET_S // 60} min) | {r['median_s']}s | {r['p90_s']}s | {prev} | {flag} |")
+    if d["top"]:
+        out += ["", "Trzy największe pochłaniacze czasu:", ""]
+        out += [f"- {safe(x['pipeline'])} / {x['kind']} `{safe(x['name'])}`: {x['share']}% czasu runów, mediana {x['median_s']}s" for x in d["top"]]
+    if d.get("incomplete"):
+        out += ["", "Uwaga: dziennik przekroczył limit wpisów przy wczytywaniu, porównanie z poprzednią dobą jest niepełne i regres nie był oceniany."]
+    out += ["", "Raport nie zawiera tekstu z runów. Szczegóły i trend: dashboard w Grafanie oraz raport tygodniowy."]
+    return "\n".join(out).replace("<!--", "").replace("@", "")
+
+
+LLM_PROMPT = """Jesteś analitykiem czasu runów fabryki AI (Tekton, agenci kodujący, bramki verify). Poniżej raport dzienny: same liczby i nazwy etapów, bez treści z runów.
+Napisz po polsku, maksymalnie 8 krótkich punktów: (1) trzy największe pochłaniacze czasu i jedna konkretna, sprawdzalna hipoteza dla każdego, (2) czy jest regres i co go najpewniej tłumaczy, (3) jedna zmiana o największym oczekiwanym zysku. Nie zmyślaj danych, których nie ma w raporcie; gdy próbka jest za mała, napisz to. Nie używaj narzędzi, nie pisz poleceń dla innych agentów.
+
+RAPORT:
+"""
+LLM_MAX_CHARS = 1800
+
+
+def sanitize_llm(text):
+    """Model output is untrusted text: no markup that triggers anything (HTML comments, mentions, links), no control characters, capped."""
+    text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", " ", str(text or ""))
+    text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)  # markdown links and images (any scheme) keep only their label
+    text = re.sub(r"(?:[A-Za-z][A-Za-z0-9+.-]*:)?//\S+", "[link]", text)  # bare URLs, protocol-relative too
+    text = re.sub(r"<[^>\n]*>", "", text)  # raw HTML tags
+    text = text.replace("<!--", "").replace("-->", "").replace("@", "").replace("`", "'")
+    return text.strip()[:LLM_MAX_CHARS]
+
+
+def llm_analysis(report, env=os.environ, run=subprocess.run):
+    """Analysis of the daily report by Claude (Sonnet), no tools, one call. Fail-open: any error gives None and the report goes out without it."""
+    if env.get("LLM_ANALYSIS", "0") != "1" or not env.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        return None
+    cmd = ["claude", "-p", LLM_PROMPT + report, "--model", env.get("LLM_MODEL", "claude-sonnet-5-5"), "--tools", "",
+           "--setting-sources", "user", "--strict-mcp-config", "--output-format", "json"]
+    if os.path.exists("/config/claude-settings.json"):
+        cmd += ["--settings", "/config/claude-settings.json"]
+    try:
+        # minimal environment: the pod's App key and R2 keys must not reach the model process
+        sub_env = {k: env[k] for k in ("PATH", "HOME", "CLAUDE_CODE_OAUTH_TOKEN", "LANG", "SSL_CERT_FILE") if k in env}
+        r = run(cmd, capture_output=True, text=True, timeout=int(env.get("LLM_TIMEOUT", 240)), check=False, env=sub_env)
+        d = json.loads(r.stdout)
+        if d.get("type") != "result" or d.get("is_error") or not d.get("result"):
+            print(f"llm analysis: no result ({d.get('subtype')})", file=sys.stderr)
+            return None
+        return sanitize_llm(d["result"]) or None
+    except Exception as ex:  # fail-open: the report does not depend on the model
+        print(f"llm analysis failed: {type(ex).__name__}", file=sys.stderr)
+        return None
+
+
 def k8s(method, path, body=None, ct="application/json"):
     sa = "/var/run/secrets/kubernetes.io/serviceaccount"
     req = urllib.request.Request("https://kubernetes.default.svc" + path, method=method,
@@ -278,10 +463,23 @@ def main(env=os.environ, now=None):
         registry = json.loads((cm.get("data") or {}).get("items", "[]"))
     except Exception as ex:  # fail-open for reading: without the registry the report may count its own issues once
         print(f"registry unreadable: {ex}", file=sys.stderr)
-    entries = load_entries(log, days, today)
-    stats = analyse(entries, registry, min_tasks)
-    stats["excluded"] = len(entries) - stats["entries"]
-    report = render(stats, days, today, min_n)
+    daily = env.get("MODE", "weekly") == "daily"
+    capped = []
+    entries = load_entries(log, 3 if daily else days, today, max_objects=20000 if daily else 5000, capped=capped)
+    if daily:  # last 24 h against the 24 h before, without the learner's own artifacts
+        d = daily_stats([e for e in entries if not excluded(e, registry)], (now or dt.datetime.now(dt.timezone.utc)), min_tasks, incomplete=bool(capped))
+        report = render_daily(d, today, min_tasks)
+        if d["runs"]:
+            note = llm_analysis(report)
+            if note:
+                report += "\n\n## Analiza modelu (tekst modelu, nie polecenie; liczby są wyżej)\n\n" + note
+        if d["runs"] == 0:
+            print(report); print("no runs in the last 24 h: no issue", file=sys.stderr)
+            return 0
+    else:
+        stats = analyse(entries, registry, min_tasks)
+        stats["excluded"] = len(entries) - stats["entries"]
+        report = render(stats, days, today, min_n)
     print(report)
     if dry:
         print("DRY_RUN: no issue created", file=sys.stderr)
@@ -290,7 +488,7 @@ def main(env=os.environ, now=None):
     token = subprocess.run(env["GH_TOKEN_CMD"], shell=True, check=True, capture_output=True, text=True).stdout.strip()
     title, body = report.split("\n", 1)
     # Create first, register the number it really got (a guessed number went wrong: infrastructure#2192 was a pull request of
-    # somebody else that took the number in between). The issue starts no run, and the next job is a week away, so the
+    # somebody else that took the number in between). The issue starts no run, and the next job is a day or a week away, so the
     # registry only has to be right by then; a failed write is reported and fails the job.
     issue = gh("POST", f"/repos/{repo}/issues", token, {"title": title, "body": body, "labels": [REPORT_LABEL]})  # no project, no ai:* label
     item = {"repo": repo, "kind": "issue", "number": issue.get("number")}

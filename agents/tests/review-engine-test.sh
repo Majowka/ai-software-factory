@@ -59,19 +59,73 @@ run AGENT_ENGINE_FIXED=gemini AGENT_NO_FALLBACK=1
 ok "unknown fixed engine fails"
 
 # --- isolation: AGENT_ISOLATED=1 keeps project configuration out of the engines ---
-stub opencode 'echo "OPENCODE_DISABLE_PROJECT_CONFIG=${OPENCODE_DISABLE_PROJECT_CONFIG:-unset} OPENCODE_CONFIG=${OPENCODE_CONFIG}" >> "'$w'/opencode-env"; head -c 600 /dev/zero | tr "\0" x'
+stub opencode 'echo "OPENCODE_DISABLE_PROJECT_CONFIG=${OPENCODE_DISABLE_PROJECT_CONFIG:-unset} OPENCODE_DISABLE_EXTERNAL_SKILLS=${OPENCODE_DISABLE_EXTERNAL_SKILLS:-unset} OPENCODE_CONFIG=${OPENCODE_CONFIG}" >> "'$w'/opencode-env"; head -c 600 /dev/zero | tr "\0" x'
 stub claude 'echo "$*" >> "'$w'/claude-args"; echo "{\"type\":\"result\",\"result\":\"ok\"}"'
 : > "$w/opencode-env"; : > "$w/claude-args"
-run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1 AGENT_ISOLATED=1
-grep -q "OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_CONFIG=$w/config/opencode-isolated.json" "$w/opencode-env" || fail "opencode isolated: $(cat "$w/opencode-env")"
+# Isolation is the default for every task; only AGENT_ISOLATED=0 turns it off (empty or any other value keeps it on)
+iso_oc() { grep -q "OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true OPENCODE_CONFIG=$w/config/opencode.json" "$w/opencode-env"; }
+iso_rev() { grep -q "OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true OPENCODE_CONFIG=$w/config/opencode-isolated.json" "$w/opencode-env"; }
+for v in unset 1 ""; do
+  : > "$w/opencode-env"; : > "$w/claude-args"
+  if [ "$v" = unset ]; then run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1; else run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1 AGENT_ISOLATED="$v"; fi
+  if [ "$v" = 1 ]; then iso_rev; else iso_oc; fi || fail "opencode AGENT_ISOLATED=${v}: not isolated: $(cat "$w/opencode-env")"
+  if [ "$v" = unset ]; then run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
+  else run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t AGENT_ISOLATED="$v"; fi
+  grep -q -- "--setting-sources user --strict-mcp-config" "$w/claude-args" || fail "claude AGENT_ISOLATED=${v}: $(cat "$w/claude-args")"
+done
+ok "both engines are isolated by default (variable unset, 1 or empty)"
+: > "$w/opencode-env"; : > "$w/claude-args"
+run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1 AGENT_ISOLATED=0
+grep -q "OPENCODE_DISABLE_PROJECT_CONFIG=unset OPENCODE_DISABLE_EXTERNAL_SKILLS=unset" "$w/opencode-env" || fail "opencode AGENT_ISOLATED=0 must not set the variable: $(cat "$w/opencode-env")"
+run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t AGENT_ISOLATED=0
+grep -q -- "--setting-sources" "$w/claude-args" && fail "claude AGENT_ISOLATED=0 got the flags"
+ok "AGENT_ISOLATED=0 is the only opt-out"
+# OpenCode scans .claude/skills and .agents/skills of the checkout even with the project config disabled (checked with opencode 1.19:
+# `opencode debug skill`); only OPENCODE_DISABLE_EXTERNAL_SKILLS stops it, and it also drops the skills of the home, which the
+# factory's config lists again as skills.paths
+python3 - "$repo_root/agents/configmap-agent-config.yaml" <<'PY' || fail "opencode.json skills.paths"
+import sys, yaml, json
+c = json.loads(yaml.safe_load(open(sys.argv[1]))["data"]["opencode.json"])
+assert c["skills"]["paths"] == ["~/.claude/skills", "~/.config/opencode/skills"], c.get("skills")
+PY
+ok "isolated OpenCode: external skill scan off, the user-level skills listed in opencode.json"
+
+# --- CLAUDE.md and AGENTS.md come from the default branch, not from the pull request branch ---
+stub opencode 'echo "$*" >> "'$w'/opencode-args"; head -c 600 /dev/zero | tr "\0" x'
+remote="$w/remote.git"; git init -q --bare -b main "$remote"
+git clone -q "$remote" "$w/seed" 2>/dev/null
+( cd "$w/seed" && git config user.email t@t && git config user.name t && git checkout -q -b main \
+  && echo "RULES-FROM-DEFAULT" > CLAUDE.md && echo "AGENTS-FROM-DEFAULT" > AGENTS.md && git add -A && git commit -qm base && git push -q origin main \
+  && git checkout -q -b pr && echo "RULES-FROM-PR-BRANCH" > CLAUDE.md && echo "AGENTS-FROM-PR-BRANCH" > AGENTS.md && git add -A && git commit -qm pr && git push -q origin pr )
+git --git-dir="$remote" symbolic-ref HEAD refs/heads/main
+rm -rf "$w/repo"; git clone -q --branch pr "$remote" "$w/repo" 2>/dev/null
+: > "$w/claude-args"; : > "$w/opencode-args"
+run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
+for x in RULES-FROM-DEFAULT AGENTS-FROM-DEFAULT; do grep -q "$x" "$w/claude-args" || fail "claude prompt lacks $x"; done
+grep -q "FROM-PR-BRANCH" "$w/claude-args" && fail "claude prompt has text of the PR branch"
 run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1
-grep -q "OPENCODE_DISABLE_PROJECT_CONFIG=unset" "$w/opencode-env" || fail "opencode not isolated sets the variable"
-ok "opencode: project config disabled only when isolated"
-run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 AGENT_ISOLATED=1 CLAUDE_CODE_OAUTH_TOKEN=t
-grep -q -- "--setting-sources user --strict-mcp-config" "$w/claude-args" || fail "claude isolated: $(cat "$w/claude-args")"
+grep -q "RULES-FROM-DEFAULT" "$w/opencode-args" && ! grep -q "FROM-PR-BRANCH" "$w/opencode-args" || fail "opencode prompt: $(cat "$w/opencode-args")"
+: > "$w/claude-args"; run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t AGENT_ISOLATED=0
+grep -q "RULES-FROM" "$w/claude-args" && fail "AGENT_ISOLATED=0 must not inject (the engine reads the project itself)"
+# a shallow single-branch clone of the base branch (triage, requirements) has no origin/HEAD: origin/<checked-out branch> is used
+rm -rf "$w/repo"; git clone -q --depth 1 --branch main "file://$remote" "$w/repo" 2>/dev/null
+git -C "$w/repo" symbolic-ref -q refs/remotes/origin/HEAD >/dev/null && git -C "$w/repo" remote set-head origin -d >/dev/null
 : > "$w/claude-args"; run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
-grep -q -- "--setting-sources" "$w/claude-args" && fail "claude not isolated got the flags"
-ok "claude: --setting-sources user and --strict-mcp-config only when isolated"
+grep -q "RULES-FROM-DEFAULT" "$w/claude-args" || fail "shallow clone without origin/HEAD: no instructions: $(cat "$w/claude-args")"
+# no ref at all (a detached, unnamed checkout): said in the log, nothing injected
+git -C "$w/repo" checkout -q --detach; : > "$w/claude-args"; run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
+grep -q "RULES-FROM" "$w/claude-args" && fail "detached checkout: nothing may be injected"
+grep -q "No default branch ref" "$w/log" || fail "the missing ref must be said in the log"
+# a huge file is cut, so the prompt stays far below the 128 KiB limit of one argument
+rm -rf "$w/seed2" "$w/repo"; git clone -q "$remote" "$w/seed2" 2>/dev/null
+( cd "$w/seed2" && git config user.email t@t && git config user.name t && git checkout -q main && head -c 150000 /dev/zero | tr '\0' 'x' > CLAUDE.md && git add -A && git commit -qm big && git push -q origin main )
+git clone -q --branch main "$remote" "$w/repo" 2>/dev/null
+: > "$w/claude-args"; run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
+[ "$(wc -c < "$w/claude-args")" -lt 60000 ] && [ "$(wc -c < "$w/claude-args")" -gt 20000 ] || fail "oversized CLAUDE.md not cut to 20000 bytes: $(wc -c < "$w/claude-args")"
+rm -rf "$w/repo"; mkdir -p "$w/repo"; : > "$w/claude-args"
+run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
+grep -q "Instructions of the repository" "$w/claude-args" && fail "no repository: nothing must be injected"
+ok "CLAUDE.md and AGENTS.md are injected from the default branch (both engines); none from the PR branch, none without isolation or repository"
 
 # The strip step of prepare removes agent configuration at any depth, and nothing else
 python3 - "$repo_root/tekton/pipeline-pr-review-agent.yaml" > "$w/strip.sh" <<'PY'
@@ -115,7 +169,7 @@ rev = tasks["review"]["taskSpec"]["steps"][0]
 env = {e["name"]: e.get("value") for e in rev["env"]}
 assert env["AGENT_NO_FALLBACK"] == "1" and env["AGENT_ENGINE_FIXED"] == "$(params.engine)"
 assert not any(e["name"].startswith("GITHUB_APP") for e in rev["env"]), "the review step must not hold the App key"
-assert env["AGENT_ISOLATED"] == "1"
+assert env["AGENT_ISOLATED"] == "1"  # explicit in the review; it is also the default of agent-run.sh
 spec_ws = {w["name"]: w for w in tasks["review"]["taskSpec"]["workspaces"]}
 assert spec_ws["repo"]["readOnly"] is True and spec_ws["repo"]["mountPath"] == "/workspace/repo", "checkout must be read-only"
 bind = {w["name"]: w for w in tasks["review"]["workspaces"]}

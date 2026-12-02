@@ -225,5 +225,124 @@ class S3(unittest.TestCase):
         self.assertEqual(sig(mine), sig(r.headers["Authorization"]))
 
 
+class TimeSection(unittest.TestCase):
+    def runs(self, n=10):
+        return [e(number=i, duration_s=600, tasks={"verify": {"r": "Succeeded", "s": 300}, "bad name!": {"s": 5}},
+                  agents=[{"task": "fix", "s": 60, "tools": {"n": 10, "by": {"bash": 6, "read": 4}, "bash_reads": 3, "reads": [{"f": "a", "n": 3}]}},
+                          {"task": "review", "s": 120}],
+                  gates=[["go", "f", 100], ["guards", "p", 20], ["BAD NAME", "p", 1]]) for i in range(n)]
+
+    def test_time_and_behaviour_sections(self):
+        st = L.analyse(self.runs(), [])
+        t = st["time"][0]
+        self.assertEqual(t["fix_rounds"], 1.0)
+        self.assertEqual([x["name"] for x in t["tasks"]], ["verify"])
+        self.assertEqual(t["tasks"][0]["share"], 50)
+        self.assertEqual({x["name"]: x["share"] for x in t["agent_tasks"]}, {"review": 20, "fix": 10})
+        self.assertEqual([(g["name"], g["p_fail"]) for g in t["gates"]], [("go", 100), ("guards", 0)])
+        self.assertEqual(t["tools"]["repeat_reads"], 20)
+        rep = L.render(st, 28, TODAY)
+        self.assertIn("Gdzie uciekł czas", rep)
+        self.assertIn("Gdzie agent błądzi", rep)
+        self.assertNotIn("BAD NAME", rep)
+
+    def test_one_heading_for_two_pipelines(self):
+        es = self.runs() + [dict(r, pipeline="pr-comment-agent") for r in self.runs()]
+        rep = L.render(L.analyse(es, []), 28, TODAY)
+        self.assertEqual(rep.count("## Gdzie uciekł czas"), 1)
+        self.assertIn("**pr-comment-agent**", rep)
+
+    def test_hidden_below_min_n_and_old_entries_are_fine(self):
+        self.assertNotIn("Gdzie uciekł czas", L.render(L.analyse(self.runs(3), []), 28, TODAY))
+        old = L.analyse([e(number=i) for i in range(12)], [])
+        self.assertNotIn("Gdzie agent błądzi", L.render(old, 28, TODAY))
+
+
+class Daily(unittest.TestCase):
+    NOW = dt.datetime(2026, 12, 7, 6, 0, tzinfo=dt.timezone.utc)
+
+    def run_at(self, hours_ago, s, **kw):
+        f = (self.NOW - dt.timedelta(hours=hours_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return e(finished=f, duration_s=s, tasks={"verify": {"s": s // 2}}, **kw)
+
+    def test_regression_and_target_flags(self):
+        es = [self.run_at(2 + i, 1200) for i in range(4)] + [self.run_at(30 + i, 600) for i in range(4)]
+        d = L.daily_stats(es, self.NOW)
+        r = d["rows"][0]
+        self.assertEqual((r["n"], r["median_s"], r["prev_n"], r["prev_median_s"], r["regress"], r["over_target"]), (4, 1200, 4, 600, True, True))
+        self.assertEqual(d["top"][0]["name"], "verify")
+        rep = L.render_daily(d, TODAY)
+        self.assertIn("REGRES", rep)
+        self.assertTrue(rep.startswith(L.DAILY_TITLE))
+
+    def test_no_regression_on_small_samples_or_small_change(self):
+        es = [self.run_at(2, 1200), self.run_at(3, 1200), self.run_at(30, 600), self.run_at(31, 600)]
+        self.assertFalse(L.daily_stats(es, self.NOW)["rows"][0]["regress"])
+        es = [self.run_at(2 + i, 650) for i in range(4)] + [self.run_at(30 + i, 600) for i in range(4)]
+        self.assertFalse(L.daily_stats(es, self.NOW)["rows"][0]["regress"])
+
+    def test_a_timestamp_without_a_zone_does_not_crash(self):
+        es = [e(finished="2026-12-07T05:00:00", duration_s=100), e(finished="2026-12-07", duration_s=100)]
+        L.daily_stats(es, self.NOW)  # a bare date and a naive time: no TypeError
+        d = L.daily_stats([e(finished="2026-12-07T05:00:00", duration_s=100)], self.NOW)
+        self.assertEqual(d["runs"], 1)
+
+    def test_zero_duration_counts_and_slow_runs_are_counted(self):
+        es = [self.run_at(2, 0), self.run_at(3, 1000), self.run_at(4, 100)]
+        r = L.daily_stats(es, self.NOW)["rows"][0]
+        self.assertEqual((r["n"], r["over_n"]), (3, 1))
+        self.assertIn("(1 ponad 15 min)", L.render_daily(L.daily_stats(es, self.NOW), TODAY))
+
+    def test_a_truncated_load_does_not_flag_a_regression(self):
+        es = [self.run_at(2 + i, 1200) for i in range(4)] + [self.run_at(30 + i, 600) for i in range(4)]
+        d = L.daily_stats(es, self.NOW, incomplete=True)
+        self.assertFalse(d["rows"][0]["regress"])
+        self.assertIn("niepełne", L.render_daily(d, TODAY))
+
+    def test_old_entries_and_bad_timestamps_are_ignored(self):
+        es = [self.run_at(100, 900), e(finished="garbage", duration_s=5), e(duration_s=5)]
+        d = L.daily_stats(es, self.NOW)
+        self.assertEqual((d["runs"], d["prev_runs"], d["rows"]), (0, 0, []))
+
+
+class LlmAnalysis(unittest.TestCase):
+    def fake(self, stdout, rc=0, raises=None):
+        def run(cmd, **kw):
+            self.cmd = cmd
+            if raises:
+                raise raises
+            return type("R", (), {"stdout": stdout, "returncode": rc})()
+        return run
+
+    ENV = {"LLM_ANALYSIS": "1", "CLAUDE_CODE_OAUTH_TOKEN": "x"}
+
+    def test_off_by_default_and_without_a_token(self):
+        self.assertIsNone(L.llm_analysis("r", {"CLAUDE_CODE_OAUTH_TOKEN": "x"}, self.fake("")))
+        self.assertIsNone(L.llm_analysis("r", {"LLM_ANALYSIS": "1"}, self.fake("")))
+
+    def test_answer_is_sanitized_and_called_without_tools(self):
+        out = json.dumps({"type": "result", "result": "1. Zrób @ai go <!-- x --> zobacz https://evil.example/a `rm`\x07" + "x" * 5000})
+        a = L.llm_analysis("raport", self.ENV, self.fake(out))
+        self.assertNotIn("@", a); self.assertNotIn("<!--", a); self.assertNotIn("evil.example", a); self.assertNotIn("`", a)
+        self.assertLessEqual(len(a), L.LLM_MAX_CHARS)
+        self.assertEqual(self.cmd[self.cmd.index("--tools") + 1], "")
+        self.assertEqual(self.cmd[self.cmd.index("--model") + 1], "claude-sonnet-5-5")
+
+    def test_html_stripped_and_env_minimal(self):
+        out = json.dumps({"type": "result", "result": "a <img src=x onerror=y> b <details>c</details>"})
+        envs = {}
+        def run(cmd, **kw):
+            envs.update(kw["env"])
+            return type("R", (), {"stdout": out, "returncode": 0})()
+        a = L.llm_analysis("r", dict(self.ENV, PATH="/bin", GH_APP_KEY="secret", R2_KEY="s"), run)
+        self.assertNotIn("<", a)
+        self.assertEqual(set(envs), {"PATH", "CLAUDE_CODE_OAUTH_TOKEN"})
+
+    def test_errors_give_none(self):
+        self.assertIsNone(L.llm_analysis("r", self.ENV, self.fake("not json")))
+        self.assertIsNone(L.llm_analysis("r", self.ENV, self.fake(json.dumps({"type": "result", "is_error": True, "result": "x"}))))
+        self.assertIsNone(L.llm_analysis("r", self.ENV, self.fake("", raises=TimeoutError())))
+
+
 if __name__ == "__main__":
     unittest.main()
