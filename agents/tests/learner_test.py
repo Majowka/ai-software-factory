@@ -281,6 +281,12 @@ class Daily(unittest.TestCase):
         es = [self.run_at(2 + i, 650) for i in range(4)] + [self.run_at(30 + i, 600) for i in range(4)]
         self.assertFalse(L.daily_stats(es, self.NOW)["rows"][0]["regress"])
 
+    def test_a_timestamp_without_a_zone_does_not_crash(self):
+        es = [e(finished="2026-12-07T05:00:00", duration_s=100), e(finished="2026-12-07", duration_s=100)]
+        L.daily_stats(es, self.NOW)  # a bare date and a naive time: no TypeError
+        d = L.daily_stats([e(finished="2026-12-07T05:00:00", duration_s=100)], self.NOW)
+        self.assertEqual(d["runs"], 1)
+
     def test_old_entries_and_bad_timestamps_are_ignored(self):
         es = [self.run_at(100, 900), e(finished="garbage", duration_s=5), e(duration_s=5)]
         d = L.daily_stats(es, self.NOW)

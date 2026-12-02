@@ -333,9 +333,10 @@ REGRESS_PCT, REGRESS_MIN_S = 20, 60
 
 def _finished(e):
     try:
-        return dt.datetime.fromisoformat(str(e.get("finished")).replace("Z", "+00:00"))
+        f = dt.datetime.fromisoformat(str(e.get("finished")).replace("Z", "+00:00"))
     except ValueError:
         return None
+    return f if f.tzinfo else f.replace(tzinfo=dt.timezone.utc)  # a value without a zone is read as UTC
 
 
 def _p90(xs):
@@ -351,7 +352,11 @@ def daily_stats(entries, now, min_n=3):
         if f is None or not _num(e.get("duration_s")):
             continue
         age = (now - f).total_seconds()
-        (cur if 0 <= age < 86400 else prev if 86400 <= age < 172800 else []).append(e)
+        # an entry that finished in the future (clock skew) or before the two windows is left out
+        if 0 <= age < 86400:
+            cur.append(e)
+        elif 86400 <= age < 172800:
+            prev.append(e)
     rows = []
     for pipeline in sorted({e.get("pipeline") or "?" for e in cur}):
         c = [e["duration_s"] for e in cur if (e.get("pipeline") or "?") == pipeline]
@@ -368,10 +373,10 @@ def daily_stats(entries, now, min_n=3):
     return {"rows": rows, "top": top[:3], "runs": len(cur), "prev_runs": len(prev)}
 
 
-def render_daily(d, today):
+def render_daily(d, today, min_n=3):
     out = [f"{DAILY_TITLE} ({today:%Y-%m-%d})", "",
            f"Ostatnie 24 h: {d['runs']} runów (poprzednie 24 h: {d['prev_runs']}). Cel: drobna poprawka poniżej {TARGET_S // 60} min. "
-           f"Regres = mediana wyższa o ≥{REGRESS_PCT}% i ≥{REGRESS_MIN_S}s przy n≥3 w obu oknach.", "",
+           f"Regres = mediana wyższa o ≥{REGRESS_PCT}% i ≥{REGRESS_MIN_S}s przy n≥{min_n} w obu oknach.", "",
            "| pipeline | n | mediana | p90 | wczoraj (n, mediana) | znacznik |", "|---|---|---|---|---|---|"]
     for r in d["rows"]:
         flag = ", ".join(x for x, on in (("REGRES", r["regress"]), (f"ponad {TARGET_S // 60} min", r["over_target"])) if on) or "-"
@@ -417,7 +422,7 @@ def main(env=os.environ, now=None):
     entries = load_entries(log, 3 if daily else days, today)
     if daily:  # last 24 h against the 24 h before, without the learner's own artifacts
         d = daily_stats([e for e in entries if not excluded(e, registry)], (now or dt.datetime.now(dt.timezone.utc)), min_tasks)
-        report = render_daily(d, today)
+        report = render_daily(d, today, min_tasks)
         if d["runs"] == 0:
             print(report); print("no runs in the last 24 h: no issue", file=sys.stderr)
             return 0
