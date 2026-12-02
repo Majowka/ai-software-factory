@@ -426,6 +426,21 @@ data:
     proc_kill_session() { :; }; proc_sweep() { :; }
     [ -f /config/proc-sweep.sh ] && source /config/proc-sweep.sh
     engine_sid_file="$(mktemp)"
+    # otel_env_for <task> <model>: sets the array otel_env, the OTEL_* variables for the Claude Code process, only when
+    # FACTORY_OTLP_ENDPOINT is set (empty = off, then the array is empty and `env` changes nothing). The endpoint is the
+    # in-cluster collector, which holds the Grafana Cloud token and redacts; the agent never gets a token. Native Claude Code
+    # telemetry: metrics (tokens, cost, active time per model), events (api requests, tool results with duration, errors).
+    # Prompts, tool arguments and the account e-mail are not exported (switched off explicitly), and the session id stays
+    # off the metrics (series count on the free Grafana Cloud tier).
+    otel_env_for() {
+      otel_env=()
+      [ -n "${FACTORY_OTLP_ENDPOINT:-}" ] || return 0
+      otel_env=(CLAUDE_CODE_ENABLE_TELEMETRY=1 OTEL_METRICS_EXPORTER=otlp OTEL_LOGS_EXPORTER=otlp
+        OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf OTEL_EXPORTER_OTLP_ENDPOINT="$FACTORY_OTLP_ENDPOINT"
+        OTEL_LOG_USER_PROMPTS=0 OTEL_LOG_TOOL_DETAILS=0 OTEL_METRICS_INCLUDE_SESSION_ID=false
+        OTEL_METRICS_INCLUDE_ACCOUNT_UUID=false OTEL_METRIC_EXPORT_INTERVAL=30000
+        OTEL_RESOURCE_ATTRIBUTES="service.name=factory-agent,factory.task=$1,factory.model=$2,factory.pod=${HOSTNAME:-unknown}")
+    }
     engine_session=(bash -c 'echo $$ > "$0"; lib="$1"; shift; "$@"; rc=$?
       if [ -f "$lib" ]; then source "$lib"; proc_kill_session $$; proc_sweep "engine exit"; fi; exit $rc' "$engine_sid_file" /config/proc-sweep.sh)
     command -v setsid >/dev/null && engine_session=(setsid "${engine_session[@]}")
@@ -793,8 +808,9 @@ data:
       # (timeout, crash): whatever the engine printed.
       # Isolated (the default, see $iso): settings of the user level only (not those of the project directory)
       # and only the MCP servers of --mcp-config (none)
+      otel_env_for "$task" "$model"
       "${engine_session[@]}" \
-        timeout "$(run_seconds)" claude -p "$prompt" --model "$model" --settings /config/claude-settings.json \
+        env ${otel_env[@]+"${otel_env[@]}"} timeout "$(run_seconds)" claude -p "$prompt" --model "$model" --settings /config/claude-settings.json \
         ${lsp_plugins:+--plugin-dir "$lsp_plugins"} \
         ${iso:+--setting-sources user --strict-mcp-config} --output-format json > "$raw" 2> "$err"
       rc=$?
