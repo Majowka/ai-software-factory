@@ -124,7 +124,7 @@ def pattern_regex(pattern):
             out += "[^/]"; i += 1
         else:
             out += re.escape(pattern[i]); i += 1
-    return re.compile("^" + out + "$")
+    return re.compile("^" + out + r"\Z", re.S)
 
 
 def parse_allowlist(text):
@@ -362,9 +362,9 @@ def classify(a):
                 b.append({"path": n, "controls": why})
         res["b_files"] = b
         ref = allowlist_ref(a.repo, a.pr)
-        patterns, errors = parse_allowlist(fetch_allowlist(a.repo, ref))
-        res["allowlist_errors"] = errors
         da = default_allow(a.repo)
+        patterns, errors = ([], []) if da else parse_allowlist(fetch_allowlist(a.repo, ref))
+        res["allowlist_errors"] = errors
         excl = parse_excludes(fetch_excludes(a.repo, ref)) if da else []
         res["class"] = decide_class(res["files"], patterns, bool(files), da, excl)
     except Exception as e:  # fail-closed: no class A, no approval
