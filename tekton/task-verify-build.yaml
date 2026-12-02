@@ -506,7 +506,7 @@ spec:
                 bash /config/agent-run.sh fix 20m /workspace/agent.log "$PROMPT" || echo "Continuing"
                 rm -f .agent-summary.md .agent-pr.txt .agent-review-reply.md
                 take_regression_file
-                reverted="$(scope_guard "$last_review_tree")"
+                reverted="$(scope_guard "${last_review_tree:?}")"
                 if [ -n "$reverted" ]; then
                   echo "Self-review fix touched files outside the scope of the change; reverted: $(echo "$reverted" | tr '\n' ' ')"
                   scope_note="${scope_note:+$scope_note$'\n'}:information_source: The self-review fix also changed files outside the scope of the change; those edits were reverted, so a remark that needs them is still open: $(echo "$reverted" | sed 's/.*/`&`/' | paste -sd, -)"
