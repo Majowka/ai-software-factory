@@ -89,6 +89,10 @@ export FACTORY_CONFIG="$(bundle "l human" "")"
 check "routing.env, size l: plan stays opus" '[ "$(model plan)" = opus ]'
 export FACTORY_CONFIG="$(bundle - "engine-triage:claude")"
 check "routing.env: triage on Claude uses haiku" '[ "$(model triage)" = haiku ]'
+export FACTORY_CONFIG="$(bundle "s human" "engine-implement:claude")"
+check "routing.env, size s: implement on Claude uses haiku" '[ "$(model implement)" = haiku ]'
+export FACTORY_CONFIG="$(bundle "m human" "engine-implement:claude")"
+check "routing.env, size m: implement on Claude stays sonnet" '[ "$(model implement)" = sonnet ]'
 
 if [ "$fails" -gt 0 ]; then echo "$fails test(s) failed"; tail -n 20 "$w/agent.log"; exit 1; fi
 echo "all tests passed"
