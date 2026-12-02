@@ -286,12 +286,13 @@ spec:
           # Hard budget: a self-review of one change must stay short; a review cut off by the timeout keeps what it wrote
           git worktree remove --force "$review_tree" 2>/dev/null || true
           git worktree add -q --detach "$review_tree" "$(git -c user.name=factory -c user.email=factory@localhost commit-tree "$snapshot" -p HEAD -m self-review)"
-          ( cd "$review_tree" && exec bash /config/agent-run.sh review "${SELF_REVIEW_MINUTES:-6}m" /workspace/self-review.log "$REVIEW_PROMPT" ) > /workspace/self-review-run.log 2>&1 &
+          # own session: the whole process group can be stopped with it (the agent has children of its own)
+          ( cd "$review_tree" && exec setsid bash /config/agent-run.sh review "${SELF_REVIEW_MINUTES:-6}m" /workspace/self-review.log "$REVIEW_PROMPT" ) > /workspace/self-review-run.log 2>&1 &
           review_pid=$!
         }
         # Stops a review that is no longer wanted (the tree changed under it, the step ends)
         review_reap() {
-          if [ -n "$review_pid" ]; then pkill -TERM -P "$review_pid" 2>/dev/null || true; kill "$review_pid" 2>/dev/null || true; wait "$review_pid" 2>/dev/null || true; review_pid=""; fi
+          if [ -n "$review_pid" ]; then kill -TERM -- "-$review_pid" 2>/dev/null || true; kill "$review_pid" 2>/dev/null || true; wait "$review_pid" 2>/dev/null || true; review_pid=""; fi
           git worktree remove --force "$review_tree" 2>/dev/null || true
         }
         self_review_finish() {
@@ -482,14 +483,14 @@ spec:
                 echo "=== Self-review asks for changes, asking the agent to fix them (round ${review_fixes}/${SELF_REVIEW_FIX_ROUNDS}) ==="
                 PROMPT="A reviewer checked your change in this repository and found problems. Fix them in the code and tests; the build must still pass: ${cmd}
 
-        Address every blocker and major remark. If a remark is wrong, leave the code as it is and say why in one line in .agent-review-reply.md. Do not delete or weaken tests. Run only the tests that cover what you change (one file or a -k filter), never the whole build command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; do not write .agent-summary.md.
+        Address every blocker and major remark. You have 10 minutes and at most 40 tool calls: open only the files the remarks or the failure name, change them, run one targeted test, stop. Do not explore other components. If a remark is wrong, leave the code as it is and say why in one line in .agent-review-reply.md. Do not delete or weaken tests. Run only the tests that cover what you change (one file or a -k filter), never the whole build command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; do not write .agent-summary.md.
 
         The review:
         $(cat "$OUT/self-review.md")
 
         The task:
         $(task_context)"
-                bash /config/agent-run.sh fix "${VERIFY_REVIEW_FIX_MINUTES:-12}m" /workspace/agent.log "$PROMPT" || echo "Continuing"
+                bash /config/agent-run.sh fix "${VERIFY_REVIEW_FIX_MINUTES:-10}m" /workspace/agent.log "$PROMPT" || echo "Continuing"
                 rm -f .agent-summary.md .agent-pr.txt .agent-review-reply.md
                 take_regression_file
                 continue
@@ -564,7 +565,7 @@ spec:
               review_fixes=$((review_fixes + 1))
               review_note="
 
-        A reviewer also checked the change (the review ran next to the build) and found problems. Fix them in the same go; if a remark is wrong, leave the code as it is and say why in one line in .agent-review-reply.md. Do not delete or weaken tests.
+        A reviewer also checked the change (the review ran next to the build) and found problems. Fix them in the same go (the limits of tool calls and time above cover both); if a remark is wrong, leave the code as it is and say why in one line in .agent-review-reply.md. Do not delete or weaken tests.
 
         The review:
         $(cat "$OUT/self-review.md")
@@ -579,11 +580,11 @@ spec:
           echo "=== Build failed, asking the agent to fix it (attempt ${attempt}) ==="
           PROMPT="The build and tests of this repository fail after your changes. Fix the code so that this command passes: ${cmd}
 
-        Keep the change minimal. Do not delete or weaken tests just to make them pass. Re-run the failing tests to check your fix, not the whole command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; do not write .agent-summary.md.${script_note}
+        Keep the change minimal. You have 10 minutes and at most 40 tool calls: open only the files the remarks or the failure name, change them, run one targeted test, stop. Do not explore other components. Do not delete or weaken tests just to make them pass. Re-run the failing tests to check your fix, not the whole command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; do not write .agent-summary.md.${script_note}
 
         Last lines of the output:
         $(tail -n 150 "$LOG")${oom_note}${review_note}"
-          bash /config/agent-run.sh fix "${VERIFY_BUILD_FIX_MINUTES:-12}m" /workspace/agent.log "$PROMPT" || echo "Continuing"
+          bash /config/agent-run.sh fix "${VERIFY_BUILD_FIX_MINUTES:-10}m" /workspace/agent.log "$PROMPT" || echo "Continuing"
           rm -f .agent-review-reply.md
           rm -f .agent-summary.md .agent-pr.txt
           take_regression_file

@@ -199,5 +199,19 @@ FC="$(bundle '{"verify": {"script": ".factory/verify.sh"}}' "$script_ok")"
 REVIEW_VERDICT='VERDICT: fix\n1. [major] a.txt:1: wrong. Fix: right' run_verify
 check "green build + review remarks: fix round as before, then a second review" '[ "$(grep -c "^fix" "$w/agent-calls")" = 1 ] && [ "$(grep -c "^review" "$w/agent-calls")" = 2 ]'
 
+# 13. a review nobody collected is stopped with its children and writes nothing later; a red build whose review has no remarks
+# does not use up a round (the fixed tree is reviewed again)
+setup enforce
+FC="$(bundle '{"verify": {"command": "false", "max_fix_attempts": 0}}')"
+t0=$SECONDS; REVIEW_SLEEP=23 MAX_FIX_ATTEMPTS=0 run_verify; dt=$((SECONDS - t0))
+check "uncollected review: the step does not wait for it" '[ "$dt" -lt 15 ]'
+sleep 1
+check "uncollected review: its child process is gone" '! pgrep -f "sleep 23" >/dev/null'
+setup enforce
+FC="$(bundle '{"verify": {"command": "false", "max_fix_attempts": 1}}')"
+run_verify
+check "red build, review without remarks: the fixed tree is reviewed again (2 reviews, 1 fix)" '[ "$(grep -c "^review" "$w/agent-calls")" = 2 ] && [ "$(grep -c "^fix" "$w/agent-calls")" = 1 ]'
+check "red build, review without remarks: the fix prompt has no review section" '! grep -q "The review:" "$w/last-prompt-fix"'
+
 if [ "$fails" -gt 0 ]; then echo "$fails test(s) failed"; echo "--- last step log:"; tail -n 30 "$w/step.log"; exit 1; fi
 echo "all tests passed"
