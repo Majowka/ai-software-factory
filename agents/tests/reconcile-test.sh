@@ -308,7 +308,7 @@ dispatch() { # OK_FILE content, switch lease, switch cancel
   echo "$1" > "$w/d/ok"; : > "$w/d/calls.log"; rm -f "$w/d/tmp/"*
   mkdir -p "$w/d/mode"; echo "${2:-enforce}" > "$w/d/mode/lease"; echo "${3:-enforce}" > "$w/d/mode/cancel"; echo enforce > "$w/d/mode/mirror"
   ( export D="$w/d" MAX_ACTIVE=20 POLL_SECONDS=0 RESUME_EVERY=1 NAMESPACE=ai-factory CLOSED_FILE="$w/d/closed.txt" OK_FILE="$w/d/ok" \
-      TASK_OF_FILE="$w/d/task-of.txt" TASK_LEASE_SH="$repo_root/agents/reconcile/task-lease.sh" TL_DIR="$w/d/tl" FACTORY_REPOS="o/r" \
+      TASK_OF_FILE="$w/d/task-of.txt" TASK_LEASE_SH="$repo_root/agents/reconcile/task-lease.sh" LLM_BLOCK_SH="$repo_root/agents/reconcile/llm-block.sh" LB_DIR="$w/d/lb" TL_DIR="$w/d/tl" FACTORY_REPOS="o/r" \
       MODE_DIR="$w/d/mode" MODE_SH="$repo_root/agents/reconcile/mode.sh" ROUTING_ENV="$w/d/routing.env"
     cd "$w/d" && bash -c "source '$w/d/stub.sh'; $(sed "s#/tmp/#$w/d/tmp/#g; s#/var/run/secrets/kubernetes.io/serviceaccount#$w/sa#" "$w/dispatch.sh")" > "$w/d/out.log" 2>&1 ) || true
   # The same pod's reconcile container resumes failed runs after a complete tick (resume.sh): only while reconcile works
@@ -1228,7 +1228,7 @@ review_dispatch() { # review switch, debounce seconds, free slots
   echo "$(date +%s)" > "$w/d/ok"; echo enforce > "$w/d/mode/lease"; echo enforce > "$w/d/mode/cancel"
   echo "$1" > "$w/d/mode/review"; : > "$w/d/calls.log"; rm -f "$w/d/tmp/"*
   ( export REVIEW_DEBOUNCE_SECONDS="$2" D="$w/d" MAX_ACTIVE="$3" POLL_SECONDS=0 NAMESPACE=ai-factory CLOSED_FILE="$w/d/closed.txt" OK_FILE="$w/d/ok" \
-      TASK_OF_FILE="$w/d/task-of.txt" TASK_LEASE_SH="$repo_root/agents/reconcile/task-lease.sh" TL_DIR="$w/d/tl" \
+      TASK_OF_FILE="$w/d/task-of.txt" TASK_LEASE_SH="$repo_root/agents/reconcile/task-lease.sh" LLM_BLOCK_SH="$repo_root/agents/reconcile/llm-block.sh" LB_DIR="$w/d/lb" TL_DIR="$w/d/tl" \
       MODE_DIR="$w/d/mode" MODE_SH="$repo_root/agents/reconcile/mode.sh" ROUTING_ENV="$w/d/routing.env"
     cd "$w/d" && bash -c "source '$w/d/stub.sh'; $(sed "s#/tmp/#$w/d/tmp/#g; s#/var/run/secrets/kubernetes.io/serviceaccount#$w/sa#" "$w/dispatch.sh")" > "$w/d/out.log" 2>&1 ) || true
 }
@@ -1245,7 +1245,7 @@ started pr-review-agent-run-m1 && ! grep -q "DELETE .*run-m" "$w/d/calls.log" \
 ! started pr-review-agent-run-d1 && ok "review: a waiting automatic review waits for the debounce" || bad "debounce"
 [ "$(jq -r '.metadata.annotations["ai-factory/review-starts"] | split(" ") | length' "$(lf o/r#53)")" = 4 ] \
   && ok "review: starts are counted on the Lease of the pull request" || bad "count: $(jq -c .metadata.annotations "$(lf o/r#53)")"
-review_dispatch enforce 0 3
+REVIEW_AGED_SECONDS=99999999 review_dispatch enforce 0 3
 started issue-agent-run-i1 && ! started pr-review-agent-run-d1 && ! started pr-review-agent-run-a2 \
   && ok "review: with one free slot an implement run goes before an automatic review" || bad "priority: $(tail -12 "$w/d/out.log")"
 # OpenCode used up: on the Claude fallback an automatic review starts (within the fallback's slots); with no usable
