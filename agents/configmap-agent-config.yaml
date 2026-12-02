@@ -1910,8 +1910,33 @@ data:
     declare -a G_NAME G_STATUS G_SECS G_NOTE
     record() { G_NAME+=("$1"); G_STATUS+=("$2"); G_SECS+=("$3"); G_NOTE+=("${4:-}"); }
     # run_gate <name> <function>: output to its own log (shown in full when it fails)
+    # gate_key <name> <path>...: fingerprint of what a gate reads (content of the files under the paths, working tree
+    # included, plus this script and, for gates that look at the base branch, its commit). The verify-build loop runs the
+    # script again after every fix (build fix, regression test, self-review fix): a gate that passed on the same
+    # fingerprint is not run again. VERIFY_GATE_CACHE=0 turns it off.
+    gate_key() {
+      local name="$1"; shift
+      {
+        sha256sum "${BASH_SOURCE[0]}" 2>/dev/null
+        case "$name" in base-sync|alembic) git rev-parse "$base_ref" 2>/dev/null ;; esac
+        git ls-files -z -c -o --exclude-standard -- "$@" 2>/dev/null \
+          | while IFS= read -r -d '' f; do [ -f "$f" ] && printf '%s\0' "$f"; done \
+          | xargs -0 -r sha256sum 2>/dev/null
+      } | sha256sum | cut -d' ' -f1
+    }
     run_gate() {
-      local name="$1" fn="$2" rc=0 start=$SECONDS
+      local name="$1" fn="$2" rc=0 start=$SECONDS key="" kf="${GATE_LOGS}/${1}.passed-key"
+      shift 2
+      if [ "${VERIFY_GATE_CACHE:-1}" != 0 ] && [ "$#" -gt 0 ]; then
+        key="$(gate_key "$name" "$@")"
+        if [ -n "$key" ] && [ "$(cat "$kf" 2>/dev/null)" = "$key" ]; then
+          record "$name" pass 0 "unchanged since the attempt that passed, not run again"
+          echo "=== gate ${name}: pass (inputs unchanged since the passing attempt, not run again) ==="
+          { echo "=== gate ${name}: pass (cached) ===" >&3; } 2>/dev/null || true
+          return 0
+        fi
+      fi
+      rm -f "$kf"
       echo "=== gate ${name}: start ==="
       # fd 3 is the step's real stdout (verify-build task): the log file is only printed after the build, so an OOM kill
       # would otherwise not show which gate was running
@@ -1925,6 +1950,7 @@ data:
       if [ "$rc" -eq 0 ]; then
         tail -n 5 "${GATE_LOGS}/${name}.log"
         record "$name" pass $((SECONDS - start))
+        if [ -n "$key" ]; then printf '%s\n' "$key" > "$kf"; fi
       elif [ "$rc" -eq 4 ]; then
         # Infrastructure, not the change: the gate could not get its environment (no permission, no network, no disk). The
         # fix agent cannot repair that, so it is not a FAIL: the gate is shown as not run and the pull request stays off auto-merge
@@ -2158,12 +2184,12 @@ data:
 
     # ---- run
     echo "=== changed files: $(grep -c . <<<"$CHANGED") (base ${base_ref}) ==="
-    if want base-sync '^backend/alembic/versions/'; then run_gate base-sync gate_base_sync; CHANGED="$(changed)"; else skip_gate base-sync "no new migration"; fi
-    if want guards .; then run_gate guards gate_guards; else skip_gate guards "not selected"; fi
-    if want go '^bridge-go/'; then run_gate go gate_go; else skip_gate go "no change in bridge-go/"; fi
-    if want bridge '^bridge/'; then run_gate bridge gate_bridge; else skip_gate bridge "no change in bridge/"; fi
-    if want alembic '^backend/(alembic/|app/models/|app/core/database|requirements)'; then run_gate alembic gate_alembic; else skip_gate alembic "no migration or model change"; fi
-    if want backend '^backend/|^frontend/src/services/'; then run_gate backend gate_backend; else skip_gate backend "no change in backend/"; fi
+    if want base-sync '^backend/alembic/versions/'; then run_gate base-sync gate_base_sync backend/alembic/versions; CHANGED="$(changed)"; else skip_gate base-sync "no new migration"; fi
+    if want guards .; then run_gate guards gate_guards .; else skip_gate guards "not selected"; fi
+    if want go '^bridge-go/'; then run_gate go gate_go bridge-go; else skip_gate go "no change in bridge-go/"; fi
+    if want bridge '^bridge/'; then run_gate bridge gate_bridge bridge scripts; else skip_gate bridge "no change in bridge/"; fi
+    if want alembic '^backend/(alembic/|app/models/|app/core/database|requirements)'; then run_gate alembic gate_alembic backend; else skip_gate alembic "no migration or model change"; fi
+    if want backend '^backend/|^frontend/src/services/'; then run_gate backend gate_backend backend frontend/src/services scripts; else skip_gate backend "no change in backend/"; fi
 
     # ---- summary (stdout and ci-gates.md)
     failed=0
