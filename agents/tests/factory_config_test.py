@@ -732,7 +732,7 @@ class Skills(unittest.TestCase):
         import argparse
         with tempfile.TemporaryDirectory() as d:
             meta = {"schema": 1, "repo": "Majowka/mesh-manager", "status": "absent", "sha": SHA, "errors": [], "warnings": [],
-                    "config": {}, "stacks": ["go", "python", "Bad Name"]}
+                    "config": {}, "stacks": ["go", "python", "Bad Name"], "stacks_incomplete": True}
             digest = fc.write_bundle(d, meta)
             opf = os.path.join(d, "..", "skills-test.env")
             with open(opf, "w") as f:
@@ -742,7 +742,7 @@ class Skills(unittest.TestCase):
                 out = io.StringIO()
                 with redirect_stdout(out):
                     rc = fc.cmd_skills(a)
-                self.assertEqual((rc, out.getvalue().strip()), (0, "mode=enforce packs=core go python"))
+                self.assertEqual((rc, out.getvalue().strip()), (0, "mode=enforce packs=core go python\nstacks=incomplete"))
                 a.expect = f"{SHA}:{'0' * 64}:absent"
                 with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                     self.assertEqual(fc.cmd_skills(a), 3)

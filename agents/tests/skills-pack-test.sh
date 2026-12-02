@@ -124,6 +124,15 @@ out="$(run_sel 5 "mode=enforce packs=core python")"
 out="$(run_sel 6 "mode=enforce packs=core java")"
 { [ -e "$tmp/h6/.claude/skills/alpha" ] && [ ! -e "$tmp/h6/.claude/skills/java" ] && echo "$out" | grep -q "pack java is not in the image"; } \
   && ok "enforce: a pack that the image lacks is skipped with a warning" || fail "enforce missing pack: $out"
+mkdir -p "$tmp/skills/python/alpha"; printf -- '---\nname: alpha\ndescription: dup\n---\nPYTHON\n' > "$tmp/skills/python/alpha/SKILL.md"
+out="$(run_sel 8 "mode=enforce packs=core python")"
+{ ! grep -q PYTHON "$tmp/h8/.claude/skills/alpha/SKILL.md" && echo "$out" | grep -q "skill alpha of pack python has the name of an installed skill"; } \
+  && ok "enforce: a pack skill with the name of a core skill is skipped, core stays" || fail "duplicate skill name: $out"
+rm -rf "$tmp/skills/python/alpha"
+out="$(run_sel 9 "mode=enforce packs=core python
+stacks=incomplete")"
+{ [ -e "$tmp/h9/.claude/skills/beta/SKILL.md" ] && echo "$out" | grep -q "language detection may have missed"; } \
+  && ok "an incomplete tree is logged" || fail "incomplete stacks: $out"
 out="$(run_sel 7 "")"
 { [ -e "$tmp/h7/.claude/skills/alpha" ] && [ ! -e "$tmp/h7/.claude/skills/beta" ] && echo "$out" | grep -q "unavailable"; } \
   && ok "no selection: core only" || fail "no selection: $out"

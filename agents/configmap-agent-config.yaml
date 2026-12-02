@@ -1291,6 +1291,7 @@ data:
         --operator /config/skills.env 2>/dev/null)" || sel=""
       mode="$(sed -n 's/^mode=\([a-z]*\) .*/\1/p' <<<"$sel")"
       packs="$(sed -n 's/^mode=[a-z]* packs=//p' <<<"$sel")"
+      grep -q '^stacks=incomplete' <<<"$sel" && echo "agent-home: the tree of the repository was incomplete or unreadable, language detection may have missed packs" >&2
       if [ "$mode" = enforce ]; then
         extra=""
         for pack in $packs; do
@@ -1298,8 +1299,11 @@ data:
           if [ ! -d "$root/$pack" ]; then echo "agent-home: pack $pack is not in the image, skipped" >&2; continue; fi
           for d in "$root/$pack"/*/; do
             [ -f "${d}SKILL.md" ] || continue
+            n="$(basename "$d")"
+            # a skill with the name of an installed one (core first) is not merged into its directory
+            case " $names$extra " in *" $n "*) echo "agent-home: skill $n of pack $pack has the name of an installed skill, skipped" >&2; continue ;; esac
             cp -R "${d%/}" "$HOME/.claude/skills/" && cp -R "${d%/}" "$HOME/.config/opencode/skills/"
-            extra="$extra $(basename "$d")"
+            extra="$extra $n"
           done
         done
         echo "Skills installed (packs=${packs:-core}, enforce):$names$extra"

@@ -1000,13 +1000,14 @@ def cmd_skills(a):
     which installs them in mode enforce). Exit 3 when the bundle changed since it was loaded; a bundle that cannot be used
     gives core only."""
     op = read_operator(a.operator or DEFAULT_OPERATOR_FILES)
-    cfg, stacks = {}, []
+    cfg, stacks, incomplete = {}, [], False
     if a.expect is not None:
         if not expect_ok(a.dir, a.expect):
             print("factory configuration bundle changed since it was loaded", file=sys.stderr)
             return 3
         try:
             meta = json.loads(read_bytes(os.path.join(a.dir, "config.json")).decode("utf-8"))
+            incomplete = bool(meta.get("stacks_incomplete"))
             if isinstance(meta.get("stacks"), list):
                 stacks = [x for x in meta["stacks"] if isinstance(x, str) and PACK_NAME.match(x)]
             if meta.get("status") in ("ok", "partial"):
@@ -1015,6 +1016,8 @@ def cmd_skills(a):
             cfg = {}
     mode = op.get("FACTORY_SKILLS_MODE", "observe")
     print(f"mode={mode if mode in ('observe', 'enforce') else 'observe'} packs=" + " ".join(select_skill_packs(cfg, op, a.repo, stacks)))
+    if incomplete:
+        print("stacks=incomplete")
     return 0
 
 
