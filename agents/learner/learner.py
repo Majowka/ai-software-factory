@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""run-learner (pillar 5, L1): reads the run log (R2 bucket, read-only key), counts, and posts a weekly report as an issue.
+"""run-learner (pillar 5, L1): reads the run log (R2 bucket, read-only key), counts, and posts a weekly report as an issue (MODE=daily: a daily time report, with an optional analysis by a model).
 
-No LLM, no free text from runs: the run log holds enums, numbers and names of repositories, and every string that goes
+No free text from runs reaches a model or the report (weekly: no LLM; daily: the optional analysis sees only the numeric report): the run log holds enums, numbers and names of repositories, and every string that goes
 into the report is checked against an allowlist. Candidates (a failure signature seen in at least MIN_TASKS different tasks)
 are listed in the report only; lessons come in a later step. Runs on the artifacts of this job (its issues) are excluded
 through a registry (ConfigMap run-learner-registry) that is written BEFORE an issue is created.
 
 Environment: RUN_LOG_URL, RUN_LOG_ACCESS_KEY_ID, RUN_LOG_SECRET_ACCESS_KEY, RUN_LOG_REGION (auto), WINDOW_DAYS (28),
-MIN_TASKS (3), MIN_N (10), REPORT_REPO (owner/name), DRY_RUN (true: print the report only), GH_TOKEN_CMD (prints a token).
+MIN_TASKS (3), MIN_N (10), MODE (weekly|daily), LLM_ANALYSIS (1: daily analysis by Claude, default 0), LLM_MODEL (claude-sonnet-5-5), LLM_TIMEOUT (240 s), CLAUDE_CODE_OAUTH_TOKEN (for it), REPORT_REPO (owner/name), DRY_RUN (true: print the report only), GH_TOKEN_CMD (prints a token).
 """
 import datetime as dt
 import hashlib
@@ -405,7 +405,8 @@ LLM_MAX_CHARS = 1800
 def sanitize_llm(text):
     """Model output is untrusted text: no markup that triggers anything (HTML comments, mentions, links), no control characters, capped."""
     text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", " ", str(text or ""))
-    text = re.sub(r"https?://\S+", "[link]", text)
+    text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)  # markdown links and images (any scheme) keep only their label
+    text = re.sub(r"(?:[A-Za-z][A-Za-z0-9+.-]*:)?//\S+", "[link]", text)  # bare URLs, protocol-relative too
     text = text.replace("<!--", "").replace("-->", "").replace("@", "").replace("`", "'")
     return text.strip()[:LLM_MAX_CHARS]
 
