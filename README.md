@@ -629,7 +629,10 @@ With hosted models this also caps how much of your subscription limits parallel 
    (`backend/`: API contract and the four unit shards). The table of results (`/workspace/out/ci-gates.md`) goes to
    the self-review prompt and to the pull request description. Integration shards, MQTT, QEMU, image builds and smoke
    stay in their CI. Known failures of their CI that a change cannot fix (`ci-known--<owner>--<repo>.txt`) are marked
-   as such in the CI failure report.
+   as such in the CI failure report. For every repository, `stub-scan.sh` (`STUB_SCAN=observe`, never fails) scans the added
+   lines of Go, Python and TypeScript files outside tests for leftover stubs (`TODO: implement`, "not implemented" thrown,
+   `NotImplementedError`, `pass  # TODO`, mock libraries in production code) in seconds; the findings go to the self-review
+   prompt and to the verify note (`/workspace/out/stub-scan.md`).
 7. **`publish`** (its own task): mints a fresh token, commits and pushes. The issue pipelines also open a
    pull request and ask for the independent review, which enables auto-merge (section 6.14); `pr-comment-agent` pushes to the existing PR branch. The agent's
    summary is then posted as a comment, preceded by the verification result. If the build stays

@@ -1793,6 +1793,61 @@ data:
       if triage_split; then triage_gh_label "$issue" add requirements; fi
       return 0
     }
+  # Leftover stubs in the agent's diff (observe): source /config/stub-scan.sh, call stub_scan.
+  # stub_scan [out file]: scans only the ADDED lines of the working tree against HEAD (tracked changes and new files) of Go,
+  # Python and TypeScript/JavaScript files, outside test files (and test, fixture, mock, docs directories), with plain grep-level
+  # patterns, no LLM, in seconds. Finds: `TODO/FIXME ... implement|stub`, "not implemented" / "unimplemented" thrown, panicked or
+  # returned as an error, `NotImplementedError`, Rust-style `todo!()`/`unimplemented!()`, `pass  # TODO` (also `...  # TODO`), a
+  # `// stub` comment, and mock libraries or fakes (unittest.mock, MagicMock, jest.fn, vi.fn, sinon.stub, gomock, testify/mock)
+  # in production code. Writes a markdown table to the out file (default $VERIFY_OUT or /workspace/out/stub-scan.md), nothing
+  # when clean; never fails (returns 0). STUB_SCAN (environment or factory-config.env): off|observe|enforce; only observe works,
+  # enforce acts like observe (a report in the verify note and the self-review input, never a failure). At most 20 rows.
+  stub-scan.sh: |
+    stub_scan() {
+      local out="${1:-${VERIFY_OUT:-/workspace/out}/stub-scan.md}" mode="${STUB_SCAN:-}"
+      if [ -z "$mode" ] && [ -f /config/factory-config.env ]; then
+        mode="$(sed -n 's/^[[:space:]]*STUB_SCAN=["'"'"']\{0,1\}\([a-z]\{1,8\}\).*/\1/p' /config/factory-config.env | tail -n 1)"
+      fi
+      rm -f "$out"
+      [ "${mode:-observe}" = off ] && return 0
+      local list; list="$(mktemp)" || return 0
+      {
+        git diff HEAD -U0 --no-color --no-ext-diff -- . ':(exclude)**/target/**' 2>/dev/null | awk '
+          /^\+\+\+ / { f = ($2 == "/dev/null") ? "" : substr($2, 3); next }
+          /^@@ / { if (match($0, /\+[0-9]+/)) n = substr($0, RSTART + 1, RLENGTH - 1) + 0; next }
+          /^\+/ { if (f != "") printf "%s\t%d\t%s\n", f, n, substr($0, 2); n++ }'
+        git ls-files -o --exclude-standard -- . ':(exclude)**/target/**' 2>/dev/null | while IFS= read -r f; do
+          if [ -f "$f" ] && [ "$(wc -c < "$f")" -le 1048576 ] && grep -qI . "$f" 2>/dev/null; then
+            awk -v f="$f" '{ printf "%s\t%d\t%s\n", f, NR, $0 }' "$f"
+          fi
+        done
+      } 2>/dev/null | awk -F'\t' '
+        function skip(p,   b) {
+          b = p; sub(/.*\//, "", b)
+          if (p !~ /\.(go|py|ts|tsx|js|jsx|mjs|cjs)$/) return 1
+          if (b ~ /(_test\.go|_test\.py|\.test\.[a-z]+|\.spec\.[a-z]+)$/ || b ~ /^(test_.*|conftest)\.py$/) return 1
+          if (p ~ /(^|\/)(tests?|__tests__|testdata|fixtures?|mocks?|__mocks__|e2e|testing|node_modules|vendor|docs?|examples?)\//) return 1
+          return 0
+        }
+        function kind(t,   l) {
+          l = tolower(t)
+          if (t ~ /NotImplementedError/) return "NotImplementedError"
+          if (l ~ /(panic|throw|raise|errors\.new|fmt\.errorf|new error|error\().*(not[ _-]?(yet )?implemented|unimplemented)/) return "not implemented"
+          if (t ~ /(^|[^A-Za-z_])(todo|unimplemented)!\(/) return "todo!/unimplemented!"
+          if (t ~ /(TODO|FIXME|XXX).*([Ii]mplement|[Ss]tub)/) return "TODO implement"
+          if (t ~ /^[ \t]*(pass|\.\.\.)[ \t]*#[ \t]*(TODO|FIXME|stub|implement)/) return "pass # TODO"
+          if (t ~ /(\/\/|#|\/\*)[ \t]*(stub|placeholder|dummy|temporary stub)([ \t.:,;*]|$)/) return "stub comment"
+          if (t ~ /(unittest\.mock|import mock|from mock import|MagicMock|AsyncMock|jest\.fn\(|vi\.fn\(|sinon\.stub|gomock|testify\/mock)/) return "mock in production code"
+          return ""
+        }
+        !skip($1) { k = kind($3); if (k != "") { rows++; if (rows <= 20) { t = $3; gsub(/^[ \t]+|[ \t]+$/, "", t); gsub(/\|/, "\\|", t); if (length(t) > 100) t = substr(t, 1, 100) "..."; printf "| `%s:%s` | %s | `%s` |\n", $1, $2, k, t } } }
+        END { if (rows > 20) printf "| ... | %d more | |\n", rows - 20 }' > "$list"
+      if [ -s "$list" ]; then
+        { echo "| Where (added line) | Kind | Line |"; echo "|---|---|---|"; cat "$list"; } > "$out"
+      fi
+      rm -f "$list"
+      return 0
+    }
   # Per-repository verify scripts, used by verify-build when the pipeline gives no verify-command.
   # Key: verify--<owner>--<repo>.sh, lowercase. Run with bash in the repository root; exit 0 means green.
   # A repository without a script keeps the default: `mvn -B -ntp verify` when there is a pom.xml, otherwise nothing.
@@ -2301,6 +2356,7 @@ data:
     DIFF_GATE_MAX_FILES=50
     PLAN_GATE=observe
     PLAN_GATE_REPOS="*"
+    STUB_SCAN=observe
     FACTORY_ALLOWED_MODELS_CLAUDE="sonnet haiku"
     FACTORY_ALLOWED_MODELS_CLAUDE_PLAN="opus sonnet haiku"
     FACTORY_ALLOWED_MODELS_OPENCODE="opencode-go/deepseek-v4.1-flash"

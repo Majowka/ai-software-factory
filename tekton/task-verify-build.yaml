@@ -132,7 +132,7 @@ spec:
           [ "$left" -lt "$want" ] && want="$left"; [ "$want" -ge 30 ] || want=30; echo "$want"
         }
         build_secs() { local t="${VERIFY_BUILD_TIMEOUT:-30m}" n; n="${t%[smh]}"; case "$t" in *m) echo $((n * 60));; *h) echo $((n * 3600));; *) echo "$n";; esac; }
-        rm -f "$OUT/verify-note.md" "$OUT/verify-failed" "$OUT/self-review.md" "$OUT/regression-check.md" "$OUT/no-auto-merge" "$OUT/ci-gates.md" "$OUT/oom"
+        rm -f "$OUT/verify-note.md" "$OUT/verify-failed" "$OUT/self-review.md" "$OUT/regression-check.md" "$OUT/no-auto-merge" "$OUT/ci-gates.md" "$OUT/stub-scan.md" "$OUT/oom"
         # Notes for the status comment on the issue / PR (run-note.sh)
         run_note() { :; }
         [ -f /config/run-note.sh ] && source /config/run-note.sh
@@ -141,6 +141,9 @@ spec:
         # the working tree runs on into the next phase or changes the tree or /workspace/out after the verdict
         proc_sweep() { :; }
         [ -f /config/proc-sweep.sh ] && source /config/proc-sweep.sh
+        # Leftover stubs in the added lines (stub-scan.sh, observe): a report only, never a failure
+        stub_scan() { :; }
+        [ -f /config/stub-scan.sh ] && source /config/stub-scan.sh
         fc_note=""
         on_exit() {
           proc_sweep "end of verify"
@@ -258,6 +261,14 @@ spec:
           last_review_tree="$snapshot"
           # The CI gates of the verify script (which ran, which were skipped because the change does not touch them)
           local gates_note=""
+          local stubs_note=""
+          stub_scan "$OUT/stub-scan.md" || true
+          if [ -s "$OUT/stub-scan.md" ]; then
+            stubs_note="A cheap scan of the added lines found possible leftover stubs (not test files). Check each one: raise it only when it is real unfinished work in code the task needed, not an intended abstract method or a documented placeholder.
+        $(cat "$OUT/stub-scan.md")
+
+        "
+          fi
           if [ -s "$OUT/ci-gates.md" ]; then
             gates_note="The verify script ran these CI gates of the repository (all selected gates passed). Gates marked skipped did not run because the change does not touch their paths; raise one only with a concrete case where the change breaks what a skipped gate or a check listed as not run checks.
         $(cat "$OUT/ci-gates.md")
@@ -269,7 +280,7 @@ spec:
           run_note activity "self-review, round ${round}"
           REVIEW_PROMPT="You are a senior reviewer. Another engineer made the change below in this repository (the working tree at /workspace/repo has it applied; the diff against the last commit is in ${diff_file}). The build and tests pass: ${cmd}
 
-        ${gates_note}Decide whether this change can be merged as it is. A good change gets VERDICT: ok; do not look for something to say. Read the diff, then open the changed code, its callers and its tests; do not run any tests. You have 5 minutes and at most 15 tool calls: write a first version of /workspace/out/self-review.md after your first few reads, then refine it; read whole functions in one go instead of many small slices. Check, in this order:
+        ${gates_note}${stubs_note}Decide whether this change can be merged as it is. A good change gets VERDICT: ok; do not look for something to say. Read the diff, then open the changed code, its callers and its tests; do not run any tests. You have 5 minutes and at most 15 tool calls: write a first version of /workspace/out/self-review.md after your first few reads, then refine it; read whole functions in one go instead of many small slices. Check, in this order:
         1. Root cause: does the change fix the cause of the problem described in the task, or only hide a symptom (a retry, a broad try/except, a guard in the wrong layer, an early return)? Follow the failing path through the real code, including other processes or workers that run the same code.
         2. Correctness of the new code: error and rollback paths, transactions and sessions, async/await and threads, None/empty values, existing callers.
         3. Tests: would the new or changed tests fail without the fix? A test that only exercises a mock or a fake of the very thing that broke proves nothing.
@@ -359,6 +370,12 @@ spec:
 
         # The CI gates table of the verify script (ci-gates.md), for the verify note (PR description and comment)
         gates_details() {
+          stub_scan "$OUT/stub-scan.md" || true
+          if [ -s "$OUT/stub-scan.md" ]; then
+            printf '\n<details><summary>Possible leftover stubs (%s, observe)</summary>\n\n' "$(( $(wc -l < "$OUT/stub-scan.md") - 2 )) found"
+            cat "$OUT/stub-scan.md"
+            printf '\n</details>\n'
+          fi
           if [ -s "$OUT/ci-gates.md" ]; then
             printf '\n<details><summary>CI gates (%s)</summary>\n\n' \
               "$(grep -cE '\| :white_check_mark:' "$OUT/ci-gates.md") passed, $(grep -cE '\| :x:' "$OUT/ci-gates.md") failed, $(grep -cE '\| :warning:' "$OUT/ci-gates.md") repository problem, $(grep -cE '\| :construction:' "$OUT/ci-gates.md") not run (infrastructure)"
