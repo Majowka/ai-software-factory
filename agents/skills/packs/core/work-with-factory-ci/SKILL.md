@@ -17,3 +17,6 @@ description: Read CI failures of a pull request and decide whether they are your
    green result. If a check is wrong, say so and leave the decision to a person.
 6. A flaky-looking failure still needs a cause. One re-run is acceptable to confirm that something is not yours; say that
    you did it. Do not retry in a loop.
+7. **Finding the code.** For Go, Python and TypeScript symbols use the `lsp` tool (definition, references, document
+   symbols; `LSP` in Claude Code) before grep or `sed -n`: it gives exact locations and line ranges, so you read only
+   the range you need. Skill `navigate-code` has the arguments and a worked example.

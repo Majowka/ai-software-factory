@@ -159,6 +159,8 @@ def step_state:
             | ([ (($s.key | stage_tasks)[] as $k | $ann["ai-factory/engine-\($k)"] // empty
                   | "\(if $s.key == "verify" then "\($k): " else "" end)\(.)"
                   + ($ann["ai-factory/calls-\($k)"] // "1" | if . != "1" then " ×\(.)" else "" end)),
+                 ((($s.key | stage_tasks)[] as $k | $ann["ai-factory/tools-\($k)"] // empty
+                    | "\(if $s.key == "verify" then "\($k): " else "" end)\(.)")),
                  (if $s.start then
                     (if $s.state == "running" then "running \(since($now; $s.start) | dur)"
                      elif $s.end then ($s.end - $s.start | dur) else empty end)

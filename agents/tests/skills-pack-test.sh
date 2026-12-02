@@ -65,7 +65,7 @@ cfg = yaml.safe_load(open(root + "/agents/skills/packs/packs.yaml"))
 bad = 0
 if sorted(op["FACTORY_ALLOWED_SKILL_PACKS"].split()) != sorted(cfg["selectable"]):
     print("FAIL skills.env allows", op["FACTORY_ALLOWED_SKILL_PACKS"], "but packs.yaml selects", cfg["selectable"]); bad += 1
-want = {"Majowka/mesh-manager": ["core", "python"], "Majowka/gitops": ["core", "gitops"],
+want = {"Majowka/mesh-manager": ["core", "python", "go"], "Majowka/gitops": ["core", "gitops"],
         "Majowka/ai-software-factory": ["core", "python"], "Majowka/infrastructure": ["core"]}
 for repo, packs in want.items():
     got = fc.select_skill_packs({}, op, repo)

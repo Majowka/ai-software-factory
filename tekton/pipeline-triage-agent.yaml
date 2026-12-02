@@ -317,3 +317,6 @@ spec:
       workspaces:
         - name: work
           workspace: work
+      params:
+        - name: run-uid
+          value: $(context.pipelineRun.uid)

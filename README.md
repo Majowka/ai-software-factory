@@ -351,6 +351,22 @@ Which engine and model handle which task is set in `routing.env` (section 6.1). 
 usage limits (OpenCode Go: a 5-hour, a weekly and a monthly allowance; Claude: the limits of your plan).
 Code and issue text are sent to the provider of the engine that runs the task.
 
+Project configuration of the checkout is never loaded by an engine, in any task (`agent-run.sh`, `AGENT_ISOLATED`, on by
+default; only `AGENT_ISOLATED=0` turns it off): Claude Code runs with `--setting-sources user --strict-mcp-config`
+(no project settings or hooks, no `.mcp.json`, no project skills) and OpenCode with `OPENCODE_DISABLE_PROJECT_CONFIG=true`
+(no `opencode.json`, `.opencode`) plus `OPENCODE_DISABLE_EXTERNAL_SKILLS=true` (OpenCode scans `.claude/skills` and `.agents/skills` of the
+checkout even without project config; `skills.paths` in `opencode.json` lists the user-level skills again). The checkout may be a pull request branch written by anyone with write access, and the
+engines run with the factory's secrets. Skills and settings of the user level (`~/.claude`, `~/.config/opencode`, from the
+agent image and `fetch-skills`) are still read. `CLAUDE.md` and `AGENTS.md` of the repository root are not taken from the
+branch the agent works on: `agent-run.sh` puts their text from the default branch (`origin/HEAD` of the clone) in front of the
+task prompt, for both engines.
+The `pr-review-agent` review task is the exception: it runs from `/workspace/review`, outside the clone, and its prepare step strips every
+instruction file and agent configuration from the checkout, so nothing is injected there. The self-review in `verify-build` runs in the
+clone and does get the default-branch `CLAUDE.md` and `AGENTS.md`. This holds only while isolation is on: with `AGENT_ISOLATED=0`,
+or when the clone has no `origin/HEAD` or `origin/<branch>` ref, nothing is injected, and each injected file is cut at 20,000 bytes. Instruction files in
+subdirectories of the checkout (`src/AGENTS.md`) are plain text that an engine may still load when the agent reads a file
+there; they cannot run code, but a pull request branch can steer the model through them, like through any file it reads.
+
 ## 6. Tekton: pipelines, triggers and the listener
 
 ### 6.1 Agent configuration (ConfigMap)
@@ -629,7 +645,10 @@ With hosted models this also caps how much of your subscription limits parallel 
    (`backend/`: API contract and the four unit shards). The table of results (`/workspace/out/ci-gates.md`) goes to
    the self-review prompt and to the pull request description. Integration shards, MQTT, QEMU, image builds and smoke
    stay in their CI. Known failures of their CI that a change cannot fix (`ci-known--<owner>--<repo>.txt`) are marked
-   as such in the CI failure report.
+   as such in the CI failure report. For every repository, `stub-scan.sh` (`STUB_SCAN=observe`, never fails) scans the added
+   lines of Go, Python and TypeScript files outside tests for leftover stubs (`TODO: implement`, "not implemented" thrown,
+   `NotImplementedError`, `pass  # TODO`, mock libraries in production code) in seconds; the findings go to the self-review
+   prompt and to the verify note (`/workspace/out/stub-scan.md`).
 7. **`publish`** (its own task): mints a fresh token, commits and pushes. The issue pipelines also open a
    pull request and ask for the independent review, which enables auto-merge (section 6.14); `pr-comment-agent` pushes to the existing PR branch. The agent's
    summary is then posted as a comment, preceded by the verification result. If the build stays
@@ -1070,7 +1089,8 @@ step asks for a review instead (`auto_merge_gate` in `review-gate.sh`):
    comment could not do it. Trigger `factory-review` starts `pr-review-agent` in mode `auto`, one run per head commit.
 2. The reviewer runs on **the other engine** than the `IMPLEMENT` task of the run (`AUTO_REVIEW_ENGINE_FOR_OPENCODE=claude`,
    `AUTO_REVIEW_ENGINE_FOR_CLAUDE=opencode` in `review.env`; an `engine-review:` label on the PR still wins). If that
-   engine is not available and the run falls back to the same one, the review says so.
+   engine is not available (OpenCode's usage limit is used up and Claude is free, `LLM_QUOTA_FALLBACK[_REVIEW]=claude`) the
+   review moves to the same one (Claude) and says so, instead of failing with 75 until the reset.
 3. It works on a **fresh clone** of the pushed branch in its own workspace, with only the linked issue, the diff and the CI
    state: no PR description, plan, self-review or notes of the agent that wrote the code.
 4. Every remark must **quote the line it points to** (`quote` in `review.json`). `review-cite.sh` looks for the quote on

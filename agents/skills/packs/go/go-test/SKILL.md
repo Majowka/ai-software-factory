@@ -5,6 +5,8 @@ description: Build, test and change Go code. Use when you edit .go files or a Go
 
 # Go modules and tests
 
+0. **Navigate with `lsp` (gopls)**, not with `sed -n` or grep chains: `documentSymbol` for a file's outline, `findReferences`
+   before you change a signature, `goToImplementation` for an interface (see the `navigate-code` skill).
 1. **Find the module.** `go.mod` can be in a subdirectory (for example `bridge-go/`): run Go commands from the directory that holds
    the `go.mod` of the files you changed (`cd <module> && go test ./...`), not from the repository root.
 2. **Run the narrowest check first**: `go test ./path/to/pkg -run TestName -count=1`, then the package, then `go vet ./...`.

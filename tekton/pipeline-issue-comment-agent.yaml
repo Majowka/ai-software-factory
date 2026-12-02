@@ -529,7 +529,7 @@ spec:
 
               Rules:
               ${PROMPT_RULES}
-              - Pipeline context: you run non-interactively with no GitHub credentials; the pipeline handles git, the pull request and the issue comment, so ignore those sections of AGENTS.md. Use only the available tools (bash, read, edit, write, glob, grep, skill, task); there is no 'step', 'run' or 'todo' tool.
+              - Pipeline context: you run non-interactively with no GitHub credentials; the pipeline handles git, the pull request and the issue comment, so ignore those sections of AGENTS.md. Use only the available tools (bash, read, edit, write, glob, grep, skill, task, and lsp (LSP in Claude Code) when your engine has it); there is no 'step', 'run' or 'todo' tool. To find code in Go, Python or TypeScript files, call the lsp tool before grep or any reading in pieces. lsp with operation documentSymbol, filePath <file>, line 1, character 1 lists every symbol of the file with its line range, so you read only the range you need. lsp with operation findReferences, goToDefinition or incomingCalls and filePath, line, character (1-based, the character on the symbol name; get the line from one grep -n) answers where a symbol is defined and who uses it. The lines in lsp results count from 0: add 1 before you read. workspaceSymbol returns nothing here, skip it. Do not print parts of source files with sed -n, cat, head or tail in bash (the pipeline refuses these): read with the read tool and an offset and limit, and do not read the same file range twice: note what you found.
               - When done, write a summary to .agent-summary.md in the repository root (the pipeline posts it as the reply and, when you changed files, uses it as the pull request description; it removes it from the commit). If you changed files: Markdown with exactly these three sections: '### What changed and why' (2-4 bullets: what you changed in plain language and the reason, for a bug the root cause), '### Testing' (the tests you added or changed and the result of the tests you ran), '### Known limitations' (anything left undone, risky or worth a reviewer's attention; 'None.' if nothing). For a question with no code change: just the answer.
               - If you changed files, also write .agent-pr.txt in the repository root (the pipeline uses it for the commit and the pull request and removes it from the commit) with the line 'title: <type>(<scope>): <subject>', a Conventional Commits header in English (type one of feat, fix, docs, refactor, perf, test, build, ci, chore; scope lowercase and optional; at most 72 characters; e.g. 'fix(bridge): keep VLAN order on reload'). If the change covers only part of what the issue asks for, add the line 'scope: partial'."
               if [ -s /workspace/out/plan.md ]; then
@@ -554,13 +554,17 @@ spec:
               fi
 
               # Dependencies of the repository, ready before the engine starts (test-env.sh: the verify script in mode prepare, fail-open)
-              TEST_ENV_BLOCK=""
+              TEST_ENV_BLOCK=""; TEST_ENV_START=$SECONDS
               if [ -f /config/test-env.sh ]; then
                 TEST_ENV_BLOCK="$(bash /config/test-env.sh 2>> /workspace/out/test-env.log)" || TEST_ENV_BLOCK=""
               fi
               if [ -n "${TEST_ENV_BLOCK}" ]; then
                 PROMPT="$PROMPT"$'\n\n'"${TEST_ENV_BLOCK}"
               fi
+              echo "[test-env] $(printf '%s' "${TEST_ENV_BLOCK}" | head -n 1)"
+              [ ! -s /workspace/out/test-env.log ] || sed 's/^/[test-env] /' /workspace/out/test-env.log || true
+              [ ! -s /workspace/out/prepare.tsv ] || sed 's/^/[test-env] prepare.tsv: /' /workspace/out/prepare.tsv || true
+              echo "[test-env] took $((SECONDS - TEST_ENV_START))s, prompt block: $(printf '%s' "${TEST_ENV_BLOCK}" | wc -c) bytes"
 
               bash /config/agent-run.sh implement 65m /workspace/agent.log "$PROMPT" || echo "Continuing"
 
@@ -788,5 +792,7 @@ spec:
         - name: work
           workspace: work
       params:
+        - name: run-uid
+          value: $(context.pipelineRun.uid)
         - name: factory-config
           value: $(tasks.load-factory-config.results.factory-config)
