@@ -334,12 +334,22 @@ spec:
                     else (if $r.pr != null then .seen["\($r.pr) \($r.fold)"] = $r.name else . end)
                       | ($r | hold_key) as $h
                       | if $h == null then .out += ["start \($r.name) \($r | lease) \($r | rev)"]
-                        elif $h == "?" or .busy[$h] then .out += ["hold \($r.name)"]
+                        elif $h == "?" then .out += ["mapwait \($r.name)"]
+                        elif .busy[$h] then .out += ["hold \($r.name)"]
                         else .busy[$h] = true | .out += ["start \($r.name) \($r | lease) \($r | rev)"] end
                     end)
                 | .out[]' /tmp/runs.jsonl > /tmp/plan.txt
-              waiting="$(grep -c '^start \|^hold ' /tmp/plan.txt)"
+              waiting="$(grep -c '^start \|^hold \|^mapwait ' /tmp/plan.txt)"
               held="$(grep -c '^hold ' /tmp/plan.txt)"
+              mapwait="$(grep -c '^mapwait ' /tmp/plan.txt)"
+              # A new pull request run waits for its task (TASK_OF_FILE), which only the reconcile container writes, once per
+              # tick (a tick is RECONCILE_SECONDS plus its own duration). Ask for a tick now, once per run: reconcile
+              # (wake_sleep) ends its sleep when TASK_OF_FILE.now exists and removes the file
+              while read -r verb run into; do
+                [ "$verb" = mapwait ] || continue
+                grep -qxF "$run" /tmp/mapwait-nudged.txt 2>/dev/null && continue
+                echo "$run" >> /tmp/mapwait-nudged.txt; : > "${TASK_OF_FILE}.now"
+              done < /tmp/plan.txt
               while read -r verb run into; do
                 [ "$verb" = fold ] || continue
                 code="$(api DELETE "${runs_path}/${run}" /tmp/delete.json)"
@@ -366,7 +376,7 @@ spec:
                 done < /tmp/review-unrecorded.txt
                 mv /tmp/review-unrecorded.new /tmp/review-unrecorded.txt
               fi
-              state="active ${active}/${MAX_ACTIVE}, waiting ${waiting} (${held} held behind a run of the same task)"
+              state="active ${active}/${MAX_ACTIVE}, waiting ${waiting} (${held} held behind a run of the same task, ${mapwait} waiting for the task of their pull request)"
               [ "$state" = "$last" ] || { echo "$(date -u +%FT%TZ) ${state}"; last="$state"; }
               free=$((MAX_ACTIVE - active))
               [ -z "$llm_cap" ] || [ $((llm_cap - active)) -ge "$free" ] || free=$((llm_cap - active))

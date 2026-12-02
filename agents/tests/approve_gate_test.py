@@ -19,6 +19,7 @@ def rev(cwd, ref):
 class Fake:
     """gh stub: files of the PR, allowlist text (None = 404), errors."""
     files, allowlist, fail_files, fail_allow = [], None, False, False
+    exclude, fail_exclude, requested = None, False, []
     rules = []
     commits = []
     reviews, runs, status, threads, pr_head, posts, events = [], [], {"state": "success", "statuses": []}, [], "", [], []
@@ -30,7 +31,15 @@ class Fake:
             if cls.fail_files:
                 raise RuntimeError("boom")
             return subprocess.CompletedProcess(args, 0, "\n".join(json.dumps(f) for f in cls.files), "")
+        if "contents/.github/factory-exclude" in a:
+            cls.requested.append(a)
+            if cls.fail_exclude:
+                return subprocess.CompletedProcess(args, 1, "", "HTTP 500")
+            if cls.exclude is None:
+                return subprocess.CompletedProcess(args, 1, "", "HTTP 404 Not Found")
+            return subprocess.CompletedProcess(args, 0, cls.exclude, "")
         if "contents/.github/factory-allowlist" in a:
+            cls.requested.append(a)
             if cls.fail_allow:
                 return subprocess.CompletedProcess(args, 1, "", "HTTP 500")
             if cls.allowlist is None:
@@ -494,6 +503,47 @@ class GateReasons(unittest.TestCase):
             self.assertEqual(g.decide_class(names, self.PATTERNS), want, names)
         self.assertEqual(g.decide_class([], self.PATTERNS, False), "C")
         self.assertEqual(g.decide_class(["docs/archive/a.md"], []), "C")  # no allowlist: not class A
+
+    def test_default_allow_mode(self):
+        d = lambda names, ex=(): g.decide_class(names, [], True, True, ex)
+        self.assertEqual(d(["src/a.py", "docs/x.md"]), "A")
+        self.assertEqual(d(["src/a.py", "scripts/x.sh"]), "B")  # protected paths stay class B
+        self.assertEqual(d(["src/a.py", "secret/x.txt"], ["secret/**"]), "C")  # exclusion
+        self.assertEqual(g.decide_class([], [], False, True, []), "C")
+        self.assertEqual(g.parse_excludes("# c\n\nsecret/**\n/abs\n../x\n*.key\n"), ["secret/**", "*.key"])
+        os.environ["REVIEW_DEFAULT_ALLOW_REPOS"] = "O/Infra other/x"
+        try:
+            self.assertTrue(g.default_allow("o/infra")); self.assertFalse(g.default_allow("o/in"))
+        finally:
+            del os.environ["REVIEW_DEFAULT_ALLOW_REPOS"]
+        self.assertFalse(g.default_allow("o/infra"))
+
+    def test_default_allow_through_classify(self):
+        os.environ["REVIEW_DEFAULT_ALLOW_REPOS"] = "o/r"
+        a = argparse.Namespace(repo="o/r", pr="1", base_sha="a" * 40, head_sha="", clone="", diff="", review_json="", out="", preview=True)
+        try:
+            Fake.fail_allow, Fake.fail_files = True, False  # the allowlist is not read at all in this mode
+            Fake.requested = []; Fake.exclude, Fake.fail_exclude = None, False
+            Fake.files = [f("src/a.py")]
+            self.assertEqual(g.classify(a)["class"], "A")
+            self.assertTrue(all("factory-exclude" in r and "ref=" + "c" * 40 in r for r in Fake.requested) and Fake.requested)
+            Fake.exclude = "src/**\n"
+            self.assertEqual(g.classify(a)["class"], "C")
+            Fake.files = [f("src/a\nb.py")]  # a newline in the name does not slip past an exclusion
+            self.assertEqual(g.classify(a)["class"], "C")
+            Fake.exclude, Fake.fail_exclude = None, True
+            Fake.files = [f("src/a.py")]
+            self.assertEqual(g.classify(a)["class"], "B")  # unreadable exclusions: fail-closed
+            Fake.fail_exclude = False; Fake.fail_allow = False; Fake.allowlist = "docs/archive/**\n"
+            Fake.files = [f("scripts/x.sh")]
+            self.assertEqual(g.classify(a)["class"], "B")
+        finally:
+            del os.environ["REVIEW_DEFAULT_ALLOW_REPOS"]
+            Fake.allowlist, Fake.exclude, Fake.fail_exclude, Fake.fail_allow = None, None, False, False
+        Fake.requested = []; Fake.fail_allow = False; Fake.files = [f("docs/archive/a.md")]; Fake.allowlist = "docs/archive/**\n"
+        self.assertEqual(g.classify(a)["class"], "A")  # allowlist mode: factory-exclude is never requested
+        self.assertFalse(any("factory-exclude" in r for r in Fake.requested))
+        Fake.allowlist = None
 
     def test_classify_matches_decide_class(self):
         Fake.allowlist, Fake.fail_allow, Fake.fail_files = "docs/archive/**\n", False, False
