@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Gate cache of the mesh-manager verify script: a gate that passed on the same inputs is not run again in the next
+# attempt of the verify-build loop; a change under its paths, a failure or VERIFY_GATE_CACHE=0 runs it.
+set -uo pipefail
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+w="$(mktemp -d)"; [ -n "${KEEP:-}" ] || trap 'rm -rf "$w"' EXIT
+fails=0
+check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
+cm="$repo_root/agents/configmap-agent-config.yaml"
+awk '$0 == "  verify--majowka--mesh-manager.sh: |" { inside = 1; next } inside && /^  [^ ]/ { inside = 0 } inside { sub(/^    /, ""); print }' "$cm" > "$w/script-under-test.sh"
+# the functions under test: record, then gate_key and run_gate (up to skip_gate)
+{
+  echo 'declare -a G_NAME G_STATUS G_SECS G_NOTE'
+  awk '/^record\(\) \{/' "$w/script-under-test.sh"
+  awk '/^# gate_key <name>/ { on = 1 } on { print } /^skip_gate\(\)/ { on = 0 }' "$w/script-under-test.sh"
+} > "$w/funcs.sh"
+check "functions extracted" "grep -q '^gate_key()' $w/funcs.sh && grep -q '^run_gate()' $w/funcs.sh && grep -q '^record()' $w/funcs.sh"
+
+mkdir -p "$w/repo/go" "$w/repo/py" "$w/home"
+cd "$w/repo" && git init -q && git config user.email t@t && git config user.name t
+echo a > go/a.txt; echo b > py/b.txt; git add -A && git commit -qm init
+cat > "$w/driver.sh" <<DRIVER
+set -uo pipefail
+HOME="$w/home"; GATE_LOGS="\$HOME/gates"; mkdir -p "\$GATE_LOGS"
+BASH_SOURCE=("$w/script-under-test.sh")
+base_ref=HEAD
+source "$w/funcs.sh"
+gate_mem() { echo n/a; }
+g_go() { echo go >> "$w/ran"; return "\${GO_RC:-0}"; }
+g_py() { echo py >> "$w/ran"; return 0; }
+run_gate go g_go go >/dev/null
+run_gate py g_py py >/dev/null
+printf '%s\n' "\${G_STATUS[*]}"
+DRIVER
+run() { rm -f "$w/ran"; bash "$w/driver.sh" 2> "$w/err"; }
+ran() { tr '\n' ' ' < "$w/ran" 2>/dev/null; }
+
+out="$(run)"; check "first attempt runs both gates" "[ \"\$(ran)\" = 'go py ' ]"
+out="$(run)"; check "same inputs: no gate runs again" "[ ! -e $w/ran ]"
+check "cached gates are reported as pass" "[ \"\$out\" = 'pass pass' ]"
+echo changed >> go/a.txt
+out="$(run)"; check "change under go/: only go runs" "[ \"\$(ran)\" = 'go ' ]"
+echo new > go/new.txt
+out="$(run)"; check "new untracked file under go/: go runs" "[ \"\$(ran)\" = 'go ' ]"
+rm go/new.txt
+out="$(GO_RC=1 run)"; check "removed file changes the key: go runs and fails" "[ \"\$(ran)\" = 'go ' ] && [ \"\$out\" = 'FAIL pass' ]"
+out="$(GO_RC=1 run)"; check "a failed gate is never cached" "[ \"\$(ran)\" = 'go ' ]"
+out="$(run)"; check "passes again after the fix" "[ \"\$out\" = 'pass pass' ]"
+out="$(VERIFY_GATE_CACHE=0 run)"; check "VERIFY_GATE_CACHE=0 runs everything" "[ \"\$(ran)\" = 'go py ' ]"
+[ "$fails" -eq 0 ] && echo "all ok" || { echo "$fails failed"; exit 1; }
