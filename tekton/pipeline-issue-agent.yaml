@@ -438,8 +438,8 @@ spec:
                 PROMPT="$PROMPT"$'\n\n'"${TEST_ENV_BLOCK}"
               fi
               echo "[test-env] $(printf '%s' "${TEST_ENV_BLOCK}" | head -n 1)"
-              [ ! -s /workspace/out/test-env.log ] || sed 's/^/[test-env] /' /workspace/out/test-env.log
-              [ ! -s /workspace/out/prepare.tsv ] || sed 's/^/[test-env] prepare.tsv: /' /workspace/out/prepare.tsv
+              [ ! -s /workspace/out/test-env.log ] || sed 's/^/[test-env] /' /workspace/out/test-env.log || true
+              [ ! -s /workspace/out/prepare.tsv ] || sed 's/^/[test-env] prepare.tsv: /' /workspace/out/prepare.tsv || true
               echo "[test-env] took $((SECONDS - TEST_ENV_START))s, prompt block: $(printf '%s' "${TEST_ENV_BLOCK}" | wc -c) bytes"
 
               # Bug issues: root cause first, and a regression test that verify-build checks against the base commit

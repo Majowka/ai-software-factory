@@ -1165,7 +1165,7 @@ data:
     # Time: the preparation must leave the agent at least 15 minutes of its deadline (the verify step keeps its reserve)
     limit="${TEST_ENV_TIMEOUT:-480}"
     if [[ "${AGENT_DEADLINE:-}" =~ ^[0-9]+$ ]]; then
-      left=$(( AGENT_DEADLINE - $(date +%s) - 900 ))
+      left=$(( AGENT_DEADLINE - $(date +%s) - 930 ))   # 15 minutes for the agent after prepare, plus the 30 s of describe
       [ "$left" -lt "$limit" ] && limit="$left"
     fi
     if [ "$limit" -lt "${TEST_ENV_MIN_SECONDS:-60}" ]; then not_prepared "not enough time before the agent deadline"; fi
