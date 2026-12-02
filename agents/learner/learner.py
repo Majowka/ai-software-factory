@@ -7,7 +7,7 @@ are listed in the report only; lessons come in a later step. Runs on the artifac
 through a registry (ConfigMap run-learner-registry) that is written BEFORE an issue is created.
 
 Environment: RUN_LOG_URL, RUN_LOG_ACCESS_KEY_ID, RUN_LOG_SECRET_ACCESS_KEY, RUN_LOG_REGION (auto), WINDOW_DAYS (28),
-MIN_TASKS (3), MIN_N (10), MODE (weekly|daily), LLM_ANALYSIS (1: daily analysis by Claude, default 0), LLM_MODEL (claude-sonnet-5-5), LLM_TIMEOUT (240 s), CLAUDE_CODE_OAUTH_TOKEN (for it), REPORT_REPO (owner/name), DRY_RUN (true: print the report only), GH_TOKEN_CMD (prints a token).
+MIN_TASKS (3), MIN_N (10), MODE (weekly|daily|candidates), KNOWN_GATES (candidates: known gate names, comma separated), LLM_ANALYSIS (1: daily analysis by Claude, default 0), LLM_MODEL (claude-sonnet-5-5), LLM_TIMEOUT (240 s), CLAUDE_CODE_OAUTH_TOKEN (for it), REPORT_REPO (owner/name), DRY_RUN (true: print the report only), GH_TOKEN_CMD (prints a token).
 """
 import datetime as dt
 import hashlib
@@ -434,6 +434,98 @@ def llm_analysis(report, env=os.environ, run=subprocess.run):
         return None
 
 
+# ---- candidates for lessons (MODE=candidates, step L-A of learning-skills-design-v2): counts only, no model, no text from runs ----------
+# Closed sets: every value that reaches the evidence pack or the report is one of these or a number. A gate the verify script of the
+# repositories emits but this list does not know is "other"; the list can be extended with KNOWN_GATES (comma separated).
+KNOWN_GATES = frozenset(["base-sync", "go", "bridge", "guards", "alembic", "backend", "infra", "unit-core"])
+CAND_PATTERNS = ("gate-fail", "fix-rounds", "over-target", "bash-reads", "repeat-reads")
+AGENT_TASKS = ("-", "plan", "implement", "fix", "review", "triage", "requirements")
+GATE_FAIL_CLASSES = ("verify", "ci", "review-blocker")
+VOLUME_THRESHOLD = 15   # runs per week in the pipeline of a signature, below it only this report is useful (design v2, B1)
+MIN_WORK_KEYS = 3       # distinct tasks (issue or PR mapped to its issue), also for the gate patterns
+FIX_ROUNDS_MIN, BASH_READS_MIN, REPEAT_READS_MIN = 2, 5, 3
+
+
+def pipeline_enum(v):
+    return v if isinstance(v, str) and GATE.match(v) else "other"
+
+
+def gate_enum(v, known=KNOWN_GATES):
+    return v if isinstance(v, str) and v in known else "other"
+
+
+def run_patterns(e, known=KNOWN_GATES):
+    """Patterns seen in ONE run, from the fields of the run log: [(pattern, agent_task, detail)], all from closed sets."""
+    out = []
+    f = e.get("fail")
+    if isinstance(f, dict) and f.get("cls") in GATE_FAIL_CLASSES:
+        out.append(("gate-fail", "-", f"{f['cls']}/{gate_enum(f.get('gate'), known)}"))
+    agents = [a for a in (e.get("agents") or []) if isinstance(a, dict)]
+    if sum(1 for a in agents if a.get("task") == "fix") >= FIX_ROUNDS_MIN:
+        out.append(("fix-rounds", "fix", "-"))
+    if e.get("size") == "s" and e.get("size_src") in SIZE_SRC and (_num(e.get("duration_s")) or 0) > TARGET_S:
+        out.append(("over-target", "-", "s"))
+    bash_reads = repeats = 0
+    for a in agents:
+        tl = a.get("tools")
+        if isinstance(tl, dict):
+            bash_reads += _num(tl.get("bash_reads")) or 0
+            repeats += sum(r["n"] - 1 for r in tl.get("reads", []) if isinstance(r, dict) and isinstance(r.get("n"), int) and r["n"] > 1)
+    if bash_reads >= BASH_READS_MIN:
+        out.append(("bash-reads", "-", "-"))
+    if repeats >= REPEAT_READS_MIN:
+        out.append(("repeat-reads", "-", "-"))
+    return out
+
+
+def evidence_pack(sig, runs, work_keys, days):
+    """The only thing a later step may show a model or write into a PR: enums and numbers. Built from typed values, never from strings of a run."""
+    pipeline, agent_task, pattern, detail = sig
+    return {"pattern": pattern if pattern in CAND_PATTERNS else "other", "pipeline": pipeline_enum(pipeline),
+            "agent_task": agent_task if agent_task in AGENT_TASKS else "-", "detail": detail if re.match(r"^[a-z0-9-]{1,20}(/[a-z0-9.-]{1,40})?$", str(detail)) else "other",
+            "runs": int(runs), "work_keys": int(work_keys), "days": int(days)}
+
+
+def candidates_stats(entries, now, min_work=MIN_WORK_KEYS, volume=VOLUME_THRESHOLD, known=KNOWN_GATES, incomplete=False):
+    """Signatures (pipeline, agent_task, pattern, detail) with runs, distinct tasks and days, ALL of them (those below the threshold too),
+    and the number of runs per week in every pipeline against the volume threshold."""
+    key = task_keys(entries)
+    sigs, week = {}, {}
+    for e in entries:
+        pipeline = pipeline_enum(e.get("pipeline"))
+        f = _finished(e)
+        if f is not None and 0 <= (now - f).total_seconds() < 7 * 86400:
+            week[pipeline] = week.get(pipeline, 0) + 1
+        day = f.date().isoformat() if f else "?"
+        for pattern, agent_task, detail in run_patterns(e, known):
+            r = sigs.setdefault((pipeline, agent_task, pattern, detail), {"runs": 0, "keys": set(), "days": set()})
+            r["runs"] += 1; r["keys"].add(key(e)); r["days"].add(day)
+    rows = [dict(evidence_pack(s, r["runs"], len(r["keys"]), len(r["days"])), above=len(r["keys"]) >= min_work, week=week.get(s[0], 0))
+            for s, r in sigs.items()]
+    rows.sort(key=lambda x: (-x["work_keys"], -x["runs"], x["pipeline"], x["pattern"], x["detail"]))
+    return {"rows": rows, "week": sorted(week.items()), "runs": len(entries), "min_work": min_work, "volume": volume, "incomplete": incomplete}
+
+
+def render_candidates(d, today):
+    out = [f"Kandydaci lekcji fabryki ({today:%Y-%m-%d})", "",
+           f"Wpisów dziennika w oknie: {d['runs']}. Sygnatura = (pipeline, krok agenta, wzorzec, szczegół); próg kandydata: ≥{d['min_work']} różnych zadań. "
+           f"Etapy po L-A (PR ze skillem, pomiar) mają sens od {d['volume']} runów tygodniowo w pipeline; poniżej tej liczby raport służy do ręcznych decyzji. "
+           "Inicjator zadania (maintainer) nie jest jeszcze w dzienniku, więc nie jest tu uwzględniony.", "",
+           "## Wolumen (ostatnie 7 dni)", "", f"| pipeline | runów | próg {d['volume']} |", "|---|---|---|"]
+    out += [f"| {safe(p)} | {n} | {'tak' if n >= d['volume'] else 'nie'} |" for p, n in d["week"]] or ["| - | 0 | nie |"]
+    for title, rows in (("Kandydaci (≥ progu zadań)", [r for r in d["rows"] if r["above"]]), ("Poniżej progu", [r for r in d["rows"] if not r["above"]])):
+        out += ["", f"## {title}", ""]
+        if not rows:
+            out.append("Brak.")
+            continue
+        out += ["| pipeline | krok | wzorzec | szczegół | runów | zadań | dni | runów/tydz. w pipeline |", "|---|---|---|---|---|---|---|---|"]
+        out += [f"| {safe(r['pipeline'])} | {r['agent_task']} | {r['pattern']} | {r['detail']} | {r['runs']} | {r['work_keys']} | {r['days']} | {r['week']} |" for r in rows]
+    if d.get("incomplete"):
+        out += ["", "Uwaga: dziennik przekroczył limit wpisów przy wczytywaniu, liczby są niepełne."]
+    out += ["", "Raport nie zawiera tekstu z runów (tylko enumy i liczby). Nie wpisuj tu poleceń `@ai` na podstawie tego issue bez sprawdzenia danych."]
+    return "\n".join(out).replace("<!--", "").replace("@", "")
+
+
 def k8s(method, path, body=None, ct="application/json"):
     sa = "/var/run/secrets/kubernetes.io/serviceaccount"
     req = urllib.request.Request("https://kubernetes.default.svc" + path, method=method,
@@ -452,6 +544,10 @@ def gh(method, path, token, body=None):
         return json.loads(r.read() or b"{}")
 
 
+def now_utc(now=None):
+    return now or dt.datetime.now(dt.timezone.utc)
+
+
 def main(env=os.environ, now=None):
     today = (now or dt.datetime.now(dt.timezone.utc)).date()
     days, min_tasks, min_n = int(env.get("WINDOW_DAYS", 28)), int(env.get("MIN_TASKS", 3)), int(env.get("MIN_N", 10))
@@ -463,10 +559,15 @@ def main(env=os.environ, now=None):
         registry = json.loads((cm.get("data") or {}).get("items", "[]"))
     except Exception as ex:  # fail-open for reading: without the registry the report may count its own issues once
         print(f"registry unreadable: {ex}", file=sys.stderr)
-    daily = env.get("MODE", "weekly") == "daily"
+    mode = env.get("MODE", "weekly")
+    daily = mode == "daily"
     capped = []
     entries = load_entries(log, 3 if daily else days, today, max_objects=20000 if daily else 5000, capped=capped)
-    if daily:  # last 24 h against the 24 h before, without the learner's own artifacts
+    if mode == "candidates":  # L-A: counts of signatures, no model; the window is WINDOW_DAYS (28)
+        known = frozenset(x for x in env.get("KNOWN_GATES", "").split(",") if GATE.match(x)) or KNOWN_GATES
+        report = render_candidates(candidates_stats([x for x in entries if not excluded(x, registry)], now_utc(now), min_tasks, known=known,
+                                                    incomplete=bool(capped)), today)
+    elif daily:  # last 24 h against the 24 h before, without the learner's own artifacts
         d = daily_stats([e for e in entries if not excluded(e, registry)], (now or dt.datetime.now(dt.timezone.utc)), min_tasks, incomplete=bool(capped))
         report = render_daily(d, today, min_tasks)
         if d["runs"]:
