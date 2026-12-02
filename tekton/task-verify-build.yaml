@@ -144,7 +144,7 @@ spec:
         # Leftover stubs in the added lines (stub-scan.sh, observe): a report only, never a failure
         stub_scan() { :; }
         [ -f /config/stub-scan.sh ] && source /config/stub-scan.sh
-        fc_note=""; scope_note=""
+        fc_note=""; scope_note=""; scope_forbidden=()
         on_exit() {
           proc_sweep "end of verify"
           if [ -n "$fc_note" ] && [ -f "$OUT/verify-note.md" ]; then printf '\n%s\n' "$fc_note" >> "$OUT/verify-note.md"; fi
@@ -176,6 +176,18 @@ spec:
               echo "$f"
             fi
           done < <(git diff --no-renames --name-only -z "$before")
+        }
+        # scope_reguard <tree before the attempt>: a build-fix attempt may not bring back the paths scope_guard reverted
+        # (it has to repair the in-scope code that uses them instead); other edits of the attempt are kept.
+        scope_reguard() {
+          local before="$1" f
+          [ "${#scope_forbidden[@]}" -gt 0 ] || return 0
+          git add -A -- . ':(exclude)**/target/**'
+          for f in "${scope_forbidden[@]}"; do
+            git diff --cached --quiet "$before" -- "$f" 2>/dev/null && continue
+            if git cat-file -e "$before:$f" 2>/dev/null; then git checkout "$before" -- "$f"; else git rm -qf --cached -- "$f" 2>/dev/null || true; rm -f -- "$f"; fi
+            echo "$f"
+          done
         }
         trap on_exit EXIT
         # The agent names its regression test here; never committed
@@ -525,6 +537,7 @@ spec:
                 take_regression_file
                 reverted="$(scope_guard "${last_review_tree:?}")"
                 if [ -n "$reverted" ]; then
+                  while IFS= read -r f; do [ -n "$f" ] && scope_forbidden+=("$f"); done <<<"$reverted"
                   echo "Self-review fix touched files outside the scope of the change; reverted: $(echo "$reverted" | tr '\n' ' ')"
                   scope_note="${scope_note:+$scope_note$'\n'}:information_source: The self-review fix also changed files outside the scope of the change; those edits were reverted, so a remark that needs them is still open: $(echo "$reverted" | sed 's/.*/`&`/' | paste -sd, -)"
                 fi
@@ -596,13 +609,19 @@ spec:
           echo "=== Build failed, asking the agent to fix it (attempt ${attempt}) ==="
           PROMPT="The build and tests of this repository fail after your changes. Fix the code so that this command passes: ${cmd}
 
-        Keep the change minimal and within the scope of the task: repair the code the change touches rather than adding files in other components. Do not delete or weaken tests just to make them pass. Re-run the failing tests to check your fix, not the whole command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; do not write .agent-summary.md.${script_note}
+        Keep the change minimal and within the scope of the task: repair the code the change touches rather than adding files in other components. Do not delete or weaken tests just to make them pass. Re-run the failing tests to check your fix, not the whole command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; do not write .agent-summary.md.${script_note}$([ "${#scope_forbidden[@]}" -gt 0 ] && printf '\n\n        These files are outside the scope of the change and must stay as they are (edits to them are reverted): %s. Repair the code that uses them instead.' "${scope_forbidden[*]}")
 
         Last lines of the output:
         $(tail -n 150 "$LOG")${oom_note}"
+          git add -A -- . ':(exclude)**/target/**'; fix_base="$(git write-tree)"
           bash /config/agent-run.sh fix 15m /workspace/agent.log "$PROMPT" || echo "Continuing"
           rm -f .agent-summary.md .agent-pr.txt
           take_regression_file
+          reverted="$(scope_reguard "$fix_base")"
+          if [ -n "$reverted" ]; then
+            echo "Build fix brought back files outside the scope of the change; reverted: $(echo "$reverted" | tr '\n' ' ')"
+            scope_note="${scope_note:+$scope_note$'\n'}:information_source: A build fix brought back files that the scope guard had reverted; those edits were reverted again: $(echo "$reverted" | sed 's/.*/`&`/' | paste -sd, -)"
+          fi
         done
 
         if [ "$oom_final" = true ]; then
