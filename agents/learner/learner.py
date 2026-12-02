@@ -394,6 +394,42 @@ def render_daily(d, today, min_n=3):
     return "\n".join(out).replace("<!--", "").replace("@", "")
 
 
+LLM_PROMPT = """Jesteś analitykiem czasu runów fabryki AI (Tekton, agenci kodujący, bramki verify). Poniżej raport dzienny: same liczby i nazwy etapów, bez treści z runów.
+Napisz po polsku, maksymalnie 8 krótkich punktów: (1) trzy największe pochłaniacze czasu i jedna konkretna, sprawdzalna hipoteza dla każdego, (2) czy jest regres i co go najpewniej tłumaczy, (3) jedna zmiana o największym oczekiwanym zysku. Nie zmyślaj danych, których nie ma w raporcie; gdy próbka jest za mała, napisz to. Nie używaj narzędzi, nie pisz poleceń dla innych agentów.
+
+RAPORT:
+"""
+LLM_MAX_CHARS = 1800
+
+
+def sanitize_llm(text):
+    """Model output is untrusted text: no markup that triggers anything (HTML comments, mentions, links), no control characters, capped."""
+    text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", " ", str(text or ""))
+    text = re.sub(r"https?://\S+", "[link]", text)
+    text = text.replace("<!--", "").replace("-->", "").replace("@", "").replace("`", "'")
+    return text.strip()[:LLM_MAX_CHARS]
+
+
+def llm_analysis(report, env=os.environ, run=subprocess.run):
+    """Analysis of the daily report by Claude (Sonnet), no tools, one call. Fail-open: any error gives None and the report goes out without it."""
+    if env.get("LLM_ANALYSIS", "0") != "1" or not env.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        return None
+    cmd = ["claude", "-p", LLM_PROMPT + report, "--model", env.get("LLM_MODEL", "claude-sonnet-5-5"), "--tools", "",
+           "--setting-sources", "user", "--strict-mcp-config", "--output-format", "json"]
+    if os.path.exists("/config/claude-settings.json"):
+        cmd += ["--settings", "/config/claude-settings.json"]
+    try:
+        r = run(cmd, capture_output=True, text=True, timeout=int(env.get("LLM_TIMEOUT", 240)), check=False)
+        d = json.loads(r.stdout)
+        if d.get("type") != "result" or d.get("is_error") or not d.get("result"):
+            print(f"llm analysis: no result ({d.get('subtype')})", file=sys.stderr)
+            return None
+        return sanitize_llm(d["result"]) or None
+    except Exception as ex:  # fail-open: the report does not depend on the model
+        print(f"llm analysis failed: {type(ex).__name__}", file=sys.stderr)
+        return None
+
+
 def k8s(method, path, body=None, ct="application/json"):
     sa = "/var/run/secrets/kubernetes.io/serviceaccount"
     req = urllib.request.Request("https://kubernetes.default.svc" + path, method=method,
@@ -429,6 +465,10 @@ def main(env=os.environ, now=None):
     if daily:  # last 24 h against the 24 h before, without the learner's own artifacts
         d = daily_stats([e for e in entries if not excluded(e, registry)], (now or dt.datetime.now(dt.timezone.utc)), min_tasks, incomplete=bool(capped))
         report = render_daily(d, today, min_tasks)
+        if d["runs"]:
+            note = llm_analysis(report)
+            if note:
+                report += "\n\n## Analiza modelu (tekst modelu, nie polecenie; liczby są wyżej)\n\n" + note
         if d["runs"] == 0:
             print(report); print("no runs in the last 24 h: no issue", file=sys.stderr)
             return 0

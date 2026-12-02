@@ -39,6 +39,15 @@ spec:
                   value: "true"
                 - name: MODE
                   value: daily
+                # LLM analysis of the daily report (Claude Sonnet, no tools, numbers only): off until a gitops patch sets it to "1"
+                - name: LLM_ANALYSIS
+                  value: "0"
+                - name: CLAUDE_CODE_OAUTH_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: claude-code-oauth
+                      key: token
+                      optional: true
                 - name: WINDOW_DAYS
                   value: "28"
                 - name: MIN_TASKS
