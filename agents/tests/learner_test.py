@@ -394,10 +394,27 @@ class Candidates(unittest.TestCase):
         self.assertEqual(b["detail"], "other")
         self.assertEqual(L.evidence_pack(("x y", "evil", "evil", "-"), 1, 1, 1)["pattern"], "other")
 
-    def test_registry_artifacts_are_excluded_in_main(self):
-        # candidates mode uses the same exclusion as the other modes: the key of a registered issue never counts
-        es = [self.run_e(7, repo="o/infra", fail={"cls": "ci", "gate": "go"})]
-        self.assertEqual([x for x in es if not L.excluded(x, [{"repo": "o/infra", "kind": "issue", "number": 7}])], [])
+    def test_main_candidates_mode_wires_registry_known_gates_and_the_report(self):
+        import contextlib, io
+        saved = (L.k8s, L.load_entries)
+        self.addCleanup(lambda: (setattr(L, "k8s", saved[0]), setattr(L, "load_entries", saved[1])))
+        reg = [{"repo": "o/infra", "kind": "issue", "number": 7}]
+        L.k8s = lambda m, path, body=None, ct="application/json": {"data": {"items": json.dumps(reg)}}
+        fin = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        es = [e(repo="o/infra", number=n, finished=fin, fail={"cls": "ci", "gate": "mygate"}) for n in (7, 8, 9)]
+        L.load_entries = lambda *a, **k: es
+        env = {"RUN_LOG_URL": "https://x/b", "RUN_LOG_ACCESS_KEY_ID": "a", "RUN_LOG_SECRET_ACCESS_KEY": "s", "DRY_RUN": "true", "MODE": "candidates"}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            L.main(env)
+        rep = out.getvalue()
+        self.assertTrue(rep.startswith("Kandydaci lekcji fabryki"))
+        self.assertIn("Wpisów dziennika w oknie: 2.", rep)  # issue #7 is the learner's own artifact: excluded
+        self.assertIn("| issue-agent | - | gate-fail | ci/other | 2 | 2 |", rep)  # unknown gate -> other; 2 tasks: below the threshold of 3
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            L.main(dict(env, KNOWN_GATES="mygate,go"))
+        self.assertIn("ci/mygate", out.getvalue())
 
 
 if __name__ == "__main__":
