@@ -3046,6 +3046,25 @@ data:
       e="$(awk '$1 == "implement" { e = $2 } END { print e }' "${1:-${REVIEW_GATE_OUT:-/workspace/out}/engines.txt}" 2>/dev/null || true)"
       printf '%s' "${e:-opencode}"
     }
+    # review_engine_effective <engine>: the engine that will really review. OpenCode with a used-up usage limit
+    # (Lease llm-block-opencode) falls back to Claude Code unless LLM_QUOTA_FALLBACK_REVIEW / LLM_QUOTA_FALLBACK is none (best effort: the token of Claude Code is not visible here, and an unreadable Lease counts as no limit); every other engine is itself.
+    review_engine_effective() {
+      local e="$1" until=0 fb=claude cfg="${AGENT_CONFIG_DIR:-/config}"
+      if [ "$e" = opencode ]; then
+        # The task's own value (LLM_QUOTA_FALLBACK_REVIEW) before the global one, as pick() does in agent-run.sh
+        local k
+        for k in LLM_QUOTA_FALLBACK_REVIEW LLM_QUOTA_FALLBACK; do
+          [ -f "$cfg/routing.env" ] && fb="$(sed -n 's/^[[:space:]]*'"$k"'=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)"
+          [ -n "$fb" ] && break
+        done
+        [ -n "$fb" ] || fb=claude
+        if [ -f "$cfg/llm-slot.sh" ]; then until="$( . "$cfg/llm-slot.sh" >/dev/null 2>&1; llm_block_until opencode 2>/dev/null )" || until=0; fi
+        if [[ "$until" =~ ^[0-9]+$ ]] && [ "$until" -gt "$(date +%s)" ] && [ "$fb" != none ]; then e="$fb"; fi
+      fi
+      printf '%s' "$e"
+    }
+    # review_pr_is_draft <PR URL>: exit 0 when the pull request is a draft (pr-review-agent in mode auto skips drafts)
+    review_pr_is_draft() { [ "$(gh pr view "$1" --json isDraft -q .isDraft 2>/dev/null || true)" = true ]; }
     # review_request <PR number> <head sha>: sends the event factory_review (pr-review-agent, mode auto) for that head
     # commit, with the reviewer on the other engine than the implementation. Sets rev and impl for the caller (dynamic
     # scope); needs AUTO_REVIEW_ENGINE_FOR_* from review.env and REPO_FULL_NAME. Exit 0 = the listener took the event.
@@ -3079,7 +3098,12 @@ data:
       ( . "${AGENT_CONFIG_DIR:-/config}/factory-protected.sh" && factory_hold "$REPO_FULL_NAME" "$number" ) >/dev/null 2>&1 || fp_rc=$?
       if [ "$fp_rc" != 1 ]; then echo "no independent review of the new head (factory configuration holds, rc ${fp_rc})"; return 0; fi
       [[ "$head" =~ ^[0-9a-f]{40}$ ]] || head="$(gh pr view "$pr_url" --json headRefOid -q .headRefOid 2>/dev/null || true)"
+      if review_pr_is_draft "$pr_url"; then
+        echo "the pull request is a draft: no independent review of the new head requested"
+        return 0
+      fi
       if review_request "$number" "$head"; then
+        rev="$(review_engine_effective "$rev")"
         echo "independent review of the new head ${head:0:12} requested (reviewer ${rev}, implementation ${impl})"
         note="**Independent review** of the new head \`${head:0:7}\` is requested from **${rev}**; the earlier review was for an older commit."
       else
@@ -3125,8 +3149,16 @@ data:
         else echo "auto-merge could not be enabled; merge manually"; fi
         return 0
       fi
+      if review_pr_is_draft "$pr_url"; then
+        echo "the pull request is a draft: no independent review requested, auto-merge not enabled"
+        note="**Auto-merge is off while this pull request is a draft:** no independent review is started for a draft. Mark it ready for review, then comment \`@ai review\`."
+        gh pr comment "$pr_url" --body "$note" >/dev/null 2>&1 || true
+        [ -d "${REVIEW_GATE_OUT:-/workspace/out}" ] && printf '\n%s\n' "$note" >> "${REVIEW_GATE_OUT:-/workspace/out}/summary.md" 2>/dev/null || true
+        return 0
+      fi
       head="$(gh pr view "$pr_url" --json headRefOid -q .headRefOid 2>/dev/null || true)"
       if review_request "$number" "$head"; then
+        rev="$(review_engine_effective "$rev")"
         echo "auto-merge waits for the independent review (reviewer ${rev}, implementation ${impl})"
         note="**Auto-merge** waits for an independent review of the pull request by **${rev}** (the code was written by ${impl}). It is turned on only when that review finds no blocker."
       else
