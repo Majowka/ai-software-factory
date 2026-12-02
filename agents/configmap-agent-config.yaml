@@ -277,7 +277,7 @@ data:
   # Notes for the status comment on the issue / PR (Deployment run-status): source it, then
   # run_note <key> <value> [<key> <value> ...]. Sets the annotations ai-factory/<key> on the Lease run-note-<pod> of the
   # step's pod (service account `pipeline`, Role llm-slots). Keys: activity (what the step does now), engine-<task>,
-  # calls-<task>, verify (result of verify-build), pr-url. Fail-open and quiet: a note never stops or slows a run.
+  # calls-<task>, tools-<task> (how the task found the code: lsp calls, bash file reads), verify (result of verify-build), pr-url. Fail-open and quiet: a note never stops or slows a run.
   run-note.sh: |
     run_note() {
       local sa="${RUN_NOTE_SA_DIR:-/var/run/secrets/kubernetes.io/serviceaccount}" pod="${HOSTNAME:-}" url patch code out
@@ -500,15 +500,44 @@ data:
     }
     debug_trim() { jq -c 'walk(if type == "string" and length > 6000 then .[0:6000] + "…[cut, " + (length | tostring) + " characters]" else . end)' 2>/dev/null; }
     debug_name() { printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-' | tr -cd 'a-z0-9-' | cut -c1-30; }
+    debug_room() { # <file>: bytes left under the 25 MB cap of the whole file (all sessions and calls of the task)
+      local sz; sz="$(stat -c %s "$1" 2>/dev/null || echo 0)"; echo $(( sz < 26214400 ? 26214400 - sz : 0 ))
+    }
     debug_save_opencode() { # <ms>
       debug_on || return 0
-      local db="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db" n
+      local db="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db" n tmp sid sids nsess=0 nok=0 start_bytes
       [ -f "$db" ] || return 0
       n="$(debug_name)"; mkdir -p "$debug_dir" 2>/dev/null || return 0
-      opencode db "select 'message' as k, time_created as t, id, session_id as s, data from message where time_created >= ${1}
-        union all select 'part', time_created, id, session_id, data from part where time_created >= ${1} order by t" --format json 2>/dev/null \
-        | jq -c '.[]? | .data |= (if type == "string" then (fromjson? // .) else . end)' 2>/dev/null | debug_trim | head -c 26214400 \
-        | debug_scrub >> "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || true
+      # The sessions of this call (the agent, and its sub-agents) in full, with `opencode export`: info and every message with its parts (text,
+      # reasoning, tool name, input and output). It is written to a FILE and read from there: `opencode export` stops writing after 196608
+      # bytes when stdout is a pipe (the process exits before the pipe is flushed), which leaves a cut JSON that jq refuses.
+      tmp="$(mktemp -d)" || return 0
+      start_bytes="$(stat -c %s "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || echo 0)"
+      sids="$(timeout 60 opencode db "select distinct session_id from message where time_created >= ${1}" --format json 2>/dev/null \
+        | jq -r '.[]?.session_id | select(type == "string" and test("^ses[A-Za-z0-9_-]+$"))' 2>/dev/null)"
+      for sid in $sids; do
+        nsess=$((nsess + 1))
+        if timeout 120 opencode export "$sid" > "$tmp/export.json" 2>/dev/null && jq -e '.messages | type == "array"' "$tmp/export.json" >/dev/null 2>&1; then
+          nok=$((nok + 1))
+          jq -c --arg s "$sid" '{k: "session", s: $s, info: .info}, (.messages[]? | {k: "message", s: $s, info: .info, parts: .parts})' "$tmp/export.json" 2>/dev/null \
+            | debug_trim | { head -c "$(debug_room "$debug_dir/${n}-opencode.jsonl")"; echo; } | debug_scrub >> "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || true
+        fi
+      done
+      # No session exported (older/newer OpenCode, a broken export): the rows of the database, the part table in full (data = the part itself), written to a file too
+      if [ "$nok" -eq 0 ]; then
+        timeout 120 opencode db "select 'message' as k, time_created as t, id, session_id as s, data from message where time_created >= ${1}
+          union all select 'part', time_created, id, session_id, data from part where time_created >= ${1} order by t" --format json > "$tmp/rows.json" 2>/dev/null || true
+        jq -c '.[]? | .data |= (if type == "string" then (fromjson? // .) else . end)' "$tmp/rows.json" 2>/dev/null | debug_trim | { head -c "$(debug_room "$debug_dir/${n}-opencode.jsonl")"; echo; } \
+          | debug_scrub >> "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || true
+      fi
+      # What was saved, so a record without content explains itself: sessions found / exported, lines and bytes, parts by type
+      if [ "$(stat -c %s "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || echo 0)" -gt "$start_bytes" ]; then
+        tail -c "+$((start_bytes + 1))" "$debug_dir/${n}-opencode.jsonl" | jq -cR 'fromjson? | select(type == "object")' 2>/dev/null \
+          | jq -cs --argjson found "$nsess" --argjson exported "$nok" '{k: "debug-summary", sessions_found: $found, sessions_exported: $exported, lines: length,
+              parts_by_type: ([.[] | .parts[]? | .type // "?"] | group_by(.) | map({(.[0]): length}) | add)}' 2>/dev/null \
+          | debug_scrub >> "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || true
+      fi
+      rm -rf "$tmp"
       # OpenCode's own log of the call: provider errors, which language servers started
       find "${XDG_DATA_HOME:-$HOME/.local/share}/opencode/log" -name '*.log' -newermt "@$(( ${1} / 1000 ))" 2>/dev/null | sort | tail -n 3 \
         | while IFS= read -r f; do tail -c 1000000 "$f"; done | debug_scrub >> "$debug_dir/${n}-opencode.log" 2>/dev/null || true
@@ -802,6 +831,10 @@ data:
     # One line per agent task for the run log (task record-run hands it to run-pruner, which keeps it in the R2 bucket):
     # task, engine chosen by routing/labels, engines that actually ran (a fallback adds one), why it fell back, exit code,
     # wall time in seconds (queue for an LLM slot included).
+    tools_json="$(tool_summary)"
+    # Status comment: how the task found the code (tool calls, lsp calls, bash calls that print file parts); fail-open
+    tools_note="$(jq -r 'if . == null or .n == null then "" else "\(.n) tool calls · lsp \(.by.lsp // 0) · bash file reads \(.bash_reads // 0)" end' <<<"${tools_json:-null}" 2>/dev/null || true)"
+    [ -z "$tools_note" ] || run_note "tools-${t_note}" "$tools_note"
     if [ -d /workspace/out ] && command -v jq >/dev/null 2>&1; then
       # tok: tokens of the task's engine calls (i input, o output, r reasoning, cr cache read, cw cache write, t total), usd: cost the engine reports
       tok="$(jq -cs 'if length == 0 then null else {i: (map(.i) | add), o: (map(.o) | add), r: (map(.r) | add), cr: (map(.cr) | add), cw: (map(.cw) | add), usd: (map(.usd) | add)}
@@ -809,7 +842,7 @@ data:
       jq -cn --arg task "$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')" --arg engine "$engine" --arg bug "$bug" \
         --arg fb "$fallback" --argjson rc "${rc:-0}" --argjson s "$(( $(date +%s) - t0 ))" --arg tr "$transient" --argjson ra "${retry_after:-0}" \
         --argjson tok "${tok:-null}" \
-        --argjson tools "$(tool_summary)" \
+        --argjson tools "$tools_json" \
         --args '{task: $task, engine: $engine, ran: $ARGS.positional, rc: $rc, s: $s}
           + (if $fb != "" then {fallback: $fb} else {} end) + (if $bug != "" then {bug: true} else {} end)
           + (if $tok != null and $tok.t > 0 then {tok: ($tok | del(.usd)), usd: ($tok.usd * 10000 | round / 10000)} else {} end)
@@ -1216,6 +1249,9 @@ data:
       echo "Skills selection (observe, not installed yet): ${sel:-unavailable}"
     fi
   # OpenCode permissions for every agent task: no commit, no push, no gh, no web. The model comes from routing.env.
+  # Printing parts of source files in bash (sed -n, nl, cat/head/tail of a .go/.py/.ts/.tsx/.js file) is refused (the last matching rule wins):
+  # the agent reads with the read tool (offset, limit) or asks the lsp tool, instead of piping the repository through the shell (test #5:
+  # 99 such calls, 10.7 M tokens). The skill navigate-code explains the alternatives.
   opencode.json: |
     {
       "$schema": "https://opencode.ai/config.json",
@@ -1232,7 +1268,24 @@ data:
           "*": "allow",
           "git commit*": "deny",
           "git push*": "deny",
-          "gh *": "deny"
+          "gh *": "deny",
+          "sed -n*": "deny",
+          "nl *": "deny",
+          "cat *.go": "deny",
+          "head *.go": "deny",
+          "tail *.go": "deny",
+          "cat *.py": "deny",
+          "head *.py": "deny",
+          "tail *.py": "deny",
+          "cat *.ts": "deny",
+          "head *.ts": "deny",
+          "tail *.ts": "deny",
+          "cat *.tsx": "deny",
+          "head *.tsx": "deny",
+          "tail *.tsx": "deny",
+          "cat *.js": "deny",
+          "head *.js": "deny",
+          "tail *.js": "deny"
         }
       },
       "tools": {
@@ -1264,7 +1317,24 @@ data:
           "*": "allow",
           "git commit*": "deny",
           "git push*": "deny",
-          "gh *": "deny"
+          "gh *": "deny",
+          "sed -n*": "deny",
+          "nl *": "deny",
+          "cat *.go": "deny",
+          "head *.go": "deny",
+          "tail *.go": "deny",
+          "cat *.py": "deny",
+          "head *.py": "deny",
+          "tail *.py": "deny",
+          "cat *.ts": "deny",
+          "head *.ts": "deny",
+          "tail *.ts": "deny",
+          "cat *.tsx": "deny",
+          "head *.tsx": "deny",
+          "tail *.tsx": "deny",
+          "cat *.js": "deny",
+          "head *.js": "deny",
+          "tail *.js": "deny"
         }
       },
       "tools": {
@@ -1288,6 +1358,23 @@ data:
           "Bash(git commit:*)",
           "Bash(git push:*)",
           "Bash(gh:*)",
+          "Bash(sed -n:*)",
+          "Bash(nl:*)",
+          "Bash(cat *.go)",
+          "Bash(head *.go)",
+          "Bash(tail *.go)",
+          "Bash(cat *.py)",
+          "Bash(head *.py)",
+          "Bash(tail *.py)",
+          "Bash(cat *.ts)",
+          "Bash(head *.ts)",
+          "Bash(tail *.ts)",
+          "Bash(cat *.tsx)",
+          "Bash(head *.tsx)",
+          "Bash(tail *.tsx)",
+          "Bash(cat *.js)",
+          "Bash(head *.js)",
+          "Bash(tail *.js)",
           "WebFetch",
           "WebSearch"
         ]
@@ -1764,6 +1851,61 @@ data:
       if triage_split; then triage_gh_label "$issue" add requirements; fi
       return 0
     }
+  # Leftover stubs in the agent's diff (observe): source /config/stub-scan.sh, call stub_scan.
+  # stub_scan [out file]: scans only the ADDED lines of the working tree against HEAD (tracked changes and new files) of Go,
+  # Python and TypeScript/JavaScript files, outside test files (and test, fixture, mock, docs directories), with plain grep-level
+  # patterns, no LLM, in seconds. Finds: `TODO/FIXME ... implement|stub`, "not implemented" / "unimplemented" thrown, panicked or
+  # returned as an error, `NotImplementedError`, Rust-style `todo!()`/`unimplemented!()`, `pass  # TODO` (also `...  # TODO`), a
+  # `// stub` comment, and mock libraries or fakes (unittest.mock, MagicMock, jest.fn, vi.fn, sinon.stub, gomock, testify/mock)
+  # in production code. Writes a markdown table to the out file (default $VERIFY_OUT or /workspace/out/stub-scan.md), nothing
+  # when clean; never fails (returns 0). STUB_SCAN (environment or factory-config.env): off|observe|enforce; only observe works,
+  # enforce acts like observe (a report in the verify note and the self-review input, never a failure). At most 20 rows.
+  stub-scan.sh: |
+    stub_scan() {
+      local out="${1:-${VERIFY_OUT:-/workspace/out}/stub-scan.md}" mode="${STUB_SCAN:-}"
+      if [ -z "$mode" ] && [ -f /config/factory-config.env ]; then
+        mode="$(sed -n 's/^[[:space:]]*STUB_SCAN=["'"'"']\{0,1\}\([a-z]\{1,8\}\).*/\1/p' /config/factory-config.env | tail -n 1)"
+      fi
+      rm -f "$out"
+      [ "${mode:-observe}" = off ] && return 0
+      local list; list="$(mktemp)" || return 0
+      {
+        git diff HEAD -U0 --no-color --no-ext-diff -- . ':(exclude)**/target/**' 2>/dev/null | awk '
+          /^\+\+\+ / { f = substr($0, 5); sub(/\t.*$/, "", f); f = (f == "/dev/null") ? "" : substr(f, 3); next }
+          /^@@ / { if (match($0, /\+[0-9]+/)) n = substr($0, RSTART + 1, RLENGTH - 1) + 0; next }
+          /^\+/ { if (f != "") printf "%s\t%d\t%s\n", f, n, substr($0, 2); n++ }'
+        git ls-files -o --exclude-standard -- . ':(exclude)**/target/**' 2>/dev/null | while IFS= read -r f; do
+          if [ -f "$f" ] && [ "$(wc -c < "$f")" -le 1048576 ] && grep -qI . "$f" 2>/dev/null; then
+            awk -v f="$f" '{ printf "%s\t%d\t%s\n", f, NR, $0 }' "$f"
+          fi
+        done
+      } 2>/dev/null | awk -F'\t' '
+        function skip(p,   b) {
+          b = p; sub(/.*\//, "", b)
+          if (p !~ /\.(go|py|ts|tsx|js|jsx|mjs|cjs)$/) return 1
+          if (b ~ /(_test\.go|_test\.py|\.test\.[a-z]+|\.spec\.[a-z]+)$/ || b ~ /^(test_.*|conftest)\.py$/) return 1
+          if (p ~ /(^|\/)(tests?|__tests__|testdata|fixtures?|mocks?|__mocks__|e2e|testing|node_modules|vendor|docs?|examples?)\//) return 1
+          return 0
+        }
+        function kind(t,   l) {
+          l = tolower(t)
+          if (t ~ /NotImplementedError/) return "NotImplementedError"
+          if (l ~ /(panic|throw|raise|errors\.new|fmt\.errorf|new error|error\().*(not[ _-]?(yet )?implemented|unimplemented)/) return "not implemented"
+          if (t ~ /(^|[^A-Za-z_])(todo|unimplemented)!\(/) return "todo!/unimplemented!"
+          if (t ~ /(TODO|FIXME|XXX).*([Ii]mplement|[Ss]tub)/) return "TODO implement"
+          if (t ~ /^[ \t]*(pass|\.\.\.)[ \t]*#[ \t]*(TODO|FIXME|stub|implement)/) return "pass # TODO"
+          if (t ~ /(\/\/|#|\/\*)[ \t]*(stub|placeholder|dummy|temporary stub)([ \t.:,;*]|$)/) return "stub comment"
+          if (t ~ /(unittest\.mock|import mock|from mock import|MagicMock|AsyncMock|jest\.fn\(|vi\.fn\(|sinon\.stub|gomock|testify\/mock)/) return "mock in production code"
+          return ""
+        }
+        !skip($1) { k = kind($3); if (k != "") { rows++; if (rows <= 20) { t = $3; gsub(/^[ \t]+|[ \t]+$/, "", t); gsub(/\|/, "\\|", t); if (length(t) > 100) t = substr(t, 1, 100) "..."; printf "| `%s:%s` | %s | `%s` |\n", $1, $2, k, t } } }
+        END { if (rows > 20) printf "| ... | %d more | |\n", rows - 20 }' > "$list"
+      if [ -s "$list" ]; then
+        { echo "| Where (added line) | Kind | Line |"; echo "|---|---|---|"; cat "$list"; } > "$out"
+      fi
+      rm -f "$list"
+      return 0
+    }
   # Per-repository verify scripts, used by verify-build when the pipeline gives no verify-command.
   # Key: verify--<owner>--<repo>.sh, lowercase. Run with bash in the repository root; exit 0 means green.
   # A repository without a script keeps the default: `mvn -B -ntp verify` when there is a pom.xml, otherwise nothing.
@@ -1823,7 +1965,15 @@ data:
       if [ -d "$1" ] && { [ ! -f "$1.state" ] || [ "$(venv_state "$1")" != "$(cat "$1.state")" ]; }; then
         echo "venv $1 differs from its install: recreated"; rm -rf "$1" "$1.state"
       fi
-      uv venv -q --allow-existing -p "$2" "$1"
+      # A venv's bin/python is a symlink to the uv-managed interpreter, and a test's fake venv symlinks to it again: a write
+      # to either (the agent "repairing" it) overwrites the real binary. A broken interpreter is reinstalled, then the real
+      # binary is made read-only, so a write through any symlink fails instead of clobbering it (no-op where it is root's).
+      if { [ -e "$1/bin/python" ] || [ -L "$1/bin/python" ]; } && ! "$1/bin/python" -c 'import sys' >/dev/null 2>&1; then
+        echo "venv $1: interpreter broken, recreated"; rm -rf "$1" "$1.state"
+        uv python install -q --reinstall "$2" >/dev/null 2>&1 || echo "warning: reinstall of python $2 failed" >&2
+      fi
+      uv venv -q --allow-existing -p "$2" "$1" || return 1
+      chmod a-w "$(readlink -f "$1/bin/python")" 2>/dev/null || echo "note: interpreter of $1 stays writable (not ours to chmod)" >&2
     }
     venv_done() { venv_state "$1" > "$1.state"; }
     backend_env() {
@@ -1918,7 +2068,7 @@ data:
       local name="$1"; shift
       {
         sha256sum "${BASH_SOURCE[0]}" 2>/dev/null
-        case "$name" in base-sync|alembic) git rev-parse "$base_ref" 2>/dev/null ;; esac
+        case "$name" in base-sync|alembic|backend) git rev-parse "$base_ref" 2>/dev/null ;; esac
         git ls-files -z -c -o --exclude-standard -- "$@" 2>/dev/null \
           | while IFS= read -r -d '' f; do [ -f "$f" ] && printf '%s\0' "$f"; done \
           | xargs -0 -r sha256sum 2>/dev/null
@@ -2323,6 +2473,7 @@ data:
     DIFF_GATE_MAX_FILES=50
     PLAN_GATE=observe
     PLAN_GATE_REPOS="*"
+    STUB_SCAN=observe
     FACTORY_ALLOWED_MODELS_CLAUDE="sonnet haiku"
     FACTORY_ALLOWED_MODELS_CLAUDE_PLAN="opus sonnet haiku"
     FACTORY_ALLOWED_MODELS_OPENCODE="opencode-go/deepseek-v4.1-flash"
