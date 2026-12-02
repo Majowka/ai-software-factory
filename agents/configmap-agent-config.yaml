@@ -1918,7 +1918,7 @@ data:
       local name="$1"; shift
       {
         sha256sum "${BASH_SOURCE[0]}" 2>/dev/null
-        case "$name" in base-sync|alembic) git rev-parse "$base_ref" 2>/dev/null ;; esac
+        case "$name" in base-sync|alembic|backend) git rev-parse "$base_ref" 2>/dev/null ;; esac
         git ls-files -z -c -o --exclude-standard -- "$@" 2>/dev/null \
           | while IFS= read -r -d '' f; do [ -f "$f" ] && printf '%s\0' "$f"; done \
           | xargs -0 -r sha256sum 2>/dev/null
