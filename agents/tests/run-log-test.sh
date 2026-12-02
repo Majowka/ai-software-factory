@@ -171,15 +171,17 @@ echo "record-run gates OK"
 # Loki: one stream, labels few, line without the author, off without a URL
 mkdir -p "$w/lbin"; cat > "$w/lbin/curl" <<'FAKE'
 #!/usr/bin/env bash
-out=""; while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2 ;; -w) shift 2 ;; -u) echo "user $2" >> "$CURL_ARGS"; shift 2 ;; --data-binary) cp "${2#@}" "$CURL_ARGS.body"; shift 2 ;; -*) shift ;; *) echo "$1" >> "$CURL_ARGS"; shift ;; esac; done
+out=""; while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2 ;; -w) shift 2 ;; -K) cat >> "$CURL_ARGS.cfg"; shift 2 ;; --data-binary) cp "${2#@}" "$CURL_ARGS.body"; shift 2 ;; -*) shift ;; *) echo "$1" >> "$CURL_ARGS"; shift ;; esac; done
 : > "$out"; printf 204
 FAKE
 chmod +x "$w/lbin/curl"
 echo "$e" > "$w/entry.json"
 PATH="$w/lbin:$PATH" CURL_ARGS="$w/lc" run_log_loki "$w/entry.json"; [ ! -e "$w/lc" ] || fail "loki: pushed without LOKI_URL"
 PATH="$w/lbin:$PATH" CURL_ARGS="$w/lc" LOKI_URL=https://logs.example/loki/api/v1/push LOKI_USER=1 LOKI_TOKEN=t run_log_loki "$w/entry.json" || fail "loki push"
-grep -qx 'user 1:t' "$w/lc" && grep -qx 'https://logs.example/loki/api/v1/push' "$w/lc" || fail "loki auth/url"
+grep -qx 'user = "1:t"' "$w/lc.cfg" && ! grep -q '1:t' "$w/lc" && grep -qx 'https://logs.example/loki/api/v1/push' "$w/lc" || fail "loki auth/url"
 [ "$(jq -c '.streams[0].stream' "$w/lc.body")" = '{"service_name":"factory-run","pipeline":"issue-agent","result":"succeeded","repo":"o/r"}' ] || fail "loki labels"
 [ "$(jq -r '.streams[0].values[0][0]' "$w/lc.body")" = 1795898110000000000 ] || fail "loki ts $(jq -r '.streams[0].values[0][0]' "$w/lc.body")"
 jq -r '.streams[0].values[0][1]' "$w/lc.body" | jq -e '(has("author") | not) and .uid == "u-1"' >/dev/null || fail "loki line"
+_loki_spent=999 PATH="$w/lbin:$PATH" CURL_ARGS="$w/lc2" LOKI_URL=https://logs.example/p LOKI_USER=1 LOKI_TOKEN=t run_log_loki "$w/entry.json" 2>/dev/null && fail "loki: pushed over the time budget"
+[ ! -e "$w/lc2" ] || fail "loki: curl ran over the budget"
 echo "run-log loki OK"
