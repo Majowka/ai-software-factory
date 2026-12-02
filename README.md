@@ -929,6 +929,9 @@ refuses any other service account of the namespace (such as `pipeline`, which ke
 The reconcile container mints a narrower token (`GH_APP_TOKEN_REPOSITORY_IDS` = the factory's repositories,
 `GH_APP_TOKEN_PERMISSIONS` = issues, pull requests, checks read, metadata, organization projects); if GitHub refuses
 that scope, the full token is used and the refusal is logged.
+A task of a repository outside `FACTORY_REPOS` (a `FACTORY_ALL_REPOS` run, e.g. `@ai review` on another repository of the
+installation) is not read by reconcile (that token cannot): it is its own task, not `unknown`, so its waiting run is
+started like any other instead of staying `PipelineRunPending` for ever; the run itself uses the full installation token.
 
 **Claude usage threshold.** The Claude Max subscription is shared with people: when Claude Code warns that the 5-hour
 window is at `CLAUDE_MAX_5H_PCT` (50) % or the week at `CLAUDE_MAX_7D_PCT` (70) % (routing.env), `agent-run.sh` reports
