@@ -246,6 +246,12 @@ class TimeSection(unittest.TestCase):
         self.assertIn("Gdzie agent błądzi", rep)
         self.assertNotIn("BAD NAME", rep)
 
+    def test_one_heading_for_two_pipelines(self):
+        es = self.runs() + [dict(r, pipeline="pr-comment-agent") for r in self.runs()]
+        rep = L.render(L.analyse(es, []), 28, TODAY)
+        self.assertEqual(rep.count("## Gdzie uciekł czas"), 1)
+        self.assertIn("**pr-comment-agent**", rep)
+
     def test_hidden_below_min_n_and_old_entries_are_fine(self):
         self.assertNotIn("Gdzie uciekł czas", L.render(L.analyse(self.runs(3), []), 28, TODAY))
         old = L.analyse([e(number=i) for i in range(12)], [])

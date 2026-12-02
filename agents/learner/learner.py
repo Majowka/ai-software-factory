@@ -279,10 +279,12 @@ def render(stats, window_days, today, min_n=10, llm_note="Etap LLM nie jest uży
         tok = "-" if r["tokens"] is None else f"{r['tokens']} (brak w {r['runs_without_tokens']} z {r['n']} runów)"
         out.append(f"| {safe(r['pipeline'])} | {safe(r['repo'])} | {r['n']} | {res} | {fmt(r['median_s'])} | {fmt(r['p90_s'])} | "
                    f"{fmt(r['median_queue_s'])} | {r['fallback_runs']} | {tok} |")
+    time_heading = False
     for t in stats.get("time", []):
         if t["n"] < min_n:
             continue
-        if not out[-1:] or not str(out[-1]).startswith("## Gdzie"):
+        if not time_heading:
+            time_heading = True
             out += ["", "## Gdzie uciekł czas (udział w czasie runów, mediana na run)", ""]
         out += [f"**{safe(t['pipeline'])}**: {t['n']} runów, mediana {t['median_s']}s, rund fix na run: {t['fix_rounds']}", "",
                 "| etap | n | mediana | udział |", "|---|---|---|---|"]
