@@ -141,10 +141,38 @@ spec:
         # the working tree runs on into the next phase or changes the tree or /workspace/out after the verdict
         proc_sweep() { :; }
         [ -f /config/proc-sweep.sh ] && source /config/proc-sweep.sh
-        fc_note=""
+        fc_note=""; scope_note=""
         on_exit() {
           proc_sweep "end of verify"
           if [ -n "$fc_note" ] && [ -f "$OUT/verify-note.md" ]; then printf '\n%s\n' "$fc_note" >> "$OUT/verify-note.md"; fi
+          if [ -n "$scope_note" ] && [ -f "$OUT/verify-note.md" ]; then printf '\n%s\n' "$scope_note" >> "$OUT/verify-note.md"; fi
+        }
+        # Scope of the self-review fix: a fix round may touch only the files the change already touches, files in the same
+        # directories (a new test next to the code) and the files the plan names. Anything else the fix changed is put back
+        # to the state before the fix and listed in scope_note (a remark outside the scope is a note for the person, not work).
+        # scope_guard <tree before the fix>: the reverted paths on stdout.
+        scope_guard() {
+          local before="$1" f d ok a ad
+          local -a allow=()
+          while IFS= read -r -d '' f; do [ -n "$f" ] && allow+=("$f"); done < <(git diff --no-renames --name-only -z HEAD "$before")
+          if [ -s "$OUT/plan.json" ]; then
+            while IFS= read -r f; do [ -n "$f" ] && allow+=("$f"); done < <(jq -r '(.files // [])[] | strings' "$OUT/plan.json" 2>/dev/null || true)
+          fi
+          git add -A -- . ':(exclude)**/target/**'
+          while IFS= read -r -d '' f; do
+            [ -n "$f" ] || continue
+            ok=""; d="$(dirname "$f")"
+            # the agent's own files and dependency manifests / lockfiles belong to any change
+            case "${f##*/}" in .agent-*|go.mod|go.sum|package.json|package-lock.json|yarn.lock|pnpm-lock.yaml|Cargo.lock|poetry.lock|uv.lock) ok=1;; esac
+            for a in "${allow[@]}"; do
+              ad="$(dirname "$a")"
+              if [ "$f" = "$a" ] || [ "$d" = "$ad" ] || { [ "$ad" != "." ] && case "$d/" in "$ad/"*) true;; *) false;; esac; }; then ok=1; break; fi
+            done
+            if [ -z "$ok" ]; then
+              if git cat-file -e "$before:$f" 2>/dev/null; then git checkout "$before" -- "$f"; else git rm -qf --cached -- "$f" 2>/dev/null || true; rm -f -- "$f"; fi
+              echo "$f"
+            fi
+          done < <(git diff --no-renames --name-only -z "$before")
         }
         trap on_exit EXIT
         # The agent names its regression test here; never committed
@@ -281,6 +309,7 @@ spec:
         - blocker: the change does not fix the cause of the task, or it breaks existing behaviour, loses or corrupts data, or crashes in a normal case.
         - major: a real bug in a realistic case, a requirement of the task that is not done (an unmet acceptance criterion included), or a new test that would still pass without the fix.
         When the plan has acceptance criteria, add after the remarks (before any Notes) the heading 'Acceptance criteria:' and one line per criterion: '- [x] <number>. <short criterion>: <test, or not testable>' when met, '- [ ] <number>. <short criterion>: <why not>' when not.
+        Out of scope: the fix can touch only the files of this change, files in the same directories and files the plan names. A problem that needs a change elsewhere (another component or language, a different layer) is not a blocker or major remark; list it under 'Notes:'. A comment that limits the scope of the task (for example to two functions) limits the remarks too.
         Not a remark at all: style, naming, comments, docs, logging, refactors, extra tests that would be nice, and anything you cannot tie to a concrete failing case you verified in the code. If you want, list such minor points after the remarks under a 'Notes:' heading; they do not change the verdict and nobody acts on them.
 
         The task:
@@ -465,6 +494,8 @@ spec:
                 echo "=== Self-review asks for changes, asking the agent to fix them (round ${review_fixes}/${SELF_REVIEW_FIX_ROUNDS}) ==="
                 PROMPT="A reviewer checked your change in this repository and found problems. Fix them in the code and tests; the build must still pass: ${cmd}
 
+        Stay within the scope of the task and of the change: edit only the files the change already touches, files in the same directories and files the plan names. A remark that needs a change anywhere else is out of scope: do not implement it, say so in one line in .agent-review-reply.md. Edits outside that scope are reverted by the pipeline.
+
         Address every blocker and major remark. If a remark is wrong, leave the code as it is and say why in one line in .agent-review-reply.md. Do not delete or weaken tests. Run only the tests that cover what you change (one file or a -k filter), never the whole build command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; do not write .agent-summary.md.
 
         The review:
@@ -474,6 +505,12 @@ spec:
         $(task_context)"
                 bash /config/agent-run.sh fix 20m /workspace/agent.log "$PROMPT" || echo "Continuing"
                 rm -f .agent-summary.md .agent-pr.txt .agent-review-reply.md
+                take_regression_file
+                reverted="$(scope_guard "${last_review_tree:?}")"
+                if [ -n "$reverted" ]; then
+                  echo "Self-review fix touched files outside the scope of the change; reverted: $(echo "$reverted" | tr '\n' ' ')"
+                  scope_note="${scope_note:+$scope_note$'\n'}:information_source: The self-review fix also changed files outside the scope of the change; those edits were reverted, so a remark that needs them is still open: $(echo "$reverted" | sed 's/.*/`&`/' | paste -sd, -)"
+                fi
                 take_regression_file
                 continue
               fi
@@ -542,7 +579,7 @@ spec:
           echo "=== Build failed, asking the agent to fix it (attempt ${attempt}) ==="
           PROMPT="The build and tests of this repository fail after your changes. Fix the code so that this command passes: ${cmd}
 
-        Keep the change minimal. Do not delete or weaken tests just to make them pass. Re-run the failing tests to check your fix, not the whole command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; do not write .agent-summary.md.${script_note}
+        Keep the change minimal and within the scope of the task: repair the code the change touches rather than adding files in other components. Do not delete or weaken tests just to make them pass. Re-run the failing tests to check your fix, not the whole command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; do not write .agent-summary.md.${script_note}
 
         Last lines of the output:
         $(tail -n 150 "$LOG")${oom_note}"
