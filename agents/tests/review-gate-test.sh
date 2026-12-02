@@ -112,7 +112,7 @@ new_fix() { export FIX="$tmp/fix-$1"; rm -rf "$FIX"; mkdir -p "$FIX"
   jq -n --arg h "$HEAD_SHA" '{state: "OPEN", isDraft: false, headRefOid: $h, baseRefName: "master", title: "feat: totals"}' > "$FIX/prview.json"
   echo '{"user": {"type": "Bot", "login": "klaudiuszai[bot]"}}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
   echo '{"id": 555, "html_url": "https://github.com/Majowka/demo/pull/7#pullrequestreview-555"}' > "$FIX/POST_repos_Majowka_demo_pulls_7_reviews.json"; }
-publish() { REVIEW_MODE="$1" IMPLEMENT_ENGINE=opencode REVIEW_CONFIG="$AGENT_CONFIG_DIR/review.env" bash "$AGENT_CONFIG_DIR/review-publish.sh" > "$FIX/out.log" 2>&1; }
+publish() { REVIEW_MODE="$1" IMPLEMENT_ENGINE="${IMPL_ENGINE:-opencode}" REVIEW_CONFIG="$AGENT_CONFIG_DIR/review.env" bash "$AGENT_CONFIG_DIR/review-publish.sh" > "$FIX/out.log" 2>&1; }
 posted_body() { jq -r .body "$FIX"/posted-*POST_repos_Majowka_demo_pulls_7_reviews.json; }
 
 new_fix clean
@@ -128,6 +128,11 @@ sed -i 's|^AUTO_MERGE_REPOS=.*|AUTO_MERGE_REPOS="Majowka/gitops"|' "$AGENT_CONFI
 publish auto
 check "auto, no blocker, repo not in AUTO_MERGE_REPOS: no auto-merge enabled, a person merges" '! grep -q -- "--auto --merge" "$FIX/calls.log" && grep -q "pr merge 7 --repo Majowka/demo --disable-auto" "$FIX/calls.log" && posted_body | grep -q "not enabled for this repository"'
 sed -i 's|^AUTO_MERGE_REPOS=.*|AUTO_MERGE_REPOS="Majowka/gitops Majowka/demo"|' "$AGENT_CONFIG_DIR/review.env"
+
+new_fix sameengine
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+IMPL_ENGINE=claude publish auto
+check "auto, reviewed on the engine that wrote the code: no auto-merge, a person decides" '! grep -q -- "--auto --merge" "$FIX/calls.log" && posted_body | grep -q "same engine that wrote the code"'
 
 new_fix human
 echo '{"user": {"type": "User", "login": "kamcio2603"}}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"

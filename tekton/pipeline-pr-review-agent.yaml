@@ -172,11 +172,12 @@ spec:
               if [ -z "$ENGINE" ]; then
                 ENGINE="$(set -a; . /config/routing.env; printf '%s' "${AGENT_ENGINE_REVIEW:-${AGENT_ENGINE_DEFAULT:-opencode}}")"
               fi
-              # Only for an engine taken from routing.env (a run with an explicit review-engine, mode auto, keeps it: it is what
-              # keeps the reviewer from being the engine that wrote the code). When OpenCode's usage limit is used up (Lease
-              # llm-block-opencode) the review step, which has no fallback, would fail with 75 until the reset, so a manual
-              # review moves to Claude when that is allowed (LLM_QUOTA_FALLBACK_REVIEW, else LLM_QUOTA_FALLBACK, = claude) and Claude has no block of its own.
-              if [ -z "$REVIEW_ENGINE" ] && [ "$ENGINE" = opencode ] && [ -f /config/llm-slot.sh ]; then
+              # OpenCode's usage limit is used up (Lease llm-block-opencode): the review step has no fallback, so it would fail
+              # with 75 until the reset, for an automatic review too (mode auto names the engine that did not write the code,
+              # opencode after a Claude implementation). It moves to Claude when that is allowed (LLM_QUOTA_FALLBACK_REVIEW, else
+              # LLM_QUOTA_FALLBACK, = claude) and Claude has no block of its own. After a Claude implementation that is the same
+              # engine: the review then says it is less independent (IMPLEMENT_ENGINE, review-publish.sh). Never the other way.
+              if [ "$ENGINE" = opencode ] && [ -f /config/llm-slot.sh ]; then
                 ( set -a; . /config/routing.env; set +a
                   source /config/llm-slot.sh
                   now_ts="$(date +%s)"; oc="$(llm_block_until opencode)"; cl="$(llm_block_until claude)"

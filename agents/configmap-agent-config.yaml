@@ -2655,6 +2655,12 @@ data:
         GATE=hold; GATE_NOTE=optin
         echo "Auto-merge stays off: ${REPO_FULL_NAME} is not in AUTO_MERGE_REPOS"
       fi
+      # The reviewer is the engine that wrote the code (the other one had its usage limit used up, prepare of pr-review-agent):
+      # that is no independent review, so a clean verdict does not turn auto-merge on; a person merges
+      if [ "$GATE" = merge ] && [ -n "$IMPL" ] && [ "${ENGINE%% *}" = "$IMPL" ]; then
+        GATE=hold; GATE_NOTE=sameengine
+        echo "Auto-merge stays off: the review ran on the engine that wrote the code (${IMPL})"
+      fi
       # Advice mode for a pull request of a person (author is not a Bot; fail-closed when unreadable): the review is posted, but
       # the factory neither turns auto-merge on nor starts a fix round on it (an `@ai` push or a person's PR must not merge itself)
       if [ "$GATE" != hold ] && [ "$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}" --jq .user.type 2>/dev/null || true)" != Bot ]; then
@@ -2668,6 +2674,7 @@ data:
           protected) reason="ścieżki chronione" ;;
           factory) reason="konfiguracja fabryki" ;;
           optin) reason="auto-merge nie jest włączony dla repo" ;;
+          sameengine) reason="recenzja na tym samym silniku co kod" ;;
           human) reason="PR człowieka (tylko recenzja)" ;;
           repo) reason="reguły repo (.factory/factory.yaml)" ;;
           gatefail) reason="bramka nie zdecydowała" ;;
@@ -2683,6 +2690,7 @@ data:
         hold) if [ "$GATE_NOTE" = gatefail ]; then printf '**Auto-merge:** off: the approve-gate could not decide the class of this pull request, so a person decides.\n\n'
               elif [ "$GATE_NOTE" = protected ]; then printf '**Auto-merge:** off: the pull request changes protected paths (class B), so a person decides. See the separate AI opinion comment.\n\n'
               elif [ "$GATE_NOTE" = optin ]; then printf '**Auto-merge:** off: auto-merge is not enabled for this repository (the operator opts repositories in), so the review found no blocker but a person merges.\n\n'
+              elif [ "$GATE_NOTE" = sameengine ]; then printf '**Auto-merge:** off: this review ran on the same engine that wrote the code (the other one had its usage limit used up), so it is not independent. A person decides.\n\n'
               elif [ "$GATE_NOTE" = human ]; then printf '**Auto-merge:** not touched: this pull request was not opened by the factory, so this review is advice for a person. The factory turns on no auto-merge and starts no fix round on it.\n\n'
               elif [ "$GATE_NOTE" = factory ]; then printf '**Auto-merge:** off: the pull request changes the factory configuration (`.factory/`), which only a person merges.\n\n'
               elif [ "$GATE_NOTE" = repo ]; then printf '**Auto-merge:** off: the repository'"'"'s factory configuration (`.factory/factory.yaml`) keeps it off for this pull request (%s). A person decides.\n\n' "$(printf '%s' "$FACTORY_HOLD" | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
