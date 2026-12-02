@@ -48,9 +48,15 @@ out="$(run_lint 2>&1)"; rc=$?
 check "changed bridge files: flake8 on both, Bandit only on production code, no Go tool" "[ $rc -eq 0 ] && grep -q '^flake8 pkg/a.py tests/t.py ' $w/calls && grep -q '^bandit -q bridge/pkg/a.py -x' $w/calls && ! grep -q '^go\|golangci' $w/calls"
 
 : > "$w/calls"; git checkout -q bridge
-echo "// c" >> bridge-go/.golangci.yml 2>/dev/null; echo "go 1.27" >> bridge-go/go.mod
+echo "go 1.27" >> bridge-go/go.mod
 out="$(run_lint 2>&1)"; rc=$?
 check "go.mod changed: the whole module is linted" "grep -q '^golangci-lint run --timeout=5m --concurrency=2 ./...\$' $w/calls"
+
+# golangci-lint missing from the image: skipped with a note, not a finding
+: > "$w/calls"; mv "$w/bin/golangci-lint" "$w/gl.off"
+out="$(run_lint 2>&1)"; rc=$?
+check "golangci-lint not installed: exit 0, skipped, no fix-it-now message" "[ $rc -eq 0 ] && grep -q 'not installed here, skipped' <<<\"\$out\" && ! grep -q 'fix them' <<<\"\$out\" && ! grep -q '^go ' $w/calls"
+mv "$w/gl.off" "$w/bin/golangci-lint"
 
 # the gate uses the same functions (no second copy of the lint commands)
 check "gate_go and the bridge gate call the shared lint functions" "grep -A3 '^gate_go()' $w/mm.sh | grep -q 'go_lint' && grep -A5 '^gate_bridge()' $w/mm.sh | grep -q 'bridge_lint'"

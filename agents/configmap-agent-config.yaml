@@ -2457,8 +2457,12 @@ data:
     # minutes). Run by the agent before it finishes (see `describe`). Exit 0 clean (or nothing to lint), 1 findings.
     if [ "${VERIFY_MODE:-full}" = lint ]; then
       lint_rc=0
+      # A tool the image does not have is not a finding: say so and skip (the agent must not chase it)
+      go_lint_ok=1
+      command -v golangci-lint >/dev/null 2>&1 || { echo "lint go: golangci-lint not installed here, skipped"; go_lint_ok=0; }
       mapfile -t go_files < <(grep -E '^bridge-go/.*\.go$' <<<"$CHANGED" | while IFS= read -r f; do [ -f "$f" ] && echo "$f"; done)
-      if grep -qE '^bridge-go/(go\.(mod|sum)|\.golangci\.ya?ml)$' <<<"$CHANGED"; then
+      if [ "$go_lint_ok" -eq 0 ]; then :
+      elif grep -qE '^bridge-go/(go\.(mod|sum)|\.golangci\.ya?ml)$' <<<"$CHANGED"; then
         echo "=== lint go: module config changed, whole module ==="
         (cd bridge-go && go_lint) || lint_rc=1
       elif [ "${#go_files[@]}" -gt 0 ]; then
