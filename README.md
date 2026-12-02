@@ -1073,7 +1073,8 @@ step asks for a review instead (`auto_merge_gate` in `review-gate.sh`):
    comment could not do it. Trigger `factory-review` starts `pr-review-agent` in mode `auto`, one run per head commit.
 2. The reviewer runs on **the other engine** than the `IMPLEMENT` task of the run (`AUTO_REVIEW_ENGINE_FOR_OPENCODE=claude`,
    `AUTO_REVIEW_ENGINE_FOR_CLAUDE=opencode` in `review.env`; an `engine-review:` label on the PR still wins). If that
-   engine is not available and the run falls back to the same one, the review says so.
+   engine is not available (OpenCode's usage limit is used up and Claude is free, `LLM_QUOTA_FALLBACK[_REVIEW]=claude`) the
+   review moves to the same one (Claude) and says so, instead of failing with 75 until the reset.
 3. It works on a **fresh clone** of the pushed branch in its own workspace, with only the linked issue, the diff and the CI
    state: no PR description, plan, self-review or notes of the agent that wrote the code.
 4. Every remark must **quote the line it points to** (`quote` in `review.json`). `review-cite.sh` looks for the quote on
