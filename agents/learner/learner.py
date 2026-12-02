@@ -407,6 +407,7 @@ def sanitize_llm(text):
     text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", " ", str(text or ""))
     text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)  # markdown links and images (any scheme) keep only their label
     text = re.sub(r"(?:[A-Za-z][A-Za-z0-9+.-]*:)?//\S+", "[link]", text)  # bare URLs, protocol-relative too
+    text = re.sub(r"<[^>\n]*>", "", text)  # raw HTML tags
     text = text.replace("<!--", "").replace("-->", "").replace("@", "").replace("`", "'")
     return text.strip()[:LLM_MAX_CHARS]
 
@@ -420,7 +421,9 @@ def llm_analysis(report, env=os.environ, run=subprocess.run):
     if os.path.exists("/config/claude-settings.json"):
         cmd += ["--settings", "/config/claude-settings.json"]
     try:
-        r = run(cmd, capture_output=True, text=True, timeout=int(env.get("LLM_TIMEOUT", 240)), check=False)
+        # minimal environment: the pod's App key and R2 keys must not reach the model process
+        sub_env = {k: env[k] for k in ("PATH", "HOME", "CLAUDE_CODE_OAUTH_TOKEN", "LANG", "SSL_CERT_FILE") if k in env}
+        r = run(cmd, capture_output=True, text=True, timeout=int(env.get("LLM_TIMEOUT", 240)), check=False, env=sub_env)
         d = json.loads(r.stdout)
         if d.get("type") != "result" or d.get("is_error") or not d.get("result"):
             print(f"llm analysis: no result ({d.get('subtype')})", file=sys.stderr)

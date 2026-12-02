@@ -328,6 +328,16 @@ class LlmAnalysis(unittest.TestCase):
         self.assertEqual(self.cmd[self.cmd.index("--tools") + 1], "")
         self.assertEqual(self.cmd[self.cmd.index("--model") + 1], "claude-sonnet-5-5")
 
+    def test_html_stripped_and_env_minimal(self):
+        out = json.dumps({"type": "result", "result": "a <img src=x onerror=y> b <details>c</details>"})
+        envs = {}
+        def run(cmd, **kw):
+            envs.update(kw["env"])
+            return type("R", (), {"stdout": out, "returncode": 0})()
+        a = L.llm_analysis("r", dict(self.ENV, PATH="/bin", GH_APP_KEY="secret", R2_KEY="s"), run)
+        self.assertNotIn("<", a)
+        self.assertEqual(set(envs), {"PATH", "CLAUDE_CODE_OAUTH_TOKEN"})
+
     def test_errors_give_none(self):
         self.assertIsNone(L.llm_analysis("r", self.ENV, self.fake("not json")))
         self.assertIsNone(L.llm_analysis("r", self.ENV, self.fake(json.dumps({"type": "result", "is_error": True, "result": "x"}))))
