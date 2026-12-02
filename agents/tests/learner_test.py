@@ -225,5 +225,32 @@ class S3(unittest.TestCase):
         self.assertEqual(sig(mine), sig(r.headers["Authorization"]))
 
 
+class TimeSection(unittest.TestCase):
+    def runs(self, n=10):
+        return [e(number=i, duration_s=600, tasks={"verify": {"r": "Succeeded", "s": 300}, "bad name!": {"s": 5}},
+                  agents=[{"task": "fix", "s": 60, "tools": {"n": 10, "by": {"bash": 6, "read": 4}, "bash_reads": 3, "reads": [{"f": "a", "n": 3}]}},
+                          {"task": "review", "s": 120}],
+                  gates=[["go", "f", 100], ["guards", "p", 20], ["BAD NAME", "p", 1]]) for i in range(n)]
+
+    def test_time_and_behaviour_sections(self):
+        st = L.analyse(self.runs(), [])
+        t = st["time"][0]
+        self.assertEqual(t["fix_rounds"], 1.0)
+        self.assertEqual([x["name"] for x in t["tasks"]], ["verify"])
+        self.assertEqual(t["tasks"][0]["share"], 50)
+        self.assertEqual({x["name"]: x["share"] for x in t["agent_tasks"]}, {"review": 20, "fix": 10})
+        self.assertEqual([(g["name"], g["p_fail"]) for g in t["gates"]], [("go", 100), ("guards", 0)])
+        self.assertEqual(t["tools"]["repeat_reads"], 20)
+        rep = L.render(st, 28, TODAY)
+        self.assertIn("Gdzie uciekł czas", rep)
+        self.assertIn("Gdzie agent błądzi", rep)
+        self.assertNotIn("BAD NAME", rep)
+
+    def test_hidden_below_min_n_and_old_entries_are_fine(self):
+        self.assertNotIn("Gdzie uciekł czas", L.render(L.analyse(self.runs(3), []), 28, TODAY))
+        old = L.analyse([e(number=i) for i in range(12)], [])
+        self.assertNotIn("Gdzie agent błądzi", L.render(old, 28, TODAY))
+
+
 if __name__ == "__main__":
     unittest.main()

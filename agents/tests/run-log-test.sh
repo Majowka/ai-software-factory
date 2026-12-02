@@ -153,3 +153,10 @@ grep -qx "@$w/fixed.json" "$w/curl-args" || fail "body"
 grep -q '^Authorization: AWS4-HMAC-SHA256 Credential=AKID/20[0-9]*/auto/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=' \
   "$w/curl-args" || fail "auth header"
 echo "run-log test passed"
+
+# gates (time per CI gate of the last verify attempt): well-formed rows pass, the rest is dropped
+gs() { jq -n --arg s "$(jq -c --argjson g "$1" '. + {gates: $g}' <<<"$summary")" '{items: [{metadata: {name: "t2", labels: {"tekton.dev/pipelineTask": "record-run"}},
+    status: {conditions: [{status: "True", reason: "Succeeded"}], results: [{name: "summary", type: "string", value: $s}]}}]}' > "$w/gs.json"; run_log_entry "$w/run.json" "$w/gs.json" | jq -c '.gates'; }
+[ "$(gs '[["guards","p",41],["go","f",120],["BAD NAME","p",1],["x","z",1],["y","p","1"]]')" = '[["guards","p",41],["go","f",120]]' ] || fail "gates: $(gs '[["guards","p",41],["go","f",120],["BAD NAME","p",1],["x","z",1],["y","p","1"]]')"
+[ "$(gs '[]')" = 'null' ] || fail "gates: an empty list stays out of the entry"
+echo "run-log gates OK"

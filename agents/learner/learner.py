@@ -164,6 +164,62 @@ def diff_gate_stats(es):
             "max_files": max(g["files"] for g in gs)}
 
 
+def _num(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else None
+
+
+def _med(xs):
+    return round(statistics.median(xs)) if xs else None
+
+
+def time_stats(entries):
+    """Where the time of a run goes and where its agents wander, per pipeline (all repos together), from fields the run log already
+    has: tasks {name: {s}} (Tekton tasks), agents [{task, s, tools}] (plan / implement / fix / review ...), gates [[name, p|f|w|i, s]].
+    Names are allowlisted; only numbers and names reach the report."""
+    out = []
+    for pipeline in sorted({e.get("pipeline") or "?" for e in entries}):
+        es = [e for e in entries if (e.get("pipeline") or "?") == pipeline and _num(e.get("duration_s"))]
+        if not es:
+            continue
+        total = sum(e["duration_s"] for e in es)
+        tasks, atasks, gates, tools, fixes, reads = {}, {}, {}, {}, [], 0
+        bash_reads = tool_calls = 0
+        for e in es:
+            for name, t in (e.get("tasks") or {}).items() if isinstance(e.get("tasks"), dict) else []:
+                if isinstance(t, dict) and _num(t.get("s")) is not None and GATE.match(str(name)):
+                    tasks.setdefault(name, []).append(t["s"])
+            agents = [a for a in (e.get("agents") or []) if isinstance(a, dict)]
+            per = {}
+            for a in agents:
+                if GATE.match(str(a.get("task", ""))) and _num(a.get("s")) is not None:
+                    per[a["task"]] = per.get(a["task"], 0) + a["s"]
+                tl = a.get("tools")
+                if isinstance(tl, dict):
+                    tool_calls += _num(tl.get("n")) or 0
+                    bash_reads += _num(tl.get("bash_reads")) or 0
+                    reads += sum(r.get("n", 0) - 1 for r in tl.get("reads", []) if isinstance(r, dict) and isinstance(r.get("n"), int))
+                    for k, v in (tl.get("by") or {}).items() if isinstance(tl.get("by"), dict) else []:
+                        if GATE.match(str(k)) and _num(v) is not None:
+                            tools[k] = tools.get(k, 0) + v
+            for k, v in per.items():
+                atasks.setdefault(k, []).append(v)
+            fixes.append(sum(1 for a in agents if a.get("task") == "fix"))
+            for g in e.get("gates") or []:
+                if isinstance(g, list) and len(g) == 3 and GATE.match(str(g[0])) and _num(g[2]) is not None:
+                    r = gates.setdefault(g[0], {"s": [], "fail": 0})
+                    r["s"].append(g[2]); r["fail"] += 1 if g[1] == "f" else 0
+        share = lambda d: sorted(({"name": k, "n": len(v), "median_s": _med(v), "share": round(100 * sum(v) / total) if total else 0}
+                                  for k, v in d.items()), key=lambda r: -r["share"])
+        out.append({"pipeline": pipeline, "n": len(es), "median_s": _med([e["duration_s"] for e in es]), "tasks": share(tasks)[:8],
+                    "agent_tasks": share(atasks)[:8],
+                    "gates": sorted(({"name": k, "n": len(v["s"]), "median_s": _med(v["s"]), "p_fail": round(100 * v["fail"] / len(v["s"]))}
+                                     for k, v in gates.items()), key=lambda r: -(r["median_s"] or 0))[:8],
+                    "fix_rounds": round(sum(fixes) / len(fixes), 2) if fixes else None,
+                    "tools": {"calls": tool_calls, "bash_reads": bash_reads, "repeat_reads": reads,
+                              "by": sorted(tools.items(), key=lambda kv: -kv[1])[:6]}})
+    return out
+
+
 def analyse(entries, registry, min_tasks=3):
     entries = [e for e in entries if not excluded(e, registry)]
     key = task_keys(entries)
@@ -206,7 +262,7 @@ def analyse(entries, registry, min_tasks=3):
             r = by_size.setdefault((e["size"], e["size_src"]), {})
             r[e.get("result", "?")] = r.get(e.get("result", "?"), 0) + 1
     sizes = [{"size": z, "src": src, "n": sum(r.values()), "results": r} for (z, src), r in sorted(by_size.items())]
-    return {"entries": len(entries), "excluded": 0, "rows": rows, "candidates": candidates, "sizes": sizes,
+    return {"entries": len(entries), "excluded": 0, "rows": rows, "time": time_stats(entries), "candidates": candidates, "sizes": sizes,
             "all_signatures": [{"pipeline": p, "repo": r, "cls": c, "gate": g, "tasks": len(t)}
                                for (p, r, c, g), t in sorted(sigs.items(), key=lambda kv: -len(kv[1]))]}
 
@@ -223,6 +279,25 @@ def render(stats, window_days, today, min_n=10, llm_note="Etap LLM nie jest uży
         tok = "-" if r["tokens"] is None else f"{r['tokens']} (brak w {r['runs_without_tokens']} z {r['n']} runów)"
         out.append(f"| {safe(r['pipeline'])} | {safe(r['repo'])} | {r['n']} | {res} | {fmt(r['median_s'])} | {fmt(r['p90_s'])} | "
                    f"{fmt(r['median_queue_s'])} | {r['fallback_runs']} | {tok} |")
+    for t in stats.get("time", []):
+        if t["n"] < min_n:
+            continue
+        if not out[-1:] or not str(out[-1]).startswith("## Gdzie"):
+            out += ["", "## Gdzie uciekł czas (udział w czasie runów, mediana na run)", ""]
+        out += [f"**{safe(t['pipeline'])}**: {t['n']} runów, mediana {t['median_s']}s, rund fix na run: {t['fix_rounds']}", "",
+                "| etap | n | mediana | udział |", "|---|---|---|---|"]
+        out += [f"| Tekton `{safe(x['name'])}` | {x['n']} | {x['median_s']}s | {x['share']}% |" for x in t["tasks"]]
+        out += [f"| agent `{safe(x['name'])}` | {x['n']} | {x['median_s']}s | {x['share']}% |" for x in t["agent_tasks"]]
+        if t["gates"]:
+            out += ["", "| bramka verify | n | mediana | czerwona |", "|---|---|---|---|"]
+            out += [f"| `{safe(x['name'])}` | {x['n']} | {x['median_s']}s | {x['p_fail']}% |" for x in t["gates"]]
+        out.append("")
+    behav = [t for t in stats.get("time", []) if t["n"] >= min_n and t["tools"]["calls"]]
+    if behav:
+        out += ["", "## Gdzie agent błądzi (wywołania narzędzi)", "", "| pipeline | wywołań | bash zamiast read | powtórne odczyty tego samego pliku | najczęstsze narzędzia |", "|---|---|---|---|---|"]
+        for t in behav:
+            k = t["tools"]
+            out.append(f"| {safe(t['pipeline'])} | {k['calls']} | {k['bash_reads']} | {k['repeat_reads']} | " + ", ".join(f"{safe(a)} {b}" for a, b in k["by"]) + " |")
     dg_rows = [r for r in stats["rows"] if r.get("diff_gate")]
     if dg_rows:
         out += ["", "## Bramka diffu (observe: tylko zliczenie, nic nie jest wstrzymywane)", "",
