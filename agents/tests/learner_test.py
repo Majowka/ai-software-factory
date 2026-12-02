@@ -287,6 +287,12 @@ class Daily(unittest.TestCase):
         d = L.daily_stats([e(finished="2026-12-07T05:00:00", duration_s=100)], self.NOW)
         self.assertEqual(d["runs"], 1)
 
+    def test_zero_duration_counts_and_slow_runs_are_counted(self):
+        es = [self.run_at(2, 0), self.run_at(3, 1000), self.run_at(4, 100)]
+        r = L.daily_stats(es, self.NOW)["rows"][0]
+        self.assertEqual((r["n"], r["over_n"]), (3, 1))
+        self.assertIn("(1 ponad 15 min)", L.render_daily(L.daily_stats(es, self.NOW), TODAY))
+
     def test_old_entries_and_bad_timestamps_are_ignored(self):
         es = [self.run_at(100, 900), e(finished="garbage", duration_s=5), e(duration_s=5)]
         d = L.daily_stats(es, self.NOW)

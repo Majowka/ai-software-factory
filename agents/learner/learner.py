@@ -105,6 +105,7 @@ def load_entries(log, days, today, max_objects=5000):
         d = today - dt.timedelta(days=i)
         for key in log.list_keys(f"runs/{d:%Y}/{d:%m}/{d:%d}/"):
             if len(entries) >= max_objects:
+                print(f"run log: the cap of {max_objects} entries is reached, older days are incomplete", file=sys.stderr)
                 return entries
             try:
                 e = log.get_json(key)
@@ -349,7 +350,7 @@ def daily_stats(entries, now, min_n=3):
     cur, prev = [], []
     for e in entries:
         f = _finished(e)
-        if f is None or not _num(e.get("duration_s")):
+        if f is None or _num(e.get("duration_s")) is None:  # a zero duration is a run too
             continue
         age = (now - f).total_seconds()
         # an entry that finished in the future (clock skew) or before the two windows is left out
@@ -364,7 +365,7 @@ def daily_stats(entries, now, min_n=3):
         mc, mp = _med(c), _med(p)
         regress = bool(len(c) >= min_n and len(p) >= min_n and mc - mp >= REGRESS_MIN_S and mc * 100 >= mp * (100 + REGRESS_PCT))
         rows.append({"pipeline": pipeline, "n": len(c), "median_s": mc, "p90_s": _p90(c), "prev_n": len(p), "prev_median_s": mp,
-                     "regress": regress, "over_target": mc > TARGET_S})
+                     "regress": regress, "over_target": mc > TARGET_S, "over_n": sum(1 for x in c if x > TARGET_S)})
     top = []
     for t in time_stats(cur):
         for kind, items in (("tekton", t["tasks"]), ("agent", t["agent_tasks"])):
@@ -381,7 +382,7 @@ def render_daily(d, today, min_n=3):
     for r in d["rows"]:
         flag = ", ".join(x for x, on in (("REGRES", r["regress"]), (f"ponad {TARGET_S // 60} min", r["over_target"])) if on) or "-"
         prev = f"{r['prev_n']}, {r['prev_median_s']}s" if r["prev_n"] else "-"
-        out.append(f"| {safe(r['pipeline'])} | {r['n']} | {r['median_s']}s | {r['p90_s']}s | {prev} | {flag} |")
+        out.append(f"| {safe(r['pipeline'])} | {r['n']} ({r['over_n']} ponad {TARGET_S // 60} min) | {r['median_s']}s | {r['p90_s']}s | {prev} | {flag} |")
     if d["top"]:
         out += ["", "Trzy największe pochłaniacze czasu:", ""]
         out += [f"- {safe(x['pipeline'])} / {x['kind']} `{safe(x['name'])}`: {x['share']}% czasu runów, mediana {x['median_s']}s" for x in d["top"]]
@@ -419,7 +420,7 @@ def main(env=os.environ, now=None):
     except Exception as ex:  # fail-open for reading: without the registry the report may count its own issues once
         print(f"registry unreadable: {ex}", file=sys.stderr)
     daily = env.get("MODE", "weekly") == "daily"
-    entries = load_entries(log, 3 if daily else days, today)
+    entries = load_entries(log, 3 if daily else days, today, max_objects=20000 if daily else 5000)
     if daily:  # last 24 h against the 24 h before, without the learner's own artifacts
         d = daily_stats([e for e in entries if not excluded(e, registry)], (now or dt.datetime.now(dt.timezone.utc)), min_tasks)
         report = render_daily(d, today, min_tasks)
