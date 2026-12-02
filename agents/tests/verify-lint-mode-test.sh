@@ -52,11 +52,12 @@ echo "go 1.27" >> bridge-go/go.mod
 out="$(run_lint 2>&1)"; rc=$?
 check "go.mod changed: the whole module is linted" "grep -q '^golangci-lint run --timeout=5m --concurrency=2 ./...\$' $w/calls"
 
-# golangci-lint missing from the image: skipped with a note, not a finding
-: > "$w/calls"; mv "$w/bin/golangci-lint" "$w/gl.off"
-out="$(run_lint 2>&1)"; rc=$?
+# golangci-lint missing from the image: skipped with a note, not a finding (PATH without any golangci-lint, real or fake)
+: > "$w/calls"; mkdir -p "$w/sys"
+for f in /usr/bin/* /bin/*; do b="$(basename "$f")"; case "$b" in golangci-lint|go) ;; *) [ -e "$w/sys/$b" ] || ln -s "$f" "$w/sys/$b" ;; esac; done
+for t in go uv; do ln -sf "$w/bin/$t" "$w/sys/$t"; done
+out="$(cd "$r" && PATH="$w/sys" HOME="$home" VERIFY_OUT="$w/out" VERIFY_MODE=lint "$(command -v bash)" "$w/mm.sh" 2>&1)"; rc=$?
 check "golangci-lint not installed: exit 0, skipped, no fix-it-now message" "[ $rc -eq 0 ] && grep -q 'not installed here, skipped' <<<\"\$out\" && ! grep -q 'fix them' <<<\"\$out\" && ! grep -q '^go ' $w/calls"
-mv "$w/gl.off" "$w/bin/golangci-lint"
 
 # the gate uses the same functions (no second copy of the lint commands)
 check "gate_go and the bridge gate call the shared lint functions" "grep -A3 '^gate_go()' $w/mm.sh | grep -q 'go_lint' && grep -A5 '^gate_bridge()' $w/mm.sh | grep -q 'bridge_lint'"
@@ -64,4 +65,5 @@ check "only go_lint holds the golangci-lint call" "[ \$(grep -c 'golangci-lint r
 
 out="$(cd "$r" && HOME="$home" VERIFY_MODE=describe bash "$w/mm.sh")"
 check "describe tells the agent to run the lint mode" "grep -q 'VERIFY_MODE=lint bash /config/verify--majowka--mesh-manager.sh' <<<\"\$out\""
+[ -n "${DBG:-}" ] && { echo "$out"; cat "$w/calls"; }
 [ "$fails" -eq 0 ] && echo "all ok" || { echo "$fails failed"; exit 1; }
