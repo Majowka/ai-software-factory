@@ -258,5 +258,52 @@ class TimeSection(unittest.TestCase):
         self.assertNotIn("Gdzie agent błądzi", L.render(old, 28, TODAY))
 
 
+class Daily(unittest.TestCase):
+    NOW = dt.datetime(2026, 12, 7, 6, 0, tzinfo=dt.timezone.utc)
+
+    def run_at(self, hours_ago, s, **kw):
+        f = (self.NOW - dt.timedelta(hours=hours_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return e(finished=f, duration_s=s, tasks={"verify": {"s": s // 2}}, **kw)
+
+    def test_regression_and_target_flags(self):
+        es = [self.run_at(2 + i, 1200) for i in range(4)] + [self.run_at(30 + i, 600) for i in range(4)]
+        d = L.daily_stats(es, self.NOW)
+        r = d["rows"][0]
+        self.assertEqual((r["n"], r["median_s"], r["prev_n"], r["prev_median_s"], r["regress"], r["over_target"]), (4, 1200, 4, 600, True, True))
+        self.assertEqual(d["top"][0]["name"], "verify")
+        rep = L.render_daily(d, TODAY)
+        self.assertIn("REGRES", rep)
+        self.assertTrue(rep.startswith(L.DAILY_TITLE))
+
+    def test_no_regression_on_small_samples_or_small_change(self):
+        es = [self.run_at(2, 1200), self.run_at(3, 1200), self.run_at(30, 600), self.run_at(31, 600)]
+        self.assertFalse(L.daily_stats(es, self.NOW)["rows"][0]["regress"])
+        es = [self.run_at(2 + i, 650) for i in range(4)] + [self.run_at(30 + i, 600) for i in range(4)]
+        self.assertFalse(L.daily_stats(es, self.NOW)["rows"][0]["regress"])
+
+    def test_a_timestamp_without_a_zone_does_not_crash(self):
+        es = [e(finished="2026-12-07T05:00:00", duration_s=100), e(finished="2026-12-07", duration_s=100)]
+        L.daily_stats(es, self.NOW)  # a bare date and a naive time: no TypeError
+        d = L.daily_stats([e(finished="2026-12-07T05:00:00", duration_s=100)], self.NOW)
+        self.assertEqual(d["runs"], 1)
+
+    def test_zero_duration_counts_and_slow_runs_are_counted(self):
+        es = [self.run_at(2, 0), self.run_at(3, 1000), self.run_at(4, 100)]
+        r = L.daily_stats(es, self.NOW)["rows"][0]
+        self.assertEqual((r["n"], r["over_n"]), (3, 1))
+        self.assertIn("(1 ponad 15 min)", L.render_daily(L.daily_stats(es, self.NOW), TODAY))
+
+    def test_a_truncated_load_does_not_flag_a_regression(self):
+        es = [self.run_at(2 + i, 1200) for i in range(4)] + [self.run_at(30 + i, 600) for i in range(4)]
+        d = L.daily_stats(es, self.NOW, incomplete=True)
+        self.assertFalse(d["rows"][0]["regress"])
+        self.assertIn("niepełne", L.render_daily(d, TODAY))
+
+    def test_old_entries_and_bad_timestamps_are_ignored(self):
+        es = [self.run_at(100, 900), e(finished="garbage", duration_s=5), e(duration_s=5)]
+        d = L.daily_stats(es, self.NOW)
+        self.assertEqual((d["runs"], d["prev_runs"], d["rows"]), (0, 0, []))
+
+
 if __name__ == "__main__":
     unittest.main()
