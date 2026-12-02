@@ -1213,6 +1213,7 @@
    "ann": {
     "ai-factory/engine-fix": "opencode deepseek",
     "ai-factory/calls-fix": "2",
+    "ai-factory/tools-fix": "41 tool calls · lsp 3 · bash file reads 7",
     "ai-factory/engine-review": "opencode deepseek",
     "ai-factory/activity": "Build and tests, attempt 3",
     "ai-factory/updated": "2025-11-28T20:38:00Z"

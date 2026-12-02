@@ -20,6 +20,7 @@ grep -q 'fallback from claude' <<<"$b12" && echo "ok   fallback shown" || { echo
 grep -q 'Failed\*\* at Verify' <<<"$b15" && echo "ok   failed stage is Verify" || { echo "FAIL failed stage"; fail=1; }
 grep -q 'exited with code 137' <<<"$b15" && echo "ok   failure reason shown" || { echo "FAIL failure reason"; fail=1; }
 grep -q 'fix: opencode deepseek ×2' <<<"$b15" && echo "ok   fix attempts counted" || { echo "FAIL fix count"; fail=1; }
+grep -q 'fix: 41 tool calls · lsp 3 · bash file reads 7' <<<"$b15" && echo "ok   lsp and bash reads counts shown" || { echo "FAIL tools counts"; fail=1; }
 grep -q 'tkn pipelinerun logs pr-comment-agent-run-b -n ai-factory' <<<"$b15" && echo "ok   logs hint" || { echo "FAIL logs hint"; fail=1; }
 b30="$(body 'Majowka/x#30')"; b31="$(body 'Majowka/x#31')"; b32="$(body 'Majowka/x#32')"
 grep -q 'resumes this run by itself (resume 1 of 2) at about 21:25 UTC: the pod was evicted' <<<"$b30" && echo "ok   planned resume shown" || { echo "FAIL planned resume"; fail=1; }
