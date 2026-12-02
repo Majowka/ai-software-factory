@@ -17,6 +17,7 @@ alive() { local st; st="$(awk '{print $3}' "/proc/$1/stat" 2>/dev/null)"; [ -n "
 key() { awk -v k="$1" '$0 == "  " k ": |" { inside = 1; next } inside && /^  [^ ]/ { inside = 0 } inside { sub(/^    /, ""); print }' "$cm"; }
 
 mkdir -p "$w/bin" "$w/home"
+rm -f "$w/realpy"; printf '#!/usr/bin/env bash\nexit 0\n' > "$w/realpy"; chmod 755 "$w/realpy"
 key verify--majowka--mesh-manager.sh > "$w/mm.sh"
 # Fake tools. uv: venv creates the directory, pip install fails for the bridge when UV_FAIL=bridge, pip freeze lists what is
 # "installed". go, git, pytest and mvn record their calls.
@@ -29,7 +30,8 @@ case "\$1 \$2" in
     case "\${VIRTUAL_ENV:-}" in *bridge) [ "\${UV_FAIL:-}" = bridge ] && exit 1 ;; esac
     mkdir -p "\$VIRTUAL_ENV/lib"; echo "pkg==1" > "\$VIRTUAL_ENV/lib/installed" ;;
   "pip freeze") v="\${@: -1}"; v="\${v%/bin/python}"; cat "\$v/lib/installed" 2>/dev/null ;;
-  venv*) [ -n "\${UV_FAIL_VENV:-}" ] && { echo "\$UV_FAIL_VENV" >&2; exit 1; }; for a; do :; done; mkdir -p "\$a" ;;
+  "python install") ;;
+  venv*) [ -n "\${UV_FAIL_VENV:-}" ] && { echo "\$UV_FAIL_VENV" >&2; exit 1; }; for a; do :; done; mkdir -p "\$a/bin"; [ -e "\$a/bin/python" ] || ln -s "$w/realpy" "\$a/bin/python" ;;
 esac
 exit 0
 EOF2
@@ -55,6 +57,12 @@ echo "evil==1" >> "$w/home/.cache/verify-venv/mesh-manager/lib/installed"
 echo x > "$w/home/.cache/verify-venv/mesh-manager/evil.pth"
 run_mm prepare > "$w/prep2.out" 2>&1
 check "a venv that differs from its install is recreated" "grep -q 'differs from its install' \"$w/home/.cache/verify-gates/prepare-backend.log\" && [ ! -e \"$w/home/.cache/verify-venv/mesh-manager/evil.pth\" ]"
+check "the real interpreter behind a venv's bin/python symlink is read-only (mode without write bits)" "[ \"\$(stat -c %A \"$w/realpy\" | cut -c3,6,9)\" = '---' ]"
+# A broken interpreter (fails -c): the venv is recreated and the interpreter reinstalled
+rm -f "$w/realpy"; printf '#!/usr/bin/env bash\nexit 1\n' > "$w/realpy"; chmod 755 "$w/realpy"
+run_mm prepare > "$w/prep4.out" 2>&1
+check "a broken interpreter: venv recreated, python reinstalled" "grep -q 'interpreter broken' \"$w/home/.cache/verify-gates/prepare-bridge.log\" && grep -q 'python install -q --reinstall' \"$w/calls\""
+rm -f "$w/realpy"; printf '#!/usr/bin/env bash\nexit 0\n' > "$w/realpy"; chmod 755 "$w/realpy"
 UV_FAIL=bridge run_mm prepare > "$w/prep3.out" 2>&1; rc=$?
 check "a failing environment: exit 1 and fail in prepare.tsv, the others are done" "[ $rc -eq 1 ] && grep -q '^bridge	fail' \"$w/out/prepare.tsv\" && grep -q '^go	ok' \"$w/out/prepare.tsv\""
 
