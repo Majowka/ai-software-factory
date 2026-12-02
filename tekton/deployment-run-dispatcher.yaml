@@ -181,6 +181,7 @@ spec:
                   | {name: .metadata.name, created: .metadata.creationTimestamp,
                   requested: (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp),
                   pending: (.spec.status == "PipelineRunPending"), done: (.status.completionTime != null),
+                  started: ((.status.startTime // "") | fromdateiso8601? // 0),
                   not_before: ((.metadata.annotations["ai-factory/not-before"] // "") | fromdateiso8601? // 0),
                   key: (if ($p.mode // "") != "observe" and ($p["repo-full-name"] // "") != "" and (($p.issue // $p["pr-number"] // "") != "")
                     then "\($p["repo-full-name"])#\($p.issue // $p["pr-number"])" else null end),
@@ -294,7 +295,7 @@ spec:
               # its engines can work. The default engine blocked: its tasks go to LLM_QUOTA_FALLBACK, so at most
               # LLM_SLOTS_<FALLBACK> runs are active; no usable fallback (none, or blocked too): nothing starts. A blocked
               # Claude needs no gate (it falls back to OpenCode by itself). The rest waits in the queue.
-              llm_cap=""; llm_why=""
+              llm_cap=""; llm_why=""; llm_engine=""
               if [ "$(api GET "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases?labelSelector=ai-factory%2Fllm-block" /tmp/llmblock.json)" = 200 ]; then
                 blocked=" $(jq -r --argjson now "$(date +%s)" '[.items[] | select((.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0) > $now)
                   | .metadata.labels["ai-factory/llm-block"] // empty] | unique | join(" ")' /tmp/llmblock.json 2>/dev/null) "
@@ -306,7 +307,8 @@ spec:
                   else
                     slots="$(sed -n "s/^LLM_SLOTS_$(printf '%s' "$fallback" | tr '[:lower:]' '[:upper:]')=//p" "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"
                     llm_cap="${slots:-3}"; [ "$llm_cap" -gt 0 ] 2>/dev/null || llm_cap="$MAX_ACTIVE"
-                    llm_why="${def_engine} used up, on ${fallback}: at most ${llm_cap} active"
+                    llm_why="${def_engine} used up, on ${fallback}: at most ${llm_cap} slots in use"
+                    llm_engine="$fallback"
                   fi
                 fi
               fi
@@ -379,7 +381,24 @@ spec:
               state="active ${active}/${MAX_ACTIVE}, waiting ${waiting} (${held} held behind a run of the same task, ${mapwait} waiting for the task of their pull request)"
               [ "$state" = "$last" ] || { echo "$(date -u +%FT%TZ) ${state}"; last="$state"; }
               free=$((MAX_ACTIVE - active))
-              [ -z "$llm_cap" ] || [ $((llm_cap - active)) -ge "$free" ] || free=$((llm_cap - active))
+              # On the fallback engine the cap counts the slots in use, not the active runs: a run that is between agent steps
+              # (checkout, verify, gates) holds no slot and must not keep one empty. In use = live slot Leases + live queue
+              # tickets of the engine (llm-slot.sh) + runs that started lately and may not have reached their agent step yet
+              # (LLM_START_GRACE_SECONDS, default 180; a little over-counting, never under).
+              # Leases unreadable: the active runs count, as before.
+              llm_used="$active"
+              if [ -n "$llm_cap" ] && [ "$llm_cap" != 0 ] && [ -n "$llm_engine" ] \
+                && [ "$(api GET "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases?labelSelector=ai-factory%2Fllm-slot%3D${llm_engine}" /tmp/llmslots.json)" = 200 ] \
+                && [ "$(api GET "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases?labelSelector=ai-factory%2Fllm-queue%3D${llm_engine}" /tmp/llmqueue.json)" = 200 ]; then
+                eng_used="$(jq -s --argjson now "$(date +%s)" '[.[].items[] | select((.spec.holderIdentity // "") != "" and
+                  (((.spec.renewTime // "1970-01-01T00:00:00Z") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) + (.spec.leaseDurationSeconds // 0) > $now))] | length' /tmp/llmslots.json /tmp/llmqueue.json 2>/dev/null)"
+                young="$(jq -s --argjson now "$(date +%s)" --argjson g "${LLM_START_GRACE_SECONDS:-180}" \
+                  '[.[] | select((.pending | not) and (.done | not) and (.started == 0 or ($now - .started) < $g))] | length' /tmp/runs.jsonl 2>/dev/null)"
+                if [[ "$eng_used" =~ ^[0-9]+$ ]] && [[ "$young" =~ ^[0-9]+$ ]]; then
+                  llm_used=$((eng_used + young))
+                fi
+              fi
+              [ -z "$llm_cap" ] || [ $((llm_cap - llm_used)) -ge "$free" ] || free=$((llm_cap - llm_used))
               while [ "$free" -gt 0 ] && read -r run task rev _; do
                 # Reviews of one pull request: counted in annotation ai-factory/review-starts of its Lease (every started run);
                 # an automatic one over REVIEW_MAX_PER_DAY in REVIEW_WINDOW_SECONDS is deleted (enforce) or only logged (observe).
