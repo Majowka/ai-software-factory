@@ -76,7 +76,7 @@ check "observe: the file is only logged, the size routing applies (plan sonnet)"
 
 # 3. the real routing.env of the ConfigMap
 cp "$w/prod-routing.env" "$w/config/routing.env"; printf 'FACTORY_CONFIG_MODE=enforce\n' > "$w/config/factory-config.env"
-check "routing.env: CLAUDE_MODEL_PLAN_S=sonnet and CLAUDE_MODEL_TRIAGE=haiku are set" 'grep -qx "CLAUDE_MODEL_PLAN_S=sonnet" "$w/prod-routing.env" && grep -qx "CLAUDE_MODEL_TRIAGE=haiku" "$w/prod-routing.env"'
+check "routing.env: CLAUDE_MODEL_PLAN_S=sonnet, CLAUDE_MODEL_IMPLEMENT_S=haiku and CLAUDE_MODEL_TRIAGE=haiku are set" 'grep -qx "CLAUDE_MODEL_PLAN_S=sonnet" "$w/prod-routing.env" && grep -qx "CLAUDE_MODEL_IMPLEMENT_S=haiku" "$w/prod-routing.env" && grep -qx "CLAUDE_MODEL_TRIAGE=haiku" "$w/prod-routing.env"'
 export FACTORY_CONFIG="$(bundle - "")"
 check "routing.env, no size: plan on claude opus as today" '[ "$(model plan)" = opus ]'
 export FACTORY_CONFIG="$(bundle "s human" "")"
