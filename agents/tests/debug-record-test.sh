@@ -16,6 +16,7 @@ key debug-scrub.sh > "$w/config/debug-scrub.sh"
 printf 'AGENT_ENGINE_DEFAULT=opencode\nAGENT_ENGINE_PLAN=claude\nLLM_RATE_RETRIES=0\n' > "$w/config/routing.env"
 : > "$w/home/.local/share/opencode/opencode.db"
 echo "provider error 429 ... lsp gopls started" > "$w/home/.local/share/opencode/log/run.log"
+touch -d "+1 hour" "$w/home/.local/share/opencode/log/run.log"  # newer than the call whatever the second it starts in
 long="$(head -c 9000 /dev/zero | tr '\0' x)"
 # The exported session: reasoning, a long tool result, an lsp call, 60 more tool calls (over 196608 bytes in all), the answer
 jq -n --arg long "$long" --arg filler "$(head -c 5000 /dev/zero | tr '\0' y)" '{info: {id: "ses_abc1", title: "t"}, messages: [{info: {role: "assistant", id: "m1"}, parts: ([
