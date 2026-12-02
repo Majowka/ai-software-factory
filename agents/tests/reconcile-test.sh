@@ -653,6 +653,8 @@ done <<EOF2
 {outcome: {status: "failed", rejected: true, pipeline: "issue-comment-agent"}};;a stranger's refused @ai comment parks nothing
 {outcome: {status: "failed", rejected: true, pipeline: "issue-agent"}};ai:backlog|autor bez uprawnień;author refused by authorize -> backlog, no needs-human (N8)
 {outcome: {status: "failed", rejected: true}, pr: {state: "open", merged: false, auto_merge: false}};ai:review|;a refused comment on a task with an open PR -> stays in review
+{outcome: {status: "failed", failure_class: "evicted", pipeline: "pr-review-agent", resume_after: ($now + 300 | todate)}, pr: {state: "open", merged: false, auto_merge: false}};ai:review|;a failed review of the open PR with a resume scheduled -> review, not working
+{outcome: {status: "failed", failure_class: "evicted", pipeline: "issue-agent", resume_after: ($now + 300 | todate)}, pr: {state: "open", merged: false, auto_merge: false}};ai:working|wznowienie;a failed implement run with a resume stays working
 {outcome: {status: "succeeded", skipped: true}};;nothing to say -> no write
 {issue: {state: "closed", is_pr: true, merged: false}};ai:done|anulowane;a PR task closed without merge -> done, cancelled
 EOF2
@@ -719,6 +721,8 @@ for pend in false true; do
 done
 mrunp issue-comment-agent-x o/r#71 issue-comment-agent false > "$STATE_DIR/runs.jsonl"
 rm -rf "$STATE_DIR/mirror"; mkdir -p "$STATE_DIR/mirror"; : > "$w/gql.log"; mirror_tick > /dev/null 2>&1
+for f in "$STATE_DIR"/mirror/*; do [ -f "$f" ] && awk '{ print $1, $2 - 60 }' "$f" > "$f.t" && mv "$f.t" "$f"; done
+mirror_tick > /dev/null 2>&1
 grep -q 'Lr' "$w/gql.log" && bad "another run of the task turned into ai:review: $(cat "$w/gql.log")" || ok "mirror: any other run of the task still means ai:working"
 
 # Labels changed between the tick read and the write: skipped

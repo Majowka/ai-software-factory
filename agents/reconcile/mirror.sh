@@ -87,6 +87,8 @@ mirror_want() {
       elif ($h.label // "") == "ai:backlog" then out("ai:backlog"; "")
       elif $f.pending and ($f.quota_until // 0) > $f.now then out("ai:queued"; "czeka na limit do \($f.quota_until | todate)")
       elif $f.pending then out("ai:working"; "")
+      # A review run of the open pull request of the task that failed (resume scheduled or not) is no work of the task: the pull request waits for a person
+      elif ($o.pipeline // "") == "pr-review-agent" and ($o.status // "") != "succeeded" and ($o.rejected // false | not) and $f.pr != null and $f.pr.state == "open" and ($f.pr.auto_merge | not) then out("ai:review"; "")
       elif (($o.resume_after // "") != "" and ($o.resume_after | fromdateiso8601? // 0) > ($f.now - 600)) then out("ai:working"; "wznowienie")
       # An engine limit (too_long): resumed as a waiting run that starts after the limit (resume.sh), not a job for a person
       elif ($o.limit_until // 0) > 0 and $o.limit_until > ($f.now - 600) then out("ai:queued"; "czeka na limit do \([$o.limit_until, $f.now] | max | todate)")
