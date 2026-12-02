@@ -17,7 +17,7 @@ alive() { local st; st="$(awk '{print $3}' "/proc/$1/stat" 2>/dev/null)"; [ -n "
 key() { awk -v k="$1" '$0 == "  " k ": |" { inside = 1; next } inside && /^  [^ ]/ { inside = 0 } inside { sub(/^    /, ""); print }' "$cm"; }
 
 mkdir -p "$w/bin" "$w/home"
-printf '#!/usr/bin/env bash\nexit 0\n' > "$w/realpy"; chmod 755 "$w/realpy"
+rm -f "$w/realpy"; printf '#!/usr/bin/env bash\nexit 0\n' > "$w/realpy"; chmod 755 "$w/realpy"
 key verify--majowka--mesh-manager.sh > "$w/mm.sh"
 # Fake tools. uv: venv creates the directory, pip install fails for the bridge when UV_FAIL=bridge, pip freeze lists what is
 # "installed". go, git, pytest and mvn record their calls.
@@ -59,10 +59,10 @@ run_mm prepare > "$w/prep2.out" 2>&1
 check "a venv that differs from its install is recreated" "grep -q 'differs from its install' \"$w/home/.cache/verify-gates/prepare-backend.log\" && [ ! -e \"$w/home/.cache/verify-venv/mesh-manager/evil.pth\" ]"
 check "the real interpreter behind a venv's bin/python symlink is read-only (mode without write bits)" "[ \"\$(stat -c %A \"$w/realpy\" | cut -c3,6,9)\" = '---' ]"
 # A broken interpreter (fails -c): the venv is recreated and the interpreter reinstalled
-printf '#!/usr/bin/env bash\nexit 1\n' > "$w/realpy"; chmod 755 "$w/realpy"
+rm -f "$w/realpy"; printf '#!/usr/bin/env bash\nexit 1\n' > "$w/realpy"; chmod 755 "$w/realpy"
 run_mm prepare > "$w/prep4.out" 2>&1
 check "a broken interpreter: venv recreated, python reinstalled" "grep -q 'interpreter broken' \"$w/home/.cache/verify-gates/prepare-bridge.log\" && grep -q 'python install -q --reinstall' \"$w/calls\""
-printf '#!/usr/bin/env bash\nexit 0\n' > "$w/realpy"; chmod 755 "$w/realpy"
+rm -f "$w/realpy"; printf '#!/usr/bin/env bash\nexit 0\n' > "$w/realpy"; chmod 755 "$w/realpy"
 UV_FAIL=bridge run_mm prepare > "$w/prep3.out" 2>&1; rc=$?
 check "a failing environment: exit 1 and fail in prepare.tsv, the others are done" "[ $rc -eq 1 ] && grep -q '^bridge	fail' \"$w/out/prepare.tsv\" && grep -q '^go	ok' \"$w/out/prepare.tsv\""
 
