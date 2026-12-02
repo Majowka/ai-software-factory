@@ -2968,11 +2968,16 @@ data:
       printf '%s' "${e:-opencode}"
     }
     # review_engine_effective <engine>: the engine that will really review. OpenCode with a used-up usage limit
-    # (Lease llm-block-opencode) falls back to Claude Code unless LLM_QUOTA_FALLBACK=none; every other engine is itself.
+    # (Lease llm-block-opencode) falls back to Claude Code unless LLM_QUOTA_FALLBACK_REVIEW / LLM_QUOTA_FALLBACK is none (best effort: the token of Claude Code is not visible here, and an unreadable Lease counts as no limit); every other engine is itself.
     review_engine_effective() {
       local e="$1" until=0 fb=claude cfg="${AGENT_CONFIG_DIR:-/config}"
       if [ "$e" = opencode ]; then
-        [ -f "$cfg/routing.env" ] && fb="$(sed -n 's/^[[:space:]]*LLM_QUOTA_FALLBACK=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)"
+        # The task's own value (LLM_QUOTA_FALLBACK_REVIEW) before the global one, as pick() does in agent-run.sh
+        local k
+        for k in LLM_QUOTA_FALLBACK_REVIEW LLM_QUOTA_FALLBACK; do
+          [ -f "$cfg/routing.env" ] && fb="$(sed -n 's/^[[:space:]]*'"$k"'=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)"
+          [ -n "$fb" ] && break
+        done
         [ -n "$fb" ] || fb=claude
         if [ -f "$cfg/llm-slot.sh" ]; then until="$( . "$cfg/llm-slot.sh" >/dev/null 2>&1; llm_block_until opencode 2>/dev/null )" || until=0; fi
         if [[ "$until" =~ ^[0-9]+$ ]] && [ "$until" -gt "$(date +%s)" ] && [ "$fb" != none ]; then e="$fb"; fi

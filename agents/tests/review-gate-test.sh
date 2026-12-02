@@ -392,6 +392,17 @@ new_fix gate-quota
 export TMPDIR="$tmp/tmpdir"; mkdir -p "$TMPDIR"; echo $(( $(date +%s) + 3600 )) > "$TMPDIR/llm-block-opencode"
 ( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
 check "gate: OpenCode usage limit used up -> the summary names claude as the reviewer" 'grep -q "by \*\*claude\*\*" "$REVIEW_GATE_OUT/summary.md"'
+printf 'LLM_QUOTA_FALLBACK=none\n' > "$AGENT_CONFIG_DIR/routing.env"
+new_fix gate-quota-none
+: > "$REVIEW_GATE_OUT/summary.md"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
+check "gate: usage limit used up and LLM_QUOTA_FALLBACK=none -> no fallback, reviewer stays opencode" 'grep -q "by \*\*opencode\*\*" "$REVIEW_GATE_OUT/summary.md"'
+printf 'LLM_QUOTA_FALLBACK=claude\nLLM_QUOTA_FALLBACK_REVIEW=none\n' > "$AGENT_CONFIG_DIR/routing.env"
+new_fix gate-quota-task-none
+: > "$REVIEW_GATE_OUT/summary.md"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
+check "gate: LLM_QUOTA_FALLBACK_REVIEW=none beats the global fallback" 'grep -q "by \*\*opencode\*\*" "$REVIEW_GATE_OUT/summary.md"'
+rm -f "$AGENT_CONFIG_DIR/routing.env"
 rm -f "$TMPDIR/llm-block-opencode"
 printf 'implement claude sonnet\n' > "$REVIEW_GATE_OUT/engines.txt"
 new_fix gate-noquota
