@@ -58,7 +58,6 @@ spec:
         # for the run log, so that "where did the build time go" is answered per gate (skipped gates are left out)
         gates=$(awk -F'|' 'NR > 2 && NF >= 4 {
             n = $2; r = $3; t = $4; gsub(/^ +| +$/, "", n); gsub(/^ +| +$/, "", t)
-            if (t !~ /^[0-9]+s$/ && NF >= 5) { r = $3; t = $4 }
             sub(/s$/, "", t)
             st = (r ~ /:white_check_mark:/) ? "p" : (r ~ /:x:/) ? "f" : (r ~ /:warning:/) ? "w" : (r ~ /:construction:/) ? "i" : ""
             if (st != "" && n ~ /^[a-z0-9][a-z0-9._-]{0,39}$/ && t ~ /^[0-9]+$/) printf "%s%s\t%s\t%s", (c++ ? "\n" : ""), n, st, t

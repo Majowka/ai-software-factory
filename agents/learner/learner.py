@@ -199,7 +199,7 @@ def time_stats(entries):
                     bash_reads += _num(tl.get("bash_reads")) or 0
                     reads += sum(r.get("n", 0) - 1 for r in tl.get("reads", []) if isinstance(r, dict) and isinstance(r.get("n"), int))
                     for k, v in (tl.get("by") or {}).items() if isinstance(tl.get("by"), dict) else []:
-                        if GATE.match(str(k)) and _num(v) is not None:
+                        if re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$", str(k)) and _num(v) is not None:
                             tools[k] = tools.get(k, 0) + v
             for k, v in per.items():
                 atasks.setdefault(k, []).append(v)
