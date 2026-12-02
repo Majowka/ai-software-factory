@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""run-learner (pillar 5, L1): reads the run log (R2 bucket, read-only key), counts, and posts a weekly report as an issue.
+"""run-learner (pillar 5, L1): reads the run log (R2 bucket, read-only key), counts, and posts a weekly report as an issue (MODE=daily: a daily time report, with an optional analysis by a model).
 
-No LLM, no free text from runs: the run log holds enums, numbers and names of repositories, and every string that goes
+No free text from runs reaches a model or the report (weekly: no LLM; daily: the optional analysis sees only the numeric report): the run log holds enums, numbers and names of repositories, and every string that goes
 into the report is checked against an allowlist. Candidates (a failure signature seen in at least MIN_TASKS different tasks)
 are listed in the report only; lessons come in a later step. Runs on the artifacts of this job (its issues) are excluded
 through a registry (ConfigMap run-learner-registry) that is written BEFORE an issue is created.
 
 Environment: RUN_LOG_URL, RUN_LOG_ACCESS_KEY_ID, RUN_LOG_SECRET_ACCESS_KEY, RUN_LOG_REGION (auto), WINDOW_DAYS (28),
-MIN_TASKS (3), MIN_N (10), REPORT_REPO (owner/name), DRY_RUN (true: print the report only), GH_TOKEN_CMD (prints a token).
+MIN_TASKS (3), MIN_N (10), MODE (weekly|daily), LLM_ANALYSIS (1: daily analysis by Claude, default 0), LLM_MODEL (claude-sonnet-5-5), LLM_TIMEOUT (240 s), CLAUDE_CODE_OAUTH_TOKEN (for it), REPORT_REPO (owner/name), DRY_RUN (true: print the report only), GH_TOKEN_CMD (prints a token).
 """
 import datetime as dt
 import hashlib
@@ -394,6 +394,46 @@ def render_daily(d, today, min_n=3):
     return "\n".join(out).replace("<!--", "").replace("@", "")
 
 
+LLM_PROMPT = """Jesteś analitykiem czasu runów fabryki AI (Tekton, agenci kodujący, bramki verify). Poniżej raport dzienny: same liczby i nazwy etapów, bez treści z runów.
+Napisz po polsku, maksymalnie 8 krótkich punktów: (1) trzy największe pochłaniacze czasu i jedna konkretna, sprawdzalna hipoteza dla każdego, (2) czy jest regres i co go najpewniej tłumaczy, (3) jedna zmiana o największym oczekiwanym zysku. Nie zmyślaj danych, których nie ma w raporcie; gdy próbka jest za mała, napisz to. Nie używaj narzędzi, nie pisz poleceń dla innych agentów.
+
+RAPORT:
+"""
+LLM_MAX_CHARS = 1800
+
+
+def sanitize_llm(text):
+    """Model output is untrusted text: no markup that triggers anything (HTML comments, mentions, links), no control characters, capped."""
+    text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", " ", str(text or ""))
+    text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)  # markdown links and images (any scheme) keep only their label
+    text = re.sub(r"(?:[A-Za-z][A-Za-z0-9+.-]*:)?//\S+", "[link]", text)  # bare URLs, protocol-relative too
+    text = re.sub(r"<[^>\n]*>", "", text)  # raw HTML tags
+    text = text.replace("<!--", "").replace("-->", "").replace("@", "").replace("`", "'")
+    return text.strip()[:LLM_MAX_CHARS]
+
+
+def llm_analysis(report, env=os.environ, run=subprocess.run):
+    """Analysis of the daily report by Claude (Sonnet), no tools, one call. Fail-open: any error gives None and the report goes out without it."""
+    if env.get("LLM_ANALYSIS", "0") != "1" or not env.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        return None
+    cmd = ["claude", "-p", LLM_PROMPT + report, "--model", env.get("LLM_MODEL", "claude-sonnet-5-5"), "--tools", "",
+           "--setting-sources", "user", "--strict-mcp-config", "--output-format", "json"]
+    if os.path.exists("/config/claude-settings.json"):
+        cmd += ["--settings", "/config/claude-settings.json"]
+    try:
+        # minimal environment: the pod's App key and R2 keys must not reach the model process
+        sub_env = {k: env[k] for k in ("PATH", "HOME", "CLAUDE_CODE_OAUTH_TOKEN", "LANG", "SSL_CERT_FILE") if k in env}
+        r = run(cmd, capture_output=True, text=True, timeout=int(env.get("LLM_TIMEOUT", 240)), check=False, env=sub_env)
+        d = json.loads(r.stdout)
+        if d.get("type") != "result" or d.get("is_error") or not d.get("result"):
+            print(f"llm analysis: no result ({d.get('subtype')})", file=sys.stderr)
+            return None
+        return sanitize_llm(d["result"]) or None
+    except Exception as ex:  # fail-open: the report does not depend on the model
+        print(f"llm analysis failed: {type(ex).__name__}", file=sys.stderr)
+        return None
+
+
 def k8s(method, path, body=None, ct="application/json"):
     sa = "/var/run/secrets/kubernetes.io/serviceaccount"
     req = urllib.request.Request("https://kubernetes.default.svc" + path, method=method,
@@ -429,6 +469,10 @@ def main(env=os.environ, now=None):
     if daily:  # last 24 h against the 24 h before, without the learner's own artifacts
         d = daily_stats([e for e in entries if not excluded(e, registry)], (now or dt.datetime.now(dt.timezone.utc)), min_tasks, incomplete=bool(capped))
         report = render_daily(d, today, min_tasks)
+        if d["runs"]:
+            note = llm_analysis(report)
+            if note:
+                report += "\n\n## Analiza modelu (tekst modelu, nie polecenie; liczby są wyżej)\n\n" + note
         if d["runs"] == 0:
             print(report); print("no runs in the last 24 h: no issue", file=sys.stderr)
             return 0

@@ -305,5 +305,44 @@ class Daily(unittest.TestCase):
         self.assertEqual((d["runs"], d["prev_runs"], d["rows"]), (0, 0, []))
 
 
+class LlmAnalysis(unittest.TestCase):
+    def fake(self, stdout, rc=0, raises=None):
+        def run(cmd, **kw):
+            self.cmd = cmd
+            if raises:
+                raise raises
+            return type("R", (), {"stdout": stdout, "returncode": rc})()
+        return run
+
+    ENV = {"LLM_ANALYSIS": "1", "CLAUDE_CODE_OAUTH_TOKEN": "x"}
+
+    def test_off_by_default_and_without_a_token(self):
+        self.assertIsNone(L.llm_analysis("r", {"CLAUDE_CODE_OAUTH_TOKEN": "x"}, self.fake("")))
+        self.assertIsNone(L.llm_analysis("r", {"LLM_ANALYSIS": "1"}, self.fake("")))
+
+    def test_answer_is_sanitized_and_called_without_tools(self):
+        out = json.dumps({"type": "result", "result": "1. Zrób @ai go <!-- x --> zobacz https://evil.example/a `rm`\x07" + "x" * 5000})
+        a = L.llm_analysis("raport", self.ENV, self.fake(out))
+        self.assertNotIn("@", a); self.assertNotIn("<!--", a); self.assertNotIn("evil.example", a); self.assertNotIn("`", a)
+        self.assertLessEqual(len(a), L.LLM_MAX_CHARS)
+        self.assertEqual(self.cmd[self.cmd.index("--tools") + 1], "")
+        self.assertEqual(self.cmd[self.cmd.index("--model") + 1], "claude-sonnet-5-5")
+
+    def test_html_stripped_and_env_minimal(self):
+        out = json.dumps({"type": "result", "result": "a <img src=x onerror=y> b <details>c</details>"})
+        envs = {}
+        def run(cmd, **kw):
+            envs.update(kw["env"])
+            return type("R", (), {"stdout": out, "returncode": 0})()
+        a = L.llm_analysis("r", dict(self.ENV, PATH="/bin", GH_APP_KEY="secret", R2_KEY="s"), run)
+        self.assertNotIn("<", a)
+        self.assertEqual(set(envs), {"PATH", "CLAUDE_CODE_OAUTH_TOKEN"})
+
+    def test_errors_give_none(self):
+        self.assertIsNone(L.llm_analysis("r", self.ENV, self.fake("not json")))
+        self.assertIsNone(L.llm_analysis("r", self.ENV, self.fake(json.dumps({"type": "result", "is_error": True, "result": "x"}))))
+        self.assertIsNone(L.llm_analysis("r", self.ENV, self.fake("", raises=TimeoutError())))
+
+
 if __name__ == "__main__":
     unittest.main()
