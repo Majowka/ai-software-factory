@@ -1812,7 +1812,8 @@ data:
     # outside the venv has no pyvenv.cfg next to it, so it starts the bare uv-managed Python 3.11 (no site-packages: no
     # PyYAML), whereas in CI setup-python installs the requirements into the interpreter itself. PYTHONPATH gives such
     # child interpreters the venv's packages, as in CI.
-    bridge_pythonpath="${bridge_venv}/lib/python3.11/site-packages"
+    bridge_pyver=3.11   # the one version of the bridge venv (env_bridge and the path below)
+    bridge_pythonpath="${bridge_venv}/lib/python${bridge_pyver}/site-packages"
     # venv_state <venv>: installed packages and every .pth / sitecustomize file. Recorded after an install; a venv that no
     # longer matches (the agent installed or planted something) is recreated, so a gate never runs on what the agent added
     venv_state() {
@@ -1836,7 +1837,7 @@ data:
     }
     env_bridge() {
       # Python 3.11 is not in the image: uv downloads it, and the image's install dir (/opt/uv/python) is root's
-      UV_PYTHON_INSTALL_DIR="${HOME}/.cache/uv-python" venv_fresh "$bridge_venv" 3.11 || return 1
+      UV_PYTHON_INSTALL_DIR="${HOME}/.cache/uv-python" venv_fresh "$bridge_venv" "$bridge_pyver" || return 1
       VIRTUAL_ENV="$bridge_venv" uv pip install -q -r "${ROOT}/bridge/requirements-dev.txt" flake8 bandit && venv_done "$bridge_venv"
     }
     env_go() { ( cd "${ROOT}/bridge-go" && go mod download ); }
@@ -2050,7 +2051,7 @@ data:
       echo "--- bandit -ll (production code; a '# nosec' must sit on the line Bandit reports) ---"
       "$v/bin/bandit" -q -r bridge -x bridge/tests -ll -f txt 2>/dev/null || rc=1
       echo "--- bridge/tests/unit ---"
-      (cd bridge && PYTHONPATH="$bridge_pythonpath" "$v/bin/python" -m pytest tests/unit/ -q -p no:cacheprovider --no-cov --maxfail=10) || rc=1
+      (cd bridge && PYTHONPATH="${bridge_pythonpath}${PYTHONPATH:+:$PYTHONPATH}" "$v/bin/python" -m pytest tests/unit/ -q -p no:cacheprovider --no-cov --maxfail=10) || rc=1
       return "$rc"
     }
 
