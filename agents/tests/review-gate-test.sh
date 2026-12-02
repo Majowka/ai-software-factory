@@ -19,7 +19,7 @@ export AGENT_CONFIG_DIR="$tmp/config"; mkdir -p "$AGENT_CONFIG_DIR"
 python3 - "$repo_root/agents/configmap-agent-config.yaml" "$AGENT_CONFIG_DIR" <<'EOF'
 import sys, yaml
 data = yaml.safe_load(open(sys.argv[1]))["data"]
-for key in ("review-cite.sh", "review-publish.sh", "review-gate.sh", "factory-event.sh", "review.env", "factory-protected.sh"):
+for key in ("review-cite.sh", "review-publish.sh", "review-gate.sh", "factory-event.sh", "review.env", "factory-protected.sh", "llm-slot.sh"):
     open(f"{sys.argv[2]}/{key}", "w").write(data[key])
 EOF
 # The demo repository is opted in to auto-merge (AUTO_MERGE_REPOS); the tests of the opt-in itself take it out again
@@ -373,6 +373,32 @@ printf 'implement claude sonnet\n' > "$REVIEW_GATE_OUT/engines.txt"
 new_fix gate-claude
 ( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
 check "gate: claude implementation is reviewed by opencode" '[ "$(jq -r .review_engine "$FIX/event-factory_review.json")" = opencode ]'
+
+# A draft: pr-review-agent would skip it, so no review is requested and the comment says what to do (no reviewer named)
+new_fix gate-draft
+jq '.isDraft = true' "$FIX/prview.json" > "$FIX/p" && mv "$FIX/p" "$FIX/prview.json"
+: > "$REVIEW_GATE_OUT/summary.md"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
+check "gate: draft pull request -> no review event, no auto-merge" '[ ! -f "$FIX/event-factory_review.json" ] && ! grep -q "pr merge" "$FIX/calls.log"'
+check "gate: draft pull request -> summary says so and does not claim a requested review" 'grep -q "while this pull request is a draft" "$REVIEW_GATE_OUT/summary.md" && ! grep -q "requested from\|waits for an independent review" "$REVIEW_GATE_OUT/summary.md"'
+new_fix gate-draft-rereview
+jq '.isDraft = true' "$FIX/prview.json" > "$FIX/p" && mv "$FIX/p" "$FIX/prview.json"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; rereview_after_push https://github.com/Majowka/demo/pull/7 "0123456789abcdef0123456789abcdef01234567" ) > "$FIX/out.log" 2>&1
+check "rereview: draft pull request -> no review event" '[ ! -f "$FIX/event-factory_review.json" ]'
+# OpenCode with a used-up limit: the reviewer that is named is the fallback engine that really runs
+printf 'implement claude sonnet\n' > "$REVIEW_GATE_OUT/engines.txt"
+new_fix gate-quota
+: > "$REVIEW_GATE_OUT/summary.md"
+export TMPDIR="$tmp/tmpdir"; mkdir -p "$TMPDIR"; echo $(( $(date +%s) + 3600 )) > "$TMPDIR/llm-block-opencode"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
+check "gate: OpenCode usage limit used up -> the summary names claude as the reviewer" 'grep -q "by \*\*claude\*\*" "$REVIEW_GATE_OUT/summary.md"'
+rm -f "$TMPDIR/llm-block-opencode"
+printf 'implement claude sonnet\n' > "$REVIEW_GATE_OUT/engines.txt"
+new_fix gate-noquota
+: > "$REVIEW_GATE_OUT/summary.md"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
+check "gate: no usage limit -> the summary names opencode" 'grep -q "by \*\*opencode\*\*" "$REVIEW_GATE_OUT/summary.md"'
+printf 'plan claude opus\nimplement opencode opencode-go/deepseek-v4.1-flash\nreview opencode x\n' > "$REVIEW_GATE_OUT/engines.txt"
 
 new_fix gate-off
 sed -i 's/^AUTO_REVIEW=1/AUTO_REVIEW=0/' "$AGENT_CONFIG_DIR/review.env"
