@@ -110,8 +110,9 @@ check "cite: verdict kept" '[ "$(jq -r .verdict "$tmp/cited.json")" = request_ch
 # --- review-publish.sh, mode auto ---
 new_fix() { export FIX="$tmp/fix-$1"; rm -rf "$FIX"; mkdir -p "$FIX"
   jq -n --arg h "$HEAD_SHA" '{state: "OPEN", isDraft: false, headRefOid: $h, baseRefName: "master", title: "feat: totals"}' > "$FIX/prview.json"
+  echo '{"user": {"type": "Bot", "login": "klaudiuszai[bot]"}}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
   echo '{"id": 555, "html_url": "https://github.com/Majowka/demo/pull/7#pullrequestreview-555"}' > "$FIX/POST_repos_Majowka_demo_pulls_7_reviews.json"; }
-publish() { REVIEW_MODE="$1" IMPLEMENT_ENGINE=opencode REVIEW_CONFIG="$AGENT_CONFIG_DIR/review.env" bash "$AGENT_CONFIG_DIR/review-publish.sh" > "$FIX/out.log" 2>&1; }
+publish() { REVIEW_MODE="$1" IMPLEMENT_ENGINE="${IMPL_ENGINE:-opencode}" REVIEW_CONFIG="$AGENT_CONFIG_DIR/review.env" bash "$AGENT_CONFIG_DIR/review-publish.sh" > "$FIX/out.log" 2>&1; }
 posted_body() { jq -r .body "$FIX"/posted-*POST_repos_Majowka_demo_pulls_7_reviews.json; }
 
 new_fix clean
@@ -127,6 +128,23 @@ sed -i 's|^AUTO_MERGE_REPOS=.*|AUTO_MERGE_REPOS="Majowka/gitops"|' "$AGENT_CONFI
 publish auto
 check "auto, no blocker, repo not in AUTO_MERGE_REPOS: no auto-merge enabled, a person merges" '! grep -q -- "--auto --merge" "$FIX/calls.log" && grep -q "pr merge 7 --repo Majowka/demo --disable-auto" "$FIX/calls.log" && posted_body | grep -q "not enabled for this repository"'
 sed -i 's|^AUTO_MERGE_REPOS=.*|AUTO_MERGE_REPOS="Majowka/gitops Majowka/demo"|' "$AGENT_CONFIG_DIR/review.env"
+
+new_fix sameengine
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+IMPL_ENGINE=claude publish auto
+check "auto, reviewed on the engine that wrote the code: no auto-merge, a person decides" '! grep -q -- "--auto --merge" "$FIX/calls.log" && posted_body | grep -q "same engine that wrote the code"'
+
+new_fix human
+echo '{"user": {"type": "User", "login": "kamcio2603"}}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+publish auto
+check "auto, PR of a person, no blocker: no auto-merge enabled and none disabled, review says advice only" '! grep -q "pr merge" "$FIX/calls.log" && posted_body | grep -q "not opened by the factory"'
+new_fix human-blocker
+echo '{"user": {"type": "User", "login": "kamcio2603"}}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "price can be None"}]}' > "$w/out/review.json"
+publish auto
+check "auto, PR of a person, blocker: review requests changes, no fix round, no auto-merge change" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = REQUEST_CHANGES ] && [ ! -f "$FIX/event-factory_review_fix.json" ] && ! grep -q "pr merge" "$FIX/calls.log"'
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
 
 new_fix moved
 jq '.headRefOid = "ffff"' "$FIX/prview.json" > "$FIX/p" && mv "$FIX/p" "$FIX/prview.json"
@@ -290,7 +308,9 @@ advice_fix() { new_fix "$1"
   git_q add -A; git_q commit -qm "pr $1"
   PR_HEAD="$(git -C "$w/repo" rev-parse HEAD)"; printf '%s' "$PR_HEAD" > "$w/head-sha"
   jq --arg h "$PR_HEAD" '.headRefOid = $h' "$FIX/prview.json" > "$FIX/p" && mv "$FIX/p" "$FIX/prview.json"
-  jq -n --arg b "$BASE_SHA" '{base: {sha: $b}}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+  jq -n --arg b "$BASE_SHA" '{base: {sha: $b, ref: "main"}, user: {type: "Bot"}}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+  jq -n --arg b "$BASE_SHA" '{sha: $b}' > "$FIX/GET_repos_Majowka_demo_commits_main.json"  # tip of the base branch (allowlist is read there)
+  echo '[]' > "$FIX/GET_repos_Majowka_demo_pulls_7_commits.json"  # no commit of the factory itself in the PR
   echo "$2" > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"; }
 sed -i 's/^REVIEW_ADVICE_REPOS=.*/REVIEW_ADVICE_REPOS="Majowka\/demo"/' "$AGENT_CONFIG_DIR/review.env"
 echo '{"verdict": "approve", "findings": [], "advice": {"opinion": "raczej tak", "reason": "small"}}' > "$w/out/review.json"
@@ -370,7 +390,7 @@ sed -i 's|^AUTO_MERGE_REPOS=.*|AUTO_MERGE_REPOS="Majowka/gitops"|' "$AGENT_CONFI
 new_fix gate-optout
 : > "$REVIEW_GATE_OUT/summary.md"
 ( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
-check "gate, repo not in AUTO_MERGE_REPOS: no review request, no auto-merge, summary says so" '[ ! -f "$FIX/event-factory_review.json" ] && ! grep -q "pr merge" "$FIX/calls.log" && grep -q "not enabled for this repository" "$REVIEW_GATE_OUT/summary.md"'
+check "gate, repo not in AUTO_MERGE_REPOS: independent review is still requested, no auto-merge" '[ -f "$FIX/event-factory_review.json" ] && ! grep -q "pr merge" "$FIX/calls.log"'
 sed -i 's/^AUTO_REVIEW=1/AUTO_REVIEW=0/' "$AGENT_CONFIG_DIR/review.env"
 new_fix gate-optout-nr
 ( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
@@ -397,6 +417,35 @@ sed -i 's/^AUTO_REVIEW=0/AUTO_REVIEW=1/' "$AGENT_CONFIG_DIR/review.env"
 new_fix gate-factory-error
 ( export GH_FAIL_PATH=pulls/7/files; source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
 check "gate, file list unreadable: fail-closed" '[ ! -f "$FIX/event-factory_review.json" ] && ! grep -q "pr merge" "$FIX/calls.log"'
+
+# --- rereview_after_push: pr-comment-agent pushed to an existing PR, the new head gets its own review ---
+NEW_HEAD=fedcba9876543210fedcba9876543210fedcba98
+printf 'implement claude sonnet\n' > "$REVIEW_GATE_OUT/engines.txt"; : > "$REVIEW_GATE_OUT/summary.md"
+new_fix rereview
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; rereview_after_push https://github.com/Majowka/demo/pull/7 "$NEW_HEAD" ) > "$FIX/out.log" 2>&1
+check "rereview: event for the pushed head, not the old one" '[ "$(jq -r ".pull_request | \"\(.number) \(.head_sha) \(.head_short)\"" "$FIX/event-factory_review.json")" = "7 $NEW_HEAD fedcba987654" ]'
+check "rereview: reviewer is the other engine than the one that pushed" '[ "$(jq -r .review_engine "$FIX/event-factory_review.json")" = opencode ] && [ "$(jq -r .implement_engine "$FIX/event-factory_review.json")" = claude ]'
+check "rereview: event is signed, auto-merge untouched, reply says so" '[ -s "$FIX/event-factory_review.sig" ] && ! grep -q "pr merge" "$FIX/calls.log" && grep -q "Independent review\*\* of the new head" "$REVIEW_GATE_OUT/summary.md"'
+
+new_fix rereview-nohead
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; rereview_after_push https://github.com/Majowka/demo/pull/7 "" ) > "$FIX/out.log" 2>&1
+check "rereview: no head given -> head read from the PR" '[ "$(jq -r .pull_request.head_sha "$FIX/event-factory_review.json")" = "$HEAD_SHA" ]'
+
+new_fix rereview-off
+sed -i 's/^AUTO_REVIEW=1/AUTO_REVIEW=0/' "$AGENT_CONFIG_DIR/review.env"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; rereview_after_push https://github.com/Majowka/demo/pull/7 "$NEW_HEAD" ) > "$FIX/out.log" 2>&1
+check "rereview: AUTO_REVIEW=0 -> no event" '[ ! -f "$FIX/event-factory_review.json" ]'
+sed -i 's/^AUTO_REVIEW=0/AUTO_REVIEW=1/' "$AGENT_CONFIG_DIR/review.env"
+
+new_fix rereview-factory
+echo '[{"filename": ".factory/factory.yaml"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; rereview_after_push https://github.com/Majowka/demo/pull/7 "$NEW_HEAD" ) > "$FIX/out.log" 2>&1
+check "rereview: .factory/ changed -> no event (a person reviews)" '[ ! -f "$FIX/event-factory_review.json" ]'
+
+new_fix rereview-nosecret
+: > "$REVIEW_GATE_OUT/summary.md"
+( unset FACTORY_WEBHOOK_SECRET; source "$AGENT_CONFIG_DIR/review-gate.sh"; set -euo pipefail; rereview_after_push https://github.com/Majowka/demo/pull/7 "$NEW_HEAD"; echo survived ) > "$FIX/out.log" 2>&1
+check "rereview: no secret -> step goes on, reply asks for @ai review" 'grep -q survived "$FIX/out.log" && grep -q "No independent review of the new head" "$REVIEW_GATE_OUT/summary.md"'
 
 # --- factory_hold: the repository's .factory/factory.yaml in mode enforce (PR C2) ---
 export FACTORY_CONFIG_PY="$repo_root/agents/factory-config/factory_config.py" FACTORY_BUNDLE_DIR="$tmp/bundle"

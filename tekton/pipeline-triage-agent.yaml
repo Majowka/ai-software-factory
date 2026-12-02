@@ -151,7 +151,7 @@ spec:
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
-              bash /config/agent-home.sh /nonexistent
+              bash /config/agent-home.sh --none
               source /config/triage-spec.sh
 
               GH_TOKEN="$(bash /config/gh-app-token.sh)"
@@ -317,3 +317,6 @@ spec:
       workspaces:
         - name: work
           workspace: work
+      params:
+        - name: run-uid
+          value: $(context.pipelineRun.uid)

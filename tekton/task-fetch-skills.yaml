@@ -4,32 +4,19 @@ metadata:
   name: fetch-skills
   namespace: agents
 spec:
-  description: Pulls the skills artifact (skills and subagents in OpenCode format) and unpacks it to /skills/opencode.
-  params:
-    - name: skills-artifact
-      type: string
+  description: >-
+    Binds the `skills` volume to a node (task-load-factory-config.yaml explains why the pipelines need it) and creates
+    /skills/opencode. It pulls nothing: the factory's own skills are in the agent image (/opt/factory/skills,
+    installed by agent-home.sh), so no run loads another stack's skills from a shared artifact.
   workspaces:
     - name: skills
       mountPath: /skills
   steps:
-    - name: pull
-      image: ghcr.io/oras-project/oras:v1.3.0
-      workingDir: /skills
-      command:
-        - oras
-      args:
-        - pull
-        - $(params.skills-artifact)
-        - --output
-        - /skills/artifact
-    - name: unpack
+    - name: bind
       image: registry.access.redhat.com/ubi9/ubi:latest
       workingDir: /skills
       script: |
         #!/usr/bin/env bash
         set -euo pipefail
-        # artifact: one tar.gz holding skills/ and agents/ in OpenCode format
         mkdir -p /skills/opencode
-        for f in /skills/artifact/*.tar.gz; do tar -xzf "$f" -C /skills/opencode; done
-        echo "Installed skills: $(ls /skills/opencode/skills | tr '\n' ' ')"
-        echo "Installed agents: $(ls /skills/opencode/agents | tr '\n' ' ')"
+        echo "Skills come from the agent image (/opt/factory/skills): nothing to fetch"

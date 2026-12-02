@@ -29,6 +29,16 @@ run (`issues`, `requirements`, `budgets`) follow in a later step.
   `enforce` the review then keeps auto-merge off. The reviewer image (pinned by digest in gitops) uses the review
   settings once its digest includes the loader; until then a run in `enforce` holds auto-merge (`factory_hold`).
 
+### Skills packs (`skills`)
+
+The factory's own skills are in its image (`agents/skills/packs`, README 4.2). `skills.packs` only names packs; the
+content never comes from the repository. The operator decides in `skills.env` (`FACTORY_ALLOWED_SKILL_PACKS`: what a
+repository may choose; `FACTORY_SKILL_PACKS_DEFAULT`: packs of every repository without an entry; `FACTORY_SKILL_PACKS`:
+`owner/repo:pack[,pack]` entries separated by spaces). The selection is `core`, the operator's packs for the repository
+and the packs of the file, the last two only from the allowlist; a key such as `allow` in the file is ignored with a
+warning. State: the selection is only logged in the `prepare` step (`Skills selection (observe, not installed yet)`);
+every run installs `core` only until the packs exist and the enforce step.
+
 ## Trust
 
 - The file is read **only from the repository's default branch**, at the commit that branch points to when the run
@@ -110,6 +120,9 @@ engines:                         # R; labels engine:* on the issue / PR and AGEN
 triage:
   split_size: L                  # R: M | L, the size from which triage labels the issue `requirements`
 
+skills:                          # R: which packs of skills (agents/skills/packs) the runs on this repository get
+  packs: [python]                #    only names the operator allows (FACTORY_ALLOWED_SKILL_PACKS in skills.env); core is always there
+
 # Read outside a run (later step):
 issues:
   auto_run_new: false            # S: works only for repositories in FACTORY_AUTO_RUN_REPOS
@@ -147,6 +160,30 @@ file, because other files of the working tree are under the agent's control like
   step's own output (progress lines that should not go to the build log).
 - Caches: `$HOME/.cache/verify-gates` (gate logs), `$HOME/.cache/verify-venv/<repo>` (a Python venv the regression check
   reuses).
+
+- Modes: `VERIFY_MODE` is `full` (default, everything above), `prepare` or `describe`. A script that supports the other two
+  says so in its first 30 lines (`# verify-modes: prepare describe`); one that does not is never called with them. Both exit
+  before anything that touches git, the database or the tests. `prepare` installs the dependencies only and writes
+  `$VERIFY_OUT/prepare.tsv` (`<name> <ok|fail|skip> <seconds>`); `describe` prints how to run single tests.
+
+## Test environment of the agent
+
+Before the engine of the implement step starts, `test-env.sh` (agent-config, called by the agent step of `issue-agent`, `issue-comment-agent` and `pr-comment-agent`;
+`agents/tests/test-env-test.sh`) picks the verify script like the verify step does, runs it with `VERIFY_MODE=prepare` and
+`describe` from memory, and adds a block to the prompt: status (`ready`, `partial`, `unavailable`), what is installed, how to
+run single tests, and the rules (only the tests of the changed code; no full shards, which stay in verify; no installing
+packages; no editing CI or verify scripts; say in "Testing" when the environment was not ready). It runs without the engines'
+secrets and without `verify.env`, in a session of its own that is killed with its children after `TEST_ENV_TIMEOUT` seconds
+(480), and only when the agent keeps at least 40 minutes of its deadline. Nothing is run when the run's `verify-command` is
+set (or `skip`), when the repository sets `verify.command`, when the script lacks the declaration, or when the plan step asked
+questions. A failure never stops the run. The venvs live in `$HOME/.cache/verify-venv`, shared with the verify step: a venv that
+no longer matches its recorded install (package added, `.pth` or `sitecustomize` planted) is recreated before use.
+Maven repositories without a script get `mvn dependency:resolve`.
+
+A gate that cannot build its environment for reasons of the infrastructure (permission denied, no network, no disk; the
+verify script decides, `mesh-manager` uses exit 4 of a gate) is shown as `:construction: infrastructure, not run`, not as a
+failure: no fix attempt is spent on it, the script still exits 0, and verify-build adds a note and keeps the pull request off
+auto-merge. A broken dependency (a conflict the change caused) stays a failure.
 
 - Processes: nothing the agent, the build or the regression check starts outlives its phase. Every engine call runs in
   a session of its own (`setsid`); when it returns, that session and every process of the step's container that is not

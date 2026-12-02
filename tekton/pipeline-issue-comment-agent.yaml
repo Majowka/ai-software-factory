@@ -29,9 +29,6 @@ spec:
     - name: approved-plan
       type: string
       default: ""
-    - name: skills-artifact
-      type: string
-      default: quay.io/pminkows/claude-ai-spring-boot:1.3.2
     # Build and test command run after the agent step. Empty: the verify--<owner>--<repo>.sh script from agent-config when
     # there is one, otherwise `mvn -B -ntp verify` when there is a pom.xml, otherwise nothing. `skip` disables it.
     - name: verify-command
@@ -116,9 +113,6 @@ spec:
         - print-event
       taskRef:
         name: fetch-skills
-      params:
-        - name: skills-artifact
-          value: $(params.skills-artifact)
       workspaces:
         - name: skills
           workspace: skills
@@ -175,8 +169,13 @@ spec:
           value: $(params.base-branch)
         - name: approved-plan
           value: $(params.approved-plan)
+        - name: verify-command
+          value: $(params.verify-command)
       taskSpec:
         params:
+          - name: verify-command
+            type: string
+            default: ""
           - name: factory-config
             type: string
             default: ""
@@ -265,7 +264,7 @@ spec:
               echo $(( $(date +%s) + 65 * 60 )) > /workspace/task-deadline
 
               # Skills and agents fetched by the fetch-skills task, installed for both engines
-              bash /config/agent-home.sh /skills/opencode
+              bash /config/agent-home.sh
 
               GH_TOKEN="$(bash /config/gh-app-token.sh)"
               export GH_TOKEN
@@ -452,11 +451,22 @@ spec:
                 memory: 256Mi
                 cpu: 100m
               limits:
-                memory: 2Gi
+                memory: 3Gi
                 cpu: "2"
             env:
               - name: FACTORY_CONFIG
                 value: $(params.factory-config)
+              - name: REPO_FULL_NAME
+                value: $(params.repo-full-name)
+              - name: VERIFY_COMMAND
+                value: $(params.verify-command)
+              # Tests the agent runs must not size themselves by the node (the step has 3Gi): same limits as verify
+              - name: GOMAXPROCS
+                value: "2"
+              - name: GOMEMLIMIT
+                value: 1GiB
+              - name: GOFLAGS
+                value: -p=2
               - name: EVENT_TYPE
                 value: $(params.event-type)
               - name: COMMENT_AUTHOR
@@ -519,7 +529,7 @@ spec:
 
               Rules:
               ${PROMPT_RULES}
-              - Pipeline context: you run non-interactively with no GitHub credentials; the pipeline handles git, the pull request and the issue comment, so ignore those sections of AGENTS.md. Use only the available tools (bash, read, edit, write, glob, grep, skill, task); there is no 'step', 'run' or 'todo' tool.
+              - Pipeline context: you run non-interactively with no GitHub credentials; the pipeline handles git, the pull request and the issue comment, so ignore those sections of AGENTS.md. Use only the available tools (bash, read, edit, write, glob, grep, skill, task, and lsp (LSP in Claude Code) when your engine has it); there is no 'step', 'run' or 'todo' tool. To find code in Go, Python or TypeScript files, call the lsp tool before grep or any reading in pieces. lsp with operation documentSymbol, filePath <file>, line 1, character 1 lists every symbol of the file with its line range, so you read only the range you need. lsp with operation findReferences, goToDefinition or incomingCalls and filePath, line, character (1-based, the character on the symbol name; get the line from one grep -n) answers where a symbol is defined and who uses it. The lines in lsp results count from 0: add 1 before you read. workspaceSymbol returns nothing here, skip it. Do not print parts of source files with sed -n, cat, head or tail in bash (the pipeline refuses these): read with the read tool and an offset and limit, and do not read the same file range twice: note what you found.
               - When done, write a summary to .agent-summary.md in the repository root (the pipeline posts it as the reply and, when you changed files, uses it as the pull request description; it removes it from the commit). If you changed files: Markdown with exactly these three sections: '### What changed and why' (2-4 bullets: what you changed in plain language and the reason, for a bug the root cause), '### Testing' (the tests you added or changed and the result of the tests you ran), '### Known limitations' (anything left undone, risky or worth a reviewer's attention; 'None.' if nothing). For a question with no code change: just the answer.
               - If you changed files, also write .agent-pr.txt in the repository root (the pipeline uses it for the commit and the pull request and removes it from the commit) with the line 'title: <type>(<scope>): <subject>', a Conventional Commits header in English (type one of feat, fix, docs, refactor, perf, test, build, ci, chore; scope lowercase and optional; at most 72 characters; e.g. 'fix(bridge): keep VLAN order on reload'). If the change covers only part of what the issue asks for, add the line 'scope: partial'."
               if [ -s /workspace/out/plan.md ]; then
@@ -541,6 +551,15 @@ spec:
                 PROMPT="$PROMPT
 
               ${REGRESSION_TEST_RULES}"
+              fi
+
+              # Dependencies of the repository, ready before the engine starts (test-env.sh: the verify script in mode prepare, fail-open)
+              TEST_ENV_BLOCK=""
+              if [ -f /config/test-env.sh ]; then
+                TEST_ENV_BLOCK="$(bash /config/test-env.sh 2>> /workspace/out/test-env.log)" || TEST_ENV_BLOCK=""
+              fi
+              if [ -n "${TEST_ENV_BLOCK}" ]; then
+                PROMPT="$PROMPT"$'\n\n'"${TEST_ENV_BLOCK}"
               fi
 
               bash /config/agent-run.sh implement 65m /workspace/agent.log "$PROMPT" || echo "Continuing"
@@ -635,8 +654,9 @@ spec:
                 value: $(params.issue)
               - name: BASE_BRANCH
                 value: $(params.base-branch)
+              # Outside the workspace: nothing the build or the agent wrote there is read in this step (publish-harden.sh)
               - name: HOME
-                value: /workspace/home
+                value: /tmp/publish-home
               - name: FACTORY_WEBHOOK_SECRET
                 valueFrom:
                   secretKeyRef:
@@ -668,6 +688,8 @@ spec:
               # Installation tokens expire after 1h and the agent run can take longer, so mint the token only now
               GH_TOKEN="$(bash /config/gh-app-token.sh)"
               export GH_TOKEN
+              source /config/publish-harden.sh
+              publish_harden /workspace/repo "https://github.com/${REPO_FULL_NAME}.git"
 
               # A build that stays red after the fix attempts opens a draft pull request
               DRAFT_FLAG=""
@@ -691,7 +713,7 @@ spec:
                 git add -A -- . ':(exclude)**/target/**'
                 # Diff gate, observe only (D1): what the staged change would hold for a person; logs and writes out/diff-gate.json, never stops the publish
                 ( source /config/factory-protected.sh && factory_diff_gate "$REPO_FULL_NAME" "$BASE_BRANCH" "origin/${BASE_BRANCH}" ) || true
-                git commit -m "$PR_TITLE" -m "Refs #${ISSUE_NUMBER}"
+                git commit --no-verify -m "$PR_TITLE" -m "Refs #${ISSUE_NUMBER}"
                 git push origin "$BRANCH"
 
                 PR_URL="$(gh pr create \
@@ -766,5 +788,7 @@ spec:
         - name: work
           workspace: work
       params:
+        - name: run-uid
+          value: $(context.pipelineRun.uid)
         - name: factory-config
           value: $(tasks.load-factory-config.results.factory-config)

@@ -21,7 +21,10 @@ RUN dnf install -y git jq tar gzip gcc glibc-devel util-linux-core \
     && command -v setsid
 
 # Both agent engines; agent-run.sh (ConfigMap agent-config) picks one per task
-RUN npm install -g opencode-ai @anthropic-ai/claude-code
+# Pinned, so an image rebuild does not change the engine (stable A/B measurements); bump on purpose.
+ARG OPENCODE_VERSION=1.19.6
+ARG CLAUDE_CODE_VERSION=2.1.333
+RUN npm install -g "opencode-ai@${OPENCODE_VERSION}" "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
 
 # GitHub CLI z oficjalnego archiwum
 ARG GH_VERSION=2.83.2
@@ -116,5 +119,15 @@ RUN chmod 0555 /opt/factory/approve_gate.py && python3 -m py_compile /opt/factor
 COPY factory-config/factory_config.py /opt/factory/factory_config.py
 RUN chmod 0555 /opt/factory/factory_config.py && python3 -m py_compile /opt/factory/factory_config.py \
     && rm -rf /opt/factory/__pycache__ && python3 /opt/factory/factory_config.py --help >/dev/null
+
+# Skills of the factory (packs/<pack>/<skill>/SKILL.md), installed for both engines by agent-home.sh: in the image, so their
+# version is the digest that gitops pins and no run pulls them from outside
+COPY skills/packs /opt/factory/skills
+RUN chmod -R a+rX,go-w /opt/factory/skills && test -f /opt/factory/skills/core/review-triage/SKILL.md
+
+# LSP plugins for Claude Code (manifests only: the servers are the gopls, pyright and typescript-language-server above): in the
+# image, so no run installs anything and HOME (empty in every run) holds no plugin; run_claude loads them with --plugin-dir
+COPY lsp-plugins /opt/factory/lsp-plugins
+RUN chmod -R a+rX,go-w /opt/factory/lsp-plugins && for f in /opt/factory/lsp-plugins/*/.claude-plugin/plugin.json; do python3 -m json.tool "$f" >/dev/null; done
 
 USER 1001

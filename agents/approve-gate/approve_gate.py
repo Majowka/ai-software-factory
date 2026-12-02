@@ -11,6 +11,9 @@ Class of a pull request (stronger wins, B > C > A):
      an approval is possible when all the deterministic checks below pass
   B  a changed file is on the fixed list of protected paths (below): a recommendation for a person, never an approval
   C  anything else: an ordinary review, no approval
+Default-allow repositories (env REVIEW_DEFAULT_ALLOW_REPOS, set by the operator in review.env): no allowlist is needed. Every
+change without a protected path is class A, except a path matched by a line of .github/factory-exclude (base tip; globs as in
+the allowlist), which makes the change class C. Protected paths stay class B. Unreadable exclusions fail closed (class B).
 Deterministic approve checks (approve_ok): class A, file list from the API complete (fail-closed on an error or 3000 files),
 no symlink / submodule / mode change / binary in `git diff --raw`, at most 300 changed lines and 10 files, the agent declared
 (`checked` in review.json) every changed file, no secret pattern in the added lines.
@@ -20,6 +23,7 @@ import argparse
 import base64
 import hashlib
 import tempfile
+import urllib.parse
 import json
 import os
 import re
@@ -120,7 +124,7 @@ def pattern_regex(pattern):
             out += "[^/]"; i += 1
         else:
             out += re.escape(pattern[i]); i += 1
-    return re.compile("^" + out + "$")
+    return re.compile("^" + out + r"\Z", re.S)
 
 
 def parse_allowlist(text):
@@ -175,6 +179,17 @@ def fetch_files(repo, pr):
     if len(files) >= API_FILES_CAP:
         raise RuntimeError(f"{len(files)} files: the API list may be cut")
     return files
+
+
+def allowlist_ref(repo, pr):
+    """The allowlist is read from the CURRENT tip of the PR's base branch, not from the PR's own base.sha: a pull request that is
+    behind its base (rulesets without strict checks) keeps the base.sha of the time it was opened and would not see an allowlist
+    merged since. The tip is a commit of the protected branch (a person merged it), never of the PR. Unreadable raises (class B)."""
+    ref = gh("api", f"repos/{repo}/pulls/{pr}", "--jq", ".base.ref").stdout.strip()
+    sha = gh("api", f"repos/{repo}/commits/{urllib.parse.quote(ref, safe='')}", "--jq", ".sha").stdout.strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise RuntimeError(f"tip of {ref} unreadable")
+    return sha
 
 
 def fetch_allowlist(repo, base_sha):
@@ -269,11 +284,38 @@ def secret_hits(diff_text):
     return hits
 
 
-def decide_class(names, patterns, has_files=True):
+def default_allow(repo):
+    return bool(repo) and f" {repo.lower()} " in f" {' '.join(os.environ.get('REVIEW_DEFAULT_ALLOW_REPOS', '').lower().split())} "
+
+
+def parse_excludes(text):
+    """Exclusion globs of a default-allow repository: any non-comment line (a root wildcard is fine here, an exclusion only narrows)."""
+    out = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line and not line.startswith("#") and not line.startswith("/") and ".." not in line.split("/") and "\\" not in line:
+            out.append(line)
+    return out
+
+
+def fetch_excludes(repo, base_sha):
+    p = gh("api", "-H", "Accept: application/vnd.github.raw", f"repos/{repo}/contents/.github/factory-exclude?ref={base_sha}", check=False)
+    if p.returncode != 0:
+        if "404" in p.stderr or "Not Found" in p.stderr:
+            return ""
+        raise RuntimeError("exclusions unreadable: " + p.stderr.strip()[:120])
+    return p.stdout
+
+
+def decide_class(names, patterns, has_files=True, default_allow_mode=False, excludes=()):
     """Class of a change from its paths and the validated allowlist patterns: B when any path is protected, A when every
     path is on the allowlist, else C. One definition for classify and for the diff gate (factory_gate_reasons)."""
     if any(b_reason(n) for n in names):
         return "B"
+    if default_allow_mode:
+        if has_files and not any(on_allowlist(n, list(excludes)) for n in names):
+            return "A"
+        return "C"
     if patterns and has_files and all(on_allowlist(n, patterns) for n in names):
         return "A"
     return "C"
@@ -289,6 +331,15 @@ def gate_paths(names, fetch_text):
     except Exception as e:
         return {"class": "B", "error": str(e)[:120]}
     return {"class": decide_class(names, patterns, bool(names)), "error": None}
+
+
+def factory_commits(repo, pr, bot=None):
+    """Short shas of commits of the PR written or committed by the factory's own App. The factory must not approve code it
+    wrote itself (e.g. `@ai fix` pushed to a person's PR); an unreadable list raises (fail-closed in the caller)."""
+    bot = bot or BOT_LOGIN
+    p = gh("api", "--paginate", f"repos/{repo}/pulls/{pr}/commits?per_page=100", "--jq",
+           ".[] | {sha, author: .author.login, committer: .committer.login}")
+    return [c["sha"][:8] for c in parse_stream(p.stdout) if bot in (c.get("author"), c.get("committer"))]
 
 
 def classify(a):
@@ -310,9 +361,12 @@ def classify(a):
             if why:
                 b.append({"path": n, "controls": why})
         res["b_files"] = b
-        patterns, errors = parse_allowlist(fetch_allowlist(a.repo, a.base_sha))
+        ref = allowlist_ref(a.repo, a.pr)
+        da = default_allow(a.repo)
+        patterns, errors = ([], []) if da else parse_allowlist(fetch_allowlist(a.repo, ref))
         res["allowlist_errors"] = errors
-        res["class"] = decide_class(res["files"], patterns, bool(files))
+        excl = parse_excludes(fetch_excludes(a.repo, ref)) if da else []
+        res["class"] = decide_class(res["files"], patterns, bool(files), da, excl)
     except Exception as e:  # fail-closed: no class A, no approval
         res["error"] = str(e)
         res["reasons"].append(f"the class could not be decided: {e}")
@@ -337,6 +391,12 @@ def classify(a):
         why.append(str(e))
     if res["class"] != "A":
         why.append(f"class {res['class']}")
+    try:
+        own = factory_commits(a.repo, a.pr)
+        if own:
+            why.append("the pull request has commit(s) of the factory itself (" + ", ".join(own[:3]) + "): a person must approve")
+    except Exception as e:
+        why.append(f"the commits of the pull request could not be read: {e}")
     try:
         why += diff_modes(a.clone, a.base_sha, a.head_sha)
     except Exception as e:
@@ -421,12 +481,12 @@ ACTIONS_APP_ID = 15368
 
 
 def required_checks(repo):
-    """Required contexts of the repository from REVIEW_REQUIRED_CHECKS ("owner/repo:context ..."; a context has no spaces)."""
+    """Required contexts of the repository from REVIEW_REQUIRED_CHECKS ("owner/repo:context ..."; spaces in a context are written %20)."""
     out = []
     for tok in os.environ.get("REVIEW_REQUIRED_CHECKS", "").split():
         r, _, ctx = tok.partition(":")
         if ctx and r.lower() == repo.lower():
-            out.append(ctx)
+            out.append(urllib.parse.unquote(ctx))  # %20 = space ("Majowka/mesh-manager:CI%20/%20Backend")
     return out
 
 

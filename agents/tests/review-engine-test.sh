@@ -64,10 +64,11 @@ stub claude 'echo "$*" >> "'$w'/claude-args"; echo "{\"type\":\"result\",\"resul
 : > "$w/opencode-env"; : > "$w/claude-args"
 # Isolation is the default for every task; only AGENT_ISOLATED=0 turns it off (empty or any other value keeps it on)
 iso_oc() { grep -q "OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true OPENCODE_CONFIG=$w/config/opencode.json" "$w/opencode-env"; }
+iso_rev() { grep -q "OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true OPENCODE_CONFIG=$w/config/opencode-isolated.json" "$w/opencode-env"; }
 for v in unset 1 ""; do
   : > "$w/opencode-env"; : > "$w/claude-args"
   if [ "$v" = unset ]; then run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1; else run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1 AGENT_ISOLATED="$v"; fi
-  iso_oc || fail "opencode AGENT_ISOLATED=${v}: not isolated: $(cat "$w/opencode-env")"
+  if [ "$v" = 1 ]; then iso_rev; else iso_oc; fi || fail "opencode AGENT_ISOLATED=${v}: not isolated: $(cat "$w/opencode-env")"
   if [ "$v" = unset ]; then run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
   else run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t AGENT_ISOLATED="$v"; fi
   grep -q -- "--setting-sources user --strict-mcp-config" "$w/claude-args" || fail "claude AGENT_ISOLATED=${v}: $(cat "$w/claude-args")"

@@ -52,7 +52,7 @@ data:
     fi
     mint() {
       # Retries: a GitHub 5xx while minting the token failed whole runs (2026-11-25)
-      curl -fsS --retry 4 --retry-all-errors --retry-delay 5 -X POST \
+      curl -q -fsS --retry 4 --retry-all-errors --retry-delay 5 -X POST \
         -H "Authorization: Bearer ${header}.${payload}.${signature}" \
         -H "Accept: application/vnd.github+json" ${1:+--data "$1"} \
         "${GITHUB_API:-https://api.github.com}/app/installations/${GITHUB_APP_INSTALLATION_ID}/access_tokens" | jq -er .token
@@ -94,6 +94,31 @@ data:
   # Sections: issue link, the agent's summary (what changed and why, testing, known limitations), the pipeline's build
   # verification, the CI gates of the verify script (ci-gates.md), the regression-test check, the self-review verdict, the plan, the engines used. Each part is capped
   # so the body stays below GitHub's 65536-character limit.
+  # Hardening of a step that holds the GitHub App key and commits and pushes what an earlier step left in the workspace
+  # (publish of issue-agent, issue-comment-agent, pr-comment-agent). The workspace is one volume: the build and tests of the
+  # pull request branch (verify) and the agent run with the home /workspace/home on it, so ~/.gitconfig (credential helper,
+  # aliases), ~/.curlrc, .git/config (credential.helper, core.sshCommand, filter.*), .git/hooks and the like can hold commands
+  # that git, curl or gh would run in this step with the key or its token. Source it with HOME already outside the workspace
+  # and call: publish_harden <checkout dir> <https remote url>. It
+  #   - unsets the App key and ids (the token is already minted: GH_TOKEN),
+  #   - replaces .git/config by a minimal one (remote origin only), removes hooks, per-worktree config, attributes and alternates,
+  #   - makes `git` a function that never runs hooks or fsmonitor, and sets up the credential helper in the new home.
+  # A commit in the step must use --no-verify.
+  publish-harden.sh: |
+    publish_harden() {
+      local d="$1" url="$2"
+      [[ "$url" =~ ^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\.git$ ]] || { echo "publish_harden: bad remote url"; return 1; }
+      [ -d "$d/.git" ] && [ ! -L "$d/.git" ] || { echo "publish_harden: $d/.git is not a plain directory"; return 1; }
+      case "$HOME" in /workspace|/workspace/*) echo "publish_harden: HOME is on the workspace"; return 1 ;; esac
+      mkdir -p "$HOME"
+      unset GITHUB_APP_PRIVATE_KEY GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID
+      rm -rf "$d/.git/hooks" "$d/.git/config.worktree" "$d/.git/info/attributes" "$d/.git/objects/info/alternates"
+      printf '[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n[remote "origin"]\n\turl = %s\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n' "$url" > "$d/.git/config"
+      export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$HOME/.gitconfig"
+      unset GIT_DIR GIT_WORK_TREE GIT_SSH_COMMAND GIT_ASKPASS GIT_EXTERNAL_DIFF GIT_PAGER GIT_EDITOR GIT_CONFIG_COUNT
+      git() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
+      gh auth setup-git
+    }
   pr-body.sh: |
     pr_body() {
       local issue="$1" out=/workspace/out part
@@ -211,6 +236,9 @@ data:
     # Size of the task (@ai size s|m|l, Lease ai-factory/size, in the bundle of load-factory-config): <VAR>_<TASK>_<SIZE> is
     # looked up after <VAR>_<TASK>_BUG and before <VAR>_<TASK>, e.g. a small task is planned on Sonnet. No size: as before.
     CLAUDE_MODEL_PLAN_S=sonnet
+    # The plan of a fix on a pull request (pr-comment-agent) is small by nature (test #4: an Opus plan was 95% of a run's cost):
+    # Sonnet, unless the task was sized M or L.
+    CLAUDE_MODEL_PLAN_PR=sonnet
     # The technical spec of triage-agent needs no Opus (the engine for it is AGENT_ENGINE_TRIAGE; the model matters when Claude runs it)
     CLAUDE_MODEL_TRIAGE=haiku
     # How many agent tasks may talk to one engine at the same time (all runs together); the rest wait in a FIFO queue
@@ -249,7 +277,7 @@ data:
   # Notes for the status comment on the issue / PR (Deployment run-status): source it, then
   # run_note <key> <value> [<key> <value> ...]. Sets the annotations ai-factory/<key> on the Lease run-note-<pod> of the
   # step's pod (service account `pipeline`, Role llm-slots). Keys: activity (what the step does now), engine-<task>,
-  # calls-<task>, verify (result of verify-build), pr-url. Fail-open and quiet: a note never stops or slows a run.
+  # calls-<task>, tools-<task> (how the task found the code: lsp calls, bash file reads), verify (result of verify-build), pr-url. Fail-open and quiet: a note never stops or slows a run.
   run-note.sh: |
     run_note() {
       local sa="${RUN_NOTE_SA_DIR:-/var/run/secrets/kubernetes.io/serviceaccount}" pod="${HOSTNAME:-}" url patch code out
@@ -293,6 +321,9 @@ data:
     # and the engines run with the factory's secrets. On by default for every task; only AGENT_ISOLATED=0 turns it off
     # (an empty or any other value keeps it on). $iso is "1" or empty, used as ${iso:+...}.
     case "${AGENT_ISOLATED-1}" in 0) iso="" ;; *) iso=1 ;; esac
+    # $rev: the review of a pull request sets AGENT_ISOLATED=1 itself; it also runs without language servers (their tsserver
+    # comes from the checkout's node_modules). The default-on isolation of the other tasks keeps the lsp tool.
+    case "${AGENT_ISOLATED:-}" in ""|0) rev="" ;; *) rev=1 ;; esac
     # An isolated engine does not load CLAUDE.md natively, and the one in a pull request branch is not trusted. The agent gets
     # CLAUDE.md and AGENTS.md of the repository root as of the default branch (origin/HEAD of the clone, i.e. reviewed and
     # merged text), in front of the task prompt. No repository in the working directory (the review runs outside the
@@ -332,6 +363,9 @@ data:
       local v
       if [ -n "$bug" ]; then v="${1}_${task}_BUG"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; return; fi; fi
       if [ -n "$size" ]; then v="${1}_${task}_${size}"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; return; fi; fi
+      # AGENT_ROUTE_TAG=PR (the plan of pr-comment-agent: a fix on an existing pull request, no size of its own): <VAR>_<TASK>_PR
+      # applies unless the task was sized M or L.
+      if [ -n "${AGENT_ROUTE_TAG:-}" ] && { [ -z "$size" ] || [ "$size" = S ]; }; then v="${1}_${task}_${AGENT_ROUTE_TAG}"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; return; fi; fi
       v="${1}_${task}"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; else v="$1"; printf '%s' "${!v:-$2}"; fi
     }
     engine="$(pick AGENT_ENGINE "${AGENT_ENGINE_DEFAULT:-opencode}")"
@@ -448,6 +482,108 @@ data:
         | jq -r '.[0] | [.i, .o, .r, .cr, .cw, .usd] | map(tostring) | join(" ")' 2>/dev/null)" || return 0
       [ -n "$row" ] && usage_add $row
     }
+    # Tool calls of every engine call of this task (one JSON line each: tool, st status, ms, a = the arguments that matter:
+    # f file, o offset, l limit, c command (200 characters), p pattern). They answer "how did the agent spend its turns"
+    # (reads of the same file, bash instead of lsp) and are summed by tool_summary into `tools` of the task's line in
+    # agent-tasks.jsonl (run log). OpenCode: the `part` table of its session database; Claude Code: the session
+    # transcript it writes under $HOME/.claude/projects. Never fails the task (fail-open).
+    tools_file="$(mktemp)"
+    tool_args='def sm: (if type == "string" then (fromjson? // {}) else (. // {}) end) as $x
+      | ({f: ($x.filePath // $x.file_path // $x.path), o: $x.offset, l: $x.limit, c: ($x.command | if . == null then null else tostring | gsub("(gh[pousr]_|github_pat_|sk-|[Bb]earer )[A-Za-z0-9_.=-]{8,}"; "[redacted]") | .[0:200] end),
+          p: ($x.pattern | if . == null then null else tostring | .[0:100] end)} | with_entries(select(.value != null)));'
+    tool_calls_opencode() { # <ms>
+      local db="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db"
+      [ -f "$db" ] || return 0
+      opencode db "select json_extract(data,'\$.tool') as tool, json_extract(data,'\$.state.status') as st, json_extract(data,'\$.state.input') as input,
+        (json_extract(data,'\$.state.time.end') - json_extract(data,'\$.state.time.start')) as ms,
+        length(json_extract(data,'\$.state.output')) as ob
+        from part where json_extract(data,'\$.type') = 'tool' and time_created >= ${1} order by time_created" --format json 2>/dev/null \
+        | jq -c "${tool_args}"' .[]? | select(type == "object" and (.tool | type) == "string") | {tool, st, ms, ob, a: (.input | sm)}' >> "$tools_file" 2>/dev/null || true
+    }
+    tool_calls_claude() { # <marker file older than the run>
+      local f
+      while IFS= read -r f; do
+        jq -c "${tool_args}"' select(.type == "assistant") | .message.content? | arrays | .[] | select(.type == "tool_use")
+          | {tool: (.name | ascii_downcase), a: (.input | sm)}' "$f" >> "$tools_file" 2>/dev/null || true
+      done < <(find "$HOME/.claude/projects" -name '*.jsonl' -newer "$1" 2>/dev/null)
+    }
+    # tool_summary: {n, by: {tool: count}, out_chars: {tool: characters of the results kept in the context (OpenCode only)}, bash_reads (bash calls that print file parts: sed -n, cat, head, tail), reads: [{f, n}] (files read more than once, at most 3, the last 50 characters of the path: the summary shares 4 KB with the rest of the run's results)} of tools_file, or null
+    tool_summary() {
+      [ -s "$tools_file" ] || { echo null; return; }
+      jq -cs '{n: length, by: (group_by(.tool) | map({(.[0].tool): length}) | add),
+        out_chars: ([.[] | select(.ob != null)] | group_by(.tool) | map({(.[0].tool): (map(.ob) | add)}) | add),
+        bash_reads: ([.[] | select(.tool == "bash" and ((.a.c // "") | test("(^|[;&| ])(sed -n|cat|head|tail|nl) "))) ] | length),
+        reads: ([.[] | select(.tool == "read") | .a.f | select(. != null)] | group_by(.) | map({f: (.[0] | .[-50:]), n: length}) | map(select(.n > 1)) | sort_by(-.n) | .[0:3])}' \
+        "$tools_file" 2>/dev/null || echo null
+    }
+    # Debug record of the task (AGENT_DEBUG in routing.env, on by default; 0 switches it off): what the agent did and thought, kept for
+    # the run's own look afterwards. Both engines already store the whole session under HOME: OpenCode the message and part rows
+    # (tool calls and results, reasoning when the provider returns it) in its database, Claude Code a transcript with thinking blocks and
+    # tool calls. After each engine call it is copied to /workspace/out/debug/<task>-<engine>.jsonl with long strings cut and known
+    # secrets scrubbed (the values of this step's own secrets, then token shapes); the upload step of record-run scrubs again and puts the
+    # files into the private bucket of the run log, because the volume is deleted an hour after the run and the repositories are public.
+    debug_dir=/workspace/out/debug
+    [ -f /config/debug-scrub.sh ] && source /config/debug-scrub.sh
+    debug_on() { [ "$(pick AGENT_DEBUG 1)" = 1 ] && [ -d /workspace/out ] && declare -F debug_scrub_patterns >/dev/null; }
+    debug_scrub() { # stdin -> stdout
+      local a=() v name
+      for name in OPENCODE_API_KEY CLAUDE_CODE_OAUTH_TOKEN GH_TOKEN GITHUB_TOKEN; do
+        v="${!name:-}"; [ "${#v}" -ge 8 ] && [[ "$v" != *$'\n'* ]] || continue
+        a+=(-e "s|$(printf '%s' "$v" | sed 's/[][\\.*^$|&\/(){}+?]/\\&/g')|[redacted]|g")
+      done
+      if [ "${#a[@]}" -gt 0 ]; then sed -E "${a[@]}" | debug_scrub_patterns; else debug_scrub_patterns; fi
+    }
+    debug_trim() { jq -c 'walk(if type == "string" and length > 6000 then .[0:6000] + "…[cut, " + (length | tostring) + " characters]" else . end)' 2>/dev/null; }
+    debug_name() { printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-' | tr -cd 'a-z0-9-' | cut -c1-30; }
+    debug_room() { # <file>: bytes left under the 25 MB cap of the whole file (all sessions and calls of the task)
+      local sz; sz="$(stat -c %s "$1" 2>/dev/null || echo 0)"; echo $(( sz < 26214400 ? 26214400 - sz : 0 ))
+    }
+    debug_save_opencode() { # <ms>
+      debug_on || return 0
+      local db="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db" n tmp sid sids nsess=0 nok=0 start_bytes
+      [ -f "$db" ] || return 0
+      n="$(debug_name)"; mkdir -p "$debug_dir" 2>/dev/null || return 0
+      # The sessions of this call (the agent, and its sub-agents) in full, with `opencode export`: info and every message with its parts (text,
+      # reasoning, tool name, input and output). It is written to a FILE and read from there: `opencode export` stops writing after 196608
+      # bytes when stdout is a pipe (the process exits before the pipe is flushed), which leaves a cut JSON that jq refuses.
+      tmp="$(mktemp -d)" || return 0
+      start_bytes="$(stat -c %s "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || echo 0)"
+      sids="$(timeout 60 opencode db "select distinct session_id from message where time_created >= ${1}" --format json 2>/dev/null \
+        | jq -r '.[]?.session_id | select(type == "string" and test("^ses[A-Za-z0-9_-]+$"))' 2>/dev/null)"
+      for sid in $sids; do
+        nsess=$((nsess + 1))
+        if timeout 120 opencode export "$sid" > "$tmp/export.json" 2>/dev/null && jq -e '.messages | type == "array"' "$tmp/export.json" >/dev/null 2>&1; then
+          nok=$((nok + 1))
+          jq -c --arg s "$sid" '{k: "session", s: $s, info: .info}, (.messages[]? | {k: "message", s: $s, info: .info, parts: .parts})' "$tmp/export.json" 2>/dev/null \
+            | debug_trim | { head -c "$(debug_room "$debug_dir/${n}-opencode.jsonl")"; echo; } | debug_scrub >> "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || true
+        fi
+      done
+      # No session exported (older/newer OpenCode, a broken export): the rows of the database, the part table in full (data = the part itself), written to a file too
+      if [ "$nok" -eq 0 ]; then
+        timeout 120 opencode db "select 'message' as k, time_created as t, id, session_id as s, data from message where time_created >= ${1}
+          union all select 'part', time_created, id, session_id, data from part where time_created >= ${1} order by t" --format json > "$tmp/rows.json" 2>/dev/null || true
+        jq -c '.[]? | .data |= (if type == "string" then (fromjson? // .) else . end)' "$tmp/rows.json" 2>/dev/null | debug_trim | { head -c "$(debug_room "$debug_dir/${n}-opencode.jsonl")"; echo; } \
+          | debug_scrub >> "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || true
+      fi
+      # What was saved, so a record without content explains itself: sessions found / exported, lines and bytes, parts by type
+      if [ "$(stat -c %s "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || echo 0)" -gt "$start_bytes" ]; then
+        tail -c "+$((start_bytes + 1))" "$debug_dir/${n}-opencode.jsonl" | jq -cR 'fromjson? | select(type == "object")' 2>/dev/null \
+          | jq -cs --argjson found "$nsess" --argjson exported "$nok" '{k: "debug-summary", sessions_found: $found, sessions_exported: $exported, lines: length,
+              parts_by_type: ([.[] | .parts[]? | .type // "?"] | group_by(.) | map({(.[0]): length}) | add)}' 2>/dev/null \
+          | debug_scrub >> "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || true
+      fi
+      rm -rf "$tmp"
+      # OpenCode's own log of the call: provider errors, which language servers started
+      find "${XDG_DATA_HOME:-$HOME/.local/share}/opencode/log" -name '*.log' -newermt "@$(( ${1} / 1000 ))" 2>/dev/null | sort | tail -n 3 \
+        | while IFS= read -r f; do tail -c 1000000 "$f"; done | debug_scrub >> "$debug_dir/${n}-opencode.log" 2>/dev/null || true
+    }
+    debug_save_claude() { # <marker file older than the call>
+      debug_on || return 0
+      local f n; n="$(debug_name)"; mkdir -p "$debug_dir" 2>/dev/null || return 0
+      while IFS= read -r f; do
+        debug_trim < "$f" | head -c 26214400 | debug_scrub >> "$debug_dir/${n}-claude.jsonl" 2>/dev/null || true
+      done < <(find "$HOME/.claude/projects" -name '*.jsonl' -newer "$1" 2>/dev/null)
+    }
     # Used-up quota of the provider: waiting a few minutes does not help, only its reset (or another engine)
     quota_re='usage limit reached|turn on extra usage|upgrade to go plus|insufficient (balance|credits?)|quota (exceeded|exhausted)|GoUsageLimitError'
     # reset_seconds <text>: seconds until the reset named in a quota message ("resets in 3d 15h", "reset in 2 days
@@ -563,7 +699,7 @@ data:
         out="$(mktemp)"
         engine_cleanup
         stall_guard_start
-        env OPENCODE_CONFIG=/config/opencode.json ${iso:+OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true} \
+        env OPENCODE_CONFIG=/config/opencode${rev:+-isolated}.json ${iso:+OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true} ${rev:+OPENCODE_EXPERIMENTAL_LSP_TOOL=} \
           "${engine_session[@]}" timeout "$left" opencode run ${model:+-m "$model"} ${variant:+--variant "$variant"} \
           "$prompt" 2>&1 | tee -a "$log" "$out"
         rc=${PIPESTATUS[0]}
@@ -586,6 +722,8 @@ data:
       done
       llm_slot_release
       usage_opencode "$oc_start_ms"
+      tool_calls_opencode "$oc_start_ms"
+      debug_save_opencode "$oc_start_ms"
       used="opencode${model:+ ${model}}"; ran+=("$used")
       # Used-up usage limit: no task calls OpenCode until the reset; when the reset is unknown, one task tries again
       # after LLM_QUOTA_PROBE_SECONDS (an hour)
@@ -626,6 +764,10 @@ data:
     run_claude() { # $1: note for the header. Sets claude_limited when Claude Code hit its limit or was refused.
       local model out raw err until_ts now_ts
       claude_limited=""
+      # Language-server plugins of the image (manifests for gopls, pyright, typescript-language-server): the LSP tool of Claude Code
+      lsp_plugins="${FACTORY_LSP_PLUGINS:-/opt/factory/lsp-plugins}"; [ -d "$lsp_plugins" ] || lsp_plugins=""
+      # Not in the review of a pull request: typescript-language-server runs the tsserver of the repository's node_modules
+      [ -z "$rev" ] || lsp_plugins=""
       model="${fc_model_claude:-$(pick CLAUDE_MODEL sonnet)}"
       # The subscription is shared with people (Claude Max): above CLAUDE_MAX_5H_PCT of the 5-hour window or
       # CLAUDE_MAX_7D_PCT of the week (claude_usage, Lease llm-block-claude) no task calls Claude before the reset
@@ -640,7 +782,7 @@ data:
       if out_of_time; then llm_slot_release; return; fi
       echo "=== ${task}: claude ${model}${bug:+ (bug)}${1:+ $1} ===" | tee -a "$log"
       run_note activity "" "engine-${t_note}" "claude ${model}${1:+ $1}" "calls-${t_note}" "$calls"
-      out="$(mktemp)"; raw="$(mktemp)"; err="$(mktemp)"
+      out="$(mktemp)"; raw="$(mktemp)"; err="$(mktemp)"; cl_mark="$(mktemp)"
       engine_cleanup
       stall_guard_start
       # JSON result (answer, usage, cost); the answer goes to the log and $out as the text format did. No result
@@ -649,6 +791,7 @@ data:
       # and only the MCP servers of --mcp-config (none)
       "${engine_session[@]}" \
         timeout "$(run_seconds)" claude -p "$prompt" --model "$model" --settings /config/claude-settings.json \
+        ${lsp_plugins:+--plugin-dir "$lsp_plugins"} \
         ${iso:+--setting-sources user --strict-mcp-config} --output-format json > "$raw" 2> "$err"
       rc=$?
       stall_guard_stop
@@ -667,6 +810,7 @@ data:
       if jq -e 'type == "object" and .type == "result"' "$raw" >/dev/null 2>&1; then cp "$err" "$raw.usage"; else cat "$raw" "$err" > "$raw.usage"; fi
       claude_usage "$raw.usage"
       rm -f "$raw" "$err" "$raw.usage"
+      tool_calls_claude "$cl_mark"; debug_save_claude "$cl_mark"; rm -f "$cl_mark"
       classify_failure "$out"
       llm_slot_release
       used="claude ${model}"; ran+=("$used")
@@ -722,6 +866,10 @@ data:
     # One line per agent task for the run log (task record-run hands it to run-pruner, which keeps it in the R2 bucket):
     # task, engine chosen by routing/labels, engines that actually ran (a fallback adds one), why it fell back, exit code,
     # wall time in seconds (queue for an LLM slot included).
+    tools_json="$(tool_summary)"
+    # Status comment: how the task found the code (tool calls, lsp calls, bash calls that print file parts); fail-open
+    tools_note="$(jq -r 'if . == null or .n == null then "" else "\(.n) tool calls · lsp \(.by.lsp // 0) · bash file reads \(.bash_reads // 0)" end' <<<"${tools_json:-null}" 2>/dev/null || true)"
+    [ -z "$tools_note" ] || run_note "tools-${t_note}" "$tools_note"
     if [ -d /workspace/out ] && command -v jq >/dev/null 2>&1; then
       # tok: tokens of the task's engine calls (i input, o output, r reasoning, cr cache read, cw cache write, t total), usd: cost the engine reports
       tok="$(jq -cs 'if length == 0 then null else {i: (map(.i) | add), o: (map(.o) | add), r: (map(.r) | add), cr: (map(.cr) | add), cw: (map(.cw) | add), usd: (map(.usd) | add)}
@@ -729,9 +877,11 @@ data:
       jq -cn --arg task "$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')" --arg engine "$engine" --arg bug "$bug" \
         --arg fb "$fallback" --argjson rc "${rc:-0}" --argjson s "$(( $(date +%s) - t0 ))" --arg tr "$transient" --argjson ra "${retry_after:-0}" \
         --argjson tok "${tok:-null}" \
+        --argjson tools "$tools_json" \
         --args '{task: $task, engine: $engine, ran: $ARGS.positional, rc: $rc, s: $s}
           + (if $fb != "" then {fallback: $fb} else {} end) + (if $bug != "" then {bug: true} else {} end)
           + (if $tok != null and $tok.t > 0 then {tok: ($tok | del(.usd)), usd: ($tok.usd * 10000 | round / 10000)} else {} end)
+          + (if $tools != null then {tools: $tools} else {} end)
           + (if $tr != "" then {transient: $tr} else {} end) + (if $ra > 0 then {retry_after_s: $ra} else {} end)' \
         "${ran[@]}" >> /workspace/out/agent-tasks.jsonl 2>/dev/null || true
     fi
@@ -1003,21 +1153,143 @@ data:
       [ "$n" -eq 0 ] || echo "Process sweep${label:+ (${label})}: killed ${n} process(es) left behind:${names}" | tee -a "$log" >&2
       return 0
     }
-  # Puts skills and subagents (fetched by fetch-skills, OpenCode layout) where both engines look for them: agent-home.sh [skills dir]
+  test-env.sh: |
+    #!/usr/bin/env bash
+    # Test environment for the implement step (docs/factory-yaml.md, "Test environment of the agent"). Called by the agent step
+    # of pipeline-issue-agent before the engine starts. Prints to stdout a block for the prompt (empty = nothing to add) and
+    # logs to stderr. Never fails: every error gives an empty block or a "not ready" status, and the run goes on as before.
+    # Picks the verify script like verify-build (parameter, bundle in enforce mode with a matching digest, agent-config key),
+    # runs it with VERIFY_MODE=prepare (dependencies only: no tests, no git, no database) and VERIFY_MODE=describe, from
+    # memory, without the engines' secrets and without verify.env (that is for the build only).
+    set -uo pipefail
+    log() { echo "test-env: $*" >&2; }
+    trap 'exit 0' EXIT
+    OUT=/workspace/out
+    mkdir -p "$OUT" 2>/dev/null
+    [ -f /workspace/skip ] && exit 0
+    cd /workspace/repo 2>/dev/null || exit 0
+    [ -f /config/proc-sweep.sh ] && source /config/proc-sweep.sh
+    declare -F proc_kill_session >/dev/null || proc_kill_session() { :; }
+
+    repo="${REPO_FULL_NAME:-}"
+    cmd="${VERIFY_COMMAND:-}"
+    text=""; fc_script=""
+    if [ "$cmd" = skip ]; then log "verification disabled, nothing to prepare"; exit 0; fi
+    if [ -z "$cmd" ] && [ -n "${FACTORY_CONFIG:-}" ] && grep -qE '^[[:space:]]*FACTORY_CONFIG_MODE=["'"'"']?enforce' /config/factory-config.env 2>/dev/null; then
+      if fc="$(python3 /opt/factory/factory_config.py export /workspace/factory --expect "$FACTORY_CONFIG" \
+           --operator /config/factory-config.env --operator /config/review.env --operator /config/routing.env --operator /config/skills.env 2>/dev/null)" \
+         && [ "$(jq -r .mode <<<"$fc")" = enforce ]; then
+        if [ "$(jq -r '.verify_script != null' <<<"$fc")" = true ]; then
+          text="$(jq -r .verify_script <<<"$fc")"
+        elif [ -n "$(jq -r '.config.verify.command // empty' <<<"$fc")" ]; then
+          log "the repository sets its own verify command, nothing to prepare"; exit 0
+        fi
+      fi
+    fi
+    [ -n "$cmd" ] && { log "verify-command is set by the run, nothing to prepare"; exit 0; }
+    repo_script="/config/verify--$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]' | sed 's|/|--|').sh"
+    if [ -z "$text" ] && [ -n "$repo" ] && [ -f "$repo_script" ]; then text="$(cat "$repo_script")"; fi
+
+    # Time: the preparation must leave the agent at least 40 minutes of its deadline (the verify step keeps its reserve)
+    limit="${TEST_ENV_TIMEOUT:-480}"
+    if [[ "${AGENT_DEADLINE:-}" =~ ^[0-9]+$ ]]; then
+      left=$(( AGENT_DEADLINE - $(date +%s) - 2400 ))
+      [ "$left" -lt "$limit" ] && limit="$left"
+    fi
+    if [ "$limit" -lt "${TEST_ENV_MIN_SECONDS:-60}" ]; then log "not enough time before the agent deadline, skipping"; exit 0; fi
+
+    # run_mode <mode> <seconds> <outfile>: the verify script in a session of its own, from memory, with a reduced environment
+    run_mode() {
+      local mode="$1" secs="$2" outfile="$3" pid t=0 rc
+      setsid env -u OPENCODE_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u GH_TOKEN -u GITHUB_TOKEN \
+        VERIFY_MODE="$mode" VERIFY_OUT="$OUT" REPO_FULL_NAME="$repo" \
+        GOMAXPROCS="${GOMAXPROCS:-2}" GOMEMLIMIT="${GOMEMLIMIT:-1GiB}" GOFLAGS="${GOFLAGS:--p=2}" \
+        bash <(printf '%s\n' "$text") > "$outfile" 2>&1 < /dev/null &
+      pid=$!
+      while kill -0 "$pid" 2>/dev/null && [ "$t" -lt "$secs" ]; do sleep 1; t=$((t + 1)); done
+      if kill -0 "$pid" 2>/dev/null; then
+        log "mode ${mode} did not finish in ${secs}s, killed"
+        proc_kill_session "$pid" "$outfile"; kill -KILL "$pid" 2>/dev/null
+        wait "$pid" 2>/dev/null
+        return 124
+      fi
+      wait "$pid"; rc=$?
+      return "$rc"
+    }
+
+    status=""; detail=""; howto=""
+    if [ -n "$text" ]; then
+      if ! sed -n '1,30p' <<<"$text" | grep -qE '^# verify-modes:.*\bprepare\b'; then
+        log "the verify script does not declare VERIFY_MODE=prepare"; exit 0
+      fi
+      rm -f "$OUT/prepare.tsv"
+      run_mode prepare "$limit" "$OUT/prepare.log"; rc=$?
+      if [ "$rc" -eq 124 ]; then rm -rf "${HOME}/.cache/verify-venv"; fi   # a half-installed environment is not kept
+      ok=0; bad=0
+      if [ "$rc" -ne 124 ] && [ -f "$OUT/prepare.tsv" ]; then
+        while IFS=$'\t' read -r name st secs; do
+          case "$st" in ok) ok=$((ok + 1)); detail+="${name} ready (${secs}s); " ;; fail) bad=$((bad + 1)); detail+="${name} FAILED; " ;; esac
+        done < "$OUT/prepare.tsv"
+      else
+        bad=1; detail="the preparation timed out and was discarded; "
+      fi
+      if [ "$bad" -eq 0 ] && [ "$ok" -gt 0 ]; then status=ready
+      elif [ "$ok" -gt 0 ]; then status=partial
+      else status=unavailable; fi
+      if grep -qE '^# verify-modes:.*\bdescribe\b' <<<"$(sed -n '1,30p' <<<"$text")"; then
+        run_mode describe 30 "$OUT/describe.txt" && howto="$(cat "$OUT/describe.txt")"
+      fi
+    elif [ -f pom.xml ]; then
+      (setsid timeout "$limit" mvn -B -ntp -q dependency:resolve > "$OUT/prepare.log" 2>&1 < /dev/null) && status=ready || status=unavailable
+      detail="Maven dependencies"
+      howto="Run single tests with: mvn -B -ntp test -Dtest=<TestClass>"
+    else
+      exit 0
+    fi
+    log "status ${status}: ${detail}"
+    printf 'Test environment (prepared before you started): %s\n%s\n\n%s\n\n' "$status" "${detail%; }" "$howto"
+    cat <<'RULES'
+    Rules for testing: run the existing tests of the code you change and the tests you add (single files or directories, as above)
+    before you finish. Do not run whole CI shards or full suites: the verify step does that, and this step has little memory. Do not
+    install packages, and do not change CI files or verify scripts to make a test pass. If the status above is not "ready", or a
+    test could not run, say so in the '### Testing' section instead of writing that tests passed.
+    RULES
+    exit 0
+  # Installs the factory's own skills (the image holds them in /opt/factory/skills/<pack>/<skill>/SKILL.md) for both engines:
+  # agent-home.sh [--none]. Step 0 of the skills pack installs the pack `core` only; per-repository packs come later.
+  # --none: no skills (triage). Only skills/<name>/ is copied, never settings, subagents or plugins.
   agent-home.sh: |
     #!/usr/bin/env bash
     set -euo pipefail
-    src="${1:-/skills/opencode}"
-    mkdir -p "$HOME/.config/opencode" "$HOME/.claude/skills" /workspace/out
-    if [ -d "$src" ]; then
-      cp -R "$src/." "$HOME/.config/opencode/"
-      # Claude Code reads the same SKILL.md format. OpenCode subagents (agents/*.md) use another frontmatter and are not copied.
-      if [ -d "$src/skills" ]; then cp -R "$src/skills/." "$HOME/.claude/skills/"; fi
+    mkdir -p "$HOME/.config/opencode/skills" "$HOME/.claude/skills" "${FACTORY_OUT_DIR:-/workspace/out}"
+    [ "${1:-}" = "--none" ] && exit 0
+    root="${FACTORY_SKILLS_DIR:-/opt/factory/skills}"
+    names=""
+    if [ -d "$root/core" ]; then
+      for d in "$root"/core/*/; do
+        [ -f "${d}SKILL.md" ] || continue
+        n="$(basename "$d")"
+        cp -R "${d%/}" "$HOME/.claude/skills/" && cp -R "${d%/}" "$HOME/.config/opencode/skills/"
+        names="$names $n"
+      done
+    fi
+    # No `core` in the image (pin of the manifests ahead of the image tag): a warning, the run goes on without skills
+    if [ -z "$names" ]; then echo "agent-home: no skills of pack core in $root: the run has no skills" >&2
+    else echo "Skills installed (packs=core):$names"; fi
+    # Observe (S1): what the selection for this repository would install; the packs themselves are installed from S3
+    if [ -n "${FACTORY_CONFIG:-}" ] && [ -n "${REPO_FULL_NAME:-}" ] && [ -f /opt/factory/factory_config.py ]; then
+      sel="$(python3 /opt/factory/factory_config.py skills --repo "$REPO_FULL_NAME" --dir "${FACTORY_CONFIG_DIR:-/workspace/factory}" \
+        --expect "$FACTORY_CONFIG" --operator /config/factory-config.env --operator /config/review.env --operator /config/routing.env \
+        --operator /config/skills.env 2>/dev/null)" || sel="unavailable"
+      echo "Skills selection (observe, not installed yet): ${sel:-unavailable}"
     fi
   # OpenCode permissions for every agent task: no commit, no push, no gh, no web. The model comes from routing.env.
   # skills.paths: an isolated run (OPENCODE_DISABLE_EXTERNAL_SKILLS=true) does not scan .claude/skills and .agents/skills, of
   # the checkout (OPENCODE_DISABLE_PROJECT_CONFIG does not stop that scan: checked with opencode 1.19) and of the home; the
   # factory's own skills at the user level are listed here instead.
+  # Printing parts of source files in bash (sed -n, nl, cat/head/tail of a .go/.py/.ts/.tsx/.js file) is refused (the last matching rule wins):
+  # the agent reads with the read tool (offset, limit) or asks the lsp tool, instead of piping the repository through the shell (test #5:
+  # 99 such calls, 10.7 M tokens). The skill navigate-code explains the alternatives.
   opencode.json: |
     {
       "$schema": "https://opencode.ai/config.json",
@@ -1025,6 +1297,7 @@ data:
       "skills": {
         "paths": ["~/.claude/skills", "~/.config/opencode/skills"]
       },
+      "lsp": true,
       "permission": {
         "edit": "allow",
         "skill": "allow",
@@ -1036,7 +1309,76 @@ data:
           "*": "allow",
           "git commit*": "deny",
           "git push*": "deny",
-          "gh *": "deny"
+          "gh *": "deny",
+          "sed -n*": "deny",
+          "nl *": "deny",
+          "cat *.go": "deny",
+          "head *.go": "deny",
+          "tail *.go": "deny",
+          "cat *.py": "deny",
+          "head *.py": "deny",
+          "tail *.py": "deny",
+          "cat *.ts": "deny",
+          "head *.ts": "deny",
+          "tail *.ts": "deny",
+          "cat *.tsx": "deny",
+          "head *.tsx": "deny",
+          "tail *.tsx": "deny",
+          "cat *.js": "deny",
+          "head *.js": "deny",
+          "tail *.js": "deny"
+        }
+      },
+      "tools": {
+        "todowrite": false
+      },
+      "provider": {
+        "opencode-go": {
+          "options": {
+            "apiKey": "{env:OPENCODE_API_KEY}"
+          }
+        }
+      }
+    }
+  # opencode.json for the review of a pull request (AGENT_ISOLATED): the same, with the language servers off. typescript-language-server
+  # takes tsserver from the node_modules of the repository, so with them on a pull request could run code in the reviewer's pod.
+  opencode-isolated.json: |
+    {
+      "$schema": "https://opencode.ai/config.json",
+      "model": "opencode-go/deepseek-v4.1-flash",
+      "skills": {
+        "paths": ["~/.claude/skills", "~/.config/opencode/skills"]
+      },
+      "lsp": false,
+      "permission": {
+        "edit": "allow",
+        "skill": "allow",
+        "task": "allow",
+        "lsp": "allow",
+        "webfetch": "deny",
+        "external_directory": "allow",
+        "bash": {
+          "*": "allow",
+          "git commit*": "deny",
+          "git push*": "deny",
+          "gh *": "deny",
+          "sed -n*": "deny",
+          "nl *": "deny",
+          "cat *.go": "deny",
+          "head *.go": "deny",
+          "tail *.go": "deny",
+          "cat *.py": "deny",
+          "head *.py": "deny",
+          "tail *.py": "deny",
+          "cat *.ts": "deny",
+          "head *.ts": "deny",
+          "tail *.ts": "deny",
+          "cat *.tsx": "deny",
+          "head *.tsx": "deny",
+          "tail *.tsx": "deny",
+          "cat *.js": "deny",
+          "head *.js": "deny",
+          "tail *.js": "deny"
         }
       },
       "tools": {
@@ -1055,11 +1397,28 @@ data:
   claude-settings.json: |
     {
       "permissions": {
-        "allow": ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Skill", "Task", "TodoWrite"],
+        "allow": ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Skill", "Task", "TodoWrite", "LSP"],
         "deny": [
           "Bash(git commit:*)",
           "Bash(git push:*)",
           "Bash(gh:*)",
+          "Bash(sed -n:*)",
+          "Bash(nl:*)",
+          "Bash(cat *.go)",
+          "Bash(head *.go)",
+          "Bash(tail *.go)",
+          "Bash(cat *.py)",
+          "Bash(head *.py)",
+          "Bash(tail *.py)",
+          "Bash(cat *.ts)",
+          "Bash(head *.ts)",
+          "Bash(tail *.ts)",
+          "Bash(cat *.tsx)",
+          "Bash(head *.tsx)",
+          "Bash(tail *.tsx)",
+          "Bash(cat *.js)",
+          "Bash(head *.js)",
+          "Bash(tail *.js)",
           "WebFetch",
           "WebSearch"
         ]
@@ -1172,6 +1531,11 @@ data:
     }
     PLAN_CRITERIA_RULES="After the checklist add a blank line and the section '### Acceptance criteria': 2 to 6 numbered lines, each one observable result the finished change must have (behaviour, output, error, API or configuration effect; not an implementation step), taken from what the issue asks for. End each criterion with how it is checked: ' — Test: <test file and test name, new or existing, or the exact command>' or ' — Not testable: <reason>' (for example a manual step on real hardware). Prefer a test; write 'Not testable' only when no automated test in this repository can check it."
     PLAN_CRITERIA_IMPLEMENT="The plan ends with acceptance criteria. Make every one of them true and write or update the test named for each testable one. In the '### Testing' section of .agent-summary.md list every criterion by its number with its result: the test and whether it passes, or 'not testable' with the reason."
+    # PLAN_PR_CRITERIA_RULES: the same for pr-comment-agent (a comment on a pull request): one criterion per accepted point
+    # of the comment, so a point that names a file, function or test cannot be dropped silently (test #4: two tests were
+    # asked for, one was changed, and the self-review did not notice).
+    PLAN_PR_CRITERIA_RULES="When the checklist has steps, add after it a blank line and the section '### Acceptance criteria' (before '### Not doing'): one numbered line for every accepted point of the comment, taken apart point by point (a comment that asks for several things, or names several files, functions or tests, gets one criterion for each; never merge two requested items into one line). Each criterion is one observable result the finished change must have, and ends with how it is checked: ' — Test: <test file and test name, new or existing, or the exact command>' or ' — Not testable: <reason>'. Every point of the comment is either a criterion or a line under '### Not doing'; none is left out."
+    PLAN_PR_CRITERIA_IMPLEMENT="The plan has acceptance criteria. Make every one of them true and write or update the test named for each testable one; before you write the summary go through the criteria one by one and check each against 'git diff'. In the '### Testing' section of .agent-summary.md list every criterion by its number with its result: the test and whether it passes, or 'not testable' with the reason. A criterion you did not meet is reported as not done with the reason, never skipped."
     # plan_questions_rules [conversation file]: the clarification paragraph of the plan prompt. Once the issue had its
     # round of questions (the marker is in the conversation), it says to decide instead of asking again.
     plan_questions_rules() {
@@ -1531,11 +1895,67 @@ data:
       if triage_split; then triage_gh_label "$issue" add requirements; fi
       return 0
     }
+  # Leftover stubs in the agent's diff (observe): source /config/stub-scan.sh, call stub_scan.
+  # stub_scan [out file]: scans only the ADDED lines of the working tree against HEAD (tracked changes and new files) of Go,
+  # Python and TypeScript/JavaScript files, outside test files (and test, fixture, mock, docs directories), with plain grep-level
+  # patterns, no LLM, in seconds. Finds: `TODO/FIXME ... implement|stub`, "not implemented" / "unimplemented" thrown, panicked or
+  # returned as an error, `NotImplementedError`, Rust-style `todo!()`/`unimplemented!()`, `pass  # TODO` (also `...  # TODO`), a
+  # `// stub` comment, and mock libraries or fakes (unittest.mock, MagicMock, jest.fn, vi.fn, sinon.stub, gomock, testify/mock)
+  # in production code. Writes a markdown table to the out file (default $VERIFY_OUT or /workspace/out/stub-scan.md), nothing
+  # when clean; never fails (returns 0). STUB_SCAN (environment or factory-config.env): off|observe|enforce; only observe works,
+  # enforce acts like observe (a report in the verify note and the self-review input, never a failure). At most 20 rows.
+  stub-scan.sh: |
+    stub_scan() {
+      local out="${1:-${VERIFY_OUT:-/workspace/out}/stub-scan.md}" mode="${STUB_SCAN:-}"
+      if [ -z "$mode" ] && [ -f /config/factory-config.env ]; then
+        mode="$(sed -n 's/^[[:space:]]*STUB_SCAN=["'"'"']\{0,1\}\([a-z]\{1,8\}\).*/\1/p' /config/factory-config.env | tail -n 1)"
+      fi
+      rm -f "$out"
+      [ "${mode:-observe}" = off ] && return 0
+      local list; list="$(mktemp)" || return 0
+      {
+        git diff HEAD -U0 --no-color --no-ext-diff -- . ':(exclude)**/target/**' 2>/dev/null | awk '
+          /^\+\+\+ / { f = substr($0, 5); sub(/\t.*$/, "", f); f = (f == "/dev/null") ? "" : substr(f, 3); next }
+          /^@@ / { if (match($0, /\+[0-9]+/)) n = substr($0, RSTART + 1, RLENGTH - 1) + 0; next }
+          /^\+/ { if (f != "") printf "%s\t%d\t%s\n", f, n, substr($0, 2); n++ }'
+        git ls-files -o --exclude-standard -- . ':(exclude)**/target/**' 2>/dev/null | while IFS= read -r f; do
+          if [ -f "$f" ] && [ "$(wc -c < "$f")" -le 1048576 ] && grep -qI . "$f" 2>/dev/null; then
+            awk -v f="$f" '{ printf "%s\t%d\t%s\n", f, NR, $0 }' "$f"
+          fi
+        done
+      } 2>/dev/null | awk -F'\t' '
+        function skip(p,   b) {
+          b = p; sub(/.*\//, "", b)
+          if (p !~ /\.(go|py|ts|tsx|js|jsx|mjs|cjs)$/) return 1
+          if (b ~ /(_test\.go|_test\.py|\.test\.[a-z]+|\.spec\.[a-z]+)$/ || b ~ /^(test_.*|conftest)\.py$/) return 1
+          if (p ~ /(^|\/)(tests?|__tests__|testdata|fixtures?|mocks?|__mocks__|e2e|testing|node_modules|vendor|docs?|examples?)\//) return 1
+          return 0
+        }
+        function kind(t,   l) {
+          l = tolower(t)
+          if (t ~ /NotImplementedError/) return "NotImplementedError"
+          if (l ~ /(panic|throw|raise|errors\.new|fmt\.errorf|new error|error\().*(not[ _-]?(yet )?implemented|unimplemented)/) return "not implemented"
+          if (t ~ /(^|[^A-Za-z_])(todo|unimplemented)!\(/) return "todo!/unimplemented!"
+          if (t ~ /(TODO|FIXME|XXX).*([Ii]mplement|[Ss]tub)/) return "TODO implement"
+          if (t ~ /^[ \t]*(pass|\.\.\.)[ \t]*#[ \t]*(TODO|FIXME|stub|implement)/) return "pass # TODO"
+          if (t ~ /(\/\/|#|\/\*)[ \t]*(stub|placeholder|dummy|temporary stub)([ \t.:,;*]|$)/) return "stub comment"
+          if (t ~ /(unittest\.mock|import mock|from mock import|MagicMock|AsyncMock|jest\.fn\(|vi\.fn\(|sinon\.stub|gomock|testify\/mock)/) return "mock in production code"
+          return ""
+        }
+        !skip($1) { k = kind($3); if (k != "") { rows++; if (rows <= 20) { t = $3; gsub(/^[ \t]+|[ \t]+$/, "", t); gsub(/\|/, "\\|", t); if (length(t) > 100) t = substr(t, 1, 100) "..."; printf "| `%s:%s` | %s | `%s` |\n", $1, $2, k, t } } }
+        END { if (rows > 20) printf "| ... | %d more | |\n", rows - 20 }' > "$list"
+      if [ -s "$list" ]; then
+        { echo "| Where (added line) | Kind | Line |"; echo "|---|---|---|"; cat "$list"; } > "$out"
+      fi
+      rm -f "$list"
+      return 0
+    }
   # Per-repository verify scripts, used by verify-build when the pipeline gives no verify-command.
   # Key: verify--<owner>--<repo>.sh, lowercase. Run with bash in the repository root; exit 0 means green.
   # A repository without a script keeps the default: `mvn -B -ntp verify` when there is a pom.xml, otherwise nothing.
   verify--majowka--mesh-manager.sh: |
     #!/usr/bin/env bash
+    # verify-modes: prepare describe
     # Majowka/mesh-manager: a small copy of the repository's CI, so that a factory pull request is not red there.
     # Each gate runs only when the change touches its paths (like detect-changes in their workflows); all selected gates
     # run even when one fails, then the script exits 1 with a summary. Results also go to /workspace/out/ci-gates.md
@@ -1568,6 +1988,99 @@ data:
     export GOMAXPROCS="${GOMAXPROCS:-2}" GOMEMLIMIT="${GOMEMLIMIT:-1GiB}" GOFLAGS="${GOFLAGS:--p=2}"
     SECRET_KEY_CI=f0e1d2c3b4a5968778695a4b3c2d1e0f
 
+    # ---- Environments (uv cache in $HOME on the run workspace). Defined before anything that touches git, because the
+    # implement step runs this script with VERIFY_MODE=prepare (test-env.sh): dependencies only, no tests, no git, no database
+    venv_root="${HOME}/.cache/verify-venv"
+    backend_venv="${venv_root}/mesh-manager"
+    guards_venv="${venv_root}/mesh-manager-guards"
+    bridge_venv="${venv_root}/mesh-manager-bridge"
+    # Some bridge tests run a script through a fake venv whose bin/python is a symlink to sys.executable. A symlink
+    # outside the venv has no pyvenv.cfg next to it, so it starts the bare uv-managed Python 3.11 (no site-packages: no
+    # PyYAML), whereas in CI setup-python installs the requirements into the interpreter itself. PYTHONPATH gives such
+    # child interpreters the venv's packages, as in CI.
+    bridge_pyver=3.11   # the one version of the bridge venv (env_bridge and the path below)
+    bridge_pythonpath="${bridge_venv}/lib/python${bridge_pyver}/site-packages"
+    # venv_state <venv>: installed packages and every .pth / sitecustomize file. Recorded after an install; a venv that no
+    # longer matches (the agent installed or planted something) is recreated, so a gate never runs on what the agent added
+    venv_state() {
+      { uv pip freeze --python "$1/bin/python" 2>/dev/null; find "$1" \( -name '*.pth' -o -name 'sitecustomize.py' -o -name 'usercustomize.py' \) 2>/dev/null | sort; } | sha256sum | cut -d' ' -f1
+    }
+    venv_fresh() { # venv_fresh <venv> <python>
+      if [ -d "$1" ] && { [ ! -f "$1.state" ] || [ "$(venv_state "$1")" != "$(cat "$1.state")" ]; }; then
+        echo "venv $1 differs from its install: recreated"; rm -rf "$1" "$1.state"
+      fi
+      # A venv's bin/python is a symlink to the uv-managed interpreter, and a test's fake venv symlinks to it again: a write
+      # to either (the agent "repairing" it) overwrites the real binary. A broken interpreter is reinstalled, then the real
+      # binary is made read-only, so a write through any symlink fails instead of clobbering it (no-op where it is root's).
+      if { [ -e "$1/bin/python" ] || [ -L "$1/bin/python" ]; } && ! "$1/bin/python" -c 'import sys' >/dev/null 2>&1; then
+        echo "venv $1: interpreter broken, recreated"; rm -rf "$1" "$1.state"
+        uv python install -q --reinstall "$2" >/dev/null 2>&1 || echo "warning: reinstall of python $2 failed" >&2
+      fi
+      uv venv -q --allow-existing -p "$2" "$1" || return 1
+      chmod a-w "$(readlink -f "$1/bin/python")" 2>/dev/null || echo "note: interpreter of $1 stays writable (not ours to chmod)" >&2
+    }
+    venv_done() { venv_state "$1" > "$1.state"; }
+    backend_env() {
+      venv_fresh "$backend_venv" 3.13 || return 1
+      VIRTUAL_ENV="$backend_venv" uv pip install -q -r "${ROOT}/backend/requirements_ci.txt" && venv_done "$backend_venv"
+    }
+    env_guards() {
+      venv_fresh "$guards_venv" 3.13 || return 1
+      VIRTUAL_ENV="$guards_venv" uv pip install -q pytest==8.3.4 pyyaml==6.0.3 requests==2.32.5 \
+        "$(grep -E '^coverage==' "${ROOT}/backend/requirements_ci.txt")" && venv_done "$guards_venv"
+    }
+    env_bridge() {
+      # Python 3.11 is not in the image: uv downloads it, and the image's install dir (/opt/uv/python) is root's
+      UV_PYTHON_INSTALL_DIR="${HOME}/.cache/uv-python" venv_fresh "$bridge_venv" "$bridge_pyver" || return 1
+      VIRTUAL_ENV="$bridge_venv" uv pip install -q -r "${ROOT}/bridge/requirements-dev.txt" flake8 bandit && venv_done "$bridge_venv"
+    }
+    env_go() { ( cd "${ROOT}/bridge-go" && go mod download ); }
+
+    # env_run <env function>: an environment that cannot be built for reasons of the infrastructure (permissions, network,
+    # disk) gives exit 4 (the gate is `infra`, not FAIL); any other failure (a dependency the change broke) stays exit 1
+    infra_re='permission denied|read-only file system|no space left|name resolution|could not resolve|network is unreachable|connection (refused|reset|timed out)|timed out|failed to (download|fetch)|error sending request|operation not permitted'
+    env_run() {
+      local f rc=0; f="$(mktemp)"
+      "$@" > "$f" 2>&1 || rc=$?
+      cat "$f"
+      if [ "$rc" -ne 0 ] && grep -qiE "$infra_re" "$f"; then
+        echo "infrastructure: environment for the gate could not be built ($1): $(grep -iE "$infra_re" "$f" | tail -n 1 | cut -c1-160)"
+        rm -f "$f"; return 4
+      fi
+      rm -f "$f"; return "$rc"
+    }
+
+    case "${VERIFY_MODE:-full}" in
+      prepare)
+        # One line per environment in $OUT/prepare.tsv: <name> <ok|fail|skip> <seconds>
+        : > "${OUT}/prepare.tsv"; prep_rc=0
+        for e in backend guards bridge go; do
+          case "$e" in
+            backend) fn=backend_env; need="${ROOT}/backend/requirements_ci.txt" ;;
+            guards)  fn=env_guards;  need="${ROOT}/backend/requirements_ci.txt" ;;
+            bridge)  fn=env_bridge;  need="${ROOT}/bridge/requirements-dev.txt" ;;
+            go)      fn=env_go;      need="${ROOT}/bridge-go/go.mod" ;;
+          esac
+          if [ ! -f "$need" ]; then printf '%s\tskip\t0\n' "$e" >> "${OUT}/prepare.tsv"; continue; fi
+          t0=$SECONDS
+          if "$fn" > "${GATE_LOGS}/prepare-${e}.log" 2>&1; then st=ok; else st=fail; prep_rc=1; tail -n 5 "${GATE_LOGS}/prepare-${e}.log"; fi
+          printf '%s\t%s\t%s\n' "$e" "$st" "$((SECONDS - t0))" >> "${OUT}/prepare.tsv"
+        done
+        exit "$prep_rc" ;;
+      describe)
+        cat <<TXT
+    How the repository's tests run here (single files or directories, not the CI gates; the full gates run in verify):
+    - backend (Python 3.13): cd backend && env -u CI -u GITHUB_ACTIONS -u POSTGRES_AVAILABLE -u DATABASE_URL -u DATABASE_URL_SYNC \\
+        TESTING=1 SKIP_ENV_VALIDATION=1 BCRYPT_ROUNDS=4 PYTEST_XDIST_AUTO_NUM_WORKERS=2 ${backend_venv}/bin/python -m pytest -p no:cacheprovider --timeout=120 <test file or dir>
+      (SQLite, no Postgres or MQTT; tests/unit/bridge/ must run on its own, never together with other test directories)
+    - bridge (Python 3.11): PYTHONPATH=${bridge_pythonpath}\${PYTHONPATH:+:\$PYTHONPATH} ${bridge_venv}/bin/python -m pytest bridge/tests/unit/<file>   (flake8 and bandit are in that venv)
+    - root guard tests: ${guards_venv}/bin/python -m pytest tests/unit/<file> scripts/ci
+    - Go: cd bridge-go && go test ./<package>/...   (modules are downloaded; no -race, no integration tag)
+    Not available to you: the verify-postgres database (alembic), the real-integration shards. Do not install packages.
+    TXT
+        exit 0 ;;
+    esac
+
     # ---- what changed: against the merge base with the base branch (covers the commits of a PR branch) plus the tree
     upstream="$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)"
     default_ref="$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/develop)"
@@ -1591,8 +2104,33 @@ data:
     declare -a G_NAME G_STATUS G_SECS G_NOTE
     record() { G_NAME+=("$1"); G_STATUS+=("$2"); G_SECS+=("$3"); G_NOTE+=("${4:-}"); }
     # run_gate <name> <function>: output to its own log (shown in full when it fails)
+    # gate_key <name> <path>...: fingerprint of what a gate reads (content of the files under the paths, working tree
+    # included, plus this script and, for gates that look at the base branch, its commit). The verify-build loop runs the
+    # script again after every fix (build fix, regression test, self-review fix): a gate that passed on the same
+    # fingerprint is not run again. VERIFY_GATE_CACHE=0 turns it off.
+    gate_key() {
+      local name="$1"; shift
+      {
+        sha256sum "${BASH_SOURCE[0]}" 2>/dev/null
+        case "$name" in base-sync|alembic|backend) git rev-parse "$base_ref" 2>/dev/null ;; esac
+        git ls-files -z -c -o --exclude-standard -- "$@" 2>/dev/null \
+          | while IFS= read -r -d '' f; do [ -f "$f" ] && printf '%s\0' "$f"; done \
+          | xargs -0 -r sha256sum 2>/dev/null
+      } | sha256sum | cut -d' ' -f1
+    }
     run_gate() {
-      local name="$1" fn="$2" rc=0 start=$SECONDS
+      local name="$1" fn="$2" rc=0 start=$SECONDS key="" kf="${GATE_LOGS}/${1}.passed-key"
+      shift 2
+      if [ "${VERIFY_GATE_CACHE:-1}" != 0 ] && [ "$#" -gt 0 ]; then
+        key="$(gate_key "$name" "$@")"
+        if [ -n "$key" ] && [ "$(cat "$kf" 2>/dev/null)" = "$key" ]; then
+          record "$name" pass 0 "unchanged since the attempt that passed, not run again"
+          echo "=== gate ${name}: pass (inputs unchanged since the passing attempt, not run again) ==="
+          { echo "=== gate ${name}: pass (cached) ===" >&3; } 2>/dev/null || true
+          return 0
+        fi
+      fi
+      rm -f "$kf"
       echo "=== gate ${name}: start ==="
       # fd 3 is the step's real stdout (verify-build task): the log file is only printed after the build, so an OOM kill
       # would otherwise not show which gate was running
@@ -1606,6 +2144,12 @@ data:
       if [ "$rc" -eq 0 ]; then
         tail -n 5 "${GATE_LOGS}/${name}.log"
         record "$name" pass $((SECONDS - start))
+        if [ -n "$key" ]; then printf '%s\n' "$key" > "$kf"; fi
+      elif [ "$rc" -eq 4 ]; then
+        # Infrastructure, not the change: the gate could not get its environment (no permission, no network, no disk). The
+        # fix agent cannot repair that, so it is not a FAIL: the gate is shown as not run and the pull request stays off auto-merge
+        tail -n 20 "${GATE_LOGS}/${name}.log"
+        record "$name" infra $((SECONDS - start)) "$(grep -E '^infrastructure:' "${GATE_LOGS}/${name}.log" | tail -n 1 | cut -c1-200)"
       elif [ "$rc" -eq 3 ]; then
         tail -n 5 "${GATE_LOGS}/${name}.log"
         record "$name" warn $((SECONDS - start)) "$(grep -E '^warning:' "${GATE_LOGS}/${name}.log" | tail -n 1 | cut -c1-200)"
@@ -1613,8 +2157,8 @@ data:
         tail -n 80 "${GATE_LOGS}/${name}.log"
         record "$name" FAIL $((SECONDS - start)) "$(grep -vE '^\s*$' "${GATE_LOGS}/${name}.log" | tail -n 1 | cut -c1-160)"
       fi
-      echo "=== gate ${name}: $(case "$rc" in 0) echo pass ;; 3) echo warn ;; *) echo FAIL ;; esac) in $((SECONDS - start))s ==="
-      { echo "=== gate ${name}: $(case "$rc" in 0) echo pass ;; 3) echo warn ;; *) echo FAIL ;; esac) in $((SECONDS - start))s (container memory peak since start: $(gate_mem peak)) ===" >&3; } 2>/dev/null || true
+      echo "=== gate ${name}: $(case "$rc" in 0) echo pass ;; 3) echo warn ;; 4) echo infra ;; *) echo FAIL ;; esac) in $((SECONDS - start))s ==="
+      { echo "=== gate ${name}: $(case "$rc" in 0) echo pass ;; 3) echo warn ;; 4) echo infra ;; *) echo FAIL ;; esac) in $((SECONDS - start))s (container memory peak since start: $(gate_mem peak)) ===" >&3; } 2>/dev/null || true
       return 0
     }
     # Current (or peak since the container started) memory of the step's cgroup, for finding the gate that hits the limit
@@ -1625,13 +2169,6 @@ data:
       echo "$((v / 1048576))Mi"
     }
     skip_gate() { record "$1" skip 0 "$2"; echo "=== gate $1: skipped ($2) ==="; }
-
-    # ---- Python environments (uv cache in $HOME on the run workspace)
-    backend_venv="${HOME}/.cache/verify-venv/mesh-manager"
-    backend_env() {
-      uv venv -q --allow-existing -p 3.13 "$backend_venv"
-      VIRTUAL_ENV="$backend_venv" uv pip install -q -r "${ROOT}/backend/requirements_ci.txt"
-    }
 
     # ---- gates
     gate_base_sync() {
@@ -1706,10 +2243,8 @@ data:
     gate_guards() {
       python3 scripts/ci/check-test-shard-coverage.py --self-test > /dev/null
       python3 scripts/ci/check-test-shard-coverage.py
-      local v="${HOME}/.cache/verify-venv/mesh-manager-guards"
-      uv venv -q --allow-existing -p 3.13 "$v"
-      VIRTUAL_ENV="$v" uv pip install -q pytest==8.3.4 pyyaml==6.0.3 requests==2.32.5 \
-        "$(grep -E '^coverage==' backend/requirements_ci.txt)"
+      env_run env_guards || return $?
+      local v="$guards_venv"
       local log="${GATE_LOGS}/guards-pytest.log"
       "$v/bin/python" -m pytest tests/unit scripts/ci -q -rs -p no:cacheprovider 2>&1 | tee "$log" | tail -n 40
       local rc="${PIPESTATUS[0]}" summary; summary="$(tail -n 1 "$log")"
@@ -1728,21 +2263,20 @@ data:
     }
 
     gate_bridge() {
-      local v="${HOME}/.cache/verify-venv/mesh-manager-bridge"
-      uv venv -q --allow-existing -p 3.11 "$v"
-      VIRTUAL_ENV="$v" uv pip install -q -r bridge/requirements-dev.txt flake8 bandit
+      env_run env_bridge || return $?
+      local v="$bridge_venv"
       local rc=0
       echo "--- flake8 (E9,F63,F7,F82) ---"
       (cd bridge && "$v/bin/flake8" . --count --select=E9,F63,F7,F82 --show-source --statistics) || rc=1
       echo "--- bandit -ll (production code; a '# nosec' must sit on the line Bandit reports) ---"
       "$v/bin/bandit" -q -r bridge -x bridge/tests -ll -f txt 2>/dev/null || rc=1
       echo "--- bridge/tests/unit ---"
-      (cd bridge && "$v/bin/python" -m pytest tests/unit/ -q -p no:cacheprovider --no-cov --maxfail=10) || rc=1
+      (cd bridge && PYTHONPATH="${bridge_pythonpath}${PYTHONPATH:+:$PYTHONPATH}" "$v/bin/python" -m pytest tests/unit/ -q -p no:cacheprovider --no-cov --maxfail=10) || rc=1
       return "$rc"
     }
 
     gate_alembic() {
-      backend_env
+      env_run backend_env || return $?
       local host="${VERIFY_PG_HOST:-verify-postgres}" db
       db="verify_$(date +%s)_$$"
       local admin="postgresql://mesh_user:${VERIFY_PG_PASSWORD:-mesh_test_pass_secure_2024}@${host}:5432/postgres"
@@ -1779,7 +2313,7 @@ data:
     }
 
     gate_backend() {
-      backend_env
+      env_run backend_env || return $?
       cd backend
       # No CI markers and no database URL: conftest.py then uses SQLite instead of the CI Postgres service
       unset CI GITHUB_ACTIONS POSTGRES_AVAILABLE DATABASE_URL DATABASE_URL_SYNC
@@ -1844,19 +2378,52 @@ data:
 
     # ---- run
     echo "=== changed files: $(grep -c . <<<"$CHANGED") (base ${base_ref}) ==="
-    if want base-sync '^backend/alembic/versions/'; then run_gate base-sync gate_base_sync; CHANGED="$(changed)"; else skip_gate base-sync "no new migration"; fi
-    if want guards .; then run_gate guards gate_guards; else skip_gate guards "not selected"; fi
-    if want go '^bridge-go/'; then run_gate go gate_go; else skip_gate go "no change in bridge-go/"; fi
-    if want bridge '^bridge/'; then run_gate bridge gate_bridge; else skip_gate bridge "no change in bridge/"; fi
-    if want alembic '^backend/(alembic/|app/models/|app/core/database|requirements)'; then run_gate alembic gate_alembic; else skip_gate alembic "no migration or model change"; fi
-    if want backend '^backend/|^frontend/src/services/'; then run_gate backend gate_backend; else skip_gate backend "no change in backend/"; fi
+    if want base-sync '^backend/alembic/versions/'; then run_gate base-sync gate_base_sync backend/alembic/versions; CHANGED="$(changed)"; else skip_gate base-sync "no new migration"; fi
+    # The gates run in two lanes next to each other (VERIFY_GATE_LANES=1: one after the other, as before). The pod has 2 CPUs and
+    # most of a gate is one process (pytest, golangci-lint), so two lanes take about half the time of one. The lanes are
+    # balanced by their usual time (go 1-3.5 min, bridge 3 min | guards 1.5, alembic, backend 5 min). A lane keeps its own records
+    # (the arrays of a background shell are lost), the summary below reads them back in the fixed order of the table.
+    lane_go_bridge() {
+      if want go '^bridge-go/'; then run_gate go gate_go bridge-go; else skip_gate go "no change in bridge-go/"; fi
+      if want bridge '^bridge/'; then run_gate bridge gate_bridge bridge scripts; else skip_gate bridge "no change in bridge/"; fi
+    }
+    lane_guards_backend() {
+      if want guards .; then run_gate guards gate_guards .; else skip_gate guards "not selected"; fi
+      if want alembic '^backend/(alembic/|app/models/|app/core/database|requirements)'; then run_gate alembic gate_alembic backend; else skip_gate alembic "no migration or model change"; fi
+      if want backend '^backend/|^frontend/src/services/'; then run_gate backend gate_backend backend frontend/src/services scripts; else skip_gate backend "no change in backend/"; fi
+    }
+    dump_records() { local i; for i in "${!G_NAME[@]}"; do printf '%s\t%s\t%s\t%s\n' "${G_NAME[$i]}" "${G_STATUS[$i]}" "${G_SECS[$i]}" "$(printf '%s' "${G_NOTE[$i]}" | tr '\t\n' '  ')"; done > "$1"; }
+    if [ "${VERIFY_GATE_LANES:-2}" -ge 2 ]; then
+      rm -f "${GATE_LOGS}"/lane-*.rec
+      ( lane_go_bridge; dump_records "${GATE_LOGS}/lane-1.rec" ) &
+      lane1=$!
+      ( lane_guards_backend; dump_records "${GATE_LOGS}/lane-2.rec" ) &
+      lane2=$!
+      wait "$lane1" "$lane2"
+      # Back into the arrays: base-sync (recorded before the lanes) stays, the lane records are added in the order of the table
+      declare -A rec_line=()
+      for f in "${GATE_LOGS}"/lane-1.rec "${GATE_LOGS}"/lane-2.rec; do
+        while IFS=$'\t' read -r n st sc nt; do rec_line[$n]="$st"$'\t'"$sc"$'\t'"$nt"; done < "$f" 2>/dev/null || true
+      done
+      for n in guards go bridge alembic backend; do
+        if [ -n "${rec_line[$n]:-}" ]; then
+          IFS=$'\t' read -r st sc nt <<< "${rec_line[$n]}"
+          record "$n" "$st" "$sc" "$nt"
+        else
+          # a lane that died before it recorded: the gate did not run, which must not look like a pass
+          record "$n" FAIL 0 "the gate lane ended without a result"
+        fi
+      done
+    else
+      lane_guards_backend; lane_go_bridge
+    fi
 
     # ---- summary (stdout and ci-gates.md)
     failed=0
     {
       printf '| Gate | Result | Time | Note |\n|---|---|---|---|\n'
       for i in "${!G_NAME[@]}"; do
-        case "${G_STATUS[$i]}" in pass) icon=':white_check_mark: pass' ;; warn) icon=':warning: repo problem' ;; FAIL) icon=':x: fail'; failed=1 ;; *) icon=':heavy_minus_sign: skipped' ;; esac
+        case "${G_STATUS[$i]}" in pass) icon=':white_check_mark: pass' ;; warn) icon=':warning: repo problem' ;; infra) icon=':construction: infrastructure, not run' ;; FAIL) icon=':x: fail'; failed=1 ;; *) icon=':heavy_minus_sign: skipped' ;; esac
         printf '| %s | %s | %ss | %s |\n' "${G_NAME[$i]}" "$icon" "${G_SECS[$i]}" "$(printf '%s' "${G_NOTE[$i]}" | tr '|' '/')"
       done
       printf '\nNot run here (left to the repository CI): real-integration shards, bridge-go integration (MQTT), QEMU/OpenWRT, image builds, smoke, frontend.\n'
@@ -1885,11 +2452,13 @@ data:
   # REVIEW_AUTOMERGE_REPOS: repositories where the class gate must govern approval and auto-merge (gitops, ai-software-factory).
   # Invariant: such a repository (and every one in REVIEW_APPROVE_REPOS) must be in REVIEW_ADVICE_REPOS; when it is not, the
   # class is B (no approval, no auto-merge) and, with AUTO_REVIEW=0, auto-merge is not enabled either. Repositories outside both
-  # lists (e.g. mesh-manager) keep their behaviour. REVIEW_REQUIRED_CHECKS: "owner/repo:context ..." contexts that must be
+  # lists keep their behaviour (mesh-manager is in REVIEW_APPROVE_REPOS and ADVICE only: no auto-merge, review on `@ai review`). REVIEW_REQUIRED_CHECKS: "owner/repo:context ..." contexts (spaces written %20) that must be
   # successful check-runs of GitHub Actions for an approval, and must also be required by the branch rules of the base branch
   # (a difference = no approval). A repository without an entry needs at least one successful check (neutral/skipped/statuses are
   # no evidence of CI). GH_APP_TOKEN_STRICT_REPOS: for these repositories gh-app-token.sh mints a token narrowed to the repository
   # of the run (REPO_FULL_NAME) and fails instead of falling back to the full token.
+  # REVIEW_DEFAULT_ALLOW_REPOS: repositories (subset of REVIEW_ADVICE_REPOS) with no allowlist: every change without a protected path
+  # is class A; only exclusions (.github/factory-exclude of the base branch, globs) make it class C. Empty = allowlist mode.
   # REVIEW_AUTO_REPOS: repositories where pr-review-agent reviews every pull request of a person by itself (trigger pr-auto-review:
   # opened, ready_for_review, synchronize; the webhook relay forwards them only for its own REVIEW_AUTO_REPOS). Empty by default:
   # nothing starts. The run is in mode observe: it only logs its verdict and writes nothing to the pull request.
@@ -1897,13 +2466,14 @@ data:
   # for a blocker; APPROVE only where REVIEW_APPROVE_REPOS allows it; auto-merge is never touched). 0 = only logged.
   review.env: |
     REVIEW_AUTO_PUBLISH=1
-    REVIEW_AUTO_REPOS="Majowka/infrastructure"
-    REVIEW_APPROVE_REPOS="Majowka/infrastructure"
-    REVIEW_ADVICE_REPOS="Majowka/infrastructure"
+    REVIEW_AUTO_REPOS="Majowka/infrastructure Majowka/gitops Majowka/ai-software-factory"
+    REVIEW_APPROVE_REPOS="Majowka/infrastructure Majowka/mesh-manager"
+    REVIEW_ADVICE_REPOS="Majowka/infrastructure Majowka/gitops Majowka/ai-software-factory Majowka/mesh-manager"
     REVIEW_AUTOMERGE_REPOS="Majowka/gitops Majowka/ai-software-factory"
+    REVIEW_DEFAULT_ALLOW_REPOS="Majowka/infrastructure"
     AUTO_MERGE_REPOS="Majowka/gitops Majowka/ai-software-factory"
-    REVIEW_REQUIRED_CHECKS=""
-    GH_APP_TOKEN_STRICT_REPOS="Majowka/gitops Majowka/ai-software-factory"
+    REVIEW_REQUIRED_CHECKS="Majowka/gitops:kustomize Majowka/ai-software-factory:tests Majowka/mesh-manager:CI%20/%20Detect%20Contract Majowka/mesh-manager:CI%20/%20Frontend Majowka/mesh-manager:CI%20/%20Backend Majowka/mesh-manager:CI%20/%20Smoke Majowka/mesh-manager:CI%20/%20Artifacts Majowka/mesh-manager:CI%20/%20Release Majowka/mesh-manager:📊%20Quality%20Gates"
+    GH_APP_TOKEN_STRICT_REPOS="Majowka/gitops Majowka/ai-software-factory Majowka/mesh-manager"
     AUTO_REVIEW=1
     AUTO_REVIEW_BLOCKING="blocker"
     AUTO_REVIEW_FIX_ROUNDS=1
@@ -1923,6 +2493,12 @@ data:
   # PLAN_GATE: off|observe|enforce, the plan gate (plan-spec.sh plan_gate_check): a size L plan (the person's size, else the plan's own) stops before
   # the implementation and waits for `@ai go` (result awaiting_go). observe only logs "would hold". PLAN_GATE_REPOS: repositories (or *) it
   # runs for, the format of FACTORY_AUTO_RUN_REPOS (empty = none). Read by the plan step and by reconcile; the mode of a run is fixed in its plan step.
+  # Skills packs (agents/skills/packs): the operator's side. `python` and `gitops` may be chosen; core is always installed.
+  # Until the enforce step (S3) the selection is only logged (agent-home.sh); every run installs core only.
+  skills.env: |
+    FACTORY_ALLOWED_SKILL_PACKS="python gitops"
+    FACTORY_SKILL_PACKS_DEFAULT=""
+    FACTORY_SKILL_PACKS="Majowka/mesh-manager:python Majowka/gitops:gitops Majowka/ai-software-factory:python"
   factory-config.env: |
     FACTORY_CONFIG_MODE=observe
     FACTORY_CONFIG_IGNORE_REPOS=""
@@ -1941,6 +2517,7 @@ data:
     DIFF_GATE_MAX_FILES=50
     PLAN_GATE=observe
     PLAN_GATE_REPOS="*"
+    STUB_SCAN=observe
     FACTORY_ALLOWED_MODELS_CLAUDE="sonnet haiku"
     FACTORY_ALLOWED_MODELS_CLAUDE_PLAN="opus sonnet haiku"
     FACTORY_ALLOWED_MODELS_OPENCODE="opencode-go/deepseek-v4.1-flash"
@@ -1960,12 +2537,12 @@ data:
     set -euo pipefail
     w="${REVIEW_WORKDIR:-/workspace}"
     cfg="${REVIEW_CONFIG:-/config/review.env}"
-    REVIEW_AUTO_PUBLISH=0; REVIEW_APPROVE_REPOS=""; REVIEW_ADVICE_REPOS=""; REVIEW_AUTOMERGE_REPOS=""; AUTO_MERGE_REPOS=""; REVIEW_REQUIRED_CHECKS=""; AUTO_REVIEW_BLOCKING="blocker"; AUTO_REVIEW_FIX_ROUNDS=1
+    REVIEW_AUTO_PUBLISH=0; REVIEW_APPROVE_REPOS=""; REVIEW_ADVICE_REPOS=""; REVIEW_AUTOMERGE_REPOS=""; AUTO_MERGE_REPOS=""; REVIEW_REQUIRED_CHECKS=""; REVIEW_DEFAULT_ALLOW_REPOS=""; AUTO_REVIEW_BLOCKING="blocker"; AUTO_REVIEW_FIX_ROUNDS=1
     APPROVE_GATE="${APPROVE_GATE:-/opt/factory/approve_gate.py}"
     # shellcheck disable=SC1090
     [ -f "$cfg" ] && . "$cfg"
     # approve_gate.py reads it from the environment (a plain shell variable of review.env does not reach it)
-    export REVIEW_REQUIRED_CHECKS
+    export REVIEW_REQUIRED_CHECKS REVIEW_DEFAULT_ALLOW_REPOS
     # .factory/factory.yaml (review section, factory-overlay.sh): only stricter in mode enforce, logged in observe
     FACTORY_REVIEW_HOLD=""
     if [ -f "${AGENT_CONFIG_DIR:-/config}/factory-overlay.sh" ]; then
@@ -2122,6 +2699,18 @@ data:
         GATE=hold; GATE_NOTE=optin
         echo "Auto-merge stays off: ${REPO_FULL_NAME} is not in AUTO_MERGE_REPOS"
       fi
+      # The reviewer is the engine that wrote the code (the other one had its usage limit used up, prepare of pr-review-agent):
+      # that is no independent review, so a clean verdict does not turn auto-merge on; a person merges
+      if [ "$GATE" = merge ] && [ -n "$IMPL" ] && [ "${ENGINE%% *}" = "$IMPL" ]; then
+        GATE=hold; GATE_NOTE=sameengine
+        echo "Auto-merge stays off: the review ran on the engine that wrote the code (${IMPL})"
+      fi
+      # Advice mode for a pull request of a person (author is not a Bot; fail-closed when unreadable): the review is posted, but
+      # the factory neither turns auto-merge on nor starts a fix round on it (an `@ai` push or a person's PR must not merge itself)
+      if [ "$GATE" != hold ] && [ "$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}" --jq .user.type 2>/dev/null || true)" != Bot ]; then
+        GATE=hold; GATE_NOTE=human
+        echo "Auto-merge and fix round stay off: the pull request is not the factory's own (author is not a bot); advice only"
+      fi
       echo "Independent review: ${BLOCKING} blocking remark(s) (${AUTO_REVIEW_BLOCKING}), gate ${GATE}"
       # Auto-merge stays off and no fix round is left: the task waits for a person (label ai:needs-human, Powód)
       if [ "$GATE" = hold ]; then
@@ -2129,6 +2718,8 @@ data:
           protected) reason="ścieżki chronione" ;;
           factory) reason="konfiguracja fabryki" ;;
           optin) reason="auto-merge nie jest włączony dla repo" ;;
+          sameengine) reason="recenzja na tym samym silniku co kod" ;;
+          human) reason="PR człowieka (tylko recenzja)" ;;
           repo) reason="reguły repo (.factory/factory.yaml)" ;;
           gatefail) reason="bramka nie zdecydowała" ;;
           *) reason="bloker recenzji" ;;
@@ -2143,6 +2734,8 @@ data:
         hold) if [ "$GATE_NOTE" = gatefail ]; then printf '**Auto-merge:** off: the approve-gate could not decide the class of this pull request, so a person decides.\n\n'
               elif [ "$GATE_NOTE" = protected ]; then printf '**Auto-merge:** off: the pull request changes protected paths (class B), so a person decides. See the separate AI opinion comment.\n\n'
               elif [ "$GATE_NOTE" = optin ]; then printf '**Auto-merge:** off: auto-merge is not enabled for this repository (the operator opts repositories in), so the review found no blocker but a person merges.\n\n'
+              elif [ "$GATE_NOTE" = sameengine ]; then printf '**Auto-merge:** off: this review ran on the same engine that wrote the code (the other one had its usage limit used up), so it is not independent. A person decides.\n\n'
+              elif [ "$GATE_NOTE" = human ]; then printf '**Auto-merge:** not touched: this pull request was not opened by the factory, so this review is advice for a person. The factory turns on no auto-merge and starts no fix round on it.\n\n'
               elif [ "$GATE_NOTE" = factory ]; then printf '**Auto-merge:** off: the pull request changes the factory configuration (`.factory/`), which only a person merges.\n\n'
               elif [ "$GATE_NOTE" = repo ]; then printf '**Auto-merge:** off: the repository'"'"'s factory configuration (`.factory/factory.yaml`) keeps it off for this pull request (%s). A person decides.\n\n' "$(printf '%s' "$FACTORY_HOLD" | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
               elif [ "$STRUCTURED" != 1 ]; then printf '**Auto-merge:** off: the review left no valid list of remarks, so it cannot clear the merge. A person decides.\n\n'
@@ -2255,6 +2848,7 @@ data:
         return 0
       fi
       # fix / hold: never leave auto-merge on (someone may have turned it on meanwhile)
+      [ "$GATE_NOTE" != human ] || return 0  # a person's pull request: their auto-merge setting is theirs
       gh pr merge "$PR_NUMBER" --repo "$REPO_FULL_NAME" --disable-auto >/dev/null 2>&1 && echo "auto-merge disabled" || true
       [ "$GATE" = fix ] || return 0
       payload="$(jq -cn --arg repo "$REPO_FULL_NAME" --arg n "$PR_NUMBER" --arg id "$fix_id" --arg url "$URL" \
@@ -2417,19 +3011,55 @@ data:
       e="$(awk '$1 == "implement" { e = $2 } END { print e }' "${1:-${REVIEW_GATE_OUT:-/workspace/out}/engines.txt}" 2>/dev/null || true)"
       printf '%s' "${e:-opencode}"
     }
-    auto_merge_gate() {
-      local pr_url="$1" number head impl rev var payload note
+    # review_request <PR number> <head sha>: sends the event factory_review (pr-review-agent, mode auto) for that head
+    # commit, with the reviewer on the other engine than the implementation. Sets rev and impl for the caller (dynamic
+    # scope); needs AUTO_REVIEW_ENGINE_FOR_* from review.env and REPO_FULL_NAME. Exit 0 = the listener took the event.
+    review_request() {
+      local number="$1" head="$2" var payload
+      impl="$(review_impl_engine)"
+      var="AUTO_REVIEW_ENGINE_FOR_$(printf '%s' "$impl" | tr '[:lower:]-' '[:upper:]_')"
+      rev="${!var:-}"
+      [ -n "$rev" ] || rev="$([ "$impl" = claude ] && echo opencode || echo claude)"
+      payload="$(jq -cn --arg repo "$REPO_FULL_NAME" --arg n "$number" --arg head "$head" --arg impl "$impl" --arg rev "$rev" \
+        '{repository: {full_name: $repo, clone_url: "https://github.com/\($repo).git"},
+          pull_request: {number: ($n | tonumber), head_sha: $head, head_short: $head[0:12]},
+          implement_engine: $impl, review_engine: $rev}')"
+      # shellcheck disable=SC1091
+      [ -n "$head" ] && [ -n "$payload" ] && . "${AGENT_CONFIG_DIR:-/config}/factory-event.sh" && factory_event factory_review "$payload"
+    }
+    # rereview_after_push <PR URL> <pushed head sha>: pr-comment-agent (and its ci-fix and fix rounds) pushed to an existing
+    # pull request, so the earlier review is for an old commit. Asks for the independent review of the NEW head (the same
+    # event as auto_merge_gate; the dispatcher keeps one run per PR and commit, the review limits and the Lease). Whether
+    # auto-merge turns on is decided by that review, as for a new pull request. Skips: AUTO_REVIEW=0, and a pull request
+    # whose factory configuration holds auto-merge off (the publish step already said so). Appends a line to summary.md.
+    # Never fails. Needs GH_TOKEN, REPO_FULL_NAME and FACTORY_WEBHOOK_SECRET.
+    rereview_after_push() {
+      local pr_url="$1" head="$2" number note rev impl
       local AUTO_REVIEW=1 AUTO_REVIEW_ENGINE_FOR_OPENCODE=claude AUTO_REVIEW_ENGINE_FOR_CLAUDE=opencode
       # shellcheck disable=SC1091
       [ -f "${AGENT_CONFIG_DIR:-/config}/review.env" ] && . "${AGENT_CONFIG_DIR:-/config}/review.env"
       number="${pr_url##*/}"
-      # Auto-merge is an explicit opt-in per repository (AUTO_MERGE_REPOS in review.env); absent = never
-      if ! printf ' %s ' ${AUTO_MERGE_REPOS:-} | grep -qiF " ${REPO_FULL_NAME} "; then
-        echo "auto-merge stays off: ${REPO_FULL_NAME} is not in AUTO_MERGE_REPOS; a person merges"
-        note="**Auto-merge is off:** it is not enabled for this repository. Comment \`@ai review\` for a review, then merge by hand."
-        [ -d "${REVIEW_GATE_OUT:-/workspace/out}" ] && printf '\n%s\n' "$note" >> "${REVIEW_GATE_OUT:-/workspace/out}/summary.md" 2>/dev/null || true
-        return 0
+      [ "$AUTO_REVIEW" = 1 ] || { echo "no independent review of the new head: AUTO_REVIEW is not 1"; return 0; }
+      local fp_rc=0
+      ( . "${AGENT_CONFIG_DIR:-/config}/factory-protected.sh" && factory_hold "$REPO_FULL_NAME" "$number" ) >/dev/null 2>&1 || fp_rc=$?
+      if [ "$fp_rc" != 1 ]; then echo "no independent review of the new head (factory configuration holds, rc ${fp_rc})"; return 0; fi
+      [[ "$head" =~ ^[0-9a-f]{40}$ ]] || head="$(gh pr view "$pr_url" --json headRefOid -q .headRefOid 2>/dev/null || true)"
+      if review_request "$number" "$head"; then
+        echo "independent review of the new head ${head:0:12} requested (reviewer ${rev}, implementation ${impl})"
+        note="**Independent review** of the new head \`${head:0:7}\` is requested from **${rev}**; the earlier review was for an older commit."
+      else
+        echo "the independent review of the new head could not be requested"
+        note="**No independent review of the new head** \`${head:0:7}\`: it could not be started. Comment \`@ai review\` on the pull request."
       fi
+      [ -d "${REVIEW_GATE_OUT:-/workspace/out}" ] && printf '\n%s\n' "$note" >> "${REVIEW_GATE_OUT:-/workspace/out}/summary.md" 2>/dev/null || true
+      return 0
+    }
+    auto_merge_gate() {
+      local pr_url="$1" number head impl rev note
+      local AUTO_REVIEW=1 AUTO_REVIEW_ENGINE_FOR_OPENCODE=claude AUTO_REVIEW_ENGINE_FOR_CLAUDE=opencode
+      # shellcheck disable=SC1091
+      [ -f "${AGENT_CONFIG_DIR:-/config}/review.env" ] && . "${AGENT_CONFIG_DIR:-/config}/review.env"
+      number="${pr_url##*/}"
       # Factory configuration (.factory/): never auto-merged, not even after a review; fail-closed on an unreadable file
       # list. In mode enforce also the repository's own rules (.factory/factory.yaml: auto_merge false, protected_paths).
       local fp_rc=0 fp_files
@@ -2446,6 +3076,11 @@ data:
         return 0
       fi
       if [ "$AUTO_REVIEW" != 1 ]; then
+        # Auto-merge is an explicit opt-in per repository (AUTO_MERGE_REPOS in review.env); absent = never
+        if ! printf ' %s ' ${AUTO_MERGE_REPOS:-} | grep -qiF " ${REPO_FULL_NAME} "; then
+          echo "auto-merge stays off: ${REPO_FULL_NAME} is not in AUTO_MERGE_REPOS; a person merges"
+          return 0
+        fi
         # No class gate on this path: not for repositories whose auto-merge the class gate governs
         if printf ' %s ' ${REVIEW_AUTOMERGE_REPOS:-} | grep -qiF " ${REPO_FULL_NAME} "; then
           echo "auto-merge stays off: ${REPO_FULL_NAME} is in REVIEW_AUTOMERGE_REPOS and AUTO_REVIEW is not 1 (no class gate); merge manually"
@@ -2456,16 +3091,7 @@ data:
         return 0
       fi
       head="$(gh pr view "$pr_url" --json headRefOid -q .headRefOid 2>/dev/null || true)"
-      impl="$(review_impl_engine)"
-      var="AUTO_REVIEW_ENGINE_FOR_$(printf '%s' "$impl" | tr '[:lower:]-' '[:upper:]_')"
-      rev="${!var:-}"
-      [ -n "$rev" ] || rev="$([ "$impl" = claude ] && echo opencode || echo claude)"
-      payload="$(jq -cn --arg repo "$REPO_FULL_NAME" --arg n "$number" --arg head "$head" --arg impl "$impl" --arg rev "$rev" \
-        '{repository: {full_name: $repo, clone_url: "https://github.com/\($repo).git"},
-          pull_request: {number: ($n | tonumber), head_sha: $head, head_short: $head[0:12]},
-          implement_engine: $impl, review_engine: $rev}')"
-      # shellcheck disable=SC1091
-      if [ -n "$head" ] && [ -n "$payload" ] && . "${AGENT_CONFIG_DIR:-/config}/factory-event.sh" && factory_event factory_review "$payload"; then
+      if review_request "$number" "$head"; then
         echo "auto-merge waits for the independent review (reviewer ${rev}, implementation ${impl})"
         note="**Auto-merge** waits for an independent review of the pull request by **${rev}** (the code was written by ${impl}). It is turned on only when that review finds no blocker."
       else
@@ -2701,7 +3327,7 @@ data:
     # .factory/factory.yaml (mode enforce, bundle checked against the load task's result): its ci.known_failures replace
     # the agent-config key, and ci.wait_seconds can make the wait for running checks longer (never shorter than the caller's)
     if [ -n "${FACTORY_CONFIG:-}" ] && fc="$(python3 "${FACTORY_CONFIG_PY:-/opt/factory/factory_config.py}" export "${FACTORY_BUNDLE_DIR:-/workspace/factory}" --expect "$FACTORY_CONFIG" \
-         --operator /config/factory-config.env --operator /config/review.env --operator /config/routing.env 2>/dev/null)" \
+         --operator /config/factory-config.env --operator /config/review.env --operator /config/routing.env --operator /config/skills.env 2>/dev/null)" \
        && [ "$(jq -r .mode <<<"$fc")" = enforce ]; then
       if [ -n "$(jq -r .ci_known <<<"$fc")" ]; then
         known="$(mktemp)"; jq -j .ci_known <<<"$fc" > "$known"
@@ -2817,6 +3443,17 @@ data:
         | jq --arg n "$1" '[.[] | (.body | capture("<!-- requirements:" + $n + ":(?<id>[a-z0-9-]+) -->")?) as $m | select($m) | {id: $m.id, number, title, state}]'
     }
   # Run log in an S3 bucket (Cloudflare R2), one JSON object per finished run, sourced by the run-pruner CronJob. See inside.
+  # Patterns of secrets that must never reach the debug record of a run (sourced by agent-run.sh when it saves the record and by the
+  # upload step of record-run, which scrubs again): GitHub and API tokens, bearer values, private keys. stdin -> stdout.
+  debug-scrub.sh: |
+    debug_scrub_patterns() {
+      # A private key over several lines (plain-text logs): from its BEGIN line to the END line, collected before anything else (a key whose END
+      # never comes is cut from BEGIN to the end of the input by the last rule)
+      sed -E -e '/-----BEGIN [A-Z ]*PRIVATE KEY-----/{:k;/-----END [A-Z ]*PRIVATE KEY-----/!{$!{N;bk}};s/-----BEGIN [A-Z ]*PRIVATE KEY-----.*-----END [A-Z ]*PRIVATE KEY-----/[redacted private key]/}' \
+        -e 's/(gh[pousr]_|github_pat_|sk-|glpat-)[A-Za-z0-9_-]{16,}/[redacted]/g' \
+        -e 's/([Bb]earer )[A-Za-z0-9._~+\/=-]{16,}/\1[redacted]/g' \
+        -e 's/-----BEGIN [A-Z ]*PRIVATE KEY-----[^"]*/[redacted private key]/g'
+    }
   run-log.sh: |
     # Run log: one JSON object per finished PipelineRun, kept in an S3 bucket (Cloudflare R2) because run-pruner deletes
     # the runs (and their logs and volumes) an hour after they finish. Sourced by run-pruner. Destination: RUN_LOG_URL,
@@ -2952,10 +3589,14 @@ data:
     # run_log_put <entry file>: uploads one entry (S3 PutObject, AWS Signature V4). Prints the object key; 1 on failure.
     # RUN_LOG_DATE (yyyymmddThhmmssZ) only for tests.
     run_log_put() {
-      local file="$1" uid day key url host path amzdate date scope hash creq sts k sig code attempt
+      local file="$1" uid day
       uid="$(jq -r .uid "$file")"; day="$(jq -r '.finished[0:10]' "$file")"
       [ -n "$uid" ] && [ "$uid" != null ] && [ ${#day} -eq 10 ] || { echo "run log: entry without uid or finish time" >&2; return 1; }
-      key="runs/${day:0:4}/${day:5:2}/${day:8:2}/${uid}.json"
+      run_log_put_key "$file" "runs/${day:0:4}/${day:5:2}/${day:8:2}/${uid}.json" application/json
+    }
+    # run_log_put_key <file> <key> <content type>: PUT of one object into the bucket; prints the key
+    run_log_put_key() {
+      local file="$1" key="$2" ctype="$3" url host path amzdate date scope hash creq sts k sig code attempt
       url="${RUN_LOG_URL%/}/${key}"
       host="$(printf '%s' "$url" | sed -E 's|^https?://([^/]+).*|\1|')"
       path="/$(printf '%s' "$url" | sed -E 's|^https?://[^/]+/||')"
@@ -2972,7 +3613,7 @@ data:
         sig="$(_run_log_hmac "$k" "$sts")"
         [ -n "${RUN_LOG_DEBUG:-}" ] && { echo "$sig"; return 0; }
         code="$(curl -sS -o /tmp/run-log-resp.txt -w '%{http_code}' --max-time 30 -X PUT --data-binary "@${file}" \
-          -H "Content-Type: application/json" -H "x-amz-content-sha256: ${hash}" -H "x-amz-date: ${amzdate}" \
+          -H "Content-Type: ${ctype}" -H "x-amz-content-sha256: ${hash}" -H "x-amz-date: ${amzdate}" \
           -H "Authorization: AWS4-HMAC-SHA256 Credential=${RUN_LOG_ACCESS_KEY_ID}/${scope}, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=${sig}" \
           "$url" || true)"
         if [ "$code" = 200 ]; then printf '%s\n' "$key"; return 0; fi

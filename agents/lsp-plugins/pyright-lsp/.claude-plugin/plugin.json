@@ -1,0 +1,1 @@
+{"name":"pyright-lsp","version":"1.0.0","description":"Python language server (pyright) for Claude Code","lspServers":{"pyright":{"command":"pyright-langserver","args":["--stdio"],"extensionToLanguage":{".py":"python",".pyi":"python"}}}}

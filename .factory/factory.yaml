@@ -19,3 +19,6 @@ engines:
 
 triage:
   split_size: L
+
+skills:
+  packs: [python]                # R: the skills pack for Python (observe: the selection is only logged)
