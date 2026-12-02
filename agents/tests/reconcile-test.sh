@@ -284,6 +284,8 @@ curl() {
     "GET "*pipelineruns/*-g404) echo '{}' > "$out"; printf 404; return ;;
     "GET "*pipelineruns/*) a="${url##*/}"; jq --arg n "$a" '.items[] | select(.metadata.name == $n)' "$D/runs.json" > "$out" ;;
     "GET "*pipelineruns*) cp "$D/runs.json" "$out" ;;
+    "GET "*"/leases?labelSelector=ai-factory%2Fllm-slot%3D"*) jq -s '{items: [.[] | select(.metadata.labels["ai-factory/llm-slot"] != null)]}' "$D"/leases/*.json > "$out" ;;
+    "GET "*"/leases?labelSelector=ai-factory%2Fllm-queue%3D"*) jq -s '{items: [.[] | select(.metadata.labels["ai-factory/llm-queue"] != null)]}' "$D"/leases/*.json > "$out" ;;
     "GET "*"/leases?"*) jq -s '{items: .}' "$D"/leases/*.json > "$out" ;;
     "GET "*/leases/*) a="${url##*/}"; [ -f "$D/leases/$a.json" ] || { echo '{}' > "$out"; printf 404; return; }; cp "$D/leases/$a.json" "$out" ;;
     "POST "*/leases) a="$(jq -r .metadata.name "$body")"; echo '{}' > "$out"
@@ -399,9 +401,24 @@ reset_leases
 jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-opencode", labels: {"ai-factory/llm-block": "opencode"},
   annotations: {"ai-factory/until": $u}}, spec: {}}' > "$w/d/leases/llm-block-opencode.json"
 dispatch "$(date +%s)"
-[ "$(grep -c " started " "$w/d/out.log")" = 2 ] && grep -q "LLM: opencode used up, on claude: at most 3 active" "$w/d/out.log" \
+[ "$(grep -c " started " "$w/d/out.log")" = 2 ] && grep -q "LLM: opencode used up, on claude: at most 3 slots in use" "$w/d/out.log" \
   && ok "llm: with OpenCode used up at most LLM_SLOTS_CLAUDE runs are active" || bad "llm cap: $(grep -E 'started|LLM' "$w/d/out.log")"
 [ "$(jq -r '.metadata.annotations["ai-factory/task"] // empty' "$w/d/leases/"*.json | grep -cx 'o/r#\(9\|20\|23\|4\)')" -le 2 ] && ok "llm: only started runs take their task" || bad "tasks taken without a slot: $(ls "$w/d/leases")"
+# The cap counts Claude slots in use, not active runs: the active runs have been going a long while and hold no slot -> 3 start;
+# two live slot Leases -> 1 starts; a live queue ticket counts like a slot
+cp "$w/d/runs.json" "$w/d/runs.orig.json"
+jq --arg t "$(now_iso -3600)" '.items |= map(if (.spec.status // "") == "" and (.status.completionTime // null) == null then .status.startTime = $t else . end)' "$w/d/runs.orig.json" > "$w/d/runs.json"
+slot_lease() { jq -n --arg n "$1" --arg l "$2" --arg t "$(now_iso 0)" '{metadata: {name: $n, labels: {($l): "claude"}}, spec: {holderIdentity: "pod-x", renewTime: $t, leaseDurationSeconds: 90}}' > "$w/d/leases/$1.json"; }
+reset_leases
+jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-opencode", labels: {"ai-factory/llm-block": "opencode"}, annotations: {"ai-factory/until": $u}}, spec: {}}' > "$w/d/leases/llm-block-opencode.json"
+dispatch "$(date +%s)"
+[ "$(grep -c " started " "$w/d/out.log")" = 3 ] && ok "llm: active runs that hold no Claude slot do not use the cap (3 start)" || bad "llm slots idle: $(grep -E 'started|LLM' "$w/d/out.log")"
+reset_leases
+jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-opencode", labels: {"ai-factory/llm-block": "opencode"}, annotations: {"ai-factory/until": $u}}, spec: {}}' > "$w/d/leases/llm-block-opencode.json"
+slot_lease llm-slot-claude-0 ai-factory/llm-slot; slot_lease llm-q-claude-pod-y ai-factory/llm-queue
+dispatch "$(date +%s)"
+[ "$(grep -c " started " "$w/d/out.log")" = 1 ] && ok "llm: a held slot and a queue ticket use the cap (1 starts)" || bad "llm slots busy: $(grep -E "leases\?" "$w/d/calls.log"; ls "$w/d/leases"; cat "$w/d/leases/llm-slot-claude-0.json")"
+cp "$w/d/runs.orig.json" "$w/d/runs.json"
 printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=none\n' > "$w/d/routing.env"; reset_leases
 cp "$w/d/leases.orig/"* "$w/d/leases/" 2>/dev/null
 jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-opencode", labels: {"ai-factory/llm-block": "opencode"},
@@ -1237,7 +1254,7 @@ llm_used_up() { jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-op
   annotations: {"ai-factory/until": $u}}, spec: {}}' > "$w/d/leases/llm-block-opencode.json"; }
 printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=claude\nLLM_SLOTS_CLAUDE=10\n' > "$w/d/routing.env"
 rm -f "$w/d/patch-"*; llm_used_up; review_dispatch enforce 0 20
-started pr-review-agent-run-d1 && grep -q "LLM: opencode used up, on claude: at most 10 active" "$w/d/out.log" \
+started pr-review-agent-run-d1 && grep -q "LLM: opencode used up, on claude: at most 10 slots in use" "$w/d/out.log" \
   && ok "review: with OpenCode used up an automatic review starts on the Claude fallback" || bad "review on fallback: $(grep -v llm-block.sh "$w/d/out.log" | tail -30)"
 printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=none\n' > "$w/d/routing.env"
 rm -f "$w/d/patch-"*; llm_used_up; review_dispatch enforce 0 20
