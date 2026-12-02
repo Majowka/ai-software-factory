@@ -277,7 +277,7 @@ data:
   # Notes for the status comment on the issue / PR (Deployment run-status): source it, then
   # run_note <key> <value> [<key> <value> ...]. Sets the annotations ai-factory/<key> on the Lease run-note-<pod> of the
   # step's pod (service account `pipeline`, Role llm-slots). Keys: activity (what the step does now), engine-<task>,
-  # calls-<task>, verify (result of verify-build), pr-url. Fail-open and quiet: a note never stops or slows a run.
+  # calls-<task>, tools-<task> (how the task found the code: lsp calls, bash file reads), verify (result of verify-build), pr-url. Fail-open and quiet: a note never stops or slows a run.
   run-note.sh: |
     run_note() {
       local sa="${RUN_NOTE_SA_DIR:-/var/run/secrets/kubernetes.io/serviceaccount}" pod="${HOSTNAME:-}" url patch code out
@@ -802,6 +802,10 @@ data:
     # One line per agent task for the run log (task record-run hands it to run-pruner, which keeps it in the R2 bucket):
     # task, engine chosen by routing/labels, engines that actually ran (a fallback adds one), why it fell back, exit code,
     # wall time in seconds (queue for an LLM slot included).
+    tools_json="$(tool_summary)"
+    # Status comment: how the task found the code (tool calls, lsp calls, bash calls that print file parts); fail-open
+    tools_note="$(jq -r 'if . == null or .n == null then "" else "\(.n) tool calls · lsp \(.by.lsp // 0) · bash file reads \(.bash_reads // 0)" end' <<<"${tools_json:-null}" 2>/dev/null || true)"
+    [ -z "$tools_note" ] || run_note "tools-${t_note}" "$tools_note"
     if [ -d /workspace/out ] && command -v jq >/dev/null 2>&1; then
       # tok: tokens of the task's engine calls (i input, o output, r reasoning, cr cache read, cw cache write, t total), usd: cost the engine reports
       tok="$(jq -cs 'if length == 0 then null else {i: (map(.i) | add), o: (map(.o) | add), r: (map(.r) | add), cr: (map(.cr) | add), cw: (map(.cw) | add), usd: (map(.usd) | add)}
@@ -809,7 +813,7 @@ data:
       jq -cn --arg task "$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')" --arg engine "$engine" --arg bug "$bug" \
         --arg fb "$fallback" --argjson rc "${rc:-0}" --argjson s "$(( $(date +%s) - t0 ))" --arg tr "$transient" --argjson ra "${retry_after:-0}" \
         --argjson tok "${tok:-null}" \
-        --argjson tools "$(tool_summary)" \
+        --argjson tools "$tools_json" \
         --args '{task: $task, engine: $engine, ran: $ARGS.positional, rc: $rc, s: $s}
           + (if $fb != "" then {fallback: $fb} else {} end) + (if $bug != "" then {bug: true} else {} end)
           + (if $tok != null and $tok.t > 0 then {tok: ($tok | del(.usd)), usd: ($tok.usd * 10000 | round / 10000)} else {} end)
@@ -1216,6 +1220,9 @@ data:
       echo "Skills selection (observe, not installed yet): ${sel:-unavailable}"
     fi
   # OpenCode permissions for every agent task: no commit, no push, no gh, no web. The model comes from routing.env.
+  # Printing parts of source files in bash (sed -n, nl, cat/head/tail of a .go/.py/.ts/.tsx/.js file) is refused (the last matching rule wins):
+  # the agent reads with the read tool (offset, limit) or asks the lsp tool, instead of piping the repository through the shell (test #5:
+  # 99 such calls, 10.7 M tokens). The skill navigate-code explains the alternatives.
   opencode.json: |
     {
       "$schema": "https://opencode.ai/config.json",
@@ -1232,7 +1239,24 @@ data:
           "*": "allow",
           "git commit*": "deny",
           "git push*": "deny",
-          "gh *": "deny"
+          "gh *": "deny",
+          "sed -n*": "deny",
+          "nl *": "deny",
+          "cat *.go": "deny",
+          "head *.go": "deny",
+          "tail *.go": "deny",
+          "cat *.py": "deny",
+          "head *.py": "deny",
+          "tail *.py": "deny",
+          "cat *.ts": "deny",
+          "head *.ts": "deny",
+          "tail *.ts": "deny",
+          "cat *.tsx": "deny",
+          "head *.tsx": "deny",
+          "tail *.tsx": "deny",
+          "cat *.js": "deny",
+          "head *.js": "deny",
+          "tail *.js": "deny"
         }
       },
       "tools": {
@@ -1264,7 +1288,24 @@ data:
           "*": "allow",
           "git commit*": "deny",
           "git push*": "deny",
-          "gh *": "deny"
+          "gh *": "deny",
+          "sed -n*": "deny",
+          "nl *": "deny",
+          "cat *.go": "deny",
+          "head *.go": "deny",
+          "tail *.go": "deny",
+          "cat *.py": "deny",
+          "head *.py": "deny",
+          "tail *.py": "deny",
+          "cat *.ts": "deny",
+          "head *.ts": "deny",
+          "tail *.ts": "deny",
+          "cat *.tsx": "deny",
+          "head *.tsx": "deny",
+          "tail *.tsx": "deny",
+          "cat *.js": "deny",
+          "head *.js": "deny",
+          "tail *.js": "deny"
         }
       },
       "tools": {
@@ -1288,6 +1329,23 @@ data:
           "Bash(git commit:*)",
           "Bash(git push:*)",
           "Bash(gh:*)",
+          "Bash(sed -n:*)",
+          "Bash(nl:*)",
+          "Bash(cat *.go)",
+          "Bash(head *.go)",
+          "Bash(tail *.go)",
+          "Bash(cat *.py)",
+          "Bash(head *.py)",
+          "Bash(tail *.py)",
+          "Bash(cat *.ts)",
+          "Bash(head *.ts)",
+          "Bash(tail *.ts)",
+          "Bash(cat *.tsx)",
+          "Bash(head *.tsx)",
+          "Bash(tail *.tsx)",
+          "Bash(cat *.js)",
+          "Bash(head *.js)",
+          "Bash(tail *.js)",
           "WebFetch",
           "WebSearch"
         ]
