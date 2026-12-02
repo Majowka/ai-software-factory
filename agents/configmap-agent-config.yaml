@@ -500,15 +500,44 @@ data:
     }
     debug_trim() { jq -c 'walk(if type == "string" and length > 6000 then .[0:6000] + "…[cut, " + (length | tostring) + " characters]" else . end)' 2>/dev/null; }
     debug_name() { printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-' | tr -cd 'a-z0-9-' | cut -c1-30; }
+    debug_room() { # <file>: bytes left under the 25 MB cap of the whole file (all sessions and calls of the task)
+      local sz; sz="$(stat -c %s "$1" 2>/dev/null || echo 0)"; echo $(( sz < 26214400 ? 26214400 - sz : 0 ))
+    }
     debug_save_opencode() { # <ms>
       debug_on || return 0
-      local db="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db" n
+      local db="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db" n tmp sid sids nsess=0 nok=0 start_bytes
       [ -f "$db" ] || return 0
       n="$(debug_name)"; mkdir -p "$debug_dir" 2>/dev/null || return 0
-      opencode db "select 'message' as k, time_created as t, id, session_id as s, data from message where time_created >= ${1}
-        union all select 'part', time_created, id, session_id, data from part where time_created >= ${1} order by t" --format json 2>/dev/null \
-        | jq -c '.[]? | .data |= (if type == "string" then (fromjson? // .) else . end)' 2>/dev/null | debug_trim | head -c 26214400 \
-        | debug_scrub >> "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || true
+      # The sessions of this call (the agent, and its sub-agents) in full, with `opencode export`: info and every message with its parts (text,
+      # reasoning, tool name, input and output). It is written to a FILE and read from there: `opencode export` stops writing after 196608
+      # bytes when stdout is a pipe (the process exits before the pipe is flushed), which leaves a cut JSON that jq refuses.
+      tmp="$(mktemp -d)" || return 0
+      start_bytes="$(stat -c %s "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || echo 0)"
+      sids="$(timeout 60 opencode db "select distinct session_id from message where time_created >= ${1}" --format json 2>/dev/null \
+        | jq -r '.[]?.session_id | select(type == "string" and test("^ses[A-Za-z0-9_-]+$"))' 2>/dev/null)"
+      for sid in $sids; do
+        nsess=$((nsess + 1))
+        if timeout 120 opencode export "$sid" > "$tmp/export.json" 2>/dev/null && jq -e '.messages | type == "array"' "$tmp/export.json" >/dev/null 2>&1; then
+          nok=$((nok + 1))
+          jq -c --arg s "$sid" '{k: "session", s: $s, info: .info}, (.messages[]? | {k: "message", s: $s, info: .info, parts: .parts})' "$tmp/export.json" 2>/dev/null \
+            | debug_trim | { head -c "$(debug_room "$debug_dir/${n}-opencode.jsonl")"; echo; } | debug_scrub >> "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || true
+        fi
+      done
+      # No session exported (older/newer OpenCode, a broken export): the rows of the database, the part table in full (data = the part itself), written to a file too
+      if [ "$nok" -eq 0 ]; then
+        timeout 120 opencode db "select 'message' as k, time_created as t, id, session_id as s, data from message where time_created >= ${1}
+          union all select 'part', time_created, id, session_id, data from part where time_created >= ${1} order by t" --format json > "$tmp/rows.json" 2>/dev/null || true
+        jq -c '.[]? | .data |= (if type == "string" then (fromjson? // .) else . end)' "$tmp/rows.json" 2>/dev/null | debug_trim | { head -c "$(debug_room "$debug_dir/${n}-opencode.jsonl")"; echo; } \
+          | debug_scrub >> "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || true
+      fi
+      # What was saved, so a record without content explains itself: sessions found / exported, lines and bytes, parts by type
+      if [ "$(stat -c %s "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || echo 0)" -gt "$start_bytes" ]; then
+        tail -c "+$((start_bytes + 1))" "$debug_dir/${n}-opencode.jsonl" | jq -cR 'fromjson? | select(type == "object")' 2>/dev/null \
+          | jq -cs --argjson found "$nsess" --argjson exported "$nok" '{k: "debug-summary", sessions_found: $found, sessions_exported: $exported, lines: length,
+              parts_by_type: ([.[] | .parts[]? | .type // "?"] | group_by(.) | map({(.[0]): length}) | add)}' 2>/dev/null \
+          | debug_scrub >> "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || true
+      fi
+      rm -rf "$tmp"
       # OpenCode's own log of the call: provider errors, which language servers started
       find "${XDG_DATA_HOME:-$HOME/.local/share}/opencode/log" -name '*.log' -newermt "@$(( ${1} / 1000 ))" 2>/dev/null | sort | tail -n 3 \
         | while IFS= read -r f; do tail -c 1000000 "$f"; done | debug_scrub >> "$debug_dir/${n}-opencode.log" 2>/dev/null || true
@@ -1866,6 +1895,12 @@ data:
     backend_venv="${venv_root}/mesh-manager"
     guards_venv="${venv_root}/mesh-manager-guards"
     bridge_venv="${venv_root}/mesh-manager-bridge"
+    # Some bridge tests run a script through a fake venv whose bin/python is a symlink to sys.executable. A symlink
+    # outside the venv has no pyvenv.cfg next to it, so it starts the bare uv-managed Python 3.11 (no site-packages: no
+    # PyYAML), whereas in CI setup-python installs the requirements into the interpreter itself. PYTHONPATH gives such
+    # child interpreters the venv's packages, as in CI.
+    bridge_pyver=3.11   # the one version of the bridge venv (env_bridge and the path below)
+    bridge_pythonpath="${bridge_venv}/lib/python${bridge_pyver}/site-packages"
     # venv_state <venv>: installed packages and every .pth / sitecustomize file. Recorded after an install; a venv that no
     # longer matches (the agent installed or planted something) is recreated, so a gate never runs on what the agent added
     venv_state() {
@@ -1875,7 +1910,15 @@ data:
       if [ -d "$1" ] && { [ ! -f "$1.state" ] || [ "$(venv_state "$1")" != "$(cat "$1.state")" ]; }; then
         echo "venv $1 differs from its install: recreated"; rm -rf "$1" "$1.state"
       fi
-      uv venv -q --allow-existing -p "$2" "$1"
+      # A venv's bin/python is a symlink to the uv-managed interpreter, and a test's fake venv symlinks to it again: a write
+      # to either (the agent "repairing" it) overwrites the real binary. A broken interpreter is reinstalled, then the real
+      # binary is made read-only, so a write through any symlink fails instead of clobbering it (no-op where it is root's).
+      if { [ -e "$1/bin/python" ] || [ -L "$1/bin/python" ]; } && ! "$1/bin/python" -c 'import sys' >/dev/null 2>&1; then
+        echo "venv $1: interpreter broken, recreated"; rm -rf "$1" "$1.state"
+        uv python install -q --reinstall "$2" >/dev/null 2>&1 || echo "warning: reinstall of python $2 failed" >&2
+      fi
+      uv venv -q --allow-existing -p "$2" "$1" || return 1
+      chmod a-w "$(readlink -f "$1/bin/python")" 2>/dev/null || echo "note: interpreter of $1 stays writable (not ours to chmod)" >&2
     }
     venv_done() { venv_state "$1" > "$1.state"; }
     backend_env() {
@@ -1889,7 +1932,7 @@ data:
     }
     env_bridge() {
       # Python 3.11 is not in the image: uv downloads it, and the image's install dir (/opt/uv/python) is root's
-      UV_PYTHON_INSTALL_DIR="${HOME}/.cache/uv-python" venv_fresh "$bridge_venv" 3.11 || return 1
+      UV_PYTHON_INSTALL_DIR="${HOME}/.cache/uv-python" venv_fresh "$bridge_venv" "$bridge_pyver" || return 1
       VIRTUAL_ENV="$bridge_venv" uv pip install -q -r "${ROOT}/bridge/requirements-dev.txt" flake8 bandit && venv_done "$bridge_venv"
     }
     env_go() { ( cd "${ROOT}/bridge-go" && go mod download ); }
@@ -1931,7 +1974,7 @@ data:
     - backend (Python 3.13): cd backend && env -u CI -u GITHUB_ACTIONS -u POSTGRES_AVAILABLE -u DATABASE_URL -u DATABASE_URL_SYNC \\
         TESTING=1 SKIP_ENV_VALIDATION=1 BCRYPT_ROUNDS=4 PYTEST_XDIST_AUTO_NUM_WORKERS=2 ${backend_venv}/bin/python -m pytest -p no:cacheprovider --timeout=120 <test file or dir>
       (SQLite, no Postgres or MQTT; tests/unit/bridge/ must run on its own, never together with other test directories)
-    - bridge (Python 3.11): ${bridge_venv}/bin/python -m pytest bridge/tests/unit/<file>   (flake8 and bandit are in that venv)
+    - bridge (Python 3.11): PYTHONPATH=${bridge_pythonpath}\${PYTHONPATH:+:\$PYTHONPATH} ${bridge_venv}/bin/python -m pytest bridge/tests/unit/<file>   (flake8 and bandit are in that venv)
     - root guard tests: ${guards_venv}/bin/python -m pytest tests/unit/<file> scripts/ci
     - Go: cd bridge-go && go test ./<package>/...   (modules are downloaded; no -race, no integration tag)
     Not available to you: the verify-postgres database (alembic), the real-integration shards. Do not install packages.
@@ -2103,7 +2146,7 @@ data:
       echo "--- bandit -ll (production code; a '# nosec' must sit on the line Bandit reports) ---"
       "$v/bin/bandit" -q -r bridge -x bridge/tests -ll -f txt 2>/dev/null || rc=1
       echo "--- bridge/tests/unit ---"
-      (cd bridge && "$v/bin/python" -m pytest tests/unit/ -q -p no:cacheprovider --no-cov --maxfail=10) || rc=1
+      (cd bridge && PYTHONPATH="${bridge_pythonpath}${PYTHONPATH:+:$PYTHONPATH}" "$v/bin/python" -m pytest tests/unit/ -q -p no:cacheprovider --no-cov --maxfail=10) || rc=1
       return "$rc"
     }
 
@@ -2256,6 +2299,8 @@ data:
   # (a difference = no approval). A repository without an entry needs at least one successful check (neutral/skipped/statuses are
   # no evidence of CI). GH_APP_TOKEN_STRICT_REPOS: for these repositories gh-app-token.sh mints a token narrowed to the repository
   # of the run (REPO_FULL_NAME) and fails instead of falling back to the full token.
+  # REVIEW_DEFAULT_ALLOW_REPOS: repositories (subset of REVIEW_ADVICE_REPOS) with no allowlist: every change without a protected path
+  # is class A; only exclusions (.github/factory-exclude of the base branch, globs) make it class C. Empty = allowlist mode.
   # REVIEW_AUTO_REPOS: repositories where pr-review-agent reviews every pull request of a person by itself (trigger pr-auto-review:
   # opened, ready_for_review, synchronize; the webhook relay forwards them only for its own REVIEW_AUTO_REPOS). Empty by default:
   # nothing starts. The run is in mode observe: it only logs its verdict and writes nothing to the pull request.
@@ -2267,6 +2312,7 @@ data:
     REVIEW_APPROVE_REPOS="Majowka/infrastructure Majowka/mesh-manager"
     REVIEW_ADVICE_REPOS="Majowka/infrastructure Majowka/gitops Majowka/ai-software-factory Majowka/mesh-manager"
     REVIEW_AUTOMERGE_REPOS="Majowka/gitops Majowka/ai-software-factory"
+    REVIEW_DEFAULT_ALLOW_REPOS="Majowka/infrastructure"
     AUTO_MERGE_REPOS="Majowka/gitops Majowka/ai-software-factory"
     REVIEW_REQUIRED_CHECKS="Majowka/gitops:kustomize Majowka/ai-software-factory:tests Majowka/mesh-manager:CI%20/%20Detect%20Contract Majowka/mesh-manager:CI%20/%20Frontend Majowka/mesh-manager:CI%20/%20Backend Majowka/mesh-manager:CI%20/%20Smoke Majowka/mesh-manager:CI%20/%20Artifacts Majowka/mesh-manager:CI%20/%20Release Majowka/mesh-manager:📊%20Quality%20Gates"
     GH_APP_TOKEN_STRICT_REPOS="Majowka/gitops Majowka/ai-software-factory Majowka/mesh-manager"
@@ -2332,12 +2378,12 @@ data:
     set -euo pipefail
     w="${REVIEW_WORKDIR:-/workspace}"
     cfg="${REVIEW_CONFIG:-/config/review.env}"
-    REVIEW_AUTO_PUBLISH=0; REVIEW_APPROVE_REPOS=""; REVIEW_ADVICE_REPOS=""; REVIEW_AUTOMERGE_REPOS=""; AUTO_MERGE_REPOS=""; REVIEW_REQUIRED_CHECKS=""; AUTO_REVIEW_BLOCKING="blocker"; AUTO_REVIEW_FIX_ROUNDS=1
+    REVIEW_AUTO_PUBLISH=0; REVIEW_APPROVE_REPOS=""; REVIEW_ADVICE_REPOS=""; REVIEW_AUTOMERGE_REPOS=""; AUTO_MERGE_REPOS=""; REVIEW_REQUIRED_CHECKS=""; REVIEW_DEFAULT_ALLOW_REPOS=""; AUTO_REVIEW_BLOCKING="blocker"; AUTO_REVIEW_FIX_ROUNDS=1
     APPROVE_GATE="${APPROVE_GATE:-/opt/factory/approve_gate.py}"
     # shellcheck disable=SC1090
     [ -f "$cfg" ] && . "$cfg"
     # approve_gate.py reads it from the environment (a plain shell variable of review.env does not reach it)
-    export REVIEW_REQUIRED_CHECKS
+    export REVIEW_REQUIRED_CHECKS REVIEW_DEFAULT_ALLOW_REPOS
     # .factory/factory.yaml (review section, factory-overlay.sh): only stricter in mode enforce, logged in observe
     FACTORY_REVIEW_HOLD=""
     if [ -f "${AGENT_CONFIG_DIR:-/config}/factory-overlay.sh" ]; then
