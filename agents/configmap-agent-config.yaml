@@ -316,6 +316,41 @@ data:
     set -uo pipefail
     task="$(printf '%s' "$1" | tr '[:lower:]-' '[:upper:]_')"; limit="$2"; log="$3"; prompt="$4"
     t0="$(date +%s)"; ran=(); fallback=""
+    # Project configuration of the checkout (settings and hooks of Claude Code, MCP servers, OpenCode project config and
+    # plugins) is never loaded by an engine: the checkout may be a pull request branch written by anyone with write access,
+    # and the engines run with the factory's secrets. On by default for every task; only AGENT_ISOLATED=0 turns it off
+    # (an empty or any other value keeps it on). $iso is "1" or empty, used as ${iso:+...}.
+    case "${AGENT_ISOLATED-1}" in 0) iso="" ;; *) iso=1 ;; esac
+    # $rev: the review of a pull request sets AGENT_ISOLATED=1 itself; it also runs without language servers (their tsserver
+    # comes from the checkout's node_modules). The default-on isolation of the other tasks keeps the lsp tool.
+    case "${AGENT_ISOLATED:-}" in ""|0) rev="" ;; *) rev=1 ;; esac
+    # An isolated engine does not load CLAUDE.md natively, and the one in a pull request branch is not trusted. The agent gets
+    # CLAUDE.md and AGENTS.md of the repository root as of the default branch (origin/HEAD of the clone, i.e. reviewed and
+    # merged text), in front of the task prompt. No repository in the working directory (the review runs outside the
+    # checkout and strips these files on purpose): nothing is added.
+    if [ -n "$iso" ] && git rev-parse --git-dir >/dev/null 2>&1; then
+      # origin/HEAD of a full clone; a shallow single-branch clone of the base branch (triage, requirements) has none, and its
+      # checked-out branch is the default branch there, so its origin/<branch> is used. Neither: said in the log, nothing injected.
+      ref="$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)" || ref=""
+      if [ -z "$ref" ]; then
+        br="$(git symbolic-ref -q --short HEAD 2>/dev/null)" || br=""
+        [ -n "$br" ] && git rev-parse -q --verify "refs/remotes/origin/${br}" >/dev/null 2>&1 && ref="origin/${br}"
+      fi
+      if [ -z "$ref" ]; then
+        mkdir -p "$(dirname "$log")"
+        echo "No default branch ref in the checkout: CLAUDE.md and AGENTS.md are not added to the prompt" | tee -a "$log"
+      fi
+      instr=""
+      # At most 20000 bytes of each file: an argument over the kernel limit (128 KiB) would stop the engine from starting
+      for f in CLAUDE.md AGENTS.md; do
+        [ -n "$ref" ] || break
+        c="$(git show "${ref}:${f}" 2>/dev/null | head -c 20000)"
+        [ -n "$c" ] && instr="$(printf '%s\n### %s\n\n%s\n' "$instr" "$f" "$c")"
+      done
+      if [ -n "$instr" ]; then
+        prompt="$(printf 'Instructions of the repository (CLAUDE.md and AGENTS.md of the default branch %s, not of the branch you work on). They describe the project; the task below and its pipeline rules win where they differ.\n%s\n\n---\n\n%s' "$ref" "$instr" "$prompt")"
+      fi
+    fi
     set -a; source /config/routing.env; set +a
     bug=""
     if [ -f /config/regression-test.sh ]; then source /config/regression-test.sh; is_bug && bug=1; fi
@@ -440,7 +475,7 @@ data:
     usage_opencode() {
       local db="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db" row
       [ -f "$db" ] || return 0
-      row="$(opencode db "select coalesce(sum(json_extract(data,'\$.tokens.input')),0) as i, coalesce(sum(json_extract(data,'\$.tokens.output')),0) as o,
+      row="$(cd / && env OPENCODE_CONFIG=/config/opencode.json ${iso:+OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true} opencode db "select coalesce(sum(json_extract(data,'\$.tokens.input')),0) as i, coalesce(sum(json_extract(data,'\$.tokens.output')),0) as o,
         coalesce(sum(json_extract(data,'\$.tokens.reasoning')),0) as r, coalesce(sum(json_extract(data,'\$.tokens.cache.read')),0) as cr,
         coalesce(sum(json_extract(data,'\$.tokens.cache.write')),0) as cw, coalesce(sum(json_extract(data,'\$.cost')),0) as usd
         from message where json_extract(data,'\$.role') = 'assistant' and time_created >= ${1}" --format json 2>/dev/null \
@@ -664,7 +699,7 @@ data:
         out="$(mktemp)"
         engine_cleanup
         stall_guard_start
-        env OPENCODE_CONFIG=/config/opencode${AGENT_ISOLATED:+-isolated}.json ${AGENT_ISOLATED:+OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_EXPERIMENTAL_LSP_TOOL=} \
+        env OPENCODE_CONFIG=/config/opencode${rev:+-isolated}.json ${iso:+OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true} ${rev:+OPENCODE_EXPERIMENTAL_LSP_TOOL=} \
           "${engine_session[@]}" timeout "$left" opencode run ${model:+-m "$model"} ${variant:+--variant "$variant"} \
           "$prompt" 2>&1 | tee -a "$log" "$out"
         rc=${PIPESTATUS[0]}
@@ -732,7 +767,7 @@ data:
       # Language-server plugins of the image (manifests for gopls, pyright, typescript-language-server): the LSP tool of Claude Code
       lsp_plugins="${FACTORY_LSP_PLUGINS:-/opt/factory/lsp-plugins}"; [ -d "$lsp_plugins" ] || lsp_plugins=""
       # Not in the review of a pull request: typescript-language-server runs the tsserver of the repository's node_modules
-      [ -z "${AGENT_ISOLATED:-}" ] || lsp_plugins=""
+      [ -z "$rev" ] || lsp_plugins=""
       model="${fc_model_claude:-$(pick CLAUDE_MODEL sonnet)}"
       # The subscription is shared with people (Claude Max): above CLAUDE_MAX_5H_PCT of the 5-hour window or
       # CLAUDE_MAX_7D_PCT of the week (claude_usage, Lease llm-block-claude) no task calls Claude before the reset
@@ -752,12 +787,12 @@ data:
       stall_guard_start
       # JSON result (answer, usage, cost); the answer goes to the log and $out as the text format did. No result
       # (timeout, crash): whatever the engine printed.
-      # AGENT_ISOLATED=1 (review of a pull request): settings of the user level only (not those of the project directory)
+      # Isolated (the default, see $iso): settings of the user level only (not those of the project directory)
       # and only the MCP servers of --mcp-config (none)
       "${engine_session[@]}" \
         timeout "$(run_seconds)" claude -p "$prompt" --model "$model" --settings /config/claude-settings.json \
         ${lsp_plugins:+--plugin-dir "$lsp_plugins"} \
-        ${AGENT_ISOLATED:+--setting-sources user --strict-mcp-config} --output-format json > "$raw" 2> "$err"
+        ${iso:+--setting-sources user --strict-mcp-config} --output-format json > "$raw" 2> "$err"
       rc=$?
       stall_guard_stop
       engine_cleanup
@@ -1249,6 +1284,9 @@ data:
       echo "Skills selection (observe, not installed yet): ${sel:-unavailable}"
     fi
   # OpenCode permissions for every agent task: no commit, no push, no gh, no web. The model comes from routing.env.
+  # skills.paths: an isolated run (OPENCODE_DISABLE_EXTERNAL_SKILLS=true) does not scan .claude/skills and .agents/skills, of
+  # the checkout (OPENCODE_DISABLE_PROJECT_CONFIG does not stop that scan: checked with opencode 1.19) and of the home; the
+  # factory's own skills at the user level are listed here instead.
   # Printing parts of source files in bash (sed -n, nl, cat/head/tail of a .go/.py/.ts/.tsx/.js file) is refused (the last matching rule wins):
   # the agent reads with the read tool (offset, limit) or asks the lsp tool, instead of piping the repository through the shell (test #5:
   # 99 such calls, 10.7 M tokens). The skill navigate-code explains the alternatives.
@@ -1256,6 +1294,9 @@ data:
     {
       "$schema": "https://opencode.ai/config.json",
       "model": "opencode-go/deepseek-v4.1-flash",
+      "skills": {
+        "paths": ["~/.claude/skills", "~/.config/opencode/skills"]
+      },
       "lsp": true,
       "permission": {
         "edit": "allow",
@@ -1305,6 +1346,9 @@ data:
     {
       "$schema": "https://opencode.ai/config.json",
       "model": "opencode-go/deepseek-v4.1-flash",
+      "skills": {
+        "paths": ["~/.claude/skills", "~/.config/opencode/skills"]
+      },
       "lsp": false,
       "permission": {
         "edit": "allow",
