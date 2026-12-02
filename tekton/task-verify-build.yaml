@@ -154,7 +154,7 @@ spec:
         scope_guard() {
           local before="$1" f d ok a ad
           local -a allow=()
-          while IFS= read -r f; do [ -n "$f" ] && allow+=("$f"); done < <(git diff --name-only HEAD "$before")
+          while IFS= read -r f; do [ -n "$f" ] && allow+=("$f"); done < <(git -c core.quotepath=off diff --no-renames --name-only HEAD "$before")
           if [ -s "$OUT/plan.json" ]; then
             while IFS= read -r f; do [ -n "$f" ] && allow+=("$f"); done < <(jq -r '(.files // [])[] | strings' "$OUT/plan.json" 2>/dev/null || true)
           fi
@@ -162,6 +162,8 @@ spec:
           while IFS= read -r f; do
             [ -n "$f" ] || continue
             ok=""; d="$(dirname "$f")"
+            # the agent's own files and dependency manifests / lockfiles belong to any change
+            case "${f##*/}" in .agent-*|go.mod|go.sum|package.json|package-lock.json|yarn.lock|pnpm-lock.yaml|Cargo.lock|poetry.lock|uv.lock) ok=1;; esac
             for a in "${allow[@]}"; do
               ad="$(dirname "$a")"
               if [ "$f" = "$a" ] || [ "$d" = "$ad" ] || { [ "$ad" != "." ] && case "$d/" in "$ad/"*) true;; *) false;; esac; }; then ok=1; break; fi
@@ -170,7 +172,7 @@ spec:
               if git cat-file -e "$before:$f" 2>/dev/null; then git checkout "$before" -- "$f"; else git rm -qf --cached -- "$f" 2>/dev/null || true; rm -f -- "$f"; fi
               echo "$f"
             fi
-          done < <(git diff --name-only "$before")
+          done < <(git -c core.quotepath=off diff --no-renames --name-only "$before")
         }
         trap on_exit EXIT
         # The agent names its regression test here; never committed
@@ -503,10 +505,11 @@ spec:
         $(task_context)"
                 bash /config/agent-run.sh fix 20m /workspace/agent.log "$PROMPT" || echo "Continuing"
                 rm -f .agent-summary.md .agent-pr.txt .agent-review-reply.md
+                take_regression_file
                 reverted="$(scope_guard "$last_review_tree")"
                 if [ -n "$reverted" ]; then
                   echo "Self-review fix touched files outside the scope of the change; reverted: $(echo "$reverted" | tr '\n' ' ')"
-                  scope_note=":information_source: The self-review fix also changed files outside the scope of the change; those edits were reverted, so a remark that needs them is still open: $(echo "$reverted" | sed 's/.*/`&`/' | paste -sd, -)"
+                  scope_note="${scope_note:+$scope_note$'\n'}:information_source: The self-review fix also changed files outside the scope of the change; those edits were reverted, so a remark that needs them is still open: $(echo "$reverted" | sed 's/.*/`&`/' | paste -sd, -)"
                 fi
                 take_regression_file
                 continue
