@@ -502,13 +502,38 @@ data:
     debug_name() { printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-' | tr -cd 'a-z0-9-' | cut -c1-30; }
     debug_save_opencode() { # <ms>
       debug_on || return 0
-      local db="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db" n
+      local db="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db" n tmp sid sids nsess=0 nok=0
       [ -f "$db" ] || return 0
       n="$(debug_name)"; mkdir -p "$debug_dir" 2>/dev/null || return 0
-      opencode db "select 'message' as k, time_created as t, id, session_id as s, data from message where time_created >= ${1}
-        union all select 'part', time_created, id, session_id, data from part where time_created >= ${1} order by t" --format json 2>/dev/null \
-        | jq -c '.[]? | .data |= (if type == "string" then (fromjson? // .) else . end)' 2>/dev/null | debug_trim | head -c 26214400 \
-        | debug_scrub >> "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || true
+      # The sessions of this call (the agent, and its sub-agents) in full, with `opencode export`: info and every message with its parts (text,
+      # reasoning, tool name, input and output). It is written to a FILE and read from there: `opencode export` stops writing after 196608
+      # bytes when stdout is a pipe (the process exits before the pipe is flushed), which leaves a cut JSON that jq refuses.
+      tmp="$(mktemp -d)" || return 0
+      sids="$(timeout 60 opencode db "select distinct session_id from message where time_created >= ${1}" --format json 2>/dev/null \
+        | jq -r '.[]?.session_id | select(type == "string" and test("^ses[A-Za-z0-9_-]+$"))' 2>/dev/null)"
+      for sid in $sids; do
+        nsess=$((nsess + 1))
+        if timeout 120 opencode export "$sid" > "$tmp/export.json" 2>/dev/null && jq -e '.messages | type == "array"' "$tmp/export.json" >/dev/null 2>&1; then
+          nok=$((nok + 1))
+          jq -c --arg s "$sid" '{k: "session", s: $s, info: .info}, (.messages[]? | {k: "message", s: $s, info: .info, parts: .parts})' "$tmp/export.json" 2>/dev/null \
+            | debug_trim | head -c 26214400 | debug_scrub >> "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || true
+        fi
+      done
+      # No session exported (older/newer OpenCode, a broken export): the rows of the database, the part table in full (data = the part itself), written to a file too
+      if [ "$nok" -eq 0 ]; then
+        timeout 120 opencode db "select 'message' as k, time_created as t, id, session_id as s, data from message where time_created >= ${1}
+          union all select 'part', time_created, id, session_id, data from part where time_created >= ${1} order by t" --format json > "$tmp/rows.json" 2>/dev/null || true
+        jq -c '.[]? | .data |= (if type == "string" then (fromjson? // .) else . end)' "$tmp/rows.json" 2>/dev/null | debug_trim | head -c 26214400 \
+          | debug_scrub >> "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || true
+      fi
+      # What was saved, so a record without content explains itself: sessions found / exported, lines and bytes, parts by type
+      if [ -s "$debug_dir/${n}-opencode.jsonl" ]; then
+        jq -cR 'fromjson? | select(type == "object")' "$debug_dir/${n}-opencode.jsonl" 2>/dev/null \
+          | jq -cs --argjson found "$nsess" --argjson exported "$nok" '{k: "debug-summary", sessions_found: $found, sessions_exported: $exported, lines: length,
+              parts_by_type: ([.[] | .parts[]? | .type // "?"] | group_by(.) | map({(.[0]): length}) | add)}' 2>/dev/null \
+          | debug_scrub >> "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || true
+      fi
+      rm -rf "$tmp"
       # OpenCode's own log of the call: provider errors, which language servers started
       find "${XDG_DATA_HOME:-$HOME/.local/share}/opencode/log" -name '*.log' -newermt "@$(( ${1} / 1000 ))" 2>/dev/null | sort | tail -n 3 \
         | while IFS= read -r f; do tail -c 1000000 "$f"; done | debug_scrub >> "$debug_dir/${n}-opencode.log" 2>/dev/null || true

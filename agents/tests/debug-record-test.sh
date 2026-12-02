@@ -17,13 +17,28 @@ printf 'AGENT_ENGINE_DEFAULT=opencode\nAGENT_ENGINE_PLAN=claude\nLLM_RATE_RETRIE
 : > "$w/home/.local/share/opencode/opencode.db"
 echo "provider error 429 ... lsp gopls started" > "$w/home/.local/share/opencode/log/run.log"
 long="$(head -c 9000 /dev/zero | tr '\0' x)"
+# The exported session: reasoning, a long tool result, an lsp call, 60 more tool calls (over 196608 bytes in all), the answer
+jq -n --arg long "$long" --arg filler "$(head -c 5000 /dev/zero | tr '\0' y)" '{info: {id: "ses_abc1", title: "t"}, messages: [{info: {role: "assistant", id: "m1"}, parts: ([
+  {type: "reasoning", text: "think with token sk-ABCDEFGHIJKLMNOPQRSTUV and key SECRETVALUE12345"},
+  {type: "tool", tool: "read", state: {status: "completed", input: {filePath: "/a.go"}, output: $long}},
+  {type: "tool", tool: "lsp", state: {status: "completed", input: {operation: "hover"}, output: "ok"}}]
+  + [range(60) | {type: "tool", tool: "bash", state: {status: "completed", input: {command: "ls"}, output: $filler}}]
+  + [{type: "text", text: "final answer"}])}]}' > "$w/export.tmp"
+[ "$(wc -c < "$w/export.tmp")" -gt 196608 ] || fail "the exported session is too small to show the pipe cut"
+# Stub of OpenCode 1.19.6: `db` answers the session query and (as fallback) the rows; `export <id>` prints the session like the real one,
+# and like the real one it writes only 196608 bytes when stdout is a pipe (checked with 1.19.6: the process exits before the pipe is flushed)
 cat > "$w/bin/opencode" <<STUB
 #!/usr/bin/env bash
 if [ "\$1" = db ]; then
-  if [[ "\$2" == *"from part"* ]]; then
-    echo '[{"k":"part","t":1,"id":"p1","s":"s1","data":"{\\"type\\":\\"reasoning\\",\\"text\\":\\"think with token sk-ABCDEFGHIJKLMNOPQRSTUV and key SECRETVALUE12345\\"}"},
-      {"k":"part","t":2,"id":"p2","s":"s1","data":{"type":"tool","state":{"output":"$long"}}}]'
+  if [[ "\$2" == *"distinct session_id"* ]]; then echo '[{"session_id":"ses_abc1"}]'
+  elif [[ "\$2" == *"from part"* ]]; then echo '[]'
   else echo '[]'; fi
+  exit 0
+fi
+if [ "\$1" = export ]; then
+  [ "\$2" = ses_abc1 ] || exit 1
+  echo "Exporting session: \$2" >&2
+  if [ -p /dev/stdout ]; then head -c 196608 "$w/export.tmp"; else cat "$w/export.tmp"; fi
   exit 0
 fi
 echo "opencode did the work"; head -c 600 /dev/zero | tr '\0' x
@@ -41,6 +56,10 @@ grep -q SECRETVALUE12345 "$f" && fail "the step's own secret value is in the rec
 grep -q 'sk-ABCDEFGHIJKLMNOP' "$f" && fail "a token shape is in the record"
 grep -q 'redacted' "$f" || fail "nothing was scrubbed: $(head -c 300 "$f")"
 grep -q 'think with token' "$f" || fail "the reasoning part is missing"
+grep -q '"tool":"lsp"' "$f" && grep -q '"operation":"hover"' "$f" || fail "the lsp call (tool name and input) is missing"
+grep -q 'final answer' "$f" || fail "the last text part is missing (the export was cut)"
+[ "$(jq -c 'select(.k == "debug-summary") | [.sessions_found, .sessions_exported, .parts_by_type.tool]' "$f")" = '[1,1,62]' ] \
+  || fail "summary line: $(grep debug-summary "$f")"
 grep -q 'cut, 9000 characters' "$f" || fail "long string not cut"
 [ -s "$w/workspace/out/debug/implement-opencode.log" ] || fail "no engine log"
 ok "opencode: session rows scrubbed and cut, reasoning kept, engine log saved"
