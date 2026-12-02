@@ -172,6 +172,24 @@ spec:
               if [ -z "$ENGINE" ]; then
                 ENGINE="$(set -a; . /config/routing.env; printf '%s' "${AGENT_ENGINE_REVIEW:-${AGENT_ENGINE_DEFAULT:-opencode}}")"
               fi
+              # Only for an engine taken from routing.env (a run with an explicit review-engine, mode auto, keeps it: it is what
+              # keeps the reviewer from being the engine that wrote the code). When OpenCode's usage limit is used up (Lease
+              # llm-block-opencode) the review step, which has no fallback, would fail with 75 until the reset, so a manual
+              # review moves to Claude when that is allowed (LLM_QUOTA_FALLBACK_REVIEW, else LLM_QUOTA_FALLBACK, = claude) and Claude has no block of its own.
+              if [ -z "$REVIEW_ENGINE" ] && [ "$ENGINE" = opencode ] && [ -f /config/llm-slot.sh ]; then
+                ( set -a; . /config/routing.env; set +a
+                  source /config/llm-slot.sh
+                  now_ts="$(date +%s)"; oc="$(llm_block_until opencode)"; cl="$(llm_block_until claude)"
+                  if [ "${LLM_QUOTA_FALLBACK_REVIEW:-${LLM_QUOTA_FALLBACK:-}}" = claude ] && [[ "$oc" =~ ^[0-9]+$ ]] && [ "$oc" -gt "$now_ts" ] \
+                     && ! { [[ "$cl" =~ ^[0-9]+$ ]] && [ "$cl" -gt "$now_ts" ]; }; then
+                    echo claude
+                  fi ) > /workspace/engine-switch 2>/dev/null || true
+                if [ "$(cat /workspace/engine-switch 2>/dev/null)" = claude ]; then
+                  echo "OpenCode usage limit is used up and Claude is free: the review runs on Claude"
+                  ENGINE=claude
+                fi
+                rm -f /workspace/engine-switch
+              fi
               case "$ENGINE" in opencode|claude) ;; *) echo "Unknown review engine '${ENGINE}'"; exit 1 ;; esac
 
               # Only the code-review skill: the shared skills artifact is not needed for a review
