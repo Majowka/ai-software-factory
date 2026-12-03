@@ -64,14 +64,18 @@ assert env.get("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS") == "1", "background tasks
 assert "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1" in d["agent-run.sh"], "run_claude does not set CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"
 for cmd in ("sleep 240", "go test ./... && sleep 5"):
     assert any(cl_denied(c) for c in split(cmd)), f"claude-settings.json: allowed {cmd!r}"
+# Claude Code matches a wildcard rule against segments of the command cut at | only (checked with 2.1.335 and a mock API): `cat *.go`
+# refused a whole heredoc `cat >> x.go <<EOF ... EOF; grep ... y.go` and `head -20; grep ... *.go | head`, with no reason given.
+# Source prints are refused by the PreToolUse hook instead (tested below), so no such rule may be in the Claude deny list.
+assert not [x for x in cl_deny if re.match(r"(cat|head|tail|nl|sed)\b", x)], cl_deny
 for cmd in allowed:
     for name, rules in oc.items():
         assert not any(oc_denied(rules, c) for c in split(cmd)), f"{name}: refused {cmd!r}"
-    assert not any(cl_denied(c) for c in split(cmd)), f"claude-settings.json: refused {cmd!r}"
 for cmd in denied:
     for name, rules in oc.items():
         assert any(oc_denied(rules, c) for c in split(cmd)), f"{name}: allowed {cmd!r}"
-    assert any(cl_denied(c) for c in split(cmd)), f"claude-settings.json: allowed {cmd!r}"
+    if re.match(r"(git|gh)\b", cmd):
+        assert any(cl_denied(c) for c in split(cmd)), f"claude-settings.json: allowed {cmd!r}"
 print("ok: source printing refused, filters and pipelines allowed (opencode, opencode-isolated, claude)")
 PY
 
@@ -96,6 +100,12 @@ passes 'grep -rn Foo . --include=*.go | head -20; ls | head'
 passes 'sed -n 1,5p run.log | head; cat README.md | head -20; cat data.json'
 passes "$(printf "cat > foo.py <<'EOF'\nprint(1)\nEOF")"
 passes 'cat a.txt > out.go'
+passes "$(printf "cat > internal/router.go <<'EOF'\npackage x\ncat internal/a.go\nhead -n 3 b.go\nEOF")"
+passes "$(printf "python3 - <<-EOF\n\tcat a.py\n\tEOF\ngrep -rn Route internal --include=*.go | head -50")"
+refused "$(printf "cat > r.go <<'EOF'\npackage x\nEOF\nsed -n 1,30p client_test.go")"
+refused "$(printf "cat <<< foo\ncat internal/a.go")"
+refused "$(printf "echo \$((1 << n))\ncat internal/a.go")"
+refused "$(printf "cat > r.go <<'EOF'\npackage x\ncat internal/a.go")"
 passes 'go test ./... 2>&1 | tail -n 40'
 passes "$(printf "python3 - <<'EOF'\nimport json\nprint(json.load(open('a.json')))\nEOF")"
 echo "ok: the hook refuses source printing with a reason, anything else passes through"
