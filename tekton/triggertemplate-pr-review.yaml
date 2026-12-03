@@ -20,6 +20,9 @@ spec:
       default: ""
     - default: ''
       name: delivery
+    # factory-review only: "person-fix" for the review of a push from a person's `@ai fix` (run-dispatcher, review limit)
+    - default: ''
+      name: review-for
   resourcetemplates:
     - apiVersion: tekton.dev/v1
       kind: PipelineRun
@@ -29,6 +32,7 @@ spec:
         # Delivery GUID: webhook-replay never replays a delivery that has a run
         annotations:
           ai-factory/delivery: $(tt.params.delivery)
+          ai-factory/review-for: $(tt.params.review-for)
       spec:
         # Created waiting; run-dispatcher starts it when fewer than MAX_ACTIVE runs are active (FIFO)
         status: PipelineRunPending

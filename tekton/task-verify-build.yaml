@@ -148,9 +148,15 @@ spec:
         stub_scan() { :; }
         [ -f /config/stub-scan.sh ] && source /config/stub-scan.sh
         fc_note=""; scope_note=""; scope_forbidden=()
+        # Commits the agent made itself (agent-commits.sh): back to a staged change on the start head, so the check below
+        # and publish see them (a fix round of this step is unwound again when it ends)
+        agent_commits_unwind() { :; }
+        [ -f /config/agent-commits.sh ] && source /config/agent-commits.sh
+        unwind() { [ -s /workspace/start-sha ] && agent_commits_unwind "$(cat /workspace/start-sha)"; return 0; }
         on_exit() {
           if declare -F review_reap >/dev/null; then review_reap; fi
           proc_sweep "end of verify"
+          unwind
           if [ -n "$fc_note" ] && [ -f "$OUT/verify-note.md" ]; then printf '\n%s\n' "$fc_note" >> "$OUT/verify-note.md"; fi
           if [ -n "$scope_note" ] && [ -f "$OUT/verify-note.md" ]; then printf '\n%s\n' "$scope_note" >> "$OUT/verify-note.md"; fi
         }
@@ -216,6 +222,7 @@ spec:
         }
 
         if [ -f /workspace/skip ]; then echo "Nothing to do"; exit 0; fi
+        unwind
         if [ -z "$(git status --porcelain -uall -- . ':(exclude)**/target/**')" ]; then
           echo "No changes, nothing to verify"; run_note verify "no changes to verify"; exit 0
         fi

@@ -270,6 +270,8 @@ spec:
               BRANCH="issue-${ISSUE_NUMBER}-${SLUG}"
               git switch -c "$BRANCH"
               echo "$BRANCH" > /workspace/branch
+              # Head the agent starts from: commits the agent makes itself go back to a staged change (agent-commits.sh)
+              git rev-parse HEAD > /workspace/start-sha
 
           # Planning: the agent analyzes the repo, writes the checklist to /workspace/out/plan.md and posts it on the issue
           # itself (the script posts it with `gh issue comment`; the agent has no GitHub credentials). It gets the short-lived token from prepare, not the App key.
@@ -465,6 +467,7 @@ spec:
               # Title proposal for the commit and the pull request; never committed
               if [ -f .agent-pr.txt ]; then mv .agent-pr.txt /workspace/out/pr.txt; fi
 
+              source /config/agent-commits.sh && agent_commits_unwind "$(cat /workspace/start-sha 2>/dev/null)"
               if [ -z "$(git status --porcelain -uall -- . ':(exclude)**/target/**')" ]; then
                 echo "No changes generated"
                 exit 1

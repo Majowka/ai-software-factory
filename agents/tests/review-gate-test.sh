@@ -382,6 +382,7 @@ printf 'plan claude opus\nimplement opencode opencode-go/deepseek-v4.1-flash\nre
 new_fix gate
 ( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
 check "gate: opencode implementation is reviewed by claude" '[ "$(jq -r .review_engine "$FIX/event-factory_review.json")" = claude ] && [ "$(jq -r .implement_engine "$FIX/event-factory_review.json")" = opencode ]'
+check "gate: auto_merge_gate sends review_for empty" '[ "$(jq -r ".review_for" "$FIX/event-factory_review.json")" = "" ]'
 check "gate: event names PR and head" '[ "$(jq -r ".pull_request | \"\(.number) \(.head_short)\"" "$FIX/event-factory_review.json")" = "7 0123456789ab" ]'
 check "gate: auto-merge not enabled yet" '! grep -q "pr merge" "$FIX/calls.log"'
 check "gate: issue summary says it waits for the review" 'grep -q "waits for an independent review" "$REVIEW_GATE_OUT/summary.md"'
@@ -496,6 +497,15 @@ new_fix rereview
 check "rereview: event for the pushed head, not the old one" '[ "$(jq -r ".pull_request | \"\(.number) \(.head_sha) \(.head_short)\"" "$FIX/event-factory_review.json")" = "7 $NEW_HEAD fedcba987654" ]'
 check "rereview: reviewer is the other engine than the one that pushed" '[ "$(jq -r .review_engine "$FIX/event-factory_review.json")" = opencode ] && [ "$(jq -r .implement_engine "$FIX/event-factory_review.json")" = claude ]'
 check "rereview: event is signed, auto-merge untouched, reply says so" '[ -s "$FIX/event-factory_review.sig" ] && ! grep -q "pr merge" "$FIX/calls.log" && grep -q "Independent review\*\* of the new head" "$REVIEW_GATE_OUT/summary.md"'
+
+check "rereview: a plain push sends review_for empty (the field is always there for the trigger binding)" '[ "$(jq -r "has(\"review_for\") and .review_for == \"\"" "$FIX/event-factory_review.json")" = true ]'
+
+new_fix rereview-person
+( export REVIEW_FOR=person-fix; source "$AGENT_CONFIG_DIR/review-gate.sh"; rereview_after_push https://github.com/Majowka/demo/pull/7 "$NEW_HEAD" ) > "$FIX/out.log" 2>&1
+check "rereview: a push from a person's @ai fix is marked person-fix" '[ "$(jq -r .review_for "$FIX/event-factory_review.json")" = person-fix ]'
+new_fix rereview-junk
+( export REVIEW_FOR=anything; source "$AGENT_CONFIG_DIR/review-gate.sh"; rereview_after_push https://github.com/Majowka/demo/pull/7 "$NEW_HEAD" ) > "$FIX/out.log" 2>&1
+check "rereview: any other REVIEW_FOR is sent as empty" '[ "$(jq -r .review_for "$FIX/event-factory_review.json")" = "" ]'
 
 new_fix rereview-nohead
 ( source "$AGENT_CONFIG_DIR/review-gate.sh"; rereview_after_push https://github.com/Majowka/demo/pull/7 "" ) > "$FIX/out.log" 2>&1

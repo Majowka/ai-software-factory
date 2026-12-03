@@ -319,6 +319,8 @@ spec:
               BRANCH="issue-${ISSUE_NUMBER}-${SLUG}-c${COMMENT_ID}"
               git switch -c "$BRANCH"
               echo "$BRANCH" > /workspace/branch
+              # Head the agent starts from: commits the agent makes itself go back to a staged change (agent-commits.sh)
+              git rev-parse HEAD > /workspace/start-sha
               # Short-lived token (1h) handed to the plan step; the GitHub App key stays in this step
               ( umask 077; printf '%s' "$GH_TOKEN" > /workspace/gh-token )
 

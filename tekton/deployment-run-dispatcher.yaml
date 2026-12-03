@@ -17,7 +17,8 @@
 # counts (an older waiting one is deleted, an older active one cancelled), a waiting observe one starts after
 # REVIEW_DEBOUNCE_SECONDS, no review while an engine is used up, and (observe only) after every other waiting run (once it has waited REVIEW_AGED_SECONDS, default 600 s, it queues like the others so a steady flow of runs cannot starve it); at most
 # REVIEW_MAX_PER_DAY (3) start per REVIEW_WINDOW_SECONDS (24 h) per pull request, counted in annotation ai-factory/review-starts of the
-# Lease of the pull request when they start (a run over the limit is deleted; observe only logs). `@ai review` by a person is counted but never refused or superseded.
+# Lease of the pull request when they start (a run over the limit is deleted; observe only logs). `@ai review` by a person is counted but never refused or superseded;
+# so is the factory's review of a push from a person's `@ai fix` (annotation ai-factory/review-for: person-fix), which a newer factory review may still supersede.
 # Used-up usage limits (Lease llm-block-<engine>): while the default engine (routing.env) is blocked, at most
 # LLM_SLOTS_<LLM_QUOTA_FALLBACK> runs are active; with no usable fallback nothing starts. A run takes its task only when
 # it starts, so a run that waits for an engine holds no task.
@@ -189,6 +190,7 @@ spec:
                   review: (if .spec.pipelineRef.name == "pr-review-agent" and ($p["pr-number"] // "") != ""
                     then "\($p["repo-full-name"])#\($p["pr-number"])" else null end),
                   auto: ((($p.mode // "comment") == "auto") or (($p.mode // "comment") == "observe")),
+                  personfix: ((.metadata.annotations["ai-factory/review-for"] // "") == "person-fix"),
                   low: (($p.mode // "comment") == "observe"),
                   cancelling: ((.spec.status // "") | startswith("Cancelled")),
                   pr: (if .spec.pipelineRef.name == "pr-comment-agent" and ($p["pr-number"] // "") != ""
@@ -330,7 +332,7 @@ spec:
               llm_yield=""; [ "$llm_cap" != 0 ] || llm_yield="$llm_why"
               jq -rs --slurpfile closed /tmp/closed.json --arg mode "$lmode" --arg rvmode "$rvmode" --arg yield "$llm_yield" \
                 --argjson now "$(date +%s)" --argjson deb "${REVIEW_DEBOUNCE_SECONDS:-0}" --argjson aged "${REVIEW_AGED_SECONDS:-600}" '
-                def rev: if .review == null then "-" elif .low then "A:\(.review)" + (if ($now - (.created | fromdateiso8601)) >= $aged then " aged" else "" end) elif .auto then "F:\(.review)" else "M:\(.review)" end;
+                def rev: if .review == null then "-" elif .low then "A:\(.review)" + (if ($now - (.created | fromdateiso8601)) >= $aged then " aged" else "" end) elif .auto and (.personfix | not) then "F:\(.review)" else "M:\(.review)" end;
                 def hold_key: if $mode == "enforce" then .task else .pr end;
                 def lease: if .task == null or .task == "?" then "-" else .task end;
                 ([.[] | select((.pending | not) and (.done | not)) | hold_key | select(. != null and . != "?") | {key: ., value: true}] | from_entries) as $busy

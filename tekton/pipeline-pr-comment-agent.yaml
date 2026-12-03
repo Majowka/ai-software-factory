@@ -714,6 +714,10 @@ spec:
           value: $(params.mode)
         - name: max-ci-fix-attempts
           value: $(params.max-ci-fix-attempts)
+        - name: event-type
+          value: $(params.event-type)
+        - name: comment-author
+          value: $(params.comment-author)
       taskSpec:
         params:
           - name: factory-config
@@ -727,6 +731,12 @@ spec:
             type: string
           - name: max-ci-fix-attempts
             type: string
+          - name: event-type
+            type: string
+            default: ""
+          - name: comment-author
+            type: string
+            default: ""
         workspaces:
           - name: work
             mountPath: /workspace
@@ -769,6 +779,10 @@ spec:
                 value: $(params.mode)
               - name: MAX_CI_FIX_ATTEMPTS
                 value: $(params.max-ci-fix-attempts)
+              - name: EVENT_TYPE
+                value: $(params.event-type)
+              - name: COMMENT_AUTHOR
+                value: $(params.comment-author)
               # Outside the workspace: nothing the build or the agent wrote there is read in this step (publish-harden.sh)
               - name: HOME
                 value: /tmp/publish-home
@@ -825,11 +839,17 @@ spec:
               fi
 
               rm -f .agent-pr-description.md
-              if [ -n "$(git status --porcelain -uall -- . ':(exclude)**/target/**')" ]; then
+              START_SHA="$(cat /workspace/start-sha 2>/dev/null || true)"
+              # Commits the agent made itself (a merge it finished with git merge): one staged change again, committed and pushed
+              # below (mm PR 6981: nothing was pushed and the run said the conflict was resolved). Verify did it already; again
+              # here in case verify ended early.
+              source /config/agent-commits.sh && agent_commits_unwind "$START_SHA"
+              if [ -n "$(git status --porcelain -uall -- . ':(exclude)**/target/**')" ] || [ -f "$(git rev-parse --git-dir)/MERGE_HEAD" ]; then
                 git add -A -- . ':(exclude)**/target/**'
                 # Diff gate, observe only (D1): what the staged change would hold for a person; logs and writes out/diff-gate.json, never stops the publish.
                 # Measured from the head of the PR before the run (delta), so a fix does not count what the PR already touched.
-                ( source /config/factory-protected.sh && factory_diff_gate "$REPO_FULL_NAME" "$(cat /workspace/base-branch 2>/dev/null)" "$(cat /workspace/start-sha 2>/dev/null)" ) || true
+                ( source /config/factory-protected.sh && factory_diff_gate "$REPO_FULL_NAME" "$(cat /workspace/base-branch 2>/dev/null)" "$START_SHA" ) || true
+                [ "$EVENT_TYPE" = conflict ] && [ -f "$(git rev-parse --git-dir)/MERGE_HEAD" ] && COMMIT_MSG="Merge $(cat /workspace/base-branch 2>/dev/null || echo 'the base branch') into ${BRANCH}"
                 git commit --no-verify -m "$COMMIT_MSG" -m "Refs #${PR_NUMBER}"
                 # The commits of this run change the factory configuration (.factory/): auto-merge goes off BEFORE the push,
                 # so the change can never merge on its own. Compared with the head GitHub has now; when that commit is not
@@ -914,8 +934,22 @@ spec:
 
               # The push made the earlier independent review stale (it is for an older commit): ask for a review of the new head.
               # The dispatcher keeps one run per PR and commit and the review limits (review-gate.sh); never fails the step.
+              # A push from a person's `@ai fix` (not a CI fix, a conflict run or a fix round the factory started itself): its
+              # review is counted like `@ai review`, never dropped by the daily review limit (mm PR 6982)
               if [ "${PUSHED:-0}" = 1 ]; then
-                ( source /config/review-gate.sh && rereview_after_push "https://github.com/${REPO_FULL_NAME}/pull/${PR_NUMBER}" "$(git rev-parse HEAD)" ) || true
+                REVIEW_FOR=""
+                if [ "$MODE" != ci-fix ] && [ "$EVENT_TYPE" != conflict ] && [ -n "$COMMENT_AUTHOR" ] && [[ "$COMMENT_AUTHOR" != *"[bot]" ]]; then REVIEW_FOR=person-fix; fi
+                ( export REVIEW_FOR; source /config/review-gate.sh && rereview_after_push "https://github.com/${REPO_FULL_NAME}/pull/${PR_NUMBER}" "$(git rev-parse HEAD)" ) || true
+              fi
+
+              # A conflict run that pushed nothing did not resolve the conflict: never a green run with a reply that says it did
+              CONFLICT_UNRESOLVED=0
+              if [ "$EVENT_TYPE" = conflict ] && [ "${PUSHED:-0}" != 1 ]; then
+                CONFLICT_UNRESOLVED=1
+                { printf ':x: **The conflict is not resolved:** nothing reached the branch `%s` (it is still at `%s`), so the pull request still conflicts with `%s`. A person resolves it.\n\n' \
+                    "$BRANCH" "$(git rev-parse --short "${START_SHA:-HEAD}" 2>/dev/null || echo '?')" "$(cat /workspace/base-branch 2>/dev/null || echo 'the base branch')"
+                  cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.cu.md
+                mv /workspace/out/summary.cu.md /workspace/out/summary.md
               fi
 
               echo "=== Replying on the pull request ==="
@@ -924,8 +958,9 @@ spec:
                 { cat /workspace/out/summary.md; ( source /config/usage-footer.sh && usage_footer publish ) || true; } > /workspace/out/summary.post.md
                 gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body-file /workspace/out/summary.post.md
               fi
-              # The run fails (and says so on the PR) when a .factory/ change may still merge on its own
+              # The run fails (and says so on the PR) when a .factory/ change may still merge on its own, or a conflict run pushed nothing
               [ "${FP_FAILED:-0}" = 0 ] || exit 1
+              [ "$CONFLICT_UNRESOLVED" = 0 ] || { echo "conflict run without a push: the conflict is not resolved" >&2; exit 1; }
   # Runs after the tasks, also when they failed or timed out: tells the issue or pull request that nothing came out of this run
   finally:
     - name: report-failure
