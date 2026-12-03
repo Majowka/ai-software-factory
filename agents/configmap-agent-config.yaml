@@ -205,6 +205,11 @@ data:
   # REVIEW (pr-review-agent, `@ai review`; best on another engine than IMPLEMENT, so the author does not review itself),
   # TRIAGE (triage-agent, `@ai triage`: the technical spec of an issue, no code; a cheap engine is enough).
   # Values: opencode | claude. Label for one task: engine-<task>:<engine>, e.g. engine-ci-fix:opencode.
+  # Claude Code telemetry (otel_env_for in agent-run.sh): FACTORY_OTLP_ENDPOINT = the in-cluster OTLP/HTTP collector, e.g.
+  # http://otel-collector.ai-factory.svc:4318 (gitops apps/ai-factory/otel-collector.yaml). Empty = no telemetry. A file of its own,
+  # so the deployment can switch it with a one-line patch of this key without copying routing.env.
+  telemetry.env: |
+    FACTORY_OTLP_ENDPOINT=
   routing.env: |
     AGENT_ENGINE_DEFAULT=opencode
     # Claude Code (subscription) where DeepSeek flash was inaccurate: the plan of every run and the code of bug fixes.
@@ -355,7 +360,7 @@ data:
         prompt="$(printf 'Instructions of the repository (CLAUDE.md and AGENTS.md of the default branch %s, not of the branch you work on). They describe the project; the task below and its pipeline rules win where they differ.\n%s\n\n---\n\n%s' "$ref" "$instr" "$prompt")"
       fi
     fi
-    set -a; source /config/routing.env; set +a
+    set -a; source /config/routing.env; [ -f /config/telemetry.env ] && source /config/telemetry.env; set +a
     bug=""
     if [ -f /config/regression-test.sh ]; then source /config/regression-test.sh; is_bug && bug=1; fi
     # Size of the task from the bundle of load-factory-config (checked by digest: factory_size in regression-test.sh): s | m | l,
