@@ -3345,8 +3345,7 @@ data:
     # CI is red on the reviewed commit: say so under the verdict, whatever the model wrote (the verdict is about the code)
     CI_NOTE=""
     if [ -s "$w/ci-failures.summary" ] && grep -qE ', [1-9][0-9]* failed' "$w/ci-failures.summary"; then
-      CI_NOTE="> [!WARNING]
-> **CI is red on this commit** ($(head -n 1 "$w/ci-failures.summary")). A verdict of this review does not mean the build is fine: fix the failing checks before merging."
+      CI_NOTE="$(printf '> [!WARNING]\n> **CI is red on this commit** (%s). A verdict of this review does not mean the build is fine: fix the failing checks before merging.' "$(head -n 1 "$w/ci-failures.summary")")"
     fi
 
     # Body: the report without its Remarks section (they come from findings.json), then the remarks not on a diff line
