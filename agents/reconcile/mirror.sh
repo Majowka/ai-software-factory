@@ -325,7 +325,9 @@ mirror_tick() {
       continue
     fi
     # Which run failed (a bare "błąd" says nothing): its name, pipeline, stage and engine, for the needs-human comment
-    detail="$(mirror_failed_run_detail "$line")"
+    detail=""
+    # only for a failure reason: another reason beside a stale failed outcome must not name that run
+    case "$reason" in "błąd"*) detail="$(mirror_failed_run_detail "$line")" ;; esac
     mirror_write "$task" "$label" "$reason" "$targets" "$issue_json" "$detail" || { [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && return 1; }
   done < "$STATE/mtasks.jsonl"
   # Old cache entries (tasks gone for two days)
