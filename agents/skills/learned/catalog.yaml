@@ -1,0 +1,25 @@
+# Catalog of the learned skills (learning-skills-design-v2, step L-B). The learner does not write skills: it matches a signature of the run log
+# (agents/learner/learner.py CAND_PATTERNS) to an entry here. An entry names the skill that answers the pattern (a directory next to this file with
+# exactly one SKILL.md) or the existing skill that already covers it (`covered_by`: no new skill, the report says so).
+# `active: true` puts the skill into the ConfigMap learned-skills (listed in kustomization.yaml, both directions are checked by skills-pack-test.sh).
+# Activation is a pull request that a person merges (agents/ is a protected path); FACTORY_LEARNED_MODE decides whether runs get it.
+version: 1
+entries:
+  - id: fix-from-failed-gate
+    patterns: [fix-rounds, gate-fail]
+    min_runs: 3
+    target_metric: fix_rounds
+    skill: fix-from-failed-gate
+    active: false
+  - id: stay-in-scope-small-fix
+    patterns: [over-target]
+    min_runs: 3
+    target_metric: duration_s
+    skill: stay-in-scope-small-fix
+    active: false
+  - id: read-with-lsp
+    patterns: [bash-reads, repeat-reads]
+    min_runs: 3
+    target_metric: bash_reads
+    covered_by: navigate-code
+    active: false

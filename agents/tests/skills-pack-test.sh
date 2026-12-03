@@ -188,17 +188,61 @@ out="$( cd "$tmp" && HOME="$tmp/h28" FACTORY_OUT_DIR="$tmp/out28" FACTORY_SKILLS
 mkdir -p "$tmp/out26"; out="$( cd "$tmp" && printf 'FACTORY_LEARNED_MODE=on\n' > "$tmp/s26.env" && HOME="$tmp/h26" FACTORY_OUT_DIR="$tmp/out26" FACTORY_SKILLS_DIR="$tmp/skills" FACTORY_SKILLS_ENV="$tmp/s26.env" FACTORY_LEARNED_DIR="$tmp/none" bash "$tmp/agent-home.sh" 2>&1 )"; rc=$?
 { [ "$rc" -eq 0 ] && [ "$(jq -c .learned "$tmp/out26/skills.json")" = '[]' ]; } && ok "learned: a missing ConfigMap is not an error" || fail "learned without ConfigMap: rc=$rc $out"
 
-# 2d. the directory agents/skills/learned: every skill has exactly one file (SKILL.md) and the same limits as the packs (<= 2 KB, description <= 250)
-for d in "$repo_root"/agents/skills/learned/*/; do
-  [ -d "$d" ] || continue
-  n="$(basename "$d")"
-  [ "$(ls -A "$d")" = SKILL.md ] || fail "learned/$n: the directory must hold exactly one file, SKILL.md"
-  [ "$(wc -c < "${d}SKILL.md")" -le 2048 ] || fail "learned/$n: over 2048 bytes"
-  desc="$(sed -n '2,/^---$/{s/^description: *//p}' "${d}SKILL.md" | head -1)"
-  [ "${#desc}" -ge 1 ] && [ "${#desc}" -le 250 ] || fail "learned/$n: description must be 1..250 characters"
-  grep -qx "name: $n" "${d}SKILL.md" || fail "learned/$n: name differs from the directory"
-  grep -q "$n.SKILL.md=$n/SKILL.md" "$repo_root/agents/skills/learned/kustomization.yaml" || fail "learned/$n: not listed in agents/skills/learned/kustomization.yaml"
-done
+# 2d. the catalog of the learned skills (agents/skills/learned/catalog.yaml): closed pattern names (the learner's CAND_PATTERNS), a skill directory with exactly
+# one SKILL.md or an existing core skill, the limits of the design (<= 2 KB, description <= 250, 6 active skills and 1500 characters of their descriptions at most),
+# metadata as a map of strings, no URL or mention, and `active` agrees with the list of files in kustomization.yaml
+python3 - "$repo_root" <<'PY5' || fails=$((fails + 1))
+import importlib.util, os, re, sys, yaml
+root = sys.argv[1]
+base = root + "/agents/skills/learned"
+spec = importlib.util.spec_from_file_location("learner", root + "/agents/learner/learner.py")
+L = importlib.util.module_from_spec(spec); spec.loader.exec_module(L)
+cat = yaml.safe_load(open(base + "/catalog.yaml"))
+kust = open(base + "/kustomization.yaml").read()
+core = set(os.listdir(root + "/agents/skills/packs/core"))
+METRICS = {"fix_rounds", "gate_fail_rate", "duration_s", "bash_reads", "repeat_reads"}
+bad, seen, active_desc, n_active = 0, set(), 0, 0
+def fail(msg):
+    global bad; print("FAIL learned catalog:", msg); bad += 1
+dirs = {d for d in os.listdir(base) if os.path.isdir(f"{base}/{d}")}
+for e in cat["entries"]:
+    i = e.get("id", "")
+    if not re.match(r"^[a-z0-9][a-z0-9-]{0,39}$", str(i)) or i in seen: fail(f"bad or duplicate id {i!r}")
+    seen.add(i)
+    if not e.get("patterns") or any(p not in L.CAND_PATTERNS for p in e["patterns"]): fail(f"{i}: patterns must be from CAND_PATTERNS {L.CAND_PATTERNS}")
+    if not isinstance(e.get("min_runs"), int) or e["min_runs"] < 3: fail(f"{i}: min_runs must be an integer >= 3")
+    if e.get("target_metric") not in METRICS: fail(f"{i}: target_metric must be one of {sorted(METRICS)}")
+    if not isinstance(e.get("active"), bool): fail(f"{i}: active must be true or false")
+    if ("skill" in e) == ("covered_by" in e): fail(f"{i}: exactly one of skill and covered_by"); continue
+    if "covered_by" in e:
+        if e["covered_by"] not in core: fail(f"{i}: covered_by {e['covered_by']} is not a core skill")
+        if e["active"]: fail(f"{i}: a covered entry cannot be active")
+        continue
+    n = e["skill"]
+    if n != i: fail(f"{i}: the skill must have the id of its entry")
+    d = f"{base}/{n}"
+    if not os.path.isfile(d + "/SKILL.md") or sorted(os.listdir(d)) != ["SKILL.md"]: fail(f"{i}: the directory must hold exactly one file, SKILL.md"); continue
+    text = open(d + "/SKILL.md").read()
+    m = re.match(r"^---\n(.*?)\n---\n", text, re.S)
+    if not m: fail(f"{i}: no frontmatter"); continue
+    fm = yaml.safe_load(m.group(1))
+    if fm.get("name") != n: fail(f"{i}: name differs from the directory")
+    desc = fm.get("description") or ""
+    if not 1 <= len(desc) <= 250: fail(f"{i}: description must be 1..250 characters")
+    meta = fm.get("metadata")
+    if not isinstance(meta, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in meta.items()): fail(f"{i}: metadata must be a map of strings")
+    if len(text.encode()) > 2048: fail(f"{i}: over 2048 bytes")
+    if re.search(r"https?://|@[A-Za-z]|<!--", text): fail(f"{i}: a URL, a mention or an HTML comment in the skill")
+    if re.search(r"ghp_[A-Za-z0-9]{20}|sk-[A-Za-z0-9]{20}|BEGIN [A-Z ]*PRIVATE KEY", text): fail(f"{i}: looks like a secret")
+    listed = f"{n}.SKILL.md={n}/SKILL.md" in re.sub(r"(?m)^\s*#.*$", "", kust)
+    if e["active"] != listed: fail(f"{i}: active={e['active']} but kustomization.yaml {'lists' if listed else 'does not list'} it")
+    if e["active"]: n_active += 1; active_desc += len(desc)
+    dirs.discard(n)
+if dirs: fail(f"directories without a catalog entry: {sorted(dirs)}")
+if n_active > 6 or active_desc > 1500: fail(f"{n_active} active skills with {active_desc} characters of descriptions (limits 6 and 1500)")
+print("ok   learned catalog is well formed" if not bad else "")
+sys.exit(1 if bad else 0)
+PY5
 
 # 3. prompt <-> skill: skills named in a pipeline's prompt are installed by that pipeline
 python3 - "$repo_root" <<'PY' || fails=$((fails + 1))
