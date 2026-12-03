@@ -325,10 +325,10 @@ cmd_scan > /dev/null 2>&1
 [ "$(lease_ann o/r#7 size | jq -r .v)" = s ] && [ -z "$(lease_ann o/r#40 size)" ] && ok "a size on a pull request outside TASK_OF_FILE goes to the Lease of its issue (o/r#7), not of the pull request" || bad "PR resolve: $(lease_ann o/r#7 size) / $(lease_ann o/r#40 size)"
 # an error that is not a 404 on the pull request lookup: the command waits (nothing in the Lease of the PR), an issue (404) is its own task
 : > "$w/gh.log"; jq --arg s "$(date -u -d '-1 hour' +%FT%TZ)" '.metadata.annotations["ai-factory/cmd-scan-at"] = $s' "$HB" > "$HB.t" && mv "$HB.t" "$HB"
-{ com 142 kamil User '@ai size l' "$(T 11)" 43; com 141 kamil User '@ai size m' "$(T 10)" 41; } | jq -s . > "$comments"; cmd_ticks=0; touch "$w/changed"
+{ com 141 kamil User '@ai size m' "$(T 11)" 41; com 142 kamil User '@ai size l' "$(T 10)" 43; } | jq -s . > "$comments"; cmd_ticks=0; touch "$w/changed"
 cmd_scan > /dev/null 2>&1
 [ -z "$(lease_ann o/r#41 size)" ] && [ "$(lease_ann o/r#43 size | jq -r .v)" = l ] && [ -e "$STATE/cmd.scan-now" ] \
-  && ok "task lookup: an HTTP error (502) waits for the next scan, an issue (404) is its own task" || bad "task lookup errors: 41=$(lease_ann o/r#41 size) 43=$(lease_ann o/r#43 size)"
+  && ok "task lookup: an HTTP error (502) waits for the next scan without blocking the later comment, an issue (404) is its own task" || bad "task lookup errors: 41=$(lease_ann o/r#41 size) 43=$(lease_ann o/r#43 size)"
 rm -f "$STATE/cmd.scan-now"
 { com 130 kamil User '@ai size l' "$(T 20)" 6; } | jq -s . > "$comments"
 # cut short by MAX_PAGES: since moves only to where the scan stopped

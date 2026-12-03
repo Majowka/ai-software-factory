@@ -362,7 +362,8 @@ go_tick() {
   return 0
 }
 
-# cmd_handle REC: one reserved comment. 0 = handled (or nothing to do), 2 = try again at the next scan.
+# cmd_handle REC: one reserved comment. 0 = handled (or nothing to do), 2 = try again at the next scan (the scan stops),
+# 3 = only this comment tries again at the next scan (the scan goes on).
 cmd_handle() {
   local rec="$1" id upd at body login url x repo n key hash old last task code v kind cm
   cm="$(mode commands)"
@@ -391,7 +392,7 @@ cmd_handle() {
       # the next scan, so a transient error never sends the size to the Lease of the pull request
       if [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ]; then return 2; fi
       if grep -q 'unreadable pull request\|could not read' "$STATE/pr-task.err" 2>/dev/null && ! grep -q 'HTTP 404' "$STATE/pr-task.err"; then
-        echo "commands: the task of ${repo}#${n} could not be resolved, comment ${id} waits: $(head -n1 "$STATE/pr-task.err")" >&2; return 2
+        echo "commands: the task of ${repo}#${n} could not be resolved, comment ${id} waits: $(head -n1 "$STATE/pr-task.err")" >&2; return 3
       fi
     fi
   fi
@@ -470,7 +471,7 @@ cmd_scan_repo() {
 
 # cmd_scan: one scan, when it is due (every CMD_SCAN_EVERY ticks, or at once after a wake delivery of a reserved comment)
 cmd_scan() {
-  local cm repo rec start new old_since
+  local cm repo rec start new old_since rc
   cm="$(mode commands)"; [ "$cm" != off ] || return 0
   cmd_ticks=$((cmd_ticks + 1))
   if [ -e "$STATE/cmd.scan-now" ]; then rm -f "$STATE/cmd.scan-now"
@@ -488,7 +489,11 @@ cmd_scan() {
   # Oldest edit first: the newest command is the last one written
   jq -cs 'sort_by(.updated_at, .id) | .[]' "$STATE/cmd.items.jsonl" > "$STATE/cmd.sorted.jsonl" 2>/dev/null
   while IFS= read -r rec; do
-    cmd_handle "$rec"; [ $? = 2 ] && { cmd_fail=1; break; }
+    cmd_handle "$rec"; rc=$?
+    # 2: GitHub or the budget asks to wait: stop. 3: only this comment waits (its pull request cannot be resolved now): the
+    # later ones go on, and `since` stays where it is (cmd_fail), so this one is read again at the next scan
+    [ "$rc" = 2 ] && { cmd_fail=1; break; }
+    [ "$rc" = 3 ] && cmd_fail=1
   done < "$STATE/cmd.sorted.jsonl"
   [ "$cm" = enforce ] || return 0
   # A command that waited (budget, permission check, GitHub's request to wait): the next tick scans again, not CMD_SCAN_EVERY
