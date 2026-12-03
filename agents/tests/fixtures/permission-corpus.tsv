@@ -1,4 +1,5 @@
 # expect<TAB>layers<TAB>command (\n = newline)<TAB>source. layers: all = hook, Claude deny rules and OpenCode rules; hook = the hook only.
+# Heredoc rows are layers=hook on purpose: OpenCode has no hook and its rules (`cat *.go` against the whole command) refuse them, a known limit.
 # Used by agents/tests/agent-permissions-test.sh. Add every command a run was wrongly refused or wrongly allowed.
 allow	hook	cat >> router.go <<'EOF'\nfunc A() { return }\nEOF\ngrep -n A router.go	2026-12-03 mm: heredoc append to a .go file, then grep of it (refused whole by `cat *.go`)
 allow	hook	cat > svc.go <<'EOF'\npackage x\nEOF\npython3 - <<'EOF'\nprint(1)\nEOF	2026-12-03 mm: heredoc to .go plus python3 - <<EOF

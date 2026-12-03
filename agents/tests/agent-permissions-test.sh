@@ -71,6 +71,7 @@ assert not [x for x in cl_deny if re.match(r"(cat|head|tail|nl|sed)\b", x)], cl_
 for cmd in allowed:
     for name, rules in oc.items():
         assert not any(oc_denied(rules, c) for c in split(cmd)), f"{name}: refused {cmd!r}"
+    assert not any(cl_denied(c) for c in split(cmd)), f"claude-settings.json: refused {cmd!r}"
 for cmd in denied:
     for name, rules in oc.items():
         assert any(oc_denied(rules, c) for c in split(cmd)), f"{name}: allowed {cmd!r}"
@@ -107,6 +108,13 @@ refused "$(printf "cat <<< foo\ncat internal/a.go")"
 refused "$(printf "echo \$((1 << n))\ncat internal/a.go")"
 refused "$(printf "cat > r.go <<'EOF'\npackage x\ncat internal/a.go")"
 passes 'go test ./... 2>&1 | tail -n 40'
+# a heredoc body that is executed or expanded is still checked (review of #241): a shell reads it, an unquoted delimiter expands $( ) and backticks
+refused "$(printf "bash <<'EOF'\ncat internal/a.go\nEOF")"
+refused "$(printf "sh -s <<EOF\nsed -n 1,5p main.go\nEOF")"
+refused "$(printf "cat <<EOF\n\$(cat internal/a.go)\nEOF")"
+refused "$(printf "cat <<EOF\n\`head -n 5 b.py\`\nEOF")"
+passes "$(printf "cat <<'EOF' > notes.txt\n\$(cat internal/a.go)\nEOF")"
+passes "$(printf "cat > x.go <<'EOF'\npackage x\nEOF\nbash run.sh")"
 passes "$(printf "python3 - <<'EOF'\nimport json\nprint(json.load(open('a.json')))\nEOF")"
 echo "ok: the hook refuses source printing with a reason, anything else passes through"
 
