@@ -40,6 +40,7 @@ allowed = [
     "nl notes.txt",
     "cat README.md | head -20",
     "go test ./... 2>&1 | tail -n 40",
+    "sed -n 1,5p x.json",
     "sed -i 's/a/b/' x.py",
 ]
 denied = [
@@ -49,6 +50,8 @@ denied = [
     "cat a.go | head",
     "head -n 5 a.tsx",
     "tail -n 5 a.js",
+    "sed -n 1,20p main.go 2>&1",
+    "nl a.py > /dev/null",
     "git commit -m x",
     "git push origin main",
     "gh pr list",
