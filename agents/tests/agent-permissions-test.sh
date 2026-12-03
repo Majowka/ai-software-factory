@@ -122,7 +122,12 @@ g_passes s-md "$w/repo/e.md"; g_passes s-yaml "$w/repo/f.yaml"
 g_passes s-new "$w/repo/new_file.go" Write            # a file that does not exist yet has no symbols
 mark s-ok; g_passes s-ok "$w/repo/a.go"; g_passes s-ok "$w/repo/b.py"      # after one LSP call (whatever it returned) edits pass
 g_refused s-other "$w/repo/a.go"                       # another session is not affected
-g_refused s-cap "$w/repo/a.go"; g_refused s-cap "$w/repo/a.go"; g_passes s-cap "$w/repo/a.go"   # at most two refusals per session
+g_refused s-cap "$w/repo/a.go"; g_refused s-cap "$w/repo/a.go"; g_passes s-cap "$w/repo/a.go"   # at most two refusals per file
+# a batch of parallel edits of different files (haiku sends 3 Edit calls in one message) is refused as a whole, then the session cap of 8 applies
+for f in a.go b.py c.ts d.tsx; do g_refused s-batch "$w/repo/$f"; done
+for i in 1 2 3 4 5 6; do echo x > "$w/repo/m$i.go"; done
+for i in 1 2 3 4; do g_refused s-batch "$w/repo/m$i.go"; done        # 8 refusals so far
+g_passes s-batch "$w/repo/m5.go"; g_passes s-batch "$w/repo/m6.go"
 [ -z "$(printf '{"tool_name":"Edit","tool_input":{"file_path":"%s"}}' "$w/repo/a.go" | bash "$w/lsp-gate.sh" gate)" ] || { echo "FAIL: refused without a session id" >&2; exit 1; }
 [ -z "$(printf 'not json' | bash "$w/lsp-gate.sh" gate)" ] || { echo "FAIL: refused on bad input" >&2; exit 1; }
-echo "ok: the LSP gate refuses the first edit of Go/Python/TypeScript files with a reason, passes after an LSP call, after two refusals and on any error"
+echo "ok: the LSP gate refuses the first edit of Go/Python/TypeScript files with a reason, passes after an LSP call, after two refusals per file (8 per session) and on any error"
