@@ -15,9 +15,10 @@ STANDING_CONFIG_DIR="${STANDING_CONFIG_DIR:-/standing-config}"
 
 # standing_kapi METHOD PATH OUTFILE [curl args]: the Kubernetes API with the service account token; prints the HTTP code
 standing_kapi() {
-  local method="$1" path="$2" out="$3"; shift 3
-  curl -sS --connect-timeout 10 --max-time 60 --cacert "$SA_DIR/ca.crt" \
-    -H "Authorization: Bearer $(cat "$SA_DIR/token")" -o "$out" -w '%{http_code}' -X "$method" "${K8S}${path}" "$@" 2>/dev/null || echo 000
+  local method="$1" path="$2" out="$3" code; shift 3
+  code="$(curl -sS --connect-timeout 10 --max-time 60 --cacert "$SA_DIR/ca.crt" \
+    -H "Authorization: Bearer $(cat "$SA_DIR/token")" -o "$out" -w '%{http_code}' -X "$method" "${K8S}${path}" "$@" 2>/dev/null)" || true
+  echo "${code:-000}"
 }
 
 # standing_mode AGENT: off | observe | issue | triage | run (anything else: off)
