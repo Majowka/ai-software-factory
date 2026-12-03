@@ -9,6 +9,8 @@ metadata:
   name: factory-canary
   namespace: agents
 spec:
+  # Suspended until the sandbox repository CANARY_REPO exists with the factory App installed; then a patch in gitops sets suspend: false
+  suspend: true
   schedule: "41 2 * * *"
   concurrencyPolicy: Forbid
   startingDeadlineSeconds: 3600
