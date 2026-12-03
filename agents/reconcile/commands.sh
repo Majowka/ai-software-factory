@@ -385,8 +385,15 @@ cmd_handle() {
   # an issue (the pull request lookup answers 404) and an unreadable pull request stay their own task
   task="$(awk -v k="${repo}#${n}" '$1 == k { print $2 }' "$TASK_OF_FILE" 2>/dev/null)"
   if [ -z "$task" ] && [ "$cm" != observe ] && declare -F pr_task >/dev/null; then
-    task="$(pr_task "${repo}#${n}" 2>/dev/null)"
-    if [ -z "$task" ] && [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ]; then return 2; fi
+    task="$(pr_task "${repo}#${n}" 2>"$STATE/pr-task.err")"
+    if [ -z "$task" ]; then
+      # Nothing came back: an issue (HTTP 404) stays its own task; GitHub's request to wait or any other error is tried again at
+      # the next scan, so a transient error never sends the size to the Lease of the pull request
+      if [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ]; then return 2; fi
+      if grep -q 'unreadable pull request\|could not read' "$STATE/pr-task.err" 2>/dev/null && ! grep -q 'HTTP 404' "$STATE/pr-task.err"; then
+        echo "commands: the task of ${repo}#${n} could not be resolved, comment ${id} waits: $(head -n1 "$STATE/pr-task.err")" >&2; return 2
+      fi
+    fi
   fi
   task="${task:-${repo}#${n}}"
   kind="$(cmd_kind "$body")"
