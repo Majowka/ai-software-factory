@@ -403,7 +403,7 @@ data:
       fi
     fi
     # The engines read the prompt from this file on stdin (claude -p and opencode run both take a piped prompt)
-    prompt_file="$(mktemp)"; printf '%s' "$prompt" > "$prompt_file"
+    prompt_file="$(mktemp)"; trap 'rm -f "$prompt_file"' EXIT; printf '%s' "$prompt" > "$prompt_file"
     set -a; source /config/routing.env; [ -f /config/telemetry.env ] && source /config/telemetry.env; set +a
     bug=""
     if [ -f /config/regression-test.sh ]; then source /config/regression-test.sh; is_bug && bug=1; fi
@@ -1000,7 +1000,6 @@ data:
           + (if $tr != "" then {transient: $tr} else {} end) + (if $ra > 0 then {retry_after_s: $ra} else {} end)' \
         "${ran[@]}" >> /workspace/out/agent-tasks.jsonl 2>/dev/null || true
     fi
-    rm -f "$prompt_file"
     exit "$rc"
   # Caps parallel agent tasks per engine (FIFO queue on Leases), sourced by agent-run.sh. Limits: LLM_SLOTS_* in routing.env.
   llm-slot.sh: |

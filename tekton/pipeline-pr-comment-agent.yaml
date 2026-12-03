@@ -411,6 +411,7 @@ spec:
               # Cap of the conversation in the prompt (CI tails are capped by ci-failures.sh): the start (description) and the
               # newest part (latest comments, CI failures) stay, the middle is cut; the agent can read the whole file
               conv_max="${PR_CONVERSATION_MAX_BYTES:-150000}"
+              [ "$conv_max" -ge 40000 ] 2>/dev/null || conv_max=40000
               if [ "$(wc -c < /workspace/pr-conversation-full.md)" -gt "$conv_max" ]; then
                 {
                   head -c 20000 /workspace/pr-conversation-full.md
