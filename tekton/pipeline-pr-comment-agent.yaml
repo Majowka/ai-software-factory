@@ -426,7 +426,16 @@ spec:
               cat /workspace/pr-conversation.md
 
               echo "=== Cloning repository, branch ${BRANCH} ==="
-              git clone --branch "$BRANCH" -- "$REPO_URL" /workspace/repo
+              # Only the head branch, the base and the default branch, no tags: a full clone also downloads every other
+              # branch (factory branches with build output); mm #6985 spent 4 minutes here. History stays complete, so
+              # `git diff origin/<base>...HEAD`, merges and blame work as before. Later fetches use the usual refspec.
+              clone_start=$SECONDS
+              git clone --no-tags --single-branch --branch "$BRANCH" -- "$REPO_URL" /workspace/repo
+              git -C /workspace/repo config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+              git -C /workspace/repo fetch -q --no-tags origin "+refs/heads/${PR_BASE}:refs/remotes/origin/${PR_BASE}" \
+                "+refs/heads/${DEFAULT_BRANCH}:refs/remotes/origin/${DEFAULT_BRANCH}"
+              git -C /workspace/repo remote set-head origin "$DEFAULT_BRANCH"
+              echo "=== Clone took $((SECONDS - clone_start))s ($(du -sm /workspace/repo/.git | cut -f1) MiB of git data) ==="
               echo "$BRANCH" > /workspace/branch
               # Head the agent starts from: publish pushes only as a fast-forward of it
               git -C /workspace/repo rev-parse HEAD > /workspace/start-sha
