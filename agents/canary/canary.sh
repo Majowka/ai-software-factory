@@ -102,8 +102,8 @@ main() {
   # commit status on the head of the default branch of STATUS_REPO: the gate of the next pin
   if [ "$DRY_RUN" != true ]; then
     local sha st desc
-    st_token="$(GH_APP_TOKEN_REPOSITORIES="${STATUS_REPO#*/}" GH_APP_TOKEN_PERMISSIONS=statuses=write GH_APP_TOKEN_STRICT=1 bash "${GH_TOKEN_SH:-/config/gh-app-token.sh}")" || { log "no status token"; exit 2; }
-    sha="$(GH_TOKEN="$st_token" gh api "repos/$STATUS_REPO/commits/HEAD" --jq .sha)" || exit 2
+    st_token="$(GH_APP_TOKEN_REPOSITORIES="${STATUS_REPO#*/}" GH_APP_TOKEN_PERMISSIONS="statuses=write,contents=read" GH_APP_TOKEN_STRICT=1 bash "${GH_TOKEN_SH:-/config/gh-app-token.sh}")" || { log "no status token"; exit 2; }
+    sha="$(GH_TOKEN="$st_token" gh api "repos/$STATUS_REPO/commits/HEAD" --jq .sha)" || { log "cannot read HEAD of $STATUS_REPO"; exit 2; }
     if jq -e .pass <<<"$v" >/dev/null; then st=success; desc="canary ok: ${total}s, lsp $(jq -r .lsp <<<"$v")"; else st=failure; desc="canary failed: $(jq -r '.failed | join(",")' <<<"$v")"; fi
     GH_TOKEN="$st_token" gh api "repos/$STATUS_REPO/statuses/$sha" -f state="$st" -f context=factory/canary -f description="${desc:0:140}" >/dev/null || log "status not written"
   fi

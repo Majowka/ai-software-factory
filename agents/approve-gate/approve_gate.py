@@ -492,7 +492,7 @@ def required_checks(repo):
 
 def ruleset_contexts(repo, base_ref):
     """Contexts the branch rules (rulesets) of the base branch require from GitHub Actions (integration_id 15368), or None when they cannot be read."""
-    p = gh("api", f"repos/{repo}/rules/branches/{base_ref}", check=False)
+    p = gh("api", f"repos/{repo}/rules/branches/{urllib.parse.quote(base_ref, safe='')}", check=False)
     if p.returncode != 0:
         return None
     try:
