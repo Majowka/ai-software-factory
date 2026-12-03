@@ -1231,6 +1231,10 @@ rrun() { # name pr created pending(true|false) mode: a pr-review-agent run
   rrun pr-review-agent-run-m1 53 "$T1" true comment   # `@ai review` by a person on PR 53 with 3 reviews today -> starts
   rrun pr-review-agent-run-m2 53 "$T2" true comment   # a second one of a person waits behind m1, is not superseded
   rrun pr-review-agent-run-d1 54 "$(now_iso -600)" true observe  # PR 54 (a push, observe): starts only after the debounce
+  rrun pr-review-agent-run-g1 56 "$(now_iso -500)" true auto     # PR 56: the factory's review, older ...
+  rrun pr-review-agent-run-g2 56 "$(now_iso -450)" true observe  # ... a push review arrives later: it must not take the merge review away
+  rrun pr-review-agent-run-h1 57 "$(now_iso -500)" true observe  # PR 57: an older push review ...
+  rrun pr-review-agent-run-h2 57 "$(now_iso -450)" true auto     # ... is replaced by the newer factory review
   rrun pr-review-agent-run-f1 55 "$(now_iso -400)" true auto  # PR 55: review requested by the factory for its own pull request, no debounce
   run issue-agent-run-i1 o/r#60 "$T1" true "" ""      # an implement run starts before any auto review (one free slot)
 } | jq -s '{items: ., metadata: {}}' > "$w/d/runs.json"
@@ -1259,6 +1263,16 @@ grep -q "^DELETE .*/pipelineruns/pr-review-agent-run-c1$" "$w/d/calls.log" && ! 
   && ok "review: the 4th automatic review of a PR in 24 h is dropped" || bad "limit: $(cat "$w/d/out.log")"
 started pr-review-agent-run-m1 && ! grep -q "DELETE .*run-m" "$w/d/calls.log" \
   && ok "review: \`@ai review\` by a person is neither limited nor superseded" || bad "manual reviews: $(cat "$w/d/out.log")"
+! grep -q "DELETE .*pipelineruns/pr-review-agent-run-g1$" "$w/d/calls.log" && ! grep -q "superseded.*run-g1" "$w/d/out.log" \
+  && ok "review: a later push review (observe) does not supersede the factory's review (mode auto)" || bad "auto kept: $(cat "$w/d/out.log")"
+grep -q "DELETE .*pipelineruns/pr-review-agent-run-h1$" "$w/d/calls.log" \
+  && ok "review: a newer factory review replaces an older push review" || bad "observe replaced: $(cat "$w/d/out.log")"
+grep -q "deleted pr-review-agent-run-a1: superseded by pr-review-agent-run-a2 (waiting review of the same pull request o/r#50" "$w/d/out.log" \
+  && jq -e '.metadata.annotations["ai-factory/review-dropped"] | test(":pr-review-agent-run-a1:superseded:pr-review-agent-run-a2")' "$(lf o/r#50)" >/dev/null \
+  && ok "review: a superseded review leaves a trace on the Lease of the pull request" || bad "trace: $(jq -c .metadata.annotations "$(lf o/r#50)" 2>&1) $(cat "$w/d/out.log")"
+grep -q "review limit: pr-review-agent-run-c1 dropped.*no review of this commit is left" "$w/d/out.log" \
+  && jq -e '.metadata.annotations["ai-factory/review-dropped"] | test(":pr-review-agent-run-c1:limit")' "$(lf o/r#52)" >/dev/null \
+  && ok "review: a review over the limit leaves a trace too" || bad "limit trace: $(jq -c .metadata.annotations "$(lf o/r#52)" 2>&1)"
 ! started pr-review-agent-run-d1 && ok "review: a waiting push review (observe) waits for the debounce" || bad "debounce"
 started pr-review-agent-run-f1 && ok "review: the factory's own review (mode auto) does not wait for the debounce" || bad "factory review debounce: $(cat "$w/d/out.log")"
 [ "$(jq -r '.metadata.annotations["ai-factory/review-starts"] | split(" ") | length' "$(lf o/r#53)")" = 4 ] \
