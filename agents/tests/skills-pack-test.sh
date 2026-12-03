@@ -238,6 +238,9 @@ for e in cat["entries"]:
     if e["active"] != listed: fail(f"{i}: active={e['active']} but kustomization.yaml {'lists' if listed else 'does not list'} it")
     if e["active"]: n_active += 1; active_desc += len(desc)
     dirs.discard(n)
+active_ids = {e["id"] for e in cat["entries"] if e.get("active") and "skill" in e}
+for n in re.findall(r"(?m)^\s*-\s*([a-z0-9-]+)\.SKILL\.md=", re.sub(r"(?m)^\s*#.*$", "", kust)):
+    if n not in active_ids: fail(f"kustomization.yaml lists {n}.SKILL.md, which is not an active catalog entry")
 if dirs: fail(f"directories without a catalog entry: {sorted(dirs)}")
 if n_active > 6 or active_desc > 1500: fail(f"{n_active} active skills with {active_desc} characters of descriptions (limits 6 and 1500)")
 print("ok   learned catalog is well formed" if not bad else "")
