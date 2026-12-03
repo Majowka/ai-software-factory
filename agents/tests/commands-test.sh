@@ -312,8 +312,12 @@ cmd_scan > /dev/null 2>&1
 ! grep -q '^post\|^req' "$w/gh.log" && [ "$(lease_ann o/r#6 size | jq -r .v)" = l ] && [ -e "$STATE/cmd.scan-now" ] \
   && ok "budget_take: with no GitHub writes left the size is in the Lease at once, the label and reaction wait, the next tick scans again" || bad "budget: $(cat "$w/gh.log") $(lease_ann o/r#6 size)"
 rm -f "$STATE/cmd.scan-now"
-GH_WRITE_BUDGET=300
+GH_WRITE_BUDGET=300; : > "$w/gh.log"
+cmd_scan > /dev/null 2>&1
+grep -q 'post repos/o/r/issues/6/labels {"labels":\["size:l"\]}' "$w/gh.log" && grep -q 'comments/130/reactions {"content":"+1"}' "$w/gh.log" \
+  && ok "budget back: the retried scan posts the label and the reaction" || bad "budget retry: $(cat "$w/gh.log")"
 # cut short by MAX_PAGES: since moves only to where the scan stopped
+jq --arg s "$(date -u -d '-1 hour' +%FT%TZ)" '.metadata.annotations["ai-factory/cmd-scan-at"] = $s' "$HB" > "$HB.t" && mv "$HB.t" "$HB"
 touch "$w/more-pages"; CMD_MAX_PAGES=1; cmd_ticks=0; before="$(jq -r '.metadata.annotations["ai-factory/cmd-scan-at"]' "$HB")"
 cmd_scan > "$w/cut.out" 2>&1
 grep -q "more than 1 pages" "$w/cut.out" && [ "$(jq -r '.metadata.annotations["ai-factory/cmd-scan-at"]' "$HB")" != "$before" ] && ok "MAX_PAGES: a cut-short scan is reported and continues where it stopped" || bad "max pages: $(cat "$w/cut.out")"
