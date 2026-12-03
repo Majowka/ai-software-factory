@@ -1,0 +1,73 @@
+# Nightly (02:41 UTC, off the */10 and */15 minutes of the other jobs): the smoke / canary run of the factory. Opens one small size-S task in the
+# sandbox repository CANARY_REPO, waits for the implement run and the independent review, asserts on time, size, LSP use, refusals,
+# Monitor/sleep waits and the review, and sets the commit status `factory/canary` on the default branch of STATUS_REPO (the gate of the next
+# pin, see gitops CI). After a pin run it by hand: kubectl -n ai-factory create job --from=cronjob/factory-canary canary-pin-<sha>.
+# Script: agents/canary/canary.sh (ConfigMap factory-canary). Starts in observation: DRY_RUN=true writes no status (the switch is a patch in gitops).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: factory-canary
+  namespace: agents
+spec:
+  schedule: "41 2 * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 2100
+      template:
+        spec:
+          serviceAccountName: factory-canary
+          restartPolicy: Never
+          volumes:
+            - name: script
+              configMap:
+                name: factory-canary
+            - name: config
+              configMap:
+                name: agent-config
+          containers:
+            - name: canary
+              image: ghcr.io/majowka/factory-agent:latest
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 64Mi
+              env:
+                - name: DRY_RUN
+                  value: "true"
+                - name: CANARY_REPO
+                  value: Majowka/factory-canary
+                - name: STATUS_REPO
+                  value: Majowka/gitops
+                - name: MAX_TOTAL_S
+                  value: "900"
+                - name: WAIT_S
+                  value: "1500"
+                - name: HOME
+                  value: /tmp
+                - name: NAMESPACE
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.namespace
+                - name: GITHUB_APP_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: github-app
+                      key: app-id
+                - name: GITHUB_APP_PRIVATE_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: github-app
+                      key: private-key.pem
+              command: [bash, /script/canary.sh]
+              volumeMounts:
+                - name: script
+                  mountPath: /script
+                  readOnly: true
+                - name: config
+                  mountPath: /config
+                  readOnly: true
