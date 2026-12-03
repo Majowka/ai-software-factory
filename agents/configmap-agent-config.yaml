@@ -1599,7 +1599,9 @@ data:
       },
       "hooks": {
         "PreToolUse": [
-          {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash /config/deny-source-print.sh"}]}
+          {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash /config/deny-source-print.sh"}]},
+          {"matcher": "LSP", "hooks": [{"type": "command", "command": "bash /config/lsp-gate.sh mark"}]},
+          {"matcher": "Edit|Write|MultiEdit", "hooks": [{"type": "command", "command": "bash /config/lsp-gate.sh gate"}]}
         ]
       },
       "env": {
@@ -1632,6 +1634,34 @@ data:
       | grep -v '[<>]' | grep -E -m1 "^[[:space:]]*(sed[[:space:]]+-n|nl|cat|head|tail)[[:space:]].*\.(go|py|ts|tsx|js)['\"]?([[:space:]]|$)")" || exit 0
     jq -cn --arg h "$(printf '%s' "$hit" | cut -c1-120)" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny",
       permissionDecisionReason: ("Printing a source file through bash is not allowed here (" + $h + "). Nothing in this command ran. Read the file with the Read tool (offset and limit) or ask the LSP tool, then run the command again WITHOUT that part (the rest of it is fine). Do not retry it unchanged.")}}'
+  # PreToolUse hooks of Claude Code (claude-settings.json) that make the agent use the LSP tool: the prompts and the skill asked for it and the models
+  # still did 0-1 calls per run (mm runs of 2026-12-03, tools.by.lsp 0). `mark` (matcher LSP) records that the session called LSP, whatever the answer;
+  # `gate` (matcher Edit|Write|MultiEdit) refuses the edit of an EXISTING .go/.py/.pyi/.ts/.tsx file until the session has made one LSP call, and says why.
+  # It refuses at most twice per file and 8 times per session (a batch of parallel edits of different files is refused as a whole), so a broken LSP tool cannot stall a run. Fail-open: no session id, no jq or any
+  # other error lets the edit through. State: $FACTORY_LSP_GATE_DIR (default /tmp/factory-lsp-gate), one directory per session id.
+  lsp-gate.sh: |
+    #!/usr/bin/env bash
+    in="$(cat)" || exit 0
+    sid="$(jq -r '.session_id // empty' <<<"$in" 2>/dev/null)" || exit 0
+    [[ "$sid" =~ ^[A-Za-z0-9._-]{1,80}$ ]] || exit 0
+    dir="${FACTORY_LSP_GATE_DIR:-/tmp/factory-lsp-gate}/$sid"
+    mkdir -p "$dir" 2>/dev/null || exit 0
+    if [ "${1:-}" = mark ]; then : > "$dir/lsp" 2>/dev/null; exit 0; fi
+    [ "${1:-}" = gate ] || exit 0
+    [ -e "$dir/lsp" ] && exit 0
+    path="$(jq -r '.tool_input.file_path // empty' <<<"$in" 2>/dev/null)" || exit 0
+    case "$path" in *.go|*.py|*.pyi|*.ts|*.tsx) ;; *) exit 0 ;; esac
+    [ -f "$path" ] || exit 0
+    # at most 2 refusals per file and 8 per session: a batch of parallel edits of different files is refused as a whole (the model has not seen
+    # the first refusal yet), and a broken LSP tool still cannot stall the run
+    key="$(printf '%s' "$path" | cksum | cut -d' ' -f1)"
+    n="$(cat "$dir/denied-$key" 2>/dev/null || echo 0)"; [[ "$n" =~ ^[0-9]+$ ]] || n=0
+    t="$(cat "$dir/denied" 2>/dev/null || echo 0)"; [[ "$t" =~ ^[0-9]+$ ]] || t=0
+    [ "$n" -lt 2 ] && [ "$t" -lt 8 ] || exit 0
+    echo $((n + 1)) > "$dir/denied-$key" 2>/dev/null || exit 0
+    echo $((t + 1)) > "$dir/denied" 2>/dev/null || exit 0
+    jq -cn --arg f "$(basename "$path")" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny",
+      permissionDecisionReason: ("Not edited: " + $f + ". The factory requires one LSP call before the first edit of a Go, Python or TypeScript file. Nothing was changed. Call the LSP tool now (documentSymbol on this file with line 1 and character 1, or findReferences on the symbol you are about to change), read what it returns, then repeat the same edit.")}}'
   # Bug issues need a regression test: a new test that fails on the base commit and passes after the change.
   # Source it: is_bug tells from the labels in /workspace/agent-labels whether the issue is a bug; REGRESSION_TEST_RULES
   # is the paragraph for the agent prompt; is_test_path tells a test file from its path. verify-build checks the test.
