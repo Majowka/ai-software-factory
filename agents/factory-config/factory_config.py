@@ -717,7 +717,8 @@ def pending_size_command(repo, numbers, ann):
         cur = json.loads(ann.get(LEASE_ANNOTATIONS["size"]) or "{}")
     except (TypeError, ValueError):
         cur = {}
-    cur_at = str(cur.get("at") or "") if isinstance(cur, dict) else ""
+    cur = cur if isinstance(cur, dict) else {}
+    cur_at = str(cur.get("at") or "")
     since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 86400))
     best, perms = None, {}
     for n in dict.fromkeys(numbers):
@@ -729,7 +730,12 @@ def pending_size_command(repo, numbers, ann):
             if not isinstance(c, dict) or (c.get("user") or {}).get("type") == "Bot":
                 continue
             m = SIZE_CMD.match(c.get("body") or "")
-            at = str(c.get("updated_at") or "")
+            # The comment the Lease names is applied, whatever its updated_at says now. Others count by created_at: updated_at also
+            # moves on a reaction (the reconciler's +1 on an older command), which would make an applied command look pending and
+            # cost every run of the task the whole wait. An edited old command is left to the reconciler (not waited for).
+            if c.get("id") == cur.get("comment_id"):
+                continue
+            at = str(c.get("created_at") or "")
             if m and at > cur_at and (best is None or at > best[0]) and can_write(repo, (c.get("user") or {}).get("login") or "", perms):
                 best = (at, c.get("id"), m.group(1).lower())
     return best[1:] if best else None
