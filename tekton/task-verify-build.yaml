@@ -604,10 +604,11 @@ spec:
               touch "$OUT/no-auto-merge"
             fi
             vnote="${suffix# after }"; vnote="build green${vnote:+ (${vnote#; })}"
-            # A frontend change is not checked by verify (no node_modules): say so instead of a plain "build green"
-            if grep -qE '^\| frontend \| :heavy_minus_sign:' "$OUT/ci-gates.md" 2>/dev/null; then
-              vnote="${vnote}; frontend not checked (CI only)"
-              printf '\n:warning: **Frontend not checked by the factory**: the change touches `frontend/`, but its lint, type check and tests run only in the repository CI.\n' >> "$OUT/verify-note.md"
+            # The frontend tests run in the verify gate (Vitest). When their environment could not be built (npm install failed for
+            # infrastructure reasons) the gate is "infra": say so instead of a plain "build green"
+            if grep -qE '^\| frontend \| :construction:' "$OUT/ci-gates.md" 2>/dev/null; then
+              vnote="${vnote}; frontend tests not run (infrastructure)"
+              printf '\n:warning: **Frontend tests not run by the factory**: the change touches `frontend/`, but their environment could not be built here; only the repository CI verifies it.\n' >> "$OUT/verify-note.md"
             fi
             if [ "$verdict" -eq 1 ] || [ "$verdict" -eq 2 ]; then vnote="${vnote}; the last self-review still asks for changes"
             elif [ "$verdict" -eq 3 ]; then vnote="${vnote}; self-review did not finish"; fi

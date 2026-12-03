@@ -2385,8 +2385,12 @@ data:
     #                  check on TimescaleDB (ci.yml alembic-check), against the shared verify-postgres service
     #   backend        backend/** or frontend/src/services/**: API contract check and the unit shards of
     #                  ci-backend.yml (unit-core, unit-api, unit-services, unit-bridge) on SQLite
+    #   frontend       frontend/**: the Vitest tests that import a changed file (`vitest related`, a changed test runs itself);
+    #                  the whole suite when package.json, the lock file or a Vitest/Vite/TypeScript config changed. npm ci
+    #                  (prepared before the agent starts, so the agent can run the same tests), a hard time limit per run (a test
+    #                  that never ends fails the gate instead of the step), unhandled errors fail the run like in CI
     # Not here, left to their CI: real-integration shards, bridge-go integration tests (MQTT), QEMU/OpenWRT, image
-    # builds, smoke, frontend. VERIFY_GATES=all runs every gate whatever the change; VERIFY_GATES="go bridge" only
+    # builds, smoke, frontend lint / type check / build (the tests are the frontend gate). VERIFY_GATES=all runs every gate whatever the change; VERIFY_GATES="go bridge" only
     # those (when the change touches them).
     set -uo pipefail
 
@@ -2448,6 +2452,16 @@ data:
       VIRTUAL_ENV="$bridge_venv" uv pip install -q -r "${ROOT}/bridge/requirements-dev.txt" flake8 bandit && venv_done "$bridge_venv"
     }
     env_go() { ( cd "${ROOT}/bridge-go" && go mod download ); }
+    # node_modules of the frontend (npm ci from the lock file, without install scripts). A tree that was installed from the same
+    # lock file is kept (the stamp), so the prepare step before the agent and the verify gate install it once
+    env_frontend() (
+      cd "${ROOT}/frontend" || return 1
+      [ -f package-lock.json ] || return 1
+      if [ -d node_modules ] && [ "$(cat node_modules/.factory-lock-sha 2>/dev/null)" = "$(sha256sum package-lock.json | cut -d' ' -f1)" ]; then return 0; fi
+      rm -rf node_modules
+      npm_config_cache="${HOME}/.cache/npm" npm ci --ignore-scripts --no-audit --no-fund --prefer-offline --loglevel=error \
+        && sha256sum package-lock.json | cut -d' ' -f1 > node_modules/.factory-lock-sha
+    )
 
     # env_run <env function>: an environment that cannot be built for reasons of the infrastructure (permissions, network,
     # disk) gives exit 4 (the gate is `infra`, not FAIL); any other failure (a dependency the change broke) stays exit 1
@@ -2467,12 +2481,13 @@ data:
       prepare)
         # One line per environment in $OUT/prepare.tsv: <name> <ok|fail|skip> <seconds>
         : > "${OUT}/prepare.tsv"; prep_rc=0
-        for e in backend guards bridge go; do
+        for e in backend guards bridge go frontend; do
           case "$e" in
             backend) fn=backend_env; need="${ROOT}/backend/requirements_ci.txt" ;;
             guards)  fn=env_guards;  need="${ROOT}/backend/requirements_ci.txt" ;;
             bridge)  fn=env_bridge;  need="${ROOT}/bridge/requirements-dev.txt" ;;
             go)      fn=env_go;      need="${ROOT}/bridge-go/go.mod" ;;
+            frontend) fn=env_frontend; need="${ROOT}/frontend/package-lock.json" ;;
           esac
           if [ ! -f "$need" ]; then printf '%s\tskip\t0\n' "$e" >> "${OUT}/prepare.tsv"; continue; fi
           t0=$SECONDS
@@ -2489,11 +2504,16 @@ data:
     - bridge (Python 3.11): PYTHONPATH=${bridge_pythonpath}\${PYTHONPATH:+:\$PYTHONPATH} ${bridge_venv}/bin/python -m pytest bridge/tests/unit/<file>   (flake8 and bandit are in that venv)
     - root guard tests: ${guards_venv}/bin/python -m pytest tests/unit/<file> scripts/ci
     - Go: cd bridge-go && go test ./<package>/...   (modules are downloaded; no -race, no integration tag)
+    - frontend (Vitest, node_modules are installed): cd frontend && NODE_OPTIONS=--max-old-space-size=2048 CI=1 timeout 300 npx --no-install vitest --config ./vitest.config.ts --run --maxWorkers=2 <test file>
+      or the tests that import a file you changed: ... --run related <changed source file>. Run every frontend test you changed or added
+      and the tests of the files you changed, and fix every failure and every "unhandled error" Vitest prints (verify fails on them like CI does;
+      a leaked timer or socket that keeps running after the test is such an error). A test that hangs is a failure (the timeout above kills it): do not
+      leave a test that waits for something that never comes (a fake-timer test must advance the timers it waits for).
     - Lint, like the verify step (Go: go vet x3 + golangci-lint with the repository's config; bridge: flake8 + Bandit) on the files
       you changed, in seconds. Run it before you finish and fix every finding (an unchecked error such as recv.Close() fails the gate):
         VERIFY_MODE=lint bash /config/verify--majowka--mesh-manager.sh
-    Not available to you: the verify-postgres database (alembic), the real-integration shards, the frontend (no node_modules:
-    its lint, type check and tests run only in the repository CI). Do not install packages.
+    Not available to you: the verify-postgres database (alembic), the real-integration shards, the frontend lint and type check (only the repository CI
+    runs them). Do not install packages.
     TXT
         exit 0 ;;
     esac
@@ -2756,6 +2776,33 @@ data:
       return "$rc"
     }
 
+    # gate_frontend: Vitest on the tests that import the changed files. The limit is wall clock: a test that deadlocks (an await on a
+    # timer that never fires, a socket that never closes) must end the gate with its name in the log, not the verify step
+    gate_frontend() {
+      env_run env_frontend || return $?
+      cd "$ROOT" || return 1
+      local rc=0 limit="${VERIFY_FRONTEND_TIMEOUT:-420}" args=() files=() f
+      local cfg_re='^frontend/(package(-lock)?\.json|(vitest|vite|alias)\.config\.[cm]?[jt]s|tsconfig[^/]*\.json|src/(setupTests|test-setup|setup)[^/]*)$'
+      mapfile -t files < <(grep -E '^frontend/' <<<"$CHANGED" | while IFS= read -r f; do [ -f "$f" ] && echo "${f#frontend/}"; done)
+      if grep -qE "$cfg_re" <<<"$(printf 'frontend/%s\n' "${files[@]}")"; then
+        echo "--- frontend: configuration or dependencies changed, the whole Vitest suite ---"; limit="${VERIFY_FRONTEND_FULL_TIMEOUT:-900}"
+      else
+        mapfile -t files < <(printf '%s\n' "${files[@]}" | grep -E '^src/' | grep -vE '\.(md|snap)$')
+        if [ "${#files[@]}" -eq 0 ]; then echo "--- frontend: no source file changed, nothing to run ---"; return 0; fi
+        echo "--- frontend: tests related to ${#files[@]} changed file(s) ---"; args=(related "${files[@]}")
+      fi
+      cd frontend || return 1
+      # CI=1: no watch mode and no prompts. NODE_OPTIONS: the step is shared with the other gates (6 GiB), CI gives Node 3 GiB
+      CI=1 NO_COLOR=1 NODE_OPTIONS="--max-old-space-size=2048" timeout -k 15 "$limit" \
+        npx --no-install vitest --config ./vitest.config.ts --run --passWithNoTests --bail=5 --maxWorkers=2 "${args[@]}" || rc=$?
+      if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+        echo "error: Vitest did not finish within ${limit}s: a test hangs (a promise or timer that never resolves, a socket that never closes). Find the last test named above and fix it; do not raise the timeout."
+      elif [ "$rc" -ne 0 ]; then
+        echo "error: frontend tests failed (Vitest exit ${rc}); unhandled errors after the tests (for example a reconnect timer that survives the test) count as failures, as in CI. Run the same command from frontend/ to see them."
+      fi
+      return "$rc"
+    }
+
     gate_alembic() {
       env_run backend_env || return $?
       local host="${VERIFY_PG_HOST:-verify-postgres}" db
@@ -2921,6 +2968,7 @@ data:
     }
     lane_guards() {
       if want guards .; then run_gate guards gate_guards .; fail_fast_trip guards; else skip_gate guards "not selected"; fi
+      if want frontend '^frontend/'; then run_gate frontend gate_frontend frontend; else skip_gate frontend "no change in frontend/"; fi
     }
     lane_alembic_backend() {
       if ! want alembic '^backend/(alembic/|app/models/|app/core/database|requirements)'; then skip_gate alembic "no migration or model change"
@@ -2952,7 +3000,7 @@ data:
         [ -f "$f" ] || continue
         while IFS=$'\t' read -r n st sc nt; do rec_line[$n]="$st"$'\t'"$sc"$'\t'"$nt"; done < "$f" 2>/dev/null || true
       done
-      for n in guards go bridge alembic backend; do
+      for n in guards frontend go bridge alembic backend; do
         if [ -n "${rec_line[$n]:-}" ]; then
           IFS=$'\t' read -r st sc nt <<< "${rec_line[$n]}"
           record "$n" "$st" "$sc" "$nt"
@@ -2964,8 +3012,6 @@ data:
     else
       lane_guards_backend; lane_go_bridge
     fi
-    # The frontend is not checked here (the workspace has no node_modules): a change there must not read as verified
-    if touches '^frontend/'; then record frontend skip 0 "frontend changed but NOT checked here (no node_modules); only CI Frontend verifies it"; fi
 
     # ---- summary (stdout and ci-gates.md)
     failed=0
@@ -2975,7 +3021,7 @@ data:
         case "${G_STATUS[$i]}" in pass) icon=':white_check_mark: pass' ;; warn) icon=':warning: repo problem' ;; infra) icon=':construction: infrastructure, not run' ;; FAIL) icon=':x: fail'; failed=1 ;; *) icon=':heavy_minus_sign: skipped' ;; esac
         printf '| %s | %s | %ss | %s |\n' "${G_NAME[$i]}" "$icon" "${G_SECS[$i]}" "$(printf '%s' "${G_NOTE[$i]}" | tr '|' '/')"
       done
-      printf '\nNot run here (left to the repository CI): real-integration shards, bridge-go integration (MQTT), QEMU/OpenWRT, image builds, smoke, frontend.\n'
+      printf '\nNot run here (left to the repository CI): real-integration shards, bridge-go integration (MQTT), QEMU/OpenWRT, image builds, smoke, frontend lint / type check / build.\n'
     } > "$GATES_MD"
     echo "=== CI gates summary ==="
     cat "$GATES_MD"
