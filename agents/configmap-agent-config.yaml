@@ -1621,14 +1621,20 @@ data:
     [ -n "$cmd" ] || exit 0
     # Redirects to a file are writes, not prints (cat > x.py <<EOF, cat a.txt > out.go): segments with one are skipped, after fd
     # redirects (2>&1, >/dev/null) are cut out of the command.
-    # Heredoc bodies are data (a file being written, a script), not commands: dropped before the check, the line with << stays.
+    # Heredoc bodies are data (a file being written, a script that is not run), not commands: dropped before the check, the line with << stays.
+    # Kept (checked like any command) when the body can be executed or expanded: the heredoc feeds a shell (bash, sh, zsh, dash, eval, source)
+    # or its delimiter is unquoted and the body has a command substitution ($( or a backtick). The shell may be path-qualified and follow sudo/env/exec/xargs/command/nohup/time
+    # without flags; a wrapper with flags (xargs -0 sh) is not recognised: its body stays data (limit, the hook is a guide for the agent, not a sandbox).
     # A heredoc start is << not preceded or followed by another < (so not <<< here-strings); a body that is never closed is kept.
     hit="$(printf '%s\n' "$cmd" | awk '
         function flush() { for (i = 0; i < n; i++) print held[i]; n = 0 }
-        tag != "" { l = $0; sub(/^\t+/, "", l); if (l == tag) { tag = ""; n = 0 } else held[n++] = $0; next }
+        tag != "" { l = $0; sub(/^\t+/, "", l)
+          if (l == tag) { if (shell || (!quoted && subst)) flush(); tag = ""; n = 0 } else { held[n++] = $0; if ($0 ~ /\$\(|`/) subst = 1 }
+          next }
         { print }
         match($0, /(^|[^<])<<-?[[:space:]]*["'"'"']?[A-Za-z_][A-Za-z0-9_]*/) {
-          t = substr($0, RSTART, RLENGTH); sub(/^[^<]?<<-?[[:space:]]*["'"'"']?/, "", t); tag = t; n = 0 }
+          t = substr($0, RSTART, RLENGTH); quoted = (t ~ /<<-?[[:space:]]*["'"'"']/); sub(/^[^<]?<<-?[[:space:]]*["'"'"']?/, "", t); tag = t; n = 0; subst = 0
+          shell = ($0 ~ /(^|[;&|(])[[:space:]]*((sudo|env|exec|xargs|command|nohup|time)[[:space:]]+)*(\/[^[:space:]]*\/)?(bash|sh|zsh|dash|ksh|eval|source)([[:space:]]|$)/) }
         END { if (tag != "") flush() }' \
       | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g' | tr ';&|()`' '\n' \
       | grep -v '[<>]' | grep -E -m1 "^[[:space:]]*(sed[[:space:]]+-n|nl|cat|head|tail)[[:space:]].*\.(go|py|ts|tsx|js)['\"]?([[:space:]]|$)")" || exit 0

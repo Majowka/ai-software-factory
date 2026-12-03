@@ -71,6 +71,7 @@ assert not [x for x in cl_deny if re.match(r"(cat|head|tail|nl|sed)\b", x)], cl_
 for cmd in allowed:
     for name, rules in oc.items():
         assert not any(oc_denied(rules, c) for c in split(cmd)), f"{name}: refused {cmd!r}"
+    assert not any(cl_denied(c) for c in split(cmd)), f"claude-settings.json: refused {cmd!r}"
 for cmd in denied:
     for name, rules in oc.items():
         assert any(oc_denied(rules, c) for c in split(cmd)), f"{name}: allowed {cmd!r}"
@@ -107,8 +108,76 @@ refused "$(printf "cat <<< foo\ncat internal/a.go")"
 refused "$(printf "echo \$((1 << n))\ncat internal/a.go")"
 refused "$(printf "cat > r.go <<'EOF'\npackage x\ncat internal/a.go")"
 passes 'go test ./... 2>&1 | tail -n 40'
+# a heredoc body that is executed or expanded is still checked (review of #241): a shell reads it, an unquoted delimiter expands $( ) and backticks
+refused "$(printf "bash <<'EOF'\ncat internal/a.go\nEOF")"
+refused "$(printf "sh -s <<EOF\nsed -n 1,5p main.go\nEOF")"
+refused "$(printf "cat <<EOF\n\$(cat internal/a.go)\nEOF")"
+refused "$(printf "cat <<EOF\n\`head -n 5 b.py\`\nEOF")"
+passes "$(printf "cat <<'EOF' > notes.txt\n\$(cat internal/a.go)\nEOF")"
+passes "$(printf "cat > x.go <<'EOF'\npackage x\nEOF\nbash run.sh")"
+passes "$(printf "cat > source.go <<'EOF'\ncat internal/a.go\nEOF")"
+passes "$(printf "cat > sh.py <<'EOF'\nhead -n 3 b.py\nEOF")"
+refused "$(printf "cd app && bash <<'EOF'\ncat internal/a.go\nEOF")"
+refused "$(printf "cat run.txt | sh <<'EOF'\ncat internal/a.go\nEOF")"
+refused "$(printf "/bin/bash <<'EOF'\ncat internal/a.go\nEOF")"
+refused "$(printf "env bash <<'EOF'\ncat internal/a.go\nEOF")"
+refused "$(printf "exec bash <<'EOF'\ncat internal/a.go\nEOF")"
 passes "$(printf "python3 - <<'EOF'\nimport json\nprint(json.load(open('a.json')))\nEOF")"
 echo "ok: the hook refuses source printing with a reason, anything else passes through"
+
+# --- corpus of real commands (fixtures/permission-corpus.tsv): the verdict of every layer must match the intent ---
+# A rule is matched against each simple command AND against the whole command (`*` also matches newlines; Claude Code cuts at | only): a heredoc
+# `cat >> router.go <<EOF ... EOF` was refused whole by `cat *.go` (mm runs of 2026-12-03). Allowed commands must pass every
+# layer that applies; refused ones must be refused by the hook (with a reason) and, for layers=all, by the OpenCode rules too.
+python3 - "$repo_root/agents/configmap-agent-config.yaml" "$repo_root/agents/tests/fixtures/permission-corpus.tsv" "$w/hook.sh" <<'CORPUS'
+import sys, re, json, yaml, subprocess
+d = yaml.safe_load(open(sys.argv[1]))["data"]
+hook = sys.argv[3]
+
+def rx(p):
+    return re.compile("^" + ".*".join(re.escape(x) for x in p.split("*")) + "$", re.S)
+
+def parts(cmd, tool):
+    # OpenCode cuts a command at ; && || |, Claude Code at | only (checked with a mock API); both also match the whole command
+    sep = r"&&|\|\||;|\|" if tool == "opencode" else r"\|"
+    return [cmd] + [c.strip() for c in re.split(sep, cmd) if c.strip()]
+
+oc = {k: json.loads(d[k])["permission"]["bash"] for k in ("opencode.json", "opencode-isolated.json")}
+cl = json.loads(d["claude-settings.json"])["permissions"]
+cl_deny = [re.fullmatch(r"Bash\((.*)\)", x).group(1) for x in cl["deny"] if x.startswith("Bash(")]
+
+def oc_denied(rules, cmd):
+    verdict = None
+    for p, v in rules.items():
+        if rx(p).match(cmd):
+            verdict = v
+    return verdict == "deny"
+
+def cl_denied(cmd):
+    return any(rx(p.replace(":*", " *") if p.endswith(":*") else p).match(cmd) for p in cl_deny)
+
+def hook_denied(cmd):
+    out = subprocess.run(["bash", hook], input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}}),
+                         capture_output=True, text=True).stdout
+    return bool(out) and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+n = 0
+for line in open(sys.argv[2]):
+    if line.startswith("#") or not line.strip():
+        continue
+    expect, layers, cmd, src = line.rstrip("\n").split("\t")
+    cmd = cmd.replace("\\n", "\n")
+    layer = {"hook": hook_denied(cmd), "claude rules": any(cl_denied(c) for c in parts(cmd, "claude"))}
+    if layers == "all":
+        for name, rules in oc.items():
+            layer[name] = any(oc_denied(rules, c) for c in parts(cmd, "opencode"))
+    for name, denied in layer.items():
+        if name == "claude rules" and expect == "deny":
+            continue  # Claude Code: the hook is the guard for source printing, its deny rules do not list it
+        assert denied == (expect == "deny"), f"corpus ({src}): {name} {'refused' if denied else 'allowed'} {cmd!r}, expected {expect}"
+    n += 1
+print(f"ok: permission corpus, {n} real commands, hook and rules agree with the intent")
+CORPUS
 
 # --- the LSP gate: the first edit of an existing Go/Python/TypeScript file is refused with a reason until the session called LSP ---
 python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w" <<'PY'
