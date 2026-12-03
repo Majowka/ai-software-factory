@@ -175,14 +175,16 @@ def oc_denied(rules, cmd):
 def cl_denied(cmd):
     return any(rx(p.replace(":*", " *") if p.endswith(":*") else p).match(cmd) for p in cl_deny)
 
-def hook_denied(cmd):
+def hook_outcome(cmd):
+    # "deny" (the whole command refused), "cut" (the printing parts replaced by an echo, the rest runs) or "allow"
     out = subprocess.run(["bash", hook], input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}}),
                          capture_output=True, text=True).stdout
     if not out:
-        return False
+        return "allow"
     o = json.loads(out)["hookSpecificOutput"]
-    # a printing part cut out of a longer command (replaced by an echo) counts as refused: the print does not run
-    return o["permissionDecision"] == "deny" or (o["permissionDecision"] == "allow" and "echo factory: not run," in o["updatedInput"]["command"])
+    if o["permissionDecision"] == "allow" and "echo factory: not run," in o["updatedInput"]["command"]:
+        return "cut"
+    return o["permissionDecision"]
 
 n = 0
 for line in open(sys.argv[2]):
@@ -190,14 +192,16 @@ for line in open(sys.argv[2]):
         continue
     expect, layers, cmd, src = line.rstrip("\n").split("\t")
     cmd = cmd.replace("\\n", "\n")
-    layer = {"hook": hook_denied(cmd), "claude rules": any(cl_denied(c) for c in parts(cmd, "claude"))}
+    got = hook_outcome(cmd)
+    assert got == expect, f"corpus ({src}): hook gave {got} for {cmd!r}, expected {expect}"
+    layer = {"claude rules": any(cl_denied(c) for c in parts(cmd, "claude"))}
     if layers == "all":
         for name, rules in oc.items():
             layer[name] = any(oc_denied(rules, c) for c in parts(cmd, "opencode"))
     for name, denied in layer.items():
-        if name == "claude rules" and expect == "deny":
+        if name == "claude rules" and expect != "allow":
             continue  # Claude Code: the hook is the guard for source printing, its deny rules do not list it
-        assert denied == (expect == "deny"), f"corpus ({src}): {name} {'refused' if denied else 'allowed'} {cmd!r}, expected {expect}"
+        assert denied == (expect != "allow"), f"corpus ({src}): {name} {'refused' if denied else 'allowed'} {cmd!r}, expected {expect}"
     n += 1
 print(f"ok: permission corpus, {n} real commands, hook and rules agree with the intent")
 CORPUS
