@@ -73,6 +73,16 @@ cm = yaml.safe_load(open(os.path.join(root, "agents/configmap-agent-config.yaml"
 check("pr-auto-review: REVIEW_AUTO_REPOS lists the repositories of the automatic review (infrastructure, gitops, ai-software-factory)",
       'REVIEW_AUTO_REPOS="Majowka/infrastructure Majowka/gitops Majowka/ai-software-factory"' in cm)
 
+# --- new-issue (#264): automatic runs for the three main factory repositories (not factory-canary) ---
+ni = trigs.get("new-issue")
+check("new-issue: trigger exists", bool(ni))
+if ni:
+    ni_flt = " ".join(p["value"] for ic in ni["interceptors"] for p in ic.get("params", []) if p["name"] == "filter")
+    m = re.search(r"body\.repository\.full_name\s+in\s+\[([^\]]+)\]", ni_flt)
+    repos = re.findall(r"'([^']+)'", m.group(1)) if m else []
+    check("new-issue: covers ai-software-factory, mesh-manager and infrastructure (not factory-canary)",
+          set(repos) == {"Majowka/ai-software-factory", "Majowka/mesh-manager", "Majowka/infrastructure"})
+
 print(f"{fails} failure(s)")
 sys.exit(1 if fails else 0)
 PY
