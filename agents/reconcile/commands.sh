@@ -380,7 +380,15 @@ cmd_handle() {
   if [ -n "$last" ] && [ "${last##*:}" = "$hash" ]; then
     cmd_handled="$cmd_handled ${key}${hash}"; cmd_dirty=1; return 0
   fi
-  task="$(awk -v k="${repo}#${n}" '$1 == k { print $2 }' "$TASK_OF_FILE" 2>/dev/null)"; task="${task:-${repo}#${n}}"
+  # The task of a pull request is its issue (load-factory-config reads the Lease of that issue). TASK_OF_FILE lists only the pull
+  # requests with a live run, so a pull request outside it is resolved the way reconcile.sh does (branch issue-<nr>, Closes #<nr>);
+  # an issue (the pull request lookup answers 404) and an unreadable pull request stay their own task
+  task="$(awk -v k="${repo}#${n}" '$1 == k { print $2 }' "$TASK_OF_FILE" 2>/dev/null)"
+  if [ -z "$task" ] && [ "$cm" != observe ] && declare -F pr_task >/dev/null; then
+    task="$(pr_task "${repo}#${n}" 2>/dev/null)"
+    if [ -z "$task" ] && [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ]; then return 2; fi
+  fi
+  task="${task:-${repo}#${n}}"
   kind="$(cmd_kind "$body")"
   if [ "$cm" = observe ]; then
     # An instruction that starts with `go` is no command: observe has nothing to show for it
