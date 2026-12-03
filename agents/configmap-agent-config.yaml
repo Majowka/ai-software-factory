@@ -168,6 +168,31 @@ data:
       # Tokens and time of the work behind this description (usage-footer.sh); the issue comment repeats it
       if [ -f /config/usage-footer.sh ]; then ( source /config/usage-footer.sh && usage_footer publish ) || true; fi
     }
+    # pr_body_splice <new description file> < body > new body: the agent's part of a description written by pr_body (from the first line
+    # `### What changed and why` or `_The agent left no summary` up to `### Verification (pipeline)`) replaced by the file, with a note.
+    # Exit 1 (nothing printed) when the body has not that shape (a person's description is never rewritten).
+    pr_body_splice() {
+      awk -v f="$1" '
+        BEGIN { while ((getline l < f) > 0) desc = desc l "\n" }
+        state == 0 && ($0 ~ /^### What changed and why/ || $0 ~ /^_The agent left no summary/) {
+          out = out desc "\n<sub>Description updated after a later fix of this pull request.</sub>\n\n"; state = 1; next }
+        state == 1 && $0 ~ /^### Verification \(pipeline\)/ { state = 2 }
+        state == 1 { next }
+        { out = out $0 "\n" }
+        END { if (state != 2) exit 1; printf "%s", out }'
+    }
+    # pr_body_refresh <owner/repo> <pr> <new description file>: the fix of a later run (pr-comment-agent, a verify fix round) changed what the
+    # pull request does: the description says so (mm round 5: PR 6984 promised changes that were not in the diff). Only a body opened by the
+    # factory (pr_body: the footer "Opened by the AI factory"); the rest of it (Closes, verification, plan) stays. Needs GH_TOKEN.
+    pr_body_refresh() {
+      local repo="$1" pr="$2" f="$3" body new
+      body="$(gh api "repos/${repo}/pulls/${pr}" --jq '.body // ""')" || return 1
+      grep -q '_Opened by the AI factory' <<<"$body" || { echo "pr_body_refresh: not a description of the factory, left as it is"; return 0; }
+      new="$(head -c 20000 "$f" | iconv -f utf-8 -t utf-8 -c 2>/dev/null || head -c 20000 "$f")"
+      printf '%s\n' "$new" > "$f.capped"
+      body="$(printf '%s\n' "$body" | pr_body_splice "$f.capped")" || { echo "pr_body_refresh: the description has not the factory's sections, left as it is"; return 0; }
+      gh api -X PATCH "repos/${repo}/pulls/${pr}" -f body="$body" >/dev/null && echo "pull request description refreshed"
+    }
   # Footer with the tokens and time of the agent tasks behind a post (plan, summary, pull request description, review),
   # sourced by the publishing steps (needs jq). Reads agent-tasks.jsonl (agent-run.sh: tok, usd, s, ran).
   #   usage_footer <stage>: the footer for the tasks since the last stage, as markdown (empty when no tokens are known).
@@ -1611,7 +1636,8 @@ data:
         "PreToolUse": [
           {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash /config/deny-source-print.sh"}]},
           {"matcher": "LSP", "hooks": [{"type": "command", "command": "bash /config/lsp-gate.sh mark"}]},
-          {"matcher": "Edit|Write|MultiEdit", "hooks": [{"type": "command", "command": "bash /config/lsp-gate.sh gate"}]}
+          {"matcher": "Edit|Write|MultiEdit", "hooks": [{"type": "command", "command": "bash /config/lsp-gate.sh gate"}]},
+          {"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash", "hooks": [{"type": "command", "command": "bash /config/deny-workflow-edit.sh"}]}
         ]
       },
       "env": {
@@ -1676,6 +1702,34 @@ data:
     hit="$(head -n 1 <<<"$hit")"
     jq -cn --arg h "$(printf '%s' "$hit" | cut -c1-120)" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny",
       permissionDecisionReason: ("Printing a source file through bash is not allowed here (" + $h + "). Nothing in this command ran. Read the file with the Read tool (offset and limit) or ask the LSP tool, then run the command again WITHOUT that part (the rest of it is fine). Do not retry it unchanged.")}}'
+  # PreToolUse hook of Claude Code (claude-settings.json): the agent does not change the CI workflows (.github/workflows/). In mm round 5
+  # (PR 6985) a repository guard failed because a new test file was not listed in a CI shard, and the agent edited ci-backend.yml to make it
+  # pass; only the review caught it. Edit/Write/MultiEdit/NotebookEdit of a path under .github/workflows/ and a Bash command that names that
+  # directory together with a write (sed -i, perl -i, >, tee, cp, mv, rm, git checkout/restore/apply, patch) are refused with the right fix.
+  # Reading the workflows stays allowed. The refused paths go to the LSP gate's refused-paths file, so they do not count as a protected file
+  # that stops the fix rounds (denied_edits): the agent is expected to fix the change another way. A guide, not a sandbox (python -c is not
+  # recognised); the review and the diff gate still see the diff. Fail-open: any error lets the call through.
+  deny-workflow-edit.sh: |
+    #!/usr/bin/env bash
+    in="$(cat)" || exit 0
+    tool="$(jq -r '.tool_name // empty' <<<"$in" 2>/dev/null)" || exit 0
+    wf='(^|/)\.github/workflows(/|$)'
+    if [ "$tool" = Bash ]; then
+      cmd="$(jq -r '.tool_input.command // empty' <<<"$in" 2>/dev/null)" || exit 0
+      grep -qE '\.github/workflows' <<<"$cmd" || exit 0
+      # fd redirects (2>&1, >/dev/null) are no writes
+      w="$(printf '%s' "$cmd" | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g')"
+      grep -qE '>|(^|[;&|(`[:space:]])(tee|cp|mv|rm|install|patch|truncate|ln)[[:space:]]|sed[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-[a-zA-Z]*i|perl[[:space:]]+-[a-zA-Z]*i|git[[:space:]]+(checkout|restore|apply|rm|mv)' <<<"$w" || exit 0
+      what="this command"
+    else
+      path="$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' <<<"$in" 2>/dev/null)" || exit 0
+      grep -qE "$wf" <<<"$path" || exit 0
+      mkdir -p "${FACTORY_LSP_GATE_DIR:-/tmp/factory-lsp-gate}" 2>/dev/null
+      printf '%s\n' "$path" >> "${FACTORY_LSP_GATE_DIR:-/tmp/factory-lsp-gate}/refused-paths" 2>/dev/null
+      what="$(basename "$path")"
+    fi
+    jq -cn --arg w "$what" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny",
+      permissionDecisionReason: ("Changing .github/workflows/ is not allowed here (" + $w + "): the factory does not change CI workflows, and nothing was changed. Leave the workflow files as they are. If a repository guard fails because a NEW test file is not listed in a CI workflow or shard, do not edit the workflow: move those tests into an existing test file that CI already runs, or into a test directory CI already covers, and delete the new file. If the task really needs a workflow change, finish the rest and say so under Known limitations in .agent-summary.md.")}}'
   # PreToolUse hooks of Claude Code (claude-settings.json) that make the agent use the LSP tool: the prompts and the skill asked for it and the models
   # still did 0-1 calls per run (mm runs of 2026-12-03, tools.by.lsp 0). `mark` (matcher LSP) records that the session called LSP, whatever the answer;
   # `gate` (matcher Edit|Write|MultiEdit) refuses the edit of an EXISTING, git-tracked .go/.py/.pyi/.ts/.tsx file until the session has made one LSP call, and says why.
@@ -2561,14 +2615,21 @@ data:
     PY
     }
 
+    # guards_hint: the fix for a guard that wants a CI workflow change. The repository's own advice (check-test-shard-coverage.py) is to add a
+    # new test file to a shard in .github/workflows, which the factory agent must not do (mm round 5, PR 6985: the agent edited ci-backend.yml).
+    # Printed last, so it is also the note of the FAIL record that the fix agent reads.
+    guards_hint() {
+      echo "factory: fix without touching .github/workflows/ (agents must not edit CI workflows): if a NEW test file is not covered by a CI shard, move its tests into an existing test file, or into a test directory that already holds tests CI runs (a subdirectory listed in COVERED_BY_CI), and delete the new file; do not add it to a workflow."
+    }
     gate_guards() {
       python3 scripts/ci/check-test-shard-coverage.py --self-test > /dev/null
-      python3 scripts/ci/check-test-shard-coverage.py
+      python3 scripts/ci/check-test-shard-coverage.py || { local rc0=$?; guards_hint; return "$rc0"; }
       env_run env_guards || return $?
       local v="$guards_venv"
       local log="${GATE_LOGS}/guards-pytest.log"
       "$v/bin/python" -m pytest tests/unit scripts/ci -q -rs -p no:cacheprovider 2>&1 | tee "$log" | tail -n 40
       local rc="${PIPESTATUS[0]}" summary; summary="$(tail -n 1 "$log")"
+      if [ "$rc" -ne 0 ] && grep -qiE 'workflow|shard' "$log"; then guards_hint; fi
       [ "$rc" -eq 0 ] || return "$rc"
       if grep -q skipped <<<"$summary"; then echo "error: guard tests were skipped (CI fails on skips): $summary"; return 1; fi
     }

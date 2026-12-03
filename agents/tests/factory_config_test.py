@@ -428,7 +428,7 @@ class TaskState(unittest.TestCase):
 
     def gh(self, *args):
         path = args[-1]
-        v = self.api.get(path)
+        v = self.api.get(path, self.api.get(path.split("?")[0]))  # a query (since=<now>) may be left out of the stub's key
         if isinstance(v, str):
             return subprocess.CompletedProcess(args, 1, "", v)
         if v is None:
@@ -437,6 +437,8 @@ class TaskState(unittest.TestCase):
 
     def read_lease(self, name):
         self.lease_names.append(name)
+        if isinstance(self.lease, list):
+            return self.lease.pop(0) if len(self.lease) > 1 else self.lease[0]
         return self.lease
 
     def pr(self, number, ref="feature-x", body="", user="User", perm=None, head_repo="Majowka/demo", login="alice"):
@@ -535,6 +537,74 @@ class TaskState(unittest.TestCase):
         self.lease = ("ok", {})
         _, rc2, _, _ = self.load_bundle(("--number", "12"))
         self.assertEqual(rc2, 0)
+
+    def size_comment(self, number, body, at, user="User", cid=1, login="kamil", perm="write"):
+        self.api.setdefault(f"repos/Majowka/demo/issues/{number}/comments", []).append(
+            {"id": cid, "body": body, "updated_at": at, "user": {"type": user, "login": login}})
+        self.api[f"repos/Majowka/demo/collaborators/{login}/permission"] = {"permission": perm}
+
+    def test_no_wait_for_the_size_command_of_a_reader(self):
+        # the reconciler never applies it, so waiting for it would cost every run of the task the whole wait
+        self.api["repos/Majowka/demo/issues/12"] = {"number": 12}
+        self.size_comment(12, "@ai size l", "2026-12-03T12:31:35Z", login="guest", perm="read")
+        self.size_comment(12, "@ai size m", "2026-12-03T12:32:35Z", login="nobody", cid=2)
+        self.api["repos/Majowka/demo/collaborators/nobody/permission"] = "HTTP 502"  # unreadable: no
+        self.lease = ("ok", {})
+        self.assertIsNone(fc.pending_size_command("Majowka/demo", ["12"], {}))
+
+    def test_waits_for_a_size_command_the_reconciler_has_not_applied_yet(self):
+        # mm round 5: `@ai size l` at 12:31:35, the run read the Lease before the reconciler wrote it
+        self.api["repos/Majowka/demo/issues/12"] = {"number": 12}
+        self.size_comment(12, "@ai size L", "2026-12-03T12:31:35Z", cid=7)
+        self.size_comment(12, "@ai implement: fix it", "2026-12-03T12:32:37Z", cid=8)
+        size = '{"v": "l", "src": "human", "comment_id": 7, "at": "2026-12-03T12:31:35Z"}'
+        self.lease = [("ok", {}), ("ok", {}), ("ok", {"ai-factory/size": size})]
+        sleeps = []
+        orig = fc.time.sleep
+        fc.time.sleep = sleeps.append
+        err = io.StringIO()
+        try:
+            with redirect_stderr(err):
+                info, files = fc.task_files("Majowka/demo", "12")
+        finally:
+            fc.time.sleep = orig
+        self.assertEqual(files.get("size"), "l human\n")
+        self.assertEqual(len(sleeps), 2)
+        self.assertIn("not in the Lease yet", err.getvalue())
+
+    def test_no_wait_without_a_newer_size_command(self):
+        self.api["repos/Majowka/demo/issues/12"] = {"number": 12}
+        self.size_comment(12, "@ai size s", "2026-12-03T12:31:35Z")                 # already in the Lease
+        self.size_comment(12, "@ai size m", "2026-12-03T12:40:00Z", user="Bot", cid=2)  # a Bot: never a command here
+        self.size_comment(12, "@ai size xl", "2026-12-03T12:41:00Z", cid=3)          # malformed
+        self.size_comment(12, "@ai size m please", "2026-12-03T12:42:00Z", cid=4)    # not the exact form
+        self.lease = ("ok", {"ai-factory/size": '{"v": "s", "src": "human", "comment_id": 1, "at": "2026-12-03T12:31:35Z"}'})
+        orig = fc.time.sleep
+        fc.time.sleep = lambda s: self.fail("waited")
+        try:
+            info, files = fc.task_files("Majowka/demo", "12")
+        finally:
+            fc.time.sleep = orig
+        self.assertEqual(files.get("size"), "s human\n")
+        self.assertIsNone(fc.pending_size_command("Majowka/demo", ["99"], {}))      # unreadable comments: nothing pending
+
+    def test_size_wait_gives_up(self):
+        self.api["repos/Majowka/demo/issues/12"] = {"number": 12}
+        self.size_comment(12, "@ai size m", "2026-12-03T12:31:35Z")
+        self.lease = ("absent", {})
+        clock = [1000.0]
+        orig_sleep, orig_time = fc.time.sleep, fc.time.time
+        fc.time.sleep = lambda s: clock.__setitem__(0, clock[0] + s)
+        fc.time.time = lambda: clock[0]
+        err = io.StringIO()
+        try:
+            with redirect_stderr(err):
+                info, files = fc.task_files("Majowka/demo", "12")
+        finally:
+            fc.time.sleep, fc.time.time = orig_sleep, orig_time
+        self.assertNotIn("size", files)
+        self.assertEqual(info["lease"], "absent")
+        self.assertIn("goes on without it", err.getvalue())
 
     def test_bundle_directory_is_cleared(self):
         d = tempfile.mkdtemp()

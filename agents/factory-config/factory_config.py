@@ -699,10 +699,82 @@ def norm_json(raw, want):
     return text if len(text.encode()) <= MAX_TASK_JSON else None
 
 
+# The one valid size command (SIZE_CMD_RE of agents/reconcile/reserved-command.sh, in Python's syntax: \Z for \z)
+SIZE_CMD = re.compile(r"\A@ai[ \t\r\n\f]+(?i:size[ \t\r\n\f]+([sml]))[ \t\r\n\f]*\Z")
+# How long a run waits for a size command that the reconciler has not applied yet (its scan runs every few ticks: in mm round 5
+# `@ai implement` came a minute after `@ai size`, the run loaded the Lease at 12:33:57 and the size was written at 12:34:30)
+SIZE_WAIT_SECONDS = int(os.environ.get("FACTORY_SIZE_WAIT_SECONDS", "240") or 0)
+SIZE_POLL_SECONDS = 10
+
+
+def pending_size_command(repo, numbers, ann):
+    """The newest `@ai size` of a person on the issue / pull request NUMBERS (last 24 h) that is newer than the size of the
+    Lease (annotations ANN): (comment id, size) or None. Only an author with write access counts (the reconciler applies no
+    other: waiting for the command of a reader would cost every run of the task the whole wait). Never raises."""
+    try:
+        cur = json.loads(ann.get(LEASE_ANNOTATIONS["size"]) or "{}")
+    except (TypeError, ValueError):
+        cur = {}
+    cur_at = str(cur.get("at") or "") if isinstance(cur, dict) else ""
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 86400))
+    best, perms = None, {}
+    for n in dict.fromkeys(numbers):
+        try:
+            items = gh_json(f"repos/{repo}/issues/{n}/comments?per_page=100&since={since}") or []
+        except (RuntimeError, ValueError, OSError):
+            continue
+        for c in items if isinstance(items, list) else []:
+            if not isinstance(c, dict) or (c.get("user") or {}).get("type") == "Bot":
+                continue
+            m = SIZE_CMD.match(c.get("body") or "")
+            at = str(c.get("updated_at") or "")
+            if m and at > cur_at and (best is None or at > best[0]) and can_write(repo, (c.get("user") or {}).get("login") or "", perms):
+                best = (at, c.get("id"), m.group(1).lower())
+    return best[1:] if best else None
+
+
+def can_write(repo, login, cache):
+    """Write access of LOGIN to REPO (the permission API, as the reconciler's input_can_write); unreadable = no."""
+    if login not in cache:
+        ok = False
+        if re.match(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}$", login):
+            try:
+                perm = gh_json(f"repos/{repo}/collaborators/{login}/permission")
+                ok = isinstance(perm, dict) and perm.get("permission") in ("admin", "write")
+            except (RuntimeError, ValueError, OSError):
+                ok = False
+        cache[login] = ok
+    return cache[login]
+
+
+def wait_for_size(repo, numbers, key, status, ann):
+    """A size command of the issue / pull request that the reconciler has not written to the Lease yet: the Lease is read
+    again every SIZE_POLL_SECONDS, at most SIZE_WAIT_SECONDS, until its size is at least as new. -> (status, ann)."""
+    if SIZE_WAIT_SECONDS <= 0 or status == "error":
+        return status, ann
+    pend = pending_size_command(repo, numbers, ann)
+    if not pend:
+        return status, ann
+    print(f"task {key}: size command {pend[0]} ({pend[1]}) not in the Lease yet, waiting up to {SIZE_WAIT_SECONDS}s", file=sys.stderr)
+    deadline = time.time() + SIZE_WAIT_SECONDS
+    while time.time() < deadline:
+        time.sleep(SIZE_POLL_SECONDS)
+        status, ann = read_lease_annotations(task_lease_name(key))
+        if status == "ok" and not pending_size_command(repo, numbers, ann):
+            print(f"task {key}: size in the Lease", file=sys.stderr)
+            return status, ann
+    print(f"task {key}: the size command was not applied within {SIZE_WAIT_SECONDS}s: the run goes on without it", file=sys.stderr)
+    return status, ann
+
+
 def task_files(repo, number):
     """-> (task info for config.json, {file name: text}) of the task of NUMBER (issue or pull request). Never raises."""
     key = resolve_task_key(repo, number)
     status, ann = read_lease_annotations(task_lease_name(key))
+    try:
+        status, ann = wait_for_size(repo, [str(number), key.rsplit("#", 1)[1]], key, status, ann)
+    except Exception as e:  # fail-open: the run goes on with what the Lease has
+        print(f"task {key}: could not check for a pending size command: {e}", file=sys.stderr)
     files = {}
     if status == "ok":
         n = norm_size(ann.get(LEASE_ANNOTATIONS["size"]))
