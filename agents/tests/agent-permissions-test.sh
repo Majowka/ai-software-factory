@@ -278,11 +278,17 @@ deny = [("Edit", "/workspace/repo/.github/workflows/ci-backend.yml"), ("Write", 
         ("MultiEdit", "/workspace/repo/.github/workflows/ci.yml"),
         ("Bash", "sed -i 's/a/b/' .github/workflows/ci-backend.yml"), ("Bash", "echo x >> .github/workflows/ci.yml"),
         ("Bash", "cp /tmp/x .github/workflows/ci.yml"), ("Bash", "git checkout -- .github/workflows/ci.yml"),
-        ("Bash", "cd /workspace/repo && tee .github/workflows/ci.yml < /tmp/x")]
+        ("Bash", "cd /workspace/repo && tee .github/workflows/ci.yml < /tmp/x"),
+        ("Bash", "cat > .github/workflows/ci.yml <<'E'\non: push\nE"), ("Bash", "cat > \".github/workflows/ci.yml\" <<EOF\nx\nEOF"),
+        ("Bash", "bash <<'E'\nsed -i s/a/b/ .github/workflows/ci.yml\nE")]
 allow = [("Edit", "/workspace/repo/backend/app.py"), ("Edit", "/workspace/repo/.github/CODEOWNERS"),
          ("Bash", "cat .github/workflows/ci-backend.yml"), ("Bash", "grep -n shard .github/workflows/ci-backend.yml 2>&1 | head"),
          ("Bash", "sed -n 1,20p .github/workflows/ci-backend.yml"), ("Bash", "ls .github/workflows >/dev/null"),
-         ("Bash", "git diff .github/workflows"), ("Bash", "python3 scripts/ci/check.py > out.txt")]
+         ("Bash", "git diff .github/workflows"), ("Bash", "python3 scripts/ci/check.py > out.txt"),
+         # heredoc bodies that only mention the directory (mm round 7): the target is judged, not the text
+         ("Bash", "cat > .agent-summary.md <<'E'\nDid not touch .github/workflows/ci.yml\nE"),
+         ("Bash", "cat > /workspace/out/plan.md <<'EOF'\nNote: the guard says .github/workflows is off limits\nEOF"),
+         ("Bash", "echo see .github/workflows > notes.md")]
 for t, a in deny:
     h = run(t, a)
     assert h and h["permissionDecision"] == "deny", (t, a, h)
