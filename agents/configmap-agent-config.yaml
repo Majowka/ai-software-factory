@@ -198,7 +198,8 @@ data:
           planned = 1
           if (state == 3) { out = out "\n"; state = 4 }
           if (p != "") { out = out "<details><summary>Plan of this run</summary>\n\n" plan "\n</details>\n"; state = 5 }
-          else out = out "<details><summary>Plan (of the first run, not updated)</summary>\n"
+          else if ($0 ~ /<summary>Plan<\/summary>/) out = out "<details><summary>Plan (of the first run, not updated)</summary>\n"
+          else out = out $0 "\n"
           next }
         state >= 2 && $0 ~ /^_Opened by the AI factory/ {
           if (state == 3) out = out "\n---\n"
