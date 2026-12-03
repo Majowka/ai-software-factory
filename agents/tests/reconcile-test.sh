@@ -1358,4 +1358,46 @@ card_name="Triage"; card_at="$(date -u -d '-30 minutes' +%FT%TZ)"
 card_at="$(date -u -d '-9 seconds' +%FT%TZ)"; printf 'o/r#200 ai:triage %s\n' "$(date +%s)" > "$MIRROR_ECHO_FILE"
 ! mirror_card_moved IT200 o/r#200 ai:backlog && ok "mirror: the card write of the bot itself (echo at the same time) is not a person's move" || bad "card own write"
 
+# --- review_drop_tick: a review dropped at the daily limit is said on the pull request (review-drop.sh) ---
+now="$(date +%s)"
+rd_leases() { jq -n --argjson now "$now" '{items: [
+  {metadata: {annotations: {"ai-factory/task": "o/r#80", "ai-factory/review-dropped": "\($now - 7200):pr-review-agent-auto-80-aaaaaaa1:limit \($now - 60):pr-review-agent-auto-80-0123456789ab:limit"}}},
+  {metadata: {annotations: {"ai-factory/task": "o/r#81", "ai-factory/review-dropped": "\($now - 30):pr-review-agent-run-x:superseded:pr-review-agent-run-y"}}},
+  {metadata: {annotations: {"ai-factory/task": "o/r#82", "ai-factory/review-dropped": "\($now - 7200):pr-review-agent-auto-82-bbbbbbbbbbbb:limit"}}},
+  {metadata: {annotations: {"ai-factory/task": "o/r#83", "ai-factory/review-dropped": "\($now - 60):pr-review-agent-auto-83-cccccccccccc:limit", "ai-factory/review-drop-noted": "\($now - 60)"}}}]}'; }
+kapi() { case "$2" in *task-lease*) rd_leases > "$3"; echo 200 ;; *) echo '{}' > "$3"; echo 200 ;; esac; }
+gapi_post() { printf 'post %s %s\n' "$1" "$2" >> "$w/gh.log"; echo 201; }
+tl_write() { echo "tl $*" >> "$w/tl.log"; return 0; }
+gh_token() { token=x; }
+BUDGET_FILE="$w/rdb.log"; : > "$BUDGET_FILE"; rm -f "$BUDGET_REMAINING_FILE" "$BACKOFF_FILE"
+: > "$w/gh.log"; : > "$w/tl.log"
+review_drop_tick > "$w/rd.out" 2>&1
+grep -q "post repos/o/r/issues/80/comments" "$w/gh.log" && grep "issues/80" "$w/gh.log" | grep -q "automatic review of \`0123456\` was skipped" \
+  && grep "issues/80" "$w/gh.log" | grep -q "@ai review" && grep -q "ai-factory:review-dropped pr-review-agent-auto-80-0123456789ab" "$w/gh.log" \
+  && ok "review drop: the newest drop at the limit is said on the pull request, with the head and how to force a review" || bad "review drop note: $(cat "$w/gh.log" "$w/rd.out")"
+[ "$(grep -c "issues/80" "$w/gh.log")" = 1 ] && grep -q "tl o/r#80 .*review-drop-noted.*--arg drop $(( now - 60 ))" "$w/tl.log" \
+  && ok "review drop: one note per drop, remembered on the Lease" || bad "review drop once: $(cat "$w/gh.log" "$w/tl.log")"
+! grep -q "issues/81" "$w/gh.log" && ok "review drop: a superseded review gets no note" || bad "superseded noted"
+! grep -q "issues/82" "$w/gh.log" && grep -q "tl o/r#82 " "$w/tl.log" && ok "review drop: an old drop is only remembered, not posted" || bad "old drop: $(cat "$w/gh.log")"
+! grep -q "issues/83" "$w/gh.log" && ok "review drop: a drop already noted is not posted again" || bad "noted again"
+gapi_post() { echo 500; }; : > "$w/tl.log"
+review_drop_tick > "$w/rd.out" 2>&1
+! grep -q "tl o/r#80 " "$w/tl.log" && ok "review drop: a failed post is not remembered (tried again next tick)" || bad "failed post remembered"
+: > "$w/gh.log"; gapi_post() { printf 'post %s %s\n' "$1" "$2" >> "$w/gh.log"; echo 201; }
+REVIEW_DROP_NOTE=0 review_drop_tick > "$w/rd.out" 2>&1
+[ ! -s "$w/gh.log" ] && ok "review drop: REVIEW_DROP_NOTE=0 posts nothing" || bad "switch off"
+
+# Real tl_write over a Lease kept in a file: the noted epoch is stored as the drop's epoch, a second tick posts nothing
+( source "$repo_root/agents/reconcile/task-lease.sh"
+  TL_DIR="$w/rdtl"; mkdir -p "$TL_DIR"; NAMESPACE=ai-factory
+  jq -n --argjson now "$now" '{metadata: {name: "x", resourceVersion: "1", labels: {"ai-factory/task-lease": "true"}, annotations: {"ai-factory/task": "o/r#90",
+    "ai-factory/review-dropped": "\($now - 60):pr-review-agent-auto-90-0123456789ab:limit"}}}' > "$w/rd-lease.json"
+  api() { case "$1" in GET) cp "$w/rd-lease.json" "$3"; echo 200 ;; PUT) shift 3; for a in "$@"; do [[ "$a" == @* ]] && cp "${a#@}" "$w/rd-lease.json"; done; echo '{}' > "$w/rdtl/o.json"; echo 200 ;; esac; }
+  kapi() { case "$2" in *task-lease*) jq '{items: [.]}' "$w/rd-lease.json" > "$3"; echo 200 ;; esac; }
+  gapi_post() { printf 'post %s\n' "$1" >> "$w/gh2.log"; echo 201; }
+  : > "$w/gh2.log"; review_drop_tick >/dev/null 2>&1; review_drop_tick >/dev/null 2>&1
+  [ "$(grep -c issues/90 "$w/gh2.log")" = 1 ] && [ "$(jq -r '.metadata.annotations["ai-factory/review-drop-noted"]' "$w/rd-lease.json")" = "$(( now - 60 ))" ]
+) && ok "review drop: the real Lease write stores the drop's epoch, a second tick posts nothing" \
+  || bad "review drop two ticks: $(cat "$w/gh2.log" 2>/dev/null) $(jq -c .metadata.annotations "$w/rd-lease.json" 2>/dev/null)"
+
 exit "$fail"

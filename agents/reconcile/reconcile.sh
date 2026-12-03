@@ -513,6 +513,8 @@ source "$RDIR/resume.sh"
 source "$RDIR/conflict.sh"
 # sync_tick: the project board "Fabryka" (switch sync)
 source "$RDIR/sync.sh"
+# Reviews dropped at the daily limit: a note on the pull request (review-drop.sh)
+source "$RDIR/review-drop.sh"
 
 # heartbeat OK TICK_SECONDS: Lease HEARTBEAT_LEASE with the last tick, the last complete one (OK = 0), the remaining
 # GitHub rate limit, the writes of the last hour, the tick's duration and the switches (read by monitoring)
@@ -562,6 +564,7 @@ while :; do
   [ "$rc" = 0 ] && resume_tick
   mirror_tick
   sync_tick
+  review_drop_tick
   date +%s > "$ALIVE_FILE"
   heartbeat "$rc" $(( $(date +%s) - start ))
   wake_sleep "$RECONCILE_SECONDS"
