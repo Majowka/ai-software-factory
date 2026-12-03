@@ -99,3 +99,35 @@ passes 'cat a.txt > out.go'
 passes 'go test ./... 2>&1 | tail -n 40'
 passes "$(printf "python3 - <<'EOF'\nimport json\nprint(json.load(open('a.json')))\nEOF")"
 echo "ok: the hook refuses source printing with a reason, anything else passes through"
+
+# --- the LSP gate: the first edit of an existing Go/Python/TypeScript file is refused with a reason until the session called LSP ---
+python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w" <<'PY'
+import sys, json, yaml
+d = yaml.safe_load(open(sys.argv[1]))["data"]
+open(sys.argv[2] + "/lsp-gate.sh", "w").write(d["lsp-gate.sh"])
+hooks = json.loads(d["claude-settings.json"])["hooks"]["PreToolUse"]
+cmds = {h["matcher"]: h["hooks"][0]["command"] for h in hooks}
+assert cmds.get("LSP") == "bash /config/lsp-gate.sh mark", cmds
+assert cmds.get("Edit|Write|MultiEdit") == "bash /config/lsp-gate.sh gate", cmds
+PY
+export FACTORY_LSP_GATE_DIR="$w/gate"
+mkdir -p "$w/repo"; for f in a.go b.py c.ts d.tsx e.md f.yaml; do echo x > "$w/repo/$f"; done
+gate() { jq -cn --arg s "$1" --arg f "$2" --arg t "${3:-Edit}" '{session_id: $s, tool_name: $t, tool_input: {file_path: $f}}' | bash "$w/lsp-gate.sh" gate; }
+mark() { jq -cn --arg s "$1" '{session_id: $s, tool_name: "LSP", tool_input: {operation: "documentSymbol"}}' | bash "$w/lsp-gate.sh" mark; }
+g_refused() { out="$(gate "$@")"; [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out" 2>/dev/null)" = deny ] && jq -r '.hookSpecificOutput.permissionDecisionReason' <<<"$out" | grep -q 'Call the LSP tool now' || { echo "FAIL: not refused with a reason: $*" >&2; exit 1; }; }
+g_passes() { [ -z "$(gate "$@")" ] || { echo "FAIL: refused: $*" >&2; exit 1; }; }
+for f in a.go b.py c.ts d.tsx; do g_refused "s-$f" "$w/repo/$f"; done
+g_refused s-w "$w/repo/a.go" Write; g_refused s-m "$w/repo/a.go" MultiEdit
+g_passes s-md "$w/repo/e.md"; g_passes s-yaml "$w/repo/f.yaml"
+g_passes s-new "$w/repo/new_file.go" Write            # a file that does not exist yet has no symbols
+mark s-ok; g_passes s-ok "$w/repo/a.go"; g_passes s-ok "$w/repo/b.py"      # after one LSP call (whatever it returned) edits pass
+g_refused s-other "$w/repo/a.go"                       # another session is not affected
+g_refused s-cap "$w/repo/a.go"; g_refused s-cap "$w/repo/a.go"; g_passes s-cap "$w/repo/a.go"   # at most two refusals per file
+# a batch of parallel edits of different files (haiku sends 3 Edit calls in one message) is refused as a whole, then the session cap of 8 applies
+for f in a.go b.py c.ts d.tsx; do g_refused s-batch "$w/repo/$f"; done
+for i in 1 2 3 4 5 6; do echo x > "$w/repo/m$i.go"; done
+for i in 1 2 3 4; do g_refused s-batch "$w/repo/m$i.go"; done        # 8 refusals so far
+g_passes s-batch "$w/repo/m5.go"; g_passes s-batch "$w/repo/m6.go"
+[ -z "$(printf '{"tool_name":"Edit","tool_input":{"file_path":"%s"}}' "$w/repo/a.go" | bash "$w/lsp-gate.sh" gate)" ] || { echo "FAIL: refused without a session id" >&2; exit 1; }
+[ -z "$(printf 'not json' | bash "$w/lsp-gate.sh" gate)" ] || { echo "FAIL: refused on bad input" >&2; exit 1; }
+echo "ok: the LSP gate refuses the first edit of Go/Python/TypeScript files with a reason, passes after an LSP call, after two refusals per file (8 per session) and on any error"
