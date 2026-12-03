@@ -1633,7 +1633,7 @@ data:
         { print }
         match($0, /(^|[^<])<<-?[[:space:]]*["'"'"']?[A-Za-z_][A-Za-z0-9_]*/) {
           t = substr($0, RSTART, RLENGTH); quoted = (t ~ /<<-?[[:space:]]*["'"'"']/); sub(/^[^<]?<<-?[[:space:]]*["'"'"']?/, "", t); tag = t; n = 0; subst = 0
-          shell = ($0 ~ /(^|[^A-Za-z0-9_.\/-])(bash|sh|zsh|dash|ksh|eval|source)([^A-Za-z0-9_-]|$)/) }
+          shell = ($0 ~ /(^|[;&|(])[[:space:]]*(sudo[[:space:]]+)?(bash|sh|zsh|dash|ksh|eval|source)([[:space:]]|$)/) }
         END { if (tag != "") flush() }' \
       | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g' | tr ';&|()`' '\n' \
       | grep -v '[<>]' | grep -E -m1 "^[[:space:]]*(sed[[:space:]]+-n|nl|cat|head|tail)[[:space:]].*\.(go|py|ts|tsx|js)['\"]?([[:space:]]|$)")" || exit 0
