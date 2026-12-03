@@ -1622,12 +1622,14 @@ data:
       }
     }
   # PreToolUse hook of Claude Code for Bash (claude-settings.json): a command that prints a source file (sed -n, nl, cat, head, tail of a
-  # .go/.py/.ts/.tsx/.js file, in any part of a compound command, a heredoc included) is refused WITH a reason the agent reads. The deny
+  # .go/.py/.ts/.tsx/.js file, in any part of a compound command, a heredoc included) is refused WITH a reason the agent reads (a command that
+  # does more runs with only those parts replaced by an echo, see below). The deny
   # rules alone refuse the whole compound command with "Permission ... has been denied" and no hint, and the agent retried the same
   # command (mm run issue-comment-agent-7373652504). The deny rules stay as the backstop. Fail-open: any error lets the command through.
   deny-source-print.sh: |
     #!/usr/bin/env bash
-    cmd="$(jq -r '.tool_input.command // empty' 2>/dev/null)" || exit 0
+    in="$(cat)" || exit 0
+    cmd="$(jq -r '.tool_input.command // empty' <<<"$in" 2>/dev/null)" || exit 0
     [ -n "$cmd" ] || exit 0
     # Redirects to a file are writes, not prints (cat > x.py <<EOF, cat a.txt > out.go): segments with one are skipped, after fd
     # redirects (2>&1, >/dev/null) are cut out of the command.
@@ -1647,7 +1649,31 @@ data:
           shell = ($0 ~ /(^|[;&|(])[[:space:]]*((sudo|env|exec|xargs|command|nohup|time)[[:space:]]+)*(\/[^[:space:]]*\/)?(bash|sh|zsh|dash|ksh|eval|source)([[:space:]]|$)/) }
         END { if (tag != "") flush() }' \
       | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g' | tr ';&|()`' '\n' \
-      | grep -v '[<>]' | grep -E -m1 "^[[:space:]]*(sed[[:space:]]+-n|nl|cat|head|tail)[[:space:]].*\.(go|py|ts|tsx|js)['\"]?([[:space:]]|$)")" || exit 0
+      | grep -v '[<>]' | grep -E "^[[:space:]]*(sed[[:space:]]+-n|nl|cat|head|tail)[[:space:]].*\.(go|py|ts|tsx|js)['\"]?([[:space:]]|$)")" || exit 0
+    # Only the printing parts are cut out when the command does more (mm round 4: 15 refusals in 4 fix runs, each one threw away the whole
+    # compound command and cost a turn): each printing part is replaced by an echo that tells the agent what to use, the rest runs.
+    # Done only when every part is found exactly once, as typed, in the command (not after a stripped fd redirect, not also inside a
+    # heredoc that writes a file) and something else is left; otherwise the whole command is refused as before. "allow" does not
+    # bypass the deny rules (git push, gh, sleep): Claude Code checks them against the new command (tested with Claude Code 2.1.335).
+    # The note has no quotes, brackets or shell operators, so it stays valid inside quotes too (bash -c 'x; cat a.go; y'); a part with an odd
+    # number of quotes (bash -c 'x; cat a.go') straddles a quoted string: the whole command is refused.
+    note="echo factory: not run, printing a source file in bash is refused here, read it with the Read tool or the LSP tool"
+    new="$cmd"; left="$cmd"; ok=1
+    while IFS= read -r seg; do
+      seg="${seg#"${seg%%[![:space:]]*}"}"; seg="${seg%"${seg##*[![:space:]]}"}"
+      [ -n "$seg" ] || continue
+      q="${seg//[!\']/}"; d="${seg//[!\"]/}"
+      [ $(( ${#q} % 2 )) -eq 0 ] && [ $(( ${#d} % 2 )) -eq 0 ] || { ok=0; break; }
+      rest="${new//"$seg"/}"
+      [ $(( ${#new} - ${#rest} )) -eq ${#seg} ] || { ok=0; break; }
+      new="${new/"$seg"/$note}"; left="${left/"$seg"/}"
+    done <<<"$hit"
+    if [ "$ok" = 1 ] && [ -n "$(printf '%s' "$left" | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g' | tr -d '[:space:];&|()')" ]; then
+      jq -c --arg c "$new" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: (.tool_input + {command: $c}),
+        permissionDecisionReason: "The parts of this command that print a source file were replaced by an echo; the rest ran. Read source files with the Read tool (offset and limit) or the LSP tool."}}' <<<"$in"
+      exit 0
+    fi
+    hit="$(head -n 1 <<<"$hit")"
     jq -cn --arg h "$(printf '%s' "$hit" | cut -c1-120)" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny",
       permissionDecisionReason: ("Printing a source file through bash is not allowed here (" + $h + "). Nothing in this command ran. Read the file with the Read tool (offset and limit) or ask the LSP tool, then run the command again WITHOUT that part (the rest of it is fine). Do not retry it unchanged.")}}'
   # PreToolUse hooks of Claude Code (claude-settings.json) that make the agent use the LSP tool: the prompts and the skill asked for it and the models

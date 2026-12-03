@@ -90,13 +90,32 @@ h = json.loads(d["claude-settings.json"])["hooks"]["PreToolUse"][0]
 assert h["matcher"] == "Bash" and h["hooks"][0]["command"] == "bash /config/deny-source-print.sh", h
 PY
 hook() { jq -cn --arg c "$1" '{tool_name: "Bash", tool_input: {command: $c}}' | bash "$w/hook.sh"; }
-refused() { out="$(hook "$1")"; [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out" 2>/dev/null)" = deny ] && jq -r '.hookSpecificOutput.permissionDecisionReason' <<<"$out" | grep -q 'Read tool' || { echo "FAIL: not refused with a reason: $1" >&2; exit 1; }; }
+# refused: the source print does not run, either the whole command is refused with a reason or the printing part is cut out (cut_out)
+refused() { out="$(hook "$1")"; { [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out" 2>/dev/null)" = deny ] && jq -r '.hookSpecificOutput.permissionDecisionReason' <<<"$out" | grep -q 'Read tool'; } \
+  || { [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out" 2>/dev/null)" = allow ] && jq -r '.hookSpecificOutput.updatedInput.command' <<<"$out" | grep -q "echo factory: not run, .*Read tool"; } \
+  || { echo "FAIL: not refused with a reason: $1 -> $out" >&2; exit 1; }; }
+refused_whole() { out="$(hook "$1")"; [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out" 2>/dev/null)" = deny ] || { echo "FAIL: not refused whole: $1 -> $out" >&2; exit 1; }; }
 passes() { [ -z "$(hook "$1")" ] || { echo "FAIL: refused: $1" >&2; exit 1; }; }
-refused 'cd bridge-go && grep -n "HeartbeatData" -r internal | head -20; grep -n x go.mod | head; cat internal/contractfixture/contractfixture.go | head -150; grep -n "x/sys" go.mod'
-refused "$(printf "python3 - <<'EOF'\nprint(1)\nEOF\nsed -n 1,30p client_test.go")"
-refused "sed -n 1,5p 'main.go'"
-refused 'tail -n 20 app/x.ts 2>&1'
-refused 'cat internal/a.go 2>/dev/null | head'
+# a command that does more than print a source file runs with only the printing parts replaced by an echo that names the Read tool
+cut_out() { out="$(hook "$1")"; [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out" 2>/dev/null)" = allow ] \
+  && c="$(jq -r '.hookSpecificOutput.updatedInput.command' <<<"$out")" && grep -q 'Read tool' <<<"$c" && [ "$c" = "$2" ] \
+  || { echo "FAIL: not cut out: $1 -> ${c:-$out}" >&2; exit 1; }; }
+N="echo factory: not run, printing a source file in bash is refused here, read it with the Read tool or the LSP tool"
+cut_out 'cd bridge-go && grep -n "HeartbeatData" -r internal | head -20; grep -n x go.mod | head; cat internal/contractfixture/contractfixture.go | head -150; grep -n "x/sys" go.mod' \
+  'cd bridge-go && grep -n "HeartbeatData" -r internal | head -20; grep -n x go.mod | head; '"$N"' | head -150; grep -n "x/sys" go.mod'
+cut_out 'grep -n x a.go; head -n 5 a.go; cat x.go' "grep -n x a.go; $N; $N"
+cut_out "$(printf "cat > r.go <<'EOF'\npackage x\nEOF\nsed -n 1,30p client_test.go; go vet ./...")" "$(printf "cat > r.go <<'EOF'\npackage x\nEOF\n%s; go vet ./..." "$N")"
+# refused whole: nothing else in the command, the part is not found as typed, or it also appears in a heredoc that writes a file
+refused_whole 'cat internal/a.go 2>/dev/null'
+# a part inside a quoted string (review of #248): the note has no quotes, so the quoting holds; a part that straddles a quote is refused whole
+cut_out "bash -c 'grep -n x a.go; cat a.go; ls'" "bash -c 'grep -n x a.go; $N; ls'"
+refused_whole "bash -c 'grep -n x a.go; cat a.go'"
+refused_whole 'tail -n 20 2>&1 app/x.ts; ls'
+refused_whole "$(printf "cat > r.go <<'EOF'\ncat internal/a.go\nEOF\ncat internal/a.go")"
+cut_out "$(printf "python3 - <<'EOF'\nprint(1)\nEOF\nsed -n 1,30p client_test.go")" "$(printf "python3 - <<'EOF'\nprint(1)\nEOF\n%s" "$N")"
+refused_whole "sed -n 1,5p 'main.go'"
+refused_whole 'tail -n 20 app/x.ts 2>&1'
+cut_out 'cat internal/a.go 2>/dev/null | head' "$N 2>/dev/null | head"
 passes 'grep -rn Foo . --include=*.go | head -20; ls | head'
 passes 'sed -n 1,5p run.log | head; cat README.md | head -20; cat data.json'
 passes "$(printf "cat > foo.py <<'EOF'\nprint(1)\nEOF")"
@@ -156,10 +175,16 @@ def oc_denied(rules, cmd):
 def cl_denied(cmd):
     return any(rx(p.replace(":*", " *") if p.endswith(":*") else p).match(cmd) for p in cl_deny)
 
-def hook_denied(cmd):
+def hook_outcome(cmd):
+    # "deny" (the whole command refused), "cut" (the printing parts replaced by an echo, the rest runs) or "allow"
     out = subprocess.run(["bash", hook], input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}}),
                          capture_output=True, text=True).stdout
-    return bool(out) and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    if not out:
+        return "allow"
+    o = json.loads(out)["hookSpecificOutput"]
+    if o["permissionDecision"] == "allow" and "echo factory: not run," in o["updatedInput"]["command"]:
+        return "cut"
+    return o["permissionDecision"]
 
 n = 0
 for line in open(sys.argv[2]):
@@ -167,14 +192,16 @@ for line in open(sys.argv[2]):
         continue
     expect, layers, cmd, src = line.rstrip("\n").split("\t")
     cmd = cmd.replace("\\n", "\n")
-    layer = {"hook": hook_denied(cmd), "claude rules": any(cl_denied(c) for c in parts(cmd, "claude"))}
+    got = hook_outcome(cmd)
+    assert got == expect, f"corpus ({src}): hook gave {got} for {cmd!r}, expected {expect}"
+    layer = {"claude rules": any(cl_denied(c) for c in parts(cmd, "claude"))}
     if layers == "all":
         for name, rules in oc.items():
             layer[name] = any(oc_denied(rules, c) for c in parts(cmd, "opencode"))
     for name, denied in layer.items():
-        if name == "claude rules" and expect == "deny":
+        if name == "claude rules" and expect != "allow":
             continue  # Claude Code: the hook is the guard for source printing, its deny rules do not list it
-        assert denied == (expect == "deny"), f"corpus ({src}): {name} {'refused' if denied else 'allowed'} {cmd!r}, expected {expect}"
+        assert denied == (expect != "allow"), f"corpus ({src}): {name} {'refused' if denied else 'allowed'} {cmd!r}, expected {expect}"
     n += 1
 print(f"ok: permission corpus, {n} real commands, hook and rules agree with the intent")
 CORPUS

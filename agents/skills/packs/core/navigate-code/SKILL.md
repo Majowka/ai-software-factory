@@ -8,8 +8,9 @@ description: Find and read code in Go, Python and TypeScript with the lsp tool (
 Printing a repository through `sed -n`, `cat`, `head` or `tail` is the most expensive way to work: every call puts a
 slice of a file into the context and the next call repeats it. A language server already knows where everything is.
 `sed -n`, `nl` and `cat`/`head`/`tail` of a source file (.go, .py, .ts, .tsx, .js) are refused in bash; use the steps below. Pipelines that
-filter output (`grep ... | head`, `... | sed -n 1,20p`) and these tools on logs or config files are fine. A refused command does not run at all, including the
-other parts of a compound command (`a; b`, a heredoc): do not retry it, read the file with `read` and run the rest on its own.
+filter output (`grep ... | head`, `... | sed -n 1,20p`) and these tools on logs or config files are fine. In Claude Code a longer command runs with
+the printing part replaced by a `factory: not run` line; elsewhere a refused command does not run at all, including the other parts of a
+compound command (`a; b`, a heredoc). Either way do not retry the print: read the file with `read` and run the rest on its own if it did not run.
 
 ## The lsp tool
 
