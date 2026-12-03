@@ -257,3 +257,41 @@ for name, r in (("deny-source-print.sh", r1), ("lsp-gate.sh", r2)):
     assert rx.search(r), f"the refusal reason of {name} does not match the pattern of tool_calls_claude ({pat}): {r}"
 print("ok: refusal reasons of the hooks match the pattern that counts tools.denied")
 PY2
+
+# --- the workflow guard: no edit of .github/workflows/ (mm round 5, PR 6985), reading them stays allowed ---
+python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w" <<'PY3'
+import sys, re, subprocess, json, yaml
+src = open(sys.argv[1]).read()
+d = yaml.safe_load(src)["data"]
+w = sys.argv[2]
+open(w + "/wf.sh", "w").write(d["deny-workflow-edit.sh"])
+hooks = json.loads(d["claude-settings.json"])["hooks"]["PreToolUse"]
+cmds = {h["matcher"]: h["hooks"][0]["command"] for h in hooks}
+assert cmds.get("Edit|Write|MultiEdit|NotebookEdit|Bash") == "bash /config/deny-workflow-edit.sh", cmds
+rx = re.compile(re.search(r'select\(test\("(has been denied[^"]*)"; "i"\)\)', src).group(1), re.I)
+env = {"FACTORY_LSP_GATE_DIR": w + "/gate-wf", "PATH": "/usr/bin:/bin"}
+def run(tool, arg):
+    inp = {"tool_name": tool, "tool_input": {"command": arg} if tool == "Bash" else {"file_path": arg}}
+    out = subprocess.run(["bash", w + "/wf.sh"], input=json.dumps(inp), capture_output=True, text=True, env=env).stdout
+    return json.loads(out)["hookSpecificOutput"] if out.strip() else None
+deny = [("Edit", "/workspace/repo/.github/workflows/ci-backend.yml"), ("Write", ".github/workflows/new.yml"),
+        ("MultiEdit", "/workspace/repo/.github/workflows/ci.yml"),
+        ("Bash", "sed -i 's/a/b/' .github/workflows/ci-backend.yml"), ("Bash", "echo x >> .github/workflows/ci.yml"),
+        ("Bash", "cp /tmp/x .github/workflows/ci.yml"), ("Bash", "git checkout -- .github/workflows/ci.yml"),
+        ("Bash", "cd /workspace/repo && tee .github/workflows/ci.yml < /tmp/x")]
+allow = [("Edit", "/workspace/repo/backend/app.py"), ("Edit", "/workspace/repo/.github/CODEOWNERS"),
+         ("Bash", "cat .github/workflows/ci-backend.yml"), ("Bash", "grep -n shard .github/workflows/ci-backend.yml 2>&1 | head"),
+         ("Bash", "sed -n 1,20p .github/workflows/ci-backend.yml"), ("Bash", "ls .github/workflows >/dev/null"),
+         ("Bash", "git diff .github/workflows"), ("Bash", "python3 scripts/ci/check.py > out.txt")]
+for t, a in deny:
+    h = run(t, a)
+    assert h and h["permissionDecision"] == "deny", (t, a, h)
+    assert rx.search(h["permissionDecisionReason"]), h
+    assert "existing test file" in h["permissionDecisionReason"], h
+for t, a in allow:
+    assert run(t, a) is None, (t, a)
+# refused edits are not a protected file that stops the fix rounds (denied_edits leaves out refused-paths)
+paths = open(w + "/gate-wf/refused-paths").read().split()
+assert "/workspace/repo/.github/workflows/ci-backend.yml" in paths and ".github/workflows/new.yml" in paths, paths
+print("ok: workflow guard refuses edits of .github/workflows/ with the right fix, reads stay allowed")
+PY3

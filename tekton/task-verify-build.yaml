@@ -197,6 +197,23 @@ spec:
         # The agent names its regression test here; never committed
         take_regression_file() { if [ -f .agent-regression-test.txt ]; then mv .agent-regression-test.txt "$OUT/regression-test.txt"; fi; }
         take_regression_file
+        # The pull request description after a fix round (mm round 5: PR 6984 promised changes a fix round had taken out). desc_note: the
+        # sentence of the fix prompts, with the description as it stands (out/pr-description.md of an earlier refresh, or the implement
+        # summary when it is a description); without one the fix agent only hears not to write .agent-summary.md. take_desc_file keeps a
+        # refreshed description (it must have the sections of a description) in out/pr-description.md, which publish uses; never committed.
+        desc_note() {
+          local d=""
+          if [ -s "$OUT/pr-description.md" ]; then d="$OUT/pr-description.md"
+          elif grep -q '^### What changed and why' "$OUT/summary.md" 2>/dev/null; then d="$OUT/summary.md"; fi
+          if [ -z "$d" ]; then printf 'do not write .agent-summary.md.'; return 0; fi
+          printf 'do not write .agent-summary.md. If your fix makes the pull request description below wrong or incomplete (it describes code your fix removed or changed, or misses what you added), write the corrected description of the whole change to .agent-pr-description.md in the repository root, with the same three sections (### What changed and why, ### Testing, ### Known limitations); if it is still right, do not write that file.\n\n        The pull request description now:\n%s\n' "$(head -c 6000 "$d")"
+        }
+        take_desc_file() {
+          [ -f .agent-pr-description.md ] || return 0
+          if grep -q '^### What changed and why' .agent-pr-description.md && [ "$(wc -c < .agent-pr-description.md)" -le 20000 ]; then
+            mv .agent-pr-description.md "$OUT/pr-description.md"; echo "=== The fix agent refreshed the pull request description ==="
+          else rm -f .agent-pr-description.md; echo "=== .agent-pr-description.md without the sections of a description: dropped ==="; fi
+        }
 
         if [ -f /workspace/skip ]; then echo "Nothing to do"; exit 0; fi
         if [ -z "$(git status --porcelain -uall -- . ':(exclude)**/target/**')" ]; then
@@ -522,13 +539,13 @@ spec:
 
         ${REGRESSION_TEST_RULES}
 
-        Keep the fix itself; do not delete or weaken other tests. The full build must still pass: ${cmd}; run only the tests that cover what you change (one file or a -k filter), never the whole build command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; do not write .agent-summary.md.${script_note}
+        Keep the fix itself; do not delete or weaken other tests. The full build must still pass: ${cmd}; run only the tests that cover what you change (one file or a -k filter), never the whole build command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; $(desc_note)${script_note}
 
         The task:
         $(task_context)"
                   bash /config/agent-run.sh fix 20m /workspace/agent.log "$PROMPT" || echo "Continuing"
                   rm -f .agent-summary.md .agent-pr.txt
-                  take_regression_file
+                  take_regression_file; take_desc_file
                   continue
                 fi
               fi
@@ -547,7 +564,7 @@ spec:
 
         Stay within the scope of the task and of the change: edit only the files the change already touches, files in the same directories and files the plan names. A remark that needs a change anywhere else is out of scope: do not implement it, say so in one line in .agent-review-reply.md. Edits outside that scope are reverted by the pipeline.
 
-        Address every blocker and major remark. You have 10 minutes and at most 40 tool calls: open only the files the remarks or the failure name, change them, run one targeted test, stop. Do not explore other components. If a remark is wrong, leave the code as it is and say why in one line in .agent-review-reply.md. Do not delete or weaken tests. Run only the tests that cover what you change (one file or a -k filter), never the whole build command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; do not write .agent-summary.md.
+        Address every blocker and major remark. You have 10 minutes and at most 40 tool calls: open only the files the remarks or the failure name, change them, run one targeted test, stop. Do not explore other components. If a remark is wrong, leave the code as it is and say why in one line in .agent-review-reply.md. Do not delete or weaken tests. Run only the tests that cover what you change (one file or a -k filter), never the whole build command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; $(desc_note)
 
         The review:
         $(cat "$OUT/self-review.md")
@@ -556,7 +573,7 @@ spec:
         $(task_context)"
                 bash /config/agent-run.sh fix "${VERIFY_REVIEW_FIX_MINUTES:-10}m" /workspace/agent.log "$PROMPT" || echo "Continuing"
                 rm -f .agent-summary.md .agent-pr.txt .agent-review-reply.md
-                take_regression_file
+                take_regression_file; take_desc_file
                 reverted="$(scope_guard "${last_review_tree:?}")"
                 if [ -n "$reverted" ]; then
                   while IFS= read -r f; do [ -n "$f" ] && scope_forbidden+=("$f"); done <<<"$reverted"
@@ -663,7 +680,7 @@ spec:
           echo "=== Build failed, asking the agent to fix it (attempt ${attempt}) ==="
           PROMPT="The build and tests of this repository fail after your changes. Fix the code so that this command passes: ${cmd}
 
-        Keep the change minimal and within the scope of the task: repair the code the change touches rather than adding files in other components. You have 10 minutes and at most 40 tool calls: open only the files the remarks or the failure name, change them, run one targeted test, stop. Do not explore other components. Do not delete or weaken tests just to make them pass. Re-run the failing tests to check your fix, not the whole command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; do not write .agent-summary.md.${script_note}$([ "${#scope_forbidden[@]}" -gt 0 ] && printf '\n\n        These files are outside the scope of the change and must stay as they are (edits to them are reverted): %s. Repair the code that uses them instead.' "${scope_forbidden[*]}")
+        Keep the change minimal and within the scope of the task: repair the code the change touches rather than adding files in other components. You have 10 minutes and at most 40 tool calls: open only the files the remarks or the failure name, change them, run one targeted test, stop. Do not explore other components. Do not delete or weaken tests just to make them pass. Re-run the failing tests to check your fix, not the whole command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; $(desc_note)${script_note}$([ "${#scope_forbidden[@]}" -gt 0 ] && printf '\n\n        These files are outside the scope of the change and must stay as they are (edits to them are reverted): %s. Repair the code that uses them instead.' "${scope_forbidden[*]}")
 
         Last lines of the output:
         $(tail -n 150 "$LOG")${oom_note}${review_note}"
@@ -671,7 +688,7 @@ spec:
           bash /config/agent-run.sh fix "${VERIFY_BUILD_FIX_MINUTES:-10}m" /workspace/agent.log "$PROMPT" || echo "Continuing"
           rm -f .agent-review-reply.md
           rm -f .agent-summary.md .agent-pr.txt
-          take_regression_file
+          take_regression_file; take_desc_file
           # The fix also answered review remarks: the same scope as a review-only fix (edits elsewhere are put back and listed)
           if [ -n "$review_note" ] && [ -n "${last_review_tree:-}" ]; then
             reverted="$(scope_guard "$last_review_tree")"
