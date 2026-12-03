@@ -134,6 +134,10 @@ spec:
           printf ':x: **The agent run failed.** %s\n\n%s\n\n' "$WHAT" "$logs" > /tmp/failure.md
           summary="$(failed_summary /tmp/taskruns.json)"
           [ -z "$summary" ] || printf 'What failed:\n%s\n\n' "$summary" >> /tmp/failure.md
+          # agent-run.sh: the engine did not start at all (exit 126/127), e.g. "Argument list too long"
+          if [ -s /workspace/out/engine-start-failed.txt ]; then
+            printf 'The agent engine did not start, so nothing was changed:\n```\n%s\n```\n\n' "$(head -n 5 /workspace/out/engine-start-failed.txt | cut -c1-400)" >> /tmp/failure.md
+          fi
           if [ -n "$class" ]; then
             if [ "$(jq -r '.too_long // false' <<<"$plan")" = true ]; then
               ra="$(jq -r .retry_after_s <<<"$plan")"

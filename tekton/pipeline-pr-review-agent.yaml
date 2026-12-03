@@ -451,7 +451,7 @@ spec:
               fi
 
               # No "|| true": a review that the engine did not finish (quota, limit, timeout, no token) is not published
-              bash /config/agent-run.sh review 30m /workspace/review.log "$PROMPT"
+              bash /config/agent-run.sh review 30m /workspace/review.log - <<<"$PROMPT"
               # The checkout is read-only; this only shows that nothing changed it
               git -c safe.directory='*' -C /workspace/repo --no-optional-locks status --short | head -n 20 || true
               test -s /workspace/out/review.md || { echo "The agent wrote no review"; exit 1; }

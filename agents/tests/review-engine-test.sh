@@ -60,7 +60,7 @@ ok "unknown fixed engine fails"
 
 # --- isolation: AGENT_ISOLATED=1 keeps project configuration out of the engines ---
 stub opencode 'echo "OPENCODE_DISABLE_PROJECT_CONFIG=${OPENCODE_DISABLE_PROJECT_CONFIG:-unset} OPENCODE_DISABLE_EXTERNAL_SKILLS=${OPENCODE_DISABLE_EXTERNAL_SKILLS:-unset} OPENCODE_CONFIG=${OPENCODE_CONFIG}" >> "'$w'/opencode-env"; head -c 600 /dev/zero | tr "\0" x'
-stub claude 'echo "$*" >> "'$w'/claude-args"; echo "{\"type\":\"result\",\"result\":\"ok\"}"'
+stub claude 'echo "$*" >> "'$w'/claude-args"; cat >> "'$w'/claude-args"; echo "{\"type\":\"result\",\"result\":\"ok\"}"'
 : > "$w/opencode-env"; : > "$w/claude-args"
 # Isolation is the default for every task; only AGENT_ISOLATED=0 turns it off (empty or any other value keeps it on)
 iso_oc() { grep -q "OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true OPENCODE_CONFIG=$w/config/opencode.json" "$w/opencode-env"; }
@@ -91,7 +91,7 @@ PY
 ok "isolated OpenCode: external skill scan off, the user-level skills listed in opencode.json"
 
 # --- CLAUDE.md and AGENTS.md come from the default branch, not from the pull request branch ---
-stub opencode 'echo "$*" >> "'$w'/opencode-args"; head -c 600 /dev/zero | tr "\0" x'
+stub opencode 'echo "$*" >> "'$w'/opencode-args"; cat >> "'$w'/opencode-args"; head -c 600 /dev/zero | tr "\0" x'
 remote="$w/remote.git"; git init -q --bare -b main "$remote"
 git clone -q "$remote" "$w/seed" 2>/dev/null
 ( cd "$w/seed" && git config user.email t@t && git config user.name t && git checkout -q -b main \

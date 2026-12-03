@@ -344,7 +344,7 @@ summary_of "$GO" '{"agents":[]}'; unrec "$GO" 2026-12-02T11:00:00Z failed > "$ST
 export AGENT_CONFIG_DIR="$w/cfg" PLAN_OUT="$w/ws/out" REPO_FULL_NAME=o/r
 mkdir -p "$w/ws/repo" "$w/ws/out" "$w/bin"
 # the agent step: go mode has no instruction text
-printf '%s\n' '#!/usr/bin/env bash' 'printf "%s" "$4" > "'"$w"'/prompt.txt"' > "$w/cfg/agent-run.sh"
+printf '%s\n' '#!/usr/bin/env bash' 'if [ "$4" = - ]; then cat; else printf "%s" "$4"; fi > "'"$w"'/prompt.txt"' > "$w/cfg/agent-run.sh"
 printf '%s\n' 'is_bug() { return 1; }' 'REGRESSION_TEST_RULES=""' > "$w/cfg/regression-test.sh"
 echo "issue conversation" > "$w/ws/issue-conversation.md"; echo "agent/issue-5" > "$w/ws/branch"; rm -f "$w/ws/skip"
 printf '%s' "$PLAN_TEXT" > "$w/ws/out/plan.md"
