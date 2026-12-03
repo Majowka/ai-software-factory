@@ -115,7 +115,9 @@ out="$( cd "$tmp" && PATH="$tmp/bin:$PATH" HOME="$tmp/hl1" FACTORY_OUT_DIR="$tmp
 echo "$out" | grep -q "LSP servers on PATH: gopls pyright-langserver typescript-language-server" && ! echo "$out" | grep -q "LSP server binaries missing" \
   && ok "LSP preflight: servers on PATH are logged" || fail "LSP preflight (present): $out"
 rm -f "$tmp/bin/pyright-langserver"
-out="$( cd "$tmp" && PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/hl2" FACTORY_OUT_DIR="$tmp/out" FACTORY_SKILLS_DIR="$tmp/skills" bash "$tmp/agent-home.sh" 2>&1 )"; rc=$?
+# PATH of the stub dir and symlinks to the few tools the script needs, so a server installed on the host cannot hide the missing one
+mkdir -p "$tmp/tools"; for t in mkdir cp basename sed grep cat tr wc; do ln -sf "$(command -v $t)" "$tmp/tools/$t"; done
+out="$( cd "$tmp" && PATH="$tmp/bin:$tmp/tools" HOME="$tmp/hl2" FACTORY_OUT_DIR="$tmp/out" FACTORY_SKILLS_DIR="$tmp/skills" "$(command -v bash)" "$tmp/agent-home.sh" 2>&1 )"; rc=$?
 { [ "$rc" -eq 0 ] && echo "$out" | grep -q "LSP server binaries missing from PATH: pyright-langserver"; } \
   && ok "LSP preflight: a missing server is a warning, exit 0" || fail "LSP preflight (missing): rc=$rc $out"
 for p in pipeline-issue-agent pipeline-issue-comment-agent pipeline-pr-comment-agent; do
