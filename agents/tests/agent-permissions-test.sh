@@ -66,3 +66,25 @@ for cmd in denied:
     assert any(cl_denied(c) for c in split(cmd)), f"claude-settings.json: allowed {cmd!r}"
 print("ok: source printing refused, filters and pipelines allowed (opencode, opencode-isolated, claude)")
 PY
+
+# --- the PreToolUse hook: a refusal with a reason the agent reads, for the exact commands of mm run issue-comment-agent-7373652504 ---
+w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
+python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w" <<'PY'
+import sys, json, yaml
+d = yaml.safe_load(open(sys.argv[1]))["data"]
+open(sys.argv[2] + "/hook.sh", "w").write(d["deny-source-print.sh"])
+h = json.loads(d["claude-settings.json"])["hooks"]["PreToolUse"][0]
+assert h["matcher"] == "Bash" and h["hooks"][0]["command"] == "bash /config/deny-source-print.sh", h
+PY
+hook() { jq -cn --arg c "$1" '{tool_name: "Bash", tool_input: {command: $c}}' | bash "$w/hook.sh"; }
+refused() { out="$(hook "$1")"; [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out" 2>/dev/null)" = deny ] && jq -r '.hookSpecificOutput.permissionDecisionReason' <<<"$out" | grep -q 'Read tool' || { echo "FAIL: not refused with a reason: $1" >&2; exit 1; }; }
+passes() { [ -z "$(hook "$1")" ] || { echo "FAIL: refused: $1" >&2; exit 1; }; }
+refused 'cd bridge-go && grep -n "HeartbeatData" -r internal | head -20; grep -n x go.mod | head; cat internal/contractfixture/contractfixture.go | head -150; grep -n "x/sys" go.mod'
+refused "$(printf "python3 - <<'EOF'\nprint(1)\nEOF\nsed -n 1,30p client_test.go")"
+refused "sed -n 1,5p 'main.go'"
+refused 'tail -n 20 app/x.ts 2>&1'
+passes 'grep -rn Foo . --include=*.go | head -20; ls | head'
+passes 'sed -n 1,5p run.log | head; cat README.md | head -20; cat data.json'
+passes 'go test ./... 2>&1 | tail -n 40'
+passes "$(printf "python3 - <<'EOF'\nimport json\nprint(json.load(open('a.json')))\nEOF")"
+echo "ok: the hook refuses source printing with a reason, anything else passes through"
