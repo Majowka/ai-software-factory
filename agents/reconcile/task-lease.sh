@@ -128,6 +128,15 @@ task_review_take() {
   case $? in 0) return 0 ;; 2) return 1 ;; *) return 2 ;; esac
 }
 
+# task_review_note KEY RUN REASON [BY]: a trace that a review run was taken away without having reviewed (superseded, cancelled,
+# over the daily limit): annotation ai-factory/review-dropped of the pull request's Lease, "<epoch>:<run>:<reason>[:<by>]"
+# pairs separated by spaces, the last 10 kept. It outlives the dispatcher's log (a rollout restarts the pod). Best effort: 0 when written.
+task_review_note() {
+  tl_write "$1" '((.metadata.annotations["ai-factory/review-dropped"] // "") | split(" ") | map(select(. != ""))) as $d
+    | .metadata.annotations["ai-factory/review-dropped"] = (($d + ["\($now):\($run):\($why)\(if $by != "" then ":" + $by else "" end)"]) | .[-10:] | join(" "))' \
+    --arg run "$2" --arg why "$3" --arg by "${4:-}" --argjson now "$(date +%s)"
+}
+
 # task_review_count KEY WINDOW: prints the review starts of the pull request KEY in the last WINDOW seconds (read only):
 # 0 when there is no Lease (404), "err" when it could not be read or parsed (callers then admit and supersede nothing)
 task_review_count() {
