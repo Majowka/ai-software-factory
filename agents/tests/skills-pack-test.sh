@@ -109,7 +109,7 @@ out="$(run_home 3 "$tmp/missing")"; rc=$?
 { [ "$rc" -eq 0 ] && echo "$out" | grep -q "no skills of pack core"; } && ok "missing core: warning, exit 0" || fail "missing core: rc=$rc out=$out"
 
 # 2a. LSP (Claude Code lists LSP as a deferred tool, runs showed tools.by.lsp = 0): agent-home.sh checks the language servers on PATH, the
-# pipelines' prompts and the navigate-code skill tell the agent to load LSP with ToolSearch first, run_claude sets the tool-search env
+# pipelines' prompts and the navigate-code skill require LSP documentSymbol/findReferences (there is no ToolSearch in these sessions), run_claude sets the tool-search env
 mkdir -p "$tmp/bin"; for b in gopls pyright-langserver typescript-language-server; do printf '#!/bin/sh\n' > "$tmp/bin/$b"; chmod +x "$tmp/bin/$b"; done
 out="$( cd "$tmp" && PATH="$tmp/bin:$PATH" HOME="$tmp/hl1" FACTORY_OUT_DIR="$tmp/out" FACTORY_SKILLS_DIR="$tmp/skills" bash "$tmp/agent-home.sh" 2>&1 )"
 echo "$out" | grep -q "LSP servers on PATH: gopls pyright-langserver typescript-language-server" && ! echo "$out" | grep -q "LSP server binaries missing" \
@@ -121,9 +121,9 @@ out="$( cd "$tmp" && PATH="$tmp/bin:$tmp/tools" HOME="$tmp/hl2" FACTORY_OUT_DIR=
 { [ "$rc" -eq 0 ] && echo "$out" | grep -q "LSP server binaries missing from PATH: pyright-langserver"; } \
   && ok "LSP preflight: a missing server is a warning, exit 0" || fail "LSP preflight (missing): rc=$rc $out"
 for p in pipeline-issue-agent pipeline-issue-comment-agent pipeline-pr-comment-agent; do
-  grep -q "ToolSearch with the query select:LSP" "$repo_root/tekton/$p.yaml" && ok "$p: the prompt says to load LSP with ToolSearch" || fail "$p: no ToolSearch select:LSP in the prompt"
+  grep -q "Before you change a function, method, type or constant, call LSP findReferences" "$repo_root/tekton/$p.yaml" && ! grep -q "select:LSP" "$repo_root/tekton/$p.yaml" && ok "$p: the prompt requires LSP documentSymbol/findReferences" || fail "$p: the LSP rule is missing or still mentions ToolSearch"
 done
-grep -q 'select:LSP' "$repo_root/agents/skills/packs/core/navigate-code/SKILL.md" && ok "navigate-code: loads LSP with ToolSearch first" || fail "navigate-code: no select:LSP"
+grep -q 'findReferences` before you change a symbol' "$repo_root/agents/skills/packs/core/navigate-code/SKILL.md" && ! grep -q 'select:LSP' "$repo_root/agents/skills/packs/core/navigate-code/SKILL.md" && ok "navigate-code: LSP use is required" || fail "navigate-code: LSP rule missing"
 grep -q 'ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 timeout' "$repo_root/agents/configmap-agent-config.yaml" \
   && ok "run_claude: tool search off and LSP tool on in the process env" || fail "run_claude: tool-search env missing"
 

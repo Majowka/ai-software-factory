@@ -1573,8 +1573,8 @@ data:
   # not allowed is refused instead of prompting.
   # ENABLE_TOOL_SEARCH=false: Claude Code lists LSP as a deferred tool (name only, schema loaded through ToolSearch); the agents never
   # called ToolSearch, so they never had the LSP schema (run a8fe40e9: LSP 0 calls, ToolSearch 0). Off: every tool has its schema from the start.
-  # Run 4adc6fa still showed LSP 0 with the setting only in --settings env, so run_claude also sets ENABLE_TOOL_SEARCH=false and ENABLE_LSP_TOOL=1 in the process env,
-  # and the prompts + skill navigate-code tell the agent to call ToolSearch select:LSP first when a ToolSearch tool exists (harmless when it does not).
+  # Diagnosis on the real image (2026-12-03): LSP is in the tool list and works; the models just never called it (no ToolSearch in these sessions), so the
+  # prompts of the agent pipelines now require documentSymbol / findReferences. The env vars below are kept; they are harmless.
   # No waiting on own background work: run mm #6747 (PR #6980) lost ~10 min to 19 Monitor calls and a dozen `sleep 200-295`.
   # Monitor / TaskOutput / TaskStop are denied, `sleep` is denied, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 (also in the process env of
   # run_claude) turns off run_in_background, so every command runs in the foreground under its own timeout.
