@@ -37,6 +37,32 @@ You are slow and your output per answer is limited. A short report that exists b
    `review.json` and under Remarks in `review.md` are the same list.
 5. Stop.
 
+## CI state decides the verdict
+
+`review-context.md` says what CI did on the head commit. A review that reads only the diff and says "Looks good" while CI
+is red is wrong.
+
+- A failed check: read its log excerpt. If it fails on what this pull request is meant to change or fix (the same error the
+  issue describes, a test of the touched code, the build of the changed module), that is a **blocker**: the change does not
+  do its job. Quote the failing line of the log or the line of code it points to.
+- A failed check that clearly has nothing to do with the diff (a known repository problem named in the context, infrastructure
+  timeout) is **not** a reason for a blocker, but the verdict cannot be **Looks good**: use **Minor remarks** and say which
+  check failed and why you think it is unrelated.
+- Checks still running or not reported: you cannot call the change verified. Verdict at most **Minor remarks**, and say that CI
+  had not finished.
+- Only when every check passed may the verdict be **Looks good**, and a green CI is no proof that the issue is solved: the
+  tests may not cover the changed behaviour.
+
+## Effects across components (large changes)
+
+For a change of many files, a new protocol or message flow, or code touching several services, a per-file read is not enough.
+Before the verdict, trace one path end to end and write what you checked under Remarks or Tests: who else produces or consumes
+the same message, topic, table or cache key; what happens to state that outlives a request (persistent sessions, stored
+subscriptions, queues, caches) when the old behaviour is replaced; whether every acknowledgement or error result the new code
+receives (for example a SUBACK or a status code) is checked; whether a second transport or code path (for example a native
+WebSocket next to a broker, or a fallback) bypasses the new logic; and whether one event is now emitted twice. Name each of
+these that you could not verify, instead of leaving it out.
+
 ## What to look for, in this order
 
 1. **Correctness**: logic errors, wrong conditions, off-by-one, null / empty / error paths, races, resource leaks,
