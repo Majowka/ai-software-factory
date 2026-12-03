@@ -1,0 +1,14 @@
+# expect<TAB>layers<TAB>command (\n = newline)<TAB>source. layers: all = hook, Claude deny rules and OpenCode rules; hook = the hook only.
+# Used by agents/tests/agent-permissions-test.sh. Add every command a run was wrongly refused or wrongly allowed.
+allow	hook	cat >> router.go <<'EOF'\nfunc A() { return }\nEOF\ngrep -n A router.go	2026-12-03 mm: heredoc append to a .go file, then grep of it (refused whole by `cat *.go`)
+allow	hook	cat > svc.go <<'EOF'\npackage x\nEOF\npython3 - <<'EOF'\nprint(1)\nEOF	2026-12-03 mm: heredoc to .go plus python3 - <<EOF
+allow	all	cd bridge-go; grep -rn Heartbeat ../bridge/core/ | head -20	2026-12-03 mm: cd + grep of ../ path
+allow	all	cd bridge-go && grep -rn Heartbeat internal | head -20; ls ../bridge/core	2026-12-03 mm: cd, grep, ls of a parent path
+allow	all	sed -n 1,20p .devcontainer/setup.sh	2026-12-03 mm: sed -n of a shell script (not a source extension)
+allow	all	grep -n x a.go | head -5; ls | head	filter of a source file with grep stays allowed
+allow	all	go test ./... 2>&1 | tail -n 40	test output
+deny	all	sed -n 1,40p internal/listener.go	2026-12-03 mm: sed -n of listener.go
+deny	all	grep -n x a.go; head -n 5 a.go; cat x.go	2026-12-03 mm: `; head; cat x.go`
+deny	all	cd bridge-go; sed -n 1,30p internal/x/server.go	cd + sed -n of a .go
+deny	all	cat internal/a.go | head	cat of a .go
+deny	all	tail -n 20 app/x.ts	tail of a .ts

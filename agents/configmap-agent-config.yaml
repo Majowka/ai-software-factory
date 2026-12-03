@@ -1569,7 +1569,9 @@ data:
         }
       }
     }
-  # Claude Code permissions, the same rules as opencode.json. Deny rules win over allow rules; in -p mode anything
+  # Claude Code permissions. The rules of opencode.json for printing source files (sed -n, nl, cat, head, tail of a .go/.py/.ts/.tsx/.js) are NOT repeated here:
+  # the PreToolUse hook deny-source-print.sh refuses them with a reason, segment by segment, and a deny rule like `cat *.go` refused a whole heredoc
+  # `cat >> router.go <<EOF ... EOF; grep ... router.go` (mm runs of 2026-12-03, agents/tests/fixtures/permission-corpus.tsv). Deny rules win over allow rules; in -p mode anything
   # not allowed is refused instead of prompting.
   # ENABLE_TOOL_SEARCH=false: Claude Code lists LSP as a deferred tool (name only, schema loaded through ToolSearch); the agents never
   # called ToolSearch, so they never had the LSP schema (run a8fe40e9: LSP 0 calls, ToolSearch 0). Off: every tool has its schema from the start.
@@ -1586,41 +1588,6 @@ data:
           "Bash(git commit:*)",
           "Bash(git push:*)",
           "Bash(gh:*)",
-          "Bash(sed -n *.go)",
-          "Bash(sed -n *.go *)",
-          "Bash(sed -n *.py)",
-          "Bash(sed -n *.py *)",
-          "Bash(sed -n *.ts)",
-          "Bash(sed -n *.ts *)",
-          "Bash(sed -n *.tsx)",
-          "Bash(sed -n *.tsx *)",
-          "Bash(sed -n *.js)",
-          "Bash(sed -n *.js *)",
-          "Bash(nl *.go)",
-          "Bash(nl *.go *)",
-          "Bash(nl *.py)",
-          "Bash(nl *.py *)",
-          "Bash(nl *.ts)",
-          "Bash(nl *.ts *)",
-          "Bash(nl *.tsx)",
-          "Bash(nl *.tsx *)",
-          "Bash(nl *.js)",
-          "Bash(nl *.js *)",
-          "Bash(cat *.go)",
-          "Bash(head *.go)",
-          "Bash(tail *.go)",
-          "Bash(cat *.py)",
-          "Bash(head *.py)",
-          "Bash(tail *.py)",
-          "Bash(cat *.ts)",
-          "Bash(head *.ts)",
-          "Bash(tail *.ts)",
-          "Bash(cat *.tsx)",
-          "Bash(head *.tsx)",
-          "Bash(tail *.tsx)",
-          "Bash(cat *.js)",
-          "Bash(head *.js)",
-          "Bash(tail *.js)",
           "Bash(sleep *)",
           "Monitor",
           "TaskOutput",
