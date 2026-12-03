@@ -1626,8 +1626,10 @@ data:
     #!/usr/bin/env bash
     cmd="$(jq -r '.tool_input.command // empty' 2>/dev/null)" || exit 0
     [ -n "$cmd" ] || exit 0
-    hit="$(printf '%s\n' "$cmd" | tr ';&|()`' '\n' \
-      | grep -E -m1 "^[[:space:]]*(sed[[:space:]]+-n|nl|cat|head|tail)[[:space:]].*\.(go|py|ts|tsx|js)['\"]?([[:space:]]|$)")" || exit 0
+    # Redirects to a file are writes, not prints (cat > x.py <<EOF, cat a.txt > out.go): segments with one are skipped, after fd
+    # redirects (2>&1, >/dev/null) are cut out of the command.
+    hit="$(printf '%s\n' "$cmd" | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g' | tr ';&|()`' '\n' \
+      | grep -v '[<>]' | grep -E -m1 "^[[:space:]]*(sed[[:space:]]+-n|nl|cat|head|tail)[[:space:]].*\.(go|py|ts|tsx|js)['\"]?([[:space:]]|$)")" || exit 0
     jq -cn --arg h "$(printf '%s' "$hit" | cut -c1-120)" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny",
       permissionDecisionReason: ("Printing a source file through bash is not allowed here (" + $h + "). Nothing in this command ran. Read the file with the Read tool (offset and limit) or ask the LSP tool, then run the rest of your command on its own. Do not retry this command.")}}'
   # Bug issues need a regression test: a new test that fails on the base commit and passes after the change.

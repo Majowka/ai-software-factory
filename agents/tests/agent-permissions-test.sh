@@ -83,8 +83,11 @@ refused 'cd bridge-go && grep -n "HeartbeatData" -r internal | head -20; grep -n
 refused "$(printf "python3 - <<'EOF'\nprint(1)\nEOF\nsed -n 1,30p client_test.go")"
 refused "sed -n 1,5p 'main.go'"
 refused 'tail -n 20 app/x.ts 2>&1'
+refused 'cat internal/a.go 2>/dev/null | head'
 passes 'grep -rn Foo . --include=*.go | head -20; ls | head'
 passes 'sed -n 1,5p run.log | head; cat README.md | head -20; cat data.json'
+passes "$(printf "cat > foo.py <<'EOF'\nprint(1)\nEOF")"
+passes 'cat a.txt > out.go'
 passes 'go test ./... 2>&1 | tail -n 40'
 passes "$(printf "python3 - <<'EOF'\nimport json\nprint(json.load(open('a.json')))\nEOF")"
 echo "ok: the hook refuses source printing with a reason, anything else passes through"
