@@ -2480,7 +2480,8 @@ data:
     # not started are skipped, a running one is stopped (run_gate). VERIFY_FAIL_FAST=0 turns it off.
     FAIL_FAST_FILE="${GATE_LOGS}/fail-fast"
     FAIL_FAST_STOPS="alembic backend"
-    kill_tree() { local c; for c in $(ps -o pid= --ppid "$1" 2>/dev/null); do kill_tree "$c"; done; kill -TERM "$1" 2>/dev/null; }
+    # children from /proc (no procps needed), ps as a fallback where /proc/<pid>/task/*/children is not available
+    kill_tree() { local c; for c in $(cat /proc/"$1"/task/*/children 2>/dev/null || ps -o pid= --ppid "$1" 2>/dev/null); do kill_tree "$c"; done; kill -TERM "$1" 2>/dev/null; }
     fail_fast_trip() { # fail_fast_trip <gate>: after run_gate, when the gate's record is FAIL
       [ "${VERIFY_FAIL_FAST:-1}" != 0 ] && [ "${G_STATUS[${#G_STATUS[@]}-1]:-}" = FAIL ] && printf '%s\n' "$1" > "$FAIL_FAST_FILE"
       return 0
