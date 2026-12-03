@@ -192,14 +192,17 @@ data:
         # state 3: the verification, CI gates and self-review of the first run, replaced up to the plan or the footer
         # state 5: the old plan, skipped up to its closing tag; state 6: the old usage footer, skipped
         state == 5 { if ($0 ~ /^<\/details>/) state = 4; next }
-        state == 6 { next }
-        state >= 2 && $0 ~ /^<details><summary>Plan<\/summary>/ {
+        state == 6 && ($0 ~ /^---[[:space:]]*$/ || $0 ~ /^[[:space:]]*$/ || $0 ~ /^<sub>AI factory: spent/ || $0 ~ /^<!-- ai-factory:usage /) { next }
+        state == 6 { out = out $0 "\n"; next }
+        state >= 2 && $0 ~ /^<details><summary>Plan( of this run| \(of the first run, not updated\))?<\/summary>/ {
+          planned = 1
           if (state == 3) { out = out "\n"; state = 4 }
           if (p != "") { out = out "<details><summary>Plan of this run</summary>\n\n" plan "\n</details>\n"; state = 5 }
           else out = out "<details><summary>Plan (of the first run, not updated)</summary>\n"
           next }
         state >= 2 && $0 ~ /^_Opened by the AI factory/ {
           if (state == 3) out = out "\n---\n"
+          if (!planned && p != "") { out = out "<details><summary>Plan of this run</summary>\n\n" plan "\n</details>\n\n---\n"; planned = 1 }
           out = out $0 "\n"; state = 4
           if (u != "") { out = out use; state = 6 }
           next }
