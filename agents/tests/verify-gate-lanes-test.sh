@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Gate lanes of the mesh-manager verify script: the gates run in two lanes next to each other, the records of both come back in
+# Gate lanes of the mesh-manager verify script: the gates run in three lanes next to each other, the records of all come back in come back in
 # the fixed order of the table, a lane that dies is a FAIL (not a pass), VERIFY_GATE_LANES=1 runs them one after the other.
 set -uo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -8,7 +8,7 @@ fails=0
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
 awk '$0 == "  verify--majowka--mesh-manager.sh: |" { inside = 1; next } inside && /^  [^ ]/ { inside = 0 } inside { sub(/^    /, ""); print }' \
   "$repo_root/agents/configmap-agent-config.yaml" > "$w/script.sh"
-awk '/^# The gates run in two lanes/ { on = 1 } /^# ---- summary/ { on = 0 } on { print }' "$w/script.sh" > "$w/lanes.sh"
+awk '/^# The gates run in three lanes/ { on = 1 } /^# ---- summary/ { on = 0 } on { print }' "$w/script.sh" > "$w/lanes.sh"
 check "lane block extracted" "grep -q '^lane_go_bridge()' $w/lanes.sh && grep -q 'dump_records' $w/lanes.sh"
 cat > "$w/driver.sh" <<DRIVER
 set -uo pipefail
@@ -26,7 +26,9 @@ DRIVER
 t0=$SECONDS; out="$(bash "$w/driver.sh" 2>&1)"; dt=$((SECONDS - t0))
 check "all five gates recorded in the table order, base-sync kept" "[ \"\$out\" = 'base-sync:pass guards:pass go:pass bridge:pass alembic:pass backend:FAIL ' ]"
 # the first gate of each lane (go, guards) must have started before the other ended (1 s each): their start times are close
-check "two lanes overlap (the first gates of both lanes start within 1 s)" "[ \$(( \$(cat $w/start-guards) - \$(cat $w/start-go) )) -lt 900000000 ] && [ \$(( \$(cat $w/start-go) - \$(cat $w/start-guards) )) -lt 900000000 ]"
+check "three lanes overlap (the first gates of all lanes start within 1 s)" "[ \$(( \$(cat $w/start-guards) - \$(cat $w/start-go) )) -lt 900000000 ] && [ \$(( \$(cat $w/start-go) - \$(cat $w/start-guards) )) -lt 900000000 ] && [ \$(( \$(cat $w/start-alembic) - \$(cat $w/start-go) )) -lt 900000000 ]"
+out="$(VERIFY_GATE_LANES=2 bash "$w/driver.sh" 2>&1)"
+check "lanes=2: guards and alembic share a lane (alembic starts after the guards ended)" "[ \$(( \$(cat $w/start-alembic) - \$(cat $w/start-guards) )) -ge 900000000 ] && [ \"\$out\" = 'base-sync:pass guards:pass go:pass bridge:pass alembic:pass backend:FAIL ' ]"
 t0=$SECONDS; out="$(VERIFY_GATE_LANES=1 bash "$w/driver.sh" 2>&1)"; dt=$((SECONDS - t0))
 check "lanes=1: one after the other" "[ $dt -ge 5 ]"
 check "lanes=1: all gates recorded" "[ \$(grep -o ':' <<<\"\$out\" | wc -l) -eq 6 ]"
