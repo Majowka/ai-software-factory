@@ -533,6 +533,7 @@ data:
     # agent-tasks.jsonl (run log). OpenCode: the `part` table of its session database; Claude Code: the session
     # transcript it writes under $HOME/.claude/projects. Never fails the task (fail-open).
     tools_file="$(mktemp)"
+    denied_file="$(mktemp)"   # one line per tool call that a permission rule or a hook refused (Claude Code transcript), counted as `denied` by tool_summary
     tool_args='def sm: (if type == "string" then (fromjson? // {}) else (. // {}) end) as $x
       | ({f: ($x.filePath // $x.file_path // $x.path), o: $x.offset, l: $x.limit, c: ($x.command | if . == null then null else tostring | gsub("(gh[pousr]_|github_pat_|sk-|[Bb]earer )[A-Za-z0-9_.=-]{8,}"; "[redacted]") | .[0:200] end),
           p: ($x.pattern | if . == null then null else tostring | .[0:100] end)} | with_entries(select(.value != null)));'
@@ -550,6 +551,10 @@ data:
       while IFS= read -r f; do
         jq -c "${tool_args}"' select(.type == "assistant") | .message.content? | arrays | .[] | select(.type == "tool_use")
           | {tool: (.name | ascii_downcase), a: (.input | sm)}' "$f" >> "$tools_file" 2>/dev/null || true
+        # Refused calls: a tool_result with is_error that carries the text of a permission denial or of our PreToolUse hooks
+        jq -c 'select(.type == "user") | .message.content? | arrays | .[] | select(.type == "tool_result" and .is_error == true)
+          | (.content | if type == "array" then map(.text? // "") | join(" ") else tostring end)
+          | select(test("has been denied|requested permissions|not allowed here|Not edited:|Do not retry this command|hook.{0,20}(denied|blocked)"; "i")) | {d: 1}' "$f" >> "$denied_file" 2>/dev/null || true
       done < <(find "$HOME/.claude/projects" -name '*.jsonl' -newer "$1" 2>/dev/null)
     }
     # tool_summary: {n, by: {tool: count}, out_chars: {tool: characters of the results kept in the context (OpenCode only)}, bash_reads (bash calls that print file parts: sed -n, cat, head, tail), reads: [{f, n}] (files read more than once, at most 3, the last 50 characters of the path: the summary shares 4 KB with the rest of the run's results)} of tools_file, or null
@@ -558,8 +563,10 @@ data:
       jq -cs '{n: length, by: (group_by(.tool) | map({(.[0].tool): length}) | add),
         out_chars: ([.[] | select(.ob != null)] | group_by(.tool) | map({(.[0].tool): (map(.ob) | add)}) | add),
         bash_reads: ([.[] | select(.tool == "bash" and ((.a.c // "") | test("(^|[;&| ])(sed -n|cat|head|tail|nl) "))) ] | length),
-        reads: ([.[] | select(.tool == "read") | .a.f | select(. != null)] | group_by(.) | map({f: (.[0] | .[-50:]), n: length}) | map(select(.n > 1)) | sort_by(-.n) | .[0:3])}' \
-        "$tools_file" 2>/dev/null || echo null
+        reads: ([.[] | select(.tool == "read") | .a.f | select(. != null)] | group_by(.) | map({f: (.[0] | .[-50:]), n: length}) | map(select(.n > 1)) | sort_by(-.n) | .[0:3]),
+        waits: ([.[] | select((.tool | IN("monitor", "taskoutput", "taskstop")) or (.tool == "bash" and ((.a.c // "") | test("(^|[;&| ])sleep "))))] | length)}
+        + {denied: $denied}' \
+        --argjson denied "$(wc -l < "$denied_file" 2>/dev/null | tr -d ' ' | grep -E '^[0-9]+$' || echo 0)" "$tools_file" 2>/dev/null || echo null
     }
     # Debug record of the task (AGENT_DEBUG in routing.env, on by default; 0 switches it off): what the agent did and thought, kept for
     # the run's own look afterwards. Both engines already store the whole session under HOME: OpenCode the message and part rows
@@ -930,7 +937,7 @@ data:
     # wall time in seconds (queue for an LLM slot included).
     tools_json="$(tool_summary)"
     # Status comment: how the task found the code (tool calls, lsp calls, bash calls that print file parts); fail-open
-    tools_note="$(jq -r 'if . == null or .n == null then "" else "\(.n) tool calls · lsp \(.by.lsp // 0) · bash file reads \(.bash_reads // 0)" end' <<<"${tools_json:-null}" 2>/dev/null || true)"
+    tools_note="$(jq -r 'if . == null or .n == null then "" else "\(.n) tool calls · lsp \(.by.lsp // 0) · bash file reads \(.bash_reads // 0) · refused \(.denied // 0) · waits \(.waits // 0)" end' <<<"${tools_json:-null}" 2>/dev/null || true)"
     [ -z "$tools_note" ] || run_note "tools-${t_note}" "$tools_note"
     if [ -d /workspace/out ] && command -v jq >/dev/null 2>&1; then
       # tok: tokens of the task's engine calls (i input, o output, r reasoning, cr cache read, cw cache write, t total), usd: cost the engine reports

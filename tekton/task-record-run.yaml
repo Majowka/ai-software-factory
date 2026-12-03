@@ -173,7 +173,7 @@ spec:
         shrink() { local n; if n="$(printf '%s' "$summary" | jq -c "$1" 2>/dev/null)" && [ -n "$n" ]; then summary="$n"; fi; }  # a failed step keeps the summary as it is
         if [ "$(size)" -gt 3000 ]; then
           shrink '.agents |= map((if (.fallback | type) == "string" then .fallback |= .[0:60] else . end) | (if (.ran | type) == "array" then .ran |= map(if type == "string" then .[0:40] else . end) else . end)
-            | (if .tools then .tools |= {n, by: {lsp: (.by.lsp // 0)}} else . end))'
+            | (if .tools then .tools |= {n, by: {lsp: (.by.lsp // 0)}, waits: (.waits // 0), denied: (.denied // 0)} else . end))'
         fi
         if [ "$(size)" -gt 3000 ]; then shrink '.agents |= map(del(.tools, .tok, .transient, .retry_after_s))'; fi
         if [ "$(size)" -gt 3000 ]; then shrink 'del(.approach, .gates)'; fi
