@@ -141,3 +141,18 @@ g_passes s-batch "$w/repo/m5.go"; g_passes s-batch "$w/repo/m6.go"
 [ -z "$(printf '{"tool_name":"Edit","tool_input":{"file_path":"%s"}}' "$w/repo/a.go" | bash "$w/lsp-gate.sh" gate)" ] || { echo "FAIL: refused without a session id" >&2; exit 1; }
 [ -z "$(printf 'not json' | bash "$w/lsp-gate.sh" gate)" ] || { echo "FAIL: refused on bad input" >&2; exit 1; }
 echo "ok: the LSP gate refuses the first edit of Go/Python/TypeScript files with a reason, passes after an LSP call, after two refusals per file (8 per session) and on any error"
+# the run log counts refusals (`tools.denied`, tool_calls_claude) by the wording of their reasons: the reasons of our own hooks must match that pattern
+python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w" <<'PY2'
+import sys, re, subprocess, json, yaml
+src = open(sys.argv[1]).read()
+pat = re.search(r'select\(test\("(has been denied[^"]*)"; "i"\)\)', src).group(1)
+rx = re.compile(pat, re.I)
+w = sys.argv[2]
+out1 = subprocess.run(["bash", w + "/hook.sh"], input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "cat internal/a.go"}}), capture_output=True, text=True).stdout
+r1 = json.loads(out1)["hookSpecificOutput"]["permissionDecisionReason"]
+out2 = subprocess.run(["bash", w + "/lsp-gate.sh", "gate"], input=json.dumps({"session_id": "s-pat", "tool_name": "Edit", "tool_input": {"file_path": w + "/repo/a.go"}}), capture_output=True, text=True, env={"FACTORY_LSP_GATE_DIR": w + "/gate-pat", "PATH": "/usr/bin:/bin"}).stdout
+r2 = json.loads(out2)["hookSpecificOutput"]["permissionDecisionReason"]
+for name, r in (("deny-source-print.sh", r1), ("lsp-gate.sh", r2)):
+    assert rx.search(r), f"the refusal reason of {name} does not match the pattern of tool_calls_claude ({pat}): {r}"
+print("ok: refusal reasons of the hooks match the pattern that counts tools.denied")
+PY2
