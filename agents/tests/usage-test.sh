@@ -56,6 +56,25 @@ l="$(run implement)"
 [ "$(jq -c 'has("tok")' <<<"$l")" = false ] || fail "tokens without a database: $l"
 ok "no tokens known: the line has no tok"
 
+# --- refused file edits (permission_denials of the Claude Code result -> out/agent-denied, implement and fix only) ------
+cat > "$w/bin/claude" <<'STUB'
+#!/usr/bin/env bash
+echo '{"type":"result","subtype":"success","is_error":false,"result":"blocked","usage":{"input_tokens":1,"output_tokens":1},"permission_denials":[{"tool_name":"Edit","tool_input":{"file_path":".devcontainer/post-create.sh"}},{"tool_name":"Bash","tool_input":{"command":"gh pr list"}}]}'
+STUB
+chmod +x "$w/bin/claude"
+printf 'AGENT_ENGINE_DEFAULT=claude\nLLM_RATE_RETRIES=0\n' > "$w/config/routing.env"
+rm -f "$w/workspace/out/agent-denied"
+run fix > /dev/null
+[ "$(cat "$w/workspace/out/agent-denied" 2>/dev/null)" = ".devcontainer/post-create.sh" ] || fail "denied edit not recorded: $(cat "$w/workspace/out/agent-denied" 2>&1)"
+ok "a refused Edit is recorded in out/agent-denied (the refused Bash call is not)"
+printf '#!/usr/bin/env bash\necho '"'"'{"type":"result","subtype":"success","is_error":false,"result":"done","usage":{"input_tokens":1,"output_tokens":1},"permission_denials":[]}'"'"'\n' > "$w/bin/claude"
+run implement > /dev/null
+[ ! -e "$w/workspace/out/agent-denied" ] || fail "a later call without refusals left the marker"
+printf '#!/usr/bin/env bash\necho '"'"'{"type":"result","subtype":"success","is_error":false,"result":"x","usage":{"input_tokens":1,"output_tokens":1},"permission_denials":[{"tool_name":"Edit","tool_input":{"file_path":"a"}}]}'"'"'\n' > "$w/bin/claude"
+run review > /dev/null
+[ ! -e "$w/workspace/out/agent-denied" ] || fail "a review recorded a refusal"
+ok "a call without refusals clears the marker; other tasks (review) do not write it"
+
 # --- Claude usage threshold (CLAUDE_MAX_5H_PCT / CLAUDE_MAX_7D_PCT, stubbed usage reading) ------------------------
 key llm-slot.sh > "$w/config/llm-slot.sh"
 mkdir -p "$w/tmp"; export TMPDIR="$w/tmp"

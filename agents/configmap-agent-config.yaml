@@ -791,6 +791,21 @@ data:
         fi
       done < <(grep -oiE "used [0-9]{1,3} ?% of (your )?(the )?(session|5-hour|weekly|week)[^\"]{0,80}" "$1" 2>/dev/null | sort -u)
     }
+    # denied_edits <json result file>: the file edits Claude Code refused in this call (a protected or sensitive file, a deny rule)
+    # go to /workspace/out/agent-denied, one path per line; no refusal in the last call that may edit (implement, fix): no file.
+    # verify-build reads it: an agent that cannot write the file it needs is not helped by more fix rounds (needs-human).
+    denied_edits() {
+      case "$task" in IMPLEMENT|FIX) ;; *) return 0 ;; esac
+      [ -d /workspace/out ] || return 0
+      rm -f /workspace/out/agent-denied
+      jq -r '(.permission_denials // [])[] | select((.tool_name // "") | IN("Edit", "Write", "MultiEdit", "NotebookEdit"))
+        | (.tool_input.file_path // .tool_input.notebook_path // "?") | tostring | gsub("[\r\n]"; " ") | .[0:200]' "$1" 2>/dev/null \
+        | sort -u > /workspace/out/agent-denied.tmp || true
+      if [ -s /workspace/out/agent-denied.tmp ]; then
+        mv /workspace/out/agent-denied.tmp /workspace/out/agent-denied
+        echo "Claude Code was refused the edit of: $(paste -sd' ' /workspace/out/agent-denied)" | tee -a "$log"
+      else rm -f /workspace/out/agent-denied.tmp; fi
+    }
     run_claude() { # $1: note for the header. Sets claude_limited when Claude Code hit its limit or was refused.
       local model out raw err until_ts now_ts
       claude_limited=""
@@ -840,6 +855,7 @@ data:
       # the model's answer: a task's text quoting "used 99% of your weekly limit" blocks nothing
       if jq -e 'type == "object" and .type == "result"' "$raw" >/dev/null 2>&1; then cp "$err" "$raw.usage"; else cat "$raw" "$err" > "$raw.usage"; fi
       claude_usage "$raw.usage"
+      denied_edits "$raw"
       rm -f "$raw" "$err" "$raw.usage"
       tool_calls_claude "$cl_mark"; debug_save_claude "$cl_mark"; rm -f "$cl_mark"
       classify_failure "$out"
