@@ -18,6 +18,7 @@ open(w + "/record-run.sh", "w").write(t.replace("/workspace", w + "/ws").replace
 PY
 source "$w/plan-spec.sh"
 export PLAN_OUT="$w/ws/out"
+export AUTHOR="${AUTHOR:-}" BOT_LOGIN="${BOT_LOGIN:-}"  # env of the record-run step in Tekton
 
 new_run() { rm -rf "$w/ws"; mkdir -p "$w/ws/out"; rm -f "$w/result"; printf '### Implementation plan\n\n- [ ] Retry with backoff in `client.py`\n- [ ] Add a test\n' > "$PLAN_OUT/plan.md"; }
 good='{"size":"M","confidence":"high","approach":"Retry the call with backoff instead of sleeping.","files":["src/client.py","tests/test_client.py"],"checks":["pytest tests/test_client.py"],"extra":"dropped"}'
@@ -88,7 +89,16 @@ big="$(jq -cn '{task:"fix",engine:"opencode",ran:["opencode model"],rc:0,s:5,fal
 many="$tasks"; for i in $(seq 40); do many="$many"$'\n'"$big"; done
 new_run; printf '%s' "$good" > "$PLAN_OUT/plan.json"; plan_json_check >/dev/null; sum="$(run_summary "$many")"
 [ "$(printf '%s' "$sum" | wc -c)" -le 3000 ] && ok "summary <= 3000 B with many agent lines ($(printf '%s' "$sum" | wc -c) B)" || fail "summary too big"
-[ "$(jq -c '[.truncated, .plan_json, .approach, .plan_engine]' <<<"$sum")" = '[true,"ok","Retry the call with backoff instead of sleeping.","claude"]' ] && ok "truncation keeps the plan fields" || fail "truncation lost plan fields: $sum"
+[ "$(jq -c '[.truncated, .plan_json, .plan_engine, (.approach // null)]' <<<"$sum")" = '[true,"ok","claude",null]' ] && ok "truncation keeps the closed plan fields, drops approach first" || fail "truncation lost plan fields: $sum"
+# A run with many rounds and verbose agent lines (tools, tok, long fallback): every stage keeps task, engine, ran, rc, s, usd and
+# the run is not `truncated`; only the verbose parts are dropped
+rnd="$(jq -cn '{task:"fix",engine:"claude",ran:["claude claude-sonnet-5-5"],rc:0,s:90,usd:0.31,fallback:("limit " + ("x" * 150)),
+  tok:{i:1000,o:2000,r:0,cr:90000,cw:3000,t:96000},tools:{n:60,by:{read:20,bash:30,lsp:2,edit:8},out_chars:{read:90000,bash:40000},bash_reads:4,reads:[{f:"src/a/b/c/d/e.py",n:3}]}}')"
+rounds="$tasks"; for i in $(seq 7); do rounds="$rounds"$'\n'"$rnd"; done
+new_run; printf '%s' "$good" > "$PLAN_OUT/plan.json"; plan_json_check >/dev/null; sum="$(run_summary "$rounds")"
+[ "$(printf '%s' "$sum" | wc -c)" -le 3000 ] && ok "rounds: summary <= 3000 B ($(printf '%s' "$sum" | wc -c) B)" || fail "rounds: too big"
+[ "$(jq -c '[(.truncated // false), (.agents | length), ([.agents[] | select(.s != null and .ran != null and .rc != null)] | length), ([.agents[] | select(.task == "fix" and .usd == 0.31)] | length)]' <<<"$sum")" = '[false,9,9,7]' ] \
+  && ok "rounds: all 9 stages kept with time, model and cost, not truncated" || fail "rounds: stage lost: $sum"
 # Worst case of the plan fields alone
 new_run; jq -cn --arg a "$(printf 'é%.0s' $(seq 200))" '{size:"L",confidence:"low",approach:$a,files:[],checks:[]}' > "$PLAN_OUT/plan.json"; plan_json_check >/dev/null
 sum="$(run_summary "$tasks")"; extra=$(( $(printf '%s' "$sum" | wc -c) - $(jq -c 'del(.plan_json,.size,.confidence,.approach,.plan_sha,.plan_engine)' <<<"$sum" | wc -c) ))
