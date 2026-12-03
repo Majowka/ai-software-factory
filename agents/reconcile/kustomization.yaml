@@ -27,3 +27,4 @@ configMapGenerator:
       - reserved-command.sh
       - commands.sh
       - plan-state.sh
+      - review-drop.sh
