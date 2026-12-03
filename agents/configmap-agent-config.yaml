@@ -1651,10 +1651,16 @@ data:
     [ -n "$cmd" ] || exit 0
     # Redirects to a file are writes, not prints (cat > x.py <<EOF, cat a.txt > out.go): segments with one are skipped, after fd
     # redirects (2>&1, >/dev/null) are cut out of the command.
-    hit="$(printf '%s\n' "$cmd" | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g' | tr ';&|()`' '\n' \
+    # Heredoc bodies are data (a file being written, a script), not commands: dropped before the check, the line with << stays.
+    hit="$(printf '%s\n' "$cmd" | awk '
+        tag != "" { l = $0; sub(/^\t+/, "", l); if (l == tag) tag = ""; next }
+        { print }
+        match($0, /<<-?[[:space:]]*["'"'"']?[A-Za-z_][A-Za-z0-9_]*/) {
+          t = substr($0, RSTART, RLENGTH); sub(/^<<-?[[:space:]]*["'"'"']?/, "", t); tag = t }' \
+      | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g' | tr ';&|()`' '\n' \
       | grep -v '[<>]' | grep -E -m1 "^[[:space:]]*(sed[[:space:]]+-n|nl|cat|head|tail)[[:space:]].*\.(go|py|ts|tsx|js)['\"]?([[:space:]]|$)")" || exit 0
     jq -cn --arg h "$(printf '%s' "$hit" | cut -c1-120)" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny",
-      permissionDecisionReason: ("Printing a source file through bash is not allowed here (" + $h + "). Nothing in this command ran. Read the file with the Read tool (offset and limit) or ask the LSP tool, then run the rest of your command on its own. Do not retry this command.")}}'
+      permissionDecisionReason: ("Printing a source file through bash is not allowed here (" + $h + "). Nothing in this command ran. Read the file with the Read tool (offset and limit) or ask the LSP tool, then run the command again WITHOUT that part (the rest of it is fine). Do not retry it unchanged.")}}'
   # Bug issues need a regression test: a new test that fails on the base commit and passes after the change.
   # Source it: is_bug tells from the labels in /workspace/agent-labels whether the issue is a bug; REGRESSION_TEST_RULES
   # is the paragraph for the agent prompt; is_test_path tells a test file from its path. verify-build checks the test.
