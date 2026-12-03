@@ -46,6 +46,7 @@ T0="$(now_iso -7200)"; T1="$(now_iso -3600)"; T2="$(now_iso -600)"; T3="$(now_is
   run pr-comment-agent-run-pp o/r#13 "$T1" true "" ""    # PR that cannot be read -> no mapping
   run pr-comment-agent-run-qq o/r#14 "$T1" true "" ""    # PR from a fork on branch issue-32 -> its own task
   run pr-comment-agent-run-rr o/r#15 "$T1" true "" ""    # PR closing #33 by an author with read access only -> its own task
+  run pr-comment-agent-run-tt o/r#16 "$T1" true "" ""    # PR closing #34 by an author with maintain access -> task o/r#34
   run pr-comment-agent-run-ss z/z#50 "$T1" true "" ""   # repository outside FACTORY_REPOS (token cannot read it) -> not asked, not held
 } | jq -s '{items: ., metadata: {}}' > "$w/runs.json"
 
@@ -61,8 +62,8 @@ declare -A gh_state=([1]="closed $T2" [2]="closed $T2" [3]=open [4]="closed $T2"
 declare -A repo_code=([o/r]=200 [q/x]=404)
 # Pull requests: number -> head branch | description | author (bot = a GitHub App) | head repository
 declare -A gh_pr=([3]="issue-30-fix-it||bot|o/r" [11]="feature-x|Some change.\n\nCloses #31|writer|o/r" [12]="feature-y|no reference|writer|o/r"
-  [13]="pr-error|||" [14]="issue-32-x||writer|fork/r" [15]="feature-z|Fixes #33|reader|o/r")
-declare -A gh_perm=([writer]=write [reader]=read)
+  [13]="pr-error|||" [14]="issue-32-x||writer|fork/r" [15]="feature-z|Fixes #33|reader|o/r" [16]="feature-m|Resolves #34|maintainer|o/r")
+declare -A gh_perm=([writer]=write [maintainer]=maintain [reader]=read)
 gapi_get() { # PATH ETAG OUT HEADERS
   local path="$1" repo number s kind f
   if [[ "$path" =~ ^repos/([^/]+/[^/]+)/collaborators/([^/]+)/permission$ ]]; then
@@ -125,6 +126,7 @@ grep -qx "o/r#12 o/r#12" "$TASK_OF_FILE" && ok "a PR without a reference is its 
 grep -q "^o/r#13 \|^o/r#1 \|^o/r#4 " "$TASK_OF_FILE" && bad "unreadable PR or plain issue mapped" || ok "no mapping for issues or an unreadable PR"
 grep -qx "o/r#14 o/r#14" "$TASK_OF_FILE" && ok "a PR from a fork does not take the task of its branch's issue" || bad "fork mapping: $(cat "$TASK_OF_FILE")"
 grep -qx "o/r#15 o/r#15" "$TASK_OF_FILE" && ok "a PR by an author without write does not take the issue's task" || bad "reader mapping: $(cat "$TASK_OF_FILE")"
+grep -qx "o/r#16 o/r#34" "$TASK_OF_FILE" && ok "a PR (author with maintain) that closes #34 belongs to task o/r#34" || bad "maintain mapping: $(cat "$TASK_OF_FILE")"
 grep -q "perm factory" "$w/gh.log" && bad "permission asked for a bot" || ok "a bot's PR needs no permission check"
 # A finished run whose outcome is not written yet keeps its pull request -> task line until outcomes_tick wrote it
 cp "$TASK_OF_FILE" "$w/task-of.keep"; cp "$STATE_DIR/runs.jsonl" "$w/runs.keep"
