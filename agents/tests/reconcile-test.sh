@@ -1230,7 +1230,8 @@ rrun() { # name pr created pending(true|false) mode: a pr-review-agent run
   rrun pr-review-agent-run-c1 52 "$T1" true auto      # PR 52 had 3 reviews today -> dropped
   rrun pr-review-agent-run-m1 53 "$T1" true comment   # `@ai review` by a person on PR 53 with 3 reviews today -> starts
   rrun pr-review-agent-run-m2 53 "$T2" true comment   # a second one of a person waits behind m1, is not superseded
-  rrun pr-review-agent-run-d1 54 "$(now_iso -600)" true auto  # PR 54: starts only after the debounce
+  rrun pr-review-agent-run-d1 54 "$(now_iso -600)" true observe  # PR 54 (a push, observe): starts only after the debounce
+  rrun pr-review-agent-run-f1 55 "$(now_iso -400)" true auto  # PR 55: review requested by the factory for its own pull request, no debounce
   run issue-agent-run-i1 o/r#60 "$T1" true "" ""      # an implement run starts before any auto review (one free slot)
 } | jq -s '{items: ., metadata: {}}' > "$w/d/runs.json"
 rm -rf "$w/d/leases" "$w/d/tl"; mkdir -p "$w/d/leases" "$w/d/tl"; rm -f "$w/d/patch-"*
@@ -1258,12 +1259,13 @@ grep -q "^DELETE .*/pipelineruns/pr-review-agent-run-c1$" "$w/d/calls.log" && ! 
   && ok "review: the 4th automatic review of a PR in 24 h is dropped" || bad "limit: $(cat "$w/d/out.log")"
 started pr-review-agent-run-m1 && ! grep -q "DELETE .*run-m" "$w/d/calls.log" \
   && ok "review: \`@ai review\` by a person is neither limited nor superseded" || bad "manual reviews: $(cat "$w/d/out.log")"
-! started pr-review-agent-run-d1 && ok "review: a waiting automatic review waits for the debounce" || bad "debounce"
+! started pr-review-agent-run-d1 && ok "review: a waiting push review (observe) waits for the debounce" || bad "debounce"
+started pr-review-agent-run-f1 && ok "review: the factory's own review (mode auto) does not wait for the debounce" || bad "factory review debounce: $(cat "$w/d/out.log")"
 [ "$(jq -r '.metadata.annotations["ai-factory/review-starts"] | split(" ") | length' "$(lf o/r#53)")" = 4 ] \
   && ok "review: starts are counted on the Lease of the pull request" || bad "count: $(jq -c .metadata.annotations "$(lf o/r#53)")"
 REVIEW_AGED_SECONDS=99999999 review_dispatch enforce 0 3
-started issue-agent-run-i1 && ! started pr-review-agent-run-d1 && ! started pr-review-agent-run-a2 \
-  && ok "review: with one free slot an implement run goes before an automatic review" || bad "priority: $(tail -12 "$w/d/out.log")"
+started pr-review-agent-run-a2 && ! started pr-review-agent-run-d1 \
+  && ok "review: with few free slots the factory's review (mode auto) goes with the pull request runs, a push review (observe) stays last" || bad "priority: $(tail -12 "$w/d/out.log")"
 # OpenCode used up: on the Claude fallback an automatic review starts (within the fallback's slots); with no usable
 # fallback it waits
 llm_used_up() { jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-opencode", labels: {"ai-factory/llm-block": "opencode"},
