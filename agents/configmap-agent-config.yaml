@@ -3342,6 +3342,13 @@ data:
       EVENT=COMMENT
     fi
 
+    # CI is red on the reviewed commit: say so under the verdict, whatever the model wrote (the verdict is about the code)
+    CI_NOTE=""
+    if [ -s "$w/ci-failures.summary" ] && grep -qE ', [1-9][0-9]* failed' "$w/ci-failures.summary"; then
+      CI_NOTE="> [!WARNING]
+> **CI is red on this commit** ($(head -n 1 "$w/ci-failures.summary")). A verdict of this review does not mean the build is fine: fix the failing checks before merging."
+    fi
+
     # Body: the report without its Remarks section (they come from findings.json), then the remarks not on a diff line
     build_body() { # $1 event, $2 1 = inline comments are posted
       local event="$1" inline="$2" effect
@@ -3365,6 +3372,7 @@ data:
         printf '_Requested by @%s. Commit %s, reviewed by %s. Read-only: the factory changed nothing on this branch._ %s\n\n' \
           "$COMMENT_AUTHOR" "$HEAD" "$ENGINE" "$effect"
       fi
+      [ -z "$CI_NOTE" ] || printf '%s\n\n' "$CI_NOTE"
       if [ "$STRUCTURED" = 1 ]; then
         awk '/^#+[[:space:]]+Remarks[[:space:]]*$/ { skip = 1; next } skip && /^#+[[:space:]]/ { skip = 0 } !skip' "$w/out/review.md" | head -c 50000
         printf '\n### Remarks\n'
@@ -3962,6 +3970,13 @@ data:
       sleep 30; wait_s=$((wait_s - 30))
       runs="$(list_runs)" || exit 0
     done
+    # One line on the state of all checks (<output file without .md>.summary): the review reads it, so "nothing failed" is not
+    # confused with "nothing finished" (a check still running is not green)
+    printf '%s' "$runs" | jq -r '[group_by(.name)[] | max_by(.started_at // "")] as $l
+      | ([$l[] | select(.status == "completed" and (.conclusion | IN("failure", "timed_out", "action_required", "startup_failure", "cancelled")))] | length) as $f
+      | ([$l[] | select(.status != "completed")]) as $p
+      | "\($l | length) check(s): \([$l[] | select(.conclusion == "success")] | length) passed, \($f) failed, \($p | length) still running"
+        + (if ($p | length) > 0 then " (" + ($p | map(.name) | join(", ")) + ")" else "" end)' > "${out%.md}.summary" 2>/dev/null || : > "${out%.md}.summary"
     # Latest run per check name (a re-run that passed hides the older failure), only the failed ones
     failed="$(printf '%s' "$runs" | jq -c '[group_by(.name)[] | max_by(.started_at // "") | select(.status == "completed" and (.conclusion | IN("failure", "timed_out", "action_required", "startup_failure")))] | .[]')"
     # An API error (for example 403: the App lacks "Commit statuses: read") is not a failed status: it is said on stderr and
