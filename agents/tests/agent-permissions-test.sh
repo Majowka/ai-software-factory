@@ -280,7 +280,9 @@ deny = [("Edit", "/workspace/repo/.github/workflows/ci-backend.yml"), ("Write", 
         ("Bash", "cp /tmp/x .github/workflows/ci.yml"), ("Bash", "git checkout -- .github/workflows/ci.yml"),
         ("Bash", "cd /workspace/repo && tee .github/workflows/ci.yml < /tmp/x"),
         ("Bash", "cat > .github/workflows/ci.yml <<'E'\non: push\nE"), ("Bash", "cat > \".github/workflows/ci.yml\" <<EOF\nx\nEOF"),
-        ("Bash", "bash <<'E'\nsed -i s/a/b/ .github/workflows/ci.yml\nE")]
+        ("Bash", "bash <<'E'\nsed -i s/a/b/ .github/workflows/ci.yml\nE"),
+        ("Bash", "cd .github/workflows && echo x > ci.yml"), ("Bash", "cd /workspace/repo/.github/workflows; printf x > ci.yml"),
+        ("Bash", "ruby <<'E'\nsystem 'x' && cp x .github/workflows/ci.yml\nE")]
 allow = [("Edit", "/workspace/repo/backend/app.py"), ("Edit", "/workspace/repo/.github/CODEOWNERS"),
          ("Bash", "cat .github/workflows/ci-backend.yml"), ("Bash", "grep -n shard .github/workflows/ci-backend.yml 2>&1 | head"),
          ("Bash", "sed -n 1,20p .github/workflows/ci-backend.yml"), ("Bash", "ls .github/workflows >/dev/null"),

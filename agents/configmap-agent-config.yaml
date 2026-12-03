@@ -1775,18 +1775,20 @@ data:
     if [ "$tool" = Bash ]; then
       cmd="$(jq -r '.tool_input.command // empty' <<<"$in" 2>/dev/null)" || exit 0
       # Only the command line is judged, not the text it writes: the body of a heredoc that feeds a file (cat > .agent-summary.md <<'E') is
-      # dropped, unless the heredoc feeds a shell (bash <<E), whose body is code. mm round 7 (PR 6984): two notes that merely mentioned the
+      # kept unless the heredoc feeds plain cat/tee (anything else, bash or python <<E, runs its body as code). mm round 7 (PR 6984): two notes that merely mentioned the
       # path were refused. A redirect counts only when its TARGET is under the workflows directory.
       cmd="$(printf '%s\n' "$cmd" | awk '
         tag != "" { l = $0; sub(/^\t+/, "", l); if (l == tag) { tag = ""; next } if (!shell) next; print; next }
         { print }
         match($0, /(^|[^<])<<-?[[:space:]]*["'"'"']?[A-Za-z_][A-Za-z0-9_]*/) {
           t = substr($0, RSTART, RLENGTH); sub(/^[^<]?<<-?[[:space:]]*["'"'"']?/, "", t); tag = t
-          shell = ($0 ~ /(^|[;&|(])[[:space:]]*((sudo|env|exec|xargs|command|nohup|time)[[:space:]]+)*(\/[^[:space:]]*\/)?(bash|sh|zsh|dash|ksh|eval|source)([[:space:]]|$)/) }')"
+          shell = !($0 ~ /(^|[;&|(])[[:space:]]*(cat|tee)[[:space:]]/) }')"
       grep -qE '\.github/workflows' <<<"$cmd" || exit 0
       # fd redirects (2>&1, >/dev/null) are no writes
       w="$(printf '%s' "$cmd" | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g')"
-      grep -qE '>>?[[:space:]]*["'"'"']?[^[:space:];&|<>]*\.github/workflows|(^|[;&|(`[:space:]])(tee|cp|mv|rm|install|patch|truncate|ln)[[:space:]]|sed[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-[a-zA-Z]*i|perl[[:space:]]+-[a-zA-Z]*i|git[[:space:]]+(checkout|restore|apply|rm|mv)' <<<"$w" || exit 0
+      # A cd/pushd into the directory makes any redirect a write to it (cd .github/workflows && echo x > ci.yml)
+      grep -qE '(^|[;&|(`[:space:]])(cd|pushd)[[:space:]]+["'"'"']?[^[:space:];&|]*\.github/workflows' <<<"$w" && grep -q '>' <<<"$w" && { what="this command"; deny=1; }
+      [ -n "${deny:-}" ] || grep -qE '>>?[[:space:]]*["'"'"']?[^[:space:];&|<>]*\.github/workflows|(^|[;&|(`[:space:]])(tee|cp|mv|rm|install|patch|truncate|ln)[[:space:]]|sed[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-[a-zA-Z]*i|perl[[:space:]]+-[a-zA-Z]*i|git[[:space:]]+(checkout|restore|apply|rm|mv)' <<<"$w" || exit 0
       what="this command"
     else
       path="$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' <<<"$in" 2>/dev/null)" || exit 0
