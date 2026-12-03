@@ -47,4 +47,26 @@ out="$(GO_RC=1 run)"; check "removed file changes the key: go runs and fails" "[
 out="$(GO_RC=1 run)"; check "a failed gate is never cached" "[ \"\$(ran)\" = 'go ' ]"
 out="$(run)"; check "passes again after the fix" "[ \"\$out\" = 'pass pass' ]"
 out="$(VERIFY_GATE_CACHE=0 run)"; check "VERIFY_GATE_CACHE=0 runs everything" "[ \"\$(ran)\" = 'go py ' ]"
+# Fail fast: a running gate of FAIL_FAST_STOPS is stopped (with its child processes) once a cheap gate wrote the fail-fast
+# file; it is recorded as skipped, not FAIL or pass, and its pass key is not written
+awk '/^# Fail fast: a cheap gate/ { on = 1 } on { print } on && /^fail_fast_skip\(\)/ { last = 1 } last && /^}/ { exit }' "$w/script-under-test.sh" > "$w/failfast.sh"
+cat > "$w/driver-ff.sh" <<DRIVER
+set -uo pipefail
+HOME="$w/home"; GATE_LOGS="\$HOME/gates"; mkdir -p "\$GATE_LOGS"
+BASH_SOURCE=("$w/script-under-test.sh")
+base_ref=HEAD
+source "$w/funcs.sh"
+source "$w/failfast.sh"
+gate_mem() { echo n/a; }
+rm -f "\$FAIL_FAST_FILE"
+g_backend() { bash -c 'sleep 30; echo done > "$w/slow-child"'; }
+( sleep 1; echo guards > "\$FAIL_FAST_FILE" ) &
+run_gate backend g_backend py >/dev/null
+printf '%s|%s\n' "\${G_STATUS[*]}" "\${G_NOTE[*]}"
+DRIVER
+t0=$SECONDS; out="$(VERIFY_GATE_CACHE=0 bash "$w/driver-ff.sh" 2>"$w/err")"; dt=$((SECONDS - t0))
+check "fail fast: the running backend gate is stopped within seconds" "[ $dt -lt 10 ]"
+check "fail fast: recorded as skipped with the reason" "grep -q '^skip|stopped: guards failed first' <<<\"\$out\""
+sleep 1; check "fail fast: the gate's child processes are gone" "[ ! -e $w/slow-child ]"
+check "fail fast: no pass key written" "[ ! -e $w/home/gates/backend.passed-key ]"
 [ "$fails" -eq 0 ] && echo "all ok" || { echo "$fails failed"; exit 1; }

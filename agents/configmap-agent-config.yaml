@@ -2238,7 +2238,9 @@ data:
     # (VERIFY_MODE=lint is a third mode, run by the agent through `describe`'s instructions: lint of the changed files only)
     # Majowka/mesh-manager: a small copy of the repository's CI, so that a factory pull request is not red there.
     # Each gate runs only when the change touches its paths (like detect-changes in their workflows); all selected gates
-    # run even when one fails, then the script exits 1 with a summary. Results also go to /workspace/out/ci-gates.md
+    # run even when one fails, then the script exits 1 with a summary. Exception (fail fast, VERIFY_FAIL_FAST=0 turns it
+    # off): a red guards gate stops alembic and backend, and a backend shard that failed last attempt runs first and, when
+    # still red, stops the other shards. Results also go to /workspace/out/ci-gates.md
     # (self-review and the pull request description read it).
     #   base-sync      backend/alembic/versions: the change moves onto the newest base branch, so a migration that a
     #                  merged PR added meanwhile shows up here (alembic heads), not as a down_revision fork in CI
@@ -2359,7 +2361,8 @@ data:
     - Lint, like the verify step (Go: go vet x3 + golangci-lint with the repository's config; bridge: flake8 + Bandit) on the files
       you changed, in seconds. Run it before you finish and fix every finding (an unchecked error such as recv.Close() fails the gate):
         VERIFY_MODE=lint bash /config/verify--majowka--mesh-manager.sh
-    Not available to you: the verify-postgres database (alembic), the real-integration shards. Do not install packages.
+    Not available to you: the verify-postgres database (alembic), the real-integration shards, the frontend (no node_modules:
+    its lint, type check and tests run only in the repository CI). Do not install packages.
     TXT
         exit 0 ;;
     esac
@@ -2421,9 +2424,30 @@ data:
       # While the gate runs: every 20 s its memory and the biggest processes to the step's stdout (fd 3), so that an OOM
       # kill leaves the culprit in the pod log (the 2026-11-30 OOM happened in the backend gate, not in Go)
       ( while sleep 20; do { echo "--- ${name} +$((SECONDS - start))s cgroup memory $(gate_mem): $(ps -eo rss=,pid=,comm= --sort=-rss 2>/dev/null | head -n 3 | awk '{r=$1; $1=""; printf "[%dMi%s] ", r/1024, substr($0,1,90)}') | last: $(tail -n 1 "${GATE_LOGS}/${name}.log" 2>/dev/null | cut -c1-140)" >&3; } 2>/dev/null; done ) &
-      local sampler=$!
-      ( "$fn" ) > "${GATE_LOGS}/${name}.log" 2>&1 || rc=$?
+      local sampler=$! watcher="" gpid
+      rm -f "${GATE_LOGS}/${name}.stopped"
+      ( "$fn" ) > "${GATE_LOGS}/${name}.log" 2>&1 &
+      gpid=$!
+      # Fail fast: a gate in FAIL_FAST_STOPS (the long backend lane) is stopped as soon as a cheap gate failed (fail_fast_trip).
+      # Its result would be thrown away anyway: the fix round changes the code and the gate runs again. Without this, one red
+      # guard cost two full backend runs (2026-12-03, mesh-manager#6985: verify 1003 s)
+      if [ "${VERIFY_FAIL_FAST:-1}" != 0 ] && grep -qw -- "$name" <<<"${FAIL_FAST_STOPS:-}"; then
+        ( while kill -0 "$gpid" 2>/dev/null; do
+            if [ -f "$FAIL_FAST_FILE" ]; then : > "${GATE_LOGS}/${name}.stopped"; kill_tree "$gpid"; break; fi
+            sleep 2
+          done ) &
+        watcher=$!
+      fi
+      wait "$gpid" || rc=$?
+      [ -n "$watcher" ] && { kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null; }
       kill "$sampler" 2>/dev/null; wait "$sampler" 2>/dev/null
+      if [ -f "${GATE_LOGS}/${name}.stopped" ]; then
+        rm -f "${GATE_LOGS}/${name}.stopped"
+        record "$name" skip $((SECONDS - start)) "stopped: $(cat "$FAIL_FAST_FILE" 2>/dev/null) failed first (fail fast); runs again after the fix"
+        echo "=== gate ${name}: stopped after $((SECONDS - start))s ($(cat "$FAIL_FAST_FILE" 2>/dev/null) failed first) ==="
+        { echo "=== gate ${name}: stopped after $((SECONDS - start))s, fail fast ===" >&3; } 2>/dev/null || true
+        return 0
+      fi
       if [ "$rc" -eq 0 ]; then
         tail -n 5 "${GATE_LOGS}/${name}.log"
         record "$name" pass $((SECONDS - start))
@@ -2452,6 +2476,20 @@ data:
       echo "$((v / 1048576))Mi"
     }
     skip_gate() { record "$1" skip 0 "$2"; echo "=== gate $1: skipped ($2) ==="; }
+    # Fail fast: a cheap gate (guards) that fails writes its name into FAIL_FAST_FILE; the gates in FAIL_FAST_STOPS that have
+    # not started are skipped, a running one is stopped (run_gate). VERIFY_FAIL_FAST=0 turns it off.
+    FAIL_FAST_FILE="${GATE_LOGS}/fail-fast"
+    FAIL_FAST_STOPS="alembic backend"
+    # children from /proc (no procps needed), ps as a fallback where /proc/<pid>/task/*/children is not available
+    kill_tree() { local c; for c in $(cat /proc/"$1"/task/*/children 2>/dev/null || ps -o pid= --ppid "$1" 2>/dev/null); do kill_tree "$c"; done; kill -TERM "$1" 2>/dev/null; }
+    fail_fast_trip() { # fail_fast_trip <gate>: after run_gate, when the gate's record is FAIL
+      [ "${VERIFY_FAIL_FAST:-1}" != 0 ] && [ "${G_STATUS[${#G_STATUS[@]}-1]:-}" = FAIL ] && printf '%s\n' "$1" > "$FAIL_FAST_FILE"
+      return 0
+    }
+    fail_fast_skip() { # fail_fast_skip <gate>: true (and recorded as skipped) when a cheap gate already failed
+      [ "${VERIFY_FAIL_FAST:-1}" != 0 ] && [ -f "$FAIL_FAST_FILE" ] || return 1
+      skip_gate "$1" "not run: $(cat "$FAIL_FAST_FILE") failed first (fail fast); runs after the fix"
+    }
 
     # ---- gates
     gate_base_sync() {
@@ -2661,21 +2699,42 @@ data:
         [ "$r" -eq 5 ] && r=0
         return "$r"
       }
-      shard unit-core \
-        tests/core/ tests/unit/core/ tests/unit/models/ tests/unit/middleware/ tests/unit/schemas/ tests/unit/scripts/ \
-        tests/regression/ tests/unit/test_celery_schedule_guard.py tests/unit/test_compose_celery_module_guard.py \
-        tests/unit/test_compose_uat_db_pool.py tests/unit/test_main_smoke.py tests/unit/test_pagination_gh4091.py \
-        tests/unit/test_pytest_configuration.py tests/unit/test_release_please_extra_files_guard.py \
-        tests/unit/test_root_docker_compose_config.py tests/unit/test_security_logging_rate_limit.py \
-        tests/unit/test_security_blocks.py tests/unit/test_alembic_single_head.py \
-        tests/unit/test_add_alert_type_column_migration.py tests/unit/test_add_system_logs_timestamps_migration.py \
-        tests/unit/test_drop_v1_update_tables_migration.py tests/unit/test_gh3171_mqtt_username_partial_unique_migration.py \
-        tests/unit/test_gh4193_backfill_cancelled_commands_migration.py \
-        tests/unit/test_rename_bridge_logs_metadata_migration.py tests/unit/test_nginx_v2_websocket_proxy.py || rc=1
-      shard unit-api tests/unit/api/ tests/unit/tasks/ tests/unit/test_v2_surface.py || rc=1
-      shard unit-services tests/services/ tests/unit/services/ tests/unit/test_mosquitto_logging_config.py tests/unit/test_user_service.py || rc=1
-      # Its own run: together with the other shards, tests/unit/bridge shadows the repository's bridge package
-      shard unit-bridge tests/unit/bridge/ tests/unit/test_issue_6052_bridge_logs_and_tasks.py tests/unit/test_mirror_helper.py || rc=1
+      shard_paths() {
+        case "$1" in
+          unit-core) echo tests/core/ tests/unit/core/ tests/unit/models/ tests/unit/middleware/ tests/unit/schemas/ tests/unit/scripts/ \
+            tests/regression/ tests/unit/test_celery_schedule_guard.py tests/unit/test_compose_celery_module_guard.py \
+            tests/unit/test_compose_uat_db_pool.py tests/unit/test_main_smoke.py tests/unit/test_pagination_gh4091.py \
+            tests/unit/test_pytest_configuration.py tests/unit/test_release_please_extra_files_guard.py \
+            tests/unit/test_root_docker_compose_config.py tests/unit/test_security_logging_rate_limit.py \
+            tests/unit/test_security_blocks.py tests/unit/test_alembic_single_head.py \
+            tests/unit/test_add_alert_type_column_migration.py tests/unit/test_add_system_logs_timestamps_migration.py \
+            tests/unit/test_drop_v1_update_tables_migration.py tests/unit/test_gh3171_mqtt_username_partial_unique_migration.py \
+            tests/unit/test_gh4193_backfill_cancelled_commands_migration.py \
+            tests/unit/test_rename_bridge_logs_metadata_migration.py tests/unit/test_nginx_v2_websocket_proxy.py ;;
+          unit-api) echo tests/unit/api/ tests/unit/tasks/ tests/unit/test_v2_surface.py ;;
+          unit-services) echo tests/services/ tests/unit/services/ tests/unit/test_mosquitto_logging_config.py tests/unit/test_user_service.py ;;
+          # Its own run: together with the other shards, tests/unit/bridge shadows the repository's bridge package
+          unit-bridge) echo tests/unit/bridge/ tests/unit/test_issue_6052_bridge_logs_and_tasks.py tests/unit/test_mirror_helper.py ;;
+        esac
+      }
+      # Fail fast on a fix round: the shards that failed in the last attempt run first, and when one of them still fails the
+      # others are not run (the next fix changes the code again, so their result would be thrown away). Every shard still has
+      # to pass in one attempt for the gate to pass. VERIFY_FAIL_FAST=0: all four, in the fixed order.
+      local sf="${GATE_LOGS:-/tmp}/backend.failed-shards" prev="" order=() s still=""
+      [ "${VERIFY_FAIL_FAST:-1}" != 0 ] && prev="$(cat "$sf" 2>/dev/null || true)"
+      for s in $prev; do case " unit-core unit-api unit-services unit-bridge " in *" $s "*) order+=("$s") ;; esac; done
+      for s in unit-core unit-api unit-services unit-bridge; do grep -qw -- "$s" <<<"$prev" || order+=("$s"); done
+      : > "${sf}.new"   # moved over $sf after the loop: a gate stopped by fail fast keeps the last list
+      for s in "${order[@]}"; do
+        if [ -n "$still" ]; then echo "--- ${s}: not run, ${still} still fails (fail fast) ---"; continue; fi
+        # shellcheck disable=SC2046 # paths without spaces
+        if ! shard "$s" $(shard_paths "$s"); then
+          rc=1; echo "$s" >> "${sf}.new"
+          if grep -qw -- "$s" <<<"$prev"; then still="$s"; fi
+        fi
+      done
+      mv -f "${sf}.new" "$sf"
+      [ -n "$still" ] && echo "error: shard ${still} failed again; the other shards were not run in this attempt (fail fast)"
       rm -f test*.db
       if [ "$rc" -eq 0 ] && [ "${#deselect[@]}" -gt 0 ]; then return 3; fi
       return "$rc"
@@ -2723,14 +2782,17 @@ data:
       if want bridge '^bridge/'; then run_gate bridge gate_bridge bridge scripts; else skip_gate bridge "no change in bridge/"; fi
     }
     lane_guards() {
-      if want guards .; then run_gate guards gate_guards .; else skip_gate guards "not selected"; fi
+      if want guards .; then run_gate guards gate_guards .; fail_fast_trip guards; else skip_gate guards "not selected"; fi
     }
     lane_alembic_backend() {
-      if want alembic '^backend/(alembic/|app/models/|app/core/database|requirements)'; then run_gate alembic gate_alembic backend; else skip_gate alembic "no migration or model change"; fi
-      if want backend '^backend/|^frontend/src/services/'; then run_gate backend gate_backend backend frontend/src/services scripts; else skip_gate backend "no change in backend/"; fi
+      if ! want alembic '^backend/(alembic/|app/models/|app/core/database|requirements)'; then skip_gate alembic "no migration or model change"
+      elif ! fail_fast_skip alembic; then run_gate alembic gate_alembic backend; fi
+      if ! want backend '^backend/|^frontend/src/services/'; then skip_gate backend "no change in backend/"
+      elif ! fail_fast_skip backend; then run_gate backend gate_backend backend frontend/src/services scripts; fi
     }
     lane_guards_backend() { lane_guards; lane_alembic_backend; }
     dump_records() { local i; for i in "${!G_NAME[@]}"; do printf '%s\t%s\t%s\t%s\n' "${G_NAME[$i]}" "${G_STATUS[$i]}" "${G_SECS[$i]}" "$(printf '%s' "${G_NOTE[$i]}" | tr '\t\n' '  ')"; done > "$1"; }
+    rm -f "$FAIL_FAST_FILE"
     if [ "${VERIFY_GATE_LANES:-3}" -ge 2 ]; then
       rm -f "${GATE_LOGS}"/lane-*.rec
       ( lane_go_bridge; dump_records "${GATE_LOGS}/lane-1.rec" ) &
@@ -2764,6 +2826,8 @@ data:
     else
       lane_guards_backend; lane_go_bridge
     fi
+    # The frontend is not checked here (the workspace has no node_modules): a change there must not read as verified
+    if touches '^frontend/'; then record frontend skip 0 "frontend changed but NOT checked here (no node_modules); only CI Frontend verifies it"; fi
 
     # ---- summary (stdout and ci-gates.md)
     failed=0
