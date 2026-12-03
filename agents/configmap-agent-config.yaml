@@ -816,12 +816,15 @@ data:
     # denied_edits <json result file>: the file edits Claude Code refused in this call (a protected or sensitive file, a deny rule)
     # go to /workspace/out/agent-denied, one path per line; no refusal in the last call that may edit (implement, fix): no file.
     # verify-build reads it: an agent that cannot write the file it needs is not helped by more fix rounds (needs-human).
+    # Edits that the LSP gate refused (lsp-gate.sh writes their paths to $FACTORY_LSP_GATE_DIR/refused-paths) are not a protection of the file: they are
+    # left out (mm run 6716: the gate's refusal made the publish step mark the PR partial and turn off auto-merge). Bash refusals never count (only edit tools).
     denied_edits() {
       case "$task" in IMPLEMENT|FIX) ;; *) return 0 ;; esac
       [ -d /workspace/out ] || return 0
       rm -f /workspace/out/agent-denied
       jq -r '(.permission_denials // [])[] | select((.tool_name // "") | IN("Edit", "Write", "MultiEdit", "NotebookEdit"))
         | (.tool_input.file_path // .tool_input.notebook_path // "?") | tostring | gsub("[\r\n]"; " ") | .[0:200]' "$1" 2>/dev/null \
+        | { if [ -s "${FACTORY_LSP_GATE_DIR:-/tmp/factory-lsp-gate}/refused-paths" ]; then grep -vxFf "${FACTORY_LSP_GATE_DIR:-/tmp/factory-lsp-gate}/refused-paths" || true; else cat; fi; } \
         | sort -u > /workspace/out/agent-denied.tmp || true
       if [ -s /workspace/out/agent-denied.tmp ]; then
         mv /workspace/out/agent-denied.tmp /workspace/out/agent-denied
@@ -1649,7 +1652,7 @@ data:
       permissionDecisionReason: ("Printing a source file through bash is not allowed here (" + $h + "). Nothing in this command ran. Read the file with the Read tool (offset and limit) or ask the LSP tool, then run the command again WITHOUT that part (the rest of it is fine). Do not retry it unchanged.")}}'
   # PreToolUse hooks of Claude Code (claude-settings.json) that make the agent use the LSP tool: the prompts and the skill asked for it and the models
   # still did 0-1 calls per run (mm runs of 2026-12-03, tools.by.lsp 0). `mark` (matcher LSP) records that the session called LSP, whatever the answer;
-  # `gate` (matcher Edit|Write|MultiEdit) refuses the edit of an EXISTING .go/.py/.pyi/.ts/.tsx file until the session has made one LSP call, and says why.
+  # `gate` (matcher Edit|Write|MultiEdit) refuses the edit of an EXISTING, git-tracked .go/.py/.pyi/.ts/.tsx file until the session has made one LSP call, and says why.
   # It refuses at most twice per file and 8 times per session (a batch of parallel edits of different files is refused as a whole), so a broken LSP tool cannot stall a run. Fail-open: no session id, no jq or any
   # other error lets the edit through. State: $FACTORY_LSP_GATE_DIR (default /tmp/factory-lsp-gate), one directory per session id.
   lsp-gate.sh: |
@@ -1665,6 +1668,8 @@ data:
     path="$(jq -r '.tool_input.file_path // empty' <<<"$in" 2>/dev/null)" || exit 0
     case "$path" in *.go|*.py|*.pyi|*.ts|*.tsx) ;; *) exit 0 ;; esac
     [ -f "$path" ] || exit 0
+    # a file that git does not track is new in this session (the agent created it, with Write or a heredoc): it has no history to look up
+    git -c core.fsmonitor=false -C "$(dirname "$path")" ls-files --error-unmatch -- "$path" >/dev/null 2>&1 || exit 0
     # at most 2 refusals per file and 8 per session: a batch of parallel edits of different files is refused as a whole (the model has not seen
     # the first refusal yet), and a broken LSP tool still cannot stall the run
     key="$(printf '%s' "$path" | cksum | cut -d' ' -f1)"
@@ -1673,6 +1678,7 @@ data:
     [ "$n" -lt 2 ] && [ "$t" -lt 8 ] || exit 0
     echo $((n + 1)) > "$dir/denied-$key" 2>/dev/null || exit 0
     echo $((t + 1)) > "$dir/denied" 2>/dev/null || exit 0
+    printf '%s\n' "$path" >> "${FACTORY_LSP_GATE_DIR:-/tmp/factory-lsp-gate}/refused-paths" 2>/dev/null
     jq -cn --arg f "$(basename "$path")" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny",
       permissionDecisionReason: ("Not edited: " + $f + ". The factory requires one LSP call before the first edit of a Go, Python or TypeScript file. Nothing was changed. Call the LSP tool now (documentSymbol on this file with line 1 and character 1, or findReferences on the symbol you are about to change), read what it returns, then repeat the same edit.")}}'
   # Bug issues need a regression test: a new test that fails on the base commit and passes after the change.

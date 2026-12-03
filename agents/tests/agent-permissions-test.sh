@@ -191,6 +191,7 @@ assert cmds.get("Edit|Write|MultiEdit") == "bash /config/lsp-gate.sh gate", cmds
 PY
 export FACTORY_LSP_GATE_DIR="$w/gate"
 mkdir -p "$w/repo"; for f in a.go b.py c.ts d.tsx e.md f.yaml; do echo x > "$w/repo/$f"; done
+git -C "$w/repo" init -q && git -C "$w/repo" add -A    # the gate only guards files that git tracks
 gate() { jq -cn --arg s "$1" --arg f "$2" --arg t "${3:-Edit}" '{session_id: $s, tool_name: $t, tool_input: {file_path: $f}}' | bash "$w/lsp-gate.sh" gate; }
 mark() { jq -cn --arg s "$1" '{session_id: $s, tool_name: "LSP", tool_input: {operation: "documentSymbol"}}' | bash "$w/lsp-gate.sh" mark; }
 g_refused() { out="$(gate "$@")"; [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out" 2>/dev/null)" = deny ] && jq -r '.hookSpecificOutput.permissionDecisionReason' <<<"$out" | grep -q 'Call the LSP tool now' || { echo "FAIL: not refused with a reason: $*" >&2; exit 1; }; }
@@ -199,12 +200,16 @@ for f in a.go b.py c.ts d.tsx; do g_refused "s-$f" "$w/repo/$f"; done
 g_refused s-w "$w/repo/a.go" Write; g_refused s-m "$w/repo/a.go" MultiEdit
 g_passes s-md "$w/repo/e.md"; g_passes s-yaml "$w/repo/f.yaml"
 g_passes s-new "$w/repo/new_file.go" Write            # a file that does not exist yet has no symbols
+echo x > "$w/repo/made.go"; echo x > "$w/repo/made.py"      # created in this session (not tracked): an Edit of it is not gated
+g_passes s-made "$w/repo/made.go" Edit; g_passes s-made "$w/repo/made.py" Edit
 mark s-ok; g_passes s-ok "$w/repo/a.go"; g_passes s-ok "$w/repo/b.py"      # after one LSP call (whatever it returned) edits pass
 g_refused s-other "$w/repo/a.go"                       # another session is not affected
+{ grep -qxF "$w/repo/a.go" "$w/gate/refused-paths" && ! grep -q 'made' "$w/gate/refused-paths"; } || { echo "FAIL: refused-paths wrong: $(cat "$w/gate/refused-paths" 2>&1)" >&2; exit 1; }
 g_refused s-cap "$w/repo/a.go"; g_refused s-cap "$w/repo/a.go"; g_passes s-cap "$w/repo/a.go"   # at most two refusals per file
 # a batch of parallel edits of different files (haiku sends 3 Edit calls in one message) is refused as a whole, then the session cap of 8 applies
 for f in a.go b.py c.ts d.tsx; do g_refused s-batch "$w/repo/$f"; done
 for i in 1 2 3 4 5 6; do echo x > "$w/repo/m$i.go"; done
+git -C "$w/repo" add -A
 for i in 1 2 3 4; do g_refused s-batch "$w/repo/m$i.go"; done        # 8 refusals so far
 g_passes s-batch "$w/repo/m5.go"; g_passes s-batch "$w/repo/m6.go"
 [ -z "$(printf '{"tool_name":"Edit","tool_input":{"file_path":"%s"}}' "$w/repo/a.go" | bash "$w/lsp-gate.sh" gate)" ] || { echo "FAIL: refused without a session id" >&2; exit 1; }
