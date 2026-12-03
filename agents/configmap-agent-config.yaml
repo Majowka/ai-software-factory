@@ -1209,16 +1209,25 @@ data:
       else rm -f /workspace/out/agent-denied.tmp; fi
     }
     run_claude() { # $1: note for the header. Sets claude_limited when Claude Code hit its limit or was refused.
-      local model out raw err until_ts now_ts
+      local model out raw err until_ts now_ts lsp_root lsp_dir lsp_args=()
       claude_limited=""
       # Only the tasks that change code run tests in the session (deny-full-suite.sh)
       if policy_has "$task" tests; then targeted_tests=1; else targeted_tests=""; fi
       # Language-server plugins of the image (manifests for gopls, pyright, typescript-language-server): the LSP tool of Claude Code
-      lsp_plugins="${FACTORY_LSP_PLUGINS:-/opt/factory/lsp-plugins}"; [ -d "$lsp_plugins" ] || lsp_plugins=""
+      # Claude Code expects each --plugin-dir to point directly to a directory containing .claude-plugin/plugin.json.
       # Not in the review of a pull request: typescript-language-server runs the tsserver of the repository's node_modules
-      [ -z "$rev" ] || lsp_plugins=""
+      lsp_root="${FACTORY_LSP_PLUGINS:-/opt/factory/lsp-plugins}"
+      if [ -z "$rev" ] && [ -d "$lsp_root" ]; then
+        if [ -f "$lsp_root/.claude-plugin/plugin.json" ]; then
+          lsp_args+=(--plugin-dir "$lsp_root")
+        else
+          for lsp_dir in "$lsp_root"/*; do
+            [ -f "$lsp_dir/.claude-plugin/plugin.json" ] && lsp_args+=(--plugin-dir "$lsp_dir")
+          done
+        fi
+      fi
       # The Read gate (lsp-gate.sh read) follows the policy too: on for every task with the `nav` part, and only where the LSP plugins are loaded
-      if policy_has "$task" nav && [ -n "$lsp_plugins" ]; then lsp_read_gate=1; else lsp_read_gate=""; fi
+      if policy_has "$task" nav && [ "${#lsp_args[@]}" -gt 0 ]; then lsp_read_gate=1; else lsp_read_gate=""; fi
       model="${fc_model_claude:-$(pick CLAUDE_MODEL sonnet)}"
       # Reasoning effort of Claude Code (--effort, supported by the pinned 2.1.333), per task and size like the model: FACTORY_CLAUDE_EFFORT_<TASK>[_<SIZE>] (low, medium, high,
       # xhigh, max; empty = the default of Claude Code). FACTORY_CLAUDE_EFFORT_AB_PERCENT (default 100) is the share of runs that get the configured effort, chosen by a hash of
@@ -1257,7 +1266,7 @@ data:
       otel_env_for "$task" "$model"
       "${engine_session[@]}" \
         env ${otel_env[@]+"${otel_env[@]}"} CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 FACTORY_LSP_READ_GATE="$lsp_read_gate" FACTORY_TARGETED_TESTS="$targeted_tests" timeout "$(run_seconds)" claude -p --model "$model" ${effort:+--effort "$effort"} --settings /config/claude-settings.json \
-        ${lsp_plugins:+--plugin-dir "$lsp_plugins"} \
+        ${lsp_args[@]+"${lsp_args[@]}"} \
         ${iso:+--setting-sources user --strict-mcp-config} --output-format json < "$prompt_file" > "$raw" 2> "$err" &
       wait $!; rc=$?
       stall_guard_stop

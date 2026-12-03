@@ -454,7 +454,7 @@ cmd_handle() {
 # cmd_scan_repo REPO: reads the comments since cmd_since into $STATE/cmd.items.jsonl; sets cmd_seen (comments of any
 # author), cmd_cand (where the next scan may start), cmd_fail. 1 on GitHub's request to wait.
 cmd_scan_repo() {
-  local repo="$1" url page=1 etagf etag code last
+  local repo="$1" url page=1 etagf etag code last has_next
   url="repos/${repo}/issues/comments?since=${cmd_since}&sort=updated&direction=asc&per_page=100"
   etagf="$STATE/cmd-etag-$(printf '%s %s' "$repo" "$cmd_since" | sha1sum | cut -c1-16)"
   while :; do
@@ -466,11 +466,16 @@ cmd_scan_repo() {
       403|429) backoff "$STATE/cmd.page.headers"; cmd_fail=1; return 1 ;;
       *) echo "commands: could not read the comments of ${repo} (HTTP ${code})" >&2; cmd_fail=1; return 0 ;;
     esac
-    [ "$page" != 1 ] || header "$STATE/cmd.page.headers" etag > "$etagf"
+    has_next=0
+    grep -qi '^link:.*rel="next"' "$STATE/cmd.page.headers" && has_next=1
+    if [ "$page" = 1 ]; then
+      if [ "$has_next" = 0 ]; then header "$STATE/cmd.page.headers" etag > "$etagf"
+      else rm -f "$etagf"; fi
+    fi
     cmd_seen=$(( cmd_seen + $(jq 'length' "$STATE/cmd.page.json") ))
     jq -c --arg re "$RESERVED_CMD_RE" --arg gre "$GO_ANY_RE" --arg allow "$CMD_BOT_ALLOW" --arg repo "$repo" '.[] | select(((.user.type // "") != "Bot" or ((.user.login // "") as $l | ((($allow | split(" ")) | index($l + "@" + $repo)) != null))) and (.body // "") != "" and (((.body | test($re)) or (.body | test($gre))) // false))
       | {id, updated_at, created_at, login: .user.login, body, issue_url}' "$STATE/cmd.page.json" >> "$STATE/cmd.items.jsonl"
-    if grep -qi '^link:.*rel="next"' "$STATE/cmd.page.headers"; then
+    if [ "$has_next" = 1 ]; then
       if [ "$page" -ge "$CMD_MAX_PAGES" ]; then
         # Cut short: the next scan starts where this one stopped (sorted by update, as `since` filters by it, so nothing before it is missed)
         last="$(jq -r '.[-1].updated_at // ""' "$STATE/cmd.page.json")"
@@ -510,15 +515,15 @@ cmd_scan() {
     [ "$rc" = 3 ] && cmd_fail=1
   done < "$STATE/cmd.sorted.jsonl"
   [ "$cm" = enforce ] || return 0
-  # A command that waited (budget, permission check, GitHub's request to wait): the next tick scans again, not CMD_SCAN_EVERY
-  # ticks later
-  [ "$cmd_fail" = 0 ] || : > "$STATE/cmd.scan-now"
+  # A command that waited (budget, permission check, GitHub's request to wait) or a scan cut short at CMD_MAX_PAGES:
+  # the next tick scans again, not CMD_SCAN_EVERY ticks later
+  [ "$cmd_fail" = 0 ] && [ -z "$cmd_cand" ] || : > "$STATE/cmd.scan-now"
   # The next scan starts at this one's start (or where a cut-short one stopped) once comments came and nothing failed, but
-  # the Lease is written only when something was handled or `since` is CMD_SINCE_LAG seconds behind: Bots keep editing their
-  # status comments, and a write per scan for that is not worth it (the handled set makes a longer look-back harmless,
-  # and while nothing changes the next GET can be answered 304, ETag)
+  # the Lease is written only when something was handled, cut short, or `since` is CMD_SINCE_LAG seconds behind: Bots keep
+  # editing their status comments, and a write per scan for that is not worth it (the handled set makes a longer look-back
+  # harmless, and while nothing changes the next GET can be answered 304, ETag)
   new="${cmd_cand:-$start}"
-  if [ "$cmd_fail" = 0 ] && [ "$cmd_seen" -gt 0 ] && { [ "$cmd_dirty" = 1 ] || [ $(( $(date -d "$new" +%s) - $(date -d "$cmd_since" +%s) )) -gt "$CMD_SINCE_LAG" ]; }; then
+  if [ "$cmd_fail" = 0 ] && [ "$cmd_seen" -gt 0 ] && { [ -n "$cmd_cand" ] || [ "$cmd_dirty" = 1 ] || [ $(( $(date -d "$new" +%s) - $(date -d "$cmd_since" +%s) )) -gt "$CMD_SINCE_LAG" ]; }; then
     cmd_since="$new"
   fi
   [ "$cmd_since" != "$old_since" ] || [ "$cmd_dirty" = 1 ] || return 0
