@@ -219,6 +219,7 @@ gapi_get() { # PATH ETAG OUT HEADERS
     repos/o/r/issues/comments\?*) echo "list $1 etag=$2" >> "$w/gh.log"; list_calls=$((list_calls + 1))
       if [ -n "$2" ] && [ "$2" = '"c1"' ] && [ ! -e "$w/changed" ]; then echo 304; return; fi
       printf 'HTTP/2 200\r\nETag: "c1"\r\n%s\r\n' "$([ -e "$w/more-pages" ] && echo 'Link: <https://api.github.com/x?page=2>; rel="next"')" > "$4"; cp "$comments" "$3"; echo 200 ;;
+    repos/o/r/pulls/41) echo 502 ;;
     repos/o/r/pulls/40) jq -cn '{head: {ref: "issue-7-fix-x", repo: {full_name: "o/r"}}, body: "", user: {login: "klaudiuszai[bot]", type: "Bot"}}' > "$3"; : > "$4"; echo 200 ;;
     repos/o/r/issues/*/comments\?*) echo "replies $1" >> "$w/gh.log"; cp "$replies" "$3"; : > "$4"; echo 200 ;;
     *) echo 404 ;;
@@ -322,6 +323,14 @@ grep -q 'post repos/o/r/issues/6/labels {"labels":\["size:l"\]}' "$w/gh.log" && 
 { com 140 kamil User '@ai size s' "$(T 15)" 40; } | jq -s . > "$comments"; cmd_ticks=0; touch "$w/changed"
 cmd_scan > /dev/null 2>&1
 [ "$(lease_ann o/r#7 size | jq -r .v)" = s ] && [ -z "$(lease_ann o/r#40 size)" ] && ok "a size on a pull request outside TASK_OF_FILE goes to the Lease of its issue (o/r#7), not of the pull request" || bad "PR resolve: $(lease_ann o/r#7 size) / $(lease_ann o/r#40 size)"
+# an error that is not a 404 on the pull request lookup: the command waits (nothing in the Lease of the PR), an issue (404) is its own task
+: > "$w/gh.log"; jq --arg s "$(date -u -d '-1 hour' +%FT%TZ)" '.metadata.annotations["ai-factory/cmd-scan-at"] = $s' "$HB" > "$HB.t" && mv "$HB.t" "$HB"
+{ com 141 kamil User '@ai size m' "$(T 11)" 41; com 142 kamil User '@ai size l' "$(T 10)" 43; } | jq -s . > "$comments"; cmd_ticks=0; touch "$w/changed"
+cmd_scan > /dev/null 2>&1
+[ -z "$(lease_ann o/r#41 size)" ] && [ "$(lease_ann o/r#43 size | jq -r .v)" = l ] && [ -e "$STATE/cmd.scan-now" ] \
+  && ok "task lookup: an HTTP error (502) waits for the next scan without blocking the later comment, an issue (404) is its own task" || bad "task lookup errors: 41=$(lease_ann o/r#41 size) 43=$(lease_ann o/r#43 size)"
+rm -f "$STATE/cmd.scan-now"
+{ com 130 kamil User '@ai size l' "$(T 20)" 6; } | jq -s . > "$comments"
 # cut short by MAX_PAGES: since moves only to where the scan stopped
 jq --arg s "$(date -u -d '-1 hour' +%FT%TZ)" '.metadata.annotations["ai-factory/cmd-scan-at"] = $s' "$HB" > "$HB.t" && mv "$HB.t" "$HB"
 touch "$w/more-pages"; CMD_MAX_PAGES=1; cmd_ticks=0; before="$(jq -r '.metadata.annotations["ai-factory/cmd-scan-at"]' "$HB")"
