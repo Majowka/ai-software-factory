@@ -651,7 +651,7 @@ def resolve_task_key(repo, number):
             if not re.match(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}$", login):
                 return key
             perm = gh_json(f"repos/{repo}/collaborators/{login}/permission")
-            if not isinstance(perm, dict) or perm.get("permission") not in ("admin", "write"):
+            if not isinstance(perm, dict) or perm.get("permission") not in ("admin", "maintain", "write"):
                 return key
         return f"{repo}#{m.group(1)}"
     except (RuntimeError, ValueError, OSError):
@@ -748,7 +748,7 @@ def can_write(repo, login, cache):
         if re.match(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}$", login):
             try:
                 perm = gh_json(f"repos/{repo}/collaborators/{login}/permission")
-                ok = isinstance(perm, dict) and perm.get("permission") in ("admin", "write")
+                ok = isinstance(perm, dict) and perm.get("permission") in ("admin", "maintain", "write")
             except (RuntimeError, ValueError, OSError):
                 ok = False
         cache[login] = ok
