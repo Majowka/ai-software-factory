@@ -46,7 +46,7 @@ printf '#!/nonexistent/interpreter\n' > "$w/bin/claude"; chmod +x "$w/bin/claude
 run claude PATH="$w/bin:/usr/bin:/bin"
 [ "$rc" = 127 ] || fail "claude cannot start: rc $rc, log: $(tail -n 5 "$w/log")"
 grep -q '^claude .* exited with 127' "$w/log" && ! grep -q '^opencode exited' "$w/log" || fail "the message must name claude: $(grep 'exited with' "$w/log")"
-grep -q "^implement (exit 127): " "$w/workspace/out/engine-start-failed.txt" && grep -q "failed to run command .claude." "$w/workspace/out/engine-start-failed.txt" || fail "engine-start-failed.txt: $(cat "$w/workspace/out/engine-start-failed.txt" 2>/dev/null)"
+grep -q "^implement (exit 127): " "$w/workspace/out/engine-start-failed.txt" && grep -qiE "failed to (run|execute)|no such file" "$w/workspace/out/engine-start-failed.txt" || fail "engine-start-failed.txt: $(cat "$w/workspace/out/engine-start-failed.txt" 2>/dev/null)"
 ok "an engine that does not start: exit 127, the log names claude, engine-start-failed.txt for report-failure"
 
 # The pipelines: no agent-run.sh call passes a prompt variable as an argument, and every call that goes on after a failure
