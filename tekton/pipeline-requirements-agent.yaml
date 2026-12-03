@@ -23,7 +23,7 @@ spec:
     # Open task issues at a time, so a big requirement does not start dozens of agent runs at once
     - name: max-open
       type: string
-      default: "3"
+      default: "2"
     # Who asked (#76, checked by requirements-scan): written into every task issue created, whose runs authorize them
     - name: actor
       type: string
