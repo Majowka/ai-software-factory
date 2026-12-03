@@ -639,6 +639,7 @@ def sanitize(text, repo=""):
     text = str(text)
     text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
     text = re.sub(r"<[^>]*>", "", text)
+    text = text.replace("<", "&lt;").replace(">", "&gt;")
     text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text)
     own = f"https://github.com/{repo}/" if repo else None
 

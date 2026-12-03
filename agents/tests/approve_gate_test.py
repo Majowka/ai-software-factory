@@ -317,6 +317,13 @@ class T(unittest.TestCase):
         self.assertIn("https://github.com/o/r/blob/x", s)
         self.assertIn("@​kamcio2603", s)
 
+    def test_sanitize_unclosed_html_comment(self):
+        for raw in ("ok <!-- unclosed", "ok <!<!-- nested -->", "a < b and c > d"):
+            s = g.sanitize(raw, "o/r")
+            self.assertNotIn("<!--", s)
+            self.assertNotIn("<", s)
+            self.assertNotIn(">", s)
+
     def gate(self, **kw):
         base = {"class": "B", "files": ["tekton/a.yaml", "agents/b.sh"], "b_files": [{"path": "tekton/a.yaml", "controls": "pipelines"},
                 {"path": "agents/b.sh", "controls": "scripts"}], "lines": 40, "n_files": 2, "checked": 2}
@@ -597,10 +604,6 @@ class GateReasons(unittest.TestCase):
             g.gh, sys.stdin = orig_gh, orig_in
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=1)
-
-
 def run(name, concl="success", app=15368, slug="github-actions", t="1", status="completed"):
     return {"name": name, "status": status, "conclusion": concl, "started_at": t, "app": {"id": app, "slug": slug}}
 
@@ -669,3 +672,7 @@ class ChecksTest(unittest.TestCase):
         Fake.runs = [run("tests")]
         Fake.status = {"state": "pending", "statuses": [{}]}
         self.assertFalse(self.verdict()[0])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)
