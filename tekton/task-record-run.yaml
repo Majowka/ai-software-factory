@@ -56,12 +56,14 @@ spec:
         fi
         # Time of every CI gate of the last verify attempt (ci-gates.md: `| name | result emoji | <n>s | note |`, the note column is optional): [[name, p|f|w|i, seconds]]
         # for the run log, so that "where did the build time go" is answered per gate (skipped gates are left out)
-        gates=$(awk -F'|' 'NR > 2 && NF >= 4 {
+        # No ci-gates.md (a run without verify gates): `[ -s ] ||` keeps the pipeline green under pipefail. Without it awk's failure
+        # ran the `|| echo '[]'` too ("[]\n[]" is no JSON), and the whole summary fell back to {"agents":[]}
+        gates=$({ [ ! -s "$out/ci-gates.md" ] || awk -F'|' 'NR > 2 && NF >= 4 {
             n = $2; r = $3; t = $4; gsub(/^ +| +$/, "", n); gsub(/^ +| +$/, "", t)
             sub(/s$/, "", t)
             st = (r ~ /:white_check_mark:/) ? "p" : (r ~ /:x:/) ? "f" : (r ~ /:warning:/) ? "w" : (r ~ /:construction:/) ? "i" : ""
             if (st != "" && n ~ /^[a-z0-9][a-z0-9._-]{0,39}$/ && t ~ /^[0-9]+$/) printf "%s%s\t%s\t%s", (c++ ? "\n" : ""), n, st, t
-          }' "$out/ci-gates.md" 2>/dev/null | head -n 12 | jq -Rsc '[split("\n")[] | select(length > 0) | split("\t") | [.[0], .[1], (.[2] | tonumber)]]' 2>/dev/null || echo '[]')
+          }' "$out/ci-gates.md" 2>/dev/null; } | head -n 12 | jq -Rsc '[split("\n")[] | select(length > 0) | split("\t") | [.[0], .[1], (.[2] | tonumber)]]' 2>/dev/null || echo '[]')
         # out/oom (verify: a child process of the build was OOM-killed again after the fix with the OOM hint): the class oom
         # in the run log; its first line is the gate that was running when ci-gates.md has no red one
         oom=""; if [ -f "$out/oom" ]; then oom=1; fi
