@@ -129,6 +129,10 @@ echo '{"user": {"type": "Bot", "login": "klaudiuszai[bot]"}, "body": "Refs #5\n\
 echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
 publish auto
 check "auto, partial change (marker), no blocker: auto-merge not enabled, review says a person decides" '! grep -q -- "--auto --merge" "$FIX/calls.log" && posted_body | grep -q "partial change" && grep -q "Auto-merge stays off: the pull request is marked partial" "$FIX/out.log"'
+new_fix partial-unreadable
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+GH_FAIL_PATH=repos/Majowka/demo/pulls/7 publish auto
+check "auto, PR body unreadable, no blocker: fail-closed (marker check), auto-merge not enabled" '! grep -q -- "--auto --merge" "$FIX/calls.log" && grep -q "body could not be read" "$FIX/out.log"'
 new_fix partial-blocker
 echo '{"user": {"type": "Bot", "login": "klaudiuszai[bot]"}, "body": "Refs #5\n\n<!-- factory:no-auto-merge -->"}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
 echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "price can be None"}]}' > "$w/out/review.json"

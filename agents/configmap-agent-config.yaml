@@ -2970,9 +2970,17 @@ data:
       fi
       # A partial change, or one the publish step kept off auto-merge (marker in the pull request body): the review is
       # posted, but a clean verdict never turns auto-merge on; a person decides
-      if [ "$GATE" = merge ] && gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}" --jq '.body // ""' 2>/dev/null | grep -qF '<!-- factory:no-auto-merge -->'; then
-        GATE=hold; GATE_NOTE=partial
-        echo "Auto-merge stays off: the pull request is marked partial or kept off auto-merge by the publish step"
+      # Fail-closed: a body that cannot be read holds too
+      if [ "$GATE" = merge ]; then
+        pr_body_text=""; pb_rc=0
+        pr_body_text="$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}" --jq '.body // ""' 2>/dev/null)" || pb_rc=$?
+        if [ "$pb_rc" != 0 ]; then
+          GATE=hold; GATE_NOTE=partial
+          echo "Auto-merge stays off: the pull request body could not be read (marker check)"
+        elif grep -qF '<!-- factory:no-auto-merge -->' <<<"$pr_body_text"; then
+          GATE=hold; GATE_NOTE=partial
+          echo "Auto-merge stays off: the pull request is marked partial or kept off auto-merge by the publish step"
+        fi
       fi
       echo "Independent review: ${BLOCKING} blocking remark(s) (${AUTO_REVIEW_BLOCKING}), gate ${GATE}"
       # Auto-merge stays off and no fix round is left: the task waits for a person (label ai:needs-human, Powód)
