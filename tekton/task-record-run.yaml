@@ -15,6 +15,13 @@ spec:
       description: 'uid of the PipelineRun (the pipeline passes $(context.pipelineRun.uid): that variable does not exist inside a Task): the key of the debug record in the bucket'
       type: string
       default: ""
+    - name: author
+      description: 'Login of the author of the issue or comment that started the run (the pipeline passes its param): `initiator` of the run log is derived from it'
+      type: string
+      default: ""
+    - name: bot-login
+      type: string
+      default: klaudiuszai[bot]
     - name: factory-config
       description: 'Result of load-factory-config (sha:digest:status); the size file of the bundle is read only when the digest matches'
       type: string
@@ -26,7 +33,7 @@ spec:
       optional: true
   results:
     - name: summary
-      description: 'JSON: {agents: [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], tokens?: {i, o, r, cr, cw, t, usd}, pr_url?, pushed?, skipped?, questions?, verify_failed?, gate?, gates? ([[name, p|f|w|i, seconds]] of the last verify attempt), oom? (out/oom of verify), plan_json? (ok|invalid|absent: plan.json of the plan step), size? (S|M|L), confidence? (high|low), approach? (one sentence, <=200 chars, untrusted text), plan_sha? (16 hex of plan.md), plan_engine?, plan_comment_id? (id of the posted plan comment), awaiting_go? (the plan gate held the run: the plan waits for @ai go), plan_gate? ({mode: off|observe|enforce, size: s|m|l|null, hold: bool}), needs_human? (why a person must act: CI, bloker recenzji, konflikt, budżet), factory_config? (<status>@<commit> of .factory/factory.yaml), tsize? (s|m|l of the task), tsize_src? (human|plan|triage), diff_gate? ({mode: off|observe|enforce, reasons: [factory|protected|classB|count], files: N} of the diff gate in publish), skills? ({arm: on|off|shadow, learned: [skill names]} of the learned skills, agent-home.sh), truncated?}'
+      description: 'JSON: {agents: [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], tokens?: {i, o, r, cr, cw, t, usd}, pr_url?, pushed?, skipped?, questions?, verify_failed?, gate?, gates? ([[name, p|f|w|i, seconds]] of the last verify attempt), oom? (out/oom of verify), plan_json? (ok|invalid|absent: plan.json of the plan step), size? (S|M|L), confidence? (high|low), approach? (one sentence, <=200 chars, untrusted text), plan_sha? (16 hex of plan.md), plan_engine?, plan_comment_id? (id of the posted plan comment), awaiting_go? (the plan gate held the run: the plan waits for @ai go), plan_gate? ({mode: off|observe|enforce, size: s|m|l|null, hold: bool}), needs_human? (why a person must act: CI, bloker recenzji, konflikt, budżet), factory_config? (<status>@<commit> of .factory/factory.yaml), tsize? (s|m|l of the task), tsize_src? (human|plan|triage), diff_gate? ({mode: off|observe|enforce, reasons: [factory|protected|classB|count], files: N} of the diff gate in publish), skills? ({arm: on|off|shadow, learned: [skill names]} of the learned skills, agent-home.sh), initiator? (maintainer|bot: who started the run), truncated?}'
   volumes:
     - name: config
       configMap:
@@ -41,6 +48,10 @@ spec:
       env:
         - name: HOME
           value: /tmp
+        - name: AUTHOR
+          value: $(params.author)
+        - name: BOT_LOGIN
+          value: $(params.bot-login)
       script: |
         #!/usr/bin/env bash
         set -uo pipefail
@@ -114,7 +125,14 @@ spec:
              files: (.files | if type == "number" and . >= 0 then floor else 0 end)}' "$out/diff-gate.json" 2>/dev/null || true)"
         # Learned skills of the run (agent-home.sh, out/skills.json): the arm (on|off|shadow) and at most 6 skill names, closed values only
         sk="$(jq -c 'select(.arm | IN("on", "off", "shadow")) | {arm, learned: ([.learned[]? | strings | select(test("^[a-z0-9][a-z0-9-]{0,39}$"))] | .[0:6])}' "$out/skills.json" 2>/dev/null || true)"
-        summary="$(jq -cn --argjson dg "${dg:-null}" --argjson sk "${sk:-null}" --argjson agents "$agents" --argjson tokens "${tokens:-null}" \
+        # Who started the run: `bot` (the issue or comment is the factory's own, e.g. a requirements task issue) or `maintainer` (a person; the
+        # authorize task let the run go on only for write access). Only for a run whose agents did something: a rejected run has none.
+        initiator=""
+        if [ "$(jq 'length' <<<"$agents" 2>/dev/null || echo 0)" -gt 0 ]; then
+          if [ -n "$AUTHOR" ] && [ "$AUTHOR" = "$BOT_LOGIN" ]; then initiator=bot
+          elif printf '%s' "$AUTHOR" | grep -Eq '^[A-Za-z0-9-]{1,39}$'; then initiator=maintainer; fi
+        fi
+        summary="$(jq -cn --arg initiator "$initiator" --argjson dg "${dg:-null}" --argjson sk "${sk:-null}" --argjson agents "$agents" --argjson tokens "${tokens:-null}" \
           --arg pr_url "$(first "$out/pr-url.txt")" --arg pushed "$(first "$out/pushed" | cut -c1-12)" \
           --arg skipped "$([ -f /workspace/skip ] && echo 1)" --arg verify_failed "$([ -f "$out/verify-failed" ] && echo 1)" \
           --arg questions "$([ -s "$out/questions.md" ] && echo 1)" --arg needs_human "$(first "$out/needs-human" | cut -c1-60)" \
@@ -143,6 +161,7 @@ spec:
            + (if $needs_human != "" then {needs_human: $needs_human} else {} end)
            + (if $dg != null then {diff_gate: $dg} else {} end)
            + (if $sk != null then {skills: $sk} else {} end)
+           + (if $initiator != "" then {initiator: $initiator} else {} end)
            + (if ($fc | startswith("@")) or $fc == "" then {} else {factory_config: $fc} end)
            + (if $size != "" and $size_src != "" then {tsize: $size, tsize_src: $size_src} else {} end)' 2>/dev/null || echo '{"agents":[]}')"
         # A TaskRun's results share 4 KB (the termination message, with Tekton's own data): drop agent tasks from the end until it fits
