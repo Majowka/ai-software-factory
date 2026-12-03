@@ -2962,12 +2962,6 @@ data:
         GATE=hold; GATE_NOTE=sameengine
         echo "Auto-merge stays off: the review ran on the engine that wrote the code (${IMPL})"
       fi
-      # Advice mode for a pull request of a person (author is not a Bot; fail-closed when unreadable): the review is posted, but
-      # the factory neither turns auto-merge on nor starts a fix round on it (an `@ai` push or a person's PR must not merge itself)
-      if [ "$GATE" != hold ] && [ "$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}" --jq .user.type 2>/dev/null || true)" != Bot ]; then
-        GATE=hold; GATE_NOTE=human
-        echo "Auto-merge and fix round stay off: the pull request is not the factory's own (author is not a bot); advice only"
-      fi
       # A partial change, or one the publish step kept off auto-merge (marker in the pull request body): the review is
       # posted, but a clean verdict never turns auto-merge on; a person decides
       # Fail-closed: a body that cannot be read holds too
@@ -2981,6 +2975,12 @@ data:
           GATE=hold; GATE_NOTE=partial
           echo "Auto-merge stays off: the pull request is marked partial or kept off auto-merge by the publish step"
         fi
+      fi
+      # Advice mode for a pull request of a person (author is not a Bot; fail-closed when unreadable): the review is posted, but
+      # the factory neither turns auto-merge on nor starts a fix round on it (an `@ai` push or a person's PR must not merge itself)
+      if [ "$GATE" != hold ] && [ "$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}" --jq .user.type 2>/dev/null || true)" != Bot ]; then
+        GATE=hold; GATE_NOTE=human
+        echo "Auto-merge and fix round stay off: the pull request is not the factory's own (author is not a bot); advice only"
       fi
       echo "Independent review: ${BLOCKING} blocking remark(s) (${AUTO_REVIEW_BLOCKING}), gate ${GATE}"
       # Auto-merge stays off and no fix round is left: the task waits for a person (label ai:needs-human, Powód)
