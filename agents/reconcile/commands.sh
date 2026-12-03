@@ -121,8 +121,8 @@ cmd_help() {
 cmd_size() {
   local task="$1" repo="$2" n="$3" v="$4" id="$5" at="$6" trepo tn o rc
   trepo="${task%#*}"; tn="${task##*#}"
-  # The Lease write is not a GitHub write, the label and the reaction are: 1 + 1 + 2 removals
-  budget_take 4 || { echo "commands: size of ${task} waits: ${BUDGET_WHY}" >&2; return 2; }
+  # The Lease write is not a GitHub write, so it never waits for the GitHub budget (a run started right after the command
+  # reads the size from the Lease). Only the label and the reaction (1 + 1 + 2 removals) do, below.
   tl_write "$task" '((.metadata.annotations["ai-factory/size"] // "") | (try fromjson catch {})) as $cur
     | if ($cur.at // "") > $at then empty
       else .metadata.annotations["ai-factory/size"] = ({v: $v, src: "human", comment_id: ($id | tonumber), at: $at} | tojson) end' \
@@ -133,6 +133,9 @@ cmd_size() {
     2) echo "$(date -u +%FT%TZ) commands: ${task} size ${v} (comment ${id}) is older than the size it has: not applied" ;;
     *) echo "commands: could not write the size of ${task}" >&2; return 2 ;;
   esac
+  # No budget for the label and the reaction: the size is already in the Lease; the comment is scanned again at the next
+  # tick (cmd_scan asks for it) and the same Lease write is repeated harmlessly (same `at`)
+  budget_take 4 || { echo "commands: label and reaction of the size of ${task} wait: ${BUDGET_WHY}" >&2; return 2; }
   if [ "$rc" = 0 ]; then
     gapi_post "repos/${trepo}/issues/${tn}/labels" "$(jq -cn --arg l "size:${v}" '{labels: [$l]}')" "$STATE/out.json" >/dev/null
     for o in s m l; do
@@ -473,6 +476,9 @@ cmd_scan() {
     cmd_handle "$rec"; [ $? = 2 ] && { cmd_fail=1; break; }
   done < "$STATE/cmd.sorted.jsonl"
   [ "$cm" = enforce ] || return 0
+  # A command that waited (budget, permission check, GitHub's request to wait): the next tick scans again, not CMD_SCAN_EVERY
+  # ticks later
+  [ "$cmd_fail" = 0 ] || : > "$STATE/cmd.scan-now"
   # The next scan starts at this one's start (or where a cut-short one stopped) once comments came and nothing failed, but
   # the Lease is written only when something was handled or `since` is CMD_SINCE_LAG seconds behind: Bots keep editing their
   # status comments, and a write per scan for that is not worth it (the handled set makes a longer look-back harmless,
