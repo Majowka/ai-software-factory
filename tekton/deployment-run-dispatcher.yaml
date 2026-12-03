@@ -285,12 +285,12 @@ spec:
                   if [ "$verb" = delete ]; then
                     code="$(api DELETE "${runs_path}/${run}" /tmp/delete.json)"
                     case "$code" in 200|202|404) echo "$run" >> /tmp/gone.txt; echo "$(date -u +%FT%TZ) deleted ${run}: superseded by ${newer} (waiting review of the same pull request ${rkey}, HTTP ${code})"
-                        task_review_note "$rkey" "$run" superseded "$newer" || echo "could not note the dropped review ${run} on the Lease of ${rkey}" >&2 ;;
+                        task_review_note "$rkey" "$run" superseded "$newer" || task_review_note "$rkey" "$run" superseded "$newer" || echo "could not note the dropped review ${run} on the Lease of ${rkey}" >&2 ;;
                       *) echo "$run" >> /tmp/gone.txt; echo "could not delete ${run} (HTTP ${code}), it is not started and the delete is tried again: $(jq -r '.message // .' /tmp/delete.json 2>/dev/null)" >&2 ;; esac
                   else
                     code="$(api PATCH "${runs_path}/${run}" /tmp/cancel.json -H 'Content-Type: application/merge-patch+json' --data '{"spec":{"status":"CancelledRunFinally"}}')"
                     if [ "$code" = 200 ]; then echo "$(date -u +%FT%TZ) cancelled ${run}: superseded by ${newer} (active review of the same pull request ${rkey})"
-                      task_review_note "$rkey" "$run" cancelled "$newer" || echo "could not note the cancelled review ${run} on the Lease of ${rkey}" >&2
+                      task_review_note "$rkey" "$run" cancelled "$newer" || task_review_note "$rkey" "$run" cancelled "$newer" || echo "could not note the cancelled review ${run} on the Lease of ${rkey}" >&2
                     else echo "could not cancel ${run} (HTTP ${code}): $(jq -r '.message // .' /tmp/cancel.json 2>/dev/null)" >&2; fi
                   fi
                 done < /tmp/supersede.txt
@@ -421,8 +421,8 @@ spec:
                   if [ "$rcount" -ge "${REVIEW_MAX_PER_DAY:-3}" ]; then
                     if [ "$rvmode" = enforce ]; then
                       code="$(api DELETE "${runs_path}/${run}" /tmp/delete.json)"
-                      echo "$(date -u +%FT%TZ) review limit: ${run} dropped, ${rkey} had ${rcount} reviews in the last $((${REVIEW_WINDOW_SECONDS:-86400} / 3600)) h (HTTP ${code}); no review of this commit is left"
-                      task_review_note "$rkey" "$run" limit || echo "could not note the dropped review ${run} on the Lease of ${rkey}" >&2
+                      echo "$(date -u +%FT%TZ) review limit: ${run} dropped, ${rkey} had ${rcount} reviews in the last $((${REVIEW_WINDOW_SECONDS:-86400} / 3600)) h (HTTP ${code}); no further review of this run's commit is started from it"
+                      task_review_note "$rkey" "$run" limit || task_review_note "$rkey" "$run" limit || echo "could not note the dropped review ${run} on the Lease of ${rkey}" >&2
                       continue
                     fi
                     echo "$(date -u +%FT%TZ) observe: would drop ${run}, ${rkey} had ${rcount} reviews in the last $((${REVIEW_WINDOW_SECONDS:-86400} / 3600)) h"

@@ -1270,7 +1270,7 @@ grep -q "DELETE .*pipelineruns/pr-review-agent-run-h1$" "$w/d/calls.log" \
 grep -q "deleted pr-review-agent-run-a1: superseded by pr-review-agent-run-a2 (waiting review of the same pull request o/r#50" "$w/d/out.log" \
   && jq -e '.metadata.annotations["ai-factory/review-dropped"] | test(":pr-review-agent-run-a1:superseded:pr-review-agent-run-a2")' "$(lf o/r#50)" >/dev/null \
   && ok "review: a superseded review leaves a trace on the Lease of the pull request" || bad "trace: $(jq -c .metadata.annotations "$(lf o/r#50)" 2>&1) $(cat "$w/d/out.log")"
-grep -q "review limit: pr-review-agent-run-c1 dropped.*no review of this commit is left" "$w/d/out.log" \
+grep -q "review limit: pr-review-agent-run-c1 dropped.*no further review of this run's commit" "$w/d/out.log" \
   && jq -e '.metadata.annotations["ai-factory/review-dropped"] | test(":pr-review-agent-run-c1:limit")' "$(lf o/r#52)" >/dev/null \
   && ok "review: a review over the limit leaves a trace too" || bad "limit trace: $(jq -c .metadata.annotations "$(lf o/r#52)" 2>&1)"
 ! started pr-review-agent-run-d1 && ok "review: a waiting push review (observe) waits for the debounce" || bad "debounce"
