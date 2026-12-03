@@ -309,7 +309,9 @@ unset -f input_can_write; source "$repo_root/agents/reconcile/input.sh"; source 
 # budget: no writes left -> the command waits (nothing lost)
 GH_WRITE_BUDGET=0; : > "$w/gh.log"; cmd_ticks=0
 cmd_scan > /dev/null 2>&1
-! grep -q '^post\|^req' "$w/gh.log" && [ -z "$(lease_ann o/r#6 size)" ] && ok "budget_take: with no writes left a command waits for the next scan (no Lease write either)" || bad "budget: $(cat "$w/gh.log")"
+! grep -q '^post\|^req' "$w/gh.log" && [ "$(lease_ann o/r#6 size | jq -r .v)" = l ] && [ -e "$STATE/cmd.scan-now" ] \
+  && ok "budget_take: with no GitHub writes left the size is in the Lease at once, the label and reaction wait, the next tick scans again" || bad "budget: $(cat "$w/gh.log") $(lease_ann o/r#6 size)"
+rm -f "$STATE/cmd.scan-now"
 GH_WRITE_BUDGET=300
 # cut short by MAX_PAGES: since moves only to where the scan stopped
 touch "$w/more-pages"; CMD_MAX_PAGES=1; cmd_ticks=0; before="$(jq -r '.metadata.annotations["ai-factory/cmd-scan-at"]' "$HB")"
