@@ -6,6 +6,7 @@ apiVersion: v1
 kind: ResourceQuota
 metadata:
   name: configmaps
+  namespace: agents
 spec:
   hard:
     count/configmaps: "500"
