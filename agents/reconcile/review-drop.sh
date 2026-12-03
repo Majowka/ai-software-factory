@@ -43,7 +43,7 @@ review_drop_tick() {
     repo="${key%#*}"; n="${key##*#}"
     if [ $(( now - t )) -gt "$REVIEW_DROP_NOTE_MAX_AGE" ] || [ $(( t - noted )) -lt "$REVIEW_DROP_NOTE_EVERY" ]; then
       # Too old to tell, or a note went out just before: only remembered
-      tl_write "$key" '.metadata.annotations["ai-factory/review-drop-noted"] = $t' --arg t "$t" >/dev/null 2>&1 || true
+      tl_write "$key" '.metadata.annotations["ai-factory/review-drop-noted"] = $drop' --arg drop "$t" >/dev/null 2>&1 || true
       continue
     fi
     gh_token || { echo "review-drop: no GitHub token, ${key} waits" >&2; return 0; }
@@ -51,7 +51,7 @@ review_drop_tick() {
     code="$(gapi_post "repos/${repo}/issues/${n}/comments" "$(review_drop_body "$run")" "$STATE/rd-out.json")"
     if [ "$code" = 201 ]; then
       echo "$(date -u +%FT%TZ) review-drop: ${key}: said on the pull request that ${run} was skipped at the daily limit"
-      tl_write "$key" '.metadata.annotations["ai-factory/review-drop-noted"] = $t' --arg t "$t" >/dev/null 2>&1 \
+      tl_write "$key" '.metadata.annotations["ai-factory/review-drop-noted"] = $drop' --arg drop "$t" >/dev/null 2>&1 \
         || echo "review-drop: could not remember the note on the Lease of ${key}" >&2
     else
       echo "review-drop: could not comment on ${key} (HTTP ${code}), next tick" >&2
