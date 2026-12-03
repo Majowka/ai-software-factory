@@ -28,7 +28,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get install -y -qq jq >/dev/null
-          for t in review-gate-test review-engine-test review-engine-switch-test factory-overlay-test test-gh-app-token test-env-test skills-pack-test workspace-node-test publish-harden-test usage-test verify-config-test debug-record-test pr-criteria-test verify-gate-cache-test verify-gate-lanes-test verify-lint-mode-test scope-guard-test prompt-quoting-test; do
+          for t in review-gate-test review-engine-test review-engine-switch-test factory-overlay-test test-gh-app-token test-env-test skills-pack-test workspace-node-test publish-harden-test usage-test agent-permissions-test verify-config-test debug-record-test pr-criteria-test verify-gate-cache-test verify-gate-lanes-test verify-lint-mode-test scope-guard-test prompt-quoting-test; do
             echo "=== $t"
             bash "agents/tests/$t.sh"
           done

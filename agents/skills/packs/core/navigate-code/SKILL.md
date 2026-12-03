@@ -7,7 +7,8 @@ description: Find and read code in Go, Python and TypeScript with the lsp tool (
 
 Printing a repository through `sed -n`, `cat`, `head` or `tail` is the most expensive way to work: every call puts a
 slice of a file into the context and the next call repeats it. A language server already knows where everything is.
-`sed -n`, `nl` and `cat`/`head`/`tail` of a source file are refused in bash; use the steps below.
+`sed -n`, `nl` and `cat`/`head`/`tail` of a source file (.go, .py, .ts, .tsx, .js) are refused in bash; use the steps below. Pipelines that
+filter output (`grep ... | head`, `... | sed -n 1,20p`) and these tools on logs or config files are fine.
 
 ## The lsp tool
 

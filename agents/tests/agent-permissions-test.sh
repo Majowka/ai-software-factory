@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Test of the permissions of the agents (opencode.json, opencode-isolated.json, claude-settings.json in the agent-config ConfigMap):
+# printing a source file through the shell stays refused, filters and pipelines of harmless reads stay allowed. A refused part
+# refuses a whole compound command, so a rule broader than needed costs the agent a turn (mm runs 6964, 6878, 6702, 6966).
+# The matching is that of both tools: `*` matches any characters, a rule matches one simple command (split at ; && || |).
+# Needs python3 with yaml.
+set -euo pipefail
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+python3 - "$repo_root/agents/configmap-agent-config.yaml" <<'PY'
+import sys, re, json, yaml
+d = yaml.safe_load(open(sys.argv[1]))["data"]
+
+def rx(p):
+    return re.compile("^" + ".*".join(re.escape(x) for x in p.split("*")) + "$")
+
+def split(cmd):
+    return [c.strip() for c in re.split(r"&&|\|\||;|\|", cmd) if c.strip()]
+
+oc = {k: json.loads(d[k])["permission"]["bash"] for k in ("opencode.json", "opencode-isolated.json")}
+cl = json.loads(d["claude-settings.json"])["permissions"]
+cl_deny = [re.fullmatch(r"Bash\((.*)\)", x).group(1) for x in cl["deny"] if x.startswith("Bash(")]
+
+def oc_denied(rules, cmd):
+    verdict = None  # the last matching rule wins
+    for p, v in rules.items():
+        if rx(p).match(cmd):
+            verdict = v
+    return verdict == "deny"
+
+def cl_denied(cmd):
+    return any(rx(p.replace(":*", " *") if p.endswith(":*") else p).match(cmd) for p in cl_deny)
+
+allowed = [
+    "grep -rn Foo . | head -n 20",
+    "grep -n 'def foo' app/x.py; ls app | head",
+    "git log --oneline | head -5",
+    "sed -n '1,20p' README.md",
+    "sed -n 1,5p run.log | head",
+    "grep -n Foo a.go | sed -n 1,3p",
+    "nl notes.txt",
+    "cat README.md | head -20",
+    "go test ./... 2>&1 | tail -n 40",
+    "sed -n 1,5p x.json",
+    "sed -i 's/a/b/' x.py",
+]
+denied = [
+    "sed -n 1,20p main.go",
+    "sed -n '5,9p' app/x.py && grep -n y app/x.py",
+    "nl a.ts",
+    "cat a.go | head",
+    "head -n 5 a.tsx",
+    "tail -n 5 a.js",
+    "sed -n 1,20p main.go 2>&1",
+    "nl a.py > /dev/null",
+    "git commit -m x",
+    "git push origin main",
+    "gh pr list",
+]
+for cmd in allowed:
+    for name, rules in oc.items():
+        assert not any(oc_denied(rules, c) for c in split(cmd)), f"{name}: refused {cmd!r}"
+    assert not any(cl_denied(c) for c in split(cmd)), f"claude-settings.json: refused {cmd!r}"
+for cmd in denied:
+    for name, rules in oc.items():
+        assert any(oc_denied(rules, c) for c in split(cmd)), f"{name}: allowed {cmd!r}"
+    assert any(cl_denied(c) for c in split(cmd)), f"claude-settings.json: allowed {cmd!r}"
+print("ok: source printing refused, filters and pipelines allowed (opencode, opencode-isolated, claude)")
+PY
