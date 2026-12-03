@@ -1655,11 +1655,15 @@ data:
     # Done only when every part is found exactly once, as typed, in the command (not after a stripped fd redirect, not also inside a
     # heredoc that writes a file) and something else is left; otherwise the whole command is refused as before. "allow" does not
     # bypass the deny rules (git push, gh, sleep): Claude Code checks them against the new command (tested with Claude Code 2.1.335).
-    note="echo '[factory] not run: printing a source file in bash is refused here; read it with the Read tool (offset, limit) or the LSP tool'"
+    # The note has no quotes, brackets or shell operators, so it stays valid inside quotes too (bash -c 'x; cat a.go; y'); a part with an odd
+    # number of quotes (bash -c 'x; cat a.go') straddles a quoted string: the whole command is refused.
+    note="echo factory: not run, printing a source file in bash is refused here, read it with the Read tool or the LSP tool"
     new="$cmd"; left="$cmd"; ok=1
     while IFS= read -r seg; do
       seg="${seg#"${seg%%[![:space:]]*}"}"; seg="${seg%"${seg##*[![:space:]]}"}"
       [ -n "$seg" ] || continue
+      q="${seg//[!\']/}"; d="${seg//[!\"]/}"
+      [ $(( ${#q} % 2 )) -eq 0 ] && [ $(( ${#d} % 2 )) -eq 0 ] || { ok=0; break; }
       rest="${new//"$seg"/}"
       [ $(( ${#new} - ${#rest} )) -eq ${#seg} ] || { ok=0; break; }
       new="${new/"$seg"/$note}"; left="${left/"$seg"/}"

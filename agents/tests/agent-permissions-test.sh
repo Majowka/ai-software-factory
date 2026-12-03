@@ -92,7 +92,7 @@ PY
 hook() { jq -cn --arg c "$1" '{tool_name: "Bash", tool_input: {command: $c}}' | bash "$w/hook.sh"; }
 # refused: the source print does not run, either the whole command is refused with a reason or the printing part is cut out (cut_out)
 refused() { out="$(hook "$1")"; { [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out" 2>/dev/null)" = deny ] && jq -r '.hookSpecificOutput.permissionDecisionReason' <<<"$out" | grep -q 'Read tool'; } \
-  || { [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out" 2>/dev/null)" = allow ] && jq -r '.hookSpecificOutput.updatedInput.command' <<<"$out" | grep -q "^echo '\[factory\] not run.*Read tool\|; echo '\[factory\] not run\|(echo '\[factory\] not run\|\`echo '\[factory\] not run"; } \
+  || { [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out" 2>/dev/null)" = allow ] && jq -r '.hookSpecificOutput.updatedInput.command' <<<"$out" | grep -q "echo factory: not run, .*Read tool"; } \
   || { echo "FAIL: not refused with a reason: $1 -> $out" >&2; exit 1; }; }
 refused_whole() { out="$(hook "$1")"; [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out" 2>/dev/null)" = deny ] || { echo "FAIL: not refused whole: $1 -> $out" >&2; exit 1; }; }
 passes() { [ -z "$(hook "$1")" ] || { echo "FAIL: refused: $1" >&2; exit 1; }; }
@@ -100,13 +100,16 @@ passes() { [ -z "$(hook "$1")" ] || { echo "FAIL: refused: $1" >&2; exit 1; }; }
 cut_out() { out="$(hook "$1")"; [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out" 2>/dev/null)" = allow ] \
   && c="$(jq -r '.hookSpecificOutput.updatedInput.command' <<<"$out")" && grep -q 'Read tool' <<<"$c" && [ "$c" = "$2" ] \
   || { echo "FAIL: not cut out: $1 -> ${c:-$out}" >&2; exit 1; }; }
-N="echo '[factory] not run: printing a source file in bash is refused here; read it with the Read tool (offset, limit) or the LSP tool'"
+N="echo factory: not run, printing a source file in bash is refused here, read it with the Read tool or the LSP tool"
 cut_out 'cd bridge-go && grep -n "HeartbeatData" -r internal | head -20; grep -n x go.mod | head; cat internal/contractfixture/contractfixture.go | head -150; grep -n "x/sys" go.mod' \
   'cd bridge-go && grep -n "HeartbeatData" -r internal | head -20; grep -n x go.mod | head; '"$N"' | head -150; grep -n "x/sys" go.mod'
 cut_out 'grep -n x a.go; head -n 5 a.go; cat x.go' "grep -n x a.go; $N; $N"
 cut_out "$(printf "cat > r.go <<'EOF'\npackage x\nEOF\nsed -n 1,30p client_test.go; go vet ./...")" "$(printf "cat > r.go <<'EOF'\npackage x\nEOF\n%s; go vet ./..." "$N")"
 # refused whole: nothing else in the command, the part is not found as typed, or it also appears in a heredoc that writes a file
 refused_whole 'cat internal/a.go 2>/dev/null'
+# a part inside a quoted string (review of #248): the note has no quotes, so the quoting holds; a part that straddles a quote is refused whole
+cut_out "bash -c 'grep -n x a.go; cat a.go; ls'" "bash -c 'grep -n x a.go; $N; ls'"
+refused_whole "bash -c 'grep -n x a.go; cat a.go'"
 refused_whole 'tail -n 20 2>&1 app/x.ts; ls'
 refused_whole "$(printf "cat > r.go <<'EOF'\ncat internal/a.go\nEOF\ncat internal/a.go")"
 cut_out "$(printf "python3 - <<'EOF'\nprint(1)\nEOF\nsed -n 1,30p client_test.go")" "$(printf "python3 - <<'EOF'\nprint(1)\nEOF\n%s" "$N")"
@@ -179,7 +182,7 @@ def hook_denied(cmd):
         return False
     o = json.loads(out)["hookSpecificOutput"]
     # a printing part cut out of a longer command (replaced by an echo) counts as refused: the print does not run
-    return o["permissionDecision"] == "deny" or (o["permissionDecision"] == "allow" and "[factory] not run" in o["updatedInput"]["command"])
+    return o["permissionDecision"] == "deny" or (o["permissionDecision"] == "allow" and "echo factory: not run," in o["updatedInput"]["command"])
 
 n = 0
 for line in open(sys.argv[2]):
