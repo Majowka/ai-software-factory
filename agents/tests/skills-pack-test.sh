@@ -137,6 +137,69 @@ out="$(run_sel 7 "")"
 { [ -e "$tmp/h7/.claude/skills/alpha" ] && [ ! -e "$tmp/h7/.claude/skills/beta" ] && echo "$out" | grep -q "unavailable"; } \
   && ok "no selection: core only" || fail "no selection: $out"
 
+# 2c. learned skills (L-B0): off by default, shadow logs only, on installs by the hash of the run uid (rate), only <skill>.SKILL.md, bad ones skipped
+mkdir -p "$tmp/learned"
+printf -- '---\nname: lrn-one\ndescription: l\n---\nONE\n' > "$tmp/learned/lrn-one.SKILL.md"
+printf -- '---\nname: other\ndescription: l\n---\n' > "$tmp/learned/lrn-two.SKILL.md"      # name differs from the key: skipped
+printf -- '---\nname: alpha\ndescription: l\n---\n' > "$tmp/learned/alpha.SKILL.md"       # name of a core skill: skipped
+printf 'x' > "$tmp/learned/.keep"; printf 'x' > "$tmp/learned/notes.md"
+run_l() { # <home n> <mode> <rate> [uid]
+  printf 'FACTORY_LEARNED_MODE=%s\nFACTORY_LEARNED_RATE=%s\n' "$2" "$3" > "$tmp/skills$1.env"
+  ( cd "$tmp" && HOME="$tmp/h$1" FACTORY_OUT_DIR="$tmp/out$1" FACTORY_SKILLS_DIR="$tmp/skills" FACTORY_SKILLS_ENV="$tmp/skills$1.env" FACTORY_LEARNED_DIR="$tmp/learned" \
+    FACTORY_RUN_UID="${4:-11111111-1111-1111-1111-111111111111}" bash "$tmp/agent-home.sh" 2>&1 ); }
+mkdir -p "$tmp/out20"; out="$(run_l 20 off 100)"
+{ [ ! -e "$tmp/h20/.claude/skills/lrn-one" ] && [ ! -e "$tmp/out20/skills.json" ]; } && ok "learned: mode off installs nothing and writes no record" || fail "learned off: $out"
+mkdir -p "$tmp/out21"; out="$(run_l 21 shadow 100)"
+{ [ ! -e "$tmp/h21/.claude/skills/lrn-one" ] && [ "$(cat "$tmp/out21/skills.json")" = '{"arm":"shadow","learned":["lrn-one"]}' ]; } \
+  && ok "learned: shadow logs, installs nothing, records the arm" || fail "learned shadow: $out / $(cat "$tmp/out21/skills.json" 2>/dev/null)"
+mkdir -p "$tmp/out22"; out="$(run_l 22 on 100)"
+{ [ "$(cat "$tmp/h22/.claude/skills/lrn-one/SKILL.md")" = "$(cat "$tmp/learned/lrn-one.SKILL.md")" ] && [ -f "$tmp/h22/.config/opencode/skills/lrn-one/SKILL.md" ] \
+  && [ ! -e "$tmp/h22/.claude/skills/lrn-two" ] && ! grep -q 'ONE' "$tmp/h22/.claude/skills/alpha/SKILL.md" \
+  && [ -z "$(ls "$tmp/h22/.claude/skills/lrn-one")" -o "$(ls "$tmp/h22/.claude/skills/lrn-one")" = SKILL.md ] \
+  && [ "$(jq -c . "$tmp/out22/skills.json")" = '{"arm":"on","learned":["lrn-one"]}' ]; } \
+  && ok "learned: on installs only well-formed <skill>.SKILL.md for both engines" || fail "learned on: $out"
+mkdir -p "$tmp/out23"; out="$(run_l 23 on 0)"
+{ [ ! -e "$tmp/h23/.claude/skills/lrn-one" ] && [ "$(jq -r .arm "$tmp/out23/skills.json")" = off ]; } \
+  && ok "learned: rate 0 is the control arm (nothing installed, arm off)" || fail "learned rate 0: $out"
+# the share follows the rate: 200 uids at rate 50 land in the on arm in about half of the cases, and the same uid always gives the same arm
+on=0; for i in $(seq 1 200); do
+  uid="$(printf '%08x-0000-0000-0000-000000000000' "$i")"; mkdir -p "$tmp/out24"
+  run_l 24 on 50 "$uid" >/dev/null; [ "$(jq -r .arm "$tmp/out24/skills.json")" = on ] && on=$((on + 1)); rm -rf "$tmp/h24"
+done
+{ [ "$on" -ge 70 ] && [ "$on" -le 130 ]; } && ok "learned: rate 50 puts $on of 200 runs into the on arm" || fail "learned rate 50: $on of 200 in the on arm"
+mkdir -p "$tmp/out25"; run_l 25 on 50 22222222-2222-2222-2222-222222222222 >/dev/null; a1="$(jq -r .arm "$tmp/out25/skills.json")"
+rm -rf "$tmp/h25"; run_l 25 on 50 22222222-2222-2222-2222-222222222222 >/dev/null; a2="$(jq -r .arm "$tmp/out25/skills.json")"
+[ "$a1" = "$a2" ] && ok "learned: the same run uid gives the same arm" || fail "learned arm not stable: $a1 $a2"
+# limits: a skill over 4096 bytes is skipped, only 6 are taken (the sorted order), an install that fails does not stop the script
+mkdir -p "$tmp/learned2"
+printf -- '---\nname: big-one\ndescription: l\n---\n' > "$tmp/learned2/big-one.SKILL.md"; head -c 5000 /dev/zero | tr '\0' 'x' >> "$tmp/learned2/big-one.SKILL.md"
+for k in 1 2 3 4 5 6 7; do printf -- '---\nname: s%s\ndescription: l\n---\n' "$k" > "$tmp/learned2/s$k.SKILL.md"; done
+mkdir -p "$tmp/out27"; printf 'FACTORY_LEARNED_MODE=on\nFACTORY_LEARNED_RATE=100\n' > "$tmp/s27.env"
+out="$( cd "$tmp" && HOME="$tmp/h27" FACTORY_OUT_DIR="$tmp/out27" FACTORY_SKILLS_DIR="$tmp/skills" FACTORY_SKILLS_ENV="$tmp/s27.env" FACTORY_LEARNED_DIR="$tmp/learned2" bash "$tmp/agent-home.sh" 2>&1 )"
+{ [ "$(jq -c .learned "$tmp/out27/skills.json")" = '["s1","s2","s3","s4","s5","s6"]' ] && echo "$out" | grep -q "learned skill big-one is over 4096 bytes" \
+  && echo "$out" | grep -q "more than 6 learned skills, s7 skipped" && [ ! -e "$tmp/h27/.claude/skills/s7" ]; } \
+  && ok "learned: over 4096 bytes and the 7th skill are skipped" || fail "learned limits: $out / $(cat "$tmp/out27/skills.json" 2>/dev/null)"
+mkdir -p "$tmp/out28" "$tmp/h28/.claude/skills"; printf 'x' > "$tmp/h28/.claude/skills/lrn-one"   # a file where the skill directory should be: mkdir fails
+out="$( cd "$tmp" && HOME="$tmp/h28" FACTORY_OUT_DIR="$tmp/out28" FACTORY_SKILLS_DIR="$tmp/skills" FACTORY_SKILLS_ENV="$tmp/s27.env" FACTORY_LEARNED_DIR="$tmp/learned" bash "$tmp/agent-home.sh" 2>&1 )"; rc=$?
+{ [ "$rc" -eq 0 ] && echo "$out" | grep -q "could not install learned skill lrn-one" && [ -s "$tmp/out28/skills.json" ]; } \
+  && ok "learned: a failed copy is a warning, the script goes on" || fail "learned failed copy: rc=$rc $out"
+
+# no ConfigMap mounted: nothing to install, no failure
+mkdir -p "$tmp/out26"; out="$( cd "$tmp" && printf 'FACTORY_LEARNED_MODE=on\n' > "$tmp/s26.env" && HOME="$tmp/h26" FACTORY_OUT_DIR="$tmp/out26" FACTORY_SKILLS_DIR="$tmp/skills" FACTORY_SKILLS_ENV="$tmp/s26.env" FACTORY_LEARNED_DIR="$tmp/none" bash "$tmp/agent-home.sh" 2>&1 )"; rc=$?
+{ [ "$rc" -eq 0 ] && [ "$(jq -c .learned "$tmp/out26/skills.json")" = '[]' ]; } && ok "learned: a missing ConfigMap is not an error" || fail "learned without ConfigMap: rc=$rc $out"
+
+# 2d. the directory agents/skills/learned: every skill has exactly one file (SKILL.md) and the same limits as the packs (<= 2 KB, description <= 250)
+for d in "$repo_root"/agents/skills/learned/*/; do
+  [ -d "$d" ] || continue
+  n="$(basename "$d")"
+  [ "$(ls -A "$d")" = SKILL.md ] || fail "learned/$n: the directory must hold exactly one file, SKILL.md"
+  [ "$(wc -c < "${d}SKILL.md")" -le 2048 ] || fail "learned/$n: over 2048 bytes"
+  desc="$(sed -n '2,/^---$/{s/^description: *//p}' "${d}SKILL.md" | head -1)"
+  [ "${#desc}" -ge 1 ] && [ "${#desc}" -le 250 ] || fail "learned/$n: description must be 1..250 characters"
+  grep -qx "name: $n" "${d}SKILL.md" || fail "learned/$n: name differs from the directory"
+  grep -q "$n.SKILL.md=$n/SKILL.md" "$repo_root/agents/skills/learned/kustomization.yaml" || fail "learned/$n: not listed in agents/skills/learned/kustomization.yaml"
+done
+
 # 3. prompt <-> skill: skills named in a pipeline's prompt are installed by that pipeline
 python3 - "$repo_root" <<'PY' || fails=$((fails + 1))
 import re, sys, glob, os

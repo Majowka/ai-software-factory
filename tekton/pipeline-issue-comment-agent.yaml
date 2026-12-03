@@ -210,6 +210,11 @@ spec:
           - name: config
             configMap:
               name: agent-config
+          # Learned skills (L-B0): keys <skill>.SKILL.md; optional, so a missing ConfigMap changes nothing
+          - name: learned-skills
+            configMap:
+              name: learned-skills
+              optional: true
         steps:
           # Fetches the issue conversation, clones the repo and creates the branch. Holds the GitHub App key, the agent steps do not.
           - name: prepare
@@ -219,7 +224,12 @@ spec:
               - name: config
                 mountPath: /config
                 readOnly: true
+              - name: learned-skills
+                mountPath: /learned-skills
+                readOnly: true
             env:
+              - name: FACTORY_RUN_UID
+                value: $(context.pipelineRun.uid)
               - name: FACTORY_CONFIG
                 value: $(params.factory-config)
               - name: GITHUB_APP_ID
