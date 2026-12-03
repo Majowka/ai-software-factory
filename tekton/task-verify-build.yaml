@@ -465,6 +465,7 @@ spec:
         }
         oom_hinted=false
         oom_final=false
+        denied_final=false
         oom_gate=""
         oom_note=""
 
@@ -514,7 +515,7 @@ spec:
               proc_sweep "after the regression check"
               if [ "$rrc" -ne 0 ]; then
                 regression_ok=false
-                if [ "$regression_fixes" -lt 2 ] && [ "$(date +%s)" -lt "$deadline" ]; then
+                if [ "$regression_fixes" -lt 2 ] && [ "$(date +%s)" -lt "$deadline" ] && [ ! -s "$OUT/agent-denied" ]; then
                   regression_fixes=$((regression_fixes + 1))
                   echo "=== Asking the agent for a regression test (round ${regression_fixes}/2) ==="
                   PROMPT="The build passes, but this bug fix lacks a valid regression test. $(cat "$OUT/regression-check.md")
@@ -539,7 +540,7 @@ spec:
             # the last fix round: no auto-merge.
             if [ -n "$review_pid" ]; then
               self_review_finish; verdict=$?
-              if { [ "$verdict" -eq 1 ] || [ "$verdict" -eq 2 ]; } && [ "$review_fixes" -lt "$SELF_REVIEW_FIX_ROUNDS" ] && [ "$(date +%s)" -lt "$deadline" ]; then
+              if { [ "$verdict" -eq 1 ] || [ "$verdict" -eq 2 ]; } && [ "$review_fixes" -lt "$SELF_REVIEW_FIX_ROUNDS" ] && [ "$(date +%s)" -lt "$deadline" ] && [ ! -s "$OUT/agent-denied" ]; then
                 review_fixes=$((review_fixes + 1))
                 echo "=== Self-review asks for changes, asking the agent to fix them (round ${review_fixes}/${SELF_REVIEW_FIX_ROUNDS}) ==="
                 PROMPT="A reviewer checked your change in this repository and found problems. Fix them in the code and tests; the build must still pass: ${cmd}
@@ -572,6 +573,12 @@ spec:
               suffix="${suffix}; self-review: ${review_round} round(s), ${review_fixes} fix round(s)"
             fi
             printf ':white_check_mark: Build verification passed (`%s`)%s.\n' "$cmd" "$suffix" > "$OUT/verify-note.md"
+            if [ -s "$OUT/agent-denied" ]; then
+              denied_list="$(sed 's/.*/`&`/' "$OUT/agent-denied" | paste -sd, -)"
+              echo "The agent was refused the edit of ${denied_list}" > "$OUT/needs-human"
+              printf '\n:warning: **The agent was refused an edit** of %s (a protected file). The change may be incomplete; a person must check it. Auto-merge is off.\n' "$denied_list" >> "$OUT/verify-note.md"
+              touch "$OUT/no-auto-merge"
+            fi
             vnote="${suffix# after }"; vnote="build green${vnote:+ (${vnote#; })}"
             if [ "$verdict" -eq 1 ] || [ "$verdict" -eq 2 ]; then vnote="${vnote}; the last self-review still asks for changes"
             elif [ "$verdict" -eq 3 ]; then vnote="${vnote}; self-review did not finish"; fi
@@ -625,6 +632,12 @@ spec:
         IMPORTANT: the failure is an out-of-memory kill (OOM, exit 137 or \"Killed\"): the kernel killed a process of the build in the gate ${oom_gate:-of the build} because the container limit of $(mem_limit) was reached. It is not an ordinary test failure. Look for what your change makes use too much memory or never end: an endless or busy loop (for example a wait replaced by a loop), a list or cache that grows without limit, a huge fixture or a file read whole. Fix that cause; do not raise limits and do not skip or weaken tests."
           fi
           if [ "$attempt" -ge "$MAX_FIX_ATTEMPTS" ] || [ "$(date +%s)" -ge "$deadline" ]; then break; fi
+          # The agent was refused a file edit (agent-run.sh: out/agent-denied) and the build is still red: another fix round would be
+          # refused the same way and cost a build each time. Stop here; a person decides (needs-human below).
+          if [ -s "$OUT/agent-denied" ]; then
+            echo "=== The agent was refused the edit of: $(paste -sd' ' "$OUT/agent-denied"): no fix rounds ==="
+            denied_final=true; break
+          fi
 
           # The review that ran with this build: its blockers and major remarks go into the same fix call (one fix and one build
           # instead of two rounds). Without remarks the review of this tree does not count; the fixed tree is reviewed again.
@@ -675,6 +688,21 @@ spec:
             scope_note="${scope_note:+$scope_note$'\n'}:information_source: A build fix brought back files that the scope guard had reverted; those edits were reverted again: $(echo "$reverted" | sed 's/.*/`&`/' | paste -sd, -)"
           fi
         done
+
+        if [ "$denied_final" = true ]; then
+          denied_list="$(sed 's/.*/`&`/' "$OUT/agent-denied" | paste -sd, -)"
+          echo "The agent was refused the edit of ${denied_list}" > "$OUT/needs-human"
+          {
+            printf ':no_entry: **The agent was refused an edit** of %s (a protected file: its permissions do not allow it) and the build (`%s`) is still red. The factory did not start fix rounds: they would be refused the same way. A person must make that change or allow it. The protection is unchanged.\n\n' "$denied_list" "$cmd"
+            printf '<details><summary>Last lines of the build log</summary>\n\n```\n'
+            tail -n 40 "$LOG"
+            printf '```\n\n</details>\n'
+            gates_details
+          } > "$OUT/verify-note.md"
+          cp "$OUT/verify-note.md" "$OUT/verify-failed"; touch "$OUT/no-auto-merge"
+          run_note verify "the agent was refused an edit (${denied_list}): no fix rounds, a person decides" activity ""
+          exit 0
+        fi
 
         if [ "$oom_final" = true ]; then
           # The marker is read by run-resume.sh (the workspace is visible in report-failure): first line = the gate (may be empty)
