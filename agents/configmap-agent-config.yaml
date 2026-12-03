@@ -836,7 +836,7 @@ data:
       # and only the MCP servers of --mcp-config (none)
       otel_env_for "$task" "$model"
       "${engine_session[@]}" \
-        env ${otel_env[@]+"${otel_env[@]}"} ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 timeout "$(run_seconds)" claude -p "$prompt" --model "$model" --settings /config/claude-settings.json \
+        env ${otel_env[@]+"${otel_env[@]}"} CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 timeout "$(run_seconds)" claude -p "$prompt" --model "$model" --settings /config/claude-settings.json \
         ${lsp_plugins:+--plugin-dir "$lsp_plugins"} \
         ${iso:+--setting-sources user --strict-mcp-config} --output-format json > "$raw" 2> "$err"
       rc=$?
