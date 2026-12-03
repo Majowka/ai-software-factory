@@ -1368,7 +1368,8 @@ data:
       if [ "$arm" = on ]; then
         for n in $lnames; do
           for h in "$HOME/.claude/skills" "$HOME/.config/opencode/skills"; do
-            mkdir -p "$h/$n" && cp "$ldir/$n.SKILL.md" "$h/$n/SKILL.md"
+            # best effort: a learned skill is optional, a failed copy must not stop the prepare step
+            { mkdir -p "$h/$n" && cp "$ldir/$n.SKILL.md" "$h/$n/SKILL.md"; } || echo "agent-home: could not install learned skill $n into $h" >&2
           done
         done
         echo "Learned skills installed (arm=on, rate=$lrate):${lnames:- none}"

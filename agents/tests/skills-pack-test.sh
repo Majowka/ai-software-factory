@@ -170,6 +170,20 @@ done
 mkdir -p "$tmp/out25"; run_l 25 on 50 22222222-2222-2222-2222-222222222222 >/dev/null; a1="$(jq -r .arm "$tmp/out25/skills.json")"
 rm -rf "$tmp/h25"; run_l 25 on 50 22222222-2222-2222-2222-222222222222 >/dev/null; a2="$(jq -r .arm "$tmp/out25/skills.json")"
 [ "$a1" = "$a2" ] && ok "learned: the same run uid gives the same arm" || fail "learned arm not stable: $a1 $a2"
+# limits: a skill over 4096 bytes is skipped, only 6 are taken (the sorted order), an install that fails does not stop the script
+mkdir -p "$tmp/learned2"
+printf -- '---\nname: big-one\ndescription: l\n---\n' > "$tmp/learned2/big-one.SKILL.md"; head -c 5000 /dev/zero | tr '\0' 'x' >> "$tmp/learned2/big-one.SKILL.md"
+for k in 1 2 3 4 5 6 7; do printf -- '---\nname: s%s\ndescription: l\n---\n' "$k" > "$tmp/learned2/s$k.SKILL.md"; done
+mkdir -p "$tmp/out27"; printf 'FACTORY_LEARNED_MODE=on\nFACTORY_LEARNED_RATE=100\n' > "$tmp/s27.env"
+out="$( cd "$tmp" && HOME="$tmp/h27" FACTORY_OUT_DIR="$tmp/out27" FACTORY_SKILLS_DIR="$tmp/skills" FACTORY_SKILLS_ENV="$tmp/s27.env" FACTORY_LEARNED_DIR="$tmp/learned2" bash "$tmp/agent-home.sh" 2>&1 )"
+{ [ "$(jq -c .learned "$tmp/out27/skills.json")" = '["s1","s2","s3","s4","s5","s6"]' ] && echo "$out" | grep -q "learned skill big-one is over 4096 bytes" \
+  && echo "$out" | grep -q "more than 6 learned skills, s7 skipped" && [ ! -e "$tmp/h27/.claude/skills/s7" ]; } \
+  && ok "learned: over 4096 bytes and the 7th skill are skipped" || fail "learned limits: $out / $(cat "$tmp/out27/skills.json" 2>/dev/null)"
+mkdir -p "$tmp/out28" "$tmp/h28/.claude/skills"; printf 'x' > "$tmp/h28/.claude/skills/lrn-one"   # a file where the skill directory should be: mkdir fails
+out="$( cd "$tmp" && HOME="$tmp/h28" FACTORY_OUT_DIR="$tmp/out28" FACTORY_SKILLS_DIR="$tmp/skills" FACTORY_SKILLS_ENV="$tmp/s27.env" FACTORY_LEARNED_DIR="$tmp/learned" bash "$tmp/agent-home.sh" 2>&1 )"; rc=$?
+{ [ "$rc" -eq 0 ] && echo "$out" | grep -q "could not install learned skill lrn-one" && [ -s "$tmp/out28/skills.json" ]; } \
+  && ok "learned: a failed copy is a warning, the script goes on" || fail "learned failed copy: rc=$rc $out"
+
 # no ConfigMap mounted: nothing to install, no failure
 mkdir -p "$tmp/out26"; out="$( cd "$tmp" && printf 'FACTORY_LEARNED_MODE=on\n' > "$tmp/s26.env" && HOME="$tmp/h26" FACTORY_OUT_DIR="$tmp/out26" FACTORY_SKILLS_DIR="$tmp/skills" FACTORY_SKILLS_ENV="$tmp/s26.env" FACTORY_LEARNED_DIR="$tmp/none" bash "$tmp/agent-home.sh" 2>&1 )"; rc=$?
 { [ "$rc" -eq 0 ] && [ "$(jq -c .learned "$tmp/out26/skills.json")" = '[]' ]; } && ok "learned: a missing ConfigMap is not an error" || fail "learned without ConfigMap: rc=$rc $out"
