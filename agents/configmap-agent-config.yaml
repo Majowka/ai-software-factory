@@ -1336,6 +1336,48 @@ data:
         if [ -n "$packs" ]; then echo "Skills selection (observe, not installed yet): packs=$packs"; else echo "Skills selection (observe, not installed yet): unavailable"; fi
       fi
     fi
+    # Learned skills (learning-skills-design-v2, L-B0): the ConfigMap learned-skills (keys <skill>.SKILL.md, a volume that may be missing), not the
+    # image. FACTORY_LEARNED_MODE (skills.env): off (default, nothing happens), shadow (logs what it would install), on (installs them for the share
+    # FACTORY_LEARNED_RATE % of the runs, chosen by a hash of the run uid; the other runs are the control arm). Only <skill>.SKILL.md is copied, no
+    # other file. The arm and the names go to out/skills.json (record-run puts them into the run log as `skills`).
+    lmode=off; lrate=100
+    senv="${FACTORY_SKILLS_ENV:-/config/skills.env}"
+    if [ -r "$senv" ]; then
+      v="$(sed -n 's/^FACTORY_LEARNED_MODE=//p' "$senv" | tail -n 1 | tr -d '"')"
+      case "$v" in off|shadow|on) lmode="$v" ;; esac
+      v="$(sed -n 's/^FACTORY_LEARNED_RATE=//p' "$senv" | tail -n 1 | tr -d '"')"
+      if [[ "$v" =~ ^[0-9]{1,3}$ ]] && [ "$((10#$v))" -le 100 ]; then lrate="$((10#$v))"; fi
+    fi
+    if [ "$lmode" != off ]; then
+      ldir="${FACTORY_LEARNED_DIR:-/learned-skills}"
+      lnames=""; lcount=0
+      for f in "$ldir"/*.SKILL.md; do
+        [ -f "$f" ] || continue
+        n="$(basename "$f")"; n="${n%.SKILL.md}"
+        if ! [[ "$n" =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]]; then echo "agent-home: learned skill '$n' has an invalid name, skipped" >&2; continue; fi
+        if [ "$(wc -c < "$f")" -gt 4096 ]; then echo "agent-home: learned skill $n is over 4096 bytes, skipped" >&2; continue; fi
+        if ! grep -qx "name: $n" "$f"; then echo "agent-home: learned skill $n has no 'name: $n' line, skipped" >&2; continue; fi
+        case " $names${extra:-} " in *" $n "*) echo "agent-home: learned skill $n has the name of an installed skill, skipped" >&2; continue ;; esac
+        if [ "$lcount" -ge 6 ]; then echo "agent-home: more than 6 learned skills, $n skipped" >&2; continue; fi
+        lnames="$lnames $n"; lcount=$((lcount + 1))
+      done
+      bucket="$((16#$(printf '%s' "${FACTORY_RUN_UID:-${HOSTNAME:-run}}:learned" | sha256sum | cut -c1-8) % 100))"
+      if [ "$lmode" = shadow ]; then arm=shadow
+      elif [ "$bucket" -lt "$lrate" ]; then arm=on
+      else arm=off; fi
+      if [ "$arm" = on ]; then
+        for n in $lnames; do
+          for h in "$HOME/.claude/skills" "$HOME/.config/opencode/skills"; do
+            mkdir -p "$h/$n" && cp "$ldir/$n.SKILL.md" "$h/$n/SKILL.md"
+          done
+        done
+        echo "Learned skills installed (arm=on, rate=$lrate):${lnames:- none}"
+      else
+        echo "Learned skills not installed (arm=$arm, rate=$lrate):${lnames:- none}"
+      fi
+      jq -cn --arg arm "$arm" --arg names "${lnames# }" '{arm: $arm, learned: ($names | split(" ") | map(select(length > 0)))}' \
+        > "${FACTORY_OUT_DIR:-/workspace/out}/skills.json" 2>/dev/null || true
+    fi
   # OpenCode permissions for every agent task: no commit, no push, no gh, no web. The model comes from routing.env.
   # skills.paths: an isolated run (OPENCODE_DISABLE_EXTERNAL_SKILLS=true) does not scan .claude/skills and .agents/skills, of
   # the checkout (OPENCODE_DISABLE_PROJECT_CONFIG does not stop that scan: checked with opencode 1.19) and of the home; the
@@ -2607,6 +2649,9 @@ data:
   # FACTORY_SKILLS_MODE: observe only logs the selection (agent-home.sh), enforce installs the packs of the repository besides core.
   skills.env: |
     FACTORY_SKILLS_MODE=enforce
+    # Learned skills (agents/skills/learned, ConfigMap learned-skills): off | shadow (logs only) | on (the share FACTORY_LEARNED_RATE % of the runs, by the hash of the run uid)
+    FACTORY_LEARNED_MODE=off
+    FACTORY_LEARNED_RATE=100
     # on: besides the packs above, the packs of the languages found in the repository's tree (go.mod -> go, pyproject.toml and the like -> python), only from the allowlist
     FACTORY_SKILLS_AUTODETECT=on
     FACTORY_ALLOWED_SKILL_PACKS="python gitops go"
@@ -3612,7 +3657,7 @@ data:
     # Fields: v, finished, run, uid, pipeline, repo, kind (issue|pr), number, mode, author, created, started, queued_s
     # (waiting for the dispatcher), duration_s, result (succeeded|skipped|awaiting_go|failed|timeout|cancelled|unauthorized), reason,
     # tasks {name: {r: reason, s: seconds}}, agents [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], claude {tasks, s},
-    # tokens {i input, o output, r reasoning, cr cache read, cw cache write, t total, usd cost the engines report}, fallbacks, pr_url, pushed, verify_failed, gates ([[name, p pass|f fail|w repo problem|i infrastructure, seconds]] of the last verify attempt, from record-run), fail {cls (timeout|eviction|oom|ci|review-blocker|budget|conflict|hold|verify|limit|other), gate (first red gate of the last verify attempt, [a-z0-9._-]{1,40})}, image (12 hex of the first step image digest), origin (where the run came from, e.g. standing:flaky: label ai-factory/origin or param origin of the PipelineRun, [a-z0-9:._-]{1,40}; absent = a person or a webhook), observe (mode observe: the verdict of the review that was only logged), factory_config (<status>@<12 hex of the default branch> of .factory/factory.yaml, from record-run), diff_gate ({mode: off|observe|enforce, reasons: [factory|protected|classB|count], files: N}, from record-run; closed values only, v stays 1: readers N and N-1 ignore a missing or unknown field), size (s|m|l of the task) and size_src (human|plan|triage), from record-run, plan_gate ({mode: off|observe|enforce, size: s|m|l|null, hold: bool}, the plan gate of the plan step, from record-run; hold = a size L plan, held in enforce, only logged in observe), truncated. result `awaiting_go`: the plan waits for @ai go (planning flow D2), no fail class. Empty fields are left out.
+    # tokens {i input, o output, r reasoning, cr cache read, cw cache write, t total, usd cost the engines report}, fallbacks, pr_url, pushed, verify_failed, gates ([[name, p pass|f fail|w repo problem|i infrastructure, seconds]] of the last verify attempt, from record-run), fail {cls (timeout|eviction|oom|ci|review-blocker|budget|conflict|hold|verify|limit|other), gate (first red gate of the last verify attempt, [a-z0-9._-]{1,40})}, image (12 hex of the first step image digest), origin (where the run came from, e.g. standing:flaky: label ai-factory/origin or param origin of the PipelineRun, [a-z0-9:._-]{1,40}; absent = a person or a webhook), observe (mode observe: the verdict of the review that was only logged), factory_config (<status>@<12 hex of the default branch> of .factory/factory.yaml, from record-run), diff_gate ({mode: off|observe|enforce, reasons: [factory|protected|classB|count], files: N}, from record-run; closed values only, v stays 1: readers N and N-1 ignore a missing or unknown field), skills ({arm: on|off|shadow, learned: [names]}: the learned skills of the run, from record-run), size (s|m|l of the task) and size_src (human|plan|triage), from record-run, plan_gate ({mode: off|observe|enforce, size: s|m|l|null, hold: bool}, the plan gate of the plan step, from record-run; hold = a size L plan, held in enforce, only logged in observe), truncated. result `awaiting_go`: the plan waits for @ai go (planning flow D2), no fail class. Empty fields are left out.
     run_log_entry() {
       jq -c --slurpfile tr "$2" '
         def secs(a; b): if a != null and b != null then ((b | fromdateiso8601) - (a | fromdateiso8601)) else null end;
@@ -3653,6 +3698,8 @@ data:
             then {mode, reasons: ([.reasons[]? | select(IN("factory", "protected", "classB", "count"))] | unique),
                   files: (.files | if type == "number" and . >= 0 then floor else 0 end)}
             else null end) as $dg
+        | ($sum.skills | if type == "object" and (.arm | IN("on", "off", "shadow"))
+            then {arm, learned: ([.learned[]? | strings | select(test("^[a-z0-9][a-z0-9-]{0,39}$"))] | .[0:6])} else null end) as $sk
         | ($sum.plan_gate | if type == "object" and (.mode | IN("off", "observe", "enforce"))
             then {mode, size: (.size | if IN("s", "m", "l") then . else null end), hold: (.hold == true)} else null end) as $pg
         | ($sum.gates | if type == "array" then [.[]? | select(type == "array" and length == 3 and (.[0] | type == "string" and test("^[a-z0-9][a-z0-9._-]{0,39}$"))
@@ -3700,6 +3747,7 @@ data:
             factory_config: $fc,
             diff_gate: $dg,
             plan_gate: $pg,
+            skills: $sk,
             size: (if $size != null and $size_src != null then $size else null end),
             size_src: (if $size != null then $size_src else null end),
             truncated: $sum.truncated

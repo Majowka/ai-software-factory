@@ -330,6 +330,11 @@ outside. The `prepare` step (`agent-home.sh`) installs the pack `core` for both 
 The pipelines `pr-review-agent` and `requirements-agent` copy their one skill from a ConfigMap (`code-review-skill`,
 `requirements-skill`).
 
+Learned skills (learning-skills-design-v2) are a separate, optional layer: `agents/skills/learned/<skill>/SKILL.md`, published as the
+ConfigMap `learned-skills` (`kubectl apply -k agents/skills/learned`; no image build). `FACTORY_LEARNED_MODE` in `skills.env`:
+`off` (default), `shadow` (logs what would be installed) or `on` (installs them for `FACTORY_LEARNED_RATE` percent of the runs, chosen by a
+hash of the run uid; the other runs are the control arm). The arm and the names reach the run log as `skills`. A revert is a `kubectl apply`.
+
 Today `core` holds `review-triage` (how to triage review remarks, and the format of the plan's `Not doing` section and
 of the reply). A repository gets no skills of another language or stack: there is no shared artifact any more (the
 former default, a Java/Spring Boot artifact, put those skills into the runs of every repository). The `fetch-skills`
