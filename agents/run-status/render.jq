@@ -138,8 +138,8 @@ def step_state:
      # What the comment says apart from the running durations: the comment is edited only when this changes
      stage: {run: $run.name, finished: $finished, ok: $ok, reason: ($run.cond.reason // ""),
        stages: [$stages[] | {key, state}], pr: $pr, pushed: ($ann["ai-factory/pushed"] // ""),
-       verify: ($ann["ai-factory/verify"] // ""), activity: $activity,
-       engines: [$ann | to_entries[] | select(.key | test("^ai-factory/(engine|calls)-")) | "\(.key)=\(.value)"] | sort},
+       verify: ($ann["ai-factory/verify"] // ""), activity: $activity, resumenote: $resumenote,
+       engines: [$ann | to_entries[] | select(.key | test("^ai-factory/(engine|calls|tools)-")) | "\(.key)=\(.value)"] | sort},
      text: (
        ( if $finished | not then
            ":hourglass_flowing_sand: **Running**\(if $current then ": \($current.key | stage_label($run.pipeline))" else "" end)"

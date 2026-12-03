@@ -107,6 +107,40 @@ class Publish(unittest.TestCase):
         self.assertEqual(len(patches), 1)  # exactly the real number, no guess next to it
         self.assertEqual(json.loads(patches[0][3]["data"]["items"]), [{"repo": "o/infra", "kind": "issue", "number": 42}])
 
+    def test_registry_write_retries_409_and_does_not_wipe_after_initial_read_error(self):
+        import urllib.error
+        calls = []
+        saved = (L.gh, L.k8s, L.load_entries)
+        self.addCleanup(lambda: (setattr(L, "gh", saved[0]), setattr(L, "k8s", saved[1]), setattr(L, "load_entries", saved[2])))
+        L.gh = lambda m, path, tok, body=None: {"number": 99}
+        get_n = [0]
+        patch_n = [0]
+
+        def fake_k8s(m, path, body=None, ct="application/json"):
+            calls.append((m, body))
+            if m == "GET":
+                get_n[0] += 1
+                if get_n[0] == 1:
+                    raise RuntimeError("transient read error")
+                rv = "10" if get_n[0] == 2 else "11"
+                return {"metadata": {"resourceVersion": rv}, "data": {"items": json.dumps([{"repo": "o/infra", "kind": "issue", "number": 7}])}}
+            patch_n[0] += 1
+            if patch_n[0] == 1:
+                raise urllib.error.HTTPError(path, 409, "Conflict", {}, None)
+            return {}
+
+        L.k8s = fake_k8s
+        L.load_entries = lambda *a, **k: [e()]
+        env = {"RUN_LOG_URL": "https://x/b", "RUN_LOG_ACCESS_KEY_ID": "a", "RUN_LOG_SECRET_ACCESS_KEY": "s", "DRY_RUN": "false",
+               "REPORT_REPO": "o/infra", "GH_TOKEN_CMD": "echo tok"}
+        L.main(env)
+        patches = [b for m, b in calls if m == "PATCH"]
+        self.assertEqual(len(patches), 2)
+        self.assertEqual(patches[0]["metadata"]["resourceVersion"], "10")
+        self.assertEqual(patches[1]["metadata"]["resourceVersion"], "11")
+        self.assertEqual(json.loads(patches[1]["data"]["items"]),
+                         [{"repo": "o/infra", "kind": "issue", "number": 7}, {"repo": "o/infra", "kind": "issue", "number": 99}])
+
 
 class DiffGate(unittest.TestCase):
     """diff_gate (D1, observe): closed set, v 1 with entries of writer N-1 (no field) and N."""
