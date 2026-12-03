@@ -35,6 +35,10 @@ resources:
   - role-webhook-replay.yaml
   - rolebinding-webhook-replay.yaml
   - serviceaccount-webhook-replay.yaml
+  - cronjob-factory-canary.yaml
+  - role-factory-canary.yaml
+  - rolebinding-factory-canary.yaml
+  - serviceaccount-factory-canary.yaml
   - deployment-run-dispatcher.yaml
   - deployment-run-status.yaml
   - deployment-verify-postgres.yaml
