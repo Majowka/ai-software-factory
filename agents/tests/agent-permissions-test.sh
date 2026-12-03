@@ -56,6 +56,14 @@ denied = [
     "git push origin main",
     "gh pr list",
 ]
+# Claude Code only: no Monitor / background waiting (the agent lost ~10 min to it in mm run 6747)
+for tool in ("Monitor", "TaskOutput", "TaskStop"):
+    assert tool in cl["deny"], f"claude-settings.json: {tool} not denied"
+env = json.loads(d["claude-settings.json"])["env"]
+assert env.get("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS") == "1", "background tasks not disabled in claude-settings.json env"
+assert "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1" in d["agent-run.sh"], "run_claude does not set CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"
+for cmd in ("sleep 240", "go test ./... && sleep 5"):
+    assert any(cl_denied(c) for c in split(cmd)), f"claude-settings.json: allowed {cmd!r}"
 for cmd in allowed:
     for name, rules in oc.items():
         assert not any(oc_denied(rules, c) for c in split(cmd)), f"{name}: refused {cmd!r}"

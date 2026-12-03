@@ -836,7 +836,7 @@ data:
       # and only the MCP servers of --mcp-config (none)
       otel_env_for "$task" "$model"
       "${engine_session[@]}" \
-        env ${otel_env[@]+"${otel_env[@]}"} ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 timeout "$(run_seconds)" claude -p "$prompt" --model "$model" --settings /config/claude-settings.json \
+        env ${otel_env[@]+"${otel_env[@]}"} ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 timeout "$(run_seconds)" claude -p "$prompt" --model "$model" --settings /config/claude-settings.json \
         ${lsp_plugins:+--plugin-dir "$lsp_plugins"} \
         ${iso:+--setting-sources user --strict-mcp-config} --output-format json > "$raw" 2> "$err"
       rc=$?
@@ -1560,6 +1560,9 @@ data:
   # called ToolSearch, so they never had the LSP schema (run a8fe40e9: LSP 0 calls, ToolSearch 0). Off: every tool has its schema from the start.
   # Run 4adc6fa still showed LSP 0 with the setting only in --settings env, so run_claude also sets ENABLE_TOOL_SEARCH=false and ENABLE_LSP_TOOL=1 in the process env,
   # and the prompts + skill navigate-code tell the agent to call ToolSearch select:LSP first when a ToolSearch tool exists (harmless when it does not).
+  # No waiting on own background work: run mm #6747 (PR #6980) lost ~10 min to 19 Monitor calls and a dozen `sleep 200-295`.
+  # Monitor / TaskOutput / TaskStop are denied, `sleep` is denied, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 (also in the process env of
+  # run_claude) turns off run_in_background, so every command runs in the foreground under its own timeout.
   claude-settings.json: |
     {
       "permissions": {
@@ -1603,6 +1606,10 @@ data:
           "Bash(cat *.js)",
           "Bash(head *.js)",
           "Bash(tail *.js)",
+          "Bash(sleep *)",
+          "Monitor",
+          "TaskOutput",
+          "TaskStop",
           "WebFetch",
           "WebSearch"
         ]
@@ -1610,6 +1617,7 @@ data:
       "env": {
         "DISABLE_AUTOUPDATER": "1",
         "DISABLE_TELEMETRY": "1",
+        "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
         "ENABLE_TOOL_SEARCH": "false"
       }
     }
