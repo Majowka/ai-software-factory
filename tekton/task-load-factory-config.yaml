@@ -10,7 +10,8 @@ spec:
     /workspace/factory (loader in the image: /opt/factory/factory_config.py). Runs as its own TaskRun, before any agent
     step: the result `factory-config` (<commit>:<sha256 of the bundle>:<status>) cannot be changed by an agent afterwards,
     and every consumer checks the bundle against it. Never fails the run: a failure to read gives status `error`, which
-    the consumers treat as "operator defaults, no auto-merge". With a number the same call reads the task's Lease
+    the consumers treat as "operator defaults, no auto-merge". With the `skills` workspace it also binds that volume
+    (the former fetch-skills task). With a number the same call reads the task's Lease
     (annotations ai-factory/size, history, plan; a pull request is resolved to its issue) into the bundle: files `size`,
     `history.json`, `approved-plan.json`, covered by the digest. An unreadable Lease is fail-open (no such files).
   params:
@@ -26,12 +27,12 @@ spec:
   workspaces:
     - name: work
       mountPath: /workspace
-    # Not read. Bound only so that the pod lands on the node of the skills volume: both workspaces are local-path
-    # volumes (coschedule disabled), and the agent task needs both on one node. The first pod that uses `work` binds
-    # it to its node, so it must be a pod that also uses `skills` (agents/tests/workspace-node-test.sh).
+    # Bound so that `work` and `skills` land on one node: both are local-path volumes (coschedule disabled), and the
+    # agent task needs both on one node. The first pod that uses `work` binds it to its node, so it must be a pod that
+    # also uses `skills` (agents/tests/workspace-node-test.sh). This task is that first pod and also does what the
+    # former fetch-skills task did (mkdir /skills/opencode), so the pipelines start one pod fewer before the agent.
     - name: skills
-      mountPath: /skills-unused
-      readOnly: true
+      mountPath: /skills
       optional: true
   volumes:
     - name: config
@@ -74,6 +75,8 @@ spec:
       script: |
         #!/usr/bin/env bash
         set -uo pipefail
+        # Former fetch-skills task: skills come from the agent image (/opt/factory/skills); only the directory is made
+        if [ "$(workspaces.skills.bound)" = "true" ]; then mkdir -p /skills/opencode || true; fi
         result="$(results.factory-config.path)"
         labels=/tmp/labels
         : > "$labels"

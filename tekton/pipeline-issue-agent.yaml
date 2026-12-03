@@ -106,20 +106,14 @@ spec:
               echo "Body        :"
               printf '%s\n' "$ISSUE_BODY"
               echo "==============================================="
-    - name: fetch-skills
-      runAfter:
-        - print-event
-      taskRef:
-        name: fetch-skills
-      workspaces:
-        - name: skills
-          workspace: skills
     # Factory configuration of the repository (.factory/factory.yaml from the default branch) and the labels of the
     # issue / PR, as a bundle checked by digest: its own TaskRun, before any agent step (docs/factory-yaml.md)
     - name: load-factory-config
-      # After fetch-skills and with its volume: `work` must be bound on the node of `skills` (task-load-factory-config.yaml)
+      # With both volumes, as the first pod that uses `work`: it binds `work` and `skills` on one node and makes the
+      # skills directory (the former fetch-skills task, task-load-factory-config.yaml). Parallel to print-event, which
+      # only prints: one pod fewer in a row before the agent.
       runAfter:
-        - fetch-skills
+        - authorize
       taskRef:
         name: load-factory-config
       params:
@@ -137,7 +131,7 @@ spec:
       # 1h25m here plus 1h20m for verify fit the run's 3h for all tasks (timeouts.tasks in the trigger templates).
       timeout: 1h25m0s
       runAfter:
-        - fetch-skills
+        - print-event
         - load-factory-config
       workspaces:
         - name: skills
@@ -250,7 +244,7 @@ spec:
               # the reserve covers waiting for a node before this step and the checks after the agent.
               echo $(( $(date +%s) + 65 * 60 )) > /workspace/task-deadline
 
-              # Skills and agents fetched by the fetch-skills task, installed for both engines
+              # Skills and agents from the agent image, installed for both engines
               bash /config/agent-home.sh
               printf '# Issue #%s: %s\n\n%s\n' "$ISSUE_NUMBER" "$ISSUE_TITLE" "$ISSUE_BODY" > /workspace/issue.txt
 

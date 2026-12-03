@@ -460,14 +460,14 @@ with `cannot list resource "clusterinterceptors"`.
 
 ### 6.3 Pipelines
 
-All three event pipelines have the same shape: `print-event`, `fetch-skills`, one long task
+All three event pipelines have the same shape: `print-event` in parallel with `load-factory-config`, one long task
 (`prepare`, `plan` and `agent` steps), `verify` and `publish`. A `finally` task, `report-failure`,
 comments on the issue or pull request when the run fails. The steps that are the same in every
 pipeline are shared `Task` resources (`tekton/task-*.yaml`), referenced with `taskRef`:
 
 | Task | Used for |
 |---|---|
-| `fetch-skills` | binds the `skills` volume to a node (skills themselves come from the image) |
+| `load-factory-config` | loads `.factory/factory.yaml` and the labels; as the first pod with both volumes it binds `work` and `skills` to one node (the former `fetch-skills`; skills come from the image) |
 | `verify-build` | builds and tests the result, the agent fixes a red build, then reviews and fixes its own change |
 | `report-failure` | comments on the issue or pull request when the run failed |
 
@@ -476,7 +476,7 @@ The pipelines keep only what differs: the event parameters and the `prepare`, `p
 `mvn -B -ntp verify` when there is a `pom.xml`, `skip` disables it) and `max-fix-attempts`
 (default `3`); the task's `self-review-rounds` (default `1`, `0` disables it) caps the self-review fixes. Two workspaces are volumes that every `PipelineRun` creates for itself: `skills`
 (the unpacked skills) and `work` (the clone, the plan, the labels and the summary, shared by all tasks
-after `fetch-skills`). Every `PipelineRun` runs under the `pipeline` service account.
+after `load-factory-config`). Every `PipelineRun` runs under the `pipeline` service account.
 
 The heart of `tekton/pipeline-issue-agent.yaml` (shortened):
 
@@ -612,7 +612,7 @@ With hosted models this also caps how much of your subscription limits parallel 
 ### 6.7 What a run does
 
 1. **`print-event`**: prints the key facts of the event to the log.
-2. **`fetch-skills`**: binds the `skills` volume to a node; pulls nothing.
+2. **`load-factory-config`** (in parallel with `print-event`): loads the factory configuration and binds the `skills` and `work` volumes to one node; pulls nothing. In `pr-comment-agent` the clone in `prepare` runs in the background while the CI logs and the conversation are fetched.
 3. **`prepare`**: mints a GitHub App installation token, saves the labels of the issue or PR (they can
    choose the engine), fetches the issue or PR conversation, installs the skills for both engines,
    clones the repository and creates the working branch. This is the only step besides `publish` that
