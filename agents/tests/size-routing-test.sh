@@ -22,13 +22,15 @@ for e in opencode claude; do
   printf '#!/usr/bin/env bash\necho "%s $*" >> "%s/calls"\necho "{\\"type\\":\\"text\\"}"\n' "$e" "$w" > "$w/bin/$e"
 done
 chmod +x "$w/bin/"*
-bundle() { # <size file text or -> <labels, space separated> <config json> -> FACTORY_CONFIG
+bundle() { # <size file text or -> <labels, space separated> <config json> [size-scope] -> FACTORY_CONFIG
   rm -rf "$w/factory"
-  python3 - "$repo_root/agents/factory-config" "$w/factory" "$1" "$2" "${3:-{\}}" <<'PY'
+  python3 - "$repo_root/agents/factory-config" "$w/factory" "$1" "$2" "${3:-{\}}" "${4:-}" <<'PY'
 import json, sys; sys.path.insert(0, sys.argv[1]); import factory_config as fc
 sha = "a" * 40
 meta = {"schema": 1, "repo": "Majowka/demo", "sha": sha, "status": "ok", "errors": [], "warnings": [], "config": json.loads(sys.argv[5])}
 extra = {} if sys.argv[3] == "-" else {"size": sys.argv[3] + "\n"}
+if sys.argv[6:] and sys.argv[6]:
+    extra["size-scope"] = sys.argv[6] + "\n"
 print("%s:%s:ok" % (sha, fc.write_bundle(sys.argv[2], meta, None, sys.argv[4].split(), extra)))
 PY
 }
@@ -84,7 +86,12 @@ check "routing.env, size s: plan on claude sonnet" '[ "$(model plan)" = sonnet ]
 export FACTORY_CONFIG="$(bundle - "")"
 check "routing.env, pr-comment-agent plan without size (AGENT_ROUTE_TAG=PR): sonnet" '[ "$(AGENT_ROUTE_TAG=PR model plan)" = sonnet ]'
 export FACTORY_CONFIG="$(bundle "l human" "")"
-check "routing.env, pr-comment-agent plan sized l: stays opus" '[ "$(AGENT_ROUTE_TAG=PR model plan)" = opus ]'
+check "routing.env, pr-comment-agent plan, size l inherited from the issue (mm #6985): sonnet, not opus" '[ "$(AGENT_ROUTE_TAG=PR model plan)" = sonnet ]'
+export FACTORY_CONFIG="$(bundle "l human" "" "{}" run)"
+check "routing.env, pr-comment-agent plan, a person sized the pull request l: opus" '[ "$(AGENT_ROUTE_TAG=PR model plan)" = opus ]'
+check "routing.env, the issue plan of a task sized l on the issue: stays opus" '[ "$(model plan)" = opus ]'
+export FACTORY_CONFIG="$(bundle "l human" "" "{}" run)"; echo x >> "$w/factory/size-scope"
+check "routing.env, a changed bundle: no size, the fix plan is sonnet" '[ "$(AGENT_ROUTE_TAG=PR model plan)" = sonnet ]'
 export FACTORY_CONFIG="$(bundle "l human" "")"
 check "routing.env, size l: plan stays opus" '[ "$(model plan)" = opus ]'
 export FACTORY_CONFIG="$(bundle "m human" "")"

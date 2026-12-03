@@ -487,6 +487,24 @@ class TaskState(unittest.TestCase):
         self.api["repos/Majowka/demo/issues/15"] = "HTTP 502"
         self.assertEqual(fc.resolve_task_key("Majowka/demo", "15"), "Majowka/demo#15")
 
+    def test_size_scope_of_a_fix_on_a_pull_request(self):
+        # mm #6985: the issue was sized L, `@ai fix` on its pull request must not take the L as the size of the fix's plan
+        self.pr(40, ref="issue-30-fix-it", user="Bot")
+        self.api["repos/Majowka/demo/issues/comments/7"] = {"id": 7, "issue_url": "https://api.github.com/repos/Majowka/demo/issues/30"}
+        self.api["repos/Majowka/demo/issues/comments/8"] = {"id": 8, "issue_url": "https://api.github.com/repos/Majowka/demo/issues/40"}
+        self.api["repos/Majowka/demo/issues/comments/9"] = "HTTP 502"
+        def run(size):
+            self.lease = ("ok", {"ai-factory/size": size})
+            with redirect_stderr(io.StringIO()):
+                return fc.task_files("Majowka/demo", "40")[1]
+        f = run('{"v": "l", "src": "human", "comment_id": 7, "at": "2026-12-03T12:00:00Z"}')
+        self.assertEqual((f.get("size"), f.get("size-scope")), ("l human\n", None))          # written on the issue
+        f = run('{"v": "l", "src": "human", "comment_id": 8, "at": "2026-12-03T12:00:00Z"}')
+        self.assertEqual((f.get("size"), f.get("size-scope")), ("l human\n", "run\n"))       # on the pull request
+        for raw in ('{"v": "l", "src": "human", "comment_id": 9}', '{"v": "l", "src": "plan"}', '{"v": "l", "src": "human"}',
+                    '{"v": "l", "src": "human", "comment_id": true}'):
+            self.assertIsNone(run(raw).get("size-scope"), raw)                                  # fail-closed: a fix plan
+
     def test_normalisers(self):
         self.assertEqual(fc.norm_size('{"v": "L", "src": "human", "comment_id": 1}'), "l human\n")
         for bad in (None, "", "x", '{"v": "xl", "src": "human"}', '{"v": "m", "src": "robot"}', '[1]', '{"v": "m"}'):
@@ -514,11 +532,11 @@ class TaskState(unittest.TestCase):
         b = d + "/b"
         self.assertEqual(rc, 0)
         self.assertEqual(self.lease_names, [fc.task_lease_name("Majowka/demo#12")])
-        self.assertEqual(sorted(os.listdir(b)), ["approved-plan.json", "config.json", "history.json", "size"])
+        self.assertEqual(sorted(os.listdir(b)), ["approved-plan.json", "config.json", "history.json", "size", "size-scope"])
         self.assertEqual(open(b + "/size").read(), "s human\n")
         self.assertEqual(json.load(open(b + "/history.json")), [{"o": "ok", "run": "a"}])
         self.assertEqual(json.load(open(b + "/approved-plan.json"))["state"], "awaiting")
-        self.assertEqual(json.load(open(b + "/config.json"))["task"], {"key": "Majowka/demo#12", "lease": "ok", "files": ["approved-plan.json", "history.json", "size"]})
+        self.assertEqual(json.load(open(b + "/config.json"))["task"], {"key": "Majowka/demo#12", "lease": "ok", "files": ["approved-plan.json", "history.json", "size", "size-scope"]})
         self.assertIn("Lease ok", err)
         digest = line.split(":")[1]
         self.assertEqual(digest, fc.bundle_digest(b))
@@ -528,6 +546,7 @@ class TaskState(unittest.TestCase):
                 rc = fc.main(["file", b, name, "--expect", expect])
             return rc, out.getvalue()
         self.assertEqual(file("size", line), (0, "s human\n"))
+        self.assertEqual(file("size-scope", line), (0, "run\n"))     # a person's size on the issue of the run
         self.assertEqual(file("approved-plan.json", line)[0], 0)
         self.assertEqual(file("config.json", line)[0], 2)  # only the task files
         with open(b + "/size", "w") as f:

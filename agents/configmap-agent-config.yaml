@@ -275,7 +275,8 @@ data:
     # To be confirmed by an A/B on size M tasks (plan quality: criteria, scope, missed files); remove the line to go back to Opus.
     CLAUDE_MODEL_PLAN_M=sonnet
     # The plan of a fix on a pull request (pr-comment-agent) is small by nature (test #4: an Opus plan was 95% of a run's cost):
-    # Sonnet; a task sized M also gets Sonnet (CLAUDE_MODEL_PLAN_M), only L keeps Opus.
+    # Sonnet, whatever the size of the issue. Only a person's `@ai size m|l` on the pull request itself sizes the fix's plan
+    # (CLAUDE_MODEL_PLAN_M / CLAUDE_MODEL_PLAN), so an L issue's fix round is not re-planned on Opus (mm #6985: $1.22 of $1.81).
     CLAUDE_MODEL_PLAN_PR=sonnet
     # The technical spec of triage-agent needs no Opus (the engine for it is AGENT_ENGINE_TRIAGE; the model matters when Claude runs it)
     CLAUDE_MODEL_TRIAGE=haiku
@@ -405,13 +406,16 @@ data:
     size=""
     if declare -F factory_size >/dev/null; then size="$(factory_size 2>/dev/null | cut -d' ' -f1 | tr '[:lower:]' '[:upper:]')" || size=""; fi
     case "$size" in S|M|L) ;; *) size="" ;; esac
+    scope=""
+    if [ -n "$size" ] && declare -F factory_size_scope >/dev/null; then scope="$(factory_size_scope 2>/dev/null)" || scope=""; fi
     pick() {
       local v
       if [ -n "$bug" ]; then v="${1}_${task}_BUG"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; return; fi; fi
       if [ -n "$size" ]; then v="${1}_${task}_${size}"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; return; fi; fi
-      # AGENT_ROUTE_TAG=PR (the plan of pr-comment-agent: a fix on an existing pull request, no size of its own): <VAR>_<TASK>_PR
-      # applies unless the task was sized M or L.
-      if [ -n "${AGENT_ROUTE_TAG:-}" ] && { [ -z "$size" ] || [ "$size" = S ]; }; then v="${1}_${task}_${AGENT_ROUTE_TAG}"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; return; fi; fi
+      # AGENT_ROUTE_TAG=PR (the plan of pr-comment-agent: a fix on an existing pull request): <VAR>_<TASK>_PR applies unless a
+      # person sized THIS pull request M or L (`@ai size` on the pull request, size-scope "run"). A size inherited from the issue
+      # does not count: mm #6985 (issue sized L) re-planned a fix of two failing tests on Opus, $1.22 of a $1.81 run.
+      if [ -n "${AGENT_ROUTE_TAG:-}" ] && { [ -z "$size" ] || [ "$size" = S ] || { [ "$AGENT_ROUTE_TAG" = PR ] && [ "$scope" != run ]; }; }; then v="${1}_${task}_${AGENT_ROUTE_TAG}"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; return; fi; fi
       v="${1}_${task}"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; else v="$1"; printf '%s' "${!v:-$2}"; fi
     }
     engine="$(pick AGENT_ENGINE "${AGENT_ENGINE_DEFAULT:-opencode}")"
@@ -1786,6 +1790,12 @@ data:
     factory_size() {
       [ -n "${FACTORY_CONFIG:-}" ] || return 0
       python3 "${FACTORY_CONFIG_PY:-/opt/factory/factory_config.py}" file "${FACTORY_BUNDLE_DIR:-/workspace/factory}" size --expect "$FACTORY_CONFIG" 2>/dev/null
+    }
+    # factory_size_scope: "run" when the size is a person's `@ai size` on the issue / pull request of this run (not inherited
+    # from the issue of a pull request), or nothing. Exit 3 = the bundle changed since it was loaded.
+    factory_size_scope() {
+      [ -n "${FACTORY_CONFIG:-}" ] || return 0
+      python3 "${FACTORY_CONFIG_PY:-/opt/factory/factory_config.py}" file "${FACTORY_BUNDLE_DIR:-/workspace/factory}" size-scope --expect "$FACTORY_CONFIG" 2>/dev/null | head -n 1
     }
     is_test_path() {
       printf '%s\n' "$1" | grep -qE '(^|/)(tests?|__tests__|spec|testdata)/|(^|/)test_[^/]*\.py$|_test\.(py|go)$|(Test|Tests|IT)\.(java|kt)$|\.(test|spec)\.[cm]?[jt]sx?$'
