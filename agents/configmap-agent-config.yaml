@@ -246,8 +246,12 @@ data:
     CLAUDE_MODEL_PLAN_PR=sonnet
     # The technical spec of triage-agent needs no Opus (the engine for it is AGENT_ENGINE_TRIAGE; the model matters when Claude runs it)
     CLAUDE_MODEL_TRIAGE=haiku
+    # The self-review of verify-build (AGENT_ROUTE_TAG=SELF, task review) on Claude: Haiku unless the task was sized M or L. With a
+    # plan on Sonnet it was the second biggest cost of a small run; the independent review of the pull request (pr-review-agent)
+    # has no route tag and keeps CLAUDE_MODEL. Measured on real runs before it stays (A/B, see the pull request).
+    CLAUDE_MODEL_REVIEW_SELF=haiku
     # Implementation of a small (size S) task on Claude (OpenCode's limit is used up, or engine-implement:claude): Haiku, about 20x
-    # cheaper per token than Sonnet and faster. M and L stay on Sonnet, as do the fix rounds and the self-review. Measured A/B first
+    # cheaper per token than Sonnet and faster. M and L stay on Sonnet, as do the fix rounds. Measured A/B first
     # (time, fix rounds, cost); remove this line to go back to Sonnet.
     CLAUDE_MODEL_IMPLEMENT_S=haiku
     # How many agent tasks may talk to one engine at the same time (all runs together); the rest wait in a FIFO queue
