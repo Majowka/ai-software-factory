@@ -128,6 +128,11 @@ data:
       if [ "${PR_KEYWORD:-Closes}" = "Refs" ]; then
         printf '> [!NOTE]\n> The agent marked this change as partial: it covers only part of the issue, so the issue stays open.\n\n'
       fi
+      # No auto-merge for this pull request (partial change, or the self-review/verify step left remarks): the independent
+      # review still runs, and reads this marker (pr-review-agent, mode auto) to keep auto-merge off after a clean verdict
+      if [ "${PR_KEYWORD:-Closes}" = "Refs" ] || [ -f "$out/no-auto-merge" ]; then
+        printf '<!-- factory:no-auto-merge -->\n\n'
+      fi
       if [ -s "$out/summary.agent.md" ]; then
         cap 20000 < "$out/summary.agent.md"; printf '\n\n'
       else
@@ -493,12 +498,19 @@ data:
       jq -cn --argjson i "${1:-0}" --argjson o "${2:-0}" --argjson r "${3:-0}" --argjson cr "${4:-0}" --argjson cw "${5:-0}" --argjson usd "${6:-0}" \
         '{i: $i, o: $o, r: $r, cr: $cr, cw: $cw, usd: $usd}' >> "$usage_file" 2>/dev/null || true
     }
-    # usage_claude <json result file>: Claude Code counts thinking tokens inside output_tokens; split them out like OpenCode does
+    # usage_claude <json result file>: Claude Code counts thinking tokens inside output_tokens; split them out like OpenCode does.
+    # `.usage` covers the main conversation only, while total_cost_usd (and `.modelUsage`, per model) also covers sub-agent
+    # (task tool) and helper-model calls: a run that cost $0.99 showed 95k tokens. So the larger of the two token sums counts,
+    # taken from modelUsage when it has more (its thinking tokens, which it does not report, stay those of `.usage`).
     usage_claude() {
       local row
-      row="$(jq -r '[(.usage.input_tokens // 0), ((.usage.output_tokens // 0) - (.usage.output_tokens_details.thinking_tokens // 0)),
-        (.usage.output_tokens_details.thinking_tokens // 0), (.usage.cache_read_input_tokens // 0),
-        (.usage.cache_creation_input_tokens // 0), (.total_cost_usd // 0)] | map(tostring) | join(" ")' "$1" 2>/dev/null)" || return 0
+      row="$(jq -r '(.usage // {}) as $u
+        | ($u.output_tokens_details.thinking_tokens // 0) as $think
+        | [($u.input_tokens // 0), ($u.output_tokens // 0), ($u.cache_read_input_tokens // 0), ($u.cache_creation_input_tokens // 0)] as $main
+        | ([(.modelUsage // {}) | to_entries[] | .value | [(.inputTokens // 0), (.outputTokens // 0), (.cacheReadInputTokens // 0), (.cacheCreationInputTokens // 0)]]
+           | if length == 0 then [0,0,0,0] else transpose | map(add) end) as $models
+        | (if ($models | add) > ($main | add) then $models else $main end) as $t
+        | [$t[0], ([$t[1] - $think, 0] | max), $think, $t[2], $t[3], (.total_cost_usd // 0)] | map(tostring) | join(" ")' "$1" 2>/dev/null)" || return 0
       [ -n "$row" ] && usage_add $row
     }
     # usage_opencode <ms>: the assistant messages OpenCode stored since <ms> (sub-agent sessions included)
@@ -2956,6 +2968,12 @@ data:
         GATE=hold; GATE_NOTE=human
         echo "Auto-merge and fix round stay off: the pull request is not the factory's own (author is not a bot); advice only"
       fi
+      # A partial change, or one the publish step kept off auto-merge (marker in the pull request body): the review is
+      # posted, but a clean verdict never turns auto-merge on; a person decides
+      if [ "$GATE" = merge ] && gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}" --jq '.body // ""' 2>/dev/null | grep -qF '<!-- factory:no-auto-merge -->'; then
+        GATE=hold; GATE_NOTE=partial
+        echo "Auto-merge stays off: the pull request is marked partial or kept off auto-merge by the publish step"
+      fi
       echo "Independent review: ${BLOCKING} blocking remark(s) (${AUTO_REVIEW_BLOCKING}), gate ${GATE}"
       # Auto-merge stays off and no fix round is left: the task waits for a person (label ai:needs-human, Powód)
       if [ "$GATE" = hold ]; then
@@ -2965,6 +2983,7 @@ data:
           optin) reason="auto-merge nie jest włączony dla repo" ;;
           sameengine) reason="recenzja na tym samym silniku co kod" ;;
           human) reason="PR człowieka (tylko recenzja)" ;;
+          partial) reason="zmiana częściowa lub uwagi po self-review" ;;
           repo) reason="reguły repo (.factory/factory.yaml)" ;;
           gatefail) reason="bramka nie zdecydowała" ;;
           *) reason="bloker recenzji" ;;
@@ -2980,6 +2999,7 @@ data:
               elif [ "$GATE_NOTE" = protected ]; then printf '**Auto-merge:** off: the pull request changes protected paths (class B), so a person decides. See the separate AI opinion comment.\n\n'
               elif [ "$GATE_NOTE" = optin ]; then printf '**Auto-merge:** off: auto-merge is not enabled for this repository (the operator opts repositories in), so the review found no blocker but a person merges.\n\n'
               elif [ "$GATE_NOTE" = sameengine ]; then printf '**Auto-merge:** off: this review ran on the same engine that wrote the code (the other one had its usage limit used up), so it is not independent. A person decides.\n\n'
+              elif [ "$GATE_NOTE" = partial ]; then printf '**Auto-merge:** off: this pull request is a partial change (or its build verification or self-review left remarks), so a person decides. This review found no blocking remark.\n\n'
               elif [ "$GATE_NOTE" = human ]; then printf '**Auto-merge:** not touched: this pull request was not opened by the factory, so this review is advice for a person. The factory turns on no auto-merge and starts no fix round on it.\n\n'
               elif [ "$GATE_NOTE" = factory ]; then printf '**Auto-merge:** off: the pull request changes the factory configuration (`.factory/`), which only a person merges.\n\n'
               elif [ "$GATE_NOTE" = repo ]; then printf '**Auto-merge:** off: the repository'"'"'s factory configuration (`.factory/factory.yaml`) keeps it off for this pull request (%s). A person decides.\n\n' "$(printf '%s' "$FACTORY_HOLD" | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
@@ -3323,8 +3343,10 @@ data:
       [ -d "${REVIEW_GATE_OUT:-/workspace/out}" ] && printf '\n%s\n' "$note" >> "${REVIEW_GATE_OUT:-/workspace/out}/summary.md" 2>/dev/null || true
       return 0
     }
+    # auto_merge_gate <PR URL> [review-only]: review-only (partial change, remarks left): the independent review always
+    # runs, but auto-merge is never turned on directly (AUTO_REVIEW=0 path) and the review itself keeps it off
     auto_merge_gate() {
-      local pr_url="$1" number head impl rev note
+      local pr_url="$1" only="${2:-}" number head impl rev note
       local AUTO_REVIEW=1 AUTO_REVIEW_ENGINE_FOR_OPENCODE=claude AUTO_REVIEW_ENGINE_FOR_CLAUDE=opencode
       # shellcheck disable=SC1091
       [ -f "${AGENT_CONFIG_DIR:-/config}/review.env" ] && . "${AGENT_CONFIG_DIR:-/config}/review.env"
@@ -3342,6 +3364,10 @@ data:
         fi
         gh pr comment "$pr_url" --body "$note" >/dev/null 2>&1 || true
         [ -d "${REVIEW_GATE_OUT:-/workspace/out}" ] && printf '\n%s\n' "$note" >> "${REVIEW_GATE_OUT:-/workspace/out}/summary.md" 2>/dev/null || true
+        return 0
+      fi
+      if [ "$AUTO_REVIEW" != 1 ] && [ -n "$only" ]; then
+        echo "auto-merge not enabled (partial change or remarks left) and AUTO_REVIEW is not 1: no independent review; merge manually"
         return 0
       fi
       if [ "$AUTO_REVIEW" != 1 ]; then
@@ -3369,8 +3395,13 @@ data:
       head="$(gh pr view "$pr_url" --json headRefOid -q .headRefOid 2>/dev/null || true)"
       if review_request "$number" "$head"; then
         rev="$(review_engine_effective "$rev")"
+        if [ -n "$only" ]; then
+          echo "independent review requested (reviewer ${rev}, implementation ${impl}); auto-merge stays off (partial change or remarks left)"
+          note="**Independent review** of this pull request by **${rev}** (the code was written by ${impl}) is requested. Auto-merge stays off: this is a partial change, or the build verification or self-review left remarks, so a person merges."
+        else
         echo "auto-merge waits for the independent review (reviewer ${rev}, implementation ${impl})"
         note="**Auto-merge** waits for an independent review of the pull request by **${rev}** (the code was written by ${impl}). It is turned on only when that review finds no blocker."
+        fi
       else
         echo "the independent review could not be requested; auto-merge not enabled, merge manually"
         note="**Auto-merge is off:** the independent review could not be started. Comment \`@ai review\` on the pull request for a review, then merge it by hand."

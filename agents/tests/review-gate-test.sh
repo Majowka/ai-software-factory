@@ -123,6 +123,19 @@ check "auto, no blocker: review says auto-merge is on" 'posted_body | grep -q "A
 check "auto, no blocker: no fix round" '[ ! -f "$FIX/event-factory_review_fix.json" ]'
 check "auto: header names both engines" 'posted_body | grep -q "reviewed by claude sonnet .*written by opencode"'
 
+# Partial change (marker in the PR body, set by pr-body.sh): a clean review is posted, auto-merge stays off
+new_fix partial
+echo '{"user": {"type": "Bot", "login": "klaudiuszai[bot]"}, "body": "Refs #5\n\n<!-- factory:no-auto-merge -->\n\nsummary"}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+publish auto
+check "auto, partial change (marker), no blocker: auto-merge not enabled, review says a person decides" '! grep -q -- "--auto --merge" "$FIX/calls.log" && posted_body | grep -q "partial change" && grep -q "Auto-merge stays off: the pull request is marked partial" "$FIX/out.log"'
+new_fix partial-blocker
+echo '{"user": {"type": "Bot", "login": "klaudiuszai[bot]"}, "body": "Refs #5\n\n<!-- factory:no-auto-merge -->"}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "price can be None"}]}' > "$w/out/review.json"
+publish auto
+check "auto, partial change, blocker: the review still requests changes and starts the fix round" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = REQUEST_CHANGES ] && [ -f "$FIX/event-factory_review_fix.json" ]'
+echo '{"verdict": "approve", "findings": [{"severity": "minor", "path": "src/orders.py", "line": 2, "quote": "s = 0", "body": "name"}]}' > "$w/out/review.json"
+
 new_fix optout
 sed -i 's|^AUTO_MERGE_REPOS=.*|AUTO_MERGE_REPOS="Majowka/gitops"|' "$AGENT_CONFIG_DIR/review.env"
 publish auto
@@ -368,6 +381,22 @@ check "gate: opencode implementation is reviewed by claude" '[ "$(jq -r .review_
 check "gate: event names PR and head" '[ "$(jq -r ".pull_request | \"\(.number) \(.head_short)\"" "$FIX/event-factory_review.json")" = "7 0123456789ab" ]'
 check "gate: auto-merge not enabled yet" '! grep -q "pr merge" "$FIX/calls.log"'
 check "gate: issue summary says it waits for the review" 'grep -q "waits for an independent review" "$REVIEW_GATE_OUT/summary.md"'
+
+# Partial change / remarks left: the independent review is requested all the same, auto-merge is never enabled by the gate
+new_fix gate-only
+: > "$REVIEW_GATE_OUT/summary.md"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 review-only ) > "$FIX/out.log" 2>&1
+check "gate review-only: the review event is sent, auto-merge is not enabled" '[ -f "$FIX/event-factory_review.json" ] && ! grep -q "pr merge" "$FIX/calls.log"'
+check "gate review-only: summary says the review is requested and auto-merge stays off" 'grep -q "Independent review" "$REVIEW_GATE_OUT/summary.md" && grep -q "Auto-merge stays off" "$REVIEW_GATE_OUT/summary.md" && ! grep -q "waits for an independent review" "$REVIEW_GATE_OUT/summary.md"'
+new_fix gate-only-off
+sed -i 's/^AUTO_REVIEW=1/AUTO_REVIEW=0/' "$AGENT_CONFIG_DIR/review.env"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 review-only ) > "$FIX/out.log" 2>&1
+check "gate review-only, AUTO_REVIEW=0: no review, and above all no direct auto-merge" '[ ! -f "$FIX/event-factory_review.json" ] && ! grep -q "pr merge" "$FIX/calls.log"'
+sed -i 's/^AUTO_REVIEW=0/AUTO_REVIEW=1/' "$AGENT_CONFIG_DIR/review.env"
+new_fix gate-only-draft
+jq '.isDraft = true' "$FIX/prview.json" > "$FIX/p" && mv "$FIX/p" "$FIX/prview.json"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 review-only ) > "$FIX/out.log" 2>&1
+check "gate review-only: draft -> no review event (as without the flag)" '[ ! -f "$FIX/event-factory_review.json" ]'
 
 printf 'implement claude sonnet\n' > "$REVIEW_GATE_OUT/engines.txt"
 new_fix gate-claude

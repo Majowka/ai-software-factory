@@ -42,6 +42,20 @@ l="$(run plan)"
 [ "$(jq -c '.usd' <<<"$l")" = 0.0085 ] || fail "claude cost: $l"
 grep -q '^the plan$' "$w/log" || fail "the answer is not in the log: $(cat "$w/log")"
 ok "claude: tokens, cost and the answer from the JSON result"
+# sub-agent and helper-model calls are only in modelUsage (and in the cost): the larger token sum counts
+cat > "$w/bin/claude" <<'STUB'
+#!/usr/bin/env bash
+echo '{"type":"result","subtype":"success","is_error":false,"result":"done","total_cost_usd":0.99,"usage":{"input_tokens":3000,"cache_creation_input_tokens":500,"cache_read_input_tokens":8000,"output_tokens":42,"output_tokens_details":{"thinking_tokens":12}},"modelUsage":{"claude-sonnet-5-5":{"inputTokens":9000,"outputTokens":1000,"cacheReadInputTokens":150000,"cacheCreationInputTokens":20000,"costUSD":0.9},"claude-haiku-5-5":{"inputTokens":1000,"outputTokens":100,"cacheReadInputTokens":0,"cacheCreationInputTokens":0,"costUSD":0.09}}}'
+STUB
+l="$(run plan)"
+[ "$(jq -c '.tok' <<<"$l")" = '{"i":10000,"o":1088,"r":12,"cr":150000,"cw":20000,"t":181100}' ] || fail "claude modelUsage tokens: $l"
+[ "$(jq -c '.usd' <<<"$l")" = 0.99 ] || fail "claude modelUsage cost: $l"
+ok "claude: modelUsage (sub-agents, helper models) counts when it has more tokens than usage"
+cat > "$w/bin/claude" <<'STUB'
+#!/usr/bin/env bash
+[[ " $* " == *" --output-format json "* ]] || { echo "stub: no --output-format json" >&2; exit 2; }
+echo '{"type":"result","subtype":"success","is_error":false,"result":"the plan","total_cost_usd":0.00847,"usage":{"input_tokens":3000,"cache_creation_input_tokens":500,"cache_read_input_tokens":8000,"output_tokens":42,"output_tokens_details":{"thinking_tokens":12}}}'
+STUB
 l="$(run implement)"
 [ "$(jq -c '.tok' <<<"$l")" = '{"i":200,"o":55,"r":30,"cr":1000,"cw":0,"t":1285}' ] || fail "opencode tokens: $l"
 [ "$(jq -c 'has("usd")' <<<"$l")" = true ] || fail "usd missing: $l"
