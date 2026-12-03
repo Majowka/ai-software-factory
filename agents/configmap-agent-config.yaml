@@ -440,7 +440,8 @@ data:
     # in-cluster collector, which holds the Grafana Cloud token and redacts; the agent never gets a token. Native Claude Code
     # telemetry: metrics (tokens, cost, active time per model), events (api requests, tool results with duration, errors).
     # Prompts, tool arguments and the account e-mail are not exported (switched off explicitly), and the session id stays
-    # off the metrics (series count on the free Grafana Cloud tier).
+    # off the metrics (series count on the free Grafana Cloud tier). Cumulative temporality: the Grafana OTLP gateway rejects
+    # delta counters (HTTP 400 "invalid temporality and type combination").
     otel_env_for() {
       otel_env=()
       [ -n "${FACTORY_OTLP_ENDPOINT:-}" ] || return 0
@@ -448,6 +449,7 @@ data:
         OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf OTEL_EXPORTER_OTLP_ENDPOINT="$FACTORY_OTLP_ENDPOINT"
         OTEL_LOG_USER_PROMPTS=0 OTEL_LOG_TOOL_DETAILS=0 OTEL_METRICS_INCLUDE_SESSION_ID=false
         OTEL_METRICS_INCLUDE_ACCOUNT_UUID=false OTEL_METRIC_EXPORT_INTERVAL=30000
+        OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative
         OTEL_RESOURCE_ATTRIBUTES="service.name=factory-agent,factory.task=$1,factory.model=$2,factory.pod=${HOSTNAME:-unknown}")
     }
     engine_session=(bash -c 'echo $$ > "$0"; lib="$1"; shift; "$@"; rc=$?
