@@ -361,7 +361,11 @@ data:
   agent-run.sh: |
     #!/usr/bin/env bash
     set -uo pipefail
-    task="$(printf '%s' "$1" | tr '[:lower:]-' '[:upper:]_')"; limit="$2"; log="$3"; prompt="$4"
+    task="$(printf '%s' "$1" | tr '[:lower:]-' '[:upper:]_')"; limit="$2"; log="$3"
+    # The prompt: "-" reads it from stdin (the pipelines: `agent-run.sh <task> <limit> <log> - <<<"$PROMPT"`), anything else is
+    # the prompt itself. It never goes into an argument of a process: one argument over the kernel limit (MAX_ARG_STRLEN, 128 KiB)
+    # stops the engine from starting ("Argument list too long", exit 126; mm #6985, a long conversation with CI logs).
+    if [ "${4-}" = - ]; then prompt="$(cat)"; else prompt="${4-}"; fi
     t0="$(date +%s)"; ran=(); fallback=""
     # Project configuration of the checkout (settings and hooks of Claude Code, MCP servers, OpenCode project config and
     # plugins) is never loaded by an engine: the checkout may be a pull request branch written by anyone with write access,
@@ -388,7 +392,7 @@ data:
         echo "No default branch ref in the checkout: CLAUDE.md and AGENTS.md are not added to the prompt" | tee -a "$log"
       fi
       instr=""
-      # At most 20000 bytes of each file: an argument over the kernel limit (128 KiB) would stop the engine from starting
+      # At most 20000 bytes of each file (they go in front of every prompt)
       for f in CLAUDE.md AGENTS.md; do
         [ -n "$ref" ] || break
         c="$(git show "${ref}:${f}" 2>/dev/null | head -c 20000)"
@@ -398,6 +402,8 @@ data:
         prompt="$(printf 'Instructions of the repository (CLAUDE.md and AGENTS.md of the default branch %s, not of the branch you work on). They describe the project; the task below and its pipeline rules win where they differ.\n%s\n\n---\n\n%s' "$ref" "$instr" "$prompt")"
       fi
     fi
+    # The engines read the prompt from this file on stdin (claude -p and opencode run both take a piped prompt)
+    prompt_file="$(mktemp)"; trap 'rm -f "$prompt_file"' EXIT; printf '%s' "$prompt" > "$prompt_file"
     set -a; source /config/routing.env; [ -f /config/telemetry.env ] && source /config/telemetry.env; set +a
     bug=""
     if [ -f /config/regression-test.sh ]; then source /config/regression-test.sh; is_bug && bug=1; fi
@@ -782,7 +788,7 @@ data:
         stall_guard_start
         env OPENCODE_CONFIG=/config/opencode${rev:+-isolated}.json ${iso:+OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true} ${rev:+OPENCODE_EXPERIMENTAL_LSP_TOOL=} \
           "${engine_session[@]}" timeout "$left" opencode run ${model:+-m "$model"} ${variant:+--variant "$variant"} \
-          "$prompt" 2>&1 | tee -a "$log" "$out"
+          < "$prompt_file" 2>&1 | tee -a "$log" "$out"
         rc=${PIPESTATUS[0]}
         stall_guard_stop
         engine_cleanup
@@ -890,9 +896,9 @@ data:
       # and only the MCP servers of --mcp-config (none)
       otel_env_for "$task" "$model"
       "${engine_session[@]}" \
-        env ${otel_env[@]+"${otel_env[@]}"} CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 timeout "$(run_seconds)" claude -p "$prompt" --model "$model" --settings /config/claude-settings.json \
+        env ${otel_env[@]+"${otel_env[@]}"} CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 timeout "$(run_seconds)" claude -p --model "$model" --settings /config/claude-settings.json \
         ${lsp_plugins:+--plugin-dir "$lsp_plugins"} \
-        ${iso:+--setting-sources user --strict-mcp-config} --output-format json > "$raw" 2> "$err"
+        ${iso:+--setting-sources user --strict-mcp-config} --output-format json < "$prompt_file" > "$raw" 2> "$err"
       rc=$?
       stall_guard_stop
       engine_cleanup
@@ -955,7 +961,15 @@ data:
     esac
     # No fallback and the quota is used up: the task fails even when the engine exited with 0 after a short quota message
     if [ -n "$nofb" ] && [ "$transient" = quota ] && [ "$rc" -eq 0 ]; then rc=75; fi
-    [ "$rc" -eq 0 ] || echo "${engine} exited with ${rc} (timeout or error)" | tee -a "$log"
+    # The engine that actually ran (after a fallback too), not the one routing chose
+    [ "$rc" -eq 0 ] || echo "${used:-$engine} exited with ${rc} (timeout or error)" | tee -a "$log"
+    # 126/127: the engine did not start at all (not executable, not found, an argument over the kernel limit). The callers fail
+    # the step on these codes instead of going on as if the agent had made no change; report-failure quotes this file.
+    if [ "$rc" -eq 126 ] || [ "$rc" -eq 127 ]; then
+      start_err="$(tail -n 3 "$log" 2>/dev/null | grep -v ' exited with ' | tail -n 2 | cut -c1-300)"
+      echo "The engine of task ${task} did not start (exit ${rc}): ${start_err:-no message}" | tee -a "$log"
+      [ ! -d /workspace/out ] || printf '%s (exit %s): %s\n' "$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')" "$rc" "${start_err:-no message}" >> /workspace/out/engine-start-failed.txt
+    fi
     [ -z "$transient" ] || echo "Transient failure (${transient}): the run may be resumed automatically" | tee -a "$log"
     if [ "$rc" -eq 124 ]; then run_note activity "${t_note}: hit its time limit, the step goes on with what it has"
     elif [ "$rc" -ne 0 ]; then run_note activity "${t_note}: engine exited with ${rc}"

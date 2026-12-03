@@ -343,7 +343,7 @@ spec:
               # Earlier runs of the task (B2): facts from the Lease history, sentences from a closed set
               PLAN_PROMPT="$PLAN_PROMPT$(plan_history_rules)"
 
-              bash /config/agent-run.sh plan 15m /workspace/plan.log "$PLAN_PROMPT" || echo "Continuing without a plan"
+              bash /config/agent-run.sh plan 15m /workspace/plan.log - <<<"$PLAN_PROMPT" || { arc=$?; case $arc in 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; esac; echo "Continuing without a plan"; }
               # plan.json (see plan-spec.sh): validated and recorded by record-run; the plan gate reads its size
               plan_json_check || true
               # Plan gate (PLAN_GATE, plan-spec.sh): a size L plan waits for @ai go (enforce) or is only logged (observe)
@@ -462,7 +462,7 @@ spec:
               ${REGRESSION_TEST_RULES}"
               fi
 
-              bash /config/agent-run.sh implement 65m /workspace/agent.log "$PROMPT" || echo "Continuing"
+              bash /config/agent-run.sh implement 65m /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; esac; echo "Continuing"; }
 
               # Title proposal for the commit and the pull request; never committed
               if [ -f .agent-pr.txt ]; then mv .agent-pr.txt /workspace/out/pr.txt; fi

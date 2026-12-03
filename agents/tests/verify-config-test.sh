@@ -35,7 +35,7 @@ setup() { # <mode> : fresh workspace, config and repository with one uncommitted
   printf 'echo configmap-script >> %s/ran\nexit 0\n' "$w" > "$w/config/verify--majowka--demo.sh"
   # Fake agent: records the task and whether REPO_SHARDS reached it; the review writes the verdict of $REVIEW_VERDICT
   cat > "$w/config/agent-run.sh" <<EOF
-printf '%s' "\$4" > "$w/last-prompt-\$1"
+if [ "\$4" = - ]; then cat; else printf '%s' "\$4"; fi > "$w/last-prompt-\$1"
 echo "\$1 REPO_SHARDS=\${REPO_SHARDS:-unset}" >> "$w/agent-calls"
 if [ "\$1" = fix ] && [ -n "\${DENY_FIX:-}" ]; then echo .devcontainer/post-create.sh > "$w/workspace/out/agent-denied"; fi
 if [ "\$1" = review ]; then date +%s%N > "$w/review-at"; sleep \${REVIEW_SLEEP:-0}; printf '%b\n' "\${REVIEW_VERDICT:-VERDICT: ok}" > "$w/workspace/out/self-review.md"; fi
