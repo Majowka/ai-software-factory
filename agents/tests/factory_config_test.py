@@ -557,10 +557,18 @@ class TaskState(unittest.TestCase):
         _, rc2, _, _ = self.load_bundle(("--number", "12"))
         self.assertEqual(rc2, 0)
 
-    def size_comment(self, number, body, at, user="User", cid=1, login="kamil", perm="write"):
+    def size_comment(self, number, body, at, user="User", cid=1, login="kamil", perm="write", updated=None):
         self.api.setdefault(f"repos/Majowka/demo/issues/{number}/comments", []).append(
-            {"id": cid, "body": body, "updated_at": at, "user": {"type": user, "login": login}})
+            {"id": cid, "body": body, "created_at": at, "updated_at": updated or at, "user": {"type": user, "login": login}})
         self.api[f"repos/Majowka/demo/collaborators/{login}/permission"] = {"permission": perm}
+
+    def test_no_wait_for_an_applied_command_whose_updated_at_moved(self):
+        # mm #6985 fix run: the issue's `@ai size l` is in the Lease; reactions move updated_at, an older command too
+        self.api["repos/Majowka/demo/issues/12"] = {"number": 12}
+        self.size_comment(12, "@ai size s", "2026-12-03T12:31:00Z", cid=6, updated="2026-12-03T12:34:36Z")  # replaced, then +1
+        self.size_comment(12, "@ai size l", "2026-12-03T12:31:35Z", cid=7, updated="2026-12-03T12:34:32Z")  # applied, then +1
+        size = '{"v": "l", "src": "human", "comment_id": 7, "at": "2026-12-03T12:31:35Z"}'
+        self.assertIsNone(fc.pending_size_command("Majowka/demo", ["12"], {"ai-factory/size": size}))
 
     def test_no_wait_for_the_size_command_of_a_reader(self):
         # the reconciler never applies it, so waiting for it would cost every run of the task the whole wait
