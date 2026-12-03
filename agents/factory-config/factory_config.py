@@ -709,15 +709,15 @@ SIZE_POLL_SECONDS = 10
 
 def pending_size_command(repo, numbers, ann):
     """The newest `@ai size` of a person on the issue / pull request NUMBERS (last 24 h) that is newer than the size of the
-    Lease (annotations ANN): (comment id, size) or None. Who may give it is checked by the reconciler, not here: this only
-    decides whether waiting for the Lease can help. Never raises."""
+    Lease (annotations ANN): (comment id, size) or None. Only an author with write access counts (the reconciler applies no
+    other: waiting for the command of a reader would cost every run of the task the whole wait). Never raises."""
     try:
         cur = json.loads(ann.get(LEASE_ANNOTATIONS["size"]) or "{}")
     except (TypeError, ValueError):
         cur = {}
     cur_at = str(cur.get("at") or "") if isinstance(cur, dict) else ""
     since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 86400))
-    best = None
+    best, perms = None, {}
     for n in dict.fromkeys(numbers):
         try:
             items = gh_json(f"repos/{repo}/issues/{n}/comments?per_page=100&since={since}") or []
@@ -728,9 +728,23 @@ def pending_size_command(repo, numbers, ann):
                 continue
             m = SIZE_CMD.match(c.get("body") or "")
             at = str(c.get("updated_at") or "")
-            if m and at > cur_at and (best is None or at > best[0]):
+            if m and at > cur_at and (best is None or at > best[0]) and can_write(repo, (c.get("user") or {}).get("login") or "", perms):
                 best = (at, c.get("id"), m.group(1).lower())
     return best[1:] if best else None
+
+
+def can_write(repo, login, cache):
+    """Write access of LOGIN to REPO (the permission API, as the reconciler's input_can_write); unreadable = no."""
+    if login not in cache:
+        ok = False
+        if re.match(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}$", login):
+            try:
+                perm = gh_json(f"repos/{repo}/collaborators/{login}/permission")
+                ok = isinstance(perm, dict) and perm.get("permission") in ("admin", "write")
+            except (RuntimeError, ValueError, OSError):
+                ok = False
+        cache[login] = ok
+    return cache[login]
 
 
 def wait_for_size(repo, numbers, key, status, ann):

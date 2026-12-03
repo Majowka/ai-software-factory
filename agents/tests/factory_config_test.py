@@ -538,9 +538,19 @@ class TaskState(unittest.TestCase):
         _, rc2, _, _ = self.load_bundle(("--number", "12"))
         self.assertEqual(rc2, 0)
 
-    def size_comment(self, number, body, at, user="User", cid=1):
+    def size_comment(self, number, body, at, user="User", cid=1, login="kamil", perm="write"):
         self.api.setdefault(f"repos/Majowka/demo/issues/{number}/comments", []).append(
-            {"id": cid, "body": body, "updated_at": at, "user": {"type": user, "login": "kamil"}})
+            {"id": cid, "body": body, "updated_at": at, "user": {"type": user, "login": login}})
+        self.api[f"repos/Majowka/demo/collaborators/{login}/permission"] = {"permission": perm}
+
+    def test_no_wait_for_the_size_command_of_a_reader(self):
+        # the reconciler never applies it, so waiting for it would cost every run of the task the whole wait
+        self.api["repos/Majowka/demo/issues/12"] = {"number": 12}
+        self.size_comment(12, "@ai size l", "2026-12-03T12:31:35Z", login="guest", perm="read")
+        self.size_comment(12, "@ai size m", "2026-12-03T12:32:35Z", login="nobody", cid=2)
+        self.api["repos/Majowka/demo/collaborators/nobody/permission"] = "HTTP 502"  # unreadable: no
+        self.lease = ("ok", {})
+        self.assertIsNone(fc.pending_size_command("Majowka/demo", ["12"], {}))
 
     def test_waits_for_a_size_command_the_reconciler_has_not_applied_yet(self):
         # mm round 5: `@ai size l` at 12:31:35, the run read the Lease before the reconciler wrote it

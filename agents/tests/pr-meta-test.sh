@@ -95,3 +95,16 @@ rm -f "$out_dir/no-auto-merge"
 case "$body" in *"$marker"*) ;; *) fail "no-auto-merge file: marker missing" ;; esac
 
 echo "PASS: pr_meta counts characters, not bytes; pr_body marks no-auto-merge"
+
+# pr_body_splice: a later fix replaces only the agent part of the factory's description (from "### What changed and why" to
+# "### Verification (pipeline)"), again and again with the same result; a body of another shape is left alone (exit 1)
+printf '### What changed and why\n- new\n\n### Testing\n- t\n\n### Known limitations\nNone.\n' > "$out_dir/new-desc.md"
+old_body="$(printf 'Closes #5\n\n<!-- factory:no-auto-merge -->\n\n### What changed and why\n- old promise\n\n### Testing\nx\n\n### Known limitations\nNone.\n\n### Verification (pipeline)\n\nok\n\n---\n_Opened by the AI factory._')"
+b1="$(printf '%s\n' "$old_body" | pr_body_splice "$out_dir/new-desc.md")" || fail "splice refused a factory description"
+b2="$(printf '%s\n' "$b1" | pr_body_splice "$out_dir/new-desc.md")" || fail "splice refused its own output"
+[ "$b1" = "$b2" ] || fail "splice is not idempotent"
+case "$b1" in *"old promise"*) fail "old agent part kept" ;; esac
+case "$b1" in "Closes #5"*"no-auto-merge"*"- new"*"Description updated"*"### Verification (pipeline)"*"_Opened by the AI factory._") ;; *) fail "splice: wrong order or parts lost: $b1" ;; esac
+if printf 'a person wrote this\n' | pr_body_splice "$out_dir/new-desc.md" >/dev/null; then fail "splice rewrote a person's description"; fi
+rm -f "$out_dir/new-desc.md"
+echo "PASS: pr_body_splice replaces only the agent part, idempotent, leaves other bodies alone"
