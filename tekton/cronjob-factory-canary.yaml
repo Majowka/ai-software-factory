@@ -1,7 +1,7 @@
 # Nightly (02:41 UTC, off the */10 and */15 minutes of the other jobs): the smoke / canary run of the factory. Opens one small size-S task in the
 # sandbox repository CANARY_REPO, waits for the implement run and the independent review, asserts on time, size, LSP use, refusals,
 # Monitor/sleep waits and the review, and sets the commit status `factory/canary` on the default branch of STATUS_REPO (the gate of the next
-# pin, see gitops CI). After a pin run it by hand: kubectl -n ai-factory create job --from=cronjob/factory-canary canary-pin-<sha>.
+# pin, see gitops CI). After a pin run it by hand: kubectl -n ai-factory (the namespace of the CronJob in gitops) create job --from=cronjob/factory-canary canary-pin-<sha>.
 # Script: agents/canary/canary.sh (ConfigMap factory-canary). Starts in observation: DRY_RUN=true writes no status (the switch is a patch in gitops).
 apiVersion: batch/v1
 kind: CronJob

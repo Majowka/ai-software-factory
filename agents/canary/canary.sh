@@ -5,6 +5,7 @@
 #   time (comment `@ai implement` -> end of the independent review) <= MAX_TOTAL_S, the implement run succeeded, the size reached the run
 #   (tsize=s, human), tools.by.lsp > 0, no refused tool call (tools.denied = 0), no Monitor/sleep wait (tools.waits = 0), the independent
 #   review run (pr-review-agent) ran and succeeded.
+# Only `@ai implement` starts an agent run on the issue (`@ai size s` is a reserved command that starts none, agents/reconcile/commands.sh), and `start` is taken after the size comment.
 # Result: a JSON line in the log, a commit status `factory/canary` on the head of STATUS_REPO's default branch (the gate of the next pin, set by
 # gitops CI) and the issue/PR of the canary are closed (branches are kept). DRY_RUN=true (default): everything but the status.
 # The App token is minted by gh-app-token.sh, narrowed to the repository; its key is never printed.
@@ -38,6 +39,15 @@ canary_verdict() {
     | {pass: (length == 0), failed: ., total_s: $total, lsp: ($t.by.lsp // 0), denied: ($t.denied // 0), waits: ($t.waits // 0)}'
 }
 
+# pick_run <pipelineruns json file> <pipeline> <repo> <param name> <param value> <created not before>: the newest finished run of the pipeline for the
+# repo and the issue / pull request, created at or after the given time (empty when none)
+pick_run() {
+  jq -r --arg pl "$2" --arg r "$3" --arg pn "$4" --arg pv "$5" --arg s "$6" '[.items[] | select(.spec.pipelineRef.name == $pl
+    and ([.spec.params[]? | select(.name == "repo-full-name") | .value] | first) == $r
+    and ([.spec.params[]? | select(.name == $pn) | .value | tostring] | first) == $pv
+    and .metadata.creationTimestamp >= $s and .status.completionTime != null)] | sort_by(.metadata.creationTimestamp) | last | .metadata.name // empty' "$1"
+}
+
 [ -z "${CANARY_LIB:-}" ] || return 0 2>/dev/null || exit 0
 
 log() { echo "canary: $*" >&2; }
@@ -69,17 +79,13 @@ main() {
     sleep "$POLL_S"
     kubectl -n "$NAMESPACE" get pipelineruns -o json > "$work/all.json" 2>/dev/null || continue
     if [ -z "$impl" ]; then
-      impl="$(jq -r --arg r "$CANARY_REPO" --arg n "$n" --arg s "$start" '[.items[] | select(.spec.pipelineRef.name == "issue-comment-agent"
-        and ([.spec.params[]? | select(.name == "repo-full-name") | .value] | first) == $r and ([.spec.params[]? | select(.name == "issue") | .value | tostring] | first) == $n
-        and .metadata.creationTimestamp >= $s and .status.completionTime != null)] | sort_by(.metadata.creationTimestamp) | last | .metadata.name // empty' "$work/all.json")"
+      impl="$(pick_run "$work/all.json" issue-comment-agent "$CANARY_REPO" issue "$n" "$start")"
       [ -z "$impl" ] || { entry "$impl" || impl=""; }
       [ -z "$impl" ] || { pr_url="$(jq -r '.pr_url // empty' "$work/entry-$impl.json")"; pr_num="${pr_url##*/}"; log "implement run $impl done, PR ${pr_url:-none}"; }
       # the implement run failed or opened no PR: no review will come
       [ -z "$impl" ] || [ -n "${pr_num:-}" ] || break
     else
-      rev="$(jq -r --arg r "$CANARY_REPO" --arg p "$pr_num" --arg s "$start" '[.items[] | select(.spec.pipelineRef.name == "pr-review-agent"
-        and ([.spec.params[]? | select(.name == "repo-full-name") | .value] | first) == $r and ([.spec.params[]? | select(.name == "pr-number") | .value | tostring] | first) == $p
-        and .metadata.creationTimestamp >= $s and .status.completionTime != null)] | sort_by(.metadata.creationTimestamp) | last | .metadata.name // empty' "$work/all.json")"
+      rev="$(pick_run "$work/all.json" pr-review-agent "$CANARY_REPO" pr-number "$pr_num" "$start")"
       if [ -n "$rev" ] && entry "$rev"; then
         total=$(( $(date -d "$(jq -r '.finished' "$work/entry-$rev.json")" +%s) - t0 )); break
       fi
