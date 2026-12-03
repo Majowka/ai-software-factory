@@ -40,14 +40,23 @@ CMD_SINCE_LAG="${CMD_SINCE_LAG:-1800}"
 CMD_HELP_WINDOW="${CMD_HELP_WINDOW:-600}"
 GO_PENDING_LIMIT="${GO_PENDING_LIMIT:-600}"
 cmd_ticks=0 cmd_since="" cmd_handled=""
+# CMD_BOT_ALLOW: "login@owner/repo" pairs (space separated) of a Bot whose reserved commands count in that one repository: the canary
+# (klaudiuszai[bot] in Majowka/factory-canary, whose issues the factory's own smoke run opens). Every other Bot stays ignored.
+CMD_BOT_ALLOW="${CMD_BOT_ALLOW-klaudiuszai[bot]@Majowka/factory-canary}"
+
+# cmd_bot_ok LOGIN REPO: 0 when LOGIN is a Bot allowed in REPO by CMD_BOT_ALLOW
+cmd_bot_ok() { [[ " $CMD_BOT_ALLOW " == *" $1@$2 "* ]]; }
+
+# cmd_can_write LOGIN REPO: input_can_write, and the allowed Bot of CMD_BOT_ALLOW in its repository
+cmd_can_write() { if cmd_bot_ok "$1" "$2"; then return 0; fi; input_can_write "$1" "$2"; }
 
 # cmd_wake REC: a `wake` delivery of a reserved comment (issue_comment created): scan now. The comment itself is read by
 # the scan (author, whole text and edits come from GitHub, not from the 80 characters of the log).
 cmd_wake() {
   local repo
   [ "$(mode commands)" != off ] || return 0
-  [ "$(jq -r '.actor_type // ""' <<<"$1")" = User ] || return 0
   repo="$(jq -r '.task // "" | sub("#.*$"; "")' <<<"$1")"
+  [ "$(jq -r '.actor_type // ""' <<<"$1")" = User ] || { [ "$(jq -r '.actor_type // ""' <<<"$1")" = Bot ] && cmd_bot_ok "$(jq -r '.actor // ""' <<<"$1")" "$repo"; } || return 0
   if [ -n "$FACTORY_REPOS" ] && [[ " $FACTORY_REPOS " != *" ${repo} "* ]]; then return 0; fi
   : > "$STATE/cmd.scan-now"
 }
@@ -347,7 +356,7 @@ go_tick() {
       fi
       continue
     fi
-    input_can_write "$login" "$trepo"; code=$?
+    cmd_can_write "$login" "$trepo"; code=$?
     [ "$code" = 2 ] && continue
     if [ "$code" != 0 ]; then
       budget_take 1 && cmd_react "$repo" "$cid" -1
@@ -410,7 +419,7 @@ cmd_handle() {
     return 0
   fi
   [ "$kind" != none ] || return 0
-  input_can_write "$login" "${task%#*}"; code=$?
+  cmd_can_write "$login" "${task%#*}"; code=$?
   [ "$code" = 2 ] && return 2
   if [ "$code" != 0 ]; then
     # An instruction that starts with `go` of a person without write: its run is refused by authorize-author, nothing to add
@@ -454,7 +463,7 @@ cmd_scan_repo() {
     esac
     [ "$page" != 1 ] || header "$STATE/cmd.page.headers" etag > "$etagf"
     cmd_seen=$(( cmd_seen + $(jq 'length' "$STATE/cmd.page.json") ))
-    jq -c --arg re "$RESERVED_CMD_RE" --arg gre "$GO_ANY_RE" '.[] | select((.user.type // "") != "Bot" and (.body // "") != "" and (((.body | test($re)) or (.body | test($gre))) // false))
+    jq -c --arg re "$RESERVED_CMD_RE" --arg gre "$GO_ANY_RE" --arg allow "$CMD_BOT_ALLOW" --arg repo "$repo" '.[] | select(((.user.type // "") != "Bot" or ((.user.login // "") as $l | ((($allow | split(" ")) | index($l + "@" + $repo)) != null))) and (.body // "") != "" and (((.body | test($re)) or (.body | test($gre))) // false))
       | {id, updated_at, created_at, login: .user.login, body, issue_url}' "$STATE/cmd.page.json" >> "$STATE/cmd.items.jsonl"
     if grep -qi '^link:.*rel="next"' "$STATE/cmd.page.headers"; then
       if [ "$page" -ge "$CMD_MAX_PAGES" ]; then

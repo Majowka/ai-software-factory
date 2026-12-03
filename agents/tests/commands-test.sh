@@ -136,9 +136,16 @@ for t, want in (("@ai size l", False), ("@ai go", False), ("@ai go ahead.", Fals
                 ("@ai fix", True), ("@AI size l", False), ("@aidevops size l", False)):
     check(f"issue-comment and pr-conversation-comment: {t!r} starts a run = {want}",
           run_started("issue-comment", t) == want and run_started("pr-conversation-comment", t) == want)
+CANARY_BOT = "(body.sender.type != 'Bot' || (body.repository.full_name == 'Majowka/factory-canary' && body.sender.login == 'klaudiuszai[bot]'))"
+for n in ("issue-comment", "wake"):
+    check(f"{n}: the Bot of the canary (klaudiuszai[bot] in Majowka/factory-canary) is let in", CANARY_BOT in flt(n))
+check("the Bot exemption is only in issue-comment and wake: every other filter still drops all Bots",
+      all("&& body.sender.type != 'Bot'" in flt(n) and "factory-canary" not in flt(n)
+          for n in ("issue-triage", "pr-conversation-comment", "pr-review-comment", "pr-review-request") if "body.sender.type" in flt(n))
+      and all(flt(n).count("factory-canary") == 1 for n in ("issue-comment", "wake")))
 f = flt("wake")
 check("wake: issue_comment created with the reserved prefix, the GUID condition kept, event type listed",
-      "== 'issue_comment' ? body.action == 'created' && body.sender.type != 'Bot' && body.comment.body.matches(" in f and "X-GitHub-Delivery" in f
+      "== 'issue_comment' ? body.action == 'created' && " + CANARY_BOT + " && body.comment.body.matches(" in f and "X-GitHub-Delivery" in f
       and "issue_comment" in [e for ic in trig["wake"]["interceptors"] for p in ic.get("params", []) if p["name"] == "eventTypes" for e in p["value"]])
 
 # --- the size command itself
@@ -346,5 +353,22 @@ echo off > "$MODE_DIR/commands"; : > "$w/gh.log"; cmd_ticks=0; cmd_scan; [ ! -s 
 for k in size plan history cmd-pending; do
   grep -q "not-before|size|plan|history|cmd-pending" "$repo_root/agents/reconcile/task-lease.sh" && ok "task-lease.sh: ai-factory/$k counts as task state" || bad "state pattern misses $k"
 done
+
+# the canary Bot: only klaudiuszai[bot] in Majowka/factory-canary counts, every other Bot and repository stays ignored
+cmd_bot_ok 'klaudiuszai[bot]' Majowka/factory-canary && ok "cmd_bot_ok: klaudiuszai[bot] in Majowka/factory-canary" || bad "cmd_bot_ok canary"
+! cmd_bot_ok 'klaudiuszai[bot]' Majowka/mesh-manager && ! cmd_bot_ok 'klaudiuszai[bot]' o/r && ! cmd_bot_ok 'other[bot]' Majowka/factory-canary \
+  && ! cmd_bot_ok 'klaudiuszai[bot]' Majowka/factory-canary-x && ok "cmd_bot_ok: not in another repository, not another Bot, no prefix match" || bad "cmd_bot_ok too wide"
+{ com 201 'klaudiuszai[bot]' Bot '@ai size s' "$(T 60)" 5
+  com 202 'other[bot]' Bot '@ai size s' "$(T 50)" 5
+  com 203 kamil User '@ai size m' "$(T 40)" 5; } | jq -s . > "$w/canary-comments.json"
+gapi_get_orig="$(declare -f gapi_get)"
+gapi_get() { case "$1" in repos/*/issues/comments\?*) : > "$4"; cp "$w/canary-comments.json" "$3"; echo 200 ;; *) echo 404 ;; esac; }
+for r in Majowka/factory-canary Majowka/mesh-manager; do
+  : > "$STATE/cmd.items.jsonl"; cmd_seen=0 cmd_fail=0 cmd_cand=""; cmd_since="$(T 600)"; cmd_scan_repo "$r" >/dev/null 2>&1
+  echo "$r $(jq -r .id "$STATE/cmd.items.jsonl" | tr '\n' ' ')" >> "$w/canary-seen"
+done
+[ "$(cat "$w/canary-seen")" = "$(printf 'Majowka/factory-canary 201 203 \nMajowka/mesh-manager 203 ')" ] \
+  && ok "scan: the canary Bot's command is read in Majowka/factory-canary only (another Bot and another repository: dropped)" || bad "bot scan: $(cat "$w/canary-seen")"
+eval "$gapi_get_orig"
 
 [ "$fail" = 0 ] && echo "all ok" || { echo "FAILED"; exit 1; }
