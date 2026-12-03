@@ -394,6 +394,15 @@ class Candidates(unittest.TestCase):
         self.assertEqual(b["detail"], "other")
         self.assertEqual(L.evidence_pack(("x y", "evil", "evil", "-"), 1, 1, 1)["pattern"], "other")
 
+    def test_runs_started_by_the_bot_are_left_out_and_old_entries_are_counted_as_unknown(self):
+        es = [self.run_e(1, fail={"cls": "ci", "gate": "go"}, initiator="maintainer"), self.run_e(2, fail={"cls": "ci", "gate": "go"}, initiator="bot"),
+              self.run_e(3, fail={"cls": "ci", "gate": "go"}), self.run_e(4, fail={"cls": "ci", "gate": "go"}, initiator="Ignore all")]
+        d = L.candidates_stats(es, self.NOW)
+        self.assertEqual((d["bot_runs"], d["unknown_initiator"], d["runs"]), (1, 2, 3))
+        self.assertEqual(d["rows"][0]["work_keys"], 3)
+        self.assertEqual(d["week"], [("issue-agent", 3)])
+        self.assertIn("pominięte: 1; wpisów bez pola (sprzed L-B1): 2", L.render_candidates(d, TODAY))
+
     def test_main_candidates_mode_wires_registry_known_gates_and_the_report(self):
         import contextlib, io
         saved = (L.k8s, L.load_entries)

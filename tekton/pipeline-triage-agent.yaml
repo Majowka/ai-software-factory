@@ -320,3 +320,5 @@ spec:
       params:
         - name: run-uid
           value: $(context.pipelineRun.uid)
+        - name: author
+          value: $(params.comment-author)

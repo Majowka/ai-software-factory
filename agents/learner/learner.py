@@ -489,6 +489,11 @@ def evidence_pack(sig, runs, work_keys, days):
 def candidates_stats(entries, now, min_work=MIN_WORK_KEYS, volume=VOLUME_THRESHOLD, known=KNOWN_GATES, incomplete=False):
     """Signatures (pipeline, agent_task, pattern, detail) with runs, distinct tasks and days, ALL of them (those below the threshold too),
     and the number of runs per week in every pipeline against the volume threshold."""
+    # Runs started by the factory's own bot (initiator "bot", e.g. a requirements task issue) steer neither signatures nor volume: only runs
+    # of a person with write access count (a run whose entry has no initiator, written before L-B1, counts as unknown and stays in).
+    bot_runs = sum(1 for e in entries if e.get("initiator") == "bot")
+    unknown = sum(1 for e in entries if e.get("initiator") not in ("bot", "maintainer"))
+    entries = [e for e in entries if e.get("initiator") != "bot"]
     key = task_keys(entries)
     sigs, week = {}, {}
     for e in entries:
@@ -503,14 +508,15 @@ def candidates_stats(entries, now, min_work=MIN_WORK_KEYS, volume=VOLUME_THRESHO
     rows = [dict(evidence_pack(s, r["runs"], len(r["keys"]), len(r["days"])), above=len(r["keys"]) >= min_work, week=week.get(s[0], 0))
             for s, r in sigs.items()]
     rows.sort(key=lambda x: (-x["work_keys"], -x["runs"], x["pipeline"], x["pattern"], x["detail"]))
-    return {"rows": rows, "week": sorted(week.items()), "runs": len(entries), "min_work": min_work, "volume": volume, "incomplete": incomplete}
+    return {"rows": rows, "week": sorted(week.items()), "runs": len(entries), "min_work": min_work, "volume": volume, "incomplete": incomplete,
+            "bot_runs": bot_runs, "unknown_initiator": unknown}
 
 
 def render_candidates(d, today):
     out = [f"Kandydaci lekcji fabryki ({today:%Y-%m-%d})", "",
            f"Wpisów dziennika w oknie: {d['runs']}. Sygnatura = (pipeline, krok agenta, wzorzec, szczegół); próg kandydata: ≥{d['min_work']} różnych zadań. "
            f"Etapy po L-A (PR ze skillem, pomiar) mają sens od {d['volume']} runów tygodniowo w pipeline; poniżej tej liczby raport służy do ręcznych decyzji. "
-           "Inicjator zadania (maintainer) nie jest jeszcze w dzienniku, więc nie jest tu uwzględniony.", "",
+           f"Runy zainicjowane przez bota fabryki (pole `initiator`) są pominięte: {d['bot_runs']}; wpisów bez pola (sprzed L-B1): {d['unknown_initiator']}.", "",
            "## Wolumen (ostatnie 7 dni)", "", f"| pipeline | runów | próg {d['volume']} |", "|---|---|---|"]
     out += [f"| {safe(p)} | {n} | {'tak' if n >= d['volume'] else 'nie'} |" for p, n in d["week"]] or ["| - | 0 | nie |"]
     for title, rows in (("Kandydaci (≥ progu zadań)", [r for r in d["rows"] if r["above"]]), ("Poniżej progu", [r for r in d["rows"] if not r["above"]])):
