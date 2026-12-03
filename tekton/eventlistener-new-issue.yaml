@@ -119,7 +119,7 @@ spec:
         - params:
             - name: filter
               value: body.action == 'created' && body.issue.state == 'open'
-                && !has(body.issue.pull_request) && body.sender.type != 'Bot'
+                && !has(body.issue.pull_request) && (body.sender.type != 'Bot' || (body.repository.full_name == 'Majowka/factory-canary' && body.sender.login == 'klaudiuszai[bot]'))
                 && body.comment.body.matches('^@ai(\\s|$)')
                 && !body.comment.body.matches('^@ai\\s+triage(\\s|$)')
                 && !body.comment.body.matches('\\A@ai[ \\t\\r\\n\\f]+(?i:size(?:[^0-9A-Za-z_]|\\z)|go(?:[ \\t\\r\\n\\f]+[0-9a-f]{7}|[ \\t\\r\\n\\f]*!|[ \\t\\r\\n\\f]+(?:ahead|on|now)[ \\t\\r\\n\\f]*[.!]?)?[ \\t\\r\\n\\f]*\\z)')
@@ -272,7 +272,7 @@ spec:
             - name: filter
               value: >-
                 (header.canonical('X-GitHub-Event') == 'projects_v2_item' ? body.action == 'edited'
-                : header.canonical('X-GitHub-Event') == 'issue_comment' ? body.action == 'created' && body.sender.type != 'Bot' && body.comment.body.matches('\\A@ai[ \\t\\r\\n\\f]+(?i:size(?:[^0-9A-Za-z_]|\\z)|go(?:[ \\t\\r\\n\\f]+[0-9a-f]{7}|[ \\t\\r\\n\\f]*!|[ \\t\\r\\n\\f]+(?:ahead|on|now)[ \\t\\r\\n\\f]*[.!]?)?[ \\t\\r\\n\\f]*\\z)')
+                : header.canonical('X-GitHub-Event') == 'issue_comment' ? body.action == 'created' && (body.sender.type != 'Bot' || (body.repository.full_name == 'Majowka/factory-canary' && body.sender.login == 'klaudiuszai[bot]')) && body.comment.body.matches('\\A@ai[ \\t\\r\\n\\f]+(?i:size(?:[^0-9A-Za-z_]|\\z)|go(?:[ \\t\\r\\n\\f]+[0-9a-f]{7}|[ \\t\\r\\n\\f]*!|[ \\t\\r\\n\\f]+(?:ahead|on|now)[ \\t\\r\\n\\f]*[.!]?)?[ \\t\\r\\n\\f]*\\z)')
                 : body.action in ['closed', 'reopened', 'labeled', 'unlabeled', 'auto_merge_enabled', 'auto_merge_disabled'])
                 && header.canonical('X-GitHub-Delivery').matches('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
             - name: overlays
