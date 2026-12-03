@@ -49,10 +49,10 @@ spec:
                       key: private-key.pem
                 # Repositories to watch, space separated (owner/name)
                 - name: REPOS
-                  value: piomin/ai-software-factory-showcase
-                # Open task issues allowed at a time per requirements issue
+                  value: "Majowka/ai-software-factory Majowka/mesh-manager Majowka/infrastructure Majowka/factory-canary"
+                # Open task issues allowed at a time per requirements issue (capped by FACTORY_MAX_REQUIREMENTS_OPEN)
                 - name: MAX_OPEN
-                  value: "3"
+                  value: "2"
                 - name: HOME
                   value: /tmp
                 # The namespace the CronJob runs in; the PipelineRuns are created there too

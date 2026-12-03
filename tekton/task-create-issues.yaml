@@ -19,7 +19,7 @@ spec:
       description: "`analyze` and `review` read /workspace/out/issues.json, `release` only creates tasks that became ready."
     - name: max-open
       type: string
-      default: "3"
+      default: "2"
     - name: actor
       type: string
       default: ""
