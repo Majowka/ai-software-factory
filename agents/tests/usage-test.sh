@@ -89,6 +89,22 @@ run review > /dev/null
 [ ! -e "$w/workspace/out/agent-denied" ] || fail "a review recorded a refusal"
 ok "a call without refusals clears the marker; other tasks (review) do not write it"
 
+# edits that the LSP gate refused (paths in $FACTORY_LSP_GATE_DIR/refused-paths) are not a file protection: left out of out/agent-denied
+mkdir -p "$w/gate"; printf '%s\n' "/workspace/repo/client.go" > "$w/gate/refused-paths"
+cat > "$w/bin/claude" <<'STUB'
+#!/usr/bin/env bash
+echo '{"type":"result","subtype":"success","is_error":false,"result":"x","usage":{"input_tokens":1,"output_tokens":1},"permission_denials":[{"tool_name":"Edit","tool_input":{"file_path":"/workspace/repo/client.go"}},{"tool_name":"Edit","tool_input":{"file_path":"/workspace/repo/client.go"}}]}'
+STUB
+FACTORY_LSP_GATE_DIR="$w/gate" run fix > /dev/null
+[ ! -e "$w/workspace/out/agent-denied" ] || fail "an edit refused by the LSP gate was recorded as protected: $(cat "$w/workspace/out/agent-denied")"
+cat > "$w/bin/claude" <<'STUB'
+#!/usr/bin/env bash
+echo '{"type":"result","subtype":"success","is_error":false,"result":"x","usage":{"input_tokens":1,"output_tokens":1},"permission_denials":[{"tool_name":"Edit","tool_input":{"file_path":"/workspace/repo/client.go"}},{"tool_name":"Edit","tool_input":{"file_path":".devcontainer/post-create.sh"}}]}'
+STUB
+FACTORY_LSP_GATE_DIR="$w/gate" run fix > /dev/null
+[ "$(cat "$w/workspace/out/agent-denied" 2>/dev/null)" = ".devcontainer/post-create.sh" ] || fail "a real protected file next to a gate refusal: $(cat "$w/workspace/out/agent-denied" 2>&1)"
+ok "refusals of the LSP gate are not counted as protected files; a real protected file still is"
+
 # --- Claude usage threshold (CLAUDE_MAX_5H_PCT / CLAUDE_MAX_7D_PCT, stubbed usage reading) ------------------------
 key llm-slot.sh > "$w/config/llm-slot.sh"
 mkdir -p "$w/tmp"; export TMPDIR="$w/tmp"
