@@ -63,8 +63,7 @@ env = json.loads(d["claude-settings.json"])["env"]
 assert env.get("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS") == "1", "background tasks not disabled in claude-settings.json env"
 assert "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1" in d["agent-run.sh"], "run_claude does not set CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"
 for cmd in ("sleep 240", "go test ./... && sleep 5"):
-    if re.match(r"(git|gh)\b", cmd):
-        assert any(cl_denied(c) for c in split(cmd)), f"claude-settings.json: allowed {cmd!r}"
+    assert any(cl_denied(c) for c in split(cmd)), f"claude-settings.json: allowed {cmd!r}"
 # Claude Code matches a wildcard rule against segments of the command cut at | only (checked with 2.1.335 and a mock API): `cat *.go`
 # refused a whole heredoc `cat >> x.go <<EOF ... EOF; grep ... y.go` and `head -20; grep ... *.go | head`, with no reason given.
 # Source prints are refused by the PreToolUse hook instead (tested below), so no such rule may be in the Claude deny list.
@@ -77,10 +76,6 @@ for cmd in denied:
         assert any(oc_denied(rules, c) for c in split(cmd)), f"{name}: allowed {cmd!r}"
     if re.match(r"(git|gh)\b", cmd):
         assert any(cl_denied(c) for c in split(cmd)), f"claude-settings.json: allowed {cmd!r}"
-# Claude Code matches a wildcard rule against segments of the command cut at | only (checked with 2.1.335 and a mock API): `cat *.go`
-# refused a whole heredoc `cat >> x.go <<EOF ... EOF; grep ... y.go` and `head -20; grep ... *.go | head`, with no reason given.
-# Source prints are refused by the PreToolUse hook instead (tested below), so no such rule may be in the Claude deny list.
-assert not [x for x in cl_deny if re.match(r"(cat|head|tail|nl|sed)\b", x)], cl_deny
 print("ok: source printing refused, filters and pipelines allowed (opencode, opencode-isolated, claude)")
 PY
 
