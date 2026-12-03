@@ -1620,11 +1620,14 @@ data:
     # Redirects to a file are writes, not prints (cat > x.py <<EOF, cat a.txt > out.go): segments with one are skipped, after fd
     # redirects (2>&1, >/dev/null) are cut out of the command.
     # Heredoc bodies are data (a file being written, a script), not commands: dropped before the check, the line with << stays.
+    # A heredoc start is << not preceded or followed by another < (so not <<< here-strings); a body that is never closed is kept.
     hit="$(printf '%s\n' "$cmd" | awk '
-        tag != "" { l = $0; sub(/^\t+/, "", l); if (l == tag) tag = ""; next }
+        function flush() { for (i = 0; i < n; i++) print held[i]; n = 0 }
+        tag != "" { l = $0; sub(/^\t+/, "", l); if (l == tag) { tag = ""; n = 0 } else held[n++] = $0; next }
         { print }
-        match($0, /<<-?[[:space:]]*["'"'"']?[A-Za-z_][A-Za-z0-9_]*/) {
-          t = substr($0, RSTART, RLENGTH); sub(/^<<-?[[:space:]]*["'"'"']?/, "", t); tag = t }' \
+        match($0, /(^|[^<])<<-?[[:space:]]*["'"'"']?[A-Za-z_][A-Za-z0-9_]*/) {
+          t = substr($0, RSTART, RLENGTH); sub(/^[^<]?<<-?[[:space:]]*["'"'"']?/, "", t); tag = t; n = 0 }
+        END { if (tag != "") flush() }' \
       | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g' | tr ';&|()`' '\n' \
       | grep -v '[<>]' | grep -E -m1 "^[[:space:]]*(sed[[:space:]]+-n|nl|cat|head|tail)[[:space:]].*\.(go|py|ts|tsx|js)['\"]?([[:space:]]|$)")" || exit 0
     jq -cn --arg h "$(printf '%s' "$hit" | cut -c1-120)" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny",

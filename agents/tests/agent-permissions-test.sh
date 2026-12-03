@@ -108,6 +108,9 @@ passes 'cat a.txt > out.go'
 passes "$(printf "cat > internal/router.go <<'EOF'\npackage x\ncat internal/a.go\nhead -n 3 b.go\nEOF")"
 passes "$(printf "python3 - <<-EOF\n\tcat a.py\n\tEOF\ngrep -rn Route internal --include=*.go | head -50")"
 refused "$(printf "cat > r.go <<'EOF'\npackage x\nEOF\nsed -n 1,30p client_test.go")"
+refused "$(printf "cat <<< foo\ncat internal/a.go")"
+refused "$(printf "echo \$((1 << n))\ncat internal/a.go")"
+refused "$(printf "cat > r.go <<'EOF'\npackage x\ncat internal/a.go")"
 passes 'go test ./... 2>&1 | tail -n 40'
 passes "$(printf "python3 - <<'EOF'\nimport json\nprint(json.load(open('a.json')))\nEOF")"
 echo "ok: the hook refuses source printing with a reason, anything else passes through"
