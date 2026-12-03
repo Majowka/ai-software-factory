@@ -23,7 +23,7 @@ for t in agents/tests/*-test.sh; do
   fi
   gate "$n" bash "$t"
 done
-for t in agents/tests/*_test.py; do gate "$(basename "$t" .py)" python3 "$t"; done
+for t in agents/tests/*_test.py; do gate "$(basename "$t" .py)" python3 -m unittest "$t"; done
 gate py-compile python3 -m py_compile agents/factory-config/factory_config.py agents/approve-gate/approve_gate.py agents/standing/flaky_scan.py
 { echo "| Gate | Result | Time |"; echo "|---|---|---|"; printf '%s\n' "${rows[@]}"; } > "$out/ci-gates.md"
 cat "$out/ci-gates.md"
