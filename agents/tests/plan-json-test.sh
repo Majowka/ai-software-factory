@@ -104,6 +104,12 @@ new_run; jq -cn --arg a "$(printf 'é%.0s' $(seq 200))" '{size:"L",confidence:"l
 sum="$(run_summary "$tasks")"; extra=$(( $(printf '%s' "$sum" | wc -c) - $(jq -c 'del(.plan_json,.size,.confidence,.approach,.plan_sha,.plan_engine)' <<<"$sum" | wc -c) ))
 [ "$extra" -le 600 ] && ok "plan fields add $extra B (<= 600)" || fail "plan fields add $extra B"
 
+# Agent lines without `ran` or with a non-string fallback: a shrink step must not wipe the summary
+odd='{"task":"fix","engine":"claude","rc":0,"s":7,"fallback":5,"tok":{"t":1}}'
+oddmany="$tasks"; for i in $(seq 40); do oddmany="$oddmany"$'\n'"$odd"; done
+new_run; printf '%s' "$good" > "$PLAN_OUT/plan.json"; plan_json_check >/dev/null; sum="$(run_summary "$oddmany")"
+[ "$(printf '%s' "$sum" | wc -c)" -le 3000 ] && [ "$(jq '.agents | length' <<<"$sum")" -gt 10 ] && ok "odd agent lines: shrink keeps the stages ($(jq '.agents | length' <<<"$sum"))" || fail "odd lines: $sum"
+
 # approach stays in the record-run summary: not in the outcome of reconcile nor in the run log entry
 if grep -n 'approach' "$repo_root"/agents/reconcile/*.sh | grep -v '^\S*:[0-9]*:\s*#' | grep -q .; then fail "approach appears in reconcile (outcome Lease)"; else ok "reconcile does not copy approach to the outcome"; fi
 awk '/^  run-log\.sh: \|/ { i = 1; next } i && /^  [^ ]/ { i = 0 } i' "$repo_root/agents/configmap-agent-config.yaml" | grep -q 'approach' && fail "approach in run-log.sh" || ok "run log entry does not copy approach"

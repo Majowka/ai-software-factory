@@ -170,9 +170,9 @@ spec:
         # retry_after_s of the agent lines (the tokens of the run are summed above); 3 drop approach and the per-gate times; 4 drop the
         # fallback text and the closed-set plan fields. `truncated` is set only in step 5 (last resort): agent lines dropped from the end.
         size() { printf '%s' "$summary" | wc -c; }
-        shrink() { summary="$(printf '%s' "$summary" | jq -c "$1" 2>/dev/null)" || summary='{"agents":[],"truncated":true}'; }
+        shrink() { local n; if n="$(printf '%s' "$summary" | jq -c "$1" 2>/dev/null)" && [ -n "$n" ]; then summary="$n"; fi; }  # a failed step keeps the summary as it is
         if [ "$(size)" -gt 3000 ]; then
-          shrink '.agents |= map((if .fallback then .fallback |= .[0:60] else . end) | .ran |= map(.[0:40])
+          shrink '.agents |= map((if (.fallback | type) == "string" then .fallback |= .[0:60] else . end) | (if (.ran | type) == "array" then .ran |= map(if type == "string" then .[0:40] else . end) else . end)
             | (if .tools then .tools |= {n, by: {lsp: (.by.lsp // 0)}} else . end))'
         fi
         if [ "$(size)" -gt 3000 ]; then shrink '.agents |= map(del(.tools, .tok, .transient, .retry_after_s))'; fi
@@ -183,8 +183,10 @@ spec:
             summary='{"agents":[],"truncated":true}'
             break
           fi
+          before="$summary"
           shrink '.agents |= .[:-1] | .truncated = true'
-          [ "$summary" = '{"agents":[],"truncated":true}' ] && break
+          if [ "$summary" = "$before" ]; then summary='{"agents":[],"truncated":true}'; break; fi
+          if [ "$summary" = '{"agents":[],"truncated":true}' ]; then break; fi
         done
         printf '%s' "$summary" > "$(results.summary.path)"
         echo "run log summary: $summary"
