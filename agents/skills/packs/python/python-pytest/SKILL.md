@@ -1,6 +1,6 @@
 ---
 name: python-pytest
-description: Run and write pytest tests in a Python repository. Use when you change Python code or fix a Python bug: find how the repo runs its tests, run the narrowest tests first, and add a focused test that fails before the fix.
+description: "Run and write pytest tests in a Python repository. Use when you change Python code or fix a Python bug: find how the repo runs its tests, run the narrowest tests first, and add a focused test that fails before the fix."
 ---
 
 # Python and pytest
@@ -13,8 +13,8 @@ description: Run and write pytest tests in a Python repository. Use when you cha
 3. **Tests that need a database, network or other services** are marked or skipped in many repos: read the markers and
    conftest first. A skipped test is not a pass. If a needed service is not available, say which tests you could not run.
 4. **Write the test for the behaviour, not the implementation.** Put it next to the existing tests of that module, reuse the
-   fixtures, and name it after the case (`test_returns_empty_list_when_no_devices`). For a bug it must fail before the fix and
-   pass after; run it both ways.
+   fixtures, and name it after the case (`test_returns_empty_list_when_no_devices`). For a bug fix, write and run the
+   failing test before applying the fix, then re-run it after (red → green).
 5. **Keep tests deterministic**: no sleeps for synchronisation, no dependence on test order, no real clock, random or network
    unless the existing tests do and have a fixture for it. Use `tmp_path` and `monkeypatch` instead of touching real files or
    environment.

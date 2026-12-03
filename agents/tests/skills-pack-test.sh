@@ -23,6 +23,27 @@ for f in "$repo_root"/agents/skills/packs/*/*/SKILL.md; do
 done
 [ "$fails" -eq 0 ] && ok "SKILL.md files are well formed"
 
+# 1a. YAML frontmatter of every SKILL.md (packs, code-review, requirements) parses cleanly with yaml.safe_load
+python3 - "$repo_root" <<'PY1A' || fails=$((fails + 1))
+import glob, sys, yaml
+root = sys.argv[1] + "/agents/skills"
+paths = sorted(glob.glob(f"{root}/packs/*/*/SKILL.md") + [f"{root}/code-review/SKILL.md", f"{root}/requirements/SKILL.md"])
+bad = 0
+for p in paths:
+    txt = open(p, encoding="utf-8").read()
+    parts = txt.split("---", 2)
+    if len(parts) < 3 or parts[0].strip():
+        print(f"FAIL {p}: missing YAML frontmatter"); bad += 1; continue
+    try:
+        fm = yaml.safe_load(parts[1])
+    except Exception as e:
+        print(f"FAIL {p}: invalid YAML frontmatter: {e}"); bad += 1; continue
+    if not isinstance(fm, dict) or not fm.get("name") or not isinstance(fm.get("description"), str) or not fm["description"].strip():
+        print(f"FAIL {p}: frontmatter must have non-empty name and description"); bad += 1
+print("ok   YAML frontmatter parses for all SKILL.md files" if not bad else "")
+sys.exit(1 if bad else 0)
+PY1A
+
 # 1b. packs.yaml lists exactly the skills that the pack directories hold; `selectable` names existing packs
 python3 - "$repo_root" <<'PY2' || fails=$((fails + 1))
 import os, sys, yaml
