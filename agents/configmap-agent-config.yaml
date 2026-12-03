@@ -1389,7 +1389,9 @@ data:
   # skills.paths: an isolated run (OPENCODE_DISABLE_EXTERNAL_SKILLS=true) does not scan .claude/skills and .agents/skills, of
   # the checkout (OPENCODE_DISABLE_PROJECT_CONFIG does not stop that scan: checked with opencode 1.19) and of the home; the
   # factory's own skills at the user level are listed here instead.
-  # Printing parts of source files in bash (sed -n, nl, cat/head/tail of a .go/.py/.ts/.tsx/.js file) is refused (the last matching rule wins):
+  # Printing parts of source files in bash (sed -n, nl, cat/head/tail of a .go/.py/.ts/.tsx/.js file) is refused (the last matching rule wins).
+  # Every rule names the source file, so that filters and pipelines stay allowed (grep ... | head, ... | sed -n 1,20p, sed -n on a log or a
+  # yaml): a denied part refuses the whole compound command (a; b, a | b), and a bare `sed -n*` / `nl *` refused harmless reads too (mm runs 6964, 6878, 6702, 6966):
   # the agent reads with the read tool (offset, limit) or asks the lsp tool, instead of piping the repository through the shell (test #5:
   # 99 such calls, 10.7 M tokens). The skill navigate-code explains the alternatives.
   opencode.json: |
@@ -1412,8 +1414,16 @@ data:
           "git commit*": "deny",
           "git push*": "deny",
           "gh *": "deny",
-          "sed -n*": "deny",
-          "nl *": "deny",
+          "sed -n *.go": "deny",
+          "sed -n *.py": "deny",
+          "sed -n *.ts": "deny",
+          "sed -n *.tsx": "deny",
+          "sed -n *.js": "deny",
+          "nl *.go": "deny",
+          "nl *.py": "deny",
+          "nl *.ts": "deny",
+          "nl *.tsx": "deny",
+          "nl *.js": "deny",
           "cat *.go": "deny",
           "head *.go": "deny",
           "tail *.go": "deny",
@@ -1464,8 +1474,16 @@ data:
           "git commit*": "deny",
           "git push*": "deny",
           "gh *": "deny",
-          "sed -n*": "deny",
-          "nl *": "deny",
+          "sed -n *.go": "deny",
+          "sed -n *.py": "deny",
+          "sed -n *.ts": "deny",
+          "sed -n *.tsx": "deny",
+          "sed -n *.js": "deny",
+          "nl *.go": "deny",
+          "nl *.py": "deny",
+          "nl *.ts": "deny",
+          "nl *.tsx": "deny",
+          "nl *.js": "deny",
           "cat *.go": "deny",
           "head *.go": "deny",
           "tail *.go": "deny",
@@ -1506,8 +1524,16 @@ data:
           "Bash(git commit:*)",
           "Bash(git push:*)",
           "Bash(gh:*)",
-          "Bash(sed -n:*)",
-          "Bash(nl:*)",
+          "Bash(sed -n *.go)",
+          "Bash(sed -n *.py)",
+          "Bash(sed -n *.ts)",
+          "Bash(sed -n *.tsx)",
+          "Bash(sed -n *.js)",
+          "Bash(nl *.go)",
+          "Bash(nl *.py)",
+          "Bash(nl *.ts)",
+          "Bash(nl *.tsx)",
+          "Bash(nl *.js)",
           "Bash(cat *.go)",
           "Bash(head *.go)",
           "Bash(tail *.go)",
