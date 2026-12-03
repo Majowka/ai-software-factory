@@ -2723,15 +2723,16 @@ data:
       [ "${VERIFY_FAIL_FAST:-1}" != 0 ] && prev="$(cat "$sf" 2>/dev/null || true)"
       for s in $prev; do case " unit-core unit-api unit-services unit-bridge " in *" $s "*) order+=("$s") ;; esac; done
       for s in unit-core unit-api unit-services unit-bridge; do grep -qw -- "$s" <<<"$prev" || order+=("$s"); done
-      : > "$sf"
+      : > "${sf}.new"   # moved over $sf after the loop: a gate stopped by fail fast keeps the last list
       for s in "${order[@]}"; do
         if [ -n "$still" ]; then echo "--- ${s}: not run, ${still} still fails (fail fast) ---"; continue; fi
         # shellcheck disable=SC2046 # paths without spaces
         if ! shard "$s" $(shard_paths "$s"); then
-          rc=1; echo "$s" >> "$sf"
+          rc=1; echo "$s" >> "${sf}.new"
           if grep -qw -- "$s" <<<"$prev"; then still="$s"; fi
         fi
       done
+      mv -f "${sf}.new" "$sf"
       [ -n "$still" ] && echo "error: shard ${still} failed again; the other shards were not run in this attempt (fail fast)"
       rm -f test*.db
       if [ "$rc" -eq 0 ] && [ "${#deselect[@]}" -gt 0 ]; then return 3; fi
