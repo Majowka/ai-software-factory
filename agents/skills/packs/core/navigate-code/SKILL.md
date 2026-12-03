@@ -12,9 +12,8 @@ filter output (`grep ... | head`, `... | sed -n 1,20p`) and these tools on logs 
 
 ## The lsp tool
 
-**Claude Code: load it first.** There the tool is called `LSP` and can be listed by name only, without its schema. If a `ToolSearch`
-tool is available, call it once with the query `select:LSP` before your first search, then call `LSP`. If `LSP` is still missing,
-say so in one line and carry on with `read` and `grep`.
+**Claude Code: the tool is `LSP`, its schema is loaded from the start (there is no ToolSearch). Use it, do not skip it:** `documentSymbol`
+before you read a large file, `findReferences` before you change a symbol. A run that edits Go, Python or TypeScript without one LSP call did it the slow way.
 
 Arguments: `operation`, `filePath`, `line`, `character`. **`line` and `character` you send count from 1; the line
 numbers in the answer count from 0, so add 1 before you read or edit.** `line` and `character` are required for every
