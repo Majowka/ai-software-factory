@@ -212,7 +212,7 @@ spec:
           if [ -s "$OUT/pr-description.md" ]; then d="$OUT/pr-description.md"
           elif grep -q '^### What changed and why' "$OUT/summary.md" 2>/dev/null; then d="$OUT/summary.md"; fi
           if [ -z "$d" ]; then printf 'do not write .agent-summary.md.'; return 0; fi
-          printf 'do not write .agent-summary.md. If your fix makes the pull request description below wrong or incomplete (it describes code your fix removed or changed, or misses what you added), write the corrected description of the whole change to .agent-pr-description.md in the repository root, with the same three sections (### What changed and why, ### Testing, ### Known limitations); if it is still right, do not write that file.\n\n        The pull request description now:\n%s\n' "$(head -c 6000 "$d")"
+          printf 'do not write .agent-summary.md. Check the pull request description below against your fix and the results you now have: if any sentence is stale (it describes code your fix removed or changed, misses what you added, or states a result that is no longer true, such as tests "not run" that have now run), write the corrected description of the whole change to .agent-pr-description.md in the repository root, with the same three sections (### What changed and why, ### Testing, ### Known limitations); if it is still right, do not write that file.\n\n        The pull request description now:\n%s\n' "$(head -c 6000 "$d")"
         }
         take_desc_file() {
           [ -f .agent-pr-description.md ] || return 0
