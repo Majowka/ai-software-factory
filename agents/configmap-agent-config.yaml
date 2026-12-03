@@ -240,7 +240,7 @@ data:
     # To be confirmed by an A/B on size M tasks (plan quality: criteria, scope, missed files); remove the line to go back to Opus.
     CLAUDE_MODEL_PLAN_M=sonnet
     # The plan of a fix on a pull request (pr-comment-agent) is small by nature (test #4: an Opus plan was 95% of a run's cost):
-    # Sonnet, unless the task was sized M or L.
+    # Sonnet; a task sized M also gets Sonnet (CLAUDE_MODEL_PLAN_M), only L keeps Opus.
     CLAUDE_MODEL_PLAN_PR=sonnet
     # The technical spec of triage-agent needs no Opus (the engine for it is AGENT_ENGINE_TRIAGE; the model matters when Claude runs it)
     CLAUDE_MODEL_TRIAGE=haiku
