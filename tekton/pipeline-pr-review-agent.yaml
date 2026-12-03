@@ -316,8 +316,9 @@ spec:
                     --jq '"### #\(.number): \(.title)\n\n\(.body // "")\n"' | head -c 12000 || true
                   printf '\n'
                 done
-                if jq -r '.body // ""' <<<"$PR" | grep -qE '<!-- factory:no-auto-merge -->|^(Refs|refs) #[0-9]'; then
-                  printf '_The factory marked this pull request as a partial change: it covers only part of the issue. Judge what it does against the part it claims, and the code it touches; a remaining part of the issue is not a remark._\n\n'
+                # Neutral on purpose: the body is written by whoever opened the pull request, so it must not lower the scrutiny
+                if jq -r '.body // ""' <<<"$PR" | grep -qE '^(Refs|refs) #[0-9]'; then
+                  printf '_The pull request says it only refers to the issue (Refs), not that it closes it. Judge the change against the issue as written; whether the rest of it is meant to follow is for the person who merges._\n\n'
                 fi
                 printf '## CI of the head commit\n\n'
                 if [ -s /workspace/ci-failures.md ]; then
