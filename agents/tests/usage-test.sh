@@ -189,12 +189,14 @@ ok "opencode: tool calls from the session database, reads of the same file count
 # Claude Code: tool_use blocks of the session transcript written during the run
 cat > "$w/bin/claude" <<STUB
 #!/usr/bin/env bash
-echo '{"type":"assistant","message":{"content":[{"type":"text","text":"x"},{"type":"tool_use","name":"Read","input":{"file_path":"/w/a.py"}},{"type":"tool_use","name":"Read","input":{"file_path":"/w/a.py"}},{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}' > "$w/home/.claude/projects/p/s.jsonl"
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"x"},{"type":"tool_use","name":"Read","input":{"file_path":"/w/a.py"}},{"type":"tool_use","name":"Read","input":{"file_path":"/w/a.py"}},{"type":"tool_use","name":"Bash","input":{"command":"ls"}},{"type":"tool_use","name":"Bash","input":{"command":"go test ./... && sleep 5"}},{"type":"tool_use","name":"Monitor","input":{}}]}}' > "$w/home/.claude/projects/p/s.jsonl"
+echo '{"type":"user","message":{"content":[{"type":"tool_result","is_error":true,"content":"Permission to use Bash with command cat a.go has been denied."},{"type":"tool_result","is_error":true,"content":[{"type":"text","text":"Printing a source file through bash is not allowed here (cat a.go). Do not retry this command."}]},{"type":"tool_result","is_error":true,"content":"exit code 1: no such file"},{"type":"tool_result","content":"ok"}]}}' >> "$w/home/.claude/projects/p/s.jsonl"
 echo '{"type":"result","subtype":"success","is_error":false,"result":"the plan","usage":{"input_tokens":1,"output_tokens":1}}'
 STUB
 chmod +x "$w/bin/claude"
 l="$(run plan)"
-[ "$(jq -c '.tools.by' <<<"$l")" = '{"bash":1,"read":2}' ] || fail "claude tools: $l"
+[ "$(jq -c '.tools.by' <<<"$l")" = '{"bash":2,"monitor":1,"read":2}' ] || fail "claude tools: $l"
+[ "$(jq -c '[.tools.waits, .tools.denied]' <<<"$l")" = '[2,2]' ] || fail "claude waits (sleep, Monitor) and refused calls: $l"
 [ "$(jq -c '.tools.reads[0]' <<<"$l")" = '{"f":"/w/a.py","n":2}' ] || fail "claude reads: $l"
 ok "claude: tool calls from the session transcript"
 rm -f "$w/home/.local/share/opencode/opencode.db"
