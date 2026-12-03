@@ -109,7 +109,7 @@ out="$(run_home 3 "$tmp/missing")"; rc=$?
 { [ "$rc" -eq 0 ] && echo "$out" | grep -q "no skills of pack core"; } && ok "missing core: warning, exit 0" || fail "missing core: rc=$rc out=$out"
 
 # 2a. LSP (Claude Code lists LSP as a deferred tool, runs showed tools.by.lsp = 0): agent-home.sh checks the language servers on PATH, the
-# pipelines' prompts and the navigate-code skill tell the agent to load LSP with ToolSearch first, run_claude sets the tool-search env
+# pipelines' prompts and the navigate-code skill require LSP documentSymbol/findReferences (there is no ToolSearch in these sessions), run_claude sets the tool-search env
 mkdir -p "$tmp/bin"; for b in gopls pyright-langserver typescript-language-server; do printf '#!/bin/sh\n' > "$tmp/bin/$b"; chmod +x "$tmp/bin/$b"; done
 out="$( cd "$tmp" && PATH="$tmp/bin:$PATH" HOME="$tmp/hl1" FACTORY_OUT_DIR="$tmp/out" FACTORY_SKILLS_DIR="$tmp/skills" bash "$tmp/agent-home.sh" 2>&1 )"
 echo "$out" | grep -q "LSP servers on PATH: gopls pyright-langserver typescript-language-server" && ! echo "$out" | grep -q "LSP server binaries missing" \
