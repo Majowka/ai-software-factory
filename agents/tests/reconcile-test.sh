@@ -885,6 +885,18 @@ grep -q 'post repos/o/r/issues/97/comments .*<!-- ai-factory:needs-human [0-9]* 
 : > "$w/gh.log"; echo '{"assignees":["kamcio2603"]}' > "$w/i.json"
 mirror_needs_human o/r#97 "pytania" "$w/i.json"
 [ "$(grep -c '^post .*comments' "$w/gh.log")" = 1 ] && ! grep -q assignees "$w/gh.log" && ok "needs-human: an assigned person is not assigned again" || bad "needs-human again: $(cat "$w/gh.log")"
+# The comment says which run failed (a bare "błąd" does not): name, pipeline, stage, engine, an unknown failure class
+: > "$w/gh.log"
+d="$(mirror_failed_run_detail '{"outcome":{"status":"failed","run":"issue-agent-run-x7k2","pipeline":"issue-agent","stage":"implement","engines":"claude"}}')"
+[ "$d" = 'Ostatni nieudany run: `issue-agent-run-x7k2` (issue-agent, etap implement, silnik claude, klasa błędu nieznana)' ] \
+  && ok "failed run detail: run, pipeline, stage, engine and an unknown class" || bad "failed run detail: $d"
+[ -z "$(mirror_failed_run_detail '{"outcome":{"status":"failed","run":"r1","failure_class":"quota"}}' | grep nieznana)" ] \
+  && [ -z "$(mirror_failed_run_detail '{"outcome":{"status":"succeeded","run":"r1"}}')" ] && [ -z "$(mirror_failed_run_detail '{"outcome":null}')" ] \
+  && ok "failed run detail: none for a known class's missing 'unknown', a succeeded run or no outcome" || bad "failed run detail edge cases"
+echo '{"assignees":[]}' > "$w/i.json"; mirror_needs_human o/r#97 "błąd" "$w/i.json" "$d"
+grep -q 'Zadanie potrzebuje człowieka: \*\*błąd\*\*.*Ostatni nieudany run: `issue-agent-run-x7k2`.*Co dalej' "$w/gh.log" \
+  && ok "needs-human comment carries the failed run" || bad "needs-human detail: $(cat "$w/gh.log")"
+: > "$w/gh.log"
 # A needs-human comment from the last day: no second one (flapping, another task, a restart)
 : > "$w/gh.log"; nhc='[{"body":"<!-- ai-factory:needs-human 1 -->\n@kamcio2603 Zadanie potrzebuje człowieka: **błąd**."}]'
 mirror_needs_human o/r#97 "błąd" "$w/i.json" > /dev/null

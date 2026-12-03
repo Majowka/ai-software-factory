@@ -324,7 +324,11 @@ mirror_tick() {
       echo "$(date -u +%FT%TZ) observe: ${task} $(jq -r '[.[] | "\(.key): \(.labels | map(select(startswith("ai:"))) | join(",") | if . == "" then "-" else . end)"] | join(", ")' <<<"$targets") -> ${label}${reason:+ (${reason})}"
       continue
     fi
-    mirror_write "$task" "$label" "$reason" "$targets" "$issue_json" || { [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && return 1; }
+    # Which run failed (a bare "błąd" says nothing): its name, pipeline, stage and engine, for the needs-human comment
+    detail=""
+    # only for a failure reason: another reason beside a stale failed outcome must not name that run
+    case "$reason" in "błąd"*) detail="$(mirror_failed_run_detail "$line")" ;; esac
+    mirror_write "$task" "$label" "$reason" "$targets" "$issue_json" "$detail" || { [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && return 1; }
   done < "$STATE/mtasks.jsonl"
   # Old cache entries (tasks gone for two days)
   find "$MCACHE" -type f -mmin +2880 -delete 2>/dev/null
@@ -402,10 +406,19 @@ mirror_card_moved() {
   [ "$at_s" -gt $(( ${last:-0} + 2 )) ]
 }
 
-# mirror_write TASK LABEL REASON TARGETS ISSUE_JSON: one transition = one GraphQL request (remove the other state labels
+# mirror_failed_run_detail TASK_LINE: which run failed (a bare "błąd" says nothing): its name, pipeline, stage and engine, for the
+# needs-human comment. Empty unless the outcome is a failed run with a name.
+mirror_failed_run_detail() {
+  jq -r '(.outcome // {}) as $o | select(($o.status // "") == "failed" and ($o.run // "") != "")
+    | "Ostatni nieudany run: `\($o.run)`" + ([($o.pipeline // ""), (if ($o.stage // "") != "" then "etap \($o.stage)" else "" end),
+      (if ($o.engines // "") != "" then "silnik \($o.engines)" else "" end), (if ($o.failure_class // "") == "" then "klasa błędu nieznana" else "" end)]
+      | map(select(. != "")) | if length > 0 then " (" + join(", ") + ")" else "" end)' <<<"$1" 2>/dev/null || true
+}
+
+# mirror_write TASK LABEL REASON TARGETS ISSUE_JSON [DETAIL]: one transition = one GraphQL request (remove the other state labels
 # and add LABEL on every target). 0 when written or nothing was to do.
 mirror_write() {
-  local task="$1" label="$2" reason="$3" targets="$4" issue_json="$5" repo="${1%#*}" ids want_id mutations count body code fresh card before
+  local task="$1" label="$2" reason="$3" targets="$4" issue_json="$5" detail="${6:-}" repo="${1%#*}" ids want_id mutations count body code fresh card before
   ids="$(mirror_repo_labels "$repo")" || return 1
   want_id="$(awk -v l="$label" '$1 == l { print $2 }' <<<"$ids")"
   [ -n "$want_id" ] || { echo "mirror: no label ${label} in ${repo}" >&2; return 1; }
@@ -445,18 +458,18 @@ mirror_write() {
   if [ "$code" != 200 ]; then echo "mirror: ${task} -> ${label} failed (HTTP ${code})" >&2; return 1; fi
   echo "$(date -u +%FT%TZ) mirror: ${task} -> ${label}${reason:+ (${reason})} ($count mutations, one request)"
   jq -r --arg l "$label" --arg t "$(date +%s)" '.[] | "\(.key) \($l) \($t)"' <<<"$targets" >> "$MIRROR_ECHO_FILE" 2>/dev/null
-  if [ "$label" = ai:needs-human ]; then mirror_needs_human "$task" "$reason" "$issue_json"; fi
+  if [ "$label" = ai:needs-human ]; then mirror_needs_human "$task" "$reason" "$issue_json" "$detail"; fi
   mirror_record "$task" "$label" "$reason" enforce
   # Drop the cached issue: its labels changed (next read is a full one)
   rm -f "$MCACHE/$(printf '%s' "${repo}_issues_${task##*#}" | tr '/' '_').etag"
   return 0
 }
 
-# mirror_needs_human TASK REASON ISSUE_JSON: entering ai:needs-human notifies: a new comment (an edit notifies nobody)
+# mirror_needs_human TASK REASON ISSUE_JSON [DETAIL]: entering ai:needs-human notifies: a new comment (an edit notifies nobody)
 # with a transition marker, and NEEDS_HUMAN_ASSIGNEE assigned to the issue (unless assigned already). Within the budget;
 # a failure is logged, the label stays.
 mirror_needs_human() {
-  local task="$1" reason="$2" repo="${1%#*}" n="${1##*#}" who="${NEEDS_HUMAN_ASSIGNEE:-}" code body text=""
+  local task="$1" reason="$2" repo="${1%#*}" n="${1##*#}" who="${NEEDS_HUMAN_ASSIGNEE:-}" detail="${4:-}" code body text=""
   # A plan that waits for a person and a plan that needs new planning (plan-state.sh): own text, no @who and no assignment
   # (the daily digest is where they are pinged)
   case "$reason" in
@@ -471,10 +484,11 @@ mirror_needs_human() {
   if jq -e 'any(.[]?; (.body // "") | startswith("<!-- ai-factory:needs-human "))' "$STATE/nhc.json" >/dev/null 2>&1; then
     echo "$(date -u +%FT%TZ) mirror: ${task} has a needs-human comment from the last day, none added"; return 0
   fi
-  body="$(jq -cn --arg r "$reason" --arg w "$who" --arg t "$(date +%s)" --arg x "$text" '{body: ("<!-- ai-factory:needs-human \($t) -->\n"
+  body="$(jq -cn --arg r "$reason" --arg w "$who" --arg t "$(date +%s)" --arg x "$text" --arg d "$detail" '{body: ("<!-- ai-factory:needs-human \($t) -->\n"
     + (if $x != "" then $x else
       (if $w != "" then "@\($w) " else "" end) + "Zadanie potrzebuje człowieka"
       + (if $r != "" then ": **\($r)**" else "" end)
+      + (if $d != "" then ".\n\n\($d)" else "" end)
       + ".\n\nCo dalej: `ai:queued` (nowy run), `ai:triage` (nowa specyfikacja), `ai:backlog` (odłożyć) albo zamknięcie zadania."
       + " Gdy pull request jest otwarty i blokada usunięta (np. konflikt), wystarczy `@ai fix` na PR." end))}')"
   code="$(gapi_post "repos/${repo}/issues/${n}/comments" "$body" "$STATE/out.json")"
