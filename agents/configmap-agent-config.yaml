@@ -819,7 +819,7 @@ data:
       # and only the MCP servers of --mcp-config (none)
       otel_env_for "$task" "$model"
       "${engine_session[@]}" \
-        env ${otel_env[@]+"${otel_env[@]}"} timeout "$(run_seconds)" claude -p "$prompt" --model "$model" --settings /config/claude-settings.json \
+        env ${otel_env[@]+"${otel_env[@]}"} ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 timeout "$(run_seconds)" claude -p "$prompt" --model "$model" --settings /config/claude-settings.json \
         ${lsp_plugins:+--plugin-dir "$lsp_plugins"} \
         ${iso:+--setting-sources user --strict-mcp-config} --output-format json > "$raw" 2> "$err"
       rc=$?
@@ -1309,6 +1309,12 @@ data:
         names="$names $n"
       done
     fi
+    # LSP preflight: the language servers behind the lsp tool (OpenCode) and the LSP plugins (Claude Code) must be on PATH; a missing one
+    # is a warning, the run goes on without that language server
+    lsp_missing=""
+    for b in gopls pyright-langserver typescript-language-server; do command -v "$b" >/dev/null 2>&1 || lsp_missing="$lsp_missing $b"; done
+    if [ -z "$lsp_missing" ]; then echo "LSP servers on PATH: gopls pyright-langserver typescript-language-server"
+    else echo "agent-home: LSP server binaries missing from PATH:$lsp_missing: the lsp tool has no server for those languages" >&2; fi
     # No `core` in the image (pin of the manifests ahead of the image tag): a warning, the run goes on without skills
     if [ -z "$names" ]; then echo "agent-home: no skills of pack core in $root: the run has no skills" >&2
     else echo "Skills installed (packs=core):$names"; fi
@@ -1496,6 +1502,8 @@ data:
   # not allowed is refused instead of prompting.
   # ENABLE_TOOL_SEARCH=false: Claude Code lists LSP as a deferred tool (name only, schema loaded through ToolSearch); the agents never
   # called ToolSearch, so they never had the LSP schema (run a8fe40e9: LSP 0 calls, ToolSearch 0). Off: every tool has its schema from the start.
+  # Run 4adc6fa still showed LSP 0 with the setting only in --settings env, so run_claude also sets ENABLE_TOOL_SEARCH=false and ENABLE_LSP_TOOL=1 in the process env,
+  # and the prompts + skill navigate-code tell the agent to call ToolSearch select:LSP first when a ToolSearch tool exists (harmless when it does not).
   claude-settings.json: |
     {
       "permissions": {
