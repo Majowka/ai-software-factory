@@ -37,6 +37,7 @@ setup() { # <mode> : fresh workspace, config and repository with one uncommitted
   cat > "$w/config/agent-run.sh" <<EOF
 printf '%s' "\$4" > "$w/last-prompt-\$1"
 echo "\$1 REPO_SHARDS=\${REPO_SHARDS:-unset}" >> "$w/agent-calls"
+if [ "\$1" = fix ] && [ -n "\${DENY_FIX:-}" ]; then echo .devcontainer/post-create.sh > "$w/workspace/out/agent-denied"; fi
 if [ "\$1" = review ]; then date +%s%N > "$w/review-at"; sleep \${REVIEW_SLEEP:-0}; printf '%b\n' "\${REVIEW_VERDICT:-VERDICT: ok}" > "$w/workspace/out/self-review.md"; fi
 exit 0
 EOF
@@ -212,6 +213,27 @@ FC="$(bundle '{"verify": {"command": "false", "max_fix_attempts": 1}}')"
 run_verify
 check "red build, review without remarks: the fixed tree is reviewed again (2 reviews, 1 fix)" '[ "$(grep -c "^review" "$w/agent-calls")" = 2 ] && [ "$(grep -c "^fix" "$w/agent-calls")" = 1 ]'
 check "red build, review without remarks: the fix prompt has no review section" '! grep -q "The review:" "$w/last-prompt-fix"'
+
+# 14. the agent was refused a file edit (out/agent-denied): no fix round, needs-human, draft, no auto-merge
+setup enforce
+FC="$(bundle '{"verify": {"command": "false", "max_fix_attempts": 3}}')"
+echo .devcontainer/post-create.sh > "$w/workspace/out/agent-denied"   # refused in the implement step
+run_verify
+check "refused edit (implement), red build: no fix round" '! grep -q "^fix" "$w/agent-calls" && grep -q "no fix rounds" "$w/step.log"'
+check "refused edit: needs-human names the file, verify-failed, no-auto-merge" 'grep -q "post-create.sh" "$w/workspace/out/needs-human" && [ -e "$w/workspace/out/verify-failed" ] && [ -e "$w/workspace/out/no-auto-merge" ] && grep -q "refused an edit" "$w/workspace/out/verify-note.md"'
+setup enforce
+FC="$(bundle '{"verify": {"command": "false", "max_fix_attempts": 3}}')"
+DENY_FIX=1 run_verify
+check "refused edit in the first fix round: that is the last fix round (1 fix, not 3)" '[ "$(grep -c "^fix" "$w/agent-calls")" = 1 ] && [ -s "$w/workspace/out/needs-human" ]'
+setup enforce
+FC="$(bundle '{"verify": {"script": ".factory/verify.sh"}}' "$script_ok")"
+echo x > "$w/workspace/out/agent-denied"
+run_verify
+check "refused edit, green build: needs-human and no-auto-merge, no verify-failed" '[ -s "$w/workspace/out/needs-human" ] && [ -e "$w/workspace/out/no-auto-merge" ] && [ ! -e "$w/workspace/out/verify-failed" ]'
+setup enforce
+FC="$(bundle '{"verify": {"command": "false", "max_fix_attempts": 2}}')"
+run_verify
+check "no refused edit: the fix rounds run as before (2)" '[ "$(grep -c "^fix" "$w/agent-calls")" = 2 ] && [ ! -e "$w/workspace/out/needs-human" ]'
 
 if [ "$fails" -gt 0 ]; then echo "$fails test(s) failed"; echo "--- last step log:"; tail -n 30 "$w/step.log"; exit 1; fi
 echo "all tests passed"
