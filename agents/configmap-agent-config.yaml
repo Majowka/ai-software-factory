@@ -1359,6 +1359,46 @@ data:
     test could not run, say so in the '### Testing' section instead of writing that tests passed.
     RULES
     exit 0
+  # Commits the agent made itself, turned back into a staged change (mm PR 6981: the conflict agent finished the merge of
+  # develop with a commit of its own, the tree was clean, verify said "No changes", publish pushed nothing and the run
+  # ended Completed with the conflict still there). git commit is denied to the engines, but git merge (a clean merge, or
+  # git merge --continue) still commits. Source it, then agent_commits_unwind <start sha> in the checkout: when HEAD moved
+  # from <start sha>, a soft reset to it keeps the tree and the index of HEAD, and the parents the agent merged in (the
+  # second parents of its merge commits along the first-parent line, or the head itself when it is already on a remote
+  # branch, a fast-forward to the base) go to MERGE_HEAD, so verify checks the change and
+  # publish commits it as one merge commit and pushes it. A HEAD that does not descend from <start sha> (a rebase or a
+  # reset of the agent) keeps its tree as a plain change. A merge the agent left open keeps its MERGE_HEAD. Never fails.
+  agent-commits.sh: |
+    agent_commits_unwind() {
+      local start="$1" head gd p line extra=() old=() all=() seen=" "
+      [[ "$start" =~ ^[0-9a-f]{40}$ ]] || return 0
+      head="$(git rev-parse -q --verify HEAD 2>/dev/null)" || return 0
+      [ "$head" = "$start" ] && return 0
+      gd="$(git rev-parse --git-dir)" || return 0
+      if git merge-base --is-ancestor "$start" "$head" 2>/dev/null; then
+        if [ -n "$(git for-each-ref --contains "$head" --count=1 refs/remotes 2>/dev/null)" ]; then
+          extra=("$head")  # commits that already exist upstream (a fast-forward to the base): merged in, not copied
+        elif git rev-list --first-parent "$head" | grep -qxF "$start"; then
+          while read -r line; do
+            set -- $line; shift 2
+            for p in "$@"; do git merge-base --is-ancestor "$p" "$start" 2>/dev/null || extra+=("$p"); done
+          done < <(git rev-list --first-parent --parents "${start}..${head}")
+        else
+          extra=("$head")  # the start is not on the first-parent line: the head itself is merged in
+        fi
+      else
+        echo "the agent moved the branch off ${start:0:12} (rebase or reset): its tree is kept as a plain change"
+      fi
+      if [ -f "$gd/MERGE_HEAD" ]; then mapfile -t old < "$gd/MERGE_HEAD"; rm -f "$gd/MERGE_HEAD"; fi
+      git reset -q --soft "$start" || { echo "agent_commits_unwind: reset to ${start:0:12} failed" >&2; return 0; }
+      for p in "${extra[@]}" "${old[@]}"; do
+        [ -n "$p" ] && [[ "$seen" != *" $p "* ]] && ! git merge-base --is-ancestor "$p" "$start" 2>/dev/null || continue
+        seen+="$p "; all+=("$p")
+      done
+      [ "${#all[@]}" -eq 0 ] || printf '%s\n' "${all[@]}" > "$gd/MERGE_HEAD"
+      echo "The agent committed ${head:0:12} itself ($(git rev-list --count "${start}..${head}" 2>/dev/null || echo '?') commit(s) since ${start:0:12}): turned back into a staged change$([ "${#all[@]}" -eq 0 ] || echo ", merging ${all[*]}")"
+      return 0
+    }
   # Installs the factory's own skills (the image holds them in /opt/factory/skills/<pack>/<skill>/SKILL.md) for both engines:
   # agent-home.sh [--none]. Step 0 of the skills pack installs the pack `core` only; per-repository packs come later.
   # --none: no skills (triage). Only skills/<name>/ is copied, never settings, subagents or plugins.
@@ -3524,19 +3564,23 @@ data:
     }
     # review_pr_is_draft <PR URL>: exit 0 when the pull request is a draft (pr-review-agent in mode auto skips drafts)
     review_pr_is_draft() { [ "$(gh pr view "$1" --json isDraft -q .isDraft 2>/dev/null || true)" = true ]; }
-    # review_request <PR number> <head sha>: sends the event factory_review (pr-review-agent, mode auto) for that head
+    # review_request <PR number> <head sha> [person-fix]: sends the event factory_review (pr-review-agent, mode auto) for that head
     # commit, with the reviewer on the other engine than the implementation. Sets rev and impl for the caller (dynamic
     # scope); needs AUTO_REVIEW_ENGINE_FOR_* from review.env and REPO_FULL_NAME. Exit 0 = the listener took the event.
+    # person-fix (field review_for, annotation ai-factory/review-for of the run): the review of a push that a person's
+    # `@ai fix` asked for; the dispatcher counts it like `@ai review` and never drops it at REVIEW_MAX_PER_DAY (mm PR 6982:
+    # the fourth review of the day, after a person's fix, was dropped silently while the reply said it was requested).
     review_request() {
-      local number="$1" head="$2" var payload
+      local number="$1" head="$2" rfor="${3:-}" var payload
+      [ "$rfor" = person-fix ] || rfor=""
       impl="$(review_impl_engine)"
       var="AUTO_REVIEW_ENGINE_FOR_$(printf '%s' "$impl" | tr '[:lower:]-' '[:upper:]_')"
       rev="${!var:-}"
       [ -n "$rev" ] || rev="$([ "$impl" = claude ] && echo opencode || echo claude)"
-      payload="$(jq -cn --arg repo "$REPO_FULL_NAME" --arg n "$number" --arg head "$head" --arg impl "$impl" --arg rev "$rev" \
+      payload="$(jq -cn --arg repo "$REPO_FULL_NAME" --arg n "$number" --arg head "$head" --arg impl "$impl" --arg rev "$rev" --arg rfor "$rfor" \
         '{repository: {full_name: $repo, clone_url: "https://github.com/\($repo).git"},
           pull_request: {number: ($n | tonumber), head_sha: $head, head_short: $head[0:12]},
-          implement_engine: $impl, review_engine: $rev}')"
+          implement_engine: $impl, review_engine: $rev, review_for: $rfor}')"
       # shellcheck disable=SC1091
       [ -n "$head" ] && [ -n "$payload" ] && . "${AGENT_CONFIG_DIR:-/config}/factory-event.sh" && factory_event factory_review "$payload"
     }
@@ -3545,7 +3589,8 @@ data:
     # event as auto_merge_gate; the dispatcher keeps one run per PR and commit, the review limits and the Lease). Whether
     # auto-merge turns on is decided by that review, as for a new pull request. Skips: AUTO_REVIEW=0, and a pull request
     # whose factory configuration holds auto-merge off (the publish step already said so). Appends a line to summary.md.
-    # Never fails. Needs GH_TOKEN, REPO_FULL_NAME and FACTORY_WEBHOOK_SECRET.
+    # Never fails. Needs GH_TOKEN, REPO_FULL_NAME and FACTORY_WEBHOOK_SECRET. REVIEW_FOR=person-fix: the push came from a
+    # person's `@ai fix` (review_request).
     rereview_after_push() {
       local pr_url="$1" head="$2" number note rev impl
       local AUTO_REVIEW=1 AUTO_REVIEW_ENGINE_FOR_OPENCODE=claude AUTO_REVIEW_ENGINE_FOR_CLAUDE=opencode
@@ -3561,7 +3606,7 @@ data:
         echo "the pull request is a draft: no independent review of the new head requested"
         return 0
       fi
-      if review_request "$number" "$head"; then
+      if review_request "$number" "$head" "${REVIEW_FOR:-}"; then
         rev="$(review_engine_effective "$rev")"
         echo "independent review of the new head ${head:0:12} requested (reviewer ${rev}, implementation ${impl})"
         note="**Independent review** of the new head \`${head:0:7}\` is requested from **${rev}**; the earlier review was for an older commit."

@@ -1236,10 +1236,12 @@ rrun() { # name pr created pending(true|false) mode: a pr-review-agent run
   rrun pr-review-agent-run-h1 57 "$(now_iso -500)" true observe  # PR 57: an older push review ...
   rrun pr-review-agent-run-h2 57 "$(now_iso -450)" true auto     # ... is replaced by the newer factory review
   rrun pr-review-agent-run-f1 55 "$(now_iso -400)" true auto  # PR 55: review requested by the factory for its own pull request, no debounce
+  # PR 58 had 3 reviews today: the factory's review of a push from a person's `@ai fix` still starts (mm PR 6982)
+  rrun pr-review-agent-run-p1 58 "$T1" true auto | jq -c '.metadata.annotations = {"ai-factory/review-for": "person-fix"}'
   run issue-agent-run-i1 o/r#60 "$T1" true "" ""      # an implement run starts before any auto review (one free slot)
 } | jq -s '{items: ., metadata: {}}' > "$w/d/runs.json"
 rm -rf "$w/d/leases" "$w/d/tl"; mkdir -p "$w/d/leases" "$w/d/tl"; rm -f "$w/d/patch-"*
-for nr in 52 53; do
+for nr in 52 53 58; do
   lease o/r#$nr "" 0
   jq --arg v "$(( $(date +%s) - 100 )):x1 $(( $(date +%s) - 200 )):x2 $(( $(date +%s) - 300 )):x3" '.metadata.annotations["ai-factory/review-starts"] = $v' \
     "$(lf o/r#$nr)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#$nr)"
@@ -1273,6 +1275,9 @@ grep -q "deleted pr-review-agent-run-a1: superseded by pr-review-agent-run-a2 (w
 grep -q "review limit: pr-review-agent-run-c1 dropped.*no further review of this run's commit" "$w/d/out.log" \
   && jq -e '.metadata.annotations["ai-factory/review-dropped"] | test(":pr-review-agent-run-c1:limit")' "$(lf o/r#52)" >/dev/null \
   && ok "review: a review over the limit leaves a trace too" || bad "limit trace: $(jq -c .metadata.annotations "$(lf o/r#52)" 2>&1)"
+started pr-review-agent-run-p1 && ! grep -q "DELETE .*run-p1" "$w/d/calls.log" \
+  && [ "$(jq -r '.metadata.annotations["ai-factory/review-starts"] | split(" ") | length' "$(lf o/r#58)")" = 4 ] \
+  && ok "review: the review of a person's \`@ai fix\` push is counted, never dropped at the limit" || bad "person fix review: $(cat "$w/d/out.log")"
 ! started pr-review-agent-run-d1 && ok "review: a waiting push review (observe) waits for the debounce" || bad "debounce"
 started pr-review-agent-run-f1 && ok "review: the factory's own review (mode auto) does not wait for the debounce" || bad "factory review debounce: $(cat "$w/d/out.log")"
 [ "$(jq -r '.metadata.annotations["ai-factory/review-starts"] | split(" ") | length' "$(lf o/r#53)")" = 4 ] \
