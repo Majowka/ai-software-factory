@@ -16,6 +16,7 @@ otel_env_for plan sonnet
 FACTORY_OTLP_ENDPOINT=http://otel.agents.svc:4318 HOSTNAME=pod-1 otel_env_for implement claude-sonnet-5-5
 printf '%s\n' "${otel_env[@]}" > /tmp/otel-env-test.out
 for want in CLAUDE_CODE_ENABLE_TELEMETRY=1 OTEL_LOG_USER_PROMPTS=0 OTEL_LOG_TOOL_DETAILS=0 OTEL_METRICS_INCLUDE_SESSION_ID=false \
+  OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative \
   OTEL_EXPORTER_OTLP_ENDPOINT=http://otel.agents.svc:4318 "OTEL_RESOURCE_ATTRIBUTES=service.name=factory-agent,factory.task=implement,factory.model=claude-sonnet-5-5,factory.pod=pod-1"; do
   grep -qxF "$want" /tmp/otel-env-test.out || fail "missing $want"
 done
