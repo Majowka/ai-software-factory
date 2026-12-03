@@ -606,7 +606,9 @@ def normalize(data, op, repo, res=None):
 
 # --- task state of the Lease (size, history, plan) ---
 LEASE_ANNOTATIONS = {"size": "ai-factory/size", "history.json": "ai-factory/history", "approved-plan.json": "ai-factory/plan"}
-TASK_FILES = ("size", "history.json", "approved-plan.json")
+# size-scope: "run" when the size is a person's `@ai size` written on the issue / pull request of this run (a fix on a pull request
+# then keeps the plan model of that size; a size inherited from the issue does not make the fix's plan an Opus plan)
+TASK_FILES = ("size", "size-scope", "history.json", "approved-plan.json")
 SIZES = ("s", "m", "l")
 SIZE_SRC = ("human", "plan", "triage")
 MAX_TASK_JSON = 16 * 1024
@@ -767,6 +769,25 @@ def wait_for_size(repo, numbers, key, status, ann):
     return status, ann
 
 
+def size_on_run(repo, number, key, raw):
+    """True when the size (annotation RAW) is a person's `@ai size` written on NUMBER itself. A pull request of an issue's task
+    inherits the issue's size: only a command on the pull request (its comment's issue_url ends in NUMBER) counts as the size
+    of the fix. Fail-closed (an unreadable comment is not on the run): the fix is then planned as a fix (CLAUDE_MODEL_PLAN_PR)."""
+    try:
+        d = json.loads(raw)
+        if not isinstance(d, dict) or d.get("src") != "human":
+            return False
+        if key == f"{repo}#{number}":
+            return True
+        cid = d.get("comment_id")
+        if not isinstance(cid, int) or isinstance(cid, bool) or cid <= 0:
+            return False
+        c = gh_json(f"repos/{repo}/issues/comments/{cid}")
+        return isinstance(c, dict) and str(c.get("issue_url") or "").rsplit("/", 1)[-1] == str(number)
+    except Exception:  # fail-closed: a fix plan
+        return False
+
+
 def task_files(repo, number):
     """-> (task info for config.json, {file name: text}) of the task of NUMBER (issue or pull request). Never raises."""
     key = resolve_task_key(repo, number)
@@ -780,6 +801,8 @@ def task_files(repo, number):
         n = norm_size(ann.get(LEASE_ANNOTATIONS["size"]))
         if n:
             files["size"] = n
+            if size_on_run(repo, number, key, ann.get(LEASE_ANNOTATIONS["size"])):
+                files["size-scope"] = "run\n"
         for name, want in (("history.json", (list, dict)), ("approved-plan.json", dict)):
             t = norm_json(ann.get(LEASE_ANNOTATIONS[name]), want)
             if t:
@@ -982,7 +1005,7 @@ def cmd_load(a):
 
 
 def cmd_file(a):
-    """One task file of the bundle (size, history.json, approved-plan.json), only when the digest of the bundle matches the
+    """One task file of the bundle (size, size-scope, history.json, approved-plan.json), only when the digest of the bundle matches the
     load task's result (exit 3 otherwise). Nothing printed when the file is not there; the size file is checked again."""
     if a.name not in TASK_FILES:
         print("not a task file", file=sys.stderr)
@@ -999,6 +1022,8 @@ def cmd_file(a):
     if a.name == "size":
         v, _, src = text.strip().partition(" ")
         text = f"{v} {src}\n" if v in SIZES and src in SIZE_SRC else ""
+    elif a.name == "size-scope":
+        text = "run\n" if text.strip() == "run" else ""
     sys.stdout.write(text)
     return 0
 
