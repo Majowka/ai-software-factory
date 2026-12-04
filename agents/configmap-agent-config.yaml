@@ -1774,15 +1774,16 @@ data:
     wf='(^|/)\.github/workflows(/|$)'
     if [ "$tool" = Bash ]; then
       cmd="$(jq -r '.tool_input.command // empty' <<<"$in" 2>/dev/null)" || exit 0
-      # Only the command line is judged, not the text it writes: the body of a heredoc that feeds a file (cat > .agent-summary.md <<'E') is
-      # kept unless the heredoc feeds plain cat/tee (anything else, bash or python <<E, runs its body as code). mm round 7 (PR 6984): two notes that merely mentioned the
-      # path were refused. A redirect counts only when its TARGET is under the workflows directory.
+      # Only the command line is judged, not ordinary Markdown text it writes: the body of a plain cat/tee heredoc to a .md note is
+      # skipped. Code-file heredocs and heredocs with a pipeline or command chain stay in the scan, so scripts run by bash (directly
+      # or after being written to a file) cannot hide their workflow writes. mm round 7 (PR 6984): two notes that merely mentioned
+      # the path were refused. A redirect counts only when its TARGET is under workflows.
       cmd="$(printf '%s\n' "$cmd" | awk '
         tag != "" { l = $0; sub(/^\t+/, "", l); if (l == tag) { tag = ""; next } if (!shell) next; print; next }
         { print }
         match($0, /(^|[^<])<<-?[[:space:]]*["'"'"']?[A-Za-z_][A-Za-z0-9_]*/) {
           t = substr($0, RSTART, RLENGTH); sub(/^[^<]?<<-?[[:space:]]*["'"'"']?/, "", t); tag = t
-          shell = !($0 ~ /(^|[;&|(])[[:space:]]*(cat|tee)[[:space:]]/) }')"
+          shell = !($0 ~ /(^|[;&|(])[[:space:]]*(cat|tee)[[:space:]]/ && $0 !~ /[|;&]/ && $0 ~ /\.md([[:space:]]|["'"'"']|$)/) }')"
       grep -qE '\.github/workflows' <<<"$cmd" || exit 0
       # fd redirects (2>&1, >/dev/null) are no writes
       w="$(printf '%s' "$cmd" | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g')"
