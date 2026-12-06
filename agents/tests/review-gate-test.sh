@@ -665,5 +665,11 @@ flt='map(select((.user.type == "Bot" and ((.body // "") | contains("<!-- factory
 got="$(echo '[{"user":{"type":"Bot","login":"bot"},"body":"x <!-- factory:advice -->"},{"user":{"type":"User","login":"human"},"body":"<!-- factory:advice --> hi"},{"user":{"type":"Bot","login":"b2"},"body":"plain"}]' | jq -c "$flt")"
 check "comment filter: bot advice dropped, human and other bot comments kept" '[ "$got" = "[\"human\",\"b2\"]" ]'
 
+# review_impl_engine: the engine of the last code-writing task, also in a pull request comment run (ci-fix, no implement)
+eng() { printf '%s\n' "$@" > "$tmp/engines.txt"; ( source "$AGENT_CONFIG_DIR/review-gate.sh"; review_impl_engine "$tmp/engines.txt" ); }
+check "impl engine: a comment run (ci-fix on claude) is not reported as opencode" '[ "$(eng "ci-fix claude" "review claude")" = claude ]'
+check "impl engine: implement then fix: the last code-writing task counts" '[ "$(eng "implement opencode" "fix claude")" = claude ]'
+check "impl engine: no code-writing task: the old default opencode" '[ "$(eng "plan claude")" = opencode ]'
+
 if [ "$fails" -gt 0 ]; then echo "$fails test(s) failed"; exit 1; fi
 echo "all tests passed"

@@ -117,7 +117,9 @@ refused_whole "sed -n 1,5p 'main.go'"
 refused_whole 'tail -n 20 app/x.ts 2>&1'
 cut_out 'cat internal/a.go 2>/dev/null | head' "$N 2>/dev/null | head"
 passes 'grep -rn Foo . --include=*.go | head -20; ls | head'
-passes 'sed -n 1,5p run.log | head; cat README.md | head -20; cat data.json'
+passes 'sed -n 1,5p run.log | head; cat out.txt | head -20; cat data.csv'
+# since the policy of 2026-12-06 prints of config and docs files are refused too (bash file reads must be 0 in every phase); logs, text and csv stay
+refused 'cat package.json'; refused 'head -n 20 README.md'; refused 'sed -n 1,5p deploy/values.yaml'
 passes "$(printf "cat > foo.py <<'EOF'\nprint(1)\nEOF")"
 passes 'cat a.txt > out.go'
 passes "$(printf "cat > internal/router.go <<'EOF'\npackage x\ncat internal/a.go\nhead -n 3 b.go\nEOF")"
@@ -247,8 +249,8 @@ python3 - "$repo_root/agents/configmap-agent-config.yaml" <<'PYR'
 import sys, json, yaml, re
 d = yaml.safe_load(open(sys.argv[1]))["data"]
 cmds = {h["matcher"]: h["hooks"][0]["command"] for h in json.loads(d["claude-settings.json"])["hooks"]["PreToolUse"]}
-assert cmds.get("Read") == "bash /config/lsp-gate.sh read", cmds
-assert 'FACTORY_LSP_READ_GATE="${lsp_plugins:+1}"' in d["agent-run.sh"], "run_claude does not set FACTORY_LSP_READ_GATE from lsp_plugins"
+assert cmds.get("Read") == "bash /config/read-guard.sh", cmds
+assert 'FACTORY_LSP_READ_GATE="$lsp_read_gate"' in d["agent-run.sh"] and 'policy_has "$task" nav && [ -n "$lsp_plugins" ]' in d["agent-run.sh"], "run_claude does not set FACTORY_LSP_READ_GATE from the policy and lsp_plugins"
 PYR
 seq 1 400 > "$w/repo/big.go"; seq 1 40 > "$w/repo/small.go"; seq 1 400 > "$w/repo/big.md"
 git -C "$w/repo" add -A
@@ -277,6 +279,61 @@ for name, r in (("deny-source-print.sh", r1), ("lsp-gate.sh", r2)):
     assert rx.search(r), f"the refusal reason of {name} does not match the pattern of tool_calls_claude ({pat}): {r}"
 print("ok: refusal reasons of the hooks match the pattern that counts tools.denied")
 PY2
+
+# --- bash-guard.py: prints in any part of a compound command (loops, variables, quoted ; in a sed script) and shell rewrites of tracked files
+# (mm #6520 run ce3ec24e: several sed -n in one command; a python heredoc edited install.sh and a test file, past the Edit tool and its LSP gate) ---
+python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w" <<'PYG'
+import sys, yaml, subprocess, json, os, shutil
+d = yaml.safe_load(open(sys.argv[1]))["data"]
+w = sys.argv[2]
+os.makedirs(w + "/gcfg", exist_ok=True)
+open(w + "/gcfg/bash-guard.py", "w").write(d["bash-guard.py"])
+open(w + "/gcfg/hook.sh", "w").write(d["deny-source-print.sh"].replace("/config/bash-guard.py", w + "/gcfg/bash-guard.py"))
+repo = w + "/grepo"
+shutil.rmtree(repo, ignore_errors=True); os.makedirs(repo)
+def sh(*a): subprocess.run(a, cwd=repo, check=True, capture_output=True)
+sh("git", "init", "-q"); open(repo + "/a.py", "w").write("x=1\n"); open(repo + "/b.go", "w").write("package x\n"); open(repo + "/install.sh", "w").write("echo\n")
+sh("git", "add", "-A"); sh("git", "-c", "user.email=a@b", "-c", "user.name=n", "commit", "-qm", "i"); open(repo + "/new.py", "w").write("hi\n")
+n = 0
+def run(c):
+    global n; n += 1
+    out = subprocess.run(["bash", w + "/gcfg/hook.sh"], input=json.dumps({"tool_name": "Bash", "cwd": repo, "session_id": f"g{n}", "tool_input": {"command": c}}),
+                         capture_output=True, text=True, env={"PATH": os.environ["PATH"], "FACTORY_LSP_GATE_DIR": w + "/ggate"}).stdout
+    if not out: return "allow"
+    o = json.loads(out)["hookSpecificOutput"]
+    # the older hook cuts a print of a source / doc file out of the command (allow + echo): that is a refusal of the print too
+    return "deny" if o["permissionDecision"] == "deny" or "factory: not run" in o.get("updatedInput", {}).get("command", "") else "allow"
+deny = [
+  "for f in a.py b.py; do sed -n 1,20p $f; done", "sed -n '1,20p;30,40p' a.py", "sed --quiet -e 1,5p a.py", "f=a.py; sed -n 1,20p $f", "less a.py", "sed -n 1,5p < a.py",
+  "echo a; sed -n 1,5p README.md; echo b", "grep x f && sed -n 1,5p install.sh && sed -n 9,12p install.sh",
+  "python3 - <<'EOF'\nfrom pathlib import Path\np=Path('install.sh'); p.write_text(p.read_text().replace('echo','echo x'))\nEOF", "sed -i 's/1/2/' a.py", "sed -Ei 's/1/2/' b.go",
+  "echo x | tee a.py", "echo x >> a.py", "cat > a.py <<'EOF'\nx=2\nEOF", "cp new.py a.py", "python3 -c \"open('a.py','w').write('x')\"", "bash <<'EOF'\nsed -i s/1/2/ a.py\nEOF",
+]
+allow = [
+  "sed -n 1,5p run.log | head", "go test ./... | tail -40", "git diff | head", "grep x f | sed -n 1,3p", "cat > fresh.py <<'EOF'\nx\nEOF", "cat a.txt b.txt > c.txt", "sed -i s/a/b/ new.py",
+  "echo x >> new.py", "python3 - <<'EOF'\nprint(open('a.py').read())\nEOF", "tail -n 50 /tmp/build.out", "ls | head -3", "git log --oneline | head", "go test ./... 2>&1 | tail -n 40",
+  "cat > /tmp/x.py <<'EOF'\nx\nEOF",
+]
+for c in deny:
+    assert run(c) == "deny", f"not refused: {c!r}"
+for c in allow:
+    assert run(c) == "allow", f"refused: {c!r}"
+# the refusal names the right tool and matches the pattern that counts tools.denied
+import re
+out = subprocess.run(["bash", w + "/gcfg/hook.sh"], input=json.dumps({"tool_name": "Bash", "cwd": repo, "session_id": "gr", "tool_input": {"command": "sed -i s/1/2/ a.py"}}), capture_output=True, text=True, env={"PATH": os.environ["PATH"], "FACTORY_LSP_GATE_DIR": w + "/ggate"}).stdout
+why = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
+assert "Edit tool" in why and re.search("not allowed here", why, re.I), why
+# the cap: 6 refusals per session, then the command goes through (a refusal that does not help cannot stall a run)
+res = []
+for i in range(8):
+    o = subprocess.run(["bash", w + "/gcfg/hook.sh"], input=json.dumps({"tool_name": "Bash", "cwd": repo, "session_id": "gcap", "tool_input": {"command": "sed -i s/1/2/ a.py"}}), capture_output=True, text=True, env={"PATH": os.environ["PATH"], "FACTORY_LSP_GATE_DIR": w + "/ggate"}).stdout
+    res.append(bool(o))
+assert res == [True] * 6 + [False] * 2, res
+# fail-open: no python guard file, bad input
+open(w + "/gcfg/nohook.sh", "w").write(d["deny-source-print.sh"].replace("/config/bash-guard.py", w + "/gcfg/missing.py"))
+assert subprocess.run(["bash", w + "/gcfg/nohook.sh"], input=json.dumps({"tool_name": "Bash", "cwd": repo, "tool_input": {"command": "sed -n 1,3p $f"}}), capture_output=True, text=True).stdout == ""
+print(f"ok: bash-guard refuses prints in compound commands and shell rewrites of tracked files ({len(deny)} refused, {len(allow)} allowed, capped, fail-open)")
+PYG
 
 # --- the workflow guard: no edit of .github/workflows/ (mm round 5, PR 6985), reading them stays allowed ---
 python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w" <<'PY3'
@@ -324,8 +381,8 @@ open(sys.argv[2] + "/suite.sh", "w").write(d["deny-full-suite.sh"])
 bash = [h for h in json.loads(d["claude-settings.json"])["hooks"]["PreToolUse"] if h["matcher"] == "Bash"][0]["hooks"]
 assert [x["command"] for x in bash] == ["bash /config/deny-source-print.sh", "bash /config/deny-full-suite.sh"], bash
 ar = d["agent-run.sh"]
-assert 'FACTORY_TARGETED_TESTS="$targeted_tests"' in ar and "IMPLEMENT|FIX) targeted_tests=1" in ar
-assert "path/to/file.ext:Symbol" in ar and "do not search for or re-read a file the plan already names" in ar
+assert "path/to/file.ext:Symbol" in d["agent-policy.sh"] and "go straight to it: read that range" in d["agent-policy.sh"]
+assert 'FACTORY_TARGETED_TESTS="$targeted_tests"' in ar and 'policy_has "$task" tests' in ar
 PY
 export FACTORY_LSP_GATE_DIR="$w/gate-suite"
 suite() { jq -cn --arg c "$1" --arg s "${2:-s1}" '{session_id: $s, tool_name: "Bash", tool_input: {command: $c}}' | FACTORY_TARGETED_TESTS="${3-1}" bash "$w/suite.sh"; }
@@ -347,3 +404,50 @@ for i in 1 2 3; do s_refused 'go test ./...' "cap"; done
 s_passes 'go test ./...' "cap"
 s_refused 'go vet ./...' "cap"
 echo "ok: full suites and repository-wide checks are refused with the targeted form, targeted runs pass, capped, only with FACTORY_TARGETED_TESTS"
+
+# --- plan-named files skip the LSP gates (implement/fix), an identical second Read is refused (deny-reread.sh) ---
+python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w" <<'PY'
+import sys, json, yaml
+d = yaml.safe_load(open(sys.argv[1]))["data"]
+open(sys.argv[2] + "/lsp-gate.sh", "w").write(d["lsp-gate.sh"])
+open(sys.argv[2] + "/deny-reread.sh", "w").write(d["deny-reread.sh"])
+read = [h for h in json.loads(d["claude-settings.json"])["hooks"]["PreToolUse"] if h["matcher"] == "Read"][0]["hooks"]
+assert [x["command"] for x in read] == ["bash /config/read-guard.sh"], read
+open(sys.argv[2] + "/read-guard.sh", "w").write(d["read-guard.sh"])
+PY
+export FACTORY_LSP_GATE_DIR="$w/gate-plan"
+mkdir -p "$w/repo2"; seq 1 300 | sed 's/^/x /' > "$w/repo2/named.go"; cp "$w/repo2/named.go" "$w/repo2/other.go"
+git -C "$w/repo2" init -q && git -C "$w/repo2" add -A
+printf '### Implementation plan\n- [ ] change X in named.go (repo2 root) %s\n' "named.go:Handler lines 10-40" > "$w/plan.md"
+pg() { jq -cn --arg s "$1" --arg f "$2" --arg t "$3" '{session_id: $s, tool_name: $t, tool_input: {file_path: $f}}' | FACTORY_PLAN_FILE="$w/plan.md" FACTORY_LSP_READ_GATE=1 FACTORY_TARGETED_TESTS="$4" bash "$w/lsp-gate.sh" "$5"; }
+[ -z "$(pg p1 "$w/repo2/named.go" Read 1 read)" ] || { echo "FAIL: a file named by the plan was refused (read)" >&2; exit 1; }
+# the EDIT of a plan-named file still needs one LSP call (implement on Haiku made 0 LSP calls while the plan-named files were exempt, mm round 11)
+[ "$(pg p2 "$w/repo2/named.go" Edit 1 gate | jq -r '.hookSpecificOutput.permissionDecision')" = deny ] || { echo "FAIL: the edit of a plan-named file must need one LSP call" >&2; exit 1; }
+jq -cn '{session_id: "p2", tool_name: "LSP", tool_input: {}}' | bash "$w/lsp-gate.sh" mark
+[ -z "$(pg p2 "$w/repo2/named.go" Edit 1 gate)" ] || { echo "FAIL: the edit after an LSP call was refused" >&2; exit 1; }
+[ "$(pg p3 "$w/repo2/other.go" Read 1 read | jq -r '.hookSpecificOutput.permissionDecision')" = deny ] || { echo "FAIL: a file the plan does not name must still need LSP (read)" >&2; exit 1; }
+[ "$(pg p4 "$w/repo2/other.go" Edit 1 gate | jq -r '.hookSpecificOutput.permissionDecision')" = deny ] || { echo "FAIL: a file the plan does not name must still need LSP (edit)" >&2; exit 1; }
+[ "$(pg p5 "$w/repo2/named.go" Read "" read | jq -r '.hookSpecificOutput.permissionDecision')" = deny ] || { echo "FAIL: without FACTORY_TARGETED_TESTS (plan, review) the exemption must be off" >&2; exit 1; }
+rr() { jq -cn --arg s "$1" --arg f "$2" --argjson o "${3:-null}" --argjson l "${4:-null}" '{session_id: $s, tool_name: "Read", tool_input: ({file_path: $f} + (if $o == null then {} else {offset: $o} end) + (if $l == null then {} else {limit: $l} end))}' | FACTORY_TARGETED_TESTS="${5-1}" bash "$w/deny-reread.sh"; }
+[ -z "$(rr r1 "$w/repo2/other.go" 10 20)" ] || { echo "FAIL: first read refused" >&2; exit 1; }
+[ -z "$(rr r1 "$w/repo2/other.go" 40 20)" ] || { echo "FAIL: other range refused" >&2; exit 1; }
+out="$(rr r1 "$w/repo2/other.go" 10 20)"
+[ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out")" = deny ] && jq -r '.hookSpecificOutput.permissionDecisionReason' <<<"$out" | grep -q 'not allowed here' || { echo "FAIL: identical re-read not refused: $out" >&2; exit 1; }
+sleep 1.1; echo "y" >> "$w/repo2/other.go"
+[ -z "$(rr r1 "$w/repo2/other.go" 10 20)" ] || { echo "FAIL: re-read after a change refused" >&2; exit 1; }
+[ -z "$(rr r2 "$w/repo2/other.go" 10 20 "")" ] && [ -z "$(rr r2 "$w/repo2/other.go" 10 20 "")" ] || { echo "FAIL: off without FACTORY_TARGETED_TESTS" >&2; exit 1; }
+for i in 1 2 3 4; do rr r3 "$w/repo2/other.go" 1 5 >/dev/null; done; rr r3 "$w/repo2/other.go" 1 5 >/dev/null; rr r3 "$w/repo2/other.go" 1 5 >/dev/null
+[ -z "$(rr r3 "$w/repo2/other.go" 1 5)" ] || { echo "FAIL: not capped at 3 refusals" >&2; exit 1; }
+echo "ok: the READ of files named by the plan skips the LSP gate (implement/fix only), the first edit needs one LSP call, identical re-read refused unless the file changed, capped"
+# the two Read checks as ONE hook command: a read that the LSP gate refuses is not recorded, so the repeat after the LSP call is not refused as a re-read (review of #372)
+rg() { jq -cn --arg s "$1" --arg f "$2" '{session_id: $s, tool_name: "Read", tool_input: {file_path: $f}}' | FACTORY_LSP_READ_GATE=1 FACTORY_TARGETED_TESTS=1 FACTORY_PLAN_FILE="$w/plan.md" bash "$w/read-guard.sh"; }
+[ "$(rg g1 "$w/repo2/other.go" | jq -r '.hookSpecificOutput.permissionDecision')" = deny ] || { echo "FAIL: guard: first read of a large file must wait for LSP" >&2; exit 1; }
+jq -cn '{session_id: "g1", tool_name: "LSP", tool_input: {}}' | bash "$w/lsp-gate.sh" mark
+[ -z "$(rg g1 "$w/repo2/other.go")" ] || { echo "FAIL: guard: the repeat after the LSP call was refused" >&2; exit 1; }
+[ "$(rg g1 "$w/repo2/other.go" | jq -r '.hookSpecificOutput.permissionDecision')" = deny ] || { echo "FAIL: guard: the identical re-read must be refused" >&2; exit 1; }
+# the plan names cmd/main.go: main.go alone does not get the exemption
+mkdir -p "$w/repo2/cmd"; seq 1 300 > "$w/repo2/cmd/main.go"; seq 1 300 > "$w/repo2/main.go"; git -C "$w/repo2" add -A
+printf -- '- [ ] cmd/main.go:Run lines 1-20\n' > "$w/plan.md"
+[ -z "$(pg q1 "$w/repo2/cmd/main.go" Read 1 read)" ] || { echo "FAIL: cmd/main.go is named by the plan" >&2; exit 1; }
+[ "$(pg q2 "$w/repo2/main.go" Read 1 read | jq -r '.hookSpecificOutput.permissionDecision')" = deny ] || { echo "FAIL: main.go matched cmd/main.go by substring" >&2; exit 1; }
+echo "ok: Read guard decides LSP first and records only allowed reads; the plan exemption is anchored"

@@ -17,6 +17,7 @@ fi
 
 mkdir -p "$w/config" "$w/workspace/out" "$w/bin"
 key agent-run.sh | sed -e "s#/config/#$w/config/#g" -e "s#/workspace/#$w/workspace/#g" > "$w/agent-run.sh"
+mkdir -p "$w/config"; key agent-policy.sh > "$w/config/agent-policy.sh"
 key proc-sweep.sh > "$w/config/proc-sweep.sh"
 printf 'AGENT_ENGINE_DEFAULT=opencode\nAGENT_ENGINE_PLAN=claude\n' > "$w/config/routing.env"
 # Fake engines: leave five kinds of processes behind and exit; their PIDs go to $w/left

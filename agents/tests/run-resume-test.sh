@@ -135,6 +135,7 @@ ok "resume_plan / resume_reason: oom (wait 0, shared counter, a re-plan)"
 # --- agent-run.sh: class in the run log and the liveness guard ---------------------------------------------------
 mkdir -p "$w/config" "$w/workspace/out" "$w/bin" "$w/home" "$w/repo"
 key agent-run.sh | sed -e "s#/config/#$w/config/#g" -e "s#/workspace/#$w/workspace/#g" > "$w/agent-run.sh"
+mkdir -p "$w/config"; key agent-policy.sh > "$w/config/agent-policy.sh"
 printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_RATE_RETRIES=0\n' > "$w/config/routing.env"
 run() { # <opencode script body>: runs the implement task, prints the run log line
   printf '#!/usr/bin/env bash\n%s\n' "$1" > "$w/bin/opencode"; chmod +x "$w/bin/opencode"

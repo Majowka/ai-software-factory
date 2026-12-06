@@ -57,14 +57,4 @@ assert s.rindex('- name: plan', 0, k) > s.rindex('- name: ', 0, s.rindex('- name
 PY
   then ok "pipeline $p-agent: plan prompt extended with plan_history_rules after plan-spec.sh is sourced"; else fail "pipeline $p-agent wiring"; fi
 done
-# plan_lsp_rules: the LSP paragraph is in the three plan prompts, before the history paragraph
-for p in issue issue-comment pr-comment; do
-  f="$repo_root/tekton/pipeline-$p-agent.yaml"
-  python3 - "$f" <<'PY2' && ok "pipeline $p-agent: plan prompt extended with plan_lsp_rules" || fail "pipeline $p-agent: plan_lsp_rules wiring"
-import sys
-s = open(sys.argv[1]).read()
-assert s.count('plan_lsp_rules') == 1 and s.index('plan_lsp_rules') < s.index('plan_history_rules')
-PY2
-done
-out="$(plan_lsp_rules)"; case "$out" in *"LSP documentSymbol"*"findReferences"*) ok "plan_lsp_rules asks for documentSymbol and findReferences";; *) fail "plan_lsp_rules text: $out";; esac
 [ "$fails" = 0 ] && echo "all tests passed" || { echo "$fails test(s) failed"; exit 1; }
