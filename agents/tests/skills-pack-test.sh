@@ -120,9 +120,12 @@ mkdir -p "$tmp/tools"; for t in mkdir cp basename sed grep cat tr wc; do ln -sf 
 out="$( cd "$tmp" && PATH="$tmp/bin:$tmp/tools" HOME="$tmp/hl2" FACTORY_OUT_DIR="$tmp/out" FACTORY_SKILLS_DIR="$tmp/skills" "$(command -v bash)" "$tmp/agent-home.sh" 2>&1 )"; rc=$?
 { [ "$rc" -eq 0 ] && echo "$out" | grep -q "LSP server binaries missing from PATH: pyright-langserver"; } \
   && ok "LSP preflight: a missing server is a warning, exit 0" || fail "LSP preflight (missing): rc=$rc $out"
-for p in pipeline-issue-agent pipeline-issue-comment-agent pipeline-pr-comment-agent; do
-  grep -q "Before you change a function, method, type or constant, call LSP findReferences" "$repo_root/tekton/$p.yaml" && ! grep -q "select:LSP" "$repo_root/tekton/$p.yaml" && ok "$p: the prompt requires LSP documentSymbol/findReferences" || fail "$p: the LSP rule is missing or still mentions ToolSearch"
-done
+# the LSP rule is part of the shared policy (agent-policy.sh, applied by agent-run.sh to every task): tests/agent-policy-test.sh
+python3 - "$repo_root/agents/configmap-agent-config.yaml" <<'PYL' && ok "the shared policy requires LSP documentSymbol/findReferences, without ToolSearch" || fail "the shared policy LSP rule"
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))["data"]["agent-policy.sh"]
+assert "call findReferences on it" in d and "documentSymbol" in d and "select:LSP" not in d
+PYL
 grep -q 'findReferences` before you change a symbol' "$repo_root/agents/skills/packs/core/navigate-code/SKILL.md" && ! grep -q 'select:LSP' "$repo_root/agents/skills/packs/core/navigate-code/SKILL.md" && ok "navigate-code: LSP use is required" || fail "navigate-code: LSP rule missing"
 grep -q 'ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 FACTORY_LSP_READ_GATE=' "$repo_root/agents/configmap-agent-config.yaml" \
   && ok "run_claude: tool search off and LSP tool on in the process env" || fail "run_claude: tool-search env missing"

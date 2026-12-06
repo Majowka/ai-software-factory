@@ -400,6 +400,43 @@ data:
       local f="${TMPDIR:-/tmp}/run-note-calls-$1" n
       n=$(( $(cat "$f" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$f" 2>/dev/null; echo "$n"
     }
+  # ONE policy for every agent invocation (agent-run.sh sources it and applies it to every task of every pipeline: plan, implement, fix, ci-fix,
+  # review, self-review, triage, requirements, and any task added later). Before this file the rules were copied into the prompts of four
+  # pipelines and the ci-fix task, the review, triage and requirements had a part of them or none (ci-fix had no test rule, mm runs of 2026-12-06).
+  # policy_parts <TASK> lists the parts a task gets; the DEFAULT (any other task) is `nav`, so a new task is covered without a line here.
+  #   nav       finding code: LSP before reading large Go/Python/TypeScript files, Read with offset/limit, no bash file prints (the hooks
+  #             lsp-gate.sh read|gate and deny-source-print.sh enforce the same for Claude Code, in every task, through claude-settings.json)
+  #   plan      the plan names path:Symbol locations and the targeted test command
+  #   tests     only targeted tests in the session (hook deny-full-suite.sh, FACTORY_TARGETED_TESTS)
+  #   readonly  the review: Read with offset and limit and no bash file prints; NO LSP
+  # EXCEPTIONS (the only ones; tests/agent-policy-test.sh fails on any other deviation):
+  #   REVIEW of a pull request (AGENT_ISOLATED set) has no LSP: it runs without language servers on purpose (typescript-language-server runs the tsserver of
+  #   the checkout's node_modules, i.e. code of the pull request); the Read gate is off there too (run_claude sets FACTORY_LSP_READ_GATE only
+  #   with the LSP plugins).
+  #   PLAN, REVIEW, TRIAGE, REQUIREMENTS have no test rule: they do not run tests.
+  agent-policy.sh: |
+    policy_parts() {
+      case "$1" in
+        PLAN) echo "nav plan" ;;
+        IMPLEMENT|FIX|CI_FIX) echo "nav tests" ;;
+        # the review of a pull request is isolated (AGENT_ISOLATED, same test as $rev in agent-run.sh); the self-review of verify is not and has LSP
+        REVIEW) case "${AGENT_ISOLATED:-}" in ""|0) echo "nav" ;; *) echo "readonly" ;; esac ;;
+        *) echo "nav" ;;
+      esac
+    }
+    policy_has() { case " $(policy_parts "$1") " in *" $2 "*) return 0 ;; *) return 1 ;; esac; }
+    # agent_policy_prompt <TASK>: the paragraphs of the task, each one starting with a blank line
+    agent_policy_prompt() {
+      local part
+      for part in $(policy_parts "$1"); do
+        case "$part" in
+          nav) printf '\n\n%s' "Finding the code (required, the pipeline enforces it): in Go, Python and TypeScript files use the LSP tool (lsp with operation documentSymbol, findReferences, goToDefinition or incomingCalls, filePath, line, character; 1-based, line 1 and character 1 for documentSymbol; in Claude Code it is named LSP and its schema is already loaded, there is no ToolSearch). Before you read a source file of more than 150 lines call documentSymbol on it and read only the range you need with the read tool (offset and limit; the lines in LSP answers count from 0, add 1). Before you change or rename a function, method, type or constant call findReferences on it and read the uses your change touches. Use goToDefinition instead of grepping a name through the repository, and grep only for text that is not a symbol (messages, config keys, file names). If an LSP call fails, say so in one line and carry on with the read tool; workspaceSymbol returns nothing here, skip it. Never print parts of files in bash (sed -n, cat, head, tail, nl): the pipeline refuses it; use the read tool with offset and limit, and do not read the same range twice." ;;
+          readonly) printf '\n\n%s' "Reading code (required, the pipeline enforces it): read files with the read tool (offset and limit), not with sed -n, cat, head, tail or nl in bash, which are refused; find symbols with grep -n and read only the range you need. This review has no language server (it runs on code of a pull request), so there is no lsp tool; do not read the same range twice." ;;
+          plan) printf '\n\n%s' "Make the plan usable without another search (required): every checklist step names where the change goes as path/to/file.ext:Symbol (the function, method, type or constant, from the LSP answers you already have), and every test step gives the exact command that runs only that test (go test -run TestName ./pkg/path, vitest run path/to/file.test.ts, pytest path/to/test_file.py::test_name), not a whole suite. The implementer starts from these locations and commands and does not search again, so list the files you read to find them only as far as they are needed for a step." ;;
+          tests) printf '\n\n%s' "Tests and reading (the pipeline enforces the test rule): in this session run only the tests that cover your change: go test -run <Name> ./<package>, vitest run <file>, pytest <file>::<test> (or -k). Do not run a whole test suite, the race detector over the repository, go vet, golangci-lint, gofmt -l or the project's lint and CI targets: the verify step after you runs the complete checks, and a second run here only costs time. If a targeted test fails, fix it and run that test again. If the task has a plan with path:Symbol locations and test commands, start from them: do not search for or re-read a file the plan already names (read only the range you edit, with offset and limit), and do not read the same range twice." ;;
+        esac
+      done
+    }
   # Runs one agent task with the engine chosen in routing.env: agent-run.sh <task> <timeout> <log file> <prompt>.
   # Returns the engine's exit code (124 on timeout). Credentials come from the environment of the step:
   # OPENCODE_API_KEY (secret opencode-go) and CLAUDE_CODE_OAUTH_TOKEN (secret claude-code-oauth).
@@ -455,12 +492,14 @@ data:
     # In-session tests and repeat reads (telemetry 2026-12-06: implement sessions spent 68% of their time in tools, mostly full test suites that verify
     # runs again anyway; 34 of 101 reads were repeats). Every plan names the code and the targeted test; implement and fix run only that test.
     # The Bash hook deny-full-suite.sh enforces the test rule for Claude Code (FACTORY_TARGETED_TESTS, set in run_claude); OpenCode only gets the paragraph.
-    case "$task" in
-      PLAN)
-        prompt="${prompt}"$'\n\n'"Make the plan usable without another search (required): every checklist step names where the change goes as path/to/file.ext:Symbol (the function, method, type or constant, from the LSP answers you already have), and every test step gives the exact command that runs only that test (go test -run TestName ./pkg/path, vitest run path/to/file.test.ts, pytest path/to/test_file.py::test_name), not a whole suite. The implementer starts from these locations and commands and does not search again, so list the files you read to find them only as far as they are needed for a step." ;;
-      IMPLEMENT|FIX)
-        prompt="${prompt}"$'\n\n'"Tests and reading (the pipeline enforces the test rule): in this session run only the tests that cover your change: go test -run <Name> ./<package>, vitest run <file>, pytest <file>::<test> (or -k). Do not run a whole test suite, the race detector over the repository, go vet, golangci-lint, gofmt -l or the project's lint and CI targets: the verify step after you runs the complete checks, and a second run here only costs time. If a targeted test fails, fix it and run that test again. If the task has a plan with path:Symbol locations and test commands, start from them: do not search for or re-read a file the plan already names (read only the range you edit, with offset and limit), and do not read the same range twice." ;;
-    esac
+    # The shared agent policy (agent-policy.sh: one table for every task); a missing file is loud, never silent
+    if [ -f /config/agent-policy.sh ]; then
+      source /config/agent-policy.sh
+      prompt="${prompt}$(agent_policy_prompt "$task")"
+    else
+      echo "agent-run.sh: /config/agent-policy.sh is missing: the agent runs WITHOUT the shared policy" >&2
+      policy_has() { return 1; }
+    fi
     # The engines read the prompt from this file on stdin (claude -p and opencode run both take a piped prompt)
     prompt_file="$(mktemp)"; trap 'rm -f "$prompt_file"' EXIT; printf '%s' "$prompt" > "$prompt_file"
     set -a; source /config/routing.env; [ -f /config/telemetry.env ] && source /config/telemetry.env; set +a
@@ -701,12 +740,13 @@ data:
           | select(test("has been denied|requested permissions|not allowed here|Not edited:|Do not retry this command|hook.{0,20}(denied|blocked)"; "i")) | {d: 1}' "$f" >> "$denied_file" 2>/dev/null || true
       done < <(find "$HOME/.claude/projects" -name '*.jsonl' -newer "$1" 2>/dev/null)
     }
-    # tool_summary: {n, by: {tool: count}, out_chars: {tool: characters of the results kept in the context (OpenCode only)}, bash_reads (bash calls that print file parts: sed -n, cat, head, tail), reads: [{f, n}] (files read more than once, at most 3, the last 50 characters of the path: the summary shares 4 KB with the rest of the run's results)} of tools_file, or null
+    # tool_summary: {n, by: {tool: count}, out_chars: {tool: characters of the results kept in the context (OpenCode only)}, bash_reads (bash commands that START with a print of file parts: sed -n, cat, head, tail, nl; a filter after a pipe is not one), bash_read_ex (the first 3 of them, 70 characters each), reads: [{f, n}] (files read more than once, at most 3, the last 50 characters of the path: the summary shares 4 KB with the rest of the run's results)} of tools_file, or null
     tool_summary() {
       [ -s "$tools_file" ] || { echo null; return; }
       jq -cs '{n: length, by: (group_by(.tool) | map({(.[0].tool): length}) | add),
         out_chars: ([.[] | select(.ob != null)] | group_by(.tool) | map({(.[0].tool): (map(.ob) | add)}) | add),
-        bash_reads: ([.[] | select(.tool == "bash" and ((.a.c // "") | test("(^|[;&| ])(sed -n|cat|head|tail|nl) "))) ] | length),
+        bash_reads: ([.[] | select(.tool == "bash" and ((.a.c // "") | test("(^|[;&] *)(sed -n|cat|head|tail|nl) "))) ] | length),
+        bash_read_ex: ([.[] | select(.tool == "bash" and ((.a.c // "") | test("(^|[;&] *)(sed -n|cat|head|tail|nl) "))) | (.a.c | .[0:70])] | .[0:3]),
         reads: ([.[] | select(.tool == "read") | .a.f | select(. != null)] | group_by(.) | map({f: (.[0] | .[-50:]), n: length}) | map(select(.n > 1)) | sort_by(-.n) | .[0:3]),
         waits: ([.[] | select((.tool | IN("monitor", "taskoutput", "taskstop")) or (.tool == "bash" and ((.a.c // "") | test("(^|[;&| ])sleep "))))] | length)}
         + {denied: $denied}' \
@@ -992,7 +1032,7 @@ data:
       local model out raw err until_ts now_ts
       claude_limited=""
       # Only the tasks that change code run tests in the session (deny-full-suite.sh)
-      case "$task" in IMPLEMENT|FIX) targeted_tests=1 ;; *) targeted_tests="" ;; esac
+      if policy_has "$task" tests; then targeted_tests=1; else targeted_tests=""; fi
       # Language-server plugins of the image (manifests for gopls, pyright, typescript-language-server): the LSP tool of Claude Code
       lsp_plugins="${FACTORY_LSP_PLUGINS:-/opt/factory/lsp-plugins}"; [ -d "$lsp_plugins" ] || lsp_plugins=""
       # Not in the review of a pull request: typescript-language-server runs the tsserver of the repository's node_modules
@@ -1878,7 +1918,7 @@ data:
           shell = ($0 ~ /(^|[;&|(])[[:space:]]*((sudo|env|exec|xargs|command|nohup|time)[[:space:]]+)*(\/[^[:space:]]*\/)?(bash|sh|zsh|dash|ksh|eval|source)([[:space:]]|$)/) }
         END { if (tag != "") flush() }' \
       | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g' | tr ';&|()`' '\n' \
-      | grep -v '[<>]' | grep -E "^[[:space:]]*(sed[[:space:]]+-n|nl|cat|head|tail)[[:space:]].*\.(go|py|ts|tsx|js)['\"]?([[:space:]]|$)")" || exit 0
+      | grep -v '[<>]' | grep -E "^[[:space:]]*(sed[[:space:]]+-n|nl|cat|head|tail)[[:space:]].*\.(go|py|pyi|ts|tsx|js|jsx|mjs|cjs|json|ya?ml|toml|md|lock|mod|sum|sh|sql|rs|java|kt|css|html|xml)['\"]?([[:space:]]|$)")" || exit 0
     # Only the printing parts are cut out when the command does more (mm round 4: 15 refusals in 4 fix runs, each one threw away the whole
     # compound command and cost a turn): each printing part is replaced by an echo that tells the agent what to use, the rest runs.
     # Done only when every part is found exactly once, as typed, in the command (not after a stripped fd redirect, not also inside a
@@ -2118,11 +2158,6 @@ data:
       if [ -s "$1.stale" ]; then
         printf '%s\n' "The issue's title or description changed after this specification was written: where they disagree, the current description wins."
       fi
-    }
-    # plan_lsp_rules: the paragraph of the plan prompt about the LSP tool. Plans did 0 LSP calls in 61 runs (telemetry 2026-12-06) and read the
-    # code with Read and grep chains; the Read gate of lsp-gate.sh refuses the first read of a large source file until an LSP call was made.
-    plan_lsp_rules() {
-      printf '\n%s\n' "Finding the code (required): this plan is built on code you looked up, not on guesses. In Go, Python and TypeScript files use the LSP tool (its schema is already loaded; there is no ToolSearch). Before you read a source file of more than 150 lines call LSP documentSymbol on it (filePath, line 1, character 1) and then Read only the range you need (offset and limit; lines in LSP answers count from 0, add 1). Before the plan says that a function, method, type or constant changes, call LSP findReferences (or incomingCalls) on it and name the callers that the change touches. Use goToDefinition instead of grepping a name through the repository. Use grep only for text that is not a symbol (messages, config keys, file names). Do not print parts of source files with sed -n, cat, head or tail in bash."
     }
     # plan_history_rules: the paragraph of the plan prompt about the earlier runs of the task (planning flow, B2); nothing
     # when there are none. The history is the Lease annotation ai-factory/history read through the bundle of

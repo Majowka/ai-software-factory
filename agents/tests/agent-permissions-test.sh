@@ -117,7 +117,9 @@ refused_whole "sed -n 1,5p 'main.go'"
 refused_whole 'tail -n 20 app/x.ts 2>&1'
 cut_out 'cat internal/a.go 2>/dev/null | head' "$N 2>/dev/null | head"
 passes 'grep -rn Foo . --include=*.go | head -20; ls | head'
-passes 'sed -n 1,5p run.log | head; cat README.md | head -20; cat data.json'
+passes 'sed -n 1,5p run.log | head; cat out.txt | head -20; cat data.csv'
+# since the policy of 2026-12-06 prints of config and docs files are refused too (bash file reads must be 0 in every phase); logs, text and csv stay
+refused 'cat package.json'; refused 'head -n 20 README.md'; refused 'sed -n 1,5p deploy/values.yaml'
 passes "$(printf "cat > foo.py <<'EOF'\nprint(1)\nEOF")"
 passes 'cat a.txt > out.go'
 passes "$(printf "cat > internal/router.go <<'EOF'\npackage x\ncat internal/a.go\nhead -n 3 b.go\nEOF")"
@@ -324,8 +326,8 @@ open(sys.argv[2] + "/suite.sh", "w").write(d["deny-full-suite.sh"])
 bash = [h for h in json.loads(d["claude-settings.json"])["hooks"]["PreToolUse"] if h["matcher"] == "Bash"][0]["hooks"]
 assert [x["command"] for x in bash] == ["bash /config/deny-source-print.sh", "bash /config/deny-full-suite.sh"], bash
 ar = d["agent-run.sh"]
-assert 'FACTORY_TARGETED_TESTS="$targeted_tests"' in ar and "IMPLEMENT|FIX) targeted_tests=1" in ar
-assert "path/to/file.ext:Symbol" in ar and "do not search for or re-read a file the plan already names" in ar
+assert "path/to/file.ext:Symbol" in d["agent-policy.sh"] and "do not search for or re-read a file the plan already names" in d["agent-policy.sh"]
+assert 'FACTORY_TARGETED_TESTS="$targeted_tests"' in ar and 'policy_has "$task" tests' in ar
 PY
 export FACTORY_LSP_GATE_DIR="$w/gate-suite"
 suite() { jq -cn --arg c "$1" --arg s "${2:-s1}" '{session_id: $s, tool_name: "Bash", tool_input: {command: $c}}' | FACTORY_TARGETED_TESTS="${3-1}" bash "$w/suite.sh"; }
