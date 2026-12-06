@@ -51,6 +51,12 @@ out="$(printf '%s' "${head_part}<details><summary>Plan</summary>"$'\n\nOLDPLAN\n
 for want in NEWDESC OLDVERIFY OLDPLAN "spent OLD"; do grep -qF -- "$want" <<<"$out" || { echo "FAIL no optional files: lacks '$want'"; fails=$((fails + 1)); }; done
 echo "ok   no optional files"
 
+# No new description (an empty first argument): the description stays, the pipeline parts are refreshed
+out="$(printf '%s' "${head_part}<details><summary>Plan</summary>"$'\n\nOLDPLAN\n</details>\n\n'"$foot_part" | pr_body_splice "" "$tmp/verify.md" "$tmp/plan.md" "$tmp/usage.md")" || { echo "FAIL keep description: splice exited"; fails=$((fails + 1)); out=""; }
+for want in OLDDESC NEWVERIFY NEWPLAN "Closes #1"; do [[ "$out" == *"$want"* ]] || { echo "FAIL keep description: lacks '$want'"; fails=$((fails + 1)); }; done
+for no in OLDVERIFY OLDPLAN "spent OLD" "Description updated"; do [[ "$out" != *"$no"* ]] || { echo "FAIL keep description: has '$no'"; fails=$((fails + 1)); }; done
+echo "ok   keep description"
+
 # A body that is not the factory's shape is left alone (exit 1, nothing printed)
 if out="$(printf 'A description of a person\n' | pr_body_splice "$tmp/desc.md" "$tmp/verify.md" "$tmp/plan.md" "$tmp/usage.md")"; then
   echo "FAIL foreign body: spliced"; fails=$((fails + 1))
