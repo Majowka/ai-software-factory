@@ -140,7 +140,7 @@ spec:
           fi
           # What the engine said last (agent-run.sh keeps it in agent-tasks.jsonl): the cause, without the pod log
           if [ -s /workspace/out/agent-tasks.jsonl ]; then
-            err="$(jq -rs '[.[] | objects | select(.err)] | last // {} | .err // empty' /workspace/out/agent-tasks.jsonl 2>/dev/null | head -c 600)"
+            err="$(jq -rs '[.[] | objects | select(.err)] | last // {} | .err // empty' /workspace/out/agent-tasks.jsonl 2>/dev/null | tr -d '`' | head -c 600)"
             [ -z "$err" ] || printf 'Last output of the engine:\n```\n%s\n```\n\n' "$err" >> /tmp/failure.md
           fi
           if [ -n "$class" ]; then
