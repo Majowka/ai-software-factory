@@ -42,6 +42,10 @@ stub claude 'sleep 5'
   bash "$w/agent-run.sh" implement 1 "$w/log" - <<<"prompt" > /dev/null 2>&1) || rc=$?
 [ "$rc" = 124 ] || fail "a time limit keeps 124, got $rc"
 ok "success stays 0, a time limit stays 124"
+# A log that only mentions a rate limit is no used-up quota: the engine's code stays
+stub claude 'echo "the task is about rate limiting; test_rate_limit failed"; exit 3'
+run implement; [ "$rc" = 3 ] || fail "a log that mentions a rate limit keeps the engine code: $rc"
+ok "rate-limit wording alone does not become 75"
 # Another failure of the engine is not a limit: its code stays (the pipelines fail the step on it)
 stub claude 'echo "something else broke"; exit 3'
 run implement; [ "$rc" = 3 ] || fail "an ordinary failure keeps its code: $rc"
