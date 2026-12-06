@@ -280,6 +280,61 @@ for name, r in (("deny-source-print.sh", r1), ("lsp-gate.sh", r2)):
 print("ok: refusal reasons of the hooks match the pattern that counts tools.denied")
 PY2
 
+# --- bash-guard.py: prints in any part of a compound command (loops, variables, quoted ; in a sed script) and shell rewrites of tracked files
+# (mm #6520 run ce3ec24e: several sed -n in one command; a python heredoc edited install.sh and a test file, past the Edit tool and its LSP gate) ---
+python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w" <<'PYG'
+import sys, yaml, subprocess, json, os, shutil
+d = yaml.safe_load(open(sys.argv[1]))["data"]
+w = sys.argv[2]
+os.makedirs(w + "/gcfg", exist_ok=True)
+open(w + "/gcfg/bash-guard.py", "w").write(d["bash-guard.py"])
+open(w + "/gcfg/hook.sh", "w").write(d["deny-source-print.sh"].replace("/config/bash-guard.py", w + "/gcfg/bash-guard.py"))
+repo = w + "/grepo"
+shutil.rmtree(repo, ignore_errors=True); os.makedirs(repo)
+def sh(*a): subprocess.run(a, cwd=repo, check=True, capture_output=True)
+sh("git", "init", "-q"); open(repo + "/a.py", "w").write("x=1\n"); open(repo + "/b.go", "w").write("package x\n"); open(repo + "/install.sh", "w").write("echo\n")
+sh("git", "add", "-A"); sh("git", "-c", "user.email=a@b", "-c", "user.name=n", "commit", "-qm", "i"); open(repo + "/new.py", "w").write("hi\n")
+n = 0
+def run(c):
+    global n; n += 1
+    out = subprocess.run(["bash", w + "/gcfg/hook.sh"], input=json.dumps({"tool_name": "Bash", "cwd": repo, "session_id": f"g{n}", "tool_input": {"command": c}}),
+                         capture_output=True, text=True, env={"PATH": os.environ["PATH"], "FACTORY_LSP_GATE_DIR": w + "/ggate"}).stdout
+    if not out: return "allow"
+    o = json.loads(out)["hookSpecificOutput"]
+    # the older hook cuts a print of a source / doc file out of the command (allow + echo): that is a refusal of the print too
+    return "deny" if o["permissionDecision"] == "deny" or "factory: not run" in o.get("updatedInput", {}).get("command", "") else "allow"
+deny = [
+  "for f in a.py b.py; do sed -n 1,20p $f; done", "sed -n '1,20p;30,40p' a.py", "sed --quiet -e 1,5p a.py", "f=a.py; sed -n 1,20p $f", "less a.py", "sed -n 1,5p < a.py",
+  "echo a; sed -n 1,5p README.md; echo b", "grep x f && sed -n 1,5p install.sh && sed -n 9,12p install.sh",
+  "python3 - <<'EOF'\nfrom pathlib import Path\np=Path('install.sh'); p.write_text(p.read_text().replace('echo','echo x'))\nEOF", "sed -i 's/1/2/' a.py", "sed -Ei 's/1/2/' b.go",
+  "echo x | tee a.py", "echo x >> a.py", "cat > a.py <<'EOF'\nx=2\nEOF", "cp new.py a.py", "python3 -c \"open('a.py','w').write('x')\"", "bash <<'EOF'\nsed -i s/1/2/ a.py\nEOF",
+]
+allow = [
+  "sed -n 1,5p run.log | head", "go test ./... | tail -40", "git diff | head", "grep x f | sed -n 1,3p", "cat > fresh.py <<'EOF'\nx\nEOF", "cat a.txt b.txt > c.txt", "sed -i s/a/b/ new.py",
+  "echo x >> new.py", "python3 - <<'EOF'\nprint(open('a.py').read())\nEOF", "tail -n 50 /tmp/build.out", "ls | head -3", "git log --oneline | head", "go test ./... 2>&1 | tail -n 40",
+  "cat > /tmp/x.py <<'EOF'\nx\nEOF",
+]
+for c in deny:
+    assert run(c) == "deny", f"not refused: {c!r}"
+for c in allow:
+    assert run(c) == "allow", f"refused: {c!r}"
+# the refusal names the right tool and matches the pattern that counts tools.denied
+import re
+out = subprocess.run(["bash", w + "/gcfg/hook.sh"], input=json.dumps({"tool_name": "Bash", "cwd": repo, "session_id": "gr", "tool_input": {"command": "sed -i s/1/2/ a.py"}}), capture_output=True, text=True, env={"PATH": os.environ["PATH"], "FACTORY_LSP_GATE_DIR": w + "/ggate"}).stdout
+why = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
+assert "Edit tool" in why and re.search("not allowed here", why, re.I), why
+# the cap: 6 refusals per session, then the command goes through (a refusal that does not help cannot stall a run)
+res = []
+for i in range(8):
+    o = subprocess.run(["bash", w + "/gcfg/hook.sh"], input=json.dumps({"tool_name": "Bash", "cwd": repo, "session_id": "gcap", "tool_input": {"command": "sed -i s/1/2/ a.py"}}), capture_output=True, text=True, env={"PATH": os.environ["PATH"], "FACTORY_LSP_GATE_DIR": w + "/ggate"}).stdout
+    res.append(bool(o))
+assert res == [True] * 6 + [False] * 2, res
+# fail-open: no python guard file, bad input
+open(w + "/gcfg/nohook.sh", "w").write(d["deny-source-print.sh"].replace("/config/bash-guard.py", w + "/gcfg/missing.py"))
+assert subprocess.run(["bash", w + "/gcfg/nohook.sh"], input=json.dumps({"tool_name": "Bash", "cwd": repo, "tool_input": {"command": "sed -n 1,3p $f"}}), capture_output=True, text=True).stdout == ""
+print(f"ok: bash-guard refuses prints in compound commands and shell rewrites of tracked files ({len(deny)} refused, {len(allow)} allowed, capped, fail-open)")
+PYG
+
 # --- the workflow guard: no edit of .github/workflows/ (mm round 5, PR 6985), reading them stays allowed ---
 python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w" <<'PY3'
 import sys, re, subprocess, json, yaml
