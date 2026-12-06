@@ -421,7 +421,10 @@ git -C "$w/repo2" init -q && git -C "$w/repo2" add -A
 printf '### Implementation plan\n- [ ] change X in named.go (repo2 root) %s\n' "named.go:Handler lines 10-40" > "$w/plan.md"
 pg() { jq -cn --arg s "$1" --arg f "$2" --arg t "$3" '{session_id: $s, tool_name: $t, tool_input: {file_path: $f}}' | FACTORY_PLAN_FILE="$w/plan.md" FACTORY_LSP_READ_GATE=1 FACTORY_TARGETED_TESTS="$4" bash "$w/lsp-gate.sh" "$5"; }
 [ -z "$(pg p1 "$w/repo2/named.go" Read 1 read)" ] || { echo "FAIL: a file named by the plan was refused (read)" >&2; exit 1; }
-[ -z "$(pg p2 "$w/repo2/named.go" Edit 1 gate)" ] || { echo "FAIL: a file named by the plan was refused (edit)" >&2; exit 1; }
+# the EDIT of a plan-named file still needs one LSP call (implement on Haiku made 0 LSP calls while the plan-named files were exempt, mm round 11)
+[ "$(pg p2 "$w/repo2/named.go" Edit 1 gate | jq -r '.hookSpecificOutput.permissionDecision')" = deny ] || { echo "FAIL: the edit of a plan-named file must need one LSP call" >&2; exit 1; }
+jq -cn '{session_id: "p2", tool_name: "LSP", tool_input: {}}' | bash "$w/lsp-gate.sh" mark
+[ -z "$(pg p2 "$w/repo2/named.go" Edit 1 gate)" ] || { echo "FAIL: the edit after an LSP call was refused" >&2; exit 1; }
 [ "$(pg p3 "$w/repo2/other.go" Read 1 read | jq -r '.hookSpecificOutput.permissionDecision')" = deny ] || { echo "FAIL: a file the plan does not name must still need LSP (read)" >&2; exit 1; }
 [ "$(pg p4 "$w/repo2/other.go" Edit 1 gate | jq -r '.hookSpecificOutput.permissionDecision')" = deny ] || { echo "FAIL: a file the plan does not name must still need LSP (edit)" >&2; exit 1; }
 [ "$(pg p5 "$w/repo2/named.go" Read "" read | jq -r '.hookSpecificOutput.permissionDecision')" = deny ] || { echo "FAIL: without FACTORY_TARGETED_TESTS (plan, review) the exemption must be off" >&2; exit 1; }
@@ -435,7 +438,7 @@ sleep 1.1; echo "y" >> "$w/repo2/other.go"
 [ -z "$(rr r2 "$w/repo2/other.go" 10 20 "")" ] && [ -z "$(rr r2 "$w/repo2/other.go" 10 20 "")" ] || { echo "FAIL: off without FACTORY_TARGETED_TESTS" >&2; exit 1; }
 for i in 1 2 3 4; do rr r3 "$w/repo2/other.go" 1 5 >/dev/null; done; rr r3 "$w/repo2/other.go" 1 5 >/dev/null; rr r3 "$w/repo2/other.go" 1 5 >/dev/null
 [ -z "$(rr r3 "$w/repo2/other.go" 1 5)" ] || { echo "FAIL: not capped at 3 refusals" >&2; exit 1; }
-echo "ok: files named by the plan skip the LSP gates (implement/fix only), identical re-read refused unless the file changed, capped"
+echo "ok: the READ of files named by the plan skips the LSP gate (implement/fix only), the first edit needs one LSP call, identical re-read refused unless the file changed, capped"
 # the two Read checks as ONE hook command: a read that the LSP gate refuses is not recorded, so the repeat after the LSP call is not refused as a re-read (review of #372)
 rg() { jq -cn --arg s "$1" --arg f "$2" '{session_id: $s, tool_name: "Read", tool_input: {file_path: $f}}' | FACTORY_LSP_READ_GATE=1 FACTORY_TARGETED_TESTS=1 FACTORY_PLAN_FILE="$w/plan.md" bash "$w/read-guard.sh"; }
 [ "$(rg g1 "$w/repo2/other.go" | jq -r '.hookSpecificOutput.permissionDecision')" = deny ] || { echo "FAIL: guard: first read of a large file must wait for LSP" >&2; exit 1; }
