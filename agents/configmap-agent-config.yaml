@@ -180,15 +180,17 @@ data:
     # `### Verification (pipeline)`) replaced by the file, with a note. The optional files are the sections of the run that refreshes it:
     # its verification (replaces everything up to the plan or the footer), its plan (replaces the plan details; without one the old plan
     # is marked as the plan of the first run) and its usage footer (replaces the one after the `_Opened by the AI factory` line).
+    # An empty first argument keeps the agent's part as it is (a fix run that wrote no new description still refreshes the rest).
     # Exit 1 (nothing printed) when the body has not that shape (a person's description is never rewritten).
     pr_body_splice() {
       awk -v f="$1" -v v="${2:-}" -v p="${3:-}" -v u="${4:-}" '
         function slurp(file,   l, t) { t = ""; if (file != "") while ((getline l < file) > 0) t = t l "\n"; return t }
         BEGIN { desc = slurp(f); ver = slurp(v); plan = slurp(p); use = slurp(u) }
         state == 0 && ($0 ~ /^### What changed and why/ || $0 ~ /^_The agent left no summary/) {
+          if (f == "") { out = out $0 "\n"; keep = 1; state = 1; next }
           out = out desc "\n<sub>Description updated after a later fix of this pull request.</sub>\n\n"; state = 1; next }
         state == 1 && $0 ~ /^### Verification \(pipeline\)/ { state = 2; if (v != "") { out = out ver; state = 3; next } }
-        state == 1 { next }
+        state == 1 { if (keep) out = out $0 "\n"; next }
         # state 3: the verification, CI gates and self-review of the first run, replaced up to the plan or the footer
         # state 5: the old plan, skipped up to its closing tag; state 6: the old usage footer, skipped
         state == 5 { if ($0 ~ /^<\/details>/) state = 4; next }
@@ -213,7 +215,7 @@ data:
         { out = out $0 "\n" }
         END { if (state != 2 && state != 4 && state != 6) exit 1; printf "%s", out }'
     }
-    # pr_body_refresh <owner/repo> <pr> <new description file>: the fix of a later run (pr-comment-agent, a verify fix round) changed what the
+    # pr_body_refresh <owner/repo> <pr> <new description file (may be missing: the description stays)>: the fix of a later run (pr-comment-agent, a verify fix round) changed what the
     # pull request does: the description says so (mm round 5: PR 6984 promised changes that were not in the diff). Only a body opened by the
     # factory (pr_body: the footer "Opened by the AI factory"); the rest of it (Closes) stays. The verification, the plan and the usage footer
     # are those of this run when it has them (verify-note.md, plan.md, the agent tasks). Needs GH_TOKEN.
@@ -221,13 +223,16 @@ data:
       local repo="$1" pr="$2" f="$3" body new vf="" pf="" uf=""
       body="$(gh api "repos/${repo}/pulls/${pr}" --jq '.body // ""')" || return 1
       grep -q '_Opened by the AI factory' <<<"$body" || { echo "pr_body_refresh: not a description of the factory, left as it is"; return 0; }
-      new="$(head -c 20000 "$f" | iconv -f utf-8 -t utf-8 -c 2>/dev/null || head -c 20000 "$f")"
-      printf '%s\n' "$new" > "$f.capped"
+      rm -f "$f.capped" "$f.verify"
+      if [ -s "$f" ]; then
+        new="$(head -c 20000 "$f" | iconv -f utf-8 -t utf-8 -c 2>/dev/null || head -c 20000 "$f")"
+        printf '%s\n' "$new" > "$f.capped"
+      fi
       rm -f "$f.verify" "$f.plan" "$f.usage"
       if [ -s /workspace/out/verify-note.md ] && pr_body_verify > "$f.verify" 2>/dev/null && [ -s "$f.verify" ]; then vf="$f.verify"; fi
       if [ -s /workspace/out/plan.md ]; then head -c 6000 /workspace/out/plan.md | iconv -f utf-8 -t utf-8 -c > "$f.plan" 2>/dev/null && [ -s "$f.plan" ] && pf="$f.plan"; fi
       if [ -f /config/usage-footer.sh ]; then ( source /config/usage-footer.sh && usage_footer publish ) > "$f.usage" 2>/dev/null || true; [ -s "$f.usage" ] && uf="$f.usage"; fi
-      body="$(printf '%s\n' "$body" | pr_body_splice "$f.capped" "$vf" "$pf" "$uf")" || { echo "pr_body_refresh: the description has not the factory's sections, left as it is"; return 0; }
+      body="$(printf '%s\n' "$body" | pr_body_splice "$( [ -s "$f.capped" ] && echo "$f.capped" )" "$vf" "$pf" "$uf")" || { echo "pr_body_refresh: the description has not the factory's sections, left as it is"; return 0; }
       gh api -X PATCH "repos/${repo}/pulls/${pr}" -f body="$body" >/dev/null && echo "pull request description refreshed"
     }
   # Footer with the tokens and time of the agent tasks behind a post (plan, summary, pull request description, review),

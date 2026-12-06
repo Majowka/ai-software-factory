@@ -904,11 +904,10 @@ spec:
                   ( source /config/run-note.sh && run_note pushed "$(git rev-parse --short HEAD)" ) || true
                   git rev-parse HEAD > /workspace/out/pushed || true  # for the run log (record-run)
                   PUSHED=1
-                  # The agent (or a fix round of verify) refreshed the description: it replaces the agent's part of the body (pr-body.sh)
-                  if [ -s /workspace/out/pr-description.md ]; then
-                    ( source /config/pr-body.sh && pr_body_refresh "$REPO_FULL_NAME" "$PR_NUMBER" /workspace/out/pr-description.md ) \
-                      || echo "the pull request description was not refreshed"
-                  fi
+                  # Every pushed fix refreshes the pipeline parts of the body (verification, plan, cost); a description of the agent (or of a
+                  # fix round of verify) also replaces the agent's part of it, without one that part stays (pr-body.sh)
+                  ( source /config/pr-body.sh && pr_body_refresh "$REPO_FULL_NAME" "$PR_NUMBER" /workspace/out/pr-description.md ) \
+                    || echo "the pull request description was not refreshed"
                 else
                   { printf ':warning: **Not pushed.** The branch `%s` got new commits during the run (the agent started from `%s`), and the agent never force-pushes. Comment again to run on the new head.\n\n' \
                       "$BRANCH" "$(cut -c1-7 /workspace/start-sha 2>/dev/null || echo '?')"
