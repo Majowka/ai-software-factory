@@ -535,7 +535,57 @@ data:
         OTEL_LOG_USER_PROMPTS=0 OTEL_LOG_TOOL_DETAILS=0 OTEL_METRICS_INCLUDE_SESSION_ID=false
         OTEL_METRICS_INCLUDE_ACCOUNT_UUID=false OTEL_METRIC_EXPORT_INTERVAL=30000
         OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative
-        OTEL_RESOURCE_ATTRIBUTES="service.name=factory-agent,factory.task=$1,factory.model=$2,factory.pod=${HOSTNAME:-unknown}")
+        OTEL_RESOURCE_ATTRIBUTES="service.name=factory-agent,factory.task=$1,factory.model=$2,factory.pod=${HOSTNAME:-unknown}$(otel_ctx_attrs)")
+    }
+    # otel_pipeline / otel_run_id: the pipeline and the PipelineRun of this pod, from its name (Tekton: <pipelinerun>-<task>-pod, the
+    # PipelineRun is <pipeline>-<generated>), so no pipeline has to pass them. Unknown pod name: "unknown".
+    otel_run_id() { printf '%s' "${HOSTNAME:-}" | sed -nE 's/^((issue-agent|issue-comment-agent|pr-comment-agent|pr-review-agent|requirements-agent|triage-agent)-[a-z0-9]+)-.*/\1/p' | head -n1; }
+    otel_phase() { # <task upper case>
+      case "$1" in PLAN) echo plan ;; IMPLEMENT) echo implement ;; FIX|CI_FIX) echo fix ;; REVIEW) echo review ;; *) printf '%s' "$1" | tr '[:upper:]_' '[:lower:]-' ;; esac
+    }
+    # Values of resource attributes: no comma, space or equals sign
+    otel_clean() { printf '%s' "${1:-unknown}" | tr -c 'A-Za-z0-9._/:-' '_' | cut -c1-80; }
+    # otel_ctx_attrs: ",factory.pipeline=...,factory.phase=...,factory.repo=...,factory.size=...,factory.engine=..." for OTEL_RESOURCE_ATTRIBUTES.
+    # Low cardinality on purpose (these become metric labels in the collector); the run id and the number go to the task event only.
+    # The repository is a public-or-private name, never a person; no author, e-mail or title is ever added.
+    otel_ctx_attrs() {
+      local rid pl; rid="$(otel_run_id)"; pl="${rid%-*}"
+      printf ',factory.pipeline=%s,factory.phase=%s,factory.repo=%s,factory.size=%s,factory.engine=%s' "$(otel_clean "$pl")" \
+        "$(otel_clean "$(otel_phase "$task")")" "$(otel_clean "${REPO_FULL_NAME:-}")" "$(otel_clean "$(printf '%s' "${size:-none}" | tr '[:upper:]' '[:lower:]')")" "$(otel_clean "${engine:-unknown}")"
+    }
+    # otel_task_event <rc> <seconds> <tools json> <model>: one OTLP log record per finished task to the in-cluster collector (any engine,
+    # OpenCode too, which has no native telemetry): run id, pipeline, phase, repo, PR or issue number, size, model, result and the
+    # Bash command class counts of the task (test / build / read / other, from the tool calls kept in $tools_file; the command text itself
+    # is never exported). Fail-open: 3 s limit, errors are ignored. Off without FACTORY_OTLP_ENDPOINT.
+    otel_task_event() {
+      [ -n "${FACTORY_OTLP_ENDPOINT:-}" ] && command -v jq >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 || return 0
+      local rid pl cls
+      rid="$(otel_run_id)"; pl="${rid%-*}"
+      cls="$(jq -cs 'map(select(.tool == "bash") | (.a.c // "")) as $c
+        | def n(re): [$c[] | select(test(re))] | length;
+        {test: n("(^|[;&| ])(pytest|go test|npm (run )?test|npx (vitest|jest)|vitest|jest|cargo test|make test|phpunit|tox|python3? -m (pytest|unittest))( |$)"),
+         build: n("(^|[;&| ])(go (build|vet)|npm (run build|ci|install)|make|docker build|cargo build|tsc|kustomize build|pip3? install|uv (sync|pip)|ruff|mypy|eslint|shellcheck)( |$)"),
+         read: n("(^|[;&| ])(sed -n|cat|head|tail|nl|ls|grep|rg|find|wc|git (diff|log|show|status|blame))( |$)"),
+         total: ($c | length)}
+        | .other = ([.total - .test - .build - .read, 0] | max)' "$tools_file" 2>/dev/null)" || cls=""
+      [ -n "$cls" ] || cls='{"test":0,"build":0,"read":0,"other":0,"total":0}'
+      jq -cn --arg rid "${rid:-unknown}" --arg pl "$pl" --arg phase "$(otel_phase "$task")" --arg repo "${REPO_FULL_NAME:-}" \
+        --arg num "${PR_NUMBER:-${ISSUE_NUMBER:-}}" --arg size "$(printf '%s' "${size:-none}" | tr '[:upper:]' '[:lower:]')" \
+        --arg model "$4" --arg engine "${engine:-unknown}" --argjson rc "$1" --argjson s "$2" --argjson c "$cls" --argjson tools "${3:-null}" \
+        --arg ts "$(date +%s)000000000" '
+        def a(k; v): {key: k, value: (if (v|type) == "number" then {intValue: (v|tostring)} else {stringValue: (v|tostring)} end)};
+        {resourceLogs: [{
+          resource: {attributes: ([a("service.name"; "factory-agent"), a("factory.run_id"; $rid), a("factory.pipeline"; $pl), a("factory.phase"; $phase),
+            a("factory.repo"; $repo), a("factory.size"; $size), a("factory.engine"; $engine), a("factory.model"; $model)]
+            + (if $num != "" then [a("factory.number"; $num)] else [] end))},
+          scopeLogs: [{scope: {name: "factory.agent-run"}, logRecords: [{
+            timeUnixNano: $ts, severityText: "INFO", body: {stringValue: "factory.task"},
+            attributes: [a("event.name"; "factory.task"), a("factory.rc"; $rc), a("factory.duration_s"; $s),
+              a("factory.result"; (if $rc == 0 then "ok" elif $rc == 124 then "timeout" else "fail" end)),
+              a("factory.bash.test"; $c.test), a("factory.bash.build"; $c.build), a("factory.bash.read"; $c.read), a("factory.bash.other"; $c.other),
+              a("factory.tools.total"; ($tools.n // 0)), a("factory.tools.lsp"; ($tools.by.lsp // 0)), a("factory.tools.denied"; ($tools.denied // 0))]}]}]}]}' \
+        2>/dev/null | curl -sS -o /dev/null --connect-timeout 2 --max-time 3 -X POST -H 'Content-Type: application/json' --data-binary @- \
+          "${FACTORY_OTLP_ENDPOINT%/}/v1/logs" >/dev/null 2>&1 || true
     }
     engine_session=(bash -c 'echo $$ > "$0"; lib="$1"; shift; "$@"; rc=$?
       if [ -f "$lib" ]; then source "$lib"; proc_kill_session $$; proc_sweep "engine exit"; fi; exit $rc' "$engine_sid_file" /config/proc-sweep.sh)
@@ -1074,6 +1124,7 @@ data:
           + (if $err != "" then {err: $err} else {} end)' \
         "${ran[@]}" >> /workspace/out/agent-tasks.jsonl 2>/dev/null || true
     fi
+    otel_task_event "${rc:-0}" "$(( $(date +%s) - t0 ))" "${tools_json:-null}" "${used:-$engine}" || true
     exit "$rc"
   # Caps parallel agent tasks per engine (FIFO queue on Leases), sourced by agent-run.sh. Limits: LLM_SLOTS_* in routing.env.
   llm-slot.sh: |
