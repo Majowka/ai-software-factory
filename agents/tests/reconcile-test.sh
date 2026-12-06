@@ -1285,6 +1285,26 @@ started pr-review-agent-run-f1 && ok "review: the factory's own review (mode aut
 REVIEW_AGED_SECONDS=99999999 review_dispatch enforce 0 3
 started pr-review-agent-run-a2 && ! started pr-review-agent-run-d1 \
   && ok "review: with few free slots the factory's review (mode auto) goes with the pull request runs, a push review (observe) stays last" || bad "priority: $(tail -12 "$w/d/out.log")"
+# Aging: pull request runs take the free slots before new claims, but a run that waited RUN_AGED_SECONDS (default 300 s) and every run
+# of the canary repository start first, so a steady flow of pull request runs cannot starve an issue-comment-agent run (the canary's
+# first run waited 25 min in a queue of pull request runs). PR runs older than 180 s are their own task (TASK_MAP_WAIT), not "mapwait".
+cp "$w/d/runs.json" "$w/d/runs.reviews.json"
+{
+  run pr-comment-agent-run-k1 o/r#71 "$(now_iso -250)" true "" ""
+  run pr-comment-agent-run-k2 o/r#72 "$(now_iso -240)" true "" ""
+  run issue-comment-agent-run-k3 o/r#73 "$(now_iso -80)" true "" ""                    # young, not canary: behind the PR runs
+  run issue-comment-agent-run-k4 o/r#74 "$(now_iso -400)" true "" ""                   # waited more than 300 s: aged
+  run issue-comment-agent-run-k5 Majowka/factory-canary#2 "$(now_iso -10)" true "" ""  # a run of the canary repository
+} | jq -s '{items: ., metadata: {}}' > "$w/d/runs.json"
+rm -rf "$w/d/leases" "$w/d/tl"; mkdir -p "$w/d/leases" "$w/d/tl"; : > "$w/d/closed.txt"; : > "$w/d/task-of.txt"
+review_dispatch enforce 0 2
+started issue-comment-agent-run-k4 && started issue-comment-agent-run-k5 && ! started pr-comment-agent-run-k1 && ! started issue-comment-agent-run-k3 \
+  && ok "dispatcher: a run that waited 300 s and a run of the canary repository start before newer pull request runs" || bad "aging: $(grep -E 'started|active' "$w/d/out.log")"
+CANARY_REPO=none RUN_AGED_SECONDS=99999999 review_dispatch enforce 0 2
+started pr-comment-agent-run-k1 && started pr-comment-agent-run-k2 && ! started issue-comment-agent-run-k4 && ! started issue-comment-agent-run-k5 \
+  && ok "dispatcher: without aging and canary priority the pull request runs go first (the old order)" || bad "old order: $(grep -E 'started|active' "$w/d/out.log")"
+cp "$w/d/runs.reviews.json" "$w/d/runs.json"
+rm -rf "$w/d/leases" "$w/d/tl"; mkdir -p "$w/d/leases" "$w/d/tl"
 # OpenCode used up: on the Claude fallback an automatic review starts (within the fallback's slots); with no usable
 # fallback it waits
 llm_used_up() { jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-opencode", labels: {"ai-factory/llm-block": "opencode"},
