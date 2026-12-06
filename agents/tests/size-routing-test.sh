@@ -16,6 +16,7 @@ mkdir -p "$w/config" "$w/bin" "$w/workspace/out"
 for f in factory-overlay.sh regression-test.sh plan-spec.sh triage-spec.sh; do key "$f" > "$w/config/$f"; done
 key routing.env > "$w/prod-routing.env"
 key agent-run.sh | sed -e "s#/config/#$w/config/#g" -e "s#/workspace/#$w/workspace/#g" > "$w/agent-run.sh"
+mkdir -p "$w/config"; key agent-policy.sh > "$w/config/agent-policy.sh"
 : > "$w/config/review.env"
 printf 'FACTORY_CONFIG_MODE=enforce\nFACTORY_ALLOWED_MODELS_CLAUDE="sonnet haiku opus"\nFACTORY_ALLOWED_MODELS_CLAUDE_PLAN="opus sonnet haiku"\n' > "$w/config/factory-config.env"
 for e in opencode claude; do
