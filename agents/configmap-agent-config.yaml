@@ -948,7 +948,7 @@ data:
       # and only the MCP servers of --mcp-config (none)
       otel_env_for "$task" "$model"
       "${engine_session[@]}" \
-        env ${otel_env[@]+"${otel_env[@]}"} CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 timeout "$(run_seconds)" claude -p --model "$model" --settings /config/claude-settings.json \
+        env ${otel_env[@]+"${otel_env[@]}"} CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 FACTORY_LSP_READ_GATE="${lsp_plugins:+1}" timeout "$(run_seconds)" claude -p --model "$model" --settings /config/claude-settings.json \
         ${lsp_plugins:+--plugin-dir "$lsp_plugins"} \
         ${iso:+--setting-sources user --strict-mcp-config} --output-format json < "$prompt_file" > "$raw" 2> "$err"
       rc=$?
@@ -1759,6 +1759,7 @@ data:
           {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash /config/deny-source-print.sh"}]},
           {"matcher": "LSP", "hooks": [{"type": "command", "command": "bash /config/lsp-gate.sh mark"}]},
           {"matcher": "Edit|Write|MultiEdit", "hooks": [{"type": "command", "command": "bash /config/lsp-gate.sh gate"}]},
+          {"matcher": "Read", "hooks": [{"type": "command", "command": "bash /config/lsp-gate.sh read"}]},
           {"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash", "hooks": [{"type": "command", "command": "bash /config/deny-workflow-edit.sh"}]}
         ]
       },
@@ -1865,6 +1866,29 @@ data:
     dir="${FACTORY_LSP_GATE_DIR:-/tmp/factory-lsp-gate}/$sid"
     mkdir -p "$dir" 2>/dev/null || exit 0
     if [ "${1:-}" = mark ]; then : > "$dir/lsp" 2>/dev/null; exit 0; fi
+    # read: the first Read of a large (> FACTORY_LSP_READ_LINES, default 150 lines), git-tracked Go/Python/TypeScript file is refused until the session
+    # called LSP (telemetry 2026-12-06: LSP in 0 of 61 plans and 1 of 213 reviews, they have no Edit to gate). Own counters (2 per file, 4 per session)
+    # so that this never uses up the budget of the edit gate; the refused path is not a protected file (no refused-paths entry).
+    # Only where the session has the LSP tool at all: run_claude sets FACTORY_LSP_READ_GATE=1 when it passes the LSP plugins (not in the review of a
+    # pull request, which runs without language servers on purpose: tsserver executes code of the repository's node_modules).
+    if [ "${1:-}" = read ]; then
+      [ "${FACTORY_LSP_READ_GATE:-}" = 1 ] || exit 0
+      [ -e "$dir/lsp" ] && exit 0
+      path="$(jq -r '.tool_input.file_path // empty' <<<"$in" 2>/dev/null)" || exit 0
+      case "$path" in *.go|*.py|*.pyi|*.ts|*.tsx) ;; *) exit 0 ;; esac
+      [ -f "$path" ] || exit 0
+      [ "$(wc -l < "$path" 2>/dev/null || echo 0)" -gt "${FACTORY_LSP_READ_LINES:-150}" ] || exit 0
+      git -c core.fsmonitor=false -C "$(dirname "$path")" ls-files --error-unmatch -- "$path" >/dev/null 2>&1 || exit 0
+      key="$(printf '%s' "$path" | cksum | cut -d' ' -f1)"
+      n="$(cat "$dir/rdenied-$key" 2>/dev/null || echo 0)"; [[ "$n" =~ ^[0-9]+$ ]] || n=0
+      t="$(cat "$dir/rdenied" 2>/dev/null || echo 0)"; [[ "$t" =~ ^[0-9]+$ ]] || t=0
+      [ "$n" -lt 2 ] && [ "$t" -lt 4 ] || exit 0
+      echo $((n + 1)) > "$dir/rdenied-$key" 2>/dev/null || exit 0
+      echo $((t + 1)) > "$dir/rdenied" 2>/dev/null || exit 0
+      jq -cn --arg f "$(basename "$path")" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny",
+        permissionDecisionReason: ("Reading " + $f + " is not allowed here yet: it is a large source file and the factory requires one LSP call before the first read of such a file. Nothing was read. Call the LSP tool now (documentSymbol on this file with line 1 and character 1, or findReferences / goToDefinition on the symbol you look for), then Read only the range you need (offset and limit) from its answer.")}}'
+      exit 0
+    fi
     [ "${1:-}" = gate ] || exit 0
     [ -e "$dir/lsp" ] && exit 0
     path="$(jq -r '.tool_input.file_path // empty' <<<"$in" 2>/dev/null)" || exit 0
@@ -1963,6 +1987,11 @@ data:
       if [ -s "$1.stale" ]; then
         printf '%s\n' "The issue's title or description changed after this specification was written: where they disagree, the current description wins."
       fi
+    }
+    # plan_lsp_rules: the paragraph of the plan prompt about the LSP tool. Plans did 0 LSP calls in 61 runs (telemetry 2026-12-06) and read the
+    # code with Read and grep chains; the Read gate of lsp-gate.sh refuses the first read of a large source file until an LSP call was made.
+    plan_lsp_rules() {
+      printf '\n%s\n' "Finding the code (required): this plan is built on code you looked up, not on guesses. In Go, Python and TypeScript files use the LSP tool (its schema is already loaded; there is no ToolSearch). Before you read a source file of more than 150 lines call LSP documentSymbol on it (filePath, line 1, character 1) and then Read only the range you need (offset and limit; lines in LSP answers count from 0, add 1). Before the plan says that a function, method, type or constant changes, call LSP findReferences (or incomingCalls) on it and name the callers that the change touches. Use goToDefinition instead of grepping a name through the repository. Use grep only for text that is not a symbol (messages, config keys, file names). Do not print parts of source files with sed -n, cat, head or tail in bash."
     }
     # plan_history_rules: the paragraph of the plan prompt about the earlier runs of the task (planning flow, B2); nothing
     # when there are none. The history is the Lease annotation ai-factory/history read through the bundle of
