@@ -89,4 +89,8 @@ check "delta: a changed script or base branch runs the full gate" "[ \"\$(order)
 echo manifest > "$w/sh/backend.passed-manifest"; echo "$env_sum" > "$w/sh/backend.passed-env"; rm -f "$w/shard-order"
 out="$(RED_SHARDS=unit-api bash "$w/shard-driver.sh")"
 check "delta: a red delta test fails the gate and keeps the manifest" "[ \"\$out\" = rc=1 ] && [ -s $w/sh/backend.passed-manifest ]"
+echo manifest > "$w/sh/backend.passed-manifest"; echo "$env_sum" > "$w/sh/backend.passed-env"; rm -f "$w/shard-order"; rm -f "$w/sh/backend.failed-shards"
+printf 'tests/integration/test_z.py\n' > "$w/delta-select"
+out="$(bash "$w/shard-driver.sh")"
+check "delta: selected tests outside every shard: full gate, not an empty pass" "[ \"\$(order)\" = 'unit-core unit-api unit-services unit-bridge ' ]"
 [ "$fails" -eq 0 ] && echo "all ok" || { echo "$fails failed"; exit 1; }

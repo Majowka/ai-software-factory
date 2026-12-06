@@ -2953,7 +2953,8 @@ data:
         n=$((n + 1))
         case "$f" in
           */__init__.py|*/conftest.py|backend/conftest.py) return 1 ;;
-          backend/tests/*.py) [ -f "$f" ] && tests+="${f#backend/}"$'\n'; continue ;;   # a deleted test has nothing to run
+          backend/tests/*/test_*.py|backend/tests/test_*.py|backend/tests/*/*_test.py|backend/tests/*_test.py) [ -f "$f" ] && tests+="${f#backend/}"$'\n'; continue ;;   # a deleted test has nothing to run
+          backend/tests/*) return 1 ;;   # a helper, fixture or data file under tests/: its importers are unknown, run the full gate
           backend/app/core/*|backend/app/models/*|backend/app/db/*|backend/app/schemas/*|backend/app/main.py|backend/app/config*|backend/app/database*|backend/app/dependencies*|backend/app/deps*) return 1 ;;
           backend/app/*.py)
             [ -f "$f" ] || return 1
@@ -3044,16 +3045,23 @@ data:
         delta_tests="$(backend_delta_select <<<"$dfiles")" || delta_tests=""
       fi
       rm -f "${GATE_LOGS}/backend.note"
+      # The selected tests per shard; a test outside the four shards is not run by the CI shards either, and when none is left
+      # nothing would run at all: the full gate then
+      local -A shard_sel=(); local p
       if [ -n "$delta_tests" ]; then
-        local sel p
+        for s in unit-core unit-api unit-services unit-bridge; do
+          while IFS= read -r t; do
+            for p in $(shard_paths "$s"); do case "$t" in "$p"*) shard_sel[$s]+="$t "; break ;; esac; done
+          done <<<"$delta_tests"
+        done
+        [ "${#shard_sel[@]}" -gt 0 ] || delta_tests=""
+      fi
+      if [ -n "$delta_tests" ]; then
         echo "=== backend delta mode: $(grep -c . <<<"$dfiles") changed file(s) since the passing run, $(grep -c . <<<"$delta_tests") test file(s) ==="
         for s in unit-core unit-api unit-services unit-bridge; do
-          sel=()
-          while IFS= read -r t; do
-            for p in $(shard_paths "$s"); do case "$t" in "$p"*) sel+=("$t"); break ;; esac; done
-          done <<<"$delta_tests"
-          [ "${#sel[@]}" -gt 0 ] || continue
-          shard "$s" "${sel[@]}" || rc=1
+          [ -n "${shard_sel[$s]:-}" ] || continue
+          # shellcheck disable=SC2086 # paths without spaces
+          shard "$s" ${shard_sel[$s]} || rc=1
         done
         rm -f test*.db "$mf_now"
         printf 'delta: only the tests the fix touches ran (%s test files; full gate passed on the tree before the fix)\n' "$(grep -c . <<<"$delta_tests")" > "${GATE_LOGS}/backend.note"

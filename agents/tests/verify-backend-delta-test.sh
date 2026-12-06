@@ -37,6 +37,7 @@ check "a changed module also runs the tests of its importers (one level)" "grep 
 sel backend/app/services/lonely.py >/dev/null; check "a module no test mentions: full gate" "[ \$? -eq 1 ]"
 sel backend/app/core/config.py >/dev/null; check "core/ is shared: full gate" "[ \$? -eq 1 ]"
 sel backend/requirements_ci.txt >/dev/null; check "requirements: full gate" "[ \$? -eq 1 ]"
+sel backend/tests/helpers/factories.py >/dev/null; check "a helper under tests/ (not test_*.py): full gate" "[ \$? -eq 1 ]"
 sel backend/tests/conftest.py >/dev/null; check "conftest: full gate" "[ \$? -eq 1 ]"
 sel scripts/x.py >/dev/null; check "scripts/: full gate" "[ \$? -eq 1 ]"
 sel backend/app/services/__init__.py >/dev/null; check "__init__: full gate" "[ \$? -eq 1 ]"
