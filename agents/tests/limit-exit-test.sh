@@ -12,6 +12,7 @@ key() { awk -v k="$1" '$0 == "  " k ": |" { inside = 1; next } inside && /^  [^ 
   "$repo_root/agents/configmap-agent-config.yaml"; }
 mkdir -p "$w/config" "$w/workspace/out" "$w/bin" "$w/home" "$w/repo"
 key agent-run.sh | sed -e "s#/config/#$w/config/#g" -e "s#/workspace/#$w/workspace/#g" > "$w/agent-run.sh"
+mkdir -p "$w/config"; key agent-policy.sh > "$w/config/agent-policy.sh"
 printf 'LLM_RATE_RETRIES=0\n' > "$w/config/routing.env"
 stub() { printf '#!/usr/bin/env bash\ncat > /dev/null\n%s\n' "$2" > "$w/bin/$1"; chmod +x "$w/bin/$1"; }
 run() { # <task>: the task through agent-run.sh with Claude fixed and no fallback

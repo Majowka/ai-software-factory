@@ -12,6 +12,7 @@ key() { awk -v k="$1" '$0 == "  " k ": |" { inside = 1; next } inside && /^  [^ 
   "$repo_root/agents/configmap-agent-config.yaml"; }
 mkdir -p "$w/config" "$w/workspace/out" "$w/bin" "$w/home" "$w/repo"
 key agent-run.sh | sed -e "s#/config/#$w/config/#g" -e "s#/workspace/#$w/workspace/#g" > "$w/agent-run.sh"
+mkdir -p "$w/config"; key agent-policy.sh > "$w/config/agent-policy.sh"
 printf 'LLM_RATE_RETRIES=0\n' > "$w/config/routing.env"
 # 250 KiB, more than the kernel's limit of one argument (MAX_ARG_STRLEN, 128 KiB), with a marker at both ends
 prompt="$(printf 'START-OF-PROMPT\n'; head -c 256000 /dev/zero | tr '\0' x; printf '\nEND-OF-PROMPT')"

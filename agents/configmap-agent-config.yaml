@@ -401,6 +401,43 @@ data:
       local f="${TMPDIR:-/tmp}/run-note-calls-$1" n
       n=$(( $(cat "$f" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$f" 2>/dev/null; echo "$n"
     }
+  # ONE policy for every agent invocation (agent-run.sh sources it and applies it to every task of every pipeline: plan, implement, fix, ci-fix,
+  # review, self-review, triage, requirements, and any task added later). Before this file the rules were copied into the prompts of four
+  # pipelines and the ci-fix task, the review, triage and requirements had a part of them or none (ci-fix had no test rule, mm runs of 2026-12-06).
+  # policy_parts <TASK> lists the parts a task gets; the DEFAULT (any other task) is `nav`, so a new task is covered without a line here.
+  #   nav       finding code: LSP before reading large Go/Python/TypeScript files, Read with offset/limit, no bash file prints (the hooks
+  #             lsp-gate.sh read|gate and deny-source-print.sh enforce the same for Claude Code, in every task, through claude-settings.json)
+  #   plan      the plan names path:Symbol locations and the targeted test command
+  #   tests     only targeted tests in the session (hook deny-full-suite.sh, FACTORY_TARGETED_TESTS)
+  #   readonly  the review: Read with offset and limit and no bash file prints; NO LSP
+  # EXCEPTIONS (the only ones; tests/agent-policy-test.sh fails on any other deviation):
+  #   REVIEW of a pull request (AGENT_ISOLATED set) has no LSP: it runs without language servers on purpose (typescript-language-server runs the tsserver of
+  #   the checkout's node_modules, i.e. code of the pull request); the Read gate is off there too (run_claude sets FACTORY_LSP_READ_GATE only
+  #   with the LSP plugins).
+  #   PLAN, REVIEW, TRIAGE, REQUIREMENTS have no test rule: they do not run tests.
+  agent-policy.sh: |
+    policy_parts() {
+      case "$1" in
+        PLAN) echo "nav plan" ;;
+        IMPLEMENT|FIX|CI_FIX) echo "nav tests" ;;
+        # the review of a pull request is isolated (AGENT_ISOLATED, same test as $rev in agent-run.sh); the self-review of verify is not and has LSP
+        REVIEW) case "${AGENT_ISOLATED:-}" in ""|0) echo "nav" ;; *) echo "readonly" ;; esac ;;
+        *) echo "nav" ;;
+      esac
+    }
+    policy_has() { case " $(policy_parts "$1") " in *" $2 "*) return 0 ;; *) return 1 ;; esac; }
+    # agent_policy_prompt <TASK>: the paragraphs of the task, each one starting with a blank line
+    agent_policy_prompt() {
+      local part
+      for part in $(policy_parts "$1"); do
+        case "$part" in
+          nav) printf '\n\n%s' "Finding the code (required, the pipeline enforces it): in Go, Python and TypeScript files use the LSP tool (lsp with operation documentSymbol, findReferences, goToDefinition or incomingCalls, filePath, line, character; 1-based, line 1 and character 1 for documentSymbol; in Claude Code it is named LSP and its schema is already loaded, there is no ToolSearch). Before you read a source file of more than 150 lines call documentSymbol on it and read only the range you need with the read tool (offset and limit; the lines in LSP answers count from 0, add 1). Before you change or rename a function, method, type or constant call findReferences on it and read the uses your change touches. Use goToDefinition instead of grepping a name through the repository, and grep only for text that is not a symbol (messages, config keys, file names). If an LSP call fails, say so in one line and carry on with the read tool; workspaceSymbol returns nothing here, skip it. Never print parts of files in bash (sed -n, cat, head, tail, nl): the pipeline refuses it; use the read tool with offset and limit, and do not read the same range twice." ;;
+          readonly) printf '\n\n%s' "Reading code (required, the pipeline enforces it): read files with the read tool (offset and limit), not with sed -n, cat, head, tail or nl in bash, which are refused; find symbols with grep -n and read only the range you need. This review has no language server (it runs on code of a pull request), so there is no lsp tool; do not read the same range twice." ;;
+          plan) printf '\n\n%s' "Make the plan usable without another search (required): every checklist step names where the change goes as path/to/file.ext:Symbol (the function, method, type or constant, from the LSP answers you already have), and every test step gives the exact command that runs only that test (go test -run TestName ./pkg/path, vitest run path/to/file.test.ts, pytest path/to/test_file.py::test_name), not a whole suite. The implementer starts from these locations and commands and does not search again, so list the files you read to find them only as far as they are needed for a step." ;;
+          tests) printf '\n\n%s' "Tests and reading (the pipeline enforces the test rule): in this session run only the tests that cover your change: go test -run <Name> ./<package>, vitest run <file>, pytest <file>::<test> (or -k). Do not run a whole test suite, the race detector over the repository, go vet, golangci-lint, gofmt -l or the project's lint and CI targets: the verify step after you runs the complete checks, and a second run here only costs time. If a targeted test fails, fix it and run that test again. If the task has a plan with path:Symbol locations and test commands, start from them: do not search for or re-read a file the plan already names (read only the range you edit, with offset and limit), and do not read the same range twice." ;;
+        esac
+      done
+    }
   # Runs one agent task with the engine chosen in routing.env: agent-run.sh <task> <timeout> <log file> <prompt>.
   # Returns the engine's exit code (124 on timeout). Credentials come from the environment of the step:
   # OPENCODE_API_KEY (secret opencode-go) and CLAUDE_CODE_OAUTH_TOKEN (secret claude-code-oauth).
@@ -456,12 +493,15 @@ data:
     # In-session tests and repeat reads (telemetry 2026-12-06: implement sessions spent 68% of their time in tools, mostly full test suites that verify
     # runs again anyway; 34 of 101 reads were repeats). Every plan names the code and the targeted test; implement and fix run only that test.
     # The Bash hook deny-full-suite.sh enforces the test rule for Claude Code (FACTORY_TARGETED_TESTS, set in run_claude); OpenCode only gets the paragraph.
-    case "$task" in
-      PLAN)
-        prompt="${prompt}"$'\n\n'"Make the plan usable without another search (required): every checklist step names where the change goes as path/to/file.ext:Symbol (the function, method, type or constant, from the LSP answers you already have), and every test step gives the exact command that runs only that test (go test -run TestName ./pkg/path, vitest run path/to/file.test.ts, pytest path/to/test_file.py::test_name), not a whole suite. The implementer starts from these locations and commands and does not search again, so list the files you read to find them only as far as they are needed for a step." ;;
-      IMPLEMENT|FIX)
-        prompt="${prompt}"$'\n\n'"Tests and reading (the pipeline enforces the test rule): in this session run only the tests that cover your change: go test -run <Name> ./<package>, vitest run <file>, pytest <file>::<test> (or -k). Do not run a whole test suite, the race detector over the repository, go vet, golangci-lint, gofmt -l or the project's lint and CI targets: the verify step after you runs the complete checks, and a second run here only costs time. If a targeted test fails, fix it and run that test again. If the task has a plan with path:Symbol locations and test commands, start from them: do not search for or re-read a file the plan already names (read only the range you edit, with offset and limit), and do not read the same range twice." ;;
-    esac
+    # The shared agent policy (agent-policy.sh: one table for every task); a missing file is loud, never silent
+    if [ -f /config/agent-policy.sh ]; then
+      source /config/agent-policy.sh
+      prompt="${prompt}$(agent_policy_prompt "$task")"
+    else
+      # Fail closed: without the policy no test rule and no Read gate would apply (exit 78 fails the step like any engine error)
+      echo "agent-run.sh: /config/agent-policy.sh is missing: refusing to run the agent without the shared policy" >&2
+      exit 78
+    fi
     # The engines read the prompt from this file on stdin (claude -p and opencode run both take a piped prompt)
     prompt_file="$(mktemp)"; trap 'rm -f "$prompt_file"' EXIT; printf '%s' "$prompt" > "$prompt_file"
     set -a; source /config/routing.env; [ -f /config/telemetry.env ] && source /config/telemetry.env; set +a
@@ -702,7 +742,7 @@ data:
           | select(test("has been denied|requested permissions|not allowed here|Not edited:|Do not retry this command|hook.{0,20}(denied|blocked)"; "i")) | {d: 1, id: $id}' "$f" >> "$denied_file" 2>/dev/null || true
       done < <(find "$HOME/.claude/projects" -name '*.jsonl' -newer "$1" 2>/dev/null)
     }
-    # tool_summary: {n, by: {tool: count}, out_chars: {tool: characters of the results kept in the context (OpenCode only)}, bash_reads (bash calls that print file parts: sed -n, cat, head, tail), reads: [{f, n}] (files with a repeated read: a read whose offset/limit range overlaps an earlier read of the same file, so other ranges of one file are not repeats; n = 1 + its repeated reads, so n - 1 counts them; at most 3, the last 50 characters of the path: the summary shares 4 KB with the rest of the run's results)} of tools_file, or null
+    # tool_summary: {n, by: {tool: count}, out_chars: {tool: characters of the results kept in the context (OpenCode only)}, bash_reads (bash commands that START with a print of file parts: sed -n, cat, head, tail, nl; a filter after a pipe is not one), bash_read_ex (the first 3 of them, 70 characters each), reads: [{f, n}] (files with a repeated read: a read whose offset/limit range overlaps an earlier read of the same file, so other ranges of one file are not repeats; n = 1 + its repeated reads, so n - 1 counts them; at most 3, the last 50 characters of the path: the summary shares 4 KB with the rest of the run's results)} of tools_file, or null
     tool_summary() {
       [ -s "$tools_file" ] || { echo null; return; }
       # Reads: the Read calls and the line ranges that bash prints (sed -n 'A,Bp' file, cat / head / tail / nl file = the whole file) in the order of the
@@ -719,7 +759,8 @@ data:
         | ($ev | reduce .[] as $r ({seen: [], rep: []}; (if any(.seen[]; .f == $r.f and .s < $r.e and $r.s < .e) then .rep += [$r.f] else . end) | .seen += [$r]) | .rep) as $rep
         | {n: length, by: (group_by(.tool) | map({(.[0].tool): length}) | add),
         out_chars: ([.[] | select(.ob != null)] | group_by(.tool) | map({(.[0].tool): (map(.ob) | add)}) | add),
-        bash_reads: ([.[] | select(.tool == "bash" and ((.a.c // "") | test("(^|[;&| ])(sed -n|cat|head|tail|nl) "))) ] | length),
+        bash_reads: ([.[] | select(.tool == "bash" and ((.a.c // "") | test("(^|[;&] *)(sed -n|cat|head|tail|nl) "))) ] | length),
+        bash_read_ex: ([.[] | select(.tool == "bash" and ((.a.c // "") | test("(^|[;&] *)(sed -n|cat|head|tail|nl) "))) | (.a.c | .[0:70])] | .[0:3]),
         reads: ($rep | group_by(.) | map(. as $f | {f: (.[0] | .[-50:]), n: (length + 1)}) | sort_by(-.n) | .[0:3]),
         repeat_reads: ($rep | length), read_calls: ($ev | length),
         waits: ([.[] | select((.tool | IN("monitor", "taskoutput", "taskstop")) or (.tool == "bash" and ((.a.c // "") | test("(^|[;&| ])sleep "))))] | length)}
@@ -1009,11 +1050,13 @@ data:
       local model out raw err until_ts now_ts
       claude_limited=""
       # Only the tasks that change code run tests in the session (deny-full-suite.sh)
-      case "$task" in IMPLEMENT|FIX) targeted_tests=1 ;; *) targeted_tests="" ;; esac
+      if policy_has "$task" tests; then targeted_tests=1; else targeted_tests=""; fi
       # Language-server plugins of the image (manifests for gopls, pyright, typescript-language-server): the LSP tool of Claude Code
       lsp_plugins="${FACTORY_LSP_PLUGINS:-/opt/factory/lsp-plugins}"; [ -d "$lsp_plugins" ] || lsp_plugins=""
       # Not in the review of a pull request: typescript-language-server runs the tsserver of the repository's node_modules
       [ -z "$rev" ] || lsp_plugins=""
+      # The Read gate (lsp-gate.sh read) follows the policy too: on for every task with the `nav` part, and only where the LSP plugins are loaded
+      if policy_has "$task" nav && [ -n "$lsp_plugins" ]; then lsp_read_gate=1; else lsp_read_gate=""; fi
       model="${fc_model_claude:-$(pick CLAUDE_MODEL sonnet)}"
       # The subscription is shared with people (Claude Max): above CLAUDE_MAX_5H_PCT of the 5-hour window or
       # CLAUDE_MAX_7D_PCT of the week (claude_usage, Lease llm-block-claude) no task calls Claude before the reset
@@ -1039,7 +1082,7 @@ data:
       # and only the MCP servers of --mcp-config (none)
       otel_env_for "$task" "$model"
       "${engine_session[@]}" \
-        env ${otel_env[@]+"${otel_env[@]}"} CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 FACTORY_LSP_READ_GATE="${lsp_plugins:+1}" FACTORY_TARGETED_TESTS="$targeted_tests" timeout "$(run_seconds)" claude -p --model "$model" --settings /config/claude-settings.json \
+        env ${otel_env[@]+"${otel_env[@]}"} CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 FACTORY_LSP_READ_GATE="$lsp_read_gate" FACTORY_TARGETED_TESTS="$targeted_tests" timeout "$(run_seconds)" claude -p --model "$model" --settings /config/claude-settings.json \
         ${lsp_plugins:+--plugin-dir "$lsp_plugins"} \
         ${iso:+--setting-sources user --strict-mcp-config} --output-format json < "$prompt_file" > "$raw" 2> "$err"
       rc=$?
@@ -1867,6 +1910,244 @@ data:
         "ENABLE_TOOL_SEARCH": "false"
       }
     }
+  # PreToolUse guard for Bash, called by deny-source-print.sh for what its extension rules do not catch (mm #6520, run ce3ec24e: several `sed -n` in one
+  # command and a python heredoc that rewrote install.sh and a test file went through). Python with shlex: quote-aware, loops, variables, heredocs.
+  # Prints of any file (logs and scratch files excepted) and shell rewrites of tracked files are refused with the right tool named; 6 refusals per session.
+  bash-guard.py: |
+    #!/usr/bin/env python3
+    """PreToolUse guard for Bash (called by deny-source-print.sh for what that hook does not catch). Reads the hook JSON on stdin.
+    Quote-aware: the command is split into simple commands (; && || | newline, ( ), loops) with shlex, heredoc bodies are taken out first.
+    Refuses (JSON deny with a reason, the command does not run):
+      (a) printing a file through bash: sed -n / --quiet, cat, head, tail, nl, tac, less, more, bat with a file operand or `< file`, in ANY position of a
+          compound command, also with a variable operand ($f); logs and scratch files (.log .out .txt .csv .tsv, /tmp, /var/log) stay allowed;
+      (b) rewriting a git-tracked file of the repository through the shell instead of the Edit tool (which carries the LSP gate): sed -i / perl -i,
+          tee, > and >> redirects, cp / mv / install onto it, and python / node / ruby / perl scripts (heredoc, -c, -e) that write to it.
+    New files (not tracked) are not guarded. At most BG_MAX refusals per session, then the command goes through. Fail-open on any error."""
+    import sys, json, os, re, shlex, subprocess
+
+    BG_MAX = 6
+    PATHLIKE = re.compile(r'[\w@./+-]+\.(?:go|py|pyi|ts|tsx|js|jsx|mjs|cjs|sh|rs|java|kt|sql|css|html|json|ya?ml|toml|md|xml|lock|mod|sum)\b')
+    LOGLIKE = re.compile(r'(\.(log|out|txt|csv|tsv|err|tmp|diff|patch)$)|^/(tmp|var/log|proc|dev)(/|$)')
+    PRINTERS = {"cat", "head", "tail", "nl", "tac", "less", "more", "bat", "batcat"}
+    OPTARG = {"head": {"-n", "-c", "--lines", "--bytes"}, "tail": {"-n", "-c", "--lines", "--bytes", "-s", "--sleep-interval"},
+              "nl": {"-b", "-n", "-w", "-s", "-v", "-i", "-l", "-h", "-f", "-d"}, "cat": set(), "tac": {"-s"}, "less": {"-p", "-b", "-h", "-j", "-x"},
+              "more": {"-n", "-p"}, "bat": {"-l", "-r", "-H", "-L", "-m", "--language", "--line-range"}, "batcat": {"-l", "-r", "-H", "-L", "-m"}}
+    WRITE_IND = re.compile(r'write_text|write_bytes|\.write\(|open\([^)]*,\s*["\'][wax+]|writeFileSync|appendFileSync|File\.write|shutil\.(copy|move)|os\.(rename|replace)|\.rename\(|fs\.write|\bsed\b[^\n]*\s-[A-Za-z]*i|print\([^)]*file\s*=')
+    INTERP = re.compile(r'(^|[;&|(]\s*|\bdo\s+|\bthen\s+)(env\s+(\S+=\S+\s+)*)?(uv\s+run\s+)?(python[0-9.]*|node|ruby|perl)\b')
+    SHELL = re.compile(r'(^|[;&|(]\s*)((sudo|env|exec|xargs|command|nohup|time)\s+)*(/\S*/)?(bash|sh|zsh|dash)(\s|$)')
+    OPS = {";", "&&", "||", "|", "&", "(", ")", "|&", ";;"}
+    PREFIX = {"do", "then", "else", "elif", "{", "}", "!", "time", "if", "while", "until", "nohup", "exec", "command", "sudo"}
+
+
+    def split_heredocs(cmd):
+        lines, out, docs, i = cmd.split("\n"), [], [], 0
+        while i < len(lines):
+            line = lines[i]
+            out.append(line)
+            i += 1
+            for m in re.finditer(r'(?<!<)<<(-?)\s*(["\']?)([A-Za-z_][A-Za-z0-9_]*)\2', line):
+                body = []
+                while i < len(lines):
+                    l = lines[i]
+                    i += 1
+                    if (l.lstrip("\t") if m.group(1) else l).strip() == m.group(3):
+                        break
+                    body.append(l)
+                docs.append((line, "\n".join(body)))
+        return "\n".join(out), docs
+
+
+    def newlines_to_semicolons(s):
+        res, q, esc = [], "", False
+        for ch in s:
+            if esc:
+                res.append(ch); esc = False; continue
+            if ch == "\\" and q != "'":
+                res.append(ch); esc = True; continue
+            if q:
+                if ch == q: q = ""
+                res.append(ch); continue
+            if ch in "'\"":
+                q = ch
+            if ch == "\n":
+                res.append(" ; "); continue
+            res.append(ch)
+        return "".join(res)
+
+
+    def commands(cmd):
+        """-> list of (tokens, preceded_by_pipe, redirects_out, redirects_in)"""
+        lex = shlex.shlex(newlines_to_semicolons(cmd), posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        toks = list(lex)
+        res, cur, pipe, prev_op = [], [], False, ""
+        def flush():
+            nonlocal cur, pipe
+            if cur:
+                res.append((cur, pipe)); cur = []
+        for t in toks:
+            if t in OPS or re.fullmatch(r"[;&|()]+", t):
+                flush(); pipe = t in ("|", "|&"); continue
+            cur.append(t)
+        flush()
+        out = []
+        for cur, pipe in res:
+            c, ro, ri, i = [], [], [], 0
+            while i < len(cur):
+                t = cur[i]
+                if re.fullmatch(r"\d*>>?|>\||&>>?", t) and i + 1 < len(cur):
+                    ro.append(cur[i + 1]); i += 2; continue
+                if re.fullmatch(r"\d*>&|<&", t):
+                    i += 2; continue
+                if t == "<" and i + 1 < len(cur):
+                    ri.append(cur[i + 1]); i += 2; continue
+                if t in ("<<<", "<<") or t.startswith("<<"):
+                    i += 2 if t in ("<<<", "<<") else 1; continue
+                c.append(t); i += 1
+            while c and (c[0] in PREFIX or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", c[0])):
+                c = c[1:]
+            if c and c[0] in ("timeout",) and len(c) > 1:
+                c = c[2:]
+            if c and c[0] == "env":
+                c = [x for x in c[1:] if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", x)]
+            if c or ro or ri:
+                out.append((c, pipe, ro, ri))
+        return out
+
+
+    def operands(name, toks):
+        ops, skip, use_e = [], False, False
+        rest = toks[1:]
+        for i, t in enumerate(rest):
+            if skip:
+                skip = False; continue
+            if t == "--":
+                ops += rest[i + 1:]; break
+            if t.startswith("-") and t != "-":
+                if name == "sed" and t in ("-e", "-f", "--expression", "--file"):
+                    use_e = True; skip = True
+                elif t in OPTARG.get(name, ()):
+                    skip = True
+                continue
+            ops.append(t)
+        if name == "sed" and not use_e and ops:
+            ops = ops[1:]
+        return ops
+
+
+    def sed_flags(toks):
+        quiet = inplace = False
+        for t in toks[1:]:
+            if t in ("--quiet", "--silent"): quiet = True
+            elif t in ("--in-place",) or t.startswith("--in-place="): inplace = True
+            elif re.fullmatch(r"-[A-Za-z]+", t):
+                if "n" in t: quiet = True
+                if "i" in t: inplace = True
+            elif re.fullmatch(r"-i\S*", t): inplace = True
+        return quiet, inplace
+
+
+    def tracked(path, cwd):
+        if not path or path.startswith("$") or "$(" in path or "`" in path:
+            return False
+        p = path if os.path.isabs(path) else os.path.join(cwd, path)
+        if not os.path.isfile(p):
+            return False
+        try:
+            return subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", os.path.dirname(p) or ".", "ls-files", "--error-unmatch", "--", os.path.basename(p)],
+                                  capture_output=True, timeout=5).returncode == 0
+        except Exception:
+            return False
+
+
+    def analyse(cmd, cwd, depth=0):
+        """-> (kind, subject) of the first violation or None"""
+        body_cmd, docs = split_heredocs(cmd)
+        shell_bodies = []
+        for line, body in docs:
+            if SHELL.search(line):
+                shell_bodies.append(body)
+            elif INTERP.search(line) and WRITE_IND.search(body):
+                for m in PATHLIKE.finditer(body):
+                    if tracked(m.group(0), cwd):
+                        return ("write", m.group(0))
+        for line, body in docs:
+            pass
+        for tokens, pipe, ro, ri in commands(body_cmd):
+            name = os.path.basename(tokens[0]) if tokens else ""
+            files_written = list(ro)
+            if name == "sed" and tokens:
+                quiet, inplace = sed_flags(tokens)
+                ops = operands("sed", tokens)
+                if inplace:
+                    files_written += ops
+                elif quiet and not ro:
+                    for f in ops + ri:
+                        if f != "-" and not LOGLIKE.search(f):
+                            return ("print", f)
+            elif name in PRINTERS and not ro:
+                for f in operands(name, tokens) + ri:
+                    if f != "-" and not LOGLIKE.search(f):
+                        return ("print", f)
+            elif name == "tee":
+                files_written += operands("tee", tokens)
+            elif name in ("cp", "mv", "install", "rsync") and len(tokens) > 2:
+                files_written.append(operands(name, tokens)[-1] if operands(name, tokens) else "")
+            elif name == "perl" and any(re.fullmatch(r"-[A-Za-z]*i\S*", t) for t in tokens[1:]):
+                files_written += [t for t in tokens[1:] if PATHLIKE.fullmatch(t)]
+            elif re.fullmatch(r"python[0-9.]*|node|ruby|perl", name):
+                script = " ".join(t for i, t in enumerate(tokens) if i and tokens[i - 1] in ("-c", "-e"))
+                if script and WRITE_IND.search(script):
+                    for m in PATHLIKE.finditer(script):
+                        if tracked(m.group(0), cwd):
+                            return ("write", m.group(0))
+            for f in files_written:
+                if f and tracked(f, cwd):
+                    return ("write", f)
+        if depth < 2:
+            for b in shell_bodies:
+                r = analyse(b, cwd, depth + 1)
+                if r:
+                    return r
+        return None
+
+
+    def main():
+        data = json.load(sys.stdin)
+        cmd = (data.get("tool_input") or {}).get("command") or ""
+        if not cmd:
+            return
+        cwd = data.get("cwd") or os.getcwd()
+        sid = data.get("session_id") or ""
+        r = analyse(cmd, cwd)
+        if not r:
+            return
+        if re.fullmatch(r"[A-Za-z0-9._-]{1,80}", sid):
+            d = os.path.join(os.environ.get("FACTORY_LSP_GATE_DIR", "/tmp/factory-lsp-gate"), sid)
+            try:
+                os.makedirs(d, exist_ok=True)
+                f = os.path.join(d, "bash-guard-denied")
+                n = int(open(f).read().strip() or 0) if os.path.exists(f) else 0
+                if n >= BG_MAX:
+                    return
+                open(f, "w").write(str(n + 1))
+            except Exception:
+                pass
+        kind, subj = r
+        if kind == "print":
+            why = ("Printing " + os.path.basename(subj) + " through bash is not allowed here. Nothing in this command ran. Read the file with the Read tool "
+                   "(offset and limit) or ask the LSP tool, then run the command again WITHOUT that part (the rest of it is fine). Do not retry it unchanged.")
+        else:
+            why = ("Changing " + os.path.basename(subj) + " through the shell is not allowed here: it is a tracked source file and nothing was changed. "
+                   "Change existing files with the Edit tool (for Go, Python and TypeScript the factory requires one LSP call before the first edit), "
+                   "not with sed -i, tee, redirects, cp/mv or a python/node script. New files may be created with a heredoc or the Write tool.")
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why}}))
+
+
+    try:
+        main()
+    except Exception:
+        pass
   # PreToolUse hook of Claude Code for Bash (claude-settings.json): a command that prints a source file (sed -n, nl, cat, head, tail of a
   # .go/.py/.ts/.tsx/.js file, in any part of a compound command, a heredoc included) is refused WITH a reason the agent reads (a command that
   # does more runs with only those parts replaced by an echo, see below). The deny
@@ -1895,7 +2176,12 @@ data:
           shell = ($0 ~ /(^|[;&|(])[[:space:]]*((sudo|env|exec|xargs|command|nohup|time)[[:space:]]+)*(\/[^[:space:]]*\/)?(bash|sh|zsh|dash|ksh|eval|source)([[:space:]]|$)/) }
         END { if (tag != "") flush() }' \
       | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g' | tr ';&|()`' '\n' \
-      | grep -v '[<>]' | grep -E "^[[:space:]]*(sed[[:space:]]+-n|nl|cat|head|tail)[[:space:]].*\.(go|py|ts|tsx|js)['\"]?([[:space:]]|$)")" || exit 0
+      | grep -v '[<>]' | grep -E "^[[:space:]]*(sed[[:space:]]+-n|nl|cat|head|tail)[[:space:]].*\.(go|py|pyi|ts|tsx|js|jsx|mjs|cjs|json|ya?ml|toml|md|lock|mod|sum|sh|sql|rs|java|kt|css|html|xml)['\"]?([[:space:]]|$)")" || {
+      # nothing for the extension rules above: the quote-aware guard (bash-guard.py) looks for prints of any file in any part of a compound command
+      # (loops, variables, sed -n with ; in its script) and for rewrites of tracked files through the shell (sed -i, tee, redirects, python heredocs)
+      [ -f /config/bash-guard.py ] && command -v python3 >/dev/null 2>&1 && printf '%s' "$in" | python3 /config/bash-guard.py 2>/dev/null
+      exit 0
+    }
     # Only the printing parts are cut out when the command does more (mm round 4: 15 refusals in 4 fix runs, each one threw away the whole
     # compound command and cost a turn): each printing part is replaced by an echo that tells the agent what to use, the rest runs.
     # Done only when every part is found exactly once, as typed, in the command (not after a stripped fd redirect, not also inside a
@@ -2135,11 +2421,6 @@ data:
       if [ -s "$1.stale" ]; then
         printf '%s\n' "The issue's title or description changed after this specification was written: where they disagree, the current description wins."
       fi
-    }
-    # plan_lsp_rules: the paragraph of the plan prompt about the LSP tool. Plans did 0 LSP calls in 61 runs (telemetry 2026-12-06) and read the
-    # code with Read and grep chains; the Read gate of lsp-gate.sh refuses the first read of a large source file until an LSP call was made.
-    plan_lsp_rules() {
-      printf '\n%s\n' "Finding the code (required): this plan is built on code you looked up, not on guesses. In Go, Python and TypeScript files use the LSP tool (its schema is already loaded; there is no ToolSearch). Before you read a source file of more than 150 lines call LSP documentSymbol on it (filePath, line 1, character 1) and then Read only the range you need (offset and limit; lines in LSP answers count from 0, add 1). Before the plan says that a function, method, type or constant changes, call LSP findReferences (or incomingCalls) on it and name the callers that the change touches. Use goToDefinition instead of grepping a name through the repository. Use grep only for text that is not a symbol (messages, config keys, file names). Do not print parts of source files with sed -n, cat, head or tail in bash."
     }
     # plan_history_rules: the paragraph of the plan prompt about the earlier runs of the task (planning flow, B2); nothing
     # when there are none. The history is the Lease annotation ai-factory/history read through the bundle of

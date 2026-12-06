@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# The shared agent policy (agent-policy.sh in the agent-config ConfigMap, applied by agent-run.sh to EVERY agent invocation).
+# Fails when an agent-run.sh call site names a task the policy table does not know, when a task misses a part of the policy that is not a
+# documented exception, when an engine is started anywhere but in agent-run.sh, or when the Claude Code settings (hooks) are not the single
+# settings of every Claude call. Background (2026-12-06): the rules were copied into four prompts; ci-fix, review, triage, requirements and
+# the verify fix calls had a part or none ("bash file reads 3, lsp 0" on a ci-fix run). Needs python3 with yaml.
+set -euo pipefail
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
+fails=0
+ok() { echo "ok   $*"; }
+fail() { echo "FAIL $*" >&2; fails=$((fails + 1)); }
+
+python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w" <<'PY'
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))["data"]
+open(sys.argv[2] + "/policy.sh", "w").write(d["agent-policy.sh"])
+open(sys.argv[2] + "/agent-run.sh", "w").write(d["agent-run.sh"])
+open(sys.argv[2] + "/settings.json", "w").write(d["claude-settings.json"])
+PY
+source "$w/policy.sh"
+
+# 1. every agent-run.sh call site: the task it runs is in the table of known tasks (a new task name must be added here AND decided in policy_parts)
+known=" plan implement fix ci-fix review requirements triage "
+sites=0
+while IFS=: read -r f n line; do
+  task="$(sed -nE 's/.*bash \/config\/agent-run\.sh +("?\$TASK"?|[a-z-]+).*/\1/p' <<<"$line" | head -n 1)"
+  [ -n "$task" ] || continue
+  sites=$((sites + 1))
+  if [ "$task" = '$TASK' ] || [ "$task" = '"$TASK"' ]; then
+    # the pr-comment pipeline: TASK is implement or ci-fix
+    grep -q '^ *TASK=implement' "$repo_root/$f" && grep -q '^ *TASK=ci-fix' "$repo_root/$f" || fail "$f:$n: TASK is not set to implement/ci-fix"
+    continue
+  fi
+  case "$known" in *" $task "*) ;; *) fail "$f:$n: agent-run.sh runs the unknown task '$task': add it to agent-policy.sh (policy_parts) and to this test" ;; esac
+done < <(grep -n 'bash /config/agent-run\.sh [a-z"$]' "$repo_root"/tekton/*.yaml | sed -E "s#^$repo_root/##; s/^([^:]+):([0-9]+):/\1:\2:/")
+[ "$sites" -ge 12 ] || fail "agent-run.sh call sites not found ($sites)"
+ok "$sites agent-run.sh call sites, every task is in the table of known tasks"
+
+# 2. the policy of every task
+parts() { AGENT_ISOLATED="${2-}" policy_parts "$1"; }
+for t in PLAN IMPLEMENT FIX CI_FIX REVIEW TRIAGE REQUIREMENTS SOMETHING_NEW; do
+  [ -n "$(AGENT_ISOLATED= agent_policy_prompt "$t")" ] || fail "$t gets no policy"
+  case "$(parts "$t")" in *nav*|*readonly*) ;; *) fail "$t has no rule for finding code: $(parts "$t")" ;; esac
+done
+for t in PLAN IMPLEMENT FIX CI_FIX TRIAGE REQUIREMENTS SOMETHING_NEW; do
+  case "$(parts "$t")" in *nav*) ;; *) fail "$t misses the LSP rule (only the isolated review of a pull request is exempt)" ;; esac
+done
+case "$(parts REVIEW 1)" in readonly) ;; *) fail "the review of a pull request must be readonly (no LSP, documented exception): $(parts REVIEW 1)" ;; esac
+case "$(parts REVIEW)" in nav) ;; *) fail "the self-review (not isolated) has LSP: $(parts REVIEW)" ;; esac
+for t in IMPLEMENT FIX CI_FIX; do policy_has "$t" tests || fail "$t misses the targeted-test rule"; done
+for t in PLAN REVIEW TRIAGE REQUIREMENTS; do ! policy_has "$t" tests || fail "$t has a test rule but runs no tests (documented exception list is out of date)"; done
+policy_has PLAN plan || fail "PLAN misses the plan-shape rule"
+! grep -q 'LSP tool' <<<"$(AGENT_ISOLATED=1 agent_policy_prompt REVIEW)" || fail "the isolated review is told to use LSP"
+grep -q "documentSymbol" <<<"$(agent_policy_prompt CI_FIX)" && grep -q "targeted" <<<"$(agent_policy_prompt CI_FIX)" || fail "the ci-fix text lacks LSP or the test rule"
+ok "every task has the LSP / read rule (exception: review of a pull request), IMPLEMENT FIX CI_FIX have the test rule, a new task gets the default"
+
+# 3. agent-run.sh applies it to every task: sources the policy, appends it to the prompt, derives FACTORY_TARGETED_TESTS from it
+grep -q 'source /config/agent-policy.sh' "$w/agent-run.sh" && grep -q 'prompt="${prompt}$(agent_policy_prompt "$task")"' "$w/agent-run.sh" \
+  && grep -q 'policy_has "$task" tests' "$w/agent-run.sh" && ok "agent-run.sh applies the policy to the prompt and derives the test hook from it" || fail "agent-run.sh does not apply the policy"
+# no task-specific prompt rules left outside the policy (the copies of the LSP rule in the pipelines)
+! grep -ln 'call the lsp tool before grep' "$repo_root"/tekton/*.yaml || fail "a pipeline still carries its own copy of the LSP rule"
+
+# 3b. the hooks are enforced uniformly: both hook switches of run_claude come from the policy, for every task, in the one process env of the one Claude call
+grep -q 'policy_has "$task" tests' "$w/agent-run.sh" && grep -q 'policy_has "$task" nav && \[ -n "$lsp_plugins" \]' "$w/agent-run.sh" \
+  && grep -q 'FACTORY_LSP_READ_GATE="$lsp_read_gate" FACTORY_TARGETED_TESTS="$targeted_tests"' "$w/agent-run.sh" \
+  && ok "run_claude sets the Read gate (nav tasks with LSP plugins) and the test hook (tests tasks) from the policy" || fail "run_claude hook switches are not derived from the policy"
+# the always-on hooks (source print shim for all text files, edit gate, workflow guard, refusal caps) have no switch: they apply to every Claude call
+python3 - "$repo_root/agents/configmap-agent-config.yaml" <<'PY3' && ok "print shim covers config, doc and script files; caps: 2 per file / 4 per session (read gate), 2 / 8 (edit gate), 3 per command kind (suite hook)" || fail "hook coverage or caps changed"
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))["data"]
+sp = d["deny-source-print.sh"]
+for ext in ("go", "py", "ts", "json", "ya?ml", "md", "toml", "sh", "lock"):
+    assert ext in sp.split("sed[[:space:]]+-n")[1], ext
+lg = d["lsp-gate.sh"]
+assert '"$n" -lt 2 ] && [ "$t" -lt 4 ]' in lg and '"$n" -lt 2 ] && [ "$t" -lt 8 ]' in lg
+assert "-lt 3" in d["deny-full-suite.sh"]
+PY3
+
+# 4. engines are started only by agent-run.sh, and Claude Code always with the one settings file (hooks: Read gate, source print, full suite, workflow guard)
+others="$(grep -rnE '(^|[ (;])(claude -p|opencode run)' "$repo_root"/tekton "$repo_root"/agents --include=*.yaml --include=*.sh --include=*.py | grep -v '/tests/' | grep -v 'agents/configmap-agent-config.yaml' | grep -vE '^[^:]+:[0-9]+: *#' || true)"
+[ -z "$others" ] || fail "an engine is started outside agent-run.sh: $others"
+[ "$(grep -c 'claude -p --model' "$w/agent-run.sh")" = 1 ] && grep -q 'claude -p --model "$model" --settings /config/claude-settings.json' "$w/agent-run.sh" \
+  && ok "one Claude Code invocation, always with claude-settings.json; no engine outside agent-run.sh" || fail "Claude Code is started more than once or without the settings"
+python3 - "$w/settings.json" <<'PY2' || fail "claude-settings.json: a policy hook is missing"
+import sys, json
+h = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
+cmds = " ".join(x["command"] for e in h for x in e["hooks"])
+for need in ("deny-source-print.sh", "deny-full-suite.sh", "lsp-gate.sh read", "lsp-gate.sh gate", "lsp-gate.sh mark", "deny-workflow-edit.sh"):
+    assert need in cmds, need
+assert any(e["matcher"] == "Read" for e in h)
+PY2
+ok "claude-settings.json carries every policy hook"
+
+# 5. fail closed: without the policy file agent-run.sh refuses to start the agent (exit 78), it never runs without the test rule and the Read gate
+mkdir -p "$w/cfg" "$w/ws"
+sed -e "s#/config/#$w/cfg/#g" -e "s#/workspace/#$w/ws/#g" "$w/agent-run.sh" > "$w/agent-run-local.sh"
+rc=0; (cd "$w/ws" && bash "$w/agent-run-local.sh" implement 60 "$w/ws/log" "x" >/dev/null 2>"$w/err" </dev/null) || rc=$?
+{ [ "$rc" = 78 ] && grep -q "refusing to run the agent without the shared policy" "$w/err"; } && ok "a missing agent-policy.sh stops the run (exit 78)" || fail "missing policy: rc=$rc $(cat "$w/err")"
+# 6. the definition of a bash file read (usage metric): a print that starts a command; a filter after a pipe is not one
+python3 - "$repo_root/agents/configmap-agent-config.yaml" <<'PY4' && ok "bash_reads counts commands that start with a print, not pipe filters" || fail "bash_reads definition"
+import sys, re
+src = open(sys.argv[1]).read()
+pat = re.search(r'bash_reads: \(\[\.\[\] \| select\(\.tool == "bash" and \(\(\.a\.c // ""\) \| test\("([^"]+)"\)', src).group(1)
+rx = re.compile(pat)
+for c in ("cat package.json", "sed -n 1,5p a.md", "cd x && head -n 3 f", "echo a; tail -5 f"):
+    assert rx.search(c), c
+for c in ("go test ./... | tail -n 40", "git diff | head", "grep x f | sed -n 1,3p", "ls | head"):
+    assert not rx.search(c), c
+PY4
+
+[ "$fails" = 0 ] && echo "all tests passed" || { echo "$fails test(s) failed"; exit 1; }
