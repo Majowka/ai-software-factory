@@ -3857,10 +3857,11 @@ data:
   # auto-merge right away. Appends a line on it to /workspace/out/summary.md. Never fails. Needs GH_TOKEN, REPO_FULL_NAME
   # and FACTORY_WEBHOOK_SECRET.
   review-gate.sh: |
-    # Engine that wrote the code: the last `implement` task of the run (after a fallback, the engine that actually ran)
+    # Engine that wrote the code: the last `implement`, `ci-fix` or `fix` task of the run (after a fallback, the engine that actually ran;
+    # a pull request comment run (`@ai fix`) has ci-fix, not implement: mm #6520 said "opencode" for a run that used Claude)
     review_impl_engine() {
       local e
-      e="$(awk '$1 == "implement" { e = $2 } END { print e }' "${1:-${REVIEW_GATE_OUT:-/workspace/out}/engines.txt}" 2>/dev/null || true)"
+      e="$(awk '$1 == "implement" || $1 == "ci-fix" || $1 == "fix" { e = $2 } END { print e }' "${1:-${REVIEW_GATE_OUT:-/workspace/out}/engines.txt}" 2>/dev/null || true)"
       printf '%s' "${e:-opencode}"
     }
     # review_engine_effective <engine>: the engine that will really review. OpenCode with a used-up usage limit
