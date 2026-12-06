@@ -61,6 +61,22 @@ grep -q 'source /config/agent-policy.sh' "$w/agent-run.sh" && grep -q 'prompt="$
 # no task-specific prompt rules left outside the policy (the copies of the LSP rule in the pipelines)
 ! grep -ln 'call the lsp tool before grep' "$repo_root"/tekton/*.yaml || fail "a pipeline still carries its own copy of the LSP rule"
 
+# 3b. the hooks are enforced uniformly: both hook switches of run_claude come from the policy, for every task, in the one process env of the one Claude call
+grep -q 'policy_has "$task" tests' "$w/agent-run.sh" && grep -q 'policy_has "$task" nav && \[ -n "$lsp_plugins" \]' "$w/agent-run.sh" \
+  && grep -q 'FACTORY_LSP_READ_GATE="$lsp_read_gate" FACTORY_TARGETED_TESTS="$targeted_tests"' "$w/agent-run.sh" \
+  && ok "run_claude sets the Read gate (nav tasks with LSP plugins) and the test hook (tests tasks) from the policy" || fail "run_claude hook switches are not derived from the policy"
+# the always-on hooks (source print shim for all text files, edit gate, workflow guard, refusal caps) have no switch: they apply to every Claude call
+python3 - "$repo_root/agents/configmap-agent-config.yaml" <<'PY3' && ok "print shim covers config, doc and script files; caps: 2 per file / 4 per session (read gate), 2 / 8 (edit gate), 3 per command kind (suite hook)" || fail "hook coverage or caps changed"
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))["data"]
+sp = d["deny-source-print.sh"]
+for ext in ("go", "py", "ts", "json", "ya?ml", "md", "toml", "sh", "lock"):
+    assert ext in sp.split("sed[[:space:]]+-n")[1], ext
+lg = d["lsp-gate.sh"]
+assert '"$n" -lt 2 ] && [ "$t" -lt 4 ]' in lg and '"$n" -lt 2 ] && [ "$t" -lt 8 ]' in lg
+assert "-lt 3" in d["deny-full-suite.sh"]
+PY3
+
 # 4. engines are started only by agent-run.sh, and Claude Code always with the one settings file (hooks: Read gate, source print, full suite, workflow guard)
 others="$(grep -rnE '(^|[ (;])(claude -p|opencode run)' "$repo_root"/tekton "$repo_root"/agents --include=*.yaml --include=*.sh --include=*.py | grep -v '/tests/' | grep -v 'agents/configmap-agent-config.yaml' | grep -vE '^[^:]+:[0-9]+: *#' || true)"
 [ -z "$others" ] || fail "an engine is started outside agent-run.sh: $others"

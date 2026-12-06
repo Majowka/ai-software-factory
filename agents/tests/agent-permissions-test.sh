@@ -250,7 +250,7 @@ import sys, json, yaml, re
 d = yaml.safe_load(open(sys.argv[1]))["data"]
 cmds = {h["matcher"]: h["hooks"][0]["command"] for h in json.loads(d["claude-settings.json"])["hooks"]["PreToolUse"]}
 assert cmds.get("Read") == "bash /config/lsp-gate.sh read", cmds
-assert 'FACTORY_LSP_READ_GATE="${lsp_plugins:+1}"' in d["agent-run.sh"], "run_claude does not set FACTORY_LSP_READ_GATE from lsp_plugins"
+assert 'FACTORY_LSP_READ_GATE="$lsp_read_gate"' in d["agent-run.sh"] and 'policy_has "$task" nav && [ -n "$lsp_plugins" ]' in d["agent-run.sh"], "run_claude does not set FACTORY_LSP_READ_GATE from the policy and lsp_plugins"
 PYR
 seq 1 400 > "$w/repo/big.go"; seq 1 40 > "$w/repo/small.go"; seq 1 400 > "$w/repo/big.md"
 git -C "$w/repo" add -A

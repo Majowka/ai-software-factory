@@ -1037,6 +1037,8 @@ data:
       lsp_plugins="${FACTORY_LSP_PLUGINS:-/opt/factory/lsp-plugins}"; [ -d "$lsp_plugins" ] || lsp_plugins=""
       # Not in the review of a pull request: typescript-language-server runs the tsserver of the repository's node_modules
       [ -z "$rev" ] || lsp_plugins=""
+      # The Read gate (lsp-gate.sh read) follows the policy too: on for every task with the `nav` part, and only where the LSP plugins are loaded
+      if policy_has "$task" nav && [ -n "$lsp_plugins" ]; then lsp_read_gate=1; else lsp_read_gate=""; fi
       model="${fc_model_claude:-$(pick CLAUDE_MODEL sonnet)}"
       # The subscription is shared with people (Claude Max): above CLAUDE_MAX_5H_PCT of the 5-hour window or
       # CLAUDE_MAX_7D_PCT of the week (claude_usage, Lease llm-block-claude) no task calls Claude before the reset
@@ -1062,7 +1064,7 @@ data:
       # and only the MCP servers of --mcp-config (none)
       otel_env_for "$task" "$model"
       "${engine_session[@]}" \
-        env ${otel_env[@]+"${otel_env[@]}"} CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 FACTORY_LSP_READ_GATE="${lsp_plugins:+1}" FACTORY_TARGETED_TESTS="$targeted_tests" timeout "$(run_seconds)" claude -p --model "$model" --settings /config/claude-settings.json \
+        env ${otel_env[@]+"${otel_env[@]}"} CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 FACTORY_LSP_READ_GATE="$lsp_read_gate" FACTORY_TARGETED_TESTS="$targeted_tests" timeout "$(run_seconds)" claude -p --model "$model" --settings /config/claude-settings.json \
         ${lsp_plugins:+--plugin-dir "$lsp_plugins"} \
         ${iso:+--setting-sources user --strict-mcp-config} --output-format json < "$prompt_file" > "$raw" 2> "$err"
       rc=$?
