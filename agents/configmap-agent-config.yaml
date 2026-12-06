@@ -339,6 +339,12 @@ data:
     # cheaper per token than Sonnet and faster. M and L stay on Sonnet, as do the fix rounds. Measured A/B first
     # (time, fix rounds, cost); remove this line to go back to Sonnet.
     CLAUDE_MODEL_IMPLEMENT_S=haiku
+    # Reasoning effort of Claude Code (`claude --effort`), per task and size like the model; empty = the default. A/B (2026-12-06): implement of a size S task at
+    # low effort in FACTORY_CLAUDE_EFFORT_AB_PERCENT of the runs (hash of the run uid), the rest on the default; the arm is `effort` ("low" or "default") of the task line in the
+    # run log. Why: 40-45 s of a 62-68 s S implement are model generation, 2820 thinking tokens (13.8 s, 22%) before the first edit (mm 108d0262). Guard: the verify failure
+    # rate and fix rounds of the two arms over >= 5 runs each; remove FACTORY_CLAUDE_EFFORT_IMPLEMENT_S to end the test.
+    FACTORY_CLAUDE_EFFORT_IMPLEMENT_S=low
+    FACTORY_CLAUDE_EFFORT_AB_PERCENT=50
     # How many agent tasks may talk to one engine at the same time (all runs together); the rest wait in a FIFO queue
     # (llm-slot.sh). 0 = no limit. More parallel calls than the provider allows end in HTTP 429: OpenCode Go
     # (deepseek-v4.1-flash) took 9-11 parallel tasks without 429 and answered "Rate limit exceeded" from 13 on
@@ -454,7 +460,7 @@ data:
     # the prompt itself. It never goes into an argument of a process: one argument over the kernel limit (MAX_ARG_STRLEN, 128 KiB)
     # stops the engine from starting ("Argument list too long", exit 126; mm #6985, a long conversation with CI logs).
     if [ "${4-}" = - ]; then prompt="$(cat)"; else prompt="${4-}"; fi
-    t0="$(date +%s)"; ran=(); fallback=""
+    t0="$(date +%s)"; ran=(); fallback=""; effort_arm=""
     # Project configuration of the checkout (settings and hooks of Claude Code, MCP servers, OpenCode project config and
     # plugins) is never loaded by an engine: the checkout may be a pull request branch written by anyone with write access,
     # and the engines run with the factory's secrets. On by default for every task; only AGENT_ISOLATED=0 turns it off
@@ -1058,6 +1064,15 @@ data:
       # The Read gate (lsp-gate.sh read) follows the policy too: on for every task with the `nav` part, and only where the LSP plugins are loaded
       if policy_has "$task" nav && [ -n "$lsp_plugins" ]; then lsp_read_gate=1; else lsp_read_gate=""; fi
       model="${fc_model_claude:-$(pick CLAUDE_MODEL sonnet)}"
+      # Reasoning effort of Claude Code (--effort, supported by the pinned 2.1.333), per task and size like the model: FACTORY_CLAUDE_EFFORT_<TASK>[_<SIZE>] (low, medium, high,
+      # xhigh, max; empty = the default of Claude Code). FACTORY_CLAUDE_EFFORT_AB_PERCENT (default 100) is the share of runs that get the configured effort, chosen by a hash of
+      # the run uid, the rest run on the default: an A/B on the same task kind. effort_arm ("low", ... or "default") goes to the run log line of the task.
+      effort="$(pick FACTORY_CLAUDE_EFFORT "")"; effort_arm=""
+      case "$effort" in
+        low|medium|high|xhigh|max)
+          if [ "$((16#$(printf '%s' "${FACTORY_RUN_UID:-${HOSTNAME:-run}}:effort" | sha256sum | cut -c1-8) % 100))" -lt "${FACTORY_CLAUDE_EFFORT_AB_PERCENT:-100}" ]; then effort_arm="$effort"; else effort_arm="default"; effort=""; fi ;;
+        *) effort="" ;;
+      esac
       # The subscription is shared with people (Claude Max): above CLAUDE_MAX_5H_PCT of the 5-hour window or
       # CLAUDE_MAX_7D_PCT of the week (claude_usage, Lease llm-block-claude) no task calls Claude before the reset
       until_ts="$(llm_block_until claude)"; now_ts="$(date +%s)"
@@ -1082,7 +1097,7 @@ data:
       # and only the MCP servers of --mcp-config (none)
       otel_env_for "$task" "$model"
       "${engine_session[@]}" \
-        env ${otel_env[@]+"${otel_env[@]}"} CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 FACTORY_LSP_READ_GATE="$lsp_read_gate" FACTORY_TARGETED_TESTS="$targeted_tests" timeout "$(run_seconds)" claude -p --model "$model" --settings /config/claude-settings.json \
+        env ${otel_env[@]+"${otel_env[@]}"} CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 FACTORY_LSP_READ_GATE="$lsp_read_gate" FACTORY_TARGETED_TESTS="$targeted_tests" timeout "$(run_seconds)" claude -p --model "$model" ${effort:+--effort "$effort"} --settings /config/claude-settings.json \
         ${lsp_plugins:+--plugin-dir "$lsp_plugins"} \
         ${iso:+--setting-sources user --strict-mcp-config} --output-format json < "$prompt_file" > "$raw" 2> "$err"
       rc=$?
@@ -1192,11 +1207,11 @@ data:
           | sed -E 's/(gh[pousr]_|github_pat_|sk-|[Bb]earer |sk-ant-)[A-Za-z0-9_.=-]{8,}/[redacted]/g' | head -c 600)" || err_tail=""
       fi
       jq -cn --arg task "$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')" --arg engine "$engine" --arg bug "$bug" --arg err "$err_tail" \
-        --arg fb "$fallback" --argjson rc "${rc:-0}" --argjson s "$(( $(date +%s) - t0 ))" --arg tr "$transient" --argjson ra "${retry_after:-0}" \
+        --arg ea "$effort_arm" --arg fb "$fallback" --argjson rc "${rc:-0}" --argjson s "$(( $(date +%s) - t0 ))" --arg tr "$transient" --argjson ra "${retry_after:-0}" \
         --argjson tok "${tok:-null}" \
         --argjson tools "$tools_json" \
         --args '{task: $task, engine: $engine, ran: $ARGS.positional, rc: $rc, s: $s}
-          + (if $fb != "" then {fallback: $fb} else {} end) + (if $bug != "" then {bug: true} else {} end)
+          + (if $ea != "" then {effort: $ea} else {} end) + (if $fb != "" then {fallback: $fb} else {} end) + (if $bug != "" then {bug: true} else {} end)
           + (if $tok != null and $tok.t > 0 then {tok: ($tok | del(.usd)), usd: ($tok.usd * 10000 | round / 10000)} else {} end)
           + (if $tools != null then {tools: $tools} else {} end)
           + (if $tr != "" then {transient: $tr} else {} end) + (if $ra > 0 then {retry_after_s: $ra} else {} end)

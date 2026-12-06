@@ -80,7 +80,7 @@ PY3
 # 4. engines are started only by agent-run.sh, and Claude Code always with the one settings file (hooks: Read gate, source print, full suite, workflow guard)
 others="$(grep -rnE '(^|[ (;])(claude -p|opencode run)' "$repo_root"/tekton "$repo_root"/agents --include=*.yaml --include=*.sh --include=*.py | grep -v '/tests/' | grep -v 'agents/configmap-agent-config.yaml' | grep -vE '^[^:]+:[0-9]+: *#' || true)"
 [ -z "$others" ] || fail "an engine is started outside agent-run.sh: $others"
-[ "$(grep -c 'claude -p --model' "$w/agent-run.sh")" = 1 ] && grep -q 'claude -p --model "$model" --settings /config/claude-settings.json' "$w/agent-run.sh" \
+[ "$(grep -c 'claude -p --model' "$w/agent-run.sh")" = 1 ] && grep -q 'claude -p --model "$model" ${effort:+--effort "$effort"} --settings /config/claude-settings.json' "$w/agent-run.sh" \
   && ok "one Claude Code invocation, always with claude-settings.json; no engine outside agent-run.sh" || fail "Claude Code is started more than once or without the settings"
 python3 - "$w/settings.json" <<'PY2' || fail "claude-settings.json: a policy hook is missing"
 import sys, json
