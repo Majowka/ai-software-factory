@@ -444,6 +444,15 @@ data:
         prompt="$(printf 'Instructions of the repository (CLAUDE.md and AGENTS.md of the default branch %s, not of the branch you work on). They describe the project; the task below and its pipeline rules win where they differ.\n%s\n\n---\n\n%s' "$ref" "$instr" "$prompt")"
       fi
     fi
+    # In-session tests and repeat reads (telemetry 2026-12-06: implement sessions spent 68% of their time in tools, mostly full test suites that verify
+    # runs again anyway; 34 of 101 reads were repeats). Every plan names the code and the targeted test; implement and fix run only that test.
+    # The Bash hook deny-full-suite.sh enforces the test rule for Claude Code (FACTORY_TARGETED_TESTS, set in run_claude); OpenCode only gets the paragraph.
+    case "$task" in
+      PLAN)
+        prompt="${prompt}"$'\n\n'"Make the plan usable without another search (required): every checklist step names where the change goes as path/to/file.ext:Symbol (the function, method, type or constant, from the LSP answers you already have), and every test step gives the exact command that runs only that test (go test -run TestName ./pkg/path, vitest run path/to/file.test.ts, pytest path/to/test_file.py::test_name), not a whole suite. The implementer starts from these locations and commands and does not search again, so list the files you read to find them only as far as they are needed for a step." ;;
+      IMPLEMENT|FIX)
+        prompt="${prompt}"$'\n\n'"Tests and reading (the pipeline enforces the test rule): in this session run only the tests that cover your change: go test -run <Name> ./<package>, vitest run <file>, pytest <file>::<test> (or -k). Do not run a whole test suite, the race detector over the repository, go vet, golangci-lint, gofmt -l or the project's lint and CI targets: the verify step after you runs the complete checks, and a second run here only costs time. If a targeted test fails, fix it and run that test again. If the task has a plan with path:Symbol locations and test commands, start from them: do not search for or re-read a file the plan already names (read only the range you edit, with offset and limit), and do not read the same range twice." ;;
+    esac
     # The engines read the prompt from this file on stdin (claude -p and opencode run both take a piped prompt)
     prompt_file="$(mktemp)"; trap 'rm -f "$prompt_file"' EXIT; printf '%s' "$prompt" > "$prompt_file"
     set -a; source /config/routing.env; [ -f /config/telemetry.env ] && source /config/telemetry.env; set +a
@@ -974,6 +983,8 @@ data:
     run_claude() { # $1: note for the header. Sets claude_limited when Claude Code hit its limit or was refused.
       local model out raw err until_ts now_ts
       claude_limited=""
+      # Only the tasks that change code run tests in the session (deny-full-suite.sh)
+      case "$task" in IMPLEMENT|FIX) targeted_tests=1 ;; *) targeted_tests="" ;; esac
       # Language-server plugins of the image (manifests for gopls, pyright, typescript-language-server): the LSP tool of Claude Code
       lsp_plugins="${FACTORY_LSP_PLUGINS:-/opt/factory/lsp-plugins}"; [ -d "$lsp_plugins" ] || lsp_plugins=""
       # Not in the review of a pull request: typescript-language-server runs the tsserver of the repository's node_modules
@@ -1003,7 +1014,7 @@ data:
       # and only the MCP servers of --mcp-config (none)
       otel_env_for "$task" "$model"
       "${engine_session[@]}" \
-        env ${otel_env[@]+"${otel_env[@]}"} CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 FACTORY_LSP_READ_GATE="${lsp_plugins:+1}" timeout "$(run_seconds)" claude -p --model "$model" --settings /config/claude-settings.json \
+        env ${otel_env[@]+"${otel_env[@]}"} CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 FACTORY_LSP_READ_GATE="${lsp_plugins:+1}" FACTORY_TARGETED_TESTS="$targeted_tests" timeout "$(run_seconds)" claude -p --model "$model" --settings /config/claude-settings.json \
         ${lsp_plugins:+--plugin-dir "$lsp_plugins"} \
         ${iso:+--setting-sources user --strict-mcp-config} --output-format json < "$prompt_file" > "$raw" 2> "$err"
       rc=$?
@@ -1817,7 +1828,7 @@ data:
       },
       "hooks": {
         "PreToolUse": [
-          {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash /config/deny-source-print.sh"}]},
+          {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash /config/deny-source-print.sh"}, {"type": "command", "command": "bash /config/deny-full-suite.sh"}]},
           {"matcher": "LSP", "hooks": [{"type": "command", "command": "bash /config/lsp-gate.sh mark"}]},
           {"matcher": "Edit|Write|MultiEdit", "hooks": [{"type": "command", "command": "bash /config/lsp-gate.sh gate"}]},
           {"matcher": "Read", "hooks": [{"type": "command", "command": "bash /config/lsp-gate.sh read"}]},
@@ -1886,6 +1897,57 @@ data:
     hit="$(head -n 1 <<<"$hit")"
     jq -cn --arg h "$(printf '%s' "$hit" | cut -c1-120)" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny",
       permissionDecisionReason: ("Printing a source file through bash is not allowed here (" + $h + "). Nothing in this command ran. Read the file with the Read tool (offset and limit) or ask the LSP tool, then run the command again WITHOUT that part (the rest of it is fine). Do not retry it unchanged.")}}'
+  # PreToolUse hook of Claude Code for Bash (claude-settings.json), active only when FACTORY_TARGETED_TESTS=1 (run_claude, tasks implement and fix): a command
+  # that runs a whole test suite or a repository-wide check is refused WITH the targeted form (telemetry 2026-12-06: 68% of the time of an implement session was
+  # tools, mostly `go test -race` 33 s, vitest 49 s, gofmt + go vet 65 s, and verify runs the same checks again). Refused: go test without -run, go vet,
+  # golangci-lint, staticcheck, gofmt -l/-d, pytest without a file path (.py), a node id (::) or -k, vitest / jest / npm|pnpm|yarn test without a test file or -t,
+  # make test|check|lint|ci|verify, tox, nox. Segments (split at ; & | newline, heredoc bodies dropped) must START with the command (after VAR=x, cd, timeout), so grep/echo mentions pass.
+  # At most 3 refusals per session and command kind, then it lets the command through (a refusal that does not help cannot stall a run). Fail-open on any error.
+  deny-full-suite.sh: |
+    #!/usr/bin/env bash
+    [ "${FACTORY_TARGETED_TESTS:-}" = 1 ] || exit 0
+    in="$(cat)" || exit 0
+    cmd="$(jq -r '.tool_input.command // empty' <<<"$in" 2>/dev/null)" || exit 0
+    [ -n "$cmd" ] || exit 0
+    segs="$(printf '%s\n' "$cmd" | awk '
+        tag != "" { l = $0; sub(/^\t+/, "", l); if (l == tag) tag = ""; next }
+        { print }
+        match($0, /(^|[^<])<<-?[[:space:]]*["'"'"']?[A-Za-z_][A-Za-z0-9_]*/) { t = substr($0, RSTART, RLENGTH); sub(/^[^<]?<<-?[[:space:]]*["'"'"']?/, "", t); tag = t }' \
+      | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g' | tr ';&|()`' '\n')" || exit 0
+    kind=""; hit=""; form=""
+    while IFS= read -r seg; do
+      seg="${seg#"${seg%%[![:space:]]*}"}"
+      # leading VAR=value, cd dir, timeout N, time, env
+      while [[ "$seg" =~ ^([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*|timeout[[:space:]]+[^[:space:]]+|time|env|nice)[[:space:]]+(.*)$ ]]; do seg="${BASH_REMATCH[2]}"; done
+      case "$seg" in
+        "go test"*)
+          [[ "$seg" =~ (^|[[:space:]])-(test\.)?run([=[:space:]]|$) ]] && continue
+          kind=gotest; hit="$seg"; form="go test -run <TestName> ./<package> (add -race only with -run)"; break ;;
+        "go vet"*|golangci-lint*|staticcheck*|"gofmt -l"*|"gofmt -d"*|"gofmt -s -l"*)
+          kind=lint; hit="$seg"; form="nothing here: vet, lint and format checks are run by the verify step (gofmt -w <file> on the file you changed is fine)"; break ;;
+        pytest*|"python -m pytest"*|"python3 -m pytest"*|"uv run pytest"*|"poetry run pytest"*)
+          [[ "$seg" =~ (\.py|::|[[:space:]]-k[[:space:]=]) ]] && continue
+          kind=pytest; hit="$seg"; form="pytest path/to/test_file.py::test_name (or -k <expr>)"; break ;;
+        vitest*|jest*|"npx vitest"*|"npx jest"*|"npm test"*|"npm run test"*|"pnpm test"*|"pnpm run test"*|"pnpm vitest"*|"yarn test"*)
+          [[ "$seg" =~ (\.(test|spec)\.[jt]sx?|[[:space:]]-t[[:space:]=]) ]] && continue
+          kind=jstest; hit="$seg"; form="vitest run path/to/file.test.ts (or jest path/to/file.test.ts)"; break ;;
+        "make test"*|"make check"*|"make lint"*|"make ci"*|"make verify"*|tox*|nox*)
+          kind=make; hit="$seg"; form="the targeted test command of the plan (go test -run, vitest run <file>, pytest <file>::<test>)"; break ;;
+      esac
+    done <<<"$segs"
+    [ -n "$kind" ] || exit 0
+    sid="$(jq -r '.session_id // empty' <<<"$in" 2>/dev/null)"
+    if [[ "$sid" =~ ^[A-Za-z0-9._-]{1,80}$ ]]; then
+      dir="${FACTORY_LSP_GATE_DIR:-/tmp/factory-lsp-gate}/$sid"
+      mkdir -p "$dir" 2>/dev/null || exit 0
+      n="$(cat "$dir/suite-denied-$kind" 2>/dev/null || echo 0)"; [[ "$n" =~ ^[0-9]+$ ]] || n=0
+      [ "$n" -lt 3 ] || exit 0
+      echo $((n + 1)) > "$dir/suite-denied-$kind" 2>/dev/null || exit 0
+    else
+      exit 0
+    fi
+    jq -cn --arg h "$(printf '%s' "$hit" | cut -c1-100)" --arg f "$form" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny",
+      permissionDecisionReason: ("Not run: " + $h + ". Whole test suites and repository-wide checks are not run in this session: the verify step after you runs the complete checks (full tests, race detector, vet, lint). Run only the test that covers your change: " + $f + ". Nothing in this command ran; run it again with the targeted form (any other part of it is fine).")}}'
   # PreToolUse hook of Claude Code (claude-settings.json): the agent does not change the CI workflows (.github/workflows/). In mm round 5
   # (PR 6985) a repository guard failed because a new test file was not listed in a CI shard, and the agent edited ci-backend.yml to make it
   # pass; only the review caught it. Edit/Write/MultiEdit/NotebookEdit of a path under .github/workflows/ and a Bash command that names that
