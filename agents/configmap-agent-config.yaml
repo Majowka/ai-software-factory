@@ -242,7 +242,7 @@ data:
   # (usage-reported), so a task shows up in one post only. It also keeps the text in usage-footer.<stage>.md: a later call for
   # the same stage (the issue comment next to the pull request description) prints that text again, without the hidden
   # marker, so the marker counts every task once. The visible text of the publish stage lists all tasks of the run (plan included),
-  # the marker only those that no earlier post reported. The marker `<!-- ai-factory:usage {...} -->` carries the sums, the footer
+  # the marker (t, usd, tasks) only those that no earlier post reported, so sums of markers do not count a task twice; `run` in it has the whole run (plan included). The marker `<!-- ai-factory:usage {...} -->` carries the sums, the footer
   # says "tokens include cache and reasoning". Tokens: input + output + reasoning + cache read + cache write.
   usage-footer.sh: |
     usage_footer() {
@@ -271,7 +271,8 @@ data:
             | ($u | map(.usd // 0) | add) as $usd
             | "\n---\n<sub>AI factory: spent \($shownsecs | floor | dur) and \($shown | num) tokens on this (\([$v[] | "\(.task) \(.ran | last // .engine | sub("^(?<e>\\S+) \\S+/"; "\(.e) ")) \(.tok.t | num)"] | join(", ")); usage includes cache and reasoning\(if $shownusd > 0 then "; list-price cost $\($shownusd * 100 | round / 100)" else "" end)).</sub>\n<!-- ai-factory:usage \(
               {t: $total, i: ($u | map(.tok.i) | add), o: ($u | map(.tok.o) | add), r: ($u | map(.tok.r) | add), cr: ($u | map(.tok.cr) | add),
-               cw: ($u | map(.tok.cw) | add), s: $secs, usd: $usd, tasks: ($u | map(.task))} | tojson) -->"
+               cw: ($u | map(.tok.cw) | add), s: $secs, usd: $usd, tasks: ($u | map(.task))}
+              + (if $all == 1 then {run: {t: $shown, s: $shownsecs, usd: $shownusd, tasks: ($v | map(.task))}} else {} end) | tojson) -->"
           end' "$tasks" 2>/dev/null)" || return 0
       printf '%s' "$n" > "$out/usage-reported" 2>/dev/null || true
       [ -n "$text" ] || return 0
@@ -734,23 +735,37 @@ data:
       local f
       while IFS= read -r f; do
         jq -c "${tool_args}"' select(.type == "assistant") | .message.content? | arrays | .[] | select(.type == "tool_use")
-          | {tool: (.name | ascii_downcase), a: (.input | sm)}' "$f" >> "$tools_file" 2>/dev/null || true
+          | {tool: (.name | ascii_downcase), i: .id, a: (.input | sm)}' "$f" >> "$tools_file" 2>/dev/null || true
         # Refused calls: a tool_result with is_error that carries the text of a permission denial or of our PreToolUse hooks
-        jq -c 'select(.type == "user") | .message.content? | arrays | .[] | select(.type == "tool_result" and .is_error == true)
+        jq -c 'select(.type == "user") | .message.content? | arrays | .[] | select(.type == "tool_result" and .is_error == true) | .tool_use_id as $id
           | (.content | if type == "array" then map(.text? // "") | join(" ") else tostring end)
-          | select(test("has been denied|requested permissions|not allowed here|Not edited:|Do not retry this command|hook.{0,20}(denied|blocked)"; "i")) | {d: 1}' "$f" >> "$denied_file" 2>/dev/null || true
+          | select(test("has been denied|requested permissions|not allowed here|Not edited:|Do not retry this command|hook.{0,20}(denied|blocked)"; "i")) | {d: 1, id: $id}' "$f" >> "$denied_file" 2>/dev/null || true
       done < <(find "$HOME/.claude/projects" -name '*.jsonl' -newer "$1" 2>/dev/null)
     }
-    # tool_summary: {n, by: {tool: count}, out_chars: {tool: characters of the results kept in the context (OpenCode only)}, bash_reads (bash commands that START with a print of file parts: sed -n, cat, head, tail, nl; a filter after a pipe is not one), bash_read_ex (the first 3 of them, 70 characters each), reads: [{f, n}] (files read more than once, at most 3, the last 50 characters of the path: the summary shares 4 KB with the rest of the run's results)} of tools_file, or null
+    # tool_summary: {n, by: {tool: count}, out_chars: {tool: characters of the results kept in the context (OpenCode only)}, bash_reads (bash commands that START with a print of file parts: sed -n, cat, head, tail, nl; a filter after a pipe is not one), bash_read_ex (the first 3 of them, 70 characters each), reads: [{f, n}] (files with a repeated read: a read whose offset/limit range overlaps an earlier read of the same file, so other ranges of one file are not repeats; n = 1 + its repeated reads, so n - 1 counts them; at most 3, the last 50 characters of the path: the summary shares 4 KB with the rest of the run's results)} of tools_file, or null
     tool_summary() {
       [ -s "$tools_file" ] || { echo null; return; }
-      jq -cs '{n: length, by: (group_by(.tool) | map({(.[0].tool): length}) | add),
+      # Reads: the Read calls and the line ranges that bash prints (sed -n 'A,Bp' file, cat / head / tail / nl file = the whole file) in the order of the
+      # session, without the attempts that a hook or a rule refused (their tool_use id is in $denied_file). A repeat is a read whose range overlaps an earlier
+      # one of the same file (no offset = from line 0, no limit = 2000 lines), so other ranges of one file are no repeats. repeat_reads = repeated reads,
+      # read_calls = all of them (the ratio is repeat_reads / read_calls).
+      jq -cs '. as $all
+        | ($all | map(select(.i as $i | $i == null or ($den | index($i)) == null))
+          | [.[] | if .tool == "read" and .a.f != null then {f: .a.f, s: (.a.o // 0), e: ((.a.o // 0) + (.a.l // 2000))}
+              elif .tool == "bash" then ((.a.c // "") as $c
+                | ([$c | scan("sed -n +[\"\u0027]?([0-9]+),([0-9]+)p[\"\u0027]? +([^ |;&<>\"\u0027]+)")] | map({f: .[2], s: (.[0] | tonumber), e: ((.[1] | tonumber) + 1)}))[],
+                  ([$c | scan("(?:^|[;&| ])(?:cat|head|tail|nl)(?: +-[^ ]+)* +([^ |;&<>\"\u0027]+\\.[A-Za-z0-9]+)")] | map({f: .[0], s: 0, e: 1000000}))[])
+              else empty end]) as $ev
+        | ($ev | reduce .[] as $r ({seen: [], rep: []}; (if any(.seen[]; .f == $r.f and .s < $r.e and $r.s < .e) then .rep += [$r.f] else . end) | .seen += [$r]) | .rep) as $rep
+        | {n: length, by: (group_by(.tool) | map({(.[0].tool): length}) | add),
         out_chars: ([.[] | select(.ob != null)] | group_by(.tool) | map({(.[0].tool): (map(.ob) | add)}) | add),
         bash_reads: ([.[] | select(.tool == "bash" and ((.a.c // "") | test("(^|[;&] *)(sed -n|cat|head|tail|nl) "))) ] | length),
         bash_read_ex: ([.[] | select(.tool == "bash" and ((.a.c // "") | test("(^|[;&] *)(sed -n|cat|head|tail|nl) "))) | (.a.c | .[0:70])] | .[0:3]),
-        reads: ([.[] | select(.tool == "read") | .a.f | select(. != null)] | group_by(.) | map({f: (.[0] | .[-50:]), n: length}) | map(select(.n > 1)) | sort_by(-.n) | .[0:3]),
+        reads: ($rep | group_by(.) | map(. as $f | {f: (.[0] | .[-50:]), n: (length + 1)}) | sort_by(-.n) | .[0:3]),
+        repeat_reads: ($rep | length), read_calls: ($ev | length),
         waits: ([.[] | select((.tool | IN("monitor", "taskoutput", "taskstop")) or (.tool == "bash" and ((.a.c // "") | test("(^|[;&| ])sleep "))))] | length)}
         + {denied: $denied}' \
+        --argjson den "$(jq -cs '[.[] | .id? // empty]' "$denied_file" 2>/dev/null || echo '[]')" \
         --argjson denied "$(wc -l < "$denied_file" 2>/dev/null | tr -d ' ' | grep -E '^[0-9]+$' || echo 0)" "$tools_file" 2>/dev/null || echo null
     }
     # Debug record of the task (AGENT_DEBUG in routing.env, on by default; 0 switches it off): what the agent did and thought, kept for
@@ -817,6 +832,8 @@ data:
     debug_save_claude() { # <marker file older than the call>
       debug_on || return 0
       local f n; n="$(debug_name)"; mkdir -p "$debug_dir" 2>/dev/null || return 0
+      # The whole prompt of the call (repository instructions, task, plan): the transcript's copy is cut at 6000 characters per string, which hides the task
+      head -c 300000 "$prompt_file" 2>/dev/null | debug_scrub > "$debug_dir/${n}-prompt-claude.log" 2>/dev/null || true
       while IFS= read -r f; do
         debug_trim < "$f" | head -c 26214400 | debug_scrub >> "$debug_dir/${n}-claude.jsonl" 2>/dev/null || true
       done < <(find "$HOME/.claude/projects" -name '*.jsonl' -newer "$1" 2>/dev/null)
@@ -2241,7 +2258,7 @@ data:
       exit 0
     fi
     jq -cn --arg h "$(printf '%s' "$hit" | cut -c1-100)" --arg f "$form" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny",
-      permissionDecisionReason: ("Not run: " + $h + ". Whole test suites and repository-wide checks are not run in this session: the verify step after you runs the complete checks (full tests, race detector, vet, lint). Run only the test that covers your change: " + $f + ". Nothing in this command ran; run it again with the targeted form (any other part of it is fine).")}}'
+      permissionDecisionReason: ("Not run: " + $h + ". Whole test suites and repository-wide checks are not run in this session: the verify step after you runs the complete checks (full tests, race detector, vet, lint). Run only the test that covers your change: " + $f + ". Nothing in this command ran; this is not allowed here, run it again with the targeted form (any other part of it is fine).")}}'
   # PreToolUse hook of Claude Code (claude-settings.json): the agent does not change the CI workflows (.github/workflows/). In mm round 5
   # (PR 6985) a repository guard failed because a new test file was not listed in a CI shard, and the agent edited ci-backend.yml to make it
   # pass; only the review caught it. Edit/Write/MultiEdit/NotebookEdit of a path under .github/workflows/ and a Bash command that names that

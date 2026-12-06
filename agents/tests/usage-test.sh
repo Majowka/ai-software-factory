@@ -151,6 +151,7 @@ grep -q 'plan claude sonnet 11,542' <<<"$f" || fail "plan footer task: $f"
 cp "$w/out/all.jsonl" "$w/out/agent-tasks.jsonl"
 f="$(usage_footer publish)"
 [ "$(sed -n 's/^<!-- ai-factory:usage \(.*\) -->$/\1/p' <<<"$f" | jq -c '[.t, .tasks]')" = '[1381285,["implement"]]' ] || fail "publish only the new tasks: $f"
+[ "$(sed -n 's/^<!-- ai-factory:usage \(.*\) -->$/\1/p' <<<"$f" | jq -c '[.run.t, .run.tasks]')" = '[1392827,["plan","implement"]]' ] || fail "marker run total (plan included): $f"
 grep -q '1,392,827 tokens' <<<"$f" || fail "publish text sums every phase of the run (plan included): $f"
 grep -q 'plan claude sonnet 11,542, implement opencode deepseek-v4.1-flash 1,381,285' <<<"$f" || fail "publish text lists the plan and implement tasks: $f"
 grep -q 'list-price cost \$0.01' <<<"$f" || fail "publish cost includes the plan: $f"
@@ -190,7 +191,7 @@ cat > "$w/bin/opencode" <<'STUB'
 if [ "$1" = db ]; then
   if [[ "$2" == *"from part"* ]]; then
     echo '[{"tool":"read","st":"completed","input":"{\"filePath\":\"/w/admin/client.go\",\"offset\":10,\"limit\":50}","ms":12,"ob":1000},
-      {"tool":"read","st":"completed","input":{"filePath":"/w/admin/client.go","offset":900},"ms":9},
+      {"tool":"read","st":"completed","input":{"filePath":"/w/admin/client.go","offset":40},"ms":9},
       {"tool":"bash","st":"completed","input":{"command":"sed -n 1,20p admin/config.go"},"ms":30,"ob":300},{"tool":"lsp","st":"completed","input":{},"ms":5},{"tool":null}]'
   else echo '[{"i":1,"o":1,"r":0,"cr":0,"cw":0,"usd":0}]'; fi
   exit 0

@@ -790,8 +790,10 @@ The fields are described in `run-log.sh` in `agent-config`.
 `agent-tasks.jsonl` has `i` input, `o` output, `r` reasoning, `cr` cache read, `cw` cache write, `t` the sum of the five, `usd`
 the cost the engine reports (for a Claude subscription a list price, not a bill). Every post of the factory ends with a
 footer (`usage-footer.sh`): the plan comment (plan), the pull request description and the issue / PR reply (everything
-since the plan), the review (review) and the questions of the plan step. A task is shown in one post only, and the hidden
-`<!-- ai-factory:usage {...} -->` marker carries the sums. The run log entry has `tokens` for the whole run;
+since the plan), the review (review) and the questions of the plan step. The visible text of the pull request description lists
+every phase of the run (plan included). The hidden `<!-- ai-factory:usage {...} -->` marker carries the sums of the tasks that
+no earlier post reported (`t`, `usd`, `tasks`: a task counts once when markers are summed); in the publish post `run` has the
+whole run (plan included), for tools that want the cost of the pull request. The run log entry has `tokens` for the whole run;
 `run_log_usage <entries> [repo [issue]]` (run-log.sh) sums them per issue with its pull requests, reviews and fix rounds.
 The status comment of an issue / PR (run-status) ends with the running total of tokens of the task: every finished run adds its `tokens`, and the total lives in the comment (hidden `<!-- ai-factory:usage-total {...} -->`), so it survives restarts and the pruner. Tokens of a task whose engine was killed (timeout) are not known. The spec comment of `@ai triage` has no footer: the
 workers parse it.
