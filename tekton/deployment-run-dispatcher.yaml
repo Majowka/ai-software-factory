@@ -187,6 +187,7 @@ spec:
                   key: (if ($p.mode // "") != "observe" and ($p["repo-full-name"] // "") != "" and (($p.issue // $p["pr-number"] // "") != "")
                     then "\($p["repo-full-name"])#\($p.issue // $p["pr-number"])" else null end),
                   prrun: (($p["pr-number"] // "") != ""),
+                  repo: ($p["repo-full-name"] // ""),
                   review: (if .spec.pipelineRef.name == "pr-review-agent" and ($p["pr-number"] // "") != ""
                     then "\($p["repo-full-name"])#\($p["pr-number"])" else null end),
                   auto: ((($p.mode // "comment") == "auto") or (($p.mode // "comment") == "observe")),
@@ -331,8 +332,13 @@ spec:
               # used up with no usable fallback), and starts last. On the fallback it starts within its slots (LLM_SLOTS_<FALLBACK>).
               llm_yield=""; [ "$llm_cap" != 0 ] || llm_yield="$llm_why"
               jq -rs --slurpfile closed /tmp/closed.json --arg mode "$lmode" --arg rvmode "$rvmode" --arg yield "$llm_yield" \
-                --argjson now "$(date +%s)" --argjson deb "${REVIEW_DEBOUNCE_SECONDS:-0}" --argjson aged "${REVIEW_AGED_SECONDS:-600}" '
-                def rev: if .review == null then "-" elif .low then "A:\(.review)" + (if ($now - (.created | fromdateiso8601)) >= $aged then " aged" else "" end) elif .auto and (.personfix | not) then "F:\(.review)" else "M:\(.review)" end;
+                --argjson now "$(date +%s)" --argjson deb "${REVIEW_DEBOUNCE_SECONDS:-0}" --argjson aged "${REVIEW_AGED_SECONDS:-600}" \
+                --argjson agedrun "${RUN_AGED_SECONDS:-300}" --arg canary "${CANARY_REPO:-Majowka/factory-canary}" '
+                # " aged" (keep it the last field of the plan line): a run that waited RUN_AGED_SECONDS (a push review: REVIEW_AGED_SECONDS), and
+                # every run of the canary repository, starts before the rest, so a steady flow of pull request runs cannot starve it
+                def aged: .repo == $canary or (($now - (.created | fromdateiso8601)) >= (if .review != null and .low then $aged else $agedrun end));
+                def rev: (if .review == null then "-" elif .low then "A:\(.review)" elif .auto and (.personfix | not) then "F:\(.review)" else "M:\(.review)" end)
+                  + (if aged then " aged" else "" end);
                 def hold_key: if $mode == "enforce" then .task else .pr end;
                 def lease: if .task == null or .task == "?" then "-" else .task end;
                 ([.[] | select((.pending | not) and (.done | not)) | hold_key | select(. != null and . != "?") | {key: ., value: true}] | from_entries) as $busy
@@ -373,7 +379,8 @@ spec:
               done < /tmp/plan.txt
               # Runs of pull requests (fix, ci-fix, review: work already claimed) take the free slots before new claims,
               # each group oldest first
-              # and the automatic review runs (field 3 "A:<pr>") come last, except one that waited REVIEW_AGED_SECONDS (a trailing field " aged"; keep it the last field of the plan line), which comes first
+              # and the automatic review runs (field 3 "A:<pr>") come last, except one that waited REVIEW_AGED_SECONDS (a trailing field " aged"; keep it the last field of the plan line), which comes first;
+              # any other run that waited RUN_AGED_SECONDS (default 300 s, so the 300 s review debounce is no starvation) or belongs to the canary repository (CANARY_REPO) is "aged" as well
               if [ "$rvmode" = enforce ]; then
                 sed -n 's/^start //p' /tmp/plan.txt > /tmp/startall.txt
                 { grep ' aged$' /tmp/startall.txt; grep -v ' aged$' /tmp/startall.txt | grep '^pr-' | grep -v ' A:'; grep -v ' aged$' /tmp/startall.txt | grep -v '^pr-' | grep -v ' A:'; grep -v ' aged$' /tmp/startall.txt | grep ' A:'; } > /tmp/waiting.txt
