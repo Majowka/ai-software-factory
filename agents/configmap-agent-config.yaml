@@ -568,7 +568,7 @@ data:
     otel_ctx_attrs() {
       local rid pl; rid="$(otel_run_id)"; pl="${rid%-*}"
       printf ',factory.pipeline=%s,factory.phase=%s,factory.repo=%s,factory.size=%s,factory.engine=%s' "$(otel_clean "$pl")" \
-        "$(otel_clean "$(otel_phase "$task")")" "$(otel_clean "${REPO_FULL_NAME:-}")" "$(otel_clean "$(printf '%s' "${size:-none}" | tr '[:upper:]' '[:lower:]')")" "$(otel_clean "${engine:-unknown}")"
+        "$(otel_clean "$(otel_phase "$task")")" "$(otel_clean "${FACTORY_TEL_REPO:-${REPO_FULL_NAME:-}}")" "$(otel_clean "$(printf '%s' "${size:-none}" | tr '[:upper:]' '[:lower:]')")" "$(otel_clean "${engine:-unknown}")"
     }
     # otel_task_event <rc> <seconds> <tools json> <model>: one OTLP log record per finished task to the in-cluster collector (any engine,
     # OpenCode too, which has no native telemetry): run id, pipeline, phase, repo, PR or issue number, size, model, result and the
@@ -586,8 +586,8 @@ data:
          total: ($c | length)}
         | .other = ([.total - .test - .build - .read, 0] | max)' "$tools_file" 2>/dev/null)" || cls=""
       [ -n "$cls" ] || cls='{"test":0,"build":0,"read":0,"other":0,"total":0}'
-      jq -cn --arg rid "${rid:-unknown}" --arg pl "$pl" --arg phase "$(otel_phase "$task")" --arg repo "${REPO_FULL_NAME:-}" \
-        --arg num "${PR_NUMBER:-${ISSUE_NUMBER:-}}" --arg size "$(printf '%s' "${size:-none}" | tr '[:upper:]' '[:lower:]')" \
+      jq -cn --arg rid "${rid:-unknown}" --arg pl "$pl" --arg phase "$(otel_phase "$task")" --arg repo "${FACTORY_TEL_REPO:-${REPO_FULL_NAME:-}}" \
+        --arg num "${FACTORY_TEL_NUMBER:-${PR_NUMBER:-${ISSUE_NUMBER:-}}}" --arg size "$(printf '%s' "${size:-none}" | tr '[:upper:]' '[:lower:]')" \
         --arg model "$4" --arg engine "${engine:-unknown}" --argjson rc "$1" --argjson s "$2" --argjson c "$cls" --argjson tools "${3:-null}" \
         --arg ts "$(date +%s)000000000" '
         def a(k; v): {key: k, value: (if (v|type) == "number" then {intValue: (v|tostring)} else {stringValue: (v|tostring)} end)};

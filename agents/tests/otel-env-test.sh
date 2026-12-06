@@ -26,7 +26,7 @@ rm -f /tmp/otel-env-test.out
 w="$(mktemp -d)"; printf '#!/bin/sh\ncat > %s/body.json\n' "$w" > "$w/curl"; chmod +x "$w/curl"
 tools_file="$w/tools.jsonl"
 printf '%s\n' '{"tool":"bash","a":{"c":"go test ./..."}}' '{"tool":"bash","a":{"c":"sed -n 1,5p x.go"}}' '{"tool":"bash","a":{"c":"go build ./..."}}' '{"tool":"bash","a":{"c":"foo --bar"}}' '{"tool":"read","a":{"f":"x"}}' > "$tools_file"
-HOSTNAME=pr-review-agent-abc12-review-pod task=REVIEW size="" engine=opencode REPO_FULL_NAME=o/r PR_NUMBER=7 FACTORY_OTLP_ENDPOINT=http://c:4318 PATH="$w:$PATH" \
+HOSTNAME=pr-review-agent-abc12-review-pod task=REVIEW size="" engine=opencode FACTORY_TEL_REPO=o/r FACTORY_TEL_NUMBER=7 FACTORY_OTLP_ENDPOINT=http://c:4318 PATH="$w:$PATH" \
   otel_task_event 0 12 '{"n":5,"by":{"lsp":1},"denied":0}' "opencode x"
 b="$(cat "$w/body.json")"
 for want in '"factory.run_id"' 'pr-review-agent-abc12' '"factory.pipeline"' '"stringValue":"review"' '"factory.number"' '"stringValue":"7"'; do
