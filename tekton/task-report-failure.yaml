@@ -138,6 +138,11 @@ spec:
           if [ -s /workspace/out/engine-start-failed.txt ]; then
             printf 'The agent engine did not start, so nothing was changed:\n```\n%s\n```\n\n' "$(head -n 5 /workspace/out/engine-start-failed.txt | cut -c1-400)" >> /tmp/failure.md
           fi
+          # What the engine said last (agent-run.sh keeps it in agent-tasks.jsonl): the cause, without the pod log
+          if [ -s /workspace/out/agent-tasks.jsonl ]; then
+            err="$(jq -rs '[.[] | objects | select(.err)] | last // {} | .err // empty' /workspace/out/agent-tasks.jsonl 2>/dev/null | tr -d '`' | head -c 600)"
+            [ -z "$err" ] || printf 'Last output of the engine:\n```\n%s\n```\n\n' "$err" >> /tmp/failure.md
+          fi
           if [ -n "$class" ]; then
             if [ "$(jq -r '.too_long // false' <<<"$plan")" = true ]; then
               ra="$(jq -r .retry_after_s <<<"$plan")"

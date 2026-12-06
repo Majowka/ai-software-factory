@@ -28,17 +28,17 @@ source "$w/lanes.sh"
 for i in "\${!G_NAME[@]}"; do printf '%s:%s ' "\${G_NAME[\$i]}" "\${G_STATUS[\$i]}"; done; echo
 DRIVER
 t0=$SECONDS; out="$(bash "$w/driver.sh" 2>&1)"; dt=$((SECONDS - t0))
-check "all five gates recorded in the table order, base-sync kept" "[ \"\$out\" = 'base-sync:pass guards:pass go:pass bridge:pass alembic:pass backend:FAIL ' ]"
+check "all five gates recorded in the table order, base-sync kept" "[ \"\$out\" = 'base-sync:pass guards:pass frontend:pass go:pass bridge:pass alembic:pass backend:FAIL ' ]"
 # the first gate of each lane (go, guards) must have started before the other ended (1 s each): their start times are close
 check "three lanes overlap (the first gates of all lanes start within 1 s)" "[ \$(( \$(cat $w/start-guards) - \$(cat $w/start-go) )) -lt 900000000 ] && [ \$(( \$(cat $w/start-go) - \$(cat $w/start-guards) )) -lt 900000000 ] && [ \$(( \$(cat $w/start-alembic) - \$(cat $w/start-go) )) -lt 900000000 ]"
 out="$(VERIFY_GATE_LANES=2 bash "$w/driver.sh" 2>&1)"
-check "lanes=2: guards and alembic share a lane (alembic starts after the guards ended)" "[ \$(( \$(cat $w/start-alembic) - \$(cat $w/start-guards) )) -ge 900000000 ] && [ \"\$out\" = 'base-sync:pass guards:pass go:pass bridge:pass alembic:pass backend:FAIL ' ]"
+check "lanes=2: guards and alembic share a lane (alembic starts after the guards ended)" "[ \$(( \$(cat $w/start-alembic) - \$(cat $w/start-guards) )) -ge 900000000 ] && [ \"\$out\" = 'base-sync:pass guards:pass frontend:pass go:pass bridge:pass alembic:pass backend:FAIL ' ]"
 t0=$SECONDS; out="$(VERIFY_GATE_LANES=1 bash "$w/driver.sh" 2>&1)"; dt=$((SECONDS - t0))
 check "lanes=1: one after the other" "[ $dt -ge 5 ]"
-check "lanes=1: all gates recorded" "[ \$(grep -o ':' <<<\"\$out\" | wc -l) -eq 6 ]"
+check "lanes=1: all gates recorded" "[ \$(grep -o ':' <<<\"\$out\" | wc -l) -eq 7 ]"
 # fail fast: the guards fail, the backend lane does not run its gates (lanes=1: never starts them)
 rm -f "$w"/start-*; out="$(RED=guards VERIFY_GATE_LANES=1 bash "$w/driver.sh" 2>&1)"
-check "lanes=1: a red guards gate skips alembic and backend" "[ \"\$out\" = 'base-sync:pass guards:FAIL alembic:skip backend:skip go:pass bridge:pass ' ] && [ ! -e $w/start-backend ]"
+check "lanes=1: a red guards gate skips alembic and backend" "[ \"\$out\" = 'base-sync:pass guards:FAIL frontend:pass alembic:skip backend:skip go:pass bridge:pass ' ] && [ ! -e $w/start-backend ]"
 rm -f "$w"/start-*; out="$(VERIFY_FAIL_FAST=0 RED=guards VERIFY_GATE_LANES=1 bash "$w/driver.sh" 2>&1)"
 check "VERIFY_FAIL_FAST=0: backend runs after red guards" "grep -q 'backend:pass' <<<\"\$out\""
 # a lane that dies before it writes its records

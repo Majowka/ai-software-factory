@@ -46,7 +46,7 @@ echo "coverage==7.6.0" > "$r/backend/requirements_ci.txt"; echo "pytest" > "$r/b
 run_mm() { ( cd "$r" && HOME="$w/home" VERIFY_OUT="$w/out" VERIFY_MODE="$1" bash "$w/mm.sh" ); }
 : > "$w/calls"
 run_mm prepare > "$w/prep.out" 2>&1; rc=$?
-check "prepare: exit 0 and every environment ok" "[ $rc -eq 0 ] && [ \"\$(cut -f1,2 \"$w/out/prepare.tsv\" | tr '\n\t' '  ')\" = 'backend ok guards ok bridge ok go ok ' ]"
+check "prepare: exit 0 and every environment ok" "[ $rc -eq 0 ] && [ \"\$(cut -f1,2 \"$w/out/prepare.tsv\" | tr '\n\t' '  ')\" = 'backend ok guards ok bridge ok go ok frontend skip ' ]"
 check "prepare: no git, no tests, no gate" "! grep -qE '^(git|pytest) ' \"$w/calls\" && ! grep -q 'gate ' \"$w/prep.out\" && grep -q '^go mod download' \"$w/calls\""
 check "prepare: the header declares the modes" "head -n 5 \"$w/mm.sh\" | grep -q '^# verify-modes: prepare describe'"
 : > "$w/calls"
