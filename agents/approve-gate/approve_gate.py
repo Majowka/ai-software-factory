@@ -64,6 +64,21 @@ B_PREFIXES = [
     ("docs/obsidian-wiki/", "wiki that agents read"),
     ("todo/", "task lists that agents read"),
 ]
+# Narrow exemptions from class B (Kamil approved 2026-12-06: "bot approves and auto-merges factory PRs"). Fixed in the image on
+# purpose: what widens the approve must not change with a pull request. The gate itself, the review gate, tekton/, the image,
+# configmap-agent-config and the reconcile scripts stay class B (a person approves) so the bot never approves its own mechanism.
+# A path here is treated as allowlisted (class A when every other check passes); the independent review has no blocker/major.
+EXEMPT_FROM_B = {
+    "majowka/ai-software-factory": [
+        "agents/skills/", "agents/tests/", "agents/run-status/", "agents/canary/", "agents/learner/", "agents/standing/",
+    ],
+}
+EXEMPT_DENY = {"agents/tests/approve_gate_test.py", "agents/tests/review-gate-test.sh", "agents/tests/agent-permissions-test.sh"}
+# gitops pins: the only file and the only change allowed (a 40-hex ref swap of a factory kustomize base), the new commit must be
+# already on the default branch of ai-software-factory (merged after its own review) and a descendant of the old one.
+PIN_REPOS = {"majowka/gitops": ("apps/ai-factory/manifests/kustomization.yaml", "Majowka/ai-software-factory")}
+PIN_LINE_RE = re.compile(r"^\s*- https://github\.com/Majowka/ai-software-factory//([A-Za-z0-9_./\-]+)\?ref=([0-9a-f]{40})\s*$")
+
 B_BASENAMES = [
     ("claude.md", "instructions of Claude Code"),
     ("agents.md", "instructions of agents"),
@@ -88,8 +103,52 @@ def gh(*args, check=True):
     return p
 
 
-def b_reason(path):
+def is_exempt(repo, path):
+    low = (path or "").lower()
+    if not repo or low in EXEMPT_DENY or ".." in low.split("/"):
+        return False
+    return any(low.startswith(x) for x in EXEMPT_FROM_B.get(repo.lower(), []))
+
+
+def pin_change_ok(repo, names, diff_text, gh_fn=None):
+    """gitops pin: only the pin file, every removed line paired with an added line that differs in the 40-hex ref only,
+    new commit reachable from the default branch of the factory repo and ahead of the old one. Returns (ok, reason)."""
+    spec = PIN_REPOS.get((repo or "").lower())
+    if not spec:
+        return False, "not a pin repository"
+    path, src = spec
+    if set(names) != {path}:
+        return False, "not only the pin file"
+    gh_fn = gh_fn or gh
+    rem, add = [], []
+    for ln in diff_text.splitlines():
+        if ln.startswith("---") or ln.startswith("+++"):
+            continue
+        if ln.startswith("-"):
+            rem.append(ln[1:])
+        elif ln.startswith("+"):
+            add.append(ln[1:])
+    if not rem or len(rem) != len(add):
+        return False, "removed and added lines do not pair"
+    for r, a in zip(rem, add):
+        mr, ma = PIN_LINE_RE.match(r), PIN_LINE_RE.match(a)
+        if not mr or not ma or mr.group(1) != ma.group(1):
+            return False, "a changed line is not a ref swap of a factory base"
+        new, old = ma.group(2), mr.group(2)
+        up = gh_fn("api", f"repos/{src}/compare/{old}...{new}", "--jq", ".status", check=False)
+        if up.returncode != 0 or up.stdout.strip() not in ("ahead", "identical"):
+            return False, f"{new[:7]} is not ahead of {old[:7]}"
+        br = gh_fn("api", f"repos/{src}", "--jq", ".default_branch", check=False)
+        on_master = gh_fn("api", f"repos/{src}/compare/{new}...{br.stdout.strip() or 'master'}", "--jq", ".status", check=False)
+        if on_master.returncode != 0 or on_master.stdout.strip() not in ("ahead", "identical"):
+            return False, f"{new[:7]} is not on the default branch of {src}"
+    return True, ""
+
+
+def b_reason(path, repo=""):
     """Why a path is protected (class B), or None."""
+    if is_exempt(repo, path):
+        return None
     low = path.lower()
     for prefix, why in B_PREFIXES:
         if low.startswith(prefix):
@@ -307,16 +366,16 @@ def fetch_excludes(repo, base_sha):
     return p.stdout
 
 
-def decide_class(names, patterns, has_files=True, default_allow_mode=False, excludes=()):
+def decide_class(names, patterns, has_files=True, default_allow_mode=False, excludes=(), repo=""):
     """Class of a change from its paths and the validated allowlist patterns: B when any path is protected, A when every
     path is on the allowlist, else C. One definition for classify and for the diff gate (factory_gate_reasons)."""
-    if any(b_reason(n) for n in names):
+    if any(b_reason(n, repo) for n in names):
         return "B"
     if default_allow_mode:
         if has_files and not any(on_allowlist(n, list(excludes)) for n in names):
             return "A"
         return "C"
-    if patterns and has_files and all(on_allowlist(n, patterns) for n in names):
+    if has_files and (patterns or repo) and all(on_allowlist(n, patterns) or is_exempt(repo, n) for n in names):
         return "A"
     return "C"
 
@@ -357,7 +416,7 @@ def classify(a):
         res["lines"] = sum(int(f.get("additions") or 0) + int(f.get("deletions") or 0) for f in files)
         b = []
         for n in res["files"]:
-            why = b_reason(n)
+            why = b_reason(n, a.repo)
             if why:
                 b.append({"path": n, "controls": why})
         res["b_files"] = b
@@ -366,7 +425,15 @@ def classify(a):
         patterns, errors = ([], []) if da else parse_allowlist(fetch_allowlist(a.repo, ref))
         res["allowlist_errors"] = errors
         excl = parse_excludes(fetch_excludes(a.repo, ref)) if da else []
-        res["class"] = decide_class(res["files"], patterns, bool(files), da, excl)
+        res["class"] = decide_class(res["files"], patterns, bool(files), da, excl, a.repo)
+        if res["class"] == "B" and not a.preview and (a.repo or "").lower() in PIN_REPOS:
+            d = subprocess.run(["git", "-C", a.clone, "diff", "--unified=0", a.base_sha, a.head_sha, "--", PIN_REPOS[a.repo.lower()][0]],
+                               capture_output=True, text=True)
+            ok, why_pin = pin_change_ok(a.repo, res["files"], d.stdout) if d.returncode == 0 else (False, "diff unreadable")
+            if ok:
+                res["class"], res["b_files"], res["pin"] = "A", [], True
+            else:
+                res["reasons"].append("pin check: " + why_pin)
     except Exception as e:  # fail-closed: no class A, no approval
         res["error"] = str(e)
         res["reasons"].append(f"the class could not be decided: {e}")
@@ -382,7 +449,7 @@ def classify(a):
         glines, gfiles = git_numstat(a.clone, a.base_sha, a.head_sha)
         if gnames != set(res["files"]):
             res["files"] = sorted(set(res["files"]) | gnames)
-            res["b_files"] = [{"path": n, "controls": b_reason(n)} for n in res["files"] if b_reason(n)]
+            res["b_files"] = [{"path": n, "controls": b_reason(n, a.repo)} for n in res["files"] if b_reason(n, a.repo)]
             raise RuntimeError("the file list of the API differs from the reviewed commit")
         res["lines"], res["n_files"] = glines, gfiles  # the numbers of the reviewed commit, not of the live API
     except Exception as e:
