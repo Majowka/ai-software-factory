@@ -1081,6 +1081,7 @@ data:
       if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -gt "$now_ts" ]; then
         echo "=== ${task}: Claude usage threshold reached until $(date -u -d "@${until_ts}" '+%F %H:%M UTC'): not calling it ===" | tee -a "$log"
         run_note activity "${t_note}: Claude czeka na limit do $(date -u -d "@${until_ts}" '+%F %H:%M UTC')"
+        effort_arm=""   # Claude does not run: the task line must not count it in an effort arm
         claude_limited="usage threshold until $(date -u -d "@${until_ts}" +%FT%TZ)"; rc=75; used="claude (usage threshold)"; ran+=("$used")
         # A wait for the reset, not a fault of the run: the run may be resumed after it (run-resume.sh)
         transient=quota; retry_after=$(( until_ts - now_ts ))
