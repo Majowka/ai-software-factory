@@ -22,3 +22,6 @@ GO_CMD_RE='\A@ai[ \t\r\n\f]+(?i:go)(?:[ \t\r\n\f]+([0-9a-f]{7})|[ \t\r\n\f]*!|[ 
 # the scan reads these too, because for a task that waits for approval an instruction that starts with `go` gets one reply
 # "this is not an approval" (the instruction itself is an ordinary one: the EventListener starts its run)
 GO_ANY_RE='\A@ai[ \t\r\n\f]+(?i:go)(?:[^0-9A-Za-z_]|\z)'
+# The first line is a valid size command and more text follows (`@ai size m` + a newline + anything): the scan answers with a
+# specific hint (send the size alone) instead of the generic reply
+SIZE_LINE_RE='\A@ai[ \t\r\n\f]+(?i:size[ \t\r\n\f]+[sml])[ \t\r]*\n'

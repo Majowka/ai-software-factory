@@ -59,6 +59,7 @@ def check(name, cond):
 src = open(root + "/agents/reconcile/reserved-command.sh").read()
 RES = re.search(r"^RESERVED_CMD_RE='([^']*)'$", src, re.M).group(1)
 SIZE = re.search(r"^SIZE_CMD_RE='([^']*)'$", src, re.M).group(1)
+SIZE_LINE = re.search(r"^SIZE_LINE_RE='([^']*)'$", src, re.M).group(1)
 
 # --- the patterns as the EventListener has them: CEL string literal -> regex (a backslash doubled in CEL)
 el = next(d for d in yaml.safe_load_all(open(root + "/tekton/eventlistener-new-issue.yaml")) if d and d.get("kind") == "EventListener")
@@ -155,6 +156,11 @@ for t, want in size_cases:
     o = subprocess.run(["jq", "-rn", "--arg", "b", t, "--arg", "re", SIZE, "$b | match($re) | .captures[0].string // empty"], capture_output=True, text=True)
     got = o.stdout.strip().lower() or None
     check(f"size command {t!r} -> {want!r} (anything outside s, m, l is refused by the caller)", got == want)
+# a valid size line followed by more text gets the specific hint; the plain forms and typos do not
+for t, want in (("@ai size m\nand fix the build", True), ("@ai size m \r\nrest", True), ("@AI size m\nrest", False), ("@ai size m", False),
+                ("@ai size m\n", True), ("@ai size m, but\nrest", False), ("@ai size xl\nrest", False), ("@ai size\nm", False)):
+    o = subprocess.run(["jq", "-en", "--arg", "b", t, "--arg", "re", SIZE_LINE, "$b | test($re)"], capture_output=True, text=True)
+    check(f"size line + text {t!r} -> {want}", (o.stdout.strip() == "true") == want)
 print(f"{fails} failure(s) in the pattern checks")
 sys.exit(1 if fails else 0)
 PY
@@ -308,6 +314,12 @@ E3="$(T 40)"; E4="$(T 30)"
 out="$(cmd_scan 2>&1)"
 [ "$(lease_ann o/r#5 size | jq -r .v)" = s ] && echo "$out" | grep -q "is older than the size it has" && grep -q 'comments/120/reactions {"content":"+1"}' "$w/gh.log" \
   && ok "an older command never overwrites a newer size (the person still gets +1)" || bad "older: $out $(lease_ann o/r#5 size)"
+
+# a valid size line followed by other text: no size is set, the help reply says to send it alone
+{ com 140 kamil User $'@ai size m\nand fix the build' "$(T 25)" 9; } | jq -s . > "$comments"; : > "$w/gh.log"; cmd_ticks=0; rm -f "$STATE"/cmd-help-*
+cmd_scan > /dev/null 2>&1
+grep -q 'comments/140/reactions {"content":"confused"}' "$w/gh.log" && grep -q 'issues/9/comments {"body":"<!-- ai-factory:cmd-reply 140 -->' "$w/gh.log" && grep -q 'osobnym komentarzem' "$w/gh.log" \
+  && [ -z "$(lease_ann o/r#9 size 2>/dev/null)" ] && ok "size line + text: the help reply names the fix (the size alone in its own comment), no size is set" || bad "size+text: $(cat "$w/gh.log")"
 
 # no write access cached / API error on permission: retried at the next scan (not handled)
 input_can_write() { return 2; }
