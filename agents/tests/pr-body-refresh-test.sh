@@ -28,9 +28,9 @@ check() { # <name> <body> <expected substring...>; a leading ! means the text mu
   out="$(printf '%s' "$body" | pr_body_splice "$tmp/desc.md" "$tmp/verify.md" "$tmp/plan.md" "$tmp/usage.md")" || { echo "FAIL $name: splice exited $?"; fails=$((fails + 1)); return; }
   for want in "$@"; do
     if [[ "$want" == '!'* ]]; then
-      if grep -qF -- "${want:1}" <<<"$out"; then echo "FAIL $name: has '${want:1}'"; fails=$((fails + 1)); fi
+      if [[ "$out" == *"${want:1}"* ]]; then echo "FAIL $name: has '${want:1}'"; fails=$((fails + 1)); fi
     else
-      grep -qF -- "$want" <<<"$out" || { echo "FAIL $name: lacks '$want'"; fails=$((fails + 1)); }
+      [[ "$out" == *"$want"* ]] || { echo "FAIL $name: lacks '$want'"; fails=$((fails + 1)); }
     fi
   done
   echo "ok   $name"
@@ -44,7 +44,7 @@ check "all parts, plain plan" "${head_part}<details><summary>Plan</summary>"$'\n
 check "second refresh (plan label of an earlier one)" "${head_part}<details><summary>Plan of this run</summary>"$'\n\nOLDPLAN\n</details>\n\n'"$foot_part" \
   NEWPLAN '!OLDPLAN' '!spent OLD'
 check "body without a plan gets the plan" "${head_part}${foot_part}" NEWPLAN "Plan of this run" '!OLDVERIFY' '!spent OLD'
-check "text after the footer is kept as it is" "${head_part}${foot_part}"$'\nnote one\n\n---\n\nnote two\n' 'note one' 'note two' $'\n---\n\nnote two'
+check "text after the footer is kept as it is" "${head_part}${foot_part}"$'\nnote one\n\n---\n\nnote two\n' $'-->\n\nnote one' $'note one\n\n---\n\nnote two'
 
 # Without the optional files the old sections stay, the plan is marked as the one of the first run
 out="$(printf '%s' "${head_part}<details><summary>Plan</summary>"$'\n\nOLDPLAN\n</details>\n\n'"$foot_part" | pr_body_splice "$tmp/desc.md")"
