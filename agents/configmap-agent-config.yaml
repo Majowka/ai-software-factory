@@ -329,7 +329,7 @@ data:
     # image pull, provider rate limit or outage, stalled engine) and pushed nothing is started again from the start,
     # at most RUN_RESUME_MAX times per request, after the waits in RUN_RESUME_BACKOFF (seconds, one per resume).
     # A timeout, a failed verify or an agent that made no changes is not transient. RUN_RESUME_MAX=0 turns it off.
-    RUN_RESUME_PIPELINES="issue-agent issue-comment-agent pr-comment-agent triage-agent"
+    RUN_RESUME_PIPELINES="issue-agent issue-comment-agent pr-comment-agent triage-agent pr-review-agent"
     RUN_RESUME_MAX=2
     RUN_RESUME_BACKOFF="300 1200"
     # A provider that asks to wait longer than this (Retry-After, seconds) gets no resume: the run is pruned after 1 h
@@ -685,7 +685,7 @@ data:
       done < <(find "$HOME/.claude/projects" -name '*.jsonl' -newer "$1" 2>/dev/null)
     }
     # Used-up quota of the provider: waiting a few minutes does not help, only its reset (or another engine)
-    quota_re='usage limit reached|turn on extra usage|upgrade to go plus|insufficient (balance|credits?)|quota (exceeded|exhausted)|GoUsageLimitError'
+    quota_re='usage limit reached|hit your limit|limit will reset|turn on extra usage|upgrade to go plus|insufficient (balance|credits?)|quota (exceeded|exhausted)|GoUsageLimitError'
     # reset_seconds <text>: seconds until the reset named in a quota message ("resets in 3d 15h", "reset in 2 days
     # 4 hours 5 minutes", "retry-after: 3600"), 0 when it names none
     reset_seconds() {
@@ -696,6 +696,19 @@ data:
       done < <(grep -oiE '[0-9]+ *[a-z]+' <<<"$t" | sed -E 's/([0-9]+) *([a-zA-Z]+)/\1 \2/' | tr '[:upper:]' '[:lower:]')
       if [ "$s" -eq 0 ]; then
         ra="$(grep -oiE 'retry[-_ ]?after[^0-9]{0,6}[0-9]+' <<<"$1" | grep -oE '[0-9]+$' | tail -n 1)"; s="${ra:-0}"
+      fi
+      # Claude Code names the reset as a clock time ("You've hit your limit · resets 6pm (UTC)", "resets Dec 7, 10am") or as
+      # an epoch after a bar ("Claude AI usage limit reached|1733500000"); a clock time already past is tomorrow's
+      if [ "$s" -eq 0 ]; then
+        local now at ts; now="$(date +%s)"; ts=""
+        at="$(grep -oE '\|[0-9]{10}\b' <<<"$1" | tail -n 1 | tr -d '|')"
+        if [ -n "$at" ]; then ts="$at"
+        else
+          at="$(sed -nE 's/.*resets? (at |on )?([^·()|]+).*/\2/Ip' <<<"$1" | tail -n 1 | sed -E 's/[[:space:].]+$//')"
+          [ -z "$at" ] || ts="$(date -u -d "$at" +%s 2>/dev/null)" || ts=""
+          if [[ "$ts" =~ ^[0-9]+$ ]] && [ "$ts" -le "$now" ]; then ts=$(( ts + 86400 )); fi
+        fi
+        if [[ "$ts" =~ ^[0-9]+$ ]] && [ "$ts" -gt "$now" ] && [ "$ts" -le $(( now + 8 * 86400 )) ]; then s=$(( ts - now )); fi
       fi
       echo "$s"
     }
@@ -894,6 +907,8 @@ data:
         echo "=== ${task}: Claude usage threshold reached until $(date -u -d "@${until_ts}" '+%F %H:%M UTC'): not calling it ===" | tee -a "$log"
         run_note activity "${t_note}: Claude czeka na limit do $(date -u -d "@${until_ts}" '+%F %H:%M UTC')"
         claude_limited="usage threshold until $(date -u -d "@${until_ts}" +%FT%TZ)"; rc=75; used="claude (usage threshold)"; ran+=("$used")
+        # A wait for the reset, not a fault of the run: the run may be resumed after it (run-resume.sh)
+        transient=quota; retry_after=$(( until_ts - now_ts ))
         return
       fi
       llm_slot_acquire claude "$log"
@@ -938,6 +953,11 @@ data:
       limit_re='usage limit|rate[ _-]?limit|limit reached|hit your limit|limit will reset|API Error: (401|403|429|529)|overloaded|authentication_error|invalid (api key|bearer token)|OAuth token (has )?(expired|revoked)|credit balance'
       if [ "$rc" -ne 124 ] && { [ "$rc" -ne 0 ] || [ "$(wc -c < "$out")" -lt 500 ]; } && grep -qiE "$limit_re" "$out"; then
         claude_limited="exit ${rc}"
+        # Said as a transient cause (the failure comment names it, the run may be resumed after the reset); a refused token is no such cause
+        if [ -z "$transient" ] && ! grep -qiE 'authentication_error|invalid (api key|bearer token)|OAuth token (has )?(expired|revoked)|API Error: (401|403)' "$out"; then
+          if grep -qiE 'API Error: (429|529)|overloaded|rate[ _-]?limit' "$out" && ! grep -qiE 'usage limit|hit your limit|limit reached|limit will reset' "$out"; then transient=rate-limit
+          else transient=quota; retry_after="$(reset_seconds "$(grep -iE 'usage limit|hit your limit|limit reached|limit will reset|resets?' "$out" | tail -n 3)")"; fi
+        fi
       fi
       rm -f "$out"
     }
@@ -1002,7 +1022,13 @@ data:
       # tok: tokens of the task's engine calls (i input, o output, r reasoning, cr cache read, cw cache write, t total), usd: cost the engine reports
       tok="$(jq -cs 'if length == 0 then null else {i: (map(.i) | add), o: (map(.o) | add), r: (map(.r) | add), cr: (map(.cr) | add), cw: (map(.cw) | add), usd: (map(.usd) | add)}
         | .t = (.i + .o + .r + .cr + .cw) end' "$usage_file" 2>/dev/null || echo null)"
-      jq -cn --arg task "$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')" --arg engine "$engine" --arg bug "$bug" \
+      # What the engine said last when the task failed (token-like strings redacted): kept in the run log, quoted by report-failure
+      err_tail=""
+      if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ]; then
+        err_tail="$(grep -v ' exited with \|^Transient failure\|^Claude Code hit a usage' "$log" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 3 | cut -c1-240 \
+          | sed -E 's/(gh[pousr]_|github_pat_|sk-|[Bb]earer |sk-ant-)[A-Za-z0-9_.=-]{8,}/[redacted]/g' | head -c 600)" || err_tail=""
+      fi
+      jq -cn --arg task "$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')" --arg engine "$engine" --arg bug "$bug" --arg err "$err_tail" \
         --arg fb "$fallback" --argjson rc "${rc:-0}" --argjson s "$(( $(date +%s) - t0 ))" --arg tr "$transient" --argjson ra "${retry_after:-0}" \
         --argjson tok "${tok:-null}" \
         --argjson tools "$tools_json" \
@@ -1010,7 +1036,8 @@ data:
           + (if $fb != "" then {fallback: $fb} else {} end) + (if $bug != "" then {bug: true} else {} end)
           + (if $tok != null and $tok.t > 0 then {tok: ($tok | del(.usd)), usd: ($tok.usd * 10000 | round / 10000)} else {} end)
           + (if $tools != null then {tools: $tools} else {} end)
-          + (if $tr != "" then {transient: $tr} else {} end) + (if $ra > 0 then {retry_after_s: $ra} else {} end)' \
+          + (if $tr != "" then {transient: $tr} else {} end) + (if $ra > 0 then {retry_after_s: $ra} else {} end)
+          + (if $err != "" then {err: $err} else {} end)' \
         "${ran[@]}" >> /workspace/out/agent-tasks.jsonl 2>/dev/null || true
     fi
     exit "$rc"
