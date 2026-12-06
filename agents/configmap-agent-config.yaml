@@ -1169,8 +1169,9 @@ data:
         echo "Unknown engine '${engine}' for task ${task} (routing.env)" | tee -a "$log"; rc=2 ;;
     esac
     # Last resort: OpenCode and Claude Code could not take the task (used-up quota, usage limit, refused or missing
-    # credentials, as the fallbacks above): agy tries it
-    if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ "${LLM_LAST_RESORT:-}" = agy ] && [ "$engine" != agy ] && [ -n "${AGY_AUTH:-}" ] \
+    # credentials, as the fallbacks above): agy tries it. Not with AGENT_NO_FALLBACK (nofb): a fixed engine, e.g. an independent
+    # review, must fail instead of running on another one.
+    if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ "${LLM_LAST_RESORT:-}" = agy ] && [ "$engine" != agy ] && [ -z "$nofb" ] && [ -n "${AGY_AUTH:-}" ] \
        && { [ "$transient" = quota ] || [ -n "${claude_limited:-}" ] || [ "$rc" -eq 75 ]; }; then
       echo "OpenCode and Claude Code could not take ${task}: last resort agy" | tee -a "$log"
       fallback="${fallback:+${fallback}; }last resort agy"
@@ -1747,6 +1748,10 @@ data:
     fi
   # agy (Antigravity CLI) permissions for every agent task (--settings, this session only): tools run without prompts,
   # except the same rules as opencode.json and claude-settings.json: no commit, no push, no gh, no web.
+  # Checked against agy 1.5.25: the command rules match the start of the command line only, so `git -c k=v commit` and
+  # `sh -c 'git commit'` run (and `*` does not widen the match). They are defense in depth, like the same rules of the other
+  # engines; the real guard is that the agent step holds no push credentials (the publish step pushes). Usage fields
+  # (usage.input_tokens, usage.output_tokens, status, response) and the Linux file token were checked on a real run.
   agy-settings.json: |
     {
       "permissions": {
