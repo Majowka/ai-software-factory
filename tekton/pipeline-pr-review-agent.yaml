@@ -443,12 +443,6 @@ spec:
                     name: claude-code-oauth
                     key: token
                     optional: true
-              - name: AGY_AUTH
-                valueFrom:
-                  secretKeyRef:
-                    name: antigravity-auth
-                    key: auth.tgz.b64
-                    optional: true
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
