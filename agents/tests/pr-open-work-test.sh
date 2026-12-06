@@ -64,6 +64,6 @@ run; [ ! -e "$w/out.md.error" ] && ok "a readable empty state leaves no error fi
 
 # 5. the pipeline uses it only for a bare `@ai fix`
 p="$repo_root/tekton/pipeline-pr-comment-agent.yaml"
-grep -q 'if \[ "\$REQUEST" = "@ai fix" \]; then' "$p" && grep -q 'pr-open-work.sh' "$p" && grep -q 'no unresolved review threads' "$p" && grep -q 'open-work.md.error' "$p" && ok "pipeline: bare @ai fix reads the open work, \`@ai fix ci\` does not, 'nothing to fix' names all three sources" || bad "pipeline wiring"
+grep -q 'if \[ "\$REQUEST" = "@ai fix" \]; then' "$p" && grep -q 'pr-open-work.sh' "$p" && grep -q 'no unresolved review threads' "$p" && grep -q 'open-work.md.error' "$p" && grep -q "### Needs the owner" "$p" && ok "pipeline: bare @ai fix reads the open work, \`@ai fix ci\` does not, 'nothing to fix' names all three sources" || bad "pipeline wiring"
 
 [ "$fail" = 0 ] && echo "all ok" || exit 1
