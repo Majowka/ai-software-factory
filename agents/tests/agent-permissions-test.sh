@@ -287,6 +287,7 @@ deny = [("Edit", "/workspace/repo/.github/workflows/ci-backend.yml"), ("Write", 
         ("Bash", "cat > notes.md <<E\n`cp /tmp/x .github/workflows/ci.yml`\nE"),
         ("Bash", "cat > notes.md <<'END-NOTE'\nhello\nEND-NOTE\ncp /tmp/x .github/workflows/ci.yml"),
         ("Bash", "printf x >| .github/workflows/ci.yml"),
+        ("Bash", "d=.github/workflows; echo x > $d/ci.yml"), ("Bash", "d=.github/workflows; echo x >> \"$d/ci.yml\""),
         # A cat/tee heredoc is executable input when piped or chained, not harmless file content.
         ("Bash", "cat <<'E' | bash\ncp /tmp/x .github/workflows/ci.yml\nE"),
         ("Bash", "cat > /tmp/workflow.sh <<'E'; bash /tmp/workflow.sh\ncp /tmp/x .github/workflows/ci.yml\nE"),
