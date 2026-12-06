@@ -315,3 +315,35 @@ paths = open(w + "/gate-wf/refused-paths").read().split()
 assert "/workspace/repo/.github/workflows/ci-backend.yml" in paths and ".github/workflows/new.yml" in paths, paths
 print("ok: workflow guard refuses edits of .github/workflows/ with the right fix, reads stay allowed")
 PY3
+
+# --- deny-full-suite.sh: no whole suites or repository-wide checks in implement and fix (FACTORY_TARGETED_TESTS=1) ---
+python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w" <<'PY'
+import sys, json, yaml
+d = yaml.safe_load(open(sys.argv[1]))["data"]
+open(sys.argv[2] + "/suite.sh", "w").write(d["deny-full-suite.sh"])
+bash = [h for h in json.loads(d["claude-settings.json"])["hooks"]["PreToolUse"] if h["matcher"] == "Bash"][0]["hooks"]
+assert [x["command"] for x in bash] == ["bash /config/deny-source-print.sh", "bash /config/deny-full-suite.sh"], bash
+ar = d["agent-run.sh"]
+assert 'FACTORY_TARGETED_TESTS="$targeted_tests"' in ar and "IMPLEMENT|FIX) targeted_tests=1" in ar
+assert "path/to/file.ext:Symbol" in ar and "do not search for or re-read a file the plan already names" in ar
+PY
+export FACTORY_LSP_GATE_DIR="$w/gate-suite"
+suite() { jq -cn --arg c "$1" --arg s "${2:-s1}" '{session_id: $s, tool_name: "Bash", tool_input: {command: $c}}' | FACTORY_TARGETED_TESTS="${3-1}" bash "$w/suite.sh"; }
+s_refused() { out="$(suite "$@")"; [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out" 2>/dev/null)" = deny ] && jq -r '.hookSpecificOutput.permissionDecisionReason' <<<"$out" | grep -q 'verify step' || { echo "FAIL: not refused: $1" >&2; exit 1; }; }
+s_passes() { [ -z "$(suite "$@")" ] || { echo "FAIL: refused: $1" >&2; exit 1; }; }
+n=0
+for c in 'go test ./...' 'go test -race ./... 2>&1 | tail -n 40' 'cd bridge-go && go test ./internal/x' 'go vet ./...' 'golangci-lint run' 'gofmt -l .' \
+         'pytest' 'pytest backend/tests' 'python -m pytest tests/' 'npx vitest run' 'npm test' 'pnpm test' 'make test' 'FOO=1 timeout 300 go test ./pkg/...'; do
+  n=$((n + 1)); s_refused "$c" "t$n"
+done
+for c in 'go test -run TestFoo ./internal/x' 'go test -race -run TestFoo/sub ./internal/x 2>&1 | tail -20' 'go build ./...' 'gofmt -w internal/x/a.go' \
+         'pytest backend/tests/test_a.py::test_b' 'pytest backend/tests/test_a.py' 'pytest -k foo backend' 'npx vitest run src/a.test.ts' 'vitest run -t "name"' \
+         'grep -rn "go test ./..." docs' 'echo go vet' 'git status' "$(printf "cat > x.sh <<'EOF'\ngo test ./...\nEOF")"; do
+  s_passes "$c" "p$n"; n=$((n + 1))
+done
+# only in implement and fix; a refusal that repeats is let through (3 per session and kind)
+s_passes 'go test ./...' sx ""
+for i in 1 2 3; do s_refused 'go test ./...' "cap"; done
+s_passes 'go test ./...' "cap"
+s_refused 'go vet ./...' "cap"
+echo "ok: full suites and repository-wide checks are refused with the targeted form, targeted runs pass, capped, only with FACTORY_TARGETED_TESTS"

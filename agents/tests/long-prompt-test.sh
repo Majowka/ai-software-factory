@@ -37,7 +37,7 @@ done
 # The old form still works for a short prompt given as the argument
 : > "$w/log"; (cd "$w/repo" && env PATH="$w/bin:$PATH" HOME="$w/home" CLAUDE_CODE_OAUTH_TOKEN=t AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 \
   bash "$w/agent-run.sh" implement 60 "$w/log" "short prompt" > /dev/null 2>&1 < /dev/null) || fail "short prompt as argument"
-[ "$(cat "$w/stdin")" = "short prompt" ] && ok "a prompt given as the argument still reaches the engine on stdin" || fail "short prompt: $(cat "$w/stdin")"
+[ "$(head -n 1 "$w/stdin")" = "short prompt" ] && ok "a prompt given as the argument still reaches the engine on stdin" || fail "short prompt: $(cat "$w/stdin")"
 
 # An engine that cannot start: exit 126, named correctly, recorded for report-failure
 # (an interpreter that does not exist: exec fails like it did with the too long argument; timeout(1) says 127)
