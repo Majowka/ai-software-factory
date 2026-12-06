@@ -1,0 +1,9 @@
+# Issues and pull requests created by run-learner ({repo, kind, number}); runs on them are left out of its statistics.
+# Written by the job BEFORE it creates an issue. Kept empty here; ArgoCD must not prune what the job writes (ignoreDifferences on data).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: run-learner-registry
+  namespace: agents
+data:
+  items: "[]"

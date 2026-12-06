@@ -15,11 +15,16 @@ FROM registry.access.redhat.com/ubi9/nodejs-22
 USER 0
 
 # gcc and glibc-devel: cgo for `go test -race` (verify of Majowka/mesh-manager bridge-go)
-RUN dnf install -y git jq tar gzip gcc glibc-devel \
-    && dnf clean all
+# util-linux-core: setsid, every engine call runs in a session of its own (agent-run.sh, proc-sweep.sh)
+RUN dnf install -y git jq tar gzip gcc glibc-devel util-linux-core \
+    && dnf clean all \
+    && command -v setsid
 
-# The agent engines; agent-run.sh (ConfigMap agent-config) picks one per task
-RUN npm install -g opencode-ai @anthropic-ai/claude-code
+# Both agent engines; agent-run.sh (ConfigMap agent-config) picks one per task
+# Pinned, so an image rebuild does not change the engine (stable A/B measurements); bump on purpose.
+ARG OPENCODE_VERSION=1.19.6
+ARG CLAUDE_CODE_VERSION=2.1.333
+RUN npm install -g "opencode-ai@${OPENCODE_VERSION}" "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
 
 # Antigravity CLI (agy), Google's agent for Google AI Pro accounts (successor of Gemini CLI for them), in /usr/local/bin.
 # agy keeps its login in a file in a pod (no keyring there); agent-run.sh unpacks it from the secret antigravity-auth.
@@ -105,5 +110,32 @@ RUN npm install -g "pyright@${PYRIGHT_VERSION}" "typescript-language-server@${TS
     && command -v pyright-langserver && gopls version && typescript-language-server --version
 ENV OPENCODE_EXPERIMENTAL_LSP_TOOL=true \
     OPENCODE_DISABLE_LSP_DOWNLOAD=true
+
+# PyYAML for the loader of .factory/factory.yaml (pinned; the uv-managed Python is not a venv)
+ARG PYYAML_VERSION=6.0.3
+RUN uv pip install --python "$(command -v python3)" --system --break-system-packages --no-cache "pyyaml==${PYYAML_VERSION}" \
+    && chmod -R a+rX /opt/uv && python3 -c 'import yaml; print("PyYAML", yaml.__version__)'
+
+# approve-gate of the PR reviewer (classes of a pull request, approve checks, advice comment): in the image, which gitops pins by
+# digest, so neither a pull request nor an edit of agent-config changes what decides an approval
+COPY approve-gate/approve_gate.py /opt/factory/approve_gate.py
+RUN chmod 0555 /opt/factory/approve_gate.py && python3 -m py_compile /opt/factory/approve_gate.py \
+    && rm -rf /opt/factory/__pycache__
+
+# Loader of the per-repository configuration .factory/factory.yaml (pillar 2): in the image for the same reason, it holds
+# the operator's limits that a repository cannot go past
+COPY factory-config/factory_config.py /opt/factory/factory_config.py
+RUN chmod 0555 /opt/factory/factory_config.py && python3 -m py_compile /opt/factory/factory_config.py \
+    && rm -rf /opt/factory/__pycache__ && python3 /opt/factory/factory_config.py --help >/dev/null
+
+# Skills of the factory (packs/<pack>/<skill>/SKILL.md), installed for both engines by agent-home.sh: in the image, so their
+# version is the digest that gitops pins and no run pulls them from outside
+COPY skills/packs /opt/factory/skills
+RUN chmod -R a+rX,go-w /opt/factory/skills && test -f /opt/factory/skills/core/review-triage/SKILL.md
+
+# LSP plugins for Claude Code (manifests only: the servers are the gopls, pyright and typescript-language-server above): in the
+# image, so no run installs anything and HOME (empty in every run) holds no plugin; run_claude loads them with --plugin-dir
+COPY lsp-plugins /opt/factory/lsp-plugins
+RUN chmod -R a+rX,go-w /opt/factory/lsp-plugins && for f in /opt/factory/lsp-plugins/*/.claude-plugin/plugin.json; do python3 -m json.tool "$f" >/dev/null; done
 
 USER 1001

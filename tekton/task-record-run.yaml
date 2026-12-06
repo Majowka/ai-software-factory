@@ -10,6 +10,22 @@ spec:
     and whether the run had nothing to do. Writes it as the result `summary` (compact JSON) and never fails.
     Meant for the finally section of every pipeline. The run-pruner CronJob reads the result together with the
     PipelineRun's own status and writes one entry per run to the run log (R2 bucket) before it deletes the run.
+  params:
+    - name: run-uid
+      description: 'uid of the PipelineRun (the pipeline passes $(context.pipelineRun.uid): that variable does not exist inside a Task): the key of the debug record in the bucket'
+      type: string
+      default: ""
+    - name: author
+      description: 'Login of the author of the issue or comment that started the run (the pipeline passes its param): `initiator` of the run log is derived from it'
+      type: string
+      default: ""
+    - name: bot-login
+      type: string
+      default: klaudiuszai[bot]
+    - name: factory-config
+      description: 'Result of load-factory-config (sha:digest:status); the size file of the bundle is read only when the digest matches'
+      type: string
+      default: ""
   workspaces:
     - name: work
       mountPath: /workspace
@@ -17,7 +33,11 @@ spec:
       optional: true
   results:
     - name: summary
-      description: 'JSON: {agents: [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], tokens?: {i, o, r, cr, cw, t, usd}, pr_url?, pushed?, skipped?, questions?, verify_failed?, truncated?}'
+      description: 'JSON: {agents: [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], tokens?: {i, o, r, cr, cw, t, usd}, pr_url?, pushed?, skipped?, questions?, verify_failed?, gate?, gates? ([[name, p|f|w|i, seconds]] of the last verify attempt), oom? (out/oom of verify), plan_json? (ok|invalid|absent: plan.json of the plan step), size? (S|M|L), confidence? (high|low), approach? (one sentence, <=200 chars, untrusted text), plan_sha? (16 hex of plan.md), plan_engine?, plan_comment_id? (id of the posted plan comment), awaiting_go? (the plan gate held the run: the plan waits for @ai go), plan_gate? ({mode: off|observe|enforce, size: s|m|l|null, hold: bool}), needs_human? (why a person must act: CI, bloker recenzji, konflikt, budżet), factory_config? (<status>@<commit> of .factory/factory.yaml), tsize? (s|m|l of the task), tsize_src? (human|plan|triage), diff_gate? ({mode: off|observe|enforce, reasons: [factory|protected|classB|count], files: N} of the diff gate in publish), skills? ({arm: on|off|shadow, learned: [skill names]} of the learned skills, agent-home.sh), initiator? (maintainer|bot: who started the run), truncated?}'
+  volumes:
+    - name: config
+      configMap:
+        name: agent-config
   steps:
     - name: summary
       image: ghcr.io/majowka/factory-agent:latest
@@ -28,6 +48,10 @@ spec:
       env:
         - name: HOME
           value: /tmp
+        - name: AUTHOR
+          value: $(params.author)
+        - name: BOT_LOGIN
+          value: $(params.bot-login)
       script: |
         #!/usr/bin/env bash
         set -uo pipefail
@@ -36,25 +60,197 @@ spec:
         if [ -s "$out/agent-tasks.jsonl" ]; then
           agents="$(jq -cs '[.[] | objects]' "$out/agent-tasks.jsonl" 2>/dev/null || echo '[]')"
         fi
+        # First red gate of the last verify attempt (ci-gates.md is rewritten on every attempt); a name outside [a-z0-9._-]{1,40} is dropped
+        gate=""
+        if [ -s "$out/ci-gates.md" ]; then
+          gate="$(awk -F'|' '/:x:/ { g = $2; gsub(/^ +| +$/, "", g); print g; exit }' "$out/ci-gates.md" | grep -E '^[a-z0-9][a-z0-9._-]{0,39}$' || true)"
+        fi
+        # Time of every CI gate of the last verify attempt (ci-gates.md: `| name | result emoji | <n>s | note |`, the note column is optional): [[name, p|f|w|i, seconds]]
+        # for the run log, so that "where did the build time go" is answered per gate (skipped gates are left out)
+        # No ci-gates.md (a run without verify gates): `[ -s ] ||` keeps the pipeline green under pipefail. Without it awk's failure
+        # ran the `|| echo '[]'` too ("[]\n[]" is no JSON), and the whole summary fell back to {"agents":[]}
+        gates=$({ [ ! -s "$out/ci-gates.md" ] || awk -F'|' 'NR > 2 && NF >= 4 {
+            n = $2; r = $3; t = $4; gsub(/^ +| +$/, "", n); gsub(/^ +| +$/, "", t)
+            sub(/s$/, "", t)
+            st = (r ~ /:white_check_mark:/) ? "p" : (r ~ /:x:/) ? "f" : (r ~ /:warning:/) ? "w" : (r ~ /:construction:/) ? "i" : ""
+            if (st != "" && n ~ /^[a-z0-9][a-z0-9._-]{0,39}$/ && t ~ /^[0-9]+$/) printf "%s%s\t%s\t%s", (c++ ? "\n" : ""), n, st, t
+          }' "$out/ci-gates.md" 2>/dev/null; } | head -n 12 | jq -Rsc '[split("\n")[] | select(length > 0) | split("\t") | [.[0], .[1], (.[2] | tonumber)]]' 2>/dev/null || echo '[]')
+        # out/oom (verify: a child process of the build was OOM-killed again after the fix with the OOM hint): the class oom
+        # in the run log; its first line is the gate that was running when ci-gates.md has no red one
+        oom=""; if [ -f "$out/oom" ]; then oom=1; fi
+        if [ -z "$gate" ] && [ -n "$oom" ]; then
+          gate="$(head -n 1 "$out/oom" | tr -d '\r\n' | grep -E '^[a-z0-9][a-z0-9._-]{0,39}$' || true)"
+        fi
+        # plan.json (observe only, B1): plan_json_check (plan-spec.sh) leaves plan-json-status `ok` or `invalid`, no status =
+        # absent. size / confidence / approach are read again here with the same limits (approach: no control characters or
+        # backticks, <=200 chars; it is untrusted model text, kept in this summary only). pr-comment-agent has no plan.json:
+        # its approach line is approach.txt (cut out of plan.md by plan_pr_approach).
+        plan_json=absent; plan_meta='{}'
+        case "$(head -c 20 "$out/plan-json-status" 2>/dev/null | tr -d '\r\n')" in
+          ok)
+            plan_meta="$(jq -c 'select(type == "object" and (.size | IN("S", "M", "L")) and (.confidence | IN("high", "low")) and (.approach | type == "string"))
+              | {size, confidence, approach: (.approach | gsub("[\u0001-\u001f\u007f`]"; " ") | .[0:200])}' "$out/plan.json" 2>/dev/null)" || plan_meta=""
+            if [ -n "$plan_meta" ]; then plan_json=ok; else plan_json=invalid; plan_meta='{}'; fi ;;
+          invalid) plan_json=invalid ;;
+        esac
+        if [ "$plan_json" != ok ] && [ -s "$out/approach.txt" ]; then
+          plan_meta="$(head -c 800 "$out/approach.txt" | jq -Rsc '{approach: (gsub("[\u0001-\u001f\u007f`]"; " ") | .[0:200])}' 2>/dev/null || echo '{}')"
+        fi
+        plan_sha=""
+        if [ -s "$out/plan.md" ]; then plan_sha="$(sha256sum "$out/plan.md" 2>/dev/null | cut -c1-16)"; fi
+        # The plan comment (plan_post, plan-spec.sh): its id, only when the sha the poster wrote is the sha of plan.md as it is now;
+        # awaiting_go: the plan gate held the run (plan_gate_hold) and the comment is there, so a person can approve it
+        plan_comment_id=""; awaiting_go=""
+        if [ -n "$plan_sha" ] && [ "$(head -c 20 "$out/plan-sha" 2>/dev/null | tr -d '\r\n')" = "$plan_sha" ]; then
+          plan_comment_id="$(head -c 24 "$out/plan-comment-id" 2>/dev/null | tr -d '\r\n' | grep -E '^[0-9]{1,20}$' || true)"
+        fi
+        if [ -n "$plan_comment_id" ] && [ -f "$out/awaiting-go" ]; then awaiting_go=1; fi
+        # The plan gate of the plan step (plan_gate_check): closed values only
+        pg="$(jq -c 'select(.mode | IN("off", "observe", "enforce")) | {mode, size: (.size | if IN("s", "m", "l") then . else null end), hold: (.hold == true)}' "$out/plan-gate.json" 2>/dev/null || true)"
+        # The engine of the plan task (agents[] keeps the order of the run: the plan comes first)
+        plan_engine="$(jq -r '[.[] | select(.task == "plan")] | first | .engine // "" | tostring | gsub("[^A-Za-z0-9._:/ -]"; "") | .[0:40]' <<<"$agents" 2>/dev/null || true)"
+        # The size of the task (@ai size) from the bundle of load-factory-config, only when its digest matches that task's result
+        size_line=""
+        if [ -n "$(params.factory-config)" ]; then
+          size_line="$(python3 /opt/factory/factory_config.py file /workspace/factory size --expect "$(params.factory-config)" 2>/dev/null | head -n 1 || true)"
+        fi
         first() { [ -s "$1" ] && head -n 1 "$1" | tr -d '\r\n' | cut -c1-200; }
         # Tokens of the whole run (the agent lines keep their own `tok`, but are dropped from the end when the result is too big)
         tokens="$(jq -c '[.[] | select(.tok != null)] | if length == 0 then null else
           {i: (map(.tok.i) | add), o: (map(.tok.o) | add), r: (map(.tok.r) | add), cr: (map(.tok.cr) | add), cw: (map(.tok.cw) | add),
            t: (map(.tok.t) | add), usd: ((map(.usd // 0) | add) * 10000 | round / 10000)} end' <<<"$agents" 2>/dev/null || echo null)"
-        summary="$(jq -cn --argjson agents "$agents" --argjson tokens "${tokens:-null}" \
+        # Diff gate of publish (factory_diff_gate, observe): a closed set only, anything else is dropped
+        dg="$(jq -c 'select(.mode | IN("off", "observe", "enforce"))
+          | {mode, reasons: ([.reasons[]? | select(IN("factory", "protected", "classB", "count"))] | unique),
+             files: (.files | if type == "number" and . >= 0 then floor else 0 end)}' "$out/diff-gate.json" 2>/dev/null || true)"
+        # Learned skills of the run (agent-home.sh, out/skills.json): the arm (on|off|shadow) and at most 6 skill names, closed values only
+        sk="$(jq -c 'select(.arm | IN("on", "off", "shadow")) | {arm, learned: ([.learned[]? | strings | select(test("^[a-z0-9][a-z0-9-]{0,39}$"))] | .[0:6])}' "$out/skills.json" 2>/dev/null || true)"
+        # Who started the run: `bot` (the issue or comment is the factory's own, e.g. a requirements task issue) or `maintainer` (a person; the
+        # authorize task let the run go on only for write access). Only for a run whose agents did something: a rejected run has none.
+        initiator=""
+        if [ "$(jq 'length' <<<"$agents" 2>/dev/null || echo 0)" -gt 0 ]; then
+          if [ -n "$AUTHOR" ] && [ "$AUTHOR" = "$BOT_LOGIN" ]; then initiator=bot
+          elif printf '%s' "$AUTHOR" | grep -Eq '^[A-Za-z0-9-]{1,39}$'; then initiator=maintainer; fi
+        fi
+        summary="$(jq -cn --arg initiator "$initiator" --argjson dg "${dg:-null}" --argjson sk "${sk:-null}" --argjson agents "$agents" --argjson tokens "${tokens:-null}" \
           --arg pr_url "$(first "$out/pr-url.txt")" --arg pushed "$(first "$out/pushed" | cut -c1-12)" \
           --arg skipped "$([ -f /workspace/skip ] && echo 1)" --arg verify_failed "$([ -f "$out/verify-failed" ] && echo 1)" \
-          --arg questions "$([ -s "$out/questions.md" ] && echo 1)" \
+          --arg questions "$([ -s "$out/questions.md" ] && echo 1)" --arg needs_human "$(first "$out/needs-human" | cut -c1-60)" \
+          --argjson gates "${gates:-[]}" --arg gate "$gate" --arg oom "$oom" --arg plan_json "$plan_json" --argjson plan_meta "$plan_meta" \
+          --arg plan_sha "$plan_sha" --arg plan_engine "$plan_engine" --arg plan_comment_id "$plan_comment_id" --arg awaiting_go "$awaiting_go" --argjson pg "${pg:-null}" \
+          --arg size "$(printf '%s' "$size_line" | cut -d' ' -f1 | grep -E '^[sml]$' || true)" \
+          --arg size_src "$(printf '%s' "$size_line" | cut -d' ' -f2 | grep -E '^(human|plan|triage)$' || true)" \
+          --arg fc "$(jq -r '"\(.status // "")@\((.sha // "")[0:12])"' /workspace/factory/config.json 2>/dev/null | cut -c1-40)" \
           '{agents: $agents}
            + (if $pr_url != "" then {pr_url: $pr_url} else {} end)
            + (if $pushed != "" then {pushed: $pushed} else {} end)
            + (if $tokens != null then {tokens: $tokens} else {} end)
            + (if $skipped != "" then {skipped: true} else {} end)
            + (if $questions != "" then {questions: true} else {} end)
-           + (if $verify_failed != "" then {verify_failed: true} else {} end)' 2>/dev/null || echo '{"agents":[]}')"
-        # A TaskRun's results share 4 KB (the termination message, with Tekton's own data): drop agent tasks from the end until it fits
-        while [ "$(printf '%s' "$summary" | wc -c)" -gt 3000 ]; do
-          summary="$(printf '%s' "$summary" | jq -c '.agents |= .[:-1] | .truncated = true')" || { summary='{"agents":[],"truncated":true}'; break; }
+           + (if $verify_failed != "" then {verify_failed: true} else {} end)
+           + (if $gate != "" then {gate: $gate} else {} end)
+           + (if ($gates | length) > 0 then {gates: $gates} else {} end)
+           + (if $oom != "" then {oom: true} else {} end)
+           + {plan_json: $plan_json}
+           + ($plan_meta | with_entries(select(.value != null and .value != "")))
+           + (if $plan_sha != "" then {plan_sha: $plan_sha} else {} end)
+           + (if $plan_engine != "" then {plan_engine: $plan_engine} else {} end)
+           + (if $plan_comment_id != "" then {plan_comment_id: $plan_comment_id} else {} end)
+           + (if $awaiting_go != "" then {awaiting_go: true} else {} end)
+           + (if $pg != null then {plan_gate: $pg} else {} end)
+           + (if $needs_human != "" then {needs_human: $needs_human} else {} end)
+           + (if $dg != null then {diff_gate: $dg} else {} end)
+           + (if $sk != null then {skills: $sk} else {} end)
+           + (if $initiator != "" then {initiator: $initiator} else {} end)
+           + (if ($fc | startswith("@")) or $fc == "" then {} else {factory_config: $fc} end)
+           + (if $size != "" and $size_src != "" then {tsize: $size, tsize_src: $size_src} else {} end)' 2>/dev/null || echo '{"agents":[]}')"
+        # A TaskRun's results share 4 KB (the termination message, with Tekton's own data), so the summary must fit in 3000 B.
+        # The verbose part goes first, never a stage: time, cost and model of every agent task (task, engine, ran, rc, s, usd) stay.
+        # Steps, each only while the summary is still too big: 1 shorten texts, tools to {n, lsp}; 2 drop tools, tok, transient and
+        # retry_after_s of the agent lines (the tokens of the run are summed above); 3 drop approach and the per-gate times; 4 drop the
+        # fallback text and the closed-set plan fields. `truncated` is set only in step 5 (last resort): agent lines dropped from the end.
+        size() { printf '%s' "$summary" | wc -c; }
+        shrink() { local n; if n="$(printf '%s' "$summary" | jq -c "$1" 2>/dev/null)" && [ -n "$n" ]; then summary="$n"; fi; }  # a failed step keeps the summary as it is
+        if [ "$(size)" -gt 3000 ]; then
+          shrink '.agents |= map((if (.fallback | type) == "string" then .fallback |= .[0:60] else . end) | (if (.ran | type) == "array" then .ran |= map(if type == "string" then .[0:40] else . end) else . end)
+            | (if .tools then .tools |= {n, by: {lsp: (.by.lsp // 0)}, waits: (.waits // 0), denied: (.denied // 0)} else . end))'
+        fi
+        if [ "$(size)" -gt 3000 ]; then shrink '.agents |= map(del(.tools, .tok, .transient, .retry_after_s))'; fi
+        if [ "$(size)" -gt 3000 ]; then shrink 'del(.approach, .gates)'; fi
+        if [ "$(size)" -gt 3000 ]; then shrink '.agents |= map(del(.fallback)) | del(.plan_comment_id, .plan_gate, .skills, .diff_gate)'; fi
+        while [ "$(size)" -gt 3000 ]; do
+          if [ "$(printf '%s' "$summary" | jq '.agents | length' 2>/dev/null || echo 0)" -eq 0 ]; then
+            summary='{"agents":[],"truncated":true}'
+            break
+          fi
+          before="$summary"
+          shrink '.agents |= .[:-1] | .truncated = true'
+          if [ "$summary" = "$before" ]; then summary='{"agents":[],"truncated":true}'; break; fi
+          if [ "$summary" = '{"agents":[],"truncated":true}' ]; then break; fi
         done
         printf '%s' "$summary" > "$(results.summary.path)"
         echo "run log summary: $summary"
+    # Debug record of the agent tasks (agent-run.sh, out/debug/*): what the agent did and thought, scrubbed again here and put into the
+    # private bucket of the run log under debug/<yyyy>/<mm>/<dd>/<run uid>/, because the volume goes an hour after the run. Needs the
+    # key `url` (S3 URL of the bucket, the same as RUN_LOG_URL of run-pruner) next to the keys in the Secret factory-run-log; without
+    # them nothing is uploaded. Never fails the run.
+    - name: debug-upload
+      image: ghcr.io/majowka/factory-agent:latest
+      computeResources:
+        requests:
+          cpu: 10m
+          memory: 64Mi
+      volumeMounts:
+        - name: config
+          mountPath: /config
+          readOnly: true
+      env:
+        - name: HOME
+          value: /tmp
+        - name: RUN_UID
+          value: $(params.run-uid)
+        - name: RUN_LOG_URL
+          valueFrom:
+            secretKeyRef:
+              name: factory-run-log
+              key: url
+              optional: true
+        - name: RUN_LOG_REGION
+          value: auto
+        - name: RUN_LOG_ACCESS_KEY_ID
+          valueFrom:
+            secretKeyRef:
+              name: factory-run-log
+              key: access-key-id
+              optional: true
+        - name: RUN_LOG_SECRET_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: factory-run-log
+              key: secret-access-key
+              optional: true
+      script: |
+        #!/usr/bin/env bash
+        set -uo pipefail
+        d=/workspace/out/debug
+        ls "$d"/* >/dev/null 2>&1 || exit 0
+        if [ -z "${RUN_LOG_URL:-}" ] || [ -z "${RUN_LOG_ACCESS_KEY_ID:-}" ] || [ -z "${RUN_LOG_SECRET_ACCESS_KEY:-}" ]; then
+          echo "debug record: no bucket (Secret factory-run-log with url, access-key-id, secret-access-key), not saved"; exit 0
+        fi
+        if ! [[ "${RUN_UID:-}" =~ ^[0-9a-f-]{36}$ ]]; then
+          echo "debug record: the run uid is missing or malformed (param run-uid: '${RUN_UID:-}'), not saved"; exit 0
+        fi
+        source /config/run-log.sh
+        source /config/debug-scrub.sh
+        day="$(date -u +%Y/%m/%d)"; n=0
+        for f in "$d"/*; do
+          [ -f "$f" ] && [ ! -L "$f" ] || continue
+          b="$(basename "$f")"
+          # Names written by agent-run.sh only; the agent could have put anything else there
+          [[ "$b" =~ ^[a-z0-9][a-z0-9-]{0,40}-(opencode|claude)\.(jsonl|log)$ ]] || continue
+          n=$((n + 1)); [ "$n" -le 20 ] || break
+          head -c 26214400 "$f" | debug_scrub_patterns | gzip -c > /tmp/debug-upload.gz || continue
+          run_log_put_key /tmp/debug-upload.gz "debug/${day}/${RUN_UID}/${b}.gz" application/gzip >/dev/null \
+            && echo "debug record: ${b} saved" || echo "debug record: ${b} not saved" >&2
+        done
+        exit 0

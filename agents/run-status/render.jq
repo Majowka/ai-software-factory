@@ -1,7 +1,7 @@
 # Renders the status comment of every issue / pull request that has a run of the factory.
 # Input (one object): {runs: [...], taskruns: [...], notes: [...], now: <epoch>, namespace: "<ns>"}
 #   runs, taskruns: the reduced objects of run-status.sh (reduce_runs, reduce_taskruns); notes: [{pod, ann: {...}}].
-# Output: [{target, repo, number, active, runs: [names], finished: [names], body}], one per target with an authorized run.
+# Output: [{target, repo, number, active, runs: [names], finished: [names], stage, body}], one per target with an authorized run.
 def ts: if . == null or . == "" then null else (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) end;
 def dur: (. // 0 | floor) as $s
   | if $s < 60 then "<1 min" elif $s < 3600 then "\($s / 60 | floor) min"
@@ -26,6 +26,14 @@ def stage_label($pipeline):
    publish: (if $pipeline == "pr-comment-agent" then "Push and reply" else "Pull request" end)}[.];
 # Agent tasks (agent-run.sh) whose engine is shown in a stage
 def stage_tasks: {plan: ["plan"], implement: ["implement", "ci-fix"], verify: ["fix", "review"]}[.] // [];
+# Why a run failed in a way that may pass (failure-class of auto-resume, run-resume.sh in agent-config)
+def resume_reason: {evicted: "the pod was evicted or its node went away", "image-pull": "the agent image could not be pulled",
+  "rate-limit": "the model provider kept answering with its rate limit", quota: "the model provider's usage limit was used up",
+  provider: "the model provider was not reachable or answered with a server error",
+  stalled: "the agent produced no output and changed no file for too long"}[.] // .;
+# The decision of report-failure (result `resume`, a JSON string); {} when there is none or it cannot be read
+def resume_plan: if . == null or . == "" then {} else (try fromjson catch {}) | if type == "object" then . else {} end end;
+def hhmm: todate | .[11:16] + " UTC";
 def icon: {done: ":white_check_mark:", running: ":hourglass_flowing_sand:", failed: ":x:", pending: ":white_circle:",
   skipped: ":heavy_minus_sign:"}[.] // ":white_circle:";
 
@@ -36,10 +44,10 @@ def step_state:
      elif (.terminated.exitCode // 1) == 0 then "done" else "failed" end)
   else "pending" end;
 
-.now as $now | .namespace as $ns | .notes as $notes
+.now as $now | .namespace as $ns | .notes as $notes | .runs as $allruns
 # A TaskRun started on its own (no PipelineRun label) has no run: from_entries rejects a null key
 | (.taskruns | map(select(.run != null)) | group_by(.run) | map({key: .[0].run, value: .}) | from_entries) as $trs
-| [.runs[] | select((.pending | not) and .repo != null and .number != null and .number != "")
+| [.runs[] | select(.shown != false and (.pending | not) and .repo != null and .number != null and .number != "")
   | . as $run
   | ($trs[$run.name] // []) as $tr
   # Authorized: the authorize task succeeded. Until then nothing is shown (a stranger's comment gets no answer).
@@ -92,9 +100,46 @@ def step_state:
   # (an empty activity of the newest note clears it: no fallback to what an earlier step of another pod said)
   | ([$mynotes[] | select(.ann | has("ai-factory/activity"))] | sort_by(.ann["ai-factory/updated"] // "") | last
       | .ann["ai-factory/activity"] // "") as $activity
+  | (($bytask["report-failure"].resume // null) | resume_plan) as $plan
+  | ($run.resume // {}) as $rs
+  # A resumed run says which resume it is and why the run before it failed
+  | (if ($rs.attempt // "") != "" then
+       "\n\n:repeat: Resume \($rs.attempt) of \(if ($rs.max // "") != "" then $rs.max else "?" end)"
+       + (if ($rs.class // "") != "" then ": \($rs.class | resume_reason)" else "" end)
+       + (if ($rs.of // "") != "" then " (run `\($rs.of)` failed)" else "" end)
+     else "" end) as $resumed
+  # A failed run: whether the factory resumes it by itself
+  | (if $finished and ($ok | not) and ($plan.class // "") != "" then
+       # Newer runs of the same issue / PR: the resume of this run, or another run that supersedes it (the dispatcher then
+       # skips the resume)
+       ([$allruns[] | select(.repo == $run.repo and (.number | tostring) == ($run.number | tostring) and .created > $run.created)]) as $newer
+       | ([$newer[] | select((.resume.of // "") == $run.name)] | first) as $resumedas
+       | "\n\n" + (if $resumedas then
+         ":repeat: Resumed as `\($resumedas.name)` (resume \($plan.attempt) of \($plan.max)): \($plan.class | resume_reason)."
+       elif ($newer | length) > 0 then
+         ":heavy_minus_sign: Not resumed: a newer run for this \(if $run.pipeline == "pr-comment-agent" then "pull request" else "issue" end) replaces it."
+       elif $plan.after then
+         ":hourglass_flowing_sand: The factory resumes this run by itself (resume \($plan.attempt) of \($plan.max)) at about "
+         + "\(($plan.after | ts) // $now | hhmm): \($plan.class | resume_reason)."
+       elif $plan.too_long then
+         ":no_entry: Not resumed automatically: \($plan.class | resume_reason)"
+         # retry_after_s was counted from the failure: shown as the time of the reset, not as a wait that never changes
+         + (if ($plan.retry_after_s // 0) > 0 then ", and it resets only at about \((($t1 // $now) + $plan.retry_after_s) | todate | .[0:10] + " " + .[11:16]) UTC"
+            else " with no known reset" end)
+         + ". Comment `@ai` to try again later."
+       elif $plan.exhausted then
+         ":no_entry: Not resumed again: \($plan.class | resume_reason), and the automatic resumes (\($plan.max)) are used up."
+         + " Comment `@ai` to try again."
+       else "" end)
+     else "" end) as $resumenote
   | {target: "\($run.repo)#\($run.number)", repo: $run.repo, number: ($run.number | tostring), name: $run.name,
      kind: (if $run.pipeline == "pr-comment-agent" then "pull request" else "issue" end),
      created: $run.created, active: ($finished | not), finished: $finished,
+     # What the comment says apart from the running durations: the comment is edited only when this changes
+     stage: {run: $run.name, finished: $finished, ok: $ok, reason: ($run.cond.reason // ""),
+       stages: [$stages[] | {key, state}], pr: $pr, pushed: ($ann["ai-factory/pushed"] // ""),
+       verify: ($ann["ai-factory/verify"] // ""), activity: $activity,
+       engines: [$ann | to_entries[] | select(.key | test("^ai-factory/(engine|calls)-")) | "\(.key)=\(.value)"] | sort},
      text: (
        ( if $finished | not then
            ":hourglass_flowing_sand: **Running**\(if $current then ": \($current.key | stage_label($run.pipeline))" else "" end)"
@@ -108,11 +153,14 @@ def step_state:
            ":x: **Failed**\(if $failedstage then " at \($failedstage.key | stage_label($run.pipeline))" else "" end)"
            + " after \((($t1 // $now) - ($t0 // $t1 // $now)) | dur)"
          end )
+       + $resumed
        + "\n\n| | Stage | Details |\n|---|---|---|\n"
        + ([ $stages[] | . as $s
             | ([ (($s.key | stage_tasks)[] as $k | $ann["ai-factory/engine-\($k)"] // empty
                   | "\(if $s.key == "verify" then "\($k): " else "" end)\(.)"
                   + ($ann["ai-factory/calls-\($k)"] // "1" | if . != "1" then " ×\(.)" else "" end)),
+                 ((($s.key | stage_tasks)[] as $k | $ann["ai-factory/tools-\($k)"] // empty
+                    | "\(if $s.key == "verify" then "\($k): " else "" end)\(.)")),
                  (if $s.start then
                     (if $s.state == "running" then "running \(since($now; $s.start) | dur)"
                      elif $s.end then ($s.end - $s.start | dur) else empty end)
@@ -130,6 +178,7 @@ def step_state:
             "\n\n\(if $failedstage.message == null and $run.cond.message then "`\($run.cond.message | oneline | gsub("`"; "'"))`\n\n" else "" end)"
             + "Logs while the run is kept (about an hour): `tkn pipelinerun logs \($run.name) -n \($ns)`"
           else "" end)
+       + $resumenote
        + "\n\n<sub>Run `\($run.name)` (\($run.pipeline)\(if $run.mode != "" and $run.mode != "comment" then ", \($run.mode)" else "" end))"
        + (if ($run.comment // "") != "" then " for [this comment](https://github.com/\($run.repo)/issues/\($run.number)#issuecomment-\($run.comment))" else "" end)
        + "</sub>")}
@@ -142,6 +191,7 @@ def step_state:
   | {target: .[0].target, repo: .[0].repo, number: .[0].number,
      active: any(.[]; .active),
      runs: map(.name), finished: map(select(.finished) | .name),
+     stage: ($shown | map(.stage)),
      body: ("<!-- ai-factory:run-status -->\n### :robot: AI factory status\n\n"
        + ($shown | map(.text) | join("\n\n---\n\n"))
-       + "\n\n<sub>This comment is edited while the factory works on this \(.[0].kind); it changes about once a minute while a run is going.</sub>\n")})
+       + "\n\n<sub>This comment is edited while the factory works on this \(.[0].kind); it changes when a run moves to another stage.</sub>\n")})

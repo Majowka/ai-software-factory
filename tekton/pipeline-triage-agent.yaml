@@ -44,13 +44,31 @@ spec:
           value: $(params.repo-full-name)
         - name: author
           value: $(params.comment-author)
+    # Factory configuration of the repository (.factory/factory.yaml from the default branch) and the labels of the
+    # issue / PR, as a bundle checked by digest: its own TaskRun, before any agent step (docs/factory-yaml.md)
+    - name: load-factory-config
+      runAfter:
+        - authorize
+      taskRef:
+        name: load-factory-config
+      params:
+        - name: repo-full-name
+          value: $(params.repo-full-name)
+        - name: number
+          value: $(params.issue)
+      workspaces:
+        - name: work
+          workspace: work
     - name: triage
       runAfter:
         - authorize
+        - load-factory-config
       workspaces:
         - name: work
           workspace: work
       params:
+        - name: factory-config
+          value: $(tasks.load-factory-config.results.factory-config)
         - name: repo-url
           value: $(params.repo-url)
         - name: repo-full-name
@@ -67,6 +85,9 @@ spec:
           value: $(params.base-branch)
       taskSpec:
         params:
+          - name: factory-config
+            type: string
+            default: ""
           - name: repo-url
             type: string
           - name: repo-full-name
@@ -98,6 +119,8 @@ spec:
                 mountPath: /config
                 readOnly: true
             env:
+              - name: FACTORY_CONFIG
+                value: $(params.factory-config)
               - name: GITHUB_APP_ID
                 valueFrom:
                   secretKeyRef:
@@ -128,7 +151,7 @@ spec:
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
-              bash /config/agent-home.sh /nonexistent
+              bash /config/agent-home.sh --none
               source /config/triage-spec.sh
 
               GH_TOKEN="$(bash /config/gh-app-token.sh)"
@@ -176,6 +199,8 @@ spec:
                 memory: 2Gi
                 cpu: "2"
             env:
+              - name: FACTORY_CONFIG
+                value: $(params.factory-config)
               - name: COMMENT_BODY
                 value: $(params.comment-body)
               - name: HOME
@@ -207,7 +232,7 @@ spec:
               # The text after `@ai triage` (answers to earlier questions, extra instructions)
               extra="$(printf '%s' "$COMMENT_BODY" | sed -E '1s/^@ai[[:space:]]+triage[[:space:]]*//')"
               PROMPT="$(triage_prompt /workspace/issue.md "$extra" /workspace/out/prev-spec.md)"
-              bash /config/agent-run.sh triage 30m /workspace/agent.log "$PROMPT" || echo "Continuing"
+              bash /config/agent-run.sh triage 30m /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 124) ;; 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; *) echo "The agent exited with $arc (not a time limit): failing the step, never reporting it as a success"; exit 1 ;; esac; echo "Continuing"; }
               # Triage must not leave changes behind
               git reset -q --hard
               git clean -qfd
@@ -223,6 +248,8 @@ spec:
                 mountPath: /config
                 readOnly: true
             env:
+              - name: FACTORY_CONFIG
+                value: $(params.factory-config)
               - name: GITHUB_APP_ID
                 valueFrom:
                   secretKeyRef:
@@ -296,3 +323,8 @@ spec:
       workspaces:
         - name: work
           workspace: work
+      params:
+        - name: run-uid
+          value: $(context.pipelineRun.uid)
+        - name: author
+          value: $(params.comment-author)

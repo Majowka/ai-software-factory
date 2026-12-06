@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# pr-open-work.sh (agents/configmap-agent-config.yaml): the open review work that a bare `@ai fix` takes next to the failed CI
+# checks: unresolved review threads (humans and bots) and the latest review that requests changes. gh is a stub with fixtures.
+set -euo pipefail
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
+fail=0
+ok() { echo "ok   $*"; }
+bad() { echo "FAIL $*"; fail=1; }
+
+python3 - "$repo_root" "$w" <<'PY'
+import sys, yaml
+root, w = sys.argv[1:3]
+d = next(x for x in yaml.safe_load_all(open(root + "/agents/configmap-agent-config.yaml")) if x and x.get("kind") == "ConfigMap" and "pr-open-work.sh" in x.get("data", {}))["data"]
+open(w + "/pr-open-work.sh", "w").write(d["pr-open-work.sh"])
+PY
+mkdir -p "$w/bin"
+cat > "$w/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *graphql*) cat "$FIX/threads.json" ;;
+  *"/reviews"*) cat "$FIX/reviews.json" ;;
+  *) exit 1 ;;
+esac
+STUB
+chmod +x "$w/bin/gh"
+export PATH="$w/bin:$PATH" FIX="$w/fix"; mkdir -p "$FIX"
+run() { bash "$w/pr-open-work.sh" o/r 7 "$w/out.md" > "$w/stdout" 2> "$w/stderr"; }
+
+# 1. 13 threads: 2 open (a human, the factory reviewer), 1 resolved; a CHANGES_REQUESTED review with a body
+cat > "$FIX/threads.json" <<'J'
+{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[
+ {"isResolved":false,"isOutdated":false,"path":"a/b.go","line":12,"originalLine":12,"comments":{"nodes":[{"author":{"login":"kamcio2603"},"body":"nil check missing"},{"author":{"login":"dev"},"body":"why?"}]}},
+ {"isResolved":false,"isOutdated":true,"path":"c.py","line":null,"originalLine":40,"comments":{"nodes":[{"author":{"login":"klaudiuszai[bot]"},"body":"blocker: leaks the lock"}]}},
+ {"isResolved":true,"isOutdated":false,"path":"done.go","line":1,"originalLine":1,"comments":{"nodes":[{"author":{"login":"x"},"body":"RESOLVED-THREAD"}]}}]}}}}}
+J
+cat > "$FIX/reviews.json" <<'J'
+[{"user":{"login":"klaudiuszai[bot]"},"state":"CHANGES_REQUESTED","body":"Blocker: lock leak","submitted_at":"2026-12-06T10:00:00Z"},
+ {"user":{"login":"human"},"state":"CHANGES_REQUESTED","body":"old request","submitted_at":"2026-12-05T10:00:00Z"},
+ {"user":{"login":"human"},"state":"APPROVED","body":"","submitted_at":"2026-12-06T09:00:00Z"},
+ {"user":{"login":"third"},"state":"COMMENTED","body":"just a remark","submitted_at":"2026-12-06T11:00:00Z"}]
+J
+run
+grep -q 'a/b.go:12' "$w/out.md" && grep -q 'nil check missing' "$w/out.md" && grep -q 'dev: why?' "$w/out.md" && ok "an unresolved human thread with its replies" || bad "human thread: $(cat "$w/out.md")"
+grep -q 'c.py:40 (outdated' "$w/out.md" && grep -q 'klaudiuszai\[bot\]: blocker: leaks the lock' "$w/out.md" && ok "the thread of the factory's own reviewer, outdated one marked, originalLine used" || bad "bot thread"
+! grep -q 'RESOLVED-THREAD' "$w/out.md" && grep -q 'Unresolved review threads (2)' "$w/out.md" && ok "a resolved thread is left out" || bad "resolved thread"
+grep -q 'requests changes: klaudiuszai\[bot\]' "$w/out.md" && grep -q 'Blocker: lock leak' "$w/out.md" && ok "the body of the latest review that requests changes" || bad "review body"
+! grep -q 'old request' "$w/out.md" && ! grep -q 'just a remark' "$w/out.md" && ok "a request that the reviewer later approved, and a plain COMMENTED review, are not open work" || bad "stale reviews"
+
+# 2. only the review body (no threads)
+echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' > "$FIX/threads.json"
+run; grep -q 'Lock leak\|Blocker: lock leak' "$w/out.md" && ! grep -q 'Unresolved review threads' "$w/out.md" && ok "a requested-changes review alone is open work" || bad "review only"
+
+# 3. nothing open: empty file (the pipeline then says "nothing to fix")
+echo '[]' > "$FIX/reviews.json"
+run; [ ! -s "$w/out.md" ] && ok "no threads and no request: empty report" || bad "empty: $(cat "$w/out.md")"
+
+# 4. API errors never fail the step and leave the report empty
+printf 'not json' > "$FIX/threads.json"; printf 'not json' > "$FIX/reviews.json"
+run && [ ! -s "$w/out.md" ] && grep -q 'threads could not be read' "$w/out.md.error" && grep -q 'reviews could not be read' "$w/out.md.error" \
+  && ok "unreadable API answers: exit 0, empty report, the failure is written to <out>.error (the pipeline then says it could not read the state)" || bad "api error"
+echo '[]' > "$FIX/reviews.json"; echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' > "$FIX/threads.json"
+run; [ ! -e "$w/out.md.error" ] && ok "a readable empty state leaves no error file" || bad "error file on a clean read"
+
+# 5. the pipeline uses it only for a bare `@ai fix`
+p="$repo_root/tekton/pipeline-pr-comment-agent.yaml"
+grep -q 'if \[ "\$REQUEST" = "@ai fix" \]; then' "$p" && grep -q 'pr-open-work.sh' "$p" && grep -q 'no unresolved review threads' "$p" && grep -q 'open-work.md.error' "$p" && ok "pipeline: bare @ai fix reads the open work, \`@ai fix ci\` does not, 'nothing to fix' names all three sources" || bad "pipeline wiring"
+
+[ "$fail" = 0 ] && echo "all ok" || exit 1

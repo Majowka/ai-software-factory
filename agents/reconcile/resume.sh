@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# Auto-resume after a transient failure (#63: moved from the dispatch container of run-dispatcher into the reconcile
+# loop, the same rules). Every RESUME_EVERY ticks (1: every tick) after a complete reconcile tick, resume_tick reads the
+# result `resume` of the report-failure TaskRuns (decided by run-resume.sh in agent-config). A failed run whose wait is
+# over is created again: the same spec, waiting (the dispatcher starts it FIFO), named <run>-resume<n> (idempotent),
+# labelled ai-factory/resume-attempt and ai-factory/failure-class, annotated ai-factory/resume-of, resume-max,
+# requested-at (of the original request) and the original delivery. Not when the issue / pull request was closed after
+# the run was requested (CLOSED_FILE, also a backlog), nor while its state is unknown, nor when a newer run of it exists,
+# nor when its task used RUN_RESUME_MAX resumes or its budget (task Lease; switch lease observe: logged, resumed anyway).
+# An oom resume is a re-plan that must know the history of the task (annotation ai-factory/history of its Lease, written by
+# outcomes_tick together with ai-factory/reconciled): it starts only when the run it follows is reconciled. When that does
+# not happen within RUN_RESUME_RECONCILED_WAIT (600 s) after the run ended (the Lease could not be written), it starts
+# without the history and logs it (the same limit is meant for the start of a `go` run, planning flow D2).
+# Files in RS_DIR ($STATE/resume): runs.jsonl and closed.json of this tick, resumed.txt (handled resumes).
+# Sourced by reconcile.sh; needs api, mode, task_resume_take / task_resume_give, NAMESPACE, STATE, CLOSED_FILE,
+# TASK_OF_FILE.
+
+RS_DIR="${RS_DIR:-$STATE/resume}"
+mkdir -p "$RS_DIR"
+
+# resume_prepare: the runs of this tick with their task, and the closed tasks (switch cancel not enforce: none)
+resume_prepare() {
+  jq -c --rawfile m "$TASK_OF_FILE" '($m | split("\n") | map(select(length > 0) | split(" ") | {key: .[0], value: .[1]}) | from_entries) as $of
+    | {name, key, created, requested, done, reconciled, task: (if .key == null then null else ($of[.key] // .key) end)}' "$STATE/runs.jsonl" > "$RS_DIR/runs.jsonl" 2>/dev/null \
+    || return 1
+  if [ "$(mode cancel)" = enforce ]; then
+    { cat "$CLOSED_FILE" 2>/dev/null || true; } | jq -Rn '[inputs | split(" ") | select(length == 2) | {key: .[0], value: .[1]}] | from_entries' \
+      > "$RS_DIR/closed.json" 2>/dev/null || echo '{}' > "$RS_DIR/closed.json"
+  else echo '{}' > "$RS_DIR/closed.json"; fi
+}
+
+# resume_tick: after a complete reconcile tick (the dispatcher's former fail-closed gate), every RESUME_EVERY ticks
+resume_tick() {
+  local lmode runs_path="/apis/tekton.dev/v1/namespaces/${NAMESPACE}/pipelineruns"
+  resume_ticks=$(( ${resume_ticks:-0} + 1 ))
+  [ $(( resume_ticks % ${RESUME_EVERY:-1} )) -eq 0 ] || return 0
+  lmode="$(mode lease)"
+  resume_prepare || return 1
+  resume_runs
+}
+
+resume_runs() {
+  local code run new attempt task seen
+  code="$(api GET "/apis/tekton.dev/v1/namespaces/${NAMESPACE}/taskruns?labelSelector=tekton.dev%2FpipelineTask%3Dreport-failure" ${RS_DIR}/rf.json)"
+  if [ "$code" != 200 ]; then echo "could not list report-failure TaskRuns (HTTP $code)" >&2; return; fi
+  # Due resumes: run, new name, attempt, class, max, not-before (epoch, 0 = none). An engine limit longer than
+  # RUN_RESUME_MAX_WAIT (too_long, class quota or rate-limit, with a known reset) is resumed at once as a waiting run with annotation
+  # ai-factory/not-before = the end of the report + the provider's wait: the dispatcher starts it only after that (and only
+  # when an engine is usable), the mirror shows it as ai:queued "czeka na limit do X" (I5), and run-pruner cannot lose it.
+  jq -r '.items[] | .metadata.labels["tekton.dev/pipelineRun"] as $run
+    | ([.status.results[]? | select(.name == "resume") | .value | (if type == "string" then (fromjson? // {}) else . end)] | first // {}) as $r
+    | ((.status.completionTime // .metadata.creationTimestamp) | fromdateiso8601? // now) as $end
+    | if $run != null and ($r.after // "") != "" and ($r.attempt // 0) > 0 and ($r.after | fromdateiso8601) <= now then
+        "\($run) \($run | sub("-resume[0-9]+$"; ""))-resume\($r.attempt) \($r.attempt) \($r.class // "transient") \($r.max // 0) 0"
+      elif $run != null and ($r.too_long // false) and (($r.class // "") | IN("quota", "rate-limit")) and (($r.retry_after_s // 0) > 0)
+        and (($r.attempt // 0) < ($r.max // 0)) then
+        "\($run) \($run | sub("-resume[0-9]+$"; ""))-resume\(($r.attempt // 0) + 1) \(($r.attempt // 0) + 1) \($r.class) \($r.max) \($end + ($r.retry_after_s // 0) | floor)"
+      else empty end' \
+    ${RS_DIR}/rf.json 2>/dev/null > ${RS_DIR}/resume.txt
+  while read -r run new attempt class max notbefore; do
+    grep -qxF "$new" ${RS_DIR}/resumed.txt 2>/dev/null && continue
+    # The issue / PR was closed after this run started (container reconcile): no resume
+    # (state unknown: not now, maybe later, so it is not marked as done)
+    closed="$(jq -rs --arg r "$run" --slurpfile c ${RS_DIR}/closed.json '(map(select(.name == $r)) | first) as $o
+        | if $o == null or $o.key == null or ($c[0][$o.key] // "") == "" then "open"
+          elif $c[0][$o.key] == "unknown" then "unknown" elif $o.requested <= $c[0][$o.key] then "closed" else "open" end' ${RS_DIR}/runs.jsonl)"
+    if [ "$closed" = closed ]; then
+      echo "$(date -u +%FT%TZ) not resuming ${run}: its issue / pull request is closed"; echo "$new" >> ${RS_DIR}/resumed.txt; continue
+    elif [ "$closed" = unknown ]; then
+      echo "$(date -u +%FT%TZ) not resuming ${run} now: the state of its issue / pull request is unknown"; continue
+    fi
+    # Already there (created earlier), or superseded by a newer run of the same issue / PR
+    if jq -se --arg n "$new" 'any(.[]; .name == $n)' ${RS_DIR}/runs.jsonl >/dev/null; then echo "$new" >> ${RS_DIR}/resumed.txt; continue; fi
+    if jq -se --arg r "$run" '(map(select(.name == $r)) | first) as $o | $o != null and $o.key != null
+        and any(.[]; .key == $o.key and .created > $o.created and .name != $o.name)' ${RS_DIR}/runs.jsonl >/dev/null; then
+      echo "$(date -u +%FT%TZ) not resuming ${run}: a newer run of the same issue / PR exists"; echo "$new" >> ${RS_DIR}/resumed.txt; continue
+    fi
+    # oom: the history of the task must be in its Lease before the new plan runs: wait for ai-factory/reconciled of the run,
+    # at most RUN_RESUME_RECONCILED_WAIT seconds after it ended (then without the history). Not marked: asked again next tick.
+    if [ "$class" = oom ]; then
+      case "$(jq -rs --arg r "$run" --argjson now "$(date +%s)" --argjson lim "${RUN_RESUME_RECONCILED_WAIT:-600}" '(map(select(.name == $r)) | first) as $o
+          | if $o == null or ($o.reconciled // "") != "" or ($o.done // "") == "" then "ready"
+            elif ($now - (($o.done | fromdateiso8601?) // $now)) < $lim then "wait" else "late" end' ${RS_DIR}/runs.jsonl)" in
+        wait) echo "$(date -u +%FT%TZ) not resuming ${run} (oom) yet: its outcome is not in the task Lease (ai-factory/reconciled), waiting up to ${RUN_RESUME_RECONCILED_WAIT:-600}s after the run ended"; continue ;;
+        late) echo "$(date -u +%FT%TZ) resuming ${run} (oom) without the task history: not reconciled ${RUN_RESUME_RECONCILED_WAIT:-600}s after it ended" ;;
+      esac
+    fi
+    # The resume budget of the task, over all its runs
+    # (resumes made before the Lease existed count as well: the task's runs named *-resume<n>)
+    task="$(jq -rs --arg r "$run" 'map(select(.name == $r)) | first | .task // "" | if . == "?" then "" else . end' ${RS_DIR}/runs.jsonl)"
+    took=""
+    if [ -n "$task" ] && [ "$lmode" != off ]; then
+      seen="$(jq -s --arg t "$task" '[.[] | select(.task == $t and (.name | test("-resume[0-9]+$")))] | length' ${RS_DIR}/runs.jsonl)"
+      task_resume_take "$task" "${RUN_RESUME_MAX:-2}" "$seen" "$new"
+      case $? in
+        0) took=1 ;;
+        1) if [ "$lmode" = enforce ]; then
+             echo "$(date -u +%FT%TZ) not resuming ${run}: task ${task} used its ${RUN_RESUME_MAX:-2} resumes or its budget"
+             echo "$new" >> ${RS_DIR}/resumed.txt; continue
+           fi
+           echo "$(date -u +%FT%TZ) observe: task ${task} used its ${RUN_RESUME_MAX:-2} resumes, resuming ${run} anyway" ;;
+        *) if [ "$lmode" = enforce ]; then
+             echo "$(date -u +%FT%TZ) not resuming ${run} now: the Lease of task ${task} could not be written"; continue
+           fi
+           echo "$(date -u +%FT%TZ) observe: the Lease of task ${task} could not be written, resuming ${run} anyway" ;;
+      esac
+    fi
+    code="$(api GET "${runs_path}/${run}" ${RS_DIR}/orig.json)"
+    if [ "$code" != 200 ]; then
+      echo "could not read ${run} to resume it (HTTP ${code})" >&2
+      # Its counted resume is given back; the original run gone (404), the resume is done, but only once
+      # that worked (otherwise the next round takes it again, which counts nothing new, and gives it back)
+      gave=0
+      if [ -n "$took" ]; then task_resume_give "$task" "$new"; [ $? = 1 ] && gave=1; fi
+      [ "$code" = 404 ] && [ "$gave" = 0 ] && echo "$new" >> ${RS_DIR}/resumed.txt
+      continue
+    fi
+    jq -c --arg n "$new" --arg a "$attempt" --arg c "$class" --arg m "$max" --arg nb "${notbefore:-0}" '{apiVersion, kind,
+      metadata: {name: $n,
+        labels: ((.metadata.labels // {}) | with_entries(select(.key | startswith("tekton.dev/") | not))
+          + {"ai-factory/resume-attempt": $a, "ai-factory/failure-class": $c}),
+        annotations: ({"ai-factory/resume-of": .metadata.name, "ai-factory/resume-max": $m,
+          "ai-factory/requested-at": (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp)}
+          # The webhook delivery of the original request: webhook-replay must still see that it has a run
+          + (if .metadata.annotations["ai-factory/delivery"] then {"ai-factory/delivery": .metadata.annotations["ai-factory/delivery"]} else {} end)
+          + (if ($nb | tonumber) > 0 then {"ai-factory/not-before": ($nb | tonumber | todate)} else {} end))},
+      spec: (.spec | .status = "PipelineRunPending")}' ${RS_DIR}/orig.json > ${RS_DIR}/resume.json
+    code="$(api POST "${runs_path}" ${RS_DIR}/created.json -H 'Content-Type: application/json' --data @${RS_DIR}/resume.json)"
+    case "$code" in
+      201) echo "$(date -u +%FT%TZ) resumed ${run} as ${new} (resume ${attempt}/${max}, ${class})"; echo "$new" >> ${RS_DIR}/resumed.txt ;;
+      409) echo "$new" >> ${RS_DIR}/resumed.txt ;;
+      *) echo "could not create ${new} (HTTP ${code}): $(jq -r '.message // .' ${RS_DIR}/created.json 2>/dev/null)" >&2
+         [ -z "$took" ] || task_resume_give "$task" "$new" ;;
+    esac
+  done < ${RS_DIR}/resume.txt
+}

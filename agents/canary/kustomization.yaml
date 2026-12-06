@@ -1,0 +1,10 @@
+# Builds the factory-canary ConfigMap (script of the CronJob factory-canary in tekton/). No name hash: the CronJob mounts it by name.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: agents
+generatorOptions:
+  disableNameSuffixHash: true
+configMapGenerator:
+  - name: factory-canary
+    files:
+      - canary.sh

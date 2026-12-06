@@ -1,0 +1,111 @@
+# Daily (05:07 UTC): the same job as run-learner in MODE=daily. Last 24 h against the 24 h before, per pipeline: runs, median, p90,
+# the regression flag (median up by >=20% and >=60 s) and the three biggest consumers of time. Posts an issue (label factory-report)
+# only when there were runs. No text from runs. With LLM_ANALYSIS=1 (off by default) one tool-less model call analyses the numbers-only report. Starts with DRY_RUN=true (the switch is a patch in gitops, like run-learner's).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: run-learner-daily
+  namespace: agents
+spec:
+  schedule: "7 5 * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 900
+      template:
+        spec:
+          serviceAccountName: run-learner
+          restartPolicy: Never
+          volumes:
+            - name: script
+              configMap:
+                name: run-learner
+            - name: config
+              configMap:
+                name: agent-config
+          containers:
+            - name: learner
+              image: ghcr.io/majowka/factory-agent:latest
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 96Mi
+              env:
+                - name: DRY_RUN
+                  value: "true"
+                - name: MODE
+                  value: daily
+                # LLM analysis of the daily report (Claude Sonnet, no tools, numbers only): off until a gitops patch sets it to "1"
+                - name: LLM_ANALYSIS
+                  value: "0"
+                - name: CLAUDE_CODE_OAUTH_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: claude-code-oauth
+                      key: token
+                      optional: true
+                - name: WINDOW_DAYS
+                  value: "28"
+                - name: MIN_TASKS
+                  value: "3"
+                - name: MIN_N
+                  value: "10"
+                # The private repository that gets the report (Majowka/infrastructure) and its id for the narrowed token
+                - name: REPORT_REPO
+                  value: Majowka/infrastructure
+                - name: GH_APP_TOKEN_REPOSITORY_IDS
+                  value: "1195616591"
+                - name: GH_APP_TOKEN_PERMISSIONS
+                  value: issues=write
+                - name: GH_TOKEN_CMD
+                  value: bash /config/gh-app-token.sh
+                - name: RUN_LOG_URL
+                  value: ""
+                - name: RUN_LOG_REGION
+                  value: auto
+                # Read-only key of the run log bucket (Secret factory-run-log-read), NOT the pruner's write key
+                - name: RUN_LOG_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: factory-run-log-read
+                      key: access-key-id
+                      optional: true
+                - name: RUN_LOG_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: factory-run-log-read
+                      key: secret-access-key
+                      optional: true
+                - name: GITHUB_APP_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: github-app
+                      key: app-id
+                - name: GITHUB_APP_INSTALLATION_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: github-app
+                      key: installation-id
+                - name: GITHUB_APP_PRIVATE_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: github-app
+                      key: private-key.pem
+                - name: HOME
+                  value: /tmp
+                - name: NAMESPACE
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.namespace
+              command: [python3, /script/learner.py]
+              volumeMounts:
+                - name: script
+                  mountPath: /script
+                  readOnly: true
+                - name: config
+                  mountPath: /config
+                  readOnly: true

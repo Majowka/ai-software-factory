@@ -1,0 +1,87 @@
+# Egress of the agent step of pr-review-agent (task `review`). The agent reads code of a pull request next to a model
+# credential, so it may reach only DNS, the Kubernetes API (leases of the LLM slots, run notes) and port 443 of the
+# internet (model APIs, package docs), not the services of the cluster, the nodes, the LAN or the tailnet.
+# A NetworkPolicy cannot name hosts; narrowing 443 to the model API hostnames needs a policy engine that knows FQDNs.
+# Needs a CNI that enforces NetworkPolicy (k3s: the embedded network policy controller). Verify with a run before approve is
+# enabled: from the review pod `curl http://el-new-issue:8080` must fail and the model API must work.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: pr-review-agent-review
+  namespace: agents
+spec:
+  podSelector:
+    matchLabels:
+      tekton.dev/pipeline: pr-review-agent
+      tekton.dev/pipelineTask: review
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # The in-cluster OTLP collector (gitops apps/ai-factory/otel-collector.yaml, port 4318): telemetry of the review run. It holds the
+    # Grafana token; the agent sends without a credential. Only that pod and port, not the other services of the cluster.
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: otel-collector
+      ports:
+        - protocol: TCP
+          port: 4318
+    # OpenShift: the DNS pods listen on 5353
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-dns
+      ports:
+        - protocol: UDP
+          port: 5353
+        - protocol: TCP
+          port: 5353
+    # Kubernetes API, whichever address the CNI evaluates: the service address of the `kubernetes` service on 443 (k3s
+    # 10.43.0.1, OpenShift 172.30.0.1; change it if the cluster uses another service CIDR) or the API server itself on 6443
+    # (node addresses in the private ranges, which are not known here). Other services of the cluster listen on other ports.
+    - to:
+        - ipBlock:
+            cidr: 10.43.0.1/32
+        - ipBlock:
+            cidr: 172.30.0.1/32
+      ports:
+        - protocol: TCP
+          port: 443
+    # API server on 6443 (after the service address is translated)
+    - to:
+        - ipBlock:
+            cidr: 10.0.0.0/8
+        - ipBlock:
+            cidr: 172.16.0.0/12
+        - ipBlock:
+            cidr: 192.168.0.0/16
+        - ipBlock:
+            cidr: 100.64.0.0/10
+      ports:
+        - protocol: TCP
+          port: 6443
+    # The internet on 443, not the private ranges (cluster, nodes, LAN, tailnet) or link-local
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+              - 169.254.0.0/16
+      ports:
+        - protocol: TCP
+          port: 443

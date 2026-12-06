@@ -119,9 +119,10 @@ spec:
         - params:
             - name: filter
               value: body.action == 'created' && body.issue.state == 'open'
-                && !has(body.issue.pull_request) && body.sender.type != 'Bot'
+                && !has(body.issue.pull_request) && (body.sender.type != 'Bot' || (body.repository.full_name == 'Majowka/factory-canary' && body.sender.login == 'klaudiuszai[bot]'))
                 && body.comment.body.matches('^@ai(\\s|$)')
                 && !body.comment.body.matches('^@ai\\s+triage(\\s|$)')
+                && !body.comment.body.matches('\\A@ai[ \\t\\r\\n\\f]+(?i:size(?:[^0-9A-Za-z_]|\\z)|go(?:[ \\t\\r\\n\\f]+[0-9a-f]{7}|[ \\t\\r\\n\\f]*!|[ \\t\\r\\n\\f]+(?:ahead|on|now)[ \\t\\r\\n\\f]*[.!]?)?[ \\t\\r\\n\\f]*\\z)')
           ref:
             kind: ClusterInterceptor
             name: cel
@@ -208,6 +209,7 @@ spec:
                 && has(body.issue.pull_request) && body.sender.type != 'Bot'
                 && body.comment.body.matches('^@ai(\\s|$)')
                 && !body.comment.body.matches('^@ai\\s+review(\\s|$)')
+                && !body.comment.body.matches('\\A@ai[ \\t\\r\\n\\f]+(?i:size(?:[^0-9A-Za-z_]|\\z)|go(?:[ \\t\\r\\n\\f]+[0-9a-f]{7}|[ \\t\\r\\n\\f]*!|[ \\t\\r\\n\\f]+(?:ahead|on|now)[ \\t\\r\\n\\f]*[.!]?)?[ \\t\\r\\n\\f]*\\z)')
           ref:
             kind: ClusterInterceptor
             name: cel
@@ -243,6 +245,81 @@ spec:
       name: ci-failure
       template:
         ref: ci-fix
+    # Wake-up of the task reconciler (TriggerTemplate wake): events that may change a task's state. Only the delivery id
+    # goes on; the reconciler reads the event and its actor from GitHub (App webhook deliveries API).
+    - bindings:
+        - kind: TriggerBinding
+          ref: wake
+      interceptors:
+        - params:
+            - name: secretRef
+              value:
+                secretKey: secret
+                secretName: github-webhook-secret
+            - name: eventTypes
+              value:
+                - issues
+                - pull_request
+                # A card moved on the project board "Fabryka" (agents/reconcile/sync.sh)
+                - projects_v2_item
+                # A comment with the reserved `@ai size` / `@ai go` prefix (agents/reconcile/reserved-command.sh): the
+                # reconciler's command scan runs now, and a malformed command gets its help reply
+                - issue_comment
+          ref:
+            kind: ClusterInterceptor
+            name: github
+        - params:
+            - name: filter
+              value: >-
+                (header.canonical('X-GitHub-Event') == 'projects_v2_item' ? body.action == 'edited'
+                : header.canonical('X-GitHub-Event') == 'issue_comment' ? body.action == 'created' && (body.sender.type != 'Bot' || (body.repository.full_name == 'Majowka/factory-canary' && body.sender.login == 'klaudiuszai[bot]')) && body.comment.body.matches('\\A@ai[ \\t\\r\\n\\f]+(?i:size(?:[^0-9A-Za-z_]|\\z)|go(?:[ \\t\\r\\n\\f]+[0-9a-f]{7}|[ \\t\\r\\n\\f]*!|[ \\t\\r\\n\\f]+(?:ahead|on|now)[ \\t\\r\\n\\f]*[.!]?)?[ \\t\\r\\n\\f]*\\z)')
+                : body.action in ['closed', 'reopened', 'labeled', 'unlabeled', 'auto_merge_enabled', 'auto_merge_disabled'])
+                && header.canonical('X-GitHub-Delivery').matches('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+            - name: overlays
+              value:
+                - key: wake_slot
+                  expression: header.canonical('X-GitHub-Delivery')
+          ref:
+            kind: ClusterInterceptor
+            name: cel
+      name: wake
+      template:
+        ref: wake
+    # Automatic review of a person's pull request, observation only (TriggerBinding pr-auto-review, mode observe). The relay forwards
+    # these events only for its REVIEW_AUTO_REPOS and prepare checks REVIEW_AUTO_REPOS of review.env again; both are empty by default.
+    # Same repository (no fork), open, not a draft, a person as author, base = default branch. The run is named after the head commit.
+    - bindings:
+        - kind: TriggerBinding
+          ref: pr-auto-review
+      interceptors:
+        - params:
+            - name: secretRef
+              value:
+                secretKey: secret
+                secretName: github-webhook-secret
+            - name: eventTypes
+              value:
+                - pull_request
+          ref:
+            kind: ClusterInterceptor
+            name: github
+        - params:
+            - name: filter
+              value: >-
+                body.action in ['opened', 'ready_for_review', 'synchronize'] && body.pull_request.state == 'open'
+                && !body.pull_request.draft && body.pull_request.user.type == 'User'
+                && body.pull_request.head.repo != null && body.pull_request.head.repo.id == body.pull_request.base.repo.id
+                && body.pull_request.base.ref == body.repository.default_branch
+            - name: overlays
+              value:
+                - key: head_short
+                  expression: body.pull_request.head.sha.substring(0, 12)
+          ref:
+            kind: ClusterInterceptor
+            name: cel
+      name: pr-auto-review
+      template:
+        ref: pr-review
     # Events of the factory itself, never sent by GitHub: posted inside the cluster by factory-event.sh (agent-config) and
     # signed with the same webhook secret, so the github interceptor checks them like any delivery. factory_review: the
     # independent review before auto-merge. factory_review_fix: the one fix round after a blocker of that review.

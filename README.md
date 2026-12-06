@@ -45,7 +45,8 @@ Ingress (k3s: Traefik) / Route (OpenShift) ──► EventListener (Tekton Trigg
 
 Every pipeline starts with the `authorize` task, which goes on only when the author has `write`,
 `maintain` or `admin` permission on the repository (read through the GitHub App API), or is the GitHub
-App itself (the task issues that the requirements agent creates). The webhook's `author_association`
+App itself (the task issues that the requirements agent creates; such a task issue runs as the person who asked for
+its requirements issue, see 6.9). The webhook's `author_association`
 is not used: it says `NONE` for org members whose membership is private. A rejected run ends there
 without commenting. New issues are skipped when labeled `manual` or `requirements`. Comment and review
 triggers ignore bots. Forks and closed issues or pull requests are skipped, so an issue opened by a
@@ -61,7 +62,7 @@ stranger on a public repository does nothing.
 | **OpenCode** | Open-source coding agent that works with many model providers. Permissions are declared in a config file. |
 | **Claude Code** | Anthropic's coding agent, run non-interactively (`claude -p`) with the same permission rules. |
 | **GitHub App** | Short-lived installation tokens instead of personal access tokens, with fine-grained permissions and its own bot identity. |
-| **OCI artifact for skills** | Skills and subagents are versioned and pulled from the same registry as images, with no extra infrastructure. |
+| **Skills in the agent image** | Skills are versioned with the code and ship in the image that gitops pins by digest, with no extra registry or pull. |
 
 ## Showcase
 
@@ -172,8 +173,8 @@ oc patch tektonconfig config --type merge -p '{"spec":{"pipeline":{"coschedule":
 
 ### 1.3 Local tools
 
-`kubectl` (on OpenShift `oc` works the same), optionally `tkn` and `gh`. `podman` and `oras` are only
-needed if you build your own agent image or publish your own skills artifact (section 4). To create
+`kubectl` (on OpenShift `oc` works the same), optionally `tkn` and `gh`. `podman` is only
+needed if you build your own agent image (section 4). To create
 the Claude Code token you need the `claude` CLI once on your own machine (section 3).
 
 ### 1.4 Namespace
@@ -289,7 +290,7 @@ engine without its secret only fails when a task is actually sent to it.
   agy uses the Antigravity quota of that account (refreshed every 5 hours within a weekly limit, shared with
   your own Antigravity use); using it from a server may break Google's terms, so it is off unless you set it up.
 
-**Private images.** If the agent image or the skills artifact is private, create a pull secret and
+**Private images.** If the agent image is private, create a pull secret and
 attach it to the `pipeline` service account:
 
 ```bash
@@ -328,24 +329,27 @@ Kubernetes. They do nothing by default: the agent pods have no kubeconfig or RBA
 is a separate and security-sensitive step, and `skaffold` also needs a builder (Jib, buildpacks
 or Kaniko) and a registry to push to.
 
-### 4.2 Skills artifact
+### 4.2 Skills
 
-Skills and subagents are distributed as an OCI artifact: one `tar.gz` with `skills/` and
-`agents/` directories in OpenCode format. The `fetch-skills` task pulls it with `oras` and unpacks it
-to `/skills/opencode`. The `prepare` step (`agent-home.sh`) installs it for both engines: everything
-into `~/.config/opencode`, and the skills (the `SKILL.md` format is the same) into `~/.claude/skills`.
-OpenCode subagents (`agents/*.md`) use another format and are only available to OpenCode.
+The factory's own skills are in the repository (`agents/skills/packs/<pack>/<skill>/SKILL.md`) and are copied into the
+agent image (`/opt/factory/skills`), so their version is the image digest that gitops pins and no run pulls them from
+outside. The `prepare` step (`agent-home.sh`) installs the pack `core` for both engines: into `~/.claude/skills` and
+`~/.config/opencode/skills` (the `SKILL.md` format is the same). `triage-agent` installs none (`agent-home.sh --none`).
+The pipelines `pr-review-agent` and `requirements-agent` copy their one skill from a ConfigMap (`code-review-skill`,
+`requirements-skill`).
 
-The pipelines pull `quay.io/pminkows/claude-ai-spring-boot:1.3.2` by default (the
-`skills-artifact` parameter), so there is nothing to publish to get started.
+Learned skills (learning-skills-design-v2) are a separate, optional layer: `agents/skills/learned/<skill>/SKILL.md`, published as the
+ConfigMap `learned-skills` (`kubectl apply -k agents/skills/learned`; no image build). `FACTORY_LEARNED_MODE` in `skills.env`:
+`off` (default), `shadow` (logs what would be installed) or `on` (installs them for `FACTORY_LEARNED_RATE` percent of the runs, chosen by a
+hash of the run uid; the other runs are the control arm). The arm and the names reach the run log as `skills`. A revert is a `kubectl apply`.
 
-**Only if you want your own skills**, publish them as an artifact and set the `skills-artifact`
-parameter of the pipelines to it:
-
-```bash
-tar -czf skills.tar.gz skills agents
-oras push quay.io/<org>/<skills-repo>:<version> skills.tar.gz
-```
+Today `core` holds `review-triage` (how to triage review remarks, and the format of the plan's `Not doing` section and
+of the reply). A repository gets no skills of another language or stack: there is no shared artifact any more (the
+former default, a Java/Spring Boot artifact, put those skills into the runs of every repository). The `fetch-skills`
+task only binds the `skills` volume to a node. A change under `agents/skills/**` builds a new image (`agent-image`
+workflow); gitops must pin the manifests and the image tag together, because `agent-home.sh` only warns when the image
+has no `core`, and the prompt of `pr-comment-agent` expects `review-triage`.
+OpenCode subagents are not provided; the built-in `general` one serves the `task` tool.
 
 ## 5. The AI models
 
@@ -359,6 +363,22 @@ The factory runs no model of its own. Agent tasks go to one of two hosted engine
 Which engine and model handle which task is set in `routing.env` (section 6.1). Both subscriptions have
 usage limits (OpenCode Go: a 5-hour, a weekly and a monthly allowance; Claude: the limits of your plan).
 Code and issue text are sent to the provider of the engine that runs the task.
+
+Project configuration of the checkout is never loaded by an engine, in any task (`agent-run.sh`, `AGENT_ISOLATED`, on by
+default; only `AGENT_ISOLATED=0` turns it off): Claude Code runs with `--setting-sources user --strict-mcp-config`
+(no project settings or hooks, no `.mcp.json`, no project skills) and OpenCode with `OPENCODE_DISABLE_PROJECT_CONFIG=true`
+(no `opencode.json`, `.opencode`) plus `OPENCODE_DISABLE_EXTERNAL_SKILLS=true` (OpenCode scans `.claude/skills` and `.agents/skills` of the
+checkout even without project config; `skills.paths` in `opencode.json` lists the user-level skills again). The checkout may be a pull request branch written by anyone with write access, and the
+engines run with the factory's secrets. Skills and settings of the user level (`~/.claude`, `~/.config/opencode`, from the
+agent image and `fetch-skills`) are still read. `CLAUDE.md` and `AGENTS.md` of the repository root are not taken from the
+branch the agent works on: `agent-run.sh` puts their text from the default branch (`origin/HEAD` of the clone) in front of the
+task prompt, for both engines.
+The `pr-review-agent` review task is the exception: it runs from `/workspace/review`, outside the clone, and its prepare step strips every
+instruction file and agent configuration from the checkout, so nothing is injected there. The self-review in `verify-build` runs in the
+clone and does get the default-branch `CLAUDE.md` and `AGENTS.md`. This holds only while isolation is on: with `AGENT_ISOLATED=0`,
+or when the clone has no `origin/HEAD` or `origin/<branch>` ref, nothing is injected, and each injected file is cut at 20,000 bytes. Instruction files in
+subdirectories of the checkout (`src/AGENTS.md`) are plain text that an engine may still load when the agent reads a file
+there; they cannot run code, but a pull request branch can steer the model through them, like through any file it reads.
 
 ## 6. Tekton: pipelines, triggers and the listener
 
@@ -449,14 +469,14 @@ with `cannot list resource "clusterinterceptors"`.
 
 ### 6.3 Pipelines
 
-All three event pipelines have the same shape: `print-event`, `fetch-skills`, one long task
+All three event pipelines have the same shape: `print-event` in parallel with `load-factory-config`, one long task
 (`prepare`, `plan` and `agent` steps), `verify` and `publish`. A `finally` task, `report-failure`,
 comments on the issue or pull request when the run fails. The steps that are the same in every
 pipeline are shared `Task` resources (`tekton/task-*.yaml`), referenced with `taskRef`:
 
 | Task | Used for |
 |---|---|
-| `fetch-skills` | pulls and unpacks the skills artifact |
+| `load-factory-config` | loads `.factory/factory.yaml` and the labels; as the first pod with both volumes it binds `work` and `skills` to one node (the former `fetch-skills`; skills come from the image) |
 | `verify-build` | builds and tests the result, the agent fixes a red build, then reviews and fixes its own change |
 | `report-failure` | comments on the issue or pull request when the run failed |
 
@@ -465,7 +485,7 @@ The pipelines keep only what differs: the event parameters and the `prepare`, `p
 `mvn -B -ntp verify` when there is a `pom.xml`, `skip` disables it) and `max-fix-attempts`
 (default `3`); the task's `self-review-rounds` (default `1`, `0` disables it) caps the self-review fixes. Two workspaces are volumes that every `PipelineRun` creates for itself: `skills`
 (the unpacked skills) and `work` (the clone, the plan, the labels and the summary, shared by all tasks
-after `fetch-skills`). Every `PipelineRun` runs under the `pipeline` service account.
+after `load-factory-config`). Every `PipelineRun` runs under the `pipeline` service account.
 
 The heart of `tekton/pipeline-issue-agent.yaml` (shortened):
 
@@ -489,9 +509,18 @@ The heart of `tekton/pipeline-issue-agent.yaml` (shortened):
 
 - name: agent                          # no GitHub credentials at all
   script: |
-    bash /config/agent-run.sh implement 3h /workspace/agent.log "Implement this GitHub issue ... $(cat /workspace/issue.txt)"
+    AGENT_DEADLINE="$(cat /workspace/task-deadline)"; export AGENT_DEADLINE   # written by prepare
+    bash /config/agent-run.sh implement 65m /workspace/agent.log "Implement this GitHub issue ... $(cat /workspace/issue.txt)"
     # the agent writes a short summary to .agent-summary.md; it is moved out of the repository
 ```
+
+**Time limits.** A run has 3 hours for all its tasks (`timeouts.tasks` in the trigger templates). The task that
+plans and implements (`implement-and-create-pr`, `handle-issue-comment`, `handle-pr-comment`) has a timeout of 1h25m
+and `verify` 1h20m; a task without its own timeout would get Tekton's default of 1 hour. `prepare` writes a deadline
+65 minutes after its start to `/workspace/task-deadline`, and `agent-run.sh` cuts every engine call to what is left
+before `AGENT_DEADLINE` (and starts none with under a minute left). The agent therefore stops on its own (exit 124)
+before Tekton would kill the pod, and what it changed so far still goes through verify into a draft pull request.
+Waiting for an LLM slot counts against the deadline. Test: `agents/tests/agent-deadline-test.sh`.
 
 `publish` then mints a fresh token, commits, pushes, opens the pull request (`Closes #<issue>`),
 enables auto-merge and posts the summary on the issue. The commit message and the PR title come from
@@ -566,7 +595,10 @@ The `new-issue` EventListener has eight triggers (plus two internal events of th
 | `pr-review` | `pull_request_review` | action `submitted`, PR open, not a bot, **body starts with `@ai`**, or **PR opened by the factory** (author is a bot, branch `issue-*`) and the review is **not an approval** (an approval only when its body mentions `@ai`); a review without a summary counts | `pr-comment`, `pr-comment-agent` |
 | `pr-conversation-comment` | `issue_comment` | action `created`, open **pull request** (any author), not a bot, **body starts with `@ai`, but not `@ai review`** | `pr-comment`, `pr-comment-agent` |
 | `pr-review-request` | `issue_comment` | action `created`, open **pull request** (any author, also humans), not a bot, **body is `@ai review` (optionally followed by a focus)** | `pr-review`, `pr-review-agent` |
+| `pr-auto-review` | `pull_request` | action `opened`, `ready_for_review` or `synchronize`, PR open and **not a draft**, author is a person (not a bot), head in the **same repository** (no fork), base is the default branch. Only repositories in `REVIEW_AUTO_REPOS` (relay variable and `review.env`, empty in the code; `review.env` lists `Majowka/infrastructure` since 2026-11-30 (observation)). Mode `observe`; the review is **posted** when `REVIEW_AUTO_PUBLISH=1` (`review.env`, on since 2026-11-30), else only logged | `pr-review`, `pr-review-agent` (mode `observe`) |
 | `ci-failure` | `check_suite` | action `completed`, conclusion `failure`, `timed_out` or `startup_failure`, belongs to a pull request of the same repository, branch `issue-*` (PR author and attempt limit checked in `prepare`) | `ci-fix`, `pr-comment-agent` (mode `ci-fix`) |
+
+**Automatic review, observation (`pr-auto-review`).** The webhook relay (`REVIEW_AUTO_REPOS` in `workers/github-openbot-relay`) forwards these `pull_request` events only for the listed repositories, and `prepare` checks `REVIEW_AUTO_REPOS` of `review.env` again (`Majowka/infrastructure`). The run is named `pr-review-agent-obs-<repo id>-<pr>-<head 12>`: a redelivery or a second event for the same commit (`opened`, then `ready_for_review`) is the same run. The author of the pull request must pass `authorize-author` (write access). Mode `observe` reviews like `@ai review`, but with `REVIEW_AUTO_PUBLISH!=1` it writes **nothing** to GitHub: no review, comment, reaction, advice comment, approval, auto-merge, fix round or failure comment. `review-publish.sh` prints one `observe:` line (verdict, blockers, majors, findings, approve-gate class, what it would have posted) into the log of the run and the same facts into the field `observe` of the run log entry (result `observe` of the publish task). Observe runs are invisible to reconcile, run-status and the task claim of run-dispatcher: no label, card, status comment, resume, Lease or outcome comes from them. Repositories of `FACTORY_REPO_IDS` (ai-software-factory, mesh-manager) are not forwarded by this path. The runs count as automatic reviews of run-dispatcher (switch `review`: newest per pull request, 3 per day, debounce, low priority). With `REVIEW_AUTO_PUBLISH=1` (`review.env`) `review-publish.sh` posts the review like `@ai review` does (comment, **request changes** for a blocker, class B advice comment, older reviews of the factory superseded) under the header "Automatic review of this pull request"; it never changes auto-merge and starts no fix round, and approves only where `REVIEW_APPROVE_REPOS` allows (empty). Without it nothing is posted. Approving is a separate step and stays off. `agents/tests/trigger-filter-test.sh` and `review-gate-test.sh` cover the filter and the mode.
 
 Each `PipelineRun` gets its own volumes (`volumeClaimTemplate`): 1 GiB for the skills workspace and
 10 GiB for the work workspace (the clone and the Maven cache). The only Tekton timeouts are
@@ -589,7 +621,7 @@ With hosted models this also caps how much of your subscription limits parallel 
 ### 6.7 What a run does
 
 1. **`print-event`**: prints the key facts of the event to the log.
-2. **`fetch-skills`**: `oras pull` of the skills artifact, then unpack.
+2. **`load-factory-config`** (in parallel with `print-event`): loads the factory configuration and binds the `skills` and `work` volumes to one node; pulls nothing. In `pr-comment-agent` the clone in `prepare` runs in the background while the CI logs and the conversation are fetched.
 3. **`prepare`**: mints a GitHub App installation token, saves the labels of the issue or PR (they can
    choose the engine), fetches the issue or PR conversation, installs the skills for both engines,
    clones the repository and creates the working branch. This is the only step besides `publish` that
@@ -598,7 +630,7 @@ With hosted models this also caps how much of your subscription limits parallel 
    checklist (`- [ ] ...`) to `/workspace/out/plan.md`, and the script posts it as a comment on the issue
    or pull request. Questions are not planned (`issue-agent` always plans, because a new issue is always
    a task). In `pr-comment-agent` review remarks are not taken blindly: both steps load the
-   `review-triage` skill from the skills artifact, each remark is checked against the code and the plan
+   `review-triage` skill from the image, each remark is checked against the code and the plan
    has a `Not doing` section with the reasons for rejected or partly accepted points. The `agent` step
    implements only the checklist and its summary says, point by point, what was and was not done.
 5. **`agent`**: the agent (task `IMPLEMENT`) implements the change, following the plan and the
@@ -609,7 +641,8 @@ With hosted models this also caps how much of your subscription limits parallel 
    its own diff against the task, looking for a symptom fixed instead of the root cause, broken error or
    rollback paths and tests that would pass with the bug. Only numbered remarks marked `[blocker]` or `[major]`, each tied to a concrete failing case, count; style and other minor points go under `Notes:` and do not trigger a fix. Remarks that need a change go back to the agent
    (task `FIX`) and the build and review run again, up to `self-review-rounds` (1) fix rounds, then a last review that only reports; all of it
-   within 75 minutes. The step never fails: it leaves a note with the result, and a blocker the last
+   within 50 minutes (no new phase starts later; every agent call stops 65 minutes after the start of verify, 15 minutes
+   before the 1h20m timeout of the task). The step never fails: it leaves a note with the result, and a blocker the last
    review still reports keeps the pull request a draft. A self-review cut off without a verdict turns auto-merge off.
    **Bug issues** (label `bug`, `type: bug`, `kind/bug`, `defect` or `regression`, see `regression-test.sh` in
    `agent-config`): the plan and the agent are told to find the root cause and write a regression test first, and
@@ -626,7 +659,10 @@ With hosted models this also caps how much of your subscription limits parallel 
    (`backend/`: API contract and the four unit shards). The table of results (`/workspace/out/ci-gates.md`) goes to
    the self-review prompt and to the pull request description. Integration shards, MQTT, QEMU, image builds and smoke
    stay in their CI. Known failures of their CI that a change cannot fix (`ci-known--<owner>--<repo>.txt`) are marked
-   as such in the CI failure report.
+   as such in the CI failure report. For every repository, `stub-scan.sh` (`STUB_SCAN=observe`, never fails) scans the added
+   lines of Go, Python and TypeScript files outside tests for leftover stubs (`TODO: implement`, "not implemented" thrown,
+   `NotImplementedError`, `pass  # TODO`, mock libraries in production code) in seconds; the findings go to the self-review
+   prompt and to the verify note (`/workspace/out/stub-scan.md`).
 7. **`publish`** (its own task): mints a fresh token, commits and pushes. The issue pipelines also open a
    pull request and ask for the independent review, which enables auto-merge (section 6.14); `pr-comment-agent` pushes to the existing PR branch. The agent's
    summary is then posted as a comment, preceded by the verification result. If the build stays
@@ -674,6 +710,13 @@ CronJob requirements-scan (every hour, no AI)
    └─► PipelineRun requirements-agent:  analyze (prepare + agent) ─► create-issues ─► finally report-failure
 ```
 
+- **Who may ask (#76).** An issue form applies `requirements` without any permission, so the scan starts a run only
+  when the person who applied the label last (issue timeline) has `write`; when the bot applied it (triage of a size L
+  issue), the person is the `actor` in the bot's spec-meta comment. Otherwise the issue gets one comment and nothing
+  runs. The run carries the actor (param `actor`, annotation `ai-factory/actor`); `create-issues` checks it again and
+  writes `<!-- ai-factory:actor {"actor": "<login>", "from": "<repo>#<n>"} -->` into every task issue. The `authorize`
+  task of a task issue's runs authorizes that actor instead of the bot; a marker in an issue the bot did not write is
+  ignored.
 - **State** is a comment of the bot on the requirements issue: a table with the status of every task, plus the plan
   (task text and dependencies) in a hidden marker together with a hash of the requirements text. Task issues carry the
   label `req-<number>` and a marker `<!-- requirements:<number>:<task id> -->`.
@@ -756,10 +799,12 @@ The fields are described in `run-log.sh` in `agent-config`.
 `agent-tasks.jsonl` has `i` input, `o` output, `r` reasoning, `cr` cache read, `cw` cache write, `t` the sum of the five, `usd`
 the cost the engine reports (for a Claude subscription a list price, not a bill). Every post of the factory ends with a
 footer (`usage-footer.sh`): the plan comment (plan), the pull request description and the issue / PR reply (everything
-since the plan), the review (review) and the questions of the plan step. A task is shown in one post only, and the hidden
-`<!-- ai-factory:usage {...} -->` marker carries the sums. The run log entry has `tokens` for the whole run;
+since the plan), the review (review) and the questions of the plan step. The visible text of the pull request description lists
+every phase of the run (plan included). The hidden `<!-- ai-factory:usage {...} -->` marker carries the sums of the tasks that
+no earlier post reported (`t`, `usd`, `tasks`: a task counts once when markers are summed); in the publish post `run` has the
+whole run (plan included), for tools that want the cost of the pull request. The run log entry has `tokens` for the whole run;
 `run_log_usage <entries> [repo [issue]]` (run-log.sh) sums them per issue with its pull requests, reviews and fix rounds.
-Tokens of a task whose engine was killed (timeout) are not known. The spec comment of `@ai triage` has no footer: the
+The status comment of an issue / PR (run-status) ends with the running total of tokens of the task: every finished run adds its `tokens`, and the total lives in the comment (hidden `<!-- ai-factory:usage-total {...} -->`), so it survives restarts and the pruner. Tokens of a task whose engine was killed (timeout) are not known. The spec comment of `@ai triage` has no footer: the
 workers parse it.
 
 A run in the log gets the annotation `ai-factory/run-log` (its object key); a pass writes every finished run that is
@@ -775,17 +820,159 @@ Two queues keep the factory from starting more work than the cluster and the mod
 **Runs.** The trigger templates and the requirements scan create every PipelineRun with `status: PipelineRunPending`.
 Tekton does not start such a run: no pods, no PVCs, and its timeouts do not tick yet. The `run-dispatcher` Deployment
 (`tekton/deployment-run-dispatcher.yaml`, no AI) checks every `POLL_SECONDS` (10) how many runs are active (started,
-not finished) and starts the oldest waiting ones, until `MAX_ACTIVE` (6) are active. A `pr-comment-agent` run of a pull request that
-already has an active run stays waiting until that run ends, and a newer waiting comment run of the same pull request is
-deleted (folded): the older one has not started yet and reads the whole PR conversation when it starts. `@ai fix`
-requests and ci-fix runs are never folded. Without the dispatcher, new runs
+not finished) and starts the oldest waiting ones, until `MAX_ACTIVE` (6) are active. A newer waiting comment run of a
+pull request that already has a waiting one is deleted (folded): the older one has not started yet and reads the whole
+PR conversation when it starts. `@ai fix` requests and ci-fix runs are never folded.
+
+**One run per task.** A task is an issue; a pull request belongs to the task of its issue (its branch `issue-<nr>-...`,
+or the first `Closes / Fixes / Resolves #<nr>` of its description; only a pull request from the same repository, not a
+fork, by a bot or an author with write access; the container `reconcile` maps it, a PR run waits up to `TASK_MAP_WAIT`
+(180) seconds for that, then counts as its own task). Before it starts a run, the dispatcher takes
+the task's Lease `task-<repo>-<nr>-<hash>` (`agents/reconcile/task-lease.sh`: create, or update at the read
+`resourceVersion`, so a conflict means taken) with the run as `holderIdentity`, and gives it back when the run ended or
+is gone. A waiting run of a held task stays waiting: a comment on the issue, a review of its PR, a ci-fix or a resume
+never run next to another run of the same task. A holder whose run is missing from the listing keeps the task for
+`TASK_LEASE_MISSING_SECONDS` (15 min) before it is given back, and a Lease held longer than the pipeline timeout + 15 min
+(`TASK_LEASE_STALE_SECONDS`, 3h30m) is given back whatever its run shows. Runs that were already active when the Leases came take theirs in the
+first round. The Lease also counts the task's automatic resumes (annotation `ai-factory/resumes`): at most
+`RUN_RESUME_MAX` (2) over all its runs, each resumed run counted once (annotation `ai-factory/resumed-runs`) and taken
+back when it could not be created. A Lease without a holder and without runs is deleted after 30 days
+(`TASK_LEASE_IDLE_SECONDS`) only when its task is `ai:done` or `ai:backlog` (annotation `ai-factory/mirror`), and its
+resume count starts over; a task in `ai:needs-human`, `ai:review`, `ai:merge` or any other state keeps its Lease (outcome,
+human move, accepted SHA, budget and resumes live there). A started run gets label `ai-factory/task` (the Lease
+name) and annotation `ai-factory/task` (`<repo>#<nr>`). The switch `lease` (see below; `enforce` since 2026-11-30) in `observe` takes and counts the
+Leases but starts runs by the old rule (one `pr-comment-agent` run per pull request) and only logs a resume over the
+budget; `enforce` applies both.
+
+**Limits of automatic reviews (switch `review`).** Of the automatic review runs (`pr-review-agent`, `mode=auto` or `observe`) of one pull request only the newest counts: run-dispatcher deletes an older waiting one and cancels an older active one (a push made its head commit old). A waiting one starts after `REVIEW_DEBOUNCE_SECONDS` (300 in the Deployment), never while an engine is used up (`llm-block`), and after every other waiting run. At most `REVIEW_MAX_PER_DAY` (3) of them start per pull request in `REVIEW_WINDOW_SECONDS` (24 h), counted in annotation `ai-factory/review-starts` of the Lease of the pull request; a run over the limit is deleted, so the pull request is left to a person (no auto-merge). `@ai review` by a person is counted but never limited or superseded.
+
+**Switches, heartbeat, write budget.** ConfigMap `reconcile-mode` (`agents/reconcile/reconcile-mode.yaml`, mounted
+into both containers, read on every tick, so a change needs no restart) has one switch per feature of the task
+reconciler: `cancel` (stop runs of closed tasks, default `enforce`), `lease` (one run per task, `enforce`), `mirror`,
+`input`, `wake` and `sync` (`enforce` since 2026-11-30), `review` (automatic review runs, see the next paragraph). Each is `off`, `observe` (logs the decision of `enforce`, writes nothing) or
+`enforce`; rollback of a step = its switch to `off`. Every tick `reconcile` updates Lease `reconcile-heartbeat`:
+`ai-factory/last-tick`, `last-ok` (the last complete tick), `rate-remaining`, `writes-last-hour`, `tick-seconds` and
+the switches. Every GitHub write of the reconciler goes through one budget (`agents/reconcile/gh-budget.sh`, counter on
+the shared volume): 300 an hour (of 400 for the factory; 100 stay for the agents' own writes, which it cannot see) and
+70 a minute, 1 s apart, none while GitHub asked to wait (403 / 429, `Retry-After`) or while fewer than 500 rate limit
+points remain.
+
+**State labels (mirror).** With the switch `mirror` (`observe` for now) `reconcile` keeps exactly one state label on
+every task's issue and its pull request (`agents/reconcile/mirror.sh`): `ai:working` (a run waits or works, or a resume
+is due), `ai:queued` (a run waits for an engine's used-up limit), `ai:review` (open pull request), `ai:merge`
+(auto-merge on), `ai:done` (closed as completed or merged; not planned / duplicate: "anulowane"), `ai:needs-human`
+(questions, a failure without a resume, a cancelled run, or the pull request closed without a merge; entering it posts
+a new comment with a transition marker and assigns `NEEDS_HUMAN_ASSIGNEE`, and once a day a digest of these tasks goes
+to `NEEDS_HUMAN_DIGEST_ISSUE`). People own `ai:backlog`, `ai:triage` and `ai:queued`: a state a person set (input,
+below) wins until a run of the task is requested after it, and a description changed after `ai:queued` accepted it
+sends the task back to `ai:triage` ("opis zmieniony"). A transition is written only when the wanted label held for 30 s
+(`ai:backlog` and `ai:done` at once), as one GraphQL request with
+all its label mutations, within the write budget, after the intent went to the task Lease and the issue's labels were
+read again; its writes go to `/shared/mirror-echo.log` (for the input step). New tasks are adopted 20 a tick. `observe`
+logs each transition it would write.
+
+**Wake-ups.** Trigger `wake` of the EventListener turns `issues` / `pull_request` events that may change a task
+(closed, reopened, labeled, unlabeled, auto-merge) into a ConfigMap `wake-<delivery id>`
+(TriggerTemplate `wake`, one per signed delivery, only the listener's service account may create them) carrying only the
+delivery id. With the switch `wake` on, `reconcile` checks them every 5 s and reads each delivery from
+the App's webhook deliveries (`/app/hook/deliveries`, App JWT): event, task and actor come from GitHub only, so a forged
+wake-up changes nothing. A wake-up is deleted once GitHub answered for it (no answer: kept and asked again). `enforce` starts the next tick at once; `observe` only logs. Wake-ups older than 10 minutes are
+deleted whatever the switch; the 60 s tick (conditional REST requests) covers anything missed.
+
+**State label as input.** With the switch `input` (`observe` first; needs `wake` on) `reconcile` acts on the `labeled`
+deliveries the wake-ups logged (`agents/reconcile/input.sh`), so the actor is GitHub's, never a ConfigMap's; a change
+seen only by polling starts nothing. People own `ai:backlog`, `ai:triage` and `ai:queued` (and closing):
+- `ai:queued` by someone with write on the task's repository: one waiting `issue-agent` run from TriggerTemplate
+  `new-issue` (the same run a new issue starts, `issue-author` = the actor, annotation `ai-factory/actor`), unless a run of
+  the task waits or works; the title and description hash is recorded as accepted (`ai-factory/accepted-sha`).
+- `ai:triage` by someone with write: one `triage-agent` run (TriggerTemplate `triage`, `event-type` `label`).
+- `ai:backlog` by someone with write: stop at once, no debounce: the task counts as closed at that moment (waiting runs
+  deleted, active ones cancelled, none started or resumed); a run requested later works again.
+- A bot-owned state set by a person is taken off again with a comment "ten stan ustawia fabryka"; someone without write:
+  taken off again with a comment. Bots and the factory's own writes (`/shared/mirror-echo.log`) are ignored.
+The person's state goes to the task Lease (`ai-factory/human`). `observe` logs each decision.
+
+**Commands in comments (`@ai size`).** `agents/reconcile/reserved-command.sh` is the one source of the reserved prefix: `@ai size ...` and the exact forms of `go` (`go`, `go <hex7>`, `go!`, `go ahead|on|now`); `@ai go through the logs` stays an instruction. `tekton/gen-reserved-command.py` writes it into the CEL filters of the EventListener (excluded in `issue-comment` and `pr-conversation-comment`, included in the filter of trigger `wake` with `issue_comment created`); comments in reviews and inline are not reserved. With the switch `commands` (`observe` first) `reconcile` (`agents/reconcile/commands.sh`) scans `GET issues/comments?since=` of every repository of `FACTORY_REPOS` every 5 ticks and at once after such a wake-up. `@ai size s|m|l` by a person with write sets `ai-factory/size` on the task Lease, the bot writes the label `size:*` and reacts `+1`; no write: `-1` only; a malformed command: `confused` and one help comment (`<!-- ai-factory:cmd-reply <id> -->`, one per task and author in 10 minutes). `cmd-scan-at` and the handled `(comment id, updated_at)` live in annotations of Lease `reconcile-heartbeat`. Test: `agents/tests/commands-test.sh` (real RE2).
+
+**Size in the bundle and routing.** `load-factory-config` (`--number`) also reads the annotations `ai-factory/size`, `history` and `plan` of the task's Lease (a pull request is resolved to its issue: branch `issue-<nr>-...`, else `Closes / Fixes / Resolves #<nr>`, else its own key) into the digested bundle: `size` (`<s|m|l> <human|plan|triage>`), `history.json`, `approved-plan.json`; an unreadable Lease is fail-open. `agent-run.sh` then looks a setting up as `<VAR>_<TASK>_BUG`, `<VAR>_<TASK>_<SIZE>`, `<VAR>_<TASK>`, `<VAR>` (`CLAUDE_MODEL_PLAN_S=sonnet`, `CLAUDE_MODEL_TRIAGE=haiku` in `routing.env`); without a size routing is as before, and in `enforce` the repository's `.factory/factory.yaml` still wins. The run log gets `size` and `size_src` (enums), the weekly report a size table. Tests: `agents/tests/factory_config_test.py`, `size-routing-test.sh`.
+
+**Plan gate (`PLAN_GATE`, planning flow D2).** `factory-config.env` has `PLAN_GATE=off|observe|enforce` (default `observe`) and `PLAN_GATE_REPOS` (`*` or a list, the format of `FACTORY_AUTO_RUN_REPOS`); the plan step of `issue-agent` and `issue-comment-agent` (`plan_gate_check` in `plan-spec.sh`) and reconcile (`agents/reconcile/plan-state.sh`) read it from the same ConfigMap. The size that counts is a person's (`@ai size`), else the plan's own (`plan.json`), else the triage's. In `enforce` a size L plan is posted (the plan, the `<!-- ai-factory:plan-end -->` marker, the footer), the run ends without implementing (`/workspace/skip`, record-run `awaiting_go`, run log result `awaiting_go`, no fail class, not a failure for the learner) and the mirror shows `ai:needs-human` "plan do zatwierdzenia" with its own text, without `@who` or an assignment (only the daily digest pings). `observe` only logs "would hold" and the run goes on. The plan of the task is the Lease annotation `ai-factory/plan` `{sha, comment_id, at, state, returns, gate_mode, run}`, written only by reconcile (`outcomes_tick`): `awaiting` only for a run that ended with `awaiting_go`, `executed` for a plan that went on, `consumed`/`stale` by the `@ai go` step; a new plan replaces the old one and resets the counter. Tests: `agents/tests/plan-gate-test.sh`. A person's size L without a plan file (`plan.md`) also holds in `enforce` ("plan nieopublikowany", nothing to approve, not `awaiting_go`), and a hold without a plan comment makes the plan that waited before it `stale`. **TODO before `enforce` is switched on:** the plan does not yet go stale when the issue description changes after the plan was written (a `desc_sha` of the issue text kept in `ai-factory/plan` and compared by `@ai go`, as in the v5 design); today only an edited or deleted plan comment, a newer plan or a failed approval make it stale.
+
+**`@ai go` (planning flow D2b).** A person with write access approves the plan that waits (`awaiting`) with a comment that is only `@ai go` (also `go!`, `go ahead|on|now`, or `go <sha7>` of the plan; a hex7 that is not the plan's sha is "nieaktualny"). `commands.sh` checks the plan comment by its id (the bot's own comment on this issue, its text before the marker has the sha of the Lease), creates the run `issue-go-<issue id>-<sha7>` (`-r<returns>` after a return) from the TriggerTemplate `issue-comment` with the parameter `approved-plan` (the sha7; not `mode`, so the run log's mode is untouched; 201 and 409 both mean "the run exists") and only then writes `consumed {by: <run name>}`; a crash in between is repaired by the next try (409, then `consumed`). A go while a run of the task is not finished and reconciled is kept in `ai-factory/cmd-pending` for 10 minutes, then the person gets "try again". `@ai go` with no waiting plan gets "no plan to approve"; `@ai go <more text>` is an ordinary instruction (a new plan) and, for a waiting plan, one reply "this is not an approval". The go run (pipeline parameter `approved-plan` non-empty): the prepare step runs `plan_go_prepare` (`factory_config.py plan-approval`: the live Lease says `consumed` by this run or the run it resumes, the plan comment still has the sha), restores `plan.md`, the plan step is skipped and the agent prompt does not contain the comment. A failed go run (also a resume of it) that opened no pull request and pushed nothing returns the plan to `awaiting` (`returns` + 1, at most 2, then `stale`: "plan wymaga nowego planowania", no ping). Tests: `agents/tests/go-test.sh`.
+
+**Why a person must act, conflicts and budgets.** A run that leaves the task to a person says why (record-run
+`needs_human`, the outcome, label `ai:needs-human` with that Powód): CI still red after the ci-fix attempts ("CI"), the
+independent review's blockers after the fix rounds ("bloker recenzji"); a gate check waiting for a person on the open
+pull request (`MIRROR_GATE_CHECKS`, "Maintainer Gate") does the same, and a person turning auto-merge on wins. A factory
+pull request that conflicts with its base (`agents/reconcile/conflict.sh`, none while a gate waits) is first merged by
+GitHub itself (`update-branch`, a merge commit, no LLM); a real conflict gets one `pr-comment-agent` run that merges the
+base with git and resolves it (`CONFLICT_RUNS_MAX` 1 per task), the next one goes to a person ("konflikt"). `update-branch`
+needs Contents:write, which the narrowed reconcile token lacks (it answered 403 every time in production, 2026-11-30):
+with `CONFLICT_JIT_TOKEN=1` the call uses a token minted for that call only (contents + pull requests write on that one
+repository, `GH_APP_TOKEN_STRICT=1` so a refused scope never falls back to the full token) and revoked right after it;
+`CONFLICT_JIT_PRS` ("owner/repo#nr ...") limits it to listed pull requests for the first use. Any other answer is logged
+with GitHub's message and counted per head; the second failure on a head is handled like a real conflict. Each task has
+a budget on its Lease: opus plans (`TASK_MAX_OPUS_PLANS` 3) and Claude seconds (`TASK_MAX_CLAUDE_SECONDS` 7200; per
+repository `TASK_BUDGETS`), counted once per run; over it the task waits for a person ("budżet") and is not resumed
+automatically. Runs of pull requests (fix, ci-fix, conflict) take the free slots before new claims.
+
+**Project board "Fabryka".** With the switch `sync` (`observe` first) `reconcile` keeps the org project
+`SYNC_PROJECT_ID` in step with the state labels (`agents/reconcile/sync.sh`). Columns: Backlog, Triage, W kolejce,
+W pracy, Recenzja, Merge, Done, Potrzebny człowiek (one per `ai:*` label); fields Powód, Etap (the last agent task),
+Silnik (the engines that ran), Porażka (the failure class), PR (the pull request), Wznowienia. The label stays the truth: a transition writes the card's column and Powód in
+the same GraphQL request as the label swap (and puts the issue on the board), and every 5 minutes one full read puts a
+card back in its label's column (re-read first: a card a person moved meanwhile is left alone, and so is a card moved
+in the last `MIRROR_DEBOUNCE` + 60 s or whose task has a person's move the label has not followed yet; Etap, Silnik, Porażka and PR
+each only when it changed (an empty one cleared) and under 70 % of the write budget). Order of work: runs start oldest request first (FIFO by the
+time the run was created), not by a card's position in a column. A task waiting for a free slot is W pracy
+(`ai:working`); W kolejce holds a task only between a person's move and its run, and while its run waits for an
+engine's used-up limit (Powód "czeka na limit do X"). A person's card move arrives as a `projects_v2_item` `edited`
+delivery (Worker `FACTORY_PROJECT_IDS`, EventListener trigger `wake`) and is the same move as the label: Backlog,
+Triage and W kolejce by someone with write on the item's repository, anything else is taken back. Draft issues, bots
+and other projects are ignored. Setup (enforce, once): the title, the eight columns and the fields are created when
+missing. Views (board, "Do mnie" = Potrzebny człowiek assigned to me, by repository), the project's base role
+(No access, write only for named people) and auto-archive of Done after 7 days are set by hand: GitHub has no API for
+them.
+
+**Who writes the state Leases.** Task Leases (`task-*`) and used-up limits (`llm-block-*`) are written only by
+run-dispatcher (its `dispatch` and `reconcile` containers, through `task-lease.sh` and the shared `llm-block.sh`); agent
+steps only read `llm-block-*` and report a used-up limit on their run note. `tekton/lease-guard` (a
+ValidatingAdmissionPolicy, Kubernetes 1.30+, deployed separately after `kubectl api-resources
+--api-group=admissionregistration.k8s.io` lists it, and only in the namespace labelled `ai-factory/lease-guard=true`)
+refuses any other service account of the namespace (such as `pipeline`, which keeps its own `llm-slot-*` and
+`run-note-*` Leases). Check on the cluster:
+`kubectl -n <ns> delete lease <a task-* Lease> --dry-run=server --as=system:serviceaccount:<ns>:pipeline` is refused.
+The reconcile container mints a narrower token (`GH_APP_TOKEN_REPOSITORY_IDS` = the factory's repositories,
+`GH_APP_TOKEN_PERMISSIONS` = issues, pull requests, checks read, metadata, organization projects); if GitHub refuses
+that scope, the full token is used and the refusal is logged.
+A task of a repository outside `FACTORY_REPOS` (a `FACTORY_ALL_REPOS` run, e.g. `@ai review` on another repository of the
+installation) is not read by reconcile (that token cannot): it is its own task, not `unknown`, so its waiting run is
+started like any other instead of staying `PipelineRunPending` for ever; the run itself uses the full installation token.
+
+**Claude usage threshold.** The Claude Max subscription is shared with people: when Claude Code warns that the 5-hour
+window is at `CLAUDE_MAX_5H_PCT` (50) % or the week at `CLAUDE_MAX_7D_PCT` (70) % (routing.env), `agent-run.sh` reports
+the engine used up until the reset (`llm-block-claude`), and no task calls Claude before it: its tasks go to OpenCode,
+the run status shows "Claude czeka na limit do <reset>". A run waits for an LLM slot only inside a started run whose
+engines can work (the dispatcher's gate above); the wait for a slot does not count against the engine's timeout.
+
+**Outcomes and reported limits.** `reconcile` writes the outcome of every finished run (status, pull request,
+questions, failure class, resume) to its task's Lease (annotation `ai-factory/outcome`) and then marks the run
+`ai-factory/reconciled`; `run-pruner` deletes a run only after that (or `LOG_GRACE_HOURS` later, reported). Agents do not
+write `llm-block-*`: an agent that hits a used-up usage limit reports it on its run note (`ai-factory/quota-<engine>`,
+`llm_block_set` in `llm-slot.sh`) and `reconcile` writes Lease `llm-block-<engine>` from it within a minute (a reset in
+the past is ignored, one more than 8 days ahead is cut to 8 days); the reporting container remembers the block itself until then.
+
+**Used-up usage limits.** A run starts (and takes its task) only when its engines can work: while the default engine is
+blocked (Lease `llm-block-<engine>`, see below) its tasks run on `LLM_QUOTA_FALLBACK`, so at most `LLM_SLOTS_<FALLBACK>`
+runs are active; with no usable fallback nothing starts and the runs wait. Without the dispatcher, new runs
 stay pending; to start one by hand: `kubectl patch pipelinerun <name> -n <namespace> --type merge -p '{"spec":{"status":null}}'`.
 
 **LLM calls.** Every agent task goes through `agent-run.sh`, which first takes a slot of its engine (`llm-slot.sh`):
 at most `LLM_SLOTS_OPENCODE` (8) tasks talk to OpenCode and `LLM_SLOTS_CLAUDE` (3) to Claude Code at the same time,
 across all runs. The others wait in arrival order (FIFO) and say so in their log every minute. Slots and the queue
 are `Lease` objects in the namespace (`llm-slot-<engine>-<i>`, `llm-q-<engine>-...`, Role `llm-slots` for the
-`pipeline` service account); a step renews its lease every 20 s, so a slot of a pod that died comes free after 90 s.
+`pipeline` service account); a step renews its lease every 20 s, so a slot of a pod that died comes free after 90 s;
+every task that queues drops the holder of a slot (of any engine) not renewed for an hour, so it no longer shows as held.
 Waiting does not count against the task's own time limit. When the API cannot be used, the task runs without a slot.
 A Claude task that falls back to OpenCode gives its Claude slot back and queues for an OpenCode one.
 
@@ -806,8 +993,11 @@ with nothing else moving for `AGENT_RATE_QUIET_SECONDS` (180) stops it as `rate-
 `LLM_SLOTS_CLAUDE`; `none` makes them fail as `quota`). When the message names no reset, one task tries OpenCode again
 after `LLM_QUOTA_PROBE_SECONDS` (3600). `run-dispatcher` keeps the same Lease from OpenCode Go's free usage endpoint
 (`GET https://opencode.ai/zen/go/v1/usage`, no model call, every `USAGE_POLL_SECONDS` = 300, key from the Secret
-`opencode-go`): closed until the latest `resetsAt` when a window is not `ok`, open again when all are, so no task has to
-hit the limit first. To lift the block by hand: `kubectl delete lease llm-block-opencode -n <namespace>`.
+`opencode-go`): closed until the latest `resetsAt` when a window is not `ok`, so no task has to hit the limit first.
+Two controllers write this Lease, both under the `run-dispatcher` account (the dispatcher from the usage endpoint,
+`reconcile` from agents' reports), through one writer (`agents/reconcile/llm-block.sh`): one format, an update at the
+read `resourceVersion`, and a block is never shortened (only a later `until` is written; it ends by itself when `until`
+passes). To lift the block by hand: `kubectl delete lease llm-block-opencode -n <namespace>`.
 
 **Last resort: agy.** With `LLM_LAST_RESORT=agy` (and the secret `antigravity-auth`), a task that neither OpenCode nor
 Claude Code could take because of a usage limit runs once more with agy, one task at a time (`LLM_SLOTS_AGY`, 1).
@@ -849,7 +1039,8 @@ nothing. Fail-closed: `reconcile` writes `/shared/reconcile-ok` after every comp
 **Lost webhook deliveries.** GitHub does not retry a failed delivery: while the EventListener or the tunnel is down, the
 relay Worker answers 502 and the `@ai` command, review, `check_suite` or new issue is gone. The CronJob `webhook-replay`
 (`agents/webhook-replay/webhook-replay.sh`, every 10 minutes, App JWT) lists the App's deliveries
-(`GET /app/hook/deliveries`, back to 72 h, at most 10 pages) and replays (`POST /app/hook/deliveries/{id}/attempts`) the
+(`GET /app/hook/deliveries`, at most 10 pages, only back to the start of its watch and at most `READ_HOURS` (6): the
+App's webhook also serves the relay's other routes, so most deliveries are not the factory's) and replays (`POST /app/hook/deliveries/{id}/attempts`) the
 deliveries of the factory route (repositories in `FACTORY_REPO_IDS`, the events and `pull_request` actions the Worker
 forwards) whose every attempt failed with 5xx or no answer. Every run carries the delivery GUID (annotation
 `ai-factory/delivery` from the TriggerBindings, kept by resumes); the job remembers the GUIDs of the runs it saw in its
@@ -857,9 +1048,20 @@ ConfigMap `webhook-replay-state`, so a delivery that created a run despite the 5
 was pruned. Only deliveries newer than the start of its gap-free watch are replayed (a gap longer than
 `SEEN_WINDOW_MINUTES`, below the run-pruner's keep time, restarts it). At most `MAX_REPLAYS` (5) per run, nothing while
 the EventListener does not answer or the newest factory delivery failed in the last 15 minutes; after `MAX_ATTEMPTS` (3)
-failures, or for a lost delivery from before the watch, one `ALERT` log line and a failed Job (redeliver by hand in the
+failures, for a lost delivery from before the watch, or one still lost after `READ_HOURS` minus 1 h, one `ALERT` log line and a failed Job (redeliver by hand in the
 App settings). `DRY_RUN=true` (the default in the manifest) only logs `would replay`. Test:
 `agents/tests/webhook-replay-test.sh`.
+
+**Weekly report from the run log (pillar 5, learning loop).** The CronJob `run-learner` (`agents/learner/learner.py`,
+Sunday 03:23 UTC) reads the last `WINDOW_DAYS` (28) of the run log with a key that can only read (Secret
+`factory-run-log-read`; the pruner's key writes), counts per pipeline and repository (n, results, median and p90, queue,
+fallbacks, tokens with the runs that have none; time metrics only for n >= `MIN_N` (10)), and lists the failure
+signatures (pipeline, repository, `fail.cls`, `fail.gate`) seen in at least `MIN_TASKS` (3) different tasks (an issue with
+its pull requests, as in `run_log_usage`; retries of one issue are one task). The report goes out as an issue in
+`REPORT_REPO` (private) with the label `factory-report` and without a project, so it starts no run (a labelled issue is skipped by the repository's Auto-Triage, which otherwise marks an unlabelled one `auto-dispatch`/`status:available`). Nothing from a run's text is in it: the run log
+holds enums, numbers and names, and every string is allowlisted. Runs on the job's own issues are left out through the
+ConfigMap `run-learner-registry`, written before the issue is created. No LLM, no lessons yet. `DRY_RUN=true` only prints
+the report. Run log fields it relies on: `fail {cls, gate}`, `image`, `origin`. Test: `agents/tests/learner_test.py`.
 
 ### 6.13 Status comment on the issue or pull request
 
@@ -889,12 +1091,16 @@ Two parts, no AI:
 - **The `run-status` Deployment** (`tekton/deployment-run-status.yaml`, script and renderer in the `run-status`
   ConfigMap built from `agents/run-status/`). Every `POLL_SECONDS` (20) it reads the PipelineRuns, TaskRuns and run
   notes, renders the comment of every issue / PR with a run (`render.jq`) and edits the comment of a bot that starts
-  with `<!-- ai-factory:run-status -->`, or creates one. It writes only when the text changes (about once a minute
-  while a run goes on), shows a run only once its `authorize` task succeeded (a comment from someone without write
+  with `<!-- ai-factory:run-status -->`, or creates one. It writes only when a run moves to another stage (a
+  running duration alone edits nothing: GitHub's content-write limits), shows a run only once its `authorize` task succeeded (a comment from someone without write
   access gets no answer), writes a finished run once more with its result, and creates no comment for a run that
   ended before it saw it. Several runs on one issue share the comment: every active run and the newest finished one.
   It deletes the notes of pods that are gone and restarts itself when its ConfigMap changes.
   `STATUS_PIPELINES` lists the pipelines that get the comment.
+- **Auto-resume in the comment.** A failed run whose `report-failure` decided on a resume (its result `resume`) says
+  when the factory resumes it and why it failed, or that it is not resumed (resumes used up, or a used-up quota that
+  resets too late). A resumed run (labels `ai-factory/resume-attempt`, `ai-factory/failure-class`, annotations
+  `ai-factory/resume-of`, `ai-factory/resume-max`) says "Resume n of max", the cause and the run it replaces.
 
 `agents/tests/run-status-render-test.sh` checks the renderer on a fixed set of runs.
 
@@ -909,7 +1115,8 @@ step asks for a review instead (`auto_merge_gate` in `review-gate.sh`):
    comment could not do it. Trigger `factory-review` starts `pr-review-agent` in mode `auto`, one run per head commit.
 2. The reviewer runs on **the other engine** than the `IMPLEMENT` task of the run (`AUTO_REVIEW_ENGINE_FOR_OPENCODE=claude`,
    `AUTO_REVIEW_ENGINE_FOR_CLAUDE=opencode` in `review.env`; an `engine-review:` label on the PR still wins). If that
-   engine is not available and the run falls back to the same one, the review says so.
+   engine is not available (OpenCode's usage limit is used up and Claude is free, `LLM_QUOTA_FALLBACK[_REVIEW]=claude`) the
+   review moves to the same one (Claude) and says so, instead of failing with 75 until the reset.
 3. It works on a **fresh clone** of the pushed branch in its own workspace, with only the linked issue, the diff and the CI
    state: no PR description, plan, self-review or notes of the agent that wrote the code.
 4. Every remark must **quote the line it points to** (`quote` in `review.json`). `review-cite.sh` looks for the quote on
@@ -926,6 +1133,17 @@ step asks for a review instead (`auto_merge_gate` in `review-gate.sh`):
 If the event cannot be sent, auto-merge stays off and the summary on the issue says so. `AUTO_REVIEW=0` in `review.env`
 goes back to auto-merge right after the pull request is opened. `agents/tests/review-gate-test.sh` covers the citation
 check, the decisions and the gate.
+
+Auto-merge is an explicit opt-in per repository: only repositories listed in `AUTO_MERGE_REPOS` (`review.env`) get it, whatever
+`AUTO_REVIEW` says and even after a clean review. Elsewhere (and when the variable is absent) the pull request waits for a person.
+`.factory/factory.yaml` can only switch auto-merge off, never on.
+
+**Factory configuration is merged by a person.** A pull request that changes `.factory/` (the per-repository
+configuration the factory reads from the default branch) never gets auto-merge, in every repository and whatever
+`AUTO_REVIEW` says (`factory-protected.sh`, file list from the GitHub API, fail-closed when it cannot be read):
+`auto_merge_gate` asks for no review and leaves a comment, `review-publish.sh` in mode `auto` holds the merge (reason
+`konfiguracja fabryki`), and `pr-comment-agent` turns auto-merge off after it pushes a commit to a pull request that
+changes it.
 
 ### 6.15 Triage: technical spec before the work
 
@@ -1020,7 +1238,7 @@ usually means a wrong secret, and a timeout means GitHub cannot reach the URL.
 |---|---|
 | No `PipelineRun` is created | Webhook deliveries on GitHub; `kubectl logs deployment/el-new-issue -n agents`; the CEL filter. A run that stops at `authorize` shows the author's permission in that task's log. |
 | GitHub shows a timeout for every delivery | The Ingress host is not reachable from the internet: DNS, the published Traefik entry point, TLS. |
-| `fetch-skills` fails | `skills-artifact` reference and registry access; the artifact must contain a `.tar.gz`. |
+| `fetch-skills` fails | the `skills` volume cannot be bound (see the node of the `work` volume); skills come from the image, not from a registry. |
 | Pods fail with `ImagePullBackOff` | The agent image tag exists (only `master` builds push `latest`), and the GHCR package is public or the `pipeline` service account has a pull secret (section 3). |
 | `prepare` fails when minting a token | App ID, installation ID, key format of the `github-app` secret; the app must be installed on the repository. |
 | An agent step ends at once with an authentication error | The secret of the engine the task was routed to (`opencode-go` or `claude-code-oauth`) exists and is valid; the Claude token expires after one year. The first log line names the engine. |
@@ -1052,7 +1270,7 @@ usually means a wrong secret, and a timeout means GitHub cannot reach the URL.
 - Both engines run on subscriptions with usage limits. Many parallel runs can exhaust them; a run that hits
   a limit fails and reports it. The Claude token is personal and expires after one year.
 - Code and issue text are sent to the model provider of each engine.
-- OpenCode subagents from the skills artifact are not translated for Claude Code; skills work in both.
+- No OpenCode subagents are provided (the built-in `general` one serves the `task` tool); skills work in both engines.
 - Comments on pull requests that start with `@ai` are not handled by `issue-comment-agent`
   (the trigger skips pull requests). `@ai review` starts `pr-review-agent` (read-only); any other
   `@ai ...` on a pull request starts `pr-comment-agent`, which pushes to the PR branch. On pull requests

@@ -1,0 +1,20 @@
+# What the operator allows the standing agents to watch (class O of the factory configuration: not taken from a file in
+# the repository). One key per agent, JSON. `repos` maps owner/name to the agent's settings for that repository.
+# A change is a pull request that a person merges.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: standing-config
+  namespace: agents
+data:
+  flaky.json: |
+    {
+      "repos": {
+        "Majowka/mesh-manager": {
+          "repo_id": 1041602102,
+          "max_level": "issue",
+          "workflows": ["CI Backend", "CI Frontend", "CI Smoke", "CI Pipeline", "Bridge-Go Pipeline", "Bridge Pipeline",
+                        "Alembic Heads Guard", "Alembic Merged Heads", "E2E Production Stack", "DevContainer Build & Smoke Test"]
+        }
+      }
+    }

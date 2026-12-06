@@ -7,3 +7,6 @@ resources:
   - run-status
   - reconcile
   - webhook-replay
+  - canary
+  - learner
+  - standing

@@ -1,0 +1,24 @@
+# Factory configuration of this repository (docs/factory-yaml.md). Read only from the default branch.
+version: 1
+
+verify:
+  script: .factory/verify.sh     # the tests in agents/tests and a compile check of the Python code
+  build_timeout_minutes: 20
+
+# Observe pilot of factory-overlay.sh (2026-12-01): blocking, fix_rounds, engines and split_size match today's operator
+# settings; in enforce only review.focus changes something (it is added to the review prompt)
+review:
+  blocking: [blocker]            # S: union with AUTO_REVIEW_BLOCKING
+  fix_rounds: 1                  # S: at most AUTO_REVIEW_FIX_ROUNDS
+  focus: |                       # R: added to the review prompt
+    Shell in the ConfigMaps runs under set -euo pipefail: check unset variables, failing pipes and quoting.
+    A change of agent or reconcile behaviour needs a test in agents/tests that fails without it.
+
+engines:
+  tasks: { plan: claude }        # R: the plan on Claude, as routing.env does today
+
+triage:
+  split_size: L
+
+skills:
+  packs: [python]                # R: the skills pack for Python (observe: the selection is only logged)

@@ -1,0 +1,23 @@
+# The detectors of the standing agents (docs/standing-agents.md) only write their heartbeat Lease. No PipelineRun, no
+# Secret, no ConfigMap: rights to start runs come only with the level `triage` (a later step, with its own review).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: standing-detector
+  namespace: agents
+rules:
+  - apiGroups:
+      - coordination.k8s.io
+    resources:
+      - leases
+    verbs:
+      - create
+  - apiGroups:
+      - coordination.k8s.io
+    resources:
+      - leases
+    resourceNames:
+      - standing-heartbeat-flaky
+    verbs:
+      - get
+      - patch

@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# Test of the fixed engine of a review (agent-run.sh with AGENT_ENGINE_FIXED and AGENT_NO_FALLBACK=1, as the review step of
+# pr-review-agent sets them from the result of its prepare task): labels and routing.env do not choose the engine, and no
+# other engine takes over when the chosen one has no token, hit its limit or its quota. Needs jq.
+set -euo pipefail
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
+fail() { echo "FAIL: $*" >&2; exit 1; }
+ok() { echo "ok: $*"; }
+key() { awk -v k="$1" '$0 == "  " k ": |" { inside = 1; next } inside && /^  [^ ]/ { inside = 0 } inside { sub(/^    /, ""); print }' \
+  "$repo_root/agents/configmap-agent-config.yaml"; }
+mkdir -p "$w/config" "$w/workspace/out" "$w/bin" "$w/home" "$w/repo"
+key agent-run.sh | sed -e "s#/config/#$w/config/#g" -e "s#/workspace/#$w/workspace/#g" > "$w/agent-run.sh"
+# routing.env says claude, the label of the PR says claude: both must lose against the fixed engine
+printf 'AGENT_ENGINE_DEFAULT=claude\nAGENT_ENGINE_REVIEW=claude\nLLM_RATE_RETRIES=0\nLLM_QUOTA_FALLBACK=claude\n' > "$w/config/routing.env"
+printf 'engine-review:claude\nengine:claude\n' > "$w/workspace/agent-labels"
+long() { head -c 600 /dev/zero | tr '\0' x; }
+stub() { printf '#!/usr/bin/env bash\necho "$0" >> "%s/calls"\n%s\n' "$w" "$2" > "$w/bin/$1"; chmod +x "$w/bin/$1"; }
+run() { # <env assignments...>: runs the review task, leaves rc in $rc and the calls in $w/calls
+  : > "$w/calls"; : > "$w/workspace/out/agent-tasks.jsonl"; : > "$w/log"; rc=0
+  (cd "$w/repo" && env PATH="$w/bin:$PATH" HOME="$w/home" CLAUDE_CODE_OAUTH_TOKEN= AGENT_NO_FALLBACK= AGENT_ENGINE_FIXED= "$@" bash "$w/agent-run.sh" review 60 "$w/log" prompt > /dev/null 2>&1) || rc=$?
+}
+called() { grep -q "/$1\$" "$w/calls"; }
+
+stub opencode "long() { head -c 600 /dev/zero | tr '\\0' x; }; long"
+stub claude 'echo "{\"type\":\"result\",\"result\":\"claude ran\"}"'
+run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
+[ "$rc" = 0 ] && called opencode && ! called claude || fail "fixed opencode, label and routing say claude (rc $rc): $(cat "$w/calls")"
+ok "fixed engine beats labels and routing.env"
+grep -q "Engine from label" "$w/log" && fail "label was read" || ok "labels are not read"
+
+stub opencode 'echo "Error: weekly usage limit reached. It will reset in 3 hours"; exit 1'
+run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
+[ "$rc" != 0 ] && called opencode && ! called claude || fail "opencode quota must not fall back to claude (rc $rc): $(cat "$w/calls")"
+ok "opencode quota: no fallback to claude, the task fails"
+# a short quota message with exit 0 counts as a failure too
+stub opencode 'echo "usage limit reached. It will reset in 3 hours"'
+run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
+[ "$rc" != 0 ] && ! called claude || fail "quota message with exit 0 must fail without fallback (rc $rc)"
+ok "opencode quota message with exit 0: the task fails"
+stub opencode 'echo "Error: weekly usage limit reached. It will reset in 3 hours"; exit 1'
+# the same without the no-fallback flag still falls back (other pipelines)
+run AGENT_ENGINE_FIXED=opencode CLAUDE_CODE_OAUTH_TOKEN=t
+called claude || fail "without AGENT_NO_FALLBACK the quota fallback is gone"
+ok "without AGENT_NO_FALLBACK the fallback still works"
+
+stub claude 'echo "Claude AI usage limit reached"; exit 1'
+stub opencode "long() { head -c 600 /dev/zero | tr '\\0' x; }; long"
+run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
+[ "$rc" != 0 ] && called claude && ! called opencode || fail "claude limit must not fall back to opencode (rc $rc): $(cat "$w/calls")"
+ok "claude limit: no fallback to opencode, the task fails"
+
+run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1
+[ "$rc" != 0 ] && ! called claude && ! called opencode || fail "claude without a token must fail (rc $rc): $(cat "$w/calls")"
+ok "claude without a token: fails, opencode is not called"
+
+run AGENT_ENGINE_FIXED=gemini AGENT_NO_FALLBACK=1
+[ "$rc" != 0 ] && [ ! -s "$w/calls" ] || fail "unknown fixed engine must fail"
+ok "unknown fixed engine fails"
+
+# --- isolation: AGENT_ISOLATED=1 keeps project configuration out of the engines ---
+stub opencode 'echo "OPENCODE_DISABLE_PROJECT_CONFIG=${OPENCODE_DISABLE_PROJECT_CONFIG:-unset} OPENCODE_DISABLE_EXTERNAL_SKILLS=${OPENCODE_DISABLE_EXTERNAL_SKILLS:-unset} OPENCODE_CONFIG=${OPENCODE_CONFIG}" >> "'$w'/opencode-env"; head -c 600 /dev/zero | tr "\0" x'
+stub claude 'echo "$*" >> "'$w'/claude-args"; cat >> "'$w'/claude-args"; echo "{\"type\":\"result\",\"result\":\"ok\"}"'
+: > "$w/opencode-env"; : > "$w/claude-args"
+# Isolation is the default for every task; only AGENT_ISOLATED=0 turns it off (empty or any other value keeps it on)
+iso_oc() { grep -q "OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true OPENCODE_CONFIG=$w/config/opencode.json" "$w/opencode-env"; }
+iso_rev() { grep -q "OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true OPENCODE_CONFIG=$w/config/opencode-isolated.json" "$w/opencode-env"; }
+for v in unset 1 ""; do
+  : > "$w/opencode-env"; : > "$w/claude-args"
+  if [ "$v" = unset ]; then run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1; else run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1 AGENT_ISOLATED="$v"; fi
+  if [ "$v" = 1 ]; then iso_rev; else iso_oc; fi || fail "opencode AGENT_ISOLATED=${v}: not isolated: $(cat "$w/opencode-env")"
+  if [ "$v" = unset ]; then run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
+  else run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t AGENT_ISOLATED="$v"; fi
+  grep -q -- "--setting-sources user --strict-mcp-config" "$w/claude-args" || fail "claude AGENT_ISOLATED=${v}: $(cat "$w/claude-args")"
+done
+ok "both engines are isolated by default (variable unset, 1 or empty)"
+: > "$w/opencode-env"; : > "$w/claude-args"
+run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1 AGENT_ISOLATED=0
+grep -q "OPENCODE_DISABLE_PROJECT_CONFIG=unset OPENCODE_DISABLE_EXTERNAL_SKILLS=unset" "$w/opencode-env" || fail "opencode AGENT_ISOLATED=0 must not set the variable: $(cat "$w/opencode-env")"
+run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t AGENT_ISOLATED=0
+grep -q -- "--setting-sources" "$w/claude-args" && fail "claude AGENT_ISOLATED=0 got the flags"
+ok "AGENT_ISOLATED=0 is the only opt-out"
+# OpenCode scans .claude/skills and .agents/skills of the checkout even with the project config disabled (checked with opencode 1.19:
+# `opencode debug skill`); only OPENCODE_DISABLE_EXTERNAL_SKILLS stops it, and it also drops the skills of the home, which the
+# factory's config lists again as skills.paths
+python3 - "$repo_root/agents/configmap-agent-config.yaml" <<'PY' || fail "opencode.json skills.paths"
+import sys, yaml, json
+c = json.loads(yaml.safe_load(open(sys.argv[1]))["data"]["opencode.json"])
+assert c["skills"]["paths"] == ["~/.claude/skills", "~/.config/opencode/skills"], c.get("skills")
+PY
+ok "isolated OpenCode: external skill scan off, the user-level skills listed in opencode.json"
+
+# --- CLAUDE.md and AGENTS.md come from the default branch, not from the pull request branch ---
+stub opencode 'echo "$*" >> "'$w'/opencode-args"; cat >> "'$w'/opencode-args"; head -c 600 /dev/zero | tr "\0" x'
+remote="$w/remote.git"; git init -q --bare -b main "$remote"
+git clone -q "$remote" "$w/seed" 2>/dev/null
+( cd "$w/seed" && git config user.email t@t && git config user.name t && git checkout -q -b main \
+  && echo "RULES-FROM-DEFAULT" > CLAUDE.md && echo "AGENTS-FROM-DEFAULT" > AGENTS.md && git add -A && git commit -qm base && git push -q origin main \
+  && git checkout -q -b pr && echo "RULES-FROM-PR-BRANCH" > CLAUDE.md && echo "AGENTS-FROM-PR-BRANCH" > AGENTS.md && git add -A && git commit -qm pr && git push -q origin pr )
+git --git-dir="$remote" symbolic-ref HEAD refs/heads/main
+rm -rf "$w/repo"; git clone -q --branch pr "$remote" "$w/repo" 2>/dev/null
+: > "$w/claude-args"; : > "$w/opencode-args"
+run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
+for x in RULES-FROM-DEFAULT AGENTS-FROM-DEFAULT; do grep -q "$x" "$w/claude-args" || fail "claude prompt lacks $x"; done
+grep -q "FROM-PR-BRANCH" "$w/claude-args" && fail "claude prompt has text of the PR branch"
+run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1
+grep -q "RULES-FROM-DEFAULT" "$w/opencode-args" && ! grep -q "FROM-PR-BRANCH" "$w/opencode-args" || fail "opencode prompt: $(cat "$w/opencode-args")"
+: > "$w/claude-args"; run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t AGENT_ISOLATED=0
+grep -q "RULES-FROM" "$w/claude-args" && fail "AGENT_ISOLATED=0 must not inject (the engine reads the project itself)"
+# a shallow single-branch clone of the base branch (triage, requirements) has no origin/HEAD: origin/<checked-out branch> is used
+rm -rf "$w/repo"; git clone -q --depth 1 --branch main "file://$remote" "$w/repo" 2>/dev/null
+git -C "$w/repo" symbolic-ref -q refs/remotes/origin/HEAD >/dev/null && git -C "$w/repo" remote set-head origin -d >/dev/null
+: > "$w/claude-args"; run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
+grep -q "RULES-FROM-DEFAULT" "$w/claude-args" || fail "shallow clone without origin/HEAD: no instructions: $(cat "$w/claude-args")"
+# no ref at all (a detached, unnamed checkout): said in the log, nothing injected
+git -C "$w/repo" checkout -q --detach; : > "$w/claude-args"; run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
+grep -q "RULES-FROM" "$w/claude-args" && fail "detached checkout: nothing may be injected"
+grep -q "No default branch ref" "$w/log" || fail "the missing ref must be said in the log"
+# a huge file is cut, so the prompt stays far below the 128 KiB limit of one argument
+rm -rf "$w/seed2" "$w/repo"; git clone -q "$remote" "$w/seed2" 2>/dev/null
+( cd "$w/seed2" && git config user.email t@t && git config user.name t && git checkout -q main && head -c 150000 /dev/zero | tr '\0' 'x' > CLAUDE.md && git add -A && git commit -qm big && git push -q origin main )
+git clone -q --branch main "$remote" "$w/repo" 2>/dev/null
+: > "$w/claude-args"; run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
+[ "$(wc -c < "$w/claude-args")" -lt 60000 ] && [ "$(wc -c < "$w/claude-args")" -gt 20000 ] || fail "oversized CLAUDE.md not cut to 20000 bytes: $(wc -c < "$w/claude-args")"
+rm -rf "$w/repo"; mkdir -p "$w/repo"; : > "$w/claude-args"
+run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
+grep -q "Instructions of the repository" "$w/claude-args" && fail "no repository: nothing must be injected"
+ok "CLAUDE.md and AGENTS.md are injected from the default branch (both engines); none from the PR branch, none without isolation or repository"
+
+# The strip step of prepare removes agent configuration at any depth, and nothing else
+python3 - "$repo_root/tekton/pipeline-pr-review-agent.yaml" > "$w/strip.sh" <<'PY'
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+t = {x["name"]: x for x in d["spec"]["tasks"]}["prepare"]["taskSpec"]["steps"][0]["script"]
+i = t.index("find /workspace/repo"); j = t.index("# Working directory of the agent")
+print(t[i:j])
+PY
+sed -i "s#/workspace/repo#$w/tree#g" "$w/strip.sh"
+mkdir -p "$w/tree/.git/hooks" "$w/tree/.claude/skills" "$w/tree/sub/deep/.opencode" "$w/tree/sub/.agents" "$w/tree/src"
+touch "$w/tree/CLAUDE.md" "$w/tree/sub/AGENTS.md" "$w/tree/sub/deep/CLAUDE.md" "$w/tree/opencode.json" "$w/tree/sub/.mcp.json" "$w/tree/.windsurf"   "$w/tree/src/main.py" "$w/tree/.git/hooks/pre-commit" "$w/tree/README.md" "$w/tree/sub/claude.md.txt"
+bash -euo pipefail "$w/strip.sh" || fail "strip script failed"
+left="$(cd "$w/tree" && find . -mindepth 1 -not -path './.git/*' | sort | tr '\n' ' ')"
+[ "$left" = "./.git ./README.md ./src ./src/main.py ./sub ./sub/claude.md.txt ./sub/deep " ] || fail "strip left: $left"
+[ -f "$w/tree/.git/hooks/pre-commit" ] || fail ".git was touched"
+ok "prepare strips agent configuration at any depth and keeps the rest"
+
+# --- pipeline pr-review-agent: the trust boundary between its tasks ---
+python3 - "$repo_root/tekton/pipeline-pr-review-agent.yaml" <<'PY' || fail "pipeline structure"
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+tasks = {t["name"]: t for t in d["spec"]["tasks"]}
+assert [t for t in tasks if t in ("prepare", "review", "publish")] == ["prepare", "review", "publish"], list(tasks)
+assert tasks["review"]["runAfter"] == ["prepare", "load-factory-config"] and tasks["publish"]["runAfter"] == ["review", "load-factory-config"]
+# every task is its own pod with its own steps; prepare is the only one with a clone step
+for n in ("prepare", "review", "publish"):
+    assert len(tasks[n]["taskSpec"]["steps"]) == 1, n
+pp = {p["name"]: p["value"] for p in tasks["publish"]["params"]}
+for k in ("head-sha", "skip", "engine"):
+    assert pp[k] == f"$(tasks.prepare.results.{k})", (k, pp[k])
+rp = {p["name"]: p["value"] for p in tasks["review"]["params"]}
+for k in ("skip", "engine"):
+    assert rp[k] == f"$(tasks.prepare.results.{k})", (k, rp[k])
+# the review gets only the load task's result (bundle checked by digest), nothing the pull request controls
+assert rp["factory-config"] == "$(tasks.load-factory-config.results.factory-config)", rp
+pub = tasks["publish"]["taskSpec"]["steps"][0]["script"]
+for bad in ("/workspace/head-sha", "/workspace/skip", "/workspace/review-engine", "/workspace/pr.diff", "/workspace/ci-failures", "/workspace/repo"):
+    assert bad not in pub, f"publish reads {bad}"
+rev = tasks["review"]["taskSpec"]["steps"][0]
+env = {e["name"]: e.get("value") for e in rev["env"]}
+assert env["AGENT_NO_FALLBACK"] == "1" and env["AGENT_ENGINE_FIXED"] == "$(params.engine)"
+assert not any(e["name"].startswith("GITHUB_APP") for e in rev["env"]), "the review step must not hold the App key"
+assert env["AGENT_ISOLATED"] == "1"  # explicit in the review; it is also the default of agent-run.sh
+spec_ws = {w["name"]: w for w in tasks["review"]["taskSpec"]["workspaces"]}
+assert spec_ws["repo"]["readOnly"] is True and spec_ws["repo"]["mountPath"] == "/workspace/repo", "checkout must be read-only"
+bind = {w["name"]: w for w in tasks["review"]["workspaces"]}
+assert bind["repo"]["subPath"] == "repo"
+assert "cd /workspace/review" in rev["script"] and "cd /workspace/repo" not in rev["script"], "agent cwd must be outside the repo"
+prep = tasks["prepare"]["taskSpec"]["steps"][0]["script"]
+assert "agent-labels" not in prep, "labels must not feed the engine"
+assert ".head.sha" in prep and "^[0-9a-f]{40}$" in prep
+print("ok: pipeline: prepare / review / publish are separate pods, publish takes head SHA, skip and engine from prepare")
+PY
+echo "all review-engine tests passed"

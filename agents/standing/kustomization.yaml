@@ -1,0 +1,16 @@
+# ConfigMaps of the standing agents (docs/standing-agents.md): the scripts (standing), the switches (standing-mode) and
+# the operator's config (standing-config). The two last are not generated: no hash, so no restart to change them.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: agents
+resources:
+  - standing-mode.yaml
+  - standing-config.yaml
+generatorOptions:
+  disableNameSuffixHash: true
+configMapGenerator:
+  - name: standing
+    files:
+      - standing-lib.sh
+      - standing-flaky.sh
+      - flaky_scan.py

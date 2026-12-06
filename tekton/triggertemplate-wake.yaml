@@ -1,0 +1,23 @@
+# Wakes the task reconciler (container reconcile of run-dispatcher, agents/reconcile/wake.sh) on a webhook event that may
+# change a task's state. A ConfigMap, never a PipelineRun: wake-<slot>, labelled ai-factory/wake, carrying only the
+# delivery id (X-GitHub-Delivery), one per delivery (slot = the whole delivery id), so no person's label or card move
+# is folded into another one. Only signed GitHub deliveries get here (github interceptor). The reconciler deletes each one
+# once GitHub answered for it, and any older than 10 minutes.
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerTemplate
+metadata:
+  name: wake
+  namespace: agents
+spec:
+  params:
+    - name: delivery
+    - name: slot
+  resourcetemplates:
+    - apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: wake-$(tt.params.slot)
+        labels:
+          ai-factory/wake: "true"
+      data:
+        delivery: $(tt.params.delivery)

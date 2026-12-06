@@ -1,0 +1,36 @@
+# Task Leases (task-*), used-up usage limits (llm-block-*) and the reconcile heartbeat (reconcile-heartbeat: monitoring and
+# the daily digest date) are written only by run-dispatcher (its dispatch and reconcile containers). Agent steps run under the service account `pipeline`, which may write Leases for their LLM
+# slots (llm-slot-*, llm-q-*) and run notes (run-note-*): this policy keeps a prompt-injected agent (or any other
+# service account of the namespace) from creating, changing or deleting the protected ones. People (kubectl) and the
+# cluster's own controllers are not service accounts of the namespace and are not affected.
+# Needs Kubernetes 1.30+ (admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy; the k3s cluster runs v1.35):
+#   kubectl api-resources --api-group=admissionregistration.k8s.io | grep -i validatingadmissionpolic
+# Deploy tekton/lease-guard as its own path, without a namespace transformer (an unknown kind fails the ArgoCD sync).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: ai-factory-lease-guard
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["coordination.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["leases"]
+  matchConditions:
+    # Only the protected Leases, by name or by label (DELETE has no object: its old object counts)
+    - name: protected-lease
+      expression: >-
+        request.name.startsWith('task-') || request.name.startsWith('llm-block-') || request.name == 'reconcile-heartbeat' ||
+        (object != null && has(object.metadata.labels) &&
+          ('ai-factory/task-lease' in object.metadata.labels || 'ai-factory/llm-block' in object.metadata.labels)) ||
+        (oldObject != null && has(oldObject.metadata.labels) &&
+          ('ai-factory/task-lease' in oldObject.metadata.labels || 'ai-factory/llm-block' in oldObject.metadata.labels))
+    # Only service accounts of the Lease's own namespace
+    - name: namespace-service-account
+      expression: "request.userInfo.username.startsWith('system:serviceaccount:' + request.namespace + ':')"
+  validations:
+    - expression: "request.userInfo.username == 'system:serviceaccount:' + request.namespace + ':run-dispatcher'"
+      messageExpression: "'Lease ' + request.name + ' (task-*, llm-block-*, reconcile-heartbeat) is written only by run-dispatcher, not by ' + request.userInfo.username"
+      reason: Forbidden

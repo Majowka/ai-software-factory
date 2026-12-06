@@ -24,6 +24,13 @@ spec:
     - name: max-fix-attempts
       type: string
       default: "3"
+    - name: factory-config
+      type: string
+      default: ""
+      description: >-
+        Result of the task load-factory-config (<commit>:<digest>:<status>): the bundle in /workspace/factory is used only
+        when its digest matches. Labels of the issue come from it (bug or not); FACTORY_CONFIG_MODE=observe only reports
+        what the repository's verify settings would change.
     - name: regression-test
       type: string
       default: auto
@@ -58,13 +65,18 @@ spec:
           memory: 1Gi
           cpu: 500m
         limits:
-          memory: 3Gi
-          cpu: "2"
+          memory: 4Gi
+          # 2 -> 4: two gate lanes (go + bridge | guards + alembic + backend) run at once and shared 2 CPUs; the CPU of the pod was
+          # throttled (verify of 2026-12-01..02: up to 89% of the periods) and used its whole limit. The request stays 500m: no change to
+          # scheduling, a node under load shares CPU by requests.
+          cpu: "4"
       env:
         - name: REPO_FULL_NAME
           value: $(params.repo-full-name)
         - name: VERIFY_COMMAND
           value: $(params.verify-command)
+        - name: FACTORY_CONFIG
+          value: $(params.factory-config)
         - name: MAX_FIX_ATTEMPTS
           value: $(params.max-fix-attempts)
         - name: SELF_REVIEW_ROUNDS
@@ -73,6 +85,13 @@ spec:
           value: $(params.regression-test)
         - name: HOME
           value: /workspace/home
+        # Go tools size themselves by the node's CPU count; cap them (see the verify scripts, gate go)
+        - name: GOMAXPROCS
+          value: "2"
+        # Per Go process (soft limit): two packages run at once (-p=2 in the verify script), so keep 2 x this well below
+        # the container limit (3Gi here, 6Gi in the gitops overlay)
+        - name: GOMEMLIMIT
+          value: 1GiB
         - name: OPENCODE_API_KEY
           valueFrom:
             secretKeyRef:
@@ -95,7 +114,10 @@ spec:
       # (up to MAX_FIX_ATTEMPTS times, within VERIFY_BUDGET_MINUTES). A green build goes to a self-review; remarks that
       # need a change go back to the agent and the build runs again (up to SELF_REVIEW_ROUNDS times). It never fails the
       # step: the outcome is written to /workspace/out/verify-note.md (always) and /workspace/out/verify-failed (when the
-      # build stays red or the last review still has a blocker).
+      # build stays red or the last review still has a blocker). One exception: a child process of the build killed for
+      # lack of memory (OOM) again after the one fix attempt with an OOM hint: /workspace/out/oom (the failing gate, may
+      # be empty) and the step fails, so that publish is skipped (no pull request with code that kills the process) and the
+      # container reconcile re-plans the run (run-resume.sh, class oom).
       script: |
         #!/usr/bin/env bash
         set -uo pipefail
@@ -107,27 +129,164 @@ spec:
         LOG=/workspace/verify.log
         MAX_FIX_ATTEMPTS="${MAX_FIX_ATTEMPTS:-3}"
         SELF_REVIEW_ROUNDS="${SELF_REVIEW_ROUNDS:-1}"
-        BUDGET_MINUTES="${VERIFY_BUDGET_MINUTES:-75}"
-        rm -f "$OUT/verify-note.md" "$OUT/verify-failed" "$OUT/self-review.md" "$OUT/regression-check.md" "$OUT/no-auto-merge" "$OUT/ci-gates.md"
+        # No new phase (fix attempt, review round) starts after BUDGET_MINUTES; every agent call stops at AGENT_DEADLINE,
+        # 15 minutes before the 1h20m timeout of the verify task in the pipelines, so a fix cut short is still verified
+        BUDGET_MINUTES="${VERIFY_BUDGET_MINUTES:-50}"
+        AGENT_DEADLINE=$(( $(date +%s) + ${VERIFY_AGENT_MINUTES:-65} * 60 )); export AGENT_DEADLINE
+        # Builds and regression checks are cut to what is left before HARD_END (4 minutes before the 1h20m task timeout), so the
+        # verify note and the verdict are always written instead of Tekton killing the step
+        HARD_END=$(( $(date +%s) + ${VERIFY_HARD_MINUTES:-76} * 60 ))
+        cap_s() { # <seconds wanted> -> seconds, at most what is left (at least 30)
+          local want="$1" left=$(( HARD_END - $(date +%s) ))
+          [ "$left" -lt "$want" ] && want="$left"; [ "$want" -ge 30 ] || want=30; echo "$want"
+        }
+        build_secs() { local t="${VERIFY_BUILD_TIMEOUT:-30m}" n; n="${t%[smh]}"; case "$t" in *m) echo $((n * 60));; *h) echo $((n * 3600));; *) echo "$n";; esac; }
+        rm -f "$OUT/verify-note.md" "$OUT/verify-failed" "$OUT/self-review.md" "$OUT/regression-check.md" "$OUT/no-auto-merge" "$OUT/ci-gates.md" "$OUT/stub-scan.md" "$OUT/oom"
         # Notes for the status comment on the issue / PR (run-note.sh)
         run_note() { :; }
         [ -f /config/run-note.sh ] && source /config/run-note.sh
+        # Processes left behind by the agent, the build or the regression check (proc-sweep.sh): killed after each build and
+        # regression check (agent-run.sh does it around every engine call) and when the step ends, so nothing started from
+        # the working tree runs on into the next phase or changes the tree or /workspace/out after the verdict
+        proc_sweep() { :; }
+        [ -f /config/proc-sweep.sh ] && source /config/proc-sweep.sh
+        # Leftover stubs in the added lines (stub-scan.sh, observe): a report only, never a failure
+        stub_scan() { :; }
+        [ -f /config/stub-scan.sh ] && source /config/stub-scan.sh
+        fc_note=""; scope_note=""; scope_forbidden=()
+        # Commits the agent made itself (agent-commits.sh): back to a staged change on the start head, so the check below
+        # and publish see them (a fix round of this step is unwound again when it ends)
+        agent_commits_unwind() { :; }
+        [ -f /config/agent-commits.sh ] && source /config/agent-commits.sh
+        unwind() { [ -s /workspace/start-sha ] && agent_commits_unwind "$(cat /workspace/start-sha)"; return 0; }
+        on_exit() {
+          if declare -F review_reap >/dev/null; then review_reap; fi
+          proc_sweep "end of verify"
+          unwind
+          if [ -n "$fc_note" ] && [ -f "$OUT/verify-note.md" ]; then printf '\n%s\n' "$fc_note" >> "$OUT/verify-note.md"; fi
+          if [ -n "$scope_note" ] && [ -f "$OUT/verify-note.md" ]; then printf '\n%s\n' "$scope_note" >> "$OUT/verify-note.md"; fi
+        }
+        # Scope of the self-review fix: a fix round may touch only the files the change already touches, files in the same
+        # directories (a new test next to the code) and the files the plan names. Anything else the fix changed is put back
+        # to the state before the fix and listed in scope_note (a remark outside the scope is a note for the person, not work).
+        # scope_guard <tree before the fix>: the reverted paths on stdout.
+        scope_guard() {
+          local before="$1" f d ok a ad
+          local -a allow=()
+          while IFS= read -r -d '' f; do [ -n "$f" ] && allow+=("$f"); done < <(git diff --no-renames --name-only -z HEAD "$before")
+          if [ -s "$OUT/plan.json" ]; then
+            while IFS= read -r f; do [ -n "$f" ] && allow+=("$f"); done < <(jq -r '(.files // [])[] | strings' "$OUT/plan.json" 2>/dev/null || true)
+          fi
+          git add -A -- . ':(exclude)**/target/**'
+          while IFS= read -r -d '' f; do
+            [ -n "$f" ] || continue
+            ok=""; d="$(dirname "$f")"
+            # the agent's own files and dependency manifests / lockfiles belong to any change
+            case "${f##*/}" in .agent-*|go.mod|go.sum|package.json|package-lock.json|yarn.lock|pnpm-lock.yaml|Cargo.lock|poetry.lock|uv.lock) ok=1;; esac
+            for a in "${allow[@]}"; do
+              ad="$(dirname "$a")"
+              if [ "$f" = "$a" ] || [ "$d" = "$ad" ] || { [ "$ad" != "." ] && case "$d/" in "$ad/"*) true;; *) false;; esac; }; then ok=1; break; fi
+            done
+            if [ -z "$ok" ]; then
+              if git cat-file -e "$before:$f" 2>/dev/null; then git checkout "$before" -- "$f"; else git rm -qf --cached -- "$f" 2>/dev/null || true; rm -f -- "$f"; fi
+              echo "$f"
+            fi
+          done < <(git diff --no-renames --name-only -z "$before")
+        }
+        # scope_reguard <tree before the attempt>: a build-fix attempt may not bring back the paths scope_guard reverted
+        # (it has to repair the in-scope code that uses them instead); other edits of the attempt are kept.
+        scope_reguard() {
+          local before="$1" f
+          [ "${#scope_forbidden[@]}" -gt 0 ] || return 0
+          git add -A -- . ':(exclude)**/target/**'
+          for f in "${scope_forbidden[@]}"; do
+            git diff --cached --quiet "$before" -- "$f" 2>/dev/null && continue
+            if git cat-file -e "$before:$f" 2>/dev/null; then git checkout "$before" -- "$f"; else git rm -qf --cached -- "$f" 2>/dev/null || true; rm -f -- "$f"; fi
+            echo "$f"
+          done
+        }
+        trap on_exit EXIT
         # The agent names its regression test here; never committed
         take_regression_file() { if [ -f .agent-regression-test.txt ]; then mv .agent-regression-test.txt "$OUT/regression-test.txt"; fi; }
         take_regression_file
+        # The pull request description after a fix round (mm round 5: PR 6984 promised changes a fix round had taken out). desc_note: the
+        # sentence of the fix prompts, with the description as it stands (out/pr-description.md of an earlier refresh, or the implement
+        # summary when it is a description); without one the fix agent only hears not to write .agent-summary.md. take_desc_file keeps a
+        # refreshed description (it must have the sections of a description) in out/pr-description.md, which publish uses; never committed.
+        desc_note() {
+          local d=""
+          if [ -s "$OUT/pr-description.md" ]; then d="$OUT/pr-description.md"
+          elif grep -q '^### What changed and why' "$OUT/summary.md" 2>/dev/null; then d="$OUT/summary.md"; fi
+          if [ -z "$d" ]; then printf 'do not write .agent-summary.md.'; return 0; fi
+          printf 'do not write .agent-summary.md. Check the pull request description below against your fix and the results you now have: if any sentence is stale (it describes code your fix removed or changed, misses what you added, or states a result that is no longer true, such as tests "not run" that have now run), write the corrected description of the whole change to .agent-pr-description.md in the repository root, with the same three sections (### What changed and why, ### Testing, ### Known limitations); if it is still right, do not write that file.\n\n        The pull request description now:\n%s\n' "$(head -c 6000 "$d")"
+        }
+        take_desc_file() {
+          [ -f .agent-pr-description.md ] || return 0
+          if grep -q '^### What changed and why' .agent-pr-description.md && [ "$(wc -c < .agent-pr-description.md)" -le 20000 ]; then
+            mv .agent-pr-description.md "$OUT/pr-description.md"; echo "=== The fix agent refreshed the pull request description ==="
+          else rm -f .agent-pr-description.md; echo "=== .agent-pr-description.md without the sections of a description: dropped ==="; fi
+        }
 
         if [ -f /workspace/skip ]; then echo "Nothing to do"; exit 0; fi
+        unwind
         if [ -z "$(git status --porcelain -uall -- . ':(exclude)**/target/**')" ]; then
           echo "No changes, nothing to verify"; run_note verify "no changes to verify"; exit 0
         fi
 
-        # Command: the pipeline parameter, else the repository's script in agent-config, else Maven when there is a pom.xml
+        # Factory configuration of the repository (.factory/factory.yaml from the default branch, docs/factory-yaml.md):
+        # read once, here, before any fix attempt, from the bundle of the load-factory-config task checked against its
+        # result, and clamped again with the operator's limits. Used only in mode enforce (factory-config.env); in observe
+        # it is only logged. A bundle changed since it was loaded is not used: operator defaults, and in enforce no auto-merge.
+        fc=""; fc_enforce=""; fc_script=""; fc_env=()
+        if [ -n "${FACTORY_CONFIG:-}" ]; then
+          if fc="$(python3 /opt/factory/factory_config.py export /workspace/factory --expect "$FACTORY_CONFIG" \
+               --operator /config/factory-config.env --operator /config/review.env --operator /config/routing.env --operator /config/skills.env 2>/dev/null)"; then
+            echo "Factory configuration ${FACTORY_CONFIG##*:} ($(jq -r .mode <<<"$fc")): verify $(jq -c '.config.verify // null' <<<"$fc")"
+            [ "$(jq -r .mode <<<"$fc")" = enforce ] && fc_enforce=1
+          else
+            fc=""
+            echo "Factory configuration: the bundle changed since it was loaded, not used (operator defaults)"
+            if grep -qE '^[[:space:]]*FACTORY_CONFIG_MODE=["'"'"']?enforce' /config/factory-config.env 2>/dev/null; then
+              fc_note=":warning: **The factory configuration was changed during the run**, so the operator's defaults were used and auto-merge is off. Review the code before merging."
+              touch "$OUT/no-auto-merge"
+            fi
+          fi
+        fi
+        fcv() { [ -n "$fc_enforce" ] && jq -r --arg k "$1" '.config.verify[$k] // empty | tostring' <<<"$fc"; }
+        min_of() { if [ -n "$2" ] && [ "$2" -lt "$1" ] 2>/dev/null; then echo "$2"; else echo "$1"; fi; }
+        # Command: the pipeline parameter, else the repository's .factory/factory.yaml (enforce), else the repository's
+        # script in agent-config, else Maven when there is a pom.xml
         cmd="${VERIFY_COMMAND:-}"
         script_text=""
         repo_script="/config/verify--$(printf '%s' "${REPO_FULL_NAME:-}" | tr '[:upper:]' '[:lower:]' | sed 's|/|--|').sh"
+        if [ -z "$cmd" ] && [ -n "$fc_enforce" ]; then
+          if [ "$(jq -r '.verify_script != null' <<<"$fc")" = true ]; then
+            # Run from memory (bash /dev/fd/4), never from the working tree the agent can change
+            fc_script="$(jq -r .verify_script <<<"$fc")"
+            cmd="bash $(jq -r .config.verify.script <<<"$fc")"
+            script_text="$fc_script"
+          else
+            cmd="$(fcv command || true)"
+          fi
+          if [ -n "$cmd" ]; then
+            echo "Verify from .factory/factory.yaml: ${cmd}$([ -f "$repo_script" ] && echo " (the agent-config key $(basename "$repo_script") is ignored: the file wins)")"
+          fi
+        fi
         if [ -z "$cmd" ] && [ -n "${REPO_FULL_NAME:-}" ] && [ -f "$repo_script" ]; then
           cmd="bash ${repo_script}"
           script_text="$(cat "$repo_script")"
+        fi
+        # Fields of the verify section that can only make verification stricter (S) or set the build's environment (R)
+        SELF_REVIEW_FIX_ROUNDS="$SELF_REVIEW_ROUNDS"
+        fc_regression_always=""
+        if [ -n "$fc_enforce" ]; then
+          v="$(fcv build_timeout_minutes || true)"; [ -z "$v" ] || VERIFY_BUILD_TIMEOUT="$(min_of "$(build_secs)" "$(( v * 60 ))")s"
+          MAX_FIX_ATTEMPTS="$(min_of "$MAX_FIX_ATTEMPTS" "$(fcv max_fix_attempts || true)")"
+          SELF_REVIEW_FIX_ROUNDS="$(min_of "$SELF_REVIEW_ROUNDS" "$(fcv self_review_fix_rounds || true)")"
+          [ "$(fcv regression_test || true)" = always ] && fc_regression_always=1
+          # Only for the build subprocess (env --), never for this step or the agent: REPO_<NAME> and VERIFY_GATES
+          mapfile -t fc_env < <(jq -r '.config.verify.env // {} | to_entries[] | "\(.key)=\(.value)"' <<<"$fc")
+          echo "Verify limits: build ${VERIFY_BUILD_TIMEOUT:-30m}, fix attempts ${MAX_FIX_ATTEMPTS}, self-review fix rounds ${SELF_REVIEW_FIX_ROUNDS}$([ -n "$fc_regression_always" ] && echo ", regression test always")$([ "${#fc_env[@]}" -gt 0 ] && echo ", build env: ${fc_env[*]%%=*}")"
         fi
         if [ -z "$cmd" ]; then
           if [ -f pom.xml ]; then cmd="mvn -B -ntp verify"; else echo "No build detected, skipping verification"; run_note verify "no build for this repository"; exit 0; fi
@@ -139,6 +298,12 @@ spec:
 
         The command runs this script (read-only, from the pipeline configuration; you cannot change it):
         ${script_text}"
+          if [ -n "$fc_script" ]; then
+            script_note="
+
+        The command runs this script from the repository's default branch, read before you started (changes to .factory/ in this branch are not used, and you cannot change what runs):
+        ${script_text}"
+          fi
         fi
 
         # What the change was for: whichever of these the pipeline wrote (issue, issue or PR conversation, plan)
@@ -149,11 +314,16 @@ spec:
           done
         }
 
-        # Self-review of the change in the working tree (task REVIEW). Writes $OUT/self-review.md; returns 0 when it
-        # needs no change, 1 when it asks for a fix, 2 when that includes a blocker, 3 when it wrote nothing (timeout).
-        self_review() {
+        # Self-review of the change (task REVIEW), run in two parts so that it overlaps with the build: self_review_start
+        # stages the change, makes a copy of it in its own worktree and starts the reviewer in the background (the reviewer is
+        # an LLM and the build is CPU, so neither waits for the other); self_review_finish waits for it and reads the result.
+        # It writes $OUT/self-review.md; the finish returns 0 when it needs no change, 1 when it asks for a fix, 2 when that
+        # includes a blocker, 3 when it wrote nothing (timeout).
+        review_pid=""; review_tree=/workspace/review-tree
+        self_review_start() {
           local round="$1" diff_file=/workspace/self-review.diff previous=
-          # Stage the change (publish commits the same set) and keep a snapshot of it: the reviewer must not change the tree
+          # Stage the change (publish commits the same set) and keep a snapshot of it: the reviewer reads a copy of the snapshot,
+          # never the tree that the build runs in
           git add -A -- . ':(exclude)**/target/**'
           local snapshot; snapshot="$(git write-tree)"
           git diff --cached HEAD > "$diff_file"
@@ -168,38 +338,53 @@ spec:
         $(cat "$OUT/self-review.md")"
           fi
           last_review_tree="$snapshot"
-          # The CI gates of the verify script (which ran, which were skipped because the change does not touch them)
-          local gates_note=""
-          if [ -s "$OUT/ci-gates.md" ]; then
-            gates_note="The verify script ran these CI gates of the repository (all selected gates passed). Gates marked skipped did not run because the change does not touch their paths; raise one only with a concrete case where the change breaks what a skipped gate or a check listed as not run checks.
-        $(cat "$OUT/ci-gates.md")
+          local stubs_note=""
+          stub_scan "$OUT/stub-scan.md" || true
+          if [ -s "$OUT/stub-scan.md" ]; then
+            stubs_note="A cheap scan of the added lines found possible leftover stubs (not test files). Check each one: raise it only when it is real unfinished work in code the task needed, not an intended abstract method or a documented placeholder.
+        $(cat "$OUT/stub-scan.md")
 
         "
           fi
           rm -f "$OUT/self-review.md"
           echo "=== Self-review round ${round} ($(wc -l < "$diff_file") diff lines) ==="
           run_note activity "self-review, round ${round}"
-          REVIEW_PROMPT="You are a senior reviewer. Another engineer made the change below in this repository (the working tree at /workspace/repo has it applied; the diff against the last commit is in ${diff_file}). The build and tests pass: ${cmd}
+          REVIEW_PROMPT="You are a senior reviewer. Another engineer made the change below in this repository (the working tree at ${review_tree} has it applied; the diff against the last commit is in ${diff_file}). The build and tests of the repository (${cmd}) run in parallel with your review and their result is not known yet: do not run them, and do not raise anything that a build or a test would show by itself (a failing test, a syntax error); review the code.
 
-        ${gates_note}Decide whether this change can be merged as it is. A good change gets VERDICT: ok; do not look for something to say. Read the diff, then open the changed code, its callers and its tests; do not run any tests. You have 5 minutes and at most 15 tool calls: write a first version of /workspace/out/self-review.md after your first few reads, then refine it; read whole functions in one go instead of many small slices. Check, in this order:
+        ${stubs_note}Decide whether this change can be merged as it is. A good change gets VERDICT: ok; do not look for something to say. Read the diff, then open the changed code, its callers and its tests; do not run any tests. You have 5 minutes and at most 15 tool calls: write a first version of /workspace/out/self-review.md after your first few reads, then refine it; read whole functions in one go instead of many small slices. Check, in this order:
         1. Root cause: does the change fix the cause of the problem described in the task, or only hide a symptom (a retry, a broad try/except, a guard in the wrong layer, an early return)? Follow the failing path through the real code, including other processes or workers that run the same code.
         2. Correctness of the new code: error and rollback paths, transactions and sessions, async/await and threads, None/empty values, existing callers.
         3. Tests: would the new or changed tests fail without the fix? A test that only exercises a mock or a fake of the very thing that broke proves nothing.
         4. Scope: requirements of the task that are not done; changes the task did not ask for.
         5. Acceptance criteria, when the plan has them: go through them one by one. A criterion is met when the change makes it true and, for a testable one, the test named for it exists and would fail without the change. An unmet criterion, or a testable one without such a test, is a major remark that names the criterion number.
+        5b. Requested points, always: split what the task asks for (the issue, or the comment that started this run, in the task text below) into its separate points; a comment that names several files, functions, tests or counters is several points. Check each point against the diff. A point that the change does not address and that the plan did not reject under 'Not doing' is a major remark that quotes the point (for example: two tests were asked for and the diff changes one). A point that the task itself leaves out on purpose (named under 'Known limitations', or the task or plan says 'scope: partial') is not a remark. This check applies even when the plan has no acceptance criteria.
 
         Write /workspace/out/self-review.md and nothing else (do not modify any other file, do not run git commit or gh). Its first line is exactly 'VERDICT: fix' when there is at least one blocker or major remark, otherwise exactly 'VERDICT: ok'. Then one numbered line per remark, in the form '1. [blocker] path:line: <concrete case: input or state, and the wrong result it gives>. Fix: <how>' (use [major] for a major one).
         - blocker: the change does not fix the cause of the task, or it breaks existing behaviour, loses or corrupts data, or crashes in a normal case.
         - major: a real bug in a realistic case, a requirement of the task that is not done (an unmet acceptance criterion included), or a new test that would still pass without the fix.
         When the plan has acceptance criteria, add after the remarks (before any Notes) the heading 'Acceptance criteria:' and one line per criterion: '- [x] <number>. <short criterion>: <test, or not testable>' when met, '- [ ] <number>. <short criterion>: <why not>' when not.
+        Out of scope: the fix can touch only the files of this change, files in the same directories and files the plan names. A problem that needs a change elsewhere (another component or language, a different layer) is not a blocker or major remark; list it under 'Notes:'. A comment that limits the scope of the task (for example to two functions) limits the remarks too.
         Not a remark at all: style, naming, comments, docs, logging, refactors, extra tests that would be nice, and anything you cannot tie to a concrete failing case you verified in the code. If you want, list such minor points after the remarks under a 'Notes:' heading; they do not change the verdict and nobody acts on them.
 
         The task:
         $(task_context)${previous}"
           # Hard budget: a self-review of one change must stay short; a review cut off by the timeout keeps what it wrote
-          bash /config/agent-run.sh review "${SELF_REVIEW_MINUTES:-6}m" /workspace/self-review.log "$REVIEW_PROMPT" || echo "Self-review ended with an error; using what it wrote"
-          # Drop anything the reviewer changed: back to the snapshot (index and files), untracked leftovers removed
-          git read-tree "$snapshot" && git checkout-index -a -f && git clean -qfd -- . ':(exclude)**/target/**'
+          git worktree remove --force "$review_tree" 2>/dev/null || true
+          git worktree add -q --detach "$review_tree" "$(git -c user.name=factory -c user.email=factory@localhost commit-tree "$snapshot" -p HEAD -m self-review)"
+          # own session: the whole process group can be stopped with it (the agent has children of its own)
+          ( cd "$review_tree" && exec setsid env AGENT_ROUTE_TAG=SELF bash /config/agent-run.sh review "${SELF_REVIEW_MINUTES:-6}m" /workspace/self-review.log - <<<"$REVIEW_PROMPT" ) > /workspace/self-review-run.log 2>&1 &
+          review_pid=$!
+        }
+        # Stops a review that is no longer wanted (the tree changed under it, the step ends)
+        review_reap() {
+          if [ -n "$review_pid" ]; then kill -TERM -- "-$review_pid" 2>/dev/null || true; kill "$review_pid" 2>/dev/null || true; wait "$review_pid" 2>/dev/null || true; review_pid=""; fi
+          git worktree remove --force "$review_tree" 2>/dev/null || true
+        }
+        self_review_finish() {
+          wait "$review_pid" 2>/dev/null || echo "Self-review ended with an error; using what it wrote"
+          review_pid=""
+          tail -n 5 /workspace/self-review-run.log 2>/dev/null || true
+          git worktree remove --force "$review_tree" 2>/dev/null || true
           if [ ! -s "$OUT/self-review.md" ]; then echo "Self-review wrote nothing (no auto-merge)"; return 3; fi
           cat "$OUT/self-review.md"
           if ! head -n 3 "$OUT/self-review.md" | grep -qiE '^[[:space:]]*VERDICT:[[:space:]]*(ok|fix)'; then
@@ -219,6 +404,9 @@ spec:
         source /config/regression-test.sh
         regression_needed=false
         if [ "${REGRESSION_TEST:-auto}" = "auto" ] && is_bug; then regression_needed=true; echo "Bug issue: a regression test is required"; fi
+        if [ -n "$fc_regression_always" ] && [ "$regression_needed" != true ]; then
+          regression_needed=true; echo "A regression test is required (.factory/factory.yaml: verify.regression_test always)"
+        fi
         regression_check() {
           local why="" rcmd="" f base=/workspace/regression-base
           # Run the command with the verify script's Python environment (pytest and the dependencies are there), not the system one
@@ -239,7 +427,7 @@ spec:
             echo "=== Regression test: ${rcmd} ==="
             run_note activity "regression test check (fails on the base commit, passes with the change)"
             echo "Test files of the change:"; printf '  %s\n' $tests
-            if ! timeout 15m bash -c "${run_env}${rcmd}" > /workspace/regression-after.log 2>&1; then
+            if ! timeout "$(cap_s 900)" bash -c "${run_env}${rcmd}" > /workspace/regression-after.log 2>&1; then
               why="The regression test command fails with the change applied. Last lines:
         $(tail -n 60 /workspace/regression-after.log)"
             else
@@ -247,7 +435,7 @@ spec:
               git worktree remove --force "$base" 2>/dev/null || true
               git worktree add -q --detach "$base" HEAD
               while IFS= read -r f; do mkdir -p "$base/$(dirname "$f")"; cp "$f" "$base/$f"; done <<<"$tests"
-              if (cd "$base" && timeout 15m bash -c "${run_env}${rcmd}") > /workspace/regression-base.log 2>&1; then
+              if (cd "$base" && timeout "$(cap_s 900)" bash -c "${run_env}${rcmd}") > /workspace/regression-base.log 2>&1; then
                 why="The regression test passes on the base commit too (the code without your fix, with your test files copied in), so it does not reproduce the bug. Make it exercise the failing path through the real code. Last lines on the base commit:
         $(tail -n 40 /workspace/regression-base.log)"
               else
@@ -267,13 +455,49 @@ spec:
 
         # The CI gates table of the verify script (ci-gates.md), for the verify note (PR description and comment)
         gates_details() {
+          stub_scan "$OUT/stub-scan.md" || true
+          if [ -s "$OUT/stub-scan.md" ]; then
+            printf '\n<details><summary>Possible leftover stubs (%s, observe)</summary>\n\n' "$(( $(wc -l < "$OUT/stub-scan.md") - 2 )) found"
+            cat "$OUT/stub-scan.md"
+            printf '\n</details>\n'
+          fi
           if [ -s "$OUT/ci-gates.md" ]; then
             printf '\n<details><summary>CI gates (%s)</summary>\n\n' \
-              "$(grep -cE '\| :white_check_mark:' "$OUT/ci-gates.md") passed, $(grep -cE '\| :x:' "$OUT/ci-gates.md") failed, $(grep -cE '\| :warning:' "$OUT/ci-gates.md") repository problem"
+              "$(grep -cE '\| :white_check_mark:' "$OUT/ci-gates.md") passed, $(grep -cE '\| :x:' "$OUT/ci-gates.md") failed, $(grep -cE '\| :warning:' "$OUT/ci-gates.md") repository problem, $(grep -cE '\| :construction:' "$OUT/ci-gates.md") not run (infrastructure)"
             cat "$OUT/ci-gates.md"
             printf '\n</details>\n'
           fi
         }
+
+        # OOM of a child process of the build (pytest, a Go test binary): bash reports "Killed" in the gate log, the build ends
+        # with 137 or the cgroup counter oom_kill grew. Not the KILL of proc_sweep: that runs after the build and reports
+        # to stderr, never into $LOG.
+        CGROUP_DIR="${CGROUP_DIR:-/sys/fs/cgroup}"
+        oom_kills() { local v; v="$(awk '/^oom_kill /{ print $2 }' "$CGROUP_DIR/memory.events" 2>/dev/null)"; echo "${v:-0}"; }
+        mem_limit() { # the limit of this container (memory.max, cgroup v1: memory.limit_in_bytes), "unknown" when none
+          local v; v="$(cat "$CGROUP_DIR/memory.max" 2>/dev/null || cat "$CGROUP_DIR/memory/memory.limit_in_bytes" 2>/dev/null)"
+          if [[ "$v" =~ ^[0-9]+$ ]] && [ "$v" -lt 1125899906842624 ]; then echo "$((v / 1048576))Mi"; else echo unknown; fi
+        }
+        build_oom() { # <build rc> <oom_kill before the build>
+          [ "$1" -eq 137 ] && return 0
+          [ "$(oom_kills)" -gt "$2" ] && return 0
+          grep -qE '(: line [0-9]+: +[0-9]+ Killed( |$))|(^Killed$)' "$LOG"
+        }
+        first_red_gate() { # first red gate of the last attempt (ci-gates.md), only an allowed name
+          local g=""
+          if [ -s "$OUT/ci-gates.md" ]; then g="$(awk -F'|' '/:x:/ { g = $2; gsub(/^ +| +$/, "", g); print g; exit }' "$OUT/ci-gates.md" | grep -E '^[a-z0-9][a-z0-9._-]{0,39}$' || true)"; fi
+          # No red gate (the whole verify script was killed before it wrote ci-gates.md): the gate that started and did not end
+          if [ -z "$g" ]; then
+            g="$(awk '/^=== gate [^ ]+: start/ { n = $3; sub(/:$/, "", n); run = n } /^=== gate [^ ]+: (pass|warn|FAIL|skipped)/ { run = "" } END { print run }' "$LOG" 2>/dev/null \
+              | grep -E '^[a-z0-9][a-z0-9._-]{0,39}$' || true)"
+          fi
+          printf '%s' "$g"
+        }
+        oom_hinted=false
+        oom_final=false
+        denied_final=false
+        oom_gate=""
+        oom_note=""
 
         deadline=$(( $(date +%s) + BUDGET_MINUTES * 60 ))
         regression_fixes=0
@@ -282,55 +506,93 @@ spec:
         review_round=0
         review_fixes=0
         while true; do
+          # A review of an earlier tree that nobody collected (a regression fix changed the tree): stop it, it does not count
+          if [ -n "$review_pid" ]; then review_reap; rm -f "$OUT/self-review.md"; review_round=$((review_round - 1)); fi
+          # The self-review of this tree runs while it is built (rounds as before: at most SELF_REVIEW_FIX_ROUNDS + 1 reviews)
+          if [ "$review_round" -le "$SELF_REVIEW_FIX_ROUNDS" ] && [ "$SELF_REVIEW_ROUNDS" -gt 0 ] && [ "$(date +%s)" -lt "$deadline" ]; then
+            review_round=$((review_round + 1))
+            self_review_start "$review_round"
+          fi
           echo "=== Verify: ${cmd} (fix attempts used: ${attempt}/${MAX_FIX_ATTEMPTS}) ==="
           run_note activity "build and tests$([ "$attempt" -gt 0 ] && echo " after fix attempt ${attempt} of ${MAX_FIX_ATTEMPTS}")$([ "$review_fixes" -gt 0 ] && echo " after the self-review fix")"
           build_start=$SECONDS
-          if timeout "${VERIFY_BUILD_TIMEOUT:-30m}" bash -c "$cmd" > "$LOG" 2>&1; then
+          # fd 3 = the step's stdout: the verify script reports each gate there as it starts, so the pod log shows the
+          # gate that was running when the container was OOM-killed (the log file is only printed after the build)
+          exec 3>&1
+          build_rc=0
+          oom_before="$(oom_kills)"
+          if [ -n "$fc_script" ]; then
+            env -- "${fc_env[@]}" timeout "$(cap_s "$(build_secs)")" bash /dev/fd/4 4<<<"$fc_script" > "$LOG" 2>&1 || build_rc=$?
+          else
+            env -- "${fc_env[@]}" timeout "$(cap_s "$(build_secs)")" bash -c "$cmd" > "$LOG" 2>&1 || build_rc=$?
+          fi
+          proc_sweep "after the build"
+          if [ "$build_rc" -eq 0 ]; then
             # Section headers and their timings (the verify scripts print them), then the end of the log
             grep -E '^=== ' "$LOG" || true
             echo "=== Build passed in $((SECONDS - build_start))s ==="
             tail -n 20 "$LOG"
+            # A gate that could not get its environment (infrastructure, not the change): it is no failure for the fix agent, but
+            # the change was not checked by it, so the PR says so and stays off auto-merge
+            if grep -q ':construction:' "$OUT/ci-gates.md" 2>/dev/null; then
+              touch "$OUT/no-auto-merge"
+              fc_note="${fc_note:+${fc_note} }:construction: **A CI gate could not run because of the factory's infrastructure (not because of this change)**, see the CI gates table. Auto-merge is off; check that gate in the repository's CI before merging."
+              echo "=== A gate was not run (infrastructure): no auto-merge ==="
+            fi
             if [ "$regression_needed" = true ]; then
               regression_ok=true
-              if ! regression_check; then
+              rrc=0; regression_check || rrc=$?
+              proc_sweep "after the regression check"
+              if [ "$rrc" -ne 0 ]; then
                 regression_ok=false
-                if [ "$regression_fixes" -lt 2 ] && [ "$(date +%s)" -lt "$deadline" ]; then
+                if [ "$regression_fixes" -lt 2 ] && [ "$(date +%s)" -lt "$deadline" ] && [ ! -s "$OUT/agent-denied" ]; then
                   regression_fixes=$((regression_fixes + 1))
                   echo "=== Asking the agent for a regression test (round ${regression_fixes}/2) ==="
                   PROMPT="The build passes, but this bug fix lacks a valid regression test. $(cat "$OUT/regression-check.md")
 
         ${REGRESSION_TEST_RULES}
 
-        Keep the fix itself; do not delete or weaken other tests. The full build must still pass: ${cmd}; run only the tests that cover what you change (one file or a -k filter), never the whole build command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; do not write .agent-summary.md.${script_note}
+        Keep the fix itself; do not delete or weaken other tests. The full build must still pass: ${cmd}; run only the tests that cover what you change (one file or a -k filter), never the whole build command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; $(desc_note)${script_note}
 
         The task:
         $(task_context)"
-                  bash /config/agent-run.sh fix 20m /workspace/agent.log "$PROMPT" || echo "Continuing"
+                  bash /config/agent-run.sh fix 20m /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 124) ;; 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; *) echo "The agent exited with $arc (not a time limit): failing the step, never reporting it as a success"; exit 1 ;; esac; echo "Continuing"; }
                   rm -f .agent-summary.md .agent-pr.txt
-                  take_regression_file
+                  take_regression_file; take_desc_file
                   continue
                 fi
               fi
             fi
             verdict=0
             if [ "$review_fixes" -gt 0 ]; then verdict=3; fi  # a fix after review remarks counts as unreviewed until a review runs
-            if [ "$review_round" -le "$SELF_REVIEW_ROUNDS" ] && [ "$SELF_REVIEW_ROUNDS" -gt 0 ] && [ "$(date +%s)" -lt "$deadline" ]; then
-              review_round=$((review_round + 1))
-              self_review "$review_round"; verdict=$?
-              if { [ "$verdict" -eq 1 ] || [ "$verdict" -eq 2 ]; } && [ "$review_fixes" -lt "$SELF_REVIEW_ROUNDS" ] && [ "$(date +%s)" -lt "$deadline" ]; then
+            # SELF_REVIEW_ROUNDS > 0 (operator): the self-review ran with the build (self_review_start at the top of the loop);
+            # SELF_REVIEW_FIX_ROUNDS (repository, at most that): how often its remarks go back to the agent. Remarks left after
+            # the last fix round: no auto-merge.
+            if [ -n "$review_pid" ]; then
+              self_review_finish; verdict=$?
+              if { [ "$verdict" -eq 1 ] || [ "$verdict" -eq 2 ]; } && [ "$review_fixes" -lt "$SELF_REVIEW_FIX_ROUNDS" ] && [ "$(date +%s)" -lt "$deadline" ] && [ ! -s "$OUT/agent-denied" ]; then
                 review_fixes=$((review_fixes + 1))
-                echo "=== Self-review asks for changes, asking the agent to fix them (round ${review_fixes}/${SELF_REVIEW_ROUNDS}) ==="
+                echo "=== Self-review asks for changes, asking the agent to fix them (round ${review_fixes}/${SELF_REVIEW_FIX_ROUNDS}) ==="
                 PROMPT="A reviewer checked your change in this repository and found problems. Fix them in the code and tests; the build must still pass: ${cmd}
 
-        Address every blocker and major remark. If a remark is wrong, leave the code as it is and say why in one line in .agent-review-reply.md. Do not delete or weaken tests. Run only the tests that cover what you change (one file or a -k filter), never the whole build command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; do not write .agent-summary.md.
+        Stay within the scope of the task and of the change: edit only the files the change already touches, files in the same directories and files the plan names. A remark that needs a change anywhere else is out of scope: do not implement it, say so in one line in .agent-review-reply.md. Edits outside that scope are reverted by the pipeline.
+
+        Address every blocker and major remark. You have 10 minutes and at most 40 tool calls: open only the files the remarks or the failure name, change them, run one targeted test, stop. Do not explore other components. If a remark is wrong, leave the code as it is and say why in one line in .agent-review-reply.md. Do not delete or weaken tests. Run only the tests that cover what you change (one file or a -k filter), never the whole build command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; $(desc_note)
 
         The review:
         $(cat "$OUT/self-review.md")
 
         The task:
         $(task_context)"
-                bash /config/agent-run.sh fix 20m /workspace/agent.log "$PROMPT" || echo "Continuing"
+                bash /config/agent-run.sh fix "${VERIFY_REVIEW_FIX_MINUTES:-10}m" /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 124) ;; 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; *) echo "The agent exited with $arc (not a time limit): failing the step, never reporting it as a success"; exit 1 ;; esac; echo "Continuing"; }
                 rm -f .agent-summary.md .agent-pr.txt .agent-review-reply.md
+                take_regression_file; take_desc_file
+                reverted="$(scope_guard "${last_review_tree:?}")"
+                if [ -n "$reverted" ]; then
+                  while IFS= read -r f; do [ -n "$f" ] && scope_forbidden+=("$f"); done <<<"$reverted"
+                  echo "Self-review fix touched files outside the scope of the change; reverted: $(echo "$reverted" | tr '\n' ' ')"
+                  scope_note="${scope_note:+$scope_note$'\n'}:information_source: The self-review fix also changed files outside the scope of the change; those edits were reverted, so a remark that needs them is still open: $(echo "$reverted" | sed 's/.*/`&`/' | paste -sd, -)"
+                fi
                 take_regression_file
                 continue
               fi
@@ -341,7 +603,19 @@ spec:
               suffix="${suffix}; self-review: ${review_round} round(s), ${review_fixes} fix round(s)"
             fi
             printf ':white_check_mark: Build verification passed (`%s`)%s.\n' "$cmd" "$suffix" > "$OUT/verify-note.md"
+            if [ -s "$OUT/agent-denied" ]; then
+              denied_list="$(sed 's/.*/`&`/' "$OUT/agent-denied" | paste -sd, -)"
+              echo "The agent was refused the edit of ${denied_list}" > "$OUT/needs-human"
+              printf '\n:warning: **The agent was refused an edit** of %s (a protected file). The change may be incomplete; a person must check it. Auto-merge is off.\n' "$denied_list" >> "$OUT/verify-note.md"
+              touch "$OUT/no-auto-merge"
+            fi
             vnote="${suffix# after }"; vnote="build green${vnote:+ (${vnote#; })}"
+            # The frontend tests run in the verify gate (Vitest). When their environment could not be built (npm install failed for
+            # infrastructure reasons) the gate is "infra": say so instead of a plain "build green"
+            if grep -qE '^\| frontend \| :construction:' "$OUT/ci-gates.md" 2>/dev/null; then
+              vnote="${vnote}; frontend tests not run (infrastructure)"
+              printf '\n:warning: **Frontend tests not run by the factory**: the change touches `frontend/`, but their environment could not be built here; only the repository CI verifies it.\n' >> "$OUT/verify-note.md"
+            fi
             if [ "$verdict" -eq 1 ] || [ "$verdict" -eq 2 ]; then vnote="${vnote}; the last self-review still asks for changes"
             elif [ "$verdict" -eq 3 ]; then vnote="${vnote}; self-review did not finish"; fi
             if [ "$regression_needed" = true ] && [ "$regression_ok" != true ]; then vnote="${vnote}; no valid regression test"; fi
@@ -381,20 +655,106 @@ spec:
           grep -E '^=== ' "$LOG" || true
           echo "=== Build failed after $((SECONDS - build_start))s ==="
           tail -n 100 "$LOG"
-          if [ "$attempt" -ge "$MAX_FIX_ATTEMPTS" ] || [ "$(date +%s)" -ge "$deadline" ]; then break; fi
+          # OOM: one fix attempt with the OOM hint forced; when the build is OOM-killed again (or no attempt is left):
+          # the marker out/oom and no pull request
+          oom_note=""
+          if build_oom "$build_rc" "$oom_before"; then
+            oom_gate="$(first_red_gate)"
+            echo "=== A process of the build was killed for lack of memory (OOM), gate: ${oom_gate:-unknown}, container limit $(mem_limit) ==="
+            if [ "$oom_hinted" = true ] || [ "$attempt" -ge "$MAX_FIX_ATTEMPTS" ] || [ "$(date +%s)" -ge "$deadline" ]; then oom_final=true; break; fi
+            oom_hinted=true
+            oom_note="
 
+        IMPORTANT: the failure is an out-of-memory kill (OOM, exit 137 or \"Killed\"): the kernel killed a process of the build in the gate ${oom_gate:-of the build} because the container limit of $(mem_limit) was reached. It is not an ordinary test failure. Look for what your change makes use too much memory or never end: an endless or busy loop (for example a wait replaced by a loop), a list or cache that grows without limit, a huge fixture or a file read whole. Fix that cause; do not raise limits and do not skip or weaken tests."
+          fi
+          if [ "$attempt" -ge "$MAX_FIX_ATTEMPTS" ] || [ "$(date +%s)" -ge "$deadline" ]; then break; fi
+          # The agent was refused a file edit (agent-run.sh: out/agent-denied) and the build is still red: another fix round would be
+          # refused the same way and cost a build each time. Stop here; a person decides (needs-human below).
+          if [ -s "$OUT/agent-denied" ]; then
+            echo "=== The agent was refused the edit of: $(paste -sd' ' "$OUT/agent-denied"): no fix rounds ==="
+            denied_final=true; break
+          fi
+
+          # The review that ran with this build: its blockers and major remarks go into the same fix call (one fix and one build
+          # instead of two rounds). Without remarks the review of this tree does not count; the fixed tree is reviewed again.
+          review_note=""
+          if [ -n "$review_pid" ]; then
+            self_review_finish; rv=$?
+            if { [ "$rv" -eq 1 ] || [ "$rv" -eq 2 ]; } && [ "$review_fixes" -lt "$SELF_REVIEW_FIX_ROUNDS" ]; then
+              review_fixes=$((review_fixes + 1))
+              review_note="
+
+        A reviewer also checked the change (the review ran next to the build) and found problems. Fix them in the same go (the limits of tool calls and time above cover both); if a remark is wrong, leave the code as it is and say why in one line in .agent-review-reply.md. Do not delete or weaken tests.
+
+        The review:
+        $(cat "$OUT/self-review.md")
+
+        The task:
+        $(task_context)"
+            else
+              review_round=$((review_round - 1)); rm -f "$OUT/self-review.md"
+            fi
+          fi
           attempt=$((attempt + 1))
           echo "=== Build failed, asking the agent to fix it (attempt ${attempt}) ==="
           PROMPT="The build and tests of this repository fail after your changes. Fix the code so that this command passes: ${cmd}
 
-        Keep the change minimal. Do not delete or weaken tests just to make them pass. Re-run the failing tests to check your fix, not the whole command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; do not write .agent-summary.md.${script_note}
+        Keep the change minimal and within the scope of the task: repair the code the change touches rather than adding files in other components. You have 10 minutes and at most 40 tool calls: open only the files the remarks or the failure name, change them, run one targeted test, stop. Do not explore other components. Do not delete or weaken tests just to make them pass. Re-run the failing tests to check your fix, not the whole command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; $(desc_note)${script_note}$([ "${#scope_forbidden[@]}" -gt 0 ] && printf '\n\n        These files are outside the scope of the change and must stay as they are (edits to them are reverted): %s. Repair the code that uses them instead.' "${scope_forbidden[*]}")
 
         Last lines of the output:
-        $(tail -n 150 "$LOG")"
-          bash /config/agent-run.sh fix 15m /workspace/agent.log "$PROMPT" || echo "Continuing"
+        $(tail -n 150 "$LOG")${oom_note}${review_note}"
+          git add -A -- . ':(exclude)**/target/**'; fix_base="$(git write-tree)"
+          bash /config/agent-run.sh fix "${VERIFY_BUILD_FIX_MINUTES:-10}m" /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 124) ;; 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; *) echo "The agent exited with $arc (not a time limit): failing the step, never reporting it as a success"; exit 1 ;; esac; echo "Continuing"; }
+          rm -f .agent-review-reply.md
           rm -f .agent-summary.md .agent-pr.txt
-          take_regression_file
+          take_regression_file; take_desc_file
+          # The fix also answered review remarks: the same scope as a review-only fix (edits elsewhere are put back and listed)
+          if [ -n "$review_note" ] && [ -n "${last_review_tree:-}" ]; then
+            reverted="$(scope_guard "$last_review_tree")"
+            if [ -n "$reverted" ]; then
+              while IFS= read -r f; do [ -n "$f" ] && scope_forbidden+=("$f"); done <<<"$reverted"
+              echo "Fix touched files outside the scope of the change; reverted: $(echo "$reverted" | tr '\n' ' ')"
+              scope_note="${scope_note:+$scope_note$'\n'}:information_source: The fix also changed files outside the scope of the change; those edits were reverted, so a remark that needs them is still open: $(echo "$reverted" | sed 's/.*/`&`/' | paste -sd, -)"
+            fi
+            take_regression_file
+          fi
+          reverted="$(scope_reguard "$fix_base")"
+          if [ -n "$reverted" ]; then
+            echo "Build fix brought back files outside the scope of the change; reverted: $(echo "$reverted" | tr '\n' ' ')"
+            scope_note="${scope_note:+$scope_note$'\n'}:information_source: A build fix brought back files that the scope guard had reverted; those edits were reverted again: $(echo "$reverted" | sed 's/.*/`&`/' | paste -sd, -)"
+          fi
         done
+
+        if [ "$denied_final" = true ]; then
+          denied_list="$(sed 's/.*/`&`/' "$OUT/agent-denied" | paste -sd, -)"
+          echo "The agent was refused the edit of ${denied_list}" > "$OUT/needs-human"
+          {
+            printf ':no_entry: **The agent was refused an edit** of %s (a protected file: its permissions do not allow it) and the build (`%s`) is still red. The factory did not start fix rounds: they would be refused the same way. A person must make that change or allow it. The protection is unchanged.\n\n' "$denied_list" "$cmd"
+            printf '<details><summary>Last lines of the build log</summary>\n\n```\n'
+            tail -n 40 "$LOG"
+            printf '```\n\n</details>\n'
+            gates_details
+          } > "$OUT/verify-note.md"
+          cp "$OUT/verify-note.md" "$OUT/verify-failed"; touch "$OUT/no-auto-merge"
+          run_note verify "the agent was refused an edit (${denied_list}): no fix rounds, a person decides" activity ""
+          exit 0
+        fi
+
+        if [ "$oom_final" = true ]; then
+          # The marker is read by run-resume.sh (the workspace is visible in report-failure): first line = the gate (may be empty)
+          printf '%s\n' "$oom_gate" > "$OUT/oom"
+          {
+            printf ':x: **Build verification: a process was killed for lack of memory (OOM)** (`%s`) in the gate `%s` (container limit %s), also after %s fix attempt(s) with an OOM hint. No pull request is opened; the factory plans the task again.\n\n' \
+              "$cmd" "${oom_gate:-unknown}" "$(mem_limit)" "$attempt"
+            printf '<details><summary>Last lines of the build log</summary>\n\n```\n'
+            tail -n 40 "$LOG"
+            printf '```\n\n</details>\n'
+            gates_details
+          } > "$OUT/verify-note.md"
+          cp "$OUT/verify-note.md" "$OUT/verify-failed"
+          run_note verify "build killed by OOM (gate ${oom_gate:-unknown}) after ${attempt} fix attempt(s): no pull request" activity ""
+          exit 1
+        fi
 
         {
           printf ':warning: **Build verification failed** (`%s`) after %s fix attempt(s). Review the code before merging.\n\n' "$cmd" "$attempt"

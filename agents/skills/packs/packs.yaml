@@ -1,0 +1,10 @@
+# Skills packs of the factory (design: skills-pack-design-v2). A pack is a directory with skills/<skill>/SKILL.md.
+# core is installed by every pipeline that installs skills; `selectable` are the packs a repository (factory.yaml,
+# skills.packs) or the operator (skills.env) may choose.
+version: 1
+packs:
+  core: [diagnose-bug, verify-before-done, review-triage, work-with-factory-ci, navigate-code]
+  python: [python-pytest, python-style]
+  go: [go-test]
+  gitops: [kustomize-gitops, k8s-manifests]
+selectable: [python, gitops, go]

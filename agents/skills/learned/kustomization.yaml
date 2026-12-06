@@ -1,0 +1,15 @@
+# Builds the ConfigMap learned-skills (the learned skills of the factory, learning-skills-design-v2): kubectl apply -k agents/skills/learned
+# Key = <skill>.SKILL.md (a ConfigMap key cannot hold a slash); agent-home.sh copies ONLY these files (FACTORY_LEARNED_MODE in skills.env).
+# Each skill: agents/skills/learned/<skill>/SKILL.md, exactly one file in its directory (skills-pack-test.sh), then a line under `files:` below.
+# `.keep` keeps the ConfigMap valid while there is no skill; agent-home.sh ignores it.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: agents
+generatorOptions:
+  disableNameSuffixHash: true
+configMapGenerator:
+  - name: learned-skills
+    literals:
+      - .keep=no learned skills yet
+    # files:
+    #   - <skill>.SKILL.md=<skill>/SKILL.md

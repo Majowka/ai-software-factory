@@ -16,6 +16,10 @@ spec:
     - name: base-branch
     - default: ''
       name: delivery
+    # sha7 of the plan a `go` run executes (reconcile creates it, agents/reconcile/commands.sh); empty = an ordinary run.
+    # Not `mode`: the run log's `mode` is the param `mode` or the event type (D2 review P1)
+    - default: ''
+      name: approved-plan
   resourcetemplates:
     - apiVersion: tekton.dev/v1
       kind: PipelineRun
@@ -47,6 +51,8 @@ spec:
             value: $(tt.params.comment-body)
           - name: base-branch
             value: $(tt.params.base-branch)
+          - name: approved-plan
+            value: $(tt.params.approved-plan)
         pipelineRef:
           name: issue-comment-agent
         taskRunTemplate:

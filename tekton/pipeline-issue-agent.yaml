@@ -25,9 +25,6 @@ spec:
     - name: issue-author
       type: string
       default: ""
-    - name: skills-artifact
-      type: string
-      default: quay.io/pminkows/claude-ai-spring-boot:1.3.2
     # Build and test command run after the agent step. Empty: the verify--<owner>--<repo>.sh script from agent-config when
     # there is one, otherwise `mvn -B -ntp verify` when there is a pom.xml, otherwise nothing. `skip` disables it.
     - name: verify-command
@@ -48,6 +45,8 @@ spec:
           value: $(params.repo-full-name)
         - name: author
           value: $(params.issue-author)
+        - name: issue
+          value: $(params.issue)
     - name: print-event
       runAfter:
         - authorize
@@ -107,26 +106,41 @@ spec:
               echo "Body        :"
               printf '%s\n' "$ISSUE_BODY"
               echo "==============================================="
-    - name: fetch-skills
+    # Factory configuration of the repository (.factory/factory.yaml from the default branch) and the labels of the
+    # issue / PR, as a bundle checked by digest: its own TaskRun, before any agent step (docs/factory-yaml.md)
+    - name: load-factory-config
+      # With both volumes, as the first pod that uses `work`: it binds `work` and `skills` on one node and makes the
+      # skills directory (the former fetch-skills task, task-load-factory-config.yaml). Parallel to print-event, which
+      # only prints: one pod fewer in a row before the agent.
       runAfter:
-        - print-event
+        - authorize
       taskRef:
-        name: fetch-skills
+        name: load-factory-config
       params:
-        - name: skills-artifact
-          value: $(params.skills-artifact)
+        - name: repo-full-name
+          value: $(params.repo-full-name)
+        - name: number
+          value: $(params.issue)
       workspaces:
+        - name: work
+          workspace: work
         - name: skills
           workspace: skills
     - name: implement-and-create-pr
+      # Without a timeout of its own the TaskRun gets Tekton's default of 1h and is killed with the agent's work.
+      # 1h25m here plus 1h20m for verify fit the run's 3h for all tasks (timeouts.tasks in the trigger templates).
+      timeout: 1h25m0s
       runAfter:
-        - fetch-skills
+        - print-event
+        - load-factory-config
       workspaces:
         - name: skills
           workspace: skills
         - name: work
           workspace: work
       params:
+        - name: factory-config
+          value: $(tasks.load-factory-config.results.factory-config)
         - name: repo-url
           value: $(params.repo-url)
         - name: repo-full-name
@@ -139,8 +153,16 @@ spec:
           value: $(params.issue-body)
         - name: base-branch
           value: $(params.base-branch)
+        - name: verify-command
+          value: $(params.verify-command)
       taskSpec:
         params:
+          - name: verify-command
+            type: string
+            default: ""
+          - name: factory-config
+            type: string
+            default: ""
           - name: repo-url
             type: string
           - name: repo-full-name
@@ -163,6 +185,11 @@ spec:
           - name: config
             configMap:
               name: agent-config
+          # Learned skills (L-B0): keys <skill>.SKILL.md; optional, so a missing ConfigMap changes nothing
+          - name: learned-skills
+            configMap:
+              name: learned-skills
+              optional: true
         steps:
           # Clone and branch. Holds the GitHub App key, the agent step does not.
           - name: prepare
@@ -172,7 +199,14 @@ spec:
               - name: config
                 mountPath: /config
                 readOnly: true
+              - name: learned-skills
+                mountPath: /learned-skills
+                readOnly: true
             env:
+              - name: FACTORY_RUN_UID
+                value: $(context.pipelineRun.uid)
+              - name: FACTORY_CONFIG
+                value: $(params.factory-config)
               - name: GITHUB_APP_ID
                 valueFrom:
                   secretKeyRef:
@@ -206,8 +240,12 @@ spec:
               #!/usr/bin/env bash
               set -euo pipefail
 
-              # Skills and agents fetched by the fetch-skills task, installed for both engines
-              bash /config/agent-home.sh /skills/opencode
+              # The agent steps of this task stop on their own 20 minutes before its 1h25m timeout (AGENT_DEADLINE in agent-run.sh):
+              # the reserve covers waiting for a node before this step and the checks after the agent.
+              echo $(( $(date +%s) + 65 * 60 )) > /workspace/task-deadline
+
+              # Skills and agents from the agent image, installed for both engines
+              bash /config/agent-home.sh
               printf '# Issue #%s: %s\n\n%s\n' "$ISSUE_NUMBER" "$ISSUE_TITLE" "$ISSUE_BODY" > /workspace/issue.txt
 
               GH_TOKEN="$(bash /config/gh-app-token.sh)"
@@ -226,6 +264,8 @@ spec:
               BRANCH="issue-${ISSUE_NUMBER}-${SLUG}"
               git switch -c "$BRANCH"
               echo "$BRANCH" > /workspace/branch
+              # Head the agent starts from: commits the agent makes itself go back to a staged change (agent-commits.sh)
+              git rev-parse HEAD > /workspace/start-sha
 
           # Planning: the agent analyzes the repo, writes the checklist to /workspace/out/plan.md and posts it on the issue
           # itself (the script posts it with `gh issue comment`; the agent has no GitHub credentials). It gets the short-lived token from prepare, not the App key.
@@ -244,6 +284,8 @@ spec:
                 memory: 2Gi
                 cpu: "2"
             env:
+              - name: FACTORY_CONFIG
+                value: $(params.factory-config)
               - name: REPO_FULL_NAME
                 value: $(params.repo-full-name)
               - name: ISSUE_NUMBER
@@ -272,6 +314,8 @@ spec:
               #!/usr/bin/env bash
               set -euo pipefail
 
+              AGENT_DEADLINE="$(cat /workspace/task-deadline 2>/dev/null || true)"; export AGENT_DEADLINE
+
               # The repo is cloned by the prepare step: a workingDir of /workspace/repo would be created as root by Tekton and could not be cloned into
               cd /workspace/repo
 
@@ -283,6 +327,7 @@ spec:
               PLAN_PROMPT="Analyze this repository and write an implementation plan for the GitHub issue below. Do not implement anything yet.
 
               1. Write the plan to /workspace/out/plan.md. The first line is '### Implementation plan', followed by a GitHub markdown checklist: one '- [ ] ' line per concrete step, in the order you will carry the steps out (code changes, tests, build verification), 3 to 10 lines. ${PLAN_CRITERIA_RULES} No other text.
+              ${PLAN_JSON_RULES}
               $(plan_questions_rules)
               The pipeline posts the plan or the questions for you: do not run gh. Do not modify any file in the repository and do not write .agent-summary.md.
 
@@ -295,16 +340,27 @@ spec:
               This issue is a bug: the plan starts with finding the root cause (name the file and function where it is) and writing a regression test that fails on the current code, before the fix."
               fi
 
-              bash /config/agent-run.sh plan 15m /workspace/plan.log "$PLAN_PROMPT" || echo "Continuing without a plan"
+              # Earlier runs of the task (B2): facts from the Lease history, sentences from a closed set
+              PLAN_PROMPT="$PLAN_PROMPT$(plan_lsp_rules)"
+              PLAN_PROMPT="$PLAN_PROMPT$(plan_history_rules)"
+
+              bash /config/agent-run.sh plan 15m /workspace/plan.log - <<<"$PLAN_PROMPT" || { arc=$?; case $arc in 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; 75) echo "The model provider's limit is used up (exit 75): failing the step, the run is resumed after the reset"; exit 1 ;; esac; echo "Continuing without a plan"; }
+              # plan.json (see plan-spec.sh): validated and recorded by record-run; the plan gate reads its size
+              plan_json_check || true
+              # Plan gate (PLAN_GATE, plan-spec.sh): a size L plan waits for @ai go (enforce) or is only logged (observe)
+              if plan_gate_check "$REPO_FULL_NAME"; then PLAN_HOLD=1; else PLAN_HOLD=""; fi
               # Needs clarification: the questions go on the issue instead of a plan, and the run stops here (no pull request)
               if GH_TOKEN="$PLAN_GH_TOKEN" plan_post_questions "$ISSUE_NUMBER"; then
-                :
+                rm -f /workspace/out/plan-gate.json
               elif [ -s /workspace/out/plan.md ]; then
-                # Footer with the tokens and time of the plan (usage-footer.sh); not part of plan.md, which goes into the pull request description
-                { cat /workspace/out/plan.md; ( source /config/usage-footer.sh && usage_footer plan ) || true; } > /workspace/out/plan-post.md
-                GH_TOKEN="$PLAN_GH_TOKEN" gh issue comment "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --body-file /workspace/out/plan-post.md \
-                  || echo "Could not post the plan"
+                # The plan comment: the plan, plan-end marker, usage footer (plan_post); not part of plan.md, which goes into the pull request description
+                GH_TOKEN="$PLAN_GH_TOKEN" plan_post "$ISSUE_NUMBER" "$PLAN_HOLD" || true
+                if [ -n "$PLAN_HOLD" ]; then plan_gate_hold; fi
+              elif [ -n "$PLAN_HOLD" ]; then
+                # A person's size L and no plan file: held all the same, nothing to approve (plan_gate_hold)
+                plan_gate_hold
               fi
+              plan_json_check || true
 
               # Planning must not leave changes behind
               git reset -q --hard
@@ -323,11 +379,24 @@ spec:
                 memory: 256Mi
                 cpu: 100m
               limits:
-                memory: 2Gi
+                memory: 3Gi
                 cpu: "2"
             env:
+              - name: FACTORY_CONFIG
+                value: $(params.factory-config)
               - name: HOME
                 value: /workspace/home
+              - name: REPO_FULL_NAME
+                value: $(params.repo-full-name)
+              - name: VERIFY_COMMAND
+                value: $(params.verify-command)
+              # Tests the agent runs must not size themselves by the node (the step has 3Gi): same limits as verify
+              - name: GOMAXPROCS
+                value: "2"
+              - name: GOMEMLIMIT
+                value: 1GiB
+              - name: GOFLAGS
+                value: -p=2
               - name: OPENCODE_API_KEY
                 valueFrom:
                   secretKeyRef:
@@ -350,6 +419,8 @@ spec:
               #!/usr/bin/env bash
               set -euo pipefail
 
+              AGENT_DEADLINE="$(cat /workspace/task-deadline 2>/dev/null || true)"; export AGENT_DEADLINE
+
               # The plan step asked questions on the issue instead of planning: nothing to implement in this run
               if [ -f /workspace/skip ]; then
                 echo "Waiting for answers on the issue; nothing to do"
@@ -361,7 +432,7 @@ spec:
 
               PROMPT="Implement this GitHub issue, following the repository's AGENTS.md.
 
-              Pipeline context: you run non-interactively with no GitHub credentials; the pipeline handles git, the pull request and the issue comment, so ignore those sections of AGENTS.md. Use only the available tools (bash, read, edit, write, glob, grep, skill, task); there is no 'step', 'run' or 'todo' tool. When done, write a summary to .agent-summary.md in the repository root (the pipeline uses it as the pull request description, posts it on the issue and removes it from the commit): Markdown with exactly these three sections: '### What changed and why' (2-4 bullets: what you changed in plain language and the reason, for a bug the root cause), '### Testing' (the tests you added or changed and the result of the tests you ran), '### Known limitations' (anything left undone, risky or worth a reviewer's attention; 'None.' if nothing). Also write .agent-pr.txt in the repository root (the pipeline uses it for the commit and the pull request and removes it from the commit) with the line 'title: <type>(<scope>): <subject>', a Conventional Commits header in English (type one of feat, fix, docs, refactor, perf, test, build, ci, chore; scope lowercase and optional; at most 72 characters; e.g. 'feat(bridge): add VLAN filter to the bridge config'). If the change covers only part of what the issue asks for, add the line 'scope: partial'.
+              Pipeline context: you run non-interactively with no GitHub credentials; the pipeline handles git, the pull request and the issue comment, so ignore those sections of AGENTS.md. Use only the available tools (bash, read, edit, write, glob, grep, skill, task, and lsp (LSP in Claude Code) when your engine has it); there is no 'step', 'run' or 'todo' tool. To find code in Go, Python or TypeScript files, call the lsp tool before grep or any reading in pieces. This is a required step, not a hint. In Claude Code the tool is named LSP and its schema is already loaded (there is no ToolSearch). Before you read a Go, Python or TypeScript source file of more than 150 lines, call LSP documentSymbol on it and read only the range you need. Before you change a function, method, type or constant, call LSP findReferences on it and read the uses your change touches. When you edit a Go, Python or TypeScript file, use at least one LSP call before your first edit; if the call fails, say so in one line and carry on with the read tool. lsp with operation documentSymbol, filePath <file>, line 1, character 1 lists every symbol of the file with its line range, so you read only the range you need. lsp with operation findReferences, goToDefinition or incomingCalls and filePath, line, character (1-based, the character on the symbol name; get the line from one grep -n) answers where a symbol is defined and who uses it. The lines in lsp results count from 0: add 1 before you read. workspaceSymbol returns nothing here, skip it. Do not print parts of source files with sed -n, cat, head or tail in bash (the pipeline refuses these): read with the read tool and an offset and limit, and do not read the same file range twice: note what you found. When done, write a summary to .agent-summary.md in the repository root (the pipeline uses it as the pull request description, posts it on the issue and removes it from the commit): Markdown with exactly these three sections: '### What changed and why' (2-4 bullets: what you changed in plain language and the reason, for a bug the root cause), '### Testing' (the tests you added or changed and the result of the tests you ran), '### Known limitations' (anything left undone, risky or worth a reviewer's attention; 'None.' if nothing). Also write .agent-pr.txt in the repository root (the pipeline uses it for the commit and the pull request and removes it from the commit) with the line 'title: <type>(<scope>): <subject>', a Conventional Commits header in English (type one of feat, fix, docs, refactor, perf, test, build, ci, chore; scope lowercase and optional; at most 72 characters; e.g. 'feat(bridge): add VLAN filter to the bridge config'). If the change covers only part of what the issue asks for, add the line 'scope: partial'.
 
               $(cat /workspace/issue.txt)"
               if [ -s /workspace/out/plan.md ]; then
@@ -377,6 +448,19 @@ spec:
                 fi
               fi
 
+              # Dependencies of the repository, ready before the engine starts (test-env.sh: the verify script in mode prepare, fail-open)
+              TEST_ENV_BLOCK=""; TEST_ENV_START=$SECONDS
+              if [ -f /config/test-env.sh ]; then
+                TEST_ENV_BLOCK="$(bash /config/test-env.sh 2>> /workspace/out/test-env.log)" || TEST_ENV_BLOCK=""
+              fi
+              if [ -n "${TEST_ENV_BLOCK}" ]; then
+                PROMPT="$PROMPT"$'\n\n'"${TEST_ENV_BLOCK}"
+              fi
+              echo "[test-env] $(printf '%s' "${TEST_ENV_BLOCK}" | head -n 1)"
+              [ ! -s /workspace/out/test-env.log ] || sed 's/^/[test-env] /' /workspace/out/test-env.log || true
+              [ ! -s /workspace/out/prepare.tsv ] || sed 's/^/[test-env] prepare.tsv: /' /workspace/out/prepare.tsv || true
+              echo "[test-env] took $((SECONDS - TEST_ENV_START))s, prompt block: $(printf '%s' "${TEST_ENV_BLOCK}" | wc -c) bytes"
+
               # Bug issues: root cause first, and a regression test that verify-build checks against the base commit
               source /config/regression-test.sh
               if is_bug; then
@@ -385,11 +469,12 @@ spec:
               ${REGRESSION_TEST_RULES}"
               fi
 
-              bash /config/agent-run.sh implement 3h /workspace/agent.log "$PROMPT" || echo "Continuing"
+              bash /config/agent-run.sh implement 65m /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 124) ;; 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; *) echo "The agent exited with $arc (not a time limit): failing the step, never reporting it as a success"; exit 1 ;; esac; echo "Continuing"; }
 
               # Title proposal for the commit and the pull request; never committed
               if [ -f .agent-pr.txt ]; then mv .agent-pr.txt /workspace/out/pr.txt; fi
 
+              source /config/agent-commits.sh && agent_commits_unwind "$(cat /workspace/start-sha 2>/dev/null)"
               if [ -z "$(git status --porcelain -uall -- . ':(exclude)**/target/**')" ]; then
                 echo "No changes generated"
                 exit 1
@@ -401,15 +486,17 @@ spec:
     - name: verify
       runAfter:
         - implement-and-create-pr
-      # Build, fix attempts, regression-test check and self-review rounds: the script budget is 75 minutes and the last
-      # phase may start just before it ends. Without this the TaskRun gets Tekton's default of 1h and is killed mid-run.
-      timeout: 2h30m0s
+      # Build, fix attempts, regression-test check and self-review rounds: no new phase starts after 50 minutes and every
+      # agent call stops 15 minutes before this timeout (verify-build). Without it the TaskRun gets Tekton's default of 1h.
+      timeout: 1h20m0s
       taskRef:
         name: verify-build
       workspaces:
         - name: work
           workspace: work
       params:
+        - name: factory-config
+          value: $(tasks.load-factory-config.results.factory-config)
         - name: repo-full-name
           value: $(params.repo-full-name)
         - name: verify-command
@@ -423,6 +510,8 @@ spec:
         - name: work
           workspace: work
       params:
+        - name: factory-config
+          value: $(tasks.load-factory-config.results.factory-config)
         - name: repo-full-name
           value: $(params.repo-full-name)
         - name: issue
@@ -431,6 +520,9 @@ spec:
           value: $(params.base-branch)
       taskSpec:
         params:
+          - name: factory-config
+            type: string
+            default: ""
           - name: repo-full-name
             type: string
           - name: issue
@@ -454,6 +546,8 @@ spec:
                 mountPath: /config
                 readOnly: true
             env:
+              - name: FACTORY_CONFIG
+                value: $(params.factory-config)
               - name: GITHUB_APP_ID
                 valueFrom:
                   secretKeyRef:
@@ -475,8 +569,9 @@ spec:
                 value: $(params.issue)
               - name: BASE_BRANCH
                 value: $(params.base-branch)
+              # Outside the workspace: nothing the build or the agent wrote there is read in this step (publish-harden.sh)
               - name: HOME
-                value: /workspace/home
+                value: /tmp/publish-home
               - name: FACTORY_WEBHOOK_SECRET
                 valueFrom:
                   secretKeyRef:
@@ -509,10 +604,15 @@ spec:
               # Installation tokens expire after 1h and the agent run can take longer, so mint the token only now
               GH_TOKEN="$(bash /config/gh-app-token.sh)"
               export GH_TOKEN
+              source /config/publish-harden.sh
+              publish_harden /workspace/repo "https://github.com/${REPO_FULL_NAME}.git"
 
               # A build that stays red after the fix attempts opens a draft pull request
               DRAFT_FLAG=""
               if [ -f /workspace/out/verify-failed ]; then DRAFT_FLAG="--draft"; fi
+              # A fix round of verify refreshed the description (out/pr-description.md): it replaces the implement summary
+              if [ -s /workspace/out/pr-description.md ]; then cp /workspace/out/pr-description.md /workspace/out/summary.md; fi
+              rm -f .agent-pr-description.md
               # The PR description is built from the agent's own summary, so read it before the verify note is put in front
               cp /workspace/out/summary.md /workspace/out/summary.agent.md 2>/dev/null || true
               # Result of the verify step goes in front of the reply
@@ -529,7 +629,9 @@ spec:
               pr_body "$ISSUE_NUMBER" > /workspace/out/pr-body.md || printf '%s #%s\n' "$PR_KEYWORD" "$ISSUE_NUMBER" > /workspace/out/pr-body.md
 
               git add -A -- . ':(exclude)**/target/**'
-              git commit -m "$PR_TITLE" -m "Refs #${ISSUE_NUMBER}"
+              # Diff gate, observe only (D1): what the staged change would hold for a person; logs and writes out/diff-gate.json, never stops the publish
+              ( source /config/factory-protected.sh && factory_diff_gate "$REPO_FULL_NAME" "$BASE_BRANCH" "origin/${BASE_BRANCH}" ) || true
+              git commit --no-verify -m "$PR_TITLE" -m "Refs #${ISSUE_NUMBER}"
               git push origin "$BRANCH"
 
               PR_URL="$(gh pr create \
@@ -548,8 +650,11 @@ spec:
               if [ -n "$DRAFT_FLAG" ]; then
                 echo "draft pull request (build verification failed); auto-merge not enabled"
               elif [ -f /workspace/out/no-auto-merge ] || [ "$PR_KEYWORD" = "Refs" ]; then
-                # The last self-review still had remarks, or the agent says the change is partial: a person decides
-                echo "auto-merge not enabled (self-review remarks left or partial change); merge manually"
+                # The last self-review still had remarks, or the agent says the change is partial: no auto-merge, a person decides,
+                # but the independent review still runs (review-only: it never turns auto-merge on)
+                echo "auto-merge not enabled (self-review remarks left or partial change); independent review only"
+                source /config/review-gate.sh
+                auto_merge_gate "$PR_URL" review-only
               else
                 # Independent review first (review-gate.sh): another engine reviews the pushed branch and turns auto-merge on
                 # when it finds no blocker (AUTO_REVIEW=0 in review.env: auto-merge right away)
@@ -602,3 +707,10 @@ spec:
       workspaces:
         - name: work
           workspace: work
+      params:
+        - name: run-uid
+          value: $(context.pipelineRun.uid)
+        - name: author
+          value: $(params.issue-author)
+        - name: factory-config
+          value: $(tasks.load-factory-config.results.factory-config)

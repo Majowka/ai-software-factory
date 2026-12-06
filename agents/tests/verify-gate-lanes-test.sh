@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Gate lanes of the mesh-manager verify script: the gates run in three lanes next to each other, the records of all come back in come back in
+# the fixed order of the table, a lane that dies is a FAIL (not a pass), VERIFY_GATE_LANES=1 runs them one after the other.
+set -uo pipefail
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
+fails=0
+check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
+awk '$0 == "  verify--majowka--mesh-manager.sh: |" { inside = 1; next } inside && /^  [^ ]/ { inside = 0 } inside { sub(/^    /, ""); print }' \
+  "$repo_root/agents/configmap-agent-config.yaml" > "$w/script.sh"
+awk '/^# The gates run in three lanes/ { on = 1 } /^# ---- summary/ { on = 0 } on { print }' "$w/script.sh" > "$w/lanes.sh"
+check "lane block extracted" "grep -q '^lane_go_bridge()' $w/lanes.sh && grep -q 'dump_records' $w/lanes.sh"
+awk '/^# Fail fast: a cheap gate/ { on = 1 } on { print } on && /^fail_fast_skip\(\)/ { last = 1 } last && /^}/ { exit }' "$w/script.sh" > "$w/failfast.sh"
+check "fail-fast block extracted" "grep -q '^fail_fast_trip()' $w/failfast.sh && grep -q '^fail_fast_skip()' $w/failfast.sh"
+cat > "$w/driver.sh" <<DRIVER
+set -uo pipefail
+GATE_LOGS="$w/logs"; mkdir -p "\$GATE_LOGS"
+declare -a G_NAME G_STATUS G_SECS G_NOTE
+record() { G_NAME+=("\$1"); G_STATUS+=("\$2"); G_SECS+=("\$3"); G_NOTE+=("\${4:-}"); }
+want() { return 0; }
+touches() { return 1; }
+skip_gate() { record "\$1" skip 0 "\$2"; }
+source "$w/failfast.sh"
+# fake gates: go is slow, backend fails; all start at once when the lanes overlap
+run_gate() { local n="\$1"; date +%s%N > "$w/start-\$n"; sleep 1; if [ "\$n" = "\${RED:-backend}" ]; then record "\$n" FAIL 1 "tab	and note"; else record "\$n" pass 1; fi; }
+base_sync_seen=1; record base-sync pass 0
+source "$w/lanes.sh"
+for i in "\${!G_NAME[@]}"; do printf '%s:%s ' "\${G_NAME[\$i]}" "\${G_STATUS[\$i]}"; done; echo
+DRIVER
+t0=$SECONDS; out="$(bash "$w/driver.sh" 2>&1)"; dt=$((SECONDS - t0))
+check "all five gates recorded in the table order, base-sync kept" "[ \"\$out\" = 'base-sync:pass guards:pass frontend:pass go:pass bridge:pass alembic:pass backend:FAIL ' ]"
+# the first gate of each lane (go, guards) must have started before the other ended (1 s each): their start times are close
+check "three lanes overlap (the first gates of all lanes start within 1 s)" "[ \$(( \$(cat $w/start-guards) - \$(cat $w/start-go) )) -lt 900000000 ] && [ \$(( \$(cat $w/start-go) - \$(cat $w/start-guards) )) -lt 900000000 ] && [ \$(( \$(cat $w/start-alembic) - \$(cat $w/start-go) )) -lt 900000000 ]"
+out="$(VERIFY_GATE_LANES=2 bash "$w/driver.sh" 2>&1)"
+check "lanes=2: guards and alembic share a lane (alembic starts after the guards ended)" "[ \$(( \$(cat $w/start-alembic) - \$(cat $w/start-guards) )) -ge 900000000 ] && [ \"\$out\" = 'base-sync:pass guards:pass frontend:pass go:pass bridge:pass alembic:pass backend:FAIL ' ]"
+t0=$SECONDS; out="$(VERIFY_GATE_LANES=1 bash "$w/driver.sh" 2>&1)"; dt=$((SECONDS - t0))
+check "lanes=1: one after the other" "[ $dt -ge 5 ]"
+check "lanes=1: all gates recorded" "[ \$(grep -o ':' <<<\"\$out\" | wc -l) -eq 7 ]"
+# fail fast: the guards fail, the backend lane does not run its gates (lanes=1: never starts them)
+rm -f "$w"/start-*; out="$(RED=guards VERIFY_GATE_LANES=1 bash "$w/driver.sh" 2>&1)"
+check "lanes=1: a red guards gate skips alembic and backend" "[ \"\$out\" = 'base-sync:pass guards:FAIL frontend:pass alembic:skip backend:skip go:pass bridge:pass ' ] && [ ! -e $w/start-backend ]"
+rm -f "$w"/start-*; out="$(VERIFY_FAIL_FAST=0 RED=guards VERIFY_GATE_LANES=1 bash "$w/driver.sh" 2>&1)"
+check "VERIFY_FAIL_FAST=0: backend runs after red guards" "grep -q 'backend:pass' <<<\"\$out\""
+# a lane that dies before it writes its records
+sed -i 's/^run_gate() {/run_gate() { if [ "\$1" = go ]; then exit 9; fi;/' "$w/driver.sh"
+out="$(bash "$w/driver.sh" 2>&1)"
+check "a dead lane: its gates are FAIL, not pass" "grep -q 'go:FAIL' <<<\"\$out\" && grep -q 'bridge:FAIL' <<<\"\$out\" && grep -q 'guards:pass' <<<\"\$out\""
+# Backend shards on a fix round: the shards that failed last time run first; one that fails again stops the rest
+awk '/^  shard_paths\(\) \{/ { on = 1 } on { print } on && /still fails|failed again/ && /^  \[ -n "\$still" \]/ { exit }' "$w/script.sh" > "$w/shards.sh"
+check "shard block extracted" "grep -q 'shard_paths()' $w/shards.sh && grep -q 'failed again' $w/shards.sh"
+cat > "$w/shard-driver.sh" <<DRIVER
+set -uo pipefail
+GATE_LOGS="$w/sh"; mkdir -p "\$GATE_LOGS"
+shard() { echo "\$1" >> "$w/shard-order"; ! grep -qw -- "\$1" <<<"\${RED_SHARDS:-}"; }
+f() { local rc=0
+$(cat "$w/shards.sh")
+return "\$rc"; }
+f > /dev/null; echo "rc=\$?"
+DRIVER
+order() { tr '\n' ' ' < "$w/shard-order"; }
+rm -f "$w/shard-order"; out="$(RED_SHARDS=unit-services bash "$w/shard-driver.sh")"
+check "shards: first attempt in the fixed order, all run" "[ \"\$(order)\" = 'unit-core unit-api unit-services unit-bridge ' ] && [ \"\$out\" = rc=1 ]"
+rm -f "$w/shard-order"; out="$(RED_SHARDS=unit-services bash "$w/shard-driver.sh")"
+check "shards: the shard that failed runs first and, still red, stops the rest" "[ \"\$(order)\" = 'unit-services ' ] && [ \"\$out\" = rc=1 ]"
+rm -f "$w/shard-order"; out="$(bash "$w/shard-driver.sh")"
+check "shards: after the fix it runs first, then all others" "[ \"\$(order)\" = 'unit-services unit-core unit-api unit-bridge ' ] && [ \"\$out\" = rc=0 ]"
+rm -f "$w/shard-order"; out="$(RED_SHARDS=unit-services bash "$w/shard-driver.sh")"; rm -f "$w/shard-order"; out="$(VERIFY_FAIL_FAST=0 RED_SHARDS=unit-services bash "$w/shard-driver.sh")"
+check "shards: VERIFY_FAIL_FAST=0 runs all in the fixed order" "[ \"\$(order)\" = 'unit-core unit-api unit-services unit-bridge ' ]"
+[ "$fails" -eq 0 ] && echo "all ok" || { echo "$fails failed"; exit 1; }

@@ -1,0 +1,18 @@
+# Live switches of the task reconciler (agents/reconcile/mode.sh): off | observe | enforce per feature. Mounted as files
+# into both containers of run-dispatcher and read on every tick: a change takes effect within a minute or two, without a
+# restart. observe logs what enforce would do and writes nothing. Rollback of a step: set its switch to off.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: reconcile-mode
+  namespace: agents
+data:
+  cancel: enforce
+  lease: enforce
+  mirror: enforce
+  input: enforce
+  # `@ai size` in comments (agents/reconcile/commands.sh): observe logs what it would do, writes nothing
+  commands: observe
+  sync: enforce
+  wake: enforce
+  review: enforce
