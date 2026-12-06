@@ -189,7 +189,7 @@ cat > "$w/bin/opencode" <<'STUB'
 if [ "$1" = db ]; then
   if [[ "$2" == *"from part"* ]]; then
     echo '[{"tool":"read","st":"completed","input":"{\"filePath\":\"/w/admin/client.go\",\"offset\":10,\"limit\":50}","ms":12,"ob":1000},
-      {"tool":"read","st":"completed","input":{"filePath":"/w/admin/client.go","offset":900},"ms":9},
+      {"tool":"read","st":"completed","input":{"filePath":"/w/admin/client.go","offset":40},"ms":9},
       {"tool":"bash","st":"completed","input":{"command":"sed -n 1,20p admin/config.go"},"ms":30,"ob":300},{"tool":"lsp","st":"completed","input":{},"ms":5},{"tool":null}]'
   else echo '[{"i":1,"o":1,"r":0,"cr":0,"cw":0,"usd":0}]'; fi
   exit 0

@@ -701,13 +701,18 @@ data:
           | select(test("has been denied|requested permissions|not allowed here|Not edited:|Do not retry this command|hook.{0,20}(denied|blocked)"; "i")) | {d: 1}' "$f" >> "$denied_file" 2>/dev/null || true
       done < <(find "$HOME/.claude/projects" -name '*.jsonl' -newer "$1" 2>/dev/null)
     }
-    # tool_summary: {n, by: {tool: count}, out_chars: {tool: characters of the results kept in the context (OpenCode only)}, bash_reads (bash calls that print file parts: sed -n, cat, head, tail), reads: [{f, n}] (files read more than once, at most 3, the last 50 characters of the path: the summary shares 4 KB with the rest of the run's results)} of tools_file, or null
+    # tool_summary: {n, by: {tool: count}, out_chars: {tool: characters of the results kept in the context (OpenCode only)}, bash_reads (bash calls that print file parts: sed -n, cat, head, tail), reads: [{f, n}] (files with a repeated read: a read whose offset/limit range overlaps an earlier read of the same file, so other ranges of one file are not repeats; n = 1 + its repeated reads, so n - 1 counts them; at most 3, the last 50 characters of the path: the summary shares 4 KB with the rest of the run's results)} of tools_file, or null
     tool_summary() {
       [ -s "$tools_file" ] || { echo null; return; }
       jq -cs '{n: length, by: (group_by(.tool) | map({(.[0].tool): length}) | add),
         out_chars: ([.[] | select(.ob != null)] | group_by(.tool) | map({(.[0].tool): (map(.ob) | add)}) | add),
         bash_reads: ([.[] | select(.tool == "bash" and ((.a.c // "") | test("(^|[;&| ])(sed -n|cat|head|tail|nl) "))) ] | length),
-        reads: ([.[] | select(.tool == "read") | .a.f | select(. != null)] | group_by(.) | map({f: (.[0] | .[-50:]), n: length}) | map(select(.n > 1)) | sort_by(-.n) | .[0:3]),
+        reads: ([.[] | select(.tool == "read" and .a.f != null) | {f: .a.f, s: (.a.o // 0), e: ((.a.o // 0) + (.a.l // 2000))}] as $rd
+          | ($rd | reduce .[] as $r ({seen: [], rep: []}; (if any(.seen[]; .f == $r.f and .s < $r.e and $r.s < .e) then .rep += [$r.f] else . end) | .seen += [$r]) | .rep) as $rep
+          | ($rep | group_by(.) | map(.[0])) as $files
+          | $files | map(. as $f | {f: (.[-50:]), n: (([$rep[] | select(. == $f)] | length) + 1)}) | sort_by(-.n) | .[0:3]),
+        repeat_reads: ([.[] | select(.tool == "read" and .a.f != null) | {f: .a.f, s: (.a.o // 0), e: ((.a.o // 0) + (.a.l // 2000))}]
+          | reduce .[] as $r ({seen: [], rep: 0}; (if any(.seen[]; .f == $r.f and .s < $r.e and $r.s < .e) then .rep += 1 else . end) | .seen += [$r]) | .rep),
         waits: ([.[] | select((.tool | IN("monitor", "taskoutput", "taskstop")) or (.tool == "bash" and ((.a.c // "") | test("(^|[;&| ])sleep "))))] | length)}
         + {denied: $denied}' \
         --argjson denied "$(wc -l < "$denied_file" 2>/dev/null | tr -d ' ' | grep -E '^[0-9]+$' || echo 0)" "$tools_file" 2>/dev/null || echo null
@@ -1955,7 +1960,7 @@ data:
       exit 0
     fi
     jq -cn --arg h "$(printf '%s' "$hit" | cut -c1-100)" --arg f "$form" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny",
-      permissionDecisionReason: ("Not run: " + $h + ". Whole test suites and repository-wide checks are not run in this session: the verify step after you runs the complete checks (full tests, race detector, vet, lint). Run only the test that covers your change: " + $f + ". Nothing in this command ran; run it again with the targeted form (any other part of it is fine).")}}'
+      permissionDecisionReason: ("Not run: " + $h + ". Whole test suites and repository-wide checks are not run in this session: the verify step after you runs the complete checks (full tests, race detector, vet, lint). Run only the test that covers your change: " + $f + ". Nothing in this command ran; this is not allowed here, run it again with the targeted form (any other part of it is fine).")}}'
   # PreToolUse hook of Claude Code (claude-settings.json): the agent does not change the CI workflows (.github/workflows/). In mm round 5
   # (PR 6985) a repository guard failed because a new test file was not listed in a CI shard, and the agent edited ci-backend.yml to make it
   # pass; only the review caught it. Edit/Write/MultiEdit/NotebookEdit of a path under .github/workflows/ and a Bash command that names that
