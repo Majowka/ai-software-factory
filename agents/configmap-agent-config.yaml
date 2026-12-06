@@ -1899,7 +1899,7 @@ data:
           {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash /config/deny-source-print.sh"}, {"type": "command", "command": "bash /config/deny-full-suite.sh"}]},
           {"matcher": "LSP", "hooks": [{"type": "command", "command": "bash /config/lsp-gate.sh mark"}]},
           {"matcher": "Edit|Write|MultiEdit", "hooks": [{"type": "command", "command": "bash /config/lsp-gate.sh gate"}]},
-          {"matcher": "Read", "hooks": [{"type": "command", "command": "bash /config/lsp-gate.sh read"}, {"type": "command", "command": "bash /config/deny-reread.sh"}]},
+          {"matcher": "Read", "hooks": [{"type": "command", "command": "bash /config/read-guard.sh"}]},
           {"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash", "hooks": [{"type": "command", "command": "bash /config/deny-workflow-edit.sh"}]}
         ]
       },
@@ -2308,7 +2308,9 @@ data:
       local plan="${FACTORY_PLAN_FILE:-/workspace/out/plan.md}" rel
       [ -s "$plan" ] || return 1
       rel="$(git -c core.fsmonitor=false -C "$(dirname "$1")" ls-files --full-name -- "$1" 2>/dev/null | head -n 1)"
-      [ -n "$rel" ] && grep -qF -- "${rel}:" "$plan"
+      [ -n "$rel" ] || return 1
+      # anchored: the path must not continue to the left (main.go: does not match cmd/main.go:Run)
+      grep -qE -- "(^|[^A-Za-z0-9_./-])$(printf '%s' "$rel" | sed 's/[][\\.*^$(){}?+|\/]/\\&/g'):" "$plan"
     }
     # read: the first Read of a large (> FACTORY_LSP_READ_LINES, default 150 lines), git-tracked Go/Python/TypeScript file is refused until the session
     # called LSP (telemetry 2026-12-06: LSP in 0 of 61 plans and 1 of 213 reviews, they have no Edit to gate). Own counters (2 per file, 4 per session)
@@ -2353,6 +2355,15 @@ data:
     printf '%s\n' "$path" >> "${FACTORY_LSP_GATE_DIR:-/tmp/factory-lsp-gate}/refused-paths" 2>/dev/null
     jq -cn --arg f "$(basename "$path")" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny",
       permissionDecisionReason: ("Not edited: " + $f + ". The factory requires one LSP call before the first edit of a Go, Python or TypeScript file. Nothing was changed. Call the LSP tool now (documentSymbol on this file with line 1 and character 1, or findReferences on the symbol you are about to change), read what it returns, then repeat the same edit.")}}'
+  # The Read hooks run in ONE command: lsp-gate.sh read decides first, and only a read that it lets through is recorded by deny-reread.sh. Two hook commands of one
+  # matcher run in parallel, so the re-read marker was set for a read that the LSP gate refused (review of #372), and the repeat after the LSP call was refused.
+  read-guard.sh: |
+    #!/usr/bin/env bash
+    in="$(cat)" || exit 0
+    d="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    out="$(printf '%s' "$in" | bash "$d/lsp-gate.sh" read)"
+    if [ -n "$out" ]; then printf '%s\n' "$out"; exit 0; fi
+    printf '%s' "$in" | bash "$d/deny-reread.sh"
   # PreToolUse hook of Claude Code (matcher Read), only with FACTORY_TARGETED_TESTS=1 (implement, fix, ci-fix): the second Read of the SAME range of a file (same
   # offset and limit) whose content did not change since the first is refused with the reason (ce3ec24e: two identical auth.py ranges in turns 2 and 4; each turn
   # costs model time). A file changed in between (its mtime) may be read again, so the check after an edit stays allowed. At most 3 refusals per session; fail-open.
@@ -2368,7 +2379,7 @@ data:
     dir="${FACTORY_LSP_GATE_DIR:-/tmp/factory-lsp-gate}/$sid"
     mkdir -p "$dir" 2>/dev/null || exit 0
     key="$(printf '%s|%s' "$path" "$rng" | cksum | cut -d' ' -f1)"
-    mt="$(stat -c %Y.%s "$path" 2>/dev/null)" || exit 0
+    mt="$(stat -c %.9Y:%s "$path" 2>/dev/null)" || exit 0
     if [ "$(cat "$dir/read-$key" 2>/dev/null)" = "$mt" ]; then
       t="$(cat "$dir/rereads" 2>/dev/null || echo 0)"; [[ "$t" =~ ^[0-9]+$ ]] || t=0
       [ "$t" -lt 3 ] || exit 0

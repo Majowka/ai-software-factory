@@ -86,7 +86,7 @@ python3 - "$w/settings.json" <<'PY2' || fail "claude-settings.json: a policy hoo
 import sys, json
 h = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
 cmds = " ".join(x["command"] for e in h for x in e["hooks"])
-for need in ("deny-source-print.sh", "deny-full-suite.sh", "lsp-gate.sh read", "lsp-gate.sh gate", "lsp-gate.sh mark", "deny-workflow-edit.sh"):
+for need in ("deny-source-print.sh", "deny-full-suite.sh", "read-guard.sh", "lsp-gate.sh gate", "lsp-gate.sh mark", "deny-workflow-edit.sh"):
     assert need in cmds, need
 assert any(e["matcher"] == "Read" for e in h)
 PY2
