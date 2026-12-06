@@ -120,24 +120,11 @@ data:
       gh auth setup-git
     }
   pr-body.sh: |
-    pr_body() {
-      local issue="$1" out=/workspace/out part
-      # Cut at a byte limit; iconv drops a multi-byte character cut in half (when the image has it)
+    # pr_body_verify: the sections of a description written from the verify outputs in /workspace/out (verification note, CI gates,
+    # self-review); pr_body and pr_body_refresh (a later run replaces the sections of the first run) print the same text.
+    pr_body_verify() {
+      local out=/workspace/out part
       cap() { if command -v iconv >/dev/null 2>&1; then head -c "$1" | iconv -f utf-8 -t utf-8 -c; else head -c "$1"; fi; }
-      printf '%s #%s\n\n' "${PR_KEYWORD:-Closes}" "$issue"
-      if [ "${PR_KEYWORD:-Closes}" = "Refs" ]; then
-        printf '> [!NOTE]\n> The agent marked this change as partial: it covers only part of the issue, so the issue stays open.\n\n'
-      fi
-      # No auto-merge for this pull request (partial change, or the self-review/verify step left remarks): the independent
-      # review still runs, and reads this marker (pr-review-agent, mode auto) to keep auto-merge off after a clean verdict
-      if [ "${PR_KEYWORD:-Closes}" = "Refs" ] || [ -f "$out/no-auto-merge" ]; then
-        printf '<!-- factory:no-auto-merge -->\n\n'
-      fi
-      if [ -s "$out/summary.agent.md" ]; then
-        cap 20000 < "$out/summary.agent.md"; printf '\n\n'
-      else
-        printf '_The agent left no summary; see the diff and the issue._\n\n'
-      fi
       printf '### Verification (pipeline)\n\n'
       if [ -s "$out/verify-note.md" ]; then
         cap 15000 < "$out/verify-note.md"; printf '\n'
@@ -157,6 +144,26 @@ data:
       elif [ ! -s "$out/self-review.md" ] && [ -s "$out/verify-note.md" ] && ! grep -q 'self-review' "$out/verify-note.md"; then
         printf '\n### Self-review\n\nNo self-review ran for this change.\n'
       fi
+    }
+    pr_body() {
+      local issue="$1" out=/workspace/out part
+      # Cut at a byte limit; iconv drops a multi-byte character cut in half (when the image has it)
+      cap() { if command -v iconv >/dev/null 2>&1; then head -c "$1" | iconv -f utf-8 -t utf-8 -c; else head -c "$1"; fi; }
+      printf '%s #%s\n\n' "${PR_KEYWORD:-Closes}" "$issue"
+      if [ "${PR_KEYWORD:-Closes}" = "Refs" ]; then
+        printf '> [!NOTE]\n> The agent marked this change as partial: it covers only part of the issue, so the issue stays open.\n\n'
+      fi
+      # No auto-merge for this pull request (partial change, or the self-review/verify step left remarks): the independent
+      # review still runs, and reads this marker (pr-review-agent, mode auto) to keep auto-merge off after a clean verdict
+      if [ "${PR_KEYWORD:-Closes}" = "Refs" ] || [ -f "$out/no-auto-merge" ]; then
+        printf '<!-- factory:no-auto-merge -->\n\n'
+      fi
+      if [ -s "$out/summary.agent.md" ]; then
+        cap 20000 < "$out/summary.agent.md"; printf '\n\n'
+      else
+        printf '_The agent left no summary; see the diff and the issue._\n\n'
+      fi
+      pr_body_verify
       if [ -s "$out/plan.md" ]; then
         printf '\n<details><summary>Plan</summary>\n\n'; cap 6000 < "$out/plan.md"; printf '\n</details>\n'
       fi
@@ -168,18 +175,22 @@ data:
       # Tokens and time of the work behind this description (usage-footer.sh); the issue comment repeats it
       if [ -f /config/usage-footer.sh ]; then ( source /config/usage-footer.sh && usage_footer publish ) || true; fi
     }
-    # pr_body_splice <new description file> < body > new body: the agent's part of a description written by pr_body (from the first line
+    # pr_body_splice <new description file> [<verification file>] < body > new body: the agent's part of a description written by pr_body (from the first line
     # `### What changed and why` or `_The agent left no summary` up to `### Verification (pipeline)`) replaced by the file, with a note.
     # Exit 1 (nothing printed) when the body has not that shape (a person's description is never rewritten).
     pr_body_splice() {
-      awk -v f="$1" '
-        BEGIN { while ((getline l < f) > 0) desc = desc l "\n" }
+      awk -v f="$1" -v v="${2:-}" '
+        BEGIN { while ((getline l < f) > 0) desc = desc l "\n"; if (v != "") while ((getline l < v) > 0) ver = ver l "\n" }
         state == 0 && ($0 ~ /^### What changed and why/ || $0 ~ /^_The agent left no summary/) {
           out = out desc "\n<sub>Description updated after a later fix of this pull request.</sub>\n\n"; state = 1; next }
-        state == 1 && $0 ~ /^### Verification \(pipeline\)/ { state = 2 }
+        state == 1 && $0 ~ /^### Verification \(pipeline\)/ { state = 2; if (v != "") { out = out ver; state = 3; next } }
         state == 1 { next }
+        # state 3: the verification, CI gates and self-review of the first run are replaced by the ones of this run, up to the plan or the footer
+        state == 3 && $0 ~ /^<details><summary>Plan<\/summary>/ { out = out "\n" $0 "\n"; state = 4; next }
+        state == 3 && $0 ~ /^_Opened by the AI factory/ { out = out "\n---\n" $0 "\n"; state = 4; next }
+        state == 3 { next }
         { out = out $0 "\n" }
-        END { if (state != 2) exit 1; printf "%s", out }'
+        END { if (state != 2 && state != 4) exit 1; printf "%s", out }'
     }
     # pr_body_refresh <owner/repo> <pr> <new description file>: the fix of a later run (pr-comment-agent, a verify fix round) changed what the
     # pull request does: the description says so (mm round 5: PR 6984 promised changes that were not in the diff). Only a body opened by the
@@ -190,7 +201,9 @@ data:
       grep -q '_Opened by the AI factory' <<<"$body" || { echo "pr_body_refresh: not a description of the factory, left as it is"; return 0; }
       new="$(head -c 20000 "$f" | iconv -f utf-8 -t utf-8 -c 2>/dev/null || head -c 20000 "$f")"
       printf '%s\n' "$new" > "$f.capped"
-      body="$(printf '%s\n' "$body" | pr_body_splice "$f.capped")" || { echo "pr_body_refresh: the description has not the factory's sections, left as it is"; return 0; }
+      # The verification note of this run (when it has one) replaces the first run's verification, CI gates and self-review
+      if [ -s /workspace/out/verify-note.md ]; then pr_body_verify > "$f.verify" 2>/dev/null || rm -f "$f.verify"; fi
+      body="$(printf '%s\n' "$body" | pr_body_splice "$f.capped" "$( [ -s "$f.verify" ] && printf '%s' "$f.verify" )")" || { echo "pr_body_refresh: the description has not the factory's sections, left as it is"; return 0; }
       gh api -X PATCH "repos/${repo}/pulls/${pr}" -f body="$body" >/dev/null && echo "pull request description refreshed"
     }
   # Footer with the tokens and time of the agent tasks behind a post (plan, summary, pull request description, review),
@@ -3341,6 +3354,12 @@ data:
       EVENT=COMMENT
     fi
 
+    # CI is red on the reviewed commit: say so under the verdict, whatever the model wrote (the verdict is about the code)
+    CI_NOTE=""
+    if [ -s "$w/ci-failures.summary" ] && grep -qE ', [1-9][0-9]* failed' "$w/ci-failures.summary"; then
+      CI_NOTE="$(printf '> [!WARNING]\n> **CI is red on this commit** (%s). A verdict of this review does not mean the build is fine: fix the failing checks before merging.' "$(head -n 1 "$w/ci-failures.summary")")"
+    fi
+
     # Body: the report without its Remarks section (they come from findings.json), then the remarks not on a diff line
     build_body() { # $1 event, $2 1 = inline comments are posted
       local event="$1" inline="$2" effect
@@ -3364,6 +3383,7 @@ data:
         printf '_Requested by @%s. Commit %s, reviewed by %s. Read-only: the factory changed nothing on this branch._ %s\n\n' \
           "$COMMENT_AUTHOR" "$HEAD" "$ENGINE" "$effect"
       fi
+      [ -z "$CI_NOTE" ] || printf '%s\n\n' "$CI_NOTE"
       if [ "$STRUCTURED" = 1 ]; then
         awk '/^#+[[:space:]]+Remarks[[:space:]]*$/ { skip = 1; next } skip && /^#+[[:space:]]/ { skip = 0 } !skip' "$w/out/review.md" | head -c 50000
         printf '\n### Remarks\n'
@@ -3961,6 +3981,13 @@ data:
       sleep 30; wait_s=$((wait_s - 30))
       runs="$(list_runs)" || exit 0
     done
+    # One line on the state of all checks (<output file without .md>.summary): the review reads it, so "nothing failed" is not
+    # confused with "nothing finished" (a check still running is not green)
+    printf '%s' "$runs" | jq -r '[group_by(.name)[] | max_by(.started_at // "")] as $l
+      | ([$l[] | select(.status == "completed" and (.conclusion | IN("failure", "timed_out", "action_required", "startup_failure", "cancelled")))] | length) as $f
+      | ([$l[] | select(.status != "completed")]) as $p
+      | "\($l | length) check(s): \([$l[] | select(.conclusion == "success")] | length) passed, \($f) failed, \($p | length) still running"
+        + (if ($p | length) > 0 then " (" + ($p | map(.name) | join(", ")) + ")" else "" end)' > "${out%.md}.summary" 2>/dev/null || : > "${out%.md}.summary"
     # Latest run per check name (a re-run that passed hides the older failure), only the failed ones
     failed="$(printf '%s' "$runs" | jq -c '[group_by(.name)[] | max_by(.started_at // "") | select(.status == "completed" and (.conclusion | IN("failure", "timed_out", "action_required", "startup_failure")))] | .[]')"
     # An API error (for example 403: the App lacks "Commit statuses: read") is not a failed status: it is said on stderr and
