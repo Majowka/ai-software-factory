@@ -497,8 +497,9 @@ data:
       source /config/agent-policy.sh
       prompt="${prompt}$(agent_policy_prompt "$task")"
     else
-      echo "agent-run.sh: /config/agent-policy.sh is missing: the agent runs WITHOUT the shared policy" >&2
-      policy_has() { return 1; }
+      # Fail closed: without the policy no test rule and no Read gate would apply (exit 78 fails the step like any engine error)
+      echo "agent-run.sh: /config/agent-policy.sh is missing: refusing to run the agent without the shared policy" >&2
+      exit 78
     fi
     # The engines read the prompt from this file on stdin (claude -p and opencode run both take a piped prompt)
     prompt_file="$(mktemp)"; trap 'rm -f "$prompt_file"' EXIT; printf '%s' "$prompt" > "$prompt_file"

@@ -92,4 +92,21 @@ assert any(e["matcher"] == "Read" for e in h)
 PY2
 ok "claude-settings.json carries every policy hook"
 
+# 5. fail closed: without the policy file agent-run.sh refuses to start the agent (exit 78), it never runs without the test rule and the Read gate
+mkdir -p "$w/cfg" "$w/ws"
+sed -e "s#/config/#$w/cfg/#g" -e "s#/workspace/#$w/ws/#g" "$w/agent-run.sh" > "$w/agent-run-local.sh"
+rc=0; (cd "$w/ws" && bash "$w/agent-run-local.sh" implement 60 "$w/ws/log" "x" >/dev/null 2>"$w/err" </dev/null) || rc=$?
+{ [ "$rc" = 78 ] && grep -q "refusing to run the agent without the shared policy" "$w/err"; } && ok "a missing agent-policy.sh stops the run (exit 78)" || fail "missing policy: rc=$rc $(cat "$w/err")"
+# 6. the definition of a bash file read (usage metric): a print that starts a command; a filter after a pipe is not one
+python3 - "$repo_root/agents/configmap-agent-config.yaml" <<'PY4' && ok "bash_reads counts commands that start with a print, not pipe filters" || fail "bash_reads definition"
+import sys, re
+src = open(sys.argv[1]).read()
+pat = re.search(r'bash_reads: \(\[\.\[\] \| select\(\.tool == "bash" and \(\(\.a\.c // ""\) \| test\("([^"]+)"\)', src).group(1)
+rx = re.compile(pat)
+for c in ("cat package.json", "sed -n 1,5p a.md", "cd x && head -n 3 f", "echo a; tail -5 f"):
+    assert rx.search(c), c
+for c in ("go test ./... | tail -n 40", "git diff | head", "grep x f | sed -n 1,3p", "ls | head"):
+    assert not rx.search(c), c
+PY4
+
 [ "$fails" = 0 ] && echo "all tests passed" || { echo "$fails test(s) failed"; exit 1; }
