@@ -1,4 +1,4 @@
-# Agent image for the pipelines: OpenCode and Claude Code, gh, JDK, Maven, Python 3.13 + uv, Go, language servers,
+# Agent image for the pipelines: OpenCode, Claude Code and Antigravity CLI (agy), gh, JDK, Maven, Python 3.13 + uv, Go, language servers,
 # skaffold and kubectl.
 # One image for every repository the factory works on (Java/Maven, Python, Go, Node).
 # Built and pushed to ghcr.io/majowka/factory-agent by .github/workflows/agent-image.yml.
@@ -25,6 +25,14 @@ RUN dnf install -y git jq tar gzip gcc glibc-devel util-linux-core \
 ARG OPENCODE_VERSION=1.19.6
 ARG CLAUDE_CODE_VERSION=2.1.333
 RUN npm install -g "opencode-ai@${OPENCODE_VERSION}" "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+
+# Antigravity CLI (agy), Google's agent for Google AI Pro accounts (successor of Gemini CLI for them), in /usr/local/bin.
+# agy keeps its login in a file in a pod (no keyring there); agent-run.sh unpacks it from the secret antigravity-auth.
+RUN curl -fsSL https://antigravity.google/cli/install.sh -o /tmp/agy-install.sh \
+    && HOME=/tmp/agy-home bash /tmp/agy-install.sh \
+    && install -m 0755 /tmp/agy-home/.local/bin/agy /usr/local/bin/agy \
+    && rm -rf /tmp/agy-install.sh /tmp/agy-home \
+    && agy --version
 
 # GitHub CLI z oficjalnego archiwum
 ARG GH_VERSION=2.83.2

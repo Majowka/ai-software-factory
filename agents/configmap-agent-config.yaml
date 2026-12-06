@@ -366,6 +366,13 @@ data:
     # Reset unknown: one task tries again after LLM_QUOTA_PROBE_SECONDS.
     LLM_QUOTA_FALLBACK=claude
     LLM_QUOTA_PROBE_SECONDS=3600
+    # Last resort: agy (Antigravity CLI on Kamil's Google AI Pro account, quota every 5 h within a weekly limit, shared with
+    # his own Antigravity use) takes a task only when OpenCode and Claude Code could not, because of a used-up quota, a
+    # usage limit or a refused login; one task at a time. Empty = off. Needs the secret antigravity-auth.
+    LLM_LAST_RESORT=agy
+    LLM_SLOTS_AGY=1
+    # agy model: empty = agy's default, or a name from `agy models`. Per task: AGY_MODEL_<TASK>.
+    AGY_MODEL=
     # Liveness guard (agent-run.sh): an engine that writes no output and changes no file (its session files, the
     # repository) for this many minutes is stopped and the task ends as `stalled`. 0 = off.
     AGENT_STALL_MINUTES=30
@@ -446,7 +453,8 @@ data:
     }
   # Runs one agent task with the engine chosen in routing.env: agent-run.sh <task> <timeout> <log file> <prompt>.
   # Returns the engine's exit code (124 on timeout). Credentials come from the environment of the step:
-  # OPENCODE_API_KEY (secret opencode-go) and CLAUDE_CODE_OAUTH_TOKEN (secret claude-code-oauth).
+  # OPENCODE_API_KEY (secret opencode-go), CLAUDE_CODE_OAUTH_TOKEN (secret claude-code-oauth) and AGY_AUTH (secret
+  # antigravity-auth: agy's login, the last resort after both, see LLM_LAST_RESORT).
   # Bug issues (is_bug in regression-test.sh) look up <VAR>_<TASK>_BUG before <VAR>_<TASK>, e.g. AGENT_ENGINE_IMPLEMENT_BUG.
   # Claude falls back to OpenCode when there is no token, or when Claude Code fails on the subscription's usage or rate
   # limit, an overloaded API or a refused token (many runs share one subscription); a timeout or another error does not.
@@ -561,8 +569,8 @@ data:
     fi
     if [ -n "$labels" ]; then
       t="$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')"
-      label="$(grep -xE "engine-${t}:(opencode|claude)" <<<"$labels" | head -n1 || true)"
-      [ -n "$label" ] || label="$(grep -xE 'engine:(opencode|claude)' <<<"$labels" | head -n1 || true)"
+      label="$(grep -xE "engine-${t}:(opencode|claude|agy)" <<<"$labels" | head -n1 || true)"
+      [ -n "$label" ] || label="$(grep -xE 'engine:(opencode|claude|agy)' <<<"$labels" | head -n1 || true)"
       if [ -n "$label" ]; then engine="${label#*:}"; echo "Engine from label ${label}" | tee -a "$log"; fi
     fi
     mkdir -p "$(dirname "$log")"
@@ -1143,7 +1151,68 @@ data:
       fi
       rm -f "$out"
     }
+    # agy (Antigravity CLI): --output-format json (answer, status, turns, usage), the login from the secret antigravity-auth
+    # (agy's file token store, a base64 tar.gz) unpacked into the step's HOME. A used-up quota ("You have exhausted your
+    # quota on this model", "model X is out of quota until <time>") closes llm-block-agy until that time (1 h otherwise).
+    agy_quota_re='exhausted your quota|out of quota|individual quota reached|quota exceeded|RESOURCE_EXHAUSTED'
+    run_agy() { # $1: note for the header
+      local model raw err out until_ts now_ts t s
+      model="$(pick AGY_MODEL '')"
+      until_ts="$(llm_block_until agy)"; now_ts="$(date +%s)"
+      if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -gt "$now_ts" ]; then
+        echo "=== ${task}: Antigravity quota used up until $(date -u -d "@${until_ts}" '+%F %H:%M UTC'): not calling agy ===" | tee -a "$log"
+        rc=75; transient=quota; retry_after=$(( until_ts - now_ts )); ran+=("agy (quota used up)")
+        return
+      fi
+      mkdir -p "$HOME"
+      if ! printf '%s' "${AGY_AUTH:-}" | base64 -d 2>/dev/null | tar -xz -C "$HOME" 2>/dev/null; then
+        echo "=== ${task}: no usable agy login (secret antigravity-auth): not calling agy ===" | tee -a "$log"
+        rc=2; ran+=("agy (no login)"); return
+      fi
+      llm_slot_acquire agy "$log"
+      if out_of_time; then llm_slot_release; return; fi
+      echo "=== ${task}: agy ${model:-default}${bug:+ (bug)}${1:+ $1} ===" | tee -a "$log"
+      run_note activity "" "engine-${t_note}" "agy ${model:-default}${1:+ $1}" "calls-${t_note}" "$calls"
+      out="$(mktemp)"; raw="$(mktemp)"; err="$(mktemp)"
+      engine_cleanup
+      stall_guard_start
+      # agy-settings.json: tools run without prompts, except commit, push, gh and the web (like the other engines)
+      # The prompt goes in a file, not in argv: agy has no stdin prompt and a CLAUDE.md/AGENTS.md + plan prompt can pass the 128 KB
+      # per-argument limit (E2BIG). A short instruction names the file $prompt_file (checked on agy 1.5.25). Same lifecycle as
+      # Claude Code: own session, swept before and after, so no background process outlives the call.
+      "${engine_session[@]}" \
+        env AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout "$(run_seconds)" agy -p "Your complete task is in the file ${prompt_file}. Read the whole file first, then do exactly what it says." ${model:+--model "$model"} \
+        --mode auto --settings /config/agy-settings.json --output-format json > "$raw" 2> "$err"
+      rc=$?
+      stall_guard_stop
+      engine_cleanup
+      {
+        jq -r '.response // empty' "$raw" 2>/dev/null
+        jq -r '"agy: status \(.status // "?"), \(.num_turns // "?") turns, \(.duration_seconds // "?") s, usage \(.usage // {} | tostring)\(if .error then ", error: " + (.error | tostring) else "" end)"' "$raw" 2>/dev/null
+        tail -n 20 "$err"
+      } 2>&1 | tee -a "$log" "$out"
+      [ "$rc" -eq 0 ] && [ "$(jq -r '.status // "SUCCESS"' "$raw" 2>/dev/null)" != SUCCESS ] && rc=1
+      usage_add "$(jq -r '.usage.input_tokens // .usage.inputTokens // 0' "$raw" 2>/dev/null || echo 0)" \
+        "$(jq -r '.usage.output_tokens // .usage.outputTokens // 0' "$raw" 2>/dev/null || echo 0)" 0 0 0 0
+      classify_failure "$out"
+      # Only the error channels (stderr, JSON .error), not the answer: an answer that quotes "quota exceeded" must not block agy
+      t="$({ cat "$err"; jq -r '.error // empty | tostring' "$raw"; } 2>/dev/null | grep -oiE "[^\"]{0,120}(${agy_quota_re})[^\"]{0,120}" | tail -n 1)"
+      if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ -n "$t" ]; then
+        transient=quota
+        s="$(grep -oiE '(until|resets? at) [^.;)"]+' <<<"$t" | head -n 1 | sed -E 's/^(until|resets? at) //I')"
+        if [ -n "$s" ] && s="$(date -d "$s" +%s 2>/dev/null)" && [ "$s" -gt "$(date +%s)" ]; then until_ts="$s"
+        else until_ts=$(( $(date +%s) + ${LLM_QUOTA_PROBE_SECONDS:-3600} )); fi
+        retry_after=$(( until_ts - $(date +%s) ))
+        llm_block_set agy "$until_ts" "quota used up"
+        echo "Antigravity quota used up (${t:0:200}): no task calls agy until $(date -u -d "@${until_ts}" '+%F %H:%M UTC')" | tee -a "$log"
+      fi
+      llm_slot_release
+      used="agy${model:+ ${model}}"; ran+=("$used")
+      rm -f "$out" "$raw" "$err"
+    }
     case "$engine" in
+      agy)
+        run_agy "" ;;
       opencode)
         run_opencode ""
         # OpenCode's usage limit is used up (now or by an earlier task): Claude Code takes the task (its slots apply)
@@ -1174,6 +1243,15 @@ data:
       *)
         echo "Unknown engine '${engine}' for task ${task} (routing.env)" | tee -a "$log"; rc=2 ;;
     esac
+    # Last resort: OpenCode and Claude Code could not take the task (used-up quota, usage limit, refused or missing
+    # credentials, as the fallbacks above): agy tries it. Not with AGENT_NO_FALLBACK (nofb): a fixed engine, e.g. an independent
+    # review, must fail instead of running on another one.
+    if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ "${LLM_LAST_RESORT:-}" = agy ] && [ "$engine" != agy ] && [ -z "$nofb" ] && [ -n "${AGY_AUTH:-}" ] \
+       && { [ "$transient" = quota ] || [ -n "${claude_limited:-}" ] || [ "$rc" -eq 75 ]; }; then
+      echo "OpenCode and Claude Code could not take ${task}: last resort agy" | tee -a "$log"
+      fallback="${fallback:+${fallback}; }last resort agy"
+      run_agy "(last resort)"
+    fi
     # No fallback and the quota is used up: the task fails even when the engine exited with 0 after a short quota message
     if [ -n "$nofb" ] && [ "$transient" = quota ] && [ "$rc" -eq 0 ]; then rc=75; fi
     # A used-up limit (the engine's or its provider's) ends the task with 75 whatever the engine's own code was (Claude Code exits 1):
@@ -1651,7 +1729,7 @@ data:
   agent-home.sh: |
     #!/usr/bin/env bash
     set -euo pipefail
-    mkdir -p "$HOME/.config/opencode/skills" "$HOME/.claude/skills" "${FACTORY_OUT_DIR:-/workspace/out}"
+    mkdir -p "$HOME/.config/opencode/skills" "$HOME/.claude/skills" "$HOME/.gemini/config/skills" "${FACTORY_OUT_DIR:-/workspace/out}"
     [ "${1:-}" = "--none" ] && exit 0
     root="${FACTORY_SKILLS_DIR:-/opt/factory/skills}"
     names=""
@@ -1659,7 +1737,7 @@ data:
       for d in "$root"/core/*/; do
         [ -f "${d}SKILL.md" ] || continue
         n="$(basename "$d")"
-        cp -R "${d%/}" "$HOME/.claude/skills/" && cp -R "${d%/}" "$HOME/.config/opencode/skills/"
+        cp -R "${d%/}" "$HOME/.claude/skills/" && cp -R "${d%/}" "$HOME/.gemini/config/skills/" && cp -R "${d%/}" "$HOME/.config/opencode/skills/"
         names="$names $n"
       done
     fi
@@ -1691,7 +1769,7 @@ data:
             n="$(basename "$d")"
             # a skill with the name of an installed one (core first) is not merged into its directory
             case " $names$extra " in *" $n "*) echo "agent-home: skill $n of pack $pack has the name of an installed skill, skipped" >&2; continue ;; esac
-            cp -R "${d%/}" "$HOME/.claude/skills/" && cp -R "${d%/}" "$HOME/.config/opencode/skills/"
+            cp -R "${d%/}" "$HOME/.claude/skills/" && cp -R "${d%/}" "$HOME/.gemini/config/skills/" && cp -R "${d%/}" "$HOME/.config/opencode/skills/"
             extra="$extra $n"
           done
         done
@@ -1731,7 +1809,7 @@ data:
       else arm=off; fi
       if [ "$arm" = on ]; then
         for n in $lnames; do
-          for h in "$HOME/.claude/skills" "$HOME/.config/opencode/skills"; do
+          for h in "$HOME/.claude/skills" "$HOME/.gemini/config/skills" "$HOME/.config/opencode/skills"; do
             # best effort: a learned skill is optional, a failed copy must not stop the prepare step
             { mkdir -p "$h/$n" && cp "$ldir/$n.SKILL.md" "$h/$n/SKILL.md"; } || echo "agent-home: could not install learned skill $n into $h" >&2
           done
@@ -1743,6 +1821,19 @@ data:
       jq -cn --arg arm "$arm" --arg names "${lnames# }" '{arm: $arm, learned: ($names | split(" ") | map(select(length > 0)))}' \
         > "${FACTORY_OUT_DIR:-/workspace/out}/skills.json" 2>/dev/null || true
     fi
+  # agy (Antigravity CLI) permissions for every agent task (--settings, this session only): tools run without prompts,
+  # except the same rules as opencode.json and claude-settings.json: no commit, no push, no gh, no web.
+  # Checked against agy 1.5.25: the command rules match the start of the command line only, so `git -c k=v commit` and
+  # `sh -c 'git commit'` run (and `*` does not widen the match). They are defense in depth, like the same rules of the other
+  # engines; the real guard is that the agent step holds no push credentials (the publish step pushes). Usage fields
+  # (usage.input_tokens, usage.output_tokens, status, response) and the Linux file token were checked on a real run.
+  agy-settings.json: |
+    {
+      "permissions": {
+        "allow": ["command(*)", "read_file(*)", "write_file(*)"],
+        "deny": ["command(git commit)", "command(git push)", "command(gh)", "url(*)", "browser(*)", "mcp(*)"]
+      }
+    }
   # OpenCode permissions for every agent task: no commit, no push, no gh, no web. The model comes from routing.env.
   # skills.paths: an isolated run (OPENCODE_DISABLE_EXTERNAL_SKILLS=true) does not scan .claude/skills and .agents/skills, of
   # the checkout (OPENCODE_DISABLE_PROJECT_CONFIG does not stop that scan: checked with opencode 1.19) and of the home; the
