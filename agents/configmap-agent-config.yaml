@@ -1070,7 +1070,9 @@ data:
       effort="$(pick FACTORY_CLAUDE_EFFORT "")"; effort_arm=""
       case "$effort" in
         low|medium|high|xhigh|max)
-          if [ "$((16#$(printf '%s' "${FACTORY_RUN_UID:-${HOSTNAME:-run}}:effort" | sha256sum | cut -c1-8) % 100))" -lt "${FACTORY_CLAUDE_EFFORT_AB_PERCENT:-100}" ]; then effort_arm="$effort"; else effort_arm="default"; effort=""; fi ;;
+          ab_pct="${FACTORY_CLAUDE_EFFORT_AB_PERCENT:-100}"
+          case "$ab_pct" in ''|*[!0-9]*) echo "agent-run.sh: FACTORY_CLAUDE_EFFORT_AB_PERCENT='$ab_pct' is not a number: the effort arm is off (0)" | tee -a "$log"; ab_pct=0 ;; esac
+          if [ "$((16#$(printf '%s' "${FACTORY_RUN_UID:-${HOSTNAME:-run}}:effort" | sha256sum | cut -c1-8) % 100))" -lt "$ab_pct" ]; then effort_arm="$effort"; else effort_arm="default"; effort=""; fi ;;
         *) effort="" ;;
       esac
       # The subscription is shared with people (Claude Max): above CLAUDE_MAX_5H_PCT of the 5-hour window or

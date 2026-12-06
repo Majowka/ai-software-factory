@@ -38,3 +38,6 @@ ok "A/B split by run uid: low $low, default $def of 40"
 run implement $'FACTORY_CLAUDE_EFFORT_IMPLEMENT=low\nFACTORY_CLAUDE_EFFORT_AB_PERCENT=0' run-a
 [ "$(jq -r .effort "$w/workspace/out/agent-tasks.jsonl")" = default ] || fail "0% must be the default arm"
 ok "0%: everything on the default, still recorded"
+run implement $'FACTORY_CLAUDE_EFFORT_IMPLEMENT=low\nFACTORY_CLAUDE_EFFORT_AB_PERCENT=50%' run-a
+[ "$(jq -r .effort "$w/workspace/out/agent-tasks.jsonl")" = default ] && grep -q "is not a number" "$w/log" || fail "a non-numeric percent must switch the arm off, said in the log"
+ok "non-numeric percent: arm off and said in the log"
