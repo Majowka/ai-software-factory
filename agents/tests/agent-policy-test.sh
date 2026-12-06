@@ -106,9 +106,9 @@ defn = m.group(1) + ";"
 def isread(c):
     out = subprocess.run(["jq", "-c", defn + " select(.tool == \"bash\" and isread)", "-"], input=json.dumps({"tool": "bash", "a": {"c": c}}), capture_output=True, text=True, check=True).stdout
     return bool(out.strip())
-for c in ("cat package.json", "sed -n 1,5p a.md", "cd x && head -n 3 f", "echo a; tail -5 f", "tail -c 200 f | od -c", "cat self-review.diff", "cat a.txt 2>&1", "cat a.txt 2>/dev/null"):
+for c in ("cat package.json", "sed -n 1,5p a.md", "cd x && head -n 3 f", "echo a; tail -5 f", "tail -c 200 f | od -c", "cat self-review.diff", "cat a.txt 2>&1", "cat a.txt 2>/dev/null", "printf 'x\n' > o.txt; cat other.txt", "cat > a.md <<EOF\nx\nEOF\ncat b.md", "echo hi\ncat a.md"):
     assert isread(c), c
-for c in ("go test ./... | tail -n 40", "git diff | head", "grep x f | sed -n 1,3p", "ls | head", "cat > plan.md <<EOF\nx\nEOF", "cat >> plan.md <<'EOF'\nx\nEOF", "cat <<EOF\nx\nEOF", "printf '%s' x > plan.md", "sed -n 1,5p a.md > out.md", "echo a; cat > b.md <<EOF"):
+for c in ("go test ./... | tail -n 40", "git diff | head", "grep x f | sed -n 1,3p", "ls | head", "cat > plan.md <<EOF\nx\nEOF", "cat >> plan.md <<'EOF'\nx\nEOF", "cat <<EOF\nx\nEOF", "printf '%s' x > plan.md", "sed -n 1,5p a.md > out.md", "echo a; cat > b.md <<EOF", "printf 'title: fix(x): y\n\nscope: partial\n' > .agent-pr.txt", "printf 'title: x\n' > .agent-pr.txt && cat .agent-pr.txt", "printf 'a\ncat b\nhead c; d\n' > p.txt", "cat > pr.md <<'EOF'\nhead of the text; a | b\ncat x\nEOF\ncat pr.md", "cat"):
     assert not isread(c), c
 PY4
 # 7. the run-status table of the factory is no task context: every pipeline that builds a conversation leaves it out

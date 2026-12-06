@@ -755,8 +755,12 @@ data:
       # session, without the attempts that a hook or a rule refused (their tool_use id is in $denied_file). A repeat is a read whose range overlaps an earlier
       # one of the same file (no offset = from line 0, no limit = 2000 lines), so other ranges of one file are no repeats. repeat_reads = repeated reads,
       # read_calls = all of them (the ratio is repeat_reads / read_calls).
-      jq -cs 'def isread: ((.a.c // "") | gsub("[0-9]?>&[0-9]|[0-9]?>/dev/null"; "")) as $c
-          | ($c | test("(^|[;&] *)(sed -n|cat|head|tail|nl|od) ")) and ($c | test("(^|[;&] *)(sed -n|cat|head|tail|nl|od) [^;&|]*(>|<<)") | not);
+      jq -cs 'def isread: ((.a.c // "") | gsub("[0-9]?>&[0-9]|[0-9]?>/dev/null"; "")
+            | gsub("(?s)(?<h><<-?\\s*[\u0027\"]?(?<t>\\w+)[\u0027\"]?[^\\n]*\\n).*?\\n\\k<t>(\\n|$)"; "\(.h)")
+            | gsub("\u0027[^\u0027]*\u0027"; "\u0027\u0027") | gsub("\"[^\"]*\""; "\"\"")) as $c
+          | ([$c | scan(">>? *([^ ;&|<>]+)") | .[0]]) as $w
+          | any($c | scan("(?:^|\\n|[;&] *)(?:sed -n|cat|head|tail|nl|od)((?: +[^;&|\\n]*)?)"); .[0] as $r
+              | ($r | test(">|<<") | not) and ([$r | split(" ")[] | select(length > 0 and (startswith("-") | not) and . != "\u0027\u0027" and . != "\"\"")] | any(. as $t | ($w | index($t)) == null)));
         . as $all
         | ($all | map(select(.i as $i | $i == null or ($den | index($i)) == null))
           | [.[] | if .tool == "read" and .a.f != null then {f: .a.f, s: (.a.o // 0), e: ((.a.o // 0) + (.a.l // 2000))}
