@@ -57,10 +57,13 @@ run; [ ! -s "$w/out.md" ] && ok "no threads and no request: empty report" || bad
 
 # 4. API errors never fail the step and leave the report empty
 printf 'not json' > "$FIX/threads.json"; printf 'not json' > "$FIX/reviews.json"
-run && [ ! -s "$w/out.md" ] && ok "unreadable API answers: exit 0, empty report" || bad "api error"
+run && [ ! -s "$w/out.md" ] && grep -q 'threads could not be read' "$w/out.md.error" && grep -q 'reviews could not be read' "$w/out.md.error" \
+  && ok "unreadable API answers: exit 0, empty report, the failure is written to <out>.error (the pipeline then says it could not read the state)" || bad "api error"
+echo '[]' > "$FIX/reviews.json"; echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' > "$FIX/threads.json"
+run; [ ! -e "$w/out.md.error" ] && ok "a readable empty state leaves no error file" || bad "error file on a clean read"
 
 # 5. the pipeline uses it only for a bare `@ai fix`
 p="$repo_root/tekton/pipeline-pr-comment-agent.yaml"
-grep -q 'if \[ "\$REQUEST" = "@ai fix" \]; then' "$p" && grep -q 'pr-open-work.sh' "$p" && grep -q 'no unresolved review threads' "$p" && ok "pipeline: bare @ai fix reads the open work, \`@ai fix ci\` does not, 'nothing to fix' names all three sources" || bad "pipeline wiring"
+grep -q 'if \[ "\$REQUEST" = "@ai fix" \]; then' "$p" && grep -q 'pr-open-work.sh' "$p" && grep -q 'no unresolved review threads' "$p" && grep -q 'open-work.md.error' "$p" && ok "pipeline: bare @ai fix reads the open work, \`@ai fix ci\` does not, 'nothing to fix' names all three sources" || bad "pipeline wiring"
 
 [ "$fail" = 0 ] && echo "all ok" || exit 1

@@ -4279,19 +4279,21 @@ data:
     #!/usr/bin/env bash
     set -uo pipefail
     repo="$1"; pr="$2"; out="$3"; max_bytes="${OPEN_WORK_MAX_BYTES:-60000}"
-    : > "$out"
+    : > "$out"; rm -f "$out.error"
     owner="${repo%%/*}"; name="${repo#*/}"
-    threads="$(gh api graphql -F owner="$owner" -F name="$name" -F number="$pr" -f query='query($owner: String!, $name: String!, $number: Int!) {
+    # -f (a string) for owner and name: -F would turn a numeric or `true`/`@file` name into another type or a file read
+    threads="$(gh api graphql -f owner="$owner" -f name="$name" -F number="$pr" -f query='query($owner: String!, $name: String!, $number: Int!) {
       repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100) { nodes {
         isResolved isOutdated path line originalLine comments(first: 30) { nodes { author { login } body } } } } } } }' 2>/dev/null \
-      | jq -c '[.data.repository.pullRequest.reviewThreads.nodes[]? | select(.isResolved | not)]')" || threads="[]"
-    [ -n "$threads" ] || threads="[]"
+      | jq -ec '.data.repository.pullRequest.reviewThreads.nodes | map(select(.isResolved | not))')" || threads=""
+    if [ -z "$threads" ]; then threads="[]"; echo "the review threads could not be read" > "$out.error"; fi
     # Latest review of every reviewer that decides (a COMMENTED review does not change what the reviewer wants): only a
     # CHANGES_REQUESTED one is open work; the newest of those counts
     review="$(gh api --paginate "repos/${repo}/pulls/${pr}/reviews" 2>/dev/null | jq -s 'add // []
       | map(select(.state | IN("CHANGES_REQUESTED", "APPROVED", "DISMISSED")))
       | group_by(.user.login) | map(max_by(.submitted_at // ""))
-      | map(select(.state == "CHANGES_REQUESTED" and ((.body // "") != ""))) | sort_by(.submitted_at) | last // empty')" || review=""
+      | map(select(.state == "CHANGES_REQUESTED" and ((.body // "") != ""))) | sort_by(.submitted_at) | last // empty')" \
+      || { review=""; echo "the reviews could not be read" >> "$out.error"; }
     n="$(jq 'length' <<<"$threads" 2>/dev/null || echo 0)"
     [ "$n" -gt 0 ] 2>/dev/null || n=0
     [ "$n" -gt 0 ] || [ -n "$review" ] || exit 0

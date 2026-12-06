@@ -363,6 +363,11 @@ spec:
                   bash /config/pr-open-work.sh "$REPO_FULL_NAME" "$PR_NUMBER" /workspace/open-work.md || : > /workspace/open-work.md
                 fi
                 if [ ! -s /workspace/ci-failures.md ] && [ ! -s /workspace/open-work.md ]; then
+                  if [ -s /workspace/open-work.md.error ]; then
+                    gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" \
+                      --body "No failed CI checks on the head commit \`${PR_HEAD:0:7}\`, but the review state of this pull request could not be read ($(tr '\n' ' ' < /workspace/open-work.md.error)), so I cannot tell whether there is review work to fix. Comment \`@ai fix\` again, or write what to change after \`@ai\`." || true
+                    touch /workspace/skip; exit 0
+                  fi
                   NONE_FOUND="No failed CI checks on the head commit \`${PR_HEAD:0:7}\`"
                   if [ "$REQUEST" = "@ai fix" ]; then NONE_FOUND="${NONE_FOUND}, no unresolved review threads and no review that requests changes"; fi
                   gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" \
