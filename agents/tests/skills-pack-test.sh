@@ -124,7 +124,7 @@ for p in pipeline-issue-agent pipeline-issue-comment-agent pipeline-pr-comment-a
   grep -q "Before you change a function, method, type or constant, call LSP findReferences" "$repo_root/tekton/$p.yaml" && ! grep -q "select:LSP" "$repo_root/tekton/$p.yaml" && ok "$p: the prompt requires LSP documentSymbol/findReferences" || fail "$p: the LSP rule is missing or still mentions ToolSearch"
 done
 grep -q 'findReferences` before you change a symbol' "$repo_root/agents/skills/packs/core/navigate-code/SKILL.md" && ! grep -q 'select:LSP' "$repo_root/agents/skills/packs/core/navigate-code/SKILL.md" && ok "navigate-code: LSP use is required" || fail "navigate-code: LSP rule missing"
-grep -q 'ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 timeout' "$repo_root/agents/configmap-agent-config.yaml" \
+grep -q 'ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 FACTORY_LSP_READ_GATE=' "$repo_root/agents/configmap-agent-config.yaml" \
   && ok "run_claude: tool search off and LSP tool on in the process env" || fail "run_claude: tool-search env missing"
 
 # 2b. S3: with a selection, observe logs it and installs core only; enforce installs the selected packs; no selection: core only

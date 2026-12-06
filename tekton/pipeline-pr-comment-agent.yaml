@@ -542,6 +542,7 @@ spec:
 
               # Earlier runs of the task (B2): facts from the Lease history, sentences from a closed set
               source /config/plan-spec.sh
+              PLAN_PROMPT="$PLAN_PROMPT$(plan_lsp_rules)"
               PLAN_PROMPT="$PLAN_PROMPT$(plan_history_rules)"
 
               AGENT_ROUTE_TAG=PR bash /config/agent-run.sh plan 15m /workspace/plan.log - <<<"$PLAN_PROMPT" || { arc=$?; case $arc in 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; 75) echo "The model provider's limit is used up (exit 75): failing the step, the run is resumed after the reset"; exit 1 ;; esac; echo "Continuing without a plan"; }

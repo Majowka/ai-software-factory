@@ -175,35 +175,59 @@ data:
       # Tokens and time of the work behind this description (usage-footer.sh); the issue comment repeats it
       if [ -f /config/usage-footer.sh ]; then ( source /config/usage-footer.sh && usage_footer publish ) || true; fi
     }
-    # pr_body_splice <new description file> [<verification file>] < body > new body: the agent's part of a description written by pr_body (from the first line
-    # `### What changed and why` or `_The agent left no summary` up to `### Verification (pipeline)`) replaced by the file, with a note.
+    # pr_body_splice <new description file> [<verification file> [<plan file> [<usage footer file>]]] < body > new body: the agent's part of a
+    # description written by pr_body (from the first line `### What changed and why` or `_The agent left no summary` up to
+    # `### Verification (pipeline)`) replaced by the file, with a note. The optional files are the sections of the run that refreshes it:
+    # its verification (replaces everything up to the plan or the footer), its plan (replaces the plan details; without one the old plan
+    # is marked as the plan of the first run) and its usage footer (replaces the one after the `_Opened by the AI factory` line).
     # Exit 1 (nothing printed) when the body has not that shape (a person's description is never rewritten).
     pr_body_splice() {
-      awk -v f="$1" -v v="${2:-}" '
-        BEGIN { while ((getline l < f) > 0) desc = desc l "\n"; if (v != "") while ((getline l < v) > 0) ver = ver l "\n" }
+      awk -v f="$1" -v v="${2:-}" -v p="${3:-}" -v u="${4:-}" '
+        function slurp(file,   l, t) { t = ""; if (file != "") while ((getline l < file) > 0) t = t l "\n"; return t }
+        BEGIN { desc = slurp(f); ver = slurp(v); plan = slurp(p); use = slurp(u) }
         state == 0 && ($0 ~ /^### What changed and why/ || $0 ~ /^_The agent left no summary/) {
           out = out desc "\n<sub>Description updated after a later fix of this pull request.</sub>\n\n"; state = 1; next }
         state == 1 && $0 ~ /^### Verification \(pipeline\)/ { state = 2; if (v != "") { out = out ver; state = 3; next } }
         state == 1 { next }
-        # state 3: the verification, CI gates and self-review of the first run are replaced by the ones of this run, up to the plan or the footer
-        state == 3 && $0 ~ /^<details><summary>Plan<\/summary>/ { out = out "\n" $0 "\n"; state = 4; next }
-        state == 3 && $0 ~ /^_Opened by the AI factory/ { out = out "\n---\n" $0 "\n"; state = 4; next }
+        # state 3: the verification, CI gates and self-review of the first run, replaced up to the plan or the footer
+        # state 5: the old plan, skipped up to its closing tag; state 6: the old usage footer, skipped
+        state == 5 { if ($0 ~ /^<\/details>/) state = 4; next }
+        # state 6: the old usage block (separator, sub line, marker) is skipped up to its marker; everything after it is kept as it is
+        state == 6 && $0 ~ /^<!-- ai-factory:usage / { state = 4; next }
+        state == 6 && ($0 ~ /^---[[:space:]]*$/ || $0 ~ /^[[:space:]]*$/ || $0 ~ /^<sub>AI factory: spent/) { next }
+        state == 6 { state = 4; out = out $0 "\n"; next }
+        state >= 2 && $0 ~ /^<details><summary>Plan( of this run| \(of the first run, not updated\))?<\/summary>/ {
+          planned = 1
+          if (state == 3) { out = out "\n"; state = 4 }
+          if (p != "") { out = out "<details><summary>Plan of this run</summary>\n\n" plan "\n</details>\n"; state = 5 }
+          else if ($0 ~ /<summary>Plan<\/summary>/) out = out "<details><summary>Plan (of the first run, not updated)</summary>\n"
+          else out = out $0 "\n"
+          next }
+        state >= 2 && $0 ~ /^_Opened by the AI factory/ {
+          if (state == 3) out = out "\n---\n"
+          if (!planned && p != "") { out = out "<details><summary>Plan of this run</summary>\n\n" plan "\n</details>\n\n---\n"; planned = 1 }
+          out = out $0 "\n"; state = 4
+          if (u != "") { out = out use; state = 6 }
+          next }
         state == 3 { next }
         { out = out $0 "\n" }
-        END { if (state != 2 && state != 4) exit 1; printf "%s", out }'
+        END { if (state != 2 && state != 4 && state != 6) exit 1; printf "%s", out }'
     }
     # pr_body_refresh <owner/repo> <pr> <new description file>: the fix of a later run (pr-comment-agent, a verify fix round) changed what the
     # pull request does: the description says so (mm round 5: PR 6984 promised changes that were not in the diff). Only a body opened by the
-    # factory (pr_body: the footer "Opened by the AI factory"); the rest of it (Closes, verification, plan) stays. Needs GH_TOKEN.
+    # factory (pr_body: the footer "Opened by the AI factory"); the rest of it (Closes) stays. The verification, the plan and the usage footer
+    # are those of this run when it has them (verify-note.md, plan.md, the agent tasks). Needs GH_TOKEN.
     pr_body_refresh() {
-      local repo="$1" pr="$2" f="$3" body new
+      local repo="$1" pr="$2" f="$3" body new vf="" pf="" uf=""
       body="$(gh api "repos/${repo}/pulls/${pr}" --jq '.body // ""')" || return 1
       grep -q '_Opened by the AI factory' <<<"$body" || { echo "pr_body_refresh: not a description of the factory, left as it is"; return 0; }
       new="$(head -c 20000 "$f" | iconv -f utf-8 -t utf-8 -c 2>/dev/null || head -c 20000 "$f")"
       printf '%s\n' "$new" > "$f.capped"
-      # The verification note of this run (when it has one) replaces the first run's verification, CI gates and self-review
-      if [ -s /workspace/out/verify-note.md ]; then pr_body_verify > "$f.verify" 2>/dev/null || rm -f "$f.verify"; fi
-      body="$(printf '%s\n' "$body" | pr_body_splice "$f.capped" "$( [ -s "$f.verify" ] && printf '%s' "$f.verify" )")" || { echo "pr_body_refresh: the description has not the factory's sections, left as it is"; return 0; }
+      rm -f "$f.verify" "$f.plan" "$f.usage"
+      if [ -s /workspace/out/verify-note.md ] && pr_body_verify > "$f.verify" 2>/dev/null && [ -s "$f.verify" ]; then vf="$f.verify"; fi
+      if [ -s /workspace/out/plan.md ]; then head -c 6000 /workspace/out/plan.md | iconv -f utf-8 -t utf-8 -c > "$f.plan" 2>/dev/null && [ -s "$f.plan" ] && pf="$f.plan"; fi
+      if [ -f /config/usage-footer.sh ]; then ( source /config/usage-footer.sh && usage_footer publish ) > "$f.usage" 2>/dev/null || true; [ -s "$f.usage" ] && uf="$f.usage"; fi
+      body="$(printf '%s\n' "$body" | pr_body_splice "$f.capped" "$vf" "$pf" "$uf")" || { echo "pr_body_refresh: the description has not the factory's sections, left as it is"; return 0; }
       gh api -X PATCH "repos/${repo}/pulls/${pr}" -f body="$body" >/dev/null && echo "pull request description refreshed"
     }
   # Footer with the tokens and time of the agent tasks behind a post (plan, summary, pull request description, review),
@@ -924,7 +948,7 @@ data:
       # and only the MCP servers of --mcp-config (none)
       otel_env_for "$task" "$model"
       "${engine_session[@]}" \
-        env ${otel_env[@]+"${otel_env[@]}"} CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 timeout "$(run_seconds)" claude -p --model "$model" --settings /config/claude-settings.json \
+        env ${otel_env[@]+"${otel_env[@]}"} CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 FACTORY_LSP_READ_GATE="${lsp_plugins:+1}" timeout "$(run_seconds)" claude -p --model "$model" --settings /config/claude-settings.json \
         ${lsp_plugins:+--plugin-dir "$lsp_plugins"} \
         ${iso:+--setting-sources user --strict-mcp-config} --output-format json < "$prompt_file" > "$raw" 2> "$err"
       rc=$?
@@ -1740,6 +1764,7 @@ data:
           {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash /config/deny-source-print.sh"}]},
           {"matcher": "LSP", "hooks": [{"type": "command", "command": "bash /config/lsp-gate.sh mark"}]},
           {"matcher": "Edit|Write|MultiEdit", "hooks": [{"type": "command", "command": "bash /config/lsp-gate.sh gate"}]},
+          {"matcher": "Read", "hooks": [{"type": "command", "command": "bash /config/lsp-gate.sh read"}]},
           {"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash", "hooks": [{"type": "command", "command": "bash /config/deny-workflow-edit.sh"}]}
         ]
       },
@@ -1846,6 +1871,29 @@ data:
     dir="${FACTORY_LSP_GATE_DIR:-/tmp/factory-lsp-gate}/$sid"
     mkdir -p "$dir" 2>/dev/null || exit 0
     if [ "${1:-}" = mark ]; then : > "$dir/lsp" 2>/dev/null; exit 0; fi
+    # read: the first Read of a large (> FACTORY_LSP_READ_LINES, default 150 lines), git-tracked Go/Python/TypeScript file is refused until the session
+    # called LSP (telemetry 2026-12-06: LSP in 0 of 61 plans and 1 of 213 reviews, they have no Edit to gate). Own counters (2 per file, 4 per session)
+    # so that this never uses up the budget of the edit gate; the refused path is not a protected file (no refused-paths entry).
+    # Only where the session has the LSP tool at all: run_claude sets FACTORY_LSP_READ_GATE=1 when it passes the LSP plugins (not in the review of a
+    # pull request, which runs without language servers on purpose: tsserver executes code of the repository's node_modules).
+    if [ "${1:-}" = read ]; then
+      [ "${FACTORY_LSP_READ_GATE:-}" = 1 ] || exit 0
+      [ -e "$dir/lsp" ] && exit 0
+      path="$(jq -r '.tool_input.file_path // empty' <<<"$in" 2>/dev/null)" || exit 0
+      case "$path" in *.go|*.py|*.pyi|*.ts|*.tsx) ;; *) exit 0 ;; esac
+      [ -f "$path" ] || exit 0
+      [ "$(wc -l < "$path" 2>/dev/null || echo 0)" -gt "${FACTORY_LSP_READ_LINES:-150}" ] || exit 0
+      git -c core.fsmonitor=false -C "$(dirname "$path")" ls-files --error-unmatch -- "$path" >/dev/null 2>&1 || exit 0
+      key="$(printf '%s' "$path" | cksum | cut -d' ' -f1)"
+      n="$(cat "$dir/rdenied-$key" 2>/dev/null || echo 0)"; [[ "$n" =~ ^[0-9]+$ ]] || n=0
+      t="$(cat "$dir/rdenied" 2>/dev/null || echo 0)"; [[ "$t" =~ ^[0-9]+$ ]] || t=0
+      [ "$n" -lt 2 ] && [ "$t" -lt 4 ] || exit 0
+      echo $((n + 1)) > "$dir/rdenied-$key" 2>/dev/null || exit 0
+      echo $((t + 1)) > "$dir/rdenied" 2>/dev/null || exit 0
+      jq -cn --arg f "$(basename "$path")" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny",
+        permissionDecisionReason: ("Reading " + $f + " is not allowed here yet: it is a large source file and the factory requires one LSP call before the first read of such a file. Nothing was read. Call the LSP tool now (documentSymbol on this file with line 1 and character 1, or findReferences / goToDefinition on the symbol you look for), then Read only the range you need (offset and limit) from its answer.")}}'
+      exit 0
+    fi
     [ "${1:-}" = gate ] || exit 0
     [ -e "$dir/lsp" ] && exit 0
     path="$(jq -r '.tool_input.file_path // empty' <<<"$in" 2>/dev/null)" || exit 0
@@ -1944,6 +1992,11 @@ data:
       if [ -s "$1.stale" ]; then
         printf '%s\n' "The issue's title or description changed after this specification was written: where they disagree, the current description wins."
       fi
+    }
+    # plan_lsp_rules: the paragraph of the plan prompt about the LSP tool. Plans did 0 LSP calls in 61 runs (telemetry 2026-12-06) and read the
+    # code with Read and grep chains; the Read gate of lsp-gate.sh refuses the first read of a large source file until an LSP call was made.
+    plan_lsp_rules() {
+      printf '\n%s\n' "Finding the code (required): this plan is built on code you looked up, not on guesses. In Go, Python and TypeScript files use the LSP tool (its schema is already loaded; there is no ToolSearch). Before you read a source file of more than 150 lines call LSP documentSymbol on it (filePath, line 1, character 1) and then Read only the range you need (offset and limit; lines in LSP answers count from 0, add 1). Before the plan says that a function, method, type or constant changes, call LSP findReferences (or incomingCalls) on it and name the callers that the change touches. Use goToDefinition instead of grepping a name through the repository. Use grep only for text that is not a symbol (messages, config keys, file names). Do not print parts of source files with sed -n, cat, head or tail in bash."
     }
     # plan_history_rules: the paragraph of the plan prompt about the earlier runs of the task (planning flow, B2); nothing
     # when there are none. The history is the Lease annotation ai-factory/history read through the bundle of
