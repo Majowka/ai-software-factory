@@ -283,6 +283,10 @@ deny = [("Edit", "/workspace/repo/.github/workflows/ci-backend.yml"), ("Write", 
         ("Bash", "bash <<'E'\nsed -i s/a/b/ .github/workflows/ci.yml\nE"),
         ("Bash", "cd .github/workflows && echo x > ci.yml"), ("Bash", "cd /workspace/repo/.github/workflows; printf x > ci.yml"),
         ("Bash", "ruby <<'E'\nsystem 'x' && cp x .github/workflows/ci.yml\nE"),
+        ("Bash", "cat > notes.md <<E\n$(cp /tmp/x .github/workflows/ci.yml)\nE"),
+        ("Bash", "cat > notes.md <<E\n`cp /tmp/x .github/workflows/ci.yml`\nE"),
+        ("Bash", "cat > notes.md <<'END-NOTE'\nhello\nEND-NOTE\ncp /tmp/x .github/workflows/ci.yml"),
+        ("Bash", "printf x >| .github/workflows/ci.yml"),
         # A cat/tee heredoc is executable input when piped or chained, not harmless file content.
         ("Bash", "cat <<'E' | bash\ncp /tmp/x .github/workflows/ci.yml\nE"),
         ("Bash", "cat > /tmp/workflow.sh <<'E'; bash /tmp/workflow.sh\ncp /tmp/x .github/workflows/ci.yml\nE"),
@@ -295,7 +299,9 @@ allow = [("Edit", "/workspace/repo/backend/app.py"), ("Edit", "/workspace/repo/.
          ("Bash", "cat > .agent-summary.md <<'E'\nDid not touch .github/workflows/ci.yml\nE"),
          ("Bash", "cat > /workspace/out/plan.md <<'EOF'\nNote: the guard says .github/workflows is off limits\nEOF"),
          ("Bash", "cat > \"/workspace/out/plan.md\" <<'EOF'\nNote: the guard says .github/workflows is off limits\nEOF"),
-         ("Bash", "echo see .github/workflows > notes.md")]
+         ("Bash", "echo see .github/workflows > notes.md"),
+         ("Bash", "cat > notes.md <<'END-NOTE'\nsee .github/workflows/ci.yml\nEND-NOTE"),
+         ("Bash", "cat > notes.md <<E\nplain mention of .github/workflows\nE")]
 for t, a in deny:
     h = run(t, a)
     assert h and h["permissionDecision"] == "deny", (t, a, h)
