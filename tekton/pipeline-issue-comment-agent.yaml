@@ -417,6 +417,7 @@ spec:
               fi
 
               # Earlier runs of the task (B2): facts from the Lease history, sentences from a closed set
+              PLAN_PROMPT="$PLAN_PROMPT$(plan_lsp_rules)"
               PLAN_PROMPT="$PLAN_PROMPT$(plan_history_rules)"
 
               bash /config/agent-run.sh plan 15m /workspace/plan.log - <<<"$PLAN_PROMPT" || { arc=$?; case $arc in 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; esac; echo "Continuing without a plan"; }

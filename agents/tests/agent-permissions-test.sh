@@ -242,6 +242,26 @@ g_passes s-batch "$w/repo/m5.go"; g_passes s-batch "$w/repo/m6.go"
 [ -z "$(printf '{"tool_name":"Edit","tool_input":{"file_path":"%s"}}' "$w/repo/a.go" | bash "$w/lsp-gate.sh" gate)" ] || { echo "FAIL: refused without a session id" >&2; exit 1; }
 [ -z "$(printf 'not json' | bash "$w/lsp-gate.sh" gate)" ] || { echo "FAIL: refused on bad input" >&2; exit 1; }
 echo "ok: the LSP gate refuses the first edit of Go/Python/TypeScript files with a reason, passes after an LSP call, after two refusals per file (8 per session) and on any error"
+# the Read gate: the first Read of a large tracked source file is refused until an LSP call, only where the session has the LSP plugins
+python3 - "$repo_root/agents/configmap-agent-config.yaml" <<'PYR'
+import sys, json, yaml, re
+d = yaml.safe_load(open(sys.argv[1]))["data"]
+cmds = {h["matcher"]: h["hooks"][0]["command"] for h in json.loads(d["claude-settings.json"])["hooks"]["PreToolUse"]}
+assert cmds.get("Read") == "bash /config/lsp-gate.sh read", cmds
+assert 'FACTORY_LSP_READ_GATE="${lsp_plugins:+1}"' in d["agent-run.sh"], "run_claude does not set FACTORY_LSP_READ_GATE from lsp_plugins"
+PYR
+seq 1 400 > "$w/repo/big.go"; seq 1 40 > "$w/repo/small.go"; seq 1 400 > "$w/repo/big.md"
+git -C "$w/repo" add -A
+rgate() { jq -cn --arg s "$1" --arg f "$2" '{session_id: $s, tool_name: "Read", tool_input: {file_path: $f}}' | FACTORY_LSP_READ_GATE="${3-1}" bash "$w/lsp-gate.sh" read; }
+r_refused() { out="$(rgate "$@")"; [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out" 2>/dev/null)" = deny ] && jq -r '.hookSpecificOutput.permissionDecisionReason' <<<"$out" | grep -q 'not allowed here' || { echo "FAIL: read not refused: $*" >&2; exit 1; }; }
+r_passes() { [ -z "$(rgate "$@")" ] || { echo "FAIL: read refused: $*" >&2; exit 1; }; }
+r_refused r1 "$w/repo/big.go"
+r_passes r2 "$w/repo/small.go"; r_passes r2 "$w/repo/big.md"; r_passes r2 "$w/repo/new_file.go"
+r_passes r3 "$w/repo/big.go" ""                         # no LSP plugins in the session (review of a pull request): never gated
+mark r4; r_passes r4 "$w/repo/big.go"                   # after one LSP call
+r_refused r5 "$w/repo/big.go"; r_refused r5 "$w/repo/big.go"; r_passes r5 "$w/repo/big.go"     # two refusals per file
+[ ! -e "$w/gate/refused-paths" ] || ! grep -q 'big.go' "$w/gate/refused-paths" || { echo "FAIL: a refused read is in refused-paths" >&2; exit 1; }
+echo "ok: the Read gate refuses the first read of a large source file until an LSP call, only with LSP plugins, two refusals per file"
 # the run log counts refusals (`tools.denied`, tool_calls_claude) by the wording of their reasons: the reasons of our own hooks must match that pattern
 python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w" <<'PY2'
 import sys, re, subprocess, json, yaml
