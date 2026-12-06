@@ -292,12 +292,12 @@ spec:
                 plan_go_prepare "$ISSUE_NUMBER" "$APPROVED_PLAN" "$PIPELINERUN"
               fi
 
-              # Whole issue conversation: description and comments
+              # Whole issue conversation: description and comments (not the factory's own run-status table: it is no input for the agent)
               {
                 printf '# Issue #%s: %s\n\n' "$ISSUE_NUMBER" "$ISSUE_TITLE"
                 gh issue view "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --json body -q '.body // ""'
                 printf '\n## Comments (oldest first)\n\n'
-                gh api --paginate "repos/${REPO_FULL_NAME}/issues/${ISSUE_NUMBER}/comments" | jq -s -r 'add // [] | sort_by(.created_at) | .[] | "### \(.user.login), \(.created_at)\n\(.body)\n"'
+                gh api --paginate "repos/${REPO_FULL_NAME}/issues/${ISSUE_NUMBER}/comments" | jq -s -r 'add // [] | sort_by(.created_at) | .[] | select((.body // "") | startswith("<!-- ai-factory:run-status -->") | not) | "### \(.user.login), \(.created_at)\n\(.body)\n"'
               } > /workspace/issue-conversation.md
               echo "=== Issue conversation ==="
               cat /workspace/issue-conversation.md
