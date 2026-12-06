@@ -1089,7 +1089,7 @@ data:
     # quota on this model", "model X is out of quota until <time>") closes llm-block-agy until that time (1 h otherwise).
     agy_quota_re='exhausted your quota|out of quota|individual quota reached|quota exceeded|RESOURCE_EXHAUSTED'
     run_agy() { # $1: note for the header
-      local model raw err out until_ts now_ts t s
+      local model raw err out until_ts now_ts t s pfile
       model="$(pick AGY_MODEL '')"
       until_ts="$(llm_block_until agy)"; now_ts="$(date +%s)"
       if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -gt "$now_ts" ]; then
@@ -1108,7 +1108,10 @@ data:
       out="$(mktemp)"; raw="$(mktemp)"; err="$(mktemp)"
       stall_guard_start
       # agy-settings.json: tools run without prompts, except commit, push, gh and the web (like the other engines)
-      AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout "$limit" agy -p "$prompt" ${model:+--model "$model"} \
+      # The prompt goes in a file, not in argv: agy has no stdin prompt and a CLAUDE.md/AGENTS.md + plan prompt can pass the 128 KB
+      # per-argument limit (E2BIG). A short instruction names the file (checked on agy 1.5.25).
+      pfile="$HOME/.agy-prompt.md"; ( umask 077; printf '%s' "$prompt" > "$pfile" )
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout "$limit" agy -p "Your complete task is in the file ${pfile}. Read the whole file first, then do exactly what it says." ${model:+--model "$model"} \
         --mode auto --settings /config/agy-settings.json --output-format json > "$raw" 2> "$err"
       rc=$?
       stall_guard_stop
@@ -1121,7 +1124,8 @@ data:
       usage_add "$(jq -r '.usage.input_tokens // .usage.inputTokens // 0' "$raw" 2>/dev/null || echo 0)" \
         "$(jq -r '.usage.output_tokens // .usage.outputTokens // 0' "$raw" 2>/dev/null || echo 0)" 0 0 0 0
       classify_failure "$out"
-      t="$(cat "$out" "$raw" 2>/dev/null | grep -oiE "[^\"]{0,120}(${agy_quota_re})[^\"]{0,120}" | tail -n 1)"
+      # Only the error channels (stderr, JSON .error), not the answer: an answer that quotes "quota exceeded" must not block agy
+      t="$({ cat "$err"; jq -r '.error // empty | tostring' "$raw"; } 2>/dev/null | grep -oiE "[^\"]{0,120}(${agy_quota_re})[^\"]{0,120}" | tail -n 1)"
       if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ -n "$t" ]; then
         transient=quota
         s="$(grep -oiE '(until|resets? at) [^.;)"]+' <<<"$t" | head -n 1 | sed -E 's/^(until|resets? at) //I')"
@@ -1133,7 +1137,7 @@ data:
       fi
       llm_slot_release
       used="agy${model:+ ${model}}"; ran+=("$used")
-      rm -f "$out" "$raw" "$err"
+      rm -f "$out" "$raw" "$err" "$pfile"
     }
     case "$engine" in
       agy)
