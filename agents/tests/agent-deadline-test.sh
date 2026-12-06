@@ -14,6 +14,9 @@ mkdir -p "$w/config" "$w/workspace/out" "$w/bin"
 awk '/^  agent-run\.sh: \|/ { inside = 1; next } inside && /^  [^ ]/ { inside = 0 } inside { sub(/^    /, ""); print }' \
   "$repo_root/agents/configmap-agent-config.yaml" | sed -e "s#/config/#$w/config/#g" -e "s#/workspace/#$w/workspace/#g" > "$w/agent-run.sh"
 printf 'AGENT_ENGINE_DEFAULT=opencode\nAGENT_ENGINE_PLAN=claude\n' > "$w/config/routing.env"
+# agent-run.sh refuses to run without the shared policy (#368, fail closed), so the harness provides it like the pod does
+awk '/^  agent-policy\.sh: \|/ { inside = 1; next } inside && /^  [^ ]/ { inside = 0 } inside { sub(/^    /, ""); print }' \
+  "$repo_root/agents/configmap-agent-config.yaml" > "$w/config/agent-policy.sh"
 printf '#!/usr/bin/env bash\necho "$1" >> %s/limits\nshift\n"$@"\n' "$w" > "$w/bin/timeout"
 printf '#!/usr/bin/env bash\nhead -c 600 /dev/zero | tr "\\0" x\n' > "$w/bin/opencode"
 cp "$w/bin/opencode" "$w/bin/claude"
