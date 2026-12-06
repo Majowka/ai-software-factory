@@ -200,7 +200,8 @@ def time_stats(entries):
                 if isinstance(tl, dict):
                     tool_calls += _num(tl.get("n")) or 0
                     bash_reads += _num(tl.get("bash_reads")) or 0
-                    reads += sum(r.get("n", 0) - 1 for r in tl.get("reads", []) if isinstance(r, dict) and isinstance(r.get("n"), int))
+                    # repeat_reads (total, no cap) when the run log has it; the older entries only list the 3 worst files in `reads`
+                    reads += tl["repeat_reads"] if isinstance(tl.get("repeat_reads"), int) else sum(r.get("n", 0) - 1 for r in tl.get("reads", []) if isinstance(r, dict) and isinstance(r.get("n"), int))
                     for k, v in (tl.get("by") or {}).items() if isinstance(tl.get("by"), dict) else []:
                         if re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$", str(k)) and _num(v) is not None:
                             tools[k] = tools.get(k, 0) + v
@@ -470,7 +471,7 @@ def run_patterns(e, known=KNOWN_GATES):
         tl = a.get("tools")
         if isinstance(tl, dict):
             bash_reads += _num(tl.get("bash_reads")) or 0
-            repeats += sum(r["n"] - 1 for r in tl.get("reads", []) if isinstance(r, dict) and isinstance(r.get("n"), int) and r["n"] > 1)
+            repeats += tl["repeat_reads"] if isinstance(tl.get("repeat_reads"), int) else sum(r["n"] - 1 for r in tl.get("reads", []) if isinstance(r, dict) and isinstance(r.get("n"), int) and r["n"] > 1)
     if bash_reads >= BASH_READS_MIN:
         out.append(("bash-reads", "-", "-"))
     if repeats >= REPEAT_READS_MIN:

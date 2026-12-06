@@ -26,3 +26,14 @@ out="$(tool_summary)"
 [ "$(jq -c '[.repeat_reads, .read_calls]' <<<"$out")" = '[1,5]' ] || { echo "FAIL denied/bash ranges: $out" >&2; exit 1; }
 [ "$(jq -c '.denied' <<<"$out")" = 2 ] || { echo "FAIL denied: $out" >&2; exit 1; }
 echo "ok: only reads of an overlapping range count as repeats; refused attempts are left out, bash ranges count"
+# the refusal text of deny-full-suite.sh must match the pattern that counts tools.denied (agent-run.sh, tool_calls_claude)
+python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w" <<'PY'
+import sys, re, yaml
+d = yaml.safe_load(open(sys.argv[1]))["data"]
+pat = re.search(r'select\(test\("([^"]+)"; "i"\)\)', d["agent-run.sh"]).group(1)
+hook = d["deny-full-suite.sh"]
+reason = re.search(r'permissionDecisionReason: \("(.*?)"\)', hook, re.S)
+txt = re.sub(r'" \+ \$\w+ \+ "', " x ", reason.group(0))
+assert re.search(pat, txt, re.I), "deny-full-suite refusal does not match the denied pattern: " + pat
+print("ok: the refusal of deny-full-suite.sh matches the denied pattern")
+PY
