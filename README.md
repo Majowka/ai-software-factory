@@ -269,7 +269,7 @@ kubectl create secret generic github-app -n agents \
 kubectl create secret generic github-webhook-secret -n agents --from-literal=secret=<WEBHOOK_SECRET>
 kubectl create secret generic opencode-go -n agents --from-literal=api-key=<OPENCODE_GO_API_KEY>
 kubectl create secret generic claude-code-oauth -n agents --from-literal=token=<CLAUDE_CODE_OAUTH_TOKEN>
-kubectl create secret generic antigravity-auth -n agents --from-literal=auth.tgz.b64="$(tar czf - -C ~ --exclude=conversations --exclude=brain --exclude=log --exclude=cache --exclude=annotations .gemini/antigravity-cli | base64 -w0)"
+# antigravity-auth: create it only after the agy login (see "agy login" below), not before
 ```
 
 Create the model secret of every engine you route tasks to; the keys are optional in the pods, so an
@@ -285,8 +285,10 @@ engine without its secret only fails when a task is actually sent to it.
 - **agy login (optional, last resort)**: on a Linux machine (WSL works) install Antigravity CLI
   (`curl -fsSL https://antigravity.google/cli/install.sh | bash`), run `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true agy`
   and sign in with the Google account of your Google AI Pro plan. The login is then a file under
-  `~/.gemini/antigravity-cli`, which the command above packs into the secret `antigravity-auth` (without
-  conversations and logs). On Windows and macOS agy keeps the login in the system keyring, which cannot be copied.
+  `~/.gemini/antigravity-cli/antigravity-oauth-token`. Create the secret after the login, from that file alone
+  (the rest of the directory is not needed; checked with agy 1.5.25 in an empty home):
+  `f=~/.gemini/antigravity-cli/antigravity-oauth-token; test -s "$f" && kubectl create secret generic antigravity-auth -n agents --from-literal=auth.tgz.b64="$(tar czf - -C ~ .gemini/antigravity-cli/antigravity-oauth-token | base64 -w0)"`.
+  On Windows and macOS agy keeps the login in the system keyring, which cannot be copied.
   agy uses the Antigravity quota of that account (refreshed every 5 hours within a weekly limit, shared with
   your own Antigravity use); using it from a server may break Google's terms, so it is off unless you set it up.
 
@@ -394,7 +396,7 @@ mounted at `/config`:
 | `agent-home.sh` | Installs the fetched skills for both engines. |
 | `opencode.json` | OpenCode permissions and the OpenCode Go provider (key from `OPENCODE_API_KEY`). |
 | `claude-settings.json` | Claude Code permissions, the same rules as `opencode.json`. |
-| `agy-settings.json` | agy permissions: commands and files allowed, `git commit`, `git push`, `gh`, web, browser and MCP denied. |
+| `agy-settings.json` | agy permissions: commands and files allowed, web, browser and MCP denied. The command denials (`git commit`, `git push`, `gh`) match only the start of the command line, so `git -c k=v commit` or `sh -c '...'` still run: defense in depth, not a guard. The real guard is that the agent step holds no push credentials. |
 | `gh-app-token.sh` | Mints a GitHub App installation token (valid 1h). |
 | `ci-failures.sh` | Failed checks of a commit with their log tails, as Markdown (section 6.10). |
 | `requirements-lib.sh` | Helpers of the requirements scan and the requirements agent. |
@@ -1005,6 +1007,9 @@ A used-up Antigravity quota ("You have exhausted your quota on this model") clos
 time in the message, or for `LLM_QUOTA_PROBE_SECONDS`. Every agy task logs one line `agy: status …, N turns, T s, usage
 {…}` and its tokens go to `agent-tasks.jsonl`, so the real capacity of the plan can be read from there. Empty
 `LLM_LAST_RESORT` turns it off.
+Tasks with a fixed engine and no fallback (`AGENT_NO_FALLBACK=1`, such as the independent PR review) never go to agy: they
+fail on a usage limit. The login (`AGY_AUTH`) is given to the steps that run the implementing agent, not to the review or the
+verify (build and test of repository code) steps, because a prompt-injected agent or a repository build can read it.
 
 **Auto-resume.** A run of `issue-agent`, `issue-comment-agent` or `pr-comment-agent` (`RUN_RESUME_PIPELINES`) that
 failed on a cause that may pass is started again from the beginning, at most `RUN_RESUME_MAX` (2) times per request,

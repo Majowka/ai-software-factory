@@ -1089,7 +1089,7 @@ data:
     # quota on this model", "model X is out of quota until <time>") closes llm-block-agy until that time (1 h otherwise).
     agy_quota_re='exhausted your quota|out of quota|individual quota reached|quota exceeded|RESOURCE_EXHAUSTED'
     run_agy() { # $1: note for the header
-      local model raw err out until_ts now_ts t s pfile
+      local model raw err out until_ts now_ts t s
       model="$(pick AGY_MODEL '')"
       until_ts="$(llm_block_until agy)"; now_ts="$(date +%s)"
       if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -gt "$now_ts" ]; then
@@ -1103,18 +1103,22 @@ data:
         rc=2; ran+=("agy (no login)"); return
       fi
       llm_slot_acquire agy "$log"
+      if out_of_time; then llm_slot_release; return; fi
       echo "=== ${task}: agy ${model:-default}${bug:+ (bug)}${1:+ $1} ===" | tee -a "$log"
       run_note activity "" "engine-${t_note}" "agy ${model:-default}${1:+ $1}" "calls-${t_note}" "$calls"
       out="$(mktemp)"; raw="$(mktemp)"; err="$(mktemp)"
+      engine_cleanup
       stall_guard_start
       # agy-settings.json: tools run without prompts, except commit, push, gh and the web (like the other engines)
       # The prompt goes in a file, not in argv: agy has no stdin prompt and a CLAUDE.md/AGENTS.md + plan prompt can pass the 128 KB
-      # per-argument limit (E2BIG). A short instruction names the file (checked on agy 1.5.25).
-      pfile="$HOME/.agy-prompt.md"; ( umask 077; printf '%s' "$prompt" > "$pfile" )
-      AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout "$limit" agy -p "Your complete task is in the file ${pfile}. Read the whole file first, then do exactly what it says." ${model:+--model "$model"} \
+      # per-argument limit (E2BIG). A short instruction names the file $prompt_file (checked on agy 1.5.25). Same lifecycle as
+      # Claude Code: own session, swept before and after, so no background process outlives the call.
+      "${engine_session[@]}" \
+        env AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout "$(run_seconds)" agy -p "Your complete task is in the file ${prompt_file}. Read the whole file first, then do exactly what it says." ${model:+--model "$model"} \
         --mode auto --settings /config/agy-settings.json --output-format json > "$raw" 2> "$err"
       rc=$?
       stall_guard_stop
+      engine_cleanup
       {
         jq -r '.response // empty' "$raw" 2>/dev/null
         jq -r '"agy: status \(.status // "?"), \(.num_turns // "?") turns, \(.duration_seconds // "?") s, usage \(.usage // {} | tostring)\(if .error then ", error: " + (.error | tostring) else "" end)"' "$raw" 2>/dev/null
@@ -1137,7 +1141,7 @@ data:
       fi
       llm_slot_release
       used="agy${model:+ ${model}}"; ran+=("$used")
-      rm -f "$out" "$raw" "$err" "$pfile"
+      rm -f "$out" "$raw" "$err"
     }
     case "$engine" in
       agy)

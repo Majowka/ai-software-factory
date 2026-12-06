@@ -137,7 +137,7 @@ spec:
               source /config/requirements-lib.sh
 
               # The skill for both engines
-              for d in "$HOME/.config/opencode/skills" "$HOME/.claude/skills"; do
+              for d in "$HOME/.config/opencode/skills" "$HOME/.claude/skills" "$HOME/.gemini/config/skills"; do
                 mkdir -p "$d/requirements-breakdown"
                 cp /requirements-skill/SKILL.md "$d/requirements-breakdown/SKILL.md"
               done
