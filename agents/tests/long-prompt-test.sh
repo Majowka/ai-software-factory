@@ -60,11 +60,13 @@ ok "pipelines: prompts go to agent-run.sh on stdin, an engine that did not start
 
 # The same in a step: the caller snippet fails on 126 and goes on after an ordinary failure
 snippet="$(grep -h 'bash /config/agent-run.sh implement 65m' "$repo_root/tekton/pipeline-issue-agent.yaml" | sed 's/^ *//')"
-for code in 126 1; do
+for code in 126 1 124 0; do
   printf '#!/usr/bin/env bash\ncat > /dev/null; exit %s\n' "$code" > "$w/config/agent-run.sh"
   out="$(PROMPT="a prompt" bash -c "set -u; ${snippet//\/config\//$w/config/}; echo after" 2>&1)" && src=0 || src=$?
-  if [ "$code" = 126 ]; then [ "$src" = 1 ] && ! grep -q after <<<"$out" || fail "126 must fail the step: $out"
-  else [ "$src" = 0 ] && grep -q after <<<"$out" || fail "exit 1 must go on: $out"; fi
+  case "$code" in
+    126|1) [ "$src" = 1 ] && ! grep -q after <<<"$out" || fail "$code must fail the step: $out" ;;
+    *) [ "$src" = 0 ] && grep -q after <<<"$out" || fail "exit $code must go on: $out" ;;
+  esac
 done
-ok "caller: exit 126 fails the step, an ordinary failure goes on"
+ok "caller: any exit but 0 and 124 fails the step, a time limit goes on"
 echo "long-prompt-test: all passed"

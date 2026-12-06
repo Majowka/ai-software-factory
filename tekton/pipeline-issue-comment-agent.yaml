@@ -420,7 +420,7 @@ spec:
               PLAN_PROMPT="$PLAN_PROMPT$(plan_lsp_rules)"
               PLAN_PROMPT="$PLAN_PROMPT$(plan_history_rules)"
 
-              bash /config/agent-run.sh plan 15m /workspace/plan.log - <<<"$PLAN_PROMPT" || { arc=$?; case $arc in 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; esac; echo "Continuing without a plan"; }
+              bash /config/agent-run.sh plan 15m /workspace/plan.log - <<<"$PLAN_PROMPT" || { arc=$?; case $arc in 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; 75) echo "The model provider's limit is used up (exit 75): failing the step, the run is resumed after the reset"; exit 1 ;; esac; echo "Continuing without a plan"; }
               # Needs clarification (only once per issue): the questions go on the issue instead of a plan, and the run stops here
               if [ -s /workspace/out/questions.md ] && grep -qF "$QUESTIONS_MARKER" /workspace/issue-conversation.md; then
                 echo "Questions were already asked on this issue; ignoring new ones"; rm -f /workspace/out/questions.md
@@ -573,7 +573,7 @@ spec:
               [ ! -s /workspace/out/prepare.tsv ] || sed 's/^/[test-env] prepare.tsv: /' /workspace/out/prepare.tsv || true
               echo "[test-env] took $((SECONDS - TEST_ENV_START))s, prompt block: $(printf '%s' "${TEST_ENV_BLOCK}" | wc -c) bytes"
 
-              bash /config/agent-run.sh implement 65m /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; esac; echo "Continuing"; }
+              bash /config/agent-run.sh implement 65m /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 124) ;; 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; *) echo "The agent exited with $arc (not a time limit): failing the step, never reporting it as a success"; exit 1 ;; esac; echo "Continuing"; }
 
               # Only sources: never commit build output (target/ is tracked in this repo) or the agent summary
               if [ -f .agent-summary.md ]; then mv .agent-summary.md /workspace/out/summary.md; fi
