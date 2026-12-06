@@ -550,7 +550,7 @@ spec:
 
         The task:
         $(task_context)"
-                  bash /config/agent-run.sh fix 20m /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; esac; echo "Continuing"; }
+                  bash /config/agent-run.sh fix 20m /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 124) ;; 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; *) echo "The agent exited with $arc (not a time limit): failing the step, never reporting it as a success"; exit 1 ;; esac; echo "Continuing"; }
                   rm -f .agent-summary.md .agent-pr.txt
                   take_regression_file; take_desc_file
                   continue
@@ -578,7 +578,7 @@ spec:
 
         The task:
         $(task_context)"
-                bash /config/agent-run.sh fix "${VERIFY_REVIEW_FIX_MINUTES:-10}m" /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; esac; echo "Continuing"; }
+                bash /config/agent-run.sh fix "${VERIFY_REVIEW_FIX_MINUTES:-10}m" /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 124) ;; 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; *) echo "The agent exited with $arc (not a time limit): failing the step, never reporting it as a success"; exit 1 ;; esac; echo "Continuing"; }
                 rm -f .agent-summary.md .agent-pr.txt .agent-review-reply.md
                 take_regression_file; take_desc_file
                 reverted="$(scope_guard "${last_review_tree:?}")"
@@ -698,7 +698,7 @@ spec:
         Last lines of the output:
         $(tail -n 150 "$LOG")${oom_note}${review_note}"
           git add -A -- . ':(exclude)**/target/**'; fix_base="$(git write-tree)"
-          bash /config/agent-run.sh fix "${VERIFY_BUILD_FIX_MINUTES:-10}m" /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; esac; echo "Continuing"; }
+          bash /config/agent-run.sh fix "${VERIFY_BUILD_FIX_MINUTES:-10}m" /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 124) ;; 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; *) echo "The agent exited with $arc (not a time limit): failing the step, never reporting it as a success"; exit 1 ;; esac; echo "Continuing"; }
           rm -f .agent-review-reply.md
           rm -f .agent-summary.md .agent-pr.txt
           take_regression_file; take_desc_file

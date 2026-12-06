@@ -994,6 +994,10 @@ data:
     esac
     # No fallback and the quota is used up: the task fails even when the engine exited with 0 after a short quota message
     if [ -n "$nofb" ] && [ "$transient" = quota ] && [ "$rc" -eq 0 ]; then rc=75; fi
+    # A used-up limit (the engine's or its provider's) ends the task with 75 whatever the engine's own code was (Claude Code exits 1):
+    # the callers fail the step on it, the run is parked and resumed after the reset (run-resume.sh) and never ends as a success.
+    # A time limit (124) and a stall keep their codes.
+    if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && { [ "$transient" = quota ] || [ "$transient" = rate-limit ]; }; then rc=75; fi
     # The engine that actually ran (after a fallback too), not the one routing chose
     [ "$rc" -eq 0 ] || echo "${used:-$engine} exited with ${rc} (timeout or error)" | tee -a "$log"
     # 126/127: the engine did not start at all (not executable, not found, an argument over the kernel limit). The callers fail

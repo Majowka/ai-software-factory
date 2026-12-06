@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# A limit hit must never end a run as a success (telemetry 2026-12-03..06: Claude exited 1 on the plan limit, the pipelines
+# printed "Continuing" and 11 runs, 3 of them factory-canary, ended as succeeded). agent-run.sh turns a used-up limit into exit 75
+# whatever the engine's own code was and records the transient class for run-resume; every pipeline call fails the step on any exit
+# but 0 and 124 (a time limit: the step goes on with what the agent has). Engines are stubs. Needs jq.
+set -euo pipefail
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
+fail() { echo "FAIL: $*" >&2; exit 1; }
+ok() { echo "ok: $*"; }
+key() { awk -v k="$1" '$0 == "  " k ": |" { inside = 1; next } inside && /^  [^ ]/ { inside = 0 } inside { sub(/^    /, ""); print }' \
+  "$repo_root/agents/configmap-agent-config.yaml"; }
+mkdir -p "$w/config" "$w/workspace/out" "$w/bin" "$w/home" "$w/repo"
+key agent-run.sh | sed -e "s#/config/#$w/config/#g" -e "s#/workspace/#$w/workspace/#g" > "$w/agent-run.sh"
+printf 'LLM_RATE_RETRIES=0\n' > "$w/config/routing.env"
+stub() { printf '#!/usr/bin/env bash\ncat > /dev/null\n%s\n' "$2" > "$w/bin/$1"; chmod +x "$w/bin/$1"; }
+run() { # <task>: the task through agent-run.sh with Claude fixed and no fallback
+  : > "$w/log"; rm -f "$w/workspace/out/agent-tasks.jsonl"; rc=0
+  (cd "$w/repo" && env PATH="$w/bin:$PATH" HOME="$w/home" CLAUDE_CODE_OAUTH_TOKEN=t AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 \
+    bash "$w/agent-run.sh" "$1" 60 "$w/log" - <<<"prompt" > /dev/null 2>&1) || rc=$?
+}
+# Claude Code's plan limit: exit 1 and the message on stdout
+stub claude 'echo "You'"'"'ve hit your limit · resets 11pm (UTC)"; exit 1'
+for t in plan implement fix; do
+  run "$t"
+  [ "$rc" = 75 ] || fail "$t: a limit hit ends with 75, got $rc ($(tail -n 3 "$w/log"))"
+  jq -e '.transient == "quota" and .rc == 75 and .retry_after_s > 0' "$w/workspace/out/agent-tasks.jsonl" > /dev/null \
+    || fail "$t: the run log must say transient quota with a reset: $(cat "$w/workspace/out/agent-tasks.jsonl")"
+done
+ok "Claude limit hit (engine exit 1): agent-run.sh exits 75, transient quota with the reset"
+# The same message with exit 0 (a short answer that is only the message)
+stub claude 'echo "You'"'"'ve hit your limit · resets 11pm (UTC)"; exit 0'
+run implement
+[ "$rc" = 75 ] || fail "a limit message with exit 0 must not pass: $rc"
+ok "limit message with exit 0: 75"
+# An ordinary success and a time limit keep their codes
+stub claude 'echo "{\"type\":\"result\",\"result\":\"$(head -c 700 /dev/zero | tr "\\0" x)\"}"; exit 0'
+run implement; [ "$rc" = 0 ] || fail "a normal run must exit 0, got $rc"
+stub claude 'sleep 5'
+: > "$w/log"; rc=0
+(cd "$w/repo" && env PATH="$w/bin:$PATH" HOME="$w/home" CLAUDE_CODE_OAUTH_TOKEN=t AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 \
+  bash "$w/agent-run.sh" implement 1 "$w/log" - <<<"prompt" > /dev/null 2>&1) || rc=$?
+[ "$rc" = 124 ] || fail "a time limit keeps 124, got $rc"
+ok "success stays 0, a time limit stays 124"
+# Another failure of the engine is not a limit: its code stays (the pipelines fail the step on it)
+stub claude 'echo "something else broke"; exit 3'
+run implement; [ "$rc" = 3 ] || fail "an ordinary failure keeps its code: $rc"
+ok "ordinary engine failure keeps its code"
+
+# Pipelines: no agent-run.sh call that goes on after a failure lets an exit other than 0 and 124 (nor 75 of a plan) pass
+calls="$(grep -h 'bash /config/agent-run.sh' "$repo_root"/tekton/pipeline-*.yaml "$repo_root"/tekton/task-verify-build.yaml | grep '||')"
+[ "$(grep -c . <<<"$calls")" -ge 10 ] || fail "agent-run.sh calls not found"
+bad="$(grep -v -e 'case $arc in 124) ;; 126|127) .*\*) echo "The agent exited with $arc' -e 'agent-run.sh plan .*75) echo' <<<"$calls" || true)"
+[ -z "$bad" ] || fail "a call lets a failed agent pass: $bad"
+ok "pipelines: every agent call fails the step on an exit but 0 and 124 (a plan also on 75)"
