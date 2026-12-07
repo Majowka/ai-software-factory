@@ -1096,10 +1096,14 @@ ub=500; echo '{"message":"Server Error"}' > "$STATE/ub.json"
 : > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$pj" "abcdef0123456789 0 ubfail1" enforce 2>/dev/null)"
 grep -q '^tt pr-comment ' "$w/c.log" && grep -q 'abcdef0123456789 1 run' "$w/c.log" \
   && ok "conflict: the second failure on a head is handled like a real conflict" || bad "conflict ubfail2: $(cat "$w/c.log")"
-# a 403 that is not the rate limit (the App may not write this repository): the head is parked for a person, no global backoff
+# a 403 that is not the rate limit (the App may not write this repository): handled like a real conflict, a conflict run starts
 ub=403; echo '{"message":"Resource not accessible by integration"}' > "$STATE/ub.json"; : > "$w/c.log"; rm -f "$BACKOFF_FILE"
 r="$(conflict_handle O/R#7 O/R#8 "$pj" "" enforce 2>/dev/null)"
-[ "$r" = human ] && grep -q 'abcdef0123456789 0 human' "$w/c.log" && ! grep -q '^tt ' "$w/c.log"   && ok "conflict: a 403 without rate limit parks the head for a person" || bad "conflict 403: $r $(cat "$w/c.log")"
+[ -z "$r" ] && grep -q '^tt pr-comment ' "$w/c.log" && grep -q 'abcdef0123456789 1 run' "$w/c.log" && ! grep -q ' human' "$w/c.log" \
+  && ok "conflict: a 403 without rate limit starts the conflict run, not a person" || bad "conflict 403: $r $(cat "$w/c.log")"
+# the run failed / the next head conflicts again: only then a person
+: > "$w/c.log"; ub=403; r="$(conflict_handle O/R#7 O/R#8 "$(jq -c '.head_sha = "1234567890abcdef"' <<<"$pj")" "abcdef0123456789 1 run" enforce 2>/dev/null)"
+[ "$r" = human ] && ! grep -q '^tt ' "$w/c.log" && ok "conflict: after a 403 and a failed run the task goes to a person" || bad "conflict 403 second: $r $(cat "$w/c.log")"
 # JIT token: only listed pull requests, the real call mints, uses and revokes
 conflict_jit_call() { echo "jit $1 $2 $3" >> "$w/c.log"; echo "$ub"; }
 ub=202; : > "$w/c.log"; CONFLICT_JIT_TOKEN=1 CONFLICT_JIT_PRS="O/R#99" conflict_handle O/R#7 O/R#8 "$pj" "" enforce 2>/dev/null
