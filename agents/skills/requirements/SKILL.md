@@ -17,16 +17,17 @@ beats a perfect plan that was never written.
    `in progress` or `done`). Never repeat them. You may reference their `id` in `depends_on`.
 2. **Write a first draft of `/workspace/out/issues.json` now**, before exploring the code, based on the requirements and the
    project layout in `AGENTS.md`. One task per separate requirement, ordered by dependency. This guarantees a result exists.
-3. Explore the code to check what already exists (modules, endpoints, entities, tests, the frontend client). Use at most 10 tool
-   calls, only on source and test files and `pom.xml` files of the modules the requirements touch. Do not look at build
-   caches, `~/.m2`, `node_modules`, `target`, or at files unrelated to the requirements.
+3. Explore the code to check what already exists (modules, endpoints, models, tests, the frontend client). Use at most 10 tool
+   calls, only on source, test, and build manifest files (such as `package.json`, `go.mod`, `pyproject.toml`) of the
+   modules the requirements touch. Do not look at build caches, generated output directories, `node_modules`, or files
+   unrelated to the requirements.
 4. Update `/workspace/out/issues.json` after what you found: drop or shrink tasks for things that already exist, add the
    missing details (class and module names, contracts). Rewrite the whole file each time.
 5. Stop. Do not change repository files. Do not write anything else.
 
 ## What a good task looks like
 
-- **One module, one concern.** Prefer a task that changes one Maven module or the frontend. Split a change that
+- **One module, one concern.** Prefer a task that changes one module, package or the frontend. Split a change that
   needs a new endpoint and a new screen into two tasks, the screen depending on the endpoint.
 - **Small.** A task is a few hours of work: roughly one entity with its migration and tests, one endpoint, one screen.
   If you need more than about 10 steps to describe it, split it.
@@ -50,7 +51,7 @@ first 15 and the rest will be planned in the next run.
 [
   {
     "id": "booking-model",
-    "title": "Add Booking entity and Flyway migration",
+    "title": "Add Booking model and schema migration",
     "body": "Markdown with context, scope and a final 'Acceptance criteria' list.",
     "depends_on": []
   },

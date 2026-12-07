@@ -79,7 +79,7 @@ OPERATOR_DEFAULTS = {
     "FACTORY_ALLOWED_SKILL_PACKS": "",
     "FACTORY_SKILL_PACKS_DEFAULT": "",
     "FACTORY_SKILL_PACKS": "",
-    "FACTORY_SKILLS_AUTODETECT": "off",   # on: packs of the languages found in the repository (go.mod -> go, pyproject.toml -> python)
+    "FACTORY_SKILLS_AUTODETECT": "off",   # on: packs of the languages found in the repository (go.mod -> go, pyproject.toml -> python, package.json/tsconfig.json -> typescript)
     "FACTORY_SKILLS_MODE": "observe",   # observe: the selection is only logged; enforce: the packs are installed
 }
 # Keys that belong to the operator: named so that the warning says why they are ignored
@@ -466,7 +466,8 @@ def v_skills(res, d, op):
 
 # Files that show the language of (a part of) a repository, anywhere in its tree up to STACK_MAX_DEPTH directories deep
 STACK_MARKERS = {"go.mod": "go", "pyproject.toml": "python", "setup.py": "python", "setup.cfg": "python",
-                 "pytest.ini": "python", "tox.ini": "python", "requirements.txt": "python"}
+                 "pytest.ini": "python", "tox.ini": "python", "requirements.txt": "python",
+                 "package.json": "typescript", "tsconfig.json": "typescript"}
 STACK_SKIP_DIRS = {"vendor", "node_modules", "testdata", "third_party", "site-packages", ".git", ".venv", "venv"}
 STACK_MAX_DEPTH = 4
 
