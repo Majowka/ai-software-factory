@@ -173,21 +173,24 @@ spec:
            + (if $initiator != "" then {initiator: $initiator} else {} end)
            + (if ($fc | startswith("@")) or $fc == "" then {} else {factory_config: $fc} end)
            + (if $size != "" and $size_src != "" then {tsize: $size, tsize_src: $size_src} else {} end)' 2>/dev/null || echo '{"agents":[]}')"
-        # A TaskRun's results share 4 KB (the termination message, with Tekton's own data), so the summary must fit in 3000 B.
+        # A TaskRun's results share 4 KB (the termination message, with Tekton's own data). The result is stored inside that message as
+        # a JSON string, so every `"` of the summary costs 2 bytes (`\"`), and < > & cost 6 (Go escapes them as \u003c): a summary of 3000 B
+        # with many quotes went over 4096 and was cut (broken JSON in the run log: no agents, tokens or size). So the limit is on the
+        # ESCAPED size: 3500 B, which leaves room for the key, type and Tekton's own entries.
         # The verbose part goes first, never a stage: time, cost and model of every agent task (task, engine, ran, rc, s, usd) stay.
         # Steps, each only while the summary is still too big: 1 shorten texts, tools to {n, lsp}; 2 drop tools, tok, transient and
         # retry_after_s of the agent lines (the tokens of the run are summed above); 3 drop approach and the per-gate times; 4 drop the
         # fallback text and the closed-set plan fields. `truncated` is set only in step 5 (last resort): agent lines dropped from the end.
-        size() { printf '%s' "$summary" | wc -c; }
+        size() { local n; n="$(printf '%s' "$summary" | jq -Rs 'tojson | gsub("[<>&]"; "\\u0000") | utf8bytelength' 2>/dev/null)"; case "$n" in ''|*[!0-9]*) printf '%s' "$summary" | wc -c ;; *) echo "$n" ;; esac; }
         shrink() { local n; if n="$(printf '%s' "$summary" | jq -c "$1" 2>/dev/null)" && [ -n "$n" ]; then summary="$n"; fi; }  # a failed step keeps the summary as it is
-        if [ "$(size)" -gt 3000 ]; then
+        if [ "$(size)" -gt 3500 ]; then
           shrink '.agents |= map((if (.fallback | type) == "string" then .fallback |= .[0:60] else . end) | (if (.ran | type) == "array" then .ran |= map(if type == "string" then .[0:40] else . end) else . end)
             | (if .tools then .tools |= {n, by: {lsp: (.by.lsp // 0)}, waits: (.waits // 0), denied: (.denied // 0)} else . end))'
         fi
-        if [ "$(size)" -gt 3000 ]; then shrink '.agents |= map(del(.tools, .tok, .transient, .retry_after_s))'; fi
-        if [ "$(size)" -gt 3000 ]; then shrink 'del(.approach, .gates)'; fi
-        if [ "$(size)" -gt 3000 ]; then shrink '.agents |= map(del(.fallback)) | del(.plan_comment_id, .plan_gate, .skills, .diff_gate)'; fi
-        while [ "$(size)" -gt 3000 ]; do
+        if [ "$(size)" -gt 3500 ]; then shrink '.agents |= map(del(.tools, .tok, .transient, .retry_after_s))'; fi
+        if [ "$(size)" -gt 3500 ]; then shrink 'del(.approach, .gates)'; fi
+        if [ "$(size)" -gt 3500 ]; then shrink '.agents |= map(del(.fallback)) | del(.plan_comment_id, .plan_gate, .skills, .diff_gate)'; fi
+        while [ "$(size)" -gt 3500 ]; do
           if [ "$(printf '%s' "$summary" | jq '.agents | length' 2>/dev/null || echo 0)" -eq 0 ]; then
             summary='{"agents":[],"truncated":true}'
             break

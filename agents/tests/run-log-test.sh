@@ -231,3 +231,21 @@ initiator_of() { AUTHOR="$1" BOT_LOGIN='klaudiuszai[bot]' agents="$2"; initiator
 [ -z "$(initiator_of 'x y; rm -rf' '[{"task":"plan"}]')" ] || fail "initiator: an invalid login"
 [ -z "$(initiator_of '' '[{"task":"plan"}]')" ] || fail "initiator: no author"
 echo "record-run initiator OK"
+
+# record-run: the summary is limited by its ESCAPED size (the result sits in the termination message as a JSON string: `"` = 2 B), so a quote-heavy summary
+# under 3500 raw bytes is still cut to fit and stays valid JSON with the agents (run log entries without agents/tokens/size came from the 4 KB cut)
+python3 - "$repo_root/tekton/task-record-run.yaml" "$w/rr.sh" <<'PY'
+import sys, yaml
+open(sys.argv[2], "w").write(yaml.safe_load(open(sys.argv[1]))["spec"]["steps"][0]["script"])
+PY
+mkdir -p "$w/rr/out" "$w/rr/res"
+for t in plan implement fix review fix review fix review fix review fix review; do
+  jq -cn --arg t "$t" '{task: $t, engine: "claude", ran: ["claude sonnet", "opencode m"], rc: 0, s: 100, usd: 0.1234, tok: {i: 1000, o: 2000, r: 3, cr: 40000, cw: 5000, t: 48003},
+    fallback: "limit or refused (exit 1) limit or refused (exit 1) limit or refused (exit 1) ", tools: {n: 55, by: {lsp: 2, Read: 20, Bash: 30, Edit: 4, Grep: 9, Glob: 1}, waits: 0, denied: 0, reads: [{f: "x/y/z.go", n: 3}], bash_reads: 3, bash_read_ex: ["sed -n '1,20p' \"a.go\"", "cat b"]}}' >> "$w/rr/out/agent-tasks.jsonl"
+done
+sed "s#/workspace#$w/rr#g; s#\$(results.summary.path)#$w/rr/res/summary#" "$w/rr.sh" > "$w/rr2.sh"
+AUTHOR=x BOT_LOGIN=b FACTORY_CONFIG= bash "$w/rr2.sh" >/dev/null || fail "record-run summary step"
+esc="$(jq -Rs 'tojson | utf8bytelength' "$w/rr/res/summary")"
+[ "$esc" -le 3500 ] || fail "record-run summary: escaped size $esc > 3500"
+jq -e '(.agents | length) >= 1 and (.agents[0].task == "plan") and .tokens.t > 0' "$w/rr/res/summary" >/dev/null || fail "record-run summary: agents or tokens lost: $(cat "$w/rr/res/summary")"
+echo "record-run summary escaped size OK"
