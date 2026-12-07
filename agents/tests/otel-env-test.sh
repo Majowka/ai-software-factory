@@ -44,6 +44,7 @@ pr-review-agent-auto-7160-7e3ae824306b-review-pod pr-review-agent-auto-7160-7e3a
 pr-review-agent-obs-1239095803-review-pod pr-review-agent-obs-1239095803 pr-review-agent
 pr-review-agent-7465058316-review-pod pr-review-agent-7465058316 pr-review-agent
 pr-comment-agent-i7464394242-handle-pr-comment-pod pr-comment-agent-i7464394242 pr-comment-agent
+pr-review-agent-auto-7170-abcdefabcdef-review-pod pr-review-agent-auto-7170-abcdefabcdef pr-review-agent
 NAMES
 rm -rf "$w"
 echo "otel env test passed"
