@@ -85,7 +85,8 @@ w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
 python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w" <<'PY'
 import sys, json, yaml
 d = yaml.safe_load(open(sys.argv[1]))["data"]
-open(sys.argv[2] + "/hook.sh", "w").write(d["deny-source-print.sh"])
+open(sys.argv[2] + "/bash-guard.py", "w").write(d["bash-guard.py"])
+open(sys.argv[2] + "/hook.sh", "w").write(d["deny-source-print.sh"].replace("/config/bash-guard.py", sys.argv[2] + "/bash-guard.py"))
 h = json.loads(d["claude-settings.json"])["hooks"]["PreToolUse"][0]
 assert h["matcher"] == "Bash" and h["hooks"][0]["command"] == "bash /config/deny-source-print.sh", h
 PY
@@ -292,7 +293,7 @@ open(w + "/gcfg/hook.sh", "w").write(d["deny-source-print.sh"].replace("/config/
 repo = w + "/grepo"
 shutil.rmtree(repo, ignore_errors=True); os.makedirs(repo)
 def sh(*a): subprocess.run(a, cwd=repo, check=True, capture_output=True)
-sh("git", "init", "-q"); open(repo + "/a.py", "w").write("x=1\n"); open(repo + "/b.go", "w").write("package x\n"); open(repo + "/install.sh", "w").write("echo\n")
+sh("git", "init", "-q"); open(repo + "/a.py", "w").write("x=1\n"); open(repo + "/a.go", "w").write("package main\n"); open(repo + "/b.go", "w").write("package x\n"); open(repo + "/install.sh", "w").write("echo\n")
 sh("git", "add", "-A"); sh("git", "-c", "user.email=a@b", "-c", "user.name=n", "commit", "-qm", "i"); open(repo + "/new.py", "w").write("hi\n")
 n = 0
 def run(c):
@@ -308,11 +309,14 @@ deny = [
   "echo a; sed -n 1,5p README.md; echo b", "grep x f && sed -n 1,5p install.sh && sed -n 9,12p install.sh",
   "python3 - <<'EOF'\nfrom pathlib import Path\np=Path('install.sh'); p.write_text(p.read_text().replace('echo','echo x'))\nEOF", "sed -i 's/1/2/' a.py", "sed -Ei 's/1/2/' b.go",
   "echo x | tee a.py", "echo x >> a.py", "cat > a.py <<'EOF'\nx=2\nEOF", "cp new.py a.py", "python3 -c \"open('a.py','w').write('x')\"", "bash <<'EOF'\nsed -i s/1/2/ a.py\nEOF",
+  "cat Makefile 2>/dev/null", "cat Makefile 2>>/dev/null", "cat x 2>&1", "sed -n '1,5p' Makefile 2>/dev/null",
+  "ls 2>a.py", "ls 2>>a.py", "echo x 2 > a.py",
+  "cat a.go 2>/tmp/err", "cat Makefile 2>err.log", "head -n 20 >&2 Makefile",
 ]
 allow = [
   "sed -n 1,5p run.log | head", "go test ./... | tail -40", "git diff | head", "grep x f | sed -n 1,3p", "cat > fresh.py <<'EOF'\nx\nEOF", "cat a.txt b.txt > c.txt", "sed -i s/a/b/ new.py",
   "echo x >> new.py", "python3 - <<'EOF'\nprint(open('a.py').read())\nEOF", "tail -n 50 /tmp/build.out", "ls | head -3", "git log --oneline | head", "go test ./... 2>&1 | tail -n 40",
-  "cat > /tmp/x.py <<'EOF'\nx\nEOF",
+  "cat > /tmp/x.py <<'EOF'\nx\nEOF", "tail -n 20 run.log 2>&1",
 ]
 for c in deny:
     assert run(c) == "deny", f"not refused: {c!r}"
@@ -332,6 +336,23 @@ assert res == [True] * 6 + [False] * 2, res
 # fail-open: no python guard file, bad input
 open(w + "/gcfg/nohook.sh", "w").write(d["deny-source-print.sh"].replace("/config/bash-guard.py", w + "/gcfg/missing.py"))
 assert subprocess.run(["bash", w + "/gcfg/nohook.sh"], input=json.dumps({"tool_name": "Bash", "cwd": repo, "tool_input": {"command": "sed -n 1,3p $f"}}), capture_output=True, text=True).stdout == ""
+# compound command mixing a source print with a tracked-file edit must be denied, never allowed through echo replacement
+def raw(c, hook_path=w + "/gcfg/hook.sh"):
+    global n; n += 1
+    out = subprocess.run(["bash", hook_path], input=json.dumps({"tool_name": "Bash", "cwd": repo, "session_id": f"grw{n}", "tool_input": {"command": c}}),
+                         capture_output=True, text=True, env={"PATH": os.environ["PATH"], "FACTORY_LSP_GATE_DIR": w + "/ggate"}).stdout
+    assert out, f"expected hook output for {c!r}"
+    return json.loads(out)["hookSpecificOutput"]
+o_edit = raw("cat a.go; sed -i 's/x/y/' a.go")
+assert o_edit["permissionDecision"] == "deny", f"compound edit bypassed guard: {o_edit}"
+assert "Edit tool" in o_edit["permissionDecisionReason"], o_edit
+o_redir = raw("cat a.go; echo x >> a.go")
+assert o_redir["permissionDecision"] == "deny", f"compound redirect bypassed guard: {o_redir}"
+o_ls = raw("cat a.go; ls")
+assert o_ls["permissionDecision"] == "allow" and "echo factory: not run," in o_ls["updatedInput"]["command"] and o_ls["updatedInput"]["command"].endswith("; ls"), o_ls
+# without bash-guard.py available, a matched compound print falls through to deny rather than returning unchecked allow
+o_missing = raw("cat a.go; sed -i 's/x/y/' a.go", hook_path=w + "/gcfg/nohook.sh")
+assert o_missing["permissionDecision"] == "deny", f"missing bash-guard allowed compound command: {o_missing}"
 print(f"ok: bash-guard refuses prints in compound commands and shell rewrites of tracked files ({len(deny)} refused, {len(allow)} allowed, capped, fail-open)")
 PYG
 
