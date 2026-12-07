@@ -55,6 +55,13 @@ run; grep -q 'Lock leak\|Blocker: lock leak' "$w/out.md" && ! grep -q 'Unresolve
 echo '[]' > "$FIX/reviews.json"
 run; [ ! -s "$w/out.md" ] && ok "no threads and no request: empty report" || bad "empty: $(cat "$w/out.md")"
 
+# 3b. a request older than OPEN_WORK_REVIEWS_SINCE (answered by a later commit) is not open work; a newer one still is
+cat > "$FIX/reviews.json" <<'J'
+[{"user":{"login":"klaudiuszai[bot]"},"state":"CHANGES_REQUESTED","body":"Blocker: lock leak","submitted_at":"2026-12-06T10:00:00Z"}]
+J
+OPEN_WORK_REVIEWS_SINCE="2026-12-06T12:00:00Z" run; [ ! -s "$w/out.md" ] && ok "a request older than the queued comment is not open work" || bad "since filter: $(cat "$w/out.md")"
+OPEN_WORK_REVIEWS_SINCE="2026-12-06T09:00:00Z" run; grep -q 'lock leak' "$w/out.md" && ok "a request newer than the bound still counts" || bad "since newer"
+
 # 4. API errors never fail the step and leave the report empty
 printf 'not json' > "$FIX/threads.json"; printf 'not json' > "$FIX/reviews.json"
 run && [ ! -s "$w/out.md" ] && grep -q 'threads could not be read' "$w/out.md.error" && grep -q 'reviews could not be read' "$w/out.md.error" \
@@ -64,6 +71,6 @@ run; [ ! -e "$w/out.md.error" ] && ok "a readable empty state leaves no error fi
 
 # 5. the pipeline uses it only for a bare `@ai fix`
 p="$repo_root/tekton/pipeline-pr-comment-agent.yaml"
-grep -q 'if \[ "\$REQUEST" = "@ai fix" \]; then' "$p" && grep -q 'pr-open-work.sh' "$p" && grep -q 'no unresolved review threads' "$p" && grep -q 'open-work.md.error' "$p" && grep -q "### Needs the owner" "$p" && ok "pipeline: bare @ai fix reads the open work, \`@ai fix ci\` does not, 'nothing to fix' names all three sources" || bad "pipeline wiring"
+grep -q 'if \[ "\$REQUEST" = "@ai fix" \]; then' "$p" && grep -q 'pr-open-work.sh' "$p" && grep -q 'no unresolved review threads' "$p" && grep -q 'open-work.md.error' "$p" && grep -q "### Needs the owner" "$p" && grep -q 'OPEN_WORK_REVIEWS_SINCE' "$p" && ok "pipeline: bare @ai fix reads the open work, \`@ai fix ci\` does not, 'nothing to fix' names all three sources" || bad "pipeline wiring"
 
 [ "$fail" = 0 ] && echo "all ok" || exit 1
