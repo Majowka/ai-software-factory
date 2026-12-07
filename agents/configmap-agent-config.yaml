@@ -2334,9 +2334,9 @@ data:
     hit="$(printf '%s\n' "$cmd" | awk '
         function flush() { for (i = 0; i < n; i++) print held[i]; n = 0 }
         tag != "" { l = $0; sub(/^\t+/, "", l)
-          if (l == tag) { if (shell || (!quoted && subst)) flush(); tag = ""; n = 0 } else { held[n++] = $0; if ($0 ~ /\$\(|`/) subst = 1 }
+          if (l == tag) { if (shell || (!quoted && subst)) flush(); else for (i = 0; i < n; i++) skipped[ns++] = held[i]; tag = ""; n = 0 } else { held[n++] = $0; if ($0 ~ /\$\(|`/) subst = 1 }
           next }
-        { print }
+        { print; if ($0 ~ /[^[:space:]]/) nb++ }
         match($0, /(^|[^<])<<-?[[:space:]]*["'"'"']?[A-Za-z_][A-Za-z0-9_]*/) {
           t = substr($0, RSTART, RLENGTH); quoted = (t ~ /<<-?[[:space:]]*["'"'"']/); sub(/^[^<]?<<-?[[:space:]]*["'"'"']?/, "", t); tag = t; n = 0; subst = 0
           shell = ($0 ~ /(^|[;&|(])[[:space:]]*((sudo|env|exec|xargs|command|nohup|time)[[:space:]]+)*(\/[^[:space:]]*\/)?(bash|sh|zsh|dash|ksh|eval|source)([[:space:]]|$)/) }
@@ -2443,17 +2443,17 @@ data:
       # skipped. Code-file heredocs and heredocs with a pipeline or command chain stay in the scan, so scripts run by bash (directly
       # or after being written to a file) cannot hide their workflow writes. An unquoted delimiter whose body has $( or a backtick, and a body
       # that is never closed, stay in the scan too (the shell runs the substitution). mm round 7 (PR 6984): two notes that merely mentioned
-      # the path were refused. Only that exact heredoc form is skipped; any other command that names the path and redirects is refused.
+      # the path were refused. Only that exact heredoc form is skipped, and only when it is the whole command (a later `bash note.md` could run the body); any other command that names the path and redirects is refused.
       cmd="$(printf '%s\n' "$cmd" | awk '
         function flush() { for (i = 0; i < n; i++) print held[i]; n = 0 }
         tag != "" { l = $0; sub(/^\t+/, "", l)
-          if (l == tag) { if (shell || (!quoted && subst)) flush(); tag = ""; n = 0 } else { held[n++] = $0; if ($0 ~ /\$\(|`/) subst = 1 }
+          if (l == tag) { if (shell || (!quoted && subst)) flush(); else for (i = 0; i < n; i++) skipped[ns++] = held[i]; tag = ""; n = 0 } else { held[n++] = $0; if ($0 ~ /\$\(|`/) subst = 1 }
           next }
-        { print }
+        { print; if ($0 ~ /[^[:space:]]/) nb++ }
         match($0, /(^|[^<])<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+/) {
           t = substr($0, RSTART, RLENGTH); quoted = (t ~ /<<-?[[:space:]]*["'"'"']/); sub(/^[^<]?<<-?[[:space:]]*["'"'"']?/, "", t); tag = t; n = 0; subst = 0
           shell = !($0 ~ /^[[:space:]]*(cat|tee)[[:space:]]+(-a[[:space:]]+)?(>>?[[:space:]]*)?["'"'"']?[^[:space:]"'"'"'<>|;&()$`]+\.md["'"'"']?[[:space:]]*<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+["'"'"']?[[:space:]]*$/) }
-        END { if (tag != "") flush() }')"
+        END { if (tag != "") flush(); if (nb > 1) for (i = 0; i < ns; i++) print skipped[i] }')"
       grep -qE '\.github/workflows' <<<"$cmd" || exit 0
       # fd redirects (2>&1, >/dev/null) are no writes
       w="$(printf '%s' "$cmd" | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g')"
