@@ -55,6 +55,8 @@ spec:
     - name: prepare
       runAfter:
         - authorize
+        # load-factory-config must bind `work`: its memory request picks the node (see the task)
+        - load-factory-config
       workspaces:
         - name: work
           workspace: work
