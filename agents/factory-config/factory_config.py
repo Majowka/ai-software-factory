@@ -707,6 +707,8 @@ SIZE_CMD = re.compile(r"\A@ai[ \t\r\n\f]+(?i:size[ \t\r\n\f]+([sml]))[ \t\r\n\f]
 # `@ai implement` came a minute after `@ai size`, the run loaded the Lease at 12:33:57 and the size was written at 12:34:30)
 SIZE_WAIT_SECONDS = int(os.environ.get("FACTORY_SIZE_WAIT_SECONDS", "240") or 0)
 SIZE_POLL_SECONDS = 10
+# CMD_BOT_ALLOW of agents/reconcile/commands.sh: "login@owner/repo" pairs of a Bot whose size command the reconciler applies
+CMD_BOT_ALLOW = os.environ.get("CMD_BOT_ALLOW", "klaudiuszai[bot]@Majowka/factory-canary").split()
 
 
 def pending_size_command(repo, numbers, ann):
@@ -727,7 +729,12 @@ def pending_size_command(repo, numbers, ann):
         except (RuntimeError, ValueError, OSError):
             continue
         for c in items if isinstance(items, list) else []:
-            if not isinstance(c, dict) or (c.get("user") or {}).get("type") == "Bot":
+            if not isinstance(c, dict):
+                continue
+            user = c.get("user") or {}
+            login = user.get("login") or ""
+            allowed_bot = user.get("type") == "Bot" and f"{login}@{repo}" in CMD_BOT_ALLOW
+            if user.get("type") == "Bot" and not allowed_bot:
                 continue
             m = SIZE_CMD.match(c.get("body") or "")
             # The comment the Lease names is applied, whatever its updated_at says now. Others count by created_at: updated_at also
@@ -736,7 +743,7 @@ def pending_size_command(repo, numbers, ann):
             if c.get("id") == cur.get("comment_id"):
                 continue
             at = str(c.get("created_at") or "")
-            if m and at > cur_at and (best is None or at > best[0]) and can_write(repo, (c.get("user") or {}).get("login") or "", perms):
+            if m and at > cur_at and (best is None or at > best[0]) and (allowed_bot or can_write(repo, login, perms)):
                 best = (at, c.get("id"), m.group(1).lower())
     return best[1:] if best else None
 
