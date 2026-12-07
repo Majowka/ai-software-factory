@@ -215,4 +215,11 @@ echo "$(( $(date +%s) - 10 ))" > "$w/block-opencode"
 l="$(run 'head -c 600 /dev/zero | tr "\\0" x')"
 [ "$(jq -c '[.rc, .ran[0]]' <<<"$l")" = '[0,"opencode"]' ] || fail "after the reset: $l"
 ok "agent-run: after the reset OpenCode is called again"
+# Every pipeline whose failure may be an engine limit gives report-failure the work volume: without out/agent-tasks.jsonl
+# there is no class and no reset time, and the run is never resumed (the pr-review-agent lacked it until this check)
+for f in issue-agent issue-comment-agent pr-comment-agent triage-agent pr-review-agent; do
+  [ "$(awk '/name: report-failure/{p=1} p&&/workspace: work/{print "yes"; exit} /name: record-run/{exit}' "$repo_root/tekton/pipeline-$f.yaml")" = yes ] \
+    || fail "pipeline-$f: report-failure has no work workspace"
+done
+ok "pipelines: report-failure of every resumed pipeline mounts the work workspace"
 echo "all run-resume tests passed"
