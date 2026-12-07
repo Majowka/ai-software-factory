@@ -250,8 +250,8 @@ spec:
               echo "=== Cloning ${REPO_FULL_NAME} at ${HEAD} ==="
               # The credential helper calls gh, which has no token in the review step
               gh auth setup-git
-              git clone --no-tags -- "$REPO_URL" /workspace/repo
-              git -C /workspace/repo fetch -q origin "refs/pull/${PR_NUMBER}/head"
+              git clone --no-tags --single-branch --branch "$BASE" -- "$REPO_URL" /workspace/repo
+              git -C /workspace/repo fetch -q origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/pull/${PR_NUMBER}"
               git -C /workspace/repo checkout -q --detach "$HEAD"
               if [ "$(git -C /workspace/repo rev-parse HEAD)" != "$HEAD" ]; then echo "The checkout is not at ${HEAD}"; exit 1; fi
               git -C /workspace/repo diff --no-color "origin/${BASE}...${HEAD}" > /workspace/pr.diff
@@ -680,8 +680,8 @@ spec:
               [ -n "$BASE" ] || { echo "No base branch from the API"; exit 1; }
               gh auth setup-git
               G=(git -c core.fsmonitor= -c core.hooksPath=/dev/null)
-              "${G[@]}" clone -q --no-tags -- "https://github.com/${REPO_FULL_NAME}.git" "$W/repo"
-              "${G[@]}" -C "$W/repo" fetch -q origin "refs/pull/${PR_NUMBER}/head" || true
+              "${G[@]}" clone -q --no-tags --single-branch --branch "$BASE" -- "https://github.com/${REPO_FULL_NAME}.git" "$W/repo"
+              "${G[@]}" -C "$W/repo" fetch -q origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/pull/${PR_NUMBER}" || true
               "${G[@]}" -C "$W/repo" checkout -q --detach "$REVIEW_HEAD_SHA" \
                 || { "${G[@]}" -C "$W/repo" fetch -q origin "$REVIEW_HEAD_SHA" && "${G[@]}" -C "$W/repo" checkout -q --detach "$REVIEW_HEAD_SHA"; }
               [ "$("${G[@]}" -C "$W/repo" rev-parse HEAD)" = "$REVIEW_HEAD_SHA" ] || { echo "The clean clone is not at the reviewed commit"; exit 1; }
@@ -693,7 +693,7 @@ spec:
     - name: load-factory-config
       # No runAfter: runs in parallel to authorize (one pod fewer in the row before the agent, ~7-10 s). It only reads the
       # default-branch config and labels; every task that acts (agent, review, publish) still comes after authorize
-      # through print-event/prepare, so an unauthorized run ends at authorize before any agent work.
+      # through prepare, so an unauthorized run ends at authorize before any agent work.
       taskRef:
         name: load-factory-config
       params:

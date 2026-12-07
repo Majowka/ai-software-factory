@@ -48,8 +48,8 @@ spec:
     # issue / PR, as a bundle checked by digest: its own TaskRun, before any agent step (docs/factory-yaml.md)
     - name: load-factory-config
       # No runAfter: runs in parallel to authorize (one pod fewer in the row before the agent, ~7-10 s). It only reads the
-      # default-branch config and labels; every task that acts (agent, review, publish) still comes after authorize
-      # through print-event/prepare, so an unauthorized run ends at authorize before any agent work.
+      # default-branch config and labels; every task that acts (agent, review, publish) still comes after authorize,
+      # so an unauthorized run ends at authorize before any agent work.
       taskRef:
         name: load-factory-config
       params:
@@ -176,9 +176,23 @@ spec:
                 printf '\n\n## Comments (oldest first)\n\n'
                 gh api --paginate "repos/${REPO_FULL_NAME}/issues/${ISSUE_NUMBER}/comments" \
                   | jq -s -r --arg bot "$SPEC_BOT" --arg m "$SPEC_MARKER" 'add // [] | sort_by(.created_at) | .[]
-                      | select((.body | startswith("<!-- ai-factory:run-status -->")) or (.user.login == $bot and (.body | startswith($m))) | not)
+                      | select(((.body // "") | startswith("<!-- ai-factory:run-status -->")) or (.user.login == $bot and ((.body // "") | startswith($m))) | not)
                       | "### \(.user.login), \(.created_at)\n\(.body)\n"'
-              } > /workspace/issue.md
+              } > /workspace/issue-full.md
+              # Cap of the issue thread in the prompt: the start (description) and the newest comments stay, the middle is cut;
+              # the agent can read the whole file
+              conv_max="${ISSUE_CONVERSATION_MAX_BYTES:-150000}"
+              [ "$conv_max" -ge 40000 ] 2>/dev/null || conv_max=40000
+              if [ "$(wc -c < /workspace/issue-full.md)" -gt "$conv_max" ]; then
+                {
+                  head -c 20000 /workspace/issue-full.md
+                  printf '\n\n[... the middle of the conversation is cut here; the whole text is in /workspace/issue-full.md ...]\n\n'
+                  tail -c "$((conv_max - 20000))" /workspace/issue-full.md
+                } > /workspace/issue.md
+                echo "Issue thread cut from $(wc -c < /workspace/issue-full.md) to ${conv_max} bytes for the prompt"
+              else
+                cp /workspace/issue-full.md /workspace/issue.md
+              fi
               echo "=== Issue ==="
               cat /workspace/issue.md
 

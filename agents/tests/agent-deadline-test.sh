@@ -62,7 +62,7 @@ for p in issue-agent:implement-and-create-pr:new-issue issue-comment-agent:handl
   [ -n "$v" ] || fail "$pipeline: task verify has no timeout"
   budget="$(awk '/^          tasks: / { print $2; exit }' "$repo_root/tekton/triggertemplate-$trigger.yaml")"
   [ -n "$budget" ] || fail "$trigger: no timeouts.tasks"
-  # 15 minutes for authorize, print-event, fetch-skills and publish
+  # 15 minutes for authorize, load-factory-config and publish
   [ $(( $(dur "$h") + $(dur "$v") + 900 )) -le "$(dur "$budget")" ] \
     || fail "$pipeline: $task $h + verify $v + 15m do not fit timeouts.tasks $budget of $trigger"
   d="$(grep -oE 'date \+%s\) \+ [0-9]+ \* 60 \)\) > /workspace/task-deadline' "$f" | grep -oE '[0-9]+ \* 60' | grep -oE '^[0-9]+')"

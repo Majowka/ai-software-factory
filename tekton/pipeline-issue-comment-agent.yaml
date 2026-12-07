@@ -49,74 +49,14 @@ spec:
           value: $(params.repo-full-name)
         - name: author
           value: $(params.comment-author)
-    - name: print-event
-      runAfter:
-        - authorize
-      params:
-        - name: event-type
-          value: $(params.event-type)
-        - name: repo-full-name
-          value: $(params.repo-full-name)
-        - name: issue
-          value: $(params.issue)
-        - name: issue-title
-          value: $(params.issue-title)
-        - name: comment-author
-          value: $(params.comment-author)
-        - name: comment-body
-          value: $(params.comment-body)
-      taskSpec:
-        params:
-          - name: event-type
-            type: string
-          - name: repo-full-name
-            type: string
-          - name: issue
-            type: string
-          - name: issue-title
-            type: string
-          - name: comment-author
-            type: string
-          - name: comment-body
-            type: string
-        steps:
-          - name: print
-            image: registry.access.redhat.com/ubi9/ubi-minimal:latest
-            env:
-              - name: EVENT_TYPE
-                value: $(params.event-type)
-              - name: REPO_FULL_NAME
-                value: $(params.repo-full-name)
-              - name: ISSUE_NUMBER
-                value: $(params.issue)
-              - name: ISSUE_TITLE
-                value: $(params.issue-title)
-              - name: COMMENT_AUTHOR
-                value: $(params.comment-author)
-              - name: COMMENT_BODY
-                value: $(params.comment-body)
-            script: |
-              #!/usr/bin/env bash
-              set -euo pipefail
-
-              echo "=============== Issue comment event ==============="
-              echo "Event type    : ${EVENT_TYPE}"
-              echo "Repository    : ${REPO_FULL_NAME}"
-              echo "Issue number  : ${ISSUE_NUMBER}"
-              echo "Issue title   : ${ISSUE_TITLE}"
-              echo "Comment author: ${COMMENT_AUTHOR}"
-              echo "Comment       :"
-              printf '%s\n' "$COMMENT_BODY"
-              echo "==================================================="
     # Factory configuration of the repository (.factory/factory.yaml from the default branch) and the labels of the
     # issue / PR, as a bundle checked by digest: its own TaskRun, before any agent step (docs/factory-yaml.md)
     - name: load-factory-config
       # With both volumes, as the first pod that uses `work`: it binds `work` and `skills` on one node and makes the
-      # skills directory (the former fetch-skills task, task-load-factory-config.yaml). Parallel to print-event, which
-      # only prints: one pod fewer in a row before the agent.
+      # skills directory (the former fetch-skills task, task-load-factory-config.yaml).
       # No runAfter: runs in parallel to authorize (one pod fewer in the row before the agent, ~7-10 s). It only reads the
-      # default-branch config and labels; every task that acts (agent, review, publish) still comes after authorize
-      # through print-event/prepare, so an unauthorized run ends at authorize before any agent work.
+      # default-branch config and labels; every task that acts (agent, review, publish) still comes after authorize,
+      # so an unauthorized run ends at authorize before any agent work.
       taskRef:
         name: load-factory-config
       params:
@@ -134,7 +74,7 @@ spec:
       # 1h25m here plus 1h20m for verify fit the run's 3h for all tasks (timeouts.tasks in the trigger templates).
       timeout: 1h25m0s
       runAfter:
-        - print-event
+        - authorize
         - load-factory-config
       workspaces:
         - name: skills
@@ -242,6 +182,8 @@ spec:
                   secretKeyRef:
                     name: github-app
                     key: private-key.pem
+              - name: EVENT_TYPE
+                value: $(params.event-type)
               - name: REPO_URL
                 value: $(params.repo-url)
               - name: REPO_FULL_NAME
@@ -252,6 +194,10 @@ spec:
                 value: $(params.issue-title)
               - name: COMMENT_ID
                 value: $(params.comment-id)
+              - name: COMMENT_AUTHOR
+                value: $(params.comment-author)
+              - name: COMMENT_BODY
+                value: $(params.comment-body)
               - name: BASE_BRANCH
                 value: $(params.base-branch)
               - name: APPROVED_PLAN
@@ -263,6 +209,16 @@ spec:
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
+
+              echo "=============== Issue comment event ==============="
+              echo "Event type    : ${EVENT_TYPE}"
+              echo "Repository    : ${REPO_FULL_NAME}"
+              echo "Issue number  : ${ISSUE_NUMBER}"
+              echo "Issue title   : ${ISSUE_TITLE}"
+              echo "Comment author: ${COMMENT_AUTHOR}"
+              echo "Comment       :"
+              printf '%s\n' "$COMMENT_BODY"
+              echo "==================================================="
 
               # The agent steps of this task stop on their own 20 minutes before its 1h25m timeout (AGENT_DEADLINE in agent-run.sh):
               # the reserve covers waiting for a node before this step and the checks after the agent.
@@ -293,20 +249,36 @@ spec:
                 plan_go_prepare "$ISSUE_NUMBER" "$APPROVED_PLAN" "$PIPELINERUN"
               fi
 
-              # Whole issue conversation: description and comments (not the factory's own run-status table: it is no input for the agent)
+              # Whole issue conversation: description and comments (not the factory's own run-status table and not the
+              # triggering comment, which is passed separately in NEW COMMENT)
               {
                 printf '# Issue #%s: %s\n\n' "$ISSUE_NUMBER" "$ISSUE_TITLE"
                 gh issue view "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --json body -q '.body // ""'
                 printf '\n## Comments (oldest first)\n\n'
-                gh api --paginate "repos/${REPO_FULL_NAME}/issues/${ISSUE_NUMBER}/comments" | jq -s -r 'add // [] | sort_by(.created_at) | .[] | select((.body // "") | startswith("<!-- ai-factory:run-status -->") | not) | "### \(.user.login), \(.created_at)\n\(.body)\n"'
-              } > /workspace/issue-conversation.md
+                gh api --paginate "repos/${REPO_FULL_NAME}/issues/${ISSUE_NUMBER}/comments" \
+                  | jq -s -r --arg cid "$COMMENT_ID" 'add // [] | sort_by(.created_at) | .[] | select(((.body // "") | startswith("<!-- ai-factory:run-status -->")) or ($cid != "" and ((.id | tostring) == $cid)) | not) | "### \(.user.login), \(.created_at)\n\(.body)\n"'
+              } > /workspace/issue-conversation-full.md
+              # Cap of the conversation in the prompt: the start (description) and the newest comments stay, the middle is cut;
+              # the agent can read the whole file
+              conv_max="${ISSUE_CONVERSATION_MAX_BYTES:-150000}"
+              [ "$conv_max" -ge 40000 ] 2>/dev/null || conv_max=40000
+              if [ "$(wc -c < /workspace/issue-conversation-full.md)" -gt "$conv_max" ]; then
+                {
+                  head -c 20000 /workspace/issue-conversation-full.md
+                  printf '\n\n[... the middle of the conversation is cut here; the whole text is in /workspace/issue-conversation-full.md ...]\n\n'
+                  tail -c "$((conv_max - 20000))" /workspace/issue-conversation-full.md
+                } > /workspace/issue-conversation.md
+                echo "Issue conversation cut from $(wc -c < /workspace/issue-conversation-full.md) to ${conv_max} bytes for the prompt"
+              else
+                cp /workspace/issue-conversation-full.md /workspace/issue-conversation.md
+              fi
               echo "=== Issue conversation ==="
               cat /workspace/issue-conversation.md
               # Technical spec of the triage (only the factory bot's own spec comment), for the plan step
               source /config/plan-spec.sh
               spec_fetch "$ISSUE_NUMBER" /workspace/spec.md
 
-              git clone --branch "$BASE_BRANCH" -- "$REPO_URL" /workspace/repo
+              git clone --single-branch --no-tags --branch "$BASE_BRANCH" -- "$REPO_URL" /workspace/repo
               cd /workspace/repo
 
               # Branch name per AGENTS.md: issue-<number>-<short-kebab-case-description>, plus the comment id so that every comment gets its own branch
@@ -542,7 +514,7 @@ spec:
               fi
               PROMPT="${PROMPT_INTRO}
 
-              The full issue conversation (description and comments) is below.
+              The issue conversation (description and earlier comments) is below.
 
               $(cat /workspace/issue-conversation.md)
 
