@@ -73,6 +73,9 @@ spec:
           env:
             - name: MAX_ACTIVE
               value: "6"
+            # pr-review-agent runs have their own lane on top of MAX_ACTIVE, so a review never waits behind implement runs
+            - name: REVIEW_LANE
+              value: "3"
             - name: POLL_SECONDS
               value: "10"
             # Automatic review runs (pr-review-agent, mode auto or observe): a waiting one starts after this many seconds of quiet
@@ -94,7 +97,7 @@ spec:
             - name: OK_FILE
               value: /shared/reconcile-ok
             - name: RECONCILE_MAX_AGE
-              value: "200"
+              value: "600"
             # Task Leases of repositories outside these (FACTORY_ALL_REPOS runs) go after a day idle (task-lease.sh)
             - name: FACTORY_REPOS
               value: "Majowka/ai-software-factory Majowka/mesh-manager Majowka/infrastructure"
@@ -383,7 +386,7 @@ spec:
               # any other run that waited RUN_AGED_SECONDS (default 300 s, so the 300 s review debounce is no starvation) or belongs to the canary repository (CANARY_REPO) is "aged" as well
               if [ "$rvmode" = enforce ]; then
                 sed -n 's/^start //p' /tmp/plan.txt > /tmp/startall.txt
-                { grep ' aged$' /tmp/startall.txt; grep -v ' aged$' /tmp/startall.txt | grep '^pr-' | grep -v ' A:'; grep -v ' aged$' /tmp/startall.txt | grep -v '^pr-' | grep -v ' A:'; grep -v ' aged$' /tmp/startall.txt | grep ' A:'; } > /tmp/waiting.txt
+                { grep ' aged$' /tmp/startall.txt | grep '^pr-'; grep ' aged$' /tmp/startall.txt | grep -v '^pr-'; grep -v ' aged$' /tmp/startall.txt | grep '^pr-' | grep -v ' A:'; grep -v ' aged$' /tmp/startall.txt | grep -v '^pr-' | grep -v ' A:'; grep -v ' aged$' /tmp/startall.txt | grep ' A:'; } > /tmp/waiting.txt
               else
                 { sed -n 's/^start \(pr-\)/\1/p' /tmp/plan.txt; sed -n '/^start pr-/d; s/^start //p' /tmp/plan.txt; } > /tmp/waiting.txt
               fi
@@ -397,7 +400,11 @@ spec:
               fi
               state="active ${active}/${MAX_ACTIVE}, waiting ${waiting} (${held} held behind a run of the same task, ${mapwait} waiting for the task of their pull request)"
               [ "$state" = "$last" ] || { echo "$(date -u +%FT%TZ) ${state}"; last="$state"; }
-              free=$((MAX_ACTIVE - active))
+              # Review lane: up to REVIEW_LANE active reviews do not count against MAX_ACTIVE
+              reviews="$(jq -s '[.[] | select((.pending | not) and (.done | not) and (.name | startswith("pr-review-agent-")))] | length' /tmp/runs.jsonl)"
+              lane="${REVIEW_LANE:-0}"
+              rfree=$((lane - reviews)); [ "$rfree" -gt 0 ] || rfree=0
+              free=$((MAX_ACTIVE - active + (reviews < lane ? reviews : lane)))
               # On the fallback engine the cap counts the slots in use, not the active runs: a run that is between agent steps
               # (checkout, verify, gates) holds no slot and must not keep one empty. In use = live slot Leases + live queue
               # tickets of the engine (llm-slot.sh) + runs that started lately and may not have reached their agent step yet
@@ -416,7 +423,12 @@ spec:
                 fi
               fi
               [ -z "$llm_cap" ] || [ $((llm_cap - llm_used)) -ge "$free" ] || free=$((llm_cap - llm_used))
-              while [ "$free" -gt 0 ] && read -r run task rev _; do
+              [ "$llm_cap" != 0 ] || rfree=0
+              while [ $((free + rfree)) -gt 0 ] && read -r run task rev _; do
+                inlane=0
+                if [[ "$run" == pr-review-agent-* ]] && [ "$rfree" -gt 0 ]; then inlane=1
+                elif [ "$free" -le 0 ]; then continue
+                fi
                 # Reviews of one pull request: counted in annotation ai-factory/review-starts of its Lease (every started run);
                 # an automatic one over REVIEW_MAX_PER_DAY in REVIEW_WINDOW_SECONDS is deleted (enforce) or only logged (observe).
                 # `@ai review` by a person (M:) is counted, never refused.
@@ -450,7 +462,8 @@ spec:
                 code="$(api PATCH "${runs_path}/${run}" /tmp/patch.json \
                   -H 'Content-Type: application/merge-patch+json' --data "$(jq -cn --argjson m "$meta" '$m + {spec: {status: null}}')")"
                 if [ "$code" = 200 ]; then
-                  echo "$(date -u +%FT%TZ) started ${run}$([ "$task" = - ] || echo " (task ${task})")"; free=$((free - 1))
+                  echo "$(date -u +%FT%TZ) started ${run}$([ "$task" = - ] || echo " (task ${task})")"
+                  if [ "$inlane" = 1 ]; then rfree=$((rfree - 1)); else free=$((free - 1)); fi
                   # Counted when it started (enforce only: observe writes nothing); a person's review (M:) is counted too
                   [ "$rvmode" = enforce ] && [ -n "$rkey" ] && { task_review_take "$rkey" "$run" 0 "${REVIEW_WINDOW_SECONDS:-86400}" || task_review_take "$rkey" "$run" 0 "${REVIEW_WINDOW_SECONDS:-86400}" || { echo "could not count the review ${run} of ${rkey}, tried again next round" >&2; echo "$rkey $run" >> /tmp/review-unrecorded.txt; }; }
                 else
