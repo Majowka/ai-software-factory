@@ -5429,6 +5429,18 @@ data:
       fi
     } | head -c "$max_bytes" > "$out"
     echo "Open review work of #${pr}: ${n} unresolved thread(s), latest requesting review: $([ -n "$review" ] && echo yes || echo no)"
+  # pr-review-settled.sh <repo> <pr> <head sha> <reviewer>: exit 0 when the newest deciding review (APPROVED, CHANGES_REQUESTED, DISMISSED)
+  # of that reviewer is an APPROVED one on the current head commit. A later COMMENTED review of the same reviewer ("Already
+  # approved, CI green") then asks for nothing. Any other state, or an API error, exits 1 (the run goes on as before).
+  pr-review-settled.sh: |
+    #!/usr/bin/env bash
+    set -uo pipefail
+    repo="$1"; pr="$2"; head="$3"; who="$4"
+    state="$(gh api --paginate "repos/${repo}/pulls/${pr}/reviews" 2>/dev/null | jq -rs --arg who "$who" --arg head "$head" 'add // []
+      | map(select(.user.login == $who and (.state | IN("CHANGES_REQUESTED", "APPROVED", "DISMISSED"))))
+      | sort_by(.submitted_at // "") | last // empty
+      | if .state == "APPROVED" and .commit_id == $head then "settled" else "open" end')" || exit 1
+    [ "$state" = "settled" ]
   # Known failures of a repository's own CI, read by ci-failures.sh: one '<extended regex><TAB><explanation>' per line,
   # matched (case-insensitive) against the check name and the tail of its log. Key: ci-known--<owner>--<repo>.txt.
   ci-known--majowka--mesh-manager.txt: |

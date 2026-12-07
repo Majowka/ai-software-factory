@@ -359,6 +359,20 @@ spec:
                 fi
               fi
 
+              # A review that does not start with `@ai` and only comments, after the same reviewer approved this very head commit
+              # ("Already approved, CI green"), asks for nothing: with no unresolved thread and no red CI the run is skipped
+              # (it used to run plan and implement and push nothing, asf#432).
+              if [ "$EVENT_TYPE" = "pull_request_review" ] && ! printf '%s\n' "$COMMENT_BODY" | head -n 1 | grep -Eiq '^[[:space:]]*@ai([[:space:]]|$)' \
+                 && bash /config/pr-review-settled.sh "$REPO_FULL_NAME" "$PR_NUMBER" "$PR_HEAD" "$COMMENT_AUTHOR"; then
+                bash /config/pr-open-work.sh "$REPO_FULL_NAME" "$PR_NUMBER" /workspace/open-work.md || : > /workspace/open-work.md
+                bash /config/ci-failures.sh "$REPO_FULL_NAME" "$PR_HEAD" /workspace/ci-failures.md || : > /workspace/ci-failures.md
+                if [ ! -s /workspace/open-work.md ] && [ ! -s /workspace/open-work.md.error ] && [ ! -s /workspace/ci-failures.md ]; then
+                  echo "Review of ${COMMENT_AUTHOR} only comments after approving ${PR_HEAD:0:7}; no open threads, CI green: nothing to do"
+                  touch /workspace/skip; exit 0
+                fi
+                : > /workspace/open-work.md; : > /workspace/ci-failures.md
+              fi
+
               # Clone in the background, in parallel with the conversation (and normal-comment CI check) below (they only call
               # the GitHub API); waited for before the plan. Only the head branch, the base and the default branch, no tags:
               # a full clone also downloads every other branch (factory branches with build output); mm #6985 spent 4 minutes
