@@ -41,6 +41,8 @@ factory_send_review_fix "$(ev https://github.com/o/r/pull/7#pullrequestreview-12
 jq -r .comment_body "$w/sent.json" | grep -q 'automatic round 1 of 2' || fail "body not rebuilt"
 grep -q evil "$w/sent.json" && fail "text of the event taken as it is"
 rm "$w/sent.json"
+factory_send_review_fix "$(ev 'https://github.com/o/r/pull/7#x' 'release/a+b@1')" || fail "a valid branch name is refused"
+rm "$w/sent.json"
 for bad in 'https://github.com/o/other/pull/7#x' 'https://github.com/o/r/pull/70#x' 'https://github.com/o/r/pull/7#x y'; do
   factory_send_review_fix "$(ev "$bad")" 2>/dev/null && fail "accepted url $bad"
 done

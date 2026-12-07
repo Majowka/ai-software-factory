@@ -4663,7 +4663,7 @@ data:
       url="$(jq -r '.url // ""' <<<"$ev")"; id="$(jq -r '.id // ""' <<<"$ev")"; base="$(jq -r '.base // ""' <<<"$ev")"
       round="$(jq -r '.round // ""' <<<"$ev")"; max="$(jq -r '.max // ""' <<<"$ev")"
       [[ "$url" == "https://github.com/${REPO_FULL_NAME}/pull/${PR_NUMBER}#"* && "$url" =~ ^[A-Za-z0-9:/._#-]+$ ]] || { echo "factory_send_review_fix: bad url" >&2; return 1; }
-      [[ "$id" =~ ^[A-Za-z0-9_-]{1,40}$ && "$round" =~ ^[0-9]{1,2}$ && "$max" =~ ^[0-9]{1,2}$ && "$base" =~ ^[A-Za-z0-9._/-]{1,200}$ ]] \
+      [[ "$id" =~ ^[A-Za-z0-9_-]{1,40}$ && "$round" =~ ^[0-9]{1,2}$ && "$max" =~ ^[0-9]{1,2}$ && ${#base} -le 200 ]] && git check-ref-format "refs/heads/$base" \
         || { echo "factory_send_review_fix: bad fields" >&2; return 1; }
       payload="$(jq -cn --arg repo "$REPO_FULL_NAME" --arg n "$PR_NUMBER" --arg id "$id" --arg url "$url" \
         --arg title "$(jq -r '.title // "" | tostring' <<<"$ev")" --arg base "$base" --arg body "$(review_fix_body "$url" "$round" "$max")" \
