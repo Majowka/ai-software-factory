@@ -585,7 +585,7 @@ data:
     dep_guard_run() {
       case "$task" in IMPLEMENT|FIX|CI_FIX) ;; *) return 0 ;; esac
       [ -f /workspace/dep-pr ] && [ -s /workspace/start-sha ] && [ -f /config/dep-downgrade-guard.py ] || return 0
-      python3 /config/dep-downgrade-guard.py /workspace/repo "$(cat /workspace/start-sha)" /workspace/out 2>&1 | tee -a "$log" || true
+      python3 /config/dep-downgrade-guard.py /workspace/repo "$(cat /workspace/start-sha)" /workspace/out /workspace/dep-pr 2>&1 | tee -a "$log" || true
     }
     trap 'rm -f "$prompt_file"; dep_guard_run' EXIT; printf '%s' "$prompt" > "$prompt_file"
     # Dependency work (policy part `deps`): the registry of the pod, no install scripts of other people's packages, the same npm cache as the verify gate (env_frontend)
@@ -2233,6 +2233,7 @@ data:
     #!/usr/bin/env python3
     import json, os, re, subprocess, sys
     repo, start, out = sys.argv[1], sys.argv[2], sys.argv[3]
+    title_file = sys.argv[4] if len(sys.argv) > 4 else ""
     def git(*a):
         r = subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True)
         return r.stdout if r.returncode == 0 else None
@@ -2284,6 +2285,33 @@ data:
             print("dep-downgrade-guard: " + msg)
     except Exception as e:
         print(f"dep-downgrade-guard: skipped ({e})", file=sys.stderr)
+    # Second check (mm #7179, run after the downgrade): an EARLIER run already lowered the bump, so this run changes nothing and the diff check above
+    # stays silent. The target comes from the pull request title ("Update dependency typescript to v7", "bump x from 1 to 2.3"): a package.json on the
+    # head that holds that package LOWER than the target means the pull request does not carry its bump (needs-human, nothing is changed here).
+    try:
+        title = open(title_file).read() if title_file and os.path.isfile(title_file) else ""
+        m = re.search(r"(?i)\b(?:update|bump|upgrade)\s+(?:dependency\s+)?(@?[\w.\-]+(?:/[\w.\-]+)?)\s+(?:\S+\s+)?to\s+(?:v|\^|~)?(\d+(?:\.\d+){0,2})", title)
+        if m and not os.path.exists(os.path.join(out, "needs-human")):
+            pkg, tv = m.group(1), m.group(2)
+            target = tuple(int(x) for x in tv.split("."))
+            low = []
+            for f in (git("ls-files", "--", "package.json", "**/package.json") or "").split():
+                if "node_modules" in f.split("/"): continue
+                try: deps = pkg_deps(open(os.path.join(repo, f)).read())
+                except Exception: continue
+                for (sec, k), v in deps.items():
+                    if k != pkg: continue
+                    cur = ver(v)
+                    if cur and cur[:len(target)] < target:
+                        low.append(f"{f}: {k} {v}")
+            if low:
+                os.makedirs(out, exist_ok=True)
+                msg = f"Not fixable: peer conflict or an earlier fix lowered the bump: the pull request title says {pkg} to {tv}, but the head still has " + "; ".join(low[:5]) + ". A person decides (check which package requires the older range)."
+                open(os.path.join(out, "needs-human"), "w").write(msg[:300] + "\n")
+                open(os.path.join(out, "no-auto-merge"), "w").close()
+                print("dep-downgrade-guard: " + msg)
+    except Exception as e:
+        print(f"dep-downgrade-guard: head check skipped ({e})", file=sys.stderr)
   # PreToolUse guard for Bash, called by deny-source-print.sh for what its extension rules do not catch (mm #6520, run ce3ec24e: several `sed -n` in one
   # command and a python heredoc that rewrote install.sh and a test file went through). Python with shlex: quote-aware, loops, variables, heredocs.
   # Prints of any file (logs and scratch files excepted) and shell rewrites of tracked files are refused with the right tool named; 6 refusals per session.

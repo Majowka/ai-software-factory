@@ -35,6 +35,15 @@ git checkout -q . ; echo '{"devDependencies":{"typescript":"^7.1.0"}}' > e2e/pac
 git checkout -q . ; rm -rf "$out"; echo '{ broken' > e2e/package.json; echo '{"devDependencies":{"typescript":"^5.0.0"}}' > frontend/package.json
 python3 "$w/guard.py" "$w/r" "$start" "$out" > "$w/log2"
 grep -q "typescript ^7.0.0 -> ^5.0.0" "$w/log2" && ok "an invalid package.json is skipped, the downgrade elsewhere is still caught" || bad "invalid json disabled the guard: $(cat "$w/log2")"
+# head check (mm #7179, an earlier run lowered the bump): no diff in this run, the PR title says typescript to v7, the head holds ^5.2.2
+git checkout -q . ; rm -rf "$out"; echo '{"devDependencies":{"typescript":"^5.2.2"}}' > frontend/package.json; git commit -qam "earlier run lowered ts"; start2="$(git rev-parse HEAD)"
+printf 'Update dependency typescript to v7\n' > "$w/title"
+python3 "$w/guard.py" "$w/r" "$start2" "$out" "$w/title" > "$w/log3"
+grep -q "Not fixable" "$out/needs-human" 2>/dev/null && [ -f "$out/no-auto-merge" ] && grep -q "typescript" "$w/log3" && ok "an earlier downgrade (no diff in this run) is caught from the PR title" || bad "head check missed: $(cat "$w/log3")"
+rm -rf "$out"; printf 'Update dependency typescript to v5\n' > "$w/title"
+[ -z "$(python3 "$w/guard.py" "$w/r" "$start2" "$out" "$w/title")" ] && [ ! -e "$out/needs-human" ] && ok "head matches the target: silent" || bad "head check false positive"
+rm -rf "$out"; printf 'Update dependency eslint to v9\n' > "$w/title"
+[ -z "$(python3 "$w/guard.py" "$w/r" "$start2" "$out" "$w/title")" ] && ok "package not in the repo: silent" || bad "false positive on another package"
 # wiring
 grep -q 'dep_guard_run' "$w/agent-run.sh" && grep -q 'IMPLEMENT|FIX|CI_FIX' "$w/agent-run.sh" && grep -q '/workspace/dep-pr' "$w/agent-run.sh" && ok "agent-run.sh runs it for implement/fix/ci-fix on dependency PRs" || bad "not wired"
 grep -q 'dep-pr' "$repo_root/tekton/pipeline-pr-comment-agent.yaml" && ok "pr-comment-agent marks dependency pull requests" || bad "no marker"
