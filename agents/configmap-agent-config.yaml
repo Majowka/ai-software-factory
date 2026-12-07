@@ -2443,7 +2443,7 @@ data:
       # skipped. Code-file heredocs and heredocs with a pipeline or command chain stay in the scan, so scripts run by bash (directly
       # or after being written to a file) cannot hide their workflow writes. An unquoted delimiter whose body has $( or a backtick, and a body
       # that is never closed, stay in the scan too (the shell runs the substitution). mm round 7 (PR 6984): two notes that merely mentioned
-      # the path were refused. A redirect counts only when its TARGET is under workflows or is built by the shell ($var, backtick).
+      # the path were refused. Only that exact heredoc form is skipped; any other command that names the path and redirects is refused.
       cmd="$(printf '%s\n' "$cmd" | awk '
         function flush() { for (i = 0; i < n; i++) print held[i]; n = 0 }
         tag != "" { l = $0; sub(/^\t+/, "", l)
@@ -2452,14 +2452,14 @@ data:
         { print }
         match($0, /(^|[^<])<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+/) {
           t = substr($0, RSTART, RLENGTH); quoted = (t ~ /<<-?[[:space:]]*["'"'"']/); sub(/^[^<]?<<-?[[:space:]]*["'"'"']?/, "", t); tag = t; n = 0; subst = 0
-          shell = !($0 ~ /(^|[;&|(])[[:space:]]*(cat|tee)[[:space:]]/ && $0 !~ /[|;&]/ && $0 ~ /\.md([[:space:]]|["'"'"']|$)/) }
+          shell = !($0 ~ /^[[:space:]]*(cat|tee)[[:space:]]+(-a[[:space:]]+)?(>>?[[:space:]]*)?["'"'"']?[^[:space:]"'"'"'<>|;&()$`]+\.md["'"'"']?[[:space:]]*<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+["'"'"']?[[:space:]]*$/) }
         END { if (tag != "") flush() }')"
       grep -qE '\.github/workflows' <<<"$cmd" || exit 0
       # fd redirects (2>&1, >/dev/null) are no writes
       w="$(printf '%s' "$cmd" | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g')"
-      # A cd/pushd into the directory makes any redirect a write to it (cd .github/workflows && echo x > ci.yml)
-      grep -qE '(^|[;&|(`[:space:]])(cd|pushd)[[:space:]]+["'"'"']?[^[:space:];&|]*\.github/workflows' <<<"$w" && grep -q '>' <<<"$w" && { what="this command"; deny=1; }
-      [ -n "${deny:-}" ] || grep -qE '>>?\|?[[:space:]]*["'"'"']?[^[:space:];&|<>]*(\.github/workflows|[$`])|(^|[;&|(`[:space:]])(tee|cp|mv|rm|install|patch|truncate|ln)[[:space:]]|sed[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-[a-zA-Z]*i|perl[[:space:]]+-[a-zA-Z]*i|git[[:space:]]+(checkout|restore|apply|rm|mv)' <<<"$w" || exit 0
+      # Any redirect is a write once the command (without the skipped note bodies) names the workflows path: judging the target text
+      # (quotes, escaped newlines, >&file, $var, cd into the directory) is a never-ending list of bypasses, so the target is not parsed.
+      grep -qE '>|(^|[;&|(`[:space:]])(tee|cp|mv|rm|install|patch|truncate|ln)[[:space:]]|sed[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-[a-zA-Z]*i|perl[[:space:]]+-[a-zA-Z]*i|git[[:space:]]+(checkout|restore|apply|rm|mv)' <<<"$w" || exit 0
       what="this command"
     else
       path="$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' <<<"$in" 2>/dev/null)" || exit 0
