@@ -2464,10 +2464,13 @@ data:
             while i < len(cur):
                 t = cur[i]
                 if re.fullmatch(r"\d*>>?|>\||&>>?", t) and i + 1 < len(cur):
-                    if t.startswith("2") or (t in (">", ">>", ">|") and c and c[-1] == "2"):
-                        if not t.startswith("2"):
-                            c.pop()
+                    if not t.startswith("2") and t in (">", ">>", ">|") and c and c[-1] == "2":
+                        c.pop()
+                        fd2 = True
                     else:
+                        fd2 = t.startswith("2")
+                    # only a redirect of fd 2 to /dev/null is ignored; any other target is a write
+                    if not (fd2 and cur[i + 1] == "/dev/null"):
                         ro.append(cur[i + 1])
                     i += 2; continue
                 if re.fullmatch(r"\d*>&|<&", t):

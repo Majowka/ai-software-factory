@@ -81,25 +81,27 @@ STUB
 
 # 1. Exiting while holding a slot releases it AND still runs the previous EXIT trap
 mkdir -p "$w/c1/leases"; : > "$w/c1/k.log"; : > "$w/c1/events.log"
-LEASES_DIR="$w/c1/leases" K_LOG="$w/c1/k.log" EVENTS="$w/c1/events.log" W="$w" bash -euo pipefail -c '
+LEASES_DIR="$w/c1/leases" K_LOG="$w/c1/k.log" EVENTS="$w/c1/events.log" W="$w" LLM_SLOTS_OPENCODE=1 LLM_SLOT_SA_DIR="$w/sa" LLM_SLOT_RENEW_SECONDS=60 bash -euo pipefail -c '
   source "$W/llm-slot.sh"
   source "$W/stub.sh"
   trap '\''echo prev-exit-ran >> "$EVENTS"'\'' EXIT
-  LLM_SLOTS_OPENCODE=1 LLM_SLOT_SA_DIR="$W/sa" LLM_SLOT_RENEW_SECONDS=60 llm_slot_acquire opencode "$W/c1/run.log" >/dev/null
+  llm_slot_acquire opencode "$W/c1/run.log" >/dev/null
 '
+[ -f "$w/c1/leases/llm-slot-opencode-0.json" ] || fail "c1: slot never acquired"
 [ "$(jq -r '.spec.holderIdentity // ""' "$w/c1/leases/llm-slot-opencode-0.json")" = "" ] || fail "c1: slot not released on EXIT"
 [ "$(cat "$w/c1/events.log")" = "prev-exit-ran" ] || fail "c1: previous EXIT trap did not run: $(cat "$w/c1/events.log")"
 ok "EXIT while holding a slot releases the slot and chains the previous EXIT trap"
 
 # 2. Normal llm_slot_release restores the previous EXIT trap
 mkdir -p "$w/c2/leases"; : > "$w/c2/k.log"; : > "$w/c2/events.log"
-LEASES_DIR="$w/c2/leases" K_LOG="$w/c2/k.log" EVENTS="$w/c2/events.log" W="$w" bash -euo pipefail -c '
+LEASES_DIR="$w/c2/leases" K_LOG="$w/c2/k.log" EVENTS="$w/c2/events.log" W="$w" LLM_SLOTS_OPENCODE=1 LLM_SLOT_SA_DIR="$w/sa" LLM_SLOT_RENEW_SECONDS=60 bash -euo pipefail -c '
   source "$W/llm-slot.sh"
   source "$W/stub.sh"
   trap '\''echo prev-exit-restored >> "$EVENTS"'\'' EXIT
-  LLM_SLOTS_OPENCODE=1 LLM_SLOT_SA_DIR="$W/sa" LLM_SLOT_RENEW_SECONDS=60 llm_slot_acquire opencode "$W/c2/run.log" >/dev/null
+  llm_slot_acquire opencode "$W/c2/run.log" >/dev/null
   llm_slot_release
 '
+[ -f "$w/c2/leases/llm-slot-opencode-0.json" ] || fail "c2: slot never acquired"
 [ "$(jq -r '.spec.holderIdentity // ""' "$w/c2/leases/llm-slot-opencode-0.json")" = "" ] || fail "c2: slot not released"
 [ "$(cat "$w/c2/events.log")" = "prev-exit-restored" ] || fail "c2: previous EXIT trap not restored after llm_slot_release: $(cat "$w/c2/events.log")"
 ok "llm_slot_release restores the previous EXIT trap"
@@ -117,12 +119,12 @@ for name, sig, want_rc in (("SIGTERM", signal.SIGTERM, 143), ("SIGINT", signal.S
     ready = os.path.join(d, "ready")
     open(k_log, "w").close(); open(events, "w").close()
     env = os.environ.copy()
-    env.update({"LEASES_DIR": leases, "K_LOG": k_log, "EVENTS": events, "READY": ready, "W": w})
+    env.update({"LLM_SLOTS_OPENCODE": "1", "LLM_SLOT_SA_DIR": w + "/sa", "LLM_SLOT_RENEW_SECONDS": "60", "LEASES_DIR": leases, "K_LOG": k_log, "EVENTS": events, "READY": ready, "W": w})
     script = '''
       source "$W/llm-slot.sh"
       source "$W/stub.sh"
       trap 'echo prev-exit-sig >> "$EVENTS"' EXIT
-      LLM_SLOTS_OPENCODE=1 LLM_SLOT_SA_DIR="$W/sa" LLM_SLOT_RENEW_SECONDS=60 llm_slot_acquire opencode "$W/sig.log" >/dev/null
+      llm_slot_acquire opencode "$W/sig.log" >/dev/null
       echo ready > "$READY"
       sleep 30 &
       wait $!
