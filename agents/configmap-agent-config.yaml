@@ -617,7 +617,8 @@ data:
     }
     # otel_pipeline / otel_run_id: the pipeline and the PipelineRun of this pod, from its name (Tekton: <pipelinerun>-<task>-pod, the
     # PipelineRun is <pipeline>-<generated>), so no pipeline has to pass them. Unknown pod name: "unknown".
-    otel_run_id() { printf '%s' "${HOSTNAME:-}" | sed -nE 's/^((issue-agent|issue-comment-agent|pr-comment-agent|pr-review-agent|requirements-agent|triage-agent)-[a-z0-9]+)-.*/\1/p' | head -n1; }
+    otel_run_id() { printf '%s' "${HOSTNAME:-}" | sed -nE 's/^((issue-agent|issue-comment-agent|pr-comment-agent|pr-review-agent|requirements-agent|triage-agent)(-auto|-obs)?-[a-z0-9]+)-.*/\1/p' | head -n1; }
+    otel_pipeline() { printf '%s' "${HOSTNAME:-}" | sed -nE 's/^(issue-agent|issue-comment-agent|pr-comment-agent|pr-review-agent|requirements-agent|triage-agent)(-auto|-obs)?-[a-z0-9]+-.*/\1/p' | head -n1; }
     otel_phase() { # <task upper case>
       case "$1" in PLAN) echo plan ;; IMPLEMENT) echo implement ;; FIX|CI_FIX) echo fix ;; REVIEW) echo review ;; *) printf '%s' "$1" | tr '[:upper:]_' '[:lower:]-' ;; esac
     }
@@ -627,7 +628,7 @@ data:
     # Low cardinality on purpose (these become metric labels in the collector); the run id and the number go to the task event only.
     # The repository is a public-or-private name, never a person; no author, e-mail or title is ever added.
     otel_ctx_attrs() {
-      local rid pl; rid="$(otel_run_id)"; pl="${rid%-*}"
+      local rid pl; rid="$(otel_run_id)"; pl="$(otel_pipeline)"
       printf ',factory.pipeline=%s,factory.phase=%s,factory.repo=%s,factory.size=%s,factory.engine=%s' "$(otel_clean "$pl")" \
         "$(otel_clean "$(otel_phase "$task")")" "$(otel_clean "${FACTORY_TEL_REPO:-${REPO_FULL_NAME:-}}")" "$(otel_clean "$(printf '%s' "${size:-none}" | tr '[:upper:]' '[:lower:]')")" "$(otel_clean "${engine:-unknown}")"
     }
@@ -638,7 +639,7 @@ data:
     otel_task_event() {
       [ -n "${FACTORY_OTLP_ENDPOINT:-}" ] && command -v jq >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 || return 0
       local rid pl cls
-      rid="$(otel_run_id)"; pl="${rid%-*}"
+      rid="$(otel_run_id)"; pl="$(otel_pipeline)"
       cls="$(jq -cs 'map(select(.tool == "bash") | (.a.c // "")) as $c
         | def n(re): [$c[] | select(test(re))] | length;
         {test: n("(^|[;&| ])(pytest|go test|npm (run )?test|npx (vitest|jest)|vitest|jest|cargo test|make test|phpunit|tox|python3? -m (pytest|unittest))( |$)"),
