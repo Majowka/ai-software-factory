@@ -1052,6 +1052,17 @@ spec:
                 fi
               fi
 
+              # Review work only (CI green, `@ai fix` with open threads / a review that requests changes) and nothing changed: the reply
+              # says so in the same words as an empty CI fix (mm PR 7172: "I changed nothing" under a "Review fix summary"). The label
+              # stays ai:review: a person resolves the threads.
+              if [ -f /workspace/ci-fix-request ] && [ "${PUSHED:-0}" != 1 ] && [ "${NO_PUSH:-0}" != 1 ] && [ "$EVENT_TYPE" != conflict ] \
+                 && [ ! -s /workspace/ci-failures.md ] && [ -s /workspace/open-work.md ] && [ -n "$START_SHA" ] && [ "$(git rev-parse HEAD)" = "$START_SHA" ]; then
+                { printf ':information_source: **No changes, reason: the open review work needed no change in this commit** (already fixed, outdated or not accepted; the agent'"'"'s reasons are below). CI is green, so a person only has to resolve the threads.\n\n'
+                  cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.ow.md
+                mv /workspace/out/summary.ow.md /workspace/out/summary.md
+                ( source /config/run-note.sh && run_note no-change "review work, nothing to change" ) || true
+              fi
+
               # A conflict run that pushed nothing did not resolve the conflict: never a green run with a reply that says it did
               CONFLICT_UNRESOLVED=0
               if [ "$EVENT_TYPE" = conflict ] && [ "${PUSHED:-0}" != 1 ]; then
