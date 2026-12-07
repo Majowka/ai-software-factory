@@ -53,6 +53,7 @@ for t in PLAN REVIEW TRIAGE REQUIREMENTS; do ! policy_has "$t" tests || fail "$t
 policy_has PLAN plan || fail "PLAN misses the plan-shape rule"
 for t in IMPLEMENT FIX CI_FIX; do policy_has "$t" deps || fail "$t misses the dependency rule (npm install and lock file updates must be allowed)"; done
 for t in PLAN REVIEW TRIAGE REQUIREMENTS; do ! policy_has "$t" deps || fail "$t has a dependency rule but installs nothing"; done
+grep -q "export npm_config_ignore_scripts=true" "$w/agent-run.sh" || fail "agent-run.sh does not export npm_config_ignore_scripts=true (install scripts must stay off)"
 grep -q "package-lock.json" <<<"$(agent_policy_prompt IMPLEMENT)" && grep -q "npm install" <<<"$(agent_policy_prompt FIX)" || fail "the dependency text lacks npm install or the lock file"
 ! grep -q 'LSP tool' <<<"$(AGENT_ISOLATED=1 agent_policy_prompt REVIEW)" || fail "the isolated review is told to use LSP"
 grep -q "documentSymbol" <<<"$(agent_policy_prompt CI_FIX)" && grep -q "targeted" <<<"$(agent_policy_prompt CI_FIX)" || fail "the ci-fix text lacks LSP or the test rule"
