@@ -592,7 +592,19 @@ data:
       [ -f /workspace/dep-pr ] && [ -s /workspace/start-sha ] && [ -f /config/dep-downgrade-guard.py ] || return 0
       python3 /config/dep-downgrade-guard.py /workspace/repo "$(cat /workspace/start-sha)" /workspace/out 2>&1 | tee -a "$log" || true
     }
-    trap 'rm -f "$prompt_file"; dep_guard_run' EXIT; printf '%s' "$prompt" > "$prompt_file"
+    agent_cleanup() {
+      local f
+      if declare -F llm_slot_release >/dev/null; then llm_slot_release; fi
+      dep_guard_run
+      for f in "${prompt_file:-}" "${engine_sid_file:-}" "${usage_file:-}" "${tools_file:-}" "${denied_file:-}" "${stall_flag:-}"; do
+        if [ -n "$f" ]; then rm -f "$f"; fi
+      done
+      return 0
+    }
+    trap 'agent_cleanup' EXIT
+    trap 'exit 143' TERM
+    trap 'exit 130' INT
+    printf '%s' "$prompt" > "$prompt_file"
     # Dependency work (policy part `deps`): the registry of the pod, no install scripts of other people's packages, the same npm cache as the verify gate (env_frontend)
     export npm_config_ignore_scripts=true npm_config_audit=false npm_config_fund=false npm_config_update_notifier=false npm_config_cache="${npm_config_cache:-${HOME}/.cache/npm}"
     set -a; source /config/routing.env; [ -f /config/telemetry.env ] && source /config/telemetry.env; set +a
@@ -1543,6 +1555,48 @@ data:
     _llm_held=""      # name of the slot lease this process holds
     _llm_hb_pid=""    # heartbeat loop
     _llm_cur=""       # file with the lease the heartbeat renews
+    _llm_out=""       # temp file for Kubernetes API responses
+    _llm_id=""        # lease holderIdentity
+    _llm_traps_saved=""
+    _llm_prev_exit_spec=""
+    _llm_prev_exit_cmd=""
+    _llm_prev_term_spec=""
+    _llm_prev_int_spec=""
+
+    _llm_trap_cmd() {
+      local spec="$1"
+      [ -n "$spec" ] || return 0
+      eval "set -- $spec"
+      [ "${2:-}" = "--" ] && printf '%s' "${3:-}"
+    }
+
+    _llm_install_traps() {
+      [ -z "$_llm_traps_saved" ] || return 0
+      _llm_prev_exit_spec="$(trap -p EXIT)"
+      _llm_prev_exit_cmd="$(_llm_trap_cmd "$_llm_prev_exit_spec")"
+      _llm_prev_term_spec="$(trap -p TERM)"
+      _llm_prev_int_spec="$(trap -p INT)"
+      _llm_traps_saved=1
+      trap '_llm_on_exit' EXIT
+      trap 'llm_slot_release; exit 143' TERM
+      trap 'llm_slot_release; exit 130' INT
+    }
+
+    _llm_restore_traps() {
+      [ -n "$_llm_traps_saved" ] || return 0
+      _llm_traps_saved=""
+      if [ -n "$_llm_prev_exit_spec" ]; then eval "$_llm_prev_exit_spec"; else trap - EXIT; fi
+      if [ -n "$_llm_prev_term_spec" ]; then eval "$_llm_prev_term_spec"; else trap - TERM; fi
+      if [ -n "$_llm_prev_int_spec" ]; then eval "$_llm_prev_int_spec"; else trap - INT; fi
+      _llm_prev_exit_spec=""; _llm_prev_exit_cmd=""; _llm_prev_term_spec=""; _llm_prev_int_spec=""
+    }
+
+    _llm_on_exit() {
+      local rc=$? prev="$_llm_prev_exit_cmd"
+      llm_slot_release
+      if [ -n "$prev" ]; then eval "$prev"; fi
+      return "$rc"
+    }
 
     _llm_now() { date -u +%Y-%m-%dT%H:%M:%S.%6NZ; }
 
@@ -1569,8 +1623,14 @@ data:
     # Renews the lease named in $_llm_cur every LLM_SLOT_RENEW_SECONDS while it is still ours.
     _llm_heartbeat() {
       local name code
+      _llm_hb_spid=""
       _llm_out="$(mktemp)"
-      while sleep "$_llm_renew"; do
+      trap 'if [ -n "${_llm_hb_spid:-}" ]; then kill "$_llm_hb_spid" 2>/dev/null || true; fi; if [ -n "${_llm_out:-}" ]; then rm -f "$_llm_out"; fi' EXIT
+      trap 'exit 0' TERM INT
+      while :; do
+        sleep "$_llm_renew" & _llm_hb_spid=$!
+        wait "$_llm_hb_spid" 2>/dev/null || break
+        _llm_hb_spid=""
         name="$(cat "$_llm_cur" 2>/dev/null)"; [ -n "$name" ] || continue
         code="$(_llm_k GET "/$name")"
         [ "$code" = 200 ] || continue
@@ -1627,6 +1687,7 @@ data:
       code="$(_llm_k POST "" "$(_llm_lease "$ticket" ai-factory/llm-queue "$engine")")"
       if [ "$code" != 201 ]; then
         echo "LLM slots: cannot create a queue ticket (HTTP ${code}), running ${engine} without a slot" | tee -a "$log"
+        rm -f "$_llm_out" "$_llm_cur"; _llm_out=""; _llm_cur=""
         return 0
       fi
       echo "$ticket" > "$_llm_cur"
@@ -1636,7 +1697,7 @@ data:
       esac
       _llm_tidy_slots
       _llm_heartbeat & _llm_hb_pid=$!
-      trap 'llm_slot_release' EXIT
+      _llm_install_traps
       start="$(date +%s)"
       while :; do
         # Live tickets of this engine in arrival order; stale ones (dead pods) are skipped and deleted after an hour
@@ -1679,16 +1740,20 @@ data:
           echo "LLM slots: no time left before the task's deadline while waiting for ${engine}, leaving the queue" | tee -a "$log"
           llm_slot_release; return 0
         fi
-        sleep $(( 4 + RANDOM % 4 ))
+        sleep $(( 4 + RANDOM % 4 )) & wait $! 2>/dev/null || true
       done
     }
 
     llm_slot_release() {
       local name
-      [ -n "$_llm_hb_pid" ] && { kill "$_llm_hb_pid" 2>/dev/null; wait "$_llm_hb_pid" 2>/dev/null; _llm_hb_pid=""; }
-      name="$(cat "$_llm_cur" 2>/dev/null)"
+      if [ -n "$_llm_hb_pid" ]; then
+        kill "$_llm_hb_pid" 2>/dev/null || true
+        wait "$_llm_hb_pid" 2>/dev/null || true
+        _llm_hb_pid=""
+      fi
+      name="$( [ -n "$_llm_cur" ] && cat "$_llm_cur" 2>/dev/null || true )"
       if [ -n "$name" ] && [ "$(_llm_k GET "/$name")" = 200 ] \
-         && jq -e --arg id "$_llm_id" '.spec.holderIdentity == $id' "$_llm_out" >/dev/null; then
+         && jq -e --arg id "$_llm_id" '.spec.holderIdentity == $id' "$_llm_out" >/dev/null 2>&1; then
         if [ "$name" = "$_llm_held" ]; then
           # Keep the slot object, only drop the holder (a 409 means it expired and someone took it: nothing to do)
           _llm_k PUT "/$name" "$(jq -c 'del(.spec.holderIdentity)' "$_llm_out")" >/dev/null
@@ -1696,7 +1761,10 @@ data:
           _llm_k DELETE "/$name" >/dev/null
         fi
       fi
-      _llm_held=""; [ -n "$_llm_cur" ] && : > "$_llm_cur"
+      _llm_held=""
+      if [ -n "$_llm_cur" ]; then rm -f "$_llm_cur"; _llm_cur=""; fi
+      if [ -n "$_llm_out" ]; then rm -f "$_llm_out"; _llm_out=""; fi
+      _llm_restore_traps
       return 0
     }
 
@@ -2396,8 +2464,15 @@ data:
             while i < len(cur):
                 t = cur[i]
                 if re.fullmatch(r"\d*>>?|>\||&>>?", t) and i + 1 < len(cur):
-                    ro.append(cur[i + 1]); i += 2; continue
+                    if t.startswith("2") or (t in (">", ">>", ">|") and c and c[-1] == "2"):
+                        if not t.startswith("2"):
+                            c.pop()
+                    else:
+                        ro.append(cur[i + 1])
+                    i += 2; continue
                 if re.fullmatch(r"\d*>&|<&", t):
+                    if c and re.fullmatch(r"\d+", c[-1]):
+                        c.pop()
                     i += 2; continue
                 if t == "<" and i + 1 < len(cur):
                     ri.append(cur[i + 1]); i += 2; continue
@@ -2601,9 +2676,18 @@ data:
       new="${new/"$seg"/$note}"; left="${left/"$seg"/}"
     done <<<"$hit"
     if [ "$ok" = 1 ] && [ -n "$(printf '%s' "$left" | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g' | tr -d '[:space:];&|()')" ]; then
-      jq -c --arg c "$new" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: (.tool_input + {command: $c}),
-        permissionDecisionReason: "The parts of this command that print a source file were replaced by an echo; the rest ran. Read source files with the Read tool (offset and limit) or the LSP tool."}}' <<<"$in"
-      exit 0
+      if [ -f /config/bash-guard.py ] && command -v python3 >/dev/null 2>&1; then
+        bg_in="$(jq -c --arg c "$new" '.tool_input.command = $c' <<<"$in" 2>/dev/null)" || bg_in=""
+        if [ -n "$bg_in" ] && bg_out="$(printf '%s' "$bg_in" | python3 /config/bash-guard.py 2>/dev/null)"; then
+          if [ -n "$bg_out" ]; then
+            printf '%s\n' "$bg_out"
+            exit 0
+          fi
+          jq -c --arg c "$new" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: (.tool_input + {command: $c}),
+            permissionDecisionReason: "The parts of this command that print a source file were replaced by an echo; the rest ran. Read source files with the Read tool (offset and limit) or the LSP tool."}}' <<<"$in"
+          exit 0
+        fi
+      fi
     fi
     hit="$(head -n 1 <<<"$hit")"
     jq -cn --arg h "$(printf '%s' "$hit" | cut -c1-120)" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny",
