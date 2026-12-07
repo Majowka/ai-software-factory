@@ -36,7 +36,7 @@ set -uo pipefail
 DRY_RUN="${DRY_RUN:-true}"
 FACTORY_REPO_IDS="${FACTORY_REPO_IDS:-}"
 FACTORY_EVENTS="${FACTORY_EVENTS:-issues issue_comment pull_request pull_request_review pull_request_review_comment check_suite}"
-FACTORY_PR_ACTIONS="${FACTORY_PR_ACTIONS:-closed reopened labeled unlabeled}"
+FACTORY_PR_ACTIONS="${FACTORY_PR_ACTIONS:-closed reopened labeled unlabeled opened ready_for_review synchronize auto_merge_enabled auto_merge_disabled}"
 LOOKBACK_HOURS="${LOOKBACK_HOURS:-72}"
 MAX_PAGES="${MAX_PAGES:-10}"
 MAX_REPLAYS="${MAX_REPLAYS:-5}"
