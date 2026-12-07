@@ -5,7 +5,7 @@
 # like a label (input.sh):
 #   label -> card  mirror_write puts the card's Status and Powód into the same GraphQL request as the label swap of a
 #                  transition (sync_mutations), and adds the issue to the project when it is not on it yet. Every
-#                  SYNC_EVERY seconds (300) one full read of the project (at most SYNC_MAX_ITEMS, 300; Done is archived
+#                  SYNC_EVERY seconds (300) one full read of the project (at most SYNC_MAX_ITEMS, 2000; Done is archived
 #                  by the project's own auto-archive) puts right a card whose Status differs from its label; Etap,
 #                  Silnik, Porażka and PR (task Lease outcome: stage, engines, failure_class, pr_url) are written there
 #                  only when they change, each on its own, an empty one cleared (and are left out first when the write
@@ -22,7 +22,7 @@
 SYNC_PROJECT_ID="${SYNC_PROJECT_ID:-}"
 SYNC_PROJECT_TITLE="${SYNC_PROJECT_TITLE:-Fabryka}"
 SYNC_EVERY="${SYNC_EVERY:-300}"
-SYNC_MAX_ITEMS="${SYNC_MAX_ITEMS:-300}"
+SYNC_MAX_ITEMS="${SYNC_MAX_ITEMS:-2000}"
 SYNC_DIR="$STATE/sync"
 mkdir -p "$SYNC_DIR"
 
@@ -110,6 +110,7 @@ sync_read() {
     [ "$(jq -r '.data.node.items.pageInfo.hasNextPage' "$SYNC_DIR/page.json")" = true ] || return 0
     after="$(jq -r '.data.node.items.pageInfo.endCursor' "$SYNC_DIR/page.json")"
   done
+  echo "sync: project has more than ${SYNC_MAX_ITEMS} items, the rest is not synced (archive Done or raise SYNC_MAX_ITEMS)" >&2
 }
 
 # sync_item_status ITEM: the card's Status now and when it was set ("<name>\t<updatedAt>"), for the re-read before a write
