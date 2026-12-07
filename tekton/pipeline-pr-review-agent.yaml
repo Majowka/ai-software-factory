@@ -510,7 +510,20 @@ spec:
                   if [[ "$blk" =~ ^[0-9]+$ ]] && [ "$blk" -gt "$(date +%s)" ]; then continue; fi
                   echo "$e"; return 0
                 done
-                return 0
+                # No independent engine is free (agy below its reserve, OpenCode blocked): a review by the implementing engine, when it
+                # has credentials and no block, is better than a lost one. The review is then less independent (IMPLEMENT_ENGINE is the
+                # engine that reviewed, review-publish.sh says so). Only after every other engine was tried.
+                e="${IMPLEMENT_ENGINE:-}"
+                case " $TRIED " in *" $e "*) return 0 ;; esac
+                case "$e" in
+                  claude) [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || return 0 ;;
+                  opencode) [ -n "${OPENCODE_API_KEY:-}" ] || return 0 ;;
+                  agy) [ -n "${AGY_AUTH:-}" ] || return 0 ;;
+                  *) return 0 ;;
+                esac
+                blk="$( . /config/llm-slot.sh >/dev/null 2>&1; llm_block_until "$e" 2>/dev/null || echo 0 )"
+                if [[ "$blk" =~ ^[0-9]+$ ]] && [ "$blk" -gt "$(date +%s)" ]; then return 0; fi
+                echo "$e"; return 0
               }
               while :; do
                 RC=0
