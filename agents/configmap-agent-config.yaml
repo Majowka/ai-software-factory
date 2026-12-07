@@ -629,8 +629,10 @@ data:
     }
     # otel_pipeline / otel_run_id: the pipeline and the PipelineRun of this pod, from its name (Tekton: <pipelinerun>-<task>-pod, the
     # PipelineRun is <pipeline>-<generated>), so no pipeline has to pass them. Unknown pod name: "unknown".
-    otel_run_id() { printf '%s' "${HOSTNAME:-}" | sed -nE 's/^((issue-agent|issue-comment-agent|pr-comment-agent|pr-review-agent|requirements-agent|triage-agent)(-auto|-obs)?-[a-z0-9]+)-.*/\1/p' | head -n1; }
-    otel_pipeline() { printf '%s' "${HOSTNAME:-}" | sed -nE 's/^(issue-agent|issue-comment-agent|pr-comment-agent|pr-review-agent|requirements-agent|triage-agent)(-auto|-obs)?-[a-z0-9]+-.*/\1/p' | head -n1; }
+    # The run is the pod name without "-pod" and without the task part: trailing segments made of letters only ("-review", "-handle-pr-comment");
+    # the generated suffix always has a digit (auto: <number>-<hash>, obs: <id>, others: <id>), so it stays whole.
+    otel_run_id() { printf '%s' "${HOSTNAME:-}" | sed -E 's/-pod$//; :a; s/-[a-z]+$//; ta' | sed -nE '/^(issue-agent|issue-comment-agent|pr-comment-agent|pr-review-agent|requirements-agent|triage-agent)(-auto|-obs)?-[a-z0-9-]+$/p'; }
+    otel_pipeline() { printf '%s' "${HOSTNAME:-}" | sed -nE 's/^(issue-agent|issue-comment-agent|pr-comment-agent|pr-review-agent|requirements-agent|triage-agent)(-auto|-obs)?-[a-z0-9-]+$/\1/p' | head -n1; }
     otel_phase() { # <task upper case>
       case "$1" in PLAN) echo plan ;; IMPLEMENT) echo implement ;; FIX|CI_FIX) echo fix ;; REVIEW) echo review ;; *) printf '%s' "$1" | tr '[:upper:]_' '[:lower:]-' ;; esac
     }

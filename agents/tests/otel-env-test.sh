@@ -35,10 +35,15 @@ done
 [ "$(jq -r '.resourceLogs[0].scopeLogs[0].logRecords[0].attributes[] | select(.key=="factory.bash.test") | .value.intValue' <<<"$b")" = 1 ] || fail "bash test class"
 [ "$(jq -r '.resourceLogs[0].scopeLogs[0].logRecords[0].attributes[] | select(.key=="factory.bash.other") | .value.intValue' <<<"$b")" = 1 ] || fail "bash other class"
 grep -qF 'go test' <<<"$b" && fail "command text exported"
-for h in pr-review-agent-auto-7465001-review-pod pr-review-agent-obs-387-review-pod pr-review-agent-7465058316-review-pod; do
-  HOSTNAME="$h"; want="${h%-review-pod}"
+while read -r h want pl; do
+  HOSTNAME="$h"
   [ "$(otel_run_id)" = "$want" ] || fail "run id of $h is $(otel_run_id), want $want"
-  [ "$(otel_pipeline)" = pr-review-agent ] || fail "pipeline of $h is $(otel_pipeline)"
-done
+  [ "$(otel_pipeline)" = "$pl" ] || fail "pipeline of $h is $(otel_pipeline), want $pl"
+done <<'NAMES'
+pr-review-agent-auto-7160-7e3ae824306b-review-pod pr-review-agent-auto-7160-7e3ae824306b pr-review-agent
+pr-review-agent-obs-1239095803-review-pod pr-review-agent-obs-1239095803 pr-review-agent
+pr-review-agent-7465058316-review-pod pr-review-agent-7465058316 pr-review-agent
+pr-comment-agent-i7464394242-handle-pr-comment-pod pr-comment-agent-i7464394242 pr-comment-agent
+NAMES
 rm -rf "$w"
 echo "otel env test passed"
