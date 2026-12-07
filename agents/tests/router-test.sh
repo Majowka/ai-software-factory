@@ -9,6 +9,7 @@ fails=0
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
 cm="$repo_root/agents/configmap-agent-config.yaml"
 awk '/^    router_remaining\(\) \{/ { on = 1 } on && /^    if \[ "\$\(pick ROUTER off\)" = on \]/ { exit } on { sub(/^    /, ""); print }' "$cm" > "$w/router.sh"
+check "the guard: no label, no fixed engine (nofb, AGENT_ENGINE_FIXED), no factory.yaml engine" 'grep -q "pick ROUTER off)\" = on \] && \[ -z \"\${label:-}\" \] && \[ -z \"\$nofb\" \] && \[ -z \"\${AGENT_ENGINE_FIXED:-}\" \] && \[ -z \"\${fc_engine:-}\" \]" "$cm"'
 check "router functions found" '[ -s "$w/router.sh" ] && grep -q "^router_pick()" "$w/router.sh"'
 mkdir -p "$w/bin" "$w/home"
 export HOME="$w/home" PATH="$w/bin:$PATH"
@@ -42,6 +43,7 @@ r="$(run PLAN claude none 1)"; check "plan, OpenCode out, Claude fresh: Claude" 
 r="$(run PLAN claude soft 1)"; check "plan, OpenCode out, Claude above the mix threshold: agy (0.6 > 0.44)" '[[ "$r" == agy\|* ]]'
 r="$(run TRIAGE opencode none 1)"; check "triage, OpenCode out: agy (no speed penalty, ties spare Claude), reason is logged" '[[ "$r" == agy\|*"(not-critical;"* ]]'
 r="$(run PLAN claude hard 1)"; check "plan, Claude and OpenCode blocked: agy" '[[ "$r" == agy\|* ]]'
+r="$(run IMPLEMENT opencode none 0)"; check "agy is not read when it cannot beat OpenCode (critical, 0.6 < 1.1)" '[[ "$r" == opencode\|* && "$r" != *agy=* ]]'
 r="$(AGY_5H=0.05 run PLAN claude hard 1 || echo none)"; check "everything blocked or under the reserve: no pick" '[ "$r" = none ]'
 echo "$r" > /dev/null
 [ "$fails" -eq 0 ] && echo "all tests passed" || { echo "$fails failed"; exit 1; }

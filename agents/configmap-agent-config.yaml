@@ -1302,9 +1302,11 @@ data:
       [[ " $(pick ROUTER_CRITICAL 'PLAN IMPLEMENT FIX CI_FIX') " == *" ${task} "* ]] && crit=1
       # ties go to the engine listed first: on the critical path Claude before agy, elsewhere agy before Claude (spare Claude)
       for e in $([ "$crit" = 1 ] && echo "opencode claude agy" || echo "opencode agy claude"); do
-        rem="$(router_remaining "$e")"; [ "$rem" != "-" ] || continue
         speed=1; [ "$crit" = 1 ] && speed="$(pick "ROUTER_SPEED_$(printf '%s' "$e" | tr '[:lower:]' '[:upper:]')" 1)"
         bonus=1; [ "$e" = "$engine" ] && bonus="$(pick ROUTER_HOME_BONUS 1.1)"
+        # agy's reading costs a call (`/usage`, a login unpack): not made when even a full remaining share cannot beat the best so far
+        if [ "$e" = agy ] && ! awk -v s="$speed" -v b="$bonus" -v y="$bestscore" 'BEGIN{exit !(s*b > y)}'; then continue; fi
+        rem="$(router_remaining "$e")"; [ "$rem" != "-" ] || continue
         score="$(awk -v r="$rem" -v s="$speed" -v b="$bonus" 'BEGIN{printf "%.3f", r*s*b}')"
         parts="${parts:+${parts} }${e}=${score}(left $(awk -v r="$rem" 'BEGIN{printf "%d", r*100}')%)"
         if awk -v x="$score" -v y="$bestscore" 'BEGIN{exit !(x > y)}'; then best="$e"; bestscore="$score"; fi
