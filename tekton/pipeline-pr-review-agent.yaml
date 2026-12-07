@@ -101,7 +101,7 @@ spec:
           - name: skip
             description: '"true" when there is nothing to review (closed, draft in mode auto, fork), else "false"'
           - name: engine
-            description: Engine that reviews (opencode or claude), fixed here; agent-run.sh does not choose it for a review
+            description: Engine that reviews (opencode, claude or agy), fixed here; agent-run.sh does not choose it for a review
         workspaces:
           - name: work
             mountPath: /workspace

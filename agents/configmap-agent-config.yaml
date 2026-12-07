@@ -1200,6 +1200,9 @@ data:
       mkdir -p "$HOME"
       if ! printf '%s' "${AGY_AUTH:-}" | base64 -d 2>/dev/null | tar -xz -C "$HOME" 2>/dev/null; then
         echo "=== ${task}: no usable agy login (secret antigravity-auth): not calling agy ===" | tee -a "$log"
+        # A missing or broken login is the same for every task: close agy for a quarter of an hour, so the router (the review routing
+        # reads only the Leases) stops choosing it, instead of losing one review after another (a review has no fallback)
+        llm_block_set agy $(( $(date +%s) + ${AGY_NO_LOGIN_BLOCK_SECONDS:-900} )) "no usable agy login"
         rc=2; ran+=("agy (no login)"); return
       fi
       # Usage gate: `agy -p /usage --output-format json` is the official, token-free (0 model turns) read of the plan's windows
