@@ -1,6 +1,6 @@
 ---
 name: verify-before-done
-description: Check your own work before reporting it as done. Use before you finish an implementation or a fix: run what the repository runs, read the result, review your diff, and report honestly what passed, failed or was not run.
+description: "Check your own work before reporting it as done. Use before you finish an implementation or a fix: run what the repository runs, read the result, review your diff, and report honestly what passed, failed or was not run."
 ---
 
 # Verify before you say done
