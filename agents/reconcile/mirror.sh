@@ -11,7 +11,7 @@
 #   ai:working      a run waits or works, or a resume is scheduled
 #   ai:review       the last run opened / pushed to a pull request that is open
 #   ai:merge        that pull request has auto-merge on
-#   ai:done         the issue was closed as completed, or its pull request merged; closed as not planned / duplicate:
+#   ai:done         the issue was closed as completed (and no pull request of it is open), or its pull request merged; closed as not planned / duplicate:
 #                   ai:done with Powód "anulowane"
 #   ai:needs-human  questions to the author, a failure without a resume, a cancelled run, or the pull request closed
 #                   without a merge while the issue is open (Powód: "PR zamknięty")
@@ -79,7 +79,8 @@ mirror_want() {
   jq -r '
     def out($l; $r): "\($l)\t\($r)";
     . as $f | ($f.outcome // {}) as $o | ($f.human // {}) as $h
-    | if $f.issue.state == "closed" then
+    # A closed issue whose pull request is still open is not done: the pull request is in work, its label follows its own runs
+    | if $f.issue.state == "closed" and (($f.issue.is_pr | not) and $f.pr != null and $f.pr.state == "open" | not) then
         (if $f.issue.is_pr then (if $f.issue.merged then out("ai:done"; "") else out("ai:done"; "anulowane") end)
          elif ($f.issue.state_reason // "completed") == "completed" then out("ai:done"; "")
          else out("ai:done"; "anulowane") end)
@@ -247,9 +248,32 @@ mirror_tasks() {
     | .[] | select(($of[.task] // "") == "" and (.task as $t | $owned | index($t) | not))' 2>/dev/null
 }
 
+# mirror_stale_prs TASK PRS MODE: PRS (JSON array of reduced pull requests with key, node_id, state, labels) are older pull
+# requests of the task that are closed or merged: their state labels other than ai:done are removed (a merged pull request
+# keeps ai:working / ai:review otherwise). One GraphQL request, within the budget; observe only logs.
+mirror_stale_prs() {
+  local task="$1" prs="$2" m="$3" repo="${1%#*}" ids mutations count code
+  mutations="$(jq -r '[.[] | select(.state != "open") | select(any(.labels[]?; startswith("ai:") and . != "ai:done"))] | to_entries[] | .key as $i | .value as $p
+    | "\($i)\t\($p.key)\t\($p.node_id)\t\([$p.labels[] | select(startswith("ai:") and . != "ai:done")] | join(","))"' <<<"$prs" 2>/dev/null)"
+  [ -n "$mutations" ] || return 0
+  if [ "$m" != enforce ]; then echo "$(date -u +%FT%TZ) observe: ${task} stale pull request labels: $(cut -f2,4 <<<"$mutations" | tr '\t\n' ': ' )"; return 0; fi
+  ids="$(mirror_repo_labels "$repo")" || return 0
+  mutations="$(while IFS=$'\t' read -r i key node labels; do
+    rm=""; for l in ${labels//,/ }; do id="$(awk -v l="$l" '$1 == l { print $2 }' <<<"$ids")"; [ -n "$id" ] && rm="${rm:+$rm,}\"$id\""; done
+    [ -n "$rm" ] && echo "s$i: removeLabelsFromLabelable(input: {labelableId: \"$node\", labelIds: [$rm]}) { clientMutationId }"
+  done <<<"$mutations")"
+  [ -n "$mutations" ] || return 0
+  count="$(grep -c . <<<"$mutations")"
+  budget_take "$count" || { echo "$(date -u +%FT%TZ) mirror: ${task} stale pull request labels wait: ${BUDGET_WHY}"; return 0; }
+  code="$(gql "$(jq -cn --arg m "mutation { $(tr '\n' ' ' <<<"$mutations")}" '{query: $m}')" "$STATE/stale.json")"
+  [ "$code" = 200 ] || { echo "mirror: ${task} stale pull request labels failed (HTTP ${code})" >&2; return 0; }
+  echo "$(date -u +%FT%TZ) mirror: ${task} state labels removed from $count older closed pull request(s)"
+  jq -r --arg t "$(date +%s)" '.[] | select(.state != "open") | . as $p | $p.labels[] | select(startswith("ai:") and . != "ai:done") | "\($p.key) \(.) \($t)"' <<<"$prs" >> "$MIRROR_ECHO_FILE" 2>/dev/null
+}
+
 # mirror_tick: one round (switch mirror observe or enforce)
 mirror_tick() {
-  local m now quota line task repo number facts want label reason f issue_json pr_json pr labels cur n=0 adopted=0 gate conflict \
+  local stale cand m now quota line task repo number facts want label reason f issue_json pr_json pr labels cur n=0 adopted=0 gate conflict \
     targets mutations ids ok
   m="$(mode mirror)"; [ "$m" = off ] && return 0
   [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && return 1
@@ -271,8 +295,9 @@ mirror_tick() {
     if [ "$(jq -r .human_done <<<"$line")" = true ] && [ "$m" = enforce ]; then
       tl_write "$task" 'del(.metadata.annotations["ai-factory/human"])' >/dev/null 2>&1 || true
     fi
-    # A finished task already mirrored as done is not asked again (its Lease goes after a day)
-    [ "$(jq -r '.mirror | split(" ")[0]' <<<"$line")" = ai:done ] && [ "$(jq -r '.active or .pending' <<<"$line")" = false ] && continue
+    # A finished task already mirrored as done is not asked again (its Lease goes after a day), unless it has a pull request:
+    # that one may still be open (conditional GETs, 304 is free)
+    [ "$(jq -r '.mirror | split(" ")[0]' <<<"$line")" = ai:done ] && [ "$(jq -r '(.active or .pending) or (.prs | length > 0)' <<<"$line")" = false ] && continue
     if [ -z "$(jq -r .mirror <<<"$line")" ]; then
       [ "$adopted" -lt "$MIRROR_ADOPT_PER_TICK" ] || continue
       adopted=$((adopted + 1))
@@ -286,9 +311,20 @@ mirror_tick() {
       f="$(mirror_fetch pulls "$repo" "$number")"; [ -n "$f" ] || continue
       pr_json="$(cat "$f")"
     else
+      # The task's current pull request is the last one still open, else the last one; the older closed / merged ones only
+      # lose their stale state labels (mirror_stale_prs)
+      stale="[]"
       for pr in $(jq -r '.prs[]' <<<"$line"); do
-        f="$(mirror_fetch pulls "${pr%#*}" "${pr##*#}")"; [ -n "$f" ] && pr_json="$(jq -c --arg k "$pr" '. + {key: $k}' "$f")"
+        f="$(mirror_fetch pulls "${pr%#*}" "${pr##*#}")"; [ -n "$f" ] || continue
+        cand="$(jq -c --arg k "$pr" '. + {key: $k}' "$f")"
+        if [ "$pr_json" != null ] && [ "$(jq -r .state <<<"$cand")" != open ] && [ "$(jq -r .state <<<"$pr_json")" = open ]; then
+          stale="$(jq -c --argjson c "$cand" '. + [$c]' <<<"$stale")"
+        else
+          [ "$pr_json" != null ] && stale="$(jq -c --argjson c "$pr_json" '. + [$c]' <<<"$stale")"
+          pr_json="$cand"
+        fi
       done
+      mirror_stale_prs "$task" "$stale" "$m"
     fi
     gate=""
     [ "$pr_json" != null ] && [ "$(jq -r '.state' <<<"$pr_json")" = open ] && gate="$(mirror_gate "$(jq -r '.key // empty' <<<"$pr_json")" "$repo" "$(jq -r '.head_sha // empty' <<<"$pr_json")" \
