@@ -59,6 +59,19 @@ run AGENT_ENGINE_FIXED=gemini AGENT_NO_FALLBACK=1
 [ "$rc" != 0 ] && [ ! -s "$w/calls" ] || fail "unknown fixed engine must fail"
 ok "unknown fixed engine fails"
 
+# --- free models of OpenCode Zen: their own model, no Go key, titles on the same model, never another engine ---
+stub opencode 'echo "key=${OPENCODE_API_KEY:-unset} cfg=${OPENCODE_CONFIG_CONTENT:-unset} args=$*" > "'$w'/free-env"; head -c 600 /dev/zero | tr "\0" x'
+for pair in opencode-free:opencode/deepseek-v4.1-flash-free opencode-mimo:opencode/mimo-v2.6-flash-free; do
+  eng="${pair%%:*}"; m="${pair#*:}"
+  run AGENT_ENGINE_FIXED="$eng" AGENT_NO_FALLBACK=1 OPENCODE_API_KEY=gokey
+  [ "$rc" = 0 ] && grep -q "key=unset cfg={\"small_model\":\"$m\"} args=run -m $m\$" "$w/free-env" || fail "$eng (rc $rc): $(cat "$w/free-env")"
+done
+ok "free engines: free model, Go key removed, small_model pinned to it"
+stub opencode 'echo "FreeUsageLimitError: usage limit reached"; exit 1'
+run AGENT_ENGINE_FIXED=opencode-free CLAUDE_CODE_OAUTH_TOKEN=t
+[ "$rc" = 75 ] && ! called claude || fail "free limit must fail without a fallback (rc $rc): $(cat "$w/calls")"
+ok "free engine limit: no fallback"
+
 # --- isolation: AGENT_ISOLATED=1 keeps project configuration out of the engines ---
 stub opencode 'echo "OPENCODE_DISABLE_PROJECT_CONFIG=${OPENCODE_DISABLE_PROJECT_CONFIG:-unset} OPENCODE_DISABLE_EXTERNAL_SKILLS=${OPENCODE_DISABLE_EXTERNAL_SKILLS:-unset} OPENCODE_CONFIG=${OPENCODE_CONFIG}" >> "'$w'/opencode-env"; head -c 600 /dev/zero | tr "\0" x'
 stub claude 'echo "$*" >> "'$w'/claude-args"; cat >> "'$w'/claude-args"; echo "{\"type\":\"result\",\"result\":\"ok\"}"'
