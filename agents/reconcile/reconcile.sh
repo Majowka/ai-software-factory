@@ -564,6 +564,9 @@ while :; do
   go_tick
   # Only after a complete tick: the closed tasks are known (fail-closed, as the dispatcher did)
   [ "$rc" = 0 ] && resume_tick
+  # The runs listed earlier do not include the ones go_tick / resume_tick just created: list again for the mirror (its idle
+  # sweep needs a complete, current listing, RUNS_OK)
+  if list_runs "$STATE/runs.jsonl"; then RUNS_OK=1; else RUNS_OK=0; fi
   mirror_tick
   sync_tick
   review_drop_tick
