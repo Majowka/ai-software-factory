@@ -1254,6 +1254,11 @@ data:
           if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
             echo "agy could not take ${task}: falling back to Claude Code" | tee -a "$log"
             transient=""; run_claude "(fallback from agy)"
+            if [ -n "$claude_limited" ]; then
+              echo "Claude Code hit a usage/rate limit or was refused (${claude_limited}): falling back to OpenCode" | tee -a "$log"
+              fallback="${fallback}; claude limit or refused (${claude_limited})"
+              run_opencode "(fallback from ${used}: usage limit or refused)"
+            fi
           else
             echo "agy could not take ${task}: falling back to OpenCode" | tee -a "$log"
             transient=""; run_opencode "(fallback from agy)"
