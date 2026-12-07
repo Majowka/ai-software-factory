@@ -1159,7 +1159,7 @@ data:
     # quota on this model", "model X is out of quota until <time>") closes llm-block-agy until that time (1 h otherwise).
     agy_quota_re='exhausted your quota|out of quota|individual quota reached|quota exceeded|RESOURCE_EXHAUSTED'
     run_agy() { # $1: note for the header
-      local model raw err out until_ts now_ts t s
+      local model raw err out until_ts now_ts t s u
       model="$(pick AGY_MODEL '')"
       until_ts="$(llm_block_until agy)"; now_ts="$(date +%s)"
       if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -gt "$now_ts" ]; then
@@ -1191,8 +1191,8 @@ data:
         gw="$(jq -r '[.command.data.groups[] | select(.name | test("Gemini")) | .buckets[] | select(.window == "weekly")][0] | "\(.remaining_fraction // 1) \(.reset_time // "")"' <<<"$u" 2>/dev/null)"
         echo "=== ${task}: agy usage left: 5h ${g5%% *}, weekly ${gw%% *} (fractions) ===" | tee -a "$log"
         until_ts=0
-        if awk -v v="${g5%% *}" -v m="$(pick AGY_MIN_5H_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then r5="$(date -d "${g5#* }" +%s 2>/dev/null || echo 0)"; [ "$r5" -gt "$until_ts" ] && until_ts="$r5"; fi
-        if awk -v v="${gw%% *}" -v m="$(pick AGY_MIN_WEEKLY_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then rw="$(date -d "${gw#* }" +%s 2>/dev/null || echo 0)"; [ "$rw" -gt "$until_ts" ] && until_ts="$rw"; fi
+        if awk -v v="${g5%% *}" -v m="$(pick AGY_MIN_5H_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then r5="$(date -d "${g5#* }" +%s 2>/dev/null || echo 0)"; [ "$r5" -gt "$(date +%s)" ] || r5=$(( $(date +%s) + 18000 )); [ "$r5" -gt "$until_ts" ] && until_ts="$r5"; fi
+        if awk -v v="${gw%% *}" -v m="$(pick AGY_MIN_WEEKLY_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then rw="$(date -d "${gw#* }" +%s 2>/dev/null || echo 0)"; [ "$rw" -gt "$(date +%s)" ] || rw=$(( $(date +%s) + 86400 )); [ "$rw" -gt "$until_ts" ] && until_ts="$rw"; fi
         if [ "$until_ts" -gt "$(date +%s)" ]; then
           llm_block_set agy "$until_ts" "agy usage below the reserve"
           echo "=== ${task}: Antigravity usage below the reserve: no task calls agy until $(date -u -d "@${until_ts}" '+%F %H:%M UTC') ===" | tee -a "$log"
