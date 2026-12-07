@@ -136,6 +136,8 @@ spec:
         }
         build_secs() { local t="${VERIFY_BUILD_TIMEOUT:-30m}" n; n="${t%[smh]}"; case "$t" in *m) echo $((n * 60));; *h) echo $((n * 3600));; *) echo "$n";; esac; }
         rm -f "$OUT/verify-note.md" "$OUT/verify-failed" "$OUT/self-review.md" "$OUT/regression-check.md" "$OUT/no-auto-merge" "$OUT/ci-gates.md" "$OUT/stub-scan.md" "$OUT/oom"
+        # The dependency guard (dep-downgrade-guard.py) ran before this task: its merge hold survives the clean-up above
+        [ -f "$OUT/dep-hold" ] && touch "$OUT/no-auto-merge"
         # Notes for the status comment on the issue / PR (run-note.sh)
         run_note() { :; }
         [ -f /config/run-note.sh ] && source /config/run-note.sh

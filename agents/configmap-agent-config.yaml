@@ -2251,9 +2251,10 @@ data:
             m = re.match(r"\s*([A-Za-z0-9_.\-\[\]]+)\s*(==|>=|~=|<=|>)\s*([0-9][^\s,;#]*)", line)
             if m: res[("req", m.group(1).lower())] = m.group(3)
         return res
+    found = []
     try:
         names = (git("diff", "--name-only", start) or "").split()
-        found = []; restore = set()
+        restore = set()
         for f in names:
             base = os.path.basename(f)
             if base == "package.json": parse = pkg_deps
@@ -2282,6 +2283,7 @@ data:
             msg = "The agent lowered a dependency version on a dependency pull request (" + "; ".join(found[:6]) + "): reverted, a person decides. The pull request must keep the version it bumps to; if the cause is a peer conflict (another package requires an older range) the answer of the agent should say so: package X requires Y."
             open(os.path.join(out, "needs-human"), "w").write(msg[:300] + "\n")
             open(os.path.join(out, "no-auto-merge"), "w").close()
+            open(os.path.join(out, "dep-hold"), "w").close()   # verify-build clears no-auto-merge at its start and restores it from this
             print("dep-downgrade-guard: " + msg)
     except Exception as e:
         print(f"dep-downgrade-guard: skipped ({e})", file=sys.stderr)
@@ -2290,8 +2292,8 @@ data:
     # head that holds that package LOWER than the target means the pull request does not carry its bump (needs-human, nothing is changed here).
     try:
         title = open(title_file).read() if title_file and os.path.isfile(title_file) else ""
-        m = re.search(r"(?i)\b(?:update|bump|upgrade)\s+(?:dependency\s+)?(@?[\w.\-]+(?:/[\w.\-]+)?)\s+(?:\S+\s+)?to\s+(?:v|\^|~)?(\d+(?:\.\d+){0,2})", title)
-        if m and not os.path.exists(os.path.join(out, "needs-human")):
+        m = re.search(r"(?i)\b(?:update|bump|upgrade)\s+(?:dependency\s+)?(@?[\w.\-]+(?:/[\w.\-]+)?)\s+(?:from\s+\S+\s+)?to\s+(?:v|\^|~)?(\d+(?:\.\d+){0,2})", title)
+        if m and not found:   # the diff check above already reported
             pkg, tv = m.group(1), m.group(2)
             target = tuple(int(x) for x in tv.split("."))
             low = []
@@ -2309,6 +2311,7 @@ data:
                 msg = f"Not fixable: peer conflict or an earlier fix lowered the bump: the pull request title says {pkg} to {tv}, but the head still has " + "; ".join(low[:5]) + ". A person decides (check which package requires the older range)."
                 open(os.path.join(out, "needs-human"), "w").write(msg[:300] + "\n")
                 open(os.path.join(out, "no-auto-merge"), "w").close()
+                open(os.path.join(out, "dep-hold"), "w").close()
                 print("dep-downgrade-guard: " + msg)
     except Exception as e:
         print(f"dep-downgrade-guard: head check skipped ({e})", file=sys.stderr)

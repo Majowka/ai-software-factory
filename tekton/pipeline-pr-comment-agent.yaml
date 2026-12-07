@@ -463,7 +463,7 @@ spec:
               echo "$BRANCH" > /workspace/branch
               # A dependency pull request (Renovate / Dependabot branch, or a title like "bump X to v7"): the agent may not lower the version it raises (dep-downgrade-guard.py)
               rm -f /workspace/dep-pr
-              if printf '%s' "$BRANCH" | grep -qiE '^(renovate|dependabot)/' || printf '%s' "$PR_TITLE" | grep -qiE '^(chore|fix|build)\(deps[^)]*\)|^(bump|update|upgrade) [^ ]+ (to|from) v?[0-9]'; then printf '%s\n' "$PR_TITLE" > /workspace/dep-pr; fi
+              if printf '%s' "$BRANCH" | grep -qiE '^(renovate|dependabot)/' || printf '%s' "$PR_TITLE" | grep -qiE '^(chore|fix|build)\(deps[^)]*\)|^(bump|update|upgrade) (dependency )?[^ ]+ (to|from) v?[0-9]'; then printf '%s\n' "$PR_TITLE" > /workspace/dep-pr; fi
               # Head the agent starts from: publish pushes only as a fast-forward of it
               git -C /workspace/repo rev-parse HEAD > /workspace/start-sha
               # Short-lived token (1h) handed to the plan step; the GitHub App key stays in this step

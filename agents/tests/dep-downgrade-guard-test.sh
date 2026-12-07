@@ -40,6 +40,10 @@ git checkout -q . ; rm -rf "$out"; echo '{"devDependencies":{"typescript":"^5.2.
 printf 'Update dependency typescript to v7\n' > "$w/title"
 python3 "$w/guard.py" "$w/r" "$start2" "$out" "$w/title" > "$w/log3"
 grep -q "Not fixable" "$out/needs-human" 2>/dev/null && [ -f "$out/no-auto-merge" ] && grep -q "typescript" "$w/log3" && ok "an earlier downgrade (no diff in this run) is caught from the PR title" || bad "head check missed: $(cat "$w/log3")"
+rm -rf "$out"; printf 'Bump typescript from 5.0.0 to 7.0.1\n' > "$w/title"
+python3 "$w/guard.py" "$w/r" "$start2" "$out" "$w/title" >/dev/null
+[ -s "$out/needs-human" ] && [ -f "$out/dep-hold" ] && ok "'bump x from a to b' title is understood; dep-hold written" || bad "from-to title missed"
+grep -q 'dep-hold' "$repo_root/tekton/task-verify-build.yaml" && ok "verify-build keeps the merge hold" || bad "verify-build drops the hold"
 rm -rf "$out"; printf 'Update dependency typescript to v5\n' > "$w/title"
 [ -z "$(python3 "$w/guard.py" "$w/r" "$start2" "$out" "$w/title")" ] && [ ! -e "$out/needs-human" ] && ok "head matches the target: silent" || bad "head check false positive"
 rm -rf "$out"; printf 'Update dependency eslint to v9\n' > "$w/title"
