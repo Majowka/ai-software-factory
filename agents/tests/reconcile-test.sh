@@ -757,7 +757,6 @@ mirror_stale_prs o/r#80 '[{"key":"o/r#81","node_id":"P81","state":"closed","labe
   && ok "mirror: a closed older PR loses its state label, ai:done / none / open ones are untouched" || bad "stale prs: $(cat "$w/gql.log")"
 # Sweep: closed / merged PRs with a stale state label are found by GitHub search alone (no Lease, no task entry)
 FACTORY_REPOS="o/r"; MCACHE="$w/sweepcache"; mkdir -p "$MCACHE"; rm -f "$MCACHE"/*.sweep; : > "$w/gql.log"; : > "$STATE_DIR/mtasks.jsonl"
-printf '%s\n' '{"task":"o/r#201","mirror":"ai:review","prs":["o/r#202"]}' > "$STATE_DIR/mtasks.jsonl"
 gapi_get() { echo "get $1" >> "$w/gh.log"; jq -n '{items: [
   {number: 191, node_id: "P191", state: "closed", pull_request: {merged_at: "2026-12-03T10:00:00Z"}, labels: [{name: "ai:working"}]},
   {number: 192, node_id: "P192", state: "closed", pull_request: {}, labels: [{name: "ai:needs-human"}, {name: "ai:done"}]},
@@ -765,9 +764,9 @@ gapi_get() { echo "get $1" >> "$w/gh.log"; jq -n '{items: [
   {number: 193, node_id: "P193", state: "closed", labels: [{name: "ai:review"}]}]}' > "$3"; echo 200; }
 mirror_sweep_closed enforce
 grep -q 'removeLabelsFromLabelable(input: {labelableId: \\"P191\\", labelIds: \[\\"Lw\\"\]})' "$w/gql.log" \
-  && grep -q 'P192' "$w/gql.log" && ! grep -q 'P202\|P193' "$w/gql.log" \
+  && grep -q 'P192' "$w/gql.log" && grep -q 'P202' "$w/gql.log" && ! grep -q 'P193' "$w/gql.log" \
   && grep -q 'search/issues?q=repo%3Ao%2Fr' "$w/gh.log" \
-  && ok "sweep: stale labels of closed / merged PRs without a Lease are removed; a PR of a live task and a plain issue are left alone" || bad "sweep: $(cat "$w/gql.log")"
+  && ok "sweep: stale labels of closed / merged PRs without a Lease are removed; a plain issue is left alone" || bad "sweep: $(cat "$w/gql.log")"
 : > "$w/gql.log"; mirror_sweep_closed enforce
 [ ! -s "$w/gql.log" ] && ok "sweep: runs at most once per MIRROR_SWEEP_EVERY" || bad "sweep ran again"
 # Idle sweep: an OPEN item with ai:working / ai:queued and no run is cleaned; one with a run, and ai:review, are left alone

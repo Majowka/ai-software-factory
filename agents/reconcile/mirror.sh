@@ -316,7 +316,7 @@ mirror_stale_prs() {
 # mirror_sweep_closed MODE: closed and merged pull requests of FACTORY_REPOS that still carry a state label other than ai:done
 # (found by GitHub search, so it needs no Lease and no TASK_OF_FILE entry: the pull requests of tasks whose Lease is long gone
 # are reached too). Once per MIRROR_SWEEP_EVERY seconds per repository; up to MIRROR_SWEEP_PAGES pages of MIRROR_SWEEP_PER_RUN results, at most MIRROR_SWEEP_PER_RUN
-# cleaned per run (the rest next time); the interval starts after a successful search (a failure is retried next tick). Pull requests still listed by a task Lease that is not done are left to mirror_tick. Removal is
+# cleaned per run (the rest next time); the interval starts after a successful search (a failure is retried next tick). Removal is
 # mirror_stale_prs (one GraphQL request, within the budget; observe only logs).
 MIRROR_SWEEP_EVERY="${MIRROR_SWEEP_EVERY:-900}"
 MIRROR_SWEEP_PER_RUN="${MIRROR_SWEEP_PER_RUN:-30}"
@@ -324,7 +324,7 @@ MIRROR_SWEEP_PAGES="${MIRROR_SWEEP_PAGES:-3}"
 mirror_sweep_closed() {
   local m="$1" repo f q code prs skip
   [ -n "${FACTORY_REPOS:-}" ] || return 0
-  skip="$(jq -sc '[.[] | select((.mirror // "") | startswith("ai:done") | not) | .prs[]?]' "$STATE/mtasks.jsonl" 2>/dev/null || echo '[]')"
+  skip='[]'  # the mirror writes state labels to open pull requests only, so a closed one never needs to be left alone
   for repo in $FACTORY_REPOS; do
     [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && return 1
     f="$MCACHE/$(printf '%s' "$repo" | tr '/' '_').sweep"
@@ -467,7 +467,7 @@ mirror_tick() {
     label="${want%%$'\t'*}"; reason="${want#*$'\t'}"
     # Labels now on the targets: the issue, and the pull request whose label mirrors it
     targets="$(jq -cn --slurpfile i "$issue_json" --argjson p "$pr_json" --arg t "$task" \
-      '[{key: $t, id: $i[0].node_id, labels: $i[0].labels}] + (if $p != null and ($i[0].is_pr | not) then [{key: $p.key, id: $p.node_id, labels: $p.labels}] else [] end)')"
+      '[{key: $t, id: $i[0].node_id, labels: $i[0].labels}] + (if $p != null and ($i[0].is_pr | not) and $p.state == "open" then [{key: $p.key, id: $p.node_id, labels: $p.labels}] else [] end)')"
     cur="$(jq -r --arg l "$label" '[.[] | select((.labels | map(select(startswith("ai:"))) | sort) != [$l])] | length' <<<"$targets")"
     # Debounce: act only once the wanted label held for MIRROR_DEBOUNCE seconds
     f="$STATE/mirror/$(printf '%s' "$task" | tr '/#' '__')"
