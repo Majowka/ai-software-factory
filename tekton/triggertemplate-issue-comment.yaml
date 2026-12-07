@@ -59,17 +59,23 @@ spec:
           serviceAccountName: pipeline
           podTemplate:
             priorityClassName: ai-factory
-            # Dedicated Karpenter nodes first (more memory than k3s-worker4-7, prepared by factory-agent-prepull). The
-            # `work` PVC is local-path and binds to the node of the first pod, so a run that started on a full node
-            # waited up to 10 min for memory there (mesh-manager#7114, 2026-12-06).
+            # The `work` PVC is local-path and pins every later pod of the run to the node of the first one. Sysclay workers
+            # first (15 GB, 80 GB disk, no autoscaling). On the 8 GB kamil-poc nodes an ARC runner (5.6 GB) took the memory
+            # between two steps and the 20 GB disk hit DiskPressure, so pinned pods sat Pending 5-30 min (2026-12-07).
             affinity:
               nodeAffinity:
                 preferredDuringSchedulingIgnoredDuringExecution:
                   - weight: 100
                     preference:
                       matchExpressions:
-                        - key: pool
+                        - key: topology.kubernetes.io/zone
                           operator: In
+                          values: [sysclay]
+                  - weight: 50
+                    preference:
+                      matchExpressions:
+                        - key: pool
+                          operator: NotIn
                           values: [kamil-poc]
         timeouts:
           pipeline: 3h15m0s
