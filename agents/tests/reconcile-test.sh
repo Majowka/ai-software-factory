@@ -658,9 +658,9 @@ while IFS=';' read -r facts expect name; do
   [ "$got" = "$expect" ] && ok "mirror rule: $name" || bad "mirror rule $name: got '$got', want '$expect'"
 done <<EOF2
 {active: true};ai:working|;an active run -> working
-{pending: true};ai:working|;a waiting run -> working
+{pending: true};ai:queued|w kolejce;a waiting run -> queued (dispatcher has no slot)
 {pending: true, quota_until: ($now + 3600)};ai:queued|czeka na limit do $(date -u -d "@$((now + 3600))" +%FT%TZ);a run waiting for the engine's limit -> queued with the reset
-{outcome: {status: "failed", failure_class: "evicted", resume_after: ($now + 300 | todate)}};ai:working|wznowienie;a scheduled resume -> working
+{outcome: {status: "failed", failure_class: "evicted", resume_after: ($now + 300 | todate)}};ai:queued|wznowienie;a scheduled resume -> queued
 {outcome: {status: "succeeded", pr_url: "x"}, pr: {state: "open", merged: false, auto_merge: false}};ai:review|;finished with an open PR -> review
 {outcome: {status: "succeeded"}, pr: {state: "open", merged: false, auto_merge: true}};ai:merge|;auto-merge on -> merge
 {pr: {state: "closed", merged: true, auto_merge: false}};ai:done|;PR merged -> done
@@ -691,7 +691,7 @@ rm -rf "$STATE_DIR/mcache" "$STATE_DIR/mirror"; mkdir -p "$STATE_DIR/mcache" "$S
 MIRROR_ECHO_FILE="$w/echo.log"; ROUTING_ENV="$w/routing.env"; printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=claude\n' > "$ROUTING_ENV"
 declare -A mi=([issues/70]='{"node_id":"I70","state":"open","labels":[{"name":"ai:review"},{"name":"bug"}]}'
   [pulls/71]='{"node_id":"P71","state":"open","merged":false,"auto_merge":null,"labels":[],"head":{"ref":"issue-70-x"}}'
-  [issues/72]='{"node_id":"I72","state":"open","labels":[{"name":"ai:working"}]}')
+  [issues/72]='{"node_id":"I72","state":"open","labels":[{"name":"ai:queued"}]}')
 gapi_get() { local k="${1#repos/o/r/}"; echo "get $k" >> "$w/gh.log"; [ -n "${mi[$k]:-}" ] || { echo 404; return; }
   printf 'HTTP/2 200\r\nETag: "x"\r\n\r\n' > "$4"; printf '%s' "${mi[$k]}" > "$3"; echo 200; }
 gql() { echo "$1" >> "$w/gql.log"
