@@ -508,6 +508,11 @@ for i in 1 2; do echo $(( $(date +%s) - 120 )) >> "$BUDGET_FILE"; done
 rm -f "$BACKOFF_FILE"; printf 'HTTP/2 200\r\nX-RateLimit-Remaining: 120\r\n\r\n' > "$w/b/h"; budget_note "$w/b/h"
 ! budget_take 1 && [[ "$BUDGET_WHY" == *"remaining 120"* ]] && ok "budget: no write when the rate limit is nearly used up" || bad "budget remaining: $BUDGET_WHY"
 printf 'HTTP/2 200\r\nX-RateLimit-Remaining: 4000\r\n\r\n' > "$w/b/h"; budget_note "$w/b/h"
+# A search answer (its own limit, 30 a minute) does not count: the remaining of the core limit stays
+printf 'HTTP/2 200\r\nX-RateLimit-Remaining: 24\r\nX-RateLimit-Resource: search\r\n\r\n' > "$w/b/h"; budget_note "$w/b/h"
+[ "$(awk '{ print $1 }' "$BUDGET_REMAINING_FILE")" = 4000 ] && ok "budget: a search answer's rate limit is not kept" || bad "search remaining kept: $(cat "$BUDGET_REMAINING_FILE")"
+printf 'HTTP/2 200\r\nX-RateLimit-Remaining: 4500\r\nX-RateLimit-Resource: graphql\r\n\r\n' > "$w/b/h"; budget_note "$w/b/h"
+[ "$(awk '{ print $1 }' "$BUDGET_REMAINING_FILE")" = 4500 ] && ok "budget: a graphql / core answer's rate limit is kept" || bad "graphql remaining: $(cat "$BUDGET_REMAINING_FILE")"
 budget_take 1 && [ "$(budget_count 3600)" = 1 ] && ok "budget: a write is counted" || bad "budget count: $(budget_count 3600)"
 
 # Heartbeat Lease: merge patch, created on 404
