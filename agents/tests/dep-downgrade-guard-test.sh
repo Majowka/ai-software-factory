@@ -35,7 +35,34 @@ git checkout -q . ; echo '{"devDependencies":{"typescript":"^7.1.0"}}' > e2e/pac
 git checkout -q . ; rm -rf "$out"; echo '{ broken' > e2e/package.json; echo '{"devDependencies":{"typescript":"^5.0.0"}}' > frontend/package.json
 python3 "$w/guard.py" "$w/r" "$start" "$out" > "$w/log2"
 grep -q "typescript ^7.0.0 -> ^5.0.0" "$w/log2" && ok "an invalid package.json is skipped, the downgrade elsewhere is still caught" || bad "invalid json disabled the guard: $(cat "$w/log2")"
+# head check (mm #7179, an earlier run lowered the bump): no diff in this run, the PR title says typescript to v7, the head holds ^5.2.2
+git checkout -q . ; rm -rf "$out"; echo '{"devDependencies":{"typescript":"^5.2.2"}}' > frontend/package.json; git commit -qam "earlier run lowered ts"; start2="$(git rev-parse HEAD)"
+printf 'Update dependency typescript to v7\n' > "$w/title"
+python3 "$w/guard.py" "$w/r" "$start2" "$out" "$w/title" > "$w/log3"
+grep -q "Not fixable" "$out/needs-human" 2>/dev/null && [ -f "$out/no-auto-merge" ] && grep -q "typescript" "$w/log3" && ok "an earlier downgrade (no diff in this run) is caught from the PR title" || bad "head check missed: $(cat "$w/log3")"
+rm -rf "$out"; printf 'Bump typescript from 5.0.0 to 7.0.1\n' > "$w/title"
+python3 "$w/guard.py" "$w/r" "$start2" "$out" "$w/title" >/dev/null
+[ -s "$out/needs-human" ] && [ -f "$out/dep-hold" ] && ok "'bump x from a to b' title is understood; dep-hold written" || bad "from-to title missed"
+rm -rf "$out"; mkdir -p "$out"; printf 'agent note\n' > "$out/needs-human"; printf 'Update dependency typescript to v7\n' > "$w/title"
+python3 "$w/guard.py" "$w/r" "$start2" "$out" "$w/title" >/dev/null
+[ "$(cat "$out/needs-human")" = "agent note" ] && [ -f "$out/no-auto-merge" ] && [ -f "$out/dep-hold" ] && ok "existing needs-human kept; no-auto-merge and dep-hold written" || bad "existing needs-human kept failed"
+grep -q 'dep-hold' "$repo_root/tekton/task-verify-build.yaml" && ok "verify-build keeps the merge hold" || bad "verify-build drops the hold"
+rm -rf "$out"; printf 'Update dependency typescript to v5\n' > "$w/title"
+[ -z "$(python3 "$w/guard.py" "$w/r" "$start2" "$out" "$w/title")" ] && [ ! -e "$out/needs-human" ] && ok "head matches the target: silent" || bad "head check false positive"
+rm -rf "$out"; printf 'Update dependency eslint to v9\n' > "$w/title"
+[ -z "$(python3 "$w/guard.py" "$w/r" "$start2" "$out" "$w/title")" ] && ok "package not in the repo: silent" || bad "false positive on another package"
+# peerDependencies and open-ended ranges are not "the version the repository builds with": no false positive
+git checkout -q . ; rm -rf "$out"; mkdir -p lib; echo '{"peerDependencies":{"typescript":">=4.5"},"devDependencies":{"typescript":">=5.0.0"}}' > lib/package.json
+echo '{"devDependencies":{"typescript":"^7.0.0"}}' > frontend/package.json
+printf 'Update dependency typescript to v7\n' > "$w/title"
+[ -z "$(python3 "$w/guard.py" "$w/r" "$(git rev-parse HEAD)" "$out" "$w/title")" ] && [ ! -e "$out/needs-human" ] && ok "peer and open-ended ranges are ignored by the head check" || bad "false positive on a peer range"
+rm -f lib/package.json; git checkout -q .
+# a full-version title against a same-major caret range is not a downgrade
+git checkout -q . ; rm -rf "$out"; echo '{"devDependencies":{"typescript":"^7.0.0"}}' > frontend/package.json; printf 'Update dependency typescript to v7.0.1\n' > "$w/title"
+[ -z "$(python3 "$w/guard.py" "$w/r" "$(git rev-parse HEAD)" "$out" "$w/title")" ] && ok "same major, caret range: silent" || bad "false positive on ^7.0.0 vs 7.0.1"
+git checkout -q .
 # wiring
+grep -q 'dep-downgrade-guard.py /workspace/repo .* /workspace/out /workspace/dep-pr' "$w/agent-run.sh" && ok "the title file is the 4th argument" || bad "title file not passed"
 grep -q 'dep_guard_run' "$w/agent-run.sh" && grep -q 'IMPLEMENT|FIX|CI_FIX' "$w/agent-run.sh" && grep -q '/workspace/dep-pr' "$w/agent-run.sh" && ok "agent-run.sh runs it for implement/fix/ci-fix on dependency PRs" || bad "not wired"
 grep -q 'dep-pr' "$repo_root/tekton/pipeline-pr-comment-agent.yaml" && ok "pr-comment-agent marks dependency pull requests" || bad "no marker"
 exit "$fail"
