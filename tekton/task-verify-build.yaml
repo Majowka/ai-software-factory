@@ -220,6 +220,15 @@ spec:
             mv .agent-pr-description.md "$OUT/pr-description.md"; echo "=== The fix agent refreshed the pull request description ==="
           else rm -f .agent-pr-description.md; echo "=== .agent-pr-description.md without the sections of a description: dropped ==="; fi
         }
+        # The fix agent's replies to self-review remarks (capped at 2 KB), passed to the follow-up self-review; never committed.
+        take_review_reply() {
+          if [ ! -L .agent-review-reply.md ] && [ -f .agent-review-reply.md ] && [ -s .agent-review-reply.md ]; then
+            head -c 2048 .agent-review-reply.md > "$OUT/review-reply.md"
+          else
+            rm -f "$OUT/review-reply.md"
+          fi
+          rm -f .agent-review-reply.md
+        }
 
         if [ -f /workspace/skip ]; then echo "Nothing to do"; exit 0; fi
         unwind
@@ -330,6 +339,12 @@ spec:
 
         Previous review:
         $(cat "$OUT/self-review.md")"
+            if [ -s "$OUT/review-reply.md" ]; then
+              previous="${previous}
+
+        The author's reply to the earlier remarks:
+        $(cat "$OUT/review-reply.md")"
+            fi
           fi
           last_review_tree="$snapshot"
           local stubs_note=""
@@ -340,7 +355,7 @@ spec:
 
         "
           fi
-          rm -f "$OUT/self-review.md"
+          rm -f "$OUT/self-review.md" "$OUT/review-reply.md"
           echo "=== Self-review round ${round} ($(wc -l < "$diff_file") diff lines) ==="
           run_note activity "self-review, round ${round}"
           REVIEW_PROMPT="You are a senior reviewer. Another engineer made the change below in this repository (the working tree at ${review_tree} has it applied; the diff against the last commit is in ${diff_file}). The build and tests of the repository (${cmd}) run in parallel with your review and their result is not known yet: do not run them, and do not raise anything that a build or a test would show by itself (a failing test, a syntax error); review the code.
@@ -579,7 +594,8 @@ spec:
         The task:
         $(task_context)"
                 bash /config/agent-run.sh fix "${VERIFY_REVIEW_FIX_MINUTES:-10}m" /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 124) ;; 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; *) echo "The agent exited with $arc (not a time limit): failing the step, never reporting it as a success"; exit 1 ;; esac; echo "Continuing"; }
-                rm -f .agent-summary.md .agent-pr.txt .agent-review-reply.md
+                take_review_reply
+                rm -f .agent-summary.md .agent-pr.txt
                 take_regression_file; take_desc_file
                 reverted="$(scope_guard "${last_review_tree:?}")"
                 if [ -n "$reverted" ]; then
@@ -699,7 +715,7 @@ spec:
         $(tail -n 150 "$LOG")${oom_note}${review_note}"
           git add -A -- . ':(exclude)**/target/**'; fix_base="$(git write-tree)"
           bash /config/agent-run.sh fix "${VERIFY_BUILD_FIX_MINUTES:-10}m" /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 124) ;; 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; *) echo "The agent exited with $arc (not a time limit): failing the step, never reporting it as a success"; exit 1 ;; esac; echo "Continuing"; }
-          rm -f .agent-review-reply.md
+          take_review_reply
           rm -f .agent-summary.md .agent-pr.txt
           take_regression_file; take_desc_file
           # The fix also answered review remarks: the same scope as a review-only fix (edits elsewhere are put back and listed)
