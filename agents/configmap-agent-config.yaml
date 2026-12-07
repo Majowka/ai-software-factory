@@ -3052,7 +3052,8 @@ data:
     }
     REGRESSION_TEST_RULES="This issue is a bug. Before changing the code, find the root cause and write a regression test that reproduces the bug through the real code path (no mock or fake of the component that breaks). The test must fail on the current code and pass after your fix; run it both ways. Then write .agent-regression-test.txt in the repository root with one line 'command: <shell command, run from the repository root, that runs only the new test(s)>'. The pipeline runs that command on the base commit with your new test files copied in (it must fail) and on your change (it must pass), and removes the file from the commit. It runs in the same environment as the verify build (the verify script's Python virtualenv first on PATH, no Postgres, Redis or MQTT unless the verify script starts them), so the test must run there; prefer a unit-level test of the real code path over one that needs external services."
   # Plan rules shared by the plan and agent steps of issue-agent and issue-comment-agent (source /config/plan-spec.sh):
-  # PLAN_CRITERIA_RULES asks for acceptance criteria in plan.md, each with its test or 'Not testable: <reason>';
+  # Issue plan format (plan.md / plan.json / questions / anti-injection) lives in core skill factory-plan; PLAN_PROMPT
+  # loads that skill. PLAN_CRITERIA_RULES / PLAN_JSON_RULES remain defined for parity and any non-skill callers.
   # PLAN_CRITERIA_IMPLEMENT tells the agent to meet them; verify-build's self-review checks them one by one.
   # plan_questions_rules: instead of a plan the agent may write at most 3 questions (needs clarification), once per
   # issue; plan_post_questions posts them on the issue and stops the run (/workspace/skip, no pull request).

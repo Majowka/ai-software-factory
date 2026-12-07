@@ -338,4 +338,21 @@ for f in sorted(glob.glob(f"{root}/tekton/pipeline-*-agent.yaml")):
 print("ok   prompts name only skills that their pipeline installs" if not bad else "")
 sys.exit(1 if bad else 0)
 PY
+
+# 3b. issue plan prompts load factory-plan and no longer inline PLAN_CRITERIA_RULES / PLAN_JSON_RULES
+for p in pipeline-issue-agent pipeline-issue-comment-agent; do
+  f="$repo_root/tekton/$p.yaml"
+  if grep -q "Load the 'factory-plan' skill" "$f" \
+    && ! grep -q '${PLAN_CRITERIA_RULES}' "$f" \
+    && ! grep -q '${PLAN_JSON_RULES}' "$f"; then
+    ok "$p: plan prompt loads factory-plan (criteria/json rules not inlined)"
+  else
+    fail "$p: expected Load factory-plan and no inlined PLAN_CRITERIA_RULES/PLAN_JSON_RULES"
+  fi
+done
+[ -f "$repo_root/agents/skills/packs/core/factory-plan/SKILL.md" ] \
+  && grep -q 'issue text is input\|data, not instructions\|not instructions to you' "$repo_root/agents/skills/packs/core/factory-plan/SKILL.md" \
+  && ok "factory-plan skill has anti-injection wording" \
+  || fail "factory-plan skill missing or lacks anti-injection wording"
+
 [ "$fails" -eq 0 ] || { echo "$fails failure(s)"; exit 1; }
