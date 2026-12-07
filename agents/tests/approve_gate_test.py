@@ -604,6 +604,8 @@ class ExemptAndPinTest(unittest.TestCase):
 
     def test_exempt_paths_only_in_factory_repo(self):
         self.assertIsNone(g.b_reason("agents/skills/x/SKILL.md", self.FACTORY))
+        self.assertIsNotNone(g.b_reason("agents/tests/scope-guard-test.sh", self.FACTORY))
+        self.assertIsNotNone(g.b_reason("agents/skills/code-review/SKILL.md", self.FACTORY))
         self.assertIsNotNone(g.b_reason("agents/skills/x/SKILL.md", "Majowka/mesh-manager"))
         self.assertIsNotNone(g.b_reason("agents/skills/x/SKILL.md"))  # publish gate: no repo, no exemption
         self.assertEqual(g.decide_class(["agents/skills/x/SKILL.md"], [], True, False, (), self.FACTORY), "A")
@@ -640,6 +642,8 @@ class ExemptAndPinTest(unittest.TestCase):
         bad = self.pin_diff().replace("Majowka/ai-software-factory", "evil/x")
         self.assertFalse(g.pin_change_ok("Majowka/gitops", [f], bad, gh_ok())[0])
         extra = self.pin_diff() + "+  - evil.yaml\n"
+        sep = self.pin_diff() + "----\n++++\n"  # a removed and an added YAML separator hidden next to the swap
+        self.assertFalse(g.pin_change_ok("Majowka/gitops", [f], sep, gh_ok())[0])
         self.assertFalse(g.pin_change_ok("Majowka/gitops", [f], extra, gh_ok())[0])
         # new commit not ahead of old (downgrade) or not on the default branch (unmerged branch)
         self.assertFalse(g.pin_change_ok("Majowka/gitops", [f], self.pin_diff(), self.fake_gh({"default": "master", "compare": ["behind"]}))[0])

@@ -70,10 +70,12 @@ B_PREFIXES = [
 # A path here is treated as allowlisted (class A when every other check passes); the independent review has no blocker/major.
 EXEMPT_FROM_B = {
     "majowka/ai-software-factory": [
-        "agents/skills/", "agents/tests/", "agents/run-status/", "agents/canary/", "agents/learner/", "agents/standing/",
+        "agents/skills/", "agents/run-status/", "agents/canary/", "agents/learner/", "agents/standing/",
     ],
 }
-EXEMPT_DENY = {"agents/tests/approve_gate_test.py", "agents/tests/review-gate-test.sh", "agents/tests/agent-permissions-test.sh"}
+# agents/tests/ is not exempt at all: guard tests and the required `tests` check must not be weakened by an approved PR.
+# The reviewer's own instructions stay protected too (the reviewer must not approve a rewrite of itself).
+EXEMPT_DENY_PREFIXES = ("agents/skills/code-review/",)
 # gitops pins: the only file and the only change allowed (a 40-hex ref swap of a factory kustomize base), the new commit must be
 # already on the default branch of ai-software-factory (merged after its own review) and a descendant of the old one.
 PIN_REPOS = {"majowka/gitops": ("apps/ai-factory/manifests/kustomization.yaml", "Majowka/ai-software-factory")}
@@ -105,7 +107,7 @@ def gh(*args, check=True):
 
 def is_exempt(repo, path):
     low = (path or "").lower()
-    if not repo or low in EXEMPT_DENY or ".." in low.split("/"):
+    if not repo or low.startswith(EXEMPT_DENY_PREFIXES) or ".." in low.split("/"):
         return False
     return any(low.startswith(x) for x in EXEMPT_FROM_B.get(repo.lower(), []))
 
@@ -121,8 +123,12 @@ def pin_change_ok(repo, names, diff_text, gh_fn=None):
         return False, "not only the pin file"
     gh_fn = gh_fn or gh
     rem, add = [], []
+    started = False
     for ln in diff_text.splitlines():
-        if ln.startswith("---") or ln.startswith("+++"):
+        if ln.startswith("@@"):
+            started = True
+            continue
+        if not started:  # file headers only; a content line such as "----" (a removed YAML "---") must count
             continue
         if ln.startswith("-"):
             rem.append(ln[1:])
