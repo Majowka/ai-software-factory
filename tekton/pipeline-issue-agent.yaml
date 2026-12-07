@@ -325,6 +325,7 @@ spec:
                 # The plan comment: the plan, plan-end marker, usage footer (plan_post); not part of plan.md, which goes into the pull request description
                 GH_TOKEN="$PLAN_GH_TOKEN" plan_post "$ISSUE_NUMBER" "$PLAN_HOLD" || true
                 if [ -n "$PLAN_HOLD" ]; then plan_gate_hold; fi
+                if [ -z "$PLAN_HOLD" ] && plan_no_changes; then plan_stop_no_changes; fi
               elif [ -n "$PLAN_HOLD" ]; then
                 # A person's size L and no plan file: held all the same, nothing to approve (plan_gate_hold)
                 plan_gate_hold
