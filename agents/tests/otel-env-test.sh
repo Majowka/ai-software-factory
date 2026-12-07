@@ -35,5 +35,10 @@ done
 [ "$(jq -r '.resourceLogs[0].scopeLogs[0].logRecords[0].attributes[] | select(.key=="factory.bash.test") | .value.intValue' <<<"$b")" = 1 ] || fail "bash test class"
 [ "$(jq -r '.resourceLogs[0].scopeLogs[0].logRecords[0].attributes[] | select(.key=="factory.bash.other") | .value.intValue' <<<"$b")" = 1 ] || fail "bash other class"
 grep -qF 'go test' <<<"$b" && fail "command text exported"
+for h in pr-review-agent-auto-7465001-review-pod pr-review-agent-obs-387-review-pod pr-review-agent-7465058316-review-pod; do
+  HOSTNAME="$h"; want="${h%-review-pod}"
+  [ "$(otel_run_id)" = "$want" ] || fail "run id of $h is $(otel_run_id), want $want"
+  [ "$(otel_pipeline)" = pr-review-agent ] || fail "pipeline of $h is $(otel_pipeline)"
+done
 rm -rf "$w"
 echo "otel env test passed"
