@@ -24,7 +24,12 @@ RUN dnf install -y git jq tar gzip gcc glibc-devel util-linux-core \
 # Pinned, so an image rebuild does not change the engine (stable A/B measurements); bump on purpose.
 ARG OPENCODE_VERSION=1.19.6
 ARG CLAUDE_CODE_VERSION=2.1.333
-RUN npm install -g "opencode-ai@${OPENCODE_VERSION}" "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+# In the same layer: drop the npm cache and the per-platform OpenCode packages (x64, baseline, musl: four binaries of
+# ~215 MB each). postinstall hard-links the one it chose to bin/opencode.exe, which stays.
+RUN npm install -g "opencode-ai@${OPENCODE_VERSION}" "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+    && rm -rf "$(npm root -g)"/opencode-ai/node_modules/opencode-* \
+    && npm cache clean --force \
+    && opencode --version && claude --version
 
 # Antigravity CLI (agy), Google's agent for Google AI Pro accounts (successor of Gemini CLI for them), in /usr/local/bin.
 # agy keeps its login in a file in a pod (no keyring there); agent-run.sh unpacks it from the secret antigravity-auth.
