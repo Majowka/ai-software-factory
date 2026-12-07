@@ -28,6 +28,8 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get install -y -qq jq >/dev/null
+          # Some tests use the agent image paths (pr-meta-test: /workspace/out)
+          sudo mkdir -p /workspace && sudo chown "$USER" /workspace
           for f in agents/tests/*.sh; do
             echo "=== $f"
             bash "$f"
