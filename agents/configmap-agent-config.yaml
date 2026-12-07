@@ -349,9 +349,12 @@ data:
     OPENCODE_VARIANT_CI_FIX=high
     OPENCODE_VARIANT_TRIAGE=high
     CLAUDE_MODEL=sonnet
-    CLAUDE_MODEL_PLAN=opus
+    # A plan without a size (the size comes after the run started: mm #6747, #6965, canary #9 took the default, Opus, $0.74 against
+    # $0.16 on Sonnet) is Sonnet. Opus only where the size says so: L (CLAUDE_MODEL_PLAN_L). A person's `@ai size l` still gets Opus.
+    CLAUDE_MODEL_PLAN=sonnet
+    CLAUDE_MODEL_PLAN_L=opus
     # Size of the task (@ai size s|m|l, Lease ai-factory/size, in the bundle of load-factory-config): <VAR>_<TASK>_<SIZE> is
-    # looked up after <VAR>_<TASK>_BUG and before <VAR>_<TASK>, e.g. a small task is planned on Sonnet. No size: as before.
+    # looked up after <VAR>_<TASK>_BUG and before <VAR>_<TASK>, e.g. a small task is planned on Sonnet. No size: <VAR>_<TASK> (the plan: Sonnet; Opus only with size L, CLAUDE_MODEL_PLAN_L).
     CLAUDE_MODEL_PLAN_S=sonnet
     # A size M task: Sonnet too (mesh-manager #6747, 2026-12-02: the Opus plan was $0.83 of a $2.00 run, 41%). Only L keeps Opus.
     # To be confirmed by an A/B on size M tasks (plan quality: criteria, scope, missed files); remove the line to go back to Opus.
@@ -366,6 +369,9 @@ data:
     # plan on Sonnet it was the second biggest cost of a small run; the independent review of the pull request (pr-review-agent)
     # has no route tag and keeps CLAUDE_MODEL. Measured on real runs before it stays (A/B, see the pull request).
     CLAUDE_MODEL_REVIEW_SELF=haiku
+    # The independent review of a small (size S) pull request on Claude: Haiku too (Claude reviews as the fallback of agy and
+    # OpenCode); M and L keep Sonnet. Remove the line to go back to Sonnet.
+    CLAUDE_MODEL_REVIEW_S=haiku
     # Implementation of a small (size S) task on Claude (OpenCode's limit is used up, or engine-implement:claude): Haiku, about 20x
     # cheaper per token than Sonnet and faster. M and L stay on Sonnet, as do the fix rounds. Measured A/B first
     # (time, fix rounds, cost); remove this line to go back to Sonnet.
@@ -584,7 +590,8 @@ data:
     pick() {
       local v
       if [ -n "$bug" ]; then v="${1}_${task}_BUG"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; return; fi; fi
-      if [ -n "$size" ]; then v="${1}_${task}_${size}"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; return; fi; fi
+      # (a size that the fix of a pull request only inherited from the issue picks no <VAR>_<TASK>_<SIZE>, e.g. PLAN_L=opus)
+      if [ -n "$size" ] && ! { [ "${AGENT_ROUTE_TAG:-}" = PR ] && [ "$scope" != run ]; }; then v="${1}_${task}_${size}"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; return; fi; fi
       # AGENT_ROUTE_TAG=PR (the plan of pr-comment-agent: a fix on an existing pull request): <VAR>_<TASK>_PR applies unless a
       # person sized THIS pull request M or L (`@ai size` on the pull request, size-scope "run"). A size inherited from the issue
       # does not count: mm #6985 (issue sized L) re-planned a fix of two failing tests on Opus, $1.22 of a $1.81 run.

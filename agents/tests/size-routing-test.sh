@@ -81,7 +81,7 @@ check "observe: the file is only logged, the size routing applies (plan sonnet)"
 cp "$w/prod-routing.env" "$w/config/routing.env"; printf 'FACTORY_CONFIG_MODE=enforce\n' > "$w/config/factory-config.env"
 check "routing.env: CLAUDE_MODEL_PLAN_S=sonnet, CLAUDE_MODEL_IMPLEMENT_S=haiku and CLAUDE_MODEL_TRIAGE=haiku are set" 'grep -qx "CLAUDE_MODEL_PLAN_S=sonnet" "$w/prod-routing.env" && grep -qx "CLAUDE_MODEL_IMPLEMENT_S=haiku" "$w/prod-routing.env" && grep -qx "CLAUDE_MODEL_TRIAGE=haiku" "$w/prod-routing.env"'
 export FACTORY_CONFIG="$(bundle - "")"
-check "routing.env, no size: plan on claude opus as today" '[ "$(model plan)" = opus ]'
+check "routing.env, no size: plan on claude sonnet (a size that comes after the run started must not buy Opus: mm #6747, #6965)" '[ "$(model plan)" = sonnet ]'
 export FACTORY_CONFIG="$(bundle "s human" "")"
 check "routing.env, size s: plan on claude sonnet" '[ "$(model plan)" = sonnet ]'
 export FACTORY_CONFIG="$(bundle - "")"
@@ -102,7 +102,9 @@ export FACTORY_CONFIG="$(bundle - "engine-triage:claude")"
 check "routing.env: triage on Claude uses haiku" '[ "$(model triage)" = haiku ]'
 export FACTORY_CONFIG="$(bundle "s human" "engine-review:claude")"
 check "routing.env: self-review (AGENT_ROUTE_TAG=SELF) of a size s task uses haiku" '[ "$(AGENT_ROUTE_TAG=SELF model review)" = haiku ]'
-check "routing.env: the independent review (no route tag) keeps sonnet" '[ "$(model review)" = sonnet ]'
+check "routing.env: the independent review (no route tag) of a size s pull request: haiku" '[ "$(model review)" = haiku ]'
+export FACTORY_CONFIG="$(bundle "m human" "engine-review:claude")"
+check "routing.env: the independent review of a size m pull request keeps sonnet" '[ "$(model review)" = sonnet ]'
 export FACTORY_CONFIG="$(bundle "m human" "engine-review:claude")"
 check "routing.env: self-review of a size m task stays sonnet" '[ "$(AGENT_ROUTE_TAG=SELF model review)" = sonnet ]'
 export FACTORY_CONFIG="$(bundle "s human" "engine-implement:claude")"
