@@ -327,6 +327,25 @@ reconcile_tick() {
   done
 }
 
+# map_waiting: writes the task of every waiting pull request run that TASK_OF_FILE does not know yet. A tick rebuilds the
+# map only at its start and takes minutes (mirror, sync: 196 s measured 2026-12-08), so a new PR run waited out the
+# dispatcher's TASK_MAP_WAIT (180 s) and then started under its PR number instead of its issue. A tick that replaces the
+# file may drop a line added here: the next call adds it again.
+map_waiting() {
+  local key task
+  [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && return 0
+  list_runs "$STATE/runs.jsonl" || return 1
+  while read -r key; do
+    awk -v k="$key" '$1 == k { f = 1 } END { exit !f }' "$TASK_OF_FILE" 2>/dev/null && continue
+    if [ -n "${FACTORY_REPOS:-}" ] && [[ " $FACTORY_REPOS " != *" ${key%#*} "* ]]; then task="$key"
+    else
+      gh_token || return 1
+      task="$(pr_task "$key")"
+    fi
+    [ -z "$task" ] || echo "${key} ${task}" >> "$TASK_OF_FILE"
+  done < <(jq -r 'select(.pending and .done == null and (.name | startswith("pr-"))) | .key' "$STATE/runs.jsonl" | sort -u)
+}
+
 # api: the name task-lease.sh calls the Kubernetes API by
 api() { kapi "$@"; }
 NAMESPACE="${NAMESPACE:-$(cat "$sa/namespace" 2>/dev/null)}"
@@ -544,10 +563,14 @@ ns="${NAMESPACE:-$(cat "$sa/namespace" 2>/dev/null)}"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 self="$(cat "$DIR"/*.sh 2>/dev/null | sha256sum)"
 echo "reconcile: runs of closed issues / pull requests in ${ns}, every ${RECONCILE_SECONDS}s"
+# map_waiting on its own clock, next to the tick, with its own state directory (scratch files, ETag cache)
+( STATE="$STATE/map"; mkdir -p "$STATE/cache"
+  while kill -0 "$$" 2>/dev/null; do sleep "${MAP_POLL_SECONDS:-10}"; map_waiting; done ) &
+map_pid=$!
 while :; do
   # A new version of the ConfigMap (mounted as a volume, updated in place): start over with it
   if [ "$(cat "$DIR"/*.sh 2>/dev/null | sha256sum)" != "$self" ]; then
-    echo "$(date -u +%FT%TZ) configuration changed, restarting"; exec bash "$DIR/reconcile.sh"
+    echo "$(date -u +%FT%TZ) configuration changed, restarting"; kill "$map_pid" 2>/dev/null; exec bash "$DIR/reconcile.sh"
   fi
   start="$(date +%s)"
   # People first: a backlog stops in the reconcile round right after it

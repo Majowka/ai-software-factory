@@ -128,6 +128,14 @@ grep -qx "o/r#14 o/r#14" "$TASK_OF_FILE" && ok "a PR from a fork does not take t
 grep -qx "o/r#15 o/r#15" "$TASK_OF_FILE" && ok "a PR by an author without write does not take the issue's task" || bad "reader mapping: $(cat "$TASK_OF_FILE")"
 grep -qx "o/r#16 o/r#34" "$TASK_OF_FILE" && ok "a PR (author with maintain) that closes #34 belongs to task o/r#34" || bad "maintain mapping: $(cat "$TASK_OF_FILE")"
 grep -q "perm factory" "$w/gh.log" && bad "permission asked for a bot" || ok "a bot's PR needs no permission check"
+# map_waiting: a waiting PR run gets its task at once, without a tick; issue runs and active PR runs are not asked
+cp "$TASK_OF_FILE" "$w/task-of.full"; : > "$TASK_OF_FILE"; : > "$w/gh.log"
+map_waiting
+grep -qx "o/r#11 o/r#31" "$TASK_OF_FILE" && grep -qx "z/z#50 z/z#50" "$TASK_OF_FILE"   && ok "map_waiting: maps a waiting PR run" || bad "map_waiting: $(cat "$TASK_OF_FILE")"
+grep -q "^o/r#3 \|^o/r#1 \|^o/r#13 " "$TASK_OF_FILE" && bad "map_waiting: active, issue or unreadable run mapped" || ok "map_waiting: only readable waiting PR runs"
+: > "$w/gh.log"; map_waiting
+grep -q "pulls o/r#11 " "$w/gh.log" && bad "map_waiting: known PR asked again" || ok "map_waiting: a known PR is not asked again"
+cp "$w/task-of.full" "$TASK_OF_FILE"
 # A finished run whose outcome is not written yet keeps its pull request -> task line until outcomes_tick wrote it
 cp "$TASK_OF_FILE" "$w/task-of.keep"; cp "$STATE_DIR/runs.jsonl" "$w/runs.keep"
 printf 'o/r#91 o/r#90\no/r#93 o/r#92\n' >> "$TASK_OF_FILE"
