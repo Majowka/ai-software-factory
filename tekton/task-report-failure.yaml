@@ -146,9 +146,15 @@ spec:
           if [ -n "$class" ]; then
             if [ "$(jq -r '.too_long // false' <<<"$plan")" = true ]; then
               ra="$(jq -r .retry_after_s <<<"$plan")"
-              if [ "$ra" -gt 0 ]; then wait_txt="it resets in about $(resume_duration "$ra")"; else wait_txt="it does not say when it resets"; fi
-              printf 'The cause is on the provider'"'"'s side (%s), but %s, too long to wait for an automatic resume. %s\n' \
-                "$(resume_reason "$class")" "$wait_txt" "$RETRY_HINT" >> /tmp/failure.md
+              if [ "$ra" -gt 0 ] && [[ "$class" == quota || "$class" == rate-limit ]]; then
+                # run-dispatcher resumes it by itself after the reset (resume.sh: a waiting run, annotation ai-factory/not-before)
+                printf ':hourglass_flowing_sand: **The agent run stopped on a model usage limit; the factory will resume it by itself after the reset, about %s UTC (in %s).** The cause is on the provider'"'"'s side (%s). Nothing was pushed; a new run starts from the beginning then. %s\n' \
+                  "$(date -u -d "@$(( $(date +%s) + ra ))" +%H:%M)" "$(resume_duration "$ra")" "$(resume_reason "$class")" "$RETRY_HINT" >> /tmp/failure.md
+              else
+                if [ "$ra" -gt 0 ]; then wait_txt="it resets in about $(resume_duration "$ra")"; else wait_txt="it does not say when it resets"; fi
+                printf 'The cause is on the provider'"'"'s side (%s), but %s, too long to wait for an automatic resume. %s\n' \
+                  "$(resume_reason "$class")" "$wait_txt" "$RETRY_HINT" >> /tmp/failure.md
+              fi
             elif [ "$(jq -r .max <<<"$plan")" -gt 0 ]; then
               printf 'The cause looks transient (%s), but this request was already resumed %s times. %s\n' \
                 "$(resume_reason "$class")" "$(jq -r .attempt <<<"$plan")" "$RETRY_HINT" >> /tmp/failure.md

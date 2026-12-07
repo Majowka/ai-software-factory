@@ -617,7 +617,8 @@ data:
     }
     # otel_pipeline / otel_run_id: the pipeline and the PipelineRun of this pod, from its name (Tekton: <pipelinerun>-<task>-pod, the
     # PipelineRun is <pipeline>-<generated>), so no pipeline has to pass them. Unknown pod name: "unknown".
-    otel_run_id() { printf '%s' "${HOSTNAME:-}" | sed -nE 's/^((issue-agent|issue-comment-agent|pr-comment-agent|pr-review-agent|requirements-agent|triage-agent)-[a-z0-9]+)-.*/\1/p' | head -n1; }
+    otel_run_id() { printf '%s' "${HOSTNAME:-}" | sed -nE 's/^((issue-agent|issue-comment-agent|pr-comment-agent|pr-review-agent|requirements-agent|triage-agent)(-auto|-obs)?-[a-z0-9]+)-.*/\1/p' | head -n1; }
+    otel_pipeline() { printf '%s' "${HOSTNAME:-}" | sed -nE 's/^(issue-agent|issue-comment-agent|pr-comment-agent|pr-review-agent|requirements-agent|triage-agent)(-auto|-obs)?-[a-z0-9]+-.*/\1/p' | head -n1; }
     otel_phase() { # <task upper case>
       case "$1" in PLAN) echo plan ;; IMPLEMENT) echo implement ;; FIX|CI_FIX) echo fix ;; REVIEW) echo review ;; *) printf '%s' "$1" | tr '[:upper:]_' '[:lower:]-' ;; esac
     }
@@ -627,7 +628,7 @@ data:
     # Low cardinality on purpose (these become metric labels in the collector); the run id and the number go to the task event only.
     # The repository is a public-or-private name, never a person; no author, e-mail or title is ever added.
     otel_ctx_attrs() {
-      local rid pl; rid="$(otel_run_id)"; pl="${rid%-*}"
+      local rid pl; rid="$(otel_run_id)"; pl="$(otel_pipeline)"
       printf ',factory.pipeline=%s,factory.phase=%s,factory.repo=%s,factory.size=%s,factory.engine=%s' "$(otel_clean "$pl")" \
         "$(otel_clean "$(otel_phase "$task")")" "$(otel_clean "${FACTORY_TEL_REPO:-${REPO_FULL_NAME:-}}")" "$(otel_clean "$(printf '%s' "${size:-none}" | tr '[:upper:]' '[:lower:]')")" "$(otel_clean "${engine:-unknown}")"
     }
@@ -638,7 +639,7 @@ data:
     otel_task_event() {
       [ -n "${FACTORY_OTLP_ENDPOINT:-}" ] && command -v jq >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 || return 0
       local rid pl cls
-      rid="$(otel_run_id)"; pl="${rid%-*}"
+      rid="$(otel_run_id)"; pl="$(otel_pipeline)"
       cls="$(jq -cs 'map(select(.tool == "bash") | (.a.c // "")) as $c
         | def n(re): [$c[] | select(test(re))] | length;
         {test: n("(^|[;&| ])(pytest|go test|npm (run )?test|npx (vitest|jest)|vitest|jest|cargo test|make test|phpunit|tox|python3? -m (pytest|unittest))( |$)"),
@@ -3318,7 +3319,7 @@ data:
       # kill leaves the culprit in the pod log (the 2026-11-30 OOM happened in the backend gate, not in Go)
       ( while sleep 20; do { echo "--- ${name} +$((SECONDS - start))s cgroup memory $(gate_mem): $(ps -eo rss=,pid=,comm= --sort=-rss 2>/dev/null | head -n 3 | awk '{r=$1; $1=""; printf "[%dMi%s] ", r/1024, substr($0,1,90)}') | last: $(tail -n 1 "${GATE_LOGS}/${name}.log" 2>/dev/null | cut -c1-140)" >&3; } 2>/dev/null; done ) &
       local sampler=$! watcher="" gpid
-      rm -f "${GATE_LOGS}/${name}.stopped"
+      rm -f "${GATE_LOGS}/${name}.stopped" "${GATE_LOGS}/${name}.note"
       ( "$fn" ) > "${GATE_LOGS}/${name}.log" 2>&1 &
       gpid=$!
       # Fail fast: a gate in FAIL_FAST_STOPS (the long backend lane) is stopped as soon as a cheap gate failed (fail_fast_trip).
@@ -3343,7 +3344,7 @@ data:
       fi
       if [ "$rc" -eq 0 ]; then
         tail -n 5 "${GATE_LOGS}/${name}.log"
-        record "$name" pass $((SECONDS - start))
+        record "$name" pass $((SECONDS - start)) "$(cat "${GATE_LOGS}/${name}.note" 2>/dev/null)"
         if [ -n "$key" ]; then printf '%s\n' "$key" > "$kf"; fi
       elif [ "$rc" -eq 4 ]; then
         # Infrastructure, not the change: the gate could not get its environment (no permission, no network, no disk). The
@@ -3582,6 +3583,55 @@ data:
       return "$rc"
     }
 
+    # ---- Delta mode of the backend gate (after a fix round): the gate passed on one tree (backend.passed-manifest = sha256 of
+    # every file it reads), the fix changed a few files, so only the tests those files affect run again (the changed tests, the
+    # tests that import a changed module, and the same for the modules that import it: one level). Fail safe: anything shared
+    # or unusual (conftest, config, models, schemas, core, migrations, requirements, scripts, a module no test mentions, too
+    # many files or tests, a changed script or base branch) runs the full gate. The repository CI always runs everything.
+    # VERIFY_DELTA=0 turns it off.
+    backend_manifest() ( cd "$ROOT" || exit 1
+      git ls-files -z -c -o --exclude-standard -- backend frontend/src/services scripts 2>/dev/null \
+        | while IFS= read -r -d '' f; do [ -f "$f" ] && printf '%s\0' "$f"; done | xargs -0 -r sha256sum 2>/dev/null | sort
+    )
+    backend_delta_files() { cat "$1" "$2" | sort | uniq -u | sed -E 's/^[0-9a-f]{64}  //' | sort -u; }  # paths that differ between two manifests
+    # backend_module_tests <module path under backend/, e.g. app/services/foo.py>: test files (under backend/) that mention the module
+    backend_module_tests() {
+      local mod pkg base rx
+      mod="${1%.py}"; mod="${mod//\//.}"; pkg="${mod%.*}"; base="${mod##*.}"
+      rx="(^|[^A-Za-z0-9_.])${mod//./\\.}([^A-Za-z0-9_]|$)|from[[:space:]]+${pkg//./\\.}[[:space:]]+import[^#]*\\<${base}\\>"
+      { grep -rlE --include='*.py' -e "$rx" backend/tests 2>/dev/null; find backend/tests -name "test_${base}*.py" 2>/dev/null; } | sed 's|^backend/||' | sort -u
+    }
+    # backend_delta_select: stdin = changed paths (from the repository root); stdout = the test files to run (relative to backend/),
+    # exit 0; exit 1 = run the full gate
+    backend_delta_select() ( cd "$ROOT" || exit 1
+      local f n=0 t tests="" found refs r max_files="${VERIFY_DELTA_MAX_FILES:-12}" max_tests="${VERIFY_DELTA_MAX_TESTS:-40}"
+      while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        case "$f" in */__pycache__/*|*.pyc|backend/test*.db|backend/.pytest_cache/*) continue ;; esac
+        n=$((n + 1))
+        case "$f" in
+          */__init__.py|*/conftest.py|backend/conftest.py) return 1 ;;
+          backend/tests/*/test_*.py|backend/tests/test_*.py|backend/tests/*/*_test.py|backend/tests/*_test.py) [ -f "$f" ] && tests+="${f#backend/}"$'\n'; continue ;;   # a deleted test has nothing to run
+          backend/tests/*) return 1 ;;   # a helper, fixture or data file under tests/: its importers are unknown, run the full gate
+          backend/app/core/*|backend/app/models/*|backend/app/db/*|backend/app/schemas/*|backend/app/main.py|backend/app/config*|backend/app/database*|backend/app/dependencies*|backend/app/deps*) return 1 ;;
+          backend/app/*.py)
+            [ -f "$f" ] || return 1
+            found="$(backend_module_tests "${f#backend/}")"
+            # the modules that import this one, and their tests (a service used through an API route)
+            refs="$(grep -rlE --include='*.py' -e "$(basename "${f%.py}")" backend/app 2>/dev/null | grep -vxF "$f" || true)"
+            for r in $refs; do found+=$'\n'"$(backend_module_tests "${r#backend/}")"; done
+            found="$(grep . <<<"$found" || true)"
+            [ -n "$found" ] || return 1
+            tests+="$found"$'\n' ;;
+          *) return 1 ;;
+        esac
+      done
+      [ "$n" -gt 0 ] && [ "$n" -le "$max_files" ] || return 1
+      tests="$(printf '%s' "$tests" | grep . | sort -u || true)"
+      [ -n "$tests" ] && [ "$(grep -c . <<<"$tests")" -le "$max_tests" ] || return 1
+      printf '%s\n' "$tests"
+    )
+
     gate_backend() {
       env_run backend_env || return $?
       cd backend
@@ -3644,6 +3694,39 @@ data:
           unit-bridge) echo tests/unit/bridge/ tests/unit/test_issue_6052_bridge_logs_and_tasks.py tests/unit/test_mirror_helper.py ;;
         esac
       }
+      # Delta mode (see backend_delta_select): after a fix on a tree where this gate passed, only the affected tests run
+      local mf_pass="${GATE_LOGS}/backend.passed-manifest" mf_env="${GATE_LOGS}/backend.passed-env" mf_now="${GATE_LOGS}/backend.manifest.now" cur_env delta_tests="" dfiles
+      cur_env="$( { sha256sum "${BASH_SOURCE[0]}" 2>/dev/null; git -C "$ROOT" rev-parse "$base_ref" 2>/dev/null; } | sha256sum | cut -d' ' -f1)"
+      backend_manifest > "$mf_now"
+      if [ "${VERIFY_DELTA:-1}" != 0 ] && [ -s "$mf_pass" ] && [ "$(cat "$mf_env" 2>/dev/null)" = "$cur_env" ] && [ "${#deselect[@]}" -eq 0 ]; then
+        dfiles="$(backend_delta_files "$mf_pass" "$mf_now")"
+        delta_tests="$(backend_delta_select <<<"$dfiles")" || delta_tests=""
+      fi
+      rm -f "${GATE_LOGS}/backend.note"
+      # The selected tests per shard; a test outside the four shards is not run by the CI shards either, and when none is left
+      # nothing would run at all: the full gate then
+      local -A shard_sel=(); local p
+      if [ -n "$delta_tests" ]; then
+        for s in unit-core unit-api unit-services unit-bridge; do
+          while IFS= read -r t; do
+            for p in $(shard_paths "$s"); do case "$t" in "$p"*) shard_sel[$s]+="$t "; break ;; esac; done
+          done <<<"$delta_tests"
+        done
+        [ "${#shard_sel[@]}" -gt 0 ] || delta_tests=""
+      fi
+      if [ -n "$delta_tests" ]; then
+        echo "=== backend delta mode: $(grep -c . <<<"$dfiles") changed file(s) since the passing run, $(grep -c . <<<"$delta_tests") test file(s) ==="
+        for s in unit-core unit-api unit-services unit-bridge; do
+          [ -n "${shard_sel[$s]:-}" ] || continue
+          # shellcheck disable=SC2086 # paths without spaces
+          shard "$s" ${shard_sel[$s]} || rc=1
+        done
+        rm -f test*.db "$mf_now"
+        printf 'delta: only the tests the fix touches ran (%s test files; full gate passed on the tree before the fix)\n' "$(grep -c . <<<"$delta_tests")" > "${GATE_LOGS}/backend.note"
+        [ "$rc" -ne 0 ] && echo "error: a delta test failed"
+        return "$rc"
+      fi
+      rm -f "$mf_pass" "$mf_env"   # a full run: the manifest is written again only when it passes
       # Fail fast on a fix round: the shards that failed in the last attempt run first, and when one of them still fails the
       # others are not run (the next fix changes the code again, so their result would be thrown away). Every shard still has
       # to pass in one attempt for the gate to pass. VERIFY_FAIL_FAST=0: all four, in the fixed order.
@@ -3663,6 +3746,7 @@ data:
       mv -f "${sf}.new" "$sf"
       [ -n "$still" ] && echo "error: shard ${still} failed again; the other shards were not run in this attempt (fail fast)"
       rm -f test*.db
+      if [ "$rc" -eq 0 ] && [ -z "$still" ]; then mv -f "$mf_now" "$mf_pass"; printf '%s\n' "$cur_env" > "$mf_env"; else rm -f "$mf_now"; fi
       if [ "$rc" -eq 0 ] && [ "${#deselect[@]}" -gt 0 ]; then return 3; fi
       return "$rc"
     }
