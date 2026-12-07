@@ -205,7 +205,7 @@ pr_task() {
       if [ "$task" != "$key" ] && [ -n "$author" ]; then
         code="$(gapi_get "repos/${repo}/collaborators/${author}/permission" "" "$STATE/perm.json" "$STATE/perm.headers")"
         case "$code" in
-          200) jq -e '.permission == "admin" or .permission == "write"' "$STATE/perm.json" > /dev/null 2>&1 || task="$key" ;;
+          200) jq -e '.permission == "admin" or .permission == "maintain" or .permission == "write"' "$STATE/perm.json" > /dev/null 2>&1 || task="$key" ;;
           403|429) backoff "$STATE/perm.headers"; return ;;
           404) task="$key" ;;
           *) echo "could not read the permission of ${author} on ${repo} (HTTP ${code})" >&2; return ;;

@@ -466,6 +466,8 @@ class TaskState(unittest.TestCase):
         self.assertEqual(fc.resolve_task_key("Majowka/demo", "9"), "Majowka/demo#31")
         self.pr(10, body="resolves: #32", perm="admin")
         self.assertEqual(fc.resolve_task_key("Majowka/demo", "10"), "Majowka/demo#32")
+        self.pr(19, body="Fixes #33", login="maint", perm="maintain")
+        self.assertEqual(fc.resolve_task_key("Majowka/demo", "19"), "Majowka/demo#33")
 
     def test_no_mapping_is_the_key_of_the_pull_request(self):
         self.pr(11, ref="feature-y", body="no reference")
@@ -578,6 +580,11 @@ class TaskState(unittest.TestCase):
         self.api["repos/Majowka/demo/collaborators/nobody/permission"] = "HTTP 502"  # unreadable: no
         self.lease = ("ok", {})
         self.assertIsNone(fc.pending_size_command("Majowka/demo", ["12"], {}))
+
+    def test_pending_size_command_accepts_maintain(self):
+        self.api["repos/Majowka/demo/issues/12"] = {"number": 12}
+        self.size_comment(12, "@ai size m", "2026-12-03T12:31:35Z", cid=9, login="maint", perm="maintain")
+        self.assertEqual(fc.pending_size_command("Majowka/demo", ["12"], {}), (9, "m"))
 
     def test_waits_for_a_size_command_the_reconciler_has_not_applied_yet(self):
         # mm round 5: `@ai size l` at 12:31:35, the run read the Lease before the reconciler wrote it
