@@ -32,5 +32,9 @@ jobs:
           sudo mkdir -p /workspace && sudo chown "$USER" /workspace
           for f in agents/tests/*.sh; do
             echo "=== $f"
-            bash "$f"
+            case "$f" in
+              # needs unshare --pid (root); the runner user has no user namespaces
+              */proc-sweep-test.sh) sudo -E bash "$f" ;;
+              *) bash "$f" ;;
+            esac
           done
