@@ -693,6 +693,12 @@ done <<EOF2
 {outcome: {status: "failed", rejected: true}, pr: {state: "open", merged: false, auto_merge: false}};ai:review|;a refused comment on a task with an open PR -> stays in review
 {outcome: {status: "succeeded", skipped: true}};;nothing to say -> no write
 {issue: {state: "closed", is_pr: true, merged: false}};ai:done|anulowane;a PR task closed without merge -> done, cancelled
+{pr: {state: "open"}, review: "changes"};ai:needs-human|recenzja: wymagane zmiany;changes requested on the head, no run -> needs-human
+{active: true, pr: {state: "open"}, review: "changes"};ai:working|;changes requested, a fix run works -> working
+{pr: {state: "open", mergeable_state: "clean"}, review: "approved"};ai:merge|;approved on the head and clean -> merge
+{pr: {state: "open", mergeable_state: "blocked"}, review: "approved"};ai:review|;approved but blocked -> review
+{pr: {state: "open", mergeable_state: "clean"}, review: ""};ai:review|;no verdict on the head -> review
+{pr: {state: "open"}, review: "unknown"};;reviews not readable -> no write
 EOF2
 
 # Tick: o/r#70 has an active run (labels: ai:review on the issue, none on PR o/r#71) -> working on both
