@@ -345,7 +345,7 @@ spec:
           run_note activity "self-review, round ${round}"
           REVIEW_PROMPT="You are a senior reviewer. Another engineer made the change below in this repository (the working tree at ${review_tree} has it applied; the diff against the last commit is in ${diff_file}). The build and tests of the repository (${cmd}) run in parallel with your review and their result is not known yet: do not run them, and do not raise anything that a build or a test would show by itself (a failing test, a syntax error); review the code.
 
-        ${stubs_note}Decide whether this change can be merged as it is. A good change gets VERDICT: ok; do not look for something to say. Read the diff, then open the changed code, its callers and its tests; do not run any tests. You have 5 minutes and at most 15 tool calls: write a first version of /workspace/out/self-review.md after your first few reads, then refine it; read whole functions in one go instead of many small slices. Check, in this order:
+        ${stubs_note}Decide whether this change can be merged as it is. A good change gets VERDICT: ok; do not look for something to say. Read the diff with the Read tool (not cat in bash), then open the changed code, its callers and its tests; do not run any tests. You have 5 minutes and at most 15 tool calls: write a first version of /workspace/out/self-review.md after your first few reads, then refine it; read whole functions in one go instead of many small slices. Check, in this order:
         1. Root cause: does the change fix the cause of the problem described in the task, or only hide a symptom (a retry, a broad try/except, a guard in the wrong layer, an early return)? Follow the failing path through the real code, including other processes or workers that run the same code.
         2. Correctness of the new code: error and rollback paths, transactions and sessions, async/await and threads, None/empty values, existing callers.
         3. Tests: would the new or changed tests fail without the fix? A test that only exercises a mock or a fake of the very thing that broke proves nothing.
@@ -550,7 +550,7 @@ spec:
 
         The task:
         $(task_context)"
-                  bash /config/agent-run.sh fix 20m /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; esac; echo "Continuing"; }
+                  bash /config/agent-run.sh fix 20m /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 124) ;; 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; *) echo "The agent exited with $arc (not a time limit): failing the step, never reporting it as a success"; exit 1 ;; esac; echo "Continuing"; }
                   rm -f .agent-summary.md .agent-pr.txt
                   take_regression_file; take_desc_file
                   continue
@@ -578,7 +578,7 @@ spec:
 
         The task:
         $(task_context)"
-                bash /config/agent-run.sh fix "${VERIFY_REVIEW_FIX_MINUTES:-10}m" /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; esac; echo "Continuing"; }
+                bash /config/agent-run.sh fix "${VERIFY_REVIEW_FIX_MINUTES:-10}m" /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 124) ;; 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; *) echo "The agent exited with $arc (not a time limit): failing the step, never reporting it as a success"; exit 1 ;; esac; echo "Continuing"; }
                 rm -f .agent-summary.md .agent-pr.txt .agent-review-reply.md
                 take_regression_file; take_desc_file
                 reverted="$(scope_guard "${last_review_tree:?}")"
@@ -698,7 +698,7 @@ spec:
         Last lines of the output:
         $(tail -n 150 "$LOG")${oom_note}${review_note}"
           git add -A -- . ':(exclude)**/target/**'; fix_base="$(git write-tree)"
-          bash /config/agent-run.sh fix "${VERIFY_BUILD_FIX_MINUTES:-10}m" /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; esac; echo "Continuing"; }
+          bash /config/agent-run.sh fix "${VERIFY_BUILD_FIX_MINUTES:-10}m" /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 124) ;; 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; *) echo "The agent exited with $arc (not a time limit): failing the step, never reporting it as a success"; exit 1 ;; esac; echo "Continuing"; }
           rm -f .agent-review-reply.md
           rm -f .agent-summary.md .agent-pr.txt
           take_regression_file; take_desc_file

@@ -137,7 +137,7 @@ spec:
               source /config/requirements-lib.sh
 
               # The skill for both engines
-              for d in "$HOME/.config/opencode/skills" "$HOME/.claude/skills"; do
+              for d in "$HOME/.config/opencode/skills" "$HOME/.claude/skills" "$HOME/.gemini/config/skills"; do
                 mkdir -p "$d/requirements-breakdown"
                 cp /requirements-skill/SKILL.md "$d/requirements-breakdown/SKILL.md"
               done
@@ -145,7 +145,7 @@ spec:
 
               GH_TOKEN="$(bash /config/gh-app-token.sh)"
               export GH_TOKEN
-              # Labels of the issue / PR: engine:<opencode|claude> or engine-<task>:<engine> override routing.env (agent-run.sh)
+              # Labels of the issue / PR: engine:<opencode|claude|agy> or engine-<task>:<engine> override routing.env (agent-run.sh)
               gh issue view "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --json labels -q '.labels[].name' > /workspace/agent-labels || true
               gh auth setup-git
 
@@ -166,7 +166,7 @@ spec:
 
               git clone --branch "$BASE_BRANCH" -- "$REPO_URL" /workspace/repo
 
-          # Analysis. No GitHub credentials in this step and gh is denied in opencode.json and claude-settings.json.
+          # Analysis. No GitHub credentials in this step and gh is denied in opencode.json, claude-settings.json and agy-settings.json.
           - name: analyze
             image: ghcr.io/majowka/factory-agent:latest
             workingDir: /workspace
@@ -200,6 +200,12 @@ spec:
                     name: claude-code-oauth
                     key: token
                     optional: true
+              - name: AGY_AUTH
+                valueFrom:
+                  secretKeyRef:
+                    name: antigravity-auth
+                    key: auth.tgz.b64
+                    optional: true
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
@@ -219,7 +225,7 @@ spec:
               Existing tasks:
               $(cat /workspace/out/existing-tasks.json)"
 
-              bash /config/agent-run.sh requirements 40m /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; esac; :; }
+              bash /config/agent-run.sh requirements 40m /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 124) ;; 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; *) echo "The agent exited with $arc (not a time limit): failing the step, never reporting it as a success"; exit 1 ;; esac; :; }
 
               # Analysis must not leave changes behind
               git reset -q --hard

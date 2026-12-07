@@ -12,6 +12,7 @@ key() { awk -v k="$1" '$0 == "  " k ": |" { inside = 1; next } inside && /^  [^ 
 
 mkdir -p "$w/config" "$w/workspace/out" "$w/bin" "$w/home/.local/share/opencode/log" "$w/home/.claude/projects/p" "$w/repo"
 key agent-run.sh | sed -e "s#/config/#$w/config/#g" -e "s#/workspace/#$w/workspace/#g" > "$w/agent-run.sh"
+mkdir -p "$w/config"; key agent-policy.sh > "$w/config/agent-policy.sh"
 key debug-scrub.sh > "$w/config/debug-scrub.sh"
 printf 'AGENT_ENGINE_DEFAULT=opencode\nAGENT_ENGINE_PLAN=claude\nLLM_RATE_RETRIES=0\n' > "$w/config/routing.env"
 : > "$w/home/.local/share/opencode/opencode.db"

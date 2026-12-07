@@ -49,7 +49,10 @@ spec:
       computeResources:
         requests:
           cpu: 10m
-          memory: 64Mi
+          # As the first pod that uses `work` it binds the local-path volume to its node, and every later pod of the
+          # run must fit there. A request above the heaviest later pod (verify: 1Gi) keeps the volume off full nodes
+          # (mesh-manager#7114: 10 min Pending on a node with 97% of memory requested).
+          memory: 1280Mi
       env:
         - name: GITHUB_APP_ID
           valueFrom:

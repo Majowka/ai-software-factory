@@ -60,6 +60,18 @@ spec:
           serviceAccountName: pipeline
           podTemplate:
             priorityClassName: ai-factory
+            # Dedicated Karpenter nodes first (more memory than k3s-worker4-7, prepared by factory-agent-prepull). The
+            # `work` PVC is local-path and binds to the node of the first pod, so a run that started on a full node
+            # waited up to 10 min for memory there (mesh-manager#7114, 2026-12-06).
+            affinity:
+              nodeAffinity:
+                preferredDuringSchedulingIgnoredDuringExecution:
+                  - weight: 100
+                    preference:
+                      matchExpressions:
+                        - key: pool
+                          operator: In
+                          values: [kamil-poc]
         timeouts:
           pipeline: 3h15m0s
           tasks: 3h0m0s

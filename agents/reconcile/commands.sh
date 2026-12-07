@@ -104,6 +104,7 @@ cmd_help_text() {
     go-gone) printf '%s' 'Komentarz z planem został usunięty albo zmieniony po opublikowaniu, więc nie ma zatwierdzonego planu. Napisz komentarz `@ai ...` z instrukcją, żeby zaplanować od nowa.' ;;
     go-busy) printf '%s' 'Nie udało się zatwierdzić planu: run tego zadania jeszcze trwa albo jego wynik nie jest zaksięgowany. Spróbuj ponownie za chwilę.' ;;
     go-pr) printf '%s' '`@ai go` dotyczy planu zadania (issue), nie pull requesta. Napisz je w komentarzu na issue.' ;;
+    size-extra) printf '%s' 'Rozmiar ustawia tylko komentarz z samym `@ai size s`, `@ai size m` albo `@ai size l`, bez dalszego tekstu, a taki komentarz nie uruchamia agenta, więc rozmiaru z tego komentarza nie zapisałem. Wyślij rozmiar osobnym komentarzem, a instrukcję dla agenta w drugim komentarzu `@ai ...`.' ;;
     go-notapproval) printf '%s' 'To nie jest zatwierdzenie planu: komentarz z dalszym tekstem to instrukcja i zaplanuje zadanie od nowa. Żeby zatwierdzić obecny plan, napisz samo `@ai go`.' ;;
     *) printf '%s' 'Nie rozpoznałem komendy. Ustawienie rozmiaru to osobny komentarz z samym `@ai size s`, `@ai size m` albo `@ai size l` (bez dalszego tekstu). Komentarz zaczynający się od `@ai size` nie uruchamia agenta.' ;;
   esac
@@ -438,7 +439,11 @@ cmd_handle() {
         v="$(jq -rn --arg b "$body" --arg re "$SIZE_CMD_RE" '$b | match($re) | .captures[0].string // empty' 2>/dev/null | tr '[:upper:]' '[:lower:]')"
         case "$v" in
           s|m|l) cmd_size "$task" "$repo" "$n" "$v" "$id" "$at" "$login"; [ $? = 2 ] && return 2 ;;
-          *) cmd_help "$repo" "$n" "$task" "$login" "$id" size; [ $? = 2 ] && return 2 ;;
+          *)
+            # A valid size line followed by more text: say what to do instead of the generic reply
+            hk=size
+            jq -en --arg b "$body" --arg re "$SIZE_LINE_RE" '$b | test($re)' >/dev/null 2>&1 && hk=size-extra
+            cmd_help "$repo" "$n" "$task" "$login" "$id" "$hk"; [ $? = 2 ] && return 2 ;;
         esac ;;
     esac
   fi

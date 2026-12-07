@@ -251,7 +251,7 @@ spec:
               GH_TOKEN="$(bash /config/gh-app-token.sh)"
               export GH_TOKEN
               gh auth setup-git
-              # Labels of the issue / PR: engine:<opencode|claude> or engine-<task>:<engine> override routing.env (agent-run.sh)
+              # Labels of the issue / PR: engine:<opencode|claude|agy> or engine-<task>:<engine> override routing.env (agent-run.sh)
               gh issue view "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --json labels -q '.labels[].name' > /workspace/agent-labels || true
               # Short-lived token (1h) handed to the plan step; the GitHub App key stays in this step
               ( umask 077; printf '%s' "$GH_TOKEN" > /workspace/gh-token )
@@ -304,6 +304,12 @@ spec:
                     name: claude-code-oauth
                     key: token
                     optional: true
+              - name: AGY_AUTH
+                valueFrom:
+                  secretKeyRef:
+                    name: antigravity-auth
+                    key: auth.tgz.b64
+                    optional: true
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
@@ -337,7 +343,7 @@ spec:
               # Earlier runs of the task (B2): facts from the Lease history, sentences from a closed set
               PLAN_PROMPT="$PLAN_PROMPT$(plan_history_rules)"
 
-              bash /config/agent-run.sh plan 15m /workspace/plan.log - <<<"$PLAN_PROMPT" || { arc=$?; case $arc in 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; esac; echo "Continuing without a plan"; }
+              bash /config/agent-run.sh plan 15m /workspace/plan.log - <<<"$PLAN_PROMPT" || { arc=$?; case $arc in 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; 75) echo "The model provider's limit is used up (exit 75): failing the step, the run is resumed after the reset"; exit 1 ;; esac; echo "Continuing without a plan"; }
               # plan.json (see plan-spec.sh): validated and recorded by record-run; the plan gate reads its size
               plan_json_check || true
               # Plan gate (PLAN_GATE, plan-spec.sh): a size L plan waits for @ai go (enforce) or is only logged (observe)
@@ -359,7 +365,7 @@ spec:
               git reset -q --hard
               git clean -qfd
 
-          # Agent run. No GitHub credentials in this step; committing, pushing and gh are denied in opencode.json and claude-settings.json.
+          # Agent run. No GitHub credentials in this step; committing, pushing and gh are denied in opencode.json, claude-settings.json and agy-settings.json.
           - name: agent
             image: ghcr.io/majowka/factory-agent:latest
             workingDir: /workspace
@@ -402,6 +408,12 @@ spec:
                     name: claude-code-oauth
                     key: token
                     optional: true
+              - name: AGY_AUTH
+                valueFrom:
+                  secretKeyRef:
+                    name: antigravity-auth
+                    key: auth.tgz.b64
+                    optional: true
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
@@ -419,7 +431,7 @@ spec:
 
               PROMPT="Implement this GitHub issue, following the repository's AGENTS.md.
 
-              Pipeline context: you run non-interactively with no GitHub credentials; the pipeline handles git, the pull request and the issue comment, so ignore those sections of AGENTS.md. Use only the available tools (bash, read, edit, write, glob, grep, skill, task, and lsp (LSP in Claude Code) when your engine has it); there is no 'step', 'run' or 'todo' tool. To find code in Go, Python or TypeScript files, call the lsp tool before grep or any reading in pieces. This is a required step, not a hint. In Claude Code the tool is named LSP and its schema is already loaded (there is no ToolSearch). Before you read a Go, Python or TypeScript source file of more than 150 lines, call LSP documentSymbol on it and read only the range you need. Before you change a function, method, type or constant, call LSP findReferences on it and read the uses your change touches. When you edit a Go, Python or TypeScript file, use at least one LSP call before your first edit; if the call fails, say so in one line and carry on with the read tool. lsp with operation documentSymbol, filePath <file>, line 1, character 1 lists every symbol of the file with its line range, so you read only the range you need. lsp with operation findReferences, goToDefinition or incomingCalls and filePath, line, character (1-based, the character on the symbol name; get the line from one grep -n) answers where a symbol is defined and who uses it. The lines in lsp results count from 0: add 1 before you read. workspaceSymbol returns nothing here, skip it. Do not print parts of source files with sed -n, cat, head or tail in bash (the pipeline refuses these): read with the read tool and an offset and limit, and do not read the same file range twice: note what you found. When done, write a summary to .agent-summary.md in the repository root (the pipeline uses it as the pull request description, posts it on the issue and removes it from the commit): Markdown with exactly these three sections: '### What changed and why' (2-4 bullets: what you changed in plain language and the reason, for a bug the root cause), '### Testing' (the tests you added or changed and the result of the tests you ran), '### Known limitations' (anything left undone, risky or worth a reviewer's attention; 'None.' if nothing). Also write .agent-pr.txt in the repository root (the pipeline uses it for the commit and the pull request and removes it from the commit) with the line 'title: <type>(<scope>): <subject>', a Conventional Commits header in English (type one of feat, fix, docs, refactor, perf, test, build, ci, chore; scope lowercase and optional; at most 72 characters; e.g. 'feat(bridge): add VLAN filter to the bridge config'). If the change covers only part of what the issue asks for, add the line 'scope: partial'.
+              Pipeline context: you run non-interactively with no GitHub credentials; the pipeline handles git, the pull request and the issue comment, so ignore those sections of AGENTS.md. Use only the available tools (bash, read, edit, write, glob, grep, skill, task, and lsp (LSP in Claude Code) when your engine has it); there is no 'step', 'run' or 'todo' tool. The pipeline adds the rules for finding code and for tests to this prompt. When done, write a summary to .agent-summary.md in the repository root (the pipeline uses it as the pull request description, posts it on the issue and removes it from the commit): Markdown with exactly these three sections: '### What changed and why' (2-4 bullets: what you changed in plain language and the reason, for a bug the root cause), '### Testing' (the tests you added or changed and the result of the tests you ran), '### Known limitations' (anything left undone, risky or worth a reviewer's attention; 'None.' if nothing). Also write .agent-pr.txt in the repository root (the pipeline uses it for the commit and the pull request and removes it from the commit) with the line 'title: <type>(<scope>): <subject>', a Conventional Commits header in English (type one of feat, fix, docs, refactor, perf, test, build, ci, chore; scope lowercase and optional; at most 72 characters; e.g. 'feat(bridge): add VLAN filter to the bridge config'). If the change covers only part of what the issue asks for, add the line 'scope: partial'.
 
               $(cat /workspace/issue.txt)"
               if [ -s /workspace/out/plan.md ]; then
@@ -456,7 +468,7 @@ spec:
               ${REGRESSION_TEST_RULES}"
               fi
 
-              bash /config/agent-run.sh implement 65m /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; esac; echo "Continuing"; }
+              bash /config/agent-run.sh implement 65m /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 124) ;; 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; *) echo "The agent exited with $arc (not a time limit): failing the step, never reporting it as a success"; exit 1 ;; esac; echo "Continuing"; }
 
               # Title proposal for the commit and the pull request; never committed
               if [ -f .agent-pr.txt ]; then mv .agent-pr.txt /workspace/out/pr.txt; fi
