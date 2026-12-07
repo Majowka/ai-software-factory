@@ -121,7 +121,7 @@ spec:
               value: body.action == 'created' && body.issue.state == 'open'
                 && !has(body.issue.pull_request) && (body.sender.type != 'Bot' || (body.repository.full_name == 'Majowka/factory-canary' && body.sender.login == 'klaudiuszai[bot]'))
                 && body.comment.body.matches('^@ai(\\s|$)')
-                && !body.comment.body.matches('^@ai\\s+triage(\\s|$)')
+                && !body.comment.body.matches('^@ai\\s+(?i:triage)(\\s|$)')
                 && !body.comment.body.matches('\\A@ai[ \\t\\r\\n\\f]+(?i:size(?:[^0-9A-Za-z_]|\\z)|go(?:[ \\t\\r\\n\\f]+[0-9a-f]{7}|[ \\t\\r\\n\\f]*!|[ \\t\\r\\n\\f]+(?:ahead|on|now)[ \\t\\r\\n\\f]*[.!]?)?[ \\t\\r\\n\\f]*\\z)')
           ref:
             kind: ClusterInterceptor
@@ -150,7 +150,7 @@ spec:
             - name: filter
               value: body.action == 'created' && body.issue.state == 'open'
                 && !has(body.issue.pull_request) && body.sender.type != 'Bot'
-                && body.comment.body.matches('^@ai\\s+triage(\\s|$)')
+                && body.comment.body.matches('^@ai\\s+(?i:triage)(\\s|$)')
           ref:
             kind: ClusterInterceptor
             name: cel
@@ -178,7 +178,7 @@ spec:
             - name: filter
               value: body.action == 'created' && body.issue.state == 'open'
                 && has(body.issue.pull_request) && body.sender.type != 'Bot'
-                && body.comment.body.matches('^@ai\\s+review(\\s|$)')
+                && body.comment.body.matches('^@ai\\s+(?i:review)(\\s|$)')
           ref:
             kind: ClusterInterceptor
             name: cel
@@ -208,7 +208,7 @@ spec:
               value: body.action == 'created' && body.issue.state == 'open'
                 && has(body.issue.pull_request) && body.sender.type != 'Bot'
                 && body.comment.body.matches('^@ai(\\s|$)')
-                && !body.comment.body.matches('^@ai\\s+review(\\s|$)')
+                && !body.comment.body.matches('^@ai\\s+(?i:review)(\\s|$)')
                 && !body.comment.body.matches('\\A@ai[ \\t\\r\\n\\f]+(?i:size(?:[^0-9A-Za-z_]|\\z)|go(?:[ \\t\\r\\n\\f]+[0-9a-f]{7}|[ \\t\\r\\n\\f]*!|[ \\t\\r\\n\\f]+(?:ahead|on|now)[ \\t\\r\\n\\f]*[.!]?)?[ \\t\\r\\n\\f]*\\z)')
           ref:
             kind: ClusterInterceptor

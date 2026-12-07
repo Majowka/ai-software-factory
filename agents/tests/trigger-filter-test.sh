@@ -41,6 +41,30 @@ for name, f in filters:
         for text in ("@ai please fix", "@ai", "@ai\nsecond line"):
             check(f"{name}: {pat!r} matches {text!r}", re.search(pat, text) is not None)
 
+# --- case-insensitive @ai triage / @ai review routing (issue #427) ---
+by_name = dict(filters)
+def comment_matches(trig_name, text):
+    f = by_name[trig_name]
+    pos = [m.replace("\\\\", "\\") for m in re.findall(r"(?<!!)body\.comment\.body\.matches\('([^']+)'\)", f)]
+    neg = [m.replace("\\\\", "\\") for m in re.findall(r"!body\.comment\.body\.matches\('([^']+)'\)", f)]
+    pos = [p for p in pos if not p.startswith("\\A@ai")]
+    neg = [p for p in neg if not p.startswith("\\A@ai")]
+    return bool(pos) and all(re.search(p, text) is not None for p in pos) and all(re.search(p, text) is None for p in neg)
+
+for text in ("@ai triage", "@ai Triage", "@ai TRIAGE", "@ai Triage focus on auth", "@ai\tTrIaGe\nmore"):
+    check(f"issue-triage matches {text!r}", comment_matches("issue-triage", text))
+    check(f"issue-comment excludes {text!r}", not comment_matches("issue-comment", text))
+for text in ("@ai triaged", "@ai please fix"):
+    check(f"issue-triage ignores {text!r}", not comment_matches("issue-triage", text))
+    check(f"issue-comment matches {text!r}", comment_matches("issue-comment", text))
+
+for text in ("@ai review", "@ai Review", "@ai REVIEW", "@ai Review focus on auth", "@ai\tReViEw\nmore"):
+    check(f"pr-review-request matches {text!r}", comment_matches("pr-review-request", text))
+    check(f"pr-conversation-comment excludes {text!r}", not comment_matches("pr-conversation-comment", text))
+for text in ("@ai reviewer", "@ai please fix"):
+    check(f"pr-review-request ignores {text!r}", not comment_matches("pr-review-request", text))
+    check(f"pr-conversation-comment matches {text!r}", comment_matches("pr-conversation-comment", text))
+
 # --- pr-auto-review (automatic review in mode observe): the CEL filter, translated to Python, and the wiring ---
 import os
 root = os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[1])))

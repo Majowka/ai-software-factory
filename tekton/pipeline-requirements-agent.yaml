@@ -164,7 +164,7 @@ spec:
                   | {id, title, depends_on, status: (if $m == null then "pending" elif $m.state == "CLOSED" then "done" else "in progress" end)}]
               ' > /workspace/out/existing-tasks.json
 
-              git clone --branch "$BASE_BRANCH" -- "$REPO_URL" /workspace/repo
+              git clone --depth 1 --single-branch --no-tags --branch "$BASE_BRANCH" -- "$REPO_URL" /workspace/repo
 
           # Analysis. No GitHub credentials in this step and gh is denied in opencode.json, claude-settings.json and agy-settings.json.
           - name: analyze

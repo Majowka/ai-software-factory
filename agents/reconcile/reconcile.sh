@@ -557,12 +557,24 @@ while :; do
   cmd_scan
   # Kubernetes only, also while GitHub asks to wait
   quota_tick
-  [ "$rc" = 0 ] || list_runs "$STATE/runs.jsonl"
+  # RUNS_OK: the run listing of this tick is complete (the idle label sweep removes labels only on a complete one)
+  if [ "$rc" = 0 ]; then RUNS_OK=1; elif list_runs "$STATE/runs.jsonl"; then RUNS_OK=1; else RUNS_OK=0; fi
   outcomes_tick
   # The `@ai go` commands that waited for a run of their task (commands.sh): after the outcomes are in the Leases
   go_tick
   # Only after a complete tick: the closed tasks are known (fail-closed, as the dispatcher did)
   [ "$rc" = 0 ] && resume_tick
+  # The runs listed earlier do not include the ones go_tick / resume_tick just created: list again for the mirror (its idle
+  # sweep needs a complete, current listing, RUNS_OK)
+  # A failed listing leaves the earlier (complete) one in place: list_runs truncates its files before the first page
+  cp "$STATE/runs.jsonl" "$STATE/runs.prev" 2>/dev/null; cp "$STATE/unreconciled.jsonl" "$STATE/unreconciled.prev" 2>/dev/null
+  if list_runs "$STATE/runs.jsonl"; then RUNS_OK=1
+  else
+    RUNS_OK=0
+    [ -f "$STATE/runs.prev" ] && mv "$STATE/runs.prev" "$STATE/runs.jsonl"
+    [ -f "$STATE/unreconciled.prev" ] && mv "$STATE/unreconciled.prev" "$STATE/unreconciled.jsonl"
+  fi
+  rm -f "$STATE/runs.prev" "$STATE/unreconciled.prev"
   mirror_tick
   sync_tick
   review_drop_tick
