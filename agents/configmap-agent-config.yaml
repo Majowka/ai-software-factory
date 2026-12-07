@@ -373,6 +373,9 @@ data:
     LLM_SLOTS_AGY=1
     # agy model: empty = agy's default, or a name from `agy models`. Per task: AGY_MODEL_<TASK>.
     AGY_MODEL=
+    # agy usage gate (`agy -p /usage`, no tokens): below this share left of the 5 h / weekly window agy is closed until its reset.
+    AGY_MIN_5H_PCT=10
+    AGY_MIN_WEEKLY_PCT=10
     # Liveness guard (agent-run.sh): an engine that writes no output and changes no file (its session files, the
     # repository) for this many minutes is stopped and the task ends as `stalled`. 0 = off.
     AGENT_STALL_MINUTES=30
@@ -1176,6 +1179,26 @@ data:
       if ! printf '%s' "${AGY_AUTH:-}" | base64 -d 2>/dev/null | tar -xz -C "$HOME" 2>/dev/null; then
         echo "=== ${task}: no usable agy login (secret antigravity-auth): not calling agy ===" | tee -a "$log"
         rc=2; ran+=("agy (no login)"); return
+      fi
+      # Usage gate: `agy -p /usage --output-format json` is the official, token-free (0 model turns) read of the plan's windows
+      # (there is no public quota API, and reading the OAuth token ourselves is forbidden by the terms). Below AGY_MIN_5H_PCT of
+      # the 5 h window or AGY_MIN_WEEKLY_PCT of the weekly one (the weekly limit is shared with Kamil's IDE) agy is closed until
+      # that window's reset, before any model call. A failed read does not block: the quota messages below still do.
+      if u="$(AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout 40 agy -p /usage --output-format json --print-timeout 20s 2>/dev/null)" \
+         && [ -n "$(jq -r '.command.data.groups // empty' <<<"$u" 2>/dev/null)" ]; then
+        local g5 gw r5 rw
+        g5="$(jq -r '[.command.data.groups[] | select(.name | test("Gemini")) | .buckets[] | select(.window == "5h")][0] | "\(.remaining_fraction // 1) \(.reset_time // "")"' <<<"$u" 2>/dev/null)"
+        gw="$(jq -r '[.command.data.groups[] | select(.name | test("Gemini")) | .buckets[] | select(.window == "weekly")][0] | "\(.remaining_fraction // 1) \(.reset_time // "")"' <<<"$u" 2>/dev/null)"
+        echo "=== ${task}: agy usage left: 5h ${g5%% *}, weekly ${gw%% *} (fractions) ===" | tee -a "$log"
+        until_ts=0
+        if awk -v v="${g5%% *}" -v m="$(pick AGY_MIN_5H_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then r5="$(date -d "${g5#* }" +%s 2>/dev/null || echo 0)"; [ "$r5" -gt "$until_ts" ] && until_ts="$r5"; fi
+        if awk -v v="${gw%% *}" -v m="$(pick AGY_MIN_WEEKLY_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then rw="$(date -d "${gw#* }" +%s 2>/dev/null || echo 0)"; [ "$rw" -gt "$until_ts" ] && until_ts="$rw"; fi
+        if [ "$until_ts" -gt "$(date +%s)" ]; then
+          llm_block_set agy "$until_ts" "agy usage below the reserve"
+          echo "=== ${task}: Antigravity usage below the reserve: no task calls agy until $(date -u -d "@${until_ts}" '+%F %H:%M UTC') ===" | tee -a "$log"
+          rc=75; transient=quota; retry_after=$(( until_ts - $(date +%s) )); ran+=("agy (usage below the reserve)")
+          return
+        fi
       fi
       llm_slot_acquire agy "$log"
       if out_of_time; then llm_slot_release; return; fi
