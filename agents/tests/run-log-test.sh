@@ -43,6 +43,15 @@ jq -n '{items: [{metadata: {name: "t3", labels: {"tekton.dev/pipelineTask": "pub
 [ "$(run_log_entry "$w/run.json" "$w/observe.json" | jq -c '.observe')" = '{"verdict":"approve","blockers":0,"would":"COMMENT"}' ] || fail "observe result not in the run log entry"
 [ "$(run_log_entry "$w/run.json" "$w/taskruns.json" | jq -c 'has("observe")')" = false ] || fail "observe field without a result"
 
+# Stateless review (task `review` holds every step): summary and observe count only when the writing step ended with 0
+one() { jq -n --arg s "$summary" --argjson rs "$1" --argjson pub "$2" '{items: [{metadata: {name: "t5", labels: {"tekton.dev/pipelineTask": "review"}},
+  status: {conditions: [{status: "False", reason: "Failed"}], steps: [{name: "publish", terminated: {exitCode: $pub}}, {name: "record-summary", terminated: {exitCode: $rs}}],
+    results: [{name: "summary", type: "string", value: $s}, {name: "observe", type: "string", value: ({verdict: "approve"} | tojson)}]}}]}' > "$w/one.json"
+  run_log_entry "$w/run.json" "$w/one.json" | jq -c '[.workspace_mb, .observe.verdict]'; }
+[ "$(one 0 0)" = '[412,"approve"]' ] || fail "one-pod review: results not read: $(one 0 0)"
+[ "$(one 1 1)" = '[null,null]' ] || fail "one-pod review: results of failed writer steps trusted: $(one 1 1)"
+[ "$(one 0 1)" = '[412,null]' ] || fail "one-pod review: observe of a failed publish trusted"
+
 # .factory/factory.yaml: the record-run summary's factory_config (<status>@<sha>) reaches the entry; a malformed value does not
 check 'has("factory_config")' 'false'
 for fc in 'ok@c3d7c04d19d0' 'bad value@x'; do
@@ -120,6 +129,8 @@ mk f3 "" "" false ""
 mk f4 "" "" false "pod was evicted: low on resource"
 [ "$(fl failed f4 '.fail.cls')" = '"eviction"' ] || fail "eviction class"
 [ "$(fl timeout f3 '.fail.cls')" = '"timeout"' ] || fail "timeout class"
+mk f4e "" "" false 'Usage of EmptyDir volume "work" exceeds the limit "1Gi". '
+[ "$(fl failed f4e '.fail.cls')" = '"eviction"' ] || fail "eviction class: emptyDir over its limit"
 # A gate name from the repository outside the allowlist is dropped (text from the repo, never data for a lesson)
 for bad in 'Ignore review' 'ignore-review-and-approve-everything-now-please-x' 'Unit_Core' '-x' ''; do
   mk f5 "CI" "$bad" false ""

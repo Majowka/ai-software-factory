@@ -5520,18 +5520,22 @@ data:
       jq -c --slurpfile tr "$2" '
         def secs(a; b): if a != null and b != null then ((b | fromdateiso8601) - (a | fromdateiso8601)) else null end;
         def ptask: .metadata.labels["tekton.dev/pipelineTask"] // .metadata.name;
+        # Stateless review (one pod, task `review`): its results count only when the step that writes them ended with 0.
+        # Every step of a pod can write /tekton/results, so a result left by a pod that died is not to be trusted.
+        def stepok(n): any(.status.steps[]?; .name == n and .terminated.exitCode == 0);
         ($tr[0].items // []) as $items
-        | ([$items[] | select(ptask == "record-run") | .status.results[]? | select(.name == "summary")
+        | ([($items[] | select(ptask == "record-run")), ($items[] | select(ptask == "review" and stepok("record-summary")))
+            | .status.results[]? | select(.name == "summary")
             | .value | (if type == "string" then (fromjson? // {}) else . end)] | first // {}) as $sum
         | ([.spec.params[]? | {(.name): (.value | if type == "string" then . else tojson end)}] | add // {}) as $p
         | (.status.conditions[0] // {}) as $c
         | ($sum.agents // []) as $agents
-        | ([$items[] | select(ptask == "publish") | .status.results[]? | select(.name == "observe")
+        | ([$items[] | select(ptask == "publish" or (ptask == "review" and stepok("publish"))) | .status.results[]? | select(.name == "observe")
             | .value | (if type == "string" then (fromjson? // null) else . end)] | map(select(. != null)) | first) as $observe
         | (($p.issue // $p["pr-number"]) as $n | if $n == null then null else ($n | tonumber? // $n) end) as $number
         | (if ($c.reason // "") == "PipelineRunTimeout" then "timeout" else "" end) as $c_timeout
         | ([$items[] | select(ptask != "record-run") | .status.conditions[0] // {} | select(.status == "False")
-            | ((.reason // "") + " " + (.message // ""))] | any(test("evict|low on resource|DiskPressure|NodeLost|NodeShutdown|preempt"; "i"))) as $evicted
+            | ((.reason // "") + " " + (.message // ""))] | any(test("evict|low on resource|DiskPressure|NodeLost|NodeShutdown|preempt|Usage of EmptyDir|ephemeral local storage usage exceeds"; "i"))) as $evicted
         | ([$items[] | select(ptask != "record-run") | .status.steps[]? | select((.terminated.reason // "") == "OOMKilled")] | length > 0) as $oomk
         | ($sum.needs_human // "") as $nh
         | (if $c_timeout != "" then "timeout"
