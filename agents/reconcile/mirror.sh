@@ -360,6 +360,8 @@ MIRROR_IDLE_HOURS="${MIRROR_IDLE_HOURS:-6}"
 mirror_sweep_idle() {
   local m="$1" repo f q code prs skip cutoff page ok
   [ -n "${FACTORY_REPOS:-}" ] || return 0
+  # An incomplete run listing would make a waiting run look absent
+  [ "${RUNS_OK:-1}" = 1 ] || return 0
   skip="$(jq -sc '[.[] | select((.active // false) or (.pending // false)) | .task, (.prs[]?)]' "$STATE/mtasks.jsonl" 2>/dev/null || echo '[]')"
   skip="$(jq -sc --argjson s "$skip" '$s + [.[] | select(.done == null) | .key]' "$STATE/runs.jsonl" 2>/dev/null || echo "$skip")"
   cutoff="$(date -u -d "-${MIRROR_IDLE_HOURS} hours" +%FT%TZ)"

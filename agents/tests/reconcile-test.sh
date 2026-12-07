@@ -756,7 +756,8 @@ mirror_stale_prs o/r#80 '[{"key":"o/r#81","node_id":"P81","state":"closed","labe
 [ "$(grep -c mutation "$w/gql.log")" = 1 ] && grep -q 'removeLabelsFromLabelable(input: {labelableId: \\"P81\\", labelIds: \[\\"Lw\\"\]})' "$w/gql.log" && ! grep -q 'P82\|P83\|P84' "$w/gql.log" \
   && ok "mirror: a closed older PR loses its state label, ai:done / none / open ones are untouched" || bad "stale prs: $(cat "$w/gql.log")"
 # Sweep: closed / merged PRs with a stale state label are found by GitHub search alone (no Lease, no task entry)
-FACTORY_REPOS="o/r"; MCACHE="$w/sweepcache"; mkdir -p "$MCACHE"; rm -f "$MCACHE"/*.sweep; : > "$w/gql.log"; : > "$STATE_DIR/mtasks.jsonl"
+FACTORY_REPOS="o/r"; MCACHE="$w/sweepcache"; mkdir -p "$MCACHE"; rm -f "$MCACHE"/*.sweep; : > "$w/gql.log"
+printf '%s\n' '{"task":"o/r#201","mirror":"ai:review","prs":["o/r#202"]}' > "$STATE_DIR/mtasks.jsonl"
 gapi_get() { echo "get $1" >> "$w/gh.log"; jq -n '{items: [
   {number: 191, node_id: "P191", state: "closed", pull_request: {merged_at: "2026-12-03T10:00:00Z"}, labels: [{name: "ai:working"}]},
   {number: 192, node_id: "P192", state: "closed", pull_request: {}, labels: [{name: "ai:needs-human"}, {name: "ai:done"}]},
@@ -776,6 +777,9 @@ gapi_get() { echo "get $1" >> "$w/gh.log"; jq -n '{items: [
   {number: 300, node_id: "I300", state: "open", labels: [{name: "ai:working"}, {name: "bug"}]},
   {number: 301, node_id: "I301", state: "open", labels: [{name: "ai:working"}]},
   {number: 302, node_id: "I302", state: "open", labels: [{name: "ai:review"}]}]}' > "$3"; echo 200; }
+RUNS_OK=0 mirror_sweep_idle enforce
+[ ! -s "$w/gql.log" ] && ok "idle sweep: nothing removed after an incomplete run listing" || bad "idle sweep with a failed run listing: $(cat "$w/gql.log")"
+rm -f "$MCACHE"/*.idle
 mirror_sweep_idle enforce
 grep -q 'removeLabelsFromLabelable(input: {labelableId: \\"I300\\", labelIds: \[\\"Lw\\"\]})' "$w/gql.log" && ! grep -q 'I301\|I302' "$w/gql.log" \
   && grep -q 'updated%3A%3C' "$w/gh.log" \

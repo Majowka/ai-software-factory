@@ -557,7 +557,8 @@ while :; do
   cmd_scan
   # Kubernetes only, also while GitHub asks to wait
   quota_tick
-  [ "$rc" = 0 ] || list_runs "$STATE/runs.jsonl"
+  # RUNS_OK: the run listing of this tick is complete (the idle label sweep removes labels only on a complete one)
+  if [ "$rc" = 0 ]; then RUNS_OK=1; elif list_runs "$STATE/runs.jsonl"; then RUNS_OK=1; else RUNS_OK=0; fi
   outcomes_tick
   # The `@ai go` commands that waited for a run of their task (commands.sh): after the outcomes are in the Leases
   go_tick
