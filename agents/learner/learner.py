@@ -548,7 +548,7 @@ def render_perf(p):
     out += ["", f"Udział silników (zadania agentów): {fmt(p['engines'])}. 7 dni: {fmt(p['base_engines'])}."]
     if p["arms"]:
         out.append("Lekcje (ramię: n, mediana runu): " + ", ".join(f"{k}: {n}, {m}s" for k, (n, m) in p["arms"].items()) + ".")
-    return "\n".join(out)
+    return "\n".join(out).replace("<!--", "").replace("@", "")
 
 
 def bug_issues(p):
@@ -741,9 +741,9 @@ def now_utc(now=None):
     return now or dt.datetime.now(dt.timezone.utc)
 
 
-def open_reports(repo, token):
-    """Open issues with the report label: [(number, title)]."""
-    got = gh("GET", f"/repos/{repo}/issues?labels={REPORT_LABEL}&state=open&per_page=100", token)
+def open_reports(repo, token, state="open"):
+    """Issues with the report label in the given state (open, closed): [(number, title)]; the newest 100."""
+    got = gh("GET", f"/repos/{repo}/issues?labels={REPORT_LABEL}&state={state}&per_page=100&sort=created&direction=desc", token)
     return [(i.get("number"), str(i.get("title"))) for i in got if isinstance(i, dict) and "pull_request" not in i] if isinstance(got, list) else []
 
 
@@ -763,6 +763,8 @@ def main(env=os.environ, now=None):
     daily = mode == "daily"
     capped = []
     entries = load_entries(log, BASE_DAYS + 2 if daily else days, today, max_objects=20000 if daily else 5000, capped=capped)
+    if capped:  # not silent: the regression check is skipped (incomplete) when the object cap was hit
+        print("run log capped: the report is incomplete, regressions are not evaluated", file=sys.stderr)
     if mode == "candidates":  # L-A: counts of signatures, no model; the window is WINDOW_DAYS (28)
         known = frozenset(x for x in env.get("KNOWN_GATES", "").split(",") if GATE.match(x)) or KNOWN_GATES
         cs = candidates_stats([x for x in entries if not excluded(x, registry)], now_utc(now), min_tasks, known=known, incomplete=bool(capped))
@@ -801,7 +803,13 @@ def main(env=os.environ, now=None):
             already = open_reports(repo, token)
         except Exception as ex:  # fail-open: at worst an issue is repeated
             print(f"open reports unreadable: {type(ex).__name__}", file=sys.stderr)
-    todo = [(title, body)] + [(t, b) for t, b in extra if t not in {x for _, x in already}]
+    skip = {x for _, x in already}
+    if mode == "candidates":  # a proposal closed without activating the lesson is not opened again (the owner said no)
+        try:
+            skip |= {x for _, x in open_reports(repo, token, "closed")}
+        except Exception as ex:
+            print(f"closed reports unreadable: {type(ex).__name__}", file=sys.stderr)
+    todo = [(title, body)] + [(t, b) for t, b in extra if t not in skip]
     reg_path = f"/api/v1/namespaces/{ns}/configmaps/run-learner-registry"
     for t, b in todo:
         issue = gh("POST", f"/repos/{repo}/issues", token, {"title": t, "body": b, "labels": [REPORT_LABEL]})  # no project, no ai:* label
