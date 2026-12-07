@@ -738,6 +738,8 @@ spec:
             - observe
       taskRef:
         name: report-failure
+      # Read-only: out/agent-tasks.jsonl names the failure class and the provider's reset (a Claude usage limit that resets in
+      # hours or days is resumed by resume.sh after the reset). Without it the review of a limited run was never resumed.
       workspaces:
         - name: work
           workspace: work
@@ -756,11 +758,6 @@ spec:
           value: $(context.pipelineRun.name)
         - name: namespace
           value: $(context.pipelineRun.namespace)
-      # Read-only: out/agent-tasks.jsonl names the failure class and the provider's reset (a Claude usage limit that resets in
-      # hours or days is resumed by resume.sh after the reset). Without it the review of a limited run was never resumed.
-      workspaces:
-        - name: work
-          workspace: work
     # Always: what the agents did (engines, fallbacks, times) and the PR, for the run log kept by run-pruner
     - name: record-run
       taskRef:
