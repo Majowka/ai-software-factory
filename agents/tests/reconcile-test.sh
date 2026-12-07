@@ -1476,4 +1476,16 @@ REVIEW_DROP_NOTE=0 review_drop_tick > "$w/rd.out" 2>&1
 ) && ok "review drop: the real Lease write stores the drop's epoch, a second tick posts nothing" \
   || bad "review drop two ticks: $(cat "$w/gh2.log" 2>/dev/null) $(jq -c .metadata.annotations "$w/rd-lease.json" 2>/dev/null)"
 
+# Manifest check (#265): dispatch and reconcile containers in run-dispatcher share the exact same FACTORY_REPOS
+disp_repos="$(awk '
+  /^        - name: / { c = $3 }
+  /^            - name: FACTORY_REPOS$/ { want = 1; next }
+  want && /^              value: / { sub(/^              value: /, ""); gsub(/^"|"$|\r$/, ""); print c "=" $0; want = 0 }
+' "$repo_root/tekton/deployment-run-dispatcher.yaml")"
+d_fr="$(printf '%s\n' "$disp_repos" | sed -n 's/^dispatch=//p')"
+r_fr="$(printf '%s\n' "$disp_repos" | sed -n 's/^reconcile=//p')"
+[ -n "$d_fr" ] && [ "$d_fr" = "$r_fr" ] && [[ " $d_fr " == *" Majowka/factory-canary "* ]] \
+  && ok "manifest: dispatch and reconcile share FACTORY_REPOS (including Majowka/factory-canary)" \
+  || bad "manifest FACTORY_REPOS mismatch: dispatch=[$d_fr] reconcile=[$r_fr]"
+
 exit "$fail"
