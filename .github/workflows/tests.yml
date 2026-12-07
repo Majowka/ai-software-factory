@@ -24,7 +24,7 @@ jobs:
           set -euo pipefail
           python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
           python3 -m unittest agents/tests/*_test.py
-      - name: All shell tests in agents/tests (glob: a new test cannot stay out of CI)
+      - name: All shell tests in agents/tests
         run: |
           set -euo pipefail
           sudo apt-get install -y -qq jq >/dev/null
