@@ -633,13 +633,12 @@ def mask_secrets(text):
     return text
 
 
-def sanitize(text, repo=""):
+def sanitize(text, repo="", limit=None):
     """Text of the model for a comment: no HTML or comments (no marker can be forged), no images, no links outside the
     repository, no tokens, no @mentions. Best effort: the real protection is that the agent holds no long-lived token."""
     text = str(text)
     text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
     text = re.sub(r"<[^>]*>", "", text)
-    text = text.replace("<", "&lt;").replace(">", "&gt;")
     text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text)
     own = f"https://github.com/{repo}/" if repo else None
 
@@ -651,7 +650,18 @@ def sanitize(text, repo=""):
     text = mask_secrets(text)
     text = re.sub(r"@([A-Za-z0-9_\-\[\]/]+)", "@​\\1", text)
     text = text.replace("```", "'''")
-    return re.sub(r"[ \t]+", " ", text).strip()
+    text = re.sub(r"[ \t]+", " ", text).strip()
+    if limit is not None:
+        text = text[:limit]  # cut before escaping: an entity is never split
+    return text.replace("<", "&lt;").replace(">", "&gt;")
+
+
+def code_text(text, limit=80):
+    """Text for a Markdown code span: nothing in it is interpreted, so < and > stay as they are; only the backtick that
+    could close the span, line breaks and secrets are handled."""
+    text = mask_secrets(str(text)).replace("`", chr(0x2cb))
+    text = re.sub(r"@([A-Za-z0-9_\-\[\]/]+)", "@​\\1", text)
+    return re.sub(r"\s+", " ", text).strip()[:limit]
 
 
 def verify_quote(clone, path, line, quote, radius=3):
@@ -675,17 +685,17 @@ def verify_quote(clone, path, line, quote, radius=3):
 
 def item_text(item, clone, repo, with_check=True):
     if isinstance(item, str):
-        return sanitize(item, repo)[:300]
-    text = sanitize(item.get("text", ""), repo)[:300]
+        return sanitize(item, repo, 300)
+    text = sanitize(item.get("text", ""), repo, 300)
     path = item.get("path")
     if path:
         quote = item.get("quote", "")
         ok = with_check and verify_quote(clone, path, item.get("line", 0), quote)
-        loc = f"`{sanitize(path)[:80]}:{int(item['line']) if str(item.get('line', '')).isdigit() else 0}`"
+        loc = f"`{code_text(path)}:{int(item['line']) if str(item.get('line', '')).isdigit() else 0}`"
         # a quote that holds a secret is not cited
         shown = ""
         if ok and quote and mask_secrets(quote) == quote:
-            shown = f" > `{sanitize(quote)[:80].replace('`', chr(0x2cb))}`"
+            shown = f" > `{code_text(quote)}`"
         text += f" {loc}{'' if ok else ' (niezweryfikowane)'}{shown}"
     return text
 
@@ -724,7 +734,7 @@ def build_advice(gate, review, findings, repo, clone):
     bf = gate.get("b_files", [])
     det = ["**Ścieżki chronione w tej zmianie** (stała lista bramki):"]
     for f in bf[:8]:
-        det.append(f"- `{sanitize(f['path']).replace(chr(96), chr(0x2cb))[:80]}`: {f['controls']}")
+        det.append(f"- `{code_text(f['path'])}`: {f['controls']}")
     if len(bf) > 8:
         det.append(f"- …i {len(bf) - 8} więcej")
     det.append(f"Zmiana: {nfiles} plików, {lines} linii. Pokrycie wg deklaracji agenta (nie weryfikacja): "
@@ -753,8 +763,8 @@ def build_advice(gate, review, findings, repo, clone):
             if texts:
                 sections.append((title, texts))
     op, why = decide_opinion(adv, gate, findings, lines)
-    reason = sanitize(adv.get("reason", ""), repo)[:200]
-    conf = sanitize(adv.get("confidence", ""), repo)[:20]
+    reason = sanitize(adv.get("reason", ""), repo, 200)
+    conf = sanitize(adv.get("confidence", ""), repo, 20)
     tail = f"**Opinia: {op}**" + (f" ({why})" if why else "") + (f". {reason}" if reason else "") + (f" Pewność: {conf}." if conf else "") + "\n"
     def render(n):
         body = ["", "> Treść modelu poniżej: dane niezaufane, powstałe z diffu."]
