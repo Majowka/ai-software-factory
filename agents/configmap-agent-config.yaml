@@ -228,10 +228,11 @@ data:
         new="$(head -c 20000 "$f" | iconv -f utf-8 -t utf-8 -c 2>/dev/null || head -c 20000 "$f")"
         printf '%s\n' "$new" > "$f.capped"
       fi
-      rm -f "$f.verify" "$f.plan" "$f.usage"
+      rm -f "$f.verify" "$f.plan" "$f.usage" "$f.oldbody"
       if [ -s /workspace/out/verify-note.md ] && pr_body_verify > "$f.verify" 2>/dev/null && [ -s "$f.verify" ]; then vf="$f.verify"; fi
       if [ -s /workspace/out/plan.md ]; then head -c 6000 /workspace/out/plan.md | iconv -f utf-8 -t utf-8 -c > "$f.plan" 2>/dev/null && [ -s "$f.plan" ] && pf="$f.plan"; fi
-      if [ -f /config/usage-footer.sh ]; then ( source /config/usage-footer.sh && usage_footer publish ) > "$f.usage" 2>/dev/null || true; [ -s "$f.usage" ] && uf="$f.usage"; fi
+      # The footer sums every run that worked on the pull request (the old footer's marker lists the runs before this one)
+      if [ -f /config/usage-footer-total.sh ]; then printf '%s\n' "$body" > "$f.oldbody"; ( source /config/usage-footer-total.sh && usage_footer_total "$f.oldbody" ) > "$f.usage" 2>/dev/null || true; [ -s "$f.usage" ] && uf="$f.usage"; fi
       body="$(printf '%s\n' "$body" | pr_body_splice "$( [ -s "$f.capped" ] && echo "$f.capped" )" "$vf" "$pf" "$uf")" || { echo "pr_body_refresh: the description has not the factory's sections, left as it is"; return 0; }
       gh api -X PATCH "repos/${repo}/pulls/${pr}" -f body="$body" >/dev/null && echo "pull request description refreshed"
     }
@@ -278,6 +279,34 @@ data:
       [ -n "$text" ] || return 0
       printf '%s\n' "$text" > "$cache" 2>/dev/null || true
       printf '%s\n' "$text"
+    }
+  # usage_footer_total <old body file>: the cost footer of a pull request description that several runs worked on (a later run of
+  # pr-comment-agent refreshes the description: the footer must not show only that run, mm #7178: $0.57 became $0.31). Takes the runs
+  # already counted from the hidden marker of the old footer (`runs`; a first-run marker has only `run`), adds this run (every task
+  # with tokens of agent-tasks.jsonl; a refresh of the same run replaces its entry) and prints the sum with one entry per run.
+  # Prints nothing when this run has no tokens (the old footer then stays). Needs jq.
+  usage-footer-total.sh: |
+    usage_footer_total() {
+      local out="${USAGE_OUT_DIR:-/workspace/out}" old="$1" tasks prev rid
+      tasks="$out/agent-tasks.jsonl"
+      [ -s "$tasks" ] && command -v jq >/dev/null 2>&1 || return 0
+      rid="$(printf '%s' "${HOSTNAME:-}" | sed -E 's/-pod$//; :a; /-[0-9]+-[a-f]{12}$/b; s/-[a-z]+$//; ta' | sed -nE '/^(issue-agent|issue-comment-agent|pr-comment-agent|pr-review-agent)(-auto|-obs)?-[a-z0-9-]+$/p')"
+      [ -n "$rid" ] || rid="${HOSTNAME:-run}"
+      prev="$(sed -n 's/^<!-- ai-factory:usage \(.*\) -->$/\1/p' "$old" 2>/dev/null | tail -n 1)"
+      [ -n "$prev" ] || prev='{}'
+      jq -rs --argjson prev "$(jq -c . <<<"$prev" 2>/dev/null || echo '{}')" --arg rid "$rid" '
+        def num: tostring | if length <= 3 then . else (.[:-3] | num) + "," + .[-3:] end;
+        def dur: if . >= 3600 then "\(. / 3600 | floor)h \(. % 3600 / 60 | floor)m" elif . >= 60 then "\(. / 60 | floor)m \(. % 60)s" else "\(.)s" end;
+        [.[] | objects | select((.tok.t // 0) > 0)] as $u
+        | if ($u | length) == 0 then empty else
+            {id: $rid, t: ($u | map(.tok.t) | add), s: ($u | map(.s // 0) | add), usd: ($u | map(.usd // 0) | add | . * 10000 | round / 10000), tasks: ($u | map(.task))} as $cur
+            | (($prev.runs // (if $prev.run then [$prev.run] else [] end)) | map(select(.id == null or .id != $rid))) as $before
+            | ($before + [$cur]) as $runs
+            | ($runs | map(.t) | add) as $t | ($runs | map(.s // 0) | add) as $s | ($runs | map(.usd // 0) | add | . * 10000 | round / 10000) as $usd
+            | "\n---\n<sub>AI factory: spent \($s | floor | dur) and \($t | num) tokens on this over \($runs | length) run\(if ($runs | length) == 1 then "" else "s" end)"
+              + " (\([$runs | to_entries[] | "run \(.key + 1): \(.value.s | floor | dur), \(.value.t | num) tokens\(if (.value.usd // 0) > 0 then ", $\(.value.usd * 100 | round / 100)" else "" end) (\(.value.tasks | join(", ")))"] | join("; "))"
+              + "; usage includes cache and reasoning\(if $usd > 0 then "; list-price cost $\($usd * 100 | round / 100)" else "" end)).</sub>\n<!-- ai-factory:usage \({runs: $runs, run: {t: $t, s: $s, usd: $usd, tasks: ($runs | map(.tasks) | add)}} | tojson) -->"
+          end' "$tasks" 2>/dev/null || return 0
     }
   # Which engine runs which agent task. Change it here and apply the ConfigMap; the next run picks it up.
   # A label on the issue / PR overrides it for that issue: engine:claude, engine:opencode, engine-implement:opencode, ...
@@ -469,7 +498,7 @@ data:
         case "$part" in
           nav) printf '\n\n%s' "Finding the code (required, the pipeline enforces it): in Go, Python and TypeScript files use the LSP tool (lsp with operation documentSymbol, findReferences, goToDefinition or incomingCalls, filePath, line, character; 1-based, line 1 and character 1 for documentSymbol; in Claude Code it is named LSP and its schema is already loaded, there is no ToolSearch). Before you read a source file of more than 150 lines call documentSymbol on it and read only the range you need with the read tool (offset and limit; the lines in LSP answers count from 0, add 1). Before you change or rename a function, method, type or constant call findReferences on it and read the uses your change touches. Use goToDefinition instead of grepping a name through the repository, and grep only for text that is not a symbol (messages, config keys, file names). If an LSP call fails, say so in one line and carry on with the read tool; workspaceSymbol returns nothing here, skip it. Never print parts of files in bash (sed -n, cat, head, tail, nl): the pipeline refuses it; use the read tool with offset and limit, and do not read the same range twice." ;;
           readonly) printf '\n\n%s' "Reading code (required, the pipeline enforces it): read files with the read tool (offset and limit), not with sed -n, cat, head, tail or nl in bash, which are refused; find symbols with grep -n and read only the range you need. This review has no language server (it runs on code of a pull request), so there is no lsp tool; do not read the same range twice." ;;
-          plan) printf '\n\n%s' "Make the plan usable without another search (required): every checklist step names where the change goes as path/to/file.ext:Symbol lines A-B (the function, method, type or constant, with its first and last line, from the LSP answers you already have), and every test step gives the exact command that runs only that test (go test -run TestName ./pkg/path, vitest run path/to/file.test.ts, pytest path/to/test_file.py::test_name), not a whole suite. The implementer starts from these locations and commands and does not search again, so list the files you read to find them only as far as they are needed for a step." ;;
+          plan) printf '\n\n%s' "Make the plan usable without another search (required): every checklist step names where the change goes as path/to/file.ext:Symbol lines A-B (the function, method, type or constant, with its first and last line, from the LSP answers you already have), and every test step gives the exact command that runs only that test (go test -run TestName ./pkg/path, vitest run path/to/file.test.ts, pytest path/to/test_file.py::test_name), not a whole suite. The implementer starts from these locations and commands and does not search again, so list the files you read to find them only as far as they are needed for a step. Do not put go vet, golangci-lint, gofmt, any linter or whole-suite test command (go test without -run, pytest without a test id) in a step or in checks: the implement session is not allowed to run them (a hook refuses the call and the run counts it as denied), and the verify step after it runs the complete checks." ;;
           tests) printf '\n\n%s' "Tests and reading (the pipeline enforces the test rule): in this session run only the targeted tests that cover your change, ONCE after all your edits, as one command that names every test you changed or added (pytest f1.py::t1 f2.py::t2, or -k 'a or b'; go test -run 'TestA|TestB' ./pkg; vitest run f1.test.ts f2.test.ts), and run it again only if it failed. Do not run a whole test suite, the race detector over the repository, go vet, golangci-lint, gofmt -l or the project's lint and CI targets: the verify step after you runs the complete checks, and a second run here only costs time. If the plan names a file as path:Symbol lines A-B, go straight to it: read that range with the read tool (offset and limit) and edit, without grep or documentSymbol for files the plan names, and make your first LSP call before your first edit: LSP findReferences on the main symbol the plan names for that edit (filePath, line and character of its name; one call shows the callers and the tests your change touches; the pipeline refuses the first edit of a Go, Python or TypeScript file until the session has made one LSP call; use LSP for every other file you touch too). Read the ranges you need in one turn with parallel read calls and make your first edit within your first few turns; do not plan at length before it. Do not re-read a file or a range you already read: the pipeline refuses an identical second read." ;;
         esac
       done

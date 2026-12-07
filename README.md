@@ -806,6 +806,10 @@ every phase of the run (plan included). The hidden `<!-- ai-factory:usage {...} 
 no earlier post reported (`t`, `usd`, `tasks`: a task counts once when markers are summed); in the publish post `run` has the
 whole run (plan included), for tools that want the cost of the pull request. The run log entry has `tokens` for the whole run;
 `run_log_usage <entries> [repo [issue]]` (run-log.sh) sums them per issue with its pull requests, reviews and fix rounds.
+When a later run refreshes the description (`pr_body_refresh`), `usage_footer_total` (usage-footer-total.sh) rebuilds the footer
+as the sum of all runs on the pull request, one entry per run; the marker then has `runs: [{id, t, s, usd, tasks}]` and `run`
+with the totals. The status comment (render.jq) shows the wait before a stage ("waited 28 min for a pod or slot") and, in the
+heading of an ended run, working and waiting time: working + waiting = the total.
 The status comment of an issue / PR (run-status) ends with the running total of tokens of the task: every finished run adds its `tokens`, and the total lives in the comment (hidden `<!-- ai-factory:usage-total {...} -->`), so it survives restarts and the pruner. Tokens of a task whose engine was killed (timeout) are not known. The spec comment of `@ai triage` has no footer: the
 workers parse it.
 
@@ -860,8 +864,8 @@ the shared volume): 300 an hour (of 400 for the factory; 100 stay for the agents
 points remain.
 
 **State labels (mirror).** With the switch `mirror` (`observe` for now) `reconcile` keeps exactly one state label on
-every task's issue and its pull request (`agents/reconcile/mirror.sh`): `ai:working` (a run waits or works, or a resume
-is due), `ai:queued` (a run waits for an engine's used-up limit), `ai:review` (open pull request), `ai:merge`
+every task's issue and its pull request (`agents/reconcile/mirror.sh`): `ai:working` (a released run works), `ai:queued` (a run waits: PipelineRunPending without a free slot,
+`not-before`, a resume is due, or an engine's used-up limit), `ai:review` (open pull request), `ai:merge`
 (auto-merge on), `ai:done` (closed as completed or merged; not planned / duplicate: "anulowane"), `ai:needs-human`
 (questions, a failure without a resume, a cancelled run, or the pull request closed without a merge; entering it posts
 a new comment with a transition marker and assigns `NEEDS_HUMAN_ASSIGNEE`, and once a day a digest of these tasks goes
@@ -926,9 +930,9 @@ the same GraphQL request as the label swap (and puts the issue on the board), an
 card back in its label's column (re-read first: a card a person moved meanwhile is left alone, and so is a card moved
 in the last `MIRROR_DEBOUNCE` + 60 s or whose task has a person's move the label has not followed yet; Etap, Silnik, Porażka and PR
 each only when it changed (an empty one cleared) and under 70 % of the write budget). Order of work: runs start oldest request first (FIFO by the
-time the run was created), not by a card's position in a column. A task waiting for a free slot is W pracy
-(`ai:working`); W kolejce holds a task only between a person's move and its run, and while its run waits for an
-engine's used-up limit (Powód "czeka na limit do X"). A person's card move arrives as a `projects_v2_item` `edited`
+time the run was created), not by a card's position in a column. A task waiting for a free slot is W kolejce
+(`ai:queued`, Powód "w kolejce"), W pracy only once the run is released; W kolejce also holds a task between a person's move
+and its run, and while its run waits for an engine's used-up limit (Powód "czeka na limit do X"). A person's card move arrives as a `projects_v2_item` `edited`
 delivery (Worker `FACTORY_PROJECT_IDS`, EventListener trigger `wake`) and is the same move as the label: Backlog,
 Triage and W kolejce by someone with write on the item's repository, anything else is taken back. Draft issues, bots
 and other projects are ignored. Setup (enforce, once): the title, the eight columns and the fields are created when

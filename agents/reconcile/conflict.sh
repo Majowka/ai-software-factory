@@ -13,9 +13,9 @@
 # repository only, fail-closed: never the full token), revoked right after it (DELETE /installation/token). CONFLICT_JIT_PRS
 # ("owner/repo#nr ...", empty = every pull request) limits the first use to a few pull requests. A pull request not listed
 # waits (nothing is done). Without the switch the call is made with the reconcile token as before.
-# Any answer other than 202 / 422 (a 403 from a ruleset or a missing permission, a 404, a 5xx) is logged with GitHub's
-# message and counted per head: the second one on the same head goes the way of a real conflict (step 2), so the task
-# never waits for ever on a call that cannot succeed.
+# Any answer other than 202 / 422 is logged with GitHub's message. A 403 that is not the rate limit (a ruleset or a missing
+# permission) goes the way of a real conflict (step 2) at once; a 404 or 5xx is counted per head and the second one on the
+# same head goes that way too, so the task never waits for ever on a call that cannot succeed.
 # Each head commit is handled once (Lease annotation ai-factory/conflict = "<head sha> <runs> <merged|run|human>").
 # observe: logs what it would do. Prints "human" when the task waits for a person on this head, else nothing.
 # Sourced by reconcile.sh; needs gapi_req, budget_take, tl_write, input_template_run, FACTORY_BOT_LOGIN, STATE.
@@ -72,14 +72,11 @@ conflict_handle() {
       tl_write "$task" '.metadata.annotations["ai-factory/conflict"] = $c' --arg c "$sha $runs merged" >/dev/null 2>&1 || true
       return 0 ;;
     422) ;;
-    403) # Not the rate limit (that sets the backoff and the next tick retries): the App may not write this repository or branch.
-         # Remember the head so the same refusal is not asked every tick; a new head asks again
-      if ! [ "$(cat "${BACKOFF_FILE:-/dev/null}" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] 2>/dev/null; then
-        echo "$(date -u +%FT%TZ) conflict: update-branch of ${pr} forbidden (HTTP 403, no rate limit): left for a person" >&2
-        tl_write "$task" '.metadata.annotations["ai-factory/conflict"] = $c' --arg c "$sha $runs human" >/dev/null 2>&1 || true
-        echo human
-      fi
-      return 0 ;;
+    403) # Not the rate limit (that sets the backoff and the next tick retries): the App may not write this repository or
+         # branch with the reconcile token. That is no reason to hand the task to a person: the conflict run (below) merges
+         # with the run's own write token, and only a failed run goes to a person (the next conflict on the head)
+      if [ "$(cat "${BACKOFF_FILE:-/dev/null}" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] 2>/dev/null; then return 0; fi
+      echo "$(date -u +%FT%TZ) conflict: update-branch of ${pr} forbidden (HTTP 403, no rate limit): handled like a real conflict (conflict run)" >&2 ;;
     skip) echo "$(date -u +%FT%TZ) conflict: ${pr} is not on CONFLICT_JIT_PRS: left as it is" >&2; return 0 ;;
     000) echo "conflict: update-branch of ${pr}: no answer, next tick" >&2; return 0 ;;
     *)

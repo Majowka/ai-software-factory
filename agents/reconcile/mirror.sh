@@ -6,9 +6,10 @@
 # task_lease_name, mode, STATE, ns, TASK_OF_FILE.
 #   ai:backlog      set by a person (wins over waiting / working runs and resumes: they are being stopped)
 #   ai:triage       set by a person, or the description changed after ai:queued accepted it (Powód: opis zmieniony)
-#   ai:queued       set by a person (until its run starts), or a run waits and the engine's usage limit is used up
-#                   (Powód: czeka na limit do <time>)
-#   ai:working      a run waits or works, or a resume is scheduled
+#   ai:queued       set by a person (until its run starts), or a run waits (PipelineRunPending: the dispatcher has no
+#                   slot yet, or ai-factory/not-before) or a resume is scheduled (Powód: w kolejce / wznowienie /
+#                   czeka na limit do <time>)
+#   ai:working      a run is released and works (not pending)
 #   ai:review       the last run opened / pushed to a pull request that is open
 #   ai:merge        that pull request has auto-merge on
 #   ai:done         the issue was closed as completed, or its pull request merged; closed as not planned / duplicate:
@@ -86,8 +87,8 @@ mirror_want() {
       elif $f.active and ($h.label // "") != "ai:backlog" then out("ai:working"; "")
       elif ($h.label // "") == "ai:backlog" then out("ai:backlog"; "")
       elif $f.pending and ($f.quota_until // 0) > $f.now then out("ai:queued"; "czeka na limit do \($f.quota_until | todate)")
-      elif $f.pending then out("ai:working"; "")
-      elif (($o.resume_after // "") != "" and ($o.resume_after | fromdateiso8601? // 0) > ($f.now - 600)) then out("ai:working"; "wznowienie")
+      elif $f.pending then out("ai:queued"; "w kolejce")
+      elif (($o.resume_after // "") != "" and ($o.resume_after | fromdateiso8601? // 0) > ($f.now - 600)) then out("ai:queued"; "wznowienie")
       # An engine limit (too_long): resumed as a waiting run that starts after the limit (resume.sh), not a job for a person
       elif ($o.limit_until // 0) > 0 and $o.limit_until > ($f.now - 600) then out("ai:queued"; "czeka na limit do \([$o.limit_until, $f.now] | max | todate)")
       elif ($f.accepted // "") != "" and ($f.issue.sha // "") != "" and $f.issue.sha != $f.accepted and ($f.issue.is_pr | not)
@@ -318,8 +319,9 @@ mirror_tick() {
     [ "$cur" -gt 0 ] || { [ "$(jq -r .mirror <<<"$line")" = "$label${reason:+ $reason}" ] || mirror_record "$task" "$label" "$reason" "$m"; continue; }
     # A person's state (backlog / triage / queued) is not written while a webhook delivery waits for GitHub to list it: it may
     # be a newer move of the same card, which input.sh has not taken yet (a second move seconds after the first)
+    # (the bot's own ai:queued for a waiting run / resume / limit carries a reason: a person's never does, so it needs no wait)
     case "$label" in ai:backlog|ai:triage|ai:queued)
-      if mirror_wakes_pending; then echo "$(date -u +%FT%TZ) mirror: ${task} -> ${label} waits: a webhook delivery is not listed by GitHub yet"; continue; fi ;; esac
+      if { [ "$label" != ai:queued ] || [ -z "$reason" ]; } && mirror_wakes_pending; then echo "$(date -u +%FT%TZ) mirror: ${task} -> ${label} waits: a webhook delivery is not listed by GitHub yet"; continue; fi ;; esac
     # Stop and close need no debounce (N7): ai:backlog is the person's own, ai:done follows a close
     case "$label" in ai:backlog|ai:done) ;; *) [ $(( now - $(awk '{ print $2 }' "$f") )) -ge "$MIRROR_DEBOUNCE" ] || continue ;; esac
     n=$((n + 1))
