@@ -422,7 +422,7 @@ def _metrics(es):
     queued = [e["queued_s"] for e in es if _num(e.get("queued_s")) is not None]
     usd = [_usd(e) for e in es if _usd(e) is not None]
     return {"n": len(es), "median_s": _med(durs), "p90_s": _p90(durs), "queue_med": _med(queued), "queue_p90": _p90(queued),
-            "usd": _avg(usd), "usd_sum": sum(usd), "denied": _avg([_denied(e) for e in es]),
+            "usd": _avg(usd), "usd_sum": sum(usd), "usd_n": len(usd), "queue_n": len(queued), "denied": _avg([_denied(e) for e in es]),
             "failed_pct": _avg([100.0 if e.get("result") in ("failed", "timeout") else 0.0 for e in es])}
 
 
@@ -492,6 +492,9 @@ def perf_stats(entries, now, incomplete=False):
                 continue
             for m, (label, pct, absolute) in WATCHED.items():
                 if c[m] is None or b[m] is None:
+                    continue
+                field = {"usd": "usd_n", "queue_med": "queue_n"}.get(m)
+                if field and (c[field] < PERF_MIN_N or b[field] < PERF_MIN_N):
                     continue
                 if c[m] - b[m] >= absolute and c[m] * 100 >= b[m] * (100 + pct):
                     regress.append({"pipeline": p, "metric": m, "label": label, "now": round(c[m], 2), "base": round(b[m], 2), "n": c["n"], "base_n": b["n"]})
@@ -626,7 +629,7 @@ def llm_analysis(report, env=os.environ, run=subprocess.run):
 # repositories emits but this list does not know is "other"; the list can be extended with KNOWN_GATES (comma separated).
 KNOWN_GATES = frozenset(["base-sync", "go", "bridge", "guards", "alembic", "backend", "infra", "unit-core"])
 CAND_PATTERNS = ("gate-fail", "fix-rounds", "over-target", "bash-reads", "repeat-reads")
-AGENT_TASKS = ("-", "plan", "implement", "fix", "review", "triage", "requirements")
+AGENT_TASKS = ("-", "plan", "implement", "fix", "review", "triage", "requirements", "ci-fix")
 GATE_FAIL_CLASSES = ("verify", "ci", "review-blocker")
 VOLUME_THRESHOLD = 15   # runs per week in the pipeline of a signature, below it only this report is useful (design v2, B1)
 MIN_WORK_KEYS = 3       # distinct tasks (issue or PR mapped to its issue), also for the gate patterns
@@ -741,10 +744,17 @@ def now_utc(now=None):
     return now or dt.datetime.now(dt.timezone.utc)
 
 
-def open_reports(repo, token, state="open"):
-    """Issues with the report label in the given state (open, closed): [(number, title)]; the newest 100."""
-    got = gh("GET", f"/repos/{repo}/issues?labels={REPORT_LABEL}&state={state}&per_page=100&sort=created&direction=desc", token)
-    return [(i.get("number"), str(i.get("title"))) for i in got if isinstance(i, dict) and "pull_request" not in i] if isinstance(got, list) else []
+def open_reports(repo, token, state="open", max_pages=20):
+    """Issues with the report label in the given state (open, closed), newest first, all pages: [(number, title)]."""
+    out = []
+    for page in range(1, max_pages + 1):
+        got = gh("GET", f"/repos/{repo}/issues?labels={REPORT_LABEL}&state={state}&per_page=100&sort=created&direction=desc&page={page}", token)
+        if not isinstance(got, list):
+            break
+        out += [(i.get("number"), str(i.get("title"))) for i in got if isinstance(i, dict) and "pull_request" not in i]
+        if len(got) < 100:
+            break
+    return out
 
 
 def main(env=os.environ, now=None):

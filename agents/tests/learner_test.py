@@ -181,6 +181,14 @@ class PublishDaily(unittest.TestCase):
         self.assertNotIn(title, posted)
 
 
+class Pages(unittest.TestCase):
+    def test_closed_titles_are_read_from_every_page(self):
+        saved = L.gh
+        self.addCleanup(lambda: setattr(L, "gh", saved))
+        L.gh = lambda m, path, tok, body=None: [{"number": i, "title": "t"} for i in range(100 if path.endswith("&page=1") else 3)]
+        self.assertEqual(len(L.open_reports("o/r", "tok", "closed")), 103)
+
+
 class DiffGate(unittest.TestCase):
     """diff_gate (D1, observe): closed set, v 1 with entries of writer N-1 (no field) and N."""
     def test_entries_without_the_field_do_not_count(self):
