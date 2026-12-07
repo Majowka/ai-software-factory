@@ -10,6 +10,7 @@ out="$(python3 - "$repo_root" <<'PY'
 import glob, re, subprocess, sys, tempfile, yaml
 root = sys.argv[1]
 scripts = []
+bad = 0
 def walk(o, where):
     if isinstance(o, dict):
         for k, v in o.items():
@@ -26,11 +27,12 @@ files = sorted(glob.glob(root + "/tekton/**/*.yaml", recursive=True) + glob.glob
 for f in files:
     try:
         docs = list(yaml.safe_load_all(open(f)))
-    except Exception:
+    except Exception as e:
+        print("%s: does not parse as YAML, its scripts are unchecked: %s" % (f[len(root) + 1:], str(e).split("\n")[0]))
+        bad += 1
         continue
     for d in docs:
         walk(d, f[len(root) + 1:])
-bad = 0
 for where, s in scripts:
     first = s.split("\n", 1)[0]
     if first.startswith("#!") and "bash" not in first and not first.startswith("#!/bin/sh"):
@@ -42,6 +44,9 @@ for where, s in scripts:
     if r.returncode:
         bad += 1
         print("%s: %s" % (where, r.stderr.strip().replace(t.name, "script")))
+if not scripts:
+    print("no embedded script found: the extraction is broken")
+    bad += 1
 print("CHECKED %d" % len(scripts) if bad == 0 else "")
 PY
 )"
