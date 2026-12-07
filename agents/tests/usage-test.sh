@@ -161,6 +161,27 @@ grep -q '1,392,827 tokens' <<<"$f2" || fail "second call of a stage has the text
 [ -z "$(usage_footer review)" ] || fail "task without tokens: footer expected empty"
 ok "footer: tokens per post, each task once, the marker once per stage"
 
+# --- usage_footer_total: the footer of a description several runs worked on sums them ------------------------------
+key usage-footer-total.sh | sed "s#/workspace/out#$w/out#g" > "$w/usage-footer-total.sh"; source "$w/usage-footer-total.sh"
+printf '%s\n' '{"task":"plan","engine":"claude","ran":["claude sonnet"],"rc":0,"s":75,"tok":{"t":1000},"usd":0.2}' \
+  '{"task":"implement","engine":"claude","ran":["claude sonnet"],"rc":0,"s":300,"tok":{"t":5000},"usd":0.37}' > "$w/out/agent-tasks.jsonl"
+: > "$w/old1.md"
+HOSTNAME=pr-comment-agent-aaaaa-publish-pod f1="$(HOSTNAME=issue-agent-r1-publish-pod usage_footer_total "$w/old1.md")"
+[ "$(sed -n 's/^<!-- ai-factory:usage \(.*\) -->$/\1/p' <<<"$f1" | jq -c '[(.runs | length), .run.t]')" = '[1,6000]' ] || fail "total: first run: $f1"
+printf '%s\n' '{"task":"fix","engine":"claude","ran":["claude sonnet"],"rc":0,"s":100,"tok":{"t":2000},"usd":0.31}' > "$w/out/agent-tasks.jsonl"
+printf 'text\n%s\n' "$f1" > "$w/old2.md"
+f2="$(HOSTNAME=pr-comment-agent-bbbbb-publish-pod usage_footer_total "$w/old2.md")"
+[ "$(sed -n 's/^<!-- ai-factory:usage \(.*\) -->$/\1/p' <<<"$f2" | jq -c '[(.runs | length), .run.t, .run.usd]')" = '[2,8000,0.88]' ] || fail "total: second run adds to the first: $f2"
+grep -q 'over 2 runs' <<<"$f2" && grep -q 'list-price cost \$0.88' <<<"$f2" && grep -q 'run 1: .*6,000 tokens' <<<"$f2" && grep -q 'run 2: 1m 40s, 2,000 tokens, \$0.31 (fix)' <<<"$f2" || fail "total text: $f2"
+printf 'text\n%s\n' "$f2" > "$w/old3.md"
+f3="$(HOSTNAME=pr-comment-agent-bbbbb-publish-pod usage_footer_total "$w/old3.md")"
+[ "$(sed -n 's/^<!-- ai-factory:usage \(.*\) -->$/\1/p' <<<"$f3" | jq -c '.runs | length')" = 2 ] || fail "total: the same run twice counted twice: $f3"
+# a first-run footer of usage_footer (marker with `run` only) is the first entry
+printf 'x\n<sub>x</sub>\n<!-- ai-factory:usage {"t":9,"run":{"t":500,"s":50,"usd":0.1,"tasks":["plan","implement"]}} -->\n' > "$w/old4.md"
+f4="$(HOSTNAME=pr-comment-agent-ccccc-publish-pod usage_footer_total "$w/old4.md")"
+[ "$(sed -n 's/^<!-- ai-factory:usage \(.*\) -->$/\1/p' <<<"$f4" | jq -c '[(.runs | length), .run.t]')" = '[2,2500]' ] || fail "total: marker of the first footer: $f4"
+ok "footer total: every run of the pull request adds up, a repeated refresh of one run counts once"
+
 # --- run_log_usage ----------------------------------------------------------------------------------------------
 key run-log.sh > "$w/run-log.sh"; source "$w/run-log.sh"
 cat > "$w/entries.jsonl" <<'EOF'

@@ -806,6 +806,10 @@ every phase of the run (plan included). The hidden `<!-- ai-factory:usage {...} 
 no earlier post reported (`t`, `usd`, `tasks`: a task counts once when markers are summed); in the publish post `run` has the
 whole run (plan included), for tools that want the cost of the pull request. The run log entry has `tokens` for the whole run;
 `run_log_usage <entries> [repo [issue]]` (run-log.sh) sums them per issue with its pull requests, reviews and fix rounds.
+When a later run refreshes the description (`pr_body_refresh`), `usage_footer_total` (usage-footer-total.sh) rebuilds the footer
+as the sum of all runs on the pull request, one entry per run; the marker then has `runs: [{id, t, s, usd, tasks}]` and `run`
+with the totals. The status comment (render.jq) shows the wait before a stage ("waited 28 min for a pod or slot") and, in the
+heading of an ended run, working and waiting time: working + waiting = the total.
 The status comment of an issue / PR (run-status) ends with the running total of tokens of the task: every finished run adds its `tokens`, and the total lives in the comment (hidden `<!-- ai-factory:usage-total {...} -->`), so it survives restarts and the pruner. Tokens of a task whose engine was killed (timeout) are not known. The spec comment of `@ai triage` has no footer: the
 workers parse it.
 
