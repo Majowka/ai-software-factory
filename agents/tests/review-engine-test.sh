@@ -156,8 +156,10 @@ assert tasks["review"]["runAfter"] == ["prepare", "load-factory-config"] and tas
 for n in ("prepare", "review", "publish"):
     assert len(tasks[n]["taskSpec"]["steps"]) == 1, n
 pp = {p["name"]: p["value"] for p in tasks["publish"]["params"]}
-for k in ("head-sha", "skip", "engine"):
+for k in ("head-sha", "skip"):
     assert pp[k] == f"$(tasks.prepare.results.{k})", (k, pp[k])
+# the engine that really posted the review (it may differ from prepare's choice after a retry) comes from the review task
+assert pp["engine"] == "$(tasks.review.results.engine)", pp["engine"]
 rp = {p["name"]: p["value"] for p in tasks["review"]["params"]}
 for k in ("skip", "engine"):
     assert rp[k] == f"$(tasks.prepare.results.{k})", (k, rp[k])

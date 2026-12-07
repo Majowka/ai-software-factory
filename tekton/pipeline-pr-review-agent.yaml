@@ -373,6 +373,8 @@ spec:
           value: $(params.repo-full-name)
         - name: pr-number
           value: $(params.pr-number)
+        - name: implement-engine
+          value: $(params.implement-engine)
       taskSpec:
         params:
           - name: skip
@@ -386,6 +388,12 @@ spec:
           - name: factory-config
             type: string
             default: ""
+          - name: implement-engine
+            type: string
+            default: ""
+        results:
+          - name: engine
+            description: Engine that really reviewed (the one prepare chose, or the next one after it could not start)
         workspaces:
           - name: work
             mountPath: /workspace
@@ -421,6 +429,8 @@ spec:
                 value: $(params.engine)
               - name: AGENT_NO_FALLBACK
                 value: "1"
+              - name: IMPLEMENT_ENGINE
+                value: $(params.implement-engine)
               # Engines read no configuration of the project (agent-run.sh): only /config
               - name: AGENT_ISOLATED
                 value: "1"
@@ -456,6 +466,7 @@ spec:
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
+              printf '%s' "${AGENT_ENGINE_FIXED:-}" > "$(results.engine.path)"
               if [ "$REVIEW_SKIP" != false ]; then echo "Nothing to do"; exit 0; fi
               # Working directory outside the repository (and without any file of it): no configuration of the pull request
               # is picked up by the engines from there, the checkout at /workspace/repo is read-only
@@ -475,8 +486,42 @@ spec:
                 echo "Review focus from .factory/factory.yaml added ($(wc -c < /tmp/focus.txt) bytes)"
               fi
 
-              # No "|| true": a review that the engine did not finish (quota, limit, timeout, no token) is not published
-              bash /config/agent-run.sh review 30m /workspace/review.log - <<<"$PROMPT"
+              # No "|| true": a review that the engine did not finish (quota, limit, timeout, no token) is not published.
+              # --- retry on the next engine (start) ---
+              # An engine that cannot even start the work (quota or usage reserve 75, no login or token 2, did not start 126/127) and wrote
+              # no review: the review runs again on the next engine other than the implementing one that is not blocked (Leases), without
+              # waiting for a push. Independence stays: the implementing engine is never a candidate. The engine that really reviewed
+              # goes to the result `engine`, which publish reports.
+              ENG="${AGENT_ENGINE_FIXED}"; TRIED="$ENG"
+              printf '%s' "$ENG" > "$(results.engine.path)"
+              next_engine() {
+                local e blk
+                for e in agy opencode claude; do
+                  case " $TRIED ${IMPLEMENT_ENGINE:-} " in *" $e "*) continue ;; esac
+                  case "$e" in
+                    agy) [ -n "${AGY_AUTH:-}" ] || continue ;;
+                    opencode) [ -n "${OPENCODE_API_KEY:-}" ] || continue ;;
+                    claude) [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || continue ;;
+                  esac
+                  blk="$( . /config/llm-slot.sh >/dev/null 2>&1; llm_block_until "$e" 2>/dev/null || echo 0 )"
+                  if [[ "$blk" =~ ^[0-9]+$ ]] && [ "$blk" -gt "$(date +%s)" ]; then continue; fi
+                  echo "$e"; return 0
+                done
+                return 0
+              }
+              while :; do
+                RC=0
+                AGENT_ENGINE_FIXED="$ENG" bash /config/agent-run.sh review 30m /workspace/review.log - <<<"$PROMPT" || RC=$?
+                [ "$RC" -ne 0 ] || break
+                case "$RC" in 75|2|126|127) ;; *) break ;; esac
+                if [ -s /workspace/out/review.md ]; then break; fi
+                NEXT="$(next_engine)"
+                if [ -z "$NEXT" ]; then echo "The review engine ${ENG} could not start (exit ${RC}) and no other engine than the implementation is free"; break; fi
+                echo "The review engine ${ENG} could not start (exit ${RC}): the review runs on ${NEXT}"
+                ENG="$NEXT"; TRIED="$TRIED $NEXT"; printf '%s' "$ENG" > "$(results.engine.path)"
+              done
+              [ "$RC" -eq 0 ] || exit "$RC"
+              # --- retry on the next engine (end) ---
               # The checkout is read-only; this only shows that nothing changed it
               git -c safe.directory='*' -C /workspace/repo --no-optional-locks status --short | head -n 20 || true
               test -s /workspace/out/review.md || { echo "The agent wrote no review"; exit 1; }
@@ -512,7 +557,7 @@ spec:
         - name: skip
           value: $(tasks.prepare.results.skip)
         - name: engine
-          value: $(tasks.prepare.results.engine)
+          value: $(tasks.review.results.engine)
       taskSpec:
         results:
           - name: observe

@@ -968,6 +968,8 @@ the `pr-review-agent` review step gets `AGY_AUTH`, the review skill is appended 
 review still has no fallback (`AGENT_NO_FALLBACK`): an agy review that cannot run (usage below the reserve, no login) is not posted.
 `AUTO_REVIEW_ENGINE_FOR_AGY=claude` is the default when agy implemented. `ROUTER_REVIEW=off`: the `AUTO_REVIEW_ENGINE_FOR_*` mapping as before.
 
+**A lost review is a factory bug.** If the review step of `pr-review-agent` ends with a limit, a missing login or a missing token (exit 75, 2, 126, 127) and wrote no `review.md`, it retries at once on the next engine (order agy, OpenCode, Claude) that is not the implementer, not yet tried, has credentials and no `llm-block` Lease. The engine that really reviewed is the `engine` result of the review task, and publish takes it from there. Tests: `agents/tests/review-retry-test.sh`.
+
 **Claude usage threshold.** The Claude Max subscription is shared with people: when Claude Code warns that the 5-hour
 window is at `CLAUDE_MAX_5H_PCT` (50) % or the week at `CLAUDE_MAX_7D_PCT` (70) % (routing.env), `agent-run.sh` reports
 the engine used up until the reset (`llm-block-claude`), and no task calls Claude before it: its tasks go to OpenCode,
