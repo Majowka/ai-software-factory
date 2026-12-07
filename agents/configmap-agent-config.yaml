@@ -626,7 +626,10 @@ data:
     printf '%s' "$prompt" > "$prompt_file"
     # Dependency work (policy part `deps`): the registry of the pod, no install scripts of other people's packages, the same npm cache as the verify gate (env_frontend)
     export npm_config_ignore_scripts=true npm_config_audit=false npm_config_fund=false npm_config_update_notifier=false npm_config_cache="${npm_config_cache:-${HOME}/.cache/npm}"
-    set -a; source /config/routing.env; [ -f /config/telemetry.env ] && source /config/telemetry.env; set +a
+    set -a; source /config/routing.env; set +a
+    # telemetry.env is NOT exported: FACTORY_OTLP_ENDPOINT is for this script only (otel_env_for / otel_task_event). Exported, it leaked into
+    # the engine's Bash tool, and tests run by an agent on this repo (agent-run.sh stubs, rc 1/124) posted fake factory.task events to the prod collector.
+    [ -f /config/telemetry.env ] && source /config/telemetry.env
     bug=""
     if [ -f /config/regression-test.sh ]; then source /config/regression-test.sh; is_bug && bug=1; fi
     # Size of the task from the bundle of load-factory-config (checked by digest: factory_size in regression-test.sh): s | m | l,
