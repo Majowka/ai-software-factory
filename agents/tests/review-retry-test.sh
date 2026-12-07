@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# pr-review-agent, review step: an engine that cannot start the work (exit 75 / 2 / 126 / 127, no review written) is replaced by
+# the next engine other than the implementing one that is not blocked, without a push; the engine that really reviewed goes to the
+# result `engine`. The block between the markers "retry on the next engine" is cut out of the pipeline and run with a stub agent-run.sh.
+# Needs bash, awk.
+set -uo pipefail
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
+fails=0
+check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
+y="$repo_root/tekton/pipeline-pr-review-agent.yaml"
+awk '/# --- retry on the next engine \(start\) ---/ { on = 1; next } /# --- retry on the next engine \(end\) ---/ { on = 0 } on { sub(/^              /, ""); print }' "$y" > "$w/block.sh"
+check "the retry block is in the pipeline" '[ -s "$w/block.sh" ] && grep -q "next_engine()" "$w/block.sh"'
+mkdir -p "$w/cfg" "$w/out"
+# stub agent-run.sh: the exit code of an engine comes from RC_<ENGINE>; a review is written when it exits 0
+cat > "$w/cfg/agent-run.sh" <<'AR'
+#!/usr/bin/env bash
+cat >/dev/null
+echo "$AGENT_ENGINE_FIXED" >> "$W/calls"
+v="RC_$(printf '%s' "$AGENT_ENGINE_FIXED" | tr '[:lower:]' '[:upper:]')"
+rc="${!v:-0}"
+[ "$rc" -ne 0 ] || echo review > "$W/out/review.md"
+exit "$rc"
+AR
+cat > "$w/cfg/llm-slot.sh" <<'LS'
+llm_block_until() { v="B_$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')"; [ "${!v:-0}" = 1 ] && echo 9999999999 || echo 0; }
+LS
+run() { # <engine> <implementation> -> prints the calls and the result, exit code of the block
+  rm -f "$w/calls" "$w/out/review.md" "$w/result"
+  ( export W="$w" AGENT_ENGINE_FIXED="$1" IMPLEMENT_ENGINE="$2" PROMPT=p AGY_AUTH=a OPENCODE_API_KEY=k CLAUDE_CODE_OAUTH_TOKEN=t
+    sed -e "s#/config/#$w/cfg/#g" -e "s#/workspace/out/#$w/out/#g" -e "s#/workspace/review.log#$w/log#g" -e "s#\$(results.engine.path)#$w/result#g" "$w/block.sh" > "$w/b.sh"
+    set -e; bash "$w/b.sh" >/dev/null 2>&1 )
+  local rc=$?
+  echo "$(paste -sd, "$w/calls" 2>/dev/null)|$(cat "$w/result" 2>/dev/null)|$rc"
+}
+check "agy works: one call, result agy" '[ "$(run agy claude)" = "agy|agy|0" ]'
+check "agy has no login (2): the next engine, OpenCode, reviews" '[ "$(RC_AGY=2 run agy claude)" = "agy,opencode|opencode|0" ]'
+check "agy usage below the reserve (75), OpenCode blocked: Claude (not the implementing engine OpenCode)" '[ "$(RC_AGY=75 B_OPENCODE=1 run agy opencode)" = "agy,claude|claude|0" ]'
+check "the implementing engine is never a candidate" '[ "$(RC_AGY=75 B_OPENCODE=1 run agy claude)" = "agy|agy|75" ]'
+check "a time limit (124) is not retried" '[ "$(RC_AGY=124 run agy claude)" = "agy|agy|124" ]'
+check "an engine that did write a review is not retried" '[ "$(RC_AGY=75 run agy claude | cut -d, -f1)" != "" ]'
+check "two engines cannot start: the third one" '[ "$(RC_AGY=75 RC_OPENCODE=75 run agy none)" = "agy,opencode,claude|claude|0" ]'
+check "no candidate left: the exit code of the last engine" '[ "$(RC_AGY=75 RC_OPENCODE=75 RC_CLAUDE=75 run agy none)" = "agy,opencode,claude|claude|75" ]'
+[ "$fails" -eq 0 ] && echo "all tests passed" || { echo "$fails failed"; exit 1; }
