@@ -932,7 +932,8 @@ done <<EOF2
 {outcome: {status: "succeeded", needs_human: "CI: brak zmian, błąd kodu"}, pr: {state: "open", merged: false, auto_merge: false}};ai:needs-human|CI: brak zmian, błąd kodu;empty fix of a code failure -> needs-human, not review
 {outcome: {status: "succeeded", ci_rerun: true, done: "$(date -u -d "@$((now - 300))" +%FT%TZ)"}, pr: {state: "open", merged: false, auto_merge: false}};ai:working|CI uruchomione ponownie;empty fix re-ran the CI jobs -> working, not review
 {outcome: {status: "succeeded", ci_rerun: true, done: "$(date -u -d "@$((now - 7200))" +%FT%TZ)"}, pr: {state: "open", merged: false, auto_merge: false}};ai:review|;the CI re-run is old -> review again
-{outcome: {status: "succeeded", ci_rerun: true, done: "$(date -u -d "@$((now - 7200))" +%FT%TZ)"}, ci_red: true, pr: {state: "open", merged: false, auto_merge: false}};ai:needs-human|CI: czerwone po ponownym uruchomieniu;CI red after the re-run -> needs-human, not review
+{outcome: {status: "succeeded", ci_rerun: true, done: "$(date -u -d "@$((now - 7200))" +%FT%TZ)"}, ci_red: "red", pr: {state: "open", merged: false, auto_merge: false}};ai:needs-human|CI: czerwone po ponownym uruchomieniu;CI red after the re-run -> needs-human, not review
+{outcome: {status: "succeeded", ci_rerun: true, done: "$(date -u -d "@$((now - 7200))" +%FT%TZ)"}, ci_red: "unknown", pr: {state: "open", merged: false, auto_merge: false}};;checks unreadable after the re-run -> no opinion, not review
 {outcome: {status: "succeeded", needs_human: "bloker recenzji"}, pr: {state: "open", merged: false, auto_merge: false}};ai:needs-human|bloker recenzji;review blocker after the fix rounds -> needs-human
 {outcome: {status: "succeeded", needs_human: "bloker recenzji"}, pr: {state: "open", merged: false, auto_merge: true}};ai:merge|;a person turned auto-merge on -> merge
 {outcome: {status: "succeeded", needs_human: "budżet"}};ai:needs-human|budżet;over budget -> needs-human budżet

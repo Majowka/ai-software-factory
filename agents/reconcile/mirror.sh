@@ -116,7 +116,9 @@ mirror_want() {
       # (a re-run is a few minutes to ~20); then ai:review as for any open PR. A second red CI on the same head is the next `@ai fix`: needs-human.
       elif ($o.ci_rerun // false) and (($o.done // "") | fromdateiso8601? // 0) > ($f.now - 1800) and $f.pr != null and $f.pr.state == "open" then out("ai:working"; "CI uruchomione ponownie")
       # After the hold: CI still red on the head (the re-run failed too, or a newer push is red): a person, never ai:review
-      elif ($o.ci_rerun // false) and ($f.ci_red // false) and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; "CI: czerwone po ponownym uruchomieniu")
+      elif ($o.ci_rerun // false) and ($f.ci_red // "") == "red" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; "CI: czerwone po ponownym uruchomieniu")
+      # The checks could not be read: no opinion (the label stays), never ai:review on a state that is not known
+      elif ($o.ci_rerun // false) and ($f.ci_red // "") == "unknown" and $f.pr != null and $f.pr.state == "open" then empty
       elif $f.pr != null and $f.pr.state == "open" then out("ai:review"; "")
       # A triage run that left neither a pull request nor questions: the spec waits for a person to accept it (P4); the
       # requirements run of an issue too big for one run: Triage, Powód "epik"
@@ -152,23 +154,37 @@ mirror_gate() {
   done < <(tr ',' '\n' <<<"${MIRROR_GATE_CHECKS-Maintainer Gate}")
 }
 
-# mirror_ci_red REPO HEAD_SHA: "1" when a check of the head commit (the latest run of each name) ended as failure or timed out, else
-# empty (green, still running, unreadable). Only for a task whose fix re-ran the CI jobs, after the hold of ai:working. Conditional
-# requests (304 is free), cached per commit. A second red CI cannot start a second automatic ci-fix run (one run name per commit), so
-# the mirror looks at the checks itself.
+# mirror_ci_red REPO HEAD_SHA: "red" when a check run of the head commit (the latest of each name, all pages) ended as failure / timed out
+# or a commit status is failure / error, "unknown" when GitHub could not be read (a missing check list is not green), else empty
+# (green or still running). Only for a task whose fix re-ran the CI jobs, after the hold of ai:working. The answer is kept for 5 minutes
+# per commit. A second red CI cannot start a second automatic ci-fix run (one run name per commit), so the mirror looks at the checks itself.
 mirror_ci_red() {
-  local repo="$1" sha="$2" base etag code
+  local repo="$1" sha="$2" base code page=1 all="[]" red=""
   [ -n "$sha" ] || return 0
   base="$MCACHE/$(printf '%s' "${repo}_cired_${sha}" | tr '/ ' '__')"
-  etag="$(cat "$base.etag" 2>/dev/null)"
-  code="$(gapi_get "repos/${repo}/commits/${sha}/check-runs?per_page=100" "$etag" "$STATE/c.json" "$STATE/c.headers")"
-  case "$code" in
-    200) jq -c '[.check_runs[]? | {name, status, conclusion, at: (.started_at // "")}]' "$STATE/c.json" > "$base.json" 2>/dev/null; header "$STATE/c.headers" etag > "$base.etag" ;;
-    304) ;;
-    403|429) backoff "$STATE/c.headers"; return 0 ;;
-    *) return 0 ;;
-  esac
-  jq -e '[group_by(.name)[] | max_by(.at)] | any(.[]; .status == "completed" and (.conclusion | IN("failure", "timed_out", "startup_failure")))' "$base.json" >/dev/null 2>&1 && echo 1
+  if [ -n "$(find "$base.res" -mmin -5 2>/dev/null)" ]; then cat "$base.res"; return 0; fi
+  while [ "$page" -le 10 ]; do
+    code="$(gapi_get "repos/${repo}/commits/${sha}/check-runs?per_page=100&page=${page}" "" "$STATE/c.json" "$STATE/c.headers")"
+    case "$code" in
+      200) ;;
+      403|429) backoff "$STATE/c.headers"; echo unknown; return 0 ;;
+      *) echo unknown; return 0 ;;
+    esac
+    all="$(jq -c --slurpfile n "$STATE/c.json" '. + [$n[0].check_runs[]? | {name, status, conclusion, at: (.started_at // "")}]' <<<"$all" 2>/dev/null)" || { echo unknown; return 0; }
+    [ "$(jq '.check_runs | length' "$STATE/c.json" 2>/dev/null || echo 0)" -ge 100 ] || break
+    page=$((page + 1))
+  done
+  jq -e '[group_by(.name)[] | max_by(.at)] | any(.[]; .status == "completed" and (.conclusion | IN("failure", "timed_out", "startup_failure")))' <<<"$all" >/dev/null 2>&1 && red=red
+  if [ -z "$red" ]; then
+    code="$(gapi_get "repos/${repo}/commits/${sha}/status" "" "$STATE/c.json" "$STATE/c.headers")"
+    case "$code" in
+      200) jq -e 'any(.statuses[]?; .state | IN("failure", "error"))' "$STATE/c.json" >/dev/null 2>&1 && red=red ;;
+      403|429) backoff "$STATE/c.headers"; echo unknown; return 0 ;;
+      *) echo unknown; return 0 ;;
+    esac
+  fi
+  printf '%s' "$red" > "$base.res"
+  printf '%s' "$red"
   return 0
 }
 
@@ -332,7 +348,7 @@ mirror_tick() {
     facts="$(jq -cn --slurpfile i "$issue_json" --argjson p "$pr_json" --argjson t "$line" --argjson q "${quota:-0}" --argjson now "$now" --arg gate "$gate" --arg conflict "$conflict" --arg ci_red "$ci_red" \
       '{issue: ($i[0] + (if $i[0].is_pr then {merged: ($p.merged // false)} else {} end)),
         pr: $p, active: $t.active, pending: $t.pending, quota_until: ([$q, ($t.not_before // 0)] | max), now: $now, outcome: $t.outcome,
-        human: (if $t.human_done then null else $t.human end), accepted: ($t.accepted // ""), gate: $gate, conflict: $conflict, ci_red: ($ci_red != "")}')"
+        human: (if $t.human_done then null else $t.human end), accepted: ($t.accepted // ""), gate: $gate, conflict: $conflict, ci_red: $ci_red}')"
     want="$(mirror_want "$facts")"
     [ -n "$want" ] || continue
     label="${want%%$'\t'*}"; reason="${want#*$'\t'}"
