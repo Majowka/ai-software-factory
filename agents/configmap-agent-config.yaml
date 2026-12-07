@@ -1164,6 +1164,14 @@ data:
         rc=75; transient=quota; retry_after=$(( until_ts - now_ts )); ran+=("agy (quota used up)")
         return
       fi
+      # agy is a Go binary built for CPUs with PCLMULQDQ: without it it dies at once with SIGILL ("compiled with pclmul enabled, but this
+      # feature is not available on this processor"). The Proxmox CPU types x86-64-v2/v3 (and QEMU "kvm64") hide the flag; `host` or a
+      # named model such as Skylake-Server keep it. Not a quota or login fault: the task keeps the failure that sent it here.
+      if ! grep -qw pclmulqdq /proc/cpuinfo 2>/dev/null; then
+        echo "=== ${task}: this node's CPU has no pclmulqdq (VM CPU type x86-64-v2/v3): agy cannot run here, not calling it ===" | tee -a "$log"
+        ran+=("agy (node CPU without pclmulqdq)"); [ "$engine" != agy ] || rc=2
+        return
+      fi
       mkdir -p "$HOME"
       if ! printf '%s' "${AGY_AUTH:-}" | base64 -d 2>/dev/null | tar -xz -C "$HOME" 2>/dev/null; then
         echo "=== ${task}: no usable agy login (secret antigravity-auth): not calling agy ===" | tee -a "$log"
