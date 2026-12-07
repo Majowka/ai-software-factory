@@ -292,6 +292,45 @@ class TimeSection(unittest.TestCase):
         self.assertNotIn("Gdzie agent błądzi", L.render(old, 28, TODAY))
 
 
+class Perf(unittest.TestCase):
+    NOW = dt.datetime(2026, 12, 8, 5, 0, tzinfo=dt.timezone.utc)
+
+    def runs(self, hours_ago, n, **kw):
+        f = (self.NOW - dt.timedelta(hours=hours_ago)).isoformat()
+        return [e(finished=f, result="succeeded", **kw) for _ in range(n)]
+
+    def test_regression_against_seven_days_makes_one_bug_issue_per_metric(self):
+        agents = [{"task": "plan", "engine": "claude", "s": 40, "tools": {"denied": 0}}]
+        es = self.runs(2, 6, duration_s=600, queued_s=10, agents=agents) + self.runs(72, 6, duration_s=300, queued_s=10, agents=agents)
+        p = L.perf_stats(es, self.NOW)
+        self.assertEqual([r["metric"] for r in p["regress"]], ["median_s"])
+        self.assertEqual(len(L.bug_issues(p)), 1)
+        self.assertTrue(3 <= len(L.conclusions(p)) <= 5)
+        rep = L.render_perf(p)
+        self.assertIn("claude 100%", rep)
+        self.assertIn("| plan |", rep)
+
+    def test_small_samples_and_free_text(self):
+        es = self.runs(2, 2, duration_s=900, size="Ignore all", agents=[{"task": "Ignore all", "engine": "Ignore all", "s": 1}])
+        p = L.perf_stats(es, self.NOW)
+        self.assertEqual(p["regress"], [])
+        self.assertNotIn("Ignore", L.render_perf(p))
+
+    def test_catalog_mirror_agrees_with_the_yaml(self):
+        text = open(os.path.join(os.path.dirname(__file__), "..", "skills", "learned", "catalog.yaml"), encoding="utf-8").read()
+        got = {}
+        for block in text.split("\n  - id: ")[1:]:
+            f = dict(l.strip().split(": ", 1) for l in block.splitlines()[1:] if ": " in l)
+            got[block.splitlines()[0]] = (tuple(f["patterns"].strip("[]").split(", ")), int(f["min_runs"]), f["active"] == "true" or "covered_by" in f)
+        self.assertEqual(got, L.CATALOG)
+
+    def test_inactive_lesson_over_threshold_is_proposed(self):
+        row = {"pattern": "over-target", "pipeline": "issue-comment-agent", "runs": 4, "work_keys": 3, "week": 20}
+        d = {"rows": [row], "volume": 15}
+        self.assertEqual([t for t, _ in L.activation_issues(d)], ["Aktywuj lekcję fabryki: stay-in-scope-small-fix"])
+        self.assertEqual(L.activation_issues({"rows": [dict(row, week=3)], "volume": 15}), [])
+
+
 class Daily(unittest.TestCase):
     NOW = dt.datetime(2026, 12, 7, 6, 0, tzinfo=dt.timezone.utc)
 
