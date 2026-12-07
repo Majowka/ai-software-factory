@@ -55,6 +55,6 @@ ok "ordinary engine failure keeps its code"
 # Pipelines: no agent-run.sh call that goes on after a failure lets an exit other than 0 and 124 (nor 75 of a plan) pass
 calls="$(grep -h 'bash /config/agent-run.sh' "$repo_root"/tekton/pipeline-*.yaml "$repo_root"/tekton/task-verify-build.yaml | grep '||')"
 [ "$(grep -c . <<<"$calls")" -ge 10 ] || fail "agent-run.sh calls not found"
-bad="$(grep -v -e 'case $arc in 124) ;; 126|127) .*\*) echo "The agent exited with $arc' -e 'agent-run.sh plan .*75) echo' <<<"$calls" || true)"
+bad="$(grep -v -e 'case $arc in 124) ;; 126|127) .*\*) echo "The agent exited with $arc' -e 'agent-run.sh plan .*75) echo' -e '|| RC=\$?$' <<<"$calls" || true)"
 [ -z "$bad" ] || fail "a call lets a failed agent pass: $bad"
 ok "pipelines: every agent call fails the step on an exit but 0 and 124 (a plan also on 75)"
