@@ -58,3 +58,11 @@ HOSTNAME=pr-review-agent-7465058316-review-pod FACTORY_TEL_RUN=""
 unset FACTORY_TEL_RUN
 rm -rf "$w"
 echo "otel env test passed"
+
+# FACTORY_OTLP_ENDPOINT must not be exported to the engine's environment: tests run by an agent on this repo would post fake
+# factory.task events (rc 1/124 from stubs) to the prod collector. telemetry.env is sourced outside `set -a`.
+grep -qF '[ -f /config/telemetry.env ] && source /config/telemetry.env; set +a' "$repo_root/agents/configmap-agent-config.yaml" \
+  && fail "telemetry.env is sourced under set -a (exported to the engine and its tests)"
+grep -qxF '    [ -f /config/telemetry.env ] && source /config/telemetry.env' "$repo_root/agents/configmap-agent-config.yaml" \
+  || fail "telemetry.env sourcing line not found"
+echo "ok: telemetry.env not exported"
