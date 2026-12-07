@@ -18,9 +18,13 @@ budget_count() {
   awk -v t=$(( $(date +%s) - $1 )) '$1 > t { n++ } END { print n + 0 }' "$BUDGET_FILE" 2>/dev/null || echo 0
 }
 
-# budget_note HEADERFILE: keeps the remaining rate limit of a GitHub answer (nothing when it has none)
+# budget_note HEADERFILE: keeps the remaining rate limit of a GitHub answer (nothing when it has none). The search API has a
+# limit of its own (30 a minute): its x-ratelimit-remaining says nothing about the core / GraphQL limit the writes spend, so an
+# answer of the "search" (or "code_search") resource is not kept (it blocked every write behind GH_MIN_REMAINING).
 budget_note() {
-  local r
+  local r res
+  res="$(tr -d '\r' < "$1" 2>/dev/null | awk -F': *' 'tolower($1) == "x-ratelimit-resource" { v = $2 } END { print v }')"
+  case "$res" in search|code_search) return 0 ;; esac
   r="$(tr -d '\r' < "$1" 2>/dev/null | awk -F': *' 'tolower($1) == "x-ratelimit-remaining" { v = $2 } END { print v }')"
   [ -n "$r" ] && echo "$r $(date +%s)" > "$BUDGET_REMAINING_FILE.tmp" && mv "$BUDGET_REMAINING_FILE.tmp" "$BUDGET_REMAINING_FILE"
   return 0
