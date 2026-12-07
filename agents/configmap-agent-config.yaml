@@ -2191,7 +2191,7 @@ data:
   # implement / fix / ci-fix ends, only on a dependency pull request (/workspace/dep-pr, written by the prepare step of pr-comment-agent: branch
   # renovate/* or dependabot/*, or a title like "bump X to v7"): a package.json dependency or a requirements pin that is LOWER than in the head
   # the agent started from (/workspace/start-sha) is put back, together with the lock file next to it; the run gets out/needs-human and no auto-merge.
-  # Fail-open on any error (a guard, not a sandbox). Prints what it did on stdout.
+  # Compares the first (lower) number of a spec: `latest`, workspace:, git URLs and `a || b` ranges pass silently (best effort). Fail-open on any error (a guard, not a sandbox). Prints what it did on stdout.
   dep-downgrade-guard.py: |
     #!/usr/bin/env python3
     import json, os, re, subprocess, sys
@@ -2225,7 +2225,8 @@ data:
             try: new = open(os.path.join(repo, f)).read()
             except OSError: continue
             if old is None: continue
-            o, n = parse(old), parse(new)
+            try: o, n = parse(old), parse(new)
+            except Exception: continue   # one unparsable file must not disable the guard for the others
             for k, ov in o.items():
                 nv = n.get(k)
                 if nv is None: continue

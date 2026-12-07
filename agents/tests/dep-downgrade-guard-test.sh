@@ -31,6 +31,10 @@ grep -q 'requests>=2.32.0' backend/requirements.txt && ok "requirements with a d
 # no downgrade: silent, nothing changes
 git checkout -q . ; echo '{"devDependencies":{"typescript":"^7.1.0"}}' > e2e/package.json; rm -rf "$out"
 [ -z "$(python3 "$w/guard.py" "$w/r" "$start" "$out")" ] && [ ! -e "$out/needs-human" ] && ok "a raise only: nothing happens" || bad "false positive"
+# one unparsable package.json does not disable the guard for the others
+git checkout -q . ; rm -rf "$out"; echo '{ broken' > e2e/package.json; echo '{"devDependencies":{"typescript":"^5.0.0"}}' > frontend/package.json
+python3 "$w/guard.py" "$w/r" "$start" "$out" > "$w/log2"
+grep -q "typescript ^7.0.0 -> ^5.0.0" "$w/log2" && ok "an invalid package.json is skipped, the downgrade elsewhere is still caught" || bad "invalid json disabled the guard: $(cat "$w/log2")"
 # wiring
 grep -q 'dep_guard_run' "$w/agent-run.sh" && grep -q 'IMPLEMENT|FIX|CI_FIX' "$w/agent-run.sh" && grep -q '/workspace/dep-pr' "$w/agent-run.sh" && ok "agent-run.sh runs it for implement/fix/ci-fix on dependency PRs" || bad "not wired"
 grep -q 'dep-pr' "$repo_root/tekton/pipeline-pr-comment-agent.yaml" && ok "pr-comment-agent marks dependency pull requests" || bad "no marker"
