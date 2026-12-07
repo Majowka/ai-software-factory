@@ -46,5 +46,12 @@ pr-review-agent-7465058316-review-pod pr-review-agent-7465058316 pr-review-agent
 pr-comment-agent-i7464394242-handle-pr-comment-pod pr-comment-agent-i7464394242 pr-comment-agent
 pr-review-agent-auto-7170-abcdefabcdef-review-pod pr-review-agent-auto-7170-abcdefabcdef pr-review-agent
 NAMES
+# FACTORY_TEL_RUN (PipelineRun name) wins over a cut pod name (63 characters + hash) and over an unrecognised one
+HOSTNAME=pr-comment-agent-conflic7a73e3b4d5f6-handle-pr-comment-pod FACTORY_TEL_RUN=pr-comment-agent-conflicts-pr7000-r1x2z
+[ "$(otel_run_id)" = "pr-comment-agent-conflicts-pr7000-r1x2z" ] || fail "run id from FACTORY_TEL_RUN: $(otel_run_id)"
+[ "$(otel_pipeline)" = "pr-comment-agent" ] || fail "pipeline from FACTORY_TEL_RUN: $(otel_pipeline)"
+HOSTNAME=x-pod FACTORY_TEL_RUN=pr-review-agent-7492308794
+[ "$(otel_run_id)" = "pr-review-agent-7492308794" ] || fail "run id from FACTORY_TEL_RUN, odd pod name"
+unset FACTORY_TEL_RUN
 rm -rf "$w"
 echo "otel env test passed"
