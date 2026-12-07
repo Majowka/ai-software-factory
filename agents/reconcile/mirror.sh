@@ -315,11 +315,12 @@ mirror_stale_prs() {
 
 # mirror_sweep_closed MODE: closed and merged pull requests of FACTORY_REPOS that still carry a state label other than ai:done
 # (found by GitHub search, so it needs no Lease and no TASK_OF_FILE entry: the pull requests of tasks whose Lease is long gone
-# are reached too). Once per MIRROR_SWEEP_EVERY seconds per repository; at most MIRROR_SWEEP_PER_RUN pull requests per run (the
-# rest next time). Pull requests still listed by a task Lease that is not done are left to mirror_tick. Removal is
+# are reached too). Once per MIRROR_SWEEP_EVERY seconds per repository; up to MIRROR_SWEEP_PAGES pages of MIRROR_SWEEP_PER_RUN results, at most MIRROR_SWEEP_PER_RUN
+# cleaned per run (the rest next time); the interval starts after a successful search (a failure is retried next tick). Pull requests still listed by a task Lease that is not done are left to mirror_tick. Removal is
 # mirror_stale_prs (one GraphQL request, within the budget; observe only logs).
 MIRROR_SWEEP_EVERY="${MIRROR_SWEEP_EVERY:-900}"
 MIRROR_SWEEP_PER_RUN="${MIRROR_SWEEP_PER_RUN:-30}"
+MIRROR_SWEEP_PAGES="${MIRROR_SWEEP_PAGES:-3}"
 mirror_sweep_closed() {
   local m="$1" repo f q code prs skip
   [ -n "${FACTORY_REPOS:-}" ] || return 0
@@ -328,16 +329,23 @@ mirror_sweep_closed() {
     [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && return 1
     f="$MCACHE/$(printf '%s' "$repo" | tr '/' '_').sweep"
     [ -z "$(find "$f" -mmin -$(( MIRROR_SWEEP_EVERY / 60 )) 2>/dev/null)" ] || continue
-    : > "$f"
     q="$(printf 'repo:%s is:pr is:closed label:"ai:working","ai:queued","ai:review","ai:merge","ai:needs-human","ai:triage","ai:backlog"' "$repo" | jq -sRr '@uri')"
-    code="$(gapi_get "search/issues?q=${q}&per_page=${MIRROR_SWEEP_PER_RUN}" "" "$STATE/sweep.json" "$STATE/sweep.headers")"
-    case "$code" in
-      200) ;;
-      403|429) backoff "$STATE/sweep.headers" "$STATE/sweep.json" || true; return 1 ;;
-      *) echo "mirror: sweep of ${repo} failed (HTTP ${code})" >&2; continue ;;
-    esac
-    prs="$(jq -c --arg r "$repo" --argjson skip "$skip" '[.items[]? | select(.pull_request != null and .state == "closed")
-      | {key: "\($r)#\(.number)", node_id, state, labels: [.labels[]?.name]} | select(.key as $k | $skip | index($k) | not)]' "$STATE/sweep.json" 2>/dev/null)"
+    # Up to MIRROR_SWEEP_PAGES pages: pull requests that are skipped (a live task) come back every run and must not starve the rest
+    prs="[]"; page=1
+    while [ "$page" -le "$MIRROR_SWEEP_PAGES" ]; do
+      code="$(gapi_get "search/issues?q=${q}&per_page=${MIRROR_SWEEP_PER_RUN}&page=${page}" "" "$STATE/sweep.json" "$STATE/sweep.headers")"
+      case "$code" in
+        200) ;;
+        403|429) backoff "$STATE/sweep.headers" "$STATE/sweep.json" || true; return 1 ;;
+        *) echo "mirror: sweep of ${repo} failed (HTTP ${code})" >&2; continue 2 ;;
+      esac
+      prs="$(jq -c --arg r "$repo" --argjson skip "$skip" --argjson acc "$prs" '$acc + [.items[]? | select(.pull_request != null and .state == "closed")
+        | {key: "\($r)#\(.number)", node_id, state, labels: [.labels[]?.name]} | select(.key as $k | $skip | index($k) | not)]' "$STATE/sweep.json" 2>/dev/null)"
+      [ "$(jq '.items | length' "$STATE/sweep.json" 2>/dev/null || echo 0)" -ge "$MIRROR_SWEEP_PER_RUN" ] || break
+      page=$((page + 1))
+    done
+    : > "$f"
+    prs="$(jq -c --argjson n "$MIRROR_SWEEP_PER_RUN" '.[:$n]' <<<"$prs")"
     [ -n "$prs" ] && [ "$prs" != "[]" ] || continue
     mirror_stale_prs "${repo}#sweep" "$prs" "$m"
   done
