@@ -615,6 +615,14 @@ class TaskState(unittest.TestCase):
         self.assertEqual(files.get("size"), "s human\n")
         self.assertIsNone(fc.pending_size_command("Majowka/demo", ["99"], {}))      # unreadable comments: nothing pending
 
+    def test_pending_size_command_of_the_allowed_bot(self):
+        # canary 2026-12-07: `@ai size s` and `@ai implement` one second apart, both by the factory's App
+        for repo in ("Majowka/factory-canary", "Majowka/demo"):
+            self.api[f"repos/{repo}/issues/9/comments"] = [{"id": 5, "body": "@ai size s", "created_at": "2026-12-07T01:41:03Z",
+                                                            "user": {"type": "Bot", "login": "klaudiuszai[bot]"}}]
+        self.assertEqual(fc.pending_size_command("Majowka/factory-canary", ["9"], {}), (5, "s"))
+        self.assertIsNone(fc.pending_size_command("Majowka/demo", ["9"], {}))      # the Bot counts in its one repository only
+
     def test_size_wait_gives_up(self):
         self.api["repos/Majowka/demo/issues/12"] = {"number": 12}
         self.size_comment(12, "@ai size m", "2026-12-03T12:31:35Z")
