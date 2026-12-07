@@ -938,7 +938,7 @@ spec:
                 # Diff gate, observe only (D1): what the staged change would hold for a person; logs and writes out/diff-gate.json, never stops the publish.
                 # Measured from the head of the PR before the run (delta), so a fix does not count what the PR already touched.
                 ( source /config/factory-protected.sh && factory_diff_gate "$REPO_FULL_NAME" "$(cat /workspace/base-branch 2>/dev/null)" "$START_SHA" ) || true
-                [ "$EVENT_TYPE" = conflict ] && [ -f "$(git rev-parse --git-dir)/MERGE_HEAD" ] && COMMIT_MSG="Merge $(cat /workspace/base-branch 2>/dev/null || echo 'the base branch') into ${BRANCH}"
+                [ "$EVENT_TYPE" = conflict ] && [ -f "$(git rev-parse --git-dir)/MERGE_HEAD" ] && COMMIT_MSG="chore: merge $(cat /workspace/base-branch 2>/dev/null || echo 'the base branch') into ${BRANCH}"
                 git commit --no-verify -m "$COMMIT_MSG" -m "Refs #${PR_NUMBER}"
                 # The commits of this run change the factory configuration (.factory/): auto-merge goes off BEFORE the push,
                 # so the change can never merge on its own. Compared with the head GitHub has now; when that commit is not
@@ -1022,11 +1022,12 @@ spec:
 
               # The push made the earlier independent review stale (it is for an older commit): ask for a review of the new head.
               # The dispatcher keeps one run per PR and commit and the review limits (review-gate.sh); never fails the step.
-              # A push from a person's `@ai fix` (not a CI fix, a conflict run or a fix round the factory started itself): its
+              # A push from a person's `@ai fix` or a conflict run (not a CI fix or a fix round the factory started itself): its
               # review is counted like `@ai review`, never dropped by the daily review limit (mm PR 6982)
               if [ "${PUSHED:-0}" = 1 ]; then
                 REVIEW_FOR=""
-                if [ "$MODE" != ci-fix ] && [ "$EVENT_TYPE" != conflict ] && [ -n "$COMMENT_AUTHOR" ] && [[ "$COMMENT_AUTHOR" != *"[bot]" ]]; then REVIEW_FOR=person-fix; fi
+                if [ "$EVENT_TYPE" = conflict ]; then REVIEW_FOR=person-fix  # a conflict run is the answer to a conflict a person would fix: never dropped by the daily limit (mm PR 7175)
+                elif [ "$MODE" != ci-fix ] && [ -n "$COMMENT_AUTHOR" ] && [[ "$COMMENT_AUTHOR" != *"[bot]" ]]; then REVIEW_FOR=person-fix; fi
                 ( export REVIEW_FOR; source /config/review-gate.sh && rereview_after_push "https://github.com/${REPO_FULL_NAME}/pull/${PR_NUMBER}" "$(git rev-parse HEAD)" ) || true
               fi
 
