@@ -28,6 +28,7 @@ check() { [ "$(jq -c "$1" <<<"$e")" = "$2" ] || fail "$1: expected $2, got $(jq 
 check '.result' '"succeeded"'
 check '[.repo, .kind, .number, .author]' '["o/r","issue",12,"someone"]'
 check '[.queued_s, .duration_s]' '[300,1810]'
+check '.total_s' '2110'
 check '.claude' '{"tasks":2,"s":1020}'
 check '.fallbacks' '1'
 check '.pr_url' '"https://github.com/o/r/pull/13"'
