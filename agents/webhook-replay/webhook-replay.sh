@@ -152,7 +152,7 @@ list_deliveries() {
         | sub("[+-]00:00$"; "Z") | fromdateiso8601) < $c then "stop" else "more" end' "$W/page.json")" = more ] || { url=""; break; }
     url="$(next_link "$W/page.headers")"
   done
-  log "delivery list: ${page} page(s) read back to $(date -u -d "@$cutoff" +%FT%TZ)"
+  log "delivery list: read ${page} request(s), back to $(date -u -d "@$cutoff" +%FT%TZ)"
   if [ -n "$url" ]; then
     oldest="$(jq -s 'map(.at) | min // 0' "$W/deliveries.jsonl")"
     log "delivery list cut at MAX_PAGES=${MAX_PAGES}: reached $(date -u -d "@$oldest" +%FT%TZ), not back to $(date -u -d "@$cutoff" +%FT%TZ)"
