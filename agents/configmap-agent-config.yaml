@@ -372,7 +372,20 @@ data:
     # his own Antigravity use) takes a task only when OpenCode and Claude Code could not, because of a used-up quota, a
     # usage limit or a refused login; one task at a time. Empty = off. Needs the secret antigravity-auth.
     LLM_LAST_RESORT=agy
-    LLM_SLOTS_AGY=1
+    LLM_SLOTS_AGY=2
+    # Router (agent-run.sh router_pick): every engine with credentials that is not blocked scores remaining x speed x home bonus; the
+    # best one takes the task (labels, fixed engines and factory.yaml engines are not routed). Speed counts only on the critical path
+    # (ROUTER_CRITICAL): agy's plan on mesh-manager takes 150-310 s (measured 2026-12-07), so it wins there only when Claude is above
+    # its mix threshold (CLAUDE_MIX_*, ROUTER_CLAUDE_SOFT) or OpenCode and Claude are out. ROUTER=off: routing.env as before.
+    ROUTER=on
+    ROUTER_CRITICAL="PLAN IMPLEMENT FIX CI_FIX"
+    ROUTER_SPEED_OPENCODE=1
+    ROUTER_SPEED_CLAUDE=1
+    ROUTER_SPEED_AGY=0.6
+    ROUTER_HOME_BONUS=1.1
+    ROUTER_CLAUDE_SOFT=0.4
+    CLAUDE_MIX_5H_PCT=35
+    CLAUDE_MIX_7D_PCT=50
     # agy model: empty = agy's default, or a name from `agy models`. Per task: AGY_MODEL_<TASK>.
     AGY_MODEL=
     # agy usage gate (`agy -p /usage`, no tokens): below this share left of the 5 h / weekly window agy is closed until its reset.
@@ -1031,7 +1044,7 @@ data:
     # above it, the usage is reported as used up until the reset (llm_block_set claude; an unknown reset: the window's
     # length, 5 h or 24 h), so no task calls Claude before it. The reading goes to the run note (usage-claude-5h / -7d).
     claude_usage() {
-      local line pct win max reset until_ts now_ts
+      local line pct win max soft reset until_ts now_ts
       now_ts="$(date +%s)"
       while IFS= read -r line; do
         pct="$(sed -nE 's/.*used ([0-9]{1,3}) ?% of (your )?(the )?(session|5-hour|weekly|week).*/\1/Ip' <<<"$line")"
@@ -1048,6 +1061,10 @@ data:
         fi
         run_note "usage-claude-${win}" "${pct} ${until_ts}"
         echo "Claude usage: ${pct}% of the ${win} window (threshold ${max}%), resets $(date -u -d "@${until_ts}" '+%F %H:%M UTC')" | tee -a "$log"
+        # Mix threshold (below the hard one): above it Claude is "busy" (llm-block-claude-soft until the reset) and agy takes plan and
+        # implement first (agy_prefer), Claude only when agy cannot. Keeps Claude's share of the 5 h window / week down.
+        soft="$(pick "CLAUDE_MIX_$(printf '%s' "$win" | tr '[:lower:]' '[:upper:]')_PCT" "$([ "$win" = 5h ] && echo 35 || echo 50)")"
+        if [ "$pct" -ge "$soft" ] 2>/dev/null; then llm_block_set claude-soft "$until_ts" "Claude: ${pct}% okna ${win} (próg mieszania ${soft}%)"; fi
         if [ "$pct" -ge "$max" ] 2>/dev/null; then
           llm_block_set claude "$until_ts" "Claude: ${pct}% okna ${win} (próg ${max}%)"
           echo "Claude usage threshold reached: no task calls Claude until $(date -u -d "@${until_ts}" '+%F %H:%M UTC')" | tee -a "$log"
@@ -1244,6 +1261,66 @@ data:
       used="agy${model:+ ${model}}"; ran+=("$used")
       rm -f "$out" "$raw" "$err"
     }
+    # Router (Kamil 2026-12-07: mix the engines' limits by what is left). For a task without a label, a fixed engine or a
+    # factory.yaml engine, every engine that has credentials and is not blocked gets a score
+    #   remaining x speed x (ROUTER_HOME_BONUS if it is the engine routing.env names)
+    # and the best one runs the task (the fallbacks below stay). remaining: OpenCode = 1 - the largest window percent of its
+    # usage endpoint, agy = the smaller remaining share of `agy -p /usage` (Gemini 5 h / week; 0 under the reserve), both counted as full
+    # while at least half is left (remaining / 0.5, at most 1), Claude = 0 above the
+    # hard threshold (llm-block-claude), ROUTER_CLAUDE_SOFT (0.4) above the mix threshold (llm-block-claude-soft), else 1. speed:
+    # for the tasks on the critical path (ROUTER_CRITICAL) ROUTER_SPEED_<ENGINE>, otherwise 1 (a slower engine costs nothing in
+    # triage, requirements, the reviews). Decision and reason go to the log and the run log (route).
+    route_reason=""
+    router_remaining() { # $1 engine -> fraction 0..1 (0 = unusable), "-" = no credentials
+      local e="$1" u r a b
+      case "$e" in
+        claude)
+          [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || { echo "-"; return; }
+          if [ "$(llm_block_until claude)" -gt "$(date +%s)" ]; then echo 0
+          elif [ "$(llm_block_until claude-soft)" -gt "$(date +%s)" ]; then echo "$(pick ROUTER_CLAUDE_SOFT 0.4)"; else echo 1; fi ;;
+        opencode)
+          [ -n "${OPENCODE_API_KEY:-}" ] || { echo "-"; return; }
+          if [ "$(llm_block_until opencode)" -gt "$(date +%s)" ]; then echo 0; return; fi
+          u="$(curl -sf --max-time 8 -H "Authorization: Bearer ${OPENCODE_API_KEY}" "${OPENCODE_USAGE_URL:-https://opencode.ai/zen/go/v1/usage}" 2>/dev/null)" || { echo 1; return; }
+          r="$(jq -r '[.usage[]? | select(.status != "ok") | 1] | length' <<<"$u" 2>/dev/null)"
+          if [ "${r:-0}" -gt 0 ] 2>/dev/null; then echo 0; return; fi
+          jq -r '[.usage[]? | (.percent // 0)] | (if length == 0 then 1 else (1 - (max / 100)) end) | (. / 0.5) | if . < 0 then 0 elif . > 1 then 1 else . end' <<<"$u" 2>/dev/null || echo 1 ;;
+        agy)
+          [ -n "${AGY_AUTH:-}" ] || { echo "-"; return; }
+          if [ "$(llm_block_until agy)" -gt "$(date +%s)" ]; then echo 0; return; fi
+          grep -qw pclmulqdq /proc/cpuinfo 2>/dev/null || { echo 0; return; }
+          mkdir -p "$HOME"; printf '%s' "${AGY_AUTH:-}" | base64 -d 2>/dev/null | tar -xz -C "$HOME" 2>/dev/null || { echo 0; return; }
+          u="$(AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout 40 agy -p /usage --output-format json --print-timeout 20s 2>/dev/null)" || { echo 1; return; }
+          a="$(jq -r '[.command.data.groups[]? | select(.name | test("Gemini")) | .buckets[]? | select(.window == "5h")][0].remaining_fraction // 1' <<<"$u" 2>/dev/null)"
+          b="$(jq -r '[.command.data.groups[]? | select(.name | test("Gemini")) | .buckets[]? | select(.window == "weekly")][0].remaining_fraction // 1' <<<"$u" 2>/dev/null)"
+          awk -v a="${a:-1}" -v b="${b:-1}" -v m5="$(pick AGY_MIN_5H_PCT 10)" -v mw="$(pick AGY_MIN_WEEKLY_PCT 10)" \
+            'BEGIN{ if (a*100 < m5 || b*100 < mw) print 0; else { x = (a < b ? a : b) / 0.5; print (x > 1 ? 1 : x) } }' ;;
+      esac
+    }
+    router_pick() {
+      local e rem speed bonus score best="" bestscore=-1 crit=0 parts=""
+      [[ " $(pick ROUTER_CRITICAL 'PLAN IMPLEMENT FIX CI_FIX') " == *" ${task} "* ]] && crit=1
+      # ties go to the engine listed first: on the critical path Claude before agy, elsewhere agy before Claude (spare Claude)
+      for e in $([ "$crit" = 1 ] && echo "opencode claude agy" || echo "opencode agy claude"); do
+        rem="$(router_remaining "$e")"; [ "$rem" != "-" ] || continue
+        speed=1; [ "$crit" = 1 ] && speed="$(pick "ROUTER_SPEED_$(printf '%s' "$e" | tr '[:lower:]' '[:upper:]')" 1)"
+        bonus=1; [ "$e" = "$engine" ] && bonus="$(pick ROUTER_HOME_BONUS 1.1)"
+        score="$(awk -v r="$rem" -v s="$speed" -v b="$bonus" 'BEGIN{printf "%.3f", r*s*b}')"
+        parts="${parts:+${parts} }${e}=${score}(left $(awk -v r="$rem" 'BEGIN{printf "%d", r*100}')%)"
+        if awk -v x="$score" -v y="$bestscore" 'BEGIN{exit !(x > y)}'; then best="$e"; bestscore="$score"; fi
+      done
+      [ -n "$best" ] && awk -v x="$bestscore" 'BEGIN{exit !(x > 0)}' || return 1
+      route_reason="${best} ($( [ "$crit" = 1 ] && echo critical || echo not-critical ); ${parts})"
+      engine_routed="$best"
+    }
+    if [ "$(pick ROUTER off)" = on ] && [ -z "${label:-}" ] && [ -z "$nofb" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ -z "${fc_engine:-}" ]; then
+      engine_routed=""
+      if router_pick; then
+        [ "$engine_routed" = "$engine" ] || echo "Router: ${task} ${engine} -> ${engine_routed}" | tee -a "$log"
+        echo "Router: ${route_reason}" | tee -a "$log"
+        engine="$engine_routed"
+      else echo "Router: no engine scored above 0, routing.env's ${engine} stays" | tee -a "$log"; fi
+    fi
     case "$engine" in
       agy)
         run_agy ""
@@ -1344,7 +1421,7 @@ data:
         err_tail="$(grep -v ' exited with \|^Transient failure\|^Claude Code hit a usage' "$log" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 3 | cut -c1-240 \
           | sed -E 's/(gh[pousr]_|github_pat_|sk-|[Bb]earer |sk-ant-)[A-Za-z0-9_.=-]{8,}/[redacted]/g' | head -c 600)" || err_tail=""
       fi
-      jq -cn --arg task "$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')" --arg engine "$engine" --arg bug "$bug" --arg err "$err_tail" \
+      jq -cn --arg task "$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')" --arg engine "$engine" --arg bug "$bug" --arg err "$err_tail" --arg route "$route_reason" \
         --arg ea "$effort_arm" --arg fb "$fallback" --argjson rc "${rc:-0}" --argjson s "$(( $(date +%s) - t0 ))" --arg tr "$transient" --argjson ra "${retry_after:-0}" \
         --argjson tok "${tok:-null}" \
         --argjson tools "$tools_json" \
@@ -1353,7 +1430,7 @@ data:
           + (if $tok != null and $tok.t > 0 then {tok: ($tok | del(.usd)), usd: ($tok.usd * 10000 | round / 10000)} else {} end)
           + (if $tools != null then {tools: $tools} else {} end)
           + (if $tr != "" then {transient: $tr} else {} end) + (if $ra > 0 then {retry_after_s: $ra} else {} end)
-          + (if $err != "" then {err: $err} else {} end)' \
+          + (if $err != "" then {err: $err} else {} end) + (if $route != "" then {route: $route} else {} end)' \
         "${ran[@]}" >> /workspace/out/agent-tasks.jsonl 2>/dev/null || true
     fi
     otel_task_event "${rc:-0}" "$(( $(date +%s) - t0 ))" "${tools_json:-null}" "${used:-$engine}" || true
