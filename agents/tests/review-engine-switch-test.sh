@@ -9,7 +9,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 ok() { echo "ok: $*"; }
 mkdir -p "$w/config" "$w/workspace"
 # the block of the prepare script, from its comment to the check of the engine name
-awk '/# OpenCode.s usage limit is used up \(Lease llm-block-opencode\)/ {on=1} on && /case "\$ENGINE" in opencode\|/ {exit} on {sub(/^              /, ""); print}' \
+awk '/# OpenCode.s usage limit is used up \(Lease llm-block-opencode\)/ {on=1} on && /case "\$ENGINE" in opencode\|claude\|agy\)/ {exit} on {sub(/^              /, ""); print}' \
   "$repo_root/tekton/pipeline-pr-review-agent.yaml" | sed -e "s#/config/#$w/config/#g" -e "s#/workspace/#$w/workspace/#g" > "$w/block.sh"
 [ -s "$w/block.sh" ] || fail "the block was not found in the pipeline"
 run() { # <review-engine> <opencode-until> <claude-until> <fallback> [review-fallback]: prints the engine

@@ -193,7 +193,7 @@ spec:
                 fi
                 rm -f /workspace/engine-switch
               fi
-              case "$ENGINE" in opencode|opencode-free|opencode-mimo|claude|agy) ;; *) echo "Unknown review engine '${ENGINE}'"; exit 1 ;; esac
+              case "$ENGINE" in opencode|claude|agy) ;; *) echo "Unknown review engine '${ENGINE}'"; exit 1 ;; esac
 
               # Only the code-review skill: the shared skills artifact is not needed for a review
               for d in "$HOME/.config/opencode/skills/code-review" "$HOME/.claude/skills/code-review"; do
@@ -514,8 +514,6 @@ spec:
                 AGENT_ENGINE_FIXED="$ENG" bash /config/agent-run.sh review 30m /workspace/review.log - <<<"$PROMPT" || RC=$?
                 [ "$RC" -ne 0 ] || break
                 case "$RC" in 75|2|126|127) ;; *) break ;; esac
-                # A free model was asked for on purpose (measurement): no other engine reviews instead of it
-                case "$ENG" in opencode-*) break ;; esac
                 if [ -s /workspace/out/review.md ]; then break; fi
                 NEXT="$(next_engine)"
                 if [ -z "$NEXT" ]; then echo "The review engine ${ENG} could not start (exit ${RC}) and no other engine than the implementation is free"; break; fi
@@ -653,7 +651,7 @@ spec:
               set -euo pipefail
               : > "$REVIEW_OBSERVE_OUT"
               if [ "$REVIEW_SKIP" != false ]; then echo "Nothing to do"; exit 0; fi
-              case "$REVIEW_ENGINE_LABEL" in opencode|opencode-free|opencode-mimo|claude|agy) ;; *) echo "Invalid engine parameter"; exit 1 ;; esac
+              case "$REVIEW_ENGINE_LABEL" in opencode|claude|agy) ;; *) echo "Invalid engine parameter"; exit 1 ;; esac
               if ! [[ "$REVIEW_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then echo "Invalid head commit parameter"; exit 1; fi
               mkdir -p "$HOME" "$REVIEW_WORKDIR/out"
               GH_TOKEN="$(bash /config/gh-app-token.sh)"

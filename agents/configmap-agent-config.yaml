@@ -387,11 +387,11 @@ data:
     # (deepseek-v4.1-flash) took 9-11 parallel tasks without 429 and answered "Rate limit exceeded" from 13 on
     # (2026-11-25). OpenCode retries a 429 by itself (it only shows in its own log), so the run gets slow, not red.
     LLM_SLOTS_OPENCODE=8
-    # Free models of OpenCode Zen (label engine:opencode-free / engine:opencode-mimo only): limits unknown, keep them low
+    # Free model of OpenCode Zen, only by the label engine:opencode-free (implement, fix, ci-fix): limits unknown, keep low
     LLM_SLOTS_OPENCODE_FREE=2
-    LLM_SLOTS_OPENCODE_MIMO=2
     OPENCODE_FREE_MODEL=opencode/deepseek-v4.1-flash-free
-    OPENCODE_MIMO_MODEL=opencode/mimo-v2.6-flash-free
+    OPENCODE_FREE_STALL_MINUTES=8
+    OPENCODE_FREE_FALLBACK_MODEL=haiku
     # Claude Max 5x: the limit is usage per 5 h window, not parallel calls; Claude falls back to OpenCode when it hits it.
     LLM_SLOTS_CLAUDE=5
     # The subscription is shared with people: no task calls Claude while its 5-hour window is at CLAUDE_MAX_5H_PCT % or
@@ -623,7 +623,7 @@ data:
     # engine that wrote the code, must not count).
     nofb=""
     if [ -n "${AGENT_ENGINE_FIXED:-}" ]; then
-      case "$AGENT_ENGINE_FIXED" in opencode|opencode-free|opencode-mimo|claude|agy) engine="$AGENT_ENGINE_FIXED" ;; *) echo "Invalid AGENT_ENGINE_FIXED '${AGENT_ENGINE_FIXED}'"; exit 2 ;; esac
+      case "$AGENT_ENGINE_FIXED" in opencode|claude|agy) engine="$AGENT_ENGINE_FIXED" ;; *) echo "Invalid AGENT_ENGINE_FIXED '${AGENT_ENGINE_FIXED}'"; exit 2 ;; esac
       [ -z "${AGENT_NO_FALLBACK:-}" ] || nofb=1
     fi
     # .factory/factory.yaml (engines section, factory-overlay.sh): in mode enforce the repository's engine, models and
@@ -647,8 +647,11 @@ data:
     fi
     if [ -n "$labels" ]; then
       t="$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')"
-      label="$(grep -xE "engine-${t}:(opencode|opencode-free|opencode-mimo|claude|agy)" <<<"$labels" | head -n1 || true)"
-      [ -n "$label" ] || label="$(grep -xE 'engine:(opencode|opencode-free|opencode-mimo|claude|agy)' <<<"$labels" | head -n1 || true)"
+      # opencode-free (a free model) only for the tasks that write code, not urgent ones by the person's choice: never the
+      # plan, a review or triage (the provider refuses review requests, 2026-12-07)
+      free_label=""; case "$task" in IMPLEMENT|FIX|CI_FIX) free_label="|opencode-free" ;; esac
+      label="$(grep -xE "engine-${t}:(opencode${free_label}|claude|agy)" <<<"$labels" | head -n1 || true)"
+      [ -n "$label" ] || label="$(grep -xE "engine:(opencode${free_label}|claude|agy)" <<<"$labels" | head -n1 || true)"
       if [ -n "$label" ]; then engine="${label#*:}"; echo "Engine from label ${label}" | tee -a "$log"; fi
     fi
     mkdir -p "$(dirname "$log")"
@@ -940,7 +943,7 @@ data:
       done < <(find "$HOME/.claude/projects" -name '*.jsonl' -newer "$1" 2>/dev/null)
     }
     # Used-up quota of the provider: waiting a few minutes does not help, only its reset (or another engine)
-    quota_re='usage limit reached|hit your limit|limit will reset|turn on extra usage|upgrade to go plus|insufficient (balance|credits?)|quota (exceeded|exhausted)|GoUsageLimitError|FreeUsageLimit'
+    quota_re='usage limit reached|hit your limit|limit will reset|turn on extra usage|upgrade to go plus|insufficient (balance|credits?)|quota (exceeded|exhausted)|GoUsageLimitError'
     # reset_seconds <text>: seconds until the reset named in a quota message ("resets in 3d 15h", "reset in 2 days
     # 4 hours 5 minutes", "retry-after: 3600"), 0 when it names none
     reset_seconds() {
@@ -1045,15 +1048,15 @@ data:
     }
     run_opencode() { # $1: note for the header
       local model variant attempt=0 out deadline left wait until_ts now_ts key="${oc_key:-opencode}" free_env=()
+      local AGENT_STALL_MINUTES="${AGENT_STALL_MINUTES:-30}"
       model="${fc_model_opencode:-$(pick OPENCODE_MODEL '')}"
       variant="${fc_variant:-$(pick OPENCODE_VARIANT '')}"
-      # Free models of OpenCode Zen (engine:opencode-free / opencode-mimo): no key (the Go key is taken out of the
-      # environment), a Lease and slots of their own. small_model = the same model: titles and summaries must not go to
-      # another free model, some of which train on the data. Only models with zero retention belong here.
-      if [ "$key" != opencode ]; then
-        if [ "$key" = opencode-mimo ]; then model="$(pick OPENCODE_MIMO_MODEL opencode/mimo-v2.6-flash-free)"
-        else model="$(pick OPENCODE_FREE_MODEL opencode/deepseek-v4.1-flash-free)"; fi
-        variant=""
+      # Free model of OpenCode Zen (label engine:opencode-free): no key (the Go key is taken out of the environment), a Lease
+      # and slots of its own, a short liveness limit. small_model = the same model: titles and summaries must not go to
+      # another free model, some of which train on the data. Only a model with zero retention belongs here.
+      if [ "$key" = opencode-free ]; then
+        model="$(pick OPENCODE_FREE_MODEL opencode/deepseek-v4.1-flash-free)"; variant=""
+        AGENT_STALL_MINUTES="$(pick OPENCODE_FREE_STALL_MINUTES 8)"
         free_env=(-u OPENCODE_API_KEY "OPENCODE_CONFIG_CONTENT={\"small_model\":\"${model}\"}")
       fi
       # Usage limit used up (another task saw it): do not call OpenCode before the reset
@@ -1421,9 +1424,15 @@ data:
             transient=""; run_opencode "(fallback from agy)"
           fi
         fi ;;
-      opencode-free|opencode-mimo)
-        # Chosen by a label or a fixed engine only (never by the router). No fallback: the measurement must be this model's.
-        oc_key="$engine"; run_opencode "" ;;
+      opencode-free)
+        oc_key=opencode-free; run_opencode ""; oc_key=""
+        # Refused ("Free usage limit reached"), rate limited, hung or failed: Claude Haiku does the task. Not on a timeout.
+        if [ -z "$nofb" ] && [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && { [ -n "$transient" ] || { [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ]; }; }; then
+          echo "The free model could not do ${task} (rc ${rc}${transient:+, ${transient}}): falling back to Claude Code" | tee -a "$log"
+          fallback="opencode-free ${transient:-rc ${rc}}"; transient=""; retry_after=0
+          fc_model_claude="$(pick OPENCODE_FREE_FALLBACK_MODEL haiku)"
+          run_claude "(fallback from opencode-free)"
+        fi ;;
       opencode)
         run_opencode ""
         # OpenCode's usage limit is used up (now or by an earlier task): Claude Code takes the task (its slots apply)
@@ -1457,7 +1466,7 @@ data:
     # Last resort: OpenCode and Claude Code could not take the task (used-up quota, usage limit, refused or missing
     # credentials, as the fallbacks above): agy tries it. Not with AGENT_NO_FALLBACK (nofb): a fixed engine, e.g. an independent
     # review, must fail instead of running on another one.
-    if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ "${LLM_LAST_RESORT:-}" = agy ] && [ "$engine" != agy ] && [[ "$engine" != opencode-* ]] && [ -z "$nofb" ] && [ -n "${AGY_AUTH:-}" ] \
+    if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ "${LLM_LAST_RESORT:-}" = agy ] && [ "$engine" != agy ] && [ -z "$nofb" ] && [ -n "${AGY_AUTH:-}" ] \
        && { [ "$transient" = quota ] || [ -n "${claude_limited:-}" ] || [ "$rc" -eq 75 ]; }; then
       echo "OpenCode and Claude Code could not take ${task}: last resort agy" | tee -a "$log"
       fallback="${fallback:+${fallback}; }last resort agy"
