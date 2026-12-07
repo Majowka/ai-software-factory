@@ -515,7 +515,7 @@ data:
             if [ "$eng" = agy ]; then
               printf '\n\n%s' "Reading code (required, the pipeline enforces it): read files with the read tool (offset and limit), not with sed -n, cat, head, tail or nl in bash, which are refused; find symbols with grep -n and read only the range you need. Do not read the same range twice."
             else
-              printf '\n\n%s' "Finding the code (required, the pipeline enforces it): in Go, Python and TypeScript files use the LSP tool (lsp with operation documentSymbol, findReferences, goToDefinition or incomingCalls, filePath, line, character; 1-based, line 1 and character 1 for documentSymbol; in Claude Code it is named LSP and its schema is already loaded, there is no ToolSearch). Before you read a source file of more than 150 lines call documentSymbol on it and read only the range you need with the read tool (offset and limit; the lines in LSP answers count from 0, add 1). Before you change or rename a function, method, type or constant call findReferences on it and read the uses your change touches. Use goToDefinition instead of grepping a name through the repository, and grep only for text that is not a symbol (messages, config keys, file names). If an LSP call fails, say so in one line and carry on with the read tool; workspaceSymbol returns nothing here, skip it. Never print parts of files in bash (sed -n, cat, head, tail, nl): the pipeline refuses it; use the read tool with offset and limit, and do not read the same range twice."
+              printf '\n\n%s' "Finding the code (required, the pipeline enforces it; do this BEFORE your first read of any Go, Python or TypeScript file: the read tool REFUSES the first read of a source file of more than 150 lines until the session has made one LSP call, and a repeated read is refused again, so your first tool call on such a file is LSP documentSymbol (filePath, line 1, character 1), then read only the range it shows): in Go, Python and TypeScript files use the LSP tool (lsp with operation documentSymbol, findReferences, goToDefinition or incomingCalls, filePath, line, character; 1-based, line 1 and character 1 for documentSymbol; in Claude Code it is named LSP and its schema is already loaded, there is no ToolSearch). Before you read a source file of more than 150 lines call documentSymbol on it and read only the range you need with the read tool (offset and limit; the lines in LSP answers count from 0, add 1). Before you change or rename a function, method, type or constant call findReferences on it and read the uses your change touches. Use goToDefinition instead of grepping a name through the repository, and grep only for text that is not a symbol (messages, config keys, file names). If an LSP call fails, say so in one line and carry on with the read tool; workspaceSymbol returns nothing here, skip it. Never print parts of files in bash (sed -n, cat, head, tail, nl): the pipeline refuses it; use the read tool with offset and limit, and do not read the same range twice."
             fi ;;
           readonly) printf '\n\n%s' "Reading code (required, the pipeline enforces it): read files with the read tool (offset and limit), not with sed -n, cat, head, tail or nl in bash, which are refused; find symbols with grep -n and read only the range you need. This review has no language server (it runs on code of a pull request), so there is no lsp tool; do not read the same range twice." ;;
           plan)
@@ -2890,11 +2890,11 @@ data:
         tag != "" { l = $0; sub(/^\t+/, "", l)
           if (l == tag) { if (shell || (!quoted && subst)) flush(); else for (i = 0; i < n; i++) skipped[ns++] = held[i]; tag = ""; n = 0 } else { held[n++] = $0; if ($0 ~ /\$\(|`/) subst = 1 }
           next }
-        { print; if ($0 ~ /[^[:space:]]/) nb++ }
+        { print; if ($0 ~ /[^[:space:]]/) { nb++; rest = rest " " $0 } }
         match($0, /(^|[^<])<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+/) {
           t = substr($0, RSTART, RLENGTH); quoted = (t ~ /<<-?[[:space:]]*["'"'"']/); sub(/^[^<]?<<-?[[:space:]]*["'"'"']?/, "", t); tag = t; n = 0; subst = 0
-          shell = !($0 ~ /^[[:space:]]*(cat|tee)[[:space:]]+(-a[[:space:]]+)?(>>?[[:space:]]*)?["'"'"']?[^[:space:]"'"'"'<>|;&()$`]+\.md["'"'"']?[[:space:]]*<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+["'"'"']?[[:space:]]*$/) }
-        END { if (tag != "") flush(); if (nb > 1) for (i = 0; i < ns; i++) print skipped[i] }')"
+          shell = !($0 ~ /^[[:space:]]*(mkdir[[:space:]]+-p[[:space:]]+[^;&|<>]+&&[[:space:]]*)?(cat|tee)[[:space:]]+(-a[[:space:]]+)?(>>?[[:space:]]*)?["'"'"']?[^[:space:]"'"'"'<>|;&()`]+\.(md|txt)["'"'"']?([[:space:]]*>[[:space:]]*\/dev\/null)?[[:space:]]*<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+["'"'"']?[[:space:]]*$/ || $0 ~ /^[[:space:]]*(mkdir[[:space:]]+-p[[:space:]]+[^;&|<>]+&&[[:space:]]*)?cat[[:space:]]*<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+["'"'"']?[[:space:]]*>>?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>|;&()`]+\.(md|txt)["'"'"']?[[:space:]]*$/) }
+        END { if (tag != "") flush(); if (nb > 1 && rest ~ /(^|[^[:alnum:]_])(bash|sh|zsh|dash|source|python[0-9.]*|node|ruby|perl|eval|exec|xargs|php)([^[:alnum:]_]|$)|(^|[;&|[:space:]])\.[[:space:]]+[^[:space:]]|(^|[;&|[:space:]])\.\//) for (i = 0; i < ns; i++) print skipped[i] }')"
       grep -qE '\.github/workflows' <<<"$cmd" || exit 0
       # fd redirects (2>&1, >/dev/null) are no writes
       w="$(printf '%s' "$cmd" | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g')"
@@ -2946,6 +2946,8 @@ data:
       [ -e "$dir/lsp" ] && exit 0
       path="$(jq -r '.tool_input.file_path // empty' <<<"$in" 2>/dev/null)" || exit 0
       case "$path" in *.go|*.py|*.pyi|*.ts|*.tsx) ;; *) exit 0 ;; esac
+      # files that the language servers do not serve or that nobody navigates by symbol: dependencies, vendored and generated code, type stubs (d.ts), protobuf output
+      case "$path" in */node_modules/*|*/vendor/*|*/.venv/*|*/site-packages/*|*/dist/*|*.d.ts|*.pb.go|*_generated.go|*.gen.go|*_pb2.py|*_pb2_grpc.py) exit 0 ;; esac
       [ -f "$path" ] || exit 0
       [ "$(wc -l < "$path" 2>/dev/null || echo 0)" -gt "${FACTORY_LSP_READ_LINES:-150}" ] || exit 0
       git -c core.fsmonitor=false -C "$(dirname "$path")" ls-files --error-unmatch -- "$path" >/dev/null 2>&1 || exit 0
