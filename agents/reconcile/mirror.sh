@@ -295,7 +295,7 @@ mirror_tasks() {
 # keeps ai:working / ai:review otherwise). One GraphQL request, within the budget; observe only logs.
 mirror_stale_prs() {
   local task="$1" prs="$2" m="$3" repo="${1%#*}" ids mutations count code
-  mutations="$(jq -r '[.[] | select(.state != "open") | select(any(.labels[]?; startswith("ai:") and . != "ai:done"))] | to_entries[] | .key as $i | .value as $p
+  mutations="$(jq -r '[.[] | select(.state != "open" or .idle == true) | select(any(.labels[]?; startswith("ai:") and . != "ai:done"))] | to_entries[] | .key as $i | .value as $p
     | "\($i)\t\($p.key)\t\($p.node_id)\t\([$p.labels[] | select(startswith("ai:") and . != "ai:done")] | join(","))"' <<<"$prs" 2>/dev/null)"
   [ -n "$mutations" ] || return 0
   if [ "$m" != enforce ]; then echo "$(date -u +%FT%TZ) observe: ${task} stale pull request labels: $(cut -f2,4 <<<"$mutations" | tr '\t\n' ': ' )"; return 0; fi
@@ -310,13 +310,13 @@ mirror_stale_prs() {
   code="$(gql "$(jq -cn --arg m "mutation { $(tr '\n' ' ' <<<"$mutations")}" '{query: $m}')" "$STATE/stale.json")"
   [ "$code" = 200 ] || { echo "mirror: ${task} stale pull request labels failed (HTTP ${code})" >&2; return 0; }
   echo "$(date -u +%FT%TZ) mirror: ${task} state labels removed from $count older closed pull request(s)"
-  jq -r --arg t "$(date +%s)" '.[] | select(.state != "open") | . as $p | $p.labels[] | select(startswith("ai:") and . != "ai:done") | "\($p.key) \(.) \($t)"' <<<"$prs" >> "$MIRROR_ECHO_FILE" 2>/dev/null
+  jq -r --arg t "$(date +%s)" '.[] | select(.state != "open" or .idle == true) | . as $p | $p.labels[] | select(startswith("ai:") and . != "ai:done") | "\($p.key) \(.) \($t)"' <<<"$prs" >> "$MIRROR_ECHO_FILE" 2>/dev/null
 }
 
 # mirror_sweep_closed MODE: closed and merged pull requests of FACTORY_REPOS that still carry a state label other than ai:done
 # (found by GitHub search, so it needs no Lease and no TASK_OF_FILE entry: the pull requests of tasks whose Lease is long gone
 # are reached too). Once per MIRROR_SWEEP_EVERY seconds per repository; up to MIRROR_SWEEP_PAGES pages of MIRROR_SWEEP_PER_RUN results, at most MIRROR_SWEEP_PER_RUN
-# cleaned per run (the rest next time); the interval starts after a successful search (a failure is retried next tick). Pull requests still listed by a task Lease that is not done are left to mirror_tick. Removal is
+# cleaned per run (the rest next time); the interval starts after a successful search (a failure is retried next tick). Removal is
 # mirror_stale_prs (one GraphQL request, within the budget; observe only logs).
 MIRROR_SWEEP_EVERY="${MIRROR_SWEEP_EVERY:-900}"
 MIRROR_SWEEP_PER_RUN="${MIRROR_SWEEP_PER_RUN:-30}"
@@ -324,7 +324,7 @@ MIRROR_SWEEP_PAGES="${MIRROR_SWEEP_PAGES:-3}"
 mirror_sweep_closed() {
   local m="$1" repo f q code prs skip
   [ -n "${FACTORY_REPOS:-}" ] || return 0
-  skip="$(jq -sc '[.[] | select((.mirror // "") | startswith("ai:done") | not) | .prs[]?]' "$STATE/mtasks.jsonl" 2>/dev/null || echo '[]')"
+  skip='[]'  # the mirror writes state labels to open pull requests only, so a closed one never needs to be left alone
   for repo in $FACTORY_REPOS; do
     [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && return 1
     f="$MCACHE/$(printf '%s' "$repo" | tr '/' '_').sweep"
@@ -348,6 +348,47 @@ mirror_sweep_closed() {
     prs="$(jq -c --argjson n "$MIRROR_SWEEP_PER_RUN" '.[:$n]' <<<"$prs")"
     [ -n "$prs" ] && [ "$prs" != "[]" ] || continue
     mirror_stale_prs "${repo}#sweep" "$prs" "$m"
+  done
+}
+
+# mirror_sweep_idle MODE: OPEN issues and pull requests of FACTORY_REPOS that carry ai:working or ai:queued although the factory
+# has no run for them (a Lease collected long ago, a run that never started): the label says "a run is on it" and no run is.
+# Found by GitHub search with updated:<MIRROR_IDLE_HOURS ago (a label write or a comment moves "updated", so a live item is
+# never that old), once per MIRROR_SWEEP_EVERY. Items of a task with an active or waiting run (or listed by one) are skipped.
+# ai:review is not swept: an open pull request waits for a person in it legitimately. Removal is mirror_stale_prs.
+MIRROR_IDLE_HOURS="${MIRROR_IDLE_HOURS:-6}"
+mirror_sweep_idle() {
+  local m="$1" repo f q code prs skip cutoff page ok
+  [ -n "${FACTORY_REPOS:-}" ] || return 0
+  # An incomplete run listing would make a waiting run look absent
+  [ "${RUNS_OK:-1}" = 1 ] || return 0
+  skip="$(jq -sc '[.[] | select((.active // false) or (.pending // false)) | .task, (.prs[]?)]' "$STATE/mtasks.jsonl" 2>/dev/null || echo '[]')"
+  skip="$(jq -sc --argjson s "$skip" '$s + [.[] | select(.done == null) | .key]' "$STATE/runs.jsonl" 2>/dev/null || echo "$skip")"
+  cutoff="$(date -u -d "-${MIRROR_IDLE_HOURS} hours" +%FT%TZ)"
+  for repo in $FACTORY_REPOS; do
+    [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && return 1
+    f="$MCACHE/$(printf '%s' "$repo" | tr '/' '_').idle"
+    [ -z "$(find "$f" -mmin -$(( MIRROR_SWEEP_EVERY / 60 )) 2>/dev/null)" ] || continue
+    q="$(printf 'repo:%s is:open label:"ai:working","ai:queued" updated:<%s' "$repo" "$cutoff" | jq -sRr '@uri')"
+    # Up to MIRROR_SWEEP_PAGES pages: live items (skipped) come back every run and must not starve the idle ones
+    prs="[]"; page=1; ok=1
+    while [ "$page" -le "$MIRROR_SWEEP_PAGES" ]; do
+      code="$(gapi_get "search/issues?q=${q}&per_page=${MIRROR_SWEEP_PER_RUN}&page=${page}" "" "$STATE/idle.json" "$STATE/idle.headers")"
+      case "$code" in
+        200) ;;
+        403|429) backoff "$STATE/idle.headers" "$STATE/idle.json" || true; return 1 ;;
+        *) echo "mirror: idle sweep of ${repo} failed (HTTP ${code})" >&2; ok=0; break ;;
+      esac
+      prs="$(jq -c --arg r "$repo" --argjson skip "$skip" --argjson acc "$prs" '$acc + [.items[]? | {key: "\($r)#\(.number)", node_id, state: .state, idle: true,
+        labels: [.labels[]?.name | select(. == "ai:working" or . == "ai:queued")]} | select((.labels | length) > 0) | select(.key as $k | $skip | index($k) | not)]' "$STATE/idle.json" 2>/dev/null)"
+      [ "$(jq '.items | length' "$STATE/idle.json" 2>/dev/null || echo 0)" -ge "$MIRROR_SWEEP_PER_RUN" ] || break
+      page=$((page + 1))
+    done
+    [ "$ok" = 1 ] || continue
+    : > "$f"
+    prs="$(jq -c --argjson n "$MIRROR_SWEEP_PER_RUN" '.[:$n]' <<<"$prs")"
+    [ -n "$prs" ] && [ "$prs" != "[]" ] || continue
+    mirror_stale_prs "${repo}#idle" "$prs" "$m"
   done
 }
 
@@ -428,7 +469,7 @@ mirror_tick() {
     label="${want%%$'\t'*}"; reason="${want#*$'\t'}"
     # Labels now on the targets: the issue, and the pull request whose label mirrors it
     targets="$(jq -cn --slurpfile i "$issue_json" --argjson p "$pr_json" --arg t "$task" \
-      '[{key: $t, id: $i[0].node_id, labels: $i[0].labels}] + (if $p != null and ($i[0].is_pr | not) then [{key: $p.key, id: $p.node_id, labels: $p.labels}] else [] end)')"
+      '[{key: $t, id: $i[0].node_id, labels: $i[0].labels}] + (if $p != null and ($i[0].is_pr | not) and $p.state == "open" then [{key: $p.key, id: $p.node_id, labels: $p.labels}] else [] end)')"
     cur="$(jq -r --arg l "$label" '[.[] | select((.labels | map(select(startswith("ai:"))) | sort) != [$l])] | length' <<<"$targets")"
     # Debounce: act only once the wanted label held for MIRROR_DEBOUNCE seconds
     f="$STATE/mirror/$(printf '%s' "$task" | tr '/#' '__')"
@@ -455,6 +496,7 @@ mirror_tick() {
   # Old cache entries (tasks gone for two days)
   find "$MCACHE" -type f -mmin +2880 -delete 2>/dev/null
   mirror_sweep_closed "$m" || true
+  mirror_sweep_idle "$m" || true
   [ "$m" = enforce ] && mirror_digest "$STATE/mleases.jsonl"
   return 0
 }
