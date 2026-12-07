@@ -395,6 +395,7 @@ outcomes_tick() {
         + (if $s.skipped then {skipped: true} else {} end)
         + (if $s.verify_failed then {verify_failed: true} else {} end)
         + (if ($s.needs_human // "") != "" then {needs_human: $s.needs_human} else {} end)
+        + (if $s.ci_rerun then {ci_rerun: true} else {} end)
         # The plan gate stopped the run: a plan waits for @ai go. Not a failure, and the mirror says it without a ping (quiet)
         + (if $s.awaiting_go then {awaiting_go: true, quiet: true} else {} end)
         # Etap and Silnik of the board (sync.sh): the last agent task of the run and the engines of THAT task (a fallback
