@@ -313,6 +313,36 @@ mirror_stale_prs() {
   jq -r --arg t "$(date +%s)" '.[] | select(.state != "open") | . as $p | $p.labels[] | select(startswith("ai:") and . != "ai:done") | "\($p.key) \(.) \($t)"' <<<"$prs" >> "$MIRROR_ECHO_FILE" 2>/dev/null
 }
 
+# mirror_sweep_closed MODE: closed and merged pull requests of FACTORY_REPOS that still carry a state label other than ai:done
+# (found by GitHub search, so it needs no Lease and no TASK_OF_FILE entry: the pull requests of tasks whose Lease is long gone
+# are reached too). Once per MIRROR_SWEEP_EVERY seconds per repository; at most MIRROR_SWEEP_PER_RUN pull requests per run (the
+# rest next time). Pull requests still listed by a task Lease that is not done are left to mirror_tick. Removal is
+# mirror_stale_prs (one GraphQL request, within the budget; observe only logs).
+MIRROR_SWEEP_EVERY="${MIRROR_SWEEP_EVERY:-900}"
+MIRROR_SWEEP_PER_RUN="${MIRROR_SWEEP_PER_RUN:-30}"
+mirror_sweep_closed() {
+  local m="$1" repo f q code prs skip
+  [ -n "${FACTORY_REPOS:-}" ] || return 0
+  skip="$(jq -sc '[.[] | select((.mirror // "") | startswith("ai:done") | not) | .prs[]?]' "$STATE/mtasks.jsonl" 2>/dev/null || echo '[]')"
+  for repo in $FACTORY_REPOS; do
+    [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && return 1
+    f="$MCACHE/$(printf '%s' "$repo" | tr '/' '_').sweep"
+    [ -z "$(find "$f" -mmin -$(( MIRROR_SWEEP_EVERY / 60 )) 2>/dev/null)" ] || continue
+    : > "$f"
+    q="$(printf 'repo:%s is:pr is:closed label:"ai:working","ai:queued","ai:review","ai:merge","ai:needs-human","ai:triage","ai:backlog"' "$repo" | jq -sRr '@uri')"
+    code="$(gapi_get "search/issues?q=${q}&per_page=${MIRROR_SWEEP_PER_RUN}" "" "$STATE/sweep.json" "$STATE/sweep.headers")"
+    case "$code" in
+      200) ;;
+      403|429) backoff "$STATE/sweep.headers" "$STATE/sweep.json" || true; return 1 ;;
+      *) echo "mirror: sweep of ${repo} failed (HTTP ${code})" >&2; continue ;;
+    esac
+    prs="$(jq -c --arg r "$repo" --argjson skip "$skip" '[.items[]? | select(.pull_request != null and .state == "closed")
+      | {key: "\($r)#\(.number)", node_id, state, labels: [.labels[]?.name]} | select(.key as $k | $skip | index($k) | not)]' "$STATE/sweep.json" 2>/dev/null)"
+    [ -n "$prs" ] && [ "$prs" != "[]" ] || continue
+    mirror_stale_prs "${repo}#sweep" "$prs" "$m"
+  done
+}
+
 # mirror_tick: one round (switch mirror observe or enforce)
 mirror_tick() {
   local stale cand m now quota line task repo number facts want label reason f issue_json pr_json pr labels cur n=0 adopted=0 gate conflict \
@@ -416,6 +446,7 @@ mirror_tick() {
   done < "$STATE/mtasks.jsonl"
   # Old cache entries (tasks gone for two days)
   find "$MCACHE" -type f -mmin +2880 -delete 2>/dev/null
+  mirror_sweep_closed "$m" || true
   [ "$m" = enforce ] && mirror_digest "$STATE/mleases.jsonl"
   return 0
 }
