@@ -291,10 +291,11 @@ spec:
               - name: TRIAGE_ACTOR
                 value: $(params.comment-author)
               - name: HOME
-                value: /workspace/home
+                value: /tmp/publish-home
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
+              mkdir -p "$HOME"
               if [ -f /workspace/skip ]; then echo "Nothing to do"; exit 0; fi
               source /config/triage-spec.sh
               GH_TOKEN="$(bash /config/gh-app-token.sh)"

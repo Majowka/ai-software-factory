@@ -1104,5 +1104,3 @@ spec:
           value: $(context.pipelineRun.uid)
         - name: author
           value: $(params.comment-author)
-        - name: factory-config
-          value: $(tasks.load-factory-config.results.factory-config)
