@@ -55,6 +55,8 @@ spec:
     - name: prepare
       runAfter:
         - authorize
+        # load-factory-config must bind `work`: its memory request picks the node (see the task)
+        - load-factory-config
       workspaces:
         - name: work
           workspace: work
@@ -367,11 +369,19 @@ spec:
           value: $(tasks.prepare.results.engine)
         - name: factory-config
           value: $(tasks.load-factory-config.results.factory-config)
+        - name: repo-full-name
+          value: $(params.repo-full-name)
+        - name: pr-number
+          value: $(params.pr-number)
       taskSpec:
         params:
           - name: skip
             type: string
           - name: engine
+            type: string
+          - name: repo-full-name
+            type: string
+          - name: pr-number
             type: string
           - name: factory-config
             type: string
@@ -417,6 +427,12 @@ spec:
               # .factory/factory.yaml of the default branch (load-factory-config): models of the review, review.focus
               - name: FACTORY_CONFIG
                 value: $(params.factory-config)
+              # Telemetry labels only (otel_ctx_attrs, otel_task_event). Not REPO_FULL_NAME / PR_NUMBER: agent-run.sh would then
+              # select skills and narrow tokens for this step, which it does not do today.
+              - name: FACTORY_TEL_REPO
+                value: $(params.repo-full-name)
+              - name: FACTORY_TEL_NUMBER
+                value: $(params.pr-number)
               - name: OPENCODE_API_KEY
                 valueFrom:
                   secretKeyRef:

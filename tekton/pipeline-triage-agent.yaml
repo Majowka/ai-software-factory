@@ -156,7 +156,7 @@ spec:
 
               GH_TOKEN="$(bash /config/gh-app-token.sh)"
               export GH_TOKEN
-              # Labels of the issue: engine:<opencode|claude> or engine-triage:<engine> override routing.env (agent-run.sh)
+              # Labels of the issue: engine:<opencode|claude|agy> or engine-triage:<engine> override routing.env (agent-run.sh)
               gh issue view "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --json labels -q '.labels[].name' > /workspace/agent-labels || true
               gh auth setup-git
 
@@ -183,7 +183,7 @@ spec:
 
               git clone --depth 1 --branch "$BASE_BRANCH" -- "$REPO_URL" /workspace/repo
 
-          # The spec. No GitHub credentials in this step and gh is denied in opencode.json and claude-settings.json.
+          # The spec. No GitHub credentials in this step and gh is denied in opencode.json, claude-settings.json and agy-settings.json.
           - name: analyze
             image: ghcr.io/majowka/factory-agent:latest
             workingDir: /workspace
@@ -216,6 +216,12 @@ spec:
                   secretKeyRef:
                     name: claude-code-oauth
                     key: token
+                    optional: true
+              - name: AGY_AUTH
+                valueFrom:
+                  secretKeyRef:
+                    name: antigravity-auth
+                    key: auth.tgz.b64
                     optional: true
             script: |
               #!/usr/bin/env bash

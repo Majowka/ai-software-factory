@@ -11,6 +11,7 @@ key() { awk -v k="$1" '$0 == "  " k ": |" { inside = 1; next } inside && /^  [^ 
   "$repo_root/agents/configmap-agent-config.yaml"; }
 mkdir -p "$w/config" "$w/workspace/out" "$w/bin" "$w/home" "$w/repo"
 key agent-run.sh | sed -e "s#/config/#$w/config/#g" -e "s#/workspace/#$w/workspace/#g" > "$w/agent-run.sh"
+mkdir -p "$w/config"; key agent-policy.sh > "$w/config/agent-policy.sh"
 # routing.env says claude, the label of the PR says claude: both must lose against the fixed engine
 printf 'AGENT_ENGINE_DEFAULT=claude\nAGENT_ENGINE_REVIEW=claude\nLLM_RATE_RETRIES=0\nLLM_QUOTA_FALLBACK=claude\n' > "$w/config/routing.env"
 printf 'engine-review:claude\nengine:claude\n' > "$w/workspace/agent-labels"
