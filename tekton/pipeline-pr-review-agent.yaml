@@ -743,6 +743,8 @@ spec:
           value: $(context.pipelineRun.name)
         - name: namespace
           value: $(context.pipelineRun.namespace)
+      # (the `work` workspace above is read-only use: out/agent-tasks.jsonl names the failure class and the provider's reset, which
+      # resume.sh uses after a Claude usage limit)
     # Always: what the agents did (engines, fallbacks, times) and the PR, for the run log kept by run-pruner
     - name: record-run
       taskRef:
