@@ -2305,7 +2305,7 @@ data:
                     if k != pkg or sec == "peerDependencies": continue   # a peer range (>=4.5) is a promise to users, not the version the repository builds with
                     if str(v).strip().startswith((">", "<")): continue    # open-ended range: not comparable to a target
                     cur = ver(v)
-                    if cur and cur[:len(target)] < target:
+                    if cur and cur[0] < target[0]:   # the major only: a caret range (^7.0.0) already allows 7.0.1
                         low.append(f"{f}: {k} {v}")
             if low:
                 os.makedirs(out, exist_ok=True)

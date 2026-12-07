@@ -54,7 +54,12 @@ echo '{"devDependencies":{"typescript":"^7.0.0"}}' > frontend/package.json
 printf 'Update dependency typescript to v7\n' > "$w/title"
 [ -z "$(python3 "$w/guard.py" "$w/r" "$(git rev-parse HEAD)" "$out" "$w/title")" ] && [ ! -e "$out/needs-human" ] && ok "peer and open-ended ranges are ignored by the head check" || bad "false positive on a peer range"
 rm -f lib/package.json; git checkout -q .
+# a full-version title against a same-major caret range is not a downgrade
+git checkout -q . ; rm -rf "$out"; echo '{"devDependencies":{"typescript":"^7.0.0"}}' > frontend/package.json; printf 'Update dependency typescript to v7.0.1\n' > "$w/title"
+[ -z "$(python3 "$w/guard.py" "$w/r" "$(git rev-parse HEAD)" "$out" "$w/title")" ] && ok "same major, caret range: silent" || bad "false positive on ^7.0.0 vs 7.0.1"
+git checkout -q .
 # wiring
+grep -q 'dep-downgrade-guard.py /workspace/repo .* /workspace/out /workspace/dep-pr' "$w/agent-run.sh" && ok "the title file is the 4th argument" || bad "title file not passed"
 grep -q 'dep_guard_run' "$w/agent-run.sh" && grep -q 'IMPLEMENT|FIX|CI_FIX' "$w/agent-run.sh" && grep -q '/workspace/dep-pr' "$w/agent-run.sh" && ok "agent-run.sh runs it for implement/fix/ci-fix on dependency PRs" || bad "not wired"
 grep -q 'dep-pr' "$repo_root/tekton/pipeline-pr-comment-agent.yaml" && ok "pr-comment-agent marks dependency pull requests" || bad "no marker"
 exit "$fail"
