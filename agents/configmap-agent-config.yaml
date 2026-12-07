@@ -298,6 +298,9 @@ data:
     AGENT_ENGINE_PLAN=claude
     AGENT_ENGINE_IMPLEMENT=opencode
     AGENT_ENGINE_IMPLEMENT_BUG=claude
+    # agy (Antigravity, Kamil's Google AI Pro, measured 2026-12-07: a small plan+implement run is ~1.5% of the 5 h window and
+    # ~0.4% of the week) takes the plan of S-sized requests; the /usage gate keeps a 10% reserve for his IDE and Claude takes over.
+    AGENT_ENGINE_PLAN_S=agy
     AGENT_ENGINE_FIX=opencode
     AGENT_ENGINE_CI_FIX=opencode
     AGENT_ENGINE_REQUIREMENTS=opencode
@@ -1243,7 +1246,19 @@ data:
     }
     case "$engine" in
       agy)
-        run_agy "" ;;
+        run_agy ""
+        # agy chosen by routing.env (not by a label): when it cannot take the task (used-up quota or usage below the reserve,
+        # no login, a CPU without pclmulqdq) Claude Code takes it, or OpenCode without its token. A label means "agy only".
+        if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ -z "$nofb" ] && [ -z "${label:-}" ] && { [ "$transient" = quota ] || [ "$rc" -eq 75 ] || [ "$rc" -eq 2 ]; }; then
+          fallback="agy could not take it (rc ${rc})"
+          if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+            echo "agy could not take ${task}: falling back to Claude Code" | tee -a "$log"
+            transient=""; run_claude "(fallback from agy)"
+          else
+            echo "agy could not take ${task}: falling back to OpenCode" | tee -a "$log"
+            transient=""; run_opencode "(fallback from agy)"
+          fi
+        fi ;;
       opencode)
         run_opencode ""
         # OpenCode's usage limit is used up (now or by an earlier task): Claude Code takes the task (its slots apply)
