@@ -413,9 +413,10 @@ data:
     ROUTER_SPEED_OPENCODE=1
     ROUTER_SPEED_CLAUDE=1
     ROUTER_SPEED_AGY=0.6
-    # The review is on the way to the merge and holds the review lane: agy is slower there too, so it gets a milder penalty than
-    # a plan (ROUTER_REVIEW_SPEED_<ENGINE>, default 1): agy reviews when Claude is at its mix threshold (0.4), not on every tie.
-    ROUTER_REVIEW_SPEED_AGY=0.8
+    # Review (ROUTER_REVIEW_SPEED_<ENGINE>, default 1): the review does not count to the run time, so agy is preferred (1.2 > 1):
+    # it reviews while its window is free (above the AGY_MIN_* reserve) and takes Claude's load off; Claude (the fallback of an agy
+    # review that cannot run) and OpenCode when agy is blocked. 0.8 = the earlier setting (agy only when Claude is above its mix threshold).
+    ROUTER_REVIEW_SPEED_AGY=1.2
     ROUTER_HOME_BONUS=1.1
     ROUTER_CLAUDE_SOFT=0.4
     CLAUDE_MIX_5H_PCT=35
@@ -4607,7 +4608,7 @@ data:
     }
     # review_engine_route <implementation engine> <default reviewer>: prints the reviewer. Scores: OpenCode 0 while llm-block-opencode,
     # agy 0 while llm-block-agy, else 1; Claude 0 above the hard threshold, ROUTER_CLAUDE_SOFT (0.4) above the mix threshold, else 1;
-    # each score times ROUTER_REVIEW_SPEED_<ENGINE> (agy 0.8): agy wins only when the others are short of limit, not on a tie.
+    # each score times ROUTER_REVIEW_SPEED_<ENGINE> (agy 1.2: agy reviews while its window is free; 0.8 = only when the others are short of limit).
     # Never the implementing engine. Off (ROUTER_REVIEW not on), no Lease reading or no candidate: the default reviewer.
     review_engine_route() {
       local impl="$1" def="$2" cfg="${AGENT_CONFIG_DIR:-/config}" e best="" bs=-1 sc now soft sp
@@ -4622,7 +4623,7 @@ data:
           if [ "$(llm_block_until "$e" 2>/dev/null || echo 0)" -gt "$now" ]; then echo 0
           elif [ "$e" = claude ] && [ "$(llm_block_until claude-soft 2>/dev/null || echo 0)" -gt "$now" ]; then echo "$soft"
           else echo 1; fi )" || sc=1
-        # speed penalty of the review (ROUTER_REVIEW_SPEED_<ENGINE>): a slower engine wins only when the others are short of limit
+        # weight of the review (ROUTER_REVIEW_SPEED_<ENGINE>, default 1): below 1 an engine wins only when the others are short of limit
         sp="$(sed -n "s/^[[:space:]]*ROUTER_REVIEW_SPEED_$(printf '%s' "$e" | tr '[:lower:]' '[:upper:]')=[\"']\{0,1\}\([0-9.]*\).*/\1/p" "$cfg/routing.env" | tail -n 1)"
         sc="$(awk -v a="$sc" -v b="${sp:-1}" 'BEGIN{printf "%.4f", a * b}')"
         if awk -v x="$sc" -v y="$bs" 'BEGIN{exit !(x > y)}'; then best="$e"; bs="$sc"; fi
@@ -4645,7 +4646,7 @@ data:
       rev="${!var:-}"
       [ -n "$rev" ] || rev="$([ "$impl" = claude ] && echo opencode || echo claude)"
       # Router (ROUTER=on and ROUTER_REVIEW=on in routing.env): the reviewer is the best engine other than the implementing one, by
-      # what is left of each engine's limit (Leases only: the login of agy is not visible here); ties go to OpenCode, then Claude, then agy (agy has a speed penalty)
+      # what is left of each engine's limit (Leases only: the login of agy is not visible here); ties go to OpenCode, then Claude, then agy (agy has ROUTER_REVIEW_SPEED_AGY 1.2 and so wins a tie)
       rev="$(review_engine_route "$impl" "$rev")"
       payload="$(jq -cn --arg repo "$REPO_FULL_NAME" --arg n "$number" --arg head "$head" --arg impl "$impl" --arg rev "$rev" --arg rfor "$rfor" \
         '{repository: {full_name: $repo, clone_url: "https://github.com/\($repo).git"},
