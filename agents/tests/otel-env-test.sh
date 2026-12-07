@@ -52,6 +52,9 @@ HOSTNAME=pr-comment-agent-conflic7a73e3b4d5f6-handle-pr-comment-pod FACTORY_TEL_
 [ "$(otel_pipeline)" = "pr-comment-agent" ] || fail "pipeline from FACTORY_TEL_RUN: $(otel_pipeline)"
 HOSTNAME=x-pod FACTORY_TEL_RUN=pr-review-agent-7492308794
 [ "$(otel_run_id)" = "pr-review-agent-7492308794" ] || fail "run id from FACTORY_TEL_RUN, odd pod name"
+# an empty FACTORY_TEL_RUN (verify-build run-name default) falls back to the pod name
+HOSTNAME=pr-review-agent-7465058316-review-pod FACTORY_TEL_RUN=""
+[ "$(otel_run_id)" = "pr-review-agent-7465058316" ] || fail "empty FACTORY_TEL_RUN must fall back to the pod name"
 unset FACTORY_TEL_RUN
 rm -rf "$w"
 echo "otel env test passed"
