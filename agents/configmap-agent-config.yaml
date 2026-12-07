@@ -5365,6 +5365,20 @@ data:
   # (a known failure of the repository CI or a typical infrastructure error: infra), anything else is code.
   # empty_fix_rerun <owner/repo> <sha>: runs the failed GitHub Actions jobs of the commit again; 0 when at least one run was started.
   empty-fix.sh: |
+    # The log lines that mean "the infrastructure, not the code" (one extended regex, used by empty_fix_class and ci_report_infra)
+    EMPTY_FIX_INFRA_RE='ECONNRESET|ETIMEDOUT|EAI_AGAIN|TLS handshake timeout|503 Service Unavailable|502 Bad Gateway|429 Too Many Requests|rate limit exceeded|no space left on device|lost communication with the server|received a shutdown signal|connection reset by peer|pull access denied|manifest unknown|toomanyrequests|ImagePullBackOff|ErrImagePull'
+    # ci_report_infra <ci-failures file>: exit 0 when the report is not empty and EVERY failed check in it looks like infrastructure
+    # (startup_failure, a known problem of the repository CI, or an infrastructure line in its log); a commit status section or a
+    # check that fails for any other reason is code. The pull request is then not touched by an agent: the jobs are run again.
+    ci_report_infra() {
+      [ -s "$1" ] || return 1
+      grep -q '^### Commit statuses' "$1" && return 1
+      awk -v re="$EMPTY_FIX_INFRA_RE" '
+        function flush() { if (n > 0 && !ok) bad = 1 }
+        /^### / { flush(); n++; ok = ($0 ~ /: startup_failure \(/); next }
+        n > 0 && (/Known problem of the repository CI/ || $0 ~ re) { ok = 1 }
+        END { flush(); exit (n > 0 && !bad) ? 0 : 1 }' "$1"
+    }
     empty_fix_class() {
       local v
       v="$(grep -iE '^[[:space:]*_`-]*No-change reason:' "$1" 2>/dev/null | tail -n 1 | sed -E 's/^[^:]*:[[:space:]]*//' | tr '[:upper:]' '[:lower:]' | tr -d '*_`' | awk '{print $1}' | tr -d '.,;')"
@@ -5374,7 +5388,7 @@ data:
         code) echo code; return 0 ;;
       esac
       if grep -q 'Known problem of the repository CI' "$2" 2>/dev/null; then echo infra; return 0; fi
-      if grep -qiE 'ECONNRESET|ETIMEDOUT|EAI_AGAIN|TLS handshake timeout|503 Service Unavailable|502 Bad Gateway|429 Too Many Requests|rate limit exceeded|no space left on device|lost communication with the server|received a shutdown signal|connection reset by peer' "$2" 2>/dev/null; then
+      if grep -qiE "$EMPTY_FIX_INFRA_RE" "$2" 2>/dev/null; then
         echo infra; return 0
       fi
       echo code

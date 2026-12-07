@@ -359,6 +359,28 @@ spec:
                 fi
               fi
 
+              # A CI fix (`@ai fix`, `@ai fix ci`, automatic ci-fix) with no open review work, where every failed check looks like
+              # infrastructure (startup_failure, known CI problem, registry or network error): no agent. The failed jobs run again
+              # once per commit; a second failure goes to a person (13 such runs ended without a push, 24 h up to 2026-12-08).
+              if { [ -f /workspace/ci-fix-request ] || [ "$MODE" = ci-fix ]; } && [ ! -s /workspace/open-work.md ] && [ -s /workspace/ci-failures.md ]; then
+                source /config/empty-fix.sh
+                if ci_report_infra /workspace/ci-failures.md; then
+                  EF_HIST_OK=0
+                  EF_HIST="$(gh api --paginate "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" --jq '.[] | select(.user.type == "Bot") | .body' 2>/dev/null)" && EF_HIST_OK=1
+                  if [ "$EF_HIST_OK" = 1 ] && grep -qF "<!-- factory:ci-rerun ${PR_HEAD} -->" <<<"$EF_HIST"; then
+                    mkdir -p /workspace/out && echo "CI: infrastruktura, po ponowieniu nadal czerwone" > /workspace/out/needs-human
+                    gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" \
+                      --body ":x: **No changes, reason: CI of \`${PR_HEAD:0:7}\` failed again after a re-run and every failed check looks like infrastructure, not code.** No agent was started; this pull request needs a person." || true
+                    touch /workspace/skip; exit 0
+                  elif [ "$EF_HIST_OK" = 1 ] && empty_fix_rerun "$REPO_FULL_NAME" "$PR_HEAD"; then
+                    gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" \
+                      --body "<!-- factory:ci-rerun ${PR_HEAD} -->
+              :information_source: **No changes, reason: infrastructure or a flaky check, not caused by this pull request.** Every failed check of \`${PR_HEAD:0:7}\` looks like infrastructure, so no agent was started and the failed CI jobs were run again. If they fail again, a person is asked." || true
+                    touch /workspace/skip; exit 0
+                  fi
+                fi
+              fi
+
               # A review that does not start with `@ai` and only comments, after the same reviewer approved this very head commit
               # ("Already approved, CI green"), asks for nothing: with no unresolved thread and no red CI the run is skipped
               # (it used to run plan and implement and push nothing, asf#432).
