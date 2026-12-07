@@ -668,7 +668,7 @@ done <<EOF2
 {issue: {state: "closed", state_reason: "not_planned"}};ai:done|anulowane;not planned -> done, cancelled
 {issue: {state: "closed", state_reason: "duplicate"}, active: true};ai:done|anulowane;duplicate wins over a run -> done, cancelled
 {issue: {state: "closed", state_reason: "completed"}, pr: {state: "open", merged: false, auto_merge: false}, active: true};ai:working|;closed issue, open PR with a run -> working, not done
-{issue: {state: "closed", state_reason: "completed"}, pr: {state: "open", merged: false, auto_merge: false}, pending: true};ai:working|;closed issue, open PR with a waiting run -> working
+{issue: {state: "closed", state_reason: "completed"}, pr: {state: "open", merged: false, auto_merge: false}, pending: true};ai:queued|w kolejce;closed issue, open PR with a waiting run -> queued
 {issue: {state: "closed", state_reason: "completed"}, pr: {state: "open", merged: false, auto_merge: false}, outcome: {status: "succeeded", pr_url: "x"}};ai:review|;closed issue, open PR without a run -> review, not done
 {issue: {state: "closed", state_reason: "completed"}, pr: {state: "closed", merged: true, auto_merge: false}};ai:done|;closed issue, PR merged -> done
 {issue: {state: "closed", state_reason: "completed"}, pr: {state: "closed", merged: false, auto_merge: false}};ai:done|;closed issue, PR closed -> done
