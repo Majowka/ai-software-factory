@@ -44,6 +44,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.parse
 
 import yaml
 
@@ -947,7 +948,7 @@ def load(repo, outdir, op):
         if not branch:
             raise RuntimeError("no default branch")
         meta["default_branch"] = branch
-        head = gh_json(f"repos/{repo}/commits/{branch}")
+        head = gh_json(f"repos/{repo}/commits/{urllib.parse.quote(branch, safe='')}")
         sha = (head or {}).get("sha", "")
         if not re.fullmatch(r"[0-9a-f]{40}", sha):
             raise RuntimeError("no commit of the default branch")

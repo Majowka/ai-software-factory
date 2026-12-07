@@ -600,8 +600,21 @@ def main(env=os.environ, now=None):
     # registry only has to be right by then; a failed write is reported and fails the job.
     issue = gh("POST", f"/repos/{repo}/issues", token, {"title": title, "body": body, "labels": [REPORT_LABEL]})  # no project, no ai:* label
     item = {"repo": repo, "kind": "issue", "number": issue.get("number")}
-    k8s("PATCH", f"/api/v1/namespaces/{ns}/configmaps/run-learner-registry",
-        {"data": {"items": json.dumps((registry + [item])[-200:])}}, "application/merge-patch+json")
+    reg_path = f"/api/v1/namespaces/{ns}/configmaps/run-learner-registry"
+    for attempt in range(3):
+        cm = k8s("GET", reg_path)
+        cur = json.loads((cm.get("data") or {}).get("items", "[]"))
+        rv = (cm.get("metadata") or {}).get("resourceVersion")
+        patch = {"data": {"items": json.dumps((cur + [item])[-200:])}}
+        if rv:
+            patch["metadata"] = {"resourceVersion": rv}
+        try:
+            k8s("PATCH", reg_path, patch, "application/merge-patch+json")
+            break
+        except urllib.error.HTTPError as ex:
+            if ex.code == 409 and attempt < 2:
+                continue
+            raise
     print(f"issue {repo}#{issue.get('number')}", file=sys.stderr)
     return 0
 
