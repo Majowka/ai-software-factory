@@ -770,6 +770,17 @@ grep -q 'removeLabelsFromLabelable(input: {labelableId: \\"P191\\", labelIds: \[
   && ok "sweep: stale labels of closed / merged PRs without a Lease are removed; a PR of a live task and a plain issue are left alone" || bad "sweep: $(cat "$w/gql.log")"
 : > "$w/gql.log"; mirror_sweep_closed enforce
 [ ! -s "$w/gql.log" ] && ok "sweep: runs at most once per MIRROR_SWEEP_EVERY" || bad "sweep ran again"
+# Idle sweep: an OPEN item with ai:working / ai:queued and no run is cleaned; one with a run, and ai:review, are left alone
+: > "$w/gql.log"; : > "$w/gh.log"; rm -f "$MCACHE"/*.idle
+printf '%s\n' '{"task":"o/r#301","active":true,"pending":false,"prs":[]}' > "$STATE_DIR/mtasks.jsonl"; : > "$STATE_DIR/runs.jsonl"
+gapi_get() { echo "get $1" >> "$w/gh.log"; jq -n '{items: [
+  {number: 300, node_id: "I300", state: "open", labels: [{name: "ai:working"}, {name: "bug"}]},
+  {number: 301, node_id: "I301", state: "open", labels: [{name: "ai:working"}]},
+  {number: 302, node_id: "I302", state: "open", labels: [{name: "ai:review"}]}]}' > "$3"; echo 200; }
+mirror_sweep_idle enforce
+grep -q 'removeLabelsFromLabelable(input: {labelableId: \\"I300\\", labelIds: \[\\"Lw\\"\]})' "$w/gql.log" && ! grep -q 'I301\|I302' "$w/gql.log" \
+  && grep -q 'updated%3A%3C' "$w/gh.log" \
+  && ok "idle sweep: ai:working on an open item without a run is removed; an item with a run and ai:review stay" || bad "idle sweep: $(cat "$w/gql.log") $(cat "$w/gh.log")"
 rm -f "$BACKOFF_FILE" "$MODE_DIR/mirror"
 : > "$w/gql.log"; mirror_tick; [ ! -s "$w/gql.log" ] && ok "mirror off: no GitHub call" || bad "mirror off called GitHub"
 
