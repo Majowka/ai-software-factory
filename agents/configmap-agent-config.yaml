@@ -378,6 +378,8 @@ data:
     # (ROUTER_CRITICAL): agy's plan on mesh-manager takes 150-310 s (measured 2026-12-07), so it wins there only when Claude is above
     # its mix threshold (CLAUDE_MIX_*, ROUTER_CLAUDE_SOFT) or OpenCode and Claude are out. ROUTER=off: routing.env as before.
     ROUTER=on
+    # The independent review too (review-gate.sh review_engine_route): the best engine other than the implementing one, agy included
+    ROUTER_REVIEW=on
     ROUTER_CRITICAL="PLAN IMPLEMENT FIX CI_FIX"
     ROUTER_SPEED_OPENCODE=1
     ROUTER_SPEED_CLAUDE=1
@@ -563,7 +565,7 @@ data:
     # engine that wrote the code, must not count).
     nofb=""
     if [ -n "${AGENT_ENGINE_FIXED:-}" ]; then
-      case "$AGENT_ENGINE_FIXED" in opencode|claude) engine="$AGENT_ENGINE_FIXED" ;; *) echo "Invalid AGENT_ENGINE_FIXED '${AGENT_ENGINE_FIXED}'"; exit 2 ;; esac
+      case "$AGENT_ENGINE_FIXED" in opencode|claude|agy) engine="$AGENT_ENGINE_FIXED" ;; *) echo "Invalid AGENT_ENGINE_FIXED '${AGENT_ENGINE_FIXED}'"; exit 2 ;; esac
       [ -z "${AGENT_NO_FALLBACK:-}" ] || nofb=1
     fi
     # .factory/factory.yaml (engines section, factory-overlay.sh): in mode enforce the repository's engine, models and
@@ -1198,6 +1200,9 @@ data:
       mkdir -p "$HOME"
       if ! printf '%s' "${AGY_AUTH:-}" | base64 -d 2>/dev/null | tar -xz -C "$HOME" 2>/dev/null; then
         echo "=== ${task}: no usable agy login (secret antigravity-auth): not calling agy ===" | tee -a "$log"
+        # A missing or broken login is the same for every task: close agy for a quarter of an hour, so the router (the review routing
+        # reads only the Leases) stops choosing it, instead of losing one review after another (a review has no fallback)
+        llm_block_set agy $(( $(date +%s) + ${AGY_NO_LOGIN_BLOCK_SECONDS:-900} )) "no usable agy login"
         rc=2; ran+=("agy (no login)"); return
       fi
       # Usage gate: `agy -p /usage --output-format json` is the official, token-free (0 model turns) read of the plan's windows
@@ -1219,6 +1224,10 @@ data:
           rc=75; transient=quota; retry_after=$(( until_ts - $(date +%s) )); ran+=("agy (usage below the reserve)")
           return
         fi
+      fi
+      # agy has no skill tool: the review skill the prompt tells the engine to load goes into the prompt file itself
+      if [ "$task" = REVIEW ] && [ -s "$HOME/.claude/skills/code-review/SKILL.md" ] && ! grep -q '^## Review skill (inlined)' "$prompt_file" 2>/dev/null; then
+        { printf '\n\n## Review skill (inlined)\n\n'; cat "$HOME/.claude/skills/code-review/SKILL.md"; } >> "$prompt_file"
       fi
       llm_slot_acquire agy "$log"
       if out_of_time; then llm_slot_release; return; fi
@@ -3961,6 +3970,7 @@ data:
     AUTO_REVIEW_FIX_ROUNDS=1
     AUTO_REVIEW_ENGINE_FOR_OPENCODE=claude
     AUTO_REVIEW_ENGINE_FOR_CLAUDE=opencode
+    AUTO_REVIEW_ENGINE_FOR_AGY=claude
   # Operator side of the per-repository configuration .factory/factory.yaml (docs/factory-yaml.md), read by the loader in
   # the image (/opt/factory/factory_config.py, also with review.env and routing.env). A repository can stay below these
   # limits, never above them; fields that only the operator sets are not in the file's schema at all.
@@ -4540,6 +4550,26 @@ data:
       fi
       printf '%s' "$e"
     }
+    # review_engine_route <implementation engine> <default reviewer>: prints the reviewer. Scores: OpenCode 0 while llm-block-opencode,
+    # agy 0 while llm-block-agy, else 1; Claude 0 above the hard threshold, ROUTER_CLAUDE_SOFT (0.4) above the mix threshold, else 1.
+    # Never the implementing engine. Off (ROUTER_REVIEW not on), no Lease reading or no candidate: the default reviewer.
+    review_engine_route() {
+      local impl="$1" def="$2" cfg="${AGENT_CONFIG_DIR:-/config}" e best="" bs=-1 sc now soft
+      [ -f "$cfg/routing.env" ] && [ -f "$cfg/llm-slot.sh" ] || { printf '%s' "$def"; return; }
+      [ "$(sed -n 's/^[[:space:]]*ROUTER=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)" = on ] \
+        && [ "$(sed -n 's/^[[:space:]]*ROUTER_REVIEW=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)" = on ] || { printf '%s' "$def"; return; }
+      soft="$(sed -n 's/^[[:space:]]*ROUTER_CLAUDE_SOFT=["'"'"']\{0,1\}\([0-9.]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)"; soft="${soft:-0.4}"
+      now="$(date +%s)"
+      for e in agy opencode claude; do
+        [ "$e" != "$impl" ] || continue
+        sc="$( . "$cfg/llm-slot.sh" >/dev/null 2>&1
+          if [ "$(llm_block_until "$e" 2>/dev/null || echo 0)" -gt "$now" ]; then echo 0
+          elif [ "$e" = claude ] && [ "$(llm_block_until claude-soft 2>/dev/null || echo 0)" -gt "$now" ]; then echo "$soft"
+          else echo 1; fi )" || sc=1
+        if awk -v x="$sc" -v y="$bs" 'BEGIN{exit !(x > y)}'; then best="$e"; bs="$sc"; fi
+      done
+      if [ -n "$best" ] && awk -v x="$bs" 'BEGIN{exit !(x > 0)}'; then printf '%s' "$best"; else printf '%s' "$def"; fi
+    }
     # review_pr_is_draft <PR URL>: exit 0 when the pull request is a draft (pr-review-agent in mode auto skips drafts)
     review_pr_is_draft() { [ "$(gh pr view "$1" --json isDraft -q .isDraft 2>/dev/null || true)" = true ]; }
     # review_request <PR number> <head sha> [person-fix]: sends the event factory_review (pr-review-agent, mode auto) for that head
@@ -4555,6 +4585,9 @@ data:
       var="AUTO_REVIEW_ENGINE_FOR_$(printf '%s' "$impl" | tr '[:lower:]-' '[:upper:]_')"
       rev="${!var:-}"
       [ -n "$rev" ] || rev="$([ "$impl" = claude ] && echo opencode || echo claude)"
+      # Router (ROUTER=on and ROUTER_REVIEW=on in routing.env): the reviewer is the best engine other than the implementing one, by
+      # what is left of each engine's limit (Leases only: the login of agy is not visible here); ties go to agy, then OpenCode, then Claude
+      rev="$(review_engine_route "$impl" "$rev")"
       payload="$(jq -cn --arg repo "$REPO_FULL_NAME" --arg n "$number" --arg head "$head" --arg impl "$impl" --arg rev "$rev" --arg rfor "$rfor" \
         '{repository: {full_name: $repo, clone_url: "https://github.com/\($repo).git"},
           pull_request: {number: ($n | tonumber), head_sha: $head, head_short: $head[0:12]},

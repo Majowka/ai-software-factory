@@ -961,6 +961,13 @@ triage, requirements and the rest pay no speed penalty, and a tie there goes to 
 in the task log (`Router: ...`) and in the run log (`route`). `ROUTER=off` (the default without routing.env) routes as before.
 Tests: `agents/tests/router-test.sh`.
 
+**Router for the independent review (`ROUTER_REVIEW=on`).** `review_request` (review-gate.sh) picks the reviewer as the best engine
+other than the implementing one by the engines' Leases (OpenCode and agy 0 while blocked, Claude 0 / `ROUTER_CLAUDE_SOFT` above its
+hard / mix threshold, else 1); a tie goes to agy, then OpenCode, then Claude, which spares Claude. agy can review (Kamil, 2026-12-07):
+the `pr-review-agent` review step gets `AGY_AUTH`, the review skill is appended to agy's prompt file (agy has no skill tool), and the
+review still has no fallback (`AGENT_NO_FALLBACK`): an agy review that cannot run (usage below the reserve, no login) is not posted.
+`AUTO_REVIEW_ENGINE_FOR_AGY=claude` is the default when agy implemented. `ROUTER_REVIEW=off`: the `AUTO_REVIEW_ENGINE_FOR_*` mapping as before.
+
 **Claude usage threshold.** The Claude Max subscription is shared with people: when Claude Code warns that the 5-hour
 window is at `CLAUDE_MAX_5H_PCT` (50) % or the week at `CLAUDE_MAX_7D_PCT` (70) % (routing.env), `agent-run.sh` reports
 the engine used up until the reset (`llm-block-claude`), and no task calls Claude before it: its tasks go to OpenCode,
