@@ -182,6 +182,9 @@ spec:
                 memory: 2Gi
                 cpu: "2"
             env:
+              # PipelineRun name for the factory.task event (otel_run_id): a pod name is cut at 63 characters, so it cannot be derived from it
+              - name: FACTORY_TEL_RUN
+                value: $(context.pipelineRun.name)
               - name: FACTORY_CONFIG
                 value: $(params.factory-config)
               - name: MODE

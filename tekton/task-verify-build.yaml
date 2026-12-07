@@ -24,6 +24,10 @@ spec:
     - name: max-fix-attempts
       type: string
       default: "3"
+    - name: run-name
+      type: string
+      default: ""
+      description: "Name of the PipelineRun (the pipeline passes $(context.pipelineRun.name)), used as the run id of the factory.task events of the agent calls here"
     - name: factory-config
       type: string
       default: ""
@@ -71,6 +75,8 @@ spec:
           # scheduling, a node under load shares CPU by requests.
           cpu: "4"
       env:
+        - name: FACTORY_TEL_RUN
+          value: $(params.run-name)
         - name: REPO_FULL_NAME
           value: $(params.repo-full-name)
         - name: VERIFY_COMMAND
