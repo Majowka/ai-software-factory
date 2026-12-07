@@ -47,74 +47,14 @@ spec:
           value: $(params.issue-author)
         - name: issue
           value: $(params.issue)
-    - name: print-event
-      runAfter:
-        - authorize
-      params:
-        - name: repo-full-name
-          value: $(params.repo-full-name)
-        - name: issue
-          value: $(params.issue)
-        - name: issue-id
-          value: $(params.issue-id)
-        - name: issue-title
-          value: $(params.issue-title)
-        - name: issue-author
-          value: $(params.issue-author)
-        - name: issue-body
-          value: $(params.issue-body)
-      taskSpec:
-        params:
-          - name: repo-full-name
-            type: string
-          - name: issue
-            type: string
-          - name: issue-id
-            type: string
-          - name: issue-title
-            type: string
-          - name: issue-author
-            type: string
-          - name: issue-body
-            type: string
-        steps:
-          - name: print
-            image: registry.access.redhat.com/ubi9/ubi-minimal:latest
-            env:
-              - name: REPO_FULL_NAME
-                value: $(params.repo-full-name)
-              - name: ISSUE_NUMBER
-                value: $(params.issue)
-              - name: ISSUE_ID
-                value: $(params.issue-id)
-              - name: ISSUE_TITLE
-                value: $(params.issue-title)
-              - name: ISSUE_AUTHOR
-                value: $(params.issue-author)
-              - name: ISSUE_BODY
-                value: $(params.issue-body)
-            script: |
-              #!/usr/bin/env bash
-              set -euo pipefail
-
-              echo "=============== New issue event ==============="
-              echo "Repository  : ${REPO_FULL_NAME}"
-              echo "Issue number: ${ISSUE_NUMBER}"
-              echo "Issue id    : ${ISSUE_ID}"
-              echo "Title       : ${ISSUE_TITLE}"
-              echo "Author      : ${ISSUE_AUTHOR}"
-              echo "Body        :"
-              printf '%s\n' "$ISSUE_BODY"
-              echo "==============================================="
     # Factory configuration of the repository (.factory/factory.yaml from the default branch) and the labels of the
     # issue / PR, as a bundle checked by digest: its own TaskRun, before any agent step (docs/factory-yaml.md)
     - name: load-factory-config
       # With both volumes, as the first pod that uses `work`: it binds `work` and `skills` on one node and makes the
-      # skills directory (the former fetch-skills task, task-load-factory-config.yaml). Parallel to print-event, which
-      # only prints: one pod fewer in a row before the agent.
+      # skills directory (the former fetch-skills task, task-load-factory-config.yaml).
       # No runAfter: runs in parallel to authorize (one pod fewer in the row before the agent, ~7-10 s). It only reads the
-      # default-branch config and labels; every task that acts (agent, review, publish) still comes after authorize
-      # through print-event/prepare, so an unauthorized run ends at authorize before any agent work.
+      # default-branch config and labels; every task that acts (agent, review, publish) still comes after authorize,
+      # so an unauthorized run ends at authorize before any agent work.
       taskRef:
         name: load-factory-config
       params:
@@ -132,7 +72,7 @@ spec:
       # 1h25m here plus 1h20m for verify fit the run's 3h for all tasks (timeouts.tasks in the trigger templates).
       timeout: 1h25m0s
       runAfter:
-        - print-event
+        - authorize
         - load-factory-config
       workspaces:
         - name: skills
@@ -148,8 +88,12 @@ spec:
           value: $(params.repo-full-name)
         - name: issue
           value: $(params.issue)
+        - name: issue-id
+          value: $(params.issue-id)
         - name: issue-title
           value: $(params.issue-title)
+        - name: issue-author
+          value: $(params.issue-author)
         - name: issue-body
           value: $(params.issue-body)
         - name: base-branch
@@ -170,8 +114,14 @@ spec:
             type: string
           - name: issue
             type: string
+          - name: issue-id
+            type: string
+            default: ""
           - name: issue-title
             type: string
+          - name: issue-author
+            type: string
+            default: ""
           - name: issue-body
             type: string
           - name: base-branch
@@ -229,8 +179,12 @@ spec:
                 value: $(params.repo-full-name)
               - name: ISSUE_NUMBER
                 value: $(params.issue)
+              - name: ISSUE_ID
+                value: $(params.issue-id)
               - name: ISSUE_TITLE
                 value: $(params.issue-title)
+              - name: ISSUE_AUTHOR
+                value: $(params.issue-author)
               - name: ISSUE_BODY
                 value: $(params.issue-body)
               - name: BASE_BRANCH
@@ -240,6 +194,16 @@ spec:
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
+
+              echo "=============== New issue event ==============="
+              echo "Repository  : ${REPO_FULL_NAME}"
+              echo "Issue number: ${ISSUE_NUMBER}"
+              echo "Issue id    : ${ISSUE_ID}"
+              echo "Title       : ${ISSUE_TITLE}"
+              echo "Author      : ${ISSUE_AUTHOR}"
+              echo "Body        :"
+              printf '%s\n' "$ISSUE_BODY"
+              echo "==============================================="
 
               # The agent steps of this task stop on their own 20 minutes before its 1h25m timeout (AGENT_DEADLINE in agent-run.sh):
               # the reserve covers waiting for a node before this step and the checks after the agent.
@@ -257,7 +221,7 @@ spec:
               # Short-lived token (1h) handed to the plan step; the GitHub App key stays in this step
               ( umask 077; printf '%s' "$GH_TOKEN" > /workspace/gh-token )
 
-              git clone --branch "$BASE_BRANCH" -- "$REPO_URL" /workspace/repo
+              git clone --single-branch --no-tags --branch "$BASE_BRANCH" -- "$REPO_URL" /workspace/repo
               cd /workspace/repo
 
               # Branch name per AGENTS.md: issue-<number>-<short-kebab-case-description>
