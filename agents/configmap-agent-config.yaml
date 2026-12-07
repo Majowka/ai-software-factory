@@ -810,6 +810,11 @@ data:
         | jq -r '.[0] | [.i, .o, .r, .cr, .cw, .usd] | map(tostring) | join(" ")' 2>/dev/null)" || return 0
       [ -n "$row" ] && usage_add $row
     }
+    # oc_iso <seconds> <args...>: run opencode from / with project config and external skills off
+    oc_iso() {
+      local t="$1"; shift
+      (cd / && env OPENCODE_CONFIG=/config/opencode.json OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true timeout "$t" opencode "$@")
+    }
     # Tool calls of every engine call of this task (one JSON line each: tool, st status, ms, a = the arguments that matter:
     # f file, o offset, l limit, c command (200 characters), p pattern). They answer "how did the agent spend its turns"
     # (reads of the same file, bash instead of lsp) and are summed by tool_summary into `tools` of the task's line in
@@ -823,7 +828,7 @@ data:
     tool_calls_opencode() { # <ms>
       local db="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db"
       [ -f "$db" ] || return 0
-      opencode db "select json_extract(data,'\$.tool') as tool, json_extract(data,'\$.state.status') as st, json_extract(data,'\$.state.input') as input,
+      oc_iso 60 db "select json_extract(data,'\$.tool') as tool, json_extract(data,'\$.state.status') as st, json_extract(data,'\$.state.input') as input,
         (json_extract(data,'\$.state.time.end') - json_extract(data,'\$.state.time.start')) as ms,
         length(json_extract(data,'\$.state.output')) as ob
         from part where json_extract(data,'\$.type') = 'tool' and time_created >= ${1} order by time_created" --format json 2>/dev/null \
@@ -883,7 +888,7 @@ data:
     debug_on() { [ "$(pick AGENT_DEBUG 1)" = 1 ] && [ -d /workspace/out ] && declare -F debug_scrub_patterns >/dev/null; }
     debug_scrub() { # stdin -> stdout
       local a=() v name
-      for name in OPENCODE_API_KEY CLAUDE_CODE_OAUTH_TOKEN GH_TOKEN GITHUB_TOKEN; do
+      for name in OPENCODE_API_KEY CLAUDE_CODE_OAUTH_TOKEN GH_TOKEN GITHUB_TOKEN AGY_AUTH; do
         v="${!name:-}"; [ "${#v}" -ge 8 ] && [[ "$v" != *$'\n'* ]] || continue
         a+=(-e "s|$(printf '%s' "$v" | sed 's/[][\\.*^$|&\/(){}+?]/\\&/g')|[redacted]|g")
       done
@@ -904,11 +909,11 @@ data:
       # bytes when stdout is a pipe (the process exits before the pipe is flushed), which leaves a cut JSON that jq refuses.
       tmp="$(mktemp -d)" || return 0
       start_bytes="$(stat -c %s "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || echo 0)"
-      sids="$(timeout 60 opencode db "select distinct session_id from message where time_created >= ${1}" --format json 2>/dev/null \
+      sids="$(oc_iso 60 db "select distinct session_id from message where time_created >= ${1}" --format json 2>/dev/null \
         | jq -r '.[]?.session_id | select(type == "string" and test("^ses[A-Za-z0-9_-]+$"))' 2>/dev/null)"
       for sid in $sids; do
         nsess=$((nsess + 1))
-        if timeout 120 opencode export "$sid" > "$tmp/export.json" 2>/dev/null && jq -e '.messages | type == "array"' "$tmp/export.json" >/dev/null 2>&1; then
+        if oc_iso 120 export "$sid" > "$tmp/export.json" 2>/dev/null && jq -e '.messages | type == "array"' "$tmp/export.json" >/dev/null 2>&1; then
           nok=$((nok + 1))
           jq -c --arg s "$sid" '{k: "session", s: $s, info: .info}, (.messages[]? | {k: "message", s: $s, info: .info, parts: .parts})' "$tmp/export.json" 2>/dev/null \
             | debug_trim | { head -c "$(debug_room "$debug_dir/${n}-opencode.jsonl")"; echo; } | debug_scrub >> "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || true
@@ -916,7 +921,7 @@ data:
       done
       # No session exported (older/newer OpenCode, a broken export): the rows of the database, the part table in full (data = the part itself), written to a file too
       if [ "$nok" -eq 0 ]; then
-        timeout 120 opencode db "select 'message' as k, time_created as t, id, session_id as s, data from message where time_created >= ${1}
+        oc_iso 120 db "select 'message' as k, time_created as t, id, session_id as s, data from message where time_created >= ${1}
           union all select 'part', time_created, id, session_id, data from part where time_created >= ${1} order by t" --format json > "$tmp/rows.json" 2>/dev/null || true
         jq -c '.[]? | .data |= (if type == "string" then (fromjson? // .) else . end)' "$tmp/rows.json" 2>/dev/null | debug_trim | { head -c "$(debug_room "$debug_dir/${n}-opencode.jsonl")"; echo; } \
           | debug_scrub >> "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || true
@@ -1353,7 +1358,7 @@ data:
     # triage, requirements, the reviews). Decision and reason go to the log and the run log (route).
     route_reason=""
     router_remaining() { # $1 engine -> fraction 0..1 (0 = unusable), "-" = no credentials
-      local e="$1" u r a b
+      local e="$1" u r a b agy_home
       case "$e" in
         claude)
           [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || { echo "-"; return; }
@@ -1370,8 +1375,13 @@ data:
           [ -n "${AGY_AUTH:-}" ] || { echo "-"; return; }
           if [ "$(llm_block_until agy)" -gt "$(date +%s)" ]; then echo 0; return; fi
           grep -qw pclmulqdq /proc/cpuinfo 2>/dev/null || { echo 0; return; }
-          mkdir -p "$HOME"; printf '%s' "${AGY_AUTH:-}" | base64 -d 2>/dev/null | tar -xz -C "$HOME" 2>/dev/null || { echo 0; return; }
-          u="$(AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout 40 agy -p /usage --output-format json --print-timeout 20s 2>/dev/null)" || { echo 1; return; }
+          agy_home="$(mktemp -d)" || { echo 0; return; }
+          chmod 700 "$agy_home" || { rm -rf "$agy_home"; echo 0; return; }
+          if ! printf '%s' "${AGY_AUTH:-}" | base64 -d 2>/dev/null | tar -xz -C "$agy_home" 2>/dev/null; then
+            rm -rf "$agy_home"; echo 0; return
+          fi
+          u="$(HOME="$agy_home" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout 40 agy -p /usage --output-format json --print-timeout 20s 2>/dev/null)" || { rm -rf "$agy_home"; echo 1; return; }
+          rm -rf "$agy_home"
           a="$(jq -r '[.command.data.groups[]? | select(.name | test("Gemini")) | .buckets[]? | select(.window == "5h")][0].remaining_fraction // 1' <<<"$u" 2>/dev/null)"
           b="$(jq -r '[.command.data.groups[]? | select(.name | test("Gemini")) | .buckets[]? | select(.window == "weekly")][0].remaining_fraction // 1' <<<"$u" 2>/dev/null)"
           awk -v a="${a:-1}" -v b="${b:-1}" -v m5="$(pick AGY_MIN_5H_PCT 10)" -v mw="$(pick AGY_MIN_WEEKLY_PCT 10)" \

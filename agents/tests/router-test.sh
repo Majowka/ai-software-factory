@@ -16,6 +16,10 @@ export HOME="$w/home" PATH="$w/bin:$PATH"
 # agy stub: prints a /usage reading from $AGY_5H / $AGY_WEEK
 cat > "$w/bin/agy" <<'AG'
 #!/usr/bin/env bash
+if [ -n "${AGY_HOME_LOG:-}" ]; then
+  printf '%s|%s|%s\n' "$HOME" "$(stat -c %a "$HOME" 2>/dev/null || echo ?)" "$([ -f "$HOME/auth" ] && echo yes || echo no)" > "$AGY_HOME_LOG"
+fi
+[ -z "${AGY_FAIL:-}" ] || exit 1
 printf '{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":%s},{"window":"5h","remaining_fraction":%s}]}]}}}' "${AGY_WEEK:-0.8}" "${AGY_5H:-0.9}"
 AG
 cat > "$w/bin/curl" <<'CU'
@@ -46,6 +50,28 @@ r="$(run PLAN claude hard 1)"; check "plan, Claude and OpenCode blocked: agy" '[
 r="$(run IMPLEMENT opencode none 0)"; check "agy is not read when it cannot beat OpenCode (critical, 0.6 < 1.1)" '[[ "$r" == opencode\|* && "$r" != *agy=* ]]'
 r="$(AGY_5H=0.05 run PLAN claude hard 1 || echo none)"; check "everything blocked or under the reserve: no pick" '[ "$r" = none ]'
 echo "$r" > /dev/null
+check "router_pick never unpacks AGY_AUTH into shared HOME" '[ ! -e "$w/home/auth" ]'
+rem_agy() {
+  ( source "$w/h.sh"; source "$w/router.sh"
+    llm_block_until() { echo 0; }
+    grep() { if [ "$1" = -qw ]; then return 0; fi; command grep "$@"; }
+    router_remaining agy )
+}
+rm -f "$w/agy-home.log"
+r="$(AGY_HOME_LOG="$w/agy-home.log" rem_agy)"
+IFS='|' read -r agy_h agy_mode agy_has_auth < "$w/agy-home.log"
+check "router_remaining agy runs agy in a private (0700) temp HOME with unpacked auth, not shared HOME" \
+  '[ -n "$agy_h" ] && [ "$agy_h" != "$w/home" ] && [ "$agy_mode" = 700 ] && [ "$agy_has_auth" = yes ] && [ ! -e "$w/home/auth" ]'
+check "router_remaining agy removes the private temp HOME after success" '[ ! -e "$agy_h" ]'
+rm -f "$w/agy-home.log"
+r="$(AGY_FAIL=1 AGY_HOME_LOG="$w/agy-home.log" rem_agy)"
+IFS='|' read -r agy_h_fail _ _ < "$w/agy-home.log"
+check "router_remaining agy removes the private temp HOME when agy fails" \
+  '[ "$r" = 1 ] && [ -n "$agy_h_fail" ] && [ "$agy_h_fail" != "$w/home" ] && [ ! -e "$agy_h_fail" ]'
+mkdir -p "$w/agy-tmp"
+r="$(TMPDIR="$w/agy-tmp" AGY_AUTH=not-valid-base64 rem_agy)"
+check "router_remaining agy removes the private temp HOME when AGY_AUTH fails to unpack" \
+  '[ "$r" = 0 ] && [ -z "$(ls -A "$w/agy-tmp")" ]'
 
 # --- review_engine_route (review-gate.sh): the reviewer is the best engine other than the implementing one -------------------------
 awk '/^    review_engine_route\(\) \{/ { on = 1 } on { sub(/^    /, ""); print } on && /^}$/ { exit }' "$cm" > "$w/rev.sh"

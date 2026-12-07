@@ -21,7 +21,7 @@ touch -d "+1 hour" "$w/home/.local/share/opencode/log/run.log"  # newer than the
 long="$(head -c 9000 /dev/zero | tr '\0' x)"
 # The exported session: reasoning, a long tool result, an lsp call, 60 more tool calls (over 196608 bytes in all), the answer
 jq -n --arg long "$long" --arg filler "$(head -c 5000 /dev/zero | tr '\0' y)" '{info: {id: "ses_abc1", title: "t"}, messages: [{info: {role: "assistant", id: "m1"}, parts: ([
-  {type: "reasoning", text: "think with token sk-ABCDEFGHIJKLMNOPQRSTUV and key SECRETVALUE12345"},
+  {type: "reasoning", text: "think with token sk-ABCDEFGHIJKLMNOPQRSTUV and key SECRETVALUE12345 and agy AGYAUTHSECRET98765"},
   {type: "tool", tool: "read", state: {status: "completed", input: {filePath: "/a.go"}, output: $long}},
   {type: "tool", tool: "lsp", state: {status: "completed", input: {operation: "hover"}, output: "ok"}}]
   + [range(60) | {type: "tool", tool: "bash", state: {status: "completed", input: {command: "ls"}, output: $filler}}]
@@ -29,15 +29,20 @@ jq -n --arg long "$long" --arg filler "$(head -c 5000 /dev/zero | tr '\0' y)" '{
 [ "$(wc -c < "$w/export.tmp")" -gt 196608 ] || fail "the exported session is too small to show the pipe cut"
 # Stub of OpenCode 1.19.6: `db` answers the session query and (as fallback) the rows; `export <id>` prints the session like the real one,
 # and like the real one it writes only 196608 bytes when stdout is a pipe (checked with 1.19.6: the process exits before the pipe is flushed)
+: > "$w/oc-calls.log"
 cat > "$w/bin/opencode" <<STUB
 #!/usr/bin/env bash
 if [ "\$1" = db ]; then
+  printf 'db|cwd=%s|cfg=%s|noproj=%s|noskills=%s|q=%s\n' "\$PWD" "\${OPENCODE_CONFIG:-}" "\${OPENCODE_DISABLE_PROJECT_CONFIG:-}" "\${OPENCODE_DISABLE_EXTERNAL_SKILLS:-}" "\${2:0:30}" >> "$w/oc-calls.log"
   if [[ "\$2" == *"distinct session_id"* ]]; then echo '[{"session_id":"ses_abc1"}]'
+  elif [[ "\$2" == *"union all select 'part'"* ]]; then echo '[{"k":"message","t":1,"id":"m1","s":"ses_abc1","data":"{\"role\":\"assistant\"}"}]'
   elif [[ "\$2" == *"from part"* ]]; then echo '[]'
   else echo '[]'; fi
   exit 0
 fi
 if [ "\$1" = export ]; then
+  printf 'export|cwd=%s|cfg=%s|noproj=%s|noskills=%s\n' "\$PWD" "\${OPENCODE_CONFIG:-}" "\${OPENCODE_DISABLE_PROJECT_CONFIG:-}" "\${OPENCODE_DISABLE_EXTERNAL_SKILLS:-}" >> "$w/oc-calls.log"
+  [ -z "\${OC_FAIL_EXPORT:-}" ] || exit 1
   [ "\$2" = ses_abc1 ] || exit 1
   echo "Exporting session: \$2" >&2
   if [ -p /dev/stdout ]; then head -c 196608 "$w/export.tmp"; else cat "$w/export.tmp"; fi
@@ -48,13 +53,15 @@ STUB
 chmod +x "$w/bin/opencode"
 run() { # <task>
   : > "$w/workspace/out/agent-tasks.jsonl"; : > "$w/log"
-  (cd "$w/repo" && PATH="$w/bin:$PATH" HOME="$w/home" OPENCODE_API_KEY=SECRETVALUE12345 CLAUDE_CODE_OAUTH_TOKEN=x AGENT_STALL_MINUTES=0 \
+  (cd "$w/repo" && PATH="$w/bin:$PATH" HOME="$w/home" OPENCODE_API_KEY=SECRETVALUE12345 CLAUDE_CODE_OAUTH_TOKEN=x AGY_AUTH=AGYAUTHSECRET98765 AGENT_STALL_MINUTES=0 \
     bash "$w/agent-run.sh" "$1" 60 "$w/log" prompt > "$w/run.out" 2>&1) || true
 }
 run implement
 f="$w/workspace/out/debug/implement-opencode.jsonl"
 [ -s "$f" ] || fail "no debug record: $(cat "$w/run.out")"
 grep -q SECRETVALUE12345 "$f" && fail "the step's own secret value is in the record"
+grep -q AGYAUTHSECRET98765 "$f" && fail "AGY_AUTH value is in the record"
+grep -q 'and agy \[redacted\]' "$f" || fail "AGY_AUTH was not replaced with [redacted]"
 grep -q 'sk-ABCDEFGHIJKLMNOP' "$f" && fail "a token shape is in the record"
 grep -q 'redacted' "$f" || fail "nothing was scrubbed: $(head -c 300 "$f")"
 grep -q 'think with token' "$f" || fail "the reasoning part is missing"
@@ -64,7 +71,15 @@ grep -q 'final answer' "$f" || fail "the last text part is missing (the export w
   || fail "summary line: $(grep debug-summary "$f")"
 grep -q 'cut, 9000 characters' "$f" || fail "long string not cut"
 [ -s "$w/workspace/out/debug/implement-opencode.log" ] || fail "no engine log"
-ok "opencode: session rows scrubbed and cut, reasoning kept, engine log saved"
+grep -q "^db|cwd=/|cfg=$w/config/opencode.json|noproj=true|noskills=true|q=select distinct session_id" "$w/oc-calls.log" \
+  || fail "debug_save_opencode session db query not isolated: $(cat "$w/oc-calls.log")"
+grep -qx "export|cwd=/|cfg=$w/config/opencode.json|noproj=true|noskills=true" "$w/oc-calls.log" \
+  || fail "debug_save_opencode export not isolated: $(cat "$w/oc-calls.log")"
+: > "$w/oc-calls.log"
+OC_FAIL_EXPORT=1 run implement
+grep -q "^db|cwd=/|cfg=$w/config/opencode.json|noproj=true|noskills=true|q=select 'message' as k" "$w/oc-calls.log" \
+  || fail "debug_save_opencode fallback db query not isolated: $(cat "$w/oc-calls.log")"
+ok "opencode: session rows scrubbed (incl. AGY_AUTH) and cut, reasoning kept, db/export isolated from /, engine log saved"
 
 # Claude Code: the transcript written during the call
 cat > "$w/bin/claude" <<STUB
