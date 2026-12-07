@@ -316,8 +316,9 @@ mirror_tick() {
     [ "$cur" -gt 0 ] || { [ "$(jq -r .mirror <<<"$line")" = "$label${reason:+ $reason}" ] || mirror_record "$task" "$label" "$reason" "$m"; continue; }
     # A person's state (backlog / triage / queued) is not written while a webhook delivery waits for GitHub to list it: it may
     # be a newer move of the same card, which input.sh has not taken yet (a second move seconds after the first)
+    # (the bot's own ai:queued for a waiting run / resume / limit carries a reason: a person's never does, so it needs no wait)
     case "$label" in ai:backlog|ai:triage|ai:queued)
-      if mirror_wakes_pending; then echo "$(date -u +%FT%TZ) mirror: ${task} -> ${label} waits: a webhook delivery is not listed by GitHub yet"; continue; fi ;; esac
+      if { [ "$label" != ai:queued ] || [ -z "$reason" ]; } && mirror_wakes_pending; then echo "$(date -u +%FT%TZ) mirror: ${task} -> ${label} waits: a webhook delivery is not listed by GitHub yet"; continue; fi ;; esac
     # Stop and close need no debounce (N7): ai:backlog is the person's own, ai:done follows a close
     case "$label" in ai:backlog|ai:done) ;; *) [ $(( now - $(awk '{ print $2 }' "$f") )) -ge "$MIRROR_DEBOUNCE" ] || continue ;; esac
     n=$((n + 1))
