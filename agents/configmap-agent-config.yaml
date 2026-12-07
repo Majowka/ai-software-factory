@@ -298,9 +298,8 @@ data:
     AGENT_ENGINE_PLAN=claude
     AGENT_ENGINE_IMPLEMENT=opencode
     AGENT_ENGINE_IMPLEMENT_BUG=claude
-    # agy (Antigravity, Kamil's Google AI Pro, measured 2026-12-07: a small plan+implement run is ~1.5% of the 5 h window and
-    # ~0.4% of the week) takes the plan of S-sized requests; the /usage gate keeps a 10% reserve for his IDE and Claude takes over.
-    AGENT_ENGINE_PLAN_S=agy
+    # agy is NOT a routing default: its plan of S requests took 233-799 s against 17-36 s on Sonnet (mm #7158-#7160, 2026-12-07),
+    # so it stays the last resort (LLM_LAST_RESORT) and an explicit `engine:agy` label. Re-try only after the cause is found.
     AGENT_ENGINE_FIX=opencode
     AGENT_ENGINE_CI_FIX=opencode
     AGENT_ENGINE_REQUIREMENTS=opencode
