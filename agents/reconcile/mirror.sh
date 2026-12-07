@@ -111,8 +111,9 @@ mirror_want() {
       elif ($o.needs_human // "") != "" then out("ai:needs-human"; $o.needs_human)
       elif ($f.gate // "") != "" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; $f.gate)
       elif ($f.conflict // "") == "human" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; "konflikt")
-      # A fix that changed nothing re-ran the failed CI jobs (infrastructure, flaky): not ai:review, the CI result is not known yet
-      elif ($o.ci_rerun // false) and (($o.done // "") | fromdateiso8601? // 0) > ($f.now - 3600) and $f.pr != null and $f.pr.state == "open" then out("ai:working"; "CI uruchomione ponownie")
+      # A fix that changed nothing re-ran the failed CI jobs (infrastructure, flaky): not ai:review, the CI result is not known yet. Held 30 min
+      # (a re-run is a few minutes to ~20); then ai:review as for any open PR. A second red CI on the same head is the next `@ai fix`: needs-human.
+      elif ($o.ci_rerun // false) and (($o.done // "") | fromdateiso8601? // 0) > ($f.now - 1800) and $f.pr != null and $f.pr.state == "open" then out("ai:working"; "CI uruchomione ponownie")
       elif $f.pr != null and $f.pr.state == "open" then out("ai:review"; "")
       # A triage run that left neither a pull request nor questions: the spec waits for a person to accept it (P4); the
       # requirements run of an issue too big for one run: Triage, Powód "epik"
