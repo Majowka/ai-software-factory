@@ -2335,9 +2335,9 @@ data:
     hit="$(printf '%s\n' "$cmd" | awk '
         function flush() { for (i = 0; i < n; i++) print held[i]; n = 0 }
         tag != "" { l = $0; sub(/^\t+/, "", l)
-          if (l == tag) { if (shell || (!quoted && subst)) flush(); else for (i = 0; i < n; i++) skipped[ns++] = held[i]; tag = ""; n = 0 } else { held[n++] = $0; if ($0 ~ /\$\(|`/) subst = 1 }
+          if (l == tag) { if (shell || (!quoted && subst)) flush(); tag = ""; n = 0 } else { held[n++] = $0; if ($0 ~ /\$\(|`/) subst = 1 }
           next }
-        { print; if ($0 ~ /[^[:space:]]/) nb++ }
+        { print }
         match($0, /(^|[^<])<<-?[[:space:]]*["'"'"']?[A-Za-z_][A-Za-z0-9_]*/) {
           t = substr($0, RSTART, RLENGTH); quoted = (t ~ /<<-?[[:space:]]*["'"'"']/); sub(/^[^<]?<<-?[[:space:]]*["'"'"']?/, "", t); tag = t; n = 0; subst = 0
           shell = ($0 ~ /(^|[;&|(])[[:space:]]*((sudo|env|exec|xargs|command|nohup|time)[[:space:]]+)*(\/[^[:space:]]*\/)?(bash|sh|zsh|dash|ksh|eval|source)([[:space:]]|$)/) }
