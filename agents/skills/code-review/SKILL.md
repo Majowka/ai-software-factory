@@ -88,6 +88,10 @@ these that you could not verify, instead of leaving it out.
   others are listed in the review body. "Consider improving error handling" is not a remark.
 - Severity: **blocker** (bug, security hole, data loss, the issue is not solved), **major** (likely bug in an edge
   case, missing test for important behaviour), **minor** (worth fixing, safe to merge without). No "nit" lists.
+- A dependency pull request (Renovate/Dependabot branch, "bump X to vN") that lowers the target version of the package it bumps (the new
+  version in package.json / a requirements file / go.mod is older than the one the title names, or an earlier commit of the pull request had),
+  or leaves the lock file or a companion package (e.g. a plugin or the e2e package.json) on the old major, is a **blocker**: the pull request
+  no longer does what it says, even when the build is green.
 - Say how sure you are when you did not verify it ("not verified: depends on how X is called").
 - Do not repeat what the diff obviously does. Do not praise. Do not invent problems to fill the list: an empty
   list is a valid result.
