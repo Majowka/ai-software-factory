@@ -5011,6 +5011,39 @@ data:
       if [ -n "$statuses" ]; then printf '\n### Commit statuses\n%s\n' "$statuses"; fi
     } | head -c "$max_bytes" > "$out"
     echo "CI failures of ${sha}: $(grep -c '^### ' "$out") section(s), $(wc -c < "$out") bytes"
+  # A CI fix that changed nothing while CI is still red (`@ai fix`, automatic ci-fix): why, and what the factory does about it.
+  # Source it. empty_fix_class <summary file> <ci-failures file> prints infra | env | code:
+  #   infra  not caused by the pull request (flaky test, outage, runner): the failed jobs are run again, no label for a person
+  #   env    the agent could not do it here (no package install, no network, missing tool or secret): a person
+  #   code   a real failure of the code that the agent could not fix: a person
+  # The agent states it on the last line of its summary ("No-change reason: infra|env|code"); without that line the CI report decides
+  # (a known failure of the repository CI or a typical infrastructure error: infra), anything else is code.
+  # empty_fix_rerun <owner/repo> <sha>: runs the failed GitHub Actions jobs of the commit again; 0 when at least one run was started.
+  empty-fix.sh: |
+    empty_fix_class() {
+      local v
+      v="$(grep -iE '^[[:space:]*_`-]*No-change reason:' "$1" 2>/dev/null | tail -n 1 | sed -E 's/^[^:]*:[[:space:]]*//' | tr '[:upper:]' '[:lower:]' | tr -d '*_`' | awk '{print $1}' | tr -d '.,;')"
+      case "$v" in
+        infra|infrastructure|flaky) echo infra; return 0 ;;
+        env|environment|tooling) echo env; return 0 ;;
+        code) echo code; return 0 ;;
+      esac
+      if grep -q 'Known problem of the repository CI' "$2" 2>/dev/null; then echo infra; return 0; fi
+      if grep -qiE 'ECONNRESET|ETIMEDOUT|EAI_AGAIN|TLS handshake timeout|503 Service Unavailable|502 Bad Gateway|429 Too Many Requests|rate limit exceeded|no space left on device|lost communication with the server|received a shutdown signal|connection reset by peer' "$2" 2>/dev/null; then
+        echo infra; return 0
+      fi
+      echo code
+    }
+    empty_fix_rerun() {
+      local ids id n=0
+      ids="$(gh api --paginate "repos/$1/commits/$2/check-runs?per_page=100" \
+        --jq '.check_runs[] | select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure"))) | .details_url' 2>/dev/null \
+        | grep -oE '/actions/runs/[0-9]+' | cut -d/ -f4 | sort -u)" || return 1
+      for id in $ids; do
+        gh api -X POST "repos/$1/actions/runs/${id}/rerun-failed-jobs" >/dev/null 2>&1 && n=$((n + 1))
+      done
+      [ "$n" -gt 0 ]
+    }
   # Open review work of a pull request as Markdown: pr-open-work.sh <owner/repo> <pr number> <output file>. A bare `@ai fix` uses it
   # next to the failed CI checks: the unresolved review threads (humans and bots, the factory's own reviewer included) and the
   # body of the latest review that still requests changes. An empty file means there is none. The script never fails the step
@@ -5158,7 +5191,7 @@ data:
         | (if $c_timeout != "" then "timeout"
            elif $evicted then "eviction"
            elif ($sum.oom // false) or $oomk then "oom"
-           elif $nh == "CI" then "ci"
+           elif $nh == "CI" or ($nh | startswith("CI: ")) then "ci"
            elif $nh == "bloker recenzji" then "review-blocker"
            elif $nh == "budżet" then "budget"
            elif $nh == "konflikt" then "conflict"
