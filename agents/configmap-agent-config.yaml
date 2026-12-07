@@ -5135,7 +5135,7 @@ data:
     # the run; the TaskRun of the finally task record-run carries the agents' side as its result `summary`.
     # Fields: v, finished, run, uid, pipeline, repo, kind (issue|pr), number, mode, author, created, started, queued_s
     # (waiting for the dispatcher), duration_s, total_s (created to completed = queue + run), result (succeeded|skipped|awaiting_go|failed|timeout|cancelled|unauthorized), reason,
-    # tasks {name: {r: reason, s: seconds}}, agents [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], claude {tasks, s},
+    # tasks {name: {r: reason, s: seconds, p: seconds from TaskRun start to its first step running (schedule, image pull, init; P0 of the stateless run design)}}, workspace_mb (du of /workspace at record-run), agents [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], claude {tasks, s},
     # tokens {i input, o output, r reasoning, cr cache read, cw cache write, t total, usd cost the engines report}, fallbacks, pr_url, pushed, verify_failed, gates ([[name, p pass|f fail|w repo problem|i infrastructure, seconds]] of the last verify attempt, from record-run), fail {cls (timeout|eviction|oom|ci|review-blocker|budget|conflict|hold|verify|limit|other), gate (first red gate of the last verify attempt, [a-z0-9._-]{1,40})}, image (12 hex of the first step image digest), origin (where the run came from, e.g. standing:flaky: label ai-factory/origin or param origin of the PipelineRun, [a-z0-9:._-]{1,40}; absent = a person or a webhook), observe (mode observe: the verdict of the review that was only logged), factory_config (<status>@<12 hex of the default branch> of .factory/factory.yaml, from record-run), diff_gate ({mode: off|observe|enforce, reasons: [factory|protected|classB|count], files: N}, from record-run; closed values only, v stays 1: readers N and N-1 ignore a missing or unknown field), skills ({arm: on|off|shadow, learned: [names]}: the learned skills of the run, from record-run), initiator (maintainer|bot: who started the run, from record-run; absent = a writer N-1 or a run that did nothing), size (s|m|l of the task) and size_src (human|plan|triage), from record-run, plan_gate ({mode: off|observe|enforce, size: s|m|l|null, hold: bool}, the plan gate of the plan step, from record-run; hold = a size L plan, held in enforce, only logged in observe), truncated. result `awaiting_go`: the plan waits for @ai go (planning flow D2), no fail class. Empty fields are left out.
     run_log_entry() {
       jq -c --slurpfile tr "$2" '
@@ -5210,7 +5210,8 @@ data:
               else "failed" end),
             reason: $c.reason,
             tasks: ([$items[] | select(ptask != "record-run")
-              | {(ptask): ({r: .status.conditions[0].reason, s: secs(.status.startTime; .status.completionTime)}
+              | {(ptask): ({r: .status.conditions[0].reason, s: secs(.status.startTime; .status.completionTime),
+                  p: secs(.status.startTime; ((.status.steps // [])[0] | (.running.startedAt // .terminated.startedAt // null)))}
                   | with_entries(select(.value != null)))}] | add),
             agents: (if $agents == [] then null else $agents end),
             claude: ([$agents[] | select(any(.ran[]?; startswith("claude")))]
@@ -5219,6 +5220,7 @@ data:
             tokens: $sum.tokens,
             pr_url: $sum.pr_url,
             pushed: $sum.pushed,
+            workspace_mb: $sum.ws_mb,
             verify_failed: $sum.verify_failed,
             gates: $gates,
             fail: (if $cls == "" then null else ({cls: $cls} + (if $gate != "" then {gate: $gate} else {} end)) end),
