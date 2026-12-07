@@ -1,0 +1,6 @@
+# Switch of the stateless review (P1): add this component to an overlay to run pr-review-agent in one pod; remove it to
+# go back. Overlays that patch pr-review-agent by task index must patch /spec/tasks/1/taskSpec/steps/<n> instead.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - path: pipeline.yaml
