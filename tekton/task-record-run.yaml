@@ -133,6 +133,7 @@ spec:
           elif printf '%s' "$AUTHOR" | grep -Eq '^[A-Za-z0-9-]{1,39}$'; then initiator=maintainer; fi
         fi
         summary="$(jq -cn --arg initiator "$initiator" --argjson dg "${dg:-null}" --argjson sk "${sk:-null}" --argjson agents "$agents" --argjson tokens "${tokens:-null}" \
+          --arg ws_mb "$(du -sm /workspace 2>/dev/null | cut -f1)" \
           --arg pr_url "$(first "$out/pr-url.txt")" --arg pushed "$(first "$out/pushed" | cut -c1-12)" \
           --arg skipped "$([ -f /workspace/skip ] && echo 1)" --arg verify_failed "$([ -f "$out/verify-failed" ] && echo 1)" \
           --arg questions "$([ -s "$out/questions.md" ] && echo 1)" --arg needs_human "$(first "$out/needs-human" | cut -c1-60)" \
@@ -144,6 +145,7 @@ spec:
           '{agents: $agents}
            + (if $pr_url != "" then {pr_url: $pr_url} else {} end)
            + (if $pushed != "" then {pushed: $pushed} else {} end)
+           + (if ($ws_mb | test("^[0-9]+$")) then {ws_mb: ($ws_mb | tonumber)} else {} end)
            + (if $tokens != null then {tokens: $tokens} else {} end)
            + (if $skipped != "" then {skipped: true} else {} end)
            + (if $questions != "" then {questions: true} else {} end)
