@@ -7,4 +7,6 @@ packs:
   python: [python-pytest, python-style]
   go: [go-test]
   gitops: [kustomize-gitops, k8s-manifests]
-selectable: [python, gitops, go]
+  typescript: [typescript-check]
+  shell: [shell-bash]
+selectable: [python, gitops, go, typescript, shell]
