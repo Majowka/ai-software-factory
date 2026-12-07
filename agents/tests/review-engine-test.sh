@@ -59,6 +59,25 @@ run AGENT_ENGINE_FIXED=gemini AGENT_NO_FALLBACK=1
 [ "$rc" != 0 ] && [ ! -s "$w/calls" ] || fail "unknown fixed engine must fail"
 ok "unknown fixed engine fails"
 
+# --- engine:opencode-free: implement only, no Go key, titles on the same model, Claude Haiku when refused ---
+cp "$w/workspace/agent-labels" "$w/labels.bak"; printf 'engine:opencode-free\n' > "$w/workspace/agent-labels"
+runi() { : > "$w/calls"; : > "$w/log"; rc=0; t="$1"; shift
+  (cd "$w/repo" && env PATH="$w/bin:$PATH" HOME="$w/home" AGENT_NO_FALLBACK= AGENT_ENGINE_FIXED= "$@" bash "$w/agent-run.sh" "$t" 60 "$w/log" prompt > /dev/null 2>&1) || rc=$?; }
+stub opencode 'echo "key=${OPENCODE_API_KEY:-unset} cfg=${OPENCODE_CONFIG_CONTENT:-unset} args=$*" > "'$w'/free-env"; head -c 600 /dev/zero | tr "\0" x'
+stub claude 'echo "$*" > "'$w'/free-claude"; echo "{\"type\":\"result\",\"result\":\"ok\"}"'
+m=opencode/deepseek-v4.1-flash-free
+runi implement OPENCODE_API_KEY=gokey CLAUDE_CODE_OAUTH_TOKEN=t
+[ "$rc" = 0 ] && grep -q "key=unset cfg={\"small_model\":\"$m\"} args=run -m $m\$" "$w/free-env" && ! called claude || fail "free implement (rc $rc): $(cat "$w/free-env" "$w/log")"
+ok "free implement: free model, Go key removed, small_model pinned"
+runi review CLAUDE_CODE_OAUTH_TOKEN=t
+! grep -q "Engine from label" "$w/log" || fail "the free label must not apply to a review"
+ok "free label ignored for a review"
+stub opencode 'echo "AI_APICallError: Free usage limit reached."; exit 1'
+runi implement CLAUDE_CODE_OAUTH_TOKEN=t
+[ "$rc" = 0 ] && called opencode && called claude && grep -q -- "haiku" "$w/free-claude" || fail "refused free model must go to Haiku (rc $rc): $(cat "$w/log")"
+ok "free model refused: Claude Haiku does the task"
+cp "$w/labels.bak" "$w/workspace/agent-labels"
+
 # --- isolation: AGENT_ISOLATED=1 keeps project configuration out of the engines ---
 stub opencode 'echo "OPENCODE_DISABLE_PROJECT_CONFIG=${OPENCODE_DISABLE_PROJECT_CONFIG:-unset} OPENCODE_DISABLE_EXTERNAL_SKILLS=${OPENCODE_DISABLE_EXTERNAL_SKILLS:-unset} OPENCODE_CONFIG=${OPENCODE_CONFIG}" >> "'$w'/opencode-env"; head -c 600 /dev/zero | tr "\0" x'
 stub claude 'echo "$*" >> "'$w'/claude-args"; cat >> "'$w'/claude-args"; echo "{\"type\":\"result\",\"result\":\"ok\"}"'

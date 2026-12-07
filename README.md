@@ -434,6 +434,7 @@ To move a task to the other engine, change its line and `kubectl apply -k agents
 | Label | Effect |
 |---|---|
 | `engine:claude` / `engine:opencode` | every task of this issue or PR runs on that engine |
+| `engine:opencode-free` | implement, fix and ci-fix only: DeepSeek V4.1 Flash Free (OpenCode Zen, no key), own Lease `llm-block-opencode-free`; refused, hung or failed: Claude Haiku |
 | `engine-<task>:<engine>` | one task only, e.g. `engine-implement:opencode`, `engine-plan:claude`, `engine-ci-fix:opencode` |
 
 The task-specific label wins over `engine:...`, and both win over `routing.env`. The `prepare` steps read
