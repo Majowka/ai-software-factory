@@ -355,11 +355,35 @@ deny = [("Edit", "/workspace/repo/.github/workflows/ci-backend.yml"), ("Write", 
         ("MultiEdit", "/workspace/repo/.github/workflows/ci.yml"),
         ("Bash", "sed -i 's/a/b/' .github/workflows/ci-backend.yml"), ("Bash", "echo x >> .github/workflows/ci.yml"),
         ("Bash", "cp /tmp/x .github/workflows/ci.yml"), ("Bash", "git checkout -- .github/workflows/ci.yml"),
-        ("Bash", "cd /workspace/repo && tee .github/workflows/ci.yml < /tmp/x")]
+        ("Bash", "cd /workspace/repo && tee .github/workflows/ci.yml < /tmp/x"),
+        ("Bash", "cat > .github/workflows/ci.yml <<'E'\non: push\nE"), ("Bash", "cat > \".github/workflows/ci.yml\" <<EOF\nx\nEOF"),
+        ("Bash", "bash <<'E'\nsed -i s/a/b/ .github/workflows/ci.yml\nE"),
+        ("Bash", "cd .github/workflows && echo x > ci.yml"), ("Bash", "cd /workspace/repo/.github/workflows; printf x > ci.yml"),
+        ("Bash", "ruby <<'E'\nsystem 'x' && cp x .github/workflows/ci.yml\nE"),
+        ("Bash", "cat > notes.md <<E\n$(cp /tmp/x .github/workflows/ci.yml)\nE"),
+        ("Bash", "cat > notes.md <<E\n`cp /tmp/x .github/workflows/ci.yml`\nE"),
+        ("Bash", "cat > notes.md <<'END-NOTE'\nhello\nEND-NOTE\ncp /tmp/x .github/workflows/ci.yml"),
+        ("Bash", "printf x >| .github/workflows/ci.yml"),
+        ("Bash", "cat > run.md <<'E'\ncp x .github/workflows/ci.yml\nE\nbash run.md"), ("Bash", "cat > run.md <<'E'\ncp x .github/workflows/ci.yml\nE\nsource run.md"),
+        ("Bash", "echo x > \".github/workflows/my ci.yml\""), ("Bash", "echo x \\\n> .github/workflows/ci.yml"), ("Bash", "echo x >& .github/workflows/ci.yml"),
+        ("Bash", "mkdir -p \"a b\" && printf x > \"a b/../.github/workflows/new.yml\""), ("Bash", "printf x > \\\n.github/workflows/new.yml"),
+        ("Bash", "bash <(cat <<'E') > notes.md\ncp /tmp/x .github/workflows/new.yml\nE"),
+        ("Bash", "cat > a.md <(bash <<E\ncp x .github/workflows/ci.yml\nE\n)"), ("Bash", "echo see .github/workflows > notes.md"),
+        ("Bash", "d=.github/workflows; echo x > $d/ci.yml"), ("Bash", "d=.github/workflows; echo x >> \"$d/ci.yml\""),
+        # A cat/tee heredoc is executable input when piped or chained, not harmless file content.
+        ("Bash", "cat <<'E' | bash\ncp /tmp/x .github/workflows/ci.yml\nE"),
+        ("Bash", "cat > /tmp/workflow.sh <<'E'; bash /tmp/workflow.sh\ncp /tmp/x .github/workflows/ci.yml\nE"),
+        ("Bash", "cat > /tmp/workflow.sh <<'E'\ncp /tmp/x .github/workflows/ci.yml\nE\nbash /tmp/workflow.sh")]
 allow = [("Edit", "/workspace/repo/backend/app.py"), ("Edit", "/workspace/repo/.github/CODEOWNERS"),
          ("Bash", "cat .github/workflows/ci-backend.yml"), ("Bash", "grep -n shard .github/workflows/ci-backend.yml 2>&1 | head"),
          ("Bash", "sed -n 1,20p .github/workflows/ci-backend.yml"), ("Bash", "ls .github/workflows >/dev/null"),
-         ("Bash", "git diff .github/workflows"), ("Bash", "python3 scripts/ci/check.py > out.txt")]
+         ("Bash", "git diff .github/workflows"), ("Bash", "python3 scripts/ci/check.py > out.txt"),
+         # heredoc bodies that only mention the directory (mm round 7): the target is judged, not the text
+         ("Bash", "cat > .agent-summary.md <<'E'\nDid not touch .github/workflows/ci.yml\nE"),
+         ("Bash", "cat > /workspace/out/plan.md <<'EOF'\nNote: the guard says .github/workflows is off limits\nEOF"),
+         ("Bash", "cat > \"/workspace/out/plan.md\" <<'EOF'\nNote: the guard says .github/workflows is off limits\nEOF"),
+         ("Bash", "cat > notes.md <<'END-NOTE'\nsee .github/workflows/ci.yml\nEND-NOTE"),
+         ("Bash", "cat > notes.md <<E\nplain mention of .github/workflows\nE")]
 for t, a in deny:
     h = run(t, a)
     assert h and h["permissionDecision"] == "deny", (t, a, h)

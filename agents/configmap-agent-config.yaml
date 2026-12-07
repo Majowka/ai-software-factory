@@ -2531,9 +2531,26 @@ data:
     wf='(^|/)\.github/workflows(/|$)'
     if [ "$tool" = Bash ]; then
       cmd="$(jq -r '.tool_input.command // empty' <<<"$in" 2>/dev/null)" || exit 0
+      # Only the command line is judged, not ordinary Markdown text it writes: the body of a plain cat/tee heredoc to a .md note is
+      # skipped. Code-file heredocs and heredocs with a pipeline or command chain stay in the scan, so scripts run by bash (directly
+      # or after being written to a file) cannot hide their workflow writes. An unquoted delimiter whose body has $( or a backtick, and a body
+      # that is never closed, stay in the scan too (the shell runs the substitution). mm round 7 (PR 6984): two notes that merely mentioned
+      # the path were refused. Only that exact heredoc form is skipped, and only when it is the whole command (a later `bash note.md` could run the body); any other command that names the path and redirects is refused.
+      cmd="$(printf '%s\n' "$cmd" | awk '
+        function flush() { for (i = 0; i < n; i++) print held[i]; n = 0 }
+        tag != "" { l = $0; sub(/^\t+/, "", l)
+          if (l == tag) { if (shell || (!quoted && subst)) flush(); else for (i = 0; i < n; i++) skipped[ns++] = held[i]; tag = ""; n = 0 } else { held[n++] = $0; if ($0 ~ /\$\(|`/) subst = 1 }
+          next }
+        { print; if ($0 ~ /[^[:space:]]/) nb++ }
+        match($0, /(^|[^<])<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+/) {
+          t = substr($0, RSTART, RLENGTH); quoted = (t ~ /<<-?[[:space:]]*["'"'"']/); sub(/^[^<]?<<-?[[:space:]]*["'"'"']?/, "", t); tag = t; n = 0; subst = 0
+          shell = !($0 ~ /^[[:space:]]*(cat|tee)[[:space:]]+(-a[[:space:]]+)?(>>?[[:space:]]*)?["'"'"']?[^[:space:]"'"'"'<>|;&()$`]+\.md["'"'"']?[[:space:]]*<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+["'"'"']?[[:space:]]*$/) }
+        END { if (tag != "") flush(); if (nb > 1) for (i = 0; i < ns; i++) print skipped[i] }')"
       grep -qE '\.github/workflows' <<<"$cmd" || exit 0
       # fd redirects (2>&1, >/dev/null) are no writes
       w="$(printf '%s' "$cmd" | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g')"
+      # Any redirect is a write once the command (without the skipped note bodies) names the workflows path: judging the target text
+      # (quotes, escaped newlines, >&file, $var, cd into the directory) is a never-ending list of bypasses, so the target is not parsed.
       grep -qE '>|(^|[;&|(`[:space:]])(tee|cp|mv|rm|install|patch|truncate|ln)[[:space:]]|sed[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-[a-zA-Z]*i|perl[[:space:]]+-[a-zA-Z]*i|git[[:space:]]+(checkout|restore|apply|rm|mv)' <<<"$w" || exit 0
       what="this command"
     else
