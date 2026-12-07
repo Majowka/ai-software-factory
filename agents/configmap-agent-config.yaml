@@ -4510,7 +4510,10 @@ data:
       gh pr merge "$PR_NUMBER" --repo "$REPO_FULL_NAME" --disable-auto >/dev/null 2>&1 && echo "auto-merge disabled" || true
       [ "$GATE" = fix ] || return 0
       # shellcheck disable=SC1091
-      . "${AGENT_CONFIG_DIR:-/config}/factory-event.sh" || return 0
+      if ! . "${AGENT_CONFIG_DIR:-/config}/factory-event.sh"; then
+        gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body "The automatic fix round for the independent review could not be started. Comment \`@ai\` with what to fix, or fix it by hand." >/dev/null || true
+        return 0
+      fi
       # One-pod review: this pod has no way to the event listener, a later task sends it (factory_send_review_fix)
       if [ -n "${FACTORY_EVENT_OUTBOX:-}" ]; then
         jq -cn --arg id "$fix_id" --arg url "$URL" --arg title "$(jq -r '.title // "" | .[0:120]' <<<"$now")" \

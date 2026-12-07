@@ -26,7 +26,7 @@ assert "FACTORY_WEBHOOK_SECRET" not in [e["name"] for e in steps["publish"]["env
 for s in steps.values():
     for e in s.get("env", []):
         assert "$(tasks." not in e.get("value", ""), "no task result inside the pod"
-assert 'rm -f "$(results.event.path)"' in steps["publish"]["script"]
+assert ': > "$(results.event.path)"' in steps["publish"]["script"]
 assert all("results" not in str(x.get("params", "")) for x in p["spec"]["finally"] if x["name"] == "report-failure")
 cm = yaml.safe_load(open(f"{root}/agents/configmap-agent-config.yaml", encoding="utf-8"))
 open(f"{w}/factory-event.sh", "w", newline="\n").write(cm["data"]["factory-event.sh"])
@@ -48,4 +48,21 @@ for bad in 'https://github.com/o/other/pull/7#x' 'https://github.com/o/r/pull/70
 done
 factory_send_review_fix "$(ev 'https://github.com/o/r/pull/7#x' 'main; rm -rf')" 2>/dev/null && fail "accepted base"
 [ ! -e "$w/sent.json" ] || fail "a rejected event was sent"
+# report-failure: the agents' log is rebuilt from the result summary of the task review, only after record-summary exited 0
+python3 - "$repo_root" "$w" <<'PY' || fail "report-failure filter extraction"
+import sys, yaml
+root, w = sys.argv[1], sys.argv[2]
+t = yaml.safe_load(open(f"{root}/tekton/task-report-failure.yaml", encoding="utf-8"))
+script = next(s["script"] for s in t["spec"]["steps"] if "record-summary" in s.get("script", ""))
+head = "jq -r '"
+start = script.index(head + ".items[] | select(.metadata.labels[\"tekton.dev/pipelineTask\"] == \"review\")") + len(head)
+open(f"{w}/rebuild.jq", "w").write(script[start:script.index("' /tmp/taskruns.json", start)])
+PY
+tr_json() { # tr_json <exit code of record-summary>
+  jq -cn --argjson c "$1" '{items: [{metadata: {labels: {"tekton.dev/pipelineTask": "review"}},
+    status: {steps: [{name: "record-summary", terminated: {exitCode: $c}}],
+      results: [{name: "summary", value: "{\"agents\":[{\"task\":\"a\",\"err\":\"boom\"}]}"}]}}]}'
+}
+[ "$(tr_json 0 | jq -r -f "$w/rebuild.jq" | jq -r .err)" = boom ] || fail "agents' log not rebuilt from summary"
+[ -z "$(tr_json 1 | jq -r -f "$w/rebuild.jq")" ] || fail "agents' log rebuilt although record-summary failed"
 echo "stateless-review test passed"

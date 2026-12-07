@@ -627,7 +627,8 @@ spec:
           #!/usr/bin/env bash
           set -euo pipefail
           # Every step of the pod can write the results of the task: drop what the agent may have left
-          rm -f "$(results.event.path)"; : > "$(results.observe.path)"
+          # (an empty file, not a missing one: send-event reads the result in its when)
+          : > "$(results.event.path)"; : > "$(results.observe.path)"
           if [ "$(cat "$(steps.step-review.exitCode.path)")" != 0 ]; then echo "The review failed: nothing to publish"; exit 0; fi
           : > "$REVIEW_OBSERVE_OUT"
           if [ "$REVIEW_SKIP" != false ]; then echo "Nothing to do"; exit 0; fi
