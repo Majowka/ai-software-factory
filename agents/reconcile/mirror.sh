@@ -113,6 +113,13 @@ mirror_want() {
       elif ($o.needs_human // "") != "" then out("ai:needs-human"; $o.needs_human)
       elif ($f.gate // "") != "" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; $f.gate)
       elif ($f.conflict // "") == "human" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; "konflikt")
+      # A fix that changed nothing re-ran the failed CI jobs (infrastructure, flaky): not ai:review, the CI result is not known yet. Held 30 min
+      # (a re-run is a few minutes to ~20); then ai:review as for any open PR. A second red CI on the same head is the next `@ai fix`: needs-human.
+      elif ($o.ci_rerun // false) and (($o.done // "") | fromdateiso8601? // 0) > ($f.now - 1800) and $f.pr != null and $f.pr.state == "open" then out("ai:working"; "CI uruchomione ponownie")
+      # After the hold: CI still red on the head (the re-run failed too, or a newer push is red): a person, never ai:review
+      elif ($o.ci_rerun // false) and ($f.ci_red // "") == "red" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; "CI: czerwone po ponownym uruchomieniu")
+      # The checks could not be read: no opinion (the label stays), never ai:review on a state that is not known
+      elif ($o.ci_rerun // false) and ($f.ci_red // "") == "unknown" and $f.pr != null and $f.pr.state == "open" then empty
       elif $f.pr != null and $f.pr.state == "open" then out("ai:review"; "")
       # A triage run that left neither a pull request nor questions: the spec waits for a person to accept it (P4); the
       # requirements run of an issue too big for one run: Triage, Powód "epik"
@@ -146,6 +153,40 @@ mirror_gate() {
       echo "$name"; return 0
     fi
   done < <(tr ',' '\n' <<<"${MIRROR_GATE_CHECKS-Maintainer Gate}")
+}
+
+# mirror_ci_red REPO HEAD_SHA: "red" when a check run of the head commit (the latest of each name, all pages) ended as failure / timed out
+# or a commit status is failure / error, "unknown" when GitHub could not be read (a missing check list is not green), else empty
+# (green or still running). Only for a task whose fix re-ran the CI jobs, after the hold of ai:working. The answer is kept for 5 minutes
+# per commit. A second red CI cannot start a second automatic ci-fix run (one run name per commit), so the mirror looks at the checks itself.
+mirror_ci_red() {
+  local repo="$1" sha="$2" base code page=1 all="[]" red=""
+  [ -n "$sha" ] || return 0
+  base="$MCACHE/$(printf '%s' "${repo}_cired_${sha}" | tr '/ ' '__')"
+  if [ -n "$(find "$base.res" -mmin -5 2>/dev/null)" ]; then cat "$base.res"; return 0; fi
+  while [ "$page" -le 10 ]; do
+    code="$(gapi_get "repos/${repo}/commits/${sha}/check-runs?per_page=100&page=${page}" "" "$STATE/c.json" "$STATE/c.headers")"
+    case "$code" in
+      200) ;;
+      403|429) backoff "$STATE/c.headers"; echo unknown; return 0 ;;
+      *) echo unknown; return 0 ;;
+    esac
+    all="$(jq -c --slurpfile n "$STATE/c.json" '. + [$n[0].check_runs[]? | {name, status, conclusion, at: (.started_at // "")}]' <<<"$all" 2>/dev/null)" || { echo unknown; return 0; }
+    [ "$(jq '.check_runs | length' "$STATE/c.json" 2>/dev/null || echo 0)" -ge 100 ] || break
+    page=$((page + 1))
+  done
+  jq -e '[group_by(.name)[] | max_by(.at)] | any(.[]; .status == "completed" and (.conclusion | IN("failure", "timed_out", "startup_failure")))' <<<"$all" >/dev/null 2>&1 && red=red
+  if [ -z "$red" ]; then
+    code="$(gapi_get "repos/${repo}/commits/${sha}/status" "" "$STATE/c.json" "$STATE/c.headers")"
+    case "$code" in
+      200) jq -e 'any(.statuses[]?; .state | IN("failure", "error"))' "$STATE/c.json" >/dev/null 2>&1 && red=red ;;
+      403|429) backoff "$STATE/c.headers"; echo unknown; return 0 ;;
+      *) echo unknown; return 0 ;;
+    esac
+  fi
+  printf '%s' "$red" > "$base.res"
+  printf '%s' "$red"
+  return 0
 }
 
 # mirror_quota_until: epoch until which new runs wait for an engine (the default engine's usage limit used up and no
@@ -272,6 +313,44 @@ mirror_stale_prs() {
   jq -r --arg t "$(date +%s)" '.[] | select(.state != "open") | . as $p | $p.labels[] | select(startswith("ai:") and . != "ai:done") | "\($p.key) \(.) \($t)"' <<<"$prs" >> "$MIRROR_ECHO_FILE" 2>/dev/null
 }
 
+# mirror_sweep_closed MODE: closed and merged pull requests of FACTORY_REPOS that still carry a state label other than ai:done
+# (found by GitHub search, so it needs no Lease and no TASK_OF_FILE entry: the pull requests of tasks whose Lease is long gone
+# are reached too). Once per MIRROR_SWEEP_EVERY seconds per repository; up to MIRROR_SWEEP_PAGES pages of MIRROR_SWEEP_PER_RUN results, at most MIRROR_SWEEP_PER_RUN
+# cleaned per run (the rest next time); the interval starts after a successful search (a failure is retried next tick). Pull requests still listed by a task Lease that is not done are left to mirror_tick. Removal is
+# mirror_stale_prs (one GraphQL request, within the budget; observe only logs).
+MIRROR_SWEEP_EVERY="${MIRROR_SWEEP_EVERY:-900}"
+MIRROR_SWEEP_PER_RUN="${MIRROR_SWEEP_PER_RUN:-30}"
+MIRROR_SWEEP_PAGES="${MIRROR_SWEEP_PAGES:-3}"
+mirror_sweep_closed() {
+  local m="$1" repo f q code prs skip
+  [ -n "${FACTORY_REPOS:-}" ] || return 0
+  skip="$(jq -sc '[.[] | select((.mirror // "") | startswith("ai:done") | not) | .prs[]?]' "$STATE/mtasks.jsonl" 2>/dev/null || echo '[]')"
+  for repo in $FACTORY_REPOS; do
+    [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && return 1
+    f="$MCACHE/$(printf '%s' "$repo" | tr '/' '_').sweep"
+    [ -z "$(find "$f" -mmin -$(( MIRROR_SWEEP_EVERY / 60 )) 2>/dev/null)" ] || continue
+    q="$(printf 'repo:%s is:pr is:closed label:"ai:working","ai:queued","ai:review","ai:merge","ai:needs-human","ai:triage","ai:backlog"' "$repo" | jq -sRr '@uri')"
+    # Up to MIRROR_SWEEP_PAGES pages: pull requests that are skipped (a live task) come back every run and must not starve the rest
+    prs="[]"; page=1
+    while [ "$page" -le "$MIRROR_SWEEP_PAGES" ]; do
+      code="$(gapi_get "search/issues?q=${q}&per_page=${MIRROR_SWEEP_PER_RUN}&page=${page}" "" "$STATE/sweep.json" "$STATE/sweep.headers")"
+      case "$code" in
+        200) ;;
+        403|429) backoff "$STATE/sweep.headers" "$STATE/sweep.json" || true; return 1 ;;
+        *) echo "mirror: sweep of ${repo} failed (HTTP ${code})" >&2; continue 2 ;;
+      esac
+      prs="$(jq -c --arg r "$repo" --argjson skip "$skip" --argjson acc "$prs" '$acc + [.items[]? | select(.pull_request != null and .state == "closed")
+        | {key: "\($r)#\(.number)", node_id, state, labels: [.labels[]?.name]} | select(.key as $k | $skip | index($k) | not)]' "$STATE/sweep.json" 2>/dev/null)"
+      [ "$(jq '.items | length' "$STATE/sweep.json" 2>/dev/null || echo 0)" -ge "$MIRROR_SWEEP_PER_RUN" ] || break
+      page=$((page + 1))
+    done
+    : > "$f"
+    prs="$(jq -c --argjson n "$MIRROR_SWEEP_PER_RUN" '.[:$n]' <<<"$prs")"
+    [ -n "$prs" ] && [ "$prs" != "[]" ] || continue
+    mirror_stale_prs "${repo}#sweep" "$prs" "$m"
+  done
+}
+
 # mirror_tick: one round (switch mirror observe or enforce)
 mirror_tick() {
   local stale cand m now quota line task repo number facts want label reason f issue_json pr_json pr labels cur n=0 adopted=0 gate conflict \
@@ -330,15 +409,20 @@ mirror_tick() {
     gate=""
     [ "$pr_json" != null ] && [ "$(jq -r '.state' <<<"$pr_json")" = open ] && gate="$(mirror_gate "$(jq -r '.key // empty' <<<"$pr_json")" "$repo" "$(jq -r '.head_sha // empty' <<<"$pr_json")" \
       "$(jq -r '.mirror | if startswith("ai:needs-human ") then ltrimstr("ai:needs-human ") else "" end' <<<"$line")")"
+    ci_red=""
+    if [ "$pr_json" != null ] && [ "$(jq -r '.state' <<<"$pr_json")" = open ] && [ "$(jq -r '.outcome.ci_rerun // false' <<<"$line")" = true ] \
+       && [ "$(date -d "$(jq -r '.outcome.done // empty' <<<"$line")" +%s 2>/dev/null || echo "$now")" -le $((now - 1800)) ]; then
+      ci_red="$(mirror_ci_red "$repo" "$(jq -r '.head_sha // empty' <<<"$pr_json")")"
+    fi
     # A conflict of the factory's open pull request with its base (conflict.sh); none while a gate waits for a person
     conflict=""
     if [ "$pr_json" != null ] && [ -z "$gate" ] && [ "$(jq -r '"\(.state) \(.mergeable_state)"' <<<"$pr_json")" = "open dirty" ]; then
       conflict="$(conflict_handle "$task" "$(jq -r '.key // empty' <<<"$pr_json")" "$pr_json" "$(jq -r .conflict <<<"$line")" "$m")"
     fi
-    facts="$(jq -cn --slurpfile i "$issue_json" --argjson p "$pr_json" --argjson t "$line" --argjson q "${quota:-0}" --argjson now "$now" --arg gate "$gate" --arg conflict "$conflict" \
+    facts="$(jq -cn --slurpfile i "$issue_json" --argjson p "$pr_json" --argjson t "$line" --argjson q "${quota:-0}" --argjson now "$now" --arg gate "$gate" --arg conflict "$conflict" --arg ci_red "$ci_red" \
       '{issue: ($i[0] + (if $i[0].is_pr then {merged: ($p.merged // false)} else {} end)),
         pr: $p, active: $t.active, pending: $t.pending, quota_until: ([$q, ($t.not_before // 0)] | max), now: $now, outcome: $t.outcome,
-        human: (if $t.human_done then null else $t.human end), accepted: ($t.accepted // ""), gate: $gate, conflict: $conflict}')"
+        human: (if $t.human_done then null else $t.human end), accepted: ($t.accepted // ""), gate: $gate, conflict: $conflict, ci_red: $ci_red}')"
     want="$(mirror_want "$facts")"
     [ -n "$want" ] || continue
     label="${want%%$'\t'*}"; reason="${want#*$'\t'}"
@@ -370,6 +454,7 @@ mirror_tick() {
   done < "$STATE/mtasks.jsonl"
   # Old cache entries (tasks gone for two days)
   find "$MCACHE" -type f -mmin +2880 -delete 2>/dev/null
+  mirror_sweep_closed "$m" || true
   [ "$m" = enforce ] && mirror_digest "$STATE/mleases.jsonl"
   return 0
 }

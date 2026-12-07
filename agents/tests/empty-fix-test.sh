@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# A CI fix that changed nothing while CI is red (mm PRs 7180, 7172, 7171, 7083, 7097 ended "Finished" with ai:review): empty-fix.sh
+# says why (infra | env | code) and re-runs the failed jobs for infrastructure. gh is a stub. Needs jq.
+set -euo pipefail
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
+fail() { echo "FAIL: $*" >&2; exit 1; }
+ok() { echo "ok: $*"; }
+awk '$0 == "  empty-fix.sh: |" { inside = 1; next } inside && /^  [^ ]/ { inside = 0 } inside { sub(/^    /, ""); print }' \
+  "$repo_root/agents/configmap-agent-config.yaml" > "$w/empty-fix.sh"
+[ -s "$w/empty-fix.sh" ] || fail "empty-fix.sh not found in the agent-config"
+source "$w/empty-fix.sh"
+cls() { printf '%s\n' "$1" > "$w/sum"; printf '%s\n' "$2" > "$w/fail"; empty_fix_class "$w/sum" "$w/fail"; }
+[ "$(cls $'Looked at it.\nNo-change reason: infra' 'x')" = infra ] && ok "agent says infra" || fail "infra"
+[ "$(cls $'Flaky.\n**No-change reason: Flaky.**' 'x')" = infra ] && ok "flaky counts as infra, markdown and case ignored" || fail "flaky"
+[ "$(cls $'Cannot install.\nNo-change reason: env' 'x')" = env ] && ok "agent says env" || fail "env"
+[ "$(cls $'No-change reason: code' 'Known problem of the repository CI')" = code ] && ok "the agent's reason wins over the CI report" || fail "agent wins"
+[ "$(cls 'nothing' $'> [!NOTE]\n> Known problem of the repository CI, most likely')" = infra ] && ok "a known CI failure is infra without a reason line" || fail "known"
+[ "$(cls 'nothing' 'dial tcp: ECONNRESET while pulling')" = infra ] && ok "a typical infrastructure error is infra" || fail "econnreset"
+[ "$(cls 'nothing' 'assertion failed: expected 3 got 4')" = code ] && ok "anything else is code" || fail "default code"
+# empty_fix_rerun: one POST per workflow run of the failed GitHub Actions jobs
+mkdir -p "$w/bin"; : > "$w/posts"
+cat > "$w/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *check-runs*) printf '%s\n' "https://github.com/o/r/actions/runs/111/job/1" "https://github.com/o/r/actions/runs/111/job/2" "https://github.com/o/r/actions/runs/222/job/3" ;;
+  *"-X POST"*rerun-failed-jobs*) echo "$*" >> "$POSTS" ;;
+esac
+STUB
+chmod +x "$w/bin/gh"
+PATH="$w/bin:$PATH" POSTS="$w/posts" empty_fix_rerun o/r abc && [ "$(wc -l < "$w/posts")" = 2 ] && grep -q runs/111/ "$w/posts" && grep -q runs/222/ "$w/posts" \
+  && ok "the failed workflow runs are re-run once each" || fail "rerun: $(cat "$w/posts")"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$w/bin/gh"
+PATH="$w/bin:$PATH" empty_fix_rerun o/r abc && fail "no GitHub Actions job must not count as a re-run" || ok "no job to re-run: not started"
+echo "all empty-fix tests passed"

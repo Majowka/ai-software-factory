@@ -163,6 +163,8 @@ def step_state:
        ( if $finished | not then
            ":hourglass_flowing_sand: **Running**\(if $current then ": \($current.key | stage_label($run.pipeline))" else "" end)"
            + " · \(since($now; $t0 // $now) | dur) so far"
+         elif $ok and ($ann["ai-factory/no-change"] // "") != "" then
+           ":information_source: **Finished without changes** in \((($t1 // $now) - ($t0 // $t1 // $now)) | dur): \($ann["ai-factory/no-change"])"
          elif $ok then
            ":white_check_mark: **Finished** in \((($t1 // $now) - ($t0 // $t1 // $now)) | dur)\($split)"
            + (if $pr != "" then " · pull request: \($pr)" else "" end)

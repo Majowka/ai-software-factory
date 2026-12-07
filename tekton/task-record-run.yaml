@@ -33,7 +33,7 @@ spec:
       optional: true
   results:
     - name: summary
-      description: 'JSON: {agents: [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], tokens?: {i, o, r, cr, cw, t, usd}, pr_url?, pushed?, skipped?, questions?, verify_failed?, gate?, gates? ([[name, p|f|w|i, seconds]] of the last verify attempt), oom? (out/oom of verify), plan_json? (ok|invalid|absent: plan.json of the plan step), size? (S|M|L), confidence? (high|low), approach? (one sentence, <=200 chars, untrusted text), plan_sha? (16 hex of plan.md), plan_engine?, plan_comment_id? (id of the posted plan comment), awaiting_go? (the plan gate held the run: the plan waits for @ai go), plan_gate? ({mode: off|observe|enforce, size: s|m|l|null, hold: bool}), needs_human? (why a person must act: CI, bloker recenzji, konflikt, budżet), factory_config? (<status>@<commit> of .factory/factory.yaml), tsize? (s|m|l of the task), tsize_src? (human|plan|triage), diff_gate? ({mode: off|observe|enforce, reasons: [factory|protected|classB|count], files: N} of the diff gate in publish), skills? ({arm: on|off|shadow, learned: [skill names]} of the learned skills, agent-home.sh), initiator? (maintainer|bot: who started the run), truncated?}'
+      description: 'JSON: {agents: [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], tokens?: {i, o, r, cr, cw, t, usd}, pr_url?, pushed?, skipped?, questions?, verify_failed?, gate?, gates? ([[name, p|f|w|i, seconds]] of the last verify attempt), oom? (out/oom of verify), plan_json? (ok|invalid|absent: plan.json of the plan step), size? (S|M|L), confidence? (high|low), approach? (one sentence, <=200 chars, untrusted text), plan_sha? (16 hex of plan.md), plan_engine?, plan_comment_id? (id of the posted plan comment), awaiting_go? (the plan gate held the run: the plan waits for @ai go), plan_gate? ({mode: off|observe|enforce, size: s|m|l|null, hold: bool}), needs_human? (why a person must act: CI, CI: brak zmian ..., bloker recenzji, konflikt, budżet), ci_rerun? (a fix that changed nothing re-ran the failed CI jobs: infrastructure or flaky), factory_config? (<status>@<commit> of .factory/factory.yaml), tsize? (s|m|l of the task), tsize_src? (human|plan|triage), diff_gate? ({mode: off|observe|enforce, reasons: [factory|protected|classB|count], files: N} of the diff gate in publish), skills? ({arm: on|off|shadow, learned: [skill names]} of the learned skills, agent-home.sh), initiator? (maintainer|bot: who started the run), truncated?}'
   volumes:
     - name: config
       configMap:
@@ -136,7 +136,7 @@ spec:
           --arg ws_mb "$(du -sm /workspace 2>/dev/null | cut -f1)" \
           --arg pr_url "$(first "$out/pr-url.txt")" --arg pushed "$(first "$out/pushed" | cut -c1-12)" \
           --arg skipped "$([ -f /workspace/skip ] && echo 1)" --arg verify_failed "$([ -f "$out/verify-failed" ] && echo 1)" \
-          --arg questions "$([ -s "$out/questions.md" ] && echo 1)" --arg needs_human "$(first "$out/needs-human" | cut -c1-60)" \
+          --arg questions "$([ -s "$out/questions.md" ] && echo 1)" --arg needs_human "$(first "$out/needs-human" | cut -c1-60)" --arg ci_rerun "$([ -f "$out/ci-rerun" ] && echo 1)" \
           --argjson gates "${gates:-[]}" --arg gate "$gate" --arg oom "$oom" --arg plan_json "$plan_json" --argjson plan_meta "$plan_meta" \
           --arg plan_sha "$plan_sha" --arg plan_engine "$plan_engine" --arg plan_comment_id "$plan_comment_id" --arg awaiting_go "$awaiting_go" --argjson pg "${pg:-null}" \
           --arg size "$(printf '%s' "$size_line" | cut -d' ' -f1 | grep -E '^[sml]$' || true)" \
@@ -161,6 +161,7 @@ spec:
            + (if $awaiting_go != "" then {awaiting_go: true} else {} end)
            + (if $pg != null then {plan_gate: $pg} else {} end)
            + (if $needs_human != "" then {needs_human: $needs_human} else {} end)
+           + (if $ci_rerun != "" then {ci_rerun: true} else {} end)
            + (if $dg != null then {diff_gate: $dg} else {} end)
            + (if $sk != null then {skills: $sk} else {} end)
            + (if $initiator != "" then {initiator: $initiator} else {} end)

@@ -749,12 +749,27 @@ gql() { echo "$1" >> "$w/gql.log"; printf 'HTTP/2 429\r\nRetry-After: 120\r\n\r\
 mirror_tick > /dev/null 2>&1; rc=$?
 [ "$rc" = 1 ] && [ "$(cat "$BACKOFF_FILE")" -gt "$(date +%s)" ] && ! budget_take 1 && ok "mirror: 429 ends the tick and stops every write until Retry-After" || bad "mirror 429: rc=$rc"
 # Older closed / merged pull requests of a task lose their stale state labels, an open one is left alone
-BACKOFF_FILE="$w/none"; budget_take() { return 0; }; mirror_repo_labels() { printf 'ai:working Lw\nai:review Lr\nai:done Ld\n'; }
+BACKOFF_FILE="$w/none"; budget_take() { return 0; }; mirror_repo_labels() { printf 'ai:working Lw\nai:review Lr\nai:done Ld\nai:needs-human Lh\n'; }
 gql() { echo "$1" >> "$w/gql.log"; echo "{}" > "$2"; echo 200; }
 : > "$w/gql.log"; MIRROR_ECHO_FILE="$w/echo2.log"
 mirror_stale_prs o/r#80 '[{"key":"o/r#81","node_id":"P81","state":"closed","labels":["ai:working","bug"]},{"key":"o/r#82","node_id":"P82","state":"closed","labels":["ai:done"]},{"key":"o/r#83","node_id":"P83","state":"closed","labels":[]},{"key":"o/r#84","node_id":"P84","state":"open","labels":["ai:review"]}]' enforce
 [ "$(grep -c mutation "$w/gql.log")" = 1 ] && grep -q 'removeLabelsFromLabelable(input: {labelableId: \\"P81\\", labelIds: \[\\"Lw\\"\]})' "$w/gql.log" && ! grep -q 'P82\|P83\|P84' "$w/gql.log" \
   && ok "mirror: a closed older PR loses its state label, ai:done / none / open ones are untouched" || bad "stale prs: $(cat "$w/gql.log")"
+# Sweep: closed / merged PRs with a stale state label are found by GitHub search alone (no Lease, no task entry)
+FACTORY_REPOS="o/r"; MCACHE="$w/sweepcache"; mkdir -p "$MCACHE"; rm -f "$MCACHE"/*.sweep; : > "$w/gql.log"; : > "$STATE_DIR/mtasks.jsonl"
+printf '%s\n' '{"task":"o/r#201","mirror":"ai:review","prs":["o/r#202"]}' > "$STATE_DIR/mtasks.jsonl"
+gapi_get() { echo "get $1" >> "$w/gh.log"; jq -n '{items: [
+  {number: 191, node_id: "P191", state: "closed", pull_request: {merged_at: "2026-12-03T10:00:00Z"}, labels: [{name: "ai:working"}]},
+  {number: 192, node_id: "P192", state: "closed", pull_request: {}, labels: [{name: "ai:needs-human"}, {name: "ai:done"}]},
+  {number: 202, node_id: "P202", state: "closed", pull_request: {}, labels: [{name: "ai:review"}]},
+  {number: 193, node_id: "P193", state: "closed", labels: [{name: "ai:review"}]}]}' > "$3"; echo 200; }
+mirror_sweep_closed enforce
+grep -q 'removeLabelsFromLabelable(input: {labelableId: \\"P191\\", labelIds: \[\\"Lw\\"\]})' "$w/gql.log" \
+  && grep -q 'P192' "$w/gql.log" && ! grep -q 'P202\|P193' "$w/gql.log" \
+  && grep -q 'search/issues?q=repo%3Ao%2Fr' "$w/gh.log" \
+  && ok "sweep: stale labels of closed / merged PRs without a Lease are removed; a PR of a live task and a plain issue are left alone" || bad "sweep: $(cat "$w/gql.log")"
+: > "$w/gql.log"; mirror_sweep_closed enforce
+[ ! -s "$w/gql.log" ] && ok "sweep: runs at most once per MIRROR_SWEEP_EVERY" || bad "sweep ran again"
 rm -f "$BACKOFF_FILE" "$MODE_DIR/mirror"
 : > "$w/gql.log"; mirror_tick; [ ! -s "$w/gql.log" ] && ok "mirror off: no GitHub call" || bad "mirror off called GitHub"
 
@@ -942,6 +957,11 @@ while IFS=';' read -r facts expect name; do
   [ "$got" = "$expect" ] && ok "mirror rule: $name" || bad "mirror rule $name: got '$got', want '$expect'"
 done <<EOF2
 {outcome: {status: "succeeded", skipped: true, needs_human: "CI"}, pr: {state: "open", merged: false, auto_merge: false}};ai:needs-human|CI;ci-fix attempts used up -> needs-human CI
+{outcome: {status: "succeeded", needs_human: "CI: brak zmian, błąd kodu"}, pr: {state: "open", merged: false, auto_merge: false}};ai:needs-human|CI: brak zmian, błąd kodu;empty fix of a code failure -> needs-human, not review
+{outcome: {status: "succeeded", ci_rerun: true, done: "$(date -u -d "@$((now - 300))" +%FT%TZ)"}, pr: {state: "open", merged: false, auto_merge: false}};ai:working|CI uruchomione ponownie;empty fix re-ran the CI jobs -> working, not review
+{outcome: {status: "succeeded", ci_rerun: true, done: "$(date -u -d "@$((now - 7200))" +%FT%TZ)"}, pr: {state: "open", merged: false, auto_merge: false}};ai:review|;the CI re-run is old -> review again
+{outcome: {status: "succeeded", ci_rerun: true, done: "$(date -u -d "@$((now - 7200))" +%FT%TZ)"}, ci_red: "red", pr: {state: "open", merged: false, auto_merge: false}};ai:needs-human|CI: czerwone po ponownym uruchomieniu;CI red after the re-run -> needs-human, not review
+{outcome: {status: "succeeded", ci_rerun: true, done: "$(date -u -d "@$((now - 7200))" +%FT%TZ)"}, ci_red: "unknown", pr: {state: "open", merged: false, auto_merge: false}};;checks unreadable after the re-run -> no opinion, not review
 {outcome: {status: "succeeded", needs_human: "bloker recenzji"}, pr: {state: "open", merged: false, auto_merge: false}};ai:needs-human|bloker recenzji;review blocker after the fix rounds -> needs-human
 {outcome: {status: "succeeded", needs_human: "bloker recenzji"}, pr: {state: "open", merged: false, auto_merge: true}};ai:merge|;a person turned auto-merge on -> merge
 {outcome: {status: "succeeded", needs_human: "budżet"}};ai:needs-human|budżet;over budget -> needs-human budżet
