@@ -691,8 +691,9 @@ spec:
     # Factory configuration of the repository (.factory/factory.yaml from the default branch) and the labels of the
     # issue / PR, as a bundle checked by digest: its own TaskRun, before any agent step (docs/factory-yaml.md)
     - name: load-factory-config
-      runAfter:
-        - authorize
+      # No runAfter: runs in parallel to authorize (one pod fewer in the row before the agent, ~7-10 s). It only reads the
+      # default-branch config and labels; every task that acts (agent, review, publish) still comes after authorize
+      # through print-event/prepare, so an unauthorized run ends at authorize before any agent work.
       taskRef:
         name: load-factory-config
       params:

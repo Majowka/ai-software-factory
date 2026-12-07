@@ -135,8 +135,9 @@ spec:
       # With both volumes, as the first pod that uses `work`: it binds `work` and `skills` on one node and makes the
       # skills directory (the former fetch-skills task, task-load-factory-config.yaml). Parallel to print-event, which
       # only prints: one pod fewer in a row before the agent.
-      runAfter:
-        - authorize
+      # No runAfter: runs in parallel to authorize (one pod fewer in the row before the agent, ~7-10 s). It only reads the
+      # default-branch config and labels; every task that acts (agent, review, publish) still comes after authorize
+      # through print-event/prepare, so an unauthorized run ends at authorize before any agent work.
       taskRef:
         name: load-factory-config
       params:
