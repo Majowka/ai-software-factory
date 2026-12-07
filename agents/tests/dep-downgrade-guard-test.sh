@@ -48,6 +48,12 @@ rm -rf "$out"; printf 'Update dependency typescript to v5\n' > "$w/title"
 [ -z "$(python3 "$w/guard.py" "$w/r" "$start2" "$out" "$w/title")" ] && [ ! -e "$out/needs-human" ] && ok "head matches the target: silent" || bad "head check false positive"
 rm -rf "$out"; printf 'Update dependency eslint to v9\n' > "$w/title"
 [ -z "$(python3 "$w/guard.py" "$w/r" "$start2" "$out" "$w/title")" ] && ok "package not in the repo: silent" || bad "false positive on another package"
+# peerDependencies and open-ended ranges are not "the version the repository builds with": no false positive
+git checkout -q . ; rm -rf "$out"; mkdir -p lib; echo '{"peerDependencies":{"typescript":">=4.5"},"devDependencies":{"typescript":">=5.0.0"}}' > lib/package.json
+echo '{"devDependencies":{"typescript":"^7.0.0"}}' > frontend/package.json
+printf 'Update dependency typescript to v7\n' > "$w/title"
+[ -z "$(python3 "$w/guard.py" "$w/r" "$(git rev-parse HEAD)" "$out" "$w/title")" ] && [ ! -e "$out/needs-human" ] && ok "peer and open-ended ranges are ignored by the head check" || bad "false positive on a peer range"
+rm -f lib/package.json; git checkout -q .
 # wiring
 grep -q 'dep_guard_run' "$w/agent-run.sh" && grep -q 'IMPLEMENT|FIX|CI_FIX' "$w/agent-run.sh" && grep -q '/workspace/dep-pr' "$w/agent-run.sh" && ok "agent-run.sh runs it for implement/fix/ci-fix on dependency PRs" || bad "not wired"
 grep -q 'dep-pr' "$repo_root/tekton/pipeline-pr-comment-agent.yaml" && ok "pr-comment-agent marks dependency pull requests" || bad "no marker"

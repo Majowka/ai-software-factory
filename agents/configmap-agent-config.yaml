@@ -2302,7 +2302,8 @@ data:
                 try: deps = pkg_deps(open(os.path.join(repo, f)).read())
                 except Exception: continue
                 for (sec, k), v in deps.items():
-                    if k != pkg: continue
+                    if k != pkg or sec == "peerDependencies": continue   # a peer range (>=4.5) is a promise to users, not the version the repository builds with
+                    if str(v).strip().startswith((">", "<")): continue    # open-ended range: not comparable to a target
                     cur = ver(v)
                     if cur and cur[:len(target)] < target:
                         low.append(f"{f}: {k} {v}")
