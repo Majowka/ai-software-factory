@@ -951,6 +951,16 @@ A task of a repository outside `FACTORY_REPOS` (a `FACTORY_ALL_REPOS` run, e.g. 
 installation) is not read by reconcile (that token cannot): it is its own task, not `unknown`, so its waiting run is
 started like any other instead of staying `PipelineRunPending` for ever; the run itself uses the full installation token.
 
+**Router (`ROUTER=on`).** For a task without an `engine` label, a fixed engine (reviews) or a `.factory/factory.yaml` engine,
+`agent-run.sh` scores every engine that has credentials and is not blocked: `remaining x speed x home bonus`, and the best one
+runs the task (the fallbacks stay). `remaining`: OpenCode from its usage endpoint, agy from `agy -p /usage` (no tokens; 0 under the
+`AGY_MIN_*` reserve), both counted as full while half is left; Claude 0 above the hard threshold, `ROUTER_CLAUDE_SOFT` (0.4) above
+`CLAUDE_MIX_5H_PCT` / `CLAUDE_MIX_7D_PCT` (35 / 50, Lease `llm-block-claude-soft`), else 1. `speed` counts only on the critical path
+(`ROUTER_CRITICAL`: plan, implement, fix, ci-fix): `ROUTER_SPEED_AGY` 0.6, because agy's plan on mesh-manager takes 150-310 s;
+triage, requirements and the rest pay no speed penalty, and a tie there goes to agy before Claude. The decision and its reason are
+in the task log (`Router: ...`) and in the run log (`route`). `ROUTER=off` (the default without routing.env) routes as before.
+Tests: `agents/tests/router-test.sh`.
+
 **Claude usage threshold.** The Claude Max subscription is shared with people: when Claude Code warns that the 5-hour
 window is at `CLAUDE_MAX_5H_PCT` (50) % or the week at `CLAUDE_MAX_7D_PCT` (70) % (routing.env), `agent-run.sh` reports
 the engine used up until the reset (`llm-block-claude`), and no task calls Claude before it: its tasks go to OpenCode,

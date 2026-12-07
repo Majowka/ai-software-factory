@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Router of agent-run.sh (router_remaining / router_pick): the score of an engine is remaining x speed x home bonus; the speed
+# counts only for the critical-path tasks. The functions are cut out of the ConfigMap and run with stubs for pick,
+# llm_block_until, curl and agy. Needs bash, jq, awk.
+set -uo pipefail
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
+fails=0
+check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
+cm="$repo_root/agents/configmap-agent-config.yaml"
+awk '/^    router_remaining\(\) \{/ { on = 1 } on && /^    if \[ "\$\(pick ROUTER off\)" = on \]/ { exit } on { sub(/^    /, ""); print }' "$cm" > "$w/router.sh"
+check "the guard: no label, no fixed engine (nofb, AGENT_ENGINE_FIXED), no factory.yaml engine" 'grep -q "pick ROUTER off)\" = on \] && \[ -z \"\${label:-}\" \] && \[ -z \"\$nofb\" \] && \[ -z \"\${AGENT_ENGINE_FIXED:-}\" \] && \[ -z \"\${fc_engine:-}\" \]" "$cm"'
+check "router functions found" '[ -s "$w/router.sh" ] && grep -q "^router_pick()" "$w/router.sh"'
+mkdir -p "$w/bin" "$w/home"
+export HOME="$w/home" PATH="$w/bin:$PATH"
+# agy stub: prints a /usage reading from $AGY_5H / $AGY_WEEK
+cat > "$w/bin/agy" <<'AG'
+#!/usr/bin/env bash
+printf '{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":%s},{"window":"5h","remaining_fraction":%s}]}]}}}' "${AGY_WEEK:-0.8}" "${AGY_5H:-0.9}"
+AG
+cat > "$w/bin/curl" <<'CU'
+#!/usr/bin/env bash
+printf '{"usage":{"rolling":{"status":"%s","percent":%s},"weekly":{"status":"ok","percent":10}}}' "${OC_STATUS:-ok}" "${OC_PCT:-20}"
+CU
+chmod +x "$w/bin/"*
+printf 'x' | base64 > "$w/auth"; tar -czf "$w/a.tgz" -C "$w" auth 2>/dev/null; export AGY_AUTH="$(base64 -w0 "$w/a.tgz")"
+export CLAUDE_CODE_OAUTH_TOKEN=t OPENCODE_API_KEY=k
+cat > "$w/h.sh" <<'H'
+pick() { local v="$1"; shift; printf '%s' "${!v:-${1:-}}"; }
+H
+run() { # <task> <engine> <claude block: none|soft|hard> <oc block 0/1> -> route_reason
+  ( source "$w/h.sh"; source "$w/router.sh"
+    llm_block_until() { case "$1:$CB:$OB" in claude:hard:*) echo 9999999999 ;; claude-soft:soft:*|claude-soft:hard:*) echo 9999999999 ;; opencode:*:1) echo 9999999999 ;; *) echo 0 ;; esac; }
+    grep() { if [ "$1" = -qw ]; then return 0; fi; command grep "$@"; }
+    task="$1"; engine="$2"; CB="$3"; OB="$4"; router_pick && echo "$engine_routed|$route_reason" )
+}
+sed -i 's/^pick()/pick()/' "$w/h.sh"
+export ROUTER_SPEED_OPENCODE=1 ROUTER_SPEED_CLAUDE=1 ROUTER_SPEED_AGY=0.6 ROUTER_CLAUDE_SOFT=0.4 ROUTER_HOME_BONUS=1.1
+r="$(run IMPLEMENT opencode none 0)"; check "implement, OpenCode 20% used (80% left counts as full): OpenCode (home engine)" '[[ "$r" == opencode\|* ]]'
+r="$(OC_PCT=70 run IMPLEMENT opencode none 0)"; check "implement, OpenCode 70% used: Claude takes over" '[[ "$r" == claude\|* ]]'
+r="$(run TRIAGE claude soft 0)"; check "triage, Claude above the mix threshold, OpenCode free: OpenCode (no Claude load)" '[[ "$r" == opencode\|* ]]'
+r="$(run PLAN claude none 1)"; check "plan, OpenCode out, Claude fresh: Claude" '[[ "$r" == claude\|* ]]'
+r="$(run PLAN claude soft 1)"; check "plan, OpenCode out, Claude above the mix threshold: agy (0.6 > 0.44)" '[[ "$r" == agy\|* ]]'
+r="$(run TRIAGE opencode none 1)"; check "triage, OpenCode out: agy (no speed penalty, ties spare Claude), reason is logged" '[[ "$r" == agy\|*"(not-critical;"* ]]'
+r="$(run PLAN claude hard 1)"; check "plan, Claude and OpenCode blocked: agy" '[[ "$r" == agy\|* ]]'
+r="$(run IMPLEMENT opencode none 0)"; check "agy is not read when it cannot beat OpenCode (critical, 0.6 < 1.1)" '[[ "$r" == opencode\|* && "$r" != *agy=* ]]'
+r="$(AGY_5H=0.05 run PLAN claude hard 1 || echo none)"; check "everything blocked or under the reserve: no pick" '[ "$r" = none ]'
+echo "$r" > /dev/null
+[ "$fails" -eq 0 ] && echo "all tests passed" || { echo "$fails failed"; exit 1; }
