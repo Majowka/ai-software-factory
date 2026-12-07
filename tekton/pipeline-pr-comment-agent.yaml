@@ -1019,13 +1019,15 @@ spec:
                 EF_CLASS="$(empty_fix_class /workspace/out/summary.md /workspace/ci-failures.md)"
                 EF_WHY=""
                 if [ "$EF_CLASS" = infra ]; then
-                  if gh api --paginate "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" --jq '.[] | select(.user.type == "Bot") | .body' 2>/dev/null \
-                       | grep -qF "<!-- factory:ci-rerun ${PR_HEAD} -->"; then
+                  # The once-per-commit limit needs the comment history: an unreadable one is not "no re-run yet"
+                  if ! EF_HIST="$(gh api --paginate "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" --jq '.[] | select(.user.type == "Bot") | .body' 2>/dev/null)"; then
+                    EF_CLASS=code; EF_WHY="the comment history could not be read, so the once-per-commit limit of the CI re-run cannot be checked"
+                  elif grep -qF "<!-- factory:ci-rerun ${START_SHA} -->" <<<"$EF_HIST"; then
                     EF_CLASS=code; EF_WHY="CI failed again after a re-run of the jobs, so it is not only flaky infrastructure"
-                  elif empty_fix_rerun "$REPO_FULL_NAME" "$PR_HEAD"; then
+                  elif empty_fix_rerun "$REPO_FULL_NAME" "$START_SHA"; then
                     echo 1 > /workspace/out/ci-rerun
                     ( source /config/run-note.sh && run_note no-change "CI, infrastructure: jobs re-run" ) || true
-                    { printf '<!-- factory:ci-rerun %s -->\n:information_source: **No changes, reason: infrastructure or a flaky check, not caused by this pull request.** The failed CI jobs of `%s` were started again. If they fail again, a person is asked.\n\n' "$PR_HEAD" "${PR_HEAD:0:7}"
+                    { printf '<!-- factory:ci-rerun %s -->\n:information_source: **No changes, reason: infrastructure or a flaky check, not caused by this pull request.** The failed CI jobs of `%s` were started again. If they fail again, a person is asked.\n\n' "$START_SHA" "${START_SHA:0:7}"
                       cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.ef.md
                     mv /workspace/out/summary.ef.md /workspace/out/summary.md
                   else
@@ -1041,7 +1043,7 @@ spec:
                 if [ "$EF_CLASS" != infra ]; then
                   mkdir -p /workspace/out && echo "$EF_NH" > /workspace/out/needs-human
                   ( source /config/run-note.sh && run_note no-change "CI, ${EF_CLASS}: a person is needed" ) || true
-                  { printf ':x: **No changes, reason: %s.** CI of `%s` is still failing and nothing was pushed, so this pull request needs a person (label `ai:needs-human`).\n\n' "$EF_WHY" "${PR_HEAD:0:7}"
+                  { printf ':x: **No changes, reason: %s.** CI of `%s` is still failing and nothing was pushed, so this pull request needs a person (label `ai:needs-human`).\n\n' "$EF_WHY" "${START_SHA:0:7}"
                     cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.ef.md
                   mv /workspace/out/summary.ef.md /workspace/out/summary.md
                 fi
