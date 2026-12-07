@@ -51,13 +51,15 @@ echo "$r" > /dev/null
 awk '/^    review_engine_route\(\) \{/ { on = 1 } on { sub(/^    /, ""); print } on && /^}$/ { exit }' "$cm" > "$w/rev.sh"
 check "review_engine_route found" '[ -s "$w/rev.sh" ] && grep -q "^review_engine_route()" "$w/rev.sh"'
 mkdir -p "$w/cfg"
-printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_SOFT=0.4\n' > "$w/cfg/routing.env"
+printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_SOFT=0.4\nROUTER_REVIEW_SPEED_AGY=0.8\n' > "$w/cfg/routing.env"
 cat > "$w/cfg/llm-slot.sh" <<'LS'
 llm_block_until() { case "$1" in opencode) [ "${B_OC:-0}" = 1 ] && echo 9999999999 || echo 0 ;; agy) [ "${B_AGY:-0}" = 1 ] && echo 9999999999 || echo 0 ;; claude) [ "${B_CL:-0}" = 1 ] && echo 9999999999 || echo 0 ;; claude-soft) [ "${B_CLS:-0}" = 1 ] && echo 9999999999 || echo 0 ;; esac; }
 LS
 rv() { ( AGENT_CONFIG_DIR="$w/cfg"; source "$w/rev.sh"; review_engine_route "$1" "$2" ); }
 check "review: implemented by Claude, OpenCode blocked: agy reviews" '[ "$(B_OC=1 rv claude opencode)" = agy ]'
-check "review: implemented by OpenCode, Claude fresh: agy before Claude (spares Claude)" '[ "$(rv opencode claude)" = agy ]'
+check "review: implemented by OpenCode, Claude fresh: Claude (agy is slower, 0.8 < 1: no review on agy at a tie)" '[ "$(rv opencode claude)" = claude ]'
+check "review: implemented by OpenCode, Claude above the mix threshold (0.4): agy (0.8 > 0.4)" '[ "$(B_CLS=1 rv opencode claude)" = agy ]'
+check "review: implemented by Claude, OpenCode and agy both free: OpenCode (the tie is not agy's)" '[ "$(rv claude opencode)" = opencode ]'
 check "review: implemented by agy, OpenCode blocked: Claude" '[ "$(B_OC=1 rv agy claude)" = claude ]'
 check "review: implemented by OpenCode, agy blocked: Claude" '[ "$(B_AGY=1 rv opencode claude)" = claude ]'
 check "review: implemented by Claude, OpenCode and agy blocked: the default reviewer" '[ "$(B_OC=1 B_AGY=1 rv claude opencode)" = opencode ]'
