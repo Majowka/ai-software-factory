@@ -358,7 +358,7 @@ mirror_sweep_closed() {
 # ai:review is not swept: an open pull request waits for a person in it legitimately. Removal is mirror_stale_prs.
 MIRROR_IDLE_HOURS="${MIRROR_IDLE_HOURS:-6}"
 mirror_sweep_idle() {
-  local m="$1" repo f q code prs skip cutoff
+  local m="$1" repo f q code prs skip cutoff page ok
   [ -n "${FACTORY_REPOS:-}" ] || return 0
   skip="$(jq -sc '[.[] | select((.active // false) or (.pending // false)) | .task, (.prs[]?)]' "$STATE/mtasks.jsonl" 2>/dev/null || echo '[]')"
   skip="$(jq -sc --argjson s "$skip" '$s + [.[] | select(.done == null) | .key]' "$STATE/runs.jsonl" 2>/dev/null || echo "$skip")"
@@ -368,15 +368,23 @@ mirror_sweep_idle() {
     f="$MCACHE/$(printf '%s' "$repo" | tr '/' '_').idle"
     [ -z "$(find "$f" -mmin -$(( MIRROR_SWEEP_EVERY / 60 )) 2>/dev/null)" ] || continue
     q="$(printf 'repo:%s is:open label:"ai:working","ai:queued" updated:<%s' "$repo" "$cutoff" | jq -sRr '@uri')"
-    code="$(gapi_get "search/issues?q=${q}&per_page=${MIRROR_SWEEP_PER_RUN}" "" "$STATE/idle.json" "$STATE/idle.headers")"
-    case "$code" in
-      200) ;;
-      403|429) backoff "$STATE/idle.headers" "$STATE/idle.json" || true; return 1 ;;
-      *) echo "mirror: idle sweep of ${repo} failed (HTTP ${code})" >&2; continue ;;
-    esac
+    # Up to MIRROR_SWEEP_PAGES pages: live items (skipped) come back every run and must not starve the idle ones
+    prs="[]"; page=1; ok=1
+    while [ "$page" -le "$MIRROR_SWEEP_PAGES" ]; do
+      code="$(gapi_get "search/issues?q=${q}&per_page=${MIRROR_SWEEP_PER_RUN}&page=${page}" "" "$STATE/idle.json" "$STATE/idle.headers")"
+      case "$code" in
+        200) ;;
+        403|429) backoff "$STATE/idle.headers" "$STATE/idle.json" || true; return 1 ;;
+        *) echo "mirror: idle sweep of ${repo} failed (HTTP ${code})" >&2; ok=0; break ;;
+      esac
+      prs="$(jq -c --arg r "$repo" --argjson skip "$skip" --argjson acc "$prs" '$acc + [.items[]? | {key: "\($r)#\(.number)", node_id, state: .state, idle: true,
+        labels: [.labels[]?.name | select(. == "ai:working" or . == "ai:queued")]} | select((.labels | length) > 0) | select(.key as $k | $skip | index($k) | not)]' "$STATE/idle.json" 2>/dev/null)"
+      [ "$(jq '.items | length' "$STATE/idle.json" 2>/dev/null || echo 0)" -ge "$MIRROR_SWEEP_PER_RUN" ] || break
+      page=$((page + 1))
+    done
+    [ "$ok" = 1 ] || continue
     : > "$f"
-    prs="$(jq -c --arg r "$repo" --argjson skip "$skip" '[.items[]? | {key: "\($r)#\(.number)", node_id, state: .state, idle: true,
-      labels: [.labels[]?.name | select(. == "ai:working" or . == "ai:queued")]} | select((.labels | length) > 0) | select(.key as $k | $skip | index($k) | not)]' "$STATE/idle.json" 2>/dev/null)"
+    prs="$(jq -c --argjson n "$MIRROR_SWEEP_PER_RUN" '.[:$n]' <<<"$prs")"
     [ -n "$prs" ] && [ "$prs" != "[]" ] || continue
     mirror_stale_prs "${repo}#idle" "$prs" "$m"
   done
