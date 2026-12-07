@@ -405,7 +405,7 @@ mounted at `/config`:
 
 | Task | Where | Default engine |
 |---|---|---|
-| `PLAN` | `plan` step of the three event pipelines | `claude` (`opus`) |
+| `PLAN` | `plan` step of the three event pipelines | `claude` (`sonnet`; `opus` only for size L, `CLAUDE_MODEL_PLAN_L`) |
 | `IMPLEMENT` | `agent` step of the three event pipelines | `opencode`; `claude` (`sonnet`) for bug issues |
 | `FIX` | build-fix attempts and self-review fixes in `verify-build` | `opencode` |
 | `CI_FIX` | `agent` step of `pr-comment-agent` started by a failed CI check (section 6.10) | `opencode` |
@@ -419,7 +419,7 @@ AGENT_ENGINE_IMPLEMENT=opencode
 AGENT_ENGINE_IMPLEMENT_BUG=claude       # bug issues (labels as in regression-test.sh): <VAR>_<TASK>_BUG first
 OPENCODE_MODEL=opencode-go/deepseek-v4.1-flash # per task: OPENCODE_MODEL_<TASK>
 CLAUDE_MODEL=sonnet                     # per task: CLAUDE_MODEL_<TASK>
-CLAUDE_MODEL_PLAN=opus
+CLAUDE_MODEL_PLAN=sonnet                # no size: Sonnet; CLAUDE_MODEL_PLAN_L=opus for size L
 ```
 
 **Fallback.** A task routed to `claude` runs on OpenCode instead when the `claude-code-oauth` secret is missing, or
