@@ -354,7 +354,7 @@ data:
     # (2026-11-25). OpenCode retries a 429 by itself (it only shows in its own log), so the run gets slow, not red.
     LLM_SLOTS_OPENCODE=8
     # Claude Max 5x: the limit is usage per 5 h window, not parallel calls; Claude falls back to OpenCode when it hits it.
-    LLM_SLOTS_CLAUDE=3
+    LLM_SLOTS_CLAUDE=5
     # The subscription is shared with people: no task calls Claude while its 5-hour window is at CLAUDE_MAX_5H_PCT % or
     # the week at CLAUDE_MAX_7D_PCT % (read from Claude Code's usage warnings; Lease llm-block-claude until the reset).
     # Its tasks go to OpenCode meanwhile.
@@ -1461,6 +1461,10 @@ data:
         return 0
       fi
       echo "$ticket" > "$_llm_cur"
+      # Short tasks (review, fix, ci-fix) go ahead of plan / implement in the queue (2026-12-07: reviews waited behind them)
+      case "${t_note:-}" in
+        *review*|*fix*) _llm_k PUT "/$ticket" "$(jq -c '.metadata.labels["ai-factory/llm-prio"] = "0"' "$_llm_out")" >/dev/null ;;
+      esac
       _llm_tidy_slots
       _llm_heartbeat & _llm_hb_pid=$!
       trap 'llm_slot_release' EXIT
@@ -1469,7 +1473,7 @@ data:
         # Live tickets of this engine in arrival order; stale ones (dead pods) are skipped and deleted after an hour
         code="$(_llm_k GET "?labelSelector=ai-factory%2Fllm-queue%3D${engine}")"
         if [ "$code" = 200 ]; then
-          pos="$(jq -r --arg me "$ticket" "$_llm_jq_alive"' [.items[] | select(alive)] | sort_by(.spec.acquireTime, .metadata.name)
+          pos="$(jq -r --arg me "$ticket" "$_llm_jq_alive"' [.items[] | select(alive)] | sort_by(.metadata.labels["ai-factory/llm-prio"] // "1", .spec.acquireTime, .metadata.name)
             | map(.metadata.name) | index($me) // 0' "$_llm_out")"
           for t in $(jq -r '.items[] | select((((.spec.renewTime // "1970-01-01T00:00:00Z") | sub("\\.[0-9]+Z$"; "Z")
               | fromdateiso8601) + 3600) < now) | .metadata.name' "$_llm_out"); do _llm_k DELETE "/$t" >/dev/null; done
