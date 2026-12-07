@@ -57,87 +57,14 @@ spec:
           value: $(params.repo-full-name)
         - name: author
           value: $(params.comment-author)
-    - name: print-event
-      runAfter:
-        - authorize
-      params:
-        - name: event-type
-          value: $(params.event-type)
-        - name: repo-full-name
-          value: $(params.repo-full-name)
-        - name: pr-number
-          value: $(params.pr-number)
-        - name: pr-title
-          value: $(params.pr-title)
-        - name: branch
-          value: $(params.branch)
-        - name: comment-author
-          value: $(params.comment-author)
-        - name: comment-body
-          value: $(params.comment-body)
-      taskSpec:
-        params:
-          - name: event-type
-            type: string
-          - name: repo-full-name
-            type: string
-          - name: pr-number
-            type: string
-          - name: pr-title
-            type: string
-          - name: branch
-            type: string
-          - name: comment-author
-            type: string
-          - name: comment-body
-            type: string
-        steps:
-          - name: print
-            image: registry.access.redhat.com/ubi9/ubi-minimal:latest
-            env:
-              - name: EVENT_TYPE
-                value: $(params.event-type)
-              - name: REPO_FULL_NAME
-                value: $(params.repo-full-name)
-              - name: PR_NUMBER
-                value: $(params.pr-number)
-              - name: PR_TITLE
-                value: $(params.pr-title)
-              - name: BRANCH
-                value: $(params.branch)
-              - name: COMMENT_AUTHOR
-                value: $(params.comment-author)
-              - name: COMMENT_BODY
-                value: $(params.comment-body)
-            script: |
-              #!/usr/bin/env bash
-              set -euo pipefail
-
-              # fallback when the event carries no head branch: ask the public GitHub API (display only)
-              if [ -z "$BRANCH" ]; then
-                BRANCH="$(curl -fsS "https://api.github.com/repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}" | jq -er .head.ref 2>/dev/null || true)"
-                BRANCH="${BRANCH:-(unknown, resolved later with the GitHub App token)}"
-              fi
-
-              echo "=============== PR comment event ==============="
-              echo "Event type    : ${EVENT_TYPE}"
-              echo "Repository    : ${REPO_FULL_NAME}"
-              echo "PR number     : ${PR_NUMBER}"
-              echo "PR title      : ${PR_TITLE}"
-              echo "Branch        : ${BRANCH}"
-              echo "Comment author: ${COMMENT_AUTHOR}"
-              echo "Comment       :"
-              printf '%s\n' "$COMMENT_BODY"
-              echo "================================================"
     # Factory configuration of the repository (.factory/factory.yaml from the default branch) and the labels of the
     # issue / PR, as a bundle checked by digest: its own TaskRun, before any agent step (docs/factory-yaml.md)
     - name: load-factory-config
       # With both volumes, as the first pod that uses `work`: it binds `work` and `skills` on one node and makes the
-      # skills directory (the former fetch-skills task, task-load-factory-config.yaml). Parallel to print-event, which
-      # only prints: one pod fewer in a row before the agent.
+      # skills directory (the former fetch-skills task, task-load-factory-config.yaml).
       # No runAfter: runs in parallel to authorize (one pod fewer in the row before the agent, ~7-10 s). It only reads the
-      # default-branch config and labels; every task that acts (agent, review, publish) still comes after authorize
-      # through print-event/prepare, so an unauthorized run ends at authorize before any agent work.
+      # default-branch config and labels; every task that acts (agent, review, publish) still comes after authorize,
+      # so an unauthorized run ends at authorize before any agent work.
       taskRef:
         name: load-factory-config
       params:
@@ -155,7 +82,7 @@ spec:
       # 1h25m here plus 1h20m for verify fit the run's 3h for all tasks (timeouts.tasks in the trigger templates).
       timeout: 1h25m0s
       runAfter:
-        - print-event
+        - authorize
         - load-factory-config
       workspaces:
         - name: skills
@@ -175,6 +102,8 @@ spec:
           value: $(params.pr-number)
         - name: pr-title
           value: $(params.pr-title)
+        - name: branch
+          value: $(params.branch)
         - name: comment-author
           value: $(params.comment-author)
         - name: comment-body
@@ -207,6 +136,9 @@ spec:
             type: string
           - name: pr-title
             type: string
+          - name: branch
+            type: string
+            default: ""
           - name: comment-author
             type: string
           - name: comment-body
@@ -266,6 +198,8 @@ spec:
                   secretKeyRef:
                     name: github-app
                     key: private-key.pem
+              - name: EVENT_TYPE
+                value: $(params.event-type)
               - name: REPO_URL
                 value: $(params.repo-url)
               - name: REPO_FULL_NAME
@@ -274,6 +208,8 @@ spec:
                 value: $(params.pr-number)
               - name: PR_TITLE
                 value: $(params.pr-title)
+              - name: BRANCH
+                value: $(params.branch)
               - name: MODE
                 value: $(params.mode)
               - name: HEAD_SHA
@@ -289,6 +225,17 @@ spec:
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
+
+              echo "=============== PR comment event ==============="
+              echo "Event type    : ${EVENT_TYPE}"
+              echo "Repository    : ${REPO_FULL_NAME}"
+              echo "PR number     : ${PR_NUMBER}"
+              echo "PR title      : ${PR_TITLE}"
+              echo "Branch        : ${BRANCH:-(resolved from PR)}"
+              echo "Comment author: ${COMMENT_AUTHOR}"
+              echo "Comment       :"
+              printf '%s\n' "$COMMENT_BODY"
+              echo "================================================"
 
               # The agent steps of this task stop on their own 20 minutes before its 1h25m timeout (AGENT_DEADLINE in agent-run.sh):
               # the reserve covers waiting for a node before this step and the checks after the agent.
@@ -335,23 +282,8 @@ spec:
               fi
               # The base of THIS pull request (the event only knows the default branch of the repository)
               echo "$PR_BASE" > /workspace/base-branch
-              # Clone in the background, in parallel with the CI logs and the conversation below (they only call the GitHub API);
-              # waited for before the plan. Only the head branch, the base and the default branch, no tags: a full clone also
-              # downloads every other branch (factory branches with build output); mm #6985 spent 4 minutes there. History
-              # stays complete, so `git diff origin/<base>...HEAD`, merges and blame work as before. Later fetches use the
-              # usual refspec. A run that stops below (/workspace/skip) leaves a partial clone that no step reads.
-              prep_start=$SECONDS
-              (
-                set -e
-                clone_start=$SECONDS
-                git clone --no-tags --single-branch --branch "$BRANCH" -- "$REPO_URL" /workspace/repo
-                git -C /workspace/repo config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
-                git -C /workspace/repo fetch -q --no-tags origin "+refs/heads/${PR_BASE}:refs/remotes/origin/${PR_BASE}" \
-                  "+refs/heads/${DEFAULT_BRANCH}:refs/remotes/origin/${DEFAULT_BRANCH}"
-                git -C /workspace/repo remote set-head origin "$DEFAULT_BRANCH"
-                echo $((SECONDS - clone_start)) > /tmp/clone-secs
-              ) > /tmp/clone.log 2>&1 &
-              clone_pid=$!
+              # Early-exit checks run before starting git clone so skipped runs (non-bot PR, stale head, attempt limit,
+              # or no failed checks / open review work) exit without cloning the repository.
               # First line `@ai fix` (optionally `@ai fix ci`): fix the failing CI of the head commit, like ci-fix, but on request
               # and on any pull request of the repository, without the automatic attempt counter. A bare `@ai fix` also takes
               # every other open work item of the PR: the unresolved review threads and the latest review that requests changes
@@ -425,7 +357,27 @@ spec:
                   echo "No failed checks on ${PR_HEAD} any more (re-run passed?); nothing to do"
                   touch /workspace/skip; exit 0
                 fi
-              elif [ ! -f /workspace/ci-fix-request ]; then
+              fi
+
+              # Clone in the background, in parallel with the conversation (and normal-comment CI check) below (they only call
+              # the GitHub API); waited for before the plan. Only the head branch, the base and the default branch, no tags:
+              # a full clone also downloads every other branch (factory branches with build output); mm #6985 spent 4 minutes
+              # there. History stays complete, so `git diff origin/<base>...HEAD`, merges and blame work as before. Later
+              # fetches use the usual refspec.
+              prep_start=$SECONDS
+              (
+                set -e
+                clone_start=$SECONDS
+                git clone --no-tags --single-branch --branch "$BRANCH" -- "$REPO_URL" /workspace/repo
+                git -C /workspace/repo config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+                git -C /workspace/repo fetch -q --no-tags origin "+refs/heads/${PR_BASE}:refs/remotes/origin/${PR_BASE}" \
+                  "+refs/heads/${DEFAULT_BRANCH}:refs/remotes/origin/${DEFAULT_BRANCH}"
+                git -C /workspace/repo remote set-head origin "$DEFAULT_BRANCH"
+                echo $((SECONDS - clone_start)) > /tmp/clone-secs
+              ) > /tmp/clone.log 2>&1 &
+              clone_pid=$!
+
+              if [ "$MODE" != "ci-fix" ] && [ ! -f /workspace/ci-fix-request ]; then
                 # Red CI of the head commit, so that a comment like "fix the build" has the logs. The agent never gets the token.
                 bash /config/ci-failures.sh "$REPO_FULL_NAME" "$PR_HEAD" /workspace/ci-failures.md
               fi

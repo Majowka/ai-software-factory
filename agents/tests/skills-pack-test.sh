@@ -66,7 +66,7 @@ bad = 0
 if sorted(op["FACTORY_ALLOWED_SKILL_PACKS"].split()) != sorted(cfg["selectable"]):
     print("FAIL skills.env allows", op["FACTORY_ALLOWED_SKILL_PACKS"], "but packs.yaml selects", cfg["selectable"]); bad += 1
 want = {"Majowka/mesh-manager": ["core", "python", "go"], "Majowka/gitops": ["core", "gitops"],
-        "Majowka/ai-software-factory": ["core", "python"], "Majowka/infrastructure": ["core"]}
+        "Majowka/ai-software-factory": ["core", "python", "shell"], "Majowka/infrastructure": ["core"]}
 for repo, packs in want.items():
     got = fc.select_skill_packs({}, op, repo)
     if got != packs:
@@ -79,6 +79,35 @@ for pack in op["FACTORY_SKILL_PACKS"].replace(",", " ").split():
 print("ok   skills.env selects the packs of the repositories" if not bad else "")
 sys.exit(1 if bad else 0)
 PY3
+
+# 1e. typescript and shell pack skills exist with valid YAML frontmatter, and requirements/SKILL.md is stack-agnostic
+python3 - "$repo_root" <<'PY4' || fails=$((fails + 1))
+import os, re, sys, yaml
+root = sys.argv[1]
+bad = 0
+for rel, exp_name in [("agents/skills/packs/typescript/typescript-check/SKILL.md", "typescript-check"),
+                      ("agents/skills/packs/shell/shell-bash/SKILL.md", "shell-bash")]:
+    path = os.path.join(root, rel)
+    if not os.path.isfile(path):
+        print(f"FAIL missing skill: {rel}"); bad += 1; continue
+    text = open(path).read()
+    m = re.match(r"^---\n(.*?)\n---\n", text, re.S)
+    if not m:
+        print(f"FAIL {rel}: no frontmatter"); bad += 1; continue
+    try:
+        fm = yaml.safe_load(m.group(1))
+    except yaml.YAMLError as e:
+        print(f"FAIL {rel}: invalid YAML frontmatter: {e}"); bad += 1; continue
+    if not isinstance(fm, dict) or fm.get("name") != exp_name or not fm.get("description"):
+        print(f"FAIL {rel}: bad frontmatter fields: {fm!r}"); bad += 1
+req_path = os.path.join(root, "agents/skills/requirements/SKILL.md")
+req_text = open(req_path).read()
+for forbidden in ("Maven", "Flyway", "pom.xml"):
+    if re.search(re.escape(forbidden), req_text, re.I):
+        print(f"FAIL requirements/SKILL.md still mentions {forbidden}"); bad += 1
+print("ok   typescript/shell skills have valid YAML frontmatter and requirements/SKILL.md is stack-agnostic" if not bad else "")
+sys.exit(1 if bad else 0)
+PY4
 
 # 2. agent-home.sh installs core for both engines, --none nothing, no core: a warning and exit 0
 extract_home() {

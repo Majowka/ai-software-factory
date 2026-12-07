@@ -810,6 +810,11 @@ class Skills(unittest.TestCase):
     def test_stacks_from_tree_finds_go_module_in_subdirectory(self):
         self.assertEqual(fc.stacks_from_tree(["README.md", "bridge-go/go.mod", "bridge-go/main.go", "app/pyproject.toml"]), ["go", "python"])
 
+    def test_stacks_from_tree_detects_typescript(self):
+        self.assertEqual(fc.stacks_from_tree(["README.md", "package.json", "src/index.ts"]), ["typescript"])
+        self.assertEqual(fc.stacks_from_tree(["web/tsconfig.json", "web/src/App.tsx"]), ["typescript"])
+        self.assertEqual(fc.stacks_from_tree(["node_modules/pkg/package.json", "vendor/tsconfig.json"]), [])
+
     def test_stacks_ignore_vendored_and_deep_paths(self):
         self.assertEqual(fc.stacks_from_tree(["vendor/x/go.mod", "web/node_modules/p/setup.py", "a/b/c/d/e/go.mod", "testdata/pytest.ini"]), [])
 
