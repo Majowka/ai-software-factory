@@ -270,7 +270,9 @@ ok "opencode.json enables the language servers"
 # Claude Code gets the LSP plugins of the image (--plugin-dir) and may call the LSP tool
 key claude-settings.json | jq -e '.permissions.allow | index("LSP") != null' >/dev/null || fail "claude-settings.json: LSP not allowed"
 for f in "$repo_root"/agents/lsp-plugins/*/.claude-plugin/plugin.json; do jq -e '.name and (.lspServers | length > 0)' "$f" >/dev/null || fail "bad LSP plugin manifest $f"; done
-mkdir -p "$w/lsp-plugins"
+mkdir -p "$w/lsp-plugins/x/.claude-plugin" "$w/lsp-plugins/y/.claude-plugin" "$w/lsp-root/.claude-plugin"
+echo '{"name":"x"}' > "$w/lsp-plugins/x/.claude-plugin/plugin.json"; echo '{"name":"y"}' > "$w/lsp-plugins/y/.claude-plugin/plugin.json"
+echo '{"name":"r"}' > "$w/lsp-root/.claude-plugin/plugin.json"
 cat > "$w/bin/claude" <<STUB
 #!/usr/bin/env bash
 echo "\$*" > "$w/claude-args"
@@ -278,7 +280,9 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","usage
 STUB
 chmod +x "$w/bin/claude"
 FACTORY_LSP_PLUGINS="$w/lsp-plugins" run plan > /dev/null
-grep -q -- "--plugin-dir $w/lsp-plugins" "$w/claude-args" || fail "no --plugin-dir: $(cat "$w/claude-args")"
+grep -q -- "--plugin-dir $w/lsp-plugins/x" "$w/claude-args" && grep -q -- "--plugin-dir $w/lsp-plugins/y" "$w/claude-args" || fail "no --plugin-dir: $(cat "$w/claude-args")"
+FACTORY_LSP_PLUGINS="$w/lsp-root" run plan > /dev/null
+grep -q -- "--plugin-dir $w/lsp-root " "$w/claude-args" && [ "$(grep -o -- '--plugin-dir' "$w/claude-args" | wc -l)" = 1 ] || fail "root plugin: $(cat "$w/claude-args")"
 FACTORY_LSP_PLUGINS="$w/none" run plan > /dev/null
 grep -q -- "--plugin-dir" "$w/claude-args" && fail "--plugin-dir without the directory"
 ok "claude: LSP plugins loaded with --plugin-dir, LSP tool allowed"
