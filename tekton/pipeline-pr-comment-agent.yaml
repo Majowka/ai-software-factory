@@ -282,6 +282,8 @@ spec:
                 value: $(params.max-ci-fix-attempts)
               - name: COMMENT_BODY
                 value: $(params.comment-body)
+              - name: COMMENT_AUTHOR
+                value: $(params.comment-author)
               - name: HOME
                 value: /workspace/home
             script: |
@@ -361,6 +363,20 @@ spec:
                 CI_WAIT_SECONDS=900 bash /config/ci-failures.sh "$REPO_FULL_NAME" "$PR_HEAD" /workspace/ci-failures.md
                 : > /workspace/open-work.md
                 if [ "$REQUEST" = "@ai fix" ]; then
+                  # A bare fix that waited in the queue behind another run of this PR starts on a PR that run may have changed.
+                  # When a commit was pushed after this comment, a review that requests changes and is older than the comment is
+                  # answered by that commit (it stays CHANGES_REQUESTED until the reviewer acts): it is not open work any more.
+                  # Unresolved threads and red CI are read now, as always.
+                  FIX_AT="$({ gh api --paginate "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" 2>/dev/null || true
+                              gh api --paginate "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}/comments" 2>/dev/null || true; } \
+                    | jq -rs --arg a "$COMMENT_AUTHOR" '[.[][]? | select(.user.login == $a and ((.body // "") | split("\n")[0] | gsub("[ \t\r]+"; " ") | sub("^ "; "") | sub(" $"; "") | ascii_downcase) == "@ai fix") | .created_at] | max // ""' 2>/dev/null || true)"
+                  if [ -n "$FIX_AT" ]; then
+                    LAST_PUSH="$(gh api --paginate "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}/commits" 2>/dev/null | jq -rs '[.[][]? | .commit.committer.date] | max // ""' 2>/dev/null || true)"
+                    if [ -n "$LAST_PUSH" ] && [[ "$LAST_PUSH" > "$FIX_AT" ]]; then
+                      echo "The head moved after this comment (${FIX_AT}, newest commit ${LAST_PUSH}): reviews that request changes and predate the comment are answered"
+                      export OPEN_WORK_REVIEWS_SINCE="$FIX_AT"
+                    fi
+                  fi
                   bash /config/pr-open-work.sh "$REPO_FULL_NAME" "$PR_NUMBER" /workspace/open-work.md || : > /workspace/open-work.md
                 fi
                 if [ ! -s /workspace/ci-failures.md ] && [ ! -s /workspace/open-work.md ]; then
@@ -371,6 +387,7 @@ spec:
                   fi
                   NONE_FOUND="No failed CI checks on the head commit \`${PR_HEAD:0:7}\`"
                   if [ "$REQUEST" = "@ai fix" ]; then NONE_FOUND="${NONE_FOUND}, no unresolved review threads and no review that requests changes"; fi
+                  if [ -n "${OPEN_WORK_REVIEWS_SINCE:-}" ]; then NONE_FOUND="${NONE_FOUND} (a commit was pushed after your comment, so an earlier run already answered the review; no run was started)"; fi
                   gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" \
                     --body "${NONE_FOUND}, so there is nothing to fix. Write what to change after \`@ai\`, for example \`@ai fix the null check in Foo.parse\`." || true
                   touch /workspace/skip; exit 0
