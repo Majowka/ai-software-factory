@@ -311,6 +311,7 @@ deny = [
   "echo x | tee a.py", "echo x >> a.py", "cat > a.py <<'EOF'\nx=2\nEOF", "cp new.py a.py", "python3 -c \"open('a.py','w').write('x')\"", "bash <<'EOF'\nsed -i s/1/2/ a.py\nEOF",
   "cat Makefile 2>/dev/null", "cat Makefile 2>>/dev/null", "cat x 2>&1", "sed -n '1,5p' Makefile 2>/dev/null",
   "ls 2>a.py", "ls 2>>a.py", "echo x 2 > a.py",
+  "cat a.go 2>/tmp/err", "cat Makefile 2>err.log", "head -n 20 >&2 Makefile",
 ]
 allow = [
   "sed -n 1,5p run.log | head", "go test ./... | tail -40", "git diff | head", "grep x f | sed -n 1,3p", "cat > fresh.py <<'EOF'\nx\nEOF", "cat a.txt b.txt > c.txt", "sed -i s/a/b/ new.py",

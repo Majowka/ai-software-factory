@@ -149,3 +149,47 @@ for name, sig, want_rc in (("SIGTERM", signal.SIGTERM, 143), ("SIGINT", signal.S
     assert ev == ["prev-exit-sig"], f"{name}: expected earlier EXIT trap once, got {ev}"
 print("ok: SIGTERM and SIGINT release the slot immediately and still run the earlier EXIT cleanup")
 PY
+
+# 4. SIGTERM while a setsid engine runs asynchronously (cmd & wait): exits 143, releases the slot, removes temp files
+python3 - "$w" <<'PY'
+import json, os, signal, subprocess, sys, time
+w = sys.argv[1]
+d = os.path.join(w, "sig-engine"); leases = os.path.join(d, "leases"); os.makedirs(leases, exist_ok=True)
+k_log = os.path.join(d, "k.log"); events = os.path.join(d, "events.log"); ready = os.path.join(d, "ready"); tmpf = os.path.join(d, "tmpfile"); pidf = os.path.join(d, "engine.pid")
+open(k_log, "w").close(); open(events, "w").close()
+env = os.environ.copy()
+env.update({"LLM_SLOTS_OPENCODE": "1", "LLM_SLOT_SA_DIR": w + "/sa", "LLM_SLOT_RENEW_SECONDS": "60", "LEASES_DIR": leases, "K_LOG": k_log, "EVENTS": events, "READY": ready, "TMPF": tmpf, "PIDF": pidf, "W": w})
+script = '''
+  source "$W/llm-slot.sh"
+  source "$W/stub.sh"
+  cleanup() { if declare -F llm_slot_release >/dev/null; then llm_slot_release; fi; rm -f "$TMPF"; }
+  trap cleanup EXIT
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+  : > "$TMPF"
+  llm_slot_acquire opencode "$W/sig.log" >/dev/null
+  setsid bash -c 'echo $$ > "$PIDF"; exec sleep 30' &
+  echo ready > "$READY"
+  wait $!; rc=$?
+  echo "engine returned $rc" >> "$EVENTS"
+'''
+def reset_sigs():
+    signal.signal(signal.SIGINT, signal.SIG_DFL); signal.signal(signal.SIGTERM, signal.SIG_DFL)
+p = subprocess.Popen(["bash", "-euo", "pipefail", "-c", script], env=env, preexec_fn=reset_sigs)
+deadline = time.time() + 5
+while not os.path.exists(ready) and time.time() < deadline: time.sleep(0.05)
+assert os.path.exists(ready), "engine case: not ready"
+time.sleep(0.3)
+p.send_signal(signal.SIGTERM)
+rc = p.wait(timeout=5)
+assert rc == 143, f"engine case: expected 143, got {rc}"
+doc = json.load(open(os.path.join(leases, "llm-slot-opencode-0.json")))
+assert not doc["spec"].get("holderIdentity"), f"engine case: slot still held: {doc}"
+assert not os.path.exists(tmpf), "engine case: temp file not removed"
+assert "engine returned" not in open(events).read(), "engine case: continued after TERM"
+try:
+    os.kill(int(open(pidf).read()), signal.SIGKILL)  # the stub engine must not outlive the test
+except Exception:
+    pass
+print("ok: SIGTERM during an asynchronous setsid engine exits 143, releases the slot and cleans up")
+PY

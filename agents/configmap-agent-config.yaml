@@ -611,9 +611,11 @@ data:
     }
     agent_cleanup() {
       local f
+      if declare -F stall_guard_stop >/dev/null; then stall_guard_stop || true; fi
+      if declare -F engine_cleanup >/dev/null; then engine_cleanup || true; fi
       if declare -F llm_slot_release >/dev/null; then llm_slot_release; fi
       dep_guard_run
-      for f in "${prompt_file:-}" "${engine_sid_file:-}" "${usage_file:-}" "${tools_file:-}" "${denied_file:-}" "${stall_flag:-}" "${agy_usage_cache:-}"; do
+      for f in "${prompt_file:-}" "${engine_sid_file:-}" "${usage_file:-}" "${tools_file:-}" "${denied_file:-}" "${stall_flag:-}" "${agy_usage_cache:-}" "${engine_rc_file:-}"; do
         if [ -n "$f" ]; then rm -f "$f"; fi
       done
       return 0
@@ -1108,10 +1110,17 @@ data:
         out="$(mktemp)"
         engine_cleanup
         stall_guard_start
-        env "${free_env[@]}" OPENCODE_CONFIG=/config/opencode${rev:+-isolated}.json ${iso:+OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true} ${rev:+OPENCODE_EXPERIMENTAL_LSP_TOOL=} \
-          "${engine_session[@]}" timeout "$left" opencode run ${model:+-m "$model"} ${variant:+--variant "$variant"} \
-          < "$prompt_file" 2>&1 | tee -a "$log" "$out"
-        rc=${PIPESTATUS[0]}
+        # Asynchronous + wait: bash runs a TERM trap at once during wait, not after the foreground engine ends
+        [ -n "${engine_rc_file:-}" ] || engine_rc_file="$(mktemp)"
+        : > "$engine_rc_file"
+        {
+          env "${free_env[@]}" OPENCODE_CONFIG=/config/opencode${rev:+-isolated}.json ${iso:+OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true} ${rev:+OPENCODE_EXPERIMENTAL_LSP_TOOL=} \
+            "${engine_session[@]}" timeout "$left" opencode run ${model:+-m "$model"} ${variant:+--variant "$variant"} \
+            < "$prompt_file" 2>&1
+          echo $? > "$engine_rc_file"
+        } | tee -a "$log" "$out" &
+        wait $! || true
+        rc="$(cat "$engine_rc_file" 2>/dev/null)"; rc=${rc:-1}
         stall_guard_stop
         engine_cleanup
         classify_failure "$out"
@@ -1242,8 +1251,8 @@ data:
       "${engine_session[@]}" \
         env ${otel_env[@]+"${otel_env[@]}"} CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 FACTORY_LSP_READ_GATE="$lsp_read_gate" FACTORY_TARGETED_TESTS="$targeted_tests" timeout "$(run_seconds)" claude -p --model "$model" ${effort:+--effort "$effort"} --settings /config/claude-settings.json \
         ${lsp_plugins:+--plugin-dir "$lsp_plugins"} \
-        ${iso:+--setting-sources user --strict-mcp-config} --output-format json < "$prompt_file" > "$raw" 2> "$err"
-      rc=$?
+        ${iso:+--setting-sources user --strict-mcp-config} --output-format json < "$prompt_file" > "$raw" 2> "$err" &
+      wait $!; rc=$?
       stall_guard_stop
       engine_cleanup
       {
@@ -1363,8 +1372,8 @@ data:
       # Claude Code: own session, swept before and after, so no background process outlives the call.
       "${engine_session[@]}" \
         env AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout "$(run_seconds)" agy -p "Your complete task is in the file ${agy_prompt}. Read the whole file first, then do exactly what it says." ${model:+--model "$model"} \
-        --mode auto --settings /config/agy-settings.json --output-format json > "$raw" 2> "$err"
-      rc=$?
+        --mode auto --settings /config/agy-settings.json --output-format json > "$raw" 2> "$err" &
+      wait $!; rc=$?
       stall_guard_stop
       engine_cleanup
       {
@@ -1683,9 +1692,10 @@ data:
     _llm_heartbeat() {
       local name code
       _llm_hb_spid=""
-      _llm_out="$(mktemp)"
+      _llm_out=""
       trap 'if [ -n "${_llm_hb_spid:-}" ]; then kill "$_llm_hb_spid" 2>/dev/null || true; fi; if [ -n "${_llm_out:-}" ]; then rm -f "$_llm_out"; fi' EXIT
       trap 'exit 0' TERM INT
+      _llm_out="$(mktemp)"
       while :; do
         sleep "$_llm_renew" & _llm_hb_spid=$!
         wait "$_llm_hb_spid" 2>/dev/null || break
@@ -2519,7 +2529,7 @@ data:
         flush()
         out = []
         for cur, pipe in res:
-            c, ro, ri, i = [], [], [], 0
+            c, ro, ri, re2, i = [], [], [], [], 0
             while i < len(cur):
                 t = cur[i]
                 if re.fullmatch(r"\d*>>?|>\||&>>?", t) and i + 1 < len(cur):
@@ -2529,11 +2539,14 @@ data:
                     else:
                         fd2 = t.startswith("2")
                     # only a redirect of fd 2 to /dev/null is ignored; any other target is a write
-                    if not (fd2 and cur[i + 1] == "/dev/null"):
+                    if fd2:
+                        if cur[i + 1] != "/dev/null":
+                            re2.append(cur[i + 1])
+                    else:
                         ro.append(cur[i + 1])
                     i += 2; continue
                 if re.fullmatch(r"\d*>&|<&", t):
-                    if c and re.fullmatch(r"\d+", c[-1]):
+                    if c and re.fullmatch(r"[0-9]", c[-1]) and not (len(c) > 1 and c[-2] in OPTARG.get(c[0], ())):
                         c.pop()
                     i += 2; continue
                 if t == "<" and i + 1 < len(cur):
@@ -2547,8 +2560,8 @@ data:
                 c = c[2:]
             if c and c[0] == "env":
                 c = [x for x in c[1:] if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", x)]
-            if c or ro or ri:
-                out.append((c, pipe, ro, ri))
+            if c or ro or ri or re2:
+                out.append((c, pipe, ro, ri, re2))
         return out
 
 
@@ -2610,9 +2623,9 @@ data:
                         return ("write", m.group(0))
         for line, body in docs:
             pass
-        for tokens, pipe, ro, ri in commands(body_cmd):
+        for tokens, pipe, ro, ri, re2 in commands(body_cmd):
             name = os.path.basename(tokens[0]) if tokens else ""
-            files_written = list(ro)
+            files_written = list(ro) + list(re2)
             if name == "sed" and tokens:
                 quiet, inplace = sed_flags(tokens)
                 ops = operands("sed", tokens)
