@@ -193,7 +193,7 @@ spec:
                 fi
                 rm -f /workspace/engine-switch
               fi
-              case "$ENGINE" in opencode|claude) ;; *) echo "Unknown review engine '${ENGINE}'"; exit 1 ;; esac
+              case "$ENGINE" in opencode|claude|agy) ;; *) echo "Unknown review engine '${ENGINE}'"; exit 1 ;; esac
 
               # Only the code-review skill: the shared skills artifact is not needed for a review
               for d in "$HOME/.config/opencode/skills/code-review" "$HOME/.claude/skills/code-review"; do
@@ -445,6 +445,14 @@ spec:
                     name: claude-code-oauth
                     key: token
                     optional: true
+              # agy's login (decided by Kamil 2026-12-07): the review may run on agy. Known risk: the code of the pull request is read
+              # by an engine that holds this login, like the other two engines' keys above; the checkout is read-only and isolated.
+              - name: AGY_AUTH
+                valueFrom:
+                  secretKeyRef:
+                    name: antigravity-auth
+                    key: auth.tgz.b64
+                    optional: true
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
@@ -598,7 +606,7 @@ spec:
               set -euo pipefail
               : > "$REVIEW_OBSERVE_OUT"
               if [ "$REVIEW_SKIP" != false ]; then echo "Nothing to do"; exit 0; fi
-              case "$REVIEW_ENGINE_LABEL" in opencode|claude) ;; *) echo "Invalid engine parameter"; exit 1 ;; esac
+              case "$REVIEW_ENGINE_LABEL" in opencode|claude|agy) ;; *) echo "Invalid engine parameter"; exit 1 ;; esac
               if ! [[ "$REVIEW_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then echo "Invalid head commit parameter"; exit 1; fi
               mkdir -p "$HOME" "$REVIEW_WORKDIR/out"
               GH_TOKEN="$(bash /config/gh-app-token.sh)"

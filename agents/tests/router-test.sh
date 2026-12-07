@@ -46,4 +46,21 @@ r="$(run PLAN claude hard 1)"; check "plan, Claude and OpenCode blocked: agy" '[
 r="$(run IMPLEMENT opencode none 0)"; check "agy is not read when it cannot beat OpenCode (critical, 0.6 < 1.1)" '[[ "$r" == opencode\|* && "$r" != *agy=* ]]'
 r="$(AGY_5H=0.05 run PLAN claude hard 1 || echo none)"; check "everything blocked or under the reserve: no pick" '[ "$r" = none ]'
 echo "$r" > /dev/null
+
+# --- review_engine_route (review-gate.sh): the reviewer is the best engine other than the implementing one -------------------------
+awk '/^    review_engine_route\(\) \{/ { on = 1 } on { sub(/^    /, ""); print } on && /^}$/ { exit }' "$cm" > "$w/rev.sh"
+check "review_engine_route found" '[ -s "$w/rev.sh" ] && grep -q "^review_engine_route()" "$w/rev.sh"'
+mkdir -p "$w/cfg"
+printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_SOFT=0.4\n' > "$w/cfg/routing.env"
+cat > "$w/cfg/llm-slot.sh" <<'LS'
+llm_block_until() { case "$1" in opencode) [ "${B_OC:-0}" = 1 ] && echo 9999999999 || echo 0 ;; agy) [ "${B_AGY:-0}" = 1 ] && echo 9999999999 || echo 0 ;; claude) [ "${B_CL:-0}" = 1 ] && echo 9999999999 || echo 0 ;; claude-soft) [ "${B_CLS:-0}" = 1 ] && echo 9999999999 || echo 0 ;; esac; }
+LS
+rv() { ( AGENT_CONFIG_DIR="$w/cfg"; source "$w/rev.sh"; review_engine_route "$1" "$2" ); }
+check "review: implemented by Claude, OpenCode blocked: agy reviews" '[ "$(B_OC=1 rv claude opencode)" = agy ]'
+check "review: implemented by OpenCode, Claude fresh: agy before Claude (spares Claude)" '[ "$(rv opencode claude)" = agy ]'
+check "review: implemented by agy, OpenCode blocked: Claude" '[ "$(B_OC=1 rv agy claude)" = claude ]'
+check "review: implemented by OpenCode, agy blocked: Claude" '[ "$(B_AGY=1 rv opencode claude)" = claude ]'
+check "review: implemented by Claude, OpenCode and agy blocked: the default reviewer" '[ "$(B_OC=1 B_AGY=1 rv claude opencode)" = opencode ]'
+printf 'ROUTER=on\nROUTER_REVIEW=off\n' > "$w/cfg/routing.env"
+check "review: ROUTER_REVIEW off: the default reviewer" '[ "$(B_OC=1 rv claude opencode)" = opencode ]'
 [ "$fails" -eq 0 ] && echo "all tests passed" || { echo "$fails failed"; exit 1; }
