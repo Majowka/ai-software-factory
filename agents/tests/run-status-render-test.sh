@@ -36,6 +36,9 @@ b35="$(body 'Majowka/x#35')"
 grep -q 'Not resumed: a newer run' <<<"$b35" && ! grep -q 'pr-review-agent-run-n' <<<"$b35" \
   && echo "ok   a newer run of another pipeline cancels the promise, and gets no section" || { echo "FAIL other pipeline"; fail=1; }
 check "a run of another pipeline is not listed" 'all(.[]; .runs | index("pr-review-agent-run-n") | not)'
+grep -q 'Finished\*\* in 29 min (working 1 min · waiting 28 min)' <<<"$(body 'Majowka/x#12')" && grep -q 'waited 28 min for a pod or slot' <<<"$(body 'Majowka/x#12')" \
+  && echo "ok   the wait before a stage is shown and the heading adds up (working + waiting = total)" || { echo "FAIL wait shown"; fail=1; }
+grep -q 'waiting .* so far' <<<"$b12" && { echo "FAIL a stage behind a running one shows waiting"; fail=1; } || echo "ok   no waiting shown for a stage behind a running one"
 # The comment is edited only on a change of stage: two minutes later the running durations differ, the stage does not
 later="$(jq '.now += 120' agents/tests/fixtures/run-status-input.json | jq -f agents/run-status/render.jq)"
 [ "$(jq -c '[.[] | .stage]' <<<"$later")" = "$(jq -c '[.[] | .stage]' <<<"$out")" ] && [ "$(jq -c '[.[] | .body]' <<<"$later")" != "$(jq -c '[.[] | .body]' <<<"$out")" ] \

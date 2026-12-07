@@ -190,11 +190,11 @@ spec:
               round=$((round + 1))
               # Liveness (livenessProbe below) and one heartbeat line per HEARTBEAT_SECONDS, whatever the round below ends
               # with (GitHub or API errors, closed gate): alerts read it from Loki (infrastructure grafana/alerting/rules.yaml).
-              # startable = waiting minus runs held behind their task or waiting for it; llm_gated = 1 while an engine is blocked.
+              # startable = waiting minus runs held behind their task or waiting for it; llm_gated = 1 only while NO engine can take a run (llm_cap 0); llm_fallback = 1 while the default engine is used up and the fallback works. Was: an engine is blocked.
               date +%s > /tmp/dispatch-alive
               if [ $(( $(date +%s) - ${hb_at:-0} )) -ge "${HEARTBEAT_SECONDS:-60}" ]; then
                 hb_at="$(date +%s)"
-                echo "run-dispatcher heartbeat active=${active:-0} max=${MAX_ACTIVE} waiting=${waiting:-0} startable=$(( ${waiting:-0} - ${held:-0} - ${mapwait:-0} )) oldest_waiting_s=${oldest_waiting:-0} gate=${gate:-none} llm_gated=$([ -n "${llm_why:-}" ] && echo 1 || echo 0) round=${round}"
+                echo "run-dispatcher heartbeat active=${active:-0} max=${MAX_ACTIVE} waiting=${waiting:-0} startable=$(( ${waiting:-0} - ${held:-0} - ${mapwait:-0} )) oldest_waiting_s=${oldest_waiting:-0} gate=${gate:-none} llm_gated=$([ "${llm_cap:-}" = 0 ] && echo 1 || echo 0) llm_fallback=$([ -n "${llm_why:-}" ] && [ "${llm_cap:-}" != 0 ] && echo 1 || echo 0) round=${round}"
               fi
               if [ $(( $(date +%s) - usage_at )) -ge "${USAGE_POLL_SECONDS:-300}" ]; then usage_at="$(date +%s)"; check_opencode_usage; fi
               # Only what is needed from each run (a run carries its whole pipeline spec), read in pages

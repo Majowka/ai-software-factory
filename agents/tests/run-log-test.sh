@@ -16,10 +16,11 @@ cat > "$w/run.json" <<'EOF'
    {"name":"issue-body","value":"not logged"},{"name":"issue-author","value":"someone"}]},
  "status":{"startTime":"2026-11-28T20:05:00Z","completionTime":"2026-11-28T20:35:10Z","conditions":[{"status":"True","reason":"Succeeded"}]}}
 EOF
-summary='{"agents":[{"task":"plan","engine":"claude","ran":["claude opus"],"rc":0,"s":120},{"task":"implement","engine":"claude","ran":["claude sonnet","opencode m"],"rc":0,"s":900,"fallback":"limit or refused (exit 1)"},{"task":"fix","engine":"opencode","ran":["opencode m"],"rc":0,"s":60}],"pr_url":"https://github.com/o/r/pull/13"}'
+summary='{"agents":[{"task":"plan","engine":"claude","ran":["claude opus"],"rc":0,"s":120},{"task":"implement","engine":"claude","ran":["claude sonnet","opencode m"],"rc":0,"s":900,"fallback":"limit or refused (exit 1)"},{"task":"fix","engine":"opencode","ran":["opencode m"],"rc":0,"s":60}],"pr_url":"https://github.com/o/r/pull/13","ws_mb":412}'
 jq -n --arg s "$summary" '{items: [
   {metadata: {name: "t1", labels: {"tekton.dev/pipelineTask": "authorize"}},
-   status: {startTime: "2026-11-28T20:05:00Z", completionTime: "2026-11-28T20:05:20Z", conditions: [{status: "True", reason: "Succeeded"}]}},
+   status: {startTime: "2026-11-28T20:05:00Z", completionTime: "2026-11-28T20:05:20Z", conditions: [{status: "True", reason: "Succeeded"}],
+     steps: [{name: "check", terminated: {startedAt: "2026-11-28T20:05:03Z"}}]}},
   {metadata: {name: "t2", labels: {"tekton.dev/pipelineTask": "record-run"}},
    status: {conditions: [{status: "True", reason: "Succeeded"}], results: [{name: "summary", type: "string", value: $s}]}}]}' > "$w/taskruns.json"
 
@@ -32,7 +33,8 @@ check '.total_s' '2110'
 check '.claude' '{"tasks":2,"s":1020}'
 check '.fallbacks' '1'
 check '.pr_url' '"https://github.com/o/r/pull/13"'
-check '.tasks' '{"authorize":{"r":"Succeeded","s":20}}'
+check '.tasks' '{"authorize":{"r":"Succeeded","s":20,"p":3}}'
+check '.workspace_mb' '412'
 check 'has("issue-body") or (tostring | test("not logged"))' 'false'
 
 # Mode observe: the verdict of the publish task result is in the entry

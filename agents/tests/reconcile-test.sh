@@ -658,15 +658,20 @@ while IFS=';' read -r facts expect name; do
   [ "$got" = "$expect" ] && ok "mirror rule: $name" || bad "mirror rule $name: got '$got', want '$expect'"
 done <<EOF2
 {active: true};ai:working|;an active run -> working
-{pending: true};ai:working|;a waiting run -> working
+{pending: true};ai:queued|w kolejce;a waiting run -> queued (dispatcher has no slot)
 {pending: true, quota_until: ($now + 3600)};ai:queued|czeka na limit do $(date -u -d "@$((now + 3600))" +%FT%TZ);a run waiting for the engine's limit -> queued with the reset
-{outcome: {status: "failed", failure_class: "evicted", resume_after: ($now + 300 | todate)}};ai:working|wznowienie;a scheduled resume -> working
+{outcome: {status: "failed", failure_class: "evicted", resume_after: ($now + 300 | todate)}};ai:queued|wznowienie;a scheduled resume -> queued
 {outcome: {status: "succeeded", pr_url: "x"}, pr: {state: "open", merged: false, auto_merge: false}};ai:review|;finished with an open PR -> review
 {outcome: {status: "succeeded"}, pr: {state: "open", merged: false, auto_merge: true}};ai:merge|;auto-merge on -> merge
 {pr: {state: "closed", merged: true, auto_merge: false}};ai:done|;PR merged -> done
 {issue: {state: "closed", state_reason: "completed"}};ai:done|;issue closed as completed -> done
 {issue: {state: "closed", state_reason: "not_planned"}};ai:done|anulowane;not planned -> done, cancelled
 {issue: {state: "closed", state_reason: "duplicate"}, active: true};ai:done|anulowane;duplicate wins over a run -> done, cancelled
+{issue: {state: "closed", state_reason: "completed"}, pr: {state: "open", merged: false, auto_merge: false}, active: true};ai:working|;closed issue, open PR with a run -> working, not done
+{issue: {state: "closed", state_reason: "completed"}, pr: {state: "open", merged: false, auto_merge: false}, pending: true};ai:queued|w kolejce;closed issue, open PR with a waiting run -> queued
+{issue: {state: "closed", state_reason: "completed"}, pr: {state: "open", merged: false, auto_merge: false}, outcome: {status: "succeeded", pr_url: "x"}};ai:review|;closed issue, open PR without a run -> review, not done
+{issue: {state: "closed", state_reason: "completed"}, pr: {state: "closed", merged: true, auto_merge: false}};ai:done|;closed issue, PR merged -> done
+{issue: {state: "closed", state_reason: "completed"}, pr: {state: "closed", merged: false, auto_merge: false}};ai:done|;closed issue, PR closed -> done
 {pr: {state: "closed", merged: false, auto_merge: false}};ai:needs-human|PR zamknięty;PR closed without merge, issue open -> needs-human
 {outcome: {status: "succeeded", questions: true}};ai:needs-human|pytania;questions -> needs-human
 {outcome: {status: "failed", failure_class: "quota"}};ai:needs-human|błąd: quota;failure without resume -> needs-human
@@ -691,7 +696,7 @@ rm -rf "$STATE_DIR/mcache" "$STATE_DIR/mirror"; mkdir -p "$STATE_DIR/mcache" "$S
 MIRROR_ECHO_FILE="$w/echo.log"; ROUTING_ENV="$w/routing.env"; printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=claude\n' > "$ROUTING_ENV"
 declare -A mi=([issues/70]='{"node_id":"I70","state":"open","labels":[{"name":"ai:review"},{"name":"bug"}]}'
   [pulls/71]='{"node_id":"P71","state":"open","merged":false,"auto_merge":null,"labels":[],"head":{"ref":"issue-70-x"}}'
-  [issues/72]='{"node_id":"I72","state":"open","labels":[{"name":"ai:working"}]}')
+  [issues/72]='{"node_id":"I72","state":"open","labels":[{"name":"ai:queued"}]}')
 gapi_get() { local k="${1#repos/o/r/}"; echo "get $k" >> "$w/gh.log"; [ -n "${mi[$k]:-}" ] || { echo 404; return; }
   printf 'HTTP/2 200\r\nETag: "x"\r\n\r\n' > "$4"; printf '%s' "${mi[$k]}" > "$3"; echo 200; }
 gql() { echo "$1" >> "$w/gql.log"
@@ -730,6 +735,7 @@ i2="$(grep -nF 'tl o/r#70 o/r#70 .metadata.annotations["ai-factory/mirror"] = $m
 grep -q "^o/r#70 ai:working \|^o/r#71 ai:working " "$w/echo.log" && ok "mirror: the bot's own writes are logged (echo)" || bad "echo log"
 # Labels changed between the tick read and the write: skipped
 : > "$w/gql.log"; mi[issues/70]='{"node_id":"I70","state":"closed","state_reason":"not_planned","labels":[{"name":"ai:working"}]}'
+mi[pulls/71]='{"node_id":"P71","state":"closed","merged":false,"auto_merge":null,"labels":[],"head":{"ref":"issue-70-x"}}'
 for f in "$STATE_DIR"/mirror/*; do echo "ai:done 1" > "$f"; done
 mirror_fetch() { local f="$STATE_DIR/mcache/fx-$1-$3.json"
   if [ "$1" = issues ] && [ -n "${flip:-}" ] && [ -f "$f" ]; then jq -c '.labels += ["by-person"]' "$f" > "$f.2"; echo "$f.2"; return; fi
@@ -742,6 +748,13 @@ grep -q mutation "$w/gql.log" && bad "write despite a label changed meanwhile" |
 gql() { echo "$1" >> "$w/gql.log"; printf 'HTTP/2 429\r\nRetry-After: 120\r\n\r\n' > "$STATE_DIR/gql.headers"; backoff "$STATE_DIR/gql.headers" 2>/dev/null; echo 429; }
 mirror_tick > /dev/null 2>&1; rc=$?
 [ "$rc" = 1 ] && [ "$(cat "$BACKOFF_FILE")" -gt "$(date +%s)" ] && ! budget_take 1 && ok "mirror: 429 ends the tick and stops every write until Retry-After" || bad "mirror 429: rc=$rc"
+# Older closed / merged pull requests of a task lose their stale state labels, an open one is left alone
+BACKOFF_FILE="$w/none"; budget_take() { return 0; }; mirror_repo_labels() { printf 'ai:working Lw\nai:review Lr\nai:done Ld\n'; }
+gql() { echo "$1" >> "$w/gql.log"; echo "{}" > "$2"; echo 200; }
+: > "$w/gql.log"; MIRROR_ECHO_FILE="$w/echo2.log"
+mirror_stale_prs o/r#80 '[{"key":"o/r#81","node_id":"P81","state":"closed","labels":["ai:working","bug"]},{"key":"o/r#82","node_id":"P82","state":"closed","labels":["ai:done"]},{"key":"o/r#83","node_id":"P83","state":"closed","labels":[]},{"key":"o/r#84","node_id":"P84","state":"open","labels":["ai:review"]}]' enforce
+[ "$(grep -c mutation "$w/gql.log")" = 1 ] && grep -q 'removeLabelsFromLabelable(input: {labelableId: \\"P81\\", labelIds: \[\\"Lw\\"\]})' "$w/gql.log" && ! grep -q 'P82\|P83\|P84' "$w/gql.log" \
+  && ok "mirror: a closed older PR loses its state label, ai:done / none / open ones are untouched" || bad "stale prs: $(cat "$w/gql.log")"
 rm -f "$BACKOFF_FILE" "$MODE_DIR/mirror"
 : > "$w/gql.log"; mirror_tick; [ ! -s "$w/gql.log" ] && ok "mirror off: no GitHub call" || bad "mirror off called GitHub"
 
@@ -1096,10 +1109,14 @@ ub=500; echo '{"message":"Server Error"}' > "$STATE/ub.json"
 : > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$pj" "abcdef0123456789 0 ubfail1" enforce 2>/dev/null)"
 grep -q '^tt pr-comment ' "$w/c.log" && grep -q 'abcdef0123456789 1 run' "$w/c.log" \
   && ok "conflict: the second failure on a head is handled like a real conflict" || bad "conflict ubfail2: $(cat "$w/c.log")"
-# a 403 that is not the rate limit (the App may not write this repository): the head is parked for a person, no global backoff
+# a 403 that is not the rate limit (the App may not write this repository): handled like a real conflict, a conflict run starts
 ub=403; echo '{"message":"Resource not accessible by integration"}' > "$STATE/ub.json"; : > "$w/c.log"; rm -f "$BACKOFF_FILE"
 r="$(conflict_handle O/R#7 O/R#8 "$pj" "" enforce 2>/dev/null)"
-[ "$r" = human ] && grep -q 'abcdef0123456789 0 human' "$w/c.log" && ! grep -q '^tt ' "$w/c.log"   && ok "conflict: a 403 without rate limit parks the head for a person" || bad "conflict 403: $r $(cat "$w/c.log")"
+[ -z "$r" ] && grep -q '^tt pr-comment ' "$w/c.log" && grep -q 'abcdef0123456789 1 run' "$w/c.log" && ! grep -q ' human' "$w/c.log" \
+  && ok "conflict: a 403 without rate limit starts the conflict run, not a person" || bad "conflict 403: $r $(cat "$w/c.log")"
+# the run failed / the next head conflicts again: only then a person
+: > "$w/c.log"; ub=403; r="$(conflict_handle O/R#7 O/R#8 "$(jq -c '.head_sha = "1234567890abcdef"' <<<"$pj")" "abcdef0123456789 1 run" enforce 2>/dev/null)"
+[ "$r" = human ] && ! grep -q '^tt ' "$w/c.log" && ok "conflict: after a 403 and a failed run the task goes to a person" || bad "conflict 403 second: $r $(cat "$w/c.log")"
 # JIT token: only listed pull requests, the real call mints, uses and revokes
 conflict_jit_call() { echo "jit $1 $2 $3" >> "$w/c.log"; echo "$ub"; }
 ub=202; : > "$w/c.log"; CONFLICT_JIT_TOKEN=1 CONFLICT_JIT_PRS="O/R#99" conflict_handle O/R#7 O/R#8 "$pj" "" enforce 2>/dev/null
