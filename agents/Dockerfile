@@ -25,8 +25,10 @@ RUN dnf install -y git jq tar gzip gcc glibc-devel util-linux-core \
 ARG OPENCODE_VERSION=1.19.6
 ARG CLAUDE_CODE_VERSION=2.1.333
 # In the same layer: drop the npm cache and the per-platform OpenCode packages (x64, baseline, musl: four binaries of
-# ~215 MB each). postinstall hard-links the one it chose to bin/opencode.exe, which stays.
+# ~215 MB each). The baseline one stays as bin/opencode.exe: the kamil-poc nodes (x86-64-v2) have no AVX2, and
+# postinstall would choose by the CPU of the build runner.
 RUN npm install -g "opencode-ai@${OPENCODE_VERSION}" "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+    && ln -f "$(npm root -g)"/opencode-ai/node_modules/opencode-linux-x64-baseline/bin/opencode "$(npm root -g)"/opencode-ai/bin/opencode.exe \
     && rm -rf "$(npm root -g)"/opencode-ai/node_modules/opencode-* \
     && npm cache clean --force \
     && opencode --version && claude --version
