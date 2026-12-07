@@ -292,6 +292,12 @@ spec:
               rm -f /workspace/gh-token
 
               source /config/plan-spec.sh
+              source /config/regression-test.sh
+              if plan_skip_small; then
+                echo "size S (non-bug): skipping separate plan step; implementing directly"
+                exit 0
+              fi
+
               PLAN_PROMPT="Load the 'factory-plan' skill with the skill tool and follow it.
 
               Analyze this repository and write an implementation plan for the GitHub issue below. Do not implement anything yet.
@@ -417,6 +423,12 @@ spec:
                   PROMPT="$PROMPT
 
               ${PLAN_CRITERIA_IMPLEMENT}"
+                fi
+              else
+                source /config/plan-spec.sh
+                NO_PLAN_CTX="$(agent_no_plan_context)"
+                if [ -n "$NO_PLAN_CTX" ]; then
+                  PROMPT="$PROMPT"$'\n\n'"${NO_PLAN_CTX}"
                 fi
               fi
 
