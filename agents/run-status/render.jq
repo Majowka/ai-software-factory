@@ -90,11 +90,30 @@ def step_state:
        | $stages0 | map(if .key == $k then .state = "failed" else . end)
      else $stages0 end) as $stages1
   | ($stages1 | map(if $finished and (.state == "pending" or .state == "running") then .state = "skipped" else . end)) as $stages
+  # Waiting: the time between the end of the stage before (the start of the run for the first) and the start of this stage is
+  # not work of the stage but time in the queue (a pod Pending for a node, a free slot): shown per stage, and in the heading
+  # as the part of the total that is not work, so the stages and the waiting add up to the total of the run
+  | (($run.start | ts) as $r0 | (($run.done | ts) // $now) as $rend
+     | reduce $stages[] as $s ({prev: $r0, seenpending: false, open: false, out: []};
+         (if $s.start != null and .prev != null then ([$s.start - .prev, 0] | max)
+          elif $s.start == null and $s.state == "pending" and ($finished | not) and (.seenpending | not) and (.open | not) and .prev != null
+            then ([$now - .prev, 0] | max)
+          else 0 end) as $w
+         | .out += [$s + {wait: $w, working: (if $s.start != null then ([(($s.end // $rend) - $s.start), 0] | max) else 0 end)}]
+         | .seenpending = (.seenpending or ($s.start == null and $s.state == "pending"))
+         | .open = (.open or ($s.state == "running"))
+         | .prev = (if $s.end != null then ([.prev, $s.end] | max) else .prev end))
+     | .out) as $stages
   # The last stage that runs is where the run is now (Start stays open while its pod runs the plan and the agent)
   | ([$stages[] | select(.state == "running")] | last) as $current
   | ([$stages[] | select(.state == "failed")] | first) as $failedstage
   | ($run.start | ts) as $t0
   | ($run.done | ts) as $t1
+  # Working (the stages) and waiting (the rest of the total) in the heading of a run that has ended; empty under 1 minute of waiting
+  | (if $finished and $t0 != null and $t1 != null then
+       ([$stages[].working] | add // 0) as $work | ([($t1 - $t0) - $work, 0] | max) as $wait
+       | if $wait >= 60 then " (working \($work | dur) · waiting \($wait | dur))" else "" end
+     else "" end) as $split
   | ($ann["ai-factory/pr-url"] // "") as $pr
   # The newest note of a pod that is still running says what the step is doing right now
   # (an empty activity of the newest note clears it: no fallback to what an earlier step of another pod said)
@@ -145,13 +164,13 @@ def step_state:
            ":hourglass_flowing_sand: **Running**\(if $current then ": \($current.key | stage_label($run.pipeline))" else "" end)"
            + " · \(since($now; $t0 // $now) | dur) so far"
          elif $ok then
-           ":white_check_mark: **Finished** in \((($t1 // $now) - ($t0 // $t1 // $now)) | dur)"
+           ":white_check_mark: **Finished** in \((($t1 // $now) - ($t0 // $t1 // $now)) | dur)\($split)"
            + (if $pr != "" then " · pull request: \($pr)" else "" end)
          elif ($run.cond.reason // "") | test("Cancel") then
-           ":no_entry: **Cancelled** after \((($t1 // $now) - ($t0 // $t1 // $now)) | dur)"
+           ":no_entry: **Cancelled** after \((($t1 // $now) - ($t0 // $t1 // $now)) | dur)\($split)"
          else
            ":x: **Failed**\(if $failedstage then " at \($failedstage.key | stage_label($run.pipeline))" else "" end)"
-           + " after \((($t1 // $now) - ($t0 // $t1 // $now)) | dur)"
+           + " after \((($t1 // $now) - ($t0 // $t1 // $now)) | dur)\($split)"
          end )
        + $resumed
        + "\n\n| | Stage | Details |\n|---|---|---|\n"
@@ -161,6 +180,7 @@ def step_state:
                   + ($ann["ai-factory/calls-\($k)"] // "1" | if . != "1" then " ×\(.)" else "" end)),
                  ((($s.key | stage_tasks)[] as $k | $ann["ai-factory/tools-\($k)"] // empty
                     | "\(if $s.key == "verify" then "\($k): " else "" end)\(.)")),
+                 (if $s.wait >= 60 then (if $s.start == null then "waiting \($s.wait | dur) so far" else "waited \($s.wait | dur) for a pod or slot" end) else empty end),
                  (if $s.start then
                     (if $s.state == "running" then "running \(since($now; $s.start) | dur)"
                      elif $s.end then ($s.end - $s.start | dur) else empty end)
