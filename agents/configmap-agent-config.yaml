@@ -5304,6 +5304,10 @@ data:
       fw="$(jq -r '.config.ci.wait_seconds // 0' <<<"$fc")"
       [ "$fw" -gt "$wait_s" ] 2>/dev/null && wait_s="$fw"
     fi
+    # ci_log_trim: a job log without its closing noise (the "Post job cleanup" steps, "Cleaning up orphan processes", "Complete job")
+    ci_log_trim() { awk '/^##\[group\](Post job cleanup|Complete job)/ { exit } /^(Post job cleanup\.|Cleaning up orphan processes)/ { exit } { print }'; }
+    # ci_log_errors: the ##[error] lines of a job log with 6 lines before each, at most 80 lines
+    ci_log_errors() { grep -B6 -F -- '##[error]' | grep -v '^--$' | head -n 80; }
     list_runs() { gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null | jq -s '.'; }
     runs="$(list_runs)" || { echo "Cannot list check runs of ${sha} (GitHub App needs Checks: read)"; exit 0; }
     while [ "$wait_s" -gt 0 ] && [ "$(printf '%s' "$runs" | jq '[.[] | select(.status != "completed")] | length')" -gt 0 ]; do
@@ -5336,9 +5340,19 @@ data:
           --jq '.[] | "- \(.annotation_level) \(.path):\(.start_line): \(.title // "") \(.message)"' 2>/dev/null | head -n 50 || true
         if [ "$(jq -r '.app.slug // ""' <<<"$run")" = "github-actions" ]; then
           # For GitHub Actions the check run id is the job id. Timestamps and colour codes are noise for the agent.
-          log="$(gh api "repos/${repo}/actions/jobs/${id}/logs" 2>/dev/null \
-            | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z ?//; s/\x1b\[[0-9;]*[A-Za-z]//g' | tail -n "$lines")" \
-            || log="(log not available: the GitHub App needs Actions: read)"
+          # The tail of a job log is often only "Post job cleanup" / "Complete job" (mm PR 7131: no error in the 150 lines, no
+          # diagnosis). So: the log without that closing noise, its tail, and before the tail the ##[error] lines with context.
+          if full="$(gh api "repos/${repo}/actions/jobs/${id}/logs" 2>/dev/null)"; then
+            full="$(printf '%s\n' "$full" | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z ?//; s/\x1b\[[0-9;]*[A-Za-z]//g')"
+            trimmed="$(printf '%s\n' "$full" | ci_log_trim)"; [ -n "$trimmed" ] && full="$trimmed"
+            log="$(printf '%s\n' "$full" | tail -n "$lines")"
+            errs="$(printf '%s\n' "$full" | ci_log_errors)"
+            if [ -n "$errs" ] && ! grep -qF -- "$(printf '%s\n' "$errs" | grep -F '##[error]' | head -n 1)" <<<"$log"; then
+              log="$(printf 'Error lines of the log (with the lines before them):\n%s\n\n[... log continues ...]\n%s' "$errs" "$log")"
+            fi
+          else
+            log="(log not available: the GitHub App needs Actions: read)"
+          fi
         else
           log="$(jq -r '.output.text // ""' <<<"$run" | tail -n "$lines")"
         fi
