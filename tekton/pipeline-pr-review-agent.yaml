@@ -493,7 +493,7 @@ spec:
               # --- retry on the next engine (start) ---
               # An engine that cannot even start the work (quota or usage reserve 75, no login or token 2, did not start 126/127) and wrote
               # no review: the review runs again on the next engine other than the implementing one that is not blocked (Leases), without
-              # waiting for a push. Independence stays: the implementing engine is never a candidate. The engine that really reviewed
+              # waiting for a push. Independence stays preferred: the implementing engine is a candidate only as the last resort, when no other engine is free. The engine that really reviewed
               # goes to the result `engine`, which publish reports.
               ENG="${AGENT_ENGINE_FIXED}"; TRIED="$ENG"
               printf '%s' "$ENG" > "$(results.engine.path)"
