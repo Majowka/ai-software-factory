@@ -7,7 +7,7 @@ description: Run and write pytest tests in a Python repository. Use when you cha
 
 1. **Find the repository's own way to test.** Look at `.factory/verify.sh`, `Makefile`, `pyproject.toml` (`[tool.pytest]`),
    `pytest.ini`, `tox.ini` and CI files, and follow them (virtualenv, extras, environment variables). Do not guess a different
-   runner. Use the interpreter and packages the verify step already prepared; do not install packages unless the task says so.
+   runner. Use the interpreter and packages the verify step already prepared; do not install packages unless the task says so (a dependency bump is such a task: see the dependency rule).
 2. **Run the narrowest tests first**: one test (`pytest path/to/test_x.py::test_name -x -q`), then its file, then the package.
    The verify step runs the full suite; do not run whole CI shards.
 3. **Tests that need a database, network or other services** are marked or skipped in many repos: read the markers and

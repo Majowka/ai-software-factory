@@ -445,6 +445,9 @@ data:
   #             lsp-gate.sh read|gate and deny-source-print.sh enforce the same for Claude Code, in every task, through claude-settings.json)
   #   plan      the plan names path:Symbol locations and the targeted test command
   #   tests     only targeted tests in the session (hook deny-full-suite.sh, FACTORY_TARGETED_TESTS)
+  #   deps      dependency bumps are the task's work: npm install <pkg>@<ver> / npm install updates package.json AND package-lock.json (registry through the
+  #             pod's normal egress, install scripts off), Python and Go analogues; no other installs (the old blanket "do not install packages" made
+  #             the factory diagnose major bumps, e.g. mm #7172 Tailwind v4, and then not apply them)
   #   readonly  the review: Read with offset and limit and no bash file prints; NO LSP
   # EXCEPTIONS (the only ones; tests/agent-policy-test.sh fails on any other deviation):
   #   REVIEW of a pull request (AGENT_ISOLATED set) has no LSP: it runs without language servers on purpose (typescript-language-server runs the tsserver of
@@ -455,7 +458,7 @@ data:
     policy_parts() {
       case "$1" in
         PLAN) echo "nav plan" ;;
-        IMPLEMENT|FIX|CI_FIX) echo "nav tests" ;;
+        IMPLEMENT|FIX|CI_FIX) echo "nav tests deps" ;;
         # the review of a pull request is isolated (AGENT_ISOLATED, same test as $rev in agent-run.sh); the self-review of verify is not and has LSP
         REVIEW) case "${AGENT_ISOLATED:-}" in ""|0) echo "nav" ;; *) echo "readonly" ;; esac ;;
         *) echo "nav" ;;
@@ -471,6 +474,7 @@ data:
           readonly) printf '\n\n%s' "Reading code (required, the pipeline enforces it): read files with the read tool (offset and limit), not with sed -n, cat, head, tail or nl in bash, which are refused; find symbols with grep -n and read only the range you need. This review has no language server (it runs on code of a pull request), so there is no lsp tool; do not read the same range twice." ;;
           plan) printf '\n\n%s' "Make the plan usable without another search (required): every checklist step names where the change goes as path/to/file.ext:Symbol lines A-B (the function, method, type or constant, with its first and last line, from the LSP answers you already have), and every test step gives the exact command that runs only that test (go test -run TestName ./pkg/path, vitest run path/to/file.test.ts, pytest path/to/test_file.py::test_name), not a whole suite. The implementer starts from these locations and commands and does not search again, so list the files you read to find them only as far as they are needed for a step." ;;
           tests) printf '\n\n%s' "Tests and reading (the pipeline enforces the test rule): in this session run only the targeted tests that cover your change, ONCE after all your edits, as one command that names every test you changed or added (pytest f1.py::t1 f2.py::t2, or -k 'a or b'; go test -run 'TestA|TestB' ./pkg; vitest run f1.test.ts f2.test.ts), and run it again only if it failed. Do not run a whole test suite, the race detector over the repository, go vet, golangci-lint, gofmt -l or the project's lint and CI targets: the verify step after you runs the complete checks, and a second run here only costs time. If the plan names a file as path:Symbol lines A-B, go straight to it: read that range with the read tool (offset and limit) and edit, without grep or documentSymbol for files the plan names, and make your first LSP call before your first edit: LSP findReferences on the main symbol the plan names for that edit (filePath, line and character of its name; one call shows the callers and the tests your change touches; the pipeline refuses the first edit of a Go, Python or TypeScript file until the session has made one LSP call; use LSP for every other file you touch too). Read the ranges you need in one turn with parallel read calls and make your first edit within your first few turns; do not plan at length before it. Do not re-read a file or a range you already read: the pipeline refuses an identical second read." ;;
+          deps) printf '\n\n%s' "Dependencies: the rule 'do not install packages' applies to tools you merely want for convenience. When the task IS a dependency change (a version bump or a major migration of a package, e.g. a Renovate pull request) you install and lock it: Node: run in the directory of the package.json, npm install <pkg>@<version> (or edit the version in package.json and run npm install) so that package.json AND package-lock.json change together, add or remove the companion packages the migration needs (e.g. @tailwindcss/postcss for Tailwind v4) and update the config files the new major requires; never edit package-lock.json by hand and never use --force or --legacy-peer-deps to get past a conflict you do not understand (say it in the answer). Install scripts are off (npm_config_ignore_scripts) and the registry is the one of the pod, do not set another one. Python: change the pin in the repository's requirements file and install it into the prepared venv (uv pip install -r <file>) to check that it resolves; Go: go get <module>@<version> and go mod tidy in that module only. Commit nothing yourself: the pipeline commits package.json, package-lock.json and the other files you changed. If the install fails (network, peer conflict), copy the error lines into the answer: do not work around it by vendoring or deleting the lock file."
         esac
       done
     }
@@ -541,6 +545,8 @@ data:
     fi
     # The engines read the prompt from this file on stdin (claude -p and opencode run both take a piped prompt)
     prompt_file="$(mktemp)"; trap 'rm -f "$prompt_file"' EXIT; printf '%s' "$prompt" > "$prompt_file"
+    # Dependency work (policy part `deps`): the registry of the pod, no install scripts of other people's packages, the same npm cache as the verify gate (env_frontend)
+    export npm_config_ignore_scripts=true npm_config_audit=false npm_config_fund=false npm_config_update_notifier=false npm_config_cache="${npm_config_cache:-${HOME}/.cache/npm}"
     set -a; source /config/routing.env; [ -f /config/telemetry.env ] && source /config/telemetry.env; set +a
     bug=""
     if [ -f /config/regression-test.sh ]; then source /config/regression-test.sh; is_bug && bug=1; fi
@@ -1827,7 +1833,7 @@ data:
     cat <<'RULES'
     Rules for testing: run the existing tests of the code you change and the tests you add (single files or directories, as above)
     before you finish. Do not run whole CI shards or full suites: the verify step does that, and this step has little memory. Do not
-    install packages, and do not change CI files or verify scripts to make a test pass. If the status above is not "ready", or a
+    install packages other than the dependency change the task itself is (see the dependency rule below), and do not change CI files or verify scripts to make a test pass. If the status above is not "ready", or a
     test could not run, say so in the '### Testing' section instead of writing that tests passed.
     RULES
     exit 0
@@ -3352,7 +3358,7 @@ data:
       you changed, in seconds. Run it before you finish and fix every finding (an unchecked error such as recv.Close() fails the gate):
         VERIFY_MODE=lint bash /config/verify--majowka--mesh-manager.sh
     Not available to you: the verify-postgres database (alembic), the real-integration shards, the frontend lint and type check (only the repository CI
-    runs them). Do not install packages.
+    runs them). Do not install packages, except the dependency change the task itself asks for (the dependency rule: npm install updates package.json and package-lock.json; node_modules exist, installed with --ignore-scripts).
     TXT
         exit 0 ;;
     esac

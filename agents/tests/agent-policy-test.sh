@@ -51,6 +51,9 @@ case "$(parts REVIEW)" in nav) ;; *) fail "the self-review (not isolated) has LS
 for t in IMPLEMENT FIX CI_FIX; do policy_has "$t" tests || fail "$t misses the targeted-test rule"; done
 for t in PLAN REVIEW TRIAGE REQUIREMENTS; do ! policy_has "$t" tests || fail "$t has a test rule but runs no tests (documented exception list is out of date)"; done
 policy_has PLAN plan || fail "PLAN misses the plan-shape rule"
+for t in IMPLEMENT FIX CI_FIX; do policy_has "$t" deps || fail "$t misses the dependency rule (npm install and lock file updates must be allowed)"; done
+for t in PLAN REVIEW TRIAGE REQUIREMENTS; do ! policy_has "$t" deps || fail "$t has a dependency rule but installs nothing"; done
+grep -q "package-lock.json" <<<"$(agent_policy_prompt IMPLEMENT)" && grep -q "npm install" <<<"$(agent_policy_prompt FIX)" || fail "the dependency text lacks npm install or the lock file"
 ! grep -q 'LSP tool' <<<"$(AGENT_ISOLATED=1 agent_policy_prompt REVIEW)" || fail "the isolated review is told to use LSP"
 grep -q "documentSymbol" <<<"$(agent_policy_prompt CI_FIX)" && grep -q "targeted" <<<"$(agent_policy_prompt CI_FIX)" || fail "the ci-fix text lacks LSP or the test rule"
 ok "every task has the LSP / read rule (exception: review of a pull request), IMPLEMENT FIX CI_FIX have the test rule, a new task gets the default"
