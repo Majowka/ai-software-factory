@@ -506,15 +506,30 @@ data:
       esac
     }
     policy_has() { case " $(policy_parts "$1") " in *" $2 "*) return 0 ;; *) return 1 ;; esac; }
-    # agent_policy_prompt <TASK>: the paragraphs of the task, each one starting with a blank line
+    # agent_policy_prompt <TASK> [engine]: the paragraphs of the task, each one starting with a blank line
     agent_policy_prompt() {
-      local part
+      local part eng="${2:-${engine:-}}"
       for part in $(policy_parts "$1"); do
         case "$part" in
-          nav) printf '\n\n%s' "Finding the code (required, the pipeline enforces it): in Go, Python and TypeScript files use the LSP tool (lsp with operation documentSymbol, findReferences, goToDefinition or incomingCalls, filePath, line, character; 1-based, line 1 and character 1 for documentSymbol; in Claude Code it is named LSP and its schema is already loaded, there is no ToolSearch). Before you read a source file of more than 150 lines call documentSymbol on it and read only the range you need with the read tool (offset and limit; the lines in LSP answers count from 0, add 1). Before you change or rename a function, method, type or constant call findReferences on it and read the uses your change touches. Use goToDefinition instead of grepping a name through the repository, and grep only for text that is not a symbol (messages, config keys, file names). If an LSP call fails, say so in one line and carry on with the read tool; workspaceSymbol returns nothing here, skip it. Never print parts of files in bash (sed -n, cat, head, tail, nl): the pipeline refuses it; use the read tool with offset and limit, and do not read the same range twice." ;;
+          nav)
+            if [ "$eng" = agy ]; then
+              printf '\n\n%s' "Reading code (required, the pipeline enforces it): read files with the read tool (offset and limit), not with sed -n, cat, head, tail or nl in bash, which are refused; find symbols with grep -n and read only the range you need. Do not read the same range twice."
+            else
+              printf '\n\n%s' "Finding the code (required, the pipeline enforces it): in Go, Python and TypeScript files use the LSP tool (lsp with operation documentSymbol, findReferences, goToDefinition or incomingCalls, filePath, line, character; 1-based, line 1 and character 1 for documentSymbol; in Claude Code it is named LSP and its schema is already loaded, there is no ToolSearch). Before you read a source file of more than 150 lines call documentSymbol on it and read only the range you need with the read tool (offset and limit; the lines in LSP answers count from 0, add 1). Before you change or rename a function, method, type or constant call findReferences on it and read the uses your change touches. Use goToDefinition instead of grepping a name through the repository, and grep only for text that is not a symbol (messages, config keys, file names). If an LSP call fails, say so in one line and carry on with the read tool; workspaceSymbol returns nothing here, skip it. Never print parts of files in bash (sed -n, cat, head, tail, nl): the pipeline refuses it; use the read tool with offset and limit, and do not read the same range twice."
+            fi ;;
           readonly) printf '\n\n%s' "Reading code (required, the pipeline enforces it): read files with the read tool (offset and limit), not with sed -n, cat, head, tail or nl in bash, which are refused; find symbols with grep -n and read only the range you need. This review has no language server (it runs on code of a pull request), so there is no lsp tool; do not read the same range twice." ;;
-          plan) printf '\n\n%s' "Make the plan usable without another search (required): every checklist step names where the change goes as path/to/file.ext:Symbol lines A-B (the function, method, type or constant, with its first and last line, from the LSP answers you already have), and every test step gives the exact command that runs only that test (go test -run TestName ./pkg/path, vitest run path/to/file.test.ts, pytest path/to/test_file.py::test_name), not a whole suite. The implementer starts from these locations and commands and does not search again, so list the files you read to find them only as far as they are needed for a step. Do not put go vet, golangci-lint, gofmt, any linter or whole-suite test command (go test without -run, pytest without a test id) in a step or in checks: the implement session is not allowed to run them (a hook refuses the call and the run counts it as denied), and the verify step after it runs the complete checks." ;;
-          tests) printf '\n\n%s' "Tests and reading (the pipeline enforces the test rule): in this session run only the targeted tests that cover your change, ONCE after all your edits, as one command that names every test you changed or added (pytest f1.py::t1 f2.py::t2, or -k 'a or b'; go test -run 'TestA|TestB' ./pkg; vitest run f1.test.ts f2.test.ts), and run it again only if it failed. Do not run a whole test suite, the race detector over the repository, go vet, golangci-lint, gofmt -l or the project's lint and CI targets: the verify step after you runs the complete checks, and a second run here only costs time. If the plan names a file as path:Symbol lines A-B, go straight to it: read that range with the read tool (offset and limit) and edit, without grep or documentSymbol for files the plan names, and make your first LSP call before your first edit: LSP findReferences on the main symbol the plan names for that edit (filePath, line and character of its name; one call shows the callers and the tests your change touches; the pipeline refuses the first edit of a Go, Python or TypeScript file until the session has made one LSP call; use LSP for every other file you touch too). Read the ranges you need in one turn with parallel read calls and make your first edit within your first few turns; do not plan at length before it. Do not re-read a file or a range you already read: the pipeline refuses an identical second read." ;;
+          plan)
+            if [ "$eng" = agy ]; then
+              printf '\n\n%s' "Make the plan usable without another search (required): every checklist step names where the change goes as path/to/file.ext:Symbol lines A-B (the function, method, type or constant, with its first and last line), and every test step gives the exact command that runs only that test (go test -run TestName ./pkg/path, vitest run path/to/file.test.ts, pytest path/to/test_file.py::test_name), not a whole suite. The implementer starts from these locations and commands and does not search again, so list the files you read to find them only as far as they are needed for a step. Do not put go vet, golangci-lint, gofmt, any linter or whole-suite test command (go test without -run, pytest without a test id) in a step or in checks: the implement session is not allowed to run them (a hook refuses the call and the run counts it as denied), and the verify step after it runs the complete checks."
+            else
+              printf '\n\n%s' "Make the plan usable without another search (required): every checklist step names where the change goes as path/to/file.ext:Symbol lines A-B (the function, method, type or constant, with its first and last line, from the LSP answers you already have), and every test step gives the exact command that runs only that test (go test -run TestName ./pkg/path, vitest run path/to/file.test.ts, pytest path/to/test_file.py::test_name), not a whole suite. The implementer starts from these locations and commands and does not search again, so list the files you read to find them only as far as they are needed for a step. Do not put go vet, golangci-lint, gofmt, any linter or whole-suite test command (go test without -run, pytest without a test id) in a step or in checks: the implement session is not allowed to run them (a hook refuses the call and the run counts it as denied), and the verify step after it runs the complete checks."
+            fi ;;
+          tests)
+            if [ "$eng" = agy ]; then
+              printf '\n\n%s' "Tests and reading (the pipeline enforces the test rule): in this session run only the targeted tests that cover your change, ONCE after all your edits, as one command that names every test you changed or added (pytest f1.py::t1 f2.py::t2, or -k 'a or b'; go test -run 'TestA|TestB' ./pkg; vitest run f1.test.ts f2.test.ts), and run it again only if it failed. Do not run a whole test suite, the race detector over the repository, go vet, golangci-lint, gofmt -l or the project's lint and CI targets: the verify step after you runs the complete checks, and a second run here only costs time. If the plan names a file as path:Symbol lines A-B, go straight to it: read that range with the read tool (offset and limit) and edit without searching again. Read the ranges you need in one turn with parallel read calls and make your first edit within your first few turns; do not plan at length before it. Do not re-read a file or a range you already read: the pipeline refuses an identical second read."
+            else
+              printf '\n\n%s' "Tests and reading (the pipeline enforces the test rule): in this session run only the targeted tests that cover your change, ONCE after all your edits, as one command that names every test you changed or added (pytest f1.py::t1 f2.py::t2, or -k 'a or b'; go test -run 'TestA|TestB' ./pkg; vitest run f1.test.ts f2.test.ts), and run it again only if it failed. Do not run a whole test suite, the race detector over the repository, go vet, golangci-lint, gofmt -l or the project's lint and CI targets: the verify step after you runs the complete checks, and a second run here only costs time. If the plan names a file as path:Symbol lines A-B, go straight to it: read that range with the read tool (offset and limit) and edit, without grep or documentSymbol for files the plan names, and make your first LSP call before your first edit: LSP findReferences on the main symbol the plan names for that edit (filePath, line and character of its name; one call shows the callers and the tests your change touches; the pipeline refuses the first edit of a Go, Python or TypeScript file until the session has made one LSP call; use LSP for every other file you touch too). Read the ranges you need in one turn with parallel read calls and make your first edit within your first few turns; do not plan at length before it. Do not re-read a file or a range you already read: the pipeline refuses an identical second read."
+            fi ;;
           deps) printf '\n\n%s' "Dependencies: installing is ALLOWED here for a dependency task: the pod has network access to the package registry, and 'sandbox' or 'cannot install' is not a reason to stop (verify installs the same way). The rule 'do not install packages' applies to tools you merely want for convenience. When the task IS a dependency change (a version bump or a major migration of a package, e.g. a Renovate pull request) you install and lock it: Node: run in the directory of the package.json, npm install <pkg>@<version> (or edit the version in package.json and run npm install; npm install --package-lock-only regenerates only the lock file; the env already sets --ignore-scripts, no audit) so that package.json AND package-lock.json change together, add or remove the companion packages the migration needs (e.g. @tailwindcss/postcss for Tailwind v4) and update the config files the new major requires; never edit package-lock.json by hand and never use --force or --legacy-peer-deps to get past a conflict you do not understand (say it in the answer). Npm install scripts are off (npm_config_ignore_scripts) and the registry is the one of the pod, do not set another one. Python: change the pin in the repository's requirements file and install it into the prepared venv (uv pip install --only-binary :all: -r <file>, wheels only: no build code of a new package runs here) to check that it resolves; Go: go get <module>@<version> and go mod tidy in that module only. Commit nothing yourself: the pipeline commits package.json, package-lock.json and the other files you changed. If the install fails (network, peer conflict), copy the error lines into the answer: do not work around it by vendoring or deleting the lock file. On a dependency pull request (Renovate or Dependabot, a title like 'bump X to vN') NEVER lower the version the pull request raises, in package.json or a requirements file, and never leave a companion file (e2e/package.json, plugin packages, the lock file) on the old major to make a build pass: the pipeline reverts such a change and stops the run. If the bump cannot be made to work, change nothing and answer with one line that starts 'Not fixable:' and names the reason (the error, the incompatible package); for a peer conflict write it as 'Not fixable: peer conflict: <package> requires <range of the bumped package>' (e.g. typescript-eslint needs TypeScript below 6.1), so that a person sees what blocks the bump."
         esac
       done
@@ -576,6 +591,7 @@ data:
     # runs again anyway; 34 of 101 reads were repeats). Every plan names the code and the targeted test; implement and fix run only that test.
     # The Bash hook deny-full-suite.sh enforces the test rule for Claude Code (FACTORY_TARGETED_TESTS, set in run_claude); OpenCode only gets the paragraph.
     # The shared agent policy (agent-policy.sh: one table for every task); a missing file is loud, never silent
+    base_prompt="$prompt"
     if [ -f /config/agent-policy.sh ]; then
       source /config/agent-policy.sh
       prompt="${prompt}$(agent_policy_prompt "$task")"
@@ -586,13 +602,14 @@ data:
     fi
     # The engines read the prompt from this file on stdin (claude -p and opencode run both take a piped prompt)
     prompt_file="$(mktemp)"
+    agy_usage_cache="$(mktemp)"; rm -f "$agy_usage_cache"
     # Dependency pull request: the agent may not lower the version a bump raised (dep-downgrade-guard.py), checked when this script ends
     dep_guard_run() {
       case "$task" in IMPLEMENT|FIX|CI_FIX) ;; *) return 0 ;; esac
       [ -f /workspace/dep-pr ] && [ -s /workspace/start-sha ] && [ -f /config/dep-downgrade-guard.py ] || return 0
       python3 /config/dep-downgrade-guard.py /workspace/repo "$(cat /workspace/start-sha)" /workspace/out 2>&1 | tee -a "$log" || true
     }
-    trap 'rm -f "$prompt_file"; dep_guard_run' EXIT; printf '%s' "$prompt" > "$prompt_file"
+    trap 'rm -f "$prompt_file" "$agy_usage_cache"; dep_guard_run' EXIT; printf '%s' "$prompt" > "$prompt_file"
     # Dependency work (policy part `deps`): the registry of the pod, no install scripts of other people's packages, the same npm cache as the verify gate (env_frontend)
     export npm_config_ignore_scripts=true npm_config_audit=false npm_config_fund=false npm_config_update_notifier=false npm_config_cache="${npm_config_cache:-${HOME}/.cache/npm}"
     set -a; source /config/routing.env; [ -f /config/telemetry.env ] && source /config/telemetry.env; set +a
@@ -987,8 +1004,8 @@ data:
       rm -f "$stall_flag"; stamp="$(mktemp)"; t0="$(mktemp)"
       (
         while sleep "${AGENT_STALL_CHECK_SECONDS:-60}"; do
-          # Activity: output, session files (OpenCode's own log does not count: it is written while it waits), repository
-          if [ -n "$(find "$out" "$HOME/.claude/projects" "$HOME/.local/share/opencode" . -path "$ocl" -prune -o -newer "$stamp" -print -quit 2>/dev/null)" ]; then
+          # Activity: output (incl. $raw/$err), session files (OpenCode's own log does not count: it is written while it waits), repository (without .git/node_modules)
+          if [ -n "$(find ${out:+"$out"} ${raw:+"$raw"} ${err:+"$err"} "$HOME/.claude/projects" "$HOME/.local/share/opencode" . -path "$ocl" -prune -o -name .git -prune -o -name node_modules -prune -o -newer "$stamp" -print -quit 2>/dev/null)" ]; then
             touch "$stamp"; continue
           fi
           quiet=$(( $(date +%s) - $(stat -c %Y "$stamp") ))
@@ -1253,7 +1270,7 @@ data:
     # quota on this model", "model X is out of quota until <time>") closes llm-block-agy until that time (1 h otherwise).
     agy_quota_re='exhausted your quota|out of quota|individual quota reached|quota exceeded|RESOURCE_EXHAUSTED'
     run_agy() { # $1: note for the header
-      local model raw err out until_ts now_ts t s u
+      local model raw err out agy_prompt until_ts now_ts t s u ucache="${agy_usage_cache:-$HOME/.agy-usage.json}"
       model="$(pick AGY_MODEL '')"
       until_ts="$(llm_block_until agy)"; now_ts="$(date +%s)"
       if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -gt "$now_ts" ]; then
@@ -1280,40 +1297,60 @@ data:
       # Usage gate: `agy -p /usage --output-format json` is the official, token-free (0 model turns) read of the plan's windows
       # (there is no public quota API, and reading the OAuth token ourselves is forbidden by the terms). Below AGY_MIN_5H_PCT of
       # the 5 h window or AGY_MIN_WEEKLY_PCT of the weekly one (the weekly limit is shared with Kamil's IDE) agy is closed until
-      # that window's reset, before any model call. A failed read does not block: the quota messages below still do.
-      if u="$(AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout 40 agy -p /usage --output-format json --print-timeout 20s 2>/dev/null)" \
-         && [ -n "$(jq -r '.command.data.groups // empty' <<<"$u" 2>/dev/null)" ]; then
-        local g5 gw r5 rw
-        g5="$(jq -r '[.command.data.groups[] | select(.name | test("Gemini")) | .buckets[] | select(.window == "5h")][0] | "\(.remaining_fraction // 1) \(.reset_time // "")"' <<<"$u" 2>/dev/null)"
-        gw="$(jq -r '[.command.data.groups[] | select(.name | test("Gemini")) | .buckets[] | select(.window == "weekly")][0] | "\(.remaining_fraction // 1) \(.reset_time // "")"' <<<"$u" 2>/dev/null)"
-        echo "=== ${task}: agy usage left: 5h ${g5%% *}, weekly ${gw%% *} (fractions) ===" | tee -a "$log"
-        until_ts=0
-        if awk -v v="${g5%% *}" -v m="$(pick AGY_MIN_5H_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then r5="$(date -d "${g5#* }" +%s 2>/dev/null || echo 0)"; [ "$r5" -gt "$(date +%s)" ] || r5=$(( $(date +%s) + 18000 )); [ "$r5" -gt "$until_ts" ] && until_ts="$r5"; fi
-        if awk -v v="${gw%% *}" -v m="$(pick AGY_MIN_WEEKLY_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then rw="$(date -d "${gw#* }" +%s 2>/dev/null || echo 0)"; [ "$rw" -gt "$(date +%s)" ] || rw=$(( $(date +%s) + 86400 )); [ "$rw" -gt "$until_ts" ] && until_ts="$rw"; fi
-        if [ "$until_ts" -gt "$(date +%s)" ]; then
+      # that window's reset, before any model call. A failed or empty read does not block: the quota messages below still do.
+      if [ -f "$ucache" ]; then
+        u="$(cat "$ucache")"; rm -f "$ucache"
+      else
+        u="$(AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout 40 agy -p /usage --output-format json --print-timeout 20s 2>/dev/null)" || u=""
+      fi
+      if [ -n "$u" ] && [ -n "$(jq -r '.command.data.groups // empty' <<<"$u" 2>/dev/null)" ]; then
+        local g5 gw r5 rw v5 vw rt5 rtw
+        g5="$(jq -r '[.command.data.groups[]? | select((.name // "") | test("Gemini")) | .buckets[]? | select(.window == "5h")][0] | "\(.remaining_fraction // "") \(.reset_time // "")"' <<<"$u" 2>/dev/null)"
+        gw="$(jq -r '[.command.data.groups[]? | select((.name // "") | test("Gemini")) | .buckets[]? | select(.window == "weekly")][0] | "\(.remaining_fraction // "") \(.reset_time // "")"' <<<"$u" 2>/dev/null)"
+        v5="${g5%% *}"; vw="${gw%% *}"
+        rt5="${g5#* }"; [ "$rt5" = "$g5" ] && rt5=""
+        rtw="${gw#* }"; [ "$rtw" = "$gw" ] && rtw=""
+        echo "=== ${task}: agy usage left: 5h ${v5:-?}, weekly ${vw:-?} (fractions) ===" | tee -a "$log"
+        until_ts=0; now_ts="$(date +%s)"
+        if [[ "$v5" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$v5" -v m="$(pick AGY_MIN_5H_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then
+          [ -n "$rt5" ] && r5="$(date -d "$rt5" +%s 2>/dev/null || echo 0)" || r5=0
+          [ "$r5" -gt "$now_ts" ] || r5=$(( now_ts + 18000 ))
+          [ "$r5" -gt "$until_ts" ] && until_ts="$r5"
+        fi
+        if [[ "$vw" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$vw" -v m="$(pick AGY_MIN_WEEKLY_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then
+          [ -n "$rtw" ] && rw="$(date -d "$rtw" +%s 2>/dev/null || echo 0)" || rw=0
+          [ "$rw" -gt "$now_ts" ] || rw=$(( now_ts + 86400 ))
+          [ "$rw" -gt "$until_ts" ] && until_ts="$rw"
+        fi
+        if [ "$until_ts" -gt "$now_ts" ]; then
           llm_block_set agy "$until_ts" "agy usage below the reserve"
           echo "=== ${task}: Antigravity usage below the reserve: no task calls agy until $(date -u -d "@${until_ts}" '+%F %H:%M UTC') ===" | tee -a "$log"
-          rc=75; transient=quota; retry_after=$(( until_ts - $(date +%s) )); ran+=("agy (usage below the reserve)")
+          rc=75; transient=quota; retry_after=$(( until_ts - now_ts )); ran+=("agy (usage below the reserve)")
           return
         fi
-      fi
-      # agy has no skill tool: the review skill the prompt tells the engine to load goes into the prompt file itself
-      if [ "$task" = REVIEW ] && [ -s "$HOME/.claude/skills/code-review/SKILL.md" ] && ! grep -q '^## Review skill (inlined)' "$prompt_file" 2>/dev/null; then
-        { printf '\n\n## Review skill (inlined)\n\n'; cat "$HOME/.claude/skills/code-review/SKILL.md"; } >> "$prompt_file"
       fi
       llm_slot_acquire agy "$log"
       if out_of_time; then llm_slot_release; return; fi
       echo "=== ${task}: agy ${model:-default}${bug:+ (bug)}${1:+ $1} ===" | tee -a "$log"
       run_note activity "" "engine-${t_note}" "agy ${model:-default}${1:+ $1}" "calls-${t_note}" "$calls"
-      out="$(mktemp)"; raw="$(mktemp)"; err="$(mktemp)"
+      out="$(mktemp)"; raw="$(mktemp)"; err="$(mktemp)"; agy_prompt="$(mktemp)"
+      if [ -n "${base_prompt+x}" ] && declare -F agent_policy_prompt >/dev/null; then
+        printf '%s%s' "$base_prompt" "$(agent_policy_prompt "$task" agy)" > "$agy_prompt"
+      else
+        cp "$prompt_file" "$agy_prompt"
+      fi
+      # agy has no skill tool: the review skill the prompt tells the engine to load goes into agy's own prompt copy
+      if [ "$task" = REVIEW ] && [ -s "$HOME/.claude/skills/code-review/SKILL.md" ] && ! grep -q '^## Review skill (inlined)' "$agy_prompt" 2>/dev/null; then
+        { printf '\n\n## Review skill (inlined)\n\n'; cat "$HOME/.claude/skills/code-review/SKILL.md"; } >> "$agy_prompt"
+      fi
       engine_cleanup
       stall_guard_start
       # agy-settings.json: tools run without prompts, except commit, push, gh and the web (like the other engines)
       # The prompt goes in a file, not in argv: agy has no stdin prompt and a CLAUDE.md/AGENTS.md + plan prompt can pass the 128 KB
-      # per-argument limit (E2BIG). A short instruction names the file $prompt_file (checked on agy 1.5.25). Same lifecycle as
+      # per-argument limit (E2BIG). A short instruction names the file $agy_prompt (checked on agy 1.5.25). Same lifecycle as
       # Claude Code: own session, swept before and after, so no background process outlives the call.
       "${engine_session[@]}" \
-        env AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout "$(run_seconds)" agy -p "Your complete task is in the file ${prompt_file}. Read the whole file first, then do exactly what it says." ${model:+--model "$model"} \
+        env AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout "$(run_seconds)" agy -p "Your complete task is in the file ${agy_prompt}. Read the whole file first, then do exactly what it says." ${model:+--model "$model"} \
         --mode auto --settings /config/agy-settings.json --output-format json > "$raw" 2> "$err"
       rc=$?
       stall_guard_stop
@@ -1340,7 +1377,7 @@ data:
       fi
       llm_slot_release
       used="agy${model:+ ${model}}"; ran+=("$used")
-      rm -f "$out" "$raw" "$err"
+      rm -f "$out" "$raw" "$err" "$agy_prompt"
     }
     # Router (Kamil 2026-12-07: mix the engines' limits by what is left). For a task without a label, a fixed engine or a
     # factory.yaml engine, every engine that has credentials and is not blocked gets a score
@@ -1371,11 +1408,33 @@ data:
           if [ "$(llm_block_until agy)" -gt "$(date +%s)" ]; then echo 0; return; fi
           grep -qw pclmulqdq /proc/cpuinfo 2>/dev/null || { echo 0; return; }
           mkdir -p "$HOME"; printf '%s' "${AGY_AUTH:-}" | base64 -d 2>/dev/null | tar -xz -C "$HOME" 2>/dev/null || { echo 0; return; }
+          local ucache="${agy_usage_cache:-$HOME/.agy-usage.json}" g5 gw rt5 rtw r5 rw until_ts=0 now_ts
+          rm -f "$ucache"
           u="$(AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout 40 agy -p /usage --output-format json --print-timeout 20s 2>/dev/null)" || { echo 1; return; }
-          a="$(jq -r '[.command.data.groups[]? | select(.name | test("Gemini")) | .buckets[]? | select(.window == "5h")][0].remaining_fraction // 1' <<<"$u" 2>/dev/null)"
-          b="$(jq -r '[.command.data.groups[]? | select(.name | test("Gemini")) | .buckets[]? | select(.window == "weekly")][0].remaining_fraction // 1' <<<"$u" 2>/dev/null)"
-          awk -v a="${a:-1}" -v b="${b:-1}" -v m5="$(pick AGY_MIN_5H_PCT 10)" -v mw="$(pick AGY_MIN_WEEKLY_PCT 10)" \
-            'BEGIN{ if (a*100 < m5 || b*100 < mw) print 0; else { x = (a < b ? a : b) / 0.5; print (x > 1 ? 1 : x) } }' ;;
+          printf '%s' "$u" > "$ucache"
+          g5="$(jq -r '[.command.data.groups[]? | select((.name // "") | test("Gemini")) | .buckets[]? | select(.window == "5h")][0] | "\(.remaining_fraction // "") \(.reset_time // "")"' <<<"$u" 2>/dev/null)"
+          gw="$(jq -r '[.command.data.groups[]? | select((.name // "") | test("Gemini")) | .buckets[]? | select(.window == "weekly")][0] | "\(.remaining_fraction // "") \(.reset_time // "")"' <<<"$u" 2>/dev/null)"
+          a="${g5%% *}"; b="${gw%% *}"
+          rt5="${g5#* }"; [ "$rt5" = "$g5" ] && rt5=""
+          rtw="${gw#* }"; [ "$rtw" = "$gw" ] && rtw=""
+          now_ts="$(date +%s)"
+          if [[ "$a" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$a" -v m="$(pick AGY_MIN_5H_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then
+            [ -n "$rt5" ] && r5="$(date -d "$rt5" +%s 2>/dev/null || echo 0)" || r5=0
+            [ "$r5" -gt "$now_ts" ] || r5=$(( now_ts + 18000 ))
+            [ "$r5" -gt "$until_ts" ] && until_ts="$r5"
+          fi
+          if [[ "$b" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$b" -v m="$(pick AGY_MIN_WEEKLY_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then
+            [ -n "$rtw" ] && rw="$(date -d "$rtw" +%s 2>/dev/null || echo 0)" || rw=0
+            [ "$rw" -gt "$now_ts" ] || rw=$(( now_ts + 86400 ))
+            [ "$rw" -gt "$until_ts" ] && until_ts="$rw"
+          fi
+          if [ "$until_ts" -gt "$now_ts" ]; then
+            declare -F llm_block_set >/dev/null && llm_block_set agy "$until_ts" "agy usage below the reserve" >/dev/null
+            echo 0; return
+          fi
+          [[ "$a" =~ ^[0-9]*\.?[0-9]+$ ]] || a=1
+          [[ "$b" =~ ^[0-9]*\.?[0-9]+$ ]] || b=1
+          awk -v a="$a" -v b="$b" 'BEGIN{ x = (a < b ? a : b) / 0.5; print (x > 1 ? 1 : x) }' ;;
       esac
     }
     router_pick() {
