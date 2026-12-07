@@ -963,10 +963,12 @@ Tests: `agents/tests/router-test.sh`.
 
 **Router for the independent review (`ROUTER_REVIEW=on`).** `review_request` (review-gate.sh) picks the reviewer as the best engine
 other than the implementing one by the engines' Leases (OpenCode and agy 0 while blocked, Claude 0 / `ROUTER_CLAUDE_SOFT` above its
-hard / mix threshold, else 1); a tie goes to agy, then OpenCode, then Claude, which spares Claude. agy can review (Kamil, 2026-12-07):
+hard / mix threshold, else 1); each score is multiplied by `ROUTER_REVIEW_SPEED_<ENGINE>` (agy 0.8: the review is on the way to the merge and holds the review lane), so a tie goes to OpenCode, then Claude, and agy reviews when Claude is above its mix threshold (0.4) or the others are out. agy can review (Kamil, 2026-12-07):
 the `pr-review-agent` review step gets `AGY_AUTH`, the review skill is appended to agy's prompt file (agy has no skill tool), and the
 review still has no fallback (`AGENT_NO_FALLBACK`): an agy review that cannot run (usage below the reserve, no login) is not posted.
 `AUTO_REVIEW_ENGINE_FOR_AGY=claude` is the default when agy implemented. `ROUTER_REVIEW=off`: the `AUTO_REVIEW_ENGINE_FOR_*` mapping as before.
+
+**A lost review is a factory bug.** If the review step of `pr-review-agent` ends with a limit, a missing login or a missing token (exit 75, 2, 126, 127) and wrote no `review.md`, it retries at once on the next engine (order agy, OpenCode, Claude) that is not the implementer, not yet tried, has credentials and no `llm-block` Lease. The engine that really reviewed is the `engine` result of the review task, and publish takes it from there. Tests: `agents/tests/review-retry-test.sh`.
 
 **Claude usage threshold.** The Claude Max subscription is shared with people: when Claude Code warns that the 5-hour
 window is at `CLAUDE_MAX_5H_PCT` (50) % or the week at `CLAUDE_MAX_7D_PCT` (70) % (routing.env), `agent-run.sh` reports

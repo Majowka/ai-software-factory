@@ -19,16 +19,22 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Tests of the approve-gate and the factory configuration
+      - name: All Python tests in agents/tests
         run: |
           set -euo pipefail
           python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
-          python3 -m unittest agents/tests/approve_gate_test.py agents/tests/factory_config_test.py
-      - name: Shell tests of the review scripts
+          python3 -m unittest agents/tests/*_test.py
+      - name: All shell tests in agents/tests
         run: |
           set -euo pipefail
           sudo apt-get install -y -qq jq >/dev/null
-          for t in review-gate-test review-issues-test review-engine-test review-engine-switch-test factory-overlay-test test-gh-app-token test-env-test skills-pack-test workspace-node-test publish-harden-test usage-test agent-permissions-test verify-config-test debug-record-test pr-criteria-test verify-gate-cache-test verify-gate-lanes-test verify-backend-delta-test verify-lint-mode-test scope-guard-test prompt-quoting-test canary-test agent-commits-test long-prompt-test reset-seconds-test pr-body-refresh-test limit-exit-test pr-open-work-test agent-policy-test agent-deadline-test repeat-reads-test claude-effort-test router-test tekton-syntax-test; do
-            echo "=== $t"
-            bash "agents/tests/$t.sh"
+          # Some tests use the agent image paths (pr-meta-test: /workspace/out)
+          sudo mkdir -p /workspace && sudo chown "$USER" /workspace
+          for f in agents/tests/*.sh; do
+            echo "=== $f"
+            case "$f" in
+              # needs unshare --pid (root); the runner user has no user namespaces
+              */proc-sweep-test.sh) sudo -E bash "$f" ;;
+              *) bash "$f" ;;
+            esac
           done

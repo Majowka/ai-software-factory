@@ -56,7 +56,8 @@ calls="$(grep -h 'bash /config/agent-run.sh' "$repo_root"/tekton/*.yaml)"
 [ "$(grep -c . <<<"$calls")" -ge 10 ] || fail "agent-run.sh calls not found"
 ! grep -E 'agent-run\.sh [^<]*"\$\{?[A-Z_]*PROMPT' <<<"$calls" || fail "a prompt is passed as an argument"
 grep -v -- '- <<<"\$[A-Z_]*PROMPT"' <<<"$calls" && fail "a call does not read its prompt from stdin" || true
-grep '||' <<<"$calls" | grep -v '126|127) echo "The agent engine did not start' && fail "a call goes on after an engine that did not start" || true
+# (the review's retry loop catches the code in RC, tries the next engine and in the end exits with that code)
+grep '||' <<<"$calls" | grep -v '|| RC=\$?' | grep -v '126|127) echo "The agent engine did not start' && fail "a call goes on after an engine that did not start" || true
 ok "pipelines: prompts go to agent-run.sh on stdin, an engine that did not start fails the step"
 
 # The same in a step: the caller snippet fails on 126 and goes on after an ordinary failure

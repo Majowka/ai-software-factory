@@ -70,6 +70,13 @@ spec:
               memory: 32Mi
             limits:
               memory: 128Mi
+          # The loop writes /tmp/dispatch-alive every POLL_SECONDS (round start); a hang in a call or a stuck loop restarts the pod
+          livenessProbe:
+            exec:
+              command: [bash, -c, 'test $(( $(date +%s) - $(cat /tmp/dispatch-alive 2>/dev/null || echo 0) )) -lt 300']
+            initialDelaySeconds: 120
+            periodSeconds: 60
+            failureThreshold: 3
           env:
             - name: MAX_ACTIVE
               value: "6"
@@ -172,6 +179,14 @@ spec:
             while :; do
               sleep "$POLL_SECONDS"
               round=$((round + 1))
+              # Liveness (livenessProbe below) and one heartbeat line per HEARTBEAT_SECONDS, whatever the round below ends
+              # with (GitHub or API errors, closed gate): alerts read it from Loki (infrastructure grafana/alerting/rules.yaml).
+              # startable = waiting minus runs held behind their task or waiting for it; llm_gated = 1 while an engine is blocked.
+              date +%s > /tmp/dispatch-alive
+              if [ $(( $(date +%s) - ${hb_at:-0} )) -ge "${HEARTBEAT_SECONDS:-60}" ]; then
+                hb_at="$(date +%s)"
+                echo "run-dispatcher heartbeat active=${active:-0} max=${MAX_ACTIVE} waiting=${waiting:-0} startable=$(( ${waiting:-0} - ${held:-0} - ${mapwait:-0} )) oldest_waiting_s=${oldest_waiting:-0} gate=${gate:-none} llm_gated=$([ -n "${llm_why:-}" ] && echo 1 || echo 0) round=${round}"
+              fi
               if [ $(( $(date +%s) - usage_at )) -ge "${USAGE_POLL_SECONDS:-300}" ]; then usage_at="$(date +%s)"; check_opencode_usage; fi
               # Only what is needed from each run (a run carries its whole pipeline spec), read in pages
               : > /tmp/runs.jsonl; cont=""; ok=1
@@ -400,6 +415,7 @@ spec:
               fi
               state="active ${active}/${MAX_ACTIVE}, waiting ${waiting} (${held} held behind a run of the same task, ${mapwait} waiting for the task of their pull request)"
               [ "$state" = "$last" ] || { echo "$(date -u +%FT%TZ) ${state}"; last="$state"; }
+              oldest_waiting="$(jq -rs 'now as $n | [.[] | select(.pending and (.done | not)) | .requested | fromdateiso8601] | if length == 0 then 0 else ($n - min | floor) end' /tmp/runs.jsonl 2>/dev/null || echo 0)"
               # Review lane: up to REVIEW_LANE active reviews do not count against MAX_ACTIVE
               reviews="$(jq -s '[.[] | select((.pending | not) and (.done | not) and (.name | startswith("pr-review-agent-")))] | length' /tmp/runs.jsonl)"
               lane="${REVIEW_LANE:-0}"
