@@ -227,6 +227,19 @@ spec:
               # Branch name per AGENTS.md: issue-<number>-<short-kebab-case-description>
               SLUG="$(printf '%s' "$ISSUE_TITLE" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+|-+$//g' | cut -c1-40 | sed -E 's/-+$//')"
               BRANCH="issue-${ISSUE_NUMBER}-${SLUG}"
+              # An open pull request of this issue: no second run (its work goes on with `@ai fix`). A branch name left on the remote by a
+              # closed pull request: the next free name (issue-branch.sh), otherwise the push of publish is rejected
+              source /config/issue-branch.sh
+              PICK="$(issue_branch_pick "$REPO_FULL_NAME" "$ISSUE_NUMBER" "$BRANCH")"
+              case "$PICK" in
+                SKIP*)
+                  echo "Open pull request ${PICK#SKIP } already comes from this issue; nothing to do in this run (use '@ai fix' on it)"
+                  ( source /config/run-note.sh && run_note activity "skipped: open pull request ${PICK#SKIP }" ) || true
+                  touch /workspace/skip
+                  exit 0 ;;
+              esac
+              [ "$PICK" = "$BRANCH" ] || echo "Branch ${BRANCH} is already on the remote; using ${PICK}"
+              BRANCH="$PICK"
               git switch -c "$BRANCH"
               echo "$BRANCH" > /workspace/branch
               # Head the agent starts from: commits the agent makes itself go back to a staged change (agent-commits.sh)
@@ -283,6 +296,9 @@ spec:
               set -euo pipefail
 
               AGENT_DEADLINE="$(cat /workspace/task-deadline 2>/dev/null || true)"; export AGENT_DEADLINE
+
+              # An open pull request already comes from this issue (prepare): no plan in this run
+              if [ -f /workspace/skip ]; then echo "Nothing to do"; exit 0; fi
 
               # The repo is cloned by the prepare step: a workingDir of /workspace/repo would be created as root by Tekton and could not be cloned into
               cd /workspace/repo
