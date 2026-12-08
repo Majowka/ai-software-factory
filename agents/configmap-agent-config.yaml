@@ -5596,16 +5596,16 @@ data:
 
     # Open pull requests of the tasks of requirements issue $1 (children JSON in $2): a task issue can be closed before its pull
     # request is merged, so a requirements issue is not finished while one is open. A pull request belongs to a task when its
-    # branch is issue-<task nr>-... or its body names #<task nr> (Closes, Refs). Prints the pull request numbers, one per line.
+    # branch is issue-<task nr>-... or its body names #<task nr> (Closes, Refs). Prints the pull request numbers, one per line; returns 1 when GitHub cannot be asked (callers treat that as open).
     req_open_prs() {
-      local nums
+      local nums prs
       nums="$(jq -c '[.[].number]' <<<"$2")"
       [ "$nums" != "[]" ] || return 0
-      gh pr list --repo "$REPO_FULL_NAME" --state open --limit 200 --json number,headRefName,body \
-        | jq -r --argjson nums "$nums" '.[] | . as $p | select($nums | any(. as $t
+      prs="$(gh pr list --repo "$REPO_FULL_NAME" --state open --limit 200 --json number,headRefName,body)" || return 1
+      jq -r --argjson nums "$nums" '.[] | . as $p | select($nums | any(. as $t
             | ($p.headRefName | startswith("issue-" + ($t | tostring) + "-"))
               or (($p.body // "") | test("(^|[^0-9A-Za-z/])#" + ($t | tostring) + "([^0-9]|$)"))))
-          | .number'
+          | .number' <<<"$prs"
     }
   # Run log in an S3 bucket (Cloudflare R2), one JSON object per finished run, sourced by the run-pruner CronJob. See inside.
   # Patterns of secrets that must never reach the debug record of a run (sourced by agent-run.sh when it saves the record and by the

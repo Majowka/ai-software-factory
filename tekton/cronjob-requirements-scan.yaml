@@ -126,7 +126,8 @@ spec:
                   elif [ "$pending" -eq 0 ] && [ "$open_children" -eq 0 ] && [ "$(jq '.reviewed // -1' <<<"$state")" -ne "$closed_count" ]; then
                     # A closed task can still have an open pull request: the code is not on the base branch yet, so a review now
                     # would see a gap or close the requirements issue too early. Wait until it is merged or closed.
-                    open_prs="$(req_open_prs "$n" "$children" | paste -sd, -)"
+                    open_prs="$(req_open_prs "$n" "$children" )" || open_prs="unknown (GitHub did not answer)"
+                    open_prs="$(printf %s "$open_prs" | paste -sd, -)"
                     if [ -n "$open_prs" ]; then
                       echo "#${n}: every task is closed but pull request(s) ${open_prs} of its tasks are open: no review yet"
                       return 0

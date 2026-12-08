@@ -135,5 +135,8 @@ got="$( gh() { echo "$prs"; }; REPO_FULL_NAME=o/r; source "$w/requirements-lib.s
 got="$( gh() { echo "$prs"; }; REPO_FULL_NAME=o/r; source "$w/requirements-lib.sh"; req_open_prs 5 '[]' )"
 [ -z "$got" ] && ok "req_open_prs: no tasks, no pull requests" || bad "req_open_prs empty: '$got'"
 
+( gh() { return 1; }; REPO_FULL_NAME=o/r; source "$w/requirements-lib.sh"; req_open_prs 5 "$kids" ) >/dev/null 2>&1 \
+  && bad "req_open_prs: a failing gh must fail (callers treat it as open)" || ok "req_open_prs: a failing gh pr list returns an error, never an empty answer"
+
 [ "$fails" = 0 ] && echo "all requirements-auth tests passed"
 exit "$fails"
