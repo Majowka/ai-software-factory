@@ -304,7 +304,7 @@ mirror_tasks() {
          + ([$o.pr_url // "" | capture("github\\.com/(?<r>[^/]+/[^/]+)/pull/(?<n>[0-9]+)") | "\(.r)#\(.n)"])
          | unique | map(select(startswith(($t | split("#"))[0] + "#")))),
        outcome: $o, mirror: ($lease.mirror // ""), intent: ($lease.intent // ""), accepted: ($lease.accepted // ""),
-       conflict: ($lease.conflict // "")}
+       conflict: ($lease.conflict // ""), renewed: ($lease.renewed // "")}
     # The state a person set (input.sh: "<label> <epoch> <actor>") until a run of the task is requested after it
     | (($lease.human // "") | split(" ")) as $hv | (($hv[1] // "0") | tonumber? // 0) as $hat
     | . + {human: (if ($hv[0] // "") == "" then null else {label: $hv[0], at: $hat, actor: ($hv[2] // "")} end),
@@ -423,6 +423,8 @@ mirror_sweep_idle() {
 mirror_tick() {
   local stale cand m now quota line task repo number facts want label reason f issue_json pr_json pr labels cur n=0 adopted=0 gate conflict \
     targets mutations ids ok
+  # Before the Leases are read: a move recorded from here on is not in them (input_apply)
+  : > "$STATE/input.touched"
   m="$(mode mirror)"; [ "$m" = off ] && return 0
   [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && return 1
   gh_token || return 1
@@ -433,6 +435,8 @@ mirror_tick() {
   while IFS= read -r line; do
     [ "$n" -lt "$MIRROR_PER_TICK" ] || break
     task="$(jq -r .task <<<"$line")"; repo="${task%#*}"; number="${task##*#}"
+    pulse
+    grep -qxF "$task" "$STATE/input.touched" 2>/dev/null && continue
     # A task of a repository outside FACTORY_REPOS (FACTORY_ALL_REPOS runs): the reconcile token cannot read it, so it is
     # not mirrored (its Lease goes after a day, task-lease.sh); said once every 6 hours
     if [ -n "${FACTORY_REPOS:-}" ] && [[ " $FACTORY_REPOS " != *" ${repo} "* ]]; then
@@ -514,8 +518,9 @@ mirror_tick() {
     # (the bot's own ai:queued for a waiting run / resume / limit carries a reason: a person's never does, so it needs no wait)
     case "$label" in ai:backlog|ai:triage|ai:queued)
       if { [ "$label" != ai:queued ] || [ -z "$reason" ]; } && mirror_wakes_pending; then echo "$(date -u +%FT%TZ) mirror: ${task} -> ${label} waits: a webhook delivery is not listed by GitHub yet"; continue; fi ;; esac
-    # Stop and close need no debounce (N7): ai:backlog is the person's own, ai:done follows a close
-    case "$label" in ai:backlog|ai:done) ;; *) [ $(( now - $(awk '{ print $2 }' "$f") )) -ge "$MIRROR_DEBOUNCE" ] || continue ;; esac
+    # Stop and close need no debounce (N7): ai:backlog is the person's own, ai:done follows a close. Neither do a run that
+    # waits or works: the debounce held its label back by one more round
+    case "$label${reason:+ $reason}" in ai:backlog*|ai:done*|ai:working|"ai:queued w kolejce") ;; *) [ $(( now - $(awk '{ print $2 }' "$f") )) -ge "$MIRROR_DEBOUNCE" ] || continue ;; esac
     n=$((n + 1))
     if [ "$m" = observe ]; then
       echo "$(date -u +%FT%TZ) observe: ${task} $(jq -r '[.[] | "\(.key): \(.labels | map(select(startswith("ai:"))) | join(",") | if . == "" then "-" else . end)"] | join(", ")' <<<"$targets") -> ${label}${reason:+ (${reason})}"
@@ -541,9 +546,12 @@ mirror_tick() {
 mirror_order() {
   local at
   at="$(cat "$STATE/mirror.cursor" 2>/dev/null || echo 0)"
-  jq -c -s --argjson now "$2" --argjson at "$at" --argjson n "$MIRROR_IDLE_PER_TICK" '
+  jq -c -s --argjson now "$2" --argjson at "$at" --argjson n "$MIRROR_IDLE_PER_TICK" --argjson keep "${MIRROR_DONE_SECONDS:-172800}" '
     def busy: .active or .pending or ((.outcome.done // "" | fromdateiso8601? // 0) > $now - 1800);
-    (map(select(busy))) + (map(select(busy | not)) | . as $i | length as $l
+    # Done: out of the rounds at once without a pull request, with one after MIRROR_DONE_SECONDS (2 days). The Lease stays.
+    def old: ((.mirror // "") | test("^ai:done( |$)")) and (((.prs // []) | length) == 0
+      or ((.renewed // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // $now) < $now - $keep);
+    (map(select(busy))) + (map(select((busy or old) | not)) | . as $i | length as $l
       | if $l <= $n then $i else ($i + $i)[($at % $l):($at % $l) + $n] end) | .[]' "$1"
   echo $(( at + MIRROR_IDLE_PER_TICK )) > "$STATE/mirror.cursor"
 }
@@ -586,7 +594,7 @@ task_leases_load_mirror() {
   jq -c '.items[] | {key: (.metadata.annotations["ai-factory/task"] // ""), outcome: (.metadata.annotations["ai-factory/outcome"] // ""),
     mirror: (.metadata.annotations["ai-factory/mirror"] // ""), intent: (.metadata.annotations["ai-factory/mirror-intent"] // ""),
     human: (.metadata.annotations["ai-factory/human"] // ""), accepted: (.metadata.annotations["ai-factory/accepted-sha"] // ""),
-    conflict: (.metadata.annotations["ai-factory/conflict"] // "")}' "$STATE/ml.json" > "$1"
+    conflict: (.metadata.annotations["ai-factory/conflict"] // ""), renewed: (.spec.renewTime // "")}' "$STATE/ml.json" > "$1"
 }
 
 # mirror_record TASK LABEL REASON MODE: the label the task has now, on its Lease (no GitHub write)
