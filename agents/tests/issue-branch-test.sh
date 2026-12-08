@@ -36,6 +36,10 @@ echo issue-5-x > "$FIX/remote.txt"
 printf 'issue-5-x\nissue-5-x-r2\n' > "$FIX/remote.txt"
 [ "$(issue_branch_pick o/r 5 issue-5-x)" = "issue-5-x-r3" ] && ok "two leftovers: -r3" || bad "r3"
 
+{ echo issue-5-x; for i in $(seq 2 25); do echo "issue-5-x-r$i"; done; } > "$FIX/remote.txt"; echo '[]' > "$FIX/prs.json"
+r="$(issue_branch_pick o/r 5 issue-5-x)"
+case "$r" in issue-5-x-r[0-9][0-9][0-9][0-9][0-9][0-9]*) ok "after the cap: unique suffix ($r)" ;; *) bad "cap: $r" ;; esac
+
 echo '[{"headRefName":"issue-5-other","url":"https://github.com/o/r/pull/9"},{"headRefName":"issue-55-x","url":"https://github.com/o/r/pull/10"}]' > "$FIX/prs.json"
 r="$(issue_branch_pick o/r 5 issue-5-x)"
 [ "$r" = "SKIP https://github.com/o/r/pull/9" ] && ok "open PR of the issue: skip (issue-55 does not match issue-5)" || bad "skip: $r"

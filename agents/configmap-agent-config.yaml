@@ -5403,7 +5403,7 @@ data:
       cand="$branch"; n=1
       while git ls-remote --exit-code --heads origin "refs/heads/$cand" >/dev/null 2>&1; do
         n=$((n + 1)); cand="${branch}-r${n}"
-        [ "$n" -lt 20 ] || break
+        if [ "$n" -ge 20 ]; then cand="${branch}-r$(date +%s)"; break; fi
       done
       echo "$cand"
     }
