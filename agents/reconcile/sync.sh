@@ -14,6 +14,9 @@
 #                  wake-up ConfigMap) becomes the label move of input.sh (sync_input): Backlog, Triage and W kolejce by a
 #                  person with write on the item's repository; a bot-owned column is taken back by the next full read.
 #                  Draft issues, items of repositories outside FACTORY_REPOS and moves by bots are ignored.
+#   tidy           what the project's built-in workflows would do (no API turns them on): an open card with no Status and no
+#                  state label goes to Backlog; a closed or merged one (an issue: with no open pull request that closes it)
+#                  to Done; a card in Done for SYNC_ARCHIVE_DAYS (2) is archived, SYNC_ARCHIVE_PER_TICK (20) a read.
 # Setup (once, enforce): the project is named SYNC_PROJECT_TITLE ("Fabryka"), Status gets the eight columns, the
 # fields are created when missing. Views (board, "Do mnie", by repository) and the project's base role are set by hand
 # (no API). observe: logs what it would write. Sourced by reconcile.sh after mirror.sh and input.sh; needs gql,
@@ -23,6 +26,8 @@ SYNC_PROJECT_ID="${SYNC_PROJECT_ID:-}"
 SYNC_PROJECT_TITLE="${SYNC_PROJECT_TITLE:-Fabryka}"
 SYNC_EVERY="${SYNC_EVERY:-300}"
 SYNC_MAX_ITEMS="${SYNC_MAX_ITEMS:-2000}"
+SYNC_ARCHIVE_DAYS="${SYNC_ARCHIVE_DAYS:-2}"
+SYNC_ARCHIVE_PER_TICK="${SYNC_ARCHIVE_PER_TICK:-20}"
 SYNC_DIR="$STATE/sync"
 mkdir -p "$SYNC_DIR"
 
@@ -98,13 +103,14 @@ sync_read() {
   local out="$1" after="" q code n=0
   : > "$out"
   while [ "$n" -lt "$SYNC_MAX_ITEMS" ]; do
-    q="$(jq -cn --arg p "$SYNC_PROJECT_ID" --arg a "$after" '{query: "query($p: ID!, $a: String) { node(id: $p) { ... on ProjectV2 { items(first: 100, after: $a) { pageInfo { hasNextPage endCursor } nodes { id isArchived status: fieldValueByName(name: \"Status\") { ... on ProjectV2ItemFieldSingleSelectValue { name updatedAt } } etap: fieldValueByName(name: \"Etap\") { ... on ProjectV2ItemFieldTextValue { text } } silnik: fieldValueByName(name: \"Silnik\") { ... on ProjectV2ItemFieldTextValue { text } } porazka: fieldValueByName(name: \"Porażka\") { ... on ProjectV2ItemFieldTextValue { text } } pr: fieldValueByName(name: \"PR\") { ... on ProjectV2ItemFieldTextValue { text } } content { __typename ... on Issue { id number repository { nameWithOwner } labels(first: 20) { nodes { name } } } ... on PullRequest { id number repository { nameWithOwner } labels(first: 20) { nodes { name } } } } } } } } }",
+    q="$(jq -cn --arg p "$SYNC_PROJECT_ID" --arg a "$after" '{query: "query($p: ID!, $a: String) { node(id: $p) { ... on ProjectV2 { items(first: 100, after: $a) { pageInfo { hasNextPage endCursor } nodes { id isArchived status: fieldValueByName(name: \"Status\") { ... on ProjectV2ItemFieldSingleSelectValue { name updatedAt } } etap: fieldValueByName(name: \"Etap\") { ... on ProjectV2ItemFieldTextValue { text } } silnik: fieldValueByName(name: \"Silnik\") { ... on ProjectV2ItemFieldTextValue { text } } porazka: fieldValueByName(name: \"Porażka\") { ... on ProjectV2ItemFieldTextValue { text } } pr: fieldValueByName(name: \"PR\") { ... on ProjectV2ItemFieldTextValue { text } } content { __typename ... on Issue { id number state closedByPullRequestsReferences(first: 5) { nodes { state } } repository { nameWithOwner } labels(first: 20) { nodes { name } } } ... on PullRequest { id number state repository { nameWithOwner } labels(first: 20) { nodes { name } } } } } } } } }",
       variables: ({p: $p} + (if $a != "" then {a: $a} else {} end))}')"
     code="$(gql "$q" "$SYNC_DIR/page.json")"
     [ "$code" = 200 ] || { echo "sync: could not read the project items (HTTP ${code})" >&2; return 1; }
     jq -c '.data.node.items.nodes[] | select(.isArchived | not) | {item: .id, type: (.content.__typename // "DraftIssue"), content: (.content.id // null),
         task: (if .content.repository then "\(.content.repository.nameWithOwner)#\(.content.number)" else null end),
         labels: [.content.labels.nodes[]?.name | select(startswith("ai:"))], status: (.status.name // null), status_at: (.status.updatedAt // null),
+        finished: ((.content.state // "") as $s | ($s == "CLOSED" or $s == "MERGED") and ([.content.closedByPullRequestsReferences.nodes[]? | select(.state == "OPEN")] | length == 0)),
         etap: (.etap.text // ""), silnik: (.silnik.text // ""), porazka: (.porazka.text // ""), pr: (.pr.text // "")}' "$SYNC_DIR/page.json" >> "$out" || return 1
     n=$((n + 100))
     [ "$(jq -r '.data.node.items.pageInfo.hasNextPage' "$SYNC_DIR/page.json")" = true ] || return 0
@@ -149,6 +155,36 @@ sync_add() {
   jq -rn --arg p "$SYNC_PROJECT_ID" --arg c "$1" '"sa: addProjectV2ItemById(input: {projectId: \($p | tojson), contentId: \($c | tojson)}) { item { id } }"'
 }
 
+# sync_tidy MODE LINE: the tidy rules for one card. 0 when the card is dealt with here, 1 when its label decides.
+sync_tidy() {
+  local m="$1" line="$2" item task status at f="$SYNC_DIR/fields.json" want="" age muts cur
+  IFS=$'' read -r item task status at <<<"$(jq -r '[.item, .task, (.status // ""), (.status_at // "")] | join("")' <<<"$line")"
+  if [ "$(jq -r '.finished // false' <<<"$line")" = true ]; then want=Done
+  elif [ -z "$status" ] && [ "$(jq -r '.labels | length' <<<"$line")" = 0 ]; then want=Backlog
+  else return 1; fi
+  age=$(( $(date +%s) - $(jq -rn --arg a "$at" '$a | fromdateiso8601? // 0') ))
+  if [ "$status" = "$want" ]; then
+    [ "$want" = Done ] && [ -n "$at" ] && [ "$age" -ge $(( SYNC_ARCHIVE_DAYS * 86400 )) ] || return 0
+    [ "$SYNC_ARCHIVED" -lt "$SYNC_ARCHIVE_PER_TICK" ] && [ "$(budget_count 3600)" -lt $(( GH_WRITE_BUDGET * 7 / 10 )) ] || return 0
+    muts="a: archiveProjectV2Item(input: {projectId: $(jq -cn --arg v "$SYNC_PROJECT_ID" '$v'), itemId: $(jq -cn --arg v "$item" '$v')}) { clientMutationId }"
+    want=archive
+  else
+    # A card a person has just moved is theirs for a while
+    [ -z "$status" ] || [ "$age" -ge "${SYNC_HUMAN_HOLD:-900}" ] || return 0
+    muts="$(sync_mutations c "$item" "$(sync_label "$want")" "" | grep '^cs: ')"
+    [ -n "$muts" ] || return 0
+  fi
+  if [ "$m" = observe ]; then echo "$(date -u +%FT%TZ) observe: sync: card ${task}: ${status:--} -> ${want}"; return 0; fi
+  cur="$(sync_item_status "$item")" || return 0
+  [ "${cur#*$'	'}" = "$at" ] || return 0
+  budget_take 1 || return 0
+  if [ "$(gql "$(jq -cn --arg m "mutation { $muts }" '{query: $m}')" "$SYNC_DIR/out.json")" = 200 ]; then
+    [ "$want" != archive ] || SYNC_ARCHIVED=$(( SYNC_ARCHIVED + 1 ))
+    echo "$(date -u +%FT%TZ) sync: card ${task} -> ${want}"
+  else echo "sync: card ${task} -> ${want} failed" >&2; fi
+  return 0
+}
+
 # sync_tick: setup and the full read every SYNC_EVERY seconds (switch sync observe or enforce)
 sync_tick() {
   local m line item task label want status at cur muts count body code now es e sv fc pr at_s human_at
@@ -164,12 +200,14 @@ sync_tick() {
   sync_read "$SYNC_DIR/items.new" || return 1
   mv "$SYNC_DIR/items.new" "$SYNC_DIR/items.jsonl"
   echo "$now" > "$SYNC_DIR/last"; rm -f "$SYNC_DIR/now"
+  SYNC_ARCHIVED=0
   while IFS= read -r line; do
     task="$(jq -r '.task // ""' <<<"$line")"; item="$(jq -r .item <<<"$line")"
     [ -n "$task" ] || continue
     pulse
     grep -qxF "$task" "$STATE/input.touched" 2>/dev/null && continue
     [ -z "$FACTORY_REPOS" ] || [[ " $FACTORY_REPOS " == *" ${task%#*} "* ]] || continue
+    ! sync_tidy "$m" "$line" || continue
     # Exactly one state label: its column is the card's
     [ "$(jq -r '.labels | length' <<<"$line")" = 1 ] || continue
     label="$(jq -r '.labels[0]' <<<"$line")"; want="$(sync_status "$label")"; status="$(jq -r '.status // ""' <<<"$line")"
