@@ -5704,6 +5704,7 @@ data:
               | if length == 0 then null else {tasks: length, s: (map(.s // 0) | add)} end),
             fallbacks: ([$agents[] | select(.fallback != null)] | if length == 0 then null else length end),
             tokens: $sum.tokens,
+            tools: $sum.tools,
             pr_url: $sum.pr_url,
             pushed: $sum.pushed,
             workspace_mb: $sum.ws_mb,
