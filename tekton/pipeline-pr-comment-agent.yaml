@@ -1095,7 +1095,7 @@ spec:
               # stays ai:review: a person resolves the threads.
               if [ -f /workspace/ci-fix-request ] && [ "${PUSHED:-0}" != 1 ] && [ "${NO_PUSH:-0}" != 1 ] && [ "$EVENT_TYPE" != conflict ] \
                  && [ ! -s /workspace/ci-failures.md ] && [ -s /workspace/open-work.md ] && [ -n "$START_SHA" ] && [ "$(git rev-parse HEAD)" = "$START_SHA" ]; then
-                { printf ':information_source: **No changes, reason: the open review work needed no change in this commit** (already fixed, outdated or not accepted; the agent'"'"'s reasons are below). CI is green, so a person only has to resolve the threads.\n\n'
+                { printf ':information_source: **No changes, reason: the open review work needed no change in this commit** (already fixed, outdated or not accepted; the agent'"'"'s reasons are below). CI is green. The threads the agent handled (fixed, already fixed, outdated) are answered and resolved by the pipeline; a person decides only the ones left open (not accepted, or needing the owner).\n\n'
                   cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.ow.md
                 mv /workspace/out/summary.ow.md /workspace/out/summary.md
                 ( source /config/run-note.sh && run_note no-change "review work, nothing to change" ) || true
