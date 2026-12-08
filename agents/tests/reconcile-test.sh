@@ -775,6 +775,15 @@ printf '%s
 [ "$(cat "$w/pre2.out")" = "repos/o/r/commits/abc/check-runs?check_name=Maintainer%20Gate repos/o/r/issues/7 repos/o/r/issues/9 repos/o/r/pulls/7 repos/o/r/pulls/7/reviews?per_page=100 " ] \
   && ok "mirror_prefetch: the paths of mirror_fetch / review / gate, the first MIRROR_PER_TICK tasks, no finished one without a pull request" || bad "prefetch paths: $(cat "$w/pre2.out")"
 
+# A 429 of a prefetch nobody takes is still heard
+( STATE="$w/pre-t3"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"
+  gapi_get() { echo body > "$3"; : > "$4"; echo 429; }
+  backoff() { echo "$1" >> "$STATE/backoff"; }
+  echo '{"task":"o/r#5","prs":[]}' > "$STATE/t.jsonl"
+  mirror_prefetch "$STATE/t.jsonl"
+  [ -s "$STATE/backoff" ] && echo heard ) > "$w/pre3.out"
+[ "$(cat "$w/pre3.out")" = heard ] && ok "mirror_prefetch: a 429 of an untaken request calls backoff" || bad "prefetch 429: $(cat "$w/pre3.out")"
+
 # Tick: o/r#70 has an active run (labels: ai:review on the issue, none on PR o/r#71) -> working on both
 mrun() { jq -cn --arg n "$1" --arg k "$2" --argjson p "$3" '{name: $n, key: $k, pending: $p, done: null}'; }
 { mrun issue-agent-run-m1 o/r#70 false; mrun issue-agent-run-m2 o/r#72 true; } > "$STATE_DIR/runs.jsonl"

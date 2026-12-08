@@ -98,6 +98,11 @@ mirror_prefetch() {
       { gapi_get "$path" "$etag" "$p.body" "$p.head" > "$p.tmp" && mv "$p.tmp" "$p.code"; } &
       n=$((n + 1)); [ $(( n % MIRROR_PARALLEL )) -ne 0 ] || wait
     done < "$list"; wait )
+  # A rate limit answer of a request nobody takes (the round skips the task) must still be heard: back off now
+  for p in "$STATE"/pre/*.code; do
+    [ -s "$p" ] || continue
+    case "$(cat "$p")" in 403|429) backoff "${p%.code}.head" "${p%.code}.body"; break ;; esac
+  done
 }
 
 # mirror_fetch KIND REPO NUMBER: conditional GET of an issue (KIND issues) or pull request (pulls), reduced into
