@@ -73,4 +73,41 @@ run; [ ! -e "$w/out.md.error" ] && ok "a readable empty state leaves no error fi
 p="$repo_root/tekton/pipeline-pr-comment-agent.yaml"
 grep -q 'if \[ "\$REQUEST" = "@ai fix" \]; then' "$p" && grep -q 'pr-open-work.sh' "$p" && grep -q 'no unresolved review threads' "$p" && grep -q 'open-work.md.error' "$p" && grep -q "### Needs the owner" "$p" && grep -q 'OPEN_WORK_REVIEWS_SINCE' "$p" && ok "pipeline: bare @ai fix reads the open work, \`@ai fix ci\` does not, 'nothing to fix' names all three sources" || bad "pipeline wiring"
 
+# 6. thread ids for the replies, and the replies script (gh stub records calls)
+cat > "$FIX/threads.json" <<'J'
+{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[
+ {"id":"PRRT_a","isResolved":false,"isOutdated":false,"path":"a/b.go","line":12,"originalLine":12,"comments":{"nodes":[{"author":{"login":"dev"},"body":"nil check"}]}},
+ {"id":"PRRT_b","isResolved":false,"isOutdated":false,"path":"c.py","line":3,"originalLine":3,"comments":{"nodes":[{"author":{"login":"dev"},"body":"rename"}]}}]}}}}}
+J
+echo '[]' > "$FIX/reviews.json"
+cat > "$w/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *graphql*reviewThreads*) cat "$FIX/threads.json" ;;
+  *"/reviews"*) cat "$FIX/reviews.json" ;;
+  *graphql*) echo "$*" >> "$FIX/calls.log" ;;
+  *) exit 1 ;;
+esac
+STUB
+run; grep -q '\[thread PRRT_a\] a/b.go:12' "$w/out.md" && jq -e 'map(.id) == ["PRRT_a","PRRT_b"]' "$w/out.md.threads.json" >/dev/null && ok "report names thread ids; threads.json lists them" || bad "thread ids"
+python3 - "$repo_root" "$w" <<'PYX'
+import sys, yaml
+root, w = sys.argv[1:3]
+d = next(x for x in yaml.safe_load_all(open(root + "/agents/configmap-agent-config.yaml")) if x and x.get("kind") == "ConfigMap" and "pr-thread-replies.sh" in x.get("data", {}))["data"]
+open(w + "/pr-thread-replies.sh", "w").write(d["pr-thread-replies.sh"])
+PYX
+cat > "$FIX/replies.json" <<'J'
+[{"thread":"PRRT_a","status":"fixed","reply":"added the nil check in b.go"},
+ {"thread":"PRRT_b","status":"declined","reply":"naming follows the module"},
+ {"thread":"PRRT_zzz","status":"fixed","reply":"not a thread of this PR"},
+ {"thread":"PRRT_a","status":"weird","reply":"x"}]
+J
+: > "$FIX/calls.log"
+bash "$w/pr-thread-replies.sh" o/r 7 "$w/out.md.threads.json" "$FIX/replies.json" 1 > "$w/stdout"
+[ "$(grep -c addPullRequestReviewThreadReply "$FIX/calls.log")" = 2 ] && [ "$(grep -c resolveReviewThread "$FIX/calls.log")" = 1 ] && grep -q 'id=PRRT_a' "$FIX/calls.log" && ok "replies: 2 posted (unknown id and bad status skipped), only the fixed+pushed thread resolved" || bad "replies: $(cat "$FIX/calls.log")"
+: > "$FIX/calls.log"
+bash "$w/pr-thread-replies.sh" o/r 7 "$w/out.md.threads.json" "$FIX/replies.json" 0 > "$w/stdout"
+[ "$(grep -c resolveReviewThread "$FIX/calls.log")" = 0 ] && ok "fixed without a push is not resolved" || bad "resolved without push"
+grep -q 'agent-thread-replies.json' "$p" && grep -q 'pr-thread-replies.sh' "$p" && grep -q 'open-threads.md' "$repo_root/tekton/pipeline-pr-review-agent.yaml" && ok "pipelines wired: fix replies/resolves, review reads open threads" || bad "wiring 2"
+
 [ "$fail" = 0 ] && echo "all ok" || exit 1
