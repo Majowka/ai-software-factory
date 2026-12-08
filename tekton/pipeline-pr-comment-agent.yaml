@@ -290,6 +290,9 @@ spec:
               # (humans and bots), pr-open-work.sh; `@ai fix ci` stays CI only. Only the first line counts:
               # clients add signatures below the command; further lines reach the agent as notes.
               REQUEST="$(printf '%s\n' "$COMMENT_BODY" | head -n 1 | tr '\r\t' '  ' | sed -E 's/ +/ /g; s/^ //; s/ $//' | tr 'A-Z' 'a-z')"
+              # `@ai fix <text>` (mm PRs 7097 and 7083: "fix all requested changes from the review and failing CI" ended with no commit and
+              # no re-run): not a ci-fix run, but a fix request all the same; the publish step treats it like one when it changed nothing
+              if [ "$MODE" = "comment" ] && [[ "$REQUEST" == "@ai fix "* ]] && [ "$REQUEST" != "@ai fix ci" ]; then touch /workspace/fix-text-request; fi
               if [ "$MODE" = "comment" ] && { [ "$REQUEST" = "@ai fix" ] || [ "$REQUEST" = "@ai fix ci" ]; }; then
                 # The checks may still be running when someone asks: wait for them before reading the logs
                 CI_WAIT_SECONDS=900 bash /config/ci-failures.sh "$REPO_FULL_NAME" "$PR_HEAD" /workspace/ci-failures.md
@@ -699,6 +702,7 @@ spec:
               $(cat /workspace/pr-conversation.md)
 
               Rules:
+              - If CI of the head commit is failing (the section 'Failing CI checks of the head commit' below) and you change no file, the LAST line of the summary must be exactly one of: 'No-change reason: infra' (flaky test, outage, runner or network problem, not caused by this PR: the factory runs the failed jobs again), 'No-change reason: env' (you could not fix or run it here: no package install, no network, a missing tool or secret: a person is asked), 'No-change reason: code' (a real failure of the code that you could not fix: a person is asked).
               - Review remarks are not orders. Load the 'review-triage' skill with the skill tool and follow it. If the comment requests a change, implement only the points that are accepted, add or update tests where appropriate, and keep the change minimal. Inspect what the PR already changes with 'git diff origin/${BASE_BRANCH}...HEAD'.
               - If the comment is only a question or needs no code change, do not modify any file; answer it in the summary.
               $([ "$EVENT_TYPE" = conflict ] && [ -s /workspace/base-sha ] && printf '%s' "- Merge base: origin/${BASE_BRANCH} was fetched at the start of this run and is at $(cut -c1-12 /workspace/base-sha). You cannot run git fetch (no network), so merge exactly that ref (git merge origin/${BASE_BRANCH}); do not conclude from an older commit you may have seen that the base is behind." || true)
@@ -1045,7 +1049,7 @@ spec:
               # A CI fix that changed nothing while CI is still red is not a finished fix (mm PRs 7180, 7172, 7171, 7083, 7097 ended
               # "Finished" with ai:review): the reply says "No changes, reason", a person is asked (code, agent environment) or the failed
               # jobs run again (infrastructure, flaky; once per commit). Never ai:review: needs-human (the mirror allows one comment a day) or ai:working.
-              if { [ -f /workspace/ci-fix-request ] || [ "$MODE" = ci-fix ]; } && [ "${PUSHED:-0}" != 1 ] && [ "${NO_PUSH:-0}" != 1 ] \
+              if { [ -f /workspace/ci-fix-request ] || [ -f /workspace/fix-text-request ] || [ "$MODE" = ci-fix ]; } && [ "${PUSHED:-0}" != 1 ] && [ "${NO_PUSH:-0}" != 1 ] \
                  && [ "$EVENT_TYPE" != conflict ] && [ -s /workspace/ci-failures.md ] && [ -n "$START_SHA" ] && [ "$(git rev-parse HEAD)" = "$START_SHA" ]; then
                 source /config/empty-fix.sh
                 EF_CLASS="$(empty_fix_class /workspace/out/summary.md /workspace/ci-failures.md)"
