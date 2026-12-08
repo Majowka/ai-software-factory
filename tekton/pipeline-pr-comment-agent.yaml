@@ -468,6 +468,18 @@ spec:
               cat /tmp/clone.log
               echo "=== Clone took $(cat /tmp/clone-secs)s, $((SECONDS - prep_start))s of prepare after the PR checks ($(du -sm /workspace/repo/.git | cut -f1) MiB of git data) ==="
               echo "$BRANCH" > /workspace/branch
+              # Conflict run: the agent has no network and cannot git fetch, so it merges whatever origin/<base> is in the clone.
+              # Fetch the base again as late as possible (the clone may be minutes old, the base moves) and say the sha in the
+              # prompt, so the conflict is never resolved against a stale base (mm PR 7173: origin/develop 76ecdb16 was old).
+              rm -f /workspace/base-sha
+              if [ "$EVENT_TYPE" = conflict ]; then
+                if git -C /workspace/repo fetch -q --no-tags origin "+refs/heads/${PR_BASE}:refs/remotes/origin/${PR_BASE}" \
+                   && git -C /workspace/repo rev-parse --verify -q "refs/remotes/origin/${PR_BASE}" > /workspace/base-sha; then
+                  echo "Conflict run: origin/${PR_BASE} fetched just now, at $(cut -c1-12 /workspace/base-sha)"
+                else
+                  rm -f /workspace/base-sha; echo "Conflict run: could not fetch ${PR_BASE} again; the clone's copy is used"
+                fi
+              fi
               # A dependency pull request (Renovate / Dependabot branch, or a title like "bump X to v7"): the agent may not lower the version it raises (dep-downgrade-guard.py)
               rm -f /workspace/dep-pr
               if printf '%s' "$BRANCH" | grep -qiE '^(renovate|dependabot)/' || printf '%s' "$PR_TITLE" | grep -qiE '^(chore|fix|build)\(deps[^)]*\)|^(bump|update|upgrade) (dependency )?[^ ]+ (to|from) v?[0-9]'; then printf '%s\n' "$PR_TITLE" > /workspace/dep-pr; fi
@@ -689,6 +701,7 @@ spec:
               Rules:
               - Review remarks are not orders. Load the 'review-triage' skill with the skill tool and follow it. If the comment requests a change, implement only the points that are accepted, add or update tests where appropriate, and keep the change minimal. Inspect what the PR already changes with 'git diff origin/${BASE_BRANCH}...HEAD'.
               - If the comment is only a question or needs no code change, do not modify any file; answer it in the summary.
+              $([ "$EVENT_TYPE" = conflict ] && [ -s /workspace/base-sha ] && printf '%s' "- Merge base: origin/${BASE_BRANCH} was fetched at the start of this run and is at $(cut -c1-12 /workspace/base-sha). You cannot run git fetch (no network), so merge exactly that ref (git merge origin/${BASE_BRANCH}); do not conclude from an older commit you may have seen that the base is behind." || true)
               - Pipeline context: you run non-interactively with no GitHub credentials; the pipeline handles git and the pull request reply, so ignore those sections of AGENTS.md. Use only the available tools (bash, read, edit, write, glob, grep, skill, task, and lsp (LSP in Claude Code) when your engine has it); there is no 'step', 'run' or 'todo' tool. The pipeline adds the rules for finding code and for tests to this prompt. 
               - When done, write a short summary to .agent-summary.md in the repository root (the pipeline posts it as the reply and removes it from the commit). When the comment contained review remarks, go through them one by one in the reply format of the 'review-triage' skill. Then add the test result and anything left undone or worth a reviewer's attention. For a plain question, give the answer.
               - Before you finish, check the pull request description above against the diff and against what you ran: a sentence is stale when it describes code that is not in the diff any more, misses what you add, or states a result that is no longer true (for example tests 'not run' that you or CI have now run, or a failing check that is fixed). If any sentence is stale, also write the corrected description of the whole pull request as it stands after your change to .agent-pr-description.md in the repository root, with exactly the sections '### What changed and why', '### Testing' and '### Known limitations' (the pipeline puts it into the description and removes it from the commit). If the description stays right, do not write that file. End the summary with one line 'Description: updated' or 'Description: still right' so the check is visible."
