@@ -273,7 +273,8 @@ sync_input() {
   if [ $(( $(date +%s) - $(jq -r '.at // "" | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // now | floor' <<<"$rec") )) -gt 600 ]; then
     q="$(sync_item_of "$content")"
     if [ -n "$q" ]; then
-      q="$(sync_item_status "$q")" || return 2
+      # A card that cannot be read (removed): dropped, it must not block the deliveries behind it
+      q="$(sync_item_status "$q")" || return 0
       [ "${q%%$'	'*}" = "$to" ] || return 0
     fi
   fi

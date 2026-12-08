@@ -138,7 +138,12 @@ input_apply() {
   # A late delivery (more than 10 min): acted on only while the label is still there (a card move: sync_input checks it)
   if [ "$via" != card ] && [ "$at" -gt 0 ] && [ $(( hat - at )) -gt 600 ]; then
     code="$(gapi_get "repos/${repo}/issues/${n}" "" "$STATE/late.json" "$STATE/late.headers")"
-    [ "$code" = 200 ] || return 2
+    case "$code" in
+      200) ;;
+      # Try again only what may pass: a deleted or transferred issue must not block the deliveries behind it
+      000|429|5*) return 2 ;;
+      *) echo "input: ${target} ${label}: a late delivery, the issue answers HTTP ${code}, dropped" >&2; return 0 ;;
+    esac
     jq -e --arg l "$label" 'any(.labels[]?; .name == $l)' "$STATE/late.json" >/dev/null 2>&1       || { echo "$(date -u +%FT%TZ) input: ${target} ${label} by ${actor}: a late delivery, the label is gone, nothing to do"; return 0; }
   fi
   case "$label" in

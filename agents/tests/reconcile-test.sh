@@ -766,6 +766,7 @@ echo observe > "$MODE_DIR/mirror"
 out="$(mirror_tick 2>&1)"
 grep -q mutation "$w/gql.log" && bad "observe wrote labels" || ok "mirror observe: nothing written"
 # A run that works needs no debounce: its label is written in the first round
+grep -q 'ai:backlog\*|ai:done\*|ai:working|"ai:queued w kolejce") ;; \*) \[' "$repo_root/agents/reconcile/mirror.sh"   && ok "mirror: the other labels still wait MIRROR_DEBOUNCE" || bad "debounce case"
 echo "$out" | grep -q "observe: o/r#70 o/r#70: ai:review, o/r#71: - -> ai:working" && ok "mirror observe: the transition is logged" || bad "mirror observe log: $out"
 echo "$out" | grep -q "o/r#72" && bad "a task already right was logged" || ok "mirror: a task with the right label is left alone"
 echo enforce > "$MODE_DIR/mirror"; : > "$w/gql.log"
