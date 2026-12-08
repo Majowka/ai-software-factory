@@ -791,12 +791,12 @@ printf '%s
 [ "$(cat "$w/pre6.out")" = 2 ] && ok "mirror_prefetch: a 403 without a rate limit sign does not hide a later 429" || bad "prefetch 403+429: $(cat "$w/pre6.out")"
 
 # Two rate limit answers: the longest wait stays; MIRROR_PARALLEL=08 is no octal error; with a hot task the idle ones are not prefetched
-( STATE="$w/pre-t7"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"; MIRROR_PARALLEL=08; BACKOFF_FILE="$STATE/bo"
+( STATE="$w/pre-t7"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"; MIRROR_PARALLEL=18446744073709551624; BACKOFF_FILE="$STATE/bo"
   gapi_get() { echo body > "$3"; : > "$4"; case "$1" in */issues/5) echo 429 ;; *) echo 429 ;; esac; }
   backoff() { case "$1" in *) if [ -f "$STATE/b1" ]; then echo $(( $(date +%s) + 60 )) > "$BACKOFF_FILE"; else : > "$STATE/b1"; echo $(( $(date +%s) + 3600 )) > "$BACKOFF_FILE"; fi ;; esac; }
   printf '%s\n' '{"task":"o/r#5","prs":[]}' '{"task":"o/r#6","prs":[]}' > "$STATE/t.jsonl"
   mirror_prefetch "$STATE/t.jsonl"; [ "$(cat "$BACKOFF_FILE")" -gt $(( $(date +%s) + 3000 )) ] && echo longest ) > "$w/pre7.out"
-[ "$(cat "$w/pre7.out")" = longest ] && ok "mirror_prefetch: of several rate limit answers the longest wait stays, MIRROR_PARALLEL=08 works" || bad "prefetch longest: $(cat "$w/pre7.out")"
+[ "$(cat "$w/pre7.out")" = longest ] && ok "mirror_prefetch: of several rate limit answers the longest wait stays, a huge MIRROR_PARALLEL falls back to 6" || bad "prefetch longest: $(cat "$w/pre7.out")"
 ( STATE="$w/pre-t8"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"; MIRROR_PER_TICK=10
   gapi_get() { echo "$1" >> "$STATE/asked"; echo '{}' > "$3"; : > "$4"; echo 200; }
   printf '%s\n' '{"task":"o/r#5","active":true,"prs":[]}' '{"task":"o/r#6","prs":[]}' > "$STATE/t.jsonl"

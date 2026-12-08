@@ -70,7 +70,7 @@ mget() {
 mirror_prefetch() {
   local list="$STATE/pre.list" path key etag base n=0 p sha name kind par="$MIRROR_PARALLEL"
   # A bounded positive decimal (08 / 00 would be octal in arithmetic)
-  case "$par" in ''|*[!0-9]*) par=6 ;; *) par=$(( 10#$par )); [ "$par" -ge 1 ] && [ "$par" -le 32 ] || par=6 ;; esac
+  case "$par" in ''|*[!0-9]*|??????*) par=6 ;; *) par=$(( 10#$par )); [ "$par" -ge 1 ] && [ "$par" -le 32 ] || par=6 ;; esac
   rm -rf "$STATE/pre"; mkdir -p "$STATE/pre"
   : > "$list"
   # Only what the round will take: the first MIRROR_PER_TICK tasks, and not the finished ones without a pull request
