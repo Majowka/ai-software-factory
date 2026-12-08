@@ -423,11 +423,11 @@ mirror_sweep_idle() {
 mirror_tick() {
   local stale cand m now quota line task repo number facts want label reason f issue_json pr_json pr labels cur n=0 adopted=0 gate conflict \
     targets mutations ids ok
+  # Before the Leases are read: a move recorded from here on is not in them (input_apply)
+  : > "$STATE/input.touched"
   m="$(mode mirror)"; [ "$m" = off ] && return 0
   [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && return 1
   gh_token || return 1
-  # Before the Leases are read: a move recorded from here on is not in them (input_apply)
-  : > "$STATE/input.touched"
   task_leases_load_mirror "$STATE/mleases.jsonl" || return 1
   now="$(date +%s)"; quota="$(mirror_quota_until)"
   mirror_tasks "$STATE/mleases.jsonl" "$STATE/runs.jsonl" > "$STATE/mtasks.all"
