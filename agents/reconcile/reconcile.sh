@@ -94,11 +94,16 @@ rate_limited() {
 # backoff HEADERFILE [BODYFILE]: GitHub refused (403 / 429): no GitHub call before Retry-After, the rate limit reset, or 60 s.
 # Returns 1 (and writes nothing) for a 403 that is not a rate limit, see rate_limited
 backoff() {
-  local wait reset
+  local wait reset rem
   rate_limited "$@" || { echo "GitHub answered 403 without a rate limit sign (x-ratelimit-remaining $(header "$1" x-ratelimit-remaining)): no backoff" >&2; return 1; }
   wait="$(header "$1" retry-after)"
   if [ -z "$wait" ]; then
+    # Only the primary limit (remaining 0) waits for the reset. A 403 whose body was not read (callers that cannot tell) and
+    # that shows no sign of the limit (remaining 4961) waited an hour for the reset and stopped the whole factory
+    # (2026-12-08 17:36, commits/{sha}/status "Resource not accessible by integration"): it waits the minimum, 60 s.
+    rem="$(header "$1" x-ratelimit-remaining)"
     reset="$(header "$1" x-ratelimit-reset)"
+    [ -z "$reset" ] || [ -n "${2:-}" ] || [ "$rem" = 0 ] || reset=""
     [ -n "$reset" ] && wait=$(( reset - $(date +%s) ))
   fi
   [ "${wait:-0}" -ge 60 ] 2>/dev/null || wait=60

@@ -184,7 +184,7 @@ rm -f "$BACKOFF_FILE"; printf 'HTTP/2 403
 x-ratelimit-remaining: 4000
 
 ' > "$bo/h"; backoff "$bo/h" 2>/dev/null
-[ -s "$BACKOFF_FILE" ] && ok "backoff: without a body file it stays a backoff (callers that cannot tell)" || bad "backoff no body"
+[ -s "$BACKOFF_FILE" ] && [ "$(( $(cat "$BACKOFF_FILE") - $(date +%s) ))" -le 61 ] && ok "backoff: without a body file and without a sign it waits 60 s, not until the reset (a permission 403 stopped the factory for an hour)" || bad "backoff no body: $(cat "$BACKOFF_FILE" 2>/dev/null)"
 rm -f "$BACKOFF_FILE"; BACKOFF_FILE="$STATE_DIR/backoff"
 # Kubernetes error: no GitHub call, closed file kept
 : > "$w/gh.log"; cp "$CLOSED_FILE" "$w/before.txt"
