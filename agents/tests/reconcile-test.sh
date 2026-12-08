@@ -731,10 +731,21 @@ r() { printf '{"user":{"login":"%s"},"state":"%s","commit_id":"%s"}' "$1" "$2" "
 # mirror_order: busy tasks every pass, the idle ones in turn
 printf '%s
 ' '{"task":"i1"}' '{"task":"i2"}' '{"task":"i3"}' '{"task":"b","pending":true}' > "$w/order.jsonl"
-ord() { ( STATE="$w/ord"; mkdir -p "$STATE"; MIRROR_IDLE_PER_TICK=2; mirror_order "$w/order.jsonl" "$now" | jq -r .task | tr '
+ord() { ( STATE="$w/ord"; mkdir -p "$STATE"; MIRROR_IDLE_PER_TICK=2 MIRROR_IDLE_PER_TICK_BUSY=2; mirror_order "$w/order.jsonl" "$now" | jq -r .task | tr '
 ' ' ' ); }
 o1="$(ord)"; o2="$(ord)"
 [ "$o1" = "b i1 i2 " ] && [ "$o2" = "b i3 i1 " ] && ok "mirror_order: busy first, idle in turn" || bad "mirror_order: $o1 | $o2"
+
+# A run that waits or works: hot tasks first, then the recently finished, and only MIRROR_IDLE_PER_TICK_BUSY idle ones; no hot task: all MIRROR_IDLE_PER_TICK
+printf '%s
+' '{"task":"i1"}' '{"task":"i2"}' '{"task":"i3"}' "{\"task\":\"f\",\"outcome\":{\"done\":\"$(now_iso -60)\"}}" '{"task":"h","active":true,"slot_wait":true}' > "$w/order.jsonl"
+ordb() { ( STATE="$w/ord2"; mkdir -p "$STATE"; MIRROR_IDLE_PER_TICK=3 MIRROR_IDLE_PER_TICK_BUSY=1; mirror_order "$w/order.jsonl" "$now" | jq -r .task | tr '
+' ' ' ); }
+[ "$(ordb)" = "h f i1 " ] && ok "mirror_order: hot first, few idle ones while a run works" || bad "mirror_order hot: $(ordb)"
+[ "$(cat "$w/ord2/mirror.cursor")" = 1 ] && ok "mirror_order: the cursor moves by the idle tasks taken" || bad "mirror_order cursor: $(cat "$w/ord2/mirror.cursor")"
+grep -v '"active"' "$w/order.jsonl" > "$w/order2.jsonl"
+[ "$( ( STATE="$w/ord3"; mkdir -p "$STATE"; MIRROR_IDLE_PER_TICK=3 MIRROR_IDLE_PER_TICK_BUSY=1; mirror_order "$w/order2.jsonl" "$now" | jq -r .task | tr '
+' ' ' ) )" = "f i1 i2 i3 " ] && ok "mirror_order: no hot task, all idle ones" || bad "mirror_order no hot"
 
 # Done tasks leave the rounds: without a pull request at once, with one after 2 days
 printf '%s

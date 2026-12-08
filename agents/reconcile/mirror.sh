@@ -32,6 +32,10 @@ MIRROR_DEBOUNCE="${MIRROR_DEBOUNCE:-30}"
 MIRROR_PER_TICK="${MIRROR_PER_TICK:-30}"
 MIRROR_ADOPT_PER_TICK="${MIRROR_ADOPT_PER_TICK:-20}"
 MIRROR_IDLE_PER_TICK="${MIRROR_IDLE_PER_TICK:-15}"
+# While a run waits or works ("hot" task): fewer idle tasks per tick, and after MIRROR_BUSY_BUDGET seconds only the hot ones are
+# still taken (the rest next tick): a full pass took 40-65 s and held ai:queued / ai:working back by a whole tick
+MIRROR_IDLE_PER_TICK_BUSY="${MIRROR_IDLE_PER_TICK_BUSY:-3}"
+MIRROR_BUSY_BUDGET="${MIRROR_BUSY_BUDGET:-20}"
 MIRROR_ECHO_FILE="${MIRROR_ECHO_FILE:-/shared/mirror-echo.log}"
 MCACHE="$STATE/mcache"
 mkdir -p "$MCACHE" "$STATE/mirror"
@@ -452,7 +456,8 @@ mirror_sweep_idle() {
 # mirror_tick: one round (switch mirror observe or enforce)
 mirror_tick() {
   local stale cand m now quota line task repo number facts want label reason f issue_json pr_json pr labels cur n=0 adopted=0 gate conflict \
-    targets mutations ids ok
+    targets mutations ids ok t0 hot_any=0 over=0
+  t0="$(date +%s)"
   # Before the Leases are read: a move recorded from here on is not in them (input_apply)
   : > "$STATE/input.touched"
   m="$(mode mirror)"; [ "$m" = off ] && return 0
@@ -463,8 +468,12 @@ mirror_tick() {
   mirror_slot_waits "$STATE/mslot.txt"
   mirror_tasks "$STATE/mleases.jsonl" "$STATE/runs.jsonl" "$STATE/mslot.txt" > "$STATE/mtasks.all"
   mirror_order "$STATE/mtasks.all" "$now" > "$STATE/mtasks.jsonl"
+  jq -se 'any(.[]; .active or .pending or (.slot_wait // false))' "$STATE/mtasks.jsonl" >/dev/null 2>&1 && hot_any=1
   while IFS= read -r line; do
     [ "$n" -lt "$MIRROR_PER_TICK" ] || break
+    # A run waits or works: past the budget only the hot tasks are taken, the others (first in the next tick) wait
+    if [ "$hot_any" = 1 ] && [ $(( $(date +%s) - t0 )) -ge "$MIRROR_BUSY_BUDGET" ] \
+       && ! jq -e '.active or .pending or (.slot_wait // false)' <<<"$line" >/dev/null 2>&1; then over=1; continue; fi
     task="$(jq -r .task <<<"$line")"; repo="${task%#*}"; number="${task##*#}"
     pulse
     grep -qxF "$task" "$STATE/input.touched" 2>/dev/null && continue
@@ -570,6 +579,10 @@ mirror_tick() {
   done < "$STATE/mtasks.jsonl"
   # Old cache entries (tasks gone for two days)
   find "$MCACHE" -type f -mmin +2880 -delete 2>/dev/null
+  # (the sweeps and the digest are not urgent: not after a pass that ran over its budget)
+  # (unless the last one is older than 30 minutes: continuously hot runs must not starve them)
+  if [ "$over" = 1 ] && [ -n "$(find "$MCACHE/sweeps.last" -mmin -30 2>/dev/null)" ]; then return 0; fi
+  : > "$MCACHE/sweeps.last"
   mirror_sweep_closed "$m" || true
   mirror_sweep_idle "$m" || true
   [ "$m" = enforce ] && mirror_digest "$STATE/mleases.jsonl"
@@ -580,16 +593,19 @@ mirror_tick() {
 # first, then MIRROR_IDLE_PER_TICK of the others, in turn: a pass over all of them takes minutes and held back ai:queued /
 # ai:working of new runs.
 mirror_order() {
-  local at
+  local at n
   at="$(cat "$STATE/mirror.cursor" 2>/dev/null || echo 0)"
-  jq -c -s --argjson now "$2" --argjson at "$at" --argjson n "$MIRROR_IDLE_PER_TICK" --argjson keep "${MIRROR_DONE_SECONDS:-172800}" '
+  # While a run waits or works only a few of the idle tasks go with it (and the cursor moves by as many)
+  n="$MIRROR_IDLE_PER_TICK"
+  jq -se 'any(.[]; .active or .pending or (.slot_wait // false))' "$1" >/dev/null 2>&1 && n="$MIRROR_IDLE_PER_TICK_BUSY"
+  jq -c -s --argjson now "$2" --argjson at "$at" --argjson n "$n" --argjson keep "${MIRROR_DONE_SECONDS:-172800}" '
     def busy: .active or .pending or ((.outcome.done // "" | fromdateiso8601? // 0) > $now - 1800);
     # Done: out of the rounds at once without a pull request, with one after MIRROR_DONE_SECONDS (2 days). The Lease stays.
     def old: ((.mirror // "") | test("^ai:done( |$)")) and (((.prs // []) | length) == 0
       or ((.renewed // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // $now) < $now - $keep);
-    (map(select(busy))) + (map(select((busy or old) | not)) | . as $i | length as $l
+    (map(select(.active or .pending or (.slot_wait // false))) + map(select(busy and ((.active or .pending or (.slot_wait // false)) | not)))) + (map(select((busy or old) | not)) | . as $i | length as $l
       | if $l <= $n then $i else ($i + $i)[($at % $l):($at % $l) + $n] end) | .[]' "$1"
-  echo $(( at + MIRROR_IDLE_PER_TICK )) > "$STATE/mirror.cursor"
+  echo $(( at + n )) > "$STATE/mirror.cursor"
 }
 
 # mirror_digest LEASES: once a day from NEEDS_HUMAN_DIGEST_HOUR (UTC, 6), a comment on NEEDS_HUMAN_DIGEST_ISSUE
