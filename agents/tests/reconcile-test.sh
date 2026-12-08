@@ -1431,6 +1431,10 @@ printf '%s
 echo '{"key":"o/r#3","outcome":"{\"stage\":\"fix\"}"}' > "$w/cand-l.jsonl"
 [ "$(sync_candidates "$w/cand.jsonl" "$w/cand-l.jsonl" | jq -r .task | tr '
 ' ' ')" = "o/r#2 o/r#3 " ]   && ok "sync: cards that match are not looked at one by one" || bad "sync_candidates: $(sync_candidates "$w/cand.jsonl" "$w/cand-l.jsonl")"
+printf '%s\n' '{"task":"o/r#4","labels":["ai:review"],"status":"Recenzja","etap":"","silnik":"","porazka":"","pr":"","wznowienia":1}' > "$w/cand4.jsonl"
+echo '{"key":"o/r#4","outcome":"","resumes":0}' > "$w/cand4-l.jsonl"
+[ "$(sync_candidates "$w/cand4.jsonl" "$w/cand4-l.jsonl" | jq -r .task)" = "o/r#4" ] \
+  && ok "sync: a card with Wznowienia whose Lease count is back at 0 is a candidate (cleared)" || bad "sync_candidates Wznowienia clear"
 # card -> label: a move by a person with write is the label move of input.sh
 calls=""; input_apply() { calls="$1"; }
 sync_input '{"delivery":"d","event":"projects_v2_item","action":"edited","actor":"kamil","actor_type":"User","project":"PVT_test","content":"I104","field":"Status","to":"W kolejce"}'

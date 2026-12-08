@@ -198,13 +198,13 @@ sync_candidates() {
     | if (.finished // false) then select(.status != "Done" or ((.status_at // "") | fromdateiso8601? // $now) <= $now - $arch)
       elif (.status // "") == "" and (.labels | length) == 0 then .
       else select((.labels | length) == 1 and (.status != $col[.labels[0]]
-        or ($o[.task] as $v | $v != null and any($v[]; . != "") and $v != [.etap, .silnik, .porazka, .pr, (if (.wznowienia // 0) > 0 then (.wznowienia | tostring) else "" end)]))) end' "$1" 2>/dev/null \
+        or ($o[.task] as $v | $v != null and ((($v[0:4] | any(. != "")) and $v[0:4] != [.etap, .silnik, .porazka, .pr]) or $v[4] != (if (.wznowienia // 0) > 0 then (.wznowienia | tostring) else "" end))))) end' "$1" 2>/dev/null \
     || cat "$1"
 }
 
 # sync_tick: setup and the full read every SYNC_EVERY seconds (switch sync observe or enforce)
 sync_tick() {
-  local m line item task label want status at cur muts count body code now es e sv fc pr wz at_s human_at
+  local m line item task label want status at cur muts count body code now es row e sv fc pr wz at_s human_at
   m="$(mode sync)"; [ "$m" = off ] && return 0
   [ -n "$SYNC_PROJECT_ID" ] || return 0
   now="$(date +%s)"
@@ -233,10 +233,14 @@ sync_tick() {
     # task Lease outcome): each only when it changed, and only while under 70 % of the hourly write budget
     es="$(jq -r --arg t "$task" 'select(.key == $t) | . as $L | (.outcome | fromjson? // {}) | ([.stage, .engines, .failure_class, .pr_url] | map(. // "" | tostring)) + [(if ($L.resumes // 0) > 0 then ($L.resumes | tostring) else "" end)] | join("\u001f")' "$STATE/mleases.jsonl" 2>/dev/null | head -n 1)"
     IFS=$'\x1f' read -r e sv fc pr wz <<<"$es"
-    es=""
-    if [ -n "${e}${sv}${fc}${pr}${wz}" ] && [ "$(budget_count 3600)" -lt $(( GH_WRITE_BUDGET * 7 / 10 )) ]; then
-      [ "$e" = "$(jq -r .etap <<<"$line")" ] || es+="e"; [ "$sv" = "$(jq -r .silnik <<<"$line")" ] || es+="v"
-      [ "$fc" = "$(jq -r '.porazka // ""' <<<"$line")" ] || es+="f"; [ "$pr" = "$(jq -r '.pr // ""' <<<"$line")" ] || es+="r"
+    row="$es"; es=""
+    # A row of the task's Lease: Wznowienia is compared always (a count back at 0 clears the card); the text fields only when
+    # the outcome has one (a Lease with no outcome yet clears nothing)
+    if [ -n "$row" ] && [ "$(budget_count 3600)" -lt $(( GH_WRITE_BUDGET * 7 / 10 )) ]; then
+      if [ -n "${e}${sv}${fc}${pr}" ]; then
+        [ "$e" = "$(jq -r .etap <<<"$line")" ] || es+="e"; [ "$sv" = "$(jq -r .silnik <<<"$line")" ] || es+="v"
+        [ "$fc" = "$(jq -r '.porazka // ""' <<<"$line")" ] || es+="f"; [ "$pr" = "$(jq -r '.pr // ""' <<<"$line")" ] || es+="r"
+      fi
       [ "${wz:-0}" = "$(jq -r 'if (.wznowienia // 0) > 0 then (.wznowienia | tostring) else "0" end' <<<"$line")" ] || es+="w"
     fi
     [ "$status" != "$want" ] || [ -n "$es" ] || continue
