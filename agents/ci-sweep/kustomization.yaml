@@ -1,0 +1,11 @@
+# Builds the ci-sweep ConfigMap (script of the CronJob ci-sweep in tekton/: starts the automatic CI fix for red Renovate /
+# Dependabot pull requests the factory has not answered). No name hash: the CronJob mounts it by name.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: agents
+generatorOptions:
+  disableNameSuffixHash: true
+configMapGenerator:
+  - name: ci-sweep
+    files:
+      - ci-sweep.sh
