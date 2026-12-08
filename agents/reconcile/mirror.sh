@@ -92,6 +92,8 @@ mirror_prefetch() {
     base="$MCACHE/$(printf '%s' "${key%#*}_gate_${sha}_${name}" | tr '/ ' '__')"
     echo "repos/${key%#*}/commits/${sha}/check-runs?check_name=$(jq -rn --arg n "$name" '$n | @uri') $(cat "$base.etag" 2>/dev/null)" >> "$list"
   done
+  # The same request twice would be written by two jobs at once: once each, in order
+  awk '!seen[$0]++' "$list" > "$list.u" && mv "$list.u" "$list"
   # In a subshell: its wait is for these requests only, not for the other background loops of reconcile
   ( while read -r path etag; do
       p="$(pre_file "$path" "$etag")"

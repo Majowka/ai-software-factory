@@ -775,6 +775,13 @@ printf '%s
 [ "$(cat "$w/pre2.out")" = "repos/o/r/commits/abc/check-runs?check_name=Maintainer%20Gate repos/o/r/issues/7 repos/o/r/issues/9 repos/o/r/pulls/7 repos/o/r/pulls/7/reviews?per_page=100 " ] \
   && ok "mirror_prefetch: the paths of mirror_fetch / review / gate, the first MIRROR_PER_TICK tasks, no finished one without a pull request" || bad "prefetch paths: $(cat "$w/pre2.out")"
 
+# The same request is made once even when a task lists its own key
+( STATE="$w/pre-t4"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"
+  gapi_get() { echo "$1" >> "$STATE/asked"; echo '{}' > "$3"; : > "$4"; echo 200; }
+  echo '{"task":"o/r#5","prs":["o/r#5"]}' > "$STATE/t.jsonl"
+  mirror_prefetch "$STATE/t.jsonl"; sort "$STATE/asked" | uniq -d | wc -l ) > "$w/pre4.out"
+[ "$(cat "$w/pre4.out")" = 0 ] && ok "mirror_prefetch: no request twice" || bad "prefetch duplicates: $(cat "$w/pre4.out")"
+
 # A 429 of a prefetch nobody takes is still heard
 ( STATE="$w/pre-t3"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"
   gapi_get() { echo body > "$3"; : > "$4"; echo 429; }
