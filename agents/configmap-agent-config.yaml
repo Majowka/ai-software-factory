@@ -983,6 +983,25 @@ data:
         debug_trim < "$f" | head -c 26214400 | debug_scrub >> "$debug_dir/${n}-claude.jsonl" 2>/dev/null || true
       done < <(find "$HOME/.claude/projects" -name '*.jsonl' -newer "$1" 2>/dev/null)
     }
+    # agy (Antigravity CLI) debug record (A6: agy runs had no transcript in R2): debug_save_agy <marker older than the call> <prompt file>
+    # <raw json output> <stderr file>. Writes the whole prompt (<task>-prompt-agy.log), the result of the call as one jsonl line plus
+    # the JSON session files agy wrote under HOME during the call (<task>-agy.jsonl; its own transcript when it keeps one), and the
+    # stderr tail (<task>-agy.log). Credentials of agy (auth, token, key files) are never read; everything goes through debug_scrub.
+    debug_save_agy() {
+      debug_on || return 0
+      local n f; n="$(debug_name)"; mkdir -p "$debug_dir" 2>/dev/null || return 0
+      head -c 300000 "$2" 2>/dev/null | debug_scrub > "$debug_dir/${n}-prompt-agy.log" 2>/dev/null || true
+      { jq -c '{k: "agy-result", result: .}' "$3" 2>/dev/null || { printf '{"k":"agy-raw","text":%s}\n' "$(head -c 200000 "$3" 2>/dev/null | jq -Rs . 2>/dev/null || echo '""')"; }; } \
+        | debug_trim | head -c "$(debug_room "$debug_dir/${n}-agy.jsonl")" | debug_scrub >> "$debug_dir/${n}-agy.jsonl" 2>/dev/null || true
+      while IFS= read -r f; do
+        case "${f#"$HOME"/}" in *[Aa]uth*|*[Tt]oken*|*[Cc]redential*|*[Ss]ecret*|*[Kk]ey*|*/skills/*|*/.agy-usage.json) continue ;; esac
+        [ -f "$f" ] && [ ! -L "$f" ] && [ "$(stat -c %s "$f" 2>/dev/null || echo 0)" -le 5000000 ] || continue
+        { jq -c --arg p "${f#"$HOME"/}" '{k: "session-file", path: $p, content: .}' "$f" 2>/dev/null \
+            || jq -Rcs --arg p "${f#"$HOME"/}" '{k: "session-file", path: $p, text: .}' "$f" 2>/dev/null; } \
+          | debug_trim | head -c "$(debug_room "$debug_dir/${n}-agy.jsonl")" | debug_scrub >> "$debug_dir/${n}-agy.jsonl" 2>/dev/null || true
+      done < <(find "$HOME/.gemini" "$HOME/.antigravity" "$HOME/.config/agy" "$HOME/.local/share/agy" -type f \( -name '*.json' -o -name '*.jsonl' \) -newer "$1" 2>/dev/null | head -n 40)
+      tail -n 100 "$4" 2>/dev/null | debug_scrub >> "$debug_dir/${n}-agy.log" 2>/dev/null || true
+    }
     # Used-up quota of the provider: waiting a few minutes does not help, only its reset (or another engine)
     quota_re='usage limit reached|hit your limit|limit will reset|turn on extra usage|upgrade to go plus|insufficient (balance|credits?)|quota (exceeded|exhausted)|GoUsageLimitError'
     # reset_seconds <text>: seconds until the reset named in a quota message ("resets in 3d 15h", "reset in 2 days
@@ -1303,7 +1322,7 @@ data:
     # quota on this model", "model X is out of quota until <time>") closes llm-block-agy until that time (1 h otherwise).
     agy_quota_re='exhausted your quota|out of quota|individual quota reached|quota exceeded|RESOURCE_EXHAUSTED'
     run_agy() { # $1: note for the header
-      local model raw err out agy_prompt until_ts now_ts t s u ucache="${agy_usage_cache:-$HOME/.agy-usage.json}"
+      local model raw err out agy_prompt agy_mark until_ts now_ts t s u ucache="${agy_usage_cache:-$HOME/.agy-usage.json}"
       model="$(pick AGY_MODEL '')"
       until_ts="$(llm_block_until agy)"; now_ts="$(date +%s)"
       if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -gt "$now_ts" ]; then
@@ -1367,6 +1386,7 @@ data:
       echo "=== ${task}: agy ${model:-default}${bug:+ (bug)}${1:+ $1} ===" | tee -a "$log"
       run_note activity "" "engine-${t_note}" "agy ${model:-default}${1:+ $1}" "calls-${t_note}" "$calls"
       out="$(mktemp)"; raw="$(mktemp)"; err="$(mktemp)"; agy_prompt="$(mktemp)"
+      agy_mark="$(mktemp)"
       if [ -n "${base_prompt+x}" ] && declare -F agent_policy_prompt >/dev/null; then
         printf '%s%s' "$base_prompt" "$(agent_policy_prompt "$task" agy)" > "$agy_prompt"
       else
@@ -1388,6 +1408,7 @@ data:
       wait $!; rc=$?
       stall_guard_stop
       engine_cleanup
+      debug_save_agy "$agy_mark" "$agy_prompt" "$raw" "$err"; rm -f "$agy_mark"
       {
         jq -r '.response // empty' "$raw" 2>/dev/null
         jq -r '"agy: status \(.status // "?"), \(.num_turns // "?") turns, \(.duration_seconds // "?") s, usage \(.usage // {} | tostring)\(if .error then ", error: " + (.error | tostring) else "" end)"' "$raw" 2>/dev/null
