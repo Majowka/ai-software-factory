@@ -4022,7 +4022,7 @@ data:
       cd frontend || return 1
       # CI=1: no watch mode and no prompts. NODE_OPTIONS: the step is shared with the other gates (6 GiB), CI gives Node 3 GiB
       CI=1 NO_COLOR=1 NODE_OPTIONS="--max-old-space-size=2048" timeout -k 15 "$limit" \
-        npx --no-install vitest --config ./vitest.config.ts --run --passWithNoTests --bail=5 --maxWorkers="${VERIFY_FRONTEND_WORKERS:-3}" "${args[@]}" || rc=$?
+        npx --no-install vitest --config ./vitest.config.ts --run --passWithNoTests --bail=5 --maxWorkers="${VERIFY_FRONTEND_WORKERS:-2}" "${args[@]}" || rc=$?
       if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
         echo "error: Vitest did not finish within ${limit}s. First check the log above: if the test files kept finishing with passes until the kill, the run was only slow (a change to a shared util pulls in 100+ test files), not hung: change nothing in the code and re-run the gate. Only if one test file never completes is it a hang (a promise or timer that never resolves, a socket that never closes): fix that test."
       elif [ "$rc" -ne 0 ]; then
