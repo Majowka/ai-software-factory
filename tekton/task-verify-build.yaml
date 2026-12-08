@@ -347,6 +347,17 @@ spec:
           # reviewer above Haiku: Haiku said ok to such pull requests that the independent review then blocked (mm#7172)
           unset AGENT_MODEL_MIN_SONNET
           if git diff --cached --name-only "$diff_base" | grep -qE '(^|/)(package\.json|package-lock\.json|yarn\.lock|pnpm-lock\.yaml|go\.mod|pyproject\.toml|requirements[^/]*\.txt|uv\.lock|poetry\.lock|Cargo\.toml|pom\.xml|tailwind\.config\.[a-z]+|postcss\.config\.[a-z]+|vite\.config\.[a-z]+|tsconfig[^/]*\.json)$'; then export AGENT_MODEL_MIN_SONNET=1; echo "Self-review: dependency or build configuration change, model at least Sonnet"; fi
+          # A big change gets a deeper review: Sonnet, 10 minutes and 30 tool calls instead of Haiku, 6 and 15 (mm#7269: 920 lines in 17 files
+          # reviewed by Haiku in 8 tool calls, the independent review then found 5 majors in code the diff only touched from outside;
+          # mm#7271 the same for a missing CI check). Lock files, generated code and the OpenAPI snapshot do not count.
+          review_minutes="${SELF_REVIEW_MINUTES:-6}"; review_calls=15
+          local big_lines big_files
+          big_lines="$(git diff --cached --numstat "$diff_base" -- . ':(exclude)*lock*' ':(exclude)*.generated.*' ':(exclude)**/openapi.json' | awk '{a+=$1+$2} END{print a+0}')"
+          big_files="$(git diff --cached --name-only "$diff_base" -- . ':(exclude)*lock*' ':(exclude)*.generated.*' ':(exclude)**/openapi.json' | wc -l)"
+          if [ "$big_lines" -gt "${SELF_REVIEW_BIG_LINES:-250}" ] || [ "$big_files" -gt "${SELF_REVIEW_BIG_FILES:-6}" ]; then
+            export AGENT_MODEL_MIN_SONNET=1; review_minutes=10; review_calls=30
+            echo "Self-review: big change (${big_lines} lines, ${big_files} files): at least Sonnet, ${review_minutes} minutes, ${review_calls} tool calls"
+          fi
           # Later rounds: check the earlier remarks against what the fix changed, instead of reviewing everything again
           if [ -n "${last_review_tree:-}" ] && [ -s "$OUT/self-review.md" ]; then
             git diff "$last_review_tree" "$snapshot" > /workspace/self-review-delta.diff
@@ -379,7 +390,7 @@ spec:
 
         The diff in ${diff_file} holds only the changes of this pull request (not the base branch). Read all of it, in as many Read calls with offset and limit as it needs, before you write a verdict: the first line is VERDICT: ok only when you have read the whole diff. If you could not (it is too long for your budget), write exactly 'VERDICT: unsure' and one line saying which part you did not read; that is not a remark.
 
-        ${stubs_note}Decide whether this change can be merged as it is. A good change gets VERDICT: ok; do not look for something to say. Read the diff with the Read tool (not cat in bash), then open the changed code, its callers and its tests; do not run any tests. You have 5 minutes and at most 15 tool calls: write a first version of /workspace/out/self-review.md after your first few reads, then refine it; read whole functions in one go instead of many small slices. Check, in this order:
+        ${stubs_note}Decide whether this change can be merged as it is. A good change gets VERDICT: ok; do not look for something to say. Read the diff with the Read tool (not cat in bash), then open the changed code, its callers and its tests; do not run any tests. You have $((review_minutes - 1)) minutes and at most ${review_calls} tool calls: write a first version of /workspace/out/self-review.md after your first few reads, then refine it; read whole functions in one go instead of many small slices. Check, in this order:
         1. Root cause: does the change fix the cause of the problem described in the task, or only hide a symptom (a retry, a broad try/except, a guard in the wrong layer, an early return)? Follow the failing path through the real code, including other processes or workers that run the same code.
         2. Correctness of the new code: error and rollback paths, transactions and sessions, async/await and threads, None/empty values, existing callers.
         3. Tests: would the new or changed tests fail without the fix? A test that only exercises a mock or a fake of the very thing that broke proves nothing.
@@ -388,6 +399,8 @@ spec:
         5b. Requested points, always: split what the task asks for (the issue, or the comment that started this run, in the task text below) into its separate points; a comment that names several files, functions, tests or counters is several points. Check each point against the diff. A point that the change does not address and that the plan did not reject under 'Not doing' is a major remark that quotes the point (for example: two tests were asked for and the diff changes one). A point that the task itself leaves out on purpose (named under 'Known limitations', or the task or plan says 'scope: partial') is not a remark. This check applies even when the plan has no acceptance criteria.
 
         6. Typical misses of reviews like this one, check them when the diff touches them: (a) a dependency upgrade (a major version, or a changed default): look up what the new major removed or renamed (CSS utility classes, config keys, imports, APIs) and grep the repository for each use that remains; the test must exercise the real thing (for CSS: compile it). (b) a new i18n key t('...'): it exists under the same path in every language file. (c) a response type that is a union (ApiResponse<T>): success is checked before .data. (d) an endpoint that returns new data: filtered by what the caller may access, and without deleted items. (e) a test that goes through a closure or an empty AsyncMock instead of the real query and commit, or leaves module globals changed.
+
+        7. What the diff only touches from outside (the independent review that follows reads the whole repository and finds these): for each new or changed field, setting, environment variable, counter, key or generated file, name every place that consumes or must follow it, and open those places that are not in the diff (grep or LSP findReferences): the callers and the probes or helpers that build the same object, validation of input that comes from outside (environment, config, JSON), every failure path (one of several targets failing, a partial result) and the aggregate counters or metrics they feed, the export of the new data (telemetry, API, panel), and for a generated file or a snapshot the CI check that it is up to date. A consumer that is left out, or an input that is not validated, is a major remark with the concrete case.
 
         Write /workspace/out/self-review.md and nothing else (do not modify any other file, do not run git commit or gh). Its first line is exactly 'VERDICT: fix' when there is at least one blocker or major remark, otherwise exactly 'VERDICT: ok'. Then one numbered line per remark, in the form '1. [blocker] path:line: <concrete case: input or state, and the wrong result it gives>. Fix: <how>' (use [major] for a major one).
         - blocker: the change does not fix the cause of the task, or it breaks existing behaviour, loses or corrupts data, or crashes in a normal case.
@@ -408,7 +421,7 @@ spec:
             nm="${pj%package.json}node_modules"
             [ -d "$nm" ] || continue; [ -e "$review_tree/$nm" ] || ln -s "$(pwd)/$nm" "$review_tree/$nm" 2>/dev/null || true
           done < <(git ls-files -- 'package.json' '*/package.json')
-          ( cd "$review_tree" && exec setsid env AGENT_ROUTE_TAG=SELF bash /config/agent-run.sh review "${SELF_REVIEW_MINUTES:-6}m" /workspace/self-review.log - <<<"$REVIEW_PROMPT" ) > /workspace/self-review-run.log 2>&1 &
+          ( cd "$review_tree" && exec setsid env AGENT_ROUTE_TAG=SELF bash /config/agent-run.sh review "${review_minutes}m" /workspace/self-review.log - <<<"$REVIEW_PROMPT" ) > /workspace/self-review-run.log 2>&1 &
           review_pid=$!
         }
         # Stops a review that is no longer wanted (the tree changed under it, the step ends)

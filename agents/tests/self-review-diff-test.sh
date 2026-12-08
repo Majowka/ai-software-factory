@@ -16,3 +16,6 @@ f="$here/tekton/task-verify-build.yaml"
 grep -q 'diff_base=MERGE_HEAD' "$f" && grep -q 'VERDICT: unsure' "$f" && grep -q 'AGENT_MODEL_MIN_SONNET' "$f" \
   && grep -q 'AGENT_MODEL_MIN_SONNET' "$here/agents/configmap-agent-config.yaml" || { echo "FAIL: task text out of step"; exit 1; }
 echo "self-review-diff-test: ok"
+# a big change gets the deeper review (Sonnet, 10 minutes, 30 calls) and the prompt has the "outside the diff" check
+grep -q 'review_minutes=10; review_calls=30' "$f" && grep -q 'What the diff only touches from outside' "$f" || { echo "FAIL: big-change review missing"; exit 1; }
+echo "self-review-diff-test: big-change ok"
