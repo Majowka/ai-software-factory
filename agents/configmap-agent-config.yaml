@@ -983,6 +983,25 @@ data:
         debug_trim < "$f" | head -c 26214400 | debug_scrub >> "$debug_dir/${n}-claude.jsonl" 2>/dev/null || true
       done < <(find "$HOME/.claude/projects" -name '*.jsonl' -newer "$1" 2>/dev/null)
     }
+    # agy (Antigravity CLI) debug record (A6: agy runs had no transcript in R2): debug_save_agy <marker older than the call> <prompt file>
+    # <raw json output> <stderr file>. Writes the whole prompt (<task>-prompt-agy.log), the result of the call as one jsonl line plus
+    # the JSON session files agy wrote under HOME during the call (<task>-agy.jsonl; its own transcript when it keeps one), and the
+    # stderr tail (<task>-agy.log). Credentials of agy (auth, token, key files) are never read; everything goes through debug_scrub.
+    debug_save_agy() {
+      debug_on || return 0
+      local n f; n="$(debug_name)"; mkdir -p "$debug_dir" 2>/dev/null || return 0
+      head -c 300000 "$2" 2>/dev/null | debug_scrub > "$debug_dir/${n}-prompt-agy.log" 2>/dev/null || true
+      { jq -c '{k: "agy-result", result: .}' "$3" 2>/dev/null || { printf '{"k":"agy-raw","text":%s}\n' "$(head -c 200000 "$3" 2>/dev/null | jq -Rs . 2>/dev/null || echo '""')"; }; } \
+        | debug_trim | head -c "$(debug_room "$debug_dir/${n}-agy.jsonl")" | debug_scrub >> "$debug_dir/${n}-agy.jsonl" 2>/dev/null || true
+      while IFS= read -r f; do
+        case "${f#"$HOME"/}" in *[Aa]uth*|*[Tt]oken*|*[Cc]redential*|*[Ss]ecret*|*[Kk]ey*|*/skills/*|*/.agy-usage.json) continue ;; esac
+        [ -f "$f" ] && [ ! -L "$f" ] && [ "$(stat -c %s "$f" 2>/dev/null || echo 0)" -le 5000000 ] || continue
+        { jq -c --arg p "${f#"$HOME"/}" '{k: "session-file", path: $p, content: .}' "$f" 2>/dev/null \
+            || jq -Rcs --arg p "${f#"$HOME"/}" '{k: "session-file", path: $p, text: .}' "$f" 2>/dev/null; } \
+          | debug_trim | head -c "$(debug_room "$debug_dir/${n}-agy.jsonl")" | debug_scrub >> "$debug_dir/${n}-agy.jsonl" 2>/dev/null || true
+      done < <(find "$HOME/.gemini" "$HOME/.antigravity" "$HOME/.config/agy" "$HOME/.local/share/agy" -type f \( -name '*.json' -o -name '*.jsonl' \) -newer "$1" 2>/dev/null | head -n 40)
+      tail -n 100 "$4" 2>/dev/null | debug_scrub >> "$debug_dir/${n}-agy.log" 2>/dev/null || true
+    }
     # Used-up quota of the provider: waiting a few minutes does not help, only its reset (or another engine)
     quota_re='usage limit reached|hit your limit|limit will reset|turn on extra usage|upgrade to go plus|insufficient (balance|credits?)|quota (exceeded|exhausted)|GoUsageLimitError'
     # reset_seconds <text>: seconds until the reset named in a quota message ("resets in 3d 15h", "reset in 2 days
@@ -1303,7 +1322,7 @@ data:
     # quota on this model", "model X is out of quota until <time>") closes llm-block-agy until that time (1 h otherwise).
     agy_quota_re='exhausted your quota|out of quota|individual quota reached|quota exceeded|RESOURCE_EXHAUSTED'
     run_agy() { # $1: note for the header
-      local model raw err out agy_prompt until_ts now_ts t s u ucache="${agy_usage_cache:-$HOME/.agy-usage.json}"
+      local model raw err out agy_prompt agy_mark until_ts now_ts t s u ucache="${agy_usage_cache:-$HOME/.agy-usage.json}"
       model="$(pick AGY_MODEL '')"
       until_ts="$(llm_block_until agy)"; now_ts="$(date +%s)"
       if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -gt "$now_ts" ]; then
@@ -1367,6 +1386,7 @@ data:
       echo "=== ${task}: agy ${model:-default}${bug:+ (bug)}${1:+ $1} ===" | tee -a "$log"
       run_note activity "" "engine-${t_note}" "agy ${model:-default}${1:+ $1}" "calls-${t_note}" "$calls"
       out="$(mktemp)"; raw="$(mktemp)"; err="$(mktemp)"; agy_prompt="$(mktemp)"
+      agy_mark="$(mktemp)"
       if [ -n "${base_prompt+x}" ] && declare -F agent_policy_prompt >/dev/null; then
         printf '%s%s' "$base_prompt" "$(agent_policy_prompt "$task" agy)" > "$agy_prompt"
       else
@@ -1388,6 +1408,7 @@ data:
       wait $!; rc=$?
       stall_guard_stop
       engine_cleanup
+      debug_save_agy "$agy_mark" "$agy_prompt" "$raw" "$err"; rm -f "$agy_mark"
       {
         jq -r '.response // empty' "$raw" 2>/dev/null
         jq -r '"agy: status \(.status // "?"), \(.num_turns // "?") turns, \(.duration_seconds // "?") s, usage \(.usage // {} | tostring)\(if .error then ", error: " + (.error | tostring) else "" end)"' "$raw" 2>/dev/null
@@ -3341,6 +3362,22 @@ data:
       if [ "$mode" = enforce ]; then echo "plan gate (enforce): size L (${size#* }), $([ -n "$noplan" ] && echo "there is no plan to approve: held" || echo "the plan waits for @ai go")"; return 0; fi
       echo "plan gate (observe): would hold: size L (${size#* }), $([ -n "$noplan" ] && echo "no plan, " || true)the run goes on"
       return 1
+    }
+    # plan_no_changes: 0 when the plan step wrote a plan that accepts nothing: plan.md has the '### Implementation plan'
+    # section, with no checklist item and with the line `_No code changes._` (the prompt's wording). The plan is then
+    # all there is to deliver: plan_stop_no_changes ends the run, so no implementation agent is started for nothing.
+    plan_no_changes() {
+      local f="${PLAN_OUT:-/workspace/out}/plan.md"
+      [ -s "$f" ] || return 1
+      awk '/^###[[:space:]]+Implementation plan/ { s = 1; next } /^###/ { s = 0 }
+        s && /^[[:space:]]*[-*][[:space:]]+(\[.\][[:space:]]+)?[^[:space:]]/ { item = 1 }
+        s && /^[[:space:]]*_No code changes\._[[:space:]]*$/ { none = 1 }
+        END { exit !(none && !item) }' "$f"
+    }
+    # plan_stop_no_changes: the run ends here with a message (/workspace/skip: no implementation, verify or pull request)
+    plan_stop_no_changes() {
+      echo "The plan accepts no code changes: ending the run without an implementation (the plan comment is on the issue)"
+      touch "${PLAN_SKIP_FILE:-/workspace/skip}"
     }
     # plan_gate_hold: the run stops here, a person approves the plan. /workspace/skip makes the later steps do nothing,
     # out/awaiting-go and out/needs-human are read by record-run (summary awaiting_go, needs_human). Without a posted
@@ -5312,6 +5349,10 @@ data:
       fw="$(jq -r '.config.ci.wait_seconds // 0' <<<"$fc")"
       [ "$fw" -gt "$wait_s" ] 2>/dev/null && wait_s="$fw"
     fi
+    # ci_log_trim: a job log without its closing noise (the "Post job cleanup" steps, "Cleaning up orphan processes", "Complete job")
+    ci_log_trim() { awk '/^##\[group\](Post job cleanup|Complete job)/ { exit } /^(Post job cleanup\.|Cleaning up orphan processes)/ { exit } { print }'; }
+    # ci_log_errors: the ##[error] lines of a job log with 6 lines before each, at most 80 lines
+    ci_log_errors() { grep --no-group-separator -B6 -F -- '##[error]' | head -n 80; }
     list_runs() { gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null | jq -s '.'; }
     runs="$(list_runs)" || { echo "Cannot list check runs of ${sha} (GitHub App needs Checks: read)"; exit 0; }
     while [ "$wait_s" -gt 0 ] && [ "$(printf '%s' "$runs" | jq '[.[] | select(.status != "completed")] | length')" -gt 0 ]; do
@@ -5344,9 +5385,19 @@ data:
           --jq '.[] | "- \(.annotation_level) \(.path):\(.start_line): \(.title // "") \(.message)"' 2>/dev/null | head -n 50 || true
         if [ "$(jq -r '.app.slug // ""' <<<"$run")" = "github-actions" ]; then
           # For GitHub Actions the check run id is the job id. Timestamps and colour codes are noise for the agent.
-          log="$(gh api "repos/${repo}/actions/jobs/${id}/logs" 2>/dev/null \
-            | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z ?//; s/\x1b\[[0-9;]*[A-Za-z]//g' | tail -n "$lines")" \
-            || log="(log not available: the GitHub App needs Actions: read)"
+          # The tail of a job log is often only "Post job cleanup" / "Complete job" (mm PR 7131: no error in the 150 lines, no
+          # diagnosis). So: the log without that closing noise, its tail, and before the tail the ##[error] lines with context.
+          if full="$(gh api "repos/${repo}/actions/jobs/${id}/logs" 2>/dev/null)"; then
+            full="$(printf '%s\n' "$full" | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z ?//; s/\x1b\[[0-9;]*[A-Za-z]//g')"
+            trimmed="$(printf '%s\n' "$full" | ci_log_trim)"; [ -n "$trimmed" ] && full="$trimmed"
+            log="$(printf '%s\n' "$full" | tail -n "$lines")"
+            errs="$(printf '%s\n' "$full" | ci_log_errors)"
+            if [ -n "$errs" ] && ! grep -qF -- "$(printf '%s\n' "$errs" | grep -F '##[error]' | head -n 1)" <<<"$log"; then
+              log="$(printf 'Error lines of the log (with the lines before them):\n%s\n\n[... log continues ...]\n%s' "$errs" "$log")"
+            fi
+          else
+            log="(log not available: the GitHub App needs Actions: read)"
+          fi
         else
           log="$(jq -r '.output.text // ""' <<<"$run" | tail -n "$lines")"
         fi
