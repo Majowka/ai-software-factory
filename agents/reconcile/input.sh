@@ -135,6 +135,12 @@ input_apply() {
   fi
   if [ "$im" = observe ]; then echo "$(date -u +%FT%TZ) observe: input: ${task} ${label} by ${actor}: would act"; return 0; fi
   hat="$(date +%s)"
+  # A late delivery (more than 10 min): acted on only while the label is still there (a card move: sync_input checks it)
+  if [ "$via" != card ] && [ "$at" -gt 0 ] && [ $(( hat - at )) -gt 600 ]; then
+    code="$(gapi_get "repos/${repo}/issues/${n}" "" "$STATE/late.json" "$STATE/late.headers")"
+    [ "$code" = 200 ] || return 2
+    jq -e --arg l "$label" 'any(.labels[]?; .name == $l)' "$STATE/late.json" >/dev/null 2>&1       || { echo "$(date -u +%FT%TZ) input: ${target} ${label} by ${actor}: a late delivery, the label is gone, nothing to do"; return 0; }
+  fi
   case "$label" in
     # Stop: reconcile_tick (the same loop, right after this) treats the task as closed at this moment: its waiting runs
     # are deleted, its active runs cancelled, none of them started or resumed (CLOSED_FILE)

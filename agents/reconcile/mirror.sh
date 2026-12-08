@@ -304,7 +304,7 @@ mirror_tasks() {
          + ([$o.pr_url // "" | capture("github\\.com/(?<r>[^/]+/[^/]+)/pull/(?<n>[0-9]+)") | "\(.r)#\(.n)"])
          | unique | map(select(startswith(($t | split("#"))[0] + "#")))),
        outcome: $o, mirror: ($lease.mirror // ""), intent: ($lease.intent // ""), accepted: ($lease.accepted // ""),
-       conflict: ($lease.conflict // "")}
+       conflict: ($lease.conflict // ""), renewed: ($lease.renewed // "")}
     # The state a person set (input.sh: "<label> <epoch> <actor>") until a run of the task is requested after it
     | (($lease.human // "") | split(" ")) as $hv | (($hv[1] // "0") | tonumber? // 0) as $hat
     | . + {human: (if ($hv[0] // "") == "" then null else {label: $hv[0], at: $hat, actor: ($hv[2] // "")} end),
@@ -546,9 +546,12 @@ mirror_tick() {
 mirror_order() {
   local at
   at="$(cat "$STATE/mirror.cursor" 2>/dev/null || echo 0)"
-  jq -c -s --argjson now "$2" --argjson at "$at" --argjson n "$MIRROR_IDLE_PER_TICK" '
+  jq -c -s --argjson now "$2" --argjson at "$at" --argjson n "$MIRROR_IDLE_PER_TICK" --argjson keep "${MIRROR_DONE_SECONDS:-172800}" '
     def busy: .active or .pending or ((.outcome.done // "" | fromdateiso8601? // 0) > $now - 1800);
-    (map(select(busy))) + (map(select(busy | not)) | . as $i | length as $l
+    # Done: out of the rounds at once without a pull request, with one after MIRROR_DONE_SECONDS (2 days). The Lease stays.
+    def old: ((.mirror // "") | test("^ai:done( |$)")) and (((.prs // []) | length) == 0
+      or ((.renewed // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // $now) < $now - $keep);
+    (map(select(busy))) + (map(select((busy or old) | not)) | . as $i | length as $l
       | if $l <= $n then $i else ($i + $i)[($at % $l):($at % $l) + $n] end) | .[]' "$1"
   echo $(( at + MIRROR_IDLE_PER_TICK )) > "$STATE/mirror.cursor"
 }
@@ -591,7 +594,7 @@ task_leases_load_mirror() {
   jq -c '.items[] | {key: (.metadata.annotations["ai-factory/task"] // ""), outcome: (.metadata.annotations["ai-factory/outcome"] // ""),
     mirror: (.metadata.annotations["ai-factory/mirror"] // ""), intent: (.metadata.annotations["ai-factory/mirror-intent"] // ""),
     human: (.metadata.annotations["ai-factory/human"] // ""), accepted: (.metadata.annotations["ai-factory/accepted-sha"] // ""),
-    conflict: (.metadata.annotations["ai-factory/conflict"] // "")}' "$STATE/ml.json" > "$1"
+    conflict: (.metadata.annotations["ai-factory/conflict"] // ""), renewed: (.spec.renewTime // "")}' "$STATE/ml.json" > "$1"
 }
 
 # mirror_record TASK LABEL REASON MODE: the label the task has now, on its Lease (no GitHub write)

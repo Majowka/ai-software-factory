@@ -269,6 +269,14 @@ sync_input() {
   type="$(jq -r '.data.node.__typename // ""' "$SYNC_DIR/content.json")"
   case "$type" in Issue|PullRequest) ;; *) echo "$(date -u +%FT%TZ) input: card move of a ${type:-draft}, ignored"; return 0 ;; esac
   task="$(jq -r '.data.node | "\(.repository.nameWithOwner)#\(.number)"' "$SYNC_DIR/content.json")"
+  # A late delivery: only while the card is still in that column
+  if [ $(( $(date +%s) - $(jq -r '.at // "" | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // now | floor' <<<"$rec") )) -gt 600 ]; then
+    q="$(sync_item_of "$content")"
+    if [ -n "$q" ]; then
+      q="$(sync_item_status "$q")" || return 2
+      [ "${q%%$'	'*}" = "$to" ] || return 0
+    fi
+  fi
   # The card goes back to its label's column with the next full read unless the move is taken
   touch "$SYNC_DIR/now"
   input_apply "$(jq -c --arg t "$task" --arg l "$label" '. + {task: $t, label: $l, via: "card"}' <<<"$rec")"

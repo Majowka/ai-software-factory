@@ -733,6 +733,11 @@ ord() { ( STATE="$w/ord"; mkdir -p "$STATE"; MIRROR_IDLE_PER_TICK=2; mirror_orde
 o1="$(ord)"; o2="$(ord)"
 [ "$o1" = "b i1 i2 " ] && [ "$o2" = "b i3 i1 " ] && ok "mirror_order: busy first, idle in turn" || bad "mirror_order: $o1 | $o2"
 
+# Done tasks leave the rounds: without a pull request at once, with one after 2 days
+printf '%s
+' '{"task":"d1","mirror":"ai:done","prs":[]}' "{\"task\":\"d2\",\"mirror\":\"ai:done\",\"prs\":[\"x\"],\"renewed\":\"$(now_iso -259200)\"}" "{\"task\":\"d3\",\"mirror\":\"ai:done\",\"prs\":[\"x\"],\"renewed\":\"$(now_iso -3600)\"}" > "$w/order.jsonl"
+[ "$(ord)" = "d3 " ] && ok "mirror_order: old done tasks are left out" || bad "mirror_order done"
+
 # Tick: o/r#70 has an active run (labels: ai:review on the issue, none on PR o/r#71) -> working on both
 mrun() { jq -cn --arg n "$1" --arg k "$2" --argjson p "$3" '{name: $n, key: $k, pending: $p, done: null}'; }
 { mrun issue-agent-run-m1 o/r#70 false; mrun issue-agent-run-m2 o/r#72 true; } > "$STATE_DIR/runs.jsonl"
@@ -830,7 +835,7 @@ rm -f "$BACKOFF_FILE" "$MODE_DIR/mirror"
 : > "$w/gql.log"; mirror_tick; [ ! -s "$w/gql.log" ] && ok "mirror off: no GitHub call" || bad "mirror off called GitHub"
 
 # ------------------------------------------------------------------------------------------------- wake.sh
-WAKE_LOG="$w/wakes.jsonl"; : > "$WAKE_LOG"; GITHUB_APP_INSTALLATION_ID=7
+WAKE_LOG="$w/wakes.jsonl"; : > "$WAKE_LOG"; GITHUB_APP_INSTALLATION_ID=7; WAKE_MAX_AGE=600
 G1=0a1b2c3d-0000-4000-8000-000000000001; G2=0b1b2c3d-0000-4000-8000-000000000002; G3=0c1b2c3d-0000-4000-8000-000000000003
 G4=0d1b2c3d-0000-4000-8000-000000000004
 old=$(( $(date +%s) - 900 )); mid=$(( $(date +%s) - 300 ))
