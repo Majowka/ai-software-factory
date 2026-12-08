@@ -282,6 +282,7 @@ spec:
         while IFS= read -r -d '' d; do drop+=("$d"); done < <(find /workspace/repo -type d -name node_modules -prune -print0 2>/dev/null)
         for d in "${drop[@]}"; do
           [ -d "$d" ] && [ ! -L "$d" ] || continue
+          [ "$(realpath -- "$d")" = "$d" ] || continue   # a symlinked parent (home, repo) would lead rm elsewhere
           chmod -R u+w "$d" 2>/dev/null   # the Go module cache is read-only
           rm -rf "$d" 2>/dev/null
         done
