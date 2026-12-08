@@ -69,13 +69,15 @@ sweep_repo() {
   while IFS= read -r pr; do
     [ -n "$pr" ] || continue
     n="$(jq -r .n <<<"$pr")"; sha="$(jq -r .sha <<<"$pr")"; branch="$(jq -r .branch <<<"$pr")"; base="$(jq -r .base <<<"$pr")"
-    checks="$(gh api "repos/${repo}/commits/${sha}/check-runs?per_page=100" 2>/dev/null)" || { log "$repo#$n: cannot read checks" >&2; continue; }
+    checks="$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" 2>/dev/null | jq -cs '{check_runs: [.[].check_runs[]?]}')" || { log "$repo#$n: cannot read checks" >&2; continue; }
     red="$(red_since "$checks")"
     [ -n "$red" ] || continue
     age=$(( now - $(date -d "$red" +%s) ))
     [ "$age" -ge $(( MIN_AGE_MINUTES * 60 )) ] || { log "$repo#$n: red for $((age / 60)) min, the trigger may still act"; continue; }
     comments="$(gh api --paginate "repos/${repo}/issues/${n}/comments?per_page=100" 2>/dev/null | jq -cs 'add // []')" || { log "$repo#$n: cannot read comments" >&2; continue; }
     if factory_spoke "$comments" "$red"; then continue; fi
+    # The once-per-commit guard: a sweep marker of this very commit (the run may be pruned by now) is an answer too
+    if jq -e --arg m "<!-- factory:ci-sweep ${sha} -->" '[.[] | select((.body // "") | contains($m))] | length > 0' <<<"$comments" >/dev/null; then continue; fi
     if [ "$started" -ge "$MAX_START" ]; then log "$repo#$n: red ${age}s without a factory comment, over MAX_START: next tick"; continue; fi
     log "$repo#$n ($branch): red since $red ($((age / 60)) min), the factory has not answered"
     if [ "$DRY_RUN" = true ]; then log "$repo#$n: would start pr-ci-fix-$sha"; continue; fi
