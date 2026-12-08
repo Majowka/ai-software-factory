@@ -106,7 +106,8 @@ mirror_prefetch() {
   # A rate limit answer of a request nobody takes (the round skips the task) must still be heard: back off now
   for p in "$STATE"/pre/*.code; do
     [ -s "$p" ] || continue
-    case "$(cat "$p")" in 403|429) backoff "${p%.code}.head" "${p%.code}.body"; break ;; esac
+    # (a 403 without a rate limit sign is no backoff: the next answer is looked at too, until one is)
+    case "$(cat "$p")" in 403|429) ! backoff "${p%.code}.head" "${p%.code}.body" 2>/dev/null || break ;; esac
   done
 }
 

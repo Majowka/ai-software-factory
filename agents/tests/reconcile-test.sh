@@ -782,6 +782,14 @@ printf '%s
   mirror_prefetch "$STATE/t.jsonl"; sort "$STATE/asked" | uniq -d | wc -l ) > "$w/pre4.out"
 [ "$(cat "$w/pre4.out")" = 0 ] && ok "mirror_prefetch: no request twice" || bad "prefetch duplicates: $(cat "$w/pre4.out")"
 
+# A 403 without a rate limit sign and a 429 in one prefetch: the 429 is still heard
+( STATE="$w/pre-t6"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"; MIRROR_PARALLEL=6
+  gapi_get() { echo body > "$3"; : > "$4"; case "$1" in */issues/5) echo 403 ;; *) echo 429 ;; esac; }
+  backoff() { case "$1" in *) [ "$(grep -c . "$STATE/b" 2>/dev/null)" ] ; echo "$1" >> "$STATE/b"; [ "$(wc -l < "$STATE/b")" -ge 2 ] ;; esac; }
+  printf '%s\n' '{"task":"o/r#5","prs":[]}' '{"task":"o/r#6","prs":[]}' > "$STATE/t.jsonl"
+  mirror_prefetch "$STATE/t.jsonl"; wc -l < "$STATE/b" ) > "$w/pre6.out"
+[ "$(cat "$w/pre6.out")" = 2 ] && ok "mirror_prefetch: a 403 without a rate limit sign does not hide a later 429" || bad "prefetch 403+429: $(cat "$w/pre6.out")"
+
 # A failed prefetch (000000) is asked again live
 ( STATE="$w/pre-t5"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"
   gapi_get() { echo "$1" >> "$STATE/asked"; echo '{}' > "$3"; : > "$4"; if [ ! -s "$STATE/asked.1" ]; then echo x > "$STATE/asked.1"; echo 000000; else echo 200; fi; }
