@@ -5462,6 +5462,24 @@ data:
       done
       [ "$n" -gt 0 ]
     }
+  # Branch of an issue run (prepare of pipeline-issue-agent): issue_branch_pick <owner/repo> <issue number> <branch>, in the clone.
+  # Prints SKIP <pr url> when an open pull request already comes from a branch issue-<number>-* (a second run would push a rival
+  # branch: the work goes on that PR with `@ai fix`), otherwise the branch to use: the wanted name, or the name with -r2, -r3, ...
+  # when it is already on the remote (left behind by a closed pull request; the push of a fresh branch would be rejected, "fetch
+  # first"). Branches are never deleted. An API error on the pull request list is not a reason to stop: the run goes on.
+  issue-branch.sh: |
+    issue_branch_pick() {
+      local repo="$1" issue="$2" branch="$3" open n cand
+      open="$(gh pr list --repo "$repo" --state open --limit 200 --json headRefName,url 2>/dev/null \
+        | jq -r --arg p "issue-${issue}-" '.[] | select(.headRefName | startswith($p)) | .url' 2>/dev/null | head -n1)" || open=""
+      if [ -n "$open" ]; then echo "SKIP $open"; return 0; fi
+      cand="$branch"; n=1
+      while git ls-remote --exit-code --heads origin "refs/heads/$cand" >/dev/null 2>&1; do
+        n=$((n + 1)); cand="${branch}-r${n}"
+        if [ "$n" -ge 20 ]; then cand="${branch}-r$(date +%s)"; break; fi
+      done
+      echo "$cand"
+    }
   # Open review work of a pull request as Markdown: pr-open-work.sh <owner/repo> <pr number> <output file>. A bare `@ai fix` uses it
   # next to the failed CI checks: the unresolved review threads (humans and bots, the factory's own reviewer included) and the
   # body of the latest review that still requests changes. An empty file means there is none. The script never fails the step
