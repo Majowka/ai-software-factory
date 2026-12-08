@@ -29,6 +29,17 @@ echo '{"pod-a": {"reason": "Evicted", "disruption": ""}}' > "$w/pods.json"; : > 
 expect evicted "pod evicted (pod status)"
 echo '{"pod-a": {"reason": "", "disruption": "TerminationByKubelet"}}' > "$w/pods.json"
 expect evicted "pod with a DisruptionTarget condition"
+echo '{"pod-a": {"reason": "", "disruption": "", "gone": true}}' > "$w/pods.json"
+expect evicted "pod gone (404) after a step error: taken away from outside"
+echo '{"pod-a": {"reason": "", "disruption": "", "deleted": true}}' > "$w/pods.json"
+expect evicted "pod being deleted"
+{ ftr prepare Failed '"step-prepare" exited with code 255: Error' pod-b; } | items
+echo '{"pod-b": {"reason": "", "disruption": "", "deleted": false}}' > "$w/pods.json"
+expect "" "a retained pod with exit 255 is a real failure, no resume"
+{ ftr prepare Failed '"step-prepare" exited with code 255: Error' pod-b; } | items
+echo '{"pod-b": {"reason": "", "disruption": "", "gone": true}}' > "$w/pods.json"
+expect evicted "prepare pod deleted by hand (exit 255, pod gone) is resumed"
+{ ftr implement-and-create-pr Failed '"step-agent" exited with code 137' pod-a; } | items
 echo '{}' > "$w/pods.json"
 expect "" "exit 137 without pod information (could be OOM)"
 { ftr verify Failed 'The node was low on resource: ephemeral-storage.'; } | items

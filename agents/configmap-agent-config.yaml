@@ -5890,7 +5890,7 @@ data:
                k137: any(.status.steps[]?; (.terminated.exitCode // 0) == 137)}] as $failed
         | if any($failed[]; .reason | test("Timeout|Cancel"; "i")) then "none"
           elif $marker or any($failed[]; .oomkilled) then "oom"
-          elif any($failed[]; ($pods[.pod] // {}) | (.reason == "Evicted" or .reason == "Preempting" or (.disruption // "") != "")) then "evicted"
+          elif any($failed[]; ($pods[.pod] // {}) | (.reason == "Evicted" or .reason == "Preempting" or (.disruption // "") != "" or (.gone // false) or (.deleted // false))) then "evicted"
           elif any($failed[]; .text | test("evict|low on resource|DiskPressure|NodeLost|NodeShutdown|node .*not ready|preempt|pods? \"[^\"]*\" not found"; "i")) then "evicted"
           elif any($failed[]; .text | test("ImagePull|pull image|ErrImage"; "i")) then "image-pull"
           elif any($failed[]; .k137) then "oom"
