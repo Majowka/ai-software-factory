@@ -16,3 +16,13 @@ f="$here/tekton/task-verify-build.yaml"
 grep -q 'diff_base=MERGE_HEAD' "$f" && grep -q 'VERDICT: unsure' "$f" && grep -q 'AGENT_MODEL_MIN_SONNET' "$f" \
   && grep -q 'AGENT_MODEL_MIN_SONNET' "$here/agents/configmap-agent-config.yaml" || { echo "FAIL: task text out of step"; exit 1; }
 echo "self-review-diff-test: ok"
+# a big change gets the deeper review (Sonnet, 10 minutes, 30 calls) and the prompt has the "outside the diff" check
+grep -q 'review_minutes=10; review_calls=30' "$f" && grep -q 'What the diff only touches from outside' "$f" || { echo "FAIL: big-change review missing"; exit 1; }
+echo "self-review-diff-test: big-change ok"
+# the size count skips lock files, generated code and openapi.json (also at the root), but counts block.py / clock.ts
+w="$(mktemp -d)"; ( cd "$w" && git init -q . && git config user.email a@b && git config user.name t && echo x > README && git add . && git commit -qm i \
+  && mkdir -p src && for x in block.py src/clock.ts package-lock.json openapi.json src/a.generated.ts uv.lock yarn.lock pnpm-lock.yaml; do seq 1 10 > "$x"; done && git add -A \
+  && got="$(git diff --cached --numstat HEAD -- . ':(exclude,glob)**/*.lock' ':(exclude,glob)**/*-lock.json' ':(exclude,glob)**/*-lock.yaml' ':(exclude,glob)**/*.generated.*' ':(exclude,glob)**/openapi.json' | cut -f3 | sort | tr '\n' ' ')" \
+  && [ "$got" = "block.py src/clock.ts " ] ) || { echo "FAIL: size pathspecs"; exit 1; }
+grep -q "':(exclude,glob)\*\*/openapi.json'" "$f" || { echo "FAIL: pathspecs not in the task"; exit 1; }
+rm -rf "$w"; echo "self-review-diff-test: pathspecs ok"
