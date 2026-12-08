@@ -765,6 +765,16 @@ printf '%s
   echo "$a $n1 $b $n2" ) > "$w/pre.out"
 [ "$(cat "$w/pre.out")" = "200 1 200 2" ] && ok "mirror_prefetch: the request is made ahead and used once" || bad "prefetch: $(cat "$w/pre.out")"
 
+# mirror_prefetch asks for exactly what mirror_fetch / mirror_review / mirror_gate ask for, and only for the tasks the round takes
+( STATE="$w/pre-t2"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"; MIRROR_PER_TICK=3
+  gapi_get() { echo "$1" >> "$STATE/asked"; echo '{}' > "$3"; : > "$4"; echo 200; }
+  echo '{"is_pr":true}' > "$MCACHE/o_r_issues_7.json"; echo '{"state":"open","head_sha":"abc"}' > "$MCACHE/o_r_pulls_7.json"
+  printf '%s\n' '{"task":"o/r#7","prs":[]}' '{"task":"o/r#8","mirror":"ai:done","prs":[]}' '{"task":"o/r#9","prs":[]}' '{"task":"o/r#10","prs":[]}' '{"task":"o/r#11","prs":[]}' > "$STATE/t.jsonl"
+  mirror_prefetch "$STATE/t.jsonl"
+  sort "$STATE/asked" | tr '\n' ' ' ) > "$w/pre2.out"
+[ "$(cat "$w/pre2.out")" = "repos/o/r/commits/abc/check-runs?check_name=Maintainer%20Gate repos/o/r/issues/7 repos/o/r/issues/9 repos/o/r/pulls/7 repos/o/r/pulls/7/reviews?per_page=100 " ] \
+  && ok "mirror_prefetch: the paths of mirror_fetch / review / gate, the first MIRROR_PER_TICK tasks, no finished one without a pull request" || bad "prefetch paths: $(cat "$w/pre2.out")"
+
 # Tick: o/r#70 has an active run (labels: ai:review on the issue, none on PR o/r#71) -> working on both
 mrun() { jq -cn --arg n "$1" --arg k "$2" --argjson p "$3" '{name: $n, key: $k, pending: $p, done: null}'; }
 { mrun issue-agent-run-m1 o/r#70 false; mrun issue-agent-run-m2 o/r#72 true; } > "$STATE_DIR/runs.jsonl"

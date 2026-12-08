@@ -71,7 +71,10 @@ mirror_prefetch() {
   local list="$STATE/pre.list" path key etag base n=0 p sha name kind
   rm -rf "$STATE/pre"; mkdir -p "$STATE/pre"
   : > "$list"
-  jq -r '.task as $t | "issues \($t)", (.prs[]? | "pulls \(.)")' "$1" 2>/dev/null | while read -r kind key; do
+  # Only what the round will take: the first MIRROR_PER_TICK tasks, and not the finished ones without a pull request
+  jq -rn --argjson n "$MIRROR_PER_TICK" '[inputs] | .[:$n][]
+    | select(((.mirror // "") | split(" ")[0]) != "ai:done" or .active or .pending or ((.prs // []) | length) > 0)
+    | .task as $t | "issues \($t)", (.prs[]? | "pulls \(.)")' "$1" 2>/dev/null | while read -r kind key; do
     [ -z "${FACTORY_REPOS:-}" ] || [[ " $FACTORY_REPOS " == *" ${key%#*} "* ]] || continue
     base="$MCACHE/$(printf '%s' "${key%#*}_${kind}_${key##*#}" | tr '/' '_')"
     echo "repos/${key%#*}/${kind}/${key##*#} $(cat "$base.etag" 2>/dev/null)" >> "$list"
