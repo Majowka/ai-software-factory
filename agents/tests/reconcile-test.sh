@@ -1408,7 +1408,8 @@ mm="$(sync_mutations s0 IT2 ai:needs-human "pytania")"
   && ok "sync: a transition's card mutations: column and Powód" || bad "sync_mutations: $mm"
 mm="$(sync_mutations s0 IT2 ai:needs-human "x" "plan" "claude" "" "https://github.com/o/r/pull/9")"
 [ "$(grep -c . <<<"$mm")" = 7 ] && grep -q '^s0f: clearProjectV2ItemFieldValue(input: {projectId: "PVT_test", itemId: "IT2", fieldId: "FF"})' <<<"$mm" \
-  && grep -q '^s0r: .*fieldId: "FR", value: {text: "https://github.com/o/r/pull/9"}' <<<"$mm" \ && grep -q "^s0w: clearProjectV2ItemFieldValue" <<<"$mm" \
+  && grep -q '^s0r: .*fieldId: "FR", value: {text: "https://github.com/o/r/pull/9"}' <<<"$mm" \
+  && grep -q "^s0w: clearProjectV2ItemFieldValue" <<<"$mm" \
   && ok "sync: Etap, Silnik, Porażka and PR in the card mutations, an empty one cleared" || bad "sync_mutations fields: $mm"
 # Status right, only Porażka changed (a success after a failure): one write, Porażka cleared; nothing changed: no write
 items_saved2="$items_json"
