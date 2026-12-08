@@ -78,6 +78,30 @@ runi implement CLAUDE_CODE_OAUTH_TOKEN=t
 ok "free model refused: Claude Haiku does the task"
 cp "$w/labels.bak" "$w/workspace/agent-labels"
 
+# --- free model by default: implement of size S/M on FREE_DEFAULT_REPOS, bugs included, no label needed ---
+: > "$w/workspace/agent-labels"
+cp "$w/config/routing.env" "$w/routing.bak"
+printf 'AGENT_ENGINE_DEFAULT=claude\nAGENT_ENGINE_IMPLEMENT=claude\nAGENT_ENGINE_IMPLEMENT_BUG=claude\nFREE_DEFAULT_SIZES="S M"\nFREE_DEFAULT_REPOS=Majowka/mesh-manager\nLLM_RATE_RETRIES=0\n' > "$w/config/routing.env"
+stub opencode 'echo "args=$*" > "'$w'/free-env"; head -c 600 /dev/zero | tr "\0" x'
+stub claude 'echo "{\"type\":\"result\",\"result\":\"ok\"}"'
+fsize() { printf 'factory_size() { echo %s; }\nis_bug() { return %s; }\n' "$1" "$2" > "$w/config/regression-test.sh"; }
+fsize S 0; runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+[ "$rc" = 0 ] && called opencode && ! called claude && grep -q "by default (size S" "$w/log" || fail "bug S on mm must go to the free model (rc $rc): $(cat "$w/log")"
+ok "default free: size S bug on mesh-manager"
+fsize L 1; runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+called claude && ! called opencode || fail "size L must stay on routing.env"
+ok "default free: size L stays on Claude"
+fsize S 1; runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/other
+called claude && ! called opencode || fail "another repository must stay on routing.env"
+ok "default free: other repository stays on Claude"
+fsize S 1; runi review CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+! grep -q "by default" "$w/log" || fail "review must not default to free"
+ok "default free: not for a review"
+printf 'engine:claude\n' > "$w/workspace/agent-labels"; fsize S 1; runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+called claude && ! called opencode || fail "an explicit label must win"
+ok "default free: explicit engine label wins"
+rm -f "$w/config/regression-test.sh"; cp "$w/routing.bak" "$w/config/routing.env"; cp "$w/labels.bak" "$w/workspace/agent-labels"
+
 # --- isolation: AGENT_ISOLATED=1 keeps project configuration out of the engines ---
 stub opencode 'echo "OPENCODE_DISABLE_PROJECT_CONFIG=${OPENCODE_DISABLE_PROJECT_CONFIG:-unset} OPENCODE_DISABLE_EXTERNAL_SKILLS=${OPENCODE_DISABLE_EXTERNAL_SKILLS:-unset} OPENCODE_CONFIG=${OPENCODE_CONFIG}" >> "'$w'/opencode-env"; head -c 600 /dev/zero | tr "\0" x'
 stub claude 'echo "$*" >> "'$w'/claude-args"; cat >> "'$w'/claude-args"; echo "{\"type\":\"result\",\"result\":\"ok\"}"'

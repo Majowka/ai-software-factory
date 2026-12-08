@@ -327,6 +327,9 @@ data:
     AGENT_ENGINE_PLAN=claude
     AGENT_ENGINE_IMPLEMENT=opencode
     AGENT_ENGINE_IMPLEMENT_BUG=claude
+    # Free model (opencode-free) by default for code-writing tasks of these sizes on these repositories, bugs included (2026-12-08)
+    FREE_DEFAULT_SIZES="S M"
+    FREE_DEFAULT_REPOS=Majowka/mesh-manager
     # agy is NOT a routing default: its plan of S requests took 233-799 s against 17-36 s on Sonnet (mm #7158-#7160, 2026-12-07),
     # so it stays the last resort (LLM_LAST_RESORT) and an explicit `engine:agy` label. Re-try only after the cause is found.
     AGENT_ENGINE_FIX=opencode
@@ -687,6 +690,17 @@ data:
       label="$(grep -xE "engine-${t}:(opencode${free_label}|claude|agy)" <<<"$labels" | head -n1 || true)"
       [ -n "$label" ] || label="$(grep -xE "engine:(opencode${free_label}|claude|agy)" <<<"$labels" | head -n1 || true)"
       if [ -n "$label" ]; then engine="${label#*:}"; echo "Engine from label ${label}" | tee -a "$log"; fi
+    fi
+    # Free model by default (no label, no factory.yaml engine, no fixed engine): code-writing tasks of a size in
+    # FREE_DEFAULT_SIZES on a repository in FREE_DEFAULT_REPOS (routing.env), bugs too. Plan and review stay as routed, an
+    # unsized task and L stay on routing.env; a refused or used-up free model falls back to Claude Haiku (case opencode-free).
+    if [ -z "${label:-}" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ -z "${fc_engine:-}" ] && [ -n "$size" ]; then
+      case "$task" in IMPLEMENT|FIX|CI_FIX)
+        if printf ' %s ' "$(pick FREE_DEFAULT_SIZES '')" | grep -qF " ${size} " \
+          && printf ' %s ' "$(pick FREE_DEFAULT_REPOS '')" | grep -qiF " ${REPO_FULL_NAME:-/} "; then
+          label="engine:opencode-free"; engine=opencode-free; echo "Engine ${engine} by default (size ${size}, ${REPO_FULL_NAME})" | tee -a "$log"
+        fi ;;
+      esac
     fi
     mkdir -p "$(dirname "$log")"
     # Notes for the status comment on the issue / PR (run-note.sh, read by the run-status Deployment)
