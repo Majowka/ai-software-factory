@@ -352,10 +352,10 @@ spec:
           # mm#7271 the same for a missing CI check). Lock files, generated code and the OpenAPI snapshot do not count.
           review_minutes="${SELF_REVIEW_MINUTES:-6}"; review_calls=15
           local big_lines big_files
-          big_lines="$(git diff --cached --numstat "$diff_base" -- . ':(exclude)*lock*' ':(exclude)*.generated.*' ':(exclude)**/openapi.json' | awk '{a+=$1+$2} END{print a+0}')"
-          big_files="$(git diff --cached --name-only "$diff_base" -- . ':(exclude)*lock*' ':(exclude)*.generated.*' ':(exclude)**/openapi.json' | wc -l)"
+          big_lines="$(git diff --cached --numstat "$diff_base" -- . ':(exclude,glob)**/*.lock' ':(exclude,glob)**/*-lock.json' ':(exclude,glob)**/*-lock.yaml' ':(exclude,glob)**/*.generated.*' ':(exclude,glob)**/openapi.json' | awk '{a+=$1+$2} END{print a+0}')"
+          big_files="$(git diff --cached --name-only "$diff_base" -- . ':(exclude,glob)**/*.lock' ':(exclude,glob)**/*-lock.json' ':(exclude,glob)**/*-lock.yaml' ':(exclude,glob)**/*.generated.*' ':(exclude,glob)**/openapi.json' | wc -l)"
           if [ "$big_lines" -gt "${SELF_REVIEW_BIG_LINES:-250}" ] || [ "$big_files" -gt "${SELF_REVIEW_BIG_FILES:-6}" ]; then
-            export AGENT_MODEL_MIN_SONNET=1; review_minutes=10; review_calls=30
+            export AGENT_MODEL_MIN_SONNET=1; [ "$review_minutes" -ge 10 ] || review_minutes=10; review_calls=30
             echo "Self-review: big change (${big_lines} lines, ${big_files} files): at least Sonnet, ${review_minutes} minutes, ${review_calls} tool calls"
           fi
           # Later rounds: check the earlier remarks against what the fix changed, instead of reviewing everything again
