@@ -210,6 +210,8 @@ mkdir -p "$w/d/tmp"
   run issue-agent-run-u-resume1 o/r#1 "$T3" true "" "" "" "$T1"  # waiting resume of a run asked before the close -> not started
   run issue-agent-run-v o/r#20 "$T1" true "" ""           # two waiting runs of one task: the older starts ...
   run issue-comment-agent-run-w o/r#20 "$T2" true "" ""   # ... the newer waits
+  run issue-comment-agent-run-dup o/r#20 "$T2" true "" "" | jq -c '.spec.params += [{name: "comment-body", value: "@ai implement
+"}]'  # same work as v -> folded
   run pr-comment-agent-run-x o/r#21 "$T1" true "" ""      # PR of task o/r#20 (task-of) -> waits behind v
   run pr-comment-agent-run-y o/r#22 "$(now_iso -30)" true "" ""  # new PR run, task not known yet -> waits
   run pr-comment-agent-run-z o/r#23 "$T1" true "" ""      # PR run whose task stays unknown for long -> its own task, starts
@@ -370,6 +372,8 @@ holder() { jq -r '.spec.holderIdentity' "$(lf "$1")" 2>/dev/null; }
 started() { grep -q "PATCH .*/pipelineruns/$1$" "$w/d/calls.log"; }
 started issue-agent-run-v && ! started issue-comment-agent-run-w && [ "$(holder o/r#20)" = issue-agent-run-v ] \
   && ok "lease: of two waiting runs of one task only the older starts, holding the task Lease" || bad "two runs of one task: $(holder o/r#20)"
+grep -q "folded issue-comment-agent-run-dup into issue-agent-run-v " "$w/d/out.log" && ! started issue-comment-agent-run-dup && ! grep -q "folded issue-comment-agent-run-w " "$w/d/out.log" \
+  && ok "dedup: a bare @ai implement is folded into the issue's first run, other comments only wait" || bad "dedup: $(grep -E 'folded|run-dup' "$w/d/out.log")"
 started pr-comment-agent-run-x && bad "PR run of a held task started" || ok "lease: a PR run waits behind a run of its issue's task"
 started pr-comment-agent-run-y && bad "PR run without a task started" || ok "lease: a new PR run waits for its task to be known"
 # ... and it is not "held behind a run of the same task": the log says it waits for the task of its pull request, and the
