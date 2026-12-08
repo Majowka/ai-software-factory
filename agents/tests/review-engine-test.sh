@@ -76,6 +76,14 @@ stub opencode 'echo "AI_APICallError: Free usage limit reached."; exit 1'
 runi implement CLAUDE_CODE_OAUTH_TOKEN=t
 [ "$rc" = 0 ] && called opencode && called claude && grep -q -- "haiku" "$w/free-claude" || fail "refused free model must go to Haiku (rc $rc): $(cat "$w/log")"
 ok "free model refused: Claude Haiku does the task"
+stub opencode 'sleep 5'
+rm -f "$w/free-claude"
+runi implement CLAUDE_CODE_OAUTH_TOKEN=t OPENCODE_FREE_MAX_SECONDS=1
+[ "$rc" = 0 ] && called opencode && called claude && grep -q -- "haiku" "$w/free-claude" || fail "capped free attempt must go to Haiku (rc $rc): $(cat "$w/log")"
+ok "free attempt over the cap: Claude Haiku continues"
+runi implement OPENCODE_FREE_MAX_SECONDS=1
+called opencode && ! called claude && ! grep -q "ran over" "$w/log" || fail "no fallback: the free attempt must not be capped (rc $rc): $(cat "$w/log")"
+ok "free attempt without a fallback: not capped"
 cp "$w/labels.bak" "$w/workspace/agent-labels"
 
 # --- free model by default: implement of size S/M on FREE_DEFAULT_REPOS, bugs included, no label needed ---
