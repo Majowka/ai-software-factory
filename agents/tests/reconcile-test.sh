@@ -701,6 +701,18 @@ done <<EOF2
 {pr: {state: "open"}, review: "unknown"};;reviews not readable -> no write
 EOF2
 
+# mirror_review: the latest verdict of each reviewer, only on the head commit
+rv() { # REVIEWS_JSON CODE: the verdict on head "new"
+  ( rm -rf "$w/rv"; mkdir -p "$w/rv"; MCACHE="$w/rv"; STATE="$w/rv"
+    gapi_get() { printf '%s' "$rv_body" > "$3"; : > "$4"; echo "$rv_code"; }; backoff() { :; }
+    rv_body="$1" rv_code="${2:-200}"; mirror_review o/r 9 new )
+}
+r() { printf '{"user":{"login":"%s"},"state":"%s","commit_id":"%s"}' "$1" "$2" "$3"; }
+[ "$(rv "[$(r a CHANGES_REQUESTED new)]")" = changes ] && [ -z "$(rv "[$(r a CHANGES_REQUESTED old)]")" ]   && ok "mirror_review: a change request counts only on the head" || bad "mirror_review head"
+[ "$(rv "[$(r a CHANGES_REQUESTED new),$(r a APPROVED new),$(r a COMMENTED new)]")" = approved ]   && [ "$(rv "[$(r a APPROVED new),$(r b CHANGES_REQUESTED new)]")" = changes ]   && ok "mirror_review: the latest verdict of each reviewer; one change request wins" || bad "mirror_review latest"
+[ -z "$(rv "[$(r a DISMISSED new)]")" ] && ok "mirror_review: a dismissed review is no verdict" || bad "mirror_review dismissed"
+[ "$(rv '{}' 403)" = unknown ] && [ "$(rv '{}' 502)" = unknown ] && [ -z "$(rv '{}' 404)" ]   && ok "mirror_review: an unreadable answer is unknown, 404 is no verdict" || bad "mirror_review errors"
+
 # Tick: o/r#70 has an active run (labels: ai:review on the issue, none on PR o/r#71) -> working on both
 mrun() { jq -cn --arg n "$1" --arg k "$2" --argjson p "$3" '{name: $n, key: $k, pending: $p, done: null}'; }
 { mrun issue-agent-run-m1 o/r#70 false; mrun issue-agent-run-m2 o/r#72 true; } > "$STATE_DIR/runs.jsonl"

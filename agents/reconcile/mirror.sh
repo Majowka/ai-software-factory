@@ -487,7 +487,11 @@ mirror_tick() {
       conflict="$(conflict_handle "$task" "$(jq -r '.key // empty' <<<"$pr_json")" "$pr_json" "$(jq -r .conflict <<<"$line")" "$m")"
     fi
     review=""
-    [ "$pr_json" != null ] && [ "$(jq -r '.state' <<<"$pr_json")" = open ]       && review="$(mirror_review "$repo" "$(jq -r '.key // empty | split("#")[1]' <<<"$pr_json" | grep . || echo "$number")" "$(jq -r '.head_sha // empty' <<<"$pr_json")")"
+    if [ "$pr_json" != null ] && [ "$(jq -r '.state' <<<"$pr_json")" = open ]; then
+      # The pull request's own key (its repository may differ from the issue's); a PR task has none and is the task itself
+      pr="$(jq -r '.key // empty' <<<"$pr_json")"; pr="${pr:-$task}"
+      review="$(mirror_review "${pr%#*}" "${pr##*#}" "$(jq -r '.head_sha // empty' <<<"$pr_json")")"
+    fi
     facts="$(jq -cn --slurpfile i "$issue_json" --argjson p "$pr_json" --argjson t "$line" --argjson q "${quota:-0}" --argjson now "$now" --arg gate "$gate" --arg conflict "$conflict" --arg ci_red "$ci_red" --arg review "$review" \
       '{issue: ($i[0] + (if $i[0].is_pr then {merged: ($p.merged // false)} else {} end)),
         pr: $p, active: $t.active, pending: $t.pending, quota_until: ([$q, ($t.not_before // 0)] | max), now: $now, outcome: $t.outcome,
