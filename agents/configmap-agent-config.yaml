@@ -2112,7 +2112,9 @@ data:
           bm="$(git rev-parse -q --verify "${mb}:${f}" 2>/dev/null || true)"
           bb="$(git rev-parse -q --verify "${mh}:${f}" 2>/dev/null || true)"
           [ "$bm" != "$bb" ] || continue
-          local cur=""; if [ -f "$f" ] && [ ! -L "$f" ]; then cur="$(git hash-object -- "$f" 2>/dev/null || true)"; fi
+          local cur=""
+          if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then continue; fi  # a symlink or a directory is not a reverted file
+          if [ -f "$f" ]; then cur="$(git hash-object -- "$f" 2>/dev/null || true)"; fi
           [ "$cur" = "$bm" ] || continue
           if [ -n "$bb" ]; then git checkout -q "$mh" -- "$f" 2>/dev/null || continue
           else git rm -qf -- "$f" 2>/dev/null || continue; fi
