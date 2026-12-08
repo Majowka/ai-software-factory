@@ -424,10 +424,10 @@ data:
     ROUTER_SPEED_OPENCODE=1
     ROUTER_SPEED_CLAUDE=1
     ROUTER_SPEED_AGY=0.6
-    # Review (ROUTER_REVIEW_SPEED_<ENGINE>, default 1): the review does not count to the run time, so agy is preferred (1.2 > 1):
-    # it reviews while its window is free (above the AGY_MIN_* reserve) and takes Claude's load off; Claude (the fallback of an agy
-    # review that cannot run) and OpenCode when agy is blocked. 0.8 = the earlier setting (agy only when Claude is above its mix threshold).
-    ROUTER_REVIEW_SPEED_AGY=1.2
+    # Review (ROUTER_REVIEW_SPEED_<ENGINE>, default 1): 0.8 = Claude reviews while fresh, agy only when Claude is above its mix threshold.
+    # 1.2 (agy preferred, 2026-12-07) made the review a daily-report regression: agy review median 306 s against 27 s on Claude, so
+    # pr-review-agent went from 103 s to 268 s (infrastructure#2300). Claude review of size S is on Haiku, so the quota cost is small.
+    ROUTER_REVIEW_SPEED_AGY=0.8
     ROUTER_HOME_BONUS=1.1
     ROUTER_CLAUDE_SOFT=0.4
     CLAUDE_MIX_5H_PCT=35
