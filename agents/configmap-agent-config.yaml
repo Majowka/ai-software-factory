@@ -424,10 +424,10 @@ data:
     ROUTER_SPEED_OPENCODE=1
     ROUTER_SPEED_CLAUDE=1
     ROUTER_SPEED_AGY=0.6
-    # Review (ROUTER_REVIEW_SPEED_<ENGINE>, default 1): the review does not count to the run time, so agy is preferred (1.2 > 1):
-    # it reviews while its window is free (above the AGY_MIN_* reserve) and takes Claude's load off; Claude (the fallback of an agy
-    # review that cannot run) and OpenCode when agy is blocked. 0.8 = the earlier setting (agy only when Claude is above its mix threshold).
-    ROUTER_REVIEW_SPEED_AGY=1.2
+    # Review (ROUTER_REVIEW_SPEED_<ENGINE>, default 1): 0.8 = Claude reviews while fresh, agy only when Claude is above its mix threshold.
+    # 1.2 (agy preferred, 2026-12-07) made the review a daily-report regression: agy review median 306 s against 27 s on Claude, so
+    # pr-review-agent went from 103 s to 268 s (infrastructure#2300). Claude review of size S is on Haiku, so the quota cost is small.
+    ROUTER_REVIEW_SPEED_AGY=0.8
     ROUTER_HOME_BONUS=1.1
     ROUTER_CLAUDE_SOFT=0.4
     CLAUDE_MIX_5H_PCT=35
@@ -4968,7 +4968,7 @@ data:
     }
     # review_engine_route <implementation engine> <default reviewer>: prints the reviewer. Scores: OpenCode 0 while llm-block-opencode,
     # agy 0 while llm-block-agy, else 1; Claude 0 above the hard threshold, ROUTER_CLAUDE_SOFT (0.4) above the mix threshold, else 1;
-    # each score times ROUTER_REVIEW_SPEED_<ENGINE> (agy 1.2: agy reviews while its window is free; 0.8 = only when the others are short of limit).
+    # each score times ROUTER_REVIEW_SPEED_<ENGINE> (agy 0.8: agy reviews only when the others are short of limit; 1.2 = agy reviews while its window is free).
     # Never the implementing engine. Off (ROUTER_REVIEW not on), no Lease reading or no candidate: the default reviewer.
     review_engine_route() {
       local impl="$1" def="$2" cfg="${AGENT_CONFIG_DIR:-/config}" e best="" bs=-1 sc now soft sp
@@ -5006,7 +5006,7 @@ data:
       rev="${!var:-}"
       [ -n "$rev" ] || rev="$([ "$impl" = claude ] && echo opencode || echo claude)"
       # Router (ROUTER=on and ROUTER_REVIEW=on in routing.env): the reviewer is the best engine other than the implementing one, by
-      # what is left of each engine's limit (Leases only: the login of agy is not visible here); ties go to OpenCode, then Claude, then agy (agy has ROUTER_REVIEW_SPEED_AGY 1.2 and so wins a tie)
+      # what is left of each engine's limit (Leases only: the login of agy is not visible here); ties go to OpenCode, then Claude, then agy (agy has ROUTER_REVIEW_SPEED_AGY 0.8 and so loses a tie)
       rev="$(review_engine_route "$impl" "$rev")"
       payload="$(jq -cn --arg repo "$REPO_FULL_NAME" --arg n "$number" --arg head "$head" --arg impl "$impl" --arg rev "$rev" --arg rfor "$rfor" \
         '{repository: {full_name: $repo, clone_url: "https://github.com/\($repo).git"},
