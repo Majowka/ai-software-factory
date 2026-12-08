@@ -68,7 +68,8 @@ mget() {
 }
 # mirror_prefetch TASKS: the requests of the tasks in TASKS, guessed from the cache of the last read of each
 mirror_prefetch() {
-  local list="$STATE/pre.list" path key etag base n=0 p sha name kind
+  local list="$STATE/pre.list" path key etag base n=0 p sha name kind par="$MIRROR_PARALLEL"
+  case "$par" in ''|*[!0-9]*|0) par=6 ;; esac
   rm -rf "$STATE/pre"; mkdir -p "$STATE/pre"
   : > "$list"
   # Only what the round will take: the first MIRROR_PER_TICK tasks, and not the finished ones without a pull request
@@ -100,7 +101,7 @@ mirror_prefetch() {
       { gapi_get "$path" "$etag" "$p.body" "$p.head" > "$p.tmp" && mv "$p.tmp" "$p.code"; } &
       n=$((n + 1))
       # After a batch: GitHub asked to wait (403 / 429) -> no further batch
-      if [ $(( n % MIRROR_PARALLEL )) -eq 0 ]; then wait; grep -qlE '^(403|429)$' "$STATE"/pre/*.code 2>/dev/null && break; fi
+      if [ $(( n % par )) -eq 0 ]; then wait; grep -qlE '^(403|429)$' "$STATE"/pre/*.code 2>/dev/null && break; fi
     done < "$list"; wait )
   # A rate limit answer of a request nobody takes (the round skips the task) must still be heard: back off now
   for p in "$STATE"/pre/*.code; do
