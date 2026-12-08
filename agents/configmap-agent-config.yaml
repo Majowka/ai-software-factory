@@ -4366,8 +4366,9 @@ data:
   skills.env: |
     FACTORY_SKILLS_MODE=enforce
     # Learned skills (agents/skills/learned, ConfigMap learned-skills): off | shadow (logs only) | on (the share FACTORY_LEARNED_RATE % of the runs, by the hash of the run uid)
-    FACTORY_LEARNED_MODE=off
-    FACTORY_LEARNED_RATE=100
+    FACTORY_LEARNED_MODE=on
+    # half of the runs get the lessons, the other half is the control arm (learning-skills-design-v2, L-E)
+    FACTORY_LEARNED_RATE=50
     # on: besides the packs above, the packs of the languages found in the repository's tree (go.mod -> go, pyproject.toml and the like -> python, package.json/tsconfig.json -> typescript), only from the allowlist
     FACTORY_SKILLS_AUTODETECT=on
     FACTORY_ALLOWED_SKILL_PACKS="python gitops go typescript shell"
