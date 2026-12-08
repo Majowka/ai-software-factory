@@ -506,7 +506,7 @@ spec:
               cpu: 10m
               memory: 32Mi
             limits:
-              memory: 128Mi
+              memory: 192Mi
           env:
             - name: RECONCILE_SECONDS
               value: "60"
