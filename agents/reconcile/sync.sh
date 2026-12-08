@@ -185,6 +185,21 @@ sync_tidy() {
   return 0
 }
 
+# sync_candidates ITEMS LEASES: the cards that may need a write (a tidy rule, a column that is not the label's, a field that
+# differs from the task's outcome), picked in one jq: a look at every card with a few processes each took over a minute.
+sync_candidates() {
+  jq -c --slurpfile l "$2" --argjson now "$(date +%s)" --argjson arch "$(( ${SYNC_ARCHIVE_DAYS:-2} * 86400 ))" '
+    ($l | map(select(.key != "") | {key: .key, value: ((.outcome | fromjson? // {}) | [.stage, .engines, .failure_class, .pr_url] | map(. // "" | tostring))}) | from_entries) as $o
+    | {"ai:backlog": "Backlog", "ai:triage": "Triage", "ai:queued": "W kolejce", "ai:working": "W pracy", "ai:review": "Recenzja",
+       "ai:merge": "Merge", "ai:done": "Done", "ai:needs-human": "Potrzebny człowiek"} as $col
+    | select(.task != null)
+    | if (.finished // false) then select(.status != "Done" or ((.status_at // "") | fromdateiso8601? // $now) <= $now - $arch)
+      elif (.status // "") == "" and (.labels | length) == 0 then .
+      else select((.labels | length) == 1 and (.status != $col[.labels[0]]
+        or ($o[.task] as $v | $v != null and any($v[]; . != "") and $v != [.etap, .silnik, .porazka, .pr]))) end' "$1" 2>/dev/null \
+    || cat "$1"
+}
+
 # sync_tick: setup and the full read every SYNC_EVERY seconds (switch sync observe or enforce)
 sync_tick() {
   local m line item task label want status at cur muts count body code now es e sv fc pr at_s human_at
@@ -250,7 +265,7 @@ sync_tick() {
     code="$(gql "$body" "$SYNC_DIR/out.json")"
     if [ "$code" = 200 ]; then echo "$(date -u +%FT%TZ) sync: card ${task} -> ${want}"
     else echo "sync: card ${task} -> ${want} failed (HTTP ${code})" >&2; [ "$code" = 403 ] || [ "$code" = 429 ] && return 1; fi
-  done < "$SYNC_DIR/items.jsonl"
+  done < <(sync_candidates "$SYNC_DIR/items.jsonl" "$STATE/mleases.jsonl")
   return 0
 }
 

@@ -1322,6 +1322,12 @@ items_json="$(jq -c '.data.node.items.nodes[0].porazka = null' <<<"$items_json")
 touch "$SYNC_DIR/now"; : > "$w/sgql.log"; sync_tick >/dev/null 2>&1
 ! grep -q '^{"query":"mutation' "$w/sgql.log" && ok "sync: a card whose fields match its Lease is not written" || bad "sync no-op: $(cat "$w/sgql.log")"
 items_json="$items_saved2"
+# sync_candidates: only the cards that may need a write
+printf '%s
+' '{"task":"o/r#1","labels":["ai:review"],"status":"Recenzja","etap":"","silnik":"","porazka":"","pr":""}'   '{"task":"o/r#2","labels":["ai:working"],"status":"Recenzja","etap":"","silnik":"","porazka":"","pr":""}'   '{"task":"o/r#3","labels":["ai:review"],"status":"Recenzja","etap":"","silnik":"","porazka":"","pr":""}' > "$w/cand.jsonl"
+echo '{"key":"o/r#3","outcome":"{\"stage\":\"fix\"}"}' > "$w/cand-l.jsonl"
+[ "$(sync_candidates "$w/cand.jsonl" "$w/cand-l.jsonl" | jq -r .task | tr '
+' ' ')" = "o/r#2 o/r#3 " ]   && ok "sync: cards that match are not looked at one by one" || bad "sync_candidates: $(sync_candidates "$w/cand.jsonl" "$w/cand-l.jsonl")"
 # card -> label: a move by a person with write is the label move of input.sh
 calls=""; input_apply() { calls="$1"; }
 sync_input '{"delivery":"d","event":"projects_v2_item","action":"edited","actor":"kamil","actor_type":"User","project":"PVT_test","content":"I104","field":"Status","to":"W kolejce"}'
