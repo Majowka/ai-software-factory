@@ -127,5 +127,13 @@ jq -n '{user: {login: "klaudiuszai[bot]"}, body: "plain"}' > "$w/gh/issue-80.jso
 [ "$(authorize 'klaudiuszai[bot]' 80)" = "0 klaudiuszai[bot]" ] && ok "authorize: a bot issue without a marker is allowed as before" || bad "authorize 80: $(cat "$w/auth.log")"
 [ "$(authorize kamcio2603 "")" = "0 kamcio2603" ] && ok "authorize: a person with write as before" || bad "authorize person: $(cat "$w/auth.log")"
 
+# ------------------------------------------------------------------ req_open_prs: a closed task with an open pull request
+prs='[{"number":7267,"headRefName":"issue-91-cancel-lock","body":"x"},{"number":7300,"headRefName":"other","body":"Closes #92."},{"number":7301,"headRefName":"other","body":"Refs #910 and org/repo#91"},{"number":7302,"headRefName":"issue-9-x","body":""}]'
+kids='[{"id":"a","number":91,"title":"t","state":"CLOSED"},{"id":"b","number":92,"title":"t","state":"CLOSED"}]'
+got="$( gh() { echo "$prs"; }; REPO_FULL_NAME=o/r; source "$w/requirements-lib.sh"; req_open_prs 5 "$kids" | paste -sd, - )"
+[ "$got" = "7267,7300" ] && ok "req_open_prs: matches branch issue-<task>- and #<task> in the body, not #910, other repos or issue-9-" || bad "req_open_prs: '$got'"
+got="$( gh() { echo "$prs"; }; REPO_FULL_NAME=o/r; source "$w/requirements-lib.sh"; req_open_prs 5 '[]' )"
+[ -z "$got" ] && ok "req_open_prs: no tasks, no pull requests" || bad "req_open_prs empty: '$got'"
+
 [ "$fails" = 0 ] && echo "all requirements-auth tests passed"
 exit "$fails"
