@@ -31,6 +31,7 @@ MIRROR_LABELS="ai:backlog ai:triage ai:queued ai:working ai:review ai:merge ai:d
 MIRROR_DEBOUNCE="${MIRROR_DEBOUNCE:-30}"
 MIRROR_PER_TICK="${MIRROR_PER_TICK:-30}"
 MIRROR_ADOPT_PER_TICK="${MIRROR_ADOPT_PER_TICK:-20}"
+MIRROR_IDLE_PER_TICK="${MIRROR_IDLE_PER_TICK:-40}"
 MIRROR_ECHO_FILE="${MIRROR_ECHO_FILE:-/shared/mirror-echo.log}"
 MCACHE="$STATE/mcache"
 mkdir -p "$MCACHE" "$STATE/mirror"
@@ -427,7 +428,8 @@ mirror_tick() {
   gh_token || return 1
   task_leases_load_mirror "$STATE/mleases.jsonl" || return 1
   now="$(date +%s)"; quota="$(mirror_quota_until)"
-  mirror_tasks "$STATE/mleases.jsonl" "$STATE/runs.jsonl" > "$STATE/mtasks.jsonl"
+  mirror_tasks "$STATE/mleases.jsonl" "$STATE/runs.jsonl" > "$STATE/mtasks.all"
+  mirror_order "$STATE/mtasks.all" "$now" > "$STATE/mtasks.jsonl"
   while IFS= read -r line; do
     [ "$n" -lt "$MIRROR_PER_TICK" ] || break
     task="$(jq -r .task <<<"$line")"; repo="${task%#*}"; number="${task##*#}"
@@ -531,6 +533,19 @@ mirror_tick() {
   mirror_sweep_idle "$m" || true
   [ "$m" = enforce ] && mirror_digest "$STATE/mleases.jsonl"
   return 0
+}
+
+# mirror_order TASKS NOW: the tasks of one pass. Every task with a run (waiting, working, or finished in the last 30 min)
+# first, then MIRROR_IDLE_PER_TICK of the others, in turn: a pass over all of them takes minutes and held back ai:queued /
+# ai:working of new runs.
+mirror_order() {
+  local at
+  at="$(cat "$STATE/mirror.cursor" 2>/dev/null || echo 0)"
+  jq -c -s --argjson now "$2" --argjson at "$at" --argjson n "$MIRROR_IDLE_PER_TICK" '
+    def busy: .active or .pending or ((.outcome.done // "" | fromdateiso8601? // 0) > $now - 1800);
+    (map(select(busy))) + (map(select(busy | not)) | . as $i | length as $l
+      | if $l <= $n then $i else ($i + $i)[($at % $l):($at % $l) + $n] end) | .[]' "$1"
+  echo $(( at + MIRROR_IDLE_PER_TICK )) > "$STATE/mirror.cursor"
 }
 
 # mirror_digest LEASES: once a day from NEEDS_HUMAN_DIGEST_HOUR (UTC, 6), a comment on NEEDS_HUMAN_DIGEST_ISSUE

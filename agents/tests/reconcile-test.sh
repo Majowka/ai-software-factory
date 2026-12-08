@@ -721,6 +721,14 @@ r() { printf '{"user":{"login":"%s"},"state":"%s","commit_id":"%s"}' "$1" "$2" "
 [ -z "$(rv "[$(r a DISMISSED new)]")" ] && ok "mirror_review: a dismissed review is no verdict" || bad "mirror_review dismissed"
 [ "$(rv '{}' 403)" = unknown ] && [ "$(rv '{}' 502)" = unknown ] && [ -z "$(rv '{}' 404)" ]   && ok "mirror_review: an unreadable answer is unknown, 404 is no verdict" || bad "mirror_review errors"
 
+# mirror_order: busy tasks every pass, the idle ones in turn
+printf '%s
+' '{"task":"i1"}' '{"task":"i2"}' '{"task":"i3"}' '{"task":"b","pending":true}' > "$w/order.jsonl"
+ord() { ( STATE="$w/ord"; mkdir -p "$STATE"; MIRROR_IDLE_PER_TICK=2; mirror_order "$w/order.jsonl" "$now" | jq -r .task | tr '
+' ' ' ); }
+o1="$(ord)"; o2="$(ord)"
+[ "$o1" = "b i1 i2 " ] && [ "$o2" = "b i3 i1 " ] && ok "mirror_order: busy first, idle in turn" || bad "mirror_order: $o1 | $o2"
+
 # Tick: o/r#70 has an active run (labels: ai:review on the issue, none on PR o/r#71) -> working on both
 mrun() { jq -cn --arg n "$1" --arg k "$2" --argjson p "$3" '{name: $n, key: $k, pending: $p, done: null}'; }
 { mrun issue-agent-run-m1 o/r#70 false; mrun issue-agent-run-m2 o/r#72 true; } > "$STATE_DIR/runs.jsonl"
