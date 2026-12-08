@@ -221,6 +221,26 @@ grep -qx 'user = "1:t"' "$w/lc.cfg" && ! grep -q '1:t' "$w/lc" && grep -qx 'http
 jq -r '.streams[0].values[0][1]' "$w/lc.body" | jq -e '(has("author") | not) and .uid == "u-1"' >/dev/null || fail "loki line"
 _loki_spent=999 PATH="$w/lbin:$PATH" CURL_ARGS="$w/lc2" LOKI_URL=https://logs.example/p LOKI_USER=1 LOKI_TOKEN=t run_log_loki "$w/entry.json" 2>/dev/null && fail "loki: pushed over the time budget"
 [ ! -e "$w/lc2" ] || fail "loki: curl ran over the budget"
+# Loki retry: a one-off HTTP 000 / 5xx is retried, a 4xx is not, and giving up is said loudly
+mkdir -p "$w/rbin"; cat > "$w/rbin/curl" <<'FAKE'
+#!/usr/bin/env bash
+out=""; while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2 ;; -K) cat >/dev/null; shift 2 ;; *) shift ;; esac; done
+: > "$out"; n=$(cat "$RETRY_N" 2>/dev/null || echo 0); echo $((n+1)) > "$RETRY_N"
+c="$(sed -n "$((n+1))p" "$RETRY_CODES")"; printf '%s' "${c:-204}"
+FAKE
+chmod +x "$w/rbin/curl"
+sleep() { :; }
+loki_try() { printf '%s\n' "$@" > "$w/codes"; rm -f "$w/n"; PATH="$w/rbin:$PATH" RETRY_N="$w/n" RETRY_CODES="$w/codes" LOKI_URL=https://logs.example/p LOKI_USER=1 LOKI_TOKEN=t _loki_spent=0 run_log_loki "$w/entry.json" 2>"$w/err"; }
+loki_try 000 204 || fail "loki retry: one-off 000 not retried"
+[ "$(cat "$w/n")" = 2 ] || fail "loki retry: attempts $(cat "$w/n")"
+loki_try 503 429 204 || fail "loki retry: 503, 429 then 204"
+loki_try 000 000 000 && fail "loki retry: three failures reported as success"
+[ "$(cat "$w/n")" = 3 ] || fail "loki retry: tries $(cat "$w/n")"
+grep -q 'GAVE UP' "$w/err" || fail "loki retry: giving up not loud"
+loki_try 400 204 && fail "loki retry: 400 retried"
+[ "$(cat "$w/n")" = 1 ] || fail "loki retry: 400 attempts $(cat "$w/n")"
+unset -f sleep
+echo "run-log loki retry OK"
 echo "run-log loki OK"
 
 # record-run: the initiator from the author of the run (the script of the summary step): bot, maintainer, or nothing for a run that did nothing

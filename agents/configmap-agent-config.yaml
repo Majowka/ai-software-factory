@@ -5855,12 +5855,22 @@ data:
       jq -c --arg ns "${ns}000000000" '{streams: [{stream: {service_name: "factory-run", pipeline: (.pipeline // "unknown"),
           result: (.result // "unknown"), repo: (.repo // "unknown")}, values: [[$ns, (del(.author) | tojson)]]}]}' "$file" > /tmp/loki-body.json
       t0=$SECONDS
-      # credentials through stdin (-K -), not in the argument list (visible in /proc)
-      code="$(printf 'user = "%s:%s"\n' "$LOKI_USER" "$LOKI_TOKEN" | curl -sS -o /tmp/loki-resp.txt -w '%{http_code}' --connect-timeout 5 --max-time 10 \
-        -X POST -K - -H 'Content-Type: application/json' --data-binary @/tmp/loki-body.json "$LOKI_URL" || true)"
+      # Up to LOKI_TRIES attempts (default 3) with a backoff of 2 s, 4 s...: a one-off HTTP 000 (connect failure) or 429/5xx must not
+      # lose the entry. Other 4xx are final. The budget is checked between attempts, so one entry can overrun LOKI_BUDGET_S by up to one sleep plus one attempt (about 14 s at most); the sleeps count into it.
+      local try=1 tries="${LOKI_TRIES:-3}"
+      while :; do
+        # credentials through stdin (-K -), not in the argument list (visible in /proc)
+        code="$(printf 'user = "%s:%s"\n' "$LOKI_USER" "$LOKI_TOKEN" | curl -sS -o /tmp/loki-resp.txt -w '%{http_code}' --connect-timeout 5 --max-time 10 \
+          -X POST -K - -H 'Content-Type: application/json' --data-binary @/tmp/loki-body.json "$LOKI_URL" || true)"
+        case "$code" in 2*) _loki_spent=$(( ${_loki_spent:-0} + SECONDS - t0 )); return 0 ;; esac
+        echo "loki: push HTTP ${code:-000} (attempt $try/$tries) $(head -c 200 /tmp/loki-resp.txt 2>/dev/null)" >&2
+        case "${code:-000}" in 000|408|429|5*) ;; *) break ;; esac
+        [ "$try" -lt "$tries" ] || break
+        [ $(( ${_loki_spent:-0} + SECONDS - t0 )) -lt "${LOKI_BUDGET_S:-30}" ] || break
+        sleep $(( try * 2 )); try=$(( try + 1 ))
+      done
       _loki_spent=$(( ${_loki_spent:-0} + SECONDS - t0 ))
-      case "$code" in 2*) return 0 ;; esac
-      echo "loki: push HTTP ${code:-000} $(head -c 200 /tmp/loki-resp.txt 2>/dev/null)" >&2
+      echo "loki: GAVE UP pushing $(jq -r '.uid // "?"' "$file") after $try attempt(s), last HTTP ${code:-000}; R2 has the entry, Loki does not" >&2
       return 1
     }
   # Auto-resume after a transient failure, sourced by report-failure (needs jq). The run-dispatcher Deployment reads the
