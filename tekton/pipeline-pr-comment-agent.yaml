@@ -333,8 +333,10 @@ spec:
                 # Automatic fixes only on pull requests of the factory itself, only for the current head, a limited number of times.
                 # Every attempt leaves a bot comment with the marker below; that is the counter.
                 PR_AUTHOR="$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}" --jq .user.login)"
-                if [ "$PR_AUTHOR" != "klaudiuszai[bot]" ]; then
-                  echo "PR author ${PR_AUTHOR} is not the factory bot; automatic CI fixes are off for it"
+                # Dependency bots too (renovate[bot], dependabot[bot]): the attempt counter below bounds the loop even when the bot
+                # rebases the branch (a new head commit per rebase); a major bump that code cannot fix ends as "No changes" + ai:needs-human.
+                if [ "$PR_AUTHOR" != "klaudiuszai[bot]" ] && [ "$PR_AUTHOR" != "renovate[bot]" ] && [ "$PR_AUTHOR" != "dependabot[bot]" ]; then
+                  echo "PR author ${PR_AUTHOR} is not the factory bot or a dependency bot; automatic CI fixes are off for it"
                   touch /workspace/skip; exit 0
                 fi
                 if [ -n "$HEAD_SHA" ] && [ "$HEAD_SHA" != "$PR_HEAD" ]; then
