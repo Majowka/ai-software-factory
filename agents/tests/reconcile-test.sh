@@ -799,7 +799,7 @@ printf '%s
 [ "$(cat "$w/pre7.out")" = longest ] && ok "mirror_prefetch: of several rate limit answers the longest wait stays, a huge MIRROR_PARALLEL falls back to 6" || bad "prefetch longest: $(cat "$w/pre7.out")"
 ( STATE="$w/pre-t8"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"; MIRROR_PER_TICK=10
   gapi_get() { echo "$1" >> "$STATE/asked"; echo '{}' > "$3"; : > "$4"; echo 200; }
-  printf '%s\n' '{"task":"o/r#5","active":true,"prs":[]}' '{"task":"o/r#6","prs":[]}' > "$STATE/t.jsonl"
+  printf '%s\n' '{"task":"o/r#5","active":true,"prs":[]}' '{"task":"o/r#6","prs":[]}' "{\"task\":\"o/r#7\",\"outcome\":{\"done\":\"$(now_iso -60)\"},\"prs\":[]}" > "$STATE/t.jsonl"
   mirror_prefetch "$STATE/t.jsonl"; sort "$STATE/asked" | tr '\n' ' ' ) > "$w/pre8.out"
 [ "$(cat "$w/pre8.out")" = "repos/o/r/issues/5 " ] && ok "mirror_prefetch: with a hot task the idle ones wait for the live read" || bad "prefetch hot: $(cat "$w/pre8.out")"
 

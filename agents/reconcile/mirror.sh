@@ -74,12 +74,12 @@ mirror_prefetch() {
   rm -rf "$STATE/pre"; mkdir -p "$STATE/pre"
   : > "$list"
   # Only what the round will take: the first MIRROR_PER_TICK tasks, and not the finished ones without a pull request
-  # While a run waits or works, only the tasks of runs (and those finished in the last 30 minutes) are prefetched: the few idle
+  # While a run waits or works, only the tasks of runs are prefetched (the finished ones are read live after them): the few idle
   # ones of such a round must not hold the hot ones back
   jq -rn --argjson n "$MIRROR_PER_TICK" '[inputs] as $all
     | ($all | any(.[]; .active or .pending or (.slot_wait // false))) as $hot
     | $all[:$n][]
-    | select(($hot | not) or .active or .pending or (.slot_wait // false) or ((.outcome.done // "" | fromdateiso8601? // 0) > (now - 1800)))
+    | select(($hot | not) or .active or .pending or (.slot_wait // false))
     | select(((.mirror // "") | split(" ")[0]) != "ai:done" or .active or .pending or ((.prs // []) | length) > 0)
     | .task as $t | "issues \($t)", (.prs[]? | "pulls \(.)")' "$1" 2>/dev/null | while read -r kind key; do
     [ -z "${FACTORY_REPOS:-}" ] || [[ " $FACTORY_REPOS " == *" ${key%#*} "* ]] || continue
