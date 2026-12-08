@@ -246,6 +246,14 @@ done
 sed "s#/workspace#$w/rr#g; s#\$(results.summary.path)#$w/rr/res/summary#" "$w/rr.sh" > "$w/rr2.sh"
 AUTHOR=x BOT_LOGIN=b FACTORY_CONFIG= bash "$w/rr2.sh" >/dev/null || fail "record-run summary step"
 esc="$(jq -Rs 'tojson | utf8bytelength' "$w/rr/res/summary")"
-[ "$esc" -le 3300 ] || fail "record-run summary: escaped size $esc > 3300"
+[ "$esc" -le 2100 ] || fail "record-run summary: escaped size $esc > 2100"
 jq -e '(.agents | length) >= 1 and (.agents[0].task == "plan") and .tokens.t > 0' "$w/rr/res/summary" >/dev/null || fail "record-run summary: agents or tokens lost: $(cat "$w/rr/res/summary")"
 echo "record-run summary escaped size OK"
+
+# The budget of the summary comes from the termination messages of the pod (12288 B shared by all containers: 2457 B per container for this
+# task, measured). A new step in record-run shrinks it: raise the number of steps here only together with the limit of the summary step.
+python3 - "$repo_root/tekton/task-record-run.yaml" <<'PY' || fail "record-run has more steps than the summary limit (2100 B) is sized for"
+import sys, yaml
+assert len(yaml.safe_load(open(sys.argv[1]))["spec"]["steps"]) <= 3
+PY
+echo "record-run step count OK"
