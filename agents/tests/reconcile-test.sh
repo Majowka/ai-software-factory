@@ -1268,6 +1268,13 @@ out="$(sync_tick 2>&1)"
   && ok "sync: a card a person just moved, or whose move the label has not followed yet, is left alone" || bad "sync flicker: $out $(cat "$w/sgql.log")"
 items_json="$items_saved"; touch "$SYNC_DIR/now"; sync_tick >/dev/null 2>&1
 [ "$(sync_item_of I102)" = IT2 ] && [ -z "$(sync_item_of I999)" ] && ok "sync: the card of an issue from the full read" || bad "sync_item_of"
+# tidy: no Status -> Backlog, finished -> Done, Done for two days -> archived
+card() { jq -cn --argjson f "$1" --arg s "$2" --arg a "$3" '{item: "IT9", task: "o/r#9", labels: [], finished: $f, status: (if $s == "" then null else $s end), status_at: (if $a == "" then null else $a end)}'; }
+old="$(date -u -d '3 days ago' +%FT%TZ)"
+t1="$(SYNC_ARCHIVED=0; sync_tidy observe "$(card false "" "")")"; t2="$(SYNC_ARCHIVED=0; sync_tidy observe "$(card true "Recenzja" "$old")")"
+t3="$(SYNC_ARCHIVED=0; sync_tidy observe "$(card true Done "$old")")"; t4="$(SYNC_ARCHIVED=0; sync_tidy observe "$(card true Done "$(date -u +%FT%TZ)")")"
+[[ "$t1" == *"- -> Backlog"* && "$t2" == *"Recenzja -> Done"* && "$t3" == *"Done -> archive"* && -z "$t4" ]]   && ok "sync tidy: Backlog, Done and archive rules" || bad "sync tidy: $t1 | $t2 | $t3 | $t4"
+! sync_tidy observe "$(card false Triage "$old")" && ok "sync tidy: an open card with a Status is left to its label" || bad "sync tidy open"
 mm="$(sync_mutations s0 IT2 ai:needs-human "pytania")"
 [ "$(grep -c . <<<"$mm")" = 2 ] && grep -q 'value: {singleSelectOptionId: "o8"}' <<<"$mm" && grep -q 'fieldId: "FP", value: {text: "pytania"}' <<<"$mm" \
   && ok "sync: a transition's card mutations: column and Powód" || bad "sync_mutations: $mm"
