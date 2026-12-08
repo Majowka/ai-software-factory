@@ -547,7 +547,8 @@ rm -f "$MODE_DIR"/*; : > "$w/k8s.log"; mkdir -p "$w/o"
 printf 'o/r#61 o/r#60\n' > "$TASK_OF_FILE"
 jq -cn '{name: "issue-agent-run-z1", done: "2026-11-30T00:00:00Z", pipeline: "issue-agent", key: "o/r#62", status: "succeeded"},
   {name: "pr-comment-agent-run-z2", done: "2026-11-30T00:01:00Z", pipeline: "pr-comment-agent", key: "o/r#61", status: "failed"},
-  {name: "requirements-scan-z3", done: "2026-11-30T00:02:00Z", pipeline: "requirements-scan", key: null, status: "succeeded"}' > "$STATE_DIR/unreconciled.jsonl"
+  {name: "requirements-scan-z3", done: "2026-11-30T00:02:00Z", pipeline: "requirements-scan", key: null, status: "succeeded"},
+  {name: "issue-agent-run-z4", done: "2026-11-30T00:03:00Z", pipeline: "issue-agent", key: "o/r#64", status: "failed"}' > "$STATE_DIR/unreconciled.jsonl"
 kapi() { # METHOD PATH OUT [args]: Leases in $w/o, TaskRuns per run
   local a="${2##*/}" body=""; echo "$1 $2 ${*: -1}" >> "$w/k8s.log"
   case "$1 $2" in
@@ -557,6 +558,9 @@ kapi() { # METHOD PATH OUT [args]: Leases in $w/o, TaskRuns per run
     "GET "*taskruns*z2)
       jq -n '{items: [{metadata: {labels: {"tekton.dev/pipelineTask": "report-failure"}},
         status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, after: "2026-11-30T00:10:00Z"} | tojson)}]}}]}' > "$3"; echo 200 ;;
+    "GET "*taskruns*z4)
+      jq -n '{items: [{metadata: {labels: {"tekton.dev/pipelineTask": "verify"}}, status: {conditions: [{type: "Succeeded", status: "False", reason: "TaskRunTimeout"}]}},
+        {metadata: {labels: {"tekton.dev/pipelineTask": "report-failure"}}, status: {results: [{name: "resume", value: "{}"}]}}]}' > "$3"; echo 200 ;;
     "GET "*taskruns*) echo '{"items":[]}' > "$3"; echo 200 ;;
     "GET "*/leases/*) [ -f "$w/o/$a.json" ] || { echo '{}' > "$3"; echo 404; return; }; cp "$w/o/$a.json" "$3"; echo 200 ;;
     "POST "*/leases) body="${*: -1}"; body="${body#@}"; a="$(jq -r .metadata.name "$body")"; jq '.metadata.resourceVersion = "1"' "$body" > "$w/o/$a.json"; echo '{}' > "$3"; echo 201 ;;
@@ -573,7 +577,9 @@ outcomes_tick > "$w/o/out.log" 2>&1
   && ok "outcome: a PR run's outcome (failure class) goes to the task of its issue" || bad "outcome z2: $(jq -c . "$w/o/$(tln o/r#60).json")"
 [ "$(jq -r '.metadata.annotations["ai-factory/outcome"] | fromjson | .pr_url' "$w/o/$(tln o/r#60).json" 2>/dev/null)" = "https://github.com/o/r/pull/61" ] \
   && ok "outcome: a PR run's outcome names its pull request (the mirror keeps the link after the run is gone)" || bad "outcome z2 pr_url: $(jq -c . "$w/o/$(tln o/r#60).json")"
-[ "$(grep -c '^PATCH .*/pipelineruns/.*ai-factory/reconciled' "$w/k8s.log")" = 3 ] && ok "outcome: every finished run is marked reconciled, also one without a task" \
+[ "$(jq -r '.metadata.annotations["ai-factory/outcome"] | fromjson | .failure_class' "$w/o/$(tln o/r#64).json" 2>/dev/null)" = timeout ] \
+  && ok "outcome: a failed run without a transient class gets one from its failed task (Porażka of the board)" || bad "outcome z4 class: $(jq -c . "$w/o/$(tln o/r#64).json")"
+[ "$(grep -c '^PATCH .*/pipelineruns/.*ai-factory/reconciled' "$w/k8s.log")" = 4 ] && ok "outcome: every finished run is marked reconciled, also one without a task" \
   || bad "reconciled marks: $(grep PATCH "$w/k8s.log")"
 # A Lease that cannot be written: the run is not marked (next tick)
 : > "$w/k8s.log"; tl_write() { return 1; }
@@ -1358,11 +1364,11 @@ gql() { echo "$1" >> "$w/sgql.log"
     *"node(id: \$c) { __typename"*) echo '{"data":{"node":{"__typename":"Issue","number":104,"repository":{"nameWithOwner":"o/r"}}}}' > "$2" ;;
     *) echo '{"data":{}}' > "$2" ;;
   esac; echo 200; }
-printf '%s\n' '{"key":"o/r#101","outcome":"{\"stage\":\"implement\",\"engines\":\"opencode x\",\"failure_class\":\"evicted\",\"pr_url\":\"https://github.com/o/r/pull/9\"}"}' > "$STATE_DIR/mleases.jsonl"
+printf '%s\n' '{"key":"o/r#101","outcome":"{\"stage\":\"implement\",\"engines\":\"opencode x\",\"failure_class\":\"evicted\",\"pr_url\":\"https://github.com/o/r/pull/9\"}","resumes":2}' > "$STATE_DIR/mleases.jsonl"
 BUDGET_FILE="$w/sync-budget.log"; : > "$BUDGET_FILE"; rm -f "$BACKOFF_FILE"; : > "$w/sgql.log"
 echo observe > "$MODE_DIR/sync"
 out="$(sync_tick 2>&1)"
-echo "$out" | grep -q "observe: sync: card o/r#101: Backlog -> W pracy (Etap implement, Silnik opencode x, Porażka evicted, PR https://github.com/o/r/pull/9)" && echo "$out" | grep -q "observe: sync: card o/r#103: Done -> Potrzebny człowiek" \
+echo "$out" | grep -q "observe: sync: card o/r#101: Backlog -> W pracy (Etap implement, Silnik opencode x, Porażka evicted, PR https://github.com/o/r/pull/9, Wznowienia 2)" && echo "$out" | grep -q "observe: sync: card o/r#103: Done -> Potrzebny człowiek" \
   && ! echo "$out" | grep -q "o/r#102" && ! grep -q mutation "$w/sgql.log" \
   && ok "sync observe: a card off its label's column is logged, nothing written" || bad "sync observe: $out"
 echo enforce > "$MODE_DIR/sync"; touch "$SYNC_DIR/now"; : > "$w/sgql.log"
@@ -1372,7 +1378,8 @@ grep '^{"query":"mutation' "$w/sgql.log" | grep 'IT1' | grep -q 'singleSelectOpt
   && grep '^{"query":"mutation' "$w/sgql.log" | grep 'IT1' | grep -q 'fieldId: \\"FE\\", value: {text: \\"implement\\"}' \
   && grep '^{"query":"mutation' "$w/sgql.log" | grep 'IT1' | grep -q 'fieldId: \\"FF\\", value: {text: \\"evicted\\"}' \
   && grep '^{"query":"mutation' "$w/sgql.log" | grep 'IT1' | grep -q 'fieldId: \\"FR\\", value: {text: \\"https://github.com/o/r/pull/9\\"}' \
-  && ok "sync: label -> card: one request puts the card in its label's column with Etap, Silnik, Porażka and PR" || bad "sync enforce: $(cat "$w/sgql.log") $out"
+  && grep '^{"query":"mutation' "$w/sgql.log" | grep 'IT1' | grep -q 'fieldId: \\"FW\\", value: {number: 2}' \
+  && ok "sync: label -> card: one request puts the card in its label's column with Etap, Silnik, Porażka, PR and Wznowienia" || bad "sync enforce: $(cat "$w/sgql.log") $out"
 echo "$out" | grep -q "card o/r#103 moved meanwhile, left alone" && ! grep '^{"query":"mutation' "$w/sgql.log" | grep -q IT3 \
   && ok "sync: a card moved by a person between the read and the write is not overwritten" || bad "sync re-read: $out"
 # A person's move the label has not followed yet: neither a card moved seconds ago nor one whose task has a newer human
@@ -1400,8 +1407,8 @@ mm="$(sync_mutations s0 IT2 ai:needs-human "pytania")"
 [ "$(grep -c . <<<"$mm")" = 2 ] && grep -q 'value: {singleSelectOptionId: "o8"}' <<<"$mm" && grep -q 'fieldId: "FP", value: {text: "pytania"}' <<<"$mm" \
   && ok "sync: a transition's card mutations: column and Powód" || bad "sync_mutations: $mm"
 mm="$(sync_mutations s0 IT2 ai:needs-human "x" "plan" "claude" "" "https://github.com/o/r/pull/9")"
-[ "$(grep -c . <<<"$mm")" = 6 ] && grep -q '^s0f: clearProjectV2ItemFieldValue(input: {projectId: "PVT_test", itemId: "IT2", fieldId: "FF"})' <<<"$mm" \
-  && grep -q '^s0r: .*fieldId: "FR", value: {text: "https://github.com/o/r/pull/9"}' <<<"$mm" \
+[ "$(grep -c . <<<"$mm")" = 7 ] && grep -q '^s0f: clearProjectV2ItemFieldValue(input: {projectId: "PVT_test", itemId: "IT2", fieldId: "FF"})' <<<"$mm" \
+  && grep -q '^s0r: .*fieldId: "FR", value: {text: "https://github.com/o/r/pull/9"}' <<<"$mm" \ && grep -q "^s0w: clearProjectV2ItemFieldValue" <<<"$mm" \
   && ok "sync: Etap, Silnik, Porażka and PR in the card mutations, an empty one cleared" || bad "sync_mutations fields: $mm"
 # Status right, only Porażka changed (a success after a failure): one write, Porażka cleared; nothing changed: no write
 items_saved2="$items_json"
