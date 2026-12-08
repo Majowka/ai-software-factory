@@ -391,6 +391,8 @@ data:
     LLM_SLOTS_OPENCODE_FREE=2
     OPENCODE_FREE_MODEL=opencode/deepseek-v4.1-flash-free
     OPENCODE_FREE_STALL_MINUTES=8
+    # Wall-clock limit of one free-model attempt: after it Claude takes the task (it ran 12-19 min on 2026-12-08)
+    OPENCODE_FREE_MAX_SECONDS=360
     OPENCODE_FREE_FALLBACK_MODEL=haiku
     # Claude Max 5x: the limit is usage per 5 h window, not parallel calls; Claude falls back to OpenCode when it hits it.
     LLM_SLOTS_CLAUDE=5
@@ -1131,6 +1133,12 @@ data:
       if out_of_time; then llm_slot_release; return; fi
       oc_start_ms=$(( $(date +%s) * 1000 ))
       deadline=$(( $(date +%s) + $(run_seconds) ))
+      # The free model may be slow rather than silent: cap its time when Claude can take over
+      local capped="" cap
+      if [ "$key" = opencode-free ] && [ -z "$nofb" ] && [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+        cap="$(pick OPENCODE_FREE_MAX_SECONDS 360)"
+        if [ "$cap" -gt 0 ] && [ $(( $(date +%s) + cap )) -lt "$deadline" ]; then deadline=$(( $(date +%s) + cap )); capped=1; fi
+      fi
       while :; do
         echo "=== ${task}: opencode ${model}${variant:+ (variant ${variant})}${1:+ $1}$([ "$attempt" -gt 0 ] && echo " (retry ${attempt})") ===" | tee -a "$log"
         run_note activity "$([ "$attempt" -gt 0 ] && echo "${t_note}: retry ${attempt} after a rate limit")" \
@@ -1167,6 +1175,7 @@ data:
         fi
         rm -f "$out"; break
       done
+      if [ -n "$capped" ] && [ "$rc" = 124 ] && [ -z "$transient" ]; then transient=slow; fi
       llm_slot_release
       usage_opencode "$oc_start_ms"
       tool_calls_opencode "$oc_start_ms"
