@@ -5376,7 +5376,7 @@ data:
       awk -v re="$EMPTY_FIX_INFRA_RE" '
         function flush() { if (n > 0 && !ok) bad = 1 }
         /^### / { flush(); n++; ok = ($0 ~ /: startup_failure \(/); next }
-        n > 0 && (/Known problem of the repository CI/ || $0 ~ re) { ok = 1 }
+        n > 0 && (/Known problem of the repository CI/ || tolower($0) ~ tolower(re)) { ok = 1 }
         END { flush(); exit (n > 0 && !bad) ? 0 : 1 }' "$1"
     }
     empty_fix_class() {

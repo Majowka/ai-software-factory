@@ -17,6 +17,7 @@ r() { printf '%b' "$1" > "$w/r.md"; ci_report_infra "$w/r.md"; }
 r 'Failed checks of commit abc:\n\n### tests: startup_failure (github-actions)\nhttps://x\n' && ok "startup_failure only" || bad "startup_failure"
 r 'Failed checks:\n\n### build: failure (github-actions)\nLast lines:\nError: pull access denied for foo\n' && ok "registry pull error" || bad "pull error"
 r 'Failed checks:\n\n### build: failure (github-actions)\nLast lines:\nError: pull access denied\n\n### unit: failure (github-actions)\nFAIL TestFoo expected 1 got 2\n' && bad "one code failure" || ok "a code failure in one check: not infra"
+r 'Failed checks:\n\n### b: failure (github-actions)\nERROR: Pull Access Denied\n' && ok "infra line in another case" || bad "case"
 r 'Failed checks:\n\n### a: failure (x)\n> [!NOTE]\n> Known problem of the repository CI, most likely\n' && ok "known problem note" || bad "known"
 r 'Failed checks:\n\n### a: startup_failure (github-actions)\n\n### Commit statuses\n- **ci**: failure\n' && bad "status section" || ok "commit status section: not infra"
 printf '' > "$w/r.md"; ci_report_infra "$w/r.md" && bad "empty" || ok "empty report: not infra"
