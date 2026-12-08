@@ -407,6 +407,7 @@ mirror_sweep_closed() {
     done
     : > "$f"
     prs="$(jq -c --argjson n "$MIRROR_SWEEP_PER_RUN" '.[:$n]' <<<"$prs")"
+    echo "$(date -u +%FT%TZ) mirror: sweep of ${repo}: $(jq 'length' <<<"${prs:-[]}" 2>/dev/null || echo 0) closed pull request(s) with state labels"
     [ -n "$prs" ] && [ "$prs" != "[]" ] || continue
     mirror_stale_prs "${repo}#sweep" "$prs" "$m"
   done
@@ -448,6 +449,7 @@ mirror_sweep_idle() {
     [ "$ok" = 1 ] || continue
     : > "$f"
     prs="$(jq -c --argjson n "$MIRROR_SWEEP_PER_RUN" '.[:$n]' <<<"$prs")"
+    echo "$(date -u +%FT%TZ) mirror: idle sweep of ${repo}: $(jq 'length' <<<"${prs:-[]}" 2>/dev/null || echo 0) open item(s) with a state label and no run"
     [ -n "$prs" ] && [ "$prs" != "[]" ] || continue
     mirror_stale_prs "${repo}#idle" "$prs" "$m"
   done
@@ -456,7 +458,7 @@ mirror_sweep_idle() {
 # mirror_tick: one round (switch mirror observe or enforce)
 mirror_tick() {
   local stale cand m now quota line task repo number facts want label reason f issue_json pr_json pr labels cur n=0 adopted=0 gate conflict \
-    targets mutations ids ok t0 hot_any=0 over=0
+    targets mutations ids ok t0 t1 hot_any=0 over=0 seen=0
   t0="$(date +%s)"
   # Before the Leases are read: a move recorded from here on is not in them (input_apply)
   : > "$STATE/input.touched"
@@ -469,12 +471,14 @@ mirror_tick() {
   mirror_tasks "$STATE/mleases.jsonl" "$STATE/runs.jsonl" "$STATE/mslot.txt" > "$STATE/mtasks.all"
   mirror_order "$STATE/mtasks.all" "$now" > "$STATE/mtasks.jsonl"
   jq -se 'any(.[]; .active or .pending or (.slot_wait // false))' "$STATE/mtasks.jsonl" >/dev/null 2>&1 && hot_any=1
+  t1="$(date +%s)"
   while IFS= read -r line; do
     [ "$n" -lt "$MIRROR_PER_TICK" ] || break
     # A run waits or works: past the budget only the hot tasks are taken, the others (first in the next tick) wait
     if [ "$hot_any" = 1 ] && [ $(( $(date +%s) - t0 )) -ge "$MIRROR_BUSY_BUDGET" ] \
        && ! jq -e '.active or .pending or (.slot_wait // false)' <<<"$line" >/dev/null 2>&1; then over=1; continue; fi
     task="$(jq -r .task <<<"$line")"; repo="${task%#*}"; number="${task##*#}"
+    seen=$((seen + 1))
     pulse
     grep -qxF "$task" "$STATE/input.touched" 2>/dev/null && continue
     # A task of a repository outside FACTORY_REPOS (FACTORY_ALL_REPOS runs): the reconcile token cannot read it, so it is
@@ -579,6 +583,8 @@ mirror_tick() {
   done < "$STATE/mtasks.jsonl"
   # Old cache entries (tasks gone for two days)
   find "$MCACHE" -type f -mmin +2880 -delete 2>/dev/null
+  # A slow pass says where the time went
+  [ $(( $(date +%s) - t0 )) -lt 15 ] || echo "$(date -u +%FT%TZ) mirror: slow pass $(( $(date +%s) - t0 ))s: load $(( t1 - t0 ))s, ${seen} task(s) in $(( $(date +%s) - t1 ))s, hot=${hot_any}, over budget=${over}, written=${n}"
   # (the sweeps and the digest are not urgent: not after a pass that ran over its budget)
   # (unless the last one is older than 30 minutes: continuously hot runs must not starve them)
   if [ "$over" = 1 ] && [ -n "$(find "$MCACHE/sweeps.last" -mmin -30 2>/dev/null)" ]; then return 0; fi
@@ -593,17 +599,21 @@ mirror_tick() {
 # first, then MIRROR_IDLE_PER_TICK of the others, in turn: a pass over all of them takes minutes and held back ai:queued /
 # ai:working of new runs.
 mirror_order() {
-  local at n
+  local at n hot=0 tick
   at="$(cat "$STATE/mirror.cursor" 2>/dev/null || echo 0)"
   # While a run waits or works only a few of the idle tasks go with it (and the cursor moves by as many)
   n="$MIRROR_IDLE_PER_TICK"
-  jq -se 'any(.[]; .active or .pending or (.slot_wait // false))' "$1" >/dev/null 2>&1 && n="$MIRROR_IDLE_PER_TICK_BUSY"
-  jq -c -s --argjson now "$2" --argjson at "$at" --argjson n "$n" --argjson keep "${MIRROR_DONE_SECONDS:-172800}" '
+  jq -se 'any(.[]; .active or .pending or (.slot_wait // false))' "$1" >/dev/null 2>&1 && n="$MIRROR_IDLE_PER_TICK_BUSY" && hot=1
+  # While a run waits or works, tasks finished more than 5 minutes ago (their review / gate / CI may still change) only in every
+  # third pass: each costs several GitHub reads
+  tick="$(cat "$STATE/mirror.tickno" 2>/dev/null || echo 0)"; echo $(( tick + 1 )) > "$STATE/mirror.tickno"
+  jq -c -s --argjson hot "$hot" --argjson tick "$tick" --argjson now "$2" --argjson at "$at" --argjson n "$n" --argjson keep "${MIRROR_DONE_SECONDS:-172800}" '
     def busy: .active or .pending or ((.outcome.done // "" | fromdateiso8601? // 0) > $now - 1800);
     # Done: out of the rounds at once without a pull request, with one after MIRROR_DONE_SECONDS (2 days). The Lease stays.
     def old: ((.mirror // "") | test("^ai:done( |$)")) and (((.prs // []) | length) == 0
       or ((.renewed // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // $now) < $now - $keep);
-    (map(select(.active or .pending or (.slot_wait // false))) + map(select(busy and ((.active or .pending or (.slot_wait // false)) | not)))) + (map(select((busy or old) | not)) | . as $i | length as $l
+    (map(select(.active or .pending or (.slot_wait // false))) + map(select(busy and ((.active or .pending or (.slot_wait // false)) | not)
+      and ($hot == 0 or $tick % 3 == 0 or ((.outcome.done // "" | fromdateiso8601? // 0) > $now - 300))))) + (map(select((busy or old) | not)) | . as $i | length as $l
       | if $l <= $n then $i else ($i + $i)[($at % $l):($at % $l) + $n] end) | .[]' "$1"
   echo $(( at + n )) > "$STATE/mirror.cursor"
 }
@@ -726,7 +736,7 @@ mirror_write() {
     mutations="$(grep . <<<"$mutations")"
   fi
   count="$(grep -c . <<<"$mutations")"
-  budget_take "$count" || { echo "$(date -u +%FT%TZ) mirror: ${task} -> ${label} waits: ${BUDGET_WHY}"; return 1; }
+  budget_take "$count" hi || { echo "$(date -u +%FT%TZ) mirror: ${task} -> ${label} waits: ${BUDGET_WHY}"; return 1; }
   # Intent first: the next tick finishes a transition this one did not
   tl_write "$task" '.metadata.annotations["ai-factory/mirror-intent"] = $i' --arg i "$label${reason:+ $reason}" >/dev/null 2>&1 || true
   body="$(jq -cn --arg m "mutation { $(tr '\n' ' ' <<<"$mutations")}" '{query: $m}')"
