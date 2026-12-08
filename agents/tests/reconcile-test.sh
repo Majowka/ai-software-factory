@@ -741,6 +741,16 @@ printf '%s
 ' '{"task":"d1","mirror":"ai:done","prs":[]}' "{\"task\":\"d2\",\"mirror\":\"ai:done\",\"prs\":[\"x\"],\"renewed\":\"$(now_iso -259200)\"}" "{\"task\":\"d3\",\"mirror\":\"ai:done\",\"prs\":[\"x\"],\"renewed\":\"$(now_iso -3600)\"}" > "$w/order.jsonl"
 [ "$(ord)" = "d3 " ] && ok "mirror_order: old done tasks are left out" || bad "mirror_order done"
 
+# mget: a prefetched answer is taken once, then GitHub is asked again
+( STATE="$w/pre-t"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"
+  gapi_get() { echo "$1" >> "$STATE/asked"; echo body > "$3"; : > "$4"; echo 200; }
+  echo '{"task":"o/r#5","prs":[]}' > "$STATE/t.jsonl"
+  mirror_prefetch "$STATE/t.jsonl"
+  a="$(mget repos/o/r/issues/5 "" "$STATE/o" "$STATE/h")"; n1="$(wc -l < "$STATE/asked")"
+  b="$(mget repos/o/r/issues/5 "" "$STATE/o" "$STATE/h")"; n2="$(wc -l < "$STATE/asked")"
+  echo "$a $n1 $b $n2" ) > "$w/pre.out"
+[ "$(cat "$w/pre.out")" = "200 1 200 2" ] && ok "mirror_prefetch: the request is made ahead and used once" || bad "prefetch: $(cat "$w/pre.out")"
+
 # Tick: o/r#70 has an active run (labels: ai:review on the issue, none on PR o/r#71) -> working on both
 mrun() { jq -cn --arg n "$1" --arg k "$2" --argjson p "$3" '{name: $n, key: $k, pending: $p, done: null}'; }
 { mrun issue-agent-run-m1 o/r#70 false; mrun issue-agent-run-m2 o/r#72 true; } > "$STATE_DIR/runs.jsonl"

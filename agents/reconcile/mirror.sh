@@ -44,13 +44,62 @@ mirror_label_color() {
   esac
 }
 
+# A GitHub request takes most of a second (0.73 s measured 2026-12-08, 54 of them one after another made a round of 50 s):
+# the conditional GETs the round will most likely make are sent MIRROR_PARALLEL at a time before it (mirror_prefetch) and
+# taken by mget, once each; a second read (before a write) and anything not guessed go to GitHub as before.
+MIRROR_PARALLEL="${MIRROR_PARALLEL:-6}"
+pre_file() { printf '%s/pre/%s' "$STATE" "$(printf '%s %s' "$1" "$2" | sha256sum | cut -c1-32)"; }
+# mget PATH ETAG OUTFILE HEADERFILE: gapi_get, answered from the prefetch when it has this request
+mget() {
+  local p code
+  p="$(pre_file "$1" "$2")"
+  if [ -s "$p.code" ]; then
+    code="$(cat "$p.code")"
+    if [ "$code" != 000 ]; then
+      cp "$p.body" "$3" 2>/dev/null; cp "$p.head" "$4" 2>/dev/null; rm -f "$p".*; echo "$code"; return
+    fi
+    rm -f "$p".*
+  fi
+  gapi_get "$1" "$2" "$3" "$4"
+}
+# mirror_prefetch TASKS: the requests of the tasks in TASKS, guessed from the cache of the last read of each
+mirror_prefetch() {
+  local list="$STATE/pre.list" path key etag base n=0 p sha name kind
+  rm -rf "$STATE/pre"; mkdir -p "$STATE/pre"
+  : > "$list"
+  jq -r '.task as $t | "issues \($t)", (.prs[]? | "pulls \(.)")' "$1" 2>/dev/null | while read -r kind key; do
+    [ -z "${FACTORY_REPOS:-}" ] || [[ " $FACTORY_REPOS " == *" ${key%#*} "* ]] || continue
+    base="$MCACHE/$(printf '%s' "${key%#*}_${kind}_${key##*#}" | tr '/' '_')"
+    echo "repos/${key%#*}/${kind}/${key##*#} $(cat "$base.etag" 2>/dev/null)" >> "$list"
+    if [ "$kind" = issues ] && [ "$(jq -r '.is_pr' "$base.json" 2>/dev/null)" = true ]; then
+      kind=pulls; base="$MCACHE/$(printf '%s' "${key%#*}_pulls_${key##*#}" | tr '/' '_')"
+      echo "repos/${key%#*}/pulls/${key##*#} $(cat "$base.etag" 2>/dev/null)" >> "$list"
+    fi
+    [ "$kind" = pulls ] && [ "$(jq -r '.state' "$base.json" 2>/dev/null)" = open ] || continue
+    base="$MCACHE/$(printf '%s' "${key%#*}_reviews_${key##*#}" | tr '/' '_')"
+    echo "repos/${key%#*}/pulls/${key##*#}/reviews?per_page=100 $(cat "$base.etag" 2>/dev/null)" >> "$list"
+    # The first gate check of mirror_gate on the head commit
+    sha="$(jq -r '.head_sha // ""' "$MCACHE/$(printf '%s' "${key%#*}_pulls_${key##*#}" | tr '/' '_').json" 2>/dev/null)"
+    name="${MIRROR_GATE_CHECKS-Maintainer Gate}"; name="${name%%,*}"
+    [ -n "$sha" ] && [ -n "$name" ] || continue
+    base="$MCACHE/$(printf '%s' "${key%#*}_gate_${sha}_${name}" | tr '/ ' '__')"
+    echo "repos/${key%#*}/commits/${sha}/check-runs?check_name=$(jq -rn --arg n "$name" '$n | @uri') $(cat "$base.etag" 2>/dev/null)" >> "$list"
+  done
+  # In a subshell: its wait is for these requests only, not for the other background loops of reconcile
+  ( while read -r path etag; do
+      p="$(pre_file "$path" "$etag")"
+      { gapi_get "$path" "$etag" "$p.body" "$p.head" > "$p.tmp" && mv "$p.tmp" "$p.code"; } &
+      n=$((n + 1)); [ $(( n % MIRROR_PARALLEL )) -ne 0 ] || wait
+    done < "$list"; wait )
+}
+
 # mirror_fetch KIND REPO NUMBER: conditional GET of an issue (KIND issues) or pull request (pulls), reduced into
 # $MCACHE/<repo>_<kind>_<nr>.json; prints the file, nothing on an error
 mirror_fetch() {
   local kind="$1" repo="$2" number="$3" base code etag
   base="$MCACHE/$(printf '%s' "${repo}_${kind}_${number}" | tr '/' '_')"
   etag="$(cat "$base.etag" 2>/dev/null)"
-  code="$(gapi_get "repos/${repo}/${kind}/${number}" "$etag" "$STATE/m.json" "$STATE/m.headers")"
+  code="$(mget "repos/${repo}/${kind}/${number}" "$etag" "$STATE/m.json" "$STATE/m.headers")"
   case "$code" in
     200)
       jq -c --arg sha "$(mirror_issue_sha "$STATE/m.json" 2>/dev/null)" '{node_id, state, state_reason: (.state_reason // null),
@@ -146,7 +195,7 @@ mirror_gate() {
     name="$(sed 's/^ *//; s/ *$//' <<<"$name")"; [ -n "$name" ] || continue
     base="$MCACHE/$(printf '%s' "${repo}_gate_${sha}_${name}" | tr '/ ' '__')"
     etag="$(cat "$base.etag" 2>/dev/null)"
-    code="$(gapi_get "repos/${repo}/commits/${sha}/check-runs?check_name=$(jq -rn --arg n "$name" '$n | @uri')" "$etag" "$STATE/g.json" "$STATE/g.headers")"
+    code="$(mget "repos/${repo}/commits/${sha}/check-runs?check_name=$(jq -rn --arg n "$name" '$n | @uri')" "$etag" "$STATE/g.json" "$STATE/g.headers")"
     case "$code" in
       200) jq -c '[.check_runs[]? | {status, conclusion}]' "$STATE/g.json" > "$base.json" 2>/dev/null; header "$STATE/g.headers" etag > "$base.etag" ;;
       304) ;;
@@ -171,7 +220,7 @@ mirror_review() {
   [ -n "$sha" ] || return 0
   base="$MCACHE/$(printf '%s' "${repo}_reviews_${n}" | tr '/' '_')"
   etag="$(cat "$base.etag" 2>/dev/null)"
-  code="$(gapi_get "repos/${repo}/pulls/${n}/reviews?per_page=100" "$etag" "$STATE/r.json" "$STATE/r.headers")"
+  code="$(mget "repos/${repo}/pulls/${n}/reviews?per_page=100" "$etag" "$STATE/r.json" "$STATE/r.headers")"
   case "$code" in
     200) jq -c '[.[] | select(.state | IN("APPROVED", "CHANGES_REQUESTED", "DISMISSED")) | {user: .user.login, state, sha: .commit_id}]' "$STATE/r.json" > "$base.json" 2>/dev/null || { echo unknown; return 0; }
       header "$STATE/r.headers" etag > "$base.etag" ;;
@@ -463,6 +512,7 @@ mirror_tick() {
   mirror_slot_waits "$STATE/mslot.txt"
   mirror_tasks "$STATE/mleases.jsonl" "$STATE/runs.jsonl" "$STATE/mslot.txt" > "$STATE/mtasks.all"
   mirror_order "$STATE/mtasks.all" "$now" > "$STATE/mtasks.jsonl"
+  mirror_prefetch "$STATE/mtasks.jsonl"
   while IFS= read -r line; do
     [ "$n" -lt "$MIRROR_PER_TICK" ] || break
     task="$(jq -r .task <<<"$line")"; repo="${task%#*}"; number="${task##*#}"
