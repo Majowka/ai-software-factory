@@ -3342,6 +3342,22 @@ data:
       echo "plan gate (observe): would hold: size L (${size#* }), $([ -n "$noplan" ] && echo "no plan, " || true)the run goes on"
       return 1
     }
+    # plan_no_changes: 0 when the plan step wrote a plan that accepts nothing: plan.md has the '### Implementation plan'
+    # section, with no checklist item and with the line `_No code changes._` (the prompt's wording). The plan is then
+    # all there is to deliver: plan_stop_no_changes ends the run, so no implementation agent is started for nothing.
+    plan_no_changes() {
+      local f="${PLAN_OUT:-/workspace/out}/plan.md"
+      [ -s "$f" ] || return 1
+      awk '/^###[[:space:]]+Implementation plan/ { s = 1; next } /^###/ { s = 0 }
+        s && /^[[:space:]]*[-*][[:space:]]+(\[.\][[:space:]]+)?[^[:space:]]/ { item = 1 }
+        s && /^[[:space:]]*_No code changes\._[[:space:]]*$/ { none = 1 }
+        END { exit !(none && !item) }' "$f"
+    }
+    # plan_stop_no_changes: the run ends here with a message (/workspace/skip: no implementation, verify or pull request)
+    plan_stop_no_changes() {
+      echo "The plan accepts no code changes: ending the run without an implementation (the plan comment is on the issue)"
+      touch "${PLAN_SKIP_FILE:-/workspace/skip}"
+    }
     # plan_gate_hold: the run stops here, a person approves the plan. /workspace/skip makes the later steps do nothing,
     # out/awaiting-go and out/needs-human are read by record-run (summary awaiting_go, needs_human). Without a posted
     # plan comment nothing can be approved: held all the same (an L plan is never implemented unapproved), as a failure
