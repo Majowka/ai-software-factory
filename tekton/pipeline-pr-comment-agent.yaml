@@ -420,7 +420,9 @@ spec:
 
               if [ "$MODE" != "ci-fix" ] && [ ! -f /workspace/ci-fix-request ]; then
                 # Red CI of the head commit, so that a comment like "fix the build" has the logs. The agent never gets the token.
-                bash /config/ci-failures.sh "$REPO_FULL_NAME" "$PR_HEAD" /workspace/ci-failures.md
+                # `@ai fix <text>` may come while the checks still run: wait for them like a bare fix does
+                if [ -f /workspace/fix-text-request ]; then CI_WAIT_SECONDS=900 bash /config/ci-failures.sh "$REPO_FULL_NAME" "$PR_HEAD" /workspace/ci-failures.md
+                else bash /config/ci-failures.sh "$REPO_FULL_NAME" "$PR_HEAD" /workspace/ci-failures.md; fi
               fi
 
               # Whole PR conversation: description, conversation comments, reviews and inline review comments. Not the opinion
@@ -702,7 +704,7 @@ spec:
               $(cat /workspace/pr-conversation.md)
 
               Rules:
-              - If CI of the head commit is failing (the section 'Failing CI checks of the head commit' below) and you change no file, the LAST line of the summary must be exactly one of: 'No-change reason: infra' (flaky test, outage, runner or network problem, not caused by this PR: the factory runs the failed jobs again), 'No-change reason: env' (you could not fix or run it here: no package install, no network, a missing tool or secret: a person is asked), 'No-change reason: code' (a real failure of the code that you could not fix: a person is asked).
+              $([ -f /workspace/fix-text-request ] && [ -s /workspace/ci-failures.md ] && printf '%s' "- If CI of the head commit is failing (the section 'Failing CI checks of the head commit' below) and you change no file, the LAST line of the summary must be exactly one of: 'No-change reason: infra' (flaky test, outage, runner or network problem, not caused by this PR: the factory runs the failed jobs again), 'No-change reason: env' (you could not fix or run it here: no package install, no network, a missing tool or secret: a person is asked), 'No-change reason: code' (a real failure of the code that you could not fix: a person is asked)."; true)
               - Review remarks are not orders. Load the 'review-triage' skill with the skill tool and follow it. If the comment requests a change, implement only the points that are accepted, add or update tests where appropriate, and keep the change minimal. Inspect what the PR already changes with 'git diff origin/${BASE_BRANCH}...HEAD'.
               - If the comment is only a question or needs no code change, do not modify any file; answer it in the summary.
               $([ "$EVENT_TYPE" = conflict ] && [ -s /workspace/base-sha ] && printf '%s' "- Merge base: origin/${BASE_BRANCH} was fetched at the start of this run and is at $(cut -c1-12 /workspace/base-sha). You cannot run git fetch (no network), so merge exactly that ref (git merge origin/${BASE_BRANCH}); do not conclude from an older commit you may have seen that the base is behind." || true)
