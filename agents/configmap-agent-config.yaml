@@ -5541,7 +5541,7 @@ data:
     # -f (a string) for owner and name: -F would turn a numeric or `true`/`@file` name into another type or a file read
     threads="$(gh api graphql -f owner="$owner" -f name="$name" -F number="$pr" -f query='query($owner: String!, $name: String!, $number: Int!) {
       repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100) { nodes {
-        isResolved isOutdated path line originalLine comments(first: 30) { nodes { author { login } body } } } } } } }' 2>/dev/null \
+        id isResolved isOutdated path line originalLine comments(first: 30) { nodes { author { login } body } } } } } } }' 2>/dev/null \
       | jq -ec '.data.repository.pullRequest.reviewThreads.nodes | map(select(.isResolved | not))')" || threads=""
     if [ -z "$threads" ]; then threads="[]"; echo "the review threads could not be read" > "$out.error"; fi
     # Latest review of every reviewer that decides (a COMMENTED review does not change what the reviewer wants): only a
@@ -5553,6 +5553,8 @@ data:
       || { review=""; echo "the reviews could not be read" >> "$out.error"; }
     n="$(jq 'length' <<<"$threads" 2>/dev/null || echo 0)"
     [ "$n" -gt 0 ] 2>/dev/null || n=0
+    # Thread ids for pr-thread-replies.sh (the agent answers by id; only these ids may be replied to or resolved)
+    jq -c 'map({id, path, line: (.line // .originalLine // 0)})' <<<"$threads" > "$out.threads.json" 2>/dev/null || echo '[]' > "$out.threads.json"
     [ "$n" -gt 0 ] || [ -n "$review" ] || exit 0
     {
       if [ -n "$review" ]; then
@@ -5562,11 +5564,46 @@ data:
       fi
       if [ "$n" -gt 0 ]; then
         printf '### Unresolved review threads (%s)\n\n' "$n"
-        jq -r '.[] | "#### \(.path):\(.line // .originalLine // 0)\(if .isOutdated then " (outdated: the code moved, check whether it still applies)" else "" end)\n"
+        jq -r '.[] | "#### [thread \(.id)] \(.path):\(.line // .originalLine // 0)\(if .isOutdated then " (outdated: the code moved, check whether it still applies)" else "" end)\n"
           + ([.comments.nodes[] | "- \(.author.login // "ghost"): \((.body // "") | .[0:3000])"] | join("\n")) + "\n"' <<<"$threads"
       fi
     } | head -c "$max_bytes" > "$out"
     echo "Open review work of #${pr}: ${n} unresolved thread(s), latest requesting review: $([ -n "$review" ] && echo yes || echo no)"
+  # pr-thread-replies.sh <owner/repo> <pr> <threads.json> <replies.json> <pushed 0|1>: answers the review threads that a fix run handled.
+  # replies.json is written by the agent: [{"thread": "<id from the open work>", "status": "fixed|already-fixed|outdated|declined|owner", "reply": "text"}].
+  # Every reply is posted in its thread (marker factory:thread-reply). The thread is resolved for already-fixed and outdated, and for
+  # fixed only when a commit was pushed (pushed=1); declined and owner stay open for a person. Only ids listed in threads.json (the
+  # unresolved threads read at the start of the run) are touched; at most 40. Fail-open: an API error is said and never fails the step.
+  pr-thread-replies.sh: |
+    #!/usr/bin/env bash
+    set -uo pipefail
+    repo="$1"; pr="$2"; threads="$3"; replies="$4"; pushed="${5:-0}"
+    [ -s "$threads" ] && [ -s "$replies" ] || exit 0
+    jq -e 'type == "array"' "$replies" >/dev/null 2>&1 || { echo "thread replies: not a JSON array, ignored"; exit 0; }
+    done_n=0; resolved_n=0
+    while IFS= read -r row; do
+      [ "$done_n" -lt 40 ] || break
+      id="$(jq -r '.thread // ""' <<<"$row")"; st="$(jq -r '.status // ""' <<<"$row")"
+      body="$(jq -r '.reply // ""' <<<"$row" | head -c 1500)"
+      jq -e --arg id "$id" 'any(.[]; .id == $id)' "$threads" >/dev/null 2>&1 || { echo "thread replies: unknown thread id, skipped"; continue; }
+      case "$st" in fixed|already-fixed|outdated|declined|owner) ;; *) echo "thread replies: unknown status '${st}', skipped"; continue ;; esac
+      [ -n "$body" ] || continue
+      case "$st" in
+        fixed) label="Fixed in this pull request" ;; already-fixed) label="Already fixed" ;; outdated) label="Outdated" ;;
+        declined) label="Not changed" ;; owner) label="Needs a decision of the owner" ;;
+      esac
+      text="$(printf '<!-- factory:thread-reply -->\n**%s.** %s' "$label" "$body")"
+      # -f (a string) for the id and the text: -F would read a body that starts with @ as a file
+      gh api graphql -f id="$id" -f body="$text" -f query='mutation($id: ID!, $body: String!) {
+        addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $id, body: $body}) { comment { id } } }' >/dev/null 2>&1 \
+        || { echo "thread replies: the reply could not be posted"; continue; }
+      done_n=$((done_n + 1))
+      if { [ "$st" = fixed ] && [ "$pushed" = 1 ]; } || [ "$st" = already-fixed ] || [ "$st" = outdated ]; then
+        gh api graphql -f id="$id" -f query='mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }' >/dev/null 2>&1 \
+          && resolved_n=$((resolved_n + 1)) || echo "thread replies: the thread could not be resolved"
+      fi
+    done < <(jq -c '.[]' "$replies" 2>/dev/null)
+    echo "Thread replies on #${pr}: ${done_n} posted, ${resolved_n} resolved"
   # pr-review-settled.sh <repo> <pr> <head sha> <reviewer>: exit 0 when the newest deciding review (APPROVED, CHANGES_REQUESTED, DISMISSED)
   # of that reviewer is an APPROVED one on the current head commit. A later COMMENTED review of the same reviewer ("Already
   # approved, CI green") then asks for nothing. Any other state, or an API error, exits 1 (the run goes on as before).
