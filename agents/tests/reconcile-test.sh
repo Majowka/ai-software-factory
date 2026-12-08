@@ -1523,6 +1523,18 @@ printf 'o/r#200 ai:working %s w\n' "$(( $(date +%s) - 100 ))" > "$MIRROR_ECHO_FI
 mirror_card_moved IT200 o/r#200 ai:review && ok "mirror: a card a person moved to W kolejce over the bot's ai:working still holds the mirror back" || bad "card person move over working"
 printf 'o/r#200 ai:working %s w\no/r#200 ai:queued %s\n' "$(( $(date +%s) - 200 ))" "$(( $(date +%s) - 100 ))" > "$MIRROR_ECHO_FILE"
 mirror_card_moved IT200 o/r#200 ai:review && ok "mirror: a removal echo (no w) is not the bot's last label write: a card moved to W kolejce over ai:working holds the mirror back" || bad "card removal echo"
+# tick_sleep: short pause while a run waits, works or finished within 5 minutes (from the run listing)
+RECONCILE_SECONDS=60; RECONCILE_BUSY_SECONDS=15
+: > "$STATE_DIR/runs.jsonl"
+[ "$(tick_sleep)" = 60 ] && ok "tick_sleep: no run, the normal pause" || bad "tick_sleep idle: $(tick_sleep)"
+jq -cn '{name: "r1", key: "o/r#1", pending: false, done: null}' > "$STATE_DIR/runs.jsonl"
+[ "$(tick_sleep)" = 15 ] && ok "tick_sleep: an active run, the short pause" || bad "tick_sleep active"
+jq -cn '{name: "r1", key: "o/r#1", pending: true, done: null}' > "$STATE_DIR/runs.jsonl"
+[ "$(tick_sleep)" = 15 ] && ok "tick_sleep: a waiting run, the short pause" || bad "tick_sleep pending"
+jq -cn --arg d "$(date -u -d '-2 minutes' +%FT%TZ)" '{name: "r1", key: "o/r#1", pending: false, done: $d}' > "$STATE_DIR/runs.jsonl"
+[ "$(tick_sleep)" = 15 ] && ok "tick_sleep: a run finished 2 minutes ago, the short pause" || bad "tick_sleep recent"
+jq -cn --arg d "$(date -u -d '-20 minutes' +%FT%TZ)" '{name: "r1", key: "o/r#1", pending: false, done: $d}' > "$STATE_DIR/runs.jsonl"
+[ "$(tick_sleep)" = 60 ] && ok "tick_sleep: a run finished long ago, the normal pause" || bad "tick_sleep old"
 
 # --- review_drop_tick: a review dropped at the daily limit is said on the pull request (review-drop.sh) ---
 now="$(date +%s)"
