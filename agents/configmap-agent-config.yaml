@@ -1137,6 +1137,7 @@ data:
       local capped="" cap
       if [ "$key" = opencode-free ] && [ -z "$nofb" ] && [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
         cap="$(pick OPENCODE_FREE_MAX_SECONDS 360)"
+        [[ "$cap" =~ ^[0-9]+$ ]] || cap=360
         if [ "$cap" -gt 0 ] && [ $(( $(date +%s) + cap )) -lt "$deadline" ]; then deadline=$(( $(date +%s) + cap )); capped=1; fi
       fi
       while :; do
