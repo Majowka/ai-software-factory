@@ -372,7 +372,8 @@ holder() { jq -r '.spec.holderIdentity' "$(lf "$1")" 2>/dev/null; }
 started() { grep -q "PATCH .*/pipelineruns/$1$" "$w/d/calls.log"; }
 started issue-agent-run-v && ! started issue-comment-agent-run-w && [ "$(holder o/r#20)" = issue-agent-run-v ] \
   && ok "lease: of two waiting runs of one task only the older starts, holding the task Lease" || bad "two runs of one task: $(holder o/r#20)"
-grep -q "folded issue-comment-agent-run-dup into issue-agent-run-v " "$w/d/out.log" && ! started issue-comment-agent-run-dup && ! grep -q "folded issue-comment-agent-run-w " "$w/d/out.log" \n  && ok "dedup: a bare @ai implement is folded into the issue's first run, other comments only wait" || bad "dedup: $(grep -E 'folded|run-dup' "$w/d/out.log")"
+grep -q "folded issue-comment-agent-run-dup into issue-agent-run-v " "$w/d/out.log" && ! started issue-comment-agent-run-dup && ! grep -q "folded issue-comment-agent-run-w " "$w/d/out.log" \
+  && ok "dedup: a bare @ai implement is folded into the issue's first run, other comments only wait" || bad "dedup: $(grep -E 'folded|run-dup' "$w/d/out.log")"
 started pr-comment-agent-run-x && bad "PR run of a held task started" || ok "lease: a PR run waits behind a run of its issue's task"
 started pr-comment-agent-run-y && bad "PR run without a task started" || ok "lease: a new PR run waits for its task to be known"
 # ... and it is not "held behind a run of the same task": the log says it waits for the task of its pull request, and the
