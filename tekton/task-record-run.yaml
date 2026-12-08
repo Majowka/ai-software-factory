@@ -263,3 +263,26 @@ spec:
             && echo "debug record: ${b} saved" || echo "debug record: ${b} not saved" >&2
         done
         exit 0
+    # Workspaces are local-path volumes on the node's own disk and stay until run-pruner removes the run (RUN_KEEP_HOURS). With
+    # dependency caches they reach 2.5 GB each: on 2026-12-08 they put a 31 GB kamil-poc node under DiskPressure and evicted two
+    # review runs. The run is over here, so drop what can be downloaded again. out/ and the repository stay. Never fails the run.
+    - name: trim-workspace
+      image: ghcr.io/majowka/factory-agent:latest
+      computeResources:
+        requests:
+          cpu: 10m
+          memory: 32Mi
+      onError: continue
+      script: |
+        #!/usr/bin/env bash
+        set -uo pipefail
+        # -P (the default of find and rm -r): a symlink planted by the agent is removed, never followed
+        before="$(du -sm /workspace 2>/dev/null | cut -f1)"
+        drop=(/workspace/home/.cache /workspace/home/go /workspace/home/.npm)
+        while IFS= read -r -d '' d; do drop+=("$d"); done < <(find /workspace/repo -type d -name node_modules -prune -print0 2>/dev/null)
+        for d in "${drop[@]}"; do
+          [ -d "$d" ] && [ ! -L "$d" ] || continue
+          chmod -R u+w "$d" 2>/dev/null   # the Go module cache is read-only
+          rm -rf "$d" 2>/dev/null
+        done
+        echo "workspace: ${before:-?} MB -> $(du -sm /workspace 2>/dev/null | cut -f1) MB"
