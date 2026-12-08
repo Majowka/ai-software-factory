@@ -536,6 +536,15 @@ source "$RDIR/sync.sh"
 # Reviews dropped at the daily limit: a note on the pull request (review-drop.sh)
 source "$RDIR/review-drop.sh"
 
+# tick_sleep: the pause before the next tick. RECONCILE_BUSY_SECONDS (15) while a task has a waiting or working run or one that
+# finished in the last 5 minutes (its outcome and the next label are due), otherwise RECONCILE_SECONDS: a transition of the
+# state labels was 2-4 minutes late with a tick of 60 s plus its own duration.
+RECONCILE_BUSY_SECONDS="${RECONCILE_BUSY_SECONDS:-15}"
+tick_sleep() {
+  if jq -se --argjson now "$(date +%s)" 'any(.[]; (.active // false) or (.pending // false)
+      or (((.outcome.done // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // 0) > $now - 300))' "$STATE/mtasks.all" >/dev/null 2>&1
+  then echo "$RECONCILE_BUSY_SECONDS"; else echo "$RECONCILE_SECONDS"; fi
+}
 # heartbeat OK TICK_SECONDS: Lease HEARTBEAT_LEASE with the last tick, the last complete one (OK = 0), the remaining
 # GitHub rate limit, the writes of the last hour, the tick's duration and the switches (read by monitoring)
 heartbeat() {
@@ -602,5 +611,5 @@ while :; do
   date +%s > "$ALIVE_FILE"
   heartbeat "$rc" $(( $(date +%s) - start ))
   [ $(( $(date +%s) - start )) -lt "${SLOW_TICK_SECONDS:-45}" ] || echo "$(date -u +%FT%TZ) slow tick $(( $(date +%s) - start ))s:${laps}"
-  wake_sleep "$RECONCILE_SECONDS"
+  wake_sleep "$(tick_sleep)"
 done
