@@ -10,12 +10,13 @@
 #                   slot yet, or ai-factory/not-before) or a resume is scheduled (Powód: w kolejce / wznowienie /
 #                   czeka na limit do <time>)
 #   ai:working      a run is released and works (not pending)
-#   ai:review       the last run opened / pushed to a pull request that is open
-#   ai:merge        that pull request has auto-merge on
+#   ai:review       the last run opened / pushed to a pull request that is open and waits for a review
+#   ai:merge        that pull request has auto-merge on, or it is approved on its head and GitHub calls it clean
 #   ai:done         the issue was closed as completed (and no pull request of it is open), or its pull request merged; closed as not planned / duplicate:
 #                   ai:done with Powód "anulowane"
 #   ai:needs-human  questions to the author, a failure without a resume, a cancelled run, or the pull request closed
-#                   without a merge while the issue is open (Powód: "PR zamknięty")
+#                   without a merge while the issue is open (Powód: "PR zamknięty"), or a review of the head commit requests
+#                   changes and no run works on it (Powód: "recenzja: wymagane zmiany"; quiet, no ping)
 # Entering ai:needs-human posts a new comment with a transition marker and assigns NEEDS_HUMAN_ASSIGNEE; once a day a
 # digest of the tasks in it goes to NEEDS_HUMAN_DIGEST_ISSUE (mirror_digest).
 # Writes: only on a change, 30 s after the wanted label settled (debounce; ai:backlog and ai:done at once), at most MIRROR_PER_TICK transitions a tick
@@ -120,6 +121,10 @@ mirror_want() {
       elif ($o.ci_rerun // false) and ($f.ci_red // "") == "red" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; "CI: czerwone po ponownym uruchomieniu")
       # The checks could not be read: no opinion (the label stays), never ai:review on a state that is not known
       elif ($o.ci_rerun // false) and ($f.ci_red // "") == "unknown" and $f.pr != null and $f.pr.state == "open" then empty
+      elif $f.pr != null and $f.pr.state == "open" and ($f.review // "") == "changes" then out("ai:needs-human"; "recenzja: wymagane zmiany")
+      elif $f.pr != null and $f.pr.state == "open" and ($f.review // "") == "approved" and $f.pr.mergeable_state == "clean" then out("ai:merge"; "")
+      # The reviews could not be read: no opinion (the label stays)
+      elif $f.pr != null and $f.pr.state == "open" and ($f.review // "") == "unknown" then empty
       elif $f.pr != null and $f.pr.state == "open" then out("ai:review"; "")
       # A triage run that left neither a pull request nor questions: the spec waits for a person to accept it (P4); the
       # requirements run of an issue too big for one run: Triage, Powód "epik"
@@ -153,6 +158,27 @@ mirror_gate() {
       echo "$name"; return 0
     fi
   done < <(tr ',' '\n' <<<"${MIRROR_GATE_CHECKS-Maintainer Gate}")
+}
+
+# mirror_review REPO NUMBER HEAD_SHA: the review verdict on the head commit of the pull request, from the latest approving /
+# change-requesting review of each reviewer: "changes", "approved" or empty (no verdict on this head: it waits for a
+# review), "unknown" when GitHub could not be read. A verdict on an older commit does not count. Conditional request.
+mirror_review() {
+  local repo="$1" n="$2" sha="$3" base code etag
+  [ -n "$sha" ] || return 0
+  base="$MCACHE/$(printf '%s' "${repo}_reviews_${n}" | tr '/' '_')"
+  etag="$(cat "$base.etag" 2>/dev/null)"
+  code="$(gapi_get "repos/${repo}/pulls/${n}/reviews?per_page=100" "$etag" "$STATE/r.json" "$STATE/r.headers")"
+  case "$code" in
+    200) jq -c '[.[] | select(.state | IN("APPROVED", "CHANGES_REQUESTED", "DISMISSED")) | {user: .user.login, state, sha: .commit_id}]' "$STATE/r.json" > "$base.json" 2>/dev/null || { echo unknown; return 0; }
+      header "$STATE/r.headers" etag > "$base.etag" ;;
+    304) ;;
+    403|429) backoff "$STATE/r.headers"; echo unknown; return 0 ;;
+    404) return 0 ;;
+    *) echo unknown; return 0 ;;
+  esac
+  jq -r --arg sha "$sha" '[group_by(.user)[] | last | select(.sha == $sha) | .state]
+    | if index("CHANGES_REQUESTED") then "changes" elif index("APPROVED") then "approved" else "" end' "$base.json" 2>/dev/null || echo unknown
 }
 
 # mirror_ci_red REPO HEAD_SHA: "red" when a check run of the head commit (the latest of each name, all pages) ended as failure / timed out
@@ -460,10 +486,16 @@ mirror_tick() {
     if [ "$pr_json" != null ] && [ -z "$gate" ] && [ "$(jq -r '"\(.state) \(.mergeable_state)"' <<<"$pr_json")" = "open dirty" ]; then
       conflict="$(conflict_handle "$task" "$(jq -r '.key // empty' <<<"$pr_json")" "$pr_json" "$(jq -r .conflict <<<"$line")" "$m")"
     fi
-    facts="$(jq -cn --slurpfile i "$issue_json" --argjson p "$pr_json" --argjson t "$line" --argjson q "${quota:-0}" --argjson now "$now" --arg gate "$gate" --arg conflict "$conflict" --arg ci_red "$ci_red" \
+    review=""
+    if [ "$pr_json" != null ] && [ "$(jq -r '.state' <<<"$pr_json")" = open ]; then
+      # The pull request's own key (its repository may differ from the issue's); a PR task has none and is the task itself
+      pr="$(jq -r '.key // empty' <<<"$pr_json")"; pr="${pr:-$task}"
+      review="$(mirror_review "${pr%#*}" "${pr##*#}" "$(jq -r '.head_sha // empty' <<<"$pr_json")")"
+    fi
+    facts="$(jq -cn --slurpfile i "$issue_json" --argjson p "$pr_json" --argjson t "$line" --argjson q "${quota:-0}" --argjson now "$now" --arg gate "$gate" --arg conflict "$conflict" --arg ci_red "$ci_red" --arg review "$review" \
       '{issue: ($i[0] + (if $i[0].is_pr then {merged: ($p.merged // false)} else {} end)),
         pr: $p, active: $t.active, pending: $t.pending, quota_until: ([$q, ($t.not_before // 0)] | max), now: $now, outcome: $t.outcome,
-        human: (if $t.human_done then null else $t.human end), accepted: ($t.accepted // ""), gate: $gate, conflict: $conflict, ci_red: $ci_red}')"
+        human: (if $t.human_done then null else $t.human end), accepted: ($t.accepted // ""), gate: $gate, conflict: $conflict, ci_red: $ci_red, review: $review}')"
     want="$(mirror_want "$facts")"
     [ -n "$want" ] || continue
     label="${want%%$'\t'*}"; reason="${want#*$'\t'}"
@@ -640,6 +672,7 @@ mirror_needs_human() {
   case "$reason" in
     "plan do zatwierdzenia") who=""; text='Plan czeka na zatwierdzenie. Żeby go wykonać, napisz w osobnym komentarzu samo `@ai go`; żeby go zmienić, komentarz `@ai ...` z instrukcją (nowy plan). `@ai size s|m|l` ustawia rozmiar zadania.' ;;
     "plan wymaga nowego planowania") who=""; text='Zatwierdzony plan nie doprowadził do zmiany (run `go` padł przed wypchnięciem commita, limit powrotów wyczerpany). Plan wymaga nowego planowania: napisz komentarz `@ai ...` z instrukcją.' ;;
+    "recenzja: wymagane zmiany") who=""; text='Recenzja ostatniego commita wymaga zmian i żaden run nad tym nie pracuje. Napisz `@ai fix` na PR albo popraw ręcznie.' ;;
   esac
   budget_take 2 || { echo "mirror: ${task} needs-human comment waits: ${BUDGET_WHY}" >&2; return 0; }
   # At most one needs-human comment a day per issue / pull request (whatever task, tick or restart wrote it): the
