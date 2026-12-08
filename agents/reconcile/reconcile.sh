@@ -427,7 +427,22 @@ outcomes_tick() {
         # Not the engines of the whole run: the plan on Opus would show as the engine of a failed implementation.
         + (if (($s.agents // []) | length) > 0 then {stage: ($s.agents | last | .task // ""),
             engines: (($s.agents | last | .ran // []) | unique | join(", ") | if . == "" then "none started" else .[0:100] end)} else {} end)
-        + (if ($f.class // "") != "" then {failure_class: $f.class} else {} end)
+        # Porażka of the board: the transient class of report-failure, else why a failed run failed (oom, verify, timeout,
+        # cancelled, agent exit, the failed task); only for a failed run. Display only: resuming reads $f, not this.
+        + ((if ($f.class // "") != "" then $f.class
+            elif $r.status != "failed" then ""
+            else ([.items[]? | select((.metadata.labels["tekton.dev/pipelineTask"] // "") as $t | $t != "report-failure" and $t != "record-run")
+                    | select(any(.status.conditions[]?; .type == "Succeeded" and .status == "False"))
+                    | {t: (.metadata.labels["tekton.dev/pipelineTask"] // ""), r: ((.status.conditions // [])[0].reason // "")}]) as $bad
+              | (($s.agents // []) | last | .rc) as $rc
+              | if ($s.oom // false) then "oom"
+                elif $s.verify_failed then "verify"
+                elif any($bad[]; .r | test("Timeout"; "i")) then "timeout"
+                elif any($bad[]; .r | test("Cancel"; "i")) then "cancelled"
+                elif ($rc | type) == "number" and $rc != 0 then "agent"
+                elif ($bad | length) > 0 then ("task-" + ($bad[0].t | ascii_downcase | gsub("[^a-z0-9]+"; "-")) | .[0:20] | sub("-$"; ""))
+                else "unknown" end end) as $cl
+           | if $cl != "" then {failure_class: $cl} else {} end)
         # authorize-author failed: the author (or commenter) has no write on the repository (N8)
         # (not when the failure has a transient class: an eviction or a GitHub error is no refusal)
         + (if ($f.class // "") == "" and any(.items[]; .metadata.labels["tekton.dev/pipelineTask"] == "authorize"

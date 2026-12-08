@@ -733,7 +733,7 @@ task_leases_load_mirror() {
   jq -c '.items[] | {key: (.metadata.annotations["ai-factory/task"] // ""), outcome: (.metadata.annotations["ai-factory/outcome"] // ""),
     mirror: (.metadata.annotations["ai-factory/mirror"] // ""), intent: (.metadata.annotations["ai-factory/mirror-intent"] // ""),
     human: (.metadata.annotations["ai-factory/human"] // ""), accepted: (.metadata.annotations["ai-factory/accepted-sha"] // ""),
-    conflict: (.metadata.annotations["ai-factory/conflict"] // ""), renewed: (.spec.renewTime // "")}' "$STATE/ml.json" > "$1"
+    conflict: (.metadata.annotations["ai-factory/conflict"] // ""), resumes: ((.metadata.annotations["ai-factory/resumes"] // "0") | tonumber? // 0), renewed: (.spec.renewTime // "")}' "$STATE/ml.json" > "$1"
 }
 
 # mirror_record TASK LABEL REASON MODE: the label the task has now, on its Lease (no GitHub write)
