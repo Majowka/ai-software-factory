@@ -541,8 +541,8 @@ source "$RDIR/review-drop.sh"
 # state labels was 2-4 minutes late with a tick of 60 s plus its own duration.
 RECONCILE_BUSY_SECONDS="${RECONCILE_BUSY_SECONDS:-15}"
 tick_sleep() {
-  if jq -se --argjson now "$(date +%s)" 'any(.[]; (.active // false) or (.pending // false)
-      or (((.outcome.done // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // 0) > $now - 300))' "$STATE/mtasks.all" >/dev/null 2>&1
+  if jq -se --argjson now "$(date +%s)" 'any(.[]; .done == null
+      or ((.done | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // 0) > $now - 300))' "$STATE/runs.jsonl" >/dev/null 2>&1
   then echo "$RECONCILE_BUSY_SECONDS"; else echo "$RECONCILE_SECONDS"; fi
 }
 # heartbeat OK TICK_SECONDS: Lease HEARTBEAT_LEASE with the last tick, the last complete one (OK = 0), the remaining

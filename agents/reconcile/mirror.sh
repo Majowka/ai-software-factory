@@ -552,7 +552,10 @@ mirror_tick() {
     # Stop and close need no debounce (N7): ai:backlog is the person's own, ai:done follows a close. Neither do a run that
     # waits or works: the debounce held its label back by one more round
     # Leaving a run state (ai:working / ai:queued -> review, needs-human, merge ...): the outcome is final, no debounce either
+    # (only when no finished run of the task still waits for its outcome: a run that ended after outcomes_tick shows as inactive
+    # with a stale outcome, and its premature ai:review must not be published at once)
     case "$(jq -r '.mirror | split(" ")[0]' <<<"$line")" in ai:working|ai:queued) debounced=0 ;; *) debounced=1 ;; esac
+    if [ "$debounced" = 0 ] && jq -e --slurpfile u <(jq -c . "$STATE/unreconciled.jsonl" 2>/dev/null) '. as $t | any($u[]; .key as $k | $k != null and ($k == $t.task or (($t.prs // []) | index($k)) != null))' <<<"$line" >/dev/null 2>&1; then debounced=1; fi
     case "$label${reason:+ $reason}" in ai:backlog*|ai:done*|ai:working|"ai:queued w kolejce"|"ai:queued czeka na slot silnika") ;; *) [ "$debounced" = 0 ] || [ $(( now - $(awk '{ print $2 }' "$f") )) -ge "$MIRROR_DEBOUNCE" ] || continue ;; esac
     n=$((n + 1))
     if [ "$m" = observe ]; then
