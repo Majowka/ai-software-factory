@@ -1,0 +1,14 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ci-sweep
+  namespace: agents
+rules:
+  # The ci-fix run is created from the TriggerTemplate ci-fix (the same spec as the trigger)
+  - apiGroups: [triggers.tekton.dev]
+    resources: [triggertemplates]
+    resourceNames: [ci-fix]
+    verbs: [get]
+  - apiGroups: [tekton.dev]
+    resources: [pipelineruns]
+    verbs: [create]

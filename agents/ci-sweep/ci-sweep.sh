@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Sweep of red dependency pull requests (CronJob ci-sweep, every 30 minutes).
+# The trigger ci-failure (check_suite) starts the automatic CI fix only for a check suite that FINISHES after the factory
+# is deployed or after a lost delivery; a Renovate / Dependabot pull request that was already red (or whose delivery was
+# never handled) waits for a person. One tick, for every open pull request of SWEEP_REPOS whose branch is renovate/* or
+# dependabot/* (same repository):
+#   1. all checks of the head commit finished and at least one failed (failure, timed_out), the newest finished at least
+#      MIN_AGE_MINUTES ago (the normal trigger has had its chance);
+#   2. the factory (bot SWEEP_BOT) has written nothing on the pull request since that moment (no fix attempt, no "No changes,
+#      reason", no give-up, no sweep marker): this is the "red without a factory comment" the sweep exists to remove;
+#   3. a run of the ci-fix kind is queued from the TriggerTemplate ci-fix (same PipelineRun as the trigger: name
+#      pr-ci-fix-<sha>, so a run that already exists answers 409 and nothing starts twice), then a marker comment
+#      `<!-- factory:ci-sweep <sha> -->` says so. The marker is the once-per-commit guard; the attempt limit and the
+#      infrastructure re-run rules stay in `prepare` of pr-comment-agent.
+# At most MAX_START runs per tick. DRY_RUN=true only logs. Sourcing with CI_SWEEP_LIB=1 defines the functions (agents/tests/ci-sweep-test.sh).
+set -uo pipefail
+
+SWEEP_REPOS="${SWEEP_REPOS:-Majowka/mesh-manager}"
+SWEEP_BOT="${SWEEP_BOT:-klaudiuszai[bot]}"
+MIN_AGE_MINUTES="${MIN_AGE_MINUTES:-30}"
+MAX_START="${MAX_START:-3}"
+DRY_RUN="${DRY_RUN:-false}"
+NAMESPACE="${NAMESPACE:-agents}"
+TEMPLATE_NAME="${TEMPLATE_NAME:-ci-fix}"
+
+log() { echo "ci-sweep: $*"; }
+
+# render_template TEMPLATE_JSON NAME=VALUE...: the first resource template with $(tt.params.NAME) replaced; fails on a leftover
+render_template() {
+  local tpl="$1" out kv; shift
+  out="$(jq -c '.spec.resourcetemplates[0]' <<<"$tpl")" || return 1
+  for kv in "$@"; do
+    out="$(jq -c --arg k "${kv%%=*}" --arg v "${kv#*=}" 'tojson | gsub("\\$\\(tt\\.params\\." + $k + "\\)"; $v | gsub("\\\\"; "\\\\") | gsub("\""; "\\\"")) | fromjson' <<<"$out")" || return 1
+  done
+  if grep -q 'tt\.params\.' <<<"$out"; then log "unreplaced template parameter: $(grep -o 'tt\.params\.[a-z-]*' <<<"$out" | sort -u | tr '\n' ' ')" >&2; return 1; fi
+  printf '%s\n' "$out"
+}
+
+# red_since CHECKRUNS_JSON: the time the head turned red (newest completed_at) when every check finished and one failed, else empty
+red_since() {
+  jq -r '[.check_runs[]] as $c
+    | if ($c | length) == 0 or ([$c[] | select(.status != "completed")] | length) > 0 then empty
+      elif ([$c[] | select(.conclusion == "failure" or .conclusion == "timed_out")] | length) == 0 then empty
+      else ([$c[].completed_at] | max) end' <<<"$1"
+}
+
+# factory_spoke COMMENTS_JSON SINCE: the bot wrote a comment after SINCE
+factory_spoke() {
+  jq -e --arg bot "$SWEEP_BOT" --arg since "$2" '[.[] | select(.user.login == $bot and .created_at >= $since)] | length > 0' <<<"$1" >/dev/null
+}
+
+start_run() {
+  local run="$1" sa=/var/run/secrets/kubernetes.io/serviceaccount code
+  code="$(curl -s -o /tmp/response.json -w '%{http_code}' --cacert "$sa/ca.crt" -H "Authorization: Bearer $(cat "$sa/token")" \
+    -H 'Content-Type: application/json' -X POST "https://kubernetes.default.svc/apis/tekton.dev/v1/namespaces/${NAMESPACE}/pipelineruns" --data-binary "$run")"
+  case "$code" in
+    201) return 0 ;;
+    409) return 2 ;;
+    *) log "could not start the run (HTTP $code): $(jq -r '.message // .' /tmp/response.json 2>/dev/null)" >&2; return 1 ;;
+  esac
+}
+
+sweep_repo() {
+  local repo="$1" prs pr n sha branch base checks red comments tpl run started=0 now age
+  prs="$(gh api --paginate "repos/${repo}/pulls?state=open&per_page=100" 2>/dev/null | jq -cs --arg repo "$repo" \
+    '[.[][] | select((.head.ref | test("^(renovate|dependabot)/")) and .head.repo.full_name == $repo) | {n: .number, sha: .head.sha, branch: .head.ref, base: .base.ref}]')" \
+    || { log "$repo: cannot list pull requests" >&2; return 1; }
+  now="$(date +%s)"
+  while IFS= read -r pr; do
+    [ -n "$pr" ] || continue
+    n="$(jq -r .n <<<"$pr")"; sha="$(jq -r .sha <<<"$pr")"; branch="$(jq -r .branch <<<"$pr")"; base="$(jq -r .base <<<"$pr")"
+    checks="$(gh api "repos/${repo}/commits/${sha}/check-runs?per_page=100" 2>/dev/null)" || { log "$repo#$n: cannot read checks" >&2; continue; }
+    red="$(red_since "$checks")"
+    [ -n "$red" ] || continue
+    age=$(( now - $(date -d "$red" +%s) ))
+    [ "$age" -ge $(( MIN_AGE_MINUTES * 60 )) ] || { log "$repo#$n: red for $((age / 60)) min, the trigger may still act"; continue; }
+    comments="$(gh api --paginate "repos/${repo}/issues/${n}/comments?per_page=100" 2>/dev/null | jq -cs 'add // []')" || { log "$repo#$n: cannot read comments" >&2; continue; }
+    if factory_spoke "$comments" "$red"; then continue; fi
+    if [ "$started" -ge "$MAX_START" ]; then log "$repo#$n: red ${age}s without a factory comment, over MAX_START: next tick"; continue; fi
+    log "$repo#$n ($branch): red since $red ($((age / 60)) min), the factory has not answered"
+    if [ "$DRY_RUN" = true ]; then log "$repo#$n: would start pr-ci-fix-$sha"; continue; fi
+    tpl="$(kubectl_get_template)" || { log "cannot read TriggerTemplate ${TEMPLATE_NAME}" >&2; return 1; }
+    run="$(render_template "$tpl" "head-sha=$sha" "event-type=check_suite" "repo-url=https://github.com/${repo}.git" "repo-full-name=$repo" \
+      "pr-number=$n" "branch=$branch" "check-app=ci-sweep" "base-branch=$base" "delivery=sweep-${sha:0:12}")" || return 1
+    start_run "$run"; case $? in
+      0) log "$repo#$n: queued pr-ci-fix-$sha"; started=$((started + 1))
+         gh pr comment "$n" --repo "$repo" --body "<!-- factory:ci-sweep ${sha} -->
+:information_source: CI of \`${sha:0:7}\` has been red since ${red} and the factory had not answered on this pull request, so the automatic CI fix was queued now (a dependency pull request: it fixes the code, or says why a bump cannot be fixed and asks a person)." >/dev/null 2>&1 || true ;;
+      2) log "$repo#$n: pr-ci-fix-$sha already exists (the run is waiting or was handled)" ;;
+      *) return 1 ;;
+    esac
+  done < <(jq -c '.[]' <<<"$prs")
+}
+
+kubectl_get_template() {
+  local sa=/var/run/secrets/kubernetes.io/serviceaccount
+  curl -sf --cacert "$sa/ca.crt" -H "Authorization: Bearer $(cat "$sa/token")" \
+    "https://kubernetes.default.svc/apis/triggers.tekton.dev/v1beta1/namespaces/${NAMESPACE}/triggertemplates/${TEMPLATE_NAME}"
+}
+
+main() {
+  local repo rc=0
+  GH_TOKEN="$(bash "${GH_TOKEN_SCRIPT:-/config/gh-app-token.sh}")" || { log "no GitHub token" >&2; exit 1; }
+  export GH_TOKEN
+  for repo in $SWEEP_REPOS; do sweep_repo "$repo" || rc=1; done
+  exit "$rc"
+}
+
+[ -n "${CI_SWEEP_LIB:-}" ] || main
