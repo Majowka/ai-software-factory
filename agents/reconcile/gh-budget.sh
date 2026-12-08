@@ -37,6 +37,8 @@ budget_note() {
 budget_take() {
   local n="${1:-1}" prio="${2:-}" now hour minute rem last limit="$GH_WRITE_BUDGET" who
   [ "$prio" = hi ] || limit=$(( GH_WRITE_BUDGET - ${GH_LABEL_RESERVE:-$(( GH_WRITE_BUDGET / 5 ))} ))
+  # (a reserve of the whole budget or more would stop every other writer: it keeps at least a tenth)
+  [ "$limit" -ge $(( GH_WRITE_BUDGET / 10 )) ] || limit=$(( GH_WRITE_BUDGET / 10 ))
   now="$(date +%s)"; BUDGET_WHY=""
   if [ "$(cat "${BACKOFF_FILE:-/dev/null}" 2>/dev/null || echo 0)" -gt "$now" ] 2>/dev/null; then
     BUDGET_WHY="GitHub asked to wait until $(date -u -d "@$(cat "$BACKOFF_FILE")" +%TZ)"; return 1
