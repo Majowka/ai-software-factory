@@ -281,6 +281,19 @@ spec:
               git clone --single-branch --no-tags --branch "$BASE_BRANCH" -- "$REPO_URL" /workspace/repo
               cd /workspace/repo
 
+              # `@ai implement` while a pull request of this issue is open would make a rival one: skip (that work goes on with `@ai fix`)
+              if [ -z "$APPROVED_PLAN" ] && printf '%s\n' "$COMMENT_BODY" | tr -d '\r' | grep -qiE '^[[:space:]]*@ai[[:space:]]+implement([[:space:]]|$)'; then
+                source /config/issue-branch.sh
+                PICK="$(issue_branch_pick "$REPO_FULL_NAME" "$ISSUE_NUMBER" "issue-${ISSUE_NUMBER}")"
+                case "$PICK" in
+                  SKIP*)
+                    echo "Open pull request ${PICK#SKIP } already comes from this issue; nothing to do in this run (use '@ai fix' on it)"
+                    ( source /config/run-note.sh && run_note activity "skipped: open pull request ${PICK#SKIP } (use '@ai fix' on it)" ) || true
+                    touch /workspace/skip
+                    exit 0 ;;
+                esac
+              fi
+
               # Branch name per AGENTS.md: issue-<number>-<short-kebab-case-description>, plus the comment id so that every comment gets its own branch
               SLUG="$(printf '%s' "$ISSUE_TITLE" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+|-+$//g' | cut -c1-40 | sed -E 's/-+$//')"
               BRANCH="issue-${ISSUE_NUMBER}-${SLUG}-c${COMMENT_ID}"
