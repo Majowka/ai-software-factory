@@ -677,6 +677,9 @@ while IFS=';' read -r facts expect name; do
   [ "$got" = "$expect" ] && ok "mirror rule: $name" || bad "mirror rule $name: got '$got', want '$expect'"
 done <<EOF2
 {active: true};ai:working|;an active run -> working
+{active: true, slot_wait: true};ai:queued|czeka na slot silnika;an active run waiting in its pod for an engine slot -> queued
+{active: true, slot_wait: false};ai:working|;an active run with a slot -> working
+{active: true, slot_wait: true, human: {label: "ai:backlog"}};ai:backlog|;a stop wins over a slot wait
 {pending: true};ai:queued|w kolejce;a waiting run -> queued (dispatcher has no slot)
 {pending: true, quota_until: ($now + 3600)};ai:queued|czeka na limit do $(date -u -d "@$((now + 3600))" +%FT%TZ);a run waiting for the engine's limit -> queued with the reset
 {outcome: {status: "failed", failure_class: "evicted", resume_after: ($now + 300 | todate)}};ai:queued|wznowienie;a scheduled resume -> queued
@@ -766,7 +769,7 @@ echo observe > "$MODE_DIR/mirror"
 out="$(mirror_tick 2>&1)"
 grep -q mutation "$w/gql.log" && bad "observe wrote labels" || ok "mirror observe: nothing written"
 # A run that works needs no debounce: its label is written in the first round
-grep -q 'ai:backlog\*|ai:done\*|ai:working|"ai:queued w kolejce") ;; \*) \[' "$repo_root/agents/reconcile/mirror.sh"   && ok "mirror: the other labels still wait MIRROR_DEBOUNCE" || bad "debounce case"
+grep -q 'ai:backlog\*|ai:done\*|ai:working|"ai:queued w kolejce"|"ai:queued czeka na slot silnika") ;; \*) \[' "$repo_root/agents/reconcile/mirror.sh"   && ok "mirror: the other labels still wait MIRROR_DEBOUNCE" || bad "debounce case"
 echo "$out" | grep -q "observe: o/r#70 o/r#70: ai:review, o/r#71: - -> ai:working" && ok "mirror observe: the transition is logged" || bad "mirror observe log: $out"
 echo "$out" | grep -q "o/r#72" && bad "a task already right was logged" || ok "mirror: a task with the right label is left alone"
 echo enforce > "$MODE_DIR/mirror"; : > "$w/gql.log"
@@ -962,6 +965,20 @@ mt="$(mirror_tasks "$w/ml.jsonl" "$w/mr.jsonl")"
 [ "$(jq -r 'select(.task == "o/r#95") | "\(.human.label) \(.human_done) \(.accepted)"' <<<"$mt")" = "ai:queued true s1" ] \
   && [ "$(jq -r 'select(.task == "o/r#96") | "\(.human.label) \(.human_done)"' <<<"$mt")" = "ai:backlog false" ] \
   && ok "mirror: a person's state holds until a run is requested after it" || bad "mirror_tasks human: $mt"
+# mirror_tasks / mirror_slot_waits: a task whose every released run waits for an engine slot
+printf '%s\n' '{"key":"o/r#97","outcome":"","mirror":"","intent":"","human":"","accepted":""}' '{"key":"o/r#98","outcome":"","mirror":"","intent":"","human":"","accepted":""}' > "$w/ml.jsonl"
+{ jq -cn '{name: "run-w", key: "o/r#97", pending: false, done: null}'
+  jq -cn '{name: "run-x", key: "o/r#98", pending: false, done: null}'; jq -cn '{name: "run-y", key: "o/r#98", pending: false, done: null}'; } > "$w/mr.jsonl"
+: > "$TASK_OF_FILE"; printf 'run-w\nrun-x\n' > "$w/slots.txt"
+mt="$(mirror_tasks "$w/ml.jsonl" "$w/mr.jsonl" "$w/slots.txt")"
+[ "$(jq -r 'select(.task == "o/r#97") | .slot_wait' <<<"$mt")" = true ] && [ "$(jq -r 'select(.task == "o/r#98") | .slot_wait' <<<"$mt")" = false ] \
+  && ok "mirror: slot_wait only when every released run of the task waits for a slot" || bad "mirror_tasks slot_wait: $mt"
+(
+  kapi() { case "$2" in *leases*) jq -cn --arg t "$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)" --arg o "1970-01-01T00:00:00.000000Z" \
+      '{items: [{spec: {holderIdentity: "pod-a-123", renewTime: $t, leaseDurationSeconds: 90}}, {spec: {holderIdentity: "pod-b-9", renewTime: $o, leaseDurationSeconds: 90}}]}' > "$3" ;;
+    *) echo '{"items":[{"status":{"podName":"pod-a"},"metadata":{"labels":{"tekton.dev/pipelineRun":"run-a"}}},{"status":{"podName":"pod-b"},"metadata":{"labels":{"tekton.dev/pipelineRun":"run-b"}}},{"status":{"podName":"pod-c"},"metadata":{"labels":{"tekton.dev/pipelineRun":"run-c"}}}]}' > "$3" ;; esac; echo 200; }
+  mirror_slot_waits "$w/slots.out"; [ "$(cat "$w/slots.out")" = run-a ]
+) && ok "mirror_slot_waits: a live ticket maps its pod to the run; an expired one and a pod without a ticket do not" || bad "mirror_slot_waits: $(cat "$w/slots.out")"
 # One writer per issue / pull request: a pull request that closes an issue is mirrored by the issue's task only, also
 # when an old run left a Lease of its own on the pull request (mesh-manager#6834: two tasks fought over its label)
 printf '%s\n' '{"key":"o/r#61","outcome":"{\"status\":\"failed\"}","mirror":"ai:needs-human błąd","intent":"","human":"","accepted":""}' \
@@ -1500,6 +1517,12 @@ card_name="Triage"; card_at="$(date -u -d '-30 minutes' +%FT%TZ)"
 ! mirror_card_moved IT200 o/r#200 ai:backlog && ok "mirror: a move older than SYNC_HUMAN_HOLD no longer holds the mirror back" || bad "card old move"
 card_at="$(date -u -d '-9 seconds' +%FT%TZ)"; printf 'o/r#200 ai:triage %s\n' "$(date +%s)" > "$MIRROR_ECHO_FILE"
 ! mirror_card_moved IT200 o/r#200 ai:backlog && ok "mirror: the card write of the bot itself (echo at the same time) is not a person's move" || bad "card own write"
+card_name="W kolejce"; card_at="$(date -u -d '-9 seconds' +%FT%TZ)"; printf 'o/r#200 ai:queued %s w\n' "$(( $(date +%s) - 100 ))" > "$MIRROR_ECHO_FILE"
+! mirror_card_moved IT200 o/r#200 ai:working && ok "mirror: a card sync moved to the column of the bot's own last label (ai:queued) is not a person's move (mm#7248)" || bad "card own sync move"
+printf 'o/r#200 ai:working %s w\n' "$(( $(date +%s) - 100 ))" > "$MIRROR_ECHO_FILE"
+mirror_card_moved IT200 o/r#200 ai:review && ok "mirror: a card a person moved to W kolejce over the bot's ai:working still holds the mirror back" || bad "card person move over working"
+printf 'o/r#200 ai:working %s w\no/r#200 ai:queued %s\n' "$(( $(date +%s) - 200 ))" "$(( $(date +%s) - 100 ))" > "$MIRROR_ECHO_FILE"
+mirror_card_moved IT200 o/r#200 ai:review && ok "mirror: a removal echo (no w) is not the bot's last label write: a card moved to W kolejce over ai:working holds the mirror back" || bad "card removal echo"
 
 # --- review_drop_tick: a review dropped at the daily limit is said on the pull request (review-drop.sh) ---
 now="$(date +%s)"

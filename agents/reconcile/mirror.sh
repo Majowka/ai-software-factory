@@ -9,7 +9,7 @@
 #   ai:queued       set by a person (until its run starts), or a run waits (PipelineRunPending: the dispatcher has no
 #                   slot yet, or ai-factory/not-before) or a resume is scheduled (Powód: w kolejce / wznowienie /
 #                   czeka na limit do <time>)
-#   ai:working      a run is released and works (not pending)
+#   ai:working      a run is released and works (not pending, not waiting for an engine slot: Powód "czeka na slot silnika")
 #   ai:review       the last run opened / pushed to a pull request that is open and waits for a review
 #   ai:merge        that pull request has auto-merge on, or it is approved on its head and GitHub calls it clean
 #   ai:done         the issue was closed as completed (and no pull request of it is open), or its pull request merged; closed as not planned / duplicate:
@@ -24,7 +24,7 @@
 # (issue and pull request), within the shared write budget (gh-budget.sh). Before it: the intent goes to the task Lease
 # (ai-factory/mirror-intent, finished by the next tick if the request dies half way) and the issue's labels are read
 # again (a change since the tick read skips the write). After it: ai-factory/mirror on the Lease, and the write in
-# MIRROR_ECHO_FILE (target, label, time) so the input step can tell the bot's own label events from people's.
+# MIRROR_ECHO_FILE (target, label, time, w for a label write of mirror_write) so the input step can tell the bot's own label events from people's.
 # observe: logs every transition it would write, writes nothing.
 
 MIRROR_LABELS="ai:backlog ai:triage ai:queued ai:working ai:review ai:merge ai:done ai:needs-human"
@@ -72,7 +72,7 @@ mirror_fetch() {
 }
 
 # mirror_want FACTS: the wanted state label and its reason, as "<label>\t<reason>" (empty: no opinion, nothing written).
-# FACTS: {issue: {state, state_reason, is_pr, merged?, sha}, pr: {state, merged, auto_merge}|null, active, pending,
+# FACTS: {issue: {state, state_reason, is_pr, merged?, sha}, pr: {state, merged, auto_merge}|null, active, pending, slot_wait,
 #         quota_until, now, outcome: {status, pr_url, questions, skipped, failure_class, resume_after, rejected, limit_until}|null,
 #         human: {label, at, actor}|null (a person's state not followed by a run yet, input.sh), accepted: <sha>|""}
 # A person's state wins over the bot's view of the past (outcome, pull request) until a run of the task starts after it:
@@ -87,6 +87,8 @@ mirror_want() {
         (if $f.issue.is_pr then (if $f.issue.merged then out("ai:done"; "") else out("ai:done"; "anulowane") end)
          elif ($f.issue.state_reason // "completed") == "completed" then out("ai:done"; "")
          else out("ai:done"; "anulowane") end)
+      # every released run of the task waits inside its pod for a free engine slot (queue ticket, mirror_slot_waits): not working yet
+      elif $f.active and ($f.slot_wait // false) and ($h.label // "") != "ai:backlog" then out("ai:queued"; "czeka na slot silnika")
       elif $f.active and ($h.label // "") != "ai:backlog" then out("ai:working"; "")
       elif ($h.label // "") == "ai:backlog" then out("ai:backlog"; "")
       elif $f.pending and ($f.quota_until // 0) > $f.now then out("ai:queued"; "czeka na limit do \($f.quota_until | todate)")
@@ -289,16 +291,44 @@ gapi_req() {
 # ai:queued (Lease ai-factory/accepted-sha, input.sh) against the one now
 mirror_issue_sha() { jq -r '"\(.title // "")\n\(.body // "")"' "$1" | sha256sum | cut -c1-16; }
 
-# mirror_tasks LEASES RUNS: one line per task: {task, prs: [<repo>#<nr>], active, pending, outcome, mirror, intent}
+# mirror_slot_waits OUT: names of the PipelineRuns whose pod waits in the queue for a free engine slot (llm-slot.sh: a live
+# ticket Lease llm-q-<engine>-<pod>-<pid>, label ai-factory/llm-queue, renewed while it waits), one per line. The pod comes
+# from the ticket holder (<pod>-<pid>), the run from the TaskRun of that pod. Empty on any API error (the run then shows as working).
+mirror_slot_waits() {
+  : > "$1"
+  [ "$(kapi GET "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases?labelSelector=ai-factory%2Fllm-queue" "$STATE/mq.json")" = 200 ] || return 0
+  [ "$(jq '.items | length' "$STATE/mq.json" 2>/dev/null || echo 0)" -gt 0 ] || return 0
+  # All pages (a TaskRun beyond the first 500 would make a waiting run look as working)
+  local cont="" page=0 code
+  jq -n '{items: []}' > "$STATE/mtr.json"
+  while [ "$page" -lt 10 ]; do
+    code="$(kapi GET "/apis/tekton.dev/v1/namespaces/${ns}/taskruns?labelSelector=tekton.dev%2FpipelineRun&limit=500${cont:+&continue=$cont}" "$STATE/mtr.page.json")"
+    [ "$code" = 200 ] || return 0
+    jq -s '{items: (.[0].items + .[1].items)}' "$STATE/mtr.json" "$STATE/mtr.page.json" > "$STATE/mtr.new" 2>/dev/null && mv "$STATE/mtr.new" "$STATE/mtr.json" || return 0
+    cont="$(jq -r '.metadata.continue // empty' "$STATE/mtr.page.json")"; [ -n "$cont" ] || break
+    page=$((page + 1))
+  done
+  jq -r --slurpfile q "$STATE/mq.json" '
+    ([$q[0].items[] | select((.spec.holderIdentity // "") != "")
+      | select((((.spec.renewTime // "1970-01-01T00:00:00Z") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // 0) + (.spec.leaseDurationSeconds // 90) + 30) > now)
+      | .spec.holderIdentity | sub("-[0-9]+$"; "")]) as $pods
+    | [.items[] | select(.status.podName as $p | $p != null and ($pods | index($p)) != null) | .metadata.labels["tekton.dev/pipelineRun"]] | unique[]' \
+    "$STATE/mtr.json" >> "$1" 2>/dev/null || : > "$1"
+}
+
+# mirror_tasks LEASES RUNS [SLOTWAITS]: one line per task: {task, prs: [<repo>#<nr>], active, pending, slot_wait, outcome, mirror, intent}
 mirror_tasks() {
-  jq -c -n --slurpfile l "$1" --slurpfile r "$2" --rawfile m "$TASK_OF_FILE" '
+  jq -c -n --slurpfile l "$1" --slurpfile r "$2" --rawfile m "$TASK_OF_FILE" --rawfile sw "${3:-/dev/null}" '
     ($m | split("\n") | map(select(length > 0) | split(" ") | {key: .[0], value: .[1]}) | from_entries) as $of
+    | ($sw | split("\n") | map(select(length > 0))) as $sws
     | ($r | map(select(.key != null) | . + {task: ($of[.key] // .key)})) as $runs
     | ([$l[] | select(.key != "")] | map({key: .key, value: .}) | from_entries) as $leases
     | (([$runs[].task] + ($leases | keys)) | unique)[] as $t
     | ($leases[$t] // {}) as $lease | (($lease.outcome // "") | fromjson? // null) as $o
     | {task: $t, active: any($runs[]; .task == $t and (.pending | not) and .done == null),
        pending: any($runs[]; .task == $t and .pending and .done == null),
+       slot_wait: ([$runs[] | select(.task == $t and (.pending | not) and .done == null)] as $act
+         | ($act | length) > 0 and all($act[]; .name as $n | ($sws | index($n)) != null)),
        not_before: ([$runs[] | select(.task == $t and .pending and .done == null) | .not_before // 0] | max // 0),
        prs: ([$of | to_entries[] | select(.value == $t and .key != $t) | .key]
          + ([$o.pr_url // "" | capture("github\\.com/(?<r>[^/]+/[^/]+)/pull/(?<n>[0-9]+)") | "\(.r)#\(.n)"])
@@ -430,7 +460,8 @@ mirror_tick() {
   gh_token || return 1
   task_leases_load_mirror "$STATE/mleases.jsonl" || return 1
   now="$(date +%s)"; quota="$(mirror_quota_until)"
-  mirror_tasks "$STATE/mleases.jsonl" "$STATE/runs.jsonl" > "$STATE/mtasks.all"
+  mirror_slot_waits "$STATE/mslot.txt"
+  mirror_tasks "$STATE/mleases.jsonl" "$STATE/runs.jsonl" "$STATE/mslot.txt" > "$STATE/mtasks.all"
   mirror_order "$STATE/mtasks.all" "$now" > "$STATE/mtasks.jsonl"
   while IFS= read -r line; do
     [ "$n" -lt "$MIRROR_PER_TICK" ] || break
@@ -500,7 +531,7 @@ mirror_tick() {
     fi
     facts="$(jq -cn --slurpfile i "$issue_json" --argjson p "$pr_json" --argjson t "$line" --argjson q "${quota:-0}" --argjson now "$now" --arg gate "$gate" --arg conflict "$conflict" --arg ci_red "$ci_red" --arg review "$review" \
       '{issue: ($i[0] + (if $i[0].is_pr then {merged: ($p.merged // false)} else {} end)),
-        pr: $p, active: $t.active, pending: $t.pending, quota_until: ([$q, ($t.not_before // 0)] | max), now: $now, outcome: $t.outcome,
+        pr: $p, active: $t.active, pending: $t.pending, slot_wait: ($t.slot_wait // false), quota_until: ([$q, ($t.not_before // 0)] | max), now: $now, outcome: $t.outcome,
         human: (if $t.human_done then null else $t.human end), accepted: ($t.accepted // ""), gate: $gate, conflict: $conflict, ci_red: $ci_red, review: $review}')"
     want="$(mirror_want "$facts")"
     [ -n "$want" ] || continue
@@ -520,7 +551,7 @@ mirror_tick() {
       if { [ "$label" != ai:queued ] || [ -z "$reason" ]; } && mirror_wakes_pending; then echo "$(date -u +%FT%TZ) mirror: ${task} -> ${label} waits: a webhook delivery is not listed by GitHub yet"; continue; fi ;; esac
     # Stop and close need no debounce (N7): ai:backlog is the person's own, ai:done follows a close. Neither do a run that
     # waits or works: the debounce held its label back by one more round
-    case "$label${reason:+ $reason}" in ai:backlog*|ai:done*|ai:working|"ai:queued w kolejce") ;; *) [ $(( now - $(awk '{ print $2 }' "$f") )) -ge "$MIRROR_DEBOUNCE" ] || continue ;; esac
+    case "$label${reason:+ $reason}" in ai:backlog*|ai:done*|ai:working|"ai:queued w kolejce"|"ai:queued czeka na slot silnika") ;; *) [ $(( now - $(awk '{ print $2 }' "$f") )) -ge "$MIRROR_DEBOUNCE" ] || continue ;; esac
     n=$((n + 1))
     if [ "$m" = observe ]; then
       echo "$(date -u +%FT%TZ) observe: ${task} $(jq -r '[.[] | "\(.key): \(.labels | map(select(startswith("ai:"))) | join(",") | if . == "" then "-" else . end)"] | join(", ")' <<<"$targets") -> ${label}${reason:+ (${reason})}"
@@ -615,7 +646,7 @@ mirror_wakes_pending() {
 # LABEL's, set within SYNC_HUMAN_HOLD seconds and later than the bot's last label write of the task: a person's move the
 # input step has not taken yet. The card is read again (1 on an error or otherwise).
 mirror_card_moved() {
-  local cur name at_s last
+  local cur name at_s last botl
   cur="$(sync_item_status "$1")" || return 1
   name="${cur%%$'\t'*}"
   case "$name" in Backlog|Triage|"W kolejce") ;; *) return 1 ;; esac
@@ -623,6 +654,10 @@ mirror_card_moved() {
   at_s="$(jq -rn --arg t "${cur#*$'\t'}" '$t | fromdateiso8601? // 0')"
   [ $(( $(date +%s) - at_s )) -lt "${SYNC_HUMAN_HOLD:-900}" ] || return 1
   last="$(awk -v k="$2" '$1 == k && $3 > t { t = $3 } END { print t + 0 }' "$MIRROR_ECHO_FILE" 2>/dev/null)"
+  # The card sits in the column of the state the bot itself wrote last: sync.sh moved it there after the label write (its card
+  # write is later than the echo), so it is not a person's move (mesh-manager#7248: ai:queued was never replaced by ai:working)
+  botl="$(awk -v k="$2" '$1 == k && $2 ~ /^ai:/ && $4 == "w" && $3 >= t { t = $3; l = $2 } END { print l }' "$MIRROR_ECHO_FILE" 2>/dev/null)"
+  [ -z "$botl" ] || [ "$name" != "$(sync_status "$botl")" ] || return 1
   [ "$at_s" -gt $(( ${last:-0} + 2 )) ]
 }
 
@@ -677,7 +712,7 @@ mirror_write() {
   code="$(gql "$body" "$STATE/mut.json")"
   if [ "$code" != 200 ]; then echo "mirror: ${task} -> ${label} failed (HTTP ${code})" >&2; return 1; fi
   echo "$(date -u +%FT%TZ) mirror: ${task} -> ${label}${reason:+ (${reason})} ($count mutations, one request)"
-  jq -r --arg l "$label" --arg t "$(date +%s)" '.[] | "\(.key) \($l) \($t)"' <<<"$targets" >> "$MIRROR_ECHO_FILE" 2>/dev/null
+  jq -r --arg l "$label" --arg t "$(date +%s)" '.[] | "\(.key) \($l) \($t) w"' <<<"$targets" >> "$MIRROR_ECHO_FILE" 2>/dev/null
   if [ "$label" = ai:needs-human ]; then mirror_needs_human "$task" "$reason" "$issue_json" "$detail"; fi
   mirror_record "$task" "$label" "$reason" enforce
   # Drop the cached issue: its labels changed (next read is a full one)
