@@ -16,7 +16,7 @@ cat > "$w/run.json" <<'EOF'
    {"name":"issue-body","value":"not logged"},{"name":"issue-author","value":"someone"}]},
  "status":{"startTime":"2026-11-28T20:05:00Z","completionTime":"2026-11-28T20:35:10Z","conditions":[{"status":"True","reason":"Succeeded"}]}}
 EOF
-summary='{"agents":[{"task":"plan","engine":"claude","ran":["claude opus"],"rc":0,"s":120},{"task":"implement","engine":"claude","ran":["claude sonnet","opencode m"],"rc":0,"s":900,"fallback":"limit or refused (exit 1)"},{"task":"fix","engine":"opencode","ran":["opencode m"],"rc":0,"s":60}],"pr_url":"https://github.com/o/r/pull/13","ws_mb":412}'
+summary='{"tools":{"n":330,"lsp":12,"waits":0,"denied":1},"agents":[{"task":"plan","engine":"claude","ran":["claude opus"],"rc":0,"s":120},{"task":"implement","engine":"claude","ran":["claude sonnet","opencode m"],"rc":0,"s":900,"fallback":"limit or refused (exit 1)"},{"task":"fix","engine":"opencode","ran":["opencode m"],"rc":0,"s":60}],"pr_url":"https://github.com/o/r/pull/13","ws_mb":412}'
 jq -n --arg s "$summary" '{items: [
   {metadata: {name: "t1", labels: {"tekton.dev/pipelineTask": "authorize"}},
    status: {startTime: "2026-11-28T20:05:00Z", completionTime: "2026-11-28T20:05:20Z", conditions: [{status: "True", reason: "Succeeded"}],
@@ -35,6 +35,7 @@ check '.fallbacks' '1'
 check '.pr_url' '"https://github.com/o/r/pull/13"'
 check '.tasks' '{"authorize":{"r":"Succeeded","s":20,"p":3}}'
 check '.workspace_mb' '412'
+check '.tools' '{"n":330,"lsp":12,"waits":0,"denied":1}'
 check 'has("issue-body") or (tostring | test("not logged"))' 'false'
 
 # Mode observe: the verdict of the publish task result is in the entry
@@ -247,7 +248,7 @@ sed "s#/workspace#$w/rr#g; s#\$(results.summary.path)#$w/rr/res/summary#" "$w/rr
 AUTHOR=x BOT_LOGIN=b FACTORY_CONFIG= bash "$w/rr2.sh" >/dev/null || fail "record-run summary step"
 esc="$(jq -Rs 'tojson | utf8bytelength' "$w/rr/res/summary")"
 [ "$esc" -le 2100 ] || fail "record-run summary: escaped size $esc > 2100"
-jq -e '(.agents | length) >= 1 and (.agents[0].task == "plan") and .tokens.t > 0' "$w/rr/res/summary" >/dev/null || fail "record-run summary: agents or tokens lost: $(cat "$w/rr/res/summary")"
+jq -e '(.agents | length) >= 1 and (.agents[0].task == "plan") and .tokens.t > 0 and .tools.lsp > 0 and (.tools.n > 0)' "$w/rr/res/summary" >/dev/null || fail "record-run summary: agents or tokens lost: $(cat "$w/rr/res/summary")"
 echo "record-run summary escaped size OK"
 
 # The budget of the summary comes from the termination messages of the pod (12288 B shared by all containers: 2457 B per container for this
