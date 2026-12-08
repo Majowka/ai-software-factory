@@ -5307,7 +5307,7 @@ data:
     # ci_log_trim: a job log without its closing noise (the "Post job cleanup" steps, "Cleaning up orphan processes", "Complete job")
     ci_log_trim() { awk '/^##\[group\](Post job cleanup|Complete job)/ { exit } /^(Post job cleanup\.|Cleaning up orphan processes)/ { exit } { print }'; }
     # ci_log_errors: the ##[error] lines of a job log with 6 lines before each, at most 80 lines
-    ci_log_errors() { grep -B6 -F -- '##[error]' | grep -v '^--$' | head -n 80; }
+    ci_log_errors() { grep --no-group-separator -B6 -F -- '##[error]' | head -n 80; }
     list_runs() { gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null | jq -s '.'; }
     runs="$(list_runs)" || { echo "Cannot list check runs of ${sha} (GitHub App needs Checks: read)"; exit 0; }
     while [ "$wait_s" -gt 0 ] && [ "$(printf '%s' "$runs" | jq '[.[] | select(.status != "completed")] | length')" -gt 0 ]; do
