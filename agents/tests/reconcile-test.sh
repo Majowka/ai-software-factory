@@ -677,6 +677,9 @@ while IFS=';' read -r facts expect name; do
   [ "$got" = "$expect" ] && ok "mirror rule: $name" || bad "mirror rule $name: got '$got', want '$expect'"
 done <<EOF2
 {active: true};ai:working|;an active run -> working
+{active: true, slot_wait: true};ai:queued|czeka na slot silnika;an active run waiting in its pod for an engine slot -> queued
+{active: true, slot_wait: false};ai:working|;an active run with a slot -> working
+{active: true, slot_wait: true, human: {label: "ai:backlog"}};ai:backlog|;a stop wins over a slot wait
 {pending: true};ai:queued|w kolejce;a waiting run -> queued (dispatcher has no slot)
 {pending: true, quota_until: ($now + 3600)};ai:queued|czeka na limit do $(date -u -d "@$((now + 3600))" +%FT%TZ);a run waiting for the engine's limit -> queued with the reset
 {outcome: {status: "failed", failure_class: "evicted", resume_after: ($now + 300 | todate)}};ai:queued|wznowienie;a scheduled resume -> queued
@@ -962,6 +965,20 @@ mt="$(mirror_tasks "$w/ml.jsonl" "$w/mr.jsonl")"
 [ "$(jq -r 'select(.task == "o/r#95") | "\(.human.label) \(.human_done) \(.accepted)"' <<<"$mt")" = "ai:queued true s1" ] \
   && [ "$(jq -r 'select(.task == "o/r#96") | "\(.human.label) \(.human_done)"' <<<"$mt")" = "ai:backlog false" ] \
   && ok "mirror: a person's state holds until a run is requested after it" || bad "mirror_tasks human: $mt"
+# mirror_tasks / mirror_slot_waits: a task whose every released run waits for an engine slot
+printf '%s\n' '{"key":"o/r#97","outcome":"","mirror":"","intent":"","human":"","accepted":""}' '{"key":"o/r#98","outcome":"","mirror":"","intent":"","human":"","accepted":""}' > "$w/ml.jsonl"
+{ jq -cn '{name: "run-w", key: "o/r#97", pending: false, done: null}'
+  jq -cn '{name: "run-x", key: "o/r#98", pending: false, done: null}'; jq -cn '{name: "run-y", key: "o/r#98", pending: false, done: null}'; } > "$w/mr.jsonl"
+: > "$TASK_OF_FILE"; printf 'run-w\nrun-x\n' > "$w/slots.txt"
+mt="$(mirror_tasks "$w/ml.jsonl" "$w/mr.jsonl" "$w/slots.txt")"
+[ "$(jq -r 'select(.task == "o/r#97") | .slot_wait' <<<"$mt")" = true ] && [ "$(jq -r 'select(.task == "o/r#98") | .slot_wait' <<<"$mt")" = false ] \
+  && ok "mirror: slot_wait only when every released run of the task waits for a slot" || bad "mirror_tasks slot_wait: $mt"
+(
+  kapi() { case "$2" in *leases*) jq -cn --arg t "$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)" --arg o "1970-01-01T00:00:00.000000Z" \
+      '{items: [{spec: {holderIdentity: "pod-a-123", renewTime: $t, leaseDurationSeconds: 90}}, {spec: {holderIdentity: "pod-b-9", renewTime: $o, leaseDurationSeconds: 90}}]}' > "$3" ;;
+    *) echo '{"items":[{"status":{"podName":"pod-a"},"metadata":{"labels":{"tekton.dev/pipelineRun":"run-a"}}},{"status":{"podName":"pod-b"},"metadata":{"labels":{"tekton.dev/pipelineRun":"run-b"}}},{"status":{"podName":"pod-c"},"metadata":{"labels":{"tekton.dev/pipelineRun":"run-c"}}}]}' > "$3" ;; esac; echo 200; }
+  mirror_slot_waits "$w/slots.out"; [ "$(cat "$w/slots.out")" = run-a ]
+) && ok "mirror_slot_waits: a live ticket maps its pod to the run; an expired one and a pod without a ticket do not" || bad "mirror_slot_waits: $(cat "$w/slots.out")"
 # One writer per issue / pull request: a pull request that closes an issue is mirrored by the issue's task only, also
 # when an old run left a Lease of its own on the pull request (mesh-manager#6834: two tasks fought over its label)
 printf '%s\n' '{"key":"o/r#61","outcome":"{\"status\":\"failed\"}","mirror":"ai:needs-human błąd","intent":"","human":"","accepted":""}' \
