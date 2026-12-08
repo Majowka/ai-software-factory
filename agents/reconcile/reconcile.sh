@@ -122,11 +122,11 @@ reduce_runs='.items[] | select(((.spec.params // []) | any(.name == "mode" and .
 # list_runs OUTFILE: every run of the namespace, reduced; 0 when all pages came
 list_runs() {
   local out="$1" cont="" code
-  : > "$out"; : > "$STATE/unreconciled.jsonl"
+  : > "$out.part"; : > "$STATE/unreconciled.part"
   while :; do
     code="$(kapi GET "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns?limit=50${cont:+&continue=$cont}" "$STATE/page.json")"
     if [ "$code" != 200 ]; then echo "could not list PipelineRuns (HTTP ${code})" >&2; return 1; fi
-    jq -c "$reduce_runs" "$STATE/page.json" >> "$out" || return 1
+    jq -c "$reduce_runs" "$STATE/page.json" >> "$out.part" || return 1
     # Finished runs whose outcome is not recorded yet (outcomes_tick; run-pruner waits for ai-factory/reconciled)
     jq -c '.items[] | select(.status.completionTime != null and .metadata.annotations["ai-factory/reconciled"] == null)
       | ((.spec.params // []) | map({key: .name, value: (.value | tostring)}) | from_entries) as $p
@@ -134,9 +134,9 @@ list_runs() {
          key: (if ($p.mode // "") != "observe" and ($p["repo-full-name"] // "") != "" and (($p.issue // $p["pr-number"] // "") != "")
            then "\($p["repo-full-name"])#\($p.issue // $p["pr-number"])" else null end),
          status: ((.status.conditions // [])[0] | if . == null then "unknown" elif .status == "True" then "succeeded"
-           elif ((.reason // "") | test("Cancel")) then "cancelled" else "failed" end)}' "$STATE/page.json" >> "$STATE/unreconciled.jsonl"
+           elif ((.reason // "") | test("Cancel")) then "cancelled" else "failed" end)}' "$STATE/page.json" >> "$STATE/unreconciled.part"
     cont="$(jq -r '.metadata.continue // "" | @uri' "$STATE/page.json")"
-    [ -n "$cont" ] || return 0
+    [ -n "$cont" ] || { mv "$STATE/unreconciled.part" "$STATE/unreconciled.jsonl"; mv "$out.part" "$out"; return 0; }
   done
 }
 
@@ -567,15 +567,19 @@ echo "reconcile: runs of closed issues / pull requests in ${ns}, every ${RECONCI
 ( STATE="$STATE/map"; mkdir -p "$STATE/cache"
   while kill -0 "$$" 2>/dev/null; do sleep "${MAP_POLL_SECONDS:-10}"; map_waiting; done ) &
 map_pid=$!
+# The long phases (mirror, sync) take webhook deliveries and people's moves in between their items (wake.sh, pulse)
+PULSE=1
+# lap NAME: the seconds since the last lap, for the log of a slow tick
+lap() { local t; t="$(date +%s)"; laps="${laps} $1=$(( t - lap_at ))s"; lap_at="$t"; }
 while :; do
   # A new version of the ConfigMap (mounted as a volume, updated in place): start over with it
   if [ "$(cat "$DIR"/*.sh 2>/dev/null | sha256sum)" != "$self" ]; then
     echo "$(date -u +%FT%TZ) configuration changed, restarting"; kill "$map_pid" 2>/dev/null; exec bash "$DIR/reconcile.sh"
   fi
-  start="$(date +%s)"
+  start="$(date +%s)"; laps=""; lap_at="$start"
   # People first: a backlog stops in the reconcile round right after it
-  input_tick
-  reconcile_tick; rc=$?
+  input_tick; lap input
+  reconcile_tick; rc=$?; lap reconcile
   # The comment commands: after reconcile_tick, which refreshes the pull request -> task map they use
   cmd_scan
   # Kubernetes only, also while GitHub asks to wait
@@ -589,19 +593,14 @@ while :; do
   [ "$rc" = 0 ] && resume_tick
   # The runs listed earlier do not include the ones go_tick / resume_tick just created: list again for the mirror (its idle
   # sweep needs a complete, current listing, RUNS_OK)
-  # A failed listing leaves the earlier (complete) one in place: list_runs truncates its files before the first page
-  cp "$STATE/runs.jsonl" "$STATE/runs.prev" 2>/dev/null; cp "$STATE/unreconciled.jsonl" "$STATE/unreconciled.prev" 2>/dev/null
-  if list_runs "$STATE/runs.jsonl"; then RUNS_OK=1
-  else
-    RUNS_OK=0
-    [ -f "$STATE/runs.prev" ] && mv "$STATE/runs.prev" "$STATE/runs.jsonl"
-    [ -f "$STATE/unreconciled.prev" ] && mv "$STATE/unreconciled.prev" "$STATE/unreconciled.jsonl"
-  fi
-  rm -f "$STATE/runs.prev" "$STATE/unreconciled.prev"
-  mirror_tick
-  sync_tick
+  # A failed listing leaves the earlier (complete) one in place
+  if list_runs "$STATE/runs.jsonl"; then RUNS_OK=1; else RUNS_OK=0; fi
+  lap outcomes
+  mirror_tick; lap mirror
+  sync_tick; lap sync
   review_drop_tick
   date +%s > "$ALIVE_FILE"
   heartbeat "$rc" $(( $(date +%s) - start ))
+  [ $(( $(date +%s) - start )) -lt "${SLOW_TICK_SECONDS:-45}" ] || echo "$(date -u +%FT%TZ) slow tick $(( $(date +%s) - start ))s:${laps}"
   wake_sleep "$RECONCILE_SECONDS"
 done

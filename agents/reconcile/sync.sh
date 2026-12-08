@@ -167,6 +167,8 @@ sync_tick() {
   while IFS= read -r line; do
     task="$(jq -r '.task // ""' <<<"$line")"; item="$(jq -r .item <<<"$line")"
     [ -n "$task" ] || continue
+    pulse
+    grep -qxF "$task" "$STATE/input.touched" 2>/dev/null && continue
     [ -z "$FACTORY_REPOS" ] || [[ " $FACTORY_REPOS " == *" ${task%#*} "* ]] || continue
     # Exactly one state label: its column is the card's
     [ "$(jq -r '.labels | length' <<<"$line")" = 1 ] || continue

@@ -426,6 +426,8 @@ mirror_tick() {
   m="$(mode mirror)"; [ "$m" = off ] && return 0
   [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && return 1
   gh_token || return 1
+  # Before the Leases are read: a move recorded from here on is not in them (input_apply)
+  : > "$STATE/input.touched"
   task_leases_load_mirror "$STATE/mleases.jsonl" || return 1
   now="$(date +%s)"; quota="$(mirror_quota_until)"
   mirror_tasks "$STATE/mleases.jsonl" "$STATE/runs.jsonl" > "$STATE/mtasks.all"
@@ -433,6 +435,8 @@ mirror_tick() {
   while IFS= read -r line; do
     [ "$n" -lt "$MIRROR_PER_TICK" ] || break
     task="$(jq -r .task <<<"$line")"; repo="${task%#*}"; number="${task##*#}"
+    pulse
+    grep -qxF "$task" "$STATE/input.touched" 2>/dev/null && continue
     # A task of a repository outside FACTORY_REPOS (FACTORY_ALL_REPOS runs): the reconcile token cannot read it, so it is
     # not mirrored (its Lease goes after a day, task-lease.sh); said once every 6 hours
     if [ -n "${FACTORY_REPOS:-}" ] && [[ " $FACTORY_REPOS " != *" ${repo} "* ]]; then
@@ -514,8 +518,9 @@ mirror_tick() {
     # (the bot's own ai:queued for a waiting run / resume / limit carries a reason: a person's never does, so it needs no wait)
     case "$label" in ai:backlog|ai:triage|ai:queued)
       if { [ "$label" != ai:queued ] || [ -z "$reason" ]; } && mirror_wakes_pending; then echo "$(date -u +%FT%TZ) mirror: ${task} -> ${label} waits: a webhook delivery is not listed by GitHub yet"; continue; fi ;; esac
-    # Stop and close need no debounce (N7): ai:backlog is the person's own, ai:done follows a close
-    case "$label" in ai:backlog|ai:done) ;; *) [ $(( now - $(awk '{ print $2 }' "$f") )) -ge "$MIRROR_DEBOUNCE" ] || continue ;; esac
+    # Stop and close need no debounce (N7): ai:backlog is the person's own, ai:done follows a close. Neither do a run that
+    # waits or works: the debounce held its label back by one more round
+    case "$label${reason:+ $reason}" in ai:backlog*|ai:done*|ai:working|"ai:queued w kolejce") ;; *) [ $(( now - $(awk '{ print $2 }' "$f") )) -ge "$MIRROR_DEBOUNCE" ] || continue ;; esac
     n=$((n + 1))
     if [ "$m" = observe ]; then
       echo "$(date -u +%FT%TZ) observe: ${task} $(jq -r '[.[] | "\(.key): \(.labels | map(select(startswith("ai:"))) | join(",") | if . == "" then "-" else . end)"] | join(", ")' <<<"$targets") -> ${label}${reason:+ (${reason})}"

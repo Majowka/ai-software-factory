@@ -756,10 +756,7 @@ BUDGET_FILE="$w/mb.log"; : > "$BUDGET_FILE"; rm -f "$BUDGET_REMAINING_FILE" "$BA
 echo observe > "$MODE_DIR/mirror"
 out="$(mirror_tick 2>&1)"
 grep -q mutation "$w/gql.log" && bad "observe wrote labels" || ok "mirror observe: nothing written"
-# Debounce: the first sighting waits MIRROR_DEBOUNCE seconds
-echo "$out" | grep -q "observe: o/r#70" && bad "no debounce: $out" || ok "mirror: a new wanted label waits for the debounce"
-for f in "$STATE_DIR"/mirror/*; do awk '{ print $1, $2 - 60 }' "$f" > "$f.t" && mv "$f.t" "$f"; done
-out="$(mirror_tick 2>&1)"
+# A run that works needs no debounce: its label is written in the first round
 echo "$out" | grep -q "observe: o/r#70 o/r#70: ai:review, o/r#71: - -> ai:working" && ok "mirror observe: the transition is logged" || bad "mirror observe log: $out"
 echo "$out" | grep -q "o/r#72" && bad "a task already right was logged" || ok "mirror: a task with the right label is left alone"
 echo enforce > "$MODE_DIR/mirror"; : > "$w/gql.log"
@@ -855,6 +852,17 @@ rm -f "$STATE_DIR/deliveries.json"; : > "$w/k8s.log"; : > "$w/gh.log"
 echo off > "$MODE_DIR/wake"; TASK_OF_FILE="$w/task-of.txt"; : > "$TASK_OF_FILE.now"; t0=$(date +%s)
 ( sleep() { :; }; WAKE_POLL_SECONDS=0; wake_sleep 30 )
 [ ! -e "$TASK_OF_FILE.now" ] && [ $(( $(date +%s) - t0 )) -lt 5 ] && ok "wake_sleep: a tick request of the dispatcher ends the sleep at once and is consumed" || bad "wake_sleep did not return on TASK_OF_FILE.now"
+# A tick request of the dispatcher is there after almost every long tick: the wake-ups are read all the same
+echo enforce > "$MODE_DIR/wake"; : > "$TASK_OF_FILE.now"; : > "$w/wc.log"
+( sleep() { :; }; wake_check() { echo read >> "$w/wc.log"; return 1; }; WAKE_POLL_SECONDS=0; wake_sleep 30 )
+[ -s "$w/wc.log" ] && [ ! -e "$TASK_OF_FILE.now" ] && ok "wake_sleep: a tick request does not keep the wake-ups from being read" || bad "wake_sleep skipped wake_check"
+# pulse: only with PULSE=1, at most every PULSE_SECONDS
+: > "$w/wc.log"
+( wake_check() { echo wake >> "$w/wc.log"; return 0; }; input_tick() { echo input >> "$w/wc.log"; }
+  pulse; PULSE=1; pulse; pulse; [ "$pulse_woke" = 1 ] && echo woke >> "$w/wc.log" )
+[ "$(tr '
+' ' ' < "$w/wc.log")" = "wake input woke " ] && ok "pulse: wake-ups and people's moves inside a tick" || bad "pulse: $(cat "$w/wc.log")"
+: > "$w/k8s.log"
 echo enforce > "$MODE_DIR/wake"
 out="$(wake_check 2>&1)"; rc=$?
 [ "$rc" = 0 ] && echo "$out" | grep -q "wake: issues/labeled o/r#80 by kamil" && ok "wake: a known delivery asks for a tick now" || bad "wake enforce: rc=$rc $out"

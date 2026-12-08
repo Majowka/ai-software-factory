@@ -113,6 +113,8 @@ input_apply() {
   task="$(awk -v k="$target" '$1 == k { print $2 }' "$TASK_OF_FILE" 2>/dev/null)"; task="${task:-$target}"
   trepo="${task%#*}"; tn="${task##*#}"
   if [ "$atype" != User ]; then echo "$(date -u +%FT%TZ) input: ${target} ${label} by ${actor:-?} (${atype:-?}): not a person, ignored"; return 0; fi
+  # The mirror and the sync of this round read this task before the move: they leave it alone until the next one
+  printf '%s\n%s\n' "$task" "$target" >> "$STATE/input.touched"
   # (no echo check here: the factory's own label writes come from the App, a Bot, and are ignored above; a person setting
   # the same label as the bot a moment later is a person's move, I12)
   if [ -n "$FACTORY_REPOS" ] && [[ " $FACTORY_REPOS " != *" ${repo} "* ]]; then
