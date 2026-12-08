@@ -69,11 +69,17 @@ mget() {
 # mirror_prefetch TASKS: the requests of the tasks in TASKS, guessed from the cache of the last read of each
 mirror_prefetch() {
   local list="$STATE/pre.list" path key etag base n=0 p sha name kind par="$MIRROR_PARALLEL"
-  case "$par" in ''|*[!0-9]*|0) par=6 ;; esac
+  # A bounded positive decimal (08 / 00 would be octal in arithmetic)
+  case "$par" in ''|*[!0-9]*) par=6 ;; *) par=$(( 10#$par )); [ "$par" -ge 1 ] && [ "$par" -le 32 ] || par=6 ;; esac
   rm -rf "$STATE/pre"; mkdir -p "$STATE/pre"
   : > "$list"
   # Only what the round will take: the first MIRROR_PER_TICK tasks, and not the finished ones without a pull request
-  jq -rn --argjson n "$MIRROR_PER_TICK" '[inputs] | .[:$n][]
+  # While a run waits or works, only the tasks of runs (and those finished in the last 30 minutes) are prefetched: the few idle
+  # ones of such a round must not hold the hot ones back
+  jq -rn --argjson n "$MIRROR_PER_TICK" '[inputs] as $all
+    | ($all | any(.[]; .active or .pending or (.slot_wait // false))) as $hot
+    | $all[:$n][]
+    | select(($hot | not) or .active or .pending or (.slot_wait // false) or ((.outcome.done // "" | fromdateiso8601? // 0) > (now - 1800)))
     | select(((.mirror // "") | split(" ")[0]) != "ai:done" or .active or .pending or ((.prs // []) | length) > 0)
     | .task as $t | "issues \($t)", (.prs[]? | "pulls \(.)")' "$1" 2>/dev/null | while read -r kind key; do
     [ -z "${FACTORY_REPOS:-}" ] || [[ " $FACTORY_REPOS " == *" ${key%#*} "* ]] || continue
@@ -104,11 +110,16 @@ mirror_prefetch() {
       if [ $(( n % par )) -eq 0 ]; then wait; grep -qlE '^(403|429)$' "$STATE"/pre/*.code 2>/dev/null && break; fi
     done < "$list"; wait )
   # A rate limit answer of a request nobody takes (the round skips the task) must still be heard: back off now
+  # (every answer is looked at: a 403 without a rate limit sign is no backoff, and of several the longest wait is kept)
+  local until=0 cur
   for p in "$STATE"/pre/*.code; do
     [ -s "$p" ] || continue
-    # (a 403 without a rate limit sign is no backoff: the next answer is looked at too, until one is)
-    case "$(cat "$p")" in 403|429) ! backoff "${p%.code}.head" "${p%.code}.body" 2>/dev/null || break ;; esac
+    case "$(cat "$p")" in 403|429)
+      if backoff "${p%.code}.head" "${p%.code}.body" 2>/dev/null; then
+        cur="$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)"; [ "$cur" -le "$until" ] || until="$cur"
+      fi ;; esac
   done
+  [ "$until" -eq 0 ] || echo "$until" > "$BACKOFF_FILE"
 }
 
 # mirror_fetch KIND REPO NUMBER: conditional GET of an issue (KIND issues) or pull request (pulls), reduced into
