@@ -591,19 +591,19 @@ mirror_tick() {
 # first, then MIRROR_IDLE_PER_TICK of the others, in turn: a pass over all of them takes minutes and held back ai:queued /
 # ai:working of new runs.
 mirror_order() {
-  local at
+  local at n
   at="$(cat "$STATE/mirror.cursor" 2>/dev/null || echo 0)"
-  jq -c -s --argjson now "$2" --argjson at "$at" --argjson n "$MIRROR_IDLE_PER_TICK" --argjson nb "$MIRROR_IDLE_PER_TICK_BUSY" --argjson keep "${MIRROR_DONE_SECONDS:-172800}" '
+  # While a run waits or works only a few of the idle tasks go with it (and the cursor moves by as many)
+  n="$MIRROR_IDLE_PER_TICK"
+  jq -se 'any(.[]; .active or .pending or (.slot_wait // false))' "$1" >/dev/null 2>&1 && n="$MIRROR_IDLE_PER_TICK_BUSY"
+  jq -c -s --argjson now "$2" --argjson at "$at" --argjson n "$n" --argjson keep "${MIRROR_DONE_SECONDS:-172800}" '
     def busy: .active or .pending or ((.outcome.done // "" | fromdateiso8601? // 0) > $now - 1800);
     # Done: out of the rounds at once without a pull request, with one after MIRROR_DONE_SECONDS (2 days). The Lease stays.
     def old: ((.mirror // "") | test("^ai:done( |$)")) and (((.prs // []) | length) == 0
       or ((.renewed // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // $now) < $now - $keep);
-    # While a run waits or works only a few of the idle tasks go with it
-    ((map(select(.active or .pending or (.slot_wait // false))) | length) > 0) as $hot
-    | (if $hot then $nb else $n end) as $n
-    | (map(select(.active or .pending or (.slot_wait // false))) + map(select(busy and ((.active or .pending or (.slot_wait // false)) | not)))) + (map(select((busy or old) | not)) | . as $i | length as $l
+    (map(select(.active or .pending or (.slot_wait // false))) + map(select(busy and ((.active or .pending or (.slot_wait // false)) | not)))) + (map(select((busy or old) | not)) | . as $i | length as $l
       | if $l <= $n then $i else ($i + $i)[($at % $l):($at % $l) + $n] end) | .[]' "$1"
-  echo $(( at + MIRROR_IDLE_PER_TICK )) > "$STATE/mirror.cursor"
+  echo $(( at + n )) > "$STATE/mirror.cursor"
 }
 
 # mirror_digest LEASES: once a day from NEEDS_HUMAN_DIGEST_HOUR (UTC, 6), a comment on NEEDS_HUMAN_DIGEST_ISSUE
