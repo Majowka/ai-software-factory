@@ -580,7 +580,9 @@ mirror_tick() {
   # Old cache entries (tasks gone for two days)
   find "$MCACHE" -type f -mmin +2880 -delete 2>/dev/null
   # (the sweeps and the digest are not urgent: not after a pass that ran over its budget)
-  [ "$over" = 0 ] || return 0
+  # (unless the last one is older than 30 minutes: continuously hot runs must not starve them)
+  if [ "$over" = 1 ] && [ -n "$(find "$MCACHE/sweeps.last" -mmin -30 2>/dev/null)" ]; then return 0; fi
+  : > "$MCACHE/sweeps.last"
   mirror_sweep_closed "$m" || true
   mirror_sweep_idle "$m" || true
   [ "$m" = enforce ] && mirror_digest "$STATE/mleases.jsonl"
