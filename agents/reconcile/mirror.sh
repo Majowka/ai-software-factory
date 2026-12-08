@@ -24,7 +24,7 @@
 # (issue and pull request), within the shared write budget (gh-budget.sh). Before it: the intent goes to the task Lease
 # (ai-factory/mirror-intent, finished by the next tick if the request dies half way) and the issue's labels are read
 # again (a change since the tick read skips the write). After it: ai-factory/mirror on the Lease, and the write in
-# MIRROR_ECHO_FILE (target, label, time) so the input step can tell the bot's own label events from people's.
+# MIRROR_ECHO_FILE (target, label, time, w for a label write of mirror_write) so the input step can tell the bot's own label events from people's.
 # observe: logs every transition it would write, writes nothing.
 
 MIRROR_LABELS="ai:backlog ai:triage ai:queued ai:working ai:review ai:merge ai:done ai:needs-human"
@@ -298,7 +298,16 @@ mirror_slot_waits() {
   : > "$1"
   [ "$(kapi GET "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases?labelSelector=ai-factory%2Fllm-queue" "$STATE/mq.json")" = 200 ] || return 0
   [ "$(jq '.items | length' "$STATE/mq.json" 2>/dev/null || echo 0)" -gt 0 ] || return 0
-  [ "$(kapi GET "/apis/tekton.dev/v1/namespaces/${ns}/taskruns?labelSelector=tekton.dev%2FpipelineRun&limit=500" "$STATE/mtr.json")" = 200 ] || return 0
+  # All pages (a TaskRun beyond the first 500 would make a waiting run look as working)
+  local cont="" page=0 code
+  jq -n '{items: []}' > "$STATE/mtr.json"
+  while [ "$page" -lt 10 ]; do
+    code="$(kapi GET "/apis/tekton.dev/v1/namespaces/${ns}/taskruns?labelSelector=tekton.dev%2FpipelineRun&limit=500${cont:+&continue=$cont}" "$STATE/mtr.page.json")"
+    [ "$code" = 200 ] || return 0
+    jq -s '{items: (.[0].items + .[1].items)}' "$STATE/mtr.json" "$STATE/mtr.page.json" > "$STATE/mtr.new" 2>/dev/null && mv "$STATE/mtr.new" "$STATE/mtr.json" || return 0
+    cont="$(jq -r '.metadata.continue // empty' "$STATE/mtr.page.json")"; [ -n "$cont" ] || break
+    page=$((page + 1))
+  done
   jq -r --slurpfile q "$STATE/mq.json" '
     ([$q[0].items[] | select((.spec.holderIdentity // "") != "")
       | select((((.spec.renewTime // "1970-01-01T00:00:00Z") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // 0) + (.spec.leaseDurationSeconds // 90) + 30) > now)
@@ -647,7 +656,7 @@ mirror_card_moved() {
   last="$(awk -v k="$2" '$1 == k && $3 > t { t = $3 } END { print t + 0 }' "$MIRROR_ECHO_FILE" 2>/dev/null)"
   # The card sits in the column of the state the bot itself wrote last: sync.sh moved it there after the label write (its card
   # write is later than the echo), so it is not a person's move (mesh-manager#7248: ai:queued was never replaced by ai:working)
-  botl="$(awk -v k="$2" '$1 == k && $2 ~ /^ai:/ && $3 >= t { t = $3; l = $2 } END { print l }' "$MIRROR_ECHO_FILE" 2>/dev/null)"
+  botl="$(awk -v k="$2" '$1 == k && $2 ~ /^ai:/ && $4 == "w" && $3 >= t { t = $3; l = $2 } END { print l }' "$MIRROR_ECHO_FILE" 2>/dev/null)"
   [ -z "$botl" ] || [ "$name" != "$(sync_status "$botl")" ] || return 1
   [ "$at_s" -gt $(( ${last:-0} + 2 )) ]
 }
@@ -703,7 +712,7 @@ mirror_write() {
   code="$(gql "$body" "$STATE/mut.json")"
   if [ "$code" != 200 ]; then echo "mirror: ${task} -> ${label} failed (HTTP ${code})" >&2; return 1; fi
   echo "$(date -u +%FT%TZ) mirror: ${task} -> ${label}${reason:+ (${reason})} ($count mutations, one request)"
-  jq -r --arg l "$label" --arg t "$(date +%s)" '.[] | "\(.key) \($l) \($t)"' <<<"$targets" >> "$MIRROR_ECHO_FILE" 2>/dev/null
+  jq -r --arg l "$label" --arg t "$(date +%s)" '.[] | "\(.key) \($l) \($t) w"' <<<"$targets" >> "$MIRROR_ECHO_FILE" 2>/dev/null
   if [ "$label" = ai:needs-human ]; then mirror_needs_human "$task" "$reason" "$issue_json" "$detail"; fi
   mirror_record "$task" "$label" "$reason" enforce
   # Drop the cached issue: its labels changed (next read is a full one)
