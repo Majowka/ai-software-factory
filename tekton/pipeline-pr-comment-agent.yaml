@@ -294,8 +294,11 @@ spec:
               # no re-run): not a ci-fix run, but a fix request all the same; the publish step treats it like one when it changed nothing
               if [ "$MODE" = "comment" ] && [[ "$REQUEST" == "@ai fix "* ]] && [ "$REQUEST" != "@ai fix ci" ]; then touch /workspace/fix-text-request; fi
               if [ "$MODE" = "comment" ] && { [ "$REQUEST" = "@ai fix" ] || [ "$REQUEST" = "@ai fix ci" ]; }; then
-                # The checks may still be running when someone asks: wait for them before reading the logs
-                CI_WAIT_SECONDS=900 bash /config/ci-failures.sh "$REPO_FULL_NAME" "$PR_HEAD" /workspace/ci-failures.md
+                # The checks may still be running when someone asks: wait for them before reading the logs. With review work
+                # already open, only briefly
+                CI_CAP=0
+                if [ "$REQUEST" = "@ai fix" ] && bash /config/pr-open-work.sh "$REPO_FULL_NAME" "$PR_NUMBER" /tmp/open-work.pre && [ -s /tmp/open-work.pre ]; then CI_CAP=180; fi
+                CI_WAIT_SECONDS=900 CI_WAIT_CAP_SECONDS="$CI_CAP" bash /config/ci-failures.sh "$REPO_FULL_NAME" "$PR_HEAD" /workspace/ci-failures.md
                 : > /workspace/open-work.md
                 if [ "$REQUEST" = "@ai fix" ]; then
                   # A bare fix that waited in the queue behind another run of this PR starts on a PR that run may have changed.
@@ -423,7 +426,7 @@ spec:
               if [ "$MODE" != "ci-fix" ] && [ ! -f /workspace/ci-fix-request ]; then
                 # Red CI of the head commit, so that a comment like "fix the build" has the logs. The agent never gets the token.
                 # `@ai fix <text>` may come while the checks still run: wait for them like a bare fix does
-                if [ -f /workspace/fix-text-request ]; then CI_WAIT_SECONDS=900 bash /config/ci-failures.sh "$REPO_FULL_NAME" "$PR_HEAD" /workspace/ci-failures.md
+                if [ -f /workspace/fix-text-request ]; then CI_WAIT_SECONDS=900 CI_WAIT_CAP_SECONDS=180 bash /config/ci-failures.sh "$REPO_FULL_NAME" "$PR_HEAD" /workspace/ci-failures.md
                 else bash /config/ci-failures.sh "$REPO_FULL_NAME" "$PR_HEAD" /workspace/ci-failures.md; fi
               fi
 
