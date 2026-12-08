@@ -26,7 +26,7 @@ budget_note() {
   res="$(tr -d '\r' < "$1" 2>/dev/null | awk -F': *' 'tolower($1) == "x-ratelimit-resource" { v = $2 } END { print v }')"
   case "$res" in search|code_search) return 0 ;; esac
   r="$(tr -d '\r' < "$1" 2>/dev/null | awk -F': *' 'tolower($1) == "x-ratelimit-remaining" { v = $2 } END { print v }')"
-  [ -n "$r" ] && echo "$r $(date +%s)" > "$BUDGET_REMAINING_FILE.tmp" && mv "$BUDGET_REMAINING_FILE.tmp" "$BUDGET_REMAINING_FILE"
+  [ -n "$r" ] && echo "$r $(date +%s)" > "$BUDGET_REMAINING_FILE.$BASHPID.tmp" && mv "$BUDGET_REMAINING_FILE.$BASHPID.tmp" "$BUDGET_REMAINING_FILE"
   return 0
 }
 

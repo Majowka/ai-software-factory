@@ -755,6 +755,70 @@ printf '%s
 ' '{"task":"d1","mirror":"ai:done","prs":[]}' "{\"task\":\"d2\",\"mirror\":\"ai:done\",\"prs\":[\"x\"],\"renewed\":\"$(now_iso -259200)\"}" "{\"task\":\"d3\",\"mirror\":\"ai:done\",\"prs\":[\"x\"],\"renewed\":\"$(now_iso -3600)\"}" > "$w/order.jsonl"
 [ "$(ord)" = "d3 " ] && ok "mirror_order: old done tasks are left out" || bad "mirror_order done"
 
+# mget: a prefetched answer is taken once, then GitHub is asked again
+( STATE="$w/pre-t"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"
+  gapi_get() { echo "$1" >> "$STATE/asked"; echo body > "$3"; : > "$4"; echo 200; }
+  echo '{"task":"o/r#5","prs":[]}' > "$STATE/t.jsonl"
+  mirror_prefetch "$STATE/t.jsonl"
+  a="$(mget repos/o/r/issues/5 "" "$STATE/o" "$STATE/h")"; n1="$(wc -l < "$STATE/asked")"
+  b="$(mget repos/o/r/issues/5 "" "$STATE/o" "$STATE/h")"; n2="$(wc -l < "$STATE/asked")"
+  echo "$a $n1 $b $n2" ) > "$w/pre.out"
+[ "$(cat "$w/pre.out")" = "200 1 200 2" ] && ok "mirror_prefetch: the request is made ahead and used once" || bad "prefetch: $(cat "$w/pre.out")"
+
+# mirror_prefetch asks for exactly what mirror_fetch / mirror_review / mirror_gate ask for, and only for the tasks the round takes
+( STATE="$w/pre-t2"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"; MIRROR_PER_TICK=3
+  gapi_get() { echo "$1" >> "$STATE/asked"; echo '{}' > "$3"; : > "$4"; echo 200; }
+  echo '{"is_pr":true}' > "$MCACHE/o_r_issues_7.json"; echo '{"state":"open","head_sha":"abc"}' > "$MCACHE/o_r_pulls_7.json"
+  printf '%s\n' '{"task":"o/r#7","prs":[]}' '{"task":"o/r#8","mirror":"ai:done","prs":[]}' '{"task":"o/r#9","prs":[]}' '{"task":"o/r#10","prs":[]}' '{"task":"o/r#11","prs":[]}' > "$STATE/t.jsonl"
+  mirror_prefetch "$STATE/t.jsonl"
+  sort "$STATE/asked" | tr '\n' ' ' ) > "$w/pre2.out"
+[ "$(cat "$w/pre2.out")" = "repos/o/r/commits/abc/check-runs?check_name=Maintainer%20Gate repos/o/r/issues/7 repos/o/r/issues/9 repos/o/r/pulls/7 repos/o/r/pulls/7/reviews?per_page=100 " ] \
+  && ok "mirror_prefetch: the paths of mirror_fetch / review / gate, the first MIRROR_PER_TICK tasks, no finished one without a pull request" || bad "prefetch paths: $(cat "$w/pre2.out")"
+
+# The same request is made once even when a task lists its own key
+( STATE="$w/pre-t4"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"
+  gapi_get() { echo "$1" >> "$STATE/asked"; echo '{}' > "$3"; : > "$4"; echo 200; }
+  echo '{"task":"o/r#5","prs":["o/r#5"]}' > "$STATE/t.jsonl"
+  mirror_prefetch "$STATE/t.jsonl"; sort "$STATE/asked" | uniq -d | wc -l ) > "$w/pre4.out"
+[ "$(cat "$w/pre4.out")" = 0 ] && ok "mirror_prefetch: no request twice" || bad "prefetch duplicates: $(cat "$w/pre4.out")"
+
+# A 403 without a rate limit sign and a 429 in one prefetch: the 429 is still heard
+( STATE="$w/pre-t6"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"; MIRROR_PARALLEL=6
+  gapi_get() { echo body > "$3"; : > "$4"; case "$1" in */issues/5) echo 403 ;; *) echo 429 ;; esac; }
+  backoff() { case "$1" in *) [ "$(grep -c . "$STATE/b" 2>/dev/null)" ] ; echo "$1" >> "$STATE/b"; [ "$(wc -l < "$STATE/b")" -ge 2 ] ;; esac; }
+  printf '%s\n' '{"task":"o/r#5","prs":[]}' '{"task":"o/r#6","prs":[]}' > "$STATE/t.jsonl"
+  mirror_prefetch "$STATE/t.jsonl"; wc -l < "$STATE/b" ) > "$w/pre6.out"
+[ "$(cat "$w/pre6.out")" = 2 ] && ok "mirror_prefetch: a 403 without a rate limit sign does not hide a later 429" || bad "prefetch 403+429: $(cat "$w/pre6.out")"
+
+# Two rate limit answers: the longest wait stays; MIRROR_PARALLEL=08 is no octal error; with a hot task the idle ones are not prefetched
+( STATE="$w/pre-t7"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"; MIRROR_PARALLEL=18446744073709551624; BACKOFF_FILE="$STATE/bo"
+  gapi_get() { echo body > "$3"; : > "$4"; case "$1" in */issues/5) echo 429 ;; *) echo 429 ;; esac; }
+  backoff() { case "$1" in *) if [ -f "$STATE/b1" ]; then echo $(( $(date +%s) + 60 )) > "$BACKOFF_FILE"; else : > "$STATE/b1"; echo $(( $(date +%s) + 3600 )) > "$BACKOFF_FILE"; fi ;; esac; }
+  printf '%s\n' '{"task":"o/r#5","prs":[]}' '{"task":"o/r#6","prs":[]}' > "$STATE/t.jsonl"
+  mirror_prefetch "$STATE/t.jsonl"; [ "$(cat "$BACKOFF_FILE")" -gt $(( $(date +%s) + 3000 )) ] && echo longest ) > "$w/pre7.out"
+[ "$(cat "$w/pre7.out")" = longest ] && ok "mirror_prefetch: of several rate limit answers the longest wait stays, a huge MIRROR_PARALLEL falls back to 6" || bad "prefetch longest: $(cat "$w/pre7.out")"
+( STATE="$w/pre-t8"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"; MIRROR_PER_TICK=10
+  gapi_get() { echo "$1" >> "$STATE/asked"; echo '{}' > "$3"; : > "$4"; echo 200; }
+  printf '%s\n' '{"task":"o/r#5","active":true,"prs":[]}' '{"task":"o/r#6","prs":[]}' "{\"task\":\"o/r#7\",\"outcome\":{\"done\":\"$(now_iso -60)\"},\"prs\":[]}" > "$STATE/t.jsonl"
+  mirror_prefetch "$STATE/t.jsonl"; sort "$STATE/asked" | tr '\n' ' ' ) > "$w/pre8.out"
+[ "$(cat "$w/pre8.out")" = "repos/o/r/issues/5 " ] && ok "mirror_prefetch: with a hot task the idle ones wait for the live read" || bad "prefetch hot: $(cat "$w/pre8.out")"
+
+# A failed prefetch (000000) is asked again live
+( STATE="$w/pre-t5"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"
+  gapi_get() { echo "$1" >> "$STATE/asked"; echo '{}' > "$3"; : > "$4"; if [ ! -s "$STATE/asked.1" ]; then echo x > "$STATE/asked.1"; echo 000000; else echo 200; fi; }
+  echo '{"task":"o/r#5","prs":[]}' > "$STATE/t.jsonl"
+  mirror_prefetch "$STATE/t.jsonl"; mget repos/o/r/issues/5 "" "$STATE/o" "$STATE/h" ) > "$w/pre5.out"
+[ "$(cat "$w/pre5.out")" = 200 ] && ok "mirror_prefetch: a failed prefetch (000000) is asked again" || bad "prefetch 000000: $(cat "$w/pre5.out")"
+
+# A 429 of a prefetch nobody takes is still heard
+( STATE="$w/pre-t3"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"
+  gapi_get() { echo body > "$3"; : > "$4"; echo 429; }
+  backoff() { echo "$1" >> "$STATE/backoff"; }
+  echo '{"task":"o/r#5","prs":[]}' > "$STATE/t.jsonl"
+  mirror_prefetch "$STATE/t.jsonl"
+  [ -s "$STATE/backoff" ] && echo heard ) > "$w/pre3.out"
+[ "$(cat "$w/pre3.out")" = heard ] && ok "mirror_prefetch: a 429 of an untaken request calls backoff" || bad "prefetch 429: $(cat "$w/pre3.out")"
+
 # Tick: o/r#70 has an active run (labels: ai:review on the issue, none on PR o/r#71) -> working on both
 mrun() { jq -cn --arg n "$1" --arg k "$2" --argjson p "$3" '{name: $n, key: $k, pending: $p, done: null}'; }
 { mrun issue-agent-run-m1 o/r#70 false; mrun issue-agent-run-m2 o/r#72 true; } > "$STATE_DIR/runs.jsonl"
