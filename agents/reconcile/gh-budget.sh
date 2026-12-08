@@ -30,9 +30,15 @@ budget_note() {
   return 0
 }
 
-# budget_take N: takes N writes. 0 when they may go out now (after the 1 s gap), 1 with the reason in BUDGET_WHY.
+# budget_take N [hi]: takes N writes. 0 when they may go out now (after the 1 s gap), 1 with the reason in BUDGET_WHY.
+# The state labels of the mirror (hi) may use the whole GH_WRITE_BUDGET; every other writer (cards, reactions, comments, sweeps)
+# leaves GH_LABEL_RESERVE of it (a fifth) to them, so a busy hour never holds ai:* labels back. Every write is noted with its
+# caller (second column), and a refusal for the hour names the callers (at most once in 10 minutes).
 budget_take() {
-  local n="${1:-1}" now hour minute rem last
+  local n="${1:-1}" prio="${2:-}" now hour minute rem last limit="$GH_WRITE_BUDGET" who
+  [ "$prio" = hi ] || limit=$(( GH_WRITE_BUDGET - ${GH_LABEL_RESERVE:-$(( GH_WRITE_BUDGET / 5 ))} ))
+  # (a reserve of the whole budget or more would stop every other writer: it keeps at least a tenth)
+  [ "$limit" -ge $(( GH_WRITE_BUDGET / 10 )) ] || limit=$(( GH_WRITE_BUDGET / 10 ))
   now="$(date +%s)"; BUDGET_WHY=""
   if [ "$(cat "${BACKOFF_FILE:-/dev/null}" 2>/dev/null || echo 0)" -gt "$now" ] 2>/dev/null; then
     BUDGET_WHY="GitHub asked to wait until $(date -u -d "@$(cat "$BACKOFF_FILE")" +%TZ)"; return 1
@@ -40,11 +46,19 @@ budget_take() {
   rem="$(awk '{ print $1 }' "$BUDGET_REMAINING_FILE" 2>/dev/null)"
   if [ -n "$rem" ] && [ "$rem" -lt "$GH_MIN_REMAINING" ] 2>/dev/null; then BUDGET_WHY="rate limit remaining ${rem}"; return 1; fi
   hour="$(budget_count 3600)"; minute="$(budget_count 60)"
-  if [ $((hour + n)) -gt "$GH_WRITE_BUDGET" ]; then BUDGET_WHY="${hour} writes in the last hour (budget ${GH_WRITE_BUDGET})"; return 1; fi
+  if [ $((hour + n)) -gt "$limit" ]; then
+    BUDGET_WHY="${hour} writes in the last hour (budget ${limit})"
+    if [ -z "$(find "$BUDGET_FILE.said" -mmin -10 2>/dev/null)" ]; then
+      : > "$BUDGET_FILE.said"
+      echo "$(date -u +%FT%TZ) budget: ${hour} writes in the last hour by caller: $(awk -v t=$(( now - 3600 )) '$1 > t { c[$2 == "" ? "?" : $2]++ } END { for (k in c) printf "%s=%d ", k, c[k] }' "$BUDGET_FILE" 2>/dev/null)" >&2
+    fi
+    return 1
+  fi
   if [ $((minute + n)) -gt "$GH_WRITE_PER_MIN" ]; then BUDGET_WHY="${minute} writes in the last minute (${GH_WRITE_PER_MIN})"; return 1; fi
   last="$(tail -n1 "$BUDGET_FILE" 2>/dev/null | awk '{ print $1 }')"
   [ -n "$last" ] && [ "$last" -ge "$now" ] 2>/dev/null && { sleep 1; now="$(date +%s)"; }
-  for _ in $(seq "$n"); do echo "$now" >> "$BUDGET_FILE"; done
+  who="${FUNCNAME[1]:-?}"
+  for _ in $(seq "$n"); do echo "$now $who" >> "$BUDGET_FILE"; done
   # Forget what is older than an hour
   if [ $((RANDOM % 20)) -eq 0 ]; then
     awk -v t=$((now - 3600)) '$1 > t' "$BUDGET_FILE" > "$BUDGET_FILE.tmp" 2>/dev/null && mv "$BUDGET_FILE.tmp" "$BUDGET_FILE"

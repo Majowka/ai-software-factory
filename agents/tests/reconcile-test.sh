@@ -528,6 +528,9 @@ printf 'HTTP/2 200\r\nX-RateLimit-Remaining: 24\r\nX-RateLimit-Resource: search\
 printf 'HTTP/2 200\r\nX-RateLimit-Remaining: 4500\r\nX-RateLimit-Resource: graphql\r\n\r\n' > "$w/b/h"; budget_note "$w/b/h"
 [ "$(awk '{ print $1 }' "$BUDGET_REMAINING_FILE")" = 4500 ] && ok "budget: a graphql / core answer's rate limit is kept" || bad "graphql remaining: $(cat "$BUDGET_REMAINING_FILE")"
 budget_take 1 && [ "$(budget_count 3600)" = 1 ] && ok "budget: a write is counted" || bad "budget count: $(budget_count 3600)"
+# Priority: the mirror's state labels (hi) may use the whole budget, other writers leave a fifth of it
+: > "$BUDGET_FILE"; rm -f "$BACKOFF_FILE" "$BUDGET_REMAINING_FILE"; for _ in 1 2 3 4 5 6 7 8; do echo "$(date +%s) x" >> "$BUDGET_FILE"; done
+( GH_WRITE_BUDGET=10 GH_WRITE_PER_MIN=70; ! budget_take 1 && budget_take 1 hi && budget_take 1 hi && ! budget_take 1 hi ) && ok "budget: state labels (hi) use the reserve of the budget, the rest does not" || bad "budget priority"
 
 # Heartbeat Lease: merge patch, created on 404
 : > "$w/k8s.log"; hb=404
