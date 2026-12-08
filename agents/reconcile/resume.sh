@@ -57,7 +57,7 @@ resume_runs() {
         "\($run) \($run | sub("-resume[0-9]+$"; ""))-resume\(($r.attempt // 0) + 1) \(($r.attempt // 0) + 1) \($r.class) \($r.max) \($ended + ($r.retry_after_s // 0) | floor)"
       else empty end' \
     ${RS_DIR}/rf.json 2> ${RS_DIR}/resume.err > ${RS_DIR}/resume.txt \
-    || echo "resume: could not read the report-failure results, no run is resumed this tick: $(head -c 300 ${RS_DIR}/resume.err)" >&2
+    || { : > ${RS_DIR}/resume.txt; echo "resume: could not read the report-failure results, no run is resumed this tick: $(head -c 300 ${RS_DIR}/resume.err)" >&2; }
   while read -r run new attempt class max notbefore; do
     grep -qxF "$new" ${RS_DIR}/resumed.txt 2>/dev/null && continue
     # The issue / PR was closed after this run started (container reconcile): no resume
