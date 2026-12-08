@@ -1517,6 +1517,10 @@ card_name="Triage"; card_at="$(date -u -d '-30 minutes' +%FT%TZ)"
 ! mirror_card_moved IT200 o/r#200 ai:backlog && ok "mirror: a move older than SYNC_HUMAN_HOLD no longer holds the mirror back" || bad "card old move"
 card_at="$(date -u -d '-9 seconds' +%FT%TZ)"; printf 'o/r#200 ai:triage %s\n' "$(date +%s)" > "$MIRROR_ECHO_FILE"
 ! mirror_card_moved IT200 o/r#200 ai:backlog && ok "mirror: the card write of the bot itself (echo at the same time) is not a person's move" || bad "card own write"
+card_name="W kolejce"; card_at="$(date -u -d '-9 seconds' +%FT%TZ)"; printf 'o/r#200 ai:queued %s\n' "$(( $(date +%s) - 100 ))" > "$MIRROR_ECHO_FILE"
+! mirror_card_moved IT200 o/r#200 ai:working && ok "mirror: a card sync moved to the column of the bot's own last label (ai:queued) is not a person's move (mm#7248)" || bad "card own sync move"
+printf 'o/r#200 ai:working %s\n' "$(( $(date +%s) - 100 ))" > "$MIRROR_ECHO_FILE"
+mirror_card_moved IT200 o/r#200 ai:review && ok "mirror: a card a person moved to W kolejce over the bot's ai:working still holds the mirror back" || bad "card person move over working"
 
 # --- review_drop_tick: a review dropped at the daily limit is said on the pull request (review-drop.sh) ---
 now="$(date +%s)"

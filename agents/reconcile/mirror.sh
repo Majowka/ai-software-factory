@@ -637,7 +637,7 @@ mirror_wakes_pending() {
 # LABEL's, set within SYNC_HUMAN_HOLD seconds and later than the bot's last label write of the task: a person's move the
 # input step has not taken yet. The card is read again (1 on an error or otherwise).
 mirror_card_moved() {
-  local cur name at_s last
+  local cur name at_s last botl
   cur="$(sync_item_status "$1")" || return 1
   name="${cur%%$'\t'*}"
   case "$name" in Backlog|Triage|"W kolejce") ;; *) return 1 ;; esac
@@ -645,6 +645,10 @@ mirror_card_moved() {
   at_s="$(jq -rn --arg t "${cur#*$'\t'}" '$t | fromdateiso8601? // 0')"
   [ $(( $(date +%s) - at_s )) -lt "${SYNC_HUMAN_HOLD:-900}" ] || return 1
   last="$(awk -v k="$2" '$1 == k && $3 > t { t = $3 } END { print t + 0 }' "$MIRROR_ECHO_FILE" 2>/dev/null)"
+  # The card sits in the column of the state the bot itself wrote last: sync.sh moved it there after the label write (its card
+  # write is later than the echo), so it is not a person's move (mesh-manager#7248: ai:queued was never replaced by ai:working)
+  botl="$(awk -v k="$2" '$1 == k && $2 ~ /^ai:/ && $3 >= t { t = $3; l = $2 } END { print l }' "$MIRROR_ECHO_FILE" 2>/dev/null)"
+  [ -z "$botl" ] || [ "$name" != "$(sync_status "$botl")" ] || return 1
   [ "$at_s" -gt $(( ${last:-0} + 2 )) ]
 }
 
