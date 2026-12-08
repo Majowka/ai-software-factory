@@ -782,6 +782,13 @@ printf '%s
   mirror_prefetch "$STATE/t.jsonl"; sort "$STATE/asked" | uniq -d | wc -l ) > "$w/pre4.out"
 [ "$(cat "$w/pre4.out")" = 0 ] && ok "mirror_prefetch: no request twice" || bad "prefetch duplicates: $(cat "$w/pre4.out")"
 
+# A failed prefetch (000000) is asked again live
+( STATE="$w/pre-t5"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"
+  gapi_get() { echo "$1" >> "$STATE/asked"; echo '{}' > "$3"; : > "$4"; if [ ! -s "$STATE/asked.1" ]; then echo x > "$STATE/asked.1"; echo 000000; else echo 200; fi; }
+  echo '{"task":"o/r#5","prs":[]}' > "$STATE/t.jsonl"
+  mirror_prefetch "$STATE/t.jsonl"; mget repos/o/r/issues/5 "" "$STATE/o" "$STATE/h" ) > "$w/pre5.out"
+[ "$(cat "$w/pre5.out")" = 200 ] && ok "mirror_prefetch: a failed prefetch (000000) is asked again" || bad "prefetch 000000: $(cat "$w/pre5.out")"
+
 # A 429 of a prefetch nobody takes is still heard
 ( STATE="$w/pre-t3"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"
   gapi_get() { echo body > "$3"; : > "$4"; echo 429; }

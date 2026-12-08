@@ -59,9 +59,9 @@ mget() {
   p="$(pre_file "$1" "$2")"
   if [ -s "$p.code" ]; then
     code="$(cat "$p.code")"
-    if [ "$code" != 000 ]; then
-      cp "$p.body" "$3" 2>/dev/null; cp "$p.head" "$4" 2>/dev/null; rm -f "$p".*; echo "$code"; return
-    fi
+    # Only a real HTTP status is an answer (a failed connection gives 000 or 000000): else asked again
+    case "$code" in [1-5][0-9][0-9])
+      cp "$p.body" "$3" 2>/dev/null; cp "$p.head" "$4" 2>/dev/null; rm -f "$p".*; echo "$code"; return ;; esac
     rm -f "$p".*
   fi
   gapi_get "$1" "$2" "$3" "$4"
@@ -98,7 +98,9 @@ mirror_prefetch() {
   ( while read -r path etag; do
       p="$(pre_file "$path" "$etag")"
       { gapi_get "$path" "$etag" "$p.body" "$p.head" > "$p.tmp" && mv "$p.tmp" "$p.code"; } &
-      n=$((n + 1)); [ $(( n % MIRROR_PARALLEL )) -ne 0 ] || wait
+      n=$((n + 1))
+      # After a batch: GitHub asked to wait (403 / 429) -> no further batch
+      if [ $(( n % MIRROR_PARALLEL )) -eq 0 ]; then wait; grep -qlE '^(403|429)$' "$STATE"/pre/*.code 2>/dev/null && break; fi
     done < "$list"; wait )
   # A rate limit answer of a request nobody takes (the round skips the task) must still be heard: back off now
   for p in "$STATE"/pre/*.code; do
@@ -531,6 +533,8 @@ mirror_tick() {
   mirror_order "$STATE/mtasks.all" "$now" > "$STATE/mtasks.jsonl"
   jq -se 'any(.[]; .active or .pending or (.slot_wait // false))' "$STATE/mtasks.jsonl" >/dev/null 2>&1 && hot_any=1
   mirror_prefetch "$STATE/mtasks.jsonl"
+  # GitHub asked to wait during the prefetch: no round, no fallback requests
+  [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && return 1
   t1="$(date +%s)"
   while IFS= read -r line; do
     [ "$n" -lt "$MIRROR_PER_TICK" ] || break
