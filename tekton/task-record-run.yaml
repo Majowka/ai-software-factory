@@ -29,7 +29,7 @@ spec:
   workspaces:
     - name: work
       mountPath: /workspace
-      readOnly: true
+      # Not readOnly: the last step (trim-workspace) removes the dependency caches. The other steps only read.
       optional: true
   results:
     - name: summary
