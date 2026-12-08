@@ -5856,7 +5856,7 @@ data:
           result: (.result // "unknown"), repo: (.repo // "unknown")}, values: [[$ns, (del(.author) | tojson)]]}]}' "$file" > /tmp/loki-body.json
       t0=$SECONDS
       # Up to LOKI_TRIES attempts (default 3) with a backoff of 2 s, 4 s...: a one-off HTTP 000 (connect failure) or 429/5xx must not
-      # lose the entry. Other 4xx are final. Every attempt has to fit the time budget; the sleeps count into it.
+      # lose the entry. Other 4xx are final. The budget is checked between attempts, so one entry can overrun LOKI_BUDGET_S by up to one sleep plus one attempt (about 14 s at most); the sleeps count into it.
       local try=1 tries="${LOKI_TRIES:-3}"
       while :; do
         # credentials through stdin (-K -), not in the argument list (visible in /proc)
