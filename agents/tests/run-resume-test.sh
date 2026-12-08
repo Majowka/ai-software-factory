@@ -223,3 +223,10 @@ for f in issue-agent issue-comment-agent pr-comment-agent triage-agent pr-review
 done
 ok "pipelines: report-failure of every resumed pipeline mounts the work workspace"
 echo "all run-resume tests passed"
+
+# --- jq compatibility of resume.sh (the pods run jq 1.6: `end` is a keyword there, `$end` did not compile and no
+# resume was ever created, 2026-12-08) -----------------------------------------------------------------------------
+if grep -nE '\$(end|def|if|then|elif|else|as|reduce|foreach|try|catch|label|import|include|and|or|not)\b' "$repo_root/agents/reconcile/resume.sh" | grep -vE '\$\{|"\$(label|def|try)' >/dev/null; then
+  fail "resume.sh uses a jq 1.6 keyword as a variable name"
+fi
+ok "resume.sh: no jq keyword used as a variable name"

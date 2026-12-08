@@ -49,14 +49,15 @@ resume_runs() {
   # when an engine is usable), the mirror shows it as ai:queued "czeka na limit do X" (I5), and run-pruner cannot lose it.
   jq -r '.items[] | .metadata.labels["tekton.dev/pipelineRun"] as $run
     | ([.status.results[]? | select(.name == "resume") | .value | (if type == "string" then (fromjson? // {}) else . end)] | first // {}) as $r
-    | ((.status.completionTime // .metadata.creationTimestamp) | fromdateiso8601? // now) as $end
+    | ((.status.completionTime // .metadata.creationTimestamp) | fromdateiso8601? // now) as $ended
     | if $run != null and ($r.after // "") != "" and ($r.attempt // 0) > 0 and ($r.after | fromdateiso8601) <= now then
         "\($run) \($run | sub("-resume[0-9]+$"; ""))-resume\($r.attempt) \($r.attempt) \($r.class // "transient") \($r.max // 0) 0"
       elif $run != null and ($r.too_long // false) and (($r.class // "") | IN("quota", "rate-limit")) and (($r.retry_after_s // 0) > 0)
         and (($r.attempt // 0) < ($r.max // 0)) then
-        "\($run) \($run | sub("-resume[0-9]+$"; ""))-resume\(($r.attempt // 0) + 1) \(($r.attempt // 0) + 1) \($r.class) \($r.max) \($end + ($r.retry_after_s // 0) | floor)"
+        "\($run) \($run | sub("-resume[0-9]+$"; ""))-resume\(($r.attempt // 0) + 1) \(($r.attempt // 0) + 1) \($r.class) \($r.max) \($ended + ($r.retry_after_s // 0) | floor)"
       else empty end' \
-    ${RS_DIR}/rf.json 2>/dev/null > ${RS_DIR}/resume.txt
+    ${RS_DIR}/rf.json 2> ${RS_DIR}/resume.err > ${RS_DIR}/resume.txt \
+    || echo "resume: could not read the report-failure results, no run is resumed this tick: $(head -c 300 ${RS_DIR}/resume.err)" >&2
   while read -r run new attempt class max notbefore; do
     grep -qxF "$new" ${RS_DIR}/resumed.txt 2>/dev/null && continue
     # The issue / PR was closed after this run started (container reconcile): no resume
