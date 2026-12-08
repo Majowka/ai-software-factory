@@ -991,7 +991,7 @@ data:
       { jq -c '{k: "agy-result", result: .}' "$3" 2>/dev/null || { printf '{"k":"agy-raw","text":%s}\n' "$(head -c 200000 "$3" 2>/dev/null | jq -Rs . 2>/dev/null || echo '""')"; }; } \
         | debug_trim | head -c "$(debug_room "$debug_dir/${n}-agy.jsonl")" | debug_scrub >> "$debug_dir/${n}-agy.jsonl" 2>/dev/null || true
       while IFS= read -r f; do
-        case "$f" in *[Aa]uth*|*[Tt]oken*|*[Cc]redential*|*[Ss]ecret*|*[Kk]ey*|*/skills/*|*/.agy-usage.json) continue ;; esac
+        case "${f#"$HOME"/}" in *[Aa]uth*|*[Tt]oken*|*[Cc]redential*|*[Ss]ecret*|*[Kk]ey*|*/skills/*|*/.agy-usage.json) continue ;; esac
         [ -f "$f" ] && [ ! -L "$f" ] && [ "$(stat -c %s "$f" 2>/dev/null || echo 0)" -le 5000000 ] || continue
         { jq -c --arg p "${f#"$HOME"/}" '{k: "session-file", path: $p, content: .}' "$f" 2>/dev/null \
             || jq -Rcs --arg p "${f#"$HOME"/}" '{k: "session-file", path: $p, text: .}' "$f" 2>/dev/null; } \
