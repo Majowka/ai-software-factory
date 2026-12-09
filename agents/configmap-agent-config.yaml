@@ -3077,6 +3077,9 @@ data:
       # that is never closed, stay in the scan too (the shell runs the substitution). mm round 7 (PR 6984): two notes that merely mentioned
       # the path were refused. Only that exact heredoc form is skipped, and only when it is the whole command (a later `bash note.md` could run the body); any other command that names the path and redirects is refused.
       cmd="$(printf '%s\n' "$cmd" | awk '
+        function inline_ok(x) {
+          # exactly one shape: python3 -c "import json;json.load(open('review.json'))" (the check of a JSON note); quoting is not interpreted, anything else is a runner
+          return (x ~ /^[[:space:]]*.import json;json\.load\(open\(.[A-Za-z0-9_.-]+.\)\).[[:space:]]*$/) }
         function flush() { for (i = 0; i < n; i++) print held[i]; n = 0 }
         tag != "" { l = $0; sub(/^\t+/, "", l)
           if (l == tag) { if (shell || (!quoted && subst)) flush(); else for (i = 0; i < n; i++) skipped[ns++] = held[i]; tag = ""; n = 0 } else { held[n++] = $0; if ($0 ~ /\$\(|`/) subst = 1 }
@@ -3085,16 +3088,26 @@ data:
         match($0, /(^|[^<])<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+/) {
           t = substr($0, RSTART, RLENGTH); quoted = (t ~ /<<-?[[:space:]]*["'"'"']/); sub(/^[^<]?<<-?[[:space:]]*["'"'"']?/, "", t); tag = t; n = 0; subst = 0
           shell = !($0 ~ /^[[:space:]]*((mkdir|cd)[[:space:]]+[^;&|<>]+(&&|;)[[:space:]]*)*(cat|tee)[[:space:]]+(-a[[:space:]]+)?(>>?[[:space:]]*)?["'"'"']?[^[:space:]"'"'"'<>|;&()`]+\.(md|txt|jsonl?)["'"'"']?([[:space:]]*>[[:space:]]*\/dev\/null)?[[:space:]]*<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+["'"'"']?[[:space:]]*$/ || $0 ~ /^[[:space:]]*((mkdir|cd)[[:space:]]+[^;&|<>]+(&&|;)[[:space:]]*)*cat[[:space:]]*<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+["'"'"']?[[:space:]]*>>?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>|;&()`]+\.(md|txt|jsonl?)["'"'"']?[[:space:]]*$/) }
-        END { if (tag != "") flush(); if (nb > 1 && rest ~ /(^|[^[:alnum:]_])(bash|sh|zsh|dash|source|python[0-9.]*|node|ruby|perl|eval|exec|xargs|php)([^[:alnum:]_]|$)|(^|[;&|[:space:]])\.[[:space:]]+[^[:space:]]|(^|[;&|[:space:]])\.\//) for (i = 0; i < ns; i++) print skipped[i] }')"
+        END { if (tag != "") flush(); r = rest; inl = rest; if (gsub(/(python[0-9.]*|node|ruby|perl)[[:space:]]+-[ce]/, "&", rest) == 1 && sub(/.*(python[0-9.]*|node|ruby|perl)[[:space:]]+-[ce]/, "", inl) && inline_ok(inl)) gsub(/(python[0-9.]*|node|ruby|perl)[[:space:]]+-[ce]/, "", r); if (nb > 1 && r ~ /(^|[^[:alnum:]_])(bash|sh|zsh|dash|source|python[0-9.]*|node|ruby|perl|eval|exec|xargs|php)([^[:alnum:]_]|$)|(^|[;&|[:space:]])\.[[:space:]]+[^[:space:]]|(^|[;&|[:space:]])\.\//) for (i = 0; i < ns; i++) print skipped[i] }')"
       grep -qE '\.github/workflows' <<<"$cmd" || exit 0
       # fd redirects (2>&1, >/dev/null) are no writes
-      w="$(printf '%s' "$cmd" | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g')"
+      # a numeric comparison inside a single-quoted program is no redirect: awk '$1>=85' (an unquoted $x>=0, => and -> keep their >; a quoted segment holding another > is not stripped)
+      w="$(printf '%s' "$cmd" | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g; s/'"'"'[^'"'"'>]*[$][0-9A-Za-z_]+[[:space:]]*>=[[:space:]]*[0-9]+([[:space:]][^'"'"'>]*)?'"'"'//g')"
+      # a bare file name (plan.json) counts as under /workspace/out only when every cd of the command goes to /workspace/out and that cd comes BEFORE the first redirect (cd /workspace/out && ... > plan.json)
+      out_targets='^/workspace/out/([^.$`~]|\.[^.$`~])*$'
+      if [ "$(grep -oE '(^|[;&|[:space:]])cd([[:space:]]+[^[:space:];&|]+)?' <<<"$w" | awk '{print $NF}' | tr '\n' ' ')" = "/workspace/out " ] \
+         && ! grep -qE 'pushd|popd|builtin|command[[:space:]]|\\cd|[(]|\$|`' <<<"$w" \
+         && grep -qE '^[[:space:]]*(mkdir[[:space:]]+[^;&|]+(&&|;|$)[[:space:]]*)?cd[[:space:]]+/workspace/out[[:space:]]*(&&|;|$)' <<<"${w%%>*}" \
+         && ! grep -qF '||' <<<"$w"; then
+        out_targets='^(/workspace/out/)?([^./$`~-]|\.[^./$`~])([^.$`~/]|\.[^.$`~/])*$'
+      fi
       # Plain redirects whose every target is under /workspace/out/ (the notes of the run: plan, review, summary, json) write no workflow, whatever the text says
       # (mm 2026-12-08: echo "...workflows..." > /workspace/out/plan.json was refused). Any write verb or a target elsewhere keeps the scan below.
       if ! grep -qE '(^|[;&|(`[:space:]])(tee|cp|mv|rm|install|patch|truncate|ln)[[:space:]]|sed[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-[a-zA-Z]*i|perl[[:space:]]+-[a-zA-Z]*i|git[[:space:]]+(checkout|restore|apply|rm|mv)' <<<"$w" \
          && ! grep -qE '(^|[^[:alnum:]_])(bash|sh|zsh|dash|source|python[0-9.]*|node|ruby|perl|eval|exec|xargs|php|awk|dd|env|find)([^[:alnum:]_]|$)|of=|(^|[;&|[:space:]])\.[[:space:]]+[^[:space:]]|(^|[;&|[:space:]])\.\/' <<<"$w" \
          && grep -qE '>' <<<"$w" \
-         && ! grep -oE '>>?[[:space:]]*[^[:space:]]*' <<<"$w" | sed -E 's/^>>?[[:space:]]*//; s/^["'"'"']//' | grep -qvE '^/workspace/out/([^.$`~]|\.[^.$`~])*$'; then exit 0; fi
+         && ! grep -qE '>>?[[:space:]]*["'"'"']' <<<"$w" \
+         && ! grep -oE '>>?[[:space:]]*[^[:space:]]*' <<<"$w" | sed -E 's/^>>?[[:space:]]*//; s/^["'"'"']//' | grep -qvE "$out_targets"; then exit 0; fi
       # Any redirect is a write once the command (without the skipped note bodies) names the workflows path: judging the target text
       # (quotes, escaped newlines, >&file, $var, cd into the directory) is a never-ending list of bypasses, so the target is not parsed.
       grep -qE '>|(^|[;&|(`[:space:]])(tee|cp|mv|rm|install|patch|truncate|ln)[[:space:]]|sed[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-[a-zA-Z]*i|perl[[:space:]]+-[a-zA-Z]*i|git[[:space:]]+(checkout|restore|apply|rm|mv)' <<<"$w" || exit 0

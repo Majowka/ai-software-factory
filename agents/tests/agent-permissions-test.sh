@@ -414,7 +414,25 @@ deny = [("Edit", "/workspace/repo/.github/workflows/ci-backend.yml"), ("Write", 
         ("Bash", "cat <<'E' > a.md; bash a.md\ncp x .github/workflows/ci.yml\nE"),
         ("Bash", "echo \"x\" > /workspace/out/../repo/.github/workflows/ci.yml"), ("Bash", "echo x > /workspace/out/a; cp x .github/workflows/ci.yml"),
         ("Bash", "echo x > /workspace/out/a; python3 -c \"open('.github/workflows/ci.yml','w').write('x')\""), ("Bash", "echo x > /workspace/out/a; dd of=.github/workflows/ci.yml"),
-        ("Bash", "d=../repo/.github/workflows; echo x > /workspace/out/$d/ci.yml"), ("Bash", "echo x > /workspace/out/a; bash s.sh # .github/workflows")]
+        ("Bash", "d=../repo/.github/workflows; echo x > /workspace/out/$d/ci.yml"), ("Bash", "echo x > /workspace/out/a; bash s.sh # .github/workflows"),
+        ("Bash", "cd /workspace/out && echo '.github/workflows' > plan.json; cp x .github/workflows/ci.yml"), ("Bash", "cd /workspace/out && echo x > ../repo/.github/workflows/ci.yml"),
+        ("Bash", "cd /workspace/out && cat > plan.md <<'E'\ncp x .github/workflows/ci.yml\nE\npython3 -c 'import os;os.system(open(\"plan.md\").read())'"),
+        ("Bash", "cd /workspace/out && cat > plan.md <<'E'\ncp x .github/workflows/ci.yml\nE\npython3 -c \"import json;json.load(open('plan.md'));import os\""),
+        ("Bash", "echo '.github/workflows' > ci.yml; cd /workspace/out"),
+        ("Bash", "echo evil \"'\" > .github/workflows/target.yml; echo $x>=1 \"'\""), ("Bash", "mkdir -p =0; echo .github/workflows \"'\" $x>=0/../.github/workflows/new.yml \"'\""), ("Bash", "false && cd /workspace/out; echo .github/workflows > new.yml"),
+        ("Bash", "cd /workspace/out || echo .github/workflows > plan.json"),
+        ("Bash", "mkdir -p =0; echo .github/workflows $x>=0/../.github/workflows/new.yml"), ("Bash", "cd /workspace/out && mkdir -p \"a b\" && echo .github/workflows > \"a b/../../repo/.github/workflows/new.yml\""),
+        ("Bash", "echo .github/workflows > \"/workspace/out/a b/../../repo/.github/workflows/new.yml\""),
+        ("Bash", "cd /workspace/out && pushd /workspace/repo/.github/workflows && echo '.github/workflows' > ci.yml"), ("Bash", "cd /workspace/out && (cd ../repo/.github/workflows && echo '.github/workflows' > ci.yml)"),
+        ("Bash", "cd /workspace/out && cd && echo '.github/workflows' > plan.json"), ("Bash", "cd /workspace/out && builtin cd /workspace/repo/.github/workflows && echo x > ci.yml"),
+        ("Bash", "cd /workspace/out && cat > plan.md <<'E'\ncp x .github/workflows/ci.yml\nE\npython3 -c \"import json\"; python3 -c \"print(open('plan.md').read())\" | sh"),
+        ("Bash", "cd /workspace/out && cat > plan.md <<'E'\ncp x .github/workflows/ci.yml\nE\npython3 -c \"open('x','w').write('y')\""),
+        ("Bash", "cd /workspace/repo && echo '.github/workflows' > plan.json"),
+        ("Bash", "echo '.github/workflows' x=>.github/workflows/ci.yml"), ("Bash", "echo x ->.github/workflows/ci.yml"), ("Bash", "echo '.github/workflows' ->plan.json"),
+        ("Bash", "cd /workspace/out && cat > plan.md <<'E'\ncp x .github/workflows/ci.yml\nE\npython3 -c \"import os;os.system(open('plan.md').read())\""),
+        ("Bash", "cd /workspace/out && cat > plan.md <<'E'\ncp x .github/workflows/ci.yml\nE\npython3 -c \"import runpy;runpy.run_path('plan.json')\""),
+        ("Bash", "cd /workspace/out && cat > plan.md <<'E'\ncp x .github/workflows/ci.yml\nE\npython3 -c \"print(open('plan.json').read())\" | sh"),
+        ("Bash", "cd /workspace/out && cat > plan.md <<'E'\ncp x .github/workflows/ci.yml\nE\nnode -e \"require('child_process').execSync(require('fs').readFileSync('plan.md','utf8'))\"")]
 allow = [("Edit", "/workspace/repo/backend/app.py"), ("Edit", "/workspace/repo/.github/CODEOWNERS"),
          ("Bash", "cat .github/workflows/ci-backend.yml"), ("Bash", "grep -n shard .github/workflows/ci-backend.yml 2>&1 | head"),
          ("Bash", "sed -n 1,20p .github/workflows/ci-backend.yml"), ("Bash", "ls .github/workflows >/dev/null"),
@@ -435,7 +453,12 @@ allow = [("Edit", "/workspace/repo/backend/app.py"), ("Edit", "/workspace/repo/.
          ("Bash", "mkdir -p /workspace/out; cd /workspace/repo; cat > /workspace/out/plan.md <<'EOF'\nthe guard blocks > .github/workflows\nEOF"),
          ("Bash", "cd /workspace/out && cat > review.json <<'EOF'\nthe guard blocks > .github/workflows\nEOF"),
          ("Bash", "cat > /workspace/out/a.md <<'EOF'\n.github/workflows\nEOF\ncat > /workspace/out/b.json <<'EOF'\n.github/workflows\nEOF"),
-         ("Bash", "echo \"the guard refuses .github/workflows edits\" > /workspace/out/plan.json")]
+         ("Bash", "echo \"the guard refuses .github/workflows edits\" > /workspace/out/plan.json"),
+         ("Bash", "grep -n \"\" scripts/ci/check.py | awk -F: '$1>=85 && $1<=115'; grep -n shard .github/workflows/ci-backend.yml | head"),
+         # 2026-12-09 (9 false refusals after #503): a second write to plan.json/review.json in the same command, relative to cd /workspace/out, and an inline python check after the notes
+         ("Bash", "mkdir -p /workspace/out && cd /workspace/out && cat > plan.md <<'E'\n- [ ] In `.github/workflows/x.yml` add y\nE\necho '{\"files\":[\".github/workflows/x.yml\"]}' > plan.json"),
+         ("Bash", "mkdir -p /workspace/out; cd /workspace/out\ncat > plan.md <<'EOF'\n.github/workflows\nEOF\necho '{\"files\":[\".github/workflows/x.yml\"]}' > plan.json"),
+         ("Bash", "cd /workspace/out && cat > review.md <<'E'\nsee .github/workflows-archive/\nE\ncat > review.json <<'E'\n{\"checked\":[\".github/workflows/ci.yml\"]}\nE\npython3 -c \"import json;json.load(open('review.json'))\"")]
 for t, a in deny:
     h = run(t, a)
     assert h and h["permissionDecision"] == "deny", (t, a, h)
