@@ -116,19 +116,19 @@ ok "default free: size from plan.json"
 echo invalid > "$w/workspace/out/plan-json-status"; runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
 called claude && ! called opencode || fail "an invalid plan.json must not pick the free model"
 ok "default free: invalid plan.json stays on Claude"
-# dependency work stays on Claude: a plan that touches a manifest or lock file, and a dependency PR
+# dependency work stays on free but with the longer cap: a plan that touches a manifest or lock file, and a dependency PR
 fsize S 1; printf '{"size":"S","files":["frontend/package.json","frontend/src/a.ts"]}\n' > "$w/workspace/out/plan.json"; echo ok > "$w/workspace/out/plan-json-status"
 runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
-called claude && ! called opencode || fail "a plan touching package.json must stay on Claude"
-ok "default free: plan with a manifest stays on Claude"
+called opencode && ! called claude && grep -q "dependency work, cap 900 s" "$w/log" || fail "a plan touching package.json must use free with cap 900 (rc $rc): $(cat "$w/log")"
+ok "default free: plan with a manifest uses free with the longer cap"
 printf '{"size":"S","files":["frontend/src/a.ts"]}\n' > "$w/workspace/out/plan.json"
 runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
 called opencode && ! called claude || fail "a plan without manifests must pick the free model"
 ok "default free: plan without a manifest picks free"
 : > "$w/workspace/dep-pr"; fsize "" 1; runi fix CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
-called claude && ! called opencode || fail "a dependency PR fix must stay on Claude"
+called opencode && ! called claude && grep -q "dependency work, cap 900 s" "$w/log" || fail "a dependency PR fix must use free with cap 900"
 rm -f "$w/workspace/dep-pr"
-ok "default free: dependency PR stays on Claude"
+ok "default free: dependency PR uses free with the longer cap"
 rm -f "$w/workspace/out/plan.json" "$w/workspace/out/plan-json-status"
 # a fix on a PR has no size at all: free by default; an unsized implement stays on Claude
 fsize "" 1; runi fix CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
