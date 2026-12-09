@@ -3077,12 +3077,9 @@ data:
       # that is never closed, stay in the scan too (the shell runs the substitution). mm round 7 (PR 6984): two notes that merely mentioned
       # the path were refused. Only that exact heredoc form is skipped, and only when it is the whole command (a later `bash note.md` could run the body); any other command that names the path and redirects is refused.
       cmd="$(printf '%s\n' "$cmd" | awk '
-        function inline_ok(x,   k, m, w) {
-          if (x ~ /,/) return 0   # open(path, mode) could write: no argument lists
-          gsub(/'"'"'[^'"'"']*'"'"'/, "", x); gsub(/"/, "", x); gsub(/[^A-Za-z0-9_]+/, " ", x)
-          m = split(x, w, " ")
-          for (k = 1; k <= m; k++) if (w[k] !~ /^([0-9]+|import|json|load|loads|open|print|len|sys|exit|read)$/) return 0
-          return 1 }
+        function inline_ok(x) {
+          # exactly one shape: python3 -c "import json;json.load(open('review.json'))" (the check of a JSON note); quoting is not interpreted, anything else is a runner
+          return (x ~ /^[[:space:]]*.import json;json\.load\(open\(.[A-Za-z0-9_.-]+.\)\).[[:space:]]*$/) }
         function flush() { for (i = 0; i < n; i++) print held[i]; n = 0 }
         tag != "" { l = $0; sub(/^\t+/, "", l)
           if (l == tag) { if (shell || (!quoted && subst)) flush(); else for (i = 0; i < n; i++) skipped[ns++] = held[i]; tag = ""; n = 0 } else { held[n++] = $0; if ($0 ~ /\$\(|`/) subst = 1 }
