@@ -55,8 +55,9 @@ subdirectory too, not under `vendor/` or `node_modules/`), only when the operato
     reported and ignored. No value in the file gives the factory more rights, less control or more cost than the
     operator's settings.
 - The loaded bundle (`config.json`, `verify.sh`, `ci-known.txt`) is written by its own task, before any agent runs, and
-  its sha256 goes on as a Tekton result. Every consumer checks it (`factory_config.py get --expect`) and clamps the
-  values again with the operator's limits, so a bundle changed in the workspace cannot go past them.
+  its sha256 goes on as a Tekton result. Every consumer checks it with the loader commands that take `--expect` (`get`,
+  `export`, `hold`, `labels`; see [Loader commands](#loader-commands)) and clamps the values again with the operator's
+  limits, so a bundle changed in the workspace cannot go past them.
 
 ## Errors
 
@@ -77,6 +78,27 @@ python3 agents/factory-config/factory_config.py validate .factory/factory.yaml -
 
 (`--operator /dev/null` uses the built-in operator defaults; pass the real `factory-config.env`, `review.env` and
 `routing.env` to check against the deployed limits.) Exit 1 on errors; it prints the values the factory would use.
+
+## Loader commands
+
+`R` is the result of the `load-factory-config` task, `sha:digest:status`.
+
+- `load --repo O/R --out DIR [--result F] [--operator F] [--labels F] [--number N]` — reads the file from the repository's
+  default branch, writes the bundle to `DIR` and prints `sha:digest:status`; `--number N` also keeps the size, history
+  and plan of that issue or PR's task in the bundle.
+- `validate FILE [--repo O/R] [--operator F]` — checks a file without loading it, prints the values the factory would
+  use and exits 1 on errors.
+- `digest DIR` — prints the sha256 of the bundle.
+- `get DIR FIELD [--expect R] [--operator F]` — prints one field of the configuration clamped again with the operator's
+  limits (`null` unless the status is `ok` or `partial`); exits 3 when the bundle changed since it was loaded.
+- `labels DIR --expect R` — prints the issue / PR labels kept in the bundle; exits 3 when the bundle changed since it
+  was loaded.
+- `export DIR --expect R [--operator F]` — reads the bundle once and prints JSON with the mode (the operator's, never
+  the bundle's), status, sha, the configuration clamped again, the verify script and the known CI failures; exits 3 and
+  prints nothing when the bundle changed since it was loaded.
+- `hold DIR --expect R [--any-mode] [--operator F]` — reads the changed paths on stdin (one per line) and prints why
+  auto-merge stays off (`auto_merge: false` or a protected path); enforce mode only (`--any-mode` also in observe), exits 0 with reasons, 1 with no reason or when not
+  enforce, and 3 when the bundle changed since it was loaded.
 
 ## Schema (version 1)
 
