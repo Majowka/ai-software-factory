@@ -3832,6 +3832,7 @@ data:
       base_ref="$default_ref"   # a pull request branch: compare with the default branch
     fi
     changed() {
+      local mh
       # A conflict run has the base branch merged in and staged (MERGE_HEAD): the fork point of HEAD is then old, and a diff from it
       # lists everything the base changed since (a Tailwind PR 36 files + develop's own frontend files: package.json => the whole Vitest
       # suite, 12 min). The change under test is the tree against the merged base: what the PR itself changes.
