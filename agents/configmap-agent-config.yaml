@@ -4595,12 +4595,14 @@ data:
       jq --slurpfile lines "$w/diff-lines.json" '.findings |= map(.inline = ($lines[0][(.path + ":" + (.line | tostring))] == true))' \
         "$w/findings.cited.json" > "$w/findings.json"
       echo "Citations: $(jq '[.findings[] | select(.verified)] | length' "$w/findings.json") verified, $(jq '[.findings[] | select(.verified | not)] | length' "$w/findings.json") not"
-      # A major or minor remark on a file and line (within 3 lines) that an open review thread already covers is not posted again:
+      # A major or minor remark that an open review thread already covers (same file and within 3 lines, or the remark's text starts with
+      # "Open thread", as the review prompt asks for a repeated one) is not posted again:
       # it becomes one line "Open thread path:line" in the report (a blocker stays, it must block). The threads come from the prepare
       # task (open-threads.md.threads.json, pr-open-work.sh); without the file nothing changes.
       if [ -s "$w/open-threads.md.threads.json" ] && jq -e 'type == "array"' "$w/open-threads.md.threads.json" >/dev/null 2>&1; then
         jq --slurpfile t "$w/open-threads.md.threads.json" '
-          def covered: . as $f | any($t[0][]; .path == $f.path and (((.line // 0) - $f.line) | fabs) <= 3);
+          def covered: . as $f | ((.body // "") | test("^[[:space:]*_]*open thread"; "i"))
+            or any($t[0][]; .path == $f.path and (((.line // 0) - $f.line) | fabs) <= 3);
           {keep: [.findings[] | select((covered | not) or .severity == "blocker")],
            dup:  [.findings[] | select(covered and .severity != "blocker")]}' "$w/findings.json" > "$w/findings.dedup.json" 2>/dev/null || true
         if [ -s "$w/findings.dedup.json" ] && [ "$(jq '.dup | length' "$w/findings.dedup.json")" -gt 0 ]; then
