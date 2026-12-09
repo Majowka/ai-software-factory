@@ -1108,7 +1108,7 @@ spec:
               # comment of the mirror is posted once a day, so without this line a second run on the same PR ended as ai:needs-human with a
               # reply of "No code changes, as the plan says" and no word of the real reason (mm PR 7179, 2026-12-08 16:33Z).
               if [ -f /workspace/out/dep-hold ] && [ -s /workspace/out/needs-human ]; then
-                { printf ':x: **Dependency pull request not fixable by the agent, a person decides (label `ai:needs-human`):** %s\n\n' "$(tr '\n' ' ')"
+                { printf ':x: **Dependency pull request not fixable by the agent, a person decides (label `ai:needs-human`):** %s\n\n' "$(tr '\n' ' ' < /workspace/out/needs-human)"
                   cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.dh.md
                 mv /workspace/out/summary.dh.md /workspace/out/summary.md
               fi
