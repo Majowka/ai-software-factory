@@ -110,7 +110,9 @@ RUN uv python install "${PYTHON_VERSION}" --default \
 ARG PYRIGHT_VERSION=1.1.414
 ARG TS_LANGUAGE_SERVER_VERSION=6.1.0
 ARG GOPLS_VERSION=0.24.0
-RUN npm install -g "pyright@${PYRIGHT_VERSION}" "typescript-language-server@${TS_LANGUAGE_SERVER_VERSION}" \
+# typescript: the fallback tsserver of typescript-language-server when the checkout has no node_modules (self-review worktree)
+ARG TYPESCRIPT_VERSION=5.9.3
+RUN npm install -g "pyright@${PYRIGHT_VERSION}" "typescript-language-server@${TS_LANGUAGE_SERVER_VERSION}" "typescript@${TYPESCRIPT_VERSION}" \
     && npm cache clean --force \
     && GOBIN=/usr/local/bin GOPATH=/tmp/gopath GOCACHE=/tmp/gocache go install "golang.org/x/tools/gopls@v${GOPLS_VERSION}" \
     && rm -rf /tmp/gopath /tmp/gocache \

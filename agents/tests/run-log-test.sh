@@ -16,7 +16,7 @@ cat > "$w/run.json" <<'EOF'
    {"name":"issue-body","value":"not logged"},{"name":"issue-author","value":"someone"}]},
  "status":{"startTime":"2026-11-28T20:05:00Z","completionTime":"2026-11-28T20:35:10Z","conditions":[{"status":"True","reason":"Succeeded"}]}}
 EOF
-summary='{"agents":[{"task":"plan","engine":"claude","ran":["claude opus"],"rc":0,"s":120},{"task":"implement","engine":"claude","ran":["claude sonnet","opencode m"],"rc":0,"s":900,"fallback":"limit or refused (exit 1)"},{"task":"fix","engine":"opencode","ran":["opencode m"],"rc":0,"s":60}],"pr_url":"https://github.com/o/r/pull/13","ws_mb":412}'
+summary='{"tools":{"n":330,"lsp":12,"waits":0,"denied":1},"agents":[{"task":"plan","engine":"claude","ran":["claude opus"],"rc":0,"s":120},{"task":"implement","engine":"claude","ran":["claude sonnet","opencode m"],"rc":0,"s":900,"fallback":"limit or refused (exit 1)"},{"task":"fix","engine":"opencode","ran":["opencode m"],"rc":0,"s":60}],"pr_url":"https://github.com/o/r/pull/13","ws_mb":412}'
 jq -n --arg s "$summary" '{items: [
   {metadata: {name: "t1", labels: {"tekton.dev/pipelineTask": "authorize"}},
    status: {startTime: "2026-11-28T20:05:00Z", completionTime: "2026-11-28T20:05:20Z", conditions: [{status: "True", reason: "Succeeded"}],
@@ -35,6 +35,7 @@ check '.fallbacks' '1'
 check '.pr_url' '"https://github.com/o/r/pull/13"'
 check '.tasks' '{"authorize":{"r":"Succeeded","s":20,"p":3}}'
 check '.workspace_mb' '412'
+check '.tools' '{"n":330,"lsp":12,"waits":0,"denied":1}'
 check 'has("issue-body") or (tostring | test("not logged"))' 'false'
 
 # Mode observe: the verdict of the publish task result is in the entry
@@ -220,6 +221,26 @@ grep -qx 'user = "1:t"' "$w/lc.cfg" && ! grep -q '1:t' "$w/lc" && grep -qx 'http
 jq -r '.streams[0].values[0][1]' "$w/lc.body" | jq -e '(has("author") | not) and .uid == "u-1"' >/dev/null || fail "loki line"
 _loki_spent=999 PATH="$w/lbin:$PATH" CURL_ARGS="$w/lc2" LOKI_URL=https://logs.example/p LOKI_USER=1 LOKI_TOKEN=t run_log_loki "$w/entry.json" 2>/dev/null && fail "loki: pushed over the time budget"
 [ ! -e "$w/lc2" ] || fail "loki: curl ran over the budget"
+# Loki retry: a one-off HTTP 000 / 5xx is retried, a 4xx is not, and giving up is said loudly
+mkdir -p "$w/rbin"; cat > "$w/rbin/curl" <<'FAKE'
+#!/usr/bin/env bash
+out=""; while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2 ;; -K) cat >/dev/null; shift 2 ;; *) shift ;; esac; done
+: > "$out"; n=$(cat "$RETRY_N" 2>/dev/null || echo 0); echo $((n+1)) > "$RETRY_N"
+c="$(sed -n "$((n+1))p" "$RETRY_CODES")"; printf '%s' "${c:-204}"
+FAKE
+chmod +x "$w/rbin/curl"
+sleep() { :; }
+loki_try() { printf '%s\n' "$@" > "$w/codes"; rm -f "$w/n"; PATH="$w/rbin:$PATH" RETRY_N="$w/n" RETRY_CODES="$w/codes" LOKI_URL=https://logs.example/p LOKI_USER=1 LOKI_TOKEN=t _loki_spent=0 run_log_loki "$w/entry.json" 2>"$w/err"; }
+loki_try 000 204 || fail "loki retry: one-off 000 not retried"
+[ "$(cat "$w/n")" = 2 ] || fail "loki retry: attempts $(cat "$w/n")"
+loki_try 503 429 204 || fail "loki retry: 503, 429 then 204"
+loki_try 000 000 000 && fail "loki retry: three failures reported as success"
+[ "$(cat "$w/n")" = 3 ] || fail "loki retry: tries $(cat "$w/n")"
+grep -q 'GAVE UP' "$w/err" || fail "loki retry: giving up not loud"
+loki_try 400 204 && fail "loki retry: 400 retried"
+[ "$(cat "$w/n")" = 1 ] || fail "loki retry: 400 attempts $(cat "$w/n")"
+unset -f sleep
+echo "run-log loki retry OK"
 echo "run-log loki OK"
 
 # record-run: the initiator from the author of the run (the script of the summary step): bot, maintainer, or nothing for a run that did nothing
@@ -231,3 +252,29 @@ initiator_of() { AUTHOR="$1" BOT_LOGIN='klaudiuszai[bot]' agents="$2"; initiator
 [ -z "$(initiator_of 'x y; rm -rf' '[{"task":"plan"}]')" ] || fail "initiator: an invalid login"
 [ -z "$(initiator_of '' '[{"task":"plan"}]')" ] || fail "initiator: no author"
 echo "record-run initiator OK"
+
+# record-run: the summary is limited by its ESCAPED size (the result sits in the termination message as a JSON string: `"` = 2 B), so a quote-heavy summary
+# of any raw size is still cut to fit and stays valid JSON with the agents (run log entries without agents/tokens/size came from the 4 KB cut)
+python3 - "$repo_root/tekton/task-record-run.yaml" "$w/rr.sh" <<'PY'
+import sys, yaml
+open(sys.argv[2], "w").write(yaml.safe_load(open(sys.argv[1]))["spec"]["steps"][0]["script"])
+PY
+mkdir -p "$w/rr/out" "$w/rr/res"
+for t in plan implement fix review fix review fix review fix review fix review; do
+  jq -cn --arg t "$t" '{task: $t, engine: "claude", ran: ["claude sonnet", "opencode m"], rc: 0, s: 100, usd: 0.1234, tok: {i: 1000, o: 2000, r: 3, cr: 40000, cw: 5000, t: 48003},
+    fallback: "limit or refused (exit 1) limit or refused (exit 1) limit or refused (exit 1) ", tools: {n: 55, by: {lsp: 2, Read: 20, Bash: 30, Edit: 4, Grep: 9, Glob: 1}, waits: 0, denied: 0, reads: [{f: "x/y/z.go", n: 3}], bash_reads: 3, bash_read_ex: ["sed -n '1,20p' \"a.go\"", "cat b", "a<b>&c"]}}' >> "$w/rr/out/agent-tasks.jsonl"
+done
+sed "s#/workspace#$w/rr#g; s#\$(results.summary.path)#$w/rr/res/summary#" "$w/rr.sh" > "$w/rr2.sh"
+AUTHOR=x BOT_LOGIN=b FACTORY_CONFIG= bash "$w/rr2.sh" >/dev/null || fail "record-run summary step"
+esc="$(jq -Rs 'tojson | utf8bytelength' "$w/rr/res/summary")"
+[ "$esc" -le 2100 ] || fail "record-run summary: escaped size $esc > 2100"
+jq -e '(.agents | length) >= 1 and (.agents[0].task == "plan") and .tokens.t > 0 and .tools.lsp > 0 and (.tools.n > 0)' "$w/rr/res/summary" >/dev/null || fail "record-run summary: agents or tokens lost: $(cat "$w/rr/res/summary")"
+echo "record-run summary escaped size OK"
+
+# The budget of the summary comes from the termination messages of the pod (12288 B shared by all containers: 2457 B per container for this
+# task, measured). A new step in record-run shrinks it: raise the number of steps here only together with the limit of the summary step.
+python3 - "$repo_root/tekton/task-record-run.yaml" <<'PY' || fail "record-run has more steps than the summary limit (2100 B) is sized for"
+import sys, yaml
+assert len(yaml.safe_load(open(sys.argv[1]))["spec"]["steps"]) <= 3
+PY
+echo "record-run step count OK"

@@ -1,6 +1,6 @@
 # Daily (05:07 UTC): the same job as run-learner in MODE=daily. Last 24 h against the 24 h before, per pipeline: runs, median, p90,
 # the regression flag (median up by >=20% and >=60 s) and the three biggest consumers of time. Posts an issue (label factory-report)
-# only when there were runs. No text from runs. With LLM_ANALYSIS=1 (off by default) one tool-less model call analyses the numbers-only report. Starts with DRY_RUN=true (the switch is a patch in gitops, like run-learner's).
+# only when there were runs, plus one "factory bug" issue per regression against the 7 days before. No text from runs. With LLM_ANALYSIS=1 (off by default) one tool-less model call analyses the numbers-only report. Starts with DRY_RUN=true (the switch is a patch in gitops, like run-learner's).
 apiVersion: batch/v1
 kind: CronJob
 metadata:
