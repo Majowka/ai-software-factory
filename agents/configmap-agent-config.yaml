@@ -1264,7 +1264,7 @@ data:
       # Not in the review of a pull request: typescript-language-server runs the tsserver of the repository's node_modules
       [ -z "$rev" ] || lsp_plugins=""
       # The Read gate (lsp-gate.sh read) follows the policy too: on for every task with the `nav` part, and only where the LSP plugins are loaded
-      if policy_has "$task" nav && [ -n "$lsp_plugins" ]; then lsp_read_gate=1; else lsp_read_gate=""; fi
+      if policy_has "$task" nav && [ -n "$lsp_plugins" ]; then lsp_read_gate=1; case "$task" in REVIEW|CI_FIX) lsp_read_gate=soft ;; esac; else lsp_read_gate=""; fi
       model="${fc_model_claude:-$(pick CLAUDE_MODEL sonnet)}"
       # verify-build sets AGENT_MODEL_MIN_SONNET for the self-review of a change of dependencies or build configuration (Haiku missed a Tailwind major upgrade)
       if [ -n "${AGENT_MODEL_MIN_SONNET:-}" ] && [ "${AGENT_ROUTE_TAG:-}" = SELF ]; then case "$model" in *haiku*) model=sonnet ;; esac; fi
@@ -2741,6 +2741,14 @@ data:
             return False
 
 
+    def printable(f, cwd):
+        """Notes outside the repository (a file directly in /workspace: review-context.md, start-sha) and the .git directory are not source code
+        (2026-12-08: 5 false refusals); every other file keeps the rule."""
+        if re.fullmatch(r"/workspace/[^/]+", f) or re.search(r"(^|/)\.git/", f):
+            return False
+        return True
+
+
     def analyse(cmd, cwd, depth=0):
         """-> (kind, subject) of the first violation or None"""
         body_cmd, docs = split_heredocs(cmd)
@@ -2764,11 +2772,11 @@ data:
                     files_written += ops
                 elif quiet and not ro:
                     for f in ops + ri:
-                        if f != "-" and not LOGLIKE.search(f):
+                        if f != "-" and not LOGLIKE.search(f) and printable(f, cwd):
                             return ("print", f)
             elif name in PRINTERS and not ro:
                 for f in operands(name, tokens) + ri:
-                    if f != "-" and not LOGLIKE.search(f):
+                    if f != "-" and not LOGLIKE.search(f) and printable(f, cwd):
                         return ("print", f)
             elif name == "tee":
                 files_written += operands("tee", tokens)
@@ -2857,7 +2865,7 @@ data:
           shell = ($0 ~ /(^|[;&|(])[[:space:]]*((sudo|env|exec|xargs|command|nohup|time)[[:space:]]+)*(\/[^[:space:]]*\/)?(bash|sh|zsh|dash|ksh|eval|source)([[:space:]]|$)/) }
         END { if (tag != "") flush() }' \
       | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g' | tr ';&|()`' '\n' \
-      | grep -v '[<>]' | grep -E "^[[:space:]]*(sed[[:space:]]+-n|nl|cat|head|tail)[[:space:]].*\.(go|py|pyi|ts|tsx|js|jsx|mjs|cjs|json|ya?ml|toml|md|lock|mod|sum|sh|sql|rs|java|kt|css|html|xml)['\"]?([[:space:]]|$)")" || {
+      | grep -v '[<>]' | grep -E "^[[:space:]]*(sed[[:space:]]+-n|nl|cat|head|tail)[[:space:]].*\.(go|py|pyi|ts|tsx|js|jsx|mjs|cjs|json|ya?ml|toml|md|lock|mod|sum|sh|sql|rs|java|kt|css|html|xml)['\"]?([[:space:]]|$)" | grep -vE "[[:space:]]['\"]?(/workspace/[^/[:space:]]+|(\./)?\.git/[^[:space:]]*)['\"]?([[:space:]]|$)")" || {
       # nothing for the extension rules above: the quote-aware guard (bash-guard.py) looks for prints of any file in any part of a compound command
       # (loops, variables, sed -n with ; in its script) and for rewrites of tracked files through the shell (sed -i, tee, redirects, python heredocs)
       [ -f /config/bash-guard.py ] && command -v python3 >/dev/null 2>&1 && printf '%s' "$in" | python3 /config/bash-guard.py 2>/dev/null
@@ -2976,11 +2984,17 @@ data:
         { print; if ($0 ~ /[^[:space:]]/) { nb++; rest = rest " " $0 } }
         match($0, /(^|[^<])<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+/) {
           t = substr($0, RSTART, RLENGTH); quoted = (t ~ /<<-?[[:space:]]*["'"'"']/); sub(/^[^<]?<<-?[[:space:]]*["'"'"']?/, "", t); tag = t; n = 0; subst = 0
-          shell = !($0 ~ /^[[:space:]]*(mkdir[[:space:]]+-p[[:space:]]+[^;&|<>]+&&[[:space:]]*)?(cat|tee)[[:space:]]+(-a[[:space:]]+)?(>>?[[:space:]]*)?["'"'"']?[^[:space:]"'"'"'<>|;&()`]+\.(md|txt)["'"'"']?([[:space:]]*>[[:space:]]*\/dev\/null)?[[:space:]]*<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+["'"'"']?[[:space:]]*$/ || $0 ~ /^[[:space:]]*(mkdir[[:space:]]+-p[[:space:]]+[^;&|<>]+&&[[:space:]]*)?cat[[:space:]]*<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+["'"'"']?[[:space:]]*>>?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>|;&()`]+\.(md|txt)["'"'"']?[[:space:]]*$/) }
+          shell = !($0 ~ /^[[:space:]]*((mkdir|cd)[[:space:]]+[^;&|<>]+(&&|;)[[:space:]]*)*(cat|tee)[[:space:]]+(-a[[:space:]]+)?(>>?[[:space:]]*)?["'"'"']?[^[:space:]"'"'"'<>|;&()`]+\.(md|txt|jsonl?)["'"'"']?([[:space:]]*>[[:space:]]*\/dev\/null)?[[:space:]]*<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+["'"'"']?[[:space:]]*$/ || $0 ~ /^[[:space:]]*((mkdir|cd)[[:space:]]+[^;&|<>]+(&&|;)[[:space:]]*)*cat[[:space:]]*<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+["'"'"']?[[:space:]]*>>?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>|;&()`]+\.(md|txt|jsonl?)["'"'"']?[[:space:]]*$/) }
         END { if (tag != "") flush(); if (nb > 1 && rest ~ /(^|[^[:alnum:]_])(bash|sh|zsh|dash|source|python[0-9.]*|node|ruby|perl|eval|exec|xargs|php)([^[:alnum:]_]|$)|(^|[;&|[:space:]])\.[[:space:]]+[^[:space:]]|(^|[;&|[:space:]])\.\//) for (i = 0; i < ns; i++) print skipped[i] }')"
       grep -qE '\.github/workflows' <<<"$cmd" || exit 0
       # fd redirects (2>&1, >/dev/null) are no writes
       w="$(printf '%s' "$cmd" | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g')"
+      # Plain redirects whose every target is under /workspace/out/ (the notes of the run: plan, review, summary, json) write no workflow, whatever the text says
+      # (mm 2026-12-08: echo "...workflows..." > /workspace/out/plan.json was refused). Any write verb or a target elsewhere keeps the scan below.
+      if ! grep -qE '(^|[;&|(`[:space:]])(tee|cp|mv|rm|install|patch|truncate|ln)[[:space:]]|sed[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-[a-zA-Z]*i|perl[[:space:]]+-[a-zA-Z]*i|git[[:space:]]+(checkout|restore|apply|rm|mv)' <<<"$w" \
+         && ! grep -qE '(^|[^[:alnum:]_])(bash|sh|zsh|dash|source|python[0-9.]*|node|ruby|perl|eval|exec|xargs|php|awk|dd|env|find)([^[:alnum:]_]|$)|of=|(^|[;&|[:space:]])\.[[:space:]]+[^[:space:]]|(^|[;&|[:space:]])\.\/' <<<"$w" \
+         && grep -qE '>' <<<"$w" \
+         && ! grep -oE '>>?[[:space:]]*[^[:space:]]*' <<<"$w" | sed -E 's/^>>?[[:space:]]*//; s/^["'"'"']//' | grep -qvE '^/workspace/out/([^.$`~]|\.[^.$`~])*$'; then exit 0; fi
       # Any redirect is a write once the command (without the skipped note bodies) names the workflows path: judging the target text
       # (quotes, escaped newlines, >&file, $var, cd into the directory) is a never-ending list of bypasses, so the target is not parsed.
       grep -qE '>|(^|[;&|(`[:space:]])(tee|cp|mv|rm|install|patch|truncate|ln)[[:space:]]|sed[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-[a-zA-Z]*i|perl[[:space:]]+-[a-zA-Z]*i|git[[:space:]]+(checkout|restore|apply|rm|mv)' <<<"$w" || exit 0
@@ -3025,9 +3039,15 @@ data:
     # Only where the session has the LSP tool at all: run_claude sets FACTORY_LSP_READ_GATE=1 when it passes the LSP plugins (not in the review of a
     # pull request, which runs without language servers on purpose: tsserver executes code of the repository's node_modules).
     if [ "${1:-}" = read ]; then
-      [ "${FACTORY_LSP_READ_GATE:-}" = 1 ] || exit 0
+      case "${FACTORY_LSP_READ_GATE:-}" in 1|soft) ;; *) exit 0 ;; esac
       [ -e "$dir/lsp" ] && exit 0
       path="$(jq -r '.tool_input.file_path // empty' <<<"$in" 2>/dev/null)" || exit 0
+      # soft (review and ci-fix: 35 of 47 refusals on 2026-12-08, the agents repeated the refused read): a read with a range of at most FACTORY_LSP_READ_LINES lines is what the
+      # gate asks for in the end, so it passes; only an unranged read or a wide range of a large file is refused
+      if [ "${FACTORY_LSP_READ_GATE:-}" = soft ]; then
+        lim="$(jq -r '.tool_input.limit // empty' <<<"$in" 2>/dev/null)" || exit 0
+        [[ "$lim" =~ ^[0-9]+$ ]] && [ "$lim" -le "${FACTORY_LSP_READ_LINES:-150}" ] && exit 0
+      fi
       case "$path" in *.go|*.py|*.pyi|*.ts|*.tsx) ;; *) exit 0 ;; esac
       # files that the language servers do not serve or that nobody navigates by symbol: dependencies, vendored and generated code, type stubs (d.ts), protobuf output
       case "$path" in */node_modules/*|*/vendor/*|*/.venv/*|*/site-packages/*|*/dist/*|*.d.ts|*.pb.go|*_generated.go|*.gen.go|*_pb2.py|*_pb2_grpc.py) exit 0 ;; esac
