@@ -70,11 +70,11 @@ grep -q 'policy_has "$task" tests' "$w/agent-run.sh" && grep -q 'policy_has "$ta
   && grep -q 'FACTORY_LSP_READ_GATE="$lsp_read_gate" FACTORY_TARGETED_TESTS="$targeted_tests"' "$w/agent-run.sh" \
   && ok "run_claude sets the Read gate (nav tasks with LSP plugins) and the test hook (tests tasks) from the policy" || fail "run_claude hook switches are not derived from the policy"
 # the always-on hooks (source print shim for all text files, edit gate, workflow guard, refusal caps) have no switch: they apply to every Claude call
-python3 - "$repo_root/agents/configmap-agent-config.yaml" <<'PY3' && ok "print shim covers config, doc and script files; caps: 2 per file / 4 per session (read gate), 2 / 8 (edit gate), 3 per command kind (suite hook)" || fail "hook coverage or caps changed"
+python3 - "$repo_root/agents/configmap-agent-config.yaml" <<'PY3' && ok "print shim covers the code of the language servers (not config, doc, script files); caps: 2 per file / 4 per session (read gate), 2 / 8 (edit gate), 3 per command kind (suite hook)" || fail "hook coverage or caps changed"
 import sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))["data"]
 sp = d["deny-source-print.sh"]
-for ext in ("go", "py", "ts", "json", "ya?ml", "md", "toml", "sh", "lock"):
+for ext in ("go", "py", "ts", "js"):
     assert ext in sp.split("sed[[:space:]]+-n")[1], ext
 lg = d["lsp-gate.sh"]
 assert '"$n" -lt 2 ] && [ "$t" -lt 4 ]' in lg and '"$n" -lt 2 ] && [ "$t" -lt 8 ]' in lg

@@ -119,8 +119,8 @@ refused_whole 'tail -n 20 app/x.ts 2>&1'
 cut_out 'cat internal/a.go 2>/dev/null | head' "$N 2>/dev/null | head"
 passes 'grep -rn Foo . --include=*.go | head -20; ls | head'
 passes 'sed -n 1,5p run.log | head; cat out.txt | head -20; cat data.csv'
-# since the policy of 2026-12-06 prints of config and docs files are refused too (bash file reads must be 0 in every phase); logs, text and csv stay
-refused 'cat package.json'; refused 'head -n 20 README.md'; refused 'sed -n 1,5p deploy/values.yaml'
+# 2026-12-09: only code of the language servers (go, py, ts, tsx, js) is guarded; config, docs and shell files read through bash cost the same as Read and have no LSP
+passes 'cat package.json'; passes 'head -n 20 README.md'; passes 'sed -n 1,5p deploy/values.yaml'; passes 'cat run.sh | head -5'; refused 'cat src/app.js'
 passes "$(printf "cat > foo.py <<'EOF'\nprint(1)\nEOF")"
 passes 'cat a.txt > out.go'
 passes "$(printf "cat > internal/router.go <<'EOF'\npackage x\ncat internal/a.go\nhead -n 3 b.go\nEOF")"
@@ -315,12 +315,12 @@ def run(c):
     return "deny" if o["permissionDecision"] == "deny" or "factory: not run" in o.get("updatedInput", {}).get("command", "") else "allow"
 deny = [
   "for f in a.py b.py; do sed -n 1,20p $f; done", "sed -n '1,20p;30,40p' a.py", "sed --quiet -e 1,5p a.py", "f=a.py; sed -n 1,20p $f", "less a.py", "sed -n 1,5p < a.py",
-  "echo a; sed -n 1,5p README.md; echo b", "grep x f && sed -n 1,5p install.sh && sed -n 9,12p install.sh",
+  "echo a; sed -n 1,5p a.py; echo b", "grep x f && sed -n 1,5p a.py && sed -n 9,12p a.py",
   "python3 - <<'EOF'\nfrom pathlib import Path\np=Path('install.sh'); p.write_text(p.read_text().replace('echo','echo x'))\nEOF", "sed -i 's/1/2/' a.py", "sed -Ei 's/1/2/' b.go",
   "echo x | tee a.py", "echo x >> a.py", "cat > a.py <<'EOF'\nx=2\nEOF", "cp new.py a.py", "python3 -c \"open('a.py','w').write('x')\"", "bash <<'EOF'\nsed -i s/1/2/ a.py\nEOF",
-  "cat Makefile 2>/dev/null", "cat Makefile 2>>/dev/null", "cat x 2>&1", "sed -n '1,5p' Makefile 2>/dev/null",
+  "cat a.py 2>/dev/null", "cat a.py 2>>/dev/null", "cat a.py 2>&1", "sed -n '1,5p' a.py 2>/dev/null",
   "ls 2>a.py", "ls 2>>a.py", "echo x 2 > a.py",
-  "cat a.go 2>/tmp/err", "cat Makefile 2>err.log", "head -n 20 >&2 Makefile",
+  "cat a.go 2>/tmp/err", "cat a.py 2>err.log", "head -n 20 >&2 a.py",
 ]
 allow = [
   "sed -n 1,5p run.log | head", "go test ./... | tail -40", "git diff | head", "grep x f | sed -n 1,3p", "cat > fresh.py <<'EOF'\nx\nEOF", "cat a.txt b.txt > c.txt", "sed -i s/a/b/ new.py",
@@ -336,6 +336,12 @@ import re
 out = subprocess.run(["bash", w + "/gcfg/hook.sh"], input=json.dumps({"tool_name": "Bash", "cwd": repo, "session_id": "gr", "tool_input": {"command": "sed -i s/1/2/ a.py"}}), capture_output=True, text=True, env={"PATH": os.environ["PATH"], "FACTORY_LSP_GATE_DIR": w + "/ggate"}).stdout
 why = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
 assert "Edit tool" in why and re.search("not allowed here", why, re.I), why
+# after one LSP call in the session a shell rewrite dodges nothing: allowed; a print of code is still refused
+os.makedirs(w + "/ggate/glsp", exist_ok=True); open(w + "/ggate/glsp/lsp", "w").close()
+def after_lsp(c):
+    return bool(subprocess.run(["bash", w + "/gcfg/hook.sh"], input=json.dumps({"tool_name": "Bash", "cwd": repo, "session_id": "glsp", "tool_input": {"command": c}}), capture_output=True, text=True, env={"PATH": os.environ["PATH"], "FACTORY_LSP_GATE_DIR": w + "/ggate"}).stdout)
+assert not after_lsp("sed -i s/1/2/ a.py"), "shell rewrite refused after the LSP call"
+assert after_lsp("sed -n 1,5p a.py"), "print of code allowed after the LSP call"
 # the cap: 6 refusals per session, then the command goes through (a refusal that does not help cannot stall a run)
 res = []
 for i in range(8):
@@ -486,7 +492,7 @@ assert [x["command"] for x in read] == ["bash /config/read-guard.sh"], read
 open(sys.argv[2] + "/read-guard.sh", "w").write(d["read-guard.sh"])
 PY
 export FACTORY_LSP_GATE_DIR="$w/gate-plan"
-mkdir -p "$w/repo2"; seq 1 300 | sed 's/^/x /' > "$w/repo2/named.go"; cp "$w/repo2/named.go" "$w/repo2/other.go"
+mkdir -p "$w/repo2"; seq 1 400 | sed 's/^/x /' > "$w/repo2/named.go"; cp "$w/repo2/named.go" "$w/repo2/other.go"
 git -C "$w/repo2" init -q && git -C "$w/repo2" add -A
 printf '### Implementation plan\n- [ ] change X in named.go (repo2 root) %s\n' "named.go:Handler lines 10-40" > "$w/plan.md"
 pg() { jq -cn --arg s "$1" --arg f "$2" --arg t "$3" '{session_id: $s, tool_name: $t, tool_input: {file_path: $f}}' | FACTORY_PLAN_FILE="$w/plan.md" FACTORY_LSP_READ_GATE=1 FACTORY_TARGETED_TESTS="$4" bash "$w/lsp-gate.sh" "$5"; }
@@ -516,7 +522,7 @@ jq -cn '{session_id: "g1", tool_name: "LSP", tool_input: {}}' | bash "$w/lsp-gat
 [ -z "$(rg g1 "$w/repo2/other.go")" ] || { echo "FAIL: guard: the repeat after the LSP call was refused" >&2; exit 1; }
 [ "$(rg g1 "$w/repo2/other.go" | jq -r '.hookSpecificOutput.permissionDecision')" = deny ] || { echo "FAIL: guard: the identical re-read must be refused" >&2; exit 1; }
 # the plan names cmd/main.go: main.go alone does not get the exemption
-mkdir -p "$w/repo2/cmd"; seq 1 300 > "$w/repo2/cmd/main.go"; seq 1 300 > "$w/repo2/main.go"; git -C "$w/repo2" add -A
+mkdir -p "$w/repo2/cmd"; seq 1 400 > "$w/repo2/cmd/main.go"; seq 1 400 > "$w/repo2/main.go"; git -C "$w/repo2" add -A
 printf -- '- [ ] cmd/main.go:Run lines 1-20\n' > "$w/plan.md"
 [ -z "$(pg q1 "$w/repo2/cmd/main.go" Read 1 read)" ] || { echo "FAIL: cmd/main.go is named by the plan" >&2; exit 1; }
 [ "$(pg q2 "$w/repo2/main.go" Read 1 read | jq -r '.hookSpecificOutput.permissionDecision')" = deny ] || { echo "FAIL: main.go matched cmd/main.go by substring" >&2; exit 1; }
