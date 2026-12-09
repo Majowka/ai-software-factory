@@ -69,6 +69,14 @@ m=opencode/deepseek-v4.1-flash-free
 runi implement OPENCODE_API_KEY=gokey CLAUDE_CODE_OAUTH_TOKEN=t
 [ "$rc" = 0 ] && grep -q "key=unset cfg={\"small_model\":\"$m\"} args=run -m $m\$" "$w/free-env" && ! called claude || fail "free implement (rc $rc): $(cat "$w/free-env" "$w/log")"
 ok "free implement: free model, Go key removed, small_model pinned"
+# slower than the cap: Claude takes the task
+cp "$w/config/routing.env" "$w/routing.bak" 2>/dev/null || : > "$w/routing.bak"
+echo 'OPENCODE_FREE_MAX_SECONDS=2' >> "$w/config/routing.env"
+stub opencode 'sleep 20'; : > "$w/free-claude"
+runi implement CLAUDE_CODE_OAUTH_TOKEN=t
+[ "$rc" = 0 ] && [ -s "$w/free-claude" ] && grep -q "falling back to Claude Code" "$w/log" || fail "slow free model (rc $rc): $(cat "$w/log")"
+ok "free implement over the cap: Claude takes the task"
+cp "$w/routing.bak" "$w/config/routing.env"
 runi review CLAUDE_CODE_OAUTH_TOKEN=t
 ! grep -q "Engine from label" "$w/log" || fail "the free label must not apply to a review"
 ok "free label ignored for a review"
