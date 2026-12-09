@@ -3835,7 +3835,9 @@ data:
       # A conflict run has the base branch merged in and staged (MERGE_HEAD): the fork point of HEAD is then old, and a diff from it
       # lists everything the base changed since (a Tailwind PR 36 files + develop's own frontend files: package.json => the whole Vitest
       # suite, 12 min). The change under test is the tree against the merged base: what the PR itself changes.
-      if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+      # Only when MERGE_HEAD is a commit of the base branch (an ancestor of base_ref): after a reset the unwind may also leave the
+      # agent's own merge commit there, and the tree then equals it (an empty list) - that case keeps the fork-point diff below.
+      if mh="$(git rev-parse -q --verify MERGE_HEAD 2>/dev/null)" && git merge-base --is-ancestor "$mh" "$base_ref" 2>/dev/null; then
         { git diff --name-only MERGE_HEAD; git ls-files --others --exclude-standard; } | sort -u
         return 0
       fi
