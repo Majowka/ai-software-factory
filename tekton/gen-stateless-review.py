@@ -124,12 +124,14 @@ def build():
     s_publish = step
 
     # --- record: the steps of Task record-run, in the same pod ---
-    s_record, s_debug = copy.deepcopy(rec_task["spec"]["steps"])
+    # trim-workspace (new in record-run) only trims a work volume that lives on after the run: not needed on an emptyDir
+    rec_steps = {x["name"]: x for x in rec_task["spec"]["steps"]}
+    s_debug = copy.deepcopy(rec_steps["debug-upload"])
+    s_record = copy.deepcopy(next(x for x in rec_task["spec"]["steps"] if x["name"] not in ("debug-upload", "trim-workspace")))
     s_record["name"] = "record-summary"
-    script = sub(s_record["script"], '"$(params.factory-config)"', '"$FACTORY_CONFIG"')
-    script = script.replace("$(params.factory-config)", "$FACTORY_CONFIG")
-    # The 4 KB of results are shared by the whole pod (step results, observe, event)
-    script = sub(script, '"$(size)" -gt 3000', '"$(size)" -gt 2400')
+    # The script already reads $FACTORY_CONFIG (an env of the step, set below)
+    script = s_record["script"]
+    # The 4 KB of results are shared by the whole pod; the source caps the summary at 2100 B (escaped) already
     s_record["script"] = script
     set_env(s_record, "FACTORY_CONFIG", "$(steps.load.results.factory-config)")
     set_env(s_record, "AUTHOR", "$(params.comment-author)")
@@ -149,7 +151,7 @@ def build():
             "# The task fails when the review or the publication failed (both continue, so that the run is recorded)\n"
             'r="$(cat "$(steps.step-review.exitCode.path)")"; p="$(cat "$(steps.step-publish.exitCode.path)")"\n'
             'echo "review exit ${r}, publish exit ${p}"\n'
-            '[ "$r" = 0 ] && [ "$p" = 0 ]\n'
+            '[ "$r" = 0 ] || exit "$r"; [ "$p" = 0 ] || exit "$p"\n'
         ),
     }
 
