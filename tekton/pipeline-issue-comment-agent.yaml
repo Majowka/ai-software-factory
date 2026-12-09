@@ -544,6 +544,7 @@ spec:
               - Pipeline context: you run non-interactively with no GitHub credentials; the pipeline handles git, the pull request and the issue comment (ignore those parts of AGENTS.md). Use only the available tools (bash, read, edit, write, glob, grep, skill, task, and lsp (LSP in Claude Code) when your engine has it). The pipeline adds the rules for finding code and for tests.
               - When done, write .agent-summary.md in the repository root (the pipeline posts it as the reply and, if you changed files, as the pull request description). With changes: Markdown with exactly '### What changed and why' (2-4 bullets: what and why, for a bug the root cause), '### Testing' (tests added or changed, result of those you ran), '### Known limitations' (anything undone or risky; 'None.' if nothing). A question with no code change: just the answer.
               - If you changed files, also write .agent-pr.txt in the repository root with the line 'title: <type>(<scope>): <subject>' (Conventional Commits, English, type one of feat, fix, docs, refactor, perf, test, build, ci, chore; scope lowercase and optional; at most 72 characters; e.g. 'fix(bridge): keep VLAN order on reload'), plus 'scope: partial' if the change covers only part of what the issue asks for."
+              - If you were given an implementation plan, also write .agent-plan-done in the repository root (the pipeline ticks the checklist of the pull request description from it and removes it from the commit): one line per checklist step of the plan, counted from 1 in plan order, `<n> done` for a step you actually carried out, `<n> not done: <short reason>` for one you did not or only partly did. Never mark a step done that you did not do.
               if [ -s /workspace/out/plan.md ]; then
                 PROMPT="$PROMPT
 
@@ -583,6 +584,7 @@ spec:
               # Only sources: never commit build output (target/ is tracked in this repo) or the agent summary
               if [ -f .agent-summary.md ]; then mv .agent-summary.md /workspace/out/summary.md; fi
               if [ -f .agent-pr.txt ]; then mv .agent-pr.txt /workspace/out/pr.txt; fi
+              if [ -f .agent-plan-done ]; then head -c 4000 .agent-plan-done > /workspace/out/plan-done.txt; rm -f .agent-plan-done; fi
 
     - name: verify
       runAfter:
