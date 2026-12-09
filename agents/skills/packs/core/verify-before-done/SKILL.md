@@ -5,10 +5,11 @@ description: "Check your own work before reporting it as done. Use before you fi
 
 # Verify before you say done
 
-1. **Run the checks the repository uses**, not only your own: its test command, linter or type check for the files you
-   touched (look in `README`, `Makefile`, `package.json`, `pyproject.toml`, `.factory/verify.sh`, CI files). Start with
-   the tests closest to your change, then the wider ones if time allows. Never run something that needs credentials or
-   the network unless the task says so.
+1. **Run only the narrowest checks**, using the repository's own test runner, environment, and language pack when
+   installed: the unit test(s) closest to your change and a fast targeted linter or type check for the files you touched
+   (look in `README`, `Makefile`, `package.json`, `pyproject.toml`, `.factory/verify.sh`, CI files). Do **not** run the
+   full test suite, whole CI shards, or long integration tests — the pipeline's `verify` step runs the full gates
+   after your run. Never run something that needs credentials or the network unless the task says so.
 2. **Read the output.** A command that printed nothing is not a pass: look at the exit code and the summary line
    (`N passed`). A skipped or "no tests collected" result is not green.
 3. **Read your own diff** (`git diff`) as a reviewer: leftover debug code, unrelated edits, files you did not mean to
