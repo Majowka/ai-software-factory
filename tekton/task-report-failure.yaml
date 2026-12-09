@@ -133,7 +133,7 @@ spec:
           echo "${REPO_FULL_NAME}#${NUMBER} is closed: no failure comment, no resume"; exit 0
         fi
 
-        logs="Pipeline run \`${PIPELINERUN}\` in namespace \`${PIPELINERUN_NAMESPACE}\`. Logs: the status comment above links the pod logs in Grafana (kept longer than the run); while the run is kept: \`tkn pipelinerun logs ${PIPELINERUN} -n ${PIPELINERUN_NAMESPACE}\`"
+        logs="Pipeline run \`${PIPELINERUN}\` in namespace \`${PIPELINERUN_NAMESPACE}\`. Logs: the status comment on this issue links the pod logs in Grafana when the factory has a logs URL configured (kept longer than the run); while the run is kept: \`tkn pipelinerun logs ${PIPELINERUN} -n ${PIPELINERUN_NAMESPACE}\`"
         if [ "$(jq -r '.after // empty' <<<"$plan")" != "" ]; then
           printf ':hourglass_flowing_sand: **The agent run failed, the factory will resume it by itself (resume %s of %s).** The cause looks transient: %s. Nothing was pushed; a new run starts from the beginning in about %s minutes.\n\n%s\n' \
             "$(jq -r .attempt <<<"$plan")" "$(jq -r .max <<<"$plan")" "$(resume_reason "$class")" \

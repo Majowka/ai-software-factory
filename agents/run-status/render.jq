@@ -49,7 +49,7 @@ def logs_link($base; $ns; $run; $from; $to):
   if ($base // "") == "" then ""
   else
     ({a: {datasource: "grafanacloud-logs",
-          queries: [{refId: "A", expr: "{namespace=\"\($ns)\", pod=~\"\($run)-.*\"}", queryType: "range",
+          queries: [{refId: "A", expr: "{namespace=\"\($ns)\", pod=~\"\($run)-.+-pod\"}", queryType: "range",
                      datasource: {type: "loki", uid: "grafanacloud-logs"}}],
           range: {from: (($from - 300) * 1000 | floor | tostring), to: (($to + 900) * 1000 | floor | tostring)}}} | tojson | @uri) as $panes
     | "[pod logs in Grafana](\($base | rtrimstr("/"))/explore?schemaVersion=1&orgId=1&panes=\($panes))"
