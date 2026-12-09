@@ -29,7 +29,7 @@ spec:
   workspaces:
     - name: work
       mountPath: /workspace
-      readOnly: true
+      # Not readOnly: the last step (trim-workspace) removes the dependency caches. The other steps only read.
       optional: true
   results:
     - name: summary
@@ -125,6 +125,10 @@ spec:
         tokens="$(jq -c '[.[] | select(.tok != null)] | if length == 0 then null else
           {i: (map(.tok.i) | add), o: (map(.tok.o) | add), r: (map(.tok.r) | add), cr: (map(.tok.cr) | add), cw: (map(.tok.cw) | add),
            t: (map(.tok.t) | add), usd: ((map(.usd // 0) | add) * 10000 | round / 10000)} end' <<<"$agents" 2>/dev/null || echo null)"
+        # Tools of the whole run (sums over the agent lines; the per-agent `tools` are shrunk away below when the summary is too big, but
+        # these four numbers always stay, so lsp use and refusals are measurable for runs with many agent tasks): {n, lsp, waits, denied}
+        tools="$(jq -c '[.[] | select(.tools != null) | .tools] | if length == 0 then null else
+          {n: (map(.n // 0) | add), lsp: (map(.by.lsp // 0) | add), waits: (map(.waits // 0) | add), denied: (map(.denied // 0) | add)} end' <<<"$agents" 2>/dev/null || echo null)"
         # Diff gate of publish (factory_diff_gate, observe): a closed set only, anything else is dropped
         dg="$(jq -c 'select(.mode | IN("off", "observe", "enforce"))
           | {mode, reasons: ([.reasons[]? | select(IN("factory", "protected", "classB", "count"))] | unique),
@@ -138,7 +142,7 @@ spec:
           if [ -n "$AUTHOR" ] && [ "$AUTHOR" = "$BOT_LOGIN" ]; then initiator=bot
           elif printf '%s' "$AUTHOR" | grep -Eq '^[A-Za-z0-9-]{1,39}$'; then initiator=maintainer; fi
         fi
-        summary="$(jq -cn --arg initiator "$initiator" --argjson dg "${dg:-null}" --argjson sk "${sk:-null}" --argjson agents "$agents" --argjson tokens "${tokens:-null}" \
+        summary="$(jq -cn --arg initiator "$initiator" --argjson dg "${dg:-null}" --argjson sk "${sk:-null}" --argjson agents "$agents" --argjson tokens "${tokens:-null}" --argjson tl "${tools:-null}" \
           --arg ws_mb "$(du -sm /workspace 2>/dev/null | cut -f1)" \
           --arg pr_url "$(first "$out/pr-url.txt")" --arg pushed "$(first "$out/pushed" | cut -c1-12)" \
           --arg skipped "$([ -f /workspace/skip ] && echo 1)" --arg verify_failed "$([ -f "$out/verify-failed" ] && echo 1)" \
@@ -153,6 +157,7 @@ spec:
            + (if $pushed != "" then {pushed: $pushed} else {} end)
            + (if ($ws_mb | test("^[0-9]+$")) then {ws_mb: ($ws_mb | tonumber)} else {} end)
            + (if $tokens != null then {tokens: $tokens} else {} end)
+           + (if $tl != null then {tools: $tl} else {} end)
            + (if $skipped != "" then {skipped: true} else {} end)
            + (if $questions != "" then {questions: true} else {} end)
            + (if $verify_failed != "" then {verify_failed: true} else {} end)
@@ -173,21 +178,25 @@ spec:
            + (if $initiator != "" then {initiator: $initiator} else {} end)
            + (if ($fc | startswith("@")) or $fc == "" then {} else {factory_config: $fc} end)
            + (if $size != "" and $size_src != "" then {tsize: $size, tsize_src: $size_src} else {} end)' 2>/dev/null || echo '{"agents":[]}')"
-        # A TaskRun's results share 4 KB (the termination message, with Tekton's own data), so the summary must fit in 3000 B.
-        # The verbose part goes first, never a stage: time, cost and model of every agent task (task, engine, ran, rc, s, usd) stay.
-        # Steps, each only while the summary is still too big: 1 shorten texts, tools to {n, lsp}; 2 drop tools, tok, transient and
-        # retry_after_s of the agent lines (the tokens of the run are summed above); 3 drop approach and the per-gate times; 4 drop the
-        # fallback text and the closed-set plan fields. `truncated` is set only in step 5 (last resort): agent lines dropped from the end.
-        size() { printf '%s' "$summary" | wc -c; }
+        # The result sits in the termination message of THIS step's container. Kubernetes shares 12288 B of termination messages between
+        # all containers of the pod (steps + init containers): measured on the cluster 12288 / 5 = 2457 B for this task (3 steps + Tekton's
+        # init containers), NOT 4 KB. A longer message is cut by the kubelet mid-JSON: the result is lost ("unexpected end of JSON input",
+        # run log entry without agents/tokens/size). The message is the result as a JSON string (`"` = 2 B, < > & = 6 B) plus ~100 B of
+        # wrapper and Tekton's own entries (measured: summary 1967 B raw -> 2374 B message). So the limit is on the ESCAPED size: 2100 B.
+        # Adding a step to this task lowers the budget (agents/tests/run-log-test.sh checks the step count).
+        # Shrink steps, only while too big: 1 shorten texts, per-agent tools to {n, lsp, waits, denied}; 2 drop per-agent tok/transient/retry_after_s and the
+        # tools of all but the first implement line (the run-level `tools` and `tokens` stay: LSP use, refusals and cost remain measurable); 3 drop approach
+        # and gates; 4 drop fallback and closed-set plan fields; 5 (last resort) agent lines from the end, `truncated`.
+        size() { local n; n="$(printf '%s' "$summary" | jq -Rs 'tojson | gsub("[<>&]"; "\\u0000") | utf8bytelength' 2>/dev/null)"; case "$n" in ''|*[!0-9]*) printf '%s' "$summary" | wc -c ;; *) echo "$n" ;; esac; }
         shrink() { local n; if n="$(printf '%s' "$summary" | jq -c "$1" 2>/dev/null)" && [ -n "$n" ]; then summary="$n"; fi; }  # a failed step keeps the summary as it is
-        if [ "$(size)" -gt 3000 ]; then
+        if [ "$(size)" -gt 2100 ]; then
           shrink '.agents |= map((if (.fallback | type) == "string" then .fallback |= .[0:60] else . end) | (if (.ran | type) == "array" then .ran |= map(if type == "string" then .[0:40] else . end) else . end)
             | (if .tools then .tools |= {n, by: {lsp: (.by.lsp // 0)}, waits: (.waits // 0), denied: (.denied // 0)} else . end))'
         fi
-        if [ "$(size)" -gt 3000 ]; then shrink '.agents |= map(del(.tools, .tok, .transient, .retry_after_s))'; fi
-        if [ "$(size)" -gt 3000 ]; then shrink 'del(.approach, .gates)'; fi
-        if [ "$(size)" -gt 3000 ]; then shrink '.agents |= map(del(.fallback)) | del(.plan_comment_id, .plan_gate, .skills, .diff_gate)'; fi
-        while [ "$(size)" -gt 3000 ]; do
+        if [ "$(size)" -gt 2100 ]; then shrink '([.agents[].task] | index("implement")) as $ix | .agents |= [. as $a | range(0; length) as $j | $a[$j] | del(.tok, .transient, .retry_after_s) | if $j != $ix then del(.tools) else . end]'; fi
+        if [ "$(size)" -gt 2100 ]; then shrink 'del(.approach, .gates)'; fi
+        if [ "$(size)" -gt 2100 ]; then shrink '.agents |= map(del(.fallback)) | del(.plan_comment_id, .plan_gate, .skills, .diff_gate)'; fi
+        while [ "$(size)" -gt 2100 ]; do
           if [ "$(printf '%s' "$summary" | jq '.agents | length' 2>/dev/null || echo 0)" -eq 0 ]; then
             summary='{"agents":[],"truncated":true}'
             break
@@ -263,3 +272,27 @@ spec:
             && echo "debug record: ${b} saved" || echo "debug record: ${b} not saved" >&2
         done
         exit 0
+    # Workspaces are local-path volumes on the node's own disk and stay until run-pruner removes the run (RUN_KEEP_HOURS). With
+    # dependency caches they reach 2.5 GB each: on 2026-12-08 they put a 31 GB kamil-poc node under DiskPressure and evicted two
+    # review runs. The run is over here, so drop what can be downloaded again. out/ and the repository stay. Never fails the run.
+    - name: trim-workspace
+      image: ghcr.io/majowka/factory-agent:latest
+      computeResources:
+        requests:
+          cpu: 10m
+          memory: 32Mi
+      onError: continue
+      script: |
+        #!/usr/bin/env bash
+        set -uo pipefail
+        # -P (the default of find and rm -r): a symlink planted by the agent is removed, never followed
+        before="$(du -sm /workspace 2>/dev/null | cut -f1)"
+        drop=(/workspace/home/.cache /workspace/home/go /workspace/home/.npm)
+        while IFS= read -r -d '' d; do drop+=("$d"); done < <(find /workspace/repo -type d -name node_modules -prune -print0 2>/dev/null)
+        for d in "${drop[@]}"; do
+          [ -d "$d" ] && [ ! -L "$d" ] || continue
+          [ "$(realpath -- "$d")" = "$d" ] || continue   # a symlinked parent (home, repo) would lead rm elsewhere
+          chmod -R u+w "$d" 2>/dev/null   # the Go module cache is read-only
+          rm -rf "$d" 2>/dev/null
+        done
+        echo "workspace: ${before:-?} MB -> $(du -sm /workspace 2>/dev/null | cut -f1) MB"

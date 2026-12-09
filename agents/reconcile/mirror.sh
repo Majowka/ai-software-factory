@@ -9,13 +9,14 @@
 #   ai:queued       set by a person (until its run starts), or a run waits (PipelineRunPending: the dispatcher has no
 #                   slot yet, or ai-factory/not-before) or a resume is scheduled (Powód: w kolejce / wznowienie /
 #                   czeka na limit do <time>)
-#   ai:working      a run is released and works (not pending)
-#   ai:review       the last run opened / pushed to a pull request that is open
-#   ai:merge        that pull request has auto-merge on
+#   ai:working      a run is released and works (not pending, not waiting for an engine slot: Powód "czeka na slot silnika")
+#   ai:review       the last run opened / pushed to a pull request that is open and waits for a review
+#   ai:merge        that pull request has auto-merge on, or it is approved on its head and GitHub calls it clean
 #   ai:done         the issue was closed as completed (and no pull request of it is open), or its pull request merged; closed as not planned / duplicate:
 #                   ai:done with Powód "anulowane"
 #   ai:needs-human  questions to the author, a failure without a resume, a cancelled run, or the pull request closed
-#                   without a merge while the issue is open (Powód: "PR zamknięty")
+#                   without a merge while the issue is open (Powód: "PR zamknięty"), or a review of the head commit requests
+#                   changes and no run works on it (Powód: "recenzja: wymagane zmiany"; quiet, no ping)
 # Entering ai:needs-human posts a new comment with a transition marker and assigns NEEDS_HUMAN_ASSIGNEE; once a day a
 # digest of the tasks in it goes to NEEDS_HUMAN_DIGEST_ISSUE (mirror_digest).
 # Writes: only on a change, 30 s after the wanted label settled (debounce; ai:backlog and ai:done at once), at most MIRROR_PER_TICK transitions a tick
@@ -23,13 +24,18 @@
 # (issue and pull request), within the shared write budget (gh-budget.sh). Before it: the intent goes to the task Lease
 # (ai-factory/mirror-intent, finished by the next tick if the request dies half way) and the issue's labels are read
 # again (a change since the tick read skips the write). After it: ai-factory/mirror on the Lease, and the write in
-# MIRROR_ECHO_FILE (target, label, time) so the input step can tell the bot's own label events from people's.
+# MIRROR_ECHO_FILE (target, label, time, w for a label write of mirror_write) so the input step can tell the bot's own label events from people's.
 # observe: logs every transition it would write, writes nothing.
 
 MIRROR_LABELS="ai:backlog ai:triage ai:queued ai:working ai:review ai:merge ai:done ai:needs-human"
 MIRROR_DEBOUNCE="${MIRROR_DEBOUNCE:-30}"
 MIRROR_PER_TICK="${MIRROR_PER_TICK:-30}"
 MIRROR_ADOPT_PER_TICK="${MIRROR_ADOPT_PER_TICK:-20}"
+MIRROR_IDLE_PER_TICK="${MIRROR_IDLE_PER_TICK:-15}"
+# While a run waits or works ("hot" task): fewer idle tasks per tick, and after MIRROR_BUSY_BUDGET seconds only the hot ones are
+# still taken (the rest next tick): a full pass took 40-65 s and held ai:queued / ai:working back by a whole tick
+MIRROR_IDLE_PER_TICK_BUSY="${MIRROR_IDLE_PER_TICK_BUSY:-3}"
+MIRROR_BUSY_BUDGET="${MIRROR_BUSY_BUDGET:-20}"
 MIRROR_ECHO_FILE="${MIRROR_ECHO_FILE:-/shared/mirror-echo.log}"
 MCACHE="$STATE/mcache"
 mkdir -p "$MCACHE" "$STATE/mirror"
@@ -42,13 +48,87 @@ mirror_label_color() {
   esac
 }
 
+# A GitHub request takes most of a second (0.73 s measured 2026-12-08, 54 of them one after another made a round of 50 s):
+# the conditional GETs the round will most likely make are sent MIRROR_PARALLEL at a time before it (mirror_prefetch) and
+# taken by mget, once each; a second read (before a write) and anything not guessed go to GitHub as before.
+MIRROR_PARALLEL="${MIRROR_PARALLEL:-6}"
+pre_file() { printf '%s/pre/%s' "$STATE" "$(printf '%s %s' "$1" "$2" | sha256sum | cut -c1-32)"; }
+# mget PATH ETAG OUTFILE HEADERFILE: gapi_get, answered from the prefetch when it has this request
+mget() {
+  local p code
+  p="$(pre_file "$1" "$2")"
+  if [ -s "$p.code" ]; then
+    code="$(cat "$p.code")"
+    # Only a real HTTP status is an answer (a failed connection gives 000 or 000000): else asked again
+    case "$code" in [1-5][0-9][0-9])
+      cp "$p.body" "$3" 2>/dev/null; cp "$p.head" "$4" 2>/dev/null; rm -f "$p".*; echo "$code"; return ;; esac
+    rm -f "$p".*
+  fi
+  gapi_get "$1" "$2" "$3" "$4"
+}
+# mirror_prefetch TASKS: the requests of the tasks in TASKS, guessed from the cache of the last read of each
+mirror_prefetch() {
+  local list="$STATE/pre.list" path key etag base n=0 p sha name kind par="$MIRROR_PARALLEL"
+  # A bounded positive decimal (08 / 00 would be octal in arithmetic)
+  case "$par" in ''|*[!0-9]*|??????*) par=6 ;; *) par=$(( 10#$par )); [ "$par" -ge 1 ] && [ "$par" -le 32 ] || par=6 ;; esac
+  rm -rf "$STATE/pre"; mkdir -p "$STATE/pre"
+  : > "$list"
+  # Only what the round will take: the first MIRROR_PER_TICK tasks, and not the finished ones without a pull request
+  # While a run waits or works, only the tasks of runs are prefetched (the finished ones are read live after them): the few idle
+  # ones of such a round must not hold the hot ones back
+  jq -rn --argjson n "$MIRROR_PER_TICK" '[inputs] as $all
+    | ($all | any(.[]; .active or .pending or (.slot_wait // false))) as $hot
+    | $all[:$n][]
+    | select(($hot | not) or .active or .pending or (.slot_wait // false))
+    | select(((.mirror // "") | split(" ")[0]) != "ai:done" or .active or .pending or ((.prs // []) | length) > 0)
+    | .task as $t | "issues \($t)", (.prs[]? | "pulls \(.)")' "$1" 2>/dev/null | while read -r kind key; do
+    [ -z "${FACTORY_REPOS:-}" ] || [[ " $FACTORY_REPOS " == *" ${key%#*} "* ]] || continue
+    base="$MCACHE/$(printf '%s' "${key%#*}_${kind}_${key##*#}" | tr '/' '_')"
+    echo "repos/${key%#*}/${kind}/${key##*#} $(cat "$base.etag" 2>/dev/null)" >> "$list"
+    if [ "$kind" = issues ] && [ "$(jq -r '.is_pr' "$base.json" 2>/dev/null)" = true ]; then
+      kind=pulls; base="$MCACHE/$(printf '%s' "${key%#*}_pulls_${key##*#}" | tr '/' '_')"
+      echo "repos/${key%#*}/pulls/${key##*#} $(cat "$base.etag" 2>/dev/null)" >> "$list"
+    fi
+    [ "$kind" = pulls ] && [ "$(jq -r '.state' "$base.json" 2>/dev/null)" = open ] || continue
+    base="$MCACHE/$(printf '%s' "${key%#*}_reviews_${key##*#}" | tr '/' '_')"
+    echo "repos/${key%#*}/pulls/${key##*#}/reviews?per_page=100 $(cat "$base.etag" 2>/dev/null)" >> "$list"
+    # The first gate check of mirror_gate on the head commit
+    sha="$(jq -r '.head_sha // ""' "$MCACHE/$(printf '%s' "${key%#*}_pulls_${key##*#}" | tr '/' '_').json" 2>/dev/null)"
+    name="${MIRROR_GATE_CHECKS-Maintainer Gate}"; name="${name%%,*}"
+    [ -n "$sha" ] && [ -n "$name" ] || continue
+    base="$MCACHE/$(printf '%s' "${key%#*}_gate_${sha}_${name}" | tr '/ ' '__')"
+    echo "repos/${key%#*}/commits/${sha}/check-runs?check_name=$(jq -rn --arg n "$name" '$n | @uri') $(cat "$base.etag" 2>/dev/null)" >> "$list"
+  done
+  # The same request twice would be written by two jobs at once: once each, in order
+  awk '!seen[$0]++' "$list" > "$list.u" && mv "$list.u" "$list"
+  # In a subshell: its wait is for these requests only, not for the other background loops of reconcile
+  ( while read -r path etag; do
+      p="$(pre_file "$path" "$etag")"
+      { gapi_get "$path" "$etag" "$p.body" "$p.head" > "$p.tmp" && mv "$p.tmp" "$p.code"; } &
+      n=$((n + 1))
+      # After a batch: GitHub asked to wait (403 / 429) -> no further batch
+      if [ $(( n % par )) -eq 0 ]; then wait; grep -qlE '^(403|429)$' "$STATE"/pre/*.code 2>/dev/null && break; fi
+    done < "$list"; wait )
+  # A rate limit answer of a request nobody takes (the round skips the task) must still be heard: back off now
+  # (every answer is looked at: a 403 without a rate limit sign is no backoff, and of several the longest wait is kept)
+  local until=0 cur
+  for p in "$STATE"/pre/*.code; do
+    [ -s "$p" ] || continue
+    case "$(cat "$p")" in 403|429)
+      if backoff "${p%.code}.head" "${p%.code}.body" 2>/dev/null; then
+        cur="$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)"; [ "$cur" -le "$until" ] || until="$cur"
+      fi ;; esac
+  done
+  [ "$until" -eq 0 ] || echo "$until" > "$BACKOFF_FILE"
+}
+
 # mirror_fetch KIND REPO NUMBER: conditional GET of an issue (KIND issues) or pull request (pulls), reduced into
 # $MCACHE/<repo>_<kind>_<nr>.json; prints the file, nothing on an error
 mirror_fetch() {
   local kind="$1" repo="$2" number="$3" base code etag
   base="$MCACHE/$(printf '%s' "${repo}_${kind}_${number}" | tr '/' '_')"
   etag="$(cat "$base.etag" 2>/dev/null)"
-  code="$(gapi_get "repos/${repo}/${kind}/${number}" "$etag" "$STATE/m.json" "$STATE/m.headers")"
+  code="$(mget "repos/${repo}/${kind}/${number}" "$etag" "$STATE/m.json" "$STATE/m.headers")"
   case "$code" in
     200)
       jq -c --arg sha "$(mirror_issue_sha "$STATE/m.json" 2>/dev/null)" '{node_id, state, state_reason: (.state_reason // null),
@@ -70,7 +150,7 @@ mirror_fetch() {
 }
 
 # mirror_want FACTS: the wanted state label and its reason, as "<label>\t<reason>" (empty: no opinion, nothing written).
-# FACTS: {issue: {state, state_reason, is_pr, merged?, sha}, pr: {state, merged, auto_merge}|null, active, pending,
+# FACTS: {issue: {state, state_reason, is_pr, merged?, sha}, pr: {state, merged, auto_merge}|null, active, pending, slot_wait,
 #         quota_until, now, outcome: {status, pr_url, questions, skipped, failure_class, resume_after, rejected, limit_until}|null,
 #         human: {label, at, actor}|null (a person's state not followed by a run yet, input.sh), accepted: <sha>|""}
 # A person's state wins over the bot's view of the past (outcome, pull request) until a run of the task starts after it:
@@ -85,6 +165,8 @@ mirror_want() {
         (if $f.issue.is_pr then (if $f.issue.merged then out("ai:done"; "") else out("ai:done"; "anulowane") end)
          elif ($f.issue.state_reason // "completed") == "completed" then out("ai:done"; "")
          else out("ai:done"; "anulowane") end)
+      # every released run of the task waits inside its pod for a free engine slot (queue ticket, mirror_slot_waits): not working yet
+      elif $f.active and ($f.slot_wait // false) and ($h.label // "") != "ai:backlog" then out("ai:queued"; "czeka na slot silnika")
       elif $f.active and ($h.label // "") != "ai:backlog" then out("ai:working"; "")
       elif ($h.label // "") == "ai:backlog" then out("ai:backlog"; "")
       elif $f.pending and ($f.quota_until // 0) > $f.now then out("ai:queued"; "czeka na limit do \($f.quota_until | todate)")
@@ -120,6 +202,10 @@ mirror_want() {
       elif ($o.ci_rerun // false) and ($f.ci_red // "") == "red" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; "CI: czerwone po ponownym uruchomieniu")
       # The checks could not be read: no opinion (the label stays), never ai:review on a state that is not known
       elif ($o.ci_rerun // false) and ($f.ci_red // "") == "unknown" and $f.pr != null and $f.pr.state == "open" then empty
+      elif $f.pr != null and $f.pr.state == "open" and ($f.review // "") == "changes" then out("ai:needs-human"; "recenzja: wymagane zmiany")
+      elif $f.pr != null and $f.pr.state == "open" and ($f.review // "") == "approved" and $f.pr.mergeable_state == "clean" then out("ai:merge"; "")
+      # The reviews could not be read: no opinion (the label stays)
+      elif $f.pr != null and $f.pr.state == "open" and ($f.review // "") == "unknown" then empty
       elif $f.pr != null and $f.pr.state == "open" then out("ai:review"; "")
       # A triage run that left neither a pull request nor questions: the spec waits for a person to accept it (P4); the
       # requirements run of an issue too big for one run: Triage, Powód "epik"
@@ -138,7 +224,7 @@ mirror_gate() {
     name="$(sed 's/^ *//; s/ *$//' <<<"$name")"; [ -n "$name" ] || continue
     base="$MCACHE/$(printf '%s' "${repo}_gate_${sha}_${name}" | tr '/ ' '__')"
     etag="$(cat "$base.etag" 2>/dev/null)"
-    code="$(gapi_get "repos/${repo}/commits/${sha}/check-runs?check_name=$(jq -rn --arg n "$name" '$n | @uri')" "$etag" "$STATE/g.json" "$STATE/g.headers")"
+    code="$(mget "repos/${repo}/commits/${sha}/check-runs?check_name=$(jq -rn --arg n "$name" '$n | @uri')" "$etag" "$STATE/g.json" "$STATE/g.headers")"
     case "$code" in
       200) jq -c '[.check_runs[]? | {status, conclusion}]' "$STATE/g.json" > "$base.json" 2>/dev/null; header "$STATE/g.headers" etag > "$base.etag" ;;
       304) ;;
@@ -153,6 +239,27 @@ mirror_gate() {
       echo "$name"; return 0
     fi
   done < <(tr ',' '\n' <<<"${MIRROR_GATE_CHECKS-Maintainer Gate}")
+}
+
+# mirror_review REPO NUMBER HEAD_SHA: the review verdict on the head commit of the pull request, from the latest approving /
+# change-requesting review of each reviewer: "changes", "approved" or empty (no verdict on this head: it waits for a
+# review), "unknown" when GitHub could not be read. A verdict on an older commit does not count. Conditional request.
+mirror_review() {
+  local repo="$1" n="$2" sha="$3" base code etag
+  [ -n "$sha" ] || return 0
+  base="$MCACHE/$(printf '%s' "${repo}_reviews_${n}" | tr '/' '_')"
+  etag="$(cat "$base.etag" 2>/dev/null)"
+  code="$(mget "repos/${repo}/pulls/${n}/reviews?per_page=100" "$etag" "$STATE/r.json" "$STATE/r.headers")"
+  case "$code" in
+    200) jq -c '[.[] | select(.state | IN("APPROVED", "CHANGES_REQUESTED", "DISMISSED")) | {user: .user.login, state, sha: .commit_id}]' "$STATE/r.json" > "$base.json" 2>/dev/null || { echo unknown; return 0; }
+      header "$STATE/r.headers" etag > "$base.etag" ;;
+    304) ;;
+    403|429) backoff "$STATE/r.headers"; echo unknown; return 0 ;;
+    404) return 0 ;;
+    *) echo unknown; return 0 ;;
+  esac
+  jq -r --arg sha "$sha" '[group_by(.user)[] | last | select(.sha == $sha) | .state]
+    | if index("CHANGES_REQUESTED") then "changes" elif index("APPROVED") then "approved" else "" end' "$base.json" 2>/dev/null || echo unknown
 }
 
 # mirror_ci_red REPO HEAD_SHA: "red" when a check run of the head commit (the latest of each name, all pages) ended as failure / timed out
@@ -262,22 +369,50 @@ gapi_req() {
 # ai:queued (Lease ai-factory/accepted-sha, input.sh) against the one now
 mirror_issue_sha() { jq -r '"\(.title // "")\n\(.body // "")"' "$1" | sha256sum | cut -c1-16; }
 
-# mirror_tasks LEASES RUNS: one line per task: {task, prs: [<repo>#<nr>], active, pending, outcome, mirror, intent}
+# mirror_slot_waits OUT: names of the PipelineRuns whose pod waits in the queue for a free engine slot (llm-slot.sh: a live
+# ticket Lease llm-q-<engine>-<pod>-<pid>, label ai-factory/llm-queue, renewed while it waits), one per line. The pod comes
+# from the ticket holder (<pod>-<pid>), the run from the TaskRun of that pod. Empty on any API error (the run then shows as working).
+mirror_slot_waits() {
+  : > "$1"
+  [ "$(kapi GET "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases?labelSelector=ai-factory%2Fllm-queue" "$STATE/mq.json")" = 200 ] || return 0
+  [ "$(jq '.items | length' "$STATE/mq.json" 2>/dev/null || echo 0)" -gt 0 ] || return 0
+  # All pages (a TaskRun beyond the first 500 would make a waiting run look as working)
+  local cont="" page=0 code
+  jq -n '{items: []}' > "$STATE/mtr.json"
+  while [ "$page" -lt 10 ]; do
+    code="$(kapi GET "/apis/tekton.dev/v1/namespaces/${ns}/taskruns?labelSelector=tekton.dev%2FpipelineRun&limit=500${cont:+&continue=$cont}" "$STATE/mtr.page.json")"
+    [ "$code" = 200 ] || return 0
+    jq -s '{items: (.[0].items + .[1].items)}' "$STATE/mtr.json" "$STATE/mtr.page.json" > "$STATE/mtr.new" 2>/dev/null && mv "$STATE/mtr.new" "$STATE/mtr.json" || return 0
+    cont="$(jq -r '.metadata.continue // empty' "$STATE/mtr.page.json")"; [ -n "$cont" ] || break
+    page=$((page + 1))
+  done
+  jq -r --slurpfile q "$STATE/mq.json" '
+    ([$q[0].items[] | select((.spec.holderIdentity // "") != "")
+      | select((((.spec.renewTime // "1970-01-01T00:00:00Z") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // 0) + (.spec.leaseDurationSeconds // 90) + 30) > now)
+      | .spec.holderIdentity | sub("-[0-9]+$"; "")]) as $pods
+    | [.items[] | select(.status.podName as $p | $p != null and ($pods | index($p)) != null) | .metadata.labels["tekton.dev/pipelineRun"]] | unique[]' \
+    "$STATE/mtr.json" >> "$1" 2>/dev/null || : > "$1"
+}
+
+# mirror_tasks LEASES RUNS [SLOTWAITS]: one line per task: {task, prs: [<repo>#<nr>], active, pending, slot_wait, outcome, mirror, intent}
 mirror_tasks() {
-  jq -c -n --slurpfile l "$1" --slurpfile r "$2" --rawfile m "$TASK_OF_FILE" '
+  jq -c -n --slurpfile l "$1" --slurpfile r "$2" --rawfile m "$TASK_OF_FILE" --rawfile sw "${3:-/dev/null}" '
     ($m | split("\n") | map(select(length > 0) | split(" ") | {key: .[0], value: .[1]}) | from_entries) as $of
+    | ($sw | split("\n") | map(select(length > 0))) as $sws
     | ($r | map(select(.key != null) | . + {task: ($of[.key] // .key)})) as $runs
     | ([$l[] | select(.key != "")] | map({key: .key, value: .}) | from_entries) as $leases
     | (([$runs[].task] + ($leases | keys)) | unique)[] as $t
     | ($leases[$t] // {}) as $lease | (($lease.outcome // "") | fromjson? // null) as $o
     | {task: $t, active: any($runs[]; .task == $t and (.pending | not) and .done == null),
        pending: any($runs[]; .task == $t and .pending and .done == null),
+       slot_wait: ([$runs[] | select(.task == $t and (.pending | not) and .done == null)] as $act
+         | ($act | length) > 0 and all($act[]; .name as $n | ($sws | index($n)) != null)),
        not_before: ([$runs[] | select(.task == $t and .pending and .done == null) | .not_before // 0] | max // 0),
        prs: ([$of | to_entries[] | select(.value == $t and .key != $t) | .key]
          + ([$o.pr_url // "" | capture("github\\.com/(?<r>[^/]+/[^/]+)/pull/(?<n>[0-9]+)") | "\(.r)#\(.n)"])
          | unique | map(select(startswith(($t | split("#"))[0] + "#")))),
        outcome: $o, mirror: ($lease.mirror // ""), intent: ($lease.intent // ""), accepted: ($lease.accepted // ""),
-       conflict: ($lease.conflict // "")}
+       conflict: ($lease.conflict // ""), renewed: ($lease.renewed // "")}
     # The state a person set (input.sh: "<label> <epoch> <actor>") until a run of the task is requested after it
     | (($lease.human // "") | split(" ")) as $hv | (($hv[1] // "0") | tonumber? // 0) as $hat
     | . + {human: (if ($hv[0] // "") == "" then null else {label: $hv[0], at: $hat, actor: ($hv[2] // "")} end),
@@ -346,6 +481,7 @@ mirror_sweep_closed() {
     done
     : > "$f"
     prs="$(jq -c --argjson n "$MIRROR_SWEEP_PER_RUN" '.[:$n]' <<<"$prs")"
+    echo "$(date -u +%FT%TZ) mirror: sweep of ${repo}: $(jq 'length' <<<"${prs:-[]}" 2>/dev/null || echo 0) closed pull request(s) with state labels"
     [ -n "$prs" ] && [ "$prs" != "[]" ] || continue
     mirror_stale_prs "${repo}#sweep" "$prs" "$m"
   done
@@ -387,6 +523,7 @@ mirror_sweep_idle() {
     [ "$ok" = 1 ] || continue
     : > "$f"
     prs="$(jq -c --argjson n "$MIRROR_SWEEP_PER_RUN" '.[:$n]' <<<"$prs")"
+    echo "$(date -u +%FT%TZ) mirror: idle sweep of ${repo}: $(jq 'length' <<<"${prs:-[]}" 2>/dev/null || echo 0) open item(s) with a state label and no run"
     [ -n "$prs" ] && [ "$prs" != "[]" ] || continue
     mirror_stale_prs "${repo}#idle" "$prs" "$m"
   done
@@ -395,16 +532,32 @@ mirror_sweep_idle() {
 # mirror_tick: one round (switch mirror observe or enforce)
 mirror_tick() {
   local stale cand m now quota line task repo number facts want label reason f issue_json pr_json pr labels cur n=0 adopted=0 gate conflict \
-    targets mutations ids ok
+    targets mutations ids ok t0 t1 hot_any=0 over=0 seen=0
+  t0="$(date +%s)"
+  # Before the Leases are read: a move recorded from here on is not in them (input_apply)
+  : > "$STATE/input.touched"
   m="$(mode mirror)"; [ "$m" = off ] && return 0
   [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && return 1
   gh_token || return 1
   task_leases_load_mirror "$STATE/mleases.jsonl" || return 1
   now="$(date +%s)"; quota="$(mirror_quota_until)"
-  mirror_tasks "$STATE/mleases.jsonl" "$STATE/runs.jsonl" > "$STATE/mtasks.jsonl"
+  mirror_slot_waits "$STATE/mslot.txt"
+  mirror_tasks "$STATE/mleases.jsonl" "$STATE/runs.jsonl" "$STATE/mslot.txt" > "$STATE/mtasks.all"
+  mirror_order "$STATE/mtasks.all" "$now" > "$STATE/mtasks.jsonl"
+  jq -se 'any(.[]; .active or .pending or (.slot_wait // false))' "$STATE/mtasks.jsonl" >/dev/null 2>&1 && hot_any=1
+  mirror_prefetch "$STATE/mtasks.jsonl"
+  # GitHub asked to wait during the prefetch: no round, no fallback requests
+  [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && return 1
+  t1="$(date +%s)"
   while IFS= read -r line; do
     [ "$n" -lt "$MIRROR_PER_TICK" ] || break
+    # A run waits or works: past the budget only the hot tasks are taken, the others (first in the next tick) wait
+    if [ "$hot_any" = 1 ] && [ $(( $(date +%s) - t0 )) -ge "$MIRROR_BUSY_BUDGET" ] \
+       && ! jq -e '.active or .pending or (.slot_wait // false)' <<<"$line" >/dev/null 2>&1; then over=1; continue; fi
     task="$(jq -r .task <<<"$line")"; repo="${task%#*}"; number="${task##*#}"
+    seen=$((seen + 1))
+    pulse
+    grep -qxF "$task" "$STATE/input.touched" 2>/dev/null && continue
     # A task of a repository outside FACTORY_REPOS (FACTORY_ALL_REPOS runs): the reconcile token cannot read it, so it is
     # not mirrored (its Lease goes after a day, task-lease.sh); said once every 6 hours
     if [ -n "${FACTORY_REPOS:-}" ] && [[ " $FACTORY_REPOS " != *" ${repo} "* ]]; then
@@ -460,10 +613,16 @@ mirror_tick() {
     if [ "$pr_json" != null ] && [ -z "$gate" ] && [ "$(jq -r '"\(.state) \(.mergeable_state)"' <<<"$pr_json")" = "open dirty" ]; then
       conflict="$(conflict_handle "$task" "$(jq -r '.key // empty' <<<"$pr_json")" "$pr_json" "$(jq -r .conflict <<<"$line")" "$m")"
     fi
-    facts="$(jq -cn --slurpfile i "$issue_json" --argjson p "$pr_json" --argjson t "$line" --argjson q "${quota:-0}" --argjson now "$now" --arg gate "$gate" --arg conflict "$conflict" --arg ci_red "$ci_red" \
+    review=""
+    if [ "$pr_json" != null ] && [ "$(jq -r '.state' <<<"$pr_json")" = open ]; then
+      # The pull request's own key (its repository may differ from the issue's); a PR task has none and is the task itself
+      pr="$(jq -r '.key // empty' <<<"$pr_json")"; pr="${pr:-$task}"
+      review="$(mirror_review "${pr%#*}" "${pr##*#}" "$(jq -r '.head_sha // empty' <<<"$pr_json")")"
+    fi
+    facts="$(jq -cn --slurpfile i "$issue_json" --argjson p "$pr_json" --argjson t "$line" --argjson q "${quota:-0}" --argjson now "$now" --arg gate "$gate" --arg conflict "$conflict" --arg ci_red "$ci_red" --arg review "$review" \
       '{issue: ($i[0] + (if $i[0].is_pr then {merged: ($p.merged // false)} else {} end)),
-        pr: $p, active: $t.active, pending: $t.pending, quota_until: ([$q, ($t.not_before // 0)] | max), now: $now, outcome: $t.outcome,
-        human: (if $t.human_done then null else $t.human end), accepted: ($t.accepted // ""), gate: $gate, conflict: $conflict, ci_red: $ci_red}')"
+        pr: $p, active: $t.active, pending: $t.pending, slot_wait: ($t.slot_wait // false), quota_until: ([$q, ($t.not_before // 0)] | max), now: $now, outcome: $t.outcome,
+        human: (if $t.human_done then null else $t.human end), accepted: ($t.accepted // ""), gate: $gate, conflict: $conflict, ci_red: $ci_red, review: $review}')"
     want="$(mirror_want "$facts")"
     [ -n "$want" ] || continue
     label="${want%%$'\t'*}"; reason="${want#*$'\t'}"
@@ -480,8 +639,14 @@ mirror_tick() {
     # (the bot's own ai:queued for a waiting run / resume / limit carries a reason: a person's never does, so it needs no wait)
     case "$label" in ai:backlog|ai:triage|ai:queued)
       if { [ "$label" != ai:queued ] || [ -z "$reason" ]; } && mirror_wakes_pending; then echo "$(date -u +%FT%TZ) mirror: ${task} -> ${label} waits: a webhook delivery is not listed by GitHub yet"; continue; fi ;; esac
-    # Stop and close need no debounce (N7): ai:backlog is the person's own, ai:done follows a close
-    case "$label" in ai:backlog|ai:done) ;; *) [ $(( now - $(awk '{ print $2 }' "$f") )) -ge "$MIRROR_DEBOUNCE" ] || continue ;; esac
+    # Stop and close need no debounce (N7): ai:backlog is the person's own, ai:done follows a close. Neither do a run that
+    # waits or works: the debounce held its label back by one more round
+    # Leaving a run state (ai:working / ai:queued -> review, needs-human, merge ...): the outcome is final, no debounce either
+    # (only when no finished run of the task still waits for its outcome: a run that ended after outcomes_tick shows as inactive
+    # with a stale outcome, and its premature ai:review must not be published at once)
+    case "$(jq -r '.mirror | split(" ")[0]' <<<"$line")" in ai:working|ai:queued) debounced=0 ;; *) debounced=1 ;; esac
+    if [ "$debounced" = 0 ] && jq -e --slurpfile u <(jq -c . "$STATE/unreconciled.jsonl" 2>/dev/null) '. as $t | any($u[]; .key as $k | $k != null and ($k == $t.task or (($t.prs // []) | index($k)) != null))' <<<"$line" >/dev/null 2>&1; then debounced=1; fi
+    case "$label${reason:+ $reason}" in ai:backlog*|ai:done*|ai:working|"ai:queued w kolejce"|"ai:queued czeka na slot silnika") ;; *) [ "$debounced" = 0 ] || [ $(( now - $(awk '{ print $2 }' "$f") )) -ge "$MIRROR_DEBOUNCE" ] || continue ;; esac
     n=$((n + 1))
     if [ "$m" = observe ]; then
       echo "$(date -u +%FT%TZ) observe: ${task} $(jq -r '[.[] | "\(.key): \(.labels | map(select(startswith("ai:"))) | join(",") | if . == "" then "-" else . end)"] | join(", ")' <<<"$targets") -> ${label}${reason:+ (${reason})}"
@@ -495,10 +660,39 @@ mirror_tick() {
   done < "$STATE/mtasks.jsonl"
   # Old cache entries (tasks gone for two days)
   find "$MCACHE" -type f -mmin +2880 -delete 2>/dev/null
+  # A slow pass says where the time went
+  [ $(( $(date +%s) - t0 )) -lt 15 ] || echo "$(date -u +%FT%TZ) mirror: slow pass $(( $(date +%s) - t0 ))s: load $(( t1 - t0 ))s, ${seen} task(s) in $(( $(date +%s) - t1 ))s, hot=${hot_any}, over budget=${over}, written=${n}"
+  # (the sweeps and the digest are not urgent: not after a pass that ran over its budget)
+  # (unless the last one is older than 30 minutes: continuously hot runs must not starve them)
+  if [ "$over" = 1 ] && [ -n "$(find "$MCACHE/sweeps.last" -mmin -30 2>/dev/null)" ]; then return 0; fi
+  : > "$MCACHE/sweeps.last"
   mirror_sweep_closed "$m" || true
   mirror_sweep_idle "$m" || true
   [ "$m" = enforce ] && mirror_digest "$STATE/mleases.jsonl"
   return 0
+}
+
+# mirror_order TASKS NOW: the tasks of one pass. Every task with a run (waiting, working, or finished in the last 30 min)
+# first, then MIRROR_IDLE_PER_TICK of the others, in turn: a pass over all of them takes minutes and held back ai:queued /
+# ai:working of new runs.
+mirror_order() {
+  local at n hot=0 tick
+  at="$(cat "$STATE/mirror.cursor" 2>/dev/null || echo 0)"
+  # While a run waits or works only a few of the idle tasks go with it (and the cursor moves by as many)
+  n="$MIRROR_IDLE_PER_TICK"
+  jq -se 'any(.[]; .active or .pending or (.slot_wait // false))' "$1" >/dev/null 2>&1 && n="$MIRROR_IDLE_PER_TICK_BUSY" && hot=1
+  # While a run waits or works, tasks finished more than 5 minutes ago (their review / gate / CI may still change) only in every
+  # third pass: each costs several GitHub reads
+  tick="$(cat "$STATE/mirror.tickno" 2>/dev/null || echo 0)"; echo $(( tick + 1 )) > "$STATE/mirror.tickno"
+  jq -c -s --argjson hot "$hot" --argjson tick "$tick" --argjson now "$2" --argjson at "$at" --argjson n "$n" --argjson keep "${MIRROR_DONE_SECONDS:-172800}" '
+    def busy: .active or .pending or ((.outcome.done // "" | fromdateiso8601? // 0) > $now - 1800);
+    # Done: out of the rounds at once without a pull request, with one after MIRROR_DONE_SECONDS (2 days). The Lease stays.
+    def old: ((.mirror // "") | test("^ai:done( |$)")) and (((.prs // []) | length) == 0
+      or ((.renewed // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // $now) < $now - $keep);
+    (map(select(.active or .pending or (.slot_wait // false))) + map(select(busy and ((.active or .pending or (.slot_wait // false)) | not)
+      and ($hot == 0 or $tick % 3 == 0 or ((.outcome.done // "" | fromdateiso8601? // 0) > $now - 300))))) + (map(select((busy or old) | not)) | . as $i | length as $l
+      | if $l <= $n then $i else ($i + $i)[($at % $l):($at % $l) + $n] end) | .[]' "$1"
+  echo $(( at + n )) > "$STATE/mirror.cursor"
 }
 
 # mirror_digest LEASES: once a day from NEEDS_HUMAN_DIGEST_HOUR (UTC, 6), a comment on NEEDS_HUMAN_DIGEST_ISSUE
@@ -539,7 +733,7 @@ task_leases_load_mirror() {
   jq -c '.items[] | {key: (.metadata.annotations["ai-factory/task"] // ""), outcome: (.metadata.annotations["ai-factory/outcome"] // ""),
     mirror: (.metadata.annotations["ai-factory/mirror"] // ""), intent: (.metadata.annotations["ai-factory/mirror-intent"] // ""),
     human: (.metadata.annotations["ai-factory/human"] // ""), accepted: (.metadata.annotations["ai-factory/accepted-sha"] // ""),
-    conflict: (.metadata.annotations["ai-factory/conflict"] // "")}' "$STATE/ml.json" > "$1"
+    conflict: (.metadata.annotations["ai-factory/conflict"] // ""), resumes: ((.metadata.annotations["ai-factory/resumes"] // "0") | tonumber? // 0), renewed: (.spec.renewTime // "")}' "$STATE/ml.json" > "$1"
 }
 
 # mirror_record TASK LABEL REASON MODE: the label the task has now, on its Lease (no GitHub write)
@@ -560,7 +754,7 @@ mirror_wakes_pending() {
 # LABEL's, set within SYNC_HUMAN_HOLD seconds and later than the bot's last label write of the task: a person's move the
 # input step has not taken yet. The card is read again (1 on an error or otherwise).
 mirror_card_moved() {
-  local cur name at_s last
+  local cur name at_s last botl
   cur="$(sync_item_status "$1")" || return 1
   name="${cur%%$'\t'*}"
   case "$name" in Backlog|Triage|"W kolejce") ;; *) return 1 ;; esac
@@ -568,6 +762,10 @@ mirror_card_moved() {
   at_s="$(jq -rn --arg t "${cur#*$'\t'}" '$t | fromdateiso8601? // 0')"
   [ $(( $(date +%s) - at_s )) -lt "${SYNC_HUMAN_HOLD:-900}" ] || return 1
   last="$(awk -v k="$2" '$1 == k && $3 > t { t = $3 } END { print t + 0 }' "$MIRROR_ECHO_FILE" 2>/dev/null)"
+  # The card sits in the column of the state the bot itself wrote last: sync.sh moved it there after the label write (its card
+  # write is later than the echo), so it is not a person's move (mesh-manager#7248: ai:queued was never replaced by ai:working)
+  botl="$(awk -v k="$2" '$1 == k && $2 ~ /^ai:/ && $4 == "w" && $3 >= t { t = $3; l = $2 } END { print l }' "$MIRROR_ECHO_FILE" 2>/dev/null)"
+  [ -z "$botl" ] || [ "$name" != "$(sync_status "$botl")" ] || return 1
   [ "$at_s" -gt $(( ${last:-0} + 2 )) ]
 }
 
@@ -615,14 +813,14 @@ mirror_write() {
     mutations="$(grep . <<<"$mutations")"
   fi
   count="$(grep -c . <<<"$mutations")"
-  budget_take "$count" || { echo "$(date -u +%FT%TZ) mirror: ${task} -> ${label} waits: ${BUDGET_WHY}"; return 1; }
+  budget_take "$count" hi || { echo "$(date -u +%FT%TZ) mirror: ${task} -> ${label} waits: ${BUDGET_WHY}"; return 1; }
   # Intent first: the next tick finishes a transition this one did not
   tl_write "$task" '.metadata.annotations["ai-factory/mirror-intent"] = $i' --arg i "$label${reason:+ $reason}" >/dev/null 2>&1 || true
   body="$(jq -cn --arg m "mutation { $(tr '\n' ' ' <<<"$mutations")}" '{query: $m}')"
   code="$(gql "$body" "$STATE/mut.json")"
   if [ "$code" != 200 ]; then echo "mirror: ${task} -> ${label} failed (HTTP ${code})" >&2; return 1; fi
   echo "$(date -u +%FT%TZ) mirror: ${task} -> ${label}${reason:+ (${reason})} ($count mutations, one request)"
-  jq -r --arg l "$label" --arg t "$(date +%s)" '.[] | "\(.key) \($l) \($t)"' <<<"$targets" >> "$MIRROR_ECHO_FILE" 2>/dev/null
+  jq -r --arg l "$label" --arg t "$(date +%s)" '.[] | "\(.key) \($l) \($t) w"' <<<"$targets" >> "$MIRROR_ECHO_FILE" 2>/dev/null
   if [ "$label" = ai:needs-human ]; then mirror_needs_human "$task" "$reason" "$issue_json" "$detail"; fi
   mirror_record "$task" "$label" "$reason" enforce
   # Drop the cached issue: its labels changed (next read is a full one)
@@ -640,6 +838,7 @@ mirror_needs_human() {
   case "$reason" in
     "plan do zatwierdzenia") who=""; text='Plan czeka na zatwierdzenie. Żeby go wykonać, napisz w osobnym komentarzu samo `@ai go`; żeby go zmienić, komentarz `@ai ...` z instrukcją (nowy plan). `@ai size s|m|l` ustawia rozmiar zadania.' ;;
     "plan wymaga nowego planowania") who=""; text='Zatwierdzony plan nie doprowadził do zmiany (run `go` padł przed wypchnięciem commita, limit powrotów wyczerpany). Plan wymaga nowego planowania: napisz komentarz `@ai ...` z instrukcją.' ;;
+    "recenzja: wymagane zmiany") who=""; text='Recenzja ostatniego commita wymaga zmian i żaden run nad tym nie pracuje. Napisz `@ai fix` na PR albo popraw ręcznie.' ;;
   esac
   budget_take 2 || { echo "mirror: ${task} needs-human comment waits: ${BUDGET_WHY}" >&2; return 0; }
   # At most one needs-human comment a day per issue / pull request (whatever task, tick or restart wrote it): the

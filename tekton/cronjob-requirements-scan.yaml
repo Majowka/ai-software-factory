@@ -105,7 +105,7 @@ spec:
                 }
 
                 scan_issue() {
-                  local repo="$1" base="$2" issue="$3" n hash state children open_children closed_count created ready pending mode
+                  local repo="$1" base="$2" issue="$3" open_prs n hash state children open_children closed_count created ready pending mode
                   n="$(jq -r .number <<<"$issue")"
                   hash="$(req_hash "$(jq -r .title <<<"$issue")" "$(jq -r '.body // ""' <<<"$issue")")"
                   state="$(req_state "$n" | jq -c .state)"
@@ -124,6 +124,14 @@ spec:
                   elif [ "$ready" -gt 0 ] && [ "$open_children" -lt "$MAX_OPEN" ]; then
                     mode=release
                   elif [ "$pending" -eq 0 ] && [ "$open_children" -eq 0 ] && [ "$(jq '.reviewed // -1' <<<"$state")" -ne "$closed_count" ]; then
+                    # A closed task can still have an open pull request: the code is not on the base branch yet, so a review now
+                    # would see a gap or close the requirements issue too early. Wait until it is merged or closed.
+                    open_prs="$(req_open_prs "$n" "$children" )" || open_prs="unknown (GitHub did not answer)"
+                    open_prs="$(printf %s "$open_prs" | paste -sd, -)"
+                    if [ -n "$open_prs" ]; then
+                      echo "#${n}: every task is closed but pull request(s) ${open_prs} of its tasks are open: no review yet"
+                      return 0
+                    fi
                     mode=review
                   else
                     echo "#${n}: nothing to do (${open_children} open, ${pending} waiting)"
