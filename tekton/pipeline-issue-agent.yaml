@@ -622,6 +622,21 @@ spec:
               git add -A -- . ':(exclude)**/target/**'
               # Diff gate, observe only (D1): what the staged change would hold for a person; logs and writes out/diff-gate.json, never stops the publish
               ( source /config/factory-protected.sh && factory_diff_gate "$REPO_FULL_NAME" "$BASE_BRANCH" "origin/${BASE_BRANCH}" ) || true
+              # The agent changed nothing (investigation, blocked dependency, nothing to fix): `git commit` would exit 1 and fail the run
+              # (task-publish). No branch, no pull request: the agent's own summary goes on the issue and the run ends green.
+              # A missing base ref never counts as "no change": the gate is skipped and the normal commit path decides
+              if git diff --cached --quiet && git rev-parse --verify -q "origin/${BASE_BRANCH}" >/dev/null \
+                && [ "$(git rev-list --count "origin/${BASE_BRANCH}..HEAD")" = 0 ]; then
+                echo "no file changes: no pull request; the summary goes on the issue"
+                ( source /config/run-note.sh && run_note no-change "agent made no file changes" ) || true
+                if [ -s /workspace/out/summary.md ]; then
+                  { echo "No pull request was opened: the agent made no file changes."; echo; cat /workspace/out/summary.md; ( source /config/usage-footer.sh && usage_footer publish ) || true; } > /workspace/out/summary.post.md
+                  gh issue comment "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --body-file /workspace/out/summary.post.md || true
+                else
+                  gh issue comment "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --body "The agent made no file changes, so no pull request was opened. To retry, comment \`@ai\` with an instruction." || true
+                fi
+                exit 0
+              fi
               git commit --no-verify -m "$PR_TITLE" -m "Refs #${ISSUE_NUMBER}"
               git push origin "$BRANCH"
 
