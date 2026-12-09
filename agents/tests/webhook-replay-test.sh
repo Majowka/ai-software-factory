@@ -28,7 +28,7 @@ base_deliveries() {
   delivery 6  gd  -2400 issue_comment created 100 502 true
   delivery 7  gd  -1800 issue_comment created 100 0 true
   delivery 8  ge  -900  issue_comment created 300 502        # another repository (route of the OpenBot) -> ignored
-  delivery 9  gf  -900  pull_request synchronize 100 502     # an action the Worker does not forward -> ignored
+  delivery 9  gf  -900  pull_request assigned 100 502        # an action the EventListener does not handle -> ignored
   delivery 10 gg  -900  pull_request closed 200 502          # forwarded action -> replayed
   delivery 11 gh  -900  issue_comment created 100 401        # a 4xx does not get better -> not replayed
   delivery 12 gi  -9000 issues opened 100 502                # before `since` -> alert, no replay
@@ -179,5 +179,42 @@ n_star="$(FACTORY_REPO_IDS="*" classify "$w/star.json" "$w/star-state.json" "$no
 FACTORY_REPO_IDS='100' ROUTE_SHARED_REPO_IDS='100' route_down "$w/shared.json" "$now" && bad "shared repo failure marked the route down" || ok "a shared repository does not mark the route down"
 first="$(FACTORY_REPO_IDS='*' ROUTE_SHARED_REPO_IDS='300' classify "$w/shared.json" "$w/star-state.json" "$now" "$(( now - 100000 ))" | head -1 | jq -r .repo)"
 [ "$first" = 100 ] && ok "shared repository replays come last" || bad "order: first repo $first"
+
+# FACTORY_PR_ACTIONS default covers every pull_request action handled by eventlistener-new-issue.yaml
+{
+  delivery 50 p1 -900 pull_request opened 100 502
+  delivery 51 p2 -900 pull_request ready_for_review 100 502
+  delivery 52 p3 -900 pull_request synchronize 100 502
+  delivery 53 p4 -900 pull_request auto_merge_enabled 100 502
+  delivery 54 p5 -900 pull_request auto_merge_disabled 100 502
+  delivery 55 p6 -900 pull_request assigned 100 502
+  delivery 56 p7 -900 pull_request edited 100 502
+} | jq -s "map(. + {at: (.delivered_at | fromdateiso8601)})" > "$w/pr-actions.json"
+replayed_pr="$(FACTORY_REPO_IDS='100' classify "$w/pr-actions.json" "$w/star-state.json" "$now" "$(( now - 100000 ))" | jq -r '[.action, .verdict] | join(":")' | tr -d '\r' | sort | tr '\n' ' ')"
+want_pr="auto_merge_disabled:replay auto_merge_enabled:replay opened:replay ready_for_review:replay synchronize:replay "
+[ "$replayed_pr" = "$want_pr" ] && ok "FACTORY_PR_ACTIONS replays opened, ready_for_review, synchronize and auto_merge actions" || bad "pr actions: $replayed_pr"
+missing_el="$(python3 - "$repo_root/tekton/eventlistener-new-issue.yaml" "$FACTORY_PR_ACTIONS" <<'PY'
+import re, sys, yaml
+el = yaml.safe_load(open(sys.argv[1]))
+have = set(sys.argv[2].split())
+need = set()
+for t in el.get("spec", {}).get("triggers", []):
+    ev_types = []
+    filters = []
+    for ic in t.get("interceptors", []):
+        for p in ic.get("params", []):
+            if p.get("name") == "eventTypes" and isinstance(p.get("value"), list):
+                ev_types.extend(p["value"])
+            if p.get("name") == "filter" and isinstance(p.get("value"), str):
+                filters.append(p["value"])
+    if "pull_request" in ev_types:
+        for f in filters:
+            for m in re.finditer(r"body\.action\s+in\s+\[([^\]]+)\]", f):
+                need.update(re.findall(r"'([^']+)'", m.group(1)))
+print(" ".join(sorted(need - have)))
+PY
+)"
+missing_el="$(tr -d '\r' <<<"$missing_el")"
+[ -z "$missing_el" ] && ok "FACTORY_PR_ACTIONS covers all pull_request actions in eventlistener-new-issue.yaml" || bad "missing EventListener PR actions: $missing_el"
 
 exit $fail

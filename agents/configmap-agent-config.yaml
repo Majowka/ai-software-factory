@@ -526,7 +526,7 @@ data:
     policy_parts() {
       case "$1" in
         PLAN) echo "nav plan" ;;
-        IMPLEMENT|FIX|CI_FIX) echo "nav tests deps" ;;
+        IMPLEMENT|FIX|CI_FIX) echo "nav tests deps lessons" ;;
         # the review of a pull request is isolated (AGENT_ISOLATED, same test as $rev in agent-run.sh); the self-review of verify is not and has LSP
         REVIEW) case "${AGENT_ISOLATED:-}" in ""|0) echo "nav" ;; *) echo "readonly" ;; esac ;;
         *) echo "nav" ;;
@@ -543,6 +543,14 @@ data:
               printf '\n\n%s' "Reading code (required, the pipeline enforces it): read files with the read tool (offset and limit), not with sed -n, cat, head, tail or nl in bash, which are refused; find symbols with grep -n and read only the range you need. Do not read the same range twice."
             else
               printf '\n\n%s' "Finding the code (required, the pipeline enforces it; do this BEFORE your first read of any Go, Python or TypeScript file: the read tool REFUSES the first read of a source file of more than 150 lines until the session has made one LSP call, and a repeated read is refused again, so your first tool call on such a file is LSP documentSymbol (filePath, line 1, character 1), then read only the range it shows): in Go, Python and TypeScript files use the LSP tool (lsp with operation documentSymbol, findReferences, goToDefinition or incomingCalls, filePath, line, character; 1-based, line 1 and character 1 for documentSymbol; in Claude Code it is named LSP and its schema is already loaded, there is no ToolSearch). Before you read a source file of more than 150 lines call documentSymbol on it and read only the range you need with the read tool (offset and limit; the lines in LSP answers count from 0, add 1). Before you change or rename a function, method, type or constant call findReferences on it and read the uses your change touches. Use goToDefinition instead of grepping a name through the repository, and grep only for text that is not a symbol (messages, config keys, file names). If an LSP call fails, say so in one line and carry on with the read tool; workspaceSymbol returns nothing here, skip it. Never print parts of files in bash (sed -n, cat, head, tail, nl): the pipeline refuses it; use the read tool with offset and limit, and do not read the same range twice."
+            fi ;;
+          lessons)
+            # The active learned lessons of the run (agent-home.sh writes learned-rules.md only for arm=on): the rules go INTO the prompt, because
+            # skills installed in ~/.claude/skills were never invoked by the agent (183 runs of 2026-12-08/09: 0 Skill calls, 0 reads of SKILL.md)
+            local lf="${FACTORY_OUT_DIR:-/workspace/out}/learned-rules.md"
+            if [ -s "$lf" ]; then
+              printf '\n\n%s\n\n%s' "Lessons from earlier factory runs (required, apply them in this task; each one answers a measured problem of the runs):" "$(cat "$lf")"
+              echo "Learned lessons in prompt: $(grep -c '^### ' "$lf" 2>/dev/null || true)" >&2
             fi ;;
           readonly) printf '\n\n%s' "Reading code (required, the pipeline enforces it): read files with the read tool (offset and limit), not with sed -n, cat, head, tail or nl in bash, which are refused; find symbols with grep -n and read only the range you need. This review has no language server (it runs on code of a pull request), so there is no lsp tool; do not read the same range twice." ;;
           plan)
@@ -1080,9 +1088,12 @@ data:
         at="$(grep -oE '\|[0-9]{10}\b' <<<"$1" | tail -n 1 | tr -d '|')"
         if [ -n "$at" ]; then ts="$at"
         else
-          at="$(sed -nE 's/.*resets? (at |on )?([^·()|]+).*/\2/Ip' <<<"$1" | tail -n 1 | sed -E 's/[[:space:].]+$//')"
+          at="$(sed -nE 's/.*resets? (at |on )?([^·()|]+).*/\2/Ip' <<<"$1" | tail -n 1 | sed -E 's/,/ /g; s/[[:space:].]+$//')"
           [ -z "$at" ] || ts="$(date -u -d "$at" +%s 2>/dev/null)" || ts=""
-          if [[ "$ts" =~ ^[0-9]+$ ]] && [ "$ts" -le "$now" ]; then ts=$(( ts + 86400 )); fi
+          if [[ "$ts" =~ ^[0-9]+$ ]] && [ "$ts" -le "$now" ]; then
+            if [ "$ts" -lt $(( now - 86400 )) ]; then ts="$(date -u -d "$at next year" +%s 2>/dev/null)" || ts=""
+            else ts=$(( ts + 86400 )); fi
+          fi
         fi
         if [[ "$ts" =~ ^[0-9]+$ ]] && [ "$ts" -gt "$now" ] && [ "$ts" -le $(( now + 8 * 86400 )) ]; then s=$(( ts - now )); fi
       fi
@@ -1258,12 +1269,15 @@ data:
         [ -n "$pct" ] || continue
         if grep -qiE '% of (your )?(the )?(session|5-hour)' <<<"$line"; then win=5h; max="$(pick CLAUDE_MAX_5H_PCT 50)"
         else win=7d; max="$(pick CLAUDE_MAX_7D_PCT 70)"; fi
-        reset="$(sed -nE 's/.*resets? (at |on )?([^·()]+).*/\2/Ip' <<<"$line" | sed -E 's/ *\([^)]*\)//; s/[[:space:].]+$//')"
+        reset="$(sed -nE 's/.*resets? (at |on )?([^·()]+).*/\2/Ip' <<<"$line" | sed -E 's/ *\([^)]*\)//; s/,/ /g; s/[[:space:].]+$//')"
         until_ts=""
-        [ -n "$reset" ] && until_ts="$(date -u -d "$reset" +%s 2>/dev/null)"
-        # A clock time already past today is tomorrow's; nothing readable: the window's length
-        if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -le "$now_ts" ]; then until_ts=$(( until_ts + 86400 )); fi
-        if ! [[ "$until_ts" =~ ^[0-9]+$ ]] || [ "$until_ts" -gt $(( now_ts + 8 * 86400 )) ]; then
+        [ -n "$reset" ] && until_ts="$(date -u -d "$reset" +%s 2>/dev/null || true)"
+        # A clock time already past today is tomorrow's; a date >1 day in the past (Dec -> Jan rollover) is next year's; nothing readable or out of range: the window's length
+        if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -le "$now_ts" ]; then
+          if [ "$until_ts" -lt $(( now_ts - 86400 )) ]; then until_ts="$(date -u -d "$reset next year" +%s 2>/dev/null || true)"
+          else until_ts=$(( until_ts + 86400 )); fi
+        fi
+        if ! [[ "$until_ts" =~ ^[0-9]+$ ]] || [ "$until_ts" -le "$now_ts" ] || [ "$until_ts" -gt $(( now_ts + 8 * 86400 )) ]; then
           if [ "$win" = 5h ]; then until_ts=$(( now_ts + 18000 )); else until_ts=$(( now_ts + 86400 )); fi
         fi
         run_note "usage-claude-${win}" "${pct} ${until_ts}"
@@ -1306,7 +1320,7 @@ data:
       # Not in the review of a pull request: typescript-language-server runs the tsserver of the repository's node_modules
       [ -z "$rev" ] || lsp_plugins=""
       # The Read gate (lsp-gate.sh read) follows the policy too: on for every task with the `nav` part, and only where the LSP plugins are loaded
-      if policy_has "$task" nav && [ -n "$lsp_plugins" ]; then lsp_read_gate=1; case "$task" in REVIEW|CI_FIX) lsp_read_gate=soft ;; esac; else lsp_read_gate=""; fi
+      if policy_has "$task" nav && [ -n "$lsp_plugins" ]; then lsp_read_gate=soft; case "$task" in PLAN) lsp_read_gate=1 ;; esac; else lsp_read_gate=""; fi
       model="${fc_model_claude:-$(pick CLAUDE_MODEL sonnet)}"
       # verify-build sets AGENT_MODEL_MIN_SONNET for the self-review of a change of dependencies or build configuration (Haiku missed a Tailwind major upgrade)
       if [ -n "${AGENT_MODEL_MIN_SONNET:-}" ] && [ "${AGENT_ROUTE_TAG:-}" = SELF ]; then case "$model" in *haiku*) model=sonnet ;; esac; fi
@@ -1379,6 +1393,19 @@ data:
         if [ -z "$transient" ] && ! grep -qiE 'authentication_error|invalid (api key|bearer token)|OAuth token (has )?(expired|revoked)|API Error: (401|403)' "$out"; then
           if grep -qiE 'API Error: (429|529)|overloaded|rate[ _-]?limit' "$out" && ! grep -qiE 'usage limit|hit your limit|limit reached|limit will reset' "$out"; then transient=rate-limit
           else transient=quota; retry_after="$(reset_seconds "$(grep -iE 'usage limit|hit your limit|limit reached|limit will reset|resets?' "$out" | tail -n 3)")"; fi
+        fi
+        # Hard usage limit (may arrive without a % usage warning): block Claude so concurrent pods do not keep hitting it
+        if [ "$transient" = quota ]; then
+          now_ts="$(date +%s)"
+          if [[ "${retry_after:-0}" =~ ^[0-9]+$ ]] && [ "$retry_after" -gt 0 ]; then
+            until_ts=$(( now_ts + retry_after ))
+          elif grep -qiE 'weekly|week' "$out"; then
+            until_ts=$(( now_ts + 86400 ))
+          else
+            until_ts=$(( now_ts + 18000 ))
+          fi
+          llm_block_set claude "$until_ts" "Claude usage limit hit"
+          echo "Claude usage limit hit: no task calls Claude until $(date -u -d "@${until_ts}" '+%F %H:%M UTC')" | tee -a "$log"
         fi
       fi
       rm -f "$out"
@@ -1601,6 +1628,7 @@ data:
             if [ -n "$claude_limited" ]; then
               echo "Claude Code hit a usage/rate limit or was refused (${claude_limited}): falling back to OpenCode" | tee -a "$log"
               fallback="${fallback}; claude limit or refused (${claude_limited})"
+              claude_limited=""; effort_arm=""
               run_opencode "(fallback from ${used}: usage limit or refused)"
             fi
           else
@@ -1641,6 +1669,7 @@ data:
           elif [ -n "$claude_limited" ]; then
             echo "Claude Code hit a usage/rate limit or was refused (${claude_limited}): falling back to OpenCode" | tee -a "$log"
             fallback="limit or refused (${claude_limited})"
+            claude_limited=""; effort_arm=""
             run_opencode "(fallback from ${used}: usage limit or refused)"
           fi
         fi ;;
@@ -1654,6 +1683,7 @@ data:
        && { [ "$transient" = quota ] || [ -n "${claude_limited:-}" ] || [ "$rc" -eq 75 ]; }; then
       echo "OpenCode and Claude Code could not take ${task}: last resort agy" | tee -a "$log"
       fallback="${fallback:+${fallback}; }last resort agy"
+      effort_arm=""
       run_agy "(last resort)"
     fi
     # No fallback and the quota is used up: the task fails even when the engine exited with 0 after a short quota message
@@ -2288,6 +2318,7 @@ data:
       v="$(sed -n 's/^FACTORY_LEARNED_RATE=//p' "$senv" | tail -n 1 | tr -d '"')"
       if [[ "$v" =~ ^[0-9]{1,3}$ ]] && [ "$((10#$v))" -le 100 ]; then lrate="$((10#$v))"; fi
     fi
+    rm -f "${FACTORY_OUT_DIR:-/workspace/out}/learned-rules.md" 2>/dev/null || true
     if [ "$lmode" != off ]; then
       ldir="${FACTORY_LEARNED_DIR:-/learned-skills}"
       lnames=""; lcount=0
@@ -2313,7 +2344,19 @@ data:
           done
         done
         echo "Learned skills installed (arm=on, rate=$lrate):${lnames:- none}"
+        # The same lessons as short rules for the prompt (agent-policy.sh part `lessons`): the agent never opened the installed skills
+        lrules="${FACTORY_OUT_DIR:-/workspace/out}/learned-rules.md"; : > "$lrules" 2>/dev/null || true
+        for n in $lnames; do
+          # whole lessons only: a lesson that would take the file over 3500 bytes is left out (never cut in the middle)
+          lsz="$(wc -c < "$lrules" 2>/dev/null || echo 0)"; lpart="$(mktemp)"
+          { printf '### %s\n' "$n"; awk 'BEGIN{fm=0} /^---[[:space:]]*$/ && fm<2 {fm++; next} fm>=2 && !/^# / {print}' "$ldir/$n.SKILL.md" | sed '/./,$!d'; printf '\n'; } > "$lpart" 2>/dev/null || true
+          if [ "$((lsz + $(wc -c < "$lpart")))" -gt 3500 ]; then echo "agent-home: learned lesson $n does not fit the 3500 byte prompt budget, left out" >&2
+          else cat "$lpart" >> "$lrules" 2>/dev/null || true; fi
+          rm -f "$lpart"
+        done
+        [ -s "$lrules" ] || rm -f "$lrules"
       else
+        rm -f "${FACTORY_OUT_DIR:-/workspace/out}/learned-rules.md" 2>/dev/null || true
         echo "Learned skills not installed (arm=$arm, rate=$lrate):${lnames:- none}"
       fi
       jq -cn --arg arm "$arm" --arg names "${lnames# }" '{arm: $arm, learned: ($names | split(" ") | map(select(length > 0)))}' \
@@ -2785,10 +2828,11 @@ data:
 
     def printable(f, cwd):
         """Notes outside the repository (a file directly in /workspace: review-context.md, start-sha) and the .git directory are not source code
-        (2026-12-08: 5 false refusals); every other file keeps the rule."""
+        (2026-12-08: 5 false refusals). Only code that the language servers serve is guarded (go, py, ts, tsx, js): config, yaml, shell, markdown and
+        diffs have no LSP and Read costs the same as sed -n (2026-12-09: 28 of 79 refused `sed -n` were yaml/sh/diff/stdin)."""
         if re.fullmatch(r"/workspace/[^/]+", f) or re.search(r"(^|/)\.git/", f):
             return False
-        return True
+        return "$" in f or bool(re.search(r"\.(go|py|pyi|ts|tsx|js|jsx|mjs|cjs)$", f))
 
 
     def analyse(cmd, cwd, depth=0):
@@ -2853,6 +2897,10 @@ data:
         r = analyse(cmd, cwd)
         if not r:
             return
+        # a shell rewrite only dodges the LSP gate of Edit: once the session has called LSP there is nothing left to dodge (2026-12-09: 64 refusals,
+        # 41 of them in implement after the LSP call, sed -i line deletes)
+        if r[0] == "write" and re.fullmatch(r"[A-Za-z0-9._-]{1,80}", sid) and os.path.exists(os.path.join(os.environ.get("FACTORY_LSP_GATE_DIR", "/tmp/factory-lsp-gate"), sid, "lsp")):
+            return
         if re.fullmatch(r"[A-Za-z0-9._-]{1,80}", sid):
             d = os.path.join(os.environ.get("FACTORY_LSP_GATE_DIR", "/tmp/factory-lsp-gate"), sid)
             try:
@@ -2907,7 +2955,7 @@ data:
           shell = ($0 ~ /(^|[;&|(])[[:space:]]*((sudo|env|exec|xargs|command|nohup|time)[[:space:]]+)*(\/[^[:space:]]*\/)?(bash|sh|zsh|dash|ksh|eval|source)([[:space:]]|$)/) }
         END { if (tag != "") flush() }' \
       | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g' | tr ';&|()`' '\n' \
-      | grep -v '[<>]' | grep -E "^[[:space:]]*(sed[[:space:]]+-n|nl|cat|head|tail)[[:space:]].*\.(go|py|pyi|ts|tsx|js|jsx|mjs|cjs|json|ya?ml|toml|md|lock|mod|sum|sh|sql|rs|java|kt|css|html|xml)['\"]?([[:space:]]|$)" | grep -vE "[[:space:]]['\"]?(/workspace/[^/[:space:]]+|(\./)?\.git/[^[:space:]]*)['\"]?([[:space:]]|$)")" || {
+      | grep -v '[<>]' | grep -E "^[[:space:]]*(sed[[:space:]]+-n|nl|cat|head|tail)[[:space:]].*\.(go|py|pyi|ts|tsx|js|jsx|mjs|cjs)['\"]?([[:space:]]|$)" | grep -vE "[[:space:]]['\"]?(/workspace/[^/[:space:]]+|(\./)?\.git/[^[:space:]]*)['\"]?([[:space:]]|$)")" || {
       # nothing for the extension rules above: the quote-aware guard (bash-guard.py) looks for prints of any file in any part of a compound command
       # (loops, variables, sed -n with ; in its script) and for rewrites of tracked files through the shell (sed -i, tee, redirects, python heredocs)
       [ -f /config/bash-guard.py ] && command -v python3 >/dev/null 2>&1 && printf '%s' "$in" | python3 /config/bash-guard.py 2>/dev/null
@@ -3075,7 +3123,7 @@ data:
       # anchored: the path must not continue to the left (main.go: does not match cmd/main.go:Run)
       grep -qE -- "(^|[^A-Za-z0-9_./-])$(printf '%s' "$rel" | sed 's/[][\\.*^$(){}?+|\/]/\\&/g'):" "$plan"
     }
-    # read: the first Read of a large (> FACTORY_LSP_READ_LINES, default 150 lines), git-tracked Go/Python/TypeScript file is refused until the session
+    # read: the first Read of a large (> FACTORY_LSP_READ_MIN_LINES, default 300 lines; 2026-12-09: refusals of files of 50-170 lines), git-tracked Go/Python/TypeScript file is refused until the session
     # called LSP (telemetry 2026-12-06: LSP in 0 of 61 plans and 1 of 213 reviews, they have no Edit to gate). Own counters (2 per file, 4 per session)
     # so that this never uses up the budget of the edit gate; the refused path is not a protected file (no refused-paths entry).
     # Only where the session has the LSP tool at all: run_claude sets FACTORY_LSP_READ_GATE=1 when it passes the LSP plugins (not in the review of a
@@ -3094,7 +3142,7 @@ data:
       # files that the language servers do not serve or that nobody navigates by symbol: dependencies, vendored and generated code, type stubs (d.ts), protobuf output
       case "$path" in */node_modules/*|*/vendor/*|*/.venv/*|*/site-packages/*|*/dist/*|*.d.ts|*.pb.go|*_generated.go|*.gen.go|*_pb2.py|*_pb2_grpc.py) exit 0 ;; esac
       [ -f "$path" ] || exit 0
-      [ "$(wc -l < "$path" 2>/dev/null || echo 0)" -gt "${FACTORY_LSP_READ_LINES:-150}" ] || exit 0
+      [ "$(wc -l < "$path" 2>/dev/null || echo 0)" -gt "${FACTORY_LSP_READ_MIN_LINES:-300}" ] || exit 0
       git -c core.fsmonitor=false -C "$(dirname "$path")" ls-files --error-unmatch -- "$path" >/dev/null 2>&1 || exit 0
       plan_names "$path" && exit 0
       key="$(printf '%s' "$path" | cksum | cut -d' ' -f1)"
@@ -3511,6 +3559,32 @@ data:
         echo "plan nieopublikowany" > "$out/needs-human"
       fi
       touch "${PLAN_SKIP_FILE:-/workspace/skip}"
+    }
+    # plan_skip_small: return 0 only for non-bug tasks of size S (a person's `@ai size s` or triage size S), so
+    # pipeline-issue-agent and pipeline-issue-comment-agent skip the separate plan LLM run and implement directly.
+    # Any bug, size M/L, empty/unknown size, or tampered bundle (exit 3) runs the separate plan step as before.
+    plan_skip_small() {
+      local size rc=0
+      if ! declare -F factory_size >/dev/null || ! declare -F is_bug >/dev/null; then
+        # shellcheck source=/dev/null
+        source "${AGENT_CONFIG_DIR:-/config}/regression-test.sh" 2>/dev/null || return 1
+      fi
+      size="$(factory_size 2>/dev/null | cut -d' ' -f1 | tr -d '\r')" || rc=$?
+      [ "$rc" = 0 ] && [ "$size" = s ] || return 1
+      ! is_bug
+    }
+    # agent_no_plan_context [spec file]: context added to the implement prompt when the plan step produced no plan.md
+    # (for example skipped for size S): the triage spec when present, and earlier run failures of the task.
+    agent_no_plan_context() {
+      local spec="${1:-}" out="" h
+      if [ -n "$spec" ] && [ -s "$spec" ]; then
+        out="$(plan_spec_rules "$spec")"
+      fi
+      h="$(plan_history_rules)"
+      if [ -n "$h" ]; then
+        out="${out}${out:+$'\n\n'}${h}"
+      fi
+      printf '%s' "$out"
     }
   # Triage (pipeline triage-agent, `@ai triage` on an issue): source /config/triage-spec.sh. The agent turns the
   # issue (often business language) into a technical spec for the workers and writes no code. The spec is a comment of
@@ -4502,7 +4576,7 @@ data:
   review.env: |
     REVIEW_AUTO_PUBLISH=1
     REVIEW_AUTO_REPOS="Majowka/infrastructure Majowka/gitops Majowka/ai-software-factory"
-    REVIEW_APPROVE_REPOS="Majowka/infrastructure Majowka/mesh-manager"
+    REVIEW_APPROVE_REPOS="Majowka/infrastructure Majowka/mesh-manager Majowka/gitops Majowka/ai-software-factory"
     REVIEW_ADVICE_REPOS="Majowka/infrastructure Majowka/gitops Majowka/ai-software-factory Majowka/mesh-manager"
     REVIEW_AUTOMERGE_REPOS="Majowka/gitops Majowka/ai-software-factory"
     REVIEW_DEFAULT_ALLOW_REPOS="Majowka/infrastructure"
@@ -4565,6 +4639,49 @@ data:
     FACTORY_ALLOWED_MODELS_CLAUDE_PLAN="opus sonnet haiku"
     FACTORY_ALLOWED_MODELS_OPENCODE="opencode-go/deepseek-v4.1-flash"
     FACTORY_ALLOWED_VARIANTS_OPENCODE="low high max"
+  # Detects linked issues authored by the factory (requirements-agent / bot) that have not yet been confirmed by a person
+  # with write access (`@ai go`, etc.). Sourced by prepare and publish in tekton/pipeline-pr-review-agent.yaml.
+  review-spec-origin.sh: |
+    # issue_is_factory_authored: reads issue JSON ({author, body}) from stdin; returns 0 when the issue has a
+    # requirements-agent marker or was authored by the factory bot.
+    issue_is_factory_authored() {
+      jq -e '
+        ((.body // "") | test("<!-- requirements:[0-9]+:[a-z0-9-]+ -->"))
+        or (.author.is_bot == true)
+        or ((.author.login // "") | test("\\[bot\\]$") or . == "klaudiuszai")
+      ' >/dev/null 2>&1
+    }
+    # issue_human_confirmed: reads issue JSON ({comments: [...]}) from stdin; returns 0 when a non-bot user with write
+    # access (OWNER, MEMBER, COLLABORATOR) confirmed execution/criteria.
+    issue_human_confirmed() {
+      jq -e '
+        any((.comments // [])[];
+          (.author.is_bot != true)
+          and (((.author.login // "") | test("\\[bot\\]$") or . == "klaudiuszai") | not)
+          and ((.authorAssociation // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))
+          and ((.body // "") | test("^\\s*@ai\\s+(go(\\s+[0-9a-f]{7}|\\s*!|\\s+(ahead|on|now)\\s*[.!]?)?|approve|accept)(\\s|$)"; "i")))
+      ' >/dev/null 2>&1
+    }
+    # review_linked_issues <pr json> <branch>: prints up to 3 linked issue numbers in the same repository.
+    review_linked_issues() {
+      local pr_json="$1" branch="$2"
+      { jq -r '.closingIssuesReferences[]?.number' <<<"$pr_json"
+        jq -r '.body // ""' <<<"$pr_json" | grep -oiE '(^|[^A-Za-z0-9])(refs|ref|closes|close|fixes|fix|resolves|resolve)[[:space:]]+#[0-9]{1,7}\b' | grep -oE '[0-9]+$' || true
+        printf '%s' "$branch" | sed -nE 's/^issue-([0-9]{1,7})(-.*)?$/\1/p'; } | tr -d '\r' | awk 'NF && !seen[$1]++' | head -n 3
+    }
+    # review_unconfirmed_factory_issues <repo> <issue_numbers...>: prints "#N" per factory-authored unconfirmed issue.
+    review_unconfirmed_factory_issues() {
+      local repo="$1"; shift
+      local n j
+      for n in "$@"; do
+        [ -n "$n" ] || continue
+        j="$(gh issue view "$n" --repo "$repo" --json number,author,body,comments 2>/dev/null || true)"
+        [ -n "$j" ] || continue
+        if printf '%s' "$j" | issue_is_factory_authored && ! printf '%s' "$j" | issue_human_confirmed; then
+          printf '#%s\n' "$n"
+        fi
+      done
+    }
   # Posts the review of pr-review-agent (publish step): review-publish.sh. Reads /workspace/out/review.md (report) and
   # /workspace/out/review.json (verdict and findings of the code-review skill), pr.diff, head-sha, ci-failures.md.
   # One GitHub review: inline comments on the diff lines of the findings (the others go to the body), REQUEST_CHANGES with
@@ -4856,6 +4973,15 @@ data:
       CI_NOTE="$(printf '> [!WARNING]\n> **CI is red on this commit** (%s). A verdict of this review does not mean the build is fine: fix the failing checks before merging.' "$(head -n 1 "$w/ci-failures.summary")")"
     fi
 
+    # Linked issue(s) generated by the factory without human confirmation: flag them in the review body
+    SPEC_NOTE=""
+    if [ -s "$w/unconfirmed-factory-issues.txt" ]; then
+      spec_list="$(tr -d '\r' < "$w/unconfirmed-factory-issues.txt" | awk 'NF' | paste -sd ', ' - | sed 's/,/, /g')"
+      if [ -n "$spec_list" ]; then
+        SPEC_NOTE="$(printf '> [!WARNING]\n> **Specification written by an agent, not a person:** Linked issue(s) %s were generated by the factory and not confirmed by a person with write access (`@ai go`). "Match with the issue" checks the diff against those agent-generated criteria, not against a human specification.' "$spec_list")"
+      fi
+    fi
+
     # Body: the report without its Remarks section (they come from findings.json), then the remarks not on a diff line
     build_body() { # $1 event, $2 1 = inline comments are posted
       local event="$1" inline="$2" effect
@@ -4880,6 +5006,7 @@ data:
           "$COMMENT_AUTHOR" "$HEAD" "$ENGINE" "$effect"
       fi
       [ -z "$CI_NOTE" ] || printf '%s\n\n' "$CI_NOTE"
+      [ -z "$SPEC_NOTE" ] || printf '%s\n\n' "$SPEC_NOTE"
       if [ "$STRUCTURED" = 1 ]; then
         awk '/^#+[[:space:]]+Remarks[[:space:]]*$/ { skip = 1; next } skip && /^#+[[:space:]]/ { skip = 0 } !skip' "$w/out/review.md" | head -c 50000
         printf '\n### Remarks\n'
@@ -5120,14 +5247,15 @@ data:
     # each score times ROUTER_REVIEW_SPEED_<ENGINE> (agy 0.8: agy reviews only when the others are short of limit; 1.2 = agy reviews while its window is free).
     # Never the implementing engine. Off (ROUTER_REVIEW not on), no Lease reading or no candidate: the default reviewer.
     review_engine_route() {
-      local impl="$1" def="$2" cfg="${AGENT_CONFIG_DIR:-/config}" e best="" bs=-1 sc now soft sp
+      local impl="$1" def="$2" cfg="${AGENT_CONFIG_DIR:-/config}" e fam best="" bs=-1 sc now soft sp
       [ -f "$cfg/routing.env" ] && [ -f "$cfg/llm-slot.sh" ] || { printf '%s' "$def"; return; }
       [ "$(sed -n 's/^[[:space:]]*ROUTER=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)" = on ] \
         && [ "$(sed -n 's/^[[:space:]]*ROUTER_REVIEW=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)" = on ] || { printf '%s' "$def"; return; }
       soft="$(sed -n 's/^[[:space:]]*ROUTER_CLAUDE_SOFT=["'"'"']\{0,1\}\([0-9.]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)"; soft="${soft:-0.4}"
       now="$(date +%s)"
+      fam="$impl"; [ "$fam" = opencode-free ] && fam=opencode
       for e in opencode claude agy; do
-        [ "$e" != "$impl" ] || continue
+        [ "$e" != "$fam" ] || continue
         sc="$( . "$cfg/llm-slot.sh" >/dev/null 2>&1
           if [ "$(llm_block_until "$e" 2>/dev/null || echo 0)" -gt "$now" ]; then echo 0
           elif [ "$e" = claude ] && [ "$(llm_block_until claude-soft 2>/dev/null || echo 0)" -gt "$now" ]; then echo "$soft"
@@ -5828,20 +5956,22 @@ data:
     # and its uid: runs/<yyyy>/<mm>/<dd>/<uid>.json, so writing a run again only overwrites it with the same content.
     # Needs jq, curl and openssl.
     #
-    # run_log_entry <pipelinerun.json> <taskruns.json>: prints the entry of one run. taskruns.json is the TaskRun list of
-    # the run; the TaskRun of the finally task record-run carries the agents' side as its result `summary`.
+    # run_log_entry <pipelinerun.json> <taskruns.json> [pods.json]: prints the entry of one run. taskruns.json is the TaskRun list of
+    # the run; pods.json (optional) is the Pod list of the run: it gives every task its node (tasks.<name>.n) and the entry `node` (node of the first agent task, else of the first task that has one); the TaskRun of the finally task record-run carries the agents' side as its result `summary`.
     # Fields: v, finished, run, uid, pipeline, repo, kind (issue|pr), number, mode, author, created, started, queued_s
     # (waiting for the dispatcher), duration_s, total_s (created to completed = queue + run), result (succeeded|skipped|awaiting_go|failed|timeout|cancelled|unauthorized), reason,
     # tasks {name: {r: reason, s: seconds, p: seconds from TaskRun start to its first step running (schedule, image pull, init; P0 of the stateless run design)}}, workspace_mb (du of /workspace at record-run), agents [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], claude {tasks, s},
-    # tokens {i input, o output, r reasoning, cr cache read, cw cache write, t total, usd cost the engines report}, fallbacks, pr_url, pushed, verify_failed, gates ([[name, p pass|f fail|w repo problem|i infrastructure, seconds]] of the last verify attempt, from record-run), fail {cls (timeout|eviction|oom|ci|review-blocker|budget|conflict|hold|verify|limit|other), gate (first red gate of the last verify attempt, [a-z0-9._-]{1,40})}, image (12 hex of the first step image digest), origin (where the run came from, e.g. standing:flaky: label ai-factory/origin or param origin of the PipelineRun, [a-z0-9:._-]{1,40}; absent = a person or a webhook), observe (mode observe: the verdict of the review that was only logged), factory_config (<status>@<12 hex of the default branch> of .factory/factory.yaml, from record-run), diff_gate ({mode: off|observe|enforce, reasons: [factory|protected|classB|count], files: N}, from record-run; closed values only, v stays 1: readers N and N-1 ignore a missing or unknown field), skills ({arm: on|off|shadow, learned: [names]}: the learned skills of the run, from record-run), initiator (maintainer|bot: who started the run, from record-run; absent = a writer N-1 or a run that did nothing), size (s|m|l of the task) and size_src (human|plan|triage), from record-run, plan_gate ({mode: off|observe|enforce, size: s|m|l|null, hold: bool}, the plan gate of the plan step, from record-run; hold = a size L plan, held in enforce, only logged in observe), truncated. result `awaiting_go`: the plan waits for @ai go (planning flow D2), no fail class. Empty fields are left out.
+    # tokens {i input, o output, r reasoning, cr cache read, cw cache write, t total, usd cost the engines report}, fallbacks, pr_url, pushed, verify_failed, gates ([[name, p pass|f fail|w repo problem|i infrastructure, seconds]] of the last verify attempt, from record-run), fail {cls (timeout|eviction|oom|ci|review-blocker|budget|conflict|hold|verify|limit|other), gate (first red gate of the last verify attempt, [a-z0-9._-]{1,40})}, image (12 hex of the first step image digest), origin (where the run came from, e.g. standing:flaky: label ai-factory/origin or param origin of the PipelineRun, [a-z0-9:._-]{1,40}; absent = a person or a webhook), observe (mode observe: the verdict of the review that was only logged), factory_config (<status>@<12 hex of the default branch> of .factory/factory.yaml, from record-run), diff_gate ({mode: off|observe|enforce, reasons: [factory|protected|classB|count], files: N}, from record-run; closed values only, v stays 1: readers N and N-1 ignore a missing or unknown field), skills ({arm: on|off|shadow, learned: [names]}: the learned skills of the run, from record-run), initiator (maintainer|bot: who started the run, from record-run; absent = a writer N-1 or a run that did nothing), size (s|m|l of the task) and size_src (human|plan|triage; plan also when the size is the plan's own S/M/L or the plan gate's, with no @ai size), from record-run, plan_gate ({mode: off|observe|enforce, size: s|m|l|null, hold: bool}, the plan gate of the plan step, from record-run; hold = a size L plan, held in enforce, only logged in observe), truncated. result `awaiting_go`: the plan waits for @ai go (planning flow D2), no fail class. Empty fields are left out.
     run_log_entry() {
-      jq -c --slurpfile tr "$2" '
+      jq -c --slurpfile tr "$2" --slurpfile pods "${3:-/dev/null}" '
         def secs(a; b): if a != null and b != null then ((b | fromdateiso8601) - (a | fromdateiso8601)) else null end;
         def ptask: .metadata.labels["tekton.dev/pipelineTask"] // .metadata.name;
         # Stateless review (one pod, task `review`): its results count only when the step that writes them ended with 0.
         # Every step of a pod can write /tekton/results, so a result left by a pod that died is not to be trusted.
         def stepok(n): any(.status.steps[]?; .name == n and .terminated.exitCode == 0);
         ($tr[0].items // []) as $items
+        | ([($pods[0].items // [])[]? | select((.spec.nodeName // "") | test("^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$")) | {(.metadata.name): .spec.nodeName}] | add // {}) as $nodes
+        | ([$items[] | {(ptask): ($nodes[.status.podName // ""] // null)} | select(.[] != null)] | add // {}) as $tnode
         | ([($items[] | select(ptask == "record-run")), ($items[] | select(ptask == "review" and stepok("record-summary")))
             | .status.results[]? | select(.name == "summary")
             | .value | (if type == "string" then (fromjson? // {}) else . end)] | first // {}) as $sum
@@ -5885,8 +6015,16 @@ data:
             then {mode, size: (.size | if IN("s", "m", "l") then . else null end), hold: (.hold == true)} else null end) as $pg
         | ($sum.gates | if type == "array" then [.[]? | select(type == "array" and length == 3 and (.[0] | type == "string" and test("^[a-z0-9][a-z0-9._-]{0,39}$"))
             and (.[1] | IN("p", "f", "w", "i")) and (.[2] | type == "number" and . >= 0))][0:12] | if length == 0 then null else . end else null end) as $gates
-        | (($sum.tsize // "") | if test("^[sml]$") then . else null end) as $size
-        | (($sum.tsize_src // "") | if test("^(human|plan|triage)$") then . else null end) as $size_src
+        | (($sum.tsize // "") | if test("^[sml]$") then . else null end) as $hsize
+        | (($sum.tsize_src // "") | if test("^(human|plan|triage)$") then . else null end) as $hsrc
+        | (($sum.plan_gate | if type == "object" then .size else null end // "") | if IN("s", "m", "l") then . else null end) as $gsize
+        | (($sum.size | if type == "string" then ascii_downcase else "" end) | if IN("s", "m", "l") then . else null end) as $psize
+        # size: @ai size or triage first (record-run tsize), then the size of the plan (plan.json) or of the plan gate
+        | (if $hsize != null and $hsrc != null then {s: $hsize, src: $hsrc}
+           elif $psize != null then {s: $psize, src: "plan"}
+           elif $gsize != null then {s: $gsize, src: "plan"}
+           else null end) as $sz
+        | ([$agents[]?.task | select(type == "string")] | map(. as $t | $tnode[$t] // empty) | first // ([$tnode[]] | first)) as $node
         | {
             v: 1,
             finished: .status.completionTime,
@@ -5912,7 +6050,8 @@ data:
             reason: $c.reason,
             tasks: ([$items[] | select(ptask != "record-run")
               | {(ptask): ({r: .status.conditions[0].reason, s: secs(.status.startTime; .status.completionTime),
-                  p: secs(.status.startTime; ((.status.steps // [])[0] | (.running.startedAt // .terminated.startedAt // null)))}
+                  p: secs(.status.startTime; ((.status.steps // [])[0] | (.running.startedAt // .terminated.startedAt // null))),
+                  n: ($nodes[.status.podName // ""] // null)}
                   | with_entries(select(.value != null)))}] | add),
             agents: (if $agents == [] then null else $agents end),
             claude: ([$agents[] | select(any(.ran[]?; startswith("claude")))]
@@ -5934,8 +6073,9 @@ data:
             plan_gate: $pg,
             skills: $sk,
             initiator: $init,
-            size: (if $size != null and $size_src != null then $size else null end),
-            size_src: (if $size != null then $size_src else null end),
+            size: $sz.s,
+            size_src: $sz.src,
+            node: $node,
             truncated: $sum.truncated
           }
         | with_entries(select(.value != null))' "$1"

@@ -5,7 +5,7 @@ allow	hook	cat >> router.go <<'EOF'\nfunc A() { return }\nEOF\ngrep -n A router.
 allow	hook	cat > svc.go <<'EOF'\npackage x\nEOF\npython3 - <<'EOF'\nprint(1)\nEOF	2026-12-03 mm: heredoc to .go plus python3 - <<EOF
 allow	all	cd bridge-go; grep -rn Heartbeat ../bridge/core/ | head -20	2026-12-03 mm: cd + grep of ../ path
 allow	all	cd bridge-go && grep -rn Heartbeat internal | head -20; ls ../bridge/core	2026-12-03 mm: cd, grep, ls of a parent path
-deny	hook	sed -n 1,20p .devcontainer/setup.sh	2026-12-06 policy: config, doc and script files are read with the Read tool too (bash file reads 0 in every phase); was allowed on 2026-12-03 (refusing it cost a turn: the hook now says what to use)
+allow	hook	sed -n 1,20p .devcontainer/setup.sh	2026-12-09: only code of the language servers is guarded, shell scripts are not (28 of 79 refused sed -n were config, sh, diff)
 allow	all	grep -n x a.go | head -5; ls | head	filter of a source file with grep stays allowed
 allow	all	go test ./... 2>&1 | tail -n 40	test output
 deny	all	sed -n 1,40p internal/listener.go	2026-12-03 mm: sed -n of listener.go

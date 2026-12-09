@@ -59,6 +59,16 @@ grep -q "package-lock.json" <<<"$(agent_policy_prompt IMPLEMENT)" && grep -q "np
 grep -q "documentSymbol" <<<"$(agent_policy_prompt CI_FIX)" && grep -q "targeted" <<<"$(agent_policy_prompt CI_FIX)" || fail "the ci-fix text lacks LSP or the test rule"
 ok "every task has the LSP / read rule (exception: review of a pull request), IMPLEMENT FIX CI_FIX have the test rule, a new task gets the default"
 
+# 2b. learned lessons: the rules of the arm=on runs are in the prompt of the editing tasks (the installed skills were never invoked), never without the file
+mkdir -p "$w/out"; printf '### demo-lesson\nRead once.\n' > "$w/out/learned-rules.md"
+for t in IMPLEMENT FIX CI_FIX; do
+  grep -q "demo-lesson" <<<"$(FACTORY_OUT_DIR="$w/out" agent_policy_prompt "$t" 2>/dev/null)" || fail "$t: learned lessons are not in the prompt"
+done
+for t in PLAN TRIAGE REQUIREMENTS; do ! grep -q "demo-lesson" <<<"$(FACTORY_OUT_DIR="$w/out" agent_policy_prompt "$t" 2>/dev/null)" || fail "$t gets learned lessons"; done
+rm -f "$w/out/learned-rules.md"
+! grep -q "Lessons from earlier" <<<"$(FACTORY_OUT_DIR="$w/out" agent_policy_prompt IMPLEMENT 2>/dev/null)" || fail "lessons text without a lessons file (control arm)"
+ok "learned lessons go into the prompt of IMPLEMENT FIX CI_FIX only when the run is in arm=on"
+
 # 3. agent-run.sh applies it to every task: sources the policy, appends it to the prompt, derives FACTORY_TARGETED_TESTS from it
 grep -q 'source /config/agent-policy.sh' "$w/agent-run.sh" && grep -q 'prompt="${prompt}$(agent_policy_prompt "$task")"' "$w/agent-run.sh" \
   && grep -q 'policy_has "$task" tests' "$w/agent-run.sh" && ok "agent-run.sh applies the policy to the prompt and derives the test hook from it" || fail "agent-run.sh does not apply the policy"
@@ -70,11 +80,11 @@ grep -q 'policy_has "$task" tests' "$w/agent-run.sh" && grep -q 'policy_has "$ta
   && grep -q 'FACTORY_LSP_READ_GATE="$lsp_read_gate" FACTORY_TARGETED_TESTS="$targeted_tests"' "$w/agent-run.sh" \
   && ok "run_claude sets the Read gate (nav tasks with LSP plugins) and the test hook (tests tasks) from the policy" || fail "run_claude hook switches are not derived from the policy"
 # the always-on hooks (source print shim for all text files, edit gate, workflow guard, refusal caps) have no switch: they apply to every Claude call
-python3 - "$repo_root/agents/configmap-agent-config.yaml" <<'PY3' && ok "print shim covers config, doc and script files; caps: 2 per file / 4 per session (read gate), 2 / 8 (edit gate), 3 per command kind (suite hook)" || fail "hook coverage or caps changed"
+python3 - "$repo_root/agents/configmap-agent-config.yaml" <<'PY3' && ok "print shim covers the code of the language servers (not config, doc, script files); caps: 2 per file / 4 per session (read gate), 2 / 8 (edit gate), 3 per command kind (suite hook)" || fail "hook coverage or caps changed"
 import sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))["data"]
 sp = d["deny-source-print.sh"]
-for ext in ("go", "py", "ts", "json", "ya?ml", "md", "toml", "sh", "lock"):
+for ext in ("go", "py", "ts", "js"):
     assert ext in sp.split("sed[[:space:]]+-n")[1], ext
 lg = d["lsp-gate.sh"]
 assert '"$n" -lt 2 ] && [ "$t" -lt 4 ]' in lg and '"$n" -lt 2 ] && [ "$t" -lt 8 ]' in lg
