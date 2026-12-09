@@ -9,8 +9,38 @@ the ConfigMap `agent-config`, pinned in gitops).
 the schema are in place, and a pull request that changes `.factory/` never gets auto-merge (README 6.14). The task
 `load-factory-config` loads the file in `observe` mode (logged, nothing used yet), and the processes an agent leaves
 behind are killed after each engine call (a condition of `enforce`). With `FACTORY_CONFIG_MODE=enforce` the sections
-`verify` and `ci` are used (verify step, `ci-failures.sh`); the other sections follow (protected paths and auto-merge,
-engines and review, then settings outside a run).
+`verify` and `ci` are used (verify step, `ci-failures.sh`), `protected_paths` and `auto_merge` hold auto-merge
+(`factory_hold`), and `engines`, `review` and `triage` are used by `factory-overlay.sh` (below). Settings read outside a
+run (`issues`, `requirements`, `budgets`) follow in a later step.
+
+### Engines, review and triage (`factory-overlay.sh`)
+
+- `engines` (agent-run.sh, every agent task): the engine of the task (`tasks.<task>`, for a bug `implement_bug` first,
+  then `default`), the Claude and OpenCode models and the OpenCode variant (`<task>`, then `default`) replace
+  `routing.env`. A `default` value is used for a task only when the operator's list for that task
+  (`FACTORY_ALLOWED_MODELS_<ENGINE>_<TASK>`, `FACTORY_ALLOWED_VARIANTS_OPENCODE_<TASK>`) allows it too. Labels
+  (`engine:*`, `engine-<task>:*`) and the review's fixed engine still win; a fallback to the other engine keeps working.
+- `review` (review-publish.sh): `blocking` is the union with `AUTO_REVIEW_BLOCKING`, `fix_rounds` the lower of the two,
+  `advice: true` adds the repository to `REVIEW_ADVICE_REPOS` (class B for protected paths, the approve-gate's checks for
+  an approval; the advice comment then has no opinion of the agent unless the operator's list has the repository too).
+  `focus` is added to the review context under "Focus of this repository".
+- `triage.split_size: M`: an issue of size M also goes to the requirements agent.
+- In `observe` each consumer logs what it would use. A bundle that cannot be read leaves the operator's values; in
+  `enforce` the review then keeps auto-merge off. The reviewer image (pinned by digest in gitops) uses the review
+  settings once its digest includes the loader; until then a run in `enforce` holds auto-merge (`factory_hold`).
+
+### Skills packs (`skills`)
+
+The factory's own skills are in its image (`agents/skills/packs`, README 4.2). `skills.packs` only names packs; the
+content never comes from the repository. The operator decides in `skills.env` (`FACTORY_ALLOWED_SKILL_PACKS`: what a
+repository may choose; `FACTORY_SKILL_PACKS_DEFAULT`: packs of every repository without an entry; `FACTORY_SKILL_PACKS`:
+`owner/repo:pack[,pack]` entries separated by spaces). The selection is `core`, the operator's packs for the repository
+and the packs of the file, the last two only from the allowlist; a key such as `allow` in the file is ignored with a
+warning. With `FACTORY_SKILLS_AUTODETECT=on` the packs of the languages found in the repository are added (from the tree of the default
+branch, read by the load task: `go.mod` gives `go`, `pyproject.toml`, `setup.py`, `pytest.ini` and the like give `python`, `package.json` and `tsconfig.json` give `typescript`, in a
+subdirectory too, not under `vendor/` or `node_modules/`), only when the operator allows the pack. `FACTORY_SKILLS_MODE` in `skills.env`: `observe` only logs the selection in the `prepare` step
+(`Skills selection (observe, not installed yet)`) and installs `core`; `enforce` also installs the selected packs
+(`Skills installed (packs=..., enforce)`). A pack that the image lacks is skipped with a warning.
 
 ## Trust
 
@@ -114,6 +144,9 @@ engines:                         # R; labels engine:* on the issue / PR and AGEN
 triage:
   split_size: L                  # R: M | L, the size from which triage labels the issue `requirements`
 
+skills:                          # R: which packs of skills (agents/skills/packs) the runs on this repository get
+  packs: [python]                #    only names the operator allows (FACTORY_ALLOWED_SKILL_PACKS in skills.env); core is always there
+
 # Read outside a run (later step):
 issues:
   auto_run_new: false            # S: works only for repositories in FACTORY_AUTO_RUN_REPOS
@@ -151,6 +184,30 @@ file, because other files of the working tree are under the agent's control like
   step's own output (progress lines that should not go to the build log).
 - Caches: `$HOME/.cache/verify-gates` (gate logs), `$HOME/.cache/verify-venv/<repo>` (a Python venv the regression check
   reuses).
+
+- Modes: `VERIFY_MODE` is `full` (default, everything above), `prepare` or `describe`. A script that supports the other two
+  says so in its first 30 lines (`# verify-modes: prepare describe`); one that does not is never called with them. Both exit
+  before anything that touches git, the database or the tests. `prepare` installs the dependencies only and writes
+  `$VERIFY_OUT/prepare.tsv` (`<name> <ok|fail|skip> <seconds>`); `describe` prints how to run single tests.
+
+## Test environment of the agent
+
+Before the engine of the implement step starts, `test-env.sh` (agent-config, called by the agent step of `issue-agent`, `issue-comment-agent` and `pr-comment-agent`;
+`agents/tests/test-env-test.sh`) picks the verify script like the verify step does, runs it with `VERIFY_MODE=prepare` and
+`describe` from memory, and adds a block to the prompt: status (`ready`, `partial`, `unavailable`), what is installed, how to
+run single tests, and the rules (only the tests of the changed code; no full shards, which stay in verify; no installing
+packages; no editing CI or verify scripts; say in "Testing" when the environment was not ready). It runs without the engines'
+secrets and without `verify.env`, in a session of its own that is killed with its children after `TEST_ENV_TIMEOUT` seconds
+(480), and only when the agent keeps at least 15 minutes of its deadline. Nothing is prepared (the prompt then says why: "not prepared by the pipeline (reason)") when the run's `verify-command` is
+set (or `skip`), when the repository sets `verify.command`, when the script lacks the declaration, or when the plan step asked
+questions. A failure never stops the run. The venvs live in `$HOME/.cache/verify-venv`, shared with the verify step: a venv that
+no longer matches its recorded install (package added, `.pth` or `sitecustomize` planted) is recreated before use.
+Maven repositories without a script get `mvn dependency:resolve`.
+
+A gate that cannot build its environment for reasons of the infrastructure (permission denied, no network, no disk; the
+verify script decides, `mesh-manager` uses exit 4 of a gate) is shown as `:construction: infrastructure, not run`, not as a
+failure: no fix attempt is spent on it, the script still exits 0, and verify-build adds a note and keeps the pull request off
+auto-merge. A broken dependency (a conflict the change caused) stays a failure.
 
 - Processes: nothing the agent, the build or the regression check starts outlives its phase. Every engine call runs in
   a session of its own (`setsid`); when it returns, that session and every process of the step's container that is not

@@ -29,6 +29,15 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
+    # The in-cluster OTLP collector (gitops apps/ai-factory/otel-collector.yaml, port 4318): telemetry of the review run. It holds the
+    # Grafana token; the agent sends without a credential. Only that pod and port, not the other services of the cluster.
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: otel-collector
+      ports:
+        - protocol: TCP
+          port: 4318
     # OpenShift: the DNS pods listen on 5353
     - to:
         - namespaceSelector:

@@ -100,10 +100,18 @@ spec:
         if k8s "/apis/tekton.dev/v1/namespaces/${PIPELINERUN_NAMESPACE}/taskruns?labelSelector=tekton.dev%2FpipelineRun%3D${PIPELINERUN}" /tmp/tr.json; then
           mv /tmp/tr.json /tmp/taskruns.json
           for pod in $(jq -r '.items[] | select(any(.status.conditions[]?; .type == "Succeeded" and .status == "False")) | .status.podName // empty' /tmp/taskruns.json); do
-            k8s "/api/v1/namespaces/${PIPELINERUN_NAMESPACE}/pods/${pod}" /tmp/pod.json || continue
-            jq --arg p "$pod" --slurpfile pod /tmp/pod.json '.[$p] = {reason: ($pod[0].status.reason // ""),
-              disruption: ([$pod[0].status.conditions[]? | select(.type == "DisruptionTarget" and .status == "True") | .reason] | first // "")}' \
-              /tmp/pods.json > /tmp/pods.new && mv /tmp/pods.new /tmp/pods.json
+            # A pod that is gone (404) or being deleted although its step ended in error was taken away from outside (kubectl delete,
+            # drain, node removal): class evicted, like an eviction (asf: a deleted pod ended as "exit 255", no resume, 2026-12-08)
+            pcode="$(curl -sS --max-time 20 --cacert "$sa/ca.crt" -H "Authorization: Bearer $(cat "$sa/token" 2>/dev/null)" \
+              -o /tmp/pod.json -w '%{http_code}' "https://kubernetes.default.svc/api/v1/namespaces/${PIPELINERUN_NAMESPACE}/pods/${pod}" 2>/dev/null)"
+            case "$pcode" in
+              200) jq --arg p "$pod" --slurpfile pod /tmp/pod.json '.[$p] = {reason: ($pod[0].status.reason // ""),
+                     deleted: ($pod[0].metadata.deletionTimestamp != null),
+                     disruption: ([$pod[0].status.conditions[]? | select(.type == "DisruptionTarget" and .status == "True") | .reason] | first // "")}' \
+                     /tmp/pods.json > /tmp/pods.new && mv /tmp/pods.new /tmp/pods.json ;;
+              404) jq --arg p "$pod" '.[$p] = {reason: "", disruption: "", gone: true}' /tmp/pods.json > /tmp/pods.new && mv /tmp/pods.new /tmp/pods.json ;;
+              *) echo "Could not read pod ${pod} (HTTP ${pcode:-none}; Role run-resume needs get on pods): its state is not used" ;;
+            esac
           done
         else
           echo "Could not list the TaskRuns of ${PIPELINERUN} (Role run-resume?): only the agents' log decides"
@@ -125,19 +133,36 @@ spec:
           echo "${REPO_FULL_NAME}#${NUMBER} is closed: no failure comment, no resume"; exit 0
         fi
 
-        logs="Pipeline run \`${PIPELINERUN}\` in namespace \`${PIPELINERUN_NAMESPACE}\`. Logs: \`tkn pipelinerun logs ${PIPELINERUN} -n ${PIPELINERUN_NAMESPACE}\`"
+        logs="Pipeline run \`${PIPELINERUN}\` in namespace \`${PIPELINERUN_NAMESPACE}\`. Logs: the status comment on this issue links the pod logs in Grafana when the factory has a logs URL configured (kept longer than the run); while the run is kept: \`tkn pipelinerun logs ${PIPELINERUN} -n ${PIPELINERUN_NAMESPACE}\`"
         if [ "$(jq -r '.after // empty' <<<"$plan")" != "" ]; then
           printf ':hourglass_flowing_sand: **The agent run failed, the factory will resume it by itself (resume %s of %s).** The cause looks transient: %s. Nothing was pushed; a new run starts from the beginning in about %s minutes.\n\n%s\n' \
             "$(jq -r .attempt <<<"$plan")" "$(jq -r .max <<<"$plan")" "$(resume_reason "$class")" \
             "$(( $(jq -r .wait_s <<<"$plan") / 60 ))" "$logs" > /tmp/failure.md
         else
           printf ':x: **The agent run failed.** %s\n\n%s\n\n' "$WHAT" "$logs" > /tmp/failure.md
+          summary="$(failed_summary /tmp/taskruns.json)"
+          [ -z "$summary" ] || printf 'What failed:\n%s\n\n' "$summary" >> /tmp/failure.md
+          # agent-run.sh: the engine did not start at all (exit 126/127), e.g. "Argument list too long"
+          if [ -s /workspace/out/engine-start-failed.txt ]; then
+            printf 'The agent engine did not start, so nothing was changed:\n```\n%s\n```\n\n' "$(head -n 5 /workspace/out/engine-start-failed.txt | cut -c1-400)" >> /tmp/failure.md
+          fi
+          # What the engine said last (agent-run.sh keeps it in agent-tasks.jsonl): the cause, without the pod log
+          if [ -s /workspace/out/agent-tasks.jsonl ]; then
+            err="$(jq -rs '[.[] | objects | select(.err)] | last // {} | .err // empty' /workspace/out/agent-tasks.jsonl 2>/dev/null | tr -d '`' | head -c 600)"
+            [ -z "$err" ] || printf 'Last output of the engine:\n```\n%s\n```\n\n' "$err" >> /tmp/failure.md
+          fi
           if [ -n "$class" ]; then
             if [ "$(jq -r '.too_long // false' <<<"$plan")" = true ]; then
               ra="$(jq -r .retry_after_s <<<"$plan")"
-              if [ "$ra" -gt 0 ]; then wait_txt="it resets in about $(resume_duration "$ra")"; else wait_txt="it does not say when it resets"; fi
-              printf 'The cause is on the provider'"'"'s side (%s), but %s, too long to wait for an automatic resume. %s\n' \
-                "$(resume_reason "$class")" "$wait_txt" "$RETRY_HINT" >> /tmp/failure.md
+              if [ "$ra" -gt 0 ] && [[ "$class" == quota || "$class" == rate-limit ]]; then
+                # run-dispatcher resumes it by itself after the reset (resume.sh: a waiting run, annotation ai-factory/not-before)
+                printf ':hourglass_flowing_sand: **The agent run stopped on a model usage limit; the factory will resume it by itself after the reset, about %s UTC (in %s).** The cause is on the provider'"'"'s side (%s). Nothing was pushed; a new run starts from the beginning then. %s\n' \
+                  "$(date -u -d "@$(( $(date +%s) + ra ))" +%H:%M)" "$(resume_duration "$ra")" "$(resume_reason "$class")" "$RETRY_HINT" >> /tmp/failure.md
+              else
+                if [ "$ra" -gt 0 ]; then wait_txt="it resets in about $(resume_duration "$ra")"; else wait_txt="it does not say when it resets"; fi
+                printf 'The cause is on the provider'"'"'s side (%s), but %s, too long to wait for an automatic resume. %s\n' \
+                  "$(resume_reason "$class")" "$wait_txt" "$RETRY_HINT" >> /tmp/failure.md
+              fi
             elif [ "$(jq -r .max <<<"$plan")" -gt 0 ]; then
               printf 'The cause looks transient (%s), but this request was already resumed %s times. %s\n' \
                 "$(resume_reason "$class")" "$(jq -r .attempt <<<"$plan")" "$RETRY_HINT" >> /tmp/failure.md
@@ -145,8 +170,12 @@ spec:
               printf 'The cause looks transient (%s). %s\n' "$(resume_reason "$class")" "$RETRY_HINT" >> /tmp/failure.md
             fi
           else
-            printf 'Usual causes: the model endpoint was not available, the run hit its timeout, or the agent produced no changes. %s\n' \
-              "$RETRY_HINT" >> /tmp/failure.md
+            if grep -q 'OOMKilled' /tmp/failure.md; then
+              printf 'A step was killed for lack of memory: look at the tests of the change (a mock or patch that turns a waiting loop into a busy loop is a usual cause). %s\n' "$RETRY_HINT" >> /tmp/failure.md
+            else
+              printf 'Usual causes: the model endpoint was not available, the run hit its timeout, or the agent produced no changes. %s\n' \
+                "$RETRY_HINT" >> /tmp/failure.md
+            fi
           fi
         fi
 

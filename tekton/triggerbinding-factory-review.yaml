@@ -26,6 +26,10 @@ spec:
       value: $(body.review_engine)
     - name: implement-engine
       value: $(body.implement_engine)
+    # "person-fix": the review of a push from a person's `@ai fix` (review-gate.sh always sends the field, "" otherwise);
+    # the dispatcher counts it like `@ai review` and never drops it at the daily review limit
+    - name: review-for
+      value: $(body.review_for)
     # GUID of the webhook delivery (a redelivery keeps it): annotation ai-factory/delivery, CronJob webhook-replay
     - name: delivery
       value: $(header.X-Github-Delivery)

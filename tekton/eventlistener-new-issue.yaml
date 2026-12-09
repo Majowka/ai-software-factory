@@ -25,7 +25,8 @@ spec:
             - name: filter
               value: body.action == 'opened' && !body.issue.labels.exists(l,
                 l.name in ['manual', 'requirements'])
-                && body.repository.full_name in ['Majowka/ai-software-factory']
+                && body.repository.full_name in ['Majowka/ai-software-factory',
+                'Majowka/mesh-manager', 'Majowka/infrastructure']
           ref:
             kind: ClusterInterceptor
             name: cel
@@ -119,9 +120,10 @@ spec:
         - params:
             - name: filter
               value: body.action == 'created' && body.issue.state == 'open'
-                && !has(body.issue.pull_request) && body.sender.type != 'Bot'
+                && !has(body.issue.pull_request) && (body.sender.type != 'Bot' || (body.repository.full_name == 'Majowka/factory-canary' && body.sender.login == 'klaudiuszai[bot]'))
                 && body.comment.body.matches('^@ai(\\s|$)')
-                && !body.comment.body.matches('^@ai\\s+triage(\\s|$)')
+                && !body.comment.body.matches('^@ai\\s+(?i:triage)(\\s|$)')
+                && !body.comment.body.matches('\\A@ai[ \\t\\r\\n\\f]+(?i:size(?:[^0-9A-Za-z_]|\\z)|go(?:[ \\t\\r\\n\\f]+[0-9a-f]{7}|[ \\t\\r\\n\\f]*!|[ \\t\\r\\n\\f]+(?:ahead|on|now)[ \\t\\r\\n\\f]*[.!]?)?[ \\t\\r\\n\\f]*\\z)')
           ref:
             kind: ClusterInterceptor
             name: cel
@@ -149,7 +151,7 @@ spec:
             - name: filter
               value: body.action == 'created' && body.issue.state == 'open'
                 && !has(body.issue.pull_request) && body.sender.type != 'Bot'
-                && body.comment.body.matches('^@ai\\s+triage(\\s|$)')
+                && body.comment.body.matches('^@ai\\s+(?i:triage)(\\s|$)')
           ref:
             kind: ClusterInterceptor
             name: cel
@@ -177,7 +179,7 @@ spec:
             - name: filter
               value: body.action == 'created' && body.issue.state == 'open'
                 && has(body.issue.pull_request) && body.sender.type != 'Bot'
-                && body.comment.body.matches('^@ai\\s+review(\\s|$)')
+                && body.comment.body.matches('^@ai\\s+(?i:review)(\\s|$)')
           ref:
             kind: ClusterInterceptor
             name: cel
@@ -207,14 +209,16 @@ spec:
               value: body.action == 'created' && body.issue.state == 'open'
                 && has(body.issue.pull_request) && body.sender.type != 'Bot'
                 && body.comment.body.matches('^@ai(\\s|$)')
-                && !body.comment.body.matches('^@ai\\s+review(\\s|$)')
+                && !body.comment.body.matches('^@ai\\s+(?i:review)(\\s|$)')
+                && !body.comment.body.matches('\\A@ai[ \\t\\r\\n\\f]+(?i:size(?:[^0-9A-Za-z_]|\\z)|go(?:[ \\t\\r\\n\\f]+[0-9a-f]{7}|[ \\t\\r\\n\\f]*!|[ \\t\\r\\n\\f]+(?:ahead|on|now)[ \\t\\r\\n\\f]*[.!]?)?[ \\t\\r\\n\\f]*\\z)')
           ref:
             kind: ClusterInterceptor
             name: cel
       name: pr-conversation-comment
       template:
         ref: pr-comment
-    # Automatic CI fix. Fires only once the GitHub App subscribes to "Check suite" and the relay forwards check_suite.
+    # Automatic CI fix, also on dependency pull requests of Renovate/Dependabot (branch renovate/*, dependabot/*; major bumps
+    # with red CI used to wait for a person). Fires only once the GitHub App subscribes to "Check suite" and the relay forwards check_suite.
     # Whether the PR was opened by the factory bot, the attempt limit and the head commit are checked in prepare
     # (the check_suite payload has no PR author).
     - bindings:
@@ -236,7 +240,7 @@ spec:
             - name: filter
               value: body.action == 'completed' && body.check_suite.conclusion in
                 ['failure', 'timed_out', 'startup_failure'] && size(body.check_suite.pull_requests)
-                > 0 && body.check_suite.head_branch.startsWith('issue-')
+                > 0 && (body.check_suite.head_branch.startsWith('issue-') || body.check_suite.head_branch.startsWith('renovate/') || body.check_suite.head_branch.startsWith('dependabot/'))
           ref:
             kind: ClusterInterceptor
             name: cel
@@ -260,6 +264,9 @@ spec:
                 - pull_request
                 # A card moved on the project board "Fabryka" (agents/reconcile/sync.sh)
                 - projects_v2_item
+                # A comment with the reserved `@ai size` / `@ai go` prefix (agents/reconcile/reserved-command.sh): the
+                # reconciler's command scan runs now, and a malformed command gets its help reply
+                - issue_comment
           ref:
             kind: ClusterInterceptor
             name: github
@@ -267,6 +274,7 @@ spec:
             - name: filter
               value: >-
                 (header.canonical('X-GitHub-Event') == 'projects_v2_item' ? body.action == 'edited'
+                : header.canonical('X-GitHub-Event') == 'issue_comment' ? body.action == 'created' && (body.sender.type != 'Bot' || (body.repository.full_name == 'Majowka/factory-canary' && body.sender.login == 'klaudiuszai[bot]')) && body.comment.body.matches('\\A@ai[ \\t\\r\\n\\f]+(?i:size(?:[^0-9A-Za-z_]|\\z)|go(?:[ \\t\\r\\n\\f]+[0-9a-f]{7}|[ \\t\\r\\n\\f]*!|[ \\t\\r\\n\\f]+(?:ahead|on|now)[ \\t\\r\\n\\f]*[.!]?)?[ \\t\\r\\n\\f]*\\z)')
                 : body.action in ['closed', 'reopened', 'labeled', 'unlabeled', 'auto_merge_enabled', 'auto_merge_disabled'])
                 && header.canonical('X-GitHub-Delivery').matches('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
             - name: overlays

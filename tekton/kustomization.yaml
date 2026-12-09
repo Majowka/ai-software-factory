@@ -25,7 +25,13 @@ resources:
   - rolebinding-run-resume.yaml
   - cronjob-run-pruner.yaml
   - cronjob-webhook-replay.yaml
+  - cronjob-ci-sweep.yaml
+  - role-ci-sweep.yaml
+  - rolebinding-ci-sweep.yaml
+  - serviceaccount-ci-sweep.yaml
   - cronjob-run-learner.yaml
+  - cronjob-run-learner-daily.yaml
+  - cronjob-run-learner-candidates.yaml
   - configmap-run-learner-registry.yaml
   - role-run-learner.yaml
   - rolebinding-run-learner.yaml
@@ -33,6 +39,10 @@ resources:
   - role-webhook-replay.yaml
   - rolebinding-webhook-replay.yaml
   - serviceaccount-webhook-replay.yaml
+  - cronjob-factory-canary.yaml
+  - role-factory-canary.yaml
+  - rolebinding-factory-canary.yaml
+  - serviceaccount-factory-canary.yaml
   - deployment-run-dispatcher.yaml
   - deployment-run-status.yaml
   - deployment-verify-postgres.yaml

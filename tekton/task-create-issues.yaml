@@ -19,7 +19,7 @@ spec:
       description: "`analyze` and `review` read /workspace/out/issues.json, `release` only creates tasks that became ready."
     - name: max-open
       type: string
-      default: "3"
+      default: "2"
     - name: actor
       type: string
       default: ""
@@ -172,6 +172,16 @@ spec:
         pending="$(jq --argjson c "$children" '($c | map(.id)) as $created | [.[] | select(.id as $i | $created | index($i) | not)] | length' <<<"$plan")"
         open_children="$(jq '[.[] | select(.state == "OPEN")] | length' <<<"$children")"
         if [ "$MODE" != release ] && [ "$(jq length <<<"$new")" -eq 0 ] && [ "$pending" -eq 0 ] && [ "$open_children" -eq 0 ]; then
+          # Never close while a pull request of a task is open (its code is not on the base branch): forget this review so the
+          # scan reviews again once the pull request is merged or closed
+          open_prs="$(req_open_prs "$ISSUE_NUMBER" "$children" )" || open_prs="unknown (GitHub did not answer)"
+          open_prs="$(printf %s "$open_prs" | paste -sd, -)"
+          if [ -n "$open_prs" ]; then
+            echo "Not closing #${ISSUE_NUMBER}: pull request(s) ${open_prs} of its tasks are still open"
+            reviewed=-1
+            write_state
+            exit 0
+          fi
           gh issue close "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --reason completed \
             --comment "Nothing is missing: the code satisfies the requirements and every task is done."
         fi

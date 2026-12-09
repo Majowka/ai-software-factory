@@ -5,6 +5,8 @@
 #                   after it took the Lease for it (create, or update at the read resourceVersion: a conflict = taken),
 #                   and gives it back when the run ended or is gone.
 #   ai-factory/resumes  automatic resumes of the task so far (all its runs together), at most RUN_RESUME_MAX.
+#   ai-factory/history  the last 8 runs of the task as enums and short hashes (outcomes_tick, at most 1 KB, no free text);
+#   ai-factory/size, ai-factory/plan  size and plan of the task (planning flow). All three count as state (never GC'd as untracked).
 # A run that took the task gets label ai-factory/task (task_label) and annotation ai-factory/task = "<repo>#<number>".
 # The holder is given back as soon as its run ended or is gone (Tekton's pipeline timeout, 3h15m, ends every run, so a
 # held Lease never outlives its run by more than a round). A Lease without a holder whose task has no run left and whose
@@ -44,7 +46,7 @@ task_leases_load() {
     acquired: (.spec.acquireTime // .metadata.creationTimestamp), renewed: (.spec.renewTime // .spec.acquireTime // .metadata.creationTimestamp),
     resumes: ((.metadata.annotations["ai-factory/resumes"] // "0") | tonumber? // 0),
     mirror: (.metadata.annotations["ai-factory/mirror"] // ""),
-    state: ([.metadata.annotations // {} | to_entries[] | select(.value != "" and .value != "0" and (.key | test("^ai-factory/(outcome|human|accepted-sha|budget|budget-over|conflict|resumes|resumed-runs|mirror-intent|not-before)$")))] | length > 0)}' "$TL_DIR/list.json" > "$1"
+    state: ([.metadata.annotations // {} | to_entries[] | select(.value != "" and .value != "0" and (.key | test("^ai-factory/(outcome|human|accepted-sha|budget|budget-over|conflict|resumes|resumed-runs|mirror-intent|not-before|size|plan|history|cmd-pending)$")))] | length > 0)}' "$TL_DIR/list.json" > "$1"
 }
 
 # tl_get KEY: the Lease of the task from the API into $TL_DIR/lease.json; prints the HTTP code
@@ -124,6 +126,15 @@ task_review_take() {
       else .metadata.annotations["ai-factory/review-starts"] = ($s + ["\($now):\($run)"] | .[-([($max | tonumber) + 1, 50] | max):] | join(" ")) | .spec.renewTime = $t end' \
     --arg run "$2" --arg max "$3" --arg win "$4" --argjson now "$(date +%s)"
   case $? in 0) return 0 ;; 2) return 1 ;; *) return 2 ;; esac
+}
+
+# task_review_note KEY RUN REASON [BY]: a trace that a review run was taken away without having reviewed (superseded, cancelled,
+# over the daily limit): annotation ai-factory/review-dropped of the pull request's Lease, "<epoch>:<run>:<reason>[:<by>]"
+# pairs separated by spaces, the last 10 kept. It outlives the dispatcher's log (a rollout restarts the pod). Best effort: 0 when written.
+task_review_note() {
+  tl_write "$1" '((.metadata.annotations["ai-factory/review-dropped"] // "") | split(" ") | map(select(. != ""))) as $d
+    | .metadata.annotations["ai-factory/review-dropped"] = (($d + ["\($now):\($run):\($why)\(if $by != "" then ":" + $by else "" end)"]) | .[-10:] | join(" "))' \
+    --arg run "$2" --arg why "$3" --arg by "${4:-}" --argjson now "$(date +%s)"
 }
 
 # task_review_count KEY WINDOW: prints the review starts of the pull request KEY in the last WINDOW seconds (read only):

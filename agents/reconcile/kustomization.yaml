@@ -24,3 +24,7 @@ configMapGenerator:
       - sync.sh
       - conflict.sh
       - resume.sh
+      - reserved-command.sh
+      - commands.sh
+      - plan-state.sh
+      - review-drop.sh

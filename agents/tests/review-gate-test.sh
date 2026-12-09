@@ -19,9 +19,12 @@ export AGENT_CONFIG_DIR="$tmp/config"; mkdir -p "$AGENT_CONFIG_DIR"
 python3 - "$repo_root/agents/configmap-agent-config.yaml" "$AGENT_CONFIG_DIR" <<'EOF'
 import sys, yaml
 data = yaml.safe_load(open(sys.argv[1]))["data"]
-for key in ("review-cite.sh", "review-publish.sh", "review-gate.sh", "factory-event.sh", "review.env", "factory-protected.sh"):
+for key in ("review-cite.sh", "review-publish.sh", "review-gate.sh", "factory-event.sh", "review.env", "factory-protected.sh", "llm-slot.sh"):
     open(f"{sys.argv[2]}/{key}", "w").write(data[key])
 EOF
+# The demo repository is opted in to auto-merge (AUTO_MERGE_REPOS); the tests of the opt-in itself take it out again
+sed -i 's|^AUTO_MERGE_REPOS=.*|AUTO_MERGE_REPOS="Majowka/gitops Majowka/demo"|' "$AGENT_CONFIG_DIR/review.env"
+grep -q '^AUTO_MERGE_REPOS="Majowka/gitops Majowka/demo"$' "$AGENT_CONFIG_DIR/review.env" || { echo "FAIL review.env has no AUTO_MERGE_REPOS"; exit 1; }
 
 # Stubs: gh answers from $FIX (paths with / replaced by _), applying --jq / -q with the real jq; curl takes the event
 mkdir -p "$tmp/bin"
@@ -107,8 +110,9 @@ check "cite: verdict kept" '[ "$(jq -r .verdict "$tmp/cited.json")" = request_ch
 # --- review-publish.sh, mode auto ---
 new_fix() { export FIX="$tmp/fix-$1"; rm -rf "$FIX"; mkdir -p "$FIX"
   jq -n --arg h "$HEAD_SHA" '{state: "OPEN", isDraft: false, headRefOid: $h, baseRefName: "master", title: "feat: totals"}' > "$FIX/prview.json"
+  echo '{"user": {"type": "Bot", "login": "klaudiuszai[bot]"}}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
   echo '{"id": 555, "html_url": "https://github.com/Majowka/demo/pull/7#pullrequestreview-555"}' > "$FIX/POST_repos_Majowka_demo_pulls_7_reviews.json"; }
-publish() { REVIEW_MODE="$1" IMPLEMENT_ENGINE=opencode REVIEW_CONFIG="$AGENT_CONFIG_DIR/review.env" bash "$AGENT_CONFIG_DIR/review-publish.sh" > "$FIX/out.log" 2>&1; }
+publish() { REVIEW_MODE="$1" IMPLEMENT_ENGINE="${IMPL_ENGINE:-opencode}" REVIEW_CONFIG="$AGENT_CONFIG_DIR/review.env" bash "$AGENT_CONFIG_DIR/review-publish.sh" > "$FIX/out.log" 2>&1; }
 posted_body() { jq -r .body "$FIX"/posted-*POST_repos_Majowka_demo_pulls_7_reviews.json; }
 
 new_fix clean
@@ -118,6 +122,70 @@ check "auto, no blocker: auto-merge pinned to the reviewed commit" 'grep -q "pr 
 check "auto, no blocker: review says auto-merge is on" 'posted_body | grep -q "Auto-merge:\*\* turned on"'
 check "auto, no blocker: no fix round" '[ ! -f "$FIX/event-factory_review_fix.json" ]'
 check "auto: header names both engines" 'posted_body | grep -q "reviewed by claude sonnet .*written by opencode"'
+
+# Partial change (marker in the PR body, set by pr-body.sh): a clean review is posted, auto-merge stays off
+new_fix partial
+echo '{"user": {"type": "Bot", "login": "klaudiuszai[bot]"}, "body": "Refs #5\n\n<!-- factory:no-auto-merge -->\n\nsummary"}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+publish auto
+check "auto, partial change (marker), no blocker: auto-merge not enabled, review says a person decides" '! grep -q -- "--auto --merge" "$FIX/calls.log" && posted_body | grep -q "partial change" && grep -q "Auto-merge stays off: the pull request is marked partial" "$FIX/out.log"'
+# Open threads: a minor/major remark on a covered file and line is cited, not posted again; a blocker stays; no threads file = unchanged
+new_fix dedup
+echo '[{"id":"PRRT_a","path":"src/orders.py","line":2}]' > "$w/open-threads.md.threads.json"
+echo '{"verdict": "approve", "findings": [{"severity": "major", "path": "src/orders.py", "line": 2, "quote": "s = 0", "body": "dup of the open thread"}]}' > "$w/out/review.json"
+publish observe
+check "dedup: the covered remark is not an inline comment and the report cites the open thread" '! grep -q "dup of the open thread" "$FIX"/posted-*POST_repos_Majowka_demo_pulls_7_reviews.json 2>/dev/null; grep -q "Open thread src/orders.py:2: still valid, major" "$w/out/review.md" && grep -q "already covered by an open thread" "$FIX/out.log"'
+# a covered major that is configured as blocking stays in the findings (the gate still counts it)
+new_fix dedup3
+printf '### Summary\nx\n\n### Remarks\n1. y\n' > "$w/out/review.md"
+echo '[{"id":"PRRT_a","path":"src/orders.py","line":2}]' > "$w/open-threads.md.threads.json"
+echo '{"verdict": "approve", "findings": [{"severity": "major", "path": "src/orders.py", "line": 2, "quote": "s = 0", "body": "Open thread, still valid. dup"}]}' > "$w/out/review.json"
+sed -i 's/^AUTO_REVIEW_BLOCKING=.*/AUTO_REVIEW_BLOCKING="blocker major"/' "$AGENT_CONFIG_DIR/review.env"
+publish observe
+sed -i 's/^AUTO_REVIEW_BLOCKING=.*/AUTO_REVIEW_BLOCKING="blocker"/' "$AGENT_CONFIG_DIR/review.env"
+check "dedup: a covered major configured as blocking is not cited away (still counted)" '! grep -q "Open thread src/orders.py" "$w/out/review.md" && [ "$(jq "[.findings[]|select(.severity==\"major\")]|length" "$w/findings.json")" = 1 ]'
+rm -f "$w/open-threads.md.threads.json"
+# a repeated remark whose line differs from the thread's but whose text starts with "Open thread" is cited too
+new_fix dedup2
+printf '### Summary\nx\n\n### Remarks\n1. y\n' > "$w/out/review.md"
+echo '[{"id":"PRRT_a","path":"src/orders.py","line":90}]' > "$w/open-threads.md.threads.json"
+echo '{"verdict": "approve", "findings": [{"severity": "major", "path": "src/orders.py", "line": 2, "quote": "s = 0", "body": "Open thread, still valid. literal ACL"}]}' > "$w/out/review.json"
+publish observe
+check "dedup: text starting with Open thread is cited even on another line" 'grep -q "Open thread src/orders.py:2: still valid, major" "$w/out/review.md"'
+
+new_fix partial-unreadable
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+GH_FAIL_PATH=repos/Majowka/demo/pulls/7 publish auto
+check "auto, PR body unreadable, no blocker: fail-closed (marker check), auto-merge not enabled" '! grep -q -- "--auto --merge" "$FIX/calls.log" && grep -q "body could not be read" "$FIX/out.log"'
+new_fix partial-blocker
+echo '{"user": {"type": "Bot", "login": "klaudiuszai[bot]"}, "body": "Refs #5\n\n<!-- factory:no-auto-merge -->"}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "price can be None"}]}' > "$w/out/review.json"
+publish auto
+check "auto, partial change, blocker: the review still requests changes and starts the fix round" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = REQUEST_CHANGES ] && [ -f "$FIX/event-factory_review_fix.json" ]'
+echo '{"verdict": "approve", "findings": [{"severity": "minor", "path": "src/orders.py", "line": 2, "quote": "s = 0", "body": "name"}]}' > "$w/out/review.json"
+
+new_fix optout
+sed -i 's|^AUTO_MERGE_REPOS=.*|AUTO_MERGE_REPOS="Majowka/gitops"|' "$AGENT_CONFIG_DIR/review.env"
+publish auto
+check "auto, no blocker, repo not in AUTO_MERGE_REPOS: no auto-merge enabled, a person merges" '! grep -q -- "--auto --merge" "$FIX/calls.log" && grep -q "pr merge 7 --repo Majowka/demo --disable-auto" "$FIX/calls.log" && posted_body | grep -q "not enabled for this repository"'
+sed -i 's|^AUTO_MERGE_REPOS=.*|AUTO_MERGE_REPOS="Majowka/gitops Majowka/demo"|' "$AGENT_CONFIG_DIR/review.env"
+
+new_fix sameengine
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+IMPL_ENGINE=claude publish auto
+check "auto, reviewed on the engine that wrote the code: no auto-merge, a person decides" '! grep -q -- "--auto --merge" "$FIX/calls.log" && posted_body | grep -q "same engine that wrote the code"'
+
+new_fix human
+echo '{"user": {"type": "User", "login": "kamcio2603"}}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+publish auto
+check "auto, PR of a person, no blocker: no auto-merge enabled and none disabled, review says advice only" '! grep -q "pr merge" "$FIX/calls.log" && posted_body | grep -q "not opened by the factory"'
+new_fix human-blocker
+echo '{"user": {"type": "User", "login": "kamcio2603"}}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "price can be None"}]}' > "$w/out/review.json"
+publish auto
+check "auto, PR of a person, blocker: review requests changes, no fix round, no auto-merge change" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = REQUEST_CHANGES ] && [ ! -f "$FIX/event-factory_review_fix.json" ] && ! grep -q "pr merge" "$FIX/calls.log"'
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
 
 new_fix moved
 jq '.headRefOid = "ffff"' "$FIX/prview.json" > "$FIX/p" && mv "$FIX/p" "$FIX/prview.json"
@@ -237,16 +305,33 @@ REVIEW_HEAD_SHA=$OTHER REVIEW_ENGINE_LABEL=opencode publish comment
 check "publish: head and engine of the parameters win over the workspace files" '[ "$(jq -r .commit_id "$FIX"/posted-*reviews.json)" = "$OTHER" ] && posted_body | grep -q "reviewed by opencode"'
 
 # approve (only where review.env allows it): the head is asked again right before posting
+export APPROVE_GATE="$repo_root/agents/approve-gate/approve_gate.py"
+RUN_OK='{"check_runs": [{"name": "tests", "status": "completed", "conclusion": "success", "started_at": "1", "app": {"id": 15368, "slug": "github-actions"}}]}'
 new_fix approve
 printf '%s\n' 'REVIEW_APPROVE_REPOS="Majowka/demo"' >> "$AGENT_CONFIG_DIR/review.env"
 echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
-echo '{"check_runs": []}' > "$FIX/GET_repos_Majowka_demo_commits_${HEAD_SHA}_check-runs.json"
+echo "$RUN_OK" > "$FIX/GET_repos_Majowka_demo_commits_${HEAD_SHA}_check-runs.json"
 echo '{"state": "success", "statuses": []}' > "$FIX/GET_repos_Majowka_demo_commits_${HEAD_SHA}_status.json"
 publish comment
-check "approve: head unchanged -> APPROVE" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = APPROVE ]'
+check "approve: repo in APPROVE but not in ADVICE (no class gate) -> class B, COMMENT" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ]'
+new_fix approve-zero
+printf '%s\n' 'REVIEW_APPROVE_REPOS="Majowka/demo"' >> "$AGENT_CONFIG_DIR/review.env"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+echo '{"check_runs": [{"name": "CodeRabbit", "status": "completed", "conclusion": "neutral", "started_at": "1", "app": {"id": 1, "slug": "coderabbitai"}}]}' > "$FIX/GET_repos_Majowka_demo_commits_${HEAD_SHA}_check-runs.json"
+echo '{"state": "pending", "statuses": []}' > "$FIX/GET_repos_Majowka_demo_commits_${HEAD_SHA}_status.json"
+publish comment
+check "approve: only a neutral check (no CI) -> COMMENT" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ]'
+new_fix approve-no-advice
+printf '%s\n' 'REVIEW_AUTOMERGE_REPOS="Majowka/demo"' >> "$AGENT_CONFIG_DIR/review.env"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+echo "$RUN_OK" > "$FIX/GET_repos_Majowka_demo_commits_${HEAD_SHA}_check-runs.json"
+echo '{"state": "success", "statuses": []}' > "$FIX/GET_repos_Majowka_demo_commits_${HEAD_SHA}_status.json"
+publish comment
+check "approve: repo in APPROVE/AUTOMERGE but not in ADVICE -> class B, COMMENT" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ]'
+sed -i '/^REVIEW_AUTOMERGE_REPOS="Majowka\/demo"$/d' "$AGENT_CONFIG_DIR/review.env"
 new_fix approve-moved
 jq '.headRefOid = "ffff"' "$FIX/prview.json" > "$FIX/p" && mv "$FIX/p" "$FIX/prview.json"
-echo '{"check_runs": []}' > "$FIX/GET_repos_Majowka_demo_commits_${HEAD_SHA}_check-runs.json"
+echo "$RUN_OK" > "$FIX/GET_repos_Majowka_demo_commits_${HEAD_SHA}_check-runs.json"
 echo '{"state": "success", "statuses": []}' > "$FIX/GET_repos_Majowka_demo_commits_${HEAD_SHA}_status.json"
 publish comment
 check "approve: head moved before posting -> COMMENT" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ]'
@@ -264,7 +349,9 @@ advice_fix() { new_fix "$1"
   git_q add -A; git_q commit -qm "pr $1"
   PR_HEAD="$(git -C "$w/repo" rev-parse HEAD)"; printf '%s' "$PR_HEAD" > "$w/head-sha"
   jq --arg h "$PR_HEAD" '.headRefOid = $h' "$FIX/prview.json" > "$FIX/p" && mv "$FIX/p" "$FIX/prview.json"
-  jq -n --arg b "$BASE_SHA" '{base: {sha: $b}}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+  jq -n --arg b "$BASE_SHA" '{base: {sha: $b, ref: "main"}, user: {type: "Bot"}}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+  jq -n --arg b "$BASE_SHA" '{sha: $b}' > "$FIX/GET_repos_Majowka_demo_commits_main.json"  # tip of the base branch (allowlist is read there)
+  echo '[]' > "$FIX/GET_repos_Majowka_demo_pulls_7_commits.json"  # no commit of the factory itself in the PR
   echo "$2" > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"; }
 sed -i 's/^REVIEW_ADVICE_REPOS=.*/REVIEW_ADVICE_REPOS="Majowka\/demo"/' "$AGENT_CONFIG_DIR/review.env"
 echo '{"verdict": "approve", "findings": [], "advice": {"opinion": "raczej tak", "reason": "small"}}' > "$w/out/review.json"
@@ -291,6 +378,25 @@ check "gate cannot decide: class B, no auto-merge" '! grep -q -- "--auto --merge
 check "gate cannot decide: the review says so (not protected paths) and no advice comment is posted" 'posted_body | grep -q "could not decide the class" && ! posted_body | grep -q "protected paths" && ! ls "$FIX"/posted-*issues_7_comments.json >/dev/null 2>&1'
 check "gate cannot decide: the needs-human reason is its own" '[ "$(cat "$REVIEW_GATE_OUT/needs-human" 2>/dev/null)" = "bramka nie zdecydowała" ]'
 
+# class A with the gate: approve needs a successful check (neutral only / no check = comment)
+printf '%s\n' 'REVIEW_APPROVE_REPOS="Majowka/demo"' >> "$AGENT_CONFIG_DIR/review.env"
+echo 'docs/archive/**' > "$FIX/../allow.txt"
+cls_a() { advice_fix "$1" '[{"filename": "docs/archive/a.md", "status": "modified", "additions": 3, "deletions": 0}]'
+  echo 'docs/archive/**' > "$FIX/GET_repos_Majowka_demo_contents_.github_factory-allowlist.json"
+  echo '{"state": "success", "statuses": []}' > "$FIX/GET_repos_Majowka_demo_commits_${PR_HEAD}_status.json"
+  echo "$2" > "$FIX/GET_repos_Majowka_demo_commits_${PR_HEAD}_check-runs.json"; }
+cls_a classa-ok "$RUN_OK"; echo '{"verdict": "approve", "findings": [], "checked": ["docs/archive/a.md"], "advice": {"opinion": "raczej tak", "reason": "small"}}' > "$w/out/review.json"; publish comment
+check "class A, a successful Actions check -> APPROVE" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = APPROVE ]'
+cls_a classa-zero '{"check_runs": []}'; publish comment
+check "class A, no check at all -> COMMENT, reason logged" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ]'
+# REVIEW_REQUIRED_CHECKS of review.env reaches the gate: the required context must be a GitHub Actions run (and the rules must
+# require it: here the rules cannot be read, so even a good run is no approval)
+printf '%s\n' 'REVIEW_REQUIRED_CHECKS="Majowka/demo:kustomize"' >> "$AGENT_CONFIG_DIR/review.env"
+cls_a classa-req "$RUN_OK"; echo '{"verdict": "approve", "findings": [], "checked": ["docs/archive/a.md"], "advice": {"opinion": "raczej tak", "reason": "small"}}' > "$w/out/review.json"; publish comment
+check "class A, required context missing (only another check succeeded) -> COMMENT, reason names it" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ] && grep -q "required check(s) without a successful GitHub Actions run: kustomize" "$FIX/out.log"'
+sed -i '/^REVIEW_REQUIRED_CHECKS=/d' "$AGENT_CONFIG_DIR/review.env"
+sed -i '/^REVIEW_APPROVE_REPOS="Majowka\/demo"$/d' "$AGENT_CONFIG_DIR/review.env"
+
 sed -i 's/^REVIEW_ADVICE_REPOS=.*/REVIEW_ADVICE_REPOS=""/' "$AGENT_CONFIG_DIR/review.env"
 printf '%s' "$HEAD_SHA" > "$w/head-sha"
 
@@ -300,20 +406,92 @@ printf 'plan claude opus\nimplement opencode opencode-go/deepseek-v4.1-flash\nre
 new_fix gate
 ( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
 check "gate: opencode implementation is reviewed by claude" '[ "$(jq -r .review_engine "$FIX/event-factory_review.json")" = claude ] && [ "$(jq -r .implement_engine "$FIX/event-factory_review.json")" = opencode ]'
+check "gate: auto_merge_gate sends review_for empty" '[ "$(jq -r ".review_for" "$FIX/event-factory_review.json")" = "" ]'
 check "gate: event names PR and head" '[ "$(jq -r ".pull_request | \"\(.number) \(.head_short)\"" "$FIX/event-factory_review.json")" = "7 0123456789ab" ]'
 check "gate: auto-merge not enabled yet" '! grep -q "pr merge" "$FIX/calls.log"'
 check "gate: issue summary says it waits for the review" 'grep -q "waits for an independent review" "$REVIEW_GATE_OUT/summary.md"'
+
+# Partial change / remarks left: the independent review is requested all the same, auto-merge is never enabled by the gate
+new_fix gate-only
+: > "$REVIEW_GATE_OUT/summary.md"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 review-only ) > "$FIX/out.log" 2>&1
+check "gate review-only: the review event is sent, auto-merge is not enabled" '[ -f "$FIX/event-factory_review.json" ] && ! grep -q "pr merge" "$FIX/calls.log"'
+check "gate review-only: summary says the review is requested and auto-merge stays off" 'grep -q "Independent review" "$REVIEW_GATE_OUT/summary.md" && grep -q "Auto-merge stays off" "$REVIEW_GATE_OUT/summary.md" && ! grep -q "waits for an independent review" "$REVIEW_GATE_OUT/summary.md"'
+new_fix gate-only-off
+sed -i 's/^AUTO_REVIEW=1/AUTO_REVIEW=0/' "$AGENT_CONFIG_DIR/review.env"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 review-only ) > "$FIX/out.log" 2>&1
+check "gate review-only, AUTO_REVIEW=0: no review, and above all no direct auto-merge" '[ ! -f "$FIX/event-factory_review.json" ] && ! grep -q "pr merge" "$FIX/calls.log"'
+sed -i 's/^AUTO_REVIEW=0/AUTO_REVIEW=1/' "$AGENT_CONFIG_DIR/review.env"
+new_fix gate-only-draft
+jq '.isDraft = true' "$FIX/prview.json" > "$FIX/p" && mv "$FIX/p" "$FIX/prview.json"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 review-only ) > "$FIX/out.log" 2>&1
+check "gate review-only: draft -> no review event (as without the flag)" '[ ! -f "$FIX/event-factory_review.json" ]'
 
 printf 'implement claude sonnet\n' > "$REVIEW_GATE_OUT/engines.txt"
 new_fix gate-claude
 ( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
 check "gate: claude implementation is reviewed by opencode" '[ "$(jq -r .review_engine "$FIX/event-factory_review.json")" = opencode ]'
 
+# A draft: pr-review-agent would skip it, so no review is requested and the comment says what to do (no reviewer named)
+new_fix gate-draft
+jq '.isDraft = true' "$FIX/prview.json" > "$FIX/p" && mv "$FIX/p" "$FIX/prview.json"
+: > "$REVIEW_GATE_OUT/summary.md"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
+check "gate: draft pull request -> no review event, no auto-merge" '[ ! -f "$FIX/event-factory_review.json" ] && ! grep -q "pr merge" "$FIX/calls.log"'
+check "gate: draft pull request -> summary says so and does not claim a requested review" 'grep -q "while this pull request is a draft" "$REVIEW_GATE_OUT/summary.md" && ! grep -q "requested from\|waits for an independent review" "$REVIEW_GATE_OUT/summary.md"'
+new_fix gate-draft-rereview
+jq '.isDraft = true' "$FIX/prview.json" > "$FIX/p" && mv "$FIX/p" "$FIX/prview.json"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; rereview_after_push https://github.com/Majowka/demo/pull/7 "0123456789abcdef0123456789abcdef01234567" ) > "$FIX/out.log" 2>&1
+check "rereview: draft pull request -> no review event" '[ ! -f "$FIX/event-factory_review.json" ]'
+# OpenCode with a used-up limit: the reviewer that is named is the fallback engine that really runs
+printf 'implement claude sonnet\n' > "$REVIEW_GATE_OUT/engines.txt"
+new_fix gate-quota
+: > "$REVIEW_GATE_OUT/summary.md"
+export TMPDIR="$tmp/tmpdir"; mkdir -p "$TMPDIR"; echo $(( $(date +%s) + 3600 )) > "$TMPDIR/llm-block-opencode"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
+check "gate: OpenCode usage limit used up -> the summary names claude as the reviewer" 'grep -q "by \*\*claude\*\*" "$REVIEW_GATE_OUT/summary.md"'
+printf 'LLM_QUOTA_FALLBACK=none\n' > "$AGENT_CONFIG_DIR/routing.env"
+new_fix gate-quota-none
+: > "$REVIEW_GATE_OUT/summary.md"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
+check "gate: usage limit used up and LLM_QUOTA_FALLBACK=none -> no fallback, reviewer stays opencode" 'grep -q "by \*\*opencode\*\*" "$REVIEW_GATE_OUT/summary.md"'
+printf 'LLM_QUOTA_FALLBACK=claude\nLLM_QUOTA_FALLBACK_REVIEW=none\n' > "$AGENT_CONFIG_DIR/routing.env"
+new_fix gate-quota-task-none
+: > "$REVIEW_GATE_OUT/summary.md"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
+check "gate: LLM_QUOTA_FALLBACK_REVIEW=none beats the global fallback" 'grep -q "by \*\*opencode\*\*" "$REVIEW_GATE_OUT/summary.md"'
+rm -f "$AGENT_CONFIG_DIR/routing.env"
+rm -f "$TMPDIR/llm-block-opencode"
+printf 'implement claude sonnet\n' > "$REVIEW_GATE_OUT/engines.txt"
+new_fix gate-noquota
+: > "$REVIEW_GATE_OUT/summary.md"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
+check "gate: no usage limit -> the summary names opencode" 'grep -q "by \*\*opencode\*\*" "$REVIEW_GATE_OUT/summary.md"'
+printf 'plan claude opus\nimplement opencode opencode-go/deepseek-v4.1-flash\nreview opencode x\n' > "$REVIEW_GATE_OUT/engines.txt"
+
 new_fix gate-off
 sed -i 's/^AUTO_REVIEW=1/AUTO_REVIEW=0/' "$AGENT_CONFIG_DIR/review.env"
 ( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
 check "gate: AUTO_REVIEW=0 enables auto-merge right away" 'grep -q "pr merge https://github.com/Majowka/demo/pull/7 --auto --merge" "$FIX/calls.log" && [ ! -f "$FIX/event-factory_review.json" ]'
+new_fix gate-off-automerge-repo
+printf '%s\n' 'REVIEW_AUTOMERGE_REPOS="Majowka/demo"' >> "$AGENT_CONFIG_DIR/review.env"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
+check "gate: AUTO_REVIEW=0 in a REVIEW_AUTOMERGE_REPOS repo: no auto-merge (no class gate)" '! grep -q "pr merge" "$FIX/calls.log" && grep -q "stays off" "$FIX/out.log"'
+sed -i '/^REVIEW_AUTOMERGE_REPOS="Majowka\/demo"$/d' "$AGENT_CONFIG_DIR/review.env"
 sed -i 's/^AUTO_REVIEW=0/AUTO_REVIEW=1/' "$AGENT_CONFIG_DIR/review.env"
+
+# Not opted in (AUTO_MERGE_REPOS): no review request, no auto-merge, in both modes of AUTO_REVIEW
+sed -i 's|^AUTO_MERGE_REPOS=.*|AUTO_MERGE_REPOS="Majowka/gitops"|' "$AGENT_CONFIG_DIR/review.env"
+new_fix gate-optout
+: > "$REVIEW_GATE_OUT/summary.md"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
+check "gate, repo not in AUTO_MERGE_REPOS: independent review is still requested, no auto-merge" '[ -f "$FIX/event-factory_review.json" ] && ! grep -q "pr merge" "$FIX/calls.log"'
+sed -i 's/^AUTO_REVIEW=1/AUTO_REVIEW=0/' "$AGENT_CONFIG_DIR/review.env"
+new_fix gate-optout-nr
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
+check "gate, repo not in AUTO_MERGE_REPOS, AUTO_REVIEW=0: still no auto-merge" '! grep -q "pr merge" "$FIX/calls.log"'
+sed -i 's/^AUTO_REVIEW=0/AUTO_REVIEW=1/' "$AGENT_CONFIG_DIR/review.env"
+sed -i 's|^AUTO_MERGE_REPOS=.*|AUTO_MERGE_REPOS="Majowka/gitops Majowka/demo"|' "$AGENT_CONFIG_DIR/review.env"
 
 new_fix gate-nosecret
 ( unset FACTORY_WEBHOOK_SECRET; source "$AGENT_CONFIG_DIR/review-gate.sh"; set -euo pipefail; auto_merge_gate https://github.com/Majowka/demo/pull/7; echo survived ) > "$FIX/out.log" 2>&1
@@ -334,6 +512,44 @@ sed -i 's/^AUTO_REVIEW=0/AUTO_REVIEW=1/' "$AGENT_CONFIG_DIR/review.env"
 new_fix gate-factory-error
 ( export GH_FAIL_PATH=pulls/7/files; source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
 check "gate, file list unreadable: fail-closed" '[ ! -f "$FIX/event-factory_review.json" ] && ! grep -q "pr merge" "$FIX/calls.log"'
+
+# --- rereview_after_push: pr-comment-agent pushed to an existing PR, the new head gets its own review ---
+NEW_HEAD=fedcba9876543210fedcba9876543210fedcba98
+printf 'implement claude sonnet\n' > "$REVIEW_GATE_OUT/engines.txt"; : > "$REVIEW_GATE_OUT/summary.md"
+new_fix rereview
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; rereview_after_push https://github.com/Majowka/demo/pull/7 "$NEW_HEAD" ) > "$FIX/out.log" 2>&1
+check "rereview: event for the pushed head, not the old one" '[ "$(jq -r ".pull_request | \"\(.number) \(.head_sha) \(.head_short)\"" "$FIX/event-factory_review.json")" = "7 $NEW_HEAD fedcba987654" ]'
+check "rereview: reviewer is the other engine than the one that pushed" '[ "$(jq -r .review_engine "$FIX/event-factory_review.json")" = opencode ] && [ "$(jq -r .implement_engine "$FIX/event-factory_review.json")" = claude ]'
+check "rereview: event is signed, auto-merge untouched, reply says so" '[ -s "$FIX/event-factory_review.sig" ] && ! grep -q "pr merge" "$FIX/calls.log" && grep -q "Independent review\*\* of the new head" "$REVIEW_GATE_OUT/summary.md"'
+
+check "rereview: a plain push sends review_for empty (the field is always there for the trigger binding)" '[ "$(jq -r "has(\"review_for\") and .review_for == \"\"" "$FIX/event-factory_review.json")" = true ]'
+
+new_fix rereview-person
+( export REVIEW_FOR=person-fix; source "$AGENT_CONFIG_DIR/review-gate.sh"; rereview_after_push https://github.com/Majowka/demo/pull/7 "$NEW_HEAD" ) > "$FIX/out.log" 2>&1
+check "rereview: a push from a person's @ai fix is marked person-fix" '[ "$(jq -r .review_for "$FIX/event-factory_review.json")" = person-fix ]'
+new_fix rereview-junk
+( export REVIEW_FOR=anything; source "$AGENT_CONFIG_DIR/review-gate.sh"; rereview_after_push https://github.com/Majowka/demo/pull/7 "$NEW_HEAD" ) > "$FIX/out.log" 2>&1
+check "rereview: any other REVIEW_FOR is sent as empty" '[ "$(jq -r .review_for "$FIX/event-factory_review.json")" = "" ]'
+
+new_fix rereview-nohead
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; rereview_after_push https://github.com/Majowka/demo/pull/7 "" ) > "$FIX/out.log" 2>&1
+check "rereview: no head given -> head read from the PR" '[ "$(jq -r .pull_request.head_sha "$FIX/event-factory_review.json")" = "$HEAD_SHA" ]'
+
+new_fix rereview-off
+sed -i 's/^AUTO_REVIEW=1/AUTO_REVIEW=0/' "$AGENT_CONFIG_DIR/review.env"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; rereview_after_push https://github.com/Majowka/demo/pull/7 "$NEW_HEAD" ) > "$FIX/out.log" 2>&1
+check "rereview: AUTO_REVIEW=0 -> no event" '[ ! -f "$FIX/event-factory_review.json" ]'
+sed -i 's/^AUTO_REVIEW=0/AUTO_REVIEW=1/' "$AGENT_CONFIG_DIR/review.env"
+
+new_fix rereview-factory
+echo '[{"filename": ".factory/factory.yaml"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; rereview_after_push https://github.com/Majowka/demo/pull/7 "$NEW_HEAD" ) > "$FIX/out.log" 2>&1
+check "rereview: .factory/ changed -> no event (a person reviews)" '[ ! -f "$FIX/event-factory_review.json" ]'
+
+new_fix rereview-nosecret
+: > "$REVIEW_GATE_OUT/summary.md"
+( unset FACTORY_WEBHOOK_SECRET; source "$AGENT_CONFIG_DIR/review-gate.sh"; set -euo pipefail; rereview_after_push https://github.com/Majowka/demo/pull/7 "$NEW_HEAD"; echo survived ) > "$FIX/out.log" 2>&1
+check "rereview: no secret -> step goes on, reply asks for @ai review" 'grep -q survived "$FIX/out.log" && grep -q "No independent review of the new head" "$REVIEW_GATE_OUT/summary.md"'
 
 # --- factory_hold: the repository's .factory/factory.yaml in mode enforce (PR C2) ---
 export FACTORY_CONFIG_PY="$repo_root/agents/factory-config/factory_config.py" FACTORY_BUNDLE_DIR="$tmp/bundle"
@@ -376,10 +592,108 @@ check "gate, repository protected path: no review request, no auto-merge, summar
 unset FACTORY_CONFIG FACTORY_CONFIG_PY FACTORY_BUNDLE_DIR
 rm -f "$AGENT_CONFIG_DIR/factory-config.env"
 
+# --- diff gate (D1, observe): factory_gate_reasons and factory_diff_gate; factory_hold stays as it is ---
+export FACTORY_CONFIG_PY="$repo_root/agents/factory-config/factory_config.py" FACTORY_BUNDLE_DIR="$tmp/bundle-dg" APPROVE_GATE_PY="$repo_root/agents/approve-gate/approve_gate.py"
+dgbundle() { python3 - "$repo_root/agents/factory-config" "$FACTORY_BUNDLE_DIR" "$1" <<'PY2'
+import json, sys; sys.path.insert(0, sys.argv[1]); import factory_config as fc
+meta = {"schema": 1, "repo": "Majowka/demo", "sha": "a" * 40, "status": "ok", "errors": [], "warnings": [], "config": json.loads(sys.argv[3])}
+print("%s:%s:ok" % ("a" * 40, fc.write_bundle(sys.argv[2], meta, None, [])))
+PY2
+}
+new_fix dg
+printf 'FACTORY_CONFIG_MODE=observe\nDIFF_GATE=observe\nDIFF_GATE_REPOS="Majowka/demo"\n' > "$AGENT_CONFIG_DIR/factory-config.env"
+echo 'docs/archive/**' > "$FIX/GET_repos_Majowka_demo_contents_.github_factory-allowlist.json"
+gr() { printf '%s\n' "$@" | ( source "$AGENT_CONFIG_DIR/factory-protected.sh"; factory_gate_reasons Majowka/demo master ) | tr '\n' ' '; }
+unset FACTORY_CONFIG
+check "gate reasons: ordinary paths -> none" '[ "$(gr src/a.py docs/readme.txt)" = "" ]'
+check "gate reasons: no paths -> none" '[ "$(gr)" = "" ]'
+check "gate reasons: .factory/ -> factory (and classB, it is in B_PREFIXES)" '[ "$(gr .factory/factory.yaml src/a.py)" = "factory classB " ]'
+check "gate reasons: .FACTORY/ in any case -> factory" '[ "$(gr .Factory/x)" = "factory classB " ]'
+check "gate reasons: class B path -> classB" '[ "$(gr src/a.py scripts/x.sh)" = "classB " ]'
+check "gate reasons: tekton/ and agents/ -> classB" '[ "$(gr tekton/pipeline.yaml)" = "classB " ] && [ "$(gr agents/x.py)" = "classB " ]'
+check "gate reasons: root *.md and CLAUDE.md -> classB (the same code as approve-gate)" '[ "$(gr README.md)" = "classB " ] && [ "$(gr src/CLAUDE.md)" = "classB " ]'
+check "gate reasons: allowlist of the base branch, path on it -> none" '[ "$(gr docs/archive/a.md)" = "" ]'
+check "gate reasons: a rename between B and allowlist counts both sides -> classB" '[ "$(gr docs/archive/new.md agents/old.py)" = "classB " ]'
+check "gate reasons: repeated paths are one file" '[ "$(gr src/a.py src/a.py src/a.py)" = "" ]'
+apy="$APPROVE_GATE_PY"; export APPROVE_GATE_PY="$tmp/missing.py"
+check "gate reasons: approve_gate.py absent from the image -> no classB, no failure" '[ "$(gr scripts/x.sh)" = "" ]'
+export APPROVE_GATE_PY="$apy"
+files50="$(seq -f 'src/f%g.py' 1 50)"; files51="$(seq -f 'src/f%g.py' 1 51)"
+check "gate reasons: 50 files (the default limit) -> none" '[ "$(gr $files50)" = "" ]'
+check "gate reasons: 51 files -> count" '[ "$(gr $files51)" = "count " ]'
+printf 'DIFF_GATE_MAX_FILES=3\n' >> "$AGENT_CONFIG_DIR/factory-config.env"
+check "gate reasons: DIFF_GATE_MAX_FILES=3, 4 files -> count, 3 files -> none" '[ "$(gr a b c d)" = "count " ] && [ "$(gr a b c)" = "" ]'
+check "gate reasons: several reasons keep a fixed order" '[ "$(gr .factory/x scripts/a b c)" = "factory classB count " ]'
+printf 'DIFF_GATE=observe\nDIFF_GATE_REPOS="Majowka/demo"\n' > "$AGENT_CONFIG_DIR/factory-config.env"
+export FACTORY_CONFIG="$(dgbundle '{"protected_paths": ["docs/"]}')"
+check "gate reasons: protected_paths of factory.yaml -> protected (also in mode observe)" '[ "$(gr docs/x.md)" = "protected " ]'
+check "gate reasons: path outside protected_paths -> none" '[ "$(gr src/a.py)" = "" ]'
+export FACTORY_CONFIG="$(dgbundle '{"auto_merge": false}')"
+check "gate reasons: auto_merge false alone is not a path reason" '[ "$(gr src/a.py)" = "" ]'
+echo x >> "$FACTORY_BUNDLE_DIR/config.json"
+check "gate reasons: bundle changed -> no protected reason, no failure" '[ "$(gr docs/x.md)" = "" ]'
+export FACTORY_CONFIG="$(dgbundle '{"protected_paths": ["docs/"]}')"
+
+# factory_diff_gate on a real git repository: staged change, renames, target/, base branch vs head of the PR before the run
+g="$tmp/dgrepo"; mkdir -p "$g"; export DIFF_GATE_OUT="$tmp/dgout"; mkdir -p "$DIFF_GATE_OUT"
+gg() { git -C "$g" -c user.name=t -c user.email=t@t "$@"; }
+gg init -q -b master; mkdir -p "$g/scripts" "$g/src"; echo a > "$g/scripts/old.sh"; echo a > "$g/src/a.py"; gg add -A; gg commit -qm base
+dgate() { rm -f "$DIFF_GATE_OUT/diff-gate.json"; ( cd "$g" && source "$AGENT_CONFIG_DIR/factory-protected.sh" && factory_diff_gate Majowka/demo master "$@" ) > "$FIX/dg.log" 2>&1; echo $?; }
+dgj() { jq -c . "$DIFF_GATE_OUT/diff-gate.json" 2>/dev/null; }
+gg mv scripts/old.sh src/new.sh; mkdir -p "$g/src/target"; echo x > "$g/src/target/out.bin"; echo y > "$g/src/b.py"; gg add -A  # target/ staged on purpose: the gate leaves it out
+check "diff gate: rename out of scripts/ counts both sides (classB); target/ is not counted" '[ "$(dgate master)" = 0 ] && [ "$(dgj)" = "{\"mode\":\"observe\",\"reasons\":[\"classB\"],\"files\":3}" ]'
+check "diff gate: the log says would hold, reasons and files" 'grep -q "would hold: classB (3 files)" "$FIX/dg.log"'
+check "diff gate: the staged change is untouched (target/ included, the gate only reads)" '[ "$(gg diff --cached --name-only --no-renames | wc -l)" = 4 ]'
+check "diff gate: a ref that does not resolve falls back to HEAD" '[ "$(dgate nope)" = 0 ] && [ "$(dgj)" = "{\"mode\":\"observe\",\"reasons\":[\"classB\"],\"files\":3}" ]'
+gg checkout -qb pr; gg commit -qm "pr: moves script"; pre="$(gg rev-parse HEAD)"; echo z > "$g/src/c.py"; gg add -A
+check "diff gate, PR delta: against the head before the run the earlier B path is not counted -> none" '[ "$(dgate "$pre")" = 0 ] && [ "$(dgj)" = "{\"mode\":\"observe\",\"reasons\":[],\"files\":1}" ]'
+check "diff gate, PR delta: no reasons says so" 'grep -q "no reason to hold (1 files)" "$FIX/dg.log"'
+echo 'echo hi' > "$g/scripts/new.sh"; gg add -A
+check "diff gate, PR delta: a new B path in the run -> classB" '[ "$(dgate "$pre")" = 0 ] && [ "$(dgj)" = "{\"mode\":\"observe\",\"reasons\":[\"classB\"],\"files\":2}" ]'
+check "diff gate, base branch: everything since the base counts" '[ "$(dgate master)" = 0 ] && jq -e ".reasons == [\"classB\"] and .files == 5" "$DIFF_GATE_OUT/diff-gate.json" >/dev/null'
+mkdir -p "$g/.factory"; echo "version: 1" > "$g/.factory/factory.yaml"; gg add -A
+check "diff gate: .factory/ -> factory and classB, only enums" '[ "$(dgate "$pre")" = 0 ] && jq -e ".reasons == [\"classB\",\"factory\"] or .reasons == [\"factory\",\"classB\"]" "$DIFF_GATE_OUT/diff-gate.json" >/dev/null'
+check "diff gate: the file has only mode, reasons and files" '[ "$(jq -c "keys" "$DIFF_GATE_OUT/diff-gate.json")" = "[\"files\",\"mode\",\"reasons\"]" ]'
+printf 'DIFF_GATE=enforce\nDIFF_GATE_REPOS="*"\n' > "$AGENT_CONFIG_DIR/factory-config.env"
+check "diff gate: enforce acts like observe and says it waits for D2" '[ "$(dgate "$pre")" = 0 ] && grep -q "enforce is not implemented yet (waits for D2)" "$FIX/dg.log" && [ "$(jq -r .mode "$DIFF_GATE_OUT/diff-gate.json")" = enforce ]'
+printf 'DIFF_GATE=off\nDIFF_GATE_REPOS="*"\n' > "$AGENT_CONFIG_DIR/factory-config.env"
+check "diff gate: off -> nothing written" '[ "$(dgate "$pre")" = 0 ] && [ ! -f "$DIFF_GATE_OUT/diff-gate.json" ]'
+printf 'DIFF_GATE=bogus\nDIFF_GATE_REPOS="*"\n' > "$AGENT_CONFIG_DIR/factory-config.env"
+check "diff gate: unknown mode -> off" '[ "$(dgate "$pre")" = 0 ] && [ ! -f "$DIFF_GATE_OUT/diff-gate.json" ]'
+printf 'DIFF_GATE_REPOS="Majowka/demo"\n' > "$AGENT_CONFIG_DIR/factory-config.env"
+check "diff gate: no DIFF_GATE line -> observe by default" '[ "$(dgate "$pre")" = 0 ] && [ "$(jq -r .mode "$DIFF_GATE_OUT/diff-gate.json")" = observe ]'
+printf 'DIFF_GATE=observe\nDIFF_GATE_REPOS="Majowka/other, majowka/DEMO"\n' > "$AGENT_CONFIG_DIR/factory-config.env"
+check "diff gate: DIFF_GATE_REPOS list, any case, comma separated" '[ "$(dgate "$pre")" = 0 ] && [ -f "$DIFF_GATE_OUT/diff-gate.json" ]'
+printf 'DIFF_GATE=observe\nDIFF_GATE_REPOS="Majowka/other"\n' > "$AGENT_CONFIG_DIR/factory-config.env"
+check "diff gate: repository not on the list -> nothing written" '[ "$(dgate "$pre")" = 0 ] && [ ! -f "$DIFF_GATE_OUT/diff-gate.json" ]'
+printf 'DIFF_GATE=observe\nDIFF_GATE_REPOS=""\n' > "$AGENT_CONFIG_DIR/factory-config.env"
+check "diff gate: empty DIFF_GATE_REPOS -> nothing written" '[ "$(dgate "$pre")" = 0 ] && [ ! -f "$DIFF_GATE_OUT/diff-gate.json" ]'
+printf 'DIFF_GATE=observe\nDIFF_GATE_REPOS="*"\n' > "$AGENT_CONFIG_DIR/factory-config.env"
+check "diff gate: not a git repository -> exit 0, nothing written" '( cd "$tmp" && source "$AGENT_CONFIG_DIR/factory-protected.sh" && factory_diff_gate Majowka/demo master ) >/dev/null 2>&1 && [ ! -f "$DIFF_GATE_OUT/diff-gate.json" ]'
+
+# Golden: factory_hold and the protected check keep their codes and messages while the diff gate exists
+printf 'FACTORY_CONFIG_MODE=enforce\nDIFF_GATE=observe\nDIFF_GATE_REPOS="*"\n' > "$AGENT_CONFIG_DIR/factory-config.env"
+new_fix dg-golden
+echo '[{"filename": "src/x.py"}, {"filename": ".factory/factory.yaml", "previous_filename": "src/y.py"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"
+export FACTORY_CONFIG="$(dgbundle '{"protected_paths": ["deploy/"]}')"
+check "golden factory_hold: .factory/ -> 0, every line starts with 'factory configuration: '" '[ "$(fh)" = 0 ] && [ "$(cat "$FIX/fh.out")" = "factory configuration: .factory/factory.yaml" ]'
+check "golden factory_hold: unreadable file list -> 0 with the fixed message" '[ "$(GH_FAIL_PATH=pulls/7/files fh)" = 0 ] && [ "$(cat "$FIX/fh.out")" = "factory configuration: file list of the pull request unreadable" ]'
+echo '[{"filename": "scripts/x.sh"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"
+check "golden factory_hold: a class B path alone is not a hold (approve-gate's business) -> 1" '[ "$(fh)" = 1 ]'
+check "golden factory_hold: a path of protected_paths -> 0 with the reason (unchanged text)" '{ echo "[{\"filename\": \"deploy/p.yaml\"}]" > "$FIX/GET_repos_Majowka_demo_pulls_7_files.json"; [ "$(fh)" = 0 ] && grep -q "^protected path deploy/p.yaml (protected_paths: deploy/)$" "$FIX/fh.out"; }'
+unset FACTORY_CONFIG FACTORY_CONFIG_PY FACTORY_BUNDLE_DIR APPROVE_GATE_PY DIFF_GATE_OUT
+rm -f "$AGENT_CONFIG_DIR/factory-config.env"
+
 # comment-agent filter: a human comment with the advice marker stays, the bot's own advice comment is dropped
 flt='map(select((.user.type == "Bot" and ((.body // "") | contains("<!-- factory:advice -->"))) | not) | .user.login)'
 got="$(echo '[{"user":{"type":"Bot","login":"bot"},"body":"x <!-- factory:advice -->"},{"user":{"type":"User","login":"human"},"body":"<!-- factory:advice --> hi"},{"user":{"type":"Bot","login":"b2"},"body":"plain"}]' | jq -c "$flt")"
 check "comment filter: bot advice dropped, human and other bot comments kept" '[ "$got" = "[\"human\",\"b2\"]" ]'
+
+# review_impl_engine: the engine of the last code-writing task, also in a pull request comment run (ci-fix, no implement)
+eng() { printf '%s\n' "$@" > "$tmp/engines.txt"; ( source "$AGENT_CONFIG_DIR/review-gate.sh"; review_impl_engine "$tmp/engines.txt" ); }
+check "impl engine: a comment run (ci-fix on claude) is not reported as opencode" '[ "$(eng "ci-fix claude" "review claude")" = claude ]'
+check "impl engine: implement then fix: the last code-writing task counts" '[ "$(eng "implement opencode" "fix claude")" = claude ]'
+check "impl engine: no code-writing task: the old default opencode" '[ "$(eng "plan claude")" = opencode ]'
 
 if [ "$fails" -gt 0 ]; then echo "$fails test(s) failed"; exit 1; fi
 echo "all tests passed"

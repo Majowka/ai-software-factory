@@ -30,5 +30,5 @@ kubectl apply -k deploy/k3s
 
 Then point the GitHub App webhook at `https://<ingress host>` (top-level README, section 7).
 
-Pods in `agents` need outbound HTTPS to `github.com`, `api.github.com`, `ghcr.io`, `quay.io` (skills artifact),
+Pods in `agents` need outbound HTTPS to `github.com`, `api.github.com`, `ghcr.io`, `quay.io` (no longer needed for skills),
 `opencode.ai` and `api.anthropic.com`.

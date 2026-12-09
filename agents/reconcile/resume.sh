@@ -7,6 +7,10 @@
 # requested-at (of the original request) and the original delivery. Not when the issue / pull request was closed after
 # the run was requested (CLOSED_FILE, also a backlog), nor while its state is unknown, nor when a newer run of it exists,
 # nor when its task used RUN_RESUME_MAX resumes or its budget (task Lease; switch lease observe: logged, resumed anyway).
+# An oom resume is a re-plan that must know the history of the task (annotation ai-factory/history of its Lease, written by
+# outcomes_tick together with ai-factory/reconciled): it starts only when the run it follows is reconciled. When that does
+# not happen within RUN_RESUME_RECONCILED_WAIT (600 s) after the run ended (the Lease could not be written), it starts
+# without the history and logs it (the same limit is meant for the start of a `go` run, planning flow D2).
 # Files in RS_DIR ($STATE/resume): runs.jsonl and closed.json of this tick, resumed.txt (handled resumes).
 # Sourced by reconcile.sh; needs api, mode, task_resume_take / task_resume_give, NAMESPACE, STATE, CLOSED_FILE,
 # TASK_OF_FILE.
@@ -17,7 +21,7 @@ mkdir -p "$RS_DIR"
 # resume_prepare: the runs of this tick with their task, and the closed tasks (switch cancel not enforce: none)
 resume_prepare() {
   jq -c --rawfile m "$TASK_OF_FILE" '($m | split("\n") | map(select(length > 0) | split(" ") | {key: .[0], value: .[1]}) | from_entries) as $of
-    | {name, key, created, requested, task: (if .key == null then null else ($of[.key] // .key) end)}' "$STATE/runs.jsonl" > "$RS_DIR/runs.jsonl" 2>/dev/null \
+    | {name, key, created, requested, done, reconciled, task: (if .key == null then null else ($of[.key] // .key) end)}' "$STATE/runs.jsonl" > "$RS_DIR/runs.jsonl" 2>/dev/null \
     || return 1
   if [ "$(mode cancel)" = enforce ]; then
     { cat "$CLOSED_FILE" 2>/dev/null || true; } | jq -Rn '[inputs | split(" ") | select(length == 2) | {key: .[0], value: .[1]}] | from_entries' \
@@ -45,14 +49,15 @@ resume_runs() {
   # when an engine is usable), the mirror shows it as ai:queued "czeka na limit do X" (I5), and run-pruner cannot lose it.
   jq -r '.items[] | .metadata.labels["tekton.dev/pipelineRun"] as $run
     | ([.status.results[]? | select(.name == "resume") | .value | (if type == "string" then (fromjson? // {}) else . end)] | first // {}) as $r
-    | ((.status.completionTime // .metadata.creationTimestamp) | fromdateiso8601? // now) as $end
+    | ((.status.completionTime // .metadata.creationTimestamp) | fromdateiso8601? // now) as $ended
     | if $run != null and ($r.after // "") != "" and ($r.attempt // 0) > 0 and ($r.after | fromdateiso8601) <= now then
         "\($run) \($run | sub("-resume[0-9]+$"; ""))-resume\($r.attempt) \($r.attempt) \($r.class // "transient") \($r.max // 0) 0"
       elif $run != null and ($r.too_long // false) and (($r.class // "") | IN("quota", "rate-limit")) and (($r.retry_after_s // 0) > 0)
         and (($r.attempt // 0) < ($r.max // 0)) then
-        "\($run) \($run | sub("-resume[0-9]+$"; ""))-resume\(($r.attempt // 0) + 1) \(($r.attempt // 0) + 1) \($r.class) \($r.max) \($end + ($r.retry_after_s // 0) | floor)"
+        "\($run) \($run | sub("-resume[0-9]+$"; ""))-resume\(($r.attempt // 0) + 1) \(($r.attempt // 0) + 1) \($r.class) \($r.max) \($ended + ($r.retry_after_s // 0) | floor)"
       else empty end' \
-    ${RS_DIR}/rf.json 2>/dev/null > ${RS_DIR}/resume.txt
+    ${RS_DIR}/rf.json 2> ${RS_DIR}/resume.err > ${RS_DIR}/resume.txt \
+    || { : > ${RS_DIR}/resume.txt; echo "resume: could not read the report-failure results, no run is resumed this tick: $(head -c 300 ${RS_DIR}/resume.err)" >&2; }
   while read -r run new attempt class max notbefore; do
     grep -qxF "$new" ${RS_DIR}/resumed.txt 2>/dev/null && continue
     # The issue / PR was closed after this run started (container reconcile): no resume
@@ -70,6 +75,16 @@ resume_runs() {
     if jq -se --arg r "$run" '(map(select(.name == $r)) | first) as $o | $o != null and $o.key != null
         and any(.[]; .key == $o.key and .created > $o.created and .name != $o.name)' ${RS_DIR}/runs.jsonl >/dev/null; then
       echo "$(date -u +%FT%TZ) not resuming ${run}: a newer run of the same issue / PR exists"; echo "$new" >> ${RS_DIR}/resumed.txt; continue
+    fi
+    # oom: the history of the task must be in its Lease before the new plan runs: wait for ai-factory/reconciled of the run,
+    # at most RUN_RESUME_RECONCILED_WAIT seconds after it ended (then without the history). Not marked: asked again next tick.
+    if [ "$class" = oom ]; then
+      case "$(jq -rs --arg r "$run" --argjson now "$(date +%s)" --argjson lim "${RUN_RESUME_RECONCILED_WAIT:-600}" '(map(select(.name == $r)) | first) as $o
+          | if $o == null or ($o.reconciled // "") != "" or ($o.done // "") == "" then "ready"
+            elif ($now - (($o.done | fromdateiso8601?) // $now)) < $lim then "wait" else "late" end' ${RS_DIR}/runs.jsonl)" in
+        wait) echo "$(date -u +%FT%TZ) not resuming ${run} (oom) yet: its outcome is not in the task Lease (ai-factory/reconciled), waiting up to ${RUN_RESUME_RECONCILED_WAIT:-600}s after the run ended"; continue ;;
+        late) echo "$(date -u +%FT%TZ) resuming ${run} (oom) without the task history: not reconciled ${RUN_RESUME_RECONCILED_WAIT:-600}s after it ended" ;;
+      esac
     fi
     # The resume budget of the task, over all its runs
     # (resumes made before the Lease existed count as well: the task's runs named *-resume<n>)

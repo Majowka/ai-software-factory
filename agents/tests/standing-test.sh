@@ -55,11 +55,12 @@ eq "lease name" "$(jq -r .metadata.name <<<"$post")" standing-heartbeat-flaky
 eq "last-ok set on success" "$(jq -r '.metadata.annotations["ai-factory/last-ok"] != null' <<<"$post")" true
 eq "counter annotation" "$(jq -r '.metadata.annotations["ai-factory/repos"]' <<<"$post")" 2
 eq "mode annotation" "$(jq -r '.metadata.annotations["ai-factory/mode"]' <<<"$post")" observe
-: > "$STUB_LOG"; STUB_PATCH=200 standing_heartbeat flaky 1 3 observe 'bad key=1' 'x=notnumber'
+: > "$STUB_LOG"; STUB_PATCH=200 standing_heartbeat flaky 1 3 observe 'bad key=1' 'x=notnumber' 'candidate_runs=7'
 eq "patch only when the Lease exists" "$(cut -d' ' -f1 "$STUB_LOG" | tr '\n' ' ')" "PATCH "
 patch="$(cut -d' ' -f2- "$STUB_LOG")"
 eq "failed pass does not renew last-ok" "$(jq -r '.metadata.annotations["ai-factory/last-ok"] // "none"' <<<"$patch")" none
-eq "bad extra annotations dropped" "$(jq -r '.metadata.annotations | keys | length' <<<"$patch")" 3
+eq "bad extra annotations dropped" "$(jq -r '.metadata.annotations | keys | length' <<<"$patch")" 4
+eq "underscore counters become hyphens" "$(jq -r '.metadata.annotations["ai-factory/candidate-runs"]' <<<"$patch")" 7
 
 # the detector script: off writes the heartbeat only; observe needs a repo_id, mints a narrowed token (refuses a wider one)
 # and runs the scanner
@@ -76,6 +77,7 @@ case "$out" in *"switch is off"*) ok "off: nothing to do" ;; *) bad "off: $out" 
 grep -q 'ids=' "$STUB_LOG" && bad "off minted a token" || ok "off: no token"
 printf observe > "$w/mode/flaky"; : > "$STUB_LOG"
 out="$(script)"
+case "$out" in *"STAT events=4"*) ok "the STAT summary line is in the log" ;; *) bad "no STAT line: $out" ;; esac
 case "$out" in *"ran scan mode=observe token=tok123"*) ok "observe: runs the scanner with the narrowed token" ;; *) bad "observe: $out" ;; esac
 grep -q 'ids=42 perms=actions=read,issues=write,metadata=read' "$STUB_LOG" && ok "token narrowed to the repo id and three permissions" || bad "token request"
 grep -q '"ai-factory/events":"4"' <<<"$(grep '^PATCH\|^POST' "$STUB_LOG")" && ok "STAT counters go to the heartbeat" || bad "STAT counters missing"

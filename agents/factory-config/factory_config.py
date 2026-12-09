@@ -3,13 +3,26 @@
 (/opt/factory/factory_config.py, pinned by digest in gitops) like the approve-gate: what limits a repository's settings
 must not change with a pull request or with an agent in the workspace.
 
-  factory_config.py load --repo OWNER/REPO --out DIR [--operator FILE ...] [--result FILE]
+  factory_config.py load --repo OWNER/REPO --out DIR [--operator FILE ...] [--result FILE] [--labels FILE] [--number N]
       Reads .factory/factory.yaml (and the verify script it names) from the repository's DEFAULT branch, at the commit
       that branch points to now, through the GitHub API (gh, GH_TOKEN). Never from a checkout, a pull request branch or
       the base branch of a pull request. Writes the bundle to DIR: config.json (validated, clamped values), verify.sh,
       ci-known.txt. Prints `<commit sha>:<sha256 of the bundle>:<status>` (also to --result, a Tekton result).
   factory_config.py validate FILE [--operator FILE ...]      checks a file before it is merged (exit 1 on errors)
+      With --number (the issue or pull request of the run) the same call also reads the annotations ai-factory/size,
+      ai-factory/history and ai-factory/plan of the task's Lease (get; a pull request is first resolved to its issue:
+      branch issue-<nr>-..., else Closes / Fixes / Resolves #<nr>, else the pull request itself) and keeps them in the
+      bundle as `size` ("<s|m|l> <human|plan|triage>"), `history.json` and `approved-plan.json`, so they are covered by
+      the digest like every file of the bundle. A Lease that cannot be read: fail-open (no such files, the status is
+      in config.json under task.lease and on stderr).
+  factory_config.py plan-approval --repo OWNER/REPO --number N --run NAME --sha7 HEX7 [--wait SECONDS]
+      The pipeline of a `go` run (parameter approved-plan, planning flow D2b) asks which plan it executes: the plan of the
+      task's Lease (read now, not from the bundle: reconcile writes `consumed` just after it created the run) must be
+      `consumed` with `by` equal to NAME or to NAME without its -resume<n> suffix, and its sha must start with HEX7. Waits up
+      to --wait seconds for that. Prints {sha, comment_id, by}; exit 3 when the plan is not consumed by this run, 4 when the
+      Lease could not be read (fail-closed: no approval is assumed).
   factory_config.py digest DIR                                 sha256 of a bundle
+  factory_config.py file DIR NAME --expect RESULT              one of the task files (size, history.json, approved-plan.json)
   factory_config.py labels DIR --expect RESULT                 labels of the issue / PR kept in the bundle (--labels of load)
   factory_config.py get DIR FIELD [--expect RESULT] [--operator FILE ...]
       One value (dotted path, e.g. verify.max_fix_attempts) as JSON. The values are validated and clamped AGAIN with the
@@ -30,6 +43,8 @@ import os
 import re
 import subprocess
 import sys
+import time
+import urllib.parse
 
 import yaml
 
@@ -39,7 +54,7 @@ MAX_SCRIPT_BYTES = 256 * 1024
 ENGINES = ("opencode", "claude")
 TASKS = ("plan", "implement", "implement_bug", "fix", "ci_fix", "review", "triage", "requirements")
 SEVERITIES = ("blocker", "major", "minor")
-DEFAULT_OPERATOR_FILES = ("/config/factory-config.env", "/config/review.env", "/config/routing.env")
+DEFAULT_OPERATOR_FILES = ("/config/factory-config.env", "/config/review.env", "/config/routing.env", "/config/skills.env")
 # Operator values used when the operator files do not set them (the values of today's ConfigMap)
 OPERATOR_DEFAULTS = {
     "FACTORY_CONFIG_MODE": "observe",
@@ -60,6 +75,13 @@ OPERATOR_DEFAULTS = {
     "FACTORY_ALLOWED_VARIANTS_OPENCODE": "low high max",
     "AUTO_REVIEW_BLOCKING": "blocker",
     "AUTO_REVIEW_FIX_ROUNDS": "1",
+    # skills packs (agents/skills/packs): which packs a repository may choose, the packs of every repository without an
+    # entry, and the packs per repository as a list "owner/repo:pack[,pack] ..." (the pack core is always installed)
+    "FACTORY_ALLOWED_SKILL_PACKS": "",
+    "FACTORY_SKILL_PACKS_DEFAULT": "",
+    "FACTORY_SKILL_PACKS": "",
+    "FACTORY_SKILLS_AUTODETECT": "off",   # on: packs of the languages found in the repository (go.mod -> go, pyproject.toml -> python, package.json/tsconfig.json -> typescript)
+    "FACTORY_SKILLS_MODE": "observe",   # observe: the selection is only logged; enforce: the packs are installed
 }
 # Keys that belong to the operator: named so that the warning says why they are ignored
 OPERATOR_ONLY = {
@@ -70,7 +92,6 @@ OPERATOR_ONLY = {
     "secrets": "secrets",
     "resources": "pod resources",
     "repos": "the repositories the factory serves",
-    "skills": "the skills artifact",
 }
 ENV_NAME = re.compile(r"^(REPO_[A-Z0-9_]{1,59}|VERIFY_GATES)$")
 SCRIPT_PATH = re.compile(r"^\.factory/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
@@ -419,6 +440,83 @@ def v_triage(res, d):
     return out
 
 
+PACK_NAME = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
+
+
+def v_skills(res, d, op):
+    out = {}
+    unknown_keys(res, "skills.", d, {"packs"})
+    if "packs" in d:
+        allowed = op_list(op, "FACTORY_ALLOWED_SKILL_PACKS")
+        v = d["packs"]
+        if not isinstance(v, list) or len(v) > 10:
+            res.err("skills.packs", "a list of at most 10 pack names")
+        else:
+            clean = []
+            for p in v:
+                if not isinstance(p, str) or not PACK_NAME.match(p):
+                    res.err("skills.packs", "a pack name is lowercase letters, digits and -")
+                elif p not in allowed:
+                    res.err("skills.packs", f"{p!r} not allowed by the operator ({', '.join(allowed) or 'nothing'})")
+                elif p not in clean:
+                    clean.append(p)
+            if clean:
+                out["packs"] = clean
+    return out
+
+
+# Files that show the language of (a part of) a repository, anywhere in its tree up to STACK_MAX_DEPTH directories deep
+STACK_MARKERS = {"go.mod": "go", "pyproject.toml": "python", "setup.py": "python", "setup.cfg": "python",
+                 "pytest.ini": "python", "tox.ini": "python", "requirements.txt": "python",
+                 "package.json": "typescript", "tsconfig.json": "typescript"}
+STACK_SKIP_DIRS = {"vendor", "node_modules", "testdata", "third_party", "site-packages", ".git", ".venv", "venv"}
+STACK_MAX_DEPTH = 4
+
+
+def stacks_from_tree(paths):
+    """-> sorted languages whose marker file is in the list of paths (outside vendored or test-data directories)."""
+    found = set()
+    for path in paths:
+        parts = path.split("/")
+        if len(parts) - 1 > STACK_MAX_DEPTH or any(d in STACK_SKIP_DIRS for d in parts[:-1]):
+            continue
+        if parts[-1] in STACK_MARKERS:
+            found.add(STACK_MARKERS[parts[-1]])
+    return sorted(found)
+
+
+def detect_stacks(repo, sha):
+    """-> (languages, truncated) of the commit's tree, from the API (one call); a failure gives ([], True)."""
+    try:
+        tree = gh_json(f"repos/{repo}/git/trees/{sha}?recursive=1")
+    except (RuntimeError, ValueError):
+        return [], True
+    if not isinstance(tree, dict):
+        return [], True
+    paths = [e.get("path", "") for e in tree.get("tree", []) if e.get("type") == "blob"]
+    return stacks_from_tree(paths), bool(tree.get("truncated"))
+
+
+def select_skill_packs(cfg, op, repo, stacks=None):
+    """-> packs to install for a repository: core, then the operator's packs for it (its entry in FACTORY_SKILL_PACKS, else
+    FACTORY_SKILL_PACKS_DEFAULT), then the packs of the file; all but core only from FACTORY_ALLOWED_SKILL_PACKS."""
+    allowed = op_list(op, "FACTORY_ALLOWED_SKILL_PACKS")
+    mine = None
+    for entry in op.get("FACTORY_SKILL_PACKS", "").split():
+        name, _, packs = entry.partition(":")
+        if name.lower() == repo.lower():
+            mine = [x for x in packs.split(",") if x]
+    chosen = mine if mine is not None else op_list(op, "FACTORY_SKILL_PACKS_DEFAULT")
+    chosen = list(chosen) + list((cfg.get("skills") or {}).get("packs") or [])
+    if op.get("FACTORY_SKILLS_AUTODETECT", "off") == "on":
+        chosen += [x for x in (stacks or []) if isinstance(x, str)]
+    out = ["core"]
+    for p in chosen:
+        if p != "core" and p in allowed and p not in out:
+            out.append(p)
+    return out
+
+
 def v_issues(res, d, op, repo):
     out = {}
     unknown_keys(res, "issues.", d, {"auto_run_new"})
@@ -463,7 +561,7 @@ def repo_listed(items, repo):
     return "*" in items or repo.lower() in {i.lower() for i in items}
 
 
-SECTIONS = ("verify", "ci", "protected_paths", "auto_merge", "review", "engines", "triage", "issues", "requirements", "budgets")
+SECTIONS = ("verify", "ci", "protected_paths", "auto_merge", "review", "engines", "triage", "issues", "requirements", "budgets", "skills")
 
 
 def normalize(data, op, repo, res=None):
@@ -501,10 +599,264 @@ def normalize(data, op, repo, res=None):
             val = {"verify": lambda: v_verify(res, d, op), "ci": lambda: v_ci(res, d, op),
                    "review": lambda: v_review(res, d, op), "engines": lambda: v_engines(res, d, op),
                    "triage": lambda: v_triage(res, d), "issues": lambda: v_issues(res, d, op, repo),
-                   "requirements": lambda: v_requirements(res, d, op), "budgets": lambda: v_budgets(res, d, op)}[sec]()
+                   "requirements": lambda: v_requirements(res, d, op), "budgets": lambda: v_budgets(res, d, op),
+                   "skills": lambda: v_skills(res, d, op)}[sec]()
         if val not in (None, {}):
             out[sec] = val
     return out, res
+
+
+# --- task state of the Lease (size, history, plan) ---
+LEASE_ANNOTATIONS = {"size": "ai-factory/size", "history.json": "ai-factory/history", "approved-plan.json": "ai-factory/plan"}
+# size-scope: "run" when the size is a person's `@ai size` written on the issue / pull request of this run (a fix on a pull request
+# then keeps the plan model of that size; a size inherited from the issue does not make the fix's plan an Opus plan)
+TASK_FILES = ("size", "size-scope", "history.json", "approved-plan.json")
+SIZES = ("s", "m", "l")
+SIZE_SRC = ("human", "plan", "triage")
+MAX_TASK_JSON = 16 * 1024
+BRANCH_ISSUE = re.compile(r"^issue-([0-9]+)(-|$)")
+CLOSES_ISSUE = re.compile(r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#([0-9]+)")
+SA_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
+
+
+def task_lease_name(key):
+    """The name of the task Lease of KEY: the same as task_lease_name of agents/reconcile/task-lease.sh."""
+    n = re.sub(r"[^a-z0-9]+", "-", key.lower()).strip("-")[:40]
+    if n.endswith("-"):
+        n = n[:-1]
+    return "task-%s-%s" % (n, hashlib.sha1(key.encode()).hexdigest()[:10])
+
+
+def resolve_task_key(repo, number):
+    """The task of an issue or pull request of REPO: an issue is its own task; a pull request belongs to the issue of its
+    branch (issue-<nr>-...) or the first one its description closes, as reconcile.sh pr_task does (same repository, an
+    author that is a bot or has write access by the permission API); anything else, an unreadable pull request included: the key of the number."""
+    key = f"{repo}#{number}"
+    try:
+        obj = gh_json(f"repos/{repo}/issues/{number}")  # an issue number also answers for a pull request
+        if not isinstance(obj, dict) or "pull_request" not in obj:
+            return key
+        pr = gh_json(f"repos/{repo}/pulls/{number}")
+        if not isinstance(pr, dict):
+            return key
+        head = pr.get("head") or {}
+        if ((head.get("repo") or {}).get("full_name") or "").lower() != repo.lower():
+            return key
+        m = BRANCH_ISSUE.match(head.get("ref") or "") or CLOSES_ISSUE.search(pr.get("body") or "")
+        if not m:
+            return key
+        user = pr.get("user") or {}
+        if user.get("type") != "Bot":
+            # A person names the task only with write access, read from the API like reconcile.sh pr_task does (author_association
+            # says nothing about the permission on the repository: a member of the organisation may only read it)
+            login = user.get("login") or ""
+            if not re.match(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}$", login):
+                return key
+            perm = gh_json(f"repos/{repo}/collaborators/{login}/permission")
+            if not isinstance(perm, dict) or perm.get("permission") not in ("admin", "maintain", "write"):
+                return key
+        return f"{repo}#{m.group(1)}"
+    except (RuntimeError, ValueError, OSError):
+        return key
+
+
+def read_lease_annotations(name):
+    """-> (status, annotations): GET of Lease NAME with the service account of the pod. ok / absent (404) / error."""
+    import ssl
+    import urllib.error
+    import urllib.request
+    try:
+        host, port = os.environ.get("KUBERNETES_SERVICE_HOST", "kubernetes.default.svc"), os.environ.get("KUBERNETES_SERVICE_PORT", "443")
+        ns = open(f"{SA_DIR}/namespace").read().strip()
+        req = urllib.request.Request(f"https://{host}:{port}/apis/coordination.k8s.io/v1/namespaces/{ns}/leases/{name}",
+                                     headers={"Authorization": "Bearer " + open(f"{SA_DIR}/token").read().strip()})
+        with urllib.request.urlopen(req, timeout=10, context=ssl.create_default_context(cafile=f"{SA_DIR}/ca.crt")) as r:
+            return "ok", ((json.loads(r.read()).get("metadata") or {}).get("annotations") or {})
+    except urllib.error.HTTPError as e:
+        return ("absent", {}) if e.code == 404 else ("error", {})
+    except Exception:  # fail-open: no state of the task is no routing by size
+        return "error", {}
+
+
+def norm_size(raw):
+    """ai-factory/size {v, src, ...} -> "<s|m|l> <human|plan|triage>" or None."""
+    try:
+        d = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(d, dict):
+        return None
+    v, src = str(d.get("v", "")).lower(), d.get("src")
+    return f"{v} {src}\n" if v in SIZES and src in SIZE_SRC else None
+
+
+def norm_json(raw, want):
+    """A JSON annotation (history: list or object, plan: object) -> compact text, or None when it is not valid, of the wrong
+    kind or longer than MAX_TASK_JSON."""
+    try:
+        d = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(d, want):
+        return None
+    text = json.dumps(d, sort_keys=True, ensure_ascii=False, separators=(",", ":")) + "\n"
+    return text if len(text.encode()) <= MAX_TASK_JSON else None
+
+
+# The one valid size command (SIZE_CMD_RE of agents/reconcile/reserved-command.sh, in Python's syntax: \Z for \z)
+SIZE_CMD = re.compile(r"\A@ai[ \t\r\n\f]+(?i:size[ \t\r\n\f]+([sml]))[ \t\r\n\f]*\Z")
+# How long a run waits for a size command that the reconciler has not applied yet (its scan runs every few ticks: in mm round 5
+# `@ai implement` came a minute after `@ai size`, the run loaded the Lease at 12:33:57 and the size was written at 12:34:30)
+SIZE_WAIT_SECONDS = int(os.environ.get("FACTORY_SIZE_WAIT_SECONDS", "240") or 0)
+SIZE_POLL_SECONDS = 10
+# CMD_BOT_ALLOW of agents/reconcile/commands.sh: "login@owner/repo" pairs of a Bot whose size command the reconciler applies
+CMD_BOT_ALLOW = os.environ.get("CMD_BOT_ALLOW", "klaudiuszai[bot]@Majowka/factory-canary").split()
+
+
+def pending_size_command(repo, numbers, ann):
+    """The newest `@ai size` of a person on the issue / pull request NUMBERS (last 24 h) that is newer than the size of the
+    Lease (annotations ANN): (comment id, size) or None. Only an author with write access counts (the reconciler applies no
+    other: waiting for the command of a reader would cost every run of the task the whole wait). Never raises."""
+    try:
+        cur = json.loads(ann.get(LEASE_ANNOTATIONS["size"]) or "{}")
+    except (TypeError, ValueError):
+        cur = {}
+    cur = cur if isinstance(cur, dict) else {}
+    cur_at = str(cur.get("at") or "")
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 86400))
+    best, perms = None, {}
+    for n in dict.fromkeys(numbers):
+        try:
+            items = gh_json(f"repos/{repo}/issues/{n}/comments?per_page=100&since={since}") or []
+        except (RuntimeError, ValueError, OSError):
+            continue
+        for c in items if isinstance(items, list) else []:
+            if not isinstance(c, dict):
+                continue
+            user = c.get("user") or {}
+            login = user.get("login") or ""
+            allowed_bot = user.get("type") == "Bot" and f"{login}@{repo}" in CMD_BOT_ALLOW
+            if user.get("type") == "Bot" and not allowed_bot:
+                continue
+            m = SIZE_CMD.match(c.get("body") or "")
+            # The comment the Lease names is applied, whatever its updated_at says now. Others count by created_at: updated_at also
+            # moves on a reaction (the reconciler's +1 on an older command), which would make an applied command look pending and
+            # cost every run of the task the whole wait. An edited old command is left to the reconciler (not waited for).
+            if c.get("id") == cur.get("comment_id"):
+                continue
+            at = str(c.get("created_at") or "")
+            if m and at > cur_at and (best is None or at > best[0]) and (allowed_bot or can_write(repo, login, perms)):
+                best = (at, c.get("id"), m.group(1).lower())
+    return best[1:] if best else None
+
+
+def can_write(repo, login, cache):
+    """Write access of LOGIN to REPO (the permission API, as the reconciler's input_can_write); unreadable = no."""
+    if login not in cache:
+        ok = False
+        if re.match(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}$", login):
+            try:
+                perm = gh_json(f"repos/{repo}/collaborators/{login}/permission")
+                ok = isinstance(perm, dict) and perm.get("permission") in ("admin", "maintain", "write")
+            except (RuntimeError, ValueError, OSError):
+                ok = False
+        cache[login] = ok
+    return cache[login]
+
+
+def wait_for_size(repo, numbers, key, status, ann):
+    """A size command of the issue / pull request that the reconciler has not written to the Lease yet: the Lease is read
+    again every SIZE_POLL_SECONDS, at most SIZE_WAIT_SECONDS, until its size is at least as new. -> (status, ann)."""
+    if SIZE_WAIT_SECONDS <= 0 or status == "error":
+        return status, ann
+    pend = pending_size_command(repo, numbers, ann)
+    if not pend:
+        return status, ann
+    print(f"task {key}: size command {pend[0]} ({pend[1]}) not in the Lease yet, waiting up to {SIZE_WAIT_SECONDS}s", file=sys.stderr)
+    deadline = time.time() + SIZE_WAIT_SECONDS
+    while time.time() < deadline:
+        time.sleep(SIZE_POLL_SECONDS)
+        status, ann = read_lease_annotations(task_lease_name(key))
+        if status == "ok" and not pending_size_command(repo, numbers, ann):
+            print(f"task {key}: size in the Lease", file=sys.stderr)
+            return status, ann
+    print(f"task {key}: the size command was not applied within {SIZE_WAIT_SECONDS}s: the run goes on without it", file=sys.stderr)
+    return status, ann
+
+
+def size_on_run(repo, number, key, raw):
+    """True when the size (annotation RAW) is a person's `@ai size` written on NUMBER itself. A pull request of an issue's task
+    inherits the issue's size: only a command on the pull request (its comment's issue_url ends in NUMBER) counts as the size
+    of the fix. Fail-closed (an unreadable comment is not on the run): the fix is then planned as a fix (CLAUDE_MODEL_PLAN_PR)."""
+    try:
+        d = json.loads(raw)
+        if not isinstance(d, dict) or d.get("src") != "human":
+            return False
+        if key == f"{repo}#{number}":
+            return True
+        cid = d.get("comment_id")
+        if not isinstance(cid, int) or isinstance(cid, bool) or cid <= 0:
+            return False
+        c = gh_json(f"repos/{repo}/issues/comments/{cid}")
+        return isinstance(c, dict) and str(c.get("issue_url") or "").rsplit("/", 1)[-1] == str(number)
+    except Exception:  # fail-closed: a fix plan
+        return False
+
+
+def task_files(repo, number):
+    """-> (task info for config.json, {file name: text}) of the task of NUMBER (issue or pull request). Never raises."""
+    key = resolve_task_key(repo, number)
+    status, ann = read_lease_annotations(task_lease_name(key))
+    try:
+        status, ann = wait_for_size(repo, [str(number), key.rsplit("#", 1)[1]], key, status, ann)
+    except Exception as e:  # fail-open: the run goes on with what the Lease has
+        print(f"task {key}: could not check for a pending size command: {e}", file=sys.stderr)
+    files = {}
+    if status == "ok":
+        n = norm_size(ann.get(LEASE_ANNOTATIONS["size"]))
+        if n:
+            files["size"] = n
+            if size_on_run(repo, number, key, ann.get(LEASE_ANNOTATIONS["size"])):
+                files["size-scope"] = "run\n"
+        for name, want in (("history.json", (list, dict)), ("approved-plan.json", dict)):
+            t = norm_json(ann.get(LEASE_ANNOTATIONS[name]), want)
+            if t:
+                files[name] = t
+    return {"key": key, "lease": status, "files": sorted(files)}, files
+
+
+def cmd_plan_approval(a):
+    """The plan a `go` run executes, from the live Lease: consumed by this run (or the run it resumes) and sha7 as asked."""
+    deadline = time.time() + max(0, a.wait)
+    key = resolve_task_key(a.repo, a.number)
+    base = re.sub(r"-resume[0-9]+$", "", a.run)
+    why = "unknown"
+    while True:
+        status, ann = read_lease_annotations(task_lease_name(key))
+        if status == "ok":
+            try:
+                plan = json.loads(ann.get(LEASE_ANNOTATIONS["approved-plan.json"]) or "")
+            except (TypeError, ValueError):
+                plan = None
+            if not isinstance(plan, dict):
+                why = "the task has no plan"
+            elif plan.get("state") != "consumed":
+                why = "the plan is %s, not consumed" % (plan.get("state") or "unknown")
+            elif plan.get("by") not in (a.run, base):
+                why = "the plan was consumed by another run"
+            elif not str(plan.get("sha", "")).startswith(a.sha7) or not re.fullmatch(r"[0-9a-f]{16}", str(plan.get("sha", ""))):
+                why = "the plan has another sha than %s" % a.sha7
+            elif not isinstance(plan.get("comment_id"), int):
+                why = "the plan has no comment"
+            else:
+                print(json.dumps({"sha": plan["sha"], "comment_id": plan["comment_id"], "by": plan["by"]}, sort_keys=True))
+                return 0
+        else:
+            why = "the Lease of the task could not be read (%s)" % status
+        if time.time() >= deadline:
+            print("plan-approval: " + why, file=sys.stderr)
+            return 4 if status != "ok" else 3
+        time.sleep(a.interval)
 
 
 # --- bundle ---
@@ -512,7 +864,7 @@ def bundle_digest(dirpath):
     return digest_of(read_bundle(dirpath))
 
 
-def write_bundle(outdir, meta, script_text=None, labels=None):
+def write_bundle(outdir, meta, script_text=None, labels=None, extra=None):
     os.makedirs(outdir, exist_ok=True)
     for name in os.listdir(outdir):
         p = os.path.join(outdir, name)
@@ -532,6 +884,11 @@ def write_bundle(outdir, meta, script_text=None, labels=None):
     if labels is not None:
         with open(os.path.join(outdir, "labels"), "w", encoding="utf-8") as f:
             f.write("".join(f"{l}\n" for l in labels))
+    for name, text in sorted((extra or {}).items()):
+        if name not in TASK_FILES:
+            raise ConfigError(f"{name}: not a task file")
+        with open(os.path.join(outdir, name), "w", encoding="utf-8") as f:
+            f.write(text)
     return bundle_digest(outdir)
 
 
@@ -591,11 +948,14 @@ def load(repo, outdir, op):
         if not branch:
             raise RuntimeError("no default branch")
         meta["default_branch"] = branch
-        head = gh_json(f"repos/{repo}/commits/{branch}")
+        head = gh_json(f"repos/{repo}/commits/{urllib.parse.quote(branch, safe='')}")
         sha = (head or {}).get("sha", "")
         if not re.fullmatch(r"[0-9a-f]{40}", sha):
             raise RuntimeError("no commit of the default branch")
         meta["sha"] = sha
+        meta["stacks"], truncated = detect_stacks(repo, sha)
+        if truncated:
+            meta["stacks_incomplete"] = True
         try:
             text = fetch_file(repo, CONFIG_PATH, sha, MAX_CONFIG_BYTES)
         except ConfigError as e:
@@ -641,7 +1001,12 @@ def cmd_load(a):
             labels = read_labels(a.labels)
         except OSError:
             labels = []
-    digest = write_bundle(a.out, meta, script_text, labels)
+    extra = None
+    if a.number:
+        info, extra = task_files(a.repo, a.number)
+        meta["task"] = info
+        print(f"task {info['key']}: Lease {info['lease']}, files {', '.join(info['files']) or '-'}", file=sys.stderr)
+    digest = write_bundle(a.out, meta, script_text, labels, extra)
     line = f"{meta['sha'] or '-'}:{digest}:{meta['status']}"
     if a.result:
         with open(a.result, "w") as f:
@@ -651,6 +1016,30 @@ def cmd_load(a):
         print(f"error: {e}", file=sys.stderr)
     for w in meta["warnings"][:5]:
         print(f"warning: {w}", file=sys.stderr)
+    return 0
+
+
+def cmd_file(a):
+    """One task file of the bundle (size, size-scope, history.json, approved-plan.json), only when the digest of the bundle matches the
+    load task's result (exit 3 otherwise). Nothing printed when the file is not there; the size file is checked again."""
+    if a.name not in TASK_FILES:
+        print("not a task file", file=sys.stderr)
+        return 2
+    try:
+        files = read_bundle(a.dir)
+        ok = digest_of(files) == (a.expect or "").split(":")[1]
+    except (ConfigError, OSError, IndexError):
+        ok = False
+    if not ok:
+        print("factory configuration bundle changed since it was loaded", file=sys.stderr)
+        return 3
+    text = files.get(a.name, b"").decode("utf-8", errors="replace")
+    if a.name == "size":
+        v, _, src = text.strip().partition(" ")
+        text = f"{v} {src}\n" if v in SIZES and src in SIZE_SRC else ""
+    elif a.name == "size-scope":
+        text = "run\n" if text.strip() == "run" else ""
+    sys.stdout.write(text)
     return 0
 
 
@@ -715,6 +1104,32 @@ def cmd_get(a):
     for part in a.field.split("."):
         v = v.get(part) if isinstance(v, dict) else None
     print(json.dumps(v, sort_keys=True))
+    return 0
+
+
+def cmd_skills(a):
+    """The packs of skills selected for a repository, as one line `mode=enforce packs=core python` (observe: logged by agent-home.sh,
+    which installs them in mode enforce). Exit 3 when the bundle changed since it was loaded; a bundle that cannot be used
+    gives core only."""
+    op = read_operator(a.operator or DEFAULT_OPERATOR_FILES)
+    cfg, stacks, incomplete = {}, [], False
+    if a.expect is not None:
+        if not expect_ok(a.dir, a.expect):
+            print("factory configuration bundle changed since it was loaded", file=sys.stderr)
+            return 3
+        try:
+            meta = json.loads(read_bytes(os.path.join(a.dir, "config.json")).decode("utf-8"))
+            incomplete = bool(meta.get("stacks_incomplete"))
+            if isinstance(meta.get("stacks"), list):
+                stacks = [x for x in meta["stacks"] if isinstance(x, str) and PACK_NAME.match(x)]
+            if meta.get("status") in ("ok", "partial"):
+                cfg, _ = normalize(meta.get("config") or {}, op, a.repo)
+        except (OSError, ValueError):
+            cfg = {}
+    mode = op.get("FACTORY_SKILLS_MODE", "observe")
+    print(f"mode={mode if mode in ('observe', 'enforce') else 'observe'} packs=" + " ".join(select_skill_packs(cfg, op, a.repo, stacks)))
+    if incomplete:
+        print("stacks=incomplete")
     return 0
 
 
@@ -803,7 +1218,7 @@ def cmd_hold(a):
     stdin (one per line): auto_merge false, or a path under its protected_paths. Mode enforce only. Exit 0 with the
     reasons, 1 = no reason (or not enforce), 3 = the bundle changed since it was loaded."""
     op = read_operator(a.operator or DEFAULT_OPERATOR_FILES)
-    if op.get("FACTORY_CONFIG_MODE", "observe") != "enforce":
+    if op.get("FACTORY_CONFIG_MODE", "observe") != "enforce" and not getattr(a, "any_mode", False):
         return 1
     parts = (a.expect or "").split(":")
     try:
@@ -842,6 +1257,18 @@ def main(argv=None):
     s.add_argument("--result")
     s.add_argument("--operator", action="append")
     s.add_argument("--labels", help="file with the labels of the issue / PR, one per line (kept in the bundle)")
+    s.add_argument("--number", help="the issue or pull request of the run: its task's size, history and plan are kept in the bundle")
+    s = sub.add_parser("file")
+    s.add_argument("dir")
+    s.add_argument("name")
+    s.add_argument("--expect", required=True)
+    s = sub.add_parser("plan-approval")
+    s.add_argument("--repo", required=True)
+    s.add_argument("--number", required=True)
+    s.add_argument("--run", required=True)
+    s.add_argument("--sha7", required=True)
+    s.add_argument("--wait", type=int, default=0)
+    s.add_argument("--interval", type=int, default=5)
     s = sub.add_parser("validate")
     s.add_argument("file")
     s.add_argument("--repo")
@@ -853,12 +1280,18 @@ def main(argv=None):
     s.add_argument("field")
     s.add_argument("--expect")
     s.add_argument("--operator", action="append")
+    s = sub.add_parser("skills")
+    s.add_argument("--dir", default="/workspace/factory")
+    s.add_argument("--repo", required=True)
+    s.add_argument("--expect")
+    s.add_argument("--operator", action="append")
     s = sub.add_parser("labels")
     s.add_argument("dir")
     s.add_argument("--expect", required=True)
     s = sub.add_parser("hold")
     s.add_argument("dir")
     s.add_argument("--expect", required=True)
+    s.add_argument("--any-mode", action="store_true", help="also in mode observe (diff gate, which only logs)")
     s.add_argument("--operator", action="append")
     s = sub.add_parser("export")
     s.add_argument("dir")
@@ -867,7 +1300,13 @@ def main(argv=None):
     a = p.parse_args(argv)
     if a.cmd == "load" and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", a.repo):
         p.error("--repo must be owner/repo")
-    return {"load": cmd_load, "validate": cmd_validate, "digest": cmd_digest, "get": cmd_get, "labels": cmd_labels, "export": cmd_export, "hold": cmd_hold}[a.cmd](a)
+    if a.cmd == "load" and a.number and not re.fullmatch(r"[0-9]{1,9}", a.number):
+        a.number = None  # a run without an issue / pull request number: no task state
+    if a.cmd == "plan-approval":
+        if not (re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", a.repo) and re.fullmatch(r"[0-9]{1,9}", a.number)
+                and re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,62}", a.run) and re.fullmatch(r"[0-9a-f]{7}", a.sha7)):
+            p.error("plan-approval: repo, number, run or sha7 malformed")
+    return {"plan-approval": cmd_plan_approval, "load": cmd_load, "validate": cmd_validate, "digest": cmd_digest, "get": cmd_get, "labels": cmd_labels, "file": cmd_file, "export": cmd_export, "hold": cmd_hold, "skills": cmd_skills}[a.cmd](a)
 
 
 if __name__ == "__main__":

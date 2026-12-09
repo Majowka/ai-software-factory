@@ -1,4 +1,4 @@
-# Agent image for the pipelines: OpenCode and Claude Code, gh, JDK, Maven, Python 3.13 + uv, Go, language servers,
+# Agent image for the pipelines: OpenCode, Claude Code and Antigravity CLI (agy), gh, JDK, Maven, Python 3.13 + uv, Go, language servers,
 # skaffold and kubectl.
 # One image for every repository the factory works on (Java/Maven, Python, Go, Node).
 # Built and pushed to ghcr.io/majowka/factory-agent by .github/workflows/agent-image.yml.
@@ -21,7 +21,25 @@ RUN dnf install -y git jq tar gzip gcc glibc-devel util-linux-core \
     && command -v setsid
 
 # Both agent engines; agent-run.sh (ConfigMap agent-config) picks one per task
-RUN npm install -g opencode-ai @anthropic-ai/claude-code
+# Pinned, so an image rebuild does not change the engine (stable A/B measurements); bump on purpose.
+ARG OPENCODE_VERSION=1.19.6
+ARG CLAUDE_CODE_VERSION=2.1.333
+# In the same layer: drop the npm cache and the per-platform OpenCode packages (x64, baseline, musl: four binaries of
+# ~215 MB each). The baseline one stays as bin/opencode.exe: the kamil-poc nodes (x86-64-v2) have no AVX2, and
+# postinstall would choose by the CPU of the build runner.
+RUN npm install -g "opencode-ai@${OPENCODE_VERSION}" "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+    && ln -f "$(npm root -g)"/opencode-ai/node_modules/opencode-linux-x64-baseline/bin/opencode "$(npm root -g)"/opencode-ai/bin/opencode.exe \
+    && rm -rf "$(npm root -g)"/opencode-ai/node_modules/opencode-* \
+    && npm cache clean --force \
+    && opencode --version && claude --version
+
+# Antigravity CLI (agy), Google's agent for Google AI Pro accounts (successor of Gemini CLI for them), in /usr/local/bin.
+# agy keeps its login in a file in a pod (no keyring there); agent-run.sh unpacks it from the secret antigravity-auth.
+RUN curl -fsSL https://antigravity.google/cli/install.sh -o /tmp/agy-install.sh \
+    && HOME=/tmp/agy-home bash /tmp/agy-install.sh \
+    && install -m 0755 /tmp/agy-home/.local/bin/agy /usr/local/bin/agy \
+    && rm -rf /tmp/agy-install.sh /tmp/agy-home \
+    && agy --version
 
 # GitHub CLI z oficjalnego archiwum
 ARG GH_VERSION=2.83.2
@@ -92,7 +110,9 @@ RUN uv python install "${PYTHON_VERSION}" --default \
 ARG PYRIGHT_VERSION=1.1.414
 ARG TS_LANGUAGE_SERVER_VERSION=6.1.0
 ARG GOPLS_VERSION=0.24.0
-RUN npm install -g "pyright@${PYRIGHT_VERSION}" "typescript-language-server@${TS_LANGUAGE_SERVER_VERSION}" \
+# typescript: the fallback tsserver of typescript-language-server when the checkout has no node_modules (self-review worktree)
+ARG TYPESCRIPT_VERSION=5.9.3
+RUN npm install -g "pyright@${PYRIGHT_VERSION}" "typescript-language-server@${TS_LANGUAGE_SERVER_VERSION}" "typescript@${TYPESCRIPT_VERSION}" \
     && npm cache clean --force \
     && GOBIN=/usr/local/bin GOPATH=/tmp/gopath GOCACHE=/tmp/gocache go install "golang.org/x/tools/gopls@v${GOPLS_VERSION}" \
     && rm -rf /tmp/gopath /tmp/gocache \
@@ -116,5 +136,15 @@ RUN chmod 0555 /opt/factory/approve_gate.py && python3 -m py_compile /opt/factor
 COPY factory-config/factory_config.py /opt/factory/factory_config.py
 RUN chmod 0555 /opt/factory/factory_config.py && python3 -m py_compile /opt/factory/factory_config.py \
     && rm -rf /opt/factory/__pycache__ && python3 /opt/factory/factory_config.py --help >/dev/null
+
+# Skills of the factory (packs/<pack>/<skill>/SKILL.md), installed for both engines by agent-home.sh: in the image, so their
+# version is the digest that gitops pins and no run pulls them from outside
+COPY skills/packs /opt/factory/skills
+RUN chmod -R a+rX,go-w /opt/factory/skills && test -f /opt/factory/skills/core/review-triage/SKILL.md
+
+# LSP plugins for Claude Code (manifests only: the servers are the gopls, pyright and typescript-language-server above): in the
+# image, so no run installs anything and HOME (empty in every run) holds no plugin; run_claude loads them with --plugin-dir
+COPY lsp-plugins /opt/factory/lsp-plugins
+RUN chmod -R a+rX,go-w /opt/factory/lsp-plugins && for f in /opt/factory/lsp-plugins/*/.claude-plugin/plugin.json; do python3 -m json.tool "$f" >/dev/null; done
 
 USER 1001

@@ -1,31 +1,65 @@
 name: agent-image
 
+# Builds ghcr.io/majowka/factory-agent. On pull_request: verifies Dockerfile builds cleanly without pushing.
+# On push to master (or manual workflow_dispatch): builds and pushes commit-SHA tag (plus :latest on master).
+
 on:
   push:
-    paths: [agents/Dockerfile, agents/approve-gate/**, agents/factory-config/**, .github/workflows/agent-image.yml]
+    branches: [master]
+    paths:
+      - agents/Dockerfile
+      - agents/approve-gate/**
+      - agents/factory-config/**
+      - agents/skills/**
+      - agents/lsp-plugins/**
+      - .github/workflows/agent-image.yml
+  pull_request:
+    branches: [master]
+    paths:
+      - agents/Dockerfile
+      - agents/approve-gate/**
+      - agents/factory-config/**
+      - agents/skills/**
+      - agents/lsp-plugins/**
+      - .github/workflows/agent-image.yml
   workflow_dispatch:
 
 permissions:
   contents: read
   packages: write
 
+concurrency:
+  group: agent-image-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
       - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v6
+
+      - name: Build (and push on master / dispatch)
+        uses: docker/build-push-action@v6
         with:
           context: agents
           file: agents/Dockerfile
-          push: true
-          # latest only from master; every build also gets its commit sha
+          push: ${{ github.event_name != 'pull_request' }}
+          cache-from: type=gha
+          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max' || '' }}
+          # latest only from master; every push/dispatch also gets its commit sha
           tags: |
             ghcr.io/majowka/factory-agent:${{ github.sha }}
             ${{ github.ref == 'refs/heads/master' && 'ghcr.io/majowka/factory-agent:latest' || '' }}

@@ -11,6 +11,7 @@ key() { awk -v k="$1" '$0 == "  " k ": |" { inside = 1; next } inside && /^  [^ 
   "$repo_root/agents/configmap-agent-config.yaml"; }
 mkdir -p "$w/config" "$w/workspace/out" "$w/bin" "$w/home" "$w/repo"
 key agent-run.sh | sed -e "s#/config/#$w/config/#g" -e "s#/workspace/#$w/workspace/#g" > "$w/agent-run.sh"
+mkdir -p "$w/config"; key agent-policy.sh > "$w/config/agent-policy.sh"
 # routing.env says claude, the label of the PR says claude: both must lose against the fixed engine
 printf 'AGENT_ENGINE_DEFAULT=claude\nAGENT_ENGINE_REVIEW=claude\nLLM_RATE_RETRIES=0\nLLM_QUOTA_FALLBACK=claude\n' > "$w/config/routing.env"
 printf 'engine-review:claude\nengine:claude\n' > "$w/workspace/agent-labels"
@@ -58,20 +59,157 @@ run AGENT_ENGINE_FIXED=gemini AGENT_NO_FALLBACK=1
 [ "$rc" != 0 ] && [ ! -s "$w/calls" ] || fail "unknown fixed engine must fail"
 ok "unknown fixed engine fails"
 
+# --- engine:opencode-free: implement only, no Go key, titles on the same model, Claude Haiku when refused ---
+cp "$w/workspace/agent-labels" "$w/labels.bak"; printf 'engine:opencode-free\n' > "$w/workspace/agent-labels"
+runi() { : > "$w/calls"; : > "$w/log"; rc=0; t="$1"; shift
+  (cd "$w/repo" && env PATH="$w/bin:$PATH" HOME="$w/home" AGENT_NO_FALLBACK= AGENT_ENGINE_FIXED= "$@" bash "$w/agent-run.sh" "$t" 60 "$w/log" prompt > /dev/null 2>&1) || rc=$?; }
+stub opencode 'echo "key=${OPENCODE_API_KEY:-unset} cfg=${OPENCODE_CONFIG_CONTENT:-unset} args=$*" > "'$w'/free-env"; head -c 600 /dev/zero | tr "\0" x'
+stub claude 'echo "$*" > "'$w'/free-claude"; echo "{\"type\":\"result\",\"result\":\"ok\"}"'
+m=opencode/deepseek-v4.1-flash-free
+runi implement OPENCODE_API_KEY=gokey CLAUDE_CODE_OAUTH_TOKEN=t
+[ "$rc" = 0 ] && grep -q "key=unset cfg={\"small_model\":\"$m\"} args=run -m $m\$" "$w/free-env" && ! called claude || fail "free implement (rc $rc): $(cat "$w/free-env" "$w/log")"
+ok "free implement: free model, Go key removed, small_model pinned"
+# slower than the cap: Claude takes the task
+cp "$w/config/routing.env" "$w/routing.bak" 2>/dev/null || : > "$w/routing.bak"
+echo 'OPENCODE_FREE_MAX_SECONDS=2' >> "$w/config/routing.env"
+stub opencode 'sleep 20'; : > "$w/free-claude"
+runi implement CLAUDE_CODE_OAUTH_TOKEN=t
+[ "$rc" = 0 ] && [ -s "$w/free-claude" ] && grep -q "falling back to Claude Code" "$w/log" || fail "slow free model (rc $rc): $(cat "$w/log")"
+ok "free implement over the cap: Claude takes the task"
+cp "$w/routing.bak" "$w/config/routing.env"
+runi review CLAUDE_CODE_OAUTH_TOKEN=t
+! grep -q "Engine from label" "$w/log" || fail "the free label must not apply to a review"
+ok "free label ignored for a review"
+stub opencode 'echo "AI_APICallError: Free usage limit reached."; exit 1'
+runi implement CLAUDE_CODE_OAUTH_TOKEN=t
+[ "$rc" = 0 ] && called opencode && called claude && grep -q -- "haiku" "$w/free-claude" || fail "refused free model must go to Haiku (rc $rc): $(cat "$w/log")"
+ok "free model refused: Claude Haiku does the task"
+cp "$w/labels.bak" "$w/workspace/agent-labels"
+
+# --- free model by default: implement of size S/M on FREE_DEFAULT_REPOS, bugs included, no label needed ---
+: > "$w/workspace/agent-labels"
+cp "$w/config/routing.env" "$w/routing.bak"
+printf 'AGENT_ENGINE_DEFAULT=claude\nAGENT_ENGINE_IMPLEMENT=claude\nAGENT_ENGINE_IMPLEMENT_BUG=claude\nFREE_DEFAULT_SIZES="S M"\nFREE_DEFAULT_REPOS=Majowka/mesh-manager\nLLM_RATE_RETRIES=0\n' > "$w/config/routing.env"
+stub opencode 'echo "args=$*" > "'$w'/free-env"; head -c 600 /dev/zero | tr "\0" x'
+stub claude 'echo "{\"type\":\"result\",\"result\":\"ok\"}"'
+fsize() { printf 'factory_size() { echo %s; }\nis_bug() { return %s; }\n' "$1" "$2" > "$w/config/regression-test.sh"; }
+fsize S 0; runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+[ "$rc" = 0 ] && called opencode && ! called claude && grep -q "by default (size S" "$w/log" || fail "bug S on mm must go to the free model (rc $rc): $(cat "$w/log")"
+ok "default free: size S bug on mesh-manager"
+fsize L 1; runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+called claude && ! called opencode || fail "size L must stay on routing.env"
+ok "default free: size L stays on Claude"
+fsize S 1; runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/other
+called claude && ! called opencode || fail "another repository must stay on routing.env"
+ok "default free: other repository stays on Claude"
+fsize S 1; runi review CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+! grep -q "by default" "$w/log" || fail "review must not default to free"
+ok "default free: not for a review"
+printf 'engine:claude\n' > "$w/workspace/agent-labels"; fsize S 1; runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+called claude && ! called opencode || fail "an explicit label must win"
+ok "default free: explicit engine label wins"
+# no size from the bundle: the plan's own size (plan.json, status ok) decides
+fsize "" 1; printf '{"size":"M"}\n' > "$w/workspace/out/plan.json"; echo ok > "$w/workspace/out/plan-json-status"; : > "$w/workspace/agent-labels"
+runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+called opencode && ! called claude && grep -q "by default (size M" "$w/log" || fail "plan.json size M must pick the free model (rc $rc): $(cat "$w/log")"
+ok "default free: size from plan.json"
+echo invalid > "$w/workspace/out/plan-json-status"; runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+called claude && ! called opencode || fail "an invalid plan.json must not pick the free model"
+ok "default free: invalid plan.json stays on Claude"
+# dependency work stays on free but with the longer cap: a plan that touches a manifest or lock file, and a dependency PR
+fsize S 1; printf '{"size":"S","files":["frontend/package.json","frontend/src/a.ts"]}\n' > "$w/workspace/out/plan.json"; echo ok > "$w/workspace/out/plan-json-status"
+runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+called opencode && ! called claude && grep -q "dependency work, cap 900 s" "$w/log" || fail "a plan touching package.json must use free with cap 900 (rc $rc): $(cat "$w/log")"
+ok "default free: plan with a manifest uses free with the longer cap"
+printf '{"size":"S","files":["frontend/src/a.ts"]}\n' > "$w/workspace/out/plan.json"
+runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+called opencode && ! called claude || fail "a plan without manifests must pick the free model"
+ok "default free: plan without a manifest picks free"
+: > "$w/workspace/dep-pr"; fsize "" 1; runi fix CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+called opencode && ! called claude && grep -q "dependency work, cap 900 s" "$w/log" || fail "a dependency PR fix must use free with cap 900"
+rm -f "$w/workspace/dep-pr"
+ok "default free: dependency PR uses free with the longer cap"
+rm -f "$w/workspace/out/plan.json" "$w/workspace/out/plan-json-status"
+# a fix on a PR has no size at all: free by default; an unsized implement stays on Claude
+fsize "" 1; runi fix CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+called opencode && ! called claude && grep -q "by default (size S" "$w/log" || fail "unsized fix must pick the free model (rc $rc): $(cat "$w/log")"
+ok "default free: unsized fix"
+fsize L 1; runi fix CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+called claude && ! called opencode || fail "a size L fix must stay on Claude"
+ok "default free: size L fix stays on Claude"
+fsize "" 1; runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+called claude && ! called opencode || fail "an unsized implement must stay on Claude"
+ok "default free: unsized implement stays on Claude"
+rm -f "$w/config/regression-test.sh"; cp "$w/routing.bak" "$w/config/routing.env"; cp "$w/labels.bak" "$w/workspace/agent-labels"
+
 # --- isolation: AGENT_ISOLATED=1 keeps project configuration out of the engines ---
-stub opencode 'echo "OPENCODE_DISABLE_PROJECT_CONFIG=${OPENCODE_DISABLE_PROJECT_CONFIG:-unset} OPENCODE_CONFIG=${OPENCODE_CONFIG}" >> "'$w'/opencode-env"; head -c 600 /dev/zero | tr "\0" x'
-stub claude 'echo "$*" >> "'$w'/claude-args"; echo "{\"type\":\"result\",\"result\":\"ok\"}"'
+stub opencode 'echo "OPENCODE_DISABLE_PROJECT_CONFIG=${OPENCODE_DISABLE_PROJECT_CONFIG:-unset} OPENCODE_DISABLE_EXTERNAL_SKILLS=${OPENCODE_DISABLE_EXTERNAL_SKILLS:-unset} OPENCODE_CONFIG=${OPENCODE_CONFIG}" >> "'$w'/opencode-env"; head -c 600 /dev/zero | tr "\0" x'
+stub claude 'echo "$*" >> "'$w'/claude-args"; cat >> "'$w'/claude-args"; echo "{\"type\":\"result\",\"result\":\"ok\"}"'
 : > "$w/opencode-env"; : > "$w/claude-args"
-run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1 AGENT_ISOLATED=1
-grep -q "OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_CONFIG=$w/config/opencode.json" "$w/opencode-env" || fail "opencode isolated: $(cat "$w/opencode-env")"
+# Isolation is the default for every task; only AGENT_ISOLATED=0 turns it off (empty or any other value keeps it on)
+iso_oc() { grep -q "OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true OPENCODE_CONFIG=$w/config/opencode.json" "$w/opencode-env"; }
+iso_rev() { grep -q "OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true OPENCODE_CONFIG=$w/config/opencode-isolated.json" "$w/opencode-env"; }
+for v in unset 1 ""; do
+  : > "$w/opencode-env"; : > "$w/claude-args"
+  if [ "$v" = unset ]; then run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1; else run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1 AGENT_ISOLATED="$v"; fi
+  if [ "$v" = 1 ]; then iso_rev; else iso_oc; fi || fail "opencode AGENT_ISOLATED=${v}: not isolated: $(cat "$w/opencode-env")"
+  if [ "$v" = unset ]; then run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
+  else run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t AGENT_ISOLATED="$v"; fi
+  grep -q -- "--setting-sources user --strict-mcp-config" "$w/claude-args" || fail "claude AGENT_ISOLATED=${v}: $(cat "$w/claude-args")"
+done
+ok "both engines are isolated by default (variable unset, 1 or empty)"
+: > "$w/opencode-env"; : > "$w/claude-args"
+run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1 AGENT_ISOLATED=0
+grep -q "OPENCODE_DISABLE_PROJECT_CONFIG=unset OPENCODE_DISABLE_EXTERNAL_SKILLS=unset" "$w/opencode-env" || fail "opencode AGENT_ISOLATED=0 must not set the variable: $(cat "$w/opencode-env")"
+run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t AGENT_ISOLATED=0
+grep -q -- "--setting-sources" "$w/claude-args" && fail "claude AGENT_ISOLATED=0 got the flags"
+ok "AGENT_ISOLATED=0 is the only opt-out"
+# OpenCode scans .claude/skills and .agents/skills of the checkout even with the project config disabled (checked with opencode 1.19:
+# `opencode debug skill`); only OPENCODE_DISABLE_EXTERNAL_SKILLS stops it, and it also drops the skills of the home, which the
+# factory's config lists again as skills.paths
+python3 - "$repo_root/agents/configmap-agent-config.yaml" <<'PY' || fail "opencode.json skills.paths"
+import sys, yaml, json
+c = json.loads(yaml.safe_load(open(sys.argv[1]))["data"]["opencode.json"])
+assert c["skills"]["paths"] == ["~/.claude/skills", "~/.config/opencode/skills"], c.get("skills")
+PY
+ok "isolated OpenCode: external skill scan off, the user-level skills listed in opencode.json"
+
+# --- CLAUDE.md and AGENTS.md come from the default branch, not from the pull request branch ---
+stub opencode 'echo "$*" >> "'$w'/opencode-args"; cat >> "'$w'/opencode-args"; head -c 600 /dev/zero | tr "\0" x'
+remote="$w/remote.git"; git init -q --bare -b main "$remote"
+git clone -q "$remote" "$w/seed" 2>/dev/null
+( cd "$w/seed" && git config user.email t@t && git config user.name t && git checkout -q -b main \
+  && echo "RULES-FROM-DEFAULT" > CLAUDE.md && echo "AGENTS-FROM-DEFAULT" > AGENTS.md && git add -A && git commit -qm base && git push -q origin main \
+  && git checkout -q -b pr && echo "RULES-FROM-PR-BRANCH" > CLAUDE.md && echo "AGENTS-FROM-PR-BRANCH" > AGENTS.md && git add -A && git commit -qm pr && git push -q origin pr )
+git --git-dir="$remote" symbolic-ref HEAD refs/heads/main
+rm -rf "$w/repo"; git clone -q --branch pr "$remote" "$w/repo" 2>/dev/null
+: > "$w/claude-args"; : > "$w/opencode-args"
+run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
+for x in RULES-FROM-DEFAULT AGENTS-FROM-DEFAULT; do grep -q "$x" "$w/claude-args" || fail "claude prompt lacks $x"; done
+grep -q "FROM-PR-BRANCH" "$w/claude-args" && fail "claude prompt has text of the PR branch"
 run AGENT_ENGINE_FIXED=opencode AGENT_NO_FALLBACK=1
-grep -q "OPENCODE_DISABLE_PROJECT_CONFIG=unset" "$w/opencode-env" || fail "opencode not isolated sets the variable"
-ok "opencode: project config disabled only when isolated"
-run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 AGENT_ISOLATED=1 CLAUDE_CODE_OAUTH_TOKEN=t
-grep -q -- "--setting-sources user --strict-mcp-config" "$w/claude-args" || fail "claude isolated: $(cat "$w/claude-args")"
+grep -q "RULES-FROM-DEFAULT" "$w/opencode-args" && ! grep -q "FROM-PR-BRANCH" "$w/opencode-args" || fail "opencode prompt: $(cat "$w/opencode-args")"
+: > "$w/claude-args"; run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t AGENT_ISOLATED=0
+grep -q "RULES-FROM" "$w/claude-args" && fail "AGENT_ISOLATED=0 must not inject (the engine reads the project itself)"
+# a shallow single-branch clone of the base branch (triage, requirements) has no origin/HEAD: origin/<checked-out branch> is used
+rm -rf "$w/repo"; git clone -q --depth 1 --branch main "file://$remote" "$w/repo" 2>/dev/null
+git -C "$w/repo" symbolic-ref -q refs/remotes/origin/HEAD >/dev/null && git -C "$w/repo" remote set-head origin -d >/dev/null
 : > "$w/claude-args"; run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
-grep -q -- "--setting-sources" "$w/claude-args" && fail "claude not isolated got the flags"
-ok "claude: --setting-sources user and --strict-mcp-config only when isolated"
+grep -q "RULES-FROM-DEFAULT" "$w/claude-args" || fail "shallow clone without origin/HEAD: no instructions: $(cat "$w/claude-args")"
+# no ref at all (a detached, unnamed checkout): said in the log, nothing injected
+git -C "$w/repo" checkout -q --detach; : > "$w/claude-args"; run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
+grep -q "RULES-FROM" "$w/claude-args" && fail "detached checkout: nothing may be injected"
+grep -q "No default branch ref" "$w/log" || fail "the missing ref must be said in the log"
+# a huge file is cut, so the prompt stays far below the 128 KiB limit of one argument
+rm -rf "$w/seed2" "$w/repo"; git clone -q "$remote" "$w/seed2" 2>/dev/null
+( cd "$w/seed2" && git config user.email t@t && git config user.name t && git checkout -q main && head -c 150000 /dev/zero | tr '\0' 'x' > CLAUDE.md && git add -A && git commit -qm big && git push -q origin main )
+git clone -q --branch main "$remote" "$w/repo" 2>/dev/null
+: > "$w/claude-args"; run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
+[ "$(wc -c < "$w/claude-args")" -lt 60000 ] && [ "$(wc -c < "$w/claude-args")" -gt 20000 ] || fail "oversized CLAUDE.md not cut to 20000 bytes: $(wc -c < "$w/claude-args")"
+rm -rf "$w/repo"; mkdir -p "$w/repo"; : > "$w/claude-args"
+run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
+grep -q "Instructions of the repository" "$w/claude-args" && fail "no repository: nothing must be injected"
+ok "CLAUDE.md and AGENTS.md are injected from the default branch (both engines); none from the PR branch, none without isolation or repository"
 
 # The strip step of prepare removes agent configuration at any depth, and nothing else
 python3 - "$repo_root/tekton/pipeline-pr-review-agent.yaml" > "$w/strip.sh" <<'PY'
@@ -96,16 +234,20 @@ import sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))
 tasks = {t["name"]: t for t in d["spec"]["tasks"]}
 assert [t for t in tasks if t in ("prepare", "review", "publish")] == ["prepare", "review", "publish"], list(tasks)
-assert tasks["review"]["runAfter"] == ["prepare"] and tasks["publish"]["runAfter"] == ["review", "load-factory-config"]
+assert tasks["review"]["runAfter"] == ["prepare", "load-factory-config"] and tasks["publish"]["runAfter"] == ["review", "load-factory-config"]
 # every task is its own pod with its own steps; prepare is the only one with a clone step
 for n in ("prepare", "review", "publish"):
     assert len(tasks[n]["taskSpec"]["steps"]) == 1, n
 pp = {p["name"]: p["value"] for p in tasks["publish"]["params"]}
-for k in ("head-sha", "skip", "engine"):
+for k in ("head-sha", "skip"):
     assert pp[k] == f"$(tasks.prepare.results.{k})", (k, pp[k])
+# the engine that really posted the review (it may differ from prepare's choice after a retry) comes from the review task
+assert pp["engine"] == "$(tasks.review.results.engine)", pp["engine"]
 rp = {p["name"]: p["value"] for p in tasks["review"]["params"]}
 for k in ("skip", "engine"):
     assert rp[k] == f"$(tasks.prepare.results.{k})", (k, rp[k])
+# the review gets only the load task's result (bundle checked by digest), nothing the pull request controls
+assert rp["factory-config"] == "$(tasks.load-factory-config.results.factory-config)", rp
 pub = tasks["publish"]["taskSpec"]["steps"][0]["script"]
 for bad in ("/workspace/head-sha", "/workspace/skip", "/workspace/review-engine", "/workspace/pr.diff", "/workspace/ci-failures", "/workspace/repo"):
     assert bad not in pub, f"publish reads {bad}"
@@ -113,7 +255,7 @@ rev = tasks["review"]["taskSpec"]["steps"][0]
 env = {e["name"]: e.get("value") for e in rev["env"]}
 assert env["AGENT_NO_FALLBACK"] == "1" and env["AGENT_ENGINE_FIXED"] == "$(params.engine)"
 assert not any(e["name"].startswith("GITHUB_APP") for e in rev["env"]), "the review step must not hold the App key"
-assert env["AGENT_ISOLATED"] == "1"
+assert env["AGENT_ISOLATED"] == "1"  # explicit in the review; it is also the default of agent-run.sh
 spec_ws = {w["name"]: w for w in tasks["review"]["taskSpec"]["workspaces"]}
 assert spec_ws["repo"]["readOnly"] is True and spec_ws["repo"]["mountPath"] == "/workspace/repo", "checkout must be read-only"
 bind = {w["name"]: w for w in tasks["review"]["workspaces"]}

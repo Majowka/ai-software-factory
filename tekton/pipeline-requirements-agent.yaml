@@ -23,7 +23,7 @@ spec:
     # Open task issues at a time, so a big requirement does not start dozens of agent runs at once
     - name: max-open
       type: string
-      default: "3"
+      default: "2"
     # Who asked (#76, checked by requirements-scan): written into every task issue created, whose runs authorize them
     - name: actor
       type: string
@@ -137,7 +137,7 @@ spec:
               source /config/requirements-lib.sh
 
               # The skill for both engines
-              for d in "$HOME/.config/opencode/skills" "$HOME/.claude/skills"; do
+              for d in "$HOME/.config/opencode/skills" "$HOME/.claude/skills" "$HOME/.gemini/config/skills"; do
                 mkdir -p "$d/requirements-breakdown"
                 cp /requirements-skill/SKILL.md "$d/requirements-breakdown/SKILL.md"
               done
@@ -145,7 +145,7 @@ spec:
 
               GH_TOKEN="$(bash /config/gh-app-token.sh)"
               export GH_TOKEN
-              # Labels of the issue / PR: engine:<opencode|claude> or engine-<task>:<engine> override routing.env (agent-run.sh)
+              # Labels of the issue / PR: engine:<opencode|claude|agy> or engine-<task>:<engine> override routing.env (agent-run.sh)
               gh issue view "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --json labels -q '.labels[].name' > /workspace/agent-labels || true
               gh auth setup-git
 
@@ -164,9 +164,9 @@ spec:
                   | {id, title, depends_on, status: (if $m == null then "pending" elif $m.state == "CLOSED" then "done" else "in progress" end)}]
               ' > /workspace/out/existing-tasks.json
 
-              git clone --branch "$BASE_BRANCH" -- "$REPO_URL" /workspace/repo
+              git clone --depth 1 --single-branch --no-tags --branch "$BASE_BRANCH" -- "$REPO_URL" /workspace/repo
 
-          # Analysis. No GitHub credentials in this step and gh is denied in opencode.json and claude-settings.json.
+          # Analysis. No GitHub credentials in this step and gh is denied in opencode.json, claude-settings.json and agy-settings.json.
           - name: analyze
             image: ghcr.io/majowka/factory-agent:latest
             workingDir: /workspace
@@ -182,6 +182,9 @@ spec:
                 memory: 2Gi
                 cpu: "2"
             env:
+              # PipelineRun name for the factory.task event (otel_run_id): a pod name is cut at 63 characters, so it cannot be derived from it
+              - name: FACTORY_TEL_RUN
+                value: $(context.pipelineRun.name)
               - name: FACTORY_CONFIG
                 value: $(params.factory-config)
               - name: MODE
@@ -199,6 +202,12 @@ spec:
                   secretKeyRef:
                     name: claude-code-oauth
                     key: token
+                    optional: true
+              - name: AGY_AUTH
+                valueFrom:
+                  secretKeyRef:
+                    name: antigravity-auth
+                    key: auth.tgz.b64
                     optional: true
             script: |
               #!/usr/bin/env bash
@@ -219,7 +228,7 @@ spec:
               Existing tasks:
               $(cat /workspace/out/existing-tasks.json)"
 
-              bash /config/agent-run.sh requirements 40m /workspace/agent.log "$PROMPT" || true
+              bash /config/agent-run.sh requirements 40m /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 124) ;; 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; *) echo "The agent exited with $arc (not a time limit): failing the step, never reporting it as a success"; exit 1 ;; esac; :; }
 
               # Analysis must not leave changes behind
               git reset -q --hard
@@ -258,6 +267,9 @@ spec:
             - Failed
       taskRef:
         name: report-failure
+      workspaces:
+        - name: work
+          workspace: work
       params:
         - name: repo-full-name
           value: $(params.repo-full-name)
@@ -280,3 +292,6 @@ spec:
       workspaces:
         - name: work
           workspace: work
+      params:
+        - name: run-uid
+          value: $(context.pipelineRun.uid)

@@ -11,6 +11,9 @@ Class of a pull request (stronger wins, B > C > A):
      an approval is possible when all the deterministic checks below pass
   B  a changed file is on the fixed list of protected paths (below): a recommendation for a person, never an approval
   C  anything else: an ordinary review, no approval
+Default-allow repositories (env REVIEW_DEFAULT_ALLOW_REPOS, set by the operator in review.env): no allowlist is needed. Every
+change without a protected path is class A, except a path matched by a line of .github/factory-exclude (base tip; globs as in
+the allowlist), which makes the change class C. Protected paths stay class B. Unreadable exclusions fail closed (class B).
 Deterministic approve checks (approve_ok): class A, file list from the API complete (fail-closed on an error or 3000 files),
 no symlink / submodule / mode change / binary in `git diff --raw`, at most 300 changed lines and 10 files, the agent declared
 (`checked` in review.json) every changed file, no secret pattern in the added lines.
@@ -20,6 +23,7 @@ import argparse
 import base64
 import hashlib
 import tempfile
+import urllib.parse
 import json
 import os
 import re
@@ -120,7 +124,7 @@ def pattern_regex(pattern):
             out += "[^/]"; i += 1
         else:
             out += re.escape(pattern[i]); i += 1
-    return re.compile("^" + out + "$")
+    return re.compile("^" + out + r"\Z", re.S)
 
 
 def parse_allowlist(text):
@@ -175,6 +179,17 @@ def fetch_files(repo, pr):
     if len(files) >= API_FILES_CAP:
         raise RuntimeError(f"{len(files)} files: the API list may be cut")
     return files
+
+
+def allowlist_ref(repo, pr):
+    """The allowlist is read from the CURRENT tip of the PR's base branch, not from the PR's own base.sha: a pull request that is
+    behind its base (rulesets without strict checks) keeps the base.sha of the time it was opened and would not see an allowlist
+    merged since. The tip is a commit of the protected branch (a person merged it), never of the PR. Unreadable raises (class B)."""
+    ref = gh("api", f"repos/{repo}/pulls/{pr}", "--jq", ".base.ref").stdout.strip()
+    sha = gh("api", f"repos/{repo}/commits/{urllib.parse.quote(ref, safe='')}", "--jq", ".sha").stdout.strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise RuntimeError(f"tip of {ref} unreadable")
+    return sha
 
 
 def fetch_allowlist(repo, base_sha):
@@ -269,6 +284,64 @@ def secret_hits(diff_text):
     return hits
 
 
+def default_allow(repo):
+    return bool(repo) and f" {repo.lower()} " in f" {' '.join(os.environ.get('REVIEW_DEFAULT_ALLOW_REPOS', '').lower().split())} "
+
+
+def parse_excludes(text):
+    """Exclusion globs of a default-allow repository: any non-comment line (a root wildcard is fine here, an exclusion only narrows)."""
+    out = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line and not line.startswith("#") and not line.startswith("/") and ".." not in line.split("/") and "\\" not in line:
+            out.append(line)
+    return out
+
+
+def fetch_excludes(repo, base_sha):
+    p = gh("api", "-H", "Accept: application/vnd.github.raw", f"repos/{repo}/contents/.github/factory-exclude?ref={base_sha}", check=False)
+    if p.returncode != 0:
+        if "404" in p.stderr or "Not Found" in p.stderr:
+            return ""
+        raise RuntimeError("exclusions unreadable: " + p.stderr.strip()[:120])
+    return p.stdout
+
+
+def decide_class(names, patterns, has_files=True, default_allow_mode=False, excludes=()):
+    """Class of a change from its paths and the validated allowlist patterns: B when any path is protected, A when every
+    path is on the allowlist, else C. One definition for classify and for the diff gate (factory_gate_reasons)."""
+    if any(b_reason(n) for n in names):
+        return "B"
+    if default_allow_mode:
+        if has_files and not any(on_allowlist(n, list(excludes)) for n in names):
+            return "A"
+        return "C"
+    if patterns and has_files and all(on_allowlist(n, patterns) for n in names):
+        return "A"
+    return "C"
+
+
+def gate_paths(names, fetch_text):
+    """Class of the paths of a change that is not a pull request yet (publish, before git commit), for the diff gate:
+    {"class": A|B|C, "error": str|None}. Same rules as classify; the allowlist text comes from fetch_text() (base branch).
+    An allowlist that cannot be read is class B (fail-closed), as in classify."""
+    names = sorted({n for n in names if n})
+    try:
+        patterns, _ = parse_allowlist(fetch_text())
+    except Exception as e:
+        return {"class": "B", "error": str(e)[:120]}
+    return {"class": decide_class(names, patterns, bool(names)), "error": None}
+
+
+def factory_commits(repo, pr, bot=None):
+    """Short shas of commits of the PR written or committed by the factory's own App. The factory must not approve code it
+    wrote itself (e.g. `@ai fix` pushed to a person's PR); an unreadable list raises (fail-closed in the caller)."""
+    bot = bot or BOT_LOGIN
+    p = gh("api", "--paginate", f"repos/{repo}/pulls/{pr}/commits?per_page=100", "--jq",
+           ".[] | {sha, author: .author.login, committer: .committer.login}")
+    return [c["sha"][:8] for c in parse_stream(p.stdout) if bot in (c.get("author"), c.get("committer"))]
+
+
 def classify(a):
     res = {"class": "C", "approve_ok": False, "reasons": [], "files": [], "b_files": [], "lines": 0, "n_files": 0,
            "checked": 0, "allowlist_errors": [], "error": None}
@@ -288,14 +361,12 @@ def classify(a):
             if why:
                 b.append({"path": n, "controls": why})
         res["b_files"] = b
-        patterns, errors = parse_allowlist(fetch_allowlist(a.repo, a.base_sha))
+        ref = allowlist_ref(a.repo, a.pr)
+        da = default_allow(a.repo)
+        patterns, errors = ([], []) if da else parse_allowlist(fetch_allowlist(a.repo, ref))
         res["allowlist_errors"] = errors
-        if b:
-            res["class"] = "B"
-        elif patterns and files and all(on_allowlist(n, patterns) for n in res["files"]):
-            res["class"] = "A"
-        else:
-            res["class"] = "C"
+        excl = parse_excludes(fetch_excludes(a.repo, ref)) if da else []
+        res["class"] = decide_class(res["files"], patterns, bool(files), da, excl)
     except Exception as e:  # fail-closed: no class A, no approval
         res["error"] = str(e)
         res["reasons"].append(f"the class could not be decided: {e}")
@@ -320,6 +391,12 @@ def classify(a):
         why.append(str(e))
     if res["class"] != "A":
         why.append(f"class {res['class']}")
+    try:
+        own = factory_commits(a.repo, a.pr)
+        if own:
+            why.append("the pull request has commit(s) of the factory itself (" + ", ".join(own[:3]) + "): a person must approve")
+    except Exception as e:
+        why.append(f"the commits of the pull request could not be read: {e}")
     try:
         why += diff_modes(a.clone, a.base_sha, a.head_sha)
     except Exception as e:
@@ -399,22 +476,77 @@ def dismissed_by_person(repo, pr, review_id):
     return not found or any((e.get("msg") or "").strip() for e in found)
 
 
-def checks_green(repo, head):
-    """At least one check or status exists, every check completed without failing and the combined status is success.
-    Nothing registered yet (right after a push) or unreadable = not green."""
+ACTIONS_SLUG = "github-actions"
+ACTIONS_APP_ID = 15368
+
+
+def required_checks(repo):
+    """Required contexts of the repository from REVIEW_REQUIRED_CHECKS ("owner/repo:context ..."; spaces in a context are written %20)."""
+    out = []
+    for tok in os.environ.get("REVIEW_REQUIRED_CHECKS", "").split():
+        r, _, ctx = tok.partition(":")
+        if ctx and r.lower() == repo.lower():
+            out.append(urllib.parse.unquote(ctx))  # %20 = space ("Majowka/mesh-manager:CI%20/%20Backend")
+    return out
+
+
+def ruleset_contexts(repo, base_ref):
+    """Contexts the branch rules (rulesets) of the base branch require from GitHub Actions (integration_id 15368), or None when they cannot be read."""
+    p = gh("api", f"repos/{repo}/rules/branches/{urllib.parse.quote(base_ref, safe='')}", check=False)
+    if p.returncode != 0:
+        return None
+    try:
+        rules = json.loads(p.stdout or "[]")
+    except ValueError:
+        return None
+    ctx = set()
+    for r in rules:
+        if r.get("type") == "required_status_checks":
+            for c in (r.get("parameters") or {}).get("required_status_checks") or []:
+                # a rule without integration_id is satisfied by a status or a check of any app: it does not count
+                if c.get("integration_id") == ACTIONS_APP_ID:
+                    ctx.add(c.get("context"))
+    return ctx
+
+
+def checks_verdict(repo, head, base_ref=""):
+    """(ok, reason). Checks are told apart by (app, name): a check of another app (or a commit status) with the name of a
+    required one does not replace it. Every latest check must have completed without failing, and at least one must have
+    succeeded (neutral and skipped are no evidence of CI). A repository with required contexts (REVIEW_REQUIRED_CHECKS)
+    needs each of them as a successful check of GitHub Actions, and the branch rules must require them too (a mismatch means
+    the gate and the rules disagree: no approval). Unreadable = not green."""
     p = gh("api", "--paginate", f"repos/{repo}/commits/{head}/check-runs?per_page=100", "--jq", ".check_runs[]")
     latest = {}
     for c in parse_stream(p.stdout):
-        k = c.get("name")
+        k = ((c.get("app") or {}).get("id"), c.get("name"))
         if k not in latest or (c.get("started_at") or "") >= (latest[k].get("started_at") or ""):
             latest[k] = c
     for c in latest.values():
         if c.get("status") != "completed" or c.get("conclusion") not in ("success", "neutral", "skipped"):
-            return False
+            return False, f"check {c.get('name')} is not green"
     st = json.loads(gh("api", f"repos/{repo}/commits/{head}/status").stdout)
-    if not latest and not st.get("statuses"):
-        return False
-    return st.get("state") == "success" or not st.get("statuses")
+    if st.get("statuses") and st.get("state") != "success":
+        return False, "the combined commit status is not success"
+    ok_runs = [c for c in latest.values() if c.get("conclusion") == "success"]
+    req = required_checks(repo)
+    if req:
+        actions = {c.get("name") for c in ok_runs if (c.get("app") or {}).get("slug") == ACTIONS_SLUG}
+        missing = [r for r in req if r not in actions]
+        if missing:
+            return False, "required check(s) without a successful GitHub Actions run: " + ", ".join(missing)
+        rs = ruleset_contexts(repo, base_ref) if base_ref else None
+        if rs is None:
+            return False, "the branch rules could not be read to compare the required checks"
+        gap = [r for r in req if r not in rs]
+        if gap:
+            return False, "the branch rules do not require: " + ", ".join(gap)
+    elif not ok_runs:
+        return False, "no check has succeeded yet"
+    return True, ""
+
+
+def checks_green(repo, head, base_ref=""):
+    return checks_verdict(repo, head, base_ref)[0]
 
 
 def threads_resolved(repo, pr):
@@ -475,8 +607,10 @@ def carry(a):
         c = classify(a)
         if c["class"] != "A" or not c["approve_ok"]:
             why.append("the gate does not allow an approval now: " + "; ".join(c["reasons"]))
-        if not checks_green(a.repo, a.head_sha):
-            why.append("checks are not all green")
+        bref = gh("api", f"repos/{a.repo}/pulls/{a.pr}", "--jq", ".base.ref").stdout.strip()
+        ok, reason = checks_verdict(a.repo, a.head_sha, bref)
+        if not ok:
+            why.append("checks are not all green: " + reason)
         if not threads_resolved(a.repo, a.pr):
             why.append("there are unresolved review threads")
     except Exception as e:  # fail-closed
@@ -657,8 +791,12 @@ def main():
     k.add_argument("--base-sha", required=True); k.add_argument("--head-sha", required=True)
     k.add_argument("--clone", required=True); k.add_argument("--diff", required=True)
     k.add_argument("--out", required=True); k.add_argument("--post", action="store_true")
+    g = sub.add_parser("paths")  # diff gate: class of the paths on stdin (one per line), allowlist from the base ref
+    g.add_argument("--repo", required=True); g.add_argument("--base-ref", required=True)
     pi = sub.add_parser("patchid")
     pi.add_argument("--clone", required=True); pi.add_argument("--base-sha", required=True); pi.add_argument("--head-sha", required=True)
+    ck = sub.add_parser("checks")  # exit 0 = the checks of the commit allow an approval, 1 = not (reason on stdout)
+    ck.add_argument("--repo", required=True); ck.add_argument("--head-sha", required=True); ck.add_argument("--base-ref", default="")
     d = sub.add_parser("advice")
     d.add_argument("--gate", required=True); d.add_argument("--review-json", required=True)
     d.add_argument("--findings", required=True); d.add_argument("--repo", required=True)
@@ -672,6 +810,21 @@ def main():
         json.dump(res, open(a.out, "w"))
         print(f"class {res['class']}, approve_ok {res['approve_ok']}: " + ("; ".join(res["reasons"]) or "no reason against"))
         return 0
+    if a.cmd == "paths":
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}", a.base_ref):
+            print("invalid ref", file=sys.stderr); return 2
+        res = gate_paths(sys.stdin.read().splitlines(), lambda: fetch_allowlist(a.repo, a.base_ref))
+        print(json.dumps(res))
+        return 0
+    if a.cmd == "checks":
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}", a.base_ref or "x"):
+            print("invalid ref"); return 1
+        try:
+            ok, reason = checks_verdict(a.repo, a.head_sha, a.base_ref)
+        except Exception as e:  # fail-closed
+            ok, reason = False, f"could not read the checks: {e}"
+        print(reason or "all green")
+        return 0 if ok else 1
     if a.cmd == "patchid":
         try:
             print(change_ids(a.clone, a.base_sha, a.head_sha)[0])

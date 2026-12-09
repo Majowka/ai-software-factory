@@ -105,11 +105,16 @@ input_apply() {
   target="$(jq -r '.task // ""' <<<"$rec")"; label="$(jq -r '.label // ""' <<<"$rec")"
   actor="$(jq -r '.actor // ""' <<<"$rec")"; atype="$(jq -r '.actor_type // ""' <<<"$rec")"
   at="$(jq -r '.at // "" | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // 0' <<<"$rec")"; via="$(jq -r '.via // ""' <<<"$rec")"
+  # size:* is written by the bot from the Lease (commands.sh) and only shows it: a person adding or taking one off changes
+  # nothing (the Lease rules), so the delivery is ignored; its echo and `unlabeled` never get here
+  if [[ "$label" == size:* ]]; then echo "$(date -u +%FT%TZ) input: ${target} ${label}: a size label does not set the size (\`@ai size\` does), ignored"; return 0; fi
   [ -n "$target" ] && [[ "$label" == ai:* ]] || return 0
   repo="${target%#*}"; n="${target##*#}"
   task="$(awk -v k="$target" '$1 == k { print $2 }' "$TASK_OF_FILE" 2>/dev/null)"; task="${task:-$target}"
   trepo="${task%#*}"; tn="${task##*#}"
   if [ "$atype" != User ]; then echo "$(date -u +%FT%TZ) input: ${target} ${label} by ${actor:-?} (${atype:-?}): not a person, ignored"; return 0; fi
+  # The mirror and the sync of this round read this task before the move: they leave it alone until the next one
+  printf '%s\n%s\n' "$task" "$target" >> "$STATE/input.touched"
   # (no echo check here: the factory's own label writes come from the App, a Bot, and are ignored above; a person setting
   # the same label as the bot a moment later is a person's move, I12)
   if [ -n "$FACTORY_REPOS" ] && [[ " $FACTORY_REPOS " != *" ${repo} "* ]]; then
@@ -130,6 +135,17 @@ input_apply() {
   fi
   if [ "$im" = observe ]; then echo "$(date -u +%FT%TZ) observe: input: ${task} ${label} by ${actor}: would act"; return 0; fi
   hat="$(date +%s)"
+  # A late delivery (more than 10 min): acted on only while the label is still there (a card move: sync_input checks it)
+  if [ "$via" != card ] && [ "$at" -gt 0 ] && [ $(( hat - at )) -gt 600 ]; then
+    code="$(gapi_get "repos/${repo}/issues/${n}" "" "$STATE/late.json" "$STATE/late.headers")"
+    case "$code" in
+      200) ;;
+      # Try again only what may pass: a deleted or transferred issue must not block the deliveries behind it
+      000|429|5*) return 2 ;;
+      *) echo "input: ${target} ${label}: a late delivery, the issue answers HTTP ${code}, dropped" >&2; return 0 ;;
+    esac
+    jq -e --arg l "$label" 'any(.labels[]?; .name == $l)' "$STATE/late.json" >/dev/null 2>&1       || { echo "$(date -u +%FT%TZ) input: ${target} ${label} by ${actor}: a late delivery, the label is gone, nothing to do"; return 0; }
+  fi
   case "$label" in
     # Stop: reconcile_tick (the same loop, right after this) treats the task as closed at this moment: its waiting runs
     # are deleted, its active runs cancelled, none of them started or resumed (CLOSED_FILE)
@@ -189,8 +205,10 @@ input_tick() {
   while IFS= read -r rec; do
     off=$((off + 1))
     ev="$(jq -r '"\(.event) \(.action)"' <<<"$rec" 2>/dev/null)"
-    case "$ev" in "issues labeled"|"pull_request labeled"|"projects_v2_item edited") ;; *) continue ;; esac
+    case "$ev" in "issues labeled"|"pull_request labeled"|"projects_v2_item edited"|"issue_comment created") ;; *) continue ;; esac
     grep -qxF "$(jq -r .delivery <<<"$rec")" "$STATE/input.seen" && continue
+    # A reserved command in a comment (commands.sh): the scan runs now; the scan reads the comment itself
+    if [ "$ev" = "issue_comment created" ]; then cmd_wake "$rec"; jq -r .delivery <<<"$rec" >> "$STATE/input.seen"; continue; fi
     # A card move on the project board (sync.sh) is the same move as the label
     if [ "$ev" = "projects_v2_item edited" ]; then
       if [ "$(jq -r '.actor_type // ""' <<<"$rec")" != User ]; then :; elif [ "$(mode sync)" = off ]; then :; else sync_input "$rec"; fi

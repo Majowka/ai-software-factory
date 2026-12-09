@@ -223,29 +223,33 @@ def findings(events, repo, cfg):
 
 
 def existing(gh, repo, bot, days):
-    """Issues of the bot with a standing marker (second route of the dedup: no label needed), newest 30 days, open and closed."""
+    """Issues of the bot with a standing marker (second route of the dedup: no label needed): all open issues + closed within `days`."""
     since = (now() - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    found = []
-    for page in range(1, 11):
-        code, d = gh.json("GET", f"/repos/{repo}/issues", {
-            "creator": bot, "state": "all", "since": since, "per_page": 100, "page": page})
-        if code != 200 or d is None:
-            raise RuntimeError(f"issues of {repo}: HTTP {code}")
-        for i in d:
-            if "pull_request" in i:
-                continue
-            m = MARKER_RE.search(i.get("body") or "")
-            if not m:
-                continue
-            try:
-                meta = json.loads(m.group(1))
-            except ValueError:
-                continue
-            if meta.get("agent") == AGENT:
-                found.append({"key": meta.get("key"), "number": i["number"], "state": i["state"],
-                              "reason": i.get("state_reason"), "created": i["created_at"], "closed": i.get("closed_at")})
-        if len(d) < 100:
-            break
+    found, seen = [], set()
+    for state, cutoff in (("open", None), ("closed", since)):
+        for page in range(1, 11):
+            params = {"creator": bot, "state": state, "per_page": 100, "page": page}
+            if cutoff:
+                params["since"] = cutoff
+            code, d = gh.json("GET", f"/repos/{repo}/issues", params)
+            if code != 200 or d is None:
+                raise RuntimeError(f"issues of {repo}: HTTP {code}")
+            for i in d:
+                if "pull_request" in i or i["number"] in seen:
+                    continue
+                seen.add(i["number"])
+                m = MARKER_RE.search(i.get("body") or "")
+                if not m:
+                    continue
+                try:
+                    meta = json.loads(m.group(1))
+                except ValueError:
+                    continue
+                if meta.get("agent") == AGENT:
+                    found.append({"key": meta.get("key"), "number": i["number"], "state": i["state"],
+                                  "reason": i.get("state_reason"), "created": i["created_at"], "closed": i.get("closed_at")})
+            if len(d) < 100:
+                break
     return found
 
 
