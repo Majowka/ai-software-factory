@@ -2731,6 +2731,14 @@ data:
             return False
 
 
+    def printable(f, cwd):
+        """Notes outside the repository (a file directly in /workspace: review-context.md, start-sha) and the .git directory are not source code
+        (2026-12-08: 5 false refusals); every other file keeps the rule."""
+        if re.fullmatch(r"/workspace/[^/]+", f) or re.search(r"(^|/)\.git/", f):
+            return False
+        return True
+
+
     def analyse(cmd, cwd, depth=0):
         """-> (kind, subject) of the first violation or None"""
         body_cmd, docs = split_heredocs(cmd)
@@ -2754,11 +2762,11 @@ data:
                     files_written += ops
                 elif quiet and not ro:
                     for f in ops + ri:
-                        if f != "-" and not LOGLIKE.search(f):
+                        if f != "-" and not LOGLIKE.search(f) and printable(f, cwd):
                             return ("print", f)
             elif name in PRINTERS and not ro:
                 for f in operands(name, tokens) + ri:
-                    if f != "-" and not LOGLIKE.search(f):
+                    if f != "-" and not LOGLIKE.search(f) and printable(f, cwd):
                         return ("print", f)
             elif name == "tee":
                 files_written += operands("tee", tokens)
@@ -2847,7 +2855,7 @@ data:
           shell = ($0 ~ /(^|[;&|(])[[:space:]]*((sudo|env|exec|xargs|command|nohup|time)[[:space:]]+)*(\/[^[:space:]]*\/)?(bash|sh|zsh|dash|ksh|eval|source)([[:space:]]|$)/) }
         END { if (tag != "") flush() }' \
       | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g' | tr ';&|()`' '\n' \
-      | grep -v '[<>]' | grep -E "^[[:space:]]*(sed[[:space:]]+-n|nl|cat|head|tail)[[:space:]].*\.(go|py|pyi|ts|tsx|js|jsx|mjs|cjs|json|ya?ml|toml|md|lock|mod|sum|sh|sql|rs|java|kt|css|html|xml)['\"]?([[:space:]]|$)")" || {
+      | grep -v '[<>]' | grep -E "^[[:space:]]*(sed[[:space:]]+-n|nl|cat|head|tail)[[:space:]].*\.(go|py|pyi|ts|tsx|js|jsx|mjs|cjs|json|ya?ml|toml|md|lock|mod|sum|sh|sql|rs|java|kt|css|html|xml)['\"]?([[:space:]]|$)" | grep -vE "[[:space:]]['\"]?(/workspace/[^/[:space:]]+|(\./)?\.git/[^[:space:]]*)['\"]?([[:space:]]|$)")" || {
       # nothing for the extension rules above: the quote-aware guard (bash-guard.py) looks for prints of any file in any part of a compound command
       # (loops, variables, sed -n with ; in its script) and for rewrites of tracked files through the shell (sed -i, tee, redirects, python heredocs)
       [ -f /config/bash-guard.py ] && command -v python3 >/dev/null 2>&1 && printf '%s' "$in" | python3 /config/bash-guard.py 2>/dev/null
