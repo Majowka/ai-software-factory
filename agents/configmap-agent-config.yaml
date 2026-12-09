@@ -3538,6 +3538,32 @@ data:
       fi
       touch "${PLAN_SKIP_FILE:-/workspace/skip}"
     }
+    # plan_skip_small: return 0 only for non-bug tasks of size S (a person's `@ai size s` or triage size S), so
+    # pipeline-issue-agent and pipeline-issue-comment-agent skip the separate plan LLM run and implement directly.
+    # Any bug, size M/L, empty/unknown size, or tampered bundle (exit 3) runs the separate plan step as before.
+    plan_skip_small() {
+      local size rc=0
+      if ! declare -F factory_size >/dev/null || ! declare -F is_bug >/dev/null; then
+        # shellcheck source=/dev/null
+        source "${AGENT_CONFIG_DIR:-/config}/regression-test.sh" 2>/dev/null || return 1
+      fi
+      size="$(factory_size 2>/dev/null | cut -d' ' -f1 | tr -d '\r')" || rc=$?
+      [ "$rc" = 0 ] && [ "$size" = s ] || return 1
+      ! is_bug
+    }
+    # agent_no_plan_context [spec file]: context added to the implement prompt when the plan step produced no plan.md
+    # (for example skipped for size S): the triage spec when present, and earlier run failures of the task.
+    agent_no_plan_context() {
+      local spec="${1:-}" out="" h
+      if [ -n "$spec" ] && [ -s "$spec" ]; then
+        out="$(plan_spec_rules "$spec")"
+      fi
+      h="$(plan_history_rules)"
+      if [ -n "$h" ]; then
+        out="${out}${out:+$'\n\n'}${h}"
+      fi
+      printf '%s' "$out"
+    }
   # Triage (pipeline triage-agent, `@ai triage` on an issue): source /config/triage-spec.sh. The agent turns the
   # issue (often business language) into a technical spec for the workers and writes no code. The spec is a comment of
   # the factory bot that starts with SPEC_MARKER and a spec-meta line (sha of the title and description it was written

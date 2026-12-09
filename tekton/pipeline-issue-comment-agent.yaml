@@ -386,6 +386,12 @@ spec:
               fi
 
               source /config/plan-spec.sh
+              source /config/regression-test.sh
+              if plan_skip_small; then
+                echo "size S (non-bug): skipping separate plan step; implementing directly"
+                exit 0
+              fi
+
               PLAN_PROMPT="Load the 'factory-plan' skill with the skill tool and follow it.
 
               You are working on the GitHub issue below, in a fresh clone of the repository (base branch '${BASE_BRANCH}').
@@ -555,6 +561,12 @@ spec:
                   PROMPT="$PROMPT
 
               ${PLAN_CRITERIA_IMPLEMENT}"
+                fi
+              else
+                source /config/plan-spec.sh
+                NO_PLAN_CTX="$(agent_no_plan_context /workspace/spec.md)"
+                if [ -n "$NO_PLAN_CTX" ]; then
+                  PROMPT="$PROMPT"$'\n\n'"${NO_PLAN_CTX}"
                 fi
               fi
 
