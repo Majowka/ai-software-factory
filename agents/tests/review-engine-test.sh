@@ -108,6 +108,15 @@ ok "default free: not for a review"
 printf 'engine:claude\n' > "$w/workspace/agent-labels"; fsize S 1; runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
 called claude && ! called opencode || fail "an explicit label must win"
 ok "default free: explicit engine label wins"
+# no size from the bundle: the plan's own size (plan.json, status ok) decides
+fsize "" 1; printf '{"size":"M"}\n' > "$w/workspace/out/plan.json"; echo ok > "$w/workspace/out/plan-json-status"; : > "$w/workspace/agent-labels"
+runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+called opencode && ! called claude && grep -q "by default (size M" "$w/log" || fail "plan.json size M must pick the free model (rc $rc): $(cat "$w/log")"
+ok "default free: size from plan.json"
+echo invalid > "$w/workspace/out/plan-json-status"; runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+called claude && ! called opencode || fail "an invalid plan.json must not pick the free model"
+ok "default free: invalid plan.json stays on Claude"
+rm -f "$w/workspace/out/plan.json" "$w/workspace/out/plan-json-status"
 rm -f "$w/config/regression-test.sh"; cp "$w/routing.bak" "$w/config/routing.env"; cp "$w/labels.bak" "$w/workspace/agent-labels"
 
 # --- isolation: AGENT_ISOLATED=1 keeps project configuration out of the engines ---

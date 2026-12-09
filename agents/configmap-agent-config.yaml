@@ -696,11 +696,18 @@ data:
     # Free model by default (no label, no factory.yaml engine, no fixed engine): code-writing tasks of a size in
     # FREE_DEFAULT_SIZES on a repository in FREE_DEFAULT_REPOS (routing.env), bugs too. Plan and review stay as routed, an
     # unsized task and L stay on routing.env; a refused or used-up free model falls back to Claude Haiku (case opencode-free).
-    if [ -z "${label:-}" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ -z "${fc_engine:-}" ] && [ -n "$size" ]; then
+    # The size is a person's or triage's (factory_size); without one, the plan's own estimate (plan.json of the plan step, validated
+    # by plan_json_check). Without it nearly every run had no size and never got here (mm 2026-12-08/09: 30 runs, 0 on free).
+    free_size="$size"
+    if [ -z "$free_size" ] && [ "$(cat /workspace/out/plan-json-status 2>/dev/null)" = ok ]; then
+      free_size="$(jq -r '.size // "" | ascii_upcase' /workspace/out/plan.json 2>/dev/null || true)"
+      case "$free_size" in S|M|L) ;; *) free_size="" ;; esac
+    fi
+    if [ -z "${label:-}" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ -z "${fc_engine:-}" ] && [ -n "$free_size" ]; then
       case "$task" in IMPLEMENT|FIX|CI_FIX)
-        if printf ' %s ' "$(pick FREE_DEFAULT_SIZES '')" | grep -qF " ${size} " \
+        if printf ' %s ' "$(pick FREE_DEFAULT_SIZES '')" | grep -qF " ${free_size} " \
           && printf ' %s ' "$(pick FREE_DEFAULT_REPOS '')" | grep -qiF " ${REPO_FULL_NAME:-/} "; then
-          label="engine:opencode-free"; engine=opencode-free; echo "Engine ${engine} by default (size ${size}, ${REPO_FULL_NAME})" | tee -a "$log"
+          label="engine:opencode-free"; engine=opencode-free; echo "Engine ${engine} by default (size ${free_size}, ${REPO_FULL_NAME})" | tee -a "$log"
         fi ;;
       esac
     fi
