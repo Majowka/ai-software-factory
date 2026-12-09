@@ -3085,11 +3085,11 @@ data:
         match($0, /(^|[^<])<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+/) {
           t = substr($0, RSTART, RLENGTH); quoted = (t ~ /<<-?[[:space:]]*["'"'"']/); sub(/^[^<]?<<-?[[:space:]]*["'"'"']?/, "", t); tag = t; n = 0; subst = 0
           shell = !($0 ~ /^[[:space:]]*((mkdir|cd)[[:space:]]+[^;&|<>]+(&&|;)[[:space:]]*)*(cat|tee)[[:space:]]+(-a[[:space:]]+)?(>>?[[:space:]]*)?["'"'"']?[^[:space:]"'"'"'<>|;&()`]+\.(md|txt|jsonl?)["'"'"']?([[:space:]]*>[[:space:]]*\/dev\/null)?[[:space:]]*<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+["'"'"']?[[:space:]]*$/ || $0 ~ /^[[:space:]]*((mkdir|cd)[[:space:]]+[^;&|<>]+(&&|;)[[:space:]]*)*cat[[:space:]]*<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+["'"'"']?[[:space:]]*>>?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>|;&()`]+\.(md|txt|jsonl?)["'"'"']?[[:space:]]*$/) }
-        END { if (tag != "") flush(); r = rest; gsub(/(python[0-9.]*|node|ruby|perl)[[:space:]]+-[ce]/, "", r); if (nb > 1 && r ~ /(^|[^[:alnum:]_])(bash|sh|zsh|dash|source|python[0-9.]*|node|ruby|perl|eval|exec|xargs|php)([^[:alnum:]_]|$)|(^|[;&|[:space:]])\.[[:space:]]+[^[:space:]]|(^|[;&|[:space:]])\.\//) for (i = 0; i < ns; i++) print skipped[i] }')"
+        END { if (tag != "") flush(); r = rest; inl = rest; if (sub(/.*(python[0-9.]*|node|ruby|perl)[[:space:]]+-[ce]/, "", inl) && inl !~ /exec|eval|system|subprocess|popen|compile|__import__|import[[:space:]]+os|require|spawn|\.md|\.txt/) gsub(/(python[0-9.]*|node|ruby|perl)[[:space:]]+-[ce]/, "", r); if (nb > 1 && r ~ /(^|[^[:alnum:]_])(bash|sh|zsh|dash|source|python[0-9.]*|node|ruby|perl|eval|exec|xargs|php)([^[:alnum:]_]|$)|(^|[;&|[:space:]])\.[[:space:]]+[^[:space:]]|(^|[;&|[:space:]])\.\//) for (i = 0; i < ns; i++) print skipped[i] }')"
       grep -qE '\.github/workflows' <<<"$cmd" || exit 0
       # fd redirects (2>&1, >/dev/null) are no writes
-      # comparison operators are no redirects either: awk '$1>=85', a => or -> in text
-      w="$(printf '%s' "$cmd" | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g; s/>=//g; s/=>//g; s/->//g')"
+      # a numeric comparison is no redirect: awk '$1>=85' (=> and -> keep their >: echo x ->f writes f)
+      w="$(printf '%s' "$cmd" | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g; s/[$][0-9A-Za-z_]+[[:space:]]*>=[[:space:]]*[0-9]+//g')"
       # a bare file name (plan.json) counts as under /workspace/out only when every cd of the command goes to /workspace/out (cd /workspace/out && ... > plan.json)
       out_targets='^/workspace/out/([^.$`~]|\.[^.$`~])*$'
       if [ "$(grep -oE '(^|[;&|[:space:]])cd[[:space:]]+[^[:space:];&|]+' <<<"$w" | awk '{print $NF}' | sort -u | tr '\n' ' ')" = "/workspace/out " ]; then

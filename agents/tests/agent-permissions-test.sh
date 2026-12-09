@@ -416,7 +416,10 @@ deny = [("Edit", "/workspace/repo/.github/workflows/ci-backend.yml"), ("Write", 
         ("Bash", "echo x > /workspace/out/a; python3 -c \"open('.github/workflows/ci.yml','w').write('x')\""), ("Bash", "echo x > /workspace/out/a; dd of=.github/workflows/ci.yml"),
         ("Bash", "d=../repo/.github/workflows; echo x > /workspace/out/$d/ci.yml"), ("Bash", "echo x > /workspace/out/a; bash s.sh # .github/workflows"),
         ("Bash", "cd /workspace/out && echo '.github/workflows' > plan.json; cp x .github/workflows/ci.yml"), ("Bash", "cd /workspace/out && echo x > ../repo/.github/workflows/ci.yml"),
-        ("Bash", "cd /workspace/repo && echo '.github/workflows' > plan.json")]
+        ("Bash", "cd /workspace/repo && echo '.github/workflows' > plan.json"),
+        ("Bash", "echo '.github/workflows' x=>.github/workflows/ci.yml"), ("Bash", "echo x ->.github/workflows/ci.yml"), ("Bash", "echo '.github/workflows' ->plan.json"),
+        ("Bash", "cd /workspace/out && cat > plan.md <<'E'\ncp x .github/workflows/ci.yml\nE\npython3 -c \"import os;os.system(open('plan.md').read())\""),
+        ("Bash", "cd /workspace/out && cat > plan.md <<'E'\ncp x .github/workflows/ci.yml\nE\nnode -e \"require('child_process').execSync(require('fs').readFileSync('plan.md','utf8'))\"")]
 allow = [("Edit", "/workspace/repo/backend/app.py"), ("Edit", "/workspace/repo/.github/CODEOWNERS"),
          ("Bash", "cat .github/workflows/ci-backend.yml"), ("Bash", "grep -n shard .github/workflows/ci-backend.yml 2>&1 | head"),
          ("Bash", "sed -n 1,20p .github/workflows/ci-backend.yml"), ("Bash", "ls .github/workflows >/dev/null"),
