@@ -135,6 +135,15 @@ echo '[{"id":"PRRT_a","path":"src/orders.py","line":2}]' > "$w/open-threads.md.t
 echo '{"verdict": "approve", "findings": [{"severity": "major", "path": "src/orders.py", "line": 2, "quote": "s = 0", "body": "dup of the open thread"}]}' > "$w/out/review.json"
 publish observe
 check "dedup: the covered remark is not an inline comment and the report cites the open thread" '! grep -q "dup of the open thread" "$FIX"/posted-*POST_repos_Majowka_demo_pulls_7_reviews.json 2>/dev/null; grep -q "Open thread src/orders.py:2: still valid, major" "$w/out/review.md" && grep -q "already covered by an open thread" "$FIX/out.log"'
+# a covered major that is configured as blocking stays in the findings (the gate still counts it)
+new_fix dedup3
+printf '### Summary\nx\n\n### Remarks\n1. y\n' > "$w/out/review.md"
+echo '[{"id":"PRRT_a","path":"src/orders.py","line":2}]' > "$w/open-threads.md.threads.json"
+echo '{"verdict": "approve", "findings": [{"severity": "major", "path": "src/orders.py", "line": 2, "quote": "s = 0", "body": "Open thread, still valid. dup"}]}' > "$w/out/review.json"
+sed -i 's/^AUTO_REVIEW_BLOCKING=.*/AUTO_REVIEW_BLOCKING="blocker major"/' "$AGENT_CONFIG_DIR/review.env"
+publish observe
+sed -i 's/^AUTO_REVIEW_BLOCKING=.*/AUTO_REVIEW_BLOCKING="blocker"/' "$AGENT_CONFIG_DIR/review.env"
+check "dedup: a covered major configured as blocking is not cited away (still counted)" '! grep -q "Open thread src/orders.py" "$w/out/review.md" && [ "$(jq "[.findings[]|select(.severity==\"major\")]|length" "$w/findings.json")" = 1 ]'
 rm -f "$w/open-threads.md.threads.json"
 # a repeated remark whose line differs from the thread's but whose text starts with "Open thread" is cited too
 new_fix dedup2

@@ -110,4 +110,7 @@ bash "$w/pr-thread-replies.sh" o/r 7 "$w/out.md.threads.json" "$FIX/replies.json
 [ "$(grep -c resolveReviewThread "$FIX/calls.log")" = 0 ] && ok "fixed without a push is not resolved" || bad "resolved without push"
 grep -q 'agent-thread-replies.json' "$p" && grep -q 'pr-thread-replies.sh' "$p" && grep -q 'open-threads.md' "$repo_root/tekton/pipeline-pr-review-agent.yaml" && ok "pipelines wired: fix replies/resolves, review reads open threads" || bad "wiring 2"
 
+# 7. the publish step reads the open threads itself (the workspace of the agent is not a trusted input)
+grep -qF '"$W/open-threads.md"' "$repo_root/tekton/pipeline-pr-review-agent.yaml" && grep -qF 'pr-open-work.sh "$REPO_FULL_NAME" "$PR_NUMBER" "$W/open-threads.md"' "$repo_root/tekton/pipeline-pr-review-agent.yaml" && ok "publish step writes open-threads.md.threads.json before review-publish.sh" || bad "publish wiring"
+
 [ "$fail" = 0 ] && echo "all ok" || exit 1
