@@ -3078,6 +3078,7 @@ data:
       # the path were refused. Only that exact heredoc form is skipped, and only when it is the whole command (a later `bash note.md` could run the body); any other command that names the path and redirects is refused.
       cmd="$(printf '%s\n' "$cmd" | awk '
         function inline_ok(x,   k, m, w) {
+          if (x ~ /,/) return 0   # open(path, mode) could write: no argument lists
           gsub(/'"'"'[^'"'"']*'"'"'/, "", x); gsub(/"/, "", x); gsub(/[^A-Za-z0-9_]+/, " ", x)
           m = split(x, w, " ")
           for (k = 1; k <= m; k++) if (w[k] !~ /^([0-9]+|import|json|load|loads|open|print|len|sys|exit|read)$/) return 0
@@ -3090,14 +3091,15 @@ data:
         match($0, /(^|[^<])<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+/) {
           t = substr($0, RSTART, RLENGTH); quoted = (t ~ /<<-?[[:space:]]*["'"'"']/); sub(/^[^<]?<<-?[[:space:]]*["'"'"']?/, "", t); tag = t; n = 0; subst = 0
           shell = !($0 ~ /^[[:space:]]*((mkdir|cd)[[:space:]]+[^;&|<>]+(&&|;)[[:space:]]*)*(cat|tee)[[:space:]]+(-a[[:space:]]+)?(>>?[[:space:]]*)?["'"'"']?[^[:space:]"'"'"'<>|;&()`]+\.(md|txt|jsonl?)["'"'"']?([[:space:]]*>[[:space:]]*\/dev\/null)?[[:space:]]*<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+["'"'"']?[[:space:]]*$/ || $0 ~ /^[[:space:]]*((mkdir|cd)[[:space:]]+[^;&|<>]+(&&|;)[[:space:]]*)*cat[[:space:]]*<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+["'"'"']?[[:space:]]*>>?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>|;&()`]+\.(md|txt|jsonl?)["'"'"']?[[:space:]]*$/) }
-        END { if (tag != "") flush(); r = rest; inl = rest; if (sub(/.*(python[0-9.]*|node|ruby|perl)[[:space:]]+-[ce]/, "", inl) && inline_ok(inl)) gsub(/(python[0-9.]*|node|ruby|perl)[[:space:]]+-[ce]/, "", r); if (nb > 1 && r ~ /(^|[^[:alnum:]_])(bash|sh|zsh|dash|source|python[0-9.]*|node|ruby|perl|eval|exec|xargs|php)([^[:alnum:]_]|$)|(^|[;&|[:space:]])\.[[:space:]]+[^[:space:]]|(^|[;&|[:space:]])\.\//) for (i = 0; i < ns; i++) print skipped[i] }')"
+        END { if (tag != "") flush(); r = rest; inl = rest; if (gsub(/(python[0-9.]*|node|ruby|perl)[[:space:]]+-[ce]/, "&", rest) == 1 && sub(/.*(python[0-9.]*|node|ruby|perl)[[:space:]]+-[ce]/, "", inl) && inline_ok(inl)) gsub(/(python[0-9.]*|node|ruby|perl)[[:space:]]+-[ce]/, "", r); if (nb > 1 && r ~ /(^|[^[:alnum:]_])(bash|sh|zsh|dash|source|python[0-9.]*|node|ruby|perl|eval|exec|xargs|php)([^[:alnum:]_]|$)|(^|[;&|[:space:]])\.[[:space:]]+[^[:space:]]|(^|[;&|[:space:]])\.\//) for (i = 0; i < ns; i++) print skipped[i] }')"
       grep -qE '\.github/workflows' <<<"$cmd" || exit 0
       # fd redirects (2>&1, >/dev/null) are no writes
       # a numeric comparison is no redirect: awk '$1>=85' (=> and -> keep their >: echo x ->f writes f)
       w="$(printf '%s' "$cmd" | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g; s/[$][0-9A-Za-z_]+[[:space:]]*>=[[:space:]]*[0-9]+//g')"
       # a bare file name (plan.json) counts as under /workspace/out only when every cd of the command goes to /workspace/out (cd /workspace/out && ... > plan.json)
       out_targets='^/workspace/out/([^.$`~]|\.[^.$`~])*$'
-      if [ "$(grep -oE '(^|[;&|[:space:]])cd[[:space:]]+[^[:space:];&|]+' <<<"$w" | awk '{print $NF}' | sort -u | tr '\n' ' ')" = "/workspace/out " ]; then
+      if [ "$(grep -oE '(^|[;&|[:space:]])cd([[:space:]]+[^[:space:];&|]+)?' <<<"$w" | awk '{print $NF}' | tr '\n' ' ')" = "/workspace/out " ] \
+         && ! grep -qE 'pushd|popd|builtin|command[[:space:]]|\\cd|[(]|\$|`' <<<"$w"; then
         out_targets='^(/workspace/out/)?([^./$`~-]|\.[^./$`~])([^.$`~/]|\.[^.$`~/])*$'
       fi
       # Plain redirects whose every target is under /workspace/out/ (the notes of the run: plan, review, summary, json) write no workflow, whatever the text says
