@@ -2326,9 +2326,11 @@ data:
         lrules="${FACTORY_OUT_DIR:-/workspace/out}/learned-rules.md"; : > "$lrules" 2>/dev/null || true
         for n in $lnames; do
           # whole lessons only: a lesson that would take the file over 3500 bytes is left out (never cut in the middle)
-          lsz="$(wc -c < "$lrules" 2>/dev/null || echo 0)"; lbody="$(awk 'BEGIN{fm=0} /^---[[:space:]]*$/ && fm<2 {fm++; next} fm>=2 && !/^# / {print}' "$ldir/$n.SKILL.md" | sed '/./,$!d')"
-          if [ "$((lsz + ${#lbody} + ${#n} + 6))" -gt 3500 ]; then echo "agent-home: learned lesson $n does not fit the 3500 byte prompt budget, left out" >&2; continue; fi
-          { printf '### %s\n' "$n"; awk 'BEGIN{fm=0} /^---[[:space:]]*$/ && fm<2 {fm++; next} fm>=2 && !/^# / {print}' "$ldir/$n.SKILL.md" | sed '/./,$!d'; printf '\n'; } >> "$lrules" 2>/dev/null || true
+          lsz="$(wc -c < "$lrules" 2>/dev/null || echo 0)"; lpart="$(mktemp)"
+          { printf '### %s\n' "$n"; awk 'BEGIN{fm=0} /^---[[:space:]]*$/ && fm<2 {fm++; next} fm>=2 && !/^# / {print}' "$ldir/$n.SKILL.md" | sed '/./,$!d'; printf '\n'; } > "$lpart" 2>/dev/null || true
+          if [ "$((lsz + $(wc -c < "$lpart")))" -gt 3500 ]; then echo "agent-home: learned lesson $n does not fit the 3500 byte prompt budget, left out" >&2
+          else cat "$lpart" >> "$lrules" 2>/dev/null || true; fi
+          rm -f "$lpart"
         done
         [ -s "$lrules" ] || rm -f "$lrules"
       else
