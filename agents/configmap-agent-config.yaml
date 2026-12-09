@@ -706,7 +706,14 @@ data:
     # A fix on a pull request has no plan.json: without any size it counts as S (FREE_DEFAULT_SIZES) when the task is FIX or CI_FIX,
     # a size L still stays out; Claude Haiku takes over when the free model fails.
     case "$task" in FIX|CI_FIX) [ -n "$free_size" ] || free_size="S" ;; esac
-    if [ -z "${label:-}" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ -z "${fc_engine:-}" ] && [ -n "$free_size" ]; then
+    # Dependency work stays off the free default: it needs installs and lock files, the free model hit its 6 min cap on all of it
+    # (mm #7348, TypeScript bump, 2026-12-09: rc 124 slow, then Haiku). A dependency pull request (/workspace/dep-pr) or a plan whose
+    # files include a manifest or lock file.
+    free_deps=""
+    [ ! -e /workspace/dep-pr ] || free_deps=1
+    if [ -z "$free_deps" ] && [ "$(cat /workspace/out/plan-json-status 2>/dev/null)" = ok ] \
+      && jq -e '[.files[]? | select(test("(^|/)(package(-lock)?\\.json|pnpm-lock\\.yaml|yarn\\.lock|requirements[^/]*\\.txt|go\\.(mod|sum)|pyproject\\.toml|poetry\\.lock|uv\\.lock)$"))] | length > 0' /workspace/out/plan.json >/dev/null 2>&1; then free_deps=1; fi
+    if [ -z "${label:-}" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ -z "${fc_engine:-}" ] && [ -n "$free_size" ] && [ -z "$free_deps" ]; then
       case "$task" in IMPLEMENT|FIX|CI_FIX)
         if printf ' %s ' "$(pick FREE_DEFAULT_SIZES '')" | grep -qF " ${free_size} " \
           && printf ' %s ' "$(pick FREE_DEFAULT_REPOS '')" | grep -qiF " ${REPO_FULL_NAME:-/} "; then
