@@ -20,5 +20,10 @@ r 'Failed checks:\n\n### build: failure (github-actions)\nLast lines:\nError: pu
 r 'Failed checks:\n\n### b: failure (github-actions)\nERROR: Pull Access Denied\n' && ok "infra line in another case" || bad "case"
 r 'Failed checks:\n\n### a: failure (x)\n> [!NOTE]\n> Known problem of the repository CI, most likely\n' && ok "known problem note" || bad "known"
 r 'Failed checks:\n\n### a: startup_failure (github-actions)\n\n### Commit statuses\n- **ci**: failure\n' && bad "status section" || ok "commit status section: not infra"
+r 'Failed checks:\n\n### build: timed_out (github-actions)\nLast lines:\nThe job running on runner X has exceeded the maximum execution time of 360 minutes.\n' && ok "job timeout" || bad "timeout"
+r 'Failed checks:\n\n### Maintainer Review & Assignee Gate: failure (github-actions)\nissue has no assignee\n' && bad "gate is not infra (no re-run)" || ok "assignee gate alone is not infra"
+g() { printf '%b' "$1" > "$w/r.md"; ci_report_gate "$w/r.md"; }
+g 'Failed checks:\n\n### Maintainer Review & Assignee Gate: failure (github-actions)\nno assignee\n' && ok "gate only" || bad "gate only"
+g 'Failed checks:\n\n### Maintainer Review & Assignee Gate: failure (github-actions)\n\n### unit: failure (github-actions)\nFAIL\n' && bad "gate and unit" || ok "gate plus a code failure: not gate-only"
 printf '' > "$w/r.md"; ci_report_infra "$w/r.md" && bad "empty" || ok "empty report: not infra"
 exit $fail

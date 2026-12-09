@@ -366,6 +366,16 @@ spec:
                 fi
               fi
 
+              # A bare `@ai fix` repeated on a head commit that an earlier run already reported as "No changes ... still failing" and
+              # sent to a person (label ai:needs-human): answer in one line, no agent (mm PR 7179: three repeated fixes, 0.91 $).
+              if [ -f /workspace/ci-fix-request ] && [ "$REQUEST" = "@ai fix" ] && grep -qx 'ai:needs-human' /workspace/agent-labels 2>/dev/null \
+                 && gh api --paginate "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" --jq '.[] | select(.user.type == "Bot") | .body' 2>/dev/null \
+                    | grep -qF "CI of \`${PR_HEAD:0:7}\` is still failing and nothing was pushed"; then
+                gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" \
+                  --body ":information_source: A run already tried \`${PR_HEAD:0:7}\` and asked a person (label \`ai:needs-human\`); the head did not change, so no new run was started. Push a change or write what to do after \`@ai\`." || true
+                touch /workspace/skip; exit 0
+              fi
+
               # A CI fix (`@ai fix`, `@ai fix ci`, automatic ci-fix) with no open review work, where every failed check looks like
               # infrastructure (startup_failure, known CI problem, registry or network error): no agent. The failed jobs run again
               # once per commit; a second failure goes to a person (13 such runs ended without a push, 24 h up to 2026-12-08).
@@ -399,6 +409,21 @@ spec:
                 bash /config/ci-failures.sh "$REPO_FULL_NAME" "$PR_HEAD" /workspace/ci-failures.md || : > /workspace/ci-failures.md
                 if [ ! -s /workspace/open-work.md ] && [ ! -s /workspace/open-work.md.error ] && [ ! -s /workspace/ci-failures.md ]; then
                   echo "Review of ${COMMENT_AUTHOR} only comments after approving ${PR_HEAD:0:7}; no open threads, CI green: nothing to do"
+                  touch /workspace/skip; exit 0
+                fi
+                : > /workspace/open-work.md; : > /workspace/ci-failures.md
+              fi
+
+              # A comment-only review that holds its approval until CI is green ("holding approval") while the only red check is
+              # infrastructure or the assignee gate needs no code change: no run (mm: 6 such runs in 24 h, 1.36 $).
+              if [ "$EVENT_TYPE" = "pull_request_review" ] && ! printf '%s\n' "$COMMENT_BODY" | head -n 1 | grep -Eiq '^[[:space:]]*@ai([[:space:]]|$)' \
+                 && printf '%s\n' "$COMMENT_BODY" | grep -Eiq '(hold(ing)?|withhold(ing)?|wait(ing)?|pending|until)[^.]{0,40}(approv|ci |ci$|green)'; then
+                bash /config/pr-open-work.sh "$REPO_FULL_NAME" "$PR_NUMBER" /workspace/open-work.md || : > /workspace/open-work.md
+                bash /config/ci-failures.sh "$REPO_FULL_NAME" "$PR_HEAD" /workspace/ci-failures.md || : > /workspace/ci-failures.md
+                source /config/empty-fix.sh
+                if [ ! -s /workspace/open-work.md ] && [ ! -s /workspace/open-work.md.error ] && [ -s /workspace/ci-failures.md ] \
+                   && { ci_report_infra /workspace/ci-failures.md || ci_report_gate /workspace/ci-failures.md; }; then
+                  echo "Review of ${COMMENT_AUTHOR} holds its approval for CI; the only red checks are infrastructure or the assignee gate: nothing to do"
                   touch /workspace/skip; exit 0
                 fi
                 : > /workspace/open-work.md; : > /workspace/ci-failures.md
