@@ -178,7 +178,10 @@ spec:
                       run="$(basename "$f" .json)"
                       code="$(api GET "/apis/tekton.dev/v1/namespaces/${NAMESPACE}/taskruns?labelSelector=tekton.dev%2FpipelineRun%3D${run}" /tmp/taskruns.json)"
                       if [ "$code" != 200 ]; then echo "run log: could not list the TaskRuns of $run (HTTP $code), next time" >&2; continue; fi
-                      if ! run_log_entry "$f" /tmp/taskruns.json > /tmp/entry.json || [ ! -s /tmp/entry.json ]; then
+                      # The nodes of the run's pods (entry `node`); no list = an entry without node, never a lost entry
+                      code="$(api GET "/api/v1/namespaces/${NAMESPACE}/pods?labelSelector=tekton.dev%2FpipelineRun%3D${run}" /tmp/pods.json)"
+                      if [ "$code" != 200 ]; then echo "run log: could not list the pods of $run (HTTP $code), entry without node" >&2; echo '{"items":[]}' > /tmp/pods.json; fi
+                      if ! run_log_entry "$f" /tmp/taskruns.json /tmp/pods.json > /tmp/entry.json || [ ! -s /tmp/entry.json ]; then
                         echo "run log: could not build the entry of $run" >&2; failed=1; continue
                       fi
                       if [ "$DRY_RUN" = "true" ]; then echo "would log: $(cat /tmp/entry.json)"; continue; fi

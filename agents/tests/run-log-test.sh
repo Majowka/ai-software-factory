@@ -106,6 +106,27 @@ for sz in 's human' 'L human' 'm plan' 'l triage' 'm robot' 'xl human' 'm' ''; d
   esac
 done
 
+# size without @ai size: the plan's own size (summary.size S|M|L) or the plan gate's; a person's size wins; junk is dropped
+szrun() { jq -n --arg s "$(jq -c "$1" <<<"$summary")" '{items: [{metadata: {name: "t2", labels: {"tekton.dev/pipelineTask": "record-run"}},
+    status: {conditions: [{status: "True", reason: "Succeeded"}], results: [{name: "summary", type: "string", value: $s}]}}]}' > "$w/sz.json"
+  run_log_entry "$w/run.json" "$w/sz.json" | jq -c '[.size, .size_src]'; }
+[ "$(szrun '. + {size: "M"}')" = '["m","plan"]' ] || fail "plan size not used"
+[ "$(szrun '. + {plan_gate: {mode: "observe", size: "l", hold: false}}')" = '["l","plan"]' ] || fail "plan gate size not used"
+[ "$(szrun '. + {size: "L", tsize: "s", tsize_src: "human"}')" = '["s","human"]' ] || fail "human size must win"
+[ "$(szrun '. + {size: "XL"}')" = '[null,null]' ] || fail "junk plan size kept"
+
+# node: from the pod list, per task (tasks.<name>.n) and for the entry (first agent task)
+jq -n '{items: [
+  {metadata: {name: "t1", labels: {"tekton.dev/pipelineTask": "authorize"}}, status: {podName: "p-auth", conditions: [{status: "True", reason: "Succeeded"}]}},
+  {metadata: {name: "t3", labels: {"tekton.dev/pipelineTask": "implement"}}, status: {podName: "p-impl", conditions: [{status: "True", reason: "Succeeded"}]}},
+  {metadata: {name: "t2", labels: {"tekton.dev/pipelineTask": "record-run"}}, status: {conditions: [{status: "True", reason: "Succeeded"}],
+     results: [{name: "summary", type: "string", value: "{\"agents\":[{\"task\":\"implement\",\"engine\":\"claude\",\"ran\":[],\"rc\":0,\"s\":1}]}"}]}}]}' > "$w/nodes-tr.json"
+echo '{"items":[{"metadata":{"name":"p-auth"},"spec":{"nodeName":"worker1"}},{"metadata":{"name":"p-impl"},"spec":{"nodeName":"sysclay-3.example"}}]}' > "$w/pods.json"
+got="$(run_log_entry "$w/run.json" "$w/nodes-tr.json" "$w/pods.json" | jq -c '[.node, .tasks.authorize.n, .tasks.implement.n]')"
+[ "$got" = '["sysclay-3.example","worker1","sysclay-3.example"]' ] || fail "node: $got"
+[ "$(run_log_entry "$w/run.json" "$w/nodes-tr.json" | jq -c 'has("node")')" = false ] || fail "node without a pod list"
+[ "$(run_log_entry "$w/run.json" "$w/nodes-tr.json" "$w/missing.json" 2>/dev/null | jq -c 'has("node")' 2>/dev/null || echo false)" = false ] || fail "node with missing pod file"
+
 echo '{"items":[{"metadata":{"labels":{"tekton.dev/pipelineTask":"authorize"}},"status":{"conditions":[{"status":"False","reason":"Failed"}]}}]}' > "$w/denied.json"
 jq '.status.conditions[0] = {status: "False", reason: "Failed"}' "$w/run.json" > "$w/failed.json"
 [ "$(run_log_entry "$w/failed.json" "$w/denied.json" | jq -r .result)" = unauthorized ] || fail "authorize failed: not unauthorized"
