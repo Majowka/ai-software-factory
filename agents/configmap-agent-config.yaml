@@ -3093,10 +3093,11 @@ data:
       # fd redirects (2>&1, >/dev/null) are no writes
       # a numeric comparison is no redirect: awk '$1>=85' (=> and -> keep their >: echo x ->f writes f)
       w="$(printf '%s' "$cmd" | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g; s/[$][0-9A-Za-z_]+[[:space:]]*>=[[:space:]]*[0-9]+//g')"
-      # a bare file name (plan.json) counts as under /workspace/out only when every cd of the command goes to /workspace/out (cd /workspace/out && ... > plan.json)
+      # a bare file name (plan.json) counts as under /workspace/out only when every cd of the command goes to /workspace/out and that cd comes BEFORE the first redirect (cd /workspace/out && ... > plan.json)
       out_targets='^/workspace/out/([^.$`~]|\.[^.$`~])*$'
       if [ "$(grep -oE '(^|[;&|[:space:]])cd([[:space:]]+[^[:space:];&|]+)?' <<<"$w" | awk '{print $NF}' | tr '\n' ' ')" = "/workspace/out " ] \
-         && ! grep -qE 'pushd|popd|builtin|command[[:space:]]|\\cd|[(]|\$|`' <<<"$w"; then
+         && ! grep -qE 'pushd|popd|builtin|command[[:space:]]|\\cd|[(]|\$|`' <<<"$w" \
+         && grep -qE 'cd[[:space:]]+/workspace/out' <<<"${w%%>*}"; then
         out_targets='^(/workspace/out/)?([^./$`~-]|\.[^./$`~])([^.$`~/]|\.[^.$`~/])*$'
       fi
       # Plain redirects whose every target is under /workspace/out/ (the notes of the run: plan, review, summary, json) write no workflow, whatever the text says
