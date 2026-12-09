@@ -83,8 +83,9 @@ python3 agents/factory-config/factory_config.py validate .factory/factory.yaml -
 
 `R` is the result of the `load-factory-config` task, `sha:digest:status`.
 
-- `load --repo O/R --out DIR [--result F] [--operator F] [--labels F]` — reads the file from the repository's default
-  branch, writes the bundle to `DIR` and prints `sha:digest:status`.
+- `load --repo O/R --out DIR [--result F] [--operator F] [--labels F] [--number N]` — reads the file from the repository's
+  default branch, writes the bundle to `DIR` and prints `sha:digest:status`; `--number N` also keeps the size, history
+  and plan of that issue or PR's task in the bundle.
 - `validate FILE [--repo O/R] [--operator F]` — checks a file without loading it, prints the values the factory would
   use and exits 1 on errors.
 - `digest DIR` — prints the sha256 of the bundle.
@@ -95,8 +96,8 @@ python3 agents/factory-config/factory_config.py validate .factory/factory.yaml -
 - `export DIR --expect R [--operator F]` — reads the bundle once and prints JSON with the mode (the operator's, never
   the bundle's), status, sha, the configuration clamped again, the verify script and the known CI failures; exits 3 and
   prints nothing when the bundle changed since it was loaded.
-- `hold DIR --expect R [--operator F]` — reads the changed paths on stdin (one per line) and prints why auto-merge stays
-  off (`auto_merge: false` or a protected path); enforce mode only, exits 0 with reasons, 1 with no reason or when not
+- `hold DIR --expect R [--any-mode] [--operator F]` — reads the changed paths on stdin (one per line) and prints why
+  auto-merge stays off (`auto_merge: false` or a protected path); enforce mode only (`--any-mode` also in observe), exits 0 with reasons, 1 with no reason or when not
   enforce, and 3 when the bundle changed since it was loaded.
 
 ## Schema (version 1)
