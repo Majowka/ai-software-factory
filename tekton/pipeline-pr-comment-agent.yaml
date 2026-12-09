@@ -599,6 +599,14 @@ spec:
                    '### Not doing' followed by one '- ' line per point that is rejected or only partly accepted: quote or name the point in a few words, then the reason in one sentence. When every point is accepted, write '_Nothing skipped._'.
               The pipeline posts the plan for you: do not run gh. Do not modify any file in the repository and do not write .agent-summary.md."
 
+              # Dependency pull request: a plan may not propose lowering the version the pull request raises (mm PR 7179, 2026-12-09: the plan
+              # asked for e2e-tests typescript ^5.0.0; the implement step refused, but the checklist on the PR was wrong)
+              if [ -f /workspace/dep-pr ]; then
+                PLAN_PROMPT="$PLAN_PROMPT
+
+              This is a dependency pull request (a bump). Never plan a step that lowers the version it raises, in package.json or a requirements file, or leaves a companion file (e2e package.json, lock file) on the old major. If the bump cannot work (peer conflict), the plan is '_No code changes._' and 'Not doing' names the blocker: 'Not fixable: peer conflict: <package> requires <range>'."
+              fi
+
               # Earlier runs of the task (B2): facts from the Lease history, sentences from a closed set
               source /config/plan-spec.sh
               PLAN_PROMPT="$PLAN_PROMPT$(plan_history_rules)"
