@@ -149,8 +149,8 @@ while :; do
     || { sleep "$POLL_SECONDS"; continue; }
 
   if ! jq -n --slurpfile runs "$STATE/runs.jsonl" --slurpfile taskruns "$STATE/taskruns.jsonl" --slurpfile notes "$STATE/notes.jsonl" \
-       --argjson now "$(date +%s)" --arg namespace "$ns" \
-       '{runs: $runs, taskruns: $taskruns, notes: $notes, now: $now, namespace: $namespace}' \
+       --argjson now "$(date +%s)" --arg namespace "$ns" --arg logs_url "${FACTORY_LOGS_URL:-}" \
+       '{runs: $runs, taskruns: $taskruns, notes: $notes, now: $now, namespace: $namespace, logs_url: $logs_url}' \
      | jq -c -f "$DIR/render.jq" > "$STATE/targets.json"; then
     echo "could not render the status" >&2; sleep "$POLL_SECONDS"; continue
   fi

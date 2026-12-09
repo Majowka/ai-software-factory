@@ -38,7 +38,8 @@ FACTORY_REPO_IDS="${FACTORY_REPO_IDS:-}"
 FACTORY_EVENTS="${FACTORY_EVENTS:-issues issue_comment pull_request pull_request_review pull_request_review_comment check_suite}"
 FACTORY_PR_ACTIONS="${FACTORY_PR_ACTIONS:-closed reopened labeled unlabeled}"
 LOOKBACK_HOURS="${LOOKBACK_HOURS:-72}"
-MAX_PAGES="${MAX_PAGES:-10}"
+# Safety limit only: the list is read by time (back to the cutoff), 100 pages = 10000 deliveries, far above READ_HOURS of traffic
+MAX_PAGES="${MAX_PAGES:-100}"
 MAX_REPLAYS="${MAX_REPLAYS:-5}"
 MAX_ATTEMPTS="${MAX_ATTEMPTS:-3}"
 MIN_AGE_SECONDS="${MIN_AGE_SECONDS:-300}"
@@ -156,6 +157,7 @@ list_deliveries() {
         | sub("[+-]00:00$"; "Z") | fromdateiso8601) < $c then "stop" else "more" end' "$W/page.json")" = more ] || { url=""; break; }
     url="$(next_link "$W/page.headers")"
   done
+  log "delivery list: read ${page} request(s), back to $(date -u -d "@$cutoff" +%FT%TZ)"
   if [ -n "$url" ]; then
     oldest="$(jq -s 'map(.at) | min // 0' "$W/deliveries.jsonl")"
     log "delivery list cut at MAX_PAGES=${MAX_PAGES}: reached $(date -u -d "@$oldest" +%FT%TZ), not back to $(date -u -d "@$cutoff" +%FT%TZ)"
