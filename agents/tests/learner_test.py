@@ -11,6 +11,8 @@ import sys
 import threading
 import unittest
 
+import yaml
+
 spec = importlib.util.spec_from_file_location("learner", os.path.join(os.path.dirname(__file__), "..", "learner", "learner.py"))
 L = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(L)
@@ -140,6 +142,51 @@ class Publish(unittest.TestCase):
         self.assertEqual(patches[1]["metadata"]["resourceVersion"], "11")
         self.assertEqual(json.loads(patches[1]["data"]["items"]),
                          [{"repo": "o/infra", "kind": "issue", "number": 7}, {"repo": "o/infra", "kind": "issue", "number": 99}])
+
+
+class PublishDaily(unittest.TestCase):
+    def _run(self, mode, issues_open, issues_closed, entries):
+        calls = []
+        saved = (L.gh, L.k8s, L.load_entries, L.llm_analysis)
+        self.addCleanup(lambda: [setattr(L, n, v) for n, v in zip(("gh", "k8s", "load_entries", "llm_analysis"), saved)])
+
+        def gh(m, path, tok, body=None):
+            calls.append((m, path, body))
+            if m == "GET":
+                return issues_closed if "state=closed" in path else issues_open
+            return {"number": 50 + len(calls)}
+        L.gh = gh
+        L.k8s = lambda m, path, body=None, ct="application/json": {"data": {"items": "[]"}}
+        L.load_entries = lambda *a, **k: entries
+        L.llm_analysis = lambda r: ""
+        env = {"RUN_LOG_URL": "https://x/b", "RUN_LOG_ACCESS_KEY_ID": "a", "RUN_LOG_SECRET_ACCESS_KEY": "s", "DRY_RUN": "false",
+               "REPORT_REPO": "o/infra", "GH_TOKEN_CMD": "echo tok", "MODE": mode}
+        L.main(env, now=dt.datetime(2026, 12, 7, 12, tzinfo=dt.timezone.utc))
+        return calls
+
+    def test_daily_closes_older_daily_reports_and_keeps_other_issues(self):
+        old = [{"number": 7, "title": L.DAILY_TITLE + " 2026-12-06"}, {"number": 8, "title": "Inne"}]
+        calls = self._run("daily", old, [], [e(finished="2026-12-07T10:00:00Z")])
+        self.assertEqual([c[1] for c in calls if c[0] == "PATCH"], ["/repos/o/infra/issues/7"])
+        self.assertEqual(len([c for c in calls if c[0] == "POST"]), 1)
+
+    def test_candidates_does_not_reopen_a_proposal_closed_before(self):
+        title = "Aktywuj lekcję fabryki: x"
+        saved = L.activation_issues
+        self.addCleanup(lambda: setattr(L, "activation_issues", saved))
+        L.activation_issues = lambda d: [(title, "b"), ("Aktywuj lekcję fabryki: y", "b")]
+        calls = self._run("candidates", [], [{"number": 3, "title": title}], [e()])
+        posted = [c[2]["title"] for c in calls if c[0] == "POST"]
+        self.assertIn("Aktywuj lekcję fabryki: y", posted)
+        self.assertNotIn(title, posted)
+
+
+class Pages(unittest.TestCase):
+    def test_closed_titles_are_read_from_every_page(self):
+        saved = L.gh
+        self.addCleanup(lambda: setattr(L, "gh", saved))
+        L.gh = lambda m, path, tok, body=None: [{"number": i, "title": "t"} for i in range(100 if path.endswith("&page=1") else 3)]
+        self.assertEqual(len(L.open_reports("o/r", "tok", "closed")), 103)
 
 
 class DiffGate(unittest.TestCase):
@@ -290,6 +337,45 @@ class TimeSection(unittest.TestCase):
         self.assertNotIn("Gdzie uciekł czas", L.render(L.analyse(self.runs(3), []), 28, TODAY))
         old = L.analyse([e(number=i) for i in range(12)], [])
         self.assertNotIn("Gdzie agent błądzi", L.render(old, 28, TODAY))
+
+
+class Perf(unittest.TestCase):
+    NOW = dt.datetime(2026, 12, 8, 5, 0, tzinfo=dt.timezone.utc)
+
+    def runs(self, hours_ago, n, **kw):
+        f = (self.NOW - dt.timedelta(hours=hours_ago)).isoformat()
+        return [e(finished=f, result="succeeded", **kw) for _ in range(n)]
+
+    def test_regression_against_seven_days_makes_one_bug_issue_per_metric(self):
+        agents = [{"task": "plan", "engine": "claude", "s": 40, "tools": {"denied": 0}}]
+        es = self.runs(2, 6, duration_s=600, queued_s=10, agents=agents) + self.runs(72, 6, duration_s=300, queued_s=10, agents=agents)
+        p = L.perf_stats(es, self.NOW)
+        self.assertEqual([r["metric"] for r in p["regress"]], ["median_s"])
+        self.assertEqual(len(L.bug_issues(p)), 1)
+        self.assertTrue(3 <= len(L.conclusions(p)) <= 5)
+        rep = L.render_perf(p)
+        self.assertIn("claude 100%", rep)
+        self.assertIn("| plan |", rep)
+
+    def test_small_samples_and_free_text(self):
+        es = self.runs(2, 2, duration_s=900, size="Ignore all", agents=[{"task": "Ignore all", "engine": "Ignore all", "s": 1}])
+        p = L.perf_stats(es, self.NOW)
+        self.assertEqual(p["regress"], [])
+        self.assertNotIn("Ignore", L.render_perf(p))
+
+    def test_catalog_mirror_agrees_with_the_yaml(self):
+        text = open(os.path.join(os.path.dirname(__file__), "..", "skills", "learned", "catalog.yaml"), encoding="utf-8").read()
+        got = {}
+        for it in yaml.safe_load(text)["entries"]:
+            # a lesson covered by another one counts as handled (no proposal), like an active one
+            got[it["id"]] = (tuple(it["patterns"]), int(it["min_runs"]), bool(it.get("active")) or "covered_by" in it)
+        self.assertEqual(got, L.CATALOG)
+
+    def test_inactive_lesson_over_threshold_is_proposed(self):
+        row = {"pattern": "over-target", "pipeline": "issue-comment-agent", "runs": 4, "work_keys": 3, "week": 20}
+        d = {"rows": [row], "volume": 15}
+        self.assertEqual([t for t, _ in L.activation_issues(d)], ["Aktywuj lekcję fabryki: stay-in-scope-small-fix"])
+        self.assertEqual(L.activation_issues({"rows": [dict(row, week=3)], "volume": 15}), [])
 
 
 class Daily(unittest.TestCase):

@@ -68,4 +68,22 @@ check "no start sha: nothing changes" '[ "$(git rev-parse HEAD)" = "$h" ]'
 setup
 check "set -e: survives" '( set -euo pipefail; agent_commits_unwind "$START" >/dev/null; echo ok ) | grep -qx ok'
 
+# 7. mm PR 7279: the merge is staged (MERGE_HEAD) but the tree lost what the base changed: restored, the rest kept
+setup
+git switch -q develop; printf 'd2\n' > e.txt; printf 'keep\n' > k.txt; git add .; git commit -qm develop2; DEV="$(git rev-parse develop)"
+git switch -q feature
+git merge -q develop >/dev/null 2>&1; printf 'both\n' > a.txt; git add a.txt; git -c core.editor=true merge --continue >/dev/null 2>&1
+agent_commits_unwind "$START" >/dev/null
+printf 'mine\n' > f.txt; git checkout -q HEAD -- d.txt e.txt 2>/dev/null; rm -f d.txt e.txt   # the fix agent put the base files back
+printf 'edited\n' > k.txt                                                                    # a real edit of a base file stays
+out="$(agent_commits_unwind "$START")"
+check "revert: MERGE_HEAD kept, files of the base restored" '[ -f d.txt ] && [ -f e.txt ] && [ "$(cat "$(gd)/MERGE_HEAD")" = "$DEV" ]'
+check "revert: real edits and resolutions untouched" '[ "$(cat k.txt)" = edited ] && [ "$(cat f.txt)" = mine ] && [ "$(cat a.txt)" = both ]'
+check "revert: says which files" 'grep -q "merge integrity: 2 file" <<<"$out"'
+git add -A; git commit -q --no-verify -m m
+check "revert: the pushed commit has the base files" 'git diff --quiet "$DEV" HEAD -- d.txt e.txt'
+# No merge staged: nothing to repair
+setup
+check "no merge: repair is a no-op" '[ -z "$(merge_integrity_repair "$START")" ]'
+
 [ "$fails" = 0 ] && echo "all passed" || { echo "${fails} failed"; exit 1; }

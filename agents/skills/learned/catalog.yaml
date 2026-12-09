@@ -10,15 +10,21 @@ entries:
     min_runs: 3
     target_metric: fix_rounds
     skill: fix-from-failed-gate
-    active: false
+    active: true
   - id: stay-in-scope-small-fix
     patterns: [over-target]
     min_runs: 3
     target_metric: duration_s
     skill: stay-in-scope-small-fix
     active: false
+  - id: no-repeat-reads
+    patterns: [repeat-reads]
+    min_runs: 3
+    target_metric: repeat_reads
+    skill: no-repeat-reads
+    active: true
   - id: read-with-lsp
-    patterns: [bash-reads, repeat-reads]
+    patterns: [bash-reads]
     min_runs: 3
     target_metric: bash_reads
     covered_by: navigate-code
