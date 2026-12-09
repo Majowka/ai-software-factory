@@ -317,6 +317,24 @@ class T(unittest.TestCase):
         self.assertIn("https://github.com/o/r/blob/x", s)
         self.assertIn("@​kamcio2603", s)
 
+    def test_sanitize_unclosed_html_comment(self):
+        for raw in ("ok <!-- unclosed", "ok <!<!-- nested -->", "a < b and c > d"):
+            s = g.sanitize(raw, "o/r")
+            self.assertNotIn("<!--", s)
+            self.assertNotIn("<", s)
+            self.assertNotIn(">", s)
+
+    def test_sanitize_limit_does_not_split_entity(self):
+        s = g.sanitize("x " * 149 + "xx<y", "o/r", 300)
+        self.assertEqual(s, "x " * 149 + "xx")
+        s = g.sanitize("x " * 148 + "x<", "o/r", 300)
+        self.assertTrue(s.endswith("&lt;"))
+        self.assertEqual(g.sanitize("a < b", "o/r"), "a &lt; b")
+
+    def test_code_text_keeps_angle_brackets(self):
+        self.assertEqual(g.code_text("a < b > `c`"), "a < b > ˋcˋ")
+        self.assertNotIn("ghp_", g.code_text("ghp_" + "b" * 30))
+
     def gate(self, **kw):
         base = {"class": "B", "files": ["tekton/a.yaml", "agents/b.sh"], "b_files": [{"path": "tekton/a.yaml", "controls": "pipelines"},
                 {"path": "agents/b.sh", "controls": "scripts"}], "lines": 40, "n_files": 2, "checked": 2}
@@ -653,10 +671,6 @@ class ExemptAndPinTest(unittest.TestCase):
         mism = two.replace("+  - https://github.com/Majowka/ai-software-factory//agents", "+  - https://github.com/Majowka/ai-software-factory//tekton")
         self.assertFalse(g.pin_change_ok("Majowka/gitops", [f], mism, gh_ok())[0])
 
-if __name__ == "__main__":
-    unittest.main(verbosity=1)
-
-
 def run(name, concl="success", app=15368, slug="github-actions", t="1", status="completed"):
     return {"name": name, "status": status, "conclusion": concl, "started_at": t, "app": {"id": app, "slug": slug}}
 
@@ -725,3 +739,7 @@ class ChecksTest(unittest.TestCase):
         Fake.runs = [run("tests")]
         Fake.status = {"state": "pending", "statuses": [{}]}
         self.assertFalse(self.verdict()[0])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)
