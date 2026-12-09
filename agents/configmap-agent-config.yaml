@@ -3076,6 +3076,7 @@ data:
       # or after being written to a file) cannot hide their workflow writes. An unquoted delimiter whose body has $( or a backtick, and a body
       # that is never closed, stay in the scan too (the shell runs the substitution). mm round 7 (PR 6984): two notes that merely mentioned
       # the path were refused. Only that exact heredoc form is skipped, and only when it is the whole command (a later `bash note.md` could run the body); any other command that names the path and redirects is refused.
+      raw_cmd="$cmd"
       cmd="$(printf '%s\n' "$cmd" | awk '
         function inline_ok(x) {
           # exactly one shape: python3 -c "import json;json.load(open('review.json'))" (the check of a JSON note); quoting is not interpreted, anything else is a runner
@@ -3093,6 +3094,16 @@ data:
       # fd redirects (2>&1, >/dev/null) are no writes
       # a numeric comparison inside a single-quoted program is no redirect: awk '$1>=85' (an unquoted $x>=0, => and -> keep their >; a quoted segment holding another > is not stripped)
       w="$(printf '%s' "$cmd" | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g; s/'"'"'[^'"'"'>]*[$][0-9A-Za-z_]+[[:space:]]*>=[[:space:]]*[0-9]+([[:space:]][^'"'"'>]*)?'"'"'//g')"
+      # A command that is nothing but notes for the run is no workflow edit, whatever its text says (plans and reviews that talk about
+      # .github/workflows are the common case): every line must be a whitelisted statement, so no interpreter, redirect elsewhere or
+      # substitution can hide in it. cd /workspace/out comes first (bare names) or the names are absolute /workspace/out/<name>.
+      nm='(/workspace/out/)?[A-Za-z0-9_-]+\.(md|json|jsonl|txt)'
+      sq="'\"'\"'"
+      seg="(mkdir -p /workspace/out|cd /workspace/out|cat >>? ?${nm} ?<<-? ?[\"']?[A-Za-z_][A-Za-z0-9_]*[\"']?|echo '[^']*(${sq}[^']*)*' >>? ?${nm}|jq \\. ${nm}( ?> ?/dev/null)?|python3 (-I )?-c \"import json;json\\.load\\(open\\('${nm}'\\)\\)\"|echo ok)"
+      # the bodies of quoted-tag heredocs (nothing in them runs) are cut out first; an unclosed one makes the command not a plain note
+      nl="$(printf '%s\n' "$raw_cmd" | awk 'tag != "" { if ($0 == tag) tag = ""; next } { print; if (match($0, /<<-?[ ]*["'"'"'][A-Za-z_][A-Za-z0-9_]*["'"'"'][ ]*$/)) { t = substr($0, RSTART, RLENGTH); gsub(/^<<-?[ ]*["'"'"']|["'"'"'][ ]*$/, "", t); tag = t } } END { if (tag != "") print "UNCLOSED<<" }')"
+      if grep -qE '^[[:space:]]*(mkdir -p /workspace/out[[:space:]]*(&&|;|$)[[:space:]]*)?cd /workspace/out[[:space:]]*(&&|;|$)' <<<"$nl" \
+         && ! grep -vE '^[[:space:]]*$' <<<"$nl" | grep -qvE "^[[:space:]]*${seg}([[:space:]]*(&&|;)[[:space:]]*${seg})*[[:space:]]*;?[[:space:]]*$"; then exit 0; fi
       # a bare file name (plan.json) counts as under /workspace/out only when every cd of the command goes to /workspace/out and that cd comes BEFORE the first redirect (cd /workspace/out && ... > plan.json)
       out_targets='^/workspace/out/([^.$`~]|\.[^.$`~])*$'
       if [ "$(grep -oE '(^|[;&|[:space:]])cd([[:space:]]+[^[:space:];&|]+)?' <<<"$w" | awk '{print $NF}' | tr '\n' ' ')" = "/workspace/out " ] \
