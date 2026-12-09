@@ -22,9 +22,10 @@ sa="${SA_DIR:-/var/run/secrets/kubernetes.io/serviceaccount}"
 k8s="https://${KUBERNETES_SERVICE_HOST:-kubernetes.default.svc}:${KUBERNETES_SERVICE_PORT:-443}"
 # kapi METHOD PATH OUTFILE [curl args]: prints the HTTP code (000 = no response)
 kapi() {
-  local method="$1" path="$2" out="$3"; shift 3
-  curl -sS --connect-timeout 10 --max-time 60 --cacert "$sa/ca.crt" \
-    -H "Authorization: Bearer $(cat "$sa/token")" -o "$out" -w '%{http_code}' -X "$method" "${k8s}${path}" "$@" 2>/dev/null || echo 000
+  local method="$1" path="$2" out="$3" code; shift 3
+  code="$(curl -sS --connect-timeout 10 --max-time 60 --cacert "$sa/ca.crt" \
+    -H "Authorization: Bearer $(cat "$sa/token")" -o "$out" -w '%{http_code}' -X "$method" "${k8s}${path}" "$@" 2>/dev/null)" || true
+  echo "${code:-000}"
 }
 # klist PATH JQ OUT: every item of a paged list, reduced by JQ (one JSON object per line). 0 when all pages came.
 klist() {
@@ -51,10 +52,11 @@ gh_token() {
 # gapi METHOD PATH OUTFILE [curl args]: prints the HTTP code. Runs in $(...) subshells, so it only uses the token;
 # the main loop renews it (gh_token) in this shell, where the renewal is kept.
 gapi() {
-  local method="$1" path="$2" out="$3"; shift 3
+  local method="$1" path="$2" out="$3" code; shift 3
   [ -n "$token" ] || { echo 000; return; }
-  curl -sS --connect-timeout 10 --max-time 60 -H "Authorization: Bearer ${token}" -H 'Accept: application/vnd.github+json' \
-    -o "$out" -w '%{http_code}' -X "$method" "${GITHUB_API:-https://api.github.com}/${path}" "$@" 2>/dev/null || echo 000
+  code="$(curl -sS --connect-timeout 10 --max-time 60 -H "Authorization: Bearer ${token}" -H 'Accept: application/vnd.github+json' \
+    -o "$out" -w '%{http_code}' -X "$method" "${GITHUB_API:-https://api.github.com}/${path}" "$@" 2>/dev/null)" || true
+  echo "${code:-000}"
 }
 # find_comment REPO NUMBER: writes {id, body} of the newest status comment of a bot on the issue / PR to
 # $STATE/found.json ({} when there is none); 1 when the comments could not be read

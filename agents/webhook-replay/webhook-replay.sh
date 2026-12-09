@@ -70,23 +70,28 @@ log() { echo "$(date -u +%FT%TZ) $*"; }
 
 # kapi METHOD PATH OUTFILE [curl args]: prints the HTTP code (000 = no response)
 kapi() {
-  local method="$1" path="$2" out="$3"; shift 3
-  curl -sS --connect-timeout 10 --max-time 60 --cacert "$sa/ca.crt" \
-    -H "Authorization: Bearer $(cat "$sa/token")" -o "$out" -w '%{http_code}' -X "$method" "${k8s}${path}" "$@" 2>/dev/null || echo 000
+  local method="$1" path="$2" out="$3" code; shift 3
+  code="$(curl -sS --connect-timeout 10 --max-time 60 --cacert "$sa/ca.crt" \
+    -H "Authorization: Bearer $(cat "$sa/token")" -o "$out" -w '%{http_code}' -X "$method" "${k8s}${path}" "$@" 2>/dev/null)" || true
+  echo "${code:-000}"
 }
 # App JWT (10 minutes) from gh-app-token.sh in agent-config
 jwt=""
 gh_jwt() { jwt="$(GH_APP_JWT_ONLY=1 bash "${GH_TOKEN_SCRIPT:-/config/gh-app-token.sh}")" && [ -n "$jwt" ]; }
 # gapi METHOD URL OUTFILE HEADERFILE: prints the HTTP code
 gapi() {
+  local code
   : > "$4"
-  curl -sS --connect-timeout 10 --max-time 30 -H "Authorization: Bearer ${jwt}" -H 'Accept: application/vnd.github+json' \
-    -H 'X-GitHub-Api-Version: 2022-11-28' -X "$1" -D "$4" -o "$3" -w '%{http_code}' "$2" 2>/dev/null || echo 000
+  code="$(curl -sS --connect-timeout 10 --max-time 30 -H "Authorization: Bearer ${jwt}" -H 'Accept: application/vnd.github+json' \
+    -H 'X-GitHub-Api-Version: 2022-11-28' -X "$1" -D "$4" -o "$3" -w '%{http_code}' "$2" 2>/dev/null)" || true
+  echo "${code:-000}"
 }
 # el_live: prints the HTTP code of the EventListener (200 when no URL is set)
 el_live() {
+  local code
   [ -n "$EL_LIVE_URL" ] || { echo 200; return; }
-  curl -sS --connect-timeout 5 --max-time 10 -o /dev/null -w '%{http_code}' "$EL_LIVE_URL" 2>/dev/null || echo 000
+  code="$(curl -sS --connect-timeout 5 --max-time 10 -o /dev/null -w '%{http_code}' "$EL_LIVE_URL" 2>/dev/null)" || true
+  echo "${code:-000}"
 }
 # next_link HEADERFILE: the URL of rel="next" in the Link header (empty on the last page)
 next_link() { tr -d '\r' < "$1" | awk 'tolower($1) == "link:"' | tr ',' '\n' | sed -nE 's/.*<([^>]+)>; *rel="next".*/\1/p' | head -1; }

@@ -17,7 +17,7 @@ RESERVED_CMD_RE='\A@ai[ \t\r\n\f]+(?i:size(?:[^0-9A-Za-z_]|\z)|go(?:[ \t\r\n\f]+
 SIZE_CMD_RE='\A@ai[ \t\r\n\f]+(?i:size[ \t\r\n\f]+([sml]))[ \t\r\n\f]*\z'
 # The approval forms of go: `go`, `go <hex7>` (the capture group: the sha7 of the plan, case insensitive), `go!`,
 # `go ahead|on|now` with an optional `.` or `!`. The same forms as the go part of RESERVED_CMD_RE.
-GO_CMD_RE='\A@ai[ \t\r\n\f]+(?i:go)(?:[ \t\r\n\f]+([0-9a-f]{7})|[ \t\r\n\f]*!|[ \t\r\n\f]+(?:ahead|on|now)[ \t\r\n\f]*[.!]?)?[ \t\r\n\f]*\z'
+GO_CMD_RE='\A@ai[ \t\r\n\f]+(?i:go(?:[ \t\r\n\f]+([0-9a-f]{7})|[ \t\r\n\f]*!|[ \t\r\n\f]+(?:ahead|on|now)[ \t\r\n\f]*[.!]?)?)[ \t\r\n\f]*\z'
 # Any comment that starts with `@ai go` as a word (the approval forms and instructions such as `@ai go ahead and refactor`):
 # the scan reads these too, because for a task that waits for approval an instruction that starts with `go` gets one reply
 # "this is not an approval" (the instruction itself is an ordinary one: the EventListener starts its run)

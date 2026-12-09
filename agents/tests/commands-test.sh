@@ -352,10 +352,12 @@ rm -f "$STATE/cmd.scan-now"
 { com 130 kamil User '@ai size l' "$(T 20)" 6; } | jq -s . > "$comments"
 # cut short by MAX_PAGES: since moves only to where the scan stopped
 jq --arg s "$(date -u -d '-1 hour' +%FT%TZ)" '.metadata.annotations["ai-factory/cmd-scan-at"] = $s' "$HB" > "$HB.t" && mv "$HB.t" "$HB"
-touch "$w/more-pages"; CMD_MAX_PAGES=1; cmd_ticks=0; before="$(jq -r '.metadata.annotations["ai-factory/cmd-scan-at"]' "$HB")"
+rm -f "$STATE"/cmd-etag-*; touch "$w/more-pages"; CMD_MAX_PAGES=1; cmd_ticks=0; before="$(jq -r '.metadata.annotations["ai-factory/cmd-scan-at"]' "$HB")"
 cmd_scan > "$w/cut.out" 2>&1
 grep -q "more than 1 pages" "$w/cut.out" && [ "$(jq -r '.metadata.annotations["ai-factory/cmd-scan-at"]' "$HB")" != "$before" ] && ok "MAX_PAGES: a cut-short scan is reported and continues where it stopped" || bad "max pages: $(cat "$w/cut.out")"
-rm -f "$w/more-pages"
+[ -e "$STATE/cmd.scan-now" ] && [ -z "$(ls "$STATE"/cmd-etag-* 2>/dev/null)" ] \
+  && ok "MAX_PAGES: Link rel=next saves no page-1 ETag, the next tick scans again (scan-now)" || bad "multi-page etag/scan-now: $(ls "$STATE" | tr '\n' ' ')"
+rm -f "$w/more-pages" "$STATE/cmd.scan-now"
 # every tick is not a scan: CMD_SCAN_EVERY
 CMD_SCAN_EVERY=5; cmd_ticks=1; : > "$w/gh.log"; cmd_scan; cmd_scan
 [ ! -s "$w/gh.log" ] && ok "scan cadence: not on every tick (CMD_SCAN_EVERY)" || bad "cadence"
