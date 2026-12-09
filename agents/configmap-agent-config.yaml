@@ -3085,16 +3085,22 @@ data:
         match($0, /(^|[^<])<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+/) {
           t = substr($0, RSTART, RLENGTH); quoted = (t ~ /<<-?[[:space:]]*["'"'"']/); sub(/^[^<]?<<-?[[:space:]]*["'"'"']?/, "", t); tag = t; n = 0; subst = 0
           shell = !($0 ~ /^[[:space:]]*((mkdir|cd)[[:space:]]+[^;&|<>]+(&&|;)[[:space:]]*)*(cat|tee)[[:space:]]+(-a[[:space:]]+)?(>>?[[:space:]]*)?["'"'"']?[^[:space:]"'"'"'<>|;&()`]+\.(md|txt|jsonl?)["'"'"']?([[:space:]]*>[[:space:]]*\/dev\/null)?[[:space:]]*<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+["'"'"']?[[:space:]]*$/ || $0 ~ /^[[:space:]]*((mkdir|cd)[[:space:]]+[^;&|<>]+(&&|;)[[:space:]]*)*cat[[:space:]]*<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+["'"'"']?[[:space:]]*>>?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>|;&()`]+\.(md|txt|jsonl?)["'"'"']?[[:space:]]*$/) }
-        END { if (tag != "") flush(); if (nb > 1 && rest ~ /(^|[^[:alnum:]_])(bash|sh|zsh|dash|source|python[0-9.]*|node|ruby|perl|eval|exec|xargs|php)([^[:alnum:]_]|$)|(^|[;&|[:space:]])\.[[:space:]]+[^[:space:]]|(^|[;&|[:space:]])\.\//) for (i = 0; i < ns; i++) print skipped[i] }')"
+        END { if (tag != "") flush(); r = rest; gsub(/(python[0-9.]*|node|ruby|perl)[[:space:]]+-[ce]/, "", r); if (nb > 1 && r ~ /(^|[^[:alnum:]_])(bash|sh|zsh|dash|source|python[0-9.]*|node|ruby|perl|eval|exec|xargs|php)([^[:alnum:]_]|$)|(^|[;&|[:space:]])\.[[:space:]]+[^[:space:]]|(^|[;&|[:space:]])\.\//) for (i = 0; i < ns; i++) print skipped[i] }')"
       grep -qE '\.github/workflows' <<<"$cmd" || exit 0
       # fd redirects (2>&1, >/dev/null) are no writes
-      w="$(printf '%s' "$cmd" | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g')"
+      # comparison operators are no redirects either: awk '$1>=85', a => or -> in text
+      w="$(printf '%s' "$cmd" | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g; s/>=//g; s/=>//g; s/->//g')"
+      # a bare file name (plan.json) counts as under /workspace/out only when every cd of the command goes to /workspace/out (cd /workspace/out && ... > plan.json)
+      out_targets='^/workspace/out/([^.$`~]|\.[^.$`~])*$'
+      if [ "$(grep -oE '(^|[;&|[:space:]])cd[[:space:]]+[^[:space:];&|]+' <<<"$w" | awk '{print $NF}' | sort -u | tr '\n' ' ')" = "/workspace/out " ]; then
+        out_targets='^(/workspace/out/)?([^./$`~-]|\.[^./$`~])([^.$`~/]|\.[^.$`~/])*$'
+      fi
       # Plain redirects whose every target is under /workspace/out/ (the notes of the run: plan, review, summary, json) write no workflow, whatever the text says
       # (mm 2026-12-08: echo "...workflows..." > /workspace/out/plan.json was refused). Any write verb or a target elsewhere keeps the scan below.
       if ! grep -qE '(^|[;&|(`[:space:]])(tee|cp|mv|rm|install|patch|truncate|ln)[[:space:]]|sed[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-[a-zA-Z]*i|perl[[:space:]]+-[a-zA-Z]*i|git[[:space:]]+(checkout|restore|apply|rm|mv)' <<<"$w" \
          && ! grep -qE '(^|[^[:alnum:]_])(bash|sh|zsh|dash|source|python[0-9.]*|node|ruby|perl|eval|exec|xargs|php|awk|dd|env|find)([^[:alnum:]_]|$)|of=|(^|[;&|[:space:]])\.[[:space:]]+[^[:space:]]|(^|[;&|[:space:]])\.\/' <<<"$w" \
          && grep -qE '>' <<<"$w" \
-         && ! grep -oE '>>?[[:space:]]*[^[:space:]]*' <<<"$w" | sed -E 's/^>>?[[:space:]]*//; s/^["'"'"']//' | grep -qvE '^/workspace/out/([^.$`~]|\.[^.$`~])*$'; then exit 0; fi
+         && ! grep -oE '>>?[[:space:]]*[^[:space:]]*' <<<"$w" | sed -E 's/^>>?[[:space:]]*//; s/^["'"'"']//' | grep -qvE "$out_targets"; then exit 0; fi
       # Any redirect is a write once the command (without the skipped note bodies) names the workflows path: judging the target text
       # (quotes, escaped newlines, >&file, $var, cd into the directory) is a never-ending list of bypasses, so the target is not parsed.
       grep -qE '>|(^|[;&|(`[:space:]])(tee|cp|mv|rm|install|patch|truncate|ln)[[:space:]]|sed[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-[a-zA-Z]*i|perl[[:space:]]+-[a-zA-Z]*i|git[[:space:]]+(checkout|restore|apply|rm|mv)' <<<"$w" || exit 0
