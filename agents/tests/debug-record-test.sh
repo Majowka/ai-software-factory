@@ -93,6 +93,29 @@ c="$w/workspace/out/debug/plan-claude.jsonl"
 [ -s "$c" ] && grep -q 'why' "$c" && ! grep -q abcdefghijklmnopqrstuvwx "$c" || fail "claude record: $(cat "$c" 2>/dev/null)"
 ok "claude: transcript with thinking, bearer value scrubbed"
 
+# agy (A6): the prompt, the result of the call and the session file it wrote, scrubbed; no credential file of agy read
+mkdir -p "$w/home/.gemini/antigravity" "$w/agyauth"; echo '{"refresh":"x"}' > "$w/agyauth/token.json"
+AGY_AUTH_B64="$(tar -czf - -C "$w/agyauth" token.json | base64 -w0)"
+cat > "$w/bin/agy" <<STUB
+#!/usr/bin/env bash
+case "\$*" in *"-p /usage"*) echo '{}'; exit 0 ;; esac
+echo '{"step":"Bearer abcdefghijklmnopqrstuvwx agy step","tool":"read"}' > "$w/home/.gemini/antigravity/session-1.json"
+echo '{"refresh_token":"NOTTHISONE"}' > "$w/home/.gemini/antigravity/oauth-token.json"
+echo '{"status":"SUCCESS","response":"agy did the work","num_turns":2,"usage":{"input_tokens":5,"output_tokens":3}}'
+STUB
+chmod +x "$w/bin/agy"
+: > "$w/workspace/out/agent-tasks.jsonl"; : > "$w/log"; rm -rf "$w/workspace/out/debug"
+(cd "$w/repo" && PATH="$w/bin:$PATH" HOME="$w/home" AGY_AUTH="$AGY_AUTH_B64" AGENT_ENGINE_FIXED=agy AGENT_STALL_MINUTES=0 \
+  bash "$w/agent-run.sh" implement 60 "$w/log" "do the task Bearer abcdefghijklmnopqrstuvwx" > "$w/run.out" 2>&1) || true
+a="$w/workspace/out/debug/implement-agy.jsonl"
+[ -s "$a" ] || fail "no agy record: $(cat "$w/run.out")"
+grep -q '"k":"agy-result"' "$a" && grep -q 'agy did the work' "$a" || fail "agy result missing: $(head -c 400 "$a")"
+grep -q 'agy step' "$a" && grep -q '"k":"session-file"' "$a" || fail "agy session file missing: $(head -c 600 "$a")"
+grep -q 'NOTTHISONE' "$a" && fail "a credential file of agy was read"
+grep -q abcdefghijklmnopqrstuvwx "$a" && fail "token in the agy record"
+[ -s "$w/workspace/out/debug/implement-prompt-agy.log" ] || fail "no agy prompt record"
+ok "agy: prompt, result and session file saved, credential files skipped, scrubbed"
+
 # AGENT_DEBUG=0
 rm -rf "$w/workspace/out/debug"; echo AGENT_DEBUG=0 >> "$w/config/routing.env"
 run implement

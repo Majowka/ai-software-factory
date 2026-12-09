@@ -11,5 +11,6 @@ configMapGenerator:
   - name: learned-skills
     literals:
       - .keep=no learned skills yet
-    # files:
-    #   - <skill>.SKILL.md=<skill>/SKILL.md
+    files:
+      - fix-from-failed-gate.SKILL.md=fix-from-failed-gate/SKILL.md
+      - no-repeat-reads.SKILL.md=no-repeat-reads/SKILL.md

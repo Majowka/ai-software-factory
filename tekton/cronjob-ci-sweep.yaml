@@ -1,0 +1,74 @@
+# Every 30 minutes (minutes 13 and 43, off the other jobs): starts the automatic CI fix for red Renovate / Dependabot pull
+# requests that the factory has not answered (the check_suite trigger only sees CI that finishes while it is deployed).
+# Script and rules: agents/ci-sweep/ci-sweep.sh (ConfigMap ci-sweep). DRY_RUN=true only logs.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: ci-sweep
+  namespace: agents
+spec:
+  schedule: "13,43 * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 480
+      template:
+        spec:
+          serviceAccountName: ci-sweep
+          restartPolicy: Never
+          volumes:
+            - name: script
+              configMap:
+                name: ci-sweep
+            - name: config
+              configMap:
+                name: agent-config
+          containers:
+            - name: sweep
+              image: ghcr.io/majowka/factory-agent:latest
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 64Mi
+              env:
+                - name: SWEEP_REPOS
+                  value: "Majowka/mesh-manager"
+                - name: MIN_AGE_MINUTES
+                  value: "30"
+                - name: MAX_START
+                  value: "3"
+                - name: DRY_RUN
+                  value: "false"
+                - name: HOME
+                  value: /tmp
+                - name: NAMESPACE
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.namespace
+                - name: GITHUB_APP_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: github-app
+                      key: app-id
+                - name: GITHUB_APP_INSTALLATION_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: github-app
+                      key: installation-id
+                - name: GITHUB_APP_PRIVATE_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: github-app
+                      key: private-key.pem
+              command: [bash, /script/ci-sweep.sh]
+              volumeMounts:
+                - name: script
+                  mountPath: /script
+                  readOnly: true
+                - name: config
+                  mountPath: /config
+                  readOnly: true

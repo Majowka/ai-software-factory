@@ -126,6 +126,9 @@ passes 'cat a.txt > out.go'
 passes "$(printf "cat > internal/router.go <<'EOF'\npackage x\ncat internal/a.go\nhead -n 3 b.go\nEOF")"
 passes "$(printf "python3 - <<-EOF\n\tcat a.py\n\tEOF\ngrep -rn Route internal --include=*.go | head -50")"
 refused "$(printf "cat > r.go <<'EOF'\npackage x\nEOF\nsed -n 1,30p client_test.go")"
+passes "$(printf "cat /workspace/review-context.md")"
+passes "$(printf "cat .git/MERGE_HEAD; git grep -n '^<<<<<<<' | head -3")"
+passes "$(printf "cat /workspace/start-sha")"
 refused "$(printf "cat <<< foo\ncat internal/a.go")"
 refused "$(printf "echo \$((1 << n))\ncat internal/a.go")"
 refused "$(printf "cat > r.go <<'EOF'\npackage x\ncat internal/a.go")"
@@ -254,11 +257,17 @@ assert cmds.get("Read") == "bash /config/read-guard.sh", cmds
 assert 'FACTORY_LSP_READ_GATE="$lsp_read_gate"' in d["agent-run.sh"] and 'policy_has "$task" nav && [ -n "$lsp_plugins" ]' in d["agent-run.sh"], "run_claude does not set FACTORY_LSP_READ_GATE from the policy and lsp_plugins"
 PYR
 seq 1 400 > "$w/repo/big.go"; seq 1 40 > "$w/repo/small.go"; seq 1 400 > "$w/repo/big.md"
+mkdir -p "$w/repo/vendor/x" "$w/repo/node_modules/y"; seq 1 400 > "$w/repo/vendor/x/v.go"; seq 1 400 > "$w/repo/types.d.ts"; seq 1 400 > "$w/repo/a.pb.go"
 git -C "$w/repo" add -A
 rgate() { jq -cn --arg s "$1" --arg f "$2" '{session_id: $s, tool_name: "Read", tool_input: {file_path: $f}}' | FACTORY_LSP_READ_GATE="${3-1}" bash "$w/lsp-gate.sh" read; }
 r_refused() { out="$(rgate "$@")"; [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out" 2>/dev/null)" = deny ] && jq -r '.hookSpecificOutput.permissionDecisionReason' <<<"$out" | grep -q 'not allowed here' || { echo "FAIL: read not refused: $*" >&2; exit 1; }; }
 r_passes() { [ -z "$(rgate "$@")" ] || { echo "FAIL: read refused: $*" >&2; exit 1; }; }
 r_refused r1 "$w/repo/big.go"
+rgate_lim() { jq -cn --arg s "$1" --arg f "$2" --argjson l "$3" '{session_id: $s, tool_name: "Read", tool_input: {file_path: $f, offset: 1, limit: $l}}' | FACTORY_LSP_READ_GATE="$4" bash "$w/lsp-gate.sh" read; }
+[ -z "$(rgate_lim rs1 "$w/repo/big.go" 100 soft)" ] || { echo "FAIL: soft gate refused a ranged read" >&2; exit 1; }
+[ -n "$(rgate_lim rs2 "$w/repo/big.go" 400 soft)" ] || { echo "FAIL: soft gate passed a wide range" >&2; exit 1; }
+[ -n "$(rgate_lim rs3 "$w/repo/big.go" 100 1)" ] || { echo "FAIL: hard gate passed a ranged read" >&2; exit 1; }
+r_passes rv "$w/repo/vendor/x/v.go"; r_passes rv "$w/repo/types.d.ts"; r_passes rv "$w/repo/a.pb.go"   # vendored, stubs, generated: not gated
 r_passes r2 "$w/repo/small.go"; r_passes r2 "$w/repo/big.md"; r_passes r2 "$w/repo/new_file.go"
 r_passes r3 "$w/repo/big.go" ""                         # no LSP plugins in the session (review of a pull request): never gated
 mark r4; r_passes r4 "$w/repo/big.go"                   # after one LSP call
@@ -394,7 +403,12 @@ deny = [("Edit", "/workspace/repo/.github/workflows/ci-backend.yml"), ("Write", 
         # A cat/tee heredoc is executable input when piped or chained, not harmless file content.
         ("Bash", "cat <<'E' | bash\ncp /tmp/x .github/workflows/ci.yml\nE"),
         ("Bash", "cat > /tmp/workflow.sh <<'E'; bash /tmp/workflow.sh\ncp /tmp/x .github/workflows/ci.yml\nE"),
-        ("Bash", "cat > /tmp/workflow.sh <<'E'\ncp /tmp/x .github/workflows/ci.yml\nE\nbash /tmp/workflow.sh")]
+        ("Bash", "cat > /tmp/workflow.sh <<'E'\ncp /tmp/x .github/workflows/ci.yml\nE\nbash /tmp/workflow.sh"),
+        ("Bash", "cat > a.md <<'E'\ncp x .github/workflows/ci.yml\nE\n. a.md"), ("Bash", "cat <<'E' > a.md\ncp x .github/workflows/ci.yml\nE\nbash a.md"),
+        ("Bash", "cat <<'E' > a.md; bash a.md\ncp x .github/workflows/ci.yml\nE"),
+        ("Bash", "echo \"x\" > /workspace/out/../repo/.github/workflows/ci.yml"), ("Bash", "echo x > /workspace/out/a; cp x .github/workflows/ci.yml"),
+        ("Bash", "echo x > /workspace/out/a; python3 -c \"open('.github/workflows/ci.yml','w').write('x')\""), ("Bash", "echo x > /workspace/out/a; dd of=.github/workflows/ci.yml"),
+        ("Bash", "d=../repo/.github/workflows; echo x > /workspace/out/$d/ci.yml"), ("Bash", "echo x > /workspace/out/a; bash s.sh # .github/workflows")]
 allow = [("Edit", "/workspace/repo/backend/app.py"), ("Edit", "/workspace/repo/.github/CODEOWNERS"),
          ("Bash", "cat .github/workflows/ci-backend.yml"), ("Bash", "grep -n shard .github/workflows/ci-backend.yml 2>&1 | head"),
          ("Bash", "sed -n 1,20p .github/workflows/ci-backend.yml"), ("Bash", "ls .github/workflows >/dev/null"),
@@ -404,7 +418,18 @@ allow = [("Edit", "/workspace/repo/backend/app.py"), ("Edit", "/workspace/repo/.
          ("Bash", "cat > /workspace/out/plan.md <<'EOF'\nNote: the guard says .github/workflows is off limits\nEOF"),
          ("Bash", "cat > \"/workspace/out/plan.md\" <<'EOF'\nNote: the guard says .github/workflows is off limits\nEOF"),
          ("Bash", "cat > notes.md <<'END-NOTE'\nsee .github/workflows/ci.yml\nEND-NOTE"),
-         ("Bash", "cat > notes.md <<E\nplain mention of .github/workflows\nE")]
+         ("Bash", "cat > notes.md <<E\nplain mention of .github/workflows\nE"),
+         # false refusals of 2026-12-07 (113 refusals in 24 h): note written to review.md/plan.md with the redirect after the heredoc, a $var path, mkdir before, tee, a harmless command after
+         ("Bash", "cat <<'EOF' > /workspace/out/review.md\nthe guard blocks > .github/workflows\nEOF"),
+         ("Bash", "cat > \"$OUT/review.md\" <<'EOF'\nthe guard blocks > .github/workflows\nEOF"),
+         ("Bash", "mkdir -p /workspace/out && cat > /workspace/out/plan.md <<'EOF'\nthe guard blocks > .github/workflows\nEOF"),
+         ("Bash", "tee /workspace/out/review.md > /dev/null <<'EOF'\nthe guard blocks > .github/workflows\nEOF"),
+         ("Bash", "cat > /workspace/out/review.md <<'EOF'\nthe guard blocks > .github/workflows\nEOF\nwc -l /workspace/out/review.md"),
+         # 2026-12-08 (11 false refusals after the first fix): cd/mkdir chains before the heredoc, a second heredoc to .json, echo into /workspace/out
+         ("Bash", "mkdir -p /workspace/out; cd /workspace/repo; cat > /workspace/out/plan.md <<'EOF'\nthe guard blocks > .github/workflows\nEOF"),
+         ("Bash", "cd /workspace/out && cat > review.json <<'EOF'\nthe guard blocks > .github/workflows\nEOF"),
+         ("Bash", "cat > /workspace/out/a.md <<'EOF'\n.github/workflows\nEOF\ncat > /workspace/out/b.json <<'EOF'\n.github/workflows\nEOF"),
+         ("Bash", "echo \"the guard refuses .github/workflows edits\" > /workspace/out/plan.json")]
 for t, a in deny:
     h = run(t, a)
     assert h and h["permissionDecision"] == "deny", (t, a, h)
