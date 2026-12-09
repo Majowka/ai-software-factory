@@ -44,7 +44,18 @@ def step_state:
      elif (.terminated.exitCode // 1) == 0 then "done" else "failed" end)
   else "pending" end;
 
-.now as $now | .namespace as $ns | .notes as $notes | .runs as $allruns
+def logs_link($base; $ns; $run; $from; $to):
+  # Grafana Explore on the pod logs of the run (Loki keeps them after the pods are gone); empty when FACTORY_LOGS_URL is not set
+  if ($base // "") == "" then ""
+  else
+    ({a: {datasource: "grafanacloud-logs",
+          queries: [{refId: "A", expr: "{namespace=\"\($ns)\", pod=~\"\($run)-.+-pod\"}", queryType: "range",
+                     datasource: {type: "loki", uid: "grafanacloud-logs"}}],
+          range: {from: (($from - 300) * 1000 | floor | tostring), to: (($to + 900) * 1000 | floor | tostring)}}} | tojson | @uri) as $panes
+    | "[pod logs in Grafana](\($base | rtrimstr("/"))/explore?schemaVersion=1&orgId=1&panes=\($panes))"
+  end;
+
+.now as $now | .namespace as $ns | .logs_url as $logsurl | .notes as $notes | .runs as $allruns
 # A TaskRun started on its own (no PipelineRun label) has no run: from_entries rejects a null key
 | (.taskruns | map(select(.run != null)) | group_by(.run) | map({key: .[0].run, value: .}) | from_entries) as $trs
 | [.runs[] | select(.shown != false and (.pending | not) and .repo != null and .number != null and .number != "")
@@ -157,8 +168,8 @@ def step_state:
      # What the comment says apart from the running durations: the comment is edited only when this changes
      stage: {run: $run.name, finished: $finished, ok: $ok, reason: ($run.cond.reason // ""),
        stages: [$stages[] | {key, state}], pr: $pr, pushed: ($ann["ai-factory/pushed"] // ""),
-       verify: ($ann["ai-factory/verify"] // ""), activity: $activity,
-       engines: [$ann | to_entries[] | select(.key | test("^ai-factory/(engine|calls)-")) | "\(.key)=\(.value)"] | sort},
+       verify: ($ann["ai-factory/verify"] // ""), activity: $activity, resumenote: $resumenote,
+       engines: [$ann | to_entries[] | select(.key | test("^ai-factory/(engine|calls|tools)-")) | "\(.key)=\(.value)"] | sort},
      text: (
        ( if $finished | not then
            ":hourglass_flowing_sand: **Running**\(if $current then ": \($current.key | stage_label($run.pipeline))" else "" end)"
@@ -198,7 +209,9 @@ def step_state:
           ] | join("\n"))
        + (if $finished and ($ok | not) then
             "\n\n\(if $failedstage.message == null and $run.cond.message then "`\($run.cond.message | oneline | gsub("`"; "'"))`\n\n" else "" end)"
-            + "Logs while the run is kept (about an hour): `tkn pipelinerun logs \($run.name) -n \($ns)`"
+            + (logs_link($logsurl; $ns; $run.name; ($run.created | ts // $now); ($t1 // $now)) as $l
+               | if $l != "" then "Logs (kept in Loki): \($l). While the run is kept (about an hour): `tkn pipelinerun logs \($run.name) -n \($ns)`"
+                 else "Logs while the run is kept (about an hour): `tkn pipelinerun logs \($run.name) -n \($ns)`" end)
           else "" end)
        + $resumenote
        + "\n\n<sub>Run `\($run.name)` (\($run.pipeline)\(if $run.mode != "" and $run.mode != "comment" then ", \($run.mode)" else "" end))"

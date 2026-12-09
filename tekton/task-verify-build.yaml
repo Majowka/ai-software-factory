@@ -24,6 +24,10 @@ spec:
     - name: max-fix-attempts
       type: string
       default: "3"
+    - name: run-name
+      type: string
+      default: ""
+      description: "Name of the PipelineRun (the pipeline passes $(context.pipelineRun.name)), used as the run id of the factory.task events of the agent calls here"
     - name: factory-config
       type: string
       default: ""
@@ -71,6 +75,8 @@ spec:
           # scheduling, a node under load shares CPU by requests.
           cpu: "4"
       env:
+        - name: FACTORY_TEL_RUN
+          value: $(params.run-name)
         - name: REPO_FULL_NAME
           value: $(params.repo-full-name)
         - name: VERIFY_COMMAND
@@ -136,6 +142,8 @@ spec:
         }
         build_secs() { local t="${VERIFY_BUILD_TIMEOUT:-30m}" n; n="${t%[smh]}"; case "$t" in *m) echo $((n * 60));; *h) echo $((n * 3600));; *) echo "$n";; esac; }
         rm -f "$OUT/verify-note.md" "$OUT/verify-failed" "$OUT/self-review.md" "$OUT/regression-check.md" "$OUT/no-auto-merge" "$OUT/ci-gates.md" "$OUT/stub-scan.md" "$OUT/oom"
+        # The dependency guard (dep-downgrade-guard.py) ran before this task: its merge hold survives the clean-up above
+        [ -f "$OUT/dep-hold" ] && touch "$OUT/no-auto-merge"
         # Notes for the status comment on the issue / PR (run-note.sh)
         run_note() { :; }
         [ -f /config/run-note.sh ] && source /config/run-note.sh
@@ -153,6 +161,9 @@ spec:
         agent_commits_unwind() { :; }
         [ -f /config/agent-commits.sh ] && source /config/agent-commits.sh
         unwind() { [ -s /workspace/start-sha ] && agent_commits_unwind "$(cat /workspace/start-sha)"; return 0; }
+        # While a merge of the base is staged the pipeline owns the git state: the fix agent is told so (mm PR 7279: a reviewer
+        # that read the merge as "not made" sent the fix agent to redo it, and the tree lost the base's changes)
+        git_note() { if [ -s "$(git rev-parse --git-dir)/MERGE_HEAD" ]; then printf '\n\nGit state: the change is a merge of the base branch that the pipeline made and keeps staged. Do not run git merge, reset, checkout, restore, stash, commit or rebase and do not undo the merge; a remark about how the merge was made is not yours. Edit files only.\n\n'; fi; }
         on_exit() {
           if declare -F review_reap >/dev/null; then review_reap; fi
           proc_sweep "end of verify"
@@ -219,6 +230,15 @@ spec:
           if grep -q '^### What changed and why' .agent-pr-description.md && [ "$(wc -c < .agent-pr-description.md)" -le 20000 ]; then
             mv .agent-pr-description.md "$OUT/pr-description.md"; echo "=== The fix agent refreshed the pull request description ==="
           else rm -f .agent-pr-description.md; echo "=== .agent-pr-description.md without the sections of a description: dropped ==="; fi
+        }
+        # The fix agent's replies to self-review remarks (capped at 2 KB), passed to the follow-up self-review; never committed.
+        take_review_reply() {
+          if [ ! -L .agent-review-reply.md ] && [ -f .agent-review-reply.md ] && [ -s .agent-review-reply.md ]; then
+            head -c 2048 .agent-review-reply.md > "$OUT/review-reply.md"
+          else
+            rm -f "$OUT/review-reply.md"
+          fi
+          rm -f .agent-review-reply.md
         }
 
         if [ -f /workspace/skip ]; then echo "Nothing to do"; exit 0; fi
@@ -320,7 +340,27 @@ spec:
           # never the tree that the build runs in
           git add -A -- . ':(exclude)**/target/**'
           local snapshot; snapshot="$(git write-tree)"
-          git diff --cached HEAD > "$diff_file"
+          # The diff of the pull request only. After a merge of the base branch (staged, MERGE_HEAD) HEAD is the old tip of the
+          # branch, so the diff against HEAD would hold all of the base branch's changes (run 76ecdb16: 989 of 4030 lines read);
+          # against the base's tip it holds just what this change adds, conflict resolutions included.
+          local diff_base=HEAD
+          if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then diff_base=MERGE_HEAD; fi
+          git diff --cached "$diff_base" > "$diff_file"
+          # A change of dependencies or build configuration (major upgrades, removed APIs and classes, changed defaults) goes to a
+          # reviewer above Haiku: Haiku said ok to such pull requests that the independent review then blocked (mm#7172)
+          unset AGENT_MODEL_MIN_SONNET
+          if git diff --cached --name-only "$diff_base" | grep -qE '(^|/)(package\.json|package-lock\.json|yarn\.lock|pnpm-lock\.yaml|go\.mod|pyproject\.toml|requirements[^/]*\.txt|uv\.lock|poetry\.lock|Cargo\.toml|pom\.xml|tailwind\.config\.[a-z]+|postcss\.config\.[a-z]+|vite\.config\.[a-z]+|tsconfig[^/]*\.json)$'; then export AGENT_MODEL_MIN_SONNET=1; echo "Self-review: dependency or build configuration change, model at least Sonnet"; fi
+          # A big change gets a deeper review: Sonnet, 10 minutes and 30 tool calls instead of Haiku, 6 and 15 (mm#7269: 920 lines in 17 files
+          # reviewed by Haiku in 8 tool calls, the independent review then found 5 majors in code the diff only touched from outside;
+          # mm#7271 the same for a missing CI check). Lock files, generated code and the OpenAPI snapshot do not count.
+          review_minutes="${SELF_REVIEW_MINUTES:-6}"; review_calls=15
+          local big_lines big_files
+          big_lines="$(git diff --cached --numstat "$diff_base" -- . ':(exclude,glob)**/*.lock' ':(exclude,glob)**/*-lock.json' ':(exclude,glob)**/*-lock.yaml' ':(exclude,glob)**/*.generated.*' ':(exclude,glob)**/openapi.json' | awk '{a+=$1+$2} END{print a+0}')"
+          big_files="$(git diff --cached --name-only "$diff_base" -- . ':(exclude,glob)**/*.lock' ':(exclude,glob)**/*-lock.json' ':(exclude,glob)**/*-lock.yaml' ':(exclude,glob)**/*.generated.*' ':(exclude,glob)**/openapi.json' | wc -l)"
+          if [ "$big_lines" -gt "${SELF_REVIEW_BIG_LINES:-250}" ] || [ "$big_files" -gt "${SELF_REVIEW_BIG_FILES:-6}" ]; then
+            export AGENT_MODEL_MIN_SONNET=1; [ "$review_minutes" -ge 10 ] || review_minutes=10; review_calls=30
+            echo "Self-review: big change (${big_lines} lines, ${big_files} files): at least Sonnet, ${review_minutes} minutes, ${review_calls} tool calls"
+          fi
           # Later rounds: check the earlier remarks against what the fix changed, instead of reviewing everything again
           if [ -n "${last_review_tree:-}" ] && [ -s "$OUT/self-review.md" ]; then
             git diff "$last_review_tree" "$snapshot" > /workspace/self-review-delta.diff
@@ -330,6 +370,12 @@ spec:
 
         Previous review:
         $(cat "$OUT/self-review.md")"
+            if [ -s "$OUT/review-reply.md" ]; then
+              previous="${previous}
+
+        The author's reply to the earlier remarks:
+        $(cat "$OUT/review-reply.md")"
+            fi
           fi
           last_review_tree="$snapshot"
           local stubs_note=""
@@ -340,18 +386,24 @@ spec:
 
         "
           fi
-          rm -f "$OUT/self-review.md"
+          rm -f "$OUT/self-review.md" "$OUT/review-reply.md"
           echo "=== Self-review round ${round} ($(wc -l < "$diff_file") diff lines) ==="
           run_note activity "self-review, round ${round}"
           REVIEW_PROMPT="You are a senior reviewer. Another engineer made the change below in this repository (the working tree at ${review_tree} has it applied; the diff against the last commit is in ${diff_file}). The build and tests of the repository (${cmd}) run in parallel with your review and their result is not known yet: do not run them, and do not raise anything that a build or a test would show by itself (a failing test, a syntax error); review the code.
 
-        ${stubs_note}Decide whether this change can be merged as it is. A good change gets VERDICT: ok; do not look for something to say. Read the diff with the Read tool (not cat in bash), then open the changed code, its callers and its tests; do not run any tests. You have 5 minutes and at most 15 tool calls: write a first version of /workspace/out/self-review.md after your first few reads, then refine it; read whole functions in one go instead of many small slices. Check, in this order:
+        $([ -s "$(git rev-parse --git-dir)/MERGE_HEAD" ] && printf '%s ' "The change is a merge of the base branch into the pull request branch (the second parent of HEAD in ${review_tree} is the base tip); the pipeline made that merge and owns the git state. Judge the merge result: conflict resolutions, and that the base branch's own changes are all still in the tree (a file the base changed that is back in its older state is a blocker). Never raise the way the merge was made.")The diff in ${diff_file} holds only the changes of this pull request (not the base branch). Read all of it, in as many Read calls with offset and limit as it needs, before you write a verdict: the first line is VERDICT: ok only when you have read the whole diff. If you could not (it is too long for your budget), write exactly 'VERDICT: unsure' and one line saying which part you did not read; that is not a remark.
+
+        ${stubs_note}Decide whether this change can be merged as it is. A good change gets VERDICT: ok; do not look for something to say. Read the diff with the Read tool (not cat in bash), then open the changed code, its callers and its tests; do not run any tests. You have $((review_minutes - 1)) minutes and at most ${review_calls} tool calls: write a first version of /workspace/out/self-review.md after your first few reads, then refine it; read whole functions in one go instead of many small slices. Check, in this order:
         1. Root cause: does the change fix the cause of the problem described in the task, or only hide a symptom (a retry, a broad try/except, a guard in the wrong layer, an early return)? Follow the failing path through the real code, including other processes or workers that run the same code.
         2. Correctness of the new code: error and rollback paths, transactions and sessions, async/await and threads, None/empty values, existing callers.
         3. Tests: would the new or changed tests fail without the fix? A test that only exercises a mock or a fake of the very thing that broke proves nothing.
         4. Scope: requirements of the task that are not done; changes the task did not ask for.
         5. Acceptance criteria, when the plan has them: go through them one by one. A criterion is met when the change makes it true and, for a testable one, the test named for it exists and would fail without the change. An unmet criterion, or a testable one without such a test, is a major remark that names the criterion number.
         5b. Requested points, always: split what the task asks for (the issue, or the comment that started this run, in the task text below) into its separate points; a comment that names several files, functions, tests or counters is several points. Check each point against the diff. A point that the change does not address and that the plan did not reject under 'Not doing' is a major remark that quotes the point (for example: two tests were asked for and the diff changes one). A point that the task itself leaves out on purpose (named under 'Known limitations', or the task or plan says 'scope: partial') is not a remark. This check applies even when the plan has no acceptance criteria.
+
+        6. Typical misses of reviews like this one, check them when the diff touches them: (a) a dependency upgrade (a major version, or a changed default): look up what the new major removed or renamed (CSS utility classes, config keys, imports, APIs) and grep the repository for each use that remains; the test must exercise the real thing (for CSS: compile it). (b) a new i18n key t('...'): it exists under the same path in every language file. (c) a response type that is a union (ApiResponse<T>): success is checked before .data. (d) an endpoint that returns new data: filtered by what the caller may access, and without deleted items. (e) a test that goes through a closure or an empty AsyncMock instead of the real query and commit, or leaves module globals changed.
+
+        7. What the diff only touches from outside (the independent review that follows reads the whole repository and finds these): for each new or changed field, setting, environment variable, counter, key or generated file, name every place that consumes or must follow it, and open those places that are not in the diff (grep or LSP findReferences): the callers and the probes or helpers that build the same object, validation of input that comes from outside (environment, config, JSON), every failure path (one of several targets failing, a partial result) and the aggregate counters or metrics they feed, the export of the new data (telemetry, API, panel), and for a generated file or a snapshot the CI check that it is up to date. A consumer that is left out, or an input that is not validated, is a major remark with the concrete case.
 
         Write /workspace/out/self-review.md and nothing else (do not modify any other file, do not run git commit or gh). Its first line is exactly 'VERDICT: fix' when there is at least one blocker or major remark, otherwise exactly 'VERDICT: ok'. Then one numbered line per remark, in the form '1. [blocker] path:line: <concrete case: input or state, and the wrong result it gives>. Fix: <how>' (use [major] for a major one).
         - blocker: the change does not fix the cause of the task, or it breaks existing behaviour, loses or corrupts data, or crashes in a normal case.
@@ -364,9 +416,17 @@ spec:
         $(task_context)${previous}"
           # Hard budget: a self-review of one change must stay short; a review cut off by the timeout keeps what it wrote
           git worktree remove --force "$review_tree" 2>/dev/null || true
-          git worktree add -q --detach "$review_tree" "$(git -c user.name=factory -c user.email=factory@localhost commit-tree "$snapshot" -p HEAD -m self-review)"
+          # A staged merge (MERGE_HEAD) is committed as a merge, so the reviewer sees the merge of the base and not "no merge parent"
+          local -a ctp=(-p HEAD); local mhp; if [ -s "$(git rev-parse --git-dir)/MERGE_HEAD" ]; then while read -r mhp; do [ -n "$mhp" ] && ctp+=(-p "$mhp"); done < "$(git rev-parse --git-dir)/MERGE_HEAD"; fi
+          git worktree add -q --detach "$review_tree" "$(git -c user.name=factory -c user.email=factory@localhost commit-tree "$snapshot" "${ctp[@]}" -m self-review)"
           # own session: the whole process group can be stopped with it (the agent has children of its own)
-          ( cd "$review_tree" && exec setsid env AGENT_ROUTE_TAG=SELF bash /config/agent-run.sh review "${SELF_REVIEW_MINUTES:-6}m" /workspace/self-review.log - <<<"$REVIEW_PROMPT" ) > /workspace/self-review-run.log 2>&1 &
+          # The language server of TypeScript runs the tsserver of node_modules: the worktree is a bare checkout, so give it the ones
+          # of the working tree (the build may not have installed them yet; the image then has its own typescript)
+          while IFS= read -r pj; do
+            nm="${pj%package.json}node_modules"
+            [ -d "$nm" ] || continue; [ -e "$review_tree/$nm" ] || ln -s "$(pwd)/$nm" "$review_tree/$nm" 2>/dev/null || true
+          done < <(git ls-files -- 'package.json' '*/package.json')
+          ( cd "$review_tree" && exec setsid env AGENT_ROUTE_TAG=SELF bash /config/agent-run.sh review "${review_minutes}m" /workspace/self-review.log - <<<"$REVIEW_PROMPT" ) > /workspace/self-review-run.log 2>&1 &
           review_pid=$!
         }
         # Stops a review that is no longer wanted (the tree changed under it, the step ends)
@@ -551,6 +611,7 @@ spec:
         The task:
         $(task_context)"
                   bash /config/agent-run.sh fix 20m /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 124) ;; 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; *) echo "The agent exited with $arc (not a time limit): failing the step, never reporting it as a success"; exit 1 ;; esac; echo "Continuing"; }
+                  unwind  # commits the fix agent made itself and a merge it undid (agent-commits.sh)
                   rm -f .agent-summary.md .agent-pr.txt
                   take_regression_file; take_desc_file
                   continue
@@ -567,7 +628,7 @@ spec:
               if { [ "$verdict" -eq 1 ] || [ "$verdict" -eq 2 ]; } && [ "$review_fixes" -lt "$SELF_REVIEW_FIX_ROUNDS" ] && [ "$(date +%s)" -lt "$deadline" ] && [ ! -s "$OUT/agent-denied" ]; then
                 review_fixes=$((review_fixes + 1))
                 echo "=== Self-review asks for changes, asking the agent to fix them (round ${review_fixes}/${SELF_REVIEW_FIX_ROUNDS}) ==="
-                PROMPT="A reviewer checked your change in this repository and found problems. Fix them in the code and tests; the build must still pass: ${cmd}
+                PROMPT="A reviewer checked your change in this repository and found problems. Fix them in the code and tests; the build must still pass: ${cmd}$(git_note)
 
         Stay within the scope of the task and of the change: edit only the files the change already touches, files in the same directories and files the plan names. A remark that needs a change anywhere else is out of scope: do not implement it, say so in one line in .agent-review-reply.md. Edits outside that scope are reverted by the pipeline.
 
@@ -579,7 +640,9 @@ spec:
         The task:
         $(task_context)"
                 bash /config/agent-run.sh fix "${VERIFY_REVIEW_FIX_MINUTES:-10}m" /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 124) ;; 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; *) echo "The agent exited with $arc (not a time limit): failing the step, never reporting it as a success"; exit 1 ;; esac; echo "Continuing"; }
-                rm -f .agent-summary.md .agent-pr.txt .agent-review-reply.md
+                unwind  # commits the fix agent made itself and a merge it undid (agent-commits.sh)
+                take_review_reply
+                rm -f .agent-summary.md .agent-pr.txt
                 take_regression_file; take_desc_file
                 reverted="$(scope_guard "${last_review_tree:?}")"
                 if [ -n "$reverted" ]; then
@@ -691,7 +754,7 @@ spec:
           fi
           attempt=$((attempt + 1))
           echo "=== Build failed, asking the agent to fix it (attempt ${attempt}) ==="
-          PROMPT="The build and tests of this repository fail after your changes. Fix the code so that this command passes: ${cmd}
+          PROMPT="The build and tests of this repository fail after your changes. Fix the code so that this command passes: ${cmd}$(git_note)
 
         Keep the change minimal and within the scope of the task: repair the code the change touches rather than adding files in other components. You have 10 minutes and at most 40 tool calls: open only the files the remarks or the failure name, change them, run one targeted test, stop. Do not explore other components. Do not delete or weaken tests just to make them pass. Re-run the failing tests to check your fix, not the whole command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; $(desc_note)${script_note}$([ "${#scope_forbidden[@]}" -gt 0 ] && printf '\n\n        These files are outside the scope of the change and must stay as they are (edits to them are reverted): %s. Repair the code that uses them instead.' "${scope_forbidden[*]}")
 
@@ -699,7 +762,8 @@ spec:
         $(tail -n 150 "$LOG")${oom_note}${review_note}"
           git add -A -- . ':(exclude)**/target/**'; fix_base="$(git write-tree)"
           bash /config/agent-run.sh fix "${VERIFY_BUILD_FIX_MINUTES:-10}m" /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 124) ;; 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; *) echo "The agent exited with $arc (not a time limit): failing the step, never reporting it as a success"; exit 1 ;; esac; echo "Continuing"; }
-          rm -f .agent-review-reply.md
+          unwind  # commits the fix agent made itself and a merge it undid (agent-commits.sh)
+          take_review_reply
           rm -f .agent-summary.md .agent-pr.txt
           take_regression_file; take_desc_file
           # The fix also answered review remarks: the same scope as a review-only fix (edits elsewhere are put back and listed)

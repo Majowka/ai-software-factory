@@ -41,6 +41,30 @@ for name, f in filters:
         for text in ("@ai please fix", "@ai", "@ai\nsecond line"):
             check(f"{name}: {pat!r} matches {text!r}", re.search(pat, text) is not None)
 
+# --- case-insensitive @ai triage / @ai review routing (issue #427) ---
+by_name = dict(filters)
+def comment_matches(trig_name, text):
+    f = by_name[trig_name]
+    pos = [m.replace("\\\\", "\\") for m in re.findall(r"(?<!!)body\.comment\.body\.matches\('([^']+)'\)", f)]
+    neg = [m.replace("\\\\", "\\") for m in re.findall(r"!body\.comment\.body\.matches\('([^']+)'\)", f)]
+    pos = [p for p in pos if not p.startswith("\\A@ai")]
+    neg = [p for p in neg if not p.startswith("\\A@ai")]
+    return bool(pos) and all(re.search(p, text) is not None for p in pos) and all(re.search(p, text) is None for p in neg)
+
+for text in ("@ai triage", "@ai Triage", "@ai TRIAGE", "@ai Triage focus on auth", "@ai\tTrIaGe\nmore"):
+    check(f"issue-triage matches {text!r}", comment_matches("issue-triage", text))
+    check(f"issue-comment excludes {text!r}", not comment_matches("issue-comment", text))
+for text in ("@ai triaged", "@ai please fix"):
+    check(f"issue-triage ignores {text!r}", not comment_matches("issue-triage", text))
+    check(f"issue-comment matches {text!r}", comment_matches("issue-comment", text))
+
+for text in ("@ai review", "@ai Review", "@ai REVIEW", "@ai Review focus on auth", "@ai\tReViEw\nmore"):
+    check(f"pr-review-request matches {text!r}", comment_matches("pr-review-request", text))
+    check(f"pr-conversation-comment excludes {text!r}", not comment_matches("pr-conversation-comment", text))
+for text in ("@ai reviewer", "@ai please fix"):
+    check(f"pr-review-request ignores {text!r}", not comment_matches("pr-review-request", text))
+    check(f"pr-conversation-comment matches {text!r}", comment_matches("pr-conversation-comment", text))
+
 # --- pr-auto-review (automatic review in mode observe): the CEL filter, translated to Python, and the wiring ---
 import os
 root = os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[1])))
@@ -72,6 +96,25 @@ check("pr-auto-review: binding is in the kustomization", "triggerbinding-pr-auto
 cm = yaml.safe_load(open(os.path.join(root, "agents/configmap-agent-config.yaml")))["data"]["review.env"]
 check("pr-auto-review: REVIEW_AUTO_REPOS lists the repositories of the automatic review (infrastructure, gitops, ai-software-factory)",
       'REVIEW_AUTO_REPOS="Majowka/infrastructure Majowka/gitops Majowka/ai-software-factory"' in cm)
+
+# --- new-issue (#264): automatic runs for the three main factory repositories (not factory-canary) ---
+ni = trigs.get("new-issue")
+check("new-issue: trigger exists", bool(ni))
+if ni:
+    ni_flt = " ".join(p["value"] for ic in ni["interceptors"] for p in ic.get("params", []) if p["name"] == "filter")
+    m = re.search(r"body\.repository\.full_name\s+in\s+\[([^\]]+)\]", ni_flt)
+    repos = re.findall(r"'([^']+)'", m.group(1)) if m else []
+    check("new-issue: covers ai-software-factory, mesh-manager and infrastructure (not factory-canary)",
+          set(repos) == {"Majowka/ai-software-factory", "Majowka/mesh-manager", "Majowka/infrastructure"})
+
+# --- ci-failure: automatic CI fix also on dependency bot branches ---
+cf = trigs.get("ci-failure")
+check("ci-failure: trigger exists", bool(cf))
+if cf:
+    cf_flt = " ".join(p["value"] for ic in cf["interceptors"] for p in ic.get("params", []) if p["name"] == "filter")
+    for pre in ("issue-", "renovate/", "dependabot/"):
+        check(f"ci-failure: branch prefix {pre} accepted", f"startsWith('{pre}')" in cf_flt)
+    check("ci-failure: no catch-all on every branch", "startsWith('')" not in cf_flt)
 
 print(f"{fails} failure(s)")
 sys.exit(1 if fails else 0)

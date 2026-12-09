@@ -1,6 +1,6 @@
 ---
 name: go-test
-description: Build, test and change Go code. Use when you edit .go files or a Go module (go.mod, possibly in a subdirectory): find the module, run go vet and the narrowest go test first, keep tests deterministic, and respect the repo's formatting.
+description: "Build, test and change Go code. Use when you edit .go files or a Go module (go.mod, possibly in a subdirectory): find the module, run go vet and the narrowest go test first, keep tests deterministic, and respect the repo's formatting."
 ---
 
 # Go modules and tests
@@ -18,7 +18,7 @@ description: Build, test and change Go code. Use when you edit .go files or a Go
    do not reformat files you did not change.
 5. **Tests**: table-driven where the neighbours are, `t.Helper()` in helpers, `t.TempDir()` instead of fixed paths, no
    `time.Sleep` for synchronisation (use channels, contexts or the repo's fake clock), no dependence on test order or on the
-   network. A bug fix gets a test that fails without it; run it both ways.
+   network. For a bug fix, write and run the failing regression test before applying the fix (red → green).
 6. **Errors and concurrency**: return errors instead of panicking, wrap with `%w`, check every returned error; pass a
    `context.Context` as the first parameter the way the surrounding code does; close what you open (`defer`); every goroutine
    you start has a way to stop.

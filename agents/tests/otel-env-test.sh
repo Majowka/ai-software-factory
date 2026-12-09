@@ -46,5 +46,23 @@ pr-review-agent-7465058316-review-pod pr-review-agent-7465058316 pr-review-agent
 pr-comment-agent-i7464394242-handle-pr-comment-pod pr-comment-agent-i7464394242 pr-comment-agent
 pr-review-agent-auto-7170-abcdefabcdef-review-pod pr-review-agent-auto-7170-abcdefabcdef pr-review-agent
 NAMES
+# FACTORY_TEL_RUN (PipelineRun name) wins over a cut pod name (63 characters + hash) and over an unrecognised one
+HOSTNAME=pr-comment-agent-conflic7a73e3b4d5f6-handle-pr-comment-pod FACTORY_TEL_RUN=pr-comment-agent-conflicts-pr7000-r1x2z
+[ "$(otel_run_id)" = "pr-comment-agent-conflicts-pr7000-r1x2z" ] || fail "run id from FACTORY_TEL_RUN: $(otel_run_id)"
+[ "$(otel_pipeline)" = "pr-comment-agent" ] || fail "pipeline from FACTORY_TEL_RUN: $(otel_pipeline)"
+HOSTNAME=x-pod FACTORY_TEL_RUN=pr-review-agent-7492308794
+[ "$(otel_run_id)" = "pr-review-agent-7492308794" ] || fail "run id from FACTORY_TEL_RUN, odd pod name"
+# an empty FACTORY_TEL_RUN (verify-build run-name default) falls back to the pod name
+HOSTNAME=pr-review-agent-7465058316-review-pod FACTORY_TEL_RUN=""
+[ "$(otel_run_id)" = "pr-review-agent-7465058316" ] || fail "empty FACTORY_TEL_RUN must fall back to the pod name"
+unset FACTORY_TEL_RUN
 rm -rf "$w"
 echo "otel env test passed"
+
+# FACTORY_OTLP_ENDPOINT must not be exported to the engine's environment: tests run by an agent on this repo would post fake
+# factory.task events (rc 1/124 from stubs) to the prod collector. telemetry.env is sourced outside `set -a`.
+grep -qF '[ -f /config/telemetry.env ] && source /config/telemetry.env; set +a' "$repo_root/agents/configmap-agent-config.yaml" \
+  && fail "telemetry.env is sourced under set -a (exported to the engine and its tests)"
+grep -qxF '    [ -f /config/telemetry.env ] && source /config/telemetry.env' "$repo_root/agents/configmap-agent-config.yaml" \
+  || fail "telemetry.env sourcing line not found"
+echo "ok: telemetry.env not exported"

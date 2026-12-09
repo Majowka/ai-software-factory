@@ -120,6 +120,26 @@ data:
       gh auth setup-git
     }
   pr-body.sh: |
+    # plan_tick <plan-done file>: stdin = plan.md, stdout = the plan with the steps of the '### Implementation plan' checklist that the
+    # agent reported ticked. The file (.agent-plan-done of the agent, plan-done.txt in out) has one line per step, counted from 1 in the
+    # order of the checklist: `3` or `3 done` (ticks `- [ ]` to `- [x]`), `4 not done: <reason>` (stays open, the reason is added).
+    # Only top-level items count. Without the file, for a step it does not name, or for a status it does not know (e.g. a cut off `2 not`), the plan stays as it is: only what the agent said it did is ticked.
+    plan_tick() {
+      local f="${1:-}"
+      if [ ! -s "$f" ]; then cat; return 0; fi
+      awk -v f="$f" '
+        BEGIN { while ((getline l < f) > 0) {
+          if (match(l, /^[[:space:]]*[0-9]+/)) { n = substr(l, RSTART, RLENGTH) + 0; r = substr(l, RLENGTH + 1); sub(/^[[:space:]]+/, "", r)
+            if (r ~ /^not[[:space:]]+done/) { sub(/^not[[:space:]]+done[[:space:]]*:?[[:space:]]*/, "", r); gsub(/[\r`<>]/, "", r); st[n] = "no"; why[n] = substr(r, 1, 200) } else if (r == "" || r ~ /^done[[:space:]]*$/) st[n] = "yes" } } }
+        /^###[[:space:]]+Implementation plan/ { sec = 1; print; next }
+        /^###/ { sec = 0 }
+        sec && /^[-*][[:space:]]+\[[ xX]\][[:space:]]/ {
+          i++
+          if (st[i] == "yes") sub(/\[[ xX]\]/, "[x]")
+          else if (st[i] == "no" && why[i] != "") { sub(/\[[ xX]\]/, "[ ]"); $0 = $0 " _(not done: " why[i] ")_" }
+        }
+        { print }'
+    }
     # pr_body_verify: the sections of a description written from the verify outputs in /workspace/out (verification note, CI gates,
     # self-review); pr_body and pr_body_refresh (a later run replaces the sections of the first run) print the same text.
     pr_body_verify() {
@@ -165,7 +185,7 @@ data:
       fi
       pr_body_verify
       if [ -s "$out/plan.md" ]; then
-        printf '\n<details><summary>Plan</summary>\n\n'; cap 6000 < "$out/plan.md"; printf '\n</details>\n'
+        printf '\n<details><summary>Plan</summary>\n\n'; plan_tick "$out/plan-done.txt" < "$out/plan.md" | cap 6000; printf '\n</details>\n'
       fi
       if [ -s "$out/engines.txt" ]; then
         printf '\n---\n_Opened by the AI factory. Agents: %s._\n' "$(sort -u "$out/engines.txt" | paste -sd ',' | sed 's/,/, /g')"
@@ -230,7 +250,7 @@ data:
       fi
       rm -f "$f.verify" "$f.plan" "$f.usage" "$f.oldbody"
       if [ -s /workspace/out/verify-note.md ] && pr_body_verify > "$f.verify" 2>/dev/null && [ -s "$f.verify" ]; then vf="$f.verify"; fi
-      if [ -s /workspace/out/plan.md ]; then head -c 6000 /workspace/out/plan.md | iconv -f utf-8 -t utf-8 -c > "$f.plan" 2>/dev/null && [ -s "$f.plan" ] && pf="$f.plan"; fi
+      if [ -s /workspace/out/plan.md ]; then plan_tick /workspace/out/plan-done.txt < /workspace/out/plan.md | head -c 6000 | iconv -f utf-8 -t utf-8 -c > "$f.plan" 2>/dev/null && [ -s "$f.plan" ] && pf="$f.plan"; fi
       # The footer sums every run that worked on the pull request (the old footer's marker lists the runs before this one)
       if [ -f /config/usage-footer-total.sh ]; then printf '%s\n' "$body" > "$f.oldbody"; ( source /config/usage-footer-total.sh && usage_footer_total "$f.oldbody" ) > "$f.usage" 2>/dev/null || true; [ -s "$f.usage" ] && uf="$f.usage"; fi
       body="$(printf '%s\n' "$body" | pr_body_splice "$( [ -s "$f.capped" ] && echo "$f.capped" )" "$vf" "$pf" "$uf")" || { echo "pr_body_refresh: the description has not the factory's sections, left as it is"; return 0; }
@@ -327,6 +347,9 @@ data:
     AGENT_ENGINE_PLAN=claude
     AGENT_ENGINE_IMPLEMENT=opencode
     AGENT_ENGINE_IMPLEMENT_BUG=claude
+    # Free model (opencode-free) by default for code-writing tasks of these sizes on these repositories, bugs included (2026-12-08)
+    FREE_DEFAULT_SIZES="S M"
+    FREE_DEFAULT_REPOS=Majowka/mesh-manager
     # agy is NOT a routing default: its plan of S requests took 233-799 s against 17-36 s on Sonnet (mm #7158-#7160, 2026-12-07),
     # so it stays the last resort (LLM_LAST_RESORT) and an explicit `engine:agy` label. Re-try only after the cause is found.
     AGENT_ENGINE_FIX=opencode
@@ -391,6 +414,10 @@ data:
     LLM_SLOTS_OPENCODE_FREE=2
     OPENCODE_FREE_MODEL=opencode/deepseek-v4.1-flash-free
     OPENCODE_FREE_STALL_MINUTES=8
+    # Wall-clock limit of one free-model attempt: after it Claude takes the task (it ran 12-19 min on 2026-12-08)
+    OPENCODE_FREE_MAX_SECONDS=360
+    # Dependency work (installs, lock files, builds) on the free default: its own, longer cap (mm #7348: cut at 360 s while working)
+    OPENCODE_FREE_MAX_SECONDS_DEPS=900
     OPENCODE_FREE_FALLBACK_MODEL=haiku
     # Claude Max 5x: the limit is usage per 5 h window, not parallel calls; Claude falls back to OpenCode when it hits it.
     LLM_SLOTS_CLAUDE=5
@@ -424,10 +451,10 @@ data:
     ROUTER_SPEED_OPENCODE=1
     ROUTER_SPEED_CLAUDE=1
     ROUTER_SPEED_AGY=0.6
-    # Review (ROUTER_REVIEW_SPEED_<ENGINE>, default 1): the review does not count to the run time, so agy is preferred (1.2 > 1):
-    # it reviews while its window is free (above the AGY_MIN_* reserve) and takes Claude's load off; Claude (the fallback of an agy
-    # review that cannot run) and OpenCode when agy is blocked. 0.8 = the earlier setting (agy only when Claude is above its mix threshold).
-    ROUTER_REVIEW_SPEED_AGY=1.2
+    # Review (ROUTER_REVIEW_SPEED_<ENGINE>, default 1): 0.8 = Claude reviews while fresh, agy only when Claude is above its mix threshold.
+    # 1.2 (agy preferred, 2026-12-07) made the review a daily-report regression: agy review median 306 s against 27 s on Claude, so
+    # pr-review-agent went from 103 s to 268 s (infrastructure#2300). Claude review of size S is on Haiku, so the quota cost is small.
+    ROUTER_REVIEW_SPEED_AGY=0.8
     ROUTER_HOME_BONUS=1.1
     ROUTER_CLAUDE_SOFT=0.4
     CLAUDE_MIX_5H_PCT=35
@@ -506,15 +533,30 @@ data:
       esac
     }
     policy_has() { case " $(policy_parts "$1") " in *" $2 "*) return 0 ;; *) return 1 ;; esac; }
-    # agent_policy_prompt <TASK>: the paragraphs of the task, each one starting with a blank line
+    # agent_policy_prompt <TASK> [engine]: the paragraphs of the task, each one starting with a blank line
     agent_policy_prompt() {
-      local part
+      local part eng="${2:-${engine:-}}"
       for part in $(policy_parts "$1"); do
         case "$part" in
-          nav) printf '\n\n%s' "Finding the code (required, the pipeline enforces it): in Go, Python and TypeScript files use the LSP tool (lsp with operation documentSymbol, findReferences, goToDefinition or incomingCalls, filePath, line, character; 1-based, line 1 and character 1 for documentSymbol; in Claude Code it is named LSP and its schema is already loaded, there is no ToolSearch). Before you read a source file of more than 150 lines call documentSymbol on it and read only the range you need with the read tool (offset and limit; the lines in LSP answers count from 0, add 1). Before you change or rename a function, method, type or constant call findReferences on it and read the uses your change touches. Use goToDefinition instead of grepping a name through the repository, and grep only for text that is not a symbol (messages, config keys, file names). If an LSP call fails, say so in one line and carry on with the read tool; workspaceSymbol returns nothing here, skip it. Never print parts of files in bash (sed -n, cat, head, tail, nl): the pipeline refuses it; use the read tool with offset and limit, and do not read the same range twice." ;;
+          nav)
+            if [ "$eng" = agy ]; then
+              printf '\n\n%s' "Reading code (required, the pipeline enforces it): read files with the read tool (offset and limit), not with sed -n, cat, head, tail or nl in bash, which are refused; find symbols with grep -n and read only the range you need. Do not read the same range twice."
+            else
+              printf '\n\n%s' "Finding the code (required, the pipeline enforces it; do this BEFORE your first read of any Go, Python or TypeScript file: the read tool REFUSES the first read of a source file of more than 150 lines until the session has made one LSP call, and a repeated read is refused again, so your first tool call on such a file is LSP documentSymbol (filePath, line 1, character 1), then read only the range it shows): in Go, Python and TypeScript files use the LSP tool (lsp with operation documentSymbol, findReferences, goToDefinition or incomingCalls, filePath, line, character; 1-based, line 1 and character 1 for documentSymbol; in Claude Code it is named LSP and its schema is already loaded, there is no ToolSearch). Before you read a source file of more than 150 lines call documentSymbol on it and read only the range you need with the read tool (offset and limit; the lines in LSP answers count from 0, add 1). Before you change or rename a function, method, type or constant call findReferences on it and read the uses your change touches. Use goToDefinition instead of grepping a name through the repository, and grep only for text that is not a symbol (messages, config keys, file names). If an LSP call fails, say so in one line and carry on with the read tool; workspaceSymbol returns nothing here, skip it. Never print parts of files in bash (sed -n, cat, head, tail, nl): the pipeline refuses it; use the read tool with offset and limit, and do not read the same range twice."
+            fi ;;
           readonly) printf '\n\n%s' "Reading code (required, the pipeline enforces it): read files with the read tool (offset and limit), not with sed -n, cat, head, tail or nl in bash, which are refused; find symbols with grep -n and read only the range you need. This review has no language server (it runs on code of a pull request), so there is no lsp tool; do not read the same range twice." ;;
-          plan) printf '\n\n%s' "Make the plan usable without another search (required): every checklist step names where the change goes as path/to/file.ext:Symbol lines A-B (the function, method, type or constant, with its first and last line, from the LSP answers you already have), and every test step gives the exact command that runs only that test (go test -run TestName ./pkg/path, vitest run path/to/file.test.ts, pytest path/to/test_file.py::test_name), not a whole suite. The implementer starts from these locations and commands and does not search again, so list the files you read to find them only as far as they are needed for a step. Do not put go vet, golangci-lint, gofmt, any linter or whole-suite test command (go test without -run, pytest without a test id) in a step or in checks: the implement session is not allowed to run them (a hook refuses the call and the run counts it as denied), and the verify step after it runs the complete checks." ;;
-          tests) printf '\n\n%s' "Tests and reading (the pipeline enforces the test rule): in this session run only the targeted tests that cover your change, ONCE after all your edits, as one command that names every test you changed or added (pytest f1.py::t1 f2.py::t2, or -k 'a or b'; go test -run 'TestA|TestB' ./pkg; vitest run f1.test.ts f2.test.ts), and run it again only if it failed. Do not run a whole test suite, the race detector over the repository, go vet, golangci-lint, gofmt -l or the project's lint and CI targets: the verify step after you runs the complete checks, and a second run here only costs time. If the plan names a file as path:Symbol lines A-B, go straight to it: read that range with the read tool (offset and limit) and edit, without grep or documentSymbol for files the plan names, and make your first LSP call before your first edit: LSP findReferences on the main symbol the plan names for that edit (filePath, line and character of its name; one call shows the callers and the tests your change touches; the pipeline refuses the first edit of a Go, Python or TypeScript file until the session has made one LSP call; use LSP for every other file you touch too). Read the ranges you need in one turn with parallel read calls and make your first edit within your first few turns; do not plan at length before it. Do not re-read a file or a range you already read: the pipeline refuses an identical second read." ;;
+          plan)
+            if [ "$eng" = agy ]; then
+              printf '\n\n%s' "Make the plan usable without another search (required): every checklist step names where the change goes as path/to/file.ext:Symbol lines A-B (the function, method, type or constant, with its first and last line), and every test step gives the exact command that runs only that test (go test -run TestName ./pkg/path, vitest run path/to/file.test.ts, pytest path/to/test_file.py::test_name), not a whole suite. The implementer starts from these locations and commands and does not search again, so list the files you read to find them only as far as they are needed for a step. Do not put go vet, golangci-lint, gofmt, any linter or whole-suite test command (go test without -run, pytest without a test id) in a step or in checks: the implement session is not allowed to run them (a hook refuses the call and the run counts it as denied), and the verify step after it runs the complete checks."
+            else
+              printf '\n\n%s' "Make the plan usable without another search (required): every checklist step names where the change goes as path/to/file.ext:Symbol lines A-B (the function, method, type or constant, with its first and last line, from the LSP answers you already have), and every test step gives the exact command that runs only that test (go test -run TestName ./pkg/path, vitest run path/to/file.test.ts, pytest path/to/test_file.py::test_name), not a whole suite. The implementer starts from these locations and commands and does not search again, so list the files you read to find them only as far as they are needed for a step. Do not put go vet, golangci-lint, gofmt, any linter or whole-suite test command (go test without -run, pytest without a test id) in a step or in checks: the implement session is not allowed to run them (a hook refuses the call and the run counts it as denied), and the verify step after it runs the complete checks."
+            fi ;;
+          tests)
+            if [ "$eng" = agy ]; then
+              printf '\n\n%s' "Tests and reading (the pipeline enforces the test rule): in this session run only the targeted tests that cover your change, ONCE after all your edits, as one command that names every test you changed or added (pytest f1.py::t1 f2.py::t2, or -k 'a or b'; go test -run 'TestA|TestB' ./pkg; vitest run f1.test.ts f2.test.ts), and run it again only if it failed. Do not run a whole test suite, the race detector over the repository, go vet, golangci-lint, gofmt -l or the project's lint and CI targets: the verify step after you runs the complete checks, and a second run here only costs time. If the plan names a file as path:Symbol lines A-B, go straight to it: read that range with the read tool (offset and limit) and edit without searching again. Read the ranges you need in one turn with parallel read calls and make your first edit within your first few turns; do not plan at length before it. Do not re-read a file or a range you already read: the pipeline refuses an identical second read."
+            else
+              printf '\n\n%s' "Tests and reading (the pipeline enforces the test rule): in this session run only the targeted tests that cover your change, ONCE after all your edits, as one command that names every test you changed or added (pytest f1.py::t1 f2.py::t2, or -k 'a or b'; go test -run 'TestA|TestB' ./pkg; vitest run f1.test.ts f2.test.ts), and run it again only if it failed. Do not run a whole test suite, the race detector over the repository, go vet, golangci-lint, gofmt -l or the project's lint and CI targets: the verify step after you runs the complete checks, and a second run here only costs time. If the plan names a file as path:Symbol lines A-B, go straight to it: read that range with the read tool (offset and limit) and edit, without grep or documentSymbol for files the plan names, and make your first LSP call before your first edit: LSP findReferences on the main symbol the plan names for that edit (filePath, line and character of its name; one call shows the callers and the tests your change touches; the pipeline refuses the first edit of a Go, Python or TypeScript file until the session has made one LSP call; use LSP for every other file you touch too). Read the ranges you need in one turn with parallel read calls and make your first edit within your first few turns; do not plan at length before it. Do not re-read a file or a range you already read: the pipeline refuses an identical second read."
+            fi ;;
           deps) printf '\n\n%s' "Dependencies: installing is ALLOWED here for a dependency task: the pod has network access to the package registry, and 'sandbox' or 'cannot install' is not a reason to stop (verify installs the same way). The rule 'do not install packages' applies to tools you merely want for convenience. When the task IS a dependency change (a version bump or a major migration of a package, e.g. a Renovate pull request) you install and lock it: Node: run in the directory of the package.json, npm install <pkg>@<version> (or edit the version in package.json and run npm install; npm install --package-lock-only regenerates only the lock file; the env already sets --ignore-scripts, no audit) so that package.json AND package-lock.json change together, add or remove the companion packages the migration needs (e.g. @tailwindcss/postcss for Tailwind v4) and update the config files the new major requires; never edit package-lock.json by hand and never use --force or --legacy-peer-deps to get past a conflict you do not understand (say it in the answer). Npm install scripts are off (npm_config_ignore_scripts) and the registry is the one of the pod, do not set another one. Python: change the pin in the repository's requirements file and install it into the prepared venv (uv pip install --only-binary :all: -r <file>, wheels only: no build code of a new package runs here) to check that it resolves; Go: go get <module>@<version> and go mod tidy in that module only. Commit nothing yourself: the pipeline commits package.json, package-lock.json and the other files you changed. If the install fails (network, peer conflict), copy the error lines into the answer: do not work around it by vendoring or deleting the lock file. On a dependency pull request (Renovate or Dependabot, a title like 'bump X to vN') NEVER lower the version the pull request raises, in package.json or a requirements file, and never leave a companion file (e2e/package.json, plugin packages, the lock file) on the old major to make a build pass: the pipeline reverts such a change and stops the run. If the bump cannot be made to work, change nothing and answer with one line that starts 'Not fixable:' and names the reason (the error, the incompatible package); for a peer conflict write it as 'Not fixable: peer conflict: <package> requires <range of the bumped package>' (e.g. typescript-eslint needs TypeScript below 6.1), so that a person sees what blocks the bump."
         esac
       done
@@ -576,6 +618,7 @@ data:
     # runs again anyway; 34 of 101 reads were repeats). Every plan names the code and the targeted test; implement and fix run only that test.
     # The Bash hook deny-full-suite.sh enforces the test rule for Claude Code (FACTORY_TARGETED_TESTS, set in run_claude); OpenCode only gets the paragraph.
     # The shared agent policy (agent-policy.sh: one table for every task); a missing file is loud, never silent
+    base_prompt="$prompt"
     if [ -f /config/agent-policy.sh ]; then
       source /config/agent-policy.sh
       prompt="${prompt}$(agent_policy_prompt "$task")"
@@ -586,16 +629,34 @@ data:
     fi
     # The engines read the prompt from this file on stdin (claude -p and opencode run both take a piped prompt)
     prompt_file="$(mktemp)"
+    agy_usage_cache="$(mktemp)"; rm -f "$agy_usage_cache"
     # Dependency pull request: the agent may not lower the version a bump raised (dep-downgrade-guard.py), checked when this script ends
     dep_guard_run() {
       case "$task" in IMPLEMENT|FIX|CI_FIX) ;; *) return 0 ;; esac
       [ -f /workspace/dep-pr ] && [ -s /workspace/start-sha ] && [ -f /config/dep-downgrade-guard.py ] || return 0
-      python3 /config/dep-downgrade-guard.py /workspace/repo "$(cat /workspace/start-sha)" /workspace/out 2>&1 | tee -a "$log" || true
+      python3 /config/dep-downgrade-guard.py /workspace/repo "$(cat /workspace/start-sha)" /workspace/out /workspace/dep-pr 2>&1 | tee -a "$log" || true
     }
-    trap 'rm -f "$prompt_file"; dep_guard_run' EXIT; printf '%s' "$prompt" > "$prompt_file"
+    agent_cleanup() {
+      local f
+      if declare -F stall_guard_stop >/dev/null; then stall_guard_stop || true; fi
+      if declare -F engine_cleanup >/dev/null; then engine_cleanup || true; fi
+      if declare -F llm_slot_release >/dev/null; then llm_slot_release; fi
+      dep_guard_run
+      for f in "${prompt_file:-}" "${engine_sid_file:-}" "${usage_file:-}" "${tools_file:-}" "${denied_file:-}" "${stall_flag:-}" "${agy_usage_cache:-}" "${engine_rc_file:-}"; do
+        if [ -n "$f" ]; then rm -f "$f"; fi
+      done
+      return 0
+    }
+    trap 'agent_cleanup' EXIT
+    trap 'exit 143' TERM
+    trap 'exit 130' INT
+    printf '%s' "$prompt" > "$prompt_file"
     # Dependency work (policy part `deps`): the registry of the pod, no install scripts of other people's packages, the same npm cache as the verify gate (env_frontend)
     export npm_config_ignore_scripts=true npm_config_audit=false npm_config_fund=false npm_config_update_notifier=false npm_config_cache="${npm_config_cache:-${HOME}/.cache/npm}"
-    set -a; source /config/routing.env; [ -f /config/telemetry.env ] && source /config/telemetry.env; set +a
+    set -a; source /config/routing.env; set +a
+    # telemetry.env is NOT exported: FACTORY_OTLP_ENDPOINT is for this script only (otel_env_for / otel_task_event). Exported, it leaked into
+    # the engine's Bash tool, and tests run by an agent on this repo (agent-run.sh stubs, rc 1/124) posted fake factory.task events to the prod collector.
+    [ -f /config/telemetry.env ] && source /config/telemetry.env
     bug=""
     if [ -f /config/regression-test.sh ]; then source /config/regression-test.sh; is_bug && bug=1; fi
     # Size of the task from the bundle of load-factory-config (checked by digest: factory_size in regression-test.sh): s | m | l,
@@ -654,6 +715,37 @@ data:
       [ -n "$label" ] || label="$(grep -xE "engine:(opencode${free_label}|claude|agy)" <<<"$labels" | head -n1 || true)"
       if [ -n "$label" ]; then engine="${label#*:}"; echo "Engine from label ${label}" | tee -a "$log"; fi
     fi
+    # Free model by default (no label, no factory.yaml engine, no fixed engine): code-writing tasks of a size in
+    # FREE_DEFAULT_SIZES on a repository in FREE_DEFAULT_REPOS (routing.env), bugs too. Plan and review stay as routed, an
+    # unsized task and L stay on routing.env; a refused or used-up free model falls back to Claude Haiku (case opencode-free).
+    # The size is a person's or triage's (factory_size); without one, the plan's own estimate (plan.json of the plan step, validated
+    # by plan_json_check). Without it nearly every run had no size and never got here (mm 2026-12-08/09: 30 runs, 0 on free).
+    free_size="$size"
+    if [ -z "$free_size" ] && [ "$(cat /workspace/out/plan-json-status 2>/dev/null)" = ok ]; then
+      free_size="$(jq -r '.size // "" | ascii_upcase' /workspace/out/plan.json 2>/dev/null || true)"
+      case "$free_size" in S|M|L) ;; *) free_size="" ;; esac
+    fi
+    # A fix on a pull request has no plan.json: without any size it counts as S (FREE_DEFAULT_SIZES) when the task is FIX or CI_FIX,
+    # a size L still stays out; Claude Haiku takes over when the free model fails.
+    case "$task" in FIX|CI_FIX) [ -n "$free_size" ] || free_size="S" ;; esac
+    # Dependency work (a dependency pull request, /workspace/dep-pr, or a plan whose files include a manifest or lock file) stays on
+    # the free default but gets a longer cap: it needs installs and builds, the free model was cut at 360 s while working
+    # (mm #7348, TypeScript bump, 2026-12-09: slow, then Haiku).
+    free_deps=""
+    [ ! -e /workspace/dep-pr ] || free_deps=1
+    if [ -z "$free_deps" ] && [ "$(cat /workspace/out/plan-json-status 2>/dev/null)" = ok ] \
+      && jq -e '[.files[]? | select(test("(^|/)(package(-lock)?\\.json|pnpm-lock\\.yaml|yarn\\.lock|requirements[^/]*\\.txt|go\\.(mod|sum)|pyproject\\.toml|poetry\\.lock|uv\\.lock)$"))] | length > 0' /workspace/out/plan.json >/dev/null 2>&1; then free_deps=1; fi
+    if [ -z "${label:-}" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ -z "${fc_engine:-}" ] && [ -n "$free_size" ]; then
+      case "$task" in IMPLEMENT|FIX|CI_FIX)
+        if printf ' %s ' "$(pick FREE_DEFAULT_SIZES '')" | grep -qF " ${free_size} " \
+          && printf ' %s ' "$(pick FREE_DEFAULT_REPOS '')" | grep -qiF " ${REPO_FULL_NAME:-/} "; then
+          label="engine:opencode-free"; engine=opencode-free
+          # dependency work needs installs and builds: a longer cap for the free attempt (OPENCODE_FREE_MAX_SECONDS_DEPS)
+          free_cap_override=""; [ -z "$free_deps" ] || free_cap_override="$(pick OPENCODE_FREE_MAX_SECONDS_DEPS 900)"
+          echo "Engine ${engine} by default (size ${free_size}, ${REPO_FULL_NAME}${free_deps:+, dependency work, cap ${free_cap_override} s})" | tee -a "$log"
+        fi ;;
+      esac
+    fi
     mkdir -p "$(dirname "$log")"
     # Notes for the status comment on the issue / PR (run-note.sh, read by the run-status Deployment)
     run_note() { :; }; run_note_count() { echo 1; }
@@ -694,8 +786,10 @@ data:
     # PipelineRun is <pipeline>-<generated>), so no pipeline has to pass them. Unknown pod name: "unknown".
     # The run is the pod name without "-pod" and without the task part: trailing segments made of letters only ("-review", "-handle-pr-comment");
     # the generated suffix has a digit (auto: <number>-<hash>, obs: <id>, others: <id>) and an auto hash made of letters only is kept by the <number>-<12 hex> guard.
-    otel_run_id() { printf '%s' "${HOSTNAME:-}" | sed -E 's/-pod$//; :a; /-[0-9]+-[a-f]{12}$/b; s/-[a-z]+$//; ta' | sed -nE '/^(issue-agent|issue-comment-agent|pr-comment-agent|pr-review-agent|requirements-agent|triage-agent)(-auto|-obs)?-[a-z0-9-]+$/p'; }
-    otel_pipeline() { printf '%s' "${HOSTNAME:-}" | sed -nE 's/^(issue-agent|issue-comment-agent|pr-comment-agent|pr-review-agent|requirements-agent|triage-agent)(-auto|-obs)?-[a-z0-9-]+$/\1/p' | head -n1; }
+    # FACTORY_TEL_RUN (the PipelineRun name, set by the pipelines) wins: a long run name makes the pod name cut at 63 characters with a hash
+    # (pr-comment-agent-conflic7a73...), and the derivation below then gives "unknown" or a cut name. The derivation stays for runs without it.
+    otel_run_id() { if [ -n "${FACTORY_TEL_RUN:-}" ]; then printf '%s' "$FACTORY_TEL_RUN"; return; fi; printf '%s' "${HOSTNAME:-}" | sed -E 's/-pod$//; :a; /-[0-9]+-[a-f]{12}$/b; s/-[a-z]+$//; ta' | sed -nE '/^(issue-agent|issue-comment-agent|pr-comment-agent|pr-review-agent|requirements-agent|triage-agent)(-auto|-obs)?-[a-z0-9-]+$/p'; }
+    otel_pipeline() { printf '%s' "${FACTORY_TEL_RUN:-${HOSTNAME:-}}" | sed -nE 's/^(issue-agent|issue-comment-agent|pr-comment-agent|pr-review-agent|requirements-agent|triage-agent)(-auto|-obs)?-[a-z0-9-]+$/\1/p' | head -n1; }
     otel_phase() { # <task upper case>
       case "$1" in PLAN) echo plan ;; IMPLEMENT) echo implement ;; FIX|CI_FIX) echo fix ;; REVIEW) echo review ;; *) printf '%s' "$1" | tr '[:upper:]_' '[:lower:]-' ;; esac
     }
@@ -810,6 +904,11 @@ data:
         | jq -r '.[0] | [.i, .o, .r, .cr, .cw, .usd] | map(tostring) | join(" ")' 2>/dev/null)" || return 0
       [ -n "$row" ] && usage_add $row
     }
+    # oc_iso <seconds> <args...>: run opencode from / with project config and external skills off
+    oc_iso() {
+      local t="$1"; shift
+      (cd / && env OPENCODE_CONFIG=/config/opencode.json OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true timeout "$t" opencode "$@")
+    }
     # Tool calls of every engine call of this task (one JSON line each: tool, st status, ms, a = the arguments that matter:
     # f file, o offset, l limit, c command (200 characters), p pattern). They answer "how did the agent spend its turns"
     # (reads of the same file, bash instead of lsp) and are summed by tool_summary into `tools` of the task's line in
@@ -823,7 +922,7 @@ data:
     tool_calls_opencode() { # <ms>
       local db="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db"
       [ -f "$db" ] || return 0
-      opencode db "select json_extract(data,'\$.tool') as tool, json_extract(data,'\$.state.status') as st, json_extract(data,'\$.state.input') as input,
+      oc_iso 60 db "select json_extract(data,'\$.tool') as tool, json_extract(data,'\$.state.status') as st, json_extract(data,'\$.state.input') as input,
         (json_extract(data,'\$.state.time.end') - json_extract(data,'\$.state.time.start')) as ms,
         length(json_extract(data,'\$.state.output')) as ob
         from part where json_extract(data,'\$.type') = 'tool' and time_created >= ${1} order by time_created" --format json 2>/dev/null \
@@ -840,7 +939,7 @@ data:
           | select(test("has been denied|requested permissions|not allowed here|Not edited:|Do not retry this command|hook.{0,20}(denied|blocked)"; "i")) | {d: 1, id: $id}' "$f" >> "$denied_file" 2>/dev/null || true
       done < <(find "$HOME/.claude/projects" -name '*.jsonl' -newer "$1" 2>/dev/null)
     }
-    # tool_summary: {n, by: {tool: count}, out_chars: {tool: characters of the results kept in the context (OpenCode only)}, bash_reads (bash commands that START with a print of file parts: sed -n, cat, head, tail, nl, od; a filter after a pipe is not one, nor is a write: a redirect or heredoc into a file), bash_read_ex (the first 3 of them, 70 characters each), reads: [{f, n}] (files with a repeated read: a read whose offset/limit range overlaps an earlier read of the same file, so other ranges of one file are not repeats; n = 1 + its repeated reads, so n - 1 counts them; at most 3, the last 50 characters of the path: the summary shares 4 KB with the rest of the run's results)} of tools_file, or null
+    # tool_summary: {n, by: {tool: count}, out_chars: {tool: characters of the results kept in the context (OpenCode only)}, bash_reads (bash commands that START with a print of file parts: sed -n, cat, head, tail, nl, od; a filter after a pipe is not one, nor is a write: a redirect or heredoc into a file), bash_read_ex (the first 3 of them, 70 characters each), reads: [{f, n}] (files with a repeated read: a read whose offset/limit range overlaps an earlier read of the same file, so other ranges of one file are not repeats; n = 1 + its repeated reads, so n - 1 counts them; at most 3, the last 50 characters of the path: the summary of record-run must fit in about 2100 B escaped: the termination message of a container is 2457 B, see tekton/task-record-run.yaml)} of tools_file, or null
     tool_summary() {
       [ -s "$tools_file" ] || { echo null; return; }
       # Reads: the Read calls and the line ranges that bash prints (sed -n 'A,Bp' file, cat / head / tail / nl file = the whole file) in the order of the
@@ -883,7 +982,7 @@ data:
     debug_on() { [ "$(pick AGENT_DEBUG 1)" = 1 ] && [ -d /workspace/out ] && declare -F debug_scrub_patterns >/dev/null; }
     debug_scrub() { # stdin -> stdout
       local a=() v name
-      for name in OPENCODE_API_KEY CLAUDE_CODE_OAUTH_TOKEN GH_TOKEN GITHUB_TOKEN; do
+      for name in OPENCODE_API_KEY CLAUDE_CODE_OAUTH_TOKEN GH_TOKEN GITHUB_TOKEN AGY_AUTH; do
         v="${!name:-}"; [ "${#v}" -ge 8 ] && [[ "$v" != *$'\n'* ]] || continue
         a+=(-e "s|$(printf '%s' "$v" | sed 's/[][\\.*^$|&\/(){}+?]/\\&/g')|[redacted]|g")
       done
@@ -904,11 +1003,11 @@ data:
       # bytes when stdout is a pipe (the process exits before the pipe is flushed), which leaves a cut JSON that jq refuses.
       tmp="$(mktemp -d)" || return 0
       start_bytes="$(stat -c %s "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || echo 0)"
-      sids="$(timeout 60 opencode db "select distinct session_id from message where time_created >= ${1}" --format json 2>/dev/null \
+      sids="$(oc_iso 60 db "select distinct session_id from message where time_created >= ${1}" --format json 2>/dev/null \
         | jq -r '.[]?.session_id | select(type == "string" and test("^ses[A-Za-z0-9_-]+$"))' 2>/dev/null)"
       for sid in $sids; do
         nsess=$((nsess + 1))
-        if timeout 120 opencode export "$sid" > "$tmp/export.json" 2>/dev/null && jq -e '.messages | type == "array"' "$tmp/export.json" >/dev/null 2>&1; then
+        if oc_iso 120 export "$sid" > "$tmp/export.json" 2>/dev/null && jq -e '.messages | type == "array"' "$tmp/export.json" >/dev/null 2>&1; then
           nok=$((nok + 1))
           jq -c --arg s "$sid" '{k: "session", s: $s, info: .info}, (.messages[]? | {k: "message", s: $s, info: .info, parts: .parts})' "$tmp/export.json" 2>/dev/null \
             | debug_trim | { head -c "$(debug_room "$debug_dir/${n}-opencode.jsonl")"; echo; } | debug_scrub >> "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || true
@@ -916,7 +1015,7 @@ data:
       done
       # No session exported (older/newer OpenCode, a broken export): the rows of the database, the part table in full (data = the part itself), written to a file too
       if [ "$nok" -eq 0 ]; then
-        timeout 120 opencode db "select 'message' as k, time_created as t, id, session_id as s, data from message where time_created >= ${1}
+        oc_iso 120 db "select 'message' as k, time_created as t, id, session_id as s, data from message where time_created >= ${1}
           union all select 'part', time_created, id, session_id, data from part where time_created >= ${1} order by t" --format json > "$tmp/rows.json" 2>/dev/null || true
         jq -c '.[]? | .data |= (if type == "string" then (fromjson? // .) else . end)' "$tmp/rows.json" 2>/dev/null | debug_trim | { head -c "$(debug_room "$debug_dir/${n}-opencode.jsonl")"; echo; } \
           | debug_scrub >> "$debug_dir/${n}-opencode.jsonl" 2>/dev/null || true
@@ -941,6 +1040,25 @@ data:
       while IFS= read -r f; do
         debug_trim < "$f" | head -c 26214400 | debug_scrub >> "$debug_dir/${n}-claude.jsonl" 2>/dev/null || true
       done < <(find "$HOME/.claude/projects" -name '*.jsonl' -newer "$1" 2>/dev/null)
+    }
+    # agy (Antigravity CLI) debug record (A6: agy runs had no transcript in R2): debug_save_agy <marker older than the call> <prompt file>
+    # <raw json output> <stderr file>. Writes the whole prompt (<task>-prompt-agy.log), the result of the call as one jsonl line plus
+    # the JSON session files agy wrote under HOME during the call (<task>-agy.jsonl; its own transcript when it keeps one), and the
+    # stderr tail (<task>-agy.log). Credentials of agy (auth, token, key files) are never read; everything goes through debug_scrub.
+    debug_save_agy() {
+      debug_on || return 0
+      local n f; n="$(debug_name)"; mkdir -p "$debug_dir" 2>/dev/null || return 0
+      head -c 300000 "$2" 2>/dev/null | debug_scrub > "$debug_dir/${n}-prompt-agy.log" 2>/dev/null || true
+      { jq -c '{k: "agy-result", result: .}' "$3" 2>/dev/null || { printf '{"k":"agy-raw","text":%s}\n' "$(head -c 200000 "$3" 2>/dev/null | jq -Rs . 2>/dev/null || echo '""')"; }; } \
+        | debug_trim | head -c "$(debug_room "$debug_dir/${n}-agy.jsonl")" | debug_scrub >> "$debug_dir/${n}-agy.jsonl" 2>/dev/null || true
+      while IFS= read -r f; do
+        case "${f#"$HOME"/}" in *[Aa]uth*|*[Tt]oken*|*[Cc]redential*|*[Ss]ecret*|*[Kk]ey*|*/skills/*|*/.agy-usage.json) continue ;; esac
+        [ -f "$f" ] && [ ! -L "$f" ] && [ "$(stat -c %s "$f" 2>/dev/null || echo 0)" -le 5000000 ] || continue
+        { jq -c --arg p "${f#"$HOME"/}" '{k: "session-file", path: $p, content: .}' "$f" 2>/dev/null \
+            || jq -Rcs --arg p "${f#"$HOME"/}" '{k: "session-file", path: $p, text: .}' "$f" 2>/dev/null; } \
+          | debug_trim | head -c "$(debug_room "$debug_dir/${n}-agy.jsonl")" | debug_scrub >> "$debug_dir/${n}-agy.jsonl" 2>/dev/null || true
+      done < <(find "$HOME/.gemini" "$HOME/.antigravity" "$HOME/.config/agy" "$HOME/.local/share/agy" -type f \( -name '*.json' -o -name '*.jsonl' \) -newer "$1" 2>/dev/null | head -n 40)
+      tail -n 100 "$4" 2>/dev/null | debug_scrub >> "$debug_dir/${n}-agy.log" 2>/dev/null || true
     }
     # Used-up quota of the provider: waiting a few minutes does not help, only its reset (or another engine)
     quota_re='usage limit reached|hit your limit|limit will reset|turn on extra usage|upgrade to go plus|insufficient (balance|credits?)|quota (exceeded|exhausted)|GoUsageLimitError'
@@ -990,8 +1108,8 @@ data:
       rm -f "$stall_flag"; stamp="$(mktemp)"; t0="$(mktemp)"
       (
         while sleep "${AGENT_STALL_CHECK_SECONDS:-60}"; do
-          # Activity: output, session files (OpenCode's own log does not count: it is written while it waits), repository
-          if [ -n "$(find "$out" "$HOME/.claude/projects" "$HOME/.local/share/opencode" . -path "$ocl" -prune -o -newer "$stamp" -print -quit 2>/dev/null)" ]; then
+          # Activity: output (incl. $raw/$err), session files (OpenCode's own log does not count: it is written while it waits), repository (without .git/node_modules)
+          if [ -n "$(find ${out:+"$out"} ${raw:+"$raw"} ${err:+"$err"} "$HOME/.claude/projects" "$HOME/.local/share/opencode" . -path "$ocl" -prune -o -name .git -prune -o -name node_modules -prune -o -newer "$stamp" -print -quit 2>/dev/null)" ]; then
             touch "$stamp"; continue
           fi
           quiet=$(( $(date +%s) - $(stat -c %Y "$stamp") ))
@@ -1074,6 +1192,13 @@ data:
       if out_of_time; then llm_slot_release; return; fi
       oc_start_ms=$(( $(date +%s) * 1000 ))
       deadline=$(( $(date +%s) + $(run_seconds) ))
+      # The free model may be slow rather than silent: cap its time when Claude can take over
+      local capped="" cap
+      if [ "$key" = opencode-free ] && [ -z "$nofb" ] && [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+        cap="${free_cap_override:-$(pick OPENCODE_FREE_MAX_SECONDS 360)}"
+        [[ "$cap" =~ ^[0-9]+$ ]] || cap=360
+        if [ "$cap" -gt 0 ] && [ $(( $(date +%s) + cap )) -lt "$deadline" ]; then deadline=$(( $(date +%s) + cap )); capped=1; fi
+      fi
       while :; do
         echo "=== ${task}: opencode ${model}${variant:+ (variant ${variant})}${1:+ $1}$([ "$attempt" -gt 0 ] && echo " (retry ${attempt})") ===" | tee -a "$log"
         run_note activity "$([ "$attempt" -gt 0 ] && echo "${t_note}: retry ${attempt} after a rate limit")" \
@@ -1082,10 +1207,17 @@ data:
         out="$(mktemp)"
         engine_cleanup
         stall_guard_start
-        env "${free_env[@]}" OPENCODE_CONFIG=/config/opencode${rev:+-isolated}.json ${iso:+OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true} ${rev:+OPENCODE_EXPERIMENTAL_LSP_TOOL=} \
-          "${engine_session[@]}" timeout "$left" opencode run ${model:+-m "$model"} ${variant:+--variant "$variant"} \
-          < "$prompt_file" 2>&1 | tee -a "$log" "$out"
-        rc=${PIPESTATUS[0]}
+        # Asynchronous + wait: bash runs a TERM trap at once during wait, not after the foreground engine ends
+        [ -n "${engine_rc_file:-}" ] || engine_rc_file="$(mktemp)"
+        : > "$engine_rc_file"
+        {
+          env "${free_env[@]}" OPENCODE_CONFIG=/config/opencode${rev:+-isolated}.json ${iso:+OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true} ${rev:+OPENCODE_EXPERIMENTAL_LSP_TOOL=} \
+            "${engine_session[@]}" timeout "$left" opencode run ${model:+-m "$model"} ${variant:+--variant "$variant"} \
+            < "$prompt_file" 2>&1
+          echo $? > "$engine_rc_file"
+        } | tee -a "$log" "$out" &
+        wait $! || true
+        rc="$(cat "$engine_rc_file" 2>/dev/null)"; rc=${rc:-1}
         stall_guard_stop
         engine_cleanup
         classify_failure "$out"
@@ -1103,6 +1235,7 @@ data:
         fi
         rm -f "$out"; break
       done
+      if [ -n "$capped" ] && [ "$rc" = 124 ] && [ -z "$transient" ]; then transient=slow; fi
       llm_slot_release
       usage_opencode "$oc_start_ms"
       tool_calls_opencode "$oc_start_ms"
@@ -1179,8 +1312,10 @@ data:
       # Not in the review of a pull request: typescript-language-server runs the tsserver of the repository's node_modules
       [ -z "$rev" ] || lsp_plugins=""
       # The Read gate (lsp-gate.sh read) follows the policy too: on for every task with the `nav` part, and only where the LSP plugins are loaded
-      if policy_has "$task" nav && [ -n "$lsp_plugins" ]; then lsp_read_gate=1; else lsp_read_gate=""; fi
+      if policy_has "$task" nav && [ -n "$lsp_plugins" ]; then lsp_read_gate=1; case "$task" in REVIEW|CI_FIX) lsp_read_gate=soft ;; esac; else lsp_read_gate=""; fi
       model="${fc_model_claude:-$(pick CLAUDE_MODEL sonnet)}"
+      # verify-build sets AGENT_MODEL_MIN_SONNET for the self-review of a change of dependencies or build configuration (Haiku missed a Tailwind major upgrade)
+      if [ -n "${AGENT_MODEL_MIN_SONNET:-}" ] && [ "${AGENT_ROUTE_TAG:-}" = SELF ]; then case "$model" in *haiku*) model=sonnet ;; esac; fi
       # Reasoning effort of Claude Code (--effort, supported by the pinned 2.1.333), per task and size like the model: FACTORY_CLAUDE_EFFORT_<TASK>[_<SIZE>] (low, medium, high,
       # xhigh, max; empty = the default of Claude Code). FACTORY_CLAUDE_EFFORT_AB_PERCENT (default 100) is the share of runs that get the configured effort, chosen by a hash of
       # the run uid, the rest run on the default: an A/B on the same task kind. effort_arm ("low", ... or "default") goes to the run log line of the task.
@@ -1219,8 +1354,8 @@ data:
       "${engine_session[@]}" \
         env ${otel_env[@]+"${otel_env[@]}"} CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 FACTORY_LSP_READ_GATE="$lsp_read_gate" FACTORY_TARGETED_TESTS="$targeted_tests" timeout "$(run_seconds)" claude -p --model "$model" ${effort:+--effort "$effort"} --settings /config/claude-settings.json \
         ${lsp_plugins:+--plugin-dir "$lsp_plugins"} \
-        ${iso:+--setting-sources user --strict-mcp-config} --output-format json < "$prompt_file" > "$raw" 2> "$err"
-      rc=$?
+        ${iso:+--setting-sources user --strict-mcp-config} --output-format json < "$prompt_file" > "$raw" 2> "$err" &
+      wait $!; rc=$?
       stall_guard_stop
       engine_cleanup
       {
@@ -1272,7 +1407,7 @@ data:
     # quota on this model", "model X is out of quota until <time>") closes llm-block-agy until that time (1 h otherwise).
     agy_quota_re='exhausted your quota|out of quota|individual quota reached|quota exceeded|RESOURCE_EXHAUSTED'
     run_agy() { # $1: note for the header
-      local model raw err out until_ts now_ts t s u
+      local model raw err out agy_prompt agy_mark until_ts now_ts t s u ucache="${agy_usage_cache:-$HOME/.agy-usage.json}"
       model="$(pick AGY_MODEL '')"
       until_ts="$(llm_block_until agy)"; now_ts="$(date +%s)"
       if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -gt "$now_ts" ]; then
@@ -1299,44 +1434,66 @@ data:
       # Usage gate: `agy -p /usage --output-format json` is the official, token-free (0 model turns) read of the plan's windows
       # (there is no public quota API, and reading the OAuth token ourselves is forbidden by the terms). Below AGY_MIN_5H_PCT of
       # the 5 h window or AGY_MIN_WEEKLY_PCT of the weekly one (the weekly limit is shared with Kamil's IDE) agy is closed until
-      # that window's reset, before any model call. A failed read does not block: the quota messages below still do.
-      if u="$(AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout 40 agy -p /usage --output-format json --print-timeout 20s 2>/dev/null)" \
-         && [ -n "$(jq -r '.command.data.groups // empty' <<<"$u" 2>/dev/null)" ]; then
-        local g5 gw r5 rw
-        g5="$(jq -r '[.command.data.groups[] | select(.name | test("Gemini")) | .buckets[] | select(.window == "5h")][0] | "\(.remaining_fraction // 1) \(.reset_time // "")"' <<<"$u" 2>/dev/null)"
-        gw="$(jq -r '[.command.data.groups[] | select(.name | test("Gemini")) | .buckets[] | select(.window == "weekly")][0] | "\(.remaining_fraction // 1) \(.reset_time // "")"' <<<"$u" 2>/dev/null)"
-        echo "=== ${task}: agy usage left: 5h ${g5%% *}, weekly ${gw%% *} (fractions) ===" | tee -a "$log"
-        until_ts=0
-        if awk -v v="${g5%% *}" -v m="$(pick AGY_MIN_5H_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then r5="$(date -d "${g5#* }" +%s 2>/dev/null || echo 0)"; [ "$r5" -gt "$(date +%s)" ] || r5=$(( $(date +%s) + 18000 )); [ "$r5" -gt "$until_ts" ] && until_ts="$r5"; fi
-        if awk -v v="${gw%% *}" -v m="$(pick AGY_MIN_WEEKLY_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then rw="$(date -d "${gw#* }" +%s 2>/dev/null || echo 0)"; [ "$rw" -gt "$(date +%s)" ] || rw=$(( $(date +%s) + 86400 )); [ "$rw" -gt "$until_ts" ] && until_ts="$rw"; fi
-        if [ "$until_ts" -gt "$(date +%s)" ]; then
+      # that window's reset, before any model call. A failed or empty read does not block: the quota messages below still do.
+      if [ -f "$ucache" ]; then
+        u="$(cat "$ucache")"; rm -f "$ucache"
+      else
+        u="$(AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout 40 agy -p /usage --output-format json --print-timeout 20s 2>/dev/null)" || u=""
+      fi
+      if [ -n "$u" ] && [ -n "$(jq -r '.command.data.groups // empty' <<<"$u" 2>/dev/null)" ]; then
+        local g5 gw r5 rw v5 vw rt5 rtw
+        g5="$(jq -r '[.command.data.groups[]? | select((.name // "") | test("Gemini")) | .buckets[]? | select(.window == "5h")][0] | "\(.remaining_fraction // "") \(.reset_time // "")"' <<<"$u" 2>/dev/null)"
+        gw="$(jq -r '[.command.data.groups[]? | select((.name // "") | test("Gemini")) | .buckets[]? | select(.window == "weekly")][0] | "\(.remaining_fraction // "") \(.reset_time // "")"' <<<"$u" 2>/dev/null)"
+        v5="${g5%% *}"; vw="${gw%% *}"
+        rt5="${g5#* }"; [ "$rt5" = "$g5" ] && rt5=""
+        rtw="${gw#* }"; [ "$rtw" = "$gw" ] && rtw=""
+        echo "=== ${task}: agy usage left: 5h ${v5:-?}, weekly ${vw:-?} (fractions) ===" | tee -a "$log"
+        until_ts=0; now_ts="$(date +%s)"
+        if [[ "$v5" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$v5" -v m="$(pick AGY_MIN_5H_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then
+          [ -n "$rt5" ] && r5="$(date -d "$rt5" +%s 2>/dev/null || echo 0)" || r5=0
+          [ "$r5" -gt "$now_ts" ] || r5=$(( now_ts + 18000 ))
+          [ "$r5" -gt "$until_ts" ] && until_ts="$r5"
+        fi
+        if [[ "$vw" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$vw" -v m="$(pick AGY_MIN_WEEKLY_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then
+          [ -n "$rtw" ] && rw="$(date -d "$rtw" +%s 2>/dev/null || echo 0)" || rw=0
+          [ "$rw" -gt "$now_ts" ] || rw=$(( now_ts + 86400 ))
+          [ "$rw" -gt "$until_ts" ] && until_ts="$rw"
+        fi
+        if [ "$until_ts" -gt "$now_ts" ]; then
           llm_block_set agy "$until_ts" "agy usage below the reserve"
           echo "=== ${task}: Antigravity usage below the reserve: no task calls agy until $(date -u -d "@${until_ts}" '+%F %H:%M UTC') ===" | tee -a "$log"
-          rc=75; transient=quota; retry_after=$(( until_ts - $(date +%s) )); ran+=("agy (usage below the reserve)")
+          rc=75; transient=quota; retry_after=$(( until_ts - now_ts )); ran+=("agy (usage below the reserve)")
           return
         fi
-      fi
-      # agy has no skill tool: the review skill the prompt tells the engine to load goes into the prompt file itself
-      if [ "$task" = REVIEW ] && [ -s "$HOME/.claude/skills/code-review/SKILL.md" ] && ! grep -q '^## Review skill (inlined)' "$prompt_file" 2>/dev/null; then
-        { printf '\n\n## Review skill (inlined)\n\n'; cat "$HOME/.claude/skills/code-review/SKILL.md"; } >> "$prompt_file"
       fi
       llm_slot_acquire agy "$log"
       if out_of_time; then llm_slot_release; return; fi
       echo "=== ${task}: agy ${model:-default}${bug:+ (bug)}${1:+ $1} ===" | tee -a "$log"
       run_note activity "" "engine-${t_note}" "agy ${model:-default}${1:+ $1}" "calls-${t_note}" "$calls"
-      out="$(mktemp)"; raw="$(mktemp)"; err="$(mktemp)"
+      out="$(mktemp)"; raw="$(mktemp)"; err="$(mktemp)"; agy_prompt="$(mktemp)"
+      agy_mark="$(mktemp)"
+      if [ -n "${base_prompt+x}" ] && declare -F agent_policy_prompt >/dev/null; then
+        printf '%s%s' "$base_prompt" "$(agent_policy_prompt "$task" agy)" > "$agy_prompt"
+      else
+        cp "$prompt_file" "$agy_prompt"
+      fi
+      # agy has no skill tool: the review skill the prompt tells the engine to load goes into agy's own prompt copy
+      if [ "$task" = REVIEW ] && [ -s "$HOME/.claude/skills/code-review/SKILL.md" ] && ! grep -q '^## Review skill (inlined)' "$agy_prompt" 2>/dev/null; then
+        { printf '\n\n## Review skill (inlined)\n\n'; cat "$HOME/.claude/skills/code-review/SKILL.md"; } >> "$agy_prompt"
+      fi
       engine_cleanup
       stall_guard_start
       # agy-settings.json: tools run without prompts, except commit, push, gh and the web (like the other engines)
       # The prompt goes in a file, not in argv: agy has no stdin prompt and a CLAUDE.md/AGENTS.md + plan prompt can pass the 128 KB
-      # per-argument limit (E2BIG). A short instruction names the file $prompt_file (checked on agy 1.5.25). Same lifecycle as
+      # per-argument limit (E2BIG). A short instruction names the file $agy_prompt (checked on agy 1.5.25). Same lifecycle as
       # Claude Code: own session, swept before and after, so no background process outlives the call.
       "${engine_session[@]}" \
-        env AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout "$(run_seconds)" agy -p "Your complete task is in the file ${prompt_file}. Read the whole file first, then do exactly what it says." ${model:+--model "$model"} \
-        --mode auto --settings /config/agy-settings.json --output-format json > "$raw" 2> "$err"
-      rc=$?
+        env AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout "$(run_seconds)" agy -p "Your complete task is in the file ${agy_prompt}. Read the whole file first, then do exactly what it says." ${model:+--model "$model"} \
+        --mode auto --settings /config/agy-settings.json --output-format json > "$raw" 2> "$err" &
+      wait $!; rc=$?
       stall_guard_stop
       engine_cleanup
+      debug_save_agy "$agy_mark" "$agy_prompt" "$raw" "$err"; rm -f "$agy_mark"
       {
         jq -r '.response // empty' "$raw" 2>/dev/null
         jq -r '"agy: status \(.status // "?"), \(.num_turns // "?") turns, \(.duration_seconds // "?") s, usage \(.usage // {} | tostring)\(if .error then ", error: " + (.error | tostring) else "" end)"' "$raw" 2>/dev/null
@@ -1359,7 +1516,7 @@ data:
       fi
       llm_slot_release
       used="agy${model:+ ${model}}"; ran+=("$used")
-      rm -f "$out" "$raw" "$err"
+      rm -f "$out" "$raw" "$err" "$agy_prompt"
     }
     # Router (Kamil 2026-12-07: mix the engines' limits by what is left). For a task without a label, a fixed engine or a
     # factory.yaml engine, every engine that has credentials and is not blocked gets a score
@@ -1372,7 +1529,7 @@ data:
     # triage, requirements, the reviews). Decision and reason go to the log and the run log (route).
     route_reason=""
     router_remaining() { # $1 engine -> fraction 0..1 (0 = unusable), "-" = no credentials
-      local e="$1" u r a b
+      local e="$1" u r a b agy_home
       case "$e" in
         claude)
           [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || { echo "-"; return; }
@@ -1389,12 +1546,39 @@ data:
           [ -n "${AGY_AUTH:-}" ] || { echo "-"; return; }
           if [ "$(llm_block_until agy)" -gt "$(date +%s)" ]; then echo 0; return; fi
           grep -qw pclmulqdq /proc/cpuinfo 2>/dev/null || { echo 0; return; }
-          mkdir -p "$HOME"; printf '%s' "${AGY_AUTH:-}" | base64 -d 2>/dev/null | tar -xz -C "$HOME" 2>/dev/null || { echo 0; return; }
-          u="$(AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout 40 agy -p /usage --output-format json --print-timeout 20s 2>/dev/null)" || { echo 1; return; }
-          a="$(jq -r '[.command.data.groups[]? | select(.name | test("Gemini")) | .buckets[]? | select(.window == "5h")][0].remaining_fraction // 1' <<<"$u" 2>/dev/null)"
-          b="$(jq -r '[.command.data.groups[]? | select(.name | test("Gemini")) | .buckets[]? | select(.window == "weekly")][0].remaining_fraction // 1' <<<"$u" 2>/dev/null)"
-          awk -v a="${a:-1}" -v b="${b:-1}" -v m5="$(pick AGY_MIN_5H_PCT 10)" -v mw="$(pick AGY_MIN_WEEKLY_PCT 10)" \
-            'BEGIN{ if (a*100 < m5 || b*100 < mw) print 0; else { x = (a < b ? a : b) / 0.5; print (x > 1 ? 1 : x) } }' ;;
+          agy_home="$(mktemp -d)" || { echo 0; return; }
+          chmod 700 "$agy_home" || { rm -rf "$agy_home"; echo 0; return; }
+          if ! printf '%s' "${AGY_AUTH:-}" | base64 -d 2>/dev/null | tar -xz -C "$agy_home" 2>/dev/null; then
+            rm -rf "$agy_home"; echo 0; return
+          fi
+          local ucache="${agy_usage_cache:-$HOME/.agy-usage.json}" g5 gw rt5 rtw r5 rw until_ts=0 now_ts
+          rm -f "$ucache"
+          u="$(HOME="$agy_home" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout 40 agy -p /usage --output-format json --print-timeout 20s 2>/dev/null)" || { rm -rf "$agy_home"; echo 1; return; }
+          printf '%s' "$u" > "$ucache"
+          rm -rf "$agy_home"
+          g5="$(jq -r '[.command.data.groups[]? | select((.name // "") | test("Gemini")) | .buckets[]? | select(.window == "5h")][0] | "\(.remaining_fraction // "") \(.reset_time // "")"' <<<"$u" 2>/dev/null)"
+          gw="$(jq -r '[.command.data.groups[]? | select((.name // "") | test("Gemini")) | .buckets[]? | select(.window == "weekly")][0] | "\(.remaining_fraction // "") \(.reset_time // "")"' <<<"$u" 2>/dev/null)"
+          a="${g5%% *}"; b="${gw%% *}"
+          rt5="${g5#* }"; [ "$rt5" = "$g5" ] && rt5=""
+          rtw="${gw#* }"; [ "$rtw" = "$gw" ] && rtw=""
+          now_ts="$(date +%s)"
+          if [[ "$a" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$a" -v m="$(pick AGY_MIN_5H_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then
+            [ -n "$rt5" ] && r5="$(date -d "$rt5" +%s 2>/dev/null || echo 0)" || r5=0
+            [ "$r5" -gt "$now_ts" ] || r5=$(( now_ts + 18000 ))
+            [ "$r5" -gt "$until_ts" ] && until_ts="$r5"
+          fi
+          if [[ "$b" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$b" -v m="$(pick AGY_MIN_WEEKLY_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then
+            [ -n "$rtw" ] && rw="$(date -d "$rtw" +%s 2>/dev/null || echo 0)" || rw=0
+            [ "$rw" -gt "$now_ts" ] || rw=$(( now_ts + 86400 ))
+            [ "$rw" -gt "$until_ts" ] && until_ts="$rw"
+          fi
+          if [ "$until_ts" -gt "$now_ts" ]; then
+            declare -F llm_block_set >/dev/null && llm_block_set agy "$until_ts" "agy usage below the reserve" >/dev/null
+            echo 0; return
+          fi
+          [[ "$a" =~ ^[0-9]*\.?[0-9]+$ ]] || a=1
+          [[ "$b" =~ ^[0-9]*\.?[0-9]+$ ]] || b=1
+          awk -v a="$a" -v b="$b" 'BEGIN{ x = (a < b ? a : b) / 0.5; print (x > 1 ? 1 : x) }' ;;
       esac
     }
     router_pick() {
@@ -1565,6 +1749,48 @@ data:
     _llm_held=""      # name of the slot lease this process holds
     _llm_hb_pid=""    # heartbeat loop
     _llm_cur=""       # file with the lease the heartbeat renews
+    _llm_out=""       # temp file for Kubernetes API responses
+    _llm_id=""        # lease holderIdentity
+    _llm_traps_saved=""
+    _llm_prev_exit_spec=""
+    _llm_prev_exit_cmd=""
+    _llm_prev_term_spec=""
+    _llm_prev_int_spec=""
+
+    _llm_trap_cmd() {
+      local spec="$1"
+      [ -n "$spec" ] || return 0
+      eval "set -- $spec"
+      [ "${2:-}" = "--" ] && printf '%s' "${3:-}"
+    }
+
+    _llm_install_traps() {
+      [ -z "$_llm_traps_saved" ] || return 0
+      _llm_prev_exit_spec="$(trap -p EXIT)"
+      _llm_prev_exit_cmd="$(_llm_trap_cmd "$_llm_prev_exit_spec")"
+      _llm_prev_term_spec="$(trap -p TERM)"
+      _llm_prev_int_spec="$(trap -p INT)"
+      _llm_traps_saved=1
+      trap '_llm_on_exit' EXIT
+      trap 'llm_slot_release; exit 143' TERM
+      trap 'llm_slot_release; exit 130' INT
+    }
+
+    _llm_restore_traps() {
+      [ -n "$_llm_traps_saved" ] || return 0
+      _llm_traps_saved=""
+      if [ -n "$_llm_prev_exit_spec" ]; then eval "$_llm_prev_exit_spec"; else trap - EXIT; fi
+      if [ -n "$_llm_prev_term_spec" ]; then eval "$_llm_prev_term_spec"; else trap - TERM; fi
+      if [ -n "$_llm_prev_int_spec" ]; then eval "$_llm_prev_int_spec"; else trap - INT; fi
+      _llm_prev_exit_spec=""; _llm_prev_exit_cmd=""; _llm_prev_term_spec=""; _llm_prev_int_spec=""
+    }
+
+    _llm_on_exit() {
+      local rc=$? prev="$_llm_prev_exit_cmd"
+      llm_slot_release
+      if [ -n "$prev" ]; then eval "$prev"; fi
+      return "$rc"
+    }
 
     _llm_now() { date -u +%Y-%m-%dT%H:%M:%S.%6NZ; }
 
@@ -1591,8 +1817,15 @@ data:
     # Renews the lease named in $_llm_cur every LLM_SLOT_RENEW_SECONDS while it is still ours.
     _llm_heartbeat() {
       local name code
+      _llm_hb_spid=""
+      _llm_out=""
+      trap 'if [ -n "${_llm_hb_spid:-}" ]; then kill "$_llm_hb_spid" 2>/dev/null || true; fi; if [ -n "${_llm_out:-}" ]; then rm -f "$_llm_out"; fi' EXIT
+      trap 'exit 0' TERM INT
       _llm_out="$(mktemp)"
-      while sleep "$_llm_renew"; do
+      while :; do
+        sleep "$_llm_renew" & _llm_hb_spid=$!
+        wait "$_llm_hb_spid" 2>/dev/null || break
+        _llm_hb_spid=""
         name="$(cat "$_llm_cur" 2>/dev/null)"; [ -n "$name" ] || continue
         code="$(_llm_k GET "/$name")"
         [ "$code" = 200 ] || continue
@@ -1649,6 +1882,7 @@ data:
       code="$(_llm_k POST "" "$(_llm_lease "$ticket" ai-factory/llm-queue "$engine")")"
       if [ "$code" != 201 ]; then
         echo "LLM slots: cannot create a queue ticket (HTTP ${code}), running ${engine} without a slot" | tee -a "$log"
+        rm -f "$_llm_out" "$_llm_cur"; _llm_out=""; _llm_cur=""
         return 0
       fi
       echo "$ticket" > "$_llm_cur"
@@ -1658,7 +1892,7 @@ data:
       esac
       _llm_tidy_slots
       _llm_heartbeat & _llm_hb_pid=$!
-      trap 'llm_slot_release' EXIT
+      _llm_install_traps
       start="$(date +%s)"
       while :; do
         # Live tickets of this engine in arrival order; stale ones (dead pods) are skipped and deleted after an hour
@@ -1701,16 +1935,20 @@ data:
           echo "LLM slots: no time left before the task's deadline while waiting for ${engine}, leaving the queue" | tee -a "$log"
           llm_slot_release; return 0
         fi
-        sleep $(( 4 + RANDOM % 4 ))
+        sleep $(( 4 + RANDOM % 4 )) & wait $! 2>/dev/null || true
       done
     }
 
     llm_slot_release() {
       local name
-      [ -n "$_llm_hb_pid" ] && { kill "$_llm_hb_pid" 2>/dev/null; wait "$_llm_hb_pid" 2>/dev/null; _llm_hb_pid=""; }
-      name="$(cat "$_llm_cur" 2>/dev/null)"
+      if [ -n "$_llm_hb_pid" ]; then
+        kill "$_llm_hb_pid" 2>/dev/null || true
+        wait "$_llm_hb_pid" 2>/dev/null || true
+        _llm_hb_pid=""
+      fi
+      name="$( [ -n "$_llm_cur" ] && cat "$_llm_cur" 2>/dev/null || true )"
       if [ -n "$name" ] && [ "$(_llm_k GET "/$name")" = 200 ] \
-         && jq -e --arg id "$_llm_id" '.spec.holderIdentity == $id' "$_llm_out" >/dev/null; then
+         && jq -e --arg id "$_llm_id" '.spec.holderIdentity == $id' "$_llm_out" >/dev/null 2>&1; then
         if [ "$name" = "$_llm_held" ]; then
           # Keep the slot object, only drop the holder (a 409 means it expired and someone took it: nothing to do)
           _llm_k PUT "/$name" "$(jq -c 'del(.spec.holderIdentity)' "$_llm_out")" >/dev/null
@@ -1718,7 +1956,10 @@ data:
           _llm_k DELETE "/$name" >/dev/null
         fi
       fi
-      _llm_held=""; [ -n "$_llm_cur" ] && : > "$_llm_cur"
+      _llm_held=""
+      if [ -n "$_llm_cur" ]; then rm -f "$_llm_cur"; _llm_cur=""; fi
+      if [ -n "$_llm_out" ]; then rm -f "$_llm_out"; _llm_out=""; fi
+      _llm_restore_traps
       return 0
     }
 
@@ -1939,7 +2180,40 @@ data:
   # publish commits it as one merge commit and pushes it. A HEAD that does not descend from <start sha> (a rebase or a
   # reset of the agent) keeps its tree as a plain change. A merge the agent left open keeps its MERGE_HEAD. Never fails.
   agent-commits.sh: |
-    agent_commits_unwind() {
+    # merge_integrity_repair <start sha>: while a merge is staged (MERGE_HEAD), a file that the base changed since the fork
+    # point, that the branch never touched (same blob at <start sha> and at the fork point), and that the tree holds again
+    # exactly as at the fork point, is a base change that was thrown away (mm PR 7279: a fix round put the pre-merge files
+    # back while MERGE_HEAD stayed, and the push reverted 5 fixes of develop). It is restored from the merged commit: what
+    # git merge itself would have taken. A file the tree holds in any other state (a real edit or a resolution) is left alone.
+    merge_integrity_repair() {
+      local start="$1" gd mh mb f bm bb n=0 lst=""
+      [[ "$start" =~ ^[0-9a-f]{40}$ ]] || return 0
+      gd="$(git rev-parse --git-dir 2>/dev/null)" || return 0
+      [ -s "$gd/MERGE_HEAD" ] || return 0
+      local -A mine=()
+      while read -r mh; do
+        [ -n "$mh" ] || continue
+        mb="$(git merge-base "$start" "$mh" 2>/dev/null)" || continue
+        while IFS= read -r -d '' f; do mine["$f"]=1; done < <(git diff --name-only --no-renames -z "$mb" "$start" 2>/dev/null)
+        while IFS= read -r -d '' f; do
+          [ -n "${mine[$f]:-}" ] && continue
+          bm="$(git rev-parse -q --verify "${mb}:${f}" 2>/dev/null || true)"
+          bb="$(git rev-parse -q --verify "${mh}:${f}" 2>/dev/null || true)"
+          [ "$bm" != "$bb" ] || continue
+          local cur=""
+          if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then continue; fi  # a symlink or a directory is not a reverted file
+          if [ -f "$f" ]; then cur="$(git hash-object -- "$f" 2>/dev/null || true)"; fi
+          [ "$cur" = "$bm" ] || continue
+          if [ -n "$bb" ]; then git checkout -q "$mh" -- "$f" 2>/dev/null || continue
+          else git rm -qf -- "$f" 2>/dev/null || continue; fi
+          n=$((n + 1)); lst="$lst ${f}"
+        done < <(git diff --name-only --no-renames -z "$mb" "$mh" 2>/dev/null)
+      done < "$gd/MERGE_HEAD"
+      [ "$n" -eq 0 ] || echo "merge integrity: ${n} file(s) of the merged base had been put back to the state before the merge; restored from it:${lst:0:600}"
+      return 0
+    }
+    agent_commits_unwind() { _agent_commits_unwind "$@"; merge_integrity_repair "${1:-}"; return 0; }
+    _agent_commits_unwind() {
       local start="$1" head gd p line extra=() old=() all=() seen=" "
       [[ "$start" =~ ^[0-9a-f]{40}$ ]] || return 0
       head="$(git rev-parse -q --verify HEAD 2>/dev/null)" || return 0
@@ -2281,6 +2555,7 @@ data:
     #!/usr/bin/env python3
     import json, os, re, subprocess, sys
     repo, start, out = sys.argv[1], sys.argv[2], sys.argv[3]
+    title_file = sys.argv[4] if len(sys.argv) > 4 else ""
     def git(*a):
         r = subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True)
         return r.stdout if r.returncode == 0 else None
@@ -2298,9 +2573,10 @@ data:
             m = re.match(r"\s*([A-Za-z0-9_.\-\[\]]+)\s*(==|>=|~=|<=|>)\s*([0-9][^\s,;#]*)", line)
             if m: res[("req", m.group(1).lower())] = m.group(3)
         return res
+    found = []
     try:
         names = (git("diff", "--name-only", start) or "").split()
-        found = []; restore = set()
+        restore = set()
         for f in names:
             base = os.path.basename(f)
             if base == "package.json": parse = pkg_deps
@@ -2327,11 +2603,45 @@ data:
         if found:
             os.makedirs(out, exist_ok=True)
             msg = "The agent lowered a dependency version on a dependency pull request (" + "; ".join(found[:6]) + "): reverted, a person decides. The pull request must keep the version it bumps to; if the cause is a peer conflict (another package requires an older range) the answer of the agent should say so: package X requires Y."
-            open(os.path.join(out, "needs-human"), "w").write(msg[:300] + "\n")
+            open(os.path.join(out, "needs-human"), "w").write(msg[:600] + "\n")
             open(os.path.join(out, "no-auto-merge"), "w").close()
+            open(os.path.join(out, "dep-hold"), "w").close()   # verify-build clears no-auto-merge at its start and restores it from this
             print("dep-downgrade-guard: " + msg)
     except Exception as e:
         print(f"dep-downgrade-guard: skipped ({e})", file=sys.stderr)
+    # Second check (mm #7179, run after the downgrade): an EARLIER run already lowered the bump, so this run changes nothing and the diff check above
+    # stays silent. The target comes from the pull request title ("Update dependency typescript to v7", "bump x from 1 to 2.3"): a package.json on the
+    # head that holds that package LOWER than the target means the pull request does not carry its bump (needs-human, nothing is changed here).
+    # Limits: only the MAJOR is compared (a minor-level downgrade such as ^5.2.2 against "to 5.9" is not caught; a same-major caret range counts as
+    # compatible), and lock files and companion packages are not looked at.
+    try:
+        title = open(title_file).read() if title_file and os.path.isfile(title_file) else ""
+        m = re.search(r"(?i)\b(?:update|bump|upgrade)\s+(?:dependency\s+)?(@?[\w.\-]+(?:/[\w.\-]+)?)\s+(?:from\s+\S+\s+)?to\s+(?:v|\^|~)?(\d+(?:\.\d+){0,2})", title)
+        if m and not found:   # the diff check above already reported
+            pkg, tv = m.group(1), m.group(2)
+            target = tuple(int(x) for x in tv.split("."))
+            low = []
+            for f in (git("ls-files", "--", "package.json", "**/package.json") or "").split():
+                if "node_modules" in f.split("/"): continue
+                try: deps = pkg_deps(open(os.path.join(repo, f)).read())
+                except Exception: continue
+                for (sec, k), v in deps.items():
+                    if k != pkg or sec == "peerDependencies": continue   # a peer range (>=4.5) is a promise to users, not the version the repository builds with
+                    if str(v).strip().startswith((">", "<")): continue    # open-ended range: not comparable to a target
+                    cur = ver(v)
+                    if cur and cur[0] < target[0]:   # the major only: a caret range (^7.0.0) already allows 7.0.1
+                        low.append(f"{f}: {k} {v}")
+            if low:
+                os.makedirs(out, exist_ok=True)
+                msg = f"Not fixable: peer conflict or an earlier fix lowered the bump: the pull request title says {pkg} to {tv}, but the head still has " + "; ".join(low[:5]) + ". A person decides (check which package requires the older range)."
+                nh = os.path.join(out, "needs-human")
+                if not os.path.exists(nh):   # keep a note the agent already wrote in this run
+                    open(nh, "w").write(msg[:600] + "\n")
+                open(os.path.join(out, "no-auto-merge"), "w").close()
+                open(os.path.join(out, "dep-hold"), "w").close()
+                print("dep-downgrade-guard: " + msg)
+    except Exception as e:
+        print(f"dep-downgrade-guard: head check skipped ({e})", file=sys.stderr)
   # PreToolUse guard for Bash, called by deny-source-print.sh for what its extension rules do not catch (mm #6520, run ce3ec24e: several `sed -n` in one
   # command and a python heredoc that rewrote install.sh and a test file went through). Python with shlex: quote-aware, loops, variables, heredocs.
   # Prints of any file (logs and scratch files excepted) and shell rewrites of tracked files are refused with the right tool named; 6 refusals per session.
@@ -2414,12 +2724,25 @@ data:
         flush()
         out = []
         for cur, pipe in res:
-            c, ro, ri, i = [], [], [], 0
+            c, ro, ri, re2, i = [], [], [], [], 0
             while i < len(cur):
                 t = cur[i]
                 if re.fullmatch(r"\d*>>?|>\||&>>?", t) and i + 1 < len(cur):
-                    ro.append(cur[i + 1]); i += 2; continue
+                    if not t.startswith("2") and t in (">", ">>", ">|") and c and c[-1] == "2":
+                        c.pop()
+                        fd2 = True
+                    else:
+                        fd2 = t.startswith("2")
+                    # only a redirect of fd 2 to /dev/null is ignored; any other target is a write
+                    if fd2:
+                        if cur[i + 1] != "/dev/null":
+                            re2.append(cur[i + 1])
+                    else:
+                        ro.append(cur[i + 1])
+                    i += 2; continue
                 if re.fullmatch(r"\d*>&|<&", t):
+                    if c and re.fullmatch(r"[0-9]", c[-1]) and not (len(c) > 1 and c[-2] in OPTARG.get(c[0], ())):
+                        c.pop()
                     i += 2; continue
                 if t == "<" and i + 1 < len(cur):
                     ri.append(cur[i + 1]); i += 2; continue
@@ -2432,8 +2755,8 @@ data:
                 c = c[2:]
             if c and c[0] == "env":
                 c = [x for x in c[1:] if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", x)]
-            if c or ro or ri:
-                out.append((c, pipe, ro, ri))
+            if c or ro or ri or re2:
+                out.append((c, pipe, ro, ri, re2))
         return out
 
 
@@ -2482,6 +2805,14 @@ data:
             return False
 
 
+    def printable(f, cwd):
+        """Notes outside the repository (a file directly in /workspace: review-context.md, start-sha) and the .git directory are not source code
+        (2026-12-08: 5 false refusals); every other file keeps the rule."""
+        if re.fullmatch(r"/workspace/[^/]+", f) or re.search(r"(^|/)\.git/", f):
+            return False
+        return True
+
+
     def analyse(cmd, cwd, depth=0):
         """-> (kind, subject) of the first violation or None"""
         body_cmd, docs = split_heredocs(cmd)
@@ -2495,9 +2826,9 @@ data:
                         return ("write", m.group(0))
         for line, body in docs:
             pass
-        for tokens, pipe, ro, ri in commands(body_cmd):
+        for tokens, pipe, ro, ri, re2 in commands(body_cmd):
             name = os.path.basename(tokens[0]) if tokens else ""
-            files_written = list(ro)
+            files_written = list(ro) + list(re2)
             if name == "sed" and tokens:
                 quiet, inplace = sed_flags(tokens)
                 ops = operands("sed", tokens)
@@ -2505,11 +2836,11 @@ data:
                     files_written += ops
                 elif quiet and not ro:
                     for f in ops + ri:
-                        if f != "-" and not LOGLIKE.search(f):
+                        if f != "-" and not LOGLIKE.search(f) and printable(f, cwd):
                             return ("print", f)
             elif name in PRINTERS and not ro:
                 for f in operands(name, tokens) + ri:
-                    if f != "-" and not LOGLIKE.search(f):
+                    if f != "-" and not LOGLIKE.search(f) and printable(f, cwd):
                         return ("print", f)
             elif name == "tee":
                 files_written += operands("tee", tokens)
@@ -2598,7 +2929,7 @@ data:
           shell = ($0 ~ /(^|[;&|(])[[:space:]]*((sudo|env|exec|xargs|command|nohup|time)[[:space:]]+)*(\/[^[:space:]]*\/)?(bash|sh|zsh|dash|ksh|eval|source)([[:space:]]|$)/) }
         END { if (tag != "") flush() }' \
       | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g' | tr ';&|()`' '\n' \
-      | grep -v '[<>]' | grep -E "^[[:space:]]*(sed[[:space:]]+-n|nl|cat|head|tail)[[:space:]].*\.(go|py|pyi|ts|tsx|js|jsx|mjs|cjs|json|ya?ml|toml|md|lock|mod|sum|sh|sql|rs|java|kt|css|html|xml)['\"]?([[:space:]]|$)")" || {
+      | grep -v '[<>]' | grep -E "^[[:space:]]*(sed[[:space:]]+-n|nl|cat|head|tail)[[:space:]].*\.(go|py|pyi|ts|tsx|js|jsx|mjs|cjs|json|ya?ml|toml|md|lock|mod|sum|sh|sql|rs|java|kt|css|html|xml)['\"]?([[:space:]]|$)" | grep -vE "[[:space:]]['\"]?(/workspace/[^/[:space:]]+|(\./)?\.git/[^[:space:]]*)['\"]?([[:space:]]|$)")" || {
       # nothing for the extension rules above: the quote-aware guard (bash-guard.py) looks for prints of any file in any part of a compound command
       # (loops, variables, sed -n with ; in its script) and for rewrites of tracked files through the shell (sed -i, tee, redirects, python heredocs)
       [ -f /config/bash-guard.py ] && command -v python3 >/dev/null 2>&1 && printf '%s' "$in" | python3 /config/bash-guard.py 2>/dev/null
@@ -2623,9 +2954,18 @@ data:
       new="${new/"$seg"/$note}"; left="${left/"$seg"/}"
     done <<<"$hit"
     if [ "$ok" = 1 ] && [ -n "$(printf '%s' "$left" | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g' | tr -d '[:space:];&|()')" ]; then
-      jq -c --arg c "$new" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: (.tool_input + {command: $c}),
-        permissionDecisionReason: "The parts of this command that print a source file were replaced by an echo; the rest ran. Read source files with the Read tool (offset and limit) or the LSP tool."}}' <<<"$in"
-      exit 0
+      if [ -f /config/bash-guard.py ] && command -v python3 >/dev/null 2>&1; then
+        bg_in="$(jq -c --arg c "$new" '.tool_input.command = $c' <<<"$in" 2>/dev/null)" || bg_in=""
+        if [ -n "$bg_in" ] && bg_out="$(printf '%s' "$bg_in" | python3 /config/bash-guard.py 2>/dev/null)"; then
+          if [ -n "$bg_out" ]; then
+            printf '%s\n' "$bg_out"
+            exit 0
+          fi
+          jq -c --arg c "$new" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: (.tool_input + {command: $c}),
+            permissionDecisionReason: "The parts of this command that print a source file were replaced by an echo; the rest ran. Read source files with the Read tool (offset and limit) or the LSP tool."}}' <<<"$in"
+          exit 0
+        fi
+      fi
     fi
     hit="$(head -n 1 <<<"$hit")"
     jq -cn --arg h "$(printf '%s' "$hit" | cut -c1-120)" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny",
@@ -2705,14 +3045,20 @@ data:
         tag != "" { l = $0; sub(/^\t+/, "", l)
           if (l == tag) { if (shell || (!quoted && subst)) flush(); else for (i = 0; i < n; i++) skipped[ns++] = held[i]; tag = ""; n = 0 } else { held[n++] = $0; if ($0 ~ /\$\(|`/) subst = 1 }
           next }
-        { print; if ($0 ~ /[^[:space:]]/) nb++ }
+        { print; if ($0 ~ /[^[:space:]]/) { nb++; rest = rest " " $0 } }
         match($0, /(^|[^<])<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+/) {
           t = substr($0, RSTART, RLENGTH); quoted = (t ~ /<<-?[[:space:]]*["'"'"']/); sub(/^[^<]?<<-?[[:space:]]*["'"'"']?/, "", t); tag = t; n = 0; subst = 0
-          shell = !($0 ~ /^[[:space:]]*(cat|tee)[[:space:]]+(-a[[:space:]]+)?(>>?[[:space:]]*)?["'"'"']?[^[:space:]"'"'"'<>|;&()$`]+\.md["'"'"']?[[:space:]]*<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+["'"'"']?[[:space:]]*$/) }
-        END { if (tag != "") flush(); if (nb > 1) for (i = 0; i < ns; i++) print skipped[i] }')"
+          shell = !($0 ~ /^[[:space:]]*((mkdir|cd)[[:space:]]+[^;&|<>]+(&&|;)[[:space:]]*)*(cat|tee)[[:space:]]+(-a[[:space:]]+)?(>>?[[:space:]]*)?["'"'"']?[^[:space:]"'"'"'<>|;&()`]+\.(md|txt|jsonl?)["'"'"']?([[:space:]]*>[[:space:]]*\/dev\/null)?[[:space:]]*<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+["'"'"']?[[:space:]]*$/ || $0 ~ /^[[:space:]]*((mkdir|cd)[[:space:]]+[^;&|<>]+(&&|;)[[:space:]]*)*cat[[:space:]]*<<-?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>;&|()]+["'"'"']?[[:space:]]*>>?[[:space:]]*["'"'"']?[^[:space:]"'"'"'<>|;&()`]+\.(md|txt|jsonl?)["'"'"']?[[:space:]]*$/) }
+        END { if (tag != "") flush(); if (nb > 1 && rest ~ /(^|[^[:alnum:]_])(bash|sh|zsh|dash|source|python[0-9.]*|node|ruby|perl|eval|exec|xargs|php)([^[:alnum:]_]|$)|(^|[;&|[:space:]])\.[[:space:]]+[^[:space:]]|(^|[;&|[:space:]])\.\//) for (i = 0; i < ns; i++) print skipped[i] }')"
       grep -qE '\.github/workflows' <<<"$cmd" || exit 0
       # fd redirects (2>&1, >/dev/null) are no writes
       w="$(printf '%s' "$cmd" | sed -E 's/[0-9]*>&[0-9-]+//g; s#[0-9]*>>?[[:space:]]*/dev/null##g')"
+      # Plain redirects whose every target is under /workspace/out/ (the notes of the run: plan, review, summary, json) write no workflow, whatever the text says
+      # (mm 2026-12-08: echo "...workflows..." > /workspace/out/plan.json was refused). Any write verb or a target elsewhere keeps the scan below.
+      if ! grep -qE '(^|[;&|(`[:space:]])(tee|cp|mv|rm|install|patch|truncate|ln)[[:space:]]|sed[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-[a-zA-Z]*i|perl[[:space:]]+-[a-zA-Z]*i|git[[:space:]]+(checkout|restore|apply|rm|mv)' <<<"$w" \
+         && ! grep -qE '(^|[^[:alnum:]_])(bash|sh|zsh|dash|source|python[0-9.]*|node|ruby|perl|eval|exec|xargs|php|awk|dd|env|find)([^[:alnum:]_]|$)|of=|(^|[;&|[:space:]])\.[[:space:]]+[^[:space:]]|(^|[;&|[:space:]])\.\/' <<<"$w" \
+         && grep -qE '>' <<<"$w" \
+         && ! grep -oE '>>?[[:space:]]*[^[:space:]]*' <<<"$w" | sed -E 's/^>>?[[:space:]]*//; s/^["'"'"']//' | grep -qvE '^/workspace/out/([^.$`~]|\.[^.$`~])*$'; then exit 0; fi
       # Any redirect is a write once the command (without the skipped note bodies) names the workflows path: judging the target text
       # (quotes, escaped newlines, >&file, $var, cd into the directory) is a never-ending list of bypasses, so the target is not parsed.
       grep -qE '>|(^|[;&|(`[:space:]])(tee|cp|mv|rm|install|patch|truncate|ln)[[:space:]]|sed[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-[a-zA-Z]*i|perl[[:space:]]+-[a-zA-Z]*i|git[[:space:]]+(checkout|restore|apply|rm|mv)' <<<"$w" || exit 0
@@ -2757,10 +3103,18 @@ data:
     # Only where the session has the LSP tool at all: run_claude sets FACTORY_LSP_READ_GATE=1 when it passes the LSP plugins (not in the review of a
     # pull request, which runs without language servers on purpose: tsserver executes code of the repository's node_modules).
     if [ "${1:-}" = read ]; then
-      [ "${FACTORY_LSP_READ_GATE:-}" = 1 ] || exit 0
+      case "${FACTORY_LSP_READ_GATE:-}" in 1|soft) ;; *) exit 0 ;; esac
       [ -e "$dir/lsp" ] && exit 0
       path="$(jq -r '.tool_input.file_path // empty' <<<"$in" 2>/dev/null)" || exit 0
+      # soft (review and ci-fix: 35 of 47 refusals on 2026-12-08, the agents repeated the refused read): a read with a range of at most FACTORY_LSP_READ_LINES lines is what the
+      # gate asks for in the end, so it passes; only an unranged read or a wide range of a large file is refused
+      if [ "${FACTORY_LSP_READ_GATE:-}" = soft ]; then
+        lim="$(jq -r '.tool_input.limit // empty' <<<"$in" 2>/dev/null)" || exit 0
+        [[ "$lim" =~ ^[0-9]+$ ]] && [ "$lim" -le "${FACTORY_LSP_READ_LINES:-150}" ] && exit 0
+      fi
       case "$path" in *.go|*.py|*.pyi|*.ts|*.tsx) ;; *) exit 0 ;; esac
+      # files that the language servers do not serve or that nobody navigates by symbol: dependencies, vendored and generated code, type stubs (d.ts), protobuf output
+      case "$path" in */node_modules/*|*/vendor/*|*/.venv/*|*/site-packages/*|*/dist/*|*.d.ts|*.pb.go|*_generated.go|*.gen.go|*_pb2.py|*_pb2_grpc.py) exit 0 ;; esac
       [ -f "$path" ] || exit 0
       [ "$(wc -l < "$path" 2>/dev/null || echo 0)" -gt "${FACTORY_LSP_READ_LINES:-150}" ] || exit 0
       git -c core.fsmonitor=false -C "$(dirname "$path")" ls-files --error-unmatch -- "$path" >/dev/null 2>&1 || exit 0
@@ -2867,7 +3221,8 @@ data:
     }
     REGRESSION_TEST_RULES="This issue is a bug. Before changing the code, find the root cause and write a regression test that reproduces the bug through the real code path (no mock or fake of the component that breaks). The test must fail on the current code and pass after your fix; run it both ways. Then write .agent-regression-test.txt in the repository root with one line 'command: <shell command, run from the repository root, that runs only the new test(s)>'. The pipeline runs that command on the base commit with your new test files copied in (it must fail) and on your change (it must pass), and removes the file from the commit. It runs in the same environment as the verify build (the verify script's Python virtualenv first on PATH, no Postgres, Redis or MQTT unless the verify script starts them), so the test must run there; prefer a unit-level test of the real code path over one that needs external services."
   # Plan rules shared by the plan and agent steps of issue-agent and issue-comment-agent (source /config/plan-spec.sh):
-  # PLAN_CRITERIA_RULES asks for acceptance criteria in plan.md, each with its test or 'Not testable: <reason>';
+  # Issue plan format (plan.md / plan.json / questions / anti-injection) lives in core skill factory-plan; PLAN_PROMPT
+  # loads that skill. PLAN_CRITERIA_RULES / PLAN_JSON_RULES remain defined for parity and any non-skill callers.
   # PLAN_CRITERIA_IMPLEMENT tells the agent to meet them; verify-build's self-review checks them one by one.
   # plan_questions_rules: instead of a plan the agent may write at most 3 questions (needs clarification), once per
   # issue; plan_post_questions posts them on the issue and stops the run (/workspace/skip, no pull request).
@@ -3148,6 +3503,22 @@ data:
       if [ "$mode" = enforce ]; then echo "plan gate (enforce): size L (${size#* }), $([ -n "$noplan" ] && echo "there is no plan to approve: held" || echo "the plan waits for @ai go")"; return 0; fi
       echo "plan gate (observe): would hold: size L (${size#* }), $([ -n "$noplan" ] && echo "no plan, " || true)the run goes on"
       return 1
+    }
+    # plan_no_changes: 0 when the plan step wrote a plan that accepts nothing: plan.md has the '### Implementation plan'
+    # section, with no checklist item and with the line `_No code changes._` (the prompt's wording). The plan is then
+    # all there is to deliver: plan_stop_no_changes ends the run, so no implementation agent is started for nothing.
+    plan_no_changes() {
+      local f="${PLAN_OUT:-/workspace/out}/plan.md"
+      [ -s "$f" ] || return 1
+      awk '/^###[[:space:]]+Implementation plan/ { s = 1; next } /^###/ { s = 0 }
+        s && /^[[:space:]]*[-*][[:space:]]+(\[.\][[:space:]]+)?[^[:space:]]/ { item = 1 }
+        s && /^[[:space:]]*_No code changes\._[[:space:]]*$/ { none = 1 }
+        END { exit !(none && !item) }' "$f"
+    }
+    # plan_stop_no_changes: the run ends here with a message (/workspace/skip: no implementation, verify or pull request)
+    plan_stop_no_changes() {
+      echo "The plan accepts no code changes: ending the run without an implementation (the plan comment is on the issue)"
+      touch "${PLAN_SKIP_FILE:-/workspace/skip}"
     }
     # plan_gate_hold: the run stops here, a person approves the plan. /workspace/skip makes the later steps do nothing,
     # out/awaiting-go and out/needs-human are read by record-run (summary awaiting_go, needs_human). Without a posted
@@ -3525,6 +3896,16 @@ data:
       base_ref="$default_ref"   # a pull request branch: compare with the default branch
     fi
     changed() {
+      local mh
+      # A conflict run has the base branch merged in and staged (MERGE_HEAD): the fork point of HEAD is then old, and a diff from it
+      # lists everything the base changed since (a Tailwind PR 36 files + develop's own frontend files: package.json => the whole Vitest
+      # suite, 12 min). The change under test is the tree against the merged base: what the PR itself changes.
+      # Only when MERGE_HEAD is a commit of the base branch (an ancestor of base_ref): after a reset the unwind may also leave the
+      # agent's own merge commit there, and the tree then equals it (an empty list) - that case keeps the fork-point diff below.
+      if mh="$(git rev-parse -q --verify MERGE_HEAD 2>/dev/null)" && git merge-base --is-ancestor "$mh" "$base_ref" 2>/dev/null; then
+        { git diff --name-only MERGE_HEAD; git ls-files --others --exclude-standard; } | sort -u
+        return 0
+      fi
       local mb; mb="$(git merge-base HEAD "$base_ref" 2>/dev/null || git rev-parse HEAD)"
       { git diff --name-only "$mb"; git ls-files --others --exclude-standard; } | sort -u
     }
@@ -3779,7 +4160,7 @@ data:
     gate_frontend() {
       env_run env_frontend || return $?
       cd "$ROOT" || return 1
-      local rc=0 limit="${VERIFY_FRONTEND_TIMEOUT:-420}" args=() files=() f
+      local rc=0 limit="${VERIFY_FRONTEND_TIMEOUT:-900}" args=() files=() f
       local cfg_re='^frontend/(package(-lock)?\.json|(vitest|vite|alias)\.config\.[cm]?[jt]s|tsconfig[^/]*\.json|src/(setupTests|test-setup|setup)[^/]*)$'
       mapfile -t files < <(grep -E '^frontend/' <<<"$CHANGED" | while IFS= read -r f; do [ -f "$f" ] && echo "${f#frontend/}"; done)
       if grep -qE "$cfg_re" <<<"$(printf 'frontend/%s\n' "${files[@]}")"; then
@@ -3792,9 +4173,9 @@ data:
       cd frontend || return 1
       # CI=1: no watch mode and no prompts. NODE_OPTIONS: the step is shared with the other gates (6 GiB), CI gives Node 3 GiB
       CI=1 NO_COLOR=1 NODE_OPTIONS="--max-old-space-size=2048" timeout -k 15 "$limit" \
-        npx --no-install vitest --config ./vitest.config.ts --run --passWithNoTests --bail=5 --maxWorkers=2 "${args[@]}" || rc=$?
+        npx --no-install vitest --config ./vitest.config.ts --run --passWithNoTests --bail=5 --maxWorkers="${VERIFY_FRONTEND_WORKERS:-2}" "${args[@]}" || rc=$?
       if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
-        echo "error: Vitest did not finish within ${limit}s: a test hangs (a promise or timer that never resolves, a socket that never closes). Find the last test named above and fix it; do not raise the timeout."
+        echo "error: Vitest did not finish within ${limit}s. First check the log above: if the test files kept finishing with passes until the kill, the run was only slow (a change to a shared util pulls in 100+ test files), not hung: change nothing in the code and re-run the gate. Only if one test file never completes is it a hang (a promise or timer that never resolves, a socket that never closes): fix that test."
       elif [ "$rc" -ne 0 ]; then
         echo "error: frontend tests failed (Vitest exit ${rc}); unhandled errors after the tests (for example a reconnect timer that survives the test) count as failures, as in CI. Run the same command from frontend/ to see them."
       fi
@@ -4170,18 +4551,19 @@ data:
   # PLAN_GATE: off|observe|enforce, the plan gate (plan-spec.sh plan_gate_check): a size L plan (the person's size, else the plan's own) stops before
   # the implementation and waits for `@ai go` (result awaiting_go). observe only logs "would hold". PLAN_GATE_REPOS: repositories (or *) it
   # runs for, the format of FACTORY_AUTO_RUN_REPOS (empty = none). Read by the plan step and by reconcile; the mode of a run is fixed in its plan step.
-  # Skills packs (agents/skills/packs): the operator's side. `python`, `gitops` and `go` may be chosen; core is always installed.
+  # Skills packs (agents/skills/packs): the operator's side. `python`, `gitops`, `go`, `typescript` and `shell` may be chosen; core is always installed.
   # FACTORY_SKILLS_MODE: observe only logs the selection (agent-home.sh), enforce installs the packs of the repository besides core.
   skills.env: |
     FACTORY_SKILLS_MODE=enforce
     # Learned skills (agents/skills/learned, ConfigMap learned-skills): off | shadow (logs only) | on (the share FACTORY_LEARNED_RATE % of the runs, by the hash of the run uid)
-    FACTORY_LEARNED_MODE=off
-    FACTORY_LEARNED_RATE=100
-    # on: besides the packs above, the packs of the languages found in the repository's tree (go.mod -> go, pyproject.toml and the like -> python), only from the allowlist
+    FACTORY_LEARNED_MODE=on
+    # half of the runs get the lessons, the other half is the control arm (learning-skills-design-v2, L-E)
+    FACTORY_LEARNED_RATE=50
+    # on: besides the packs above, the packs of the languages found in the repository's tree (go.mod -> go, pyproject.toml and the like -> python, package.json/tsconfig.json -> typescript), only from the allowlist
     FACTORY_SKILLS_AUTODETECT=on
-    FACTORY_ALLOWED_SKILL_PACKS="python gitops go"
+    FACTORY_ALLOWED_SKILL_PACKS="python gitops go typescript shell"
     FACTORY_SKILL_PACKS_DEFAULT=""
-    FACTORY_SKILL_PACKS="Majowka/mesh-manager:python,go Majowka/gitops:gitops Majowka/ai-software-factory:python"
+    FACTORY_SKILL_PACKS="Majowka/mesh-manager:python,go Majowka/gitops:gitops Majowka/ai-software-factory:python,shell"
   factory-config.env: |
     FACTORY_CONFIG_MODE=observe
     FACTORY_CONFIG_IGNORE_REPOS=""
@@ -4287,6 +4669,26 @@ data:
       jq --slurpfile lines "$w/diff-lines.json" '.findings |= map(.inline = ($lines[0][(.path + ":" + (.line | tostring))] == true))' \
         "$w/findings.cited.json" > "$w/findings.json"
       echo "Citations: $(jq '[.findings[] | select(.verified)] | length' "$w/findings.json") verified, $(jq '[.findings[] | select(.verified | not)] | length' "$w/findings.json") not"
+      # A major or minor remark that an open review thread already covers (same file and within 3 lines, or the remark's text starts with
+      # "Open thread", as the review prompt asks for a repeated one) is not posted again:
+      # it becomes one line "Open thread path:line" in the report (a severity that counts as blocking stays, it must block). The threads come from the prepare
+      # task (open-threads.md.threads.json, pr-open-work.sh); without the file nothing changes.
+      if [ -s "$w/open-threads.md.threads.json" ] && jq -e 'type == "array"' "$w/open-threads.md.threads.json" >/dev/null 2>&1; then
+        # A severity the gate counts as blocking (AUTO_REVIEW_BLOCKING, plus blocker) is never moved out of findings.json:
+        # the gate and the verdict still see it.
+        jq --slurpfile t "$w/open-threads.md.threads.json" --arg blocking " blocker ${AUTO_REVIEW_BLOCKING:-} " '
+          def covered: . as $f | ((.body // "") | test("^[[:space:]*_]*open thread"; "i"))
+            or any($t[0][]; .path == $f.path and (((.line // 0) - $f.line) | fabs) <= 3);
+          def counts: .severity as $s | ($blocking | contains(" \($s) "));
+          {keep: [.findings[] | select((covered | not) or counts)],
+           dup:  [.findings[] | select(covered and (counts | not))]}' "$w/findings.json" > "$w/findings.dedup.json" 2>/dev/null || true
+        if [ -s "$w/findings.dedup.json" ] && [ "$(jq '.dup | length' "$w/findings.dedup.json")" -gt 0 ]; then
+          jq --slurpfile d "$w/findings.dedup.json" '.findings = $d[0].keep' "$w/findings.json" > "$w/findings.json.new" && mv "$w/findings.json.new" "$w/findings.json"
+          { printf '\n\n### Open threads that still apply\n\n'
+            jq -r '.dup[] | "- Open thread \(.path):\(.line): still valid, \(.severity)"' "$w/findings.dedup.json"; } >> "$w/out/review.md"
+          echo "Open threads: $(jq '.dup | length' "$w/findings.dedup.json") remark(s) already covered by an open thread, cited instead of posted"
+        fi
+      fi
       STRUCTURED=1
     else
       echo "Missing or invalid /workspace/out/review.json: posting the report as it is, without inline comments"
@@ -4737,7 +5139,7 @@ data:
     }
     # review_engine_route <implementation engine> <default reviewer>: prints the reviewer. Scores: OpenCode 0 while llm-block-opencode,
     # agy 0 while llm-block-agy, else 1; Claude 0 above the hard threshold, ROUTER_CLAUDE_SOFT (0.4) above the mix threshold, else 1;
-    # each score times ROUTER_REVIEW_SPEED_<ENGINE> (agy 1.2: agy reviews while its window is free; 0.8 = only when the others are short of limit).
+    # each score times ROUTER_REVIEW_SPEED_<ENGINE> (agy 0.8: agy reviews only when the others are short of limit; 1.2 = agy reviews while its window is free).
     # Never the implementing engine. Off (ROUTER_REVIEW not on), no Lease reading or no candidate: the default reviewer.
     review_engine_route() {
       local impl="$1" def="$2" cfg="${AGENT_CONFIG_DIR:-/config}" e fam best="" bs=-1 sc now soft sp
@@ -4776,7 +5178,7 @@ data:
       rev="${!var:-}"
       [ -n "$rev" ] || rev="$([ "$impl" = claude ] && echo opencode || echo claude)"
       # Router (ROUTER=on and ROUTER_REVIEW=on in routing.env): the reviewer is the best engine other than the implementing one, by
-      # what is left of each engine's limit (Leases only: the login of agy is not visible here); ties go to OpenCode, then Claude, then agy (agy has ROUTER_REVIEW_SPEED_AGY 1.2 and so wins a tie)
+      # what is left of each engine's limit (Leases only: the login of agy is not visible here); ties go to OpenCode, then Claude, then agy (agy has ROUTER_REVIEW_SPEED_AGY 0.8 and so loses a tie)
       rev="$(review_engine_route "$impl" "$rev")"
       payload="$(jq -cn --arg repo "$REPO_FULL_NAME" --arg n "$number" --arg head "$head" --arg impl "$impl" --arg rev "$rev" --arg rfor "$rfor" \
         '{repository: {full_name: $repo, clone_url: "https://github.com/\($repo).git"},
@@ -5100,7 +5502,9 @@ data:
   # Failed CI checks of one commit with the tail of each log, as Markdown: ci-failures.sh <owner/repo> <sha> <output file>.
   # Needs GH_TOKEN of the GitHub App with Checks: read (check runs), Actions: read (job logs of GitHub Actions) and Commit statuses: read.
   # Missing permissions only make the report shorter: the script never fails the step. An empty file means nothing failed.
-  # CI_WAIT_SECONDS > 0: first wait (up to that long) until no check of the commit is queued or running.
+  # CI_WAIT_SECONDS > 0: first wait (up to that long) until no check of the commit is queued or running. Once a check has
+  # failed, at most CI_WAIT_AFTER_FAILURE_SECONDS (180) more; CI_WAIT_CAP_SECONDS > 0 caps the whole wait. The wait holds
+  # a run slot and the CI of a large repository takes 35 minutes (2026-12-08).
   ci-failures.sh: |
     #!/usr/bin/env bash
     set -uo pipefail
@@ -5119,9 +5523,18 @@ data:
       fw="$(jq -r '.config.ci.wait_seconds // 0' <<<"$fc")"
       [ "$fw" -gt "$wait_s" ] 2>/dev/null && wait_s="$fw"
     fi
+    cap="${CI_WAIT_CAP_SECONDS:-0}"; grace="${CI_WAIT_AFTER_FAILURE_SECONDS:-180}"
+    if [ "$cap" -gt 0 ] && [ "$wait_s" -gt "$cap" ]; then wait_s="$cap"; fi
+    # ci_log_trim: a job log without its closing noise (the "Post job cleanup" steps, "Cleaning up orphan processes", "Complete job")
+    ci_log_trim() { awk '/^##\[group\](Post job cleanup|Complete job)/ { exit } /^(Post job cleanup\.|Cleaning up orphan processes)/ { exit } { print }'; }
+    # ci_log_errors: the ##[error] lines of a job log with 6 lines before each, at most 80 lines
+    ci_log_errors() { grep --no-group-separator -B6 -F -- '##[error]' | head -n 80; }
     list_runs() { gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null | jq -s '.'; }
     runs="$(list_runs)" || { echo "Cannot list check runs of ${sha} (GitHub App needs Checks: read)"; exit 0; }
     while [ "$wait_s" -gt 0 ] && [ "$(printf '%s' "$runs" | jq '[.[] | select(.status != "completed")] | length')" -gt 0 ]; do
+      if [ "$wait_s" -gt "$grace" ] && printf '%s' "$runs" | jq -e 'any(.[]; .status == "completed" and (.conclusion | IN("failure", "timed_out", "startup_failure")))' >/dev/null; then
+        echo "A check has failed already: waiting at most ${grace}s for the others"; wait_s="$grace"
+      fi
       echo "Waiting for running checks of ${sha} (${wait_s}s left)"
       sleep 30; wait_s=$((wait_s - 30))
       runs="$(list_runs)" || exit 0
@@ -5151,9 +5564,19 @@ data:
           --jq '.[] | "- \(.annotation_level) \(.path):\(.start_line): \(.title // "") \(.message)"' 2>/dev/null | head -n 50 || true
         if [ "$(jq -r '.app.slug // ""' <<<"$run")" = "github-actions" ]; then
           # For GitHub Actions the check run id is the job id. Timestamps and colour codes are noise for the agent.
-          log="$(gh api "repos/${repo}/actions/jobs/${id}/logs" 2>/dev/null \
-            | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z ?//; s/\x1b\[[0-9;]*[A-Za-z]//g' | tail -n "$lines")" \
-            || log="(log not available: the GitHub App needs Actions: read)"
+          # The tail of a job log is often only "Post job cleanup" / "Complete job" (mm PR 7131: no error in the 150 lines, no
+          # diagnosis). So: the log without that closing noise, its tail, and before the tail the ##[error] lines with context.
+          if full="$(gh api "repos/${repo}/actions/jobs/${id}/logs" 2>/dev/null)"; then
+            full="$(printf '%s\n' "$full" | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z ?//; s/\x1b\[[0-9;]*[A-Za-z]//g')"
+            trimmed="$(printf '%s\n' "$full" | ci_log_trim)"; [ -n "$trimmed" ] && full="$trimmed"
+            log="$(printf '%s\n' "$full" | tail -n "$lines")"
+            errs="$(printf '%s\n' "$full" | ci_log_errors)"
+            if [ -n "$errs" ] && ! grep -qF -- "$(printf '%s\n' "$errs" | grep -F '##[error]' | head -n 1)" <<<"$log"; then
+              log="$(printf 'Error lines of the log (with the lines before them):\n%s\n\n[... log continues ...]\n%s' "$errs" "$log")"
+            fi
+          else
+            log="(log not available: the GitHub App needs Actions: read)"
+          fi
         else
           log="$(jq -r '.output.text // ""' <<<"$run" | tail -n "$lines")"
         fi
@@ -5180,6 +5603,28 @@ data:
   # (a known failure of the repository CI or a typical infrastructure error: infra), anything else is code.
   # empty_fix_rerun <owner/repo> <sha>: runs the failed GitHub Actions jobs of the commit again; 0 when at least one run was started.
   empty-fix.sh: |
+    # The log lines that mean "the infrastructure, not the code" (one extended regex, used by empty_fix_class and ci_report_infra)
+    EMPTY_FIX_INFRA_RE='ECONNRESET|ETIMEDOUT|EAI_AGAIN|TLS handshake timeout|503 Service Unavailable|502 Bad Gateway|429 Too Many Requests|rate limit exceeded|no space left on device|lost communication with the server|received a shutdown signal|connection reset by peer|pull access denied|manifest unknown|toomanyrequests|ImagePullBackOff|ErrImagePull|exceeded the maximum execution time|operation was canceled|job was canceled|devcontainer.*timed out'
+    # ci_report_infra <ci-failures file>: exit 0 when the report is not empty and EVERY failed check in it looks like infrastructure
+    # (startup_failure, a known problem of the repository CI, or an infrastructure line in its log); a commit status section or a
+    # check that fails for any other reason is code. The pull request is then not touched by an agent: the jobs are run again.
+    ci_report_infra() {
+      [ -s "$1" ] || return 1
+      grep -q '^### Commit statuses' "$1" && return 1
+      awk -v re="$EMPTY_FIX_INFRA_RE" '
+        function flush() { if (n > 0 && !ok) bad = 1 }
+        /^### / { flush(); n++; ok = ($0 ~ /: startup_failure \(/); next }
+        n > 0 && (/Known problem of the repository CI/ || tolower($0) ~ tolower(re)) { ok = 1 }
+        END { flush(); exit (n > 0 && !bad) ? 0 : 1 }' "$1"
+    }
+    # ci_report_gate <ci-failures file>: exit 0 when every failed check is the "Maintainer Review & Assignee Gate" (it needs a person
+    # to assign the issue, no code change helps) and nothing else failed.
+    ci_report_gate() {
+      [ -s "$1" ] || return 1
+      grep -q '^### Commit statuses' "$1" && return 1
+      grep '^### ' "$1" | grep -qv '^### Maintainer Review & Assignee Gate:' && return 1
+      grep -q '^### ' "$1"
+    }
     empty_fix_class() {
       local v
       v="$(grep -iE '^[[:space:]*_`-]*No-change reason:' "$1" 2>/dev/null | tail -n 1 | sed -E 's/^[^:]*:[[:space:]]*//' | tr '[:upper:]' '[:lower:]' | tr -d '*_`' | awk '{print $1}' | tr -d '.,;')"
@@ -5189,7 +5634,7 @@ data:
         code) echo code; return 0 ;;
       esac
       if grep -q 'Known problem of the repository CI' "$2" 2>/dev/null; then echo infra; return 0; fi
-      if grep -qiE 'ECONNRESET|ETIMEDOUT|EAI_AGAIN|TLS handshake timeout|503 Service Unavailable|502 Bad Gateway|429 Too Many Requests|rate limit exceeded|no space left on device|lost communication with the server|received a shutdown signal|connection reset by peer' "$2" 2>/dev/null; then
+      if grep -qiE "$EMPTY_FIX_INFRA_RE" "$2" 2>/dev/null; then
         echo infra; return 0
       fi
       echo code
@@ -5203,6 +5648,24 @@ data:
         gh api -X POST "repos/$1/actions/runs/${id}/rerun-failed-jobs" >/dev/null 2>&1 && n=$((n + 1))
       done
       [ "$n" -gt 0 ]
+    }
+  # Branch of an issue run (prepare of pipeline-issue-agent): issue_branch_pick <owner/repo> <issue number> <branch>, in the clone.
+  # Prints SKIP <pr url> when an open pull request already comes from a branch issue-<number>-* (a second run would push a rival
+  # branch: the work goes on that PR with `@ai fix`), otherwise the branch to use: the wanted name, or the name with -r2, -r3, ...
+  # when it is already on the remote (left behind by a closed pull request; the push of a fresh branch would be rejected, "fetch
+  # first"). Branches are never deleted. An API error on the pull request list is not a reason to stop: the run goes on.
+  issue-branch.sh: |
+    issue_branch_pick() {
+      local repo="$1" issue="$2" branch="$3" open n cand
+      open="$(gh pr list --repo "$repo" --state open --limit 200 --json headRefName,url 2>/dev/null \
+        | jq -r --arg p "issue-${issue}-" '.[] | select(.headRefName | startswith($p)) | .url' 2>/dev/null | head -n1)" || open=""
+      if [ -n "$open" ]; then echo "SKIP $open"; return 0; fi
+      cand="$branch"; n=1
+      while git ls-remote --exit-code --heads origin "refs/heads/$cand" >/dev/null 2>&1; do
+        n=$((n + 1)); cand="${branch}-r${n}"
+        if [ "$n" -ge 20 ]; then cand="${branch}-r$(date +%s)"; break; fi
+      done
+      echo "$cand"
     }
   # Open review work of a pull request as Markdown: pr-open-work.sh <owner/repo> <pr number> <output file>. A bare `@ai fix` uses it
   # next to the failed CI checks: the unresolved review threads (humans and bots, the factory's own reviewer included) and the
@@ -5218,7 +5681,7 @@ data:
     # -f (a string) for owner and name: -F would turn a numeric or `true`/`@file` name into another type or a file read
     threads="$(gh api graphql -f owner="$owner" -f name="$name" -F number="$pr" -f query='query($owner: String!, $name: String!, $number: Int!) {
       repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100) { nodes {
-        isResolved isOutdated path line originalLine comments(first: 30) { nodes { author { login } body } } } } } } }' 2>/dev/null \
+        id isResolved isOutdated path line originalLine comments(first: 30) { nodes { author { login } body } } } } } } }' 2>/dev/null \
       | jq -ec '.data.repository.pullRequest.reviewThreads.nodes | map(select(.isResolved | not))')" || threads=""
     if [ -z "$threads" ]; then threads="[]"; echo "the review threads could not be read" > "$out.error"; fi
     # Latest review of every reviewer that decides (a COMMENTED review does not change what the reviewer wants): only a
@@ -5230,6 +5693,8 @@ data:
       || { review=""; echo "the reviews could not be read" >> "$out.error"; }
     n="$(jq 'length' <<<"$threads" 2>/dev/null || echo 0)"
     [ "$n" -gt 0 ] 2>/dev/null || n=0
+    # Thread ids for pr-thread-replies.sh (the agent answers by id; only these ids may be replied to or resolved)
+    jq -c 'map({id, path, line: (.line // .originalLine // 0)})' <<<"$threads" > "$out.threads.json" 2>/dev/null || echo '[]' > "$out.threads.json"
     [ "$n" -gt 0 ] || [ -n "$review" ] || exit 0
     {
       if [ -n "$review" ]; then
@@ -5239,11 +5704,58 @@ data:
       fi
       if [ "$n" -gt 0 ]; then
         printf '### Unresolved review threads (%s)\n\n' "$n"
-        jq -r '.[] | "#### \(.path):\(.line // .originalLine // 0)\(if .isOutdated then " (outdated: the code moved, check whether it still applies)" else "" end)\n"
+        jq -r '.[] | "#### [thread \(.id)] \(.path):\(.line // .originalLine // 0)\(if .isOutdated then " (outdated: the code moved, check whether it still applies)" else "" end)\n"
           + ([.comments.nodes[] | "- \(.author.login // "ghost"): \((.body // "") | .[0:3000])"] | join("\n")) + "\n"' <<<"$threads"
       fi
     } | head -c "$max_bytes" > "$out"
     echo "Open review work of #${pr}: ${n} unresolved thread(s), latest requesting review: $([ -n "$review" ] && echo yes || echo no)"
+  # pr-thread-replies.sh <owner/repo> <pr> <threads.json> <replies.json> <pushed 0|1>: answers the review threads that a fix run handled.
+  # replies.json is written by the agent: [{"thread": "<id from the open work>", "status": "fixed|already-fixed|outdated|declined|owner", "reply": "text"}].
+  # Every reply is posted in its thread (marker factory:thread-reply). The thread is resolved for already-fixed and outdated, and for
+  # fixed only when a commit was pushed (pushed=1); declined and owner stay open for a person. Only ids listed in threads.json (the
+  # unresolved threads read at the start of the run) are touched; at most 40. Fail-open: an API error is said and never fails the step.
+  pr-thread-replies.sh: |
+    #!/usr/bin/env bash
+    set -uo pipefail
+    repo="$1"; pr="$2"; threads="$3"; replies="$4"; pushed="${5:-0}"
+    [ -s "$threads" ] && [ -s "$replies" ] || exit 0
+    jq -e 'type == "array"' "$replies" >/dev/null 2>&1 || { echo "thread replies: not a JSON array, ignored"; exit 0; }
+    done_n=0; resolved_n=0
+    while IFS= read -r row; do
+      [ "$done_n" -lt 40 ] || break
+      id="$(jq -r '.thread // ""' <<<"$row")"; st="$(jq -r '.status // ""' <<<"$row")"
+      body="$(jq -r '.reply // ""' <<<"$row" | head -c 1500)"
+      jq -e --arg id "$id" 'any(.[]; .id == $id)' "$threads" >/dev/null 2>&1 || { echo "thread replies: unknown thread id, skipped"; continue; }
+      case "$st" in fixed|already-fixed|outdated|declined|owner) ;; *) echo "thread replies: unknown status '${st}', skipped"; continue ;; esac
+      [ -n "$body" ] || continue
+      case "$st" in
+        fixed) label="Fixed in this pull request" ;; already-fixed) label="Already fixed" ;; outdated) label="Outdated" ;;
+        declined) label="Not changed" ;; owner) label="Needs a decision of the owner" ;;
+      esac
+      text="$(printf '<!-- factory:thread-reply -->\n**%s.** %s' "$label" "$body")"
+      # -f (a string) for the id and the text: -F would read a body that starts with @ as a file
+      gh api graphql -f id="$id" -f body="$text" -f query='mutation($id: ID!, $body: String!) {
+        addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $id, body: $body}) { comment { id } } }' >/dev/null 2>&1 \
+        || { echo "thread replies: the reply could not be posted"; continue; }
+      done_n=$((done_n + 1))
+      if { [ "$st" = fixed ] && [ "$pushed" = 1 ]; } || [ "$st" = already-fixed ] || [ "$st" = outdated ]; then
+        gh api graphql -f id="$id" -f query='mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }' >/dev/null 2>&1 \
+          && resolved_n=$((resolved_n + 1)) || echo "thread replies: the thread could not be resolved"
+      fi
+    done < <(jq -c '.[]' "$replies" 2>/dev/null)
+    echo "Thread replies on #${pr}: ${done_n} posted, ${resolved_n} resolved"
+  # pr-review-settled.sh <repo> <pr> <head sha> <reviewer>: exit 0 when the newest deciding review (APPROVED, CHANGES_REQUESTED, DISMISSED)
+  # of that reviewer is an APPROVED one on the current head commit. A later COMMENTED review of the same reviewer ("Already
+  # approved, CI green") then asks for nothing. Any other state, or an API error, exits 1 (the run goes on as before).
+  pr-review-settled.sh: |
+    #!/usr/bin/env bash
+    set -uo pipefail
+    repo="$1"; pr="$2"; head="$3"; who="$4"
+    state="$(gh api --paginate "repos/${repo}/pulls/${pr}/reviews" 2>/dev/null | jq -rs --arg who "$who" --arg head "$head" 'add // []
+      | map(select(.user.login == $who and (.state | IN("CHANGES_REQUESTED", "APPROVED", "DISMISSED"))))
+      | sort_by(.submitted_at // "") | last // empty
+      | if .state == "APPROVED" and .commit_id == $head then "settled" else "open" end')" || exit 1
+    [ "$state" = "settled" ]
   # Known failures of a repository's own CI, read by ci-failures.sh: one '<extended regex><TAB><explanation>' per line,
   # matched (case-insensitive) against the check name and the tail of its log. Key: ci-known--<owner>--<repo>.txt.
   ci-known--majowka--mesh-manager.txt: |
@@ -5305,6 +5817,20 @@ data:
       gh issue list --repo "$REPO_FULL_NAME" --label "req-$1" --state all --limit 200 --json number,title,state,body \
         | jq --arg n "$1" '[.[] | (.body | capture("<!-- requirements:" + $n + ":(?<id>[a-z0-9-]+) -->")?) as $m | select($m) | {id: $m.id, number, title, state}]'
     }
+
+    # Open pull requests of the tasks of requirements issue $1 (children JSON in $2): a task issue can be closed before its pull
+    # request is merged, so a requirements issue is not finished while one is open. A pull request belongs to a task when its
+    # branch is issue-<task nr>-... or its body names #<task nr> (Closes, Refs). Prints the pull request numbers, one per line; returns 1 when GitHub cannot be asked (callers treat that as open).
+    req_open_prs() {
+      local nums prlist
+      nums="$(jq -c '[.[].number]' <<<"$2")"
+      [ "$nums" != "[]" ] || return 0
+      prlist="$(gh pr list --repo "$REPO_FULL_NAME" --state open --limit 200 --json number,headRefName,body)" || return 1
+      jq -r --argjson nums "$nums" '.[] | . as $p | select($nums | any(. as $t
+            | ($p.headRefName | startswith("issue-" + ($t | tostring) + "-"))
+              or (($p.body // "") | test("(^|[^0-9A-Za-z/])#" + ($t | tostring) + "([^0-9]|$)"))))
+          | .number' <<<"$prlist"
+    }
   # Run log in an S3 bucket (Cloudflare R2), one JSON object per finished run, sourced by the run-pruner CronJob. See inside.
   # Patterns of secrets that must never reach the debug record of a run (sourced by agent-run.sh when it saves the record and by the
   # upload step of record-run, which scrubs again): GitHub and API tokens, bearer values, private keys. stdin -> stdout.
@@ -5335,18 +5861,22 @@ data:
       jq -c --slurpfile tr "$2" '
         def secs(a; b): if a != null and b != null then ((b | fromdateiso8601) - (a | fromdateiso8601)) else null end;
         def ptask: .metadata.labels["tekton.dev/pipelineTask"] // .metadata.name;
+        # Stateless review (one pod, task `review`): its results count only when the step that writes them ended with 0.
+        # Every step of a pod can write /tekton/results, so a result left by a pod that died is not to be trusted.
+        def stepok(n): any(.status.steps[]?; .name == n and .terminated.exitCode == 0);
         ($tr[0].items // []) as $items
-        | ([$items[] | select(ptask == "record-run") | .status.results[]? | select(.name == "summary")
+        | ([($items[] | select(ptask == "record-run")), ($items[] | select(ptask == "review" and stepok("record-summary")))
+            | .status.results[]? | select(.name == "summary")
             | .value | (if type == "string" then (fromjson? // {}) else . end)] | first // {}) as $sum
         | ([.spec.params[]? | {(.name): (.value | if type == "string" then . else tojson end)}] | add // {}) as $p
         | (.status.conditions[0] // {}) as $c
         | ($sum.agents // []) as $agents
-        | ([$items[] | select(ptask == "publish") | .status.results[]? | select(.name == "observe")
+        | ([$items[] | select(ptask == "publish" or (ptask == "review" and stepok("publish"))) | .status.results[]? | select(.name == "observe")
             | .value | (if type == "string" then (fromjson? // null) else . end)] | map(select(. != null)) | first) as $observe
         | (($p.issue // $p["pr-number"]) as $n | if $n == null then null else ($n | tonumber? // $n) end) as $number
         | (if ($c.reason // "") == "PipelineRunTimeout" then "timeout" else "" end) as $c_timeout
         | ([$items[] | select(ptask != "record-run") | .status.conditions[0] // {} | select(.status == "False")
-            | ((.reason // "") + " " + (.message // ""))] | any(test("evict|low on resource|DiskPressure|NodeLost|NodeShutdown|preempt"; "i"))) as $evicted
+            | ((.reason // "") + " " + (.message // ""))] | any(test("evict|low on resource|DiskPressure|NodeLost|NodeShutdown|preempt|Usage of EmptyDir|ephemeral local storage usage exceeds"; "i"))) as $evicted
         | ([$items[] | select(ptask != "record-run") | .status.steps[]? | select((.terminated.reason // "") == "OOMKilled")] | length > 0) as $oomk
         | ($sum.needs_human // "") as $nh
         | (if $c_timeout != "" then "timeout"
@@ -5412,6 +5942,7 @@ data:
               | if length == 0 then null else {tasks: length, s: (map(.s // 0) | add)} end),
             fallbacks: ([$agents[] | select(.fallback != null)] | if length == 0 then null else length end),
             tokens: $sum.tokens,
+            tools: $sum.tools,
             pr_url: $sum.pr_url,
             pushed: $sum.pushed,
             workspace_mb: $sum.ws_mb,
@@ -5515,12 +6046,22 @@ data:
       jq -c --arg ns "${ns}000000000" '{streams: [{stream: {service_name: "factory-run", pipeline: (.pipeline // "unknown"),
           result: (.result // "unknown"), repo: (.repo // "unknown")}, values: [[$ns, (del(.author) | tojson)]]}]}' "$file" > /tmp/loki-body.json
       t0=$SECONDS
-      # credentials through stdin (-K -), not in the argument list (visible in /proc)
-      code="$(printf 'user = "%s:%s"\n' "$LOKI_USER" "$LOKI_TOKEN" | curl -sS -o /tmp/loki-resp.txt -w '%{http_code}' --connect-timeout 5 --max-time 10 \
-        -X POST -K - -H 'Content-Type: application/json' --data-binary @/tmp/loki-body.json "$LOKI_URL" || true)"
+      # Up to LOKI_TRIES attempts (default 3) with a backoff of 2 s, 4 s...: a one-off HTTP 000 (connect failure) or 429/5xx must not
+      # lose the entry. Other 4xx are final. The budget is checked between attempts, so one entry can overrun LOKI_BUDGET_S by up to one sleep plus one attempt (about 14 s at most); the sleeps count into it.
+      local try=1 tries="${LOKI_TRIES:-3}"
+      while :; do
+        # credentials through stdin (-K -), not in the argument list (visible in /proc)
+        code="$(printf 'user = "%s:%s"\n' "$LOKI_USER" "$LOKI_TOKEN" | curl -sS -o /tmp/loki-resp.txt -w '%{http_code}' --connect-timeout 5 --max-time 10 \
+          -X POST -K - -H 'Content-Type: application/json' --data-binary @/tmp/loki-body.json "$LOKI_URL" || true)"
+        case "$code" in 2*) _loki_spent=$(( ${_loki_spent:-0} + SECONDS - t0 )); return 0 ;; esac
+        echo "loki: push HTTP ${code:-000} (attempt $try/$tries) $(head -c 200 /tmp/loki-resp.txt 2>/dev/null)" >&2
+        case "${code:-000}" in 000|408|429|5*) ;; *) break ;; esac
+        [ "$try" -lt "$tries" ] || break
+        [ $(( ${_loki_spent:-0} + SECONDS - t0 )) -lt "${LOKI_BUDGET_S:-30}" ] || break
+        sleep $(( try * 2 )); try=$(( try + 1 ))
+      done
       _loki_spent=$(( ${_loki_spent:-0} + SECONDS - t0 ))
-      case "$code" in 2*) return 0 ;; esac
-      echo "loki: push HTTP ${code:-000} $(head -c 200 /tmp/loki-resp.txt 2>/dev/null)" >&2
+      echo "loki: GAVE UP pushing $(jq -r '.uid // "?"' "$file") after $try attempt(s), last HTTP ${code:-000}; R2 has the entry, Loki does not" >&2
       return 1
     }
   # Auto-resume after a transient failure, sourced by report-failure (needs jq). The run-dispatcher Deployment reads the
@@ -5550,7 +6091,7 @@ data:
                k137: any(.status.steps[]?; (.terminated.exitCode // 0) == 137)}] as $failed
         | if any($failed[]; .reason | test("Timeout|Cancel"; "i")) then "none"
           elif $marker or any($failed[]; .oomkilled) then "oom"
-          elif any($failed[]; ($pods[.pod] // {}) | (.reason == "Evicted" or .reason == "Preempting" or (.disruption // "") != "")) then "evicted"
+          elif any($failed[]; ($pods[.pod] // {}) | (.reason == "Evicted" or .reason == "Preempting" or (.disruption // "") != "" or (.gone // false) or (.deleted // false))) then "evicted"
           elif any($failed[]; .text | test("evict|low on resource|DiskPressure|NodeLost|NodeShutdown|node .*not ready|preempt|pods? \"[^\"]*\" not found"; "i")) then "evicted"
           elif any($failed[]; .text | test("ImagePull|pull image|ErrImage"; "i")) then "image-pull"
           elif any($failed[]; .k137) then "oom"

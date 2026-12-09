@@ -94,11 +94,16 @@ rate_limited() {
 # backoff HEADERFILE [BODYFILE]: GitHub refused (403 / 429): no GitHub call before Retry-After, the rate limit reset, or 60 s.
 # Returns 1 (and writes nothing) for a 403 that is not a rate limit, see rate_limited
 backoff() {
-  local wait reset
+  local wait reset rem
   rate_limited "$@" || { echo "GitHub answered 403 without a rate limit sign (x-ratelimit-remaining $(header "$1" x-ratelimit-remaining)): no backoff" >&2; return 1; }
   wait="$(header "$1" retry-after)"
   if [ -z "$wait" ]; then
+    # Only the primary limit (remaining 0) waits for the reset. A 403 whose body was not read (callers that cannot tell) and
+    # that shows no sign of the limit (remaining 4961) waited an hour for the reset and stopped the whole factory
+    # (2026-12-08 17:36, commits/{sha}/status "Resource not accessible by integration"): it waits the minimum, 60 s.
+    rem="$(header "$1" x-ratelimit-remaining)"
     reset="$(header "$1" x-ratelimit-reset)"
+    [ -z "$reset" ] || [ -n "${2:-}" ] || [ "$rem" = 0 ] || reset=""
     [ -n "$reset" ] && wait=$(( reset - $(date +%s) ))
   fi
   [ "${wait:-0}" -ge 60 ] 2>/dev/null || wait=60
@@ -122,11 +127,11 @@ reduce_runs='.items[] | select(((.spec.params // []) | any(.name == "mode" and .
 # list_runs OUTFILE: every run of the namespace, reduced; 0 when all pages came
 list_runs() {
   local out="$1" cont="" code
-  : > "$out"; : > "$STATE/unreconciled.jsonl"
+  : > "$out.part"; : > "$STATE/unreconciled.part"
   while :; do
     code="$(kapi GET "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns?limit=50${cont:+&continue=$cont}" "$STATE/page.json")"
     if [ "$code" != 200 ]; then echo "could not list PipelineRuns (HTTP ${code})" >&2; return 1; fi
-    jq -c "$reduce_runs" "$STATE/page.json" >> "$out" || return 1
+    jq -c "$reduce_runs" "$STATE/page.json" >> "$out.part" || return 1
     # Finished runs whose outcome is not recorded yet (outcomes_tick; run-pruner waits for ai-factory/reconciled)
     jq -c '.items[] | select(.status.completionTime != null and .metadata.annotations["ai-factory/reconciled"] == null)
       | ((.spec.params // []) | map({key: .name, value: (.value | tostring)}) | from_entries) as $p
@@ -134,9 +139,9 @@ list_runs() {
          key: (if ($p.mode // "") != "observe" and ($p["repo-full-name"] // "") != "" and (($p.issue // $p["pr-number"] // "") != "")
            then "\($p["repo-full-name"])#\($p.issue // $p["pr-number"])" else null end),
          status: ((.status.conditions // [])[0] | if . == null then "unknown" elif .status == "True" then "succeeded"
-           elif ((.reason // "") | test("Cancel")) then "cancelled" else "failed" end)}' "$STATE/page.json" >> "$STATE/unreconciled.jsonl"
+           elif ((.reason // "") | test("Cancel")) then "cancelled" else "failed" end)}' "$STATE/page.json" >> "$STATE/unreconciled.part"
     cont="$(jq -r '.metadata.continue // "" | @uri' "$STATE/page.json")"
-    [ -n "$cont" ] || return 0
+    [ -n "$cont" ] || { mv "$STATE/unreconciled.part" "$STATE/unreconciled.jsonl"; mv "$out.part" "$out"; return 0; }
   done
 }
 
@@ -205,7 +210,7 @@ pr_task() {
       if [ "$task" != "$key" ] && [ -n "$author" ]; then
         code="$(gapi_get "repos/${repo}/collaborators/${author}/permission" "" "$STATE/perm.json" "$STATE/perm.headers")"
         case "$code" in
-          200) jq -e '.permission == "admin" or .permission == "write"' "$STATE/perm.json" > /dev/null 2>&1 || task="$key" ;;
+          200) jq -e '.permission == "admin" or .permission == "maintain" or .permission == "write"' "$STATE/perm.json" > /dev/null 2>&1 || task="$key" ;;
           403|429) backoff "$STATE/perm.headers"; return ;;
           404) task="$key" ;;
           *) echo "could not read the permission of ${author} on ${repo} (HTTP ${code})" >&2; return ;;
@@ -327,6 +332,25 @@ reconcile_tick() {
   done
 }
 
+# map_waiting: writes the task of every waiting pull request run that TASK_OF_FILE does not know yet. A tick rebuilds the
+# map only at its start and takes minutes (mirror, sync: 196 s measured 2026-12-08), so a new PR run waited out the
+# dispatcher's TASK_MAP_WAIT (180 s) and then started under its PR number instead of its issue. A tick that replaces the
+# file may drop a line added here: the next call adds it again.
+map_waiting() {
+  local key task
+  [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && return 0
+  list_runs "$STATE/runs.jsonl" || return 1
+  while read -r key; do
+    awk -v k="$key" '$1 == k { f = 1 } END { exit !f }' "$TASK_OF_FILE" 2>/dev/null && continue
+    if [ -n "${FACTORY_REPOS:-}" ] && [[ " $FACTORY_REPOS " != *" ${key%#*} "* ]]; then task="$key"
+    else
+      gh_token || return 1
+      task="$(pr_task "$key")"
+    fi
+    [ -z "$task" ] || echo "${key} ${task}" >> "$TASK_OF_FILE"
+  done < <(jq -r 'select(.pending and .done == null and (.name | startswith("pr-"))) | .key' "$STATE/runs.jsonl" | sort -u)
+}
+
 # api: the name task-lease.sh calls the Kubernetes API by
 api() { kapi "$@"; }
 NAMESPACE="${NAMESPACE:-$(cat "$sa/namespace" 2>/dev/null)}"
@@ -403,7 +427,22 @@ outcomes_tick() {
         # Not the engines of the whole run: the plan on Opus would show as the engine of a failed implementation.
         + (if (($s.agents // []) | length) > 0 then {stage: ($s.agents | last | .task // ""),
             engines: (($s.agents | last | .ran // []) | unique | join(", ") | if . == "" then "none started" else .[0:100] end)} else {} end)
-        + (if ($f.class // "") != "" then {failure_class: $f.class} else {} end)
+        # Porażka of the board: the transient class of report-failure, else why a failed run failed (oom, verify, timeout,
+        # cancelled, agent exit, the failed task); only for a failed run. Display only: resuming reads $f, not this.
+        + ((if ($f.class // "") != "" then $f.class
+            elif $r.status != "failed" then ""
+            else ([.items[]? | select((.metadata.labels["tekton.dev/pipelineTask"] // "") as $t | $t != "report-failure" and $t != "record-run")
+                    | select(any(.status.conditions[]?; .type == "Succeeded" and .status == "False"))
+                    | {t: (.metadata.labels["tekton.dev/pipelineTask"] // ""), r: ((.status.conditions // [])[0].reason // "")}]) as $bad
+              | (($s.agents // []) | last | .rc) as $rc
+              | if ($s.oom // false) then "oom"
+                elif $s.verify_failed then "verify"
+                elif any($bad[]; .r | test("Timeout"; "i")) then "timeout"
+                elif any($bad[]; .r | test("Cancel"; "i")) then "cancelled"
+                elif ($rc | type) == "number" and $rc != 0 then "agent"
+                elif ($bad | length) > 0 then ("task-" + ($bad[0].t | ascii_downcase | gsub("[^a-z0-9]+"; "-")) | .[0:20] | sub("-$"; ""))
+                else "unknown" end end) as $cl
+           | if $cl != "" then {failure_class: $cl} else {} end)
         # authorize-author failed: the author (or commenter) has no write on the repository (N8)
         # (not when the failure has a transient class: an eviction or a GitHub error is no refusal)
         + (if ($f.class // "") == "" and any(.items[]; .metadata.labels["tekton.dev/pipelineTask"] == "authorize"
@@ -517,6 +556,15 @@ source "$RDIR/sync.sh"
 # Reviews dropped at the daily limit: a note on the pull request (review-drop.sh)
 source "$RDIR/review-drop.sh"
 
+# tick_sleep: the pause before the next tick. RECONCILE_BUSY_SECONDS (15) while a task has a waiting or working run or one that
+# finished in the last 5 minutes (its outcome and the next label are due), otherwise RECONCILE_SECONDS: a transition of the
+# state labels was 2-4 minutes late with a tick of 60 s plus its own duration.
+RECONCILE_BUSY_SECONDS="${RECONCILE_BUSY_SECONDS:-15}"
+tick_sleep() {
+  if jq -se --argjson now "$(date +%s)" 'any(.[]; .done == null
+      or ((.done | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // 0) > $now - 300))' "$STATE/runs.jsonl" >/dev/null 2>&1
+  then echo "$RECONCILE_BUSY_SECONDS"; else echo "$RECONCILE_SECONDS"; fi
+}
 # heartbeat OK TICK_SECONDS: Lease HEARTBEAT_LEASE with the last tick, the last complete one (OK = 0), the remaining
 # GitHub rate limit, the writes of the last hour, the tick's duration and the switches (read by monitoring)
 heartbeat() {
@@ -544,29 +592,44 @@ ns="${NAMESPACE:-$(cat "$sa/namespace" 2>/dev/null)}"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 self="$(cat "$DIR"/*.sh 2>/dev/null | sha256sum)"
 echo "reconcile: runs of closed issues / pull requests in ${ns}, every ${RECONCILE_SECONDS}s"
+# map_waiting on its own clock, next to the tick, with its own state directory (scratch files, ETag cache)
+( STATE="$STATE/map"; mkdir -p "$STATE/cache"
+  while kill -0 "$$" 2>/dev/null; do sleep "${MAP_POLL_SECONDS:-10}"; map_waiting; done ) &
+map_pid=$!
+# The long phases (mirror, sync) take webhook deliveries and people's moves in between their items (wake.sh, pulse)
+PULSE=1
+# lap NAME: the seconds since the last lap, for the log of a slow tick
+lap() { local t; t="$(date +%s)"; laps="${laps} $1=$(( t - lap_at ))s"; lap_at="$t"; }
 while :; do
   # A new version of the ConfigMap (mounted as a volume, updated in place): start over with it
   if [ "$(cat "$DIR"/*.sh 2>/dev/null | sha256sum)" != "$self" ]; then
-    echo "$(date -u +%FT%TZ) configuration changed, restarting"; exec bash "$DIR/reconcile.sh"
+    echo "$(date -u +%FT%TZ) configuration changed, restarting"; kill "$map_pid" 2>/dev/null; exec bash "$DIR/reconcile.sh"
   fi
-  start="$(date +%s)"
+  start="$(date +%s)"; laps=""; lap_at="$start"
   # People first: a backlog stops in the reconcile round right after it
-  input_tick
-  reconcile_tick; rc=$?
+  input_tick; lap input
+  reconcile_tick; rc=$?; lap reconcile
   # The comment commands: after reconcile_tick, which refreshes the pull request -> task map they use
   cmd_scan
   # Kubernetes only, also while GitHub asks to wait
   quota_tick
-  [ "$rc" = 0 ] || list_runs "$STATE/runs.jsonl"
+  # RUNS_OK: the run listing of this tick is complete (the idle label sweep removes labels only on a complete one)
+  if [ "$rc" = 0 ]; then RUNS_OK=1; elif list_runs "$STATE/runs.jsonl"; then RUNS_OK=1; else RUNS_OK=0; fi
   outcomes_tick
   # The `@ai go` commands that waited for a run of their task (commands.sh): after the outcomes are in the Leases
   go_tick
   # Only after a complete tick: the closed tasks are known (fail-closed, as the dispatcher did)
   [ "$rc" = 0 ] && resume_tick
-  mirror_tick
-  sync_tick
+  # The runs listed earlier do not include the ones go_tick / resume_tick just created: list again for the mirror (its idle
+  # sweep needs a complete, current listing, RUNS_OK)
+  # A failed listing leaves the earlier (complete) one in place
+  if list_runs "$STATE/runs.jsonl"; then RUNS_OK=1; else RUNS_OK=0; fi
+  lap outcomes
+  mirror_tick; lap mirror
+  sync_tick; lap sync
   review_drop_tick
   date +%s > "$ALIVE_FILE"
   heartbeat "$rc" $(( $(date +%s) - start ))
-  wake_sleep "$RECONCILE_SECONDS"
+  [ $(( $(date +%s) - start )) -lt "${SLOW_TICK_SECONDS:-45}" ] || echo "$(date -u +%FT%TZ) slow tick $(( $(date +%s) - start ))s:${laps}"
+  wake_sleep "$(tick_sleep)"
 done

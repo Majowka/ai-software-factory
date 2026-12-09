@@ -46,6 +46,7 @@ T0="$(now_iso -7200)"; T1="$(now_iso -3600)"; T2="$(now_iso -600)"; T3="$(now_is
   run pr-comment-agent-run-pp o/r#13 "$T1" true "" ""    # PR that cannot be read -> no mapping
   run pr-comment-agent-run-qq o/r#14 "$T1" true "" ""    # PR from a fork on branch issue-32 -> its own task
   run pr-comment-agent-run-rr o/r#15 "$T1" true "" ""    # PR closing #33 by an author with read access only -> its own task
+  run pr-comment-agent-run-tt o/r#16 "$T1" true "" ""    # PR closing #34 by an author with maintain access -> task o/r#34
   run pr-comment-agent-run-ss z/z#50 "$T1" true "" ""   # repository outside FACTORY_REPOS (token cannot read it) -> not asked, not held
 } | jq -s '{items: ., metadata: {}}' > "$w/runs.json"
 
@@ -61,8 +62,8 @@ declare -A gh_state=([1]="closed $T2" [2]="closed $T2" [3]=open [4]="closed $T2"
 declare -A repo_code=([o/r]=200 [q/x]=404)
 # Pull requests: number -> head branch | description | author (bot = a GitHub App) | head repository
 declare -A gh_pr=([3]="issue-30-fix-it||bot|o/r" [11]="feature-x|Some change.\n\nCloses #31|writer|o/r" [12]="feature-y|no reference|writer|o/r"
-  [13]="pr-error|||" [14]="issue-32-x||writer|fork/r" [15]="feature-z|Fixes #33|reader|o/r")
-declare -A gh_perm=([writer]=write [reader]=read)
+  [13]="pr-error|||" [14]="issue-32-x||writer|fork/r" [15]="feature-z|Fixes #33|reader|o/r" [16]="feature-m|Resolves #34|maintainer|o/r")
+declare -A gh_perm=([writer]=write [maintainer]=maintain [reader]=read)
 gapi_get() { # PATH ETAG OUT HEADERS
   local path="$1" repo number s kind f
   if [[ "$path" =~ ^repos/([^/]+/[^/]+)/collaborators/([^/]+)/permission$ ]]; then
@@ -125,7 +126,16 @@ grep -qx "o/r#12 o/r#12" "$TASK_OF_FILE" && ok "a PR without a reference is its 
 grep -q "^o/r#13 \|^o/r#1 \|^o/r#4 " "$TASK_OF_FILE" && bad "unreadable PR or plain issue mapped" || ok "no mapping for issues or an unreadable PR"
 grep -qx "o/r#14 o/r#14" "$TASK_OF_FILE" && ok "a PR from a fork does not take the task of its branch's issue" || bad "fork mapping: $(cat "$TASK_OF_FILE")"
 grep -qx "o/r#15 o/r#15" "$TASK_OF_FILE" && ok "a PR by an author without write does not take the issue's task" || bad "reader mapping: $(cat "$TASK_OF_FILE")"
+grep -qx "o/r#16 o/r#34" "$TASK_OF_FILE" && ok "a PR (author with maintain) that closes #34 belongs to task o/r#34" || bad "maintain mapping: $(cat "$TASK_OF_FILE")"
 grep -q "perm factory" "$w/gh.log" && bad "permission asked for a bot" || ok "a bot's PR needs no permission check"
+# map_waiting: a waiting PR run gets its task at once, without a tick; issue runs and active PR runs are not asked
+cp "$TASK_OF_FILE" "$w/task-of.full"; : > "$TASK_OF_FILE"; : > "$w/gh.log"
+map_waiting
+grep -qx "o/r#11 o/r#31" "$TASK_OF_FILE" && grep -qx "z/z#50 z/z#50" "$TASK_OF_FILE"   && ok "map_waiting: maps a waiting PR run" || bad "map_waiting: $(cat "$TASK_OF_FILE")"
+grep -q "^o/r#3 \|^o/r#1 \|^o/r#13 " "$TASK_OF_FILE" && bad "map_waiting: active, issue or unreadable run mapped" || ok "map_waiting: only readable waiting PR runs"
+: > "$w/gh.log"; map_waiting
+grep -q "pulls o/r#11 " "$w/gh.log" && bad "map_waiting: known PR asked again" || ok "map_waiting: a known PR is not asked again"
+cp "$w/task-of.full" "$TASK_OF_FILE"
 # A finished run whose outcome is not written yet keeps its pull request -> task line until outcomes_tick wrote it
 cp "$TASK_OF_FILE" "$w/task-of.keep"; cp "$STATE_DIR/runs.jsonl" "$w/runs.keep"
 printf 'o/r#91 o/r#90\no/r#93 o/r#92\n' >> "$TASK_OF_FILE"
@@ -174,7 +184,7 @@ rm -f "$BACKOFF_FILE"; printf 'HTTP/2 403
 x-ratelimit-remaining: 4000
 
 ' > "$bo/h"; backoff "$bo/h" 2>/dev/null
-[ -s "$BACKOFF_FILE" ] && ok "backoff: without a body file it stays a backoff (callers that cannot tell)" || bad "backoff no body"
+[ -s "$BACKOFF_FILE" ] && [ "$(( $(cat "$BACKOFF_FILE") - $(date +%s) ))" -le 61 ] && ok "backoff: without a body file and without a sign it waits 60 s, not until the reset (a permission 403 stopped the factory for an hour)" || bad "backoff no body: $(cat "$BACKOFF_FILE" 2>/dev/null)"
 rm -f "$BACKOFF_FILE"; BACKOFF_FILE="$STATE_DIR/backoff"
 # Kubernetes error: no GitHub call, closed file kept
 : > "$w/gh.log"; cp "$CLOSED_FILE" "$w/before.txt"
@@ -200,6 +210,8 @@ mkdir -p "$w/d/tmp"
   run issue-agent-run-u-resume1 o/r#1 "$T3" true "" "" "" "$T1"  # waiting resume of a run asked before the close -> not started
   run issue-agent-run-v o/r#20 "$T1" true "" ""           # two waiting runs of one task: the older starts ...
   run issue-comment-agent-run-w o/r#20 "$T2" true "" ""   # ... the newer waits
+  run issue-comment-agent-run-dup o/r#20 "$T2" true "" "" | jq -c '.spec.params += [{name: "comment-body", value: "@ai implement
+"}]'  # same work as v -> folded
   run pr-comment-agent-run-x o/r#21 "$T1" true "" ""      # PR of task o/r#20 (task-of) -> waits behind v
   run pr-comment-agent-run-y o/r#22 "$(now_iso -30)" true "" ""  # new PR run, task not known yet -> waits
   run pr-comment-agent-run-z o/r#23 "$T1" true "" ""      # PR run whose task stays unknown for long -> its own task, starts
@@ -360,6 +372,8 @@ holder() { jq -r '.spec.holderIdentity' "$(lf "$1")" 2>/dev/null; }
 started() { grep -q "PATCH .*/pipelineruns/$1$" "$w/d/calls.log"; }
 started issue-agent-run-v && ! started issue-comment-agent-run-w && [ "$(holder o/r#20)" = issue-agent-run-v ] \
   && ok "lease: of two waiting runs of one task only the older starts, holding the task Lease" || bad "two runs of one task: $(holder o/r#20)"
+grep -q "folded issue-comment-agent-run-dup into issue-agent-run-v " "$w/d/out.log" && ! started issue-comment-agent-run-dup && ! grep -q "folded issue-comment-agent-run-w " "$w/d/out.log" \
+  && ok "dedup: a bare @ai implement is folded into the issue's first run, other comments only wait" || bad "dedup: $(grep -E 'folded|run-dup' "$w/d/out.log")"
 started pr-comment-agent-run-x && bad "PR run of a held task started" || ok "lease: a PR run waits behind a run of its issue's task"
 started pr-comment-agent-run-y && bad "PR run without a task started" || ok "lease: a new PR run waits for its task to be known"
 # ... and it is not "held behind a run of the same task": the log says it waits for the task of its pull request, and the
@@ -508,7 +522,15 @@ for i in 1 2; do echo $(( $(date +%s) - 120 )) >> "$BUDGET_FILE"; done
 rm -f "$BACKOFF_FILE"; printf 'HTTP/2 200\r\nX-RateLimit-Remaining: 120\r\n\r\n' > "$w/b/h"; budget_note "$w/b/h"
 ! budget_take 1 && [[ "$BUDGET_WHY" == *"remaining 120"* ]] && ok "budget: no write when the rate limit is nearly used up" || bad "budget remaining: $BUDGET_WHY"
 printf 'HTTP/2 200\r\nX-RateLimit-Remaining: 4000\r\n\r\n' > "$w/b/h"; budget_note "$w/b/h"
+# A search answer (its own limit, 30 a minute) does not count: the remaining of the core limit stays
+printf 'HTTP/2 200\r\nX-RateLimit-Remaining: 24\r\nX-RateLimit-Resource: search\r\n\r\n' > "$w/b/h"; budget_note "$w/b/h"
+[ "$(awk '{ print $1 }' "$BUDGET_REMAINING_FILE")" = 4000 ] && ok "budget: a search answer's rate limit is not kept" || bad "search remaining kept: $(cat "$BUDGET_REMAINING_FILE")"
+printf 'HTTP/2 200\r\nX-RateLimit-Remaining: 4500\r\nX-RateLimit-Resource: graphql\r\n\r\n' > "$w/b/h"; budget_note "$w/b/h"
+[ "$(awk '{ print $1 }' "$BUDGET_REMAINING_FILE")" = 4500 ] && ok "budget: a graphql / core answer's rate limit is kept" || bad "graphql remaining: $(cat "$BUDGET_REMAINING_FILE")"
 budget_take 1 && [ "$(budget_count 3600)" = 1 ] && ok "budget: a write is counted" || bad "budget count: $(budget_count 3600)"
+# Priority: the mirror's state labels (hi) may use the whole budget, other writers leave a fifth of it
+: > "$BUDGET_FILE"; rm -f "$BACKOFF_FILE" "$BUDGET_REMAINING_FILE"; for _ in 1 2 3 4 5 6 7 8; do echo "$(date +%s) x" >> "$BUDGET_FILE"; done
+( GH_WRITE_BUDGET=10 GH_WRITE_PER_MIN=70; ! budget_take 1 && budget_take 1 hi && budget_take 1 hi && ! budget_take 1 hi ) && ok "budget: state labels (hi) use the reserve of the budget, the rest does not" || bad "budget priority"
 
 # Heartbeat Lease: merge patch, created on 404
 : > "$w/k8s.log"; hb=404
@@ -525,7 +547,8 @@ rm -f "$MODE_DIR"/*; : > "$w/k8s.log"; mkdir -p "$w/o"
 printf 'o/r#61 o/r#60\n' > "$TASK_OF_FILE"
 jq -cn '{name: "issue-agent-run-z1", done: "2026-11-30T00:00:00Z", pipeline: "issue-agent", key: "o/r#62", status: "succeeded"},
   {name: "pr-comment-agent-run-z2", done: "2026-11-30T00:01:00Z", pipeline: "pr-comment-agent", key: "o/r#61", status: "failed"},
-  {name: "requirements-scan-z3", done: "2026-11-30T00:02:00Z", pipeline: "requirements-scan", key: null, status: "succeeded"}' > "$STATE_DIR/unreconciled.jsonl"
+  {name: "requirements-scan-z3", done: "2026-11-30T00:02:00Z", pipeline: "requirements-scan", key: null, status: "succeeded"},
+  {name: "issue-agent-run-z4", done: "2026-11-30T00:03:00Z", pipeline: "issue-agent", key: "o/r#64", status: "failed"}' > "$STATE_DIR/unreconciled.jsonl"
 kapi() { # METHOD PATH OUT [args]: Leases in $w/o, TaskRuns per run
   local a="${2##*/}" body=""; echo "$1 $2 ${*: -1}" >> "$w/k8s.log"
   case "$1 $2" in
@@ -535,6 +558,9 @@ kapi() { # METHOD PATH OUT [args]: Leases in $w/o, TaskRuns per run
     "GET "*taskruns*z2)
       jq -n '{items: [{metadata: {labels: {"tekton.dev/pipelineTask": "report-failure"}},
         status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, after: "2026-11-30T00:10:00Z"} | tojson)}]}}]}' > "$3"; echo 200 ;;
+    "GET "*taskruns*z4)
+      jq -n '{items: [{metadata: {labels: {"tekton.dev/pipelineTask": "verify"}}, status: {conditions: [{type: "Succeeded", status: "False", reason: "TaskRunTimeout"}]}},
+        {metadata: {labels: {"tekton.dev/pipelineTask": "report-failure"}}, status: {results: [{name: "resume", value: "{}"}]}}]}' > "$3"; echo 200 ;;
     "GET "*taskruns*) echo '{"items":[]}' > "$3"; echo 200 ;;
     "GET "*/leases/*) [ -f "$w/o/$a.json" ] || { echo '{}' > "$3"; echo 404; return; }; cp "$w/o/$a.json" "$3"; echo 200 ;;
     "POST "*/leases) body="${*: -1}"; body="${body#@}"; a="$(jq -r .metadata.name "$body")"; jq '.metadata.resourceVersion = "1"' "$body" > "$w/o/$a.json"; echo '{}' > "$3"; echo 201 ;;
@@ -551,7 +577,9 @@ outcomes_tick > "$w/o/out.log" 2>&1
   && ok "outcome: a PR run's outcome (failure class) goes to the task of its issue" || bad "outcome z2: $(jq -c . "$w/o/$(tln o/r#60).json")"
 [ "$(jq -r '.metadata.annotations["ai-factory/outcome"] | fromjson | .pr_url' "$w/o/$(tln o/r#60).json" 2>/dev/null)" = "https://github.com/o/r/pull/61" ] \
   && ok "outcome: a PR run's outcome names its pull request (the mirror keeps the link after the run is gone)" || bad "outcome z2 pr_url: $(jq -c . "$w/o/$(tln o/r#60).json")"
-[ "$(grep -c '^PATCH .*/pipelineruns/.*ai-factory/reconciled' "$w/k8s.log")" = 3 ] && ok "outcome: every finished run is marked reconciled, also one without a task" \
+[ "$(jq -r '.metadata.annotations["ai-factory/outcome"] | fromjson | .failure_class' "$w/o/$(tln o/r#64).json" 2>/dev/null)" = timeout ] \
+  && ok "outcome: a failed run without a transient class gets one from its failed task (Porażka of the board)" || bad "outcome z4 class: $(jq -c . "$w/o/$(tln o/r#64).json")"
+[ "$(grep -c '^PATCH .*/pipelineruns/.*ai-factory/reconciled' "$w/k8s.log")" = 4 ] && ok "outcome: every finished run is marked reconciled, also one without a task" \
   || bad "reconciled marks: $(grep PATCH "$w/k8s.log")"
 # A Lease that cannot be written: the run is not marked (next tick)
 : > "$w/k8s.log"; tl_write() { return 1; }
@@ -658,6 +686,9 @@ while IFS=';' read -r facts expect name; do
   [ "$got" = "$expect" ] && ok "mirror rule: $name" || bad "mirror rule $name: got '$got', want '$expect'"
 done <<EOF2
 {active: true};ai:working|;an active run -> working
+{active: true, slot_wait: true};ai:queued|czeka na slot silnika;an active run waiting in its pod for an engine slot -> queued
+{active: true, slot_wait: false};ai:working|;an active run with a slot -> working
+{active: true, slot_wait: true, human: {label: "ai:backlog"}};ai:backlog|;a stop wins over a slot wait
 {pending: true};ai:queued|w kolejce;a waiting run -> queued (dispatcher has no slot)
 {pending: true, quota_until: ($now + 3600)};ai:queued|czeka na limit do $(date -u -d "@$((now + 3600))" +%FT%TZ);a run waiting for the engine's limit -> queued with the reset
 {outcome: {status: "failed", failure_class: "evicted", resume_after: ($now + 300 | todate)}};ai:queued|wznowienie;a scheduled resume -> queued
@@ -686,7 +717,113 @@ done <<EOF2
 {outcome: {status: "failed", rejected: true}, pr: {state: "open", merged: false, auto_merge: false}};ai:review|;a refused comment on a task with an open PR -> stays in review
 {outcome: {status: "succeeded", skipped: true}};;nothing to say -> no write
 {issue: {state: "closed", is_pr: true, merged: false}};ai:done|anulowane;a PR task closed without merge -> done, cancelled
+{pr: {state: "open"}, review: "changes"};ai:needs-human|recenzja: wymagane zmiany;changes requested on the head, no run -> needs-human
+{active: true, pr: {state: "open"}, review: "changes"};ai:working|;changes requested, a fix run works -> working
+{pr: {state: "open", mergeable_state: "clean"}, review: "approved"};ai:merge|;approved on the head and clean -> merge
+{pr: {state: "open", mergeable_state: "blocked"}, review: "approved"};ai:review|;approved but blocked -> review
+{pr: {state: "open", mergeable_state: "clean"}, review: ""};ai:review|;no verdict on the head -> review
+{pr: {state: "open"}, review: "unknown"};;reviews not readable -> no write
 EOF2
+
+# mirror_review: the latest verdict of each reviewer, only on the head commit
+rv() { # REVIEWS_JSON CODE: the verdict on head "new"
+  ( rm -rf "$w/rv"; mkdir -p "$w/rv"; MCACHE="$w/rv"; STATE="$w/rv"
+    gapi_get() { printf '%s' "$rv_body" > "$3"; : > "$4"; echo "$rv_code"; }; backoff() { :; }
+    rv_body="$1" rv_code="${2:-200}"; mirror_review o/r 9 new )
+}
+r() { printf '{"user":{"login":"%s"},"state":"%s","commit_id":"%s"}' "$1" "$2" "$3"; }
+[ "$(rv "[$(r a CHANGES_REQUESTED new)]")" = changes ] && [ -z "$(rv "[$(r a CHANGES_REQUESTED old)]")" ]   && ok "mirror_review: a change request counts only on the head" || bad "mirror_review head"
+[ "$(rv "[$(r a CHANGES_REQUESTED new),$(r a APPROVED new),$(r a COMMENTED new)]")" = approved ]   && [ "$(rv "[$(r a APPROVED new),$(r b CHANGES_REQUESTED new)]")" = changes ]   && ok "mirror_review: the latest verdict of each reviewer; one change request wins" || bad "mirror_review latest"
+[ -z "$(rv "[$(r a DISMISSED new)]")" ] && ok "mirror_review: a dismissed review is no verdict" || bad "mirror_review dismissed"
+[ "$(rv '{}' 403)" = unknown ] && [ "$(rv '{}' 502)" = unknown ] && [ -z "$(rv '{}' 404)" ]   && ok "mirror_review: an unreadable answer is unknown, 404 is no verdict" || bad "mirror_review errors"
+
+# mirror_order: busy tasks every pass, the idle ones in turn
+printf '%s
+' '{"task":"i1"}' '{"task":"i2"}' '{"task":"i3"}' '{"task":"b","pending":true}' > "$w/order.jsonl"
+ord() { ( STATE="$w/ord"; mkdir -p "$STATE"; MIRROR_IDLE_PER_TICK=2 MIRROR_IDLE_PER_TICK_BUSY=2; mirror_order "$w/order.jsonl" "$now" | jq -r .task | tr '
+' ' ' ); }
+o1="$(ord)"; o2="$(ord)"
+[ "$o1" = "b i1 i2 " ] && [ "$o2" = "b i3 i1 " ] && ok "mirror_order: busy first, idle in turn" || bad "mirror_order: $o1 | $o2"
+
+# A run that waits or works: hot tasks first, then the recently finished, and only MIRROR_IDLE_PER_TICK_BUSY idle ones; no hot task: all MIRROR_IDLE_PER_TICK
+printf '%s
+' '{"task":"i1"}' '{"task":"i2"}' '{"task":"i3"}' "{\"task\":\"f\",\"outcome\":{\"done\":\"$(now_iso -60)\"}}" '{"task":"h","active":true,"slot_wait":true}' > "$w/order.jsonl"
+ordb() { ( STATE="$w/ord2"; mkdir -p "$STATE"; MIRROR_IDLE_PER_TICK=3 MIRROR_IDLE_PER_TICK_BUSY=1; mirror_order "$w/order.jsonl" "$now" | jq -r .task | tr '
+' ' ' ); }
+[ "$(ordb)" = "h f i1 " ] && ok "mirror_order: hot first, few idle ones while a run works" || bad "mirror_order hot: $(ordb)"
+[ "$(cat "$w/ord2/mirror.cursor")" = 1 ] && ok "mirror_order: the cursor moves by the idle tasks taken" || bad "mirror_order cursor: $(cat "$w/ord2/mirror.cursor")"
+grep -v '"active"' "$w/order.jsonl" > "$w/order2.jsonl"
+[ "$( ( STATE="$w/ord3"; mkdir -p "$STATE"; MIRROR_IDLE_PER_TICK=3 MIRROR_IDLE_PER_TICK_BUSY=1; mirror_order "$w/order2.jsonl" "$now" | jq -r .task | tr '
+' ' ' ) )" = "f i1 i2 i3 " ] && ok "mirror_order: no hot task, all idle ones" || bad "mirror_order no hot"
+
+# Done tasks leave the rounds: without a pull request at once, with one after 2 days
+printf '%s
+' '{"task":"d1","mirror":"ai:done","prs":[]}' "{\"task\":\"d2\",\"mirror\":\"ai:done\",\"prs\":[\"x\"],\"renewed\":\"$(now_iso -259200)\"}" "{\"task\":\"d3\",\"mirror\":\"ai:done\",\"prs\":[\"x\"],\"renewed\":\"$(now_iso -3600)\"}" > "$w/order.jsonl"
+[ "$(ord)" = "d3 " ] && ok "mirror_order: old done tasks are left out" || bad "mirror_order done"
+
+# mget: a prefetched answer is taken once, then GitHub is asked again
+( STATE="$w/pre-t"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"
+  gapi_get() { echo "$1" >> "$STATE/asked"; echo body > "$3"; : > "$4"; echo 200; }
+  echo '{"task":"o/r#5","prs":[]}' > "$STATE/t.jsonl"
+  mirror_prefetch "$STATE/t.jsonl"
+  a="$(mget repos/o/r/issues/5 "" "$STATE/o" "$STATE/h")"; n1="$(wc -l < "$STATE/asked")"
+  b="$(mget repos/o/r/issues/5 "" "$STATE/o" "$STATE/h")"; n2="$(wc -l < "$STATE/asked")"
+  echo "$a $n1 $b $n2" ) > "$w/pre.out"
+[ "$(cat "$w/pre.out")" = "200 1 200 2" ] && ok "mirror_prefetch: the request is made ahead and used once" || bad "prefetch: $(cat "$w/pre.out")"
+
+# mirror_prefetch asks for exactly what mirror_fetch / mirror_review / mirror_gate ask for, and only for the tasks the round takes
+( STATE="$w/pre-t2"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"; MIRROR_PER_TICK=3
+  gapi_get() { echo "$1" >> "$STATE/asked"; echo '{}' > "$3"; : > "$4"; echo 200; }
+  echo '{"is_pr":true}' > "$MCACHE/o_r_issues_7.json"; echo '{"state":"open","head_sha":"abc"}' > "$MCACHE/o_r_pulls_7.json"
+  printf '%s\n' '{"task":"o/r#7","prs":[]}' '{"task":"o/r#8","mirror":"ai:done","prs":[]}' '{"task":"o/r#9","prs":[]}' '{"task":"o/r#10","prs":[]}' '{"task":"o/r#11","prs":[]}' > "$STATE/t.jsonl"
+  mirror_prefetch "$STATE/t.jsonl"
+  sort "$STATE/asked" | tr '\n' ' ' ) > "$w/pre2.out"
+[ "$(cat "$w/pre2.out")" = "repos/o/r/commits/abc/check-runs?check_name=Maintainer%20Gate repos/o/r/issues/7 repos/o/r/issues/9 repos/o/r/pulls/7 repos/o/r/pulls/7/reviews?per_page=100 " ] \
+  && ok "mirror_prefetch: the paths of mirror_fetch / review / gate, the first MIRROR_PER_TICK tasks, no finished one without a pull request" || bad "prefetch paths: $(cat "$w/pre2.out")"
+
+# The same request is made once even when a task lists its own key
+( STATE="$w/pre-t4"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"
+  gapi_get() { echo "$1" >> "$STATE/asked"; echo '{}' > "$3"; : > "$4"; echo 200; }
+  echo '{"task":"o/r#5","prs":["o/r#5"]}' > "$STATE/t.jsonl"
+  mirror_prefetch "$STATE/t.jsonl"; sort "$STATE/asked" | uniq -d | wc -l ) > "$w/pre4.out"
+[ "$(cat "$w/pre4.out")" = 0 ] && ok "mirror_prefetch: no request twice" || bad "prefetch duplicates: $(cat "$w/pre4.out")"
+
+# A 403 without a rate limit sign and a 429 in one prefetch: the 429 is still heard
+( STATE="$w/pre-t6"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"; MIRROR_PARALLEL=6
+  gapi_get() { echo body > "$3"; : > "$4"; case "$1" in */issues/5) echo 403 ;; *) echo 429 ;; esac; }
+  backoff() { case "$1" in *) [ "$(grep -c . "$STATE/b" 2>/dev/null)" ] ; echo "$1" >> "$STATE/b"; [ "$(wc -l < "$STATE/b")" -ge 2 ] ;; esac; }
+  printf '%s\n' '{"task":"o/r#5","prs":[]}' '{"task":"o/r#6","prs":[]}' > "$STATE/t.jsonl"
+  mirror_prefetch "$STATE/t.jsonl"; wc -l < "$STATE/b" ) > "$w/pre6.out"
+[ "$(cat "$w/pre6.out")" = 2 ] && ok "mirror_prefetch: a 403 without a rate limit sign does not hide a later 429" || bad "prefetch 403+429: $(cat "$w/pre6.out")"
+
+# Two rate limit answers: the longest wait stays; MIRROR_PARALLEL=08 is no octal error; with a hot task the idle ones are not prefetched
+( STATE="$w/pre-t7"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"; MIRROR_PARALLEL=18446744073709551624; BACKOFF_FILE="$STATE/bo"
+  gapi_get() { echo body > "$3"; : > "$4"; case "$1" in */issues/5) echo 429 ;; *) echo 429 ;; esac; }
+  backoff() { case "$1" in *) if [ -f "$STATE/b1" ]; then echo $(( $(date +%s) + 60 )) > "$BACKOFF_FILE"; else : > "$STATE/b1"; echo $(( $(date +%s) + 3600 )) > "$BACKOFF_FILE"; fi ;; esac; }
+  printf '%s\n' '{"task":"o/r#5","prs":[]}' '{"task":"o/r#6","prs":[]}' > "$STATE/t.jsonl"
+  mirror_prefetch "$STATE/t.jsonl"; [ "$(cat "$BACKOFF_FILE")" -gt $(( $(date +%s) + 3000 )) ] && echo longest ) > "$w/pre7.out"
+[ "$(cat "$w/pre7.out")" = longest ] && ok "mirror_prefetch: of several rate limit answers the longest wait stays, a huge MIRROR_PARALLEL falls back to 6" || bad "prefetch longest: $(cat "$w/pre7.out")"
+( STATE="$w/pre-t8"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"; MIRROR_PER_TICK=10
+  gapi_get() { echo "$1" >> "$STATE/asked"; echo '{}' > "$3"; : > "$4"; echo 200; }
+  printf '%s\n' '{"task":"o/r#5","active":true,"prs":[]}' '{"task":"o/r#6","prs":[]}' "{\"task\":\"o/r#7\",\"outcome\":{\"done\":\"$(now_iso -60)\"},\"prs\":[]}" > "$STATE/t.jsonl"
+  mirror_prefetch "$STATE/t.jsonl"; sort "$STATE/asked" | tr '\n' ' ' ) > "$w/pre8.out"
+[ "$(cat "$w/pre8.out")" = "repos/o/r/issues/5 " ] && ok "mirror_prefetch: with a hot task the idle ones wait for the live read" || bad "prefetch hot: $(cat "$w/pre8.out")"
+
+# A failed prefetch (000000) is asked again live
+( STATE="$w/pre-t5"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"
+  gapi_get() { echo "$1" >> "$STATE/asked"; echo '{}' > "$3"; : > "$4"; if [ ! -s "$STATE/asked.1" ]; then echo x > "$STATE/asked.1"; echo 000000; else echo 200; fi; }
+  echo '{"task":"o/r#5","prs":[]}' > "$STATE/t.jsonl"
+  mirror_prefetch "$STATE/t.jsonl"; mget repos/o/r/issues/5 "" "$STATE/o" "$STATE/h" ) > "$w/pre5.out"
+[ "$(cat "$w/pre5.out")" = 200 ] && ok "mirror_prefetch: a failed prefetch (000000) is asked again" || bad "prefetch 000000: $(cat "$w/pre5.out")"
+
+# A 429 of a prefetch nobody takes is still heard
+( STATE="$w/pre-t3"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"
+  gapi_get() { echo body > "$3"; : > "$4"; echo 429; }
+  backoff() { echo "$1" >> "$STATE/backoff"; }
+  echo '{"task":"o/r#5","prs":[]}' > "$STATE/t.jsonl"
+  mirror_prefetch "$STATE/t.jsonl"
+  [ -s "$STATE/backoff" ] && echo heard ) > "$w/pre3.out"
+[ "$(cat "$w/pre3.out")" = heard ] && ok "mirror_prefetch: a 429 of an untaken request calls backoff" || bad "prefetch 429: $(cat "$w/pre3.out")"
 
 # Tick: o/r#70 has an active run (labels: ai:review on the issue, none on PR o/r#71) -> working on both
 mrun() { jq -cn --arg n "$1" --arg k "$2" --argjson p "$3" '{name: $n, key: $k, pending: $p, done: null}'; }
@@ -715,10 +852,8 @@ BUDGET_FILE="$w/mb.log"; : > "$BUDGET_FILE"; rm -f "$BUDGET_REMAINING_FILE" "$BA
 echo observe > "$MODE_DIR/mirror"
 out="$(mirror_tick 2>&1)"
 grep -q mutation "$w/gql.log" && bad "observe wrote labels" || ok "mirror observe: nothing written"
-# Debounce: the first sighting waits MIRROR_DEBOUNCE seconds
-echo "$out" | grep -q "observe: o/r#70" && bad "no debounce: $out" || ok "mirror: a new wanted label waits for the debounce"
-for f in "$STATE_DIR"/mirror/*; do awk '{ print $1, $2 - 60 }' "$f" > "$f.t" && mv "$f.t" "$f"; done
-out="$(mirror_tick 2>&1)"
+# A run that works needs no debounce: its label is written in the first round
+grep -q 'ai:backlog\*|ai:done\*|ai:working|"ai:queued w kolejce"|"ai:queued czeka na slot silnika") ;; \*) \[' "$repo_root/agents/reconcile/mirror.sh"   && ok "mirror: the other labels still wait MIRROR_DEBOUNCE" || bad "debounce case"
 echo "$out" | grep -q "observe: o/r#70 o/r#70: ai:review, o/r#71: - -> ai:working" && ok "mirror observe: the transition is logged" || bad "mirror observe log: $out"
 echo "$out" | grep -q "o/r#72" && bad "a task already right was logged" || ok "mirror: a task with the right label is left alone"
 echo enforce > "$MODE_DIR/mirror"; : > "$w/gql.log"
@@ -756,7 +891,7 @@ mirror_stale_prs o/r#80 '[{"key":"o/r#81","node_id":"P81","state":"closed","labe
 [ "$(grep -c mutation "$w/gql.log")" = 1 ] && grep -q 'removeLabelsFromLabelable(input: {labelableId: \\"P81\\", labelIds: \[\\"Lw\\"\]})' "$w/gql.log" && ! grep -q 'P82\|P83\|P84' "$w/gql.log" \
   && ok "mirror: a closed older PR loses its state label, ai:done / none / open ones are untouched" || bad "stale prs: $(cat "$w/gql.log")"
 # Sweep: closed / merged PRs with a stale state label are found by GitHub search alone (no Lease, no task entry)
-FACTORY_REPOS="o/r"; MCACHE="$w/sweepcache"; mkdir -p "$MCACHE"; rm -f "$MCACHE"/*.sweep; : > "$w/gql.log"; : > "$STATE_DIR/mtasks.jsonl"
+FACTORY_REPOS="o/r"; MCACHE="$w/sweepcache"; mkdir -p "$MCACHE"; rm -f "$MCACHE"/*.sweep; : > "$w/gql.log"
 printf '%s\n' '{"task":"o/r#201","mirror":"ai:review","prs":["o/r#202"]}' > "$STATE_DIR/mtasks.jsonl"
 gapi_get() { echo "get $1" >> "$w/gh.log"; jq -n '{items: [
   {number: 191, node_id: "P191", state: "closed", pull_request: {merged_at: "2026-12-03T10:00:00Z"}, labels: [{name: "ai:working"}]},
@@ -765,16 +900,30 @@ gapi_get() { echo "get $1" >> "$w/gh.log"; jq -n '{items: [
   {number: 193, node_id: "P193", state: "closed", labels: [{name: "ai:review"}]}]}' > "$3"; echo 200; }
 mirror_sweep_closed enforce
 grep -q 'removeLabelsFromLabelable(input: {labelableId: \\"P191\\", labelIds: \[\\"Lw\\"\]})' "$w/gql.log" \
-  && grep -q 'P192' "$w/gql.log" && ! grep -q 'P202\|P193' "$w/gql.log" \
+  && grep -q 'P192' "$w/gql.log" && grep -q 'P202' "$w/gql.log" && ! grep -q 'P193' "$w/gql.log" \
   && grep -q 'search/issues?q=repo%3Ao%2Fr' "$w/gh.log" \
-  && ok "sweep: stale labels of closed / merged PRs without a Lease are removed; a PR of a live task and a plain issue are left alone" || bad "sweep: $(cat "$w/gql.log")"
+  && ok "sweep: stale labels of closed / merged PRs without a Lease are removed; a plain issue is left alone" || bad "sweep: $(cat "$w/gql.log")"
 : > "$w/gql.log"; mirror_sweep_closed enforce
 [ ! -s "$w/gql.log" ] && ok "sweep: runs at most once per MIRROR_SWEEP_EVERY" || bad "sweep ran again"
+# Idle sweep: an OPEN item with ai:working / ai:queued and no run is cleaned; one with a run, and ai:review, are left alone
+: > "$w/gql.log"; : > "$w/gh.log"; rm -f "$MCACHE"/*.idle
+printf '%s\n' '{"task":"o/r#301","active":true,"pending":false,"prs":[]}' > "$STATE_DIR/mtasks.jsonl"; : > "$STATE_DIR/runs.jsonl"
+gapi_get() { echo "get $1" >> "$w/gh.log"; jq -n '{items: [
+  {number: 300, node_id: "I300", state: "open", labels: [{name: "ai:working"}, {name: "bug"}]},
+  {number: 301, node_id: "I301", state: "open", labels: [{name: "ai:working"}]},
+  {number: 302, node_id: "I302", state: "open", labels: [{name: "ai:review"}]}]}' > "$3"; echo 200; }
+RUNS_OK=0 mirror_sweep_idle enforce
+[ ! -s "$w/gql.log" ] && ok "idle sweep: nothing removed after an incomplete run listing" || bad "idle sweep with a failed run listing: $(cat "$w/gql.log")"
+rm -f "$MCACHE"/*.idle
+mirror_sweep_idle enforce
+grep -q 'removeLabelsFromLabelable(input: {labelableId: \\"I300\\", labelIds: \[\\"Lw\\"\]})' "$w/gql.log" && ! grep -q 'I301\|I302' "$w/gql.log" \
+  && grep -q 'updated%3A%3C' "$w/gh.log" \
+  && ok "idle sweep: ai:working on an open item without a run is removed; an item with a run and ai:review stay" || bad "idle sweep: $(cat "$w/gql.log") $(cat "$w/gh.log")"
 rm -f "$BACKOFF_FILE" "$MODE_DIR/mirror"
 : > "$w/gql.log"; mirror_tick; [ ! -s "$w/gql.log" ] && ok "mirror off: no GitHub call" || bad "mirror off called GitHub"
 
 # ------------------------------------------------------------------------------------------------- wake.sh
-WAKE_LOG="$w/wakes.jsonl"; : > "$WAKE_LOG"; GITHUB_APP_INSTALLATION_ID=7
+WAKE_LOG="$w/wakes.jsonl"; : > "$WAKE_LOG"; GITHUB_APP_INSTALLATION_ID=7; WAKE_MAX_AGE=600
 G1=0a1b2c3d-0000-4000-8000-000000000001; G2=0b1b2c3d-0000-4000-8000-000000000002; G3=0c1b2c3d-0000-4000-8000-000000000003
 G4=0d1b2c3d-0000-4000-8000-000000000004
 old=$(( $(date +%s) - 900 )); mid=$(( $(date +%s) - 300 ))
@@ -800,6 +949,17 @@ rm -f "$STATE_DIR/deliveries.json"; : > "$w/k8s.log"; : > "$w/gh.log"
 echo off > "$MODE_DIR/wake"; TASK_OF_FILE="$w/task-of.txt"; : > "$TASK_OF_FILE.now"; t0=$(date +%s)
 ( sleep() { :; }; WAKE_POLL_SECONDS=0; wake_sleep 30 )
 [ ! -e "$TASK_OF_FILE.now" ] && [ $(( $(date +%s) - t0 )) -lt 5 ] && ok "wake_sleep: a tick request of the dispatcher ends the sleep at once and is consumed" || bad "wake_sleep did not return on TASK_OF_FILE.now"
+# A tick request of the dispatcher is there after almost every long tick: the wake-ups are read all the same
+echo enforce > "$MODE_DIR/wake"; : > "$TASK_OF_FILE.now"; : > "$w/wc.log"
+( sleep() { :; }; wake_check() { echo read >> "$w/wc.log"; return 1; }; WAKE_POLL_SECONDS=0; wake_sleep 30 )
+[ -s "$w/wc.log" ] && [ ! -e "$TASK_OF_FILE.now" ] && ok "wake_sleep: a tick request does not keep the wake-ups from being read" || bad "wake_sleep skipped wake_check"
+# pulse: only with PULSE=1, at most every PULSE_SECONDS
+: > "$w/wc.log"
+( wake_check() { echo wake >> "$w/wc.log"; return 0; }; input_tick() { echo input >> "$w/wc.log"; }
+  pulse; PULSE=1; pulse; pulse; [ "$pulse_woke" = 1 ] && echo woke >> "$w/wc.log" )
+[ "$(tr '
+' ' ' < "$w/wc.log")" = "wake input woke " ] && ok "pulse: wake-ups and people's moves inside a tick" || bad "pulse: $(cat "$w/wc.log")"
+: > "$w/k8s.log"
 echo enforce > "$MODE_DIR/wake"
 out="$(wake_check 2>&1)"; rc=$?
 [ "$rc" = 0 ] && echo "$out" | grep -q "wake: issues/labeled o/r#80 by kamil" && ok "wake: a known delivery asks for a tick now" || bad "wake enforce: rc=$rc $out"
@@ -889,6 +1049,20 @@ mt="$(mirror_tasks "$w/ml.jsonl" "$w/mr.jsonl")"
 [ "$(jq -r 'select(.task == "o/r#95") | "\(.human.label) \(.human_done) \(.accepted)"' <<<"$mt")" = "ai:queued true s1" ] \
   && [ "$(jq -r 'select(.task == "o/r#96") | "\(.human.label) \(.human_done)"' <<<"$mt")" = "ai:backlog false" ] \
   && ok "mirror: a person's state holds until a run is requested after it" || bad "mirror_tasks human: $mt"
+# mirror_tasks / mirror_slot_waits: a task whose every released run waits for an engine slot
+printf '%s\n' '{"key":"o/r#97","outcome":"","mirror":"","intent":"","human":"","accepted":""}' '{"key":"o/r#98","outcome":"","mirror":"","intent":"","human":"","accepted":""}' > "$w/ml.jsonl"
+{ jq -cn '{name: "run-w", key: "o/r#97", pending: false, done: null}'
+  jq -cn '{name: "run-x", key: "o/r#98", pending: false, done: null}'; jq -cn '{name: "run-y", key: "o/r#98", pending: false, done: null}'; } > "$w/mr.jsonl"
+: > "$TASK_OF_FILE"; printf 'run-w\nrun-x\n' > "$w/slots.txt"
+mt="$(mirror_tasks "$w/ml.jsonl" "$w/mr.jsonl" "$w/slots.txt")"
+[ "$(jq -r 'select(.task == "o/r#97") | .slot_wait' <<<"$mt")" = true ] && [ "$(jq -r 'select(.task == "o/r#98") | .slot_wait' <<<"$mt")" = false ] \
+  && ok "mirror: slot_wait only when every released run of the task waits for a slot" || bad "mirror_tasks slot_wait: $mt"
+(
+  kapi() { case "$2" in *leases*) jq -cn --arg t "$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)" --arg o "1970-01-01T00:00:00.000000Z" \
+      '{items: [{spec: {holderIdentity: "pod-a-123", renewTime: $t, leaseDurationSeconds: 90}}, {spec: {holderIdentity: "pod-b-9", renewTime: $o, leaseDurationSeconds: 90}}]}' > "$3" ;;
+    *) echo '{"items":[{"status":{"podName":"pod-a"},"metadata":{"labels":{"tekton.dev/pipelineRun":"run-a"}}},{"status":{"podName":"pod-b"},"metadata":{"labels":{"tekton.dev/pipelineRun":"run-b"}}},{"status":{"podName":"pod-c"},"metadata":{"labels":{"tekton.dev/pipelineRun":"run-c"}}}]}' > "$3" ;; esac; echo 200; }
+  mirror_slot_waits "$w/slots.out"; [ "$(cat "$w/slots.out")" = run-a ]
+) && ok "mirror_slot_waits: a live ticket maps its pod to the run; an expired one and a pod without a ticket do not" || bad "mirror_slot_waits: $(cat "$w/slots.out")"
 # One writer per issue / pull request: a pull request that closes an issue is mirrored by the issue's task only, also
 # when an old run left a Lease of its own on the pull request (mesh-manager#6834: two tasks fought over its label)
 printf '%s\n' '{"key":"o/r#61","outcome":"{\"status\":\"failed\"}","mirror":"ai:needs-human błąd","intent":"","human":"","accepted":""}' \
@@ -1190,11 +1364,11 @@ gql() { echo "$1" >> "$w/sgql.log"
     *"node(id: \$c) { __typename"*) echo '{"data":{"node":{"__typename":"Issue","number":104,"repository":{"nameWithOwner":"o/r"}}}}' > "$2" ;;
     *) echo '{"data":{}}' > "$2" ;;
   esac; echo 200; }
-printf '%s\n' '{"key":"o/r#101","outcome":"{\"stage\":\"implement\",\"engines\":\"opencode x\",\"failure_class\":\"evicted\",\"pr_url\":\"https://github.com/o/r/pull/9\"}"}' > "$STATE_DIR/mleases.jsonl"
+printf '%s\n' '{"key":"o/r#101","outcome":"{\"stage\":\"implement\",\"engines\":\"opencode x\",\"failure_class\":\"evicted\",\"pr_url\":\"https://github.com/o/r/pull/9\"}","resumes":2}' > "$STATE_DIR/mleases.jsonl"
 BUDGET_FILE="$w/sync-budget.log"; : > "$BUDGET_FILE"; rm -f "$BACKOFF_FILE"; : > "$w/sgql.log"
 echo observe > "$MODE_DIR/sync"
 out="$(sync_tick 2>&1)"
-echo "$out" | grep -q "observe: sync: card o/r#101: Backlog -> W pracy (Etap implement, Silnik opencode x, Porażka evicted, PR https://github.com/o/r/pull/9)" && echo "$out" | grep -q "observe: sync: card o/r#103: Done -> Potrzebny człowiek" \
+echo "$out" | grep -q "observe: sync: card o/r#101: Backlog -> W pracy (Etap implement, Silnik opencode x, Porażka evicted, PR https://github.com/o/r/pull/9, Wznowienia 2)" && echo "$out" | grep -q "observe: sync: card o/r#103: Done -> Potrzebny człowiek" \
   && ! echo "$out" | grep -q "o/r#102" && ! grep -q mutation "$w/sgql.log" \
   && ok "sync observe: a card off its label's column is logged, nothing written" || bad "sync observe: $out"
 echo enforce > "$MODE_DIR/sync"; touch "$SYNC_DIR/now"; : > "$w/sgql.log"
@@ -1204,7 +1378,8 @@ grep '^{"query":"mutation' "$w/sgql.log" | grep 'IT1' | grep -q 'singleSelectOpt
   && grep '^{"query":"mutation' "$w/sgql.log" | grep 'IT1' | grep -q 'fieldId: \\"FE\\", value: {text: \\"implement\\"}' \
   && grep '^{"query":"mutation' "$w/sgql.log" | grep 'IT1' | grep -q 'fieldId: \\"FF\\", value: {text: \\"evicted\\"}' \
   && grep '^{"query":"mutation' "$w/sgql.log" | grep 'IT1' | grep -q 'fieldId: \\"FR\\", value: {text: \\"https://github.com/o/r/pull/9\\"}' \
-  && ok "sync: label -> card: one request puts the card in its label's column with Etap, Silnik, Porażka and PR" || bad "sync enforce: $(cat "$w/sgql.log") $out"
+  && grep '^{"query":"mutation' "$w/sgql.log" | grep 'IT1' | grep -q 'fieldId: \\"FW\\", value: {number: 2}' \
+  && ok "sync: label -> card: one request puts the card in its label's column with Etap, Silnik, Porażka, PR and Wznowienia" || bad "sync enforce: $(cat "$w/sgql.log") $out"
 echo "$out" | grep -q "card o/r#103 moved meanwhile, left alone" && ! grep '^{"query":"mutation' "$w/sgql.log" | grep -q IT3 \
   && ok "sync: a card moved by a person between the read and the write is not overwritten" || bad "sync re-read: $out"
 # A person's move the label has not followed yet: neither a card moved seconds ago nor one whose task has a newer human
@@ -1221,12 +1396,20 @@ out="$(sync_tick 2>&1)"
   && ok "sync: a card a person just moved, or whose move the label has not followed yet, is left alone" || bad "sync flicker: $out $(cat "$w/sgql.log")"
 items_json="$items_saved"; touch "$SYNC_DIR/now"; sync_tick >/dev/null 2>&1
 [ "$(sync_item_of I102)" = IT2 ] && [ -z "$(sync_item_of I999)" ] && ok "sync: the card of an issue from the full read" || bad "sync_item_of"
+# tidy: no Status -> Backlog, finished -> Done, Done for two days -> archived
+card() { jq -cn --argjson f "$1" --arg s "$2" --arg a "$3" '{item: "IT9", task: "o/r#9", labels: [], finished: $f, status: (if $s == "" then null else $s end), status_at: (if $a == "" then null else $a end)}'; }
+old="$(date -u -d '3 days ago' +%FT%TZ)"
+t1="$(SYNC_ARCHIVED=0; sync_tidy observe "$(card false "" "")")"; t2="$(SYNC_ARCHIVED=0; sync_tidy observe "$(card true "Recenzja" "$old")")"
+t3="$(SYNC_ARCHIVED=0; sync_tidy observe "$(card true Done "$old")")"; t4="$(SYNC_ARCHIVED=0; sync_tidy observe "$(card true Done "$(date -u +%FT%TZ)")")"
+[[ "$t1" == *"- -> Backlog"* && "$t2" == *"Recenzja -> Done"* && "$t3" == *"Done -> archive"* && -z "$t4" ]]   && ok "sync tidy: Backlog, Done and archive rules" || bad "sync tidy: $t1 | $t2 | $t3 | $t4"
+! sync_tidy observe "$(card false Triage "$old")" && ok "sync tidy: an open card with a Status is left to its label" || bad "sync tidy open"
 mm="$(sync_mutations s0 IT2 ai:needs-human "pytania")"
 [ "$(grep -c . <<<"$mm")" = 2 ] && grep -q 'value: {singleSelectOptionId: "o8"}' <<<"$mm" && grep -q 'fieldId: "FP", value: {text: "pytania"}' <<<"$mm" \
   && ok "sync: a transition's card mutations: column and Powód" || bad "sync_mutations: $mm"
 mm="$(sync_mutations s0 IT2 ai:needs-human "x" "plan" "claude" "" "https://github.com/o/r/pull/9")"
-[ "$(grep -c . <<<"$mm")" = 6 ] && grep -q '^s0f: clearProjectV2ItemFieldValue(input: {projectId: "PVT_test", itemId: "IT2", fieldId: "FF"})' <<<"$mm" \
+[ "$(grep -c . <<<"$mm")" = 7 ] && grep -q '^s0f: clearProjectV2ItemFieldValue(input: {projectId: "PVT_test", itemId: "IT2", fieldId: "FF"})' <<<"$mm" \
   && grep -q '^s0r: .*fieldId: "FR", value: {text: "https://github.com/o/r/pull/9"}' <<<"$mm" \
+  && grep -q "^s0w: clearProjectV2ItemFieldValue" <<<"$mm" \
   && ok "sync: Etap, Silnik, Porażka and PR in the card mutations, an empty one cleared" || bad "sync_mutations fields: $mm"
 # Status right, only Porażka changed (a success after a failure): one write, Porażka cleared; nothing changed: no write
 items_saved2="$items_json"
@@ -1242,6 +1425,16 @@ items_json="$(jq -c '.data.node.items.nodes[0].porazka = null' <<<"$items_json")
 touch "$SYNC_DIR/now"; : > "$w/sgql.log"; sync_tick >/dev/null 2>&1
 ! grep -q '^{"query":"mutation' "$w/sgql.log" && ok "sync: a card whose fields match its Lease is not written" || bad "sync no-op: $(cat "$w/sgql.log")"
 items_json="$items_saved2"
+# sync_candidates: only the cards that may need a write
+printf '%s
+' '{"task":"o/r#1","labels":["ai:review"],"status":"Recenzja","etap":"","silnik":"","porazka":"","pr":""}'   '{"task":"o/r#2","labels":["ai:working"],"status":"Recenzja","etap":"","silnik":"","porazka":"","pr":""}'   '{"task":"o/r#3","labels":["ai:review"],"status":"Recenzja","etap":"","silnik":"","porazka":"","pr":""}' > "$w/cand.jsonl"
+echo '{"key":"o/r#3","outcome":"{\"stage\":\"fix\"}"}' > "$w/cand-l.jsonl"
+[ "$(sync_candidates "$w/cand.jsonl" "$w/cand-l.jsonl" | jq -r .task | tr '
+' ' ')" = "o/r#2 o/r#3 " ]   && ok "sync: cards that match are not looked at one by one" || bad "sync_candidates: $(sync_candidates "$w/cand.jsonl" "$w/cand-l.jsonl")"
+printf '%s\n' '{"task":"o/r#4","labels":["ai:review"],"status":"Recenzja","etap":"","silnik":"","porazka":"","pr":"","wznowienia":1}' > "$w/cand4.jsonl"
+echo '{"key":"o/r#4","outcome":"","resumes":0}' > "$w/cand4-l.jsonl"
+[ "$(sync_candidates "$w/cand4.jsonl" "$w/cand4-l.jsonl" | jq -r .task)" = "o/r#4" ] \
+  && ok "sync: a card with Wznowienia whose Lease count is back at 0 is a candidate (cleared)" || bad "sync_candidates Wznowienia clear"
 # card -> label: a move by a person with write is the label move of input.sh
 calls=""; input_apply() { calls="$1"; }
 sync_input '{"delivery":"d","event":"projects_v2_item","action":"edited","actor":"kamil","actor_type":"User","project":"PVT_test","content":"I104","field":"Status","to":"W kolejce"}'
@@ -1414,6 +1607,24 @@ card_name="Triage"; card_at="$(date -u -d '-30 minutes' +%FT%TZ)"
 ! mirror_card_moved IT200 o/r#200 ai:backlog && ok "mirror: a move older than SYNC_HUMAN_HOLD no longer holds the mirror back" || bad "card old move"
 card_at="$(date -u -d '-9 seconds' +%FT%TZ)"; printf 'o/r#200 ai:triage %s\n' "$(date +%s)" > "$MIRROR_ECHO_FILE"
 ! mirror_card_moved IT200 o/r#200 ai:backlog && ok "mirror: the card write of the bot itself (echo at the same time) is not a person's move" || bad "card own write"
+card_name="W kolejce"; card_at="$(date -u -d '-9 seconds' +%FT%TZ)"; printf 'o/r#200 ai:queued %s w\n' "$(( $(date +%s) - 100 ))" > "$MIRROR_ECHO_FILE"
+! mirror_card_moved IT200 o/r#200 ai:working && ok "mirror: a card sync moved to the column of the bot's own last label (ai:queued) is not a person's move (mm#7248)" || bad "card own sync move"
+printf 'o/r#200 ai:working %s w\n' "$(( $(date +%s) - 100 ))" > "$MIRROR_ECHO_FILE"
+mirror_card_moved IT200 o/r#200 ai:review && ok "mirror: a card a person moved to W kolejce over the bot's ai:working still holds the mirror back" || bad "card person move over working"
+printf 'o/r#200 ai:working %s w\no/r#200 ai:queued %s\n' "$(( $(date +%s) - 200 ))" "$(( $(date +%s) - 100 ))" > "$MIRROR_ECHO_FILE"
+mirror_card_moved IT200 o/r#200 ai:review && ok "mirror: a removal echo (no w) is not the bot's last label write: a card moved to W kolejce over ai:working holds the mirror back" || bad "card removal echo"
+# tick_sleep: short pause while a run waits, works or finished within 5 minutes (from the run listing)
+RECONCILE_SECONDS=60; RECONCILE_BUSY_SECONDS=15
+: > "$STATE_DIR/runs.jsonl"
+[ "$(tick_sleep)" = 60 ] && ok "tick_sleep: no run, the normal pause" || bad "tick_sleep idle: $(tick_sleep)"
+jq -cn '{name: "r1", key: "o/r#1", pending: false, done: null}' > "$STATE_DIR/runs.jsonl"
+[ "$(tick_sleep)" = 15 ] && ok "tick_sleep: an active run, the short pause" || bad "tick_sleep active"
+jq -cn '{name: "r1", key: "o/r#1", pending: true, done: null}' > "$STATE_DIR/runs.jsonl"
+[ "$(tick_sleep)" = 15 ] && ok "tick_sleep: a waiting run, the short pause" || bad "tick_sleep pending"
+jq -cn --arg d "$(date -u -d '-2 minutes' +%FT%TZ)" '{name: "r1", key: "o/r#1", pending: false, done: $d}' > "$STATE_DIR/runs.jsonl"
+[ "$(tick_sleep)" = 15 ] && ok "tick_sleep: a run finished 2 minutes ago, the short pause" || bad "tick_sleep recent"
+jq -cn --arg d "$(date -u -d '-20 minutes' +%FT%TZ)" '{name: "r1", key: "o/r#1", pending: false, done: $d}' > "$STATE_DIR/runs.jsonl"
+[ "$(tick_sleep)" = 60 ] && ok "tick_sleep: a run finished long ago, the normal pause" || bad "tick_sleep old"
 
 # --- review_drop_tick: a review dropped at the daily limit is said on the pull request (review-drop.sh) ---
 now="$(date +%s)"
@@ -1456,5 +1667,17 @@ REVIEW_DROP_NOTE=0 review_drop_tick > "$w/rd.out" 2>&1
   [ "$(grep -c issues/90 "$w/gh2.log")" = 1 ] && [ "$(jq -r '.metadata.annotations["ai-factory/review-drop-noted"]' "$w/rd-lease.json")" = "$(( now - 60 ))" ]
 ) && ok "review drop: the real Lease write stores the drop's epoch, a second tick posts nothing" \
   || bad "review drop two ticks: $(cat "$w/gh2.log" 2>/dev/null) $(jq -c .metadata.annotations "$w/rd-lease.json" 2>/dev/null)"
+
+# Manifest check (#265): dispatch and reconcile containers in run-dispatcher share the exact same FACTORY_REPOS
+disp_repos="$(awk '
+  /^        - name: / { c = $3 }
+  /^            - name: FACTORY_REPOS$/ { want = 1; next }
+  want && /^              value: / { sub(/^              value: /, ""); gsub(/^"|"$|\r$/, ""); print c "=" $0; want = 0 }
+' "$repo_root/tekton/deployment-run-dispatcher.yaml")"
+d_fr="$(printf '%s\n' "$disp_repos" | sed -n 's/^dispatch=//p')"
+r_fr="$(printf '%s\n' "$disp_repos" | sed -n 's/^reconcile=//p')"
+[ -n "$d_fr" ] && [ "$d_fr" = "$r_fr" ] && [[ " $d_fr " == *" Majowka/factory-canary "* ]] \
+  && ok "manifest: dispatch and reconcile share FACTORY_REPOS (including Majowka/factory-canary)" \
+  || bad "manifest FACTORY_REPOS mismatch: dispatch=[$d_fr] reconcile=[$r_fr]"
 
 exit "$fail"

@@ -23,7 +23,7 @@ spec:
     # Open task issues at a time, so a big requirement does not start dozens of agent runs at once
     - name: max-open
       type: string
-      default: "3"
+      default: "2"
     # Who asked (#76, checked by requirements-scan): written into every task issue created, whose runs authorize them
     - name: actor
       type: string
@@ -164,7 +164,7 @@ spec:
                   | {id, title, depends_on, status: (if $m == null then "pending" elif $m.state == "CLOSED" then "done" else "in progress" end)}]
               ' > /workspace/out/existing-tasks.json
 
-              git clone --branch "$BASE_BRANCH" -- "$REPO_URL" /workspace/repo
+              git clone --depth 1 --single-branch --no-tags --branch "$BASE_BRANCH" -- "$REPO_URL" /workspace/repo
 
           # Analysis. No GitHub credentials in this step and gh is denied in opencode.json, claude-settings.json and agy-settings.json.
           - name: analyze
@@ -182,6 +182,9 @@ spec:
                 memory: 2Gi
                 cpu: "2"
             env:
+              # PipelineRun name for the factory.task event (otel_run_id): a pod name is cut at 63 characters, so it cannot be derived from it
+              - name: FACTORY_TEL_RUN
+                value: $(context.pipelineRun.name)
               - name: FACTORY_CONFIG
                 value: $(params.factory-config)
               - name: MODE
@@ -264,6 +267,9 @@ spec:
             - Failed
       taskRef:
         name: report-failure
+      workspaces:
+        - name: work
+          workspace: work
       params:
         - name: repo-full-name
           value: $(params.repo-full-name)

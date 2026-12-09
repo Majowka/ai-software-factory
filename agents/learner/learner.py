@@ -391,8 +391,197 @@ def render_daily(d, today, min_n=3):
         out += [f"- {safe(x['pipeline'])} / {x['kind']} `{safe(x['name'])}`: {x['share']}% czasu runów, mediana {x['median_s']}s" for x in d["top"]]
     if d.get("incomplete"):
         out += ["", "Uwaga: dziennik przekroczył limit wpisów przy wczytywaniu, porównanie z poprzednią dobą jest niepełne i regres nie był oceniany."]
-    out += ["", "Raport nie zawiera tekstu z runów. Szczegóły i trend: dashboard w Grafanie oraz raport tygodniowy."]
+    out += ["", "Raport nie zawiera tekstu z runów. Źródło: dziennik runów (R2). Trend: dashboard w Grafanie oraz raport tygodniowy."]
     return "\n".join(out).replace("<!--", "").replace("@", "")
+
+
+# ---- daily performance against the 7 days before, conclusions and "factory bug" issues ---------------------------------------------------
+BASE_DAYS = 7
+PERF_MIN_N = 5      # runs in the last 24 h and in the baseline before a metric is judged
+MAX_BUG_ISSUES = 3
+ENGINES = ("claude", "opencode", "agy")
+BUG_TITLE = "Błąd fabryki: regres"
+
+
+def _usd(e):
+    t = e.get("tokens")
+    return _num(t.get("usd")) if isinstance(t, dict) else None
+
+
+def _denied(e):
+    return sum(_num(a["tools"].get("denied")) or 0 for a in (e.get("agents") or []) if isinstance(a, dict) and isinstance(a.get("tools"), dict))
+
+
+def _avg(xs):
+    return sum(xs) / len(xs) if xs else None
+
+
+def _metrics(es):
+    """The numbers of one group of runs that are watched for a regression."""
+    durs = [e["duration_s"] for e in es]
+    queued = [e["queued_s"] for e in es if _num(e.get("queued_s")) is not None]
+    usd = [_usd(e) for e in es if _usd(e) is not None]
+    return {"n": len(es), "median_s": _med(durs), "p90_s": _p90(durs), "queue_med": _med(queued), "queue_p90": _p90(queued),
+            "usd": _avg(usd), "usd_sum": sum(usd), "usd_n": len(usd), "queue_n": len(queued), "denied": _avg([_denied(e) for e in es]),
+            "failed_pct": _avg([100.0 if e.get("result") in ("failed", "timeout") else 0.0 for e in es])}
+
+
+# metric: (label, relative threshold in %, absolute threshold)
+WATCHED = {"median_s": ("czas runu (mediana, s)", 20, 60), "queue_med": ("kolejka (mediana, s)", 50, 120),
+           "usd": ("koszt na run (USD)", 30, 0.05), "denied": ("odmowy narzędzi na run", 50, 1),
+           "failed_pct": ("odsetek nieudanych runów (%)", 50, 15)}
+
+
+def perf_stats(entries, now, incomplete=False):
+    """Last 24 h against the 7 days before: per pipeline and size, per agent phase, queue, cost, engines, refusals, learned-skill arms,
+    and the regressions. Enums and numbers only."""
+    cur, base = [], []
+    for e in entries:
+        f = _finished(e)
+        if f is None or _num(e.get("duration_s")) is None:
+            continue
+        age = (now - f).total_seconds()
+        if 0 <= age < 86400:
+            cur.append(e)
+        elif 86400 <= age < 86400 * (1 + BASE_DAYS):
+            base.append(e)
+    pipe = lambda e: pipeline_enum(e.get("pipeline"))
+    size = lambda e: e.get("size") if e.get("size") in SIZES else "-"
+
+    def group(es, key):
+        out = {}
+        for e in es:
+            out.setdefault(key(e), []).append(e)
+        return out
+
+    bs = group(base, lambda e: (pipe(e), size(e)))
+    sizes = [{"pipeline": p, "size": z, "cur": _metrics(es), "base": _metrics(bs[(p, z)]) if (p, z) in bs else None}
+             for (p, z), es in sorted(group(cur, lambda e: (pipe(e), size(e))).items())]
+
+    def phases(es):
+        out = {}
+        for e in es:
+            per = {}
+            for a in e.get("agents") or []:
+                if isinstance(a, dict) and a.get("task") in AGENT_TASKS and _num(a.get("s")) is not None:
+                    per[a["task"]] = per.get(a["task"], 0) + a["s"]
+            for k, v in per.items():
+                out.setdefault(k, []).append(v)
+        return out
+
+    bp = phases(base)
+    ph = [{"phase": k, "n": len(v), "median_s": _med(v), "p90_s": _p90(v), "total_s": sum(v), "base_median_s": _med(bp.get(k, []))}
+          for k, v in sorted(phases(cur).items(), key=lambda kv: -sum(kv[1]))]
+
+    def engines(es):
+        c = {}
+        for e in es:
+            for a in e.get("agents") or []:
+                if isinstance(a, dict):
+                    k = a.get("engine") if a.get("engine") in ENGINES else "inny"
+                    c[k] = c.get(k, 0) + 1
+        n = sum(c.values())
+        return {k: round(100 * v / n) for k, v in c.items()} if n else {}
+
+    bpipe = group(base, pipe)
+    regress = []
+    if not incomplete:
+        for p, es in sorted(group(cur, pipe).items()):
+            c, b = _metrics(es), _metrics(bpipe.get(p, []))
+            if c["n"] < PERF_MIN_N or b["n"] < PERF_MIN_N:
+                continue
+            for m, (label, pct, absolute) in WATCHED.items():
+                if c[m] is None or b[m] is None:
+                    continue
+                field = {"usd": "usd_n", "queue_med": "queue_n"}.get(m)
+                if field and (c[field] < PERF_MIN_N or b[field] < PERF_MIN_N):
+                    continue
+                if c[m] - b[m] >= absolute and c[m] * 100 >= b[m] * (100 + pct):
+                    regress.append({"pipeline": p, "metric": m, "label": label, "now": round(c[m], 2), "base": round(b[m], 2), "n": c["n"], "base_n": b["n"]})
+    arms = {}
+    for e in cur:
+        sk = e.get("skills")
+        if isinstance(sk, dict) and sk.get("arm") in ("on", "off", "shadow") and sk.get("learned"):
+            arms.setdefault(sk["arm"], []).append(e["duration_s"])
+    return {"cur": _metrics(cur), "base": _metrics(base), "sizes": sizes, "phases": ph, "engines": engines(cur), "base_engines": engines(base),
+            "regress": regress, "arms": {k: (len(v), _med(v)) for k, v in sorted(arms.items())}, "incomplete": incomplete}
+
+
+def _s(v, unit="s"):
+    return "-" if v is None else f"{v}{unit}"
+
+
+def _money(v):
+    return "-" if v is None else f"${v:.2f}"
+
+
+def conclusions(p):
+    """3 to 5 sentences made by rules from the numbers (no model)."""
+    c, b = p["cur"], p["base"]
+    out = []
+    if p["regress"]:
+        r = p["regress"][0]
+        out.append(f"Regresów: {len(p['regress'])}. Pierwszy: {r['pipeline']}, {r['label']}: {r['base']} → {r['now']}.")
+    else:
+        out.append("Brak regresu względem 7 dni" + (" (nieoceniany: niepełne dane)." if p["incomplete"] else "."))
+    if p["phases"]:
+        t = p["phases"][0]
+        total = sum(x["total_s"] for x in p["phases"]) or 1
+        out.append(f"Najwięcej czasu agentów zabiera faza {t['phase']}: {round(100 * t['total_s'] / total)}%, mediana {t['median_s']}s (7 dni: {_s(t['base_median_s'])}).")
+    if c["queue_med"] is not None:
+        out.append(f"Kolejka: mediana {c['queue_med']}s, p90 {c['queue_p90']}s (7 dni: {_s(b['queue_med'])} / {_s(b['queue_p90'])}).")
+    out.append(f"Koszt: {_money(c['usd_sum'])} za dobę przy {c['n']} runach, średnio {_money(c['usd'])} na run (7 dni: {_money(b['usd'])}).")
+    if c["denied"] is not None:
+        out.append(f"Odmowy narzędzi: {c['denied']:.1f} na run (7 dni: {'-' if b['denied'] is None else format(b['denied'], '.1f')}).")
+    return out[:5]
+
+
+def render_perf(p):
+    out = ["## Wnioski", ""] + [f"- {x}" for x in conclusions(p)]
+    out += ["", "## Czas według pipeline i rozmiaru (24 h vs 7 dni)", "", "| pipeline | rozmiar | n | mediana | p90 | 7 dni: n, mediana, p90 | koszt na run |",
+            "|---|---|---|---|---|---|---|"]
+    for r in p["sizes"]:
+        c, b = r["cur"], r["base"]
+        prev = f"{b['n']}, {b['median_s']}s, {b['p90_s']}s" if b else "-"
+        out.append(f"| {safe(r['pipeline'])} | {r['size']} | {c['n']} | {c['median_s']}s | {c['p90_s']}s | {prev} | {_money(c['usd'])} |")
+    if p["phases"]:
+        out += ["", "## Fazy agentów", "", "| faza | n | mediana | p90 | 7 dni mediana |", "|---|---|---|---|---|"]
+        out += [f"| {x['phase']} | {x['n']} | {x['median_s']}s | {x['p90_s']}s | {_s(x['base_median_s'])} |" for x in p["phases"]]
+    fmt = lambda d: ", ".join(f"{k} {v}%" for k, v in sorted(d.items(), key=lambda kv: -kv[1])) or "-"
+    out += ["", f"Udział silników (zadania agentów): {fmt(p['engines'])}. 7 dni: {fmt(p['base_engines'])}."]
+    if p["arms"]:
+        out.append("Lekcje (ramię: n, mediana runu): " + ", ".join(f"{k}: {n}, {m}s" for k, (n, m) in p["arms"].items()) + ".")
+    return "\n".join(out).replace("<!--", "").replace("@", "")
+
+
+def bug_issues(p):
+    """(title, body) of the factory-bug issues, one per regression; the title names the pipeline and metric, so an open one is not repeated."""
+    out = []
+    for r in p["regress"][:MAX_BUG_ISSUES]:
+        title = f"{BUG_TITLE} {r['label']} w {r['pipeline']}"
+        body = (f"Ostatnie 24 h (n={r['n']}): {r['now']}. Poprzednie {BASE_DAYS} dni (n={r['base_n']}): {r['base']}.\n\n"
+                "Założone automatycznie przez raport dzienny. Do zrobienia: znaleźć przyczynę w logu runów, naprawić, sprawdzić w kolejnym raporcie i zamknąć.")
+        out.append((title, body))
+    return out
+
+
+# ---- L-D: a catalog lesson that is not active yet, whose signature and volume passed the thresholds, becomes an issue --------------------
+# Mirror of agents/skills/learned/catalog.yaml (the job mounts only this script; learner_test.py checks that both agree).
+CATALOG = {"fix-from-failed-gate": (("fix-rounds", "gate-fail"), 3, True),
+           "no-repeat-reads": (("repeat-reads",), 3, True),
+           "stay-in-scope-small-fix": (("over-target",), 3, False),
+           "read-with-lsp": (("bash-reads",), 3, True)}  # covered by the core skill navigate-code: never proposed
+
+
+def activation_issues(d, catalog=CATALOG):
+    out = []
+    for lesson, (patterns, min_tasks, active) in sorted(catalog.items()):
+        hit = [r for r in d["rows"] if r["pattern"] in patterns and r["work_keys"] >= min_tasks and r["week"] >= d["volume"]]
+        if active or not hit or d.get("incomplete"):
+            continue
+        body = "Sygnatury ponad progiem:\n\n" + "\n".join(f"- {r['pipeline']} / {r['pattern']}: runów {r['runs']}, zadań {r['work_keys']}" for r in hit)
+        out.append((f"Aktywuj lekcję fabryki: {lesson}", body + "\n\nPR: `active: true` w agents/skills/learned/catalog.yaml, plik w kustomization i CATALOG w learner.py."))
+    return out
 
 
 LLM_PROMPT = """Jesteś analitykiem czasu runów fabryki AI (Tekton, agenci kodujący, bramki verify). Poniżej raport dzienny: same liczby i nazwy etapów, bez treści z runów.
@@ -440,7 +629,7 @@ def llm_analysis(report, env=os.environ, run=subprocess.run):
 # repositories emits but this list does not know is "other"; the list can be extended with KNOWN_GATES (comma separated).
 KNOWN_GATES = frozenset(["base-sync", "go", "bridge", "guards", "alembic", "backend", "infra", "unit-core"])
 CAND_PATTERNS = ("gate-fail", "fix-rounds", "over-target", "bash-reads", "repeat-reads")
-AGENT_TASKS = ("-", "plan", "implement", "fix", "review", "triage", "requirements")
+AGENT_TASKS = ("-", "plan", "implement", "fix", "review", "triage", "requirements", "ci-fix")
 GATE_FAIL_CLASSES = ("verify", "ci", "review-blocker")
 VOLUME_THRESHOLD = 15   # runs per week in the pipeline of a signature, below it only this report is useful (design v2, B1)
 MIN_WORK_KEYS = 3       # distinct tasks (issue or PR mapped to its issue), also for the gate patterns
@@ -555,6 +744,19 @@ def now_utc(now=None):
     return now or dt.datetime.now(dt.timezone.utc)
 
 
+def open_reports(repo, token, state="open", max_pages=20):
+    """Issues with the report label in the given state (open, closed), newest first, all pages: [(number, title)]."""
+    out = []
+    for page in range(1, max_pages + 1):
+        got = gh("GET", f"/repos/{repo}/issues?labels={REPORT_LABEL}&state={state}&per_page=100&sort=created&direction=desc&page={page}", token)
+        if not isinstance(got, list):
+            break
+        out += [(i.get("number"), str(i.get("title"))) for i in got if isinstance(i, dict) and "pull_request" not in i]
+        if len(got) < 100:
+            break
+    return out
+
+
 def main(env=os.environ, now=None):
     today = (now or dt.datetime.now(dt.timezone.utc)).date()
     days, min_tasks, min_n = int(env.get("WINDOW_DAYS", 28)), int(env.get("MIN_TASKS", 3)), int(env.get("MIN_N", 10))
@@ -567,16 +769,23 @@ def main(env=os.environ, now=None):
     except Exception as ex:  # fail-open for reading: without the registry the report may count its own issues once
         print(f"registry unreadable: {ex}", file=sys.stderr)
     mode = env.get("MODE", "weekly")
+    extra = []  # further issues of this run: factory bugs (daily), lessons to activate (candidates)
     daily = mode == "daily"
     capped = []
-    entries = load_entries(log, 3 if daily else days, today, max_objects=20000 if daily else 5000, capped=capped)
+    entries = load_entries(log, BASE_DAYS + 2 if daily else days, today, max_objects=20000 if daily else 5000, capped=capped)
+    if capped:  # not silent: the regression check is skipped (incomplete) when the object cap was hit
+        print("run log capped: the report is incomplete, regressions are not evaluated", file=sys.stderr)
     if mode == "candidates":  # L-A: counts of signatures, no model; the window is WINDOW_DAYS (28)
         known = frozenset(x for x in env.get("KNOWN_GATES", "").split(",") if GATE.match(x)) or KNOWN_GATES
-        report = render_candidates(candidates_stats([x for x in entries if not excluded(x, registry)], now_utc(now), min_tasks, known=known,
-                                                    incomplete=bool(capped)), today)
+        cs = candidates_stats([x for x in entries if not excluded(x, registry)], now_utc(now), min_tasks, known=known, incomplete=bool(capped))
+        report = render_candidates(cs, today)
+        extra = activation_issues(cs)
     elif daily:  # last 24 h against the 24 h before, without the learner's own artifacts
         d = daily_stats([e for e in entries if not excluded(e, registry)], (now or dt.datetime.now(dt.timezone.utc)), min_tasks, incomplete=bool(capped))
         report = render_daily(d, today, min_tasks)
+        perf = perf_stats([e for e in entries if not excluded(e, registry)], now_utc(now), incomplete=bool(capped))
+        report += "\n\n" + render_perf(perf)
+        extra = bug_issues(perf)
         if d["runs"]:
             note = llm_analysis(report)
             if note:
@@ -598,11 +807,42 @@ def main(env=os.environ, now=None):
     # Create first, register the number it really got (a guessed number went wrong: infrastructure#2192 was a pull request of
     # somebody else that took the number in between). The issue starts no run, and the next job is a day or a week away, so the
     # registry only has to be right by then; a failed write is reported and fails the job.
-    issue = gh("POST", f"/repos/{repo}/issues", token, {"title": title, "body": body, "labels": [REPORT_LABEL]})  # no project, no ai:* label
-    item = {"repo": repo, "kind": "issue", "number": issue.get("number")}
-    k8s("PATCH", f"/api/v1/namespaces/{ns}/configmaps/run-learner-registry",
-        {"data": {"items": json.dumps((registry + [item])[-200:])}}, "application/merge-patch+json")
-    print(f"issue {repo}#{issue.get('number')}", file=sys.stderr)
+    already = []
+    if mode != "weekly":
+        try:
+            already = open_reports(repo, token)
+        except Exception as ex:  # fail-open: at worst an issue is repeated
+            print(f"open reports unreadable: {type(ex).__name__}", file=sys.stderr)
+    skip = {x for _, x in already}
+    if mode == "candidates":  # a proposal closed without activating the lesson is not opened again (the owner said no)
+        try:
+            skip |= {x for _, x in open_reports(repo, token, "closed")}
+        except Exception as ex:
+            print(f"closed reports unreadable: {type(ex).__name__}", file=sys.stderr)
+    todo = [(title, body)] + [(t, b) for t, b in extra if t not in skip]
+    reg_path = f"/api/v1/namespaces/{ns}/configmaps/run-learner-registry"
+    for t, b in todo:
+        issue = gh("POST", f"/repos/{repo}/issues", token, {"title": t, "body": b, "labels": [REPORT_LABEL]})  # no project, no ai:* label
+        item = {"repo": repo, "kind": "issue", "number": issue.get("number")}
+        for attempt in range(3):
+            cm = k8s("GET", reg_path)
+            cur = json.loads((cm.get("data") or {}).get("items") or "[]")
+            rv = (cm.get("metadata") or {}).get("resourceVersion")
+            patch = {"data": {"items": json.dumps((cur + [item])[-200:])}}
+            if rv:
+                patch["metadata"] = {"resourceVersion": rv}
+            try:
+                k8s("PATCH", reg_path, patch, "application/merge-patch+json")
+                break
+            except urllib.error.HTTPError as ex:
+                if ex.code == 409 and attempt < 2:
+                    continue
+                raise
+        print(f"issue {repo}#{issue.get('number')}", file=sys.stderr)
+    if daily:  # only the newest daily report stays open
+        for number, t in already:
+            if t.startswith(DAILY_TITLE):
+                gh("PATCH", f"/repos/{repo}/issues/{number}", token, {"state": "closed"})
     return 0
 
 
