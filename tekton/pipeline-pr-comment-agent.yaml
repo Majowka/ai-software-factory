@@ -1083,7 +1083,8 @@ spec:
                   code) EF_NH="CI: brak zmian, błąd kodu"
                        [ -n "$EF_WHY" ] || EF_WHY="a failure of the code that the agent could not fix" ;;
                 esac
-                if [ "$EF_CLASS" != infra ]; then
+                # The dependency guard (out/dep-hold) already holds the run with its own reason and header (below): not overwritten
+                if [ "$EF_CLASS" != infra ] && [ ! -f /workspace/out/dep-hold ]; then
                   mkdir -p /workspace/out && echo "$EF_NH" > /workspace/out/needs-human
                   ( source /config/run-note.sh && run_note no-change "CI, ${EF_CLASS}: a person is needed" ) || true
                   { printf ':x: **No changes, reason: %s.** CI of `%s` is still failing and nothing was pushed, so this pull request needs a person (label `ai:needs-human`).\n\n' "$EF_WHY" "${START_SHA:0:7}"
@@ -1101,6 +1102,15 @@ spec:
                   cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.ow.md
                 mv /workspace/out/summary.ow.md /workspace/out/summary.md
                 ( source /config/run-note.sh && run_note no-change "review work, nothing to change" ) || true
+              fi
+
+              # Dependency guard held this run (dep-downgrade-guard.py wrote out/dep-hold): say so at the top of the reply. The needs-human
+              # comment of the mirror is posted once a day, so without this line a second run on the same PR ended as ai:needs-human with a
+              # reply of "No code changes, as the plan says" and no word of the real reason (mm PR 7179, 2026-12-08 16:33Z).
+              if [ -f /workspace/out/dep-hold ] && [ -s /workspace/out/needs-human ]; then
+                { printf ':x: **Dependency pull request not fixable by the agent, a person decides (label `ai:needs-human`):** %s\n\n' "$(tr '\n' ' ' < /workspace/out/needs-human)"
+                  cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.dh.md
+                mv /workspace/out/summary.dh.md /workspace/out/summary.md
               fi
 
               # A conflict run that pushed nothing did not resolve the conflict: never a green run with a reply that says it did
