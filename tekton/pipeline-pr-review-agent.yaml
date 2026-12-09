@@ -313,7 +313,7 @@ spec:
                     jq -r '.body // ""' <<<"$PR" | grep -oiE '(^|[^A-Za-z0-9])(refs|ref|closes|close|fixes|fix|resolves|resolve)[[:space:]]+#[0-9]{1,7}\b' | grep -oE '[0-9]+$' || true
                     printf '%s' "$BRANCH" | sed -nE 's/^issue-([0-9]{1,7})(-.*)?$/\1/p'; } | awk 'NF && !seen[$1]++' | head -n 3)"
                 if [ -z "$issues" ]; then printf '_No linked issue._\n\n'; fi
-                source /config/review-spec-origin.sh
+                [ -f /config/review-spec-origin.sh ] && source /config/review-spec-origin.sh || true
                 for n in $issues; do
                   ij="$(gh issue view "$n" --repo "$REPO_FULL_NAME" --json number,title,body,author,comments 2>/dev/null || true)"
                   if [ -n "$ij" ]; then
