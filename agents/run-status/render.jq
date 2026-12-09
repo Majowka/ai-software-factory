@@ -44,7 +44,18 @@ def step_state:
      elif (.terminated.exitCode // 1) == 0 then "done" else "failed" end)
   else "pending" end;
 
-.now as $now | .namespace as $ns | .notes as $notes | .runs as $allruns
+def logs_link($base; $ns; $run; $from; $to):
+  # Grafana Explore on the pod logs of the run (Loki keeps them after the pods are gone); empty when FACTORY_LOGS_URL is not set
+  if ($base // "") == "" then ""
+  else
+    ({a: {datasource: "grafanacloud-logs",
+          queries: [{refId: "A", expr: "{namespace=\"\($ns)\", pod=~\"\($run)-.*\"}", queryType: "range",
+                     datasource: {type: "loki", uid: "grafanacloud-logs"}}],
+          range: {from: (($from - 300) * 1000 | floor | tostring), to: (($to + 900) * 1000 | floor | tostring)}}} | tojson | @uri) as $panes
+    | "[pod logs in Grafana](\($base | rtrimstr("/"))/explore?schemaVersion=1&orgId=1&panes=\($panes))"
+  end;
+
+.now as $now | .namespace as $ns | .logs_url as $logsurl | .notes as $notes | .runs as $allruns
 # A TaskRun started on its own (no PipelineRun label) has no run: from_entries rejects a null key
 | (.taskruns | map(select(.run != null)) | group_by(.run) | map({key: .[0].run, value: .}) | from_entries) as $trs
 | [.runs[] | select(.shown != false and (.pending | not) and .repo != null and .number != null and .number != "")
@@ -198,7 +209,9 @@ def step_state:
           ] | join("\n"))
        + (if $finished and ($ok | not) then
             "\n\n\(if $failedstage.message == null and $run.cond.message then "`\($run.cond.message | oneline | gsub("`"; "'"))`\n\n" else "" end)"
-            + "Logs while the run is kept (about an hour): `tkn pipelinerun logs \($run.name) -n \($ns)`"
+            + (logs_link($logsurl; $ns; $run.name; ($run.created | ts // $now); ($t1 // $now)) as $l
+               | if $l != "" then "Logs (kept in Loki): \($l). While the run is kept (about an hour): `tkn pipelinerun logs \($run.name) -n \($ns)`"
+                 else "Logs while the run is kept (about an hour): `tkn pipelinerun logs \($run.name) -n \($ns)`" end)
           else "" end)
        + $resumenote
        + "\n\n<sub>Run `\($run.name)` (\($run.pipeline)\(if $run.mode != "" and $run.mode != "comment" then ", \($run.mode)" else "" end))"
