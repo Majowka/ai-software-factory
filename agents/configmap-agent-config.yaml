@@ -396,6 +396,8 @@ data:
     OPENCODE_FREE_STALL_MINUTES=8
     # Wall-clock limit of one free-model attempt: after it Claude takes the task (it ran 12-19 min on 2026-12-08)
     OPENCODE_FREE_MAX_SECONDS=360
+    # Dependency work (installs, lock files, builds) on the free default: its own, longer cap (mm #7348: cut at 360 s while working)
+    OPENCODE_FREE_MAX_SECONDS_DEPS=900
     OPENCODE_FREE_FALLBACK_MODEL=haiku
     # Claude Max 5x: the limit is usage per 5 h window, not parallel calls; Claude falls back to OpenCode when it hits it.
     LLM_SLOTS_CLAUDE=5
@@ -706,18 +708,21 @@ data:
     # A fix on a pull request has no plan.json: without any size it counts as S (FREE_DEFAULT_SIZES) when the task is FIX or CI_FIX,
     # a size L still stays out; Claude Haiku takes over when the free model fails.
     case "$task" in FIX|CI_FIX) [ -n "$free_size" ] || free_size="S" ;; esac
-    # Dependency work stays off the free default: it needs installs and lock files, the free model hit its 6 min cap on all of it
-    # (mm #7348, TypeScript bump, 2026-12-09: rc 124 slow, then Haiku). A dependency pull request (/workspace/dep-pr) or a plan whose
-    # files include a manifest or lock file.
+    # Dependency work (a dependency pull request, /workspace/dep-pr, or a plan whose files include a manifest or lock file) stays on
+    # the free default but gets a longer cap: it needs installs and builds, the free model was cut at 360 s while working
+    # (mm #7348, TypeScript bump, 2026-12-09: slow, then Haiku).
     free_deps=""
     [ ! -e /workspace/dep-pr ] || free_deps=1
     if [ -z "$free_deps" ] && [ "$(cat /workspace/out/plan-json-status 2>/dev/null)" = ok ] \
       && jq -e '[.files[]? | select(test("(^|/)(package(-lock)?\\.json|pnpm-lock\\.yaml|yarn\\.lock|requirements[^/]*\\.txt|go\\.(mod|sum)|pyproject\\.toml|poetry\\.lock|uv\\.lock)$"))] | length > 0' /workspace/out/plan.json >/dev/null 2>&1; then free_deps=1; fi
-    if [ -z "${label:-}" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ -z "${fc_engine:-}" ] && [ -n "$free_size" ] && [ -z "$free_deps" ]; then
+    if [ -z "${label:-}" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ -z "${fc_engine:-}" ] && [ -n "$free_size" ]; then
       case "$task" in IMPLEMENT|FIX|CI_FIX)
         if printf ' %s ' "$(pick FREE_DEFAULT_SIZES '')" | grep -qF " ${free_size} " \
           && printf ' %s ' "$(pick FREE_DEFAULT_REPOS '')" | grep -qiF " ${REPO_FULL_NAME:-/} "; then
-          label="engine:opencode-free"; engine=opencode-free; echo "Engine ${engine} by default (size ${free_size}, ${REPO_FULL_NAME})" | tee -a "$log"
+          label="engine:opencode-free"; engine=opencode-free
+          # dependency work needs installs and builds: a longer cap for the free attempt (OPENCODE_FREE_MAX_SECONDS_DEPS)
+          free_cap_override=""; [ -z "$free_deps" ] || free_cap_override="$(pick OPENCODE_FREE_MAX_SECONDS_DEPS 900)"
+          echo "Engine ${engine} by default (size ${free_size}, ${REPO_FULL_NAME}${free_deps:+, dependency work, cap ${free_cap_override} s})" | tee -a "$log"
         fi ;;
       esac
     fi
@@ -1167,7 +1172,7 @@ data:
       # The free model may be slow rather than silent: cap its time when Claude can take over
       local capped="" cap
       if [ "$key" = opencode-free ] && [ -z "$nofb" ] && [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
-        cap="$(pick OPENCODE_FREE_MAX_SECONDS 360)"
+        cap="${free_cap_override:-$(pick OPENCODE_FREE_MAX_SECONDS 360)}"
         [[ "$cap" =~ ^[0-9]+$ ]] || cap=360
         if [ "$cap" -gt 0 ] && [ $(( $(date +%s) + cap )) -lt "$deadline" ]; then deadline=$(( $(date +%s) + cap )); capped=1; fi
       fi
