@@ -123,17 +123,17 @@ data:
     # plan_tick <plan-done file>: stdin = plan.md, stdout = the plan with the steps of the '### Implementation plan' checklist that the
     # agent reported ticked. The file (.agent-plan-done of the agent, plan-done.txt in out) has one line per step, counted from 1 in the
     # order of the checklist: `3` or `3 done` (ticks `- [ ]` to `- [x]`), `4 not done: <reason>` (stays open, the reason is added).
-    # Without the file, or for a step it does not name, the plan stays as it is: only what the agent said it did is ticked.
+    # Only top-level items count. Without the file, for a step it does not name, or for a status it does not know (e.g. a cut off `2 not`), the plan stays as it is: only what the agent said it did is ticked.
     plan_tick() {
       local f="${1:-}"
       if [ ! -s "$f" ]; then cat; return 0; fi
       awk -v f="$f" '
         BEGIN { while ((getline l < f) > 0) {
           if (match(l, /^[[:space:]]*[0-9]+/)) { n = substr(l, RSTART, RLENGTH) + 0; r = substr(l, RLENGTH + 1); sub(/^[[:space:]]+/, "", r)
-            if (r ~ /^not[[:space:]]+done/) { sub(/^not[[:space:]]+done[[:space:]]*:?[[:space:]]*/, "", r); gsub(/[\r`<>]/, "", r); st[n] = "no"; why[n] = substr(r, 1, 200) } else st[n] = "yes" } } }
+            if (r ~ /^not[[:space:]]+done/) { sub(/^not[[:space:]]+done[[:space:]]*:?[[:space:]]*/, "", r); gsub(/[\r`<>]/, "", r); st[n] = "no"; why[n] = substr(r, 1, 200) } else if (r == "" || r ~ /^done[[:space:]]*$/) st[n] = "yes" } } }
         /^###[[:space:]]+Implementation plan/ { sec = 1; print; next }
         /^###/ { sec = 0 }
-        sec && /^[[:space:]]*[-*][[:space:]]+\[[ xX]\][[:space:]]/ {
+        sec && /^[-*][[:space:]]+\[[ xX]\][[:space:]]/ {
           i++
           if (st[i] == "yes") sub(/\[[ xX]\]/, "[x]")
           else if (st[i] == "no" && why[i] != "") { sub(/\[[ xX]\]/, "[ ]"); $0 = $0 " _(not done: " why[i] ")_" }
@@ -250,7 +250,7 @@ data:
       fi
       rm -f "$f.verify" "$f.plan" "$f.usage" "$f.oldbody"
       if [ -s /workspace/out/verify-note.md ] && pr_body_verify > "$f.verify" 2>/dev/null && [ -s "$f.verify" ]; then vf="$f.verify"; fi
-      if [ -s /workspace/out/plan.md ]; then head -c 6000 /workspace/out/plan.md | iconv -f utf-8 -t utf-8 -c > "$f.plan" 2>/dev/null && [ -s "$f.plan" ] && pf="$f.plan"; fi
+      if [ -s /workspace/out/plan.md ]; then plan_tick /workspace/out/plan-done.txt < /workspace/out/plan.md | head -c 6000 | iconv -f utf-8 -t utf-8 -c > "$f.plan" 2>/dev/null && [ -s "$f.plan" ] && pf="$f.plan"; fi
       # The footer sums every run that worked on the pull request (the old footer's marker lists the runs before this one)
       if [ -f /config/usage-footer-total.sh ]; then printf '%s\n' "$body" > "$f.oldbody"; ( source /config/usage-footer-total.sh && usage_footer_total "$f.oldbody" ) > "$f.usage" 2>/dev/null || true; [ -s "$f.usage" ] && uf="$f.usage"; fi
       body="$(printf '%s\n' "$body" | pr_body_splice "$( [ -s "$f.capped" ] && echo "$f.capped" )" "$vf" "$pf" "$uf")" || { echo "pr_body_refresh: the description has not the factory's sections, left as it is"; return 0; }

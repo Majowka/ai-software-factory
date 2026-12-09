@@ -63,10 +63,10 @@ if out="$(printf 'A description of a person\n' | pr_body_splice "$tmp/desc.md" "
 else [ -z "$out" ] || { echo "FAIL foreign body: printed text"; fails=$((fails + 1)); }; echo "ok   foreign body"; fi
 
 # plan_tick: only the steps the agent reported are ticked; a step not done keeps its box and gets the reason
-printf '1 done\n2 not done: needs a cluster\n4\n' > "$tmp/done.txt"
-printf '### Implementation plan\n\n- [ ] one\n- [ ] two\n- [ ] three\n- [ ] four\n\n### Acceptance criteria\n1. x - [ ] not a step\n' > "$tmp/pt.md"
+printf '1 done\n2 not done: needs a cluster\n3 not\n4\n' > "$tmp/done.txt"
+printf '### Implementation plan\n\n- [ ] one\n- [ ] two\n- [ ] three\n- [ ] four\n  - [ ] nested\n\n### Acceptance criteria\n1. x - [ ] not a step\n' > "$tmp/pt.md"
 out="$(plan_tick "$tmp/done.txt" < "$tmp/pt.md")"
-exp=$'### Implementation plan\n\n- [x] one\n- [ ] two _(not done: needs a cluster)_\n- [ ] three\n- [x] four\n\n### Acceptance criteria\n1. x - [ ] not a step'
+exp=$'### Implementation plan\n\n- [x] one\n- [ ] two _(not done: needs a cluster)_\n- [ ] three\n- [x] four\n  - [ ] nested\n\n### Acceptance criteria\n1. x - [ ] not a step'
 [ "$out" = "$exp" ] || { echo "FAIL plan_tick"; printf '%s\n' "$out"; fails=$((fails + 1)); }
 [ "$(plan_tick "$tmp/missing" < "$tmp/pt.md")" = "$(cat "$tmp/pt.md")" ] || { echo "FAIL plan_tick without file"; fails=$((fails + 1)); }
 echo "ok   plan_tick"
