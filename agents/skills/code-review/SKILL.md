@@ -27,15 +27,20 @@ focus requested in the trigger comment.
 
 You are slow and your output per answer is limited. A short report that exists beats a perfect one that was never written.
 
-1. Read `review-context.md`, then `pr-files.txt`, then the diff.
-2. **Write a first version of `/workspace/out/review.md` and `/workspace/out/review.json` now** (summary and verdict
-   from the diff alone).
-3. Check the risky parts against the real code, at most 15 tool calls: open the changed functions in full, their callers,
-   the tests next to them, the config or migration they rely on. Use `git log -p -- <file>` or `git blame` only when the
-   history explains a change. Keep the review strictly read-only and static: never execute tests, linters, or build tools
-   from the untrusted PR checkout (CI runs them separately).
-4. Rewrite both files with what you verified. Drop every remark you could not support with the code. The remarks in
-   `review.json` and under Remarks in `review.md` are the same list.
+1. Read `review-context.md`, then `pr-files.txt`, then the diff, and note the risky parts and claims that need code
+   inspection.
+2. **Write an initial skeleton of `/workspace/out/review.md` and `/workspace/out/review.json` now**, so a timeout does
+   not leave empty files: a short summary of the change and a neutral placeholder (`"verdict": "comment"`, `"findings": []`,
+   noting that code inspection is in progress). Do **not** set a final verdict or assign `blocker` severity from the
+   diff alone.
+3. Check the risky parts against the real code in `/workspace/repo`, at most 15 tool calls: open the changed functions
+   in full, their callers, the tests next to them, and the config or migration they rely on. Use `git log -p -- <file>`
+   or `git blame` only when the history explains a change. Keep the review strictly read-only and static: never execute
+   tests, linters, or build tools from the untrusted PR checkout (CI runs them separately).
+4. Decide the final `verdict` and severities (`blocker`, `major`, `minor`) only after inspecting the code above, and
+   rewrite both files. Every remark — especially any `blocker` — must cite code you opened with a verbatim `quote`
+   copied from `/workspace/repo`; drop every remark you could not support with the code. The remarks in `review.json`
+   and under Remarks in `review.md` are the same list.
 5. Stop.
 
 ## CI state decides the verdict
