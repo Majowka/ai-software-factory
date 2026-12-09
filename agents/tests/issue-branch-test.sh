@@ -49,4 +49,14 @@ echo '[{"headRefName":"issue-55-x","url":"u"}]' > "$FIX/prs.json"; : > "$FIX/rem
 
 p="$repo_root/tekton/pipeline-issue-agent.yaml"
 grep -q 'issue_branch_pick' "$p" && grep -q 'touch /workspace/skip' "$p" && ok "pipeline wiring" || bad "pipeline wiring"
+
+c="$repo_root/tekton/pipeline-issue-comment-agent.yaml"
+grep -q 'issue_branch_pick' "$c" && ok "comment pipeline wiring" || bad "comment pipeline wiring"
+re="$(grep -o "grep -qiE '[^']*implement[^']*'" "$c" | head -n1 | cut -d"'" -f2)"
+for b in '@ai implement' $'  @AI implement\r' $'text\n@ai implement only the docs'; do
+  printf '%s\n' "$b" | tr -d '\r' | grep -qiE "$re" && ok "implement command: ${b@Q}" || bad "implement not matched: ${b@Q}"
+done
+for b in '@ai how would you implement this?' '@ai implementation notes?' '@ai fix'; do
+  printf '%s\n' "$b" | grep -qiE "$re" && bad "matched: $b" || ok "not an implement command: $b"
+done
 exit $fail
