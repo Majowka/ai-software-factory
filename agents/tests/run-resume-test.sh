@@ -29,6 +29,17 @@ echo '{"pod-a": {"reason": "Evicted", "disruption": ""}}' > "$w/pods.json"; : > 
 expect evicted "pod evicted (pod status)"
 echo '{"pod-a": {"reason": "", "disruption": "TerminationByKubelet"}}' > "$w/pods.json"
 expect evicted "pod with a DisruptionTarget condition"
+echo '{"pod-a": {"reason": "", "disruption": "", "gone": true}}' > "$w/pods.json"
+expect evicted "pod gone (404) after a step error: taken away from outside"
+echo '{"pod-a": {"reason": "", "disruption": "", "deleted": true}}' > "$w/pods.json"
+expect evicted "pod being deleted"
+{ ftr prepare Failed '"step-prepare" exited with code 255: Error' pod-b; } | items
+echo '{"pod-b": {"reason": "", "disruption": "", "deleted": false}}' > "$w/pods.json"
+expect "" "a retained pod with exit 255 is a real failure, no resume"
+{ ftr prepare Failed '"step-prepare" exited with code 255: Error' pod-b; } | items
+echo '{"pod-b": {"reason": "", "disruption": "", "gone": true}}' > "$w/pods.json"
+expect evicted "prepare pod deleted by hand (exit 255, pod gone) is resumed"
+{ ftr implement-and-create-pr Failed '"step-agent" exited with code 137' pod-a; } | items
 echo '{}' > "$w/pods.json"
 expect "" "exit 137 without pod information (could be OOM)"
 { ftr verify Failed 'The node was low on resource: ephemeral-storage.'; } | items
@@ -222,4 +233,10 @@ for f in issue-agent issue-comment-agent pr-comment-agent triage-agent pr-review
     || fail "pipeline-$f: report-failure has no work workspace"
 done
 ok "pipelines: report-failure of every resumed pipeline mounts the work workspace"
+# --- jq compatibility of resume.sh (the pods run jq 1.6: `end` is a keyword there, `$end` did not compile and no
+# resume was ever created, 2026-12-08) -----------------------------------------------------------------------------
+if grep -qE '(^|[^{"A-Za-z_])\$(end|def|if|then|elif|else|as|reduce|foreach|try|catch|label|import|include|and|or|not)\b' "$repo_root/agents/reconcile/resume.sh"; then
+  fail "resume.sh uses a jq 1.6 keyword as a variable name"
+fi
+ok "resume.sh: no jq keyword used as a variable name"
 echo "all run-resume tests passed"

@@ -217,7 +217,8 @@ spec:
       name: pr-conversation-comment
       template:
         ref: pr-comment
-    # Automatic CI fix. Fires only once the GitHub App subscribes to "Check suite" and the relay forwards check_suite.
+    # Automatic CI fix, also on dependency pull requests of Renovate/Dependabot (branch renovate/*, dependabot/*; major bumps
+    # with red CI used to wait for a person). Fires only once the GitHub App subscribes to "Check suite" and the relay forwards check_suite.
     # Whether the PR was opened by the factory bot, the attempt limit and the head commit are checked in prepare
     # (the check_suite payload has no PR author).
     - bindings:
@@ -239,7 +240,7 @@ spec:
             - name: filter
               value: body.action == 'completed' && body.check_suite.conclusion in
                 ['failure', 'timed_out', 'startup_failure'] && size(body.check_suite.pull_requests)
-                > 0 && body.check_suite.head_branch.startsWith('issue-')
+                > 0 && (body.check_suite.head_branch.startsWith('issue-') || body.check_suite.head_branch.startsWith('renovate/') || body.check_suite.head_branch.startsWith('dependabot/'))
           ref:
             kind: ClusterInterceptor
             name: cel

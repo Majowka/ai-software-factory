@@ -107,6 +107,15 @@ if ni:
     check("new-issue: covers ai-software-factory, mesh-manager and infrastructure (not factory-canary)",
           set(repos) == {"Majowka/ai-software-factory", "Majowka/mesh-manager", "Majowka/infrastructure"})
 
+# --- ci-failure: automatic CI fix also on dependency bot branches ---
+cf = trigs.get("ci-failure")
+check("ci-failure: trigger exists", bool(cf))
+if cf:
+    cf_flt = " ".join(p["value"] for ic in cf["interceptors"] for p in ic.get("params", []) if p["name"] == "filter")
+    for pre in ("issue-", "renovate/", "dependabot/"):
+        check(f"ci-failure: branch prefix {pre} accepted", f"startsWith('{pre}')" in cf_flt)
+    check("ci-failure: no catch-all on every branch", "startsWith('')" not in cf_flt)
+
 print(f"{fails} failure(s)")
 sys.exit(1 if fails else 0)
 PY
