@@ -2982,8 +2982,9 @@ data:
       # Plain redirects whose every target is under /workspace/out/ (the notes of the run: plan, review, summary, json) write no workflow, whatever the text says
       # (mm 2026-12-08: echo "...workflows..." > /workspace/out/plan.json was refused). Any write verb or a target elsewhere keeps the scan below.
       if ! grep -qE '(^|[;&|(`[:space:]])(tee|cp|mv|rm|install|patch|truncate|ln)[[:space:]]|sed[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-[a-zA-Z]*i|perl[[:space:]]+-[a-zA-Z]*i|git[[:space:]]+(checkout|restore|apply|rm|mv)' <<<"$w" \
+         && ! grep -qE '(^|[^[:alnum:]_])(bash|sh|zsh|dash|source|python[0-9.]*|node|ruby|perl|eval|exec|xargs|php|awk|dd|env|find)([^[:alnum:]_]|$)|of=|(^|[;&|[:space:]])\.[[:space:]]+[^[:space:]]|(^|[;&|[:space:]])\.\/' <<<"$w" \
          && grep -qE '>' <<<"$w" \
-         && ! grep -oE '>>?[[:space:]]*[^[:space:]]*' <<<"$w" | sed -E 's/^>>?[[:space:]]*//; s/^["'"'"']//' | grep -qvE '^/workspace/out/[^.]*$|^/workspace/out/([^.]|\.[^.])*$'; then exit 0; fi
+         && ! grep -oE '>>?[[:space:]]*[^[:space:]]*' <<<"$w" | sed -E 's/^>>?[[:space:]]*//; s/^["'"'"']//' | grep -qvE '^/workspace/out/([^.$`~]|\.[^.$`~])*$'; then exit 0; fi
       # Any redirect is a write once the command (without the skipped note bodies) names the workflows path: judging the target text
       # (quotes, escaped newlines, >&file, $var, cd into the directory) is a never-ending list of bypasses, so the target is not parsed.
       grep -qE '>|(^|[;&|(`[:space:]])(tee|cp|mv|rm|install|patch|truncate|ln)[[:space:]]|sed[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-[a-zA-Z]*i|perl[[:space:]]+-[a-zA-Z]*i|git[[:space:]]+(checkout|restore|apply|rm|mv)' <<<"$w" || exit 0
