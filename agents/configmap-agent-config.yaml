@@ -703,6 +703,9 @@ data:
       free_size="$(jq -r '.size // "" | ascii_upcase' /workspace/out/plan.json 2>/dev/null || true)"
       case "$free_size" in S|M|L) ;; *) free_size="" ;; esac
     fi
+    # A fix on a pull request has no plan.json: without any size it counts as S (FREE_DEFAULT_SIZES) when the task is FIX or CI_FIX,
+    # a size L still stays out; Claude Haiku takes over when the free model fails.
+    case "$task" in FIX|CI_FIX) [ -n "$free_size" ] || free_size="S" ;; esac
     if [ -z "${label:-}" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ -z "${fc_engine:-}" ] && [ -n "$free_size" ]; then
       case "$task" in IMPLEMENT|FIX|CI_FIX)
         if printf ' %s ' "$(pick FREE_DEFAULT_SIZES '')" | grep -qF " ${free_size} " \

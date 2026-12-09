@@ -117,6 +117,16 @@ echo invalid > "$w/workspace/out/plan-json-status"; runi implement CLAUDE_CODE_O
 called claude && ! called opencode || fail "an invalid plan.json must not pick the free model"
 ok "default free: invalid plan.json stays on Claude"
 rm -f "$w/workspace/out/plan.json" "$w/workspace/out/plan-json-status"
+# a fix on a PR has no size at all: free by default; an unsized implement stays on Claude
+fsize "" 1; runi fix CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+called opencode && ! called claude && grep -q "by default (size S" "$w/log" || fail "unsized fix must pick the free model (rc $rc): $(cat "$w/log")"
+ok "default free: unsized fix"
+fsize L 1; runi fix CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+called claude && ! called opencode || fail "a size L fix must stay on Claude"
+ok "default free: size L fix stays on Claude"
+fsize "" 1; runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+called claude && ! called opencode || fail "an unsized implement must stay on Claude"
+ok "default free: unsized implement stays on Claude"
 rm -f "$w/config/regression-test.sh"; cp "$w/routing.bak" "$w/config/routing.env"; cp "$w/labels.bak" "$w/workspace/agent-labels"
 
 # --- isolation: AGENT_ISOLATED=1 keeps project configuration out of the engines ---
