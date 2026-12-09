@@ -409,7 +409,8 @@ outcomes_tick() {
     code="$(kapi GET "/apis/tekton.dev/v1/namespaces/${ns}/taskruns?labelSelector=tekton.dev%2FpipelineRun%3D${name}" "$STATE/taskruns.json")"
     if [ "$code" != 200 ]; then echo "could not list the TaskRuns of ${name} (HTTP ${code})" >&2; continue; fi
     outcome="$(jq -c --argjson r "$run" '
-      def result($task; $res): [.items[] | select(.metadata.labels["tekton.dev/pipelineTask"] == $task)
+      def result($task; $res): [.items[] | select(.metadata.labels["tekton.dev/pipelineTask"] == $task
+          or ($task == "record-run" and .metadata.labels["tekton.dev/pipelineTask"] == "review" and any(.status.steps[]?; .name == "record-summary" and .terminated.exitCode == 0)))
         | .status.results[]? | select(.name == $res) | .value | (if type == "string" then (fromjson? // {}) else . end)] | first // {};
       result("record-run"; "summary") as $s | result("report-failure"; "resume") as $f
       | {run: $r.name, pipeline: $r.pipeline, status: $r.status, done: $r.done}
@@ -454,7 +455,8 @@ outcomes_tick() {
     [ -n "$outcome" ] || { echo "could not read the outcome of ${name}" >&2; continue; }
     # The history entry of the run (null: none, e.g. a refused run)
     hentry="$(jq -c --argjson o "$outcome" '
-      def result($task; $res): [.items[] | select(.metadata.labels["tekton.dev/pipelineTask"] == $task)
+      def result($task; $res): [.items[] | select(.metadata.labels["tekton.dev/pipelineTask"] == $task
+          or ($task == "record-run" and .metadata.labels["tekton.dev/pipelineTask"] == "review" and any(.status.steps[]?; .name == "record-summary" and .terminated.exitCode == 0)))
         | .status.results[]? | select(.name == $res) | .value | (if type == "string" then (fromjson? // {}) else . end)] | first // {};
       result("record-run"; "summary") as $s
       | (if $o.rejected // false then null
@@ -492,7 +494,8 @@ outcomes_tick() {
         | (if \$pl == null then . else (${plan_jq}) end)
         | (if \$hf == null then . else (${plan_stale_jq}) end)
         | (if \$gf == null then . else (${plan_return_jq}) end)" --argjson pl "$plan_in" --argjson hf "$hold_in" --argjson gf "$go_in" --arg maxr "$PLAN_MAX_RETURNS" --argjson he "$hentry" --arg maxn "$HISTORY_ENTRIES" --arg maxb "$HISTORY_MAX_BYTES" --arg o "$outcome" --argjson use "$(jq -c '
-          def result($task; $res): [.items[] | select(.metadata.labels["tekton.dev/pipelineTask"] == $task)
+          def result($task; $res): [.items[] | select(.metadata.labels["tekton.dev/pipelineTask"] == $task
+              or ($task == "record-run" and .metadata.labels["tekton.dev/pipelineTask"] == "review" and any(.status.steps[]?; .name == "record-summary" and .terminated.exitCode == 0)))
             | .status.results[]? | select(.name == $res) | .value | (if type == "string" then (fromjson? // {}) else . end)] | first // {};
           (result("record-run"; "summary").agents // []) as $a
           | {plans: [$a[] | select(.task == "plan" and any(.ran[]?; test("^claude .*opus"; "i")))] | length,

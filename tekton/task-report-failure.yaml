@@ -116,11 +116,21 @@ spec:
         else
           echo "Could not list the TaskRuns of ${PIPELINERUN} (Role run-resume?): only the agents' log decides"
         fi
-        class="$(resume_class /tmp/taskruns.json /tmp/pods.json /workspace/out)"
+        # The agents' log: on the work volume, or (one-pod review: no shared volume) rebuilt from the result `summary` of the
+        # task `review`, only when the step that writes it ended with 0
+        OUT=/workspace/out
+        if [ "$(workspaces.work.bound)" != true ]; then
+          OUT=/tmp/out; mkdir -p "$OUT"
+          jq -r '.items[] | select(.metadata.labels["tekton.dev/pipelineTask"] == "review")
+            | select(any(.status.steps[]?; .name == "record-summary" and .terminated.exitCode == 0))
+            | .status.results[]? | select(.name == "summary") | .value | fromjson? | .agents[]? | tojson' /tmp/taskruns.json \
+            > "$OUT/agent-tasks.jsonl" 2>/dev/null || true
+        fi
+        class="$(resume_class /tmp/taskruns.json /tmp/pods.json "$OUT")"
         # Tekton copies the PipelineRun's labels to its TaskRuns: the resume count and the pipeline
         attempt="$(jq -r '[.items[].metadata.labels["ai-factory/resume-attempt"] // empty] | first // "0"' /tmp/taskruns.json)"
         pipeline="$(jq -r '[.items[].metadata.labels["tekton.dev/pipeline"] // empty] | first // ""' /tmp/taskruns.json)"
-        plan="$(resume_plan "$class" "$attempt" "$pipeline" "$(resume_retry_after /workspace/out)")"
+        plan="$(resume_plan "$class" "$attempt" "$pipeline" "$(resume_retry_after "$OUT")")"
         printf '%s' "$plan" > "$(results.resume.path)"
         echo "Failure class: ${class:-none}, resume decision: ${plan}"
 
@@ -143,12 +153,12 @@ spec:
           summary="$(failed_summary /tmp/taskruns.json)"
           [ -z "$summary" ] || printf 'What failed:\n%s\n\n' "$summary" >> /tmp/failure.md
           # agent-run.sh: the engine did not start at all (exit 126/127), e.g. "Argument list too long"
-          if [ -s /workspace/out/engine-start-failed.txt ]; then
-            printf 'The agent engine did not start, so nothing was changed:\n```\n%s\n```\n\n' "$(head -n 5 /workspace/out/engine-start-failed.txt | cut -c1-400)" >> /tmp/failure.md
+          if [ -s "$OUT/engine-start-failed.txt" ]; then
+            printf 'The agent engine did not start, so nothing was changed:\n```\n%s\n```\n\n' "$(head -n 5 "$OUT/engine-start-failed.txt" | cut -c1-400)" >> /tmp/failure.md
           fi
           # What the engine said last (agent-run.sh keeps it in agent-tasks.jsonl): the cause, without the pod log
-          if [ -s /workspace/out/agent-tasks.jsonl ]; then
-            err="$(jq -rs '[.[] | objects | select(.err)] | last // {} | .err // empty' /workspace/out/agent-tasks.jsonl 2>/dev/null | tr -d '`' | head -c 600)"
+          if [ -s "$OUT/agent-tasks.jsonl" ]; then
+            err="$(jq -rs '[.[] | objects | select(.err)] | last // {} | .err // empty' "$OUT/agent-tasks.jsonl" 2>/dev/null | tr -d '`' | head -c 600)"
             [ -z "$err" ] || printf 'Last output of the engine:\n```\n%s\n```\n\n' "$err" >> /tmp/failure.md
           fi
           if [ -n "$class" ]; then

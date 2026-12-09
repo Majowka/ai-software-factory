@@ -5074,14 +5074,26 @@ data:
       [ "$GATE_NOTE" != human ] || return 0  # a person's pull request: their auto-merge setting is theirs
       gh pr merge "$PR_NUMBER" --repo "$REPO_FULL_NAME" --disable-auto >/dev/null 2>&1 && echo "auto-merge disabled" || true
       [ "$GATE" = fix ] || return 0
+      # shellcheck disable=SC1091
+      if ! . "${AGENT_CONFIG_DIR:-/config}/factory-event.sh"; then
+        gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body "The automatic fix round for the independent review could not be started. Comment \`@ai\` with what to fix, or fix it by hand." >/dev/null || true
+        return 0
+      fi
+      # One-pod review: this pod has no way to the event listener, a later task sends it (factory_send_review_fix)
+      if [ -n "${FACTORY_EVENT_OUTBOX:-}" ]; then
+        jq -cn --arg id "$fix_id" --arg url "$URL" --arg title "$(jq -r '.title // "" | .[0:120]' <<<"$now")" \
+          --arg base "$(jq -r '.baseRefName // "master"' <<<"$now")" --arg round "$ROUND" --arg max "$AUTO_REVIEW_FIX_ROUNDS" \
+          '{id: $id, url: $url, title: $title, base: $base, round: $round, max: $max}' > "$FACTORY_EVENT_OUTBOX"
+        echo "fix round ${ROUND} of ${AUTO_REVIEW_FIX_ROUNDS} left for send-event"
+        return 0
+      fi
       payload="$(jq -cn --arg repo "$REPO_FULL_NAME" --arg n "$PR_NUMBER" --arg id "$fix_id" --arg url "$URL" \
         --arg title "$(jq -r '.title // ""' <<<"$now")" --arg base "$(jq -r '.baseRefName // "master"' <<<"$now")" \
-        --arg round "$ROUND" --arg max "$AUTO_REVIEW_FIX_ROUNDS" \
+        --arg body "$(review_fix_body "$URL" "$ROUND" "$AUTO_REVIEW_FIX_ROUNDS")" \
         '{repository: {full_name: $repo, clone_url: "https://github.com/\($repo).git", default_branch: $base},
           pull_request: {number: ($n | tonumber), title: $title}, review: {id: $id, html_url: $url},
-          comment_body: "@ai fix the blocker remarks of the independent review \($url) (automatic round \($round) of \($max)). Fix every blocker it lists, with a test where the remark asks for one; take the major and minor remarks only when the fix is small and safe. If a blocker is wrong, leave the code and say why in your summary."}')"
-      # shellcheck disable=SC1091
-      if . "${AGENT_CONFIG_DIR:-/config}/factory-event.sh" && factory_event factory_review_fix "$payload"; then
+          comment_body: $body}')"
+      if factory_event factory_review_fix "$payload"; then
         echo "fix round ${ROUND} of ${AUTO_REVIEW_FIX_ROUNDS} requested"
       else
         gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body "The automatic fix round for the independent review could not be started. Comment \`@ai\` with what to fix, or fix it by hand." >/dev/null || true
@@ -5208,6 +5220,25 @@ data:
   # overrides the listener. Returns non-zero when the listener did not accept it after 3 tries. The listener answers 202
   # also when the filter of the trigger drops the event.
   factory-event.sh: |
+    # Text of the automatic fix round: review_fix_body <review url> <round> <rounds>
+    review_fix_body() {
+      printf '@ai fix the blocker remarks of the independent review %s (automatic round %s of %s). Fix every blocker it lists, with a test where the remark asks for one; take the major and minor remarks only when the fix is small and safe. If a blocker is wrong, leave the code and say why in your summary.' "$1" "$2" "$3"
+    }
+    # One-pod review (task send-event): publish left {id, url, title, base, round, max}; the payload is rebuilt here from the
+    # run's own repository and pull request (REPO_FULL_NAME, PR_NUMBER), never taken as it is.
+    factory_send_review_fix() {
+      local ev="$1" url id base round max payload
+      url="$(jq -r '.url // ""' <<<"$ev")"; id="$(jq -r '.id // ""' <<<"$ev")"; base="$(jq -r '.base // ""' <<<"$ev")"
+      round="$(jq -r '.round // ""' <<<"$ev")"; max="$(jq -r '.max // ""' <<<"$ev")"
+      [[ "$url" == "https://github.com/${REPO_FULL_NAME}/pull/${PR_NUMBER}#"* && "$url" =~ ^[A-Za-z0-9:/._#-]+$ ]] || { echo "factory_send_review_fix: bad url" >&2; return 1; }
+      [[ "$id" =~ ^[A-Za-z0-9_-]{1,40}$ && "$round" =~ ^[0-9]{1,2}$ && "$max" =~ ^[0-9]{1,2}$ && ${#base} -le 200 ]] && git check-ref-format "refs/heads/$base" \
+        || { echo "factory_send_review_fix: bad fields" >&2; return 1; }
+      payload="$(jq -cn --arg repo "$REPO_FULL_NAME" --arg n "$PR_NUMBER" --arg id "$id" --arg url "$url" \
+        --arg title "$(jq -r '.title // "" | tostring' <<<"$ev")" --arg base "$base" --arg body "$(review_fix_body "$url" "$round" "$max")" \
+        '{repository: {full_name: $repo, clone_url: "https://github.com/\($repo).git", default_branch: $base},
+          pull_request: {number: ($n | tonumber), title: $title}, review: {id: $id, html_url: $url}, comment_body: $body}')"
+      factory_event factory_review_fix "$payload"
+    }
     factory_event() {
       local type="$1" payload="$2" url="${FACTORY_EVENTS_URL:-http://el-new-issue:8080}" sig code try
       [ -n "${FACTORY_WEBHOOK_SECRET:-}" ] || { echo "factory_event: no FACTORY_WEBHOOK_SECRET in this step" >&2; return 1; }
