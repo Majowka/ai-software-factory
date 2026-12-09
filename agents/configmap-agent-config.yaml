@@ -5407,7 +5407,9 @@ data:
   # Failed CI checks of one commit with the tail of each log, as Markdown: ci-failures.sh <owner/repo> <sha> <output file>.
   # Needs GH_TOKEN of the GitHub App with Checks: read (check runs), Actions: read (job logs of GitHub Actions) and Commit statuses: read.
   # Missing permissions only make the report shorter: the script never fails the step. An empty file means nothing failed.
-  # CI_WAIT_SECONDS > 0: first wait (up to that long) until no check of the commit is queued or running.
+  # CI_WAIT_SECONDS > 0: first wait (up to that long) until no check of the commit is queued or running. Once a check has
+  # failed, at most CI_WAIT_AFTER_FAILURE_SECONDS (180) more; CI_WAIT_CAP_SECONDS > 0 caps the whole wait. The wait holds
+  # a run slot and the CI of a large repository takes 35 minutes (2026-12-08).
   ci-failures.sh: |
     #!/usr/bin/env bash
     set -uo pipefail
@@ -5426,6 +5428,8 @@ data:
       fw="$(jq -r '.config.ci.wait_seconds // 0' <<<"$fc")"
       [ "$fw" -gt "$wait_s" ] 2>/dev/null && wait_s="$fw"
     fi
+    cap="${CI_WAIT_CAP_SECONDS:-0}"; grace="${CI_WAIT_AFTER_FAILURE_SECONDS:-180}"
+    if [ "$cap" -gt 0 ] && [ "$wait_s" -gt "$cap" ]; then wait_s="$cap"; fi
     # ci_log_trim: a job log without its closing noise (the "Post job cleanup" steps, "Cleaning up orphan processes", "Complete job")
     ci_log_trim() { awk '/^##\[group\](Post job cleanup|Complete job)/ { exit } /^(Post job cleanup\.|Cleaning up orphan processes)/ { exit } { print }'; }
     # ci_log_errors: the ##[error] lines of a job log with 6 lines before each, at most 80 lines
@@ -5433,6 +5437,9 @@ data:
     list_runs() { gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null | jq -s '.'; }
     runs="$(list_runs)" || { echo "Cannot list check runs of ${sha} (GitHub App needs Checks: read)"; exit 0; }
     while [ "$wait_s" -gt 0 ] && [ "$(printf '%s' "$runs" | jq '[.[] | select(.status != "completed")] | length')" -gt 0 ]; do
+      if [ "$wait_s" -gt "$grace" ] && printf '%s' "$runs" | jq -e 'any(.[]; .status == "completed" and (.conclusion | IN("failure", "timed_out", "startup_failure")))' >/dev/null; then
+        echo "A check has failed already: waiting at most ${grace}s for the others"; wait_s="$grace"
+      fi
       echo "Waiting for running checks of ${sha} (${wait_s}s left)"
       sleep 30; wait_s=$((wait_s - 30))
       runs="$(list_runs)" || exit 0
