@@ -2854,6 +2854,10 @@ data:
         r = analyse(cmd, cwd)
         if not r:
             return
+        # a shell rewrite only dodges the LSP gate of Edit: once the session has called LSP there is nothing left to dodge (2026-12-09: 64 refusals,
+        # 41 of them in implement after the LSP call, sed -i line deletes)
+        if r[0] == "write" and re.fullmatch(r"[A-Za-z0-9._-]{1,80}", sid) and os.path.exists(os.path.join(os.environ.get("FACTORY_LSP_GATE_DIR", "/tmp/factory-lsp-gate"), sid, "lsp")):
+            return
         if re.fullmatch(r"[A-Za-z0-9._-]{1,80}", sid):
             d = os.path.join(os.environ.get("FACTORY_LSP_GATE_DIR", "/tmp/factory-lsp-gate"), sid)
             try:
@@ -2866,10 +2870,6 @@ data:
             except Exception:
                 pass
         kind, subj = r
-        # a shell rewrite only dodges the LSP gate of Edit: once the session has called LSP there is nothing left to dodge (2026-12-09: 64 refusals,
-        # 41 of them in implement after the LSP call, sed -i line deletes)
-        if kind == "write" and re.fullmatch(r"[A-Za-z0-9._-]{1,80}", sid) and os.path.exists(os.path.join(os.environ.get("FACTORY_LSP_GATE_DIR", "/tmp/factory-lsp-gate"), sid, "lsp")):
-            return
         if kind == "print":
             why = ("Printing " + os.path.basename(subj) + " through bash is not allowed here. Nothing in this command ran. Read the file with the Read tool "
                    "(offset and limit) or ask the LSP tool, then run the command again WITHOUT that part (the rest of it is fine). Do not retry it unchanged.")
