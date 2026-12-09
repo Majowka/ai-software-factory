@@ -4528,7 +4528,7 @@ data:
   review.env: |
     REVIEW_AUTO_PUBLISH=1
     REVIEW_AUTO_REPOS="Majowka/infrastructure Majowka/gitops Majowka/ai-software-factory"
-    REVIEW_APPROVE_REPOS="Majowka/infrastructure Majowka/mesh-manager"
+    REVIEW_APPROVE_REPOS="Majowka/infrastructure Majowka/mesh-manager Majowka/gitops Majowka/ai-software-factory"
     REVIEW_ADVICE_REPOS="Majowka/infrastructure Majowka/gitops Majowka/ai-software-factory Majowka/mesh-manager"
     REVIEW_AUTOMERGE_REPOS="Majowka/gitops Majowka/ai-software-factory"
     REVIEW_DEFAULT_ALLOW_REPOS="Majowka/infrastructure"
