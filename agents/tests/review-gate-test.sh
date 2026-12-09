@@ -129,6 +129,14 @@ echo '{"user": {"type": "Bot", "login": "klaudiuszai[bot]"}, "body": "Refs #5\n\
 echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
 publish auto
 check "auto, partial change (marker), no blocker: auto-merge not enabled, review says a person decides" '! grep -q -- "--auto --merge" "$FIX/calls.log" && posted_body | grep -q "partial change" && grep -q "Auto-merge stays off: the pull request is marked partial" "$FIX/out.log"'
+# Open threads: a minor/major remark on a covered file and line is cited, not posted again; a blocker stays; no threads file = unchanged
+new_fix dedup
+echo '[{"id":"PRRT_a","path":"src/orders.py","line":2}]' > "$w/open-threads.md.threads.json"
+echo '{"verdict": "approve", "findings": [{"severity": "major", "path": "src/orders.py", "line": 2, "quote": "s = 0", "body": "dup of the open thread"}]}' > "$w/out/review.json"
+publish observe
+check "dedup: the covered remark is not an inline comment and the report cites the open thread" '! grep -q "dup of the open thread" "$FIX"/posted-*POST_repos_Majowka_demo_pulls_7_reviews.json 2>/dev/null; grep -q "Open thread src/orders.py:2: still valid, major" "$w/out/review.md" && grep -q "already covered by an open thread" "$FIX/out.log"'
+rm -f "$w/open-threads.md.threads.json"
+
 new_fix partial-unreadable
 echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
 GH_FAIL_PATH=repos/Majowka/demo/pulls/7 publish auto
