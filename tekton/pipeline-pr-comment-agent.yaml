@@ -1106,7 +1106,7 @@ spec:
                 if [ "$EF_CLASS" != infra ] && [ ! -f /workspace/out/dep-hold ]; then
                   mkdir -p /workspace/out && echo "$EF_NH" > /workspace/out/needs-human
                   ( source /config/run-note.sh && run_note no-change "CI, ${EF_CLASS}: a person is needed" ) || true
-                  { printf ':x: **No changes, reason: %s.** CI of `%s` is still failing and nothing was pushed, so this pull request needs a person (label `ai:needs-human`).\n\n' "$EF_WHY" "${START_SHA:0:7}"
+                  { printf ':x: **No changes, reason: %s.** CI of `%s` is still failing and nothing was pushed, so this pull request needs a person (the label `ai:needs-human` is set unless another run of this pull request is already working on it).\n\n' "$EF_WHY" "${START_SHA:0:7}"
                     cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.ef.md
                   mv /workspace/out/summary.ef.md /workspace/out/summary.md
                 fi
