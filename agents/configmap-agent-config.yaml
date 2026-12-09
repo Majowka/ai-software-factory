@@ -1088,9 +1088,12 @@ data:
         at="$(grep -oE '\|[0-9]{10}\b' <<<"$1" | tail -n 1 | tr -d '|')"
         if [ -n "$at" ]; then ts="$at"
         else
-          at="$(sed -nE 's/.*resets? (at |on )?([^·()|]+).*/\2/Ip' <<<"$1" | tail -n 1 | sed -E 's/[[:space:].]+$//')"
+          at="$(sed -nE 's/.*resets? (at |on )?([^·()|]+).*/\2/Ip' <<<"$1" | tail -n 1 | sed -E 's/,/ /g; s/[[:space:].]+$//')"
           [ -z "$at" ] || ts="$(date -u -d "$at" +%s 2>/dev/null)" || ts=""
-          if [[ "$ts" =~ ^[0-9]+$ ]] && [ "$ts" -le "$now" ]; then ts=$(( ts + 86400 )); fi
+          if [[ "$ts" =~ ^[0-9]+$ ]] && [ "$ts" -le "$now" ]; then
+            if [ "$ts" -lt $(( now - 86400 )) ]; then ts="$(date -u -d "$at next year" +%s 2>/dev/null)" || ts=""
+            else ts=$(( ts + 86400 )); fi
+          fi
         fi
         if [[ "$ts" =~ ^[0-9]+$ ]] && [ "$ts" -gt "$now" ] && [ "$ts" -le $(( now + 8 * 86400 )) ]; then s=$(( ts - now )); fi
       fi
@@ -1266,12 +1269,15 @@ data:
         [ -n "$pct" ] || continue
         if grep -qiE '% of (your )?(the )?(session|5-hour)' <<<"$line"; then win=5h; max="$(pick CLAUDE_MAX_5H_PCT 50)"
         else win=7d; max="$(pick CLAUDE_MAX_7D_PCT 70)"; fi
-        reset="$(sed -nE 's/.*resets? (at |on )?([^·()]+).*/\2/Ip' <<<"$line" | sed -E 's/ *\([^)]*\)//; s/[[:space:].]+$//')"
+        reset="$(sed -nE 's/.*resets? (at |on )?([^·()]+).*/\2/Ip' <<<"$line" | sed -E 's/ *\([^)]*\)//; s/,/ /g; s/[[:space:].]+$//')"
         until_ts=""
-        [ -n "$reset" ] && until_ts="$(date -u -d "$reset" +%s 2>/dev/null)"
-        # A clock time already past today is tomorrow's; nothing readable: the window's length
-        if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -le "$now_ts" ]; then until_ts=$(( until_ts + 86400 )); fi
-        if ! [[ "$until_ts" =~ ^[0-9]+$ ]] || [ "$until_ts" -gt $(( now_ts + 8 * 86400 )) ]; then
+        [ -n "$reset" ] && until_ts="$(date -u -d "$reset" +%s 2>/dev/null || true)"
+        # A clock time already past today is tomorrow's; a date >1 day in the past (Dec -> Jan rollover) is next year's; nothing readable or out of range: the window's length
+        if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -le "$now_ts" ]; then
+          if [ "$until_ts" -lt $(( now_ts - 86400 )) ]; then until_ts="$(date -u -d "$reset next year" +%s 2>/dev/null || true)"
+          else until_ts=$(( until_ts + 86400 )); fi
+        fi
+        if ! [[ "$until_ts" =~ ^[0-9]+$ ]] || [ "$until_ts" -le "$now_ts" ] || [ "$until_ts" -gt $(( now_ts + 8 * 86400 )) ]; then
           if [ "$win" = 5h ]; then until_ts=$(( now_ts + 18000 )); else until_ts=$(( now_ts + 86400 )); fi
         fi
         run_note "usage-claude-${win}" "${pct} ${until_ts}"
@@ -1387,6 +1393,19 @@ data:
         if [ -z "$transient" ] && ! grep -qiE 'authentication_error|invalid (api key|bearer token)|OAuth token (has )?(expired|revoked)|API Error: (401|403)' "$out"; then
           if grep -qiE 'API Error: (429|529)|overloaded|rate[ _-]?limit' "$out" && ! grep -qiE 'usage limit|hit your limit|limit reached|limit will reset' "$out"; then transient=rate-limit
           else transient=quota; retry_after="$(reset_seconds "$(grep -iE 'usage limit|hit your limit|limit reached|limit will reset|resets?' "$out" | tail -n 3)")"; fi
+        fi
+        # Hard usage limit (may arrive without a % usage warning): block Claude so concurrent pods do not keep hitting it
+        if [ "$transient" = quota ]; then
+          now_ts="$(date +%s)"
+          if [[ "${retry_after:-0}" =~ ^[0-9]+$ ]] && [ "$retry_after" -gt 0 ]; then
+            until_ts=$(( now_ts + retry_after ))
+          elif grep -qiE 'weekly|week' "$out"; then
+            until_ts=$(( now_ts + 86400 ))
+          else
+            until_ts=$(( now_ts + 18000 ))
+          fi
+          llm_block_set claude "$until_ts" "Claude usage limit hit"
+          echo "Claude usage limit hit: no task calls Claude until $(date -u -d "@${until_ts}" '+%F %H:%M UTC')" | tee -a "$log"
         fi
       fi
       rm -f "$out"
@@ -1609,6 +1628,7 @@ data:
             if [ -n "$claude_limited" ]; then
               echo "Claude Code hit a usage/rate limit or was refused (${claude_limited}): falling back to OpenCode" | tee -a "$log"
               fallback="${fallback}; claude limit or refused (${claude_limited})"
+              claude_limited=""; effort_arm=""
               run_opencode "(fallback from ${used}: usage limit or refused)"
             fi
           else
@@ -1649,6 +1669,7 @@ data:
           elif [ -n "$claude_limited" ]; then
             echo "Claude Code hit a usage/rate limit or was refused (${claude_limited}): falling back to OpenCode" | tee -a "$log"
             fallback="limit or refused (${claude_limited})"
+            claude_limited=""; effort_arm=""
             run_opencode "(fallback from ${used}: usage limit or refused)"
           fi
         fi ;;
@@ -1662,6 +1683,7 @@ data:
        && { [ "$transient" = quota ] || [ -n "${claude_limited:-}" ] || [ "$rc" -eq 75 ]; }; then
       echo "OpenCode and Claude Code could not take ${task}: last resort agy" | tee -a "$log"
       fallback="${fallback:+${fallback}; }last resort agy"
+      effort_arm=""
       run_agy "(last resort)"
     fi
     # No fallback and the quota is used up: the task fails even when the engine exited with 0 after a short quota message
@@ -5225,14 +5247,15 @@ data:
     # each score times ROUTER_REVIEW_SPEED_<ENGINE> (agy 0.8: agy reviews only when the others are short of limit; 1.2 = agy reviews while its window is free).
     # Never the implementing engine. Off (ROUTER_REVIEW not on), no Lease reading or no candidate: the default reviewer.
     review_engine_route() {
-      local impl="$1" def="$2" cfg="${AGENT_CONFIG_DIR:-/config}" e best="" bs=-1 sc now soft sp
+      local impl="$1" def="$2" cfg="${AGENT_CONFIG_DIR:-/config}" e fam best="" bs=-1 sc now soft sp
       [ -f "$cfg/routing.env" ] && [ -f "$cfg/llm-slot.sh" ] || { printf '%s' "$def"; return; }
       [ "$(sed -n 's/^[[:space:]]*ROUTER=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)" = on ] \
         && [ "$(sed -n 's/^[[:space:]]*ROUTER_REVIEW=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)" = on ] || { printf '%s' "$def"; return; }
       soft="$(sed -n 's/^[[:space:]]*ROUTER_CLAUDE_SOFT=["'"'"']\{0,1\}\([0-9.]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)"; soft="${soft:-0.4}"
       now="$(date +%s)"
+      fam="$impl"; [ "$fam" = opencode-free ] && fam=opencode
       for e in opencode claude agy; do
-        [ "$e" != "$impl" ] || continue
+        [ "$e" != "$fam" ] || continue
         sc="$( . "$cfg/llm-slot.sh" >/dev/null 2>&1
           if [ "$(llm_block_until "$e" 2>/dev/null || echo 0)" -gt "$now" ]; then echo 0
           elif [ "$e" = claude ] && [ "$(llm_block_until claude-soft 2>/dev/null || echo 0)" -gt "$now" ]; then echo "$soft"

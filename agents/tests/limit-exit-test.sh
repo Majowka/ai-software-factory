@@ -34,6 +34,38 @@ stub claude 'echo "You'"'"'ve hit your limit · resets 11pm (UTC)"; exit 0'
 run implement
 [ "$rc" = 75 ] || fail "a limit message with exit 0 must not pass: $rc"
 ok "limit message with exit 0: 75"
+# Hard usage limit without a % warning must still call llm_block_set claude with a future time
+cat > "$w/config/llm-slot.sh" <<LS
+llm_slot_acquire() { :; }
+llm_slot_release() { :; }
+llm_block_until() { echo 0; }
+llm_block_set() { printf '%s %s %s\n' "\$1" "\$2" "\$3" >> "$w/blocks"; }
+LS
+: > "$w/blocks"
+now_before="$(date +%s)"
+stub claude 'echo "You'"'"'ve hit your limit"; exit 1'
+run implement
+[ "$rc" = 75 ] || fail "hard limit without reset time must exit 75, got $rc"
+b_ts="$(awk '$1 == "claude" { print $2 }' "$w/blocks" | tail -n 1)"
+[[ "$b_ts" =~ ^[0-9]+$ ]] && [ "$b_ts" -gt "$now_before" ] \
+  || fail "hard limit without % warning must call llm_block_set claude with a future time (got '${b_ts:-none}', blocks: $(cat "$w/blocks"))"
+ok "Claude hard limit without % warning calls llm_block_set claude with a future time"
+# Fallback from Claude to OpenCode: non-quota OpenCode failure must not trigger last resort agy and effort_arm must be cleared
+stub claude 'echo "You'"'"'ve hit your limit"; exit 1'
+stub opencode 'echo "opencode crashed"; exit 1'
+stub agy 'echo agy-called >> "'"$w"'/agy-called"; echo "{\"status\":\"SUCCESS\",\"response\":\"ok\"}"'
+printf 'x' > "$w/auth"; tar -czf "$w/a.tgz" -C "$w" auth 2>/dev/null; agy_auth="$(base64 -w0 "$w/a.tgz")"
+: > "$w/log"; rm -f "$w/workspace/out/agent-tasks.jsonl" "$w/agy-called"; rc=0
+(cd "$w/repo" && env PATH="$w/bin:$PATH" HOME="$w/home" CLAUDE_CODE_OAUTH_TOKEN=t AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK= \
+  LLM_LAST_RESORT=agy AGY_AUTH="$agy_auth" FACTORY_CLAUDE_EFFORT=high FACTORY_CLAUDE_EFFORT_AB_PERCENT=100 \
+  bash "$w/agent-run.sh" implement 60 "$w/log" - <<<"prompt" > /dev/null 2>&1) || rc=$?
+[ "$rc" = 1 ] || fail "non-quota opencode fallback failure must keep rc 1, got $rc ($(tail -n 5 "$w/log"))"
+[ ! -s "$w/agy-called" ] && ! grep -q "last resort agy" "$w/log" \
+  || fail "stale claude_limited must not trigger last resort agy ($(cat "$w/log"))"
+jq -e '((.fallback // "") | contains("last resort agy") | not) and ((.effort // "") == "")' "$w/workspace/out/agent-tasks.jsonl" > /dev/null \
+  || fail "effort_arm must be cleared and no last resort agy on fallback: $(cat "$w/workspace/out/agent-tasks.jsonl")"
+ok "Claude->OpenCode fallback clears claude_limited and effort_arm (no spurious last resort agy)"
+rm -f "$w/config/llm-slot.sh"
 # An ordinary success and a time limit keep their codes
 stub claude 'echo "{\"type\":\"result\",\"result\":\"$(head -c 700 /dev/zero | tr "\\0" x)\"}"; exit 0'
 run implement; [ "$rc" = 0 ] || fail "a normal run must exit 0, got $rc"
