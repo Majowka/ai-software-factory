@@ -3099,7 +3099,7 @@ data:
       # substitution can hide in it. cd /workspace/out comes first (bare names) or the names are absolute /workspace/out/<name>.
       nm='(/workspace/out/)?[A-Za-z0-9_-]+\.(md|json|jsonl|txt)'
       sq="'\"'\"'"
-      seg="(mkdir -p /workspace/out|cd /workspace/out|cat >>? ?${nm} ?<< ?[\"']?[A-Za-z_][A-Za-z0-9_]*[\"']?|echo '[^']*(${sq}[^']*)*' >>? ?${nm}|jq \\. ${nm}( ?> ?/dev/null)?|python3 (-I )?-c \"import json;json\\.load\\(open\\('${nm}'\\)\\)\"|echo ok)"
+      seg="(mkdir -p /workspace/out|cd /workspace/out|cat >>? ?${nm} ?<< ?('[A-Za-z_][A-Za-z0-9_]*'|\"[A-Za-z_][A-Za-z0-9_]*\")|echo '[^']*(${sq}[^']*)*' >>? ?${nm}|jq \\. ${nm}( ?> ?/dev/null)?|python3 (-I )?-c \"import json;json\\.load\\(open\\('${nm}'\\)\\)\"|echo ok)"
       # the bodies of quoted-tag heredocs (nothing in them runs) are cut out first; an unclosed one makes the command not a plain note
       nl="$(printf '%s\n' "$raw_cmd" | awk 'tag != "" { if ($0 == tag) tag = ""; next } { print; if (match($0, /<<[ ]*["'"'"'][A-Za-z_][A-Za-z0-9_]*["'"'"'][ ]*$/)) { t = substr($0, RSTART, RLENGTH); gsub(/^<<[ ]*["'"'"']|["'"'"'][ ]*$/, "", t); tag = t } } END { if (tag != "") print "UNCLOSED<<" }')"
       if grep -vE '^[[:space:]]*$' <<<"$nl" | head -n 1 | grep -qE '^[[:space:]]*(mkdir -p /workspace/out[[:space:]]*(&&|;)[[:space:]]*)?cd /workspace/out[[:space:]]*(&&|;|$)' \
