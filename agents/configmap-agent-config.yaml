@@ -395,7 +395,7 @@ data:
     OPENCODE_FREE_MODEL=opencode/deepseek-v4.1-flash-free
     OPENCODE_FREE_STALL_MINUTES=8
     # Wall-clock limit of one free-model attempt: after it Claude takes the task (it ran 12-19 min on 2026-12-08)
-    OPENCODE_FREE_MAX_SECONDS=360
+    OPENCODE_FREE_MAX_SECONDS=240
     OPENCODE_FREE_FALLBACK_MODEL=haiku
     # Claude Max 5x: the limit is usage per 5 h window, not parallel calls; Claude falls back to OpenCode when it hits it.
     LLM_SLOTS_CLAUDE=5
@@ -1160,8 +1160,8 @@ data:
       # The free model may be slow rather than silent: cap its time when Claude can take over
       local capped="" cap
       if [ "$key" = opencode-free ] && [ -z "$nofb" ] && [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
-        cap="$(pick OPENCODE_FREE_MAX_SECONDS 360)"
-        [[ "$cap" =~ ^[0-9]+$ ]] || cap=360
+        cap="$(pick OPENCODE_FREE_MAX_SECONDS 240)"
+        [[ "$cap" =~ ^[0-9]+$ ]] || cap=240
         if [ "$cap" -gt 0 ] && [ $(( $(date +%s) + cap )) -lt "$deadline" ]; then deadline=$(( $(date +%s) + cap )); capped=1; fi
       fi
       while :; do
