@@ -20,3 +20,10 @@ rules:
       - taskruns
     verbs:
       - list
+  # The pods of a run: the node each task ran on, for the run log
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - list
