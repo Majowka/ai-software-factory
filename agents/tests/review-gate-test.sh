@@ -136,6 +136,13 @@ echo '{"verdict": "approve", "findings": [{"severity": "major", "path": "src/ord
 publish observe
 check "dedup: the covered remark is not an inline comment and the report cites the open thread" '! grep -q "dup of the open thread" "$FIX"/posted-*POST_repos_Majowka_demo_pulls_7_reviews.json 2>/dev/null; grep -q "Open thread src/orders.py:2: still valid, major" "$w/out/review.md" && grep -q "already covered by an open thread" "$FIX/out.log"'
 rm -f "$w/open-threads.md.threads.json"
+# a repeated remark whose line differs from the thread's but whose text starts with "Open thread" is cited too
+new_fix dedup2
+printf '### Summary\nx\n\n### Remarks\n1. y\n' > "$w/out/review.md"
+echo '[{"id":"PRRT_a","path":"src/orders.py","line":90}]' > "$w/open-threads.md.threads.json"
+echo '{"verdict": "approve", "findings": [{"severity": "major", "path": "src/orders.py", "line": 2, "quote": "s = 0", "body": "Open thread, still valid. literal ACL"}]}' > "$w/out/review.json"
+publish observe
+check "dedup: text starting with Open thread is cited even on another line" 'grep -q "Open thread src/orders.py:2: still valid, major" "$w/out/review.md"'
 
 new_fix partial-unreadable
 echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
