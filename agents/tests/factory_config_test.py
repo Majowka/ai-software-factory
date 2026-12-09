@@ -466,6 +466,8 @@ class TaskState(unittest.TestCase):
         self.assertEqual(fc.resolve_task_key("Majowka/demo", "9"), "Majowka/demo#31")
         self.pr(10, body="resolves: #32", perm="admin")
         self.assertEqual(fc.resolve_task_key("Majowka/demo", "10"), "Majowka/demo#32")
+        self.pr(19, body="Fixes #33", login="maint", perm="maintain")
+        self.assertEqual(fc.resolve_task_key("Majowka/demo", "19"), "Majowka/demo#33")
 
     def test_no_mapping_is_the_key_of_the_pull_request(self):
         self.pr(11, ref="feature-y", body="no reference")
@@ -579,6 +581,11 @@ class TaskState(unittest.TestCase):
         self.lease = ("ok", {})
         self.assertIsNone(fc.pending_size_command("Majowka/demo", ["12"], {}))
 
+    def test_pending_size_command_accepts_maintain(self):
+        self.api["repos/Majowka/demo/issues/12"] = {"number": 12}
+        self.size_comment(12, "@ai size m", "2026-12-03T12:31:35Z", cid=9, login="maint", perm="maintain")
+        self.assertEqual(fc.pending_size_command("Majowka/demo", ["12"], {}), (9, "m"))
+
     def test_waits_for_a_size_command_the_reconciler_has_not_applied_yet(self):
         # mm round 5: `@ai size l` at 12:31:35, the run read the Lease before the reconciler wrote it
         self.api["repos/Majowka/demo/issues/12"] = {"number": 12}
@@ -614,6 +621,14 @@ class TaskState(unittest.TestCase):
             fc.time.sleep = orig
         self.assertEqual(files.get("size"), "s human\n")
         self.assertIsNone(fc.pending_size_command("Majowka/demo", ["99"], {}))      # unreadable comments: nothing pending
+
+    def test_pending_size_command_of_the_allowed_bot(self):
+        # canary 2026-12-07: `@ai size s` and `@ai implement` one second apart, both by the factory's App
+        for repo in ("Majowka/factory-canary", "Majowka/demo"):
+            self.api[f"repos/{repo}/issues/9/comments"] = [{"id": 5, "body": "@ai size s", "created_at": "2026-12-07T01:41:03Z",
+                                                            "user": {"type": "Bot", "login": "klaudiuszai[bot]"}}]
+        self.assertEqual(fc.pending_size_command("Majowka/factory-canary", ["9"], {}), (5, "s"))
+        self.assertIsNone(fc.pending_size_command("Majowka/demo", ["9"], {}))      # the Bot counts in its one repository only
 
     def test_size_wait_gives_up(self):
         self.api["repos/Majowka/demo/issues/12"] = {"number": 12}
@@ -801,6 +816,11 @@ class Skills(unittest.TestCase):
         self.assertEqual(fc.select_skill_packs({"skills": {"packs": ["java"]}}, op, "o/r"), ["core"])
     def test_stacks_from_tree_finds_go_module_in_subdirectory(self):
         self.assertEqual(fc.stacks_from_tree(["README.md", "bridge-go/go.mod", "bridge-go/main.go", "app/pyproject.toml"]), ["go", "python"])
+
+    def test_stacks_from_tree_detects_typescript(self):
+        self.assertEqual(fc.stacks_from_tree(["README.md", "package.json", "src/index.ts"]), ["typescript"])
+        self.assertEqual(fc.stacks_from_tree(["web/tsconfig.json", "web/src/App.tsx"]), ["typescript"])
+        self.assertEqual(fc.stacks_from_tree(["node_modules/pkg/package.json", "vendor/tsconfig.json"]), [])
 
     def test_stacks_ignore_vendored_and_deep_paths(self):
         self.assertEqual(fc.stacks_from_tree(["vendor/x/go.mod", "web/node_modules/p/setup.py", "a/b/c/d/e/go.mod", "testdata/pytest.ini"]), [])

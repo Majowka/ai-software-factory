@@ -1,6 +1,6 @@
 ---
 name: python-style
-description: Match the conventions of a Python codebase when you change it. Use when you edit Python code: follow the existing style, types, imports and migrations, keep the public API and data formats stable, and run the repo's linters on what you touched.
+description: "Match the conventions of a Python codebase when you change it. Use when you edit Python code: follow the existing style, types, imports and migrations, keep the public API and data formats stable, and run the repo's linters on what you touched."
 ---
 
 # Python conventions
@@ -12,7 +12,7 @@ description: Match the conventions of a Python codebase when you change it. Use 
 - **Imports**: absolute or relative as the package already does; no circular imports (move the shared piece instead); no
   imports inside functions unless the module already does that to avoid a cycle.
 - **Public contracts stay stable**: function signatures used by other modules, HTTP/API schemas, message formats and CLI flags
-  change only when the task says so, together with their callers and tests. Search for usages (`grep -rn name`) before renaming.
+  change only when the task says so, together with their callers and tests. Use LSP `findReferences` (see `navigate-code`) before renaming.
 - **Database migrations** (Alembic, Django and the like): a schema change needs a new migration file, never an edit of an
   applied one; keep it reversible when the repo's migrations are, and keep data migrations separate from schema ones.
 - **Errors**: raise specific exceptions, no bare `except:`, no swallowing errors to make a test pass; log with the logger the

@@ -70,14 +70,24 @@ spec:
               memory: 32Mi
             limits:
               memory: 128Mi
+          # The loop writes /tmp/dispatch-alive every POLL_SECONDS (round start); a hang in a call or a stuck loop restarts the pod
+          livenessProbe:
+            exec:
+              command: [bash, -c, 'test $(( $(date +%s) - $(cat /tmp/dispatch-alive 2>/dev/null || echo 0) )) -lt 300']
+            initialDelaySeconds: 120
+            periodSeconds: 60
+            failureThreshold: 3
           env:
             - name: MAX_ACTIVE
               value: "6"
+            # pr-review-agent runs have their own lane on top of MAX_ACTIVE, so a review never waits behind implement runs
+            - name: REVIEW_LANE
+              value: "3"
             - name: POLL_SECONDS
               value: "10"
             # Automatic review runs (pr-review-agent, mode auto or observe): a waiting one starts after this many seconds of quiet
             - name: REVIEW_DEBOUNCE_SECONDS
-              value: "300"
+              value: "60"
             # OpenCode Go quota gate: every USAGE_POLL_SECONDS read the free usage endpoint (no model call) and keep the
             # Lease llm-block-opencode (annotation ai-factory/until, ISO time) that agent-run.sh reads before every
             # OpenCode task (its tasks go to Claude Code until then). Without the key the gate is left to agent-run.sh.
@@ -94,10 +104,10 @@ spec:
             - name: OK_FILE
               value: /shared/reconcile-ok
             - name: RECONCILE_MAX_AGE
-              value: "200"
+              value: "600"
             # Task Leases of repositories outside these (FACTORY_ALL_REPOS runs) go after a day idle (task-lease.sh)
             - name: FACTORY_REPOS
-              value: "Majowka/ai-software-factory Majowka/mesh-manager Majowka/infrastructure"
+              value: "Majowka/ai-software-factory Majowka/mesh-manager Majowka/infrastructure Majowka/factory-canary"
             - name: TASK_OF_FILE
               value: /shared/task-of.txt
             - name: TASK_MAP_WAIT
@@ -164,11 +174,28 @@ spec:
               [[ "$st" =~ ^[0-9]+\  ]] && set_gate opencode "${st%% *}" "${st#* }"
               return 0
             }
+            # order_plan: the lines of the plan ("<run> <task> <rev> [aged]", from stdin) in the order they start. One explicit
+            # priority per line (lower starts first), the plan order (oldest first) inside a priority; agents/tests/order-plan-test.sh
+            # holds the table. 0 aged pull request run, 1 other aged run, 2 pull request run, 3 new claim, 4 automatic review (A:<pr>).
+            order_plan() {
+              awk '{ p = 4
+                if ($0 ~ / aged$/) p = ($1 ~ /^pr-/) ? 0 : 1
+                else if ($0 !~ / A:/) p = ($1 ~ /^pr-/) ? 2 : 3
+                print p, NR, $0 }' | sort -n -k1,1 -k2,2 | cut -d' ' -f3-
+            }
             echo "run-dispatcher: at most ${MAX_ACTIVE} active runs, FIFO"
             last=""; round=0; gate=""; usage_at=0
             while :; do
               sleep "$POLL_SECONDS"
               round=$((round + 1))
+              # Liveness (livenessProbe below) and one heartbeat line per HEARTBEAT_SECONDS, whatever the round below ends
+              # with (GitHub or API errors, closed gate): alerts read it from Loki (infrastructure grafana/alerting/rules.yaml).
+              # startable = waiting minus runs held behind their task or waiting for it; llm_gated = 1 only while NO engine can take a run (llm_cap 0); llm_fallback = 1 while the default engine is used up and the fallback works. Was: an engine is blocked.
+              date +%s > /tmp/dispatch-alive
+              if [ $(( $(date +%s) - ${hb_at:-0} )) -ge "${HEARTBEAT_SECONDS:-60}" ]; then
+                hb_at="$(date +%s)"
+                echo "run-dispatcher heartbeat active=${active:-0} max=${MAX_ACTIVE} waiting=${waiting:-0} startable=$(( ${waiting:-0} - ${held:-0} - ${mapwait:-0} )) oldest_waiting_s=${oldest_waiting:-0} gate=${gate:-none} llm_gated=$([ "${llm_cap:-}" = 0 ] && echo 1 || echo 0) llm_fallback=$([ -n "${llm_why:-}" ] && [ "${llm_cap:-}" != 0 ] && echo 1 || echo 0) round=${round}"
+              fi
               if [ $(( $(date +%s) - usage_at )) -ge "${USAGE_POLL_SECONDS:-300}" ]; then usage_at="$(date +%s)"; check_opencode_usage; fi
               # Only what is needed from each run (a run carries its whole pipeline spec), read in pages
               : > /tmp/runs.jsonl; cont=""; ok=1
@@ -187,6 +214,10 @@ spec:
                   key: (if ($p.mode // "") != "observe" and ($p["repo-full-name"] // "") != "" and (($p.issue // $p["pr-number"] // "") != "")
                     then "\($p["repo-full-name"])#\($p.issue // $p["pr-number"])" else null end),
                   prrun: (($p["pr-number"] // "") != ""),
+                  first_run: (.spec.pipelineRef.name == "issue-agent" and (.spec.status // "" | startswith("Cancelled") | not)),
+                  bare_implement: (.spec.pipelineRef.name == "issue-comment-agent" and ($p["approved-plan"] // "") == ""
+                    and ($p["comment-body"] // "" | tostring | test("^\\s*@ai\\s+implement\\s*$"; "i"))),
+                  repo: ($p["repo-full-name"] // ""),
                   review: (if .spec.pipelineRef.name == "pr-review-agent" and ($p["pr-number"] // "") != ""
                     then "\($p["repo-full-name"])#\($p["pr-number"])" else null end),
                   auto: ((($p.mode // "comment") == "auto") or (($p.mode // "comment") == "observe")),
@@ -331,11 +362,18 @@ spec:
               # used up with no usable fallback), and starts last. On the fallback it starts within its slots (LLM_SLOTS_<FALLBACK>).
               llm_yield=""; [ "$llm_cap" != 0 ] || llm_yield="$llm_why"
               jq -rs --slurpfile closed /tmp/closed.json --arg mode "$lmode" --arg rvmode "$rvmode" --arg yield "$llm_yield" \
-                --argjson now "$(date +%s)" --argjson deb "${REVIEW_DEBOUNCE_SECONDS:-0}" --argjson aged "${REVIEW_AGED_SECONDS:-600}" '
-                def rev: if .review == null then "-" elif .low then "A:\(.review)" + (if ($now - (.created | fromdateiso8601)) >= $aged then " aged" else "" end) elif .auto and (.personfix | not) then "F:\(.review)" else "M:\(.review)" end;
+                --argjson now "$(date +%s)" --argjson deb "${REVIEW_DEBOUNCE_SECONDS:-0}" --argjson aged "${REVIEW_AGED_SECONDS:-600}" \
+                --argjson agedrun "${RUN_AGED_SECONDS:-300}" --arg canary "${CANARY_REPO:-Majowka/factory-canary}" '
+                # " aged" (keep it the last field of the plan line): a run that waited RUN_AGED_SECONDS (a push review: REVIEW_AGED_SECONDS), and
+                # every run of the canary repository, starts before the rest, so a steady flow of pull request runs cannot starve it
+                def aged: .repo == $canary or (($now - (.created | fromdateiso8601)) >= (if .review != null and .low then $aged else $agedrun end));
+                def rev: (if .review == null then "-" elif .low then "A:\(.review)" elif .auto and (.personfix | not) then "F:\(.review)" else "M:\(.review)" end)
+                  + (if aged then " aged" else "" end);
                 def hold_key: if $mode == "enforce" then .task else .pr end;
                 def lease: if .task == null or .task == "?" then "-" else .task end;
                 ([.[] | select((.pending | not) and (.done | not)) | hold_key | select(. != null and . != "?") | {key: ., value: true}] | from_entries) as $busy
+                # A bare `@ai implement` on an issue whose first run (issue-agent) waits or works asks for the same work: folded
+                | ([.[] | select(.first_run and (.done | not) and .key != null) | {key: .key, value: .name}] | from_entries) as $first
                 # A run of a task closed after it was requested is not started (reconcile deletes it)
                 # A resume after an engine limit (annotation ai-factory/not-before, resume.sh) waits until then
                 | [.[] | select(.pending and (.done | not)) | select((.not_before // 0) <= now)
@@ -343,6 +381,7 @@ spec:
                     | select(.key == null or ($closed[0][.key] // "") == "" or ($closed[0][.key] != "unknown" and .requested > $closed[0][.key]))] | sort_by([($rvmode == "enforce" and .review != null and .low and (($now - (.created | fromdateiso8601)) < $aged)), .created, .name])
                 | reduce .[] as $r ({seen: {}, busy: $busy, out: []};
                     if $r.pr != null and .seen["\($r.pr) \($r.fold)"] then .out += ["fold \($r.name) \(.seen["\($r.pr) \($r.fold)"])"]
+                    elif $r.bare_implement and $r.key != null and $first[$r.key] then .out += ["fold \($r.name) \($first[$r.key])"]
                     else (if $r.pr != null then .seen["\($r.pr) \($r.fold)"] = $r.name else . end)
                       | ($r | hold_key) as $h
                       | if $h == null then .out += ["start \($r.name) \($r | lease) \($r | rev)"]
@@ -366,17 +405,18 @@ spec:
                 [ "$verb" = fold ] || continue
                 code="$(api DELETE "${runs_path}/${run}" /tmp/delete.json)"
                 if [ "$code" = 200 ] || [ "$code" = 202 ]; then
-                  echo "$(date -u +%FT%TZ) folded ${run} into ${into} (same pull request, still waiting; it reads the whole conversation)"
+                  echo "$(date -u +%FT%TZ) folded ${run} into ${into} (same pull request or task: that run does the work)"
                 else
                   echo "could not delete ${run} (HTTP ${code}): $(jq -r '.message // .' /tmp/delete.json 2>/dev/null)" >&2
                 fi
               done < /tmp/plan.txt
               # Runs of pull requests (fix, ci-fix, review: work already claimed) take the free slots before new claims,
               # each group oldest first
-              # and the automatic review runs (field 3 "A:<pr>") come last, except one that waited REVIEW_AGED_SECONDS (a trailing field " aged"; keep it the last field of the plan line), which comes first
+              # and the automatic review runs (field 3 "A:<pr>") come last, except one that waited REVIEW_AGED_SECONDS (a trailing field " aged"; keep it the last field of the plan line), which comes first;
+              # any other run that waited RUN_AGED_SECONDS (default 300 s, so the review debounce is no starvation) or belongs to the canary repository (CANARY_REPO) is "aged" as well
               if [ "$rvmode" = enforce ]; then
                 sed -n 's/^start //p' /tmp/plan.txt > /tmp/startall.txt
-                { grep ' aged$' /tmp/startall.txt; grep -v ' aged$' /tmp/startall.txt | grep '^pr-' | grep -v ' A:'; grep -v ' aged$' /tmp/startall.txt | grep -v '^pr-' | grep -v ' A:'; grep -v ' aged$' /tmp/startall.txt | grep ' A:'; } > /tmp/waiting.txt
+                order_plan < /tmp/startall.txt > /tmp/waiting.txt
               else
                 { sed -n 's/^start \(pr-\)/\1/p' /tmp/plan.txt; sed -n '/^start pr-/d; s/^start //p' /tmp/plan.txt; } > /tmp/waiting.txt
               fi
@@ -390,7 +430,12 @@ spec:
               fi
               state="active ${active}/${MAX_ACTIVE}, waiting ${waiting} (${held} held behind a run of the same task, ${mapwait} waiting for the task of their pull request)"
               [ "$state" = "$last" ] || { echo "$(date -u +%FT%TZ) ${state}"; last="$state"; }
-              free=$((MAX_ACTIVE - active))
+              oldest_waiting="$(jq -rs 'now as $n | [.[] | select(.pending and (.done | not)) | .requested | fromdateiso8601] | if length == 0 then 0 else ($n - min | floor) end' /tmp/runs.jsonl 2>/dev/null || echo 0)"
+              # Review lane: up to REVIEW_LANE active reviews do not count against MAX_ACTIVE
+              reviews="$(jq -s '[.[] | select((.pending | not) and (.done | not) and (.name | startswith("pr-review-agent-")))] | length' /tmp/runs.jsonl)"
+              lane="${REVIEW_LANE:-0}"
+              rfree=$((lane - reviews)); [ "$rfree" -gt 0 ] || rfree=0
+              free=$((MAX_ACTIVE - active + (reviews < lane ? reviews : lane)))
               # On the fallback engine the cap counts the slots in use, not the active runs: a run that is between agent steps
               # (checkout, verify, gates) holds no slot and must not keep one empty. In use = live slot Leases + live queue
               # tickets of the engine (llm-slot.sh) + runs that started lately and may not have reached their agent step yet
@@ -409,7 +454,12 @@ spec:
                 fi
               fi
               [ -z "$llm_cap" ] || [ $((llm_cap - llm_used)) -ge "$free" ] || free=$((llm_cap - llm_used))
-              while [ "$free" -gt 0 ] && read -r run task rev _; do
+              [ "$llm_cap" != 0 ] || rfree=0
+              while [ $((free + rfree)) -gt 0 ] && read -r run task rev _; do
+                inlane=0
+                if [[ "$run" == pr-review-agent-* ]] && [ "$rfree" -gt 0 ]; then inlane=1
+                elif [ "$free" -le 0 ]; then continue
+                fi
                 # Reviews of one pull request: counted in annotation ai-factory/review-starts of its Lease (every started run);
                 # an automatic one over REVIEW_MAX_PER_DAY in REVIEW_WINDOW_SECONDS is deleted (enforce) or only logged (observe).
                 # `@ai review` by a person (M:) is counted, never refused.
@@ -443,7 +493,8 @@ spec:
                 code="$(api PATCH "${runs_path}/${run}" /tmp/patch.json \
                   -H 'Content-Type: application/merge-patch+json' --data "$(jq -cn --argjson m "$meta" '$m + {spec: {status: null}}')")"
                 if [ "$code" = 200 ]; then
-                  echo "$(date -u +%FT%TZ) started ${run}$([ "$task" = - ] || echo " (task ${task})")"; free=$((free - 1))
+                  echo "$(date -u +%FT%TZ) started ${run}$([ "$task" = - ] || echo " (task ${task})")"
+                  if [ "$inlane" = 1 ]; then rfree=$((rfree - 1)); else free=$((free - 1)); fi
                   # Counted when it started (enforce only: observe writes nothing); a person's review (M:) is counted too
                   [ "$rvmode" = enforce ] && [ -n "$rkey" ] && { task_review_take "$rkey" "$run" 0 "${REVIEW_WINDOW_SECONDS:-86400}" || task_review_take "$rkey" "$run" 0 "${REVIEW_WINDOW_SECONDS:-86400}" || { echo "could not count the review ${run} of ${rkey}, tried again next round" >&2; echo "$rkey $run" >> /tmp/review-unrecorded.txt; }; }
                 else
@@ -461,7 +512,7 @@ spec:
               cpu: 10m
               memory: 32Mi
             limits:
-              memory: 128Mi
+              memory: 192Mi
           env:
             - name: RECONCILE_SECONDS
               value: "60"

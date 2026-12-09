@@ -44,7 +44,18 @@ def step_state:
      elif (.terminated.exitCode // 1) == 0 then "done" else "failed" end)
   else "pending" end;
 
-.now as $now | .namespace as $ns | .notes as $notes | .runs as $allruns
+def logs_link($base; $ns; $run; $from; $to):
+  # Grafana Explore on the pod logs of the run (Loki keeps them after the pods are gone); empty when FACTORY_LOGS_URL is not set
+  if ($base // "") == "" then ""
+  else
+    ({a: {datasource: "grafanacloud-logs",
+          queries: [{refId: "A", expr: "{namespace=\"\($ns)\", pod=~\"\($run)-.+-pod\"}", queryType: "range",
+                     datasource: {type: "loki", uid: "grafanacloud-logs"}}],
+          range: {from: (($from - 300) * 1000 | floor | tostring), to: (($to + 900) * 1000 | floor | tostring)}}} | tojson | @uri) as $panes
+    | "[pod logs in Grafana](\($base | rtrimstr("/"))/explore?schemaVersion=1&orgId=1&panes=\($panes))"
+  end;
+
+.now as $now | .namespace as $ns | .logs_url as $logsurl | .notes as $notes | .runs as $allruns
 # A TaskRun started on its own (no PipelineRun label) has no run: from_entries rejects a null key
 | (.taskruns | map(select(.run != null)) | group_by(.run) | map({key: .[0].run, value: .}) | from_entries) as $trs
 | [.runs[] | select(.shown != false and (.pending | not) and .repo != null and .number != null and .number != "")
@@ -90,11 +101,30 @@ def step_state:
        | $stages0 | map(if .key == $k then .state = "failed" else . end)
      else $stages0 end) as $stages1
   | ($stages1 | map(if $finished and (.state == "pending" or .state == "running") then .state = "skipped" else . end)) as $stages
+  # Waiting: the time between the end of the stage before (the start of the run for the first) and the start of this stage is
+  # not work of the stage but time in the queue (a pod Pending for a node, a free slot): shown per stage, and in the heading
+  # as the part of the total that is not work, so the stages and the waiting add up to the total of the run
+  | (($run.start | ts) as $r0 | (($run.done | ts) // $now) as $rend
+     | reduce $stages[] as $s ({prev: $r0, seenpending: false, open: false, out: []};
+         (if $s.start != null and .prev != null then ([$s.start - .prev, 0] | max)
+          elif $s.start == null and $s.state == "pending" and ($finished | not) and (.seenpending | not) and (.open | not) and .prev != null
+            then ([$now - .prev, 0] | max)
+          else 0 end) as $w
+         | .out += [$s + {wait: $w, working: (if $s.start != null then ([(($s.end // $rend) - $s.start), 0] | max) else 0 end)}]
+         | .seenpending = (.seenpending or ($s.start == null and $s.state == "pending"))
+         | .open = (.open or ($s.state == "running"))
+         | .prev = (if $s.end != null then ([.prev, $s.end] | max) else .prev end))
+     | .out) as $stages
   # The last stage that runs is where the run is now (Start stays open while its pod runs the plan and the agent)
   | ([$stages[] | select(.state == "running")] | last) as $current
   | ([$stages[] | select(.state == "failed")] | first) as $failedstage
   | ($run.start | ts) as $t0
   | ($run.done | ts) as $t1
+  # Working (the stages) and waiting (the rest of the total) in the heading of a run that has ended; empty under 1 minute of waiting
+  | (if $finished and $t0 != null and $t1 != null then
+       ([$stages[].working] | add // 0) as $work | ([($t1 - $t0) - $work, 0] | max) as $wait
+       | if $wait >= 60 then " (working \($work | dur) · waiting \($wait | dur))" else "" end
+     else "" end) as $split
   | ($ann["ai-factory/pr-url"] // "") as $pr
   # The newest note of a pod that is still running says what the step is doing right now
   # (an empty activity of the newest note clears it: no fallback to what an earlier step of another pod said)
@@ -138,20 +168,22 @@ def step_state:
      # What the comment says apart from the running durations: the comment is edited only when this changes
      stage: {run: $run.name, finished: $finished, ok: $ok, reason: ($run.cond.reason // ""),
        stages: [$stages[] | {key, state}], pr: $pr, pushed: ($ann["ai-factory/pushed"] // ""),
-       verify: ($ann["ai-factory/verify"] // ""), activity: $activity,
-       engines: [$ann | to_entries[] | select(.key | test("^ai-factory/(engine|calls)-")) | "\(.key)=\(.value)"] | sort},
+       verify: ($ann["ai-factory/verify"] // ""), activity: $activity, resumenote: $resumenote,
+       engines: [$ann | to_entries[] | select(.key | test("^ai-factory/(engine|calls|tools)-")) | "\(.key)=\(.value)"] | sort},
      text: (
        ( if $finished | not then
            ":hourglass_flowing_sand: **Running**\(if $current then ": \($current.key | stage_label($run.pipeline))" else "" end)"
            + " · \(since($now; $t0 // $now) | dur) so far"
+         elif $ok and ($ann["ai-factory/no-change"] // "") != "" then
+           ":information_source: **Finished without changes** in \((($t1 // $now) - ($t0 // $t1 // $now)) | dur): \($ann["ai-factory/no-change"])"
          elif $ok then
-           ":white_check_mark: **Finished** in \((($t1 // $now) - ($t0 // $t1 // $now)) | dur)"
+           ":white_check_mark: **Finished** in \((($t1 // $now) - ($t0 // $t1 // $now)) | dur)\($split)"
            + (if $pr != "" then " · pull request: \($pr)" else "" end)
          elif ($run.cond.reason // "") | test("Cancel") then
-           ":no_entry: **Cancelled** after \((($t1 // $now) - ($t0 // $t1 // $now)) | dur)"
+           ":no_entry: **Cancelled** after \((($t1 // $now) - ($t0 // $t1 // $now)) | dur)\($split)"
          else
            ":x: **Failed**\(if $failedstage then " at \($failedstage.key | stage_label($run.pipeline))" else "" end)"
-           + " after \((($t1 // $now) - ($t0 // $t1 // $now)) | dur)"
+           + " after \((($t1 // $now) - ($t0 // $t1 // $now)) | dur)\($split)"
          end )
        + $resumed
        + "\n\n| | Stage | Details |\n|---|---|---|\n"
@@ -161,6 +193,7 @@ def step_state:
                   + ($ann["ai-factory/calls-\($k)"] // "1" | if . != "1" then " ×\(.)" else "" end)),
                  ((($s.key | stage_tasks)[] as $k | $ann["ai-factory/tools-\($k)"] // empty
                     | "\(if $s.key == "verify" then "\($k): " else "" end)\(.)")),
+                 (if $s.wait >= 60 then (if $s.start == null then "waiting \($s.wait | dur) so far" else "waited \($s.wait | dur) for a pod or slot" end) else empty end),
                  (if $s.start then
                     (if $s.state == "running" then "running \(since($now; $s.start) | dur)"
                      elif $s.end then ($s.end - $s.start | dur) else empty end)
@@ -176,7 +209,9 @@ def step_state:
           ] | join("\n"))
        + (if $finished and ($ok | not) then
             "\n\n\(if $failedstage.message == null and $run.cond.message then "`\($run.cond.message | oneline | gsub("`"; "'"))`\n\n" else "" end)"
-            + "Logs while the run is kept (about an hour): `tkn pipelinerun logs \($run.name) -n \($ns)`"
+            + (logs_link($logsurl; $ns; $run.name; ($run.created | ts // $now); ($t1 // $now)) as $l
+               | if $l != "" then "Logs (kept in Loki): \($l). While the run is kept (about an hour): `tkn pipelinerun logs \($run.name) -n \($ns)`"
+                 else "Logs while the run is kept (about an hour): `tkn pipelinerun logs \($run.name) -n \($ns)`" end)
           else "" end)
        + $resumenote
        + "\n\n<sub>Run `\($run.name)` (\($run.pipeline)\(if $run.mode != "" and $run.mode != "comment" then ", \($run.mode)" else "" end))"

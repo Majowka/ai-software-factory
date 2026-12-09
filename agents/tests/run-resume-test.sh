@@ -29,6 +29,17 @@ echo '{"pod-a": {"reason": "Evicted", "disruption": ""}}' > "$w/pods.json"; : > 
 expect evicted "pod evicted (pod status)"
 echo '{"pod-a": {"reason": "", "disruption": "TerminationByKubelet"}}' > "$w/pods.json"
 expect evicted "pod with a DisruptionTarget condition"
+echo '{"pod-a": {"reason": "", "disruption": "", "gone": true}}' > "$w/pods.json"
+expect evicted "pod gone (404) after a step error: taken away from outside"
+echo '{"pod-a": {"reason": "", "disruption": "", "deleted": true}}' > "$w/pods.json"
+expect evicted "pod being deleted"
+{ ftr prepare Failed '"step-prepare" exited with code 255: Error' pod-b; } | items
+echo '{"pod-b": {"reason": "", "disruption": "", "deleted": false}}' > "$w/pods.json"
+expect "" "a retained pod with exit 255 is a real failure, no resume"
+{ ftr prepare Failed '"step-prepare" exited with code 255: Error' pod-b; } | items
+echo '{"pod-b": {"reason": "", "disruption": "", "gone": true}}' > "$w/pods.json"
+expect evicted "prepare pod deleted by hand (exit 255, pod gone) is resumed"
+{ ftr implement-and-create-pr Failed '"step-agent" exited with code 137' pod-a; } | items
 echo '{}' > "$w/pods.json"
 expect "" "exit 137 without pod information (could be OOM)"
 { ftr verify Failed 'The node was low on resource: ephemeral-storage.'; } | items
@@ -135,6 +146,7 @@ ok "resume_plan / resume_reason: oom (wait 0, shared counter, a re-plan)"
 # --- agent-run.sh: class in the run log and the liveness guard ---------------------------------------------------
 mkdir -p "$w/config" "$w/workspace/out" "$w/bin" "$w/home" "$w/repo"
 key agent-run.sh | sed -e "s#/config/#$w/config/#g" -e "s#/workspace/#$w/workspace/#g" > "$w/agent-run.sh"
+mkdir -p "$w/config"; key agent-policy.sh > "$w/config/agent-policy.sh"
 printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_RATE_RETRIES=0\n' > "$w/config/routing.env"
 run() { # <opencode script body>: runs the implement task, prints the run log line
   printf '#!/usr/bin/env bash\n%s\n' "$1" > "$w/bin/opencode"; chmod +x "$w/bin/opencode"
@@ -214,4 +226,17 @@ echo "$(( $(date +%s) - 10 ))" > "$w/block-opencode"
 l="$(run 'head -c 600 /dev/zero | tr "\\0" x')"
 [ "$(jq -c '[.rc, .ran[0]]' <<<"$l")" = '[0,"opencode"]' ] || fail "after the reset: $l"
 ok "agent-run: after the reset OpenCode is called again"
+# Every pipeline whose failure may be an engine limit gives report-failure the work volume: without out/agent-tasks.jsonl
+# there is no class and no reset time, and the run is never resumed (the pr-review-agent lacked it until this check)
+for f in issue-agent issue-comment-agent pr-comment-agent triage-agent pr-review-agent; do
+  [ "$(awk '/name: report-failure/{p=1} p&&/workspace: work/{print "yes"; exit} /name: record-run/{exit}' "$repo_root/tekton/pipeline-$f.yaml")" = yes ] \
+    || fail "pipeline-$f: report-failure has no work workspace"
+done
+ok "pipelines: report-failure of every resumed pipeline mounts the work workspace"
+# --- jq compatibility of resume.sh (the pods run jq 1.6: `end` is a keyword there, `$end` did not compile and no
+# resume was ever created, 2026-12-08) -----------------------------------------------------------------------------
+if grep -qE '(^|[^{"A-Za-z_])\$(end|def|if|then|elif|else|as|reduce|foreach|try|catch|label|import|include|and|or|not)\b' "$repo_root/agents/reconcile/resume.sh"; then
+  fail "resume.sh uses a jq 1.6 keyword as a variable name"
+fi
+ok "resume.sh: no jq keyword used as a variable name"
 echo "all run-resume tests passed"

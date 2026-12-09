@@ -1,0 +1,245 @@
+#!/usr/bin/env bash
+# Router of agent-run.sh (router_remaining / router_pick): the score of an engine is remaining x speed x home bonus; the speed
+# counts only for the critical-path tasks. The functions are cut out of the ConfigMap and run with stubs for pick,
+# llm_block_until, curl and agy. Needs bash, jq, awk.
+set -uo pipefail
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
+fails=0
+check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
+cm="$repo_root/agents/configmap-agent-config.yaml"
+awk '/^    router_remaining\(\) \{/ { on = 1 } on && /^    if \[ "\$\(pick ROUTER off\)" = on \]/ { exit } on { sub(/^    /, ""); print }' "$cm" > "$w/router.sh"
+check "the guard: no label, no fixed engine (nofb, AGENT_ENGINE_FIXED), no factory.yaml engine" 'grep -q "pick ROUTER off)\" = on \] && \[ -z \"\${label:-}\" \] && \[ -z \"\$nofb\" \] && \[ -z \"\${AGENT_ENGINE_FIXED:-}\" \] && \[ -z \"\${fc_engine:-}\" \]" "$cm"'
+check "router functions found" '[ -s "$w/router.sh" ] && grep -q "^router_pick()" "$w/router.sh"'
+mkdir -p "$w/bin" "$w/home"
+export HOME="$w/home" PATH="$w/bin:$PATH"
+# agy stub: prints a /usage reading from $AGY_5H / $AGY_WEEK (or $AGY_USAGE_RAW); handles task calls too
+cat > "$w/bin/agy" <<'AG'
+#!/usr/bin/env bash
+if [ "${1:-}" = -p ] && [ "${2:-}" = /usage ]; then
+  if [ -n "${AGY_HOME_LOG:-}" ]; then
+    printf '%s|%s|%s\n' "$HOME" "$(stat -c %a "$HOME" 2>/dev/null || echo ?)" "$([ -f "$HOME/auth" ] && echo yes || echo no)" > "$AGY_HOME_LOG"
+  fi
+  [ -z "${AGY_FAIL:-}" ] || exit 1
+  if [ -n "${AGY_USAGE_COUNT:-}" ]; then
+    n="$(cat "$AGY_USAGE_COUNT" 2>/dev/null || echo 0)"
+    echo $(( n + 1 )) > "$AGY_USAGE_COUNT"
+  fi
+  if [ -n "${AGY_USAGE_RAW+x}" ]; then
+    printf '%s' "$AGY_USAGE_RAW"
+  else
+    printf '{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":%s,"reset_time":"%s"},{"window":"5h","remaining_fraction":%s,"reset_time":"%s"}]}]}}}' \
+      "${AGY_WEEK:-0.8}" "${AGY_WEEK_RESET:-}" "${AGY_5H:-0.9}" "${AGY_5H_RESET:-}"
+  fi
+  exit 0
+fi
+if [ "${1:-}" = -p ] && [ -n "${AGY_CAPTURED_PROMPT:-}" ]; then
+  pf="$(sed -nE 's/.*in the file ([^ ]+)\. Read.*/\1/p' <<<"${2:-}")"
+  [ -n "${AGY_CAPTURED_PATH:-}" ] && printf '%s' "$pf" > "$AGY_CAPTURED_PATH"
+  [ -n "$pf" ] && [ -f "$pf" ] && cp "$pf" "$AGY_CAPTURED_PROMPT"
+fi
+printf '{"status":"SUCCESS","response":"ok","num_turns":1,"duration_seconds":1,"usage":{"input_tokens":1,"output_tokens":1}}\n'
+AG
+cat > "$w/bin/curl" <<'CU'
+#!/usr/bin/env bash
+printf '{"usage":{"rolling":{"status":"%s","percent":%s},"weekly":{"status":"ok","percent":10}}}' "${OC_STATUS:-ok}" "${OC_PCT:-20}"
+CU
+chmod +x "$w/bin/"*
+printf 'x' | base64 > "$w/auth"; tar -czf "$w/a.tgz" -C "$w" auth 2>/dev/null; export AGY_AUTH="$(base64 -w0 "$w/a.tgz")"
+export CLAUDE_CODE_OAUTH_TOKEN=t OPENCODE_API_KEY=k
+cat > "$w/h.sh" <<'H'
+pick() { local v="$1"; shift; printf '%s' "${!v:-${1:-}}"; }
+H
+run() { # <task> <engine> <claude block: none|soft|hard> <oc block 0/1> -> route_reason
+  ( source "$w/h.sh"; source "$w/router.sh"
+    llm_block_until() { case "$1:$CB:$OB" in claude:hard:*) echo 9999999999 ;; claude-soft:soft:*|claude-soft:hard:*) echo 9999999999 ;; opencode:*:1) echo 9999999999 ;; *) echo 0 ;; esac; }
+    grep() { if [ "$1" = -qw ]; then return 0; fi; command grep "$@"; }
+    task="$1"; engine="$2"; CB="$3"; OB="$4"; router_pick && echo "$engine_routed|$route_reason" )
+}
+sed -i 's/^pick()/pick()/' "$w/h.sh"
+export ROUTER_SPEED_OPENCODE=1 ROUTER_SPEED_CLAUDE=1 ROUTER_SPEED_AGY=0.6 ROUTER_CLAUDE_SOFT=0.4 ROUTER_HOME_BONUS=1.1
+r="$(run IMPLEMENT opencode none 0)"; check "implement, OpenCode 20% used (80% left counts as full): OpenCode (home engine)" '[[ "$r" == opencode\|* ]]'
+r="$(OC_PCT=70 run IMPLEMENT opencode none 0)"; check "implement, OpenCode 70% used: Claude takes over" '[[ "$r" == claude\|* ]]'
+r="$(run TRIAGE claude soft 0)"; check "triage, Claude above the mix threshold, OpenCode free: OpenCode (no Claude load)" '[[ "$r" == opencode\|* ]]'
+r="$(run PLAN claude none 1)"; check "plan, OpenCode out, Claude fresh: Claude" '[[ "$r" == claude\|* ]]'
+r="$(run PLAN claude soft 1)"; check "plan, OpenCode out, Claude above the mix threshold: agy (0.6 > 0.44)" '[[ "$r" == agy\|* ]]'
+r="$(run TRIAGE opencode none 1)"; check "triage, OpenCode out: agy (no speed penalty, ties spare Claude), reason is logged" '[[ "$r" == agy\|*"(not-critical;"* ]]'
+r="$(run PLAN claude hard 1)"; check "plan, Claude and OpenCode blocked: agy" '[[ "$r" == agy\|* ]]'
+r="$(run IMPLEMENT opencode none 0)"; check "agy is not read when it cannot beat OpenCode (critical, 0.6 < 1.1)" '[[ "$r" == opencode\|* && "$r" != *agy=* ]]'
+r="$(AGY_5H=0.05 run PLAN claude hard 1 || echo none)"; check "everything blocked or under the reserve: no pick" '[ "$r" = none ]'
+echo "$r" > /dev/null
+check "router_pick never unpacks AGY_AUTH into shared HOME" '[ ! -e "$w/home/auth" ]'
+rem_agy() {
+  ( source "$w/h.sh"; source "$w/router.sh"
+    llm_block_until() { echo 0; }
+    grep() { if [ "$1" = -qw ]; then return 0; fi; command grep "$@"; }
+    router_remaining agy )
+}
+rm -f "$w/agy-home.log"
+r="$(AGY_HOME_LOG="$w/agy-home.log" rem_agy)"
+IFS='|' read -r agy_h agy_mode agy_has_auth < "$w/agy-home.log"
+check "router_remaining agy runs agy in a private (0700) temp HOME with unpacked auth, not shared HOME" \
+  '[ -n "$agy_h" ] && [ "$agy_h" != "$w/home" ] && [ "$agy_mode" = 700 ] && [ "$agy_has_auth" = yes ] && [ ! -e "$w/home/auth" ]'
+check "router_remaining agy removes the private temp HOME after success" '[ ! -e "$agy_h" ]'
+rm -f "$w/agy-home.log"
+r="$(AGY_FAIL=1 AGY_HOME_LOG="$w/agy-home.log" rem_agy)"
+IFS='|' read -r agy_h_fail _ _ < "$w/agy-home.log"
+check "router_remaining agy removes the private temp HOME when agy fails" \
+  '[ "$r" = 1 ] && [ -n "$agy_h_fail" ] && [ "$agy_h_fail" != "$w/home" ] && [ ! -e "$agy_h_fail" ]'
+mkdir -p "$w/agy-tmp"
+r="$(TMPDIR="$w/agy-tmp" AGY_AUTH=not-valid-base64 rem_agy)"
+check "router_remaining agy removes the private temp HOME when AGY_AUTH fails to unpack" \
+  '[ "$r" = 0 ] && [ -z "$(ls -A "$w/agy-tmp")" ]'
+
+# --- review_engine_route (review-gate.sh): the reviewer is the best engine other than the implementing one -------------------------
+awk '/^    review_engine_route\(\) \{/ { on = 1 } on { sub(/^    /, ""); print } on && /^}$/ { exit }' "$cm" > "$w/rev.sh"
+check "review_engine_route found" '[ -s "$w/rev.sh" ] && grep -q "^review_engine_route()" "$w/rev.sh"'
+mkdir -p "$w/cfg"
+printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_SOFT=0.4\nROUTER_REVIEW_SPEED_AGY=1.2\n' > "$w/cfg/routing.env"
+cat > "$w/cfg/llm-slot.sh" <<'LS'
+llm_block_until() { case "$1" in opencode) [ "${B_OC:-0}" = 1 ] && echo 9999999999 || echo 0 ;; agy) [ "${B_AGY:-0}" = 1 ] && echo 9999999999 || echo 0 ;; claude) [ "${B_CL:-0}" = 1 ] && echo 9999999999 || echo 0 ;; claude-soft) [ "${B_CLS:-0}" = 1 ] && echo 9999999999 || echo 0 ;; esac; }
+LS
+rv() { ( AGENT_CONFIG_DIR="$w/cfg"; source "$w/rev.sh"; review_engine_route "$1" "$2" ); }
+check "review: implemented by Claude, OpenCode blocked: agy reviews" '[ "$(B_OC=1 rv claude opencode)" = agy ]'
+check "review: implemented by OpenCode, Claude fresh: agy (1.2 > 1, spares Claude)" '[ "$(rv opencode claude)" = agy ]'
+check "review: implemented by OpenCode, Claude above the mix threshold (0.4): agy (0.8 > 0.4)" '[ "$(B_CLS=1 rv opencode claude)" = agy ]'
+check "review: implemented by Claude, OpenCode and agy both free: agy" '[ "$(rv claude opencode)" = agy ]'
+printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_SOFT=0.4\nROUTER_REVIEW_SPEED_AGY=0.8\n' > "$w/cfg/routing.env"
+check "review: ROUTER_REVIEW_SPEED_AGY=0.8 (the switch back): Claude fresh wins over agy" '[ "$(rv opencode claude)" = claude ]'
+check "review: ROUTER_REVIEW_SPEED_AGY=0.8, Claude above the mix threshold: agy" '[ "$(B_CLS=1 rv opencode claude)" = agy ]'
+check "review: implemented by agy, OpenCode blocked: Claude" '[ "$(B_OC=1 rv agy claude)" = claude ]'
+check "review: implemented by OpenCode, agy blocked: Claude" '[ "$(B_AGY=1 rv opencode claude)" = claude ]'
+check "review: implemented by Claude, OpenCode and agy blocked: the default reviewer" '[ "$(B_OC=1 B_AGY=1 rv claude opencode)" = opencode ]'
+printf 'ROUTER=on\nROUTER_REVIEW=off\n' > "$w/cfg/routing.env"
+check "review: ROUTER_REVIEW off: the default reviewer" '[ "$(B_OC=1 rv claude opencode)" = opencode ]'
+
+# --- agy bug regressions (issue #426): empty /usage, cached /usage, stall_guard raw/err + prune, agy policy prompt, isolated prompt copy ---
+awk '/^    agy_quota_re=/ { on = 1 } on && /^    # Router / { exit } on { sub(/^    /, ""); print }' "$cm" > "$w/run_agy.sh"
+awk '/^    stall_guard_start\(\) \{/ { on = 1 } on && /^    # classify_failure / { exit } on { sub(/^    /, ""); print }' "$cm" > "$w/stall.sh"
+awk '$0 == "  agent-policy.sh: |" { on = 1; next } on && /^  [^ ]/ { exit } on { sub(/^    /, ""); print }' "$cm" > "$w/policy.sh"
+check "agy helpers extracted" '[ -s "$w/run_agy.sh" ] && [ -s "$w/stall.sh" ] && [ -s "$w/policy.sh" ]'
+
+cat > "$w/agy_env.sh" <<'AE'
+llm_block_until() { echo 0; }
+llm_block_set() { printf '%s %s %s\n' "$1" "$2" "$3" >> "$BLOCK_LOG"; }
+llm_slot_acquire() { :; }
+llm_slot_release() { :; }
+out_of_time() { return 1; }
+run_note() { :; }
+engine_cleanup() { :; }
+stall_guard_start() { :; }
+stall_guard_stop() { :; }
+usage_add() { :; }
+classify_failure() { transient=""; }
+run_seconds() { echo 10; }
+grep() { if [ "$1" = -qw ] && [ "${2:-}" = pclmulqdq ]; then return 0; fi; command grep "$@"; }
+engine_session=()
+ran=()
+rc=0; transient=""; retry_after=0; used=""; bug=""; t_note="t"; calls=1
+AE
+
+# 1. empty /usage fraction does not block agy (missing buckets and non-numeric fractions)
+check "empty /usage fraction does not block agy" '(
+  export HOME="$w/home-empty" BLOCK_LOG="$w/block-empty.log"
+  mkdir -p "$HOME"; rm -f "$BLOCK_LOG"
+  source "$w/h.sh"; source "$w/agy_env.sh"; source "$w/run_agy.sh"
+  task=IMPLEMENT; engine=agy; log="$w/empty.log"; prompt_file="$w/empty-prompt.txt"
+  printf "task prompt" > "$prompt_file"
+  AGY_USAGE_RAW='\''{"command":{"data":{"groups":[{"name":"Gemini Models"}]}}}'\'' run_agy "" >/dev/null 2>&1
+  [ "$rc" -eq 0 ] && [ ! -s "$BLOCK_LOG" ] || exit 1
+  AGY_USAGE_RAW='\''{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":"?"},{"window":"weekly","remaining_fraction":null}]}]}}}'\'' run_agy "" >/dev/null 2>&1
+  [ "$rc" -eq 0 ] && [ ! -s "$BLOCK_LOG" ]
+)'
+
+# 2. usage read once (router_remaining caches /usage for run_agy; below-reserve blocks agy directly)
+check "usage read once" '(
+  export HOME="$w/home-once" BLOCK_LOG="$w/block-once.log" AGY_USAGE_COUNT="$w/usage-count"
+  mkdir -p "$HOME"; rm -f "$BLOCK_LOG" "$AGY_USAGE_COUNT"
+  source "$w/h.sh"; source "$w/agy_env.sh"; source "$w/router.sh"; source "$w/run_agy.sh"
+  llm_block_until() { case "$1" in claude|claude-soft|opencode) echo 9999999999 ;; *) echo 0 ;; esac; }
+  task=PLAN; engine=claude; log="$w/once.log"; prompt_file="$w/once-prompt.txt"
+  printf "plan prompt" > "$prompt_file"
+  router_pick && [ "$engine_routed" = agy ] || exit 1
+  engine="$engine_routed"; run_agy "" >/dev/null 2>&1
+  [ "$rc" -eq 0 ] && [ "$(cat "$AGY_USAGE_COUNT" 2>/dev/null)" = 1 ] || exit 1
+  # below reserve in router_remaining blocks agy directly with reset time
+  rm -f "$BLOCK_LOG"
+  rem="$(AGY_5H=0.05 AGY_5H_RESET=2099-12-08T00:00:00Z router_remaining agy)"
+  want_ts="$(date -d "2099-12-08T00:00:00Z" +%s)"
+  [ "$rem" = 0 ] && grep -q "^agy ${want_ts} " "$BLOCK_LOG"
+)'
+
+# 3. stall guard watches agy raw/err and ignores .git and node_modules
+check "stall guard watches agy raw/err" '(
+  export HOME="$w/home-sg" AGENT_STALL_MINUTES=1 AGENT_STALL_SECONDS=2 AGENT_STALL_CHECK_SECONDS=1 AGENT_RATE_QUIET_SECONDS=999
+  mkdir -p "$HOME" "$w/sg1" "$w/sg2/.git" "$w/sg2/node_modules"
+  source "$w/stall.sh"
+  quota_re="^$"; rate_re="^$"; log="$w/sg.log"; engine_sid_file="$w/sg-sid"; : > "$engine_sid_file"
+  # 3a: updates to $raw and $err keep stall_guard from firing
+  (
+    cd "$w/sg1"
+    stall_flag="$w/sg1-flag"; out="$w/sg1-out"; raw="$w/sg1-raw"; err="$w/sg1-err"
+    : > "$out"; : > "$raw"; : > "$err"; rm -f "$stall_flag"
+    stall_guard_start
+    sleep 0.6; echo a >> "$raw"
+    sleep 1.0; echo b >> "$err"
+    sleep 1.0; echo c >> "$raw"
+    sleep 0.7
+    stall_guard_stop
+    [ ! -f "$stall_flag" ]
+  ) || exit 1
+  # 3b: updates only under .git and node_modules are ignored (stall_guard fires)
+  (
+    cd "$w/sg2"
+    stall_flag="$w/sg2-flag"; out="$w/sg2-out"; raw="$w/sg2-raw"; err="$w/sg2-err"
+    : > "$out"; : > "$raw"; : > "$err"; rm -f "$stall_flag"
+    stall_guard_start
+    for _ in 1 2 3 4 5 6 7; do
+      sleep 0.5
+      echo x >> .git/index
+      echo y >> node_modules/pkg
+      [ -f "$stall_flag" ] && break
+    done
+    stall_guard_stop
+    [ -f "$stall_flag" ] && [ "$(cat "$stall_flag")" = stalled ]
+  )
+)'
+
+# 4. agy prompt without LSP (other engines keep LSP wording)
+check "agy prompt without LSP" '(
+  source "$w/policy.sh"
+  p_agy="$(engine=agy agent_policy_prompt IMPLEMENT)"
+  p_agy2="$(agent_policy_prompt IMPLEMENT agy)"
+  p_claude="$(engine=claude agent_policy_prompt IMPLEMENT)"
+  p_oc="$(engine=opencode agent_policy_prompt IMPLEMENT)"
+  ! grep -qiE "LSP|refuses the first edit|documentSymbol|findReferences" <<<"$p_agy" \
+    && ! grep -qiE "LSP|refuses the first edit|documentSymbol|findReferences" <<<"$p_agy2" \
+    && grep -q "targeted tests" <<<"$p_agy" \
+    && grep -q "refuses the first edit" <<<"$p_claude" \
+    && grep -q "LSP tool" <<<"$p_claude" \
+    && grep -q "refuses the first edit" <<<"$p_oc"
+)'
+
+# 5. fallback prompt has no duplicate skill (run_agy leaves $prompt_file unchanged)
+check "fallback prompt has no duplicate skill" '(
+  export HOME="$w/home-fb" BLOCK_LOG="$w/block-fb.log" AGY_CAPTURED_PROMPT="$w/fb-agy-prompt.txt" AGY_CAPTURED_PATH="$w/fb-agy-path.txt"
+  mkdir -p "$HOME/.claude/skills/code-review"; rm -f "$BLOCK_LOG" "$AGY_CAPTURED_PROMPT" "$AGY_CAPTURED_PATH"
+  printf "Review skill body\n" > "$HOME/.claude/skills/code-review/SKILL.md"
+  source "$w/h.sh"; source "$w/agy_env.sh"; source "$w/policy.sh"; source "$w/run_agy.sh"
+  task=REVIEW; engine=agy; log="$w/fb.log"; prompt_file="$w/fb-prompt.txt"
+  base_prompt="Base review prompt"
+  printf "%s%s" "$base_prompt" "$(agent_policy_prompt "$task")" > "$prompt_file"
+  orig="$(cat "$prompt_file")"
+  run_agy "" >/dev/null 2>&1
+  agy_path="$(cat "$AGY_CAPTURED_PATH")"
+  [ "$rc" -eq 0 ] \
+    && [ "$(cat "$prompt_file")" = "$orig" ] \
+    && ! grep -q "Review skill (inlined)" "$prompt_file" \
+    && grep -q "Review skill (inlined)" "$AGY_CAPTURED_PROMPT" \
+    && grep -q "Review skill body" "$AGY_CAPTURED_PROMPT" \
+    && ! grep -qiE "LSP tool|refuses the first edit" "$AGY_CAPTURED_PROMPT" \
+    && [ "$agy_path" != "$prompt_file" ] \
+    && [ ! -e "$agy_path" ]
+)'
+
+[ "$fails" -eq 0 ] && echo "all tests passed" || { echo "$fails failed"; exit 1; }

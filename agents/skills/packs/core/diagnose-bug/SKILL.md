@@ -1,6 +1,6 @@
 ---
 name: diagnose-bug
-description: Fix a bug by finding its cause first. Use when the task is a bug report, a failing test or an unexpected behaviour: reproduce it, form one hypothesis, prove it, fix the cause and add a regression test that fails without the fix.
+description: "Fix a bug by finding its cause first. Use when the task is a bug report, a failing test or an unexpected behaviour: reproduce it, form one hypothesis, prove it, fix the cause and add a regression test that fails without the fix."
 ---
 
 # Diagnose a bug
@@ -16,8 +16,9 @@ cannot complete: say so in the summary instead of skipping ahead.
    print, a debugger-free assertion or a tiny script. Discard it when the evidence disagrees; do not stack changes.
 4. **Fix the cause, not the symptom.** No broad `try/except`, no special case for the failing input, no loosening of a
    check to make it pass. Keep the diff small. If the cause is elsewhere (another module, an external service), say so.
-5. **Regression test.** Add a test that fails without the fix and passes with it. Run it both ways (stash the fix or
-   revert the line) and report that you did. A bug without a test needs a one-sentence reason in the summary.
+5. **Regression test (red → green).** Write and run the failing regression test *before* applying the fix (do not use
+   `git stash` to test after fixing), then apply the fix and re-run it until green. A bug without a test needs a
+   one-sentence reason in the summary.
 6. **Check the neighbours.** Search for the same pattern elsewhere (`grep`); fix the same defect only where it is the
    same bug, and mention the rest instead of widening the change.
 

@@ -37,7 +37,7 @@ repository may choose; `FACTORY_SKILL_PACKS_DEFAULT`: packs of every repository 
 `owner/repo:pack[,pack]` entries separated by spaces). The selection is `core`, the operator's packs for the repository
 and the packs of the file, the last two only from the allowlist; a key such as `allow` in the file is ignored with a
 warning. With `FACTORY_SKILLS_AUTODETECT=on` the packs of the languages found in the repository are added (from the tree of the default
-branch, read by the load task: `go.mod` gives `go`, `pyproject.toml`, `setup.py`, `pytest.ini` and the like give `python`, in a
+branch, read by the load task: `go.mod` gives `go`, `pyproject.toml`, `setup.py`, `pytest.ini` and the like give `python`, `package.json` and `tsconfig.json` give `typescript`, in a
 subdirectory too, not under `vendor/` or `node_modules/`), only when the operator allows the pack. `FACTORY_SKILLS_MODE` in `skills.env`: `observe` only logs the selection in the `prepare` step
 (`Skills selection (observe, not installed yet)`) and installs `core`; `enforce` also installs the selected packs
 (`Skills installed (packs=..., enforce)`). A pack that the image lacks is skipped with a warning.

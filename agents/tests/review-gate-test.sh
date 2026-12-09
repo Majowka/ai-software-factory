@@ -129,6 +129,30 @@ echo '{"user": {"type": "Bot", "login": "klaudiuszai[bot]"}, "body": "Refs #5\n\
 echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
 publish auto
 check "auto, partial change (marker), no blocker: auto-merge not enabled, review says a person decides" '! grep -q -- "--auto --merge" "$FIX/calls.log" && posted_body | grep -q "partial change" && grep -q "Auto-merge stays off: the pull request is marked partial" "$FIX/out.log"'
+# Open threads: a minor/major remark on a covered file and line is cited, not posted again; a blocker stays; no threads file = unchanged
+new_fix dedup
+echo '[{"id":"PRRT_a","path":"src/orders.py","line":2}]' > "$w/open-threads.md.threads.json"
+echo '{"verdict": "approve", "findings": [{"severity": "major", "path": "src/orders.py", "line": 2, "quote": "s = 0", "body": "dup of the open thread"}]}' > "$w/out/review.json"
+publish observe
+check "dedup: the covered remark is not an inline comment and the report cites the open thread" '! grep -q "dup of the open thread" "$FIX"/posted-*POST_repos_Majowka_demo_pulls_7_reviews.json 2>/dev/null; grep -q "Open thread src/orders.py:2: still valid, major" "$w/out/review.md" && grep -q "already covered by an open thread" "$FIX/out.log"'
+# a covered major that is configured as blocking stays in the findings (the gate still counts it)
+new_fix dedup3
+printf '### Summary\nx\n\n### Remarks\n1. y\n' > "$w/out/review.md"
+echo '[{"id":"PRRT_a","path":"src/orders.py","line":2}]' > "$w/open-threads.md.threads.json"
+echo '{"verdict": "approve", "findings": [{"severity": "major", "path": "src/orders.py", "line": 2, "quote": "s = 0", "body": "Open thread, still valid. dup"}]}' > "$w/out/review.json"
+sed -i 's/^AUTO_REVIEW_BLOCKING=.*/AUTO_REVIEW_BLOCKING="blocker major"/' "$AGENT_CONFIG_DIR/review.env"
+publish observe
+sed -i 's/^AUTO_REVIEW_BLOCKING=.*/AUTO_REVIEW_BLOCKING="blocker"/' "$AGENT_CONFIG_DIR/review.env"
+check "dedup: a covered major configured as blocking is not cited away (still counted)" '! grep -q "Open thread src/orders.py" "$w/out/review.md" && [ "$(jq "[.findings[]|select(.severity==\"major\")]|length" "$w/findings.json")" = 1 ]'
+rm -f "$w/open-threads.md.threads.json"
+# a repeated remark whose line differs from the thread's but whose text starts with "Open thread" is cited too
+new_fix dedup2
+printf '### Summary\nx\n\n### Remarks\n1. y\n' > "$w/out/review.md"
+echo '[{"id":"PRRT_a","path":"src/orders.py","line":90}]' > "$w/open-threads.md.threads.json"
+echo '{"verdict": "approve", "findings": [{"severity": "major", "path": "src/orders.py", "line": 2, "quote": "s = 0", "body": "Open thread, still valid. literal ACL"}]}' > "$w/out/review.json"
+publish observe
+check "dedup: text starting with Open thread is cited even on another line" 'grep -q "Open thread src/orders.py:2: still valid, major" "$w/out/review.md"'
+
 new_fix partial-unreadable
 echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
 GH_FAIL_PATH=repos/Majowka/demo/pulls/7 publish auto
@@ -664,6 +688,12 @@ rm -f "$AGENT_CONFIG_DIR/factory-config.env"
 flt='map(select((.user.type == "Bot" and ((.body // "") | contains("<!-- factory:advice -->"))) | not) | .user.login)'
 got="$(echo '[{"user":{"type":"Bot","login":"bot"},"body":"x <!-- factory:advice -->"},{"user":{"type":"User","login":"human"},"body":"<!-- factory:advice --> hi"},{"user":{"type":"Bot","login":"b2"},"body":"plain"}]' | jq -c "$flt")"
 check "comment filter: bot advice dropped, human and other bot comments kept" '[ "$got" = "[\"human\",\"b2\"]" ]'
+
+# review_impl_engine: the engine of the last code-writing task, also in a pull request comment run (ci-fix, no implement)
+eng() { printf '%s\n' "$@" > "$tmp/engines.txt"; ( source "$AGENT_CONFIG_DIR/review-gate.sh"; review_impl_engine "$tmp/engines.txt" ); }
+check "impl engine: a comment run (ci-fix on claude) is not reported as opencode" '[ "$(eng "ci-fix claude" "review claude")" = claude ]'
+check "impl engine: implement then fix: the last code-writing task counts" '[ "$(eng "implement opencode" "fix claude")" = claude ]'
+check "impl engine: no code-writing task: the old default opencode" '[ "$(eng "plan claude")" = opencode ]'
 
 if [ "$fails" -gt 0 ]; then echo "$fails test(s) failed"; exit 1; fi
 echo "all tests passed"

@@ -12,7 +12,8 @@
 # Sourced by reconcile.sh; needs kapi, mode, ns, STATE, BACKOFF_FILE.
 
 WAKE_POLL_SECONDS="${WAKE_POLL_SECONDS:-5}"
-WAKE_MAX_AGE="${WAKE_MAX_AGE:-600}"
+# A person's move is not lost for being late: a wake-up GitHub could not be asked about is kept this long
+WAKE_MAX_AGE="${WAKE_MAX_AGE:-21600}"
 # A delivery GitHub does not list yet is kept this long before it counts as unknown
 WAKE_UNLISTED_GRACE="${WAKE_UNLISTED_GRACE:-120}"
 WAKE_LOG="${WAKE_LOG:-$STATE/wakes.jsonl}"
@@ -37,7 +38,7 @@ app_get() {
 # The App's deliveries are listed newest first, 100 a page, for every installation and repository together: in a busy
 # hour a delivery leaves the first page within seconds. A delivery not on the pages read so far is looked for on the next
 # ones (cursor), at most WAKE_DELIVERY_PAGES, until the page reaches back before the wake-up was created.
-WAKE_DELIVERY_PAGES="${WAKE_DELIVERY_PAGES:-5}"
+WAKE_DELIVERY_PAGES="${WAKE_DELIVERY_PAGES:-40}"
 
 # wake_delivery GUID [CREATED]: prints the delivery as {event, action, task, actor, actor_type, at, label} (issue_comment:
 # also comment_id, comment_created_at, comment_head) and returns 0. Returns 1
@@ -146,15 +147,31 @@ wake_log_trim() {
   tail -n +"$((drop + 1))" "$WAKE_LOG" > "$WAKE_LOG.tmp" && mv "$WAKE_LOG.tmp" "$WAKE_LOG" && echo $(( off - drop )) > "$STATE/input.offset"
 }
 
-# wake_sleep SECONDS: sleeps up to SECONDS, in WAKE_POLL_SECONDS steps; returns early when wake_check asks for a tick, or when
-# the dispatcher asks for one (file TASK_OF_FILE.now, removed here): a new pull request run waits for its task in TASK_OF_FILE,
-# which only a tick writes. Independent of the switch wake: it concerns no webhook delivery.
+# pulse: for the long loops of a tick (mirror, sync), between two items: every PULSE_SECONDS the wake-ups are read and the
+# people's moves applied, so a label or card move does not wait for the end of the tick. On only with PULSE=1 (main loop).
+# The mirror and the sync leave a task alone that input.sh touched in this round (STATE/input.touched).
+PULSE_SECONDS="${PULSE_SECONDS:-15}"
+pulse_at=0 pulse_woke=0
+pulse() {
+  [ "${PULSE:-}" = 1 ] && [ $(( $(date +%s) - pulse_at )) -ge "$PULSE_SECONDS" ] || return 0
+  wake_check && pulse_woke=1
+  input_tick || true
+  pulse_at="$(date +%s)"
+}
+
+# wake_sleep SECONDS: sleeps up to SECONDS, in WAKE_POLL_SECONDS steps; returns early when wake_check asks for a tick (at
+# once when a pulse of the last tick saw one), or when the dispatcher asks for one (file TASK_OF_FILE.now, removed here):
+# a new pull request run waits for its task in TASK_OF_FILE. Independent of the switch wake: it concerns no webhook
+# delivery. wake_check runs first in every step: a tick request is there after almost every long tick and must not keep
+# the wake-ups from being read.
 wake_sleep() {
-  local end=$(( $(date +%s) + $1 ))
+  local end=$(( $(date +%s) + $1 )) woke
+  if [ "$pulse_woke" = 1 ]; then pulse_woke=0; return 0; fi
   while [ "$(date +%s)" -lt "$end" ]; do
     sleep "$WAKE_POLL_SECONDS"
-    [ -e "${TASK_OF_FILE}.now" ] && { rm -f "${TASK_OF_FILE}.now"; return 0; }
-    wake_check && return 0
+    woke=0; wake_check && woke=1
+    if [ -e "${TASK_OF_FILE}.now" ]; then rm -f "${TASK_OF_FILE}.now"; return 0; fi
+    [ "$woke" = 0 ] || return 0
   done
   return 0
 }

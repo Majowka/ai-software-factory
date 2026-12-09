@@ -13,6 +13,7 @@ key() { awk -v k="$1" '$0 == "  " k ": |" { inside = 1; next } inside && /^  [^ 
 # --- agent-run.sh -----------------------------------------------------------------------------------------------
 mkdir -p "$w/config" "$w/workspace/out" "$w/bin" "$w/home" "$w/repo"
 key agent-run.sh | sed -e "s#/config/#$w/config/#g" -e "s#/workspace/#$w/workspace/#g" > "$w/agent-run.sh"
+mkdir -p "$w/config"; key agent-policy.sh > "$w/config/agent-policy.sh"
 printf 'AGENT_ENGINE_DEFAULT=opencode\nAGENT_ENGINE_PLAN=claude\nLLM_RATE_RETRIES=0\n' > "$w/config/routing.env"
 # Claude Code stub: the --output-format json result (usage of a real 2.x run, thinking inside output_tokens)
 cat > "$w/bin/claude" <<'STUB'
@@ -150,12 +151,36 @@ grep -q 'plan claude sonnet 11,542' <<<"$f" || fail "plan footer task: $f"
 cp "$w/out/all.jsonl" "$w/out/agent-tasks.jsonl"
 f="$(usage_footer publish)"
 [ "$(sed -n 's/^<!-- ai-factory:usage \(.*\) -->$/\1/p' <<<"$f" | jq -c '[.t, .tasks]')" = '[1381285,["implement"]]' ] || fail "publish only the new tasks: $f"
-grep -q '1,381,285 tokens' <<<"$f" || fail "number format: $f"
+[ "$(sed -n 's/^<!-- ai-factory:usage \(.*\) -->$/\1/p' <<<"$f" | jq -c '[.run.t, .run.tasks]')" = '[1392827,["plan","implement"]]' ] || fail "marker run total (plan included): $f"
+grep -q '1,392,827 tokens' <<<"$f" || fail "publish text sums every phase of the run (plan included): $f"
+grep -q 'plan claude sonnet 11,542, implement opencode deepseek-v4.1-flash 1,381,285' <<<"$f" || fail "publish text lists the plan and implement tasks: $f"
+grep -q 'list-price cost \$0.01' <<<"$f" || fail "publish cost includes the plan: $f"
 f2="$(usage_footer publish)"
 grep -q 'ai-factory:usage' <<<"$f2" && fail "second call of a stage repeats the marker"
-grep -q '1,381,285 tokens' <<<"$f2" || fail "second call of a stage has the text: $f2"
+grep -q '1,392,827 tokens' <<<"$f2" || fail "second call of a stage has the text: $f2"
 [ -z "$(usage_footer review)" ] || fail "task without tokens: footer expected empty"
 ok "footer: tokens per post, each task once, the marker once per stage"
+
+# --- usage_footer_total: the footer of a description several runs worked on sums them ------------------------------
+key usage-footer-total.sh | sed "s#/workspace/out#$w/out#g" > "$w/usage-footer-total.sh"; source "$w/usage-footer-total.sh"
+printf '%s\n' '{"task":"plan","engine":"claude","ran":["claude sonnet"],"rc":0,"s":75,"tok":{"t":1000},"usd":0.2}' \
+  '{"task":"implement","engine":"claude","ran":["claude sonnet"],"rc":0,"s":300,"tok":{"t":5000},"usd":0.37}' > "$w/out/agent-tasks.jsonl"
+: > "$w/old1.md"
+HOSTNAME=pr-comment-agent-aaaaa-publish-pod f1="$(HOSTNAME=issue-agent-r1-publish-pod usage_footer_total "$w/old1.md")"
+[ "$(sed -n 's/^<!-- ai-factory:usage \(.*\) -->$/\1/p' <<<"$f1" | jq -c '[(.runs | length), .run.t]')" = '[1,6000]' ] || fail "total: first run: $f1"
+printf '%s\n' '{"task":"fix","engine":"claude","ran":["claude sonnet"],"rc":0,"s":100,"tok":{"t":2000},"usd":0.31}' > "$w/out/agent-tasks.jsonl"
+printf 'text\n%s\n' "$f1" > "$w/old2.md"
+f2="$(HOSTNAME=pr-comment-agent-bbbbb-publish-pod usage_footer_total "$w/old2.md")"
+[ "$(sed -n 's/^<!-- ai-factory:usage \(.*\) -->$/\1/p' <<<"$f2" | jq -c '[(.runs | length), .run.t, .run.usd]')" = '[2,8000,0.88]' ] || fail "total: second run adds to the first: $f2"
+grep -q 'over 2 runs' <<<"$f2" && grep -q 'list-price cost \$0.88' <<<"$f2" && grep -q 'run 1: .*6,000 tokens' <<<"$f2" && grep -q 'run 2: 1m 40s, 2,000 tokens, \$0.31 (fix)' <<<"$f2" || fail "total text: $f2"
+printf 'text\n%s\n' "$f2" > "$w/old3.md"
+f3="$(HOSTNAME=pr-comment-agent-bbbbb-publish-pod usage_footer_total "$w/old3.md")"
+[ "$(sed -n 's/^<!-- ai-factory:usage \(.*\) -->$/\1/p' <<<"$f3" | jq -c '.runs | length')" = 2 ] || fail "total: the same run twice counted twice: $f3"
+# a first-run footer of usage_footer (marker with `run` only) is the first entry
+printf 'x\n<sub>x</sub>\n<!-- ai-factory:usage {"t":9,"run":{"t":500,"s":50,"usd":0.1,"tasks":["plan","implement"]}} -->\n' > "$w/old4.md"
+f4="$(HOSTNAME=pr-comment-agent-ccccc-publish-pod usage_footer_total "$w/old4.md")"
+[ "$(sed -n 's/^<!-- ai-factory:usage \(.*\) -->$/\1/p' <<<"$f4" | jq -c '[(.runs | length), .run.t]')" = '[2,2500]' ] || fail "total: marker of the first footer: $f4"
+ok "footer total: every run of the pull request adds up, a repeated refresh of one run counts once"
 
 # --- run_log_usage ----------------------------------------------------------------------------------------------
 key run-log.sh > "$w/run-log.sh"; source "$w/run-log.sh"
@@ -182,12 +207,17 @@ ok "run log entry has tokens"
 mkdir -p "$w/home/.local/share/opencode" "$w/home/.claude/projects/p"
 : > "$w/home/.local/share/opencode/opencode.db"
 printf 'AGENT_ENGINE_DEFAULT=opencode\nAGENT_ENGINE_PLAN=claude\nLLM_RATE_RETRIES=0\n' > "$w/config/routing.env"
+: > "$w/oc-db.log"
 cat > "$w/bin/opencode" <<'STUB'
 #!/usr/bin/env bash
 if [ "$1" = db ]; then
+  if [ -n "${OC_DB_LOG:-}" ]; then
+    kind="usage"; [[ "$2" == *"from part"* ]] && kind="part"
+    printf '%s|cwd=%s|cfg=%s|noproj=%s|noskills=%s\n' "$kind" "$PWD" "${OPENCODE_CONFIG:-}" "${OPENCODE_DISABLE_PROJECT_CONFIG:-}" "${OPENCODE_DISABLE_EXTERNAL_SKILLS:-}" >> "$OC_DB_LOG"
+  fi
   if [[ "$2" == *"from part"* ]]; then
     echo '[{"tool":"read","st":"completed","input":"{\"filePath\":\"/w/admin/client.go\",\"offset\":10,\"limit\":50}","ms":12,"ob":1000},
-      {"tool":"read","st":"completed","input":{"filePath":"/w/admin/client.go","offset":900},"ms":9},
+      {"tool":"read","st":"completed","input":{"filePath":"/w/admin/client.go","offset":40},"ms":9},
       {"tool":"bash","st":"completed","input":{"command":"sed -n 1,20p admin/config.go"},"ms":30,"ob":300},{"tool":"lsp","st":"completed","input":{},"ms":5},{"tool":null}]'
   else echo '[{"i":1,"o":1,"r":0,"cr":0,"cw":0,"usd":0}]'; fi
   exit 0
@@ -195,13 +225,21 @@ fi
 echo "opencode did the work"; head -c 600 /dev/zero | tr '\0' x
 STUB
 chmod +x "$w/bin/opencode"
-l="$(run implement)"
+l="$(OC_DB_LOG="$w/oc-db.log" run implement)"
 [ "$(jq -c '.tools.n' <<<"$l")" = 4 ] || fail "tool count: $l"
 [ "$(jq -c '.tools.by' <<<"$l")" = '{"bash":1,"lsp":1,"read":2}' ] || fail "tools by kind: $l"
 [ "$(jq -c '.tools.reads' <<<"$l")" = '[{"f":"/w/admin/client.go","n":2}]' ] || fail "files read twice: $l"
 [ "$(jq -c '.tools.out_chars' <<<"$l")" = '{"bash":300,"read":1000}' ] || fail "result sizes: $l"
 [ "$(jq -c '.tools.bash_reads' <<<"$l")" = 1 ] || fail "sed -n in bash not counted: $l"
-ok "opencode: tool calls from the session database, reads of the same file counted"
+grep -qx "part|cwd=/|cfg=$w/config/opencode.json|noproj=true|noskills=true" "$w/oc-db.log" \
+  || fail "tool_calls_opencode not isolated: $(cat "$w/oc-db.log")"
+while IFS= read -r row; do
+  case "$row" in
+    *"|cwd=/|cfg=$w/config/opencode.json|noproj=true|noskills=true") ;;
+    *) fail "opencode db call not isolated: $row" ;;
+  esac
+done < "$w/oc-db.log"
+ok "opencode: tool calls from the session database, reads of the same file counted, db isolated from /"
 # Claude Code: tool_use blocks of the session transcript written during the run
 cat > "$w/bin/claude" <<STUB
 #!/usr/bin/env bash

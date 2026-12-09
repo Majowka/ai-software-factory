@@ -28,17 +28,17 @@ source "$w/lanes.sh"
 for i in "\${!G_NAME[@]}"; do printf '%s:%s ' "\${G_NAME[\$i]}" "\${G_STATUS[\$i]}"; done; echo
 DRIVER
 t0=$SECONDS; out="$(bash "$w/driver.sh" 2>&1)"; dt=$((SECONDS - t0))
-check "all five gates recorded in the table order, base-sync kept" "[ \"\$out\" = 'base-sync:pass guards:pass go:pass bridge:pass alembic:pass backend:FAIL ' ]"
+check "all five gates recorded in the table order, base-sync kept" "[ \"\$out\" = 'base-sync:pass guards:pass frontend:pass go:pass bridge:pass alembic:pass backend:FAIL ' ]"
 # the first gate of each lane (go, guards) must have started before the other ended (1 s each): their start times are close
 check "three lanes overlap (the first gates of all lanes start within 1 s)" "[ \$(( \$(cat $w/start-guards) - \$(cat $w/start-go) )) -lt 900000000 ] && [ \$(( \$(cat $w/start-go) - \$(cat $w/start-guards) )) -lt 900000000 ] && [ \$(( \$(cat $w/start-alembic) - \$(cat $w/start-go) )) -lt 900000000 ]"
 out="$(VERIFY_GATE_LANES=2 bash "$w/driver.sh" 2>&1)"
-check "lanes=2: guards and alembic share a lane (alembic starts after the guards ended)" "[ \$(( \$(cat $w/start-alembic) - \$(cat $w/start-guards) )) -ge 900000000 ] && [ \"\$out\" = 'base-sync:pass guards:pass go:pass bridge:pass alembic:pass backend:FAIL ' ]"
+check "lanes=2: guards and alembic share a lane (alembic starts after the guards ended)" "[ \$(( \$(cat $w/start-alembic) - \$(cat $w/start-guards) )) -ge 900000000 ] && [ \"\$out\" = 'base-sync:pass guards:pass frontend:pass go:pass bridge:pass alembic:pass backend:FAIL ' ]"
 t0=$SECONDS; out="$(VERIFY_GATE_LANES=1 bash "$w/driver.sh" 2>&1)"; dt=$((SECONDS - t0))
 check "lanes=1: one after the other" "[ $dt -ge 5 ]"
-check "lanes=1: all gates recorded" "[ \$(grep -o ':' <<<\"\$out\" | wc -l) -eq 6 ]"
+check "lanes=1: all gates recorded" "[ \$(grep -o ':' <<<\"\$out\" | wc -l) -eq 7 ]"
 # fail fast: the guards fail, the backend lane does not run its gates (lanes=1: never starts them)
 rm -f "$w"/start-*; out="$(RED=guards VERIFY_GATE_LANES=1 bash "$w/driver.sh" 2>&1)"
-check "lanes=1: a red guards gate skips alembic and backend" "[ \"\$out\" = 'base-sync:pass guards:FAIL alembic:skip backend:skip go:pass bridge:pass ' ] && [ ! -e $w/start-backend ]"
+check "lanes=1: a red guards gate skips alembic and backend" "[ \"\$out\" = 'base-sync:pass guards:FAIL frontend:pass alembic:skip backend:skip go:pass bridge:pass ' ] && [ ! -e $w/start-backend ]"
 rm -f "$w"/start-*; out="$(VERIFY_FAIL_FAST=0 RED=guards VERIFY_GATE_LANES=1 bash "$w/driver.sh" 2>&1)"
 check "VERIFY_FAIL_FAST=0: backend runs after red guards" "grep -q 'backend:pass' <<<\"\$out\""
 # a lane that dies before it writes its records
@@ -52,7 +52,11 @@ cat > "$w/shard-driver.sh" <<DRIVER
 set -uo pipefail
 GATE_LOGS="$w/sh"; mkdir -p "\$GATE_LOGS"
 shard() { echo "\$1" >> "$w/shard-order"; ! grep -qw -- "\$1" <<<"\${RED_SHARDS:-}"; }
-f() { local rc=0
+ROOT="$w"; base_ref=HEAD; git() { echo basehash; }
+backend_manifest() { echo manifest; }
+backend_delta_files() { echo backend/tests/unit/api/test_y.py; }
+backend_delta_select() { cat "$w/delta-select" 2>/dev/null || return 1; }
+f() { local rc=0 deselect=()
 $(cat "$w/shards.sh")
 return "\$rc"; }
 f > /dev/null; echo "rc=\$?"
@@ -66,4 +70,27 @@ rm -f "$w/shard-order"; out="$(bash "$w/shard-driver.sh")"
 check "shards: after the fix it runs first, then all others" "[ \"\$(order)\" = 'unit-services unit-core unit-api unit-bridge ' ] && [ \"\$out\" = rc=0 ]"
 rm -f "$w/shard-order"; out="$(RED_SHARDS=unit-services bash "$w/shard-driver.sh")"; rm -f "$w/shard-order"; out="$(VERIFY_FAIL_FAST=0 RED_SHARDS=unit-services bash "$w/shard-driver.sh")"
 check "shards: VERIFY_FAIL_FAST=0 runs all in the fixed order" "[ \"\$(order)\" = 'unit-core unit-api unit-services unit-bridge ' ]"
+# Delta mode: after a passing full run (manifest + env on file) only the shards of the selected tests run, with those files only
+rm -f "$w/delta-select"; mkdir -p "$w/sh"
+env_sum="$( { sha256sum "$w/shard-driver.sh" 2>/dev/null; echo basehash; } | sha256sum | cut -d' ' -f1)"
+echo manifest > "$w/sh/backend.passed-manifest"; echo "$env_sum" > "$w/sh/backend.passed-env"
+printf 'tests/unit/services/test_x.py\ntests/unit/api/test_y.py\n' > "$w/delta-select"
+rm -f "$w/shard-order"; out="$(bash "$w/shard-driver.sh")"
+check "delta: only the shards that hold a selected test run" "[ \"\$(order)\" = 'unit-api unit-services ' ] && [ \"\$out\" = rc=0 ]"
+check "delta: the passed manifest is kept and a note is written" "[ -s $w/sh/backend.passed-manifest ] && grep -q '^delta:' $w/sh/backend.note"
+rm -f "$w/sh/backend.failed-shards" "$w/shard-order"; out="$(VERIFY_DELTA=0 bash "$w/shard-driver.sh")"
+check "delta: VERIFY_DELTA=0 runs the full gate" "[ \"\$(order)\" = 'unit-core unit-api unit-services unit-bridge ' ]"
+echo manifest > "$w/sh/backend.passed-manifest"; echo "$env_sum" > "$w/sh/backend.passed-env"; rm -f "$w/delta-select" "$w/shard-order"
+out="$(bash "$w/shard-driver.sh")"
+check "delta: a fix the selector refuses (shared file) runs the full gate" "[ \"\$(order)\" = 'unit-core unit-api unit-services unit-bridge ' ]"
+echo manifest > "$w/sh/backend.passed-manifest"; echo wrong > "$w/sh/backend.passed-env"; printf 'tests/unit/api/test_y.py\n' > "$w/delta-select"; rm -f "$w/shard-order"
+out="$(bash "$w/shard-driver.sh")"
+check "delta: a changed script or base branch runs the full gate" "[ \"\$(order)\" = 'unit-core unit-api unit-services unit-bridge ' ]"
+echo manifest > "$w/sh/backend.passed-manifest"; echo "$env_sum" > "$w/sh/backend.passed-env"; rm -f "$w/shard-order"
+out="$(RED_SHARDS=unit-api bash "$w/shard-driver.sh")"
+check "delta: a red delta test fails the gate and keeps the manifest" "[ \"\$out\" = rc=1 ] && [ -s $w/sh/backend.passed-manifest ]"
+echo manifest > "$w/sh/backend.passed-manifest"; echo "$env_sum" > "$w/sh/backend.passed-env"; rm -f "$w/shard-order"; rm -f "$w/sh/backend.failed-shards"
+printf 'tests/integration/test_z.py\n' > "$w/delta-select"
+out="$(bash "$w/shard-driver.sh")"
+check "delta: selected tests outside every shard: full gate, not an empty pass" "[ \"\$(order)\" = 'unit-core unit-api unit-services unit-bridge ' ]"
 [ "$fails" -eq 0 ] && echo "all ok" || { echo "$fails failed"; exit 1; }

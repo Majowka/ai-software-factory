@@ -41,7 +41,7 @@ Ingress (k3s: Traefik) / Route (OpenShift) ──► EventListener (Tekton Trigg
 | `pr-comment-agent` | a review on a factory pull request (not an approval, unless its summary mentions `@ai`); on any pull request of the repository (also human ones) a PR comment, review or inline review comment starting with `@ai`. One run per review, one active run per pull request | Reads the whole PR conversation and the failing CI logs of the head commit, pushes the requested change to the PR branch as a new commit of the bot (never a force push; or answers a question) and replies on the PR. `@ai fix` alone fixes the failing CI. Pull requests from forks are refused. |
 | `pr-review-agent` | a PR comment starting with `@ai review`, on any open pull request of the repository | Read-only technical review (correctness, security, tests, match with the linked issue) with the `code-review` skill, posted as one PR review: remarks on diff lines as inline comments, **request changes** when there is a blocker, otherwise a comment. **Approve** only in repositories listed in `REVIEW_APPROVE_REPOS` (`review.env` in `agent-config`, empty by default), with no blocker or major remark and every check of the commit green when the review is posted. A new review supersedes the previous one of the factory (its verdict dismissed, its inline comments hidden as outdated). Every remark quotes the line it points to; one whose quote is not in the checkout cannot block. Never pushes. Text after `@ai review` sets the focus. Also started by the factory itself for each pull request it would put on auto-merge (mode `auto`, section 6.14). |
 | `triage-agent` | an issue comment starting with `@ai triage` | Turns the issue (often business language) into a technical spec for the workers and writes no code: a comment of the bot `## Specyfikacja techniczna` (business goal, scope and out of scope, modules and files, acceptance criteria, dependencies, size S/M/L). Size L or several goals: label `requirements`. Unclear: at most 3 questions and label `ai:needs-human` (section 6.15). |
-| `requirements-agent` | the hourly `requirements-scan` CronJob, for open issues labeled `requirements` | Compares the requirements with the code and creates the task issues in dependency order, at most 3 open at a time (section 6.9). Each task issue then runs through `issue-agent`. |
+| `requirements-agent` | the hourly `requirements-scan` CronJob, for open issues labeled `requirements` | Compares the requirements with the code and creates the task issues in dependency order, at most 2 open at a time (section 6.9). Each task issue then runs through `issue-agent`. |
 
 Every pipeline starts with the `authorize` task, which goes on only when the author has `write`,
 `maintain` or `admin` permission on the repository (read through the GitHub App API), or is the GitHub
@@ -269,6 +269,7 @@ kubectl create secret generic github-app -n agents \
 kubectl create secret generic github-webhook-secret -n agents --from-literal=secret=<WEBHOOK_SECRET>
 kubectl create secret generic opencode-go -n agents --from-literal=api-key=<OPENCODE_GO_API_KEY>
 kubectl create secret generic claude-code-oauth -n agents --from-literal=token=<CLAUDE_CODE_OAUTH_TOKEN>
+# antigravity-auth: create it only after the agy login (see "agy login" below), not before
 ```
 
 Create the model secret of every engine you route tasks to; the keys are optional in the pods, so an
@@ -281,6 +282,15 @@ engine without its secret only fails when a task is actually sent to it.
   Enterprise); it is not stored anywhere else. The token shares the usage limits of that subscription,
   so parallel agent runs count against your own Claude usage. For heavy use an API key
   (`ANTHROPIC_API_KEY`) is the alternative. Put a reminder in your calendar before the token expires.
+- **agy login (optional, last resort)**: on a Linux machine (WSL works) install Antigravity CLI
+  (`curl -fsSL https://antigravity.google/cli/install.sh | bash`), run `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true agy`
+  and sign in with the Google account of your Google AI Pro plan. The login is then a file under
+  `~/.gemini/antigravity-cli/antigravity-oauth-token`. Create the secret after the login, from that file alone
+  (the rest of the directory is not needed; checked with agy 1.5.25 in an empty home):
+  `f=~/.gemini/antigravity-cli/antigravity-oauth-token; test -s "$f" && kubectl create secret generic antigravity-auth -n agents --from-literal=auth.tgz.b64="$(tar czf - -C ~ .gemini/antigravity-cli/antigravity-oauth-token | base64 -w0)"`.
+  On Windows and macOS agy keeps the login in the system keyring, which cannot be copied.
+  agy uses the Antigravity quota of that account (refreshed every 5 hours within a weekly limit, shared with
+  your own Antigravity use); using it from a server may break Google's terms, so it is off unless you set it up.
 
 **Private images.** If the agent image is private, create a pull secret and
 attach it to the `pipeline` service account:
@@ -386,6 +396,7 @@ mounted at `/config`:
 | `agent-home.sh` | Installs the fetched skills for both engines. |
 | `opencode.json` | OpenCode permissions and the OpenCode Go provider (key from `OPENCODE_API_KEY`). |
 | `claude-settings.json` | Claude Code permissions, the same rules as `opencode.json`. |
+| `agy-settings.json` | agy permissions: commands and files allowed, web, browser and MCP denied. The command denials (`git commit`, `git push`, `gh`) match only the start of the command line, so `git -c k=v commit` or `sh -c '...'` still run: defense in depth, not a guard. The real guard is that the agent step holds no push credentials. |
 | `gh-app-token.sh` | Mints a GitHub App installation token (valid 1h). |
 | `ci-failures.sh` | Failed checks of a commit with their log tails, as Markdown (section 6.10). |
 | `requirements-lib.sh` | Helpers of the requirements scan and the requirements agent. |
@@ -394,7 +405,7 @@ mounted at `/config`:
 
 | Task | Where | Default engine |
 |---|---|---|
-| `PLAN` | `plan` step of the three event pipelines | `claude` (`opus`) |
+| `PLAN` | `plan` step of the three event pipelines | `claude` (`sonnet`; `opus` only for size L, `CLAUDE_MODEL_PLAN_L`) |
 | `IMPLEMENT` | `agent` step of the three event pipelines | `opencode`; `claude` (`sonnet`) for bug issues |
 | `FIX` | build-fix attempts and self-review fixes in `verify-build` | `opencode` |
 | `CI_FIX` | `agent` step of `pr-comment-agent` started by a failed CI check (section 6.10) | `opencode` |
@@ -408,7 +419,7 @@ AGENT_ENGINE_IMPLEMENT=opencode
 AGENT_ENGINE_IMPLEMENT_BUG=claude       # bug issues (labels as in regression-test.sh): <VAR>_<TASK>_BUG first
 OPENCODE_MODEL=opencode-go/deepseek-v4.1-flash # per task: OPENCODE_MODEL_<TASK>
 CLAUDE_MODEL=sonnet                     # per task: CLAUDE_MODEL_<TASK>
-CLAUDE_MODEL_PLAN=opus
+CLAUDE_MODEL_PLAN=sonnet                # no size: Sonnet; CLAUDE_MODEL_PLAN_L=opus for size L
 ```
 
 **Fallback.** A task routed to `claude` runs on OpenCode instead when the `claude-code-oauth` secret is missing, or
@@ -423,6 +434,7 @@ To move a task to the other engine, change its line and `kubectl apply -k agents
 | Label | Effect |
 |---|---|
 | `engine:claude` / `engine:opencode` | every task of this issue or PR runs on that engine |
+| `engine:opencode-free` | implement, fix and ci-fix only: DeepSeek V4.1 Flash Free (OpenCode Zen, no key), own Lease `llm-block-opencode-free`; refused, hung or failed: Claude Haiku |
 | `engine-<task>:<engine>` | one task only, e.g. `engine-implement:opencode`, `engine-plan:claude`, `engine-ci-fix:opencode` |
 
 The task-specific label wins over `engine:...`, and both win over `routing.env`. The `prepare` steps read
@@ -579,7 +591,7 @@ The `new-issue` EventListener has eight triggers (plus two internal events of th
 
 | Trigger | GitHub event | CEL filter (all conditions) | Template, pipeline |
 |---|---|---|---|
-| `new-issue` | `issues` | action `opened`, issue **without** the `manual` or `requirements` label, repository on the automatic list (only `Majowka/ai-software-factory`; other repositories start runs with `@ai` comments only) | `new-issue`, `issue-agent` |
+| `new-issue` | `issues` | action `opened`, issue **without** the `manual` or `requirements` label, repository on the automatic list (`Majowka/ai-software-factory`, `Majowka/mesh-manager`, `Majowka/infrastructure`; other repositories start runs with `@ai` comments only) | `new-issue`, `issue-agent` |
 | `issue-comment` | `issue_comment` | action `created`, issue open, **not a pull request**, not a bot, **body starts with `@ai`, but not `@ai triage`** | `issue-comment`, `issue-comment-agent` |
 | `issue-triage` | `issue_comment` | action `created`, issue open, **not a pull request**, not a bot, **body is `@ai triage` (optionally followed by answers or instructions)** | `triage`, `triage-agent` |
 | `pr-review-comment` | `pull_request_review_comment` | action `created`, PR open, not a bot, **body starts with `@ai`** (other inline comments reach the agent through their review) | `pr-comment`, `pr-comment-agent` |
@@ -587,7 +599,7 @@ The `new-issue` EventListener has eight triggers (plus two internal events of th
 | `pr-conversation-comment` | `issue_comment` | action `created`, open **pull request** (any author), not a bot, **body starts with `@ai`, but not `@ai review`** | `pr-comment`, `pr-comment-agent` |
 | `pr-review-request` | `issue_comment` | action `created`, open **pull request** (any author, also humans), not a bot, **body is `@ai review` (optionally followed by a focus)** | `pr-review`, `pr-review-agent` |
 | `pr-auto-review` | `pull_request` | action `opened`, `ready_for_review` or `synchronize`, PR open and **not a draft**, author is a person (not a bot), head in the **same repository** (no fork), base is the default branch. Only repositories in `REVIEW_AUTO_REPOS` (relay variable and `review.env`, empty in the code; `review.env` lists `Majowka/infrastructure` since 2026-11-30 (observation)). Mode `observe`; the review is **posted** when `REVIEW_AUTO_PUBLISH=1` (`review.env`, on since 2026-11-30), else only logged | `pr-review`, `pr-review-agent` (mode `observe`) |
-| `ci-failure` | `check_suite` | action `completed`, conclusion `failure`, `timed_out` or `startup_failure`, belongs to a pull request of the same repository, branch `issue-*` (PR author and attempt limit checked in `prepare`) | `ci-fix`, `pr-comment-agent` (mode `ci-fix`) |
+| `ci-failure` | `check_suite` | action `completed`, conclusion `failure`, `timed_out` or `startup_failure`, belongs to a pull request of the same repository, branch `issue-*`, `renovate/*` or `dependabot/*` (PR author: factory bot, `renovate[bot]` or `dependabot[bot]`; the attempt limit is checked in `prepare`) | `ci-fix`, `pr-comment-agent` (mode `ci-fix`) |
 
 **Automatic review, observation (`pr-auto-review`).** The webhook relay (`REVIEW_AUTO_REPOS` in `workers/github-openbot-relay`) forwards these `pull_request` events only for the listed repositories, and `prepare` checks `REVIEW_AUTO_REPOS` of `review.env` again (`Majowka/infrastructure`). The run is named `pr-review-agent-obs-<repo id>-<pr>-<head 12>`: a redelivery or a second event for the same commit (`opened`, then `ready_for_review`) is the same run. The author of the pull request must pass `authorize-author` (write access). Mode `observe` reviews like `@ai review`, but with `REVIEW_AUTO_PUBLISH!=1` it writes **nothing** to GitHub: no review, comment, reaction, advice comment, approval, auto-merge, fix round or failure comment. `review-publish.sh` prints one `observe:` line (verdict, blockers, majors, findings, approve-gate class, what it would have posted) into the log of the run and the same facts into the field `observe` of the run log entry (result `observe` of the publish task). Observe runs are invisible to reconcile, run-status and the task claim of run-dispatcher: no label, card, status comment, resume, Lease or outcome comes from them. Repositories of `FACTORY_REPO_IDS` (ai-software-factory, mesh-manager) are not forwarded by this path. The runs count as automatic reviews of run-dispatcher (switch `review`: newest per pull request, 3 per day, debounce, low priority). With `REVIEW_AUTO_PUBLISH=1` (`review.env`) `review-publish.sh` posts the review like `@ai review` does (comment, **request changes** for a blocker, class B advice comment, older reviews of the factory superseded) under the header "Automatic review of this pull request"; it never changes auto-merge and starts no fix round, and approves only where `REVIEW_APPROVE_REPOS` allows (empty). Without it nothing is posted. Approving is a separate step and stays off. `agents/tests/trigger-filter-test.sh` and `review-gate-test.sh` cover the filter and the mode.
 
@@ -712,7 +724,7 @@ CronJob requirements-scan (every hour, no AI)
   (task text and dependencies) in a hidden marker together with a hash of the requirements text. Task issues carry the
   label `req-<number>` and a marker `<!-- requirements:<number>:<task id> -->`.
 - **Order.** The agent writes tasks with `depends_on`. `create-issues` only creates a task when every dependency is
-  closed (so the agent starts from a `master` that contains the result), and never more than `max-open` (default 3) task
+  closed (so the agent starts from a `master` that contains the result), and never more than `max-open` (default 2) task
   issues open at a time. Task issues are not labeled `manual`, so `new-issue` starts an agent for each of them.
 - **Engine.** The analysis is task `REQUIREMENTS`. Task issues inherit the `engine...` labels of the requirements issue,
   so one label on the requirements issue routes all of its tasks.
@@ -790,9 +802,15 @@ The fields are described in `run-log.sh` in `agent-config`.
 `agent-tasks.jsonl` has `i` input, `o` output, `r` reasoning, `cr` cache read, `cw` cache write, `t` the sum of the five, `usd`
 the cost the engine reports (for a Claude subscription a list price, not a bill). Every post of the factory ends with a
 footer (`usage-footer.sh`): the plan comment (plan), the pull request description and the issue / PR reply (everything
-since the plan), the review (review) and the questions of the plan step. A task is shown in one post only, and the hidden
-`<!-- ai-factory:usage {...} -->` marker carries the sums. The run log entry has `tokens` for the whole run;
+since the plan), the review (review) and the questions of the plan step. The visible text of the pull request description lists
+every phase of the run (plan included). The hidden `<!-- ai-factory:usage {...} -->` marker carries the sums of the tasks that
+no earlier post reported (`t`, `usd`, `tasks`: a task counts once when markers are summed); in the publish post `run` has the
+whole run (plan included), for tools that want the cost of the pull request. The run log entry has `tokens` for the whole run;
 `run_log_usage <entries> [repo [issue]]` (run-log.sh) sums them per issue with its pull requests, reviews and fix rounds.
+When a later run refreshes the description (`pr_body_refresh`), `usage_footer_total` (usage-footer-total.sh) rebuilds the footer
+as the sum of all runs on the pull request, one entry per run; the marker then has `runs: [{id, t, s, usd, tasks}]` and `run`
+with the totals. The status comment (render.jq) shows the wait before a stage ("waited 28 min for a pod or slot") and, in the
+heading of an ended run, working and waiting time: working + waiting = the total.
 The status comment of an issue / PR (run-status) ends with the running total of tokens of the task: every finished run adds its `tokens`, and the total lives in the comment (hidden `<!-- ai-factory:usage-total {...} -->`), so it survives restarts and the pruner. Tokens of a task whose engine was killed (timeout) are not known. The spec comment of `@ai triage` has no footer: the
 workers parse it.
 
@@ -833,7 +851,7 @@ name) and annotation `ai-factory/task` (`<repo>#<nr>`). The switch `lease` (see 
 Leases but starts runs by the old rule (one `pr-comment-agent` run per pull request) and only logs a resume over the
 budget; `enforce` applies both.
 
-**Limits of automatic reviews (switch `review`).** Of the automatic review runs (`pr-review-agent`, `mode=auto` or `observe`) of one pull request only the newest counts: run-dispatcher deletes an older waiting one and cancels an older active one (a push made its head commit old). A waiting one starts after `REVIEW_DEBOUNCE_SECONDS` (300 in the Deployment), never while an engine is used up (`llm-block`), and after every other waiting run. At most `REVIEW_MAX_PER_DAY` (3) of them start per pull request in `REVIEW_WINDOW_SECONDS` (24 h), counted in annotation `ai-factory/review-starts` of the Lease of the pull request; a run over the limit is deleted, so the pull request is left to a person (no auto-merge). `@ai review` by a person is counted but never limited or superseded.
+**Limits of automatic reviews (switch `review`).** Of the automatic review runs (`pr-review-agent`, `mode=auto` or `observe`) of one pull request only the newest counts: run-dispatcher deletes an older waiting one and cancels an older active one (a push made its head commit old). A waiting one starts after `REVIEW_DEBOUNCE_SECONDS` (60 in the Deployment), never while an engine is used up (`llm-block`), and after every other waiting run. At most `REVIEW_MAX_PER_DAY` (3) of them start per pull request in `REVIEW_WINDOW_SECONDS` (24 h), counted in annotation `ai-factory/review-starts` of the Lease of the pull request; a run over the limit is deleted, so the pull request is left to a person (no auto-merge). `@ai review` by a person is counted but never limited or superseded.
 
 **Switches, heartbeat, write budget.** ConfigMap `reconcile-mode` (`agents/reconcile/reconcile-mode.yaml`, mounted
 into both containers, read on every tick, so a change needs no restart) has one switch per feature of the task
@@ -847,8 +865,8 @@ the shared volume): 300 an hour (of 400 for the factory; 100 stay for the agents
 points remain.
 
 **State labels (mirror).** With the switch `mirror` (`observe` for now) `reconcile` keeps exactly one state label on
-every task's issue and its pull request (`agents/reconcile/mirror.sh`): `ai:working` (a run waits or works, or a resume
-is due), `ai:queued` (a run waits for an engine's used-up limit), `ai:review` (open pull request), `ai:merge`
+every task's issue and its pull request (`agents/reconcile/mirror.sh`): `ai:working` (a released run works), `ai:queued` (a run waits: PipelineRunPending without a free slot,
+`not-before`, a resume is due, or an engine's used-up limit), `ai:review` (open pull request), `ai:merge`
 (auto-merge on), `ai:done` (closed as completed or merged; not planned / duplicate: "anulowane"), `ai:needs-human`
 (questions, a failure without a resume, a cancelled run, or the pull request closed without a merge; entering it posts
 a new comment with a transition marker and assigns `NEEDS_HUMAN_ASSIGNEE`, and once a day a digest of these tasks goes
@@ -913,9 +931,9 @@ the same GraphQL request as the label swap (and puts the issue on the board), an
 card back in its label's column (re-read first: a card a person moved meanwhile is left alone, and so is a card moved
 in the last `MIRROR_DEBOUNCE` + 60 s or whose task has a person's move the label has not followed yet; Etap, Silnik, Porażka and PR
 each only when it changed (an empty one cleared) and under 70 % of the write budget). Order of work: runs start oldest request first (FIFO by the
-time the run was created), not by a card's position in a column. A task waiting for a free slot is W pracy
-(`ai:working`); W kolejce holds a task only between a person's move and its run, and while its run waits for an
-engine's used-up limit (Powód "czeka na limit do X"). A person's card move arrives as a `projects_v2_item` `edited`
+time the run was created), not by a card's position in a column. A task waiting for a free slot is W kolejce
+(`ai:queued`, Powód "w kolejce"), W pracy only once the run is released; W kolejce also holds a task between a person's move
+and its run, and while its run waits for an engine's used-up limit (Powód "czeka na limit do X"). A person's card move arrives as a `projects_v2_item` `edited`
 delivery (Worker `FACTORY_PROJECT_IDS`, EventListener trigger `wake`) and is the same move as the label: Backlog,
 Triage and W kolejce by someone with write on the item's repository, anything else is taken back. Draft issues, bots
 and other projects are ignored. Setup (enforce, once): the title, the eight columns and the fields are created when
@@ -937,6 +955,25 @@ that scope, the full token is used and the refusal is logged.
 A task of a repository outside `FACTORY_REPOS` (a `FACTORY_ALL_REPOS` run, e.g. `@ai review` on another repository of the
 installation) is not read by reconcile (that token cannot): it is its own task, not `unknown`, so its waiting run is
 started like any other instead of staying `PipelineRunPending` for ever; the run itself uses the full installation token.
+
+**Router (`ROUTER=on`).** For a task without an `engine` label, a fixed engine (reviews) or a `.factory/factory.yaml` engine,
+`agent-run.sh` scores every engine that has credentials and is not blocked: `remaining x speed x home bonus`, and the best one
+runs the task (the fallbacks stay). `remaining`: OpenCode from its usage endpoint, agy from `agy -p /usage` (no tokens; 0 under the
+`AGY_MIN_*` reserve), both counted as full while half is left; Claude 0 above the hard threshold, `ROUTER_CLAUDE_SOFT` (0.4) above
+`CLAUDE_MIX_5H_PCT` / `CLAUDE_MIX_7D_PCT` (35 / 50, Lease `llm-block-claude-soft`), else 1. `speed` counts only on the critical path
+(`ROUTER_CRITICAL`: plan, implement, fix, ci-fix): `ROUTER_SPEED_AGY` 0.6, because agy's plan on mesh-manager takes 150-310 s;
+triage, requirements and the rest pay no speed penalty, and a tie there goes to agy before Claude. The decision and its reason are
+in the task log (`Router: ...`) and in the run log (`route`). `ROUTER=off` (the default without routing.env) routes as before.
+Tests: `agents/tests/router-test.sh`.
+
+**Router for the independent review (`ROUTER_REVIEW=on`).** `review_request` (review-gate.sh) picks the reviewer as the best engine
+other than the implementing one by the engines' Leases (OpenCode and agy 0 while blocked, Claude 0 / `ROUTER_CLAUDE_SOFT` above its
+hard / mix threshold, else 1); each score is multiplied by `ROUTER_REVIEW_SPEED_<ENGINE>` (agy 1.2: the review does not count to the run time, so agy reviews while its window is free, above the `AGY_MIN_*` reserve, and Claude keeps the weekly limit; Claude is the fallback when an agy review cannot run). `ROUTER_REVIEW_SPEED_AGY=0.8` switches back: agy reviews only when Claude is above its mix threshold (0.4) or the others are out. agy can review (Kamil, 2026-12-07):
+the `pr-review-agent` review step gets `AGY_AUTH`, the review skill is appended to agy's prompt file (agy has no skill tool), and the
+review has no silent fallback inside agent-run.sh (`AGENT_NO_FALLBACK`), but an agy review that cannot run (usage below the reserve, no login) is retried at once on the next engine by the review step (see "A lost review is a factory bug", #391).
+`AUTO_REVIEW_ENGINE_FOR_AGY=claude` is the default when agy implemented. `ROUTER_REVIEW=off`: the `AUTO_REVIEW_ENGINE_FOR_*` mapping as before.
+
+**A lost review is a factory bug.** If the review step of `pr-review-agent` ends with a limit, a missing login or a missing token (exit 75, 2, 126, 127) and wrote no `review.md`, it retries at once on the next engine (order agy, OpenCode, Claude) that is not the implementer, not yet tried, has credentials and no `llm-block` Lease. When no independent engine is left, the implementing engine reviews as the last resort (publish says the review is less independent). The engine that really reviewed is the `engine` result of the review task, and publish takes it from there. Tests: `agents/tests/review-retry-test.sh`.
 
 **Claude usage threshold.** The Claude Max subscription is shared with people: when Claude Code warns that the 5-hour
 window is at `CLAUDE_MAX_5H_PCT` (50) % or the week at `CLAUDE_MAX_7D_PCT` (70) % (routing.env), `agent-run.sh` reports
@@ -987,6 +1024,16 @@ Two controllers write this Lease, both under the `run-dispatcher` account (the d
 `reconcile` from agents' reports), through one writer (`agents/reconcile/llm-block.sh`): one format, an update at the
 read `resourceVersion`, and a block is never shortened (only a later `until` is written; it ends by itself when `until`
 passes). To lift the block by hand: `kubectl delete lease llm-block-opencode -n <namespace>`.
+
+**Last resort: agy.** With `LLM_LAST_RESORT=agy` (and the secret `antigravity-auth`), a task that neither OpenCode nor
+Claude Code could take because of a usage limit runs once more with agy, one task at a time (`LLM_SLOTS_AGY`, 1).
+A used-up Antigravity quota ("You have exhausted your quota on this model") closes Lease `llm-block-agy` until the reset
+time in the message, or for `LLM_QUOTA_PROBE_SECONDS`. Every agy task logs one line `agy: status …, N turns, T s, usage
+{…}` and its tokens go to `agent-tasks.jsonl`, so the real capacity of the plan can be read from there. Empty
+`LLM_LAST_RESORT` turns it off.
+Tasks with a fixed engine and no fallback (`AGENT_NO_FALLBACK=1`, such as the independent PR review) never go to agy: they
+fail on a usage limit. The login (`AGY_AUTH`) is given to the steps that run the implementing agent, not to the review or the
+verify (build and test of repository code) steps, because a prompt-injected agent or a repository build can read it.
 
 **Auto-resume.** A run of `issue-agent`, `issue-comment-agent` or `pr-comment-agent` (`RUN_RESUME_PIPELINES`) that
 failed on a cause that may pass is started again from the beginning, at most `RUN_RESUME_MAX` (2) times per request,

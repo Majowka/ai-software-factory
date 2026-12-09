@@ -21,6 +21,7 @@ key factory-overlay.sh > "$w/config/factory-overlay.sh"
 key triage-spec.sh > "$w/config/triage-spec.sh"
 key plan-spec.sh > "$w/config/plan-spec.sh"
 key agent-run.sh | sed -e "s#/config/#$w/config/#g" -e "s#/workspace/#$w/workspace/#g" > "$w/agent-run.sh"
+mkdir -p "$w/config"; key agent-policy.sh > "$w/config/agent-policy.sh"
 printf 'AGENT_ENGINE_DEFAULT=opencode\nAGENT_ENGINE_PLAN=claude\nOPENCODE_MODEL=opencode-go/deepseek-v4.1-flash\nCLAUDE_MODEL=sonnet\nCLAUDE_MODEL_PLAN=opus\n' > "$w/config/routing.env"
 : > "$w/config/review.env"
 opfile() { # <mode>

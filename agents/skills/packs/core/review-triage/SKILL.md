@@ -1,6 +1,6 @@
 ---
 name: review-triage
-description: Triage review remarks on a pull request before changing code. Use when a comment or review on a PR asks for changes: check each remark against the code, accept or reject it with a reason, and report point by point in a fixed format.
+description: "Triage review remarks on a pull request before changing code. Use when a comment or review on a PR asks for changes: check each remark against the code, accept or reject it with a reason, and report point by point in a fixed format."
 ---
 
 # Review triage

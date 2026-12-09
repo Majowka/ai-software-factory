@@ -44,6 +44,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.parse
 
 import yaml
 
@@ -79,7 +80,7 @@ OPERATOR_DEFAULTS = {
     "FACTORY_ALLOWED_SKILL_PACKS": "",
     "FACTORY_SKILL_PACKS_DEFAULT": "",
     "FACTORY_SKILL_PACKS": "",
-    "FACTORY_SKILLS_AUTODETECT": "off",   # on: packs of the languages found in the repository (go.mod -> go, pyproject.toml -> python)
+    "FACTORY_SKILLS_AUTODETECT": "off",   # on: packs of the languages found in the repository (go.mod -> go, pyproject.toml -> python, package.json/tsconfig.json -> typescript)
     "FACTORY_SKILLS_MODE": "observe",   # observe: the selection is only logged; enforce: the packs are installed
 }
 # Keys that belong to the operator: named so that the warning says why they are ignored
@@ -466,7 +467,8 @@ def v_skills(res, d, op):
 
 # Files that show the language of (a part of) a repository, anywhere in its tree up to STACK_MAX_DEPTH directories deep
 STACK_MARKERS = {"go.mod": "go", "pyproject.toml": "python", "setup.py": "python", "setup.cfg": "python",
-                 "pytest.ini": "python", "tox.ini": "python", "requirements.txt": "python"}
+                 "pytest.ini": "python", "tox.ini": "python", "requirements.txt": "python",
+                 "package.json": "typescript", "tsconfig.json": "typescript"}
 STACK_SKIP_DIRS = {"vendor", "node_modules", "testdata", "third_party", "site-packages", ".git", ".venv", "venv"}
 STACK_MAX_DEPTH = 4
 
@@ -651,7 +653,7 @@ def resolve_task_key(repo, number):
             if not re.match(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}$", login):
                 return key
             perm = gh_json(f"repos/{repo}/collaborators/{login}/permission")
-            if not isinstance(perm, dict) or perm.get("permission") not in ("admin", "write"):
+            if not isinstance(perm, dict) or perm.get("permission") not in ("admin", "maintain", "write"):
                 return key
         return f"{repo}#{m.group(1)}"
     except (RuntimeError, ValueError, OSError):
@@ -707,6 +709,8 @@ SIZE_CMD = re.compile(r"\A@ai[ \t\r\n\f]+(?i:size[ \t\r\n\f]+([sml]))[ \t\r\n\f]
 # `@ai implement` came a minute after `@ai size`, the run loaded the Lease at 12:33:57 and the size was written at 12:34:30)
 SIZE_WAIT_SECONDS = int(os.environ.get("FACTORY_SIZE_WAIT_SECONDS", "240") or 0)
 SIZE_POLL_SECONDS = 10
+# CMD_BOT_ALLOW of agents/reconcile/commands.sh: "login@owner/repo" pairs of a Bot whose size command the reconciler applies
+CMD_BOT_ALLOW = os.environ.get("CMD_BOT_ALLOW", "klaudiuszai[bot]@Majowka/factory-canary").split()
 
 
 def pending_size_command(repo, numbers, ann):
@@ -727,7 +731,12 @@ def pending_size_command(repo, numbers, ann):
         except (RuntimeError, ValueError, OSError):
             continue
         for c in items if isinstance(items, list) else []:
-            if not isinstance(c, dict) or (c.get("user") or {}).get("type") == "Bot":
+            if not isinstance(c, dict):
+                continue
+            user = c.get("user") or {}
+            login = user.get("login") or ""
+            allowed_bot = user.get("type") == "Bot" and f"{login}@{repo}" in CMD_BOT_ALLOW
+            if user.get("type") == "Bot" and not allowed_bot:
                 continue
             m = SIZE_CMD.match(c.get("body") or "")
             # The comment the Lease names is applied, whatever its updated_at says now. Others count by created_at: updated_at also
@@ -736,7 +745,7 @@ def pending_size_command(repo, numbers, ann):
             if c.get("id") == cur.get("comment_id"):
                 continue
             at = str(c.get("created_at") or "")
-            if m and at > cur_at and (best is None or at > best[0]) and can_write(repo, (c.get("user") or {}).get("login") or "", perms):
+            if m and at > cur_at and (best is None or at > best[0]) and (allowed_bot or can_write(repo, login, perms)):
                 best = (at, c.get("id"), m.group(1).lower())
     return best[1:] if best else None
 
@@ -748,7 +757,7 @@ def can_write(repo, login, cache):
         if re.match(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}$", login):
             try:
                 perm = gh_json(f"repos/{repo}/collaborators/{login}/permission")
-                ok = isinstance(perm, dict) and perm.get("permission") in ("admin", "write")
+                ok = isinstance(perm, dict) and perm.get("permission") in ("admin", "maintain", "write")
             except (RuntimeError, ValueError, OSError):
                 ok = False
         cache[login] = ok
@@ -939,7 +948,7 @@ def load(repo, outdir, op):
         if not branch:
             raise RuntimeError("no default branch")
         meta["default_branch"] = branch
-        head = gh_json(f"repos/{repo}/commits/{branch}")
+        head = gh_json(f"repos/{repo}/commits/{urllib.parse.quote(branch, safe='')}")
         sha = (head or {}).get("sha", "")
         if not re.fullmatch(r"[0-9a-f]{40}", sha):
             raise RuntimeError("no commit of the default branch")

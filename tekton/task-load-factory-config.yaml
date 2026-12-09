@@ -49,7 +49,12 @@ spec:
       computeResources:
         requests:
           cpu: 10m
-          memory: 64Mi
+          # As the first pod that uses `work` it binds the local-path volume to its node, and every later pod of the
+          # run must fit there. The request must be at least that of the heaviest later pod: verify (gitops patches its
+          # request to 2Gi, apps/ai-factory/manifests/kustomization.yaml; 1280Mi from #363 was below it, audit 2026-12-07 K4).
+          # Keep the two in step: a verify that does not fit on the volume's node waits in Pending
+          # (mesh-manager#7114: 10 min Pending on a node with 97% of memory requested).
+          memory: 2Gi
       env:
         - name: GITHUB_APP_ID
           valueFrom:

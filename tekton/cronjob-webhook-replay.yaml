@@ -55,7 +55,7 @@ spec:
                 - name: READ_HOURS
                   value: "6"
                 - name: MAX_PAGES
-                  value: "10"
+                  value: "100"
                 - name: MAX_REPLAYS
                   value: "5"
                 - name: MAX_ATTEMPTS
