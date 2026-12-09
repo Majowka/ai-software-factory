@@ -59,6 +59,89 @@ run AGENT_ENGINE_FIXED=gemini AGENT_NO_FALLBACK=1
 [ "$rc" != 0 ] && [ ! -s "$w/calls" ] || fail "unknown fixed engine must fail"
 ok "unknown fixed engine fails"
 
+# --- engine:opencode-free: implement only, no Go key, titles on the same model, Claude Haiku when refused ---
+cp "$w/workspace/agent-labels" "$w/labels.bak"; printf 'engine:opencode-free\n' > "$w/workspace/agent-labels"
+runi() { : > "$w/calls"; : > "$w/log"; rc=0; t="$1"; shift
+  (cd "$w/repo" && env PATH="$w/bin:$PATH" HOME="$w/home" AGENT_NO_FALLBACK= AGENT_ENGINE_FIXED= "$@" bash "$w/agent-run.sh" "$t" 60 "$w/log" prompt > /dev/null 2>&1) || rc=$?; }
+stub opencode 'echo "key=${OPENCODE_API_KEY:-unset} cfg=${OPENCODE_CONFIG_CONTENT:-unset} args=$*" > "'$w'/free-env"; head -c 600 /dev/zero | tr "\0" x'
+stub claude 'echo "$*" > "'$w'/free-claude"; echo "{\"type\":\"result\",\"result\":\"ok\"}"'
+m=opencode/deepseek-v4.1-flash-free
+runi implement OPENCODE_API_KEY=gokey CLAUDE_CODE_OAUTH_TOKEN=t
+[ "$rc" = 0 ] && grep -q "key=unset cfg={\"small_model\":\"$m\"} args=run -m $m\$" "$w/free-env" && ! called claude || fail "free implement (rc $rc): $(cat "$w/free-env" "$w/log")"
+ok "free implement: free model, Go key removed, small_model pinned"
+# slower than the cap: Claude takes the task
+cp "$w/config/routing.env" "$w/routing.bak" 2>/dev/null || : > "$w/routing.bak"
+echo 'OPENCODE_FREE_MAX_SECONDS=2' >> "$w/config/routing.env"
+stub opencode 'sleep 20'; : > "$w/free-claude"
+runi implement CLAUDE_CODE_OAUTH_TOKEN=t
+[ "$rc" = 0 ] && [ -s "$w/free-claude" ] && grep -q "falling back to Claude Code" "$w/log" || fail "slow free model (rc $rc): $(cat "$w/log")"
+ok "free implement over the cap: Claude takes the task"
+cp "$w/routing.bak" "$w/config/routing.env"
+runi review CLAUDE_CODE_OAUTH_TOKEN=t
+! grep -q "Engine from label" "$w/log" || fail "the free label must not apply to a review"
+ok "free label ignored for a review"
+stub opencode 'echo "AI_APICallError: Free usage limit reached."; exit 1'
+runi implement CLAUDE_CODE_OAUTH_TOKEN=t
+[ "$rc" = 0 ] && called opencode && called claude && grep -q -- "haiku" "$w/free-claude" || fail "refused free model must go to Haiku (rc $rc): $(cat "$w/log")"
+ok "free model refused: Claude Haiku does the task"
+cp "$w/labels.bak" "$w/workspace/agent-labels"
+
+# --- free model by default: implement of size S/M on FREE_DEFAULT_REPOS, bugs included, no label needed ---
+: > "$w/workspace/agent-labels"
+cp "$w/config/routing.env" "$w/routing.bak"
+printf 'AGENT_ENGINE_DEFAULT=claude\nAGENT_ENGINE_IMPLEMENT=claude\nAGENT_ENGINE_IMPLEMENT_BUG=claude\nFREE_DEFAULT_SIZES="S M"\nFREE_DEFAULT_REPOS=Majowka/mesh-manager\nLLM_RATE_RETRIES=0\n' > "$w/config/routing.env"
+stub opencode 'echo "args=$*" > "'$w'/free-env"; head -c 600 /dev/zero | tr "\0" x'
+stub claude 'echo "{\"type\":\"result\",\"result\":\"ok\"}"'
+fsize() { printf 'factory_size() { echo %s; }\nis_bug() { return %s; }\n' "$1" "$2" > "$w/config/regression-test.sh"; }
+fsize S 0; runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+[ "$rc" = 0 ] && called opencode && ! called claude && grep -q "by default (size S" "$w/log" || fail "bug S on mm must go to the free model (rc $rc): $(cat "$w/log")"
+ok "default free: size S bug on mesh-manager"
+fsize L 1; runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+called claude && ! called opencode || fail "size L must stay on routing.env"
+ok "default free: size L stays on Claude"
+fsize S 1; runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/other
+called claude && ! called opencode || fail "another repository must stay on routing.env"
+ok "default free: other repository stays on Claude"
+fsize S 1; runi review CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+! grep -q "by default" "$w/log" || fail "review must not default to free"
+ok "default free: not for a review"
+printf 'engine:claude\n' > "$w/workspace/agent-labels"; fsize S 1; runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+called claude && ! called opencode || fail "an explicit label must win"
+ok "default free: explicit engine label wins"
+# no size from the bundle: the plan's own size (plan.json, status ok) decides
+fsize "" 1; printf '{"size":"M"}\n' > "$w/workspace/out/plan.json"; echo ok > "$w/workspace/out/plan-json-status"; : > "$w/workspace/agent-labels"
+runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+called opencode && ! called claude && grep -q "by default (size M" "$w/log" || fail "plan.json size M must pick the free model (rc $rc): $(cat "$w/log")"
+ok "default free: size from plan.json"
+echo invalid > "$w/workspace/out/plan-json-status"; runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+called claude && ! called opencode || fail "an invalid plan.json must not pick the free model"
+ok "default free: invalid plan.json stays on Claude"
+# dependency work stays on free but with the longer cap: a plan that touches a manifest or lock file, and a dependency PR
+fsize S 1; printf '{"size":"S","files":["frontend/package.json","frontend/src/a.ts"]}\n' > "$w/workspace/out/plan.json"; echo ok > "$w/workspace/out/plan-json-status"
+runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+called opencode && ! called claude && grep -q "dependency work, cap 900 s" "$w/log" || fail "a plan touching package.json must use free with cap 900 (rc $rc): $(cat "$w/log")"
+ok "default free: plan with a manifest uses free with the longer cap"
+printf '{"size":"S","files":["frontend/src/a.ts"]}\n' > "$w/workspace/out/plan.json"
+runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+called opencode && ! called claude || fail "a plan without manifests must pick the free model"
+ok "default free: plan without a manifest picks free"
+: > "$w/workspace/dep-pr"; fsize "" 1; runi fix CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+called opencode && ! called claude && grep -q "dependency work, cap 900 s" "$w/log" || fail "a dependency PR fix must use free with cap 900"
+rm -f "$w/workspace/dep-pr"
+ok "default free: dependency PR uses free with the longer cap"
+rm -f "$w/workspace/out/plan.json" "$w/workspace/out/plan-json-status"
+# a fix on a PR has no size at all: free by default; an unsized implement stays on Claude
+fsize "" 1; runi fix CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+called opencode && ! called claude && grep -q "by default (size S" "$w/log" || fail "unsized fix must pick the free model (rc $rc): $(cat "$w/log")"
+ok "default free: unsized fix"
+fsize L 1; runi fix CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+called claude && ! called opencode || fail "a size L fix must stay on Claude"
+ok "default free: size L fix stays on Claude"
+fsize "" 1; runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+called claude && ! called opencode || fail "an unsized implement must stay on Claude"
+ok "default free: unsized implement stays on Claude"
+rm -f "$w/config/regression-test.sh"; cp "$w/routing.bak" "$w/config/routing.env"; cp "$w/labels.bak" "$w/workspace/agent-labels"
+
 # --- isolation: AGENT_ISOLATED=1 keeps project configuration out of the engines ---
 stub opencode 'echo "OPENCODE_DISABLE_PROJECT_CONFIG=${OPENCODE_DISABLE_PROJECT_CONFIG:-unset} OPENCODE_DISABLE_EXTERNAL_SKILLS=${OPENCODE_DISABLE_EXTERNAL_SKILLS:-unset} OPENCODE_CONFIG=${OPENCODE_CONFIG}" >> "'$w'/opencode-env"; head -c 600 /dev/zero | tr "\0" x'
 stub claude 'echo "$*" >> "'$w'/claude-args"; cat >> "'$w'/claude-args"; echo "{\"type\":\"result\",\"result\":\"ok\"}"'

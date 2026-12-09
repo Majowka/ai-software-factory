@@ -84,6 +84,28 @@ class Names(unittest.TestCase):
     def test_sanitized(self):
         self.assertEqual(fs.failed_tests("FAILED t.py::a<script>@kamcio2603`x`"), ["t.py::ascript>kamcio2603x"])
 
+    def test_existing_fetches_open_without_since_and_closed_with_since(self):
+        seen_params = []
+
+        class QueryStub(Stub):
+            def json(self, method, path, params=None, body=None):
+                if method == "GET" and path.endswith("/issues"):
+                    seen_params.append(dict(params or {}))
+                return super().json(method, path, params, body)
+
+        st = QueryStub()
+        st.issues = [{"number": 11, "state": "open", "created_at": iso(90), "closed_at": None,
+                      "body": f'<!-- ai-factory:standing {{"agent":"{fs.AGENT}","key":"k1"}} -->'}]
+        got = fs.existing(st, REPO, BOT, 30)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["number"], 11)
+        open_q = [p for p in seen_params if p.get("state") == "open"]
+        closed_q = [p for p in seen_params if p.get("state") == "closed"]
+        self.assertEqual(len(open_q), 1)
+        self.assertNotIn("since", open_q[0])
+        self.assertEqual(len(closed_q), 1)
+        self.assertIn("since", closed_q[0])
+
 
 class Events(unittest.TestCase):
     def test_threshold_needs_events_and_commits(self):

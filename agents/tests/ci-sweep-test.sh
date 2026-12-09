@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Test of agents/ci-sweep/ci-sweep.sh: rendering of the TriggerTemplate ci-fix, red detection, "the factory has answered".
+# Needs bash, jq, python3 (PyYAML).
+set -uo pipefail
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+fail=0
+ok() { echo "ok   $*"; }
+bad() { echo "FAIL $*"; fail=1; }
+export CI_SWEEP_LIB=1
+source "$repo_root/agents/ci-sweep/ci-sweep.sh"
+
+tpl="$(python3 - "$repo_root/tekton/triggertemplate-ci-fix.yaml" <<'PY'
+import sys, yaml, json
+print(json.dumps(yaml.safe_load(open(sys.argv[1]))))
+PY
+)"
+sha=0123456789abcdef0123456789abcdef01234567
+run="$(render_template "$tpl" "head-sha=$sha" "event-type=check_suite" "repo-url=https://github.com/Majowka/mesh-manager.git" \
+  "repo-full-name=Majowka/mesh-manager" "pr-number=7197" "branch=renovate/react-error-boundary-6.x" "check-app=ci-sweep" "base-branch=develop" "delivery=sweep-0123456789ab")"
+[ "$(jq -r .metadata.name <<<"$run")" = "pr-ci-fix-$sha" ] && ok "run name pr-ci-fix-<sha> (the same as the trigger: no second run)" || bad "run name"
+[ "$(jq -r '.spec.params[] | select(.name=="pr-number").value' <<<"$run")" = 7197 ] && ok "pr-number rendered" || bad "pr-number"
+[ "$(jq -r '.spec.params[] | select(.name=="branch").value' <<<"$run")" = "renovate/react-error-boundary-6.x" ] && ok "branch rendered" || bad "branch"
+[ "$(jq -r '.spec.params[] | select(.name=="mode").value' <<<"$run")" = ci-fix ] && ok "mode ci-fix" || bad "mode"
+[ "$(jq -r '.metadata.annotations["ai-factory/delivery"]' <<<"$run")" = sweep-0123456789ab ] && ok "delivery annotation" || bad "delivery"
+grep -q 'tt\.params' <<<"$run" && bad "parameter left in the run" || ok "no parameter left in the run"
+render_template "$tpl" "head-sha=$sha" >/dev/null 2>&1 && bad "a missing parameter must fail" || ok "a missing parameter fails"
+
+cr() { jq -cn --argjson c "$1" '{check_runs: $c}'; }
+[ "$(red_since "$(cr '[{"status":"completed","conclusion":"success","completed_at":"2026-12-08T10:00:00Z"},{"status":"completed","conclusion":"failure","completed_at":"2026-12-08T11:00:00Z"}]')")" = 2026-12-08T11:00:00Z ] && ok "red since the newest completed check" || bad "red_since"
+[ -z "$(red_since "$(cr '[{"status":"completed","conclusion":"failure","completed_at":"2026-12-08T11:00:00Z"},{"status":"in_progress","conclusion":null,"completed_at":null}]')")" ] && ok "a running check: not red yet" || bad "running"
+[ -z "$(red_since "$(cr '[{"status":"completed","conclusion":"success","completed_at":"2026-12-08T11:00:00Z"}]')")" ] && ok "green: nothing" || bad "green"
+[ -z "$(red_since "$(cr '[]')")" ] && ok "no checks: nothing" || bad "no checks"
+
+c='[{"user":{"login":"somebody"},"created_at":"2026-12-08T12:00:00Z"},{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-08T10:30:00Z"}]'
+factory_spoke "$c" 2026-12-08T11:00:00Z && bad "a bot comment before the red must not count" || ok "an older bot comment does not count"
+c2='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-08T11:30:00Z"}]'
+factory_spoke "$c2" 2026-12-08T11:00:00Z && ok "a bot comment after the red counts" || bad "bot comment after"
+
+[ "$fail" = 0 ] && echo "all ok" || { echo "FAILED"; exit 1; }

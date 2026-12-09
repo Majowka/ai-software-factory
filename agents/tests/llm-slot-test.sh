@@ -33,3 +33,163 @@ ok "slots of every engine not renewed for an hour lose their holder (at their re
 : > "$w/k.log"; jq -cn --argjson a "$(slot 0 pod-a -10)" '{items: [$a]}' > "$w/slots.json"; _llm_tidy_slots
 [ ! -s "$w/k.log" ] || fail "nothing stale, still: $(cat "$w/k.log")"
 ok "nothing stale: no write"
+
+# --- trap chaining and SIGTERM/SIGINT release ---
+mkdir -p "$w/sa"
+printf 'tok' > "$w/sa/token"; printf 'test-ns' > "$w/sa/namespace"; : > "$w/sa/ca.crt"
+cat > "$w/stub.sh" <<'STUB'
+_llm_k() {
+  local m="$1" p="$2" b="${3:-}" name
+  case "$m" in
+    POST)
+      name="$(jq -r '.metadata.name' <<<"$b")"
+      printf '%s\n' "$b" > "$LEASES_DIR/$name.json"
+      printf '%s\n' "$b" > "$_llm_out"
+      echo "POST /$name" >> "$K_LOG"
+      echo 201 ;;
+    GET)
+      if [[ "$p" == \?labelSelector=* ]]; then
+        local pat='*.json'
+        case "$p" in
+          *llm-queue*) pat='llm-q-*.json' ;;
+          *llm-slot*) pat='llm-slot-*.json' ;;
+        esac
+        local files=() f
+        shopt -s nullglob
+        for f in "$LEASES_DIR"/$pat; do files+=("$f"); done
+        shopt -u nullglob
+        if [ "${#files[@]}" -gt 0 ]; then jq -cs '{items: .}' "${files[@]}" > "$_llm_out"; else echo '{"items":[]}' > "$_llm_out"; fi
+        echo 200
+      else
+        name="${p#/}"
+        if [ -f "$LEASES_DIR/$name.json" ]; then cp "$LEASES_DIR/$name.json" "$_llm_out"; echo 200; else echo 404; fi
+      fi ;;
+    PUT)
+      name="${p#/}"
+      printf '%s\n' "$b" > "$LEASES_DIR/$name.json"
+      printf '%s\n' "$b" > "$_llm_out"
+      echo "PUT /$name holder=$(jq -r '.spec.holderIdentity // "null"' <<<"$b")" >> "$K_LOG"
+      echo 200 ;;
+    DELETE)
+      name="${p#/}"
+      rm -f "$LEASES_DIR/$name.json"
+      echo "DELETE /$name" >> "$K_LOG"
+      echo 200 ;;
+  esac
+}
+STUB
+
+# 1. Exiting while holding a slot releases it AND still runs the previous EXIT trap
+mkdir -p "$w/c1/leases"; : > "$w/c1/k.log"; : > "$w/c1/events.log"
+LEASES_DIR="$w/c1/leases" K_LOG="$w/c1/k.log" EVENTS="$w/c1/events.log" W="$w" LLM_SLOTS_OPENCODE=1 LLM_SLOT_SA_DIR="$w/sa" LLM_SLOT_RENEW_SECONDS=60 bash -euo pipefail -c '
+  source "$W/llm-slot.sh"
+  source "$W/stub.sh"
+  trap '\''echo prev-exit-ran >> "$EVENTS"'\'' EXIT
+  llm_slot_acquire opencode "$W/c1/run.log" >/dev/null
+'
+[ -f "$w/c1/leases/llm-slot-opencode-0.json" ] || fail "c1: slot never acquired"
+[ "$(jq -r '.spec.holderIdentity // ""' "$w/c1/leases/llm-slot-opencode-0.json")" = "" ] || fail "c1: slot not released on EXIT"
+[ "$(cat "$w/c1/events.log")" = "prev-exit-ran" ] || fail "c1: previous EXIT trap did not run: $(cat "$w/c1/events.log")"
+ok "EXIT while holding a slot releases the slot and chains the previous EXIT trap"
+
+# 2. Normal llm_slot_release restores the previous EXIT trap
+mkdir -p "$w/c2/leases"; : > "$w/c2/k.log"; : > "$w/c2/events.log"
+LEASES_DIR="$w/c2/leases" K_LOG="$w/c2/k.log" EVENTS="$w/c2/events.log" W="$w" LLM_SLOTS_OPENCODE=1 LLM_SLOT_SA_DIR="$w/sa" LLM_SLOT_RENEW_SECONDS=60 bash -euo pipefail -c '
+  source "$W/llm-slot.sh"
+  source "$W/stub.sh"
+  trap '\''echo prev-exit-restored >> "$EVENTS"'\'' EXIT
+  llm_slot_acquire opencode "$W/c2/run.log" >/dev/null
+  llm_slot_release
+'
+[ -f "$w/c2/leases/llm-slot-opencode-0.json" ] || fail "c2: slot never acquired"
+[ "$(jq -r '.spec.holderIdentity // ""' "$w/c2/leases/llm-slot-opencode-0.json")" = "" ] || fail "c2: slot not released"
+[ "$(cat "$w/c2/events.log")" = "prev-exit-restored" ] || fail "c2: previous EXIT trap not restored after llm_slot_release: $(cat "$w/c2/events.log")"
+ok "llm_slot_release restores the previous EXIT trap"
+
+# 3. SIGTERM and SIGINT while holding a slot release it immediately and still run the earlier EXIT cleanup
+python3 - "$w" <<'PY'
+import json, os, signal, subprocess, sys, time
+w = sys.argv[1]
+for name, sig, want_rc in (("SIGTERM", signal.SIGTERM, 143), ("SIGINT", signal.SIGINT, 130)):
+    d = os.path.join(w, f"sig-{name}")
+    leases = os.path.join(d, "leases")
+    os.makedirs(leases, exist_ok=True)
+    k_log = os.path.join(d, "k.log")
+    events = os.path.join(d, "events.log")
+    ready = os.path.join(d, "ready")
+    open(k_log, "w").close(); open(events, "w").close()
+    env = os.environ.copy()
+    env.update({"LLM_SLOTS_OPENCODE": "1", "LLM_SLOT_SA_DIR": w + "/sa", "LLM_SLOT_RENEW_SECONDS": "60", "LEASES_DIR": leases, "K_LOG": k_log, "EVENTS": events, "READY": ready, "W": w})
+    script = '''
+      source "$W/llm-slot.sh"
+      source "$W/stub.sh"
+      trap 'echo prev-exit-sig >> "$EVENTS"' EXIT
+      llm_slot_acquire opencode "$W/sig.log" >/dev/null
+      echo ready > "$READY"
+      sleep 30 &
+      wait $!
+    '''
+    def reset_sigs():
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    p = subprocess.Popen(["bash", "-euo", "pipefail", "-c", script], env=env, preexec_fn=reset_sigs)
+    deadline = time.time() + 5
+    while not os.path.exists(ready) and time.time() < deadline:
+        time.sleep(0.05)
+    assert os.path.exists(ready), f"{name}: child did not acquire slot in time"
+    t0 = time.time()
+    p.send_signal(sig)
+    rc = p.wait(timeout=5)
+    elapsed = time.time() - t0
+    assert rc == want_rc, f"{name}: expected exit {want_rc}, got {rc}"
+    assert elapsed < 3, f"{name}: took {elapsed:.2f}s to release"
+    slot_doc = json.load(open(os.path.join(leases, "llm-slot-opencode-0.json")))
+    assert not slot_doc["spec"].get("holderIdentity"), f"{name}: slot still held: {slot_doc}"
+    ev = open(events).read().splitlines()
+    assert ev == ["prev-exit-sig"], f"{name}: expected earlier EXIT trap once, got {ev}"
+print("ok: SIGTERM and SIGINT release the slot immediately and still run the earlier EXIT cleanup")
+PY
+
+# 4. SIGTERM while a setsid engine runs asynchronously (cmd & wait): exits 143, releases the slot, removes temp files
+python3 - "$w" <<'PY'
+import json, os, signal, subprocess, sys, time
+w = sys.argv[1]
+d = os.path.join(w, "sig-engine"); leases = os.path.join(d, "leases"); os.makedirs(leases, exist_ok=True)
+k_log = os.path.join(d, "k.log"); events = os.path.join(d, "events.log"); ready = os.path.join(d, "ready"); tmpf = os.path.join(d, "tmpfile"); pidf = os.path.join(d, "engine.pid")
+open(k_log, "w").close(); open(events, "w").close()
+env = os.environ.copy()
+env.update({"LLM_SLOTS_OPENCODE": "1", "LLM_SLOT_SA_DIR": w + "/sa", "LLM_SLOT_RENEW_SECONDS": "60", "LEASES_DIR": leases, "K_LOG": k_log, "EVENTS": events, "READY": ready, "TMPF": tmpf, "PIDF": pidf, "W": w})
+script = '''
+  source "$W/llm-slot.sh"
+  source "$W/stub.sh"
+  cleanup() { if declare -F llm_slot_release >/dev/null; then llm_slot_release; fi; rm -f "$TMPF"; }
+  trap cleanup EXIT
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+  : > "$TMPF"
+  llm_slot_acquire opencode "$W/sig.log" >/dev/null
+  setsid bash -c 'echo $$ > "$PIDF"; exec sleep 30' &
+  echo ready > "$READY"
+  wait $!; rc=$?
+  echo "engine returned $rc" >> "$EVENTS"
+'''
+def reset_sigs():
+    signal.signal(signal.SIGINT, signal.SIG_DFL); signal.signal(signal.SIGTERM, signal.SIG_DFL)
+p = subprocess.Popen(["bash", "-euo", "pipefail", "-c", script], env=env, preexec_fn=reset_sigs)
+deadline = time.time() + 5
+while not os.path.exists(ready) and time.time() < deadline: time.sleep(0.05)
+assert os.path.exists(ready), "engine case: not ready"
+time.sleep(0.3)
+p.send_signal(signal.SIGTERM)
+rc = p.wait(timeout=5)
+assert rc == 143, f"engine case: expected 143, got {rc}"
+doc = json.load(open(os.path.join(leases, "llm-slot-opencode-0.json")))
+assert not doc["spec"].get("holderIdentity"), f"engine case: slot still held: {doc}"
+assert not os.path.exists(tmpf), "engine case: temp file not removed"
+assert "engine returned" not in open(events).read(), "engine case: continued after TERM"
+try:
+    os.kill(int(open(pidf).read()), signal.SIGKILL)  # the stub engine must not outlive the test
+except Exception:
+    pass
+print("ok: SIGTERM during an asynchronous setsid engine exits 143, releases the slot and cleans up")
+PY

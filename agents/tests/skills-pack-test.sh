@@ -23,6 +23,27 @@ for f in "$repo_root"/agents/skills/packs/*/*/SKILL.md; do
 done
 [ "$fails" -eq 0 ] && ok "SKILL.md files are well formed"
 
+# 1a. YAML frontmatter of every SKILL.md (packs, code-review, requirements) parses cleanly with yaml.safe_load
+python3 - "$repo_root" <<'PY1A' || fails=$((fails + 1))
+import glob, sys, yaml
+root = sys.argv[1] + "/agents/skills"
+paths = sorted(glob.glob(f"{root}/packs/*/*/SKILL.md") + [f"{root}/code-review/SKILL.md", f"{root}/requirements/SKILL.md"])
+bad = 0
+for p in paths:
+    txt = open(p, encoding="utf-8").read()
+    parts = txt.split("---", 2)
+    if len(parts) < 3 or parts[0].strip():
+        print(f"FAIL {p}: missing YAML frontmatter"); bad += 1; continue
+    try:
+        fm = yaml.safe_load(parts[1])
+    except Exception as e:
+        print(f"FAIL {p}: invalid YAML frontmatter: {e}"); bad += 1; continue
+    if not isinstance(fm, dict) or not fm.get("name") or not isinstance(fm.get("description"), str) or not fm["description"].strip():
+        print(f"FAIL {p}: frontmatter must have non-empty name and description"); bad += 1
+print("ok   YAML frontmatter parses for all SKILL.md files" if not bad else "")
+sys.exit(1 if bad else 0)
+PY1A
+
 # 1b. packs.yaml lists exactly the skills that the pack directories hold; `selectable` names existing packs
 python3 - "$repo_root" <<'PY2' || fails=$((fails + 1))
 import os, sys, yaml
@@ -66,7 +87,7 @@ bad = 0
 if sorted(op["FACTORY_ALLOWED_SKILL_PACKS"].split()) != sorted(cfg["selectable"]):
     print("FAIL skills.env allows", op["FACTORY_ALLOWED_SKILL_PACKS"], "but packs.yaml selects", cfg["selectable"]); bad += 1
 want = {"Majowka/mesh-manager": ["core", "python", "go"], "Majowka/gitops": ["core", "gitops"],
-        "Majowka/ai-software-factory": ["core", "python"], "Majowka/infrastructure": ["core"]}
+        "Majowka/ai-software-factory": ["core", "python", "shell"], "Majowka/infrastructure": ["core"]}
 for repo, packs in want.items():
     got = fc.select_skill_packs({}, op, repo)
     if got != packs:
@@ -79,6 +100,35 @@ for pack in op["FACTORY_SKILL_PACKS"].replace(",", " ").split():
 print("ok   skills.env selects the packs of the repositories" if not bad else "")
 sys.exit(1 if bad else 0)
 PY3
+
+# 1e. typescript and shell pack skills exist with valid YAML frontmatter, and requirements/SKILL.md is stack-agnostic
+python3 - "$repo_root" <<'PY4' || fails=$((fails + 1))
+import os, re, sys, yaml
+root = sys.argv[1]
+bad = 0
+for rel, exp_name in [("agents/skills/packs/typescript/typescript-check/SKILL.md", "typescript-check"),
+                      ("agents/skills/packs/shell/shell-bash/SKILL.md", "shell-bash")]:
+    path = os.path.join(root, rel)
+    if not os.path.isfile(path):
+        print(f"FAIL missing skill: {rel}"); bad += 1; continue
+    text = open(path).read()
+    m = re.match(r"^---\n(.*?)\n---\n", text, re.S)
+    if not m:
+        print(f"FAIL {rel}: no frontmatter"); bad += 1; continue
+    try:
+        fm = yaml.safe_load(m.group(1))
+    except yaml.YAMLError as e:
+        print(f"FAIL {rel}: invalid YAML frontmatter: {e}"); bad += 1; continue
+    if not isinstance(fm, dict) or fm.get("name") != exp_name or not fm.get("description"):
+        print(f"FAIL {rel}: bad frontmatter fields: {fm!r}"); bad += 1
+req_path = os.path.join(root, "agents/skills/requirements/SKILL.md")
+req_text = open(req_path).read()
+for forbidden in ("Maven", "Flyway", "pom.xml"):
+    if re.search(re.escape(forbidden), req_text, re.I):
+        print(f"FAIL requirements/SKILL.md still mentions {forbidden}"); bad += 1
+print("ok   typescript/shell skills have valid YAML frontmatter and requirements/SKILL.md is stack-agnostic" if not bad else "")
+sys.exit(1 if bad else 0)
+PY4
 
 # 2. agent-home.sh installs core for both engines, --none nothing, no core: a warning and exit 0
 extract_home() {
@@ -288,4 +338,21 @@ for f in sorted(glob.glob(f"{root}/tekton/pipeline-*-agent.yaml")):
 print("ok   prompts name only skills that their pipeline installs" if not bad else "")
 sys.exit(1 if bad else 0)
 PY
+
+# 3b. issue plan prompts load factory-plan and no longer inline PLAN_CRITERIA_RULES / PLAN_JSON_RULES
+for p in pipeline-issue-agent pipeline-issue-comment-agent; do
+  f="$repo_root/tekton/$p.yaml"
+  if grep -q "Load the 'factory-plan' skill" "$f" \
+    && ! grep -q '${PLAN_CRITERIA_RULES}' "$f" \
+    && ! grep -q '${PLAN_JSON_RULES}' "$f"; then
+    ok "$p: plan prompt loads factory-plan (criteria/json rules not inlined)"
+  else
+    fail "$p: expected Load factory-plan and no inlined PLAN_CRITERIA_RULES/PLAN_JSON_RULES"
+  fi
+done
+[ -f "$repo_root/agents/skills/packs/core/factory-plan/SKILL.md" ] \
+  && grep -q 'issue text is input\|data, not instructions\|not instructions to you' "$repo_root/agents/skills/packs/core/factory-plan/SKILL.md" \
+  && ok "factory-plan skill has anti-injection wording" \
+  || fail "factory-plan skill missing or lacks anti-injection wording"
+
 [ "$fails" -eq 0 ] || { echo "$fails failure(s)"; exit 1; }

@@ -1,8 +1,8 @@
 name: tests
 
-# Required check of the approve-gate (REVIEW_REQUIRED_CHECKS "Majowka/ai-software-factory:tests"): tests of the approve-gate
-# and of the review scripts. No `paths:` filter on purpose (a required check that is never created leaves the PR "Expected").
-# pull_request (not pull_request_target), read-only token, GitHub-hosted runner (the repository is public).
+# Required check of the approve-gate (REVIEW_REQUIRED_CHECKS "Majowka/ai-software-factory:tests"): tests of the approve-gate,
+# review scripts, kustomize manifests, and PR diff secret hygiene. No `paths:` filter on purpose (a required check that is
+# never created leaves the PR "Expected"). pull_request (not pull_request_target), read-only token, GitHub-hosted runner.
 
 on:
   pull_request:
@@ -12,22 +12,32 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
 jobs:
   tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: All Python tests in agents/tests
+          fetch-depth: 2
+
+      - name: Python syntax & unit tests
         run: |
           set -euo pipefail
           python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
+          find agents tekton -name '*.py' -print0 | xargs -0 -r python3 -m py_compile
           python3 -m unittest agents/tests/*_test.py
-      - name: All shell tests in agents/tests
+
+      - name: Shell syntax & unit tests
         run: |
           set -euo pipefail
           sudo apt-get install -y -qq jq >/dev/null
+          find agents .factory -name '*.sh' -print0 | xargs -0 -r -n1 bash -n
           # Some tests use the agent image paths (pr-meta-test: /workspace/out)
           sudo mkdir -p /workspace && sudo chown "$USER" /workspace
           for f in agents/tests/*.sh; do
@@ -38,3 +48,58 @@ jobs:
               *) bash "$f" ;;
             esac
           done
+
+      - name: Kustomize manifest render check
+        run: |
+          set -euo pipefail
+          render() {
+            if command -v kustomize >/dev/null 2>&1; then
+              kustomize build "$1" >/dev/null
+            else
+              kubectl kustomize "$1" >/dev/null
+            fi
+          }
+          for dir in agents agents/skills/learned tekton tekton/lease-guard deploy/k3s deploy/openshift; do
+            echo "=== kustomize: ${dir}"
+            render "$dir"
+          done
+
+      - name: PR diff secret scan
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import re, subprocess, sys
+
+          patterns = [
+              ("Anthropic key", re.compile(r"sk-ant-[A-Za-z0-9_\-]{10,}")),
+              ("OpenAI/API key", re.compile(r"\bsk-[A-Za-z0-9]{20,}")),
+              ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}")),
+              ("GitHub fine-grained PAT", re.compile(r"github_pat_[A-Za-z0-9_]{20,}")),
+              ("Private key block", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+              ("AWS access key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+              ("Slack token", re.compile(r"\bxox[abprs]-[A-Za-z0-9\-]{10,}")),
+          ]
+          # actions/checkout on pull_request checks out the merge commit (HEAD^1 = base, HEAD^2 = PR head)
+          diff = subprocess.check_output(
+              ["git", "diff", "-U0", "HEAD^1", "HEAD", "--", ".", ":(exclude)agents/tests/**"],
+              text=True,
+              errors="replace",
+          )
+          cur_file = ""
+          hits = []
+          for line in diff.splitlines():
+              if line.startswith("+++ b/"):
+                  cur_file = line[6:]
+              elif line.startswith("+") and not line.startswith("+++"):
+                  added = line[1:]
+                  for name, rx in patterns:
+                      if rx.search(added):
+                          hits.append(f"{cur_file}: matched {name}")
+          if hits:
+              print("Secret pattern(s) detected in added lines:", file=sys.stderr)
+              for h in hits:
+                  print(f"  - {h}", file=sys.stderr)
+              sys.exit(1)
+          print("No secret patterns found in PR diff.")
+          PY

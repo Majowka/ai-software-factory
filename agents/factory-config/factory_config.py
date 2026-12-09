@@ -44,6 +44,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.parse
 
 import yaml
 
@@ -79,7 +80,7 @@ OPERATOR_DEFAULTS = {
     "FACTORY_ALLOWED_SKILL_PACKS": "",
     "FACTORY_SKILL_PACKS_DEFAULT": "",
     "FACTORY_SKILL_PACKS": "",
-    "FACTORY_SKILLS_AUTODETECT": "off",   # on: packs of the languages found in the repository (go.mod -> go, pyproject.toml -> python)
+    "FACTORY_SKILLS_AUTODETECT": "off",   # on: packs of the languages found in the repository (go.mod -> go, pyproject.toml -> python, package.json/tsconfig.json -> typescript)
     "FACTORY_SKILLS_MODE": "observe",   # observe: the selection is only logged; enforce: the packs are installed
 }
 # Keys that belong to the operator: named so that the warning says why they are ignored
@@ -466,7 +467,8 @@ def v_skills(res, d, op):
 
 # Files that show the language of (a part of) a repository, anywhere in its tree up to STACK_MAX_DEPTH directories deep
 STACK_MARKERS = {"go.mod": "go", "pyproject.toml": "python", "setup.py": "python", "setup.cfg": "python",
-                 "pytest.ini": "python", "tox.ini": "python", "requirements.txt": "python"}
+                 "pytest.ini": "python", "tox.ini": "python", "requirements.txt": "python",
+                 "package.json": "typescript", "tsconfig.json": "typescript"}
 STACK_SKIP_DIRS = {"vendor", "node_modules", "testdata", "third_party", "site-packages", ".git", ".venv", "venv"}
 STACK_MAX_DEPTH = 4
 
@@ -651,7 +653,7 @@ def resolve_task_key(repo, number):
             if not re.match(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}$", login):
                 return key
             perm = gh_json(f"repos/{repo}/collaborators/{login}/permission")
-            if not isinstance(perm, dict) or perm.get("permission") not in ("admin", "write"):
+            if not isinstance(perm, dict) or perm.get("permission") not in ("admin", "maintain", "write"):
                 return key
         return f"{repo}#{m.group(1)}"
     except (RuntimeError, ValueError, OSError):
@@ -755,7 +757,7 @@ def can_write(repo, login, cache):
         if re.match(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}$", login):
             try:
                 perm = gh_json(f"repos/{repo}/collaborators/{login}/permission")
-                ok = isinstance(perm, dict) and perm.get("permission") in ("admin", "write")
+                ok = isinstance(perm, dict) and perm.get("permission") in ("admin", "maintain", "write")
             except (RuntimeError, ValueError, OSError):
                 ok = False
         cache[login] = ok
@@ -946,7 +948,7 @@ def load(repo, outdir, op):
         if not branch:
             raise RuntimeError("no default branch")
         meta["default_branch"] = branch
-        head = gh_json(f"repos/{repo}/commits/{branch}")
+        head = gh_json(f"repos/{repo}/commits/{urllib.parse.quote(branch, safe='')}")
         sha = (head or {}).get("sha", "")
         if not re.fullmatch(r"[0-9a-f]{40}", sha):
             raise RuntimeError("no commit of the default branch")

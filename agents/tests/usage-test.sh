@@ -207,9 +207,14 @@ ok "run log entry has tokens"
 mkdir -p "$w/home/.local/share/opencode" "$w/home/.claude/projects/p"
 : > "$w/home/.local/share/opencode/opencode.db"
 printf 'AGENT_ENGINE_DEFAULT=opencode\nAGENT_ENGINE_PLAN=claude\nLLM_RATE_RETRIES=0\n' > "$w/config/routing.env"
+: > "$w/oc-db.log"
 cat > "$w/bin/opencode" <<'STUB'
 #!/usr/bin/env bash
 if [ "$1" = db ]; then
+  if [ -n "${OC_DB_LOG:-}" ]; then
+    kind="usage"; [[ "$2" == *"from part"* ]] && kind="part"
+    printf '%s|cwd=%s|cfg=%s|noproj=%s|noskills=%s\n' "$kind" "$PWD" "${OPENCODE_CONFIG:-}" "${OPENCODE_DISABLE_PROJECT_CONFIG:-}" "${OPENCODE_DISABLE_EXTERNAL_SKILLS:-}" >> "$OC_DB_LOG"
+  fi
   if [[ "$2" == *"from part"* ]]; then
     echo '[{"tool":"read","st":"completed","input":"{\"filePath\":\"/w/admin/client.go\",\"offset\":10,\"limit\":50}","ms":12,"ob":1000},
       {"tool":"read","st":"completed","input":{"filePath":"/w/admin/client.go","offset":40},"ms":9},
@@ -220,13 +225,21 @@ fi
 echo "opencode did the work"; head -c 600 /dev/zero | tr '\0' x
 STUB
 chmod +x "$w/bin/opencode"
-l="$(run implement)"
+l="$(OC_DB_LOG="$w/oc-db.log" run implement)"
 [ "$(jq -c '.tools.n' <<<"$l")" = 4 ] || fail "tool count: $l"
 [ "$(jq -c '.tools.by' <<<"$l")" = '{"bash":1,"lsp":1,"read":2}' ] || fail "tools by kind: $l"
 [ "$(jq -c '.tools.reads' <<<"$l")" = '[{"f":"/w/admin/client.go","n":2}]' ] || fail "files read twice: $l"
 [ "$(jq -c '.tools.out_chars' <<<"$l")" = '{"bash":300,"read":1000}' ] || fail "result sizes: $l"
 [ "$(jq -c '.tools.bash_reads' <<<"$l")" = 1 ] || fail "sed -n in bash not counted: $l"
-ok "opencode: tool calls from the session database, reads of the same file counted"
+grep -qx "part|cwd=/|cfg=$w/config/opencode.json|noproj=true|noskills=true" "$w/oc-db.log" \
+  || fail "tool_calls_opencode not isolated: $(cat "$w/oc-db.log")"
+while IFS= read -r row; do
+  case "$row" in
+    *"|cwd=/|cfg=$w/config/opencode.json|noproj=true|noskills=true") ;;
+    *) fail "opencode db call not isolated: $row" ;;
+  esac
+done < "$w/oc-db.log"
+ok "opencode: tool calls from the session database, reads of the same file counted, db isolated from /"
 # Claude Code: tool_use blocks of the session transcript written during the run
 cat > "$w/bin/claude" <<STUB
 #!/usr/bin/env bash

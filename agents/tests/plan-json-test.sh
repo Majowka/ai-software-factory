@@ -58,6 +58,13 @@ approach() { new_run; printf '%b' "$1" > "$PLAN_OUT/plan.md"; plan_pr_approach; 
 [ "$(approach '### Implementation plan\n\n- [ ] Retry in `client.py`\n- [ ] second\n')" = 'Retry in  client.py' ] && ok "approach: first item, backticks removed" || fail "approach first item"
 [ "$(approach '### Implementation plan\n\n- [x] Only item\n- [ ] second\n### Not doing\n- Skipped point\n')" = 'Only item' ] && ok "approach: not from 'Not doing', checkbox stripped" || fail "approach checkbox"
 [ -z "$(approach '### Implementation plan\n\n_No code changes._\n\n### Not doing\n- point\n')" ] && ok "approach: none for 'No code changes'" || fail "approach for no changes"
+# A3: a plan with no changes ends the run (no implementation)
+nochg() { new_run; printf '%b' "$1" > "$PLAN_OUT/plan.md"; plan_no_changes; }
+nochg '### Implementation plan\n\n_No code changes._\n\n### Not doing\n- point\n' && ok "no_changes: detected" || fail "no_changes not detected"
+nochg '### Implementation plan\n\n- [ ] Fix it\n' && fail "no_changes: a plan with steps" || ok "no_changes: not for a plan with steps"
+nochg '### Implementation plan\n\n_No code changes._\n- [ ] but a step\n' && fail "no_changes: mixed" || ok "no_changes: not when a step exists"
+new_run; plan_no_changes && fail "no_changes: no plan.md" || ok "no_changes: no plan.md"
+new_run; export PLAN_SKIP_FILE="$w/skip"; rm -f "$PLAN_SKIP_FILE"; plan_stop_no_changes >/dev/null; [ -f "$PLAN_SKIP_FILE" ] && ok "stop_no_changes: skip file" || fail "stop_no_changes: no skip file"; unset PLAN_SKIP_FILE
 long="$(printf 'b%.0s' $(seq 300))"
 [ "$(approach "### Implementation plan\n\n- [ ] $long\n" | wc -c)" -eq 200 ] && ok "approach: cut to 200" || fail "approach length"
 

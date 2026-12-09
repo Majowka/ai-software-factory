@@ -87,7 +87,7 @@ spec:
               value: "10"
             # Automatic review runs (pr-review-agent, mode auto or observe): a waiting one starts after this many seconds of quiet
             - name: REVIEW_DEBOUNCE_SECONDS
-              value: "300"
+              value: "60"
             # OpenCode Go quota gate: every USAGE_POLL_SECONDS read the free usage endpoint (no model call) and keep the
             # Lease llm-block-opencode (annotation ai-factory/until, ISO time) that agent-run.sh reads before every
             # OpenCode task (its tasks go to Claude Code until then). Without the key the gate is left to agent-run.sh.
@@ -107,7 +107,7 @@ spec:
               value: "600"
             # Task Leases of repositories outside these (FACTORY_ALL_REPOS runs) go after a day idle (task-lease.sh)
             - name: FACTORY_REPOS
-              value: "Majowka/ai-software-factory Majowka/mesh-manager Majowka/infrastructure"
+              value: "Majowka/ai-software-factory Majowka/mesh-manager Majowka/infrastructure Majowka/factory-canary"
             - name: TASK_OF_FILE
               value: /shared/task-of.txt
             - name: TASK_MAP_WAIT
@@ -214,6 +214,9 @@ spec:
                   key: (if ($p.mode // "") != "observe" and ($p["repo-full-name"] // "") != "" and (($p.issue // $p["pr-number"] // "") != "")
                     then "\($p["repo-full-name"])#\($p.issue // $p["pr-number"])" else null end),
                   prrun: (($p["pr-number"] // "") != ""),
+                  first_run: (.spec.pipelineRef.name == "issue-agent" and (.spec.status // "" | startswith("Cancelled") | not)),
+                  bare_implement: (.spec.pipelineRef.name == "issue-comment-agent" and ($p["approved-plan"] // "") == ""
+                    and ($p["comment-body"] // "" | tostring | test("^\\s*@ai\\s+implement\\s*$"; "i"))),
                   repo: ($p["repo-full-name"] // ""),
                   review: (if .spec.pipelineRef.name == "pr-review-agent" and ($p["pr-number"] // "") != ""
                     then "\($p["repo-full-name"])#\($p["pr-number"])" else null end),
@@ -369,6 +372,8 @@ spec:
                 def hold_key: if $mode == "enforce" then .task else .pr end;
                 def lease: if .task == null or .task == "?" then "-" else .task end;
                 ([.[] | select((.pending | not) and (.done | not)) | hold_key | select(. != null and . != "?") | {key: ., value: true}] | from_entries) as $busy
+                # A bare `@ai implement` on an issue whose first run (issue-agent) waits or works asks for the same work: folded
+                | ([.[] | select(.first_run and (.done | not) and .key != null) | {key: .key, value: .name}] | from_entries) as $first
                 # A run of a task closed after it was requested is not started (reconcile deletes it)
                 # A resume after an engine limit (annotation ai-factory/not-before, resume.sh) waits until then
                 | [.[] | select(.pending and (.done | not)) | select((.not_before // 0) <= now)
@@ -376,6 +381,7 @@ spec:
                     | select(.key == null or ($closed[0][.key] // "") == "" or ($closed[0][.key] != "unknown" and .requested > $closed[0][.key]))] | sort_by([($rvmode == "enforce" and .review != null and .low and (($now - (.created | fromdateiso8601)) < $aged)), .created, .name])
                 | reduce .[] as $r ({seen: {}, busy: $busy, out: []};
                     if $r.pr != null and .seen["\($r.pr) \($r.fold)"] then .out += ["fold \($r.name) \(.seen["\($r.pr) \($r.fold)"])"]
+                    elif $r.bare_implement and $r.key != null and $first[$r.key] then .out += ["fold \($r.name) \($first[$r.key])"]
                     else (if $r.pr != null then .seen["\($r.pr) \($r.fold)"] = $r.name else . end)
                       | ($r | hold_key) as $h
                       | if $h == null then .out += ["start \($r.name) \($r | lease) \($r | rev)"]
@@ -399,7 +405,7 @@ spec:
                 [ "$verb" = fold ] || continue
                 code="$(api DELETE "${runs_path}/${run}" /tmp/delete.json)"
                 if [ "$code" = 200 ] || [ "$code" = 202 ]; then
-                  echo "$(date -u +%FT%TZ) folded ${run} into ${into} (same pull request, still waiting; it reads the whole conversation)"
+                  echo "$(date -u +%FT%TZ) folded ${run} into ${into} (same pull request or task: that run does the work)"
                 else
                   echo "could not delete ${run} (HTTP ${code}): $(jq -r '.message // .' /tmp/delete.json 2>/dev/null)" >&2
                 fi
@@ -407,7 +413,7 @@ spec:
               # Runs of pull requests (fix, ci-fix, review: work already claimed) take the free slots before new claims,
               # each group oldest first
               # and the automatic review runs (field 3 "A:<pr>") come last, except one that waited REVIEW_AGED_SECONDS (a trailing field " aged"; keep it the last field of the plan line), which comes first;
-              # any other run that waited RUN_AGED_SECONDS (default 300 s, so the 300 s review debounce is no starvation) or belongs to the canary repository (CANARY_REPO) is "aged" as well
+              # any other run that waited RUN_AGED_SECONDS (default 300 s, so the review debounce is no starvation) or belongs to the canary repository (CANARY_REPO) is "aged" as well
               if [ "$rvmode" = enforce ]; then
                 sed -n 's/^start //p' /tmp/plan.txt > /tmp/startall.txt
                 order_plan < /tmp/startall.txt > /tmp/waiting.txt
@@ -506,7 +512,7 @@ spec:
               cpu: 10m
               memory: 32Mi
             limits:
-              memory: 128Mi
+              memory: 192Mi
           env:
             - name: RECONCILE_SECONDS
               value: "60"

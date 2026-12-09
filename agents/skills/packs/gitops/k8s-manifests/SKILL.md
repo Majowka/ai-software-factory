@@ -1,12 +1,12 @@
 ---
 name: k8s-manifests
-description: Write or review Kubernetes manifests. Use when you add or change Deployments, CronJobs, RBAC, Services or ConfigMaps: validate them, set resources and probes, keep permissions minimal and avoid immutable-field changes.
+description: "Write or review Kubernetes manifests. Use when you add or change Deployments, CronJobs, RBAC, Services or ConfigMaps: validate them, set resources and probes, keep permissions minimal and avoid immutable-field changes."
 ---
 
 # Kubernetes manifests
 
-- **Validate before you finish**: `kubectl apply --dry-run=client -f <file>` (or `kustomize build | kubectl apply
-  --dry-run=client -f -`), and `kubeconform`/`kubectl --dry-run=server` when they are available. A dry run that needs a
+- **Validate before you finish**: `kubectl apply --dry-run=client -f <file>` (or `kubectl apply -k <dir>
+  --dry-run=client`), and `kubeconform`/`kubectl --dry-run=server` when they are available. A dry run that needs a
   cluster you cannot reach is "not run", say so.
 - **Workloads**: set `resources.requests` and `limits` like similar workloads in the repo; add `readinessProbe` and
   `livenessProbe` for long-running services; use `securityContext` as the neighbours do (non-root, no privilege escalation).
