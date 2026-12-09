@@ -602,6 +602,13 @@ spec:
               # Earlier runs of the task (B2): facts from the Lease history, sentences from a closed set
               source /config/plan-spec.sh
               PLAN_PROMPT="$PLAN_PROMPT$(plan_history_rules)"
+              # Dependency pull request: a plan may not propose lowering the version the pull request raises (mm PR 7179, 2026-12-09: the plan
+              # asked for e2e-tests typescript ^5.0.0; the implement step refused, but the checklist on the PR was wrong)
+              if [ -f /workspace/dep-pr ]; then
+                PLAN_PROMPT="$PLAN_PROMPT
+
+              This is a dependency pull request (a bump). Never plan a step that lowers the version it raises, in package.json or a requirements file, or leaves a companion file (e2e package.json, lock file) on the old major. If the bump cannot work (peer conflict), the plan is '_No code changes._' and 'Not doing' names the blocker: 'Not fixable: peer conflict: <package> requires <range>'."
+              fi
 
               AGENT_ROUTE_TAG=PR bash /config/agent-run.sh plan 15m /workspace/plan.log - <<<"$PLAN_PROMPT" || { arc=$?; case $arc in 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; 75) echo "The model provider's limit is used up (exit 75): failing the step, the run is resumed after the reset"; exit 1 ;; esac; echo "Continuing without a plan"; }
               if [ -s /workspace/out/plan.md ]; then
