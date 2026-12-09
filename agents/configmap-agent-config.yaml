@@ -3832,6 +3832,13 @@ data:
       base_ref="$default_ref"   # a pull request branch: compare with the default branch
     fi
     changed() {
+      # A conflict run has the base branch merged in and staged (MERGE_HEAD): the fork point of HEAD is then old, and a diff from it
+      # lists everything the base changed since (a Tailwind PR 36 files + develop's own frontend files: package.json => the whole Vitest
+      # suite, 12 min). The change under test is the tree against the merged base: what the PR itself changes.
+      if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+        { git diff --name-only MERGE_HEAD; git ls-files --others --exclude-standard; } | sort -u
+        return 0
+      fi
       local mb; mb="$(git merge-base HEAD "$base_ref" 2>/dev/null || git rev-parse HEAD)"
       { git diff --name-only "$mb"; git ls-files --others --exclude-standard; } | sort -u
     }
