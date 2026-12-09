@@ -4597,14 +4597,17 @@ data:
       echo "Citations: $(jq '[.findings[] | select(.verified)] | length' "$w/findings.json") verified, $(jq '[.findings[] | select(.verified | not)] | length' "$w/findings.json") not"
       # A major or minor remark that an open review thread already covers (same file and within 3 lines, or the remark's text starts with
       # "Open thread", as the review prompt asks for a repeated one) is not posted again:
-      # it becomes one line "Open thread path:line" in the report (a blocker stays, it must block). The threads come from the prepare
+      # it becomes one line "Open thread path:line" in the report (a severity that counts as blocking stays, it must block). The threads come from the prepare
       # task (open-threads.md.threads.json, pr-open-work.sh); without the file nothing changes.
       if [ -s "$w/open-threads.md.threads.json" ] && jq -e 'type == "array"' "$w/open-threads.md.threads.json" >/dev/null 2>&1; then
-        jq --slurpfile t "$w/open-threads.md.threads.json" '
+        # A severity the gate counts as blocking (AUTO_REVIEW_BLOCKING, plus blocker) is never moved out of findings.json:
+        # the gate and the verdict still see it.
+        jq --slurpfile t "$w/open-threads.md.threads.json" --arg blocking " blocker ${AUTO_REVIEW_BLOCKING:-} " '
           def covered: . as $f | ((.body // "") | test("^[[:space:]*_]*open thread"; "i"))
             or any($t[0][]; .path == $f.path and (((.line // 0) - $f.line) | fabs) <= 3);
-          {keep: [.findings[] | select((covered | not) or .severity == "blocker")],
-           dup:  [.findings[] | select(covered and .severity != "blocker")]}' "$w/findings.json" > "$w/findings.dedup.json" 2>/dev/null || true
+          def counts: .severity as $s | ($blocking | contains(" \($s) "));
+          {keep: [.findings[] | select((covered | not) or counts)],
+           dup:  [.findings[] | select(covered and (counts | not))]}' "$w/findings.json" > "$w/findings.dedup.json" 2>/dev/null || true
         if [ -s "$w/findings.dedup.json" ] && [ "$(jq '.dup | length' "$w/findings.dedup.json")" -gt 0 ]; then
           jq --slurpfile d "$w/findings.dedup.json" '.findings = $d[0].keep' "$w/findings.json" > "$w/findings.json.new" && mv "$w/findings.json.new" "$w/findings.json"
           { printf '\n\n### Open threads that still apply\n\n'
