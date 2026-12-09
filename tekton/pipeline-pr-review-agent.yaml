@@ -709,6 +709,9 @@ spec:
               [ "$("${G[@]}" -C "$W/repo" rev-parse HEAD)" = "$REVIEW_HEAD_SHA" ] || { echo "The clean clone is not at the reviewed commit"; exit 1; }
               "${G[@]}" -C "$W/repo" diff --no-color "origin/${BASE}...${REVIEW_HEAD_SHA}" > "$W/pr.diff"
               bash /config/ci-failures.sh "$REPO_FULL_NAME" "$REVIEW_HEAD_SHA" "$W/ci-failures.md"
+              # Open review threads, read again here (the agent's workspace is not trusted input): review-publish.sh cites a remark
+              # that an open thread already covers instead of posting it again. Fail-open: without the file nothing changes.
+              bash /config/pr-open-work.sh "$REPO_FULL_NAME" "$PR_NUMBER" "$W/open-threads.md" >/dev/null 2>&1 || rm -f "$W/open-threads.md.threads.json"
               bash /config/review-publish.sh
     # Factory configuration of the repository (.factory/factory.yaml from the default branch) and the labels of the
     # issue / PR, as a bundle checked by digest: its own TaskRun, before any agent step (docs/factory-yaml.md)
