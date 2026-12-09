@@ -59,6 +59,16 @@ grep -q "package-lock.json" <<<"$(agent_policy_prompt IMPLEMENT)" && grep -q "np
 grep -q "documentSymbol" <<<"$(agent_policy_prompt CI_FIX)" && grep -q "targeted" <<<"$(agent_policy_prompt CI_FIX)" || fail "the ci-fix text lacks LSP or the test rule"
 ok "every task has the LSP / read rule (exception: review of a pull request), IMPLEMENT FIX CI_FIX have the test rule, a new task gets the default"
 
+# 2b. learned lessons: the rules of the arm=on runs are in the prompt of the editing tasks (the installed skills were never invoked), never without the file
+mkdir -p "$w/out"; printf '### demo-lesson\nRead once.\n' > "$w/out/learned-rules.md"
+for t in IMPLEMENT FIX CI_FIX; do
+  grep -q "demo-lesson" <<<"$(FACTORY_OUT_DIR="$w/out" agent_policy_prompt "$t" 2>/dev/null)" || fail "$t: learned lessons are not in the prompt"
+done
+for t in PLAN TRIAGE REQUIREMENTS; do ! grep -q "demo-lesson" <<<"$(FACTORY_OUT_DIR="$w/out" agent_policy_prompt "$t" 2>/dev/null)" || fail "$t gets learned lessons"; done
+rm -f "$w/out/learned-rules.md"
+! grep -q "Lessons from earlier" <<<"$(FACTORY_OUT_DIR="$w/out" agent_policy_prompt IMPLEMENT 2>/dev/null)" || fail "lessons text without a lessons file (control arm)"
+ok "learned lessons go into the prompt of IMPLEMENT FIX CI_FIX only when the run is in arm=on"
+
 # 3. agent-run.sh applies it to every task: sources the policy, appends it to the prompt, derives FACTORY_TARGETED_TESTS from it
 grep -q 'source /config/agent-policy.sh' "$w/agent-run.sh" && grep -q 'prompt="${prompt}$(agent_policy_prompt "$task")"' "$w/agent-run.sh" \
   && grep -q 'policy_has "$task" tests' "$w/agent-run.sh" && ok "agent-run.sh applies the policy to the prompt and derives the test hook from it" || fail "agent-run.sh does not apply the policy"
