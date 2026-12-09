@@ -615,8 +615,13 @@ spec:
               if [ -s /workspace/out/plan.md ]; then
                 # Footer with the tokens and time of the plan (usage-footer.sh); not part of plan.md, which goes into the pull request description
                 { cat /workspace/out/plan.md; ( source /config/usage-footer.sh && usage_footer plan ) || true; } > /workspace/out/plan-post.md
-                GH_TOKEN="$PLAN_GH_TOKEN" gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body-file /workspace/out/plan-post.md \
-                  || echo "Could not post the plan"
+                if GH_TOKEN="$PLAN_GH_TOKEN" gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body-file /workspace/out/plan-post.md; then
+                  # A plan that accepts nothing (every remark rejected, the reasons are in the plan comment just posted) ends the run:
+                  # no implementation agent for nothing (A3 for the PR path; 9 runs on 2026-12-08/09 started implement after it)
+                  if plan_no_changes; then plan_stop_no_changes; fi
+                else
+                  echo "Could not post the plan"
+                fi
               fi
               # One `approach` line cut out of plan.md for the run log (observe only; the PR plan has no plan.json)
               source /config/plan-spec.sh
