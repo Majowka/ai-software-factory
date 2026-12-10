@@ -112,7 +112,7 @@ create() { # actor
 # ------------------------------------------------------------------ authorize-author
 authorize() { # author issue
   : > "$w/gh.log"; rm -f "$w/actor.result"
-  ( export REPO_FULL_NAME=o/r AUTHOR="$1" BOT_LOGIN='klaudiuszai[bot]' ISSUE="$2"
+  ( export REPO_FULL_NAME=o/r AUTHOR="$1" BOT_LOGIN='klaudiuszai[bot]' ISSUE="$2" ALLOWED_BOTS='renovate[bot]'
     bash -c "source '$w/bin-gh'; $(cat "$w/authorize.run.sh")" > "$w/auth.log" 2>&1 ); echo "$? $(cat "$w/actor.result" 2>/dev/null)"
 }
 jq -n '{user: {login: "klaudiuszai[bot]"}, body: "<!-- requirements:2:one -->\n<!-- ai-factory:actor {\"actor\":\"kamcio2603\",\"from\":\"o/r#2\"} -->\n\nB"}' > "$w/gh/issue-77.json"
@@ -125,6 +125,8 @@ jq -n '{user: {login: "outsider"}, body: "<!-- ai-factory:actor {\"actor\":\"kam
   [ -z "$(issue_actor "$(cat "$w/gh/issue-79.json")")" ] ) && ok "issue_actor: only the bot's own issue counts" || bad "issue_actor read a forged marker"
 jq -n '{user: {login: "klaudiuszai[bot]"}, body: "plain"}' > "$w/gh/issue-80.json"
 [ "$(authorize 'klaudiuszai[bot]' 80)" = "0 klaudiuszai[bot]" ] && ok "authorize: a bot issue without a marker is allowed as before" || bad "authorize 80: $(cat "$w/auth.log")"
+[ "$(authorize 'renovate[bot]' "")" = "0 renovate[bot]" ] && ok "authorize: renovate[bot] is allowed" || bad "authorize renovate: $(cat "$w/auth.log")"
+[ "$(authorize 'dependabot[bot]' "" | cut -d' ' -f1)" != 0 ] && ok "authorize: other bots stay rejected" || bad "authorize dependabot"
 [ "$(authorize kamcio2603 "")" = "0 kamcio2603" ] && ok "authorize: a person with write as before" || bad "authorize person: $(cat "$w/auth.log")"
 
 # ------------------------------------------------------------------ req_open_prs: a closed task with an open pull request
