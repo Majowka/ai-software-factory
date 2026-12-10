@@ -63,7 +63,7 @@ def logs_link($base; $ns; $run; $from; $to):
   | ($trs[$run.name] // []) as $tr
   # Authorized: the authorize task succeeded. Until then nothing is shown (a stranger's comment gets no answer).
   | select(any($tr[]; .task == "authorize" and .cond.status == "True"))
-  | ($tr | map({key: .task, value: .}) | from_entries) as $bytask
+  | ($tr | map(select(.task != null) | {key: .task, value: .}) | from_entries) as $bytask
   | ([$tr[].pod | select(. != null)]) as $pods
   | ([$notes[] | select(.pod as $p | $pods | index($p))]) as $mynotes
   | ($mynotes | map(.ann) | add // {}) as $ann

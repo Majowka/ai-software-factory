@@ -4,6 +4,8 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 out="$(jq -f agents/run-status/render.jq agents/tests/fixtures/run-status-input.json)"
+unlabeled="$(jq '.taskruns += [(.taskruns[0] | .name = "unlabeled" | .task = null | .pod = null)]' agents/tests/fixtures/run-status-input.json | jq -f agents/run-status/render.jq)"
+[ "$unlabeled" = "$out" ] || { echo "FAIL a TaskRun without pipelineTask must not affect status comments"; exit 1; }
 fail=0
 check() { # <description> <jq expression that must be true>
   if jq -e "$2" >/dev/null <<<"$out"; then echo "ok   $1"; else echo "FAIL $1"; fail=1; fi
