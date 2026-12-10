@@ -620,7 +620,7 @@ spec:
               $(cat /workspace/pr-conversation.md)
 
               Decide whether this comment requires changes in the code. Do not implement anything yet.
-              - If it is only a question or needs no code change, do nothing: do not write a plan and do not post anything.
+              - If it is only a question or a plain instruction that contains no review remarks or change requests (for example 'explain this', 'do a review'), do nothing: do not write a plan and do not post anything. A review (a pull request review, or text with remarks, nits, findings or a red CI report) is NOT that case: even when you conclude that no code change is needed, follow the next point and write plan.md with '_No code changes._' and the reasons under 'Not doing', so that the reasons reach the pull request and no implementation run is started for nothing.
               - If it contains review remarks or change requests, do NOT accept them blindly. First load the 'review-triage' skill with the skill tool and follow it to triage every remark as a separate point; inspect the repository (including what the PR already changes, with 'git diff origin/${BASE_BRANCH}...HEAD') to verify each remark against the actual code. Then:
                 1. Write the result to /workspace/out/plan.md with exactly these sections and no other text:
                    '### Implementation plan' followed by a GitHub markdown checklist: one '- [ ] ' line per concrete step, in the order you will carry the steps out (code changes, tests), up to 10 lines. When nothing is accepted, write the single line '_No code changes._' instead of the checklist.
