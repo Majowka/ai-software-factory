@@ -388,7 +388,7 @@ data:
     CLAUDE_MODEL_PLAN_PR=sonnet
     # The technical spec of triage-agent needs no Opus (the engine for it is AGENT_ENGINE_TRIAGE; the model matters when Claude runs it)
     CLAUDE_MODEL_TRIAGE=haiku
-    # The self-review of verify-build (AGENT_ROUTE_TAG=SELF, task review) on Claude: Haiku unless the task was sized M or L. With a
+    # The self-review of verify-build (AGENT_ROUTE_TAG=SELF, task review) on Claude: Haiku whatever the size of the task; verify-build raises it to Sonnet for a big diff or a dependency / build configuration change. With a
     # plan on Sonnet it was the second biggest cost of a small run; the independent review of the pull request (pr-review-agent)
     # has no route tag and keeps CLAUDE_MODEL. Measured on real runs before it stays (A/B, see the pull request).
     CLAUDE_MODEL_REVIEW_SELF=haiku
@@ -679,6 +679,10 @@ data:
     pick() {
       local v
       if [ -n "$bug" ]; then v="${1}_${task}_BUG"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; return; fi; fi
+      # AGENT_ROUTE_TAG=SELF (self-review of verify-build): <VAR>_<TASK>_SELF wins over every size. The size of the issue (inherited by
+      # conflict and pr-comment runs) says nothing about this diff; verify-build raises the model to Sonnet itself (AGENT_MODEL_MIN_SONNET)
+      # for a big diff or a change of dependencies / build configuration.
+      if [ "${AGENT_ROUTE_TAG:-}" = SELF ]; then v="${1}_${task}_SELF"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; return; fi; fi
       # (a size that the fix of a pull request only inherited from the issue picks no <VAR>_<TASK>_<SIZE>, e.g. PLAN_L=opus)
       if [ -n "$size" ] && ! { [ "${AGENT_ROUTE_TAG:-}" = PR ] && [ "$scope" != run ]; }; then v="${1}_${task}_${size}"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; return; fi; fi
       # AGENT_ROUTE_TAG=PR (the plan of pr-comment-agent: a fix on an existing pull request): <VAR>_<TASK>_PR applies unless a
