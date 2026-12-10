@@ -3840,7 +3840,7 @@ data:
     if ! ( cd "$root" && PYTHONPATH=backend "$py" scripts/ci/dump-openapi.py ) >"${tmp}/dump.log" 2>&1; then
       tail -n 20 "${tmp}/dump.log"; cp "${tmp}/before.json" "$snap"; echo "dump-openapi.py failed"; exit 2
     fi
-    if cmp -s "$snap" "${tmp}/before.json"; then echo "OpenAPI snapshot is fresh"; exit 0; fi
+    if git diff --no-index --quiet -- "$snap" "${tmp}/before.json"; then echo "OpenAPI snapshot is fresh"; exit 0; fi
     if [ "$mode" != write ]; then
       cp "${tmp}/before.json" "$snap"
       echo "STALE OpenAPI snapshot: the backend spec differs from frontend/openapi.json. Fix: bash /config/openapi-snapshot--majowka--mesh-manager.sh write (then commit frontend/openapi.json and frontend/src/types/api.generated.ts)"
