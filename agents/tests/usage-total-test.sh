@@ -34,7 +34,7 @@ grep -q '\*\*126\*\* in 3 run(s)' "$STATE/body.md" || fail "after a restart: $(c
 # GitHub may return CRLF after a comment is edited in its UI.
 rm -f "$STATE/targets/"*.usage
 jq -n --arg b "$(sed 's/$/\r/' "$STATE/body.md")" '{id: 1, body: $b}' > "$w/found.json"
-body; usage_total o_r_12 o/r 12 "$(target '["run-a","run-b","run-old"]')"
+body; usage_total o_r_12 o/r 12 "$(target '[]')"
 grep -q '\*\*126\*\* in 3 run(s)' "$STATE/body.md" || fail "after CRLF comment: $(cat "$STATE/body.md")"
 # comments that cannot be read
 rm -f "$STATE/targets/"*.usage; find_comment() { return 1; }
