@@ -106,7 +106,9 @@ check "routing.env: the independent review (no route tag) of a size s pull reque
 export FACTORY_CONFIG="$(bundle "m human" "engine-review:claude")"
 check "routing.env: the independent review of a size m pull request keeps sonnet" '[ "$(model review)" = sonnet ]'
 export FACTORY_CONFIG="$(bundle "m human" "engine-review:claude")"
-check "routing.env: self-review of a size m task stays sonnet" '[ "$(AGENT_ROUTE_TAG=SELF model review)" = sonnet ]'
+check "routing.env: self-review of a size m task is haiku too (verify-build raises it for big diffs)" '[ "$(AGENT_ROUTE_TAG=SELF model review)" = haiku ]'
+export FACTORY_CONFIG="$(bundle "l human" "engine-review:claude")"
+check "routing.env: self-review of a size l task: haiku" '[ "$(AGENT_ROUTE_TAG=SELF model review)" = haiku ]'
 export FACTORY_CONFIG="$(bundle "s human" "engine-implement:claude")"
 check "routing.env, size s: implement on Claude uses haiku" '[ "$(model implement)" = haiku ]'
 export FACTORY_CONFIG="$(bundle "m human" "engine-implement:claude")"
