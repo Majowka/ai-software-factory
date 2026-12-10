@@ -158,7 +158,7 @@ class PublishDaily(unittest.TestCase):
         L.gh = gh
         L.k8s = lambda m, path, body=None, ct="application/json": {"data": {"items": "[]"}}
         L.load_entries = lambda *a, **k: entries
-        L.llm_analysis = lambda r: ""
+        L.llm_analysis = lambda r, env: self.assertEqual(env["REPORT_REPO"], "o/infra") or ""
         env = {"RUN_LOG_URL": "https://x/b", "RUN_LOG_ACCESS_KEY_ID": "a", "RUN_LOG_SECRET_ACCESS_KEY": "s", "DRY_RUN": "false",
                "REPORT_REPO": "o/infra", "GH_TOKEN_CMD": "echo tok", "MODE": mode}
         L.main(env, now=dt.datetime(2026, 12, 7, 12, tzinfo=dt.timezone.utc))
