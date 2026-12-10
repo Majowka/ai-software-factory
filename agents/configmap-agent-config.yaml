@@ -544,7 +544,7 @@ data:
             if [ "$eng" = agy ]; then
               printf '\n\n%s' "Reading code (required, the pipeline enforces it): read files with the read tool (offset and limit), not with sed -n, cat, head, tail or nl in bash, which are refused; find symbols with grep -n and read only the range you need. Do not read the same range twice."
             else
-              printf '\n\n%s' "Finding the code (required, the pipeline enforces it; do this BEFORE your first read of any Go, Python or TypeScript file: the read tool REFUSES the first read of a source file of more than 150 lines until the session has made one LSP call, and a repeated read is refused again, so your first tool call on such a file is LSP documentSymbol (filePath, line 1, character 1), then read only the range it shows): in Go, Python and TypeScript files use the LSP tool (lsp with operation documentSymbol, findReferences, goToDefinition or incomingCalls, filePath, line, character; 1-based, line 1 and character 1 for documentSymbol; in Claude Code it is named LSP and its schema is already loaded, there is no ToolSearch). Before you read a source file of more than 150 lines call documentSymbol on it and read only the range you need with the read tool (offset and limit; the lines in LSP answers count from 0, add 1). Before you change or rename a function, method, type or constant call findReferences on it and read the uses your change touches. Use goToDefinition instead of grepping a name through the repository, and grep only for text that is not a symbol (messages, config keys, file names). If an LSP call fails, say so in one line and carry on with the read tool; workspaceSymbol returns nothing here, skip it. Never print parts of files in bash (sed -n, cat, head, tail, nl): the pipeline refuses it; use the read tool with offset and limit, and do not read the same range twice."
+              printf '\n\n%s' "Finding the code (required, the pipeline enforces it; do this BEFORE your first read of any Go, Python or TypeScript file: the read tool REFUSES the first read of a source file of more than 150 lines until the session has made one LSP call, and a repeated read is refused again, so your first tool call on such a file is LSP documentSymbol (filePath, line 1, character 1), then read only the range it shows): in Go, Python and TypeScript files use the LSP tool (lsp with operation documentSymbol, findReferences, goToDefinition or incomingCalls, filePath, line, character; 1-based, line 1 and character 1 for documentSymbol; in Claude Code it is named LSP and its schema is already loaded, there is no ToolSearch). Before you read a source file of more than 150 lines call documentSymbol on it and read only the range you need with the read tool (offset and limit; the lines in LSP answers count from 0, add 1). The edit tool also REFUSES the first edit of an existing Go, Python or TypeScript file until the session has made one LSP call, even when you only add new code: before your first edit call LSP once (findReferences on the symbol you change, or documentSymbol on the file you add to), and do not send edits in the same turn as that call. Before you change or rename a function, method, type or constant call findReferences on it and read the uses your change touches. Use goToDefinition instead of grepping a name through the repository, and grep only for text that is not a symbol (messages, config keys, file names). If an LSP call fails, say so in one line and carry on with the read tool; workspaceSymbol returns nothing here, skip it. Never print parts of files in bash (sed -n, cat, head, tail, nl): the pipeline refuses it; use the read tool with offset and limit, and do not read the same range twice."
             fi ;;
           lessons)
             # The active learned lessons of the run (agent-home.sh writes learned-rules.md only for arm=on): the rules go INTO the prompt, because
@@ -2572,6 +2572,9 @@ data:
           {"matcher": "Edit|Write|MultiEdit", "hooks": [{"type": "command", "command": "bash /config/lsp-gate.sh gate"}]},
           {"matcher": "Read", "hooks": [{"type": "command", "command": "bash /config/read-guard.sh"}]},
           {"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash", "hooks": [{"type": "command", "command": "bash /config/deny-workflow-edit.sh"}]}
+        ],
+        "PostToolUse": [
+          {"matcher": "Read", "hooks": [{"type": "command", "command": "bash /config/lsp-gate.sh hint"}]}
         ]
       },
       "env": {
@@ -3150,6 +3153,23 @@ data:
     dir="${FACTORY_LSP_GATE_DIR:-/tmp/factory-lsp-gate}/$sid"
     mkdir -p "$dir" 2>/dev/null || exit 0
     if [ "${1:-}" = mark ]; then : > "$dir/lsp" 2>/dev/null; exit 0; fi
+    # hint (PostToolUse, matcher Read): after a read of a file that the edit gate below would guard, while the session has made no LSP call yet, the
+    # agent is told BEFORE it plans its edits that the first edit needs one LSP call. Canary run issue-comment-agent-7571955298 (2026-12-10, size S
+    # without a plan step since #445): Haiku read text.go and text_test.go, then sent both edits at once, both refused (tools.denied 2, canary failed).
+    # Once per session, never a refusal (additionalContext only). Fail-open like the rest.
+    if [ "${1:-}" = hint ]; then
+      [ -e "$dir/lsp" ] && exit 0
+      [ -e "$dir/hinted" ] && exit 0
+      path="$(jq -r '.tool_input.file_path // empty' <<<"$in" 2>/dev/null)" || exit 0
+      case "$path" in *.go|*.py|*.pyi|*.ts|*.tsx) ;; *) exit 0 ;; esac
+      case "$path" in */node_modules/*|*/vendor/*|*/.venv/*|*/site-packages/*|*/dist/*|*.d.ts) exit 0 ;; esac
+      [ -f "$path" ] || exit 0
+      git -c core.fsmonitor=false -C "$(dirname "$path")" ls-files --error-unmatch -- "$path" >/dev/null 2>&1 || exit 0
+      : > "$dir/hinted" 2>/dev/null || exit 0
+      jq -cn --arg f "$(basename "$path")" '{hookSpecificOutput: {hookEventName: "PostToolUse",
+        additionalContext: ("Before you edit " + $f + " or any other existing Go, Python or TypeScript file: this session has made no LSP call yet, and the edit tool refuses such an edit until it has. Make one LSP call now, alone (findReferences on the symbol you will change, or documentSymbol on " + $f + " with line 1 and character 1), and send your edits only after its answer.")}}'
+      exit 0
+    fi
     # plan_names <path>: true when the plan of the task names the file as path:Symbol (implement and fix only, FACTORY_TARGETED_TESTS=1): the planner
     # already looked the symbol up with LSP, so the implementer reads and edits the named range without a second lookup (2 runs of 2026-12-06: the first
     # edit came at turn 5, after grep and documentSymbol of files the plan had named). The exemption is for the named files only.
