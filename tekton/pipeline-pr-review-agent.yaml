@@ -250,7 +250,9 @@ spec:
               echo "=== Cloning ${REPO_FULL_NAME} at ${HEAD} ==="
               # The credential helper calls gh, which has no token in the review step
               gh auth setup-git
-              git clone --no-tags --single-branch --branch "$BASE" -- "$REPO_URL" /workspace/repo
+              # Network cut-offs from GitHub ("early EOF", "unexpected disconnect") ended the whole run; stalls abort after 60 s, 3 tries
+              git_retry() { local n=0 d="${@: -1}"; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || return 1; echo "git failed (try $n of 3); retrying" >&2; rm -rf "$d"; sleep $((n*10)); done; }
+              git_retry git clone --no-tags --single-branch --branch "$BASE" -- "$REPO_URL" /workspace/repo
               git -C /workspace/repo fetch -q origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/pull/${PR_NUMBER}"
               git -C /workspace/repo checkout -q --detach "$HEAD"
               if [ "$(git -C /workspace/repo rev-parse HEAD)" != "$HEAD" ]; then echo "The checkout is not at ${HEAD}"; exit 1; fi
@@ -705,11 +707,13 @@ spec:
               export USAGE_OUT_DIR="$W/out"
 
               # Recomputed here: the base from the API, a clean clone at the reviewed commit, the diff and the CI report
-              BASE="$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}" --jq .base.ref)"
+              git_retry() { local n=0 d="${@: -1}"; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || return 1; echo "git failed (try $n of 3); retrying" >&2; rm -rf "$d"; sleep $((n*10)); done; }
+              BASE=""
+              for _try in 1 2 3; do BASE="$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}" --jq .base.ref 2>/dev/null || true)"; [ -n "$BASE" ] && break; sleep $((_try*5)); done
               [ -n "$BASE" ] || { echo "No base branch from the API"; exit 1; }
               gh auth setup-git
               G=(git -c core.fsmonitor= -c core.hooksPath=/dev/null)
-              "${G[@]}" clone -q --no-tags --single-branch --branch "$BASE" -- "https://github.com/${REPO_FULL_NAME}.git" "$W/repo"
+              git_retry "${G[@]}" clone -q --no-tags --single-branch --branch "$BASE" -- "https://github.com/${REPO_FULL_NAME}.git" "$W/repo"
               "${G[@]}" -C "$W/repo" fetch -q origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/pull/${PR_NUMBER}" || true
               "${G[@]}" -C "$W/repo" checkout -q --detach "$REVIEW_HEAD_SHA" \
                 || { "${G[@]}" -C "$W/repo" fetch -q origin "$REVIEW_HEAD_SHA" && "${G[@]}" -C "$W/repo" checkout -q --detach "$REVIEW_HEAD_SHA"; }
