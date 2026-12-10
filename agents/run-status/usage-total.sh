@@ -10,7 +10,7 @@ usage_total() {
   local key="$1" repo="$2" number="$3" t="$4" f="$STATE/targets/${1}.usage" run tok new
   if [ ! -s "$f" ]; then
     find_comment "$repo" "$number" || return 1
-    jq -r '.body // ""' "$STATE/found.json" | sed -n 's/^<!-- ai-factory:usage-total \(.*\) -->$/\1/p' | tail -n 1 > "$f"
+    jq -r '.body // ""' "$STATE/found.json" | tr -d '\r' | sed -n 's/^<!-- ai-factory:usage-total \(.*\) -->$/\1/p' | tail -n 1 > "$f"
     [ -s "$f" ] && jq -e . "$f" >/dev/null 2>&1 || echo '{"i":0,"o":0,"r":0,"cr":0,"cw":0,"t":0,"usd":0,"runs":[]}' > "$f"
   fi
   while IFS= read -r run; do
