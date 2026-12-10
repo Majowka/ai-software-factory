@@ -261,7 +261,8 @@ hint() { jq -cn --arg s "$1" --arg f "$2" '{session_id: $s, tool_name: "Read", t
 h_says() { out="$(hint "$@")"; [ "$(jq -r '.hookSpecificOutput.hookEventName' <<<"$out" 2>/dev/null)" = PostToolUse ] && jq -r '.hookSpecificOutput.additionalContext' <<<"$out" | grep -q 'Make one LSP call now' && [ "$(jq -r '.hookSpecificOutput.permissionDecision // empty' <<<"$out")" = "" ] || { echo "FAIL: no hint: $* -> $out" >&2; exit 1; }; }
 h_quiet() { [ -z "$(hint "$@")" ] || { echo "FAIL: hint where none is due: $*" >&2; exit 1; }; }
 h_says h1 "$w/repo/a.go"; h_quiet h1 "$w/repo/b.py"                  # once per session
-h_quiet h2 "$w/repo/e.md"; h_quiet h2 "$w/repo/made.go"; h_says h2 "$w/repo/c.ts"   # not for docs or untracked files
+echo x > "$w/repo/untracked.go"
+h_quiet h2 "$w/repo/e.md"; h_quiet h2 "$w/repo/untracked.go"; h_says h2 "$w/repo/c.ts"   # not for docs or untracked files
 mark h3; h_quiet h3 "$w/repo/a.go"                                    # not after an LSP call
 [ -z "$(printf 'not json' | bash "$w/lsp-gate.sh" hint)" ] || { echo "FAIL: hint on bad input" >&2; exit 1; }
 echo "ok: the LSP hint after a Read of a gated file comes once per session, only before an LSP call, never as a refusal"
