@@ -3162,7 +3162,7 @@ data:
       [ -e "$dir/hinted" ] && exit 0
       path="$(jq -r '.tool_input.file_path // empty' <<<"$in" 2>/dev/null)" || exit 0
       case "$path" in *.go|*.py|*.pyi|*.ts|*.tsx) ;; *) exit 0 ;; esac
-      case "$path" in */node_modules/*|*/vendor/*|*/.venv/*|*/site-packages/*|*/dist/*|*.d.ts) exit 0 ;; esac
+      # the same files as the edit gate below (no vendored/generated exclusions there, so none here)
       [ -f "$path" ] || exit 0
       git -c core.fsmonitor=false -C "$(dirname "$path")" ls-files --error-unmatch -- "$path" >/dev/null 2>&1 || exit 0
       : > "$dir/hinted" 2>/dev/null || exit 0
