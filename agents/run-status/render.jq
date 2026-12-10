@@ -70,7 +70,7 @@ def logs_link($base; $ns; $run; $from; $to):
   | ($run.done != null) as $finished
   | ($run.cond.status == "True") as $ok
   # One row per step of the pipeline, from the spec (steps not started yet) and the TaskRuns
-  | [ ($run.tasks | if length > 0 then . else [$tr[] | {name: .task, steps: .specSteps}] end)[]
+  | [ ($run.tasks | if length > 0 then . else [$tr[] | select(.task != null) | {name: .task, steps: .specSteps}] end)[]
       | . as $t | ($bytask[$t.name]) as $x
       | ((if ($t.steps | length) > 0 then $t.steps elif $x and ($x.specSteps | length) > 0 then $x.specSteps else [""] end)[]) as $s
       | stage($t.name; $s) as $st | select($st != null)
