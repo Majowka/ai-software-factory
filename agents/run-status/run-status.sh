@@ -185,8 +185,10 @@ while :; do
   grep -xF -f "$STATE/known.txt" "$STATE/final.txt" > "$STATE/final.tmp" || true
   mv "$STATE/final.tmp" "$STATE/final.txt"
   jq -r '.pod // empty' "$STATE/taskruns.jsonl" | sort -u > "$STATE/pods.txt"
-  jq -r --argjson now "$(date +%s)" 'select(((.created // "1970-01-01T00:00:00Z") | fromdateiso8601) < $now - 900) | "\(.pod) \(.name)"' \
-    "$STATE/notes.jsonl" | while read -r pod lease; do
+  jq -r --argjson now "$(date +%s)" 'select(((.created // "1970-01-01T00:00:00Z") | fromdateiso8601) < $now - 900 and .name != null and .name != "")
+    | "\(if .pod == null or .pod == "" then "-" else .pod end)\t\(.name)"' \
+    "$STATE/notes.jsonl" | while IFS=$'\t' read -r pod lease; do
+    [ -n "$lease" ] || continue
     grep -qxF "$pod" "$STATE/pods.txt" && continue
     code="$(kapi DELETE "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases/${lease}" "$STATE/delete.json")"
     case "$code" in 200|202|404) ;; *) echo "could not delete the run note ${lease} (HTTP ${code})" >&2 ;; esac
