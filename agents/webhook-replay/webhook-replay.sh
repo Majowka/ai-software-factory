@@ -245,8 +245,8 @@ tick() {
   fi
 
   while IFS= read -r d; do
-    IFS=$'\t' read -r verdict guid id event action repo attempts status first < <(jq -r \
-      '[.verdict, .guid, .id, .event, .action, .repo, .attempts, .status, (.first | todate)] | @tsv' <<<"$d")
+    IFS=$'\x1f' read -r verdict guid id event action repo attempts status first < <(jq -r \
+      '[.verdict, .guid, .id, .event, .action, .repo, .attempts, .status, (.first | todate)] | join("\u001f")' <<<"$d")
     local what="${event}${action:+.$action} ${guid} (repository ${repo}, ${attempts} attempt(s), last HTTP ${status}, first ${first})"
     case "$verdict" in
       has-run) log "lost but has a run, not replayed: ${what}" ;;

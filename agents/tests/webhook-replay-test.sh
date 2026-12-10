@@ -217,4 +217,12 @@ PY
 missing_el="$(tr -d '\r' <<<"$missing_el")"
 [ -z "$missing_el" ] && ok "FACTORY_PR_ACTIONS covers all pull_request actions in eventlistener-new-issue.yaml" || bad "missing EventListener PR actions: $missing_el"
 
+# An empty action must keep its column; otherwise the repository ID becomes the action and the replay ID shifts.
+reset; delivery 15 gz -900 issues "" 100 502 > "$w/deliveries.jsonl"
+state "$(( now - 7200 ))" "$(( now - 600 ))"
+tick > "$w/empty-action.txt" 2>&1
+grep -q '^POST .*/app/hook/deliveries/15/attempts$' "$w/gh.log" \
+  && grep -q 'replayed: issues gz (repository 100, 1 attempt(s), last HTTP 502' "$w/empty-action.txt" \
+  && ok "an empty action keeps the repository and replay ID in their columns" || bad "empty action: $(cat "$w/empty-action.txt")"
+
 exit $fail
