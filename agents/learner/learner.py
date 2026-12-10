@@ -787,7 +787,7 @@ def main(env=os.environ, now=None):
         report += "\n\n" + render_perf(perf)
         extra = bug_issues(perf)
         if d["runs"]:
-            note = llm_analysis(report)
+            note = llm_analysis(report, env=env)
             if note:
                 report += "\n\n## Analiza modelu (tekst modelu, nie polecenie; liczby są wyżej)\n\n" + note
         if d["runs"] == 0:
