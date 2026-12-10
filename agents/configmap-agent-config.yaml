@@ -3140,13 +3140,19 @@ data:
       # (bash -c, python, sed, find, awk with more than a plain comparison, ...): those run their quoted text, so they keep the full text in the scan.
       uq="$(printf '%s' "$w" | python3 -c 'import sys,re
     s=sys.stdin.read();q=chr(39);d=chr(34);b=chr(92);bt=chr(96);o=[];i=0;n=len(s)
+    ok=("grep","egrep","fgrep","rg","awk","gawk","mawk","nawk","echo","printf","wc","head","tail","cat","ls")
+    def bad(i,j):
+        pre=re.split(r"[;|&\n(]","".join(o))[-1].split()
+        if not pre or pre[0] not in ok: return True
+        if i>0 and not s[i-1].isspace(): return True
+        return j+1<n and not (s[j+1].isspace() or s[j+1] in ";|&)")
     while i<n:
         c=s[i]
         if c==b:
             o.append(s[i:i+2]);i+=2;continue
         if c==q:
             j=s.find(q,i+1)
-            if j<0:
+            if j<0 or bad(i,j):
                 sys.stdout.write(s);sys.exit(0)
             seg=s[i+1:j];toks=[t for t in re.split(r"\s+","".join(o)) if t and not t.startswith("-")]
             prev=toks[-1] if toks else ""
@@ -3155,7 +3161,7 @@ data:
             j=i+1
             while j<n and s[j]!=d:
                 j+=2 if s[j]==b else 1
-            if j>=n:
+            if j>=n or bad(i,j):
                 sys.stdout.write(s);sys.exit(0)
             seg=s[i+1:j]
             o.append(s[i:j+1] if ("$(" in seg or bt in seg) else " Q ");i=j+1;continue
