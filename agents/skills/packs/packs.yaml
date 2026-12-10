@@ -9,4 +9,5 @@ packs:
   gitops: [kustomize-gitops, k8s-manifests]
   typescript: [typescript-check]
   shell: [shell-bash]
-selectable: [python, gitops, go, typescript, shell]
+  mesh-manager: [stale-openapi-snapshot]
+selectable: [python, gitops, go, typescript, shell, mesh-manager]

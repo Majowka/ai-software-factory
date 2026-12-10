@@ -4745,9 +4745,9 @@ data:
     FACTORY_LEARNED_RATE=50
     # on: besides the packs above, the packs of the languages found in the repository's tree (go.mod -> go, pyproject.toml and the like -> python, package.json/tsconfig.json -> typescript), only from the allowlist
     FACTORY_SKILLS_AUTODETECT=on
-    FACTORY_ALLOWED_SKILL_PACKS="python gitops go typescript shell"
+    FACTORY_ALLOWED_SKILL_PACKS="python gitops go typescript shell mesh-manager"
     FACTORY_SKILL_PACKS_DEFAULT=""
-    FACTORY_SKILL_PACKS="Majowka/mesh-manager:python,go Majowka/gitops:gitops Majowka/ai-software-factory:python,shell"
+    FACTORY_SKILL_PACKS="Majowka/mesh-manager:python,go,mesh-manager Majowka/gitops:gitops Majowka/ai-software-factory:python,shell"
   factory-config.env: |
     FACTORY_CONFIG_MODE=observe
     FACTORY_CONFIG_IGNORE_REPOS=""

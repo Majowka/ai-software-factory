@@ -86,7 +86,7 @@ cfg = yaml.safe_load(open(root + "/agents/skills/packs/packs.yaml"))
 bad = 0
 if sorted(op["FACTORY_ALLOWED_SKILL_PACKS"].split()) != sorted(cfg["selectable"]):
     print("FAIL skills.env allows", op["FACTORY_ALLOWED_SKILL_PACKS"], "but packs.yaml selects", cfg["selectable"]); bad += 1
-want = {"Majowka/mesh-manager": ["core", "python", "go"], "Majowka/gitops": ["core", "gitops"],
+want = {"Majowka/mesh-manager": ["core", "python", "go", "mesh-manager"], "Majowka/gitops": ["core", "gitops"],
         "Majowka/ai-software-factory": ["core", "python", "shell"], "Majowka/infrastructure": ["core"]}
 for repo, packs in want.items():
     got = fc.select_skill_packs({}, op, repo)
@@ -100,6 +100,30 @@ for pack in op["FACTORY_SKILL_PACKS"].replace(",", " ").split():
 print("ok   skills.env selects the packs of the repositories" if not bad else "")
 sys.exit(1 if bad else 0)
 PY3
+
+# 1d2. mesh-manager pack: skill content, and the fix-event rule and base fetch in the comment-agent pipeline
+skill="$repo_root/agents/skills/packs/mesh-manager/stale-openapi-snapshot/SKILL.md"
+for k in DATABASE_URL DATABASE_URL_SYNC SECRET_KEY MQTT_USERNAME MQTT_PASSWORD "make gen-api-types"; do
+  grep -q "$k" "$skill" || fail "stale-openapi-snapshot does not mention $k"
+done
+python3 - "$repo_root" <<'PY5' || fails=$((fails + 1))
+import os, sys, tempfile, yaml
+root = sys.argv[1]
+sys.path.insert(0, root + "/agents/factory-config")
+import factory_config as fc
+env = next(d["data"]["skills.env"] for d in yaml.safe_load_all(open(root + "/agents/configmap-agent-config.yaml"))
+           if d and "skills.env" in (d.get("data") or {}))
+with tempfile.NamedTemporaryFile("w", suffix=".env", delete=False) as f:
+    f.write(env)
+op = fc.read_operator([f.name]); os.unlink(f.name)
+skills = yaml.safe_load(open(root + "/agents/skills/packs/packs.yaml"))["packs"]
+got = [s for p in fc.select_skill_packs({}, op, "Majowka/mesh-manager") for s in skills[p]]
+print("ok   mesh-manager selects stale-openapi-snapshot" if "stale-openapi-snapshot" in got else "FAIL mesh-manager skills: %s" % got)
+sys.exit(0 if "stale-openapi-snapshot" in got else 1)
+PY5
+pl="$repo_root/tekton/pipeline-pr-comment-agent.yaml"
+grep -qF '[ "$EVENT_TYPE" = conflict ] || [ "$EVENT_TYPE" = fix ]' "$pl" && ok "base fetched for fix events" || fail "fix events do not fetch the base"
+grep -qF "BEFORE concluding 'No changes / cannot fix'" "$pl" && ok "fix-event merge rule present" || fail "fix-event merge rule missing"
 
 # 1e. typescript and shell pack skills exist with valid YAML frontmatter, and requirements/SKILL.md is stack-agnostic
 python3 - "$repo_root" <<'PY4' || fails=$((fails + 1))
