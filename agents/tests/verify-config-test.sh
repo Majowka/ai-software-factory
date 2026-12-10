@@ -37,6 +37,7 @@ setup() { # <mode> : fresh workspace, config and repository with one uncommitted
   cat > "$w/config/agent-run.sh" <<EOF
 if [ "\$4" = - ]; then cat; else printf '%s' "\$4"; fi > "$w/last-prompt-\$1"
 echo "\$1 REPO_SHARDS=\${REPO_SHARDS:-unset}" >> "$w/agent-calls"
+if [ "\$1" = fix ] && [ -z "\${FIX_NOOP:-}" ]; then echo "fix \$(date +%s%N)" >> a.txt; fi
 if [ "\$1" = fix ] && [ -n "\${DENY_FIX:-}" ]; then echo .devcontainer/post-create.sh > "$w/workspace/out/agent-denied"; fi
 if [ "\$1" = review ]; then date +%s%N > "$w/review-at"; sleep \${REVIEW_SLEEP:-0}; printf '%b\n' "\${REVIEW_VERDICT:-VERDICT: ok}" > "$w/workspace/out/self-review.md"; fi
 exit 0
@@ -235,5 +236,12 @@ FC="$(bundle '{"verify": {"command": "false", "max_fix_attempts": 2}}')"
 run_verify
 check "no refused edit: the fix rounds run as before (2)" '[ "$(grep -c "^fix" "$w/agent-calls")" = 2 ] && [ ! -e "$w/workspace/out/needs-human" ]'
 
+# A fix that changes nothing: the same tree would fail the same way, so the fix rounds stop after one (mm 7367/7381)
+setup enforce
+FC="$(bundle '{"verify": {"command": "false", "max_fix_attempts": 3}}')"
+FIX_NOOP=1 run_verify
+check "no-op fix: one fix attempt, not 3" '[ "$(grep -c "^fix" "$w/agent-calls")" = 1 ]'
+
 if [ "$fails" -gt 0 ]; then echo "$fails test(s) failed"; echo "--- last step log:"; tail -n 30 "$w/step.log"; exit 1; fi
 echo "all tests passed"
+

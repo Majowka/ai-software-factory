@@ -758,6 +758,9 @@ spec:
 
         Keep the change minimal and within the scope of the task: repair the code the change touches rather than adding files in other components. You have 10 minutes and at most 40 tool calls: open only the files the remarks or the failure name, change them, run one targeted test, stop. Do not explore other components. Do not delete or weaken tests just to make them pass. Re-run the failing tests to check your fix, not the whole command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; $(desc_note)${script_note}$([ "${#scope_forbidden[@]}" -gt 0 ] && printf '\n\n        These files are outside the scope of the change and must stay as they are (edits to them are reverted): %s. Repair the code that uses them instead.' "${scope_forbidden[*]}")
 
+        Failing gate lines (first matches in the whole log; the tail below can show only the last green part):
+        $(grep -m6 -E 'STALE|^error:|FAILED|Error:|command not found|not found$' "$LOG" | cut -c1-300 || true)
+
         Last lines of the output:
         $(tail -n 150 "$LOG")${oom_note}${review_note}"
           git add -A -- . ':(exclude)**/target/**'; fix_base="$(git write-tree)"
@@ -780,6 +783,13 @@ spec:
           if [ -n "$reverted" ]; then
             echo "Build fix brought back files outside the scope of the change; reverted: $(echo "$reverted" | tr '\n' ' ')"
             scope_note="${scope_note:+$scope_note$'\n'}:information_source: A build fix brought back files that the scope guard had reverted; those edits were reverted again: $(echo "$reverted" | sed 's/.*/`&`/' | paste -sd, -)"
+          fi
+          # The fix changed nothing (the agent said "Not fixed", e.g. a broken tool in the environment) and no review remark went
+          # with it: the next build would be the same tree and fail the same way (mm 7367/7381: 3 builds of 9-12 min, 0 edits).
+          git add -A -- . ':(exclude)**/target/**'
+          if [ -z "$review_note" ] && [ -z "${oom_note:-}" ] && [ "$(git write-tree)" = "$fix_base" ]; then
+            echo "=== The fix attempt changed nothing: another build of the same tree would fail the same way, stopping the fix rounds ==="
+            break
           fi
         done
 
