@@ -18,6 +18,10 @@ spec:
     - name: bot-login
       type: string
       default: klaudiuszai[bot]
+    - name: allowed-bots
+      type: string
+      default: renovate[bot]
+      description: Space-separated logins of other GitHub Apps whose issues may run (exact match; a `[bot]` login cannot be a person).
     - name: issue
       type: string
       default: ""
@@ -60,6 +64,8 @@ spec:
           value: $(params.bot-login)
         - name: ISSUE
           value: $(params.issue)
+        - name: ALLOWED_BOTS
+          value: $(params.allowed-bots)
       script: |
         #!/usr/bin/env bash
         set -euo pipefail
@@ -83,6 +89,9 @@ spec:
           AUTHOR="$actor"
           printf '%s' "$AUTHOR" > "$(results.actor.path)"
         fi
+        for b in ${ALLOWED_BOTS:-}; do
+          if [ "$AUTHOR" = "$b" ]; then echo "Author ${AUTHOR} is an allowed bot: allowed."; exit 0; fi
+        done
         if ! printf '%s' "$AUTHOR" | grep -Eq '^[A-Za-z0-9-]{1,39}$'; then
           echo "Author '${AUTHOR}' is not a valid GitHub login: rejected." >&2
           exit 1
