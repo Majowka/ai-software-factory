@@ -817,7 +817,7 @@ spec:
               [ ! -s /workspace/out/prepare.tsv ] || sed 's/^/[test-env] prepare.tsv: /' /workspace/out/prepare.tsv || true
               echo "[test-env] took $((SECONDS - TEST_ENV_START))s, prompt block: $(printf '%s' "${TEST_ENV_BLOCK}" | wc -c) bytes"
 
-              bash /config/agent-run.sh "$TASK" 65m /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 124) ;; 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; *) echo "The agent exited with $arc (not a time limit): failing the step, never reporting it as a success"; exit 1 ;; esac; echo "Continuing"; }
+              AGENT_FREE_UNSIZED=1 bash /config/agent-run.sh "$TASK" 65m /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 124) ;; 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; *) echo "The agent exited with $arc (not a time limit): failing the step, never reporting it as a success"; exit 1 ;; esac; echo "Continuing"; }
 
               # Only sources: never commit build output (target/ is tracked in this repo) or the agent summary
               if [ -f .agent-summary.md ]; then mv .agent-summary.md /workspace/out/summary.md; fi

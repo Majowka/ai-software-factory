@@ -130,6 +130,10 @@ called opencode && ! called claude && grep -q "dependency work, cap 900 s" "$w/l
 rm -f "$w/workspace/dep-pr"
 ok "default free: dependency PR uses free with the longer cap"
 rm -f "$w/workspace/out/plan.json" "$w/workspace/out/plan-json-status"
+# pr-comment-agent runs `implement` on a PR with AGENT_FREE_UNSIZED=1: no size counts as S; without the variable it stays on Claude
+fsize "" 1; runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager AGENT_FREE_UNSIZED=1
+called opencode && ! called claude || fail "an unsized implement on a PR (AGENT_FREE_UNSIZED) must pick the free model"
+ok "default free: unsized implement on a PR"
 # a fix on a PR has no size at all: free by default; an unsized implement stays on Claude
 fsize "" 1; runi fix CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
 called opencode && ! called claude && grep -q "by default (size S" "$w/log" || fail "unsized fix must pick the free model (rc $rc): $(cat "$w/log")"
