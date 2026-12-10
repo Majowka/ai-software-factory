@@ -25,5 +25,8 @@ r 'Failed checks:\n\n### Maintainer Review & Assignee Gate: failure (github-acti
 g() { printf '%b' "$1" > "$w/r.md"; ci_report_gate "$w/r.md"; }
 g 'Failed checks:\n\n### Maintainer Review & Assignee Gate: failure (github-actions)\nno assignee\n' && ok "gate only" || bad "gate only"
 g 'Failed checks:\n\n### Maintainer Review & Assignee Gate: failure (github-actions)\n\n### unit: failure (github-actions)\nFAIL\n' && bad "gate and unit" || ok "gate plus a code failure: not gate-only"
+r 'Failed checks:\n\n### Frontend: failure (github-actions)\nLast lines:\nerror: RPC failed; curl 18 transfer closed\nfatal: early EOF\n' && ok "git fetch RPC failure" || bad "rpc"
+r 'Failed checks:\n\n### build: failure (github-actions)\ngzip: stdin: unexpected end of file\n' && ok "truncated archive" || bad "eof"
+r 'Failed checks:\n\n### lint: failure (github-actions)\nscript.sh: line 9: syntax error: unexpected end of file\n' && bad "bash syntax error" || ok "bash syntax error stays code"
 printf '' > "$w/r.md"; ci_report_infra "$w/r.md" && bad "empty" || ok "empty report: not infra"
 exit $fail
