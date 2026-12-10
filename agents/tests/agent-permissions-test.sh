@@ -257,14 +257,16 @@ post = json.loads(d["claude-settings.json"])["hooks"]["PostToolUse"]
 assert {h["matcher"]: h["hooks"][0]["command"] for h in post}.get("Read") == "bash /config/lsp-gate.sh hint", post
 assert "The edit tool also REFUSES the first edit of an existing Go, Python or TypeScript file" in d["agent-policy.sh"], "the nav prompt does not name the edit gate"
 PYH
-hint() { jq -cn --arg s "$1" --arg f "$2" '{session_id: $s, tool_name: "Read", tool_input: {file_path: $f}}' | bash "$w/lsp-gate.sh" hint; }
+hint() { jq -cn --arg s "$1" --arg f "$2" '{session_id: $s, tool_name: "Read", tool_input: {file_path: $f}}' | FACTORY_LSP_READ_GATE="${3-1}" bash "$w/lsp-gate.sh" hint; }
 h_says() { out="$(hint "$@")"; [ "$(jq -r '.hookSpecificOutput.hookEventName' <<<"$out" 2>/dev/null)" = PostToolUse ] && jq -r '.hookSpecificOutput.additionalContext' <<<"$out" | grep -q 'Make one LSP call now' && [ "$(jq -r '.hookSpecificOutput.permissionDecision // empty' <<<"$out")" = "" ] || { echo "FAIL: no hint: $* -> $out" >&2; exit 1; }; }
 h_quiet() { [ -z "$(hint "$@")" ] || { echo "FAIL: hint where none is due: $*" >&2; exit 1; }; }
 h_says h1 "$w/repo/a.go"; h_quiet h1 "$w/repo/b.py"                  # once per session
 echo x > "$w/repo/untracked.go"
 h_quiet h2 "$w/repo/e.md"; h_quiet h2 "$w/repo/untracked.go"; h_says h2 "$w/repo/c.ts"   # not for docs or untracked files
 mark h3; h_quiet h3 "$w/repo/a.go"                                    # not after an LSP call
-[ -z "$(printf 'not json' | bash "$w/lsp-gate.sh" hint)" ] || { echo "FAIL: hint on bad input" >&2; exit 1; }
+h_quiet h4 "$w/repo/a.go" ""; h_quiet h4 "$w/repo/a.go" 0         # no LSP tool in the session (review of a pull request): no hint
+h_says h4 "$w/repo/a.go" soft                                         # the soft gate keeps it
+[ -z "$(printf 'not json' | FACTORY_LSP_READ_GATE=1 bash "$w/lsp-gate.sh" hint)" ] || { echo "FAIL: hint on bad input" >&2; exit 1; }
 echo "ok: the LSP hint after a Read of a gated file comes once per session, only before an LSP call, never as a refusal"
 # the Read gate: the first Read of a large tracked source file is refused until an LSP call, only where the session has the LSP plugins
 python3 - "$repo_root/agents/configmap-agent-config.yaml" <<'PYR'

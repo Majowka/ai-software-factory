@@ -3158,6 +3158,8 @@ data:
     # without a plan step since #445): Haiku read text.go and text_test.go, then sent both edits at once, both refused (tools.denied 2, canary failed).
     # Once per session, never a refusal (additionalContext only). Fail-open like the rest.
     if [ "${1:-}" = hint ]; then
+      # only where the session has the LSP tool at all (same condition as the read gate below; not in the review of a pull request)
+      case "${FACTORY_LSP_READ_GATE:-}" in 1|soft) ;; *) exit 0 ;; esac
       [ -e "$dir/lsp" ] && exit 0
       [ -e "$dir/hinted" ] && exit 0
       path="$(jq -r '.tool_input.file_path // empty' <<<"$in" 2>/dev/null)" || exit 0
