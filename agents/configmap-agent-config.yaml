@@ -435,6 +435,8 @@ data:
     # Reset unknown: one task tries again after LLM_QUOTA_PROBE_SECONDS.
     LLM_QUOTA_FALLBACK=claude
     LLM_QUOTA_PROBE_SECONDS=3600
+    # The free model (opencode-free): a refusal blocks it for this long only, the refusals are per node / IP, not global
+    LLM_QUOTA_PROBE_SECONDS_FREE=300
     # Last resort: agy (Antigravity CLI on Kamil's Google AI Pro account, quota every 5 h within a weekly limit, shared with
     # his own Antigravity use) takes a task only when OpenCode and Claude Code could not, because of a used-up quota, a
     # usage limit or a refused login; one task at a time. Empty = off. Needs the secret antigravity-auth.
@@ -1252,7 +1254,10 @@ data:
       # Used-up usage limit: no task calls OpenCode until the reset; when the reset is unknown, one task tries again
       # after LLM_QUOTA_PROBE_SECONDS (an hour)
       if [ "$transient" = quota ]; then
-        until_ts=$(( $(date +%s) + ( retry_after > 0 ? retry_after : ${LLM_QUOTA_PROBE_SECONDS:-3600} ) ))
+        # The free model refuses per node / IP (mm 2026-12-09/10: 2 refusals on worker-3 while worker-1 and -2 still answered), so its
+        # block is short: the next task probes again after LLM_QUOTA_PROBE_SECONDS_FREE (5 min) instead of 14 of 17 runs skipping it for an hour
+        probe="${LLM_QUOTA_PROBE_SECONDS:-3600}"; [ "$key" != opencode-free ] || probe="$(pick LLM_QUOTA_PROBE_SECONDS_FREE 300)"
+        until_ts=$(( $(date +%s) + ( retry_after > 0 ? retry_after : probe ) ))
         llm_block_set "$key" "$until_ts" "usage limit used up"
         echo "OpenCode usage limit used up: no task calls it until $(date -u -d "@${until_ts}" '+%F %H:%M UTC')" | tee -a "$log"
       fi
