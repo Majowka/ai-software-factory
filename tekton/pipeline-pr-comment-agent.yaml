@@ -438,11 +438,13 @@ spec:
               (
                 set -e
                 clone_start=$SECONDS
-                # Network cut-offs from GitHub ("early EOF", "unexpected disconnect") ended the whole run; stalls abort after 60 s, 3 tries
+                # Network cut-offs from GitHub ("early EOF", "unexpected disconnect") ended the whole run; stalls abort after 60 s, 3 tries.
+                # git_retry is only for `git clone <url> <dir>`: it deletes its last argument between tries. Other git calls use net_retry.
+                net_retry() { local n=0; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || return 1; sleep $((n*10)); done; }
                 git_retry() { local n=0 d="${@: -1}"; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || return 1; echo "git failed (try $n of 3); retrying" >&2; rm -rf "$d"; sleep $((n*10)); done; }
                 git_retry git clone --no-tags --single-branch --branch "$BRANCH" -- "$REPO_URL" /workspace/repo
                 git -C /workspace/repo config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
-                git -C /workspace/repo fetch -q --no-tags origin "+refs/heads/${PR_BASE}:refs/remotes/origin/${PR_BASE}" \
+                net_retry git -C /workspace/repo fetch -q --no-tags origin "+refs/heads/${PR_BASE}:refs/remotes/origin/${PR_BASE}" \
                   "+refs/heads/${DEFAULT_BRANCH}:refs/remotes/origin/${DEFAULT_BRANCH}"
                 git -C /workspace/repo remote set-head origin "$DEFAULT_BRANCH"
                 echo $((SECONDS - clone_start)) > /tmp/clone-secs
