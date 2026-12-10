@@ -146,8 +146,8 @@ spec:
         logs="Pipeline run \`${PIPELINERUN}\` in namespace \`${PIPELINERUN_NAMESPACE}\`. Logs: the status comment on this issue links the pod logs in Grafana when the factory has a logs URL configured (kept longer than the run); while the run is kept: \`tkn pipelinerun logs ${PIPELINERUN} -n ${PIPELINERUN_NAMESPACE}\`"
         if [ "$(jq -r '.after // empty' <<<"$plan")" != "" ]; then
           printf ':hourglass_flowing_sand: **The agent run failed, the factory will resume it by itself (resume %s of %s).** The cause looks transient: %s. Nothing was pushed; a new run starts from the beginning in about %s minutes.\n\n%s\n' \
-            "$(jq -r .attempt <<<"$plan")" "$(jq -r .max <<<"$plan")" "$(resume_reason "$class")" \
-            "$(( $(jq -r .wait_s <<<"$plan") / 60 ))" "$logs" > /tmp/failure.md
+            "$(jq -r '.attempt // 0' <<<"$plan")" "$(jq -r '.max // 0' <<<"$plan")" "$(resume_reason "$class")" \
+            "$(( $(jq -r '.wait_s // 0' <<<"$plan") / 60 ))" "$logs" > /tmp/failure.md
         else
           printf ':x: **The agent run failed.** %s\n\n%s\n\n' "$WHAT" "$logs" > /tmp/failure.md
           summary="$(failed_summary /tmp/taskruns.json)"
@@ -163,7 +163,7 @@ spec:
           fi
           if [ -n "$class" ]; then
             if [ "$(jq -r '.too_long // false' <<<"$plan")" = true ]; then
-              ra="$(jq -r .retry_after_s <<<"$plan")"
+              ra="$(jq -r '.retry_after_s // 0' <<<"$plan")"
               if [ "$ra" -gt 0 ] && [[ "$class" == quota || "$class" == rate-limit ]]; then
                 # run-dispatcher resumes it by itself after the reset (resume.sh: a waiting run, annotation ai-factory/not-before)
                 printf ':hourglass_flowing_sand: **The agent run stopped on a model usage limit; the factory will resume it by itself after the reset, about %s UTC (in %s).** The cause is on the provider'"'"'s side (%s). Nothing was pushed; a new run starts from the beginning then. %s\n' \
@@ -173,9 +173,9 @@ spec:
                 printf 'The cause is on the provider'"'"'s side (%s), but %s, too long to wait for an automatic resume. %s\n' \
                   "$(resume_reason "$class")" "$wait_txt" "$RETRY_HINT" >> /tmp/failure.md
               fi
-            elif [ "$(jq -r .max <<<"$plan")" -gt 0 ]; then
+            elif [ "$(jq -r '.max // 0' <<<"$plan")" -gt 0 ]; then
               printf 'The cause looks transient (%s), but this request was already resumed %s times. %s\n' \
-                "$(resume_reason "$class")" "$(jq -r .attempt <<<"$plan")" "$RETRY_HINT" >> /tmp/failure.md
+                "$(resume_reason "$class")" "$(jq -r '.attempt // 0' <<<"$plan")" "$RETRY_HINT" >> /tmp/failure.md
             else
               printf 'The cause looks transient (%s). %s\n' "$(resume_reason "$class")" "$RETRY_HINT" >> /tmp/failure.md
             fi
