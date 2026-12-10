@@ -738,6 +738,9 @@ data:
     # A fix on a pull request has no plan.json: without any size it counts as S (FREE_DEFAULT_SIZES) when the task is FIX or CI_FIX,
     # a size L still stays out; Claude Haiku takes over when the free model fails.
     case "$task" in FIX|CI_FIX) [ -n "$free_size" ] || free_size="S" ;; esac
+    # pr-comment-agent (`@ai fix`, conflicts, review remarks) runs the task `implement` on an existing pull request: it sets
+    # AGENT_FREE_UNSIZED=1, the same rule applies (no size = S).
+    [ -n "$free_size" ] || [ -z "${AGENT_FREE_UNSIZED:-}" ] || free_size="S"
     # Dependency work (a dependency pull request, /workspace/dep-pr, or a plan whose files include a manifest or lock file) stays on
     # the free default but gets a longer cap: it needs installs and builds, the free model was cut at 360 s while working
     # (mm #7348, TypeScript bump, 2026-12-09: slow, then Haiku).
