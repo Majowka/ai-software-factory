@@ -63,14 +63,14 @@ def logs_link($base; $ns; $run; $from; $to):
   | ($trs[$run.name] // []) as $tr
   # Authorized: the authorize task succeeded. Until then nothing is shown (a stranger's comment gets no answer).
   | select(any($tr[]; .task == "authorize" and .cond.status == "True"))
-  | ($tr | map({key: .task, value: .}) | from_entries) as $bytask
+  | ($tr | map(select(.task != null) | {key: .task, value: .}) | from_entries) as $bytask
   | ([$tr[].pod | select(. != null)]) as $pods
   | ([$notes[] | select(.pod as $p | $pods | index($p))]) as $mynotes
   | ($mynotes | map(.ann) | add // {}) as $ann
   | ($run.done != null) as $finished
   | ($run.cond.status == "True") as $ok
   # One row per step of the pipeline, from the spec (steps not started yet) and the TaskRuns
-  | [ ($run.tasks | if length > 0 then . else [$tr[] | {name: .task, steps: .specSteps}] end)[]
+  | [ ($run.tasks | if length > 0 then . else [$tr[] | select(.task != null) | {name: .task, steps: .specSteps}] end)[]
       | . as $t | ($bytask[$t.name]) as $x
       | ((if ($t.steps | length) > 0 then $t.steps elif $x and ($x.specSteps | length) > 0 then $x.specSteps else [""] end)[]) as $s
       | stage($t.name; $s) as $st | select($st != null)
