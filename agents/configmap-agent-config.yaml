@@ -5839,7 +5839,7 @@ data:
   # empty_fix_rerun <owner/repo> <sha>: runs the failed GitHub Actions jobs of the commit again; 0 when at least one run was started.
   empty-fix.sh: |
     # The log lines that mean "the infrastructure, not the code" (one extended regex, used by empty_fix_class and ci_report_infra)
-    EMPTY_FIX_INFRA_RE='ECONNRESET|ETIMEDOUT|EAI_AGAIN|TLS handshake timeout|503 Service Unavailable|502 Bad Gateway|429 Too Many Requests|rate limit exceeded|no space left on device|lost communication with the server|received a shutdown signal|connection reset by peer|pull access denied|manifest unknown|toomanyrequests|ImagePullBackOff|ErrImagePull|unexpected end of file|early EOF|RPC failed|exceeded the maximum execution time|operation was canceled|job was canceled|devcontainer.*timed out'
+    EMPTY_FIX_INFRA_RE='ECONNRESET|ETIMEDOUT|EAI_AGAIN|TLS handshake timeout|503 Service Unavailable|502 Bad Gateway|429 Too Many Requests|rate limit exceeded|no space left on device|lost communication with the server|received a shutdown signal|connection reset by peer|pull access denied|manifest unknown|toomanyrequests|ImagePullBackOff|ErrImagePull|gzip: .*unexpected end of file|early EOF|RPC failed|exceeded the maximum execution time|operation was canceled|job was canceled|devcontainer.*timed out'
     # ci_report_infra <ci-failures file>: exit 0 when the report is not empty and EVERY failed check in it looks like infrastructure
     # (startup_failure, a known problem of the repository CI, or an infrastructure line in its log); a commit status section or a
     # check that fails for any other reason is code. The pull request is then not touched by an agent: the jobs are run again.
