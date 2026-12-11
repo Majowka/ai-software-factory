@@ -380,7 +380,10 @@ def v_gates(res, v):
         if not isinstance(w, dict) or not w:
             res.err(f + ".when", "must be a non-empty mapping")
             continue
-        unknown_keys(res, f + ".when.", w, GATE_WHEN)
+        bad = sorted(set(w) - GATE_WHEN)
+        if bad:  # a gate with a condition we do not know would fire broader than its author meant: drop it whole
+            res.err(f + ".when", f"unknown condition {bad[0]!r}; gate dropped")
+            continue
         when = {}
         if "paths" in w:
             paths = w["paths"]

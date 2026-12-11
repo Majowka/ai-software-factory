@@ -67,6 +67,11 @@ class Gates(unittest.TestCase):
         cfg, res = norm("version: 1\ngates:\n" + many)
         self.assertEqual(len(cfg["gates"]), 30)
 
+    def test_unknown_condition_drops_the_gate(self):
+        cfg, res = norm("version: 1\ngates:\n  - id: x\n    when: { paths: ['a/'], lines_over: 400 }\n")
+        self.assertNotIn("gates", cfg)
+        self.assertTrue(any("unknown condition" in str(e) for e in res.errors))
+
     def test_dependency_major_must_be_true(self):
         cfg, res = norm("version: 1\ngates:\n  - id: x\n    when: { dependency_major: false }\n")
         self.assertNotIn("gates", cfg)
