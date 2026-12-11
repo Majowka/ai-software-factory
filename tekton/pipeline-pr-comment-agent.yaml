@@ -778,6 +778,8 @@ spec:
 
               A triage of the remarks was already done and posted on the pull request. Implement exactly the items of the checklist under 'Implementation plan'. Do not implement anything listed under 'Not doing' (unless it turns out to be needed for a checklist item; then say so in the summary), and report those points as not done with their reason. If the plan says no code changes, do not modify any file.
 
+              Also write .agent-plan-done in the repository root (the pipeline ticks the checklist of the pull request description from it and removes it from the commit): one line per checklist step under 'Implementation plan', counted from 1 in plan order, '<n> done' for a step you actually carried out, '<n> not done: <short reason>' for one you did not or only partly did. Never mark a step done that you did not do.
+
               $(source /config/plan-spec.sh; printf '%s' "${PLAN_PR_CRITERIA_IMPLEMENT}")
 
               $(cat /workspace/out/plan.md)"
@@ -836,6 +838,7 @@ spec:
               # Only sources: never commit build output (target/ is tracked in this repo) or the agent summary
               if [ -f .agent-summary.md ]; then mv .agent-summary.md /workspace/out/summary.md; fi
               if [ -f .agent-thread-replies.json ]; then mv .agent-thread-replies.json /workspace/out/thread-replies.json; fi
+              if [ -f .agent-plan-done ]; then head -c 4000 .agent-plan-done > /workspace/out/plan-done.txt; rm -f .agent-plan-done; fi
               if [ -f .agent-pr-description.md ]; then
                 if grep -q '^### What changed and why' .agent-pr-description.md; then mv .agent-pr-description.md /workspace/out/pr-description.md; else rm -f .agent-pr-description.md; fi
               fi
