@@ -184,7 +184,7 @@ spec:
         # run log entry without agents/tokens/size). The message is the result as a JSON string (`"` = 2 B, < > & = 6 B) plus ~100 B of
         # wrapper and Tekton's own entries (measured: summary 1967 B raw -> 2374 B message). So the limit is on the ESCAPED size: 2100 B.
         # Adding a step to this task lowers the budget (agents/tests/run-log-test.sh checks the step count).
-        # Shrink steps, only while too big: 1 shorten texts, per-agent tools to {n, lsp, waits, denied}; 2 drop per-agent tok/transient/retry_after_s and the
+        # Shrink steps, only while too big: 1 shorten texts, per-agent tools to {n, lsp, waits, denied}; 2 per-agent tok shrinks to {t} (the total stays: fix rounds need a cost), drop transient/retry_after_s and the
         # tools of all but the first implement line (the run-level `tools` and `tokens` stay: LSP use, refusals and cost remain measurable); 3 drop approach
         # and gates; 4 drop fallback and closed-set plan fields; 5 (last resort) agent lines from the end, `truncated`.
         size() { local n; n="$(printf '%s' "$summary" | jq -Rs 'tojson | gsub("[<>&]"; "\\u0000") | utf8bytelength' 2>/dev/null)"; case "$n" in ''|*[!0-9]*) printf '%s' "$summary" | wc -c ;; *) echo "$n" ;; esac; }
@@ -193,7 +193,7 @@ spec:
           shrink '.agents |= map((if (.fallback | type) == "string" then .fallback |= .[0:60] else . end) | (if (.ran | type) == "array" then .ran |= map(if type == "string" then .[0:40] else . end) else . end)
             | (if .tools then .tools |= {n, by: {lsp: (.by.lsp // 0)}, waits: (.waits // 0), denied: (.denied // 0)} else . end))'
         fi
-        if [ "$(size)" -gt 2100 ]; then shrink '([.agents[].task] | index("implement")) as $ix | .agents |= [. as $a | range(0; length) as $j | $a[$j] | del(.tok, .transient, .retry_after_s) | if $j != $ix then del(.tools) else . end]'; fi
+        if [ "$(size)" -gt 2100 ]; then shrink '([.agents[].task] | index("implement")) as $ix | .agents |= [. as $a | range(0; length) as $j | $a[$j] | (if .tok then .tok |= {t} else . end) | del(.transient, .retry_after_s) | if $j != $ix then del(.tools) else . end]'; fi
         if [ "$(size)" -gt 2100 ]; then shrink 'del(.approach, .gates)'; fi
         if [ "$(size)" -gt 2100 ]; then shrink '.agents |= map(del(.fallback)) | del(.plan_comment_id, .plan_gate, .skills, .diff_gate)'; fi
         while [ "$(size)" -gt 2100 ]; do
