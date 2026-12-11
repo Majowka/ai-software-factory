@@ -617,12 +617,12 @@ spec:
                   take_regression_file; take_desc_file
                   # The regression round may only change tests: production edits are put back (they re-ran a 20 min build for nothing)
                   git add -A -- . ':(exclude)**/target/**'
-                  while IFS= read -r f; do
+                  while IFS= read -r -d '' f; do
                     [ -n "$f" ] || continue
                     if is_test_path "$f"; then continue; fi
                     if git cat-file -e "${reg_before_tree}:$f" 2>/dev/null; then git checkout "$reg_before_tree" -- "$f"; else git rm -q -f --cached -- "$f" 2>/dev/null; rm -f -- "$f"; fi
                     echo "Regression round touched non-test file ${f}: reverted"
-                  done < <(git diff --name-only "$reg_before_tree" 2>/dev/null)
+                  done < <(git diff -z --name-only "$reg_before_tree" 2>/dev/null)
                   continue
                 fi
               fi
