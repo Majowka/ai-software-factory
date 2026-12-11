@@ -1,5 +1,6 @@
-# run-scorer (scorers-design-v2, S2): every 30 minutes scores finished runs (deterministic score + a tool-less Haiku judge over a digest of the
-# debug transcript). DRY_RUN=true: prints one JSON line per run to the job log and writes NOTHING (writes come with S3 and a write-only
+# run-scorer (scorers-design-v2, S2): every 30 minutes scores finished runs (deterministic score + a tool-less judge over a digest of the
+# debug transcript: the free model first (OpenCode Zen, DeepSeek V4.1 Flash Free: the digest leaves the cluster for a third party, zero retention is
+# the provider's claim), Claude Haiku when it refuses). DRY_RUN=true: prints one JSON line per run to the job log and writes NOTHING (writes come with S3 and a write-only
 # token for scores/). Reads the run log with the READ-ONLY key (Secret factory-run-log-read). No GitHub App key, no service account token: the
 # judge reads untrusted transcripts. The same script ConfigMap as run-learner (scorer.py imports learner.py).
 apiVersion: batch/v1
