@@ -3133,22 +3133,6 @@ data:
         return "\n".join(out)
 
 
-    def awk_ok(script):
-        return not re.search(r"system\s*\(|getline|\|&|print[f]?\b[^;}]*>|>\s*\"|\bENVIRON\b|@include|@load", script) and "|" not in script.replace("||", "")
-
-
-    def sed_ok(toks):
-        quiet = False; scripts = []
-        for t in toks[1:]:
-            if t.startswith("-") and not t.startswith("--"):
-                if "i" in t[1:] or "f" in t[1:]: return False
-                if "n" in t[1:]: quiet = True
-            elif t in ("--in-place", "--file") or t.startswith("--in-place=") or t.startswith("--file="): return False
-            elif not t.startswith("-"): scripts.append(t)
-        if not scripts: return False
-        return bool(re.fullmatch(r"(\s*[0-9$]+(,[0-9$]+)?\s*p\s*;?)+", scripts[0])) and quiet
-
-
     def safe_cmd(c, redirs):
         name = c[0].rsplit("/", 1)[-1]
         if any(re.match(r"--(compress-program|pre|pre-glob|to-command|exec|pager|editor|ext-diff|textconv|open-files-in-pager|upload-pack|receive-pack)", t) for t in c[1:]):
@@ -3161,13 +3145,12 @@ data:
             return not any(t.startswith("--output") or t.startswith("-O") or t.startswith("--open-files") for t in c)
         if name == "find":
             return not any(t in ("-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls") for t in c)
-        if name in ("awk", "gawk", "mawk", "nawk"):
-            return all(awk_ok(t) for t in c[1:] if not t.startswith("-") and (" " in t or "{" in t or "$" in t)) and not any(re.match(r"-(f|i|E)|--(file|include|exec)", t) for t in c[1:])
-        if name == "sed":
-            return sed_ok(c)
+        if name in ("awk", "gawk", "mawk", "nawk", "sed", "rg", "xargs", "env", "timeout", "nohup", "time"):
+            return False  # programs, multiple scripts and options that run commands: the full scan decides (reviews of asf#552)
         if name == "command":
             return len(c) > 2 and c[1] == "-v"
         if name == "sort": return not any(t in ("-o", "--output") or t.startswith("--output=") or re.fullmatch(r"-[a-zA-Z]*o\S*", t) for t in c[1:])
+        if name == "file": return "-C" not in c and "--compile" not in c
         if name == "uniq": return len([t for t in c[1:] if not t.startswith("-")]) <= 1
         if name == "rg": return not any(t.startswith("--pre") for t in c)
         if name == "tee": return False

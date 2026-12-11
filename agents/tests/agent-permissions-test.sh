@@ -522,9 +522,11 @@ python3 - "$w" <<'PYF'
 import sys, subprocess
 g = sys.argv[1] + "/workflow-guard-safe.py"
 rc = lambda c: subprocess.run(["python3", g], input=c, text=True).returncode
-for c in ["awk 'BEGIN{c=\"sh\"; print \"cp x .github/workflows/ci.yml\" | c}' /dev/null", "awk 'BEGIN{print \"x\" | \"sh\"}' /dev/null", "awk -fa.txt /dev/null", "sort --compress-program=sh a"]:
+for c in ["awk 'BEGIN{c=\"sh\"; print \"cp x .github/workflows/ci.yml\" | c}' /dev/null", "awk 'BEGIN{print \"x\" | \"sh\"}' /dev/null", "awk -fa.txt /dev/null", "sort --compress-program=sh a",
+          "sed -n 1p -e 'e cp x .github/workflows/ci.yml' f", "sed --expression='1e cp x .github/workflows/ci.yml' f", "sed -n 1,5p f",
+          "awk --source='BEGIN{system(\"cp x .github/workflows/ci.yml\")}' /dev/null", "awk -e'BEGIN{system(\"x\")}' /dev/null", "awk '$1>1' f", "rg --pre sh x", "xargs rm", "env sh -c x", "file -C -m x"]:
     assert rc(c) == 1, c
-for c in ["awk '$1==1 || $1==2' .github/workflows/ci.yml | head", "grep -n x .github/workflows/ci.yml | head"]:
+for c in ["grep -n x .github/workflows/ci.yml | head", "git diff --stat -- .github/workflows", "cat a.md | head -3"]:
     assert rc(c) == 0, c
 PYF
 
