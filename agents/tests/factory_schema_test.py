@@ -62,6 +62,18 @@ class FactorySchemaTest(unittest.TestCase):
         self.assertTrue(fc.schema_errors({}))
         self.assertTrue(fc.schema_errors({"version": 2}))
 
+    def test_broken_schema_gives_none_not_exception(self):
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            f.write('{"type": 12}')
+        old = fc.SCHEMA_FILES
+        fc.SCHEMA_FILES = (f.name,)
+        try:
+            self.assertIsNone(fc.schema_errors({"version": 1}))
+        finally:
+            fc.SCHEMA_FILES = old
+            os.unlink(f.name)
+
     def test_validate_schema_strict_exit_codes(self):
         import tempfile
         for text, want_plain, want_strict in (("version: 1\ntriage: {split_size: L}\n", 0, 0),

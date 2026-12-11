@@ -123,8 +123,11 @@ def schema_errors(data):
             continue
     else:
         return None
-    v = jsonschema.Draft202012Validator(schema)
-    return sorted(f"{'.'.join(str(x) for x in e.absolute_path) or '(file)'}: {e.message[:200]}" for e in v.iter_errors(data))[:20]
+    try:
+        v = jsonschema.Draft202012Validator(schema)
+        return sorted(f"{'.'.join(str(x) for x in e.absolute_path) or '(file)'}: {e.message[:200]}" for e in v.iter_errors(data))[:20]
+    except Exception:  # noqa: BLE001 (observe only: a damaged schema or a pathological file must not fail `load`)
+        return None
 
 
 # --- YAML: safe, no aliases or anchors, no duplicate keys ---
