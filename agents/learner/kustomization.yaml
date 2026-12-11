@@ -9,3 +9,4 @@ configMapGenerator:
   - name: run-learner
     files:
       - learner.py
+      - scorer.py
