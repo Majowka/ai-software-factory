@@ -107,6 +107,13 @@ if ni:
     check("new-issue: covers ai-software-factory, mesh-manager and infrastructure (not factory-canary)",
           set(repos) == {"Majowka/ai-software-factory", "Majowka/mesh-manager", "Majowka/infrastructure"})
 
+    # aidevops-owned issues (bot account katarzynacc, its labels) never start a run on their own
+    check("new-issue: skips issues of katarzynacc", "body.issue.user.login != 'katarzynacc'" in ni_flt)
+    for lab in ("consolidation-task", "auto-dispatch", "no-auto-dispatch"):
+        check(f"new-issue: skips label {lab}", f"'{lab}'" in ni_flt)
+    for pre in ("status:", "tier:", "origin:"):
+        check(f"new-issue: skips label prefix {pre}", f"startsWith('{pre}')" in ni_flt)
+
 # --- ci-failure: automatic CI fix also on dependency bot branches ---
 cf = trigs.get("ci-failure")
 check("ci-failure: trigger exists", bool(cf))
