@@ -290,6 +290,9 @@ AUTHOR=x BOT_LOGIN=b FACTORY_CONFIG= bash "$w/rr2.sh" >/dev/null || fail "record
 esc="$(jq -Rs 'tojson | utf8bytelength' "$w/rr/res/summary")"
 [ "$esc" -le 2100 ] || fail "record-run summary: escaped size $esc > 2100"
 jq -e '(.agents | length) >= 1 and (.agents[0].task == "plan") and .tokens.t > 0 and .tools.lsp > 0 and (.tools.n > 0)' "$w/rr/res/summary" >/dev/null || fail "record-run summary: agents or tokens lost: $(cat "$w/rr/res/summary")"
+# A shrunk summary keeps a token total on every agent line (fix rounds had tok dropped: tokens 0 for fix in the run log)
+jq -e '.agents | length >= 1 and all(.[]; .tok.t > 0 and .usd > 0)' "$w/rr/res/summary" >/dev/null || fail "record-run summary: agent lines lost their tok.t: $(cat "$w/rr/res/summary")"
+jq -e '[.agents[] | select(.task == "fix")] | length >= 1' "$w/rr/res/summary" >/dev/null || fail "record-run summary: no fix line left: $(cat "$w/rr/res/summary")"
 echo "record-run summary escaped size OK"
 
 # The budget of the summary comes from the termination messages of the pod (12288 B shared by all containers: 2457 B per container for this
