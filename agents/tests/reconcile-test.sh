@@ -1125,7 +1125,7 @@ grep -q '^post repos/o/r/issues/1/comments .*o/r#7' "$w/gh.log" && grep -q '^req
 # The next day the number on the heartbeat Lease is the previous digest
 : > "$w/gh.log"; rm -f "$STATE_DIR/digest.date"
 gapi_post() { printf 'post %s %s\n' "$1" "$2" >> "$w/gh.log"; echo '{"number": 8}' > "$3"; echo 201; }
-kapi() { echo "$1 $2" >> "$w/k8s.log"; echo '{"metadata":{"annotations":{"ai-factory/digest-issue":"7","ai-factory/digest-date":"2000-01-01"}}}' > "$3"; echo 200; }
+kapi() { echo "$1 $2" >> "$w/k8s.log"; echo '{"metadata":{"annotations":{"ai-factory/digest-issue":"o/r#7","ai-factory/digest-date":"2000-01-01"}}}' > "$3"; echo 200; }
 NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 mirror_digest "$w/dg.jsonl" > /dev/null
 grep -q '^get repos/o/r/issues/7$' "$w/gh.log" && grep -q '^req PATCH repos/o/r/issues/7 ' "$w/gh.log" \
   && ok "digest: the previous digest is the one kept on the heartbeat Lease" || bad "digest next day: $(cat "$w/gh.log")"

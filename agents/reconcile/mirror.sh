@@ -720,7 +720,7 @@ mirror_digest() {
   if [ "$code" = 200 ]; then
     pn="$(jq -r '.metadata.annotations["ai-factory/digest-issue"] // ""' "$STATE/digest-hb.json" 2>/dev/null)"
     # the repository is kept with the number (a changed seed repository must not point at a foreign issue)
-    case "$pn" in */*#*) prev="$pn" ;; "") ;; *) prev="${repo}#${pn##*#}" ;; esac
+    case "$pn" in */*#*) prev="$pn" ;; esac   # a bare number has no known repository: the seed stands
   fi
   list="$(jq -r 'select((.mirror | split(" ")[0]) == "ai:needs-human") | "- \(.task // .key)\(.mirror | split(" ")[1:] | join(" ") | if . != "" then ": \(.)" else "" end)"' "$1" 2>/dev/null | sort)"
   new="$prev"
