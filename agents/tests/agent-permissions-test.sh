@@ -514,6 +514,16 @@ paths = open(w + "/gate-wf/refused-paths").read().split()
 assert "/workspace/repo/.github/workflows/ci-backend.yml" in paths and ".github/workflows/new.yml" in paths, paths
 print("ok: workflow guard refuses edits of .github/workflows/ with the right fix, reads stay allowed")
 PY3
+# the fast path alone must not pass programs that run through awk pipes or options (review of asf#552); the old scan never judged these, so only the fast path is checked
+python3 - "$w" <<'PYF'
+import sys, subprocess
+g = sys.argv[1] + "/workflow-guard-safe.py"
+rc = lambda c: subprocess.run(["python3", g], input=c, text=True).returncode
+for c in ["awk 'BEGIN{c=\"sh\"; print \"cp x .github/workflows/ci.yml\" | c}' /dev/null", "awk 'BEGIN{print \"x\" | \"sh\"}' /dev/null", "awk -fa.txt /dev/null", "sort --compress-program=sh a"]:
+    assert rc(c) == 1, c
+for c in ["awk '$1==1 || $1==2' .github/workflows/ci.yml | head", "grep -n x .github/workflows/ci.yml | head"]:
+    assert rc(c) == 0, c
+PYF
 
 # --- deny-full-suite.sh: no whole suites or repository-wide checks in implement and fix (FACTORY_TARGETED_TESTS=1) ---
 python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w" <<'PY'

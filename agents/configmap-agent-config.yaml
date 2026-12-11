@@ -3134,7 +3134,7 @@ data:
 
 
     def awk_ok(script):
-        return not re.search(r"system\s*\(|getline|\|\s*\"|\|&|print[f]?\b[^;}]*>|>\s*\"|\bENVIRON\b", script)
+        return not re.search(r"system\s*\(|getline|\|&|print[f]?\b[^;}]*>|>\s*\"|\bENVIRON\b|@include|@load", script) and "|" not in script.replace("||", "")
 
 
     def sed_ok(toks):
