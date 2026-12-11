@@ -662,6 +662,21 @@ printf 'DIFF_GATE=bogus\nDIFF_GATE_REPOS="*"\n' > "$AGENT_CONFIG_DIR/factory-con
 check "diff gate: unknown mode -> off" '[ "$(dgate "$pre")" = 0 ] && [ ! -f "$DIFF_GATE_OUT/diff-gate.json" ]'
 printf 'DIFF_GATE_REPOS="Majowka/demo"\n' > "$AGENT_CONFIG_DIR/factory-config.env"
 check "diff gate: no DIFF_GATE line -> observe by default" '[ "$(dgate "$pre")" = 0 ] && [ "$(jq -r .mode "$DIFF_GATE_OUT/diff-gate.json")" = observe ]'
+# gates of factory.yaml (observe): the ids go to diff-gate.json, the reason `gate` is added, nothing else changes
+printf 'DIFF_GATE=observe\nDIFF_GATE_REPOS="Majowka/demo"\n' > "$AGENT_CONFIG_DIR/factory-config.env"
+export FACTORY_CONFIG="$(dgbundle '{"gates": [{"id": "dep-major", "when": {"dependency_major": true}}, {"id": "api", "when": {"paths": ["openapi/**"]}}]}')"
+git -C "$g" reset -q; git -C "$g" checkout -q -- . 2>/dev/null; git -C "$g" clean -fdq
+git -C "$g" show HEAD:src/a.py >/dev/null; pre2="$(gg rev-parse HEAD)"
+printf '{\n  "dependencies": {\n    "react": "^18.2.0"\n  }\n}\n' > "$g/package.json"; gg add -A; gg commit -qm pkg; pre2="$(gg rev-parse HEAD)"
+printf '{\n  "dependencies": {\n    "react": "^19.0.0"\n  }\n}\n' > "$g/package.json"; gg add -A
+check "diff gate, gates: major bump in package.json -> reason gate and gates [dep-major]" '[ "$(dgate "$pre2")" = 0 ] && jq -e ".reasons == [\"gate\"] and .gates == [\"dep-major\"]" "$DIFF_GATE_OUT/diff-gate.json" >/dev/null && grep -q "gates fired: dep-major" "$FIX/dg.log"'
+printf '{\n  "dependencies": {\n    "react": "^18.3.0"\n  }\n}\n' > "$g/package.json"; gg add -A
+check "diff gate, gates: minor bump -> no gates key at all" '[ "$(dgate "$pre2")" = 0 ] && jq -e "has(\"gates\") | not" "$DIFF_GATE_OUT/diff-gate.json" >/dev/null'
+mkdir -p "$g/openapi"; echo x > "$g/openapi/v1.yaml"; gg add -A
+check "diff gate, gates: path gate fires" '[ "$(dgate "$pre2")" = 0 ] && jq -e ".gates == [\"api\"]" "$DIFF_GATE_OUT/diff-gate.json" >/dev/null'
+echo x >> "$FACTORY_BUNDLE_DIR/config.json"
+check "diff gate, gates: bundle changed -> no gates, no failure" '[ "$(dgate "$pre2")" = 0 ] && jq -e "has(\"gates\") | not" "$DIFF_GATE_OUT/diff-gate.json" >/dev/null'
+export FACTORY_CONFIG="$(dgbundle '{"protected_paths": ["docs/"]}')"
 printf 'DIFF_GATE=observe\nDIFF_GATE_REPOS="Majowka/other, majowka/DEMO"\n' > "$AGENT_CONFIG_DIR/factory-config.env"
 check "diff gate: DIFF_GATE_REPOS list, any case, comma separated" '[ "$(dgate "$pre")" = 0 ] && [ -f "$DIFF_GATE_OUT/diff-gate.json" ]'
 printf 'DIFF_GATE=observe\nDIFF_GATE_REPOS="Majowka/other"\n' > "$AGENT_CONFIG_DIR/factory-config.env"
