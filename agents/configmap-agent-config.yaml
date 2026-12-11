@@ -3087,6 +3087,11 @@ data:
     RO = {"cat", "grep", "egrep", "fgrep", "rg", "ls", "wc", "head", "tail", "cut", "sort", "uniq", "tr", "true", "false", "pwd", "diff", "cmp", "stat", "file",
           "basename", "dirname", "realpath", "nl", "tac", "jq", "echo", "printf", "test", "[", "cd", "mkdir", "which", "command", "du"}
     GIT_RO = {"diff", "status", "log", "show", "ls-files", "rev-parse", "blame", "grep", "ls-tree", "merge-base", "cat-file", "diff-tree", "rev-list", "shortlog", "describe"}
+    GIT_LONG = {"--", "--stat", "--name-only", "--name-status", "--oneline", "--no-color", "--color", "--shortstat", "--numstat", "--cached", "--staged", "--quiet", "--short",
+            "--porcelain", "--no-pager", "--all", "--graph", "--decorate", "--no-decorate", "--abbrev-commit", "--summary", "--check", "--exit-code", "--no-renames", "--first-parent",
+            "--merges", "--no-merges", "--reverse", "--follow", "--full-index", "--binary", "--word-diff", "--patch", "--no-patch", "--raw", "--branch", "--untracked-files", "--ignored",
+            "--others", "--cached", "--deleted", "--modified", "--files-with-matches", "--count", "--line-number", "--ignore-case", "--fixed-strings", "--extended-regexp", "--max-count",
+            "--is-inside-work-tree", "--show-toplevel", "--abbrev-ref", "--verify", "--git-dir", "--short", "--long", "--tags", "--always", "--dirty"}
     NOTE = re.compile(r"^[^$`*?\[\]{}~]*\.(md|txt|jsonl?)$")
     OPS = re.compile(r"^[;&|()]+$")
 
@@ -3142,14 +3147,17 @@ data:
         if name == "git":
             sub = [t for t in c[1:] if not t.startswith("-")][:1]
             if not sub or sub[0] not in GIT_RO: return False
-            return not any(t.startswith("--output") or t.startswith("-O") or t.startswith("--open-files") for t in c)
+            # long options are an allowlist (git accepts abbreviations such as --out=file, so a denylist of spellings is not enough); short options only without O, -c, -C
+            if any(t.startswith("--") and t not in GIT_LONG and not t.startswith(("--stat=", "--unified=", "--pretty=", "--format=", "--since=", "--until=", "--author=", "--grep=", "-n=")) for t in c[1:]):
+                return False
+            return not any(re.fullmatch(r"-[A-Za-z]*[OcC]\S*", t) for t in c[1:])
         if name == "find":
             return not any(t in ("-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls") for t in c)
         if name in ("awk", "gawk", "mawk", "nawk", "sed", "rg", "xargs", "env", "timeout", "nohup", "time"):
             return False  # programs, multiple scripts and options that run commands: the full scan decides (reviews of asf#552)
         if name == "command":
             return len(c) > 2 and c[1] == "-v"
-        if name == "sort": return not any(t in ("-o", "--output") or t.startswith("--output=") or re.fullmatch(r"-[a-zA-Z]*o\S*", t) for t in c[1:])
+        if name == "sort": return not any(t.startswith("--") or re.fullmatch(r"-[a-zA-Z]*o\S*", t) for t in c[1:])
         if name == "file": return "-C" not in c and "--compile" not in c
         if name == "uniq": return len([t for t in c[1:] if not t.startswith("-")]) <= 1
         if name == "rg": return not any(t.startswith("--pre") for t in c)

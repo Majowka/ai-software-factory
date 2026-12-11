@@ -523,10 +523,10 @@ import sys, subprocess
 g = sys.argv[1] + "/workflow-guard-safe.py"
 rc = lambda c: subprocess.run(["python3", g], input=c, text=True).returncode
 for c in ["awk 'BEGIN{c=\"sh\"; print \"cp x .github/workflows/ci.yml\" | c}' /dev/null", "awk 'BEGIN{print \"x\" | \"sh\"}' /dev/null", "awk -fa.txt /dev/null", "sort --compress-program=sh a",
-          "sed -n 1p -e 'e cp x .github/workflows/ci.yml' f", "sed --expression='1e cp x .github/workflows/ci.yml' f", "sed -n 1,5p f",
+          "sed -n 1p -e 'e cp x .github/workflows/ci.yml' f", "sed --expression='1e cp x .github/workflows/ci.yml' f", "sed -n 1,5p f", "git diff --out=x.txt", "git log --outp=/tmp/x", "git diff --ext=x", "git show --open-files-in-pager=sh", "sort --out=a.txt b", "sort --output=a b", "sort -oa b", "sort --comp=sh b",
           "awk --source='BEGIN{system(\"cp x .github/workflows/ci.yml\")}' /dev/null", "awk -e'BEGIN{system(\"x\")}' /dev/null", "awk '$1>1' f", "rg --pre sh x", "xargs rm", "env sh -c x", "file -C -m x"]:
     assert rc(c) == 1, c
-for c in ["grep -n x .github/workflows/ci.yml | head", "git diff --stat -- .github/workflows", "cat a.md | head -3"]:
+for c in ["grep -n x .github/workflows/ci.yml | head", "git diff --stat -- .github/workflows", "git diff --name-only HEAD~1", "git log --oneline -5", "sort -u a | uniq -c", "cat a.md | head -3"]:
     assert rc(c) == 0, c
 PYF
 
