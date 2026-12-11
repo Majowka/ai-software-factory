@@ -668,7 +668,7 @@ mirror_tick() {
   : > "$MCACHE/sweeps.last"
   mirror_sweep_closed "$m" || true
   mirror_sweep_idle "$m" || true
-  [ "$m" = enforce ] && mirror_digest "$STATE/mleases.jsonl"
+  [ "$m" = enforce ] && mirror_digest "$STATE/mtasks.all"
   return 0
 }
 
@@ -695,7 +695,9 @@ mirror_order() {
   echo $(( at + n )) > "$STATE/mirror.cursor"
 }
 
-# mirror_digest LEASES: once a day from NEEDS_HUMAN_DIGEST_HOUR (UTC, 6), a comment on NEEDS_HUMAN_DIGEST_ISSUE
+# mirror_digest TASKS: (mtasks.all: one writer per issue / pull request. A Lease of a pull request owned by an issue's task is
+# never mirrored, so its annotation stays at the last state, e.g. needs-human of a merged pull request: only the owners count)
+# once a day from NEEDS_HUMAN_DIGEST_HOUR (UTC, 6), a comment on NEEDS_HUMAN_DIGEST_ISSUE
 # ("<repo>#<nr>") listing the tasks in ai:needs-human with their reason, mentioning NEEDS_HUMAN_ASSIGNEE. The day is
 # kept on Lease reconcile-heartbeat (ai-factory/digest-date), so a restart does not post it twice. No issue: no digest.
 mirror_digest() {
@@ -711,7 +713,7 @@ mirror_digest() {
   if [ "$code" = 200 ] && [ "$(jq -r '.metadata.annotations["ai-factory/digest-date"] // ""' "$STATE/digest-hb.json" 2>/dev/null)" = "$today" ]; then
     echo "$today" > "$STATE/digest.date"; return 0
   fi
-  list="$(jq -r 'select((.mirror | split(" ")[0]) == "ai:needs-human") | "- \(.key)\(.mirror | split(" ")[1:] | join(" ") | if . != "" then ": \(.)" else "" end)"' "$1" 2>/dev/null | sort)"
+  list="$(jq -r 'select((.mirror | split(" ")[0]) == "ai:needs-human") | "- \(.task // .key)\(.mirror | split(" ")[1:] | join(" ") | if . != "" then ": \(.)" else "" end)"' "$1" 2>/dev/null | sort)"
   if [ -n "$list" ]; then
     budget_take 1 || return 0
     body="$(jq -cn --arg l "$list" --arg w "${NEEDS_HUMAN_ASSIGNEE:-}" --arg d "$today" '{body: ("<!-- ai-factory:digest \($d) -->\n"

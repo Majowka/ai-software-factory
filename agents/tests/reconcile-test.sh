@@ -1107,7 +1107,7 @@ mirror_needs_human o/r#97 "błąd" "$w/i.json" > /dev/null
 nhc='[]'
 
 # Daily digest of ai:needs-human
-printf '%s\n' '{"key":"o/r#97","mirror":"ai:needs-human błąd: quota"}' '{"key":"o/r#98","mirror":"ai:review"}' '{"key":"o/r#99","mirror":"ai:needs-human pytania"}' > "$w/dg.jsonl"
+printf '%s\n' '{"task":"o/r#97","mirror":"ai:needs-human błąd: quota"}' '{"task":"o/r#98","mirror":"ai:review"}' '{"task":"o/r#99","mirror":"ai:needs-human pytania"}' > "$w/dg.jsonl"
 : > "$w/gh.log"; : > "$w/k8s.log"; rm -f "$STATE_DIR/digest.date"; echo '{}' > "$STATE_DIR/hb.json"
 kapi() { echo "$1 $2 $*" >> "$w/k8s.log"; echo '{}' > "$3"; echo 200; }
 NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 mirror_digest "$w/dg.jsonl" > /dev/null
