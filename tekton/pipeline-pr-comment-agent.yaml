@@ -657,6 +657,13 @@ spec:
                   [ "$plan_posted" = 1 ] || { echo "The plan comment was not posted; its text:"; cat /workspace/out/plan.md; }
                   plan_stop_no_changes
                 fi
+              elif [ "$EVENT_TYPE" = "pull_request_review" ] && ! printf '%s\n' "$COMMENT_BODY" | head -n 1 | grep -Eiq '^[[:space:]]*@ai([[:space:]]|$)'; then
+                # A review nobody addressed to @ai (a reviewer's or bot's review of a factory pull request) and no plan: the planner
+                # found no remarks to triage (a bare approval, replies "fixed in <sha>", an infrastructure failure), so there is
+                # nothing to answer and no implementation run is started for it (mm#7417 2026-12-10: 53 s of implement, no change).
+                # A comment or a review that starts with @ai still gets its answer from the implement step.
+                echo "Review without remarks and without a plan: ending the run without an implementation"
+                touch /workspace/skip
               fi
               # One `approach` line cut out of plan.md for the run log (observe only; the PR plan has no plan.json)
               source /config/plan-spec.sh
