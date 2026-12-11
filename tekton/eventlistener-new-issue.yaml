@@ -23,14 +23,13 @@ spec:
             name: github
         - params:
             - name: filter
-              # Issues owned by the aidevops framework (bot account katarzynacc; labels consolidation-task, auto-dispatch,
-              # status:*, tier:*, origin:*) never start a run on their own: aidevops closes them itself (mm#7434/#7437/#7438).
-              # A person's `@ai` comment or ai:queued / ai:triage on such an issue still works (other triggers).
+              # Issues owned by the aidevops framework (bot account katarzynacc, or its consolidation-task label) never start a
+              # run on their own: aidevops closes them itself (mm#7434/#7437/#7438). Not by status:/tier:/origin:/auto-dispatch
+              # labels: people's own issues carry them too (mm#7334, #7337). A person's `@ai` comment or ai:queued / ai:triage
+              # on such an issue still works (other triggers).
               value: body.action == 'opened' && !body.issue.labels.exists(l,
-                l.name in ['manual', 'requirements'])
+                l.name in ['manual', 'requirements', 'consolidation-task'])
                 && body.issue.user.login != 'katarzynacc'
-                && !body.issue.labels.exists(l, l.name in ['consolidation-task', 'auto-dispatch', 'no-auto-dispatch']
-                || l.name.startsWith('status:') || l.name.startsWith('tier:') || l.name.startsWith('origin:'))
                 && body.repository.full_name in ['Majowka/ai-software-factory',
                 'Majowka/mesh-manager', 'Majowka/infrastructure']
           ref:
