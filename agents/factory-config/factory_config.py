@@ -352,6 +352,61 @@ def v_protected(res, v):
     return sorted(set(clean)) or None
 
 
+GATE_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+GATE_WHEN = {"paths", "dependency_major"}
+
+
+def v_gates(res, v):
+    """gates (class S): the repository can only ADD a reason for a person to decide. A bad gate is dropped with an error
+    (never turned into a fired gate), so a typo cannot hold every pull request of the repository."""
+    if not isinstance(v, list):
+        res.err("gates", "must be a list")
+        return None
+    clean, seen = [], set()
+    for i, g in enumerate(v):
+        f = f"gates[{i}]"
+        if len(clean) >= 30:
+            res.err("gates", "at most 30 entries")
+            break
+        if not isinstance(g, dict):
+            res.err(f, "must be a mapping")
+            continue
+        unknown_keys(res, f + ".", g, {"id", "when", "reason"})
+        gid = g.get("id")
+        if not isinstance(gid, str) or not GATE_ID.match(gid) or gid in seen:
+            res.err(f + ".id", "unique, lowercase letters, digits and '-', at most 40 characters")
+            continue
+        w = g.get("when")
+        if not isinstance(w, dict) or not w:
+            res.err(f + ".when", "must be a non-empty mapping")
+            continue
+        unknown_keys(res, f + ".when.", w, GATE_WHEN)
+        when = {}
+        if "paths" in w:
+            paths = w["paths"]
+            if not isinstance(paths, list) or not paths or len(paths) > 20 or not all(safe_relpath(x) for x in paths):
+                res.err(f + ".when.paths", "1..20 relative paths or globs (* ? **), no '..', no leading /")
+                continue
+            when["paths"] = sorted(set(paths))
+        if "dependency_major" in w:
+            if w["dependency_major"] is not True:
+                res.err(f + ".when.dependency_major", "must be true")
+                continue
+            when["dependency_major"] = True
+        if not when:
+            res.err(f + ".when", "no known condition")
+            continue
+        entry = {"id": gid, "when": when}
+        if "reason" in g:
+            r = short_text(res, f + ".reason", g["reason"], 200)
+            if r is None:
+                continue
+            entry["reason"] = r
+        seen.add(gid)
+        clean.append(entry)
+    return clean or None
+
+
 def v_review(res, d, op):
     out = {}
     unknown_keys(res, "review.", d, {"blocking", "fix_rounds", "advice", "focus"})
@@ -561,7 +616,7 @@ def repo_listed(items, repo):
     return "*" in items or repo.lower() in {i.lower() for i in items}
 
 
-SECTIONS = ("verify", "ci", "protected_paths", "auto_merge", "review", "engines", "triage", "issues", "requirements", "budgets", "skills")
+SECTIONS = ("verify", "ci", "protected_paths", "auto_merge", "gates", "review", "engines", "triage", "issues", "requirements", "budgets", "skills")
 
 
 def normalize(data, op, repo, res=None):
@@ -586,6 +641,8 @@ def normalize(data, op, repo, res=None):
         v = data[sec]
         if sec == "protected_paths":
             val = v_protected(res, v)
+        elif sec == "gates":
+            val = v_gates(res, v)
         elif sec == "auto_merge":
             if not isinstance(v, bool):
                 res.err("auto_merge", "must be true or false")

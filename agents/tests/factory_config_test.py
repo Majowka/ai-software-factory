@@ -49,6 +49,29 @@ class Yaml(unittest.TestCase):
             fc.parse_yaml("- 1\n")
 
 
+class Gates(unittest.TestCase):
+    def test_valid_gates(self):
+        cfg, res = norm("version: 1\ngates:\n  - id: api-contract\n    when: { paths: ['openapi/**', '**/migrations/**'] }\n    reason: API\n  - id: dep-major\n    when: { dependency_major: true }\n")
+        self.assertEqual([g["id"] for g in cfg["gates"]], ["api-contract", "dep-major"])
+        self.assertEqual(res.errors, [])
+
+    def test_bad_gate_is_dropped_not_fired(self):
+        cfg, res = norm("version: 1\ngates:\n  - id: Bad_ID\n    when: { paths: ['a/'] }\n  - id: ok\n    when: { paths: ['../x'] }\n  - id: ok2\n    when: { lines_over: 400 }\n  - id: dup\n    when: { paths: ['a/'] }\n  - id: dup\n    when: { paths: ['b/'] }\n")
+        self.assertEqual([g["id"] for g in cfg["gates"]], ["dup"])
+        self.assertTrue(res.errors)
+
+    def test_not_a_list_and_limit(self):
+        cfg, res = norm("version: 1\ngates: {a: 1}\n")
+        self.assertNotIn("gates", cfg)
+        many = "".join(f"  - id: g{i}\n    when: {{ paths: ['p{i}/'] }}\n" for i in range(31))
+        cfg, res = norm("version: 1\ngates:\n" + many)
+        self.assertEqual(len(cfg["gates"]), 30)
+
+    def test_dependency_major_must_be_true(self):
+        cfg, res = norm("version: 1\ngates:\n  - id: x\n    when: { dependency_major: false }\n")
+        self.assertNotIn("gates", cfg)
+
+
 class Fields(unittest.TestCase):
     def test_empty_file_changes_nothing(self):
         cfg, res = norm("version: 1\n")
