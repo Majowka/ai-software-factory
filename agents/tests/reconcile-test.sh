@@ -1117,7 +1117,7 @@ gapi_get() { echo "get $1" >> "$w/gh.log"; jq -cn '{state: "open", body: "<!-- a
 NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 NEEDS_HUMAN_ASSIGNEE=kamcio2603 mirror_digest "$w/dg.jsonl" > /dev/null
 NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 NEEDS_HUMAN_ASSIGNEE=kamcio2603 mirror_digest "$w/dg.jsonl" > /dev/null
 [ "$(grep -c '^post repos/o/r/issues {' "$w/gh.log")" = 1 ] && grep -q '"title":"Daily Digest ' "$w/gh.log" && grep -q '"labels":\["manual"\]' "$w/gh.log" && grep -q '"assignees":\["kamcio2603"\]' "$w/gh.log" \
-  && grep -q '@kamcio2603 Do mnie.*- o/r#97: błąd: quota (od poprzedniego)\\n- o/r#99: pytania' "$w/gh.log" && grep -q '1 nadal czeka, 1 już nie' "$w/gh.log" \
+  && grep -q '@kamcio2603 Stan.*### Wymaga człowieka.*- o/r#99: pytania.*### Błędy fabryki.*- o/r#97: błąd: quota (od poprzedniego)' "$w/gh.log" && grep -q '1 nadal czeka, 1 już nie' "$w/gh.log" \
   && ! grep -q 'o/r#98' "$w/gh.log" && grep -q 'digest-date' "$w/k8s.log" && grep -q '"ai-factory/digest-issue":"o/r#7"' "$w/k8s.log" \
   && ok "digest: once a day, a NEW issue with the tasks in ai:needs-human, the carried ones marked" || bad "digest: $(cat "$w/gh.log") $(cat "$w/k8s.log")"
 grep -q '^post repos/o/r/issues/1/comments .*o/r#7' "$w/gh.log" && grep -q '^req PATCH repos/o/r/issues/1 {"state":"closed"' "$w/gh.log" \
@@ -1141,6 +1141,13 @@ gapi_get() { echo "get $1" >> "$w/gh.log"; echo '{}' > "$3"; : > "$4"; echo 502;
 NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 mirror_digest "$w/dg.jsonl" > /dev/null
 ! grep -q '^post' "$w/gh.log" && [ ! -f "$STATE_DIR/digest.date" ] \
   && ok "digest: an unreadable previous digest posts nothing and keeps the day open" || bad "digest 502: $(cat "$w/gh.log")"
+# Only factory problems in the list: nobody is mentioned (the issue is still assigned), the human section is empty
+kapi() { echo "$1 $2" >> "$w/k8s.log"; echo '{}' > "$3"; echo 200; }
+gapi_get() { echo "get $1" >> "$w/gh.log"; echo '{"state":"open","body":""}' > "$3"; : > "$4"; echo 200; }
+: > "$w/gh.log"; rm -f "$STATE_DIR/digest.date"; printf '%s\n' '{"key":"o/r#97","mirror":"ai:needs-human błąd: quota"}' '{"key":"o/r#40","mirror":"ai:needs-human recenzja: wymagane zmiany"}' > "$w/dgf.jsonl"
+NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 NEEDS_HUMAN_ASSIGNEE=kamcio2603 mirror_digest "$w/dgf.jsonl" > /dev/null
+grep -q 'Stan `ai:needs-human`' "$w/gh.log" && ! grep -q '@kamcio2603 Stan' "$w/gh.log" && grep -q '### Wymaga człowieka.*_nic_.*### Błędy fabryki.*o/r#40: recenzja: wymagane zmiany' "$w/gh.log" \
+  && ok "digest: only factory problems -> nobody is pinged, listed as factory errors" || bad "digest factory only: $(cat "$w/gh.log")"
 # Nothing in ai:needs-human: no new issue, the previous one stays
 : > "$w/gh.log"; rm -f "$STATE_DIR/digest.date"; echo '{"key":"o/r#98","mirror":"ai:review"}' > "$w/dg0.jsonl"
 NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 mirror_digest "$w/dg0.jsonl" > /dev/null

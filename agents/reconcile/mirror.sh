@@ -746,9 +746,17 @@ mirror_digest() {
     else
       left=0
     fi
-    body="$(jq -cn --arg l "$list" --arg w "${NEEDS_HUMAN_ASSIGNEE:-}" --arg d "$today" --arg p "$prev" --argjson c "${carried:-0}" --argjson x "${left:-0}" \
+    # Who has to act: a failed run (błąd) and a review with changes that no run works on are the factory's own problems (it can
+    # retry or `@ai fix` them; a person only looks when they repeat). Everything else (questions, closed PR, CI, conflict, plan
+    # to approve, ...) needs a person. A person is pinged only when the second list is not empty.
+    fpat='^- [^ :]+#[0-9]+: (błąd|recenzja: wymagane zmiany)'
+    fl="$(grep -E "$fpat" <<<"$list" || true)"
+    hl="$(grep -vE "$fpat" <<<"$list" || true)"
+    body="$(jq -cn --arg f "$fl" --arg h "$hl" --arg w "${NEEDS_HUMAN_ASSIGNEE:-}" --arg d "$today" --arg p "$prev" --argjson c "${carried:-0}" --argjson x "${left:-0}" \
       '{title: "Daily Digest \($d)", labels: ["manual"], body: ("<!-- ai-factory:digest \($d) -->\n"
-      + (if $w != "" then "@\($w) " else "" end) + "Do mnie (\($d)), zadania w `ai:needs-human`:\n\n\($l)\n\n"
+      + (if $h != "" and $w != "" then "@\($w) " else "" end) + "Stan `ai:needs-human` (\($d)).\n\n"
+      + "### Wymaga człowieka\n\n" + (if $h != "" then $h else "_nic_" end) + "\n\n"
+      + "### Błędy fabryki (do naprawy, nie wymagają decyzji człowieka)\n\n" + (if $f != "" then $f else "_nic_" end) + "\n\n"
       + "Z poprzedniego digestu (\($p)): \($c) nadal czeka, \($x) już nie jest w `ai:needs-human`.")}
       + (if $w != "" then {assignees: [$w]} else {} end)')"
     code="$(gapi_post "repos/${repo}/issues" "$body" "$STATE/out.json")"

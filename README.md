@@ -871,7 +871,7 @@ every task's issue and its pull request (`agents/reconcile/mirror.sh`): `ai:work
 (questions, a failure without a resume, a cancelled run, or the pull request closed without a merge; entering it posts
 a new comment with a transition marker and assigns `NEEDS_HUMAN_ASSIGNEE`, and once a day a digest of these tasks is a NEW issue "Daily Digest <date>"
 (in the repository of `NEEDS_HUMAN_DIGEST_ISSUE`, which seeds the first previous digest; the number of the last one is kept on the
-heartbeat Lease): tasks still waiting from the previous digest are marked, the previous digest gets a pointer and is closed). People own `ai:backlog`, `ai:triage` and `ai:queued`: a state a person set (input,
+heartbeat Lease): tasks still waiting from the previous digest are marked, the previous digest gets a pointer and is closed; the list is split into "Wymaga człowieka" and "Błędy fabryki" (a failed run, a review with changes no run works on), and a person is mentioned only when the first is not empty). People own `ai:backlog`, `ai:triage` and `ai:queued`: a state a person set (input,
 below) wins until a run of the task is requested after it, and a description changed after `ai:queued` accepted it
 sends the task back to `ai:triage` ("opis zmieniony"). A transition is written only when the wanted label held for 30 s
 (`ai:backlog` and `ai:done` at once), as one GraphQL request with
