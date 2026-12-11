@@ -668,7 +668,7 @@ mirror_tick() {
   : > "$MCACHE/sweeps.last"
   mirror_sweep_closed "$m" || true
   mirror_sweep_idle "$m" || true
-  [ "$m" = enforce ] && mirror_digest "$STATE/mleases.jsonl"
+  [ "$m" = enforce ] && mirror_digest "$STATE/mtasks.all"
   return 0
 }
 
@@ -695,7 +695,8 @@ mirror_order() {
   echo $(( at + n )) > "$STATE/mirror.cursor"
 }
 
-# mirror_digest LEASES: once a day from NEEDS_HUMAN_DIGEST_HOUR (UTC, 6), a NEW issue "Daily Digest <date>" in the repository of
+# mirror_digest TASKS: (mtasks.all: one writer per issue / pull request. A Lease of a pull request owned by an issue's task is
+# never mirrored, so its annotation stays at the last state, e.g. needs-human of a merged pull request: only the owners count) once a day from NEEDS_HUMAN_DIGEST_HOUR (UTC, 6), a NEW issue "Daily Digest <date>" in the repository of
 # NEEDS_HUMAN_DIGEST_ISSUE ("<repo>#<nr>", the seed: the first previous digest), assigned to and mentioning NEEDS_HUMAN_ASSIGNEE, listing
 # the tasks in ai:needs-human with their reason. Tasks that were already in the previous digest are marked "(od poprzedniego)", the ones
 # that left it are only counted; then the previous digest gets a comment pointing to the new one and is closed, so nobody (human or AI)
@@ -721,7 +722,7 @@ mirror_digest() {
     # the repository is kept with the number (a changed seed repository must not point at a foreign issue)
     case "$pn" in */*#*) prev="$pn" ;; "") ;; *) prev="${repo}#${pn##*#}" ;; esac
   fi
-  list="$(jq -r 'select((.mirror | split(" ")[0]) == "ai:needs-human") | "- \(.key)\(.mirror | split(" ")[1:] | join(" ") | if . != "" then ": \(.)" else "" end)"' "$1" 2>/dev/null | sort)"
+  list="$(jq -r 'select((.mirror | split(" ")[0]) == "ai:needs-human") | "- \(.task // .key)\(.mirror | split(" ")[1:] | join(" ") | if . != "" then ": \(.)" else "" end)"' "$1" 2>/dev/null | sort)"
   new="$prev"
   if [ -n "$list" ]; then
     budget_take 3 || return 0
