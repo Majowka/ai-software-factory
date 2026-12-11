@@ -622,7 +622,7 @@ spec:
                     if is_test_path "$f"; then continue; fi
                     if git cat-file -e "${reg_before_tree}:$f" 2>/dev/null; then git checkout "$reg_before_tree" -- "$f"; else git rm -q -f --cached -- "$f" 2>/dev/null; rm -f -- "$f"; fi
                     echo "Regression round touched non-test file ${f}: reverted"
-                  done < <(git diff -z --name-only "$reg_before_tree" 2>/dev/null)
+                  done < <(git diff -z --no-renames --name-only "$reg_before_tree" 2>/dev/null)
                   continue
                 fi
               fi
