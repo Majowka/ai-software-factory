@@ -718,7 +718,8 @@ mirror_digest() {
   repo="${seed%#*}"; prev="$seed"
   if [ "$code" = 200 ]; then
     pn="$(jq -r '.metadata.annotations["ai-factory/digest-issue"] // ""' "$STATE/digest-hb.json" 2>/dev/null)"
-    [ -z "$pn" ] || prev="${repo}#${pn##*#}"
+    # the repository is kept with the number (a changed seed repository must not point at a foreign issue)
+    case "$pn" in */*#*) prev="$pn" ;; "") ;; *) prev="${repo}#${pn##*#}" ;; esac
   fi
   list="$(jq -r 'select((.mirror | split(" ")[0]) == "ai:needs-human") | "- \(.key)\(.mirror | split(" ")[1:] | join(" ") | if . != "" then ": \(.)" else "" end)"' "$1" 2>/dev/null | sort)"
   new="$prev"
@@ -726,11 +727,12 @@ mirror_digest() {
     budget_take 3 || return 0
     # What the previous digest listed (its description): the tasks still open are marked, the ones gone are counted
     prevkeys=""
-    if [ "$(gapi_get "repos/${repo}/issues/${prev##*#}" "" "$STATE/digest-prev.json" "$STATE/digest-prev.headers")" = 200 ]; then
-      prevkeys="$(jq -r '.body // ""' "$STATE/digest-prev.json" | sed -n 's/^- \([^ :]*#[0-9]*\)\(:.*\)\{0,1\}$/\1/p' | sort -u)"
-    else
-      : > "$STATE/digest-prev.json"
-    fi
+    code="$(gapi_get "repos/${prev%#*}/issues/${prev##*#}" "" "$STATE/digest-prev.json" "$STATE/digest-prev.headers")"
+    case "$code" in
+      200) prevkeys="$(jq -r '.body // ""' "$STATE/digest-prev.json" | sed -n 's/^- \([^ :]*#[0-9]*\)\(:.*\)\{0,1\}$/\1/p' | sort -u)" ;;
+      404|410) ;;                  # the previous digest is gone: nothing to compare with
+      *) return 0 ;;               # an unreadable previous digest is not an empty one: nothing is posted, the day stays open for the next pass
+    esac
     carried=0
     if [ -n "$prevkeys" ]; then
       list="$(while IFS= read -r l; do
@@ -743,7 +745,7 @@ mirror_digest() {
       left=0
     fi
     body="$(jq -cn --arg l "$list" --arg w "${NEEDS_HUMAN_ASSIGNEE:-}" --arg d "$today" --arg p "$prev" --argjson c "${carried:-0}" --argjson x "${left:-0}" \
-      '{title: "Daily Digest \($d)", body: ("<!-- ai-factory:digest \($d) -->\n"
+      '{title: "Daily Digest \($d)", labels: ["manual"], body: ("<!-- ai-factory:digest \($d) -->\n"
       + (if $w != "" then "@\($w) " else "" end) + "Do mnie (\($d)), zadania w `ai:needs-human`:\n\n\($l)\n\n"
       + "Z poprzedniego digestu (\($p)): \($c) nadal czeka, \($x) już nie jest w `ai:needs-human`.")}
       + (if $w != "" then {assignees: [$w]} else {} end)')"
@@ -755,14 +757,14 @@ mirror_digest() {
       new="${repo}#${pn}"
       # The previous digest points to the new one and is closed (best effort: a failure here leaves it open, the next day closes the newer one)
       if [ "$prev" != "$new" ]; then
-        gapi_post "repos/${repo}/issues/${prev##*#}/comments" "$(jq -cn --arg n "$new" '{body: "<!-- ai-factory:digest-closed -->\nNowy digest: \($n). Ten jest zamknięty."}')" "$STATE/out.json" >/dev/null
-        gapi_req PATCH "repos/${repo}/issues/${prev##*#}" '{"state":"closed","state_reason":"completed"}' "$STATE/out.json" >/dev/null
+        gapi_post "repos/${prev%#*}/issues/${prev##*#}/comments" "$(jq -cn --arg n "$new" '{body: "<!-- ai-factory:digest-closed -->\nNowy digest: \($n). Ten jest zamknięty."}')" "$STATE/out.json" >/dev/null
+        gapi_req PATCH "repos/${prev%#*}/issues/${prev##*#}" '{"state":"closed","state_reason":"completed"}' "$STATE/out.json" >/dev/null
       fi
     fi
   fi
   echo "$today" > "$STATE/digest.date"
   kapi PATCH "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases/${HEARTBEAT_LEASE:-reconcile-heartbeat}" "$STATE/digest.json" \
-    -H 'Content-Type: application/merge-patch+json' --data "$(jq -cn --arg d "$today" --arg n "${new##*#}" '{metadata: {annotations: {"ai-factory/digest-date": $d, "ai-factory/digest-issue": $n}}}')" >/dev/null
+    -H 'Content-Type: application/merge-patch+json' --data "$(jq -cn --arg d "$today" --arg n "$new" '{metadata: {annotations: {"ai-factory/digest-date": $d, "ai-factory/digest-issue": $n}}}')" >/dev/null
 }
 
 # task_leases_load_mirror OUT: the task Leases with their outcome, mirror and intent annotations
