@@ -420,6 +420,7 @@ deny = [("Edit", "/workspace/repo/.github/workflows/ci-backend.yml"), ("Write", 
         # review of asf#552: << inside quotes is no heredoc, the lines after it are commands; programs run through options of read-only commands
         ("Bash", "echo '<<E'\ncp x .github/workflows/ci.yml\nE"), ("Bash", "echo \"<<E\"\ncp x .github/workflows/ci.yml\nE"),
         ("Bash", "echo x <<'E'\nbody\nE\ncp x .github/workflows/ci.yml"),
+        ("Bash", "echo 'BEGIN{system(\"cp x .github/workflows/ci.yml\")}' > a.txt; awk -fa.txt /dev/null"), ("Bash", "echo x > a.txt; awk --file=a.txt /dev/null; echo .github/workflows > n.md; cp x .github/workflows/ci.yml"),
         ("Bash", "sort --compress-program=sh a > /dev/null; cp x .github/workflows/ci.yml"),
         ("Bash", "cat > notes.md <<E\n$(cp /tmp/x .github/workflows/ci.yml)\nE"),
         ("Bash", "cat > notes.md <<E\n`cp /tmp/x .github/workflows/ci.yml`\nE"),

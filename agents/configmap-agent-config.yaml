@@ -3162,7 +3162,7 @@ data:
         if name == "find":
             return not any(t in ("-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls") for t in c)
         if name in ("awk", "gawk", "mawk", "nawk"):
-            return all(awk_ok(t) for t in c[1:] if not t.startswith("-") and (" " in t or "{" in t or "$" in t)) and "-f" not in c
+            return all(awk_ok(t) for t in c[1:] if not t.startswith("-") and (" " in t or "{" in t or "$" in t)) and not any(re.match(r"-(f|i|E)|--(file|include|exec)", t) for t in c[1:])
         if name == "sed":
             return sed_ok(c)
         if name == "command":
