@@ -691,6 +691,10 @@ spec:
               export GH_TOKEN
               AGENT_OUT=/workspace/out
               W="$REVIEW_WORKDIR"
+              # The pull request was merged or closed while the review ran: nothing to publish, and that is no failure
+              # (no failure report, no needs-human). An API error here does not skip: the publish below decides.
+              PR_NOW="$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}" --jq .state 2>/dev/null || true)"
+              if [ "$PR_NOW" = closed ]; then echo "Pull request is closed; the review is not published"; exit 0; fi
 
               # Allowed inputs from the workspace: the report, the findings and the task log, nothing else. Regular files
               # (no links), cut to size; the task log is rebuilt with known fields only (it ends up in the footer of the review).

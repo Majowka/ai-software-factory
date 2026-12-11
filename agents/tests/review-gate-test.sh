@@ -695,5 +695,9 @@ check "impl engine: a comment run (ci-fix on claude) is not reported as opencode
 check "impl engine: implement then fix: the last code-writing task counts" '[ "$(eng "implement opencode" "fix claude")" = claude ]'
 check "impl engine: no code-writing task: the old default opencode" '[ "$(eng "plan claude")" = opencode ]'
 
+# review of a pull request that closed while it ran: publish ends cleanly (exit 0), never as a failure
+check "publish: closed pull request ends the publish step without failure" 'grep -q "Pull request is closed; the review is not published" "$repo_root/tekton/pipeline-pr-review-agent.yaml"'
+check "publish: closed pull request also covers the last-resort comment" 'grep -q "closed ]; then" "$repo_root/agents/configmap-agent-config.yaml" || grep -q "= closed \]" "$repo_root/agents/configmap-agent-config.yaml"'
+
 if [ "$fails" -gt 0 ]; then echo "$fails test(s) failed"; exit 1; fi
 echo "all tests passed"
