@@ -3217,6 +3217,8 @@ data:
             for op, target in redirs:
                 if target == "/dev/null" and not op.startswith("&"):
                     continue
+                if words[0] in ("echo", "printf") and any("workflows" in x for x in words):
+                    return 1  # inline text naming workflows: a later call could run the note, the full scan decides (as before)
                 if words[0] in ("cat", "echo", "printf") and NOTE.match(target) and ".." not in target and "workflows" not in target:
                     continue
                 return 1

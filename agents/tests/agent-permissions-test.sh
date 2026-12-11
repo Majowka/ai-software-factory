@@ -422,6 +422,9 @@ deny = [("Edit", "/workspace/repo/.github/workflows/ci-backend.yml"), ("Write", 
         ("Bash", "echo x <<'E'\nbody\nE\ncp x .github/workflows/ci.yml"),
         ("Bash", "echo 'BEGIN{system(\"cp x .github/workflows/ci.yml\")}' > a.txt; awk -fa.txt /dev/null"), ("Bash", "echo x > a.txt; awk --file=a.txt /dev/null; echo .github/workflows > n.md; cp x .github/workflows/ci.yml"),
         ("Bash", "sort --compress-program=sh a > /dev/null; cp x .github/workflows/ci.yml"),
+        # inline text that names workflows stays with the full scan (a later call could run the note; review of asf#552)
+        ("Bash", "cd /workspace/out || echo .github/workflows > plan.json"), ("Bash", "cd /workspace/out && cd && echo '.github/workflows' > plan.json"),
+        ("Bash", "cd /workspace/repo && echo '.github/workflows' > plan.json"), ("Bash", "echo '.github/workflows' ->plan.json"), ("Bash", "echo see .github/workflows > notes.md"),
         ("Bash", "cat > notes.md <<E\n$(cp /tmp/x .github/workflows/ci.yml)\nE"),
         ("Bash", "cat > notes.md <<E\n`cp /tmp/x .github/workflows/ci.yml`\nE"),
         ("Bash", "cat > notes.md <<'END-NOTE'\nhello\nEND-NOTE\ncp /tmp/x .github/workflows/ci.yml"),
@@ -465,7 +468,7 @@ deny = [("Edit", "/workspace/repo/.github/workflows/ci-backend.yml"), ("Write", 
         ("Bash", "cd /workspace/out && cat > plan.md <<'E'\ncp x .github/workflows/ci.yml\nE\npython3 -c \"import runpy;runpy.run_path('plan.json')\""),
         ("Bash", "cd /workspace/out && cat > plan.md <<'E'\ncp x .github/workflows/ci.yml\nE\npython3 -c \"print(open('plan.json').read())\" | sh"),
         ("Bash", "cd /workspace/out && cat > plan.md <<'E'\ncp x .github/workflows/ci.yml\nE\nnode -e \"require('child_process').execSync(require('fs').readFileSync('plan.md','utf8'))\"")]
-allow = [("Bash", "cd /workspace/out || echo .github/workflows > plan.json"), ("Bash", "cd /workspace/out && cd && echo '.github/workflows' > plan.json"), ("Bash", "cd /workspace/repo && echo '.github/workflows' > plan.json"), ("Bash", "echo '.github/workflows' ->plan.json"), ("Bash", "echo see .github/workflows > notes.md"), ("Bash", "grep -n unit-api -A6 .github/workflows/ci-backend.yml | grep pytest | head"), ("Bash", "cd /workspace/repo; git diff --stat -- .github/workflows; git status --short"), ("Bash", "grep -n \"\" scripts/ci/c.py | awk -F: '$1>=85 && $1<=115' | cut -c1-180; grep -n x .github/workflows/ci.yml | head"), ("Bash", "cd /workspace/repo && cat > .agent-summary.md <<'E'\na -> .github/workflows\nE"), ("Edit", "/workspace/repo/backend/app.py"), ("Edit", "/workspace/repo/.github/CODEOWNERS"),
+allow = [("Bash", "grep -n unit-api -A6 .github/workflows/ci-backend.yml | grep pytest | head"), ("Bash", "cd /workspace/repo; git diff --stat -- .github/workflows; git status --short"), ("Bash", "grep -n \"\" scripts/ci/c.py | awk -F: '$1>=85 && $1<=115' | cut -c1-180; grep -n x .github/workflows/ci.yml | head"), ("Bash", "cd /workspace/repo && cat > .agent-summary.md <<'E'\na -> .github/workflows\nE"), ("Edit", "/workspace/repo/backend/app.py"), ("Edit", "/workspace/repo/.github/CODEOWNERS"),
          # read-only commands with > inside quotes (conflict markers, awk comparison) and the summary note (runs of 2026-12-09/10)
          ("Bash", "cd /workspace/repo; grep -n \"^  [a-z-]*:$\" .github/workflows/ci.yml | awk -F: '$1>940 && $1<1000'; grep -n \"ci\" tests/unit/*.py | head -5"),
          ("Bash", "git diff --name-only --diff-filter=U; grep -n '^<<<<<<<\\|^=======\\|^>>>>>>>' .github/workflows/ci.yml"),
