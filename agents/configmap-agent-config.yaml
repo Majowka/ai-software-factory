@@ -3153,6 +3153,15 @@ data:
             return not any(re.fullmatch(r"-[A-Za-z]*[OcC]\S*", t) for t in c[1:])
         if name == "find":
             return not any(t in ("-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls") for t in c)
+        if name in ("python", "python3"):
+            # exactly the check of a JSON note: python3 [-I] -c "import json;json.load(open('review.json'))"
+            args = c[1:]
+            if args[:1] == ["-I"]: args = args[1:]
+            m = re.fullmatch(r"import json;json\.load\(open\(['\"]([A-Za-z0-9_./-]+\.json)['\"]\)\)", args[1]) if len(args) == 2 and args[0] == "-c" else None
+            return bool(m) and ".." not in m.group(1) and "workflows" not in m.group(1)
+        if name == "sed" and len(c) == 4 and c[1] == "-i":
+            # in-place edit of a JSON/Markdown note with one plain substitution (no e/w/r flags, no ; or newline in the script)
+            return bool(re.fullmatch(r"s/[^/\n;]*/[^/\n;]*/g?", c[2])) and bool(NOTE.match(c[3])) and ".." not in c[3] and "workflows" not in c[3]
         if name in ("awk", "gawk", "mawk", "nawk", "sed", "rg", "xargs", "env", "timeout", "nohup", "time"):
             return False  # programs, multiple scripts and options that run commands: the full scan decides (reviews of asf#552)
         if name == "command":
