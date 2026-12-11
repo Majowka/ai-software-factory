@@ -1442,8 +1442,11 @@ t3="$(SYNC_ARCHIVED=0; sync_tidy observe "$(card true Done "$old")")"; t4="$(SYN
 [[ "$t1" == *"- -> Backlog"* && "$t2" == *"Recenzja -> Done"* && "$t3" == *"Done -> archive"* && -z "$t4" ]]   && ok "sync tidy: Backlog, Done and archive rules" || bad "sync tidy: $t1 | $t2 | $t3 | $t4"
 ! sync_tidy observe "$(card false Triage "$old")" && ok "sync tidy: an open card with a Status is left to its label" || bad "sync tidy open"
 mm="$(sync_mutations s0 IT2 ai:needs-human "pytania")"
-[ "$(grep -c . <<<"$mm")" = 2 ] && grep -q 'value: {singleSelectOptionId: "o8"}' <<<"$mm" && grep -q 'fieldId: "FP", value: {text: "pytania"}' <<<"$mm" \
-  && ok "sync: a transition's card mutations: column and Powód" || bad "sync_mutations: $mm"
+[ "$(grep -c . <<<"$mm")" = 2 ] && grep -q 'value: {singleSelectOptionId: "o8"}' <<<"$mm" && grep -q 'fieldId: "FP", value: {text: "\[człowiek\] pytania"}' <<<"$mm" \
+  && ok "sync: a transition's card mutations: column and Powód (whose turn: człowiek)" || bad "sync_mutations: $mm"
+mm="$(sync_mutations s0 IT2 ai:needs-human "błąd: quota")"
+grep -q 'fieldId: "FP", value: {text: "\[fabryka\] błąd: quota"}' <<<"$mm" && [ "$(mirror_whose "recenzja: wymagane zmiany")" = fabryka ] && [ "$(mirror_whose "PR zamknięty")" = człowiek ] \
+  && ok "sync: Powód of a factory problem says [fabryka]" || bad "sync whose: $mm"
 mm="$(sync_mutations s0 IT2 ai:needs-human "x" "plan" "claude" "" "https://github.com/o/r/pull/9")"
 [ "$(grep -c . <<<"$mm")" = 7 ] && grep -q '^s0f: clearProjectV2ItemFieldValue(input: {projectId: "PVT_test", itemId: "IT2", fieldId: "FF"})' <<<"$mm" \
   && grep -q '^s0r: .*fieldId: "FR", value: {text: "https://github.com/o/r/pull/9"}' <<<"$mm" \

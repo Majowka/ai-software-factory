@@ -703,6 +703,11 @@ mirror_order() {
 # reads a long comment thread. The day and the number of the last digest are kept on Lease reconcile-heartbeat
 # (ai-factory/digest-date, ai-factory/digest-issue), so a restart does not open it twice. No seed issue: no digest. Nothing in
 # ai:needs-human: no new issue and the previous one stays as it is.
+# mirror_whose REASON: "fabryka" for a reason that is the factory's own problem (a failed run: "błąd...", a review with changes
+# that no run works on), else "człowiek". One rule for the digest sections and the Powód of the board card.
+MIRROR_FACTORY_REASON='^(błąd|recenzja: wymagane zmiany)'
+mirror_whose() { if [[ "$1" =~ $MIRROR_FACTORY_REASON ]]; then echo fabryka; else echo człowiek; fi; }
+
 mirror_digest() {
   local seed="${NEEDS_HUMAN_DIGEST_ISSUE:-}" today list code body prev repo pn new prevkeys left carried
   [ -n "$seed" ] || return 0
@@ -749,7 +754,7 @@ mirror_digest() {
     # Who has to act: a failed run (błąd) and a review with changes that no run works on are the factory's own problems (it can
     # retry or `@ai fix` them; a person only looks when they repeat). Everything else (questions, closed PR, CI, conflict, plan
     # to approve, ...) needs a person. A person is pinged only when the second list is not empty.
-    fpat='^- [^ :]+#[0-9]+: (błąd|recenzja: wymagane zmiany)'
+    fpat="^- [^ :]+#[0-9]+: ${MIRROR_FACTORY_REASON#^}"
     fl="$(grep -E "$fpat" <<<"$list" || true)"
     hl="$(grep -vE "$fpat" <<<"$list" || true)"
     body="$(jq -cn --arg f "$fl" --arg h "$hl" --arg w "${NEEDS_HUMAN_ASSIGNEE:-}" --arg d "$today" --arg p "$prev" --argjson c "${carried:-0}" --argjson x "${left:-0}" \

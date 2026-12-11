@@ -135,6 +135,9 @@ sync_mutations() {
   [ -s "$f" ] && [ -n "$2" ] || return 0
   st="$(jq -r '.status.id // ""' "$f")"; opt="$(jq -r --arg s "$(sync_status "$3")" '.status.options[$s] // ""' "$f")"
   [ -n "$st" ] && [ -n "$opt" ] || return 0
+  # Whose turn it is, in the Powód of a needs-human card ("[człowiek] pytania", "[fabryka] błąd: quota"): the same rule as the
+  # sections of the daily digest (mirror_whose), so the board can be filtered on it
+  [ "$3" != ai:needs-human ] || [ -z "$4" ] || set -- "$1" "$2" "$3" "[$(mirror_whose "$4")] $4" "${@:5}"
   jq -rn --arg a "$1" --arg p "$SYNC_PROJECT_ID" --arg i "$2" --arg st "$st" --arg opt "$opt" --arg r "$4" --arg pw "$(jq -r '.powod // ""' "$f")" \
     --arg has_es "${5+x}" --argjson fs "$(jq -c '[.etap, .silnik, .porazka, .pr, .wznowienia] | map(. // "")' "$f")" \
     --argjson vs "$(jq -cn --arg e "${5-}" --arg sv "${6-}" --arg fc "${7-}" --arg pr "${8-}" --arg w "${9-}" '[$e, $sv, $fc, $pr, $w]')" '
