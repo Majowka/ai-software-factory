@@ -232,7 +232,7 @@ def score_run(log, entry, env=os.environ, run=subprocess.run, nonce=None, state=
     digest, calls = build_digest("\n".join(texts), entry)
     out["tool_calls"] = calls
     prompt = judge_prompt(rtype, digest, nonce or secrets.token_hex(6))
-    res, tried = None, []
+    res, tried, raised = None, [], False
     for eng in [x.strip() for x in env.get("JUDGE_ENGINES", "opencode-free,claude").split(",")]:
         if eng == "opencode-free" and (state is None or state.get("free_off")):
             continue
@@ -242,10 +242,10 @@ def score_run(log, entry, env=os.environ, run=subprocess.run, nonce=None, state=
             raw = call_free(prompt, env, run) if eng == "opencode-free" else call_judge(prompt, env, run)
             if getattr(raw, "tokens", None):
                 out["judge_tokens"] = raw.tokens
-            res = parse_judge(raw, rtype)
+            res, raised = parse_judge(raw, rtype), False  # an answer that does not validate is final, an engine that raised may work next tick
         except Exception as ex:  # fail-open: the next engine, else the run keeps its det_score
             print(f"judge {eng} failed for {out['run']}: {type(ex).__name__}", file=sys.stderr)
-            res = None
+            res, raised = None, True
             if eng == "opencode-free" and state is not None:
                 state["free_off"] = True  # a refusal or a hang: no more free calls in this tick, the next tick tries again
         tried.append(eng)
@@ -258,6 +258,8 @@ def score_run(log, entry, env=os.environ, run=subprocess.run, nonce=None, state=
             break
     if res is None:
         out["status"] = "score_error"
+        if raised:
+            out["transient"] = True  # not written to S3: the next tick tries again
         return out
     out.update(res, status="scored")
     out["judge_model"] = env.get("FREE_MODEL", "opencode/deepseek-v4.1-flash-free") if out.get("judge_engine") == "opencode-free" else env.get("JUDGE_MODEL", "claude-haiku-5-5")
@@ -363,13 +365,13 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
             r = score_run(log, e, env, run, state=state)
         except (urllib.error.URLError, ET.ParseError, OSError, ValueError) as ex:  # one run's listing or download must not stop the rest
             print(f"scoring {safe(e.get('run'))} failed: {type(ex).__name__}", file=sys.stderr)
-            r = {"v": 1, "rubric_v": RUBRIC_V, "run": safe(e.get("run")), "uid": e.get("uid"), "status": "score_error"}
+            r = {"v": 1, "rubric_v": RUBRIC_V, "run": safe(e.get("run")), "uid": e.get("uid"), "status": "score_error", "transient": True}
         today_n += 1  # the cap counts judge calls (also when the write below fails), not only written objects
         stats[r["status"]] = stats.get(r["status"], 0) + 1
         if r.get("judge_engine"):
             k = "judge_" + r["judge_engine"] + ("_fallback" if r.get("judge_fallback") else "")
             stats[k] = stats.get(k, 0) + 1
-        if not dry and score_key(e):
+        if not dry and score_key(e) and not r.pop("transient", False):
             r["scored_at"] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
             try:
                 res = (put or s3_put)(env["SCORES_URL"], env["SCORES_ACCESS_KEY_ID"], env["SCORES_SECRET_ACCESS_KEY"], env.get("RUN_LOG_REGION", "auto"),
@@ -379,6 +381,7 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
                 print(f"score of {safe(e.get('run'))} not written: {type(ex).__name__}", file=sys.stderr)
                 stats["write_error"] = stats.get("write_error", 0) + 1
                 write_failed = True  # the bucket or the key is broken: no more judge calls in this tick (they would be repeated next tick)
+        r.pop("transient", None)
         r.pop("note", None)  # the note stays in the R2 object, never in logs or reports
         print("factory.score " + json.dumps(r, ensure_ascii=False, sort_keys=True), file=out)
     print(f"run-scorer {'dry-run' if dry else 'run'}: {len(todo)} runs, {json.dumps(stats, sort_keys=True)}", file=sys.stderr)

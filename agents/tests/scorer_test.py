@@ -263,6 +263,21 @@ class T(unittest.TestCase):
             S.RunLog, S.score_run = orig, orig_sr
         self.assertEqual(len(calls), 1)  # the first failed write ends the tick: no judge call is repeated 20 times per tick
 
+    def test_transient_error_is_not_written_but_invalid_answer_is(self):
+        key = f"debug/2026/12/10/{UID}/implement-claude.jsonl.gz"
+        log = FakeLog([key])
+        orig = S.s3_get
+        S.s3_get = lambda *a, **k: gzip.compress(TRANSCRIPT.encode())
+        try:
+            boom = lambda c, **k: (_ for _ in ()).throw(OSError("limit"))
+            r = S.score_run(log, entry(), {"JUDGE_ENGINES": "claude"}, boom)
+            self.assertEqual((r["status"], r.get("transient")), ("score_error", True))
+            junk = lambda c, **k: type("R", (), {"stdout": json.dumps({"type": "result", "result": "no json here"})})
+            r = S.score_run(log, entry(), {"JUDGE_ENGINES": "claude"}, junk)
+            self.assertEqual((r["status"], r.get("transient")), ("score_error", None))
+        finally:
+            S.s3_get = orig
+
     def test_cap_counts_judge_calls_even_when_writes_fail(self):
         import io
         now = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
