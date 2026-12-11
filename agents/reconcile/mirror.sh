@@ -695,12 +695,16 @@ mirror_order() {
   echo $(( at + n )) > "$STATE/mirror.cursor"
 }
 
-# mirror_digest LEASES: once a day from NEEDS_HUMAN_DIGEST_HOUR (UTC, 6), a comment on NEEDS_HUMAN_DIGEST_ISSUE
-# ("<repo>#<nr>") listing the tasks in ai:needs-human with their reason, mentioning NEEDS_HUMAN_ASSIGNEE. The day is
-# kept on Lease reconcile-heartbeat (ai-factory/digest-date), so a restart does not post it twice. No issue: no digest.
+# mirror_digest LEASES: once a day from NEEDS_HUMAN_DIGEST_HOUR (UTC, 6), a NEW issue "Daily Digest <date>" in the repository of
+# NEEDS_HUMAN_DIGEST_ISSUE ("<repo>#<nr>", the seed: the first previous digest), assigned to and mentioning NEEDS_HUMAN_ASSIGNEE, listing
+# the tasks in ai:needs-human with their reason. Tasks that were already in the previous digest are marked "(od poprzedniego)", the ones
+# that left it are only counted; then the previous digest gets a comment pointing to the new one and is closed, so nobody (human or AI)
+# reads a long comment thread. The day and the number of the last digest are kept on Lease reconcile-heartbeat
+# (ai-factory/digest-date, ai-factory/digest-issue), so a restart does not open it twice. No seed issue: no digest. Nothing in
+# ai:needs-human: no new issue and the previous one stays as it is.
 mirror_digest() {
-  local issue="${NEEDS_HUMAN_DIGEST_ISSUE:-}" today list code body
-  [ -n "$issue" ] || return 0
+  local seed="${NEEDS_HUMAN_DIGEST_ISSUE:-}" today list code body prev repo pn new prevkeys left carried
+  [ -n "$seed" ] || return 0
   today="$(date -u +%F)"
   [ "$(date -u +%-H)" -ge "${NEEDS_HUMAN_DIGEST_HOUR:-6}" ] || return 0
   [ "$(cat "$STATE/digest.date" 2>/dev/null)" != "$today" ] || return 0
@@ -711,18 +715,54 @@ mirror_digest() {
   if [ "$code" = 200 ] && [ "$(jq -r '.metadata.annotations["ai-factory/digest-date"] // ""' "$STATE/digest-hb.json" 2>/dev/null)" = "$today" ]; then
     echo "$today" > "$STATE/digest.date"; return 0
   fi
+  repo="${seed%#*}"; prev="$seed"
+  if [ "$code" = 200 ]; then
+    pn="$(jq -r '.metadata.annotations["ai-factory/digest-issue"] // ""' "$STATE/digest-hb.json" 2>/dev/null)"
+    [ -z "$pn" ] || prev="${repo}#${pn##*#}"
+  fi
   list="$(jq -r 'select((.mirror | split(" ")[0]) == "ai:needs-human") | "- \(.key)\(.mirror | split(" ")[1:] | join(" ") | if . != "" then ": \(.)" else "" end)"' "$1" 2>/dev/null | sort)"
+  new="$prev"
   if [ -n "$list" ]; then
-    budget_take 1 || return 0
-    body="$(jq -cn --arg l "$list" --arg w "${NEEDS_HUMAN_ASSIGNEE:-}" --arg d "$today" '{body: ("<!-- ai-factory:digest \($d) -->\n"
-      + (if $w != "" then "@\($w) " else "" end) + "Do mnie (\($d)), zadania w `ai:needs-human`:\n\n\($l)")}')"
-    code="$(gapi_post "repos/${issue%#*}/issues/${issue##*#}/comments" "$body" "$STATE/out.json")"
-    [ "$code" = 201 ] || { echo "mirror: could not post the digest on ${issue} (HTTP ${code})" >&2; return 0; }
-    echo "$(date -u +%FT%TZ) mirror: digest of $(grep -c . <<<"$list") tasks in ai:needs-human on ${issue}"
+    budget_take 3 || return 0
+    # What the previous digest listed (its description): the tasks still open are marked, the ones gone are counted
+    prevkeys=""
+    if [ "$(gapi_get "repos/${repo}/issues/${prev##*#}" "" "$STATE/digest-prev.json" "$STATE/digest-prev.headers")" = 200 ]; then
+      prevkeys="$(jq -r '.body // ""' "$STATE/digest-prev.json" | sed -n 's/^- \([^ :]*#[0-9]*\)\(:.*\)\{0,1\}$/\1/p' | sort -u)"
+    else
+      : > "$STATE/digest-prev.json"
+    fi
+    carried=0
+    if [ -n "$prevkeys" ]; then
+      list="$(while IFS= read -r l; do
+        k="${l#- }"; k="${k%%:*}"
+        if grep -qxF "$k" <<<"$prevkeys"; then printf '%s (od poprzedniego)\n' "$l"; else printf '%s\n' "$l"; fi
+      done <<<"$list")"
+      carried="$(grep -c '(od poprzedniego)$' <<<"$list" || true)"
+      left="$(comm -23 <(printf '%s\n' "$prevkeys") <(sed -n 's/^- \([^ :]*#[0-9]*\).*/\1/p' <<<"$list" | sort -u) | grep -c . || true)"
+    else
+      left=0
+    fi
+    body="$(jq -cn --arg l "$list" --arg w "${NEEDS_HUMAN_ASSIGNEE:-}" --arg d "$today" --arg p "$prev" --argjson c "${carried:-0}" --argjson x "${left:-0}" \
+      '{title: "Daily Digest \($d)", body: ("<!-- ai-factory:digest \($d) -->\n"
+      + (if $w != "" then "@\($w) " else "" end) + "Do mnie (\($d)), zadania w `ai:needs-human`:\n\n\($l)\n\n"
+      + "Z poprzedniego digestu (\($p)): \($c) nadal czeka, \($x) już nie jest w `ai:needs-human`.")}
+      + (if $w != "" then {assignees: [$w]} else {} end)')"
+    code="$(gapi_post "repos/${repo}/issues" "$body" "$STATE/out.json")"
+    [ "$code" = 201 ] || { echo "mirror: could not open the digest issue in ${repo} (HTTP ${code})" >&2; return 0; }
+    pn="$(jq -r '.number // empty' "$STATE/out.json" 2>/dev/null)"
+    echo "$(date -u +%FT%TZ) mirror: digest of $(grep -c . <<<"$list") tasks in ai:needs-human in ${repo}#${pn:-?}"
+    if [ -n "$pn" ]; then
+      new="${repo}#${pn}"
+      # The previous digest points to the new one and is closed (best effort: a failure here leaves it open, the next day closes the newer one)
+      if [ "$prev" != "$new" ]; then
+        gapi_post "repos/${repo}/issues/${prev##*#}/comments" "$(jq -cn --arg n "$new" '{body: "<!-- ai-factory:digest-closed -->\nNowy digest: \($n). Ten jest zamknięty."}')" "$STATE/out.json" >/dev/null
+        gapi_req PATCH "repos/${repo}/issues/${prev##*#}" '{"state":"closed","state_reason":"completed"}' "$STATE/out.json" >/dev/null
+      fi
+    fi
   fi
   echo "$today" > "$STATE/digest.date"
   kapi PATCH "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases/${HEARTBEAT_LEASE:-reconcile-heartbeat}" "$STATE/digest.json" \
-    -H 'Content-Type: application/merge-patch+json' --data "$(jq -cn --arg d "$today" '{metadata: {annotations: {"ai-factory/digest-date": $d}}}')" >/dev/null
+    -H 'Content-Type: application/merge-patch+json' --data "$(jq -cn --arg d "$today" --arg n "${new##*#}" '{metadata: {annotations: {"ai-factory/digest-date": $d, "ai-factory/digest-issue": $n}}}')" >/dev/null
 }
 
 # task_leases_load_mirror OUT: the task Leases with their outcome, mirror and intent annotations
