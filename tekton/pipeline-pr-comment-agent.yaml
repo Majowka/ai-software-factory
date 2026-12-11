@@ -640,7 +640,8 @@ spec:
               source /config/plan-spec.sh
               PLAN_PROMPT="$PLAN_PROMPT$(plan_history_rules)"
 
-              AGENT_ROUTE_TAG=PR bash /config/agent-run.sh plan 15m /workspace/plan.log - <<<"$PLAN_PROMPT" || { arc=$?; case $arc in 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; 75) echo "The model provider's limit is used up (exit 75): failing the step, the run is resumed after the reset"; exit 1 ;; esac; echo "Continuing without a plan"; }
+              plan_failed=0
+              AGENT_ROUTE_TAG=PR bash /config/agent-run.sh plan 15m /workspace/plan.log - <<<"$PLAN_PROMPT" || { arc=$?; case $arc in 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; 75) echo "The model provider's limit is used up (exit 75): failing the step, the run is resumed after the reset"; exit 1 ;; esac; echo "Continuing without a plan"; plan_failed=1; }
               if [ -s /workspace/out/plan.md ]; then
                 # Footer with the tokens and time of the plan (usage-footer.sh); not part of plan.md, which goes into the pull request description
                 { cat /workspace/out/plan.md; ( source /config/usage-footer.sh && usage_footer plan ) || true; } > /workspace/out/plan-post.md
@@ -657,8 +658,9 @@ spec:
                   [ "$plan_posted" = 1 ] || { echo "The plan comment was not posted; its text:"; cat /workspace/out/plan.md; }
                   plan_stop_no_changes
                 fi
-              elif [ "$EVENT_TYPE" = "pull_request_review" ] && ! printf '%s\n' "$COMMENT_BODY" | head -n 1 | grep -Eiq '^[[:space:]]*@ai([[:space:]]|$)'; then
-                # A review nobody addressed to @ai (a reviewer's or bot's review of a factory pull request) and no plan: the planner
+              elif [ "$plan_failed" = 0 ] && [ "$EVENT_TYPE" = "pull_request_review" ] && ! printf '%s\n' "$COMMENT_BODY" | head -n 1 | grep -Eiq '^[[:space:]]*@ai([[:space:]]|$)'; then
+                # A review nobody addressed to @ai (a reviewer's or bot's review of a factory pull request) and no plan, the planner having
+                # exited normally (not failed or timed out: then the run goes on, the remarks may be real): the planner
                 # found no remarks to triage (a bare approval, replies "fixed in <sha>", an infrastructure failure), so there is
                 # nothing to answer and no implementation run is started for it (mm#7417 2026-12-10: 53 s of implement, no change).
                 # A comment or a review that starts with @ai still gets its answer from the implement step.
