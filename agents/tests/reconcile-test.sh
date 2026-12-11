@@ -1110,11 +1110,42 @@ nhc='[]'
 printf '%s\n' '{"task":"o/r#97","mirror":"ai:needs-human błąd: quota"}' '{"task":"o/r#98","mirror":"ai:review"}' '{"task":"o/r#99","mirror":"ai:needs-human pytania"}' > "$w/dg.jsonl"
 : > "$w/gh.log"; : > "$w/k8s.log"; rm -f "$STATE_DIR/digest.date"; echo '{}' > "$STATE_DIR/hb.json"
 kapi() { echo "$1 $2 $*" >> "$w/k8s.log"; echo '{}' > "$3"; echo 200; }
+gapi_post() { printf 'post %s %s\n' "$1" "$2" >> "$w/gh.log"; echo '{"number": 7}' > "$3"; echo 201; }
+gapi_req() { printf 'req %s %s %s\n' "$1" "$2" "$3" >> "$w/gh.log"; echo 200; }
+# the previous digest (o/r#1) listed #97 and #50: #97 still waits, #50 is gone
+gapi_get() { echo "get $1" >> "$w/gh.log"; jq -cn '{state: "open", body: "<!-- ai-factory:digest x -->\n@k Do mnie:\n\n- o/r#50: stare\n- o/r#97: błąd: quota"}' > "$3"; : > "$4"; echo 200; }
+NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 NEEDS_HUMAN_ASSIGNEE=kamcio2603 mirror_digest "$w/dg.jsonl" > /dev/null
+NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 NEEDS_HUMAN_ASSIGNEE=kamcio2603 mirror_digest "$w/dg.jsonl" > /dev/null
+[ "$(grep -c '^post repos/o/r/issues {' "$w/gh.log")" = 1 ] && grep -q '"title":"Daily Digest ' "$w/gh.log" && grep -q '"labels":\["manual"\]' "$w/gh.log" && grep -q '"assignees":\["kamcio2603"\]' "$w/gh.log" \
+  && grep -q '@kamcio2603 Do mnie.*- o/r#97: błąd: quota (od poprzedniego)\\n- o/r#99: pytania' "$w/gh.log" && grep -q '1 nadal czeka, 1 już nie' "$w/gh.log" \
+  && ! grep -q 'o/r#98' "$w/gh.log" && grep -q 'digest-date' "$w/k8s.log" && grep -q '"ai-factory/digest-issue":"o/r#7"' "$w/k8s.log" \
+  && ok "digest: once a day, a NEW issue with the tasks in ai:needs-human, the carried ones marked" || bad "digest: $(cat "$w/gh.log") $(cat "$w/k8s.log")"
+grep -q '^post repos/o/r/issues/1/comments .*o/r#7' "$w/gh.log" && grep -q '^req PATCH repos/o/r/issues/1 {"state":"closed"' "$w/gh.log" \
+  && ok "digest: the previous digest points to the new one and is closed" || bad "digest close: $(cat "$w/gh.log")"
+# The next day the number on the heartbeat Lease is the previous digest
+: > "$w/gh.log"; rm -f "$STATE_DIR/digest.date"
+gapi_post() { printf 'post %s %s\n' "$1" "$2" >> "$w/gh.log"; echo '{"number": 8}' > "$3"; echo 201; }
+kapi() { echo "$1 $2" >> "$w/k8s.log"; echo '{"metadata":{"annotations":{"ai-factory/digest-issue":"o/r#7","ai-factory/digest-date":"2000-01-01"}}}' > "$3"; echo 200; }
 NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 mirror_digest "$w/dg.jsonl" > /dev/null
+grep -q '^get repos/o/r/issues/7$' "$w/gh.log" && grep -q '^req PATCH repos/o/r/issues/7 ' "$w/gh.log" \
+  && ok "digest: the previous digest is the one kept on the heartbeat Lease" || bad "digest next day: $(cat "$w/gh.log")"
+# A saved previous digest keeps its own repository (a changed seed repository does not redirect it)
+: > "$w/gh.log"; rm -f "$STATE_DIR/digest.date"
+kapi() { echo "$1 $2" >> "$w/k8s.log"; echo '{"metadata":{"annotations":{"ai-factory/digest-issue":"x/y#7","ai-factory/digest-date":"2000-01-01"}}}' > "$3"; echo 200; }
 NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 mirror_digest "$w/dg.jsonl" > /dev/null
-[ "$(grep -c 'post repos/o/r/issues/1/comments' "$w/gh.log")" = 1 ] && grep -q '@kamcio2603 Do mnie.*- o/r#97: błąd: quota\\n- o/r#99: pytania' "$w/gh.log" \
-  && ! grep -q 'o/r#98' "$w/gh.log" && grep -q 'digest-date' "$w/k8s.log" \
-  && ok "digest: once a day, the tasks in ai:needs-human with their reason" || bad "digest: $(cat "$w/gh.log") $(cat "$w/k8s.log")"
+grep -q '^get repos/x/y/issues/7$' "$w/gh.log" && grep -q '^req PATCH repos/x/y/issues/7 ' "$w/gh.log" \
+  && ok "digest: the previous digest keeps its repository" || bad "digest foreign repo: $(cat "$w/gh.log")"
+# An unreadable previous digest (502): nothing is posted, the day stays open
+: > "$w/gh.log"; rm -f "$STATE_DIR/digest.date"
+gapi_get() { echo "get $1" >> "$w/gh.log"; echo '{}' > "$3"; : > "$4"; echo 502; }
+NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 mirror_digest "$w/dg.jsonl" > /dev/null
+! grep -q '^post' "$w/gh.log" && [ ! -f "$STATE_DIR/digest.date" ] \
+  && ok "digest: an unreadable previous digest posts nothing and keeps the day open" || bad "digest 502: $(cat "$w/gh.log")"
+# Nothing in ai:needs-human: no new issue, the previous one stays
+: > "$w/gh.log"; rm -f "$STATE_DIR/digest.date"; echo '{"key":"o/r#98","mirror":"ai:review"}' > "$w/dg0.jsonl"
+NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 mirror_digest "$w/dg0.jsonl" > /dev/null
+[ ! -s "$w/gh.log" ] && ok "digest: nothing waits, no issue and the old one stays open" || bad "digest empty: $(cat "$w/gh.log")"
+rm -f "$STATE_DIR/digest.date"
 # A restarted container (empty /tmp): the day on the heartbeat Lease keeps it to one digest
 : > "$w/gh.log"; rm -f "$STATE_DIR/digest.date"
 kapi() { echo "$1 $2" >> "$w/k8s.log"; jq -n --arg d "$(date -u +%F)" '{metadata: {annotations: {"ai-factory/digest-date": $d}}}' > "$3"; echo 200; }
