@@ -30,6 +30,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
+          python3 -c 'import jsonschema' 2>/dev/null || sudo apt-get install -y -qq python3-jsonschema >/dev/null
+          python3 -c 'import jsonschema'   # the schema test must run, not skip
           find agents tekton -name '*.py' -print0 | xargs -0 -r python3 -m py_compile
           python3 -m unittest agents/tests/*_test.py
 

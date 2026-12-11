@@ -102,6 +102,12 @@ python3 agents/factory-config/factory_config.py validate .factory/factory.yaml -
 
 ## Schema (version 1)
 
+The structure is also described as JSON Schema (draft 2020-12): `agents/factory-config/factory.schema.json`; `version` is
+its schema version. It checks shape only (types, enums, unknown keys, sizes); the limits of the operator stay in the loader.
+`factory_config.py validate FILE --schema-strict` exits 1 on schema errors too. In a run (`load`) the check is log only:
+`schema: ok | N error(s) | unavailable` and `schema error: ...` on stderr, `schema_errors` in config.json; it never changes
+the status or the values. CI (`agents/tests/factory_schema_test.py`) requires this repository's file to fit and has negative cases.
+
 ```yaml
 version: 1                       # required
 
