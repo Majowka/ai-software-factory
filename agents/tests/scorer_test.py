@@ -171,6 +171,22 @@ class T(unittest.TestCase):
         finally:
             S.s3_get = orig
 
+    def test_free_judge_has_no_tools_and_an_empty_cwd(self):
+        seen = {}
+
+        def run(cmd, **kw):
+            seen.update(kw)
+            return type("R", (), {"returncode": 0, "stdout": "x"})
+
+        S.call_free("p", {"PATH": "/bin", "RUN_LOG_SECRET_ACCESS_KEY": "s"}, run)
+        cfg = json.loads(seen["env"]["OPENCODE_CONFIG_CONTENT"])
+        for t in ("bash", "edit", "write", "read", "webfetch", "task"):
+            self.assertIs(cfg["tools"][t], False)
+            self.assertEqual(cfg["permission"][t], "deny")
+        self.assertNotIn("RUN_LOG_SECRET_ACCESS_KEY", seen["env"])
+        self.assertTrue(os.path.basename(seen["cwd"]).startswith("scorer-"))
+        self.assertEqual(seen["timeout"], 90)
+
     def test_dry_run_only(self):
         self.assertEqual(S.main({"DRY_RUN": "false"}), 2)
 

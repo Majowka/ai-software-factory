@@ -19,6 +19,7 @@ import re
 import secrets
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import xml.etree.ElementTree as ET
 
@@ -158,14 +159,21 @@ def call_judge(prompt, env=os.environ, run=subprocess.run):
     return d["result"]
 
 
+# The free judge reads untrusted transcripts: every tool of the agent is off and every permission denied (the Claude judge runs with --tools "").
+_TOOLS = ("bash", "edit", "write", "read", "glob", "grep", "list", "patch", "webfetch", "websearch", "task", "todowrite", "todoread", "skill", "lsp")
+FREE_CONFIG = {"lsp": False, "tools": {t: False for t in _TOOLS}, "permission": {t: "deny" for t in _TOOLS + ("external_directory",)}}
+
+
 def call_free(prompt, env=os.environ, run=subprocess.run):
     """The free judge (OpenCode Zen, DeepSeek V4.1 Flash Free, zero retention): `opencode run` with the prompt on stdin, no key, the small
     model pinned to the same free model (titles must not go to another free model). Any failure raises, the caller falls back."""
     model = env.get("FREE_MODEL", "opencode/deepseek-v4.1-flash-free")
     sub_env = {k: env[k] for k in ("PATH", "HOME", "LANG", "SSL_CERT_FILE") if k in env}
-    sub_env["OPENCODE_CONFIG_CONTENT"] = json.dumps({"small_model": model})
-    r = run(["opencode", "run", "-m", model], input=prompt, capture_output=True, text=True,
-            timeout=int(env.get("FREE_TIMEOUT", 90)), check=False, env=sub_env)
+    sub_env["OPENCODE_CONFIG_CONTENT"] = json.dumps(FREE_CONFIG | {"model": model, "small_model": model})
+    # cwd = an empty temporary directory: nothing of the pod to read even if a tool were reachable
+    with tempfile.TemporaryDirectory(prefix="scorer-") as cwd:
+        r = run(["opencode", "run", "-m", model], input=prompt, capture_output=True, text=True, cwd=cwd,
+                timeout=int(env.get("FREE_TIMEOUT", 90)), check=False, env=sub_env)
     if r.returncode != 0 or not (r.stdout or "").strip():
         raise RuntimeError(f"free judge: rc {r.returncode}")
     return r.stdout
