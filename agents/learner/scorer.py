@@ -148,6 +148,14 @@ def parse_judge(text, rtype):
     return {"score": score, "dims": dims, "flags": flags, "note": sanitize_llm(d.get("note"))[:160]}
 
 
+class _Judged(str):
+    """The judge's text that also carries the tokens it cost (`.tokens`)."""
+    def __new__(cls, text, tokens):
+        o = super().__new__(cls, text)
+        o.tokens = tokens
+        return o
+
+
 def call_judge(prompt, env=os.environ, run=subprocess.run):
     cmd = ["claude", "-p", prompt, "--model", env.get("JUDGE_MODEL", "claude-haiku-5-5"), "--tools", "", "--setting-sources", "user",
            "--strict-mcp-config", "--output-format", "json"]
@@ -156,7 +164,11 @@ def call_judge(prompt, env=os.environ, run=subprocess.run):
     d = json.loads(r.stdout)
     if d.get("type") != "result" or d.get("is_error") or not d.get("result"):
         raise RuntimeError(f"judge: no result ({d.get('subtype')})")
-    return d["result"]
+    u = d.get("usage") if isinstance(d.get("usage"), dict) else {}
+    # tokens the judge used (input incl. cache, output) for the cost measurement of S2; the free judge reports none
+    toks = {"i": sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")),
+            "o": int(u.get("output_tokens") or 0)}
+    return d["result"] if toks["i"] + toks["o"] == 0 else _Judged(d["result"], toks)
 
 
 # The free judge reads untrusted transcripts: every tool of the agent is off and every permission denied (the Claude judge runs with --tools "").
@@ -220,7 +232,10 @@ def score_run(log, entry, env=os.environ, run=subprocess.run, nonce=None, state=
         if eng == "opencode-free":
             state["free_calls"] = state.get("free_calls", 0) + 1
         try:
-            res = parse_judge(call_free(prompt, env, run) if eng == "opencode-free" else call_judge(prompt, env, run), rtype)
+            raw = call_free(prompt, env, run) if eng == "opencode-free" else call_judge(prompt, env, run)
+            if getattr(raw, "tokens", None):
+                out["judge_tokens"] = raw.tokens
+            res = parse_judge(raw, rtype)
         except Exception as ex:  # fail-open: the next engine, else the run keeps its det_score
             print(f"judge {eng} failed for {out['run']}: {type(ex).__name__}", file=sys.stderr)
             res = None

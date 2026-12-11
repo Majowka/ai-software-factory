@@ -84,7 +84,8 @@ class T(unittest.TestCase):
     def test_score_run_scored_no_transcript_error(self):
         key = f"debug/2026/12/10/{UID}/implement-claude.jsonl.gz"
         log = FakeLog([key])
-        good = json.dumps({"type": "result", "result": '{"type":"implement","dims":{"scope":4,"plan_adherence":4},"flags":[]}'})
+        good = json.dumps({"type": "result", "result": '{"type":"implement","dims":{"scope":4,"plan_adherence":4},"flags":[]}',
+                           "usage": {"input_tokens": 10, "cache_read_input_tokens": 5, "cache_creation_input_tokens": 1, "output_tokens": 7}})
         calls = []
 
         def run(cmd, **kw):
@@ -97,6 +98,7 @@ class T(unittest.TestCase):
         try:
             r = S.score_run(log, entry(), {"JUDGE_MODEL": "m"}, run, nonce="n")
             self.assertEqual((r["status"], r["score"], r["det_score"]), ("scored", 100, 100))
+            self.assertEqual(r["judge_tokens"], {"i": 16, "o": 7})
             self.assertIn("", calls[0][calls[0].index("--tools") + 1])
             self.assertEqual(calls[0][calls[0].index("--tools") + 1], "")
             bad = S.score_run(log, entry(), {}, lambda c, **k: type("R", (), {"stdout": json.dumps({"type": "result", "result": "nope"})}))
