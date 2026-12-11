@@ -732,6 +732,7 @@ mirror_digest() {
     case "$code" in
       200) prevkeys="$(jq -r '.body // ""' "$STATE/digest-prev.json" | sed -n 's/^- \([^ :]*#[0-9]*\)\(:.*\)\{0,1\}$/\1/p' | sort -u)" ;;
       404|410) ;;                  # the previous digest is gone: nothing to compare with
+      403|429) backoff "$STATE/digest-prev.headers" "$STATE/digest-prev.json" || true; return 0 ;;
       *) return 0 ;;               # an unreadable previous digest is not an empty one: nothing is posted, the day stays open for the next pass
     esac
     carried=0
@@ -760,6 +761,7 @@ mirror_digest() {
       # (not while GitHub asked to wait: the old digest then stays open and is closed with the next one)
       if [ "$prev" != "$new" ] && [ "$(cat "${BACKOFF_FILE:-/dev/null}" 2>/dev/null || echo 0)" -le "$(date +%s)" ] 2>/dev/null; then
         gapi_post "repos/${prev%#*}/issues/${prev##*#}/comments" "$(jq -cn --arg n "$new" '{body: "<!-- ai-factory:digest-closed -->\nNowy digest: \($n). Ten jest zamknięty."}')" "$STATE/out.json" >/dev/null
+        [ "$(cat "${BACKOFF_FILE:-/dev/null}" 2>/dev/null || echo 0)" -le "$(date +%s)" ] 2>/dev/null && \
         gapi_req PATCH "repos/${prev%#*}/issues/${prev##*#}" '{"state":"closed","state_reason":"completed"}' "$STATE/out.json" >/dev/null
       fi
     fi
