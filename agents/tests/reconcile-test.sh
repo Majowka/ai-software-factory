@@ -711,6 +711,8 @@ done <<EOF2
 {pending: true, not_before: 0, quota_until: ($now + 7200)};ai:queued|czeka na limit do $(date -u -d "@$((now + 7200))" +%FT%TZ);the resumed run waiting for its not-before -> queued
 {outcome: {status: "succeeded", pipeline: "triage-agent"}};ai:triage|;a triage run without PR or questions -> triage, waits for a person (P4)
 {outcome: {status: "succeeded", pipeline: "requirements-agent"}};ai:triage|epik;a requirements run (too big) -> triage, epik
+{outcome: {status: "succeeded", pipeline: "issue-agent"}};ai:needs-human|brak zmian;an issue run that succeeded without PR or questions -> needs-human, brak zmian (no stuck ai:working)
+{outcome: {status: "succeeded", pipeline: "issue-agent"}, pr: {state: "open", merged: false, auto_merge: false}};ai:review|;an issue run with an open PR still -> review
 {outcome: {status: "succeeded", pipeline: "triage-agent", questions: true}};ai:needs-human|pytania;a triage run with questions -> needs-human
 {outcome: {status: "failed", rejected: true, pipeline: "issue-comment-agent"}};;a stranger's refused @ai comment parks nothing
 {outcome: {status: "failed", rejected: true, pipeline: "issue-agent"}};ai:backlog|autor bez uprawnień;author refused by authorize -> backlog, no needs-human (N8)
