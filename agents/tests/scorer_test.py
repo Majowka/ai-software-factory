@@ -107,6 +107,33 @@ class T(unittest.TestCase):
         finally:
             S.s3_get = orig
 
+    def test_main_survives_one_failing_run_and_naive_finished(self):
+        import io, urllib.error
+        now = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
+        es = {"a": entry(uid="aaaaaaaa-1234-1234-1234-123456789abc", run="a", finished="2026-12-10T10:00:00"),
+              "b": entry(uid="bbbbbbbb-1234-1234-1234-123456789abc", run="b")}
+
+        class L:
+            url = key_id = secret = region = "x"
+            def list_keys(self, prefix):
+                if prefix.startswith("runs/"):
+                    return ["runs/%s" % k for k in es] if prefix == "runs/2026/12/10/" else []
+                if "aaaaaaaa" in prefix:
+                    raise urllib.error.URLError("boom")
+                return []
+            def get_json(self, key): return es[key.split("/")[-1]]
+
+        orig = S.RunLog
+        S.RunLog = lambda *a, **k: L()
+        out = io.StringIO()
+        try:
+            rc = S.main({"RUN_LOG_URL": "u", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s"}, now=now, out=out)
+        finally:
+            S.RunLog = orig
+        self.assertEqual(rc, 0)
+        st = sorted(json.loads(x)["status"] for x in out.getvalue().splitlines())
+        self.assertEqual(st, ["no_transcript", "score_error"])
+
     def test_dry_run_only(self):
         self.assertEqual(S.main({"DRY_RUN": "false"}), 2)
 

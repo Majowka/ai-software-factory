@@ -7,7 +7,7 @@ no tools and no secrets, its output is a closed JSON schema (integers 0-4, enum 
 Observe only: the score never gates a merge and never reaches an agent prompt.
 
 Environment: RUN_LOG_URL, RUN_LOG_ACCESS_KEY_ID, RUN_LOG_SECRET_ACCESS_KEY, RUN_LOG_REGION (auto) (read-only key), WINDOW_HOURS (36),
-MIN_AGE_MIN (45), MAX_PER_TICK (20), MAX_CALLS_DAY (150), DRY_RUN (default true; false is refused until S3), JUDGE_MODEL (claude-haiku-5-5),
+MIN_AGE_MIN (45), MAX_PER_TICK (20) (the daily cap of calls, 150, needs the score objects of S3 to be counted and comes with S3), DRY_RUN (default true; false is refused until S3), JUDGE_MODEL (claude-haiku-5-5),
 JUDGE_TIMEOUT (120), CLAUDE_CODE_OAUTH_TOKEN.
 """
 import datetime as dt
@@ -19,6 +19,7 @@ import secrets
 import subprocess
 import sys
 import urllib.error
+import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from learner import RunLog, s3_get, safe, sanitize_llm  # noqa: E402
@@ -220,6 +221,8 @@ def candidates(log, now, window_h, min_age_min):
                 fin = dt.datetime.fromisoformat(str(e.get("finished")).replace("Z", "+00:00"))
             except ValueError:
                 continue
+            if fin.tzinfo is None:
+                fin = fin.replace(tzinfo=dt.timezone.utc)
             if lo <= fin <= hi:
                 seen.add(e.get("uid")); out.append((fin, e))
     return [e for _, e in sorted(out, key=lambda x: x[0], reverse=True)]
@@ -234,7 +237,11 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout):
     todo = candidates(log, now, int(env.get("WINDOW_HOURS", 36)), int(env.get("MIN_AGE_MIN", 45)))[: int(env.get("MAX_PER_TICK", 20))]
     stats = {}
     for e in todo:
-        r = score_run(log, e, env, run)
+        try:
+            r = score_run(log, e, env, run)
+        except (urllib.error.URLError, ET.ParseError, OSError, ValueError) as ex:  # one run's listing or download must not stop the rest
+            print(f"scoring {safe(e.get('run'))} failed: {type(ex).__name__}", file=sys.stderr)
+            r = {"v": 1, "rubric_v": RUBRIC_V, "run": safe(e.get("run")), "uid": e.get("uid"), "status": "score_error"}
         stats[r["status"]] = stats.get(r["status"], 0) + 1
         r.pop("note", None)  # the note stays in the R2 object (S3), never in logs or reports
         print(json.dumps(r, ensure_ascii=False, sort_keys=True), file=out)
