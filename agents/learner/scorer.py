@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""run-scorer (pillar 5, scorers; design: scorers-design-v1/v2.md). S1: DRY_RUN only, nothing is written anywhere.
+"""run-scorer (pillar 5, scorers; design: scorers-design-v1/v2.md). DRY_RUN (default) writes nothing; DRY_RUN=false (S3) writes score objects, see below.
 
 For every finished run with an agent it builds (a) a deterministic score from the run log entry and (b) an LLM judge score
 (one tool-less call, rubric per run type) from a digest of the run's debug transcript. The transcript is untrusted text: the judge has
 no tools and no secrets, its output is a closed JSON schema (integers 0-4, enum flags); the free-text `note` is kept out of reports.
 Observe only: the score never gates a merge and never reaches an agent prompt.
 
-S3 (DRY_RUN=false): one object per run, scores/<yyyy>/<mm>/<dd>/<uid>.json in the scores bucket (day of `finished`), written once (If-None-Match: *); the existing objects are
+S3 (DRY_RUN=false): one object per run, scores/<yyyy>/<mm>/<dd>/<uid>.json in the scores bucket (day of `finished`; the `observe` key of the run log entry marks an observe-mode review, run-log.sh `observe: $observe`), written once (If-None-Match: *); the existing objects are
 the done-list and the daily cap of judge calls. A line `factory.score {...}` (no `note`) goes to stdout, which Alloy ships to Loki with the pod logs.
 
 Environment: RUN_LOG_URL, RUN_LOG_ACCESS_KEY_ID, RUN_LOG_SECRET_ACCESS_KEY, RUN_LOG_REGION (auto) (read-only key), WINDOW_HOURS (36),
