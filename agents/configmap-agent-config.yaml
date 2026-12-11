@@ -5403,6 +5403,9 @@ data:
       if post_review ${attempt}; then POSTED="$attempt"; break; fi
       echo "Review refused (event ${attempt% *}, inline comments ${attempt#* }); trying the next fallback"
     done
+    if [ -z "$POSTED" ] && [ "$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}" --jq .state 2>/dev/null || true)" = closed ]; then
+      echo "Pull request is closed; the review is not published"; exit 0
+    fi
     if [ -z "$POSTED" ]; then
       # Last resort: the report as a plain PR comment. Older reviews stay as they are.
       echo "GitHub refused every form of the review; posting the report as a PR comment"
