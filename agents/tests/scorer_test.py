@@ -133,7 +133,7 @@ class T(unittest.TestCase):
         finally:
             S.RunLog = orig
         self.assertEqual(rc, 0)
-        st = sorted(json.loads(x)["status"] for x in out.getvalue().splitlines())
+        st = sorted(json.loads(x.split(" ", 1)[1])["status"] for x in out.getvalue().splitlines())
         self.assertEqual(st, ["no_transcript", "score_error"])
 
     def test_missing_url_or_key_fails_loudly(self):
@@ -189,8 +189,83 @@ class T(unittest.TestCase):
         self.assertTrue(os.path.basename(seen["cwd"]).startswith("scorer-"))
         self.assertEqual(seen["timeout"], 90)
 
-    def test_dry_run_only(self):
-        self.assertEqual(S.main({"DRY_RUN": "false"}), 2)
+    def test_write_mode_needs_the_scores_key(self):
+        self.assertEqual(S.main({"DRY_RUN": "false", "RUN_LOG_URL": "u", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s"}), 2)
+
+    def test_score_key(self):
+        self.assertEqual(S.score_key(entry()), f"scores/2026/12/10/{UID}.json")
+        self.assertIsNone(S.score_key(entry(uid="x")))
+        self.assertIsNone(S.score_key(entry(finished="bad")))
+
+    def test_write_mode_writes_once_skips_done_observe_and_cap(self):
+        import io
+        now = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
+        mk = lambda c, **kw: entry(uid=c * 8 + "-1234-1234-1234-123456789abc", run=c, **kw)
+        es = {k: mk(k, **kw) for k, kw in {"a": {}, "b": {}, "c": {"observe": {"verdict": "comment"}}, "d": {}}.items()}
+        done = {S.score_key(es["b"])}
+
+        class L:
+            url = key_id = secret = region = "x"
+            def list_keys(self, prefix):
+                if prefix.startswith("runs/"):
+                    return ["runs/%s" % k for k in es] if prefix == "runs/2026/12/10/" else []
+                if prefix == "scores/2026/12/10/":
+                    return sorted(done)
+                return []
+            def get_json(self, key): return es[key.split("/")[-1]]
+
+        written = []
+        orig, orig_sr = S.RunLog, S.score_run
+        S.RunLog = lambda *a, **k: L()
+        S.score_run = lambda log, e, env, run, state=None: {"v": 1, "run": e["run"], "uid": e["uid"], "status": "scored", "score": 80, "note": "secret note"}
+        env = {"RUN_LOG_URL": "u", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s", "DRY_RUN": "false",
+               "SCORES_URL": "su", "SCORES_ACCESS_KEY_ID": "sk", "SCORES_SECRET_ACCESS_KEY": "ss", "MAX_CALLS_DAY": "2"}
+        put = lambda url, kid, sec, reg, key, body: (written.append((key, json.loads(body))), "put")[1]
+        try:
+            out = io.StringIO()
+            self.assertEqual(S.main(env, now=now, out=out, put=put), 0)
+        finally:
+            S.RunLog, S.score_run = orig, orig_sr
+        # b is done, c is an observe review; a and d remain, the daily cap of 2 (1 object already today) lets one through
+        self.assertEqual(len(written), 1)
+        self.assertEqual(written[0][1]["note"], "secret note")      # the note goes to R2 ...
+        self.assertNotIn("secret note", out.getvalue())             # ... never to the log
+        self.assertTrue(out.getvalue().startswith("factory.score "))
+
+    def test_s3_put_signs_and_maps_412(self):
+        import urllib.error
+        seen = {}
+
+        class R:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        def op(req, timeout=0):
+            seen["h"] = {k.lower(): v for k, v in req.header_items()}
+            seen["m"] = req.get_method()
+            return R()
+
+        orig = S.urllib.request.urlopen
+        S.urllib.request.urlopen = op
+        try:
+            self.assertEqual(S.s3_put("https://a.r2.example/factory-scores", "AK", "SK", "auto", "scores/x.json", b"{}"), "put")
+            self.assertEqual(seen["m"], "PUT")
+            self.assertEqual(seen["h"]["if-none-match"], "*")
+            self.assertIn("Credential=AK/", seen["h"]["authorization"])
+
+            def op412(req, timeout=0): raise urllib.error.HTTPError("u", 412, "x", {}, None)
+            S.urllib.request.urlopen = op412
+            self.assertEqual(S.s3_put("https://a.r2.example/factory-scores", "AK", "SK", "auto", "k", b"{}"), "exists")
+
+            def op500(req, timeout=0): raise urllib.error.HTTPError("u", 500, "x", {}, None)
+            S.urllib.request.urlopen = op500
+            with self.assertRaises(urllib.error.HTTPError):
+                S.s3_put("https://a.r2.example/b", "AK", "SK", "auto", "k", b"{}")
+        finally:
+            S.urllib.request.urlopen = orig
+
+    def test_dry_run_default(self):
+        self.assertEqual(S.main({"RUN_LOG_URL": ""}), 2)
 
 
 if __name__ == "__main__":

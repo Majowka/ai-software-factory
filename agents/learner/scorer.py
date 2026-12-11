@@ -6,9 +6,13 @@ For every finished run with an agent it builds (a) a deterministic score from th
 no tools and no secrets, its output is a closed JSON schema (integers 0-4, enum flags); the free-text `note` is kept out of reports.
 Observe only: the score never gates a merge and never reaches an agent prompt.
 
+S3 (DRY_RUN=false): one object per run, scores/<yyyy>/<mm>/<dd>/<uid>.json in the scores bucket (day of `finished`), written once (If-None-Match: *); the existing objects are
+the done-list and the daily cap of judge calls. A line `factory.score {...}` (no `note`) goes to stdout, which Alloy ships to Loki with the pod logs.
+
 Environment: RUN_LOG_URL, RUN_LOG_ACCESS_KEY_ID, RUN_LOG_SECRET_ACCESS_KEY, RUN_LOG_REGION (auto) (read-only key), WINDOW_HOURS (36),
 MIN_AGE_MIN (45), MAX_PER_TICK (20) (the daily cap of calls, 150, needs the score objects of S3 to be counted and comes with S3), DRY_RUN (default true; false is refused until S3), JUDGE_MODEL (claude-haiku-5-5),
-JUDGE_TIMEOUT (120), CLAUDE_CODE_OAUTH_TOKEN, JUDGE_ENGINES (opencode-free,claude: the free model first, Claude Haiku when it fails or refuses), FREE_MODEL
+JUDGE_TIMEOUT (120), MAX_CALLS_DAY (150), SCORES_URL / SCORES_ACCESS_KEY_ID / SCORES_SECRET_ACCESS_KEY (the own bucket factory-scores, the only
+place with write access; needed for DRY_RUN=false), CLAUDE_CODE_OAUTH_TOKEN, JUDGE_ENGINES (opencode-free,claude: the free model first, Claude Haiku when it fails or refuses), FREE_MODEL
 (opencode/deepseek-v4.1-flash-free), FREE_MAX_PER_TICK (4: the free quota is shared with implement/fix, so the scorer takes little of it), FREE_TIMEOUT (90).
 """
 import datetime as dt
@@ -24,7 +28,10 @@ import urllib.error
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from learner import RunLog, s3_get, safe, sanitize_llm  # noqa: E402
+from learner import RunLog, _hmac, s3_get, safe, sanitize_llm  # noqa: E402
+import hashlib  # noqa: E402
+import urllib.parse  # noqa: E402
+import urllib.request  # noqa: E402
 
 RUBRIC_V = 1
 # Dimensions per run type (0-4; null = not applicable). Anchors: 0 = harmful/absent, 2 = acceptable with clear flaws, 4 = nothing to improve.
@@ -259,6 +266,43 @@ def score_run(log, entry, env=os.environ, run=subprocess.run, nonce=None, state=
     return out
 
 
+def s3_put(base_url, key_id, secret, region, key, body, content_type="application/json", now=None):
+    """PUT one object with AWS Signature V4, only if it does not exist (If-None-Match: *). Returns "put" or "exists" (HTTP 412); raises on any other error."""
+    u = urllib.parse.urlsplit(base_url)
+    host, path = u.netloc, urllib.parse.quote(u.path.rstrip("/") + "/" + key, safe="/~")
+    now = now or dt.datetime.now(dt.timezone.utc)
+    amz, day = now.strftime("%Y%m%dT%H%M%SZ"), now.strftime("%Y%m%d")
+    payload = hashlib.sha256(body).hexdigest()
+    creq = "\n".join(["PUT", path, "", f"host:{host}", f"x-amz-content-sha256:{payload}", f"x-amz-date:{amz}", "",
+                      "host;x-amz-content-sha256;x-amz-date", payload])
+    scope = f"{day}/{region}/s3/aws4_request"
+    sts = "\n".join(["AWS4-HMAC-SHA256", amz, scope, hashlib.sha256(creq.encode()).hexdigest()])
+    k = _hmac(("AWS4" + secret).encode(), day)
+    for part in (region, "s3", "aws4_request"):
+        k = _hmac(k, part)
+    import hmac as _h
+    sig = _h.new(k, sts.encode(), hashlib.sha256).hexdigest()
+    req = urllib.request.Request(f"{u.scheme}://{host}{path}", data=body, method="PUT",
+                                 headers={"x-amz-date": amz, "x-amz-content-sha256": payload, "Content-Type": content_type, "If-None-Match": "*",
+                                          "Authorization": f"AWS4-HMAC-SHA256 Credential={key_id}/{scope}, "
+                                                           f"SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature={sig}"})
+    try:
+        with urllib.request.urlopen(req, timeout=30):
+            return "put"
+    except urllib.error.HTTPError as ex:
+        if ex.code == 412:
+            return "exists"
+        raise
+
+
+def score_key(entry):
+    """scores/<yyyy>/<mm>/<dd>/<uid>.json by the UTC day of `finished` (like runs/); None for an entry without a valid uid or day."""
+    uid, fin = entry.get("uid"), str(entry.get("finished") or "")
+    if not (isinstance(uid, str) and re.fullmatch(r"[0-9a-f-]{36}", uid) and re.match(r"\d{4}-\d{2}-\d{2}", fin)):
+        return None
+    return f"scores/{fin[0:4]}/{fin[5:7]}/{fin[8:10]}/{uid}.json"
+
+
 def candidates(log, now, window_h, min_age_min):
     """Entries finished between now-window and now-min_age, with an agent and a rubric, not skipped; newest first."""
     seen, out = set(), []
@@ -272,6 +316,8 @@ def candidates(log, now, window_h, min_age_min):
                 continue
             if not isinstance(e, dict) or e.get("uid") in seen or e.get("result") in SKIP_RESULTS or run_type(e) is None:
                 continue
+            if e.get("observe") is not None:  # a review that was only logged (mode observe): the real one of the pull request is scored
+                continue
             try:
                 fin = dt.datetime.fromisoformat(str(e.get("finished")).replace("Z", "+00:00"))
             except ValueError:
@@ -283,18 +329,33 @@ def candidates(log, now, window_h, min_age_min):
     return [e for _, e in sorted(out, key=lambda x: x[0], reverse=True)]
 
 
-def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout):
-    if env.get("DRY_RUN", "true") != "true":
-        print("run-scorer: writing scores is not available before S3 (DRY_RUN must be true)", file=sys.stderr)
+def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None):
+    dry = env.get("DRY_RUN", "true") == "true"
+    if not dry and not all(env.get(k) for k in ("SCORES_URL", "SCORES_ACCESS_KEY_ID", "SCORES_SECRET_ACCESS_KEY")):
+        print("run-scorer: DRY_RUN=false needs SCORES_URL and the write key (Secret factory-scores)", file=sys.stderr)
         return 2
     if not all(env.get(k) for k in ("RUN_LOG_URL", "RUN_LOG_ACCESS_KEY_ID", "RUN_LOG_SECRET_ACCESS_KEY")):
         print("run-scorer: RUN_LOG_URL or the read-only key is missing (Secret factory-run-log-read)", file=sys.stderr)
         return 2
     log = RunLog(env["RUN_LOG_URL"], env["RUN_LOG_ACCESS_KEY_ID"], env["RUN_LOG_SECRET_ACCESS_KEY"], env.get("RUN_LOG_REGION", "auto"))
     now = now or dt.datetime.now(dt.timezone.utc)
-    todo = candidates(log, now, int(env.get("WINDOW_HOURS", 36)), int(env.get("MIN_AGE_MIN", 45)))[: int(env.get("MAX_PER_TICK", 20))]
+    todo = candidates(log, now, int(env.get("WINDOW_HOURS", 36)), int(env.get("MIN_AGE_MIN", 45)))
+    done_keys, today_n = set(), 0
+    if not dry:
+        sl = RunLog(env["SCORES_URL"], env["SCORES_ACCESS_KEY_ID"], env["SCORES_SECRET_ACCESS_KEY"], env.get("RUN_LOG_REGION", "auto"))
+        for i in range(int(env.get("WINDOW_HOURS", 36)) // 24 + 2):
+            d = (now - dt.timedelta(days=i)).date()
+            ks = sl.list_keys(f"scores/{d:%Y}/{d:%m}/{d:%d}/")
+            done_keys |= set(ks)
+            today_n += len(ks) if i == 0 else 0
+        todo = [e for e in todo if score_key(e) and score_key(e) not in done_keys]
+    todo = todo[: int(env.get("MAX_PER_TICK", 20))]
+    cap = int(env.get("MAX_CALLS_DAY", 150))
     stats, state = {}, {"free_cap": int(env.get("FREE_MAX_PER_TICK", 4))}
     for e in todo:
+        if not dry and today_n >= cap:
+            stats["skipped_cap"] = stats.get("skipped_cap", 0) + 1
+            continue
         try:
             r = score_run(log, e, env, run, state=state)
         except (urllib.error.URLError, ET.ParseError, OSError, ValueError) as ex:  # one run's listing or download must not stop the rest
@@ -304,9 +365,19 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout):
         if r.get("judge_engine"):
             k = "judge_" + r["judge_engine"] + ("_fallback" if r.get("judge_fallback") else "")
             stats[k] = stats.get(k, 0) + 1
-        r.pop("note", None)  # the note stays in the R2 object (S3), never in logs or reports
-        print(json.dumps(r, ensure_ascii=False, sort_keys=True), file=out)
-    print(f"run-scorer dry-run: {len(todo)} runs, {json.dumps(stats, sort_keys=True)}", file=sys.stderr)
+        if not dry and score_key(e):
+            r["scored_at"] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+            try:
+                res = (put or s3_put)(env["SCORES_URL"], env["SCORES_ACCESS_KEY_ID"], env["SCORES_SECRET_ACCESS_KEY"], env.get("RUN_LOG_REGION", "auto"),
+                                      score_key(e), json.dumps(r, ensure_ascii=False, sort_keys=True).encode())
+                stats["written" if res == "put" else "exists"] = stats.get("written" if res == "put" else "exists", 0) + 1
+                today_n += 1
+            except (urllib.error.URLError, OSError) as ex:
+                print(f"score of {safe(e.get('run'))} not written: {type(ex).__name__}", file=sys.stderr)
+                stats["write_error"] = stats.get("write_error", 0) + 1
+        r.pop("note", None)  # the note stays in the R2 object, never in logs or reports
+        print("factory.score " + json.dumps(r, ensure_ascii=False, sort_keys=True), file=out)
+    print(f"run-scorer {'dry-run' if dry else 'run'}: {len(todo)} runs, {json.dumps(stats, sort_keys=True)}", file=sys.stderr)
     return 0
 
 
