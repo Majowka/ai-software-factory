@@ -134,6 +134,59 @@ class T(unittest.TestCase):
         st = sorted(json.loads(x)["status"] for x in out.getvalue().splitlines())
         self.assertEqual(st, ["no_transcript", "score_error"])
 
+    def test_missing_url_or_key_fails_loudly(self):
+        self.assertEqual(S.main({"DRY_RUN": "true", "RUN_LOG_URL": "", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s"}), 2)
+
+    def test_free_first_then_haiku_fallback_and_cap(self):
+        key = f"debug/2026/12/10/{UID}/implement-claude.jsonl.gz"
+        log = FakeLog([key])
+        ok = '{"type":"implement","dims":{"scope":4,"plan_adherence":4},"flags":[]}'
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append(cmd[0])
+            if cmd[0] == "opencode":
+                return type("R", (), {"returncode": 0, "stdout": "noise " + ok})
+            return type("R", (), {"returncode": 0, "stdout": json.dumps({"type": "result", "result": ok})})
+
+        orig = S.s3_get
+        S.s3_get = lambda *a, **k: gzip.compress(TRANSCRIPT.encode())
+        try:
+            st = {"free_cap": 2}
+            r = S.score_run(log, entry(), {}, run, state=st)
+            self.assertEqual((r["judge_engine"], r.get("judge_fallback"), r["judge_model"]), ("opencode-free", None, "opencode/deepseek-v4.1-flash-free"))
+            S.score_run(log, entry(), {}, run, state=st)  # second free call reaches the cap
+            r3 = S.score_run(log, entry(), {}, run, state=st)
+            self.assertEqual((r3["judge_engine"], r3.get("judge_fallback")), ("claude", None))
+            self.assertEqual(calls, ["opencode", "opencode", "claude"])
+            # a refusal: Haiku takes over and the free model is off for the rest of the tick
+            calls.clear()
+            refuse = lambda cmd, **kw: (calls.append(cmd[0]), type("R", (), {"returncode": 1, "stdout": ""}) if cmd[0] == "opencode"
+                                        else type("R", (), {"returncode": 0, "stdout": json.dumps({"type": "result", "result": ok})}))[1]
+            st = {"free_cap": 4}
+            r = S.score_run(log, entry(), {}, refuse, state=st)
+            self.assertEqual((r["judge_engine"], r["judge_fallback"], st["free_off"]), ("claude", "opencode-free", True))
+            S.score_run(log, entry(), {}, refuse, state=st)
+            self.assertEqual(calls, ["opencode", "claude", "claude"])
+        finally:
+            S.s3_get = orig
+
+    def test_free_judge_has_no_tools_and_an_empty_cwd(self):
+        seen = {}
+
+        def run(cmd, **kw):
+            seen.update(kw)
+            return type("R", (), {"returncode": 0, "stdout": "x"})
+
+        S.call_free("p", {"PATH": "/bin", "RUN_LOG_SECRET_ACCESS_KEY": "s"}, run)
+        cfg = json.loads(seen["env"]["OPENCODE_CONFIG_CONTENT"])
+        for t in ("bash", "edit", "write", "read", "webfetch", "task"):
+            self.assertIs(cfg["tools"][t], False)
+            self.assertEqual(cfg["permission"][t], "deny")
+        self.assertNotIn("RUN_LOG_SECRET_ACCESS_KEY", seen["env"])
+        self.assertTrue(os.path.basename(seen["cwd"]).startswith("scorer-"))
+        self.assertEqual(seen["timeout"], 90)
+
     def test_dry_run_only(self):
         self.assertEqual(S.main({"DRY_RUN": "false"}), 2)
 
