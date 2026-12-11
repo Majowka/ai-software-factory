@@ -1,7 +1,6 @@
 # run-scorer (scorers-design-v2, S2): every 30 minutes scores finished runs (deterministic score + a tool-less judge over a digest of the
 # debug transcript: the free model first (OpenCode Zen, DeepSeek V4.1 Flash Free: the digest leaves the cluster for a third party, zero retention is
-# the provider's claim), Claude Haiku when it refuses). DRY_RUN=true: prints one JSON line per run to the job log and writes NOTHING (writes come with S3 and a write-only
-# token for scores/). Reads the run log with the READ-ONLY key (Secret factory-run-log-read). No GitHub App key, no service account token: the
+# the provider's claim), Claude Haiku when it refuses). DRY_RUN=true: prints one JSON line per run to the job log and writes NOTHING (DRY_RUN=false, set in gitops, writes scores/<day>/<uid>.json to the own bucket factory-scores). Reads the run log with the READ-ONLY key (Secret factory-run-log-read). No GitHub App key, no service account token: the
 # judge reads untrusted transcripts. The same script ConfigMap as run-learner (scorer.py imports learner.py).
 apiVersion: batch/v1
 kind: CronJob
@@ -68,6 +67,28 @@ spec:
                       name: factory-run-log-read
                       key: secret-access-key
                       optional: true
+                # Write key of the own bucket factory-scores (S3; Secret factory-scores: url, access-key-id, secret-access-key). Only used with
+                # DRY_RUN=false; it reaches no other bucket. The judge subprocess never gets these (its env is filtered).
+                - name: SCORES_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: factory-scores
+                      key: url
+                      optional: true
+                - name: SCORES_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: factory-scores
+                      key: access-key-id
+                      optional: true
+                - name: SCORES_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: factory-scores
+                      key: secret-access-key
+                      optional: true
+                - name: MAX_CALLS_DAY
+                  value: "150"
                 - name: HOME
                   value: /tmp
               command: [python3, /script/scorer.py]
