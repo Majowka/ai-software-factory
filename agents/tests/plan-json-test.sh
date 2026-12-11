@@ -61,6 +61,10 @@ approach() { new_run; printf '%b' "$1" > "$PLAN_OUT/plan.md"; plan_pr_approach; 
 # A3: a plan with no changes ends the run (no implementation)
 nochg() { new_run; printf '%b' "$1" > "$PLAN_OUT/plan.md"; plan_no_changes; }
 nochg '### Implementation plan\n\n_No code changes._\n\n### Not doing\n- point\n' && ok "no_changes: detected" || fail "no_changes not detected"
+# a plan where every remark is rejected, as the planner writes it (mm#7179, run c3f3bd8f): no checklist, the reasons under 'Not doing'
+nochg '### Implementation plan\n_No code changes._\n\n### Not doing\n- "Check the typescript downgrade": already done, nothing left to downgrade.\n- Downgrade of e2e-tests: a dependency bump PR, lowering the version it raises would empty the PR. Not fixable: peer conflict.\n' && ok "no_changes: every remark rejected" || fail "no_changes: every remark rejected not detected"
+# rejected remarks next to a plan with steps and acceptance criteria is not a no-change plan
+nochg '### Implementation plan\n- [ ] e2e-tests/package.json: change typescript back to ^5.0.0\n\n### Acceptance criteria\n- builds\n\n### Not doing\n- Downgrading frontend: already on ^5.2.2.\n' && fail "no_changes: plan with a step and rejected remarks" || ok "no_changes: steps plus rejected remarks goes on"
 nochg '### Implementation plan\n\n- [ ] Fix it\n' && fail "no_changes: a plan with steps" || ok "no_changes: not for a plan with steps"
 nochg '### Implementation plan\n\n_No code changes._\n- [ ] but a step\n' && fail "no_changes: mixed" || ok "no_changes: not when a step exists"
 new_run; plan_no_changes && fail "no_changes: no plan.md" || ok "no_changes: no plan.md"
