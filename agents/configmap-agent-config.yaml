@@ -3168,10 +3168,11 @@ data:
     def main():
         cmd = sys.stdin.read()
         body = split_heredocs(cmd)
-        if re.search(r"\$\(|`|<\(|>\(", body):
+        # shlex and the shell differ on # (comment only at a word start), on backslash-newline and on brace groups: any of them goes to the full scan
+        if re.search(r"\$\(|`|<\(|>\(|#|\\\n", body):
             return 1
         s = body.replace("\n", " ; ")
-        lex = shlex.shlex(s, posix=True, punctuation_chars=True); lex.whitespace_split = True
+        lex = shlex.shlex(s, posix=True, punctuation_chars=True); lex.whitespace_split = True; lex.commenters = ""
         toks = list(lex)
         cur, simple = [], []
         for t in toks + [";"]:
