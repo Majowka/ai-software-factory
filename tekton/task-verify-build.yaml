@@ -599,14 +599,15 @@ spec:
               proc_sweep "after the regression check"
               if [ "$rrc" -ne 0 ]; then
                 regression_ok=false
-                if [ "$regression_fixes" -lt 2 ] && [ "$(date +%s)" -lt "$deadline" ] && [ ! -s "$OUT/agent-denied" ]; then
+                if [ "$regression_fixes" -lt 1 ] && [ "$(date +%s)" -lt "$deadline" ] && [ ! -s "$OUT/agent-denied" ]; then
                   regression_fixes=$((regression_fixes + 1))
-                  echo "=== Asking the agent for a regression test (round ${regression_fixes}/2) ==="
+                  echo "=== Asking the agent for a regression test (round ${regression_fixes}/1) ==="
+                  git add -A -- . ':(exclude)**/target/**'; reg_before_tree="$(git write-tree)"
                   PROMPT="The build passes, but this bug fix lacks a valid regression test. $(cat "$OUT/regression-check.md")
 
         ${REGRESSION_TEST_RULES}
 
-        Keep the fix itself; do not delete or weaken other tests. The full build must still pass: ${cmd}; run only the tests that cover what you change (one file or a -k filter), never the whole build command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; $(desc_note)${script_note}
+        The fix itself is final and frozen: change ONLY test files (and .agent-regression-test.txt). Edits to any non-test file are reverted by the pipeline, so do not touch production code. If the test passes on the base commit, rewrite the test so it exercises the failing path (different input, no mock of the broken component); if the bug cannot be reproduced by a test, say so in one line in .agent-regression-test.txt as 'note: <why>' and stop. Do not delete or weaken other tests. The full build must still pass: ${cmd}; run only the tests that cover what you change (one file or a -k filter), never the whole build command: the pipeline runs the full build right after you. The pipeline handles git and GitHub; $(desc_note)${script_note}
 
         The task:
         $(task_context)"
@@ -614,6 +615,14 @@ spec:
                   unwind  # commits the fix agent made itself and a merge it undid (agent-commits.sh)
                   rm -f .agent-summary.md .agent-pr.txt
                   take_regression_file; take_desc_file
+                  # The regression round may only change tests: production edits are put back (they re-ran a 20 min build for nothing)
+                  git add -A -- . ':(exclude)**/target/**'
+                  while IFS= read -r f; do
+                    [ -n "$f" ] || continue
+                    if is_test_path "$f"; then continue; fi
+                    if git cat-file -e "${reg_before_tree}:$f" 2>/dev/null; then git checkout "$reg_before_tree" -- "$f"; else git rm -q -f --cached -- "$f" 2>/dev/null; rm -f -- "$f"; fi
+                    echo "Regression round touched non-test file ${f}: reverted"
+                  done < <(git diff --name-only "$reg_before_tree" 2>/dev/null)
                   continue
                 fi
               fi
