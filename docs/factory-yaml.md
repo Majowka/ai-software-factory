@@ -132,7 +132,7 @@ gates:                           # S: the repository can only ADD a reason for a
     when: { paths: ["openapi/**", "**/migrations/**"] }   # 1..20 globs; a change touching one fires the gate
     reason: "API contract / DB schema change"             # optional, one line, at most 200 bytes
   - id: dep-major
-    when: { dependency_major: true }   # package.json, package-lock.json, requirements*.txt, go.mod; other files = unknown
+    when: { dependency_major: true }   # package.json, requirements*.txt, go.mod; lock files, pyproject.toml, Cargo.toml etc. are not judged (logged to stderr, the gate does not fire)
   # several conditions in one `when` = AND; an unknown condition drops the whole gate (error); a bad gate is dropped with an error (never "fired"); at most 30 gates; the only action is "a person decides"
 
 review:

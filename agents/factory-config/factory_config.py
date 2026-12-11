@@ -1318,6 +1318,10 @@ def _major(spec):
     return int(m.group(1)) if m else None
 
 
+PKG_META_KEYS = {"version", "name", "main", "module", "types", "license", "description", "node", "npm", "yarn", "pnpm",
+                 "packagemanager", "homepage", "author", "type", "private"}
+
+
 def dependency_majors(diff_text):
     """-> (majors, unknown): names of packages whose major version goes UP in the diff of package.json, requirements*.txt and
     go.mod, and the changed manifest files this parser cannot judge (anything else that looks like a manifest or lock file).
@@ -1341,12 +1345,13 @@ def dependency_majors(diff_text):
                         "package-lock.json", "go.sum", "gemfile.lock", "pom.xml", "build.gradle"):
                 unknown.add(cur)
             continue
-        if not cur or line.startswith(("+++", "---")) or not line[:1] in "+-":
+        if not cur or line.startswith(("+++", "---")) or line[:1] not in ("+", "-"):
             continue
         base, side, body = cur.rsplit("/", 1)[-1], (old if line[0] == "-" else new), line[1:].strip()
         if base == "package.json":
             m = re.match(r'^"(@?[A-Za-z0-9._/~-]+)"\s*:\s*"([^"]+)",?$', body)
-            if m:
+            # the package's own "version", "engines" and similar are not dependencies: skip names that are metadata keys
+            if m and m.group(1) not in PKG_META_KEYS:
                 side[m.group(1)] = m.group(2)
         elif re.match(r"^requirements[A-Za-z0-9._-]*\.txt$", base):
             m = re.match(r"^([A-Za-z0-9._-]+)\s*(?:[=<>!~]=?|===)\s*([^\s;#,]+)", body)
@@ -1387,7 +1392,9 @@ def cmd_gates(a):
             diff_text = open(a.diff, errors="replace").read()
         except OSError:
             diff_text = ""
-    dep, _unknown = dependency_majors(diff_text)
+    dep, unknown = dependency_majors(diff_text)
+    if unknown:  # not judged (lock files, pyproject.toml ...): said on stderr so enforce can be decided on real data
+        print("gates: dependency_major cannot judge: " + ", ".join(unknown[:5]), file=sys.stderr)
     fired = []
     for g in cfg.get("gates") or []:
         w, hit = g.get("when") or {}, True

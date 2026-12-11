@@ -92,6 +92,10 @@ class DependencyMajor(unittest.TestCase):
         self.assertEqual(fc.dependency_majors(self.d("go.mod", "\tgithub.com/x/y v1.4.0", "\tgithub.com/x/y/v2 v2.0.0"))[0], ["github.com/x/y"])
         self.assertEqual(fc.dependency_majors(self.d("go.mod", "\tgithub.com/x/y v1.4.0", "\tgithub.com/x/y v1.5.0"))[0], [])
 
+    def test_metadata_and_empty_lines(self):
+        self.assertEqual(fc.dependency_majors(self.d("package.json", '  "version": "1.0.0",', '  "version": "2.0.0",'))[0], [])
+        self.assertEqual(fc.dependency_majors("diff --git a/package.json b/package.json\n\n")[0], [])
+
     def test_downgrade_and_unknown_files(self):
         self.assertEqual(fc.dependency_majors(self.d("package.json", '"a": "^2.0.0"', '"a": "^1.0.0"'))[0], [])
         majors, unknown = fc.dependency_majors(self.d("Cargo.lock", "version = \"1.0.0\"", "version = \"2.0.0\""))
