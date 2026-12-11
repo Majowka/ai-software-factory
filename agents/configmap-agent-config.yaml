@@ -3161,7 +3161,7 @@ data:
             return bool(m) and ".." not in m.group(1) and "workflows" not in m.group(1)
         if name == "sed" and len(c) == 4 and c[1] == "-i":
             # in-place edit of a JSON/Markdown note with one plain substitution (no e/w/r flags, no ; or newline in the script)
-            return bool(re.fullmatch(r"s/[^/\n;]*/[^/\n;]*/g?", c[2])) and bool(NOTE.match(c[3])) and ".." not in c[3] and "workflows" not in c[3]
+            return bool(re.fullmatch(r"s/[^/\n;]*/[^/\n;]*/g?", c[2])) and bool(NOTE.match(c[3])) and not c[3].startswith("-") and ".." not in c[3] and "workflows" not in c[3]
         if name in ("awk", "gawk", "mawk", "nawk", "sed", "rg", "xargs", "env", "timeout", "nohup", "time"):
             return False  # programs, multiple scripts and options that run commands: the full scan decides (reviews of asf#552)
         if name == "command":
