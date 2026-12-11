@@ -39,6 +39,12 @@ spec:
                   value: "20"
                 - name: JUDGE_MODEL
                   value: claude-haiku-5-5
+                # The free model first (Zen, DeepSeek V4.1 Flash Free, zero retention declared), Haiku when it refuses or hangs; at most
+                # FREE_MAX_PER_TICK free calls per tick: the free quota is shared with implement/fix (it was used up on 2026-12-08)
+                - name: JUDGE_ENGINES
+                  value: opencode-free,claude
+                - name: FREE_MAX_PER_TICK
+                  value: "4"
                 - name: CLAUDE_CODE_OAUTH_TOKEN
                   valueFrom:
                     secretKeyRef:

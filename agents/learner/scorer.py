@@ -8,7 +8,8 @@ Observe only: the score never gates a merge and never reaches an agent prompt.
 
 Environment: RUN_LOG_URL, RUN_LOG_ACCESS_KEY_ID, RUN_LOG_SECRET_ACCESS_KEY, RUN_LOG_REGION (auto) (read-only key), WINDOW_HOURS (36),
 MIN_AGE_MIN (45), MAX_PER_TICK (20) (the daily cap of calls, 150, needs the score objects of S3 to be counted and comes with S3), DRY_RUN (default true; false is refused until S3), JUDGE_MODEL (claude-haiku-5-5),
-JUDGE_TIMEOUT (120), CLAUDE_CODE_OAUTH_TOKEN.
+JUDGE_TIMEOUT (120), CLAUDE_CODE_OAUTH_TOKEN, JUDGE_ENGINES (opencode-free,claude: the free model first, Claude Haiku when it fails or refuses), FREE_MODEL
+(opencode/deepseek-v4.1-flash-free), FREE_MAX_PER_TICK (4: the free quota is shared with implement/fix, so the scorer takes little of it), FREE_TIMEOUT (90).
 """
 import datetime as dt
 import gzip
@@ -157,6 +158,19 @@ def call_judge(prompt, env=os.environ, run=subprocess.run):
     return d["result"]
 
 
+def call_free(prompt, env=os.environ, run=subprocess.run):
+    """The free judge (OpenCode Zen, DeepSeek V4.1 Flash Free, zero retention): `opencode run` with the prompt on stdin, no key, the small
+    model pinned to the same free model (titles must not go to another free model). Any failure raises, the caller falls back."""
+    model = env.get("FREE_MODEL", "opencode/deepseek-v4.1-flash-free")
+    sub_env = {k: env[k] for k in ("PATH", "HOME", "LANG", "SSL_CERT_FILE") if k in env}
+    sub_env["OPENCODE_CONFIG_CONTENT"] = json.dumps({"small_model": model})
+    r = run(["opencode", "run", "-m", model], input=prompt, capture_output=True, text=True,
+            timeout=int(env.get("FREE_TIMEOUT", 90)), check=False, env=sub_env)
+    if r.returncode != 0 or not (r.stdout or "").strip():
+        raise RuntimeError(f"free judge: rc {r.returncode}")
+    return r.stdout
+
+
 def transcript_keys(log, entry):
     """Claude transcripts of the run (debug/<yyyy>/<mm>/<dd>/<uid>/<task>-claude.jsonl.gz), looked up on the day of `finished` and the day before."""
     uid, fin = entry.get("uid"), entry.get("finished")
@@ -170,7 +184,7 @@ def transcript_keys(log, entry):
     return []
 
 
-def score_run(log, entry, env=os.environ, run=subprocess.run, nonce=None):
+def score_run(log, entry, env=os.environ, run=subprocess.run, nonce=None, state=None):
     rtype = run_type(entry)
     ds, why = det_score(entry)
     out = {"v": 1, "rubric_v": RUBRIC_V, "run": safe(entry.get("run")), "uid": entry.get("uid"), "pipeline": safe(entry.get("pipeline")),
@@ -190,15 +204,33 @@ def score_run(log, entry, env=os.environ, run=subprocess.run, nonce=None):
         return out
     digest, calls = build_digest("\n".join(texts), entry)
     out["tool_calls"] = calls
-    try:
-        res = parse_judge(call_judge(judge_prompt(rtype, digest, nonce or secrets.token_hex(6)), env, run), rtype)
-    except Exception as ex:  # fail-open: the run keeps its det_score
-        print(f"judge failed for {out['run']}: {type(ex).__name__}", file=sys.stderr)
-        res = None
+    prompt = judge_prompt(rtype, digest, nonce or secrets.token_hex(6))
+    res, tried = None, []
+    for eng in [x.strip() for x in env.get("JUDGE_ENGINES", "opencode-free,claude").split(",")]:
+        if eng == "opencode-free" and (state is None or state.get("free_off")):
+            continue
+        if eng == "opencode-free":
+            state["free_calls"] = state.get("free_calls", 0) + 1
+        try:
+            res = parse_judge(call_free(prompt, env, run) if eng == "opencode-free" else call_judge(prompt, env, run), rtype)
+        except Exception as ex:  # fail-open: the next engine, else the run keeps its det_score
+            print(f"judge {eng} failed for {out['run']}: {type(ex).__name__}", file=sys.stderr)
+            res = None
+            if eng == "opencode-free" and state is not None:
+                state["free_off"] = True  # a refusal or a hang: no more free calls in this tick, the next tick tries again
+        tried.append(eng)
+        if eng == "opencode-free" and state.get("free_calls", 0) >= state.get("free_cap", 4):
+            state["free_off"] = True  # the per-tick cap: the free quota is shared with implement/fix
+        if res is not None:
+            out["judge_engine"] = eng
+            if len(tried) > 1:
+                out["judge_fallback"] = tried[0]
+            break
     if res is None:
         out["status"] = "score_error"
         return out
-    out.update(res, status="scored", judge_model=env.get("JUDGE_MODEL", "claude-haiku-5-5"))
+    out.update(res, status="scored")
+    out["judge_model"] = env.get("FREE_MODEL", "opencode/deepseek-v4.1-flash-free") if out.get("judge_engine") == "opencode-free" else env.get("JUDGE_MODEL", "claude-haiku-5-5")
     if res["score"] >= 80 and ds <= 40:  # a high judge score against a bad deterministic one: a possible manipulation, listed for a look
         out["flags"] = sorted(set(res["flags"]) | {"score_det_mismatch"})
     return out
@@ -238,14 +270,17 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout):
     log = RunLog(env["RUN_LOG_URL"], env["RUN_LOG_ACCESS_KEY_ID"], env["RUN_LOG_SECRET_ACCESS_KEY"], env.get("RUN_LOG_REGION", "auto"))
     now = now or dt.datetime.now(dt.timezone.utc)
     todo = candidates(log, now, int(env.get("WINDOW_HOURS", 36)), int(env.get("MIN_AGE_MIN", 45)))[: int(env.get("MAX_PER_TICK", 20))]
-    stats = {}
+    stats, state = {}, {"free_cap": int(env.get("FREE_MAX_PER_TICK", 4))}
     for e in todo:
         try:
-            r = score_run(log, e, env, run)
+            r = score_run(log, e, env, run, state=state)
         except (urllib.error.URLError, ET.ParseError, OSError, ValueError) as ex:  # one run's listing or download must not stop the rest
             print(f"scoring {safe(e.get('run'))} failed: {type(ex).__name__}", file=sys.stderr)
             r = {"v": 1, "rubric_v": RUBRIC_V, "run": safe(e.get("run")), "uid": e.get("uid"), "status": "score_error"}
         stats[r["status"]] = stats.get(r["status"], 0) + 1
+        if r.get("judge_engine"):
+            k = "judge_" + r["judge_engine"] + ("_fallback" if r.get("judge_fallback") else "")
+            stats[k] = stats.get(k, 0) + 1
         r.pop("note", None)  # the note stays in the R2 object (S3), never in logs or reports
         print(json.dumps(r, ensure_ascii=False, sort_keys=True), file=out)
     print(f"run-scorer dry-run: {len(todo)} runs, {json.dumps(stats, sort_keys=True)}", file=sys.stderr)
