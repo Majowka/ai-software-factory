@@ -134,10 +134,9 @@ class T(unittest.TestCase):
         st = sorted(json.loads(x)["status"] for x in out.getvalue().splitlines())
         self.assertEqual(st, ["no_transcript", "score_error"])
 
-<<<<<<< HEAD
     def test_missing_url_or_key_fails_loudly(self):
         self.assertEqual(S.main({"DRY_RUN": "true", "RUN_LOG_URL": "", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s"}), 2)
-=======
+
     def test_free_first_then_haiku_fallback_and_cap(self):
         key = f"debug/2026/12/10/{UID}/implement-claude.jsonl.gz"
         log = FakeLog([key])
@@ -171,7 +170,6 @@ class T(unittest.TestCase):
             self.assertEqual(calls, ["opencode", "claude", "claude"])
         finally:
             S.s3_get = orig
->>>>>>> c140a84 (feat(scorer): judge on the free model first (opencode-free), Claude Haiku as fallback)
 
     def test_dry_run_only(self):
         self.assertEqual(S.main({"DRY_RUN": "false"}), 2)
