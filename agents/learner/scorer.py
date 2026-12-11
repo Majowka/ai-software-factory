@@ -347,12 +347,15 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
             d = (now - dt.timedelta(days=i)).date()
             ks = sl.list_keys(f"scores/{d:%Y}/{d:%m}/{d:%d}/")
             done_keys |= set(ks)
-            today_n += len(ks) if i == 0 else 0
+            today_n += len(ks) if i == 0 else 0  # by the day of `finished` (the key's day), a close upper bound of the calls of today
         todo = [e for e in todo if score_key(e) and score_key(e) not in done_keys]
     todo = todo[: int(env.get("MAX_PER_TICK", 20))]
     cap = int(env.get("MAX_CALLS_DAY", 150))
-    stats, state = {}, {"free_cap": int(env.get("FREE_MAX_PER_TICK", 4))}
+    stats, state, write_failed = {}, {"free_cap": int(env.get("FREE_MAX_PER_TICK", 4))}, False
     for e in todo:
+        if write_failed:
+            stats["skipped_write_failed"] = stats.get("skipped_write_failed", 0) + 1
+            continue
         if not dry and today_n >= cap:
             stats["skipped_cap"] = stats.get("skipped_cap", 0) + 1
             continue
@@ -361,6 +364,7 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
         except (urllib.error.URLError, ET.ParseError, OSError, ValueError) as ex:  # one run's listing or download must not stop the rest
             print(f"scoring {safe(e.get('run'))} failed: {type(ex).__name__}", file=sys.stderr)
             r = {"v": 1, "rubric_v": RUBRIC_V, "run": safe(e.get("run")), "uid": e.get("uid"), "status": "score_error"}
+        today_n += 1  # the cap counts judge calls (also when the write below fails), not only written objects
         stats[r["status"]] = stats.get(r["status"], 0) + 1
         if r.get("judge_engine"):
             k = "judge_" + r["judge_engine"] + ("_fallback" if r.get("judge_fallback") else "")
@@ -371,10 +375,10 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
                 res = (put or s3_put)(env["SCORES_URL"], env["SCORES_ACCESS_KEY_ID"], env["SCORES_SECRET_ACCESS_KEY"], env.get("RUN_LOG_REGION", "auto"),
                                       score_key(e), json.dumps(r, ensure_ascii=False, sort_keys=True).encode())
                 stats["written" if res == "put" else "exists"] = stats.get("written" if res == "put" else "exists", 0) + 1
-                today_n += 1
             except (urllib.error.URLError, OSError) as ex:
                 print(f"score of {safe(e.get('run'))} not written: {type(ex).__name__}", file=sys.stderr)
                 stats["write_error"] = stats.get("write_error", 0) + 1
+                write_failed = True  # the bucket or the key is broken: no more judge calls in this tick (they would be repeated next tick)
         r.pop("note", None)  # the note stays in the R2 object, never in logs or reports
         print("factory.score " + json.dumps(r, ensure_ascii=False, sort_keys=True), file=out)
     print(f"run-scorer {'dry-run' if dry else 'run'}: {len(todo)} runs, {json.dumps(stats, sort_keys=True)}", file=sys.stderr)

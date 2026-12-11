@@ -232,6 +232,101 @@ class T(unittest.TestCase):
         self.assertNotIn("secret note", out.getvalue())             # ... never to the log
         self.assertTrue(out.getvalue().startswith("factory.score "))
 
+    def test_write_failure_stops_the_judge_calls_of_the_tick(self):
+        import io, urllib.error
+        now = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
+        es = {c: entry(uid=c * 8 + "-1234-1234-1234-123456789abc", run=c) for c in "abc"}
+        calls = []
+
+        class L:
+            url = key_id = secret = region = "x"
+            def list_keys(self, prefix):
+                if prefix == "runs/2026/12/10/":
+                    return ["runs/%s" % k for k in es]
+                return []
+            def get_json(self, key): return es[key.split("/")[-1]]
+
+        def judge(log, e, env, run, state=None):
+            calls.append(e["run"])
+            return {"v": 1, "run": e["run"], "uid": e["uid"], "status": "scored", "score": 70}
+
+        def put(*a):
+            raise urllib.error.URLError("denied")
+
+        orig, orig_sr = S.RunLog, S.score_run
+        S.RunLog, S.score_run = (lambda *a, **k: L()), judge
+        env = {"RUN_LOG_URL": "u", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s", "DRY_RUN": "false",
+               "SCORES_URL": "su", "SCORES_ACCESS_KEY_ID": "sk", "SCORES_SECRET_ACCESS_KEY": "ss"}
+        try:
+            self.assertEqual(S.main(env, now=now, out=io.StringIO(), put=put), 0)
+        finally:
+            S.RunLog, S.score_run = orig, orig_sr
+        self.assertEqual(len(calls), 1)  # the first failed write ends the tick: no judge call is repeated 20 times per tick
+
+    def test_cap_counts_judge_calls_even_when_writes_fail(self):
+        import io
+        now = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
+        es = {c: entry(uid=c * 8 + "-1234-1234-1234-123456789abc", run=c) for c in "abc"}
+        calls = []
+
+        class L:
+            url = key_id = secret = region = "x"
+            def list_keys(self, prefix):
+                return ["runs/%s" % k for k in es] if prefix == "runs/2026/12/10/" else []
+            def get_json(self, key): return es[key.split("/")[-1]]
+
+        orig, orig_sr = S.RunLog, S.score_run
+        S.RunLog = lambda *a, **k: L()
+        S.score_run = lambda log, e, env, run, state=None: (calls.append(e["run"]), {"v": 1, "run": e["run"], "uid": e["uid"], "status": "scored"})[1]
+        env = {"RUN_LOG_URL": "u", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s", "DRY_RUN": "false", "MAX_CALLS_DAY": "2",
+               "SCORES_URL": "su", "SCORES_ACCESS_KEY_ID": "sk", "SCORES_SECRET_ACCESS_KEY": "ss"}
+        try:
+            S.main(env, now=now, out=io.StringIO(), put=lambda *a: "put")
+        finally:
+            S.RunLog, S.score_run = orig, orig_sr
+        self.assertEqual(len(calls), 2)
+
+    def test_put_signature_matches_botocore(self):
+        try:
+            from botocore.auth import S3SigV4Auth
+            from botocore.awsrequest import AWSRequest
+            from botocore.credentials import Credentials
+        except ImportError:
+            self.skipTest("botocore not installed")
+        import hashlib
+        import unittest.mock
+        import botocore.auth
+        now = dt.datetime(2026, 12, 7, 3, 23, 0, tzinfo=dt.timezone.utc)
+        body = b'{"score": 71}'
+        captured = {}
+
+        class Fake:
+            def __init__(self, req, timeout=0): captured["req"] = req
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        orig = S.urllib.request.urlopen
+        S.urllib.request.urlopen = Fake
+        try:
+            S.s3_put("https://acc.r2.cloudflarestorage.com/factory-scores", "AKID", "secret/Key+1", "auto", "scores/2026/12/07/u 1.json", body, now=now)
+        finally:
+            S.urllib.request.urlopen = orig
+        mine = captured["req"].get_header("Authorization")
+        r = AWSRequest(method="PUT", url="https://acc.r2.cloudflarestorage.com/factory-scores/scores/2026/12/07/u%201.json", data=body,
+                       headers={"x-amz-date": "20261207T032300Z", "x-amz-content-sha256": hashlib.sha256(body).hexdigest()})
+        real = dt.datetime
+
+        class Frozen(real):
+            @classmethod
+            def utcnow(cls): return real(2026, 12, 7, 3, 23, 0)
+            @classmethod
+            def now(cls, tz=None): return real(2026, 12, 7, 3, 23, 0, tzinfo=tz)
+
+        with unittest.mock.patch.object(botocore.auth.datetime, "datetime", Frozen):
+            S3SigV4Auth(Credentials("AKID", "secret/Key+1"), "s3", "auto").add_auth(r)
+        sig = lambda a: a.split("Signature=")[1]
+        self.assertEqual(sig(mine), sig(r.headers["Authorization"]))
+
     def test_s3_put_signs_and_maps_412(self):
         import urllib.error
         seen = {}
