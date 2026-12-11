@@ -213,7 +213,7 @@ mirror_want() {
       elif ($o.status // "") == "succeeded" and ($o.pipeline // "") == "requirements-agent" then out("ai:triage"; "epik")
       # An issue run that succeeded without a pull request or questions (plan gate, nothing to change: the agent left a comment):
       # nothing runs, so not ai:working forever: a person looks at the comment
-      elif ($o.status // "") == "succeeded" and ($o.pipeline // "") == "issue-agent" and $f.pr == null then out("ai:needs-human"; "brak zmian")
+      elif ($o.status // "") == "succeeded" and ($o.pipeline // "") == "issue-agent" and $f.pr == null and ($o.pr_url // "") == "" and ($f.issue.is_pr | not) then out("ai:needs-human"; "brak zmian")
       else empty end' <<<"$1"
 }
 
