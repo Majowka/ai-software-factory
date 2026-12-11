@@ -379,6 +379,64 @@ def v_protected(res, v):
     return sorted(set(clean)) or None
 
 
+GATE_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+GATE_WHEN = {"paths", "dependency_major"}
+
+
+def v_gates(res, v):
+    """gates (class S): the repository can only ADD a reason for a person to decide. A bad gate is dropped with an error
+    (never turned into a fired gate), so a typo cannot hold every pull request of the repository."""
+    if not isinstance(v, list):
+        res.err("gates", "must be a list")
+        return None
+    clean, seen = [], set()
+    for i, g in enumerate(v):
+        f = f"gates[{i}]"
+        if len(clean) >= 30:
+            res.err("gates", "at most 30 entries")
+            break
+        if not isinstance(g, dict):
+            res.err(f, "must be a mapping")
+            continue
+        unknown_keys(res, f + ".", g, {"id", "when", "reason"})
+        gid = g.get("id")
+        if not isinstance(gid, str) or not GATE_ID.match(gid) or gid in seen:
+            res.err(f + ".id", "unique, lowercase letters, digits and '-', at most 40 characters")
+            continue
+        w = g.get("when")
+        if not isinstance(w, dict) or not w:
+            res.err(f + ".when", "must be a non-empty mapping")
+            continue
+        bad = sorted(set(w) - GATE_WHEN)
+        if bad:  # a gate with a condition we do not know would fire broader than its author meant: drop it whole
+            res.err(f + ".when", f"unknown condition {bad[0]!r}; gate dropped")
+            continue
+        when = {}
+        if "paths" in w:
+            paths = w["paths"]
+            if not isinstance(paths, list) or not paths or len(paths) > 20 or not all(safe_relpath(x) for x in paths):
+                res.err(f + ".when.paths", "1..20 relative paths or globs (* ? **), no '..', no leading /")
+                continue
+            when["paths"] = sorted(set(paths))
+        if "dependency_major" in w:
+            if w["dependency_major"] is not True:
+                res.err(f + ".when.dependency_major", "must be true")
+                continue
+            when["dependency_major"] = True
+        if not when:
+            res.err(f + ".when", "no known condition")
+            continue
+        entry = {"id": gid, "when": when}
+        if "reason" in g:
+            r = short_text(res, f + ".reason", g["reason"], 200)
+            if r is None:
+                continue
+            entry["reason"] = r
+        seen.add(gid)
+        clean.append(entry)
+    return clean or None
+
+
 def v_review(res, d, op):
     out = {}
     unknown_keys(res, "review.", d, {"blocking", "fix_rounds", "advice", "focus"})
@@ -588,7 +646,7 @@ def repo_listed(items, repo):
     return "*" in items or repo.lower() in {i.lower() for i in items}
 
 
-SECTIONS = ("verify", "ci", "protected_paths", "auto_merge", "review", "engines", "triage", "issues", "requirements", "budgets", "skills")
+SECTIONS = ("verify", "ci", "protected_paths", "auto_merge", "gates", "review", "engines", "triage", "issues", "requirements", "budgets", "skills")
 
 
 def normalize(data, op, repo, res=None):
@@ -613,6 +671,8 @@ def normalize(data, op, repo, res=None):
         v = data[sec]
         if sec == "protected_paths":
             val = v_protected(res, v)
+        elif sec == "gates":
+            val = v_gates(res, v)
         elif sec == "auto_merge":
             if not isinstance(v, bool):
                 res.err("auto_merge", "must be true or false")
@@ -1284,6 +1344,108 @@ def cmd_hold(a):
     return 0
 
 
+# --- dependency major bumps, read from a unified diff (gates: dependency_major) ---
+SEMVER_MAJOR = re.compile(r"(?<![0-9A-Za-z.])v?(\d+)(?:\.\d+)*")
+
+
+def _major(spec):
+    """Major of a version spec like ^1.2.3, ~1.2, ==1.2.3, v2.0.0, >=1; None when no number is found."""
+    m = SEMVER_MAJOR.search(spec or "")
+    return int(m.group(1)) if m else None
+
+
+PKG_META_KEYS = {"version", "name", "main", "module", "types", "license", "description", "node", "npm", "yarn", "pnpm",
+                 "packagemanager", "homepage", "author", "type", "private"}
+
+
+def dependency_majors(diff_text):
+    """-> (majors, unknown): names of packages whose major version goes UP in the diff of package.json, requirements*.txt and
+    go.mod, and the changed manifest files this parser cannot judge (anything else that looks like a manifest or lock file).
+    Reads only the -/+ lines of the diff, never the repository."""
+    majors, unknown = set(), set()
+    cur, old, new = None, {}, {}
+
+    def flush():
+        for k in old.keys() & new.keys():
+            a, b = _major(old[k]), _major(new[k])
+            if a is not None and b is not None and b > a:
+                majors.add(k)
+
+    for line in diff_text.splitlines():
+        if line.startswith("diff --git "):
+            flush()
+            old, new = {}, {}
+            cur = line.rsplit(" b/", 1)[-1].lower() if " b/" in line else None
+            base = (cur or "").rsplit("/", 1)[-1]
+            if base in ("pyproject.toml", "cargo.toml", "cargo.lock", "poetry.lock", "pnpm-lock.yaml", "yarn.lock",
+                        "package-lock.json", "go.sum", "gemfile.lock", "pom.xml", "build.gradle"):
+                unknown.add(cur)
+            continue
+        if not cur or line.startswith(("+++", "---")) or line[:1] not in ("+", "-"):
+            continue
+        base, side, body = cur.rsplit("/", 1)[-1], (old if line[0] == "-" else new), line[1:].strip()
+        if base == "package.json":
+            m = re.match(r'^"(@?[A-Za-z0-9._/~-]+)"\s*:\s*"([^"]+)",?$', body)
+            # the package's own "version", "engines" and similar are not dependencies: skip names that are metadata keys
+            if m and m.group(1) not in PKG_META_KEYS:
+                side[m.group(1)] = m.group(2)
+        elif re.match(r"^requirements[A-Za-z0-9._-]*\.txt$", base):
+            m = re.match(r"^([A-Za-z0-9._-]+)\s*(?:[=<>!~]=?|===)\s*([^\s;#,]+)", body)
+            if m:
+                side[m.group(1).lower()] = m.group(2)
+        elif base == "go.mod":
+            m = re.match(r"^(?:require\s+)?([A-Za-z0-9._~/-]+)\s+(v[0-9][^\s]*)", body)
+            if m:
+                mod = re.sub(r"/v[0-9]+$", "", m.group(1))
+                vm = re.search(r"/v([0-9]+)$", m.group(1))
+                # a module path /vN with N > 1 is the major in itself
+                side[mod] = m.group(2) if not vm else "v" + vm.group(1) + ".0.0"
+    flush()
+    return sorted(majors), sorted(u for u in unknown if u)
+
+
+def cmd_gates(a):
+    """Ids of the gates of the repository's factory.yaml that fire for a change: the changed paths come on stdin (one per
+    line), the unified diff in --diff (needed for dependency_major). Any mode (observe logs only). Exit 0 with ids (one per
+    line), 1 = none, 3 = the bundle changed since it was loaded. Never decides anything by itself."""
+    op = read_operator(a.operator or DEFAULT_OPERATOR_FILES)
+    parts = (a.expect or "").split(":")
+    try:
+        files = read_bundle(a.dir)
+        if len(parts) != 3 or digest_of(files) != parts[1]:
+            raise ConfigError("digest")
+        meta = json.loads(files.get("config.json", b"{}").decode("utf-8"))
+    except (ConfigError, OSError, ValueError):
+        print("factory configuration bundle changed since it was loaded", file=sys.stderr)
+        return 3
+    if meta.get("status") not in ("ok", "partial"):
+        return 1
+    cfg, _ = normalize(meta.get("config") or {}, op, meta.get("repo", ""))
+    paths = [x.strip() for x in sys.stdin.read().splitlines() if x.strip()]
+    diff_text = ""
+    if getattr(a, "diff", None):
+        try:
+            diff_text = open(a.diff, errors="replace").read()
+        except OSError:
+            diff_text = ""
+    dep, unknown = dependency_majors(diff_text)
+    if unknown:  # not judged (lock files, pyproject.toml ...): said on stderr so enforce can be decided on real data
+        print("gates: dependency_major cannot judge: " + ", ".join(unknown[:5]), file=sys.stderr)
+    fired = []
+    for g in cfg.get("gates") or []:
+        w, hit = g.get("when") or {}, True
+        if "paths" in w and not any(protected_match(x, w["paths"]) for x in paths):
+            hit = False
+        if w.get("dependency_major") and not dep:
+            hit = False
+        if hit:
+            fired.append(g["id"])
+    if not fired:
+        return 1
+    print("\n".join(fired))
+    return 0
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1330,6 +1492,11 @@ def main(argv=None):
     s.add_argument("--expect", required=True)
     s.add_argument("--any-mode", action="store_true", help="also in mode observe (diff gate, which only logs)")
     s.add_argument("--operator", action="append")
+    s = sub.add_parser("gates")
+    s.add_argument("dir")
+    s.add_argument("--expect", required=True)
+    s.add_argument("--diff", help="unified diff of the change (for dependency_major)")
+    s.add_argument("--operator", action="append")
     s = sub.add_parser("export")
     s.add_argument("dir")
     s.add_argument("--expect", required=True)
@@ -1343,7 +1510,7 @@ def main(argv=None):
         if not (re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", a.repo) and re.fullmatch(r"[0-9]{1,9}", a.number)
                 and re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,62}", a.run) and re.fullmatch(r"[0-9a-f]{7}", a.sha7)):
             p.error("plan-approval: repo, number, run or sha7 malformed")
-    return {"plan-approval": cmd_plan_approval, "load": cmd_load, "validate": cmd_validate, "digest": cmd_digest, "get": cmd_get, "labels": cmd_labels, "file": cmd_file, "export": cmd_export, "hold": cmd_hold, "skills": cmd_skills}[a.cmd](a)
+    return {"plan-approval": cmd_plan_approval, "load": cmd_load, "validate": cmd_validate, "digest": cmd_digest, "get": cmd_get, "labels": cmd_labels, "file": cmd_file, "export": cmd_export, "hold": cmd_hold, "gates": cmd_gates, "skills": cmd_skills}[a.cmd](a)
 
 
 if __name__ == "__main__":

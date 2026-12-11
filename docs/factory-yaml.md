@@ -133,6 +133,14 @@ protected_paths:                 # S: added to the fixed list of the approve-gat
 
 auto_merge: false                # S: false turns auto-merge of factory pull requests off; true changes nothing
 
+gates:                           # S: the repository can only ADD a reason for a person to decide (observe first)
+  - id: api-contract             # unique, lowercase, digits, '-', at most 40 characters
+    when: { paths: ["openapi/**", "**/migrations/**"] }   # 1..20 globs; a change touching one fires the gate
+    reason: "API contract / DB schema change"             # optional, one line, at most 200 bytes
+  - id: dep-major
+    when: { dependency_major: true }   # package.json, requirements*.txt, go.mod; lock files, pyproject.toml, Cargo.toml etc. are not judged (logged to stderr, the gate does not fire)
+  # several conditions in one `when` = AND; an unknown condition drops the whole gate (error); a bad gate is dropped with an error (never "fired"); at most 30 gates; the only action is "a person decides"
+
 review:
   blocking: [blocker, major]     # S: union with AUTO_REVIEW_BLOCKING
   fix_rounds: 1                  # S: 0 .. AUTO_REVIEW_FIX_ROUNDS

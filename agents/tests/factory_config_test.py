@@ -49,6 +49,59 @@ class Yaml(unittest.TestCase):
             fc.parse_yaml("- 1\n")
 
 
+class Gates(unittest.TestCase):
+    def test_valid_gates(self):
+        cfg, res = norm("version: 1\ngates:\n  - id: api-contract\n    when: { paths: ['openapi/**', '**/migrations/**'] }\n    reason: API\n  - id: dep-major\n    when: { dependency_major: true }\n")
+        self.assertEqual([g["id"] for g in cfg["gates"]], ["api-contract", "dep-major"])
+        self.assertEqual(res.errors, [])
+
+    def test_bad_gate_is_dropped_not_fired(self):
+        cfg, res = norm("version: 1\ngates:\n  - id: Bad_ID\n    when: { paths: ['a/'] }\n  - id: ok\n    when: { paths: ['../x'] }\n  - id: ok2\n    when: { lines_over: 400 }\n  - id: dup\n    when: { paths: ['a/'] }\n  - id: dup\n    when: { paths: ['b/'] }\n")
+        self.assertEqual([g["id"] for g in cfg["gates"]], ["dup"])
+        self.assertTrue(res.errors)
+
+    def test_not_a_list_and_limit(self):
+        cfg, res = norm("version: 1\ngates: {a: 1}\n")
+        self.assertNotIn("gates", cfg)
+        many = "".join(f"  - id: g{i}\n    when: {{ paths: ['p{i}/'] }}\n" for i in range(31))
+        cfg, res = norm("version: 1\ngates:\n" + many)
+        self.assertEqual(len(cfg["gates"]), 30)
+
+    def test_unknown_condition_drops_the_gate(self):
+        cfg, res = norm("version: 1\ngates:\n  - id: x\n    when: { paths: ['a/'], lines_over: 400 }\n")
+        self.assertNotIn("gates", cfg)
+        self.assertTrue(any("unknown condition" in str(e) for e in res.errors))
+
+    def test_dependency_major_must_be_true(self):
+        cfg, res = norm("version: 1\ngates:\n  - id: x\n    when: { dependency_major: false }\n")
+        self.assertNotIn("gates", cfg)
+
+
+class DependencyMajor(unittest.TestCase):
+    def d(self, f, old, new):
+        return f"diff --git a/{f} b/{f}\n--- a/{f}\n+++ b/{f}\n@@ -1 +1 @@\n-{old}\n+{new}\n"
+
+    def test_package_json(self):
+        self.assertEqual(fc.dependency_majors(self.d("package.json", '    "react": "^18.2.0",', '    "react": "^19.0.0",'))[0], ["react"])
+        self.assertEqual(fc.dependency_majors(self.d("web/package.json", '"x": "~1.2.0"', '"x": "~1.9.0"'))[0], [])
+
+    def test_requirements_and_go_mod(self):
+        self.assertEqual(fc.dependency_majors(self.d("requirements.txt", "Django==4.2.1", "Django==5.0.0"))[0], ["django"])
+        self.assertEqual(fc.dependency_majors(self.d("requirements.txt", "a==1.2", "a==1.3"))[0], [])
+        self.assertEqual(fc.dependency_majors(self.d("go.mod", "\tgithub.com/x/y v1.4.0", "\tgithub.com/x/y v2.0.0"))[0], ["github.com/x/y"])
+        self.assertEqual(fc.dependency_majors(self.d("go.mod", "\tgithub.com/x/y v1.4.0", "\tgithub.com/x/y/v2 v2.0.0"))[0], ["github.com/x/y"])
+        self.assertEqual(fc.dependency_majors(self.d("go.mod", "\tgithub.com/x/y v1.4.0", "\tgithub.com/x/y v1.5.0"))[0], [])
+
+    def test_metadata_and_empty_lines(self):
+        self.assertEqual(fc.dependency_majors(self.d("package.json", '  "version": "1.0.0",', '  "version": "2.0.0",'))[0], [])
+        self.assertEqual(fc.dependency_majors("diff --git a/package.json b/package.json\n\n")[0], [])
+
+    def test_downgrade_and_unknown_files(self):
+        self.assertEqual(fc.dependency_majors(self.d("package.json", '"a": "^2.0.0"', '"a": "^1.0.0"'))[0], [])
+        majors, unknown = fc.dependency_majors(self.d("Cargo.lock", "version = \"1.0.0\"", "version = \"2.0.0\""))
+        self.assertEqual((majors, unknown), ([], ["cargo.lock"]))
+
+
 class Fields(unittest.TestCase):
     def test_empty_file_changes_nothing(self):
         cfg, res = norm("version: 1\n")
@@ -279,6 +332,32 @@ class Bundle(unittest.TestCase):
         self.assertEqual(len(out), 3, out)
         d = fc.write_bundle(self.b, self.meta({"auto_merge": False}))
         self.assertEqual(self.hold(f"{SHA}:{d}:ok", ["src/a.py"]), (0, ["auto_merge: false in .factory/factory.yaml"]))
+
+    def gates(self, expect, paths, diff=""):
+        dp = os.path.join(self.d, "change.diff")
+        with open(dp, "w") as f:
+            f.write(diff)
+        out = io.StringIO()
+        old = sys.stdin
+        sys.stdin = io.StringIO("".join(p + "\n" for p in paths))
+        try:
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                rc = fc.main(["gates", self.b, "--expect", expect, "--diff", dp])
+        finally:
+            sys.stdin = old
+        return rc, out.getvalue().splitlines()
+
+    def test_gates_fire_on_paths_and_dependency_major(self):
+        cfgs = {"gates": [{"id": "api", "when": {"paths": ["openapi/**"]}}, {"id": "dep-major", "when": {"dependency_major": True}}]}
+        d = fc.write_bundle(self.b, self.meta(cfgs))
+        e = f"{SHA}:{d}:ok"
+        self.assertEqual(self.gates(e, ["src/a.py"]), (1, []))
+        self.assertEqual(self.gates(e, ["openapi/v1.yaml"]), (0, ["api"]))
+        diff = "diff --git a/package.json b/package.json\n-  \"a\": \"^1.0.0\",\n+  \"a\": \"^2.0.0\",\n"
+        self.assertEqual(self.gates(e, ["package.json"], diff), (0, ["dep-major"]))
+        self.assertEqual(self.gates(e, ["openapi/x", "package.json"], diff), (0, ["api", "dep-major"]))
+        open(os.path.join(self.b, "config.json"), "a").write(" ")
+        self.assertEqual(self.gates(e, ["openapi/x"])[0], 3)
 
     def test_hold_only_in_enforce_and_checks_the_digest(self):
         d = fc.write_bundle(self.b, self.meta({"auto_merge": False}))
