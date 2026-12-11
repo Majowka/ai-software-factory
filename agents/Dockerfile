@@ -122,8 +122,9 @@ ENV OPENCODE_EXPERIMENTAL_LSP_TOOL=true \
 
 # PyYAML for the loader of .factory/factory.yaml (pinned; the uv-managed Python is not a venv)
 ARG PYYAML_VERSION=6.0.3
-RUN uv pip install --python "$(command -v python3)" --system --break-system-packages --no-cache "pyyaml==${PYYAML_VERSION}" \
-    && chmod -R a+rX /opt/uv && python3 -c 'import yaml; print("PyYAML", yaml.__version__)'
+ARG JSONSCHEMA_VERSION=4.26.0
+RUN uv pip install --python "$(command -v python3)" --system --break-system-packages --no-cache "pyyaml==${PYYAML_VERSION}" "jsonschema==${JSONSCHEMA_VERSION}" \
+    && chmod -R a+rX /opt/uv && python3 -c 'import yaml, jsonschema; print("PyYAML", yaml.__version__, "jsonschema", jsonschema.__version__)'
 
 # approve-gate of the PR reviewer (classes of a pull request, approve checks, advice comment): in the image, which gitops pins by
 # digest, so neither a pull request nor an edit of agent-config changes what decides an approval
@@ -133,8 +134,8 @@ RUN chmod 0555 /opt/factory/approve_gate.py && python3 -m py_compile /opt/factor
 
 # Loader of the per-repository configuration .factory/factory.yaml (pillar 2): in the image for the same reason, it holds
 # the operator's limits that a repository cannot go past
-COPY factory-config/factory_config.py /opt/factory/factory_config.py
-RUN chmod 0555 /opt/factory/factory_config.py && python3 -m py_compile /opt/factory/factory_config.py \
+COPY factory-config/factory_config.py factory-config/factory.schema.json /opt/factory/
+RUN chmod 0555 /opt/factory/factory_config.py && chmod 0444 /opt/factory/factory.schema.json && python3 -m py_compile /opt/factory/factory_config.py \
     && rm -rf /opt/factory/__pycache__ && python3 /opt/factory/factory_config.py --help >/dev/null
 
 # Skills of the factory (packs/<pack>/<skill>/SKILL.md), installed for both engines by agent-home.sh: in the image, so their

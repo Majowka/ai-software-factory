@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Majowka/ai-software-factory/agents/factory-config/factory.schema.json",
+  "title": ".factory/factory.yaml",
+  "description": "Per-repository factory configuration (docs/factory-yaml.md). Structural check only: the loader (factory_config.py) still clamps values to the operator's limits and allowlists. `version` is the schema version of the file.",
+  "type": "object",
+  "required": ["version"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {"const": 1, "description": "Schema version of the file (schemaVersion)."},
+    "verify": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "script": {"type": "string", "maxLength": 200, "pattern": "^\\.factory/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$"},
+        "command": {"type": "string", "maxLength": 1024, "pattern": "^[^\\n\\r]*$"},
+        "build_timeout_minutes": {"type": "integer", "minimum": 1},
+        "max_fix_attempts": {"type": "integer", "minimum": 0},
+        "self_review_fix_rounds": {"type": "integer", "minimum": 0},
+        "regression_test": {"enum": ["auto", "always"]},
+        "env": {
+          "type": "object",
+          "maxProperties": 20,
+          "propertyNames": {"pattern": "^(REPO_[A-Z0-9_]{1,59}|VERIFY_GATES)$"},
+          "additionalProperties": {"type": ["string", "number"], "maxLength": 1024}
+        },
+        "services": {"type": "array", "items": {"type": "string"}}
+      },
+      "not": {"required": ["script", "command"]}
+    },
+    "ci": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "known_failures": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "required": ["pattern", "reason"],
+            "additionalProperties": false,
+            "properties": {
+              "pattern": {"type": "string", "minLength": 1, "maxLength": 512},
+              "reason": {"type": "string", "minLength": 1, "maxLength": 500}
+            }
+          }
+        },
+        "wait_seconds": {"type": "integer", "minimum": 0}
+      }
+    },
+    "protected_paths": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[A-Za-z0-9._*?/-]+$"}
+    },
+    "auto_merge": {"type": "boolean"},
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "blocking": {"type": "array", "items": {"enum": ["blocker", "major", "minor"]}},
+        "fix_rounds": {"type": "integer", "minimum": 0},
+        "advice": {"type": "boolean"},
+        "focus": {"type": "string", "maxLength": 2048}
+      }
+    },
+    "engines": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "default": {"$ref": "#/$defs/engine"},
+        "tasks": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/task"},
+          "additionalProperties": {"$ref": "#/$defs/engine"}
+        },
+        "models": {"$ref": "#/$defs/perEngine"},
+        "variants": {"$ref": "#/$defs/perEngine"}
+      }
+    },
+    "triage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"split_size": {"enum": ["M", "L"]}}
+    },
+    "issues": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"auto_run_new": {"type": "boolean"}}
+    },
+    "requirements": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"enabled": {"type": "boolean"}, "max_open": {"type": "integer", "minimum": 1}}
+    },
+    "budgets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "opus_plans_per_task": {"type": "integer", "minimum": 0},
+        "claude_seconds_per_task": {"type": "integer", "minimum": 0}
+      }
+    },
+    "skills": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "packs": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,30}$"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "engine": {"enum": ["opencode", "claude"]},
+    "task": {"enum": ["plan", "implement", "implement_bug", "fix", "ci_fix", "review", "triage", "requirements"]},
+    "perEngine": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/engine"},
+      "additionalProperties": {
+        "type": "object",
+        "propertyNames": {"anyOf": [{"const": "default"}, {"$ref": "#/$defs/task"}]},
+        "additionalProperties": {"type": "string", "pattern": "^[A-Za-z0-9._:/@-]{1,100}$"}
+      }
+    }
+  }
+}

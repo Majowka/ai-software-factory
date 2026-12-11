@@ -103,6 +103,30 @@ class ConfigError(Exception):
     pass
 
 
+# --- JSON Schema (factory.schema.json): structural check next to the hand-written validators; log only, never changes the result ---
+SCHEMA_FILES = (os.path.join(os.path.dirname(os.path.abspath(__file__)), "factory.schema.json"), "/opt/factory/factory.schema.json")
+
+
+def schema_errors(data):
+    """-> list of "path: message" for a parsed file, [] when it fits the schema, None when the check cannot run
+    (no jsonschema module or no schema file). Warnings of the run only: v_* still decides what is used."""
+    try:
+        import jsonschema
+    except ImportError:
+        return None
+    for path in SCHEMA_FILES:
+        try:
+            with open(path, encoding="utf-8") as f:
+                schema = json.load(f)
+            break
+        except (OSError, ValueError):
+            continue
+    else:
+        return None
+    v = jsonschema.Draft202012Validator(schema)
+    return sorted(f"{'.'.join(str(x) for x in e.absolute_path) or '(file)'}: {e.message[:200]}" for e in v.iter_errors(data))[:20]
+
+
 # --- YAML: safe, no aliases or anchors, no duplicate keys ---
 class StrictLoader(yaml.SafeLoader):
     def compose_node(self, parent, index):
@@ -970,6 +994,7 @@ def load(repo, outdir, op):
             meta["status"], meta["errors"] = "invalid", [str(e)]
             return meta, None
         cfg, res = normalize(data, op, repo)
+        meta["schema_errors"] = schema_errors(data)
         script_text = None
         script = cfg.get("verify", {}).get("script")
         if script:
@@ -1016,6 +1041,11 @@ def cmd_load(a):
         print(f"error: {e}", file=sys.stderr)
     for w in meta["warnings"][:5]:
         print(f"warning: {w}", file=sys.stderr)
+    se = meta.get("schema_errors")
+    print("schema: unavailable" if se is None and meta["status"] in ("ok", "partial") else
+          f"schema: {len(se)} error(s)" if se else "schema: ok" if se == [] else "schema: -", file=sys.stderr)
+    for e in (se or [])[:5]:
+        print(f"schema error: {e}", file=sys.stderr)
     return 0
 
 
@@ -1051,12 +1081,15 @@ def cmd_validate(a):
         print(f"invalid: {e}")
         return 1
     cfg, res = normalize(data, op, a.repo or "")
+    se = schema_errors(data)
+    for e in se or []:
+        print(f"schema error: {e}")
     for e in res.errors:
         print(f"error: {e}")
     for w in res.warnings:
         print(f"warning: {w}")
     print(json.dumps(cfg, indent=2, sort_keys=True, ensure_ascii=False))
-    return 1 if res.errors else 0
+    return 1 if res.errors or (se and a.schema_strict) else 0
 
 
 def cmd_digest(a):
@@ -1273,6 +1306,7 @@ def main(argv=None):
     s.add_argument("file")
     s.add_argument("--repo")
     s.add_argument("--operator", action="append")
+    s.add_argument("--schema-strict", action="store_true", help="exit 1 also on JSON Schema errors (CI)")
     s = sub.add_parser("digest")
     s.add_argument("dir")
     s = sub.add_parser("get")
