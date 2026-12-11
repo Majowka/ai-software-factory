@@ -134,6 +134,9 @@ class T(unittest.TestCase):
         st = sorted(json.loads(x)["status"] for x in out.getvalue().splitlines())
         self.assertEqual(st, ["no_transcript", "score_error"])
 
+    def test_missing_url_or_key_fails_loudly(self):
+        self.assertEqual(S.main({"DRY_RUN": "true", "RUN_LOG_URL": "", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s"}), 2)
+
     def test_dry_run_only(self):
         self.assertEqual(S.main({"DRY_RUN": "false"}), 2)
 

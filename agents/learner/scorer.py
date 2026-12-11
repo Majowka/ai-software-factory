@@ -232,6 +232,9 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout):
     if env.get("DRY_RUN", "true") != "true":
         print("run-scorer: writing scores is not available before S3 (DRY_RUN must be true)", file=sys.stderr)
         return 2
+    if not all(env.get(k) for k in ("RUN_LOG_URL", "RUN_LOG_ACCESS_KEY_ID", "RUN_LOG_SECRET_ACCESS_KEY")):
+        print("run-scorer: RUN_LOG_URL or the read-only key is missing (Secret factory-run-log-read)", file=sys.stderr)
+        return 2
     log = RunLog(env["RUN_LOG_URL"], env["RUN_LOG_ACCESS_KEY_ID"], env["RUN_LOG_SECRET_ACCESS_KEY"], env.get("RUN_LOG_REGION", "auto"))
     now = now or dt.datetime.now(dt.timezone.utc)
     todo = candidates(log, now, int(env.get("WINDOW_HOURS", 36)), int(env.get("MIN_AGE_MIN", 45)))[: int(env.get("MAX_PER_TICK", 20))]
