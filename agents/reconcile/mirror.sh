@@ -756,15 +756,17 @@ mirror_digest() {
     if [ -n "$pn" ]; then
       new="${repo}#${pn}"
       # The previous digest points to the new one and is closed (best effort: a failure here leaves it open, the next day closes the newer one)
-      if [ "$prev" != "$new" ]; then
+      # (not while GitHub asked to wait: the old digest then stays open and is closed with the next one)
+      if [ "$prev" != "$new" ] && [ "$(cat "${BACKOFF_FILE:-/dev/null}" 2>/dev/null || echo 0)" -le "$(date +%s)" ] 2>/dev/null; then
         gapi_post "repos/${prev%#*}/issues/${prev##*#}/comments" "$(jq -cn --arg n "$new" '{body: "<!-- ai-factory:digest-closed -->\nNowy digest: \($n). Ten jest zamknięty."}')" "$STATE/out.json" >/dev/null
         gapi_req PATCH "repos/${prev%#*}/issues/${prev##*#}" '{"state":"closed","state_reason":"completed"}' "$STATE/out.json" >/dev/null
       fi
     fi
   fi
   echo "$today" > "$STATE/digest.date"
-  kapi PATCH "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases/${HEARTBEAT_LEASE:-reconcile-heartbeat}" "$STATE/digest.json" \
-    -H 'Content-Type: application/merge-patch+json' --data "$(jq -cn --arg d "$today" --arg n "$new" '{metadata: {annotations: {"ai-factory/digest-date": $d, "ai-factory/digest-issue": $n}}}')" >/dev/null
+  code="$(kapi PATCH "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases/${HEARTBEAT_LEASE:-reconcile-heartbeat}" "$STATE/digest.json" \
+    -H 'Content-Type: application/merge-patch+json' --data "$(jq -cn --arg d "$today" --arg n "$new" '{metadata: {annotations: {"ai-factory/digest-date": $d, "ai-factory/digest-issue": $n}}}')")"
+  [ "$code" = 200 ] || echo "mirror: could not save the digest pointer ${new} on the heartbeat Lease (HTTP ${code}); the next digest will close the previous one instead" >&2
 }
 
 # task_leases_load_mirror OUT: the task Leases with their outcome, mirror and intent annotations
