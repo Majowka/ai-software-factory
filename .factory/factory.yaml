@@ -22,3 +22,13 @@ triage:
 
 skills:
   packs: [python]                # R: the skills pack for Python (observe: the selection is only logged)
+
+# Observe pilot of gates (2026-12-11, design gates-when-design-v2): which changes would need a person, by condition. Only
+# logged (diff_gate.gates in the run log); indicator and check date 2026-12-26 in the project notes.
+gates:
+  - id: dep-major
+    when: { dependency_major: true }
+    reason: "Major version bump of a dependency"
+  - id: pipeline-change
+    when: { paths: ["tekton/**"] }
+    reason: "Pipelines and tasks of the factory"
