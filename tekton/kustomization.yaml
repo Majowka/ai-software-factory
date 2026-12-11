@@ -32,6 +32,7 @@ resources:
   - cronjob-run-learner.yaml
   - cronjob-run-learner-daily.yaml
   - cronjob-run-learner-candidates.yaml
+  - cronjob-run-scorer.yaml
   - configmap-run-learner-registry.yaml
   - role-run-learner.yaml
   - rolebinding-run-learner.yaml
