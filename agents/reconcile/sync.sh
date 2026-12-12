@@ -207,7 +207,7 @@ sync_candidates() {
 
 # sync_tick: setup and the full read every SYNC_EVERY seconds (switch sync observe or enforce)
 sync_tick() {
-  local m line item task label want status at cur muts count body code now es row e sv fc pr wz at_s human_at
+  local m line item task label want status at cur muts count body code now es row e sv fc pr wz at_s human_at reason
   m="$(mode sync)"; [ "$m" = off ] && return 0
   [ -n "$SYNC_PROJECT_ID" ] || return 0
   now="$(date +%s)"
@@ -264,10 +264,15 @@ sync_tick() {
     at="$(jq -r '.status_at // ""' <<<"$line")"
     cur="$(sync_item_status "$item")" || continue
     [ "${cur#*$'\t'}" = "$at" ] || { echo "$(date -u +%FT%TZ) sync: card ${task} moved meanwhile, left alone"; continue; }
-    if [ -n "$es" ]; then muts="$(sync_mutations c "$item" "$label" "" "$e" "$sv" "$fc" "$pr" "$wz")"; else muts="$(sync_mutations c "$item" "$label" "")"; fi
+    # Powód from the Lease's ai-factory/mirror ("<label> <reason>"); empty: leave the card's Powód alone (#311)
+    reason="$(jq -r --arg t "$task" --arg l "$label" 'select(.key == $t) | .mirror // "" |
+      if startswith($l + " ") then .[($l | length) + 1:] else empty end' "$STATE/mleases.jsonl" 2>/dev/null | head -n 1)"
+    if [ -n "$es" ]; then muts="$(sync_mutations c "$item" "$label" "${reason:-}" "$e" "$sv" "$fc" "$pr" "$wz")"
+    else muts="$(sync_mutations c "$item" "$label" "${reason:-}")"; fi
     # Only the fields that changed (es: e v f r w); Status unchanged: no column, no Powód
     muts="$(grep -v "^c[evfrw]: " <<<"$muts"; [ -z "$es" ] || grep "^c[${es}]: " <<<"$muts")"
     [ "$status" != "$want" ] || muts="$(grep -v '^cs: \|^cp: ' <<<"$muts")"
+    [ -n "${reason:-}" ] || muts="$(grep -v '^cp: ' <<<"$muts")"
     [ -n "$muts" ] || continue
     count="$(grep -c . <<<"$muts")"
     budget_take "$count" || { echo "$(date -u +%FT%TZ) sync: card ${task} waits: ${BUDGET_WHY}"; break; }
