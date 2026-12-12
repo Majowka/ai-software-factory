@@ -529,7 +529,11 @@ quota_tick() {
       # Cut to 8 days, rounded down to the hour: the cut is the same in every tick of that hour, so the block is not
       # rewritten (pushed on by a minute) every tick
       | select($u > $now) | (if $u > $now + 8 * 86400 then (($now + 8 * 86400) / 3600 | floor) * 3600 else $u end) as $u
-      | {engine: (.key | ltrimstr("ai-factory/quota-")), until: $u, reason: ($v[1:] | join(" ") | .[0:200]), pod: $pod}]
+      # Flatten CR/LF in reason/pod: otherwise while read splits the record and feeds junk as engine
+      | {engine: (.key | ltrimstr("ai-factory/quota-")),
+         until: $u,
+         reason: ($v[1:] | join(" ") | gsub("[\\r\\n]+"; " ") | .[0:200]),
+         pod: ($pod | tostring | gsub("[\\r\\n]+"; " ") | .[0:200])}]
     | group_by(.engine)[] | max_by(.until) | "\(.engine) \(.until) \(.pod) \(.reason)"' "$STATE/notes.json" 2>/dev/null \
   | while read -r engine until pod reason; do
     llm_block_write "$engine" "$until" "${reason:-usage limit used up}" "reconcile (reported by ${pod})" \
