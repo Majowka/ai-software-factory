@@ -1480,6 +1480,21 @@ mq="$(grep '^{"query":"mutation' "$w/sgql.log" || true)"
 items_json="$(jq -c '.data.node.items.nodes[0].porazka = null' <<<"$items_json")"
 touch "$SYNC_DIR/now"; : > "$w/sgql.log"; sync_tick >/dev/null 2>&1
 ! grep -q '^{"query":"mutation' "$w/sgql.log" && ok "sync: a card whose fields match its Lease is not written" || bad "sync no-op: $(cat "$w/sgql.log")"
+# #311: status correction takes Powód from ai-factory/mirror; without a reason Powód is not cleared
+items_json="$(jq -c '.data.node.items.nodes = [
+  {id: "IT8", isArchived: false, status: {name: "Done", updatedAt: "2026-11-30T01:00:00Z"}, etap: null, silnik: null,
+   content: {__typename: "Issue", id: "I108", number: 108, repository: {nameWithOwner: "o/r"}, labels: {nodes: [{name: "ai:needs-human"}]}}},
+  {id: "IT9a", isArchived: false, status: {name: "Backlog", updatedAt: "2026-11-30T01:00:00Z"}, etap: null, silnik: null,
+   content: {__typename: "Issue", id: "I109", number: 109, repository: {nameWithOwner: "o/r"}, labels: {nodes: [{name: "ai:working"}]}}}]' <<<"$items_json")"
+printf '%s\n' '{"key":"o/r#108","mirror":"ai:needs-human pytania"}' '{"key":"o/r#109","mirror":"ai:working"}' > "$STATE_DIR/mleases.jsonl"
+touch "$SYNC_DIR/now"; : > "$w/sgql.log"; sync_tick >/dev/null 2>&1
+mq="$(grep '^{"query":"mutation' "$w/sgql.log" || true)"
+echo "$mq" | grep IT8 | grep -q 'singleSelectOptionId: \\"o8\\"' \
+  && echo "$mq" | grep IT8 | grep -q 'fieldId: \\"FP\\", value: {text: \\"\[człowiek\] pytania\\"}' \
+  && echo "$mq" | grep IT9a | grep -q 'singleSelectOptionId: \\"o4\\"' \
+  && ! echo "$mq" | grep IT9a | grep -q 'fieldId: \\"FP\\"' \
+  && ok "sync: status correction keeps Powód from mirror (and skips it when mirror has no reason)" \
+  || bad "sync Powód preserve (#311): $mq"
 items_json="$items_saved2"
 # sync_candidates: only the cards that may need a write
 printf '%s
