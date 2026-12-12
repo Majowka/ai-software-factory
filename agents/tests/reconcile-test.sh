@@ -1609,14 +1609,20 @@ grep -q "jq: error" "$w/d/out.log" && bad "jq error: $(grep 'jq: error' "$w/d/ou
     && RC_CODE=200 && echo 'not json' > "$TL_DIR/lease.json" && api() { printf 200; }; [ "$(task_review_count o/r#1 86400)" = err ] ) \
   && ok "review: an unreadable counter is not an empty counter" || bad "review counter read errors"
 
-# Lease guard (#75): the policy protects the names and labels the writers use, and only run-dispatcher may write them
+# Lease guard (#75 / #333): policy protects the names and labels the writers use; standing-heartbeat-flaky is
+# standing-detector only; object/oldObject.metadata.name is checked; run-dispatcher ConfigMap deletes are wake-* only
 lg="$repo_root/tekton/lease-guard/validatingadmissionpolicy.yaml"
+cmg="$repo_root/tekton/lease-guard/validatingadmissionpolicy-configmap-delete.yaml"
 grep -q '"ai-factory/task-lease": "true"' "$repo_root/agents/reconcile/task-lease.sh" && grep -q "'ai-factory/task-lease' in object.metadata.labels" "$lg" \
   && grep -q 'ai-factory/llm-block' "$repo_root/agents/reconcile/llm-block.sh" && grep -q "'ai-factory/llm-block' in object.metadata.labels" "$lg" \
   && grep -q "request.name.startsWith('task-')" "$lg" && grep -q "request.name.startsWith('llm-block-')" "$lg" \
-  && grep -q ":run-dispatcher'\"$" "$lg" && grep -q "serviceAccountName: run-dispatcher" "$repo_root/tekton/deployment-run-dispatcher.yaml" \
-  && ! grep -q "llm-slot\|run-note" <(grep -A12 'matchConditions' "$lg") \
-  && ok "lease guard: task-* / llm-block-* (names and labels) only by run-dispatcher, slots and run notes untouched" || bad "lease guard policy does not match the writers"
+  && grep -q "object.metadata.name.startsWith('task-')" "$lg" && grep -q "oldObject.metadata.name.startsWith('task-')" "$lg" \
+  && grep -q "standing-heartbeat-flaky" "$lg" && grep -q ":standing-detector" "$lg" \
+  && grep -q ":run-dispatcher" "$lg" && grep -q "serviceAccountName: run-dispatcher" "$repo_root/tekton/deployment-run-dispatcher.yaml" \
+  && ! grep -q "llm-slot\|run-note" <(grep -A40 'matchConditions' "$lg") \
+  && grep -q "request.name.startsWith('wake-')" "$cmg" && grep -q ":run-dispatcher'" "$cmg" \
+  && grep -q "validatingadmissionpolicy-configmap-delete.yaml" "$repo_root/tekton/lease-guard/kustomization.yaml" \
+  && ok "lease guard: task-* / llm-block-* / standing-heartbeat-flaky (names, object name, labels); ConfigMap delete wake-* only" || bad "lease guard policy does not match the writers"
 
 # mirror_fetch: an HTTP 404 (no access to the repository) is logged once in 6 hours, not on every tick
 ( MCACHE="$w/m404"; STATE="$w/m404s"; mkdir -p "$MCACHE" "$STATE"; gapi_get() { echo 404; }

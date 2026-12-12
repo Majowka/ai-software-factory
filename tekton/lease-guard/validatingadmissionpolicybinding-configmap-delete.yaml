@@ -1,0 +1,13 @@
+# Binds ai-factory-configmap-delete-guard only in the factory's namespace (label ai-factory/lease-guard=true), same as the
+# Lease guard.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: ai-factory-configmap-delete-guard
+spec:
+  policyName: ai-factory-configmap-delete-guard
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        ai-factory/lease-guard: "true"

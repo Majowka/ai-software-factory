@@ -34,7 +34,9 @@ rules:
       - taskruns
     verbs:
       - list
-  # Wake-ups of the task reconciler (ConfigMaps wake-*, created by the EventListener): read and delete
+  # Wake-ups of the task reconciler (ConfigMaps wake-*, created by the EventListener): list (label selector) and delete.
+  # Delete is narrowed to wake-* by ai-factory-configmap-delete-guard (ValidatingAdmissionPolicy); RBAC cannot scope a
+  # name prefix, so list stays broad and the policy refuses agent-config / reconcile / etc.
   - apiGroups:
       - ""
     resources:

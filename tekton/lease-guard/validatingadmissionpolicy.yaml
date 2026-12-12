@@ -1,8 +1,12 @@
 # Task Leases (task-*), used-up usage limits (llm-block-*) and the reconcile heartbeat (reconcile-heartbeat: monitoring and
-# the daily digest date) are written only by run-dispatcher (its dispatch and reconcile containers). Agent steps run under the service account `pipeline`, which may write Leases for their LLM
-# slots (llm-slot-*, llm-q-*) and run notes (run-note-*): this policy keeps a prompt-injected agent (or any other
-# service account of the namespace) from creating, changing or deleting the protected ones. People (kubectl) and the
-# cluster's own controllers are not service accounts of the namespace and are not affected.
+# the daily digest date) are written only by run-dispatcher (its dispatch and reconcile containers). The standing flaky
+# detector's heartbeat (standing-heartbeat-flaky) is written only by standing-detector. Agent steps run under the service
+# account `pipeline`, which may write Leases for their LLM slots (llm-slot-*, llm-q-*) and run notes (run-note-*): this
+# policy keeps a prompt-injected agent (or any other service account of the namespace) from creating, changing or deleting
+# the protected ones. People (kubectl) and the cluster's own controllers are not service accounts of the namespace and are
+# not affected.
+# Match by request.name and by object/oldObject.metadata.name so a CREATE/UPDATE that puts a protected name only in the
+# object body cannot slip past (DELETE has no object: its old object counts).
 # Needs Kubernetes 1.30+ (admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy; the k3s cluster runs v1.35):
 #   kubectl api-resources --api-group=admissionregistration.k8s.io | grep -i validatingadmissionpolic
 # Deploy tekton/lease-guard as its own path, without a namespace transformer (an unknown kind fails the ArgoCD sync).
@@ -19,18 +23,38 @@ spec:
         operations: ["CREATE", "UPDATE", "DELETE"]
         resources: ["leases"]
   matchConditions:
-    # Only the protected Leases, by name or by label (DELETE has no object: its old object counts)
+    # Only the protected Leases, by name (request, object, or oldObject) or by label (DELETE has no object: its old object counts)
     - name: protected-lease
       expression: >-
-        request.name.startsWith('task-') || request.name.startsWith('llm-block-') || request.name == 'reconcile-heartbeat' ||
-        (object != null && has(object.metadata.labels) &&
-          ('ai-factory/task-lease' in object.metadata.labels || 'ai-factory/llm-block' in object.metadata.labels)) ||
-        (oldObject != null && has(oldObject.metadata.labels) &&
-          ('ai-factory/task-lease' in oldObject.metadata.labels || 'ai-factory/llm-block' in oldObject.metadata.labels))
+        request.name.startsWith('task-') || request.name.startsWith('llm-block-') ||
+        request.name == 'reconcile-heartbeat' || request.name == 'standing-heartbeat-flaky' ||
+        (object != null && (
+          object.metadata.name.startsWith('task-') || object.metadata.name.startsWith('llm-block-') ||
+          object.metadata.name == 'reconcile-heartbeat' || object.metadata.name == 'standing-heartbeat-flaky' ||
+          (has(object.metadata.labels) &&
+            ('ai-factory/task-lease' in object.metadata.labels || 'ai-factory/llm-block' in object.metadata.labels))
+        )) ||
+        (oldObject != null && (
+          oldObject.metadata.name.startsWith('task-') || oldObject.metadata.name.startsWith('llm-block-') ||
+          oldObject.metadata.name == 'reconcile-heartbeat' || oldObject.metadata.name == 'standing-heartbeat-flaky' ||
+          (has(oldObject.metadata.labels) &&
+            ('ai-factory/task-lease' in oldObject.metadata.labels || 'ai-factory/llm-block' in oldObject.metadata.labels))
+        ))
     # Only service accounts of the Lease's own namespace
     - name: namespace-service-account
       expression: "request.userInfo.username.startsWith('system:serviceaccount:' + request.namespace + ':')"
   validations:
-    - expression: "request.userInfo.username == 'system:serviceaccount:' + request.namespace + ':run-dispatcher'"
-      messageExpression: "'Lease ' + request.name + ' (task-*, llm-block-*, reconcile-heartbeat) is written only by run-dispatcher, not by ' + request.userInfo.username"
+    # standing-heartbeat-flaky: standing-detector only; everything else matched above: run-dispatcher only
+    - expression: >-
+        (request.name == 'standing-heartbeat-flaky' ||
+         (object != null && object.metadata.name == 'standing-heartbeat-flaky') ||
+         (oldObject != null && oldObject.metadata.name == 'standing-heartbeat-flaky'))
+        ? request.userInfo.username == 'system:serviceaccount:' + request.namespace + ':standing-detector'
+        : request.userInfo.username == 'system:serviceaccount:' + request.namespace + ':run-dispatcher'
+      messageExpression: >-
+        (request.name == 'standing-heartbeat-flaky' ||
+         (object != null && object.metadata.name == 'standing-heartbeat-flaky') ||
+         (oldObject != null && oldObject.metadata.name == 'standing-heartbeat-flaky'))
+        ? 'Lease standing-heartbeat-flaky is written only by standing-detector, not by ' + request.userInfo.username
+        : 'Lease ' + request.name + ' (task-*, llm-block-*, reconcile-heartbeat) is written only by run-dispatcher, not by ' + request.userInfo.username
       reason: Forbidden
