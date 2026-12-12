@@ -209,7 +209,7 @@ spec:
               fi
 
               skip() { echo "$1"; touch /workspace/skip; exit 0; }
-              repo_in_list() { printf '%s\n' "$1" | tr ', ' '\n' | grep -qiFx "$REPO_FULL_NAME"; }
+              repo_in_list() { printf '%s\n' "$1" | tr ',[:space:]' '\n' | grep -iFx "$REPO_FULL_NAME" >/dev/null; }
               case "$REVIEW_MODE" in comment|auto|observe) ;; *) echo "Unknown review mode '${REVIEW_MODE}'"; exit 1 ;; esac
 
               # Head commit from the API (not from what the branch name or an earlier file says): 40 hex characters

@@ -58,6 +58,11 @@ class ReviewRepoListsTest(unittest.TestCase):
             with self.subTest(repo=repo):
                 self.assertTrue(self.contains(repos, repo))
         self.assertTrue(self.contains("Majowka/infra,  Majowka/gitops", "Majowka/gitops"))
+        self.assertTrue(self.contains("Majowka/infra\tMajowka/gitops", "Majowka/gitops"))
+
+    def test_early_match_in_long_list_under_pipefail(self):
+        repos = "Majowka/gitops," + ",".join(f"Owner{i}/repo-{i}" for i in range(500))
+        self.assertTrue(self.contains(repos, "Majowka/gitops"))
 
     def test_exact_literal_case_insensitive_match(self):
         self.assertTrue(self.contains("majowka/GitOps,Other/repo", "Majowka/gitops"))
