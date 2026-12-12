@@ -245,7 +245,7 @@ spec:
             - name: filter
               value: body.action == 'completed' && body.check_suite.conclusion in
                 ['failure', 'timed_out', 'startup_failure'] && size(body.check_suite.pull_requests)
-                > 0 && (body.check_suite.head_branch.startsWith('issue-') || body.check_suite.head_branch.startsWith('renovate/') || body.check_suite.head_branch.startsWith('dependabot/'))
+                > 0 && body.check_suite.head_branch != null && (body.check_suite.head_branch.startsWith('issue-') || body.check_suite.head_branch.startsWith('renovate/') || body.check_suite.head_branch.startsWith('dependabot/'))
           ref:
             kind: ClusterInterceptor
             name: cel
