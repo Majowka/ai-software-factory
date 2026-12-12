@@ -1075,6 +1075,13 @@ echo "o/r#61 o/r#59" > "$TASK_OF_FILE"
 mt="$(mirror_tasks "$w/ml.jsonl" "$w/mr.jsonl")"
 [ "$(jq -r .task <<<"$mt" | sort | tr '\n' ' ')" = "o/r#59 o/r#60 " ] && [ "$(jq -r 'select(.task == "o/r#59") | "\(.active) \(.prs | join(","))"' <<<"$mt")" = "true o/r#61" ] \
   && ok "mirror: a pull request of another task (mapped now, or its pull request in an outcome) is not mirrored by a Lease of its own" || bad "mirror_tasks ownership: $mt"
+# #310: .prs ordered numerically (#9 before #10); unique alone is lexical and puts #10 first
+printf '%s\n' '{"key":"o/r#1","outcome":"","mirror":"","intent":"","human":"","accepted":""}' > "$w/ml.jsonl"
+: > "$w/mr.jsonl"
+printf 'o/r#10 o/r#1\no/r#9 o/r#1\n' > "$TASK_OF_FILE"
+mt="$(mirror_tasks "$w/ml.jsonl" "$w/mr.jsonl")"
+[ "$(jq -r 'select(.task == "o/r#1") | .prs | join(",")' <<<"$mt")" = "o/r#9,o/r#10" ] \
+  && ok "mirror: .prs sorted numerically (#9 before #10)" || bad "mirror_tasks prs order: $mt"
 : > "$TASK_OF_FILE"
 
 # needs-human: a new comment with a marker and the assignment
