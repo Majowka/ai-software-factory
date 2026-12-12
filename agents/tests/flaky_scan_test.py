@@ -2,7 +2,7 @@
 """Tests of agents/standing/flaky_scan.py against a GitHub stub: which runs count (attempt, fork, workflow list, actor), what is
 an event (failed job on a test step that passed in the next attempt), the names of failing tests, the threshold, the dedup and
 quiet periods, limits, the levels (observe writes nothing) and that nothing of a log reaches an issue."""
-import datetime, io, json, os, sys, unittest
+import datetime, io, json, os, sys, unittest, urllib.error
 from contextlib import redirect_stdout
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "standing"))
@@ -246,6 +246,45 @@ class Budgeting(unittest.TestCase):
             g.start()
         self.assertEqual(g.requests, 0)
 
+    def test_network_errors_become_a_runtime_error(self):
+        for exc in (urllib.error.URLError("offline"), TimeoutError("slow")):
+            g = fs.GitHub("t")
+            g.opener = type("O", (), {"open": lambda self, req, timeout=0, e=exc: (_ for _ in ()).throw(e)})()
+            with self.assertRaises(RuntimeError):
+                g.request("GET", "/a")
+
+    def test_responses_are_closed(self):
+        closed = []
+
+        class Resp(FakeResp):
+            def close(self):
+                closed.append(True)
+
+        g = self.gh([])
+        g._open = lambda req: Resp(200, b"{}", {})
+        self.assertEqual(g.json("GET", "/a")[0], 200)
+        self.assertEqual(closed, [True])
+
+    def test_the_job_log_is_capped_and_the_redirect_body_is_closed(self):
+        closed, asked = [], []
+        saved = fs.MAX_LOG_BYTES
+        self.addCleanup(lambda: setattr(fs, "MAX_LOG_BYTES", saved))
+        fs.MAX_LOG_BYTES = 10
+
+        class Resp(FakeResp):
+            def read(self, n=None):
+                asked.append(n)
+                return b"x" * 500
+
+            def close(self):
+                closed.append(True)
+
+        g = self.gh([])
+        g.request = lambda *a, **k: (302, b"", {"Location": "https://blob"})
+        g._open = lambda req: Resp(200, b"", {})
+        code, body = g.text("/jobs/1/logs")
+        self.assertEqual((code, len(body), asked, closed), (200, 10, [11], [True]))
+
     def test_main_skips_the_pass_and_writes_nothing(self):
         import tempfile
         class Low(Stub):
@@ -260,6 +299,22 @@ class Budgeting(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("budget_stop=1", buf.getvalue())
         self.assertEqual(st.writes, [])
+
+    def test_a_network_error_at_start_still_prints_stat(self):
+        import tempfile
+
+        class Down(Stub):
+            def start(self):
+                raise urllib.error.URLError("offline")
+
+        with tempfile.TemporaryDirectory() as d:
+            json.dump({"repos": {REPO: {"workflows": ["CI Backend"]}}}, open(os.path.join(d, "flaky.json"), "w"))
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = fs.main(gh=Down(), env={"STANDING_MODE": "observe", "STANDING_CONFIG_DIR": d})
+        self.assertEqual(rc, 1)
+        self.assertIn("errors=1", buf.getvalue())
+        self.assertIn("STAT ", buf.getvalue())
 
     def test_budget_hit_in_the_middle_stops_without_an_error(self):
         import tempfile
