@@ -193,11 +193,16 @@ classify() {
         ($shared | split(",") | map(select(. != ""))) as $shared
         | sort_by(.repo as $r | if ($shared | index($r | tostring)) != null then 1 else 0 end)[]'
 }
-# route_down DELIVERIES NOW: true when the newest factory delivery failed less than ROUTE_QUIET_SECONDS ago
+# route_down DELIVERIES NOW: true when the newest factory delivery failed less than ROUTE_QUIET_SECONDS ago.
+# The same filters as classify: a pull_request of an action the Worker does not forward is not the factory's delivery,
+# so it may not mark the route down and pause the replays.
 route_down() {
-  jq -e --argjson now "$2" --argjson quiet "$ROUTE_QUIET_SECONDS" --arg repos "$FACTORY_REPO_IDS" --arg events "$FACTORY_EVENTS" --arg shared "$ROUTE_SHARED_REPO_IDS" '
-    ($shared | split(",") | map(select(. != ""))) as $shared | ($repos == "*") as $all | ($repos | split(",") | map(select(. != "" and . != "*") | tonumber)) as $repos | ($events | split(" ")) as $events
-    | [.[] | select(.repository_id as $r | .event as $e | ($shared | index($r | tostring)) == null and ($all or ($repos | index($r)) != null) and ($events | index($e)) != null)]
+  jq -e --argjson now "$2" --argjson quiet "$ROUTE_QUIET_SECONDS" --arg repos "$FACTORY_REPO_IDS" --arg events "$FACTORY_EVENTS" \
+    --arg pr_actions "$FACTORY_PR_ACTIONS" --arg shared "$ROUTE_SHARED_REPO_IDS" '
+    ($shared | split(",") | map(select(. != ""))) as $shared | ($repos == "*") as $all | ($repos | split(",") | map(select(. != "" and . != "*") | tonumber)) as $repos | ($events | split(" ") | map(select(. != ""))) as $events
+    | ($pr_actions | split(" ") | map(select(. != ""))) as $pr_actions
+    | [.[] | select(.repository_id as $r | .event as $e | .action as $a | ($shared | index($r | tostring)) == null and ($all or ($repos | index($r)) != null)
+        and ($events | index($e)) != null and ($e != "pull_request" or ($pr_actions | index($a // "")) != null))]
     | max_by(.at) // null
     | . != null and ((.status_code // 0) == 0 or .status_code >= 500) and .at > $now - $quiet' "$1" >/dev/null
 }

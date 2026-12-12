@@ -180,4 +180,14 @@ FACTORY_REPO_IDS='100' ROUTE_SHARED_REPO_IDS='100' route_down "$w/shared.json" "
 first="$(FACTORY_REPO_IDS='*' ROUTE_SHARED_REPO_IDS='300' classify "$w/shared.json" "$w/star-state.json" "$now" "$(( now - 100000 ))" | head -1 | jq -r .repo)"
 [ "$first" = 100 ] && ok "shared repository replays come last" || bad "order: first repo $first"
 
+# FACTORY_PR_ACTIONS: a pull_request action the Worker does not forward never marks the factory route down (it was only
+# filtered in classify), while a forwarded action still can
+{ delivery 33 pa -400 pull_request synchronize 100 502; delivery 34 pb -500 issue_comment created 100 200; } \
+  | jq -s "map(. + {at: (.delivered_at | fromdateiso8601)})" > "$w/pr-unforwarded.json"
+route_down "$w/pr-unforwarded.json" "$now" && bad "an unforwarded pull_request action marked the route down" \
+  || ok "an unforwarded pull_request action does not mark the route down"
+{ delivery 35 pc -400 pull_request closed 100 502; } | jq -s "map(. + {at: (.delivered_at | fromdateiso8601)})" > "$w/pr-closed.json"
+route_down "$w/pr-closed.json" "$now" && ok "a failed pull_request.closed still marks the route down" \
+  || bad "a failed pull_request.closed did not mark the route down"
+
 exit $fail
