@@ -7,8 +7,8 @@ A standing agent works without a person who typed `@ai` or set a label. It has t
   with a marker and a key. It never edits code.
 - the **executor**: the normal factory pipeline (triage, issue-agent, review) that works on the issue like on any other.
 
-Nothing is stored outside GitHub and the Leases. The design and its reviews:
-`standing-agents-design-v3.md` (project files, `ai-factory/`).
+State is stored in GitHub and Kubernetes Leases. The design history document is not checked into this repository;
+the implementation and operator configuration described below are the source of truth here.
 
 ## State of the implementation
 
@@ -31,12 +31,13 @@ Nothing is stored outside GitHub and the Leases. The design and its reviews:
   6 hours), stops at once when the remaining points fall below the reserve or GitHub answers 429 or a secondary limit, and never
   retries. A stopped pass is not an error: the heartbeat counter `budget_stop` is 1.
 - Decision rule: after 14 days in `observe`, with no key over the threshold, the level stays `observe`; the threshold is not lowered.
+  This is rollout guidance for the operator, not an automatic mode transition.
 
 ## Switches and configuration
 
 | Where | What |
 |---|---|
-| ConfigMap `standing-mode`, key `<agent>` | `off`, `observe`, `issue`, `triage`, `run`. A missing file or another value is `off`. Read on every pass, no restart. `observe` logs lines `observe: ...` and writes nothing to GitHub. Raise a level only after at least 3 clean passes, as a decision of the operator. |
+| ConfigMap `standing-mode`, key `<agent>` | The framework accepts `off`, `observe`, `issue`, `triage`, `run`. A missing file or another value is `off`. Read on every pass, no restart. `observe` logs lines `observe: ...` and writes nothing to GitHub. The current `flaky` switch is `observe`; its repository config caps it at `issue`. The detector supports issue creation, while `triage` and `run` are not implemented. |
 | ConfigMap `standing-config`, key `<agent>.json` | the repositories the operator allows and the settings per repository (`max_level`, list of workflows). Not taken from a file of the repository (class O of `factory-yaml.md`). |
 | Lease `standing-heartbeat-<agent>` | annotations `ai-factory/last-tick`, `last-ok`, `mode`, `tick-seconds`, counters. Monitoring alerts when `last-ok` is older than two passes. |
 

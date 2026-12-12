@@ -25,10 +25,12 @@ kubectl get clusterinterceptors          # github, cel, ...
 # 2. The factory (set the Ingress host first)
 kubectl apply -k deploy/k3s
 
-# 3. Secrets (top-level README, section 3): github-app, github-webhook-secret, opencode-go, claude-code-oauth
+# 3. Secrets (top-level README, section 3): github-app, github-webhook-secret, opencode-go,
+#    claude-code-oauth; antigravity-auth is optional when routing to agy
 ```
 
 Then point the GitHub App webhook at `https://<ingress host>` (top-level README, section 7).
 
-Pods in `agents` need outbound HTTPS to `github.com`, `api.github.com`, `ghcr.io`, `quay.io` (no longer needed for skills),
-`opencode.ai` and `api.anthropic.com`.
+Pods in `agents` need outbound HTTPS to `github.com`, `api.github.com`, `ghcr.io`, `opencode.ai`,
+`api.anthropic.com` and `antigravity.google` when `agy` is enabled. Quay.io is no longer needed for
+skills: they are copied into the agent image.
