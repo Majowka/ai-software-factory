@@ -321,16 +321,34 @@ def decide_class(names, patterns, has_files=True, default_allow_mode=False, excl
     return "C"
 
 
-def gate_paths(names, fetch_text):
+def normalize_path(path):
+    """A changed path from stdin: no surrounding whitespace and no leading `./` (git may not add one, a caller can)."""
+    path = path.strip()
+    while path.startswith("./"):
+        path = path[2:]
+    return path
+
+
+def gate_paths(names, fetch_text, repo="", fetch_exclude=None):
     """Class of the paths of a change that is not a pull request yet (publish, before git commit), for the diff gate:
-    {"class": A|B|C, "error": str|None}. Same rules as classify; the allowlist text comes from fetch_text() (base branch).
-    An allowlist that cannot be read is class B (fail-closed), as in classify."""
-    names = sorted({n for n in names if n})
+    {"class": A|B|C, "error": str|None}. Same rules as classify: a default-allow repository (REVIEW_DEFAULT_ALLOW_REPOS)
+    needs no allowlist and its .github/factory-exclude decides class C (fetch_exclude), protected paths stay class B;
+    otherwise the allowlist text comes from fetch_text() (base branch). A text that cannot be read is class B
+    (fail-closed), as in classify."""
+    names = sorted({p for p in (normalize_path(n) for n in names) if p})
+    da = default_allow(repo)
     try:
-        patterns, _ = parse_allowlist(fetch_text())
+        if da:
+            if fetch_exclude is None:
+                raise RuntimeError("exclusions of a default-allow repository were not provided")
+            patterns, _ = [], []
+            excl = parse_excludes(fetch_exclude())
+        else:
+            patterns, _ = parse_allowlist(fetch_text())
+            excl = []
     except Exception as e:
         return {"class": "B", "error": str(e)[:120]}
-    return {"class": decide_class(names, patterns, bool(names)), "error": None}
+    return {"class": decide_class(names, patterns, bool(names), da, excl), "error": None}
 
 
 def factory_commits(repo, pr, bot=None):
@@ -813,7 +831,8 @@ def main():
     if a.cmd == "paths":
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}", a.base_ref):
             print("invalid ref", file=sys.stderr); return 2
-        res = gate_paths(sys.stdin.read().splitlines(), lambda: fetch_allowlist(a.repo, a.base_ref))
+        res = gate_paths(sys.stdin.read().splitlines(), lambda: fetch_allowlist(a.repo, a.base_ref), a.repo,
+                         lambda: fetch_excludes(a.repo, a.base_ref))
         print(json.dumps(res))
         return 0
     if a.cmd == "checks":
