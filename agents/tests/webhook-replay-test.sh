@@ -193,6 +193,17 @@ first="$(FACTORY_REPO_IDS='*' ROUTE_SHARED_REPO_IDS='300' classify "$w/shared.js
 replayed_pr="$(FACTORY_REPO_IDS='100' classify "$w/pr-actions.json" "$w/star-state.json" "$now" "$(( now - 100000 ))" | jq -r '[.action, .verdict] | join(":")' | tr -d '\r' | sort | tr '\n' ' ')"
 want_pr="auto_merge_disabled:replay auto_merge_enabled:replay opened:replay ready_for_review:replay synchronize:replay "
 [ "$replayed_pr" = "$want_pr" ] && ok "FACTORY_PR_ACTIONS replays opened, ready_for_review, synchronize and auto_merge actions" || bad "pr actions: $replayed_pr"
+# route_down must use the same FACTORY_PR_ACTIONS filter as classify (#319): a failed unhandled PR action
+# must not quiet the route for ROUTE_QUIET_SECONDS
+{
+  delivery 60 ua -100 pull_request assigned 100 502
+  delivery 61 ue -200 pull_request edited 100 502
+} | jq -s "map(. + {at: (.delivered_at | fromdateiso8601)})" > "$w/pr-unhandled.json"
+FACTORY_REPO_IDS='100' route_down "$w/pr-unhandled.json" "$now" && bad "unhandled PR action marked the route down" || ok "unhandled pull_request actions do not mark the route down"
+{
+  delivery 62 so -100 pull_request synchronize 100 502
+} | jq -s "map(. + {at: (.delivered_at | fromdateiso8601)})" > "$w/pr-handled.json"
+[ -n "$(FACTORY_REPO_IDS='100' route_down "$w/pr-handled.json" "$now" && echo down)" ] && ok "handled pull_request action still marks the route down" || bad "handled PR action did not mark the route down"
 missing_el="$(python3 - "$repo_root/tekton/eventlistener-new-issue.yaml" "$FACTORY_PR_ACTIONS" <<'PY'
 import re, sys, yaml
 el = yaml.safe_load(open(sys.argv[1]))
