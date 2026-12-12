@@ -794,7 +794,23 @@ def norm_json(raw, want):
 SIZE_CMD = re.compile(r"\A@ai[ \t\r\n\f]+(?i:size[ \t\r\n\f]+([sml]))[ \t\r\n\f]*\Z")
 # How long a run waits for a size command that the reconciler has not applied yet (its scan runs every few ticks: in mm round 5
 # `@ai implement` came a minute after `@ai size`, the run loaded the Lease at 12:33:57 and the size was written at 12:34:30)
-SIZE_WAIT_SECONDS = int(os.environ.get("FACTORY_SIZE_WAIT_SECONDS", "240") or 0)
+def _env_int(name, default, empty=0):
+    """An int from the environment: a missing variable gives DEFAULT, an empty one gives EMPTY (the old `or 0`), and a value
+    that is not an int is reported on stderr and ignored, so a typo in one variable never breaks every subcommand."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    raw = raw.strip()
+    if not raw:
+        return empty
+    try:
+        return int(raw)
+    except ValueError:
+        print(f"warning: ignoring invalid {name}={raw!r}, using {default}", file=sys.stderr)
+        return default
+
+
+SIZE_WAIT_SECONDS = _env_int("FACTORY_SIZE_WAIT_SECONDS", 240)
 SIZE_POLL_SECONDS = 10
 # CMD_BOT_ALLOW of agents/reconcile/commands.sh: "login@owner/repo" pairs of a Bot whose size command the reconciler applies
 CMD_BOT_ALLOW = os.environ.get("CMD_BOT_ALLOW", "klaudiuszai[bot]@Majowka/factory-canary").split()

@@ -964,5 +964,39 @@ class Validate(unittest.TestCase):
         self.assertEqual(self.run_validate("version: 1\na: &x 1\nb: *x\n")[0], 1)
 
 
+class EnvInt(unittest.TestCase):
+    def get(self, value):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"FACTORY_SIZE_WAIT_SECONDS": value}):
+            err = io.StringIO()
+            with redirect_stderr(err):
+                got = fc._env_int("FACTORY_SIZE_WAIT_SECONDS", 240)
+        return got, err.getvalue()
+
+    def test_missing_defaults_to_the_default(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(fc._env_int("FACTORY_SIZE_WAIT_SECONDS", 240), 240)
+
+    def test_empty_keeps_the_old_zero(self):
+        self.assertEqual(self.get(""), (0, ""))
+
+    def test_a_valid_value_is_used(self):
+        self.assertEqual(self.get(" 90 "), (90, ""))
+
+    def test_an_invalid_value_falls_back_and_warns(self):
+        got, err = self.get("240s")
+        self.assertEqual(got, 240)
+        self.assertIn("FACTORY_SIZE_WAIT_SECONDS", err)
+
+    def test_the_module_level_constant_is_an_int(self):
+        self.assertIsInstance(fc.SIZE_WAIT_SECONDS, int)
+
+    def test_an_invalid_value_does_not_break_import(self):
+        r = subprocess.run([sys.executable, "-c", "import factory_config"], cwd=os.path.join(os.path.dirname(__file__), "..", "factory-config"),
+                           env=dict(os.environ, FACTORY_SIZE_WAIT_SECONDS="240s"), capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
