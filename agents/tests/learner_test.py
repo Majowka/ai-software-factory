@@ -339,6 +339,30 @@ class TimeSection(unittest.TestCase):
         self.assertNotIn("Gdzie agent błądzi", L.render(old, 28, TODAY))
 
 
+class NullFields(unittest.TestCase):
+    def runs(self, tools, **kw):
+        return [e(number=i, agents=[{"task": "fix", "s": 10, "tools": tools}], **kw) for i in range(1, 4)]
+
+    def test_null_reads_is_treated_as_empty_and_does_not_crash(self):
+        st = L.analyse(self.runs({"n": 5, "reads": None}), [])
+        self.assertEqual(st["time"][0]["tools"]["repeat_reads"], 0)
+        self.assertEqual(L.run_patterns(self.runs({"n": 5, "reads": None})[0]), [])
+
+    def test_reads_with_n_below_two_is_not_subtracted(self):
+        tools = {"n": 5, "reads": [{"f": "a", "n": 0}, {"f": "b", "n": 1}, {"f": "c", "n": 3}]}
+        st = L.analyse(self.runs(tools), [])
+        self.assertEqual(st["time"][0]["tools"]["repeat_reads"], 6)  # 3 runs * (3 - 1), no 0 - 1 and no 1 - 1
+        self.assertEqual(L.run_patterns(self.runs(tools)[0]), [])  # 3 - 1 = 2 is below the repeat-reads threshold
+
+    def test_null_token_total_counts_the_run_as_without_tokens(self):
+        es = self.runs({"n": 5}, tokens={"t": None})
+        st = L.analyse(es, [])
+        self.assertEqual((st["rows"][0]["tokens"], st["rows"][0]["runs_without_tokens"]), (None, 3))
+        es[0]["tokens"] = {"t": 100}
+        st = L.analyse(es, [])
+        self.assertEqual((st["rows"][0]["tokens"], st["rows"][0]["runs_without_tokens"]), (100, 2))
+
+
 class Perf(unittest.TestCase):
     NOW = dt.datetime(2026, 12, 8, 5, 0, tzinfo=dt.timezone.utc)
 
