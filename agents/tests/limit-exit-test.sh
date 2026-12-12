@@ -29,6 +29,15 @@ for t in plan implement fix; do
     || fail "$t: the run log must say transient quota with a reset: $(cat "$w/workspace/out/agent-tasks.jsonl")"
 done
 ok "Claude limit hit (engine exit 1): agent-run.sh exits 75, transient quota with the reset"
+# Weekly / session qualifier ("You've hit your weekly limit · resets 6pm (UTC)") must also match
+for qual in weekly session; do
+  stub claude 'echo "You'"'"'ve hit your '"$qual"' limit · resets 6pm (UTC)"; exit 1'
+  run implement
+  [ "$rc" = 75 ] || fail "Claude $qual limit hit must exit 75, got $rc ($(tail -n 3 "$w/log"))"
+  jq -e '.transient == "quota" and .rc == 75 and .retry_after_s > 0' "$w/workspace/out/agent-tasks.jsonl" > /dev/null \
+    || fail "Claude $qual limit must record transient quota with reset: $(cat "$w/workspace/out/agent-tasks.jsonl")"
+done
+ok "Claude weekly/session limit hit: agent-run.sh exits 75, transient quota with the reset"
 # The same message with exit 0 (a short answer that is only the message)
 stub claude 'echo "You'"'"'ve hit your limit · resets 11pm (UTC)"; exit 0'
 run implement
