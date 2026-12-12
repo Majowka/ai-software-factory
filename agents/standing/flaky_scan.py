@@ -44,6 +44,7 @@ DEFAULTS = {
 }
 LABEL_AGENT = "standing:flaky"
 LABEL_NO_DISPATCH = "no-auto-dispatch"
+MAX_LOG_BYTES = 16 * 1024 * 1024  # a job's log is read at most this far: a huge blob must not take the pod's memory down
 
 
 class Budget(Exception):
@@ -91,6 +92,8 @@ class GitHub:
             return self.opener.open(req, timeout=60)
         except urllib.error.HTTPError as e:
             return e
+        except (urllib.error.URLError, OSError) as e:  # TimeoutError is an OSError; HTTPError above is an URLError
+            raise RuntimeError(f"network error: {e}") from e
 
     def request(self, method, path, params=None, body=None, count=True):
         self.check_budget()
@@ -100,11 +103,17 @@ class GitHub:
         req.add_header("Accept", "application/vnd.github+json")
         req.add_header("X-GitHub-Api-Version", "2022-11-28")
         r = self._open(req)
-        data = r.read()
-        code = r.status if hasattr(r, "status") else r.code
+        try:
+            data = r.read()
+            code = r.status if hasattr(r, "status") else r.code
+            headers = r.headers
+        finally:
+            close = getattr(r, "close", None)
+            if callable(close):
+                close()
         self.requests += 1 if count else 0
-        self.note(code, r.headers)
-        return code, data, r.headers
+        self.note(code, headers)
+        return code, data, headers
 
     def json(self, method, path, params=None, body=None, count=True):
         code, data, _ = self.request(method, path, params, body, count)
@@ -118,7 +127,14 @@ class GitHub:
         code, data, headers = self.request("GET", path)
         if code in (301, 302, 303, 307, 308) and headers.get("Location"):
             r = self._open(urllib.request.Request(headers["Location"]))
-            return r.status if hasattr(r, "status") else r.code, r.read().decode("utf-8", "replace")
+            try:
+                body = r.read(MAX_LOG_BYTES + 1)
+                code = r.status if hasattr(r, "status") else r.code
+            finally:
+                close = getattr(r, "close", None)
+                if callable(close):
+                    close()
+            return code, body[:MAX_LOG_BYTES].decode("utf-8", "replace")
         return code, data.decode("utf-8", "replace")
 
 
@@ -365,6 +381,11 @@ def main(argv=None, gh=None, env=None):
         stats["budget_stop"] = 1
         print("STAT " + " ".join(f"{k}={v}" for k, v in stats.items()))
         return 0
+    except (RuntimeError, OSError) as e:  # a network error on the first call: report it, still print STAT, fail the CronJob
+        stats["errors"] += 1
+        log(f"{AGENT}: start: {e}")
+        print("STAT " + " ".join(f"{k}={v}" for k, v in stats.items()))
+        return 1
     for repo, rcfg in sorted((config.get("repos") or {}).items()):
         # a repository may allow at most its own level: the lower of the switch and max_level
         order = ["observe", "issue", "triage", "run"]
@@ -378,7 +399,7 @@ def main(argv=None, gh=None, env=None):
             log(f"{AGENT}: budget: {e}; stopping the pass")
             stats["budget_stop"] = 1
             break
-        except RuntimeError as e:
+        except (RuntimeError, OSError) as e:
             stats["errors"] += 1
             log(f"{AGENT}: {repo}: {e}")
     print("STAT " + " ".join(f"{k}={v}" for k, v in stats.items()))
