@@ -79,6 +79,16 @@ rules the agent follows. Browse its closed issues and merged pull requests to se
 work: the plan comment on a new issue, the pull request opened by the bot, the human approval and
 the auto-merge. The GitHub screenshots in this README come from that repository.
 
+## Documentation
+
+- [Documentation map and source-of-truth notes](docs/README.md)
+- [Factory deployment and operations guide](README.md)
+- [Per-repository `.factory/factory.yaml` format and implementation status](docs/factory-yaml.md)
+- [Standing agents: implementation, switches and safety rules](docs/standing-agents.md)
+- [k3s / upstream Kubernetes deployment notes](deploy/k3s/README.md)
+- [Archived k3s migration checklist](docs/k3s-migration-todo.md)
+- [ROSA test-cluster plan and historical run log](install/README.md)
+
 ## Event flows
 
 Each diagram follows one event from GitHub through the cluster (ingress, EventListener,

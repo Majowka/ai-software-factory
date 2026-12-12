@@ -1,17 +1,25 @@
 # `.factory/factory.yaml`: factory configuration in the repository
 
-A repository describes how the factory should work on it in `.factory/factory.yaml`: how to build and test it, which
-CI failures are known, which paths are sensitive, how strict the review is, which engines do which task. What is the
-factory's own security and cost policy stays with the operator (`factory-config.env`, `review.env`, `routing.env` in
-the ConfigMap `agent-config`, pinned in gitops).
+A repository describes selected behavior in `.factory/factory.yaml`: how to build and test it, which CI failures are
+known, which paths are sensitive, how strict review should be, and which supported engine handles a task. The factory's
+security and cost policy stays with the operator (`factory-config.env`, `review.env`, `routing.env` in the ConfigMap
+`agent-config`, pinned in gitops). See the [README](../README.md) for the factory-wide engine and routing behavior.
 
-**State:** the loader (`agents/factory-config/factory_config.py`, in the image as `/opt/factory/factory_config.py`) and
-the schema are in place, and a pull request that changes `.factory/` never gets auto-merge (README 6.14). The task
-`load-factory-config` loads the file in `observe` mode (logged, nothing used yet), and the processes an agent leaves
-behind are killed after each engine call (a condition of `enforce`). With `FACTORY_CONFIG_MODE=enforce` the sections
-`verify` and `ci` are used (verify step, `ci-failures.sh`), `protected_paths` and `auto_merge` hold auto-merge
-(`factory_hold`), and `engines`, `review` and `triage` are used by `factory-overlay.sh` (below). Settings read outside a
-run (`issues`, `requirements`, `budgets`) follow in a later step.
+**Implementation state in this repository:** the loader (`agents/factory-config/factory_config.py`, in the image as
+`/opt/factory/factory_config.py`) and schema are present. The operator configuration in this repository sets
+`FACTORY_CONFIG_MODE=observe`: the loader validates and reports the file, but repository values do not change a run.
+When an operator enables `enforce`, `verify` and `ci` feed the verify step and `ci-failures.sh`; `protected_paths` and
+`auto_merge` can hold auto-merge; `engines`, `review` and `triage` are consumed by `factory-overlay.sh`. A pull request
+that changes `.factory/` is held from auto-merge (README, section 6.14).
+
+The schema also accepts `issues`, `requirements` and `budgets`, and the loader validates and stores those sections in
+the bundle. No runtime consumer currently applies those three sections, so setting them has no operational effect.
+Treat them as reserved configuration until a consumer is implemented and documented here.
+
+The factory runtime has OpenCode, Claude Code and Antigravity (`agy`), but this repository configuration format only
+allows `opencode` and `claude` in `engines.default`, `engines.tasks`, `engines.models` and `engines.variants`. An `agy`
+selection in this file is invalid. Antigravity remains available through operator routing or issue/PR engine labels,
+subject to the operator's policy and credentials; the repository file cannot select it.
 
 ### Engines, review and triage (`factory-overlay.sh`)
 
@@ -162,7 +170,7 @@ triage:
 skills:                          # R: which packs of skills (agents/skills/packs) the runs on this repository get
   packs: [python]                #    only names the operator allows (FACTORY_ALLOWED_SKILL_PACKS in skills.env); core is always there
 
-# Read outside a run (later step):
+# Reserved sections: accepted by the schema, not consumed by a runtime component yet:
 issues:
   auto_run_new: false            # S: works only for repositories in FACTORY_AUTO_RUN_REPOS
 requirements:

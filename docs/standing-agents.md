@@ -38,7 +38,7 @@ the implementation and operator configuration described below are the source of 
 | Where | What |
 |---|---|
 | ConfigMap `standing-mode`, key `<agent>` | The framework accepts `off`, `observe`, `issue`, `triage`, `run`. A missing file or another value is `off`. Read on every pass, no restart. `observe` logs lines `observe: ...` and writes nothing to GitHub. The current `flaky` switch is `observe`; its repository config caps it at `issue`. The detector supports issue creation, while `triage` and `run` are not implemented. |
-| ConfigMap `standing-config`, key `<agent>.json` | the repositories the operator allows and the settings per repository (`max_level`, list of workflows). Not taken from a file of the repository (class O of `factory-yaml.md`). |
+| ConfigMap `standing-config`, key `<agent>.json` | the repositories the operator allows and the settings per repository (`max_level`, list of workflows). Not taken from a repository file (operator-only configuration; see [factory configuration](factory-yaml.md)). |
 | Lease `standing-heartbeat-<agent>` | annotations `ai-factory/last-tick`, `last-ok`, `mode`, `tick-seconds`, counters. Monitoring alerts when `last-ok` is older than two passes. |
 
 ## Rules that hold for every standing agent
