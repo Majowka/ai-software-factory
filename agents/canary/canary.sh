@@ -61,11 +61,18 @@ entry() {
 }
 
 main() {
-  work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+  work="$(mktemp -d)"
+  local title body n t0 start pr_url pr_num impl rev total=0 deadline
+  # Close canary issue/PR if opened (so a failed `@ai implement` comment does not leave an orphan), then drop the temp dir. Branches stay.
+  cleanup_canary() {
+    [ -z "${pr_num:-}" ] || gh_api -X PATCH "repos/$CANARY_REPO/pulls/$pr_num" -f state=closed >/dev/null 2>&1 || true
+    [ -z "${n:-}" ] || gh_api -X PATCH "repos/$CANARY_REPO/issues/$n" -f state=closed >/dev/null 2>&1 || true
+    rm -rf "$work"
+  }
+  trap cleanup_canary EXIT
   # shellcheck disable=SC1090
   source "$RUN_LOG_SH" || { log "cannot read $RUN_LOG_SH"; exit 2; }
   token="$(GH_APP_TOKEN_REPOSITORIES="${CANARY_REPO#*/}" GH_APP_TOKEN_STRICT=1 bash "${GH_TOKEN_SH:-/config/gh-app-token.sh}")" || { log "no token"; exit 2; }
-  local title body n t0 start pr_url pr_num impl rev total=0 deadline
   case "$CANARY_TASK" in
     python) title="canary: add slugify()"; body="Add a function slugify(text) to canary/text.py that lowercases the text and replaces runs of non-alphanumerics with one dash, with a pytest test." ;;
     *) title="canary: add Reverse()"; body="Add a function Reverse(s string) string to text.go that reverses a string by runes, with a table test in text_test.go." ;;
@@ -96,9 +103,6 @@ main() {
   [ -s "$work/entry-${impl:-none}.json" ] || echo '{"result":"missing"}' > "$work/entry-${impl:-none}.json"
   local v; v="$(canary_verdict "$work/entry-${impl:-none}.json" "$([ -n "$rev" ] && echo "$work/entry-$rev.json" || echo /dev/null)" "$total")"
   echo "$v"
-  # clean up: close the PR and the issue, branches stay
-  [ -z "${pr_num:-}" ] || gh_api -X PATCH "repos/$CANARY_REPO/pulls/$pr_num" -f state=closed >/dev/null 2>&1 || true
-  gh_api -X PATCH "repos/$CANARY_REPO/issues/$n" -f state=closed >/dev/null 2>&1 || true
   # commit status on the head of the default branch of STATUS_REPO: the gate of the next pin
   if [ "$DRY_RUN" != true ]; then
     local sha st desc
