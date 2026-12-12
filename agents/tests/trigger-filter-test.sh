@@ -121,6 +121,28 @@ if cf:
     for pre in ("issue-", "renovate/", "dependabot/"):
         check(f"ci-failure: branch prefix {pre} accepted", f"startsWith('{pre}')" in cf_flt)
     check("ci-failure: no catch-all on every branch", "startsWith('')" not in cf_flt)
+    # GitHub check_suite.head_branch can be null (deleted branch / detached HEAD); CEL throws
+    # "no such overload" if startsWith is called on null (#334).
+    check("ci-failure: guards head_branch != null before startsWith",
+          "body.check_suite.head_branch != null" in cf_flt
+          and cf_flt.find("body.check_suite.head_branch != null") < cf_flt.find("startsWith("))
+    def ci_ev(action="completed", conclusion="failure", prs=1, head_branch="issue-1"):
+        class D(dict):
+            __getattr__ = dict.get
+        class S(str):
+            def startsWith(self, p):  # CEL name used by the filter
+                return self.startswith(p)
+        hb = None if head_branch is None else S(head_branch)
+        body = D(action=action, check_suite=D(conclusion=conclusion, pull_requests=[1] * prs, head_branch=hb))
+        py = (cf_flt.replace("&&", " and ").replace("||", " or ")
+              .replace("!= null", "is not None")
+              .replace("size(body.check_suite.pull_requests)", "len(body.check_suite.pull_requests)"))
+        return bool(eval(py, {"body": body, "len": len}))
+    check("ci-failure: issue-/renovate-/dependabot/ branches match",
+          ci_ev(head_branch="issue-12") and ci_ev(head_branch="renovate/foo") and ci_ev(head_branch="dependabot/bar"))
+    check("ci-failure: null head_branch does not match (no CEL overload)", not ci_ev(head_branch=None))
+    check("ci-failure: other branch, non-failure conclusion, empty PRs do not match",
+          not ci_ev(head_branch="feature/x") and not ci_ev(conclusion="success") and not ci_ev(prs=0))
 
 print(f"{fails} failure(s)")
 sys.exit(1 if fails else 0)
