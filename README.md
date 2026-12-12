@@ -943,12 +943,13 @@ missing. Views (board, "Do mnie" = Potrzebny człowiek assigned to me, by reposi
 them.
 
 **Who writes the state Leases.** Task Leases (`task-*`) and used-up limits (`llm-block-*`) are written only by
-run-dispatcher (its `dispatch` and `reconcile` containers, through `task-lease.sh` and the shared `llm-block.sh`); agent
-steps only read `llm-block-*` and report a used-up limit on their run note. `tekton/lease-guard` (a
-ValidatingAdmissionPolicy, Kubernetes 1.30+, deployed separately after `kubectl api-resources
---api-group=admissionregistration.k8s.io` lists it, and only in the namespace labelled `ai-factory/lease-guard=true`)
-refuses any other service account of the namespace (such as `pipeline`, which keeps its own `llm-slot-*` and
-`run-note-*` Leases). Check on the cluster:
+run-dispatcher (its `dispatch` and `reconcile` containers, through `task-lease.sh` and the shared `llm-block.sh`); the
+standing flaky detector's heartbeat (`standing-heartbeat-flaky`) only by `standing-detector`; agent steps only read
+`llm-block-*` and report a used-up limit on their run note. `tekton/lease-guard` (ValidatingAdmissionPolicies,
+Kubernetes 1.30+, deployed separately after `kubectl api-resources --api-group=admissionregistration.k8s.io` lists
+them, and only in the namespace labelled `ai-factory/lease-guard=true`) refuses any other service account of the
+namespace (such as `pipeline`, which keeps its own `llm-slot-*` and `run-note-*` Leases) and refuses
+`run-dispatcher` deleting ConfigMaps other than `wake-*`. Check on the cluster:
 `kubectl -n <ns> delete lease <a task-* Lease> --dry-run=server --as=system:serviceaccount:<ns>:pipeline` is refused.
 The reconcile container mints a narrower token (`GH_APP_TOKEN_REPOSITORY_IDS` = the factory's repositories,
 `GH_APP_TOKEN_PERMISSIONS` = issues, pull requests, checks read, metadata, organization projects); if GitHub refuses

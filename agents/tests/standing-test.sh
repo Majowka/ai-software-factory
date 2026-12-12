@@ -89,7 +89,8 @@ echo '{"repos": {"o/r": {}}}' > "$w/cfg/flaky.json"; : > "$STUB_LOG"
 out="$(script)"
 case "$out" in *"needs a repo_id"*) ok "missing repo_id is refused" ;; *) bad "repo_id: $out" ;; esac
 
-# manifests: the detector's role has Lease rights only; the CronJob's only Secret is the App's (env), no secret volume
+# manifests: the detector's role has Lease rights only; the CronJob's only Secret is the App's (env), no secret volume;
+# lease-guard admits standing-heartbeat-flaky only for standing-detector (#333)
 python3 - "$repo_root" <<'EOP' && ok "manifests" || bad "manifests"
 import sys, yaml
 r = sys.argv[1]
@@ -102,5 +103,7 @@ assert not any("secret" in v for v in c["volumes"]), "secret volume"
 assert {e["valueFrom"]["secretKeyRef"]["name"] for e in c["containers"][0]["env"] if "valueFrom" in e and "secretKeyRef" in e["valueFrom"]} == {"github-app"}, "secret env"
 cfg = yaml.safe_load(open(f"{r}/agents/standing/standing-config.yaml"))["data"]["flaky.json"]
 import json; assert all("repo_id" in v for v in json.loads(cfg)["repos"].values()), "repo_id"
+lg = open(f"{r}/tekton/lease-guard/validatingadmissionpolicy.yaml").read()
+assert "standing-heartbeat-flaky" in lg and ":standing-detector" in lg, "lease-guard standing"
 EOP
 [ "$fail" = 0 ] && echo "all ok" || { echo "FAILED"; exit 1; }

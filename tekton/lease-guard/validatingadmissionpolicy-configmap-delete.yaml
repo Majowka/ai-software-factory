@@ -1,0 +1,26 @@
+# run-dispatcher may list ConfigMaps (wake-ups are selected by label) and delete them, but only wake-* must be removable:
+# agent-config, reconcile, run-learner-registry and the rest stay. RBAC cannot scope delete to a name prefix, so this
+# policy denies any other ConfigMap delete by that service account. People (kubectl) and other SAs are not matched.
+# Deploy with the rest of tekton/lease-guard (cluster-scoped, no namespace transformer).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: ai-factory-configmap-delete-guard
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["DELETE"]
+        resources: ["configmaps"]
+  matchConditions:
+    - name: run-dispatcher-sa
+      expression: "request.userInfo.username == 'system:serviceaccount:' + request.namespace + ':run-dispatcher'"
+  validations:
+    - expression: >-
+        request.name.startsWith('wake-') ||
+        (oldObject != null && oldObject.metadata.name.startsWith('wake-'))
+      messageExpression: >-
+        'ConfigMap ' + request.name + ' may be deleted by run-dispatcher only when named wake-*, not by ' + request.userInfo.username
+      reason: Forbidden
