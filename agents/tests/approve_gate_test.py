@@ -593,6 +593,66 @@ class GateReasons(unittest.TestCase):
         r = g.gate_paths(["docs/archive/a.md"], boom)
         self.assertEqual(r["class"], "B"); self.assertIn("unreadable", r["error"])
 
+    def test_gate_paths_default_allow_and_exclude(self):
+        os.environ["REVIEW_DEFAULT_ALLOW_REPOS"] = "o/r"
+        def no_allowlist():
+            raise AssertionError("the allowlist is not read for a default-allow repository")
+        ex = lambda: "src/**\n"
+        try:
+            self.assertEqual(g.gate_paths(["src/a.py", "docs/x.md"], no_allowlist, repo="o/r", fetch_exclude=lambda: ""),
+                             {"class": "A", "error": None})
+            self.assertEqual(g.gate_paths(["src/a.py"], no_allowlist, repo="o/r", fetch_exclude=ex)["class"], "C")
+            self.assertEqual(g.gate_paths(["scripts/x.sh", "docs/x.md"], no_allowlist, repo="o/r", fetch_exclude=ex)["class"], "B")
+            self.assertEqual(g.gate_paths([], no_allowlist, repo="o/r", fetch_exclude=ex)["class"], "C")
+            def boom():
+                raise RuntimeError("exclusions unreadable: HTTP 500")
+            r = g.gate_paths(["docs/x.md"], no_allowlist, repo="o/r", fetch_exclude=boom)
+            self.assertEqual(r["class"], "B"); self.assertIn("unreadable", r["error"])
+            # a default-allow repository without a reader for the exclusions fails closed
+            self.assertEqual(g.gate_paths(["docs/x.md"], no_allowlist, repo="o/r")["class"], "B")
+            # another repository keeps the allowlist rules
+            self.assertEqual(g.gate_paths(["docs/archive/a.md"], lambda: "docs/archive/**\n", repo="o/other")["class"], "A")
+        finally:
+            del os.environ["REVIEW_DEFAULT_ALLOW_REPOS"]
+
+    def test_gate_paths_normalizes_paths(self):
+        text = lambda: "docs/archive/**\n"
+        self.assertEqual(g.gate_paths(["./docs/archive/a.md"], text), {"class": "A", "error": None})
+        self.assertEqual(g.gate_paths(["  docs/archive/a.md\t"], text)["class"], "A")
+        self.assertEqual(g.gate_paths(["././scripts/run.sh"], text)["class"], "B")
+        # a leading ./ must not hide a protected path from b_reason()
+        self.assertEqual(g.gate_paths(["./.github/workflows/ci.yml", "docs/archive/a.md"], text)["class"], "B")
+        # blank lines are dropped
+        self.assertEqual(g.gate_paths(["  \t", "docs/archive/a.md"], text)["class"], "A")
+
+    def test_paths_command_default_allow_reads_excludes(self):
+        import io, contextlib
+        seen = []
+        orig_gh, orig_in = g.gh, sys.stdin
+        os.environ["REVIEW_DEFAULT_ALLOW_REPOS"] = "o/r"
+        def gh(*a, check=True):
+            seen.append(" ".join(a)); return Fake.gh(*a, check=check)
+        g.gh = gh
+        Fake.allowlist, Fake.fail_allow = "docs/archive/**\n", True  # would be class B if the allowlist were read
+        Fake.exclude, Fake.fail_exclude = "src/**\n", False
+        Fake.requested = []
+        try:
+            def run(names):
+                sys.stdin = io.StringIO(names); out = io.StringIO()
+                sys.argv = ["approve_gate.py", "paths", "--repo", "o/r", "--base-ref", "main"]
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(g.main(), 0)
+                return json.loads(out.getvalue())
+            self.assertEqual(run("docs/a.md\n")["class"], "A")
+            self.assertEqual(run("./src/a.py\n")["class"], "C")
+            self.assertTrue(any("contents/.github/factory-exclude" in x and "ref=main" in x for x in seen))
+            self.assertFalse(any("factory-allowlist" in x for x in seen))
+        finally:
+            g.gh, sys.stdin = orig_gh, orig_in
+            del os.environ["REVIEW_DEFAULT_ALLOW_REPOS"]
+            Fake.allowlist, Fake.fail_allow, Fake.exclude, Fake.fail_exclude = None, False, None, False
+            Fake.requested = []
+
     def test_paths_command_reads_allowlist_of_the_base_ref(self):
         import io, contextlib
         seen = []
