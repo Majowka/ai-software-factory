@@ -175,6 +175,19 @@ def _med(xs):
     return round(statistics.median(xs)) if xs else None
 
 
+def _repeat_reads(tl):
+    """Total repeat reads of a run's `tools` block: the log's own counter when it is a non-negative int, otherwise the three
+    worst files in `reads` (only n>1 counts, and a null / non-list `reads` is treated as empty)."""
+    n = tl.get("repeat_reads")
+    if isinstance(n, int) and not isinstance(n, bool) and n >= 0:
+        return n
+    reads = tl.get("reads")
+    if not isinstance(reads, list):
+        return 0
+    return sum(r["n"] - 1 for r in reads
+               if isinstance(r, dict) and isinstance(r.get("n"), int) and not isinstance(r.get("n"), bool) and r["n"] > 1)
+
+
 def time_stats(entries):
     """Where the time of a run goes and where its agents wander, per pipeline (all repos together), from fields the run log already
     has: tasks {name: {s}} (Tekton tasks), agents [{task, s, tools}] (plan / implement / fix / review ...), gates [[name, p|f|w|i, s]].
@@ -201,7 +214,7 @@ def time_stats(entries):
                     tool_calls += _num(tl.get("n")) or 0
                     bash_reads += _num(tl.get("bash_reads")) or 0
                     # repeat_reads (total, no cap) when the run log has it; the older entries only list the 3 worst files in `reads`
-                    reads += tl["repeat_reads"] if isinstance(tl.get("repeat_reads"), int) else sum(r.get("n", 0) - 1 for r in tl.get("reads", []) if isinstance(r, dict) and isinstance(r.get("n"), int))
+                    reads += _repeat_reads(tl)
                     for k, v in (tl.get("by") or {}).items() if isinstance(tl.get("by"), dict) else []:
                         if re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$", str(k)) and _num(v) is not None:
                             tools[k] = tools.get(k, 0) + v
@@ -237,7 +250,8 @@ def analyse(entries, registry, min_tasks=3):
             results[e.get("result", "?")] = results.get(e.get("result", "?"), 0) + 1
         durs = [e["duration_s"] for e in es if isinstance(e.get("duration_s"), (int, float))]
         queued = [e["queued_s"] for e in es if isinstance(e.get("queued_s"), (int, float))]
-        tokens = [e["tokens"]["t"] for e in es if isinstance(e.get("tokens"), dict) and "t" in e["tokens"]]
+        tokens = [e["tokens"]["t"] for e in es
+                  if isinstance(e.get("tokens"), dict) and _num(e["tokens"].get("t")) is not None]
         rows.append({
             "pipeline": pipeline, "repo": repo, "n": len(es), "results": results,
             "median_s": round(statistics.median(durs)) if durs else None,
@@ -660,7 +674,7 @@ def run_patterns(e, known=KNOWN_GATES):
         tl = a.get("tools")
         if isinstance(tl, dict):
             bash_reads += _num(tl.get("bash_reads")) or 0
-            repeats += tl["repeat_reads"] if isinstance(tl.get("repeat_reads"), int) else sum(r["n"] - 1 for r in tl.get("reads", []) if isinstance(r, dict) and isinstance(r.get("n"), int) and r["n"] > 1)
+            repeats += _repeat_reads(tl)
     if bash_reads >= BASH_READS_MIN:
         out.append(("bash-reads", "-", "-"))
     if repeats >= REPEAT_READS_MIN:
