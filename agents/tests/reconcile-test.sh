@@ -531,6 +531,19 @@ budget_take 1 && [ "$(budget_count 3600)" = 1 ] && ok "budget: a write is counte
 # Priority: the mirror's state labels (hi) may use the whole budget, other writers leave a fifth of it
 : > "$BUDGET_FILE"; rm -f "$BACKOFF_FILE" "$BUDGET_REMAINING_FILE"; for _ in 1 2 3 4 5 6 7 8; do echo "$(date +%s) x" >> "$BUDGET_FILE"; done
 ( GH_WRITE_BUDGET=10 GH_WRITE_PER_MIN=70; ! budget_take 1 && budget_take 1 hi && budget_take 1 hi && ! budget_take 1 hi ) && ok "budget: state labels (hi) use the reserve of the budget, the rest does not" || bad "budget priority"
+# budget_take N spaces each of the N stamps by ~1 s (GitHub's gap); flock serializes parallel writers
+: > "$BUDGET_FILE"; rm -f "$BACKOFF_FILE" "$BUDGET_REMAINING_FILE" "$BUDGET_FILE.lock"
+( GH_WRITE_BUDGET=300 GH_WRITE_PER_MIN=70; budget_take 2 )
+t1="$(awk 'NR==1{print $1}' "$BUDGET_FILE")"; t2="$(awk 'NR==2{print $1}' "$BUDGET_FILE")"
+[ -n "$t1" ] && [ -n "$t2" ] && [ $((t2 - t1)) -ge 1 ] && ok "budget: budget_take N keeps ~1s between stamps" || bad "budget spacing: $(cat "$BUDGET_FILE")"
+: > "$BUDGET_FILE"; rm -f "$BUDGET_FILE.lock"
+( GH_WRITE_BUDGET=300 GH_WRITE_PER_MIN=70
+  budget_take 1 &
+  budget_take 1 &
+  wait
+)
+[ "$(budget_count 3600)" = 2 ] && [ "$(awk 'NR==2{print $1}' "$BUDGET_FILE")" -ge $(( $(awk 'NR==1{print $1}' "$BUDGET_FILE") + 1 )) ] \
+  && ok "budget: parallel budget_take serializes on flock with 1s gap" || bad "budget flock: $(cat "$BUDGET_FILE")"
 
 # Heartbeat Lease: merge patch, created on 404
 : > "$w/k8s.log"; hb=404
