@@ -123,7 +123,7 @@ spec:
         set -uo pipefail
 
         # The repo is cloned by the prepare step: a workingDir of /workspace/repo would be created as root by Tekton and could not be cloned into
-        cd /workspace/repo
+        cd /workspace/repo || exit 1
 
         OUT=/workspace/out
         LOG=/workspace/verify.log
@@ -170,6 +170,8 @@ spec:
           unwind
           if [ -n "$fc_note" ] && [ -f "$OUT/verify-note.md" ]; then printf '\n%s\n' "$fc_note" >> "$OUT/verify-note.md"; fi
           if [ -n "$scope_note" ] && [ -f "$OUT/verify-note.md" ]; then printf '\n%s\n' "$scope_note" >> "$OUT/verify-note.md"; fi
+          # verify-failed was copied before these notes were appended; refresh it so the draft PR carries them
+          if [ -f "$OUT/verify-failed" ] && [ -f "$OUT/verify-note.md" ]; then cp "$OUT/verify-note.md" "$OUT/verify-failed"; fi
         }
         # Scope of the self-review fix: a fix round may touch only the files the change already touches, files in the same
         # directories (a new test next to the code) and the files the plan names. Anything else the fix changed is put back
@@ -299,7 +301,8 @@ spec:
           SELF_REVIEW_FIX_ROUNDS="$(min_of "$SELF_REVIEW_ROUNDS" "$(fcv self_review_fix_rounds || true)")"
           [ "$(fcv regression_test || true)" = always ] && fc_regression_always=1
           # Only for the build subprocess (env --), never for this step or the agent: REPO_<NAME> and VERIFY_GATES
-          mapfile -t fc_env < <(jq -r '.config.verify.env // {} | to_entries[] | "\(.key)=\(.value)"' <<<"$fc")
+          # Strip newlines from values so mapfile does not split one KEY=value into multiple env arguments
+          mapfile -t fc_env < <(jq -r '.config.verify.env // {} | to_entries[] | "\(.key)=\(.value | gsub("\n|\r"; ""))"' <<<"$fc")
           echo "Verify limits: build ${VERIFY_BUILD_TIMEOUT:-30m}, fix attempts ${MAX_FIX_ATTEMPTS}, self-review fix rounds ${SELF_REVIEW_FIX_ROUNDS}$([ -n "$fc_regression_always" ] && echo ", regression test always")$([ "${#fc_env[@]}" -gt 0 ] && echo ", build env: ${fc_env[*]%%=*}")"
         fi
         if [ -z "$cmd" ]; then
@@ -480,7 +483,7 @@ spec:
           else
             echo "=== Regression test: ${rcmd} ==="
             run_note activity "regression test check (fails on the base commit, passes with the change)"
-            echo "Test files of the change:"; printf '  %s\n' $tests
+            echo "Test files of the change:"; while IFS= read -r f; do [ -n "$f" ] && printf '  %s\n' "$f"; done <<<"$tests"
             if ! timeout "$(cap_s 900)" env -u OPENCODE_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN bash -c "${run_env}${rcmd}" > /workspace/regression-after.log 2>&1; then
               why="The regression test command fails with the change applied. Last lines:
         $(tail -n 60 /workspace/regression-after.log)"
