@@ -14,3 +14,6 @@ configMapGenerator:
     files:
       - fix-from-failed-gate.SKILL.md=fix-from-failed-gate/SKILL.md
       - no-repeat-reads.SKILL.md=no-repeat-reads/SKILL.md
+      - check-breaking-on-major-upgrade.SKILL.md=check-breaking-on-major-upgrade/SKILL.md
+      - test-real-request-and-commit.SKILL.md=test-real-request-and-commit/SKILL.md
+      - edit-tracked-files-with-edit.SKILL.md=edit-tracked-files-with-edit/SKILL.md

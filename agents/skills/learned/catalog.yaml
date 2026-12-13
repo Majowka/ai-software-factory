@@ -29,3 +29,21 @@ entries:
     target_metric: bash_reads
     covered_by: navigate-code
     active: false
+  - id: check-breaking-on-major-upgrade
+    patterns: [gate-fail, fix-rounds]
+    min_runs: 3
+    target_metric: gate_fail_rate
+    skill: check-breaking-on-major-upgrade
+    active: true
+  - id: test-real-request-and-commit
+    patterns: [gate-fail, fix-rounds]
+    min_runs: 3
+    target_metric: fix_rounds
+    skill: test-real-request-and-commit
+    active: true
+  - id: edit-tracked-files-with-edit
+    patterns: [bash-reads, fix-rounds]
+    min_runs: 3
+    target_metric: bash_reads
+    skill: edit-tracked-files-with-edit
+    active: true
