@@ -98,6 +98,11 @@ fi
 BLOCKERS="$(jq '[.findings[] | select(.severity == "blocker")] | length' "$w/findings.json")"
 MAJORS="$(jq '[.findings[] | select(.severity == "major")] | length' "$w/findings.json")"
 VERDICT="$(jq -r .verdict "$w/findings.json")"
+# The verdict follows the findings, not the model's wording: any remark left means no approval (minor-only stays a comment with its
+# inline threads), so the same findings always give the same event
+if [ "$VERDICT" = "approve" ] && [ "$(jq '.findings | length' "$w/findings.json")" -gt 0 ]; then
+  echo "Verdict approve but findings present: posting as comment"; VERDICT=comment
+fi
 INLINE="$(jq '[.findings[] | select(.inline)] | length' "$w/findings.json")"
 echo "Findings: $(jq '.findings | length' "$w/findings.json") (blocker ${BLOCKERS}, major ${MAJORS}), ${INLINE} on diff lines, verdict ${VERDICT}"
 
