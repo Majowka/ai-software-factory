@@ -344,17 +344,20 @@ spec:
                 def_engine="$(sed -n 's/^AGENT_ENGINE_DEFAULT=//p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"; def_engine="${def_engine:-opencode}"
                 fallback="$(sed -n 's/^LLM_QUOTA_FALLBACK=//p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"; fallback="${fallback:-none}"
                 last_resort="$(sed -n 's/^LLM_LAST_RESORT=//p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"; last_resort="${last_resort:-none}"
+                claude_api_fb="$(sed -n 's/^CLAUDE_API_FALLBACK=//p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"
                 if [[ "$blocked" == *" ${def_engine} "* ]]; then
                   use_fb=""
                   if [ "$fallback" != none ] && [ "$fallback" != "$def_engine" ] && [[ "$blocked" != *" ${fallback} "* ]]; then
                     use_fb="$fallback"
+                  elif [ "$fallback" = claude ] && [ "$claude_api_fb" = on ] && [[ "$blocked" != *" claude-api "* ]]; then
+                    use_fb="claude-api"
                   elif [ "$last_resort" != none ] && [ "$last_resort" != "$def_engine" ] && [[ "$blocked" != *" ${last_resort} "* ]]; then
                     use_fb="$last_resort"
                   fi
                   if [ -z "$use_fb" ]; then
                     llm_cap=0; llm_why="${def_engine} used up, no usable fallback"
                   else
-                    slots="$(sed -n "s/^LLM_SLOTS_$(printf '%s' "$use_fb" | tr '[:lower:]' '[:upper:]')=//p" "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"
+                    slots="$(sed -n "s/^LLM_SLOTS_$(printf '%s' "$use_fb" | tr '[:lower:]-' '[:upper:]_')=//p" "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"
                     llm_cap="${slots:-3}"; [ "$llm_cap" -gt 0 ] 2>/dev/null || llm_cap="$MAX_ACTIVE"
                     llm_why="${def_engine} used up, on ${use_fb}: at most ${llm_cap} slots in use"
                     llm_engine="$use_fb"

@@ -302,16 +302,18 @@ mirror_ci_red() {
 # mirror_quota_until: epoch until which new runs wait for an engine (the default engine's usage limit used up and no
 # usable fallback, as the dispatcher decides), 0 when they do not
 mirror_quota_until() {
-  local env="${ROUTING_ENV:-/config/routing.env}" def fb
+  local env="${ROUTING_ENV:-/config/routing.env}" def fb capi
   def="$(sed -n 's/^AGENT_ENGINE_DEFAULT=//p' "$env" 2>/dev/null | tail -n1)"; def="${def:-opencode}"
   fb="$(sed -n 's/^LLM_QUOTA_FALLBACK=//p' "$env" 2>/dev/null | tail -n1)"; fb="${fb:-none}"
+  capi="$(sed -n 's/^CLAUDE_API_FALLBACK=//p' "$env" 2>/dev/null | tail -n1)"
   [ "$(kapi GET "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases?labelSelector=ai-factory%2Fllm-block" "$STATE/blocks.json")" = 200 ] || { echo 0; return; }
-  jq -r --arg d "$def" --arg fb "$fb" --argjson now "$(date +%s)" '
+  jq -r --arg d "$def" --arg fb "$fb" --arg capi "$capi" --argjson now "$(date +%s)" '
     [.items[] | {key: .metadata.labels["ai-factory/llm-block"], value: (.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0)}
       | select(.value > $now)] | from_entries as $b
     | if ($b[$d] // 0) == 0 then 0
-      elif $fb == "none" or $fb == $d or ($b[$fb] // 0) > 0 then ([$b[$d], ($b[$fb] // $b[$d])] | min)
-      else 0 end' "$STATE/blocks.json" 2>/dev/null || echo 0
+      elif $fb != "none" and $fb != $d and ($b[$fb] // 0) == 0 then 0
+      elif $fb == "claude" and $capi == "on" and ($b["claude-api"] // 0) == 0 then 0
+      else ([$b[$d], ($b[$fb] // $b[$d])] | min) end' "$STATE/blocks.json" 2>/dev/null || echo 0
 }
 
 # mirror_repo_labels REPO: "name id" of the state labels of the repository (GraphQL, cached for an hour); creates the
