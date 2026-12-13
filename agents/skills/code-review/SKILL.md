@@ -52,12 +52,11 @@ is red is wrong.
   issue describes, a test of the touched code, the build of the changed module), that is a **blocker**: the change does not
   do its job. Quote the failing line of the log or the line of code it points to.
 - A failed check that clearly has nothing to do with the diff (a known repository problem named in the context, infrastructure
-  timeout) is **not** a reason for a blocker, but the verdict cannot be **Looks good**: use **Minor remarks** and say which
-  check failed and why you think it is unrelated.
-- Checks still running or not reported: you cannot call the change verified. Verdict at most **Minor remarks**, and say that CI
-  had not finished.
-- Only when every check passed may the verdict be **Looks good**, and a green CI is no proof that the issue is solved: the
-  tests may not cover the changed behaviour.
+  timeout) is **not** a reason for a blocker: judge the code, and say under Tests which check failed and why you think it is
+  unrelated. The pipeline does not approve while a check is red.
+- Checks still running or not reported: judge the code anyway and say under Tests that CI had not finished. The pipeline
+  approves only when every check of the head commit has passed.
+- A green CI is no proof that the issue is solved: the tests may not cover the changed behaviour.
 
 ## Effects across components (large changes)
 
@@ -113,7 +112,7 @@ these that you could not verify, instead of leaving it out.
 Two or three sentences: what the PR changes and how it does it.
 
 ### Verdict
-One of: **Looks good**, **Minor remarks**, **Changes needed**, followed by one sentence why.
+One of: **Looks good** (fit to merge, nothing to fix), **Remarks** (only minor remarks to fix, each an inline thread) or **Changes needed** (a blocker or a major remark), followed by one sentence why.
 
 ### Remarks
 1. **blocker** `path/file.ext:42`: what is wrong, when it happens, how to fix it.
@@ -143,8 +142,15 @@ Valid JSON, nothing around it:
 }
 ```
 
-- `verdict`: `approve` (Looks good, nothing above minor), `comment` (Minor remarks, or you could not judge it), or
-  `request_changes` (Changes needed: at least one blocker). It matches the verdict in `review.md`.
+- `verdict` is a ruling on whether the pull request is fit to merge as it is: `approve` (Looks good) only when there is
+  nothing left to fix; `request_changes` (Changes needed) when there is a blocker or a major remark; `comment` (Remarks)
+  when only minor remarks are left that should still be fixed, so that the author sees them as threads. Do not file a remark
+  just to be polite: what you would not ask the author to change, leave out. Every remark is an inline thread on its diff
+  line (`path`, `line`, `quote`) that says exactly what to change: what is wrong, why it breaks or will bite, and what to write
+  instead. Put a remark outside the diff (no inline line) only when it truly has no line in the diff. Where you request changes,
+  list EVERY problem you found, with no softening and no "consider": be blunt and complete, about the code and never about the
+  person. Whether the pull request is then actually approved is decided by the pipeline (checks, repository settings); a pending
+  or unrelated-failing check does not change your ruling on the code, say it under Tests. In the independent review before auto-merge only a blocker blocks: there a major remark is posted as a comment, so state a major in the report but expect no request for changes. It matches the verdict in `review.md`.
 - `findings`: one object per remark, `[]` when there are none. `severity` is `blocker`, `major` or `minor`; `path` is
   relative to the repository root as in the diff (no `a/` or `b/`); `line` is a number, the line in the head version;
   `quote` is the text of that line in the head version (one line, at least a few characters, copied from the file;

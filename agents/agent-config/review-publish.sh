@@ -98,6 +98,11 @@ fi
 BLOCKERS="$(jq '[.findings[] | select(.severity == "blocker")] | length' "$w/findings.json")"
 MAJORS="$(jq '[.findings[] | select(.severity == "major")] | length' "$w/findings.json")"
 VERDICT="$(jq -r .verdict "$w/findings.json")"
+# The verdict follows the findings, not the model's wording: any remark left means no approval (minor-only stays a comment with its
+# inline threads), so the same findings always give the same event
+if [ "$VERDICT" = "approve" ] && [ "$(jq '.findings | length' "$w/findings.json")" -gt 0 ]; then
+  echo "Verdict approve but findings present: posting as comment"; VERDICT=comment
+fi
 INLINE="$(jq '[.findings[] | select(.inline)] | length' "$w/findings.json")"
 echo "Findings: $(jq '.findings | length' "$w/findings.json") (blocker ${BLOCKERS}, major ${MAJORS}), ${INLINE} on diff lines, verdict ${VERDICT}"
 
@@ -129,7 +134,7 @@ fi
 # written to GitHub (no review, comment, advice, approval, auto-merge, fix round). One line for the log of the run: verdict,
 # remarks, class, what the review would be.
 if [ "$MODE" = observe ]; then
-  WOULD=COMMENT; [ "$BLOCKERS" -gt 0 ] && WOULD=REQUEST_CHANGES
+  WOULD=COMMENT; { [ "$BLOCKERS" -gt 0 ] || [ "$MAJORS" -gt 0 ] || [ "$VERDICT" = "request_changes" ]; } && WOULD=REQUEST_CHANGES
   echo "observe: ${REPO_FULL_NAME}#${PR_NUMBER} head=${HEAD:0:12} engine=${ENGINE} verdict=${VERDICT} blockers=${BLOCKERS} majors=${MAJORS} findings=$(jq '.findings | length' "$w/findings.json") class=${CLASS:--} approve_ok=${APPROVE_OK} would=${WOULD} structured=${STRUCTURED}"
   if [ -n "${REVIEW_OBSERVE_OUT:-}" ]; then
     jq -cn --arg head "${HEAD:0:12}" --arg engine "$ENGINE" --arg verdict "$VERDICT" --argjson blockers "$BLOCKERS" --argjson majors "$MAJORS" \
@@ -246,7 +251,8 @@ gate_text() {
 
 # Event: blockers request changes; approve only where the repository allows it, with no blocker or major remark and no failed check
 EVENT=COMMENT
-if [ "$BLOCKERS" -gt 0 ]; then
+# The verdict is binary: request_changes (any remark that should be fixed) or approve. A blocker always requests changes.
+if [ "$BLOCKERS" -gt 0 ] || { [ "$MODE" != auto ] && { [ "$VERDICT" = "request_changes" ] || [ "$MAJORS" -gt 0 ]; }; }; then
   EVENT=REQUEST_CHANGES
 elif [ "$VERDICT" = "approve" ] && [ "$MAJORS" -eq 0 ] && [ "$APPROVE_OK" = true ] \
   && printf ' %s ' $REVIEW_APPROVE_REPOS | grep -qiF " ${REPO_FULL_NAME} "; then
@@ -291,9 +297,10 @@ fi
 build_body() { # $1 event, $2 1 = inline comments are posted
   local event="$1" inline="$2" effect
   case "$event" in
-    REQUEST_CHANGES) effect="This review **requests changes**: it found ${BLOCKERS} blocker(s)." ;;
+    REQUEST_CHANGES) effect="This review **requests changes**: it found remarks that should be fixed before merging (${BLOCKERS} blocker(s), ${MAJORS} major)." ;;
     APPROVE) effect="This review **approves** the pull request (enabled for this repository)." ;;
     *) if [ "$BLOCKERS" -gt 0 ]; then effect="It found ${BLOCKERS} blocker(s), but GitHub did not accept a review requesting changes here (for example on a pull request of the factory itself), so it is a comment."
+       elif [ "$MODE" != auto ] && { [ "$MAJORS" -gt 0 ] || [ "$VERDICT" = "request_changes" ]; }; then effect="The reviewer ruled that changes are needed (${MAJORS} major remark(s)), but GitHub did not accept a review requesting changes here, so it is a comment; the remarks still stand."
        else effect="This review neither approves nor blocks the pull request."; fi ;;
   esac
   if [ "$MODE" = auto ]; then
