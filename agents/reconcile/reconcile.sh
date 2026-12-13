@@ -103,7 +103,7 @@ backoff() {
     # (2026-12-08 17:36, commits/{sha}/status "Resource not accessible by integration"): it waits the minimum, 60 s.
     rem="$(header "$1" x-ratelimit-remaining)"
     reset="$(header "$1" x-ratelimit-reset)"
-    [ -z "$reset" ] || [ -n "${2:-}" ] || [ "$rem" = 0 ] || reset=""
+    [ -z "$reset" ] || [ "$rem" = 0 ] || reset=""
     [ -n "$reset" ] && wait=$(( reset - $(date +%s) ))
   fi
   [ "${wait:-0}" -ge 60 ] 2>/dev/null || wait=60
@@ -211,7 +211,7 @@ pr_task() {
         code="$(gapi_get "repos/${repo}/collaborators/${author}/permission" "" "$STATE/perm.json" "$STATE/perm.headers")"
         case "$code" in
           200) jq -e '.permission == "admin" or .permission == "maintain" or .permission == "write"' "$STATE/perm.json" > /dev/null 2>&1 || task="$key" ;;
-          403|429) backoff "$STATE/perm.headers" "$STATE/perm.json" || true; return ;;
+          403|429) backoff "$STATE/perm.headers" "$STATE/perm.json" || echo "could not read the permission of ${author} on ${repo} (HTTP ${code})" >&2; return ;;
           404) task="$key" ;;
           *) echo "could not read the permission of ${author} on ${repo} (HTTP ${code})" >&2; return ;;
         esac
@@ -219,7 +219,7 @@ pr_task() {
       printf '%s\n%s\n' "$etag" "$task" > "$file"
       echo "$task" ;;
     304) sed -n 2p "$file" ;;
-    403|429) backoff "$STATE/pull.headers" "$STATE/pull.json" || true ;;
+    403|429) backoff "$STATE/pull.headers" "$STATE/pull.json" || echo "could not read pull request ${key} (HTTP ${code})" >&2 ;;
     *) echo "could not read pull request ${key} (HTTP ${code})" >&2 ;;
   esac
 }

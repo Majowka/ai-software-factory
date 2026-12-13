@@ -312,6 +312,28 @@ class T(unittest.TestCase):
             S.RunLog, S.score_run = orig, orig_sr
         self.assertEqual(len(calls), 2)
 
+    def test_judge_err_tag_classification_and_redaction(self):
+        import subprocess
+        cases = [
+            (subprocess.TimeoutExpired(["claude"], 60), "timeout"),
+            (RuntimeError("API Error: 401 invalid bearer token sk-ant-SECRET123"), "auth"),
+            (RuntimeError("OAuth token has expired for user@example.com"), "auth"),
+            (RuntimeError("Your credit balance is too low (key=SECRET)"), "credit"),
+            (RuntimeError("API Error: 529 overloaded_error"), "overloaded"),
+            (RuntimeError("You've hit your weekly limit · resets tomorrow"), "rate_limit"),
+            (RuntimeError("free judge: rc 124"), "rc_124"),
+            (RuntimeError("free judge: rc -9"), "rc_-9"),
+            (RuntimeError("judge: no result (error_max_turns)"), "no_result:error_max_turns"),
+            (RuntimeError("judge: non-json output: raw secret payload"), "non_json"),
+            (ValueError("unexpected secret=hunter2 payload"), "ValueError"),
+        ]
+        for ex, expected in cases:
+            with self.subTest(expected=expected, ex=type(ex).__name__):
+                tag = S._judge_err_tag(ex)
+                self.assertEqual(tag, expected)
+                for secret in ("SECRET", "hunter2", "user@example.com", "raw secret"):
+                    self.assertNotIn(secret, tag)
+
     def test_put_signature_matches_botocore(self):
         try:
             from botocore.auth import S3SigV4Auth
