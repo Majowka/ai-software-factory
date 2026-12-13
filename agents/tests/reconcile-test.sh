@@ -683,12 +683,13 @@ jq -n --arg a "$((now + 5400)) line1"$'\n'"line2"$'\r'"trailer" --arg p "pod-a"$
     "ai-factory/pod": $p, "ai-factory/quota-opencode": $a}}}]}' > "$w/o/notes.json"
 quota_tick > "$w/o/q-nl.log" 2>&1
 reason="$(jq -r '.metadata.annotations["ai-factory/reason"] // empty' "$w/o/llm-block-opencode.json" 2>/dev/null || true)"
+set_by="$(jq -r '.metadata.annotations["ai-factory/set-by"] // empty' "$w/o/llm-block-opencode.json" 2>/dev/null || true)"
 case "$reason" in *$'\n'*|*$'\r'*) reason_nl=1 ;; *) reason_nl=0 ;; esac
 [ -f "$w/o/llm-block-opencode.json" ] && [ ! -f "$w/o/llm-block-line2.json" ] && [ ! -f "$w/o/llm-block-x.json" ] \
   && [ "$(jq -r '.metadata.annotations["ai-factory/until"] | fromdateiso8601' "$w/o/llm-block-opencode.json")" = "$((now + 5400))" ] \
-  && [[ "$reason" == *line1* && "$reason" == *line2* ]] && [ "$reason_nl" = 0 ] \
-  && ok "quota: newlines in reason/pod are flattened (one llm-block, no split engine)" \
-  || bad "quota newlines: reason=$(printf %q "$reason") files=$(ls "$w/o"/llm-block-* 2>/dev/null) $(cat "$w/o/q-nl.log")"
+  && [ "$reason" = "line1 line2 trailer" ] && [ "$set_by" = "reconcile (reported by pod-a-x)" ] && [ "$reason_nl" = 0 ] \
+  && ok "quota: newlines in reason/pod are flattened without leaking pod into reason" \
+  || bad "quota newlines: reason=$(printf %q "$reason") set_by=$(printf %q "$set_by") files=$(ls "$w/o"/llm-block-* 2>/dev/null) $(cat "$w/o/q-nl.log")"
 
 # --------------------------------------------------------------------------------------------- mirror.sh (labels)
 # Table: facts -> wanted label
