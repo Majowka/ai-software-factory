@@ -140,6 +140,10 @@ mk() { jq -n --arg nh "$2" --arg gate "$3" --argjson vf "$4" --arg msg "$5" '{it
     steps: [{name: "s", imageID: "ghcr.io/majowka/factory-agent@sha256:0123456789abcdef0123456789abcdef"}]}},
   {metadata: {name: "t2", labels: {"tekton.dev/pipelineTask": "record-run"}}, status: {conditions: [{status: "True", reason: "Succeeded"}],
     results: [{name: "summary", type: "string", value: ({agents: []} + (if $nh != "" then {needs_human: $nh} else {} end) + (if $gate != "" then {gate: $gate} else {} end) + (if $vf then {verify_failed: true} else {} end) | tojson)}]}}]}' > "$w/$1.json"; }
+# A failed run whose last agent had transient quota / rate-limit and no fallback (a review that no engine could take) is "limit", not "other"
+mk fq "" "" false "limit"
+jq '(.items[] | select(.metadata.labels["tekton.dev/pipelineTask"] == "record-run") | .status.results[0].value) |= (fromjson | .agents = [{task: "review", engine: "agy", ran: ["agy (quota used up)"], rc: 75, s: 5, transient: "quota"}] | tojson)' "$w/fq.json" > "$w/fq2.json"
+[ "$(fl failed fq2 '.fail.cls')" = '"limit"' ] || fail "transient quota without fallback must be class limit: $(fl failed fq2 .fail)"
 mk f1 "CI" "unit-core" false ""
 [ "$(fl run f1 '.fail')" = '{"cls":"ci","gate":"unit-core"}' ] || fail "needs_human CI: $(fl run f1 .fail)"
 [ "$(fl run f1 '.image')" = '"0123456789ab"' ] || fail "image digest"
