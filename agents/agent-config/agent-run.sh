@@ -1056,13 +1056,15 @@ router_remaining() { # $1 engine -> fraction 0..1 (0 = unusable), "-" = no crede
   esac
 }
 router_pick() {
-  local e rem speed bonus score best="" bestscore=-1 crit=0 parts="" ce
+  local e rem speed bonus score best="" bestscore=-1 crit=0 parts="" ce he
   ce="$(pick ROUTER_CLAUDE_ENGINE claude)"
+  he="$engine"
+  [ -z "${label:-}" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ "$he" = claude ] && [ "$ce" = claude-api ] && he="claude-api"
   [[ " $(pick ROUTER_CRITICAL 'PLAN IMPLEMENT FIX CI_FIX') " == *" ${task} "* ]] && crit=1
   # ties go to the engine listed first: on the critical path Claude before agy, elsewhere agy before Claude (spare Claude)
   for e in $([ "$crit" = 1 ] && echo "opencode ${ce} agy" || echo "opencode agy ${ce}"); do
     speed=1; [ "$crit" = 1 ] && speed="$(pick "ROUTER_SPEED_$(printf '%s' "$e" | tr '[:lower:]-' '[:upper:]_')" 1)"
-    bonus=1; [ "$e" = "$engine" ] && bonus="$(pick ROUTER_HOME_BONUS 1.1)"
+    bonus=1; [ "$e" = "$he" ] && bonus="$(pick ROUTER_HOME_BONUS 1.1)"
     # agy's reading costs a call (`/usage`, a login unpack): not made when even a full remaining share cannot beat the best so far
     if [ "$e" = agy ] && ! awk -v s="$speed" -v b="$bonus" -v y="$bestscore" 'BEGIN{exit !(s*b > y)}'; then continue; fi
     rem="$(router_remaining "$e")"; [ "$rem" != "-" ] || continue
@@ -1074,9 +1076,6 @@ router_pick() {
   route_reason="${best} ($( [ "$crit" = 1 ] && echo critical || echo not-critical ); ${parts})"
   engine_routed="$best"
 }
-if [ -z "${label:-}" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ "$engine" = claude ] && [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ]; then
-  engine="claude-api"
-fi
 if [ "$(pick ROUTER off)" = on ] && [ -z "${label:-}" ] && [ -z "$nofb" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ -z "${fc_engine:-}" ]; then
   engine_routed=""
   if router_pick; then
@@ -1084,6 +1083,9 @@ if [ "$(pick ROUTER off)" = on ] && [ -z "${label:-}" ] && [ -z "$nofb" ] && [ -
     echo "Router: ${route_reason}" | tee -a "$log"
     engine="$engine_routed"
   else echo "Router: no engine scored above 0, routing.env's ${engine} stays" | tee -a "$log"; fi
+fi
+if [ -z "${label:-}" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ "$engine" = claude ] && [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ]; then
+  engine="claude-api"
 fi
 case "$engine" in
   agy)
