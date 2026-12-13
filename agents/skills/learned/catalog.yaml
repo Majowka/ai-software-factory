@@ -47,9 +47,3 @@ entries:
     target_metric: bash_reads
     skill: edit-tracked-files-with-edit
     active: true
-  - id: outline-large-file-with-lsp
-    patterns: [bash-reads, repeat-reads]
-    min_runs: 3
-    target_metric: bash_reads
-    skill: outline-large-file-with-lsp
-    active: true

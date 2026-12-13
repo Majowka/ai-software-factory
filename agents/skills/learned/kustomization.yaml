@@ -17,4 +17,3 @@ configMapGenerator:
       - check-breaking-on-major-upgrade.SKILL.md=check-breaking-on-major-upgrade/SKILL.md
       - test-real-request-and-commit.SKILL.md=test-real-request-and-commit/SKILL.md
       - edit-tracked-files-with-edit.SKILL.md=edit-tracked-files-with-edit/SKILL.md
-      - outline-large-file-with-lsp.SKILL.md=outline-large-file-with-lsp/SKILL.md
