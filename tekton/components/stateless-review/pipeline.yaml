@@ -112,6 +112,13 @@ spec:
       - name: code-review-skill
         configMap:
           name: code-review-skill
+      - name: anthropic-wif-token
+        projected:
+          sources:
+          - serviceAccountToken:
+              path: token
+              audience: https://api.anthropic.com
+              expirationSeconds: 3600
       - name: work
         emptyDir:
           sizeLimit: 3Gi
@@ -281,7 +288,7 @@ spec:
             fi
             rm -f /workspace/engine-switch
           fi
-          case "$ENGINE" in opencode|claude|agy) ;; *) echo "Unknown review engine '${ENGINE}'"; exit 1 ;; esac
+          case "$ENGINE" in opencode|claude|claude-api|agy) ;; *) echo "Unknown review engine '${ENGINE}'"; exit 1 ;; esac
 
           # Only the code-review skill: the shared skills artifact is not needed for a review
           for d in "$HOME/.config/opencode/skills/code-review" "$HOME/.claude/skills/code-review"; do
@@ -471,6 +478,9 @@ spec:
         - name: config
           mountPath: /config
           readOnly: true
+        - name: anthropic-wif-token
+          mountPath: /var/run/secrets/anthropic
+          readOnly: true
         - name: work
           mountPath: /workspace
         - name: work
@@ -522,6 +532,32 @@ spec:
               name: claude-code-oauth
               key: token
               optional: true
+        - name: ANTHROPIC_IDENTITY_TOKEN_FILE
+          value: /var/run/secrets/anthropic/token
+        - name: ANTHROPIC_ORGANIZATION_ID
+          valueFrom:
+            secretKeyRef:
+              name: claude-api-wif
+              key: org-id
+              optional: true
+        - name: ANTHROPIC_SERVICE_ACCOUNT_ID
+          valueFrom:
+            secretKeyRef:
+              name: claude-api-wif
+              key: service-account-id
+              optional: true
+        - name: ANTHROPIC_FEDERATION_RULE_ID
+          valueFrom:
+            secretKeyRef:
+              name: claude-api-wif
+              key: federation-rule-id
+              optional: true
+        - name: ANTHROPIC_WORKSPACE_ID
+          valueFrom:
+            secretKeyRef:
+              name: claude-api-wif
+              key: workspace-id
+              optional: true
         - name: AGY_AUTH
           valueFrom:
             secretKeyRef:
@@ -567,12 +603,13 @@ spec:
           printf '%s' "$ENG" > "$(step.results.engine.path)"
           next_engine() {
             local e blk
-            for e in agy opencode claude; do
+            for e in agy opencode claude claude-api; do
               case " $TRIED ${IMPLEMENT_ENGINE:-} " in *" $e "*) continue ;; esac
               case "$e" in
                 agy) [ -n "${AGY_AUTH:-}" ] || continue ;;
                 opencode) [ -n "${OPENCODE_API_KEY:-}" ] || continue ;;
                 claude) [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || continue ;;
+                claude-api) [ -r "${ANTHROPIC_IDENTITY_TOKEN_FILE:-}" ] && [ -n "${ANTHROPIC_ORGANIZATION_ID:-}" ] && [ -n "${ANTHROPIC_SERVICE_ACCOUNT_ID:-}" ] && [ -n "${ANTHROPIC_FEDERATION_RULE_ID:-}" ] || continue ;;
               esac
               blk="$( . /config/llm-slot.sh >/dev/null 2>&1; llm_block_until "$e" 2>/dev/null || echo 0 )"
               if [[ "$blk" =~ ^[0-9]+$ ]] && [ "$blk" -gt "$(date +%s)" ]; then continue; fi
@@ -585,6 +622,7 @@ spec:
             case " $TRIED " in *" $e "*) return 0 ;; esac
             case "$e" in
               claude) [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || return 0 ;;
+              claude-api) [ -r "${ANTHROPIC_IDENTITY_TOKEN_FILE:-}" ] && [ -n "${ANTHROPIC_ORGANIZATION_ID:-}" ] && [ -n "${ANTHROPIC_SERVICE_ACCOUNT_ID:-}" ] && [ -n "${ANTHROPIC_FEDERATION_RULE_ID:-}" ] || return 0 ;;
               opencode) [ -n "${OPENCODE_API_KEY:-}" ] || return 0 ;;
               agy) [ -n "${AGY_AUTH:-}" ] || return 0 ;;
               *) return 0 ;;
@@ -678,7 +716,7 @@ spec:
           if [ "$(cat "$(steps.step-review.exitCode.path)")" != 0 ]; then echo "The review failed: nothing to publish"; exit 0; fi
           : > "$REVIEW_OBSERVE_OUT"
           if [ "$REVIEW_SKIP" != false ]; then echo "Nothing to do"; exit 0; fi
-          case "$REVIEW_ENGINE_LABEL" in opencode|claude|agy) ;; *) echo "Invalid engine parameter"; exit 1 ;; esac
+          case "$REVIEW_ENGINE_LABEL" in opencode|claude|claude-api|agy) ;; *) echo "Invalid engine parameter"; exit 1 ;; esac
           if ! [[ "$REVIEW_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then echo "Invalid head commit parameter"; exit 1; fi
           mkdir -p "$HOME" "$REVIEW_WORKDIR/out"
           GH_TOKEN="$(bash /config/gh-app-token.sh)"
@@ -984,7 +1022,7 @@ spec:
             [ -f "$f" ] && [ ! -L "$f" ] || continue
             b="$(basename "$f")"
             # Names written by agent-run.sh only; the agent could have put anything else there
-            [[ "$b" =~ ^[a-z0-9][a-z0-9-]{0,40}-(opencode|claude|agy)\.(jsonl|log)$ ]] || continue
+            [[ "$b" =~ ^[a-z0-9][a-z0-9-]{0,40}-(opencode|claude|claude-api|agy)\.(jsonl|log)$ ]] || continue
             n=$((n + 1)); [ "$n" -le 20 ] || break
             head -c 26214400 "$f" | debug_scrub_patterns | gzip -c > /tmp/debug-upload.gz || continue
             run_log_put_key /tmp/debug-upload.gz "debug/${day}/${RUN_UID}/${b}.gz" application/gzip >/dev/null \
