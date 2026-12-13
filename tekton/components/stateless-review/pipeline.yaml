@@ -496,6 +496,8 @@ spec:
           value: /workspace/home
         - name: REVIEW_SKIP
           value: $(steps.prepare.results.skip)
+        - name: REVIEW_MODE
+          value: $(params.mode)
         - name: AGENT_ENGINE_FIXED
           value: $(steps.prepare.results.engine)
         - name: AGENT_NO_FALLBACK

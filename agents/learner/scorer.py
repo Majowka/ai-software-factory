@@ -373,6 +373,21 @@ def candidates(log, now, window_h, min_age_min):
     return [e for _, e in sorted(out, key=lambda x: x[0], reverse=True)]
 
 
+def _all_engines_off(env, state):
+    """True once every configured judge engine has been turned off for this tick."""
+    engs = [x.strip() for x in env.get("JUDGE_ENGINES", "opencode-free,claude").split(",") if x.strip()]
+    if not engs:
+        return True
+    for eng in engs:
+        if eng == "opencode-free" and not state.get("free_off"):
+            return False
+        if eng == "claude" and not state.get("claude_off"):
+            return False
+        if eng not in ("opencode-free", "claude"):
+            return False
+    return True
+
+
 def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None):
     dry = env.get("DRY_RUN", "true") == "true"
     if not dry and not all(env.get(k) for k in ("SCORES_URL", "SCORES_ACCESS_KEY_ID", "SCORES_SECRET_ACCESS_KEY")):
@@ -399,6 +414,9 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
     for e in todo:
         if write_failed:
             stats["skipped_write_failed"] = stats.get("skipped_write_failed", 0) + 1
+            continue
+        if _all_engines_off(env, state):
+            stats["skipped_engine_off"] = stats.get("skipped_engine_off", 0) + 1
             continue
         if not dry and today_n >= cap:
             stats["skipped_cap"] = stats.get("skipped_cap", 0) + 1
