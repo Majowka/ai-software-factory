@@ -1006,6 +1006,9 @@ router_remaining() { # $1 engine -> fraction 0..1 (0 = unusable), "-" = no crede
       [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || { echo "-"; return; }
       if [ "$(llm_block_until claude)" -gt "$(date +%s)" ]; then echo 0
       elif [ "$(llm_block_until claude-soft)" -gt "$(date +%s)" ]; then echo "$(pick ROUTER_CLAUDE_SOFT 0.4)"; else echo 1; fi ;;
+    claude-api)
+      claude_api_ready || { echo "-"; return; }
+      if [ "$(llm_block_until claude-api)" -gt "$(date +%s)" ]; then echo 0; else echo 1; fi ;;
     opencode)
       [ -n "${OPENCODE_API_KEY:-}" ] || { echo "-"; return; }
       if [ "$(llm_block_until opencode)" -gt "$(date +%s)" ]; then echo 0; return; fi
@@ -1053,12 +1056,15 @@ router_remaining() { # $1 engine -> fraction 0..1 (0 = unusable), "-" = no crede
   esac
 }
 router_pick() {
-  local e rem speed bonus score best="" bestscore=-1 crit=0 parts=""
+  local e rem speed bonus score best="" bestscore=-1 crit=0 parts="" ce he
+  ce="$(pick ROUTER_CLAUDE_ENGINE claude)"
+  he="$engine"
+  [ -z "${label:-}" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ "$he" = claude ] && [ "$ce" = claude-api ] && he="claude-api"
   [[ " $(pick ROUTER_CRITICAL 'PLAN IMPLEMENT FIX CI_FIX') " == *" ${task} "* ]] && crit=1
   # ties go to the engine listed first: on the critical path Claude before agy, elsewhere agy before Claude (spare Claude)
-  for e in $([ "$crit" = 1 ] && echo "opencode claude agy" || echo "opencode agy claude"); do
-    speed=1; [ "$crit" = 1 ] && speed="$(pick "ROUTER_SPEED_$(printf '%s' "$e" | tr '[:lower:]' '[:upper:]')" 1)"
-    bonus=1; [ "$e" = "$engine" ] && bonus="$(pick ROUTER_HOME_BONUS 1.1)"
+  for e in $([ "$crit" = 1 ] && echo "opencode ${ce} agy" || echo "opencode agy ${ce}"); do
+    speed=1; [ "$crit" = 1 ] && speed="$(pick "ROUTER_SPEED_$(printf '%s' "$e" | tr '[:lower:]-' '[:upper:]_')" 1)"
+    bonus=1; [ "$e" = "$he" ] && bonus="$(pick ROUTER_HOME_BONUS 1.1)"
     # agy's reading costs a call (`/usage`, a login unpack): not made when even a full remaining share cannot beat the best so far
     if [ "$e" = agy ] && ! awk -v s="$speed" -v b="$bonus" -v y="$bestscore" 'BEGIN{exit !(s*b > y)}'; then continue; fi
     rem="$(router_remaining "$e")"; [ "$rem" != "-" ] || continue
@@ -1078,6 +1084,9 @@ if [ "$(pick ROUTER off)" = on ] && [ -z "${label:-}" ] && [ -z "$nofb" ] && [ -
     engine="$engine_routed"
   else echo "Router: no engine scored above 0, routing.env's ${engine} stays" | tee -a "$log"; fi
 fi
+if [ -z "${label:-}" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ "$engine" = claude ] && [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ]; then
+  engine="claude-api"
+fi
 case "$engine" in
   agy)
     run_agy ""
@@ -1085,7 +1094,16 @@ case "$engine" in
     # no login, a CPU without pclmulqdq) Claude Code takes it, or OpenCode without its token. A label means "agy only".
     if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ -z "$nofb" ] && [ -z "${label:-}" ] && { [ "$transient" = quota ] || [ "$rc" -eq 75 ] || [ "$rc" -eq 2 ]; }; then
       fallback="agy could not take it (rc ${rc})"
-      if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+      if [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ] && claude_api_ready; then
+        echo "agy could not take ${task}: falling back to claude-api" | tee -a "$log"
+        transient=""; run_claude "(fallback from agy)" api
+        if [ -n "$claude_limited" ]; then
+          echo "claude-api hit a usage/rate limit or was refused (${claude_limited}): falling back to OpenCode" | tee -a "$log"
+          fallback="${fallback}; claude-api limit or refused (${claude_limited})"
+          claude_limited=""; effort_arm=""
+          run_opencode "(fallback from ${used}: usage limit or refused)"
+        fi
+      elif [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
         echo "agy could not take ${task}: falling back to Claude Code" | tee -a "$log"
         transient=""; run_claude "(fallback from agy)"
         if [ -n "$claude_limited" ]; then
@@ -1106,7 +1124,9 @@ case "$engine" in
       echo "The free model could not do ${task} (rc ${rc}${transient:+, ${transient}}): falling back to Claude Code" | tee -a "$log"
       fallback="opencode-free ${transient:-rc ${rc}}"; transient=""; retry_after=0
       fc_model_claude="$(pick OPENCODE_FREE_FALLBACK_MODEL haiku)"
-      if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+      if [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ] && claude_api_ready; then
+        run_claude "(fallback from opencode-free)" api
+      elif [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
         run_claude "(fallback from opencode-free)"
         if [ -n "$claude_limited" ] && claude_api_ready && [ "$(pick CLAUDE_API_FALLBACK on)" = on ]; then
           echo "Claude Code hit a usage/rate limit or was refused (${claude_limited}): falling back to claude-api" | tee -a "$log"
@@ -1121,8 +1141,16 @@ case "$engine" in
   opencode)
     run_opencode ""
     # OpenCode's usage limit is used up (now or by an earlier task): Claude Code takes the task (its slots apply)
-    if [ -z "$nofb" ] && [ "$transient" = quota ] && [ "$(pick LLM_QUOTA_FALLBACK claude)" = claude ]; then
-      if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+    if [ -z "$nofb" ] && [ "$transient" = quota ] && [ "$(pick LLM_QUOTA_FALLBACK claude)" = claude-api ] && claude_api_ready; then
+      echo "OpenCode usage limit used up: falling back to claude-api" | tee -a "$log"
+      fallback="opencode usage limit used up"
+      run_claude "(fallback from opencode: usage limit used up)" api
+    elif [ -z "$nofb" ] && [ "$transient" = quota ] && [ "$(pick LLM_QUOTA_FALLBACK claude)" = claude ]; then
+      if [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ] && claude_api_ready; then
+        echo "OpenCode usage limit used up: falling back to claude-api" | tee -a "$log"
+        fallback="opencode usage limit used up"
+        run_claude "(fallback from opencode: usage limit used up)" api
+      elif [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
         echo "OpenCode usage limit used up: falling back to Claude Code" | tee -a "$log"
         fallback="opencode usage limit used up"
         run_claude "(fallback from opencode: usage limit used up)"

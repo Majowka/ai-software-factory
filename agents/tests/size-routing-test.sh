@@ -48,7 +48,7 @@ CLAUDE_MODEL_IMPLEMENT_S=haiku
 CLAUDE_MODEL_IMPLEMENT_BUG=opus
 EOT
 }
-run_agent() { : > "$w/calls"; PATH="$w/bin:$PATH" CLAUDE_CODE_OAUTH_TOKEN=x OPENCODE_API_KEY=x bash "$w/agent-run.sh" "$1" 2m "$w/agent.log" prompt > /dev/null 2>&1; }
+run_agent() { : > "$w/calls"; PATH="$w/bin:$PATH" CLAUDE_CODE_OAUTH_TOKEN=x ANTHROPIC_API_KEY=x OPENCODE_API_KEY=x bash "$w/agent-run.sh" "$1" 2m "$w/agent.log" prompt > /dev/null 2>&1; }
 model() { run_agent "$1"; sed -n 's/^claude .*--model \([^ ]*\).*/\1/p' "$w/calls" | head -n1; }
 export REPO_FULL_NAME=Majowka/demo
 routing
