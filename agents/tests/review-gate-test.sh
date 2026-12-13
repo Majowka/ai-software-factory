@@ -402,7 +402,7 @@ export REVIEW_GATE_OUT="$tmp/gate"; mkdir -p "$REVIEW_GATE_OUT"
 printf 'plan claude opus\nimplement opencode opencode-go/deepseek-v4.1-flash\nreview opencode x\n' > "$REVIEW_GATE_OUT/engines.txt"
 new_fix gate
 ( source "$AGENT_CONFIG_DIR/review-gate.sh"; auto_merge_gate https://github.com/Majowka/demo/pull/7 ) > "$FIX/out.log" 2>&1
-check "gate: opencode implementation is reviewed by claude" '[ "$(jq -r .review_engine "$FIX/event-factory_review.json")" = claude ] && [ "$(jq -r .implement_engine "$FIX/event-factory_review.json")" = opencode ]'
+check "gate: opencode implementation is reviewed by claude-api" '[ "$(jq -r .review_engine "$FIX/event-factory_review.json")" = claude-api ] && [ "$(jq -r .implement_engine "$FIX/event-factory_review.json")" = opencode ]'
 check "gate: auto_merge_gate sends review_for empty" '[ "$(jq -r ".review_for" "$FIX/event-factory_review.json")" = "" ]'
 check "gate: event names PR and head" '[ "$(jq -r ".pull_request | \"\(.number) \(.head_short)\"" "$FIX/event-factory_review.json")" = "7 0123456789ab" ]'
 check "gate: auto-merge not enabled yet" '! grep -q "pr merge" "$FIX/calls.log"'
