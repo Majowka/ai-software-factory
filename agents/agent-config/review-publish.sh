@@ -68,6 +68,22 @@ if jq -e '(.findings | type == "array") and (.verdict | type == "string")
       | if .severity == "blocker" then .severity = "major" else . end)' "$w/findings.raw.json" > "$w/findings.cited.json"; }
   jq --slurpfile lines "$w/diff-lines.json" '.findings |= map(.inline = ($lines[0][(.path + ":" + (.line | tostring))] == true))' \
     "$w/findings.cited.json" > "$w/findings.json"
+  # A remark on a line outside the changed lines would only show in the review text, with no thread to resolve. Every remark becomes an
+  # inline thread: on the nearest changed line of the same file, else on the first changed line of the pull request, and the body says
+  # where it really applies.
+  if jq -e 'length > 0' "$w/diff-lines.json" >/dev/null 2>&1; then
+    jq --slurpfile lines "$w/diff-lines.json" '
+      ($lines[0] | keys | map({p: (sub(":[0-9]+$"; "")), l: (capture(":(?<n>[0-9]+)$").n | tonumber)}) | sort_by([.p, .l])) as $dl
+      | .findings |= map(
+          if .inline then .
+          else . as $f
+            | ([$dl[] | select(.p == $f.path)] | sort_by((.l - $f.line) | fabs) | .[0]) as $near
+            | (if $near then $near else $dl[0] end) as $t
+            | $t as $tt
+            | (if $near then "(applies to line \($f.line), outside the changed lines) " else "(applies to `\($f.path):\($f.line)`, a file this diff does not change) " end) as $pre
+            | .body = $pre + .body | .path = $tt.p | .line = $tt.l | .inline = true
+          end)' "$w/findings.json" > "$w/findings.reloc.json" 2>/dev/null && mv "$w/findings.reloc.json" "$w/findings.json" || echo "Relocation of remarks outside the diff failed; they stay in the review text"
+  fi
   echo "Citations: $(jq '[.findings[] | select(.verified)] | length' "$w/findings.json") verified, $(jq '[.findings[] | select(.verified | not)] | length' "$w/findings.json") not"
   # A major or minor remark that an open review thread already covers (same file and within 3 lines, or the remark's text starts with
   # "Open thread", as the review prompt asks for a repeated one) is not posted again:
@@ -102,6 +118,12 @@ VERDICT="$(jq -r .verdict "$w/findings.json")"
 # inline threads), so the same findings always give the same event
 if [ "$VERDICT" = "approve" ] && [ "$(jq '.findings | length' "$w/findings.json")" -gt 0 ]; then
   echo "Verdict approve but findings present: posting as comment"; VERDICT=comment
+fi
+# An open (unresolved, not outdated) review thread is a remark nobody has answered yet: the reviewer repeated or dropped it depending on the
+# run (infrastructure#2370: the same diff got remarks, then an approval without them), so the script, not the model, holds the approval
+if [ "$VERDICT" = "approve" ] && [ -s "$w/open-threads.md.threads.json" ] \
+   && [ "$(jq '[.[] | select(.outdated | not)] | length' "$w/open-threads.md.threads.json" 2>/dev/null || echo 0)" -gt 0 ]; then
+  echo "Verdict approve but $(jq '[.[] | select(.outdated | not)] | length' "$w/open-threads.md.threads.json") review thread(s) are still open: posting as comment"; VERDICT=comment
 fi
 INLINE="$(jq '[.findings[] | select(.inline)] | length' "$w/findings.json")"
 echo "Findings: $(jq '.findings | length' "$w/findings.json") (blocker ${BLOCKERS}, major ${MAJORS}), ${INLINE} on diff lines, verdict ${VERDICT}"

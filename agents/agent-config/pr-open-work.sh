@@ -19,7 +19,7 @@ review="$(gh api --paginate "repos/${repo}/pulls/${pr}/reviews" 2>/dev/null | jq
 n="$(jq 'length' <<<"$threads" 2>/dev/null || echo 0)"
 [ "$n" -gt 0 ] 2>/dev/null || n=0
 # Thread ids for pr-thread-replies.sh (the agent answers by id; only these ids may be replied to or resolved)
-jq -c 'map({id, path, line: (.line // .originalLine // 0)})' <<<"$threads" > "$out.threads.json" 2>/dev/null || echo '[]' > "$out.threads.json"
+jq -c 'map({id, path, line: (.line // .originalLine // 0), outdated: (.isOutdated // false)})' <<<"$threads" > "$out.threads.json" 2>/dev/null || echo '[]' > "$out.threads.json"
 [ "$n" -gt 0 ] || [ -n "$review" ] || exit 0
 {
   if [ -n "$review" ]; then
