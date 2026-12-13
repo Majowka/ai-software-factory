@@ -5,10 +5,10 @@ repo="$1"; pr="$2"; out="$3"; max_bytes="${OPEN_WORK_MAX_BYTES:-60000}"
 owner="${repo%%/*}"; name="${repo#*/}"
 # -f (a string) for owner and name: -F would turn a numeric or `true`/`@file` name into another type or a file read
 threads="$(gh api graphql -f owner="$owner" -f name="$name" -F number="$pr" -f query='query($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100) { nodes {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100) { pageInfo { hasNextPage } nodes {
     id isResolved isOutdated path line originalLine comments(first: 30) { nodes { author { login } body } } } } } } }' 2>/dev/null \
-  | jq -ec '.data.repository.pullRequest.reviewThreads.nodes | map(select(.isResolved | not))')" || threads=""
-if [ -z "$threads" ]; then threads="[]"; echo "the review threads could not be read" > "$out.error"; fi
+  | jq -ec '.data.repository.pullRequest.reviewThreads | if .pageInfo.hasNextPage then error("more than 100 review threads") else .nodes | map(select(.isResolved | not)) end')" || threads=""
+if [ -z "$threads" ]; then threads="[]"; echo "the review threads could not be read (query failed or more than 100 threads)" > "$out.error"; fi
 # Latest review of every reviewer that decides (a COMMENTED review does not change what the reviewer wants): only a
 # CHANGES_REQUESTED one is open work; the newest of those counts
 review="$(gh api --paginate "repos/${repo}/pulls/${pr}/reviews" 2>/dev/null | jq -s 'add // []
