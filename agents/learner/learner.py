@@ -584,7 +584,11 @@ def bug_issues(p):
 CATALOG = {"fix-from-failed-gate": (("fix-rounds", "gate-fail"), 3, True),
            "no-repeat-reads": (("repeat-reads",), 3, True),
            "stay-in-scope-small-fix": (("over-target",), 3, False),
-           "read-with-lsp": (("bash-reads",), 3, True)}  # covered by the core skill navigate-code: never proposed
+           "read-with-lsp": (("bash-reads",), 3, True),  # covered by the core skill navigate-code: never proposed
+           "check-breaking-on-major-upgrade": (("gate-fail", "fix-rounds"), 3, True),
+           "test-real-request-and-commit": (("gate-fail", "fix-rounds"), 3, True),
+           "edit-tracked-files-with-edit": (("bash-reads", "fix-rounds"), 3, True),
+           "outline-large-file-with-lsp": (("bash-reads", "repeat-reads"), 3, True)}
 
 
 def activation_issues(d, catalog=CATALOG):
