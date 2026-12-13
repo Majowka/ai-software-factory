@@ -3,7 +3,7 @@
 # Opens one small real task (size S) in the sandbox repository CANARY_REPO, lets the factory implement and review it, and asserts on
 # the run (the same run-log entry the run-pruner writes, built here from the PipelineRun and its TaskRuns, so no wait for the R2 log):
 #   time (comment `@ai implement` -> end of the independent review) <= MAX_TOTAL_S, the implement run succeeded, the size reached the run
-#   (tsize=s, human), tools.by.lsp > 0, no refused tool call (tools.denied = 0), no Monitor/sleep wait (tools.waits = 0), the independent
+#   (tsize=s, human), tools.by.lsp > 0 (not asked of agy, which has no Claude LSP plugins), no refused tool call (tools.denied = 0), no Monitor/sleep wait (tools.waits = 0), the independent
 #   review run (pr-review-agent) ran and succeeded.
 # Only `@ai implement` starts an agent run on the issue (`@ai size s` is a reserved command that starts none, agents/reconcile/commands.sh), and `start` is taken after the size comment.
 # Result: a JSON line in the log, a commit status `factory/canary` on the head of STATUS_REPO's default branch (the gate of the next pin, set by
@@ -29,10 +29,12 @@ canary_verdict() {
     ($impl[0] // {}) as $i | ($rev[0] // null) as $r
     | ([($i.agents // [])[] | select(.task == "implement")] | first // {}) as $a
     | ($a.tools // {}) as $t
+    # the runner that did the work is the last entry of `ran`; `engine` is only the routing choice (agy can fall back to Claude / OpenCode)
+    | ((($a.ran // []) | last) // $a.engine // "" | startswith("agy")) as $agy
     | [ (if $i.result != "succeeded" then "implement-" + ($i.result // "missing") else empty end),
         (if $total > $max then "time" else empty end),
         (if ($i.size // "") != "s" or ($i.size_src // "") != "human" then "size" else empty end),
-        (if ($t.by.lsp // 0) <= 0 then "lsp" else empty end),
+        (if ($agy | not) and ($t.by.lsp // 0) <= 0 then "lsp" else empty end),
         (if ($t.denied // 0) > 0 then "denied" else empty end),
         (if ($t.waits // 0) > 0 then "waits" else empty end),
         (if $r == null then "review-missing" elif $r.result != "succeeded" then "review-" + ($r.result // "missing") else empty end) ]
