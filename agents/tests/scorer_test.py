@@ -289,6 +289,18 @@ class T(unittest.TestCase):
         finally:
             S.s3_get = orig
 
+    def test_no_tool_calls_means_no_judge_call(self):
+        key = f"debug/2026/12/10/{UID}/implement-claude.jsonl.gz"
+        empty = json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "You've hit your weekly limit"}]}})
+        orig = S.s3_get
+        S.s3_get = lambda *a, **k: gzip.compress(empty.encode())
+        called = []
+        try:
+            r = S.score_run(FakeLog([key]), entry(), {}, lambda c, **k: called.append(c))
+        finally:
+            S.s3_get = orig
+        self.assertEqual((r["status"], r["tool_calls"], called), ("no_activity", 0, []))
+
     def test_cap_counts_judge_calls_even_when_writes_fail(self):
         import io
         now = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)

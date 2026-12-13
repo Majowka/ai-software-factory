@@ -268,6 +268,9 @@ def score_run(log, entry, env=os.environ, run=subprocess.run, nonce=None, state=
         return out
     digest, calls = build_digest("\n".join(texts), entry)
     out["tool_calls"] = calls
+    if calls == 0:  # an agent that made no tool call (a failed run: a limit, rc=1) has nothing for the judge: no call, no tokens
+        out["status"] = "no_activity"
+        return out
     prompt = judge_prompt(rtype, digest, nonce or secrets.token_hex(6))
     res, tried, raised = None, [], False
     for eng in [x.strip() for x in env.get("JUDGE_ENGINES", "opencode-free,claude").split(",")]:
