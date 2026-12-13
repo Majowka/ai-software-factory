@@ -73,7 +73,9 @@ these that you could not verify, instead of leaving it out.
 
 1. **Correctness**: logic errors, wrong conditions, off-by-one, null / empty / error paths, races, resource leaks,
    wrong error handling, broken behaviour for existing callers, data migrations that lose or corrupt data, changes
-   that do not do what the description says.
+   that do not do what the description says. For documentation changes that state runtime defaults (e.g. `DRY_RUN`,
+   `observe`/`enforce` modes, supported labels or flags), verify those claims against the actual manifests and scripts
+   in `/workspace/repo`.
 2. **Security**: injection (SQL, shell, template), authn/authz checks missing or bypassed, secrets in code or logs,
    unsafe deserialization, path traversal, SSRF, overly broad permissions, unvalidated input crossing a trust boundary.
 3. **Match with the issue**: does the PR solve the linked issue completely? Name any requirement of the issue that

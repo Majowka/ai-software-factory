@@ -18,3 +18,11 @@ description: "Write and verify Bash scripts safely: use set -euo pipefail, quote
    first `FAIL` line and keep temp files inside `mktemp -d` cleaned up via `trap`.
 5. **Keep scripts portable and non-destructive.** Use `local` inside functions, avoid unnecessary subshells or `eval`,
    and never hardcode host paths or credentials when environment variables or `repo_root` derivation are used.
+6. **Watch `EXIT` traps, `pipefail` + `grep -q`, and `read` field splitting.**
+   - Variables read by `trap cleanup EXIT` must be script-scoped (not `local` inside `main()`), because `local` variables
+     go out of scope before the `EXIT` trap runs on normal function return.
+   - Under `set -o pipefail`, avoid `grep -q` on pipes whose writer may output more data (early exit triggers `SIGPIPE`
+     and fails the pipeline); drain with `grep ... >/dev/null` instead.
+   - When sanitizing fields for `while read -r a b rest`, do not replace `\r`/`\n` with spaces in fields before `rest`
+     (a space splits the field and leaks its tail into `rest`); replace whitespace with `-`/`_`, or use structured JSON/NUL
+     parsing (note: even `IFS=$'\t' read -r` collapses consecutive tabs when a middle field is empty).
