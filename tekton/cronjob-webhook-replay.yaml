@@ -27,8 +27,12 @@ spec:
               configMap:
                 name: webhook-replay
             - name: config
-              configMap:
-                name: agent-config
+              projected:
+                sources:
+                  - configMap:
+                      name: agent-config
+                  - configMap:
+                      name: agent-config-ops
           containers:
             - name: replay
               image: ghcr.io/majowka/factory-agent:latest

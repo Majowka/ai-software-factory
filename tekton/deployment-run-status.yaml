@@ -71,5 +71,9 @@ spec:
           configMap:
             name: run-status
         - name: config
-          configMap:
-            name: agent-config
+          projected:
+            sources:
+              - configMap:
+                  name: agent-config
+              - configMap:
+                  name: agent-config-ops

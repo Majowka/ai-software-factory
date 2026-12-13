@@ -7,9 +7,9 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 fails=0
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
-python3 - "$repo_root/agents/configmap-agent-config.yaml" "$tmp/regression-test.sh" <<'PY'
-import sys, yaml
-open(sys.argv[2], "w").write(yaml.safe_load(open(sys.argv[1]))["data"]["regression-test.sh"].replace("/workspace/agent-labels", sys.argv[2] + ".agent-labels"))
+python3 - "$repo_root/agents/agent-config/regression-test.sh" "$tmp/regression-test.sh" <<'PY'
+import sys
+open(sys.argv[2], "w").write(open(sys.argv[1]).read().replace("/workspace/agent-labels", sys.argv[2] + ".agent-labels"))
 PY
 export FACTORY_CONFIG_PY="$repo_root/agents/factory-config/factory_config.py" FACTORY_BUNDLE_DIR="$tmp/bundle"
 bundle() { python3 - "$repo_root/agents/factory-config" "$FACTORY_BUNDLE_DIR" "$@" <<'PY'

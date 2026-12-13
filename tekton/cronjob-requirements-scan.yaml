@@ -22,8 +22,12 @@ spec:
           restartPolicy: Never
           volumes:
             - name: config
-              configMap:
-                name: agent-config
+              projected:
+                sources:
+                  - configMap:
+                      name: agent-config
+                  - configMap:
+                      name: agent-config-ops
           containers:
             - name: scan
               image: ghcr.io/majowka/factory-agent:latest

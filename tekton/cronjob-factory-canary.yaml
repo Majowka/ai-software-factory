@@ -29,8 +29,12 @@ spec:
               configMap:
                 name: factory-canary
             - name: config
-              configMap:
-                name: agent-config
+              projected:
+                sources:
+                  - configMap:
+                      name: agent-config
+                  - configMap:
+                      name: agent-config-ops
           containers:
             - name: canary
               image: ghcr.io/majowka/factory-agent:latest

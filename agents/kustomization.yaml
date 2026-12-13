@@ -2,7 +2,7 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-  - configmap-agent-config.yaml
+  - agent-config
   - skills
   - run-status
   - reconcile

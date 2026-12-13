@@ -4,8 +4,8 @@
 set -uo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
-cm="$repo_root/agents/configmap-agent-config.yaml"
-key() { awk -v k="$1" '$0 == "  " k ": |" { inside = 1; next } inside && /^  [^ ]/ { inside = 0 } inside { sub(/^    /, ""); print }' "$cm"; }
+cm="$repo_root/agents/agent-config"
+key() { cat "$cm/$1"; }
 key stub-scan.sh > "$w/stub-scan.sh"
 fails=0
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }

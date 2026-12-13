@@ -10,16 +10,10 @@ cd "$repo_root"
 export LC_ALL="${PR_META_TEST_LC_ALL:-C}"
 export LANG="$LC_ALL"
 
-config="agents/configmap-agent-config.yaml"
-[ -f "$config" ] || { echo "missing $config" >&2; exit 1; }
-
-# Extract the pr-meta.sh block from the ConfigMap (4-space-indented literal scalar at 2-space key indentation).
-pr_meta_script="$(awk '
-  /^  pr-meta\.sh: \|/ { inside = 1; next }
-  inside && /^  [^ ]/ { inside = 0 }
-  inside { sub(/^    /, ""); print }
-' "$config")"
-[ -n "$pr_meta_script" ] || { echo "could not extract pr-meta.sh from $config" >&2; exit 1; }
+config="agents/agent-config"
+[ -f "$config/pr-meta.sh" ] || { echo "missing $config/pr-meta.sh" >&2; exit 1; }
+pr_meta_script="$(cat "$config/pr-meta.sh")"
+[ -n "$pr_meta_script" ] || { echo "empty $config/pr-meta.sh" >&2; exit 1; }
 
 # pr_meta hardcodes /workspace/out/pr.txt, so use the real path and restore whatever was there.
 out_dir=/workspace/out
@@ -76,12 +70,8 @@ pr_meta "feat: fallback title"
 
 # pr_body marks a pull request that must not be auto-merged (partial change, or the verify step left remarks): the
 # independent review still runs and reads the marker to keep auto-merge off
-pr_body_script="$(awk '
-  /^  pr-body\.sh: \|/ { inside = 1; next }
-  inside && /^  [^ ]/ { inside = 0 }
-  inside { sub(/^    /, ""); print }
-' "$config")"
-[ -n "$pr_body_script" ] || fail "could not extract pr-body.sh from $config"
+pr_body_script="$(cat "$config/pr-body.sh")"
+[ -n "$pr_body_script" ] || fail "missing $config/pr-body.sh"
 # shellcheck disable=SC1090
 source <(printf '%s\n' "$pr_body_script")
 marker='<!-- factory:no-auto-merge -->'

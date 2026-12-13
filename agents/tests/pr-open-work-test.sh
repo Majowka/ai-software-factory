@@ -8,12 +8,7 @@ fail=0
 ok() { echo "ok   $*"; }
 bad() { echo "FAIL $*"; fail=1; }
 
-python3 - "$repo_root" "$w" <<'PY'
-import sys, yaml
-root, w = sys.argv[1:3]
-d = next(x for x in yaml.safe_load_all(open(root + "/agents/configmap-agent-config.yaml")) if x and x.get("kind") == "ConfigMap" and "pr-open-work.sh" in x.get("data", {}))["data"]
-open(w + "/pr-open-work.sh", "w").write(d["pr-open-work.sh"])
-PY
+cp "$repo_root/agents/agent-config/pr-open-work.sh" "$w/pr-open-work.sh"
 mkdir -p "$w/bin"
 cat > "$w/bin/gh" <<'STUB'
 #!/usr/bin/env bash
@@ -90,12 +85,7 @@ case "$*" in
 esac
 STUB
 run; grep -q '\[thread PRRT_a\] a/b.go:12' "$w/out.md" && jq -e 'map(.id) == ["PRRT_a","PRRT_b"]' "$w/out.md.threads.json" >/dev/null && ok "report names thread ids; threads.json lists them" || bad "thread ids"
-python3 - "$repo_root" "$w" <<'PYX'
-import sys, yaml
-root, w = sys.argv[1:3]
-d = next(x for x in yaml.safe_load_all(open(root + "/agents/configmap-agent-config.yaml")) if x and x.get("kind") == "ConfigMap" and "pr-thread-replies.sh" in x.get("data", {}))["data"]
-open(w + "/pr-thread-replies.sh", "w").write(d["pr-thread-replies.sh"])
-PYX
+cp "$repo_root/agents/agent-config/pr-thread-replies.sh" "$w/pr-thread-replies.sh"
 cat > "$FIX/replies.json" <<'J'
 [{"thread":"PRRT_a","status":"fixed","reply":"added the nil check in b.go"},
  {"thread":"PRRT_b","status":"declined","reply":"naming follows the module"},

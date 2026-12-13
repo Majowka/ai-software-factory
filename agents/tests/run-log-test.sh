@@ -5,8 +5,7 @@
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
-awk '/^  run-log\.sh: \|/ { inside = 1; next } inside && /^  [^ ]/ { inside = 0 } inside { sub(/^    /, ""); print }' \
-  "$repo_root/agents/configmap-agent-config.yaml" > "$w/run-log.sh"
+cp "$repo_root/agents/agent-config/run-log.sh" "$w/run-log.sh"
 source "$w/run-log.sh"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 

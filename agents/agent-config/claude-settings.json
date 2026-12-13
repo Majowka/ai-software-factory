@@ -1,0 +1,34 @@
+{
+  "permissions": {
+    "allow": ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Skill", "Task", "TodoWrite", "LSP"],
+    "deny": [
+      "Bash(git commit:*)",
+      "Bash(git push:*)",
+      "Bash(gh:*)",
+      "Bash(sleep *)",
+      "Monitor",
+      "TaskOutput",
+      "TaskStop",
+      "WebFetch",
+      "WebSearch"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash /config/deny-source-print.sh"}, {"type": "command", "command": "bash /config/deny-full-suite.sh"}]},
+      {"matcher": "LSP", "hooks": [{"type": "command", "command": "bash /config/lsp-gate.sh mark"}]},
+      {"matcher": "Edit|Write|MultiEdit", "hooks": [{"type": "command", "command": "bash /config/lsp-gate.sh gate"}]},
+      {"matcher": "Read", "hooks": [{"type": "command", "command": "bash /config/read-guard.sh"}]},
+      {"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash", "hooks": [{"type": "command", "command": "bash /config/deny-workflow-edit.sh"}]}
+    ],
+    "PostToolUse": [
+      {"matcher": "Read", "hooks": [{"type": "command", "command": "bash /config/lsp-gate.sh hint"}]}
+    ]
+  },
+  "env": {
+    "DISABLE_AUTOUPDATER": "1",
+    "DISABLE_TELEMETRY": "1",
+    "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
+    "ENABLE_TOOL_SEARCH": "false"
+  }
+}

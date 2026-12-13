@@ -32,8 +32,12 @@ spec:
               configMap:
                 name: standing-config
             - name: agent-config
-              configMap:
-                name: agent-config
+              projected:
+                sources:
+                  - configMap:
+                      name: agent-config
+                  - configMap:
+                      name: agent-config-ops
           containers:
             - name: detect
               image: ghcr.io/majowka/factory-agent:latest

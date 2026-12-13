@@ -15,7 +15,7 @@ bad() { echo "FAIL $1"; fails=$((fails + 1)); }
 python3 - "$repo_root" "$w" <<'PY'
 import sys, yaml
 root, w = sys.argv[1], sys.argv[2]
-open(f"{w}/requirements-lib.sh", "w").write(yaml.safe_load(open(f"{root}/agents/configmap-agent-config.yaml"))["data"]["requirements-lib.sh"])
+open(f"{w}/requirements-lib.sh", "w").write(open(f"{root}/agents/agent-config/requirements-lib.sh").read())
 cj = yaml.safe_load(open(f"{root}/tekton/cronjob-requirements-scan.yaml"))
 open(f"{w}/scan.sh", "w").write(cj["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["args"][0])
 t = yaml.safe_load(open(f"{root}/tekton/task-authorize-author.yaml"))

@@ -93,8 +93,22 @@ spec:
         description: 'Mode auto: the fix round to start ({id, url, title, base, round, max}), sent by send-event'
       volumes:
       - name: config
-        configMap:
-          name: agent-config
+        projected:
+          sources:
+          - configMap:
+              name: agent-config
+          - configMap:
+              name: agent-config-runtime
+          - configMap:
+              name: agent-config-ops
+          - configMap:
+              name: agent-config-guards
+          - configMap:
+              name: agent-config-review
+          - configMap:
+              name: agent-config-verify
+          - configMap:
+              name: agent-config-repo-mesh-manager
       - name: code-review-skill
         configMap:
           name: code-review-skill
@@ -1053,8 +1067,12 @@ spec:
         type: string
       volumes:
       - name: config
-        configMap:
-          name: agent-config
+        projected:
+          sources:
+          - configMap:
+              name: agent-config
+          - configMap:
+              name: agent-config-ops
       steps:
       - name: send
         image: ghcr.io/majowka/factory-agent:latest

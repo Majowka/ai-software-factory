@@ -6,12 +6,7 @@ w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
 fail=0
 ok() { echo "ok   $*"; }
 bad() { echo "FAIL $*"; fail=1; }
-python3 - "$repo_root" "$w" <<'PY'
-import sys, yaml
-root, w = sys.argv[1:3]
-d = next(x for x in yaml.safe_load_all(open(root + "/agents/configmap-agent-config.yaml")) if x and x.get("kind") == "ConfigMap" and "issue-branch.sh" in x.get("data", {}))["data"]
-open(w + "/issue-branch.sh", "w").write(d["issue-branch.sh"])
-PY
+cp "$repo_root/agents/agent-config/issue-branch.sh" "$w/issue-branch.sh"
 mkdir -p "$w/bin"
 cat > "$w/bin/gh" <<'STUB'
 #!/usr/bin/env bash

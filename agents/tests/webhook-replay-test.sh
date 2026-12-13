@@ -154,8 +154,7 @@ grep -q 'delivery list cut at MAX_PAGES=1: reached ' "$w/out11.txt" && grep -q '
   && ok "a cut list says how far it reached" || bad "cut list: $(cat "$w/out11.txt")"
 
 # ------------------------------------------------------------------------------------------- App JWT
-cm="$repo_root/agents/configmap-agent-config.yaml"
-python3 -c 'import sys,yaml; print(yaml.safe_load(open(sys.argv[1]))["data"]["gh-app-token.sh"], end="")' "$cm" > "$w/gh-app-token.sh"
+cp "$repo_root/agents/agent-config/gh-app-token.sh" "$w/gh-app-token.sh"
 openssl genrsa -traditional -out "$w/key.pem" 2048 2>/dev/null
 out="$(GH_APP_JWT_ONLY=1 GITHUB_APP_ID=42 GITHUB_APP_PRIVATE_KEY="$(cat "$w/key.pem")" bash "$w/gh-app-token.sh" 2>&1)"
 if [[ "$out" =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]] \

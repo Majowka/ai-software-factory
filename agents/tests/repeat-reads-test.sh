@@ -4,9 +4,9 @@
 set -uo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
-python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w" <<'PY'
-import sys, re, yaml
-s = yaml.safe_load(open(sys.argv[1]))["data"]["agent-run.sh"]
+python3 - "$repo_root/agents/agent-config/agent-run.sh" "$w" <<'PY'
+import sys, re
+s = open(sys.argv[1]).read()
 m = re.search(r"^tool_summary\(\) \{\n.*?^\}\n", s, re.S | re.M)
 open(sys.argv[2] + "/fn.sh", "w").write(m.group(0))
 PY
@@ -27,11 +27,10 @@ out="$(tool_summary)"
 [ "$(jq -c '.denied' <<<"$out")" = 2 ] || { echo "FAIL denied: $out" >&2; exit 1; }
 echo "ok: only reads of an overlapping range count as repeats; refused attempts are left out, bash ranges count"
 # the refusal text of deny-full-suite.sh must match the pattern that counts tools.denied (agent-run.sh, tool_calls_claude)
-python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w" <<'PY'
-import sys, re, yaml
-d = yaml.safe_load(open(sys.argv[1]))["data"]
-pat = re.search(r'select\(test\("([^"]+)"; "i"\)\)', d["agent-run.sh"]).group(1)
-hook = d["deny-full-suite.sh"]
+python3 - "$repo_root/agents/agent-config" "$w" <<'PY'
+import os, sys, re
+pat = re.search(r'select\(test\("([^"]+)"; "i"\)\)', open(os.path.join(sys.argv[1], "agent-run.sh")).read()).group(1)
+hook = open(os.path.join(sys.argv[1], "deny-full-suite.sh")).read()
 reason = re.search(r'permissionDecisionReason: \("(.*?)"\)', hook, re.S)
 txt = re.sub(r'" \+ \$\w+ \+ "', " x ", reason.group(0))
 assert re.search(pat, txt, re.I), "deny-full-suite refusal does not match the denied pattern: " + pat

@@ -31,8 +31,12 @@ spec:
       description: The login the run is authorized as.
   volumes:
     - name: config
-      configMap:
-        name: agent-config
+      projected:
+        sources:
+          - configMap:
+              name: agent-config
+          - configMap:
+              name: agent-config-ops
   steps:
     - name: check
       image: ghcr.io/majowka/factory-agent:latest

@@ -1,0 +1,80 @@
+# Builds the split agent-config ConfigMaps from standalone files so every ConfigMap stays well
+# below Kubernetes's 256 KiB (262,144 B) last-applied-configuration annotation limit (#287).
+# No name suffix hash: Tekton Pipelines, Tasks, Deployments and CronJobs mount them via projected
+# volumes by name, and ConfigMap/agent-config preserves its name for external gitops patches.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: agents
+generatorOptions:
+  disableNameSuffixHash: true
+configMapGenerator:
+  - name: agent-config
+    files:
+      - routing.env
+      - review.env
+      - skills.env
+      - factory-config.env
+      - telemetry.env
+  - name: agent-config-runtime
+    files:
+      - agent-run.sh
+      - agent-policy.sh
+      - llm-slot.sh
+      - agent-home.sh
+      - proc-sweep.sh
+      - agent-commits.sh
+  - name: agent-config-ops
+    files:
+      - gh-app-token.sh
+      - run-log.sh
+      - run-resume.sh
+      - run-note.sh
+      - debug-scrub.sh
+      - factory-event.sh
+      - factory-overlay.sh
+      - factory-protected.sh
+      - requirements-lib.sh
+  - name: agent-config-guards
+    files:
+      - opencode.json
+      - opencode-isolated.json
+      - claude-settings.json
+      - agy-settings.json
+      - bash-guard.py
+      - workflow-guard-safe.py
+      - dep-downgrade-guard.py
+      - deny-source-print.sh
+      - deny-full-suite.sh
+      - deny-workflow-edit.sh
+      - lsp-gate.sh
+      - read-guard.sh
+      - deny-reread.sh
+  - name: agent-config-review
+    files:
+      - review-publish.sh
+      - review-gate.sh
+      - review-cite.sh
+      - review-spec-origin.sh
+      - plan-spec.sh
+      - triage-spec.sh
+      - pr-body.sh
+      - pr-meta.sh
+      - publish-harden.sh
+      - usage-footer.sh
+      - usage-footer-total.sh
+      - pr-open-work.sh
+      - pr-thread-replies.sh
+      - pr-review-settled.sh
+      - issue-branch.sh
+      - empty-fix.sh
+      - ci-failures.sh
+  - name: agent-config-verify
+    files:
+      - test-env.sh
+      - regression-test.sh
+      - stub-scan.sh
+  - name: agent-config-repo-mesh-manager
+    files:
+      - verify--majowka--mesh-manager.sh
+      - openapi-snapshot--majowka--mesh-manager.sh
+      - ci-known--majowka--mesh-manager.txt

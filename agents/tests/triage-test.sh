@@ -21,12 +21,9 @@ bad() { echo "FAIL $1"; fails=$((fails + 1)); }
 check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 
 export AGENT_CONFIG_DIR="$tmp/config"; mkdir -p "$AGENT_CONFIG_DIR"
-python3 - "$repo_root/agents/configmap-agent-config.yaml" "$AGENT_CONFIG_DIR" <<'PY'
-import sys, yaml
-data = yaml.safe_load(open(sys.argv[1]))["data"]
-for key in ("plan-spec.sh", "triage-spec.sh", "routing.env"):
-    open(f"{sys.argv[2]}/{key}", "w").write(data[key])
-PY
+for key in plan-spec.sh triage-spec.sh routing.env; do
+  cp "$repo_root/agents/agent-config/$key" "$AGENT_CONFIG_DIR/$key"
+done
 
 # plan_post_questions works in /workspace like the pipeline: keep whatever was there
 mkdir -p /workspace/out
@@ -233,7 +230,7 @@ check "planner: stale spec noted" 'grep -q "changed after this specification" "$
 ( set -a; source "$AGENT_CONFIG_DIR/routing.env"; set +a
   check "routing: triage falls back to Claude on a used-up OpenCode limit (default)" '[ -z "${LLM_QUOTA_FALLBACK_TRIAGE:-}" ] && [ "$LLM_QUOTA_FALLBACK" = claude ]'
   check "routing: triage is resumed" '[[ " $RUN_RESUME_PIPELINES " == *" triage-agent "* ]]' ) || fails=$((fails + 1))
-grep -q '"$(pick LLM_QUOTA_FALLBACK claude)" = claude' "$repo_root/agents/configmap-agent-config.yaml" \
+grep -q '"$(pick LLM_QUOTA_FALLBACK claude)" = claude' "$repo_root/agents/agent-config/agent-run.sh" \
   && ok "agent-run: quota fallback looked up per task" || bad "agent-run: quota fallback looked up per task"
 
 # The issue-agent questions footer is unchanged by the footer parameter

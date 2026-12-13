@@ -7,9 +7,9 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
 fails=0
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
-cm="$repo_root/agents/configmap-agent-config.yaml"
-awk '/^    router_remaining\(\) \{/ { on = 1 } on && /^    if \[ "\$\(pick ROUTER off\)" = on \]/ { exit } on { sub(/^    /, ""); print }' "$cm" > "$w/router.sh"
-check "the guard: no label, no fixed engine (nofb, AGENT_ENGINE_FIXED), no factory.yaml engine" 'grep -q "pick ROUTER off)\" = on \] && \[ -z \"\${label:-}\" \] && \[ -z \"\$nofb\" \] && \[ -z \"\${AGENT_ENGINE_FIXED:-}\" \] && \[ -z \"\${fc_engine:-}\" \]" "$cm"'
+cm="$repo_root/agents/agent-config"
+awk '/^router_remaining\(\) \{/ { on = 1 } on && /^if \[ "\$\(pick ROUTER off\)" = on \]/ { exit } on { print }' "$cm/agent-run.sh" > "$w/router.sh"
+check "the guard: no label, no fixed engine (nofb, AGENT_ENGINE_FIXED), no factory.yaml engine" 'grep -q "pick ROUTER off)\" = on \] && \[ -z \"\${label:-}\" \] && \[ -z \"\$nofb\" \] && \[ -z \"\${AGENT_ENGINE_FIXED:-}\" \] && \[ -z \"\${fc_engine:-}\" \]" "$cm/agent-run.sh"'
 check "router functions found" '[ -s "$w/router.sh" ] && grep -q "^router_pick()" "$w/router.sh"'
 mkdir -p "$w/bin" "$w/home"
 export HOME="$w/home" PATH="$w/bin:$PATH"
@@ -92,7 +92,7 @@ check "router_remaining agy removes the private temp HOME when AGY_AUTH fails to
   '[ "$r" = 0 ] && [ -z "$(ls -A "$w/agy-tmp")" ]'
 
 # --- review_engine_route (review-gate.sh): the reviewer is the best engine other than the implementing one -------------------------
-awk '/^    review_engine_route\(\) \{/ { on = 1 } on { sub(/^    /, ""); print } on && /^}$/ { exit }' "$cm" > "$w/rev.sh"
+awk '/^review_engine_route\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/review-gate.sh" > "$w/rev.sh"
 check "review_engine_route found" '[ -s "$w/rev.sh" ] && grep -q "^review_engine_route()" "$w/rev.sh"'
 mkdir -p "$w/cfg"
 printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_SOFT=0.4\nROUTER_REVIEW_SPEED_AGY=1.2\n' > "$w/cfg/routing.env"
@@ -117,9 +117,9 @@ printf 'ROUTER=on\nROUTER_REVIEW=off\n' > "$w/cfg/routing.env"
 check "review: ROUTER_REVIEW off: the default reviewer" '[ "$(B_OC=1 rv claude opencode)" = opencode ]'
 
 # --- agy bug regressions (issue #426): empty /usage, cached /usage, stall_guard raw/err + prune, agy policy prompt, isolated prompt copy ---
-awk '/^    agy_quota_re=/ { on = 1 } on && /^    # Router / { exit } on { sub(/^    /, ""); print }' "$cm" > "$w/run_agy.sh"
-awk '/^    stall_guard_start\(\) \{/ { on = 1 } on && /^    # classify_failure / { exit } on { sub(/^    /, ""); print }' "$cm" > "$w/stall.sh"
-awk '$0 == "  agent-policy.sh: |" { on = 1; next } on && /^  [^ ]/ { exit } on { sub(/^    /, ""); print }' "$cm" > "$w/policy.sh"
+awk '/^agy_quota_re=/ { on = 1 } on && /^# Router / { exit } on { print }' "$cm/agent-run.sh" > "$w/run_agy.sh"
+awk '/^stall_guard_start\(\) \{/ { on = 1 } on && /^# classify_failure / { exit } on { print }' "$cm/agent-run.sh" > "$w/stall.sh"
+cp "$cm/agent-policy.sh" "$w/policy.sh"
 check "agy helpers extracted" '[ -s "$w/run_agy.sh" ] && [ -s "$w/stall.sh" ] && [ -s "$w/policy.sh" ]'
 
 cat > "$w/agy_env.sh" <<'AE'

@@ -11,10 +11,10 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 w="$(mktemp -d)"; [ -n "${KEEP:-}" ] || trap 'rm -rf "$w"' EXIT
 fails=0
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
-cm="$repo_root/agents/configmap-agent-config.yaml"
+cm="$repo_root/agents/agent-config"
 # a killed process whose parent is gone may stay a zombie in a container without an init: that is not alive
 alive() { local st; st="$(awk '{print $3}' "/proc/$1/stat" 2>/dev/null)"; [ -n "$st" ] && [ "$st" != Z ]; }
-key() { awk -v k="$1" '$0 == "  " k ": |" { inside = 1; next } inside && /^  [^ ]/ { inside = 0 } inside { sub(/^    /, ""); print }' "$cm"; }
+key() { cat "$cm/$1"; }
 
 mkdir -p "$w/bin" "$w/home"
 rm -f "$w/realpy"; printf '#!/usr/bin/env bash\nexit 0\n' > "$w/realpy"; chmod 755 "$w/realpy"

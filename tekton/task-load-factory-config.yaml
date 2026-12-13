@@ -36,8 +36,12 @@ spec:
       optional: true
   volumes:
     - name: config
-      configMap:
-        name: agent-config
+      projected:
+        sources:
+          - configMap:
+              name: agent-config
+          - configMap:
+              name: agent-config-ops
   steps:
     - name: load
       image: ghcr.io/majowka/factory-agent:latest

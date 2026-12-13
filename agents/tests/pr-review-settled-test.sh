@@ -6,12 +6,7 @@ w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
 fail=0
 ok() { echo "ok   $*"; }
 bad() { echo "FAIL $*"; fail=1; }
-python3 - "$repo_root" "$w" <<'PY'
-import sys, yaml
-root, w = sys.argv[1:3]
-d = next(x for x in yaml.safe_load_all(open(root + "/agents/configmap-agent-config.yaml")) if x and x.get("kind") == "ConfigMap" and "pr-review-settled.sh" in x.get("data", {}))["data"]
-open(w + "/s.sh", "w").write(d["pr-review-settled.sh"])
-PY
+cp "$repo_root/agents/agent-config/pr-review-settled.sh" "$w/s.sh"
 mkdir -p "$w/bin"
 printf '#!/usr/bin/env bash\n[ -f "$FIX/fail" ] && exit 1\ncat "$FIX/reviews.json"\n' > "$w/bin/gh"; chmod +x "$w/bin/gh"
 export PATH="$w/bin:$PATH" FIX="$w/fix"; mkdir -p "$FIX"

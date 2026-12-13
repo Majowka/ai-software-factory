@@ -2,10 +2,10 @@
 # Regression test for pem_normalize in gh-app-token.sh (agents/configmap-agent-config.yaml).
 # Run from the repository root: bash agents/tests/test-gh-app-token.sh
 set -uo pipefail
-cm=agents/configmap-agent-config.yaml
+cm=agents/agent-config/gh-app-token.sh
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
-# Extract the real pem_normalize function from the gh-app-token.sh block
-sed -n '/^  gh-app-token.sh: |/,/^  [a-z-]*\.sh: |\|^  # /p' "$cm" | sed -n '/^    pem_normalize() {/,/^    }/p' | sed -E 's/^    //' > "$tmp/fn.sh"
+# Extract the real pem_normalize function from gh-app-token.sh
+sed -n '/^pem_normalize() {/,/^}/p' "$cm" > "$tmp/fn.sh"
 [ -s "$tmp/fn.sh" ] || { echo "cannot extract pem_normalize"; exit 2; }
 # shellcheck disable=SC1090
 source "$tmp/fn.sh"
@@ -29,7 +29,7 @@ for t in p1 p8; do
   check "$t body only" "$(body "$f")"
 done
 # Narrowed token (GH_APP_TOKEN_REPOSITORY_IDS / GH_APP_TOKEN_PERMISSIONS): the request body, and the full token when refused
-awk '/^  gh-app-token.sh: \|/ { on = 1; next } on && /^  [^ ]/ { exit } on { sub(/^    /, ""); print }' "$cm" > "$tmp/tok.sh"
+cp "$cm" "$tmp/tok.sh"
 mkdir -p "$tmp/bin"
 cat > "$tmp/bin/curl" <<'STUB'
 #!/usr/bin/env bash

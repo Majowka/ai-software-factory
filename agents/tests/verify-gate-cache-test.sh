@@ -6,8 +6,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 w="$(mktemp -d)"; [ -n "${KEEP:-}" ] || trap 'rm -rf "$w"' EXIT
 fails=0
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
-cm="$repo_root/agents/configmap-agent-config.yaml"
-awk '$0 == "  verify--majowka--mesh-manager.sh: |" { inside = 1; next } inside && /^  [^ ]/ { inside = 0 } inside { sub(/^    /, ""); print }' "$cm" > "$w/script-under-test.sh"
+cp "$repo_root/agents/agent-config/verify--majowka--mesh-manager.sh" "$w/script-under-test.sh"
 # the functions under test: record, then gate_key and run_gate (up to skip_gate)
 {
   echo 'declare -a G_NAME G_STATUS G_SECS G_NOTE'

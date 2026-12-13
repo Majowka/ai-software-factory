@@ -6,8 +6,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 ok() { echo "ok: $*"; }
-awk '$0 == "  empty-fix.sh: |" { inside = 1; next } inside && /^  [^ ]/ { inside = 0 } inside { sub(/^    /, ""); print }' \
-  "$repo_root/agents/configmap-agent-config.yaml" > "$w/empty-fix.sh"
+cp "$repo_root/agents/agent-config/empty-fix.sh" "$w/empty-fix.sh"
 [ -s "$w/empty-fix.sh" ] || fail "empty-fix.sh not found in the agent-config"
 source "$w/empty-fix.sh"
 cls() { printf '%s\n' "$1" > "$w/sum"; printf '%s\n' "$2" > "$w/fail"; empty_fix_class "$w/sum" "$w/fail"; }

@@ -690,7 +690,8 @@ class ExemptAndPinTest(unittest.TestCase):
 
     def test_gate_and_tekton_stay_protected(self):
         for path in ["agents/approve-gate/approve_gate.py", "agents/tests/approve_gate_test.py", "agents/Dockerfile",
-                     "tekton/x.yaml", "agents/configmap-agent-config.yaml", "agents/reconcile/reconcile.sh",
+                     "tekton/x.yaml", "agents/agent-config/routing.env", "agents/agent-config/agent-run.sh",
+                     "agents/reconcile/reconcile.sh",
                      "agents/skills/../approve-gate/approve_gate.py"]:
             self.assertEqual(g.decide_class([path], [], True, False, (), self.FACTORY), "B", path)
         self.assertEqual(g.decide_class(["agents/skills/a.md", "tekton/x.yaml"], [], True, False, (), self.FACTORY), "B")

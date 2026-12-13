@@ -8,8 +8,8 @@
 set -uo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
-cm="$repo_root/agents/configmap-agent-config.yaml"
-key() { awk -v k="$1" '$0 == "  " k ": |" { inside = 1; next } inside && /^  [^ ]/ { inside = 0 } inside { sub(/^    /, ""); print }' "$cm"; }
+cm="$repo_root/agents/agent-config"
+key() { cat "$cm/$1"; }
 
 if ! unshare --pid --fork --mount-proc true 2>/dev/null; then
   echo "FAIL: unshare --pid --fork --mount-proc is not available (run as root or with user namespaces)"; exit 1

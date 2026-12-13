@@ -159,8 +159,22 @@ spec:
             mountPath: /workspace
         volumes:
           - name: config
-            configMap:
-              name: agent-config
+            projected:
+              sources:
+                - configMap:
+                    name: agent-config
+                - configMap:
+                    name: agent-config-runtime
+                - configMap:
+                    name: agent-config-ops
+                - configMap:
+                    name: agent-config-guards
+                - configMap:
+                    name: agent-config-review
+                - configMap:
+                    name: agent-config-verify
+                - configMap:
+                    name: agent-config-repo-mesh-manager
           # Learned skills (L-B0): keys <skill>.SKILL.md; optional, so a missing ConfigMap changes nothing
           - name: learned-skills
             configMap:
@@ -913,8 +927,22 @@ spec:
             mountPath: /workspace
         volumes:
           - name: config
-            configMap:
-              name: agent-config
+            projected:
+              sources:
+                - configMap:
+                    name: agent-config
+                - configMap:
+                    name: agent-config-runtime
+                - configMap:
+                    name: agent-config-ops
+                - configMap:
+                    name: agent-config-guards
+                - configMap:
+                    name: agent-config-review
+                - configMap:
+                    name: agent-config-verify
+                - configMap:
+                    name: agent-config-repo-mesh-manager
         steps:
           # Commit, push and PR reply. Mints a fresh token: the agent run may outlast the 1h token lifetime.
           - name: publish

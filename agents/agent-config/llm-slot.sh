@@ -1,0 +1,253 @@
+#!/usr/bin/env bash
+# Caps how many agent tasks talk to one engine at the same time, so the provider's rate limit is not hit (HTTP 429).
+# Source it, then: llm_slot_acquire <engine> <log>; ...run the engine...; llm_slot_release.
+# The limit per engine is LLM_SLOTS_<ENGINE> in routing.env (e.g. LLM_SLOTS_OPENCODE=3); 0 or unset = no limit.
+# Slots and the queue are Kubernetes Leases in the run's namespace (Role llm-slots): a task takes a free slot
+# llm-slot-<engine>-<i>, i < limit, or waits in the queue (ticket llm-q-<engine>-<pod>-<pid>) and gets the next free
+# slot in arrival order (FIFO). A background loop renews the lease; a pod that dies without releasing it (timeout,
+# eviction) frees it after LLM_SLOT_LEASE_SECONDS. Waiting does not count against the engine's timeout.
+# Fail-open: when the API is not reachable or the service account may not use Leases, the task runs without a slot.
+_llm_sa="${LLM_SLOT_SA_DIR:-/var/run/secrets/kubernetes.io/serviceaccount}"
+_llm_api="https://${KUBERNETES_SERVICE_HOST:-kubernetes.default.svc}:${KUBERNETES_SERVICE_PORT:-443}"
+_llm_held=""      # name of the slot lease this process holds
+_llm_hb_pid=""    # heartbeat loop
+_llm_cur=""       # file with the lease the heartbeat renews
+_llm_out=""       # temp file for Kubernetes API responses
+_llm_id=""        # lease holderIdentity
+_llm_traps_saved=""
+_llm_prev_exit_spec=""
+_llm_prev_exit_cmd=""
+_llm_prev_term_spec=""
+_llm_prev_int_spec=""
+
+_llm_trap_cmd() {
+  local spec="$1"
+  [ -n "$spec" ] || return 0
+  eval "set -- $spec"
+  [ "${2:-}" = "--" ] && printf '%s' "${3:-}"
+}
+
+_llm_install_traps() {
+  [ -z "$_llm_traps_saved" ] || return 0
+  _llm_prev_exit_spec="$(trap -p EXIT)"
+  _llm_prev_exit_cmd="$(_llm_trap_cmd "$_llm_prev_exit_spec")"
+  _llm_prev_term_spec="$(trap -p TERM)"
+  _llm_prev_int_spec="$(trap -p INT)"
+  _llm_traps_saved=1
+  trap '_llm_on_exit' EXIT
+  trap 'llm_slot_release; exit 143' TERM
+  trap 'llm_slot_release; exit 130' INT
+}
+
+_llm_restore_traps() {
+  [ -n "$_llm_traps_saved" ] || return 0
+  _llm_traps_saved=""
+  if [ -n "$_llm_prev_exit_spec" ]; then eval "$_llm_prev_exit_spec"; else trap - EXIT; fi
+  if [ -n "$_llm_prev_term_spec" ]; then eval "$_llm_prev_term_spec"; else trap - TERM; fi
+  if [ -n "$_llm_prev_int_spec" ]; then eval "$_llm_prev_int_spec"; else trap - INT; fi
+  _llm_prev_exit_spec=""; _llm_prev_exit_cmd=""; _llm_prev_term_spec=""; _llm_prev_int_spec=""
+}
+
+_llm_on_exit() {
+  local rc=$? prev="$_llm_prev_exit_cmd"
+  llm_slot_release
+  if [ -n "$prev" ]; then eval "$prev"; fi
+  return "$rc"
+}
+
+_llm_now() { date -u +%Y-%m-%dT%H:%M:%S.%6NZ; }
+
+# _llm_k <method> <path below .../leases> [json body]: prints the HTTP code, the body goes to $_llm_out
+_llm_k() {
+  curl -sS -o "$_llm_out" -w '%{http_code}' -X "$1" --max-time 20 --cacert "$_llm_sa/ca.crt" \
+    -H "Authorization: Bearer $(cat "$_llm_sa/token")" -H 'Content-Type: application/json' \
+    ${3:+--data "$3"} "${_llm_api}/apis/coordination.k8s.io/v1/namespaces/${_llm_ns}/leases$2" 2>/dev/null || echo 000
+}
+
+# _llm_lease <name> <label key> <engine>: JSON of a new lease held by this process
+_llm_lease() {
+  local t; t="$(_llm_now)"
+  jq -cn --arg n "$1" --arg k "$2" --arg e "$3" --arg id "$_llm_id" --arg t "$t" --argjson d "$_llm_dur" \
+    '{apiVersion:"coordination.k8s.io/v1",kind:"Lease",metadata:{name:$n,labels:{($k):$e}},
+      spec:{holderIdentity:$id,leaseDurationSeconds:$d,acquireTime:$t,renewTime:$t}}'
+}
+
+# jq: is a lease held and not expired? (MicroTime has a fraction that fromdateiso8601 does not read)
+_llm_jq_alive='def alive: (.spec.holderIdentity // "") != "" and
+  (((.spec.renewTime // "1970-01-01T00:00:00Z") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601)
+   + (.spec.leaseDurationSeconds // 0) > now);'
+
+# Renews the lease named in $_llm_cur every LLM_SLOT_RENEW_SECONDS while it is still ours.
+_llm_heartbeat() {
+  local name code
+  _llm_hb_spid=""
+  _llm_out=""
+  trap 'if [ -n "${_llm_hb_spid:-}" ]; then kill "$_llm_hb_spid" 2>/dev/null || true; fi; if [ -n "${_llm_out:-}" ]; then rm -f "$_llm_out"; fi' EXIT
+  trap 'exit 0' TERM INT
+  _llm_out="$(mktemp)"
+  while :; do
+    sleep "$_llm_renew" & _llm_hb_spid=$!
+    wait "$_llm_hb_spid" 2>/dev/null || break
+    _llm_hb_spid=""
+    name="$(cat "$_llm_cur" 2>/dev/null)"; [ -n "$name" ] || continue
+    code="$(_llm_k GET "/$name")"
+    [ "$code" = 200 ] || continue
+    jq -e --arg id "$_llm_id" '.spec.holderIdentity == $id' "$_llm_out" >/dev/null || continue
+    _llm_k PUT "/$name" "$(jq -c --arg t "$(_llm_now)" '.spec.renewTime = $t' "$_llm_out")" >/dev/null
+  done
+}
+
+# _llm_take <engine> <index>: takes slot <index> if it is free or expired; 0 on success
+_llm_take() {
+  local name="llm-slot-$1-$2" code
+  code="$(_llm_k GET "/$name")"
+  if [ "$code" = 404 ]; then
+    [ "$(_llm_k POST "" "$(_llm_lease "$name" ai-factory/llm-slot "$1")")" = 201 ] && { _llm_held="$name"; return 0; }
+    return 1
+  fi
+  [ "$code" = 200 ] || return 1
+  jq -e "$_llm_jq_alive"' alive' "$_llm_out" >/dev/null && return 1
+  # Free or expired: take it over; a 409 means another task was faster (resourceVersion)
+  code="$(_llm_k PUT "/$name" "$(jq -c --arg id "$_llm_id" --arg t "$(_llm_now)" --argjson d "$_llm_dur" \
+    '.spec.holderIdentity = $id | .spec.leaseDurationSeconds = $d | .spec.acquireTime = $t | .spec.renewTime = $t' "$_llm_out")")"
+  [ "$code" = 200 ] && { _llm_held="$name"; return 0; }
+  return 1
+}
+
+# _llm_tidy_slots: a slot of any engine whose holder has not renewed it for an hour (its pod died without
+# llm_slot_release: OOM kill, eviction, node loss) loses the holder, so it no longer shows as held. It was free to
+# take already (expired); a 409 means a task took it meanwhile. Every engine, since the stale slot may be of an
+# engine nobody queues for now (a used-up OpenCode while tasks run on Claude Code). Leaves $_llm_out alone.
+_llm_tidy_slots() {
+  local keep list o
+  keep="$(cat "$_llm_out" 2>/dev/null)"
+  if [ "$(_llm_k GET "?labelSelector=ai-factory%2Fllm-slot")" = 200 ]; then
+    list="$(cat "$_llm_out")"
+    while read -r o; do
+      [ -n "$o" ] && _llm_k PUT "/$(jq -r '.metadata.name' <<<"$o")" "$o" >/dev/null
+    done < <(jq -c '.items[] | select((.spec.holderIdentity // "") != "" and ((((.spec.renewTime // "1970-01-01T00:00:00Z")
+      | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) + 3600) < now)) | del(.spec.holderIdentity)' <<<"$list" 2>/dev/null)
+  fi
+  printf '%s\n' "$keep" > "$_llm_out"
+}
+
+llm_slot_acquire() { # <engine> <log>
+  local engine="$1" log="$2" var max ticket code list pos free busy i tried waited=0 last_note=0 start
+  var="LLM_SLOTS_$(printf '%s' "$engine" | tr '[:lower:]-' '[:upper:]_')"; max="${!var:-0}"
+  [ "$max" -gt 0 ] 2>/dev/null || return 0
+  _llm_dur="${LLM_SLOT_LEASE_SECONDS:-90}"; _llm_renew="${LLM_SLOT_RENEW_SECONDS:-20}"
+  if [ ! -r "$_llm_sa/token" ] || ! command -v jq >/dev/null; then
+    echo "LLM slots: no service account token or jq, running ${engine} without a slot" | tee -a "$log"; return 0
+  fi
+  _llm_ns="$(cat "$_llm_sa/namespace")"; _llm_id="${HOSTNAME:-$(hostname)}-$$"; _llm_out="$(mktemp)"
+  _llm_cur="$(mktemp)"
+  ticket="llm-q-${engine}-${_llm_id}"
+  code="$(_llm_k POST "" "$(_llm_lease "$ticket" ai-factory/llm-queue "$engine")")"
+  if [ "$code" != 201 ]; then
+    echo "LLM slots: cannot create a queue ticket (HTTP ${code}), running ${engine} without a slot" | tee -a "$log"
+    rm -f "$_llm_out" "$_llm_cur"; _llm_out=""; _llm_cur=""
+    return 0
+  fi
+  echo "$ticket" > "$_llm_cur"
+  # Short tasks (review, fix, ci-fix) go ahead of plan / implement in the queue (2026-12-07: reviews waited behind them)
+  case "${t_note:-}" in
+    *review*|*fix*) _llm_k PUT "/$ticket" "$(jq -c '.metadata.labels["ai-factory/llm-prio"] = "0"' "$_llm_out")" >/dev/null ;;
+  esac
+  _llm_tidy_slots
+  _llm_heartbeat & _llm_hb_pid=$!
+  _llm_install_traps
+  start="$(date +%s)"
+  while :; do
+    # Live tickets of this engine in arrival order; stale ones (dead pods) are skipped and deleted after an hour
+    code="$(_llm_k GET "?labelSelector=ai-factory%2Fllm-queue%3D${engine}")"
+    if [ "$code" = 200 ]; then
+      pos="$(jq -r --arg me "$ticket" "$_llm_jq_alive"' [.items[] | select(alive)] | sort_by(.metadata.labels["ai-factory/llm-prio"] // "1", .spec.acquireTime, .metadata.name)
+        | map(.metadata.name) | index($me) // 0' "$_llm_out")"
+      for t in $(jq -r '.items[] | select((((.spec.renewTime // "1970-01-01T00:00:00Z") | sub("\\.[0-9]+Z$"; "Z")
+          | fromdateiso8601) + 3600) < now) | .metadata.name' "$_llm_out"); do _llm_k DELETE "/$t" >/dev/null; done
+      code="$(_llm_k GET "?labelSelector=ai-factory%2Fllm-slot%3D${engine}")"
+    fi
+    if [ "$code" != 200 ]; then
+      echo "LLM slots: Kubernetes API answered HTTP ${code}, running ${engine} without a slot" | tee -a "$log"
+      llm_slot_release; return 0
+    fi
+    busy="$(jq -r --argjson max "$max" "$_llm_jq_alive"' [.items[] | select(alive)
+      | (.metadata.name | split("-") | last | tonumber? // 999) | select(. < $max)] | join(" ")' "$_llm_out")"
+    free=""; for ((i = 0; i < max; i++)); do [[ " $busy " == *" $i "* ]] || free="$free $i"; done
+    # Only the first <free slots> tasks in the queue may take one, so nobody overtakes an earlier task
+    if [ -n "$free" ] && [ "$pos" -lt "$(wc -w <<< "$free")" ]; then
+      tried=0
+      for i in $free; do _llm_take "$engine" "$i" && { tried=1; break; }; done
+      if [ "$tried" = 1 ]; then
+        echo "$_llm_held" > "$_llm_cur"
+        _llm_k DELETE "/$ticket" >/dev/null
+        waited=$(( $(date +%s) - start ))
+        echo "LLM slots: ${engine} slot ${_llm_held##*-} of ${max} taken after ${waited}s in the queue" | tee -a "$log"
+        return 0
+      fi
+    fi
+    if [ $(( $(date +%s) - last_note )) -ge 60 ]; then
+      last_note="$(date +%s)"
+      echo "LLM slots: waiting for ${engine} ($(wc -w <<< "$busy")/${max} busy, ${pos} ahead in the queue, $(( last_note - start ))s so far)" | tee -a "$log"
+      if declare -F run_note >/dev/null; then
+        run_note activity "${t_note:-agent}: waiting for a free ${engine} slot ($(wc -w <<< "$busy")/${max} busy, ${pos} ahead)"
+      fi
+    fi
+    # The task's deadline passed while waiting: stop queueing; the caller's out_of_time check then fails the engine call with 124
+    if [[ "${AGENT_DEADLINE:-}" =~ ^[0-9]+$ ]] && [ $(( AGENT_DEADLINE - $(date +%s) )) -lt 60 ]; then
+      echo "LLM slots: no time left before the task's deadline while waiting for ${engine}, leaving the queue" | tee -a "$log"
+      llm_slot_release; return 0
+    fi
+    sleep $(( 4 + RANDOM % 4 )) & wait $! 2>/dev/null || true
+  done
+}
+
+llm_slot_release() {
+  local name
+  if [ -n "$_llm_hb_pid" ]; then
+    kill "$_llm_hb_pid" 2>/dev/null || true
+    wait "$_llm_hb_pid" 2>/dev/null || true
+    _llm_hb_pid=""
+  fi
+  name="$( [ -n "$_llm_cur" ] && cat "$_llm_cur" 2>/dev/null || true )"
+  if [ -n "$name" ] && [ "$(_llm_k GET "/$name")" = 200 ] \
+     && jq -e --arg id "$_llm_id" '.spec.holderIdentity == $id' "$_llm_out" >/dev/null 2>&1; then
+    if [ "$name" = "$_llm_held" ]; then
+      # Keep the slot object, only drop the holder (a 409 means it expired and someone took it: nothing to do)
+      _llm_k PUT "/$name" "$(jq -c 'del(.spec.holderIdentity)' "$_llm_out")" >/dev/null
+    else
+      _llm_k DELETE "/$name" >/dev/null
+    fi
+  fi
+  _llm_held=""
+  if [ -n "$_llm_cur" ]; then rm -f "$_llm_cur"; _llm_cur=""; fi
+  if [ -n "$_llm_out" ]; then rm -f "$_llm_out"; _llm_out=""; fi
+  _llm_restore_traps
+  return 0
+}
+
+# llm_block_until <engine>: epoch seconds until which the engine's usage limit is used up (Lease llm-block-<engine>,
+# annotation ai-factory/until), 0 when it is not or the API cannot be read (fail-open)
+llm_block_until() {
+  local out code u=0 l
+  [ -r "$_llm_sa/token" ] && command -v jq >/dev/null || { cat "${TMPDIR:-/tmp}/llm-block-$1" 2>/dev/null || echo 0; return 0; }
+  out="$(mktemp)"
+  code="$(curl -sS -o "$out" -w '%{http_code}' --max-time 10 --cacert "$_llm_sa/ca.crt" -H "Authorization: Bearer $(cat "$_llm_sa/token")" \
+    "${_llm_api}/apis/coordination.k8s.io/v1/namespaces/$(cat "$_llm_sa/namespace")/leases/llm-block-$1" 2>/dev/null || echo 000)"
+  [ "$code" = 200 ] && u="$(jq -r '.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0' "$out" 2>/dev/null || echo 0)"
+  rm -f "$out"
+  # Reported by this container and not written to the Lease yet (llm_block_set)
+  l="$(cat "${TMPDIR:-/tmp}/llm-block-$1" 2>/dev/null || echo 0)"
+  [[ "$l" =~ ^[0-9]+$ ]] && [ "$l" -gt "${u:-0}" ] && u="$l"
+  echo "${u:-0}"
+}
+# llm_block_set <engine> <until epoch> <reason>: reports the engine's usage limit used up until then. Agents do not
+# write Lease llm-block-<engine>: the report goes to the run note of the pod (annotation ai-factory/quota-<engine> =
+# "<until> <reason>", run-note.sh) and the reconcile container of run-dispatcher writes the block from it within a
+# minute. Until then this container remembers it itself (llm_block_until).
+llm_block_set() {
+  echo "$2" > "${TMPDIR:-/tmp}/llm-block-$1" 2>/dev/null || true
+  if ! declare -F run_note >/dev/null; then [ -f /config/run-note.sh ] && source /config/run-note.sh; fi
+  declare -F run_note >/dev/null && run_note "quota-$1" "$2 $3"
+  return 0
+}

@@ -6,8 +6,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
 fails=0
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
-cm="$repo_root/agents/configmap-agent-config.yaml"
-awk '$0 == "  verify--majowka--mesh-manager.sh: |" { inside = 1; next } inside && /^  [^ ]/ { inside = 0 } inside { sub(/^    /, ""); print }' "$cm" > "$w/script.sh"
+cp "$repo_root/agents/agent-config/verify--majowka--mesh-manager.sh" "$w/script.sh"
 awk '/^changed\(\) \{/ { on = 1 } on { print } on && /^\}/ { exit }' "$w/script.sh" > "$w/changed.sh"
 check "changed() extracted" "grep -q MERGE_HEAD $w/changed.sh"
 repo="$w/repo"; mkdir -p "$repo/frontend/src" && cd "$repo" && git init -q -b develop && git config user.email t@t && git config user.name t

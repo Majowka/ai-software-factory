@@ -8,11 +8,7 @@ w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
 fails=0
 ok()   { echo "ok   $1"; }
 fail() { echo "FAIL $1"; fails=$((fails + 1)); }
-python3 - "$repo_root" "$w" <<'PY'
-import sys, yaml
-root, w = sys.argv[1], sys.argv[2]
-open(w + "/plan-spec.sh", "w").write(yaml.safe_load(open(root + "/agents/configmap-agent-config.yaml"))["data"]["plan-spec.sh"])
-PY
+cp "$repo_root/agents/agent-config/plan-spec.sh" "$w/plan-spec.sh"
 source "$w/plan-spec.sh"
 # A stand-in for factory_config.py: `file DIR history.json --expect X` prints $w/history (exit 3 when X is "bad")
 cat > "$w/fc.py" <<'PY'

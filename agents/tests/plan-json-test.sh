@@ -12,7 +12,7 @@ fail() { echo "FAIL $1"; fails=$((fails + 1)); }
 python3 - "$repo_root" "$w" <<'PY'
 import sys, yaml, re
 root, w = sys.argv[1], sys.argv[2]
-open(w + "/plan-spec.sh", "w").write(yaml.safe_load(open(root + "/agents/configmap-agent-config.yaml"))["data"]["plan-spec.sh"])
+open(w + "/plan-spec.sh", "w").write(open(root + "/agents/agent-config/plan-spec.sh").read())
 t = yaml.safe_load(open(root + "/tekton/task-record-run.yaml"))["spec"]["steps"][0]["script"]
 open(w + "/record-run.sh", "w").write(t.replace("/workspace", w + "/ws").replace("$(results.summary.path)", w + "/result"))
 PY
@@ -123,7 +123,7 @@ new_run; printf '%s' "$good" > "$PLAN_OUT/plan.json"; plan_json_check >/dev/null
 
 # approach stays in the record-run summary: not in the outcome of reconcile nor in the run log entry
 if grep -n 'approach' "$repo_root"/agents/reconcile/*.sh | grep -v '^\S*:[0-9]*:\s*#' | grep -q .; then fail "approach appears in reconcile (outcome Lease)"; else ok "reconcile does not copy approach to the outcome"; fi
-awk '/^  run-log\.sh: \|/ { i = 1; next } i && /^  [^ ]/ { i = 0 } i' "$repo_root/agents/configmap-agent-config.yaml" | grep -q 'approach' && fail "approach in run-log.sh" || ok "run log entry does not copy approach"
+grep -q 'approach' "$repo_root/agents/agent-config/run-log.sh" && fail "approach in run-log.sh" || ok "run log entry does not copy approach"
 
 if [ "$fails" -gt 0 ]; then echo "$fails test(s) failed"; exit 1; fi
 echo "all tests passed"

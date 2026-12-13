@@ -8,9 +8,9 @@ fails=0
 ok()   { echo "ok   $1"; }
 fail() { echo "FAIL $1"; fails=$((fails + 1)); }
 python3 - "$repo_root" "$w" <<'PY'
-import sys, yaml, re
+import sys
 root, w = sys.argv[1], sys.argv[2]
-s = yaml.safe_load(open(root + "/agents/configmap-agent-config.yaml"))["data"]["ci-failures.sh"]
+s = open(root + "/agents/agent-config/ci-failures.sh").read()
 fn = [l for l in s.splitlines() if l.startswith("    ci_log_") or l.startswith("ci_log_")]
 open(w + "/fn.sh", "w").write("\n".join(l.strip() for l in fn) + "\n")
 PY
@@ -22,11 +22,7 @@ e="$(printf '%s\n' "$log" | ci_log_errors)"
 grep -q 'FAIL test_x' <<<"$e" && grep -qF '##[error]Process' <<<"$e" && ok "errors: lines with context" || fail "errors"
 [ -z "$(printf 'a\nb\n' | ci_log_errors)" ] && ok "errors: none" || fail "errors none"
 # the wait for running checks: short after a failure and under a cap
-python3 - "$repo_root" "$w" <<'PY'
-import sys, yaml
-root, w = sys.argv[1], sys.argv[2]
-open(w + "/ci-failures.sh", "w").write(yaml.safe_load(open(root + "/agents/configmap-agent-config.yaml"))["data"]["ci-failures.sh"])
-PY
+cp "$repo_root/agents/agent-config/ci-failures.sh" "$w/ci-failures.sh"
 mkdir -p "$w/bin"
 printf '#!/usr/bin/env bash
 case "$*" in *check-runs\?per_page*) cat "%s/runs" ;; esac

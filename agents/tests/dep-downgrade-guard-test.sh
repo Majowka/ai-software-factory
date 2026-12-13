@@ -4,14 +4,10 @@ set -uo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
 fail=0; ok() { echo "ok   $*"; }; bad() { echo "FAIL $*"; fail=1; }
-python3 - "$repo_root" "$w" <<'PY'
-import sys, yaml
-d = yaml.safe_load(open(sys.argv[1] + "/agents/configmap-agent-config.yaml"))["data"]
-open(sys.argv[2] + "/guard.py", "w").write(d["dep-downgrade-guard.py"])
-open(sys.argv[2] + "/agent-run.sh", "w").write(d["agent-run.sh"])
-open(sys.argv[2] + "/agent-policy.sh", "w").write(d["agent-policy.sh"])
-open(sys.argv[2] + "/llm-slot.sh", "w").write(d["llm-slot.sh"])
-PY
+cp "$repo_root/agents/agent-config/dep-downgrade-guard.py" "$w/guard.py"
+cp "$repo_root/agents/agent-config/agent-run.sh" "$w/agent-run.sh"
+cp "$repo_root/agents/agent-config/agent-policy.sh" "$w/agent-policy.sh"
+cp "$repo_root/agents/agent-config/llm-slot.sh" "$w/llm-slot.sh"
 mkdir "$w/r" && cd "$w/r" && git init -q && git config user.email a@b && git config user.name a
 mkdir -p frontend e2e backend
 echo '{"devDependencies":{"typescript":"^7.0.0","vitest":"^2.1.0"},"dependencies":{"react":"^18.2.0"}}' > frontend/package.json
