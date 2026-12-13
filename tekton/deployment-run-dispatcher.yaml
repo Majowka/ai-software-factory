@@ -554,7 +554,7 @@ spec:
             - name: FACTORY_REPOS
               value: "Majowka/ai-software-factory Majowka/mesh-manager Majowka/infrastructure Majowka/factory-canary"
             - name: GH_APP_TOKEN_PERMISSIONS
-              value: "issues=write,pull_requests=write,checks=read,metadata=read,organization_projects=write"
+              value: "issues=write,pull_requests=write,checks=read,statuses=read,metadata=read,organization_projects=write"
             - name: HOME
               value: /tmp
             - name: NAMESPACE

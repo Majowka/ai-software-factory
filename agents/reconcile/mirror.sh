@@ -139,7 +139,7 @@ mirror_fetch() {
         assignees: [.assignees[]?.login], sha: (if .pull_request == null and .head == null then $sha else null end)}' "$STATE/m.json" > "$base.json" 2>/dev/null || return
       header "$STATE/m.headers" etag > "$base.etag"; echo "$base.json" ;;
     304) [ -s "$base.json" ] && echo "$base.json" ;;
-    403|429) backoff "$STATE/m.headers" ;;
+    403|429) backoff "$STATE/m.headers" "$STATE/m.json" || true ;;
     404)
       # No access to the repository (the App is not installed there) or the item is gone: say so once every 6 hours, not every tick
       if [ -z "$(find "$base.404" -mmin -360 2>/dev/null)" ]; then
@@ -231,7 +231,7 @@ mirror_gate() {
     case "$code" in
       200) jq -c '[.check_runs[]? | {status, conclusion}]' "$STATE/g.json" > "$base.json" 2>/dev/null; header "$STATE/g.headers" etag > "$base.etag" ;;
       304) ;;
-      403|429) backoff "$STATE/g.headers"; return 0 ;;
+      403|429) backoff "$STATE/g.headers" "$STATE/g.json" || true; return 0 ;;
       *) continue ;;
     esac
     if jq -e 'any(.[]; .status == "waiting" or (.status == "completed" and (.conclusion | IN("action_required", "failure"))))' "$base.json" >/dev/null 2>&1; then
@@ -257,7 +257,7 @@ mirror_review() {
     200) jq -c '[.[] | select(.state | IN("APPROVED", "CHANGES_REQUESTED", "DISMISSED")) | {user: .user.login, state, sha: .commit_id}]' "$STATE/r.json" > "$base.json" 2>/dev/null || { echo unknown; return 0; }
       header "$STATE/r.headers" etag > "$base.etag" ;;
     304) ;;
-    403|429) backoff "$STATE/r.headers"; echo unknown; return 0 ;;
+    403|429) backoff "$STATE/r.headers" "$STATE/r.json" || true; echo unknown; return 0 ;;
     404) return 0 ;;
     *) echo unknown; return 0 ;;
   esac
@@ -278,7 +278,7 @@ mirror_ci_red() {
     code="$(gapi_get "repos/${repo}/commits/${sha}/check-runs?per_page=100&page=${page}" "" "$STATE/c.json" "$STATE/c.headers")"
     case "$code" in
       200) ;;
-      403|429) backoff "$STATE/c.headers"; echo unknown; return 0 ;;
+      403|429) backoff "$STATE/c.headers" "$STATE/c.json" || true; echo unknown; return 0 ;;
       *) echo unknown; return 0 ;;
     esac
     all="$(jq -c --slurpfile n "$STATE/c.json" '. + [$n[0].check_runs[]? | {name, status, conclusion, at: (.started_at // "")}]' <<<"$all" 2>/dev/null)" || { echo unknown; return 0; }
@@ -290,7 +290,7 @@ mirror_ci_red() {
     code="$(gapi_get "repos/${repo}/commits/${sha}/status" "" "$STATE/c.json" "$STATE/c.headers")"
     case "$code" in
       200) jq -e 'any(.statuses[]?; .state | IN("failure", "error"))' "$STATE/c.json" >/dev/null 2>&1 && red=red ;;
-      403|429) backoff "$STATE/c.headers"; echo unknown; return 0 ;;
+      403|429) backoff "$STATE/c.headers" "$STATE/c.json" || true; echo unknown; return 0 ;;
       *) echo unknown; return 0 ;;
     esac
   fi
