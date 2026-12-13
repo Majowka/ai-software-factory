@@ -164,7 +164,7 @@ class _Judged(str):
 
 
 _CLAUDE_LIMIT_RE = re.compile(
-    r"usage limit|hit your ([a-z]+ )?limit|limit reached|limit will reset|rate[ _-]?limit|"
+    r"usage limit|hit your ([a-z0-9-]+ )?limit|limit reached|limit will reset|rate[ _-]?limit|"
     r"API Error: (401|403|429|529)|overloaded|authentication_error|invalid (api key|bearer token)|"
     r"OAuth token (has )?(expired|revoked)|credit balance",
     re.I,
