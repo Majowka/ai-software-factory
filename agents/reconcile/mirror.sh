@@ -744,7 +744,8 @@ mirror_digest() {
   # is also opened when only this section has content; a failed script leaves the section out (the digest never waits for it).
   scores=""
   if [ -n "${SCORES_URL:-}" ] && [ -f "${SCORES_SUMMARY_SCRIPT:-/learner/scores_summary.py}" ]; then
-    scores="$(timeout 60 python3 "${SCORES_SUMMARY_SCRIPT:-/learner/scores_summary.py}" 2>/dev/null || true)"
+    scores="$(timeout 60 python3 "${SCORES_SUMMARY_SCRIPT:-/learner/scores_summary.py}" 2>"$STATE/scores-summary.err")" \
+      || { echo "mirror: the scores section of the digest failed (rc $?): $(head -c 200 "$STATE/scores-summary.err" | tr '\n' ' ')" >&2; scores=""; }
   fi
   if [ -n "$list" ] || [ -n "$scores" ]; then
     budget_take 3 || return 0
