@@ -337,8 +337,9 @@ spec:
               # the primary fallback is also blocked), so at most LLM_SLOTS_<ENGINE> runs are active; no usable fallback
               # (none, or all blocked): nothing starts. A blocked Claude needs no gate (it falls back to OpenCode by itself).
               # The rest waits in the queue.
-              llm_cap=""; llm_why=""; llm_engine=""
+              llm_cap=""; llm_why=""; llm_engine=""; llm_known=0
               if [ "$(api GET "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases?labelSelector=ai-factory%2Fllm-block" /tmp/llmblock.json)" = 200 ]; then
+                llm_known=1
                 blocked=" $(jq -r --argjson now "$(date +%s)" '[.items[] | select((.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0) > $now)
                   | .metadata.labels["ai-factory/llm-block"] // empty] | unique | join(" ")' /tmp/llmblock.json 2>/dev/null) "
                 def_engine="$(sed -n 's/^AGENT_ENGINE_DEFAULT=//p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"; def_engine="${def_engine:-opencode}"
@@ -374,7 +375,7 @@ spec:
               llm_yield=""; [ "$llm_cap" != 0 ] || llm_yield="$llm_why"
               jq -rs --slurpfile closed /tmp/closed.json --arg mode "$lmode" --arg rvmode "$rvmode" --arg yield "$llm_yield" \
                 --argjson now "$(date +%s)" --argjson deb "${REVIEW_DEBOUNCE_SECONDS:-0}" --argjson aged "${REVIEW_AGED_SECONDS:-600}" \
-                --argjson agedrun "${RUN_AGED_SECONDS:-300}" --arg canary "${CANARY_REPO:-Majowka/factory-canary}" --argjson engok "$([ "${llm_cap:-}" = 0 ] && echo 0 || echo 1)" '
+                --argjson agedrun "${RUN_AGED_SECONDS:-300}" --arg canary "${CANARY_REPO:-Majowka/factory-canary}" --argjson engok "$([ "${llm_known:-0}" = 1 ] && [ "${llm_cap:-}" != 0 ] && echo 1 || echo 0)" '
                 # " aged" (keep it the last field of the plan line): a run that waited RUN_AGED_SECONDS (a push review: REVIEW_AGED_SECONDS), and
                 # every run of the canary repository, starts before the rest, so a steady flow of pull request runs cannot starve it
                 def aged: .repo == $canary or (($now - (.created | fromdateiso8601)) >= (if .review != null and .low then $aged else $agedrun end));
@@ -387,7 +388,7 @@ spec:
                 | ([.[] | select(.first_run and (.done | not) and .key != null) | {key: .key, value: .name}] | from_entries) as $first
                 # A run of a task closed after it was requested is not started (reconcile deletes it)
                 # A resume after an engine limit (annotation ai-factory/not-before, resume.sh) waits until then, or until an engine can
-                # take it ($engok: not llm_cap 0): the not-before is the reset of the engine that failed last (agy, 6 days), another
+                # take it ($engok: the leases were read and llm_cap is not 0; an API error holds it): the not-before is the reset of the engine that failed last (agy, 6 days), another
                 # engine (Claude after its reset, claude-api) may be free long before
                 | [.[] | select(.pending and (.done | not)) | select((.not_before // 0) <= now or $engok == 1)
                     | select($rvmode != "enforce" or (.review != null and .auto | not) or ($yield == "" and ((.low | not) or ($now - (.created | fromdateiso8601)) >= $deb)))

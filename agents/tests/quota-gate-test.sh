@@ -41,5 +41,11 @@ echo '{"error":"x"}' > "$w/usage.json"; check_opencode_usage > /dev/null 2>&1; [
 # A resume waiting for its not-before (reset of the engine that failed last) starts as soon as an engine can take it (llm_cap not 0)
 d="$repo_root/tekton/deployment-run-dispatcher.yaml"
 grep -q 'select((.not_before // 0) <= now or $engok == 1)' "$d" || fail "dispatcher: a waiting resume must not wait for not-before while an engine is usable"
-grep -q -- "--argjson engok \"\$(\[ \"\${llm_cap:-}\" = 0 \] && echo 0 || echo 1)\"" "$d" || fail "dispatcher: engok must be 0 only when llm_cap is 0"
+grep -q 'llm_known=1' "$d" && grep -q -- '--argjson engok "$(\[ "${llm_known:-0}" = 1 \] && \[ "${llm_cap:-}" != 0 \] && echo 1 || echo 0)"' "$d" || fail "dispatcher: engok is 1 only when the leases were read and llm_cap is not 0"
+sel='[.[] | select((.not_before // 0) <= now or $engok == 1) | .name]'
+for e in 0 1; do
+  got="$(jq -c --argjson engok "$e" "$sel" <<<'[{"name":"future","not_before":99999999999},{"name":"past","not_before":1}]')"
+  want='["past"]'; [ "$e" = 1 ] && want='["future","past"]'
+  [ "$got" = "$want" ] || fail "not-before filter engok=$e: $got"
+done
 echo "all quota-gate tests passed"
