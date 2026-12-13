@@ -495,7 +495,7 @@ debug_save_agy() {
   tail -n 100 "$4" 2>/dev/null | debug_scrub >> "$debug_dir/${n}-agy.log" 2>/dev/null || true
 }
 # Used-up quota of the provider: waiting a few minutes does not help, only its reset (or another engine)
-quota_re='usage limit reached|hit your ([a-z]+ )?limit|limit will reset|turn on extra usage|upgrade to go plus|insufficient (balance|credits?)|quota (exceeded|exhausted)|GoUsageLimitError'
+quota_re='usage limit reached|hit your ([a-z0-9-]+ )?limit|limit will reset|turn on extra usage|upgrade to go plus|insufficient (balance|credits?)|quota (exceeded|exhausted)|GoUsageLimitError'
 # reset_seconds <text>: seconds until the reset named in a quota message ("resets in 3d 15h", "reset in 2 days
 # 4 hours 5 minutes", "retry-after: 3600"), 0 when it names none
 reset_seconds() {
@@ -841,13 +841,13 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
   llm_slot_release
   used="${eng_name} ${model}"; ran+=("$used")
   # Usage / rate limit of the subscription, overloaded API, refused token
-  limit_re='usage limit|rate[ _-]?limit|limit reached|hit your ([a-z]+ )?limit|limit will reset|API Error: (401|403|429|529)|overloaded|authentication_error|invalid (api key|bearer token)|OAuth token (has )?(expired|revoked)|credit balance'
+  limit_re='usage limit|rate[ _-]?limit|limit reached|hit your ([a-z0-9-]+ )?limit|limit will reset|API Error: (401|403|429|529)|overloaded|authentication_error|invalid (api key|bearer token)|OAuth token (has )?(expired|revoked)|credit balance'
   if [ "$rc" -ne 124 ] && { [ "$rc" -ne 0 ] || [ "$(wc -c < "$out")" -lt 500 ]; } && grep -qiE "$limit_re" "$out"; then
     claude_limited="exit ${rc}"
     # Said as a transient cause (the failure comment names it, the run may be resumed after the reset); a refused token is no such cause
     if [ -z "$transient" ] && ! grep -qiE 'authentication_error|invalid (api key|bearer token)|OAuth token (has )?(expired|revoked)|API Error: (401|403)' "$out"; then
-      if grep -qiE 'API Error: (429|529)|overloaded|rate[ _-]?limit' "$out" && ! grep -qiE 'usage limit|hit your ([a-z]+ )?limit|limit reached|limit will reset' "$out"; then transient=rate-limit
-      else transient=quota; retry_after="$(reset_seconds "$(grep -iE 'usage limit|hit your ([a-z]+ )?limit|limit reached|limit will reset|resets?' "$out" | tail -n 3)")"; fi
+      if grep -qiE 'API Error: (429|529)|overloaded|rate[ _-]?limit' "$out" && ! grep -qiE 'usage limit|hit your ([a-z0-9-]+ )?limit|limit reached|limit will reset' "$out"; then transient=rate-limit
+      else transient=quota; retry_after="$(reset_seconds "$(grep -iE 'usage limit|hit your ([a-z0-9-]+ )?limit|limit reached|limit will reset|resets?' "$out" | tail -n 3)")"; fi
     fi
     # Hard usage limit (may arrive without a % usage warning): block Claude so concurrent pods do not keep hitting it
     if [ "$transient" = quota ]; then
