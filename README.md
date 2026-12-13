@@ -141,7 +141,7 @@ simplified drawings, not the official logos.
 │   ├── cronjob-webhook-replay.yaml      retries eligible failed App deliveries
 │   ├── cronjob-run-learner*.yaml        run-log reports and candidate scans
 │   ├── cronjob-run-scorer.yaml          scheduled run scoring (dry-run by default)
-│   ├── cronjob-ci-sweep.yaml            scheduled CI remediation (dry-run by default)
+│   ├── cronjob-ci-sweep.yaml            scheduled CI remediation (live by default)
 │   ├── cronjob-run-pruner.yaml          writes finished runs to the run log (R2), deletes them with their pods and PVCs (section 6.11)
 │   ├── deployment-run-dispatcher.yaml   starts waiting runs (FIFO), resumes, stops runs of closed issues / PRs (section 6.12)
 │   ├── deployment-run-status.yaml       keeps the status comment of each issue / PR up to date (section 6.13)
@@ -411,21 +411,27 @@ select among available engines; the configured fallback rules still apply. Antig
 last-resort engine when enabled. Runtime labels support all three engines. The repository-side `engines` keys in
 `.factory/factory.yaml` currently allow only OpenCode and Claude, subject to the operator's model allowlists.
 
-Project configuration of the checkout is never loaded by an engine, in any task (`agent-run.sh`, `AGENT_ISOLATED`, on by
-default; only `AGENT_ISOLATED=0` turns it off): Claude Code runs with `--setting-sources user --strict-mcp-config`
-(no project settings or hooks, no `.mcp.json`, no project skills) and OpenCode with `OPENCODE_DISABLE_PROJECT_CONFIG=true`
-(no `opencode.json`, `.opencode`) plus `OPENCODE_DISABLE_EXTERNAL_SKILLS=true` (OpenCode scans `.claude/skills` and `.agents/skills` of the
-checkout even without project config; `skills.paths` in `opencode.json` lists the user-level skills again). The checkout may be a pull request branch written by anyone with write access, and the
-engines run with the factory's secrets. Skills and settings of the user level (`~/.claude`, `~/.config/opencode`, from the
-agent image and `fetch-skills`) are still read. `CLAUDE.md` and `AGENTS.md` of the repository root are not taken from the
-branch the agent works on: `agent-run.sh` puts their text from the default branch (`origin/HEAD` of the clone) in front of the
-task prompt, for both engines.
-The `pr-review-agent` review task is the exception: it runs from `/workspace/review`, outside the clone, and its prepare step strips every
-instruction file and agent configuration from the checkout, so nothing is injected there. The self-review in `verify-build` runs in the
-clone and does get the default-branch `CLAUDE.md` and `AGENTS.md`. This holds only while isolation is on: with `AGENT_ISOLATED=0`,
-or when the clone has no `origin/HEAD` or `origin/<branch>` ref, nothing is injected, and each injected file is cut at 20,000 bytes. Instruction files in
-subdirectories of the checkout (`src/AGENTS.md`) are plain text that an engine may still load when the agent reads a file
-there; they cannot run code, but a pull request branch can steer the model through them, like through any file it reads.
+For Claude Code and OpenCode, project configuration of the checkout is never loaded in any task (`agent-run.sh`,
+`AGENT_ISOLATED`, on by default; only `AGENT_ISOLATED=0` turns it off): Claude Code runs with
+`--setting-sources user --strict-mcp-config` (no project settings or hooks, no `.mcp.json`, no project skills) and
+OpenCode with `OPENCODE_DISABLE_PROJECT_CONFIG=true` (no `opencode.json`, `.opencode`) plus
+`OPENCODE_DISABLE_EXTERNAL_SKILLS=true` (OpenCode scans `.claude/skills` and `.agents/skills` of the checkout even
+without project config; `skills.paths` in `opencode.json` lists the user-level skills again). `agy` is excluded from
+this `AGENT_ISOLATED` guarantee on non-review tasks: `agent-run.sh` passes only `--settings /config/agy-settings.json`,
+so checkout-controlled hooks, instructions, skills, MCP servers, or plugins may still load from the workspace. The
+checkout may be a pull request branch written by anyone with write access, and the engines run with the factory's
+secrets. Skills and settings of the user level (`~/.claude`, `~/.config/opencode`, from the agent image and
+`fetch-skills`) are still read. For Claude Code and OpenCode, `CLAUDE.md` and `AGENTS.md` of the repository root are not
+taken from the branch the agent works on: `agent-run.sh` puts their text from the default branch (`origin/HEAD` of the
+clone) in front of the task prompt, for both engines.
+The `pr-review-agent` review task is the exception (including for `agy`): it runs from `/workspace/review`, outside the
+clone, and its prepare step strips every instruction file and agent configuration from the checkout, so nothing is
+injected there. The self-review in `verify-build` runs in the clone and does get the default-branch `CLAUDE.md` and
+`AGENTS.md`. This holds only while isolation is on: with `AGENT_ISOLATED=0`, or when the clone has no `origin/HEAD` or
+`origin/<branch>` ref, nothing is injected, and each injected file is cut at 20,000 bytes. Instruction files in
+subdirectories of the checkout (`src/AGENTS.md`) are plain text that an engine may still load when the agent reads a
+file there; they cannot run code, but a pull request branch can steer the model through them, like through any file it
+reads.
 
 ## 6. Tekton: pipelines, triggers and the listener
 
@@ -480,12 +486,13 @@ To move a task to the other engine, change its line and `kubectl apply -k agents
 |---|---|
 | `engine:claude` / `engine:opencode` / `engine:agy` | every task of this issue or PR runs on that engine |
 | `engine:opencode-free` | implement, fix and ci-fix only: DeepSeek V4.1 Flash Free (OpenCode Zen, no key), own Lease `llm-block-opencode-free`; refused, hung or failed: Claude Haiku |
-| `engine-<task>:<engine>` | one task only, e.g. `engine-implement:opencode`, `engine-plan:claude`, `engine-ci-fix:opencode`, `engine-review:agy` |
+| `engine-<task>:<engine>` | one task only, e.g. `engine-implement:opencode`, `engine-plan:claude`, `engine-ci-fix:opencode` |
 
-The task-specific label wins over `engine:...`, and both win over `routing.env`. The `prepare` steps read
-the labels when the run starts, so a label added later applies to the next run (the next comment). Tasks
-created by the requirements agent inherit the `engine...` labels of their requirements issue. The log
-of each agent call starts with the engine and model it used (`=== IMPLEMENT: claude sonnet ===`).
+The task-specific label wins over `engine:...`, and both win over `routing.env`. `pr-review-agent` is the exception: it
+ignores PR labels and selects its engine from the run parameter or `routing.env` (passed as `AGENT_ENGINE_FIXED`). The
+`prepare` steps read the labels when the run starts, so a label added later applies to the next run (the next comment).
+Tasks created by the requirements agent inherit the `engine...` labels of their requirements issue. The log of each
+agent call starts with the engine and model it used (`=== IMPLEMENT: claude sonnet ===`).
 
 **Permissions.** In both engines the agent may read and edit files and run shell commands, but
 `git commit`, `git push`, `gh` and web access are denied. In non-interactive mode anything that is not
@@ -1148,15 +1155,18 @@ only when enabled.
 
 **Factory canary.** `factory-canary` (`agents/canary/canary.sh`, 02:41 UTC) provisions a small task in a sandbox
 repository, then checks that implementation and independent review succeed within the time budget, the size reaches the
-run, LSP is used, and there are no denied tools or wait calls. It closes the issue and pull request afterward. When
-`DRY_RUN=false`, it also writes a `factory/canary` commit status to the configured status repository. The manifest in
-this checkout has `suspend: true` and `DRY_RUN=true`; it is not running on schedule and does not publish that status.
-After enabling it, the same CronJob can be started manually against a pinned rollout to gate the next deployment.
+run, LSP is used, and there are no denied tools or wait calls. Cleanup of the issue and pull request is best-effort:
+early failures after issue creation (for example, if posting `@ai implement` fails) exit before cleanup, and close
+requests ignore errors, so operators should check for remaining sandbox issues and pull requests. When `DRY_RUN=false`,
+it also writes a `factory/canary` commit status to the configured status repository. The manifest in this checkout has
+`suspend: true` and `DRY_RUN=true`; it is not running on schedule and does not publish that status. After enabling it,
+the same CronJob can be started manually against a pinned rollout to gate the next deployment.
 
 **Dependency PR CI sweep.** `ci-sweep` (`agents/ci-sweep/ci-sweep.sh`, at minutes 13 and 43 each hour) catches red
 Renovate and Dependabot pull requests whose checks are all finished, have stayed red for at least 30 minutes, and have
 not received a factory response. It starts at most three `ci-fix` runs per tick and marks each commit to avoid duplicates.
-The manifest has `DRY_RUN=true`, so it only logs candidates until that switch is changed.
+The checked-in manifest (`tekton/cronjob-ci-sweep.yaml`) sets `DRY_RUN=false`, so each eligible pull request starts a
+`pr-ci-fix` run and receives a comment. Set `DRY_RUN=true` to log candidates only.
 
 **Run scoring.** `run-scorer` (`agents/learner/scorer.py`, at minutes 13 and 43 each hour) computes deterministic scores
 from run-log fields and uses a tool-less model judge on a limited digest of eligible debug transcripts. The digest is sent

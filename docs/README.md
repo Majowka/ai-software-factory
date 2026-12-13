@@ -19,7 +19,7 @@ troubleshooting and known limitations.
 |---|---|
 | [k3s migration checklist](k3s-migration-todo.md) | Archived snapshot from an earlier migration thread; checkboxes are not live cluster status. |
 | [ROSA test-cluster plan](../install/README.md) | Planning notes and historical run log, not the current factory deployment procedure. |
-| [New issue](diagrams/new-issue.svg), [issue comment](diagrams/issue-comment.svg), [PR review](diagrams/pr-review.svg) | Historical event-flow illustrations; they include retired OpenShift, vLLM and OCI skills components. The README labels each diagram's limitations. |
+| [New issue](diagrams/new-issue.svg), [issue comment](diagrams/issue-comment.svg), [PR review](diagrams/pr-review.svg) | Historical event-flow illustrations; they show OpenShift along with retired vLLM and OCI skills components. The README labels each diagram's limitations. |
 
 ## Keeping documentation accurate
 

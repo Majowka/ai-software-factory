@@ -7,10 +7,13 @@ security and cost policy stays with the operator (`factory-config.env`, `review.
 
 **Implementation state in this repository:** the loader (`agents/factory-config/factory_config.py`, in the image as
 `/opt/factory/factory_config.py`) and schema are present. The operator configuration in this repository sets
-`FACTORY_CONFIG_MODE=observe`: the loader validates and reports the file, but repository values do not change a run.
-When an operator enables `enforce`, `verify` and `ci` feed the verify step and `ci-failures.sh`; `protected_paths` and
-`auto_merge` can hold auto-merge; `engines`, `review` and `triage` are consumed by `factory-overlay.sh`. A pull request
-that changes `.factory/` is held from auto-merge (README, section 6.14).
+`FACTORY_CONFIG_MODE=observe`: the loader validates and reports the file, and repository values in sections gated by
+`FACTORY_CONFIG_MODE` do not change a run. However, observe mode does not prevent repository `skills` effects:
+`FACTORY_SKILLS_MODE=enforce` in the checked-in `skills.env` operates independently, so an allowed `skills.packs`
+selection such as `shell` can still install that pack during a run. When an operator enables `enforce`, `verify` and
+`ci` feed the verify step and `ci-failures.sh`; `protected_paths` and `auto_merge` can hold auto-merge; `engines`,
+`review` and `triage` are consumed by `factory-overlay.sh`. A pull request that changes `.factory/` is held from
+auto-merge (README, section 6.14).
 
 The schema also accepts `issues`, `requirements` and `budgets`, and the loader validates and stores those sections in
 the bundle. No runtime consumer currently applies those three sections, so setting them has no operational effect.
