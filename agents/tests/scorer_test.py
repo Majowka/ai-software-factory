@@ -170,6 +170,17 @@ class T(unittest.TestCase):
             self.assertEqual((r["judge_engine"], r["judge_fallback"], st["free_off"]), ("claude", "opencode-free", True))
             S.score_run(log, entry(), {}, refuse, state=st)
             self.assertEqual(calls, ["opencode", "claude", "claude"])
+            # Claude weekly/usage limit turns claude_off for the rest of the tick (marked transient, no repeated calls)
+            calls.clear()
+            st = {"free_off": True}
+            def claude_limit(cmd, **kw):
+                calls.append(cmd[0])
+                return type("R", (), {"returncode": 1, "stdout": "You've hit your weekly limit · resets 6pm (UTC)", "stderr": ""})
+            r1 = S.score_run(log, entry(), {}, claude_limit, state=st)
+            r2 = S.score_run(log, entry(), {}, claude_limit, state=st)
+            self.assertEqual((r1["status"], r1.get("transient"), st.get("claude_off")), ("score_error", True, True))
+            self.assertEqual((r2["status"], r2.get("transient")), ("score_error", True))
+            self.assertEqual(calls, ["claude"])
         finally:
             S.s3_get = orig
 
