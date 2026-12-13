@@ -62,9 +62,13 @@ def split_heredocs(cmd, bodies=None):
     return "\n".join(out)
 
 
-PY_IMPORTS = {"json", "sys", "re", "datetime", "textwrap", "collections", "itertools", "math"}
 PY_BAD_NAMES = {"eval", "exec", "compile", "getattr", "setattr", "delattr", "globals", "locals", "vars", "input", "breakpoint", "memoryview", "type", "object", "dir"}
-PY_SYS_ATTRS = {"argv", "stdin", "stdout", "stderr", "exit"}
+# attributes of the imported modules are an allowlist: json.codecs, re.enum, textwrap.re ... are real modules that can open files
+PY_MOD_ATTRS = {"sys": {"argv", "stdin", "stdout", "stderr", "exit"}, "json": {"load", "loads", "dump", "dumps", "JSONDecodeError"},
+                "re": {"compile", "match", "search", "sub", "subn", "findall", "finditer", "split", "escape", "fullmatch", "I", "IGNORECASE", "M", "MULTILINE", "S", "DOTALL", "error"},
+                "datetime": {"datetime", "date", "timezone", "timedelta"}, "textwrap": {"dedent", "indent", "fill", "wrap", "shorten"},
+                "collections": {"Counter", "defaultdict", "OrderedDict"}, "itertools": {"chain", "groupby", "islice", "zip_longest"}, "math": {"ceil", "floor", "sqrt"}}
+PY_FROM = {("json", "load"), ("json", "loads"), ("json", "dump"), ("json", "dumps")}
 OUT_ABS = re.compile(r"^/workspace/out/[A-Za-z0-9_][A-Za-z0-9_.-]*\.(md|txt|jsonl?)$")
 OUT_BARE = re.compile(r"^\.?[A-Za-z0-9_][A-Za-z0-9_.-]*\.(md|txt|jsonl?)$")
 
@@ -74,17 +78,19 @@ def py_ok(code, cd_out):
     cd /workspace/out), no eval/exec/getattr/dunder names, so the script cannot write .github/workflows however its text reads. Fail closed on any doubt."""
     tree = ast.parse(code)
     called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    bases = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
     for n in ast.walk(tree):
         if isinstance(n, ast.Import):
-            if any(a.name.split(".")[0] not in PY_IMPORTS for a in n.names): return False
+            if any(a.name not in PY_MOD_ATTRS or a.asname for a in n.names): return False
         elif isinstance(n, ast.ImportFrom):
-            if n.level or (n.module or "").split(".")[0] not in PY_IMPORTS: return False
+            if n.level or any((n.module, a.name) not in PY_FROM or a.asname for a in n.names): return False
         elif isinstance(n, ast.Name):
             if n.id in PY_BAD_NAMES or n.id.startswith("__"): return False
             if n.id == "open" and id(n) not in called: return False
+            if n.id in PY_MOD_ATTRS and id(n) not in bases: return False  # a module used as a value (x = json) escapes the attribute allowlist
         elif isinstance(n, ast.Attribute):
             if n.attr.startswith("__") or n.attr in ("modules", "_getframe", "system", "popen"): return False
-            if isinstance(n.value, ast.Name) and n.value.id == "sys" and n.attr not in PY_SYS_ATTRS: return False
+            if isinstance(n.value, ast.Name) and n.value.id in PY_MOD_ATTRS and n.attr not in PY_MOD_ATTRS[n.value.id]: return False
         elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "open":
             if not n.args or not isinstance(n.args[0], ast.Constant) or not isinstance(n.args[0].value, str): return False
             path = n.args[0].value
@@ -226,7 +232,7 @@ def check(cmd, depth=0):
             return False
         if not safe_cmd(words, redirs, hd, cd_out):
             return False
-        if words == ["cd", "/workspace/out"] and not cd_out: cd_out = True
+        if words[0] == "cd": cd_out = words == ["cd", "/workspace/out"]  # any other cd leaves /workspace/out
     return True
 
 

@@ -544,7 +544,9 @@ for c in ["python3 -c \"open('.github/workflows/ci.yml','w').write('x')\"", "pyt
           "python3 - <<EOF\nopen('/workspace/out/a.json','w')\nEOF", "python3 -c \"f=open;f('/workspace/out/a.md','w')\"", "python3 -c \"exec('x')\"",
           "python3 -c \"open('/workspace/out/run.sh','w')\"", "sed -i 's/a/b/' .github/workflows/ci.yml", "sed -i 's/a/b/e' /workspace/out/r.json",
           "sed -i 's/a/b\\x2fc/' /workspace/out/r.json", "sed -i -e 's/a/b/' -e '1e cp x .github/workflows/y' /workspace/out/r.json",
-          "cat $(rm -rf x)", "cd $(echo x)", "cat /workspace/out/$(cp x .github/workflows/y).md", "echo \"$(date) workflows\" > /workspace/out/n.md"]:
+          "python3 -c \"import json;json.codecs.open('.github/workflows/ci.yml','w').write('x')\"", "python3 -c \"from json import codecs;codecs.open('x.md','w')\"",
+          "python3 -c \"from sys import modules;modules['os'].remove('x')\"", "python3 -c \"import json;x=json;x.codecs.open('a.md','w')\"", "python3 -c \"import re;re.enum\"",
+          "cd /workspace/out && cd /repo/x && python3 -c \"open('a.json','w')\"", "cat $(rm -rf x)", "cd $(echo x)", "cat /workspace/out/$(cp x .github/workflows/y).md", "echo \"$(date) workflows\" > /workspace/out/n.md"]:
     assert rc(c) == 1, c
 PYF
 
