@@ -283,14 +283,14 @@ spec:
               echo "PR #${PR_NUMBER} state=${PR_STATE} branch=${BRANCH} base=${PR_BASE} head=${PR_HEAD} fork=${CROSS_REPO} mode=${MODE}"
               if [ "$PR_STATE" != "OPEN" ]; then
                 echo "Pull request is not open; nothing to do"
-                touch /workspace/skip
+                echo pr-not-open > /workspace/skip
                 exit 0
               fi
               # The App cannot push to a fork, and code from a fork is not run with the factory's credentials
               if [ "$CROSS_REPO" = "true" ]; then
                 gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" \
                   --body "Pull requests from forks are not supported by the agent (it cannot push to a fork); no changes were made. Push the branch to this repository and comment again." || true
-                touch /workspace/skip
+                echo fork > /workspace/skip
                 exit 0
               fi
               # Never commit to the default branch, also when a pull request is opened from it
@@ -298,7 +298,7 @@ spec:
               if [ "$BRANCH" = "$DEFAULT_BRANCH" ]; then
                 gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" \
                   --body "The head branch of this pull request is the default branch \`${BRANCH}\`; the agent does not push there. No changes were made." || true
-                touch /workspace/skip
+                echo default-branch > /workspace/skip
                 exit 0
               fi
               # The base of THIS pull request (the event only knows the default branch of the repository)
@@ -341,14 +341,14 @@ spec:
                   if [ -s /workspace/open-work.md.error ]; then
                     gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" \
                       --body "No failed CI checks on the head commit \`${PR_HEAD:0:7}\`, but the review state of this pull request could not be read ($(tr '\n' ' ' < /workspace/open-work.md.error)), so I cannot tell whether there is review work to fix. Comment \`@ai fix\` again, or write what to change after \`@ai\`." || true
-                    touch /workspace/skip; exit 0
+                    echo open-work-unreadable > /workspace/skip; exit 0
                   fi
                   NONE_FOUND="No failed CI checks on the head commit \`${PR_HEAD:0:7}\`"
                   if [ "$REQUEST" = "@ai fix" ]; then NONE_FOUND="${NONE_FOUND}, no unresolved review threads and no review that requests changes"; fi
                   if [ -n "${OPEN_WORK_REVIEWS_SINCE:-}" ]; then NONE_FOUND="${NONE_FOUND} (a commit was pushed after your comment, so an earlier run already answered the review; no run was started)"; fi
                   gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" \
                     --body "${NONE_FOUND}, so there is nothing to fix. Write what to change after \`@ai\`, for example \`@ai fix the null check in Foo.parse\`." || true
-                  touch /workspace/skip; exit 0
+                  echo nothing-to-fix > /workspace/skip; exit 0
                 fi
                 touch /workspace/ci-fix-request
               fi
@@ -360,11 +360,11 @@ spec:
                 # rebases the branch (a new head commit per rebase); a major bump that code cannot fix ends as "No changes" + ai:needs-human.
                 if [ "$PR_AUTHOR" != "klaudiuszai[bot]" ] && [ "$PR_AUTHOR" != "renovate[bot]" ] && [ "$PR_AUTHOR" != "dependabot[bot]" ]; then
                   echo "PR author ${PR_AUTHOR} is not the factory bot or a dependency bot; automatic CI fixes are off for it"
-                  touch /workspace/skip; exit 0
+                  echo author-not-allowed > /workspace/skip; exit 0
                 fi
                 if [ -n "$HEAD_SHA" ] && [ "$HEAD_SHA" != "$PR_HEAD" ]; then
                   echo "Failed commit ${HEAD_SHA} is no longer the head of the PR (${PR_HEAD}); its own checks decide"
-                  touch /workspace/skip; exit 0
+                  echo stale-head > /workspace/skip; exit 0
                 fi
                 ATTEMPTS="$(gh api --paginate "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" \
                   --jq '.[] | select(.user.type == "Bot" and (.body | contains("<!-- factory:ci-fix -->"))) | .id' | wc -l)"
@@ -376,14 +376,14 @@ spec:
                   fi
                   # The task waits for a person (record-run -> outcome -> label ai:needs-human, Powód CI)
                   mkdir -p /workspace/out && echo CI > /workspace/out/needs-human
-                  touch /workspace/skip; exit 0
+                  echo attempt-limit > /workspace/skip; exit 0
                 fi
                 echo "$((ATTEMPTS + 1))" > /workspace/ci-fix-attempt
                 # One run per commit, started by the first failed check suite: wait for the others before reading the logs
                 CI_WAIT_SECONDS=900 bash /config/ci-failures.sh "$REPO_FULL_NAME" "$PR_HEAD" /workspace/ci-failures.md
                 if [ ! -s /workspace/ci-failures.md ]; then
                   echo "No failed checks on ${PR_HEAD} any more (re-run passed?); nothing to do"
-                  touch /workspace/skip; exit 0
+                  echo no-failed-checks > /workspace/skip; exit 0
                 fi
               fi
 
@@ -394,7 +394,7 @@ spec:
                     | grep -qF "CI of \`${PR_HEAD:0:7}\` is still failing and nothing was pushed"; then
                 gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" \
                   --body ":information_source: A run already tried \`${PR_HEAD:0:7}\` and asked a person (label \`ai:needs-human\`); the head did not change, so no new run was started. Push a change or write what to do after \`@ai\`." || true
-                touch /workspace/skip; exit 0
+                echo needs-human-same-head > /workspace/skip; exit 0
               fi
 
               # A CI fix (`@ai fix`, `@ai fix ci`, automatic ci-fix) with no open review work, where every failed check looks like
@@ -409,14 +409,14 @@ spec:
                     mkdir -p /workspace/out && echo "CI: infrastruktura, po ponowieniu nadal czerwone" > /workspace/out/needs-human
                     gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" \
                       --body ":x: **No changes, reason: CI of \`${PR_HEAD:0:7}\` failed again after a re-run and every failed check looks like infrastructure, not code.** No agent was started; this pull request needs a person." || true
-                    touch /workspace/skip; exit 0
+                    echo infra-after-rerun > /workspace/skip; exit 0
                   elif [ "$EF_HIST_OK" = 1 ] && empty_fix_rerun "$REPO_FULL_NAME" "$PR_HEAD"; then
                     # The marker comment is the once-per-commit guard: say it again once when the first post fails
                     EF_BODY="<!-- factory:ci-rerun ${PR_HEAD} -->
               :information_source: **No changes, reason: infrastructure or a flaky check, not caused by this pull request.** Every failed check of \`${PR_HEAD:0:7}\` looks like infrastructure, so no agent was started and the failed CI jobs were run again. If they fail again, a person is asked."
                     gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body "$EF_BODY" \
                       || { sleep 5; gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body "$EF_BODY"; } || true
-                    touch /workspace/skip; exit 0
+                    echo infra-rerun > /workspace/skip; exit 0
                   fi
                 fi
               fi
@@ -430,7 +430,7 @@ spec:
                 bash /config/ci-failures.sh "$REPO_FULL_NAME" "$PR_HEAD" /workspace/ci-failures.md || : > /workspace/ci-failures.md
                 if [ ! -s /workspace/open-work.md ] && [ ! -s /workspace/open-work.md.error ] && [ ! -s /workspace/ci-failures.md ]; then
                   echo "Review of ${COMMENT_AUTHOR} only comments after approving ${PR_HEAD:0:7}; no open threads, CI green: nothing to do"
-                  touch /workspace/skip; exit 0
+                  echo review-comment-only > /workspace/skip; exit 0
                 fi
                 : > /workspace/open-work.md; : > /workspace/ci-failures.md
               fi
@@ -445,7 +445,7 @@ spec:
                 if [ ! -s /workspace/open-work.md ] && [ ! -s /workspace/open-work.md.error ] && [ -s /workspace/ci-failures.md ] \
                    && { ci_report_infra /workspace/ci-failures.md || ci_report_gate /workspace/ci-failures.md; }; then
                   echo "Review of ${COMMENT_AUTHOR} holds its approval for CI; the only red checks are infrastructure or the assignee gate: nothing to do"
-                  touch /workspace/skip; exit 0
+                  echo review-holds-for-ci > /workspace/skip; exit 0
                 fi
                 : > /workspace/open-work.md; : > /workspace/ci-failures.md
               fi
@@ -715,7 +715,7 @@ spec:
                 # nothing to answer and no implementation run is started for it (mm#7417 2026-12-10: 53 s of implement, no change).
                 # A comment or a review that starts with @ai still gets its answer from the implement step.
                 echo "Review without remarks and without a plan: ending the run without an implementation"
-                touch /workspace/skip
+                echo review-no-remarks > /workspace/skip
               fi
               # One `approach` line cut out of plan.md for the run log (observe only; the PR plan has no plan.json)
               source /config/plan-spec.sh
