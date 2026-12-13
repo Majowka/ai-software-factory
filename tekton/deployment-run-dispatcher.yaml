@@ -338,7 +338,8 @@ spec:
               # (none, or all blocked): nothing starts. A blocked Claude needs no gate (it falls back to OpenCode by itself).
               # The rest waits in the queue.
               llm_cap=""; llm_why=""; llm_engine=""; llm_known=0
-              if [ "$(api GET "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases?labelSelector=ai-factory%2Fllm-block" /tmp/llmblock.json)" = 200 ]; then
+              llm_code="$(api GET "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases?labelSelector=ai-factory%2Fllm-block" /tmp/llmblock.json)"
+              if [ "$llm_code" = 200 ] && jq -e '.items | type == "array"' /tmp/llmblock.json >/dev/null 2>&1; then
                 llm_known=1
                 blocked=" $(jq -r --argjson now "$(date +%s)" '[.items[] | select((.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0) > $now)
                   | .metadata.labels["ai-factory/llm-block"] // empty] | unique | join(" ")' /tmp/llmblock.json 2>/dev/null) "
@@ -364,6 +365,10 @@ spec:
                     llm_engine="$use_fb"
                   fi
                 fi
+              else
+                # The leases could not be read: the used-up limits are unknown, so nothing starts in this round (it was: every engine
+                # usable; 2026-12-13 15:00 two runs started while opencode, agy and Claude were all blocked and failed at once)
+                llm_cap=0; llm_why="the llm-block leases could not be read (HTTP ${llm_code:-none} or an unreadable answer)"
               fi
               [ "$llm_why" = "${llm_last:-}" ] || { echo "$(date -u +%FT%TZ) LLM: ${llm_why:-every engine usable}"; llm_last="$llm_why"; }
               # Oldest first: a waiting comment run of a PR is folded into an older waiting run of the same PR; a run is held

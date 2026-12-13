@@ -48,4 +48,7 @@ for e in 0 1; do
   want='["past"]'; [ "$e" = 1 ] && want='["future","past"]'
   [ "$got" = "$want" ] || fail "not-before filter engok=$e: $got"
 done
+# The leases could not be read (or the answer is not a list): the gate closes for the round instead of "every engine usable"
+grep -q 'llm_cap=0; llm_why="the llm-block leases could not be read' "$d" || fail "dispatcher: an unreadable lease list must close the gate (llm_cap 0)"
+grep -q "jq -e '.items | type == \"array\"' /tmp/llmblock.json" "$d" || fail "dispatcher: the lease answer must be checked to be a list"
 echo "all quota-gate tests passed"
