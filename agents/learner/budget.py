@@ -43,31 +43,36 @@ def engine_usd(entry, engine="claude-api"):
 
 
 def day_usd(log, day, engine):
-    total = 0.0
+    """(usd, complete). complete is False when an object could not be read: the day is then not cached and is read again next tick."""
+    total, complete = 0.0, True
     for key in log.list_keys(f"runs/{day:%Y}/{day:%m}/{day:%d}/"):
         try:
             e = log.get_json(key)
         except (urllib.error.URLError, ValueError) as ex:
             print(f"skipped {key}: {ex}", file=sys.stderr)
+            complete = False
             continue
         if isinstance(e, dict):
             total += engine_usd(e, engine)
-    return round(total, 4)
+    return round(total, 4), complete
 
 
 def month_spend(log, today, cache, engine="claude-api"):
-    """(total, per-day dict). cache: {'YYYY-MM-DD': usd} of closed days; today and yesterday are always read again."""
-    days, total = {}, 0.0
+    """(total, per-day dict, days with an unreadable object). cache: {'YYYY-MM-DD': usd} of closed days; today and yesterday are
+    always read again, and so is a day that was incomplete (it never enters the cache)."""
+    days, total, incomplete = {}, 0.0, []
     d = today.replace(day=1)
     while d <= today:
         k = d.isoformat()
         if (today - d).days >= 2 and k in cache:
             days[k] = cache[k]
         else:
-            days[k] = day_usd(log, d, engine)
+            days[k], ok = day_usd(log, d, engine)
+            if not ok:
+                incomplete.append(k)
         total += days[k]
         d += dt.timedelta(days=1)
-    return round(total, 4), days
+    return round(total, 4), days, incomplete
 
 
 def next_month_start(now):
@@ -171,11 +176,13 @@ def main(env=os.environ, now=None):
                 cache[k[len("ai-factory/day-"):]] = float(v)
             except ValueError:
                 pass
-    spent, days = month_spend(log, now.date(), cache, engine)
+    spent, days, incomplete = month_spend(log, now.date(), cache, engine)
     pct = round(100.0 * spent / limit, 1) if limit > 0 else 100.0
     block = None if dry and not state else read_block(ns, engine)
     st, action = decide(spent, limit, warn_pct, margin, block, now)
     print(f"{engine} {month}: spent {spent:.2f} USD of {limit:.0f} ({pct}%): {st}" + (f", action {action[0]}" if action else ""))
+    if incomplete:
+        print(f"WARNING: run log objects of {', '.join(incomplete)} could not be read: the spend may be undercounted", file=sys.stderr)
     if st != "ok":
         print(f"{'BLOCKED' if st == 'blocked' else 'WARNING'}: {engine} month spend {pct}% of the limit", file=sys.stderr)
     if dry:
@@ -183,8 +190,10 @@ def main(env=os.environ, now=None):
         return 0
     ann = {"ai-factory/month": month, "ai-factory/spent-usd": f"{spent:.4f}", "ai-factory/limit-usd": f"{limit:.2f}",
            "ai-factory/pct": str(pct), "ai-factory/state": st, "ai-factory/updated": iso(now)}
+    ann["ai-factory/incomplete-days"] = ",".join(incomplete)
     for k, v in days.items():
-        ann[f"ai-factory/day-{k}"] = f"{v:.4f}"
+        if k not in incomplete:  # an incomplete day is not cached
+            ann[f"ai-factory/day-{k}"] = f"{v:.4f}"
     for k in state:  # days of other months are dropped
         if k.startswith("ai-factory/day-") and not k.startswith("ai-factory/day-" + month):
             ann[k] = None
@@ -195,7 +204,7 @@ def main(env=os.environ, now=None):
     elif action and action[0] == "unblock":
         write_block(ns, engine, now, f"monthly budget raised ({spent:.2f} of {limit:.0f} USD)")
         print(f"{engine} unblocked (spend below the limit)")
-    return 0
+    return 1 if incomplete else 0  # a failed job is visible; the state and a block above are written anyway
 
 
 if __name__ == "__main__":

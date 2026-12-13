@@ -45,11 +45,22 @@ class Month(unittest.TestCase):
     def test_sum_and_cache(self):
         log = Log({"runs/2026/12/01/a.json": run(1.5), "runs/2026/12/12/b.json": run(2), "runs/2026/12/13/c.json": run(0.5),
                    "runs/2026/11/30/z.json": run(50)})
-        total, days = B.month_spend(log, dt.date(2026, 12, 13), {"2026-12-01": 1.5})
+        total, days, inc = B.month_spend(log, dt.date(2026, 12, 13), {"2026-12-01": 1.5})
         self.assertAlmostEqual(total, 4.0)
         self.assertNotIn("runs/2026/12/01/", log.listed)  # closed day from the cache
         self.assertIn("runs/2026/12/12/", log.listed)      # yesterday is read again
         self.assertEqual(len(days), 13)
+        self.assertEqual(inc, [])
+
+    def test_unreadable_object_keeps_the_day_out_of_the_cache(self):
+        class Bad(Log):
+            def get_json(self, key):
+                if key.endswith("bad.json"):
+                    raise ValueError("boom")
+                return super().get_json(key)
+        log = Bad({"runs/2026/12/05/ok.json": run(1), "runs/2026/12/05/bad.json": run(7)})
+        total, days, inc = B.month_spend(log, dt.date(2026, 12, 13), {})
+        self.assertEqual((total, inc), (1.0, ["2026-12-05"]))
 
 
 class Decide(unittest.TestCase):
