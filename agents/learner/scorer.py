@@ -171,6 +171,30 @@ _CLAUDE_LIMIT_RE = re.compile(
 )
 
 
+def _judge_err_tag(ex):
+    """Short, secret-free failure class for stderr logs (never prints raw stdout/stderr)."""
+    if isinstance(ex, subprocess.TimeoutExpired):
+        return "timeout"
+    s = str(ex)
+    if re.search(r"API Error: (401|403)|authentication_error|invalid (api key|bearer token)|OAuth token (has )?(expired|revoked)", s, re.I):
+        return "auth"
+    if re.search(r"credit balance", s, re.I):
+        return "credit"
+    if re.search(r"API Error: 529|overloaded", s, re.I):
+        return "overloaded"
+    if _CLAUDE_LIMIT_RE.search(s):
+        return "rate_limit"
+    m = re.match(r"free judge: rc (-?\d+)", s)
+    if m:
+        return f"rc_{m.group(1)}"
+    m = re.match(r"judge: no result \(([a-z0-9_-]{1,40})\)", s, re.I)
+    if m:
+        return f"no_result:{m.group(1)}"
+    if s.startswith("judge: non-json"):
+        return "non_json"
+    return type(ex).__name__
+
+
 def call_judge(prompt, env=os.environ, run=subprocess.run):
     cmd = ["claude", "-p", prompt, "--model", env.get("JUDGE_MODEL", "claude-haiku-5-5"), "--tools", "", "--setting-sources", "user",
            "--strict-mcp-config", "--output-format", "json"]
@@ -260,7 +284,7 @@ def score_run(log, entry, env=os.environ, run=subprocess.run, nonce=None, state=
                 out["judge_tokens"] = raw.tokens
             res, raised = parse_judge(raw, rtype), False  # an answer that does not validate is final, an engine that raised may work next tick
         except Exception as ex:  # fail-open: the next engine, else the run keeps its det_score
-            print(f"judge {eng} failed for {out['run']}: {type(ex).__name__}", file=sys.stderr)
+            print(f"judge {eng} failed for {out['run']}: {type(ex).__name__} ({_judge_err_tag(ex)})", file=sys.stderr)
             res, raised = None, True
             if eng == "opencode-free" and state is not None:
                 state["free_off"] = True  # a refusal or a hang: no more free calls in this tick, the next tick tries again

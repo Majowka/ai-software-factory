@@ -34,7 +34,7 @@ input_can_write() {
     case "$code" in
       200) p="$(jq -r '.permission // "none"' "$STATE/perm.json")" ;;
       404) p=none ;;
-      403|429) backoff "$STATE/perm.headers"; return 2 ;;
+      403|429) backoff "$STATE/perm.headers" "$STATE/perm.json" || true; return 2 ;;
       *) return 2 ;;
     esac
     printf '%s' "$p" > "$f"

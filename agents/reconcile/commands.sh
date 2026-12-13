@@ -241,7 +241,7 @@ go_apply() {
   case "$code" in
     200) ;;
     404|410) go_plan_stale "$task" "$sha"; cmd_help "$repo" "$n" "$task" "$login" "$id" go-gone; return $? ;;
-    403|429) backoff "$STATE/go-plan.headers"; return 2 ;;
+    403|429) backoff "$STATE/go-plan.headers" "$STATE/go-plan.json" || true; return 2 ;;
     *) echo "commands: could not read the plan comment ${cid} of ${task} (HTTP ${code}): nothing is approved" >&2; return 2 ;;
   esac
   if ! jq -e --arg bot "${FACTORY_BOT_LOGIN:-klaudiuszai[bot]}" --arg u "$trepo" --arg n "$tn" \
@@ -339,7 +339,7 @@ go_tick() {
     case "$code" in
       200) ;;
       404|410) go_pending_clear "$task" "$cid"; continue ;;
-      403|429) backoff "$STATE/go-cmd.headers"; return 1 ;;
+      403|429) backoff "$STATE/go-cmd.headers" "$STATE/go-cmd.json" || true; return 1 ;;
       *) echo "commands: could not read the deferred go comment ${cid} (HTTP ${code})" >&2; continue ;;
     esac
     login="$(jq -r '.user.login // ""' "$STATE/go-cmd.json")"; body="$(jq -r '.body // ""' "$STATE/go-cmd.json")"; n="$tn"
@@ -463,7 +463,7 @@ cmd_scan_repo() {
     case "$code" in
       304) return 0 ;;
       200) ;;
-      403|429) backoff "$STATE/cmd.page.headers"; cmd_fail=1; return 1 ;;
+      403|429) backoff "$STATE/cmd.page.headers" "$STATE/cmd.page.json" || true; cmd_fail=1; return 1 ;;
       *) echo "commands: could not read the comments of ${repo} (HTTP ${code})" >&2; cmd_fail=1; return 0 ;;
     esac
     has_next=0

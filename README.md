@@ -952,7 +952,7 @@ namespace (such as `pipeline`, which keeps its own `llm-slot-*` and `run-note-*`
 `run-dispatcher` deleting ConfigMaps other than `wake-*`. Check on the cluster:
 `kubectl -n <ns> delete lease <a task-* Lease> --dry-run=server --as=system:serviceaccount:<ns>:pipeline` is refused.
 The reconcile container mints a narrower token (`GH_APP_TOKEN_REPOSITORY_IDS` = the factory's repositories,
-`GH_APP_TOKEN_PERMISSIONS` = issues, pull requests, checks read, metadata, organization projects); if GitHub refuses
+`GH_APP_TOKEN_PERMISSIONS` = issues, pull requests, checks read, statuses read, metadata, organization projects); if GitHub refuses
 that scope, the full token is used and the refusal is logged.
 A task of a repository outside `FACTORY_REPOS` (a `FACTORY_ALL_REPOS` run, e.g. `@ai review` on another repository of the
 installation) is not read by reconcile (that token cannot): it is its own task, not `unknown`, so its waiting run is
