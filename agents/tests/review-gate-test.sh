@@ -239,6 +239,12 @@ echo '{"verdict": "comment", "findings": [{"severity": "minor", "path": "src/ord
 publish comment
 check "off-diff remark near an open thread after relocation is still posted, not cited as a duplicate" 'jq -e "[.comments[]? | select(.body | contains(\"new remark far away\"))] | length == 1" "$FIX"/posted-*reviews.json >/dev/null'
 rm -f "$w/open-threads.md.threads.json"
+new_fix threads-unreadable
+echo "the review threads could not be read" > "$w/open-threads.md.error"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+publish observe
+check "unreadable threads: approve verdict is held as a comment (fail-closed)" 'grep -q "could not be read: posting as comment" "$FIX/out.log"'
+rm -f "$w/open-threads.md.error"
 
 new_fix manual
 echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "x"}]}' > "$w/out/review.json"

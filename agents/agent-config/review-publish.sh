@@ -121,6 +121,9 @@ if [ "$VERDICT" = "approve" ] && [ "$(jq '.findings | length' "$w/findings.json"
 fi
 # An open (unresolved, not outdated) review thread is a remark nobody has answered yet: the reviewer repeated or dropped it depending on the
 # run (infrastructure#2370: the same diff got remarks, then an approval without them), so the script, not the model, holds the approval
+if [ "$VERDICT" = "approve" ] && [ -s "$w/open-threads.md.error" ] && grep -q "review threads could not be read" "$w/open-threads.md.error"; then
+  echo "Verdict approve but the review threads could not be read: posting as comment"; VERDICT=comment
+fi
 if [ "$VERDICT" = "approve" ] && [ -s "$w/open-threads.md.threads.json" ] \
    && [ "$(jq '[.[] | select(.outdated | not)] | length' "$w/open-threads.md.threads.json" 2>/dev/null || echo 0)" -gt 0 ]; then
   echo "Verdict approve but $(jq '[.[] | select(.outdated | not)] | length' "$w/open-threads.md.threads.json") review thread(s) are still open: posting as comment"; VERDICT=comment
