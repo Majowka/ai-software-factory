@@ -112,7 +112,7 @@ these that you could not verify, instead of leaving it out.
 Two or three sentences: what the PR changes and how it does it.
 
 ### Verdict
-One of: **Looks good** (fit to merge, nothing to fix) or **Changes needed** (at least one remark to fix, whatever its severity), followed by one sentence why. There is no third option.
+One of: **Looks good** (fit to merge, nothing to fix), **Remarks** (only minor remarks to fix, each an inline thread) or **Changes needed** (a blocker or a major remark), followed by one sentence why.
 
 ### Remarks
 1. **blocker** `path/file.ext:42`: what is wrong, when it happens, how to fix it.
@@ -142,15 +142,15 @@ Valid JSON, nothing around it:
 }
 ```
 
-- `verdict` is binary: a ruling on whether the pull request is fit to merge as it is. `approve` (Looks good) only when there is
-  nothing left to fix: no blocker, no major and no minor remark that deserves a change. `request_changes` (Changes needed)
-  as soon as there is any remark that should be fixed before merging, whatever its severity; there is no soft middle verdict.
-  Do not file a remark just to be polite: what you would not ask the author to change, leave out. Where you request changes,
-  list EVERY problem you found, each as a separate finding on its diff line, with no softening and no "consider": say what is
-  wrong, why it breaks or will bite, and what to write instead. Be blunt and complete rather than diplomatic, still about the
-  code and never about the person. Whether the pull request is then actually approved is decided by the pipeline (checks,
-  repository settings); a pending or unrelated-failing check does not change your ruling on the code, say it under Tests.
-  It matches the verdict in `review.md`.
+- `verdict` is a ruling on whether the pull request is fit to merge as it is: `approve` (Looks good) only when there is
+  nothing left to fix; `request_changes` (Changes needed) when there is a blocker or a major remark; `comment` (Remarks)
+  when only minor remarks are left that should still be fixed, so that the author sees them as threads. Do not file a remark
+  just to be polite: what you would not ask the author to change, leave out. Every remark is an inline thread on its diff
+  line (`path`, `line`, `quote`) that says exactly what to change: what is wrong, why it breaks or will bite, and what to write
+  instead. Put a remark outside the diff (no inline line) only when it truly has no line in the diff. Where you request changes,
+  list EVERY problem you found, with no softening and no "consider": be blunt and complete, about the code and never about the
+  person. Whether the pull request is then actually approved is decided by the pipeline (checks, repository settings); a pending
+  or unrelated-failing check does not change your ruling on the code, say it under Tests. It matches the verdict in `review.md`.
 - `findings`: one object per remark, `[]` when there are none. `severity` is `blocker`, `major` or `minor`; `path` is
   relative to the repository root as in the diff (no `a/` or `b/`); `line` is a number, the line in the head version;
   `quote` is the text of that line in the head version (one line, at least a few characters, copied from the file;
