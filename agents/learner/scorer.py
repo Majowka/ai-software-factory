@@ -450,6 +450,12 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
         r.pop("note", None)  # the note stays in the R2 object, never in logs or reports
         print("factory.score " + json.dumps(r, ensure_ascii=False, sort_keys=True), file=out)
     print(f"run-scorer {'dry-run' if dry else 'run'}: {len(todo)} runs, {json.dumps(stats, sort_keys=True)}", file=sys.stderr)
+    # A tick with a non-empty queue that scored nothing because the judge or the bucket failed (not because the runs had nothing to judge,
+    # nor the daily cap): the line goes to Loki with the pod logs (Grafana rule factory-scorer-stalled) and the Job fails.
+    failed = stats.get("score_error", 0) + stats.get("skipped_engine_off", 0) + stats.get("write_error", 0) + stats.get("skipped_write_failed", 0)
+    if todo and not stats.get("scored") and failed:
+        print("factory.scorer.alert " + json.dumps({"queue": len(todo), "scored": 0, **{k: v for k, v in sorted(stats.items())}}), file=out)
+        return 3
     return 0
 
 
