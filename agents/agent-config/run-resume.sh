@@ -1,0 +1,97 @@
+resume_class() {
+  local c=""
+  if [ -s "$3/pr-url.txt" ] || [ -s "$3/pushed" ]; then return 0; fi
+  c="$(jq -r --slurpfile pods "$2" --argjson marker "$([ -f "$3/oom" ] && echo true || echo false)" '
+    ($pods[0] // {}) as $pods
+    | [.items[]? | select((.metadata.labels["tekton.dev/pipelineTask"] // "") as $t | $t != "report-failure" and $t != "record-run")
+        | ((.status.conditions // []) | map(select(.type == "Succeeded")) | first // {}) as $c
+        | select($c.status == "False")
+        | {pod: (.status.podName // ""), reason: ($c.reason // ""), text: (($c.reason // "") + " " + ($c.message // "")),
+           oomkilled: any(.status.steps[]?; (.terminated.reason // "") == "OOMKilled"),
+           k137: any(.status.steps[]?; (.terminated.exitCode // 0) == 137)}] as $failed
+    | if any($failed[]; .reason | test("Timeout|Cancel"; "i")) then "none"
+      elif $marker or any($failed[]; .oomkilled) then "oom"
+      elif any($failed[]; ($pods[.pod] // {}) | (.reason == "Evicted" or .reason == "Preempting" or (.disruption // "") != "" or (.gone // false) or (.deleted // false))) then "evicted"
+      elif any($failed[]; .text | test("evict|low on resource|DiskPressure|NodeLost|NodeShutdown|node .*not ready|preempt|pods? \"[^\"]*\" not found"; "i")) then "evicted"
+      elif any($failed[]; .text | test("ImagePull|pull image|ErrImage"; "i")) then "image-pull"
+      elif any($failed[]; .k137) then "oom"
+      else "" end' "$1" 2>/dev/null)"
+  [ "$c" = none ] && return 0
+  if [ -z "$c" ] && [ -s "$3/agent-tasks.jsonl" ]; then
+    c="$(jq -rs '[.[] | objects] | last // {} | if (.rc // 0) != 0 or .transient then (.transient // "") else "" end' \
+      "$3/agent-tasks.jsonl" 2>/dev/null)"
+  fi
+  printf '%s' "$c"
+}
+# resume_retry_after <out dir>: seconds the provider asked to wait (Retry-After seen by the liveness guard), or 0
+resume_retry_after() {
+  [ -s "$1/agent-tasks.jsonl" ] || { echo 0; return 0; }
+  jq -rs '[.[] | objects] | last // {} | .retry_after_s // 0 | floor' "$1/agent-tasks.jsonl" 2>/dev/null || echo 0
+}
+# resume_plan <class> <attempt so far> <pipeline> [retry-after s]: prints the decision as compact JSON. {} for no
+# transient class; {class, attempt, max, wait_s, after} to resume (the wait is at least the provider's Retry-After);
+# {class, attempt, max, exhausted: true} when the resumes are used up or the pipeline is not in RUN_RESUME_PIPELINES
+# (max 0); {class, attempt, max, retry_after_s, too_long: true} when the provider asked for a longer wait than
+# RUN_RESUME_MAX_WAIT (the failed run is pruned after an hour, so its resume would be lost). Class oom: wait 0 (nothing
+# to wait for), the same counter RUN_RESUME_MAX as the transient classes (an eviction and an OOM together use it up).
+# Settings: RUN_RESUME_MAX, RUN_RESUME_BACKOFF, RUN_RESUME_PIPELINES, RUN_RESUME_MAX_WAIT.
+resume_plan() {
+  local class="$1" n="${2:-0}" pipeline="$3" ra="${4:-0}" max="${RUN_RESUME_MAX:-2}" waits wait
+  [ -n "$class" ] || { echo '{}'; return 0; }
+  [[ "$n" =~ ^[0-9]+$ ]] || n=0
+  [[ " ${RUN_RESUME_PIPELINES:-issue-agent issue-comment-agent pr-comment-agent} " == *" $pipeline "* ]] || max=0
+  # oom: one re-plan at most (RUN_RESUME_OOM_MAX) until the history is in the prompts of the plans (B2): without it a retry is blind
+  if [ "$class" = oom ] && [ "$max" -gt "${RUN_RESUME_OOM_MAX:-1}" ]; then max="${RUN_RESUME_OOM_MAX:-1}"; fi
+  if [ "$n" -ge "$max" ]; then
+    jq -cn --arg c "$class" --argjson n "$n" --argjson m "$max" '{class: $c, attempt: $n, max: $m, exhausted: true}'
+    return 0
+  fi
+  read -ra waits <<< "${RUN_RESUME_BACKOFF:-300 1200}"
+  wait="${waits[$n]:-${waits[${#waits[@]}-1]:-300}}"
+  [[ "$ra" =~ ^[0-9]+$ ]] || ra=0
+  # A used-up quota with no known reset: resuming after the usual waits would only hit it again
+  if [ "$ra" -gt "${RUN_RESUME_MAX_WAIT:-2700}" ] || { [ "$class" = quota ] && [ "$ra" -eq 0 ]; }; then
+    jq -cn --arg c "$class" --argjson n "$n" --argjson m "$max" --argjson r "$ra" \
+      '{class: $c, attempt: $n, max: $m, retry_after_s: $r, too_long: true}'
+    return 0
+  fi
+  [ "$ra" -gt "$wait" ] && wait=$(( ra + 30 ))
+  [ "$class" = oom ] && wait=0
+  jq -cn --arg c "$class" --argjson n "$((n + 1))" --argjson m "$max" --argjson w "$wait" \
+    '{class: $c, attempt: $n, max: $m, wait_s: $w, after: ((now + $w) | floor | todate)}'
+}
+# resume_duration <seconds>: "3 h 20 min", "45 min"
+resume_duration() {
+  local s="${1:-0}"
+  if [ "$s" -ge 86400 ]; then echo "$(( s / 86400 )) d $(( s % 86400 / 3600 )) h"
+  elif [ "$s" -ge 3600 ]; then echo "$(( s / 3600 )) h $(( s % 3600 / 60 )) min"
+  else echo "$(( (s + 59) / 60 )) min"; fi
+}
+# failed_summary <taskruns.json>: one line per failed TaskRun (other than report-failure): the task, the step that
+# ended badly and why the container ended (Tekton keeps terminated.reason and exitCode of every step in the TaskRun,
+# no pod log needed). OOMKilled / exit 137 is named, because a build killed for memory leaves no note of its own.
+failed_summary() {
+  jq -r '.items[]
+    | select(.metadata.labels["tekton.dev/pipelineTask"] != "report-failure")
+    | select(any(.status.conditions[]?; .type == "Succeeded" and .status == "False"))
+    | (.metadata.labels["tekton.dev/pipelineTask"] // "?") as $t
+    | ([.status.steps[]? | select((.terminated.exitCode // 0) != 0)] | first) as $s
+    | "- task `" + $t + "`" + (if $s then ", step `" + ($s.name | sub("^step-"; "")) + "`: "
+        + (if $s.terminated.reason == "OOMKilled" or $s.terminated.exitCode == 137
+           then "OOMKilled (exit " + ($s.terminated.exitCode | tostring) + ", the container ran out of memory, e.g. a test stuck in a busy loop)"
+           else ($s.terminated.reason // "Error") + " (exit " + ($s.terminated.exitCode | tostring) + ")" end)
+      else ": " + ((.status.conditions[]? | select(.type == "Succeeded") | (.reason // "") ) // "failed") end)' "$1" 2>/dev/null
+}
+# resume_reason <class>: the class in words, for the comment on the issue / PR
+resume_reason() {
+  case "$1" in
+    evicted) echo "the pod was evicted or its node went away" ;;
+    image-pull) echo "the agent image could not be pulled" ;;
+    rate-limit) echo "the model provider kept answering with its rate limit" ;;
+    quota) echo "the model provider's usage limit is used up" ;;
+    provider) echo "the model provider was not reachable or answered with a server error" ;;
+    stalled) echo "the agent produced no output and changed no file for ${AGENT_STALL_MINUTES:-30} minutes" ;;
+    oom) echo "a process of the build or the container ran out of memory (OOM); the new run is a re-plan that is told about it, not a plain repeat" ;;
+    *) echo "$1" ;;
+  esac
+}

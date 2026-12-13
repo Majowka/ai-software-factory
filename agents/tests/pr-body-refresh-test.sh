@@ -5,16 +5,10 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
-config="agents/configmap-agent-config.yaml"
-
-script="$(awk '
-  /^  pr-body\.sh: \|/ { inside = 1; next }
-  inside && /^  [^ ]/ { inside = 0 }
-  inside { sub(/^    /, ""); print }
-' "$config")"
-[ -n "$script" ] || { echo "could not extract pr-body.sh from $config" >&2; exit 1; }
+config="agents/agent-config/pr-body.sh"
+[ -s "$config" ] || { echo "missing $config" >&2; exit 1; }
 # shellcheck disable=SC1090
-source <(printf '%s\n' "$script")
+source "$config"
 
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 printf '### What changed and why\n- NEWDESC\n' > "$tmp/desc.md"

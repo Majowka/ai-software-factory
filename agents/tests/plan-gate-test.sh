@@ -19,9 +19,8 @@ mkdir -p "$w/cfg"
 python3 - "$repo_root" "$w" <<'PY'
 import sys, yaml
 root, w = sys.argv[1], sys.argv[2]
-d = yaml.safe_load(open(root + "/agents/configmap-agent-config.yaml"))["data"]
 for n in ("plan-spec.sh", "usage-footer.sh", "run-log.sh", "factory-config.env"):
-    open(w + "/cfg/" + n, "w").write(d[n])
+    open(w + "/cfg/" + n, "w").write(open(root + "/agents/agent-config/" + n).read())
 t = yaml.safe_load(open(root + "/tekton/task-record-run.yaml"))["spec"]["steps"][0]["script"]
 open(w + "/record-run.sh", "w").write(t.replace("/workspace", w + "/ws").replace("$(results.summary.path)", w + "/result"))
 PY
@@ -41,8 +40,8 @@ cfg_with 'PLAN_GATE_REPOS="*"'; [ "$(plan_gate_conf o/r)" = observe ] && ok "pla
 cfg_with 'PLAN_GATE=banana' 'PLAN_GATE_REPOS="*"'; [ "$(plan_gate_conf o/r)" = off ] && ok "plan_gate_conf: an unknown mode = off (fail-closed to the old behaviour)" || bad "plan_gate_conf unknown"
 cfg_with 'PLAN_GATE=off' 'PLAN_GATE_REPOS="*"'; [ "$(plan_gate_conf o/r)" = off ] && ok "plan_gate_conf: off" || bad "plan_gate_conf off"
 python3 - "$repo_root" <<'PY' && ok "the shipped factory-config.env: PLAN_GATE=observe, PLAN_GATE_REPOS=\"*\" (collect data first)" || bad "the shipped factory-config.env has no PLAN_GATE / PLAN_GATE_REPOS"
-import re, sys, yaml
-t = yaml.safe_load(open(sys.argv[1] + "/agents/configmap-agent-config.yaml"))["data"]["factory-config.env"]
+import re, sys
+t = open(sys.argv[1] + "/agents/agent-config/factory-config.env").read()
 assert re.search(r'^PLAN_GATE=observe$', t, re.M) and re.search(r'^PLAN_GATE_REPOS="\*"$', t, re.M)
 PY
 # The same answer in reconcile (its own copy of the reader, the same file through its volume)

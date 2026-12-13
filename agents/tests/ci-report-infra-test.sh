@@ -6,12 +6,7 @@ w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
 fail=0
 ok() { echo "ok   $*"; }
 bad() { echo "FAIL $*"; fail=1; }
-python3 - "$repo_root" "$w" <<'PY'
-import sys, yaml
-root, w = sys.argv[1:3]
-d = next(x for x in yaml.safe_load_all(open(root + "/agents/configmap-agent-config.yaml")) if x and x.get("kind") == "ConfigMap" and "empty-fix.sh" in x.get("data", {}))["data"]
-open(w + "/ef.sh", "w").write(d["empty-fix.sh"])
-PY
+cp "$repo_root/agents/agent-config/empty-fix.sh" "$w/ef.sh"
 source "$w/ef.sh"
 r() { printf '%b' "$1" > "$w/r.md"; ci_report_infra "$w/r.md"; }
 r 'Failed checks of commit abc:\n\n### tests: startup_failure (github-actions)\nhttps://x\n' && ok "startup_failure only" || bad "startup_failure"

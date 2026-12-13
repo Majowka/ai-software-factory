@@ -36,8 +36,12 @@ spec:
       description: 'JSON: {agents: [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], tokens?: {i, o, r, cr, cw, t, usd}, pr_url?, pushed?, skipped?, questions?, verify_failed?, gate?, gates? ([[name, p|f|w|i, seconds]] of the last verify attempt), oom? (out/oom of verify), plan_json? (ok|invalid|absent: plan.json of the plan step), size? (S|M|L), confidence? (high|low), approach? (one sentence, <=200 chars, untrusted text), plan_sha? (16 hex of plan.md), plan_engine?, plan_comment_id? (id of the posted plan comment), awaiting_go? (the plan gate held the run: the plan waits for @ai go), plan_gate? ({mode: off|observe|enforce, size: s|m|l|null, hold: bool}), needs_human? (why a person must act: CI, CI: brak zmian ..., bloker recenzji, konflikt, budżet), ci_rerun? (a fix that changed nothing re-ran the failed CI jobs: infrastructure or flaky), factory_config? (<status>@<commit> of .factory/factory.yaml), tsize? (s|m|l of the task), tsize_src? (human|plan|triage), diff_gate? ({mode: off|observe|enforce, reasons: [factory|protected|classB|count|gate], files: N, gates?: [ids]} of the diff gate in publish), skills? ({arm: on|off|shadow, learned: [skill names]} of the learned skills, agent-home.sh), initiator? (maintainer|bot: who started the run), truncated?}'
   volumes:
     - name: config
-      configMap:
-        name: agent-config
+      projected:
+        sources:
+          - configMap:
+              name: agent-config
+          - configMap:
+              name: agent-config-ops
   steps:
     - name: summary
       image: ghcr.io/majowka/factory-agent:latest

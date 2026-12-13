@@ -9,13 +9,8 @@ ok()   { echo "ok   $1"; }
 fail() { echo "FAIL $1"; fails=$((fails + 1)); }
 
 mkdir -p "$w/cfg"
-python3 - "$repo_root" "$w" <<'PY'
-import sys, yaml
-root, w = sys.argv[1], sys.argv[2]
-d = yaml.safe_load(open(root + "/agents/configmap-agent-config.yaml"))["data"]
-for n in ("plan-spec.sh", "regression-test.sh"):
-    open(w + "/cfg/" + n, "w").write(d[n])
-PY
+cp "$repo_root/agents/agent-config/plan-spec.sh" "$w/cfg/plan-spec.sh"
+cp "$repo_root/agents/agent-config/regression-test.sh" "$w/cfg/regression-test.sh"
 export AGENT_CONFIG_DIR="$w/cfg" FACTORY_CONFIG_PY="$repo_root/agents/factory-config/factory_config.py" FACTORY_BUNDLE_DIR="$w/bundle"
 source "$w/cfg/plan-spec.sh"
 source "$w/cfg/regression-test.sh"

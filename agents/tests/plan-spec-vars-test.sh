@@ -7,10 +7,7 @@ set -uo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
 fails=0
-python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w/plan-spec.sh" <<'PY'
-import sys, yaml
-open(sys.argv[2], "w").write(yaml.safe_load(open(sys.argv[1]))["data"]["plan-spec.sh"])
-PY
+cp "$repo_root/agents/agent-config/plan-spec.sh" "$w/plan-spec.sh"
 vars="$(grep -ohE '\$\{PLAN_[A-Z_]+\}' "$repo_root"/tekton/*.yaml | sort -u | tr -d '${}')"
 [ -n "$vars" ] || { echo "FAIL no \${PLAN_*} found in tekton/ (test out of date?)"; exit 1; }
 for v in $vars; do

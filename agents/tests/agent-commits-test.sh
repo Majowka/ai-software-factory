@@ -9,10 +9,7 @@ fails=0
 ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fails=$((fails + 1)); }
 check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
-python3 - "$repo_root/agents/configmap-agent-config.yaml" "$tmp/agent-commits.sh" <<'PY'
-import sys, yaml
-open(sys.argv[2], "w").write(yaml.safe_load(open(sys.argv[1]))["data"]["agent-commits.sh"])
-PY
+cp "$repo_root/agents/agent-config/agent-commits.sh" "$tmp/agent-commits.sh"
 # shellcheck disable=SC1091
 source "$tmp/agent-commits.sh"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t

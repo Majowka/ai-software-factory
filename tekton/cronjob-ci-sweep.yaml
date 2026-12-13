@@ -25,8 +25,12 @@ spec:
               configMap:
                 name: ci-sweep
             - name: config
-              configMap:
-                name: agent-config
+              projected:
+                sources:
+                  - configMap:
+                      name: agent-config
+                  - configMap:
+                      name: agent-config-ops
           containers:
             - name: sweep
               image: ghcr.io/majowka/factory-agent:latest

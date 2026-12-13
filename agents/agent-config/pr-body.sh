@@ -1,0 +1,136 @@
+# plan_tick <plan-done file>: stdin = plan.md, stdout = the plan with the steps of the '### Implementation plan' checklist that the
+# agent reported ticked. The file (.agent-plan-done of the agent, plan-done.txt in out) has one line per step, counted from 1 in the
+# order of the checklist: `3` or `3 done` (ticks `- [ ]` to `- [x]`), `4 not done: <reason>` (stays open, the reason is added).
+# Only top-level items count. Without the file, for a step it does not name, or for a status it does not know (e.g. a cut off `2 not`), the plan stays as it is: only what the agent said it did is ticked.
+plan_tick() {
+  local f="${1:-}"
+  if [ ! -s "$f" ]; then cat; return 0; fi
+  awk -v f="$f" '
+    BEGIN { while ((getline l < f) > 0) {
+      if (match(l, /^[[:space:]]*[0-9]+/)) { n = substr(l, RSTART, RLENGTH) + 0; r = substr(l, RLENGTH + 1); sub(/^[[:space:]]+/, "", r)
+        if (r ~ /^not[[:space:]]+done/) { sub(/^not[[:space:]]+done[[:space:]]*:?[[:space:]]*/, "", r); gsub(/[\r`<>]/, "", r); st[n] = "no"; why[n] = substr(r, 1, 200) } else if (r == "" || r ~ /^done[[:space:]]*$/) st[n] = "yes" } } }
+    /^###[[:space:]]+Implementation plan/ { sec = 1; print; next }
+    /^###/ { sec = 0 }
+    sec && /^[-*][[:space:]]+\[[ xX]\][[:space:]]/ {
+      i++
+      if (st[i] == "yes") sub(/\[[ xX]\]/, "[x]")
+      else if (st[i] == "no" && why[i] != "") { sub(/\[[ xX]\]/, "[ ]"); $0 = $0 " _(not done: " why[i] ")_" }
+    }
+    { print }'
+}
+# pr_body_verify: the sections of a description written from the verify outputs in /workspace/out (verification note, CI gates,
+# self-review); pr_body and pr_body_refresh (a later run replaces the sections of the first run) print the same text.
+pr_body_verify() {
+  local out=/workspace/out part
+  cap() { if command -v iconv >/dev/null 2>&1; then head -c "$1" | iconv -f utf-8 -t utf-8 -c; else head -c "$1"; fi; }
+  printf '### Verification (pipeline)\n\n'
+  if [ -s "$out/verify-note.md" ]; then
+    cap 15000 < "$out/verify-note.md"; printf '\n'
+  else
+    printf 'Build verification did not run (no verify command for this repository).\n'
+  fi
+  # The verify note carries the CI gates table (verify-build); older notes without it get it here
+  if [ -s "$out/ci-gates.md" ] && ! grep -q '<summary>CI gates' "$out/verify-note.md" 2>/dev/null; then
+    printf '\n### CI gates (verify)\n\n'
+    cap 6000 < "$out/ci-gates.md"; printf '\n'
+  fi
+  if [ -s "$out/self-review.md" ] && ! grep -q '<summary>Self-review</summary>' "$out/verify-note.md" 2>/dev/null; then
+    part="$(head -n 3 "$out/self-review.md" | grep -ioE 'VERDICT:[[:space:]]*(ok|fix)' | head -n 1 || true)"
+    printf '\n### Self-review\n\n**%s**\n\n<details><summary>Self-review</summary>\n\n' "${part:-no verdict}"
+    cap 15000 < "$out/self-review.md"
+    printf '\n</details>\n'
+  elif [ ! -s "$out/self-review.md" ] && [ -s "$out/verify-note.md" ] && ! grep -q 'self-review' "$out/verify-note.md"; then
+    printf '\n### Self-review\n\nNo self-review ran for this change.\n'
+  fi
+}
+pr_body() {
+  local issue="$1" out=/workspace/out part
+  # Cut at a byte limit; iconv drops a multi-byte character cut in half (when the image has it)
+  cap() { if command -v iconv >/dev/null 2>&1; then head -c "$1" | iconv -f utf-8 -t utf-8 -c; else head -c "$1"; fi; }
+  printf '%s #%s\n\n' "${PR_KEYWORD:-Closes}" "$issue"
+  if [ "${PR_KEYWORD:-Closes}" = "Refs" ]; then
+    printf '> [!NOTE]\n> The agent marked this change as partial: it covers only part of the issue, so the issue stays open.\n\n'
+  fi
+  # No auto-merge for this pull request (partial change, or the self-review/verify step left remarks): the independent
+  # review still runs, and reads this marker (pr-review-agent, mode auto) to keep auto-merge off after a clean verdict
+  if [ "${PR_KEYWORD:-Closes}" = "Refs" ] || [ -f "$out/no-auto-merge" ]; then
+    printf '<!-- factory:no-auto-merge -->\n\n'
+  fi
+  if [ -s "$out/summary.agent.md" ]; then
+    cap 20000 < "$out/summary.agent.md"; printf '\n\n'
+  else
+    printf '_The agent left no summary; see the diff and the issue._\n\n'
+  fi
+  pr_body_verify
+  if [ -s "$out/plan.md" ]; then
+    printf '\n<details><summary>Plan</summary>\n\n'; plan_tick "$out/plan-done.txt" < "$out/plan.md" | cap 6000; printf '\n</details>\n'
+  fi
+  if [ -s "$out/engines.txt" ]; then
+    printf '\n---\n_Opened by the AI factory. Agents: %s._\n' "$(sort -u "$out/engines.txt" | paste -sd ',' | sed 's/,/, /g')"
+  else
+    printf '\n---\n_Opened by the AI factory._\n'
+  fi
+  # Tokens and time of the work behind this description (usage-footer.sh); the issue comment repeats it
+  if [ -f /config/usage-footer.sh ]; then ( source /config/usage-footer.sh && usage_footer publish ) || true; fi
+}
+# pr_body_splice <new description file> [<verification file> [<plan file> [<usage footer file>]]] < body > new body: the agent's part of a
+# description written by pr_body (from the first line `### What changed and why` or `_The agent left no summary` up to
+# `### Verification (pipeline)`) replaced by the file, with a note. The optional files are the sections of the run that refreshes it:
+# its verification (replaces everything up to the plan or the footer), its plan (replaces the plan details; without one the old plan
+# is marked as the plan of the first run) and its usage footer (replaces the one after the `_Opened by the AI factory` line).
+# An empty first argument keeps the agent's part as it is (a fix run that wrote no new description still refreshes the rest).
+# Exit 1 (nothing printed) when the body has not that shape (a person's description is never rewritten).
+pr_body_splice() {
+  awk -v f="$1" -v v="${2:-}" -v p="${3:-}" -v u="${4:-}" '
+    function slurp(file,   l, t) { t = ""; if (file != "") while ((getline l < file) > 0) t = t l "\n"; return t }
+    BEGIN { desc = slurp(f); ver = slurp(v); plan = slurp(p); use = slurp(u) }
+    state == 0 && ($0 ~ /^### What changed and why/ || $0 ~ /^_The agent left no summary/) {
+      if (f == "") { out = out $0 "\n"; keep = 1; state = 1; next }
+      out = out desc "\n<sub>Description updated after a later fix of this pull request.</sub>\n\n"; state = 1; next }
+    state == 1 && $0 ~ /^### Verification \(pipeline\)/ { state = 2; if (v != "") { out = out ver; state = 3; next } }
+    state == 1 { if (keep) out = out $0 "\n"; next }
+    # state 3: the verification, CI gates and self-review of the first run, replaced up to the plan or the footer
+    # state 5: the old plan, skipped up to its closing tag; state 6: the old usage footer, skipped
+    state == 5 { if ($0 ~ /^<\/details>/) state = 4; next }
+    # state 6: the old usage block (separator, sub line, marker) is skipped up to its marker; everything after it is kept as it is
+    state == 6 && $0 ~ /^<!-- ai-factory:usage / { state = 4; next }
+    state == 6 && ($0 ~ /^---[[:space:]]*$/ || $0 ~ /^[[:space:]]*$/ || $0 ~ /^<sub>AI factory: spent/) { next }
+    state == 6 { state = 4; out = out $0 "\n"; next }
+    state >= 2 && $0 ~ /^<details><summary>Plan( of this run| \(of the first run, not updated\))?<\/summary>/ {
+      planned = 1
+      if (state == 3) { out = out "\n"; state = 4 }
+      if (p != "") { out = out "<details><summary>Plan of this run</summary>\n\n" plan "\n</details>\n"; state = 5 }
+      else if ($0 ~ /<summary>Plan<\/summary>/) out = out "<details><summary>Plan (of the first run, not updated)</summary>\n"
+      else out = out $0 "\n"
+      next }
+    state >= 2 && $0 ~ /^_Opened by the AI factory/ {
+      if (state == 3) out = out "\n---\n"
+      if (!planned && p != "") { out = out "<details><summary>Plan of this run</summary>\n\n" plan "\n</details>\n\n---\n"; planned = 1 }
+      out = out $0 "\n"; state = 4
+      if (u != "") { out = out use; state = 6 }
+      next }
+    state == 3 { next }
+    { out = out $0 "\n" }
+    END { if (state != 2 && state != 4 && state != 6) exit 1; printf "%s", out }'
+}
+# pr_body_refresh <owner/repo> <pr> <new description file (may be missing: the description stays)>: the fix of a later run (pr-comment-agent, a verify fix round) changed what the
+# pull request does: the description says so (mm round 5: PR 6984 promised changes that were not in the diff). Only a body opened by the
+# factory (pr_body: the footer "Opened by the AI factory"); the rest of it (Closes) stays. The verification, the plan and the usage footer
+# are those of this run when it has them (verify-note.md, plan.md, the agent tasks). Needs GH_TOKEN.
+pr_body_refresh() {
+  local repo="$1" pr="$2" f="$3" body new vf="" pf="" uf=""
+  body="$(gh api "repos/${repo}/pulls/${pr}" --jq '.body // ""')" || return 1
+  grep -q '_Opened by the AI factory' <<<"$body" || { echo "pr_body_refresh: not a description of the factory, left as it is"; return 0; }
+  rm -f "$f.capped" "$f.verify"
+  if [ -s "$f" ]; then
+    new="$(head -c 20000 "$f" | iconv -f utf-8 -t utf-8 -c 2>/dev/null || head -c 20000 "$f")"
+    printf '%s\n' "$new" > "$f.capped"
+  fi
+  rm -f "$f.verify" "$f.plan" "$f.usage" "$f.oldbody"
+  if [ -s /workspace/out/verify-note.md ] && pr_body_verify > "$f.verify" 2>/dev/null && [ -s "$f.verify" ]; then vf="$f.verify"; fi
+  if [ -s /workspace/out/plan.md ]; then plan_tick /workspace/out/plan-done.txt < /workspace/out/plan.md | head -c 6000 | iconv -f utf-8 -t utf-8 -c > "$f.plan" 2>/dev/null && [ -s "$f.plan" ] && pf="$f.plan"; fi
+  # The footer sums every run that worked on the pull request (the old footer's marker lists the runs before this one)
+  if [ -f /config/usage-footer-total.sh ]; then printf '%s\n' "$body" > "$f.oldbody"; ( source /config/usage-footer-total.sh && usage_footer_total "$f.oldbody" ) > "$f.usage" 2>/dev/null || true; [ -s "$f.usage" ] && uf="$f.usage"; fi
+  body="$(printf '%s\n' "$body" | pr_body_splice "$( [ -s "$f.capped" ] && echo "$f.capped" )" "$vf" "$pf" "$uf")" || { echo "pr_body_refresh: the description has not the factory's sections, left as it is"; return 0; }
+  gh api -X PATCH "repos/${repo}/pulls/${pr}" -f body="$body" >/dev/null && echo "pull request description refreshed"
+}

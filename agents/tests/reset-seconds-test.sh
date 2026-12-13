@@ -2,7 +2,7 @@
 # reset_seconds of agent-run.sh reads the reset of Claude Code's usage-limit messages (clock time, epoch) as well as OpenCode's.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-src="$(awk '/^    reset_seconds\(\) \{/{on=1} on{print} on&&/^    \}/{exit}' agents/configmap-agent-config.yaml | sed 's/^    //')"
+src="$(awk '/^reset_seconds\(\) \{/{on=1} on{print} on&&/^\}/{exit}' agents/agent-config/agent-run.sh)"
 [ -n "$src" ] || { echo "reset_seconds not found"; exit 1; }
 eval "$src"
 fail=0
@@ -18,7 +18,7 @@ check "relative time still works" '[ "$(reset_seconds "It will reset in 3 days 1
 check "no reset named: 0" '[ "$(reset_seconds "something failed")" = 0 ]'
 
 # claude_usage: Dec -> Jan year rollover (must never write an already-expired block)
-cu_src="$(awk '/^    claude_usage\(\) \{/{on=1} on{print} on&&/^    \}/{exit}' agents/configmap-agent-config.yaml | sed 's/^    //')"
+cu_src="$(awk '/^claude_usage\(\) \{/{on=1} on{print} on&&/^\}/{exit}' agents/agent-config/agent-run.sh)"
 [ -n "$cu_src" ] || { echo "claude_usage not found"; exit 1; }
 eval "$cu_src"
 cu_tmp="$(mktemp -d)"; trap 'rm -rf "$cu_tmp"' EXIT

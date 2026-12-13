@@ -8,8 +8,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 ok() { echo "ok: $*"; }
 mkdir -p "$w/config" "$w/workspace/out" "$w/bin"
 for f in agent-run.sh agent-policy.sh; do
-  awk -v f="$f" '$0 ~ "^  " f ": \\|" { inside = 1; next } inside && /^  [^ ]/ { inside = 0 } inside { sub(/^    /, ""); print }' "$repo_root/agents/configmap-agent-config.yaml" \
-    | sed -e "s#/config/#$w/config/#g" -e "s#/workspace/#$w/workspace/#g" > "$w/${f}.tmp"
+  sed -e "s#/config/#$w/config/#g" -e "s#/workspace/#$w/workspace/#g" "$repo_root/agents/agent-config/$f" > "$w/${f}.tmp"
 done
 mv "$w/agent-run.sh.tmp" "$w/agent-run.sh"; mv "$w/agent-policy.sh.tmp" "$w/config/agent-policy.sh"
 printf '#!/usr/bin/env bash\necho "$*" >> %s/calls\necho "{\\"type\\":\\"result\\",\\"result\\":\\"ok\\"}"\n' "$w" > "$w/bin/claude"

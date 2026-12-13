@@ -7,8 +7,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 ok() { echo "ok: $*"; }
-key() { awk -v k="$1" '$0 == "  " k ": |" { inside = 1; next } inside && /^  [^ ]/ { inside = 0 } inside { sub(/^    /, ""); print }' \
-  "$repo_root/agents/configmap-agent-config.yaml"; }
+key() { cat "$repo_root/agents/agent-config/$1"; }
 
 # --- agent-run.sh -----------------------------------------------------------------------------------------------
 mkdir -p "$w/config" "$w/workspace/out" "$w/bin" "$w/home" "$w/repo"

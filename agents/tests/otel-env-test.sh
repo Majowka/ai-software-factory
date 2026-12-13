@@ -4,7 +4,7 @@
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 fail() { echo "FAIL: $*" >&2; exit 1; }
-fn="$(awk '/^    otel_env_for\(\) \{/ { p = 1 } /^    engine_session=/ { exit } p { print }' "$repo_root/agents/configmap-agent-config.yaml" | sed 's/^    //')"
+fn="$(awk '/^otel_env_for\(\) \{/ { p = 1 } /^engine_session=/ { exit } p { print }' "$repo_root/agents/agent-config/agent-run.sh")"
 [ -n "$fn" ] || fail "otel_env_for not found"
 eval "$fn"
 set -u
@@ -61,8 +61,8 @@ echo "otel env test passed"
 
 # FACTORY_OTLP_ENDPOINT must not be exported to the engine's environment: tests run by an agent on this repo would post fake
 # factory.task events (rc 1/124 from stubs) to the prod collector. telemetry.env is sourced outside `set -a`.
-grep -qF '[ -f /config/telemetry.env ] && source /config/telemetry.env; set +a' "$repo_root/agents/configmap-agent-config.yaml" \
+grep -qF '[ -f /config/telemetry.env ] && source /config/telemetry.env; set +a' "$repo_root/agents/agent-config/agent-run.sh" \
   && fail "telemetry.env is sourced under set -a (exported to the engine and its tests)"
-grep -qxF '    [ -f /config/telemetry.env ] && source /config/telemetry.env' "$repo_root/agents/configmap-agent-config.yaml" \
+grep -qxF '[ -f /config/telemetry.env ] && source /config/telemetry.env' "$repo_root/agents/agent-config/agent-run.sh" \
   || fail "telemetry.env sourcing line not found"
 echo "ok: telemetry.env not exported"

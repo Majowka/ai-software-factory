@@ -77,11 +77,7 @@ import os, sys, tempfile, yaml
 root = sys.argv[1]
 sys.path.insert(0, root + "/agents/factory-config")
 import factory_config as fc
-env = next(d["data"]["skills.env"] for d in yaml.safe_load_all(open(root + "/agents/configmap-agent-config.yaml"))
-           if d and "skills.env" in (d.get("data") or {}))
-with tempfile.NamedTemporaryFile("w", suffix=".env", delete=False) as f:
-    f.write(env)
-op = fc.read_operator([f.name]); os.unlink(f.name)
+op = fc.read_operator([root + "/agents/agent-config/skills.env"])
 cfg = yaml.safe_load(open(root + "/agents/skills/packs/packs.yaml"))
 bad = 0
 if sorted(op["FACTORY_ALLOWED_SKILL_PACKS"].split()) != sorted(cfg["selectable"]):
@@ -111,11 +107,7 @@ import os, sys, tempfile, yaml
 root = sys.argv[1]
 sys.path.insert(0, root + "/agents/factory-config")
 import factory_config as fc
-env = next(d["data"]["skills.env"] for d in yaml.safe_load_all(open(root + "/agents/configmap-agent-config.yaml"))
-           if d and "skills.env" in (d.get("data") or {}))
-with tempfile.NamedTemporaryFile("w", suffix=".env", delete=False) as f:
-    f.write(env)
-op = fc.read_operator([f.name]); os.unlink(f.name)
+op = fc.read_operator([root + "/agents/agent-config/skills.env"])
 skills = yaml.safe_load(open(root + "/agents/skills/packs/packs.yaml"))["packs"]
 got = [s for p in fc.select_skill_packs({}, op, "Majowka/mesh-manager") for s in skills[p]]
 print("ok   mesh-manager selects stale-openapi-snapshot" if "stale-openapi-snapshot" in got else "FAIL mesh-manager skills: %s" % got)
@@ -155,17 +147,9 @@ sys.exit(1 if bad else 0)
 PY4
 
 # 2. agent-home.sh installs core for both engines, --none nothing, no core: a warning and exit 0
-extract_home() {
-  python3 - "$repo_root/agents/configmap-agent-config.yaml" <<'PY'
-import sys, yaml
-for doc in yaml.safe_load_all(open(sys.argv[1])):
-    if doc and "agent-home.sh" in (doc.get("data") or {}):
-        print(doc["data"]["agent-home.sh"]); break
-PY
-}
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
-extract_home > "$tmp/agent-home.sh"
-[ -s "$tmp/agent-home.sh" ] || fail "agent-home.sh not found in configmap-agent-config.yaml"
+cp "$repo_root/agents/agent-config/agent-home.sh" "$tmp/agent-home.sh"
+[ -s "$tmp/agent-home.sh" ] || fail "agent-home.sh not found in agents/agent-config"
 mkdir -p "$tmp/skills/core/alpha" "$tmp/skills/python/beta"
 printf -- '---\nname: alpha\ndescription: a\n---\n' > "$tmp/skills/core/alpha/SKILL.md"
 printf -- '---\nname: beta\ndescription: b\n---\n' > "$tmp/skills/python/beta/SKILL.md"
@@ -195,13 +179,13 @@ out="$( cd "$tmp" && PATH="$tmp/bin:$tmp/tools" HOME="$tmp/hl2" FACTORY_OUT_DIR=
 { [ "$rc" -eq 0 ] && echo "$out" | grep -q "LSP server binaries missing from PATH: pyright-langserver"; } \
   && ok "LSP preflight: a missing server is a warning, exit 0" || fail "LSP preflight (missing): rc=$rc $out"
 # the LSP rule is part of the shared policy (agent-policy.sh, applied by agent-run.sh to every task): tests/agent-policy-test.sh
-python3 - "$repo_root/agents/configmap-agent-config.yaml" <<'PYL' && ok "the shared policy requires LSP documentSymbol/findReferences, without ToolSearch" || fail "the shared policy LSP rule"
-import sys, yaml
-d = yaml.safe_load(open(sys.argv[1]))["data"]["agent-policy.sh"]
+python3 - "$repo_root/agents/agent-config/agent-policy.sh" <<'PYL' && ok "the shared policy requires LSP documentSymbol/findReferences, without ToolSearch" || fail "the shared policy LSP rule"
+import sys
+d = open(sys.argv[1]).read()
 assert "call findReferences on it" in d and "documentSymbol" in d and "select:LSP" not in d
 PYL
 grep -q 'findReferences` before you change a symbol' "$repo_root/agents/skills/packs/core/navigate-code/SKILL.md" && ! grep -q 'select:LSP' "$repo_root/agents/skills/packs/core/navigate-code/SKILL.md" && ok "navigate-code: LSP use is required" || fail "navigate-code: LSP rule missing"
-grep -q 'ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 FACTORY_LSP_READ_GATE=' "$repo_root/agents/configmap-agent-config.yaml" \
+grep -q 'ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 FACTORY_LSP_READ_GATE=' "$repo_root/agents/agent-config/agent-run.sh" \
   && ok "run_claude: tool search off and LSP tool on in the process env" || fail "run_claude: tool-search env missing"
 
 # 2b. S3: with a selection, observe logs it and installs core only; enforce installs the selected packs; no selection: core only

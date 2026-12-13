@@ -15,8 +15,7 @@ bad() { echo "FAIL $*"; fail=1; }
 python3 - "$repo_root" "$w" <<'PY'
 import sys, yaml
 root, w = sys.argv[1], sys.argv[2]
-d = yaml.safe_load(open(root + "/agents/configmap-agent-config.yaml"))["data"]
-open(w + "/plan-spec.sh", "w").write(d["plan-spec.sh"])
+open(w + "/plan-spec.sh", "w").write(open(root + "/agents/agent-config/plan-spec.sh").read())
 p = yaml.safe_load(open(root + "/tekton/pipeline-pr-comment-agent.yaml"))
 for t in p["spec"]["tasks"]:
     for s in t.get("taskSpec", {}).get("steps", []):

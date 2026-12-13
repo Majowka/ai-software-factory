@@ -22,9 +22,8 @@ mkdir -p "$w/cfg" "$w/gh/comments" "$w/leases" "$w/prs" "$w/runs"
 python3 - "$repo_root" "$w" <<'PY'
 import json, sys, yaml
 root, w = sys.argv[1], sys.argv[2]
-d = yaml.safe_load(open(root + "/agents/configmap-agent-config.yaml"))["data"]
 for n in ("plan-spec.sh", "usage-footer.sh", "run-log.sh", "factory-config.env"):
-    open(w + "/cfg/" + n, "w").write(d[n])
+    open(w + "/cfg/" + n, "w").write(open(root + "/agents/agent-config/" + n).read())
 json.dump(yaml.safe_load(open(root + "/tekton/triggertemplate-issue-comment.yaml")), open(w + "/tt.json", "w"))
 pl = yaml.safe_load(open(root + "/tekton/pipeline-issue-comment-agent.yaml"))
 task = [t for t in pl["spec"]["tasks"] if t["name"] == "handle-issue-comment"][0]

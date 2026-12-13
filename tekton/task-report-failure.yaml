@@ -42,8 +42,12 @@ spec:
       description: 'JSON: {} or {class, attempt, max, wait_s, after} (resume) or {class, attempt, max, exhausted: true}'
   volumes:
     - name: config
-      configMap:
-        name: agent-config
+      projected:
+        sources:
+          - configMap:
+              name: agent-config
+          - configMap:
+              name: agent-config-ops
   steps:
     - name: comment
       image: ghcr.io/majowka/factory-agent:latest

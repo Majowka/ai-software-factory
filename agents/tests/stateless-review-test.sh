@@ -28,8 +28,7 @@ for s in steps.values():
         assert "$(tasks." not in e.get("value", ""), "no task result inside the pod"
 assert ': > "$(results.event.path)"' in steps["publish"]["script"]
 assert all("results" not in str(x.get("params", "")) for x in p["spec"]["finally"] if x["name"] == "report-failure")
-cm = yaml.safe_load(open(f"{root}/agents/configmap-agent-config.yaml", encoding="utf-8"))
-open(f"{w}/factory-event.sh", "w", newline="\n").write(cm["data"]["factory-event.sh"])
+open(f"{w}/factory-event.sh", "w", newline="\n").write(open(f"{root}/agents/agent-config/factory-event.sh", encoding="utf-8").read())
 PY
 
 . "$w/factory-event.sh"

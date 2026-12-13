@@ -16,15 +16,14 @@ check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails
 loader="$repo_root/agents/factory-config/factory_config.py"
 SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
-python3 - "$repo_root/tekton/task-verify-build.yaml" "$repo_root/agents/configmap-agent-config.yaml" "$w" "$loader" <<'PY'
+python3 - "$repo_root/tekton/task-verify-build.yaml" "$repo_root/agents/agent-config/regression-test.sh" "$w" "$loader" <<'PY'
 import sys, yaml
-task, cm, w, loader = sys.argv[1:]
+task, reg, w, loader = sys.argv[1:]
 step = yaml.safe_load(open(task))["spec"]["steps"][0]["script"]
-data = yaml.safe_load(open(cm))["data"]
 def fix(t):
     return t.replace("/opt/factory/factory_config.py", loader).replace("/workspace/", w + "/workspace/").replace("/config/", w + "/config/")
 open(w + "/verify.sh", "w").write(fix(step))
-open(w + "/regression-test.sh", "w").write(fix(data["regression-test.sh"]))
+open(w + "/regression-test.sh", "w").write(fix(open(reg).read()))
 PY
 
 setup() { # <mode> : fresh workspace, config and repository with one uncommitted change
@@ -125,11 +124,10 @@ check "infrastructure gate: no fix attempt" '! grep -q "^fix" "$w/agent-calls"'
 check "infrastructure gate: no-auto-merge and a note" '[ -e "$w/workspace/out/no-auto-merge" ] && grep -q "could not run because of the factory" "$w/workspace/out/verify-note.md"'
 
 # 7. ci-failures.sh: known failures of the bundle (enforce) replace the agent-config key
-python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w" <<'PY2'
-import sys, yaml
-d = yaml.safe_load(open(sys.argv[1]))["data"]
+python3 - "$repo_root/agents/agent-config/ci-failures.sh" "$w" <<'PY2'
+import sys
 w = sys.argv[2]
-open(w + "/ci-failures.sh", "w").write(d["ci-failures.sh"].replace("/config/", w + "/config/"))
+open(w + "/ci-failures.sh", "w").write(open(sys.argv[1]).read().replace("/config/", w + "/config/"))
 PY2
 mkdir -p "$w/bin"
 cat > "$w/bin/gh" <<'EOF'

@@ -6,9 +6,9 @@
 # Needs python3 with yaml.
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-python3 - "$repo_root/agents/configmap-agent-config.yaml" <<'PY'
-import sys, re, json, yaml
-d = yaml.safe_load(open(sys.argv[1]))["data"]
+python3 - "$repo_root/agents/agent-config" <<'PY'
+import os, sys, re, json
+d = {k: open(os.path.join(sys.argv[1], k)).read() for k in ("opencode.json", "opencode-isolated.json", "claude-settings.json", "agent-run.sh")}
 
 def rx(p):
     return re.compile("^" + ".*".join(re.escape(x) for x in p.split("*")) + "$")
@@ -82,9 +82,9 @@ PY
 
 # --- the PreToolUse hook: a refusal with a reason the agent reads, for the exact commands of mm run issue-comment-agent-7373652504 ---
 w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
-python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w" <<'PY'
-import sys, json, yaml
-d = yaml.safe_load(open(sys.argv[1]))["data"]
+python3 - "$repo_root/agents/agent-config" "$w" <<'PY'
+import os, sys, json
+d = {k: open(os.path.join(sys.argv[1], k)).read() for k in ("bash-guard.py", "deny-source-print.sh", "claude-settings.json")}
 open(sys.argv[2] + "/bash-guard.py", "w").write(d["bash-guard.py"])
 open(sys.argv[2] + "/hook.sh", "w").write(d["deny-source-print.sh"].replace("/config/bash-guard.py", sys.argv[2] + "/bash-guard.py"))
 h = json.loads(d["claude-settings.json"])["hooks"]["PreToolUse"][0]
@@ -154,9 +154,9 @@ echo "ok: the hook refuses source printing with a reason, anything else passes t
 # A rule is matched against each simple command AND against the whole command (`*` also matches newlines; Claude Code cuts at | only): a heredoc
 # `cat >> router.go <<EOF ... EOF` was refused whole by `cat *.go` (mm runs of 2026-12-03). Allowed commands must pass every
 # layer that applies; refused ones must be refused by the hook (with a reason) and, for layers=all, by the OpenCode rules too.
-python3 - "$repo_root/agents/configmap-agent-config.yaml" "$repo_root/agents/tests/fixtures/permission-corpus.tsv" "$w/hook.sh" <<'CORPUS'
-import sys, re, json, yaml, subprocess
-d = yaml.safe_load(open(sys.argv[1]))["data"]
+python3 - "$repo_root/agents/agent-config" "$repo_root/agents/tests/fixtures/permission-corpus.tsv" "$w/hook.sh" <<'CORPUS'
+import os, sys, re, json, subprocess
+d = {k: open(os.path.join(sys.argv[1], k)).read() for k in ("opencode.json", "opencode-isolated.json", "claude-settings.json")}
 hook = sys.argv[3]
 
 def rx(p):
@@ -213,9 +213,9 @@ print(f"ok: permission corpus, {n} real commands, hook and rules agree with the 
 CORPUS
 
 # --- the LSP gate: the first edit of an existing Go/Python/TypeScript file is refused with a reason until the session called LSP ---
-python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w" <<'PY'
-import sys, json, yaml
-d = yaml.safe_load(open(sys.argv[1]))["data"]
+python3 - "$repo_root/agents/agent-config" "$w" <<'PY'
+import os, sys, json
+d = {k: open(os.path.join(sys.argv[1], k)).read() for k in ("lsp-gate.sh", "claude-settings.json")}
 open(sys.argv[2] + "/lsp-gate.sh", "w").write(d["lsp-gate.sh"])
 hooks = json.loads(d["claude-settings.json"])["hooks"]["PreToolUse"]
 cmds = {h["matcher"]: h["hooks"][0]["command"] for h in hooks}
@@ -250,9 +250,9 @@ g_passes s-batch "$w/repo/m5.go"; g_passes s-batch "$w/repo/m6.go"
 echo "ok: the LSP gate refuses the first edit of Go/Python/TypeScript files with a reason, passes after an LSP call, after two refusals per file (8 per session) and on any error"
 # the hint: after a Read of a gated file (no LSP call yet) the agent is told once, before it sends edits, that the first edit needs an LSP call
 # (canary run issue-comment-agent-7571955298: two parallel edits refused right after two reads, tools.denied 2)
-python3 - "$repo_root/agents/configmap-agent-config.yaml" <<'PYH'
-import sys, json, yaml
-d = yaml.safe_load(open(sys.argv[1]))["data"]
+python3 - "$repo_root/agents/agent-config" <<'PYH'
+import os, sys, json
+d = {k: open(os.path.join(sys.argv[1], k)).read() for k in ("claude-settings.json", "agent-policy.sh")}
 post = json.loads(d["claude-settings.json"])["hooks"]["PostToolUse"]
 assert {h["matcher"]: h["hooks"][0]["command"] for h in post}.get("Read") == "bash /config/lsp-gate.sh hint", post
 assert "The edit tool also REFUSES the first edit of an existing Go, Python or TypeScript file" in d["agent-policy.sh"], "the nav prompt does not name the edit gate"
@@ -269,9 +269,9 @@ h_says h4 "$w/repo/a.go" soft                                         # the soft
 [ -z "$(printf 'not json' | FACTORY_LSP_READ_GATE=1 bash "$w/lsp-gate.sh" hint)" ] || { echo "FAIL: hint on bad input" >&2; exit 1; }
 echo "ok: the LSP hint after a Read of a gated file comes once per session, only before an LSP call, never as a refusal"
 # the Read gate: the first Read of a large tracked source file is refused until an LSP call, only where the session has the LSP plugins
-python3 - "$repo_root/agents/configmap-agent-config.yaml" <<'PYR'
-import sys, json, yaml, re
-d = yaml.safe_load(open(sys.argv[1]))["data"]
+python3 - "$repo_root/agents/agent-config" <<'PYR'
+import os, sys, json, re
+d = {k: open(os.path.join(sys.argv[1], k)).read() for k in ("claude-settings.json", "agent-run.sh")}
 cmds = {h["matcher"]: h["hooks"][0]["command"] for h in json.loads(d["claude-settings.json"])["hooks"]["PreToolUse"]}
 assert cmds.get("Read") == "bash /config/read-guard.sh", cmds
 assert 'FACTORY_LSP_READ_GATE="$lsp_read_gate"' in d["agent-run.sh"] and 'policy_has "$task" nav && [ -n "$lsp_plugins" ]' in d["agent-run.sh"], "run_claude does not set FACTORY_LSP_READ_GATE from the policy and lsp_plugins"
@@ -295,8 +295,8 @@ r_refused r5 "$w/repo/big.go"; r_refused r5 "$w/repo/big.go"; r_passes r5 "$w/re
 [ ! -e "$w/gate/refused-paths" ] || ! grep -q 'big.go' "$w/gate/refused-paths" || { echo "FAIL: a refused read is in refused-paths" >&2; exit 1; }
 echo "ok: the Read gate refuses the first read of a large source file until an LSP call, only with LSP plugins, two refusals per file"
 # the run log counts refusals (`tools.denied`, tool_calls_claude) by the wording of their reasons: the reasons of our own hooks must match that pattern
-python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w" <<'PY2'
-import sys, re, subprocess, json, yaml
+python3 - "$repo_root/agents/agent-config/agent-run.sh" "$w" <<'PY2'
+import sys, re, subprocess, json
 src = open(sys.argv[1]).read()
 pat = re.search(r'select\(test\("(has been denied[^"]*)"; "i"\)\)', src).group(1)
 rx = re.compile(pat, re.I)
@@ -312,9 +312,9 @@ PY2
 
 # --- bash-guard.py: prints in any part of a compound command (loops, variables, quoted ; in a sed script) and shell rewrites of tracked files
 # (mm #6520 run ce3ec24e: several sed -n in one command; a python heredoc edited install.sh and a test file, past the Edit tool and its LSP gate) ---
-python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w" <<'PYG'
-import sys, yaml, subprocess, json, os, shutil
-d = yaml.safe_load(open(sys.argv[1]))["data"]
+python3 - "$repo_root/agents/agent-config" "$w" <<'PYG'
+import sys, subprocess, json, os, shutil
+d = {k: open(os.path.join(sys.argv[1], k)).read() for k in ("bash-guard.py", "deny-source-print.sh")}
 w = sys.argv[2]
 os.makedirs(w + "/gcfg", exist_ok=True)
 open(w + "/gcfg/bash-guard.py", "w").write(d["bash-guard.py"])
@@ -392,10 +392,10 @@ print(f"ok: bash-guard refuses prints in compound commands and shell rewrites of
 PYG
 
 # --- the workflow guard: no edit of .github/workflows/ (mm round 5, PR 6985), reading them stays allowed ---
-python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w" <<'PY3'
-import sys, re, subprocess, json, yaml
-src = open(sys.argv[1]).read()
-d = yaml.safe_load(src)["data"]
+python3 - "$repo_root/agents/agent-config" "$w" <<'PY3'
+import os, sys, re, subprocess, json
+src = open(os.path.join(sys.argv[1], "agent-run.sh")).read()
+d = {k: open(os.path.join(sys.argv[1], k)).read() for k in ("deny-workflow-edit.sh", "workflow-guard-safe.py", "claude-settings.json")}
 w = sys.argv[2]
 open(w + "/wf.sh", "w").write(d["deny-workflow-edit.sh"])
 open(w + "/workflow-guard-safe.py", "w").write(d["workflow-guard-safe.py"])
@@ -535,9 +535,9 @@ for c in ["grep -n x .github/workflows/ci.yml | head", "git diff --stat -- .gith
 PYF
 
 # --- deny-full-suite.sh: no whole suites or repository-wide checks in implement and fix (FACTORY_TARGETED_TESTS=1) ---
-python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w" <<'PY'
-import sys, json, yaml
-d = yaml.safe_load(open(sys.argv[1]))["data"]
+python3 - "$repo_root/agents/agent-config" "$w" <<'PY'
+import os, sys, json
+d = {k: open(os.path.join(sys.argv[1], k)).read() for k in ("deny-full-suite.sh", "claude-settings.json", "agent-run.sh", "agent-policy.sh")}
 open(sys.argv[2] + "/suite.sh", "w").write(d["deny-full-suite.sh"])
 bash = [h for h in json.loads(d["claude-settings.json"])["hooks"]["PreToolUse"] if h["matcher"] == "Bash"][0]["hooks"]
 assert [x["command"] for x in bash] == ["bash /config/deny-source-print.sh", "bash /config/deny-full-suite.sh"], bash
@@ -567,9 +567,9 @@ s_refused 'go vet ./...' "cap"
 echo "ok: full suites and repository-wide checks are refused with the targeted form, targeted runs pass, capped, only with FACTORY_TARGETED_TESTS"
 
 # --- plan-named files skip the LSP gates (implement/fix), an identical second Read is refused (deny-reread.sh) ---
-python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w" <<'PY'
-import sys, json, yaml
-d = yaml.safe_load(open(sys.argv[1]))["data"]
+python3 - "$repo_root/agents/agent-config" "$w" <<'PY'
+import os, sys, json
+d = {k: open(os.path.join(sys.argv[1], k)).read() for k in ("lsp-gate.sh", "deny-reread.sh", "claude-settings.json", "read-guard.sh")}
 open(sys.argv[2] + "/lsp-gate.sh", "w").write(d["lsp-gate.sh"])
 open(sys.argv[2] + "/deny-reread.sh", "w").write(d["deny-reread.sh"])
 read = [h for h in json.loads(d["claude-settings.json"])["hooks"]["PreToolUse"] if h["matcher"] == "Read"][0]["hooks"]

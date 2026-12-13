@@ -600,13 +600,21 @@ spec:
         - name: shared
           emptyDir: {}
         - name: reconcile
-          configMap:
-            name: reconcile
+          projected:
+            sources:
+              - configMap:
+                  name: reconcile
+              - configMap:
+                  name: reconcile-sync
         # Live switches off | observe | enforce (agents/reconcile/mode.sh); optional: without it every feature has its default
         - name: mode
           configMap:
             name: reconcile-mode
             optional: true
         - name: config
-          configMap:
-            name: agent-config
+          projected:
+            sources:
+              - configMap:
+                  name: agent-config
+              - configMap:
+                  name: agent-config-ops

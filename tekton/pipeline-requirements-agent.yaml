@@ -83,8 +83,22 @@ spec:
             mountPath: /workspace
         volumes:
           - name: config
-            configMap:
-              name: agent-config
+            projected:
+              sources:
+                - configMap:
+                    name: agent-config
+                - configMap:
+                    name: agent-config-runtime
+                - configMap:
+                    name: agent-config-ops
+                - configMap:
+                    name: agent-config-guards
+                - configMap:
+                    name: agent-config-review
+                - configMap:
+                    name: agent-config-verify
+                - configMap:
+                    name: agent-config-repo-mesh-manager
           - name: requirements-skill
             configMap:
               name: requirements-skill

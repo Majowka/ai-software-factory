@@ -9,13 +9,9 @@ ok()   { echo "ok   $1"; }
 fail() { echo "FAIL $1"; fails=$((fails + 1)); }
 
 mkdir -p "$w/cfg" "$w/bin" "$w/issues"
-python3 - "$repo_root" "$w" <<'PY'
-import sys, yaml
-root, w = sys.argv[1], sys.argv[2]
-d = yaml.safe_load(open(root + "/agents/configmap-agent-config.yaml"))["data"]
-for n in ("review-spec-origin.sh", "review-publish.sh", "review-cite.sh", "review-gate.sh", "factory-event.sh", "review.env", "factory-protected.sh"):
-    open(w + "/cfg/" + n, "w").write(d[n])
-PY
+for n in review-spec-origin.sh review-publish.sh review-cite.sh review-gate.sh factory-event.sh review.env factory-protected.sh; do
+  cp "$repo_root/agents/agent-config/$n" "$w/cfg/$n"
+done
 source "$w/cfg/review-spec-origin.sh"
 
 # 1. Human-authored issue -> not flagged

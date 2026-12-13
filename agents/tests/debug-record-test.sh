@@ -7,8 +7,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 ok() { echo "ok: $*"; }
-key() { awk -v k="$1" '$0 == "  " k ": |" { inside = 1; next } inside && /^  [^ ]/ { inside = 0 } inside { sub(/^    /, ""); print }' \
-  "$repo_root/agents/configmap-agent-config.yaml"; }
+key() { cat "$repo_root/agents/agent-config/$1"; }
 
 mkdir -p "$w/config" "$w/workspace/out" "$w/bin" "$w/home/.local/share/opencode/log" "$w/home/.claude/projects/p" "$w/repo"
 key agent-run.sh | sed -e "s#/config/#$w/config/#g" -e "s#/workspace/#$w/workspace/#g" > "$w/agent-run.sh"

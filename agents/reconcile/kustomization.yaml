@@ -17,14 +17,16 @@ configMapGenerator:
       - task-lease.sh
       - mode.sh
       - gh-budget.sh
-      - mirror.sh
       - wake.sh
       - llm-block.sh
       - input.sh
-      - sync.sh
       - conflict.sh
       - resume.sh
       - reserved-command.sh
-      - commands.sh
       - plan-state.sh
       - review-drop.sh
+  - name: reconcile-sync
+    files:
+      - mirror.sh
+      - commands.sh
+      - sync.sh

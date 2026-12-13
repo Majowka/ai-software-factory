@@ -1,0 +1,4 @@
+# A PR that changes deployment/ci/Dockerfile.mosquitto-ci builds the image but never pushes it, so the service tag it asks for does not exist
+mosquitto-ci.*(manifest unknown|not found|pull access denied|failed to resolve)	The mosquitto-ci service image tag of this PR was never pushed (PR builds do not push it; happens when deployment/ci/Dockerfile.mosquitto-ci changes). A maintainer has to push the image or re-run after merge.
+# real-integration-2 sometimes ends without its JUnit file
+(junit[^ ]*\.xml.*(not found|no such file|does not exist)|no test report files were found|unable to find.*junit)	The real-integration shard ended without writing its JUnit report (flaky in real-integration-2). Re-run the job.

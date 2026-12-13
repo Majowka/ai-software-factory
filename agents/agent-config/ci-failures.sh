@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+set -uo pipefail
+repo="$1"; sha="$2"; out="$3"; lines="${CI_LOG_LINES:-150}"; max_bytes="${CI_REPORT_MAX_BYTES:-60000}"; wait_s="${CI_WAIT_SECONDS:-0}"
+: > "$out"
+known="/config/ci-known--$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]' | sed 's|/|--|').txt"
+# .factory/factory.yaml (mode enforce, bundle checked against the load task's result): its ci.known_failures replace
+# the agent-config key, and ci.wait_seconds can make the wait for running checks longer (never shorter than the caller's)
+if [ -n "${FACTORY_CONFIG:-}" ] && fc="$(python3 "${FACTORY_CONFIG_PY:-/opt/factory/factory_config.py}" export "${FACTORY_BUNDLE_DIR:-/workspace/factory}" --expect "$FACTORY_CONFIG" \
+     --operator /config/factory-config.env --operator /config/review.env --operator /config/routing.env --operator /config/skills.env 2>/dev/null)" \
+   && [ "$(jq -r .mode <<<"$fc")" = enforce ]; then
+  if [ -n "$(jq -r .ci_known <<<"$fc")" ]; then
+    known="$(mktemp)"; jq -j .ci_known <<<"$fc" > "$known"
+    echo "Known CI failures from .factory/factory.yaml"
+  fi
+  fw="$(jq -r '.config.ci.wait_seconds // 0' <<<"$fc")"
+  [ "$fw" -gt "$wait_s" ] 2>/dev/null && wait_s="$fw"
+fi
+cap="${CI_WAIT_CAP_SECONDS:-0}"; grace="${CI_WAIT_AFTER_FAILURE_SECONDS:-180}"
+if [ "$cap" -gt 0 ] && [ "$wait_s" -gt "$cap" ]; then wait_s="$cap"; fi
+# ci_log_trim: a job log without its closing noise (the "Post job cleanup" steps, "Cleaning up orphan processes", "Complete job")
+ci_log_trim() { awk '/^##\[group\](Post job cleanup|Complete job)/ { exit } /^(Post job cleanup\.|Cleaning up orphan processes)/ { exit } { print }'; }
+# ci_log_errors: the ##[error] lines of a job log with 6 lines before each, at most 80 lines
+ci_log_errors() { grep --no-group-separator -B6 -F -- '##[error]' | head -n 80; }
+list_runs() { gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null | jq -s '.'; }
+runs="$(list_runs)" || { echo "Cannot list check runs of ${sha} (GitHub App needs Checks: read)"; exit 0; }
+while [ "$wait_s" -gt 0 ] && [ "$(printf '%s' "$runs" | jq '[.[] | select(.status != "completed")] | length')" -gt 0 ]; do
+  if [ "$wait_s" -gt "$grace" ] && printf '%s' "$runs" | jq -e 'any(.[]; .status == "completed" and (.conclusion | IN("failure", "timed_out", "startup_failure")))' >/dev/null; then
+    echo "A check has failed already: waiting at most ${grace}s for the others"; wait_s="$grace"
+  fi
+  echo "Waiting for running checks of ${sha} (${wait_s}s left)"
+  sleep 30; wait_s=$((wait_s - 30))
+  runs="$(list_runs)" || exit 0
+done
+# One line on the state of all checks (<output file without .md>.summary): the review reads it, so "nothing failed" is not
+# confused with "nothing finished" (a check still running is not green)
+printf '%s' "$runs" | jq -r '[group_by(.name)[] | max_by(.started_at // "")] as $l
+  | ([$l[] | select(.status == "completed" and (.conclusion | IN("failure", "timed_out", "action_required", "startup_failure", "cancelled")))] | length) as $f
+  | ([$l[] | select(.status != "completed")]) as $p
+  | "\($l | length) check(s): \([$l[] | select(.conclusion == "success")] | length) passed, \($f) failed, \($p | length) still running"
+    + (if ($p | length) > 0 then " (" + ($p | map(.name) | join(", ")) + ")" else "" end)' > "${out%.md}.summary" 2>/dev/null || : > "${out%.md}.summary"
+# Latest run per check name (a re-run that passed hides the older failure), only the failed ones
+failed="$(printf '%s' "$runs" | jq -c '[group_by(.name)[] | max_by(.started_at // "") | select(.status == "completed" and (.conclusion | IN("failure", "timed_out", "action_required", "startup_failure")))] | .[]')"
+# An API error (for example 403: the App lacks "Commit statuses: read") is not a failed status: it is said on stderr and
+# leaves the report empty; the approval re-reads the statuses itself and then says why it does not approve
+if statuses="$(gh api "repos/${repo}/commits/${sha}/status" --jq '.statuses[] | select(.state == "failure" or .state == "error") | "- **\(.context)**: \(.state), \(.description // "") \(.target_url // "")"' 2>&1)"; then :
+else echo "Cannot read the commit statuses of ${sha} (GitHub App needs Commit statuses: read): $(printf '%s' "$statuses" | head -c 200)" >&2; statuses=""; fi
+[ -n "$failed" ] || [ -n "$statuses" ] || exit 0
+{
+  printf 'Failed checks of commit %s:\n' "$sha"
+  while IFS= read -r run; do
+    [ -n "$run" ] || continue
+    id="$(jq -r .id <<<"$run")"
+    printf '\n### %s: %s (%s)\n%s\n' "$(jq -r .name <<<"$run")" "$(jq -r .conclusion <<<"$run")" "$(jq -r '.app.slug // "?"' <<<"$run")" "$(jq -r '.html_url // ""' <<<"$run")"
+    jq -r '[.output.title, .output.summary] | map(select(. != null and . != "")) | join("\n")' <<<"$run" | head -c 4000
+    gh api "repos/${repo}/check-runs/${id}/annotations?per_page=50" \
+      --jq '.[] | "- \(.annotation_level) \(.path):\(.start_line): \(.title // "") \(.message)"' 2>/dev/null | head -n 50 || true
+    if [ "$(jq -r '.app.slug // ""' <<<"$run")" = "github-actions" ]; then
+      # For GitHub Actions the check run id is the job id. Timestamps and colour codes are noise for the agent.
+      # The tail of a job log is often only "Post job cleanup" / "Complete job" (mm PR 7131: no error in the 150 lines, no
+      # diagnosis). So: the log without that closing noise, its tail, and before the tail the ##[error] lines with context.
+      if full="$(gh api "repos/${repo}/actions/jobs/${id}/logs" 2>/dev/null)"; then
+        full="$(printf '%s\n' "$full" | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z ?//; s/\x1b\[[0-9;]*[A-Za-z]//g')"
+        trimmed="$(printf '%s\n' "$full" | ci_log_trim)"; [ -n "$trimmed" ] && full="$trimmed"
+        log="$(printf '%s\n' "$full" | tail -n "$lines")"
+        errs="$(printf '%s\n' "$full" | ci_log_errors)"
+        if [ -n "$errs" ] && ! grep -qF -- "$(printf '%s\n' "$errs" | grep -F '##[error]' | head -n 1)" <<<"$log"; then
+          log="$(printf 'Error lines of the log (with the lines before them):\n%s\n\n[... log continues ...]\n%s' "$errs" "$log")"
+        fi
+      else
+        log="(log not available: the GitHub App needs Actions: read)"
+      fi
+    else
+      log="$(jq -r '.output.text // ""' <<<"$run" | tail -n "$lines")"
+    fi
+    # Known failures of the repository's own CI (ci-known--<owner>--<repo>.txt): say so, so nobody changes code for them
+    if [ -f "$known" ]; then
+      while IFS=$'\t' read -r pat why; do
+        case "$pat" in ''|'#'*) continue ;; esac
+        if printf '%s\n%s\n' "$(jq -r .name <<<"$run")" "$log" | grep -qiE -- "$pat"; then
+          printf '\n> [!NOTE]\n> Known problem of the repository CI, most likely not caused by this change: %s Do not change code for it; mention it in the reply.\n' "$why"
+        fi
+      done < "$known"
+    fi
+    if [ -n "$log" ]; then printf '\nLast lines of the log:\n~~~~text\n%s\n~~~~\n' "$log"; fi
+  done <<<"$failed"
+  if [ -n "$statuses" ]; then printf '\n### Commit statuses\n%s\n' "$statuses"; fi
+} | head -c "$max_bytes" > "$out"
+echo "CI failures of ${sha}: $(grep -c '^### ' "$out") section(s), $(wc -c < "$out") bytes"

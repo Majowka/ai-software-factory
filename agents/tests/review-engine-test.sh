@@ -7,8 +7,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 ok() { echo "ok: $*"; }
-key() { awk -v k="$1" '$0 == "  " k ": |" { inside = 1; next } inside && /^  [^ ]/ { inside = 0 } inside { sub(/^    /, ""); print }' \
-  "$repo_root/agents/configmap-agent-config.yaml"; }
+key() { cat "$repo_root/agents/agent-config/$1"; }
 mkdir -p "$w/config" "$w/workspace/out" "$w/bin" "$w/home" "$w/repo"
 key agent-run.sh | sed -e "s#/config/#$w/config/#g" -e "s#/workspace/#$w/workspace/#g" > "$w/agent-run.sh"
 mkdir -p "$w/config"; key agent-policy.sh > "$w/config/agent-policy.sh"
@@ -182,9 +181,9 @@ ok "AGENT_ISOLATED=0 is the only opt-out"
 # OpenCode scans .claude/skills and .agents/skills of the checkout even with the project config disabled (checked with opencode 1.19:
 # `opencode debug skill`); only OPENCODE_DISABLE_EXTERNAL_SKILLS stops it, and it also drops the skills of the home, which the
 # factory's config lists again as skills.paths
-python3 - "$repo_root/agents/configmap-agent-config.yaml" <<'PY' || fail "opencode.json skills.paths"
-import sys, yaml, json
-c = json.loads(yaml.safe_load(open(sys.argv[1]))["data"]["opencode.json"])
+python3 - "$repo_root/agents/agent-config/opencode.json" <<'PY' || fail "opencode.json skills.paths"
+import sys, json
+c = json.load(open(sys.argv[1]))
 assert c["skills"]["paths"] == ["~/.claude/skills", "~/.config/opencode/skills"], c.get("skills")
 PY
 ok "isolated OpenCode: external skill scan off, the user-level skills listed in opencode.json"

@@ -13,8 +13,8 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
 fails=0
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
-cm="$repo_root/agents/configmap-agent-config.yaml"
-key() { awk -v k="$1" '$0 == "  " k ": |" { inside = 1; next } inside && /^  [^ ]/ { inside = 0 } inside { sub(/^    /, ""); print }' "$cm"; }
+cm="$repo_root/agents/agent-config"
+key() { cat "$cm/$1"; }
 export AGENT_CONFIG_DIR="$w/config" FACTORY_CONFIG_PY="$repo_root/agents/factory-config/factory_config.py" FACTORY_BUNDLE_DIR="$w/factory"
 mkdir -p "$w/config" "$w/bin" "$w/workspace/out"
 key factory-overlay.sh > "$w/config/factory-overlay.sh"

@@ -170,7 +170,23 @@ def build():
                 {"name": "event", "description": "Mode auto: the fix round to start ({id, url, title, base, round, max}), sent by send-event"},
             ],
             "volumes": [
-                {"name": "config", "configMap": {"name": "agent-config"}},
+                {
+                    "name": "config",
+                    "projected": {
+                        "sources": [
+                            {"configMap": {"name": n}}
+                            for n in (
+                                "agent-config",
+                                "agent-config-runtime",
+                                "agent-config-ops",
+                                "agent-config-guards",
+                                "agent-config-review",
+                                "agent-config-verify",
+                                "agent-config-repo-mesh-manager",
+                            )
+                        ]
+                    },
+                },
                 {"name": "code-review-skill", "configMap": {"name": "code-review-skill"}},
                 {"name": "work", "emptyDir": {"sizeLimit": "3Gi"}},
                 # Writable only in `load`: the agent and the code of the pull request cannot change the factory configuration
@@ -198,7 +214,15 @@ def build():
         ],
         "taskSpec": {
             "params": [{"name": n, "type": "string"} for n in ("event", "repo-full-name", "pr-number")],
-            "volumes": [{"name": "config", "configMap": {"name": "agent-config"}}],
+            "volumes": [{
+                "name": "config",
+                "projected": {
+                    "sources": [
+                        {"configMap": {"name": "agent-config"}},
+                        {"configMap": {"name": "agent-config-ops"}},
+                    ]
+                },
+            }],
             "steps": [{
                 "name": "send",
                 "image": "ghcr.io/majowka/factory-agent:latest",

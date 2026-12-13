@@ -6,8 +6,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
 fails=0
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
-awk '$0 == "  verify--majowka--mesh-manager.sh: |" { inside = 1; next } inside && /^  [^ ]/ { inside = 0 } inside { sub(/^    /, ""); print }' \
-  "$repo_root/agents/configmap-agent-config.yaml" > "$w/script.sh"
+cp "$repo_root/agents/agent-config/verify--majowka--mesh-manager.sh" "$w/script.sh"
 awk '/^# The gates run in three lanes/ { on = 1 } /^# ---- summary/ { on = 0 } on { print }' "$w/script.sh" > "$w/lanes.sh"
 check "lane block extracted" "grep -q '^lane_go_bridge()' $w/lanes.sh && grep -q 'dump_records' $w/lanes.sh"
 awk '/^# Fail fast: a cheap gate/ { on = 1 } on { print } on && /^fail_fast_skip\(\)/ { last = 1 } last && /^}/ { exit }' "$w/script.sh" > "$w/failfast.sh"

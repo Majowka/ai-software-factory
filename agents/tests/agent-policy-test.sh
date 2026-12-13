@@ -11,13 +11,9 @@ fails=0
 ok() { echo "ok   $*"; }
 fail() { echo "FAIL $*" >&2; fails=$((fails + 1)); }
 
-python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w" <<'PY'
-import sys, yaml
-d = yaml.safe_load(open(sys.argv[1]))["data"]
-open(sys.argv[2] + "/policy.sh", "w").write(d["agent-policy.sh"])
-open(sys.argv[2] + "/agent-run.sh", "w").write(d["agent-run.sh"])
-open(sys.argv[2] + "/settings.json", "w").write(d["claude-settings.json"])
-PY
+cp "$repo_root/agents/agent-config/agent-policy.sh" "$w/policy.sh"
+cp "$repo_root/agents/agent-config/agent-run.sh" "$w/agent-run.sh"
+cp "$repo_root/agents/agent-config/claude-settings.json" "$w/settings.json"
 source "$w/policy.sh"
 
 # 1. every agent-run.sh call site: the task it runs is in the table of known tasks (a new task name must be added here AND decided in policy_parts)
@@ -80,19 +76,18 @@ grep -q 'policy_has "$task" tests' "$w/agent-run.sh" && grep -q 'policy_has "$ta
   && grep -q 'FACTORY_LSP_READ_GATE="$lsp_read_gate" FACTORY_TARGETED_TESTS="$targeted_tests"' "$w/agent-run.sh" \
   && ok "run_claude sets the Read gate (nav tasks with LSP plugins) and the test hook (tests tasks) from the policy" || fail "run_claude hook switches are not derived from the policy"
 # the always-on hooks (source print shim for all text files, edit gate, workflow guard, refusal caps) have no switch: they apply to every Claude call
-python3 - "$repo_root/agents/configmap-agent-config.yaml" <<'PY3' && ok "print shim covers the code of the language servers (not config, doc, script files); caps: 2 per file / 4 per session (read gate), 2 / 8 (edit gate), 3 per command kind (suite hook)" || fail "hook coverage or caps changed"
-import sys, yaml
-d = yaml.safe_load(open(sys.argv[1]))["data"]
-sp = d["deny-source-print.sh"]
+python3 - "$repo_root/agents/agent-config" <<'PY3' && ok "print shim covers the code of the language servers (not config, doc, script files); caps: 2 per file / 4 per session (read gate), 2 / 8 (edit gate), 3 per command kind (suite hook)" || fail "hook coverage or caps changed"
+import os, sys
+sp = open(os.path.join(sys.argv[1], "deny-source-print.sh")).read()
 for ext in ("go", "py", "ts", "js"):
     assert ext in sp.split("sed[[:space:]]+-n")[1], ext
-lg = d["lsp-gate.sh"]
+lg = open(os.path.join(sys.argv[1], "lsp-gate.sh")).read()
 assert '"$n" -lt 2 ] && [ "$t" -lt 4 ]' in lg and '"$n" -lt 2 ] && [ "$t" -lt 8 ]' in lg
-assert "-lt 3" in d["deny-full-suite.sh"]
+assert "-lt 3" in open(os.path.join(sys.argv[1], "deny-full-suite.sh")).read()
 PY3
 
 # 4. engines are started only by agent-run.sh, and Claude Code always with the one settings file (hooks: Read gate, source print, full suite, workflow guard)
-others="$(grep -rnE '(^|[ (;])(claude -p|opencode run)' "$repo_root"/tekton "$repo_root"/agents --include=*.yaml --include=*.sh --include=*.py | grep -v '/tests/' | grep -v 'agents/configmap-agent-config.yaml' | grep -vE '^[^:]+:[0-9]+: *#' || true)"
+others="$(grep -rnE '(^|[ (;])(claude -p|opencode run)' "$repo_root"/tekton "$repo_root"/agents --include=*.yaml --include=*.sh --include=*.py | grep -v '/tests/' | grep -v 'agents/agent-config/agent-run.sh' | grep -vE '^[^:]+:[0-9]+: *#' || true)"
 [ -z "$others" ] || fail "an engine is started outside agent-run.sh: $others"
 [ "$(grep -c 'claude -p --model' "$w/agent-run.sh")" = 1 ] && grep -q 'claude -p --model "$model" ${effort:+--effort "$effort"} --settings /config/claude-settings.json' "$w/agent-run.sh" \
   && ok "one Claude Code invocation, always with claude-settings.json; no engine outside agent-run.sh" || fail "Claude Code is started more than once or without the settings"
@@ -112,7 +107,7 @@ sed -e "s#/config/#$w/cfg/#g" -e "s#/workspace/#$w/ws/#g" "$w/agent-run.sh" > "$
 rc=0; (cd "$w/ws" && bash "$w/agent-run-local.sh" implement 60 "$w/ws/log" "x" >/dev/null 2>"$w/err" </dev/null) || rc=$?
 { [ "$rc" = 78 ] && grep -q "refusing to run the agent without the shared policy" "$w/err"; } && ok "a missing agent-policy.sh stops the run (exit 78)" || fail "missing policy: rc=$rc $(cat "$w/err")"
 # 6. the definition of a bash file read (usage metric): a print that starts a command; a filter after a pipe is not one
-python3 - "$repo_root/agents/configmap-agent-config.yaml" <<'PY4' && ok "bash_reads counts commands that start with a print, not pipe filters" || fail "bash_reads definition"
+python3 - "$repo_root/agents/agent-config/agent-run.sh" <<'PY4' && ok "bash_reads counts commands that start with a print, not pipe filters" || fail "bash_reads definition"
 import sys, re, json, subprocess
 src = open(sys.argv[1]).read()
 m = re.search(r"jq -cs '(def isread:.*?);\n\s+\. as \$all", src, re.S)

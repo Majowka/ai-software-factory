@@ -29,8 +29,12 @@ spec:
       mountPath: /workspace
   volumes:
     - name: config
-      configMap:
-        name: agent-config
+      projected:
+        sources:
+          - configMap:
+              name: agent-config
+          - configMap:
+              name: agent-config-ops
   steps:
     - name: create
       image: ghcr.io/majowka/factory-agent:latest

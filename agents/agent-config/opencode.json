@@ -1,0 +1,67 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "opencode-go/deepseek-v4.1-flash",
+  "skills": {
+    "paths": ["~/.claude/skills", "~/.config/opencode/skills"]
+  },
+  "lsp": true,
+  "permission": {
+    "edit": "allow",
+    "skill": "allow",
+    "task": "allow",
+    "lsp": "allow",
+    "webfetch": "deny",
+    "external_directory": "allow",
+    "bash": {
+      "*": "allow",
+      "git commit*": "deny",
+      "git push*": "deny",
+      "gh *": "deny",
+      "sed -n *.go": "deny",
+      "sed -n *.go *": "deny",
+      "sed -n *.py": "deny",
+      "sed -n *.py *": "deny",
+      "sed -n *.ts": "deny",
+      "sed -n *.ts *": "deny",
+      "sed -n *.tsx": "deny",
+      "sed -n *.tsx *": "deny",
+      "sed -n *.js": "deny",
+      "sed -n *.js *": "deny",
+      "nl *.go": "deny",
+      "nl *.go *": "deny",
+      "nl *.py": "deny",
+      "nl *.py *": "deny",
+      "nl *.ts": "deny",
+      "nl *.ts *": "deny",
+      "nl *.tsx": "deny",
+      "nl *.tsx *": "deny",
+      "nl *.js": "deny",
+      "nl *.js *": "deny",
+      "cat *.go": "deny",
+      "head *.go": "deny",
+      "tail *.go": "deny",
+      "cat *.py": "deny",
+      "head *.py": "deny",
+      "tail *.py": "deny",
+      "cat *.ts": "deny",
+      "head *.ts": "deny",
+      "tail *.ts": "deny",
+      "cat *.tsx": "deny",
+      "head *.tsx": "deny",
+      "tail *.tsx": "deny",
+      "cat *.js": "deny",
+      "head *.js": "deny",
+      "tail *.js": "deny"
+    }
+  },
+  "tools": {
+    "todowrite": false
+  },
+  "provider": {
+    "opencode-go": {
+      "options": {
+        "apiKey": "{env:OPENCODE_API_KEY}"
+      }
+    }
+  }
+}

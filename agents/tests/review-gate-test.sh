@@ -16,12 +16,9 @@ check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 
 # The scripts, as the ConfigMap mounts them
 export AGENT_CONFIG_DIR="$tmp/config"; mkdir -p "$AGENT_CONFIG_DIR"
-python3 - "$repo_root/agents/configmap-agent-config.yaml" "$AGENT_CONFIG_DIR" <<'EOF'
-import sys, yaml
-data = yaml.safe_load(open(sys.argv[1]))["data"]
-for key in ("review-cite.sh", "review-publish.sh", "review-gate.sh", "factory-event.sh", "review.env", "factory-protected.sh", "llm-slot.sh"):
-    open(f"{sys.argv[2]}/{key}", "w").write(data[key])
-EOF
+for key in review-cite.sh review-publish.sh review-gate.sh factory-event.sh review.env factory-protected.sh llm-slot.sh; do
+  cp "$repo_root/agents/agent-config/$key" "$AGENT_CONFIG_DIR/$key"
+done
 # The demo repository is opted in to auto-merge (AUTO_MERGE_REPOS); the tests of the opt-in itself take it out again
 sed -i 's|^AUTO_MERGE_REPOS=.*|AUTO_MERGE_REPOS="Majowka/gitops Majowka/demo"|' "$AGENT_CONFIG_DIR/review.env"
 grep -q '^AUTO_MERGE_REPOS="Majowka/gitops Majowka/demo"$' "$AGENT_CONFIG_DIR/review.env" || { echo "FAIL review.env has no AUTO_MERGE_REPOS"; exit 1; }
@@ -712,7 +709,7 @@ check "impl engine: no code-writing task: the old default opencode" '[ "$(eng "p
 
 # review of a pull request that closed while it ran: publish ends cleanly (exit 0), never as a failure
 check "publish: closed pull request ends the publish step without failure" 'grep -q "Pull request is closed; the review is not published" "$repo_root/tekton/pipeline-pr-review-agent.yaml"'
-check "publish: closed pull request also covers the last-resort comment" 'grep -q "closed ]; then" "$repo_root/agents/configmap-agent-config.yaml" || grep -q "= closed \]" "$repo_root/agents/configmap-agent-config.yaml"'
+check "publish: closed pull request also covers the last-resort comment" 'grep -q "closed ]; then" "$repo_root/agents/agent-config/review-publish.sh" || grep -q "= closed \]" "$repo_root/agents/agent-config/review-publish.sh"'
 
 if [ "$fails" -gt 0 ]; then echo "$fails test(s) failed"; exit 1; fi
 echo "all tests passed"

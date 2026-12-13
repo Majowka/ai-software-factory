@@ -7,8 +7,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 w="$(mktemp -d)"; [ -n "${KEEP:-}" ] || trap 'rm -rf "$w"' EXIT
 fails=0
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
-cm="$repo_root/agents/configmap-agent-config.yaml"
-awk '$0 == "  verify--majowka--mesh-manager.sh: |" { inside = 1; next } inside && /^  [^ ]/ { inside = 0 } inside { sub(/^    /, ""); print }' "$cm" > "$w/script.sh"
+cp "$repo_root/agents/agent-config/verify--majowka--mesh-manager.sh" "$w/script.sh"
 awk '/^# ---- Delta mode of the backend gate/ { on = 1 } on { print } /^gate_backend\(\) \{/ { exit }' "$w/script.sh" | sed '$d' > "$w/funcs.sh"
 check "helpers extracted" "grep -q '^backend_delta_select()' $w/funcs.sh && grep -q '^backend_manifest()' $w/funcs.sh"
 

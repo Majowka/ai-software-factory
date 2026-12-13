@@ -7,12 +7,8 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 ok() { echo "ok: $*"; }
-python3 - "$repo_root/agents/configmap-agent-config.yaml" "$w" <<'PY'
-import sys, yaml
-d = yaml.safe_load(open(sys.argv[1]))["data"]
-open(f"{sys.argv[2]}/publish-harden.sh", "w").write(d["publish-harden.sh"])
-assert "curl -q -fsS" in d["gh-app-token.sh"], "gh-app-token.sh must ignore ~/.curlrc"
-PY
+cp "$repo_root/agents/agent-config/publish-harden.sh" "$w/publish-harden.sh"
+grep -q "curl -q -fsS" "$repo_root/agents/agent-config/gh-app-token.sh" || fail "gh-app-token.sh must ignore ~/.curlrc"
 ok "gh-app-token.sh ignores ~/.curlrc (curl -q)"
 
 # A checkout with everything an earlier step could have planted
