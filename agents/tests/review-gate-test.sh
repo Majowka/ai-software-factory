@@ -226,6 +226,20 @@ echo 'not json' > "$w/out/review.json"
 publish auto
 check "auto, no valid review.json: hold" '! grep -q -- "--auto --merge" "$FIX/calls.log" && posted_body | grep -q "no valid list of remarks"'
 
+# Remarks outside the changed lines become inline threads: nearest changed line, else the first changed line, with the real place in the text
+new_fix reloc
+echo '{"verdict": "comment", "findings": [{"severity": "minor", "path": "src/orders.py", "line": 90, "quote": "x", "body": "far away"}, {"severity": "minor", "path": "docs/other.md", "line": 7, "quote": "x", "body": "other file"}]}' > "$w/out/review.json"
+publish comment
+check "off-diff remark: nearest changed line of the same file, text names line 90" 'jq -e "[.comments[]? | select(.path == \"src/orders.py\" and .line == 5 and (.body | contains(\"applies to line 90\")))] | length == 1" "$FIX"/posted-*reviews.json >/dev/null'
+check "off-diff remark in a file the diff does not change: first changed line, text names the file" 'jq -e "[.comments[]? | select(.body | contains(\"docs/other.md:7\"))] | length == 1" "$FIX"/posted-*reviews.json >/dev/null'
+# the open-thread dedup looks at the line the remark is about, not at the line it was moved to
+new_fix reloc-thread
+echo '[{"id":"PRRT_a","path":"src/orders.py","line":4,"outdated":false}]' > "$w/open-threads.md.threads.json"
+echo '{"verdict": "comment", "findings": [{"severity": "minor", "path": "src/orders.py", "line": 90, "quote": "x", "body": "new remark far away"}]}' > "$w/out/review.json"
+publish comment
+check "off-diff remark near an open thread after relocation is still posted, not cited as a duplicate" 'jq -e "[.comments[]? | select(.body | contains(\"new remark far away\"))] | length == 1" "$FIX"/posted-*reviews.json >/dev/null'
+rm -f "$w/open-threads.md.threads.json"
+
 new_fix manual
 echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "x"}]}' > "$w/out/review.json"
 publish comment

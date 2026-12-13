@@ -68,22 +68,6 @@ if jq -e '(.findings | type == "array") and (.verdict | type == "string")
       | if .severity == "blocker" then .severity = "major" else . end)' "$w/findings.raw.json" > "$w/findings.cited.json"; }
   jq --slurpfile lines "$w/diff-lines.json" '.findings |= map(.inline = ($lines[0][(.path + ":" + (.line | tostring))] == true))' \
     "$w/findings.cited.json" > "$w/findings.json"
-  # A remark on a line outside the changed lines would only show in the review text, with no thread to resolve. Every remark becomes an
-  # inline thread: on the nearest changed line of the same file, else on the first changed line of the pull request, and the body says
-  # where it really applies.
-  if jq -e 'length > 0' "$w/diff-lines.json" >/dev/null 2>&1; then
-    jq --slurpfile lines "$w/diff-lines.json" '
-      ($lines[0] | keys | map({p: (sub(":[0-9]+$"; "")), l: (capture(":(?<n>[0-9]+)$").n | tonumber)}) | sort_by([.p, .l])) as $dl
-      | .findings |= map(
-          if .inline then .
-          else . as $f
-            | ([$dl[] | select(.p == $f.path)] | sort_by((.l - $f.line) | fabs) | .[0]) as $near
-            | (if $near then $near else $dl[0] end) as $t
-            | $t as $tt
-            | (if $near then "(applies to line \($f.line), outside the changed lines) " else "(applies to `\($f.path):\($f.line)`, a file this diff does not change) " end) as $pre
-            | .body = $pre + .body | .path = $tt.p | .line = $tt.l | .inline = true
-          end)' "$w/findings.json" > "$w/findings.reloc.json" 2>/dev/null && mv "$w/findings.reloc.json" "$w/findings.json" || echo "Relocation of remarks outside the diff failed; they stay in the review text"
-  fi
   echo "Citations: $(jq '[.findings[] | select(.verified)] | length' "$w/findings.json") verified, $(jq '[.findings[] | select(.verified | not)] | length' "$w/findings.json") not"
   # A major or minor remark that an open review thread already covers (same file and within 3 lines, or the remark's text starts with
   # "Open thread", as the review prompt asks for a repeated one) is not posted again:
@@ -104,6 +88,22 @@ if jq -e '(.findings | type == "array") and (.verdict | type == "string")
         jq -r '.dup[] | "- Open thread \(.path):\(.line): still valid, \(.severity)"' "$w/findings.dedup.json"; } >> "$w/out/review.md"
       echo "Open threads: $(jq '.dup | length' "$w/findings.dedup.json") remark(s) already covered by an open thread, cited instead of posted"
     fi
+  fi
+  # A remark on a line outside the changed lines would only show in the review text, with no thread to resolve. Every remark becomes an
+  # inline thread: on the nearest changed line of the same file, else on the first changed line of the pull request, and the body says
+  # where it really applies.
+  if jq -e 'length > 0' "$w/diff-lines.json" >/dev/null 2>&1; then
+    jq --slurpfile lines "$w/diff-lines.json" '
+      ($lines[0] | keys | map({p: (sub(":[0-9]+$"; "")), l: (capture(":(?<n>[0-9]+)$").n | tonumber)}) | sort_by([.p, .l])) as $dl
+      | .findings |= map(
+          if .inline then .
+          else . as $f
+            | ([$dl[] | select(.p == $f.path)] | sort_by((.l - $f.line) | fabs) | .[0]) as $near
+            | (if $near then $near else $dl[0] end) as $t
+            | $t as $tt
+            | (if $near then "(applies to line \($f.line), outside the changed lines) " else "(applies to `\($f.path):\($f.line)`, a file this diff does not change) " end) as $pre
+            | .body = $pre + .body | .path = $tt.p | .line = $tt.l | .inline = true
+          end)' "$w/findings.json" > "$w/findings.reloc.json" 2>/dev/null && mv "$w/findings.reloc.json" "$w/findings.json" || echo "Relocation of remarks outside the diff failed; they stay in the review text"
   fi
   STRUCTURED=1
 else
