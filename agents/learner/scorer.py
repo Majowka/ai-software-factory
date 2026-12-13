@@ -163,14 +163,27 @@ class _Judged(str):
         return o
 
 
+_CLAUDE_LIMIT_RE = re.compile(
+    r"usage limit|hit your ([a-z]+ )?limit|limit reached|limit will reset|rate[ _-]?limit|"
+    r"API Error: (401|403|429|529)|overloaded|authentication_error|invalid (api key|bearer token)|"
+    r"OAuth token (has )?(expired|revoked)|credit balance",
+    re.I,
+)
+
+
 def call_judge(prompt, env=os.environ, run=subprocess.run):
     cmd = ["claude", "-p", prompt, "--model", env.get("JUDGE_MODEL", "claude-haiku-5-5"), "--tools", "", "--setting-sources", "user",
            "--strict-mcp-config", "--output-format", "json"]
     sub_env = {k: env[k] for k in ("PATH", "HOME", "CLAUDE_CODE_OAUTH_TOKEN", "LANG", "SSL_CERT_FILE") if k in env}
     r = run(cmd, capture_output=True, text=True, timeout=int(env.get("JUDGE_TIMEOUT", 120)), check=False, env=sub_env)
-    d = json.loads(r.stdout)
+    try:
+        d = json.loads(r.stdout)
+    except ValueError as ex:
+        msg = ((r.stdout or "") + " " + (getattr(r, "stderr", "") or "")).strip()[:200]
+        raise RuntimeError(f"judge: non-json ({msg})") from ex
     if d.get("type") != "result" or d.get("is_error") or not d.get("result"):
-        raise RuntimeError(f"judge: no result ({d.get('subtype')})")
+        msg = str(d.get("result") or getattr(r, "stderr", "") or "")[:200]
+        raise RuntimeError(f"judge: no result ({d.get('subtype')}): {msg}")
     u = d.get("usage") if isinstance(d.get("usage"), dict) else {}
     # tokens the judge used (input incl. cache, output) for the cost measurement of S2; the free judge reports none
     toks = {"i": sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")),
@@ -236,6 +249,9 @@ def score_run(log, entry, env=os.environ, run=subprocess.run, nonce=None, state=
     for eng in [x.strip() for x in env.get("JUDGE_ENGINES", "opencode-free,claude").split(",")]:
         if eng == "opencode-free" and (state is None or state.get("free_off")):
             continue
+        if eng == "claude" and state is not None and state.get("claude_off"):
+            raised = True
+            continue
         if eng == "opencode-free":
             state["free_calls"] = state.get("free_calls", 0) + 1
         try:
@@ -248,6 +264,8 @@ def score_run(log, entry, env=os.environ, run=subprocess.run, nonce=None, state=
             res, raised = None, True
             if eng == "opencode-free" and state is not None:
                 state["free_off"] = True  # a refusal or a hang: no more free calls in this tick, the next tick tries again
+            elif eng == "claude" and state is not None and _CLAUDE_LIMIT_RE.search(str(ex)):
+                state["claude_off"] = True  # quota/limit/auth error: stop hammering Claude for the rest of this tick
         tried.append(eng)
         if eng == "opencode-free" and state.get("free_calls", 0) >= state.get("free_cap", 4):
             state["free_off"] = True  # the per-tick cap: the free quota is shared with implement/fix
