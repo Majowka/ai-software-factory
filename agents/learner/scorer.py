@@ -268,6 +268,10 @@ def score_run(log, entry, env=os.environ, run=subprocess.run, nonce=None, state=
         return out
     digest, calls = build_digest("\n".join(texts), entry)
     out["tool_calls"] = calls
+    if calls == 0 and (entry.get("result") != "succeeded" or entry.get("fail")):
+        # a FAILED run whose agent made no tool call (a limit, rc=1) has nothing for the judge: no call, no tokens (a succeeded one still goes to it)
+        out["status"] = "no_activity"
+        return out
     prompt = judge_prompt(rtype, digest, nonce or secrets.token_hex(6))
     res, tried, raised = None, [], False
     for eng in [x.strip() for x in env.get("JUDGE_ENGINES", "opencode-free,claude").split(",")]:
@@ -426,7 +430,8 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
         except (urllib.error.URLError, ET.ParseError, OSError, ValueError) as ex:  # one run's listing or download must not stop the rest
             print(f"scoring {safe(e.get('run'))} failed: {type(ex).__name__}", file=sys.stderr)
             r = {"v": 1, "rubric_v": RUBRIC_V, "run": safe(e.get("run")), "uid": e.get("uid"), "status": "score_error", "transient": True}
-        today_n += 1  # the cap counts judge calls (also when the write below fails), not only written objects
+        if r.get("status") not in ("no_activity", "no_transcript"):
+            today_n += 1  # the cap counts judge calls (also when the write below fails), not only written objects
         stats[r["status"]] = stats.get(r["status"], 0) + 1
         if r.get("judge_engine"):
             k = "judge_" + r["judge_engine"] + ("_fallback" if r.get("judge_fallback") else "")
