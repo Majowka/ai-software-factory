@@ -532,6 +532,22 @@ for c in ["awk 'BEGIN{c=\"sh\"; print \"cp x .github/workflows/ci.yml\" | c}' /d
     assert rc(c) == 1, c
 for c in ["grep -n x .github/workflows/ci.yml | head", "git diff --stat -- .github/workflows", "git diff --name-only HEAD~1", "git log --oneline -5", "sort -u a | uniq -c", "cat a.md | head -3"]:
     assert rc(c) == 0, c
+# notes of the run (asf: false refusals after #552): interpreters and sed -i that write only /workspace/out notes pass the fast path even when the text names workflows;
+# real workflow edits and anything the script could run stay refused
+for c in ["cd /workspace/out && python3 - <<'EOF'\nimport json\njson.dump({'n': 'edit .github/workflows/ci.yml'}, open('review.json', 'w'))\nEOF",
+          "python3 -I -c \"import json;open('/workspace/out/plan.json','w').write(json.dumps({'a': '.github/workflows'}))\"",
+          "sed -i 's/TODO/see .github\\/workflows/g' /workspace/out/review.md", "sed -i -E 's/a+/b/' /workspace/out/review.json",
+          "cat \"/workspace/out/$(date +%s).md\"", "cd /workspace/out && cat \"in-$(date +%s).md\" > review.md"]:
+    assert rc(c) == 0, c
+for c in ["python3 -c \"open('.github/workflows/ci.yml','w').write('x')\"", "python3 -c \"import os;os.system('cp x .github/workflows/y')\"",
+          "python3 -c \"p='.github/'+'workflows/x';open(p,'w')\"", "python3 -c \"open('/workspace/out/../../.github/workflows/x.md','w')\"",
+          "python3 - <<EOF\nopen('/workspace/out/a.json','w')\nEOF", "python3 -c \"f=open;f('/workspace/out/a.md','w')\"", "python3 -c \"exec('x')\"",
+          "python3 -c \"open('/workspace/out/run.sh','w')\"", "sed -i 's/a/b/' .github/workflows/ci.yml", "sed -i 's/a/b/e' /workspace/out/r.json",
+          "sed -i 's/a/b\\x2fc/' /workspace/out/r.json", "sed -i -e 's/a/b/' -e '1e cp x .github/workflows/y' /workspace/out/r.json",
+          "python3 -c \"import json;json.codecs.open('.github/workflows/ci.yml','w').write('x')\"", "python3 -c \"from json import codecs;codecs.open('x.md','w')\"",
+          "python3 -c \"from sys import modules;modules['os'].remove('x')\"", "python3 -c \"import json;x=json;x.codecs.open('a.md','w')\"", "python3 -c \"import re;re.enum\"",
+          "cd /workspace/out && cd /repo/x && python3 -c \"open('a.json','w')\"", "find . $(echo -exec) cp x .github/workflows/y \\;", "find . \"$(echo -exec)\" cp x .github/workflows/y \\;", "$(echo rm) -rf x", "cat $(git diff --name-only)", "cat $(rm -rf x)", "cd $(echo x)", "cat /workspace/out/$(cp x .github/workflows/y).md", "echo \"$(date) workflows\" > /workspace/out/n.md"]:
+    assert rc(c) == 1, c
 PYF
 
 # --- deny-full-suite.sh: no whole suites or repository-wide checks in implement and fix (FACTORY_TARGETED_TESTS=1) ---
