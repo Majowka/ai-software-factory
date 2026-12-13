@@ -24,4 +24,5 @@ description: "Write and verify Bash scripts safely: use set -euo pipefail, quote
    - Under `set -o pipefail`, avoid `grep -q` on pipes whose writer may output more data (early exit triggers `SIGPIPE`
      and fails the pipeline); drain with `grep ... >/dev/null` instead.
    - When sanitizing fields for `while read -r a b rest`, do not replace `\r`/`\n` with spaces in fields before `rest`
-     (a space splits the field and leaks its tail into `rest`); replace whitespace with `-`/`_` or use tab/JSON delimiters.
+     (a space splits the field and leaks its tail into `rest`); replace whitespace with `-`/`_`, or use structured JSON/NUL
+     parsing (note: even `IFS=$'\t' read -r` collapses consecutive tabs when a middle field is empty).
