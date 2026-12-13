@@ -160,7 +160,7 @@ check "open thread: approve verdict is held as a comment" 'grep -q "still open: 
 new_fix hold-outdated
 echo '[{"id":"PRRT_a","path":"src/orders.py","line":2,"outdated":true}]' > "$w/open-threads.md.threads.json"
 publish observe
-check "outdated thread: approve verdict is not held" '! grep -q "still open" "$FIX/out.log"'
+check "outdated thread: approve verdict is not held (the run reached its findings line, no hold line)" 'grep -q "^Findings: 0 " "$FIX/out.log" && ! grep -q "still open\|could not be read" "$FIX/out.log"'
 rm -f "$w/open-threads.md.threads.json"
 
 new_fix partial-unreadable
@@ -237,7 +237,7 @@ new_fix reloc-thread
 echo '[{"id":"PRRT_a","path":"src/orders.py","line":4,"outdated":false}]' > "$w/open-threads.md.threads.json"
 echo '{"verdict": "comment", "findings": [{"severity": "minor", "path": "src/orders.py", "line": 90, "quote": "x", "body": "new remark far away"}]}' > "$w/out/review.json"
 publish comment
-check "off-diff remark near an open thread after relocation is still posted, not cited as a duplicate" 'jq -e "[.comments[]? | select(.body | contains(\"new remark far away\"))] | length == 1" "$FIX"/posted-*reviews.json >/dev/null'
+check "off-diff remark near an open thread after relocation is still posted (relocated to line 5), not cited as a duplicate" 'jq -e "[.comments[]? | select(.line == 5 and (.body | contains(\"new remark far away\")))] | length == 1" "$FIX"/posted-*reviews.json >/dev/null'
 rm -f "$w/open-threads.md.threads.json"
 new_fix threads-unreadable
 echo "the review threads could not be read" > "$w/open-threads.md.error"
