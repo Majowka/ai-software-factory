@@ -20,6 +20,10 @@ review_engine_effective() {
     if [ -f "$cfg/llm-slot.sh" ]; then until="$( . "$cfg/llm-slot.sh" >/dev/null 2>&1; llm_block_until opencode 2>/dev/null )" || until=0; fi
     if [[ "$until" =~ ^[0-9]+$ ]] && [ "$until" -gt "$(date +%s)" ] && [ "$fb" != none ]; then e="$fb"; fi
   fi
+  if [ "$e" = claude ] && [ -f "$cfg/routing.env" ]; then
+    local ce; ce="$(sed -n 's/^[[:space:]]*ROUTER_CLAUDE_ENGINE=["'"'"']\{0,1\}\([a-z-]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)"
+    [ "$ce" = claude-api ] && e="claude-api"
+  fi
   printf '%s' "$e"
 }
 # review_engine_route <implementation engine> <default reviewer>: prints the reviewer. Scores: OpenCode 0 while llm-block-opencode,
@@ -28,11 +32,13 @@ review_engine_effective() {
 # Never the implementing engine. Off (ROUTER_REVIEW not on), no Lease reading or no candidate: the default reviewer.
 review_engine_route() {
   local impl="$1" def="$2" cfg="${AGENT_CONFIG_DIR:-/config}" e fam efam best="" bs=-1 sc now soft sp ce
+  [ -f "$cfg/routing.env" ] && ce="$(sed -n 's/^[[:space:]]*ROUTER_CLAUDE_ENGINE=["'"'"']\{0,1\}\([a-z-]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)" || ce=""
+  ce="${ce:-claude}"
+  [ "$def" = claude ] && [ "$ce" = claude-api ] && def="claude-api"
   [ -f "$cfg/routing.env" ] && [ -f "$cfg/llm-slot.sh" ] || { printf '%s' "$def"; return; }
   [ "$(sed -n 's/^[[:space:]]*ROUTER=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)" = on ] \
     && [ "$(sed -n 's/^[[:space:]]*ROUTER_REVIEW=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)" = on ] || { printf '%s' "$def"; return; }
   soft="$(sed -n 's/^[[:space:]]*ROUTER_CLAUDE_SOFT=["'"'"']\{0,1\}\([0-9.]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)"; soft="${soft:-0.4}"
-  ce="$(sed -n 's/^[[:space:]]*ROUTER_CLAUDE_ENGINE=["'"'"']\{0,1\}\([a-z-]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)"; ce="${ce:-claude}"
   now="$(date +%s)"
   fam="$impl"; case "$fam" in opencode-free) fam=opencode ;; claude-api) fam=claude ;; esac
   for e in opencode "$ce" agy; do

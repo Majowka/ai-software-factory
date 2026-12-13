@@ -1074,6 +1074,9 @@ router_pick() {
   route_reason="${best} ($( [ "$crit" = 1 ] && echo critical || echo not-critical ); ${parts})"
   engine_routed="$best"
 }
+if [ -z "${label:-}" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ "$engine" = claude ] && [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ]; then
+  engine="claude-api"
+fi
 if [ "$(pick ROUTER off)" = on ] && [ -z "${label:-}" ] && [ -z "$nofb" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ -z "${fc_engine:-}" ]; then
   engine_routed=""
   if router_pick; then
@@ -1141,7 +1144,11 @@ case "$engine" in
       fallback="opencode usage limit used up"
       run_claude "(fallback from opencode: usage limit used up)" api
     elif [ -z "$nofb" ] && [ "$transient" = quota ] && [ "$(pick LLM_QUOTA_FALLBACK claude)" = claude ]; then
-      if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+      if [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ] && claude_api_ready; then
+        echo "OpenCode usage limit used up: falling back to claude-api" | tee -a "$log"
+        fallback="opencode usage limit used up"
+        run_claude "(fallback from opencode: usage limit used up)" api
+      elif [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
         echo "OpenCode usage limit used up: falling back to Claude Code" | tee -a "$log"
         fallback="opencode usage limit used up"
         run_claude "(fallback from opencode: usage limit used up)"
