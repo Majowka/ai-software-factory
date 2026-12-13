@@ -38,4 +38,8 @@ usage '{"usage":{"weekly":{"status":"rate-limited","percent":100,"resetsAt":"209
 [ "$(until_of)" = 2099-12-08T00:00:00Z ] && [ "$(jq -r '.metadata.annotations["ai-factory/set-by"]' "$LEASE")" = run-dispatcher ] || fail "a later block: until $(until_of)"
 n="$writes"
 echo '{"error":"x"}' > "$w/usage.json"; check_opencode_usage > /dev/null 2>&1; [ "$writes" = "$n" ] || fail "bad answer changed the gate"
+# A resume waiting for its not-before (reset of the engine that failed last) starts as soon as an engine can take it (llm_cap not 0)
+d="$repo_root/tekton/deployment-run-dispatcher.yaml"
+grep -q 'select((.not_before // 0) <= now or $engok == 1)' "$d" || fail "dispatcher: a waiting resume must not wait for not-before while an engine is usable"
+grep -q -- "--argjson engok \"\$(\[ \"\${llm_cap:-}\" = 0 \] && echo 0 || echo 1)\"" "$d" || fail "dispatcher: engok must be 0 only when llm_cap is 0"
 echo "all quota-gate tests passed"

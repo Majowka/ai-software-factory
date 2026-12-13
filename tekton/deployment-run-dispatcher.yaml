@@ -374,7 +374,7 @@ spec:
               llm_yield=""; [ "$llm_cap" != 0 ] || llm_yield="$llm_why"
               jq -rs --slurpfile closed /tmp/closed.json --arg mode "$lmode" --arg rvmode "$rvmode" --arg yield "$llm_yield" \
                 --argjson now "$(date +%s)" --argjson deb "${REVIEW_DEBOUNCE_SECONDS:-0}" --argjson aged "${REVIEW_AGED_SECONDS:-600}" \
-                --argjson agedrun "${RUN_AGED_SECONDS:-300}" --arg canary "${CANARY_REPO:-Majowka/factory-canary}" '
+                --argjson agedrun "${RUN_AGED_SECONDS:-300}" --arg canary "${CANARY_REPO:-Majowka/factory-canary}" --argjson engok "$([ "${llm_cap:-}" = 0 ] && echo 0 || echo 1)" '
                 # " aged" (keep it the last field of the plan line): a run that waited RUN_AGED_SECONDS (a push review: REVIEW_AGED_SECONDS), and
                 # every run of the canary repository, starts before the rest, so a steady flow of pull request runs cannot starve it
                 def aged: .repo == $canary or (($now - (.created | fromdateiso8601)) >= (if .review != null and .low then $aged else $agedrun end));
@@ -386,8 +386,10 @@ spec:
                 # A bare `@ai implement` on an issue whose first run (issue-agent) waits or works asks for the same work: folded
                 | ([.[] | select(.first_run and (.done | not) and .key != null) | {key: .key, value: .name}] | from_entries) as $first
                 # A run of a task closed after it was requested is not started (reconcile deletes it)
-                # A resume after an engine limit (annotation ai-factory/not-before, resume.sh) waits until then
-                | [.[] | select(.pending and (.done | not)) | select((.not_before // 0) <= now)
+                # A resume after an engine limit (annotation ai-factory/not-before, resume.sh) waits until then, or until an engine can
+                # take it ($engok: not llm_cap 0): the not-before is the reset of the engine that failed last (agy, 6 days), another
+                # engine (Claude after its reset, claude-api) may be free long before
+                | [.[] | select(.pending and (.done | not)) | select((.not_before // 0) <= now or $engok == 1)
                     | select($rvmode != "enforce" or (.review != null and .auto | not) or ($yield == "" and ((.low | not) or ($now - (.created | fromdateiso8601)) >= $deb)))
                     | select(.key == null or ($closed[0][.key] // "") == "" or ($closed[0][.key] != "unknown" and .requested > $closed[0][.key]))] | sort_by([($rvmode == "enforce" and .review != null and .low and (($now - (.created | fromdateiso8601)) < $aged)), .created, .name])
                 | reduce .[] as $r ({seen: {}, busy: $busy, out: []};
