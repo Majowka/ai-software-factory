@@ -150,7 +150,7 @@ Valid JSON, nothing around it:
   instead. Put a remark outside the diff (no inline line) only when it truly has no line in the diff. Where you request changes,
   list EVERY problem you found, with no softening and no "consider": be blunt and complete, about the code and never about the
   person. Whether the pull request is then actually approved is decided by the pipeline (checks, repository settings); a pending
-  or unrelated-failing check does not change your ruling on the code, say it under Tests. In the independent review before auto-merge only a blocker blocks: there a major remark is posted as a comment, so state a major in the report but expect no request for changes. It matches the verdict in `review.md`.
+  or unrelated-failing check does not change your ruling on the code, say it under Tests. An open review thread that still applies is a remark that has not been fixed: repeat it as a finding whose text starts with "Open thread" (the pipeline cites it instead of posting it again), never drop it, and do not approve while one stands. In the independent review before auto-merge only a blocker blocks: there a major remark is posted as a comment, so state a major in the report but expect no request for changes. It matches the verdict in `review.md`.
 - `findings`: one object per remark, `[]` when there are none. `severity` is `blocker`, `major` or `minor`; `path` is
   relative to the repository root as in the diff (no `a/` or `b/`); `line` is a number, the line in the head version;
   `quote` is the text of that line in the head version (one line, at least a few characters, copied from the file;

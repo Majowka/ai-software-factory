@@ -149,6 +149,19 @@ echo '[{"id":"PRRT_a","path":"src/orders.py","line":90}]' > "$w/open-threads.md.
 echo '{"verdict": "approve", "findings": [{"severity": "major", "path": "src/orders.py", "line": 2, "quote": "s = 0", "body": "Open thread, still valid. literal ACL"}]}' > "$w/out/review.json"
 publish observe
 check "dedup: text starting with Open thread is cited even on another line" 'grep -q "Open thread src/orders.py:2: still valid, major" "$w/out/review.md"'
+rm -f "$w/open-threads.md.threads.json"
+
+# An approve verdict is held while a review thread is open (not outdated); an outdated one does not hold it
+new_fix hold-open
+echo '[{"id":"PRRT_a","path":"src/orders.py","line":2,"outdated":false}]' > "$w/open-threads.md.threads.json"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+publish observe
+check "open thread: approve verdict is held as a comment" 'grep -q "still open: posting as comment" "$FIX/out.log"'
+new_fix hold-outdated
+echo '[{"id":"PRRT_a","path":"src/orders.py","line":2,"outdated":true}]' > "$w/open-threads.md.threads.json"
+publish observe
+check "outdated thread: approve verdict is not held (the run reached its findings line, no hold line)" 'grep -q "^Findings: 0 " "$FIX/out.log" && ! grep -q "still open\|could not be read" "$FIX/out.log"'
+rm -f "$w/open-threads.md.threads.json"
 
 new_fix partial-unreadable
 echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
@@ -212,6 +225,27 @@ new_fix invalid
 echo 'not json' > "$w/out/review.json"
 publish auto
 check "auto, no valid review.json: hold" '! grep -q -- "--auto --merge" "$FIX/calls.log" && posted_body | grep -q "no valid list of remarks"'
+
+# Remarks outside the changed lines become inline threads: nearest changed line, else the first changed line, with the real place in the text
+new_fix reloc
+echo '{"verdict": "comment", "findings": [{"severity": "minor", "path": "src/orders.py", "line": 90, "quote": "x", "body": "far away\n```suggestion\nx\n```"}, {"severity": "minor", "path": "docs/other.md", "line": 7, "quote": "x", "body": "other file"}]}' > "$w/out/review.json"
+publish comment
+check "off-diff remark: nearest changed line of the same file, text names line 90" 'jq -e "[.comments[]? | select(.path == \"src/orders.py\" and .line == 5 and (.body | contains(\"applies to line 90\")))] | length == 1" "$FIX"/posted-*reviews.json >/dev/null'
+check "relocated remark: a suggestion block becomes a plain code block (it would edit the wrong line)" '! jq -r ".comments[]?.body" "$FIX"/posted-*reviews.json | grep -q "suggestion"'
+check "off-diff remark in a file the diff does not change: first changed line, text names the file" 'jq -e "[.comments[]? | select(.body | contains(\"docs/other.md:7\"))] | length == 1" "$FIX"/posted-*reviews.json >/dev/null'
+# the open-thread dedup looks at the line the remark is about, not at the line it was moved to
+new_fix reloc-thread
+echo '[{"id":"PRRT_a","path":"src/orders.py","line":4,"outdated":false}]' > "$w/open-threads.md.threads.json"
+echo '{"verdict": "comment", "findings": [{"severity": "minor", "path": "src/orders.py", "line": 90, "quote": "x", "body": "new remark far away"}]}' > "$w/out/review.json"
+publish comment
+check "off-diff remark near an open thread after relocation is still posted (relocated to line 5), not cited as a duplicate" 'jq -e "[.comments[]? | select(.line == 5 and (.body | contains(\"new remark far away\")))] | length == 1" "$FIX"/posted-*reviews.json >/dev/null'
+rm -f "$w/open-threads.md.threads.json"
+new_fix threads-unreadable
+echo "the review threads could not be read" > "$w/open-threads.md.error"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+publish observe
+check "unreadable threads: approve verdict is held as a comment (fail-closed)" 'grep -q "could not be read: posting as comment" "$FIX/out.log"'
+rm -f "$w/open-threads.md.error"
 
 new_fix manual
 echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "x"}]}' > "$w/out/review.json"
