@@ -794,7 +794,7 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
   # claude-api does not share the Max window; it only blocks on its own credit/quota lease (llm-block-claude-api).
   until_ts="$(llm_block_until "$slot_key")"; now_ts="$(date +%s)"
   if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -gt "$now_ts" ]; then
-    echo "=== ${task}: ${eng_name} usage threshold reached until $(date -u -d "@${until_ts}" '+%F %H:%M UTC'): not calling it ===" | tee -a "$log"
+    echo "=== ${task}: $([ "$api_mode" = api ] && echo claude-api || echo Claude) usage threshold reached until $(date -u -d "@${until_ts}" '+%F %H:%M UTC'): not calling it ===" | tee -a "$log"
     run_note activity "${t_note}: ${eng_name} czeka na limit do $(date -u -d "@${until_ts}" '+%F %H:%M UTC')"
     effort_arm=""   # Claude does not run: the task line must not count it in an effort arm
     claude_limited="usage threshold until $(date -u -d "@${until_ts}" +%FT%TZ)"; rc=75; used="${eng_name} (usage threshold)"; ran+=("$used")
