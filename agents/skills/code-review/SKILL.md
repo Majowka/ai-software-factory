@@ -52,7 +52,7 @@ is red is wrong.
   issue describes, a test of the touched code, the build of the changed module), that is a **blocker**: the change does not
   do its job. Quote the failing line of the log or the line of code it points to.
 - A failed check that clearly has nothing to do with the diff (a known repository problem named in the context, infrastructure
-  timeout) is **not** a reason for a blocker, but the verdict cannot be **Looks good**: use **Minor remarks** and say which
+  timeout) is **not** a reason for a blocker, but the verdict cannot be **Looks good**: use **Minor remarks** (JSON `comment`) and say which
   check failed and why you think it is unrelated.
 - Checks still running or not reported: you cannot call the change verified. Verdict at most **Minor remarks**, and say that CI
   had not finished.
@@ -113,7 +113,7 @@ these that you could not verify, instead of leaving it out.
 Two or three sentences: what the PR changes and how it does it.
 
 ### Verdict
-One of: **Looks good**, **Minor remarks**, **Changes needed**, followed by one sentence why.
+One of: **Looks good** (no remark above minor, every check passed; minor remarks may be listed), **Minor remarks** (a major remark, or CI not green or not finished, or you could not judge it), **Changes needed** (at least one blocker), followed by one sentence why.
 
 ### Remarks
 1. **blocker** `path/file.ext:42`: what is wrong, when it happens, how to fix it.
@@ -143,8 +143,11 @@ Valid JSON, nothing around it:
 }
 ```
 
-- `verdict`: `approve` (Looks good, nothing above minor), `comment` (Minor remarks, or you could not judge it), or
-  `request_changes` (Changes needed: at least one blocker). It matches the verdict in `review.md`.
+- `verdict` follows the highest severity among your findings, so it is the same for the same findings: `request_changes`
+  (Changes needed) when there is at least one blocker; `comment` when there is a major remark, or you could not judge the
+  change (CI not finished, a failed check that is unrelated, code you could not inspect); otherwise `approve` (Looks good).
+  Minor remarks alone never lower the verdict: list them as `minor` findings and still use `approve` and **Looks good**
+  when every check passed. It matches the verdict in `review.md`.
 - `findings`: one object per remark, `[]` when there are none. `severity` is `blocker`, `major` or `minor`; `path` is
   relative to the repository root as in the diff (no `a/` or `b/`); `line` is a number, the line in the head version;
   `quote` is the text of that line in the head version (one line, at least a few characters, copied from the file;
