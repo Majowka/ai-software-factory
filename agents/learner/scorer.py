@@ -414,7 +414,7 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
         todo = [e for e in todo if score_key(e) and score_key(e) not in done_keys]
     todo = todo[: int(env.get("MAX_PER_TICK", 20))]
     cap = int(env.get("MAX_CALLS_DAY", 150))
-    stats, state, write_failed = {}, {"free_cap": int(env.get("FREE_MAX_PER_TICK", 4))}, False
+    stats, state, write_failed, persisted = {}, {"free_cap": int(env.get("FREE_MAX_PER_TICK", 4))}, False, 0
     for e in todo:
         if write_failed:
             stats["skipped_write_failed"] = stats.get("skipped_write_failed", 0) + 1
@@ -442,10 +442,12 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
                 res = (put or s3_put)(env["SCORES_URL"], env["SCORES_ACCESS_KEY_ID"], env["SCORES_SECRET_ACCESS_KEY"], env.get("RUN_LOG_REGION", "auto"),
                                       score_key(e), json.dumps(r, ensure_ascii=False, sort_keys=True).encode())
                 stats["written" if res == "put" else "exists"] = stats.get("written" if res == "put" else "exists", 0) + 1
+                persisted += r.get("status") == "scored"
             except (urllib.error.URLError, OSError) as ex:
                 print(f"score of {safe(e.get('run'))} not written: {type(ex).__name__}", file=sys.stderr)
                 stats["write_error"] = stats.get("write_error", 0) + 1
                 write_failed = True  # the bucket or the key is broken: no more judge calls in this tick (they would be repeated next tick)
+        persisted += dry and r.get("status") == "scored"  # a dry run writes nothing: a judged score is the progress
         r.pop("transient", None)
         r.pop("note", None)  # the note stays in the R2 object, never in logs or reports
         print("factory.score " + json.dumps(r, ensure_ascii=False, sort_keys=True), file=out)
@@ -453,7 +455,7 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
     # A tick with a non-empty queue that scored nothing because the judge or the bucket failed (not because the runs had nothing to judge,
     # nor the daily cap): the line goes to Loki with the pod logs (Grafana rule factory-scorer-stalled) and the Job fails.
     failed = stats.get("score_error", 0) + stats.get("skipped_engine_off", 0) + stats.get("write_error", 0) + stats.get("skipped_write_failed", 0)
-    if todo and not stats.get("scored") and failed:
+    if todo and not persisted and failed:  # a score the bucket refused (write_error) is no progress
         print("factory.scorer.alert " + json.dumps({"queue": len(todo), "scored": 0, **{k: v for k, v in sorted(stats.items())}}), file=out)
         return 3
     return 0

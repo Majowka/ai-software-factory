@@ -55,6 +55,18 @@ class T(unittest.TestCase):
         got = M.load(L(), NOW, 24)
         self.assertEqual(sorted(x["run"] for x in got), ["x", "z"])  # y was scored more than 24 h ago
 
+    def test_load_lists_backfill_days(self):
+        seen = []
+
+        class L:
+            def list_keys(self, p):
+                seen.append(p)
+                return ["scores/2026/12/11/b.json"] if p.endswith("/11/") else []
+            def get_json(self, k): return o("b", score=40, scored_at="2026-12-15T04:00:00Z")  # finished on the 11th, scored on the 15th
+        got = M.load(L(), NOW, 24, 96)
+        self.assertEqual([x["run"] for x in got], ["b"])
+        self.assertIn("scores/2026/12/11/", seen)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,7 +4,7 @@ Markdown section: median judge score per pipeline and type, the 3 worst runs (ru
 `note`), the share of no_transcript / no_activity / score_error, and the number of runs with tool_calls=0 (left out of the medians).
 Prints nothing (rc 0) when the bucket is not configured or has no scores: the digest then has no section. Called by mirror_digest
 (agents/reconcile/mirror.sh) in the reconcile container, which gets the scores key from the Secret factory-scores.
-Environment: SCORES_URL, SCORES_ACCESS_KEY_ID, SCORES_SECRET_ACCESS_KEY, RUN_LOG_REGION (auto), SUMMARY_HOURS (24), FACTORY_LOGS_URL (optional),
+Environment: SCORES_URL, SCORES_ACCESS_KEY_ID, SCORES_SECRET_ACCESS_KEY, RUN_LOG_REGION (auto), SUMMARY_HOURS (24), WINDOW_HOURS (96, the scorer's backfill window: the day prefixes to list), FACTORY_LOGS_URL (optional),
 FACTORY_NAMESPACE (ai-factory, for the log link)."""
 import datetime as dt
 import json
@@ -20,10 +20,11 @@ from learner import RunLog, safe  # noqa: E402
 BAD = ("no_transcript", "no_activity", "score_error")
 
 
-def load(log, now, hours):
-    """Score objects written in the last `hours` (by scored_at, else the key's day), newest day first, at most 3 day prefixes."""
+def load(log, now, hours, scan_hours=96):
+    """Score objects written in the last `hours` by scored_at. The keys are by the day of `finished`, and the scorer backfills runs up to
+    WINDOW_HOURS (96) old, so the day prefixes of scan_hours are listed, not only those of `hours`."""
     lo, out = now - dt.timedelta(hours=hours), []
-    for i in range(hours // 24 + 2):
+    for i in range(max(hours, scan_hours) // 24 + 2):
         d = (now - dt.timedelta(days=i)).date()
         for k in log.list_keys(f"scores/{d:%Y}/{d:%m}/{d:%d}/"):
             try:
@@ -95,7 +96,7 @@ def main(env=os.environ, now=None, out=sys.stdout):
     hours = int(env.get("SUMMARY_HOURS", 24))
     log = RunLog(env["SCORES_URL"], env["SCORES_ACCESS_KEY_ID"], env["SCORES_SECRET_ACCESS_KEY"], env.get("RUN_LOG_REGION", "auto"))
     try:
-        objs = load(log, now, hours)
+        objs = load(log, now, hours, int(env.get("WINDOW_HOURS", 96)))
     except (urllib.error.URLError, OSError, ValueError) as ex:
         print(f"scores-summary: bucket not readable: {type(ex).__name__}", file=sys.stderr)
         return 1
