@@ -296,10 +296,13 @@ class T(unittest.TestCase):
         S.s3_get = lambda *a, **k: gzip.compress(empty.encode())
         called = []
         try:
-            r = S.score_run(FakeLog([key]), entry(), {}, lambda c, **k: called.append(c))
+            r = S.score_run(FakeLog([key]), entry(result="failed", fail={"cls": "limit"}), {}, lambda c, **k: called.append(c))
+            self.assertEqual((r["status"], r["tool_calls"], called), ("no_activity", 0, []))
+            # a SUCCEEDED run with no tool call still reaches the judge
+            S.score_run(FakeLog([key]), entry(), {"JUDGE_ENGINES": "claude"}, lambda c, **k: called.append(c) or (_ for _ in ()).throw(OSError()))
+            self.assertEqual(len(called), 1)
         finally:
             S.s3_get = orig
-        self.assertEqual((r["status"], r["tool_calls"], called), ("no_activity", 0, []))
 
     def test_cap_counts_judge_calls_even_when_writes_fail(self):
         import io
