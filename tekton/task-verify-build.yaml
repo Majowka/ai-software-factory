@@ -160,6 +160,14 @@ spec:
               name: claude-api-wif
               key: workspace-id
               optional: true
+        # Last resort of the self-review (LLM_LAST_RESORT=agy in agent-run.sh) when OpenCode and Claude are out of quota; without it
+        # a limited Claude/OpenCode left the self-review without any engine (13.12: 7 reviews lost)
+        - name: AGY_AUTH
+          valueFrom:
+            secretKeyRef:
+              name: antigravity-auth
+              key: auth.tgz.b64
+              optional: true
       # Build and test the working tree after the agent step. When the build fails, the agent gets the log and fixes it
       # (up to MAX_FIX_ATTEMPTS times, within VERIFY_BUDGET_MINUTES). A green build goes to a self-review; remarks that
       # need a change go back to the agent and the build runs again (up to SELF_REVIEW_ROUNDS times). It never fails the
