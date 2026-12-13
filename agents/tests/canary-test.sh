@@ -45,4 +45,42 @@ JSON
 [ -z "$(pick_run "$w/runs.json" issue-comment-agent o/c issue 7 2026-12-03T03:00:00Z)" ] || fail "run older than start picked"
 [ "$(pick_run "$w/runs.json" pr-review-agent o/c pr-number 9 2026-12-03T02:41:00Z)" = review ] || fail "review run selection"
 [ -z "$(pick_run "$w/runs.json" pr-review-agent o/c pr-number 10 2026-12-03T02:41:00Z)" ] || fail "review of another PR picked"
-echo "ok: canary verdict and run selection"
+
+# EXIT trap cleanup: closes opened issue both on failed `@ai implement` comment (exit 2) and on normal main() return (#321)
+mkdir -p "$w/bin"
+cat > "$w/run-log.sh" <<'SH'
+run_log_entry() { echo '{"result":"succeeded"}'; }
+SH
+cat > "$w/gh-token.sh" <<'SH'
+echo dummy-token
+SH
+cat > "$w/bin/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$GH_LOG"
+case "$*" in
+  *"repos/o/c/issues "*-f\ title=*) echo 42; exit 0 ;;
+  *"repos/o/c/issues/42/comments"*"@ai implement"*) [ "${FAIL_IMPL_COMMENT:-0}" = 1 ] && exit 1; exit 0 ;;
+  *) exit 0 ;;
+esac
+SH
+chmod +x "$w/bin/gh"
+
+: > "$w/gh-early.log"
+set +e
+PATH="$w/bin:$PATH" CANARY_LIB="" CANARY_REPO=o/c DRY_RUN=true WAIT_S=0 POLL_S=0 \
+  RUN_LOG_SH="$w/run-log.sh" GH_TOKEN_SH="$w/gh-token.sh" GH_LOG="$w/gh-early.log" FAIL_IMPL_COMMENT=1 \
+  bash "$repo_root/agents/canary/canary.sh" >/dev/null 2>&1
+rc_early=$?
+set -e
+[ "$rc_early" -eq 2 ] || fail "expected exit 2 on failed @ai implement comment, got $rc_early"
+grep -q "PATCH repos/o/c/issues/42 -f state=closed" "$w/gh-early.log" || fail "EXIT trap did not close orphan issue on exit 2: $(cat "$w/gh-early.log")"
+
+: > "$w/gh-normal.log"
+set +e
+PATH="$w/bin:$PATH" CANARY_LIB="" CANARY_REPO=o/c DRY_RUN=true WAIT_S=0 POLL_S=0 \
+  RUN_LOG_SH="$w/run-log.sh" GH_TOKEN_SH="$w/gh-token.sh" GH_LOG="$w/gh-normal.log" FAIL_IMPL_COMMENT=0 \
+  bash "$repo_root/agents/canary/canary.sh" >/dev/null 2>&1
+set -e
+grep -q "PATCH repos/o/c/issues/42 -f state=closed" "$w/gh-normal.log" || fail "EXIT trap did not close issue on normal main() return: $(cat "$w/gh-normal.log")"
+
+echo "ok: canary verdict, run selection, and EXIT trap cleanup"

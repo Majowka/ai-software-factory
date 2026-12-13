@@ -62,7 +62,8 @@ entry() {
 
 main() {
   work="$(mktemp -d)"
-  local title body n t0 start pr_url pr_num impl rev total=0 deadline
+  n=""; pr_num=""
+  local title body t0 start pr_url impl rev total=0 deadline
   # Close canary issue/PR if opened (so a failed `@ai implement` comment does not leave an orphan), then drop the temp dir. Branches stay.
   cleanup_canary() {
     [ -z "${pr_num:-}" ] || gh_api -X PATCH "repos/$CANARY_REPO/pulls/$pr_num" -f state=closed >/dev/null 2>&1 || true
