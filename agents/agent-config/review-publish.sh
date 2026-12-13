@@ -102,7 +102,7 @@ if jq -e '(.findings | type == "array") and (.verdict | type == "string")
             | (if $near then $near else $dl[0] end) as $t
             | $t as $tt
             | (if $near then "(applies to line \($f.line), outside the changed lines) " else "(applies to `\($f.path):\($f.line)`, a file this diff does not change) " end) as $pre
-            | .body = $pre + .body | .path = $tt.p | .line = $tt.l | .inline = true
+            | .body = $pre + (.body | gsub("```suggestion"; "```")) | .path = $tt.p | .line = $tt.l | .inline = true
           end)' "$w/findings.json" > "$w/findings.reloc.json" 2>/dev/null && mv "$w/findings.reloc.json" "$w/findings.json" || echo "Relocation of remarks outside the diff failed; they stay in the review text"
   fi
   STRUCTURED=1

@@ -4,11 +4,14 @@ repo="$1"; pr="$2"; out="$3"; max_bytes="${OPEN_WORK_MAX_BYTES:-60000}"
 : > "$out"; rm -f "$out.error"
 owner="${repo%%/*}"; name="${repo#*/}"
 # -f (a string) for owner and name: -F would turn a numeric or `true`/`@file` name into another type or a file read
-threads="$(gh api graphql -f owner="$owner" -f name="$name" -F number="$pr" -f query='query($owner: String!, $name: String!, $number: Int!) {
+resp="$(gh api graphql -f owner="$owner" -f name="$name" -F number="$pr" -f query='query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100) { pageInfo { hasNextPage } nodes {
-    id isResolved isOutdated path line originalLine comments(first: 30) { nodes { author { login } body } } } } } } }' 2>/dev/null \
-  | jq -ec '.data.repository.pullRequest.reviewThreads | if .pageInfo.hasNextPage then error("more than 100 review threads") else .nodes | map(select(.isResolved | not)) end')" || threads=""
-if [ -z "$threads" ]; then threads="[]"; echo "the review threads could not be read (query failed or more than 100 threads)" > "$out.error"; fi
+    id isResolved isOutdated path line originalLine comments(first: 30) { nodes { author { login } body } } } } } } }' 2>/dev/null)" || resp=""
+threads="$(jq -ec '.data.repository.pullRequest.reviewThreads.nodes | map(select(.isResolved | not))' <<<"$resp" 2>/dev/null)" || threads=""
+if [ -z "$threads" ]; then threads="[]"; echo "the review threads could not be read (query failed)" > "$out.error"
+# More than 100 threads: the first page stays as work for the fixer, but the read is incomplete, so an approval is held
+elif [ "$(jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage' <<<"$resp" 2>/dev/null)" = true ]; then
+  echo "the review threads could not be read (more than 100 threads, first page only)" > "$out.error"; fi
 # Latest review of every reviewer that decides (a COMMENTED review does not change what the reviewer wants): only a
 # CHANGES_REQUESTED one is open work; the newest of those counts
 review="$(gh api --paginate "repos/${repo}/pulls/${pr}/reviews" 2>/dev/null | jq -s 'add // []
@@ -19,7 +22,11 @@ review="$(gh api --paginate "repos/${repo}/pulls/${pr}/reviews" 2>/dev/null | jq
 n="$(jq 'length' <<<"$threads" 2>/dev/null || echo 0)"
 [ "$n" -gt 0 ] 2>/dev/null || n=0
 # Thread ids for pr-thread-replies.sh (the agent answers by id; only these ids may be replied to or resolved)
-jq -c 'map({id, path, line: (.line // .originalLine // 0), outdated: (.isOutdated // false)})' <<<"$threads" > "$out.threads.json" 2>/dev/null || echo '[]' > "$out.threads.json"
+jq -c 'map((.comments.nodes[0].body // "") as $b | {id, outdated: (.isOutdated // false),
+    path: (if ($b | test("^\\*\\*[a-z]+\\*\\*: \\(applies to `[^`]+:[0-9]+`")) then ($b | capture("applies to `(?<p>[^`]+):[0-9]+`").p) else .path end),
+    line: (if ($b | test("^\\*\\*[a-z]+\\*\\*: \\(applies to `[^`]+:[0-9]+`")) then ($b | capture("applies to `[^`]+:(?<n>[0-9]+)`").n | tonumber)
+           elif ($b | test("^\\*\\*[a-z]+\\*\\*: \\(applies to line [0-9]+,")) then ($b | capture("applies to line (?<n>[0-9]+),").n | tonumber)
+           else (.line // .originalLine // 0) end)})' <<<"$threads" > "$out.threads.json" 2>/dev/null || echo '[]' > "$out.threads.json"
 [ "$n" -gt 0 ] || [ -n "$review" ] || exit 0
 {
   if [ -n "$review" ]; then
