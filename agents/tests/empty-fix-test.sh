@@ -17,6 +17,13 @@ cls() { printf '%s\n' "$1" > "$w/sum"; printf '%s\n' "$2" > "$w/fail"; empty_fix
 [ "$(cls 'nothing' $'> [!NOTE]\n> Known problem of the repository CI, most likely')" = infra ] && ok "a known CI failure is infra without a reason line" || fail "known"
 [ "$(cls 'nothing' 'dial tcp: ECONNRESET while pulling')" = infra ] && ok "a typical infrastructure error is infra" || fail "econnreset"
 [ "$(cls 'nothing' 'assertion failed: expected 3 got 4')" = code ] && ok "anything else is code" || fail "default code"
+# a cancelled check is code until its log says infrastructure (the note of ci-failures.sh must not match the infra patterns)
+printf '%s\n' "### Build: cancelled (github-actions)" "https://x" "> [!NOTE]" "> The newest run of the check \"Build\" was cancelled (a job time limit or a newer push), it did not pass. Look in the log for a time-limit message before deciding." "assertion failed: expected 3 got 4" > "$w/cancel.md"
+ci_report_infra "$w/cancel.md" && fail "a cancelled section with a code error was classed as infra" || ok "cancelled note alone is not infra"
+printf '%s\n' "### Build: cancelled (github-actions)" "The job exceeded the maximum execution time of 15m0s" > "$w/cancel2.md"
+ci_report_infra "$w/cancel2.md" && ok "cancelled with a time-limit line is infra" || fail "cancelled timeout"
+printf '%s\n' "### Build: failure (github-actions)" "failed to register layer: no space" > "$w/pull.md"
+ci_report_infra "$w/pull.md" && ok "image layer error is infra" || fail "layer pattern"
 # empty_fix_rerun: one POST per workflow run of the failed GitHub Actions jobs
 mkdir -p "$w/bin"; : > "$w/posts"
 cat > "$w/bin/gh" <<'STUB'

@@ -37,7 +37,7 @@ empty_fix_class() {
 empty_fix_rerun() {
   local ids id n=0
   ids="$(gh api --paginate "repos/$1/commits/$2/check-runs?per_page=100" \
-    --jq '.check_runs[] | select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure"))) | .details_url' 2>/dev/null \
+    --jq '.check_runs[] | select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled"))) | .details_url' 2>/dev/null \
     | grep -oE '/actions/runs/[0-9]+' | cut -d/ -f4 | sort -u)" || return 1
   for id in $ids; do
     gh api -X POST "repos/$1/actions/runs/${id}/rerun-failed-jobs" >/dev/null 2>&1 && n=$((n + 1))

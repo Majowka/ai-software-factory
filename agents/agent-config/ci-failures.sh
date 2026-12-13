@@ -24,7 +24,7 @@ ci_log_errors() { grep --no-group-separator -B6 -F -- '##[error]' | head -n 80; 
 list_runs() { gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null | jq -s '.'; }
 runs="$(list_runs)" || { echo "Cannot list check runs of ${sha} (GitHub App needs Checks: read)"; exit 0; }
 while [ "$wait_s" -gt 0 ] && [ "$(printf '%s' "$runs" | jq '[.[] | select(.status != "completed")] | length')" -gt 0 ]; do
-  if [ "$wait_s" -gt "$grace" ] && printf '%s' "$runs" | jq -e 'any(.[]; .status == "completed" and (.conclusion | IN("failure", "timed_out", "startup_failure")))' >/dev/null; then
+  if [ "$wait_s" -gt "$grace" ] && printf '%s' "$runs" | jq -e 'any(.[]; .status == "completed" and (.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled")))' >/dev/null; then
     echo "A check has failed already: waiting at most ${grace}s for the others"; wait_s="$grace"
   fi
   echo "Waiting for running checks of ${sha} (${wait_s}s left)"
@@ -54,7 +54,7 @@ else echo "Cannot read the commit statuses of ${sha} (GitHub App needs Commit st
     # A cancelled job in the newest run of its name is mostly a job that hit its time limit (mm 11-13.12: every such case): the agent must see it,
     # a summary gate alone hides it
     if [ "$(jq -r .conclusion <<<"$run")" = cancelled ]; then
-      printf '\n> [!NOTE]\n> The newest run of the check "%s" was cancelled (a job time limit or a newer push), it did not pass. Read the log for "exceeded the maximum execution time".\n' "$(jq -r .name <<<"$run")"
+      printf '\n> [!NOTE]\n> The newest run of the check "%s" was cancelled (a job time limit or a newer push), it did not pass. Look in the log for a time-limit message before deciding.\n' "$(jq -r .name <<<"$run")"
     fi
     jq -r '[.output.title, .output.summary] | map(select(. != null and . != "")) | join("\n")' <<<"$run" | head -c 4000
     gh api "repos/${repo}/check-runs/${id}/annotations?per_page=50" \
