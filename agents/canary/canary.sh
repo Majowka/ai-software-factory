@@ -32,7 +32,7 @@ canary_verdict() {
     | [ (if $i.result != "succeeded" then "implement-" + ($i.result // "missing") else empty end),
         (if $total > $max then "time" else empty end),
         (if ($i.size // "") != "s" or ($i.size_src // "") != "human" then "size" else empty end),
-        (if ($t.by.lsp // 0) <= 0 then "lsp" else empty end),
+        (if ($a.engine // "") != "agy" and ($t.by.lsp // 0) <= 0 then "lsp" else empty end),
         (if ($t.denied // 0) > 0 then "denied" else empty end),
         (if ($t.waits // 0) > 0 then "waits" else empty end),
         (if $r == null then "review-missing" elif $r.result != "succeeded" then "review-" + ($r.result // "missing") else empty end) ]

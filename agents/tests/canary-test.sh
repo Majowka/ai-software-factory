@@ -7,9 +7,9 @@ export CANARY_LIB=1
 source "$repo_root/agents/canary/canary.sh"
 bash -n "$repo_root/agents/canary/canary.sh"
 fail() { echo "FAIL: $*" >&2; exit 1; }
-impl() { # result lsp denied waits size
-  jq -cn --arg r "$1" --argjson l "$2" --argjson d "$3" --argjson wt "$4" --arg s "$5" '{result: $r, size: $s, size_src: "human",
-    agents: [{task: "plan", tools: {by: {lsp: 0}}}, {task: "implement", tools: {n: 30, by: {lsp: $l}, denied: $d, waits: $wt}}]}'
+impl() { # result lsp denied waits size [engine]
+  jq -cn --arg r "$1" --argjson l "$2" --argjson d "$3" --argjson wt "$4" --arg s "$5" --arg e "${6:-claude}" '{result: $r, size: $s, size_src: "human",
+    agents: [{task: "plan", tools: {by: {lsp: 0}}}, {task: "implement", engine: $e, tools: {n: 30, by: {lsp: $l}, denied: $d, waits: $wt}}]}'
 }
 rev() { jq -cn --arg r "$1" '{result: $r}'; }
 v() { canary_verdict "$w/i.json" "$w/r.json" "$1"; }
@@ -17,6 +17,7 @@ impl succeeded 3 0 0 s > "$w/i.json"; rev succeeded > "$w/r.json"
 [ "$(v 600 | jq -c '[.pass, .failed]')" = '[true,[]]' ] || fail "good run refused: $(v 600)"
 [ "$(v 901 | jq -c '.failed')" = '["time"]' ] || fail "slow run: $(v 901)"
 impl succeeded 0 0 0 s > "$w/i.json"; [ "$(v 600 | jq -c '.failed')" = '["lsp"]' ] || fail "no lsp: $(v 600)"
+impl succeeded 0 0 0 s agy > "$w/i.json"; [ "$(v 600 | jq -c '[.pass, .failed]')" = '[true,[]]' ] || fail "agy without lsp refused: $(v 600)"
 impl succeeded 3 2 0 s > "$w/i.json"; [ "$(v 600 | jq -c '.failed')" = '["denied"]' ] || fail "denied: $(v 600)"
 impl succeeded 3 0 4 s > "$w/i.json"; [ "$(v 600 | jq -c '.failed')" = '["waits"]' ] || fail "waits: $(v 600)"
 impl succeeded 3 0 0 m > "$w/i.json"; [ "$(v 600 | jq -c '.failed')" = '["size"]' ] || fail "size: $(v 600)"
