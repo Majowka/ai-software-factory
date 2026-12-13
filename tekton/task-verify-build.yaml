@@ -759,7 +759,7 @@ spec:
             fi
             if [ "$verdict" -eq 3 ]; then
               sr_reason="no verdict within ${SELF_REVIEW_MINUTES:-6} minutes, or no review after the last fix round"
-              if grep -qiE 'usage limit|rate.?limit|hit your limit|quota|exited with 75|limit or refused' /workspace/self-review-run.log 2>/dev/null; then sr_reason="the engine hit a usage limit or quota"; fi
+              if tail -n 5 /workspace/self-review-run.log 2>/dev/null | grep -qiE 'usage limit|rate.?limit|hit your limit|quota|exited with 75|limit or refused'; then sr_reason="the engine hit a usage limit or quota"; fi
               printf '\n:warning: **This change was NOT self-reviewed** (%s). The code has had no review before the independent one: auto-merge is off, a person or `@ai review` must check it.\n' \
                 "$sr_reason" >> "$OUT/verify-note.md"
               echo "self-review not completed: ${sr_reason}" > "$OUT/self-review-failed"
