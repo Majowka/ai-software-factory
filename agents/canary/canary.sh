@@ -71,6 +71,8 @@ main() {
     rm -rf "$work"
   }
   trap cleanup_canary EXIT
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
   # shellcheck disable=SC1090
   source "$RUN_LOG_SH" || { log "cannot read $RUN_LOG_SH"; exit 2; }
   token="$(GH_APP_TOKEN_REPOSITORIES="${CANARY_REPO#*/}" GH_APP_TOKEN_STRICT=1 bash "${GH_TOKEN_SH:-/config/gh-app-token.sh}")" || { log "no token"; exit 2; }
