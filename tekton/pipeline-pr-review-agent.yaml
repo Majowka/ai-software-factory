@@ -406,6 +406,8 @@ spec:
           value: $(params.pr-number)
         - name: implement-engine
           value: $(params.implement-engine)
+        - name: mode
+          value: $(params.mode)
       taskSpec:
         params:
           - name: skip
@@ -422,6 +424,9 @@ spec:
           - name: implement-engine
             type: string
             default: ""
+          - name: mode
+            type: string
+            default: comment
         results:
           - name: engine
             description: Engine that really reviewed (the one prepare chose, or the next one after it could not start)
@@ -472,6 +477,8 @@ spec:
                 value: /workspace/home
               - name: REVIEW_SKIP
                 value: $(params.skip)
+              - name: REVIEW_MODE
+                value: $(params.mode)
               # Fixed engine without a fallback (agent-run.sh): a review that cannot run on it is not posted
               - name: AGENT_ENGINE_FIXED
                 value: $(params.engine)

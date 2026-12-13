@@ -334,6 +334,67 @@ class T(unittest.TestCase):
                 for secret in ("SECRET", "hunter2", "user@example.com", "raw secret"):
                     self.assertNotIn(secret, tag)
 
+    def test_all_engines_off_stops_tick(self):
+        import io
+        now = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
+        es = {c: entry(uid=c * 8 + "-1234-1234-1234-123456789abc", run=c) for c in "abc"}
+        calls = []
+
+        class L:
+            url = key_id = secret = region = "x"
+            def list_keys(self, prefix):
+                return ["runs/%s" % k for k in es] if prefix == "runs/2026/12/10/" else []
+            def get_json(self, key): return es[key.split("/")[-1]]
+
+        def fake_score(log, e, env, run, state=None):
+            calls.append(e["run"])
+            state["claude_off"] = True
+            return {"v": 1, "run": e["run"], "uid": e["uid"], "status": "score_error", "transient": True}
+
+        orig, orig_sr = S.RunLog, S.score_run
+        S.RunLog, S.score_run = (lambda *a, **k: L()), fake_score
+        env = {"RUN_LOG_URL": "u", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s",
+               "DRY_RUN": "true", "JUDGE_ENGINES": "claude"}
+        try:
+            self.assertEqual(S.main(env, now=now, out=io.StringIO()), 0)
+        finally:
+            S.RunLog, S.score_run = orig, orig_sr
+        self.assertEqual(len(calls), 1)  # once every configured engine is off, remaining runs are skipped without downloading transcripts
+
+    def test_all_engines_off_multi_engine(self):
+        import io
+        now = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
+        es = {c: entry(uid=c * 8 + "-1234-1234-1234-123456789abc", run=c) for c in "abcd"}
+        calls = []
+
+        class L:
+            url = key_id = secret = region = "x"
+            def list_keys(self, prefix):
+                return ["runs/%s" % k for k in es] if prefix == "runs/2026/12/10/" else []
+            def get_json(self, key): return es[key.split("/")[-1]]
+
+        def fake_score(log, e, env, run, state=None):
+            calls.append(e["run"])
+            if len(calls) == 1:
+                state["free_off"] = True  # only opencode-free off -> claude still runs next
+                return {"v": 1, "run": e["run"], "uid": e["uid"], "status": "scored"}
+            state["claude_off"] = True  # now both engines are off -> remaining runs skipped
+            return {"v": 1, "run": e["run"], "uid": e["uid"], "status": "score_error", "transient": True}
+
+        orig, orig_sr = S.RunLog, S.score_run
+        S.RunLog, S.score_run = (lambda *a, **k: L()), fake_score
+        env = {"RUN_LOG_URL": "u", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s",
+               "DRY_RUN": "true", "JUDGE_ENGINES": "opencode-free,claude"}
+        import contextlib
+        buf, err = io.StringIO(), io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(S.main(env, now=now, out=buf), 0)
+        finally:
+            S.RunLog, S.score_run = orig, orig_sr
+        self.assertEqual(len(calls), 2)
+        self.assertIn('"skipped_engine_off": 2', err.getvalue())
+
     def test_put_signature_matches_botocore(self):
         try:
             from botocore.auth import S3SigV4Auth

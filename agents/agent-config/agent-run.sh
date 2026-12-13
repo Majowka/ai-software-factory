@@ -912,6 +912,14 @@ run_agy() { # $1: note for the header
       rc=75; transient=quota; retry_after=$(( until_ts - now_ts )); ran+=("agy (usage below the reserve)")
       return
     fi
+    local obs_min; obs_min="$(pick AGY_OBSERVE_MIN_5H_PCT 25)"
+    if [ "${REVIEW_MODE:-}" = observe ] && [[ "$v5" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$v5" -v m="$obs_min" 'BEGIN{exit !(v*100 < m)}'; then
+      [ -n "$rt5" ] && r5="$(date -d "$rt5" +%s 2>/dev/null || echo 0)" || r5=0
+      [ "$r5" -gt "$now_ts" ] || r5=$(( now_ts + 18000 ))
+      echo "=== ${task}: Antigravity 5h usage below the observe reserve (${obs_min}%): skipping observe run until $(date -u -d "@${r5}" '+%F %H:%M UTC') ===" | tee -a "$log"
+      rc=75; transient=quota; retry_after=$(( r5 - now_ts )); ran+=("agy (observe reserve)")
+      return
+    fi
   fi
   llm_slot_acquire agy "$log"
   if out_of_time; then llm_slot_release; return; fi
