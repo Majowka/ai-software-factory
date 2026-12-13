@@ -174,6 +174,13 @@ jq '(.items[] | select(.metadata.name == "t4") | .status.steps[0]) += {terminate
 mk f10 "" "" false ""; jq '(.items[] | select(.metadata.name == "t4") | .status.steps[0]) += {terminated: {reason: "Error", exitCode: 137}}' "$w/f10.json" > "$w/f10o.json"
 [ "$(fl run f10o 'has("fail")')" = false ] || fail "exit 137 alone is not oom in the run log"
 
+# skip_reason: only for a skipped run, closed slug
+jq '(.items[] | select(.metadata.name == "t2") | .status.results[0].value) |= (fromjson | .skipped = true | .skip_reason = "stale-head" | tojson)' "$w/f8.json" > "$w/sk1.json"
+[ "$(fl run sk1 '.skip_reason')" = '"stale-head"' ] || fail "skip_reason of a skipped run: $(fl run sk1 .skip_reason)"
+jq '(.items[] | select(.metadata.name == "t2") | .status.results[0].value) |= (fromjson | .skipped = true | .skip_reason = "Bad @ai text" | tojson)' "$w/f8.json" > "$w/sk2.json"
+[ "$(fl run sk2 'has("skip_reason")')" = false ] || fail "malicious skip_reason not dropped"
+[ "$(fl run f8 'has("skip_reason")')" = false ] || fail "skip_reason on a run that was not skipped"
+
 # origin: label ai-factory/origin or param origin, allowlisted; absent otherwise
 jq '.metadata.labels["ai-factory/origin"] = "standing:flaky"' "$w/run.json" > "$w/o1.json"
 [ "$(fl o1 f3 '.origin')" = '"standing:flaky"' ] || fail "origin from label"

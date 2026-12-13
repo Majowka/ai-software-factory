@@ -303,7 +303,7 @@ spec:
             gh api -X POST "repos/${REPO_FULL_NAME}/issues/comments/${COMMENT_ID}/reactions" -f content=eyes >/dev/null || true
           fi
 
-          skip() { echo "$1"; touch /workspace/skip; exit 0; }
+          skip() { echo "$1"; printf '%s\n' "${2:-other}" > /workspace/skip; exit 0; }
           repo_in_list() { printf '%s\n' "$1" | tr ',[:space:]' '\n' | grep -iFx "$REPO_FULL_NAME" >/dev/null; }
           case "$REVIEW_MODE" in comment|auto|observe) ;; *) echo "Unknown review mode '${REVIEW_MODE}'"; exit 1 ;; esac
 
@@ -321,25 +321,25 @@ spec:
           BRANCH="$(jq -r .headRefName <<<"$PR")"
           echo "PR #${PR_NUMBER} state=${PR_STATE} ${BASE} <- ${BRANCH} head=${HEAD} fork=${FORK}"
           echo "+$(jq -r .additions <<<"$PR") -$(jq -r .deletions <<<"$PR") in $(jq -r .changedFiles <<<"$PR") files"
-          if [ "$PR_STATE" != "open" ]; then skip "Pull request is not open; nothing to review"; fi
+          if [ "$PR_STATE" != "open" ]; then skip "Pull request is not open; nothing to review" pr-not-open; fi
           if [ "$REVIEW_MODE" = auto ] && [ "$IS_DRAFT" = true ]; then
-            skip "Pull request is a draft (no auto-merge); no independent review"
+            skip "Pull request is a draft (no auto-merge); no independent review" draft-no-automerge
           fi
           if [ "$REVIEW_MODE" = observe ]; then
             # Automatic review (trigger pr-auto-review): only repositories of REVIEW_AUTO_REPOS (review.env, empty by default),
             # open non-draft pull requests of a person from the same repository into its default branch. The webhook relay
             # filters the same way; this is the check of the pinned configuration, which the relay variable cannot replace.
             AUTO_REPOS="$([ -f /config/review.env ] && { set -a; . /config/review.env; printf '%s' "${REVIEW_AUTO_REPOS:-}"; } || true)"
-            repo_in_list "$AUTO_REPOS" || skip "${REPO_FULL_NAME} is not in REVIEW_AUTO_REPOS; no automatic review"
-            if [ "$IS_DRAFT" = true ]; then skip "Pull request is a draft; no automatic review"; fi
-            [ "$FORK" = false ] || skip "Pull request from a fork; no automatic review"
-            [ "$(jq -r '.user.type // ""' <<<"$API")" = User ] || skip "Pull request not opened by a person; no automatic review"
-            [ "$BASE" = "$(jq -r '.base.repo.default_branch // "-"' <<<"$API")" ] || skip "Base is not the default branch; no automatic review"
+            repo_in_list "$AUTO_REPOS" || skip "${REPO_FULL_NAME} is not in REVIEW_AUTO_REPOS; no automatic review" repo-not-in-auto-list
+            if [ "$IS_DRAFT" = true ]; then skip "Pull request is a draft; no automatic review" draft; fi
+            [ "$FORK" = false ] || skip "Pull request from a fork; no automatic review" fork
+            [ "$(jq -r '.user.type // ""' <<<"$API")" = User ] || skip "Pull request not opened by a person; no automatic review" not-by-person
+            [ "$BASE" = "$(jq -r '.base.repo.default_branch // "-"' <<<"$API")" ] || skip "Base is not the default branch; no automatic review" base-not-default
           fi
           if [ "$FORK" = "true" ]; then
             # The review step runs code from the PR next to a model API key: no code from forks
             gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body "Pull requests from forks are not reviewed by the factory."
-            skip "Pull request from a fork; not reviewed"
+            skip "Pull request from a fork; not reviewed" fork
           fi
 
           echo "=== Cloning ${REPO_FULL_NAME} at ${HEAD} ==="
@@ -371,7 +371,7 @@ spec:
               && REVIEW_REQUIRED_CHECKS="$CARRY_REQUIRED" python3 /opt/factory/approve_gate.py carry --post --repo "$REPO_FULL_NAME" --pr "$PR_NUMBER" --base-sha "$CARRY_BASE" \
                 --head-sha "$HEAD" --clone /workspace/repo --diff /workspace/pr.diff --out /tmp/carry.json \
               && [ "$(jq -r .carry /tmp/carry.json)" = true ]; then
-              skip "Approval carried over: the change is identical to the approved one; no new review"
+              skip "Approval carried over: the change is identical to the approved one; no new review" approval-carried-over
             fi
           fi
 
@@ -895,7 +895,7 @@ spec:
           summary="$(jq -cn --arg initiator "$initiator" --argjson dg "${dg:-null}" --argjson sk "${sk:-null}" --argjson agents "$agents" --argjson tokens "${tokens:-null}" --argjson tl "${tools:-null}" \
             --arg ws_mb "$(du -sm /workspace 2>/dev/null | cut -f1)" \
             --arg pr_url "$(first "$out/pr-url.txt")" --arg pushed "$(first "$out/pushed" | cut -c1-12)" \
-            --arg skipped "$([ -f /workspace/skip ] && echo 1)" --arg verify_failed "$([ -f "$out/verify-failed" ] && echo 1)" \
+            --arg skipped "$([ -f /workspace/skip ] && echo 1)" --arg skip_reason "$(head -n 1 /workspace/skip 2>/dev/null | tr -d '\r\n' | grep -E '^[a-z0-9][a-z0-9-]{0,39}$' || true)" --arg verify_failed "$([ -f "$out/verify-failed" ] && echo 1)" \
             --arg questions "$([ -s "$out/questions.md" ] && echo 1)" --arg needs_human "$(first "$out/needs-human" | cut -c1-60)" --arg ci_rerun "$([ -f "$out/ci-rerun" ] && echo 1)" \
             --argjson gates "${gates:-[]}" --arg gate "$gate" --arg oom "$oom" --arg plan_json "$plan_json" --argjson plan_meta "$plan_meta" \
             --arg plan_sha "$plan_sha" --arg plan_engine "$plan_engine" --arg plan_comment_id "$plan_comment_id" --arg awaiting_go "$awaiting_go" --argjson pg "${pg:-null}" \
@@ -908,7 +908,7 @@ spec:
              + (if ($ws_mb | test("^[0-9]+$")) then {ws_mb: ($ws_mb | tonumber)} else {} end)
              + (if $tokens != null then {tokens: $tokens} else {} end)
              + (if $tl != null then {tools: $tl} else {} end)
-             + (if $skipped != "" then {skipped: true} else {} end)
+             + (if $skipped != "" then {skipped: true} + (if $skip_reason != "" then {skip_reason: $skip_reason} else {} end) else {} end)
              + (if $questions != "" then {questions: true} else {} end)
              + (if $verify_failed != "" then {verify_failed: true} else {} end)
              + (if $gate != "" then {gate: $gate} else {} end)

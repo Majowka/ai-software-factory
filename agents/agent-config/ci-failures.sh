@@ -39,7 +39,7 @@ printf '%s' "$runs" | jq -r '[group_by(.name)[] | max_by(.started_at // "")] as 
   | "\($l | length) check(s): \([$l[] | select(.conclusion == "success")] | length) passed, \($f) failed, \($p | length) still running"
     + (if ($p | length) > 0 then " (" + ($p | map(.name) | join(", ")) + ")" else "" end)' > "${out%.md}.summary" 2>/dev/null || : > "${out%.md}.summary"
 # Latest run per check name (a re-run that passed hides the older failure), only the failed ones
-failed="$(printf '%s' "$runs" | jq -c '[group_by(.name)[] | max_by(.started_at // "") | select(.status == "completed" and (.conclusion | IN("failure", "timed_out", "action_required", "startup_failure")))] | .[]')"
+failed="$(printf '%s' "$runs" | jq -c '[group_by(.name)[] | max_by(.started_at // "") | select(.status == "completed" and (.conclusion | IN("failure", "timed_out", "action_required", "startup_failure", "cancelled")))] | .[]')"
 # An API error (for example 403: the App lacks "Commit statuses: read") is not a failed status: it is said on stderr and
 # leaves the report empty; the approval re-reads the statuses itself and then says why it does not approve
 if statuses="$(gh api "repos/${repo}/commits/${sha}/status" --jq '.statuses[] | select(.state == "failure" or .state == "error") | "- **\(.context)**: \(.state), \(.description // "") \(.target_url // "")"' 2>&1)"; then :
@@ -51,6 +51,11 @@ else echo "Cannot read the commit statuses of ${sha} (GitHub App needs Commit st
     [ -n "$run" ] || continue
     id="$(jq -r .id <<<"$run")"
     printf '\n### %s: %s (%s)\n%s\n' "$(jq -r .name <<<"$run")" "$(jq -r .conclusion <<<"$run")" "$(jq -r '.app.slug // "?"' <<<"$run")" "$(jq -r '.html_url // ""' <<<"$run")"
+    # A cancelled job in the newest run of its name is mostly a job that hit its time limit (mm 11-13.12: every such case): the agent must see it,
+    # a summary gate alone hides it
+    if [ "$(jq -r .conclusion <<<"$run")" = cancelled ]; then
+      printf '\n> [!NOTE]\n> The newest run of the check "%s" was cancelled (a job time limit or a newer push), it did not pass. Read the log for "exceeded the maximum execution time".\n' "$(jq -r .name <<<"$run")"
+    fi
     jq -r '[.output.title, .output.summary] | map(select(. != null and . != "")) | join("\n")' <<<"$run" | head -c 4000
     gh api "repos/${repo}/check-runs/${id}/annotations?per_page=50" \
       --jq '.[] | "- \(.annotation_level) \(.path):\(.start_line): \(.title // "") \(.message)"' 2>/dev/null | head -n 50 || true
