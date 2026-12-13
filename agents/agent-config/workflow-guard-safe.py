@@ -175,12 +175,27 @@ def subst_safe(body, depth):
         out += body[:k] + "$SUBST"; body = body[e + 1:]
 
 
+def substs_quoted(body):
+    """Every $SUBST must sit inside double quotes: unquoted its output is split into words, so a safe command could print an option (-exec) or a second command's arguments."""
+    q, k = "", 0
+    while k < len(body):
+        ch = body[k]
+        if ch == "\\" and q != "'": k += 2; continue
+        if q:
+            if body.startswith("$SUBST", k) and q != '"': return False
+            if ch == q: q = ""
+        elif ch in "'\"": q = ch
+        elif body.startswith("$SUBST", k): return False
+        k += 1
+    return True
+
+
 def check(cmd, depth=0):
     bodies = []
     body = split_heredocs(cmd, bodies)
     if "$(" in body:
         body = subst_safe(body, depth)
-        if body is None: return False
+        if body is None or not substs_quoted(body): return False
     # shlex and the shell differ on # (comment only at a word start), on backslash-newline and on brace groups: any of them goes to the full scan
     if re.search(r"\$\(|`|<\(|>\(|#|\\\n", body):
         return False
@@ -230,6 +245,7 @@ def check(cmd, depth=0):
             if words[0] in ("cat", "echo", "printf", "python", "python3") and NOTE.match(target) and ".." not in target and "workflows" not in target:
                 continue
             return False
+        if "$SUBST" in words[0] or any(t.startswith(("-", "$SUBST")) and "$SUBST" in t for t in words[1:]): return False  # the output must not start a word (an option)
         if not safe_cmd(words, redirs, hd, cd_out):
             return False
         if words[0] == "cd": cd_out = words == ["cd", "/workspace/out"]  # any other cd leaves /workspace/out
