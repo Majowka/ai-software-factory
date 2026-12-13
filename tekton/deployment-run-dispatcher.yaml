@@ -554,6 +554,29 @@ spec:
               value: kamcio2603
             - name: NEEDS_HUMAN_DIGEST_ISSUE
               value: Majowka/ai-software-factory#85
+            # The scores section of the digest (scores_summary.py from the ConfigMap run-learner, mounted at /learner): reads the bucket
+            # factory-scores with the key of the Secret factory-scores (the same one the run-scorer writes with; the section is left out when
+            # the Secret is missing). The log link needs FACTORY_LOGS_URL (patched in gitops).
+            - name: SCORES_URL
+              valueFrom:
+                secretKeyRef:
+                  name: factory-scores
+                  key: url
+                  optional: true
+            - name: SCORES_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: factory-scores
+                  key: access-key-id
+                  optional: true
+            - name: SCORES_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: factory-scores
+                  key: secret-access-key
+                  optional: true
+            - name: RUN_LOG_REGION
+              value: auto
             # The reconcile token covers only the factory's repositories (the Worker's FACTORY_REPO_IDS:
             # ai-software-factory, mesh-manager, infrastructure) and what reconcile does (gh-app-token.sh; refused: the full token, logged)
             # The org project board "Fabryka" (#62, agents/reconcile/sync.sh; switch sync)
@@ -607,6 +630,9 @@ spec:
             - name: config
               mountPath: /config
               readOnly: true
+            - name: learner
+              mountPath: /learner
+              readOnly: true
       volumes:
         - name: shared
           emptyDir: {}
@@ -629,3 +655,7 @@ spec:
                   name: agent-config
               - configMap:
                   name: agent-config-ops
+        - name: learner
+          configMap:
+            name: run-learner
+            optional: true

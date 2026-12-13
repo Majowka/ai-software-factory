@@ -10,3 +10,4 @@ configMapGenerator:
     files:
       - learner.py
       - scorer.py
+      - scores_summary.py

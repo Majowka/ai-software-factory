@@ -132,8 +132,9 @@ class T(unittest.TestCase):
             rc = S.main({"RUN_LOG_URL": "u", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s"}, now=now, out=out)
         finally:
             S.RunLog = orig
-        self.assertEqual(rc, 0)
-        st = sorted(json.loads(x.split(" ", 1)[1])["status"] for x in out.getvalue().splitlines())
+        self.assertEqual(rc, 3)  # one run failed to score, none scored: the stalled-tick alert line
+        self.assertIn("factory.scorer.alert", out.getvalue())
+        st = sorted(json.loads(x.split(" ", 1)[1])["status"] for x in out.getvalue().splitlines() if x.startswith("factory.score "))
         self.assertEqual(st, ["no_transcript", "score_error"])
 
     def test_missing_url_or_key_fails_loudly(self):
@@ -349,6 +350,33 @@ class T(unittest.TestCase):
                 for secret in ("SECRET", "hunter2", "user@example.com", "raw secret"):
                     self.assertNotIn(secret, tag)
 
+    def test_alert_only_when_judging_failed(self):
+        import io
+        now = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
+        es = {c: entry(uid=c * 8 + "-1234-1234-1234-123456789abc", run=c) for c in "ab"}
+
+        class L:
+            url = key_id = secret = region = "x"
+            def list_keys(self, prefix):
+                return ["runs/%s" % k for k in es] if prefix == "runs/2026/12/10/" else []
+            def get_json(self, key): return es[key.split("/")[-1]]
+
+        env = {"RUN_LOG_URL": "u", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s", "DRY_RUN": "true"}
+        orig, orig_sr = S.RunLog, S.score_run
+        try:
+            S.RunLog = lambda *a, **k: L()
+            for st, rc in (("no_transcript", 0), ("no_activity", 0), ("scored", 0), ("score_error", 3)):
+                S.score_run = lambda log, e, *a, st=st, **k: {"v": 1, "run": e["run"], "uid": e["uid"], "status": st}
+                out = io.StringIO()
+                with self.subTest(st=st):
+                    self.assertEqual(S.main(env, now=now, out=out), rc)
+                    self.assertEqual("factory.scorer.alert" in out.getvalue(), rc == 3)
+            S.RunLog = lambda *a, **k: type("E", (), {"url": "x", "key_id": "x", "secret": "x", "region": "x", "list_keys": lambda s, p: []})()
+            out = io.StringIO()
+            self.assertEqual(S.main(env, now=now, out=out), 0)  # an empty queue is not an alert
+        finally:
+            S.RunLog, S.score_run = orig, orig_sr
+
     def test_all_engines_off_stops_tick(self):
         import io
         now = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
@@ -371,7 +399,7 @@ class T(unittest.TestCase):
         env = {"RUN_LOG_URL": "u", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s",
                "DRY_RUN": "true", "JUDGE_ENGINES": "claude"}
         try:
-            self.assertEqual(S.main(env, now=now, out=io.StringIO()), 0)
+            self.assertEqual(S.main(env, now=now, out=io.StringIO()), 3)
         finally:
             S.RunLog, S.score_run = orig, orig_sr
         self.assertEqual(len(calls), 1)  # once every configured engine is off, remaining runs are skipped without downloading transcripts

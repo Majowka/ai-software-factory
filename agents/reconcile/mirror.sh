@@ -739,7 +739,14 @@ mirror_digest() {
   fi
   list="$(jq -r 'select((.mirror | split(" ")[0]) == "ai:needs-human") | "- \(.task // .key)\(.mirror | split(" ")[1:] | join(" ") | if . != "" then ": \(.)" else "" end)"' "$1" 2>/dev/null | sort)"
   new="$prev"
-  if [ -n "$list" ]; then
+  # The scores section (scorers-design-v2): medians per pipeline, the worst runs, the share of runs without a judge score; read from the bucket
+  # factory-scores by scores_summary.py (ConfigMap run-learner, mounted at /learner; empty without the key or without scores). A digest
+  # is also opened when only this section has content; a failed script leaves the section out (the digest never waits for it).
+  scores=""
+  if [ -n "${SCORES_URL:-}" ] && [ -f "${SCORES_SUMMARY_SCRIPT:-/learner/scores_summary.py}" ]; then
+    scores="$(timeout 60 python3 "${SCORES_SUMMARY_SCRIPT:-/learner/scores_summary.py}" 2>/dev/null || true)"
+  fi
+  if [ -n "$list" ] || [ -n "$scores" ]; then
     budget_take 3 || return 0
     # What the previous digest listed (its description): the tasks still open are marked, the ones gone are counted
     prevkeys=""
@@ -767,11 +774,12 @@ mirror_digest() {
     fpat="^- [^ :]+#[0-9]+: ${MIRROR_FACTORY_REASON#^}"
     fl="$(grep -E "$fpat" <<<"$list" || true)"
     hl="$(grep -vE "$fpat" <<<"$list" || true)"
-    body="$(jq -cn --arg f "$fl" --arg h "$hl" --arg w "${NEEDS_HUMAN_ASSIGNEE:-}" --arg d "$today" --arg p "$prev" --argjson c "${carried:-0}" --argjson x "${left:-0}" \
+    body="$(jq -cn --arg f "$fl" --arg h "$hl" --arg w "${NEEDS_HUMAN_ASSIGNEE:-}" --arg d "$today" --arg p "$prev" --arg sc "$scores" --argjson c "${carried:-0}" --argjson x "${left:-0}" \
       '{title: "Daily Digest \($d)", labels: ["manual"], body: ("<!-- ai-factory:digest \($d) -->\n"
       + (if $h != "" and $w != "" then "@\($w) " else "" end) + "Stan `ai:needs-human` (\($d)).\n\n"
       + "### Wymaga człowieka\n\n" + (if $h != "" then $h else "_nic_" end) + "\n\n"
       + "### Błędy fabryki (do naprawy, nie wymagają decyzji człowieka)\n\n" + (if $f != "" then $f else "_nic_" end) + "\n\n"
+      + (if $sc != "" then $sc + "\n" else "" end)
       + "Z poprzedniego digestu (\($p)): \($c) nadal czeka, \($x) już nie jest w `ai:needs-human`.")}
       + (if $w != "" then {assignees: [$w]} else {} end)')"
     code="$(gapi_post "repos/${repo}/issues" "$body" "$STATE/out.json")"
