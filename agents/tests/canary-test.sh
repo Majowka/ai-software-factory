@@ -11,12 +11,19 @@ impl() { # result lsp denied waits size
   jq -cn --arg r "$1" --argjson l "$2" --argjson d "$3" --argjson wt "$4" --arg s "$5" '{result: $r, size: $s, size_src: "human",
     agents: [{task: "plan", tools: {by: {lsp: 0}}}, {task: "implement", tools: {n: 30, by: {lsp: $l}, denied: $d, waits: $wt}}]}'
 }
+ran() { # engine [ran...]: an implement run without LSP calls
+  impl succeeded 0 0 0 s | jq -c --arg e "$1" '.agents[1] += {engine: $e, ran: $ARGS.positional}' --args "${@:2}"
+}
 rev() { jq -cn --arg r "$1" '{result: $r}'; }
 v() { canary_verdict "$w/i.json" "$w/r.json" "$1"; }
 impl succeeded 3 0 0 s > "$w/i.json"; rev succeeded > "$w/r.json"
 [ "$(v 600 | jq -c '[.pass, .failed]')" = '[true,[]]' ] || fail "good run refused: $(v 600)"
 [ "$(v 901 | jq -c '.failed')" = '["time"]' ] || fail "slow run: $(v 901)"
 impl succeeded 0 0 0 s > "$w/i.json"; [ "$(v 600 | jq -c '.failed')" = '["lsp"]' ] || fail "no lsp: $(v 600)"
+ran agy "agy gemini" > "$w/i.json"; [ "$(v 600 | jq -c '[.pass, .failed]')" = '[true,[]]' ] || fail "agy without lsp refused: $(v 600)"
+ran claude "claude (usage threshold)" "agy gemini" > "$w/i.json"; [ "$(v 600 | jq -c '.failed')" = '[]' ] || fail "fallback to agy refused: $(v 600)"
+ran agy "agy (quota used up)" "claude sonnet" > "$w/i.json"; [ "$(v 600 | jq -c '.failed')" = '["lsp"]' ] || fail "fallback from agy to claude without lsp passed: $(v 600)"
+ran agy > "$w/i.json"; [ "$(v 600 | jq -c '.failed')" = '[]' ] || fail "agy entry without ran: $(v 600)"
 impl succeeded 3 2 0 s > "$w/i.json"; [ "$(v 600 | jq -c '.failed')" = '["denied"]' ] || fail "denied: $(v 600)"
 impl succeeded 3 0 4 s > "$w/i.json"; [ "$(v 600 | jq -c '.failed')" = '["waits"]' ] || fail "waits: $(v 600)"
 impl succeeded 3 0 0 m > "$w/i.json"; [ "$(v 600 | jq -c '.failed')" = '["size"]' ] || fail "size: $(v 600)"

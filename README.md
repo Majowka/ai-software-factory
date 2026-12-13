@@ -1156,7 +1156,7 @@ only when enabled.
 
 **Factory canary.** `factory-canary` (`agents/canary/canary.sh`, 02:41 UTC) provisions a small task in a sandbox
 repository, then checks that implementation and independent review succeed within the time budget, the size reaches the
-run, LSP is used, and there are no denied tools or wait calls. Cleanup of the issue and pull request is best-effort:
+run, LSP is used (not asked of an implement run done by agy), and there are no denied tools or wait calls. Cleanup of the issue and pull request is best-effort:
 early failures after issue creation (for example, if posting `@ai implement` fails) exit before cleanup, and close
 requests ignore errors, so operators should check for remaining sandbox issues and pull requests. When `DRY_RUN=false`,
 it also writes a `factory/canary` commit status to the configured status repository. The manifest in this checkout has
