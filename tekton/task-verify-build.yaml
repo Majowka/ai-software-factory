@@ -191,7 +191,7 @@ spec:
           [ "$left" -lt "$want" ] && want="$left"; [ "$want" -ge 30 ] || want=30; echo "$want"
         }
         build_secs() { local t="${VERIFY_BUILD_TIMEOUT:-30m}" n; n="${t%[smh]}"; case "$t" in *m) echo $((n * 60));; *h) echo $((n * 3600));; *) echo "$n";; esac; }
-        rm -f "$OUT/verify-note.md" "$OUT/verify-failed" "$OUT/self-review.md" "$OUT/regression-check.md" "$OUT/no-auto-merge" "$OUT/ci-gates.md" "$OUT/stub-scan.md" "$OUT/oom"
+        rm -f "$OUT/verify-note.md" "$OUT/verify-failed" "$OUT/self-review.md" "$OUT/regression-check.md" "$OUT/no-auto-merge" "$OUT/ci-gates.md" "$OUT/stub-scan.md" "$OUT/oom" "$OUT/self-review-failed"
         # The dependency guard (dep-downgrade-guard.py) ran before this task: its merge hold survives the clean-up above
         [ -f "$OUT/dep-hold" ] && touch "$OUT/no-auto-merge"
         # Notes for the status comment on the issue / PR (run-note.sh)
@@ -610,7 +610,7 @@ spec:
         regression_fixes=0
         regression_ok=true
         attempt=0
-        review_round=0
+        review_round=0; review_done=""
         review_fixes=0
         while true; do
           # A review of an earlier tree that nobody collected (a regression fix changed the tree): stop it, it does not count
@@ -687,6 +687,7 @@ spec:
             # the last fix round: no auto-merge.
             if [ -n "$review_pid" ]; then
               self_review_finish; verdict=$?
+              if [ "$verdict" -ne 3 ]; then review_done=1; fi
               if { [ "$verdict" -eq 1 ] || [ "$verdict" -eq 2 ]; } && [ "$review_fixes" -lt "$SELF_REVIEW_FIX_ROUNDS" ] && [ "$(date +%s)" -lt "$deadline" ] && [ ! -s "$OUT/agent-denied" ]; then
                 review_fixes=$((review_fixes + 1))
                 echo "=== Self-review asks for changes, asking the agent to fix them (round ${review_fixes}/${SELF_REVIEW_FIX_ROUNDS}) ==="
@@ -716,9 +717,14 @@ spec:
                 continue
               fi
             fi
+            # A self-review that did not deliver a verdict (limit, timeout, cut off, never started) is never reported as a round
+            # that ran: the PR must say so and stay off auto-merge
+            if [ "$SELF_REVIEW_ROUNDS" -gt 0 ] && [ "$verdict" -eq 0 ] && [ -z "$review_done" ]; then verdict=3; fi
             suffix=""
             if [ "$attempt" -gt 0 ]; then suffix=" after ${attempt} fix attempt(s)"; fi
-            if [ "$review_round" -gt 0 ]; then
+            if [ "$verdict" -eq 3 ]; then
+              suffix="${suffix}; self-review: NOT COMPLETED"
+            elif [ "$review_round" -gt 0 ]; then
               suffix="${suffix}; self-review: ${review_round} round(s), ${review_fixes} fix round(s)"
             fi
             printf ':white_check_mark: Build verification passed (`%s`)%s.\n' "$cmd" "$suffix" > "$OUT/verify-note.md"
@@ -752,8 +758,11 @@ spec:
               if [ "$verdict" -eq 2 ]; then cp "$OUT/verify-note.md" "$OUT/verify-failed"; fi
             fi
             if [ "$verdict" -eq 3 ]; then
-              printf '\n:warning: **The self-review did not finish** (no result within %s minutes, or no review after the last fix round). Review the code before merging.\n' \
-                "${SELF_REVIEW_MINUTES:-6}" >> "$OUT/verify-note.md"
+              sr_reason="no verdict within ${SELF_REVIEW_MINUTES:-6} minutes, or no review after the last fix round"
+              if tail -n 5 /workspace/self-review-run.log 2>/dev/null | grep -qiE 'usage limit|rate.?limit|hit your limit|quota|exited with 75|limit or refused'; then sr_reason="the engine hit a usage limit or quota"; fi
+              printf '\n:warning: **This change was NOT self-reviewed** (%s). The code has had no review before the independent one: auto-merge is off, a person or `@ai review` must check it.\n' \
+                "$sr_reason" >> "$OUT/verify-note.md"
+              echo "self-review not completed: ${sr_reason}" > "$OUT/self-review-failed"
               touch "$OUT/no-auto-merge"
             fi
             if [ "$regression_needed" = true ]; then

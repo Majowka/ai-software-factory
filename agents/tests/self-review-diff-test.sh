@@ -26,3 +26,6 @@ w="$(mktemp -d)"; ( cd "$w" && git init -q . && git config user.email a@b && git
   && [ "$got" = "block.py src/clock.ts " ] ) || { echo "FAIL: size pathspecs"; exit 1; }
 grep -q "':(exclude,glob)\*\*/openapi.json'" "$f" || { echo "FAIL: pathspecs not in the task"; exit 1; }
 rm -rf "$w"; echo "self-review-diff-test: pathspecs ok"
+# a self-review that gave no verdict is reported as not completed (never as a round that ran) and keeps auto-merge off
+grep -q 'self-review: NOT COMPLETED' "$f" && grep -q 'review_done=1' "$f" && grep -q 'NOT self-reviewed' "$f" && grep -q 'self-review-failed' "$f" || { echo "FAIL: unfinished self-review is not reported"; exit 1; }
+echo "self-review-diff-test: not-completed ok"
