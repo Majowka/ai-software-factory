@@ -1117,6 +1117,37 @@ echo "o/r#61 o/r#59" > "$TASK_OF_FILE"
 mt="$(mirror_tasks "$w/ml.jsonl" "$w/mr.jsonl")"
 [ "$(jq -r .task <<<"$mt" | sort | tr '\n' ' ')" = "o/r#59 o/r#60 " ] && [ "$(jq -r 'select(.task == "o/r#59") | "\(.active) \(.prs | join(","))"' <<<"$mt")" = "true o/r#61" ] \
   && ok "mirror: a pull request of another task (mapped now, or its pull request in an outcome) is not mirrored by a Lease of its own" || bad "mirror_tasks ownership: $mt"
+# #310: .prs ordered numerically (#9 before #10); unique alone is lexical and puts #10 first
+printf '%s\n' '{"key":"o/r#1","outcome":"","mirror":"","intent":"","human":"","accepted":""}' > "$w/ml.jsonl"
+: > "$w/mr.jsonl"
+printf 'o/r#10 o/r#1\no/r#9 o/r#1\n' > "$TASK_OF_FILE"
+mt="$(mirror_tasks "$w/ml.jsonl" "$w/mr.jsonl")"
+[ "$(jq -r 'select(.task == "o/r#1") | .prs | join(",")' <<<"$mt")" = "o/r#9,o/r#10" ] \
+  && ok "mirror: .prs sorted numerically (#9 before #10)" || bad "mirror_tasks prs order: $mt"
+# #310: mirror_tick ranks open > merged > closed so a later closed PR does not overwrite an earlier merged or open PR
+( STATE_DIR="$w/rank310"; STATE="$STATE_DIR"; MODE_DIR="$STATE_DIR/mode"; TASK_OF_FILE="$STATE_DIR/task-of"
+  MCACHE="$STATE_DIR/mcache"; BACKOFF_FILE="$STATE_DIR/backoff"; BUDGET_FILE="$STATE_DIR/budget"; MIRROR_DEBOUNCE=0
+  mkdir -p "$MODE_DIR" "$MCACHE" "$STATE_DIR/mirror"; : > "$STATE_DIR/runs.jsonl"; : > "$BUDGET_FILE"
+  echo observe > "$MODE_DIR/mirror"
+  printf 'o/r#9 o/r#1\no/r#10 o/r#1\n' > "$TASK_OF_FILE"
+  kapi() { case "$2" in *task-lease*) jq -n '{items: [{metadata: {annotations: {"ai-factory/task": "o/r#1", "ai-factory/mirror": "ai:review"}}}]}' > "$3" ;;
+    *) echo '{"items":[]}' > "$3" ;; esac; echo 200; }
+  gh_token() { token=x; }; gapi_get() { echo 404; }; mirror_prefetch() { :; }; mirror_stale_prs() { :; }; mirror_sweep_closed() { :; }; mirror_sweep_idle() { :; }; mirror_digest() { :; }
+  mirror_review() { echo none; }; mirror_ci_red() { echo green; }; mirror_gate() { return 1; }
+  declare -A rmi=(
+    [issues/1]='{"node_id":"I1","state":"open","state_reason":null,"merged":false,"auto_merge":false,"labels":["ai:review"],"is_pr":false}'
+    [pulls/9]='{"node_id":"P9","state":"closed","state_reason":null,"merged":true,"auto_merge":false,"labels":[],"is_pr":true}'
+    [pulls/10]='{"node_id":"P10","state":"closed","state_reason":null,"merged":false,"auto_merge":false,"labels":[],"is_pr":true}')
+  mirror_fetch() { local f="$MCACHE/$1-$3.json"; printf '%s' "${rmi[$1/$3]}" > "$f"; echo "$f"; }
+  out_m="$(mirror_tick 2>&1)"
+  echo "$out_m" | grep -q "observe: o/r#1 o/r#1: ai:review -> ai:done" && ! echo "$out_m" | grep -q "ai:needs-human" || { echo "FAIL merged>closed: $out_m" >&2; exit 1; }
+  # Now add an earlier open PR #8: open must beat both merged #9 and closed #10
+  rmi[issues/1]='{"node_id":"I1","state":"open","state_reason":null,"merged":false,"auto_merge":false,"labels":["ai:working"],"is_pr":false}'
+  rmi[pulls/8]='{"node_id":"P8","state":"open","state_reason":null,"merged":false,"auto_merge":false,"labels":[],"is_pr":true,"draft":false,"mergeable_state":"clean"}'
+  printf 'o/r#8 o/r#1\no/r#9 o/r#1\no/r#10 o/r#1\n' > "$TASK_OF_FILE"
+  out_o="$(mirror_tick 2>&1)"
+  echo "$out_o" | grep -q "observe: o/r#1 .*o/r#8: - -> ai:review" || { echo "FAIL open>merged: $out_o" >&2; exit 1; }
+) && ok "mirror: mirror_tick ranks open > merged > closed (#310)" || bad "mirror_tick PR ranking (#310)"
 : > "$TASK_OF_FILE"
 
 # needs-human: a new comment with a marker and the assignment

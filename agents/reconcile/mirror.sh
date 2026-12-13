@@ -411,9 +411,11 @@ mirror_tasks() {
        slot_wait: ([$runs[] | select(.task == $t and (.pending | not) and .done == null)] as $act
          | ($act | length) > 0 and all($act[]; .name as $n | ($sws | index($n)) != null)),
        not_before: ([$runs[] | select(.task == $t and .pending and .done == null) | .not_before // 0] | max // 0),
+       # Numeric order (#9 before #10): unique alone is lexical and puts #10 before #9 (#310)
        prs: ([$of | to_entries[] | select(.value == $t and .key != $t) | .key]
          + ([$o.pr_url // "" | capture("github\\.com/(?<r>[^/]+/[^/]+)/pull/(?<n>[0-9]+)") | "\(.r)#\(.n)"])
-         | unique | map(select(startswith(($t | split("#"))[0] + "#")))),
+         | unique | sort_by(split("#")[1] | tonumber)
+         | map(select(startswith(($t | split("#"))[0] + "#")))),
        outcome: $o, mirror: ($lease.mirror // ""), intent: ($lease.intent // ""), accepted: ($lease.accepted // ""),
        conflict: ($lease.conflict // ""), renewed: ($lease.renewed // "")}
     # The state a person set (input.sh: "<label> <epoch> <actor>") until a run of the task is requested after it
@@ -588,13 +590,16 @@ mirror_tick() {
       f="$(mirror_fetch pulls "$repo" "$number")"; [ -n "$f" ] || continue
       pr_json="$(cat "$f")"
     else
-      # The task's current pull request is the last one still open, else the last one; the older closed / merged ones only
-      # lose their stale state labels (mirror_stale_prs)
+      # Current PR: last open in numeric .prs order, else last merged, else the last one. Rank open > merged > closed so
+      # a closed #9 cannot overwrite open/merged #10 (lexical unique put #10 before #9 — #310). Older closed/merged ones
+      # only lose their stale state labels (mirror_stale_prs).
       stale="[]"
       for pr in $(jq -r '.prs[]' <<<"$line"); do
         f="$(mirror_fetch pulls "${pr%#*}" "${pr##*#}")"; [ -n "$f" ] || continue
         cand="$(jq -c --arg k "$pr" '. + {key: $k}' "$f")"
-        if [ "$pr_json" != null ] && [ "$(jq -r .state <<<"$cand")" != open ] && [ "$(jq -r .state <<<"$pr_json")" = open ]; then
+        if [ "$pr_json" != null ] \
+           && [ "$(jq -r 'if .state == "open" then 2 elif .merged == true then 1 else 0 end' <<<"$cand")" -lt \
+                "$(jq -r 'if .state == "open" then 2 elif .merged == true then 1 else 0 end' <<<"$pr_json")" ]; then
           stale="$(jq -c --argjson c "$cand" '. + [$c]' <<<"$stale")"
         else
           [ "$pr_json" != null ] && stale="$(jq -c --argjson c "$pr_json" '. + [$c]' <<<"$stale")"
