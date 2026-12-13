@@ -149,6 +149,19 @@ echo '[{"id":"PRRT_a","path":"src/orders.py","line":90}]' > "$w/open-threads.md.
 echo '{"verdict": "approve", "findings": [{"severity": "major", "path": "src/orders.py", "line": 2, "quote": "s = 0", "body": "Open thread, still valid. literal ACL"}]}' > "$w/out/review.json"
 publish observe
 check "dedup: text starting with Open thread is cited even on another line" 'grep -q "Open thread src/orders.py:2: still valid, major" "$w/out/review.md"'
+rm -f "$w/open-threads.md.threads.json"
+
+# An approve verdict is held while a review thread is open (not outdated); an outdated one does not hold it
+new_fix hold-open
+echo '[{"id":"PRRT_a","path":"src/orders.py","line":2,"outdated":false}]' > "$w/open-threads.md.threads.json"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+publish observe
+check "open thread: approve verdict is held as a comment" 'grep -q "still open: posting as comment" "$FIX/out.log"'
+new_fix hold-outdated
+echo '[{"id":"PRRT_a","path":"src/orders.py","line":2,"outdated":true}]' > "$w/open-threads.md.threads.json"
+publish observe
+check "outdated thread: approve verdict is not held" '! grep -q "still open" "$FIX/out.log"'
+rm -f "$w/open-threads.md.threads.json"
 
 new_fix partial-unreadable
 echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
