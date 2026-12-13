@@ -2,16 +2,17 @@
 
 A self-hosted "software factory" that turns GitHub issues and comments into pull requests.
 GitHub events are received by Tekton Triggers, executed as Tekton pipelines, and handled by a
-coding agent. Two agent engines are available and every task can go to either of them:
-[OpenCode](https://opencode.ai) with an [OpenCode Go](https://opencode.ai/docs/go/) subscription, and
-[Claude Code](https://code.claude.com) with a Claude subscription. Which engine does what is set in one
-ConfigMap and can be overridden per issue or pull request with a GitHub label.
+coding agent. Three agent engines are available: [OpenCode](https://opencode.ai) with an
+[OpenCode Go](https://opencode.ai/docs/go/) subscription, [Claude Code](https://code.claude.com)
+with a Claude subscription, and Google's Antigravity CLI (`agy`) with an Antigravity account.
+Engine routing is configured in ConfigMaps and can be overridden per issue or pull request with a
+GitHub label.
 
 It runs on any Kubernetes with Tekton: k3s or upstream Kubernetes (`deploy/k3s`) and OpenShift with
 OpenShift Pipelines (`deploy/openshift`). No GPU is needed: the models are hosted APIs.
 
 ![AI Software Factory overview](docs/images/factory-overview.svg)
-*The factory at a glance: two ways in (a GitHub event, or the hourly scan of `requirements` issues), Tekton, the coding agent, the pull request with human approval, and the loop back: a merged pull request closes its task issue and the next scan releases the tasks that were waiting. The drawing still shows the earlier self-hosted model (vLLM on OpenShift); the flow is the same.*
+*The factory at a glance: two ways in (a GitHub event, or the hourly scan of `requirements` issues), Tekton, the coding agent, the pull request with human approval, and the loop back: a merged pull request closes its task issue and the next scan releases the tasks that were waiting. This historical drawing also shows the retired `requirements-breakdown` OCI skill artifact and vLLM on OpenShift; factory skills now ship in the agent image and model calls use hosted providers.*
 
 ```
 GitHub (issue, comment, review)
@@ -27,9 +28,9 @@ Ingress (k3s: Traefik) / Route (OpenShift) ──► EventListener (Tekton Trigg
               ▼
    print-event ─► fetch-skills ─► prepare ─► plan ─► agent ─► verify ─► publish
                       │              │        │       │         │          │
-                 OCI artifact     clone,    plan as  engine    build,     commit, push,
-                 (skills, agents) branch,   comment  per task  test, fix  PR, reply
-                                  labels             (OpenCode Go / Claude Code)
+                 image skills     clone,    plan as  engine    build,     commit, push,
+                 and config       branch,   comment  per task  test, fix  PR, reply
+                                  labels             (OpenCode / Claude / agy)
 ```
 
 ## What it does
@@ -42,6 +43,11 @@ Ingress (k3s: Traefik) / Route (OpenShift) ──► EventListener (Tekton Trigg
 | `pr-review-agent` | a PR comment starting with `@ai review`, on any open pull request of the repository | Read-only technical review (correctness, security, tests, match with the linked issue) with the `code-review` skill, posted as one PR review: remarks on diff lines as inline comments, **request changes** when there is a blocker, otherwise a comment. **Approve** only in repositories listed in `REVIEW_APPROVE_REPOS` (`review.env` in `agent-config`, empty by default), with no blocker or major remark and every check of the commit green when the review is posted. A new review supersedes the previous one of the factory (its verdict dismissed, its inline comments hidden as outdated). Every remark quotes the line it points to; one whose quote is not in the checkout cannot block. Never pushes. Text after `@ai review` sets the focus. Also started by the factory itself for each pull request it would put on auto-merge (mode `auto`, section 6.14). |
 | `triage-agent` | an issue comment starting with `@ai triage` | Turns the issue (often business language) into a technical spec for the workers and writes no code: a comment of the bot `## Specyfikacja techniczna` (business goal, scope and out of scope, modules and files, acceptance criteria, dependencies, size S/M/L). Size L or several goals: label `requirements`. Unclear: at most 3 questions and label `ai:needs-human` (section 6.15). |
 | `requirements-agent` | the hourly `requirements-scan` CronJob, for open issues labeled `requirements` | Compares the requirements with the code and creates the task issues in dependency order, at most 2 open at a time (section 6.9). Each task issue then runs through `issue-agent`. |
+
+Scheduled operations also include webhook replay, run cleanup, run status comments, a flaky-test detector, CI fixes for
+eligible dependency-update pull requests, weekly and daily run reports, failure-signature candidate reports, run scoring,
+and a factory canary. The flaky detector is currently in `observe` mode: it reports candidate findings in its logs and
+does not create GitHub issues. Their schedules and initial disabled or dry-run states are described in section 6.12.
 
 Every pipeline starts with the `authorize` task, which goes on only when the author has `write`,
 `maintain` or `admin` permission on the repository (read through the GitHub App API), or is the GitHub
@@ -58,7 +64,7 @@ stranger on a public repository does nothing.
 |---|---|
 | **Kubernetes (k3s, OpenShift)** | One platform for pipelines and agents. Each agent run is an isolated pod, so many agents run in parallel and the scheduler places them. Secrets, RBAC and network policies come built in. k3s is enough; nothing needs OpenShift. |
 | **Tekton** | Kubernetes-native CI. Tekton Triggers turn a GitHub webhook straight into a `PipelineRun`, with signature checks and CEL filters. Every run is a recorded object that can be retried, logged and timed. |
-| **Two agent engines** | OpenCode with OpenCode Go gives cheap access to many open models; Claude Code gives Claude models with a subscription. Routing per task (plan, implement, fix, requirements) and per issue lets you put each kind of work on the engine that does it best and compare them on real issues. |
+| **Three agent engines** | OpenCode with OpenCode Go gives access to hosted models; Claude Code gives Claude models; Antigravity CLI (`agy`) uses an Antigravity account. Routing per task and per issue lets the operator choose an engine and configure fallback behavior. |
 | **OpenCode** | Open-source coding agent that works with many model providers. Permissions are declared in a config file. |
 | **Claude Code** | Anthropic's coding agent, run non-interactively (`claude -p`) with the same permission rules. |
 | **GitHub App** | Short-lived installation tokens instead of personal access tokens, with fine-grained permissions and its own bot identity. |
@@ -73,15 +79,26 @@ rules the agent follows. Browse its closed issues and merged pull requests to se
 work: the plan comment on a new issue, the pull request opened by the bot, the human approval and
 the auto-merge. The GitHub screenshots in this README come from that repository.
 
+## Documentation
+
+- [Documentation map and source-of-truth notes](docs/README.md)
+- [Factory deployment and operations guide](README.md)
+- [Per-repository `.factory/factory.yaml` format and implementation status](docs/factory-yaml.md)
+- [Standing agents: implementation, switches and safety rules](docs/standing-agents.md)
+- [k3s / upstream Kubernetes deployment notes](deploy/k3s/README.md)
+- [Archived k3s migration checklist](docs/k3s-migration-todo.md)
+- [ROSA test-cluster plan and historical run log](install/README.md)
+
 ## Event flows
 
 Each diagram follows one event from GitHub through the cluster (ingress, EventListener,
 PipelineRun in the `agents` namespace) to the coding agent and back to GitHub. The numbers show the
 order of the main interactions. The orange-framed steps (`plan`, `agent`) are where the coding agent
-runs; today that is OpenCode or Claude Code, chosen per task. The diagrams were drawn for the earlier
-setup with a self-hosted model on OpenShift: read "model" as the hosted API of the chosen engine. Quay.io
-only serves the skills artifact. The OpenCode and Claude Code icons are simplified drawings, not the
-official logos.
+runs; today that is OpenCode, Claude Code or Antigravity, chosen per task. The diagrams are historical:
+they show OpenShift, vLLM and a Quay OCI skills artifact. The current deployment can use k3s or OpenShift,
+sends model calls to hosted providers, and bundles factory skills in the agent image. Read the diagrams as
+event-flow illustrations, not as the current deployment topology. The OpenCode and Claude Code icons are
+simplified drawings, not the official logos.
 
 ### Scenario 1: new issue
 
@@ -100,30 +117,51 @@ official logos.
 ```
 .
 ├── agents/                              the agent: image and shared configuration
-│   ├── Dockerfile                       the agent image: OpenCode and Claude Code, gh, JDK, Maven (built by .github/workflows/agent-image.yml)
-│   ├── configmap-agent-config.yaml      engine routing, agent-run.sh, OpenCode and Claude Code permissions, GitHub App token script, review publishing, requirements helpers
-│   ├── kustomization.yaml               agent-config and the skills ConfigMap
-│   └── skills/                          skills delivered as a ConfigMap (requirements-breakdown)
+│   ├── Dockerfile                       OpenCode, Claude Code, Antigravity CLI, gh, Java/Maven, Go, Python, Skaffold and kubectl
+│   ├── configmap-agent-config.yaml      engine routing, permissions, GitHub App helpers, review, requirements and run helpers
+│   ├── factory-config/                  loader and schema enforcement for .factory/factory.yaml
+│   ├── approve-gate/                    independent pull request approval policy
+│   ├── reconcile/                       run queue, issue/PR state mirror, project sync and review commands
+│   ├── standing/                        scheduled detectors (currently flaky test runs)
+│   ├── learner/                         run-log reports and run scoring
+│   ├── ci-sweep/                         scheduled CI remediation for dependency-update PRs
+│   ├── canary/                           end-to-end factory smoke run and rollout status
+│   ├── run-status/                      issue/PR status comments
+│   ├── webhook-replay/                  recovery for failed webhook deliveries
+│   └── skills/                          core, selectable packs, learned skills and pipeline skill ConfigMaps
 ├── tekton/                              pipelines and everything that triggers them (common to all platforms)
 │   ├── kustomization.yaml               all common manifests
-│   ├── pipeline-*.yaml                  the event pipelines and the requirements pipeline
+│   ├── pipeline-*.yaml                  issue, comment, PR, triage and requirements pipelines
 │   ├── task-*.yaml                      shared tasks: fetch-skills, verify-build, report-failure, record-run, create-issues
 │   ├── triggerbinding-*.yaml            map webhook payloads to pipeline parameters
 │   ├── triggertemplate-*.yaml           create the PipelineRuns
-│   ├── eventlistener-new-issue.yaml     the single EventListener with four triggers and their filters
+│   ├── eventlistener-new-issue.yaml     EventListener and event filters
 │   ├── cronjob-requirements-scan.yaml   hourly scan of `requirements` issues (section 6.9)
+│   ├── cronjob-standing-flaky.yaml      scheduled flaky-test detector
+│   ├── cronjob-webhook-replay.yaml      retries eligible failed App deliveries
+│   ├── cronjob-run-learner*.yaml        run-log reports and candidate scans
+│   ├── cronjob-run-scorer.yaml          scheduled run scoring (dry-run by default)
+│   ├── cronjob-ci-sweep.yaml            scheduled CI remediation (live by default)
 │   ├── cronjob-run-pruner.yaml          writes finished runs to the run log (R2), deletes them with their pods and PVCs (section 6.11)
 │   ├── deployment-run-dispatcher.yaml   starts waiting runs (FIFO), resumes, stops runs of closed issues / PRs (section 6.12)
 │   ├── deployment-run-status.yaml       keeps the status comment of each issue / PR up to date (section 6.13)
+│   ├── deployment-verify-postgres.yaml  shared PostgreSQL test service for database verification gates
+│   ├── networkpolicy-pr-review-agent.yaml limits PR-review egress
+│   ├── priorityclass-ai-factory.yaml    scheduling priority for factory workloads
 │   ├── resourcequota-agents.yaml        optional cap on parallel runs
-│   └── serviceaccount-*, role*-*        service accounts and RBAC of the listener, the scan and the pruner
+│   ├── serviceaccount-*, role*-*        service accounts and RBAC for controllers and jobs
+│   ├── components/stateless-review/      generated one-pod PR review pipeline
+│   └── lease-guard/                     optional cluster-scoped admission policy; deployed separately
 ├── deploy/
 │   ├── k3s/                             namespace, `pipeline` service account, Traefik Ingress, install notes
 │   └── openshift/                       the Route
 ├── secrets/                             secret skeletons with placeholders only (never commit real values)
-├── install/README.md                    log of the earlier ROSA (OpenShift on AWS) test cluster
+├── install/README.md                    ROSA cluster setup notes and historical run log
 ├── .github/workflows/agent-image.yml    builds and pushes the agent image to GHCR
 └── docs/
+    ├── factory-yaml.md                   per-repository factory configuration format
+    ├── standing-agents.md                standing detector design and current implementation
+    ├── k3s-migration-todo.md              k3s migration notes
     ├── diagrams/                        SVG diagrams of the three event flows
     └── images/                          screenshots used in this README
 ```
@@ -140,7 +178,8 @@ Namespace used: `agents`, for pipelines, triggers and agent runs.
 - An ingress controller that GitHub can reach from the internet. k3s ships Traefik; the entry point still
   has to be published (public IP, reverse proxy, port forward or tunnel). OpenShift uses a Route.
 - Outbound HTTPS from the `agents` namespace to `github.com`, `api.github.com`, the image registries
-  (`ghcr.io`, `quay.io`, `registry.access.redhat.com`), `opencode.ai` and `api.anthropic.com`.
+  (`ghcr.io`, `registry.access.redhat.com`), `opencode.ai` and `api.anthropic.com`; `agy` additionally needs its
+  Antigravity service endpoints reachable.
 
 ### 1.2 Tekton
 
@@ -308,7 +347,7 @@ kubectl patch serviceaccount pipeline -n agents -p '{"imagePullSecrets":[{"name"
 The pipelines use `ghcr.io/majowka/factory-agent:latest`, built from [`agents/Dockerfile`](agents/Dockerfile)
 by the `agent-image` GitHub Actions workflow. Every build is tagged with its commit SHA; `latest` is
 only pushed from `master`. The image runs in the `prepare`, `plan`, `agent`, `verify` and `publish`
-steps and contains both agent engines (OpenCode and Claude Code), the GitHub CLI, a JDK, Maven,
+steps and contains all three engines (OpenCode, Claude Code and Antigravity CLI), the GitHub CLI, Java, Maven,
 `skaffold` and `kubectl`.
 
 To test a branch before it is merged, point the pipelines at the SHA tag of its build:
@@ -345,8 +384,10 @@ ConfigMap `learned-skills` (`kubectl apply -k agents/skills/learned`; no image b
 `off` (default), `shadow` (logs what would be installed) or `on` (installs them for `FACTORY_LEARNED_RATE` percent of the runs, chosen by a
 hash of the run uid; the other runs are the control arm). The arm and the names reach the run log as `skills`. A revert is a `kubectl apply`.
 
-Today `core` holds `review-triage` (how to triage review remarks, and the format of the plan's `Not doing` section and
-of the reply). A repository gets no skills of another language or stack: there is no shared artifact any more (the
+The `core` pack currently contains `diagnose-bug`, `factory-plan`, `verify-before-done`, `review-triage`,
+`work-with-factory-ci` and `navigate-code`; selectable packs provide Python, Go, GitOps, TypeScript, shell and
+mesh-manager skills. A repository gets no skills
+of another language or stack unless operator allowlists enable that pack: there is no shared artifact any more (the
 former default, a Java/Spring Boot artifact, put those skills into the runs of every repository). The `fetch-skills`
 task only binds the `skills` volume to a node. A change under `agents/skills/**` builds a new image (`agent-image`
 workflow); gitops must pin the manifests and the image tag together, because `agent-home.sh` only warns when the image
@@ -355,32 +396,42 @@ OpenCode subagents are not provided; the built-in `general` one serves the `task
 
 ## 5. The AI models
 
-The factory runs no model of its own. Agent tasks go to one of two hosted engines:
+The factory runs no model of its own. Agent tasks go to one of three hosted engines:
 
 | Engine | Models | Authentication | Secret |
 |---|---|---|---|
 | `opencode` | OpenCode Go models, `opencode-go/<model-id>` (default `opencode-go/deepseek-v4.1-flash`) | API key | `opencode-go` |
 | `claude` | Claude models, an alias such as `sonnet` or `opus`, or a full model id | OAuth token from `claude setup-token` | `claude-code-oauth` |
+| `agy` | Antigravity models selected by the CLI | Antigravity CLI login archive | `antigravity-auth` |
 
-Which engine and model handle which task is set in `routing.env` (section 6.1). Both subscriptions have
-usage limits (OpenCode Go: a 5-hour, a weekly and a monthly allowance; Claude: the limits of your plan).
-Code and issue text are sent to the provider of the engine that runs the task.
+Which engine and model handle which task is set in `routing.env` (section 6.1). Providers enforce usage
+limits (OpenCode Go has 5-hour, weekly and monthly allowances; Claude and Antigravity use their account limits).
+Code and issue text are sent to the provider of the engine that runs the task. When `ROUTER=on`, routing can
+select among available engines; the configured fallback rules still apply. Antigravity can also serve as a
+last-resort engine when enabled. Runtime labels support all three engines. The repository-side `engines` keys in
+`.factory/factory.yaml` currently allow only OpenCode and Claude, subject to the operator's model allowlists.
 
-Project configuration of the checkout is never loaded by an engine, in any task (`agent-run.sh`, `AGENT_ISOLATED`, on by
-default; only `AGENT_ISOLATED=0` turns it off): Claude Code runs with `--setting-sources user --strict-mcp-config`
-(no project settings or hooks, no `.mcp.json`, no project skills) and OpenCode with `OPENCODE_DISABLE_PROJECT_CONFIG=true`
-(no `opencode.json`, `.opencode`) plus `OPENCODE_DISABLE_EXTERNAL_SKILLS=true` (OpenCode scans `.claude/skills` and `.agents/skills` of the
-checkout even without project config; `skills.paths` in `opencode.json` lists the user-level skills again). The checkout may be a pull request branch written by anyone with write access, and the
-engines run with the factory's secrets. Skills and settings of the user level (`~/.claude`, `~/.config/opencode`, from the
-agent image and `fetch-skills`) are still read. `CLAUDE.md` and `AGENTS.md` of the repository root are not taken from the
-branch the agent works on: `agent-run.sh` puts their text from the default branch (`origin/HEAD` of the clone) in front of the
-task prompt, for both engines.
-The `pr-review-agent` review task is the exception: it runs from `/workspace/review`, outside the clone, and its prepare step strips every
-instruction file and agent configuration from the checkout, so nothing is injected there. The self-review in `verify-build` runs in the
-clone and does get the default-branch `CLAUDE.md` and `AGENTS.md`. This holds only while isolation is on: with `AGENT_ISOLATED=0`,
-or when the clone has no `origin/HEAD` or `origin/<branch>` ref, nothing is injected, and each injected file is cut at 20,000 bytes. Instruction files in
-subdirectories of the checkout (`src/AGENTS.md`) are plain text that an engine may still load when the agent reads a file
-there; they cannot run code, but a pull request branch can steer the model through them, like through any file it reads.
+For Claude Code and OpenCode, project configuration of the checkout is never loaded in any task (`agent-run.sh`,
+`AGENT_ISOLATED`, on by default; only `AGENT_ISOLATED=0` turns it off): Claude Code runs with
+`--setting-sources user --strict-mcp-config` (no project settings or hooks, no `.mcp.json`, no project skills) and
+OpenCode with `OPENCODE_DISABLE_PROJECT_CONFIG=true` (no `opencode.json`, `.opencode`) plus
+`OPENCODE_DISABLE_EXTERNAL_SKILLS=true` (OpenCode scans `.claude/skills` and `.agents/skills` of the checkout even
+without project config; `skills.paths` in `opencode.json` lists the user-level skills again). `agy` is excluded from
+this `AGENT_ISOLATED` guarantee on non-review tasks: `agent-run.sh` passes only `--settings /config/agy-settings.json`,
+so checkout-controlled hooks, instructions, skills, MCP servers, or plugins may still load from the workspace. The
+checkout may be a pull request branch written by anyone with write access, and the engines run with the factory's
+secrets. Skills and settings of the user level (`~/.claude`, `~/.config/opencode`, from the agent image and
+`fetch-skills`) are still read. For Claude Code and OpenCode, `CLAUDE.md` and `AGENTS.md` of the repository root are not
+taken from the branch the agent works on: `agent-run.sh` puts their text from the default branch (`origin/HEAD` of the
+clone) in front of the task prompt, for both engines.
+The `pr-review-agent` review task is the exception (including for `agy`): it runs from `/workspace/review`, outside the
+clone, and its prepare step strips every instruction file and agent configuration from the checkout, so nothing is
+injected there. The self-review in `verify-build` runs in the clone and does get the default-branch `CLAUDE.md` and
+`AGENTS.md`. This holds only while isolation is on: with `AGENT_ISOLATED=0`, or when the clone has no `origin/HEAD` or
+`origin/<branch>` ref, nothing is injected, and each injected file is cut at 20,000 bytes. Instruction files in
+subdirectories of the checkout (`src/AGENTS.md`) are plain text that an engine may still load when the agent reads a
+file there; they cannot run code, but a pull request branch can steer the model through them, like through any file it
+reads.
 
 ## 6. Tekton: pipelines, triggers and the listener
 
@@ -391,9 +442,9 @@ mounted at `/config`:
 
 | Key | Purpose |
 |---|---|
-| `routing.env` | Which engine (`opencode` or `claude`) runs which task, and the model of each engine. |
+| `routing.env` | Which engine (`opencode`, `claude` or `agy`) runs which task, and the model and fallback rules. |
 | `agent-run.sh` | Runs one task with the chosen engine: `agent-run.sh <task> <timeout> <log> <prompt>`. Every agent call in the pipelines goes through it. |
-| `agent-home.sh` | Installs the fetched skills for both engines. |
+| `agent-home.sh` | Installs the fetched skills for OpenCode and Claude Code. |
 | `opencode.json` | OpenCode permissions and the OpenCode Go provider (key from `OPENCODE_API_KEY`). |
 | `claude-settings.json` | Claude Code permissions, the same rules as `opencode.json`. |
 | `agy-settings.json` | agy permissions: commands and files allowed, web, browser and MCP denied. The command denials (`git commit`, `git push`, `gh`) match only the start of the command line, so `git -c k=v commit` or `sh -c '...'` still run: defense in depth, not a guard. The real guard is that the agent step holds no push credentials. |
@@ -433,14 +484,15 @@ To move a task to the other engine, change its line and `kubectl apply -k agents
 
 | Label | Effect |
 |---|---|
-| `engine:claude` / `engine:opencode` | every task of this issue or PR runs on that engine |
+| `engine:claude` / `engine:opencode` / `engine:agy` | every task of this issue or PR runs on that engine |
 | `engine:opencode-free` | implement, fix and ci-fix only: DeepSeek V4.1 Flash Free (OpenCode Zen, no key), own Lease `llm-block-opencode-free`; refused, hung or failed: Claude Haiku |
 | `engine-<task>:<engine>` | one task only, e.g. `engine-implement:opencode`, `engine-plan:claude`, `engine-ci-fix:opencode` |
 
-The task-specific label wins over `engine:...`, and both win over `routing.env`. The `prepare` steps read
-the labels when the run starts, so a label added later applies to the next run (the next comment). Tasks
-created by the requirements agent inherit the `engine...` labels of their requirements issue. The log
-of each agent call starts with the engine and model it used (`=== IMPLEMENT: claude sonnet ===`).
+The task-specific label wins over `engine:...`, and both win over `routing.env`. `pr-review-agent` is the exception: it
+ignores PR labels and selects its engine from the run parameter or `routing.env` (passed as `AGENT_ENGINE_FIXED`). The
+`prepare` steps read the labels when the run starts, so a label added later applies to the next run (the next comment).
+Tasks created by the requirements agent inherit the `engine...` labels of their requirements issue. The log of each
+agent call starts with the engine and model it used (`=== IMPLEMENT: claude sonnet ===`).
 
 **Permissions.** In both engines the agent may read and edit files and run shell commands, but
 `git commit`, `git push`, `gh` and web access are denied. In non-interactive mode anything that is not
@@ -864,7 +916,7 @@ the shared volume): 300 an hour (of 400 for the factory; 100 stay for the agents
 70 a minute, 1 s apart, none while GitHub asked to wait (403 / 429, `Retry-After`) or while fewer than 500 rate limit
 points remain.
 
-**State labels (mirror).** With the switch `mirror` (`observe` for now) `reconcile` keeps exactly one state label on
+**State labels (mirror).** With the switch `mirror` (`enforce` in `agents/reconcile/reconcile-mode.yaml`) `reconcile` keeps exactly one state label on
 every task's issue and its pull request (`agents/reconcile/mirror.sh`): `ai:working` (a released run works), `ai:queued` (a run waits: PipelineRunPending without a free slot,
 `not-before`, a resume is due, or an engine's used-up limit), `ai:review` (open pull request), `ai:merge`
 (auto-merge on), `ai:done` (closed as completed or merged; not planned / duplicate: "anulowane"), `ai:needs-human`
@@ -887,7 +939,7 @@ the App's webhook deliveries (`/app/hook/deliveries`, App JWT): event, task and 
 wake-up changes nothing. A wake-up is deleted once GitHub answered for it (no answer: kept and asked again). `enforce` starts the next tick at once; `observe` only logs. Wake-ups older than 10 minutes are
 deleted whatever the switch; the 60 s tick (conditional REST requests) covers anything missed.
 
-**State label as input.** With the switch `input` (`observe` first; needs `wake` on) `reconcile` acts on the `labeled`
+**State label as input.** With the switch `input` (`enforce` in this checkout; needs `wake` on) `reconcile` acts on the `labeled`
 deliveries the wake-ups logged (`agents/reconcile/input.sh`), so the actor is GitHub's, never a ConfigMap's; a change
 seen only by polling starts nothing. People own `ai:backlog`, `ai:triage` and `ai:queued` (and closing):
 - `ai:queued` by someone with write on the task's repository: one waiting `issue-agent` run from TriggerTemplate
@@ -924,23 +976,24 @@ a budget on its Lease: opus plans (`TASK_MAX_OPUS_PLANS` 3) and Claude seconds (
 repository `TASK_BUDGETS`), counted once per run; over it the task waits for a person ("budżet") and is not resumed
 automatically. Runs of pull requests (fix, ci-fix, conflict) take the free slots before new claims.
 
-**Project board "Fabryka".** With the switch `sync` (`observe` first) `reconcile` keeps the org project
+**Project board "Fabryka".** With the switch `sync` (`enforce` in `agents/reconcile/reconcile-mode.yaml`) `reconcile` keeps the org project
 `SYNC_PROJECT_ID` in step with the state labels (`agents/reconcile/sync.sh`). Columns: Backlog, Triage, W kolejce,
 W pracy, Recenzja, Merge, Done, Potrzebny człowiek (one per `ai:*` label); fields Powód, Etap (the last agent task),
 Silnik (the engines that ran), Porażka (the failure class), PR (the pull request), Wznowienia. The label stays the truth: a transition writes the card's column and Powód in
 the same GraphQL request as the label swap (and puts the issue on the board), and every 5 minutes one full read puts a
 card back in its label's column (re-read first: a card a person moved meanwhile is left alone, and so is a card moved
-in the last `MIRROR_DEBOUNCE` + 60 s or whose task has a person's move the label has not followed yet; Etap, Silnik, Porażka and PR
+in the last `MIRROR_DEBOUNCE` + 60 s or whose task has a person's move the label has not followed yet; a card with no
+Status and no `ai:*` label — GitHub's default when the item is only added to the project — is put in Backlog; Etap, Silnik, Porażka and PR
 each only when it changed (an empty one cleared) and under 70 % of the write budget). Order of work: runs start oldest request first (FIFO by the
 time the run was created), not by a card's position in a column. A task waiting for a free slot is W kolejce
 (`ai:queued`, Powód "w kolejce"), W pracy only once the run is released; W kolejce also holds a task between a person's move
 and its run, and while its run waits for an engine's used-up limit (Powód "czeka na limit do X"). A person's card move arrives as a `projects_v2_item` `edited`
 delivery (Worker `FACTORY_PROJECT_IDS`, EventListener trigger `wake`) and is the same move as the label: Backlog,
-Triage and W kolejce by someone with write on the item's repository, anything else is taken back. Draft issues, bots
-and other projects are ignored. Setup (enforce, once): the title, the eight columns and the fields are created when
-missing. Views (board, "Do mnie" = Potrzebny człowiek assigned to me, by repository), the project's base role
-(No access, write only for named people) and auto-archive of Done after 7 days are set by hand: GitHub has no API for
-them.
+Triage and W kolejce by someone with write on the item's repository; anything else is taken back. Draft issues, bots
+and other projects are ignored.
+Setup (enforce, once): the title, the eight columns and the fields are created when missing. Views (board,
+"Do mnie" = Potrzebny człowiek assigned to me, by repository), the project's base role (No access, write only for named
+people) and auto-archive of Done after 7 days are set by hand: GitHub has no API for them.
 
 **Who writes the state Leases.** Task Leases (`task-*`) and used-up limits (`llm-block-*`) are written only by
 run-dispatcher (its `dispatch` and `reconcile` containers, through `task-lease.sh` and the shared `llm-block.sh`); the
@@ -1083,7 +1136,7 @@ failures, for a lost delivery from before the watch, or one still lost after `RE
 App settings). `DRY_RUN=true` (the default in the manifest) only logs `would replay`. Test:
 `agents/tests/webhook-replay-test.sh`.
 
-**Weekly report from the run log (pillar 5, learning loop).** The CronJob `run-learner` (`agents/learner/learner.py`,
+**Reports from the run log (learning loop).** The CronJob `run-learner` (`agents/learner/learner.py`,
 Sunday 03:23 UTC) reads the last `WINDOW_DAYS` (28) of the run log with a key that can only read (Secret
 `factory-run-log-read`; the pruner's key writes), counts per pipeline and repository (n, results, median and p90, queue,
 fallbacks, tokens with the runs that have none; time metrics only for n >= `MIN_N` (10)), and lists the failure
@@ -1093,6 +1146,34 @@ its pull requests, as in `run_log_usage`; retries of one issue are one task). Th
 holds enums, numbers and names, and every string is allowlisted. Runs on the job's own issues are left out through the
 ConfigMap `run-learner-registry`, written before the issue is created. No LLM, no lessons yet. `DRY_RUN=true` only prints
 the report. Run log fields it relies on: `fail {cls, gate}`, `image`, `origin`. Test: `agents/tests/learner_test.py`.
+
+Two companion CronJobs use the same read-only log access and issue writer. `run-learner-daily` (05:07 UTC) compares
+the last 24 hours with the previous 24 hours by pipeline, flags a median-time regression of at least 20% and 60 seconds,
+and reports the largest time consumers. Its optional numbers-only Claude analysis is off in the manifest
+(`LLM_ANALYSIS=0`). `run-learner-candidates` (Monday 05:17 UTC) lists failure signatures and pipeline volumes that may
+qualify for a future learned skill; it does not create skills or call a model. Both start with `DRY_RUN=true` and post
+only when enabled.
+
+**Factory canary.** `factory-canary` (`agents/canary/canary.sh`, 02:41 UTC) provisions a small task in a sandbox
+repository, then checks that implementation and independent review succeed within the time budget, the size reaches the
+run, LSP is used, and there are no denied tools or wait calls. Cleanup of the issue and pull request is best-effort:
+early failures after issue creation (for example, if posting `@ai implement` fails) exit before cleanup, and close
+requests ignore errors, so operators should check for remaining sandbox issues and pull requests. When `DRY_RUN=false`,
+it also writes a `factory/canary` commit status to the configured status repository. The manifest in this checkout has
+`suspend: true` and `DRY_RUN=true`; it is not running on schedule and does not publish that status. After enabling it,
+the same CronJob can be started manually against a pinned rollout to gate the next deployment.
+
+**Dependency PR CI sweep.** `ci-sweep` (`agents/ci-sweep/ci-sweep.sh`, at minutes 13 and 43 each hour) catches red
+Renovate and Dependabot pull requests whose checks are all finished, have stayed red for at least 30 minutes, and have
+not received a factory response. It starts at most three `ci-fix` runs per tick and marks each commit to avoid duplicates.
+The checked-in manifest (`tekton/cronjob-ci-sweep.yaml`) sets `DRY_RUN=false`, so each eligible pull request starts a
+`pr-ci-fix` run and receives a comment. Set `DRY_RUN=true` to log candidates only.
+
+**Run scoring.** `run-scorer` (`agents/learner/scorer.py`, at minutes 13 and 43 each hour) computes deterministic scores
+from run-log fields and uses a tool-less model judge on a limited digest of eligible debug transcripts. The digest is sent
+to the configured model provider; the judge cannot use tools or secrets. Scores do not affect reviews, merges or future
+agent prompts. The manifest runs in dry-run mode and writes nothing. With scoring enabled, results are written to the
+separate `factory-scores` object store, using its own write credentials; the transcript store remains read-only.
 
 ### 6.13 Status comment on the issue or pull request
 
@@ -1272,9 +1353,9 @@ usually means a wrong secret, and a timeout means GitHub cannot reach the URL.
 | `fetch-skills` fails | the `skills` volume cannot be bound (see the node of the `work` volume); skills come from the image, not from a registry. |
 | Pods fail with `ImagePullBackOff` | The agent image tag exists (only `master` builds push `latest`), and the GHCR package is public or the `pipeline` service account has a pull secret (section 3). |
 | `prepare` fails when minting a token | App ID, installation ID, key format of the `github-app` secret; the app must be installed on the repository. |
-| An agent step ends at once with an authentication error | The secret of the engine the task was routed to (`opencode-go` or `claude-code-oauth`) exists and is valid; the Claude token expires after one year. The first log line names the engine. |
-| An agent step fails with a usage or rate limit error | The subscription limits of that engine. Move the task to the other engine (`routing.env` or a label), or lower parallelism with the ResourceQuota. |
-| `Unknown engine '...'` in the log | A typo in `routing.env`; valid values are `opencode` and `claude`. |
+| An agent step ends at once with an authentication error | The secret of the engine the task was routed to (`opencode-go`, `claude-code-oauth` or `antigravity-auth`) exists and is valid; the Claude token expires after one year. The first log line names the engine. |
+| An agent step fails with a usage or rate limit error | The account limits of that engine. Move the task to another available engine (`routing.env` or a label), or lower parallelism with the ResourceQuota. |
+| `Unknown engine '...'` in the log | A typo in `routing.env`; valid values are `opencode`, `claude` and `agy`. |
 | A task does not use the engine you expected | Labels win over `routing.env`, and a task label (`engine-implement:...`) wins over `engine:...`. The labels are read when the run starts. |
 | `agent` hangs or loops | The 3 hour limit of the step, the model you chose, and the repository's `AGENTS.md` rules. |
 | `publish` fails on push | App permissions (Contents write), branch protection rules, and that the branch does not already exist. |
@@ -1298,10 +1379,11 @@ usually means a wrong secret, and a timeout means GitHub cannot reach the URL.
 - The agent step has a 3 hour limit, but the 3 hours of the whole run are shared with the clone,
   planning, `verify` and `publish`. A run that uses them up is cut off by Tekton before `publish`,
   and then no pull request is created. The `report-failure` comment tells you about it.
-- Both engines run on subscriptions with usage limits. Many parallel runs can exhaust them; a run that hits
-  a limit fails and reports it. The Claude token is personal and expires after one year.
+- All three engines depend on account usage limits. Many parallel runs can exhaust them; a run that hits
+  a limit may fall back or resume according to routing, otherwise it reports the failure. The Claude token is personal and expires after one year.
 - Code and issue text are sent to the model provider of each engine.
-- No OpenCode subagents are provided (the built-in `general` one serves the `task` tool); skills work in both engines.
+- No OpenCode subagents are provided (the built-in `general` one serves the `task` tool). Core skills are installed for
+  OpenCode and Claude Code; Antigravity has no skill tool, so review guidance is appended to its prompt where needed.
 - Comments on pull requests that start with `@ai` are not handled by `issue-comment-agent`
   (the trigger skips pull requests). `@ai review` starts `pr-review-agent` (read-only); any other
   `@ai ...` on a pull request starts `pr-comment-agent`, which pushes to the PR branch. On pull requests
@@ -1314,28 +1396,16 @@ usually means a wrong secret, and a timeout means GitHub cannot reach the URL.
 
 ## 11. Possible next steps
 
-Ideas for features and architecture changes, none of them implemented yet.
+These are ideas that are not implemented as general factory capabilities yet. The factory already has an automatic PR
+review gate, engine routing and fallbacks, plan approval, per-repository `.factory/factory.yaml`, run status comments,
+reports and a canary; see sections 6.9–6.15.
 
-- **Automatic reviewer agent.** `@ai review` exists (`pr-review-agent`, task `REVIEW` in `routing.env`); the
-  next step is to start it on every pull request the factory opens, on the engine that did not write the code.
-- **Automatic routing.** A triage step chooses the engine and model per issue (simple issues to a cheaper
-  model, hard ones to a stronger one) and sets the `engine` label, instead of a human. A fallback to the other
-  engine when one hits its usage limit.
 - **Preview environments.** `skaffold` and `kubectl` are already in the agent image. An ephemeral
   namespace per pull request with end-to-end tests would be a much stronger check than the build
   alone. It needs a separate service account and RBAC for the agent pods, which is the
   security-sensitive part.
-- **Plan approval gate.** For larger issues the agent posts the plan and waits for a label or a
-  comment such as `@ai go` before it implements anything. For unclear issues it asks questions
-  instead of guessing. A triage step could also reject or split issues that are too big.
 - **Evaluation set.** A set of reference issues in the showcase repository, with a measured share of
   runs that end in a green and merged pull request, per engine and model. Without it you cannot tell whether
   a new model, prompt, skill or `AGENTS.md` rule improves the results or breaks them.
-- **Observability.** Duration, result and engine of every run (Tekton Results), subscription usage, and the
-  share of pull requests merged without changes, in one Grafana dashboard. The last number tells whether the
-  factory actually helps.
-- **Many repositories.** Per-repository settings (base branch, verify command, routing) in one place,
-  instead of assuming a single repository and a single stack.
-- **Hardening.** `NetworkPolicy` limiting egress to GitHub, the model providers and the Maven repositories,
-  `automountServiceAccountToken: false` for the agent pods, image digests instead of `:latest`,
-  a signed skills artifact, and secrets from External Secrets or Vault instead of `kubectl create secret`.
+- **Broader hardening and observability.** Expand the PR-review network policy, move remaining runtime image tags to
+  immutable digests, centralize secrets, and add a dashboard for run outcomes, engine usage and merge quality.

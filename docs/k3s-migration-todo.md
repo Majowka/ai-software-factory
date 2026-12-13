@@ -1,6 +1,8 @@
 # Migracja: OpenShift → k3s/Kubernetes, bez vLLM/GPU
 
-Lista zadań dla gałęzi `claude/project-thread-cvdyq6`. Kolejność = kolejność pracy.
+Archiwalny snapshot postępu dla gałęzi `claude/project-thread-cvdyq6`; checkboxy opisują stan planu w tamtym wątku,
+nie aktualny stan klastra ani kodu. Aktualne instrukcje wdrożenia są w [`deploy/k3s/README.md`](../deploy/k3s/README.md),
+a bieżący opis funkcji w [`README.md`](../README.md). Lista zachowuje kolejność prac z tamtej migracji.
 
 ## Do decyzji
 
