@@ -211,6 +211,13 @@ rm -rf "$w/repo"; git clone -q --depth 1 --branch main "file://$remote" "$w/repo
 git -C "$w/repo" symbolic-ref -q refs/remotes/origin/HEAD >/dev/null && git -C "$w/repo" remote set-head origin -d >/dev/null
 : > "$w/claude-args"; run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
 grep -q "RULES-FROM-DEFAULT" "$w/claude-args" || fail "shallow clone without origin/HEAD: no instructions: $(cat "$w/claude-args")"
+# single-branch clone of the base branch with `git remote set-head origin main` + local feature branch (issue-agent / issue-comment-agent)
+git -C "$w/repo" remote set-head origin main >/dev/null
+git -C "$w/repo" checkout -q -b issue-1
+: > "$w/claude-args"; run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
+grep -q "RULES-FROM-DEFAULT" "$w/claude-args" && grep -q "AGENTS-FROM-DEFAULT" "$w/claude-args" \
+  || fail "single-branch clone on feature branch with origin/HEAD: no instructions: $(cat "$w/claude-args")"
+git -C "$w/repo" remote set-head origin -d >/dev/null
 # no ref at all (a detached, unnamed checkout): said in the log, nothing injected
 git -C "$w/repo" checkout -q --detach; : > "$w/claude-args"; run AGENT_ENGINE_FIXED=claude AGENT_NO_FALLBACK=1 CLAUDE_CODE_OAUTH_TOKEN=t
 grep -q "RULES-FROM" "$w/claude-args" && fail "detached checkout: nothing may be injected"
