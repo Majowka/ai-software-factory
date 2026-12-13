@@ -443,6 +443,20 @@ jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-opencode", labels:
   annotations: {"ai-factory/until": $u}}, spec: {}}' > "$w/d/leases/llm-block-opencode.json"
 dispatch "$(date +%s)"
 grep -q " started " "$w/d/out.log" && bad "runs started with no usable engine" || ok "llm: no usable engine, nothing starts (the runs wait)"
+# Default + primary fallback blocked, LLM_LAST_RESORT=agy free -> uses agy up to LLM_SLOTS_AGY; all three blocked -> nothing starts
+printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=claude\nLLM_LAST_RESORT=agy\nLLM_SLOTS_CLAUDE=3\nLLM_SLOTS_AGY=2\n' > "$w/d/routing.env"; reset_leases
+cp "$w/d/leases.orig/"* "$w/d/leases/" 2>/dev/null
+jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-opencode", labels: {"ai-factory/llm-block": "opencode"}, annotations: {"ai-factory/until": $u}}, spec: {}}' > "$w/d/leases/llm-block-opencode.json"
+jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-claude", labels: {"ai-factory/llm-block": "claude"}, annotations: {"ai-factory/until": $u}}, spec: {}}' > "$w/d/leases/llm-block-claude.json"
+dispatch "$(date +%s)"
+[ "$(grep -c " started " "$w/d/out.log")" = 1 ] && grep -q "LLM: opencode used up, on agy: at most 2 slots in use" "$w/d/out.log" \
+  && ok "llm: default+fallback blocked, LLM_LAST_RESORT=agy free -> starts up to LLM_SLOTS_AGY (2, minus 1 active = 1)" \
+  || bad "llm last resort free: $(grep -E 'started|LLM' "$w/d/out.log")"
+jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-agy", labels: {"ai-factory/llm-block": "agy"}, annotations: {"ai-factory/until": $u}}, spec: {}}' > "$w/d/leases/llm-block-agy.json"
+dispatch "$(date +%s)"
+! grep -q " started " "$w/d/out.log" && grep -q "LLM: opencode used up, no usable fallback" "$w/d/out.log" \
+  && ok "llm: default+fallback+last_resort all blocked -> nothing starts" \
+  || bad "llm all blocked: $(grep -E 'started|LLM' "$w/d/out.log")"
 printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=claude\nLLM_SLOTS_CLAUDE=3\n' > "$w/d/routing.env"
 
 # Switch lease observe: Leases taken, but runs start by the old rule and resumes are not refused
