@@ -204,7 +204,7 @@ mkdir -p "$w/d/tmp"
 {
   run issue-agent-run-p o/r#1 "$T1" true "" ""            # waiting, issue closed later -> not started
   run issue-comment-agent-run-q o/r#4 "$T3" true "" ""    # waiting, asked after the close -> started
-  run issue-agent-run-r o/r#9 "$T1" true "" ""            # waiting, open -> started
+  run issue-agent-run-r o/r#9 "$T1" true "" "" | jq -c '(.spec.params[] | select(.name == "repo-full-name").value) = "Majowka/mesh-manager"' # configured Free default repo
   run issue-agent-run-s o/r#5 "$T1" false "$T3" true      # failed, resume due, issue closed -> not resumed
   run issue-agent-run-t o/r#10 "$T0" false "$T0" true      # failed, resume due, open -> resumed
   run issue-agent-run-u-resume1 o/r#1 "$T3" true "" "" "" "$T1"  # waiting resume of a run asked before the close -> not started
@@ -316,6 +316,7 @@ curl() {
   esac
   printf 200
 }
+free_egress_select() { printf '{"ip":"198.51.100.24","matchExpressions":[{"key":"kubernetes.io/hostname","operator":"In","values":["test-node"]}]}'; }
 n=0
 sleep() { n=$((n + 1)); [ "$n" -le 1 ] || exit 0; }
 EOF
@@ -324,7 +325,7 @@ dispatch() { # OK_FILE content, switch lease, switch cancel
   echo "$1" > "$w/d/ok"; : > "$w/d/calls.log"; rm -f "$w/d/tmp/"*
   mkdir -p "$w/d/mode"; echo "${2:-enforce}" > "$w/d/mode/lease"; echo "${3:-enforce}" > "$w/d/mode/cancel"; echo enforce > "$w/d/mode/mirror"
   ( export D="$w/d" MAX_ACTIVE=20 POLL_SECONDS=0 RESUME_EVERY=1 NAMESPACE=ai-factory CLOSED_FILE="$w/d/closed.txt" OK_FILE="$w/d/ok" \
-      TASK_OF_FILE="$w/d/task-of.txt" TASK_LEASE_SH="$repo_root/agents/reconcile/task-lease.sh" LLM_BLOCK_SH="$repo_root/agents/reconcile/llm-block.sh" LB_DIR="$w/d/lb" TL_DIR="$w/d/tl" FACTORY_REPOS="o/r" \
+      TASK_OF_FILE="$w/d/task-of.txt" TASK_LEASE_SH="$repo_root/agents/reconcile/task-lease.sh" LLM_BLOCK_SH="$repo_root/agents/reconcile/llm-block.sh" LB_DIR="$w/d/lb" TL_DIR="$w/d/tl" FACTORY_REPOS="o/r" FREE_EGRESS_ROUTES_FILE="$w/d/routes.json" \
       MODE_DIR="$w/d/mode" MODE_SH="$repo_root/agents/reconcile/mode.sh" ROUTING_ENV="$w/d/routing.env"
     cd "$w/d" && bash -c "source '$w/d/stub.sh'; $(sed "s#/tmp/#$w/d/tmp/#g; s#/var/run/secrets/kubernetes.io/serviceaccount#$w/sa#" "$w/dispatch.sh")" > "$w/d/out.log" 2>&1 ) || true
   # The same pod's reconcile container resumes failed runs after a complete tick (resume.sh): only while reconcile works
@@ -334,6 +335,8 @@ dispatch() { # OK_FILE content, switch lease, switch cancel
     cd "$w/d" && bash -c "source '$w/d/stub.sh'; source '$repo_root/agents/reconcile/reconcile.sh'; list_runs \"\$STATE/runs.jsonl\" && resume_tick" >> "$w/d/out.log" 2>&1 ) || true
 }
 printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=claude\nLLM_SLOTS_CLAUDE=3\n' > "$w/d/routing.env"
+printf 'FREE_DEFAULT_SIZES="S M"\nFREE_DEFAULT_REPOS=Majowka/mesh-manager\n' >> "$w/d/routing.env"
+printf '{"groups":[{"ip":"198.51.100.24","matchExpressions":[{"key":"kubernetes.io/hostname","operator":"In","values":["test-node"]}]}]}\n' > "$w/d/routes.json"
 cp -r "$w/d/leases" "$w/d/leases.orig"
 dispatch "$(( $(date +%s) - 600 ))"
 grep -q "PATCH\|POST" "$w/d/calls.log" && bad "runs started while reconcile is silent" \
@@ -343,6 +346,9 @@ dispatch "$(date +%s)"
 grep -q "PATCH .*/pipelineruns/issue-agent-run-p$" "$w/d/calls.log" && bad "waiting run of a closed issue started" || ok "dispatcher: no start for a run of a closed issue"
 grep -q "PATCH .*/pipelineruns/issue-comment-agent-run-q$" "$w/d/calls.log" && ok "dispatcher: a run asked after the close starts" || bad "run q not started"
 grep -q "PATCH .*/pipelineruns/issue-agent-run-r$" "$w/d/calls.log" && ok "dispatcher: a run of an open issue starts" || bad "run r not started"
+[ "$(jq -r '.metadata.annotations["ai-factory/egress-ip"]' "$w/d/patch-issue-agent-run-r.json" 2>/dev/null)" = "198.51.100.24" ] \
+  && [ "$(jq -r '[.spec.taskRunTemplate.podTemplate.env[] | select(.name == "OPENCODE_FREE_EXPECTED_EGRESS_IP")][0].value' "$w/d/patch-issue-agent-run-r.json" 2>/dev/null)" = "198.51.100.24" ] \
+  && ok "dispatcher: a default-Free repo is pinned to its egress IP before implementation starts" || bad "default-Free repo was not pinned: $(cat "$w/d/patch-issue-agent-run-r.json" 2>/dev/null)"
 grep -q "not resuming issue-agent-run-s: its issue / pull request is closed" "$w/d/out.log" && ! grep -q "GET .*/pipelineruns/issue-agent-run-s$" "$w/d/calls.log" \
   && ok "dispatcher: a failed run of a closed issue is not resumed" || bad "run s resumed: $(cat "$w/d/out.log")"
 grep -q "resumed issue-agent-run-t as issue-agent-run-t-resume1" "$w/d/out.log" && ok "dispatcher: a failed run of an open issue is resumed" || bad "run t not resumed: $(cat "$w/d/out.log")"
