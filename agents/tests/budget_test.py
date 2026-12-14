@@ -63,6 +63,13 @@ class Month(unittest.TestCase):
         self.assertEqual((total, inc), (1.0, ["2026-12-05"]))
 
 
+class Parallel(unittest.TestCase):
+    def test_many_objects_summed_in_parallel(self):
+        data = {f"runs/2026/12/05/{i}.json": run(0.01) for i in range(500)}
+        usd, ok = B.day_usd(Log(data), dt.date(2026, 12, 5), "claude-api")
+        self.assertEqual((usd, ok), (5.0, True))
+
+
 class Decide(unittest.TestCase):
     def test_ok_warn_block(self):
         self.assertEqual(B.decide(10, 100, 80, 0, NOW), ("ok", None))
