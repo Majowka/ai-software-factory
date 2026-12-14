@@ -5,6 +5,8 @@ metadata:
   namespace: ai-factory
 spec:
   params:
+    - name: issue-labels
+      value: $(extensions.free_egress)
     - name: repo-url
       value: $(body.repository.clone_url)
     - name: repo-full-name

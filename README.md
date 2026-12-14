@@ -178,7 +178,7 @@ Namespace used: `ai-factory`, for pipelines, triggers and agent runs.
 - An ingress controller that GitHub can reach from the internet. k3s ships Traefik; the entry point still
   has to be published (public IP, reverse proxy, port forward or tunnel). OpenShift uses a Route.
 - Outbound HTTPS from the `ai-factory` namespace to `github.com`, `api.github.com`, the image registries
-  (`ghcr.io`, `registry.access.redhat.com`), `opencode.ai` and `api.anthropic.com`; `agy` additionally needs its
+  (`ghcr.io`, `registry.access.redhat.com`), `opencode.ai`, `api.ipify.org` (the Free egress check) and `api.anthropic.com`; `agy` additionally needs its
   Antigravity service endpoints reachable.
 
 ### 1.2 Tekton
@@ -498,7 +498,7 @@ agent call starts with the engine and model it used (`=== IMPLEMENT: claude sonn
 measured egress IP whose one-hour Free quota block is inactive. All TaskRuns in that PipelineRun share the selected node
 group, which also keeps its local workspace PVC usable. The cluster ConfigMap `opencode-free-egress` (key `routes.json`)
 maps measured public IPs to node selectors; create it from the schema in
-[`opencode-free-egress.example.json`](agents/agent-config/opencode-free-egress.example.json), and refresh it when NAT,
+[`opencode-free-egress.example.json`](docs/opencode-free-egress.example.json), and refresh it when NAT,
 node pools or node names change. Keep the live IP values in the cluster ConfigMap, not in git. The agent checks its actual
 public egress IP against the dispatcher's assignment and skips Free to Haiku if they differ. A quota response writes an
 IP-specific report immediately; dispatcher selection and agent checks honor that report before reconcile mirrors it to

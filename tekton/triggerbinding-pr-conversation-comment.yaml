@@ -6,6 +6,8 @@ metadata:
   namespace: ai-factory
 spec:
   params:
+    - name: issue-labels
+      value: $(extensions.free_egress)
     - name: event-id
       value: i$(body.comment.id)
     - name: event-type

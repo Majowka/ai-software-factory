@@ -32,6 +32,10 @@ spec:
                 && body.issue.user.login != 'katarzynacc'
                 && body.repository.full_name in ['Majowka/ai-software-factory',
                 'Majowka/mesh-manager', 'Majowka/infrastructure']
+            - name: overlays
+              value:
+                - key: free_egress
+                  expression: "body.issue.labels.exists(l, l.name in ['engine:opencode-free', 'engine-implement:opencode-free', 'engine-fix:opencode-free', 'engine-ci-fix:opencode-free'])"
           ref:
             kind: ClusterInterceptor
             name: cel
@@ -64,6 +68,10 @@ spec:
               value: body.action == 'created' && body.pull_request.state == 'open'
                 && body.sender.type != 'Bot'
                 && body.comment.body.matches('^@ai(\\s|$)')
+            - name: overlays
+              value:
+                - key: free_egress
+                  expression: "body.pull_request.labels.exists(l, l.name in ['engine:opencode-free', 'engine-implement:opencode-free', 'engine-fix:opencode-free', 'engine-ci-fix:opencode-free'])"
           ref:
             kind: ClusterInterceptor
             name: cel
@@ -101,6 +109,10 @@ spec:
               value:
                 - key: review_body
                   expression: "body.review.body == null || body.review.body == '' ? '(review without a summary: its inline comments are in the conversation below)' : body.review.body"
+            - name: overlays
+              value:
+                - key: free_egress
+                  expression: "body.pull_request.labels.exists(l, l.name in ['engine:opencode-free', 'engine-implement:opencode-free', 'engine-fix:opencode-free', 'engine-ci-fix:opencode-free'])"
           ref:
             kind: ClusterInterceptor
             name: cel
@@ -129,6 +141,10 @@ spec:
                 && body.comment.body.matches('^@ai(\\s|$)')
                 && !body.comment.body.matches('^@ai\\s+(?i:triage)(\\s|$)')
                 && !body.comment.body.matches('\\A@ai[ \\t\\r\\n\\f]+(?i:size(?:[^0-9A-Za-z_]|\\z)|go(?:[ \\t\\r\\n\\f]+[0-9a-f]{7}|[ \\t\\r\\n\\f]*!|[ \\t\\r\\n\\f]+(?:ahead|on|now)[ \\t\\r\\n\\f]*[.!]?)?[ \\t\\r\\n\\f]*\\z)')
+            - name: overlays
+              value:
+                - key: free_egress
+                  expression: "body.issue.labels.exists(l, l.name in ['engine:opencode-free', 'engine-implement:opencode-free', 'engine-fix:opencode-free', 'engine-ci-fix:opencode-free'])"
           ref:
             kind: ClusterInterceptor
             name: cel
@@ -216,6 +232,10 @@ spec:
                 && body.comment.body.matches('^@ai(\\s|$)')
                 && !body.comment.body.matches('^@ai\\s+(?i:review)(\\s|$)')
                 && !body.comment.body.matches('\\A@ai[ \\t\\r\\n\\f]+(?i:size(?:[^0-9A-Za-z_]|\\z)|go(?:[ \\t\\r\\n\\f]+[0-9a-f]{7}|[ \\t\\r\\n\\f]*!|[ \\t\\r\\n\\f]+(?:ahead|on|now)[ \\t\\r\\n\\f]*[.!]?)?[ \\t\\r\\n\\f]*\\z)')
+            - name: overlays
+              value:
+                - key: free_egress
+                  expression: "body.issue.labels.exists(l, l.name in ['engine:opencode-free', 'engine-implement:opencode-free', 'engine-fix:opencode-free', 'engine-ci-fix:opencode-free'])"
           ref:
             kind: ClusterInterceptor
             name: cel

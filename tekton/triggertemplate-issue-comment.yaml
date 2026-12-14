@@ -5,6 +5,8 @@ metadata:
   namespace: ai-factory
 spec:
   params:
+    - default: 'false'
+      name: issue-labels
     - name: event-type
     - name: repo-url
     - name: repo-full-name
@@ -29,6 +31,7 @@ spec:
         # Delivery GUID: webhook-replay never replays a delivery that has a run
         annotations:
           ai-factory/delivery: $(tt.params.delivery)
+          ai-factory/issue-labels: $(tt.params.issue-labels)
       spec:
         # Created waiting; run-dispatcher starts it when fewer than MAX_ACTIVE runs are active (FIFO)
         status: PipelineRunPending

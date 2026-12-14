@@ -214,6 +214,7 @@ spec:
                   requested: (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp),
                   pending: (.spec.status == "PipelineRunPending"), done: (.status.completionTime != null),
                   egress_ip: (.metadata.annotations["ai-factory/egress-ip"] // ""),
+                  route_free: ((.metadata.annotations["ai-factory/issue-labels"] // "false") == "true"),
                   started: ((.status.startTime // "") | fromdateiso8601? // 0),
                   not_before: ((.metadata.annotations["ai-factory/not-before"] // "") | fromdateiso8601? // 0),
                   key: (if ($p.mode // "") != "observe" and ($p["repo-full-name"] // "") != "" and (($p.issue // $p["pr-number"] // "") != "")
@@ -510,12 +511,21 @@ spec:
                     echo "$(date -u +%FT%TZ) observe: would drop ${run}, ${rkey} had ${rcount} reviews in the last $((${REVIEW_WINDOW_SECONDS:-86400} / 3600)) h"
                   fi
                 fi
-                route="$(free_egress_select /tmp/llmblock.json /tmp/egress-notes.json /tmp/runs.jsonl "$egress_added")" || {
-                  echo "$(date -u +%FT%TZ) ${run} waits: no OpenCode Free egress route could be selected" >&2
-                  continue
-                }
-                egress_ip="$(jq -r '.ip' <<<"$route")"
-                egress_expressions="$(jq -c '.matchExpressions' <<<"$route")"
+                egress_ip=""; egress_expressions="[]"
+                route_free="$(jq -rs --arg n "$run" '.[] | select(.name == $n) | .route_free' /tmp/runs.jsonl)"
+                if [ "$route_free" = true ]; then
+                  if [ -r /egress/routes.json ]; then
+                    route="$(free_egress_select /tmp/llmblock.json /tmp/egress-notes.json /tmp/runs.jsonl "$egress_added" 2>/dev/null)" || route=""
+                    if [ -n "$route" ]; then
+                      egress_ip="$(jq -r '.ip' <<<"$route")"
+                      egress_expressions="$(jq -c '.matchExpressions' <<<"$route")"
+                    else
+                      echo "$(date -u +%FT%TZ) ${run} starts without a Free egress route; Free will fall back to Haiku" >&2
+                    fi
+                  else
+                    echo "$(date -u +%FT%TZ) ${run} starts without a Free egress route; route ConfigMap is missing and Free will fall back to Haiku" >&2
+                  fi
+                fi
                 # The task first: taken by another run in the meantime, or the Lease API failing, the run waits
                 # (observe: the run starts anyway and is still marked with its task; only a Lease it took is given back)
                 meta='{}'; took=""
@@ -529,14 +539,25 @@ spec:
                 dispatch_patch="$(jq -cn --argjson m "$meta" --arg ip "$egress_ip" --argjson expr "$egress_expressions" '
                   $m
                   | .metadata = ((.metadata // {}) + {annotations: ((.metadata.annotations // {}) + {"ai-factory/egress-ip": $ip})})
-                  | .spec = ((.spec // {}) + {status: null, taskRunTemplate: {podTemplate: {
-                      env: [{name: "OPENCODE_FREE_EXPECTED_EGRESS_IP", value: $ip}], affinity: {nodeAffinity: {
-                      requiredDuringSchedulingIgnoredDuringExecution: {nodeSelectorTerms: [{matchExpressions: $expr}]}}}}}})')"
+                  | .metadata.annotations |= with_entries(select(.key != "ai-factory/egress-ip"))
+                  | .spec = ((.spec // {}) + {status: null})
+                  | if $ip == "" then . else
+                      .metadata.annotations["ai-factory/egress-ip"] = $ip
+                      | .spec.taskRunTemplate = ((.spec.taskRunTemplate // {}) + {podTemplate:
+                          ((.spec.taskRunTemplate.podTemplate // {}) + {
+                            env: (((.spec.taskRunTemplate.podTemplate.env // []) | map(select(.name != "OPENCODE_FREE_EXPECTED_EGRESS_IP")) ) + [{name: "OPENCODE_FREE_EXPECTED_EGRESS_IP", value: $ip}]),
+                            affinity: ((.spec.taskRunTemplate.podTemplate.affinity // {}) + {nodeAffinity: {
+                              requiredDuringSchedulingIgnoredDuringExecution: {nodeSelectorTerms: [{matchExpressions: $expr}]}}})})})
+                    end')"
                 code="$(api PATCH "${runs_path}/${run}" /tmp/patch.json \
                   -H 'Content-Type: application/merge-patch+json' --data "$dispatch_patch")"
                 if [ "$code" = 200 ]; then
-                  egress_added="$(jq -c --arg ip "$egress_ip" '.[$ip] = ((.[$ip] // 0) + 1)' <<<"$egress_added")"
-                  echo "$(date -u +%FT%TZ) started ${run}$([ "$task" = - ] || echo " (task ${task})") via OpenCode Free egress ${egress_ip}"
+                  if [ -n "$egress_ip" ]; then
+                    egress_added="$(jq -c --arg ip "$egress_ip" '.[$ip] = ((.[$ip] // 0) + 1)' <<<"$egress_added")"
+                    echo "$(date -u +%FT%TZ) started ${run}$([ "$task" = - ] || echo " (task ${task})") via OpenCode Free egress ${egress_ip}"
+                  else
+                    echo "$(date -u +%FT%TZ) started ${run}$([ "$task" = - ] || echo " (task ${task})") without Free egress pinning"
+                  fi
                   if [ "$inlane" = 1 ]; then rfree=$((rfree - 1)); else free=$((free - 1)); fi
                   # Counted when it started (enforce only: observe writes nothing); a person's review (M:) is counted too
                   [ "$rvmode" = enforce ] && [ -n "$rkey" ] && { task_review_take "$rkey" "$run" 0 "${REVIEW_WINDOW_SECONDS:-86400}" || task_review_take "$rkey" "$run" 0 "${REVIEW_WINDOW_SECONDS:-86400}" || { echo "could not count the review ${run} of ${rkey}, tried again next round" >&2; echo "$rkey $run" >> /tmp/review-unrecorded.txt; }; }
@@ -682,6 +703,7 @@ spec:
         - name: egress
           configMap:
             name: opencode-free-egress
+            optional: true
             items:
               - key: routes.json
                 path: routes.json
