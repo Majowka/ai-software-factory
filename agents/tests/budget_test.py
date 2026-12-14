@@ -94,6 +94,35 @@ class Retry(unittest.TestCase):
         self.assertEqual((usd, ok), (0.0, False))
 
 
+class Ratchet(unittest.TestCase):
+    def test_stored_higher_value_wins(self):
+        st = {"ai-factory/month": "2026-12", "ai-factory/spent-usd": "24.5"}
+        self.assertEqual(B.ratchet(16.3, st, "2026-12"), 24.5)
+        self.assertEqual(B.ratchet(30.0, st, "2026-12"), 30.0)
+
+    def test_other_month_or_garbage_is_ignored(self):
+        self.assertEqual(B.ratchet(1.0, {"ai-factory/month": "2026-11", "ai-factory/spent-usd": "90"}, "2026-12"), 1.0)
+        self.assertEqual(B.ratchet(1.0, {"ai-factory/month": "2026-12", "ai-factory/spent-usd": "x"}, "2026-12"), 1.0)
+
+
+class PermanentError(unittest.TestCase):
+    def test_http_403_is_not_retried_but_503_is(self):
+        import urllib.error
+        n = []
+        def f(code):
+            def g():
+                n.append(code)
+                raise urllib.error.HTTPError("u", code, "m", {}, None)
+            return g
+        with self.assertRaises(urllib.error.HTTPError):
+            B.retry(f(403), tries=4, sleep=lambda s: None)
+        self.assertEqual(len(n), 1)
+        n.clear()
+        with self.assertRaises(urllib.error.HTTPError):
+            B.retry(f(503), tries=3, sleep=lambda s: None)
+        self.assertEqual(len(n), 3)
+
+
 class Parallel(unittest.TestCase):
     def test_many_objects_summed_in_parallel(self):
         data = {f"runs/2026/12/05/{i}.json": run(0.01) for i in range(500)}

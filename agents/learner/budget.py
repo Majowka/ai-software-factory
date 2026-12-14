@@ -54,10 +54,26 @@ def retry(fn, tries=4, base=1.0, sleep=time.sleep):
         try:
             return fn()
         except (urllib.error.URLError, OSError) as ex:
+            # permanent errors (403/404/other 4xx) would only burn time: HTTPError is a URLError, so it is told apart here
+            code = getattr(ex, "code", None)
+            if isinstance(ex, urllib.error.HTTPError) and code not in (408, 429) and not (code and code >= 500):
+                raise
             if i == tries - 1:
                 raise
             print(f"retry {i + 1}/{tries - 1}: {ex}", file=sys.stderr)
             sleep(base * (2 ** i))
+
+
+def ratchet(spent, state, month):
+    """The month's spend only grows: a tick that could not read some objects must not lower what an earlier tick saw.
+    Intended side effect: a legitimately lower figure (a removed or corrected run object) is not taken until the month changes.
+    A stored value from another month is ignored."""
+    try:
+        if state.get("ai-factory/month") == month:
+            return max(spent, float(state.get("ai-factory/spent-usd", 0)))
+    except ValueError:
+        pass
+    return spent
 
 
 def day_usd(log, day, engine, workers=16):
@@ -188,12 +204,7 @@ def main(env=os.environ, now=None):
             except ValueError:
                 pass
     spent, days, incomplete = month_spend(log, now.date(), cache, engine)
-    # The month's spend only grows: a tick that could not read some objects must not lower what an earlier tick saw
-    try:
-        if state.get("ai-factory/month") == month:
-            spent = max(spent, float(state.get("ai-factory/spent-usd", 0)))
-    except ValueError:
-        pass
+    spent = ratchet(spent, state, month)
     pct = round(100.0 * spent / limit, 1) if limit > 0 else 100.0
     st, until = decide(spent, limit, warn_pct, margin, now)
     print(f"{engine} {month}: spent {spent:.2f} USD of {limit:.0f} ({pct}%): {st}" + (f", reported used up until {iso(until)}" if until else ""))
