@@ -898,6 +898,8 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
 # (agy's file token store, a base64 tar.gz) unpacked into the step's HOME. A used-up quota ("You have exhausted your
 # quota on this model", "model X is out of quota until <time>") closes llm-block-agy until that time (1 h otherwise).
 agy_quota_re='exhausted your quota|out of quota|individual quota reached|quota exceeded|RESOURCE_EXHAUSTED'
+# A refused Claude login is the failure to report when agy cannot take the task either (no reset fixes it)
+agy_blocked_auth() { [ -z "$claude_auth_refused" ] || { transient=auth; retry_after=0; echo "=== ${task}: ${claude_auth_refused}; reported as auth, not as quota ===" | tee -a "$log"; }; }
 run_agy() { # $1: note for the header
   local model raw err out agy_prompt agy_mark until_ts now_ts t s u ucache="${agy_usage_cache:-$HOME/.agy-usage.json}"
   model="$(pick AGY_MODEL '')"
@@ -906,7 +908,7 @@ run_agy() { # $1: note for the header
     echo "=== ${task}: Antigravity quota used up until $(date -u -d "@${until_ts}" '+%F %H:%M UTC'): not calling agy ===" | tee -a "$log"
     rc=75; transient=quota; retry_after=$(( until_ts - now_ts )); ran+=("agy (quota used up)")
     # Claude was refused its login (401), agy has no quota: the failure is the refused login, which no reset fixes
-    if [ -n "$claude_auth_refused" ]; then transient=auth; retry_after=0; echo "=== ${task}: ${claude_auth_refused}; reported as auth, not as quota ===" | tee -a "$log"; fi
+    agy_blocked_auth
     return
   fi
   # agy is a Go binary built for CPUs with PCLMULQDQ: without it it dies at once with SIGILL ("compiled with pclmul enabled, but this
@@ -956,7 +958,7 @@ run_agy() { # $1: note for the header
     if [ "$until_ts" -gt "$now_ts" ]; then
       llm_block_set agy "$until_ts" "agy usage below the reserve"
       echo "=== ${task}: Antigravity usage below the reserve: no task calls agy until $(date -u -d "@${until_ts}" '+%F %H:%M UTC') ===" | tee -a "$log"
-      rc=75; transient=quota; retry_after=$(( until_ts - now_ts )); ran+=("agy (usage below the reserve)")
+      rc=75; transient=quota; retry_after=$(( until_ts - now_ts )); ran+=("agy (usage below the reserve)"); agy_blocked_auth
       return
     fi
     local obs_min; obs_min="$(pick AGY_OBSERVE_MIN_5H_PCT 25)"
@@ -964,7 +966,7 @@ run_agy() { # $1: note for the header
       [ -n "$rt5" ] && r5="$(date -d "$rt5" +%s 2>/dev/null || echo 0)" || r5=0
       [ "$r5" -gt "$now_ts" ] || r5=$(( now_ts + 18000 ))
       echo "=== ${task}: Antigravity 5h usage below the observe reserve (${obs_min}%): skipping observe run until $(date -u -d "@${r5}" '+%F %H:%M UTC') ===" | tee -a "$log"
-      rc=75; transient=quota; retry_after=$(( r5 - now_ts )); ran+=("agy (observe reserve)")
+      rc=75; transient=quota; retry_after=$(( r5 - now_ts )); ran+=("agy (observe reserve)"); agy_blocked_auth
       return
     fi
   fi
