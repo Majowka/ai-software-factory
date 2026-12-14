@@ -37,6 +37,10 @@ resources:
   - role-run-learner.yaml
   - rolebinding-run-learner.yaml
   - serviceaccount-run-learner.yaml
+  - cronjob-claude-api-budget.yaml
+  - role-claude-api-budget.yaml
+  - rolebinding-claude-api-budget.yaml
+  - serviceaccount-claude-api-budget.yaml
   - role-webhook-replay.yaml
   - rolebinding-webhook-replay.yaml
   - serviceaccount-webhook-replay.yaml

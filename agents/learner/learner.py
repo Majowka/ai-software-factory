@@ -739,6 +739,18 @@ def render_candidates(d, today):
     return "\n".join(out).replace("<!--", "").replace("@", "")
 
 
+def render_budget(ann):
+    """Section of the daily report: month spend of claude-api (Lease claude-api-spend of budget.py). '' when there is none."""
+    try:
+        spent, limit, pct = float(ann["ai-factory/spent-usd"]), float(ann["ai-factory/limit-usd"]), float(ann["ai-factory/pct"])
+    except (KeyError, TypeError, ValueError):
+        return ""
+    st = ann.get("ai-factory/state", "ok")
+    flag = {"warn": " — OSTRZEŻENIE: ponad próg", "blocked": " — LIMIT WYCZERPANY: claude-api zablokowany do 1. dnia następnego miesiąca"}.get(st, "")
+    return (f"## Wydatki claude-api\n\nMiesiąc {safe(ann.get('ai-factory/month'))}: {spent:.2f} USD z {limit:.0f} USD ({pct:g}%){flag}. "
+            f"Stan z {safe(ann.get('ai-factory/updated'))}.")
+
+
 def k8s(method, path, body=None, ct="application/json"):
     sa = "/var/run/secrets/kubernetes.io/serviceaccount"
     req = urllib.request.Request("https://kubernetes.default.svc" + path, method=method,
@@ -803,6 +815,13 @@ def main(env=os.environ, now=None):
         perf = perf_stats([e for e in entries if not excluded(e, registry)], now_utc(now), incomplete=bool(capped))
         report += "\n\n" + render_perf(perf)
         extra = bug_issues(perf)
+        try:
+            lease = k8s("GET", f"/apis/coordination.k8s.io/v1/namespaces/{ns}/leases/claude-api-spend")
+            budget_md = render_budget((lease.get("metadata") or {}).get("annotations") or {})
+            if budget_md:
+                report += "\n\n" + budget_md
+        except Exception as ex:  # fail-open: no section without the lease
+            print(f"claude-api spend lease unreadable: {type(ex).__name__}", file=sys.stderr)
         if d["runs"]:
             note = llm_analysis(report, env=env)
             if note:
