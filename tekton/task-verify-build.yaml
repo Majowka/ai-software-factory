@@ -417,6 +417,11 @@ spec:
           review_minutes="${SELF_REVIEW_MINUTES:-6}"; review_calls=15
           local big_lines big_files
           big_lines="$(git diff --cached --numstat "$diff_base" -- . ':(exclude,glob)**/*.lock' ':(exclude,glob)**/*-lock.json' ':(exclude,glob)**/*-lock.yaml' ':(exclude,glob)**/*.generated.*' ':(exclude,glob)**/openapi.json' | awk '{a+=$1+$2} END{print a+0}')"
+          # 1:1 swaps of colour classes are left out (diff_mechanical_lines, regression-test.sh)
+          if declare -F diff_mechanical_lines >/dev/null; then
+            git diff --cached "$diff_base" -- . ':(exclude,glob)**/*.generated.*' > /workspace/self-review-size.diff
+            big_lines=$((big_lines - $(diff_mechanical_lines /workspace/self-review-size.diff)))
+          fi
           big_files="$(git diff --cached --name-only "$diff_base" -- . ':(exclude,glob)**/*.lock' ':(exclude,glob)**/*-lock.json' ':(exclude,glob)**/*-lock.yaml' ':(exclude,glob)**/*.generated.*' ':(exclude,glob)**/openapi.json' | wc -l)"
           if [ "$big_lines" -gt "${SELF_REVIEW_BIG_LINES:-250}" ] || [ "$big_files" -gt "${SELF_REVIEW_BIG_FILES:-6}" ]; then
             export AGENT_MODEL_MIN_SONNET=1; [ "$review_minutes" -ge 10 ] || review_minutes=10; review_calls=30

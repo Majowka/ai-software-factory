@@ -9,6 +9,7 @@ ok() { echo "ok: $*"; }
 awk '/^review_diff_size\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$repo_root/agents/agent-config/agent-run.sh" > "$w/fn.sh"
 [ -s "$w/fn.sh" ] || fail "review_diff_size not found"
 . "$w/fn.sh"
+. "$repo_root/agents/agent-config/regression-test.sh"
 mk() { # <file> <changed lines> <path...>
   local f="$1" n="$2"; shift 2; : > "$f"
   local p i
@@ -45,4 +46,18 @@ mkh 'diff --git a/frontend/src/Alerts.tsx b/frontend/src/Alerts.tsx'; [ "$(revie
 ok "spaces, quotes, rename source, Cargo/pom/gitlab-ci, factory code: default; plain source: S"
 printf 'diff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ\n' > "$w/h"
 [ -z "$(review_diff_size "$w/h")" ] && ok "binary change: default" || fail "binary change got S"
+# colour class swaps (mm token refactors) are not counted; anything else on the line is
+swap() { # <file> <pairs> <path> <old> <new>
+  local i; { printf 'diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n' "$3" "$3" "$3" "$3"; for ((i = 0; i < $2; i++)); do printf '%s\n' "-$4"; done; for ((i = 0; i < $2; i++)); do printf '%s\n' "+$5"; done; } > "$1"
+}
+swap "$w/s1" 200 frontend/src/A.tsx '  <p className="p-2 text-gray-500 dark:text-gray-400">x</p>' '  <p className="p-2 text-muted-foreground">x</p>'
+[ "$(diff_mechanical_lines "$w/s1")" = 400 ] && [ "$(review_diff_size "$w/s1")" = S ] && ok "200 class swaps: not counted, S" || fail "class swaps: $(diff_mechanical_lines "$w/s1")"
+swap "$w/s2" 200 frontend/src/A.ts "  info: 'bg-blue-100 text-blue-800'," "  info: 'bg-primary/10 text-primary',"
+[ "$(diff_mechanical_lines "$w/s2")" = 400 ] && ok "class map in single quotes: swap" || fail "class map"
+swap "$w/s3" 200 frontend/src/A.tsx '  <p className="text-gray-500" onClick={save}>x</p>' '  <p className="text-primary" onClick={drop}>x</p>'
+[ "$(diff_mechanical_lines "$w/s3")" = 0 ] && [ -z "$(review_diff_size "$w/s3")" ] && ok "a code change on the line counts" || fail "code change skipped"
+swap "$w/s4" 200 frontend/src/api.ts "  get('/api/text-old')" "  get('/api/text-new')"
+[ "$(diff_mechanical_lines "$w/s4")" = 0 ] && ok "a path string is not a class list" || fail "path swap"
+swap "$w/s5" 200 backend/app.py '  x = "text-gray-500"' '  x = "text-primary"'
+[ "$(diff_mechanical_lines "$w/s5")" = 0 ] && ok "only .ts/.tsx/.js/.jsx" || fail "python swap"
 echo "review-size-test: all ok"
