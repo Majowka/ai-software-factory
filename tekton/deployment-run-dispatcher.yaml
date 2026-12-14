@@ -47,7 +47,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: run-dispatcher
-  namespace: agents
+  namespace: ai-factory
 spec:
   replicas: 1
   strategy:

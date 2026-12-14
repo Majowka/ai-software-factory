@@ -791,7 +791,7 @@ def main(env=os.environ, now=None):
     today = (now or dt.datetime.now(dt.timezone.utc)).date()
     days, min_tasks, min_n = int(env.get("WINDOW_DAYS", 28)), int(env.get("MIN_TASKS", 3)), int(env.get("MIN_N", 10))
     log = RunLog(env["RUN_LOG_URL"], env["RUN_LOG_ACCESS_KEY_ID"], env["RUN_LOG_SECRET_ACCESS_KEY"], env.get("RUN_LOG_REGION", "auto"))
-    ns = env.get("NAMESPACE", "agents")
+    ns = env.get("NAMESPACE", "ai-factory")
     registry, dry = [], env.get("DRY_RUN", "true") == "true"
     try:
         cm = k8s("GET", f"/api/v1/namespaces/{ns}/configmaps/run-learner-registry")

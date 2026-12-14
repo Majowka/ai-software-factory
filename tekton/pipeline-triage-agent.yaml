@@ -2,7 +2,7 @@ apiVersion: tekton.dev/v1
 kind: Pipeline
 metadata:
   name: triage-agent
-  namespace: agents
+  namespace: ai-factory
 spec:
   description: >-
     Triage of an issue: a comment `@ai triage` (later also the Triage column of the board). The agent reads the issue and

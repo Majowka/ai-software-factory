@@ -2,7 +2,7 @@ apiVersion: triggers.tekton.dev/v1beta1
 kind: EventListener
 metadata:
   name: new-issue
-  namespace: agents
+  namespace: ai-factory
 spec:
   serviceAccountName: issue-agent-listener
   triggers:

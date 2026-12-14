@@ -5,7 +5,7 @@ apiVersion: v1
 kind: ResourceQuota
 metadata:
   name: agent-runs
-  namespace: agents
+  namespace: ai-factory
 spec:
   hard:
     pods: "4"

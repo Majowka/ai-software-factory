@@ -163,7 +163,7 @@ def main(env=os.environ, now=None):
     warn_pct = float(env.get("BUDGET_WARN_PCT", "80"))
     margin = float(env.get("BUDGET_MARGIN_USD", "0"))
     dry = env.get("DRY_RUN", "true") == "true"
-    ns = env.get("NAMESPACE", "agents")
+    ns = env.get("NAMESPACE", "ai-factory")
     log = learner.RunLog(env["RUN_LOG_URL"], env["RUN_LOG_ACCESS_KEY_ID"], env["RUN_LOG_SECRET_ACCESS_KEY"], env.get("RUN_LOG_REGION", "auto"))
     month = f"{now:%Y-%m}"
     state = {} if dry and not os.path.exists("/var/run/secrets/kubernetes.io/serviceaccount/token") else read_state(ns)

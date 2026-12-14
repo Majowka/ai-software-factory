@@ -2,7 +2,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: claude-api-budget
-  namespace: agents
+  namespace: ai-factory
 rules:
   # Its own spend Lease and its run-note Lease (reconcile turns the note into llm-block-claude-api: the lease guard lets only run-dispatcher
   # write llm-block-*). `create` cannot be limited by name.

@@ -2,7 +2,7 @@ apiVersion: tekton.dev/v1
 kind: Task
 metadata:
   name: report-failure
-  namespace: agents
+  namespace: ai-factory
 spec:
   description: >-
     Comments on the issue or pull request that the run failed, with the name of the PipelineRun. Meant for the finally

@@ -17,7 +17,7 @@ apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: run-pruner
-  namespace: agents
+  namespace: ai-factory
 spec:
   schedule: "*/15 * * * *"
   concurrencyPolicy: Forbid

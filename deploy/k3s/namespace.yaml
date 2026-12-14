@@ -1,7 +1,7 @@
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: agents
+  name: ai-factory
   labels:
     # Binds the Lease guard (tekton/lease-guard) to this namespace only
     ai-factory/lease-guard: "true"

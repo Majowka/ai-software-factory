@@ -2,7 +2,7 @@ apiVersion: triggers.tekton.dev/v1beta1
 kind: TriggerBinding
 metadata:
   name: pr-review-comment
-  namespace: agents
+  namespace: ai-factory
 spec:
   params:
     - name: event-id

@@ -8,7 +8,7 @@ fail=0
 ok() { echo "ok   $*"; }
 bad() { echo "FAIL $*"; fail=1; }
 
-export WEBHOOK_REPLAY_LIB=1 WORK_DIR="$w/work" NAMESPACE=agents FACTORY_REPO_IDS="100,200" DRY_RUN=false EL_LIVE_URL=""
+export WEBHOOK_REPLAY_LIB=1 WORK_DIR="$w/work" NAMESPACE=ai-factory FACTORY_REPO_IDS="100,200" DRY_RUN=false EL_LIVE_URL=""
 source "$repo_root/agents/webhook-replay/webhook-replay.sh"
 now="$(date +%s)"
 iso() { date -u -d "@$(( now + $1 ))" +%FT%TZ; }
@@ -44,7 +44,7 @@ runs_annotations='["gb","factory-123-1",""]'
 kapi() { # METHOD PATH OUT [args]
   echo "$1 $2" >> "$w/k8s.log"
   case "$1 $2" in
-    "GET /api/v1/namespaces/agents/configmaps/webhook-replay-state")
+    "GET /api/v1/namespaces/ai-factory/configmaps/webhook-replay-state")
       [ -s "$w/cm.json" ] || { echo '{}' > "$3"; echo 404; return; }; cp "$w/cm.json" "$3"; echo 200 ;;
     "GET /apis/tekton.dev/v1/"*)
       jq -n --argjson a "$runs_annotations" '{metadata: {}, items: [$a[] | {metadata: {annotations: {"ai-factory/delivery": .}}}] }' > "$3"; echo 200 ;;
@@ -132,7 +132,7 @@ tick > "$w/out7.txt" 2>&1
 
 reset; base_deliveries > "$w/deliveries.jsonl"; rm -f "$w/cm.json"
 tick > "$w/out8.txt" 2>&1
-[ "$(posts)" = 0 ] && grep -q '^POST /api/v1/namespaces/agents/configmaps$' "$w/k8s.log" && ok "first tick: creates its state, replays nothing" || bad "first tick wrong"
+[ "$(posts)" = 0 ] && grep -q '^POST /api/v1/namespaces/ai-factory/configmaps$' "$w/k8s.log" && ok "first tick: creates its state, replays nothing" || bad "first tick wrong"
 
 reset; base_deliveries > "$w/deliveries.jsonl"; std_state
 MAX_REPLAYS=1 tick > "$w/out9.txt" 2>&1

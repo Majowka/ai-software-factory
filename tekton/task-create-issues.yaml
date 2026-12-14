@@ -2,7 +2,7 @@ apiVersion: tekton.dev/v1
 kind: Task
 metadata:
   name: create-issues
-  namespace: agents
+  namespace: ai-factory
 spec:
   description: >-
     Validates the task list written by the requirements agent, adds it to the plan kept in the state comment of the

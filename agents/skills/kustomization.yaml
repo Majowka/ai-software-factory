@@ -1,7 +1,7 @@
 # Builds the requirements-skill and code-review-skill ConfigMaps from the SKILL.md files: kubectl apply -k agents/skills
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: agents
+namespace: ai-factory
 generatorOptions:
   disableNameSuffixHash: true
 configMapGenerator:

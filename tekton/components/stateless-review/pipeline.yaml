@@ -3,7 +3,7 @@ apiVersion: tekton.dev/v1
 kind: Pipeline
 metadata:
   name: pr-review-agent
-  namespace: agents
+  namespace: ai-factory
 spec:
   description: 'Technical review of any open pull request, started by an `@ai review` comment (mode observe: started by the trigger pr-auto-review for a person''s pull request in REVIEW_AUTO_REPOS; the review only logs its verdict, nothing is posted). Read-only: the agent reads the diff and the repository with the code-review skill; the pipeline posts one PR review with inline comments on the diff, requesting changes when there is a blocker (approve only where agent-config review.env allows it, off by default). Nothing is committed or pushed. Mode auto: the independent review before auto-merge, started by issue-agent and issue-comment-agent (event factory_review, review-gate.sh in agent-config) on another engine than the implementation, with only the linked issue as context; it turns auto-merge on or starts one fix round (review-publish.sh).'
   params:

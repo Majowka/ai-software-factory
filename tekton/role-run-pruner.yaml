@@ -2,7 +2,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: run-pruner
-  namespace: agents
+  namespace: ai-factory
 rules:
   # list and delete finished runs; patch: the annotation ai-factory/run-log once a run is in the run log
   - apiGroups:

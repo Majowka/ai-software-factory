@@ -2,7 +2,7 @@ apiVersion: triggers.tekton.dev/v1beta1
 kind: TriggerTemplate
 metadata:
   name: triage
-  namespace: agents
+  namespace: ai-factory
 spec:
   params:
     - name: event-type
