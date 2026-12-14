@@ -60,4 +60,12 @@ swap "$w/s4" 200 frontend/src/api.ts "  get('/api/text-old')" "  get('/api/text-
 [ "$(diff_mechanical_lines "$w/s4")" = 0 ] && ok "a path string is not a class list" || fail "path swap"
 swap "$w/s5" 200 backend/app.py '  x = "text-gray-500"' '  x = "text-primary"'
 [ "$(diff_mechanical_lines "$w/s5")" = 0 ] && ok "only .ts/.tsx/.js/.jsx" || fail "python swap"
+# only colour classes may differ: layout, size or visibility changes next to them count
+for pair in 'hidden text-red-500|block text-red-500' 'p-2 text-gray-500|p-8 text-primary' 'text-sm text-gray-500|text-xl text-primary' 'border-2 border-gray-200|border-4 border-border' 'text-gray-500|text-primary hidden' 'text-left|text-right'; do
+  swap "$w/s6" 3 frontend/src/A.tsx "  <p className=\"${pair%|*}\">x</p>" "  <p className=\"${pair#*|}\">x</p>"
+  [ "$(diff_mechanical_lines "$w/s6")" = 0 ] || fail "not a colour swap: $pair"
+done
+ok "layout, size and visibility changes count"
+swap "$w/s7" 3 frontend/src/A.tsx '  <p className="p-2 hover:bg-gray-100 border-b border-slate-200 dark:border-slate-700">x</p>' '  <p className="p-2 hover:bg-muted border-b border-border">x</p>'
+[ "$(diff_mechanical_lines "$w/s7")" = 6 ] && ok "variants and opacity: colour swap" || fail "variant swap"
 echo "review-size-test: all ok"

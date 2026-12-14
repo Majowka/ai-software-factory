@@ -36,28 +36,37 @@ REGRESSION_TEST_RULES="This issue is a bug. Before changing the code, find the r
 diff_mechanical_lines() {
   [ -s "$1" ] || { echo 0; return 0; }
   awk '
-    function classy(s,   n, t, i, tw) {
-      n = split(s, t, " "); if (!n) return 0
+    # rest(list): the list without its colour classes (kept, in order: everything else); -1 = not a class list
+    function rest(s,   n, t, i, out) {
+      n = split(s, t, " "); if (!n) return -1
+      out = ""
       for (i = 1; i <= n; i++) {
-        if (t[i] !~ /^[a-z0-9!&\[-][]a-z0-9:\/\[().%!_&>=*#,-]*$/ || t[i] ~ /^\// || index(t[i], "//")) return 0
-        if (t[i] ~ /^([^ ]*:)?!?-?(bg|text|border|ring|fill|stroke|from|to|via|shadow|outline|divide|placeholder|accent|caret|decoration)-/) tw = 1
+        if (t[i] !~ /^[a-z0-9!&\[-][]a-z0-9:\/\[().%!_&>=*#,-]*$/ || t[i] ~ /^\// || index(t[i], "//")) return -1
+        if (t[i] ~ colour) hit = 1; else out = out " " t[i]
       }
-      return tw + 0
+      return out
     }
-    function norm(s,   out, q) {
-      out = ""; hit = 0
+    function norm(s,   out, q, r, had) {
+      out = ""; had = 0
       while (match(s, re)) {
         q = substr(s, RSTART + 1, RLENGTH - 2)
-        if (classy(q)) { out = out substr(s, 1, RSTART - 1) "Q"; hit = 1 } else out = out substr(s, 1, RSTART + RLENGTH - 1)
-        s = substr(s, RSTART + RLENGTH)
+        start = RSTART; len = RLENGTH
+        hit = 0; r = rest(q)
+        if (r != -1 && hit) { out = out substr(s, 1, start - 1) "Q{" r "}"; had = 1 } else out = out substr(s, 1, start + len - 1)
+        s = substr(s, start + len)
       }
+      hit = had
       return out s
     }
     function flush(   i, a, h) {
       if (nm == np) for (i = 1; i <= nm; i++) { a = norm(M[i]); h = hit; if (a == norm(P[i]) && h && hit) n += 2 }
       nm = 0; np = 0
     }
-    BEGIN { re = "\"[^\"]*\"|\047[^\047]*\047|\140[^\140]*\140" }
+    BEGIN {
+      re = "\"[^\"]*\"|\047[^\047]*\047|\140[^\140]*\140"
+      # a colour utility: prefix + palette shade, plain colour or theme token (not text-sm, border-2, shadow-lg)
+      colour = "^([^ ]*:)?!?(bg|text|border(-[trblxy])?|ring|fill|stroke|from|to|via|shadow|outline|divide|placeholder|accent|caret|decoration)-((slate|gray|zinc|neutral|stone|swiss|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-[0-9]+|white|black|transparent|current|inherit|(primary|secondary|muted|accent|destructive|success|warning|info|danger|foreground|background|card|popover|border|input|ring|surface|sidebar|chart)(-[a-z0-9]+)*)(\\/[0-9]+)?!?$"
+    }
     /^diff --git / { flush(); inhunk = 0; code = ($NF ~ /\.(tsx|jsx|ts|js)$/); next }
     /^@@/ { flush(); inhunk = 1; next }
     !inhunk || !code { next }
