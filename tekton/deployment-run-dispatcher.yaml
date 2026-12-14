@@ -158,7 +158,7 @@ spec:
             # Free (0): nothing is written, the block ends by itself at its until (the resetsAt it was closed with).
             leases_path="/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases"
             source "${LLM_BLOCK_SH:-/reconcile/llm-block.sh}"
-            source /config/free-egress-routing.sh
+            [ -r /config/free-egress-routing.sh ] && source /config/free-egress-routing.sh
             set_gate() {
               [ "$2" = 0 ] && return 0
               llm_block_write "$1" "$2" "$3" run-dispatcher && echo "$(date -u +%FT%TZ) $1 quota gate closed until $(date -u -d "@$2" +%FT%TZ) ($3)"
@@ -214,7 +214,7 @@ spec:
                   requested: (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp),
                   pending: (.spec.status == "PipelineRunPending"), done: (.status.completionTime != null),
                   egress_ip: (.metadata.annotations["ai-factory/egress-ip"] // ""),
-                  route_free: ((.metadata.annotations["ai-factory/issue-labels"] // "false") == "true"),
+                  route_free: ((.metadata.annotations["ai-factory/free-egress"] // "false") == "true"),
                   started: ((.status.startTime // "") | fromdateiso8601? // 0),
                   not_before: ((.metadata.annotations["ai-factory/not-before"] // "") | fromdateiso8601? // 0),
                   key: (if ($p.mode // "") != "observe" and ($p["repo-full-name"] // "") != "" and (($p.issue // $p["pr-number"] // "") != "")
