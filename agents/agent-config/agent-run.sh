@@ -91,6 +91,24 @@ if [ -f /config/regression-test.sh ]; then source /config/regression-test.sh; is
 size=""
 if declare -F factory_size >/dev/null; then size="$(factory_size 2>/dev/null | cut -d' ' -f1 | tr '[:lower:]' '[:upper:]')" || size=""; fi
 case "$size" in S|M|L) ;; *) size="" ;; esac
+# review_diff_size <diff file>: "S" for a small, low-risk diff, empty otherwise. The independent review of a pull request had no
+# size unless a person set one (`@ai size`), so CLAUDE_MODEL_REVIEW_S (Haiku) never applied and every review ran on Sonnet
+# (mm 2026-12-14: 3 of 3 checked reviews of tiny token refactors). Small = at most REVIEW_SMALL_MAX_LINES (250) changed lines in at most
+# REVIEW_SMALL_MAX_FILES (6) files, none of them a manifest, lock file, build / CI / container file, migration or a path about
+# auth, security or secrets (the same classes verify-build raises to Sonnet for).
+review_diff_size() {
+  [ -s "$1" ] || return 0
+  awk -v ml="${REVIEW_SMALL_MAX_LINES:-250}" -v mf="${REVIEW_SMALL_MAX_FILES:-6}" '
+    /^diff --git / { files++; p=$NF; sub(/^b\//, "", p)
+      if (p ~ /(^|\/)(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|requirements[^\/]*\.txt|go\.(mod|sum)|pyproject\.toml|poetry\.lock|uv\.lock|Dockerfile[^\/]*|Makefile|tailwind\.config\.[a-z]+|vite\.config\.[a-z]+|tsconfig[^\/]*\.json)$/ \
+        || p ~ /(^|\/)(\.github|\.factory|\.devcontainer|migrations|alembic)\// || p ~ /(auth|security|secret|permission|rbac|crypto)/) risky=1; next }
+    /^(\+\+\+|---) / { next }
+    /^[+-]/ { lines++ }
+    END { if (files > 0 && !risky && files <= mf && lines <= ml) print "S" }' "$1"
+}
+if [ -z "$size" ] && [ "$task" = REVIEW ] && [ "${AGENT_ROUTE_TAG:-}" != SELF ] && [ "${REVIEW_SIZE_FROM_DIFF:-on}" = on ]; then
+  size="$(review_diff_size /workspace/pr.diff 2>/dev/null || true)"
+fi
 scope=""
 if [ -n "$size" ] && declare -F factory_size_scope >/dev/null; then scope="$(factory_size_scope 2>/dev/null)" || scope=""; fi
 pick() {
