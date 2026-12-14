@@ -18,7 +18,7 @@ spec:
   jobTemplate:
     spec:
       backoffLimit: 0
-      activeDeadlineSeconds: 480
+      activeDeadlineSeconds: 540
       template:
         spec:
           serviceAccountName: claude-api-budget

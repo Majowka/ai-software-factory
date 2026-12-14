@@ -17,6 +17,7 @@ The run log lags a run by up to ~15 min (run-pruner), so the limit can be oversh
 (default 0) lowers the trigger. Environment: RUN_LOG_URL, RUN_LOG_ACCESS_KEY_ID, RUN_LOG_SECRET_ACCESS_KEY, RUN_LOG_REGION, NAMESPACE,
 BUDGET_USD (100), BUDGET_WARN_PCT (80), BUDGET_MARGIN_USD (0), BUDGET_ENGINE (claude-api), DRY_RUN (true: print only).
 """
+import concurrent.futures
 import datetime as dt
 import json
 import os
@@ -46,19 +47,22 @@ def engine_usd(entry, engine="claude-api"):
     return total
 
 
-def day_usd(log, day, engine):
-    """(usd, complete). complete is False when an object could not be read: the day is then not cached and is read again next tick."""
-    total, complete = 0.0, True
-    for key in log.list_keys(f"runs/{day:%Y}/{day:%m}/{day:%d}/"):
+def day_usd(log, day, engine, workers=16):
+    """(usd, complete). complete is False when an object could not be read: the day is then not cached and is read again next tick.
+    Objects are read in parallel: the first tick of a month reads a few thousand (sequentially it ran past the job's deadline, 2026-12-14)."""
+    keys = log.list_keys(f"runs/{day:%Y}/{day:%m}/{day:%d}/")
+
+    def one(key):
         try:
             e = log.get_json(key)
-        except (urllib.error.URLError, ValueError) as ex:
+        except (urllib.error.URLError, ValueError, OSError) as ex:
             print(f"skipped {key}: {ex}", file=sys.stderr)
-            complete = False
-            continue
-        if isinstance(e, dict):
-            total += engine_usd(e, engine)
-    return round(total, 4), complete
+            return None
+        return engine_usd(e, engine) if isinstance(e, dict) else 0.0
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        parts = list(pool.map(one, keys))
+    return round(sum(p for p in parts if p is not None), 4), all(p is not None for p in parts)
 
 
 def month_spend(log, today, cache, engine="claude-api"):
