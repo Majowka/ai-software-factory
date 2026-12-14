@@ -625,6 +625,17 @@ classify_failure() {
   elif grep -qiE "$rate_re" "$1"; then transient=rate-limit
   elif grep -qiE "$provider_re" "$1"; then transient=provider; fi
 }
+# free_block_key <engine key>: the name of the usage-limit block. The free model refuses per public IP (probe of
+# 2026-12-14: every Sysclay worker has its own, all refused, while the LDC and KRA addresses answered), so its block is
+# kept per IP the pod leaves from. No answer about the IP: the one block of the engine. It never moves a run.
+free_block_key() {
+  local ip=""
+  if [ "$1" = opencode-free ]; then
+    ip="$(curl -sf4 --max-time 5 "$(pick OPENCODE_FREE_IP_URL https://api.ipify.org)" 2>/dev/null || true)"
+    [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || ip=""
+  fi
+  printf '%s%s' "$1" "${ip:+-${ip//./-}}"
+}
 run_opencode() { # $1: note for the header
   local model variant attempt=0 out deadline left wait until_ts now_ts key="${oc_key:-opencode}" free_env=()
   local AGENT_STALL_MINUTES="${AGENT_STALL_MINUTES:-30}"
@@ -639,7 +650,8 @@ run_opencode() { # $1: note for the header
     free_env=(-u OPENCODE_API_KEY "OPENCODE_CONFIG_CONTENT={\"small_model\":\"${model}\"}")
   fi
   # Usage limit used up (another task saw it): do not call OpenCode before the reset
-  until_ts="$(llm_block_until "$key")"; now_ts="$(date +%s)"
+  local block_key; block_key="$(free_block_key "$key")"
+  until_ts="$(llm_block_until "$block_key")"; now_ts="$(date +%s)"
   if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -gt "$now_ts" ]; then
     echo "=== ${task}: OpenCode usage limit used up until $(date -u -d "@${until_ts}" '+%F %H:%M UTC'): not calling it ===" | tee -a "$log"
     run_note activity "${t_note}: OpenCode usage limit used up until $(date -u -d "@${until_ts}" '+%F %H:%M UTC')"
@@ -702,12 +714,14 @@ run_opencode() { # $1: note for the header
   # Used-up usage limit: no task calls OpenCode until the reset; when the reset is unknown, one task tries again
   # after LLM_QUOTA_PROBE_SECONDS (an hour)
   if [ "$transient" = quota ]; then
-    # The free model refuses per node / IP (mm 2026-12-09/10: 2 refusals on worker-3 while worker-1 and -2 still answered), so its
-    # block is short: the next task probes again after LLM_QUOTA_PROBE_SECONDS_FREE (5 min) instead of 14 of 17 runs skipping it for an hour
-    probe="${LLM_QUOTA_PROBE_SECONDS:-3600}"; [ "$key" != opencode-free ] || probe="$(pick LLM_QUOTA_PROBE_SECONDS_FREE 300)"
+    # The free model refuses per IP: its block names the IP (free_block_key) and lasts LLM_QUOTA_PROBE_SECONDS_FREE (1 h).
+    # Without the IP the block is for every node, so it stays short (5 min).
+    probe="${LLM_QUOTA_PROBE_SECONDS:-3600}"
+    if [ "$block_key" = opencode-free ]; then probe=300
+    elif [ "$key" = opencode-free ]; then probe="$(pick LLM_QUOTA_PROBE_SECONDS_FREE 3600)"; fi
     until_ts=$(( $(date +%s) + ( retry_after > 0 ? retry_after : probe ) ))
-    llm_block_set "$key" "$until_ts" "usage limit used up"
-    echo "OpenCode usage limit used up: no task calls it until $(date -u -d "@${until_ts}" '+%F %H:%M UTC')" | tee -a "$log"
+    llm_block_set "$block_key" "$until_ts" "usage limit used up"
+    echo "OpenCode usage limit used up (${block_key}): no task calls it until $(date -u -d "@${until_ts}" '+%F %H:%M UTC')" | tee -a "$log"
   fi
 }
 # claude_usage FILE: Claude Code's usage warnings ("You've used 62% of your session limit · resets 3pm",
