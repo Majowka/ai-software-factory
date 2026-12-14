@@ -1,6 +1,6 @@
 {
   "permissions": {
-    "allow": ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Skill", "Task", "TodoWrite", "LSP"],
+    "allow": ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Skill", "TodoWrite", "LSP"],
     "deny": [
       "Bash(git commit:*)",
       "Bash(git push:*)",
@@ -10,7 +10,20 @@
       "TaskOutput",
       "TaskStop",
       "WebFetch",
-      "WebSearch"
+      "WebSearch",
+      "Agent",
+      "CronCreate",
+      "CronDelete",
+      "CronList",
+      "DesignSync",
+      "EnterWorktree",
+      "ExitWorktree",
+      "ListAgents",
+      "NotebookEdit",
+      "ReportFindings",
+      "ScheduleWakeup",
+      "SendMessage",
+      "Workflow"
     ]
   },
   "hooks": {

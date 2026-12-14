@@ -66,6 +66,10 @@ for cmd in ("sleep 240", "go test ./... && sleep 5"):
     assert any(cl_denied(c) for c in split(cmd)), f"claude-settings.json: allowed {cmd!r}"
 # Claude Code matches a wildcard rule against segments of the command cut at | only (checked with 2.1.335 and a mock API): `cat *.go`
 # refused a whole heredoc `cat >> x.go <<EOF ... EOF; grep ... y.go` and `head -20; grep ... *.go | head`, with no reason given.
+# Tools no factory task uses: a bare name in deny takes the definition out of every request (they were 83% of the tool schema, ~19k tokens per call)
+for tool in ("Agent", "CronCreate", "CronDelete", "CronList", "DesignSync", "EnterWorktree", "ExitWorktree", "ListAgents", "NotebookEdit", "ReportFindings", "ScheduleWakeup", "SendMessage", "Workflow"):
+    assert tool in cl["deny"], f"claude-settings.json: {tool} not denied"
+    assert tool not in cl["allow"], f"claude-settings.json: {tool} allowed and denied"
 # Source prints are refused by the PreToolUse hook instead (tested below), so no such rule may be in the Claude deny list.
 assert not [x for x in cl_deny if re.match(r"(cat|head|tail|nl|sed)\b", x)], cl_deny
 for cmd in allowed:
