@@ -780,7 +780,7 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
     eng_name="claude-api"; slot_key="claude-api"
     auth_env=(-u CLAUDE_CODE_OAUTH_TOKEN)
   fi
-  claude_limited=""
+  claude_limited=""; claude_auth_refused=""
   # Only the tasks that change code run tests in the session (deny-full-suite.sh)
   if policy_has "$task" tests; then targeted_tests=1; else targeted_tests=""; fi
   # Language-server plugins of the image (manifests for gopls, pyright, typescript-language-server): the LSP tool of Claude Code
@@ -869,7 +869,7 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
   llm_slot_release
   used="${eng_name} ${model}"; ran+=("$used")
   # Usage / rate limit of the subscription, overloaded API, refused token
-  limit_re='usage limit|rate[ _-]?limit|limit reached|hit your ([a-z0-9-]+ )?limit|limit will reset|API Error: (401|403|429|529)|overloaded|authentication_error|invalid (api key|bearer token)|OAuth token (has )?(expired|revoked)|credit balance'
+  limit_re='Token exchange failed|usage limit|rate[ _-]?limit|limit reached|hit your ([a-z0-9-]+ )?limit|limit will reset|API Error: (401|403|429|529)|overloaded|authentication_error|invalid (api key|bearer token)|OAuth token (has )?(expired|revoked)|credit balance'
   if [ "$rc" -ne 124 ] && { [ "$rc" -ne 0 ] || [ "$(wc -c < "$out")" -lt 500 ]; } && grep -qiE "$limit_re" "$out"; then
     claude_limited="exit ${rc}"
     if grep -qiE "$auth_refused_re" "$out"; then claude_auth_refused="${eng_name}: login refused"; fi

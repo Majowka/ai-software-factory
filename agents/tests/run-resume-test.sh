@@ -238,7 +238,6 @@ if grep -qE '(^|[^{"A-Za-z_])\$(end|def|if|then|elif|else|as|reduce|foreach|try|
   fail "resume.sh uses a jq 1.6 keyword as a variable name"
 fi
 ok "resume.sh: no jq keyword used as a variable name"
-echo "all run-resume tests passed"
 
 # --- class auth (a refused login is no quota and is never resumed; mm#7563) -----------------------------------------
 auth_plan="$(resume_plan auth 0 pr-comment-agent 0)"
@@ -247,3 +246,8 @@ auth_plan="$(resume_plan auth 0 pr-comment-agent 0)"
 ok "class auth: no resume"
 echo "$(resume_reason auth)" | grep -q "HTTP 401" || fail "resume_reason auth"
 ok "class auth: reason in words"
+grep -q 'Token exchange failed' "$repo_root/agents/agent-config/agent-run.sh" && grep -q 'transient=auth' "$repo_root/agents/agent-config/agent-run.sh" || fail "agent-run.sh must map a refused login to transient=auth"
+ok "agent-run.sh: refused login -> transient=auth"
+grep -q '== "auth"' "$repo_root/agents/agent-config/run-log.sh" || fail "run-log.sh must have class auth"
+ok "run-log.sh: class auth"
+echo "all run-resume tests passed"
