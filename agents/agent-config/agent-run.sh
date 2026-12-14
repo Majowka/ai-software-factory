@@ -106,6 +106,7 @@ review_diff_size() {
       if ($0 ~ /"/ || $0 ~ /(^|[\/ ])(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|requirements[^\/ ]*\.txt|go\.(mod|sum)|pyproject\.toml|poetry\.lock|uv\.lock|Cargo\.(toml|lock)|pom\.xml|build\.gradle(\.kts)?|Gemfile(\.lock)?|Dockerfile[^\/ ]*|Makefile|\.gitlab-ci\.yml|tailwind\.config\.[a-z]+|vite\.config\.[a-z]+|tsconfig[^\/ ]*\.json)( |$)/ \
         || $0 ~ /\/(\.github|\.factory|\.devcontainer|migrations|alembic|agents|tekton|secrets)\// || $0 ~ /(auth|security|secret|permission|rbac|crypto)/) risky = 1
       next }
+    /^(Binary files |GIT binary patch)/ { risky = 1; next }
     /^@@/ { inhunk = 1; next }
     !inhunk { next }
     /^[+-]/ { lines++ }

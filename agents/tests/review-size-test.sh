@@ -43,4 +43,6 @@ for p in Cargo.toml Cargo.lock pom.xml .gitlab-ci.yml agents/agent-config/agent-
 done
 mkh 'diff --git a/frontend/src/Alerts.tsx b/frontend/src/Alerts.tsx'; [ "$(review_diff_size "$w/h")" = S ] || fail "plain source file"
 ok "spaces, quotes, rename source, Cargo/pom/gitlab-ci, factory code: default; plain source: S"
+printf 'diff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ\n' > "$w/h"
+[ -z "$(review_diff_size "$w/h")" ] && ok "binary change: default" || fail "binary change got S"
 echo "review-size-test: all ok"
