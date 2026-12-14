@@ -874,7 +874,7 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
     claude_limited="exit ${rc}"
     if grep -qiE "$auth_refused_re" "$out"; then claude_auth_refused="${eng_name}: login refused"; fi
     # Said as a transient cause (the failure comment names it, the run may be resumed after the reset); a refused token is no such cause
-    if [ -z "$transient" ] && ! grep -qiE 'authentication_error|invalid (api key|bearer token)|OAuth token (has )?(expired|revoked)|API Error: (401|403)' "$out"; then
+    if [ -z "$transient" ] && ! grep -qiE "$auth_refused_re" "$out"; then
       if grep -qiE 'API Error: (429|529)|overloaded|rate[ _-]?limit' "$out" && ! grep -qiE 'usage limit|hit your ([a-z0-9-]+ )?limit|limit reached|limit will reset' "$out"; then transient=rate-limit
       else transient=quota; retry_after="$(reset_seconds "$(grep -iE 'usage limit|hit your ([a-z0-9-]+ )?limit|limit reached|limit will reset|resets?' "$out" | tail -n 3)")"; fi
     fi
