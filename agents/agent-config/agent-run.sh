@@ -98,11 +98,16 @@ case "$size" in S|M|L) ;; *) size="" ;; esac
 # auth, security or secrets (the same classes verify-build raises to Sonnet for).
 review_diff_size() {
   [ -s "$1" ] || return 0
+  # The risky classes are matched on the whole `diff --git a/<old> b/<new>` header, so both sides of a rename count and a path with spaces is not cut;
+  # a quoted header (non-ASCII or special characters in the path) is not parsed: it keeps the default size. Header lines of a file are skipped only
+  # outside a hunk, so a removed `-- comment` (`--- comment` in the diff) is counted.
   awk -v ml="${REVIEW_SMALL_MAX_LINES:-250}" -v mf="${REVIEW_SMALL_MAX_FILES:-6}" '
-    /^diff --git / { files++; p=$NF; sub(/^b\//, "", p)
-      if (p ~ /(^|\/)(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|requirements[^\/]*\.txt|go\.(mod|sum)|pyproject\.toml|poetry\.lock|uv\.lock|Dockerfile[^\/]*|Makefile|tailwind\.config\.[a-z]+|vite\.config\.[a-z]+|tsconfig[^\/]*\.json)$/ \
-        || p ~ /(^|\/)(\.github|\.factory|\.devcontainer|migrations|alembic)\// || p ~ /(auth|security|secret|permission|rbac|crypto)/) risky=1; next }
-    /^(\+\+\+|---) / { next }
+    /^diff --git / { files++; inhunk = 0
+      if ($0 ~ /"/ || $0 ~ /(^|[\/ ])(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|requirements[^\/ ]*\.txt|go\.(mod|sum)|pyproject\.toml|poetry\.lock|uv\.lock|Cargo\.(toml|lock)|pom\.xml|build\.gradle(\.kts)?|Gemfile(\.lock)?|Dockerfile[^\/ ]*|Makefile|\.gitlab-ci\.yml|tailwind\.config\.[a-z]+|vite\.config\.[a-z]+|tsconfig[^\/ ]*\.json)( |$)/ \
+        || $0 ~ /\/(\.github|\.factory|\.devcontainer|migrations|alembic|agents|tekton|secrets)\// || $0 ~ /(auth|security|secret|permission|rbac|crypto)/) risky = 1
+      next }
+    /^@@/ { inhunk = 1; next }
+    !inhunk { next }
     /^[+-]/ { lines++ }
     END { if (files > 0 && !risky && files <= mf && lines <= ml) print "S" }' "$1"
 }

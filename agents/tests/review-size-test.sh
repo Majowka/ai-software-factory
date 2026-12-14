@@ -30,4 +30,17 @@ done
 ok "manifest, auth, CI, migration, Dockerfile, lock: default"
 : > "$w/e"; [ -z "$(review_diff_size "$w/e")" ] && ok "empty diff: default" || fail "empty"
 [ -z "$(review_diff_size "$w/missing")" ] && ok "no diff file: default" || fail "missing"
+# hunk content that looks like a file header is counted (a removed SQL comment is `--- comment`)
+{ printf 'diff --git a/q.sql b/q.sql\n--- a/q.sql\n+++ b/q.sql\n@@ -1,300 +1 @@\n'; for ((i = 0; i < 300; i++)); do echo "--- comment $i"; done; } > "$w/f"
+[ -z "$(review_diff_size "$w/f")" ] && ok "300 removed '-- ' lines are counted: default" || fail "header-like content skipped"
+# paths with spaces, quoted headers, renames, more manifests, the factory's own code
+mkh() { printf '%s\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n+x\n' "$1" > "$w/h"; }
+mkh 'diff --git a/auth/login form.py b/auth/login form.py'; [ -z "$(review_diff_size "$w/h")" ] || fail "space in auth path"
+mkh 'diff --git "a/caf\303\251/package.json" "b/caf\303\251/package.json"'; [ -z "$(review_diff_size "$w/h")" ] || fail "quoted header"
+mkh 'diff --git a/auth/login.py b/src/login.py'; [ -z "$(review_diff_size "$w/h")" ] || fail "rename from auth"
+for p in Cargo.toml Cargo.lock pom.xml .gitlab-ci.yml agents/agent-config/agent-run.sh tekton/task.yaml; do
+  mkh "diff --git a/$p b/$p"; [ -z "$(review_diff_size "$w/h")" ] || fail "risky $p"
+done
+mkh 'diff --git a/frontend/src/Alerts.tsx b/frontend/src/Alerts.tsx'; [ "$(review_diff_size "$w/h")" = S ] || fail "plain source file"
+ok "spaces, quotes, rename source, Cargo/pom/gitlab-ci, factory code: default; plain source: S"
 echo "review-size-test: all ok"
