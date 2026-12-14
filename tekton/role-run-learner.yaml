@@ -15,3 +15,8 @@ rules:
     verbs:
       - get
       - patch
+  # The daily report shows the month's claude-api spend kept by claude-api-budget
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [claude-api-spend]
+    verbs: [get]

@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""claude-api-budget: monthly spend limit of the claude-api engine (Kamil, 2026-12-13: 100 USD per calendar month).
+
+Every few minutes: sums `usd` of the agent tasks that ran on claude-api in the run log (R2, read-only key) over the current UTC
+calendar month, keeps the figure in Lease `claude-api-spend` (annotations, read by the daily report) and
+  - at BUDGET_WARN_PCT (80) of the limit marks the Lease (warn) and says so in the job log and the daily report,
+  - at 100 % writes Lease `llm-block-claude-api` (the format of agents/reconcile/llm-block.sh) until the first day of the next month
+    00:00 UTC; the router, the fallbacks and the review gate then use the other engines by themselves,
+  - when the spend is below the limit again (the limit was raised) shortens a block that this job set (set-by claude-api-budget).
+Days before yesterday are cached in the Lease (a closed day does not change), so a tick reads only today and yesterday.
+The run log lags a run by up to ~15 min (run-pruner), so the limit can be overshot by the runs that were in flight: BUDGET_MARGIN_USD
+(default 0) lowers the trigger. Environment: RUN_LOG_URL, RUN_LOG_ACCESS_KEY_ID, RUN_LOG_SECRET_ACCESS_KEY, RUN_LOG_REGION, NAMESPACE,
+BUDGET_USD (100), BUDGET_WARN_PCT (80), BUDGET_MARGIN_USD (0), BUDGET_ENGINE (claude-api), DRY_RUN (true: print only).
+"""
+import datetime as dt
+import json
+import os
+import ssl
+import sys
+import urllib.error
+import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import learner  # noqa: E402  (RunLog: S3 SigV4 GET and listing)
+
+SPEND_LEASE = "claude-api-spend"
+SET_BY = "claude-api-budget"
+
+
+def engine_usd(entry, engine="claude-api"):
+    """Cost of one run log entry that belongs to the engine: the usd of every agent task that ran on it (a task that fell back
+    across engines counts whole: the run log has one usd per task, so this errs to the safe side)."""
+    total = 0.0
+    for a in entry.get("agents") or []:
+        if not isinstance(a, dict):
+            continue
+        ran = [str(r) for r in (a.get("ran") or [])]
+        if any(r.split(" ")[0] == engine and "(" not in r for r in ran):
+            u = a.get("usd")
+            if isinstance(u, (int, float)) and not isinstance(u, bool) and u > 0:
+                total += float(u)
+    return total
+
+
+def day_usd(log, day, engine):
+    """(usd, complete). complete is False when an object could not be read: the day is then not cached and is read again next tick."""
+    total, complete = 0.0, True
+    for key in log.list_keys(f"runs/{day:%Y}/{day:%m}/{day:%d}/"):
+        try:
+            e = log.get_json(key)
+        except (urllib.error.URLError, ValueError) as ex:
+            print(f"skipped {key}: {ex}", file=sys.stderr)
+            complete = False
+            continue
+        if isinstance(e, dict):
+            total += engine_usd(e, engine)
+    return round(total, 4), complete
+
+
+def month_spend(log, today, cache, engine="claude-api"):
+    """(total, per-day dict, days with an unreadable object). cache: {'YYYY-MM-DD': usd} of closed days; today and yesterday are
+    always read again, and so is a day that was incomplete (it never enters the cache)."""
+    days, total, incomplete = {}, 0.0, []
+    d = today.replace(day=1)
+    while d <= today:
+        k = d.isoformat()
+        if (today - d).days >= 2 and k in cache:
+            days[k] = cache[k]
+        else:
+            days[k], ok = day_usd(log, d, engine)
+            if not ok:
+                incomplete.append(k)
+        total += days[k]
+        d += dt.timedelta(days=1)
+    return round(total, 4), days, incomplete
+
+
+def next_month_start(now):
+    y, m = (now.year + 1, 1) if now.month == 12 else (now.year, now.month + 1)
+    return dt.datetime(y, m, 1, tzinfo=dt.timezone.utc)
+
+
+def iso(ts):
+    return ts.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def decide(spent, limit, warn_pct, margin, block, now):
+    """-> (state, action). state: ok|warn|blocked. action: None | ('block', until) | ('unblock',).
+    block: the existing llm-block lease as {'until': epoch, 'set_by': str} or None."""
+    pct = 100.0 * spent / limit if limit > 0 else 100.0
+    active = bool(block and block["until"] > now.timestamp())
+    if spent >= limit - margin:
+        until = next_month_start(now)
+        if not active or block["until"] < until.timestamp():
+            if active and block["set_by"] != SET_BY:
+                return "blocked", None  # somebody else's later block stays
+            return "blocked", ("block", until)
+        return "blocked", None
+    if active and block["set_by"] == SET_BY:
+        return ("warn" if pct >= warn_pct else "ok"), ("unblock",)
+    return ("warn" if pct >= warn_pct else "ok"), None
+
+
+# ---- Kubernetes (service account of the job) -----------------------------------------------------------------------------
+def k8s(method, path, body=None, ct="application/json"):
+    sa = "/var/run/secrets/kubernetes.io/serviceaccount"
+    req = urllib.request.Request("https://kubernetes.default.svc" + path, method=method,
+                                 data=None if body is None else json.dumps(body).encode(),
+                                 headers={"Authorization": "Bearer " + open(f"{sa}/token").read(), "Content-Type": ct})
+    try:
+        with urllib.request.urlopen(req, timeout=30, context=ssl.create_default_context(cafile=f"{sa}/ca.crt")) as r:
+            return json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as ex:
+        if ex.code == 404:
+            return None
+        raise
+
+
+def lease_path(ns, name=None):
+    base = f"/apis/coordination.k8s.io/v1/namespaces/{ns}/leases"
+    return f"{base}/{name}" if name else base
+
+
+def read_block(ns, engine):
+    l = k8s("GET", lease_path(ns, f"llm-block-{engine}"))
+    if not l:
+        return None
+    a = (l.get("metadata") or {}).get("annotations") or {}
+    try:
+        until = dt.datetime.strptime(a.get("ai-factory/until", ""), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).timestamp()
+    except ValueError:
+        until = 0
+    return {"until": until, "set_by": a.get("ai-factory/set-by", "")}
+
+
+def write_block(ns, engine, until_ts, reason):
+    """Same lease and format as llm-block.sh. until_ts a datetime."""
+    name = f"llm-block-{engine}"
+    ann = {"ai-factory/until": iso(until_ts), "ai-factory/reason": reason, "ai-factory/set-by": SET_BY}
+    if k8s("GET", lease_path(ns, name)) is None:
+        k8s("POST", lease_path(ns), {"apiVersion": "coordination.k8s.io/v1", "kind": "Lease", "spec": {},
+                                     "metadata": {"name": name, "labels": {"ai-factory/llm-block": engine}, "annotations": ann}})
+    else:
+        k8s("PATCH", lease_path(ns, name), {"metadata": {"labels": {"ai-factory/llm-block": engine}, "annotations": ann}},
+            "application/merge-patch+json")
+
+
+def read_state(ns):
+    l = k8s("GET", lease_path(ns, SPEND_LEASE))
+    return ((l or {}).get("metadata") or {}).get("annotations") or {}
+
+
+def write_state(ns, ann):
+    body = {"metadata": {"labels": {"ai-factory/llm-spend": "claude-api"}, "annotations": ann}}
+    if k8s("GET", lease_path(ns, SPEND_LEASE)) is None:
+        k8s("POST", lease_path(ns), {"apiVersion": "coordination.k8s.io/v1", "kind": "Lease", "spec": {},
+                                     "metadata": {"name": SPEND_LEASE, **body["metadata"]}})
+    k8s("PATCH", lease_path(ns, SPEND_LEASE), body, "application/merge-patch+json")
+
+
+def main(env=os.environ, now=None):
+    now = now or dt.datetime.now(dt.timezone.utc)
+    engine = env.get("BUDGET_ENGINE", "claude-api")
+    limit = float(env.get("BUDGET_USD", "100"))
+    warn_pct = float(env.get("BUDGET_WARN_PCT", "80"))
+    margin = float(env.get("BUDGET_MARGIN_USD", "0"))
+    dry = env.get("DRY_RUN", "true") == "true"
+    ns = env.get("NAMESPACE", "agents")
+    log = learner.RunLog(env["RUN_LOG_URL"], env["RUN_LOG_ACCESS_KEY_ID"], env["RUN_LOG_SECRET_ACCESS_KEY"], env.get("RUN_LOG_REGION", "auto"))
+    month = f"{now:%Y-%m}"
+    state = {} if dry and not os.path.exists("/var/run/secrets/kubernetes.io/serviceaccount/token") else read_state(ns)
+    cache = {}
+    for k, v in state.items():
+        if k.startswith("ai-factory/day-" + month):
+            try:
+                cache[k[len("ai-factory/day-"):]] = float(v)
+            except ValueError:
+                pass
+    spent, days, incomplete = month_spend(log, now.date(), cache, engine)
+    pct = round(100.0 * spent / limit, 1) if limit > 0 else 100.0
+    block = None if dry and not state else read_block(ns, engine)
+    st, action = decide(spent, limit, warn_pct, margin, block, now)
+    print(f"{engine} {month}: spent {spent:.2f} USD of {limit:.0f} ({pct}%): {st}" + (f", action {action[0]}" if action else ""))
+    if incomplete:
+        print(f"WARNING: run log objects of {', '.join(incomplete)} could not be read: the spend may be undercounted", file=sys.stderr)
+    if st != "ok":
+        print(f"{'BLOCKED' if st == 'blocked' else 'WARNING'}: {engine} month spend {pct}% of the limit", file=sys.stderr)
+    if dry:
+        print("DRY_RUN: nothing written", file=sys.stderr)
+        return 0
+    ann = {"ai-factory/month": month, "ai-factory/spent-usd": f"{spent:.4f}", "ai-factory/limit-usd": f"{limit:.2f}",
+           "ai-factory/pct": str(pct), "ai-factory/state": st, "ai-factory/updated": iso(now)}
+    ann["ai-factory/incomplete-days"] = ",".join(incomplete)
+    for k, v in days.items():
+        if k not in incomplete:  # an incomplete day is not cached
+            ann[f"ai-factory/day-{k}"] = f"{v:.4f}"
+    for k in state:  # days of other months are dropped
+        if k.startswith("ai-factory/day-") and not k.startswith("ai-factory/day-" + month):
+            ann[k] = None
+    write_state(ns, ann)
+    if action and action[0] == "block":
+        write_block(ns, engine, action[1], f"monthly budget {limit:.0f} USD used up ({spent:.2f} USD in {month})")
+        print(f"{engine} blocked until {iso(action[1])}")
+    elif action and action[0] == "unblock":
+        write_block(ns, engine, now, f"monthly budget raised ({spent:.2f} of {limit:.0f} USD)")
+        print(f"{engine} unblocked (spend below the limit)")
+    return 1 if incomplete else 0  # a failed job is visible; the state and a block above are written anyway
+
+
+if __name__ == "__main__":
+    sys.exit(main())

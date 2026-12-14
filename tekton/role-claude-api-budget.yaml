@@ -1,0 +1,14 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: claude-api-budget
+  namespace: agents
+rules:
+  # Its own spend Lease and the block Lease of the claude-api engine (llm-block.sh format). `create` cannot be limited by name.
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [claude-api-spend, llm-block-claude-api]
+    verbs: [get, patch]
