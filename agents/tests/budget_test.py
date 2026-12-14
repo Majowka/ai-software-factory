@@ -65,27 +65,25 @@ class Month(unittest.TestCase):
 
 class Decide(unittest.TestCase):
     def test_ok_warn_block(self):
-        self.assertEqual(B.decide(10, 100, 80, 0, None, NOW), ("ok", None))
-        self.assertEqual(B.decide(80, 100, 80, 0, None, NOW), ("warn", None))
-        st, act = B.decide(100, 100, 80, 0, None, NOW)
-        self.assertEqual((st, act[0], act[1]), ("blocked", "block", dt.datetime(2027, 1, 1, tzinfo=dt.timezone.utc)))
+        self.assertEqual(B.decide(10, 100, 80, 0, NOW), ("ok", None))
+        self.assertEqual(B.decide(80, 100, 80, 0, NOW), ("warn", None))
+        self.assertEqual(B.decide(100, 100, 80, 0, NOW), ("blocked", dt.datetime(2027, 1, 1, tzinfo=dt.timezone.utc)))
 
     def test_margin_triggers_earlier(self):
-        self.assertEqual(B.decide(97, 100, 80, 5, None, NOW)[0], "blocked")
-
-    def test_block_not_repeated_or_shortened(self):
-        jan = dt.datetime(2027, 1, 1, tzinfo=dt.timezone.utc).timestamp()
-        self.assertEqual(B.decide(120, 100, 80, 0, {"until": jan, "set_by": B.SET_BY}, NOW), ("blocked", None))
-        self.assertEqual(B.decide(120, 100, 80, 0, {"until": jan + 5, "set_by": "reconcile"}, NOW), ("blocked", None))
-
-    def test_own_block_lifted_when_limit_raised(self):
-        jan = dt.datetime(2027, 1, 1, tzinfo=dt.timezone.utc).timestamp()
-        self.assertEqual(B.decide(120, 200, 80, 0, {"until": jan, "set_by": B.SET_BY}, NOW), ("ok", ("unblock",)))
-        self.assertEqual(B.decide(120, 200, 80, 0, {"until": jan, "set_by": "reconcile"}, NOW), ("ok", None))
+        self.assertEqual(B.decide(97, 100, 80, 5, NOW)[0], "blocked")
 
     def test_december_rolls_to_january(self):
         self.assertEqual(B.next_month_start(NOW).isoformat(), "2027-01-01T00:00:00+00:00")
         self.assertEqual(B.next_month_start(dt.datetime(2026, 5, 31, tzinfo=dt.timezone.utc)).month, 6)
+
+    def test_note_format_is_what_reconcile_reads(self):
+        calls = []
+        B.k8s = lambda m, p, body=None, ct=None: calls.append((m, p, body)) or None
+        B.write_note("agents", "claude-api", dt.datetime(2027, 1, 1, tzinfo=dt.timezone.utc), "used up")
+        _, _, body = calls[-1]
+        self.assertEqual(body["metadata"]["name"], "run-note-claude-api-budget")
+        self.assertEqual(body["metadata"]["labels"], {"ai-factory/run-note": "true"})
+        self.assertEqual(body["metadata"]["annotations"]["ai-factory/quota-claude-api"], "1798761600 used up")
 
 
 class Report(unittest.TestCase):

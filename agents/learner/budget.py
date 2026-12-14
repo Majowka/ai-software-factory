@@ -4,9 +4,12 @@
 Every few minutes: sums `usd` of the agent tasks that ran on claude-api in the run log (R2, read-only key) over the current UTC
 calendar month, keeps the figure in Lease `claude-api-spend` (annotations, read by the daily report) and
   - at BUDGET_WARN_PCT (80) of the limit marks the Lease (warn) and says so in the job log and the daily report,
-  - at 100 % writes Lease `llm-block-claude-api` (the format of agents/reconcile/llm-block.sh) until the first day of the next month
-    00:00 UTC; the router, the fallbacks and the review gate then use the other engines by themselves,
-  - when the spend is below the limit again (the limit was raised) shortens a block that this job set (set-by claude-api-budget).
+  - at 100 % reports the engine as used up until the first day of the next month 00:00 UTC, the way every agent reports a used-up limit:
+    annotation `ai-factory/quota-claude-api` = "<until epoch> <reason>" on the run-note Lease `run-note-claude-api-budget`. The reconcile
+    container of run-dispatcher turns it into Lease `llm-block-claude-api` within a minute (the lease guard lets only run-dispatcher write
+    llm-block-*; reconcile cuts a report to 8 days ahead, so the job repeats it every tick while the limit is used up). The router, the
+    fallbacks and the review gate then use the other engines by themselves. A block already written cannot be shortened by this job: after a
+    raise of BUDGET_USD delete Lease llm-block-claude-api by hand.
 Days before yesterday are cached in the Lease (a closed day does not change), so a tick reads only today and yesterday.
 The run log lags a run by up to ~15 min (run-pruner), so the limit can be overshot by the runs that were in flight: BUDGET_MARGIN_USD
 (default 0) lowers the trigger. Environment: RUN_LOG_URL, RUN_LOG_ACCESS_KEY_ID, RUN_LOG_SECRET_ACCESS_KEY, RUN_LOG_REGION, NAMESPACE,
@@ -24,7 +27,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import learner  # noqa: E402  (RunLog: S3 SigV4 GET and listing)
 
 SPEND_LEASE = "claude-api-spend"
-SET_BY = "claude-api-budget"
 
 
 def engine_usd(entry, engine="claude-api"):
@@ -84,20 +86,11 @@ def iso(ts):
     return ts.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def decide(spent, limit, warn_pct, margin, block, now):
-    """-> (state, action). state: ok|warn|blocked. action: None | ('block', until) | ('unblock',).
-    block: the existing llm-block lease as {'until': epoch, 'set_by': str} or None."""
+def decide(spent, limit, warn_pct, margin, now):
+    """-> (state, until). state: ok|warn|blocked; until: datetime the engine is reported used up until (first of the next month) or None."""
     pct = 100.0 * spent / limit if limit > 0 else 100.0
-    active = bool(block and block["until"] > now.timestamp())
     if spent >= limit - margin:
-        until = next_month_start(now)
-        if not active or block["until"] < until.timestamp():
-            if active and block["set_by"] != SET_BY:
-                return "blocked", None  # somebody else's later block stays
-            return "blocked", ("block", until)
-        return "blocked", None
-    if active and block["set_by"] == SET_BY:
-        return ("warn" if pct >= warn_pct else "ok"), ("unblock",)
+        return "blocked", next_month_start(now)
     return ("warn" if pct >= warn_pct else "ok"), None
 
 
@@ -121,28 +114,18 @@ def lease_path(ns, name=None):
     return f"{base}/{name}" if name else base
 
 
-def read_block(ns, engine):
-    l = k8s("GET", lease_path(ns, f"llm-block-{engine}"))
-    if not l:
-        return None
-    a = (l.get("metadata") or {}).get("annotations") or {}
-    try:
-        until = dt.datetime.strptime(a.get("ai-factory/until", ""), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).timestamp()
-    except ValueError:
-        until = 0
-    return {"until": until, "set_by": a.get("ai-factory/set-by", "")}
+NOTE_LEASE = "run-note-claude-api-budget"
 
 
-def write_block(ns, engine, until_ts, reason):
-    """Same lease and format as llm-block.sh. until_ts a datetime."""
-    name = f"llm-block-{engine}"
-    ann = {"ai-factory/until": iso(until_ts), "ai-factory/reason": reason, "ai-factory/set-by": SET_BY}
-    if k8s("GET", lease_path(ns, name)) is None:
+def write_note(ns, engine, until_ts, reason):
+    """Run-note Lease like agents' run-note.sh: reconcile's quota_tick writes llm-block-<engine> from it."""
+    ann = {f"ai-factory/quota-{engine}": f"{int(until_ts.timestamp())} {reason}", "ai-factory/updated": iso(dt.datetime.now(dt.timezone.utc))}
+    if k8s("GET", lease_path(ns, NOTE_LEASE)) is None:
         k8s("POST", lease_path(ns), {"apiVersion": "coordination.k8s.io/v1", "kind": "Lease", "spec": {},
-                                     "metadata": {"name": name, "labels": {"ai-factory/llm-block": engine}, "annotations": ann}})
+                                     "metadata": {"name": NOTE_LEASE, "labels": {"ai-factory/run-note": "true"},
+                                                  "annotations": {**ann, "ai-factory/pod": "claude-api-budget"}}})
     else:
-        k8s("PATCH", lease_path(ns, name), {"metadata": {"labels": {"ai-factory/llm-block": engine}, "annotations": ann}},
-            "application/merge-patch+json")
+        k8s("PATCH", lease_path(ns, NOTE_LEASE), {"metadata": {"annotations": ann}}, "application/merge-patch+json")
 
 
 def read_state(ns):
@@ -178,9 +161,8 @@ def main(env=os.environ, now=None):
                 pass
     spent, days, incomplete = month_spend(log, now.date(), cache, engine)
     pct = round(100.0 * spent / limit, 1) if limit > 0 else 100.0
-    block = None if dry and not state else read_block(ns, engine)
-    st, action = decide(spent, limit, warn_pct, margin, block, now)
-    print(f"{engine} {month}: spent {spent:.2f} USD of {limit:.0f} ({pct}%): {st}" + (f", action {action[0]}" if action else ""))
+    st, until = decide(spent, limit, warn_pct, margin, now)
+    print(f"{engine} {month}: spent {spent:.2f} USD of {limit:.0f} ({pct}%): {st}" + (f", reported used up until {iso(until)}" if until else ""))
     if incomplete:
         print(f"WARNING: run log objects of {', '.join(incomplete)} could not be read: the spend may be undercounted", file=sys.stderr)
     if st != "ok":
@@ -198,12 +180,9 @@ def main(env=os.environ, now=None):
         if k.startswith("ai-factory/day-") and not k.startswith("ai-factory/day-" + month):
             ann[k] = None
     write_state(ns, ann)
-    if action and action[0] == "block":
-        write_block(ns, engine, action[1], f"monthly budget {limit:.0f} USD used up ({spent:.2f} USD in {month})")
-        print(f"{engine} blocked until {iso(action[1])}")
-    elif action and action[0] == "unblock":
-        write_block(ns, engine, now, f"monthly budget raised ({spent:.2f} of {limit:.0f} USD)")
-        print(f"{engine} unblocked (spend below the limit)")
+    if until:
+        write_note(ns, engine, until, f"monthly budget {limit:.0f} USD used up ({spent:.2f} USD in {month})")
+        print(f"{engine} reported used up until {iso(until)} (reconcile writes llm-block-{engine})")
     return 1 if incomplete else 0  # a failed job is visible; the state and a block above are written anyway
 
 

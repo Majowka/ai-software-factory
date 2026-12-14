@@ -1,6 +1,6 @@
 # Monthly spend limit of the claude-api engine (budget.py): sums the usd of the claude-api tasks of the run log (R2, read-only key) over the
-# UTC calendar month, keeps it in Lease claude-api-spend, warns at BUDGET_WARN_PCT and from BUDGET_USD blocks the engine (Lease
-# llm-block-claude-api) until the first day of the next month; the router and the fallbacks then use the other engines. Starts in DRY_RUN
+# UTC calendar month, keeps it in Lease claude-api-spend, warns at BUDGET_WARN_PCT and from BUDGET_USD reports the engine used up (run-note Lease;
+# reconcile writes llm-block-claude-api) until the first day of the next month; the router and the fallbacks then use the other engines. Starts in DRY_RUN
 # (prints only); the switch and the real limit are a patch in gitops. Rollback: DRY_RUN=true (a block already written ends by itself, or delete the Lease).
 apiVersion: batch/v1
 kind: CronJob
