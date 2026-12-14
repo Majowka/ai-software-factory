@@ -120,7 +120,9 @@ plan_json_check() {
   if [ -f "$f" ] && [ ! -L "$f" ] && [ "$(wc -c < "$f")" -le 20000 ] \
     && jq -ce --argjson mf "$PLAN_JSON_MAX_FILES" --argjson mc "$PLAN_JSON_MAX_CHECKS" '
       def line: type == "string" and length >= 1 and length <= 200 and (test("[\u0001-\u001f\u007f`]") | not);
-      select(type == "object"
+      # checks are only recorded: a long one is cut, not a reason to drop the size (mm 2026-12-14: 10 plans lost it, implement ran on Sonnet)
+      (if type == "object" and (.checks | type) == "array" then .checks |= map(if type == "string" then gsub("[\u0001-\u001f\u007f`]"; " ") | .[0:200] else . end) else . end)
+      | select(type == "object"
         and (.size | IN("S", "M", "L")) and (.confidence | IN("high", "low"))
         and (.approach | line)
         and ((.files // []) | type == "array" and length <= $mf
