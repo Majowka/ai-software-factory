@@ -61,9 +61,10 @@ ok "unknown fixed engine fails"
 # --- engine:opencode-free: implement only, no Go key, titles on the same model, Claude Haiku when refused ---
 cp "$w/workspace/agent-labels" "$w/labels.bak"; printf 'engine:opencode-free\n' > "$w/workspace/agent-labels"
 runi() { : > "$w/calls"; : > "$w/log"; rc=0; t="$1"; shift
-  (cd "$w/repo" && env PATH="$w/bin:$PATH" HOME="$w/home" AGENT_NO_FALLBACK= AGENT_ENGINE_FIXED= "$@" bash "$w/agent-run.sh" "$t" 60 "$w/log" prompt > /dev/null 2>&1) || rc=$?; }
+  (cd "$w/repo" && env PATH="$w/bin:$PATH" HOME="$w/home" OPENCODE_FREE_EXPECTED_EGRESS_IP=198.51.100.24 AGENT_NO_FALLBACK= AGENT_ENGINE_FIXED= "$@" bash "$w/agent-run.sh" "$t" 60 "$w/log" prompt > /dev/null 2>&1) || rc=$?; }
 stub opencode 'echo "key=${OPENCODE_API_KEY:-unset} cfg=${OPENCODE_CONFIG_CONTENT:-unset} args=$*" > "'$w'/free-env"; head -c 600 /dev/zero | tr "\0" x'
 stub claude 'echo "$*" > "'$w'/free-claude"; echo "{\"type\":\"result\",\"result\":\"ok\"}"'
+stub curl 'printf 198.51.100.24'
 m=opencode/deepseek-v4.1-flash-free
 runi implement OPENCODE_API_KEY=gokey CLAUDE_CODE_OAUTH_TOKEN=t
 [ "$rc" = 0 ] && grep -q "key=unset cfg={\"small_model\":\"$m\"} args=run -m $m\$" "$w/free-env" && ! called claude || fail "free implement (rc $rc): $(cat "$w/free-env" "$w/log")"
@@ -145,15 +146,15 @@ called claude && ! called opencode || fail "an unsized implement must stay on Cl
 ok "default free: unsized implement stays on Claude"
 rm -f "$w/config/regression-test.sh"; cp "$w/routing.bak" "$w/config/routing.env"; cp "$w/labels.bak" "$w/workspace/agent-labels"
 
-# --- a refusal of the free model blocks it for 5 minutes only (per node / IP refusals), not an hour ---
+# --- a quota refusal of the free model blocks only the measured egress IP for one hour ---
 printf 'llm_block_set() { printf "%%s %%s\\n" "$1" "$2" >> "%s/blocks"; }\n' "$w" > "$w/config/llm-slot.sh"; : > "$w/blocks"
 printf 'engine:opencode-free\n' > "$w/workspace/agent-labels"
 stub opencode 'echo "AI_APICallError: Free usage limit reached."; exit 1'
 stub claude 'echo "{\"type\":\"result\",\"result\":\"ok\"}"'
 runi implement CLAUDE_CODE_OAUTH_TOKEN=t
 read -r bk bts < "$w/blocks" || true
-[ "${bk:-}" = opencode-free ] && [ "$bts" -gt "$(date +%s)" ] && [ "$bts" -le "$(( $(date +%s) + 330 ))" ] || fail "free refusal must block opencode-free for ~300 s (got '${bk:-none} ${bts:-}')"
-ok "free refusal: block of 5 minutes"
+[ "${bk:-}" = opencode-free-198-51-100-24 ] && [ "$bts" -ge "$(( $(date +%s) + 3590 ))" ] && [ "$bts" -le "$(( $(date +%s) + 3610 ))" ] || fail "free refusal must block only the assigned egress IP for ~1 h (got '${bk:-none} ${bts:-}')"
+ok "free refusal: per-egress-IP block of one hour"
 rm -f "$w/config/llm-slot.sh"; cp "$w/labels.bak" "$w/workspace/agent-labels"
 
 # --- isolation: AGENT_ISOLATED=1 keeps project configuration out of the engines ---

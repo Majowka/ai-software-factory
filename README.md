@@ -485,7 +485,7 @@ To move a task to the other engine, change its line and `kubectl apply -k agents
 | Label | Effect |
 |---|---|
 | `engine:claude` / `engine:opencode` / `engine:agy` | every task of this issue or PR runs on that engine |
-| `engine:opencode-free` | implement, fix and ci-fix only: DeepSeek V4.1 Flash Free (OpenCode Zen, no key), own Lease `llm-block-opencode-free`; refused, hung or failed: Claude Haiku |
+| `engine:opencode-free` | implement, fix and ci-fix only: DeepSeek V4.1 Flash Free (OpenCode Zen, no key); a quota response blocks only the measured egress IP for 1 h, and the current task falls back to Claude Haiku |
 | `engine-<task>:<engine>` | one task only, e.g. `engine-implement:opencode`, `engine-plan:claude`, `engine-ci-fix:opencode` |
 
 The task-specific label wins over `engine:...`, and both win over `routing.env`. `pr-review-agent` is the exception: it
@@ -493,6 +493,23 @@ ignores PR labels and selects its engine from the run parameter or `routing.env`
 `prepare` steps read the labels when the run starts, so a label added later applies to the next run (the next comment).
 Tasks created by the requirements agent inherit the `engine...` labels of their requirements issue. The log of each
 agent call starts with the engine and model it used (`=== IMPLEMENT: claude sonnet ===`).
+
+**OpenCode Free egress.** Before starting a PipelineRun, `run-dispatcher` assigns its TaskRun pods to a preferred, least-loaded
+measured egress IP whose one-hour Free quota block is inactive. All TaskRuns in that PipelineRun share the selected node
+group, which also keeps its local workspace PVC usable. The cluster ConfigMap `opencode-free-egress` (key `routes.json`)
+maps measured public IPs to node selectors; create it from the schema in
+[`opencode-free-egress.example.json`](agents/agent-config/opencode-free-egress.example.json), and refresh it when NAT,
+node pools or node names change. Keep the live IP values in the cluster ConfigMap, not in git. The agent checks its actual
+public egress IP against the dispatcher's assignment and skips Free to Haiku if they differ. A quota response writes an
+IP-specific report immediately; dispatcher selection and agent checks honor that report before reconcile mirrors it to
+the corresponding `llm-block-opencode-free-<ip>` Lease.
+
+Provision the cluster-specific route table before syncing this change (the live file contains real IPs and is kept out of
+git):
+
+```bash
+kubectl create configmap opencode-free-egress -n ai-factory --from-file=routes.json=/path/to/routes.json
+```
 
 **Permissions.** In both engines the agent may read and edit files and run shell commands, but
 `git commit`, `git push`, `gh` and web access are denied. In non-interactive mode anything that is not
