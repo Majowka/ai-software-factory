@@ -76,6 +76,12 @@ class Decide(unittest.TestCase):
         self.assertEqual(B.next_month_start(NOW).isoformat(), "2027-01-01T00:00:00+00:00")
         self.assertEqual(B.next_month_start(dt.datetime(2026, 5, 31, tzinfo=dt.timezone.utc)).month, 6)
 
+    def setUp(self):
+        self._k8s = B.k8s
+
+    def tearDown(self):
+        B.k8s = self._k8s
+
     def test_note_format_is_what_reconcile_reads(self):
         calls = []
         B.k8s = lambda m, p, body=None, ct=None: calls.append((m, p, body)) or None
@@ -84,6 +90,23 @@ class Decide(unittest.TestCase):
         self.assertEqual(body["metadata"]["name"], "run-note-claude-api-budget")
         self.assertEqual(body["metadata"]["labels"], {"ai-factory/run-note": "true"})
         self.assertEqual(body["metadata"]["annotations"]["ai-factory/quota-claude-api"], "1798761600 used up")
+
+    def test_existing_note_is_patched(self):
+        calls = []
+        B.k8s = lambda m, p, body=None, ct=None: calls.append((m, body)) or ({"metadata": {}} if m == "GET" else {})
+        B.write_note("agents", "claude-api", dt.datetime(2027, 1, 1, tzinfo=dt.timezone.utc), "x")
+        self.assertEqual(calls[-1][0], "PATCH")
+
+    def test_note_is_cleared_when_the_limit_is_not_used_up(self):
+        calls = []
+        lease = {"metadata": {"annotations": {"ai-factory/quota-claude-api": "1798761600 x"}}}
+        B.k8s = lambda m, p, body=None, ct=None: calls.append((m, body)) or (lease if m == "GET" else {})
+        self.assertTrue(B.clear_note("agents", "claude-api"))
+        self.assertEqual(calls[-1], ("PATCH", {"metadata": {"annotations": {"ai-factory/quota-claude-api": None}}}))
+        calls.clear()
+        B.k8s = lambda m, p, body=None, ct=None: calls.append(m) or None  # no note lease: nothing to clear
+        self.assertFalse(B.clear_note("agents", "claude-api"))
+        self.assertEqual(calls, ["GET"])
 
 
 class Report(unittest.TestCase):

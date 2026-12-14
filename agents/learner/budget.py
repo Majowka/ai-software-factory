@@ -9,7 +9,7 @@ calendar month, keeps the figure in Lease `claude-api-spend` (annotations, read 
     container of run-dispatcher turns it into Lease `llm-block-claude-api` within a minute (the lease guard lets only run-dispatcher write
     llm-block-*; reconcile cuts a report to 8 days ahead, so the job repeats it every tick while the limit is used up). The router, the
     fallbacks and the review gate then use the other engines by themselves. A block already written cannot be shortened by this job: after a
-    raise of BUDGET_USD delete Lease llm-block-claude-api by hand.
+    raise of BUDGET_USD the job clears its report (no new block is written) and Lease llm-block-claude-api is deleted by hand.
 Days before yesterday are cached in the Lease (a closed day does not change), so a tick reads only today and yesterday.
 The run log lags a run by up to ~15 min (run-pruner), so the limit can be overshot by the runs that were in flight: BUDGET_MARGIN_USD
 (default 0) lowers the trigger. Environment: RUN_LOG_URL, RUN_LOG_ACCESS_KEY_ID, RUN_LOG_SECRET_ACCESS_KEY, RUN_LOG_REGION, NAMESPACE,
@@ -128,6 +128,15 @@ def write_note(ns, engine, until_ts, reason):
         k8s("PATCH", lease_path(ns, NOTE_LEASE), {"metadata": {"annotations": ann}}, "application/merge-patch+json")
 
 
+def clear_note(ns, engine):
+    """The limit is not used up (it was raised): drop the report, or reconcile would write the block again from the old one. True when cleared."""
+    l = k8s("GET", lease_path(ns, NOTE_LEASE))
+    if l is None or f"ai-factory/quota-{engine}" not in ((l.get("metadata") or {}).get("annotations") or {}):
+        return False
+    k8s("PATCH", lease_path(ns, NOTE_LEASE), {"metadata": {"annotations": {f"ai-factory/quota-{engine}": None}}}, "application/merge-patch+json")
+    return True
+
+
 def read_state(ns):
     l = k8s("GET", lease_path(ns, SPEND_LEASE))
     return ((l or {}).get("metadata") or {}).get("annotations") or {}
@@ -183,6 +192,8 @@ def main(env=os.environ, now=None):
     if until:
         write_note(ns, engine, until, f"monthly budget {limit:.0f} USD used up ({spent:.2f} USD in {month})")
         print(f"{engine} reported used up until {iso(until)} (reconcile writes llm-block-{engine})")
+    elif clear_note(ns, engine):
+        print(f"{engine} report of a used-up limit cleared (spend below the limit); delete Lease llm-block-{engine} by hand if it is still there")
     return 1 if incomplete else 0  # a failed job is visible; the state and a block above are written anyway
 
 
