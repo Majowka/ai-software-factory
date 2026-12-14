@@ -91,6 +91,30 @@ if [ -f /config/regression-test.sh ]; then source /config/regression-test.sh; is
 size=""
 if declare -F factory_size >/dev/null; then size="$(factory_size 2>/dev/null | cut -d' ' -f1 | tr '[:lower:]' '[:upper:]')" || size=""; fi
 case "$size" in S|M|L) ;; *) size="" ;; esac
+# review_diff_size <diff file>: "S" for a small, low-risk diff, empty otherwise. The independent review of a pull request had no
+# size unless a person set one (`@ai size`), so CLAUDE_MODEL_REVIEW_S (Haiku) never applied and every review ran on Sonnet
+# (mm 2026-12-14: 3 of 3 checked reviews of tiny token refactors). Small = at most REVIEW_SMALL_MAX_LINES (250) changed lines in at most
+# REVIEW_SMALL_MAX_FILES (6) files, none of them a manifest, lock file, build / CI / container file, migration or a path about
+# auth, security or secrets (the same classes verify-build raises to Sonnet for).
+review_diff_size() {
+  [ -s "$1" ] || return 0
+  # The risky classes are matched on the whole `diff --git a/<old> b/<new>` header, so both sides of a rename count and a path with spaces is not cut;
+  # a quoted header (non-ASCII or special characters in the path) is not parsed: it keeps the default size. Header lines of a file are skipped only
+  # outside a hunk, so a removed `-- comment` (`--- comment` in the diff) is counted.
+  awk -v ml="${REVIEW_SMALL_MAX_LINES:-250}" -v mf="${REVIEW_SMALL_MAX_FILES:-6}" '
+    /^diff --git / { files++; inhunk = 0
+      if ($0 ~ /"/ || $0 ~ /(^|[\/ ])(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|requirements[^\/ ]*\.txt|go\.(mod|sum)|pyproject\.toml|poetry\.lock|uv\.lock|Cargo\.(toml|lock)|pom\.xml|build\.gradle(\.kts)?|Gemfile(\.lock)?|Dockerfile[^\/ ]*|Makefile|\.gitlab-ci\.yml|tailwind\.config\.[a-z]+|vite\.config\.[a-z]+|tsconfig[^\/ ]*\.json)( |$)/ \
+        || $0 ~ /\/(\.github|\.factory|\.devcontainer|migrations|alembic|agents|tekton|secrets)\// || $0 ~ /(auth|security|secret|permission|rbac|crypto)/) risky = 1
+      next }
+    /^(Binary files |GIT binary patch)/ { risky = 1; next }
+    /^@@/ { inhunk = 1; next }
+    !inhunk { next }
+    /^[+-]/ { lines++ }
+    END { if (files > 0 && !risky && files <= mf && lines <= ml) print "S" }' "$1"
+}
+if [ -z "$size" ] && [ "$task" = REVIEW ] && [ "${AGENT_ROUTE_TAG:-}" != SELF ] && [ "${REVIEW_SIZE_FROM_DIFF:-on}" = on ]; then
+  size="$(review_diff_size /workspace/pr.diff 2>/dev/null || true)"
+fi
 scope=""
 if [ -n "$size" ] && declare -F factory_size_scope >/dev/null; then scope="$(factory_size_scope 2>/dev/null)" || scope=""; fi
 pick() {
