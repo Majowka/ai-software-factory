@@ -63,6 +63,37 @@ class Month(unittest.TestCase):
         self.assertEqual((total, inc), (1.0, ["2026-12-05"]))
 
 
+class Retry(unittest.TestCase):
+    def test_transient_error_is_retried(self):
+        calls = []
+
+        def flaky():
+            calls.append(1)
+            if len(calls) < 3:
+                raise OSError("Name or service not known")
+            return "ok"
+        self.assertEqual(B.retry(flaky, sleep=lambda s: None), "ok")
+        self.assertEqual(len(calls), 3)
+
+    def test_gives_up_after_the_last_try(self):
+        def bad():
+            raise OSError("down")
+        with self.assertRaises(OSError):
+            B.retry(bad, tries=2, sleep=lambda s: None)
+
+    def test_unreadable_object_after_retries_marks_the_day_incomplete(self):
+        class Dns(Log):
+            def get_json(self, key):
+                raise OSError("Name or service not known")
+        B_retry = B.retry
+        B.retry = lambda fn, **kw: B_retry(fn, tries=2, sleep=lambda s: None)
+        try:
+            usd, ok = B.day_usd(Dns({"runs/2026/12/05/a.json": run(1)}), dt.date(2026, 12, 5), "claude-api")
+        finally:
+            B.retry = B_retry
+        self.assertEqual((usd, ok), (0.0, False))
+
+
 class Parallel(unittest.TestCase):
     def test_many_objects_summed_in_parallel(self):
         data = {f"runs/2026/12/05/{i}.json": run(0.01) for i in range(500)}
