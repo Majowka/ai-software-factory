@@ -148,7 +148,7 @@ spec:
                 - serviceAccountToken:
                     path: token
                     audience: https://api.anthropic.com
-                    expirationSeconds: 3600
+                    expirationSeconds: 600
           - name: config
             projected:
               sources:
@@ -739,7 +739,7 @@ spec:
                 - serviceAccountToken:
                     path: token
                     audience: https://api.anthropic.com
-                    expirationSeconds: 3600
+                    expirationSeconds: 600
           - name: config
             projected:
               sources:

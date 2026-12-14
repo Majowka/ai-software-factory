@@ -195,7 +195,7 @@ def build():
                             "serviceAccountToken": {
                                 "path": "token",
                                 "audience": "https://api.anthropic.com",
-                                "expirationSeconds": 3600,
+                                "expirationSeconds": 600,
                             }
                         }]
                     },
