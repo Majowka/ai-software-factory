@@ -630,20 +630,37 @@ classify_failure() {
   elif grep -qiE "$provider_re" "$1"; then transient=provider; fi
 }
 run_opencode() { # $1: note for the header
-  local model variant attempt=0 out deadline left wait until_ts now_ts key="${oc_key:-opencode}" free_env=()
+  local model variant attempt=0 out deadline left wait until_ts now_ts key="${oc_key:-opencode}" block_key="${oc_key:-opencode}" free_env=() free_ip="" legacy_until=0
   local AGENT_STALL_MINUTES="${AGENT_STALL_MINUTES:-30}"
   model="${fc_model_opencode:-$(pick OPENCODE_MODEL '')}"
   variant="${fc_variant:-$(pick OPENCODE_VARIANT '')}"
-  # Free model of OpenCode Zen (label engine:opencode-free): no key (the Go key is taken out of the environment), a Lease
-  # and slots of its own, a short liveness limit. small_model = the same model: titles and summaries must not go to
+  # Free model of OpenCode Zen (label engine:opencode-free): no key (the Go key is taken out of the environment), an
+  # egress-IP-specific quota Lease, shared Free slots and a short liveness limit. small_model = the same model: titles and summaries must not go to
   # another free model, some of which train on the data. Only a model with zero retention belongs here.
   if [ "$key" = opencode-free ]; then
     model="$(pick OPENCODE_FREE_MODEL opencode/deepseek-v4.1-flash-free)"; variant=""
     AGENT_STALL_MINUTES="$(pick OPENCODE_FREE_STALL_MINUTES 8)"
     free_env=(-u OPENCODE_API_KEY "OPENCODE_CONFIG_CONTENT={\"small_model\":\"${model}\"}")
+    free_ip="$(cat "${TMPDIR:-/tmp}/opencode-free-egress-ip" 2>/dev/null || true)"
+    if ! [[ "$free_ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+      free_ip="$(curl -4fsS --max-time 8 "$(pick OPENCODE_FREE_EGRESS_IP_URL https://api.ipify.org)" 2>/dev/null | tr -d '[:space:]' || true)"
+      [[ "$free_ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] && printf '%s' "$free_ip" > "${TMPDIR:-/tmp}/opencode-free-egress-ip" 2>/dev/null || true
+    fi
+    if ! [[ "$free_ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] \
+      || ! [[ "${OPENCODE_FREE_EXPECTED_EGRESS_IP:-}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] \
+      || [ "$free_ip" != "$OPENCODE_FREE_EXPECTED_EGRESS_IP" ]; then
+      echo "OpenCode Free egress IP does not match the dispatcher assignment; skipping Free and using the fallback" | tee -a "$log"
+      rc=75; transient=quota; retry_after=0; ran+=("opencode-free (egress unknown)")
+      return 0
+    fi
+    block_key="opencode-free-${free_ip//./-}"
   fi
   # Usage limit used up (another task saw it): do not call OpenCode before the reset
-  until_ts="$(llm_block_until "$key")"; now_ts="$(date +%s)"
+  until_ts="$(llm_block_until "$block_key")"; now_ts="$(date +%s)"
+  if [ "$key" = opencode-free ]; then
+    legacy_until="$(llm_block_until opencode-free)"
+    [ "$legacy_until" -le "$until_ts" ] || until_ts="$legacy_until"
+  fi
   if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -gt "$now_ts" ]; then
     echo "=== ${task}: OpenCode usage limit used up until $(date -u -d "@${until_ts}" '+%F %H:%M UTC'): not calling it ===" | tee -a "$log"
     run_note activity "${t_note}: OpenCode usage limit used up until $(date -u -d "@${until_ts}" '+%F %H:%M UTC')"
@@ -706,11 +723,16 @@ run_opencode() { # $1: note for the header
   # Used-up usage limit: no task calls OpenCode until the reset; when the reset is unknown, one task tries again
   # after LLM_QUOTA_PROBE_SECONDS (an hour)
   if [ "$transient" = quota ]; then
-    # The free model refuses per node / IP (mm 2026-12-09/10: 2 refusals on worker-3 while worker-1 and -2 still answered), so its
-    # block is short: the next task probes again after LLM_QUOTA_PROBE_SECONDS_FREE (5 min) instead of 14 of 17 runs skipping it for an hour
-    probe="${LLM_QUOTA_PROBE_SECONDS:-3600}"; [ "$key" != opencode-free ] || probe="$(pick LLM_QUOTA_PROBE_SECONDS_FREE 300)"
-    until_ts=$(( $(date +%s) + ( retry_after > 0 ? retry_after : probe ) ))
-    llm_block_set "$key" "$until_ts" "usage limit used up"
+    # Free usage limits are per measured egress IP, so only that IP's Lease is closed. Keep the agreed one-hour cooldown
+    # even when the provider's error includes a longer reset time; the next PipelineRun is assigned another available IP.
+    probe="${LLM_QUOTA_PROBE_SECONDS:-3600}"
+    if [ "$key" = opencode-free ]; then
+      until_ts=$(( $(date +%s) + 3600 ))
+    else
+      [ "$retry_after" -gt 0 ] && probe="$retry_after"
+      until_ts=$(( $(date +%s) + probe ))
+    fi
+    llm_block_set "$block_key" "$until_ts" "usage limit used up"
     echo "OpenCode usage limit used up: no task calls it until $(date -u -d "@${until_ts}" '+%F %H:%M UTC')" | tee -a "$log"
   fi
 }

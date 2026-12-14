@@ -29,6 +29,7 @@ configMapGenerator:
       - run-log.sh
       - run-resume.sh
       - run-note.sh
+      - free-egress-routing.sh
       - debug-scrub.sh
       - factory-event.sh
       - factory-overlay.sh
