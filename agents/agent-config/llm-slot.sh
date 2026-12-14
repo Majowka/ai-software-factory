@@ -241,6 +241,19 @@ llm_block_until() {
   [[ "$l" =~ ^[0-9]+$ ]] && [ "$l" -gt "${u:-0}" ] && u="$l"
   echo "${u:-0}"
 }
+# llm_spend_pct: share (0-100, integer part) of the monthly claude-api budget spent, from Lease claude-api-spend (annotation ai-factory/pct, written by the
+# CronJob claude-api-budget, asf#618); 0 when the Lease or the API is not readable (fails open: no soft mark).
+llm_spend_pct() {
+  local out code p=0
+  [ -r "$_llm_sa/token" ] && command -v jq >/dev/null || { echo 0; return 0; }
+  out="$(mktemp)"
+  code="$(curl -sS -o "$out" -w '%{http_code}' --max-time 10 --cacert "$_llm_sa/ca.crt" -H "Authorization: Bearer $(cat "$_llm_sa/token")" \
+    "${_llm_api}/apis/coordination.k8s.io/v1/namespaces/$(cat "$_llm_sa/namespace")/leases/claude-api-spend" 2>/dev/null || echo 000)"
+  [ "$code" = 200 ] && p="$(jq -r '(.metadata.annotations["ai-factory/pct"] // "0") | tonumber? // 0 | floor' "$out" 2>/dev/null || echo 0)"
+  rm -f "$out"
+  [[ "$p" =~ ^[0-9]+$ ]] || p=0
+  echo "$p"
+}
 # llm_block_set <engine> <until epoch> <reason>: reports the engine's usage limit used up until then. Agents do not
 # write Lease llm-block-<engine>: the report goes to the run note of the pod (annotation ai-factory/quota-<engine> =
 # "<until> <reason>", run-note.sh) and the reconcile container of run-dispatcher writes the block from it within a
