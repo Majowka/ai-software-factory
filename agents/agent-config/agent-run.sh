@@ -328,6 +328,10 @@ rate_re='(HTTP|status|error|code)[^0-9]{0,20}429|too many requests|rate[ _-]?lim
 # Provider outage in the engine's output (the run may be resumed later, see `transient`)
 provider_re='(HTTP|status|error|code)[^0-9]{0,20}5(0[0-9]|2[0-9])|service unavailable|bad gateway|gateway time-?out|internal server error|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|socket hang up|fetch failed|connection (reset|refused)|network error'
 transient=""
+# The login of an engine was refused (claude-api: workload identity token exchange 401, OAuth token revoked): not a usage limit,
+# so the last-resort engine must not turn it into `quota` (mm#7563: "resume in 5 d" for a 401 that no reset fixes)
+claude_auth_refused=""
+auth_refused_re='Token exchange failed|API Error: (401|403)|authentication_error|invalid (api key|bearer token)|OAuth token (has )?(expired|revoked)'
 # Tokens and cost of every engine call of this task (one JSON line each: i input, o output, r reasoning, cr cache read,
 # cw cache write, usd), summed into `tok` / `usd` of the task's line in agent-tasks.jsonl (run log, post footers).
 # Claude Code reports them in its `--output-format json` result, OpenCode in its session database.
@@ -776,7 +780,7 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
     eng_name="claude-api"; slot_key="claude-api"
     auth_env=(-u CLAUDE_CODE_OAUTH_TOKEN)
   fi
-  claude_limited=""
+  claude_limited=""; claude_auth_refused=""
   # Only the tasks that change code run tests in the session (deny-full-suite.sh)
   if policy_has "$task" tests; then targeted_tests=1; else targeted_tests=""; fi
   # Language-server plugins of the image (manifests for gopls, pyright, typescript-language-server): the LSP tool of Claude Code
@@ -865,11 +869,12 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
   llm_slot_release
   used="${eng_name} ${model}"; ran+=("$used")
   # Usage / rate limit of the subscription, overloaded API, refused token
-  limit_re='usage limit|rate[ _-]?limit|limit reached|hit your ([a-z0-9-]+ )?limit|limit will reset|API Error: (401|403|429|529)|overloaded|authentication_error|invalid (api key|bearer token)|OAuth token (has )?(expired|revoked)|credit balance'
+  limit_re='Token exchange failed|usage limit|rate[ _-]?limit|limit reached|hit your ([a-z0-9-]+ )?limit|limit will reset|API Error: (401|403|429|529)|overloaded|authentication_error|invalid (api key|bearer token)|OAuth token (has )?(expired|revoked)|credit balance'
   if [ "$rc" -ne 124 ] && { [ "$rc" -ne 0 ] || [ "$(wc -c < "$out")" -lt 500 ]; } && grep -qiE "$limit_re" "$out"; then
     claude_limited="exit ${rc}"
+    if grep -qiE "$auth_refused_re" "$out"; then claude_auth_refused="${eng_name}: login refused"; fi
     # Said as a transient cause (the failure comment names it, the run may be resumed after the reset); a refused token is no such cause
-    if [ -z "$transient" ] && ! grep -qiE 'authentication_error|invalid (api key|bearer token)|OAuth token (has )?(expired|revoked)|API Error: (401|403)' "$out"; then
+    if [ -z "$transient" ] && ! grep -qiE "$auth_refused_re" "$out"; then
       if grep -qiE 'API Error: (429|529)|overloaded|rate[ _-]?limit' "$out" && ! grep -qiE 'usage limit|hit your ([a-z0-9-]+ )?limit|limit reached|limit will reset' "$out"; then transient=rate-limit
       else transient=quota; retry_after="$(reset_seconds "$(grep -iE 'usage limit|hit your ([a-z0-9-]+ )?limit|limit reached|limit will reset|resets?' "$out" | tail -n 3)")"; fi
     fi
@@ -893,6 +898,8 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
 # (agy's file token store, a base64 tar.gz) unpacked into the step's HOME. A used-up quota ("You have exhausted your
 # quota on this model", "model X is out of quota until <time>") closes llm-block-agy until that time (1 h otherwise).
 agy_quota_re='exhausted your quota|out of quota|individual quota reached|quota exceeded|RESOURCE_EXHAUSTED'
+# A refused Claude login is the failure to report when agy cannot take the task either (no reset fixes it)
+agy_blocked_auth() { [ -z "$claude_auth_refused" ] || { transient=auth; retry_after=0; echo "=== ${task}: ${claude_auth_refused}; reported as auth, not as quota ===" | tee -a "$log"; }; }
 run_agy() { # $1: note for the header
   local model raw err out agy_prompt agy_mark until_ts now_ts t s u ucache="${agy_usage_cache:-$HOME/.agy-usage.json}"
   model="$(pick AGY_MODEL '')"
@@ -900,6 +907,8 @@ run_agy() { # $1: note for the header
   if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -gt "$now_ts" ]; then
     echo "=== ${task}: Antigravity quota used up until $(date -u -d "@${until_ts}" '+%F %H:%M UTC'): not calling agy ===" | tee -a "$log"
     rc=75; transient=quota; retry_after=$(( until_ts - now_ts )); ran+=("agy (quota used up)")
+    # Claude was refused its login (401), agy has no quota: the failure is the refused login, which no reset fixes
+    agy_blocked_auth
     return
   fi
   # agy is a Go binary built for CPUs with PCLMULQDQ: without it it dies at once with SIGILL ("compiled with pclmul enabled, but this
@@ -949,7 +958,7 @@ run_agy() { # $1: note for the header
     if [ "$until_ts" -gt "$now_ts" ]; then
       llm_block_set agy "$until_ts" "agy usage below the reserve"
       echo "=== ${task}: Antigravity usage below the reserve: no task calls agy until $(date -u -d "@${until_ts}" '+%F %H:%M UTC') ===" | tee -a "$log"
-      rc=75; transient=quota; retry_after=$(( until_ts - now_ts )); ran+=("agy (usage below the reserve)")
+      rc=75; transient=quota; retry_after=$(( until_ts - now_ts )); ran+=("agy (usage below the reserve)"); agy_blocked_auth
       return
     fi
     local obs_min; obs_min="$(pick AGY_OBSERVE_MIN_5H_PCT 25)"
@@ -957,7 +966,7 @@ run_agy() { # $1: note for the header
       [ -n "$rt5" ] && r5="$(date -d "$rt5" +%s 2>/dev/null || echo 0)" || r5=0
       [ "$r5" -gt "$now_ts" ] || r5=$(( now_ts + 18000 ))
       echo "=== ${task}: Antigravity 5h usage below the observe reserve (${obs_min}%): skipping observe run until $(date -u -d "@${r5}" '+%F %H:%M UTC') ===" | tee -a "$log"
-      rc=75; transient=quota; retry_after=$(( r5 - now_ts )); ran+=("agy (observe reserve)")
+      rc=75; transient=quota; retry_after=$(( r5 - now_ts )); ran+=("agy (observe reserve)"); agy_blocked_auth
       return
     fi
   fi
