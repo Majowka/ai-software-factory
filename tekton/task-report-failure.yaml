@@ -165,7 +165,9 @@ spec:
             err="$(jq -rs '[.[] | objects | select(.err)] | last // {} | .err // empty' "$OUT/agent-tasks.jsonl" 2>/dev/null | tr -d '`' | head -c 600)"
             [ -z "$err" ] || printf 'Last output of the engine:\n```\n%s\n```\n\n' "$err" >> /tmp/failure.md
           fi
-          if [ -n "$class" ]; then
+          if [ "$class" = auth ]; then
+            printf ':rotating_light: **The model provider refused the factory'"'"'s login (HTTP 401), this is not a usage limit.** A resume or a reset does not help; the factory'"'"'s credentials (claude-api-wif) need a look. Nothing was pushed. %s\n' "$RETRY_HINT" >> /tmp/failure.md
+          elif [ -n "$class" ]; then
             if [ "$(jq -r '.too_long // false' <<<"$plan")" = true ]; then
               ra="$(jq -r '.retry_after_s // 0' <<<"$plan")"
               if [ "$ra" -gt 0 ] && [[ "$class" == quota || "$class" == rate-limit ]]; then

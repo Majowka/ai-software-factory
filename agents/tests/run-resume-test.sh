@@ -239,3 +239,11 @@ if grep -qE '(^|[^{"A-Za-z_])\$(end|def|if|then|elif|else|as|reduce|foreach|try|
 fi
 ok "resume.sh: no jq keyword used as a variable name"
 echo "all run-resume tests passed"
+
+# --- class auth (a refused login is no quota and is never resumed; mm#7563) -----------------------------------------
+auth_plan="$(resume_plan auth 0 pr-comment-agent 0)"
+[ "$(jq -r '.max' <<<"$auth_plan")" = 0 ] && [ "$(jq -r '.auth_refused' <<<"$auth_plan")" = true ] && [ -z "$(jq -r '.after // empty' <<<"$auth_plan")" ] \
+  || fail "class auth must not be resumed: $auth_plan"
+ok "class auth: no resume"
+echo "$(resume_reason auth)" | grep -q "HTTP 401" || fail "resume_reason auth"
+ok "class auth: reason in words"

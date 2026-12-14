@@ -45,6 +45,7 @@ run_log_entry() {
        # A plan that waits for a person (awaiting_go) is not a failure: no class, whatever needs_human says
        elif $nh != "" and (($sum.awaiting_go // false) | not) then "hold"
        elif $sum.verify_failed then "verify"
+       elif any($agents[]?; (.transient // "") == "auth") and $c.status != "True" then "auth"
        elif any($agents[]?; ((.fallback // "") | test("limit")) or ((.transient // "") | IN("quota", "rate-limit"))) and $c.status != "True" then "limit"
        elif $c.status == "False" and (($c.reason // "") | test("Cancel|Stopped") | not) then "other"
        else "" end) as $cls

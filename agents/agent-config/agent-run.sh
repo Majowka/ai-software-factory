@@ -328,6 +328,10 @@ rate_re='(HTTP|status|error|code)[^0-9]{0,20}429|too many requests|rate[ _-]?lim
 # Provider outage in the engine's output (the run may be resumed later, see `transient`)
 provider_re='(HTTP|status|error|code)[^0-9]{0,20}5(0[0-9]|2[0-9])|service unavailable|bad gateway|gateway time-?out|internal server error|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|socket hang up|fetch failed|connection (reset|refused)|network error'
 transient=""
+# The login of an engine was refused (claude-api: workload identity token exchange 401, OAuth token revoked): not a usage limit,
+# so the last-resort engine must not turn it into `quota` (mm#7563: "resume in 5 d" for a 401 that no reset fixes)
+claude_auth_refused=""
+auth_refused_re='Token exchange failed|API Error: (401|403)|authentication_error|invalid (api key|bearer token)|OAuth token (has )?(expired|revoked)'
 # Tokens and cost of every engine call of this task (one JSON line each: i input, o output, r reasoning, cr cache read,
 # cw cache write, usd), summed into `tok` / `usd` of the task's line in agent-tasks.jsonl (run log, post footers).
 # Claude Code reports them in its `--output-format json` result, OpenCode in its session database.
@@ -868,6 +872,7 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
   limit_re='usage limit|rate[ _-]?limit|limit reached|hit your ([a-z0-9-]+ )?limit|limit will reset|API Error: (401|403|429|529)|overloaded|authentication_error|invalid (api key|bearer token)|OAuth token (has )?(expired|revoked)|credit balance'
   if [ "$rc" -ne 124 ] && { [ "$rc" -ne 0 ] || [ "$(wc -c < "$out")" -lt 500 ]; } && grep -qiE "$limit_re" "$out"; then
     claude_limited="exit ${rc}"
+    if grep -qiE "$auth_refused_re" "$out"; then claude_auth_refused="${eng_name}: login refused"; fi
     # Said as a transient cause (the failure comment names it, the run may be resumed after the reset); a refused token is no such cause
     if [ -z "$transient" ] && ! grep -qiE 'authentication_error|invalid (api key|bearer token)|OAuth token (has )?(expired|revoked)|API Error: (401|403)' "$out"; then
       if grep -qiE 'API Error: (429|529)|overloaded|rate[ _-]?limit' "$out" && ! grep -qiE 'usage limit|hit your ([a-z0-9-]+ )?limit|limit reached|limit will reset' "$out"; then transient=rate-limit
@@ -900,6 +905,8 @@ run_agy() { # $1: note for the header
   if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -gt "$now_ts" ]; then
     echo "=== ${task}: Antigravity quota used up until $(date -u -d "@${until_ts}" '+%F %H:%M UTC'): not calling agy ===" | tee -a "$log"
     rc=75; transient=quota; retry_after=$(( until_ts - now_ts )); ran+=("agy (quota used up)")
+    # Claude was refused its login (401), agy has no quota: the failure is the refused login, which no reset fixes
+    if [ -n "$claude_auth_refused" ]; then transient=auth; retry_after=0; echo "=== ${task}: ${claude_auth_refused}; reported as auth, not as quota ===" | tee -a "$log"; fi
     return
   fi
   # agy is a Go binary built for CPUs with PCLMULQDQ: without it it dies at once with SIGILL ("compiled with pclmul enabled, but this
