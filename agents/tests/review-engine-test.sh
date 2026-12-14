@@ -145,15 +145,19 @@ called claude && ! called opencode || fail "an unsized implement must stay on Cl
 ok "default free: unsized implement stays on Claude"
 rm -f "$w/config/regression-test.sh"; cp "$w/routing.bak" "$w/config/routing.env"; cp "$w/labels.bak" "$w/workspace/agent-labels"
 
-# --- a refusal of the free model blocks it for 5 minutes only (per node / IP refusals), not an hour ---
-printf 'llm_block_set() { printf "%%s %%s\\n" "$1" "$2" >> "%s/blocks"; }\n' "$w" > "$w/config/llm-slot.sh"; : > "$w/blocks"
-printf 'engine:opencode-free\n' > "$w/workspace/agent-labels"
+# --- a refusal of the free model: the block names the public IP (1 h); no IP known: every node, 5 minutes only ---
+printf 'llm_block_set() { printf "%%s %%s\\n" "$1" "$2" >> "%s/blocks"; }\n' "$w" > "$w/config/llm-slot.sh"
 stub opencode 'echo "AI_APICallError: Free usage limit reached."; exit 1'
 stub claude 'echo "{\"type\":\"result\",\"result\":\"ok\"}"'
-runi implement CLAUDE_CODE_OAUTH_TOKEN=t
-read -r bk bts < "$w/blocks" || true
-[ "${bk:-}" = opencode-free ] && [ "$bts" -gt "$(date +%s)" ] && [ "$bts" -le "$(( $(date +%s) + 330 ))" ] || fail "free refusal must block opencode-free for ~300 s (got '${bk:-none} ${bts:-}')"
-ok "free refusal: block of 5 minutes"
+refusal() { : > "$w/blocks"; printf 'engine:opencode-free\n' > "$w/workspace/agent-labels"; runi implement CLAUDE_CODE_OAUTH_TOKEN=t
+  read -r bk bts < "$w/blocks" || true; left=$(( ${bts:-0} - $(date +%s) )); }
+stub curl 'echo 203.0.113.7'; refusal
+[ "${bk:-}" = opencode-free-203-0-113-7 ] && [ "$left" -gt 3000 ] && [ "$left" -le 3630 ] || fail "free refusal must block the IP for ~1 h (got '${bk:-none} ${bts:-}')"
+ok "free refusal: block of the public IP for 1 h"
+stub curl 'exit 7'; refusal
+[ "${bk:-}" = opencode-free ] && [ "$left" -gt 0 ] && [ "$left" -le 330 ] || fail "free refusal without an IP must block opencode-free for ~300 s (got '${bk:-none} ${bts:-}')"
+ok "free refusal, IP unknown: block of 5 minutes"
+rm -f "$w/bin/curl"
 rm -f "$w/config/llm-slot.sh"; cp "$w/labels.bak" "$w/workspace/agent-labels"
 
 # --- isolation: AGENT_ISOLATED=1 keeps project configuration out of the engines ---
