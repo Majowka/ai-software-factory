@@ -3,7 +3,7 @@ apiVersion: triggers.tekton.dev/v1beta1
 kind: TriggerBinding
 metadata:
   name: ci-failure
-  namespace: agents
+  namespace: ai-factory
 spec:
   params:
     - name: head-sha

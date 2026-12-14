@@ -7,7 +7,7 @@ apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: webhook-replay
-  namespace: agents
+  namespace: ai-factory
 spec:
   schedule: "*/10 * * * *"
   concurrencyPolicy: Forbid

@@ -6,7 +6,7 @@ apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: requirements-scan
-  namespace: agents
+  namespace: ai-factory
 spec:
   schedule: "0 * * * *"
   concurrencyPolicy: Forbid

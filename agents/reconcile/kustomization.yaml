@@ -4,7 +4,7 @@
 # restarts itself when it changes.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: agents
+namespace: ai-factory
 resources:
   # Live switches (mode.sh), edited by hand or in git: not generated, so it has no hash and no restart
   - reconcile-mode.yaml

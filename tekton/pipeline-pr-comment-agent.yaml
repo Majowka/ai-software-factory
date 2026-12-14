@@ -2,7 +2,7 @@ apiVersion: tekton.dev/v1
 kind: Pipeline
 metadata:
   name: pr-comment-agent
-  namespace: agents
+  namespace: ai-factory
 spec:
   params:
     - name: event-type

@@ -8,7 +8,7 @@ w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 ok() { echo "ok: $*"; }
 key() { cat "$repo_root/agents/agent-config/$1"; }
-mkdir -p "$w/config" "$w/workspace/out" "$w/bin" "$w/home" "$w/repo"
+mkdir -p "$w/config" "$w/workspace/out" "$w/bin" "$w/home" "$w/repo" "$w/tmp"
 key agent-run.sh | sed -e "s#/config/#$w/config/#g" -e "s#/workspace/#$w/workspace/#g" > "$w/agent-run.sh"
 mkdir -p "$w/config"; key agent-policy.sh > "$w/config/agent-policy.sh"
 # routing.env says claude, the label of the PR says claude: both must lose against the fixed engine
@@ -60,14 +60,23 @@ ok "unknown fixed engine fails"
 
 # --- engine:opencode-free: implement only, no Go key, titles on the same model, Claude Haiku when refused ---
 cp "$w/workspace/agent-labels" "$w/labels.bak"; printf 'engine:opencode-free\n' > "$w/workspace/agent-labels"
-runi() { : > "$w/calls"; : > "$w/log"; rc=0; t="$1"; shift
-  (cd "$w/repo" && env PATH="$w/bin:$PATH" HOME="$w/home" AGENT_NO_FALLBACK= AGENT_ENGINE_FIXED= "$@" bash "$w/agent-run.sh" "$t" 60 "$w/log" prompt > /dev/null 2>&1) || rc=$?; }
+runi() { : > "$w/calls"; : > "$w/log"; rm -f "$w/tmp/opencode-free-egress-ip"; rc=0; t="$1"; shift
+  (cd "$w/repo" && env PATH="$w/bin:$PATH" HOME="$w/home" TMPDIR="$w/tmp" OPENCODE_FREE_EXPECTED_EGRESS_IP=198.51.100.24 AGENT_NO_FALLBACK= AGENT_ENGINE_FIXED= "$@" bash "$w/agent-run.sh" "$t" 60 "$w/log" prompt > /dev/null 2>&1) || rc=$?; }
 stub opencode 'echo "key=${OPENCODE_API_KEY:-unset} cfg=${OPENCODE_CONFIG_CONTENT:-unset} args=$*" > "'$w'/free-env"; head -c 600 /dev/zero | tr "\0" x'
 stub claude 'echo "$*" > "'$w'/free-claude"; echo "{\"type\":\"result\",\"result\":\"ok\"}"'
+stub curl 'printf 198.51.100.24'
 m=opencode/deepseek-v4.1-flash-free
 runi implement OPENCODE_API_KEY=gokey CLAUDE_CODE_OAUTH_TOKEN=t
 [ "$rc" = 0 ] && grep -q "key=unset cfg={\"small_model\":\"$m\"} args=run -m $m\$" "$w/free-env" && ! called claude || fail "free implement (rc $rc): $(cat "$w/free-env" "$w/log")"
 ok "free implement: free model, Go key removed, small_model pinned"
+# A pod that egresses from a different IP than the dispatcher assigned must never call Free.
+rm -f "$w/tmp/opencode-free-egress-ip"
+stub curl 'printf 203.0.113.9'
+: > "$w/free-claude"
+runi implement CLAUDE_CODE_OAUTH_TOKEN=t
+[ "$rc" = 0 ] && ! called opencode && [ -s "$w/free-claude" ] || fail "egress mismatch must skip Free and use Haiku (rc $rc): $(cat "$w/log" "$w/calls")"
+ok "free route mismatch skips Free and falls back to Haiku"
+stub curl 'printf 198.51.100.24'
 # slower than the cap: Claude takes the task
 cp "$w/config/routing.env" "$w/routing.bak" 2>/dev/null || : > "$w/routing.bak"
 echo 'OPENCODE_FREE_MAX_SECONDS=2' >> "$w/config/routing.env"
@@ -145,16 +154,39 @@ called claude && ! called opencode || fail "an unsized implement must stay on Cl
 ok "default free: unsized implement stays on Claude"
 rm -f "$w/config/regression-test.sh"; cp "$w/routing.bak" "$w/config/routing.env"; cp "$w/labels.bak" "$w/workspace/agent-labels"
 
-# --- a refusal of the free model blocks it for 5 minutes only (per node / IP refusals), not an hour ---
+# --- a quota refusal of the free model blocks only the measured egress IP for one hour ---
 printf 'llm_block_set() { printf "%%s %%s\\n" "$1" "$2" >> "%s/blocks"; }\n' "$w" > "$w/config/llm-slot.sh"; : > "$w/blocks"
 printf 'engine:opencode-free\n' > "$w/workspace/agent-labels"
 stub opencode 'echo "AI_APICallError: Free usage limit reached."; exit 1'
 stub claude 'echo "{\"type\":\"result\",\"result\":\"ok\"}"'
 runi implement CLAUDE_CODE_OAUTH_TOKEN=t
 read -r bk bts < "$w/blocks" || true
-[ "${bk:-}" = opencode-free ] && [ "$bts" -gt "$(date +%s)" ] && [ "$bts" -le "$(( $(date +%s) + 330 ))" ] || fail "free refusal must block opencode-free for ~300 s (got '${bk:-none} ${bts:-}')"
-ok "free refusal: block of 5 minutes"
+[ "${bk:-}" = opencode-free-198-51-100-24 ] && [ "$bts" -ge "$(( $(date +%s) + 3590 ))" ] && [ "$bts" -le "$(( $(date +%s) + 3610 ))" ] || fail "free refusal must block only the assigned egress IP for ~1 h (got '${bk:-none} ${bts:-}')"
+ok "free refusal: per-egress-IP block of one hour"
 rm -f "$w/config/llm-slot.sh"; cp "$w/labels.bak" "$w/workspace/agent-labels"
+
+# --- Free route selection avoids blocked IPs, balances current load, and refuses when every IP is blocked ---
+source "$repo_root/agents/agent-config/free-egress-routing.sh"
+cat > "$w/routes.json" <<'JSON'
+{"groups":[{"ip":"198.51.100.1","priority":0,"matchExpressions":[]},{"ip":"198.51.100.2","priority":0,"matchExpressions":[]}]}
+JSON
+export FREE_EGRESS_ROUTES_FILE="$w/routes.json"
+printf '{"items":[]}\n' > "$w/leases.json"
+printf '{"items":[]}\n' > "$w/notes.json"
+printf '{"pending":false,"done":false,"egress_ip":"198.51.100.1"}\n{"pending":false,"done":false,"egress_ip":"198.51.100.1"}\n' > "$w/runs.jsonl"
+route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000)"
+[ "$(jq -r '.ip' <<<"$route")" = 198.51.100.2 ] || fail "Free route selection should choose the least-loaded IP"
+ok "free route selection balances active runs"
+blocked_until="$(date -u -d '@2000003600' '+%Y-%m-%dT%H:%M:%SZ')"
+jq -cn --arg until "$blocked_until" '{items:[{metadata:{name:"llm-block-opencode-free-198-51-100-2",annotations:{"ai-factory/until":$until}}}]}' > "$w/leases.json"
+printf '{"pending":false,"done":false,"egress_ip":"198.51.100.1"}\n' > "$w/runs.jsonl"
+route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000)"
+[ "$(jq -r '.ip' <<<"$route")" = 198.51.100.1 ] || fail "Free route selection should avoid an IP with an active quota block"
+ok "free route selection skips quota-blocked IPs"
+jq -cn --arg until "$blocked_until" '{items:[{metadata:{name:"llm-block-opencode-free",annotations:{"ai-factory/until":$until}}}]}' > "$w/leases.json"
+if free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000 >/dev/null 2>&1; then fail "Free route selection must refuse when all IPs are blocked"; fi
+ok "free route selection waits for an available IP"
+unset FREE_EGRESS_ROUTES_FILE
 
 # --- isolation: AGENT_ISOLATED=1 keeps project configuration out of the engines ---
 stub opencode 'echo "OPENCODE_DISABLE_PROJECT_CONFIG=${OPENCODE_DISABLE_PROJECT_CONFIG:-unset} OPENCODE_DISABLE_EXTERNAL_SKILLS=${OPENCODE_DISABLE_EXTERNAL_SKILLS:-unset} OPENCODE_CONFIG=${OPENCODE_CONFIG}" >> "'$w'/opencode-env"; head -c 600 /dev/zero | tr "\0" x'

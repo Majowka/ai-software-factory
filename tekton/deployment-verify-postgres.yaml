@@ -9,7 +9,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: verify-postgres
-  namespace: agents
+  namespace: ai-factory
 spec:
   replicas: 1
   strategy:
@@ -76,7 +76,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: verify-postgres
-  namespace: agents
+  namespace: ai-factory
 spec:
   selector:
     app: verify-postgres

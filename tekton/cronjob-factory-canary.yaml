@@ -7,7 +7,7 @@ apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: factory-canary
-  namespace: agents
+  namespace: ai-factory
 spec:
   # Suspended until the sandbox repository CANARY_REPO exists with the factory App installed; then a patch in gitops sets suspend: false
   suspend: true

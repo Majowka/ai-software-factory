@@ -20,7 +20,7 @@ SWEEP_BOT="${SWEEP_BOT:-klaudiuszai[bot]}"
 MIN_AGE_MINUTES="${MIN_AGE_MINUTES:-30}"
 MAX_START="${MAX_START:-3}"
 DRY_RUN="${DRY_RUN:-false}"
-NAMESPACE="${NAMESPACE:-agents}"
+NAMESPACE="${NAMESPACE:-ai-factory}"
 TEMPLATE_NAME="${TEMPLATE_NAME:-ci-fix}"
 
 log() { echo "ci-sweep: $*"; }

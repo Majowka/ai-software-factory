@@ -2,7 +2,7 @@
 # the operator's config (standing-config). The two last are not generated: no hash, so no restart to change them.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: agents
+namespace: ai-factory
 resources:
   - standing-mode.yaml
   - standing-config.yaml

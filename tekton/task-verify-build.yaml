@@ -2,7 +2,7 @@ apiVersion: tekton.dev/v1
 kind: Task
 metadata:
   name: verify-build
-  namespace: agents
+  namespace: ai-factory
 spec:
   description: >-
     Builds and tests the repository in the work workspace after the agent step. When the build fails, the agent gets

@@ -5,7 +5,7 @@ apiVersion: triggers.tekton.dev/v1beta1
 kind: TriggerBinding
 metadata:
   name: factory-review
-  namespace: agents
+  namespace: ai-factory
 spec:
   params:
     - name: repo-url

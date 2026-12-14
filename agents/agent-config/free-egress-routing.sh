@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Pick a measured OpenCode Free egress route that is not quota-blocked, preferring the least-loaded IP.
+# Args: llm-block Lease list JSON, run-note Lease list JSON, PipelineRun JSONL, routes assigned this dispatch round.
+free_egress_select() {
+  local leases="$1" notes="$2" runs="$3" added="$4" now="${5:-$(date +%s)}"
+  jq -cn --slurpfile config "${FREE_EGRESS_ROUTES_FILE:-/egress/routes.json}" --slurpfile leases "$leases" \
+    --slurpfile notes "$notes" --slurpfile runs "$runs" --argjson added "$added" --argjson now "$now" '
+    ($config[0].groups // []) as $groups
+    | [ $groups[] as $g
+        | ($g.ip | gsub("\\."; "-")) as $suffix
+        | ([$leases[0].items[]? | select(.metadata.name == ("llm-block-opencode-free-" + $suffix)
+              or .metadata.name == "llm-block-opencode-free")
+            | (.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0)]
+           + [$notes[0].items[]? | .metadata.annotations["ai-factory/quota-opencode-free-" + $suffix] // empty
+              | split(" ")[0] | tonumber? // 0] | max // 0) as $until
+        | ([$runs[] | select((.pending | not) and (.done | not) and .egress_ip == $g.ip)] | length) as $active
+        | {ip: $g.ip, matchExpressions: $g.matchExpressions, until: $until,
+           blocked: ($until > $now), load: ($active + ($added[$g.ip] // 0)), priority: ($g.priority // 0)} ]
+    | if length == 0 then error("no configured OpenCode Free egress groups") else
+        [ .[] | select(.blocked | not) ]
+        | if length == 0 then error("all OpenCode Free egress groups are quota-blocked") else
+            sort_by([(.load + .priority), .load, .until, .ip]) | .[0] | {ip, matchExpressions}
+          end
+      end'
+}

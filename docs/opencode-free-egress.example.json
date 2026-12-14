@@ -1,0 +1,15 @@
+{
+  "groups": [
+    {
+      "ip": "198.51.100.24",
+      "priority": 0,
+      "matchExpressions": [
+        {
+          "key": "kubernetes.io/hostname",
+          "operator": "In",
+          "values": ["worker-with-this-egress-ip"]
+        }
+      ]
+    }
+  ]
+}

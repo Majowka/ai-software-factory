@@ -2,7 +2,7 @@ apiVersion: tekton.dev/v1
 kind: Task
 metadata:
   name: load-factory-config
-  namespace: agents
+  namespace: ai-factory
 spec:
   description: >-
     Loads the repository's factory configuration (.factory/factory.yaml, docs/factory-yaml.md) from its DEFAULT branch at

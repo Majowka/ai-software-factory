@@ -8,7 +8,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: pr-review-agent-review
-  namespace: agents
+  namespace: ai-factory
 spec:
   podSelector:
     matchLabels:

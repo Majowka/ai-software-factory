@@ -5,7 +5,7 @@ apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: new-issue
-  namespace: agents
+  namespace: ai-factory
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
     # cert-manager.io/cluster-issuer: letsencrypt

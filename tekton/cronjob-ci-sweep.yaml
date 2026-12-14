@@ -5,7 +5,7 @@ apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: ci-sweep
-  namespace: agents
+  namespace: ai-factory
 spec:
   schedule: "13,43 * * * *"
   concurrencyPolicy: Forbid

@@ -8,7 +8,7 @@ apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: claude-api-budget
-  namespace: agents
+  namespace: ai-factory
 spec:
   schedule: "*/10 * * * *"
   concurrencyPolicy: Forbid

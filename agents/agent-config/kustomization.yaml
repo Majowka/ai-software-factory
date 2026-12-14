@@ -4,7 +4,7 @@
 # volumes by name, and ConfigMap/agent-config preserves its name for external gitops patches.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: agents
+namespace: ai-factory
 generatorOptions:
   disableNameSuffixHash: true
 configMapGenerator:
@@ -29,6 +29,7 @@ configMapGenerator:
       - run-log.sh
       - run-resume.sh
       - run-note.sh
+      - free-egress-routing.sh
       - debug-scrub.sh
       - factory-event.sh
       - factory-overlay.sh

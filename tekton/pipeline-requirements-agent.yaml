@@ -2,7 +2,7 @@ apiVersion: tekton.dev/v1
 kind: Pipeline
 metadata:
   name: requirements-agent
-  namespace: agents
+  namespace: ai-factory
 spec:
   description: >-
     Breaks a requirements issue (label `requirements`) into task issues. Started by the requirements-scan CronJob, never by a webhook.

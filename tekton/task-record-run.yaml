@@ -2,7 +2,7 @@ apiVersion: tekton.dev/v1
 kind: Task
 metadata:
   name: record-run
-  namespace: agents
+  namespace: ai-factory
 spec:
   description: >-
     Hands what happened inside the run to the run log: the agent tasks with their engines, fallbacks, exit codes and

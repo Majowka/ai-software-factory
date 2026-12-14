@@ -8,7 +8,7 @@
 <path d="M20 276 H1380 V684 H1118 V862 H690 V684 H20 Z" fill="#FFF6F6" stroke="#EE0000" stroke-width="2.2" stroke-linejoin="round"/>
 <text x="214" y="298" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#B91C1C">OPENSHIFT CLUSTER</text>
 <rect x="34" y="308" width="1332" height="358" rx="14" fill="#E8F1FB" stroke="#9DBBE3" stroke-width="1.6"/>
-<text x="236" y="329" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#245A9E">namespace: agents  (Tekton)</text>
+<text x="236" y="329" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#245A9E">namespace: ai-factory  (Tekton)</text>
 <rect x="704" y="704" width="400" height="146" rx="14" fill="#E7F6EC" stroke="#8CCBA3" stroke-width="1.6"/>
 <text x="826" y="724" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#1D7A45">namespace: ai  (GPU nodes)</text>
 <rect x="256" y="704" width="226" height="146" rx="14" fill="#FDF1E7" stroke="#EBB98B" stroke-width="1.6"/>

@@ -6,7 +6,7 @@ apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: standing-flaky
-  namespace: agents
+  namespace: ai-factory
 spec:
   schedule: "17 */6 * * *"
   concurrencyPolicy: Forbid

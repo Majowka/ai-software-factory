@@ -92,7 +92,7 @@ the auto-merge. The GitHub screenshots in this README come from that repository.
 ## Event flows
 
 Each diagram follows one event from GitHub through the cluster (ingress, EventListener,
-PipelineRun in the `agents` namespace) to the coding agent and back to GitHub. The numbers show the
+PipelineRun in the `ai-factory` namespace) to the coding agent and back to GitHub. The numbers show the
 order of the main interactions. The orange-framed steps (`plan`, `agent`) are where the coding agent
 runs; today that is OpenCode, Claude Code or Antigravity, chosen per task. The diagrams are historical:
 they show OpenShift, vLLM and a Quay OCI skills artifact. The current deployment can use k3s or OpenShift,
@@ -166,7 +166,7 @@ simplified drawings, not the official logos.
     └── images/                          screenshots used in this README
 ```
 
-Namespace used: `agents`, for pipelines, triggers and agent runs.
+Namespace used: `ai-factory`, for pipelines, triggers and agent runs.
 
 ## 1. Prerequisites
 
@@ -177,8 +177,8 @@ Namespace used: `agents`, for pipelines, triggers and agent runs.
   k3s ships `local-path`, which works.
 - An ingress controller that GitHub can reach from the internet. k3s ships Traefik; the entry point still
   has to be published (public IP, reverse proxy, port forward or tunnel). OpenShift uses a Route.
-- Outbound HTTPS from the `agents` namespace to `github.com`, `api.github.com`, the image registries
-  (`ghcr.io`, `registry.access.redhat.com`), `opencode.ai` and `api.anthropic.com`; `agy` additionally needs its
+- Outbound HTTPS from the `ai-factory` namespace to `github.com`, `api.github.com`, the image registries
+  (`ghcr.io`, `registry.access.redhat.com`), `opencode.ai`, `api.ipify.org` (the Free egress check) and `api.anthropic.com`; `agy` additionally needs its
   Antigravity service endpoints reachable.
 
 ### 1.2 Tekton
@@ -218,7 +218,7 @@ the Claude Code token you need the `claude` CLI once on your own machine (sectio
 
 ### 1.4 Namespace
 
-`deploy/k3s` creates the `agents` namespace. On OpenShift create it first: `oc new-project agents`.
+`deploy/k3s` creates the `ai-factory` namespace. On OpenShift create it first: `oc new-project ai-factory`.
 
 ## 2. GitHub
 
@@ -301,13 +301,13 @@ values: fill in a local copy, or create the secrets with `kubectl create secret`
 | `claude-code-oauth` | `token` | the `claude` engine, as `CLAUDE_CODE_OAUTH_TOKEN` |
 
 ```bash
-kubectl create secret generic github-app -n agents \
+kubectl create secret generic github-app -n ai-factory \
   --from-literal=app-id=<APP_ID> \
   --from-literal=installation-id=<INSTALLATION_ID> \
   --from-file=private-key.pem=./<app-private-key>.pem
-kubectl create secret generic github-webhook-secret -n agents --from-literal=secret=<WEBHOOK_SECRET>
-kubectl create secret generic opencode-go -n agents --from-literal=api-key=<OPENCODE_GO_API_KEY>
-kubectl create secret generic claude-code-oauth -n agents --from-literal=token=<CLAUDE_CODE_OAUTH_TOKEN>
+kubectl create secret generic github-webhook-secret -n ai-factory --from-literal=secret=<WEBHOOK_SECRET>
+kubectl create secret generic opencode-go -n ai-factory --from-literal=api-key=<OPENCODE_GO_API_KEY>
+kubectl create secret generic claude-code-oauth -n ai-factory --from-literal=token=<CLAUDE_CODE_OAUTH_TOKEN>
 # antigravity-auth: create it only after the agy login (see "agy login" below), not before
 ```
 
@@ -326,7 +326,7 @@ engine without its secret only fails when a task is actually sent to it.
   and sign in with the Google account of your Google AI Pro plan. The login is then a file under
   `~/.gemini/antigravity-cli/antigravity-oauth-token`. Create the secret after the login, from that file alone
   (the rest of the directory is not needed; checked with agy 1.5.25 in an empty home):
-  `f=~/.gemini/antigravity-cli/antigravity-oauth-token; test -s "$f" && kubectl create secret generic antigravity-auth -n agents --from-literal=auth.tgz.b64="$(tar czf - -C ~ .gemini/antigravity-cli/antigravity-oauth-token | base64 -w0)"`.
+  `f=~/.gemini/antigravity-cli/antigravity-oauth-token; test -s "$f" && kubectl create secret generic antigravity-auth -n ai-factory --from-literal=auth.tgz.b64="$(tar czf - -C ~ .gemini/antigravity-cli/antigravity-oauth-token | base64 -w0)"`.
   On Windows and macOS agy keeps the login in the system keyring, which cannot be copied.
   agy uses the Antigravity quota of that account (refreshed every 5 hours within a weekly limit, shared with
   your own Antigravity use); using it from a server may break Google's terms, so it is off unless you set it up.
@@ -335,9 +335,9 @@ engine without its secret only fails when a task is actually sent to it.
 attach it to the `pipeline` service account:
 
 ```bash
-kubectl create secret docker-registry ghcr-pull -n agents \
+kubectl create secret docker-registry ghcr-pull -n ai-factory \
   --docker-server=ghcr.io --docker-username=<user> --docker-password=<token with read:packages>
-kubectl patch serviceaccount pipeline -n agents -p '{"imagePullSecrets":[{"name":"ghcr-pull"}]}'
+kubectl patch serviceaccount pipeline -n ai-factory -p '{"imagePullSecrets":[{"name":"ghcr-pull"}]}'
 ```
 
 ## 4. Container images and skills
@@ -485,7 +485,7 @@ To move a task to the other engine, change its line and `kubectl apply -k agents
 | Label | Effect |
 |---|---|
 | `engine:claude` / `engine:opencode` / `engine:agy` | every task of this issue or PR runs on that engine |
-| `engine:opencode-free` | implement, fix and ci-fix only: DeepSeek V4.1 Flash Free (OpenCode Zen, no key), own Lease `llm-block-opencode-free`; refused, hung or failed: Claude Haiku |
+| `engine:opencode-free` | implement, fix and ci-fix only: DeepSeek V4.1 Flash Free (OpenCode Zen, no key); a quota response blocks only the measured egress IP for 1 h, and the current task falls back to Claude Haiku |
 | `engine-<task>:<engine>` | one task only, e.g. `engine-implement:opencode`, `engine-plan:claude`, `engine-ci-fix:opencode` |
 
 The task-specific label wins over `engine:...`, and both win over `routing.env`. `pr-review-agent` is the exception: it
@@ -493,6 +493,23 @@ ignores PR labels and selects its engine from the run parameter or `routing.env`
 `prepare` steps read the labels when the run starts, so a label added later applies to the next run (the next comment).
 Tasks created by the requirements agent inherit the `engine...` labels of their requirements issue. The log of each
 agent call starts with the engine and model it used (`=== IMPLEMENT: claude sonnet ===`).
+
+**OpenCode Free egress.** Before starting a PipelineRun, `run-dispatcher` assigns its TaskRun pods to a preferred, least-loaded
+measured egress IP whose one-hour Free quota block is inactive. All TaskRuns in that PipelineRun share the selected node
+group, which also keeps its local workspace PVC usable. The cluster ConfigMap `opencode-free-egress` (key `routes.json`)
+maps measured public IPs to node selectors; create it from the schema in
+[`opencode-free-egress.example.json`](docs/opencode-free-egress.example.json), and refresh it when NAT,
+node pools or node names change. Keep the live IP values in the cluster ConfigMap, not in git. The agent checks its actual
+public egress IP against the dispatcher's assignment and skips Free to Haiku if they differ. A quota response writes an
+IP-specific report immediately; dispatcher selection and agent checks honor that report before reconcile mirrors it to
+the corresponding `llm-block-opencode-free-<ip>` Lease.
+
+Provision the cluster-specific route table before syncing this change (the live file contains real IPs and is kept out of
+git):
+
+```bash
+kubectl create configmap opencode-free-egress -n ai-factory --from-file=routes.json=/path/to/routes.json
+```
 
 **Permissions.** In both engines the agent may read and edit files and run shell commands, but
 `git commit`, `git push`, `gh` and web access are denied. In non-interactive mode anything that is not
@@ -506,7 +523,7 @@ Everything except the secrets is applied with kustomize. The common manifests ar
 
 | | k3s / upstream (`deploy/k3s`) | OpenShift (`deploy/openshift`) |
 |---|---|---|
-| Namespace `agents` | created by the overlay | `oc new-project agents` |
+| Namespace `ai-factory` | created by the overlay | `oc new-project ai-factory` |
 | `pipeline` service account | created by the overlay | created by OpenShift Pipelines |
 | Public endpoint of the listener | Traefik `Ingress`: set the host and TLS in `deploy/k3s/ingress-new-issue.yaml` | `Route`, host generated by OpenShift |
 
@@ -601,7 +618,7 @@ The other two pipelines differ in what they read and where they write:
   on the pull request.
 
 ![Pipelines in the OpenShift console](docs/images/pipelines-in-console.png)
-*PipelineRuns of the three pipelines in the `agents` namespace (OpenShift Pipelines console; on k3s use `tkn` or the Tekton Dashboard).*
+*PipelineRuns of the three pipelines in the `ai-factory` namespace (OpenShift Pipelines console; on k3s use `tkn` or the Tekton Dashboard).*
 
 **Why the scripts `cd /workspace/repo` instead of using `workingDir`.** A step with
 `workingDir: /workspace/repo` makes Tekton create that directory in an init container, which can run
@@ -669,7 +686,7 @@ name, so one event never produces two pull requests. To run an event again on pu
 old `PipelineRun` and redeliver the webhook.
 
 To limit how many runs work at the same time, apply `tekton/resourcequota-agents.yaml` (optional; it is
-commented out in `tekton/kustomization.yaml`). It caps the pods in the `agents` namespace, and Tekton
+commented out in `tekton/kustomization.yaml`). It caps the pods in the `ai-factory` namespace, and Tekton
 keeps the extra TaskRuns waiting instead of failing them. The waiting time counts against the timeout.
 With hosted models this also caps how much of your subscription limits parallel runs can use.
 
@@ -791,7 +808,7 @@ CronJob requirements-scan (every hour, no AI)
   to refine it afterwards, so a slow or cut-off answer still leaves a valid file.
 - **The scan needs no `kubectl`.** The CronJob creates the `PipelineRun` with `curl` against the Kubernetes API using its
   service account token. Set `REPOS` in `tekton/cronjob-requirements-scan.yaml` first (default: the showcase repository).
-- **Running it on demand or pausing it.** `kubectl create job --from=cronjob/requirements-scan scan-now -n agents` runs a
+- **Running it on demand or pausing it.** `kubectl create job --from=cronjob/requirements-scan scan-now -n ai-factory` runs a
   scan immediately (delete the job before the next one). Set `suspend: true` on the CronJob to stop the schedule; manual
   jobs still work while it is suspended.
 - **Limits.** Editing a requirement adds tasks but does not change tasks that already exist. The state comment must
@@ -1306,8 +1323,8 @@ a stubbed engine.
 The public URL of the listener is the host of the Ingress (k3s) or the Route (OpenShift):
 
 ```bash
-kubectl get ingress new-issue -n agents -o jsonpath='https://{.spec.rules[0].host}{"\n"}'   # k3s
-oc get route new-issue -n agents -o jsonpath='https://{.spec.host}{"\n"}'                     # OpenShift
+kubectl get ingress new-issue -n ai-factory -o jsonpath='https://{.spec.rules[0].host}{"\n"}'   # k3s
+oc get route new-issue -n ai-factory -o jsonpath='https://{.spec.host}{"\n"}'                     # OpenShift
 ```
 
 In the GitHub App settings (or as a repository webhook) set:
@@ -1329,8 +1346,8 @@ usually means a wrong secret, and a timeout means GitHub cannot reach the URL.
 2. Watch the run:
 
    ```bash
-   kubectl get pipelinerun -n agents
-   tkn pipelinerun logs -f -n agents --last
+   kubectl get pipelinerun -n ai-factory
+   tkn pipelinerun logs -f -n ai-factory --last
    ```
 
 3. The issue gets a plan comment, then a pull request and a summary comment appear. The log of each
@@ -1348,7 +1365,7 @@ usually means a wrong secret, and a timeout means GitHub cannot reach the URL.
 
 | Symptom | Check |
 |---|---|
-| No `PipelineRun` is created | Webhook deliveries on GitHub; `kubectl logs deployment/el-new-issue -n agents`; the CEL filter. A run that stops at `authorize` shows the author's permission in that task's log. |
+| No `PipelineRun` is created | Webhook deliveries on GitHub; `kubectl logs deployment/el-new-issue -n ai-factory`; the CEL filter. A run that stops at `authorize` shows the author's permission in that task's log. |
 | GitHub shows a timeout for every delivery | The Ingress host is not reachable from the internet: DNS, the published Traefik entry point, TLS. |
 | `fetch-skills` fails | the `skills` volume cannot be bound (see the node of the `work` volume); skills come from the image, not from a registry. |
 | Pods fail with `ImagePullBackOff` | The agent image tag exists (only `master` builds push `latest`), and the GHCR package is public or the `pipeline` service account has a pull secret (section 3). |
@@ -1367,9 +1384,9 @@ usually means a wrong secret, and a timeout means GitHub cannot reach the URL.
 | `prepare` fails with `/workspace/repo/.git: Permission denied` | A step still has `workingDir: /workspace/repo`; use `/workspace` and `cd /workspace/repo` in the script (section 6.3). |
 | The EventListener pod crash-loops with `cannot list resource "clusterinterceptors"` | The ClusterRoleBinding `issue-agent-listener` is missing (section 6.2). |
 | `serviceaccount "pipeline" not found` | On k3s the overlay creates it; apply `deploy/k3s`, not only `tekton/`. |
-| A rerun fails with `pvc ... not found` | You deleted a `PipelineRun` and redelivered the webhook at once. The volume names depend on the run name, so the new run picked up volumes that were then garbage-collected. Delete the run, wait until `kubectl get pvc -n agents` no longer lists its volumes, then redeliver. |
-| `requirements-agent` fails with "The agent did not write a JSON array" | The model ran out of output or time before writing `issues.json`. Check `kubectl logs <pod> -c step-analyze -n agents`; try the other engine or a stronger model for `REQUIREMENTS`. |
-| A webhook redelivery does nothing | The `PipelineRun` of that event already exists (`kubectl get pipelinerun -n agents`). Delete it to run the event again. |
+| A rerun fails with `pvc ... not found` | You deleted a `PipelineRun` and redelivered the webhook at once. The volume names depend on the run name, so the new run picked up volumes that were then garbage-collected. Delete the run, wait until `kubectl get pvc -n ai-factory` no longer lists its volumes, then redeliver. |
+| `requirements-agent` fails with "The agent did not write a JSON array" | The model ran out of output or time before writing `issues.json`. Check `kubectl logs <pod> -c step-analyze -n ai-factory`; try the other engine or a stronger model for `REQUIREMENTS`. |
+| A webhook redelivery does nothing | The `PipelineRun` of that event already exists (`kubectl get pipelinerun -n ai-factory`). Delete it to run the event again. |
 
 ## 10. Known limitations
 

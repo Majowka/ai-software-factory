@@ -2,7 +2,7 @@ apiVersion: tekton.dev/v1
 kind: Pipeline
 metadata:
   name: pr-review-agent
-  namespace: agents
+  namespace: ai-factory
 spec:
   description: >-
     Technical review of any open pull request, started by an `@ai review` comment (mode observe: started by the trigger

@@ -75,7 +75,7 @@ jq -n '[{user: {login: "outsider"}, body: "<!-- ai-factory:spec-meta {\"actor\":
 jq -n '[{event: "labeled", label: {name: "requirements"}, actor: {login: "someone"}}, {event: "labeled", label: {name: "requirements"}, actor: {login: "kamcio2603"}}]' > "$w/gh/events-3.json"
 scan() {
   : > "$w/gh.log"; : > "$w/posted.log"
-  ( export REPOS=o/r MAX_OPEN=3 NAMESPACE=agents HOME="$w"
+  ( export REPOS=o/r MAX_OPEN=3 NAMESPACE=ai-factory HOME="$w"
     source "$w/bin-gh"
     curl() { local d=""; while [ $# -gt 0 ]; do [ "$1" = --data-binary ] && d="${2#@}"; shift; done; [ -n "$d" ] && cat "$d" >> "$W/posted.log" && echo >> "$W/posted.log"; printf 201; }
     mkdir -p "$w/sa"; cd "$w"
