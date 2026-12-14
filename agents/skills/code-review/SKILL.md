@@ -85,6 +85,8 @@ these that you could not verify, instead of leaving it out.
 5. **Maintainability**, only when it matters: duplicated logic, a misleading name, dead code, a public API change
    without docs. Skip pure style that a linter or formatter covers.
 
+Only in a repository that already uses semantic colour tokens (`bg-card`, `text-foreground`, ...), for a pull request that swaps hardcoded colours for them, give the same advice every time: a modal scrim is `bg-black/50` (`bg-foreground/50` is a light veil in the dark theme, `bg-background/80` does not dim the light theme); form fields use `border-input`; a selected row differs from a hovered one; a skeleton differs from its container's tone; a QR code keeps its white quiet zone.
+
 ## Rules for remarks
 
 - Every remark points to code you opened: `path/to/file.py:123` (line in the head version) and says what goes wrong, in

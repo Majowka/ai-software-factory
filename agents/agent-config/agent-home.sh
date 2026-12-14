@@ -90,10 +90,10 @@ if [ "$lmode" != off ]; then
     # The same lessons as short rules for the prompt (agent-policy.sh part `lessons`): the agent never opened the installed skills
     lrules="${FACTORY_OUT_DIR:-/workspace/out}/learned-rules.md"; : > "$lrules" 2>/dev/null || true
     for n in $lnames; do
-      # whole lessons only: a lesson that would take the file over 3500 bytes is left out (never cut in the middle)
+      # whole lessons only: a lesson that would take the file over FACTORY_LEARNED_PROMPT_BYTES (6000; was 3500, the sixth lesson did not fit) is left out (never cut in the middle)
       lsz="$(wc -c < "$lrules" 2>/dev/null || echo 0)"; lpart="$(mktemp)"
       { printf '### %s\n' "$n"; awk 'BEGIN{fm=0} /^---[[:space:]]*$/ && fm<2 {fm++; next} fm>=2 && !/^# / {print}' "$ldir/$n.SKILL.md" | sed '/./,$!d'; printf '\n'; } > "$lpart" 2>/dev/null || true
-      if [ "$((lsz + $(wc -c < "$lpart")))" -gt 3500 ]; then echo "agent-home: learned lesson $n does not fit the 3500 byte prompt budget, left out" >&2
+      if [ "$((lsz + $(wc -c < "$lpart")))" -gt "${FACTORY_LEARNED_PROMPT_BYTES:-6000}" ]; then echo "agent-home: learned lesson $n does not fit the ${FACTORY_LEARNED_PROMPT_BYTES:-6000} byte prompt budget, left out" >&2
       else cat "$lpart" >> "$lrules" 2>/dev/null || true; fi
       rm -f "$lpart"
     done

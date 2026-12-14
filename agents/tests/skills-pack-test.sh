@@ -363,4 +363,13 @@ done
   && ok "factory-plan skill has anti-injection wording" \
   || fail "factory-plan skill missing or lacks anti-injection wording"
 
+# The active learned lessons must all fit the prompt budget of agent-home.sh (whole lessons only): a lesson that does not fit never reaches the prompt
+budget="$(sed -n 's/.*FACTORY_LEARNED_PROMPT_BYTES:-\([0-9]*\)}".*/\1/p' "$repo_root/agents/agent-config/agent-home.sh" | head -n 1)"
+lsum=0
+for f in $(sed -n 's/^[[:space:]]*- [a-z0-9-]*\.SKILL\.md=\(.*\)$/\1/p' "$repo_root/agents/skills/learned/kustomization.yaml"); do
+  n="$(dirname "$f")"
+  lsum=$((lsum + $( { printf '### %s\n' "$n"; awk 'BEGIN{fm=0} /^---[[:space:]]*$/ && fm<2 {fm++; next} fm>=2 && !/^# / {print}' "$repo_root/agents/skills/learned/$f" | sed '/./,$!d'; printf '\n'; } | wc -c)))
+done
+[ -n "$budget" ] && [ "$lsum" -le "$budget" ] && ok "learned lessons fit the prompt budget ($lsum of $budget bytes)" || fail "learned lessons need $lsum bytes, the prompt budget is ${budget:-unknown}"
+
 [ "$fails" -eq 0 ] || { echo "$fails failure(s)"; exit 1; }
