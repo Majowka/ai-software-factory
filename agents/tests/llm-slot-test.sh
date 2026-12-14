@@ -192,3 +192,20 @@ except Exception:
     pass
 print("ok: SIGTERM during an asynchronous setsid engine exits 143, releases the slot and cleans up")
 PY
+
+# --- llm_spend_pct (asf#620): share of the monthly claude-api budget from Lease claude-api-spend; 0 when unreadable (fail open) ---
+mkdir -p "$w/sa"; echo tok > "$w/sa/token"; echo ca > "$w/sa/ca.crt"; echo ai-factory > "$w/sa/namespace"
+_llm_sa="$w/sa"; _llm_api="http://k8s.invalid"
+curl() { # stub: -o FILE is the body, the status is printed (the -w format); SPEND_CODE and SPEND_BODY set the answer
+  local f="" a; while [ $# -gt 0 ]; do [ "$1" = -o ] && f="$2"; shift; done
+  printf '%s' "${SPEND_BODY:-}" > "$f"; printf '%s' "${SPEND_CODE:-200}"
+}
+sp() { SPEND_CODE="$1" SPEND_BODY="$2" llm_spend_pct; }
+[ "$(sp 200 '{"metadata":{"annotations":{"ai-factory/pct":"49.9"}}}')" = 49 ] || fail "decimal 49.9 -> 49"
+[ "$(sp 200 '{"metadata":{"annotations":{"ai-factory/pct":"50.0"}}}')" = 50 ] || fail "50.0 -> 50"
+[ "$(sp 200 '{"metadata":{"annotations":{}}}')" = 0 ] || fail "missing annotation -> 0"
+[ "$(sp 200 '{"metadata":{"annotations":{"ai-factory/pct":"abc"}}}')" = 0 ] || fail "non-numeric -> 0"
+[ "$(sp 404 '{"kind":"Status"}')" = 0 ] || fail "HTTP 404 -> 0"
+[ "$(sp 500 '{"metadata":{"annotations":{"ai-factory/pct":"90"}}}')" = 0 ] || fail "HTTP 500 -> 0 (body ignored)"
+unset -f curl
+ok "llm_spend_pct: integer part of the pct annotation, 0 for a missing or non-numeric value and for an API error"
