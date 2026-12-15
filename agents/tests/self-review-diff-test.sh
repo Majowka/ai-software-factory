@@ -22,10 +22,20 @@ echo "self-review-diff-test: big-change ok"
 # the size count skips lock files, generated code and openapi.json (also at the root), but counts block.py / clock.ts
 w="$(mktemp -d)"; ( cd "$w" && git init -q . && git config user.email a@b && git config user.name t && echo x > README && git add . && git commit -qm i \
   && mkdir -p src && for x in block.py src/clock.ts package-lock.json openapi.json src/a.generated.ts uv.lock yarn.lock pnpm-lock.yaml; do seq 1 10 > "$x"; done && git add -A \
-  && got="$(git diff --cached --numstat HEAD -- . ':(exclude,glob)**/*.lock' ':(exclude,glob)**/*-lock.json' ':(exclude,glob)**/*-lock.yaml' ':(exclude,glob)**/*.generated.*' ':(exclude,glob)**/openapi.json' | cut -f3 | sort | tr '\n' ' ')" \
-  && [ "$got" = "block.py src/clock.ts " ] ) || { echo "FAIL: size pathspecs"; exit 1; }
-grep -q "':(exclude,glob)\*\*/openapi.json'" "$f" || { echo "FAIL: pathspecs not in the task"; exit 1; }
+  && mkdir -p public/locales/pl src/i18n && seq 1 10 > public/locales/pl/app.json && seq 1 10 > src/i18n/index.ts && git add -A \
+  && got="$(git diff --cached --numstat HEAD -- . ':(exclude,glob)**/*.lock' ':(exclude,glob)**/*-lock.json' ':(exclude,glob)**/*-lock.yaml' ':(exclude,glob)**/*.generated.*' ':(exclude,glob)**/openapi.json' ':(exclude,glob)**/locales/**/*.json' ':(exclude,glob)**/i18n/**/*.json' ':(exclude,glob)**/translations/**/*.json' | cut -f3 | sort | tr '\n' ' ')" \
+  && [ "$got" = "block.py src/clock.ts src/i18n/index.ts " ] ) || { echo "FAIL: size pathspecs"; exit 1; }
+grep -q "':(exclude,glob)\*\*/openapi.json'" "$f" && grep -qF "':(exclude,glob)**/locales/**/*.json'" "$f" || { echo "FAIL: pathspecs not in the task"; exit 1; }
 rm -rf "$w"; echo "self-review-diff-test: pathspecs ok"
 # a self-review that gave no verdict is reported as not completed (never as a round that ran) and keeps auto-merge off
 grep -q 'self-review: NOT COMPLETED' "$f" && grep -q 'review_done=1' "$f" && grep -q 'NOT self-reviewed' "$f" && grep -q 'self-review-failed' "$f" || { echo "FAIL: unfinished self-review is not reported"; exit 1; }
 echo "self-review-diff-test: not-completed ok"
+# the model of a merge goes by the difference from the automatic merge (conflict resolutions), not by the whole pull request
+m="$(mktemp -d)"; ( cd "$m" && git init -q -b develop . && git config user.email a@b && git config user.name t && echo base > c.txt && git add . && git commit -qm base \
+  && git checkout -qb pr && seq 1 400 > big.txt && echo pr > c.txt && git add . && git commit -qm pr && git checkout -q develop && echo dev > c.txt && git commit -qam dev \
+  && git checkout -q pr && { git merge --no-commit --no-ff develop >/dev/null 2>&1 || true; } && echo both > c.txt && git add -A \
+  && auto="$(git merge-tree --write-tree HEAD MERGE_HEAD 2>/dev/null | head -n 1 || true)" \
+  && [ "$(git diff --cached --name-only "$auto" | tr '\n' ' ')" = "c.txt " ] \
+  && [ "$(git diff --cached --name-only MERGE_HEAD | tr '\n' ' ')" = "big.txt c.txt " ] ) || { echo "FAIL: merge size"; exit 1; }
+grep -q 'git merge-tree --write-tree HEAD MERGE_HEAD' "$f" || { echo "FAIL: merge size not in the task"; exit 1; }
+rm -rf "$m"; echo "self-review-diff-test: merge size ok"
