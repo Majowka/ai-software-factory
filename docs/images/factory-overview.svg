@@ -19,7 +19,7 @@
 <text x="740" y="114" class="s">no GitHub credentials in the agent</text><text x="740" y="130" class="s">skills and LSP in the image</text><text x="740" y="146" class="s">factory.yaml gates (observe)</text><text x="740" y="162" class="s">verify: build, test, self-review</text><text x="740" y="178" class="s">OpenCode Free egress per IP</text>
 
 <rect x="990" y="70" width="190" height="150" class="g" rx="8"/><text x="1000" y="92" class="t">Result</text>
-<text x="1000" y="114" class="s">branch + PR (draft when verify is red), plan and</text><text x="1000" y="130" class="s">summary comments,</text><text x="1000" y="146" class="s">independent review verdict,</text><text x="1000" y="162" class="s">approve + auto-merge (gitops,</text><text x="1000" y="178" class="s">asf); human merge elsewhere</text>
+<text x="1000" y="114" class="s">branch + PR, plan and</text><text x="1000" y="130" class="s">summary comments (draft PR</text><text x="1000" y="146" class="s">when verify is red),</text><text x="1000" y="162" class="s">review verdict, approve +</text><text x="1000" y="178" class="s">auto-merge (gitops, asf)</text><text x="1000" y="194" class="s">human merge elsewhere</text>
 <path d="M190 145H228" class="l"/><path d="M420 145H458" class="l"/><path d="M690 145H728" class="l"/><path d="M950 145H988" class="l"/>
 
 <rect x="20" y="250" width="1160" height="150" class="h" rx="8"/><text x="30" y="272" class="t">Scheduled work (CronJobs and Deployments)</text>
@@ -36,7 +36,7 @@
 
 <text x="20" y="432" class="t" font-size="17">Engines and routing (ROUTER=on, agent-run.sh router_pick)</text>
 <rect x="20" y="446" width="280" height="150" class="e" rx="8"/><text x="30" y="468" class="t">claude-api (default Claude)</text>
-<text x="30" y="490" class="s">Anthropic API via k8s OIDC WIF, 5 slots</text><text x="30" y="506" class="s">plan: Sonnet (Opus only size L)</text><text x="30" y="522" class="s">PR-fix plan, triage, self-review: Haiku</text><text x="30" y="538" class="s">implement S and review S: Haiku</text><text x="30" y="554" class="s">monthly budget Lease, soft mark at 50%</text><text x="30" y="570" class="s">ROUTER_CLAUDE_ENGINE; `claude` = subscription,</text><text x="30" y="584" class="s">only by label or fallback</text>
+<text x="30" y="490" class="s">Anthropic API via k8s OIDC WIF, 5 slots</text><text x="30" y="506" class="s">plan: Sonnet (Opus only size L)</text><text x="30" y="522" class="s">PR-fix plan, triage, self-review: Haiku</text><text x="30" y="538" class="s">implement S and review S: Haiku</text><text x="30" y="554" class="s">monthly budget Lease, soft mark at 50%</text><text x="30" y="570" class="s">`claude` (subscription):</text><text x="30" y="584" class="s">label or fallback only</text>
 
 <rect x="320" y="446" width="280" height="150" class="e" rx="8"/><text x="330" y="468" class="t">OpenCode Go</text>
 <text x="330" y="490" class="s">deepseek-v4.1-flash, 8 slots</text><text x="330" y="506" class="s">default for implement, fix, ci-fix,</text><text x="330" y="522" class="s">review, triage, requirements</text><text x="330" y="538" class="s">bugs: implemented by Claude</text><text x="330" y="554" class="s">used-up quota: Lease with reset time,</text><text x="330" y="570" class="s">its tasks go to Claude</text>
