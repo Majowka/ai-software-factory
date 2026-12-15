@@ -67,6 +67,18 @@ class T(unittest.TestCase):
         self.assertEqual([x["run"] for x in got], ["b"])
         self.assertIn("scores/2026/12/11/", seen)
 
+    def test_load_fetches_objects_in_parallel(self):
+        import time
+
+        class L:
+            def list_keys(self, p): return ["scores/2026/12/15/%d.json" % i for i in range(160)] if p.endswith("/15/") else []
+            def get_json(self, k):
+                time.sleep(0.05)  # 160 sequential GETs would take 8 s (the digest's timeout is 60 s with ~560 objects of 0.3-5 s)
+                return o(k, score=50)
+        t = time.time()
+        self.assertEqual(len(M.load(L(), NOW, 24, 96)), 160)
+        self.assertLess(time.time() - t, 3)
+
 
 if __name__ == "__main__":
     unittest.main()
