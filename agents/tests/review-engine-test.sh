@@ -98,6 +98,17 @@ cp "$w/routing.bak" "$w/config/routing.env"
 runi review CLAUDE_CODE_OAUTH_TOKEN=t
 ! grep -q "Engine from label" "$w/log" || fail "the free label must not apply to a review"
 ok "free label ignored for a review"
+# a manual free label on a size L task is ignored: Claude takes it, the free model is not called
+mkdir -p "$w/workspace/out"; printf '{"size":"L"}\n' > "$w/workspace/out/plan.json"; echo ok > "$w/workspace/out/plan-json-status"
+stub claude 'echo "$*" > "'$w'/free-claude"; echo "{\"type\":\"result\",\"result\":\"ok\"}"'
+runi implement CLAUDE_CODE_OAUTH_TOKEN=t
+called claude && ! called opencode && grep -q "ignored: size L" "$w/log" || fail "free label on a size L task must be ignored (rc $rc): $(cat "$w/log")"
+ok "free label ignored for a size L task"
+printf '{"size":"M"}\n' > "$w/workspace/out/plan.json"
+runi implement CLAUDE_CODE_OAUTH_TOKEN=t
+called opencode && ! grep -q "ignored: size L" "$w/log" || fail "free label on a size M task must stay (rc $rc)"
+ok "free label kept for a size M task"
+rm -f "$w/workspace/out/plan.json" "$w/workspace/out/plan-json-status"
 stub opencode 'echo "AI_APICallError: Free usage limit reached."; exit 1'
 runi implement CLAUDE_CODE_OAUTH_TOKEN=t
 [ "$rc" = 0 ] && called opencode && called claude && grep -q -- "haiku" "$w/free-claude" || fail "refused free model must go to Haiku (rc $rc): $(cat "$w/log")"

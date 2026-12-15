@@ -163,20 +163,7 @@ if [ -z "${AGENT_ENGINE_FIXED:-}" ] && declare -F factory_labels >/dev/null; the
 elif [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ -s /workspace/agent-labels ]; then
   labels="$(cat /workspace/agent-labels)"
 fi
-if [ -n "$labels" ]; then
-  t="$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')"
-  # opencode-free (a free model) only for the tasks that write code, not urgent ones by the person's choice: never the
-  # plan, a review or triage (the provider refuses review requests, 2026-12-07)
-  free_label=""; case "$task" in IMPLEMENT|FIX|CI_FIX) free_label="|opencode-free" ;; esac
-  label="$(grep -xE "engine-${t}:(opencode${free_label}|claude|claude-api|agy)" <<<"$labels" | head -n1 || true)"
-  [ -n "$label" ] || label="$(grep -xE "engine:(opencode${free_label}|claude|claude-api|agy)" <<<"$labels" | head -n1 || true)"
-  if [ -n "$label" ]; then engine="${label#*:}"; echo "Engine from label ${label}" | tee -a "$log"; fi
-fi
-# Free model by default (no label, no factory.yaml engine, no fixed engine): code-writing tasks of a size in
-# FREE_DEFAULT_SIZES on a repository in FREE_DEFAULT_REPOS (routing.env), bugs too. Plan and review stay as routed, an
-# unsized task and L stay on routing.env; a refused or used-up free model falls back to Claude Haiku (case opencode-free).
-# The size is a person's or triage's (factory_size); without one, the plan's own estimate (plan.json of the plan step, validated
-# by plan_json_check). Without it nearly every run had no size and never got here (mm 2026-12-08/09: 30 runs, 0 on free).
+# Size for the free model (the default below and the guard on a manual label): see the comments in the block
 free_size="$size"
 if [ -z "$free_size" ] && [ "$(cat /workspace/out/plan-json-status 2>/dev/null)" = ok ]; then
   free_size="$(jq -r '.size // "" | ascii_upcase' /workspace/out/plan.json 2>/dev/null || true)"
@@ -188,6 +175,24 @@ case "$task" in FIX|CI_FIX) [ -n "$free_size" ] || free_size="S" ;; esac
 # pr-comment-agent (`@ai fix`, conflicts, review remarks) runs the task `implement` on an existing pull request: it sets
 # AGENT_FREE_UNSIZED=1, the same rule applies (no size = S).
 [ -n "$free_size" ] || [ -z "${AGENT_FREE_UNSIZED:-}" ] || free_size="S"
+if [ -n "$labels" ]; then
+  t="$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')"
+  # opencode-free (a free model) only for the tasks that write code, not urgent ones by the person's choice: never the
+  # plan, a review or triage (the provider refuses review requests, 2026-12-07)
+  free_label=""; case "$task" in IMPLEMENT|FIX|CI_FIX) free_label="|opencode-free" ;; esac
+  # A size L task never goes to the free model, not even by a manual label (it would hit the cap and end on Haiku anyway)
+  if [ -n "$free_label" ] && [ "$free_size" = L ] && grep -qxE "engine(-${t})?:opencode-free" <<<"$labels"; then
+    free_label=""; echo "Label engine:opencode-free ignored: size L stays off the free model" | tee -a "$log"
+  fi
+  label="$(grep -xE "engine-${t}:(opencode${free_label}|claude|claude-api|agy)" <<<"$labels" | head -n1 || true)"
+  [ -n "$label" ] || label="$(grep -xE "engine:(opencode${free_label}|claude|claude-api|agy)" <<<"$labels" | head -n1 || true)"
+  if [ -n "$label" ]; then engine="${label#*:}"; echo "Engine from label ${label}" | tee -a "$log"; fi
+fi
+# Free model by default (no label, no factory.yaml engine, no fixed engine): code-writing tasks of a size in
+# FREE_DEFAULT_SIZES on a repository in FREE_DEFAULT_REPOS (routing.env), bugs too. Plan and review stay as routed, an
+# unsized task and L stay on routing.env; a refused or used-up free model falls back to Claude Haiku (case opencode-free).
+# The size is a person's or triage's (factory_size); without one, the plan's own estimate (plan.json of the plan step, validated
+# by plan_json_check). Without it nearly every run had no size and never got here (mm 2026-12-08/09: 30 runs, 0 on free).
 # Dependency work (a dependency pull request, /workspace/dep-pr, or a plan whose files include a manifest or lock file) stays on
 # the free default but gets a longer cap: it needs installs and builds, the free model was cut at 360 s while working
 # (mm #7348, TypeScript bump, 2026-12-09: slow, then Haiku).
