@@ -426,7 +426,7 @@ spec:
             computeResources:
               requests:
                 memory: 256Mi
-                cpu: 100m
+                cpu: "1"
               limits:
                 memory: 3Gi
                 cpu: "2"
