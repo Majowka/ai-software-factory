@@ -305,6 +305,36 @@ plan_gate_hold() {
   fi
   touch "${PLAN_SKIP_FILE:-/workspace/skip}"
 }
+# Plan of an issue whose body already is a plan (PLAN_SPEC, routing.env CLAUDE_MODEL_PLAN_SPEC; empty = off).
+# plan_spec_body <issue file>: 0 when the flag is on, the task is not a bug, and the body has Files, Steps and
+# Verification/Acceptance headings and no size set yet, with 1..PLAN_SPEC_MAX_FILES (6) files named under Files.
+plan_spec_body() {
+  local f="$1" n
+  grep -qE '^CLAUDE_MODEL_PLAN_SPEC=[^[:space:]]' "${AGENT_CONFIG_DIR:-/config}/routing.env" 2>/dev/null || return 1
+  [ -s "$f" ] || return 1
+  ! is_bug || return 1
+  # a size a person or the triage already set routes the plan by itself
+  [ -z "$(factory_size 2>/dev/null)" ] || return 1
+  grep -qiE '^##+[[:space:]]+(files|pliki)' "$f" && grep -qiE '^##+[[:space:]]+(steps|kroki)' "$f" \
+    && grep -qiE '^##+[[:space:]]+(verification|weryfikacja|acceptance|kryteria)' "$f" || return 1
+  n="$(awk 'tolower($0) ~ /^##+[[:space:]]+(files|pliki)/ { s = 1; next } /^##+[[:space:]]/ { s = 0 } s' "$f" \
+    | grep -oE '[A-Za-z0-9_@./-]+\.(tsx?|jsx?|go|py|json|css|md|ya?ml)' | sort -u | wc -l)"
+  [ "$n" -ge 1 ] && [ "$n" -le "${PLAN_SPEC_MAX_FILES:-6}" ]
+}
+# plan_spec_escalate: 0 when the cheap plan must be done again on the default model: no plan, questions, no valid
+# plan.json, size L or more than PLAN_SPEC_MAX_FILES files (tests and translation files not counted).
+plan_spec_escalate() {
+  local out="${PLAN_OUT:-/workspace/out}"
+  [ -s "$out/plan.md" ] && [ ! -s "$out/questions.md" ] || return 0
+  ! jq -e --argjson mf "${PLAN_SPEC_MAX_FILES:-6}" '(.size == "S" or .size == "M") and ([(.files // [])[] | tostring | select(test("(\\.test\\.|\\.spec\\.|__tests__|/locales/|/i18n/)") | not)] | length <= $mf)' \
+    "$out/plan.json" >/dev/null 2>&1
+}
+# plan_spec_floor: the cheap plan's size S is recorded as M: the size routes implementation and review, and a cheap
+# estimate never routes below what the default plan would mostly give.
+plan_spec_floor() {
+  local f="${PLAN_OUT:-/workspace/out}/plan.json"
+  jq -c 'if .size == "S" then .size = "M" else . end' "$f" > "$f.tmp" 2>/dev/null && mv -f "$f.tmp" "$f" || rm -f "$f.tmp"
+}
 # plan_skip_small: return 0 only for non-bug tasks of size S (a person's `@ai size s` or triage size S), so
 # pipeline-issue-agent and pipeline-issue-comment-agent skip the separate plan LLM run and implement directly.
 # Any bug, size M/L, empty/unknown size, or tampered bundle (exit 3) runs the separate plan step as before.
