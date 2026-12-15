@@ -534,8 +534,14 @@ for c in ["awk 'BEGIN{c=\"sh\"; print \"cp x .github/workflows/ci.yml\" | c}' /d
           "sed -n 1p -e 'e cp x .github/workflows/ci.yml' f", "sed --expression='1e cp x .github/workflows/ci.yml' f", "sed -n 1,5p f", "echo a#b; cp x .github/workflows/ci.yml", "echo x # <<E", "cat a # note", "grep -n \"#\" f", "cat a \\\n > b.md", "git diff --out=x.txt", "git log --outp=/tmp/x", "git diff --ext=x", "git show --open-files-in-pager=sh", "sort --out=a.txt b", "sort --output=a b", "sort -oa b", "sort --comp=sh b",
           "awk --source='BEGIN{system(\"cp x .github/workflows/ci.yml\")}' /dev/null", "awk -e'BEGIN{system(\"x\")}' /dev/null", "awk '$1>1' f", "rg --pre sh x", "xargs rm", "env sh -c x", "file -C -m x"]:
     assert rc(c) == 1, c
-for c in ["grep -n x .github/workflows/ci.yml | head", "git diff --stat -- .github/workflows", "git diff --name-only HEAD~1", "git log --oneline -5", "sort -u a | uniq -c", "cat a.md | head -3"]:
+for c in ["grep -n x .github/workflows/ci.yml | head", "git diff --stat -- .github/workflows", "git diff --name-only HEAD~1", "git log --oneline -5", "sort -u a | uniq -c", "cat a.md | head -3",
+          # << inside quotes is a conflict-marker pattern, not a heredoc (run of 2026-12-14): read-only, so the fast path passes it
+          "grep -n '<<<<<<<' a.py", "grep -rn \"<<<<<<< \" . | head", "grep -nE '^<<<<<<<|^>>>>>>>' a.py\ngit status --short", "grep -c '<<' a.sh", "grep -n '<' a.txt"]:
     assert rc(c) == 0, c
+# the same text must not turn a quoted << into a hidden command or a real heredoc: whatever is not read-only still goes to the full scan
+for c in ["grep -n '<<<<<<<' a.py\ncp x .github/workflows/ci.yml", "grep -n '<<E' a.py; cp x .github/workflows/ci.yml", "grep '<<' a.py > .github/workflows/ci.yml",
+          "cat > .github/workflows/ci.yml <<E\nx\nE", "grep -n '<<E'\ncp x .github/workflows/ci.yml\nE"]:
+    assert rc(c) == 1, c
 # notes of the run (asf: false refusals after #552): interpreters and sed -i that write only /workspace/out notes pass the fast path even when the text names workflows;
 # real workflow edits and anything the script could run stay refused
 for c in ["cd /workspace/out && python3 - <<'EOF'\nimport json\njson.dump({'n': 'edit .github/workflows/ci.yml'}, open('review.json', 'w'))\nEOF",
