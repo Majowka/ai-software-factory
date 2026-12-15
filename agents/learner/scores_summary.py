@@ -6,6 +6,7 @@ Prints nothing (rc 0) when the bucket is not configured or has no scores: the di
 (agents/reconcile/mirror.sh) in the reconcile container, which gets the scores key from the Secret factory-scores.
 Environment: SCORES_URL, SCORES_ACCESS_KEY_ID, SCORES_SECRET_ACCESS_KEY, RUN_LOG_REGION (auto), SUMMARY_HOURS (24), WINDOW_HOURS (96, the scorer's backfill window: the day prefixes to list), FACTORY_LOGS_URL (optional),
 FACTORY_NAMESPACE (ai-factory, for the log link)."""
+import concurrent.futures
 import datetime as dt
 import json
 import os
@@ -23,24 +24,32 @@ BAD = ("no_transcript", "no_activity", "score_error")
 def load(log, now, hours, scan_hours=96):
     """Score objects written in the last `hours` by scored_at. The keys are by the day of `finished`, and the scorer backfills runs up to
     WINDOW_HOURS (96) old, so the day prefixes of scan_hours are listed, not only those of `hours`."""
-    lo, out = now - dt.timedelta(hours=hours), []
+    lo, out, keys = now - dt.timedelta(hours=hours), [], []
     for i in range(max(hours, scan_hours) // 24 + 2):
         d = (now - dt.timedelta(days=i)).date()
-        for k in log.list_keys(f"scores/{d:%Y}/{d:%m}/{d:%d}/"):
-            try:
-                o = log.get_json(k)
-            except (urllib.error.URLError, ValueError, OSError):
-                continue
-            if not isinstance(o, dict):
-                continue
-            try:
-                at = dt.datetime.fromisoformat(str(o.get("scored_at")).replace("Z", "+00:00"))
-            except ValueError:
-                continue
-            if at.tzinfo is None:
-                at = at.replace(tzinfo=dt.timezone.utc)
-            if lo <= at <= now:
-                out.append(o)
+        keys += log.list_keys(f"scores/{d:%Y}/{d:%m}/{d:%d}/")
+
+    def get(k):
+        try:
+            return log.get_json(k)
+        except (urllib.error.URLError, ValueError, OSError):
+            return None
+
+    # One GET per object is 0.3-5 s: sequentially 557 objects took over 3 minutes and the digest's `timeout 60` killed the script
+    # (2026-12-15), so the objects are fetched in parallel (about 10 s).
+    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
+        objs = list(ex.map(get, keys))
+    for o in objs:
+        if not isinstance(o, dict):
+            continue
+        try:
+            at = dt.datetime.fromisoformat(str(o.get("scored_at")).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=dt.timezone.utc)
+        if lo <= at <= now:
+            out.append(o)
     return out
 
 
