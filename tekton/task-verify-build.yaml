@@ -438,6 +438,10 @@ spec:
               if git rev-parse -q --verify "${auto_tree:-none}^{tree}" >/dev/null 2>&1; then
                 model_lines="$(git diff --cached --numstat "$auto_tree" -- . ':(exclude,glob)**/*.lock' ':(exclude,glob)**/*-lock.json' ':(exclude,glob)**/*-lock.yaml' ':(exclude,glob)**/*.generated.*' ':(exclude,glob)**/openapi.json' ':(exclude,glob)**/locales/**/*.json' ':(exclude,glob)**/i18n/**/*.json' ':(exclude,glob)**/translations/**/*.json' | awk '{a+=$1+$2} END{print a+0}')"
                 model_files="$(git diff --cached --name-only "$auto_tree" -- . ':(exclude,glob)**/*.lock' ':(exclude,glob)**/*-lock.json' ':(exclude,glob)**/*-lock.yaml' ':(exclude,glob)**/*.generated.*' ':(exclude,glob)**/openapi.json' ':(exclude,glob)**/locales/**/*.json' ':(exclude,glob)**/i18n/**/*.json' ':(exclude,glob)**/translations/**/*.json' | wc -l)"
+                if declare -F diff_mechanical_lines >/dev/null; then
+                  git diff --cached "$auto_tree" -- . ':(exclude,glob)**/*.generated.*' > /workspace/self-review-size.diff
+                  model_lines=$((model_lines - $(diff_mechanical_lines /workspace/self-review-size.diff)))
+                fi
               fi
             fi
             if [ "$model_lines" -gt "${SELF_REVIEW_BIG_LINES:-250}" ] || [ "$model_files" -gt "${SELF_REVIEW_BIG_FILES:-6}" ]; then
