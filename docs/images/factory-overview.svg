@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" font-family="Helvetica, Arial, sans-serif" font-size="13">
 <title>AI Software Factory: architecture and engine routing</title>
-<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#475569"/></marker></defs>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#475569"/></marker><filter id="sh" x="-10%" y="-10%" width="125%" height="135%"><feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#0f172a" flood-opacity="0.18"/></filter><style>@keyframes pulse{0%,100%{stroke-width:1.5}50%{stroke-width:3.5}}@keyframes fadein{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}rect.b,rect.e,rect.g,rect.h,rect.r{filter:url(#sh);animation:fadein .6s ease-out both}rect.e{animation:fadein .6s ease-out both,pulse 3s ease-in-out 1s infinite}</style></defs>
 <style>.b{fill:#fff;stroke:#475569;stroke-width:1.5}.h{fill:#f1f5f9;stroke:#94a3b8}.t{font-weight:700;font-size:15px}.s{font-size:12px;fill:#334155}.l{stroke:#475569;stroke-width:1.5;fill:none;marker-end:url(#a)}.e{fill:#fff7ed;stroke:#ea580c;stroke-width:1.5}.g{fill:#f0fdf4;stroke:#16a34a;stroke-width:1.5}</style>
 <rect width="1200" height="760" fill="#fff"/>
 <text x="20" y="28" class="t" font-size="20">AI Software Factory: architecture and engine routing</text>
@@ -51,4 +51,5 @@
 <text x="20" y="650" class="s">Transient failures (evicted pod, rate limit, stalled engine, no push) are resumed at most 2 times after 300 s and 1200 s.</text>
 <text x="20" y="670" class="s">Labels engine:* override routing; per task, size and bug variants come from routing.env (CLAUDE_MODEL_*, OPENCODE_MODEL_*).</text>
 <text x="20" y="700" class="s">Pipelines: issue-agent, issue-comment-agent, pr-comment-agent, pr-review-agent, triage-agent, requirements-agent (see factory-pipeline.svg).</text>
+<circle r="5" fill="#2563eb"><animateMotion dur="2s" begin="0s" repeatCount="indefinite" path="M190 145H228"/></circle><circle r="5" fill="#2563eb"><animateMotion dur="2s" begin="0.5s" repeatCount="indefinite" path="M420 145H458"/></circle><circle r="5" fill="#2563eb"><animateMotion dur="2s" begin="1s" repeatCount="indefinite" path="M690 145H728"/></circle><circle r="5" fill="#16a34a"><animateMotion dur="2s" begin="1.5s" repeatCount="indefinite" path="M950 145H988"/></circle>
 </svg>

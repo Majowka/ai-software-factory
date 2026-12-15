@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 600" font-family="Helvetica, Arial, sans-serif" font-size="13">
 <title>AI Software Factory: life of a task</title>
-<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#475569"/></marker></defs>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#475569"/></marker><filter id="sh" x="-10%" y="-10%" width="125%" height="135%"><feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#0f172a" flood-opacity="0.18"/></filter><style>@keyframes pulse{0%,100%{stroke-width:1.5}50%{stroke-width:3.5}}@keyframes fadein{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}rect.b,rect.e,rect.g,rect.h,rect.r{filter:url(#sh);animation:fadein .6s ease-out both}rect.e{animation:fadein .6s ease-out both,pulse 3s ease-in-out 1s infinite}</style></defs>
 <style>.b{fill:#fff;stroke:#475569;stroke-width:1.5}.t{font-weight:700;font-size:14px}.s{font-size:12px;fill:#334155}.l{stroke:#475569;stroke-width:1.5;fill:none;marker-end:url(#a)}.e{fill:#fff7ed;stroke:#ea580c;stroke-width:1.5}.g{fill:#f0fdf4;stroke:#16a34a;stroke-width:1.5}.r{fill:#fef2f2;stroke:#dc2626;stroke-width:1.5}</style>
 <rect width="1200" height="600" fill="#fff"/>
 <text x="20" y="28" font-weight="700" font-size="20">Life of a task: issue to merged pull request</text>
@@ -32,4 +32,5 @@
 <rect x="20" y="512" width="1160" height="64" class="r" rx="8"/>
 <text x="34" y="536" class="s" font-weight="700">When a run does not finish</text>
 <text x="34" y="556" class="s">engine quota or rate limit: fallback chain (Free to Haiku, OpenCode to Claude, last resort agy); transient failure: resume ≤2 times; timeout, failed verify, no changes: not transient, goes to a person.</text>
+<circle r="5" fill="#2563eb"><animateMotion dur="9s" begin="0s" repeatCount="indefinite" path="M20 115H1060"/></circle><circle r="5" fill="#16a34a"><animateMotion dur="5s" begin="1s" repeatCount="indefinite" path="M220 291H680"/></circle><circle r="5" fill="#dc2626"><animateMotion dur="4s" begin="2s" repeatCount="indefinite" path="M350 348V380H810V348"/></circle>
 </svg>
