@@ -76,6 +76,16 @@ stub curl 'printf 203.0.113.9'
 runi implement CLAUDE_CODE_OAUTH_TOKEN=t
 [ "$rc" = 0 ] && ! called opencode && [ -s "$w/free-claude" ] || fail "egress mismatch must skip Free and use Haiku (rc $rc): $(cat "$w/log" "$w/calls")"
 ok "free route mismatch skips Free and falls back to Haiku"
+# A run the dispatcher did not pin (no engine label at event time) has no assignment: Free runs on the measured IP.
+stub curl 'printf 198.51.100.77'
+runi implement OPENCODE_API_KEY=gokey CLAUDE_CODE_OAUTH_TOKEN=t OPENCODE_FREE_EXPECTED_EGRESS_IP=
+[ "$rc" = 0 ] && called opencode && grep -q "key=unset" "$w/free-env" && ! called claude || fail "unpinned free run must call Free (rc $rc): $(cat "$w/log")"
+ok "free run without an assignment uses the measured IP"
+# An IP that cannot be measured is unknown: no Free call.
+stub curl 'exit 7'
+runi implement OPENCODE_API_KEY=gokey CLAUDE_CODE_OAUTH_TOKEN=t OPENCODE_FREE_EXPECTED_EGRESS_IP=
+called claude && ! called opencode || fail "unmeasurable IP must fall back (rc $rc)"
+ok "free run with an unmeasurable IP falls back"
 stub curl 'printf 198.51.100.24'
 # slower than the cap: Claude takes the task
 cp "$w/config/routing.env" "$w/routing.bak" 2>/dev/null || : > "$w/routing.bak"
