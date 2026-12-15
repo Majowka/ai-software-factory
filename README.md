@@ -12,7 +12,7 @@ It runs on any Kubernetes with Tekton: k3s or upstream Kubernetes (`deploy/k3s`)
 OpenShift Pipelines (`deploy/openshift`). No GPU is needed: the models are hosted APIs.
 
 ![AI Software Factory overview](docs/images/factory-overview.svg)
-*The factory at a glance: two ways in (a GitHub event, or the hourly scan of `requirements` issues), Tekton, the coding agent, the pull request with human approval, and the loop back: a merged pull request closes its task issue and the next scan releases the tasks that were waiting. This historical drawing also shows the retired `requirements-breakdown` OCI skill artifact and vLLM on OpenShift; factory skills now ship in the agent image and model calls use hosted providers.*
+*The factory at a glance: GitHub, the webhook relay, Tekton on k3s with the run dispatcher, the agent pod, scheduled work and the engine routing (claude-api, OpenCode Go, OpenCode Free, agy).*
 
 ```
 GitHub (issue, comment, review)
@@ -89,28 +89,12 @@ the auto-merge. The GitHub screenshots in this README come from that repository.
 - [Archived k3s migration checklist](docs/k3s-migration-todo.md)
 - [ROSA test-cluster plan and historical run log](install/README.md)
 
-## Event flows
+## Life of a task
 
-Each diagram follows one event from GitHub through the cluster (ingress, EventListener,
-PipelineRun in the `ai-factory` namespace) to the coding agent and back to GitHub. The numbers show the
-order of the main interactions. The orange-framed steps (`plan`, `agent`) are where the coding agent
-runs; today that is OpenCode, Claude Code or Antigravity, chosen per task. The diagrams are historical:
-they show OpenShift, vLLM and a Quay OCI skills artifact. The current deployment can use k3s or OpenShift,
-sends model calls to hosted providers, and bundles factory skills in the agent image. Read the diagrams as
-event-flow illustrations, not as the current deployment topology. The OpenCode and Claude Code icons are
-simplified drawings, not the official logos.
+The diagram follows a task from the first pipeline step to the merge, with the review, the approve gate, the fix rounds and the task labels.
+It reflects the checked-in defaults (`tekton/`, `agents/agent-config/routing.env`, `review.env`); a deployment's ConfigMaps may differ.
 
-### Scenario 1: new issue
-
-![Scenario 1: new issue](docs/diagrams/new-issue.svg)
-
-### Scenario 2: comment on an issue
-
-![Scenario 2: comment on an issue](docs/diagrams/issue-comment.svg)
-
-### Scenario 3: review of a pull request
-
-![Scenario 3: review of a pull request](docs/diagrams/pr-review.svg)
+![Life of a task](docs/images/factory-pipeline.svg)
 
 ## Repository layout
 
@@ -162,7 +146,6 @@ simplified drawings, not the official logos.
     ├── factory-yaml.md                   per-repository factory configuration format
     ├── standing-agents.md                standing detector design and current implementation
     ├── k3s-migration-todo.md              k3s migration notes
-    ├── diagrams/                        SVG diagrams of the three event flows
     └── images/                          screenshots used in this README
 ```
 

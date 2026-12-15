@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 600" font-family="Helvetica, Arial, sans-serif" font-size="13">
+<title>AI Software Factory: life of a task</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#475569"/></marker></defs>
+<style>.b{fill:#fff;stroke:#475569;stroke-width:1.5}.t{font-weight:700;font-size:14px}.s{font-size:12px;fill:#334155}.l{stroke:#475569;stroke-width:1.5;fill:none;marker-end:url(#a)}.e{fill:#fff7ed;stroke:#ea580c;stroke-width:1.5}.g{fill:#f0fdf4;stroke:#16a34a;stroke-width:1.5}.r{fill:#fef2f2;stroke:#dc2626;stroke-width:1.5}</style>
+<rect width="1200" height="600" fill="#fff"/>
+<text x="20" y="28" font-weight="700" font-size="20">Life of a task: issue to merged pull request</text>
+<text x="20" y="48" class="s">Orange = steps where an LLM engine runs. Source: tekton/pipeline-*.yaml, agents/reconcile, agents/agent-config/review.env.</text>
+
+<rect x="20" y="70" width="130" height="90" class="b" rx="8"/><text x="30" y="92" class="t">authorize</text><text x="30" y="110" class="s">write access of the</text><text x="30" y="126" class="s">author, else the run</text><text x="30" y="142" class="s">ends silently</text>
+<rect x="170" y="70" width="130" height="90" class="b" rx="8"/><text x="180" y="92" class="t">load-config</text><text x="180" y="110" class="s">.factory/factory.yaml,</text><text x="180" y="126" class="s">size, gates, skills</text>
+<rect x="320" y="70" width="130" height="90" class="e" rx="8"/><text x="330" y="92" class="t">plan</text><text x="330" y="110" class="s">Sonnet (Haiku for a</text><text x="330" y="126" class="s">PR fix); criteria + tests</text><text x="330" y="142" class="s">or ≤3 questions</text>
+<rect x="470" y="70" width="130" height="90" class="e" rx="8"/><text x="480" y="92" class="t">agent</text><text x="480" y="110" class="s">implement: Free (S/M),</text><text x="480" y="126" class="s">OpenCode Go, Haiku S</text><text x="480" y="142" class="s">on Claude</text>
+<rect x="620" y="70" width="140" height="90" class="e" rx="8"/><text x="630" y="92" class="t">verify</text><text x="630" y="110" class="s">build + tests, self-review</text><text x="630" y="126" class="s">(Haiku), fix attempts,</text><text x="630" y="142" class="s">diff and stub gates</text>
+<rect x="780" y="70" width="130" height="90" class="b" rx="8"/><text x="790" y="92" class="t">publish</text><text x="790" y="110" class="s">push, PR (draft if verify red),</text><text x="790" y="126" class="s">PR description,</text><text x="790" y="142" class="s">summary comment</text>
+<rect x="930" y="70" width="130" height="90" class="b" rx="8"/><text x="940" y="92" class="t">record-run</text><text x="940" y="110" class="s">run log, cost and</text><text x="940" y="126" class="s">time; failures go</text><text x="940" y="142" class="s">to report-failure</text>
+<path d="M150 115H168" class="l"/><path d="M300 115H318" class="l"/><path d="M450 115H468" class="l"/><path d="M600 115H618" class="l"/><path d="M760 115H778" class="l"/><path d="M910 115H928" class="l"/>
+<text x="20" y="182" class="s">Pipeline issue-agent. issue-comment-agent (@ai on an issue) and triage-agent (@ai triage: technical spec, size S/M/L) share the same steps and start/stop rules.</text>
+
+<text x="20" y="220" font-weight="700" font-size="16">After the pull request exists</text>
+<rect x="20" y="236" width="200" height="110" class="e" rx="8"/><text x="30" y="258" class="t">pr-review-agent</text><text x="30" y="276" class="s">independent review by an engine</text><text x="30" y="292" class="s">other than the implementer;</text><text x="30" y="308" class="s">inline comments quote the line;</text><text x="30" y="324" class="s">verdict: approve / request changes</text>
+<rect x="250" y="236" width="200" height="110" class="b" rx="8"/><text x="260" y="258" class="t">approve gate</text><text x="260" y="276" class="s">no blocker or major, all required</text><text x="260" y="292" class="s">checks green on the commit,</text><text x="260" y="308" class="s">repo in REVIEW_APPROVE_REPOS</text>
+<rect x="480" y="236" width="200" height="110" class="g" rx="8"/><text x="490" y="258" class="t">merge</text><text x="490" y="276" class="s">auto-merge: gitops and</text><text x="490" y="292" class="s">ai-software-factory;</text><text x="490" y="308" class="s">other repos: a person merges</text><text x="490" y="324" class="s">(label ai:merge, then ai:done)</text>
+<rect x="710" y="236" width="230" height="110" class="e" rx="8"/><text x="720" y="258" class="t">pr-comment-agent</text><text x="730" y="276" class="s">@ai fix, review remarks, ci-fix:</text><text x="730" y="292" class="s">new commit on the PR branch,</text><text x="730" y="308" class="s">never a force push; real merge</text><text x="730" y="324" class="s">conflict: 1 run, then a person</text>
+<path d="M220 291H248" class="l"/><path d="M450 291H478" class="l"/><path d="M350 348V380H810V348" class="l" stroke-dasharray="5 4"/>
+<text x="400" y="376" class="s">changes requested or CI red: fix round, then a new review</text>
+<text x="960" y="276" class="s">GitHub update-branch</text><text x="960" y="292" class="s">(no LLM) first for a</text><text x="960" y="308" class="s">plain out-of-date PR</text>
+
+<text x="20" y="420" font-weight="700" font-size="16">Task labels (reconcile mirrors run state, one writer per issue)</text>
+<rect x="20" y="436" width="1160" height="60" class="b" rx="8"/>
+<text x="34" y="462" class="s">ai:triage → ai:backlog (held; a person releases) → ai:queued → ai:working → ai:review → ai:merge → ai:done</text>
+<text x="34" y="482" class="s">any state → ai:needs-human: one comment per day max, assigned to the owner, listed in the Daily Digest. People own backlog, triage and queued.</text>
+<rect x="20" y="512" width="1160" height="64" class="r" rx="8"/>
+<text x="34" y="536" class="s" font-weight="700">When a run does not finish</text>
+<text x="34" y="556" class="s">engine quota or rate limit: fallback chain (Free to Haiku, OpenCode to Claude, last resort agy); transient failure: resume ≤2 times; timeout, failed verify, no changes: not transient, goes to a person.</text>
+</svg>
