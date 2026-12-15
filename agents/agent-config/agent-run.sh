@@ -648,10 +648,12 @@ run_opencode() { # $1: note for the header
       free_ip="$(curl -4fsS --max-time 8 "$(pick OPENCODE_FREE_EGRESS_IP_URL https://api.ipify.org)" 2>/dev/null | tr -d '[:space:]' || true)"
       [[ "$free_ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] && printf '%s' "$free_ip" > "${TMPDIR:-/tmp}/opencode-free-egress-ip" 2>/dev/null || true
     fi
+    # The dispatcher pins only runs that carried an engine label when the event came in; every other run lands on any
+    # node, so without an assignment the measured IP is used as it is (its own block, no routing). With an assignment
+    # the pod must leave from that IP. An IP that cannot be measured is unknown: no call, the fallback takes the task.
     if ! [[ "$free_ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] \
-      || ! [[ "${OPENCODE_FREE_EXPECTED_EGRESS_IP:-}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] \
-      || [ "$free_ip" != "$OPENCODE_FREE_EXPECTED_EGRESS_IP" ]; then
-      echo "OpenCode Free egress IP does not match the dispatcher assignment; skipping Free and using the fallback" | tee -a "$log"
+      || { [ -n "${OPENCODE_FREE_EXPECTED_EGRESS_IP:-}" ] && [ "$free_ip" != "$OPENCODE_FREE_EXPECTED_EGRESS_IP" ]; }; then
+      echo "OpenCode Free egress IP is unknown or does not match the dispatcher assignment; skipping Free and using the fallback" | tee -a "$log"
       rc=75; transient=quota; retry_after=0; ran+=("opencode-free (egress unknown)")
       return 0
     fi
