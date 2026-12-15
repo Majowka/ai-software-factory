@@ -322,11 +322,11 @@ plan_spec_body() {
   [ "$n" -ge 1 ] && [ "$n" -le "${PLAN_SPEC_MAX_FILES:-6}" ]
 }
 # plan_spec_escalate: 0 when the cheap plan must be done again on the default model: no plan, questions, no valid
-# plan.json, size L or more than PLAN_SPEC_MAX_FILES files (tests and translation files not counted).
+# plan.json, low confidence, size L or more than PLAN_SPEC_MAX_FILES files (tests and translation files not counted).
 plan_spec_escalate() {
   local out="${PLAN_OUT:-/workspace/out}"
   [ -s "$out/plan.md" ] && [ ! -s "$out/questions.md" ] || return 0
-  ! jq -e --argjson mf "${PLAN_SPEC_MAX_FILES:-6}" '(.size == "S" or .size == "M") and ([(.files // [])[] | tostring | select(test("(\\.test\\.|\\.spec\\.|__tests__|/locales/|/i18n/)") | not)] | length <= $mf)' \
+  ! jq -e --argjson mf "${PLAN_SPEC_MAX_FILES:-6}" '(.size == "S" or .size == "M") and .confidence == "high" and ([(.files // [])[] | tostring | select(test("(\\.test\\.|\\.spec\\.|__tests__|/locales/|/i18n/)") | not)] | length <= $mf)' \
     "$out/plan.json" >/dev/null 2>&1
 }
 # plan_spec_floor: the cheap plan's size S is recorded as M: the size routes implementation and review, and a cheap

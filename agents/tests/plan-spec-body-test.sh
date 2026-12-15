@@ -21,10 +21,11 @@ echo "plan-spec-body-test: detection ok"
 plan_spec_escalate || fail "no plan must escalate"
 echo "### Implementation plan" > "$t/plan.md"
 plan_spec_escalate || fail "no plan.json must escalate"
-j() { printf '{"size":"%s","files":[%s]}\n' "$1" "$2" > "$t/plan.json"; }
+j() { printf '{"size":"%s","confidence":"%s","files":[%s]}\n' "$1" "${3:-high}" "$2" > "$t/plan.json"; }
 j S '"a.ts"'; if plan_spec_escalate; then fail "S with 1 file escalated"; fi
 j M '"a","b","c","d","e","f","x.test.ts","public/locales/pl/a.json"'; if plan_spec_escalate; then fail "tests and translations counted"; fi
 j M '"a","b","c","d","e","f","g"'; plan_spec_escalate || fail "7 files must escalate"
+j M '"a"' low; plan_spec_escalate || fail "low confidence must escalate"
 j L '"a"'; plan_spec_escalate || fail "size L must escalate"
 j M '"a"'; echo q > "$t/questions.md"; plan_spec_escalate || fail "questions must escalate"; rm "$t/questions.md"
 echo "plan-spec-body-test: escalation ok"
