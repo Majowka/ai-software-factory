@@ -678,7 +678,9 @@ run_opencode() { # $1: note for the header
   # The free model may be slow rather than silent: cap its time when Claude can take over
   local capped="" cap
   if [ "$key" = opencode-free ] && [ -z "$nofb" ] && [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+    # A size M task gets its own, longer cap (OPENCODE_FREE_MAX_SECONDS_M); dependency work keeps its (longer) one
     cap="${free_cap_override:-$(pick OPENCODE_FREE_MAX_SECONDS 360)}"
+    [ -n "${free_cap_override:-}" ] || [ "${free_size:-}" != M ] || cap="$(pick OPENCODE_FREE_MAX_SECONDS_M "$cap")"
     [[ "$cap" =~ ^[0-9]+$ ]] || cap=360
     if [ "$cap" -gt 0 ] && [ $(( $(date +%s) + cap )) -lt "$deadline" ]; then deadline=$(( $(date +%s) + cap )); capped=1; fi
   fi
