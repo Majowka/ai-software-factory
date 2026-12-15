@@ -416,6 +416,11 @@ spec:
           # mm#7271 the same for a missing CI check). Lock files, generated code and the OpenAPI snapshot do not count.
           review_minutes="${SELF_REVIEW_MINUTES:-6}"; review_calls=15
           local big_lines big_files
+          # The model goes by what this run changed. In a merge the diff above holds the whole pull request, which was reviewed
+          # when it was written (2026-12-15: 18 of 24 Sonnet self-reviews of pr-comment-agent were merges of the base branch), so
+          # Sonnet goes by the difference from the automatic merge: the conflict resolutions and any further edit. The review still
+          # reads the whole diff, with the time and tool calls of its size. No merge-tree result: the whole diff counts.
+          local model_lines model_files auto_tree
           big_lines="$(git diff --cached --numstat "$diff_base" -- . ':(exclude,glob)**/*.lock' ':(exclude,glob)**/*-lock.json' ':(exclude,glob)**/*-lock.yaml' ':(exclude,glob)**/*.generated.*' ':(exclude,glob)**/openapi.json' | awk '{a+=$1+$2} END{print a+0}')"
           # 1:1 swaps of colour classes are left out (diff_mechanical_lines, regression-test.sh)
           if declare -F diff_mechanical_lines >/dev/null; then
@@ -424,8 +429,22 @@ spec:
           fi
           big_files="$(git diff --cached --name-only "$diff_base" -- . ':(exclude,glob)**/*.lock' ':(exclude,glob)**/*-lock.json' ':(exclude,glob)**/*-lock.yaml' ':(exclude,glob)**/*.generated.*' ':(exclude,glob)**/openapi.json' | wc -l)"
           if [ "$big_lines" -gt "${SELF_REVIEW_BIG_LINES:-250}" ] || [ "$big_files" -gt "${SELF_REVIEW_BIG_FILES:-6}" ]; then
-            export AGENT_MODEL_MIN_SONNET=1; [ "$review_minutes" -ge 10 ] || review_minutes=10; review_calls=30
-            echo "Self-review: big change (${big_lines} lines, ${big_files} files): at least Sonnet, ${review_minutes} minutes, ${review_calls} tool calls"
+            [ "$review_minutes" -ge 10 ] || review_minutes=10; review_calls=30
+            model_lines="$big_lines"; model_files="$big_files"
+            if [ "$diff_base" = MERGE_HEAD ]; then
+              # merge-tree exits 1 on conflicts and still prints the tree (with the markers) on its first line
+              auto_tree="$(git merge-tree --write-tree HEAD MERGE_HEAD 2>/dev/null | head -n 1 || true)"
+              if git rev-parse -q --verify "${auto_tree:-none}^{tree}" >/dev/null 2>&1; then
+                model_lines="$(git diff --cached --numstat "$auto_tree" -- . ':(exclude,glob)**/*.lock' ':(exclude,glob)**/*-lock.json' ':(exclude,glob)**/*-lock.yaml' ':(exclude,glob)**/*.generated.*' ':(exclude,glob)**/openapi.json' | awk '{a+=$1+$2} END{print a+0}')"
+                model_files="$(git diff --cached --name-only "$auto_tree" -- . ':(exclude,glob)**/*.lock' ':(exclude,glob)**/*-lock.json' ':(exclude,glob)**/*-lock.yaml' ':(exclude,glob)**/*.generated.*' ':(exclude,glob)**/openapi.json' | wc -l)"
+              fi
+            fi
+            if [ "$model_lines" -gt "${SELF_REVIEW_BIG_LINES:-250}" ] || [ "$model_files" -gt "${SELF_REVIEW_BIG_FILES:-6}" ]; then
+              export AGENT_MODEL_MIN_SONNET=1
+              echo "Self-review: big change (${big_lines} lines, ${big_files} files): at least Sonnet, ${review_minutes} minutes, ${review_calls} tool calls"
+            else
+              echo "Self-review: big diff (${big_lines} lines, ${big_files} files), but this run changed ${model_lines} lines in ${model_files} files of the merge: model not raised"
+            fi
           fi
           # Later rounds: check the earlier remarks against what the fix changed, instead of reviewing everything again
           if [ -n "${last_review_tree:-}" ] && [ -s "$OUT/self-review.md" ]; then
