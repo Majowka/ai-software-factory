@@ -131,6 +131,17 @@ fsize "" 1; printf '{"size":"M"}\n' > "$w/workspace/out/plan.json"; echo ok > "$
 runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
 called opencode && ! called claude && grep -q "by default (size M" "$w/log" || fail "plan.json size M must pick the free model (rc $rc): $(cat "$w/log")"
 ok "default free: size from plan.json"
+# size M has its own, longer cap: a 5 s attempt over the 2 s default cap still finishes on the free model
+cp "$w/config/routing.env" "$w/routing.mcap"; printf 'OPENCODE_FREE_MAX_SECONDS=2\nOPENCODE_FREE_MAX_SECONDS_M=60\n' >> "$w/config/routing.env"
+echo ok > "$w/workspace/out/plan-json-status"; stub opencode 'sleep 5; head -c 600 /dev/zero | tr "\0" x'; : > "$w/workspace/agent-labels"
+runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+called opencode && ! called claude || fail "size M must get its own free cap (rc $rc): $(cat "$w/log")"
+ok "default free: size M has its own cap"
+printf '{"size":"S"}\n' > "$w/workspace/out/plan.json"; : > "$w/free-claude"
+runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
+called claude && grep -q "falling back to Claude Code" "$w/log" || fail "size S keeps the default free cap (rc $rc): $(cat "$w/log")"
+ok "default free: size S keeps the default cap"
+cp "$w/routing.mcap" "$w/config/routing.env"; printf '{"size":"M"}\n' > "$w/workspace/out/plan.json"
 echo invalid > "$w/workspace/out/plan-json-status"; runi implement CLAUDE_CODE_OAUTH_TOKEN=t REPO_FULL_NAME=Majowka/mesh-manager
 called claude && ! called opencode || fail "an invalid plan.json must not pick the free model"
 ok "default free: invalid plan.json stays on Claude"
