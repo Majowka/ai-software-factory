@@ -536,7 +536,8 @@ for c in ["awk 'BEGIN{c=\"sh\"; print \"cp x .github/workflows/ci.yml\" | c}' /d
     assert rc(c) == 1, c
 for c in ["grep -n x .github/workflows/ci.yml | head", "git diff --stat -- .github/workflows", "git diff --name-only HEAD~1", "git log --oneline -5", "sort -u a | uniq -c", "cat a.md | head -3",
           # << inside quotes is a conflict-marker pattern, not a heredoc (run of 2026-12-14): read-only, so the fast path passes it
-          "grep -n '<<<<<<<' a.py", "grep -rn \"<<<<<<< \" . | head", "grep -nE '^<<<<<<<|^>>>>>>>' a.py\ngit status --short", "grep -c '<<' a.sh", "grep -n '<' a.txt"]:
+          "grep -n '<<<<<<<' a.py", "grep -rn \"<<<<<<< \" . | head", "grep -nE '^<<<<<<<|^>>>>>>>' a.py\ngit status --short", "grep -c '<<' a.sh", "grep -n '<' a.txt",
+          "python3 -c \"import json; print(1 < 2, 1 << 2)\"", "cd /workspace/out && sed -i 's/a</b/' review.md"]:
     assert rc(c) == 0, c
 # the same text must not turn a quoted << into a hidden command or a real heredoc: whatever is not read-only still goes to the full scan
 for c in ["grep -n '<<<<<<<' a.py\ncp x .github/workflows/ci.yml", "grep -n '<<E' a.py; cp x .github/workflows/ci.yml", "grep '<<' a.py > .github/workflows/ci.yml",

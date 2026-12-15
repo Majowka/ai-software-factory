@@ -235,6 +235,8 @@ def check(cmd, depth=0):
                 hd_used += 1
                 i += 1 if len(t) > 2 else 2; continue
             words.append(t); i += 1
+        # the mask only kept quoted < from being read as an operator above; the checks below (python -c code, sed scripts, paths) see the real text
+        words = [w.replace("\x01", "<") for w in words]; redirs = [(o, t.replace("\x01", "<")) for o, t in redirs]
         if words and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0]):
             return False
         if not words:
