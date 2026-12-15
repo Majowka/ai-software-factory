@@ -20,16 +20,17 @@ OPS = re.compile(r"^[;&|()]+$")
 
 
 def unquoted_heredocs(line, state):
-    """Heredoc operators of one line that are outside quotes; state = [quote char or ""] carries a quote that spans lines. A << inside quotes fails closed
-    (the shell would not start a heredoc there, so a following line that looks like a body would hide a command from this parser)."""
-    res, q, k = [], state[0], 0
+    """Heredoc operators of one line that are outside quotes, and the line with every < inside quotes masked as \\x01; state = [quote char or ""] carries a quote
+    that spans lines. A << inside quotes is data (a conflict-marker pattern), not a heredoc: the shell starts none there, so the next lines stay commands for the checks,
+    and the mask keeps shlex from handing the quoted word to the redirect handling as if it were an operator."""
+    res, q, k, masked = [], state[0], 0, list(line)
     while k < len(line):
         ch = line[k]
         if ch == "\\" and q != "'":
             k += 2; continue
         if q:
             if ch == q: q = ""
-            elif line.startswith("<<", k): raise ValueError("<< inside quotes")
+            elif ch == "<": masked[k] = "\x01"
             k += 1; continue
         if ch in "'\"":
             q = ch; k += 1; continue
@@ -38,14 +39,16 @@ def unquoted_heredocs(line, state):
             if m: res.append(m); k = m.end(); continue
         k += 1
     state[0] = q
-    return res
+    return res, "".join(masked)
 
 
 def split_heredocs(cmd, bodies=None):
     lines, out, i, state = cmd.split("\n"), [], 0, [""]
     while i < len(lines):
-        line = lines[i]; out.append(line); i += 1
-        for m in unquoted_heredocs(line, state):
+        line = lines[i]; i += 1
+        found, masked = unquoted_heredocs(line, state)
+        out.append(masked)
+        for m in found:
             quoted = bool(m.group(2)); body = []
             while i < len(lines):
                 l = lines[i]; i += 1
@@ -232,6 +235,8 @@ def check(cmd, depth=0):
                 hd_used += 1
                 i += 1 if len(t) > 2 else 2; continue
             words.append(t); i += 1
+        # the mask only kept quoted < from being read as an operator above; the checks below (python -c code, sed scripts, paths) see the real text
+        words = [w.replace("\x01", "<") for w in words]; redirs = [(o, t.replace("\x01", "<")) for o, t in redirs]
         if words and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0]):
             return False
         if not words:
