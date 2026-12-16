@@ -313,6 +313,8 @@ plan_spec_body() {
   grep -qE '^CLAUDE_MODEL_PLAN_SPEC=[^[:space:]]' "${AGENT_CONFIG_DIR:-/config}/routing.env" 2>/dev/null || return 1
   [ -s "$f" ] || return 1
   ! is_bug || return 1
+  # a label that routes the plan to another engine: that engine plans once, as before
+  ! { declare -F factory_labels >/dev/null && factory_labels 2>/dev/null | grep -qxE 'engine(-plan)?:(opencode|agy)'; } || return 1
   # a size a person or the triage already set routes the plan by itself
   [ -z "$(factory_size 2>/dev/null)" ] || return 1
   grep -qiE '^##+[[:space:]]+(files|pliki)' "$f" && grep -qiE '^##+[[:space:]]+(steps|kroki)' "$f" \
