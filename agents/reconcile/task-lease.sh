@@ -94,6 +94,8 @@ task_release() {
 # resumes of the task that exist already (made before its Lease did), the count starts there at least. NEW is kept in
 # annotation ai-factory/resumed-runs, so taking the same resume again counts it once. 0 when counted (or counted
 # before), 1 when the task's MAX resumes are used up (or the task is over its budget, ai-factory/budget-over), 2 when the Lease could not be read or written.
+# COUNT 0 (a resume after a usage limit): only the task's budget is checked, nothing is counted or recorded; the cap of
+# these resumes is per request (label ai-factory/resume-quota, run-resume.sh), not per task.
 task_resume_take() {
   tl_write "$1" '((.metadata.annotations["ai-factory/resumed-runs"] // "") | split(" ") | map(select(. != ""))) as $runs
     | ([((.metadata.annotations["ai-factory/resumes"] // "0") | tonumber? // 0), ($seen | tonumber)] | max) as $n

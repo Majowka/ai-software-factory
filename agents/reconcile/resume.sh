@@ -96,7 +96,7 @@ resume_runs() {
       count=1; [ "$class" != quota ] || count=0
       task_resume_take "$task" "${RUN_RESUME_MAX:-2}" "$seen" "$new" "$count"
       case $? in
-        0) took=1 ;;
+        0) [ "$count" != 1 ] || took=1 ;;   # a quota resume counted nothing: nothing to give back
         1) if [ "$lmode" = enforce ]; then
              echo "$(date -u +%FT%TZ) not resuming ${run}: task ${task} used its ${RUN_RESUME_MAX:-2} resumes or its budget"
              echo "$new" >> ${RS_DIR}/resumed.txt; continue
@@ -122,7 +122,7 @@ resume_runs() {
       metadata: {name: $n,
         labels: ((.metadata.labels // {}) | with_entries(select(.key | startswith("tekton.dev/") | not))
           + {"ai-factory/resume-attempt": $a, "ai-factory/failure-class": $c}
-          + (if $c == "quota" then {"ai-factory/resume-quota": (((.metadata.labels["ai-factory/resume-quota"] // "0") | tonumber) + 1 | tostring)} else {} end)),
+          + (if $c == "quota" then {"ai-factory/resume-quota": (((.["ai-factory/resume-quota"] // "0") | tonumber) + 1 | tostring)} else {} end)),
         annotations: ({"ai-factory/resume-of": .metadata.name, "ai-factory/resume-max": $m,
           "ai-factory/requested-at": (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp)}
           # The webhook delivery of the original request: webhook-replay must still see that it has a run

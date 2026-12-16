@@ -122,8 +122,8 @@ reduce_runs='.items[] | select(((.spec.params // []) | any(.name == "mode" and .
      requested: (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp), pending: (.spec.status == "PipelineRunPending"),
      not_before: ((.metadata.annotations["ai-factory/not-before"] // "") | fromdateiso8601? // 0),
      cancelling: ((.spec.status // "") | startswith("Cancelled")), reconciled: (.metadata.annotations["ai-factory/reconciled"] // null),
-     done: .status.completionTime, failed: (((.status.conditions // [])[0].status // "") == "False"),
-     quota: (.metadata.labels["ai-factory/failure-class"] == "quota")}'
+     quota: (.metadata.labels["ai-factory/failure-class"] == "quota"),
+     done: .status.completionTime, failed: (((.status.conditions // [])[0].status // "") == "False")}'
 
 # list_runs OUTFILE: every run of the namespace, reduced; 0 when all pages came
 list_runs() {
