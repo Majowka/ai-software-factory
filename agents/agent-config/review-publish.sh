@@ -2,12 +2,12 @@
 set -euo pipefail
 w="${REVIEW_WORKDIR:-/workspace}"
 cfg="${REVIEW_CONFIG:-/config/review.env}"
-REVIEW_AUTO_PUBLISH=0; REVIEW_APPROVE_REPOS=""; REVIEW_ADVICE_REPOS=""; REVIEW_AUTOMERGE_REPOS=""; AUTO_MERGE_REPOS=""; REVIEW_REQUIRED_CHECKS=""; REVIEW_DEFAULT_ALLOW_REPOS=""; AUTO_REVIEW_BLOCKING="blocker"; AUTO_REVIEW_FIX_ROUNDS=1
+REVIEW_AUTO_PUBLISH=0; REVIEW_APPROVE_REPOS=""; REVIEW_ADVICE_REPOS=""; REVIEW_AUTOMERGE_REPOS=""; AUTO_MERGE_REPOS=""; REVIEW_REQUIRED_CHECKS=""; REVIEW_DEFAULT_ALLOW_REPOS=""; REVIEW_LIMITS=""; AUTO_REVIEW_BLOCKING="blocker"; AUTO_REVIEW_FIX_ROUNDS=1
 APPROVE_GATE="${APPROVE_GATE:-/opt/factory/approve_gate.py}"
 # shellcheck disable=SC1090
 [ -f "$cfg" ] && . "$cfg"
 # approve_gate.py reads it from the environment (a plain shell variable of review.env does not reach it)
-export REVIEW_REQUIRED_CHECKS REVIEW_DEFAULT_ALLOW_REPOS
+export REVIEW_REQUIRED_CHECKS REVIEW_DEFAULT_ALLOW_REPOS REVIEW_LIMITS
 # .factory/factory.yaml (review section, factory-overlay.sh): only stricter in mode enforce, logged in observe
 FACTORY_REVIEW_HOLD=""
 if [ -f "${AGENT_CONFIG_DIR:-/config}/factory-overlay.sh" ]; then
@@ -275,7 +275,7 @@ gate_text() {
 }
 
 # Event: blockers request changes; approve only where the repository allows it, with no blocker or major remark and no failed check
-EVENT=COMMENT
+EVENT=COMMENT; NO_APPROVE_WHY=""; CHECKS_WHY=""
 # The verdict is binary: request_changes (any remark that should be fixed) or approve. A blocker always requests changes.
 if [ "$BLOCKERS" -gt 0 ] || { [ "$MODE" != auto ] && { [ "$VERDICT" = "request_changes" ] || [ "$MAJORS" -gt 0 ]; }; }; then
   EVENT=REQUEST_CHANGES
@@ -292,11 +292,15 @@ elif [ "$VERDICT" = "approve" ] && [ "$MAJORS" -eq 0 ] && [ "$APPROVE_OK" = true
     EVENT=APPROVE
   else
     echo "No approval: checks of ${HEAD}: ${checks_why:-not all green (or could not be read)}: posting a comment"
+    CHECKS_WHY="${checks_why:-not all green (or could not be read)}"
   fi
 elif [ "$VERDICT" = "approve" ] && [ "$BLOCKERS" -eq 0 ] \
   && printf ' %s ' $REVIEW_APPROVE_REPOS | grep -qiF " ${REPO_FULL_NAME} "; then
   echo "No approval: ${MAJORS} major remark(s) or the approve-gate said no (approve_ok ${APPROVE_OK})"
+  if [ "$MAJORS" -gt 0 ]; then NO_APPROVE_WHY="${MAJORS} major remark(s)"
+  else NO_APPROVE_WHY="$(jq -r '(.reasons // []) | join("; ")' "$w/gate.json" 2>/dev/null | head -c 400)" || true; [ -n "$NO_APPROVE_WHY" ] || NO_APPROVE_WHY="${FACTORY_HOLD:-the repository is not set up for approvals (class B)}"; fi
 fi
+if [ "$EVENT" = COMMENT ] && [ -z "$NO_APPROVE_WHY" ] && [ -n "$CHECKS_WHY" ]; then NO_APPROVE_WHY="checks: ${CHECKS_WHY}"; fi
 # An approval only for the commit that was reviewed: ask for the head again right before posting
 if [ "$EVENT" = APPROVE ] && [ "$(gh pr view "$PR_NUMBER" --repo "$REPO_FULL_NAME" --json headRefOid -q .headRefOid 2>/dev/null || true)" != "$HEAD" ]; then
   echo "The head of the pull request is not ${HEAD} any more: no approval, posting a comment"
@@ -326,7 +330,8 @@ build_body() { # $1 event, $2 1 = inline comments are posted
     APPROVE) effect="This review **approves** the pull request (enabled for this repository)." ;;
     *) if [ "$BLOCKERS" -gt 0 ]; then effect="It found ${BLOCKERS} blocker(s), but GitHub did not accept a review requesting changes here (for example on a pull request of the factory itself), so it is a comment."
        elif [ "$MODE" != auto ] && { [ "$MAJORS" -gt 0 ] || [ "$VERDICT" = "request_changes" ]; }; then effect="The reviewer ruled that changes are needed (${MAJORS} major remark(s)), but GitHub did not accept a review requesting changes here, so it is a comment; the remarks still stand."
-       else effect="This review neither approves nor blocks the pull request."; fi ;;
+       else effect="This review neither approves nor blocks the pull request."
+         [ -z "$NO_APPROVE_WHY" ] || effect="${effect} **Why no approval:** $(printf '%s' "$NO_APPROVE_WHY" | tr '\n' ' ' | sed 's/[<>`]//g')."; fi ;;
   esac
   if [ "$MODE" = auto ]; then
     printf '%s\n## Independent review before auto-merge\n\n' "$MARKER"

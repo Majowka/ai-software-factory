@@ -33,6 +33,16 @@ import sys
 MAX_LINES = 300
 MAX_FILES = 10
 ADVICE_MAX_LINES = 500
+
+
+def limits(repo):
+    """(max lines, max files) of an approval. Fixed 300/10 unless the operator raises them for a repository in review.env
+    (REVIEW_LIMITS="owner/repo:lines:files ..."); a malformed entry is ignored (the fixed limits stay: fail-closed)."""
+    for ent in os.environ.get("REVIEW_LIMITS", "").split():
+        m = re.fullmatch(r"([^:\s]+):(\d{1,5}):(\d{1,4})", ent)
+        if m and m.group(1).lower() == (repo or "").lower():
+            return max(MAX_LINES, int(m.group(2))), max(MAX_FILES, int(m.group(3)))
+    return MAX_LINES, MAX_FILES
 API_FILES_CAP = 3000
 ADVICE_MAX_BYTES = 2000
 MARKER = "<!-- factory:advice -->"
@@ -492,10 +502,11 @@ def classify(a):
         why += diff_modes(a.clone, a.base_sha, a.head_sha)
     except Exception as e:
         why.append(str(e))
-    if res["lines"] > MAX_LINES:
-        why.append(f"{res['lines']} lines (limit {MAX_LINES})")
-    if res["n_files"] > MAX_FILES:
-        why.append(f"{res['n_files']} files (limit {MAX_FILES})")
+    max_lines, max_files = limits(a.repo)
+    if res["lines"] > max_lines:
+        why.append(f"{res['lines']} lines (limit {max_lines})")
+    if res["n_files"] > max_files:
+        why.append(f"{res['n_files']} files (limit {max_files})")
     if not getattr(a, "carried", False):  # a carried approval has no agent run: the content was read in the earlier review
         try:
             review = json.load(open(a.review_json))
