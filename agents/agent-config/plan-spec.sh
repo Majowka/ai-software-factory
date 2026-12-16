@@ -313,12 +313,15 @@ plan_spec_body() {
   grep -qE '^CLAUDE_MODEL_PLAN_SPEC=[^[:space:]]' "${AGENT_CONFIG_DIR:-/config}/routing.env" 2>/dev/null || return 1
   [ -s "$f" ] || return 1
   ! is_bug || return 1
+  # a label that routes the plan to another engine: that engine plans once, as before
+  ! { declare -F factory_labels >/dev/null && factory_labels 2>/dev/null | grep -qxE 'engine(-plan)?:(opencode|agy)'; } || return 1
   # a size a person or the triage already set routes the plan by itself
   [ -z "$(factory_size 2>/dev/null)" ] || return 1
   grep -qiE '^##+[[:space:]]+(files|pliki)' "$f" && grep -qiE '^##+[[:space:]]+(steps|kroki)' "$f" \
     && grep -qiE '^##+[[:space:]]+(verification|weryfikacja|acceptance|kryteria)' "$f" || return 1
   n="$(awk 'tolower($0) ~ /^##+[[:space:]]+(files|pliki)/ { s = 1; next } /^##+[[:space:]]/ { s = 0 } s' "$f" \
-    | grep -oE '[A-Za-z0-9_@./-]+\.(tsx?|jsx?|go|py|json|css|md|ya?ml)' | sort -u | wc -l)"
+    | grep -oE '[A-Za-z0-9_@./-]+\.(tsx?|jsx?|go|py|json|css|md|ya?ml)' \
+    | grep -vE '(\.test\.|\.spec\.|__tests__|(^|/)locales/|(^|/)i18n/)' | sort -u | wc -l)"
   [ "$n" -ge 1 ] && [ "$n" -le "${PLAN_SPEC_MAX_FILES:-6}" ]
 }
 # plan_spec_escalate: 0 when the cheap plan must be done again on the default model: no plan, questions, no valid
