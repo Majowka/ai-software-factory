@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# claude-api monthly budget used up: the subscription takes its place (llm-slot.sh claude_api_budget_spent, agent-run.sh,
+# review-gate.sh). Needs bash, awk.
+set -uo pipefail
+root="$(cd "$(dirname "$0")/../.." && pwd)"; cm="$root/agents/agent-config"
+w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
+failed=0
+check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; failed=1; fi; }
+mkdir -p "$w/cfg"
+export AGENT_CONFIG_DIR="$w/cfg"
+awk '/^claude_api_budget_spent\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh" > "$w/fn.sh"
+spent() { ( P="$1"; llm_spend_pct() { echo "$P"; }; source "$w/fn.sh"; claude_api_budget_spent ); }
+echo 'CLAUDE_API_SPENT_ENGINE=claude' > "$w/cfg/routing.env"
+check "99 %: claude-api stays" '! spent 99'
+check "100 %: the subscription takes over" 'spent 100'
+check "no reading of the spend: claude-api stays" '! spent 0'
+echo 'CLAUDE_API_SPENT_ENGINE=' > "$w/cfg/routing.env"
+check "empty flag: off" '! spent 120'
+awk '/^# Monthly claude-api budget used up:/ { on = 1 } on { print } on && /^fi$/ { exit }' "$cm/agent-run.sh" > "$w/run.sh"
+# run <spent rc> <engine> [label] [token] -> "engine home fallback"
+run() { ( engine="$2" label="${3:-}" CLAUDE_CODE_OAUTH_TOKEN="${4-x}" log="$w/log" ROUTER_CLAUDE_ENGINE=claude-api CLAUDE_API_FALLBACK=on rc="$1"
+  claude_api_budget_spent() { return "$rc"; }; source "$w/run.sh" >/dev/null; echo "$engine $ROUTER_CLAUDE_ENGINE $CLAUDE_API_FALLBACK" ); }
+check "agent-run: below the budget nothing changes" '[ "$(run 1 claude-api)" = "claude-api claude-api on" ]'
+check "agent-run: used up: claude-api becomes claude, no fallback to claude-api" '[ "$(run 0 claude-api)" = "claude claude off" ]'
+check "agent-run: another engine stays" '[ "$(run 0 opencode-free)" = "opencode-free claude off" ]'
+check "agent-run: an engine:claude-api label stays" '[ "$(run 0 claude-api engine:claude-api)" = "claude-api claude off" ]'
+check "agent-run: without the subscription token nothing changes" '[ "$(run 0 claude-api "" "")" = "claude-api claude-api on" ]'
+[ "$failed" = 0 ] || { echo "$failed failed"; exit 1; }

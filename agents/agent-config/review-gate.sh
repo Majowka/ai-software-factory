@@ -22,7 +22,7 @@ review_engine_effective() {
   fi
   if [ "$e" = claude ] && [ -f "$cfg/routing.env" ]; then
     local ce; ce="$(sed -n 's/^[[:space:]]*ROUTER_CLAUDE_ENGINE=["'"'"']\{0,1\}\([a-z-]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)"
-    [ "$ce" = claude-api ] && e="claude-api"
+    [ "$ce" = claude-api ] && ! ( . "$cfg/llm-slot.sh" >/dev/null 2>&1; claude_api_budget_spent ) 2>/dev/null && e="claude-api"
   fi
   printf '%s' "$e"
 }
@@ -34,6 +34,10 @@ review_engine_route() {
   local impl="$1" def="$2" cfg="${AGENT_CONFIG_DIR:-/config}" e fam efam best="" bs=-1 sc now soft sp ce
   [ -f "$cfg/routing.env" ] && ce="$(sed -n 's/^[[:space:]]*ROUTER_CLAUDE_ENGINE=["'"'"']\{0,1\}\([a-z-]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)" || ce=""
   ce="${ce:-claude}"
+  # claude-api budget used up: the subscription stands in its place (claude_api_budget_spent)
+  if [ "$ce" = claude-api ] && ( . "$cfg/llm-slot.sh" >/dev/null 2>&1; claude_api_budget_spent ) 2>/dev/null; then
+    ce=claude; [ "$def" != claude-api ] || def=claude
+  fi
   [ "$def" = claude ] && [ "$ce" = claude-api ] && def="claude-api"
   [ -f "$cfg/routing.env" ] && [ -f "$cfg/llm-slot.sh" ] || { printf '%s' "$def"; return; }
   [ "$(sed -n 's/^[[:space:]]*ROUTER=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)" = on ] \
