@@ -52,9 +52,9 @@ spec:
                 - name: RUN_KEEP_HOURS
                   value: "3"
                 # Succeeded runs need no resume: their volumes go after this many minutes (the disks of the small nodes fill up with
-                # them, 2026-12-16: DiskPressure on kamil-poc-4x42l)
+                # them, 2026-12-16: DiskPressure on a small worker node). Not below webhook-replay's SEEN_WINDOW_MINUTES
                 - name: RUN_KEEP_SUCCEEDED_MINUTES
-                  value: "15"
+                  value: "30"
                 - name: KEEP_LAST
                   value: "10"
                 # Print what would be deleted and logged without deleting or writing anything
@@ -209,9 +209,9 @@ spec:
                   fi
                 fi
 
-                # Runs that finished more than RUN_KEEP_HOURS ago, apart from the KEEP_LAST newest finished ones; with the
-                # run log on, only those in it, or LOG_GRACE_HOURS past that point
-                jq -rs --argjson now "$now" --argjson keep "$((RUN_KEEP_HOURS * 3600))" --argjson keepok "$((${RUN_KEEP_SUCCEEDED_MINUTES:-15} * 60))" --argjson last "$KEEP_LAST" \
+                # Runs past their keep time (RUN_KEEP_HOURS; succeeded ones RUN_KEEP_SUCCEEDED_MINUTES), apart from the KEEP_LAST
+                # newest finished ones; with the run log on, only those in it, or LOG_GRACE_HOURS past that point
+                jq -rs --argjson now "$now" --argjson keep "$((RUN_KEEP_HOURS * 3600))" --argjson keepok "$((${RUN_KEEP_SUCCEEDED_MINUTES:-30} * 60))" --argjson last "$KEEP_LAST" \
                   --argjson grace "$(( ${LOG_GRACE_HOURS:-2} * 3600 ))" --arg log_on "$log_on" --rawfile just /tmp/logged.txt \
                   '($just | split("\n")) as $just
                   | sort_by(-.done) | .[$last:][] | (if .ok then ([$keepok, $keep] | min) else $keep end) as $k | select($now - .done > $k)

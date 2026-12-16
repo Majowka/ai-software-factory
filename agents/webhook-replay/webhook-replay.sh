@@ -44,7 +44,7 @@ MAX_REPLAYS="${MAX_REPLAYS:-5}"
 MAX_ATTEMPTS="${MAX_ATTEMPTS:-3}"
 MIN_AGE_SECONDS="${MIN_AGE_SECONDS:-300}"
 REPLAY_GAP_MINUTES="${REPLAY_GAP_MINUTES:-30}"
-SEEN_WINDOW_MINUTES="${SEEN_WINDOW_MINUTES:-50}"
+SEEN_WINDOW_MINUTES="${SEEN_WINDOW_MINUTES:-30}"
 ROUTE_QUIET_SECONDS="${ROUTE_QUIET_SECONDS:-900}"
 # Repositories whose deliveries also go through another route of the relay (infrastructure: OpenBot). A failed delivery
 # there may not be the factory's: it never decides "the factory route is down", and its replays go after all others, so
