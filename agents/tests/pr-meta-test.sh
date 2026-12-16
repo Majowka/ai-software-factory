@@ -102,6 +102,8 @@ CRITERIA_GATE=observe pr_meta "feat: fb" 2>/dev/null >/dev/null
 printf '### Testing\n1. a\n2) b\n- 3: c\n' > "$out_dir/summary.agent.md"
 pr_meta "feat: fb" 2>/dev/null >/dev/null
 [ "$PR_KEYWORD" = "Resolves" ] && [ -z "$PR_CRITERIA_GAP" ] || fail "gate: all criteria answered must give Resolves (got $PR_KEYWORD / $PR_CRITERIA_GAP)"
+printf '### Testing\n- **1.** a\n- Criterion #2 - b\n3 - c\n' > "$out_dir/summary.agent.md"
+[ -z "$(criteria_gap)" ] || fail "criteria_gap: bold / # / dash forms must count as answered (got '$(criteria_gap)')"
 rm -f "$out_dir/plan.md" "$out_dir/summary.agent.md"
 echo "PASS: pr_meta counts characters, not bytes; pr_body marks no-auto-merge; Resolves vs Refs and criteria gate"
 

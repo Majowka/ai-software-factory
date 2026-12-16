@@ -35,7 +35,7 @@ criteria_gap() {
   [ "$n" -gt 0 ] || return 0
   testing="$(awk '/^### Testing/{f=1;next} /^### /{f=0} f' "$sum")"
   for i in $(seq 1 "$n"); do
-    printf '%s\n' "$testing" | grep -qiE "^[[:space:]]*[-*]?[[:space:]]*(criterion[[:space:]]+)?${i}[.):]" || gap="${gap:+$gap }$i"
+    printf '%s\n' "$testing" | grep -qiE "^[[:space:]]*[-*]?[[:space:]]*(\\*\\*)?(criterion[[:space:]]+)?#?${i}(\\*\\*)?([.):]|[[:space:]]+[-–])" || gap="${gap:+$gap }$i"
   done
   printf '%s' "$gap"
 }
