@@ -17,6 +17,8 @@ echo 'CLAUDE_MODEL_PLAN_SPEC=haiku' > "$t/routing.env"; plan_spec_body "$t/issue
 sed '/^## Steps/d' "$t/issue.txt" > "$t/nosteps.txt"; if plan_spec_body "$t/nosteps.txt"; then fail "no Steps"; fi
 sed 's|^- src/b.ts|- src/b.ts src/c.ts src/d.ts src/e.ts src/f.ts src/g.ts|' "$t/issue.txt" > "$t/many.txt"
 if plan_spec_body "$t/many.txt"; then fail "more than 6 files"; fi
+awk '{print} /^## Files/ {for (i = 1; i <= 8; i++) printf "- frontend/public/locales/x%d/a.json\n- frontend/src/x%d.test.ts\n", i, i}' "$t/issue.txt" > "$t/l10n.txt"
+plan_spec_body "$t/l10n.txt" || fail "tests and translations counted against the file limit"
 echo "plan-spec-body-test: detection ok"
 
 plan_spec_escalate || fail "no plan must escalate"

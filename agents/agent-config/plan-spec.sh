@@ -320,7 +320,8 @@ plan_spec_body() {
   grep -qiE '^##+[[:space:]]+(files|pliki)' "$f" && grep -qiE '^##+[[:space:]]+(steps|kroki)' "$f" \
     && grep -qiE '^##+[[:space:]]+(verification|weryfikacja|acceptance|kryteria)' "$f" || return 1
   n="$(awk 'tolower($0) ~ /^##+[[:space:]]+(files|pliki)/ { s = 1; next } /^##+[[:space:]]/ { s = 0 } s' "$f" \
-    | grep -oE '[A-Za-z0-9_@./-]+\.(tsx?|jsx?|go|py|json|css|md|ya?ml)' | sort -u | wc -l)"
+    | grep -oE '[A-Za-z0-9_@./-]+\.(tsx?|jsx?|go|py|json|css|md|ya?ml)' \
+    | grep -vE '(\.test\.|\.spec\.|__tests__|(^|/)locales/|(^|/)i18n/)' | sort -u | wc -l)"
   [ "$n" -ge 1 ] && [ "$n" -le "${PLAN_SPEC_MAX_FILES:-6}" ]
 }
 # plan_spec_escalate: 0 when the cheap plan must be done again on the default model: no plan, questions, no valid
