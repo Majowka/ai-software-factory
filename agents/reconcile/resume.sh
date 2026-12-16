@@ -121,8 +121,9 @@ resume_runs() {
     jq -c --arg n "$new" --arg a "$attempt" --arg c "$class" --arg m "$max" --arg nb "${notbefore:-0}" '{apiVersion, kind,
       metadata: {name: $n,
         labels: ((.metadata.labels // {}) | with_entries(select(.key | startswith("tekton.dev/") | not))
-          + {"ai-factory/resume-attempt": $a, "ai-factory/failure-class": $c}
-          + (if $c == "quota" then {"ai-factory/resume-quota": (((.["ai-factory/resume-quota"] // "0") | tonumber) + 1 | tostring)} else {} end)),
+          | . + {"ai-factory/resume-attempt": $a, "ai-factory/failure-class": $c}
+          # here "." is the labels map of the failed run: its count of usage-limit resumes plus this one
+          | if $c == "quota" then .["ai-factory/resume-quota"] = (((.["ai-factory/resume-quota"] // "0") | tonumber) + 1 | tostring) else . end),
         annotations: ({"ai-factory/resume-of": .metadata.name, "ai-factory/resume-max": $m,
           "ai-factory/requested-at": (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp)}
           # The webhook delivery of the original request: webhook-replay must still see that it has a run
