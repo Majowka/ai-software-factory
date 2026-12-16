@@ -607,7 +607,7 @@ The PR description comes from `/config/pr-body.sh`: the issue link, the agent's 
 (sections *What changed and why*, *Testing*, *Known limitations*), the verify result with the
 regression-test check, the self-review verdict, the plan and the engines that ran each task
 (`/workspace/out/engines.txt`, written by `agent-run.sh`). Each part is capped so the body stays under
-GitHub's 65536-character limit; if building it fails, the body falls back to `Resolves #<issue>`.
+GitHub's 65536-character limit; if building it fails, the body falls back to `Resolves #<issue>` (`Refs #<issue>` plus the partial marker for a partial change).
 
 The other two pipelines differ in what they read and where they write:
 

@@ -748,7 +748,7 @@ spec:
               pr_meta "feat: implement issue #${ISSUE_NUMBER}"
               source /config/pr-body.sh
               # A broken description must never stop the pull request: fall back to the issue link alone
-              pr_body "$ISSUE_NUMBER" > /workspace/out/pr-body.md || printf '%s #%s\n' "$PR_KEYWORD" "$ISSUE_NUMBER" > /workspace/out/pr-body.md
+              pr_body "$ISSUE_NUMBER" > /workspace/out/pr-body.md || { printf '%s #%s\n' "$PR_KEYWORD" "$ISSUE_NUMBER"; [ "$PR_KEYWORD" != Refs ] || printf '\n<!-- factory:partial -->\n'; } > /workspace/out/pr-body.md
 
               git add -A -- . ':(exclude)**/target/**'
               # Diff gate, observe only (D1): what the staged change would hold for a person; logs and writes out/diff-gate.json, never stops the publish
