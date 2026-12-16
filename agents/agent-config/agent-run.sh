@@ -316,6 +316,7 @@ engine_cleanup() {
 if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && declare -F claude_api_budget_spent >/dev/null && claude_api_budget_spent; then
   ROUTER_CLAUDE_ENGINE=claude
   CLAUDE_API_FALLBACK=off
+  [ "${LLM_QUOTA_FALLBACK:-}" != claude-api ] || LLM_QUOTA_FALLBACK=claude
   [ -n "${label:-}" ] || [ "$engine" != claude-api ] || engine=claude
   echo "claude-api monthly budget used up: the Claude subscription takes its tasks" | tee -a "$log"
 fi

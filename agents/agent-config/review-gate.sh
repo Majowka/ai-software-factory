@@ -34,7 +34,8 @@ review_engine_route() {
   local impl="$1" def="$2" cfg="${AGENT_CONFIG_DIR:-/config}" e fam efam best="" bs=-1 sc now soft sp ce
   [ -f "$cfg/routing.env" ] && ce="$(sed -n 's/^[[:space:]]*ROUTER_CLAUDE_ENGINE=["'"'"']\{0,1\}\([a-z-]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)" || ce=""
   ce="${ce:-claude}"
-  # claude-api budget used up: the subscription stands in its place (claude_api_budget_spent)
+  # claude-api budget used up: the subscription stands in its place (claude_api_budget_spent). No token check as in agent-run.sh: this
+  # container does not see the token; every agent pod of the factory mounts it, so the two agree
   if [ "$ce" = claude-api ] && ( . "$cfg/llm-slot.sh" >/dev/null 2>&1; claude_api_budget_spent ) 2>/dev/null; then
     ce=claude; [ "$def" != claude-api ] || def=claude
   fi

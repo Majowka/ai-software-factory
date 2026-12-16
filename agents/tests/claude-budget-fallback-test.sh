@@ -25,4 +25,11 @@ check "agent-run: used up: claude-api becomes claude, no fallback to claude-api"
 check "agent-run: another engine stays" '[ "$(run 0 opencode-free)" = "opencode-free claude off" ]'
 check "agent-run: an engine:claude-api label stays" '[ "$(run 0 claude-api engine:claude-api)" = "claude-api claude off" ]'
 check "agent-run: without the subscription token nothing changes" '[ "$(run 0 claude-api "" "")" = "claude-api claude-api on" ]'
+# review-gate.sh: the reviewer follows the same switch
+awk '/^review_engine_route\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/review-gate.sh" > "$w/rev.sh"
+printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_ENGINE=claude-api\n' > "$w/cfg/routing.env"
+printf 'llm_block_until() { case "$1" in opencode|agy) echo 9999999999 ;; *) echo 0 ;; esac; }\nllm_spend_pct() { echo 0; }\nclaude_api_budget_spent() { [ "${SPENT:-}" = 1 ]; }\n' > "$w/cfg/llm-slot.sh"
+rv() { ( source "$w/rev.sh"; review_engine_route "$1" "$2" ); }
+check "review: below the budget claude-api reviews" '[ "$(SPENT=0 rv opencode claude-api)" = claude-api ]'
+check "review: used up: the subscription reviews" '[ "$(SPENT=1 rv opencode claude-api)" = claude ]'
 [ "$failed" = 0 ] || { echo "$failed failed"; exit 1; }
