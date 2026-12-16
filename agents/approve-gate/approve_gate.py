@@ -33,6 +33,16 @@ import sys
 MAX_LINES = 300
 MAX_FILES = 10
 ADVICE_MAX_LINES = 500
+
+
+def limits(repo):
+    """(max lines, max files) of an approval. Fixed 300/10 unless the operator raises them for a repository in review.env
+    (REVIEW_LIMITS="owner/repo:lines:files ..."); a malformed entry is ignored (the fixed limits stay: fail-closed)."""
+    for ent in os.environ.get("REVIEW_LIMITS", "").split():
+        m = re.fullmatch(r"([^:\s]+):(\d{1,5}):(\d{1,4})", ent)
+        if m and m.group(1).lower() == (repo or "").lower():
+            return max(MAX_LINES, int(m.group(2))), max(MAX_FILES, int(m.group(3)))
+    return MAX_LINES, MAX_FILES
 API_FILES_CAP = 3000
 ADVICE_MAX_BYTES = 2000
 MARKER = "<!-- factory:advice -->"
@@ -492,10 +502,11 @@ def classify(a):
         why += diff_modes(a.clone, a.base_sha, a.head_sha)
     except Exception as e:
         why.append(str(e))
-    if res["lines"] > MAX_LINES:
-        why.append(f"{res['lines']} lines (limit {MAX_LINES})")
-    if res["n_files"] > MAX_FILES:
-        why.append(f"{res['n_files']} files (limit {MAX_FILES})")
+    max_lines, max_files = limits(a.repo)
+    if res["lines"] > max_lines:
+        why.append(f"{res['lines']} lines (limit {max_lines})")
+    if res["n_files"] > max_files:
+        why.append(f"{res['n_files']} files (limit {max_files})")
     if not getattr(a, "carried", False):  # a carried approval has no agent run: the content was read in the earlier review
         try:
             review = json.load(open(a.review_json))
@@ -794,7 +805,7 @@ def item_text(item, clone, repo, with_check=True):
 OPINIONS = ("raczej tak", "raczej nie", "niepewna")
 
 
-def decide_opinion(adv, gate, findings, lines):
+def decide_opinion(adv, gate, findings, lines, repo=""):
     """The opinion is limited by facts, whatever the model says."""
     op = str(adv.get("opinion", "")).strip().lower()
     op = op if op in OPINIONS else "niepewna"
@@ -807,8 +818,9 @@ def decide_opinion(adv, gate, findings, lines):
     if not covered:
         return "niepewna", "pokrycie częściowe"
     if op == "raczej tak":
-        if lines > MAX_LINES:
-            return "niepewna", f"zmiana ma {lines} linii (powyżej {MAX_LINES})"
+        max_lines = limits(repo)[0]
+        if lines > max_lines:
+            return "niepewna", f"zmiana ma {lines} linii (powyżej {max_lines})"
         risks = adv.get("risks") or []
         if any(str(r.get("verified", "")).lower() not in ("nie dotyczy",) for r in risks if isinstance(r, dict)):
             return "niepewna", "lista ryzyk nie jest pusta"
@@ -853,7 +865,7 @@ def build_advice(gate, review, findings, repo, clone):
                     continue  # one malformed entry does not cost the whole comment
             if texts:
                 sections.append((title, texts))
-    op, why = decide_opinion(adv, gate, findings, lines)
+    op, why = decide_opinion(adv, gate, findings, lines, repo)
     reason = sanitize(adv.get("reason", ""), repo, 200)
     conf = sanitize(adv.get("confidence", ""), repo, 20)
     tail = f"**Opinia: {op}**" + (f" ({why})" if why else "") + (f". {reason}" if reason else "") + (f" Pewność: {conf}." if conf else "") + "\n"

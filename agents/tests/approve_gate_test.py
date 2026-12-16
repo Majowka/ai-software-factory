@@ -169,6 +169,19 @@ class T(unittest.TestCase):
         return r.commit(lambda d: open(os.path.join(d, "docs/archive/a.md"), "a").write("two\n"))
 
     # --- classes
+    def test_limits_per_repo(self):
+        old = os.environ.get("REVIEW_LIMITS")
+        try:
+            os.environ["REVIEW_LIMITS"] = "Majowka/mesh-manager:2500:40 bad:entry Majowka/x:10:2"
+            self.assertEqual(g.limits("majowka/mesh-manager"), (2500, 40))
+            self.assertEqual(g.limits("Majowka/other"), (300, 10))
+            self.assertEqual(g.limits("Majowka/x"), (300, 10))  # never lower than the fixed limits
+        finally:
+            if old is None:
+                os.environ.pop("REVIEW_LIMITS", None)
+            else:
+                os.environ["REVIEW_LIMITS"] = old
+
     def test_b_paths(self):
         for p in [".github/workflows/x.yml", "tekton/a.yaml", "agents/x.sh", "apps/ai-factory/k.yaml", "workers/r/index.ts", "noc/a", "scripts/a.py",
                   "terraform/main.tf", "ans_inventory/hosts", "infragraph/a", "secrets/a", "CLAUDE.md", "docs/sub/CLAUDE.md", "a/AGENTS.md",
