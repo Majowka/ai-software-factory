@@ -150,7 +150,7 @@ oc get csv -n <ns> -o json | jq -c --arg k NodeFeatureDiscovery \
 GPU specifics: Blackwell needs a recent driver and, as far as I know, the **open kernel modules**: set `spec.driver.useOpenKernelModules: true` in the
 `ClusterPolicy` before applying (verify this in the GPU Operator release notes; I have not confirmed it against a source).
 
-Then `oc new-project ai` and `oc new-project agents`.
+Then `oc new-project ai` and `oc new-project ai-factory`.
 
 ## Phase 5: verify and hand over
 

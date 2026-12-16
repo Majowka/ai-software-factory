@@ -7,7 +7,7 @@ apiVersion: triggers.tekton.dev/v1beta1
 kind: TriggerTemplate
 metadata:
   name: wake
-  namespace: agents
+  namespace: ai-factory
 spec:
   params:
     - name: delivery

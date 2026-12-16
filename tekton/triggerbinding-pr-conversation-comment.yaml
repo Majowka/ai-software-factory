@@ -3,9 +3,11 @@ apiVersion: triggers.tekton.dev/v1beta1
 kind: TriggerBinding
 metadata:
   name: pr-conversation-comment
-  namespace: agents
+  namespace: ai-factory
 spec:
   params:
+    - name: free-egress
+      value: $(extensions.free_egress)
     - name: event-id
       value: i$(body.comment.id)
     - name: event-type

@@ -66,6 +66,10 @@ for cmd in ("sleep 240", "go test ./... && sleep 5"):
     assert any(cl_denied(c) for c in split(cmd)), f"claude-settings.json: allowed {cmd!r}"
 # Claude Code matches a wildcard rule against segments of the command cut at | only (checked with 2.1.335 and a mock API): `cat *.go`
 # refused a whole heredoc `cat >> x.go <<EOF ... EOF; grep ... y.go` and `head -20; grep ... *.go | head`, with no reason given.
+# Tools no factory task uses: a bare name in deny takes the definition out of every request (they were 83% of the tool schema, ~19k tokens per call)
+for tool in ("Agent", "CronCreate", "CronDelete", "CronList", "DesignSync", "EnterWorktree", "ExitWorktree", "ListAgents", "NotebookEdit", "ReportFindings", "ScheduleWakeup", "SendMessage", "Workflow"):
+    assert tool in cl["deny"], f"claude-settings.json: {tool} not denied"
+    assert tool not in cl["allow"], f"claude-settings.json: {tool} allowed and denied"
 # Source prints are refused by the PreToolUse hook instead (tested below), so no such rule may be in the Claude deny list.
 assert not [x for x in cl_deny if re.match(r"(cat|head|tail|nl|sed)\b", x)], cl_deny
 for cmd in allowed:
@@ -530,8 +534,31 @@ for c in ["awk 'BEGIN{c=\"sh\"; print \"cp x .github/workflows/ci.yml\" | c}' /d
           "sed -n 1p -e 'e cp x .github/workflows/ci.yml' f", "sed --expression='1e cp x .github/workflows/ci.yml' f", "sed -n 1,5p f", "echo a#b; cp x .github/workflows/ci.yml", "echo x # <<E", "cat a # note", "grep -n \"#\" f", "cat a \\\n > b.md", "git diff --out=x.txt", "git log --outp=/tmp/x", "git diff --ext=x", "git show --open-files-in-pager=sh", "sort --out=a.txt b", "sort --output=a b", "sort -oa b", "sort --comp=sh b",
           "awk --source='BEGIN{system(\"cp x .github/workflows/ci.yml\")}' /dev/null", "awk -e'BEGIN{system(\"x\")}' /dev/null", "awk '$1>1' f", "rg --pre sh x", "xargs rm", "env sh -c x", "file -C -m x"]:
     assert rc(c) == 1, c
-for c in ["grep -n x .github/workflows/ci.yml | head", "git diff --stat -- .github/workflows", "git diff --name-only HEAD~1", "git log --oneline -5", "sort -u a | uniq -c", "cat a.md | head -3"]:
+for c in ["grep -n x .github/workflows/ci.yml | head", "git diff --stat -- .github/workflows", "git diff --name-only HEAD~1", "git log --oneline -5", "sort -u a | uniq -c", "cat a.md | head -3",
+          # << inside quotes is a conflict-marker pattern, not a heredoc (run of 2026-12-14): read-only, so the fast path passes it
+          "grep -n '<<<<<<<' a.py", "grep -rn \"<<<<<<< \" . | head", "grep -nE '^<<<<<<<|^>>>>>>>' a.py\ngit status --short", "grep -c '<<' a.sh", "grep -n '<' a.txt",
+          "python3 -c \"import json; print(1 < 2, 1 << 2)\"", "cd /workspace/out && sed -i 's/a</b/' review.md"]:
     assert rc(c) == 0, c
+# the same text must not turn a quoted << into a hidden command or a real heredoc: whatever is not read-only still goes to the full scan
+for c in ["grep -n '<<<<<<<' a.py\ncp x .github/workflows/ci.yml", "grep -n '<<E' a.py; cp x .github/workflows/ci.yml", "grep '<<' a.py > .github/workflows/ci.yml",
+          "cat > .github/workflows/ci.yml <<E\nx\nE", "grep -n '<<E'\ncp x .github/workflows/ci.yml\nE"]:
+    assert rc(c) == 1, c
+# notes of the run (asf: false refusals after #552): interpreters and sed -i that write only /workspace/out notes pass the fast path even when the text names workflows;
+# real workflow edits and anything the script could run stay refused
+for c in ["cd /workspace/out && python3 - <<'EOF'\nimport json\njson.dump({'n': 'edit .github/workflows/ci.yml'}, open('review.json', 'w'))\nEOF",
+          "python3 -I -c \"import json;open('/workspace/out/plan.json','w').write(json.dumps({'a': '.github/workflows'}))\"",
+          "sed -i 's/TODO/see .github\\/workflows/g' /workspace/out/review.md", "sed -i -E 's/a+/b/' /workspace/out/review.json",
+          "cat \"/workspace/out/$(date +%s).md\"", "cd /workspace/out && cat \"in-$(date +%s).md\" > review.md"]:
+    assert rc(c) == 0, c
+for c in ["python3 -c \"open('.github/workflows/ci.yml','w').write('x')\"", "python3 -c \"import os;os.system('cp x .github/workflows/y')\"",
+          "python3 -c \"p='.github/'+'workflows/x';open(p,'w')\"", "python3 -c \"open('/workspace/out/../../.github/workflows/x.md','w')\"",
+          "python3 - <<EOF\nopen('/workspace/out/a.json','w')\nEOF", "python3 -c \"f=open;f('/workspace/out/a.md','w')\"", "python3 -c \"exec('x')\"",
+          "python3 -c \"open('/workspace/out/run.sh','w')\"", "sed -i 's/a/b/' .github/workflows/ci.yml", "sed -i 's/a/b/e' /workspace/out/r.json",
+          "sed -i 's/a/b\\x2fc/' /workspace/out/r.json", "sed -i -e 's/a/b/' -e '1e cp x .github/workflows/y' /workspace/out/r.json",
+          "python3 -c \"import json;json.codecs.open('.github/workflows/ci.yml','w').write('x')\"", "python3 -c \"from json import codecs;codecs.open('x.md','w')\"",
+          "python3 -c \"from sys import modules;modules['os'].remove('x')\"", "python3 -c \"import json;x=json;x.codecs.open('a.md','w')\"", "python3 -c \"import re;re.enum\"",
+          "cd /workspace/out && cd /repo/x && python3 -c \"open('a.json','w')\"", "find . $(echo -exec) cp x .github/workflows/y \\;", "find . \"$(echo -exec)\" cp x .github/workflows/y \\;", "$(echo rm) -rf x", "cat $(git diff --name-only)", "cat $(rm -rf x)", "cd $(echo x)", "cat /workspace/out/$(cp x .github/workflows/y).md", "echo \"$(date) workflows\" > /workspace/out/n.md"]:
+    assert rc(c) == 1, c
 PYF
 
 # --- deny-full-suite.sh: no whole suites or repository-wide checks in implement and fix (FACTORY_TARGETED_TESTS=1) ---

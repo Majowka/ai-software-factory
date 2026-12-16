@@ -1,5 +1,5 @@
 # The log lines that mean "the infrastructure, not the code" (one extended regex, used by empty_fix_class and ci_report_infra)
-EMPTY_FIX_INFRA_RE='ECONNRESET|ETIMEDOUT|EAI_AGAIN|TLS handshake timeout|503 Service Unavailable|502 Bad Gateway|429 Too Many Requests|rate limit exceeded|no space left on device|lost communication with the server|received a shutdown signal|connection reset by peer|pull access denied|manifest unknown|toomanyrequests|ImagePullBackOff|ErrImagePull|gzip: .*unexpected end of file|early EOF|RPC failed|exceeded the maximum execution time|operation was canceled|job was canceled|devcontainer.*timed out'
+EMPTY_FIX_INFRA_RE='ECONNRESET|ETIMEDOUT|EAI_AGAIN|TLS handshake timeout|503 Service Unavailable|502 Bad Gateway|429 Too Many Requests|rate limit exceeded|no space left on device|lost communication with the server|received a shutdown signal|connection reset by peer|pull access denied|manifest unknown|toomanyrequests|ImagePullBackOff|ErrImagePull|gzip: .*unexpected end of file|early EOF|RPC failed|exceeded the maximum execution time|operation was canceled|job was canceled|devcontainer.*timed out|failed to register layer|error pulling image|failed to pull image|Cannot connect to the Docker daemon'
 # ci_report_infra <ci-failures file>: exit 0 when the report is not empty and EVERY failed check in it looks like infrastructure
 # (startup_failure, a known problem of the repository CI, or an infrastructure line in its log); a commit status section or a
 # check that fails for any other reason is code. The pull request is then not touched by an agent: the jobs are run again.
@@ -37,7 +37,7 @@ empty_fix_class() {
 empty_fix_rerun() {
   local ids id n=0
   ids="$(gh api --paginate "repos/$1/commits/$2/check-runs?per_page=100" \
-    --jq '.check_runs[] | select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure"))) | .details_url' 2>/dev/null \
+    --jq '.check_runs[] | select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled"))) | .details_url' 2>/dev/null \
     | grep -oE '/actions/runs/[0-9]+' | cut -d/ -f4 | sort -u)" || return 1
   for id in $ids; do
     gh api -X POST "repos/$1/actions/runs/${id}/rerun-failed-jobs" >/dev/null 2>&1 && n=$((n + 1))

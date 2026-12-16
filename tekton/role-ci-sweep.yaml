@@ -2,7 +2,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: ci-sweep
-  namespace: agents
+  namespace: ai-factory
 rules:
   # The ci-fix run is created from the TriggerTemplate ci-fix (the same spec as the trigger)
   - apiGroups: [triggers.tekton.dev]

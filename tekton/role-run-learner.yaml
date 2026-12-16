@@ -2,7 +2,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: run-learner
-  namespace: agents
+  namespace: ai-factory
 rules:
   # Only its registry of own artifacts (the ConfigMap is created empty by configmap-run-learner-registry.yaml, so no `create`).
   # No access to PipelineRuns, pods or logs: the learner reads the run log in R2 only.
@@ -15,3 +15,8 @@ rules:
     verbs:
       - get
       - patch
+  # The daily report shows the month's claude-api spend kept by claude-api-budget
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [claude-api-spend]
+    verbs: [get]

@@ -10,4 +10,4 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: issue-agent-listener
-    namespace: agents
+    namespace: ai-factory

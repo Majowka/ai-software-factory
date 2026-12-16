@@ -5,7 +5,7 @@ apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: run-learner-daily
-  namespace: agents
+  namespace: ai-factory
 spec:
   schedule: "7 5 * * *"
   concurrencyPolicy: Forbid

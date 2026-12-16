@@ -2,9 +2,11 @@ apiVersion: triggers.tekton.dev/v1beta1
 kind: TriggerBinding
 metadata:
   name: pr-review
-  namespace: agents
+  namespace: ai-factory
 spec:
   params:
+    - name: free-egress
+      value: $(extensions.free_egress)
     - name: event-id
       value: r$(body.review.id)
     - name: event-type

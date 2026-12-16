@@ -47,3 +47,9 @@ entries:
     target_metric: bash_reads
     skill: edit-tracked-files-with-edit
     active: true
+  - id: ui-token-pitfalls
+    patterns: [fix-rounds]
+    min_runs: 3
+    target_metric: fix_rounds
+    skill: ui-token-pitfalls
+    active: true

@@ -9,7 +9,7 @@ ok() { echo "ok   $*"; }
 bad() { echo "FAIL $*"; fail=1; }
 eq() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: got '$2', want '$3'"; fi; }
 
-export STANDING_MODE_DIR="$w/mode" STANDING_CONFIG_DIR="$w/cfg" SA_DIR="$w/sa" NAMESPACE=agents
+export STANDING_MODE_DIR="$w/mode" STANDING_CONFIG_DIR="$w/cfg" SA_DIR="$w/sa" NAMESPACE=ai-factory
 mkdir -p "$w/mode" "$w/cfg" "$w/sa" "$w/bin"
 echo token > "$w/sa/token"; : > "$w/sa/ca.crt"
 source "$repo_root/agents/standing/standing-lib.sh"

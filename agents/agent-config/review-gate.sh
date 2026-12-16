@@ -13,12 +13,16 @@ review_engine_effective() {
     # The task's own value (LLM_QUOTA_FALLBACK_REVIEW) before the global one, as pick() does in agent-run.sh
     local k
     for k in LLM_QUOTA_FALLBACK_REVIEW LLM_QUOTA_FALLBACK; do
-      [ -f "$cfg/routing.env" ] && fb="$(sed -n 's/^[[:space:]]*'"$k"'=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)"
+      [ -f "$cfg/routing.env" ] && fb="$(sed -n 's/^[[:space:]]*'"$k"'=["'"'"']\{0,1\}\([a-z-]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)"
       [ -n "$fb" ] && break
     done
     [ -n "$fb" ] || fb=claude
     if [ -f "$cfg/llm-slot.sh" ]; then until="$( . "$cfg/llm-slot.sh" >/dev/null 2>&1; llm_block_until opencode 2>/dev/null )" || until=0; fi
     if [[ "$until" =~ ^[0-9]+$ ]] && [ "$until" -gt "$(date +%s)" ] && [ "$fb" != none ]; then e="$fb"; fi
+  fi
+  if [ "$e" = claude ] && [ -f "$cfg/routing.env" ]; then
+    local ce; ce="$(sed -n 's/^[[:space:]]*ROUTER_CLAUDE_ENGINE=["'"'"']\{0,1\}\([a-z-]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)"
+    [ "$ce" = claude-api ] && e="claude-api"
   fi
   printf '%s' "$e"
 }
@@ -27,21 +31,29 @@ review_engine_effective() {
 # each score times ROUTER_REVIEW_SPEED_<ENGINE> (agy 0.8: agy reviews only when the others are short of limit; 1.2 = agy reviews while its window is free).
 # Never the implementing engine. Off (ROUTER_REVIEW not on), no Lease reading or no candidate: the default reviewer.
 review_engine_route() {
-  local impl="$1" def="$2" cfg="${AGENT_CONFIG_DIR:-/config}" e fam best="" bs=-1 sc now soft sp
+  local impl="$1" def="$2" cfg="${AGENT_CONFIG_DIR:-/config}" e fam efam best="" bs=-1 sc now soft sp ce
+  [ -f "$cfg/routing.env" ] && ce="$(sed -n 's/^[[:space:]]*ROUTER_CLAUDE_ENGINE=["'"'"']\{0,1\}\([a-z-]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)" || ce=""
+  ce="${ce:-claude}"
+  [ "$def" = claude ] && [ "$ce" = claude-api ] && def="claude-api"
   [ -f "$cfg/routing.env" ] && [ -f "$cfg/llm-slot.sh" ] || { printf '%s' "$def"; return; }
   [ "$(sed -n 's/^[[:space:]]*ROUTER=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)" = on ] \
     && [ "$(sed -n 's/^[[:space:]]*ROUTER_REVIEW=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)" = on ] || { printf '%s' "$def"; return; }
   soft="$(sed -n 's/^[[:space:]]*ROUTER_CLAUDE_SOFT=["'"'"']\{0,1\}\([0-9.]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)"; soft="${soft:-0.4}"
   now="$(date +%s)"
-  fam="$impl"; [ "$fam" = opencode-free ] && fam=opencode
-  for e in opencode claude agy; do
-    [ "$e" != "$fam" ] || continue
+  sspct="$(sed -n 's/^[[:space:]]*REVIEW_SPEND_SOFT_PCT=["'"'"']\{0,1\}\([0-9]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)"; sspct="${sspct:-50}"
+  fam="$impl"; case "$fam" in opencode-free) fam=opencode ;; claude-api) fam=claude ;; esac
+  for e in opencode "$ce" agy; do
+    efam="$e"; [ "$efam" = claude-api ] && efam=claude
+    [ "$efam" != "$fam" ] || continue
     sc="$( . "$cfg/llm-slot.sh" >/dev/null 2>&1
-      if [ "$(llm_block_until "$e" 2>/dev/null || echo 0)" -gt "$now" ]; then echo 0
+      b="$(llm_block_until "$e" 2>/dev/null || true)"; case "$b" in ''|*[!0-9]*) b=0 ;; esac
+      if [ "$b" -gt "$now" ]; then echo 0
       elif [ "$e" = claude ] && [ "$(llm_block_until claude-soft 2>/dev/null || echo 0)" -gt "$now" ]; then echo "$soft"
+      # claude-api past REVIEW_SPEND_SOFT_PCT (50) of its monthly budget: soft like Claude above its mix threshold, so agy (weight 0.8) reviews
+      elif [ "$e" = claude-api ] && [ "$(llm_spend_pct 2>/dev/null || echo 0)" -ge "${sspct:-50}" ]; then echo "$soft"
       else echo 1; fi )" || sc=1
     # weight of the review (ROUTER_REVIEW_SPEED_<ENGINE>, default 1): below 1 an engine wins only when the others are short of limit
-    sp="$(sed -n "s/^[[:space:]]*ROUTER_REVIEW_SPEED_$(printf '%s' "$e" | tr '[:lower:]' '[:upper:]')=[\"']\{0,1\}\([0-9.]*\).*/\1/p" "$cfg/routing.env" | tail -n 1)"
+    sp="$(sed -n "s/^[[:space:]]*ROUTER_REVIEW_SPEED_$(printf '%s' "$e" | tr '[:lower:]-' '[:upper:]_')=[\"']\{0,1\}\([0-9.]*\).*/\1/p" "$cfg/routing.env" | tail -n 1)"
     sc="$(awk -v a="$sc" -v b="${sp:-1}" 'BEGIN{printf "%.4f", a * b}')"
     if awk -v x="$sc" -v y="$bs" 'BEGIN{exit !(x > y)}'; then best="$e"; bs="$sc"; fi
   done
@@ -61,7 +73,7 @@ review_request() {
   impl="$(review_impl_engine)"
   var="AUTO_REVIEW_ENGINE_FOR_$(printf '%s' "$impl" | tr '[:lower:]-' '[:upper:]_')"
   rev="${!var:-}"
-  [ -n "$rev" ] || rev="$([ "$impl" = claude ] && echo opencode || echo claude)"
+  [ -n "$rev" ] || rev="$([ "$impl" = claude ] || [ "$impl" = claude-api ] && echo opencode || echo claude)"
   # Router (ROUTER=on and ROUTER_REVIEW=on in routing.env): the reviewer is the best engine other than the implementing one, by
   # what is left of each engine's limit (Leases only: the login of agy is not visible here); ties go to OpenCode, then Claude, then agy (agy has ROUTER_REVIEW_SPEED_AGY 0.8 and so loses a tie)
   rev="$(review_engine_route "$impl" "$rev")"
@@ -81,7 +93,7 @@ review_request() {
 # person's `@ai fix` (review_request).
 rereview_after_push() {
   local pr_url="$1" head="$2" number note rev impl
-  local AUTO_REVIEW=1 AUTO_REVIEW_ENGINE_FOR_OPENCODE=claude AUTO_REVIEW_ENGINE_FOR_CLAUDE=opencode
+  local AUTO_REVIEW=1 AUTO_REVIEW_ENGINE_FOR_OPENCODE=claude AUTO_REVIEW_ENGINE_FOR_CLAUDE=opencode AUTO_REVIEW_ENGINE_FOR_CLAUDE_API=opencode
   # shellcheck disable=SC1091
   [ -f "${AGENT_CONFIG_DIR:-/config}/review.env" ] && . "${AGENT_CONFIG_DIR:-/config}/review.env"
   number="${pr_url##*/}"
@@ -109,7 +121,7 @@ rereview_after_push() {
 # runs, but auto-merge is never turned on directly (AUTO_REVIEW=0 path) and the review itself keeps it off
 auto_merge_gate() {
   local pr_url="$1" only="${2:-}" number head impl rev note
-  local AUTO_REVIEW=1 AUTO_REVIEW_ENGINE_FOR_OPENCODE=claude AUTO_REVIEW_ENGINE_FOR_CLAUDE=opencode
+  local AUTO_REVIEW=1 AUTO_REVIEW_ENGINE_FOR_OPENCODE=claude AUTO_REVIEW_ENGINE_FOR_CLAUDE=opencode AUTO_REVIEW_ENGINE_FOR_CLAUDE_API=opencode
   # shellcheck disable=SC1091
   [ -f "${AGENT_CONFIG_DIR:-/config}/review.env" ] && . "${AGENT_CONFIG_DIR:-/config}/review.env"
   number="${pr_url##*/}"

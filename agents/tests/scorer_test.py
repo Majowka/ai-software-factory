@@ -132,8 +132,9 @@ class T(unittest.TestCase):
             rc = S.main({"RUN_LOG_URL": "u", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s"}, now=now, out=out)
         finally:
             S.RunLog = orig
-        self.assertEqual(rc, 0)
-        st = sorted(json.loads(x.split(" ", 1)[1])["status"] for x in out.getvalue().splitlines())
+        self.assertEqual(rc, 3)  # one run failed to score, none scored: the stalled-tick alert line
+        self.assertIn("factory.scorer.alert", out.getvalue())
+        st = sorted(json.loads(x.split(" ", 1)[1])["status"] for x in out.getvalue().splitlines() if x.startswith("factory.score "))
         self.assertEqual(st, ["no_transcript", "score_error"])
 
     def test_missing_url_or_key_fails_loudly(self):
@@ -269,7 +270,7 @@ class T(unittest.TestCase):
         env = {"RUN_LOG_URL": "u", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s", "DRY_RUN": "false",
                "SCORES_URL": "su", "SCORES_ACCESS_KEY_ID": "sk", "SCORES_SECRET_ACCESS_KEY": "ss"}
         try:
-            self.assertEqual(S.main(env, now=now, out=io.StringIO(), put=put), 0)
+            self.assertEqual(S.main(env, now=now, out=io.StringIO(), put=put), 3)  # the bucket refused the score: the stalled-tick alert
         finally:
             S.RunLog, S.score_run = orig, orig_sr
         self.assertEqual(len(calls), 1)  # the first failed write ends the tick: no judge call is repeated 20 times per tick
@@ -286,6 +287,21 @@ class T(unittest.TestCase):
             junk = lambda c, **k: type("R", (), {"stdout": json.dumps({"type": "result", "result": "no json here"})})
             r = S.score_run(log, entry(), {"JUDGE_ENGINES": "claude"}, junk)
             self.assertEqual((r["status"], r.get("transient")), ("score_error", None))
+        finally:
+            S.s3_get = orig
+
+    def test_no_tool_calls_means_no_judge_call(self):
+        key = f"debug/2026/12/10/{UID}/implement-claude.jsonl.gz"
+        empty = json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "You've hit your weekly limit"}]}})
+        orig = S.s3_get
+        S.s3_get = lambda *a, **k: gzip.compress(empty.encode())
+        called = []
+        try:
+            r = S.score_run(FakeLog([key]), entry(result="failed", fail={"cls": "limit"}), {}, lambda c, **k: called.append(c))
+            self.assertEqual((r["status"], r["tool_calls"], called), ("no_activity", 0, []))
+            # a SUCCEEDED run with no tool call still reaches the judge
+            S.score_run(FakeLog([key]), entry(), {"JUDGE_ENGINES": "claude"}, lambda c, **k: called.append(c) or (_ for _ in ()).throw(OSError()))
+            self.assertEqual(len(called), 1)
         finally:
             S.s3_get = orig
 
@@ -334,6 +350,59 @@ class T(unittest.TestCase):
                 for secret in ("SECRET", "hunter2", "user@example.com", "raw secret"):
                     self.assertNotIn(secret, tag)
 
+    def test_alert_only_when_judging_failed(self):
+        import io
+        now = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
+        es = {c: entry(uid=c * 8 + "-1234-1234-1234-123456789abc", run=c) for c in "ab"}
+
+        class L:
+            url = key_id = secret = region = "x"
+            def list_keys(self, prefix):
+                return ["runs/%s" % k for k in es] if prefix == "runs/2026/12/10/" else []
+            def get_json(self, key): return es[key.split("/")[-1]]
+
+        env = {"RUN_LOG_URL": "u", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s", "DRY_RUN": "true"}
+        orig, orig_sr = S.RunLog, S.score_run
+        try:
+            S.RunLog = lambda *a, **k: L()
+            for st, rc in (("no_transcript", 0), ("no_activity", 0), ("scored", 0), ("score_error", 3)):
+                S.score_run = lambda log, e, *a, st=st, **k: {"v": 1, "run": e["run"], "uid": e["uid"], "status": st}
+                out = io.StringIO()
+                with self.subTest(st=st):
+                    self.assertEqual(S.main(env, now=now, out=out), rc)
+                    self.assertEqual("factory.scorer.alert" in out.getvalue(), rc == 3)
+            S.RunLog = lambda *a, **k: type("E", (), {"url": "x", "key_id": "x", "secret": "x", "region": "x", "list_keys": lambda s, p: []})()
+            out = io.StringIO()
+            self.assertEqual(S.main(env, now=now, out=out), 0)  # an empty queue is not an alert
+        finally:
+            S.RunLog, S.score_run = orig, orig_sr
+
+    def test_alert_when_scores_judged_but_not_persisted(self):
+        import io
+        now = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
+        es = {c: entry(uid=c * 8 + "-1234-1234-1234-123456789abc", run=c) for c in "ab"}
+
+        class L:
+            url = key_id = secret = region = "x"
+            def list_keys(self, prefix):
+                return ["runs/%s" % k for k in es] if prefix == "runs/2026/12/10/" else []
+            def get_json(self, key): return es[key.split("/")[-1]]
+
+        env = {"RUN_LOG_URL": "u", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s", "DRY_RUN": "false",
+               "SCORES_URL": "u", "SCORES_ACCESS_KEY_ID": "k", "SCORES_SECRET_ACCESS_KEY": "s"}
+        orig, orig_sr = S.RunLog, S.score_run
+        S.RunLog = lambda *a, **k: L()
+        S.score_run = lambda log, e, *a, **k: {"v": 1, "run": e["run"], "uid": e["uid"], "status": "scored", "score": 80}
+
+        def bad_put(*a): raise OSError("refused")
+        try:
+            out = io.StringIO()
+            self.assertEqual(S.main(env, now=now, out=out, put=bad_put), 3)
+            self.assertIn("factory.scorer.alert", out.getvalue())
+            self.assertEqual(S.main(env, now=now, out=io.StringIO(), put=lambda *a: "put"), 0)
+        finally:
+            S.RunLog, S.score_run = orig, orig_sr
+
     def test_all_engines_off_stops_tick(self):
         import io
         now = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
@@ -356,7 +425,7 @@ class T(unittest.TestCase):
         env = {"RUN_LOG_URL": "u", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s",
                "DRY_RUN": "true", "JUDGE_ENGINES": "claude"}
         try:
-            self.assertEqual(S.main(env, now=now, out=io.StringIO()), 0)
+            self.assertEqual(S.main(env, now=now, out=io.StringIO()), 3)
         finally:
             S.RunLog, S.score_run = orig, orig_sr
         self.assertEqual(len(calls), 1)  # once every configured engine is off, remaining runs are skipped without downloading transcripts

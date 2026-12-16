@@ -2,7 +2,7 @@ apiVersion: triggers.tekton.dev/v1beta1
 kind: EventListener
 metadata:
   name: new-issue
-  namespace: agents
+  namespace: ai-factory
 spec:
   serviceAccountName: issue-agent-listener
   triggers:
@@ -25,13 +25,18 @@ spec:
             - name: filter
               # Issues owned by the aidevops framework (bot account katarzynacc, or its consolidation-task label) never start a
               # run on their own: aidevops closes them itself (mm#7434/#7437/#7438). Not by status:/tier:/origin:/auto-dispatch
-              # labels: people's own issues carry them too (mm#7334, #7337). A person's `@ai` comment or ai:queued / ai:triage
+              # labels: people's own issues carry them too (mm#7334, #7337). The explicit opt-out `no-auto-dispatch` is respected (a person's
+              # issue with it was queued within a minute on 2026-12-09..16, 45 times). A person's `@ai` comment or ai:queued / ai:triage
               # on such an issue still works (other triggers).
               value: body.action == 'opened' && !body.issue.labels.exists(l,
-                l.name in ['manual', 'requirements', 'consolidation-task'])
+                l.name in ['manual', 'requirements', 'consolidation-task', 'no-auto-dispatch'])
                 && body.issue.user.login != 'katarzynacc'
                 && body.repository.full_name in ['Majowka/ai-software-factory',
                 'Majowka/mesh-manager', 'Majowka/infrastructure']
+            - name: overlays
+              value:
+                - key: free_egress
+                  expression: "body.issue.labels.exists(l, l.name in ['engine:opencode-free', 'engine-implement:opencode-free', 'engine-fix:opencode-free', 'engine-ci-fix:opencode-free'])"
           ref:
             kind: ClusterInterceptor
             name: cel
@@ -64,6 +69,10 @@ spec:
               value: body.action == 'created' && body.pull_request.state == 'open'
                 && body.sender.type != 'Bot'
                 && body.comment.body.matches('^@ai(\\s|$)')
+            - name: overlays
+              value:
+                - key: free_egress
+                  expression: "body.pull_request.labels.exists(l, l.name in ['engine:opencode-free', 'engine-implement:opencode-free', 'engine-fix:opencode-free', 'engine-ci-fix:opencode-free'])"
           ref:
             kind: ClusterInterceptor
             name: cel
@@ -101,6 +110,10 @@ spec:
               value:
                 - key: review_body
                   expression: "body.review.body == null || body.review.body == '' ? '(review without a summary: its inline comments are in the conversation below)' : body.review.body"
+            - name: overlays
+              value:
+                - key: free_egress
+                  expression: "body.pull_request.labels.exists(l, l.name in ['engine:opencode-free', 'engine-implement:opencode-free', 'engine-fix:opencode-free', 'engine-ci-fix:opencode-free'])"
           ref:
             kind: ClusterInterceptor
             name: cel
@@ -129,6 +142,10 @@ spec:
                 && body.comment.body.matches('^@ai(\\s|$)')
                 && !body.comment.body.matches('^@ai\\s+(?i:triage)(\\s|$)')
                 && !body.comment.body.matches('\\A@ai[ \\t\\r\\n\\f]+(?i:size(?:[^0-9A-Za-z_]|\\z)|go(?:[ \\t\\r\\n\\f]+[0-9a-f]{7}|[ \\t\\r\\n\\f]*!|[ \\t\\r\\n\\f]+(?:ahead|on|now)[ \\t\\r\\n\\f]*[.!]?)?[ \\t\\r\\n\\f]*\\z)')
+            - name: overlays
+              value:
+                - key: free_egress
+                  expression: "body.issue.labels.exists(l, l.name in ['engine:opencode-free', 'engine-implement:opencode-free', 'engine-fix:opencode-free', 'engine-ci-fix:opencode-free'])"
           ref:
             kind: ClusterInterceptor
             name: cel
@@ -216,6 +233,10 @@ spec:
                 && body.comment.body.matches('^@ai(\\s|$)')
                 && !body.comment.body.matches('^@ai\\s+(?i:review)(\\s|$)')
                 && !body.comment.body.matches('\\A@ai[ \\t\\r\\n\\f]+(?i:size(?:[^0-9A-Za-z_]|\\z)|go(?:[ \\t\\r\\n\\f]+[0-9a-f]{7}|[ \\t\\r\\n\\f]*!|[ \\t\\r\\n\\f]+(?:ahead|on|now)[ \\t\\r\\n\\f]*[.!]?)?[ \\t\\r\\n\\f]*\\z)')
+            - name: overlays
+              value:
+                - key: free_egress
+                  expression: "body.issue.labels.exists(l, l.name in ['engine:opencode-free', 'engine-implement:opencode-free', 'engine-fix:opencode-free', 'engine-ci-fix:opencode-free'])"
           ref:
             kind: ClusterInterceptor
             name: cel

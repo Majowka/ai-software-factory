@@ -38,4 +38,17 @@ usage '{"usage":{"weekly":{"status":"rate-limited","percent":100,"resetsAt":"209
 [ "$(until_of)" = 2099-12-08T00:00:00Z ] && [ "$(jq -r '.metadata.annotations["ai-factory/set-by"]' "$LEASE")" = run-dispatcher ] || fail "a later block: until $(until_of)"
 n="$writes"
 echo '{"error":"x"}' > "$w/usage.json"; check_opencode_usage > /dev/null 2>&1; [ "$writes" = "$n" ] || fail "bad answer changed the gate"
+# A resume waiting for its not-before (reset of the engine that failed last) starts as soon as an engine can take it (llm_cap not 0)
+d="$repo_root/tekton/deployment-run-dispatcher.yaml"
+grep -q 'select((.not_before // 0) <= now or $engok == 1)' "$d" || fail "dispatcher: a waiting resume must not wait for not-before while an engine is usable"
+grep -q 'llm_known=1' "$d" && grep -q -- '--argjson engok "$(\[ "${llm_known:-0}" = 1 \] && \[ "${llm_cap:-}" != 0 \] && echo 1 || echo 0)"' "$d" || fail "dispatcher: engok is 1 only when the leases were read and llm_cap is not 0"
+sel='[.[] | select((.not_before // 0) <= now or $engok == 1) | .name]'
+for e in 0 1; do
+  got="$(jq -c --argjson engok "$e" "$sel" <<<'[{"name":"future","not_before":99999999999},{"name":"past","not_before":1}]')"
+  want='["past"]'; [ "$e" = 1 ] && want='["future","past"]'
+  [ "$got" = "$want" ] || fail "not-before filter engok=$e: $got"
+done
+# The leases could not be read (or the answer is not a list): the gate closes for the round instead of "every engine usable"
+grep -q 'llm_cap=0; llm_why="the llm-block leases could not be read' "$d" || fail "dispatcher: an unreadable lease list must close the gate (llm_cap 0)"
+grep -q "jq -e '.items | type == \"array\"' /tmp/llmblock.json" "$d" || fail "dispatcher: the lease answer must be checked to be a list"
 echo "all quota-gate tests passed"

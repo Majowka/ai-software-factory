@@ -103,4 +103,17 @@ grep -q 'agent-thread-replies.json' "$p" && grep -q 'pr-thread-replies.sh' "$p" 
 # 7. the publish step reads the open threads itself (the workspace of the agent is not a trusted input)
 grep -qF '"$W/open-threads.md"' "$repo_root/tekton/pipeline-pr-review-agent.yaml" && grep -qF 'pr-open-work.sh "$REPO_FULL_NAME" "$PR_NUMBER" "$W/open-threads.md"' "$repo_root/tekton/pipeline-pr-review-agent.yaml" && ok "publish step writes open-threads.md.threads.json before review-publish.sh" || bad "publish wiring"
 
+# 8. relocated remarks keep their original location for the dedup; 101+ threads keep the first page but mark the read incomplete
+echo '[]' > "$FIX/reviews.json"
+cat > "$FIX/threads.json" <<'J'
+{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":true},"nodes":[
+ {"id":"T1","isResolved":false,"isOutdated":false,"path":"src/a.py","line":5,"originalLine":5,"comments":{"nodes":[{"author":{"login":"klaudiuszai"},"body":"**minor**: (applies to line 90, outside the changed lines) far away"}]}},
+ {"id":"T2","isResolved":false,"isOutdated":false,"path":"src/a.py","line":5,"originalLine":5,"comments":{"nodes":[{"author":{"login":"klaudiuszai"},"body":"**minor**: (applies to `docs/o.md:7`, a file this diff does not change) other"}]}},
+ {"id":"T3","isResolved":false,"isOutdated":false,"path":"src/a.py","line":2,"originalLine":2,"comments":{"nodes":[{"author":{"login":"x"},"body":"plain thread"}]}}
+]}}}}}
+J
+rm -f "$w/out.md.error"; run
+[ "$(jq -c '[.[]|[.id,.path,.line]]' "$w/out.md.threads.json")" = '[["T1","src/a.py",90],["T2","docs/o.md",7],["T3","src/a.py",2]]' ] && ok "relocated threads carry the original path and line, plain threads keep theirs" || bad "original location: $(cat "$w/out.md.threads.json")"
+grep -q "more than 100 threads" "$w/out.md.error" && [ "$(jq length "$w/out.md.threads.json")" = 3 ] && ok "more than 100 threads: first page kept for the fixer, read marked incomplete" || bad "pagination marker"
+
 [ "$fail" = 0 ] && echo "all ok" || exit 1

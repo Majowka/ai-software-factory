@@ -58,7 +58,7 @@ PR_TITLE=""
 PR_KEYWORD=""
 pr_meta "feat: fallback title" 2>/dev/null
 [ "$PR_TITLE" = "feat: fallback title" ] || fail "title of $long_chars chars was accepted (got: '$PR_TITLE')"
-[ "$PR_KEYWORD" = "Closes" ] || fail "scope handling changed: expected Closes, got '$PR_KEYWORD'"
+[ "$PR_KEYWORD" = "Resolves" ] || fail "scope handling changed: expected Resolves, got '$PR_KEYWORD'"
 
 # A normal ASCII title within the limit still passes through unchanged.
 ascii_title="fix(bridge): keep valid titles"
@@ -76,15 +76,36 @@ pr_body_script="$(cat "$config/pr-body.sh")"
 source <(printf '%s\n' "$pr_body_script")
 marker='<!-- factory:no-auto-merge -->'
 rm -f "$out_dir/no-auto-merge"
-PR_KEYWORD=Closes; body="$(pr_body 5 2>/dev/null)"
+PR_KEYWORD=Resolves; body="$(pr_body 5 2>/dev/null)"
 case "$body" in *"$marker"*) fail "marker on a normal pull request" ;; esac
 PR_KEYWORD=Refs; body="$(pr_body 5 2>/dev/null)"
 case "$body" in *"$marker"*) ;; *) fail "partial change (Refs): marker missing" ;; esac
-PR_KEYWORD=Closes; touch "$out_dir/no-auto-merge"; body="$(pr_body 5 2>/dev/null)"
+PR_KEYWORD=Resolves; touch "$out_dir/no-auto-merge"; body="$(pr_body 5 2>/dev/null)"
 rm -f "$out_dir/no-auto-merge"
 case "$body" in *"$marker"*) ;; *) fail "no-auto-merge file: marker missing" ;; esac
 
-echo "PASS: pr_meta counts characters, not bytes; pr_body marks no-auto-merge"
+case "$(PR_KEYWORD=Resolves; pr_body 5 2>/dev/null)" in "Resolves #5"*) ;; *) fail "full change: body must start with Resolves #N" ;; esac
+case "$(PR_KEYWORD=Refs; pr_body 5 2>/dev/null)" in *"<!-- factory:partial -->"*) ;; *) fail "partial change: factory:partial marker missing" ;; esac
+case "$(PR_KEYWORD=Resolves; pr_body 5 2>/dev/null)" in *"factory:partial"*) fail "full change must not carry factory:partial" ;; esac
+PR_KEYWORD=Refs; PR_CRITERIA_GAP="2 3"; case "$(pr_body 5 2>/dev/null)" in *"criteria 2 3 of the plan are not answered"*) ;; *) fail "gap note missing" ;; esac
+PR_CRITERIA_GAP=""
+
+# criteria_gap / acceptance gate: every numbered criterion of the plan needs a line in the summary's Testing section
+printf '### Implementation plan\n\n- [ ] a\n\n### Acceptance criteria\n1. one - Test: x\n2. two - Not testable: y\n3. three - Test: z\n\n### Not doing\n- n\n' > "$out_dir/plan.md"
+printf '### What changed and why\n- c\n\n### Testing\n1. one: passes\n- Criterion 2: not testable\n\n### Known limitations\n3. not a testing line\n' > "$out_dir/summary.agent.md"
+[ "$(criteria_gap)" = "3" ] || fail "criteria_gap: expected 3, got '$(criteria_gap)'"
+printf 'title: fix(x): y\n' > "$out_dir/pr.txt"; PR_KEYWORD=""
+pr_meta "feat: fb" 2>/dev/null >/dev/null
+[ "$PR_KEYWORD" = "Refs" ] && [ "$PR_CRITERIA_GAP" = "3" ] || fail "gate: unanswered criterion must give Refs (got $PR_KEYWORD / $PR_CRITERIA_GAP)"
+CRITERIA_GATE=observe pr_meta "feat: fb" 2>/dev/null >/dev/null
+[ "$PR_KEYWORD" = "Resolves" ] || fail "gate observe must not change the keyword"
+printf '### Testing\n1. a\n2) b\n- 3: c\n' > "$out_dir/summary.agent.md"
+pr_meta "feat: fb" 2>/dev/null >/dev/null
+[ "$PR_KEYWORD" = "Resolves" ] && [ -z "$PR_CRITERIA_GAP" ] || fail "gate: all criteria answered must give Resolves (got $PR_KEYWORD / $PR_CRITERIA_GAP)"
+printf '### Testing\n- **1.** a\n- Criterion #2 - b\n3 - c\n' > "$out_dir/summary.agent.md"
+[ -z "$(criteria_gap)" ] || fail "criteria_gap: bold / # / dash forms must count as answered (got '$(criteria_gap)')"
+rm -f "$out_dir/plan.md" "$out_dir/summary.agent.md"
+echo "PASS: pr_meta counts characters, not bytes; pr_body marks no-auto-merge; Resolves vs Refs and criteria gate"
 
 # pr_body_splice: a later fix replaces only the agent part of the factory's description (from "### What changed and why" to
 # "### Verification (pipeline)"), again and again with the same result; a body of another shape is left alone (exit 1)

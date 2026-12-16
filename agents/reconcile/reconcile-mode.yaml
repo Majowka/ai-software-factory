@@ -5,7 +5,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: reconcile-mode
-  namespace: agents
+  namespace: ai-factory
 data:
   cancel: enforce
   lease: enforce

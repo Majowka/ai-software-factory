@@ -2,7 +2,7 @@ apiVersion: route.openshift.io/v1
 kind: Route
 metadata:
   name: new-issue
-  namespace: agents
+  namespace: ai-factory
 spec:
   port:
     targetPort: http-listener

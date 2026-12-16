@@ -29,7 +29,7 @@ for t in plan implement fix; do
 done
 ok "Claude limit hit (engine exit 1): agent-run.sh exits 75, transient quota with the reset"
 # Weekly / session qualifier ("You've hit your weekly limit · resets 6pm (UTC)") must also match
-for qual in weekly session; do
+for qual in weekly session 5-hour; do
   stub claude 'echo "You'"'"'ve hit your '"$qual"' limit · resets 6pm (UTC)"; exit 1'
   run implement
   [ "$rc" = 75 ] || fail "Claude $qual limit hit must exit 75, got $rc ($(tail -n 3 "$w/log"))"

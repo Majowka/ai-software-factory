@@ -2,7 +2,7 @@ apiVersion: tekton.dev/v1
 kind: Pipeline
 metadata:
   name: requirements-agent
-  namespace: agents
+  namespace: ai-factory
 spec:
   description: >-
     Breaks a requirements issue (label `requirements`) into task issues. Started by the requirements-scan CronJob, never by a webhook.
@@ -82,6 +82,13 @@ spec:
           - name: work
             mountPath: /workspace
         volumes:
+          - name: anthropic-wif-token
+            projected:
+              sources:
+                - serviceAccountToken:
+                    path: token
+                    audience: https://api.anthropic.com
+                    expirationSeconds: 600
           - name: config
             projected:
               sources:
@@ -191,6 +198,9 @@ spec:
               - name: config
                 mountPath: /config
                 readOnly: true
+              - name: anthropic-wif-token
+                mountPath: /var/run/secrets/anthropic
+                readOnly: true
             computeResources:
               requests:
                 memory: 256Mi
@@ -219,6 +229,32 @@ spec:
                   secretKeyRef:
                     name: claude-code-oauth
                     key: token
+                    optional: true
+              - name: ANTHROPIC_IDENTITY_TOKEN_FILE
+                value: /var/run/secrets/anthropic/token
+              - name: ANTHROPIC_ORGANIZATION_ID
+                valueFrom:
+                  secretKeyRef:
+                    name: claude-api-wif
+                    key: org-id
+                    optional: true
+              - name: ANTHROPIC_SERVICE_ACCOUNT_ID
+                valueFrom:
+                  secretKeyRef:
+                    name: claude-api-wif
+                    key: service-account-id
+                    optional: true
+              - name: ANTHROPIC_FEDERATION_RULE_ID
+                valueFrom:
+                  secretKeyRef:
+                    name: claude-api-wif
+                    key: federation-rule-id
+                    optional: true
+              - name: ANTHROPIC_WORKSPACE_ID
+                valueFrom:
+                  secretKeyRef:
+                    name: claude-api-wif
+                    key: workspace-id
                     optional: true
               - name: AGY_AUTH
                 valueFrom:

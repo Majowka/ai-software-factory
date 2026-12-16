@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""claude-api-budget: monthly spend limit of the claude-api engine (Kamil, 2026-12-13: 100 USD per calendar month).
+
+Every few minutes: sums `usd` of the agent tasks that ran on claude-api in the run log (R2, read-only key) over the current UTC
+calendar month, keeps the figure in Lease `claude-api-spend` (annotations, read by the daily report) and
+  - at BUDGET_WARN_PCT (80) of the limit marks the Lease (warn) and says so in the job log and the daily report,
+  - at 100 % reports the engine as used up until the first day of the next month 00:00 UTC, the way every agent reports a used-up limit:
+    annotation `ai-factory/quota-claude-api` = "<until epoch> <reason>" on the run-note Lease `run-note-claude-api-budget`. The reconcile
+    container of run-dispatcher turns it into Lease `llm-block-claude-api` within a minute (the lease guard lets only run-dispatcher write
+    llm-block-*; reconcile cuts a report to 8 days ahead, so the job repeats it every tick while the limit is used up). The router, the
+    fallbacks and the review gate then use the other engines by themselves. A block already written cannot be shortened by this job: after a
+    raise of BUDGET_USD wait for the job's line "report ... cleared" (or remove annotation ai-factory/quota-claude-api of Lease
+    run-note-claude-api-budget yourself), THEN delete Lease llm-block-claude-api: in the other order reconcile writes the block again.
+    With DRY_RUN=true the job does not clear the report.
+Days before yesterday are cached in the Lease (a closed day does not change), so a tick reads only today and yesterday.
+The run log lags a run by up to ~15 min (run-pruner), so the limit can be overshot by the runs that were in flight: BUDGET_MARGIN_USD
+(default 0) lowers the trigger. Environment: RUN_LOG_URL, RUN_LOG_ACCESS_KEY_ID, RUN_LOG_SECRET_ACCESS_KEY, RUN_LOG_REGION, NAMESPACE,
+BUDGET_USD (100), BUDGET_WARN_PCT (80), BUDGET_MARGIN_USD (0), BUDGET_ENGINE (claude-api), DRY_RUN (true: print only).
+"""
+import concurrent.futures
+import datetime as dt
+import json
+import os
+import ssl
+import sys
+import urllib.error
+import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import learner  # noqa: E402  (RunLog: S3 SigV4 GET and listing)
+
+SPEND_LEASE = "claude-api-spend"
+
+
+def engine_usd(entry, engine="claude-api"):
+    """Cost of one run log entry that belongs to the engine: the usd of every agent task that ran on it (a task that fell back
+    across engines counts whole: the run log has one usd per task, so this errs to the safe side)."""
+    total = 0.0
+    for a in entry.get("agents") or []:
+        if not isinstance(a, dict):
+            continue
+        ran = [str(r) for r in (a.get("ran") or [])]
+        if any(r.split(" ")[0] == engine and "(" not in r for r in ran):
+            u = a.get("usd")
+            if isinstance(u, (int, float)) and not isinstance(u, bool) and u > 0:
+                total += float(u)
+    return total
+
+
+def day_usd(log, day, engine, workers=16):
+    """(usd, complete). complete is False when an object could not be read: the day is then not cached and is read again next tick.
+    Objects are read in parallel: the first tick of a month reads a few thousand (sequentially it ran past the job's deadline, 2026-12-14)."""
+    keys = log.list_keys(f"runs/{day:%Y}/{day:%m}/{day:%d}/")
+
+    def one(key):
+        try:
+            e = log.get_json(key)
+        except (urllib.error.URLError, ValueError, OSError) as ex:
+            print(f"skipped {key}: {ex}", file=sys.stderr)
+            return None
+        return engine_usd(e, engine) if isinstance(e, dict) else 0.0
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        parts = list(pool.map(one, keys))
+    return round(sum(p for p in parts if p is not None), 4), all(p is not None for p in parts)
+
+
+def month_spend(log, today, cache, engine="claude-api"):
+    """(total, per-day dict, days with an unreadable object). cache: {'YYYY-MM-DD': usd} of closed days; today and yesterday are
+    always read again, and so is a day that was incomplete (it never enters the cache)."""
+    days, total, incomplete = {}, 0.0, []
+    d = today.replace(day=1)
+    while d <= today:
+        k = d.isoformat()
+        if (today - d).days >= 2 and k in cache:
+            days[k] = cache[k]
+        else:
+            days[k], ok = day_usd(log, d, engine)
+            if not ok:
+                incomplete.append(k)
+        total += days[k]
+        d += dt.timedelta(days=1)
+    return round(total, 4), days, incomplete
+
+
+def next_month_start(now):
+    y, m = (now.year + 1, 1) if now.month == 12 else (now.year, now.month + 1)
+    return dt.datetime(y, m, 1, tzinfo=dt.timezone.utc)
+
+
+def iso(ts):
+    return ts.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def decide(spent, limit, warn_pct, margin, now):
+    """-> (state, until). state: ok|warn|blocked; until: datetime the engine is reported used up until (first of the next month) or None."""
+    pct = 100.0 * spent / limit if limit > 0 else 100.0
+    if spent >= limit - margin:
+        return "blocked", next_month_start(now)
+    return ("warn" if pct >= warn_pct else "ok"), None
+
+
+# ---- Kubernetes (service account of the job) -----------------------------------------------------------------------------
+def k8s(method, path, body=None, ct="application/json"):
+    sa = "/var/run/secrets/kubernetes.io/serviceaccount"
+    req = urllib.request.Request("https://kubernetes.default.svc" + path, method=method,
+                                 data=None if body is None else json.dumps(body).encode(),
+                                 headers={"Authorization": "Bearer " + open(f"{sa}/token").read(), "Content-Type": ct})
+    try:
+        with urllib.request.urlopen(req, timeout=30, context=ssl.create_default_context(cafile=f"{sa}/ca.crt")) as r:
+            return json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as ex:
+        if ex.code == 404:
+            return None
+        raise
+
+
+def lease_path(ns, name=None):
+    base = f"/apis/coordination.k8s.io/v1/namespaces/{ns}/leases"
+    return f"{base}/{name}" if name else base
+
+
+NOTE_LEASE = "run-note-claude-api-budget"
+
+
+def write_note(ns, engine, until_ts, reason):
+    """Run-note Lease like agents' run-note.sh: reconcile's quota_tick writes llm-block-<engine> from it."""
+    ann = {f"ai-factory/quota-{engine}": f"{int(until_ts.timestamp())} {reason}", "ai-factory/updated": iso(dt.datetime.now(dt.timezone.utc))}
+    if k8s("GET", lease_path(ns, NOTE_LEASE)) is None:
+        k8s("POST", lease_path(ns), {"apiVersion": "coordination.k8s.io/v1", "kind": "Lease", "spec": {},
+                                     "metadata": {"name": NOTE_LEASE, "labels": {"ai-factory/run-note": "true"},
+                                                  "annotations": {**ann, "ai-factory/pod": "claude-api-budget"}}})
+    else:
+        k8s("PATCH", lease_path(ns, NOTE_LEASE), {"metadata": {"annotations": ann}}, "application/merge-patch+json")
+
+
+def clear_note(ns, engine):
+    """The limit is not used up (it was raised): drop the report, or reconcile would write the block again from the old one. True when cleared."""
+    l = k8s("GET", lease_path(ns, NOTE_LEASE))
+    if l is None or f"ai-factory/quota-{engine}" not in ((l.get("metadata") or {}).get("annotations") or {}):
+        return False
+    k8s("PATCH", lease_path(ns, NOTE_LEASE), {"metadata": {"annotations": {f"ai-factory/quota-{engine}": None}}}, "application/merge-patch+json")
+    return True
+
+
+def read_state(ns):
+    l = k8s("GET", lease_path(ns, SPEND_LEASE))
+    return ((l or {}).get("metadata") or {}).get("annotations") or {}
+
+
+def write_state(ns, ann):
+    body = {"metadata": {"labels": {"ai-factory/llm-spend": "claude-api"}, "annotations": ann}}
+    if k8s("GET", lease_path(ns, SPEND_LEASE)) is None:
+        k8s("POST", lease_path(ns), {"apiVersion": "coordination.k8s.io/v1", "kind": "Lease", "spec": {},
+                                     "metadata": {"name": SPEND_LEASE, **body["metadata"]}})
+    k8s("PATCH", lease_path(ns, SPEND_LEASE), body, "application/merge-patch+json")
+
+
+def main(env=os.environ, now=None):
+    now = now or dt.datetime.now(dt.timezone.utc)
+    engine = env.get("BUDGET_ENGINE", "claude-api")
+    limit = float(env.get("BUDGET_USD", "100"))
+    warn_pct = float(env.get("BUDGET_WARN_PCT", "80"))
+    margin = float(env.get("BUDGET_MARGIN_USD", "0"))
+    dry = env.get("DRY_RUN", "true") == "true"
+    ns = env.get("NAMESPACE", "ai-factory")
+    log = learner.RunLog(env["RUN_LOG_URL"], env["RUN_LOG_ACCESS_KEY_ID"], env["RUN_LOG_SECRET_ACCESS_KEY"], env.get("RUN_LOG_REGION", "auto"))
+    month = f"{now:%Y-%m}"
+    state = {} if dry and not os.path.exists("/var/run/secrets/kubernetes.io/serviceaccount/token") else read_state(ns)
+    cache = {}
+    for k, v in state.items():
+        if k.startswith("ai-factory/day-" + month):
+            try:
+                cache[k[len("ai-factory/day-"):]] = float(v)
+            except ValueError:
+                pass
+    spent, days, incomplete = month_spend(log, now.date(), cache, engine)
+    pct = round(100.0 * spent / limit, 1) if limit > 0 else 100.0
+    st, until = decide(spent, limit, warn_pct, margin, now)
+    print(f"{engine} {month}: spent {spent:.2f} USD of {limit:.0f} ({pct}%): {st}" + (f", reported used up until {iso(until)}" if until else ""))
+    if incomplete:
+        print(f"WARNING: run log objects of {', '.join(incomplete)} could not be read: the spend may be undercounted", file=sys.stderr)
+    if st != "ok":
+        print(f"{'BLOCKED' if st == 'blocked' else 'WARNING'}: {engine} month spend {pct}% of the limit", file=sys.stderr)
+    if dry:
+        print("DRY_RUN: nothing written", file=sys.stderr)
+        return 0
+    ann = {"ai-factory/month": month, "ai-factory/spent-usd": f"{spent:.4f}", "ai-factory/limit-usd": f"{limit:.2f}",
+           "ai-factory/pct": str(pct), "ai-factory/state": st, "ai-factory/updated": iso(now)}
+    ann["ai-factory/incomplete-days"] = ",".join(incomplete)
+    for k, v in days.items():
+        if k not in incomplete:  # an incomplete day is not cached
+            ann[f"ai-factory/day-{k}"] = f"{v:.4f}"
+    for k in state:  # days of other months are dropped
+        if k.startswith("ai-factory/day-") and not k.startswith("ai-factory/day-" + month):
+            ann[k] = None
+    write_state(ns, ann)
+    if until:
+        write_note(ns, engine, until, f"monthly budget {limit:.0f} USD used up ({spent:.2f} USD in {month})")
+        print(f"{engine} reported used up until {iso(until)} (reconcile writes llm-block-{engine})")
+    elif clear_note(ns, engine):
+        print(f"{engine} report of a used-up limit cleared (spend below the limit); now delete Lease llm-block-{engine} by hand if it is still there (not before: reconcile would rebuild it from the report)")
+    return 1 if incomplete else 0  # a failed job is visible; the state and a block above are written anyway
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -737,6 +737,8 @@ done <<EOF2
 {outcome: {status: "succeeded", pr_url: "x"}, pr: {state: "open", merged: false, auto_merge: false}};ai:review|;finished with an open PR -> review
 {outcome: {status: "succeeded"}, pr: {state: "open", merged: false, auto_merge: true}};ai:merge|;auto-merge on -> merge
 {pr: {state: "closed", merged: true, auto_merge: false}};ai:done|;PR merged -> done
+{pr: {state: "closed", merged: true, auto_merge: false, partial: true}};ai:needs-human|częściowo: reszta zadania otwarta;partial PR merged, issue open -> not done
+{issue: {state: "closed", state_reason: "completed"}, pr: {state: "closed", merged: true, auto_merge: false, partial: true}};ai:done|;partial PR merged, issue closed by a person -> done
 {issue: {state: "closed", state_reason: "completed"}};ai:done|;issue closed as completed -> done
 {issue: {state: "closed", state_reason: "not_planned"}};ai:done|anulowane;not planned -> done, cancelled
 {issue: {state: "closed", state_reason: "duplicate"}, active: true};ai:done|anulowane;duplicate wins over a run -> done, cancelled
@@ -1227,6 +1229,18 @@ grep -q 'Stan `ai:needs-human`' "$w/gh.log" && ! grep -q '@kamcio2603 Stan' "$w/
 : > "$w/gh.log"; rm -f "$STATE_DIR/digest.date"; echo '{"key":"o/r#98","mirror":"ai:review"}' > "$w/dg0.jsonl"
 NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 mirror_digest "$w/dg0.jsonl" > /dev/null
 [ ! -s "$w/gh.log" ] && ok "digest: nothing waits, no issue and the old one stays open" || bad "digest empty: $(cat "$w/gh.log")"
+rm -f "$STATE_DIR/digest.date"
+# The scores section: with the script and SCORES_URL it lands in the digest, also when nothing waits; a failing script leaves it out
+printf '%s\n' '### Oceny runów (ostatnie 24 h)' '' 'Ocenione runy: 3 z 4' > "$w/ss.out"; printf 'print(open("%s").read(), end="")\n' "$w/ss.out" > "$w/ss.sh"
+kapi() { echo "$1 $2" >> "$w/k8s.log"; echo '{}' > "$3"; echo 200; }
+gapi_get() { echo "get $1" >> "$w/gh.log"; echo '{"state":"open","body":""}' > "$3"; : > "$4"; echo 200; }
+: > "$w/gh.log"; rm -f "$STATE_DIR/digest.date"
+SCORES_URL=u SCORES_SUMMARY_SCRIPT="$w/ss.sh" NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 mirror_digest "$w/dg0.jsonl" > /dev/null
+grep -q '^post repos/o/r/issues {' "$w/gh.log" && grep -q '### Błędy fabryki.*### Oceny runów.*Z poprzedniego digestu' "$w/gh.log" \
+  && ok "digest: the scores section is added and opens the digest when nothing waits" || bad "digest scores: $(cat "$w/gh.log")"
+: > "$w/gh.log"; rm -f "$STATE_DIR/digest.date"; printf 'raise SystemExit(1)\n' > "$w/ss.sh"
+SCORES_URL=u SCORES_SUMMARY_SCRIPT="$w/ss.sh" NEEDS_HUMAN_DIGEST_ISSUE=o/r#1 NEEDS_HUMAN_DIGEST_HOUR=0 mirror_digest "$w/dg0.jsonl" > /dev/null
+[ ! -s "$w/gh.log" ] && ok "digest: a failing scores script adds nothing" || bad "digest scores fail: $(cat "$w/gh.log")"
 rm -f "$STATE_DIR/digest.date"
 # A restarted container (empty /tmp): the day on the heartbeat Lease keeps it to one digest
 : > "$w/gh.log"; rm -f "$STATE_DIR/digest.date"

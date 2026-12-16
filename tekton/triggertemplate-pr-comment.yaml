@@ -2,9 +2,11 @@ apiVersion: triggers.tekton.dev/v1beta1
 kind: TriggerTemplate
 metadata:
   name: pr-comment
-  namespace: agents
+  namespace: ai-factory
 spec:
   params:
+    - default: 'false'
+      name: free-egress
     - name: event-id
     - name: event-type
     - name: repo-url
@@ -27,6 +29,7 @@ spec:
         # Delivery GUID: webhook-replay never replays a delivery that has a run
         annotations:
           ai-factory/delivery: $(tt.params.delivery)
+          ai-factory/free-egress: $(tt.params.free-egress)
       spec:
         # Created waiting; run-dispatcher starts it when fewer than MAX_ACTIVE runs are active (FIFO)
         status: PipelineRunPending
@@ -55,24 +58,6 @@ spec:
           serviceAccountName: pipeline
           podTemplate:
             priorityClassName: ai-factory
-            # The `work` PVC is local-path and pins every later pod of the run to the node of the first one. Sysclay workers
-            # first (15 GB, 80 GB disk, no autoscaling). On the 8 GB kamil-poc nodes an ARC runner (5.6 GB) took the memory
-            # between two steps and the 20 GB disk hit DiskPressure, so pinned pods sat Pending 5-30 min (2026-12-07).
-            affinity:
-              nodeAffinity:
-                preferredDuringSchedulingIgnoredDuringExecution:
-                  - weight: 100
-                    preference:
-                      matchExpressions:
-                        - key: topology.kubernetes.io/zone
-                          operator: In
-                          values: [sysclay]
-                  - weight: 50
-                    preference:
-                      matchExpressions:
-                        - key: pool
-                          operator: NotIn
-                          values: [kamil-poc]
         timeouts:
           pipeline: 3h15m0s
           tasks: 3h0m0s

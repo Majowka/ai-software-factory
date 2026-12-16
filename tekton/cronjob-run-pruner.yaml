@@ -7,7 +7,8 @@
 # PipelineRun. Nothing in plain Tekton prunes runs, so without this they and their volumes pile up for ever.
 # Deleting only the PVC does not help: the pods of the finished TaskRuns still name it, and the pvc-protection
 # finalizer keeps it (and the local-path data on the node) until those pods are gone. So the whole run goes, with
-# its TaskRuns, pods, logs and PVCs (background propagation), once it finished more than RUN_KEEP_HOURS ago,
+# its TaskRuns, pods, logs and PVCs (background propagation), once it finished more than RUN_KEEP_HOURS ago (a succeeded
+# run: RUN_KEEP_SUCCEEDED_MINUTES, it is never resumed),
 # except the KEEP_LAST most recently finished runs. Runs that have not finished (no completionTime) are never touched.
 # With the run log on, a run is deleted only once it is in the log, or LOG_GRACE_HOURS after it would have been
 # deleted (the bucket unreachable for that long: the disks win, the run is reported as missing from the log).
@@ -17,7 +18,7 @@ apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: run-pruner
-  namespace: agents
+  namespace: ai-factory
 spec:
   schedule: "*/15 * * * *"
   concurrencyPolicy: Forbid
@@ -50,6 +51,10 @@ spec:
               env:
                 - name: RUN_KEEP_HOURS
                   value: "3"
+                # Succeeded runs need no resume: their volumes go after this many minutes (the disks of the small nodes fill up with
+                # them, 2026-12-16: DiskPressure on a small worker node). Not below webhook-replay's SEEN_WINDOW_MINUTES
+                - name: RUN_KEEP_SUCCEEDED_MINUTES
+                  value: "30"
                 - name: KEEP_LAST
                   value: "10"
                 # Print what would be deleted and logged without deleting or writing anything
@@ -157,6 +162,7 @@ spec:
                   jq -c '.items[] | select(.status.completionTime != null)
                     | {name: .metadata.name, done: (.status.completionTime | fromdateiso8601),
                        logged: (.metadata.annotations["ai-factory/run-log"] != null),
+                       ok: (((.status.conditions // [])[0].status) == "True"),
                        reconciled: (.metadata.annotations["ai-factory/reconciled"] != null)}' /tmp/page.json >> /tmp/finished.jsonl
                   if [ -n "$log_on" ]; then
                     jq -c '.items[] | select(.status.completionTime != null and .metadata.annotations["ai-factory/run-log"] == null)' \
@@ -203,15 +209,15 @@ spec:
                   fi
                 fi
 
-                # Runs that finished more than RUN_KEEP_HOURS ago, apart from the KEEP_LAST newest finished ones; with the
-                # run log on, only those in it, or LOG_GRACE_HOURS past that point
-                jq -rs --argjson now "$now" --argjson keep "$((RUN_KEEP_HOURS * 3600))" --argjson last "$KEEP_LAST" \
+                # Runs past their keep time (RUN_KEEP_HOURS; succeeded ones RUN_KEEP_SUCCEEDED_MINUTES), apart from the KEEP_LAST
+                # newest finished ones; with the run log on, only those in it, or LOG_GRACE_HOURS past that point
+                jq -rs --argjson now "$now" --argjson keep "$((RUN_KEEP_HOURS * 3600))" --argjson keepok "$((${RUN_KEEP_SUCCEEDED_MINUTES:-30} * 60))" --argjson last "$KEEP_LAST" \
                   --argjson grace "$(( ${LOG_GRACE_HOURS:-2} * 3600 ))" --arg log_on "$log_on" --rawfile just /tmp/logged.txt \
                   '($just | split("\n")) as $just
-                  | sort_by(-.done) | .[$last:][] | select($now - .done > $keep)
+                  | sort_by(-.done) | .[$last:][] | (if .ok then ([$keepok, $keep] | min) else $keep end) as $k | select($now - .done > $k)
                   | (.logged or (.name as $n | $just | index($n) != null)) as $in_log
                   | if ($log_on == "" or $in_log) and .reconciled then .name
-                    elif $now - .done > $keep + $grace then (if .reconciled then "\(.name) unlogged" else "\(.name) unreconciled" end)
+                    elif $now - .done > $k + $grace then (if .reconciled then "\(.name) unlogged" else "\(.name) unreconciled" end)
                     else empty end' /tmp/finished.jsonl > /tmp/old-runs.txt
                 echo "to delete: $(wc -l < /tmp/old-runs.txt)"
                 while read -r run flag; do

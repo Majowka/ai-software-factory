@@ -135,7 +135,7 @@ mirror_fetch() {
         merged: (.merged // (.pull_request.merged_at != null)), auto_merge: (.auto_merge != null), labels: [.labels[]?.name],
         is_pr: (.pull_request != null or .head != null), head_repo: (.head.repo.full_name // null), head_sha: (.head.sha // null),
         head_ref: (.head.ref // null), base_ref: (.base.ref // null), mergeable_state: (.mergeable_state // null),
-        title: (if .head then .title else null end),
+        title: (if .head then .title else null end), partial: ((.body // "") | contains("<!-- factory:partial -->")),
         assignees: [.assignees[]?.login], sha: (if .pull_request == null and .head == null then $sha else null end)}' "$STATE/m.json" > "$base.json" 2>/dev/null || return
       header "$STATE/m.headers" etag > "$base.etag"; echo "$base.json" ;;
     304) [ -s "$base.json" ] && echo "$base.json" ;;
@@ -177,6 +177,8 @@ mirror_want() {
       elif ($f.accepted // "") != "" and ($f.issue.sha // "") != "" and $f.issue.sha != $f.accepted and ($f.issue.is_pr | not)
         then out("ai:triage"; "opis zmieniony")
       elif ($h.label // "") == "ai:triage" or ($h.label // "") == "ai:queued" then out($h.label; "")
+      # A merged PR that says `Refs` (partial change, factory:partial) leaves the issue open: not done, a person decides what is left
+      elif $f.pr != null and $f.pr.merged and ($f.pr.partial // false) then out("ai:needs-human"; "częściowo: reszta zadania otwarta")
       elif $f.pr != null and $f.pr.merged then out("ai:done"; "")
       elif $f.pr != null and $f.pr.state == "closed" then out("ai:needs-human"; "PR zamknięty")
       # A plan that waits for @ai go, or one that needs new planning (the approval failed twice): a person has to act, but
@@ -302,16 +304,18 @@ mirror_ci_red() {
 # mirror_quota_until: epoch until which new runs wait for an engine (the default engine's usage limit used up and no
 # usable fallback, as the dispatcher decides), 0 when they do not
 mirror_quota_until() {
-  local env="${ROUTING_ENV:-/config/routing.env}" def fb
+  local env="${ROUTING_ENV:-/config/routing.env}" def fb capi
   def="$(sed -n 's/^AGENT_ENGINE_DEFAULT=//p' "$env" 2>/dev/null | tail -n1)"; def="${def:-opencode}"
   fb="$(sed -n 's/^LLM_QUOTA_FALLBACK=//p' "$env" 2>/dev/null | tail -n1)"; fb="${fb:-none}"
+  capi="$(sed -n 's/^CLAUDE_API_FALLBACK=//p' "$env" 2>/dev/null | tail -n1)"
   [ "$(kapi GET "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases?labelSelector=ai-factory%2Fllm-block" "$STATE/blocks.json")" = 200 ] || { echo 0; return; }
-  jq -r --arg d "$def" --arg fb "$fb" --argjson now "$(date +%s)" '
+  jq -r --arg d "$def" --arg fb "$fb" --arg capi "$capi" --argjson now "$(date +%s)" '
     [.items[] | {key: .metadata.labels["ai-factory/llm-block"], value: (.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0)}
       | select(.value > $now)] | from_entries as $b
     | if ($b[$d] // 0) == 0 then 0
-      elif $fb == "none" or $fb == $d or ($b[$fb] // 0) > 0 then ([$b[$d], ($b[$fb] // $b[$d])] | min)
-      else 0 end' "$STATE/blocks.json" 2>/dev/null || echo 0
+      elif $fb != "none" and $fb != $d and ($b[$fb] // 0) == 0 then 0
+      elif $fb == "claude" and $capi == "on" and ($b["claude-api"] // 0) == 0 then 0
+      else ([$b[$d], ($b[$fb] // $b[$d])] | min) end' "$STATE/blocks.json" 2>/dev/null || echo 0
 }
 
 # mirror_repo_labels REPO: "name id" of the state labels of the repository (GraphQL, cached for an hour); creates the
@@ -737,7 +741,15 @@ mirror_digest() {
   fi
   list="$(jq -r 'select((.mirror | split(" ")[0]) == "ai:needs-human") | "- \(.task // .key)\(.mirror | split(" ")[1:] | join(" ") | if . != "" then ": \(.)" else "" end)"' "$1" 2>/dev/null | sort)"
   new="$prev"
-  if [ -n "$list" ]; then
+  # The scores section (scorers-design-v2): medians per pipeline, the worst runs, the share of runs without a judge score; read from the bucket
+  # factory-scores by scores_summary.py (ConfigMap run-learner, mounted at /learner; empty without the key or without scores). A digest
+  # is also opened when only this section has content; a failed script leaves the section out (the digest never waits for it).
+  scores=""
+  if [ -n "${SCORES_URL:-}" ] && [ -f "${SCORES_SUMMARY_SCRIPT:-/learner/scores_summary.py}" ]; then
+    scores="$(timeout 60 python3 "${SCORES_SUMMARY_SCRIPT:-/learner/scores_summary.py}" 2>"$STATE/scores-summary.err")" \
+      || { echo "mirror: the scores section of the digest failed (rc $?): $(head -c 200 "$STATE/scores-summary.err" | tr '\n' ' ')" >&2; scores=""; }
+  fi
+  if [ -n "$list" ] || [ -n "$scores" ]; then
     budget_take 3 || return 0
     # What the previous digest listed (its description): the tasks still open are marked, the ones gone are counted
     prevkeys=""
@@ -765,11 +777,12 @@ mirror_digest() {
     fpat="^- [^ :]+#[0-9]+: ${MIRROR_FACTORY_REASON#^}"
     fl="$(grep -E "$fpat" <<<"$list" || true)"
     hl="$(grep -vE "$fpat" <<<"$list" || true)"
-    body="$(jq -cn --arg f "$fl" --arg h "$hl" --arg w "${NEEDS_HUMAN_ASSIGNEE:-}" --arg d "$today" --arg p "$prev" --argjson c "${carried:-0}" --argjson x "${left:-0}" \
+    body="$(jq -cn --arg f "$fl" --arg h "$hl" --arg w "${NEEDS_HUMAN_ASSIGNEE:-}" --arg d "$today" --arg p "$prev" --arg sc "$scores" --argjson c "${carried:-0}" --argjson x "${left:-0}" \
       '{title: "Daily Digest \($d)", labels: ["manual"], body: ("<!-- ai-factory:digest \($d) -->\n"
       + (if $h != "" and $w != "" then "@\($w) " else "" end) + "Stan `ai:needs-human` (\($d)).\n\n"
       + "### Wymaga człowieka\n\n" + (if $h != "" then $h else "_nic_" end) + "\n\n"
       + "### Błędy fabryki (do naprawy, nie wymagają decyzji człowieka)\n\n" + (if $f != "" then $f else "_nic_" end) + "\n\n"
+      + (if $sc != "" then $sc + "\n" else "" end)
       + "Z poprzedniego digestu (\($p)): \($c) nadal czeka, \($x) już nie jest w `ai:needs-human`.")}
       + (if $w != "" then {assignees: [$w]} else {} end)')"
     code="$(gapi_post "repos/${repo}/issues" "$body" "$STATE/out.json")"

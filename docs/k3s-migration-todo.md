@@ -45,7 +45,7 @@ a bieżący opis funkcji w [`README.md`](../README.md). Lista zachowuje kolejno�
 
 - [ ] Tekton Pipelines + Triggers + Interceptors jako aplikacja ArgoCD.
 - [ ] `feature-flags` w `tekton-pipelines`: `coschedule: disabled` (zamiast `oc patch tektonconfig`).
-- [ ] Namespace `agents`, Secrety (GitHub App, webhook secret, klucz API) — docelowo przez ESO/Infisical.
+- [ ] Namespace `ai-factory`, Secrety (GitHub App, webhook secret, klucz API) — docelowo przez ESO/Infisical.
 - [ ] Ruch wychodzący z podów do GitHub, GHCR, Quay i API modeli (`opencode.ai`, `api.anthropic.com`).
 - [x] Tunel `k3s-ai-factory` i VPC Service `ai-factory-el` założone przez API CF; token tunelu w Infisical (`infra-k3s` / `vrtx-cluster`).
 - [ ] Token deployu Workera: dodać Connectivity Directory: Bind.

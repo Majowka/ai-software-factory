@@ -120,7 +120,9 @@ plan_json_check() {
   if [ -f "$f" ] && [ ! -L "$f" ] && [ "$(wc -c < "$f")" -le 20000 ] \
     && jq -ce --argjson mf "$PLAN_JSON_MAX_FILES" --argjson mc "$PLAN_JSON_MAX_CHECKS" '
       def line: type == "string" and length >= 1 and length <= 200 and (test("[\u0001-\u001f\u007f`]") | not);
-      select(type == "object"
+      # checks are only recorded: a long one is cut, not a reason to drop the size (mm 2026-12-14: 10 plans lost it, implement ran on Sonnet)
+      (if type == "object" and (.checks | type) == "array" then .checks |= map(if type == "string" then gsub("[\u0001-\u001f\u007f`]"; " ") | .[0:200] else . end) else . end)
+      | select(type == "object"
         and (.size | IN("S", "M", "L")) and (.confidence | IN("high", "low"))
         and (.approach | line)
         and ((.files // []) | type == "array" and length <= $mf
@@ -302,6 +304,39 @@ plan_gate_hold() {
     echo "plan nieopublikowany" > "$out/needs-human"
   fi
   touch "${PLAN_SKIP_FILE:-/workspace/skip}"
+}
+# Plan of an issue whose body already is a plan (PLAN_SPEC, routing.env CLAUDE_MODEL_PLAN_SPEC; empty = off).
+# plan_spec_body <issue file>: 0 when the flag is on, the task is not a bug, and the body has Files, Steps and
+# Verification/Acceptance headings and no size set yet, with 1..PLAN_SPEC_MAX_FILES (6) files named under Files.
+plan_spec_body() {
+  local f="$1" n
+  grep -qE '^CLAUDE_MODEL_PLAN_SPEC=[^[:space:]]' "${AGENT_CONFIG_DIR:-/config}/routing.env" 2>/dev/null || return 1
+  [ -s "$f" ] || return 1
+  ! is_bug || return 1
+  # a label that routes the plan to another engine: that engine plans once, as before
+  ! { declare -F factory_labels >/dev/null && factory_labels 2>/dev/null | grep -qxE 'engine(-plan)?:(opencode|agy)'; } || return 1
+  # a size a person or the triage already set routes the plan by itself
+  [ -z "$(factory_size 2>/dev/null)" ] || return 1
+  grep -qiE '^##+[[:space:]]+(files|pliki)' "$f" && grep -qiE '^##+[[:space:]]+(steps|kroki)' "$f" \
+    && grep -qiE '^##+[[:space:]]+(verification|weryfikacja|acceptance|kryteria)' "$f" || return 1
+  n="$(awk 'tolower($0) ~ /^##+[[:space:]]+(files|pliki)/ { s = 1; next } /^##+[[:space:]]/ { s = 0 } s' "$f" \
+    | grep -oE '[A-Za-z0-9_@./-]+\.(tsx?|jsx?|go|py|json|css|md|ya?ml)' \
+    | grep -vE '(\.test\.|\.spec\.|__tests__|(^|/)locales/|(^|/)i18n/)' | sort -u | wc -l)"
+  [ "$n" -ge 1 ] && [ "$n" -le "${PLAN_SPEC_MAX_FILES:-6}" ]
+}
+# plan_spec_escalate: 0 when the cheap plan must be done again on the default model: no plan, questions, no valid
+# plan.json, low confidence, size L or more than PLAN_SPEC_MAX_FILES files (tests and translation files not counted).
+plan_spec_escalate() {
+  local out="${PLAN_OUT:-/workspace/out}"
+  [ -s "$out/plan.md" ] && [ ! -s "$out/questions.md" ] || return 0
+  ! jq -e --argjson mf "${PLAN_SPEC_MAX_FILES:-6}" '(.size == "S" or .size == "M") and .confidence == "high" and ([(.files // [])[] | tostring | select(test("(\\.test\\.|\\.spec\\.|__tests__|/locales/|/i18n/)") | not)] | length <= $mf)' \
+    "$out/plan.json" >/dev/null 2>&1
+}
+# plan_spec_floor: the cheap plan's size S is recorded as M: the size routes implementation and review, and a cheap
+# estimate never routes below what the default plan would mostly give.
+plan_spec_floor() {
+  local f="${PLAN_OUT:-/workspace/out}/plan.json"
+  jq -c 'if .size == "S" then .size = "M" else . end' "$f" > "$f.tmp" 2>/dev/null && mv -f "$f.tmp" "$f" || rm -f "$f.tmp"
 }
 # plan_skip_small: return 0 only for non-bug tasks of size S (a person's `@ai size s` or triage size S), so
 # pipeline-issue-agent and pipeline-issue-comment-agent skip the separate plan LLM run and implement directly.

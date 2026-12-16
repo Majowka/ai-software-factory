@@ -45,6 +45,8 @@ check_json "dotdot path" "$(jq -c '.files=["a/../../b"]' <<<"$good")" invalid
 check_json "dotdot prefix" "$(jq -c '.files=["../b"]' <<<"$good")" invalid
 check_json "dots in a name are fine" "$(jq -c '.files=["a..b/c.py"]' <<<"$good")" ok
 check_json "11 checks" "$(jq -c '.checks=[range(11)|tostring]' <<<"$good")" invalid
+check_json "check of 300 chars is cut" "$(jq -c --arg c "$(printf 'a%.0s' $(seq 300))" '.checks=[$c, "run `x`\ny"]' <<<"$good")" ok
+[ "$(jq -c '[.size, (.checks[0]|length), .checks[1]]' "$PLAN_OUT/plan.json" | tr -d '\r')" = '["M",200,"run  x  y"]' ] && ok "long check cut, size kept" || fail "long check: $(cat "$PLAN_OUT/plan.json")"
 check_json "10 checks" "$(jq -c '.checks=[range(10)|tostring]' <<<"$good")" ok
 check_json "files not an array" "$(jq -c '.files="a"' <<<"$good")" invalid
 check_json "not JSON" 'size: M' invalid

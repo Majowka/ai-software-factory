@@ -2,7 +2,7 @@
 # No name hash: the CronJob mounts it by name.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: agents
+namespace: ai-factory
 generatorOptions:
   disableNameSuffixHash: true
 configMapGenerator:
@@ -10,3 +10,5 @@ configMapGenerator:
     files:
       - learner.py
       - scorer.py
+      - scores_summary.py
+      - budget.py

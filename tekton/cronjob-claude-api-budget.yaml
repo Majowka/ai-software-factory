@@ -1,0 +1,72 @@
+# Monthly spend limit of the claude-api engine (budget.py): sums the usd of the claude-api tasks of the run log (R2, read-only key) over the
+# UTC calendar month, keeps it in Lease claude-api-spend, warns at BUDGET_WARN_PCT and from BUDGET_USD reports the engine used up (run-note Lease;
+# reconcile writes llm-block-claude-api) until the first day of the next month; the router and the fallbacks then use the other engines. Starts in DRY_RUN
+# (prints only); the switch and the real limit are a patch in gitops. Rollback / unblock: a block already written ends by itself; to lift it early remove annotation ai-factory/quota-claude-api from Lease
+# run-note-claude-api-budget FIRST (the job does it itself in a live run once the spend is below the limit; not with DRY_RUN=true), then delete Lease
+# llm-block-claude-api: reconcile rebuilds the block from the report otherwise.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: claude-api-budget
+  namespace: ai-factory
+spec:
+  schedule: "*/10 * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 540
+      template:
+        spec:
+          serviceAccountName: claude-api-budget
+          restartPolicy: Never
+          volumes:
+            - name: script
+              configMap:
+                name: run-learner
+          containers:
+            - name: budget
+              image: ghcr.io/majowka/factory-agent:latest
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 64Mi
+              env:
+                - name: DRY_RUN
+                  value: "true"
+                - name: BUDGET_USD
+                  value: "100"
+                - name: BUDGET_WARN_PCT
+                  value: "80"
+                - name: BUDGET_MARGIN_USD
+                  value: "0"
+                - name: RUN_LOG_URL
+                  value: ""
+                - name: RUN_LOG_REGION
+                  value: auto
+                - name: RUN_LOG_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: factory-run-log-read
+                      key: access-key-id
+                      optional: true
+                - name: RUN_LOG_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: factory-run-log-read
+                      key: secret-access-key
+                      optional: true
+                - name: NAMESPACE
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.namespace
+                - name: HOME
+                  value: /tmp
+              command: [python3, /script/budget.py]
+              volumeMounts:
+                - name: script
+                  mountPath: /script
+                  readOnly: true

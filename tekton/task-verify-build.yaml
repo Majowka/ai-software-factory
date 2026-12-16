@@ -2,7 +2,7 @@ apiVersion: tekton.dev/v1
 kind: Task
 metadata:
   name: verify-build
-  namespace: agents
+  namespace: ai-factory
 spec:
   description: >-
     Builds and tests the repository in the work workspace after the agent step. When the build fails, the agent gets
@@ -70,6 +70,13 @@ spec:
               name: agent-config-verify
           - configMap:
               name: agent-config-repo-mesh-manager
+    - name: anthropic-wif-token
+      projected:
+        sources:
+          - serviceAccountToken:
+              path: token
+              audience: https://api.anthropic.com
+              expirationSeconds: 600
   steps:
     - name: verify
       image: ghcr.io/majowka/factory-agent:latest
@@ -77,6 +84,9 @@ spec:
       volumeMounts:
         - name: config
           mountPath: /config
+          readOnly: true
+        - name: anthropic-wif-token
+          mountPath: /var/run/secrets/anthropic
           readOnly: true
       computeResources:
         requests:
@@ -124,6 +134,40 @@ spec:
               name: claude-code-oauth
               key: token
               optional: true
+        - name: ANTHROPIC_IDENTITY_TOKEN_FILE
+          value: /var/run/secrets/anthropic/token
+        - name: ANTHROPIC_ORGANIZATION_ID
+          valueFrom:
+            secretKeyRef:
+              name: claude-api-wif
+              key: org-id
+              optional: true
+        - name: ANTHROPIC_SERVICE_ACCOUNT_ID
+          valueFrom:
+            secretKeyRef:
+              name: claude-api-wif
+              key: service-account-id
+              optional: true
+        - name: ANTHROPIC_FEDERATION_RULE_ID
+          valueFrom:
+            secretKeyRef:
+              name: claude-api-wif
+              key: federation-rule-id
+              optional: true
+        - name: ANTHROPIC_WORKSPACE_ID
+          valueFrom:
+            secretKeyRef:
+              name: claude-api-wif
+              key: workspace-id
+              optional: true
+        # Last resort of the self-review (LLM_LAST_RESORT=agy in agent-run.sh) when OpenCode and Claude are out of quota; without it
+        # a limited Claude/OpenCode left the self-review without any engine (13.12: 7 reviews lost)
+        - name: AGY_AUTH
+          valueFrom:
+            secretKeyRef:
+              name: antigravity-auth
+              key: auth.tgz.b64
+              optional: true
       # Build and test the working tree after the agent step. When the build fails, the agent gets the log and fixes it
       # (up to MAX_FIX_ATTEMPTS times, within VERIFY_BUDGET_MINUTES). A green build goes to a self-review; remarks that
       # need a change go back to the agent and the build runs again (up to SELF_REVIEW_ROUNDS times). It never fails the
@@ -155,7 +199,7 @@ spec:
           [ "$left" -lt "$want" ] && want="$left"; [ "$want" -ge 30 ] || want=30; echo "$want"
         }
         build_secs() { local t="${VERIFY_BUILD_TIMEOUT:-30m}" n; n="${t%[smh]}"; case "$t" in *m) echo $((n * 60));; *h) echo $((n * 3600));; *) echo "$n";; esac; }
-        rm -f "$OUT/verify-note.md" "$OUT/verify-failed" "$OUT/self-review.md" "$OUT/regression-check.md" "$OUT/no-auto-merge" "$OUT/ci-gates.md" "$OUT/stub-scan.md" "$OUT/oom"
+        rm -f "$OUT/verify-note.md" "$OUT/verify-failed" "$OUT/self-review.md" "$OUT/regression-check.md" "$OUT/no-auto-merge" "$OUT/ci-gates.md" "$OUT/stub-scan.md" "$OUT/oom" "$OUT/self-review-failed"
         # The dependency guard (dep-downgrade-guard.py) ran before this task: its merge hold survives the clean-up above
         [ -f "$OUT/dep-hold" ] && touch "$OUT/no-auto-merge"
         # Notes for the status comment on the issue / PR (run-note.sh)
@@ -369,14 +413,43 @@ spec:
           if git diff --cached --name-only "$diff_base" | grep -qE '(^|/)(package\.json|package-lock\.json|yarn\.lock|pnpm-lock\.yaml|go\.mod|pyproject\.toml|requirements[^/]*\.txt|uv\.lock|poetry\.lock|Cargo\.toml|pom\.xml|tailwind\.config\.[a-z]+|postcss\.config\.[a-z]+|vite\.config\.[a-z]+|tsconfig[^/]*\.json)$'; then export AGENT_MODEL_MIN_SONNET=1; echo "Self-review: dependency or build configuration change, model at least Sonnet"; fi
           # A big change gets a deeper review: Sonnet, 10 minutes and 30 tool calls instead of Haiku, 6 and 15 (mm#7269: 920 lines in 17 files
           # reviewed by Haiku in 8 tool calls, the independent review then found 5 majors in code the diff only touched from outside;
-          # mm#7271 the same for a missing CI check). Lock files, generated code and the OpenAPI snapshot do not count.
+          # mm#7271 the same for a missing CI check). Lock files, generated code, the OpenAPI snapshot and translation files
+          # (locales/, i18n/, translations/ *.json) do not count; tests do.
           review_minutes="${SELF_REVIEW_MINUTES:-6}"; review_calls=15
           local big_lines big_files
-          big_lines="$(git diff --cached --numstat "$diff_base" -- . ':(exclude,glob)**/*.lock' ':(exclude,glob)**/*-lock.json' ':(exclude,glob)**/*-lock.yaml' ':(exclude,glob)**/*.generated.*' ':(exclude,glob)**/openapi.json' | awk '{a+=$1+$2} END{print a+0}')"
-          big_files="$(git diff --cached --name-only "$diff_base" -- . ':(exclude,glob)**/*.lock' ':(exclude,glob)**/*-lock.json' ':(exclude,glob)**/*-lock.yaml' ':(exclude,glob)**/*.generated.*' ':(exclude,glob)**/openapi.json' | wc -l)"
+          # The model goes by what this run changed. In a merge the diff above holds the whole pull request, which was reviewed
+          # when it was written (2026-12-15: 18 of 24 Sonnet self-reviews of pr-comment-agent were merges of the base branch), so
+          # Sonnet goes by the difference from the automatic merge: the conflict resolutions and any further edit. The review still
+          # reads the whole diff, with the time and tool calls of its size. No merge-tree result: the whole diff counts.
+          local model_lines model_files auto_tree
+          big_lines="$(git diff --cached --numstat "$diff_base" -- . ':(exclude,glob)**/*.lock' ':(exclude,glob)**/*-lock.json' ':(exclude,glob)**/*-lock.yaml' ':(exclude,glob)**/*.generated.*' ':(exclude,glob)**/openapi.json' ':(exclude,glob)**/locales/**/*.json' ':(exclude,glob)**/i18n/**/*.json' ':(exclude,glob)**/translations/**/*.json' | awk '{a+=$1+$2} END{print a+0}')"
+          # 1:1 swaps of colour classes are left out (diff_mechanical_lines, regression-test.sh)
+          if declare -F diff_mechanical_lines >/dev/null; then
+            git diff --cached "$diff_base" -- . ':(exclude,glob)**/*.generated.*' > /workspace/self-review-size.diff
+            big_lines=$((big_lines - $(diff_mechanical_lines /workspace/self-review-size.diff)))
+          fi
+          big_files="$(git diff --cached --name-only "$diff_base" -- . ':(exclude,glob)**/*.lock' ':(exclude,glob)**/*-lock.json' ':(exclude,glob)**/*-lock.yaml' ':(exclude,glob)**/*.generated.*' ':(exclude,glob)**/openapi.json' ':(exclude,glob)**/locales/**/*.json' ':(exclude,glob)**/i18n/**/*.json' ':(exclude,glob)**/translations/**/*.json' | wc -l)"
           if [ "$big_lines" -gt "${SELF_REVIEW_BIG_LINES:-250}" ] || [ "$big_files" -gt "${SELF_REVIEW_BIG_FILES:-6}" ]; then
-            export AGENT_MODEL_MIN_SONNET=1; [ "$review_minutes" -ge 10 ] || review_minutes=10; review_calls=30
-            echo "Self-review: big change (${big_lines} lines, ${big_files} files): at least Sonnet, ${review_minutes} minutes, ${review_calls} tool calls"
+            [ "$review_minutes" -ge 10 ] || review_minutes=10; review_calls=30
+            model_lines="$big_lines"; model_files="$big_files"
+            if [ "$diff_base" = MERGE_HEAD ]; then
+              # merge-tree exits 1 on conflicts and still prints the tree (with the markers) on its first line
+              auto_tree="$(git merge-tree --write-tree HEAD MERGE_HEAD 2>/dev/null | head -n 1 || true)"
+              if git rev-parse -q --verify "${auto_tree:-none}^{tree}" >/dev/null 2>&1; then
+                model_lines="$(git diff --cached --numstat "$auto_tree" -- . ':(exclude,glob)**/*.lock' ':(exclude,glob)**/*-lock.json' ':(exclude,glob)**/*-lock.yaml' ':(exclude,glob)**/*.generated.*' ':(exclude,glob)**/openapi.json' ':(exclude,glob)**/locales/**/*.json' ':(exclude,glob)**/i18n/**/*.json' ':(exclude,glob)**/translations/**/*.json' | awk '{a+=$1+$2} END{print a+0}')"
+                model_files="$(git diff --cached --name-only "$auto_tree" -- . ':(exclude,glob)**/*.lock' ':(exclude,glob)**/*-lock.json' ':(exclude,glob)**/*-lock.yaml' ':(exclude,glob)**/*.generated.*' ':(exclude,glob)**/openapi.json' ':(exclude,glob)**/locales/**/*.json' ':(exclude,glob)**/i18n/**/*.json' ':(exclude,glob)**/translations/**/*.json' | wc -l)"
+                if declare -F diff_mechanical_lines >/dev/null; then
+                  git diff --cached "$auto_tree" -- . ':(exclude,glob)**/*.generated.*' > /workspace/self-review-size.diff
+                  model_lines=$((model_lines - $(diff_mechanical_lines /workspace/self-review-size.diff)))
+                fi
+              fi
+            fi
+            if [ "$model_lines" -gt "${SELF_REVIEW_BIG_LINES:-250}" ] || [ "$model_files" -gt "${SELF_REVIEW_BIG_FILES:-6}" ]; then
+              export AGENT_MODEL_MIN_SONNET=1
+              echo "Self-review: big change (${big_lines} lines, ${big_files} files): at least Sonnet, ${review_minutes} minutes, ${review_calls} tool calls"
+            else
+              echo "Self-review: big diff (${big_lines} lines, ${big_files} files), but this run changed ${model_lines} lines in ${model_files} files of the merge: model not raised"
+            fi
           fi
           # Later rounds: check the earlier remarks against what the fix changed, instead of reviewing everything again
           if [ -n "${last_review_tree:-}" ] && [ -s "$OUT/self-review.md" ]; then
@@ -498,7 +571,7 @@ spec:
             echo "=== Regression test: ${rcmd} ==="
             run_note activity "regression test check (fails on the base commit, passes with the change)"
             echo "Test files of the change:"; while IFS= read -r f; do [ -n "$f" ] && printf '  %s\n' "$f"; done <<<"$tests"
-            if ! timeout "$(cap_s 900)" env -u OPENCODE_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN bash -c "${run_env}${rcmd}" > /workspace/regression-after.log 2>&1; then
+            if ! timeout "$(cap_s 900)" env -u OPENCODE_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_IDENTITY_TOKEN_FILE -u ANTHROPIC_ORGANIZATION_ID -u ANTHROPIC_SERVICE_ACCOUNT_ID -u ANTHROPIC_FEDERATION_RULE_ID -u ANTHROPIC_WORKSPACE_ID -u AGY_AUTH bash -c "${run_env}${rcmd}" > /workspace/regression-after.log 2>&1; then
               why="The regression test command fails with the change applied. Last lines:
         $(tail -n 60 /workspace/regression-after.log)"
             else
@@ -506,7 +579,7 @@ spec:
               git worktree remove --force "$base" 2>/dev/null || true
               git worktree add -q --detach "$base" HEAD
               while IFS= read -r f; do mkdir -p "$base/$(dirname "$f")"; cp "$f" "$base/$f"; done <<<"$tests"
-              if (cd "$base" && timeout "$(cap_s 900)" env -u OPENCODE_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN bash -c "${run_env}${rcmd}") > /workspace/regression-base.log 2>&1; then
+              if (cd "$base" && timeout "$(cap_s 900)" env -u OPENCODE_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_IDENTITY_TOKEN_FILE -u ANTHROPIC_ORGANIZATION_ID -u ANTHROPIC_SERVICE_ACCOUNT_ID -u ANTHROPIC_FEDERATION_RULE_ID -u ANTHROPIC_WORKSPACE_ID -u AGY_AUTH bash -c "${run_env}${rcmd}") > /workspace/regression-base.log 2>&1; then
                 why="The regression test passes on the base commit too (the code without your fix, with your test files copied in), so it does not reproduce the bug. Make it exercise the failing path through the real code. Last lines on the base commit:
         $(tail -n 40 /workspace/regression-base.log)"
               else
@@ -574,7 +647,7 @@ spec:
         regression_fixes=0
         regression_ok=true
         attempt=0
-        review_round=0
+        review_round=0; review_done=""
         review_fixes=0
         while true; do
           # A review of an earlier tree that nobody collected (a regression fix changed the tree): stop it, it does not count
@@ -593,9 +666,9 @@ spec:
           build_rc=0
           oom_before="$(oom_kills)"
           if [ -n "$fc_script" ]; then
-            env -u OPENCODE_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -- "${fc_env[@]}" timeout "$(cap_s "$(build_secs)")" bash /dev/fd/4 4<<<"$fc_script" > "$LOG" 2>&1 || build_rc=$?
+            env -u OPENCODE_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_IDENTITY_TOKEN_FILE -u ANTHROPIC_ORGANIZATION_ID -u ANTHROPIC_SERVICE_ACCOUNT_ID -u ANTHROPIC_FEDERATION_RULE_ID -u ANTHROPIC_WORKSPACE_ID -u AGY_AUTH -- "${fc_env[@]}" timeout "$(cap_s "$(build_secs)")" bash /dev/fd/4 4<<<"$fc_script" > "$LOG" 2>&1 || build_rc=$?
           else
-            env -u OPENCODE_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -- "${fc_env[@]}" timeout "$(cap_s "$(build_secs)")" bash -c "$cmd" > "$LOG" 2>&1 || build_rc=$?
+            env -u OPENCODE_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_IDENTITY_TOKEN_FILE -u ANTHROPIC_ORGANIZATION_ID -u ANTHROPIC_SERVICE_ACCOUNT_ID -u ANTHROPIC_FEDERATION_RULE_ID -u ANTHROPIC_WORKSPACE_ID -u AGY_AUTH -- "${fc_env[@]}" timeout "$(cap_s "$(build_secs)")" bash -c "$cmd" > "$LOG" 2>&1 || build_rc=$?
           fi
           proc_sweep "after the build"
           if [ "$build_rc" -eq 0 ]; then
@@ -651,6 +724,7 @@ spec:
             # the last fix round: no auto-merge.
             if [ -n "$review_pid" ]; then
               self_review_finish; verdict=$?
+              if [ "$verdict" -ne 3 ]; then review_done=1; fi
               if { [ "$verdict" -eq 1 ] || [ "$verdict" -eq 2 ]; } && [ "$review_fixes" -lt "$SELF_REVIEW_FIX_ROUNDS" ] && [ "$(date +%s)" -lt "$deadline" ] && [ ! -s "$OUT/agent-denied" ]; then
                 review_fixes=$((review_fixes + 1))
                 echo "=== Self-review asks for changes, asking the agent to fix them (round ${review_fixes}/${SELF_REVIEW_FIX_ROUNDS}) ==="
@@ -680,9 +754,14 @@ spec:
                 continue
               fi
             fi
+            # A self-review that did not deliver a verdict (limit, timeout, cut off, never started) is never reported as a round
+            # that ran: the PR must say so and stay off auto-merge
+            if [ "$SELF_REVIEW_ROUNDS" -gt 0 ] && [ "$verdict" -eq 0 ] && [ -z "$review_done" ]; then verdict=3; fi
             suffix=""
             if [ "$attempt" -gt 0 ]; then suffix=" after ${attempt} fix attempt(s)"; fi
-            if [ "$review_round" -gt 0 ]; then
+            if [ "$verdict" -eq 3 ]; then
+              suffix="${suffix}; self-review: NOT COMPLETED"
+            elif [ "$review_round" -gt 0 ]; then
               suffix="${suffix}; self-review: ${review_round} round(s), ${review_fixes} fix round(s)"
             fi
             printf ':white_check_mark: Build verification passed (`%s`)%s.\n' "$cmd" "$suffix" > "$OUT/verify-note.md"
@@ -716,8 +795,11 @@ spec:
               if [ "$verdict" -eq 2 ]; then cp "$OUT/verify-note.md" "$OUT/verify-failed"; fi
             fi
             if [ "$verdict" -eq 3 ]; then
-              printf '\n:warning: **The self-review did not finish** (no result within %s minutes, or no review after the last fix round). Review the code before merging.\n' \
-                "${SELF_REVIEW_MINUTES:-6}" >> "$OUT/verify-note.md"
+              sr_reason="no verdict within ${SELF_REVIEW_MINUTES:-6} minutes, or no review after the last fix round"
+              if tail -n 5 /workspace/self-review-run.log 2>/dev/null | grep -qiE 'usage limit|rate.?limit|hit your limit|quota|exited with 75|limit or refused'; then sr_reason="the engine hit a usage limit or quota"; fi
+              printf '\n:warning: **This change was NOT self-reviewed** (%s). The code has had no review before the independent one: auto-merge is off, a person or `@ai review` must check it.\n' \
+                "$sr_reason" >> "$OUT/verify-note.md"
+              echo "self-review not completed: ${sr_reason}" > "$OUT/self-review-failed"
               touch "$OUT/no-auto-merge"
             fi
             if [ "$regression_needed" = true ]; then

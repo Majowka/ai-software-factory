@@ -2,7 +2,7 @@
 # Dependabot pull requests the factory has not answered). No name hash: the CronJob mounts it by name.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: agents
+namespace: ai-factory
 generatorOptions:
   disableNameSuffixHash: true
 configMapGenerator:

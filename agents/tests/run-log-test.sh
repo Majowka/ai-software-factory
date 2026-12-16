@@ -140,6 +140,10 @@ mk() { jq -n --arg nh "$2" --arg gate "$3" --argjson vf "$4" --arg msg "$5" '{it
     steps: [{name: "s", imageID: "ghcr.io/majowka/factory-agent@sha256:0123456789abcdef0123456789abcdef"}]}},
   {metadata: {name: "t2", labels: {"tekton.dev/pipelineTask": "record-run"}}, status: {conditions: [{status: "True", reason: "Succeeded"}],
     results: [{name: "summary", type: "string", value: ({agents: []} + (if $nh != "" then {needs_human: $nh} else {} end) + (if $gate != "" then {gate: $gate} else {} end) + (if $vf then {verify_failed: true} else {} end) | tojson)}]}}]}' > "$w/$1.json"; }
+# A failed run whose last agent had transient quota / rate-limit and no fallback (a review that no engine could take) is "limit", not "other"
+mk fq "" "" false "limit"
+jq '(.items[] | select(.metadata.labels["tekton.dev/pipelineTask"] == "record-run") | .status.results[0].value) |= (fromjson | .agents = [{task: "review", engine: "agy", ran: ["agy (quota used up)"], rc: 75, s: 5, transient: "quota"}] | tojson)' "$w/fq.json" > "$w/fq2.json"
+[ "$(fl failed fq2 '.fail.cls')" = '"limit"' ] || fail "transient quota without fallback must be class limit: $(fl failed fq2 .fail)"
 mk f1 "CI" "unit-core" false ""
 [ "$(fl run f1 '.fail')" = '{"cls":"ci","gate":"unit-core"}' ] || fail "needs_human CI: $(fl run f1 .fail)"
 [ "$(fl run f1 '.image')" = '"0123456789ab"' ] || fail "image digest"
@@ -173,6 +177,13 @@ jq '(.items[] | select(.metadata.name == "t4") | .status.steps[0]) += {terminate
 [ "$(fl timeout f8o '.fail.cls')" = '"timeout"' ] || fail "timeout before oom"
 mk f10 "" "" false ""; jq '(.items[] | select(.metadata.name == "t4") | .status.steps[0]) += {terminated: {reason: "Error", exitCode: 137}}' "$w/f10.json" > "$w/f10o.json"
 [ "$(fl run f10o 'has("fail")')" = false ] || fail "exit 137 alone is not oom in the run log"
+
+# skip_reason: only for a skipped run, closed slug
+jq '(.items[] | select(.metadata.name == "t2") | .status.results[0].value) |= (fromjson | .skipped = true | .skip_reason = "stale-head" | tojson)' "$w/f8.json" > "$w/sk1.json"
+[ "$(fl run sk1 '.skip_reason')" = '"stale-head"' ] || fail "skip_reason of a skipped run: $(fl run sk1 .skip_reason)"
+jq '(.items[] | select(.metadata.name == "t2") | .status.results[0].value) |= (fromjson | .skipped = true | .skip_reason = "Bad @ai text" | tojson)' "$w/f8.json" > "$w/sk2.json"
+[ "$(fl run sk2 'has("skip_reason")')" = false ] || fail "malicious skip_reason not dropped"
+[ "$(fl run f8 'has("skip_reason")')" = false ] || fail "skip_reason on a run that was not skipped"
 
 # origin: label ai-factory/origin or param origin, allowlisted; absent otherwise
 jq '.metadata.labels["ai-factory/origin"] = "standing:flaky"' "$w/run.json" > "$w/o1.json"

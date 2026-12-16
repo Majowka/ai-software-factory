@@ -40,7 +40,7 @@ def set_env(step, name, value):
 
 
 def mounts(step, work_ro=False, trusted_ro=True, extra=()):
-    kept = [m for m in step.get("volumeMounts", []) if m["name"] in ("config", "code-review-skill")]
+    kept = [m for m in step.get("volumeMounts", []) if m["name"] in ("config", "code-review-skill", "anthropic-wif-token")]
     work = {"name": "work", "mountPath": "/workspace"}
     trusted = {"name": "trusted", "mountPath": "/workspace/factory"}
     if work_ro:
@@ -188,6 +188,18 @@ def build():
                     },
                 },
                 {"name": "code-review-skill", "configMap": {"name": "code-review-skill"}},
+                {
+                    "name": "anthropic-wif-token",
+                    "projected": {
+                        "sources": [{
+                            "serviceAccountToken": {
+                                "path": "token",
+                                "audience": "https://api.anthropic.com",
+                                "expirationSeconds": 600,
+                            }
+                        }]
+                    },
+                },
                 {"name": "work", "emptyDir": {"sizeLimit": "3Gi"}},
                 # Writable only in `load`: the agent and the code of the pull request cannot change the factory configuration
                 {"name": "trusted", "emptyDir": {"sizeLimit": "64Mi"}},

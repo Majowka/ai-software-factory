@@ -2,9 +2,11 @@ apiVersion: triggers.tekton.dev/v1beta1
 kind: TriggerBinding
 metadata:
   name: new-issue
-  namespace: agents
+  namespace: ai-factory
 spec:
   params:
+    - name: free-egress
+      value: $(extensions.free_egress)
     - name: repo-url
       value: $(body.repository.clone_url)
     - name: repo-full-name

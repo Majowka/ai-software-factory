@@ -39,6 +39,11 @@ resume_plan() {
   local class="$1" n="${2:-0}" pipeline="$3" ra="${4:-0}" max="${RUN_RESUME_MAX:-2}" waits wait
   [ -n "$class" ] || { echo '{}'; return 0; }
   [[ "$n" =~ ^[0-9]+$ ]] || n=0
+  # A refused login (claude-api 401): a repeat gets the same answer, a person has to look
+  if [ "$class" = auth ]; then
+    jq -cn --argjson n "$n" '{class: "auth", attempt: $n, max: 0, auth_refused: true}'
+    return 0
+  fi
   [[ " ${RUN_RESUME_PIPELINES:-issue-agent issue-comment-agent pr-comment-agent} " == *" $pipeline "* ]] || max=0
   # oom: one re-plan at most (RUN_RESUME_OOM_MAX) until the history is in the prompts of the plans (B2): without it a retry is blind
   if [ "$class" = oom ] && [ "$max" -gt "${RUN_RESUME_OOM_MAX:-1}" ]; then max="${RUN_RESUME_OOM_MAX:-1}"; fi
@@ -89,6 +94,7 @@ resume_reason() {
     image-pull) echo "the agent image could not be pulled" ;;
     rate-limit) echo "the model provider kept answering with its rate limit" ;;
     quota) echo "the model provider's usage limit is used up" ;;
+    auth) echo "the model provider refused the factory's login (HTTP 401), not a usage limit" ;;
     provider) echo "the model provider was not reachable or answered with a server error" ;;
     stalled) echo "the agent produced no output and changed no file for ${AGENT_STALL_MINUTES:-30} minutes" ;;
     oom) echo "a process of the build or the container ran out of memory (OOM); the new run is a re-plan that is told about it, not a plain repeat" ;;

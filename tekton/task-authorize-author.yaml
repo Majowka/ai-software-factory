@@ -2,7 +2,7 @@ apiVersion: tekton.dev/v1
 kind: Task
 metadata:
   name: authorize-author
-  namespace: agents
+  namespace: ai-factory
 spec:
   description: >-
     Lets the pipeline go on only when the author of the issue or comment may write to the repository (permission

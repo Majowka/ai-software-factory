@@ -47,7 +47,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: run-dispatcher
-  namespace: agents
+  namespace: ai-factory
 spec:
   replicas: 1
   strategy:
@@ -130,6 +130,9 @@ spec:
             - name: config
               mountPath: /config
               readOnly: true
+            - name: egress
+              mountPath: /egress
+              readOnly: true
           command: [bash, -c]
           args:
           - |
@@ -155,6 +158,7 @@ spec:
             # Free (0): nothing is written, the block ends by itself at its until (the resetsAt it was closed with).
             leases_path="/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases"
             source "${LLM_BLOCK_SH:-/reconcile/llm-block.sh}"
+            [ -r /config/free-egress-routing.sh ] && source /config/free-egress-routing.sh
             set_gate() {
               [ "$2" = 0 ] && return 0
               llm_block_write "$1" "$2" "$3" run-dispatcher && echo "$(date -u +%FT%TZ) $1 quota gate closed until $(date -u -d "@$2" +%FT%TZ) ($3)"
@@ -209,6 +213,8 @@ spec:
                   | {name: .metadata.name, created: .metadata.creationTimestamp,
                   requested: (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp),
                   pending: (.spec.status == "PipelineRunPending"), done: (.status.completionTime != null),
+                  egress_ip: (.metadata.annotations["ai-factory/egress-ip"] // ""),
+                  route_free: ((.metadata.annotations["ai-factory/free-egress"] // "false") == "true"),
                   started: ((.status.startTime // "") | fromdateiso8601? // 0),
                   not_before: ((.metadata.annotations["ai-factory/not-before"] // "") | fromdateiso8601? // 0),
                   key: (if ($p.mode // "") != "observe" and ($p["repo-full-name"] // "") != "" and (($p.issue // $p["pr-number"] // "") != "")
@@ -337,29 +343,43 @@ spec:
               # the primary fallback is also blocked), so at most LLM_SLOTS_<ENGINE> runs are active; no usable fallback
               # (none, or all blocked): nothing starts. A blocked Claude needs no gate (it falls back to OpenCode by itself).
               # The rest waits in the queue.
-              llm_cap=""; llm_why=""; llm_engine=""
-              if [ "$(api GET "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases?labelSelector=ai-factory%2Fllm-block" /tmp/llmblock.json)" = 200 ]; then
+              llm_cap=""; llm_why=""; llm_engine=""; llm_known=0
+              llm_code="$(api GET "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases?labelSelector=ai-factory%2Fllm-block" /tmp/llmblock.json)"
+              notes_code="$(api GET "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases?labelSelector=ai-factory%2Frun-note%3Dtrue" /tmp/egress-notes.json)"
+              if [ "$notes_code" != 200 ] || ! jq -e '.items | type == "array"' /tmp/egress-notes.json >/dev/null 2>&1; then
+                echo "could not read recent egress quota reports (HTTP ${notes_code:-none}); per-IP route selection may use Lease state only" >&2
+                printf '{"items":[]}\n' > /tmp/egress-notes.json
+              fi
+              if [ "$llm_code" = 200 ] && jq -e '.items | type == "array"' /tmp/llmblock.json >/dev/null 2>&1; then
+                llm_known=1
                 blocked=" $(jq -r --argjson now "$(date +%s)" '[.items[] | select((.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0) > $now)
                   | .metadata.labels["ai-factory/llm-block"] // empty] | unique | join(" ")' /tmp/llmblock.json 2>/dev/null) "
                 def_engine="$(sed -n 's/^AGENT_ENGINE_DEFAULT=//p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"; def_engine="${def_engine:-opencode}"
                 fallback="$(sed -n 's/^LLM_QUOTA_FALLBACK=//p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"; fallback="${fallback:-none}"
                 last_resort="$(sed -n 's/^LLM_LAST_RESORT=//p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"; last_resort="${last_resort:-none}"
+                claude_api_fb="$(sed -n 's/^CLAUDE_API_FALLBACK=//p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"
                 if [[ "$blocked" == *" ${def_engine} "* ]]; then
                   use_fb=""
                   if [ "$fallback" != none ] && [ "$fallback" != "$def_engine" ] && [[ "$blocked" != *" ${fallback} "* ]]; then
                     use_fb="$fallback"
+                  elif [ "$fallback" = claude ] && [ "$claude_api_fb" = on ] && [[ "$blocked" != *" claude-api "* ]]; then
+                    use_fb="claude-api"
                   elif [ "$last_resort" != none ] && [ "$last_resort" != "$def_engine" ] && [[ "$blocked" != *" ${last_resort} "* ]]; then
                     use_fb="$last_resort"
                   fi
                   if [ -z "$use_fb" ]; then
                     llm_cap=0; llm_why="${def_engine} used up, no usable fallback"
                   else
-                    slots="$(sed -n "s/^LLM_SLOTS_$(printf '%s' "$use_fb" | tr '[:lower:]' '[:upper:]')=//p" "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"
+                    slots="$(sed -n "s/^LLM_SLOTS_$(printf '%s' "$use_fb" | tr '[:lower:]-' '[:upper:]_')=//p" "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"
                     llm_cap="${slots:-3}"; [ "$llm_cap" -gt 0 ] 2>/dev/null || llm_cap="$MAX_ACTIVE"
                     llm_why="${def_engine} used up, on ${use_fb}: at most ${llm_cap} slots in use"
                     llm_engine="$use_fb"
                   fi
                 fi
+              else
+                # The leases could not be read: the used-up limits are unknown, so nothing starts in this round (it was: every engine
+                # usable; 2026-12-13 15:00 two runs started while opencode, agy and Claude were all blocked and failed at once)
+                llm_cap=0; llm_why="the llm-block leases could not be read (HTTP ${llm_code:-none} or an unreadable answer)"
               fi
               [ "$llm_why" = "${llm_last:-}" ] || { echo "$(date -u +%FT%TZ) LLM: ${llm_why:-every engine usable}"; llm_last="$llm_why"; }
               # Oldest first: a waiting comment run of a PR is folded into an older waiting run of the same PR; a run is held
@@ -371,7 +391,7 @@ spec:
               llm_yield=""; [ "$llm_cap" != 0 ] || llm_yield="$llm_why"
               jq -rs --slurpfile closed /tmp/closed.json --arg mode "$lmode" --arg rvmode "$rvmode" --arg yield "$llm_yield" \
                 --argjson now "$(date +%s)" --argjson deb "${REVIEW_DEBOUNCE_SECONDS:-0}" --argjson aged "${REVIEW_AGED_SECONDS:-600}" \
-                --argjson agedrun "${RUN_AGED_SECONDS:-300}" --arg canary "${CANARY_REPO:-Majowka/factory-canary}" '
+                --argjson agedrun "${RUN_AGED_SECONDS:-300}" --arg canary "${CANARY_REPO:-Majowka/factory-canary}" --argjson engok "$([ "${llm_known:-0}" = 1 ] && [ "${llm_cap:-}" != 0 ] && echo 1 || echo 0)" '
                 # " aged" (keep it the last field of the plan line): a run that waited RUN_AGED_SECONDS (a push review: REVIEW_AGED_SECONDS), and
                 # every run of the canary repository, starts before the rest, so a steady flow of pull request runs cannot starve it
                 def aged: .repo == $canary or (($now - (.created | fromdateiso8601)) >= (if .review != null and .low then $aged else $agedrun end));
@@ -383,8 +403,10 @@ spec:
                 # A bare `@ai implement` on an issue whose first run (issue-agent) waits or works asks for the same work: folded
                 | ([.[] | select(.first_run and (.done | not) and .key != null) | {key: .key, value: .name}] | from_entries) as $first
                 # A run of a task closed after it was requested is not started (reconcile deletes it)
-                # A resume after an engine limit (annotation ai-factory/not-before, resume.sh) waits until then
-                | [.[] | select(.pending and (.done | not)) | select((.not_before // 0) <= now)
+                # A resume after an engine limit (annotation ai-factory/not-before, resume.sh) waits until then, or until an engine can
+                # take it ($engok: the leases were read and llm_cap is not 0; an API error holds it): the not-before is the reset of the engine that failed last (agy, 6 days), another
+                # engine (Claude after its reset, claude-api) may be free long before
+                | [.[] | select(.pending and (.done | not)) | select((.not_before // 0) <= now or $engok == 1)
                     | select($rvmode != "enforce" or (.review != null and .auto | not) or ($yield == "" and ((.low | not) or ($now - (.created | fromdateiso8601)) >= $deb)))
                     | select(.key == null or ($closed[0][.key] // "") == "" or ($closed[0][.key] != "unknown" and .requested > $closed[0][.key]))] | sort_by([($rvmode == "enforce" and .review != null and .low and (($now - (.created | fromdateiso8601)) < $aged)), .created, .name])
                 | reduce .[] as $r ({seen: {}, busy: $busy, out: []};
@@ -463,6 +485,7 @@ spec:
               fi
               [ -z "$llm_cap" ] || [ $((llm_cap - llm_used)) -ge "$free" ] || free=$((llm_cap - llm_used))
               [ "$llm_cap" != 0 ] || rfree=0
+              egress_added='{}'
               while [ $((free + rfree)) -gt 0 ] && read -r run task rev _; do
                 inlane=0
                 if [[ "$run" == pr-review-agent-* ]] && [ "$rfree" -gt 0 ]; then inlane=1
@@ -488,6 +511,21 @@ spec:
                     echo "$(date -u +%FT%TZ) observe: would drop ${run}, ${rkey} had ${rcount} reviews in the last $((${REVIEW_WINDOW_SECONDS:-86400} / 3600)) h"
                   fi
                 fi
+                egress_ip=""; egress_expressions="[]"
+                route_free="$(jq -rs --arg n "$run" '.[] | select(.name == $n) | .route_free' /tmp/runs.jsonl)"
+                if [ "$route_free" = true ]; then
+                  if [ -r /egress/routes.json ]; then
+                    route="$(free_egress_select /tmp/llmblock.json /tmp/egress-notes.json /tmp/runs.jsonl "$egress_added" 2>/dev/null)" || route=""
+                    if [ -n "$route" ]; then
+                      egress_ip="$(jq -r '.ip' <<<"$route")"
+                      egress_expressions="$(jq -c '.matchExpressions' <<<"$route")"
+                    else
+                      echo "$(date -u +%FT%TZ) ${run} starts without a Free egress route; Free will fall back to Haiku" >&2
+                    fi
+                  else
+                    echo "$(date -u +%FT%TZ) ${run} starts without a Free egress route; route ConfigMap is missing and Free will fall back to Haiku" >&2
+                  fi
+                fi
                 # The task first: taken by another run in the meantime, or the Lease API failing, the run waits
                 # (observe: the run starts anyway and is still marked with its task; only a Lease it took is given back)
                 meta='{}'; took=""
@@ -498,10 +536,28 @@ spec:
                   fi
                   meta="$(task_run_meta "$task")"
                 fi
+                dispatch_patch="$(jq -cn --argjson m "$meta" --arg ip "$egress_ip" --argjson expr "$egress_expressions" '
+                  $m
+                  | .metadata = ((.metadata // {}) + {annotations: ((.metadata.annotations // {}) + {"ai-factory/egress-ip": $ip})})
+                  | .metadata.annotations |= with_entries(select(.key != "ai-factory/egress-ip"))
+                  | .spec = ((.spec // {}) + {status: null})
+                  | if $ip == "" then . else
+                      .metadata.annotations["ai-factory/egress-ip"] = $ip
+                      | .spec.taskRunTemplate = ((.spec.taskRunTemplate // {}) + {podTemplate:
+                          ((.spec.taskRunTemplate.podTemplate // {}) + {
+                            env: (((.spec.taskRunTemplate.podTemplate.env // []) | map(select(.name != "OPENCODE_FREE_EXPECTED_EGRESS_IP")) ) + [{name: "OPENCODE_FREE_EXPECTED_EGRESS_IP", value: $ip}]),
+                            affinity: ((.spec.taskRunTemplate.podTemplate.affinity // {}) + {nodeAffinity: {
+                              requiredDuringSchedulingIgnoredDuringExecution: {nodeSelectorTerms: [{matchExpressions: $expr}]}}})})})
+                    end')"
                 code="$(api PATCH "${runs_path}/${run}" /tmp/patch.json \
-                  -H 'Content-Type: application/merge-patch+json' --data "$(jq -cn --argjson m "$meta" '$m + {spec: {status: null}}')")"
+                  -H 'Content-Type: application/merge-patch+json' --data "$dispatch_patch")"
                 if [ "$code" = 200 ]; then
-                  echo "$(date -u +%FT%TZ) started ${run}$([ "$task" = - ] || echo " (task ${task})")"
+                  if [ -n "$egress_ip" ]; then
+                    egress_added="$(jq -c --arg ip "$egress_ip" '.[$ip] = ((.[$ip] // 0) + 1)' <<<"$egress_added")"
+                    echo "$(date -u +%FT%TZ) started ${run}$([ "$task" = - ] || echo " (task ${task})") via OpenCode Free egress ${egress_ip}"
+                  else
+                    echo "$(date -u +%FT%TZ) started ${run}$([ "$task" = - ] || echo " (task ${task})") without Free egress pinning"
+                  fi
                   if [ "$inlane" = 1 ]; then rfree=$((rfree - 1)); else free=$((free - 1)); fi
                   # Counted when it started (enforce only: observe writes nothing); a person's review (M:) is counted too
                   [ "$rvmode" = enforce ] && [ -n "$rkey" ] && { task_review_take "$rkey" "$run" 0 "${REVIEW_WINDOW_SECONDS:-86400}" || task_review_take "$rkey" "$run" 0 "${REVIEW_WINDOW_SECONDS:-86400}" || { echo "could not count the review ${run} of ${rkey}, tried again next round" >&2; echo "$rkey $run" >> /tmp/review-unrecorded.txt; }; }
@@ -543,6 +599,29 @@ spec:
               value: kamcio2603
             - name: NEEDS_HUMAN_DIGEST_ISSUE
               value: Majowka/ai-software-factory#85
+            # The scores section of the digest (scores_summary.py from the ConfigMap run-learner, mounted at /learner): reads the bucket
+            # factory-scores with the key of the Secret factory-scores (the same one the run-scorer writes with; the section is left out when
+            # the Secret is missing). The log link needs FACTORY_LOGS_URL (patched in gitops).
+            - name: SCORES_URL
+              valueFrom:
+                secretKeyRef:
+                  name: factory-scores
+                  key: url
+                  optional: true
+            - name: SCORES_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: factory-scores
+                  key: access-key-id
+                  optional: true
+            - name: SCORES_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: factory-scores
+                  key: secret-access-key
+                  optional: true
+            - name: RUN_LOG_REGION
+              value: auto
             # The reconcile token covers only the factory's repositories (the Worker's FACTORY_REPO_IDS:
             # ai-software-factory, mesh-manager, infrastructure) and what reconcile does (gh-app-token.sh; refused: the full token, logged)
             # The org project board "Fabryka" (#62, agents/reconcile/sync.sh; switch sync)
@@ -596,6 +675,9 @@ spec:
             - name: config
               mountPath: /config
               readOnly: true
+            - name: learner
+              mountPath: /learner
+              readOnly: true
       volumes:
         - name: shared
           emptyDir: {}
@@ -618,3 +700,14 @@ spec:
                   name: agent-config
               - configMap:
                   name: agent-config-ops
+        - name: egress
+          configMap:
+            name: opencode-free-egress
+            optional: true
+            items:
+              - key: routes.json
+                path: routes.json
+        - name: learner
+          configMap:
+            name: run-learner
+            optional: true

@@ -4,7 +4,7 @@
 # `.keep` keeps the ConfigMap valid while there is no skill; agent-home.sh ignores it.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: agents
+namespace: ai-factory
 generatorOptions:
   disableNameSuffixHash: true
 configMapGenerator:
@@ -17,3 +17,4 @@ configMapGenerator:
       - check-breaking-on-major-upgrade.SKILL.md=check-breaking-on-major-upgrade/SKILL.md
       - test-real-request-and-commit.SKILL.md=test-real-request-and-commit/SKILL.md
       - edit-tracked-files-with-edit.SKILL.md=edit-tracked-files-with-edit/SKILL.md
+      - ui-token-pitfalls.SKILL.md=ui-token-pitfalls/SKILL.md

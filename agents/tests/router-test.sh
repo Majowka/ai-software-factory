@@ -67,6 +67,16 @@ r="$(run TRIAGE opencode none 1)"; check "triage, OpenCode out: agy (no speed pe
 r="$(run PLAN claude hard 1)"; check "plan, Claude and OpenCode blocked: agy" '[[ "$r" == agy\|* ]]'
 r="$(run IMPLEMENT opencode none 0)"; check "agy is not read when it cannot beat OpenCode (critical, 0.6 < 1.1)" '[[ "$r" == opencode\|* && "$r" != *agy=* ]]'
 r="$(AGY_5H=0.05 run PLAN claude hard 1 || echo none)"; check "everything blocked or under the reserve: no pick" '[ "$r" = none ]'
+r="$(
+  ( source "$w/h.sh"
+    claude_api_ready() { [ -n "${ANTHROPIC_API_KEY:-}" ]; }
+    source "$w/router.sh"
+    llm_block_until() { echo 0; }
+    grep() { if [ "$1" = -qw ]; then return 0; fi; command grep "$@"; }
+    ROUTER_CLAUDE_ENGINE=claude-api ANTHROPIC_API_KEY=k task=PLAN engine=claude-api
+    router_pick && echo "$engine_routed|$route_reason" )
+)"
+check "ROUTER_CLAUDE_ENGINE=claude-api picks claude-api over claude OAuth" '[[ "$r" == claude-api\|* ]]'
 echo "$r" > /dev/null
 check "router_pick never unpacks AGY_AUTH into shared HOME" '[ ! -e "$w/home/auth" ]'
 rem_agy() {
@@ -98,6 +108,7 @@ mkdir -p "$w/cfg"
 printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_SOFT=0.4\nROUTER_REVIEW_SPEED_AGY=1.2\n' > "$w/cfg/routing.env"
 cat > "$w/cfg/llm-slot.sh" <<'LS'
 llm_block_until() { case "$1" in opencode) [ "${B_OC:-0}" = 1 ] && echo 9999999999 || echo 0 ;; agy) [ "${B_AGY:-0}" = 1 ] && echo 9999999999 || echo 0 ;; claude) [ "${B_CL:-0}" = 1 ] && echo 9999999999 || echo 0 ;; claude-soft) [ "${B_CLS:-0}" = 1 ] && echo 9999999999 || echo 0 ;; esac; }
+llm_spend_pct() { echo "${SPEND:-0}"; }
 LS
 rv() { ( AGENT_CONFIG_DIR="$w/cfg"; source "$w/rev.sh"; review_engine_route "$1" "$2" ); }
 check "review: implemented by Claude, OpenCode blocked: agy reviews" '[ "$(B_OC=1 rv claude opencode)" = agy ]'
@@ -113,6 +124,16 @@ check "review: implemented by Claude, OpenCode and agy blocked: the default revi
 check "review: implemented by opencode-free, agy blocked: Claude (never opencode)" '[ "$(B_AGY=1 rv opencode-free claude)" = claude ]'
 check "review: implemented by opencode-free (default opencode), agy blocked: Claude (never opencode)" '[ "$(B_AGY=1 rv opencode-free opencode)" = claude ]'
 check "review: implemented by opencode-free, Claude soft-blocked: agy (never opencode)" '[ "$(B_CLS=1 rv opencode-free claude)" = agy ]'
+printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_SOFT=0.4\nROUTER_REVIEW_SPEED_AGY=0.8\nROUTER_CLAUDE_ENGINE=claude-api\n' > "$w/cfg/routing.env"
+check "review: ROUTER_CLAUDE_ENGINE=claude-api reviews opencode via claude-api" '[ "$(rv opencode claude-api)" = claude-api ]'
+check "review: ROUTER_CLAUDE_ENGINE=claude-api never reviews claude via claude-api" '[ "$(B_OC=1 rv claude opencode)" = agy ]'
+check "review: claude-api at 49% of the monthly budget: still claude-api" '[ "$(SPEND=49 rv opencode claude-api)" = claude-api ]'
+check "review: claude-api at 50% of the monthly budget: agy reviews (soft 0.4 < 0.8)" '[ "$(SPEND=50 rv opencode claude-api)" = agy ]'
+check "review: claude-api at 80%, agy blocked: claude-api still reviews (0.4 > 0)" '[ "$(SPEND=80 B_AGY=1 rv opencode claude-api)" = claude-api ]'
+printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_SOFT=0.4\nROUTER_REVIEW_SPEED_AGY=0.8\nROUTER_CLAUDE_ENGINE=claude-api\nREVIEW_SPEND_SOFT_PCT=70\n' > "$w/cfg/routing.env"
+check "review: REVIEW_SPEND_SOFT_PCT=70: 60% still claude-api, 70% agy" '[ "$(SPEND=60 rv opencode claude-api)" = claude-api ] && [ "$(SPEND=70 rv opencode claude-api)" = agy ]'
+printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_SOFT=0.4\nROUTER_REVIEW_SPEED_AGY=0.8\nROUTER_CLAUDE_ENGINE=claude-api\n' > "$w/cfg/routing.env"
+check "review: ROUTER_CLAUDE_ENGINE=claude-api never reviews claude-api via claude-api" '[ "$(B_OC=1 rv claude-api opencode)" = agy ]'
 printf 'ROUTER=on\nROUTER_REVIEW=off\n' > "$w/cfg/routing.env"
 check "review: ROUTER_REVIEW off: the default reviewer" '[ "$(B_OC=1 rv claude opencode)" = opencode ]'
 
