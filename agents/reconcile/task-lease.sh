@@ -98,11 +98,12 @@ task_resume_take() {
   tl_write "$1" '((.metadata.annotations["ai-factory/resumed-runs"] // "") | split(" ") | map(select(. != ""))) as $runs
     | ([((.metadata.annotations["ai-factory/resumes"] // "0") | tonumber? // 0), ($seen | tonumber)] | max) as $n
     | if ($runs | index($new)) != null then .
-      elif $n >= ($max | tonumber) then empty
+      elif $count == "1" and $n >= ($max | tonumber) then empty
       elif (.metadata.annotations["ai-factory/budget-over"] // "") == "true" then empty
+      elif $count != "1" then .
       else .metadata.annotations["ai-factory/resumes"] = ($n + 1 | tostring)
         | .metadata.annotations["ai-factory/resumed-runs"] = ($runs + [$new] | .[-20:] | join(" ")) end' \
-    --arg max "$2" --arg seen "${3:-0}" --arg new "$4"
+    --arg max "$2" --arg seen "${3:-0}" --arg new "$4" --arg count "${5:-1}"
   case $? in 0) return 0 ;; 2) return 1 ;; *) return 2 ;; esac
 }
 

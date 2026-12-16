@@ -21,7 +21,7 @@ mkdir -p "$RS_DIR"
 # resume_prepare: the runs of this tick with their task, and the closed tasks (switch cancel not enforce: none)
 resume_prepare() {
   jq -c --rawfile m "$TASK_OF_FILE" '($m | split("\n") | map(select(length > 0) | split(" ") | {key: .[0], value: .[1]}) | from_entries) as $of
-    | {name, key, created, requested, done, reconciled, task: (if .key == null then null else ($of[.key] // .key) end)}' "$STATE/runs.jsonl" > "$RS_DIR/runs.jsonl" 2>/dev/null \
+    | {name, key, created, requested, done, reconciled, quota, task: (if .key == null then null else ($of[.key] // .key) end)}' "$STATE/runs.jsonl" > "$RS_DIR/runs.jsonl" 2>/dev/null \
     || return 1
   if [ "$(mode cancel)" = enforce ]; then
     { cat "$CLOSED_FILE" 2>/dev/null || true; } | jq -Rn '[inputs | split(" ") | select(length == 2) | {key: .[0], value: .[1]}] | from_entries' \
@@ -91,8 +91,10 @@ resume_runs() {
     task="$(jq -rs --arg r "$run" 'map(select(.name == $r)) | first | .task // "" | if . == "?" then "" else . end' ${RS_DIR}/runs.jsonl)"
     took=""
     if [ -n "$task" ] && [ "$lmode" != off ]; then
-      seen="$(jq -s --arg t "$task" '[.[] | select(.task == $t and (.name | test("-resume[0-9]+$")))] | length' ${RS_DIR}/runs.jsonl)"
-      task_resume_take "$task" "${RUN_RESUME_MAX:-2}" "$seen" "$new"
+      seen="$(jq -s --arg t "$task" '[.[] | select(.task == $t and .quota != true and (.name | test("-resume[0-9]+$")))] | length' ${RS_DIR}/runs.jsonl)"
+      # quota: a wait for a usage limit does not use up the task's resumes (only the task's own budget still applies)
+      count=1; [ "$class" != quota ] || count=0
+      task_resume_take "$task" "${RUN_RESUME_MAX:-2}" "$seen" "$new" "$count"
       case $? in
         0) took=1 ;;
         1) if [ "$lmode" = enforce ]; then
@@ -119,7 +121,8 @@ resume_runs() {
     jq -c --arg n "$new" --arg a "$attempt" --arg c "$class" --arg m "$max" --arg nb "${notbefore:-0}" '{apiVersion, kind,
       metadata: {name: $n,
         labels: ((.metadata.labels // {}) | with_entries(select(.key | startswith("tekton.dev/") | not))
-          + {"ai-factory/resume-attempt": $a, "ai-factory/failure-class": $c}),
+          + {"ai-factory/resume-attempt": $a, "ai-factory/failure-class": $c}
+          + (if $c == "quota" then {"ai-factory/resume-quota": (((.metadata.labels["ai-factory/resume-quota"] // "0") | tonumber) + 1 | tostring)} else {} end)),
         annotations: ({"ai-factory/resume-of": .metadata.name, "ai-factory/resume-max": $m,
           "ai-factory/requested-at": (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp)}
           # The webhook delivery of the original request: webhook-replay must still see that it has a run

@@ -217,6 +217,7 @@ mkdir -p "$w/d/tmp"
   run pr-comment-agent-run-z o/r#23 "$T1" true "" ""      # PR run whose task stays unknown for long -> its own task, starts
   run issue-agent-run-act o/r#25 "$T1" false "" ""        # active, started before task Leases -> takes its Lease
   run issue-comment-agent-run-aw o/r#25 "$T2" true "" ""  # waits behind it
+  run issue-agent-run-qq o/r#120 "$T1" false "$T3" true    # failed on a usage limit, task o/r#120 used its 2 resumes -> resumed anyway
   run issue-agent-run-bb o/r#26 "$T1" false "$T3" true    # failed, resume due, but task o/r#26 used its 2 resumes
   run issue-agent-run-cc-resume2 o/r#28 "$T1" false "$T3" true  # failed again, resume due; the task has 2 resumes from before the Leases
   run issue-agent-run-cc-resume1 o/r#28 "$T0" false "$T1" true
@@ -237,6 +238,7 @@ jq -n --arg d "$due" '{items: [
   {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-od"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}},
   {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-s"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}},
   {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-t"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}},
+  {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-qq"}}, status: {results: [{name: "resume", value: ({class: "quota", attempt: 3, max: 12, after: $d} | tojson)}]}},
   {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-bb"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}},
   {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-ee"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}},
   {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-g404"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}},
@@ -260,6 +262,7 @@ lease o/r#32 issue-agent-run-gone2 0   # its run is missing for the first time -
 lease o/r#35 issue-agent-run-act 0     # held for 4 h by a run that still looks active -> stale, given back
 jq --arg t "$(now_iso -14400)" '.spec.acquireTime = $t' "$(lf o/r#35)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#35)"
 lease o/r#26 "" 2                      # resumes used up
+lease o/r#120 "" 2                     # resumes used up, but a usage limit does not count
 lease o/r#27 "" 1                      # done, idle for 31 days, no run -> deleted (its resume count starts over)
 jq --arg t "$(now_iso -2678400)" '.spec.renewTime = $t | .metadata.annotations["ai-factory/mirror"] = "ai:done"' "$(lf o/r#27)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#27)"
 lease o/r#28 "" 1                      # needs-human, idle for 31 days, no run -> kept (outcome, budget, digest)
@@ -402,6 +405,9 @@ started pr-comment-agent-run-z && [ "$(holder o/r#23)" = pr-comment-agent-run-z 
   && ok "lease: only a done/backlog Lease idle for 30 days is deleted; needs-human and recent ones are kept" \
   || bad "idle lease cleanup"
 grep -q "jq: error" "$w/d/out.log" && bad "jq error in the dispatch loop: $(grep 'jq: error' "$w/d/out.log")" || ok "dispatcher: no jq error"
+grep -q "resumed issue-agent-run-qq as issue-agent-run-qq-resume3 (resume 3/12, quota)" "$w/d/out.log" \
+  && [ "$(jq -r '.metadata.annotations["ai-factory/resumes"]' "$(lf o/r#120)")" = 2 ] \
+  && ok "resume: a usage limit resumes a task that used its resumes, without counting one" || bad "quota resume: $(grep -- '-qq' "$w/d/out.log")"
 grep -q "not resuming issue-agent-run-bb: task o/r#26 used its 2 resumes" "$w/d/out.log" \
   && ok "lease: a task resumes at most 2 times over all its runs" || bad "resume budget per task: $(grep bb "$w/d/out.log")"
 grep -q "not resuming issue-agent-run-cc-resume2: task o/r#28 used its 2 resumes" "$w/d/out.log" \
