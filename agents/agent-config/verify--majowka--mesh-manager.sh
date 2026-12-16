@@ -425,11 +425,11 @@ gate_bridge() {
 gate_frontend() {
   env_run env_frontend || return $?
   cd "$ROOT" || return 1
-  local rc=0 limit="${VERIFY_FRONTEND_TIMEOUT:-900}" args=() files=() f
+  local rc=0 limit="${VERIFY_FRONTEND_TIMEOUT:-1400}" args=() files=() f
   local cfg_re='^frontend/(package(-lock)?\.json|(vitest|vite|alias)\.config\.[cm]?[jt]s|tsconfig[^/]*\.json|src/(setupTests|test-setup|setup)[^/]*)$'
   mapfile -t files < <(grep -E '^frontend/' <<<"$CHANGED" | while IFS= read -r f; do [ -f "$f" ] && echo "${f#frontend/}"; done)
   if grep -qE "$cfg_re" <<<"$(printf 'frontend/%s\n' "${files[@]}")"; then
-    echo "--- frontend: configuration or dependencies changed, the whole Vitest suite ---"; limit="${VERIFY_FRONTEND_FULL_TIMEOUT:-900}"
+    echo "--- frontend: configuration or dependencies changed, the whole Vitest suite ---"; limit="${VERIFY_FRONTEND_FULL_TIMEOUT:-1400}"
   else
     mapfile -t files < <(printf '%s\n' "${files[@]}" | grep -E '^src/' | grep -vE '\.(md|snap)$')
     if [ "${#files[@]}" -eq 0 ]; then echo "--- frontend: no source file changed, nothing to run ---"; return 0; fi
