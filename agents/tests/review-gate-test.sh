@@ -352,6 +352,7 @@ echo '{"check_runs": [{"name": "CodeRabbit", "status": "completed", "conclusion"
 echo '{"state": "pending", "statuses": []}' > "$FIX/GET_repos_Majowka_demo_commits_${HEAD_SHA}_status.json"
 publish comment
 check "approve: only a neutral check (no CI) -> COMMENT" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ]'
+check "approve: no approval -> the review says why" 'jq -r .body "$FIX"/posted-*reviews.json | grep -q "Why no approval:\*\* the repository is not set up"'
 new_fix approve-no-advice
 printf '%s\n' 'REVIEW_AUTOMERGE_REPOS="Majowka/demo"' >> "$AGENT_CONFIG_DIR/review.env"
 echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"

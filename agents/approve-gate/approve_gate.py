@@ -805,7 +805,7 @@ def item_text(item, clone, repo, with_check=True):
 OPINIONS = ("raczej tak", "raczej nie", "niepewna")
 
 
-def decide_opinion(adv, gate, findings, lines):
+def decide_opinion(adv, gate, findings, lines, repo=""):
     """The opinion is limited by facts, whatever the model says."""
     op = str(adv.get("opinion", "")).strip().lower()
     op = op if op in OPINIONS else "niepewna"
@@ -818,8 +818,9 @@ def decide_opinion(adv, gate, findings, lines):
     if not covered:
         return "niepewna", "pokrycie częściowe"
     if op == "raczej tak":
-        if lines > MAX_LINES:
-            return "niepewna", f"zmiana ma {lines} linii (powyżej {MAX_LINES})"
+        max_lines = limits(repo)[0]
+        if lines > max_lines:
+            return "niepewna", f"zmiana ma {lines} linii (powyżej {max_lines})"
         risks = adv.get("risks") or []
         if any(str(r.get("verified", "")).lower() not in ("nie dotyczy",) for r in risks if isinstance(r, dict)):
             return "niepewna", "lista ryzyk nie jest pusta"
@@ -864,7 +865,7 @@ def build_advice(gate, review, findings, repo, clone):
                     continue  # one malformed entry does not cost the whole comment
             if texts:
                 sections.append((title, texts))
-    op, why = decide_opinion(adv, gate, findings, lines)
+    op, why = decide_opinion(adv, gate, findings, lines, repo)
     reason = sanitize(adv.get("reason", ""), repo, 200)
     conf = sanitize(adv.get("confidence", ""), repo, 20)
     tail = f"**Opinia: {op}**" + (f" ({why})" if why else "") + (f". {reason}" if reason else "") + (f" Pewność: {conf}." if conf else "") + "\n"
