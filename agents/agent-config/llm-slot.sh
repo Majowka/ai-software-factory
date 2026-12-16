@@ -269,6 +269,12 @@ llm_spend_pct() {
   [[ "$p" =~ ^[0-9]+$ ]] || p=0
   echo "$p"
 }
+# claude_api_budget_spent: the monthly claude-api budget is used up (100 % in Lease claude-api-spend, written only by a live
+# claude-api-budget job, never with its DRY_RUN=true) and routing.env lets the subscription take over (CLAUDE_API_SPENT_ENGINE=claude;
+# empty = off).
+claude_api_budget_spent() {
+  grep -qE '^CLAUDE_API_SPENT_ENGINE=claude[[:space:]]*$' "${AGENT_CONFIG_DIR:-/config}/routing.env" 2>/dev/null && [ "$(llm_spend_pct)" -ge 100 ]
+}
 # llm_block_set <engine> <until epoch> <reason>: reports the engine's usage limit used up until then. Agents do not
 # write Lease llm-block-<engine>: the report goes to the run note of the pod (annotation ai-factory/quota-<engine> =
 # "<until> <reason>", run-note.sh) and the reconcile container of run-dispatcher writes the block from it within a

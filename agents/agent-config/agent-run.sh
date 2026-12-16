@@ -310,6 +310,16 @@ engine_cleanup() {
   proc_kill_session "$sid" "$log"; proc_sweep "after ${task}" "$log"; : > "$engine_sid_file"
 }
 [ -f /config/llm-slot.sh ] && source /config/llm-slot.sh
+# Monthly claude-api budget used up: the Claude subscription (OAuth) takes the place of claude-api, with its own limits
+# (CLAUDE_MAX_5H_PCT / CLAUDE_MAX_7D_PCT, then OpenCode / agy), and nothing falls back to claude-api. An engine:claude-api
+# label stays (llm-block-claude-api stops it).
+if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && declare -F claude_api_budget_spent >/dev/null && claude_api_budget_spent; then
+  ROUTER_CLAUDE_ENGINE=claude
+  CLAUDE_API_FALLBACK=off
+  [ "${LLM_QUOTA_FALLBACK:-}" != claude-api ] || LLM_QUOTA_FALLBACK=claude
+  [ -n "${label:-}" ] || [ "$engine" != claude-api ] || engine=claude
+  echo "claude-api monthly budget used up: the Claude subscription takes its tasks" | tee -a "$log"
+fi
 # Seconds of a timeout(1) duration: 90, 90s, 15m, 3h, 1d
 secs() { local n="${1%[smhd]}"; case "$1" in *m) echo $((n * 60));; *h) echo $((n * 3600));; *d) echo $((n * 86400));; *) echo "$n";; esac; }
 # Seconds the engine may run now: the task's own limit, cut to what is left before AGENT_DEADLINE (epoch seconds),
