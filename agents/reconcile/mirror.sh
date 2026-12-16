@@ -135,7 +135,7 @@ mirror_fetch() {
         merged: (.merged // (.pull_request.merged_at != null)), auto_merge: (.auto_merge != null), labels: [.labels[]?.name],
         is_pr: (.pull_request != null or .head != null), head_repo: (.head.repo.full_name // null), head_sha: (.head.sha // null),
         head_ref: (.head.ref // null), base_ref: (.base.ref // null), mergeable_state: (.mergeable_state // null),
-        title: (if .head then .title else null end),
+        title: (if .head then .title else null end), partial: ((.body // "") | contains("<!-- factory:partial -->")),
         assignees: [.assignees[]?.login], sha: (if .pull_request == null and .head == null then $sha else null end)}' "$STATE/m.json" > "$base.json" 2>/dev/null || return
       header "$STATE/m.headers" etag > "$base.etag"; echo "$base.json" ;;
     304) [ -s "$base.json" ] && echo "$base.json" ;;
@@ -177,6 +177,8 @@ mirror_want() {
       elif ($f.accepted // "") != "" and ($f.issue.sha // "") != "" and $f.issue.sha != $f.accepted and ($f.issue.is_pr | not)
         then out("ai:triage"; "opis zmieniony")
       elif ($h.label // "") == "ai:triage" or ($h.label // "") == "ai:queued" then out($h.label; "")
+      # A merged PR that says `Refs` (partial change, factory:partial) leaves the issue open: not done, a person decides what is left
+      elif $f.pr != null and $f.pr.merged and ($f.pr.partial // false) then out("ai:needs-human"; "częściowo: reszta zadania otwarta")
       elif $f.pr != null and $f.pr.merged then out("ai:done"; "")
       elif $f.pr != null and $f.pr.state == "closed" then out("ai:needs-human"; "PR zamknięty")
       # A plan that waits for @ai go, or one that needs new planning (the approval failed twice): a person has to act, but

@@ -594,17 +594,20 @@ before `AGENT_DEADLINE` (and starts none with under a minute left). The agent th
 before Tekton would kill the pod, and what it changed so far still goes through verify into a draft pull request.
 Waiting for an LLM slot counts against the deadline. Test: `agents/tests/agent-deadline-test.sh`.
 
-`publish` then mints a fresh token, commits, pushes, opens the pull request (`Closes #<issue>`),
+`publish` then mints a fresh token, commits, pushes, opens the pull request (`Resolves #<issue>`),
 enables auto-merge and posts the summary on the issue. The commit message and the PR title come from
 `.agent-pr.txt`: the agent proposes a Conventional Commits header there (`title: feat(scope): subject`),
 `/config/pr-meta.sh` validates it and falls back to `feat: implement issue #<n>`. When the agent adds
-`scope: partial`, the body says `Refs #<issue>` instead, so a partial change does not close the issue.
+`scope: partial`, or the plan's `### Acceptance criteria` are not all answered by a numbered line in the summary's `### Testing`
+(`criteria_gap` in pr-meta.sh, `CRITERIA_GATE=observe` turns that off), the body says `Refs #<issue>` and carries
+`<!-- factory:partial -->`: the issue stays open and, once the PR merges, the mirror labels it `ai:needs-human` ("częściowo"), not `ai:done`.
+Issues labelled `no-auto-dispatch` start no run on opening (EventListener new-issue); `@ai` and `ai:queued` still work.
 
 The PR description comes from `/config/pr-body.sh`: the issue link, the agent's `.agent-summary.md`
 (sections *What changed and why*, *Testing*, *Known limitations*), the verify result with the
 regression-test check, the self-review verdict, the plan and the engines that ran each task
 (`/workspace/out/engines.txt`, written by `agent-run.sh`). Each part is capped so the body stays under
-GitHub's 65536-character limit; if building it fails, the body falls back to `Closes #<issue>`.
+GitHub's 65536-character limit; if building it fails, the body falls back to `Resolves #<issue>`.
 
 The other two pipelines differ in what they read and where they write:
 

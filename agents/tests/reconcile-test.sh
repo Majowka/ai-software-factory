@@ -737,6 +737,8 @@ done <<EOF2
 {outcome: {status: "succeeded", pr_url: "x"}, pr: {state: "open", merged: false, auto_merge: false}};ai:review|;finished with an open PR -> review
 {outcome: {status: "succeeded"}, pr: {state: "open", merged: false, auto_merge: true}};ai:merge|;auto-merge on -> merge
 {pr: {state: "closed", merged: true, auto_merge: false}};ai:done|;PR merged -> done
+{pr: {state: "closed", merged: true, auto_merge: false, partial: true}};ai:needs-human|częściowo: reszta zadania otwarta;partial PR merged, issue open -> not done
+{issue: {state: "closed", state_reason: "completed"}, pr: {state: "closed", merged: true, auto_merge: false, partial: true}};ai:done|;partial PR merged, issue closed by a person -> done
 {issue: {state: "closed", state_reason: "completed"}};ai:done|;issue closed as completed -> done
 {issue: {state: "closed", state_reason: "not_planned"}};ai:done|anulowane;not planned -> done, cancelled
 {issue: {state: "closed", state_reason: "duplicate"}, active: true};ai:done|anulowane;duplicate wins over a run -> done, cancelled

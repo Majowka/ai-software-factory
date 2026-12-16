@@ -14,6 +14,28 @@ pr_meta() {
     [ -n "$title" ] && echo "pr-meta: rejected title proposed by the agent: $title" >&2
     PR_TITLE="$1"
   fi
-  case "$scope" in partial*) PR_KEYWORD="Refs" ;; *) PR_KEYWORD="Closes" ;; esac
+  # A full change resolves the issue (`Resolves #N`); only a change the agent calls partial, or whose acceptance criteria are
+  # not all accounted for in the summary (criteria_gap, a rule of code, not of the prompt), says `Refs #N` and never closes it
+  PR_CRITERIA_GAP=""
+  case "$scope" in partial*) PR_KEYWORD="Refs" ;; *) PR_KEYWORD="Resolves" ;; esac
+  if [ "$PR_KEYWORD" = "Resolves" ] && [ "${CRITERIA_GATE:-enforce}" = "enforce" ]; then
+    PR_CRITERIA_GAP="$(criteria_gap)"
+    [ -z "$PR_CRITERIA_GAP" ] || { PR_KEYWORD="Refs"; echo "pr-meta: acceptance criteria not accounted for in the summary: $PR_CRITERIA_GAP -> Refs" >&2; }
+  fi
   echo "pr-meta: title='$PR_TITLE' keyword=$PR_KEYWORD"
+}
+
+# criteria_gap [PLAN] [SUMMARY]: the numbers of the plan's `### Acceptance criteria` that the `### Testing` section of the
+# agent's summary does not answer (a line that starts with "N." / "N)" / "Criterion N"), as "1 3"; empty when all are
+# answered or the plan has no criteria (the check then has nothing to hold the change against)
+criteria_gap() {
+  local plan="${1:-/workspace/out/plan.md}" sum="${2:-/workspace/out/summary.agent.md}" n i testing gap=""
+  [ -s "$plan" ] && [ -s "$sum" ] || return 0
+  n="$(awk '/^### Acceptance criteria/{f=1;next} /^### /{f=0} f && /^[[:space:]]*[0-9]+[.)][[:space:]]/{c++} END{print c+0}' "$plan")"
+  [ "$n" -gt 0 ] || return 0
+  testing="$(awk '/^### Testing/{f=1;next} /^### /{f=0} f' "$sum")"
+  for i in $(seq 1 "$n"); do
+    printf '%s\n' "$testing" | grep -qiE "^[[:space:]]*[-*]?[[:space:]]*(criterion[[:space:]]+)?${i}[.):]" || gap="${gap:+$gap }$i"
+  done
+  printf '%s' "$gap"
 }
