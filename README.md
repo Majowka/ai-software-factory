@@ -845,7 +845,7 @@ their volumes pile up until the nodes run out of disk (on k3s, `local-path` keep
 and does not enforce the requested size, so the `storage` request does not limit what a run writes).
 
 The `run-pruner` CronJob (`tekton/cronjob-run-pruner.yaml`, every 15 minutes, no AI) deletes the runs that finished
-more than `RUN_KEEP_HOURS` (3) ago, except the `KEEP_LAST` (10) newest finished ones, with background propagation, so
+more than `RUN_KEEP_HOURS` (3) ago (succeeded runs: `RUN_KEEP_SUCCEEDED_MINUTES`, 30, they are never resumed), except the `KEEP_LAST` (10) newest finished ones, with background propagation, so
 their TaskRuns, pods, logs and PVCs go too. Deleting only the PVCs is not enough: the pods of the finished TaskRuns
 still name them, so the `kubernetes.io/pvc-protection` finalizer keeps them (and the data on the node) in
 `Terminating` until the pods are gone.

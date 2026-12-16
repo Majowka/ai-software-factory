@@ -64,9 +64,9 @@ spec:
                   value: "5"
                 - name: MAX_ATTEMPTS
                   value: "3"
-                # Must stay below the shortest time a finished run is kept (run-pruner RUN_KEEP_HOURS)
+                # Must stay below the shortest time a finished run is kept (run-pruner RUN_KEEP_SUCCEEDED_MINUTES)
                 - name: SEEN_WINDOW_MINUTES
-                  value: "50"
+                  value: "30"
                 - name: EL_LIVE_URL
                   value: http://el-new-issue:8080/live
                 - name: HOME
