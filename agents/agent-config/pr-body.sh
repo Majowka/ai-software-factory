@@ -47,13 +47,18 @@ pr_body() {
   local issue="$1" out=/workspace/out part
   # Cut at a byte limit; iconv drops a multi-byte character cut in half (when the image has it)
   cap() { if command -v iconv >/dev/null 2>&1; then head -c "$1" | iconv -f utf-8 -t utf-8 -c; else head -c "$1"; fi; }
-  printf '%s #%s\n\n' "${PR_KEYWORD:-Closes}" "$issue"
-  if [ "${PR_KEYWORD:-Closes}" = "Refs" ]; then
-    printf '> [!NOTE]\n> The agent marked this change as partial: it covers only part of the issue, so the issue stays open.\n\n'
+  printf '%s #%s\n\n' "${PR_KEYWORD:-Resolves}" "$issue"
+  if [ "${PR_KEYWORD:-Resolves}" = "Refs" ]; then
+    if [ -n "${PR_CRITERIA_GAP:-}" ]; then
+      printf '> [!NOTE]\n> Partial change: acceptance criteria %s of the plan are not answered in the Testing section, so the issue stays open and is not marked done.\n\n' "$PR_CRITERIA_GAP"
+    else
+      printf '> [!NOTE]\n> The agent marked this change as partial: it covers only part of the issue, so the issue stays open.\n\n'
+    fi
+    printf '<!-- factory:partial -->\n'
   fi
   # No auto-merge for this pull request (partial change, or the self-review/verify step left remarks): the independent
   # review still runs, and reads this marker (pr-review-agent, mode auto) to keep auto-merge off after a clean verdict
-  if [ "${PR_KEYWORD:-Closes}" = "Refs" ] || [ -f "$out/no-auto-merge" ]; then
+  if [ "${PR_KEYWORD:-Resolves}" = "Refs" ] || [ -f "$out/no-auto-merge" ]; then
     printf '<!-- factory:no-auto-merge -->\n\n'
   fi
   if [ -s "$out/summary.agent.md" ]; then

@@ -110,8 +110,10 @@ if ni:
     # aidevops-owned issues (bot account katarzynacc, its labels) never start a run on their own
     check("new-issue: skips issues of katarzynacc", "body.issue.user.login != 'katarzynacc'" in ni_flt)
     check("new-issue: skips label consolidation-task", "'consolidation-task'" in ni_flt)
-    for pre in ("status:", "tier:", "origin:", "auto-dispatch"):
+    check("new-issue: skips the opt-out label no-auto-dispatch", "'no-auto-dispatch'" in ni_flt)
+    for pre in ("status:", "tier:", "origin:"):
         check(f"new-issue: does not skip {pre} (people's issues carry it)", pre not in ni_flt)
+    check("new-issue: does not skip the positive auto-dispatch label", "'auto-dispatch'" not in ni_flt)
 
 # --- ci-failure: automatic CI fix also on dependency bot branches ---
 cf = trigs.get("ci-failure")
