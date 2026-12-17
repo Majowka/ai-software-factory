@@ -217,6 +217,8 @@ spec:
                   route_free: ((.metadata.annotations["ai-factory/free-egress"] // "false") == "true"),
                   started: ((.status.startTime // "") | fromdateiso8601? // 0),
                   not_before: ((.metadata.annotations["ai-factory/not-before"] // "") | fromdateiso8601? // 0),
+                  quota_resume: ((.metadata.labels["ai-factory/failure-class"] // "") == "quota"),
+                  quota_n: ((.metadata.labels["ai-factory/resume-quota"] // "0") | tonumber? // 0),
                   key: (if ($p.mode // "") != "observe" and ($p["repo-full-name"] // "") != "" and (($p.issue // $p["pr-number"] // "") != "")
                     then "\($p["repo-full-name"])#\($p.issue // $p["pr-number"])" else null end),
                   prrun: (($p["pr-number"] // "") != ""),
@@ -391,7 +393,7 @@ spec:
               llm_yield=""; [ "$llm_cap" != 0 ] || llm_yield="$llm_why"
               jq -rs --slurpfile closed /tmp/closed.json --arg mode "$lmode" --arg rvmode "$rvmode" --arg yield "$llm_yield" \
                 --argjson now "$(date +%s)" --argjson deb "${REVIEW_DEBOUNCE_SECONDS:-0}" --argjson aged "${REVIEW_AGED_SECONDS:-600}" \
-                --argjson agedrun "${RUN_AGED_SECONDS:-300}" --arg canary "${CANARY_REPO:-Majowka/factory-canary}" --argjson engok "$([ "${llm_known:-0}" = 1 ] && [ "${llm_cap:-}" != 0 ] && echo 1 || echo 0)" '
+                --argjson agedrun "${RUN_AGED_SECONDS:-300}" --argjson qgap "${RESUME_QUOTA_MIN_GAP:-300}" --arg canary "${CANARY_REPO:-Majowka/factory-canary}" --argjson engok "$([ "${llm_known:-0}" = 1 ] && [ "${llm_cap:-}" != 0 ] && echo 1 || echo 0)" '
                 # " aged" (keep it the last field of the plan line): a run that waited RUN_AGED_SECONDS (a push review: REVIEW_AGED_SECONDS), and
                 # every run of the canary repository, starts before the rest, so a steady flow of pull request runs cannot starve it
                 def aged: .repo == $canary or (($now - (.created | fromdateiso8601)) >= (if .review != null and .low then $aged else $agedrun end));
@@ -404,9 +406,10 @@ spec:
                 | ([.[] | select(.first_run and (.done | not) and .key != null) | {key: .key, value: .name}] | from_entries) as $first
                 # A run of a task closed after it was requested is not started (reconcile deletes it)
                 # A resume after an engine limit (annotation ai-factory/not-before, resume.sh) waits until then, or until an engine can
-                # take it ($engok: the leases were read and llm_cap is not 0; an API error holds it): the not-before is the reset of the engine that failed last (agy, 6 days), another
+                # take it ($engok: the leases were read and llm_cap is not 0; an API error holds it; a resume after a usage limit, failure-class quota,
+                # not before RESUME_QUOTA_MIN_GAP (300 s) times its number in the chain (label ai-factory/resume-quota: 5, 10, 15 min ...) after it was created, so a run that fails at once does not start the next one every 2 minutes, 2026-12-17): the not-before is the reset of the engine that failed last (agy, 6 days), another
                 # engine (Claude after its reset, claude-api) may be free long before
-                | [.[] | select(.pending and (.done | not)) | select((.not_before // 0) <= now or $engok == 1)
+                | [.[] | select(.pending and (.done | not)) | select((.not_before // 0) <= now or ($engok == 1 and ((.quota_resume | not) or ($now - (.created | fromdateiso8601)) >= ($qgap * ([.quota_n, 1] | max)))))
                     | select($rvmode != "enforce" or (.review != null and .auto | not) or ($yield == "" and ((.low | not) or ($now - (.created | fromdateiso8601)) >= $deb)))
                     | select(.key == null or ($closed[0][.key] // "") == "" or ($closed[0][.key] != "unknown" and .requested > $closed[0][.key]))] | sort_by([($rvmode == "enforce" and .review != null and .low and (($now - (.created | fromdateiso8601)) < $aged)), .created, .name])
                 | reduce .[] as $r ({seen: {}, busy: $busy, out: []};
