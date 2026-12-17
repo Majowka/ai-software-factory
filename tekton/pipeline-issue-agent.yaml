@@ -392,8 +392,9 @@ spec:
               # Earlier runs of the task (B2): facts from the Lease history, sentences from a closed set
               PLAN_PROMPT="$PLAN_PROMPT$(plan_history_rules)"
 
-              bash /config/agent-run.sh plan 15m /workspace/plan.log - <<<"$PLAN_PROMPT" || { arc=$?; case $arc in 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; 75) echo "The model provider's limit is used up (exit 75): failing the step, the run is resumed after the reset"; exit 1 ;; esac; echo "Continuing without a plan"; }
-              if [ -n "$SPEC" ]; then
+              bash /config/agent-run.sh plan 15m /workspace/plan.log - <<<"$PLAN_PROMPT" || { arc=$?; case $arc in 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; 75) if plan_unavailable_skip; then echo "The model provider's limit is used up (exit 75): no plan, the free model implements without one"; else echo "The model provider's limit is used up (exit 75): failing the step, the run is resumed after the reset"; exit 1; fi ;; esac; echo "Continuing without a plan"; }
+              # An accepted unavailable-plan skip (plan_unavailable_skip left the marker) is not escalated: the second call would fail the same way
+              if [ -n "$SPEC" ] && [ ! -e /workspace/out/plan-unavailable ]; then
                 unset AGENT_ROUTE_TAG
                 if plan_spec_escalate; then
                   echo "plan: escalating to the default model"
