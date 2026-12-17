@@ -34,9 +34,12 @@ resume_retry_after() {
 # (max 0); {class, attempt, max, retry_after_s, too_long: true} when the provider asked for a longer wait than
 # RUN_RESUME_MAX_WAIT (the failed run is pruned after an hour, so its resume would be lost). Class oom: wait 0 (nothing
 # to wait for), the same counter RUN_RESUME_MAX as the transient classes (an eviction and an OOM together use it up).
-# Settings: RUN_RESUME_MAX, RUN_RESUME_BACKOFF, RUN_RESUME_PIPELINES, RUN_RESUME_MAX_WAIT.
+# A used-up usage limit (class quota) is a wait, not a failure of the run: these resumes are counted apart (label
+# ai-factory/resume-quota, at most RUN_RESUME_QUOTA_MAX per request) and use up neither RUN_RESUME_MAX nor the task's resume budget.
+# attempt is the number of the resume over all classes; max is the highest attempt the class of this failure still allows.
+# Settings: RUN_RESUME_QUOTA_MAX (10), RUN_RESUME_MAX, RUN_RESUME_BACKOFF, RUN_RESUME_PIPELINES, RUN_RESUME_MAX_WAIT.
 resume_plan() {
-  local class="$1" n="${2:-0}" pipeline="$3" ra="${4:-0}" max="${RUN_RESUME_MAX:-2}" waits wait
+  local class="$1" n="${2:-0}" pipeline="$3" ra="${4:-0}" q="${5:-0}" max="${RUN_RESUME_MAX:-2}" waits wait used
   [ -n "$class" ] || { echo '{}'; return 0; }
   [[ "$n" =~ ^[0-9]+$ ]] || n=0
   # A refused login (claude-api 401): a repeat gets the same answer, a person has to look
@@ -47,12 +50,16 @@ resume_plan() {
   [[ " ${RUN_RESUME_PIPELINES:-issue-agent issue-comment-agent pr-comment-agent} " == *" $pipeline "* ]] || max=0
   # oom: one re-plan at most (RUN_RESUME_OOM_MAX) until the history is in the prompts of the plans (B2): without it a retry is blind
   if [ "$class" = oom ] && [ "$max" -gt "${RUN_RESUME_OOM_MAX:-1}" ]; then max="${RUN_RESUME_OOM_MAX:-1}"; fi
+  [[ "$q" =~ ^[0-9]+$ ]] && [ "$q" -le "$n" ] || q=0
+  used=$(( n - q ))
+  if [ "$class" = quota ]; then used="$q"; [ "$max" -eq 0 ] || max="${RUN_RESUME_QUOTA_MAX:-10}"; fi
+  max=$(( n - used + max ))
   if [ "$n" -ge "$max" ]; then
     jq -cn --arg c "$class" --argjson n "$n" --argjson m "$max" '{class: $c, attempt: $n, max: $m, exhausted: true}'
     return 0
   fi
   read -ra waits <<< "${RUN_RESUME_BACKOFF:-300 1200}"
-  wait="${waits[$n]:-${waits[${#waits[@]}-1]:-300}}"
+  wait="${waits[$used]:-${waits[${#waits[@]}-1]:-300}}"
   [[ "$ra" =~ ^[0-9]+$ ]] || ra=0
   # A used-up quota with no known reset: resuming after the usual waits would only hit it again
   if [ "$ra" -gt "${RUN_RESUME_MAX_WAIT:-2700}" ] || { [ "$class" = quota ] && [ "$ra" -eq 0 ]; }; then

@@ -217,6 +217,8 @@ mkdir -p "$w/d/tmp"
   run pr-comment-agent-run-z o/r#23 "$T1" true "" ""      # PR run whose task stays unknown for long -> its own task, starts
   run issue-agent-run-act o/r#25 "$T1" false "" ""        # active, started before task Leases -> takes its Lease
   run issue-comment-agent-run-aw o/r#25 "$T2" true "" ""  # waits behind it
+  run issue-agent-run-qq o/r#120 "$T1" false "$T3" true | jq -c '.metadata.labels["ai-factory/resume-quota"] = "3"'   # usage limit, task used its 2 resumes -> resumed anyway
+  run issue-agent-run-qb o/r#121 "$T1" false "$T3" true    # usage limit, but the task is over its budget -> not resumed
   run issue-agent-run-bb o/r#26 "$T1" false "$T3" true    # failed, resume due, but task o/r#26 used its 2 resumes
   run issue-agent-run-cc-resume2 o/r#28 "$T1" false "$T3" true  # failed again, resume due; the task has 2 resumes from before the Leases
   run issue-agent-run-cc-resume1 o/r#28 "$T0" false "$T1" true
@@ -231,6 +233,8 @@ mkdir -p "$w/d/tmp"
 } | jq -s '{items: ., metadata: {}}' > "$w/d/runs.json"
 due="$(now_iso -60)"
 jq -n --arg d "$due" '{items: [
+  {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-qq"}}, status: {results: [{name: "resume", value: ({class: "quota", attempt: 3, max: 12, after: $d} | tojson)}]}},
+  {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-qb"}}, status: {results: [{name: "resume", value: ({class: "quota", attempt: 3, max: 12, after: $d} | tojson)}]}},
   {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-oa"}}, status: {results: [{name: "resume", value: ({class: "oom", attempt: 1, max: 2, after: $d} | tojson)}]}},
   {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-ob"}}, status: {results: [{name: "resume", value: ({class: "oom", attempt: 1, max: 2, after: $d} | tojson)}]}},
   {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-oc"}}, status: {results: [{name: "resume", value: ({class: "oom", attempt: 1, max: 2, after: $d} | tojson)}]}},
@@ -260,6 +264,8 @@ lease o/r#32 issue-agent-run-gone2 0   # its run is missing for the first time -
 lease o/r#35 issue-agent-run-act 0     # held for 4 h by a run that still looks active -> stale, given back
 jq --arg t "$(now_iso -14400)" '.spec.acquireTime = $t' "$(lf o/r#35)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#35)"
 lease o/r#26 "" 2                      # resumes used up
+lease o/r#120 "" 2                     # resumes used up, but a usage limit does not count
+lease o/r#121 "" 0; jq '.metadata.annotations["ai-factory/budget-over"] = "true"' "$(lf o/r#121)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#121)"
 lease o/r#27 "" 1                      # done, idle for 31 days, no run -> deleted (its resume count starts over)
 jq --arg t "$(now_iso -2678400)" '.spec.renewTime = $t | .metadata.annotations["ai-factory/mirror"] = "ai:done"' "$(lf o/r#27)" > "$w/d/l.json" && mv "$w/d/l.json" "$(lf o/r#27)"
 lease o/r#28 "" 1                      # needs-human, idle for 31 days, no run -> kept (outcome, budget, digest)
@@ -311,7 +317,7 @@ curl() {
       [ "$(jq -r .metadata.resourceVersion "$body")" = "$(jq -r .metadata.resourceVersion "$D/leases/$a.json")" ] || { printf 409; return; }
       jq '.metadata.resourceVersion |= (tonumber + 1 | tostring)' "$body" > "$D/leases/$a.json"; printf 200; return ;;
     "DELETE "*/leases/*) rm -f "$D/leases/${url##*/}.json"; echo '{}' > "$out" ;;
-    "POST "*) cp "$body" "$D/posted.json"; echo '{}' > "$out"; printf 201; return ;;
+    "POST "*) cp "$body" "$D/posted.json"; grep -q 'issue-agent-run-qq-resume' "$body" && cp "$body" "$D/quota.json"; echo '{}' > "$out"; printf 201; return ;;
     *) echo '{}' > "$out" ;;
   esac
   printf 200
@@ -402,6 +408,12 @@ started pr-comment-agent-run-z && [ "$(holder o/r#23)" = pr-comment-agent-run-z 
   && ok "lease: only a done/backlog Lease idle for 30 days is deleted; needs-human and recent ones are kept" \
   || bad "idle lease cleanup"
 grep -q "jq: error" "$w/d/out.log" && bad "jq error in the dispatch loop: $(grep 'jq: error' "$w/d/out.log")" || ok "dispatcher: no jq error"
+grep -q "resumed issue-agent-run-qq as issue-agent-run-qq-resume3 (resume 3/12, quota)" "$w/d/out.log" \
+  && grep -q '"ai-factory/resume-quota":"4"' "$w/d/quota.json" \
+  && [ "$(jq -r '.metadata.annotations["ai-factory/resumes"]' "$(lf o/r#120)")" = 2 ] \
+  && ok "resume: a usage limit resumes a task that used its resumes, without counting one" || bad "quota resume: $(grep -- '-qq' "$w/d/out.log")"
+grep -q "not resuming issue-agent-run-qb: task o/r#121 used" "$w/d/out.log" \
+  && ok "resume: the task budget stops a usage-limit resume too" || bad "quota resume over budget: $(grep -- '-qb' "$w/d/out.log")"
 grep -q "not resuming issue-agent-run-bb: task o/r#26 used its 2 resumes" "$w/d/out.log" \
   && ok "lease: a task resumes at most 2 times over all its runs" || bad "resume budget per task: $(grep bb "$w/d/out.log")"
 grep -q "not resuming issue-agent-run-cc-resume2: task o/r#28 used its 2 resumes" "$w/d/out.log" \

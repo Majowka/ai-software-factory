@@ -134,7 +134,8 @@ spec:
         # Tekton copies the PipelineRun's labels to its TaskRuns: the resume count and the pipeline
         attempt="$(jq -r '[.items[].metadata.labels["ai-factory/resume-attempt"] // empty] | first // "0"' /tmp/taskruns.json)"
         pipeline="$(jq -r '[.items[].metadata.labels["tekton.dev/pipeline"] // empty] | first // ""' /tmp/taskruns.json)"
-        plan="$(resume_plan "$class" "$attempt" "$pipeline" "$(resume_retry_after "$OUT")")"
+        quota="$(jq -r '[.items[].metadata.labels["ai-factory/resume-quota"] // empty] | first // "0"' /tmp/taskruns.json)"
+        plan="$(resume_plan "$class" "$attempt" "$pipeline" "$(resume_retry_after "$OUT")" "$quota")"
         printf '%s' "$plan" > "$(results.resume.path)"
         echo "Failure class: ${class:-none}, resume decision: ${plan}"
 
