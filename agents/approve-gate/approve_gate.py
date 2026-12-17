@@ -35,6 +35,13 @@ MAX_FILES = 10
 ADVICE_MAX_LINES = 500
 
 
+def own_commits_allowed(repo):
+    """True for a repository the operator opted in (REVIEW_OWN_COMMIT_REPOS in review.env): there the factory may approve a
+    pull request that holds its own commits (the review is an independent run on a fresh clone; the class, the checks, the
+    limits and the open threads still decide). Everywhere else a person must approve code the factory wrote."""
+    return bool(repo) and f" {repo.lower()} " in f" {' '.join(os.environ.get('REVIEW_OWN_COMMIT_REPOS', '').lower().split())} "
+
+
 def limits(repo):
     """(max lines, max files) of an approval. Fixed 300/10 unless the operator raises them for a repository in review.env
     (REVIEW_LIMITS="owner/repo:lines:files ..."); a malformed entry is ignored (the fixed limits stay: fail-closed)."""
@@ -493,7 +500,7 @@ def classify(a):
     if res["class"] != "A":
         why.append(f"class {res['class']}")
     try:
-        own = factory_commits(a.repo, a.pr)
+        own = [] if own_commits_allowed(a.repo) else factory_commits(a.repo, a.pr)
         if own:
             why.append("the pull request has commit(s) of the factory itself (" + ", ".join(own[:3]) + "): a person must approve")
     except Exception as e:
@@ -625,6 +632,8 @@ def checks_verdict(repo, head, base_ref=""):
             latest[k] = c
     for c in latest.values():
         if c.get("status") != "completed" or c.get("conclusion") not in ("success", "neutral", "skipped"):
+            if c.get("status") != "completed":
+                return False, f"pending: check {c.get('name')} is still running"
             return False, f"check {c.get('name')} is not green"
     st = json.loads(gh("api", f"repos/{repo}/commits/{head}/status").stdout)
     if st.get("statuses") and st.get("state") != "success":

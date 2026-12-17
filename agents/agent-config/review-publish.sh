@@ -2,12 +2,12 @@
 set -euo pipefail
 w="${REVIEW_WORKDIR:-/workspace}"
 cfg="${REVIEW_CONFIG:-/config/review.env}"
-REVIEW_AUTO_PUBLISH=0; REVIEW_APPROVE_REPOS=""; REVIEW_ADVICE_REPOS=""; REVIEW_AUTOMERGE_REPOS=""; AUTO_MERGE_REPOS=""; REVIEW_REQUIRED_CHECKS=""; REVIEW_DEFAULT_ALLOW_REPOS=""; REVIEW_LIMITS=""; AUTO_REVIEW_BLOCKING="blocker"; AUTO_REVIEW_FIX_ROUNDS=1
+REVIEW_AUTO_PUBLISH=0; REVIEW_APPROVE_REPOS=""; REVIEW_ADVICE_REPOS=""; REVIEW_AUTOMERGE_REPOS=""; AUTO_MERGE_REPOS=""; REVIEW_REQUIRED_CHECKS=""; REVIEW_DEFAULT_ALLOW_REPOS=""; REVIEW_LIMITS=""; REVIEW_OWN_COMMIT_REPOS=""; REVIEW_CHECKS_WAIT=0; AUTO_REVIEW_BLOCKING="blocker"; AUTO_REVIEW_FIX_ROUNDS=1
 APPROVE_GATE="${APPROVE_GATE:-/opt/factory/approve_gate.py}"
 # shellcheck disable=SC1090
 [ -f "$cfg" ] && . "$cfg"
 # approve_gate.py reads it from the environment (a plain shell variable of review.env does not reach it)
-export REVIEW_REQUIRED_CHECKS REVIEW_DEFAULT_ALLOW_REPOS REVIEW_LIMITS
+export REVIEW_REQUIRED_CHECKS REVIEW_DEFAULT_ALLOW_REPOS REVIEW_LIMITS REVIEW_OWN_COMMIT_REPOS
 # .factory/factory.yaml (review section, factory-overlay.sh): only stricter in mode enforce, logged in observe
 FACTORY_REVIEW_HOLD=""
 if [ -f "${AGENT_CONFIG_DIR:-/config}/factory-overlay.sh" ]; then
@@ -290,7 +290,14 @@ elif [ "$VERDICT" = "approve" ] && [ "$MAJORS" -eq 0 ] && [ "$APPROVE_OK" = true
   BASE_REF="$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}" --jq .base.ref 2>/dev/null || true)"
   # approve_gate.py checks: checks told apart by (app, name), required contexts as successful GitHub Actions runs that the
   # branch rules require too, at least one successful check, combined status not failing. Not readable = no approval.
-  if checks_why="$(python3 "$APPROVE_GATE" checks --repo "$REPO_FULL_NAME" --head-sha "$HEAD" --base-ref "$BASE_REF")"; then
+  # Checks still running (slow CI, e.g. a frontend unit job): wait for them, at most REVIEW_CHECKS_WAIT seconds, then decide.
+  checks_waited=0; checks_ok=false
+  while :; do
+    if checks_why="$(python3 "$APPROVE_GATE" checks --repo "$REPO_FULL_NAME" --head-sha "$HEAD" --base-ref "$BASE_REF")"; then checks_ok=true; break; fi
+    case "$checks_why" in pending:*) [ "$checks_waited" -lt "${REVIEW_CHECKS_WAIT:-0}" ] || break ;; *) break ;; esac
+    echo "Waiting for running checks of ${HEAD:0:7} (${checks_waited}s of ${REVIEW_CHECKS_WAIT}s)"; sleep 30; checks_waited=$((checks_waited + 30))
+  done
+  if [ "$checks_ok" = true ]; then
     EVENT=APPROVE
   else
     echo "No approval: checks of ${HEAD}: ${checks_why:-not all green (or could not be read)}: posting a comment"

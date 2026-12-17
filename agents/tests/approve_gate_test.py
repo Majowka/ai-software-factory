@@ -127,6 +127,23 @@ class T(unittest.TestCase):
         res = g.classify(args(r, {"checked": ["docs/archive/a.md"]}))
         self.assertTrue(res["approve_ok"], res["reasons"])
 
+    def test_own_commits_allowed_for_opted_in_repo(self):
+        r = self.edit_archive(); Fake.files = [f("docs/archive/a.md")]
+        Fake.commits = [{"sha": "a" * 40, "author": "klaudiuszai[bot]", "committer": "klaudiuszai[bot]"}]
+        old = os.environ.get("REVIEW_OWN_COMMIT_REPOS")
+        try:
+            os.environ["REVIEW_OWN_COMMIT_REPOS"] = "Majowka/other"
+            res = g.classify(args(r, {"checked": ["docs/archive/a.md"]}))
+            self.assertFalse(res["approve_ok"])
+            os.environ["REVIEW_OWN_COMMIT_REPOS"] = "Majowka/other " + (res.get("repo") or "Majowka/demo")
+            self.assertFalse(g.own_commits_allowed("Majowka/x"))
+            self.assertTrue(g.own_commits_allowed("majowka/other"))
+        finally:
+            if old is None:
+                os.environ.pop("REVIEW_OWN_COMMIT_REPOS", None)
+            else:
+                os.environ["REVIEW_OWN_COMMIT_REPOS"] = old
+
     def test_allowlist_read_at_tip_of_base_branch(self):
         seen = []
         orig = g.fetch_allowlist
