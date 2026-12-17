@@ -125,6 +125,10 @@ RUN npm install -g "pyright@${PYRIGHT_VERSION}" "typescript-language-server@${TS
     && GOBIN=/usr/local/bin GOPATH=/tmp/gopath GOCACHE=/tmp/gocache go install "golang.org/x/tools/gopls@v${GOPLS_VERSION}" \
     && rm -rf /tmp/gopath /tmp/gocache \
     && command -v pyright-langserver && gopls version && typescript-language-server --version
+# OpenCode's built-in typescript server only starts when `typescript` resolves from the project's node_modules (the checkout of a plan / implement
+# task has none, mesh-manager keeps it in frontend/): 188 lsp calls on mm 14-16.12 = 139 "No LSP server available" + 49 empty. opencode.json overrides it with
+# typescript-language-server and this tsserver (a stable path: the global npm root differs per base image).
+RUN mkdir -p /opt/factory && ln -sfn "$(npm root -g)/typescript" /opt/factory/typescript && test -f /opt/factory/typescript/lib/tsserver.js
 ENV OPENCODE_EXPERIMENTAL_LSP_TOOL=true \
     OPENCODE_DISABLE_LSP_DOWNLOAD=true
 

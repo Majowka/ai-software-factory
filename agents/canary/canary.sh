@@ -34,11 +34,11 @@ canary_verdict() {
     | [ (if $i.result != "succeeded" then "implement-" + ($i.result // "missing") else empty end),
         (if $total > $max then "time" else empty end),
         (if ($i.size // "") != "s" or ($i.size_src // "") != "human" then "size" else empty end),
-        (if ($agy | not) and ($t.by.lsp // 0) <= 0 then "lsp" else empty end),
+        (if ($agy | not) and ($t.lsp_ok // $t.by.lsp // 0) <= 0 then "lsp" else empty end),
         (if ($t.denied // 0) > 0 then "denied" else empty end),
         (if ($t.waits // 0) > 0 then "waits" else empty end),
         (if $r == null then "review-missing" elif $r.result != "succeeded" then "review-" + ($r.result // "missing") else empty end) ]
-    | {pass: (length == 0), failed: ., total_s: $total, lsp: ($t.by.lsp // 0), denied: ($t.denied // 0), waits: ($t.waits // 0)}'
+    | {pass: (length == 0), failed: ., total_s: $total, lsp: ($t.lsp_ok // $t.by.lsp // 0), denied: ($t.denied // 0), waits: ($t.waits // 0)}'
 }
 
 # pick_run <pipelineruns json file> <pipeline> <repo> <param name> <param value> <created not before>: the newest finished run of the pipeline for the
