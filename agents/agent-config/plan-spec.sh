@@ -361,11 +361,12 @@ plan_unavailable_skip() {
   [ "$flag" = on ] || return 1
   repos="$(sed -n 's/^FREE_DEFAULT_REPOS=["'"'"']\{0,1\}\([^"'"'"']*\).*/\1/p' "$f" 2>/dev/null | tail -n 1 | tr ',' ' ')"
   repos=" ${repos,,} "; [[ "$repos" == *" ${REPO_FULL_NAME:-/} "* || "$repos" == *" ${REPO_FULL_NAME,,} "* ]] || return 1
-  if declare -F factory_size >/dev/null; then
-    size="$(factory_size 2>/dev/null | cut -d' ' -f1 | tr -d '\r')" || rc=$?
-    [ "$rc" = 0 ] || return 1
-    [ "$size" != l ] || return 1
+  if ! declare -F factory_size >/dev/null; then
+    # shellcheck source=/dev/null
+    source "${AGENT_CONFIG_DIR:-/config}/regression-test.sh" 2>/dev/null || return 1
   fi
+  size="$(factory_size 2>/dev/null | cut -d' ' -f1 | tr -d '\r')" || rc=$?
+  [ "$rc" = 0 ] && [ "$size" != l ] || return 1
   mkdir -p "${PLAN_OUT:-/workspace/out}" 2>/dev/null && : > "${PLAN_OUT:-/workspace/out}/plan-unavailable" || return 1
 }
 # agent_no_plan_context [spec file]: context added to the implement prompt when the plan step produced no plan.md

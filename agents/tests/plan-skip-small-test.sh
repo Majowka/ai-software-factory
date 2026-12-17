@@ -110,6 +110,12 @@ for name in ("issue-agent", "issue-comment-agent"):
     assert "75) if plan_unavailable_skip; then" in plan, name
 print("ok   issue-agent and issue-comment-agent call plan_unavailable_skip on exit 75")
 PY
-grep -q 'plan-unavailable' "$repo_root/agents/agent-config/agent-run.sh" && ok "agent-run.sh reads the marker" || fail "agent-run.sh marker"
+line="$(grep -m1 'plan-unavailable' "$repo_root/agents/agent-config/agent-run.sh" | tr -d '\r' | sed "s#/workspace/out#$w/ws#")"
+sz() { ( task="$1" free_size="$2"; eval "$line"; echo "[$free_size]" ); }
+mkdir -p "$w/ws"; marker="$w/ws/plan-unavailable"
+: > "$marker"
+[ "$(sz IMPLEMENT "")" = "[S]" ] && [ "$(sz IMPLEMENT M)" = "[M]" ] && [ "$(sz FIX "")" = "[]" ] && ok "agent-run.sh: marker -> unsized IMPLEMENT counts as S, a size or another task stays" || fail "agent-run.sh size logic with marker"
+rm -f "$marker"
+[ "$(sz IMPLEMENT "")" = "[]" ] && ok "agent-run.sh: no marker -> unsized IMPLEMENT stays unsized" || fail "agent-run.sh size logic without marker"
 
 [ "$fails" = 0 ] && echo "all tests passed" || { echo "$fails test(s) failed"; exit 1; }
