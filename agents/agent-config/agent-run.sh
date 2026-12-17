@@ -287,6 +287,7 @@ otel_task_event() {
   jq -cn --arg rid "${rid:-unknown}" --arg pl "$pl" --arg phase "$(otel_phase "$task")" --arg repo "${FACTORY_TEL_REPO:-${REPO_FULL_NAME:-}}" \
     --arg num "${FACTORY_TEL_NUMBER:-${PR_NUMBER:-${ISSUE_NUMBER:-}}}" --arg size "$(printf '%s' "${size:-none}" | tr '[:upper:]' '[:lower:]')" \
     --arg model "$4" --arg engine "${engine:-unknown}" --argjson rc "$1" --argjson s "$2" --argjson c "$cls" --argjson tools "${3:-null}" \
+    --arg mh5 "${max_h5:-}" --arg md7 "${max_d7:-}" \
     --arg ts "$(date +%s)000000000" '
     def a(k; v): {key: k, value: (if (v|type) == "number" then {intValue: (v|tostring)} else {stringValue: (v|tostring)} end)};
     {resourceLogs: [{
@@ -298,7 +299,9 @@ otel_task_event() {
         attributes: [a("event.name"; "factory.task"), a("factory.rc"; $rc), a("factory.duration_s"; $s),
           a("factory.result"; (if $rc == 0 then "ok" elif $rc == 124 then "timeout" else "fail" end)),
           a("factory.bash.test"; $c.test), a("factory.bash.build"; $c.build), a("factory.bash.read"; $c.read), a("factory.bash.other"; $c.other),
-          a("factory.tools.total"; ($tools.n // 0)), a("factory.tools.lsp"; ($tools.lsp_ok // $tools.by.lsp // 0)), a("factory.tools.lsp_calls"; ($tools.by.lsp // 0)), a("factory.tools.denied"; ($tools.denied // 0))]}]}]}]}' \
+          a("factory.tools.total"; ($tools.n // 0)), a("factory.tools.lsp"; ($tools.lsp_ok // $tools.by.lsp // 0)), a("factory.tools.lsp_calls"; ($tools.by.lsp // 0)), a("factory.tools.denied"; ($tools.denied // 0))]
+          + (if $mh5 != "" then [a("factory.max.five_hour_pct"; ($mh5 | tonumber))] else [] end)
+          + (if $md7 != "" then [a("factory.max.seven_day_pct"; ($md7 | tonumber))] else [] end)}]}]}]}' \
     2>/dev/null | curl -sS -o /dev/null --connect-timeout 2 --max-time 3 -X POST -H 'Content-Type: application/json' --data-binary @- \
       "${FACTORY_OTLP_ENDPOINT%/}/v1/logs" >/dev/null 2>&1 || true
 }
@@ -356,6 +359,28 @@ usage_file="$(mktemp)"
 usage_add() { # i o r cr cw usd
   jq -cn --argjson i "${1:-0}" --argjson o "${2:-0}" --argjson r "${3:-0}" --argjson cr "${4:-0}" --argjson cw "${5:-0}" --argjson usd "${6:-0}" \
     '{i: $i, o: $o, r: $r, cr: $cr, cw: $cw, usd: $usd}' >> "$usage_file" 2>/dev/null || true
+}
+# Claude Max usage (CLAUDE_USAGE_STREAM=on in routing.env, default off, only the subscription): the task's Claude calls run with
+# --output-format stream-json --verbose, whose `rate_limit_event` events carry the usage of the 5-hour and the weekly window
+# (rate_limit_info: rateLimitType five_hour / seven_day, utilization, resetsAt). claude_stream_split turns the stream into the
+# one JSON result the rest of this script reads (so the answer, the token and cost parsing and every check stay as they are) and
+# keeps the last reading of each window in max_h5 / max_d7 (percent, a utilization of at most 1 is a fraction). The readings only
+# go to the run log (agent-tasks.jsonl field max), the log and the OTel event: no block is set from them (claude_usage does that).
+max_h5=""; max_d7=""
+claude_stream_split() { # <stream file>: replaces it by the result event (or by the assistant's last text when there is none)
+  local f="$1" rd tmp t u
+  tmp="$(mktemp)"
+  rd="$(jq -r 'select(type == "object" and .type == "rate_limit_event") | (.rate_limit_info // .) | select(.rateLimitType != null and .utilization != null)
+    | "\(.rateLimitType) \(.utilization)"' "$f" 2>/dev/null | awk '{ v[$1] = $2 } END { for (k in v) print k, v[k] }')" || rd=""
+  while read -r t u; do
+    [[ "$u" =~ ^[0-9]+([.][0-9]+)?$ ]] || continue
+    u="$(awk -v u="$u" 'BEGIN { if (u <= 1) u = u * 100; printf "%d", u + 0.5 }')"
+    case "$t" in five_hour) max_h5="$u" ;; seven_day) max_d7="$u" ;; esac
+  done <<<"$rd"
+  [ -z "$max_h5$max_d7" ] || echo "Claude Max usage: ${max_h5:-?}% of the 5-hour window, ${max_d7:-?}% of the week" | tee -a "$log"
+  if jq -c 'select(type == "object" and .type == "result")' "$f" 2>/dev/null | tail -n 1 > "$tmp" && [ -s "$tmp" ]; then :
+  else jq -r 'select(type == "object" and .type == "assistant") | .message.content[]? | select(.type == "text") | .text' "$f" 2>/dev/null | tail -n 40 > "$tmp" || : > "$tmp"; fi
+  cat "$tmp" > "$f"; rm -f "$tmp"
 }
 # usage_claude <json result file>: Claude Code counts thinking tokens inside output_tokens; split them out like OpenCode does.
 # `.usage` covers the main conversation only, while total_cost_usd (and `.modelUsage`, per model) also covers sub-agent
@@ -819,7 +844,7 @@ claude_api_ready() {
     && [ -n "${ANTHROPIC_FEDERATION_RULE_ID:-}" ]
 }
 run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (claude-api), empty for OAuth subscription. Sets claude_limited when Claude Code hit its limit or was refused.
-  local api_mode="${2:-}" eng_name="claude" slot_key="claude" model out raw err until_ts now_ts lsp_root lsp_dir lsp_args=()
+  local api_mode="${2:-}" eng_name="claude" slot_key="claude" model out raw err until_ts now_ts lsp_root lsp_dir lsp_args=() stream_args=()
   local -a auth_env=(-u ANTHROPIC_API_KEY -u ANTHROPIC_IDENTITY_TOKEN_FILE -u ANTHROPIC_ORGANIZATION_ID -u ANTHROPIC_SERVICE_ACCOUNT_ID -u ANTHROPIC_FEDERATION_RULE_ID -u ANTHROPIC_WORKSPACE_ID)
   if [ "$api_mode" = api ]; then
     eng_name="claude-api"; slot_key="claude-api"
@@ -887,13 +912,16 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
   # Isolated (the default, see $iso): settings of the user level only (not those of the project directory)
   # and only the MCP servers of --mcp-config (none)
   otel_env_for "$task" "$model"
+  stream_args=(--output-format json)
+  if [ "$api_mode" != api ] && [ "$(pick CLAUDE_USAGE_STREAM off)" = on ]; then stream_args=(--output-format stream-json --verbose); fi
   "${engine_session[@]}" \
     env "${auth_env[@]}" ${otel_env[@]+"${otel_env[@]}"} CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 FACTORY_LSP_READ_GATE="$lsp_read_gate" FACTORY_TARGETED_TESTS="$targeted_tests" timeout "$(run_seconds)" claude -p --model "$model" ${effort:+--effort "$effort"} --settings /config/claude-settings.json \
     ${lsp_args[@]+"${lsp_args[@]}"} \
-    ${iso:+--setting-sources user --strict-mcp-config} --output-format json < "$prompt_file" > "$raw" 2> "$err" &
+    ${iso:+--setting-sources user --strict-mcp-config} ${stream_args[@]+"${stream_args[@]}"} < "$prompt_file" > "$raw" 2> "$err" &
   wait $!; rc=$?
   stall_guard_stop
   engine_cleanup
+  [ "${stream_args[1]:-}" != stream-json ] || claude_stream_split "$raw"
   {
     if jq -e 'type == "object" and .type == "result"' "$raw" >/dev/null 2>&1; then
       jq -r '.result // ("Claude Code ended without an answer: " + (.subtype // "unknown"))' "$raw"
@@ -1362,12 +1390,13 @@ if [ -d /workspace/out ] && command -v jq >/dev/null 2>&1; then
   fi
   jq -cn --arg task "$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')" --arg engine "$engine" --arg bug "$bug" --arg err "$err_tail" --arg route "$route_reason" \
     --arg ea "$effort_arm" --arg fb "$fallback" --argjson rc "${rc:-0}" --argjson s "$(( $(date +%s) - t0 ))" --arg tr "$transient" --argjson ra "${retry_after:-0}" \
-    --argjson tok "${tok:-null}" \
+    --argjson tok "${tok:-null}" --arg mh5 "${max_h5:-}" --arg md7 "${max_d7:-}" \
     --argjson tools "$tools_json" \
     --args '{task: $task, engine: $engine, ran: $ARGS.positional, rc: $rc, s: $s}
       + (if $ea != "" then {effort: $ea} else {} end) + (if $fb != "" then {fallback: $fb} else {} end) + (if $bug != "" then {bug: true} else {} end)
       + (if $tok != null and $tok.t > 0 then {tok: ($tok | del(.usd)), usd: ($tok.usd * 10000 | round / 10000)} else {} end)
       + (if $tools != null then {tools: $tools} else {} end)
+      + (if $mh5 != "" or $md7 != "" then {max: ((if $mh5 != "" then {h5: ($mh5 | tonumber)} else {} end) + (if $md7 != "" then {d7: ($md7 | tonumber)} else {} end))} else {} end)
       + (if $tr != "" then {transient: $tr} else {} end) + (if $ra > 0 then {retry_after_s: $ra} else {} end)
       + (if $err != "" then {err: $err} else {} end) + (if $route != "" then {route: $route} else {} end)' \
     "${ran[@]}" >> /workspace/out/agent-tasks.jsonl 2>/dev/null || true
