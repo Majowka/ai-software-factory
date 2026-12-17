@@ -264,7 +264,7 @@ grep -q abcdefgh12345678 <<<"$l" && fail "token in the run log line: $l"
 [ "$(jq -c '.tools.bash_reads' <<<"$l")" = 0 ] || fail "curl counted as a file read: $l"
 ok "tokens in bash commands are redacted"
 # OpenCode starts no language server unless `lsp` is true (opencode.ai/docs/lsp: "If `lsp` is omitted, all LSP servers are disabled")
-key opencode.json | jq -e '.lsp == true and .permission.lsp == "allow"' >/dev/null || fail "opencode.json: lsp is not enabled"
+key opencode.json | jq -e '.lsp.typescript.command[0] == "typescript-language-server" and .lsp.typescript.initialization.tsserver.path == "/opt/factory/typescript/lib" and .permission.lsp == "allow"' >/dev/null || fail "opencode.json: typescript LSP override missing"
 ok "opencode.json enables the language servers"
 # Claude Code gets the LSP plugins of the image (--plugin-dir) and may call the LSP tool
 key claude-settings.json | jq -e '.permissions.allow | index("LSP") != null' >/dev/null || fail "claude-settings.json: LSP not allowed"

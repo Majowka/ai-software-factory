@@ -877,7 +877,7 @@ spec:
           # Tools of the whole run (sums over the agent lines; the per-agent `tools` are shrunk away below when the summary is too big, but
           # these four numbers always stay, so lsp use and refusals are measurable for runs with many agent tasks): {n, lsp, waits, denied}
           tools="$(jq -c '[.[] | select(.tools != null) | .tools] | if length == 0 then null else
-            {n: (map(.n // 0) | add), lsp: (map(.by.lsp // 0) | add), waits: (map(.waits // 0) | add), denied: (map(.denied // 0) | add)} end' <<<"$agents" 2>/dev/null || echo null)"
+            {n: (map(.n // 0) | add), lsp: (map(.lsp_ok // .by.lsp // 0) | add), lsp_calls: (map(.by.lsp // 0) | add), waits: (map(.waits // 0) | add), denied: (map(.denied // 0) | add)} end' <<<"$agents" 2>/dev/null || echo null)"
           # Diff gate of publish (factory_diff_gate, observe): a closed set only, anything else is dropped
           dg="$(jq -c 'select(.mode | IN("off", "observe", "enforce"))
             | {mode, reasons: ([.reasons[]? | select(IN("factory", "protected", "classB", "count", "gate"))] | unique),
@@ -941,7 +941,7 @@ spec:
           shrink() { local n; if n="$(printf '%s' "$summary" | jq -c "$1" 2>/dev/null)" && [ -n "$n" ]; then summary="$n"; fi; }  # a failed step keeps the summary as it is
           if [ "$(size)" -gt 2100 ]; then
             shrink '.agents |= map((if (.fallback | type) == "string" then .fallback |= .[0:60] else . end) | (if (.ran | type) == "array" then .ran |= map(if type == "string" then .[0:40] else . end) else . end)
-              | (if .tools then .tools |= {n, by: {lsp: (.by.lsp // 0)}, waits: (.waits // 0), denied: (.denied // 0)} else . end))'
+              | (if .tools then .tools |= {n, lsp_ok, by: {lsp: (.by.lsp // 0)}, waits: (.waits // 0), denied: (.denied // 0)} else . end))'
           fi
           if [ "$(size)" -gt 2100 ]; then shrink '([.agents[].task] | index("implement")) as $ix | .agents |= [. as $a | range(0; length) as $j | $a[$j] | (if .tok then .tok |= {t} else . end) | del(.transient, .retry_after_s) | if $j != $ix then del(.tools) else . end]'; fi
           if [ "$(size)" -gt 2100 ]; then shrink 'del(.approach, .gates)'; fi

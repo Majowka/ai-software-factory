@@ -298,7 +298,7 @@ otel_task_event() {
         attributes: [a("event.name"; "factory.task"), a("factory.rc"; $rc), a("factory.duration_s"; $s),
           a("factory.result"; (if $rc == 0 then "ok" elif $rc == 124 then "timeout" else "fail" end)),
           a("factory.bash.test"; $c.test), a("factory.bash.build"; $c.build), a("factory.bash.read"; $c.read), a("factory.bash.other"; $c.other),
-          a("factory.tools.total"; ($tools.n // 0)), a("factory.tools.lsp"; ($tools.by.lsp // 0)), a("factory.tools.denied"; ($tools.denied // 0))]}]}]}]}' \
+          a("factory.tools.total"; ($tools.n // 0)), a("factory.tools.lsp"; ($tools.lsp_ok // $tools.by.lsp // 0)), a("factory.tools.lsp_calls"; ($tools.by.lsp // 0)), a("factory.tools.denied"; ($tools.denied // 0))]}]}]}]}' \
     2>/dev/null | curl -sS -o /dev/null --connect-timeout 2 --max-time 3 -X POST -H 'Content-Type: application/json' --data-binary @- \
       "${FACTORY_OTLP_ENDPOINT%/}/v1/logs" >/dev/null 2>&1 || true
 }
@@ -403,9 +403,10 @@ tool_calls_opencode() { # <ms>
   [ -f "$db" ] || return 0
   oc_iso 60 db "select json_extract(data,'\$.tool') as tool, json_extract(data,'\$.state.status') as st, json_extract(data,'\$.state.input') as input,
     (json_extract(data,'\$.state.time.end') - json_extract(data,'\$.state.time.start')) as ms,
-    length(json_extract(data,'\$.state.output')) as ob
+    length(json_extract(data,'\$.state.output')) as ob,
+    substr(json_extract(data,'\$.state.output'), 1, 120) as head
     from part where json_extract(data,'\$.type') = 'tool' and time_created >= ${1} order by time_created" --format json 2>/dev/null \
-    | jq -c "${tool_args}"' .[]? | select(type == "object" and (.tool | type) == "string") | {tool, st, ms, ob, a: (.input | sm)}' >> "$tools_file" 2>/dev/null || true
+    | jq -c "${tool_args}"' .[]? | select(type == "object" and (.tool | type) == "string") | {tool, st, ms, ob, a: (.input | sm), emp: (.st == "error" or ((.head // "") | test("^\\s*(\\[\\s*\\]|\\{\\s*\\}|null|No LSP server|No results|No symbols|No references|No definition|No diagnostics)"; "i")) or ((.ob // 1) == 0))}' >> "$tools_file" 2>/dev/null || true
 }
 tool_calls_claude() { # <marker file older than the run>
   local f
@@ -418,7 +419,7 @@ tool_calls_claude() { # <marker file older than the run>
       | select(test("has been denied|requested permissions|not allowed here|Not edited:|Do not retry this command|hook.{0,20}(denied|blocked)"; "i")) | {d: 1, id: $id}' "$f" >> "$denied_file" 2>/dev/null || true
   done < <(find "$HOME/.claude/projects" -name '*.jsonl' -newer "$1" 2>/dev/null)
 }
-# tool_summary: {n, by: {tool: count}, out_chars: {tool: characters of the results kept in the context (OpenCode only)}, bash_reads (bash commands that START with a print of file parts: sed -n, cat, head, tail, nl, od; a filter after a pipe is not one, nor is a write: a redirect or heredoc into a file), bash_read_ex (the first 3 of them, 70 characters each), reads: [{f, n}] (files with a repeated read: a read whose offset/limit range overlaps an earlier read of the same file, so other ranges of one file are not repeats; n = 1 + its repeated reads, so n - 1 counts them; at most 3, the last 50 characters of the path: the summary of record-run must fit in about 2100 B escaped: the termination message of a container is 2457 B, see tekton/task-record-run.yaml)} of tools_file, or null
+# tool_summary: {n, by: {tool: count} (lsp = all calls, also failed and empty ones), lsp_ok (lsp calls with a non-empty result; Claude Code: all calls, its result is not kept), lsp_empty (error, [], "No LSP server available"), out_chars: {tool: characters of the results kept in the context (OpenCode only)}, bash_reads (bash commands that START with a print of file parts: sed -n, cat, head, tail, nl, od; a filter after a pipe is not one, nor is a write: a redirect or heredoc into a file), bash_read_ex (the first 3 of them, 70 characters each), reads: [{f, n}] (files with a repeated read: a read whose offset/limit range overlaps an earlier read of the same file, so other ranges of one file are not repeats; n = 1 + its repeated reads, so n - 1 counts them; at most 3, the last 50 characters of the path: the summary of record-run must fit in about 2100 B escaped: the termination message of a container is 2457 B, see tekton/task-record-run.yaml)} of tools_file, or null
 tool_summary() {
   [ -s "$tools_file" ] || { echo null; return; }
   # Reads: the Read calls and the line ranges that bash prints (sed -n 'A,Bp' file, cat / head / tail / nl file = the whole file) in the order of the
@@ -441,6 +442,7 @@ tool_summary() {
     | ($ev | reduce .[] as $r ({seen: [], rep: []}; (if any(.seen[]; .f == $r.f and .s < $r.e and $r.s < .e) then .rep += [$r.f] else . end) | .seen += [$r]) | .rep) as $rep
     | {n: length, by: (group_by(.tool) | map({(.[0].tool): length}) | add),
     out_chars: ([.[] | select(.ob != null)] | group_by(.tool) | map({(.[0].tool): (map(.ob) | add)}) | add),
+    lsp_ok: ([.[] | select(.tool == "lsp" and (.emp | not))] | length), lsp_empty: ([.[] | select(.tool == "lsp" and .emp)] | length),
     bash_reads: ([.[] | select(.tool == "bash" and isread) ] | length),
     bash_read_ex: ([.[] | select(.tool == "bash" and isread) | (.a.c | .[0:70])] | .[0:3]),
     reads: ($rep | group_by(.) | map(. as $f | {f: (.[0] | .[-50:]), n: (length + 1)}) | sort_by(-.n) | .[0:3]),
@@ -1346,7 +1348,7 @@ fi
 # wall time in seconds (queue for an LLM slot included).
 tools_json="$(tool_summary)"
 # Status comment: how the task found the code (tool calls, lsp calls, bash calls that print file parts); fail-open
-tools_note="$(jq -r 'if . == null or .n == null then "" else "\(.n) tool calls · lsp \(.by.lsp // 0) · bash file reads \(.bash_reads // 0) · refused \(.denied // 0) · waits \(.waits // 0)" end' <<<"${tools_json:-null}" 2>/dev/null || true)"
+tools_note="$(jq -r 'if . == null or .n == null then "" else "\(.n) tool calls · lsp \(.lsp_ok // .by.lsp // 0)/\(.by.lsp // 0) · bash file reads \(.bash_reads // 0) · refused \(.denied // 0) · waits \(.waits // 0)" end' <<<"${tools_json:-null}" 2>/dev/null || true)"
 [ -z "$tools_note" ] || run_note "tools-${t_note}" "$tools_note"
 if [ -d /workspace/out ] && command -v jq >/dev/null 2>&1; then
   # tok: tokens of the task's engine calls (i input, o output, r reasoning, cr cache read, cw cache write, t total), usd: cost the engine reports
