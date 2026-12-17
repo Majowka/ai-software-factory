@@ -271,9 +271,12 @@ llm_spend_pct() {
 }
 # claude_api_budget_spent: the monthly claude-api budget is used up (100 % in Lease claude-api-spend, written only by a live
 # claude-api-budget job, never with its DRY_RUN=true) and routing.env lets the subscription take over (CLAUDE_API_SPENT_ENGINE=claude;
-# empty = off).
+# empty = off). It also holds while Lease llm-block-claude-api is active: the provider itself refused claude-api ("You have reached your
+# specified API usage limits"), which can come before our counter reaches 100 % (2026-12-17: 98.4 % by our count, the Anthropic
+# limit was reached; every task then went claude-api -> OpenCode -> agy, both used up, and never to the subscription).
 claude_api_budget_spent() {
-  grep -qE '^CLAUDE_API_SPENT_ENGINE=claude[[:space:]]*$' "${AGENT_CONFIG_DIR:-/config}/routing.env" 2>/dev/null && [ "$(llm_spend_pct)" -ge 100 ]
+  grep -qE '^CLAUDE_API_SPENT_ENGINE=claude[[:space:]]*$' "${AGENT_CONFIG_DIR:-/config}/routing.env" 2>/dev/null || return 1
+  [ "$(llm_spend_pct)" -ge 100 ] || [ "$(llm_block_until claude-api)" -gt "$(date +%s)" ]
 }
 # llm_block_set <engine> <until epoch> <reason>: reports the engine's usage limit used up until then. Agents do not
 # write Lease llm-block-<engine>: the report goes to the run note of the pod (annotation ai-factory/quota-<engine> =
