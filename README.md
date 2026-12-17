@@ -915,7 +915,7 @@ never run next to another run of the same task. A holder whose run is missing fr
 (`TASK_LEASE_STALE_SECONDS`, 3h30m) is given back whatever its run shows. Runs that were already active when the Leases came take theirs in the
 first round. The Lease also counts the task's automatic resumes (annotation `ai-factory/resumes`): at most
 `RUN_RESUME_MAX` (2) over all its runs, each resumed run counted once (annotation `ai-factory/resumed-runs`) and taken
-back when it could not be created. A Lease without a holder and without runs is deleted after 30 days
+back when it could not be created. A resume after a used-up usage limit is not counted (see Auto-resume). A Lease without a holder and without runs is deleted after 30 days
 (`TASK_LEASE_IDLE_SECONDS`) only when its task is `ai:done` or `ai:backlog` (annotation `ai-factory/mirror`), and its
 resume count starts over; a task in `ai:needs-human`, `ai:review`, `ai:merge` or any other state keeps its Lease (outcome,
 human move, accepted SHA, budget and resumes live there). A started run gets label `ai-factory/task` (the Lease
@@ -1112,7 +1112,9 @@ verify (build and test of repository code) steps, because a prompt-injected agen
 
 **Auto-resume.** A run of `issue-agent`, `issue-comment-agent` or `pr-comment-agent` (`RUN_RESUME_PIPELINES`) that
 failed on a cause that may pass is started again from the beginning, at most `RUN_RESUME_MAX` (2) times per request,
-after `RUN_RESUME_BACKOFF` (300, then 1200 seconds). Transient causes: the pod was evicted or preempted or its node went
+after `RUN_RESUME_BACKOFF` (300, then 1200 seconds). A used-up usage limit (class `quota`) is a wait, not a failure:
+these resumes are counted apart (label `ai-factory/resume-quota`, at most `RUN_RESUME_QUOTA_MAX` (10) per request),
+use up neither `RUN_RESUME_MAX` nor the task's resumes, and stop only when the task is over its budget. Transient causes: the pod was evicted or preempted or its node went
 away (DiskPressure), the image could not be pulled, and in the last agent task the provider's rate limit after all
 retries, a provider outage (5xx, connection errors) or the liveness guard. Not transient: a timeout (another try ends
 the same way), a cancel, a failed build or an agent that made no changes, and anything after a push or a pull request.
