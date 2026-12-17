@@ -175,6 +175,8 @@ case "$task" in FIX|CI_FIX) [ -n "$free_size" ] || free_size="S" ;; esac
 # pr-comment-agent (`@ai fix`, conflicts, review remarks) runs the task `implement` on an existing pull request: it sets
 # AGENT_FREE_UNSIZED=1, the same rule applies (no size = S).
 [ -n "$free_size" ] || [ -z "${AGENT_FREE_UNSIZED:-}" ] || free_size="S"
+# The plan was not possible (plan_unavailable_skip: every engine of the plan used up): an unsized implement counts as S, so the free model can write it
+case "$task" in IMPLEMENT) [ -n "$free_size" ] || [ ! -e /workspace/out/plan-unavailable ] || free_size="S" ;; esac
 if [ -n "$labels" ]; then
   t="$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')"
   # opencode-free (a free model) only for the tasks that write code, not urgent ones by the person's choice: never the

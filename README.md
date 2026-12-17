@@ -1110,6 +1110,11 @@ Tasks with a fixed engine and no fallback (`AGENT_NO_FALLBACK=1`, such as the in
 fail on a usage limit. The login (`AGY_AUTH`) is given to the steps that run the implementing agent, not to the review or the
 verify (build and test of repository code) steps, because a prompt-injected agent or a repository build can read it.
 
+**Plan not possible.** When no engine can take the plan step (Claude, claude-api, OpenCode and agy all used up, exit 75) and
+`PLAN_UNAVAILABLE_SKIP=on` (routing.env), a run of `issue-agent` / `issue-comment-agent` on a repository of `FREE_DEFAULT_REPOS`
+and not of size L goes on without a plan (`plan_unavailable_skip`, plan-spec.sh) and the free model implements it as size S
+(marker `plan-unavailable`). Elsewhere the step fails and the run is resumed after the reset, as before. `PLAN_UNAVAILABLE_SKIP=off` turns it off.
+
 **Auto-resume.** A run of `issue-agent`, `issue-comment-agent` or `pr-comment-agent` (`RUN_RESUME_PIPELINES`) that
 failed on a cause that may pass is started again from the beginning, at most `RUN_RESUME_MAX` (2) times per request,
 after `RUN_RESUME_BACKOFF` (300, then 1200 seconds). A used-up usage limit (class `quota`) is a wait, not a failure:

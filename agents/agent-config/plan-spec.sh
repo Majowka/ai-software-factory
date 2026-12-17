@@ -351,6 +351,23 @@ plan_skip_small() {
   [ "$rc" = 0 ] && [ "$size" = s ] || return 1
   ! is_bug
 }
+# plan_unavailable_skip: the plan engine is used up (agent-run.sh exit 75: Claude, claude-api, OpenCode and agy all refused, 2026-12-17) and
+# PLAN_UNAVAILABLE_SKIP=on (routing.env): the run goes on without a plan instead of failing, when the repository is in FREE_DEFAULT_REPOS
+# (the free model can still write the code) and the task is not size L. Leaves ${PLAN_OUT:-/workspace/out}/plan-unavailable, which
+# agent-run.sh reads: an unsized implement then counts as size S for the free default. 0 = go on without a plan, 1 = fail the step as before.
+plan_unavailable_skip() {
+  local f="${AGENT_CONFIG_DIR:-/config}/routing.env" flag repos size rc=0
+  flag="$(sed -n 's/^PLAN_UNAVAILABLE_SKIP=["'"'"']\{0,1\}\([A-Za-z]*\).*/\1/p' "$f" 2>/dev/null | tail -n 1)"
+  [ "$flag" = on ] || return 1
+  repos="$(sed -n 's/^FREE_DEFAULT_REPOS=["'"'"']\{0,1\}\([^"'"'"']*\).*/\1/p' "$f" 2>/dev/null | tail -n 1 | tr ',' ' ')"
+  repos=" ${repos,,} "; [[ "$repos" == *" ${REPO_FULL_NAME:-/} "* || "$repos" == *" ${REPO_FULL_NAME,,} "* ]] || return 1
+  if declare -F factory_size >/dev/null; then
+    size="$(factory_size 2>/dev/null | cut -d' ' -f1 | tr -d '\r')" || rc=$?
+    [ "$rc" = 0 ] || return 1
+    [ "$size" != l ] || return 1
+  fi
+  mkdir -p "${PLAN_OUT:-/workspace/out}" 2>/dev/null && : > "${PLAN_OUT:-/workspace/out}/plan-unavailable" || return 1
+}
 # agent_no_plan_context [spec file]: context added to the implement prompt when the plan step produced no plan.md
 # (for example skipped for size S): the triage spec when present, and earlier run failures of the task.
 agent_no_plan_context() {

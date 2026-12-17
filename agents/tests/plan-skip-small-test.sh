@@ -85,4 +85,31 @@ for name in ("issue-agent", "issue-comment-agent"):
 print("ok   issue-agent and issue-comment-agent skip plan on size S non-bug and keep fallback context")
 PY
 
+# 3. plan_unavailable_skip: a plan no engine can take does not fail the run (free repository, not size L, flag on)
+printf 'FREE_DEFAULT_REPOS=Majowka/mesh-manager\nPLAN_UNAVAILABLE_SKIP=on\n' > "$w/cfg/routing.env"
+export PLAN_OUT="$w/out" REPO_FULL_NAME=Majowka/mesh-manager
+unskip() { rm -rf "$PLAN_OUT"; plan_unavailable_skip; }
+export FACTORY_CONFIG="$(bundle "m human" '["enhancement"]')
+"; FACTORY_CONFIG="$(tr -d '\r' <<<"$FACTORY_CONFIG")"
+unskip && [ -e "$PLAN_OUT/plan-unavailable" ] && ok "size m, free repository, flag on -> no plan, marker written" || fail "m unavailable"
+export FACTORY_CONFIG="$(bundle "l human" '["enhancement"]')
+"; FACTORY_CONFIG="$(tr -d '\r' <<<"$FACTORY_CONFIG")"
+unskip && fail "size l skipped" || ok "size l -> the step fails as before"
+export FACTORY_CONFIG="$(bundle "m human" '["enhancement"]')
+"; FACTORY_CONFIG="$(tr -d '\r' <<<"$FACTORY_CONFIG")"
+REPO_FULL_NAME=Majowka/other unskip && fail "other repository skipped" || ok "repository outside FREE_DEFAULT_REPOS -> the step fails as before"
+printf 'FREE_DEFAULT_REPOS=Majowka/mesh-manager\nPLAN_UNAVAILABLE_SKIP=off\n' > "$w/cfg/routing.env"
+unskip && fail "flag off skipped" || ok "flag off -> the step fails as before"
+python3 - "$repo_root" <<'PY' || fails=$((fails + 1))
+import sys, yaml
+root = sys.argv[1]
+for name in ("issue-agent", "issue-comment-agent"):
+    p = yaml.safe_load(open(f"{root}/tekton/pipeline-{name}.yaml"))
+    task = next(t for t in p["spec"]["tasks"] if t.get("taskSpec") and any(s["name"] == "plan" for s in t["taskSpec"]["steps"]))
+    plan = next(s for s in task["taskSpec"]["steps"] if s["name"] == "plan")["script"]
+    assert "75) if plan_unavailable_skip; then" in plan, name
+print("ok   issue-agent and issue-comment-agent call plan_unavailable_skip on exit 75")
+PY
+grep -q 'plan-unavailable' "$repo_root/agents/agent-config/agent-run.sh" && ok "agent-run.sh reads the marker" || fail "agent-run.sh marker"
+
 [ "$fails" = 0 ] && echo "all tests passed" || { echo "$fails test(s) failed"; exit 1; }
