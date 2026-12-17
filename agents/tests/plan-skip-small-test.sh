@@ -98,6 +98,14 @@ unskip && fail "size l skipped" || ok "size l -> the step fails as before"
 export FACTORY_CONFIG="$(bundle "m human" '["enhancement"]')
 "; FACTORY_CONFIG="$(tr -d '\r' <<<"$FACTORY_CONFIG")"
 REPO_FULL_NAME=Majowka/other unskip && fail "other repository skipped" || ok "repository outside FREE_DEFAULT_REPOS -> the step fails as before"
+# the size cannot be read (no bundle, tampered bundle): fail closed, the step fails as before
+( unset FACTORY_CONFIG; unskip ) && fail "no FACTORY_CONFIG skipped" || ok "size cannot be read (no bundle) -> the step fails as before"
+export FACTORY_CONFIG="$(bundle "m human" '["enhancement"]')
+"; FACTORY_CONFIG="$(tr -d '\r' <<<"$FACTORY_CONFIG")"
+echo "tampered" >> "$FACTORY_BUNDLE_DIR/size"
+unskip && fail "tampered bundle skipped" || ok "tampered size bundle -> the step fails as before"
+export FACTORY_CONFIG="$(bundle "m human" '["enhancement"]')
+"; FACTORY_CONFIG="$(tr -d '\r' <<<"$FACTORY_CONFIG")"
 printf 'FREE_DEFAULT_REPOS=Majowka/mesh-manager\nPLAN_UNAVAILABLE_SKIP=off\n' > "$w/cfg/routing.env"
 unskip && fail "flag off skipped" || ok "flag off -> the step fails as before"
 python3 - "$repo_root" <<'PY' || fails=$((fails + 1))

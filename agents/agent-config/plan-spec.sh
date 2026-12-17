@@ -365,6 +365,7 @@ plan_unavailable_skip() {
     # shellcheck source=/dev/null
     source "${AGENT_CONFIG_DIR:-/config}/regression-test.sh" 2>/dev/null || return 1
   fi
+  [ -n "${FACTORY_CONFIG:-}" ] || return 1   # no factory configuration bundle: the size cannot be known, fail closed
   size="$(factory_size 2>/dev/null | cut -d' ' -f1 | tr -d '\r')" || rc=$?
   [ "$rc" = 0 ] && [ "$size" != l ] || return 1
   mkdir -p "${PLAN_OUT:-/workspace/out}" 2>/dev/null && : > "${PLAN_OUT:-/workspace/out}/plan-unavailable" || return 1
