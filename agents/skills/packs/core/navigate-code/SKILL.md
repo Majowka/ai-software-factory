@@ -41,6 +41,8 @@ operation, even when it ignores them (send 1 and 1).
 3. Following a call: `goToDefinition` instead of grepping the name through the repository.
 4. After you edit a file, a new `documentSymbol` gives the new ranges; do not trust line numbers from before the edit.
 5. Read with the `read` tool (`offset`, `limit`), never twice the same range: write down what you learned.
+   Several ranges or files: send several `read` calls in the same turn (they run in parallel) instead of one `sed -n` or `cat` chain
+   that is refused.
 6. Use grep for text that is not a symbol (a log message, a string, a config key, a file name), and for languages
    without a language server (shell, YAML, Markdown).
 
