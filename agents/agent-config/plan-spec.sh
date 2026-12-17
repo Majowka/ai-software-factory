@@ -356,7 +356,7 @@ plan_skip_small() {
 # (the free model can still write the code) and the task is not size L. Leaves ${PLAN_OUT:-/workspace/out}/plan-unavailable, which
 # agent-run.sh reads: an unsized implement then counts as size S for the free default. 0 = go on without a plan, 1 = fail the step as before.
 plan_unavailable_skip() {
-  local f="${AGENT_CONFIG_DIR:-/config}/routing.env" flag repos size rc=0
+  local f="${AGENT_CONFIG_DIR:-/config}/routing.env" flag repos size rc=0 lease out
   flag="$(sed -n 's/^PLAN_UNAVAILABLE_SKIP=["'"'"']\{0,1\}\([A-Za-z]*\).*/\1/p' "$f" 2>/dev/null | tail -n 1)"
   [ "$flag" = on ] || return 1
   repos="$(sed -n 's/^FREE_DEFAULT_REPOS=["'"'"']\{0,1\}\([^"'"'"']*\).*/\1/p' "$f" 2>/dev/null | tail -n 1 | tr ',' ' ')"
@@ -368,7 +368,14 @@ plan_unavailable_skip() {
   [ -n "${FACTORY_CONFIG:-}" ] || return 1   # no factory configuration bundle: the size cannot be known, fail closed
   size="$(factory_size 2>/dev/null | cut -d' ' -f1 | tr -d '\r')" || rc=$?
   [ "$rc" = 0 ] && [ "$size" != l ] || return 1
-  mkdir -p "${PLAN_OUT:-/workspace/out}" 2>/dev/null && : > "${PLAN_OUT:-/workspace/out}/plan-unavailable" || return 1
+  # An empty size is only "unsized" when the task Lease was read (ok) or is absent: a Lease read error (task.lease "error" in config.json of the
+  # bundle; factory_size above checked its digest) leaves the size out, and a task sized l must not get the default (the digest of the bundle is checked by `file`)
+  lease="$(jq -r '.task.lease // empty' "${FACTORY_BUNDLE_DIR:-/workspace/factory}/config.json" 2>/dev/null)" || return 1
+  [ -n "$size" ] || case "$lease" in ok|absent) ;; *) return 1 ;; esac
+  # What the failed attempt left (a plan.md written before the quota ran out) is not a plan: the callers go on without one
+  out="${PLAN_OUT:-/workspace/out}"
+  rm -f "$out/plan.md" "$out/plan.json" "$out/questions.md" "$out/plan-json-status" 2>/dev/null
+  mkdir -p "$out" 2>/dev/null && : > "$out/plan-unavailable" || return 1
 }
 # agent_no_plan_context [spec file]: context added to the implement prompt when the plan step produced no plan.md
 # (for example skipped for size S): the triage spec when present, and earlier run failures of the task.

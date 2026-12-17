@@ -17,9 +17,9 @@ source "$w/cfg/regression-test.sh"
 
 bundle() { # SIZE_LINE LABELS_JSON
   python3 - "$repo_root/agents/factory-config" "$FACTORY_BUNDLE_DIR" "$1" "${2:-[]}" <<'PY'
-import json, sys; sys.path.insert(0, sys.argv[1]); import factory_config as fc
+import json, os, sys; sys.path.insert(0, sys.argv[1]); import factory_config as fc
 extra = {"size": sys.argv[3] + "\n"} if sys.argv[3] else None
-print("%s:%s:absent" % ("a" * 40, fc.write_bundle(sys.argv[2], {"status": "absent", "config": {}}, None, json.loads(sys.argv[4]), extra)))
+print("%s:%s:absent" % ("a" * 40, fc.write_bundle(sys.argv[2], {"status": "absent", "config": {}, "task": {"key": "o/r#1", "lease": os.environ.get("TEST_LEASE", "ok"), "files": []}}, None, json.loads(sys.argv[4]), extra)))
 PY
 }
 
@@ -106,6 +106,23 @@ echo "tampered" >> "$FACTORY_BUNDLE_DIR/size"
 unskip && fail "tampered bundle skipped" || ok "tampered size bundle -> the step fails as before"
 export FACTORY_CONFIG="$(bundle "m human" '["enhancement"]')
 "; FACTORY_CONFIG="$(tr -d '\r' <<<"$FACTORY_CONFIG")"
+# unsized task: allowed when the Lease was read (ok) or is absent, refused after a Lease read error (the size may have been l)
+for ls in ok absent; do
+  export FACTORY_CONFIG="$(TEST_LEASE=$ls bundle "" '["enhancement"]')
+"; FACTORY_CONFIG="$(tr -d '\r' <<<"$FACTORY_CONFIG")"
+  unskip && ok "unsized task, Lease $ls -> skip" || fail "unsized, Lease $ls"
+done
+export FACTORY_CONFIG="$(TEST_LEASE=error bundle "" '["enhancement"]')
+"; FACTORY_CONFIG="$(tr -d '\r' <<<"$FACTORY_CONFIG")"
+unskip && fail "Lease read error skipped" || ok "unsized task, Lease read error -> the step fails as before"
+# what the failed attempt left is removed before the marker
+export FACTORY_CONFIG="$(bundle "m human" '["enhancement"]')
+"; FACTORY_CONFIG="$(tr -d '\r' <<<"$FACTORY_CONFIG")"
+rm -rf "$PLAN_OUT"; mkdir -p "$PLAN_OUT"; echo partial > "$PLAN_OUT/plan.md"; echo '{}' > "$PLAN_OUT/plan.json"; echo q > "$PLAN_OUT/questions.md"
+plan_unavailable_skip && [ ! -e "$PLAN_OUT/plan.md" ] && [ ! -e "$PLAN_OUT/plan.json" ] && [ ! -e "$PLAN_OUT/questions.md" ] && [ -e "$PLAN_OUT/plan-unavailable" ] \
+  && ok "partial plan outputs removed before the marker" || fail "partial plan outputs kept"
+# the cheap-plan escalation does not run after an accepted skip
+grep -q 'if \[ -n "\$SPEC" \] && \[ ! -e /workspace/out/plan-unavailable \]; then' "$repo_root/tekton/pipeline-issue-agent.yaml" && ok "issue-agent: no SPEC escalation after a skip" || fail "SPEC escalation after a skip"
 printf 'FREE_DEFAULT_REPOS=Majowka/mesh-manager\nPLAN_UNAVAILABLE_SKIP=off\n' > "$w/cfg/routing.env"
 unskip && fail "flag off skipped" || ok "flag off -> the step fails as before"
 python3 - "$repo_root" <<'PY' || fails=$((fails + 1))
