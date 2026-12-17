@@ -374,6 +374,7 @@ claude_stream_split() { # <stream file>: replaces it by the result event (or by 
     | "\(.rateLimitType) \(.utilization)"' "$f" 2>/dev/null | awk '{ v[$1] = $2 } END { for (k in v) print k, v[k] }')" || rd=""
   while read -r t u; do
     [[ "$u" =~ ^[0-9]+([.][0-9]+)?$ ]] || continue
+    echo "Claude Max usage reading: $t utilization=$u" | tee -a "$log"   # the raw value, to check the fraction / percent guess against real events
     u="$(awk -v u="$u" 'BEGIN { if (u <= 1) u = u * 100; printf "%d", u + 0.5 }')"
     case "$t" in five_hour) max_h5="$u" ;; seven_day) max_d7="$u" ;; esac
   done <<<"$rd"
