@@ -327,10 +327,23 @@ plan_spec_body() {
 # plan_spec_escalate: 0 when the cheap plan must be done again on the default model: no plan, questions, no valid
 # plan.json, low confidence, size L or more than PLAN_SPEC_MAX_FILES files (tests and translation files not counted).
 plan_spec_escalate() {
-  local out="${PLAN_OUT:-/workspace/out}"
-  [ -s "$out/plan.md" ] && [ ! -s "$out/questions.md" ] || return 0
-  ! jq -e --argjson mf "${PLAN_SPEC_MAX_FILES:-6}" '(.size == "S" or .size == "M") and .confidence == "high" and ([(.files // [])[] | tostring | select(test("(\\.test\\.|\\.spec\\.|__tests__|/locales/|/i18n/)") | not)] | length <= $mf)' \
-    "$out/plan.json" >/dev/null 2>&1
+  local out="${PLAN_OUT:-/workspace/out}" reason
+  reason="$(plan_spec_escalate_reason)"
+  # The run log (record-run, field plan_esc): `kept` or the closed-set reason of the escalation, never text of the plan
+  printf '%s\n' "${reason:-kept}" > "$out/plan-spec" 2>/dev/null || true
+  [ -n "$reason" ]
+}
+# plan_spec_escalate_reason: prints why the cheap plan is not enough (closed set: no_plan, questions, no_json, low_confidence, size_l,
+# files) and nothing when it is. The first reason in this order wins.
+plan_spec_escalate_reason() {
+  local out="${PLAN_OUT:-/workspace/out}" f="${PLAN_OUT:-/workspace/out}/plan.json"
+  [ -s "$out/plan.md" ] || { echo no_plan; return 0; }
+  [ ! -s "$out/questions.md" ] || { echo questions; return 0; }
+  jq -e 'type == "object"' "$f" >/dev/null 2>&1 || { echo no_json; return 0; }
+  jq -e '.confidence == "high"' "$f" >/dev/null 2>&1 || { echo low_confidence; return 0; }
+  jq -e '.size == "S" or .size == "M"' "$f" >/dev/null 2>&1 || { echo size_l; return 0; }
+  jq -e --argjson mf "${PLAN_SPEC_MAX_FILES:-6}" '[(.files // [])[] | tostring | select(test("(\\.test\\.|\\.spec\\.|__tests__|/locales/|/i18n/)") | not)] | length <= $mf' "$f" >/dev/null 2>&1 || { echo files; return 0; }
+  return 0
 }
 # plan_spec_floor: the cheap plan's size S is recorded as M: the size routes implementation and review, and a cheap
 # estimate never routes below what the default plan would mostly give.

@@ -130,6 +130,8 @@ if [ "$VERDICT" = "approve" ] && [ -s "$w/open-threads.md.threads.json" ] \
 fi
 INLINE="$(jq '[.findings[] | select(.inline)] | length' "$w/findings.json")"
 echo "Findings: $(jq '.findings | length' "$w/findings.json") (blocker ${BLOCKERS}, major ${MAJORS}), ${INLINE} on diff lines, verdict ${VERDICT}"
+# For the run log (record-run, field rv): the verdict and the number of blockers and majors only, no text of the review
+mkdir -p "$w/out" 2>/dev/null && printf '%s %s %s\n' "$VERDICT" "$BLOCKERS" "$MAJORS" > "$w/out/review-result" 2>/dev/null || true
 
 # approve-gate of the image: class of the pull request (A allowlist, B protected paths, C the rest) and the deterministic
 # checks of an approval. Only for REVIEW_ADVICE_REPOS. Fail-closed: when it cannot decide, the class is B (no auto-merge,

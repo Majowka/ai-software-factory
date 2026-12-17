@@ -32,6 +32,26 @@ j M '"a"' low; plan_spec_escalate || fail "low confidence must escalate"
 j L '"a"'; plan_spec_escalate || fail "size L must escalate"
 j M '"a"'; echo q > "$t/questions.md"; plan_spec_escalate || fail "questions must escalate"; rm "$t/questions.md"
 echo "plan-spec-body-test: escalation ok"
+# The reason goes to out/plan-spec (closed set, run log field plan_esc)
+rs() { plan_spec_escalate; head -n 1 "$t/plan-spec"; }
+j S '"a"'; [ "$(rs)" = kept ] || fail "reason kept: $(rs)"
+j M '"a","b","c","d","e","f","g"'; [ "$(rs)" = files ] || fail "reason files: $(rs)"
+j M '"a"' low; [ "$(rs)" = low_confidence ] || fail "reason low_confidence"
+j L '"a"'; [ "$(rs)" = size_l ] || fail "reason size_l"
+echo q > "$t/questions.md"; [ "$(rs)" = questions ] || fail "reason questions"; rm "$t/questions.md"
+echo '{' > "$t/plan.json"; [ "$(rs)" = no_json ] || fail "reason no_json"
+rm "$t/plan.md"; [ "$(rs)" = no_plan ] || fail "reason no_plan"
+echo "### Implementation plan" > "$t/plan.md"
+# record-run reads both closed sets again
+rr="$root/tekton/task-record-run.yaml"
+grep -q 'plan_esc=.*(kept|no_plan|questions|no_json|low_confidence|size_l|files)' "$rr" || fail "record-run: plan_esc closed set"
+rvx="$(grep -o "rv=\"\$(head -c 60.*" "$rr" | head -n 1)"; [ -n "$rvx" ] || fail "record-run: rv missing"
+for line in "approve 0 0" "request_changes 1 2" "comment 0 3" "bogus 1 1" "approve x 1" "approve 1"; do
+  got="$(printf '%s\n' "$line" | jq -Rc 'split(" ") | select(length == 3 and (.[0] | IN("approve", "comment", "request_changes")) and (.[1] | test("^[0-9]{1,3}$")) and (.[2] | test("^[0-9]{1,3}$"))) | {v: .[0], b: (.[1] | tonumber), m: (.[2] | tonumber)}')"
+  case "$line" in bogus*|"approve x 1"|"approve 1") [ -z "$got" ] || fail "rv accepted: $line";; *) [ -n "$got" ] || fail "rv rejected: $line";; esac
+done
+grep -q 'review-result' "$root/agents/agent-config/review-publish.sh" || fail "review-publish does not write review-result"
+echo "plan-spec-body-test: run log fields ok"
 
 j S '"a"'; plan_spec_floor; [ "$(jq -r .size "$t/plan.json")" = M ] || fail "S not raised to M"
 j M '"a"'; plan_spec_floor; [ "$(jq -r .size "$t/plan.json")" = M ] || fail "M changed"
