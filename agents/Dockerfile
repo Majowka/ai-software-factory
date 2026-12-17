@@ -16,9 +16,10 @@ USER 0
 
 # gcc and glibc-devel: cgo for `go test -race` (verify of Majowka/mesh-manager bridge-go)
 # util-linux-core: setsid, every engine call runs in a session of its own (agent-run.sh, proc-sweep.sh)
-RUN dnf install -y git jq tar gzip gcc glibc-devel util-linux-core \
+# diffutils (diff, cmp) and file: used by agents in runs (transcripts 14-16.12: "command not found")
+RUN dnf install -y git jq tar gzip gcc glibc-devel util-linux-core diffutils file \
     && dnf clean all \
-    && command -v setsid
+    && command -v setsid diff cmp file
 
 # Both agent engines; agent-run.sh (ConfigMap agent-config) picks one per task
 # Pinned, so an image rebuild does not change the engine (stable A/B measurements); bump on purpose.
@@ -49,6 +50,13 @@ RUN curl -fsSL \
     && tar -xzf /tmp/gh.tar.gz -C /tmp \
     && cp /tmp/gh_${GH_VERSION}_linux_amd64/bin/gh /usr/local/bin/gh \
     && rm -rf /tmp/gh*
+
+# ripgrep (rg) z oficjalnego archiwum; agenci OpenCode wołają rg
+ARG RIPGREP_VERSION=15.1.0
+RUN curl -fsSL \
+    "https://github.com/BurntSushi/ripgrep/releases/download/${RIPGREP_VERSION}/ripgrep-${RIPGREP_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+    | tar -xz -C /usr/local/bin --strip-components=1 "ripgrep-${RIPGREP_VERSION}-x86_64-unknown-linux-musl/rg" \
+    && rg --version
 
 # Skaffold (build i deployment aplikacji na Kubernetes)
 ARG SKAFFOLD_VERSION=2.25.0
