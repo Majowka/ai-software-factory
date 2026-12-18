@@ -23,5 +23,7 @@ g 'Failed checks:\n\n### Maintainer Review & Assignee Gate: failure (github-acti
 r 'Failed checks:\n\n### Frontend: failure (github-actions)\nLast lines:\nerror: RPC failed; curl 18 transfer closed\nfatal: early EOF\n' && ok "git fetch RPC failure" || bad "rpc"
 r 'Failed checks:\n\n### build: failure (github-actions)\ngzip: stdin: unexpected end of file\n' && ok "truncated archive" || bad "eof"
 r 'Failed checks:\n\n### lint: failure (github-actions)\nscript.sh: line 9: syntax error: unexpected end of file\n' && bad "bash syntax error" || ok "bash syntax error stays code"
+r 'Failed checks:\n\n### OpenWRT: failure (github-actions)\n> [!NOTE]\n> Known problem of the repository CI, most likely\n\n### Bridge Platform Gate: failure (github-actions)\nneeds OpenWRT\n' && ok "aggregate gate ignored next to a known flaky job" || bad "gate skip"
+r 'Failed checks:\n\n### Bridge Platform Gate: failure (github-actions)\nneeds OpenWRT\n' && bad "gate alone" || ok "aggregate gate alone is not infra"
 printf '' > "$w/r.md"; ci_report_infra "$w/r.md" && bad "empty" || ok "empty report: not infra"
 exit $fail
