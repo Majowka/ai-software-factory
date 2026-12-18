@@ -519,7 +519,7 @@ outcomes_tick() {
 
 # quota_tick: a used-up usage limit reported by an agent (annotation ai-factory/quota-<engine> = "<until epoch> <reason>"
 # on its run-note Lease; agents do not write llm-block-*) becomes Lease llm-block-<engine> (annotation ai-factory/until),
-# through the shared writer llm-block.sh (also used by the dispatcher's OpenCode Go gate), when it reaches further. A reported time in the past is ignored; one more than 8 days ahead (no usage window is longer than a week) is cut to 8 days, so a bogus report cannot block an engine for long.
+# through the shared writer llm-block.sh (also used by the dispatcher's OpenCode Go gate), when it reaches further. A reported time in the past is ignored; one more than 8 days ahead (no usage window is longer than a week) is cut to 8 days (claude-api: 35, its monthly budget limit), so a bogus report cannot block an engine for long.
 quota_tick() {
   local code engine until reason pod cur
   code="$(kapi GET "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases?labelSelector=ai-factory%2Frun-note%3Dtrue" "$STATE/notes.json")"
@@ -529,7 +529,7 @@ quota_tick() {
       | (.value | split(" ")) as $v | ($v[0] | tonumber? // 0) as $u
       # Cut to 8 days, rounded down to the hour: the cut is the same in every tick of that hour, so the block is not
       # rewritten (pushed on by a minute) every tick
-      | select($u > $now) | (if $u > $now + 8 * 86400 then (($now + 8 * 86400) / 3600 | floor) * 3600 else $u end) as $u
+      | select($u > $now) | (if (.key == "ai-factory/quota-claude-api" and $u <= $now + 35 * 86400) then $u elif $u > $now + 8 * 86400 then (($now + 8 * 86400) / 3600 | floor) * 3600 else $u end) as $u
       # Flatten CR/LF in reason/pod: otherwise while read splits the record and feeds junk as engine.
       # Replace whitespace in pod with '-' so `while read -r engine until pod reason` never splits pod into reason.
       | {engine: (.key | ltrimstr("ai-factory/quota-")),
