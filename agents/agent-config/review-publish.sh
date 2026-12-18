@@ -205,7 +205,7 @@ if [ "$MODE" = auto ]; then
     if [ "$ROUND" -le "$AUTO_REVIEW_FIX_ROUNDS" ]; then GATE=fix; else GATE=hold; fi
   fi
   # The verdict is "changes needed" with a verified major remark: the review requests changes, so auto-merge stays off
-  if [ "$GATE" = merge ] && [ "$VERDICT" = "request_changes" ] && [ "$VMAJORS" -gt 0 ]; then GATE=hold; GATE_NOTE=majors; fi
+  if [ "$GATE" = merge ] && [ "$VERDICT" = "request_changes" ] && [ "$VMAJORS" -gt 0 ]; then GATE=hold; [ "$GATE_NOTE" = gatefail ] || GATE_NOTE=majors; fi
   # Class B (protected paths): a person decides, whatever the review says. A fix round for blockers still runs.
   if [ "$GATE" = merge ] && [ "$CLASS" = B ]; then GATE=hold; [ "$GATE_NOTE" = gatefail ] || GATE_NOTE=protected; fi
   # Factory configuration (.factory/, read from the default branch): a person merges it, in every repository; in

@@ -225,6 +225,12 @@ new_fix verified-major
 echo '{"verdict": "request_changes", "findings": [{"severity": "major", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "missing test"}]}' > "$w/out/review.json"
 publish auto
 check "auto, verdict changes needed with a verified major: REQUEST_CHANGES, auto-merge off" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = REQUEST_CHANGES ] && ! grep -q -- "--auto --merge" "$FIX/calls.log"'
+check "auto, verified major: the review says why auto-merge is off" 'jq -r .body "$FIX"/posted-*reviews.json | grep -q "changes are needed (1 verified major"'
+
+new_fix unverified-major
+echo '{"verdict": "request_changes", "findings": [{"severity": "major", "path": "src/orders.py", "line": 4, "quote": "s -= i.price", "body": "invented"}]}' > "$w/out/review.json"
+publish auto
+check "auto, verdict changes needed with an unverified major: stays COMMENT" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ]'
 
 new_fix invalid
 echo 'not json' > "$w/out/review.json"
