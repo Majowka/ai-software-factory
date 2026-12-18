@@ -7,14 +7,16 @@
 #     YYYY-MM-DD") or the first day of the next month, 00:00 UTC (run-note annotation ai-factory/quota-claude-api; reconcile writes
 #     llm-block-claude-api within a minute and never shortens it)
 #   ok / auth (401, 403, token exchange) / error: only the status, in annotation ai-factory/claude-api-probe of the run-note of this pod
+# The run-note of this pod is deleted by run-status after about 15 min, so the status annotation lasts that long (the job log has it too).
+# To lift a block early (the provider restored access): suspend the CronJob, wait until its run-notes are gone, then delete Lease
+# llm-block-claude-api (and the report of claude-api-budget first, see tekton/cronjob-claude-api-budget.yaml).
 # Environment: PROBE_FROM_PCT (90), DRY_RUN (true: print only), PROBE_MODEL (claude-haiku-5-5), CURL_BIN (curl), CONFIG_DIR (/config).
 set -uo pipefail
 cfg="${CONFIG_DIR:-/config}"
 [ -r "$cfg/run-note.sh" ] && source "$cfg/run-note.sh" || run_note() { :; }
 [ -r "$cfg/llm-slot.sh" ] && source "$cfg/llm-slot.sh"
 export HOME="${HOME:-/tmp}"
-# Costs nothing while the estimate is far from the limit: only from PROBE_FROM_PCT (90) of the monthly budget by our counter, or while
-# the engine is blocked (to see when it works again), does it make the call
+# No call while the estimate is far from the limit: only from PROBE_FROM_PCT (90) of the monthly budget by our counter
 pct="$(llm_spend_pct 2>/dev/null || echo 0)"; [[ "$pct" =~ ^[0-9]+$ ]] || pct=0
 if [ "$pct" -lt "${PROBE_FROM_PCT:-90}" ]; then echo "claude-api probe: spend ${pct}% < ${PROBE_FROM_PCT:-90}%, no call"; exit 0; fi
 probe_out="$(mktemp)"; hdr="$(mktemp)"; trap 'rm -f "$probe_out" "$hdr"' EXIT
@@ -48,6 +50,7 @@ fi
 echo "claude-api probe: ${status} (${call} HTTP ${code:-none})${until_ts:+, refused until $(date -u -d "@${until_ts}" '+%F %H:%M UTC')}"
 [ "$status" = ok ] || [ "$call $code" = "token exchange 200" ] || head -c 400 "$probe_out" | tr '\n' ' ' | sed 's/^/  /'; echo
 [ "${DRY_RUN:-false}" = true ] && { echo "DRY_RUN: nothing written"; exit 0; }
-run_note claude-api-probe "${status} $(date -u +%FT%TZ)"
+# The report first: it matters more than the status
 [ "$status" = refused ] && run_note quota-claude-api "${until_ts} provider refused the probe (specified API usage limits)"
+run_note claude-api-probe "${status} $(date -u +%FT%TZ)"
 exit 0
