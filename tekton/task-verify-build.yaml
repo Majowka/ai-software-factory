@@ -518,6 +518,8 @@ spec:
             nm="${pj%package.json}node_modules"
             [ -d "$nm" ] || continue; [ -e "$review_tree/$nm" ] || ln -s "$(pwd)/$nm" "$review_tree/$nm" 2>/dev/null || true
           done < <(git ls-files -- 'package.json' '*/package.json')
+          # Where this round's answer starts in the log (the log is appended to by every round)
+          review_log_from=$(( $(wc -l < /workspace/self-review.log 2>/dev/null || echo 0) + 1 ))
           ( cd "$review_tree" && exec setsid env AGENT_ROUTE_TAG=SELF bash /config/agent-run.sh review "${review_minutes}m" /workspace/self-review.log - <<<"$REVIEW_PROMPT" ) > /workspace/self-review-run.log 2>&1 &
           review_pid=$!
         }
@@ -531,6 +533,13 @@ spec:
           review_pid=""
           tail -n 5 /workspace/self-review-run.log 2>/dev/null || true
           git worktree remove --force "$review_tree" 2>/dev/null || true
+          # The reviewer sometimes answers with the verdict as text and writes no file (round 2: mm#8123, mm#8151). Take the verdict from
+          # its answer in the log: from the last VERDICT line of this round on, never from an earlier round.
+          if [ ! -s "$OUT/self-review.md" ] && [ -s /workspace/self-review.log ]; then
+            tail -n "+${review_log_from:-1}" /workspace/self-review.log \
+              | awk '{ if (match($0, /^[[:space:]]*VERDICT:[[:space:]]*(ok|fix)/)) { n = 0; found = 1 } if (found) { buf[n++] = $0 } } END { for (i = 0; i < n && i < 200; i++) print buf[i] }' > /workspace/self-review-text.md
+            if [ -s /workspace/self-review-text.md ]; then cp /workspace/self-review-text.md "$OUT/self-review.md"; echo "Self-review gave its verdict as text, not in the file: taken from the answer"; fi
+          fi
           if [ ! -s "$OUT/self-review.md" ]; then echo "Self-review wrote nothing (no auto-merge)"; return 3; fi
           cat "$OUT/self-review.md"
           if ! head -n 3 "$OUT/self-review.md" | grep -qiE '^[[:space:]]*VERDICT:[[:space:]]*(ok|fix)'; then
