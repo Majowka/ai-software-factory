@@ -11,6 +11,7 @@ run_note() { echo "$*" >> "$NOTES"; }
 N
 # stub: prints $STUB_OUT, exits $STUB_RC
 printf '#!/usr/bin/env bash\ncat >/dev/null; printf "%%s\\n" "$STUB_OUT"; exit "${STUB_RC:-0}"\n' > "$w/claude"; chmod +x "$w/claude"
+printf 'llm_spend_pct() { echo "${SPEND:-95}"; }\n' > "$w/cfg/llm-slot.sh"
 run() { NOTES="$w/notes"; : > "$NOTES"; export NOTES; CONFIG_DIR="$w/cfg" CLAUDE_BIN="$w/claude" STUB_OUT="$1" STUB_RC="${2:-0}" DRY_RUN="${3:-false}" bash "$root/agents/agent-config/claude-api-probe.sh" > "$w/out" 2>&1; }
 run '{"type":"result","is_error": false,"result":"ok"}'
 check "ok: only the status" 'grep -q "^claude-api-probe ok " "$w/notes" && ! grep -q quota "$w/notes"'
@@ -27,4 +28,6 @@ run 'You have reached your specified API usage limits. You will regain access on
 check "refused with a past date: next month" 'grep -q "^quota-claude-api $nm " "$w/notes"'
 run 'You have reached your specified API usage limits.' 1 true
 check "DRY_RUN writes nothing" '[ ! -s "$w/notes" ]'
+SPEND=50 run 'You have reached your specified API usage limits.' 1
+check "below 90 %: no call, nothing written" '[ ! -s "$w/notes" ] && grep -q "no call" "$w/out"'
 [ "$failed" = 0 ] || { echo "failed"; exit 1; }

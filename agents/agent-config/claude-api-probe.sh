@@ -6,11 +6,16 @@
 #     YYYY-MM-DD") or the first day of the next month, 00:00 UTC (run-note annotation ai-factory/quota-claude-api; reconcile writes
 #     llm-block-claude-api within a minute and never shortens it)
 #   ok / auth (401, 403, token exchange) / error: only the status, in annotation ai-factory/claude-api-probe of the run-note of this pod
-# Environment: DRY_RUN (true: print only), PROBE_MODEL (haiku), CLAUDE_BIN (claude), CONFIG_DIR (/config).
+# Environment: PROBE_FROM_PCT (90), DRY_RUN (true: print only), PROBE_MODEL (haiku), CLAUDE_BIN (claude), CONFIG_DIR (/config).
 set -uo pipefail
 cfg="${CONFIG_DIR:-/config}"
 [ -r "$cfg/run-note.sh" ] && source "$cfg/run-note.sh" || run_note() { :; }
+[ -r "$cfg/llm-slot.sh" ] && source "$cfg/llm-slot.sh"
 export HOME="${HOME:-/tmp}"
+# Costs nothing while the estimate is far from the limit: only from PROBE_FROM_PCT (90) of the monthly budget by our counter, or while
+# the engine is blocked (to see when it works again), does it make the call
+pct="$(llm_spend_pct 2>/dev/null || echo 0)"; [[ "$pct" =~ ^[0-9]+$ ]] || pct=0
+if [ "$pct" -lt "${PROBE_FROM_PCT:-90}" ]; then echo "claude-api probe: spend ${pct}% < ${PROBE_FROM_PCT:-90}%, no call"; exit 0; fi
 probe_out="$(mktemp)"; trap 'rm -f "$probe_out"' EXIT
 printf 'ok' | env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY timeout 120 "${CLAUDE_BIN:-claude}" -p --model "${PROBE_MODEL:-haiku}" \
   --system-prompt "Reply with the single word ok." --tools "" --output-format json > "$probe_out" 2>&1
