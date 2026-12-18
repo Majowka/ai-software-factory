@@ -83,4 +83,16 @@ check "revert: the pushed commit has the base files" 'git diff --quiet "$DEV" HE
 setup
 check "no merge: repair is a no-op" '[ -z "$(merge_integrity_repair "$START")" ]'
 
+# Long history (mm: 4775 first-parent commits): "rev-list | grep -q" died of SIGPIPE under pipefail and the merge of the base was lost
+rm -rf "$tmp/r"; git init -q -b develop "$tmp/r"; cd "$tmp/r" || exit 1
+for i in $(seq 1 20000); do printf 'commit refs/heads/develop\nmark :%s\ncommitter t <t@t> %s +0000\ndata 1\nx\n' "$i" "$((1700000000 + i))"; [ "$i" = 1 ] || printf 'from :%s\n' "$((i - 1))"; printf '\n'; done | git fast-import --quiet
+git reset -q --hard develop
+printf 'one\n' > a.txt; git add a.txt; git commit -qm base
+git switch -qc feature; printf 'feature\n' > a.txt; git add .; git commit -qm feature
+git switch -q develop; printf 'develop\n' > a.txt; git add .; git commit -qm develop
+git switch -q feature; START="$(git rev-parse HEAD)"; DEV="$(git rev-parse develop)"
+git merge -q develop >/dev/null 2>&1; printf 'both\n' > a.txt; git add a.txt; git -c core.editor=true merge --continue >/dev/null 2>&1
+agent_commits_unwind "$START" >/dev/null
+check "long history: MERGE_HEAD is the base tip, not the agent's merge" '[ "$(cat "$(gd)/MERGE_HEAD")" = "$DEV" ] && [ -n "$(git diff --cached --name-only "$DEV")" ]'
+
 [ "$fails" = 0 ] && echo "all passed" || { echo "${fails} failed"; exit 1; }
