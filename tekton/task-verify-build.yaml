@@ -180,6 +180,9 @@ spec:
         #!/usr/bin/env bash
         set -uo pipefail
 
+        # A skipped run (infra-rerun, no-failed-checks, ...) never cloned the repository: leave before cd, or the step fails after seconds
+        if [ -f /workspace/skip ]; then echo "Nothing to do"; exit 0; fi
+
         # The repo is cloned by the prepare step: a workingDir of /workspace/repo would be created as root by Tekton and could not be cloned into
         cd /workspace/repo || exit 1
 
@@ -301,7 +304,6 @@ spec:
           rm -f .agent-review-reply.md
         }
 
-        if [ -f /workspace/skip ]; then echo "Nothing to do"; exit 0; fi
         unwind
         if [ -z "$(git status --porcelain -uall -- . ':(exclude)**/target/**')" ]; then
           echo "No changes, nothing to verify"; run_note verify "no changes to verify"; exit 0
