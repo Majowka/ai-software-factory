@@ -31,6 +31,9 @@ cr() { jq -cn --argjson c "$1" '{check_runs: $c}'; }
 [ -z "$(red_since "$(cr '[{"status":"completed","conclusion":"success","completed_at":"2026-12-08T11:00:00Z"}]')")" ] && ok "green: nothing" || bad "green"
 [ -z "$(red_since "$(cr '[]')")" ] && ok "no checks: nothing" || bad "no checks"
 
+[ "$(first_red_since "$(cr '[{"status":"completed","conclusion":"failure","completed_at":"2026-12-08T11:00:00Z"},{"status":"completed","conclusion":"failure","completed_at":"2026-12-08T11:20:00Z"},{"status":"in_progress","conclusion":null,"completed_at":null}]')")" = 2026-12-08T11:00:00Z ] && ok "first red: oldest failure while other checks still run" || bad "first_red_since"
+[ -z "$(first_red_since "$(cr '[{"status":"completed","conclusion":"success","completed_at":"2026-12-08T11:00:00Z"}]')")" ] && ok "first red: green is empty" || bad "first_red_since green"
+
 c='[{"user":{"login":"somebody"},"created_at":"2026-12-08T12:00:00Z"},{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-08T10:30:00Z"}]'
 factory_spoke "$c" 2026-12-08T11:00:00Z && bad "a bot comment before the red must not count" || ok "an older bot comment does not count"
 c2='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-08T11:30:00Z"}]'
