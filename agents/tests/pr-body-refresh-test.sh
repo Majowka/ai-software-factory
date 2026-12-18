@@ -65,5 +65,39 @@ exp=$'### Implementation plan\n\n- [x] one\n- [ ] two _(not done: needs a cluste
 [ "$(plan_tick "$tmp/missing" < "$tmp/pt.md")" = "$(cat "$tmp/pt.md")" ] || { echo "FAIL plan_tick without file"; fails=$((fails + 1)); }
 echo "ok   plan_tick"
 
+# pr_body_caution: a red verification puts a marked warning on top of the description; a refresh renews or removes it
+export PR_BODY_OUT="$tmp/out"; mkdir -p "$PR_BODY_OUT"
+[ -z "$(pr_body_caution)" ] && echo "ok   no caution without verify-failed" || { echo "FAIL caution without verify-failed"; fails=$((fails + 1)); }
+touch "$PR_BODY_OUT/verify-failed"
+c="$(pr_body_caution)"
+[[ "$c" == *'[!CAUTION]'* && "$c" == *'ai:needs-human'* && "$c" == *'verify-red:start'* ]] && echo "ok   caution with verify-failed" || { echo "FAIL caution text"; fails=$((fails + 1)); }
+rm -f "$PR_BODY_OUT/verify-failed"
+
+# pr_body_refresh renews the warning: added when verify-failed exists, not duplicated by a second refresh, removed (with its blank line)
+# once a fix made verification pass; the rest of the description (also doubled blank lines) is left alone
+mkdir -p "$tmp/bin"
+cat > "$tmp/bin/gh" <<'GH'
+#!/usr/bin/env bash
+case "$*" in
+  *"-X PATCH"*) for a in "$@"; do case "$a" in body=*) printf '%s' "${a#body=}" > "$GH_OUT" ;; esac; done ;;
+  *) cat "$GH_IN" ;;
+esac
+GH
+chmod +x "$tmp/bin/gh"; export GH_IN="$tmp/body_in.md" GH_OUT="$tmp/body_out.md"
+printf 'Resolves #5\n\n### What changed and why\nold\n\n\nkept double blank\n\n### Verification (pipeline)\n\nold verify\n\n---\n_Opened by the AI factory._\n' > "$GH_IN"
+printf '### What changed and why\nnewer\n' > "$tmp/desc2.md"
+touch "$PR_BODY_OUT/verify-failed"
+PATH="$tmp/bin:$PATH" pr_body_refresh o/r 1 "$tmp/desc2.md" >/dev/null
+cp "$GH_OUT" "$GH_IN"; PATH="$tmp/bin:$PATH" pr_body_refresh o/r 1 "$tmp/desc2.md" >/dev/null
+out="$(cat "$GH_OUT")"
+[ "$(grep -c 'verify-red:start' <<<"$out")" = 1 ] && [ "$(sed -n 1p <<<"$out")" = "Resolves #5" ] && [ "$(sed -n 3p <<<"$out")" = "<!-- factory:verify-red:start -->" ] \
+  && grep -q '^<!-- factory:verify-red:end -->$' <<<"$out" && grep -q '^### What changed and why$' <<<"$out" \
+  && echo "ok   refresh adds the warning once, on top" || { echo "FAIL refresh adds the warning"; printf '%s\n' "$out"; fails=$((fails + 1)); }
+rm -f "$PR_BODY_OUT/verify-failed"; cp "$GH_OUT" "$GH_IN"
+PATH="$tmp/bin:$PATH" pr_body_refresh o/r 1 "$tmp/desc2.md" >/dev/null
+out="$(cat "$GH_OUT")"
+[ "$(grep -c 'verify-red' <<<"$out")" = 0 ] && [ "$(sed -n 1,3p <<<"$out" | paste -sd'|')" = "Resolves #5||### What changed and why" ] \
+  && echo "ok   refresh removes the warning after a green verification" || { echo "FAIL refresh removes the warning"; printf '%s\n' "$out"; fails=$((fails + 1)); }
+
 [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
 echo "all passed"

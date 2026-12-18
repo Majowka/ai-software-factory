@@ -87,6 +87,7 @@ FC="$(bundle '{"verify": {"command": "false", "max_fix_attempts": 1}}')"
 run_verify
 check "max_fix_attempts 1: exactly one fix attempt" '[ "$(grep -c "^fix" "$w/agent-calls")" = 1 ]'
 check "red build: verify-failed" '[ -e "$w/workspace/out/verify-failed" ]'
+check "red build: needs-human and no-auto-merge" '[ -s "$w/workspace/out/needs-human" ] && [ -e "$w/workspace/out/no-auto-merge" ]'
 FC="$(bundle '{"verify": {"command": "false", "max_fix_attempts": 3}}')"
 : > "$w/agent-calls"; MAX_FIX_ATTEMPTS=1 run_verify
 check "the operator's lower limit (1) wins over the file (3)" '[ "$(grep -c "^fix" "$w/agent-calls")" = 1 ]'
@@ -232,7 +233,7 @@ check "refused edit, green build: needs-human and no-auto-merge, no verify-faile
 setup enforce
 FC="$(bundle '{"verify": {"command": "false", "max_fix_attempts": 2}}')"
 run_verify
-check "no refused edit: the fix rounds run as before (2)" '[ "$(grep -c "^fix" "$w/agent-calls")" = 2 ] && [ ! -e "$w/workspace/out/needs-human" ]'
+check "no refused edit: the fix rounds run as before (2)" '[ "$(grep -c "^fix" "$w/agent-calls")" = 2 ] && ! grep -q "refused" "$w/workspace/out/needs-human" 2>/dev/null'
 
 # A fix that changes nothing: the same tree would fail the same way, so the fix rounds stop after one (mm 7367/7381)
 setup enforce
