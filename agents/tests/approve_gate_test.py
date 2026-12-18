@@ -787,6 +787,24 @@ class ChecksTest(unittest.TestCase):
         Fake.runs = [run("tests")]
         self.assertTrue(self.verdict()[0])
 
+    def test_required_present_unfinished_third_party_check_does_not_block(self):
+        os.environ["REVIEW_REQUIRED_CHECKS"] = "o/r:tests"
+        Fake.rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "tests", "integration_id": 15368}]}}]
+        pending = run("CodeRabbit", "neutral", app=9, slug="coderabbit")
+        pending["status"], pending["conclusion"] = "in_progress", None
+        Fake.runs = [run("tests"), pending]
+        self.assertTrue(self.verdict()[0])
+        Fake.runs = [run("tests"), run("CodeRabbit", "failure", app=9, slug="coderabbit")]
+        self.assertFalse(self.verdict()[0])  # a finished failing check still blocks
+        Fake.runs = [pending]  # the required one has not succeeded
+        self.assertFalse(self.verdict()[0])
+
+    def test_no_required_unfinished_check_blocks(self):
+        pending = run("CodeRabbit", "neutral", app=9, slug="coderabbit")
+        pending["status"], pending["conclusion"] = "in_progress", None
+        Fake.runs = [run("tests"), pending]
+        self.assertFalse(self.verdict()[0])
+
     def test_required_context_with_spaces_and_emoji(self):
         os.environ["REVIEW_REQUIRED_CHECKS"] = "o/r:CI%20/%20Backend o/r:\U0001F4CA%20Quality%20Gates"
         self.assertEqual(g.required_checks("o/r"), ["CI / Backend", "\U0001F4CA Quality Gates"])

@@ -623,14 +623,18 @@ def checks_verdict(repo, head, base_ref=""):
         k = ((c.get("app") or {}).get("id"), c.get("name"))
         if k not in latest or (c.get("started_at") or "") >= (latest[k].get("started_at") or ""):
             latest[k] = c
+    req = required_checks(repo)
     for c in latest.values():
+        # With required contexts the merge itself waits for them (ruleset); a slow third-party check (a bot reviewer) that has
+        # not finished yet must not decide the approval, but a finished failing one still does.
+        if req and c.get("status") != "completed":
+            continue
         if c.get("status") != "completed" or c.get("conclusion") not in ("success", "neutral", "skipped"):
             return False, f"check {c.get('name')} is not green"
     st = json.loads(gh("api", f"repos/{repo}/commits/{head}/status").stdout)
     if st.get("statuses") and st.get("state") != "success":
         return False, "the combined commit status is not success"
     ok_runs = [c for c in latest.values() if c.get("conclusion") == "success"]
-    req = required_checks(repo)
     if req:
         actions = {c.get("name") for c in ok_runs if (c.get("app") or {}).get("slug") == ACTIONS_SLUG}
         missing = [r for r in req if r not in actions]
