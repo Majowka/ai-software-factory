@@ -3,7 +3,7 @@
 # The trigger ci-failure (check_suite) starts the automatic CI fix only for a check suite that FINISHES after the factory
 # is deployed or after a lost delivery; a Renovate / Dependabot pull request that was already red (or whose delivery was
 # never handled) waits for a person. One tick, for every open pull request of SWEEP_REPOS whose branch is renovate/* or
-# dependabot/* (same repository):
+# dependabot/* or issue-* opened by the factory bot (same repository):
 #   1. all checks of the head commit finished and at least one failed (failure, timed_out), the newest finished at least
 #      MIN_AGE_MINUTES ago (the normal trigger has had its chance);
 #   2. the factory (bot SWEEP_BOT) has written nothing on the pull request since that moment (no fix attempt, no "No changes,
@@ -18,6 +18,9 @@ set -uo pipefail
 SWEEP_REPOS="${SWEEP_REPOS:-Majowka/mesh-manager}"
 SWEEP_BOT="${SWEEP_BOT:-klaudiuszai[bot]}"
 MIN_AGE_MINUTES="${MIN_AGE_MINUTES:-30}"
+# Factory pull requests (branch issue-*, author SWEEP_BOT): the App does not subscribe to check_suite, so the trigger never
+# fires for them and the sweep is the only path; a shorter wait (the target is a fix started within 15 minutes of red CI).
+FACTORY_MIN_AGE_MINUTES="${FACTORY_MIN_AGE_MINUTES:-8}"
 MAX_START="${MAX_START:-3}"
 DRY_RUN="${DRY_RUN:-false}"
 NAMESPACE="${NAMESPACE:-ai-factory}"
@@ -60,10 +63,15 @@ start_run() {
   esac
 }
 
+# filter_prs REPO: (stdin: the pages of `pulls`) the pull requests to sweep: renovate/* and dependabot/*, and issue-* opened by SWEEP_BOT
+filter_prs() {
+  jq -cs --arg repo "$1" --arg bot "$SWEEP_BOT" \
+    '[.[][] | select(((.head.ref | test("^(renovate|dependabot)/")) or ((.head.ref | test("^issue-")) and .user.login == $bot)) and .head.repo.full_name == $repo) | {n: .number, sha: .head.sha, branch: .head.ref, base: .base.ref}]'
+}
+
 sweep_repo() {
-  local repo="$1" prs pr n sha branch base checks red comments tpl run started=0 now age
-  prs="$(gh api --paginate "repos/${repo}/pulls?state=open&per_page=100" 2>/dev/null | jq -cs --arg repo "$repo" \
-    '[.[][] | select((.head.ref | test("^(renovate|dependabot)/")) and .head.repo.full_name == $repo) | {n: .number, sha: .head.sha, branch: .head.ref, base: .base.ref}]')" \
+  local repo="$1" min_age prs pr n sha branch base checks red comments tpl run started=0 now age
+  prs="$(gh api --paginate "repos/${repo}/pulls?state=open&per_page=100" 2>/dev/null | filter_prs "$repo")" \
     || { log "$repo: cannot list pull requests" >&2; return 1; }
   now="$(date +%s)"
   while IFS= read -r pr; do
@@ -73,7 +81,8 @@ sweep_repo() {
     red="$(red_since "$checks")"
     [ -n "$red" ] || continue
     age=$(( now - $(date -d "$red" +%s) ))
-    [ "$age" -ge $(( MIN_AGE_MINUTES * 60 )) ] || { log "$repo#$n: red for $((age / 60)) min, the trigger may still act"; continue; }
+    min_age="$MIN_AGE_MINUTES"; case "$branch" in issue-*) min_age="$FACTORY_MIN_AGE_MINUTES" ;; esac
+    [ "$age" -ge $(( min_age * 60 )) ] || { log "$repo#$n: red for $((age / 60)) min, the trigger may still act"; continue; }
     comments="$(gh api --paginate "repos/${repo}/issues/${n}/comments?per_page=100" 2>/dev/null | jq -cs 'add // []')" || { log "$repo#$n: cannot read comments" >&2; continue; }
     if factory_spoke "$comments" "$red"; then continue; fi
     # The once-per-commit guard: a sweep marker of this very commit (the run may be pruned by now) is an answer too
@@ -87,7 +96,7 @@ sweep_repo() {
     start_run "$run"; case $? in
       0) log "$repo#$n: queued pr-ci-fix-$sha"; started=$((started + 1))
          gh pr comment "$n" --repo "$repo" --body "<!-- factory:ci-sweep ${sha} -->
-:information_source: CI of \`${sha:0:7}\` has been red since ${red} and the factory had not answered on this pull request, so the automatic CI fix was queued now (a dependency pull request: it fixes the code, or says why a bump cannot be fixed and asks a person)." >/dev/null 2>&1 || true ;;
+:information_source: CI of \`${sha:0:7}\` has been red since ${red} and the factory had not answered on this pull request, so the automatic CI fix was queued now (it fixes the code, or says why it cannot be fixed and asks a person; the attempt limit applies)." >/dev/null 2>&1 || true ;;
       2) log "$repo#$n: pr-ci-fix-$sha already exists (the run is waiting or was handled)" ;;
       *) return 1 ;;
     esac

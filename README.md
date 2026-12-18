@@ -124,7 +124,7 @@ simplified drawings, not the official logos.
 │   ├── reconcile/                       run queue, issue/PR state mirror, project sync and review commands
 │   ├── standing/                        scheduled detectors (currently flaky test runs)
 │   ├── learner/                         run-log reports and run scoring
-│   ├── ci-sweep/                         scheduled CI remediation for dependency-update PRs
+│   ├── ci-sweep/                         scheduled CI remediation for dependency-update and factory PRs
 │   ├── canary/                           end-to-end factory smoke run and rollout status
 │   ├── run-status/                      issue/PR status comments
 │   ├── webhook-replay/                  recovery for failed webhook deliveries

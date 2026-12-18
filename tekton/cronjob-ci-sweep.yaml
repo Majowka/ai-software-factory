@@ -1,5 +1,5 @@
-# Every 30 minutes (minutes 13 and 43, off the other jobs): starts the automatic CI fix for red Renovate / Dependabot pull
-# requests that the factory has not answered (the check_suite trigger only sees CI that finishes while it is deployed).
+# Every 5 minutes: starts the automatic CI fix for red Renovate / Dependabot pull requests and factory (issue-*)
+# pull requests that the factory has not answered (the check_suite trigger only sees CI that finishes while it is deployed).
 # Script and rules: agents/ci-sweep/ci-sweep.sh (ConfigMap ci-sweep). DRY_RUN=true only logs.
 apiVersion: batch/v1
 kind: CronJob
@@ -7,7 +7,7 @@ metadata:
   name: ci-sweep
   namespace: ai-factory
 spec:
-  schedule: "13,43 * * * *"
+  schedule: "*/5 * * * *"
   concurrencyPolicy: Forbid
   startingDeadlineSeconds: 600
   successfulJobsHistoryLimit: 1
@@ -43,6 +43,8 @@ spec:
                   value: "Majowka/mesh-manager"
                 - name: MIN_AGE_MINUTES
                   value: "30"
+                - name: FACTORY_MIN_AGE_MINUTES
+                  value: "8"
                 - name: MAX_START
                   value: "3"
                 - name: DRY_RUN
