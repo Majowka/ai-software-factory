@@ -144,10 +144,14 @@ pr_body_refresh() {
   if [ -s /workspace/out/plan.md ]; then plan_tick /workspace/out/plan-done.txt < /workspace/out/plan.md | head -c 6000 | iconv -f utf-8 -t utf-8 -c > "$f.plan" 2>/dev/null && [ -s "$f.plan" ] && pf="$f.plan"; fi
   # The footer sums every run that worked on the pull request (the old footer's marker lists the runs before this one)
   if [ -f /config/usage-footer-total.sh ]; then printf '%s\n' "$body" > "$f.oldbody"; ( source /config/usage-footer-total.sh && usage_footer_total "$f.oldbody" ) > "$f.usage" 2>/dev/null || true; [ -s "$f.usage" ] && uf="$f.usage"; fi
-  # The warning at the top is renewed by this run's outcome: gone when the fix made verification pass, there when it still fails
-  body="$(printf '%s\n' "$body" | sed '/^<!-- factory:verify-red:start -->$/,/^<!-- factory:verify-red:end -->$/d' | cat -s)"
+  # The warning at the top is renewed by this run's outcome: gone when the fix made verification pass, there when it still fails.
+  # The old block and the one blank line after it are cut out; the rest of the description is not touched.
+  body="$(printf '%s\n' "$body" | awk '/^<!-- factory:verify-red:start -->$/ { skip = 1; next }
+    skip == 1 { if ($0 ~ /^<!-- factory:verify-red:end -->$/) skip = 2; next }
+    skip == 2 { skip = 0; if ($0 == "") next }
+    { print }')"
   if [ -f "${PR_BODY_OUT:-/workspace/out}/verify-failed" ]; then
-    body="$(printf '%s\n' "$body" | awk -v c="$(pr_body_caution)" 'NR == 1 { print; print ""; printf "%s", c; next } { print }')"
+    body="$(printf '%s\n' "$body" | CAUTION="$(pr_body_caution)" awk 'NR == 1 { print; print ""; print ENVIRON["CAUTION"]; next } { print }')"
   fi
   body="$(printf '%s\n' "$body" | pr_body_splice "$( [ -s "$f.capped" ] && echo "$f.capped" )" "$vf" "$pf" "$uf")" || { echo "pr_body_refresh: the description has not the factory's sections, left as it is"; return 0; }
   gh api -X PATCH "repos/${repo}/pulls/${pr}" -f body="$body" >/dev/null && echo "pull request description refreshed"
