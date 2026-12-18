@@ -40,7 +40,9 @@ _agent_commits_unwind() {
   if git merge-base --is-ancestor "$start" "$head" 2>/dev/null; then
     if [ -n "$(git for-each-ref --contains "$head" --count=1 refs/remotes 2>/dev/null)" ]; then
       extra=("$head")  # commits that already exist upstream (a fast-forward to the base): merged in, not copied
-    elif git rev-list --first-parent "$head" | grep -qxF "$start"; then
+    # no "rev-list | grep -q": grep exits at the first hit, rev-list dies of SIGPIPE and under pipefail the test failed on a long
+    # history, so MERGE_HEAD became the agent's own merge and the self-review diff was empty
+    elif [ "$(git rev-list --first-parent "${start}..${head}" 2>/dev/null | tail -n 1 | xargs -r -I{} git rev-parse -q --verify "{}^" 2>/dev/null)" = "$start" ]; then
       while read -r line; do
         set -- $line; shift 2
         for p in "$@"; do git merge-base --is-ancestor "$p" "$start" 2>/dev/null || extra+=("$p"); done
