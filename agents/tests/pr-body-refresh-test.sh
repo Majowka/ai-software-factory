@@ -65,5 +65,13 @@ exp=$'### Implementation plan\n\n- [x] one\n- [ ] two _(not done: needs a cluste
 [ "$(plan_tick "$tmp/missing" < "$tmp/pt.md")" = "$(cat "$tmp/pt.md")" ] || { echo "FAIL plan_tick without file"; fails=$((fails + 1)); }
 echo "ok   plan_tick"
 
+# pr_body_caution: a red verification puts a marked warning on top of the description; a refresh renews or removes it
+export PR_BODY_OUT="$tmp/out"; mkdir -p "$PR_BODY_OUT"
+[ -z "$(pr_body_caution)" ] && echo "ok   no caution without verify-failed" || { echo "FAIL caution without verify-failed"; fails=$((fails + 1)); }
+touch "$PR_BODY_OUT/verify-failed"
+c="$(pr_body_caution)"
+[[ "$c" == *'[!CAUTION]'* && "$c" == *'ai:needs-human'* && "$c" == *'verify-red:start'* ]] && echo "ok   caution with verify-failed" || { echo "FAIL caution text"; fails=$((fails + 1)); }
+rm -f "$PR_BODY_OUT/verify-failed"
+
 [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
 echo "all passed"

@@ -835,6 +835,8 @@ spec:
                   printf '```\n\n</details>\n'
                 } >> "$OUT/verify-note.md"
                 cp "$OUT/verify-note.md" "$OUT/verify-failed"
+                [ -s "$OUT/needs-human" ] || echo "brak testu regresyjnego" > "$OUT/needs-human"
+                touch "$OUT/no-auto-merge"
               fi
             fi
             exit 0
@@ -962,4 +964,8 @@ spec:
           gates_details
         } > "$OUT/verify-note.md"
         cp "$OUT/verify-note.md" "$OUT/verify-failed"
+        # A red build is never only a comment: the task waits for a person (record-run -> label ai:needs-human) and the pull request
+        # description says so on top (pr-body.sh), where a session that approves looks first (mm#8210, #8211, #8215)
+        [ -s "$OUT/needs-human" ] || echo "build czerwony po poprawkach" > "$OUT/needs-human"
+        touch "$OUT/no-auto-merge"
         run_note verify "build red after ${attempt} fix attempt(s): draft pull request" activity ""

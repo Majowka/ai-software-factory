@@ -43,11 +43,19 @@ pr_body_verify() {
     printf '\n### Self-review\n\nNo self-review ran for this change.\n'
   fi
 }
+# pr_body_caution: the red-build / blocker warning at the top of the description (marked, so a refresh removes or renews it).
+# Printed only while out/verify-failed exists (build red, no valid regression test, self-review blocker left, refused edit).
+pr_body_caution() {
+  local out="${PR_BODY_OUT:-/workspace/out}"
+  [ -f "$out/verify-failed" ] || return 0
+  printf '<!-- factory:verify-red:start -->\n> [!CAUTION]\n> **Not ready to merge: the factory verification failed** (build red, no valid regression test, a self-review blocker left or a refused edit; details under "Verification" below). The task is marked `ai:needs-human`: a person decides, not an automatic approve.\n<!-- factory:verify-red:end -->\n\n'
+}
 pr_body() {
   local issue="$1" out=/workspace/out part
   # Cut at a byte limit; iconv drops a multi-byte character cut in half (when the image has it)
   cap() { if command -v iconv >/dev/null 2>&1; then head -c "$1" | iconv -f utf-8 -t utf-8 -c; else head -c "$1"; fi; }
   printf '%s #%s\n\n' "${PR_KEYWORD:-Resolves}" "$issue"
+  pr_body_caution
   if [ "${PR_KEYWORD:-Resolves}" = "Refs" ]; then
     if [ -n "${PR_CRITERIA_GAP:-}" ]; then
       printf '> [!NOTE]\n> Partial change: acceptance criteria %s of the plan are not answered in the Testing section, so the issue stays open and is not marked done.\n\n' "$PR_CRITERIA_GAP"
@@ -136,6 +144,11 @@ pr_body_refresh() {
   if [ -s /workspace/out/plan.md ]; then plan_tick /workspace/out/plan-done.txt < /workspace/out/plan.md | head -c 6000 | iconv -f utf-8 -t utf-8 -c > "$f.plan" 2>/dev/null && [ -s "$f.plan" ] && pf="$f.plan"; fi
   # The footer sums every run that worked on the pull request (the old footer's marker lists the runs before this one)
   if [ -f /config/usage-footer-total.sh ]; then printf '%s\n' "$body" > "$f.oldbody"; ( source /config/usage-footer-total.sh && usage_footer_total "$f.oldbody" ) > "$f.usage" 2>/dev/null || true; [ -s "$f.usage" ] && uf="$f.usage"; fi
+  # The warning at the top is renewed by this run's outcome: gone when the fix made verification pass, there when it still fails
+  body="$(printf '%s\n' "$body" | sed '/^<!-- factory:verify-red:start -->$/,/^<!-- factory:verify-red:end -->$/d' | cat -s)"
+  if [ -f "${PR_BODY_OUT:-/workspace/out}/verify-failed" ]; then
+    body="$(printf '%s\n' "$body" | awk -v c="$(pr_body_caution)" 'NR == 1 { print; print ""; printf "%s", c; next } { print }')"
+  fi
   body="$(printf '%s\n' "$body" | pr_body_splice "$( [ -s "$f.capped" ] && echo "$f.capped" )" "$vf" "$pf" "$uf")" || { echo "pr_body_refresh: the description has not the factory's sections, left as it is"; return 0; }
   gh api -X PATCH "repos/${repo}/pulls/${pr}" -f body="$body" >/dev/null && echo "pull request description refreshed"
 }
