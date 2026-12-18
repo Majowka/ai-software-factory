@@ -39,6 +39,12 @@ factory_spoke "$c" 2026-12-08T11:00:00Z && bad "a bot comment before the red mus
 c2='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-08T11:30:00Z"}]'
 factory_spoke "$c2" 2026-12-08T11:00:00Z && ok "a bot comment after the red counts" || bad "bot comment after"
 
+c3='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-08T11:30:00Z","body":"### Implementation plan"}]'
+factory_spoke "$c3" 2026-12-08T11:00:00Z "<!-- factory:ci-" && bad "a plan comment is not a ci-fix answer" || ok "factory PR: a plan comment does not count as an answer"
+c4='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-08T11:30:00Z","body":"<!-- factory:ci-fix -->\nattempt 1"}]'
+factory_spoke "$c4" 2026-12-08T11:00:00Z "<!-- factory:ci-" && ok "factory PR: a ci-fix comment counts" || bad "ci-fix comment"
+factory_spoke "$c3" 2026-12-08T11:00:00Z && ok "dependency PR: any bot comment still counts" || bad "any bot comment"
+
 # the real PR filter: factory branches (issue-*, bot author) are swept, issue-* of a person is not
 prs='[{"number":1,"user":{"login":"klaudiuszai[bot]"},"head":{"ref":"issue-5-x","repo":{"full_name":"R"}}},{"number":2,"user":{"login":"person"},"head":{"ref":"issue-6-x","repo":{"full_name":"R"}}},{"number":3,"user":{"login":"renovate[bot]"},"head":{"ref":"renovate/a","repo":{"full_name":"R"}}}]'
 [ "$(filter_prs R <<<"$prs" | jq -c '[.[].n]')" = "[1,3]" ] && ok "swept: factory issue-* and renovate; a person's issue-* is not" || bad "pr filter"
