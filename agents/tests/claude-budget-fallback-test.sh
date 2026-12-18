@@ -11,11 +11,11 @@ export AGENT_CONFIG_DIR="$w/cfg"
 awk '/^claude_api_budget_spent\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh" > "$w/fn.sh"
 spent() { ( P="$1"; llm_spend_pct() { echo "$P"; }; llm_block_until() { echo "${B:-0}"; }; source "$w/fn.sh"; claude_api_budget_spent ); }
 echo 'CLAUDE_API_SPENT_ENGINE=claude' > "$w/cfg/routing.env"
-check "99 %: claude-api stays" '! spent 99'
-check "100 %: the subscription takes over" 'spent 100'
+check "97 %: claude-api stays" '! spent 97'
+check "98 %: the subscription takes over (the Console cut claude-api off at 98.4 %)" 'spent 98'
 check "no reading of the spend: claude-api stays" '! spent 0'
-check "provider limit (llm-block-claude-api active) at 98 %: the subscription takes over" 'B=$(( $(date +%s) + 3600 )) spent 98'
-check "block of claude-api already over: claude-api stays" 'B=$(( $(date +%s) - 60 )); export B; ! spent 98'
+check "provider limit (llm-block-claude-api active) at 90 %: the subscription takes over" 'B=$(( $(date +%s) + 3600 )) spent 90'
+check "block of claude-api already over: claude-api stays" 'B=$(( $(date +%s) - 60 )); export B; ! spent 90'
 echo 'CLAUDE_API_SPENT_ENGINE=' > "$w/cfg/routing.env"
 check "empty flag: off" '! spent 120'
 awk '/^# Monthly claude-api budget used up:/ { on = 1 } on { print } on && /^fi$/ { exit }' "$cm/agent-run.sh" > "$w/run.sh"
