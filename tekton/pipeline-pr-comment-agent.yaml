@@ -1157,8 +1157,13 @@ spec:
                         PUSH_OK=0; MOVED_NOTE="the new commits of the branch conflict with the change of this run"; break
                       fi
                     fi
-                    if git push origin "HEAD:refs/heads/${BRANCH}"; then PUSH_OK=1; MOVED_NOTE="the branch moved during the run; its new commits were merged into the fix before the push (attempt ${_try})"; break; fi
-                    PUSH_OK=0; MOVED_NOTE="the branch kept moving (3 pushes rejected)"
+                    if PUSH_OUT="$(git push origin "HEAD:refs/heads/${BRANCH}" 2>&1)"; then PUSH_OK=1; MOVED_NOTE="the branch moved during the run; its new commits were merged into the fix before the push (attempt ${_try}); verify ran before that merge and was not repeated on the merged result"; break; fi
+                    PUSH_OK=0
+                    if grep -qiE 'non-fast-forward|fetch first|stale info|rejected' <<<"$PUSH_OUT" && ! grep -qiE 'protected branch|hook declined|permission|denied|403|authentication' <<<"$PUSH_OUT"; then
+                      MOVED_NOTE="the branch kept moving (3 pushes rejected)"
+                    else
+                      MOVED_NOTE="the push failed for another reason: $(printf '%s' "$PUSH_OUT" | tail -n1 | cut -c1-200)"; break
+                    fi
                   done
                   [ "$PUSH_OK" = 1 ]
                 }; then
@@ -1171,7 +1176,7 @@ spec:
                   ( source /config/pr-body.sh && pr_body_refresh "$REPO_FULL_NAME" "$PR_NUMBER" /workspace/out/pr-description.md ) \
                     || echo "the pull request description was not refreshed"
                 else
-                  { printf ':warning: **Not pushed.** The branch `%s` got new commits during the run (the agent started from `%s`) and the push did not go through: %s. The agent never force-pushes. Comment again to run on the new head.\n\n' \
+                  { printf ':warning: **Not pushed.** The push to branch `%s` did not go through (the agent started from `%s`): %s. The agent never force-pushes. Comment again to run on the new head.\n\n' \
                       "$BRANCH" "$(cut -c1-7 /workspace/start-sha 2>/dev/null || echo '?')" "${MOVED_NOTE:-the push was rejected}"
                     cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.np.md
                   mv /workspace/out/summary.np.md /workspace/out/summary.md
