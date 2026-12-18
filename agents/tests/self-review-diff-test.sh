@@ -43,11 +43,15 @@ rm -rf "$m"; echo "self-review-diff-test: merge size ok"
 # a reviewer that answers with the verdict as text (no self-review.md) is read from this round's part of the log, not from an earlier round
 f="$here/tekton/task-verify-build.yaml"
 grep -q 'review_log_from=' "$f" && grep -q 'gave its verdict as text' "$f" || { echo "FAIL: text verdict fallback missing"; exit 1; }
-awk_prog="$(grep -F "awk '{ if (match(\$0, /^[[:space:]]*VERDICT:" "$f" | sed -E "s/.*awk '(.*)' > .*/\1/")"
+awk_prog="$(grep -F "awk '{ if (match(\$0, /^[[:space:]]*VERDICT:" "$f" | sed -E "s|.*awk '(.*)' /workspace.*|\1|")"
 [ -n "$awk_prog" ] || { echo "FAIL: verdict awk not found"; exit 1; }
 lg="$(mktemp)"; printf '%s\n' 'old round' 'VERDICT: fix' '1. [blocker] old' '=== REVIEW ===' 'looked at it' 'VERDICT: ok' 'fine' > "$lg"
 got="$(tail -n +4 "$lg" | awk "$awk_prog" | head -n 1)"
 [ "$got" = "VERDICT: ok" ] || { echo "FAIL: text verdict: '$got'"; exit 1; }
 [ -z "$(printf 'no verdict here\n' | awk "$awk_prog")" ] || { echo "FAIL: verdict from nothing"; exit 1; }
 grep -q 'outside its verdict part' "$f" || { echo "FAIL: remarks before the verdict are not guarded"; exit 1; }
+# ok followed by unsure leaves nothing; a plain ok is kept
+printf '%s\n' 'VERDICT: ok' 'VERDICT: unsure' 'did not read all' > "$lg"
+[ -z "$(awk "$awk_prog" "$lg")" ] || { echo "FAIL: ok then unsure kept"; exit 1; }
+grep -q 'No "| grep -q" on a pipe' "$f" && ! grep -q 'self-review.log | grep -qiE' "$f" || { echo "FAIL: pipe into grep -q"; exit 1; }
 rm -f "$lg"; echo "self-review-diff-test: text-verdict ok"

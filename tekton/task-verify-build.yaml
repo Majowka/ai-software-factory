@@ -534,13 +534,15 @@ spec:
           tail -n 5 /workspace/self-review-run.log 2>/dev/null || true
           git worktree remove --force "$review_tree" 2>/dev/null || true
           # The reviewer sometimes answers with the verdict as text and writes no file (round 2: mm#8123, mm#8151). Take the verdict from
-          # its answer in the log: from the last VERDICT line of this round on, never from an earlier round.
+          # its answer in the log: this round's part only, from its last VERDICT line on and only when that line is ok or fix (a later
+          # "unsure" leaves nothing). Not trusted when a numbered [blocker]/[major] remark of the round is missing from the kept part
+          # (written before the verdict line, or cut off). No "| grep -q" on a pipe: under pipefail its SIGPIPE makes the test false.
           if [ ! -s "$OUT/self-review.md" ] && [ -s /workspace/self-review.log ]; then
-            tail -n "+${review_log_from:-1}" /workspace/self-review.log \
-              | awk '{ if (match($0, /^[[:space:]]*VERDICT:[[:space:]]*(ok|fix)/)) { n = 0; found = 1 } if (found) { buf[n++] = $0 } } END { for (i = 0; i < n && i < 200; i++) print buf[i] }' > /workspace/self-review-text.md
-            # Remarks written before the verdict line are not in the part kept: then the answer is not trusted (no auto-merge)
-            if [ -s /workspace/self-review-text.md ] && tail -n "+${review_log_from:-1}" /workspace/self-review.log | grep -qiE '^[[:space:]]*[0-9]+[.)][[:space:]]*\[(blocker|major)\]'; then
-              if ! grep -qiE '^[[:space:]]*[0-9]+[.)][[:space:]]*\[(blocker|major)\]' /workspace/self-review-text.md; then : > /workspace/self-review-text.md; echo "Self-review text has blocker or major remarks outside its verdict part: not used"; fi
+            tail -n "+${review_log_from:-1}" /workspace/self-review.log > /workspace/self-review-round.txt || true
+            awk '{ if (match($0, /^[[:space:]]*VERDICT:/)) { n = 0; found = 0 } if (match($0, /^[[:space:]]*VERDICT:[[:space:]]*(ok|fix)/)) { found = 1 } if (found) { buf[n++] = $0 } } END { for (i = 0; i < n && i < 200; i++) print buf[i] }' /workspace/self-review-round.txt > /workspace/self-review-text.md || true
+            rem_re='^[[:space:]]*[0-9]+[.)][[:space:]]*\[(blocker|major)\]'
+            if [ -s /workspace/self-review-text.md ] && [ "$(grep -ciE "$rem_re" /workspace/self-review-round.txt || true)" != "$(grep -ciE "$rem_re" /workspace/self-review-text.md || true)" ]; then
+              : > /workspace/self-review-text.md; echo "Self-review text has blocker or major remarks outside its verdict part: not used"
             fi
             if [ -s /workspace/self-review-text.md ]; then cp /workspace/self-review-text.md "$OUT/self-review.md"; echo "Self-review gave its verdict as text, not in the file: taken from the answer"; fi
           fi
