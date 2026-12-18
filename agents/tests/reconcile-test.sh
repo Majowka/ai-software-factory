@@ -730,6 +730,23 @@ case "$reason" in *$'\n'*|*$'\r'*) reason_nl=1 ;; *) reason_nl=0 ;; esac
   && ok "quota: newlines in reason/pod are flattened without leaking pod into reason" \
   || bad "quota newlines: reason=$(printf %q "$reason") set_by=$(printf %q "$set_by") files=$(ls "$w/o"/llm-block-* 2>/dev/null) $(cat "$w/o/q-nl.log")"
 
+# The cap of a reported reset: claude-api (monthly budget) up to 35 days ahead, every other engine 8 days
+quota_until() { # <engine> <days ahead>: writes a report, runs quota_tick, prints the epoch of the written block
+  rm -f "$w/o"/llm-block-*.json
+  jq -n --arg k "ai-factory/quota-$1" --arg v "$((now + $2 * 86400)) far" \
+    '{items: [{metadata: {name: "run-note-cap", annotations: {"ai-factory/pod": "cap", ($k): $v}}}]}' > "$w/o/notes.json"
+  quota_tick > "$w/o/q-cap.log" 2>&1
+  jq -r '.metadata.annotations["ai-factory/until"] | fromdateiso8601' "$w/o/llm-block-$1.json" 2>/dev/null || echo 0
+}
+cut_to_8d() { [ "$1" -gt $((now + 8 * 86400 - 3600)) ] && [ "$1" -le $((now + 8 * 86400 + 30)) ] && [ $(($1 % 3600)) = 0 ]; }
+u="$(quota_until claude-api 30)"
+[ "$u" = "$((now + 30 * 86400))" ] && ok "quota: claude-api 30 days ahead is kept" || bad "quota claude-api +30d: $u $(cat "$w/o/q-cap.log")"
+u="$(quota_until claude-api 40)"
+cut_to_8d "$u" && ok "quota: claude-api 40 days ahead is cut to 8 days" || bad "quota claude-api +40d: $u $(cat "$w/o/q-cap.log")"
+u="$(quota_until claude 30)"
+cut_to_8d "$u" && ok "quota: another engine 30 days ahead is cut to 8 days" || bad "quota claude +30d: $u $(cat "$w/o/q-cap.log")"
+unset -f quota_until cut_to_8d
+
 # --------------------------------------------------------------------------------------------- mirror.sh (labels)
 # Table: facts -> wanted label
 now="$(date +%s)"
