@@ -28,7 +28,14 @@ spec:
               # labels: people's own issues carry them too (mm#7334, #7337). The explicit opt-out `no-auto-dispatch` is respected (a person's
               # issue with it was queued within a minute on 2026-12-09..16, 45 times). A person's `@ai` comment or ai:queued / ai:triage
               # on such an issue still works (other triggers).
-              value: body.action == 'opened' && !body.issue.labels.exists(l,
+              #
+              # Lifting the opt-out starts the run too: `unlabeled` of `no-auto-dispatch` on an open issue that carries
+              # `auto-dispatch` and no ai:* state label yet (issues mm#8059/#8060 had it removed 3 min after opening and never
+              # started). The run name issue-agent-<issue id> is fixed, so a second delivery cannot start a second run.
+              value: (body.action == 'opened' || (body.action == 'unlabeled' && body.label.name == 'no-auto-dispatch'
+                && body.issue.state == 'open' && body.issue.labels.exists(l, l.name == 'auto-dispatch')
+                && !body.issue.labels.exists(l, l.name.startsWith('ai:'))))
+                && !body.issue.labels.exists(l,
                 l.name in ['manual', 'requirements', 'consolidation-task', 'no-auto-dispatch'])
                 && body.issue.user.login != 'katarzynacc'
                 && body.repository.full_name in ['Majowka/ai-software-factory',

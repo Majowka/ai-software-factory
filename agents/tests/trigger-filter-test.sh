@@ -113,7 +113,9 @@ if ni:
     check("new-issue: skips the opt-out label no-auto-dispatch", "'no-auto-dispatch'" in ni_flt)
     for pre in ("status:", "tier:", "origin:"):
         check(f"new-issue: does not skip {pre} (people's issues carry it)", pre not in ni_flt)
-    check("new-issue: does not skip the positive auto-dispatch label", "'auto-dispatch'" not in ni_flt)
+    check("new-issue: unlabeled no-auto-dispatch starts a run", "body.action == 'unlabeled'" in ni_flt and "body.label.name == 'no-auto-dispatch'" in ni_flt)
+    check("new-issue: unlabeled needs open issue, auto-dispatch, no ai:* label", "body.issue.state == 'open'" in ni_flt and "l.name == 'auto-dispatch'" in ni_flt and "startsWith('ai:')" in ni_flt)
+    check("new-issue: does not skip the positive auto-dispatch label", "'auto-dispatch'" not in re.search(r"l\.name in \[([^\]]+)\]", ni_flt).group(1))
 
 # --- ci-failure: automatic CI fix also on dependency bot branches ---
 cf = trigs.get("ci-failure")
