@@ -57,7 +57,7 @@ later="$(jq '.now += 120' agents/tests/fixtures/run-status-input.json | jq -f ag
 [ "$(jq -c '[.[] | .stage]' <<<"$later")" = "$(jq -c '[.[] | .stage]' <<<"$out")" ] && [ "$(jq -c '[.[] | .body]' <<<"$later")" != "$(jq -c '[.[] | .body]' <<<"$out")" ] \
   && echo "ok   a running duration alone does not change the stage" || { echo "FAIL stage changes with time"; fail=1; }
 # The verify task succeeds also with a red build: the comment must not show it as passed
-for note in "build red after 1 fix attempt(s): draft pull request" "build green; the last self-review still asks for changes" "build green"; do
+for note in "build red after 1 fix attempt(s): draft pull request" "build green; the last self-review still asks for changes" "build green; self-review did not finish" "build green; no valid regression test" "build killed by OOM (gate go) after 1 fix attempt(s): no pull request" "the agent was refused an edit (x): no fix rounds, a person decides" "build green"; do
   red="$(jq --arg n "$note" '(.taskruns[] | select(.run == "issue-agent-run-c" and .pod != null) | .pod) as $p
     | .notes += [{pod: $p, ann: {"ai-factory/verify": $n}}]' agents/tests/fixtures/run-status-input.json | jq -f agents/run-status/render.jq | jq -r '.[] | select(.target == "Majowka/x#12") | .body')"
   if [ "$note" = "build green" ]; then

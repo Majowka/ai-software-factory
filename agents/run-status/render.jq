@@ -129,7 +129,7 @@ def logs_link($base; $ns; $run; $from; $to):
   # The verify task never fails (a red build ends in a draft pull request), so its step state is "done": the note says
   # whether the result is clean (the texts are the run_note verify calls of task-verify-build.yaml)
   | (($ann["ai-factory/verify"] // "")
-     | test("^(build red|build killed|the agent was refused)|still asks for changes")) as $unclean
+     | test("^(build red|build killed|the agent was refused)|still asks for changes|self-review did not finish|no valid regression test")) as $unclean
   # The newest note of a pod that is still running says what the step is doing right now
   # (an empty activity of the newest note clears it: no fallback to what an earlier step of another pod said)
   | ([$mynotes[] | select(.ann | has("ai-factory/activity"))] | sort_by(.ann["ai-factory/updated"] // "") | last
