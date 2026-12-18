@@ -35,7 +35,8 @@ criteria_gap() {
   [ "$n" -gt 0 ] || return 0
   testing="$(awk '/^### Testing/{f=1;next} /^### /{f=0} f' "$sum")"
   for i in $(seq 1 "$n"); do
-    printf '%s\n' "$testing" | grep -qiE "^[[:space:]]*[-*]?[[:space:]]*(\\*\\*)?(criterion[[:space:]]+)?#?${i}(\\*\\*)?([.):]|[[:space:]]+[-–])" || gap="${gap:+$gap }$i"
+    # "Criterion N", "Acceptance criterion N", "**N.**", "N)", "N:", "N -" (a bare number needs a separator, so "3 files changed" is no answer)
+    printf '%s\n' "$testing" | grep -qiE "^[[:space:]]*[-*]?[[:space:]]*(\\*\\*)?((acceptance[[:space:]]+)?criterion[[:space:]]+#?${i}([^0-9]|$)|#?${i}(\\*\\*)?([.):]|[[:space:]]+[-–]))" || gap="${gap:+$gap }$i"
   done
   printf '%s' "$gap"
 }
