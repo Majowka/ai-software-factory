@@ -1144,7 +1144,25 @@ spec:
                 # The factory never force-pushes or rewrites the history of a pull request branch.
                 if [ "${NO_PUSH:-0}" = 1 ]; then
                   :
-                elif git push origin "HEAD:refs/heads/${BRANCH}"; then
+                elif git push origin "HEAD:refs/heads/${BRANCH}" || {
+                  # Rejected: someone pushed to the branch during the run (mm#8050: a Renovate rebase). Merge the new head of the
+                  # branch into the commit of this run (a normal merge, history is never rewritten) and push again, up to 3 times.
+                  # A conflict is not resolved here: the merge is aborted and the reply says so.
+                  PUSH_OK=1; MOVED_NOTE=""
+                  for _try in 1 2 3; do
+                    if ! git fetch --no-tags origin "refs/heads/${BRANCH}"; then PUSH_OK=0; MOVED_NOTE="the new head of the branch could not be fetched"; break; fi
+                    if git merge-base --is-ancestor FETCH_HEAD HEAD; then :; else
+                      if ! git merge --no-edit -m "chore: merge ${BRANCH} (new commits during the run) into the fix" FETCH_HEAD >/dev/null 2>&1; then
+                        git merge --abort >/dev/null 2>&1 || git reset --hard HEAD >/dev/null 2>&1 || true
+                        PUSH_OK=0; MOVED_NOTE="the new commits of the branch conflict with the change of this run"; break
+                      fi
+                    fi
+                    if git push origin "HEAD:refs/heads/${BRANCH}"; then PUSH_OK=1; MOVED_NOTE="the branch moved during the run; its new commits were merged into the fix before the push (attempt ${_try})"; break; fi
+                    PUSH_OK=0; MOVED_NOTE="the branch kept moving (3 pushes rejected)"
+                  done
+                  [ "$PUSH_OK" = 1 ]
+                }; then
+                  [ -n "${MOVED_NOTE:-}" ] && { printf ':information_source: %s.\n\n' "${MOVED_NOTE^}"; cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.mv.md && mv /workspace/out/summary.mv.md /workspace/out/summary.md
                   ( source /config/run-note.sh && run_note pushed "$(git rev-parse --short HEAD)" ) || true
                   git rev-parse HEAD > /workspace/out/pushed || true  # for the run log (record-run)
                   PUSHED=1
@@ -1153,8 +1171,8 @@ spec:
                   ( source /config/pr-body.sh && pr_body_refresh "$REPO_FULL_NAME" "$PR_NUMBER" /workspace/out/pr-description.md ) \
                     || echo "the pull request description was not refreshed"
                 else
-                  { printf ':warning: **Not pushed.** The branch `%s` got new commits during the run (the agent started from `%s`), and the agent never force-pushes. Comment again to run on the new head.\n\n' \
-                      "$BRANCH" "$(cut -c1-7 /workspace/start-sha 2>/dev/null || echo '?')"
+                  { printf ':warning: **Not pushed.** The branch `%s` got new commits during the run (the agent started from `%s`) and the push did not go through: %s. The agent never force-pushes. Comment again to run on the new head.\n\n' \
+                      "$BRANCH" "$(cut -c1-7 /workspace/start-sha 2>/dev/null || echo '?')" "${MOVED_NOTE:-the push was rejected}"
                     cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.np.md
                   mv /workspace/out/summary.np.md /workspace/out/summary.md
                 fi
