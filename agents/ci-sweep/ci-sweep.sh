@@ -54,9 +54,12 @@ first_red_since() {
   jq -r '[.check_runs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | .completed_at] | if length == 0 then empty else min end' <<<"$1"
 }
 
-# factory_spoke COMMENTS_JSON SINCE: the bot wrote a comment after SINCE
+# factory_spoke COMMENTS_JSON SINCE [MARKER]: the bot wrote a comment after SINCE; with MARKER only a comment containing it counts.
+# Factory PRs pass MARKER (a ci-fix / ci-sweep comment): the bot also posts status, plan, review and advice comments while the
+# CI is red, and those are not an answer to the red CI.
 factory_spoke() {
-  jq -e --arg bot "$SWEEP_BOT" --arg since "$2" '[.[] | select(.user.login == $bot and .created_at >= $since)] | length > 0' <<<"$1" >/dev/null
+  jq -e --arg bot "$SWEEP_BOT" --arg since "$2" --arg marker "${3:-}" \
+    '[.[] | select(.user.login == $bot and .created_at >= $since and ($marker == "" or ((.body // "") | contains($marker))))] | length > 0' <<<"$1" >/dev/null
 }
 
 start_run() {
@@ -77,7 +80,7 @@ filter_prs() {
 }
 
 sweep_repo() {
-  local repo="$1" min_age prs pr n sha branch base checks red comments tpl run started=0 now age
+  local repo="$1" min_age spoke_marker prs pr n sha branch base checks red comments tpl run started=0 now age
   prs="$(gh api --paginate "repos/${repo}/pulls?state=open&per_page=100" 2>/dev/null | filter_prs "$repo")" \
     || { log "$repo: cannot list pull requests" >&2; return 1; }
   now="$(date +%s)"
@@ -91,7 +94,8 @@ sweep_repo() {
     min_age="$MIN_AGE_MINUTES"; case "$branch" in issue-*) min_age="$FACTORY_MIN_AGE_MINUTES" ;; esac
     [ "$age" -ge $(( min_age * 60 )) ] || { log "$repo#$n: red for $((age / 60)) min, the trigger may still act"; continue; }
     comments="$(gh api --paginate "repos/${repo}/issues/${n}/comments?per_page=100" 2>/dev/null | jq -cs 'add // []')" || { log "$repo#$n: cannot read comments" >&2; continue; }
-    if factory_spoke "$comments" "$red"; then continue; fi
+    spoke_marker=""; case "$branch" in issue-*) spoke_marker="<!-- factory:ci-" ;; esac
+    if factory_spoke "$comments" "$red" "$spoke_marker"; then continue; fi
     # The once-per-commit guard: a sweep marker of this very commit (the run may be pruned by now) is an answer too
     if jq -e --arg m "<!-- factory:ci-sweep ${sha} -->" '[.[] | select((.body // "") | contains($m))] | length > 0' <<<"$comments" >/dev/null; then continue; fi
     if [ "$started" -ge "$MAX_START" ]; then log "$repo#$n: red ${age}s without a factory comment, over MAX_START: next tick"; continue; fi
