@@ -221,6 +221,11 @@ echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path"
 publish auto
 check "auto, blocker with a wrong quote cannot block: auto-merge on" 'grep -q -- "--auto --merge" "$FIX/calls.log" && [ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ]'
 
+new_fix verified-major
+echo '{"verdict": "request_changes", "findings": [{"severity": "major", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "missing test"}]}' > "$w/out/review.json"
+publish auto
+check "auto, verdict changes needed with a verified major: REQUEST_CHANGES, auto-merge off" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = REQUEST_CHANGES ] && ! grep -q -- "--auto --merge" "$FIX/calls.log"'
+
 new_fix invalid
 echo 'not json' > "$w/out/review.json"
 publish auto
