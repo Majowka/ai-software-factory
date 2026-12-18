@@ -65,6 +65,7 @@ configMapGenerator:
       - usage-footer.sh
       - usage-footer-total.sh
       - pr-open-work.sh
+      - self-review-carry.sh
       - pr-thread-replies.sh
       - pr-review-settled.sh
       - issue-branch.sh

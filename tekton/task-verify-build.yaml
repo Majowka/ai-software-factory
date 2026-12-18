@@ -809,7 +809,12 @@ spec:
               } >> "$OUT/verify-note.md"
               # Remarks left after the fix rounds: a person merges (no auto-merge); a blocker also keeps the PR a draft
               touch "$OUT/no-auto-merge"
-              if [ "$verdict" -eq 2 ]; then cp "$OUT/verify-note.md" "$OUT/verify-failed"; fi
+              if [ "$verdict" -eq 2 ]; then
+                cp "$OUT/verify-note.md" "$OUT/verify-failed"
+                # An open blocker is never only a comment: the task waits for a person (record-run -> label ai:needs-human), and the
+                # independent review gets the blocker to confirm or reject (self-review-carry.sh) (mm#8171)
+                [ -s "$OUT/needs-human" ] || echo "self-review: otwarty bloker" > "$OUT/needs-human"
+              fi
             fi
             if [ "$verdict" -eq 3 ]; then
               sr_reason="no verdict within ${SELF_REVIEW_MINUTES:-6} minutes, or no review after the last fix round"
