@@ -134,10 +134,11 @@ class T(unittest.TestCase):
         try:
             os.environ["REVIEW_OWN_COMMIT_REPOS"] = "Majowka/other"
             res = g.classify(args(r, {"checked": ["docs/archive/a.md"]}))
-            self.assertFalse(res["approve_ok"])
-            os.environ["REVIEW_OWN_COMMIT_REPOS"] = "Majowka/other " + (res.get("repo") or "Majowka/demo")
-            self.assertFalse(g.own_commits_allowed("Majowka/x"))
-            self.assertTrue(g.own_commits_allowed("majowka/other"))
+            self.assertFalse(res["approve_ok"]); self.assertIn("factory itself", " ".join(res["reasons"]))
+            os.environ["REVIEW_OWN_COMMIT_REPOS"] = "Majowka/other o/r"
+            res = g.classify(args(r, {"checked": ["docs/archive/a.md"]}))
+            self.assertTrue(res["approve_ok"], res["reasons"])
+            self.assertNotIn("factory itself", " ".join(res["reasons"]))
         finally:
             if old is None:
                 os.environ.pop("REVIEW_OWN_COMMIT_REPOS", None)
@@ -781,6 +782,14 @@ class ChecksTest(unittest.TestCase):
         self.assertFalse(self.verdict()[0])
         Fake.runs.append(run("tests"))
         self.assertTrue(self.verdict()[0])
+
+    def test_running_check_is_pending_but_a_failure_wins(self):
+        Fake.runs = [run("unit", None, status="in_progress", t="1"), run("tests")]
+        ok, why = self.verdict()
+        self.assertFalse(ok); self.assertTrue(why.startswith("pending:"), why)
+        Fake.runs.append(run("backend", "failure", t="2"))  # a finished failure is reported, not hidden by the running check
+        ok, why = self.verdict()
+        self.assertFalse(ok); self.assertFalse(why.startswith("pending:"), why)
 
     def test_statuses_are_no_evidence(self):
         Fake.status = {"state": "success", "statuses": [{"context": "kustomize"}]}

@@ -291,12 +291,19 @@ elif [ "$VERDICT" = "approve" ] && [ "$MAJORS" -eq 0 ] && [ "$APPROVE_OK" = true
   # approve_gate.py checks: checks told apart by (app, name), required contexts as successful GitHub Actions runs that the
   # branch rules require too, at least one successful check, combined status not failing. Not readable = no approval.
   # Checks still running (slow CI, e.g. a frontend unit job): wait for them, at most REVIEW_CHECKS_WAIT seconds, then decide.
+  case "${REVIEW_CHECKS_WAIT:-0}" in ''|*[!0-9]*) echo "REVIEW_CHECKS_WAIT is not a number: no waiting"; REVIEW_CHECKS_WAIT=0 ;; esac
   checks_waited=0; checks_ok=false
   while :; do
     if checks_why="$(python3 "$APPROVE_GATE" checks --repo "$REPO_FULL_NAME" --head-sha "$HEAD" --base-ref "$BASE_REF")"; then checks_ok=true; break; fi
     case "$checks_why" in pending:*) [ "$checks_waited" -lt "${REVIEW_CHECKS_WAIT:-0}" ] || break ;; *) break ;; esac
     echo "Waiting for running checks of ${HEAD:0:7} (${checks_waited}s of ${REVIEW_CHECKS_WAIT}s)"; sleep 30; checks_waited=$((checks_waited + 30))
   done
+  # The wait makes the thread snapshot of the prepare task stale: read the open threads again before approving
+  if [ "$checks_ok" = true ] && [ "$checks_waited" -gt 0 ]; then
+    if bash "${AGENT_CONFIG_DIR:-/config}/pr-open-work.sh" "$REPO_FULL_NAME" "$PR_NUMBER" "$w/open-threads-late.md" >/dev/null 2>&1 \
+       && jq -e 'type == "array" and ([.[] | select(.outdated | not)] | length) == 0' "$w/open-threads-late.md.threads.json" >/dev/null 2>&1; then :
+    else checks_ok=false; checks_why="review threads are open or could not be read after the wait"; echo "No approval: ${checks_why}"; fi
+  fi
   if [ "$checks_ok" = true ]; then
     EVENT=APPROVE
   else

@@ -630,12 +630,16 @@ def checks_verdict(repo, head, base_ref=""):
         k = ((c.get("app") or {}).get("id"), c.get("name"))
         if k not in latest or (c.get("started_at") or "") >= (latest[k].get("started_at") or ""):
             latest[k] = c
+    # A finished failure wins over a check that still runs (it will not turn green by waiting); the combined status too
     for c in latest.values():
-        if c.get("status") != "completed" or c.get("conclusion") not in ("success", "neutral", "skipped"):
-            if c.get("status") != "completed":
-                return False, f"pending: check {c.get('name')} is still running"
+        if c.get("status") == "completed" and c.get("conclusion") not in ("success", "neutral", "skipped"):
             return False, f"check {c.get('name')} is not green"
     st = json.loads(gh("api", f"repos/{repo}/commits/{head}/status").stdout)
+    if st.get("statuses") and st.get("state") == "failure":
+        return False, "the combined commit status is not success"
+    for c in latest.values():
+        if c.get("status") != "completed":
+            return False, f"pending: check {c.get('name')} is still running"
     if st.get("statuses") and st.get("state") != "success":
         return False, "the combined commit status is not success"
     ok_runs = [c for c in latest.values() if c.get("conclusion") == "success"]
