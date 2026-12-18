@@ -11,7 +11,7 @@ block="$(awk '
   inb && !started && /^[[:space:]]*$/ { next }
   inb { started = 1; print }
 ')"
-head -n 1 <<<"$block" | grep -qiE '^[[:space:]]*VERDICT:[[:space:]]*fix' || exit 0
+head -n 3 <<<"$block" | grep -qiE '^[[:space:]]*VERDICT:[[:space:]]*fix' || exit 0
 remarks="$(printf '%s\n' "$block" | sed '/^[[:space:]#*]*Notes:/,$d')"
 grep -qiE '^[[:space:]]*[0-9]+[.)][[:space:]]*\[(blocker|major)\]' <<<"$remarks" || exit 0
 printf '%s\n' "$remarks" | head -c 6000

@@ -11,6 +11,8 @@ out="$(printf '%s' $'<details><summary>Self-review</summary>\n\nVERDICT: ok\n\n<
 [ -z "$out" ] && ok "verdict ok: nothing" || bad "ok verdict gave: $out"
 out="$(printf '%s' $'<details><summary>Self-review</summary>\n\nVERDICT: fix\n\nNotes:\n1. [blocker] fake\n</details>' | bash "$s")"
 [ -z "$out" ] && ok "remark under Notes: nothing" || bad "notes gave: $out"
+out="$(printf '%s' $'<details><summary>Self-review</summary>\n\n**fix**\nVERDICT: fix\n\n1. [blocker] c.py:1: boom\n</details>' | bash "$s")"
+grep -q 'c.py:1' <<<"$out" && ok "verdict on the third line still carried" || bad "third-line verdict: $out"
 out="$(printf 'no block at all' | bash "$s")"; [ -z "$out" ] && ok "no block: nothing" || bad "no block gave: $out"
 for f in tekton/pipeline-pr-review-agent.yaml tekton/components/stateless-review/pipeline.yaml; do
   grep -q 'self-review-carry.sh' "$repo_root/$f" && ok "$f carries open self-review remarks" || bad "$f wiring"
