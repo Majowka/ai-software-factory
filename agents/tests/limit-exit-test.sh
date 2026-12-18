@@ -92,6 +92,35 @@ stub claude 'echo "something else broke"; exit 3'
 run implement; [ "$rc" = 3 ] || fail "an ordinary failure keeps its code: $rc"
 ok "ordinary engine failure keeps its code"
 
+# claude-api budget refusal of the provider: blocked until the stated date, without a date (or with a past one) until the
+# start of the next month (UTC), never for the 5 h of a subscription limit
+cat > "$w/config/llm-slot.sh" <<LS
+llm_slot_acquire() { :; }
+llm_slot_release() { :; }
+llm_block_until() { echo 0; }
+llm_block_set() { printf '%s %s %s\n' "\$1" "\$2" "\$3" >> "$w/blocks"; }
+LS
+refused="API Error: 400 You have reached your specified API usage limits."
+api_block() { # <text after the refusal>: prints the epoch claude-api gets blocked until
+  : > "$w/blocks"; : > "$w/log"; rc=0
+  stub claude "echo '$refused $1'; exit 1"
+  (cd "$w/repo" && env PATH="$w/bin:$PATH" HOME="$w/home" ANTHROPIC_API_KEY=k AGENT_ENGINE_FIXED=claude-api AGENT_NO_FALLBACK=1 \
+    bash "$w/agent-run.sh" implement 60 "$w/log" - <<<"prompt" > /dev/null 2>&1) || rc=$?
+  awk '$1 == "claude-api" { print $2 }' "$w/blocks" | tail -n 1
+}
+next_month="$(date -u -d "$(date -u +%Y-%m-01) +1 month" +%s)"
+day="$(date -u -d '+20 days' +%F)"
+got="$(api_block "You will regain access on $day at 00:00 UTC.")"
+[ "$got" = "$(date -u -d "$day 00:00:00" +%s)" ] || fail "claude-api refusal with a future date: block until $day, got '${got:-none}' ($(tail -n 5 "$w/log"))"
+ok "claude-api budget refusal: blocked until the stated date"
+got="$(api_block "")"
+[ "$got" = "$next_month" ] || fail "claude-api refusal without a date: next month ($next_month), got '${got:-none}' ($(tail -n 5 "$w/log"))"
+ok "claude-api budget refusal without a date: blocked until the start of the next month"
+got="$(api_block "You will regain access on 2020-01-01 at 00:00 UTC.")"
+[ "$got" = "$next_month" ] || fail "claude-api refusal with a past date: next month ($next_month), got '${got:-none}' ($(tail -n 5 "$w/log"))"
+ok "claude-api budget refusal with a past date: blocked until the start of the next month"
+rm -f "$w/config/llm-slot.sh"
+
 # Pipelines: no agent-run.sh call that goes on after a failure lets an exit other than 0 and 124 (nor 75 of a plan) pass
 calls="$(grep -h 'bash /config/agent-run.sh' "$repo_root"/tekton/pipeline-*.yaml "$repo_root"/tekton/task-verify-build.yaml | grep '||')"
 [ "$(grep -c . <<<"$calls")" -ge 10 ] || fail "agent-run.sh calls not found"
