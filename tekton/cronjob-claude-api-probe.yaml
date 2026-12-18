@@ -1,4 +1,4 @@
-# Every 30 minutes, from 90 % of the monthly budget by our counter, one tiny claude-api call (agents/agent-config/claude-api-probe.sh): the provider's own state, not the estimate of
+# Every 30 minutes, from 90 % of the monthly budget by our counter, one free count_tokens call (agents/agent-config/claude-api-probe.sh): the provider's own state, not the estimate of
 # claude-api-budget. A refusal for the usage limit reports the engine used up until the date of the message or the next month (run-note;
 # reconcile writes llm-block-claude-api). Runs as ServiceAccount pipeline: the federation rule of the Console is bound to the agents' identity.
 apiVersion: batch/v1
@@ -50,7 +50,7 @@ spec:
                 - name: PROBE_FROM_PCT
                   value: "90"
                 - name: PROBE_MODEL
-                  value: haiku
+                  value: claude-haiku-5-5
                 - name: HOME
                   value: /tmp
                 - name: ANTHROPIC_IDENTITY_TOKEN_FILE
