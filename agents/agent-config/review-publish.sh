@@ -204,8 +204,6 @@ if [ "$MODE" = auto ]; then
     ROUND=$(( ${ROUND:-0} + 1 ))
     if [ "$ROUND" -le "$AUTO_REVIEW_FIX_ROUNDS" ]; then GATE=fix; else GATE=hold; fi
   fi
-  # The verdict is "changes needed" with a verified major remark: the review requests changes, so auto-merge stays off
-  if [ "$GATE" = merge ] && [ "$VERDICT" = "request_changes" ] && [ "$VMAJORS" -gt 0 ]; then GATE=hold; [ "$GATE_NOTE" = gatefail ] || GATE_NOTE=majors; fi
   # Class B (protected paths): a person decides, whatever the review says. A fix round for blockers still runs.
   if [ "$GATE" = merge ] && [ "$CLASS" = B ]; then GATE=hold; [ "$GATE_NOTE" = gatefail ] || GATE_NOTE=protected; fi
   # Factory configuration (.factory/, read from the default branch): a person merges it, in every repository; in
@@ -246,6 +244,9 @@ if [ "$MODE" = auto ]; then
     GATE=hold; GATE_NOTE=human
     echo "Auto-merge and fix round stay off: the pull request is not the factory's own (author is not a bot); advice only"
   fi
+  # The verdict is "changes needed" with a verified major remark: auto-merge stays off. After the checks above, so a person's
+  # pull request keeps its advice-only note and a gate failure keeps its own.
+  if [ "$GATE" = merge ] && [ "$VERDICT" = "request_changes" ] && [ "$VMAJORS" -gt 0 ]; then GATE=hold; GATE_NOTE=majors; fi
   echo "Independent review: ${BLOCKING} blocking remark(s) (${AUTO_REVIEW_BLOCKING}), gate ${GATE}"
   # Auto-merge stays off and no fix round is left: the task waits for a person (label ai:needs-human, Powód)
   if [ "$GATE" = hold ]; then
@@ -270,7 +271,7 @@ gate_text() {
     fix) printf '%s\n**Auto-merge:** off, %s blocking remark(s). The factory starts one automatic fix round on this pull request (round %s of %s); after it a person reviews and merges.\n\n' "$FIX_MARKER" "$BLOCKING" "$ROUND" "$AUTO_REVIEW_FIX_ROUNDS" ;;
     hold) if [ "$GATE_NOTE" = gatefail ]; then printf '**Auto-merge:** off: the approve-gate could not decide the class of this pull request, so a person decides.\n\n'
           elif [ "$GATE_NOTE" = protected ]; then printf '**Auto-merge:** off: the pull request changes protected paths (class B), so a person decides. See the separate AI opinion comment.\n\n'
-          elif [ "$GATE_NOTE" = majors ]; then printf '**Auto-merge:** off: the verdict is that changes are needed (%s verified major remark(s)), so this review requests changes. A person decides.\n\n' "$VMAJORS"
+          elif [ "$GATE_NOTE" = majors ]; then printf '**Auto-merge:** off: the verdict is that changes are needed (%s verified major remark(s)). A person decides.\n\n' "$VMAJORS"
           elif [ "$GATE_NOTE" = optin ]; then printf '**Auto-merge:** off: auto-merge is not enabled for this repository (the operator opts repositories in), so the review found no blocker but a person merges.\n\n'
           elif [ "$GATE_NOTE" = sameengine ]; then printf '**Auto-merge:** off: this review ran on the same engine that wrote the code (the other one had its usage limit used up), so it is not independent. A person decides.\n\n'
           elif [ "$GATE_NOTE" = partial ]; then printf '**Auto-merge:** off: this pull request is a partial change (or its build verification or self-review left remarks), so a person decides. This review found no blocking remark.\n\n'
