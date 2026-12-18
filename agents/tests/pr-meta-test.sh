@@ -104,6 +104,11 @@ pr_meta "feat: fb" 2>/dev/null >/dev/null
 [ "$PR_KEYWORD" = "Resolves" ] && [ -z "$PR_CRITERIA_GAP" ] || fail "gate: all criteria answered must give Resolves (got $PR_KEYWORD / $PR_CRITERIA_GAP)"
 printf '### Testing\n- **1.** a\n- Criterion #2 - b\n3 - c\n' > "$out_dir/summary.agent.md"
 [ -z "$(criteria_gap)" ] || fail "criteria_gap: bold / # / dash forms must count as answered (got '$(criteria_gap)')"
+# real summaries of mm#8138 / #8112 / #8000 (2026-12-18): "Criterion 1 (...)", "Acceptance criterion 2 (...)" must count as answers
+printf '### Testing\n- Criterion 1 (only DESIGN.md): pass\n- Acceptance criterion 2 (x): passed\n- Criterion 3 (y): ok\n' > "$out_dir/summary.agent.md"
+[ -z "$(criteria_gap)" ] || fail "criteria_gap: 'Criterion N (...)' must count as answered (got '$(criteria_gap)')"
+printf '### Testing\n- 3 files changed\n- Criterion 1 (a): ok\n' > "$out_dir/summary.agent.md"
+[ "$(criteria_gap)" = "2 3" ] || fail "criteria_gap: a bare '3 files' is no answer for criterion 3 (got '$(criteria_gap)')"
 rm -f "$out_dir/plan.md" "$out_dir/summary.agent.md"
 echo "PASS: pr_meta counts characters, not bytes; pr_body marks no-auto-merge; Resolves vs Refs and criteria gate"
 
