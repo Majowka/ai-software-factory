@@ -301,7 +301,9 @@ elif [ "$VERDICT" = "approve" ] && [ "$MAJORS" -eq 0 ] && [ "$APPROVE_OK" = true
   # The wait makes the thread snapshot of the prepare task stale: read the open threads again before approving
   if [ "$checks_ok" = true ] && [ "$checks_waited" -gt 0 ]; then
     if bash "${AGENT_CONFIG_DIR:-/config}/pr-open-work.sh" "$REPO_FULL_NAME" "$PR_NUMBER" "$w/open-threads-late.md" >/dev/null 2>&1 \
-       && jq -e 'type == "array" and ([.[] | select(.outdated | not)] | length) == 0' "$w/open-threads-late.md.threads.json" >/dev/null 2>&1; then :
+       && [ ! -s "$w/open-threads-late.md.error" ] \
+       && jq -e 'type == "array" and ([.[] | select(.outdated | not)] | length) == 0' "$w/open-threads-late.md.threads.json" >/dev/null 2>&1 \
+       && ! gh api --paginate "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}/reviews?per_page=100" --jq '.[] | select(.state == "CHANGES_REQUESTED") | .user.login' 2>/dev/null | grep -q .; then :
     else checks_ok=false; checks_why="review threads are open or could not be read after the wait"; echo "No approval: ${checks_why}"; fi
   fi
   if [ "$checks_ok" = true ]; then
