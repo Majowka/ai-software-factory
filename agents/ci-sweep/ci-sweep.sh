@@ -19,8 +19,8 @@ SWEEP_REPOS="${SWEEP_REPOS:-Majowka/mesh-manager}"
 SWEEP_BOT="${SWEEP_BOT:-klaudiuszai[bot]}"
 MIN_AGE_MINUTES="${MIN_AGE_MINUTES:-30}"
 # Factory pull requests (branch issue-*, author SWEEP_BOT): the App does not subscribe to check_suite, so the trigger never
-# fires for them and the sweep is the only path; a shorter wait (the target is a fix started within 15 minutes of red CI).
-FACTORY_MIN_AGE_MINUTES="${FACTORY_MIN_AGE_MINUTES:-8}"
+# fires for them and the sweep is the only path; the red time is the first failed check and the wait is short (the target is a fix started within 15 minutes of red CI).
+FACTORY_MIN_AGE_MINUTES="${FACTORY_MIN_AGE_MINUTES:-3}"
 MAX_START="${MAX_START:-3}"
 DRY_RUN="${DRY_RUN:-false}"
 NAMESPACE="${NAMESPACE:-ai-factory}"
@@ -45,6 +45,13 @@ red_since() {
     | if ($c | length) == 0 or ([$c[] | select(.status != "completed")] | length) > 0 then empty
       elif ([$c[] | select(.conclusion == "failure" or .conclusion == "timed_out")] | length) == 0 then empty
       else ([$c[].completed_at] | max) end' <<<"$1"
+}
+
+# first_red_since CHECKRUNS_JSON: the time the FIRST check failed (oldest completed_at among failures), even while other checks still run.
+# For factory pull requests: their slow gates (Bridge Platform Gate, real-integration) finish 20+ minutes after the first failure, and waiting
+# for all of them (red_since) made the fix start ~33 minutes after the CI went red (measured 2026-12-18).
+first_red_since() {
+  jq -r '[.check_runs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | .completed_at] | if length == 0 then empty else min end' <<<"$1"
 }
 
 # factory_spoke COMMENTS_JSON SINCE: the bot wrote a comment after SINCE
@@ -78,7 +85,7 @@ sweep_repo() {
     [ -n "$pr" ] || continue
     n="$(jq -r .n <<<"$pr")"; sha="$(jq -r .sha <<<"$pr")"; branch="$(jq -r .branch <<<"$pr")"; base="$(jq -r .base <<<"$pr")"
     checks="$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" 2>/dev/null | jq -cs '{check_runs: [.[].check_runs[]?]}')" || { log "$repo#$n: cannot read checks" >&2; continue; }
-    red="$(red_since "$checks")"
+    case "$branch" in issue-*) red="$(first_red_since "$checks")" ;; *) red="$(red_since "$checks")" ;; esac
     [ -n "$red" ] || continue
     age=$(( now - $(date -d "$red" +%s) ))
     min_age="$MIN_AGE_MINUTES"; case "$branch" in issue-*) min_age="$FACTORY_MIN_AGE_MINUTES" ;; esac

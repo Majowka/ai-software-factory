@@ -44,7 +44,7 @@ spec:
                 - name: MIN_AGE_MINUTES
                   value: "30"
                 - name: FACTORY_MIN_AGE_MINUTES
-                  value: "8"
+                  value: "3"
                 - name: MAX_START
                   value: "3"
                 - name: DRY_RUN
