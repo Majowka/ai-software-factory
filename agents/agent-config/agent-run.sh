@@ -959,6 +959,10 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
       now_ts="$(date +%s)"
       if [[ "${retry_after:-0}" =~ ^[0-9]+$ ]] && [ "$retry_after" -gt 0 ]; then
         until_ts=$(( now_ts + retry_after ))
+      elif [ "$api_mode" = api ] && grep -qiE 'specified API usage limits?|API usage limits?' "$out"; then
+        # Budget refusal of the provider (Console monthly limit): lasts until the stated date, else the start of the next month (UTC), never 5 h
+        until_ts="$(date -u -d "$(grep -oiE 'regain access on [0-9]{4}-[0-9]{2}-[0-9]{2}' "$out" | tail -n1 | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}') 00:00:00" +%s 2>/dev/null || true)"
+        if ! [[ "$until_ts" =~ ^[0-9]+$ ]] || [ "$until_ts" -le "$now_ts" ]; then until_ts="$(date -u -d "$(date -u +%Y-%m-01) +1 month" +%s)"; fi
       elif grep -qiE 'weekly|week' "$out"; then
         until_ts=$(( now_ts + 86400 ))
       else
