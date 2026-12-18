@@ -129,7 +129,9 @@ def logs_link($base; $ns; $run; $from; $to):
   # The verify task never fails (a red build ends in a draft pull request), so its step state is "done": the note says
   # whether the result is clean (the texts are the run_note verify calls of task-verify-build.yaml)
   | (($ann["ai-factory/verify"] // "")
-     | test("^(build red|build killed|the agent was refused)|still asks for changes|self-review did not finish|no valid regression test")) as $unclean
+     | if test("^(build red|build killed|the agent was refused)") then "build red"
+       elif test("still asks for changes|self-review did not finish|no valid regression test") then "review remarks"
+       else "" end) as $unclean
   # The newest note of a pod that is still running says what the step is doing right now
   # (an empty activity of the newest note clears it: no fallback to what an earlier step of another pod said)
   | ([$mynotes[] | select(.ann | has("ai-factory/activity"))] | sort_by(.ann["ai-factory/updated"] // "") | last
@@ -181,7 +183,9 @@ def logs_link($base; $ns; $run; $from; $to):
          elif $ok and ($ann["ai-factory/no-change"] // "") != "" then
            ":information_source: **Finished without changes** in \((($t1 // $now) - ($t0 // $t1 // $now)) | dur): \($ann["ai-factory/no-change"])"
          elif $ok then
-           (if $unclean then ":warning: **Finished, Verify not passed**" else ":white_check_mark: **Finished**" end)
+           (if $unclean == "build red" then ":warning: **Finished, build red**"
+            elif $unclean == "review remarks" then ":warning: **Finished, self-review has remarks**"
+            else ":white_check_mark: **Finished**" end)
            + " in \((($t1 // $now) - ($t0 // $t1 // $now)) | dur)\($split)"
            + (if $pr != "" then " · pull request: \($pr)" else "" end)
          elif ($run.cond.reason // "") | test("Cancel") then
@@ -210,7 +214,7 @@ def logs_link($base; $ns; $run; $from; $to):
                  (if $current and $s.key == $current.key and $activity != "" then "_\($activity)_" else empty end),
                  (if $s.state == "failed" and $s.message then "`\($s.message | oneline | gsub("`"; "'"))`" else empty end)
                ] | map(cell) | join(" · ")) as $d
-            | "| \(if $unclean and $s.key == "verify" and $s.state == "done" then ":warning:" else $s.state | icon end) | \($s.key | stage_label($run.pipeline)) | \($d) |"
+            | "| \(if $unclean != "" and $s.key == "verify" and $s.state == "done" then ":warning:" else $s.state | icon end) | \($s.key | stage_label($run.pipeline)) | \($d) |"
           ] | join("\n"))
        + (if $finished and ($ok | not) then
             "\n\n\(if $failedstage.message == null and $run.cond.message then "`\($run.cond.message | oneline | gsub("`"; "'"))`\n\n" else "" end)"
