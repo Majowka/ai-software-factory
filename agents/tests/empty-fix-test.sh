@@ -15,6 +15,7 @@ cls() { printf '%s\n' "$1" > "$w/sum"; printf '%s\n' "$2" > "$w/fail"; empty_fix
 [ "$(cls $'Cannot install.\nNo-change reason: env' 'x')" = env ] && ok "agent says env" || fail "env"
 [ "$(cls $'No-change reason: code' 'Known problem of the repository CI')" = code ] && ok "the agent's reason wins over the CI report" || fail "agent wins"
 [ "$(cls 'nothing' $'> [!NOTE]\n> Known problem of the repository CI, most likely')" = infra ] && ok "a known CI failure is infra without a reason line" || fail "known"
+[ "$(cls $'No-change reason: env' $'> [!NOTE]\n> Known problem of the repository CI, most likely')" = infra ] && ok "env plus a known flaky job is infra" || fail "env known"
 [ "$(cls 'nothing' 'dial tcp: ECONNRESET while pulling')" = infra ] && ok "a typical infrastructure error is infra" || fail "econnreset"
 [ "$(cls 'nothing' 'assertion failed: expected 3 got 4')" = code ] && ok "anything else is code" || fail "default code"
 # a cancelled check is code until its log says infrastructure (the note of ci-failures.sh must not match the infra patterns)

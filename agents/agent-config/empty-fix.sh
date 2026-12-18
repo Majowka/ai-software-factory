@@ -7,8 +7,9 @@ ci_report_infra() {
   [ -s "$1" ] || return 1
   grep -q '^### Commit statuses' "$1" && return 1
   awk -v re="$EMPTY_FIX_INFRA_RE" '
-    function flush() { if (n > 0 && !ok) bad = 1 }
-    /^### / { flush(); n++; ok = ($0 ~ /: startup_failure \(/); next }
+    function flush() { if (n > 0 && !skip && !ok) bad = 1 }
+    # an aggregate gate ("Bridge Platform Gate: failure") only repeats the jobs it waits for: it does not decide the class
+    /^### / { flush(); if ($0 ~ /^### [^:]* Gate: / && $0 !~ /^### Maintainer Review/) { skip = 1; ok = 1; n_skip++; next } skip = 0; n++; ok = ($0 ~ /: startup_failure \(/); next }
     n > 0 && (/Known problem of the repository CI/ || tolower($0) ~ tolower(re)) { ok = 1 }
     END { flush(); exit (n > 0 && !bad) ? 0 : 1 }' "$1"
 }
@@ -25,7 +26,8 @@ empty_fix_class() {
   v="$(grep -iE '^[[:space:]*_`-]*No-change reason:' "$1" 2>/dev/null | tail -n 1 | sed -E 's/^[^:]*:[[:space:]]*//' | tr '[:upper:]' '[:lower:]' | tr -d '*_`' | awk '{print $1}' | tr -d '.,;')"
   case "$v" in
     infra|infrastructure|flaky) echo infra; return 0 ;;
-    env|environment|tooling) echo env; return 0 ;;
+    # "env" (the agent could not reproduce it) on a failure the repository lists as known flaky: re-run the jobs, do not ask a person
+    env|environment|tooling) if grep -q 'Known problem of the repository CI' "$2" 2>/dev/null; then echo infra; else echo env; fi; return 0 ;;
     code) echo code; return 0 ;;
   esac
   if grep -q 'Known problem of the repository CI' "$2" 2>/dev/null; then echo infra; return 0; fi

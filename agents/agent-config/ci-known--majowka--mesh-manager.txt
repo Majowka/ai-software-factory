@@ -2,3 +2,5 @@
 mosquitto-ci.*(manifest unknown|not found|pull access denied|failed to resolve)	The mosquitto-ci service image tag of this PR was never pushed (PR builds do not push it; happens when deployment/ci/Dockerfile.mosquitto-ci changes). A maintainer has to push the image or re-run after merge.
 # real-integration-2 sometimes ends without its JUnit file
 (junit[^ ]*\.xml.*(not found|no such file|does not exist)|no test report files were found|unable to find.*junit)	The real-integration shard ended without writing its JUnit report (flaky in real-integration-2). Re-run the job.
+# bridge-go OpenWRT integration scenario 06 is flaky (mm#8126, release PR, develop: 2 of 7 finished jobs)
+06-reload-credential-preservation|UCI log_level change not applied	OpenWRT integration scenario 06 (reload credential preservation) is flaky: the same error appears on develop and on unrelated PRs. Re-run the job.

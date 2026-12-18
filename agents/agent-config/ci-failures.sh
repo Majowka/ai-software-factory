@@ -77,6 +77,14 @@ else echo "Cannot read the commit statuses of ${sha} (GitHub App needs Commit st
     else
       log="$(jq -r '.output.text // ""' <<<"$run" | tail -n "$lines")"
     fi
+    # History of the same workflow on the default branch: a job that also fails there is not caused by this change
+    if [ "$(jq -r '.app.slug // ""' <<<"$run")" = "github-actions" ]; then
+      wid="$(gh api "repos/${repo}/actions/jobs/${id}" --jq '.run_id' 2>/dev/null | head -n 1 | xargs -I{} gh api "repos/${repo}/actions/runs/{}" --jq '.workflow_id' 2>/dev/null)" || wid=""
+      dbr="$(gh api "repos/${repo}" --jq '.default_branch' 2>/dev/null)" || dbr=""
+      if [ -n "$wid" ] && [ -n "$dbr" ] && hist="$(gh api "repos/${repo}/actions/workflows/${wid}/runs?branch=${dbr}&status=completed&per_page=8" --jq '[.workflow_runs[] | .conclusion] | join(" ")' 2>/dev/null)" && [ -n "$hist" ]; then
+        printf '\n> [!NOTE]\n> Last completed runs of this workflow on %s (newest first): %s. Failures there mean the problem is not new in this pull request; a mix of success and failure with the same error means a flaky job.\n' "$dbr" "$hist"
+      fi
+    fi
     # Known failures of the repository's own CI (ci-known--<owner>--<repo>.txt): say so, so nobody changes code for them
     if [ -f "$known" ]; then
       while IFS=$'\t' read -r pat why; do
