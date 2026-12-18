@@ -1,0 +1,73 @@
+# Every 30 minutes, from 90 % of the monthly budget by our counter, one free count_tokens call (agents/agent-config/claude-api-probe.sh): the provider's own state, not the estimate of
+# claude-api-budget. A refusal for the usage limit reports the engine used up until the date of the message or the next month (run-note;
+# reconcile writes llm-block-claude-api). Runs as ServiceAccount pipeline: the federation rule of the Console is bound to the agents' identity.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: claude-api-probe
+  namespace: ai-factory
+spec:
+  schedule: "7,37 * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 240
+      template:
+        spec:
+          serviceAccountName: pipeline
+          restartPolicy: Never
+          volumes:
+            - name: anthropic-wif-token
+              projected:
+                sources:
+                  - serviceAccountToken:
+                      path: token
+                      audience: https://api.anthropic.com
+                      expirationSeconds: 600
+            - name: config
+              projected:
+                sources:
+                  - configMap:
+                      name: agent-config
+                  - configMap:
+                      name: agent-config-ops
+                  - configMap:
+                      name: agent-config-runtime
+          containers:
+            - name: probe
+              image: ghcr.io/majowka/factory-agent:latest
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 256Mi
+              env:
+                - name: DRY_RUN
+                  value: "false"
+                - name: PROBE_FROM_PCT
+                  value: "90"
+                - name: PROBE_MODEL
+                  value: claude-haiku-5-5
+                - name: HOME
+                  value: /tmp
+                - name: ANTHROPIC_IDENTITY_TOKEN_FILE
+                  value: /var/run/secrets/anthropic/token
+                - name: ANTHROPIC_ORGANIZATION_ID
+                  valueFrom: {secretKeyRef: {name: claude-api-wif, key: org-id, optional: true}}
+                - name: ANTHROPIC_SERVICE_ACCOUNT_ID
+                  valueFrom: {secretKeyRef: {name: claude-api-wif, key: service-account-id, optional: true}}
+                - name: ANTHROPIC_FEDERATION_RULE_ID
+                  valueFrom: {secretKeyRef: {name: claude-api-wif, key: federation-rule-id, optional: true}}
+                - name: ANTHROPIC_WORKSPACE_ID
+                  valueFrom: {secretKeyRef: {name: claude-api-wif, key: workspace-id, optional: true}}
+              command: [bash, /config/claude-api-probe.sh]
+              volumeMounts:
+                - name: anthropic-wif-token
+                  mountPath: /var/run/secrets/anthropic
+                  readOnly: true
+                - name: config
+                  mountPath: /config
+                  readOnly: true

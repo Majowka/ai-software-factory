@@ -29,6 +29,7 @@ configMapGenerator:
       - run-log.sh
       - run-resume.sh
       - run-note.sh
+      - claude-api-probe.sh
       - free-egress-routing.sh
       - debug-scrub.sh
       - factory-event.sh
