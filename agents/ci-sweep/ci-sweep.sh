@@ -63,10 +63,15 @@ start_run() {
   esac
 }
 
+# filter_prs REPO: (stdin: the pages of `pulls`) the pull requests to sweep: renovate/* and dependabot/*, and issue-* opened by SWEEP_BOT
+filter_prs() {
+  jq -cs --arg repo "$1" --arg bot "$SWEEP_BOT" \
+    '[.[][] | select(((.head.ref | test("^(renovate|dependabot)/")) or ((.head.ref | test("^issue-")) and .user.login == $bot)) and .head.repo.full_name == $repo) | {n: .number, sha: .head.sha, branch: .head.ref, base: .base.ref}]'
+}
+
 sweep_repo() {
   local repo="$1" min_age prs pr n sha branch base checks red comments tpl run started=0 now age
-  prs="$(gh api --paginate "repos/${repo}/pulls?state=open&per_page=100" 2>/dev/null | jq -cs --arg repo "$repo" --arg bot "$SWEEP_BOT" \
-    '[.[][] | select(((.head.ref | test("^(renovate|dependabot)/")) or ((.head.ref | test("^issue-")) and .user.login == $bot)) and .head.repo.full_name == $repo) | {n: .number, sha: .head.sha, branch: .head.ref, base: .base.ref}]')" \
+  prs="$(gh api --paginate "repos/${repo}/pulls?state=open&per_page=100" 2>/dev/null | filter_prs "$repo")" \
     || { log "$repo: cannot list pull requests" >&2; return 1; }
   now="$(date +%s)"
   while IFS= read -r pr; do

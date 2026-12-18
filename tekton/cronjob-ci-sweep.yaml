@@ -1,5 +1,5 @@
-# Every 5 minutes: starts the automatic CI fix for red Renovate / Dependabot pull
-# requests that the factory has not answered (the check_suite trigger only sees CI that finishes while it is deployed).
+# Every 5 minutes: starts the automatic CI fix for red Renovate / Dependabot pull requests and factory (issue-*)
+# pull requests that the factory has not answered (the check_suite trigger only sees CI that finishes while it is deployed).
 # Script and rules: agents/ci-sweep/ci-sweep.sh (ConfigMap ci-sweep). DRY_RUN=true only logs.
 apiVersion: batch/v1
 kind: CronJob
