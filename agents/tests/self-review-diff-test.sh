@@ -49,4 +49,5 @@ lg="$(mktemp)"; printf '%s\n' 'old round' 'VERDICT: fix' '1. [blocker] old' '===
 got="$(tail -n +4 "$lg" | awk "$awk_prog" | head -n 1)"
 [ "$got" = "VERDICT: ok" ] || { echo "FAIL: text verdict: '$got'"; exit 1; }
 [ -z "$(printf 'no verdict here\n' | awk "$awk_prog")" ] || { echo "FAIL: verdict from nothing"; exit 1; }
+grep -q 'outside its verdict part' "$f" || { echo "FAIL: remarks before the verdict are not guarded"; exit 1; }
 rm -f "$lg"; echo "self-review-diff-test: text-verdict ok"

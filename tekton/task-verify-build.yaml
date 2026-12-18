@@ -538,6 +538,10 @@ spec:
           if [ ! -s "$OUT/self-review.md" ] && [ -s /workspace/self-review.log ]; then
             tail -n "+${review_log_from:-1}" /workspace/self-review.log \
               | awk '{ if (match($0, /^[[:space:]]*VERDICT:[[:space:]]*(ok|fix)/)) { n = 0; found = 1 } if (found) { buf[n++] = $0 } } END { for (i = 0; i < n && i < 200; i++) print buf[i] }' > /workspace/self-review-text.md
+            # Remarks written before the verdict line are not in the part kept: then the answer is not trusted (no auto-merge)
+            if [ -s /workspace/self-review-text.md ] && tail -n "+${review_log_from:-1}" /workspace/self-review.log | grep -qiE '^[[:space:]]*[0-9]+[.)][[:space:]]*\[(blocker|major)\]'; then
+              if ! grep -qiE '^[[:space:]]*[0-9]+[.)][[:space:]]*\[(blocker|major)\]' /workspace/self-review-text.md; then : > /workspace/self-review-text.md; echo "Self-review text has blocker or major remarks outside its verdict part: not used"; fi
+            fi
             if [ -s /workspace/self-review-text.md ]; then cp /workspace/self-review-text.md "$OUT/self-review.md"; echo "Self-review gave its verdict as text, not in the file: taken from the answer"; fi
           fi
           if [ ! -s "$OUT/self-review.md" ]; then echo "Self-review wrote nothing (no auto-merge)"; return 3; fi
