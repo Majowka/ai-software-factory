@@ -114,6 +114,7 @@ if ni:
     for pre in ("status:", "tier:", "origin:"):
         check(f"new-issue: does not skip {pre} (people's issues carry it)", pre not in ni_flt)
     check("new-issue: unlabeled no-auto-dispatch starts a run", "body.action == 'unlabeled'" in ni_flt and "body.label.name == 'no-auto-dispatch'" in ni_flt)
+    check("new-issue: labeled auto-dispatch starts a run", "body.action == 'labeled'" in ni_flt and "body.label.name == 'auto-dispatch'" in ni_flt)
     check("new-issue: unlabeled needs open issue, auto-dispatch, no ai:* label", "body.issue.state == 'open'" in ni_flt and "l.name == 'auto-dispatch'" in ni_flt and "startsWith('ai:')" in ni_flt)
     check("new-issue: does not skip the positive auto-dispatch label", "'auto-dispatch'" not in re.search(r"l\.name in \[([^\]]+)\]", ni_flt).group(1))
 
