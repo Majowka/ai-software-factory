@@ -22,6 +22,10 @@ case "$eng" in
   *) echo "$(date -u +%FT%TZ) LLM: opencode used up, on $eng: at most $cap slots in use"; names="$(echo pr-review-agent-sim-review issue-agent-sim-code pr-comment-agent-sim-fix issue-agent-sim-other | tr ' ' '\n' | head -n "$(ef_starts "$cap" "${MAX_ACTIVE:-6}" "${REVIEW_LANE:-0}")" | tr '\n' ' ')" ;;
 esac
 for n in $names; do echo "$(date -u +%FT%TZ) started $n"; echo "$n" >> "$FAKE/started.txt"; done
+# the next round (12 s later, slots free again as the test runs end at once) starts the rest: it must not count
+if [ "$eng" != none ] && [ "$eng" != default ] && [ "$eng" != opencode-free ]; then
+  echo "$(date -u -d '+12 sec' +%FT%TZ) started issue-agent-sim-other"; echo issue-agent-sim-other >> "$FAKE/started.txt"
+fi
 DISPATCH
 
 cat > "$w/bin/kubectl" <<'KUBECTL'
