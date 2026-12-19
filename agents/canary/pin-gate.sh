@@ -107,7 +107,9 @@ gh_token() { GH_APP_TOKEN_REPOSITORIES="${STATUS_REPO#*/}" GH_APP_TOKEN_PERMISSI
 # run_cell <id> <step> <engine> <image> <sources json> -> echoes one PROBE_RESULT json (also when the Job never produced one)
 run_cell() {
   local id="$1" step="$2" eng="$3" image="$4" sources="$5" name phase i res
-  job_json "$id" "$step" "$eng" "$image" "$sources" > "$work/job-$id-$step-$eng.json"
+  if ! job_json "$id" "$step" "$eng" "$image" "$sources" > "$work/job-$id-$step-$eng.json" 2>"$work/err" || [ ! -s "$work/job-$id-$step-$eng.json" ]; then
+    jq -cn --arg s "$step" --arg e "$eng" --arg r "cannot create the Job: bad manifest input ($(head -c 100 "$work/err" | tr '\n' ' '))" '{step: $s, engine: $e, status: "fail", reason: $r}'; return
+  fi
   name="$(jq -r .metadata.name "$work/job-$id-$step-$eng.json")"
   k delete job "$name" --ignore-not-found >/dev/null 2>&1
   if ! k create -f "$work/job-$id-$step-$eng.json" >/dev/null 2>"$work/err"; then
@@ -210,16 +212,21 @@ engine_return() {
     [ "$seen" != "$until" ] || continue
     case "$eng" in agy-*) eng=agy ;; opencode-free-*) eng=opencode-free ;; esac
     log "engine $eng is back (Lease $name ended $(date -u -d "@$until" +%FT%TZ)): running its cells with the live configuration"
-    k create configmap "$STATE_CM" --dry-run=client -o yaml 2>/dev/null | k apply -f - >/dev/null 2>&1
-    k patch configmap "$STATE_CM" --type merge -p "$(jq -cn --arg k "$name" --arg v "$until" '{data: {($k): $v}}')" >/dev/null 2>&1 || log "state not written"
     # the live configuration: the ConfigMaps of the live review pipeline's config volume, as they are
-    local sources; sources="$(k get pipeline pr-review-agent -o json | jq -c '[.. | objects | select(.name == "config" and (.projected? != null)) | .projected.sources[].configMap.name] | first // []')"
+    local sources; sources="$(k get pipeline pr-review-agent -o json | jq -c '[.. | objects | select(.name == "config" and (.projected? != null)) | .projected.sources[].configMap.name]')"
+    # an empty or invalid list must not end as "tested": say it loudly (alert on "pin-gate: cannot") and try again next tick
+    if ! jq -e 'type == "array" and length > 0' <<<"${sources:-}" >/dev/null 2>&1; then log "cannot read the config volume of the live pr-review-agent Pipeline (engine $eng not tested)"; rc=1; continue; fi
     local rimage; rimage="$(k get pipeline pr-review-agent -o json | jq -r '[.. | objects | select(.name == "review" and has("image") and has("script")) | .image] | first // ""')"
     local out sum
     out="$(run_matrix "live-$eng" "$live_image" "${rimage:-$live_image}" "$sources" "$eng")"
     sum="$(summarize "$out")"
     jq -c --arg e "$eng" '{suite: "pin-gate", trigger: "engine-return", engine: $e} + .' <<<"$sum"
     jq -e .ok <<<"$sum" >/dev/null || [ "$(jq -r .n_fail <<<"$sum")" = 0 ] || rc=1
+    # marked as tested only when at least one cell really ran (a matrix of skips or of Jobs that could not be created is tried again)
+    if [ "$(jq -r '.n_ok + .n_fail' <<<"$sum")" -gt 0 ] && ! jq -e '.failed | map(test("cannot create the Job")) | any' <<<"$sum" >/dev/null; then
+      k create configmap "$STATE_CM" --dry-run=client -o yaml 2>/dev/null | k apply -f - >/dev/null 2>&1
+      k patch configmap "$STATE_CM" --type merge -p "$(jq -cn --arg k "$name" --arg v "$until" '{data: {($k): $v}}')" >/dev/null 2>&1 || log "state not written"
+    fi
   done < <(jq -r '.items[] | select(.metadata.name | startswith("llm-block-")) | "\(.metadata.name) \(.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0)"' "$work/leases-now.json")
   return $rc
 }

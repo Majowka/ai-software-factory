@@ -114,4 +114,12 @@ b="$(python3 "$repo_root/agents/canary/pin-render.py" "$w/render.yaml" abc1234)"
 sed '/name: agent-config-ops-h2}/,/^---/d' "$w/render.yaml" > "$w/render-bad.yaml"
 ! python3 "$repo_root/agents/canary/pin-render.py" "$w/render-bad.yaml" abc1234 >/dev/null 2>&1 || fail "a render without a ConfigMap of the config volume must be red"
 ok "pin-render"
+# the live config sources filter of engine_return must give an ARRAY of names (an earlier `| first` gave a string and every Job failed to build)
+f="$(grep -o "jq -c '\[\.\. | objects | select(.name == \"config\"[^']*'" "$repo_root/agents/canary/pin-gate.sh" | head -n1 | sed "s/^jq -c '//; s/'$//")"
+[ -n "$f" ] || fail "cannot find the live sources filter in pin-gate.sh"
+cat > "$w/pl.json" <<'J'
+{"spec":{"tasks":[{"taskSpec":{"volumes":[{"name":"config","projected":{"sources":[{"configMap":{"name":"agent-config"}},{"configMap":{"name":"agent-config-ops"}}]}}]}}]}}
+J
+[ "$(jq -c "$f" "$w/pl.json")" = '["agent-config","agent-config-ops"]' ] || fail "live sources filter: $(jq -c "$f" "$w/pl.json")"
+ok "live config sources are an array"
 echo "all pin-gate tests passed"
