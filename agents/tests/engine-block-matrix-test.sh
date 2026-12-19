@@ -7,7 +7,7 @@
 # Per combination it checks, from an independent model of the routing order (Go -> Claude Max -> claude-api -> agy -> opencode-free):
 #   - a code-writing run starts in the FIRST dispatch round (the loop sleeps POLL_SECONDS, which is <= 60 s, so well inside 5 min) whenever any
 #     engine can work, on the right engine and within that engine's slots,
-#   - when only OpenCode free is left, only code-writing runs of FREE_DEFAULT_REPOS start (not reviews, not other repositories),
+#   - when only OpenCode free is left, only fix and ci-fix runs on pull requests start (since #725) (not reviews, not other repositories),
 #   - when nothing is left, nothing starts and the log gives the reason ("no usable fallback") so the wait is explained,
 #   - a start patch changes only the status of a Pending run (plus labels/annotations), except the egress pinning of OpenCode free; and when the
 #     API server refuses the pinning ("only status updates are allowed: spec", #720) the run starts without it.

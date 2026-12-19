@@ -3,7 +3,7 @@
 # it is the code that really runs) against an isolated namespace (SIM_NS, default ai-factory-sim) with test Leases llm-block-<engine> and four
 # Pending PipelineRuns, for a series of "engines used up" scenarios, and checks (model: engine-fallback-model.sh, same as the CI matrix test):
 #   - a code-writing run starts within START_MAX_S (the dispatcher polls every POLL_SECONDS) on the engine the routing order gives, within its slots;
-#   - with only OpenCode free left only code-writing runs of FREE_DEFAULT_REPOS start (the pinned start patch goes through the REAL Tekton webhook,
+#   - with only OpenCode free left only fix and ci-fix runs on pull requests start (since #725) (the pinned start patch goes through the REAL Tekton webhook,
 #     which refuses a spec change of a Pending run: the dispatcher must fall back to a status-only patch, asf#720);
 #   - with no engine left nothing starts and the log gives the reason.
 # Isolation: nothing in namespace ai-factory is written. The Leases and runs of the production dispatcher, the Max thresholds and the real llm-block
@@ -126,8 +126,8 @@ for blocked in "${SCENARIOS[@]}"; do
   case "$eng" in
     default) want="$(ef_starts 99 "${MAX_ACTIVE:-6}" "${REVIEW_LANE:-0}")"; [ "$nstarted" = "$want" ] || bad="expected $want starts, got $nstarted ($started)" ;;
     none) { [ "$nstarted" = 0 ] && grep -q "LLM: opencode used up, no usable fallback" "$work/out.log"; } || bad="expected nothing to start with a logged reason, started: ${started:-none}" ;;
-    opencode-free) { [ "$started" = "issue-agent-sim-code pr-comment-agent-sim-fix " ] && grep -q "on opencode-free: at most $cap slots in use (only code-writing runs of $free_repo" "$work/out.log"; } \
-      || bad="expected the two code-writing runs of $free_repo on opencode-free, started: ${started:-none}; $(grep -E 'LLM' "$work/out.log" | tail -n1)" ;;
+    opencode-free) { [ "$started" = "pr-comment-agent-sim-fix " ] && grep -q "on opencode-free: at most $cap slots in use (only fix and ci-fix runs on pull requests" "$work/out.log"; } \
+      || bad="expected only the fix run on a pull request of $free_repo on opencode-free (issue runs need a plan, #725), started: ${started:-none}; $(grep -E 'LLM' "$work/out.log" | tail -n1)" ;;
     *) want="$(ef_starts "$cap" "${MAX_ACTIVE:-6}" "${REVIEW_LANE:-0}")"
        { [ "$nstarted" = "$want" ] && grep -q "on $eng: at most $cap slots in use" "$work/out.log"; } || bad="expected $want start(s) on $eng, got $nstarted; $(grep -E 'LLM' "$work/out.log" | tail -n1)" ;;
   esac
