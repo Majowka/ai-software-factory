@@ -31,15 +31,20 @@ while [ "$wait_s" -gt 0 ] && [ "$(printf '%s' "$runs" | jq '[.[] | select(.statu
   sleep 30; wait_s=$((wait_s - 30))
   runs="$(list_runs)" || exit 0
 done
+# The newest run per check name. A `skipped` run (another workflow's job of the same name that did not apply, mm#8324: "Test Suite" skipped
+# at 01:35, started AFTER the red one of 01:31) is not a re-run and must not hide a failed run of that name: skipped runs only count when
+# nothing else of that name exists.
+CI_LATEST='def latest_runs: [group_by(.name)[] | (map(select(.conclusion != "skipped")) as $r | if ($r | length) > 0 then $r else . end) | max_by(.started_at // "")][]; '
 # One line on the state of all checks (<output file without .md>.summary): the review reads it, so "nothing failed" is not
 # confused with "nothing finished" (a check still running is not green)
-printf '%s' "$runs" | jq -r '[group_by(.name)[] | max_by(.started_at // "")] as $l
+CI_SUMMARY='[latest_runs] as $l
   | ([$l[] | select(.status == "completed" and (.conclusion | IN("failure", "timed_out", "action_required", "startup_failure", "cancelled")))] | length) as $f
   | ([$l[] | select(.status != "completed")]) as $p
   | "\($l | length) check(s): \([$l[] | select(.conclusion == "success")] | length) passed, \($f) failed, \($p | length) still running"
-    + (if ($p | length) > 0 then " (" + ($p | map(.name) | join(", ")) + ")" else "" end)' > "${out%.md}.summary" 2>/dev/null || : > "${out%.md}.summary"
+    + (if ($p | length) > 0 then " (" + ($p | map(.name) | join(", ")) + ")" else "" end)'
+printf '%s' "$runs" | jq -r "$CI_LATEST$CI_SUMMARY" > "${out%.md}.summary" 2>/dev/null || : > "${out%.md}.summary"
 # Latest run per check name (a re-run that passed hides the older failure), only the failed ones
-failed="$(printf '%s' "$runs" | jq -c '[group_by(.name)[] | max_by(.started_at // "") | select(.status == "completed" and (.conclusion | IN("failure", "timed_out", "action_required", "startup_failure", "cancelled")))] | .[]')"
+failed="$(printf '%s' "$runs" | jq -c "$CI_LATEST"'[latest_runs | select(.status == "completed" and (.conclusion | IN("failure", "timed_out", "action_required", "startup_failure", "cancelled")))] | .[]')"
 # An API error (for example 403: the App lacks "Commit statuses: read") is not a failed status: it is said on stderr and
 # leaves the report empty; the approval re-reads the statuses itself and then says why it does not approve
 if statuses="$(gh api "repos/${repo}/commits/${sha}/status" --jq '.statuses[] | select(.state == "failure" or .state == "error") | "- **\(.context)**: \(.state), \(.description // "") \(.target_url // "")"' 2>&1)"; then :
