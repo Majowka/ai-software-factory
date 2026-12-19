@@ -9,6 +9,7 @@ through a registry (ConfigMap run-learner-registry) that is written BEFORE an is
 Environment: RUN_LOG_URL, RUN_LOG_ACCESS_KEY_ID, RUN_LOG_SECRET_ACCESS_KEY, RUN_LOG_REGION (auto), WINDOW_DAYS (28),
 MIN_TASKS (3), MIN_N (10), MODE (weekly|daily|candidates), KNOWN_GATES (candidates: known gate names, comma separated), LLM_ANALYSIS (1: daily analysis by Claude, default 0), LLM_MODEL (claude-sonnet-5-5), LLM_TIMEOUT (240 s), CLAUDE_CODE_OAUTH_TOKEN (for it), REPORT_REPO (owner/name), DRY_RUN (true: print the report only), GH_TOKEN_CMD (prints a token).
 """
+import time
 import datetime as dt
 import hashlib
 import hmac
@@ -47,7 +48,7 @@ def _hmac(key, data):
     return hmac.new(key, data.encode(), hashlib.sha256).digest()
 
 
-def s3_get(base_url, key_id, secret, region, path, query="", now=None):
+def _s3_get_once(base_url, key_id, secret, region, path, query="", now=None):
     """GET <base_url><path>?<query> (path starts with /, query already canonical). Returns bytes; raises on non-200."""
     u = urllib.parse.urlsplit(base_url)
     host, base_path = u.netloc, u.path.rstrip("/")
@@ -98,6 +99,25 @@ class RunLog:
     def get_json(self, key):
         return json.loads(s3_get(self.url, self.key_id, self.secret, self.region, "/" + key))
 
+
+
+def s3_get(*args, attempts=3, pause=2.0, sleep=time.sleep, **kw):
+    """_s3_get_once with retries: a pod on a flaky node sometimes loses the route to R2 for seconds ("Network is unreachable", 2026-12-19
+    run-scorer/claude-api-budget jobs failed on it, which turned ArgoCD ai-factory Degraded). Network errors and HTTP 429/5xx are retried
+    with a growing pause; other HTTP errors (403, 404) are not. The last error is raised."""
+    for n in range(attempts):
+        try:
+            return _s3_get_once(*args, **kw)
+        except urllib.error.HTTPError as ex:
+            if ex.code != 429 and ex.code < 500 or n == attempts - 1:
+                raise
+            err = ex
+        except (urllib.error.URLError, OSError) as ex:
+            if n == attempts - 1:
+                raise
+            err = ex
+        print(f"s3_get: attempt {n + 1}/{attempts} failed ({type(err).__name__}: {err}), retrying", file=sys.stderr)
+        sleep(pause * (n + 1))
 
 def load_entries(log, days, today, max_objects=5000, capped=None):
     entries = []
