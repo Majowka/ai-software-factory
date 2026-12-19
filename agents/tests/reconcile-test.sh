@@ -1894,6 +1894,11 @@ grep "issues/91/" "$w/gh.log" | grep -q "free slot or for a model engine" && ok 
   && ok "queue note: noted runs, runs under 90 s and automatic reviews get no note" || bad "queue skipped: $(cat "$w/gh.log")"
 ! grep -q "issues/95/" "$w/gh.log" && tr '\n' ' ' < "$w/tl.log" | grep -q "tl o/r#95 .*queue-noted.*--arg run pr-comment-agent-run-q95" && tr '\n' ' ' < "$w/tl.log" | grep -q "tl o/r#90 .*queue-noted.*--arg run pr-comment-agent-run-q90" \
   && ok "queue note: a run waiting for hours is only remembered, a posted note is remembered on the Lease" || bad "queue remember: $(cat "$w/tl.log" "$w/gh.log")"
+gapi_post() { echo 403; }; : > "$w/tl.log"
+queue_note_tick > "$w/qn.out" 2>&1
+tr '\n' ' ' < "$w/tl.log" | grep -q "tl o/r#90 .*queue-noted.*--arg run pr-comment-agent-run-q90" && grep -q "no note possible (HTTP 403)" "$w/qn.out" \
+  && ok "queue note: a 403 (no write access to the repository) is remembered, not retried every tick" || bad "queue 403: $(cat "$w/tl.log" "$w/qn.out")"
+gapi_post() { printf 'post %s %s\n' "$1" "$2" >> "$w/gh.log"; echo 201; }
 QUEUE_NOTE=0 queue_note_tick; : > "$w/gh.log"; QUEUE_NOTE=0 queue_note_tick
 [ ! -s "$w/gh.log" ] && ok "queue note: QUEUE_NOTE=0 posts nothing" || bad "queue switch"
 

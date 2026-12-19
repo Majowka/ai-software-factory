@@ -57,6 +57,14 @@ queue_note_tick() {
     gh_token || { echo "queue-note: no GitHub token, ${run} waits" >&2; return 0; }
     budget_take 1 || { echo "$(date -u +%FT%TZ) queue-note: ${run} waits: ${BUDGET_WHY:-budget}" >&2; return 0; }
     code="$(gapi_post "repos/${repo}/issues/${n}/comments" "$(queue_note_body "$run" "$holder")" "$STATE/qn-out.json")"
+    # The token may not write to this repository (403/404/410/422, e.g. gitops#720, 2026-12-19): said once in the log, remembered, never retried
+    # (a retry every tick would spend the GitHub write budget for nothing)
+    case "$code" in 403|404|410|422)
+      echo "$(date -u +%FT%TZ) queue-note: ${key}: no note possible (HTTP ${code}), ${run} is remembered and not tried again" >&2
+      tl_write "$task" '(((.metadata.annotations["ai-factory/queue-noted"] // "") | split(" ") | map(select(. != ""))) + [$run] | .[-10:] | join(" ")) as $v
+        | .metadata.annotations["ai-factory/queue-noted"] = $v' --arg run "$run" >/dev/null 2>&1 || true
+      continue ;;
+    esac
     if [ "$code" = 201 ]; then
       echo "$(date -u +%FT%TZ) queue-note: ${key}: ${run} waits $([ "$holder" = - ] && echo "for a slot" || echo "behind ${holder}") (${age}s), said on the pull request"
       tl_write "$task" '(((.metadata.annotations["ai-factory/queue-noted"] // "") | split(" ") | map(select(. != ""))) + [$run] | .[-10:] | join(" ")) as $v
