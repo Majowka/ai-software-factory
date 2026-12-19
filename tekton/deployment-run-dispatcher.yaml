@@ -231,6 +231,7 @@ spec:
                   bare_implement: (.spec.pipelineRef.name == "issue-comment-agent" and ($p["approved-plan"] // "") == ""
                     and ($p["comment-body"] // "" | tostring | test("^\\s*@ai\\s+implement\\s*$"; "i"))),
                   repo: ($p["repo-full-name"] // ""),
+                  pipe: (.spec.pipelineRef.name // ""),
                   review: (if .spec.pipelineRef.name == "pr-review-agent" and ($p["pr-number"] // "") != ""
                     then "\($p["repo-full-name"])#\($p["pr-number"])" else null end),
                   auto: ((($p.mode // "comment") == "auto") or (($p.mode // "comment") == "observe")),
@@ -381,7 +382,8 @@ spec:
               # the primary fallback is also blocked), so at most LLM_SLOTS_<ENGINE> runs are active; no usable fallback
               # (none, or all blocked): nothing starts. A blocked Claude needs no gate (it falls back to OpenCode by itself).
               # The rest waits in the queue.
-              llm_cap=""; llm_why=""; llm_engine=""; llm_known=0
+              llm_cap=""; llm_why=""; llm_engine=""; llm_known=0; free_only=0
+              free_repos="$(sed -n 's/^FREE_DEFAULT_REPOS=["'"'"']\{0,1\}\([^"'"'"']*\).*/\1/p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1 | tr ',' ' ')"
               llm_code="$(api GET "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases?labelSelector=ai-factory%2Fllm-block" /tmp/llmblock.json)"
               notes_code="$(api GET "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases?labelSelector=ai-factory%2Frun-note%3Dtrue" /tmp/egress-notes.json)"
               if [ "$notes_code" != 200 ] || ! jq -e '.items | type == "array"' /tmp/egress-notes.json >/dev/null 2>&1; then
@@ -405,12 +407,27 @@ spec:
                   elif [ "$last_resort" != none ] && [ "$last_resort" != "$def_engine" ] && [[ "$blocked" != *" ${last_resort} "* ]]; then
                     use_fb="$last_resort"
                   fi
+                  if [ -z "$use_fb" ] && [ "$(sed -n 's/^LLM_FREE_LAST_RESORT=//p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)" != off ] \
+                    && [[ "$blocked" != *" opencode-free "* ]]; then
+                    # Every engine is used up: OpenCode free (DeepSeek, implement/fix/ci-fix only, Lease llm-block-opencode-free and
+                    # its own slots) still takes the runs that need no plan or review engine (free_only below); the rest waits.
+                    # 2026-12-19: 25 runs waited from 17:14Z although the free model was available.
+                    fslots="$(sed -n 's/^LLM_SLOTS_OPENCODE_FREE=//p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"
+                    if [ "${fslots:-0}" -gt 0 ] 2>/dev/null; then
+                      if [ -r /egress/routes.json ] && ! free_egress_select /tmp/llmblock.json /tmp/egress-notes.json /tmp/runs.jsonl '{}' >/dev/null 2>&1; then
+                        echo "$(date -u +%FT%TZ) LLM: opencode-free has no free egress route (every IP blocked)" >&2
+                      else
+                        use_fb=opencode-free; free_only=1
+                      fi
+                    fi
+                  fi
                   if [ -z "$use_fb" ]; then
                     llm_cap=0; llm_why="${def_engine} used up, no usable fallback"
                   else
                     slots="$(sed -n "s/^LLM_SLOTS_$(printf '%s' "$use_fb" | tr '[:lower:]-' '[:upper:]_')=//p" "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"
                     llm_cap="${slots:-3}"; [ "$llm_cap" -gt 0 ] 2>/dev/null || llm_cap="$MAX_ACTIVE"
                     llm_why="${def_engine} used up, on ${use_fb}: at most ${llm_cap} slots in use"
+                    [ "$free_only" != 1 ] || llm_why="${llm_why} (only code-writing runs of ${free_repos:-no repository}; plan, review and triage wait)"
                     llm_engine="$use_fb"
                   fi
                 fi
@@ -427,7 +444,7 @@ spec:
               # creation; a newer push replaces it meanwhile) and while no engine can take it ($llm_cap 0: the default engine
               # used up with no usable fallback), and starts last. On the fallback it starts within its slots (LLM_SLOTS_<FALLBACK>).
               llm_yield=""; [ "$llm_cap" != 0 ] || llm_yield="$llm_why"
-              jq -rs --slurpfile closed /tmp/closed.json --arg mode "$lmode" --arg rvmode "$rvmode" --arg yield "$llm_yield" \
+              jq -rs --slurpfile closed /tmp/closed.json --arg mode "$lmode" --arg rvmode "$rvmode" --arg yield "$llm_yield" --argjson freeonly "$free_only" --arg freerepos " ${free_repos,,} " \
                 --argjson now "$(date +%s)" --argjson deb "${REVIEW_DEBOUNCE_SECONDS:-0}" --argjson aged "${REVIEW_AGED_SECONDS:-600}" \
                 --argjson agedrun "${RUN_AGED_SECONDS:-300}" --argjson qgap "${RESUME_QUOTA_MIN_GAP:-300}" --arg canary "${CANARY_REPO:-Majowka/factory-canary}" --argjson engok "$([ "${llm_known:-0}" = 1 ] && [ "${llm_cap:-}" != 0 ] && echo 1 || echo 0)" '
                 # " aged" (keep it the last field of the plan line): a run that waited RUN_AGED_SECONDS (a push review: REVIEW_AGED_SECONDS), and
@@ -446,6 +463,8 @@ spec:
                 # not before RESUME_QUOTA_MIN_GAP (300 s) times its number in the chain (label ai-factory/resume-quota: 5, 10, 15 min ...) after it was created, so a run that fails at once does not start the next one every 2 minutes, 2026-12-17): the not-before is the reset of the engine that failed last (agy, 6 days), another
                 # engine (Claude after its reset, claude-api) may be free long before
                 | [.[] | select(.pending and (.done | not)) | select((.not_before // 0) <= now or ($engok == 1 and ((.quota_resume | not) or ($now - (.created | fromdateiso8601)) >= ($qgap * ([.quota_n, 1] | max)))))
+                    | select($freeonly == 0 or (.review == null and (.pipe == "issue-agent" or .pipe == "issue-comment-agent" or .pipe == "pr-comment-agent")
+                        and ((" \(.repo | ascii_downcase) " as $rp | $freerepos | contains($rp)) or (.route_free and .pipe == "pr-comment-agent"))))
                     | select($rvmode != "enforce" or (.review != null and .auto | not) or ($yield == "" and ((.low | not) or ($now - (.created | fromdateiso8601)) >= $deb)))
                     | select(.key == null or ($closed[0][.key] // "") == "" or ($closed[0][.key] != "unknown" and .requested > $closed[0][.key]))] | sort_by([($rvmode == "enforce" and .review != null and .low and (($now - (.created | fromdateiso8601)) < $aged)), .created, .name])
                 | reduce .[] as $r ({seen: {}, busy: $busy, out: []};
@@ -552,6 +571,7 @@ spec:
                 fi
                 egress_ip=""; egress_expressions="[]"
                 route_free="$(jq -rs --arg n "$run" '.[] | select(.name == $n) | .route_free' /tmp/runs.jsonl)"
+                [ "$free_only" != 1 ] || route_free=true
                 if [ "$route_free" = true ]; then
                   if [ -r /egress/routes.json ]; then
                     route="$(free_egress_select /tmp/llmblock.json /tmp/egress-notes.json /tmp/runs.jsonl "$egress_added" 2>/dev/null)" || route=""
