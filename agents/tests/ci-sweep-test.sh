@@ -55,6 +55,22 @@ cr2="$(jq -c '. + [{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-19
 rerun_followup "$cr2" $S 2026-12-19T00:41:14Z && bad "follow-up queued twice" || ok "follow-up: once per commit (marker)"
 rerun_followup "$cr1" 0000000000000000000000000000000000000000 2026-12-19T00:41:14Z && bad "other sha" || ok "follow-up: re-run of another commit does not count"
 
+# sweep_repo wiring (DRY_RUN, stubbed gh): the sweep marker of the commit does not block the follow-up, which starts the -r2 run
+gh() {
+  case "$*" in
+    *"/pulls?state=open"*) echo '[{"number":8278,"user":{"login":"klaudiuszai[bot]"},"head":{"ref":"issue-1-x","sha":"'$S'","repo":{"full_name":"R"}},"base":{"ref":"develop"}}]';;
+    *check-runs*) echo '{"check_runs":[{"status":"completed","conclusion":"failure","completed_at":"2026-12-19T00:37:38Z"}]}';;
+    *comments*) echo "$SIM_COMMENTS";;
+  esac
+}
+SIM_COMMENTS='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-19T00:05:31Z","body":"<!-- factory:ci-sweep '$S' -->"},{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-19T00:24:36Z","body":"<!-- factory:ci-rerun '$S' -->"}]'
+out="$(DRY_RUN=true sweep_repo R 2>&1)"
+grep -q "would start pr-ci-fix-${S}-r2" <<<"$out" && ok "sweep_repo: follow-up starts the -r2 run although the sweep marker exists" || bad "sweep_repo follow-up: $out"
+SIM_COMMENTS='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-19T00:05:31Z","body":"<!-- factory:ci-sweep '$S' -->"}]'
+out="$(DRY_RUN=true sweep_repo R 2>&1)"
+grep -q "would start" <<<"$out" && bad "sweep marker without a re-run must block: $out" || ok "sweep_repo: sweep marker without a re-run still blocks (once per commit)"
+unset -f gh
+
 # the real PR filter: factory branches (issue-*, bot author) are swept, issue-* of a person is not
 prs='[{"number":1,"user":{"login":"klaudiuszai[bot]"},"head":{"ref":"issue-5-x","repo":{"full_name":"R"}}},{"number":2,"user":{"login":"person"},"head":{"ref":"issue-6-x","repo":{"full_name":"R"}}},{"number":3,"user":{"login":"renovate[bot]"},"head":{"ref":"renovate/a","repo":{"full_name":"R"}}}]'
 [ "$(filter_prs R <<<"$prs" | jq -c '[.[].n]')" = "[1,3]" ] && ok "swept: factory issue-* and renovate; a person's issue-* is not" || bad "pr filter"
