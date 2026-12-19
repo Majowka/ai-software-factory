@@ -870,10 +870,19 @@ mirror_failed_run_detail() {
       | map(select(. != "")) | if length > 0 then " (" + join(", ") + ")" else "" end)' <<<"$1" 2>/dev/null || true
 }
 
+# The Powód the card holds, as this pod last wrote it (file per task under $STATE/mirror; lost with the pod, then the card is
+# simply written again). mirror_powod_same TASK REASON: 0 when the card already holds REASON (no second write of the same text);
+# mirror_powod_set TASK REASON after a card write that carried Powód; mirror_powod_forget TASK whenever another writer (sync.sh)
+# sets it, so the file never claims more than this pod knows.
+mirror_powod_file() { printf '%s/mirror/%s.powod' "$STATE" "$(printf '%s' "$1" | tr '/#' '__')"; }
+mirror_powod_same() { local f; f="$(mirror_powod_file "$1")"; [ -f "$f" ] && [ "$(cat "$f" 2>/dev/null)" = "$2" ]; }
+mirror_powod_set() { printf '%s' "$2" > "$(mirror_powod_file "$1")" 2>/dev/null || true; }
+mirror_powod_forget() { rm -f "$(mirror_powod_file "$1")"; }
+
 # mirror_write TASK LABEL REASON TARGETS ISSUE_JSON [DETAIL]: one transition = one GraphQL request (remove the other state labels
 # and add LABEL on every target). 0 when written or nothing was to do.
 mirror_write() {
-  local task="$1" label="$2" reason="$3" targets="$4" issue_json="$5" detail="${6:-}" repo="${1%#*}" ids want_id mutations count body code fresh card before pf
+  local task="$1" label="$2" reason="$3" targets="$4" issue_json="$5" detail="${6:-}" repo="${1%#*}" ids want_id mutations count body code fresh card before
   ids="$(mirror_repo_labels "$repo")" || return 1
   want_id="$(awk -v l="$label" '$1 == l { print $2 }' <<<"$ids")"
   [ -n "$want_id" ] || { echo "mirror: no label ${label} in ${repo}" >&2; return 1; }
@@ -903,10 +912,8 @@ mirror_write() {
     elif [ "$reason" = "autor bez uprawnień" ]; then :
     else mutations="$(printf '%s\n%s' "$mutations" "$(sync_add "$(jq -r '.[0].id' <<<"$targets")")")"; touch "$SYNC_DIR/now"; fi
     mutations="$(grep . <<<"$mutations")"
-    # The card's Powód already holds this reason: this very function wrote it with the last card write (a file per task, not the
-    # Lease's mirror line, which is also recorded when no card write happened): no second write of the same text
-    pf="$STATE/mirror/$(printf '%s' "$task" | tr '/#' '__').powod"
-    if [ -n "$card" ] && [ "$(cat "$pf" 2>/dev/null)" = "$reason" ] && [ -f "$pf" ]; then mutations="$(grep -v '^s0p: ' <<<"$mutations")"; fi
+    # The card's Powód already holds this reason (this pod wrote it, and nobody else since): no second write of the same text
+    if [ -n "$card" ] && mirror_powod_same "$task" "$reason"; then mutations="$(grep -v '^s0p: ' <<<"$mutations")"; fi
   fi
   count="$(grep -c . <<<"$mutations")"
   budget_take "$count" hi || { echo "$(date -u +%FT%TZ) mirror: ${task} -> ${label} waits: ${BUDGET_WHY}"; return 1; }
@@ -918,7 +925,7 @@ mirror_write() {
   echo "$(date -u +%FT%TZ) mirror: ${task} -> ${label}${reason:+ (${reason})} ($count mutations, one request)"
   jq -r --arg l "$label" --arg t "$(date +%s)" '.[] | "\(.key) \($l) \($t) w"' <<<"$targets" >> "$MIRROR_ECHO_FILE" 2>/dev/null
   # (the Powód the card now holds, for the next transition)
-  if [ -n "${card:-}" ] && grep -q '^s0p: ' <<<"$mutations"; then printf '%s' "$reason" > "$pf"; fi
+  if [ -n "${card:-}" ] && grep -q '^s0p: ' <<<"$mutations"; then mirror_powod_set "$task" "$reason"; fi
   if [ "$label" = ai:needs-human ]; then mirror_needs_human "$task" "$reason" "$issue_json" "$detail"; fi
   mirror_record "$task" "$label" "$reason" enforce
   # Drop the cached issue: its labels changed (next read is a full one)

@@ -278,7 +278,7 @@ sync_tick() {
     budget_take "$count" || { echo "$(date -u +%FT%TZ) sync: card ${task} waits: ${BUDGET_WHY}"; break; }
     body="$(jq -cn --arg m "mutation { $(tr '\n' ' ' <<<"$muts")}" '{query: $m}')"
     code="$(gql "$body" "$SYNC_DIR/out.json")"
-    if [ "$code" = 200 ]; then echo "$(date -u +%FT%TZ) sync: card ${task} -> ${want}"
+    if [ "$code" = 200 ]; then echo "$(date -u +%FT%TZ) sync: card ${task} -> ${want}"; ! grep -q '^cp: ' <<<"$muts" || ! declare -F mirror_powod_forget >/dev/null || mirror_powod_forget "$task"
     else echo "sync: card ${task} -> ${want} failed (HTTP ${code})" >&2; [ "$code" = 403 ] || [ "$code" = 429 ] && return 1; fi
   done < <(sync_candidates "$SYNC_DIR/items.jsonl" "$STATE/mleases.jsonl")
   return 0
