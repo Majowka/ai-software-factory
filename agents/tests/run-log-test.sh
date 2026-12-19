@@ -62,6 +62,16 @@ for fc in 'ok@c3d7c04d19d0' 'bad value@x'; do
   else [ "$got" = null ] || fail "malformed factory_config kept: $got"; fi
 done
 
+# plan_esc (record-run summary) and rv (result review-result of the publish step): closed sets
+rvf() { jq -n --arg s "$(jq -c --arg e "$1" '. + {plan_esc: $e}' <<<"$summary")" --arg r "$2" '{items: [{metadata: {name: "t3", labels: {"tekton.dev/pipelineTask": "record-run"}},
+    status: {conditions: [{status: "True"}], results: [{name: "summary", value: $s}]}},
+  {metadata: {name: "t4", labels: {"tekton.dev/pipelineTask": "publish"}}, status: {conditions: [{status: "True"}], results: [{name: "review-result", value: $r}]}}]}' > "$w/rv.json"
+  run_log_entry "$w/run.json" "$w/rv.json" | jq -c '[.plan_esc, .rv]'; }
+[ "$(rvf files 'request_changes 1 2')" = '["files",{"v":"request_changes","b":1,"m":2}]' ] || fail "plan_esc / rv not in the entry: $(rvf files 'request_changes 1 2')"
+[ "$(rvf 'bogus' 'approve x 1')" = '[null,null]' ] || fail "plan_esc / rv outside the closed sets"
+[ "$(rvf kept '')" = '["kept",null]' ] || fail "empty review result"
+# only the publish step's result counts: another TaskRun's result of the same name is not read
+[ "$(jq '.items[1].metadata.labels["tekton.dev/pipelineTask"] = "implement"' "$w/rv.json" > "$w/rv2.json"; run_log_entry "$w/run.json" "$w/rv2.json" | jq -c .rv)" = null ] || fail "rv read from a foreign task"
 # diff_gate (D1, observe): closed set from the record-run summary; v stays 1; anything else is dropped
 check 'has("diff_gate")' 'false'
 dg() { jq -n --arg s "$(jq -c --argjson d "$1" '. + {diff_gate: $d}' <<<"$summary")" '{items: [{metadata: {name: "t2", labels: {"tekton.dev/pipelineTask": "record-run"}},

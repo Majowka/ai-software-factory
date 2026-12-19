@@ -104,8 +104,6 @@ spec:
         fi
         # Why the cheap plan (plan_spec_escalate, plan-spec.sh) was kept or escalated: a closed set
         plan_esc="$(head -c 30 "$out/plan-spec" 2>/dev/null | tr -d '\r\n' | grep -E '^(kept|no_plan|questions|no_json|low_confidence|size_l|files)$' || true)"
-        # The independent review (review-publish.sh, out/review-result: `<verdict> <blockers> <majors>`): numbers and a closed verdict only
-        rv="$(head -c 60 "$out/review-result" 2>/dev/null | tr -d '\r' | head -n 1 | jq -Rc 'split(" ") | select(length == 3 and (.[0] | IN("approve", "comment", "request_changes")) and (.[1] | test("^[0-9]{1,3}$")) and (.[2] | test("^[0-9]{1,3}$"))) | {v: .[0], b: (.[1] | tonumber), m: (.[2] | tonumber)}' 2>/dev/null || true)"
         plan_sha=""
         if [ -s "$out/plan.md" ]; then plan_sha="$(sha256sum "$out/plan.md" 2>/dev/null | cut -c1-16)"; fi
         # The plan comment (plan_post, plan-spec.sh): its id, only when the sha the poster wrote is the sha of plan.md as it is now;
@@ -157,7 +155,7 @@ spec:
           --arg skipped "$([ -f /workspace/skip ] && echo 1)" --arg skip_reason "$(head -n 1 /workspace/skip 2>/dev/null | tr -d '\r\n' | grep -E '^[a-z0-9][a-z0-9-]{0,39}$' || true)" --arg verify_failed "$([ -f "$out/verify-failed" ] && echo 1)" \
           --arg questions "$([ -s "$out/questions.md" ] && echo 1)" --arg needs_human "$(first "$out/needs-human" | cut -c1-60)" --arg ci_rerun "$([ -f "$out/ci-rerun" ] && echo 1)" \
           --argjson gates "${gates:-[]}" --arg gate "$gate" --arg oom "$oom" --arg plan_json "$plan_json" --argjson plan_meta "$plan_meta" \
-          --arg plan_esc "$plan_esc" --argjson rv "${rv:-null}" --arg plan_sha "$plan_sha" --arg plan_engine "$plan_engine" --arg plan_comment_id "$plan_comment_id" --arg awaiting_go "$awaiting_go" --argjson pg "${pg:-null}" \
+          --arg plan_esc "$plan_esc" --arg plan_sha "$plan_sha" --arg plan_engine "$plan_engine" --arg plan_comment_id "$plan_comment_id" --arg awaiting_go "$awaiting_go" --argjson pg "${pg:-null}" \
           --arg size "$(printf '%s' "$size_line" | cut -d' ' -f1 | grep -E '^[sml]$' || true)" \
           --arg size_src "$(printf '%s' "$size_line" | cut -d' ' -f2 | grep -E '^(human|plan|triage)$' || true)" \
           --arg fc "$(jq -r '"\(.status // "")@\((.sha // "")[0:12])"' /workspace/factory/config.json 2>/dev/null | cut -c1-40)" \
@@ -176,7 +174,6 @@ spec:
            + {plan_json: $plan_json}
            + ($plan_meta | with_entries(select(.value != null and .value != "")))
            + (if $plan_esc != "" then {plan_esc: $plan_esc} else {} end)
-           + (if $rv != null then {rv: $rv} else {} end)
            + (if $plan_sha != "" then {plan_sha: $plan_sha} else {} end)
            + (if $plan_engine != "" then {plan_engine: $plan_engine} else {} end)
            + (if $plan_comment_id != "" then {plan_comment_id: $plan_comment_id} else {} end)
