@@ -138,6 +138,24 @@ for x in claude claude-api agy opencode-free; do
   [ "$r" != none ] && [ "$(n_started)" -ge 1 ] && ok "all engines but $x blocked: a run still starts ($r)" || bad "all but $x blocked: started $(n_started), expected '$r': $(grep -E 'LLM|started' "$D/out.log")"
 done
 
+# A resume after a usage limit (label failure-class quota, 2026-12-19: 29 resumes started with no usable engine and failed at once): with every engine
+# used up it must wait (even with a not-before in the past), and it starts as soon as one engine can take it
+cp "$D/runs.json" "$D/runs.all.json"
+{
+  run issue-agent-run-code-resume2 "$FREE_REPO" 11 | jq -c '.metadata.labels = {"ai-factory/failure-class": "quota", "ai-factory/resume-quota": "2", "ai-factory/resume-attempt": "2"}
+    | .metadata.annotations = {"ai-factory/not-before": "2020-01-01T00:00:00Z"}'
+  run pr-comment-agent-run-fix-resume1 "$FREE_REPO" 14 | jq -c '.metadata.labels = {"ai-factory/failure-class": "quota", "ai-factory/resume-quota": "1", "ai-factory/resume-attempt": "1"}
+    | .metadata.annotations = {"ai-factory/not-before": "2020-01-01T00:00:00Z"}'
+} | jq -s '{items: ., metadata: {}}' > "$D/runs.json"
+set_blocks "${ENGINES[@]}"; dispatch
+[ "$(n_started)" = 0 ] && ok "limit resumes with every engine used up (not-before already past): none starts" || bad "limit resume started with every engine blocked: $(grep -E 'LLM|started' "$D/out.log")"
+set_blocks opencode claude claude-api agy-gemini agy-claude; dispatch
+started pr-comment-agent-run-fix-resume1 && ! started issue-agent-run-code-resume2 && [ "$(n_started)" = 1 ] \
+  && ok "limit resumes with only OpenCode free left: only the fix resume starts, the one that needs a plan waits" || bad "limit resumes on free only: $(grep -E 'LLM|started' "$D/out.log")"
+set_blocks opencode claude claude-api; dispatch
+started issue-agent-run-code-resume2 && ok "limit resume starts once one engine (agy) is usable" || bad "limit resume with agy usable: $(grep -E 'LLM|started' "$D/out.log")"
+cp "$D/runs.all.json" "$D/runs.json"
+
 # One agy pool used up (#719): agy keeps working on the other pool; the dispatcher must not treat agy as blocked
 set_blocks opencode claude claude-api agy-gemini; dispatch
 [ "$(n_started)" = "$(ef_starts "$(slots_of AGY)" "$max_active" "$review_lane")" ] && grep -q "on agy: at most $(slots_of AGY) slots" "$D/out.log" && ok "agy: the Gemini pool used up, the Claude pool still takes runs" || bad "agy half blocked: $(grep -E 'LLM|started' "$D/out.log")"

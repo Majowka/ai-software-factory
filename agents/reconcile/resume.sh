@@ -39,6 +39,18 @@ resume_tick() {
   resume_runs
 }
 
+# resume_engine_wait: epoch until which no engine that can take a resumed run is usable (0 = one is, or the Leases cannot be read).
+# Engines: opencode, claude, claude-api and agy (agy: its own Lease, or both pools used up). OpenCode free is left out: it takes only fix
+# runs and has per-IP Leases; the dispatcher still lets a run start earlier when it can use it (engok).
+resume_engine_wait() {
+  [ "$(api GET "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases?labelSelector=ai-factory%2Fllm-block" ${RS_DIR}/blocks.json)" = 200 ] || { echo 0; return; }
+  jq -r --argjson now "$(date +%s)" '[.items[] | {e: (.metadata.labels["ai-factory/llm-block"] // ""), u: ((.metadata.annotations["ai-factory/until"] // "") | fromdateiso8601? // 0)} | select(.u > $now)]
+    | (map({key: .e, value: .u}) | from_entries) as $b
+    | ([$b.agy, (if $b["agy-gemini"] and $b["agy-claude"] then ([$b["agy-gemini"], $b["agy-claude"]] | min) else null end)] | map(select(. != null)) | max) as $agy
+    | [$b.opencode, $b.claude, $b["claude-api"], $agy] as $u
+    | if any($u[]; . == null) then 0 else ($u | min) end' ${RS_DIR}/blocks.json 2>/dev/null || echo 0
+}
+
 resume_runs() {
   local code run new attempt task seen
   code="$(api GET "/apis/tekton.dev/v1/namespaces/${NAMESPACE}/taskruns?labelSelector=tekton.dev%2FpipelineTask%3Dreport-failure" ${RS_DIR}/rf.json)"
@@ -51,14 +63,14 @@ resume_runs() {
     | ([.status.results[]? | select(.name == "resume") | .value | (if type == "string" then (fromjson? // {}) else . end)] | first // {}) as $r
     | ((.status.completionTime // .metadata.creationTimestamp) | fromdateiso8601? // now) as $ended
     | if $run != null and ($r.after // "") != "" and ($r.attempt // 0) > 0 and ($r.after | fromdateiso8601) <= now then
-        "\($run) \($run | sub("-resume[0-9]+$"; ""))-resume\($r.attempt) \($r.attempt) \($r.class // "transient") \($r.max // 0) 0"
+        "\($run) \($run | sub("-resume[0-9]+$"; ""))-resume\($r.attempt) \($r.attempt) \($r.class // "transient") \($r.max // 0) 0 \(if $r.instant then 1 else 0 end)"
       elif $run != null and ($r.too_long // false) and (($r.class // "") | IN("quota", "rate-limit")) and (($r.retry_after_s // 0) > 0)
         and (($r.attempt // 0) < ($r.max // 0)) then
-        "\($run) \($run | sub("-resume[0-9]+$"; ""))-resume\(($r.attempt // 0) + 1) \(($r.attempt // 0) + 1) \($r.class) \($r.max) \($ended + ($r.retry_after_s // 0) | floor)"
+        "\($run) \($run | sub("-resume[0-9]+$"; ""))-resume\(($r.attempt // 0) + 1) \(($r.attempt // 0) + 1) \($r.class) \($r.max) \($ended + ($r.retry_after_s // 0) | floor) \(if $r.instant then 1 else 0 end)"
       else empty end' \
     ${RS_DIR}/rf.json 2> ${RS_DIR}/resume.err > ${RS_DIR}/resume.txt \
     || { : > ${RS_DIR}/resume.txt; echo "resume: could not read the report-failure results, no run is resumed this tick: $(head -c 300 ${RS_DIR}/resume.err)" >&2; }
-  while read -r run new attempt class max notbefore; do
+  while read -r run new attempt class max notbefore instant; do
     grep -qxF "$new" ${RS_DIR}/resumed.txt 2>/dev/null && continue
     # The issue / PR was closed after this run started (container reconcile): no resume
     # (state unknown: not now, maybe later, so it is not marked as done)
@@ -118,12 +130,23 @@ resume_runs() {
       [ "$code" = 404 ] && [ "$gave" = 0 ] && echo "$new" >> ${RS_DIR}/resumed.txt
       continue
     fi
-    jq -c --arg n "$new" --arg a "$attempt" --arg c "$class" --arg m "$max" --arg nb "${notbefore:-0}" '{apiVersion, kind,
+    # A limit resume waits for an engine that can take it: while every engine (OpenCode Go, Claude Max, claude-api, agy) is used up, its
+    # not-before is the nearest `until` of their llm-block Leases, so it is not started (and not failed at once) before then
+    if [ "$class" = quota ] || [ "$class" = rate-limit ]; then
+      ew="$(resume_engine_wait)"
+      if [ "${ew:-0}" -gt "${notbefore:-0}" ] 2>/dev/null; then
+        echo "$(date -u +%FT%TZ) ${new} waits for an engine: every engine is used up until $(date -u -d "@${ew}" +%FT%TZ) at the earliest"
+        notbefore="$ew"
+      fi
+    fi
+    jq -c --arg n "$new" --arg a "$attempt" --arg c "$class" --arg m "$max" --arg nb "${notbefore:-0}" --arg ins "${instant:-0}" '{apiVersion, kind,
       metadata: {name: $n,
         labels: ((.metadata.labels // {}) | with_entries(select(.key | startswith("tekton.dev/") | not))
           | . + {"ai-factory/resume-attempt": $a, "ai-factory/failure-class": $c}
           # here "." is the labels map of the failed run: its count of usage-limit resumes plus this one
-          | if $c == "quota" then .["ai-factory/resume-quota"] = (((.["ai-factory/resume-quota"] // "0") | tonumber) + 1 | tostring) else . end),
+          # an instant failure of a resume (no engine could take it, report-failure: instant) is not a try: no count, only its own tally
+          | if $c == "quota" and $ins != "1" then .["ai-factory/resume-quota"] = (((.["ai-factory/resume-quota"] // "0") | tonumber) + 1 | tostring) else . end
+          | if $ins == "1" then .["ai-factory/resume-instant"] = (((.["ai-factory/resume-instant"] // "0") | tonumber) + 1 | tostring) else . end),
         annotations: ({"ai-factory/resume-of": .metadata.name, "ai-factory/resume-max": $m,
           "ai-factory/requested-at": (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp)}
           # The webhook delivery of the original request: webhook-replay must still see that it has a run
