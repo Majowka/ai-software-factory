@@ -579,6 +579,7 @@ spec:
         if [ -n "$fc_regression_always" ] && [ "$regression_needed" != true ]; then
           regression_needed=true; echo "A regression test is required (.factory/factory.yaml: verify.regression_test always)"
         fi
+        regression_wanted="$regression_needed"
         regression_check() {
           local why="" rcmd="" f base=/workspace/regression-base
           # Run the command with the verify script's Python environment (pytest and the dependencies are there), not the system one
@@ -710,6 +711,12 @@ spec:
               touch "$OUT/no-auto-merge"
               fc_note="${fc_note:+${fc_note} }:construction: **A CI gate could not run because of the factory's infrastructure (not because of this change)**, see the CI gates table. Auto-merge is off; check that gate in the repository's CI before merging."
               echo "=== A gate was not run (infrastructure): no auto-merge ==="
+            fi
+            # Decided on the tree of this build: a later fix round may add code
+            regression_needed="$regression_wanted"
+            if [ "$regression_needed" = true ] && [ -z "$fc_regression_always" ]; then
+              git add -A -- . ':(exclude)**/target/**'
+              if git diff --cached --name-only HEAD | docs_only_change; then regression_needed=false; echo "Only documentation changed: no regression test required"; fi
             fi
             if [ "$regression_needed" = true ]; then
               regression_ok=true
