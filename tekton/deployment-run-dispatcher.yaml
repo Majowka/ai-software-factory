@@ -206,6 +206,18 @@ spec:
                 echo "run-dispatcher heartbeat active=${active:-0} max=${MAX_ACTIVE} waiting=${waiting:-0} startable=$(( ${waiting:-0} - ${held:-0} - ${mapwait:-0} )) oldest_waiting_s=${oldest_waiting:-0} gate=${gate:-none} llm_gated=$([ "${llm_cap:-}" = 0 ] && echo 1 || echo 0) llm_fallback=$([ -n "${llm_why:-}" ] && [ "${llm_cap:-}" != 0 ] && echo 1 || echo 0) round=${round}"
               fi
               if [ $(( $(date +%s) - usage_at )) -ge "${USAGE_POLL_SECONDS:-300}" ]; then usage_at="$(date +%s)"; check_opencode_usage; fi
+              # A run deleted for the egress re-creation whose creation failed (API down): created again here (file written below), until it exists
+              for _f in /tmp/recreate/*.json; do
+                [ -e "$_f" ] || continue
+                _n="$(basename "$_f" .json)"
+                _c="$(api GET "${runs_path}/${_n}" /tmp/run-check.json)"
+                if [ "$_c" = 200 ]; then rm -f "$_f"
+                elif [ "$_c" = 404 ]; then
+                  _c="$(api POST "${runs_path}" /tmp/create.json -H 'Content-Type: application/json' --data "$(cat "$_f")")"
+                  if [ "$_c" = 201 ] || [ "$_c" = 409 ]; then rm -f "$_f"; echo "$(date -u +%FT%TZ) ${_n}: created again after a failed re-creation (HTTP ${_c})" >&2
+                  else echo "$(date -u +%FT%TZ) ${_n}: still cannot create it again (HTTP ${_c})" >&2; fi
+                fi
+              done
               # Only what is needed from each run (a run carries its whole pipeline spec), read in pages
               : > /tmp/runs.jsonl; cont=""; ok=1
               while :; do
@@ -623,25 +635,38 @@ spec:
                   if [ "$(api GET "${runs_path}/${run}" /tmp/run-orig.json)" = 200 ] \
                      && jq -e '.spec.status == "PipelineRunPending"' /tmp/run-orig.json >/dev/null 2>&1 \
                      && jq -c --slurpfile p <(printf '%s' "$dispatch_patch") '
-                          del(.status, .metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.generation,
+                          .metadata.annotations["ai-factory/requested-at"] = (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp)
+                          | del(.status, .metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.generation,
                               .metadata.managedFields, .metadata.selfLink, .metadata.deletionTimestamp, .metadata.finalizers)
                           | . * $p[0] | del(.spec.status)' /tmp/run-orig.json > /tmp/run-pinned.json 2>/dev/null \
                      && [ -s /tmp/run-pinned.json ]; then
-                    dcode="$(api DELETE "${runs_path}/${run}?propagationPolicy=Background" /tmp/delete.json)"
+                    # only the very object that was read (still Pending): a run started in the meantime (manual start) answers 409 and is left alone
+                    dcode="$(api DELETE "${runs_path}/${run}" /tmp/delete.json -H 'Content-Type: application/json' \
+                      --data "$(jq -c '{apiVersion: "v1", kind: "DeleteOptions", propagationPolicy: "Background", preconditions: {uid: .metadata.uid, resourceVersion: .metadata.resourceVersion}}' /tmp/run-orig.json)")"
                     if [ "$dcode" = 200 ] || [ "$dcode" = 202 ] || [ "$dcode" = 404 ]; then
                       for _w in 1 2 3 4 5 6 7 8 9 10; do
                         [ "$(api GET "${runs_path}/${run}" /tmp/run-gone.json)" = 404 ] && break
                         sleep 1
                       done
-                      code="$(api POST "${runs_path}" /tmp/create.json -H 'Content-Type: application/json' --data "$(cat /tmp/run-pinned.json)")"
-                      [ "$code" = 201 ] && code=200
+                      code=000
+                      for _t in 1 2 3; do
+                        code="$(api POST "${runs_path}" /tmp/create.json -H 'Content-Type: application/json' --data "$(cat /tmp/run-pinned.json)")"
+                        { [ "$code" = 201 ] || [ "$code" = 409 ]; } && { code=200; break; }
+                        [ "$_t" = 3 ] || sleep 1
+                      done
                       if [ "$code" != 200 ]; then
-                        # the run is gone: create it again without the pinning (status-only equivalent) so that it is not lost
+                        # the run is gone: create it again without the pinning (it is not lost); never started twice
                         echo "$(date -u +%FT%TZ) ${run}: could not create it with pinning (HTTP ${code}), creating it without" >&2
-                        code="$(api POST "${runs_path}" /tmp/create.json -H 'Content-Type: application/json' \
-                          --data "$(jq -c 'del(.spec.taskRunTemplate.podTemplate.affinity, .spec.taskRunTemplate.podTemplate.env) | del(.metadata.annotations["ai-factory/egress-ip"])' /tmp/run-pinned.json)")"
-                        [ "$code" = 201 ] && code=200
+                        jq -c 'del(.spec.taskRunTemplate.podTemplate.affinity, .spec.taskRunTemplate.podTemplate.env) | del(.metadata.annotations["ai-factory/egress-ip"])' /tmp/run-pinned.json > /tmp/run-unpinned.json
                         egress_ip=""
+                        code="$(api POST "${runs_path}" /tmp/create.json -H 'Content-Type: application/json' --data "$(cat /tmp/run-unpinned.json)")"
+                        { [ "$code" = 201 ] || [ "$code" = 409 ]; } && code=200
+                        if [ "$code" != 200 ]; then
+                          # API down after the DELETE: keep the object, the next round creates it (see the start of the round)
+                          mkdir -p /tmp/recreate && cp /tmp/run-unpinned.json "/tmp/recreate/${run}.json"
+                          echo "$(date -u +%FT%TZ) ${run}: deleted but not created (HTTP ${code}); kept for the next round" >&2
+                          [ -z "$took" ] || task_release "$task" "$run"; continue
+                        fi
                       fi
                     fi
                   fi

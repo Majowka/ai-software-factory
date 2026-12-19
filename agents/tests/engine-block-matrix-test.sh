@@ -75,7 +75,7 @@ run() { # name repo number [mode]
 echo '{"items":[]}' > "$D/taskruns.json"
 
 dispatch() { # run one dispatch round; the output is $D/out.log
-  : > "$D/calls.log"; rm -f "$D/tmp/"* "$D/patch-"*; rm -rf "$D/tl/"* "$D/lb/"*
+  : > "$D/calls.log"; rm -rf "$D/tmp/"* ; rm -f "$D/patch-"*; rm -rf "$D/tl/"* "$D/lb/"*
   find "$D/leases" -name 'task-*' -delete
   date +%s > "$D/ok"; mkdir -p "$D/mode"; echo enforce > "$D/mode/lease"; echo enforce > "$D/mode/cancel"; echo enforce > "$D/mode/mirror"
   ( export D FREE_EGRESS_ROUTES_FILE="$D/routes.json" MAX_ACTIVE="$max_active" REVIEW_LANE="$review_lane" POLL_SECONDS=0 RESUME_EVERY=1 NAMESPACE=ai-factory CLOSED_FILE="$D/closed.txt" OK_FILE="$D/ok" \
@@ -166,6 +166,16 @@ for r in issue-agent-run-code pr-comment-agent-run-fix; do
 done
 grep -q "cannot be changed (HTTP 400), re-creating it with Free egress pinning" "$D/out.log" && grep -q "started .* via OpenCode Free egress" "$D/out.log" \
   && ok "free: the refusal and the re-creation are logged" || bad "free refusal not logged: $(head "$D/out.log")"
+# The create WITH the pinning fails (HTTP 500): the run is created again without it, never lost
+rm -f "$D/gone-"* "$D/created-"*; touch "$D/reject-spec" "$D/reject-create"; dispatch; rm -f "$D/reject-spec" "$D/reject-create"
+c="$D/created-issue-agent-run-code.json"
+[ -s "$c" ] && ! jq -e '.spec.taskRunTemplate.podTemplate.affinity' "$c" >/dev/null 2>&1 && jq -e '.spec | has("status") | not' "$c" >/dev/null \
+  && grep -q "could not create it with pinning (HTTP 500), creating it without" "$D/out.log" && started issue-agent-run-code \
+  && ok "free: the pinned create failed, the run is created again without the pinning" || bad "free pinned create failed: $(cat "$c" 2>/dev/null | head -c 300) $(grep -E 'could not|started|re-creat' "$D/out.log")"
+# Both creates fail after the DELETE: the object is kept for the next round, the task is released, nothing is started
+rm -f "$D/gone-"* "$D/created-"*; rm -rf "$D/tmp/recreate"; touch "$D/reject-spec" "$D/reject-create" "$D/reject-create-all"; dispatch; rm -f "$D/reject-spec" "$D/reject-create" "$D/reject-create-all"
+grep -q "deleted but not created (HTTP 500); kept for the next round" "$D/out.log" && [ -s "$D/tmp/recreate/issue-agent-run-code.json" ] \
+  && ok "free: deleted but not created, the run is kept for the next round" || bad "free delete without create: $(grep -E 'could not|deleted|kept' "$D/out.log"); $(ls "$D/tmp/recreate" 2>&1)"
 # Every Free egress IP used up: nothing starts, the reason is in the log
 jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-opencode-free-198-51-100-1", labels: {"ai-factory/llm-block": "opencode-free-198-51-100-1"}, annotations: {"ai-factory/until": $u}}, spec: {}}' > "$D/leases/llm-block-opencode-free-198-51-100-1.json"
 jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-opencode-free-198-51-100-2", labels: {"ai-factory/llm-block": "opencode-free-198-51-100-2"}, annotations: {"ai-factory/until": $u}}, spec: {}}' > "$D/leases/llm-block-opencode-free-198-51-100-2.json"

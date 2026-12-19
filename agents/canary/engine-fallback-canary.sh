@@ -120,7 +120,9 @@ for blocked in "${SCENARIOS[@]}"; do
     jq -e --arg n "$r" '.items[] | select(.metadata.name == $n) | .spec.taskRunTemplate.podTemplate.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution' "$work/runs.json" >/dev/null 2>&1 \
       || bad="$r started via a Free egress route but the run in the API has no node affinity"
   done
-  grep -q "re-creating failed, starting without Free egress pinning" "$work/out.log" && bad="${bad:+$bad; }a run could not be re-created with the Free egress pinning"
+  grep -qE "re-creating failed, starting without Free egress pinning|could not create it with pinning|deleted but not created" "$work/out.log" && bad="${bad:+$bad; }a run could not be re-created with the Free egress pinning"
+  # a free scenario that starts runs while a route is configured must pin at least one of them (pinned_runs must not stay 0 unnoticed)
+  [ "$eng" = opencode-free ] && [ -r /egress/routes.json ] && ! grep -q "via OpenCode Free egress" "$work/out.log" && bad="${bad:+$bad; }no run was started via a Free egress route although routes are configured"
   case "$eng" in
     default) want="$(ef_starts 99 "${MAX_ACTIVE:-6}" "${REVIEW_LANE:-0}")"; [ "$nstarted" = "$want" ] || bad="expected $want starts, got $nstarted ($started)" ;;
     none) { [ "$nstarted" = 0 ] && grep -q "LLM: opencode used up, no usable fallback" "$work/out.log"; } || bad="expected nothing to start with a logged reason, started: ${started:-none}" ;;
