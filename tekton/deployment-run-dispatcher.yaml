@@ -429,7 +429,7 @@ spec:
                     slots="$(sed -n "s/^LLM_SLOTS_$(printf '%s' "$use_fb" | tr '[:lower:]-' '[:upper:]_')=//p" "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"
                     llm_cap="${slots:-3}"; [ "$llm_cap" -gt 0 ] 2>/dev/null || llm_cap="$MAX_ACTIVE"
                     llm_why="${def_engine} used up, on ${use_fb}: at most ${llm_cap} slots in use"
-                    [ "$free_only" != 1 ] || llm_why="${llm_why} (only code-writing runs of ${free_repos:-no repository}; plan, review and triage wait)"
+                    [ "$free_only" != 1 ] || llm_why="${llm_why} (only fix and ci-fix runs on pull requests; issue runs (they need a plan), review and triage wait)"
                     llm_engine="$use_fb"
                   fi
                 fi
@@ -465,8 +465,8 @@ spec:
                 # not before RESUME_QUOTA_MIN_GAP (300 s) times its number in the chain (label ai-factory/resume-quota: 5, 10, 15 min ...) after it was created, so a run that fails at once does not start the next one every 2 minutes, 2026-12-17): the not-before is the reset of the engine that failed last (agy, 6 days), another
                 # engine (Claude after its reset, claude-api) may be free long before
                 | [.[] | select(.pending and (.done | not)) | select((.not_before // 0) <= now or ($engok == 1 and ((.quota_resume | not) or ($now - (.created | fromdateiso8601)) >= ($qgap * ([.quota_n, 1] | max)))))
-                    | select($freeonly == 0 or (.review == null and (.pipe == "issue-agent" or .pipe == "issue-comment-agent" or .pipe == "pr-comment-agent")
-                        and ((" \(.repo | ascii_downcase) " as $rp | $freerepos | contains($rp)) or (.route_free and .pipe == "pr-comment-agent"))))
+                    | select($freeonly == 0 or (.review == null and .pipe == "pr-comment-agent"
+                        and ((" \(.repo | ascii_downcase) " as $rp | $freerepos | contains($rp)) or .route_free)))
                     | select($rvmode != "enforce" or (.review != null and .auto | not) or ($yield == "" and ((.low | not) or ($now - (.created | fromdateiso8601)) >= $deb)))
                     | select(.key == null or ($closed[0][.key] // "") == "" or ($closed[0][.key] != "unknown" and .requested > $closed[0][.key]))] | sort_by([($rvmode == "enforce" and .review != null and .low and (($now - (.created | fromdateiso8601)) < $aged)), .created, .name])
                 | reduce .[] as $r ({seen: {}, busy: $busy, out: []};

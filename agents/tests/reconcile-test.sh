@@ -474,7 +474,7 @@ printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=claude\nLLM_LAST_RESOR
 cp "$w/d/leases.orig/"* "$w/d/leases/" 2>/dev/null
 for e in opencode claude agy; do jq -n --arg e "$e" --arg u "$(now_iso 3600)" '{metadata: {name: ("llm-block-" + $e), labels: {"ai-factory/llm-block": $e}, annotations: {"ai-factory/until": $u}}, spec: {}}' > "$w/d/leases/llm-block-$e.json"; done
 dispatch "$(date +%s)"
-grep -q "LLM: opencode used up, on opencode-free: at most 2 slots in use (only" "$w/d/out.log" && grep -q " started " "$w/d/out.log" && ! grep -q "started pr-review-agent" "$w/d/out.log" \
+grep -q "LLM: opencode used up, on opencode-free: at most 2 slots in use (only fix" "$w/d/out.log" && grep -q " started " "$w/d/out.log" && ! grep -q "started pr-review-agent" "$w/d/out.log" \
   && ok "llm: all engines blocked, free usable -> code-writing runs start on opencode-free, reviews wait" || bad "llm free last resort: $(cat "$w/d/out.log" | head -20)"
 jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-opencode-free", labels: {"ai-factory/llm-block": "opencode-free"}, annotations: {"ai-factory/until": $u}}, spec: {}}' > "$w/d/leases/llm-block-opencode-free.json"
 dispatch "$(date +%s)"
