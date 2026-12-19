@@ -47,6 +47,14 @@ red_since() {
       else ([$c[].completed_at] | max) end' <<<"$1"
 }
 
+# red_settled CHECKRUNS_JSON: like red_since, but startup_failure counts too (a re-run that settles with only startup_failure is red again)
+red_settled() {
+  jq -r '[.check_runs[]] as $c
+    | if ($c | length) == 0 or ([$c[] | select(.status != "completed")] | length) > 0 then empty
+      elif ([$c[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure")] | length) == 0 then empty
+      else ([$c[].completed_at] | max) end' <<<"$1"
+}
+
 # first_red_since CHECKRUNS_JSON: the time the FIRST check failed (oldest completed_at among failures), even while other checks still run.
 # For factory pull requests: their slow gates (Bridge Platform Gate, real-integration) finish 20+ minutes after the first failure, and waiting
 # for all of them (red_since) made the fix start ~33 minutes after the CI went red (measured 2026-12-18).
@@ -87,7 +95,21 @@ rerun_followup() {
   jq -e --arg bot "$SWEEP_BOT" --arg sha "$2" --arg red "$3" '
     ([.[] | select(.user.login == $bot and ((.body // "") | contains("<!-- factory:ci-rerun " + $sha + " -->"))) | .created_at] | max) as $r
     | $r != null and $red > $r
-      and ([.[] | select((.body // "") | contains("<!-- factory:ci-sweep-rerun " + $sha + " -->"))] | length) == 0' <<<"$1" >/dev/null
+      and ([.[] | select(.user.login == $bot and ((.body // "") | contains("<!-- factory:ci-sweep-rerun " + $sha + " -->")))] | length) == 0' <<<"$1" >/dev/null
+}
+
+# post_marker REPO N MARKER SHA RED FOLLOWUP: the comment with the once-per-commit marker (second try after 5 s)
+post_marker() {
+  local repo="$1" n="$2" marker="$3" sha="$4" red="$5" followup="$6" body
+  if [ "$followup" = 1 ]; then
+    body="<!-- ${marker} ${sha} -->
+:information_source: CI of \`${sha:0:7}\` failed again after the re-run (red since ${red}), so the automatic CI fix was queued once more: it fixes the code, or a person is asked."
+  else
+    body="<!-- ${marker} ${sha} -->
+:information_source: CI of \`${sha:0:7}\` has been red since ${red} and the factory had not answered on this pull request, so the automatic CI fix was queued now (it fixes the code, or says why it cannot be fixed and asks a person; the attempt limit applies)."
+  fi
+  gh pr comment "$n" --repo "$repo" --body "$body" >/dev/null 2>&1 || { sleep "${MARKER_RETRY_SLEEP:-5}"; gh pr comment "$n" --repo "$repo" --body "$body" >/dev/null 2>&1; } || log "$repo#$n: could not post the marker ${marker}" >&2
+  return 0
 }
 
 sweep_repo() {
@@ -100,10 +122,12 @@ sweep_repo() {
     n="$(jq -r .n <<<"$pr")"; sha="$(jq -r .sha <<<"$pr")"; branch="$(jq -r .branch <<<"$pr")"; base="$(jq -r .base <<<"$pr")"
     checks="$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" 2>/dev/null | jq -cs '{check_runs: [.[].check_runs[]?]}')" || { log "$repo#$n: cannot read checks" >&2; continue; }
     case "$branch" in issue-*) red="$(first_red_since "$checks")" ;; *) red="$(red_since "$checks")" ;; esac
-    [ -n "$red" ] || continue
+    red_all="$(red_settled "$checks")"
+    [ -n "$red" ] || [ -n "$red_all" ] || continue
     comments="$(gh api --paginate "repos/${repo}/issues/${n}/comments?per_page=100" 2>/dev/null | jq -cs 'add // []')" || { log "$repo#$n: cannot read comments" >&2; continue; }
-    followup=0; red_all="$(red_since "$checks")"
+    followup=0
     if [ -n "$red_all" ] && rerun_followup "$comments" "$sha" "$red_all"; then followup=1; red="$red_all"; fi
+    [ -n "$red" ] || continue
     age=$(( now - $(date -d "$red" +%s) ))
     min_age="$MIN_AGE_MINUTES"; case "$branch" in issue-*) min_age="$FACTORY_MIN_AGE_MINUTES" ;; esac
     [ "$age" -ge $(( min_age * 60 )) ] || { log "$repo#$n: red for $((age / 60)) min, the trigger may still act"; continue; }
@@ -120,15 +144,10 @@ sweep_repo() {
       "pr-number=$n" "branch=$branch" "check-app=ci-sweep" "base-branch=$base" "delivery=sweep$([ "$followup" = 1 ] && echo 2)-${sha:0:12}")" || return 1
     [ "$followup" = 1 ] && { run="$(jq -c --arg n "$run_name" '.metadata.name = $n' <<<"$run")" || return 1; }
     start_run "$run"; case $? in
-      0) log "$repo#$n: queued $run_name"; started=$((started + 1))
-         if [ "$followup" = 1 ]; then
-           gh pr comment "$n" --repo "$repo" --body "<!-- ${marker} ${sha} -->
-:information_source: CI of \`${sha:0:7}\` failed again after the re-run (red since ${red}), so the automatic CI fix was queued once more: it fixes the code, or a person is asked." >/dev/null 2>&1 || true
-         else
-           gh pr comment "$n" --repo "$repo" --body "<!-- ${marker} ${sha} -->
-:information_source: CI of \`${sha:0:7}\` has been red since ${red} and the factory had not answered on this pull request, so the automatic CI fix was queued now (it fixes the code, or says why it cannot be fixed and asks a person; the attempt limit applies)." >/dev/null 2>&1 || true
-         fi ;;
-      2) log "$repo#$n: $run_name already exists (the run is waiting or was handled)" ;;
+      0) log "$repo#$n: queued $run_name"; started=$((started + 1)); post_marker "$repo" "$n" "$marker" "$sha" "$red" "$followup" ;;
+      2) log "$repo#$n: $run_name already exists (the run is waiting or was handled)"
+         # A follow-up whose marker post failed once: the run exists, the marker is still missing, say it now so a pruned run is not queued again
+         [ "$followup" = 1 ] && post_marker "$repo" "$n" "$marker" "$sha" "$red" "$followup" ;;
       *) return 1 ;;
     esac
   done < <(jq -c '.[]' <<<"$prs")

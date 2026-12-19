@@ -69,6 +69,11 @@ grep -q "would start pr-ci-fix-${S}-r2" <<<"$out" && ok "sweep_repo: follow-up s
 SIM_COMMENTS='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-19T00:05:31Z","body":"<!-- factory:ci-sweep '$S' -->"}]'
 out="$(DRY_RUN=true sweep_repo R 2>&1)"
 grep -q "would start" <<<"$out" && bad "sweep marker without a re-run must block: $out" || ok "sweep_repo: sweep marker without a re-run still blocks (once per commit)"
+# a marker quoted by a person does not stop the follow-up; a settled startup_failure counts for the follow-up
+cp2="$(jq -c '. + [{"user":{"login":"somebody"},"created_at":"2026-12-19T00:30:00Z","body":"<!-- factory:ci-sweep-rerun '$S' -->"}]' <<<"$cr1")"
+rerun_followup "$cp2" $S 2026-12-19T00:41:14Z && ok "follow-up: a marker by a non-bot does not count" || bad "non-bot marker"
+[ "$(red_settled "$(cr '[{"status":"completed","conclusion":"startup_failure","completed_at":"2026-12-19T00:40:00Z"}]')")" = 2026-12-19T00:40:00Z ] && ok "red_settled counts startup_failure" || bad "red_settled"
+[ -z "$(red_since "$(cr '[{"status":"completed","conclusion":"startup_failure","completed_at":"2026-12-19T00:40:00Z"}]')")" ] && ok "red_since (ordinary sweep) unchanged" || bad "red_since changed"
 unset -f gh
 
 # the real PR filter: factory branches (issue-*, bot author) are swept, issue-* of a person is not
