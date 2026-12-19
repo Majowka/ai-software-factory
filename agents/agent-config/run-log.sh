@@ -194,7 +194,7 @@ run_log_put_key() {
     k="$(_run_log_hmac "$k" s3)"; k="$(_run_log_hmac "$k" aws4_request)"
     sig="$(_run_log_hmac "$k" "$sts")"
     [ -n "${RUN_LOG_DEBUG:-}" ] && { echo "$sig"; return 0; }
-    code="$(curl -sS -o /tmp/run-log-resp.txt -w '%{http_code}' --max-time 30 -X PUT --data-binary "@${file}" \
+    code="$(curl -q -sS -o /tmp/run-log-resp.txt -w '%{http_code}' --max-time 30 -X PUT --data-binary "@${file}" \
       -H "Content-Type: ${ctype}" -H "x-amz-content-sha256: ${hash}" -H "x-amz-date: ${amzdate}" \
       -H "Authorization: AWS4-HMAC-SHA256 Credential=${RUN_LOG_ACCESS_KEY_ID}/${scope}, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=${sig}" \
       "$url" || true)"
@@ -228,7 +228,7 @@ run_log_loki() {
   local try=1 tries="${LOKI_TRIES:-3}"
   while :; do
     # credentials through stdin (-K -), not in the argument list (visible in /proc)
-    code="$(printf 'user = "%s:%s"\n' "$LOKI_USER" "$LOKI_TOKEN" | curl -sS -o /tmp/loki-resp.txt -w '%{http_code}' --connect-timeout 5 --max-time 10 \
+    code="$(printf 'user = "%s:%s"\n' "$LOKI_USER" "$LOKI_TOKEN" | curl -q -sS -o /tmp/loki-resp.txt -w '%{http_code}' --connect-timeout 5 --max-time 10 \
       -X POST -K - -H 'Content-Type: application/json' --data-binary @/tmp/loki-body.json "$LOKI_URL" || true)"
     case "$code" in 2*) _loki_spent=$(( ${_loki_spent:-0} + SECONDS - t0 )); return 0 ;; esac
     echo "loki: push HTTP ${code:-000} (attempt $try/$tries) $(head -c 200 /tmp/loki-resp.txt 2>/dev/null)" >&2
