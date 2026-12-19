@@ -79,8 +79,19 @@ filter_prs() {
     '[.[][] | select(((.head.ref | test("^(renovate|dependabot)/")) or ((.head.ref | test("^issue-")) and .user.login == $bot)) and .head.repo.full_name == $repo) | {n: .number, sha: .head.sha, branch: .head.ref, base: .base.ref}]'
 }
 
+# rerun_followup COMMENTS_JSON SHA RED_ALL: the factory re-ran the failed jobs of SHA (comment `<!-- factory:ci-rerun SHA -->`, "infrastructure or
+# flaky") and the CI settled red AGAIN after that comment (RED_ALL = the time every check finished, one failed), and the follow-up has not been
+# queued yet (marker `<!-- factory:ci-sweep-rerun SHA -->`). The first run ended at the re-run and the once-per-commit sweep marker kept the sweep from
+# acting again, so a CI that failed twice on one commit waited for a person who was never asked (mm#8278, #8283, 2026-12-19).
+rerun_followup() {
+  jq -e --arg bot "$SWEEP_BOT" --arg sha "$2" --arg red "$3" '
+    ([.[] | select(.user.login == $bot and ((.body // "") | contains("<!-- factory:ci-rerun " + $sha + " -->"))) | .created_at] | max) as $r
+    | $r != null and $red > $r
+      and ([.[] | select((.body // "") | contains("<!-- factory:ci-sweep-rerun " + $sha + " -->"))] | length) == 0' <<<"$1" >/dev/null
+}
+
 sweep_repo() {
-  local repo="$1" min_age spoke_marker prs pr n sha branch base checks red comments tpl run started=0 now age
+  local repo="$1" min_age spoke_marker followup red_all run_name marker prs pr n sha branch base checks red comments tpl run started=0 now age
   prs="$(gh api --paginate "repos/${repo}/pulls?state=open&per_page=100" 2>/dev/null | filter_prs "$repo")" \
     || { log "$repo: cannot list pull requests" >&2; return 1; }
   now="$(date +%s)"
@@ -90,25 +101,34 @@ sweep_repo() {
     checks="$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" 2>/dev/null | jq -cs '{check_runs: [.[].check_runs[]?]}')" || { log "$repo#$n: cannot read checks" >&2; continue; }
     case "$branch" in issue-*) red="$(first_red_since "$checks")" ;; *) red="$(red_since "$checks")" ;; esac
     [ -n "$red" ] || continue
+    comments="$(gh api --paginate "repos/${repo}/issues/${n}/comments?per_page=100" 2>/dev/null | jq -cs 'add // []')" || { log "$repo#$n: cannot read comments" >&2; continue; }
+    followup=0; red_all="$(red_since "$checks")"
+    if [ -n "$red_all" ] && rerun_followup "$comments" "$sha" "$red_all"; then followup=1; red="$red_all"; fi
     age=$(( now - $(date -d "$red" +%s) ))
     min_age="$MIN_AGE_MINUTES"; case "$branch" in issue-*) min_age="$FACTORY_MIN_AGE_MINUTES" ;; esac
     [ "$age" -ge $(( min_age * 60 )) ] || { log "$repo#$n: red for $((age / 60)) min, the trigger may still act"; continue; }
-    comments="$(gh api --paginate "repos/${repo}/issues/${n}/comments?per_page=100" 2>/dev/null | jq -cs 'add // []')" || { log "$repo#$n: cannot read comments" >&2; continue; }
     spoke_marker=""; case "$branch" in issue-*) spoke_marker="<!-- factory:ci-" ;; esac
     if factory_spoke "$comments" "$red" "$spoke_marker"; then continue; fi
     # The once-per-commit guard: a sweep marker of this very commit (the run may be pruned by now) is an answer too
-    if jq -e --arg m "<!-- factory:ci-sweep ${sha} -->" '[.[] | select((.body // "") | contains($m))] | length > 0' <<<"$comments" >/dev/null; then continue; fi
+    if [ "$followup" = 0 ] && jq -e --arg m "<!-- factory:ci-sweep ${sha} -->" '[.[] | select((.body // "") | contains($m))] | length > 0' <<<"$comments" >/dev/null; then continue; fi
     if [ "$started" -ge "$MAX_START" ]; then log "$repo#$n: red ${age}s without a factory comment, over MAX_START: next tick"; continue; fi
-    log "$repo#$n ($branch): red since $red ($((age / 60)) min), the factory has not answered"
-    if [ "$DRY_RUN" = true ]; then log "$repo#$n: would start pr-ci-fix-$sha"; continue; fi
+    run_name="pr-ci-fix-$sha"; marker="factory:ci-sweep"; [ "$followup" = 1 ] && { run_name="pr-ci-fix-${sha}-r2"; marker="factory:ci-sweep-rerun"; }
+    log "$repo#$n ($branch): red since $red ($((age / 60)) min), the factory has not answered$([ "$followup" = 1 ] && echo " (follow-up: red again after the re-run)")"
+    if [ "$DRY_RUN" = true ]; then log "$repo#$n: would start $run_name"; continue; fi
     tpl="$(kubectl_get_template)" || { log "cannot read TriggerTemplate ${TEMPLATE_NAME}" >&2; return 1; }
     run="$(render_template "$tpl" "head-sha=$sha" "event-type=check_suite" "repo-url=https://github.com/${repo}.git" "repo-full-name=$repo" \
-      "pr-number=$n" "branch=$branch" "check-app=ci-sweep" "base-branch=$base" "delivery=sweep-${sha:0:12}")" || return 1
+      "pr-number=$n" "branch=$branch" "check-app=ci-sweep" "base-branch=$base" "delivery=sweep$([ "$followup" = 1 ] && echo 2)-${sha:0:12}")" || return 1
+    [ "$followup" = 1 ] && { run="$(jq -c --arg n "$run_name" '.metadata.name = $n' <<<"$run")" || return 1; }
     start_run "$run"; case $? in
-      0) log "$repo#$n: queued pr-ci-fix-$sha"; started=$((started + 1))
-         gh pr comment "$n" --repo "$repo" --body "<!-- factory:ci-sweep ${sha} -->
-:information_source: CI of \`${sha:0:7}\` has been red since ${red} and the factory had not answered on this pull request, so the automatic CI fix was queued now (it fixes the code, or says why it cannot be fixed and asks a person; the attempt limit applies)." >/dev/null 2>&1 || true ;;
-      2) log "$repo#$n: pr-ci-fix-$sha already exists (the run is waiting or was handled)" ;;
+      0) log "$repo#$n: queued $run_name"; started=$((started + 1))
+         if [ "$followup" = 1 ]; then
+           gh pr comment "$n" --repo "$repo" --body "<!-- ${marker} ${sha} -->
+:information_source: CI of \`${sha:0:7}\` failed again after the re-run (red since ${red}), so the automatic CI fix was queued once more: it fixes the code, or a person is asked." >/dev/null 2>&1 || true
+         else
+           gh pr comment "$n" --repo "$repo" --body "<!-- ${marker} ${sha} -->
+:information_source: CI of \`${sha:0:7}\` has been red since ${red} and the factory had not answered on this pull request, so the automatic CI fix was queued now (it fixes the code, or says why it cannot be fixed and asks a person; the attempt limit applies)." >/dev/null 2>&1 || true
+         fi ;;
+      2) log "$repo#$n: $run_name already exists (the run is waiting or was handled)" ;;
       *) return 1 ;;
     esac
   done < <(jq -c '.[]' <<<"$prs")

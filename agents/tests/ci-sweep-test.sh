@@ -45,6 +45,16 @@ c4='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-08T11:30:00Z","b
 factory_spoke "$c4" 2026-12-08T11:00:00Z "<!-- factory:ci-" && ok "factory PR: a ci-fix comment counts" || bad "ci-fix comment"
 factory_spoke "$c3" 2026-12-08T11:00:00Z && ok "dependency PR: any bot comment still counts" || bad "any bot comment"
 
+# red again after the re-run: one more run per commit, once
+S=3b65ef4cf6930080ebcb53202788c58e020309db
+cr1='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-19T00:24:36Z","body":"<!-- factory:ci-rerun '$S' -->\nrerun"}]'
+rerun_followup "$cr1" $S 2026-12-19T00:41:14Z && ok "follow-up: red again after the re-run comment" || bad "followup after rerun"
+rerun_followup "$cr1" $S 2026-12-19T00:10:00Z && bad "red before the re-run is not a follow-up" || ok "follow-up: red before the re-run comment does not count"
+rerun_followup '[]' $S 2026-12-19T00:41:14Z && bad "no re-run comment" || ok "follow-up: no re-run comment, none"
+cr2="$(jq -c '. + [{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-19T00:45:00Z","body":"<!-- factory:ci-sweep-rerun '$S' -->"}]' <<<"$cr1")"
+rerun_followup "$cr2" $S 2026-12-19T00:41:14Z && bad "follow-up queued twice" || ok "follow-up: once per commit (marker)"
+rerun_followup "$cr1" 0000000000000000000000000000000000000000 2026-12-19T00:41:14Z && bad "other sha" || ok "follow-up: re-run of another commit does not count"
+
 # the real PR filter: factory branches (issue-*, bot author) are swept, issue-* of a person is not
 prs='[{"number":1,"user":{"login":"klaudiuszai[bot]"},"head":{"ref":"issue-5-x","repo":{"full_name":"R"}}},{"number":2,"user":{"login":"person"},"head":{"ref":"issue-6-x","repo":{"full_name":"R"}}},{"number":3,"user":{"login":"renovate[bot]"},"head":{"ref":"renovate/a","repo":{"full_name":"R"}}}]'
 [ "$(filter_prs R <<<"$prs" | jq -c '[.[].n]')" = "[1,3]" ] && ok "swept: factory issue-* and renovate; a person's issue-* is not" || bad "pr filter"
