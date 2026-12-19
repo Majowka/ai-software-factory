@@ -817,7 +817,11 @@ claude_usage_apply() {
   # Mix threshold (below the hard one): above it Claude is "busy" (llm-block-claude-soft until the reset) and agy takes plan and
   # implement first (agy_prefer), Claude only when agy cannot. Keeps Claude's share of the 5 h window / week down.
   soft="$(pick "CLAUDE_MIX_$(printf '%s' "$win" | tr '[:lower:]' '[:upper:]')_PCT" "$([ "$win" = 5h ] && echo 35 || echo 50)")"
-  if [ "$pct" -ge "$soft" ] 2>/dev/null; then llm_block_set claude-soft "$until_ts" "Claude: ${pct}% okna ${win} (próg mieszania ${soft}%)"; fi
+  if [ "$pct" -ge "$soft" ] 2>/dev/null; then
+    # the later reset of the two windows, as with the hard block below
+    [ "$until_ts" -ge "${claude_soft_until:-0}" ] && claude_soft_until="$until_ts"
+    llm_block_set claude-soft "$claude_soft_until" "Claude: ${pct}% okna ${win} (próg mieszania ${soft}%)"
+  fi
   if [ "$pct" -ge "$max" ] 2>/dev/null; then
     # Both windows over their thresholds: the block runs to the later reset (llm_block_set replaces the earlier report)
     [ "$until_ts" -ge "${claude_hard_until:-0}" ] || until_ts="$claude_hard_until"
