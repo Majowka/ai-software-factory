@@ -16,6 +16,11 @@ curl() {
     jq -n '{message: "admission webhook \"validation.webhook.pipeline.tekton.dev\" denied the request: validation failed: only status updates are allowed: spec"}' > "$out"
     printf 400; return
   fi
+  # a deleted PipelineRun (the re-creation of a Pending run with the egress pinning) is gone until it is created again
+  [ "$method" = DELETE ] && case "$url" in *pipelineruns/*) nm="${url##*/}"; : > "$D/gone-${nm%%\?*}"; echo '{}' > "$out"; printf 200; return ;; esac
+  [ "$method" = GET ] && case "$url" in *pipelineruns/*) [ ! -e "$D/gone-${url##*/}" ] || { echo '{}' > "$out"; printf 404; return; } ;; esac
+  [ "$method" = POST ] && [ -e "$D/reject-create" ] && case "$url" in *pipelineruns) if [ -e "$D/reject-create-all" ] || printf '%s' "$body" | jq -e '.spec.taskRunTemplate.podTemplate.affinity' >/dev/null 2>&1; then echo '{}' > "$out"; printf 500; return; fi ;; esac
+  [ "$method" = POST ] && case "$url" in *pipelineruns) nm="$(printf '%s' "$body" | jq -r .metadata.name)"; rm -f "$D/gone-$nm"; printf '%s' "$body" > "$D/created-$nm.json"; echo '{}' > "$out"; printf 201; return ;; esac
   case "$method $url" in
     "GET "*taskruns*) cp "$D/taskruns.json" "$out" ;;
     "GET "*pipelineruns/*-g404) echo '{}' > "$out"; printf 404; return ;;
@@ -38,4 +43,4 @@ curl() {
   printf 200
 }
 n=0
-sleep() { n=$((n + 1)); [ "$n" -le 1 ] || exit 0; }
+sleep() { [ "${1:-}" = 1 ] && return 0; n=$((n + 1)); [ "$n" -le 1 ] || exit 0; }   # "sleep 1" = the short waits of the re-creation, not the round pause

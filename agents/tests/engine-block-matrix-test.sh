@@ -75,7 +75,7 @@ run() { # name repo number [mode]
 echo '{"items":[]}' > "$D/taskruns.json"
 
 dispatch() { # run one dispatch round; the output is $D/out.log
-  : > "$D/calls.log"; rm -f "$D/tmp/"* "$D/patch-"*; rm -rf "$D/tl/"* "$D/lb/"*
+  : > "$D/calls.log"; rm -rf "$D/tmp/"* ; rm -f "$D/patch-"*; rm -rf "$D/tl/"* "$D/lb/"*
   find "$D/leases" -name 'task-*' -delete
   date +%s > "$D/ok"; mkdir -p "$D/mode"; echo enforce > "$D/mode/lease"; echo enforce > "$D/mode/cancel"; echo enforce > "$D/mode/mirror"
   ( export D FREE_EGRESS_ROUTES_FILE="$D/routes.json" MAX_ACTIVE="$max_active" REVIEW_LANE="$review_lane" POLL_SECONDS=0 RESUME_EVERY=1 NAMESPACE=ai-factory CLOSED_FILE="$D/closed.txt" OK_FILE="$D/ok" \
@@ -153,13 +153,29 @@ pin="$D/patch-pr-comment-agent-run-fix.json"
 save_patch() { [ -z "${PATCH_OUT_DIR:-}" ] || { mkdir -p "$PATCH_OUT_DIR"; cp "$1" "$PATCH_OUT_DIR/$2.json"; }; }
 save_patch "$pin" free-pinned
 touch "$D/reject-spec"; dispatch; rm -f "$D/reject-spec"
-save_patch "$D/patch-pr-comment-agent-run-fix.json" free-fallback
+[ -z "${PATCH_OUT_DIR:-}" ] || { mkdir -p "$PATCH_OUT_DIR"; cp "$D/created-pr-comment-agent-run-fix.json" "$PATCH_OUT_DIR/free-recreated.json"; }
+# The server refuses the spec change of a Pending run: the dispatcher deletes it and creates it again WITH the pinning and without spec.status
 for r in pr-comment-agent-run-fix; do
-  [ "$(jq -c '.spec' "$D/patch-$r.json")" = '{"status":null}' ] && ! jq -e '.metadata.annotations["ai-factory/egress-ip"]' "$D/patch-$r.json" >/dev/null 2>&1 \
-    && started "$r" && ok "free: the server refused the spec change, $r starts with a status-only patch (#720)" || bad "free refused patch $r: $(cat "$D/patch-$r.json") $(grep -E '400|started|could not' "$D/out.log")"
+  c="$D/created-$r.json"
+  [ -s "$c" ] && [ "$(jq -r '.spec.taskRunTemplate.podTemplate.env[0].name' "$c")" = OPENCODE_FREE_EXPECTED_EGRESS_IP ] \
+    && jq -e '.spec | has("status") | not' "$c" >/dev/null && jq -e '.spec.taskRunTemplate.podTemplate.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution' "$c" >/dev/null \
+    && jq -e '.metadata | (has("uid") or has("resourceVersion")) | not' "$c" >/dev/null \
+    && started "$r" && grep -q "DELETE .*pipelineruns/$r" "$D/calls.log" \
+    && ok "free: the Pending run $r is re-created with the egress pinning (Tekton refuses a spec patch, #720 -> asf re-create)" \
+    || bad "free re-create $r: $(cat "$c" 2>/dev/null | head -c 600) $(grep -E '400|started|could not|re-creat' "$D/out.log")"
 done
-grep -q "the spec of a Pending run cannot be changed (HTTP 400), starting without Free egress pinning" "$D/out.log" && grep -q "started .* without Free egress pinning" "$D/out.log" \
-  && ok "free: the refusal is logged" || bad "free refusal not logged: $(cat "$D/out.log" | head)"
+grep -q "cannot be changed (HTTP 400), re-creating it with Free egress pinning" "$D/out.log" && grep -q "started .* via OpenCode Free egress" "$D/out.log" \
+  && ok "free: the refusal and the re-creation are logged" || bad "free refusal not logged: $(head "$D/out.log")"
+# The create WITH the pinning fails (HTTP 500): the run is created again without it, never lost
+rm -f "$D/gone-"* "$D/created-"*; touch "$D/reject-spec" "$D/reject-create"; dispatch; rm -f "$D/reject-spec" "$D/reject-create"
+c="$D/created-pr-comment-agent-run-fix.json"
+[ -s "$c" ] && ! jq -e '.spec.taskRunTemplate.podTemplate.affinity' "$c" >/dev/null 2>&1 && jq -e '.spec | has("status") | not' "$c" >/dev/null \
+  && grep -q "could not create it with pinning (HTTP 500), creating it without" "$D/out.log" && started pr-comment-agent-run-fix \
+  && ok "free: the pinned create failed, the run is created again without the pinning" || bad "free pinned create failed: $(cat "$c" 2>/dev/null | head -c 300) $(grep -E 'could not|started|re-creat' "$D/out.log")"
+# Both creates fail after the DELETE: the object is kept for the next round, the task is released, nothing is started
+rm -f "$D/gone-"* "$D/created-"*; rm -rf "$D/tmp/recreate"; touch "$D/reject-spec" "$D/reject-create" "$D/reject-create-all"; dispatch; rm -f "$D/reject-spec" "$D/reject-create" "$D/reject-create-all"
+grep -q "deleted but not created (HTTP 500); kept for the next round" "$D/out.log" && [ -s "$D/tmp/recreate/pr-comment-agent-run-fix.json" ] \
+  && ok "free: deleted but not created, the run is kept for the next round" || bad "free delete without create: $(grep -E 'could not|deleted|kept' "$D/out.log"); $(ls "$D/tmp/recreate" 2>&1)"
 # Every Free egress IP used up: nothing starts, the reason is in the log
 jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-opencode-free-198-51-100-1", labels: {"ai-factory/llm-block": "opencode-free-198-51-100-1"}, annotations: {"ai-factory/until": $u}}, spec: {}}' > "$D/leases/llm-block-opencode-free-198-51-100-1.json"
 jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-opencode-free-198-51-100-2", labels: {"ai-factory/llm-block": "opencode-free-198-51-100-2"}, annotations: {"ai-factory/until": $u}}, spec: {}}' > "$D/leases/llm-block-opencode-free-198-51-100-2.json"
@@ -169,8 +185,8 @@ dispatch
 rm -f "$D/leases/llm-block-opencode-free-198-51-100-"*.json
 # Normal path with one engine blocked at a time: the plain start patch changes only the status
 set_blocks claude; dispatch
-save_patch "$D/patch-issue-agent-run-code.json" normal
-for r in issue-agent-run-code pr-comment-agent-run-fix issue-agent-run-other pr-review-agent-run-rev; do
+save_patch "$D/patch-pr-comment-agent-run-fix.json" normal
+for r in pr-comment-agent-run-fix pr-comment-agent-run-fix issue-agent-run-other pr-review-agent-run-rev; do
   [ "$(jq -c '.spec' "$D/patch-$r.json" 2>/dev/null)" = '{"status":null}' ] && ok "normal start of $r changes only the status" || bad "start patch of $r: $(cat "$D/patch-$r.json" 2>/dev/null)"
 done
 

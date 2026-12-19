@@ -77,7 +77,7 @@ SCENARIOS=(
   "$(minus claude-api "${ALL[@]}")"                          # everything except claude-api
 )
 
-failed=(); max_start=0; pin_refused=0; n=0
+failed=(); max_start=0; pin_refused=0; pinned_n=0; n=0
 for blocked in "${SCENARIOS[@]}"; do
   n=$((n + 1)); name="blocked: ${blocked:-nothing}"
   sim_clean
@@ -113,6 +113,16 @@ for blocked in "${SCENARIOS[@]}"; do
   [ -z "$lat" ] || { [ "$lat" -le "$max_start" ] || max_start="$lat"; }
   grep -q "the spec of a Pending run cannot be changed (HTTP 400)" "$work/out.log" && pin_refused=1
   bad=""
+  # Egress pinning (the Free engine): a run that started "via OpenCode Free egress" must carry the node affinity in the API (it was re-created with it,
+  # Tekton 1.6 refuses a spec patch of a Pending run); "re-creating failed" with a route selected is a failure of the pin
+  for r in $(sed -n 's/^[0-9T:Z-]* started \([^ ]*\) .*via OpenCode Free egress.*/\1/p' "$work/out.log"); do
+    pinned_n=$((pinned_n + 1))
+    jq -e --arg n "$r" '.items[] | select(.metadata.name == $n) | .spec.taskRunTemplate.podTemplate.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution' "$work/runs.json" >/dev/null 2>&1 \
+      || bad="$r started via a Free egress route but the run in the API has no node affinity"
+  done
+  grep -qE "re-creating failed, starting without Free egress pinning|could not create it with pinning|deleted but not created" "$work/out.log" && bad="${bad:+$bad; }a run could not be re-created with the Free egress pinning"
+  # a free scenario that starts runs while a route is configured must pin at least one of them (pinned_runs must not stay 0 unnoticed)
+  [ "$eng" = opencode-free ] && [ -r /egress/routes.json ] && ! grep -q "via OpenCode Free egress" "$work/out.log" && bad="${bad:+$bad; }no run was started via a Free egress route although routes are configured"
   case "$eng" in
     default) want="$(ef_starts 99 "${MAX_ACTIVE:-6}" "${REVIEW_LANE:-0}")"; [ "$nstarted" = "$want" ] || bad="expected $want starts, got $nstarted ($started)" ;;
     none) { [ "$nstarted" = 0 ] && grep -q "LLM: opencode used up, no usable fallback" "$work/out.log"; } || bad="expected nothing to start with a logged reason, started: ${started:-none}" ;;
@@ -121,12 +131,13 @@ for blocked in "${SCENARIOS[@]}"; do
     *) want="$(ef_starts "$cap" "${MAX_ACTIVE:-6}" "${REVIEW_LANE:-0}")"
        { [ "$nstarted" = "$want" ] && grep -q "on $eng: at most $cap slots in use" "$work/out.log"; } || bad="expected $want start(s) on $eng, got $nstarted; $(grep -E 'LLM' "$work/out.log" | tail -n1)" ;;
   esac
+  [ -z "$bad" ] || true
   [ -z "$bad" ] && [ "$eng" != none ] && [ -n "${lat:-}" ] && [ "$lat" -gt "$START_MAX_S" ] && bad="first start after ${lat}s (limit ${START_MAX_S}s)"
   if [ -n "$bad" ]; then failed+=("$name: $bad"); log "FAIL $name: $bad"; tail -n 12 "$work/out.log" >&2; else log "ok   $name -> $eng$([ -n "${lat:-}" ] && echo ", first start ${lat}s")"; fi
 done
 sim_clean
 
 ok=true; [ "${#failed[@]}" = 0 ] || ok=false
-jq -cn --argjson ok "$ok" --argjson n "$n" --argjson max "$max_start" --argjson pin "$pin_refused" --argjson f "$(printf '%s\n' "${failed[@]:-}" | jq -R . | jq -sc 'map(select(. != ""))')" \
-  '{suite: "engine-fallback", ok: $ok, scenarios: $n, failed: $f, max_start_s: $max, tekton_refused_pinned_patch: ($pin == 1)}'
+jq -cn --argjson ok "$ok" --argjson n "$n" --argjson max "$max_start" --argjson pin "$pin_refused" --argjson pinned "$pinned_n" --argjson f "$(printf '%s\n' "${failed[@]:-}" | jq -R . | jq -sc 'map(select(. != ""))')" \
+  '{suite: "engine-fallback", ok: $ok, scenarios: $n, failed: $f, max_start_s: $max, tekton_refused_pinned_patch: ($pin == 1), pinned_runs: $pinned}'
 [ "$ok" = true ]
