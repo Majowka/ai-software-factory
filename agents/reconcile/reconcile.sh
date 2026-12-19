@@ -52,6 +52,7 @@ sa="${SA_DIR:-/var/run/secrets/kubernetes.io/serviceaccount}"
 k8s="https://${KUBERNETES_SERVICE_HOST:-kubernetes.default.svc}:${KUBERNETES_SERVICE_PORT:-443}"
 # curl_bearer TOKEN [curl args]: curl with the Authorization header read from a 0600 temp file (-H @file), so the token never
 # shows in the process list (argv); the file is removed right after the call. printf is a builtin: no argv either.
+if ! declare -F curl_bearer >/dev/null; then
 curl_bearer() {
   local _t="$1" _hf _rc; shift
   _hf="$(umask 077; mktemp)" || return 1
@@ -59,6 +60,7 @@ curl_bearer() {
   curl -H @"$_hf" "$@"; _rc=$?
   rm -f "$_hf"; return "$_rc"
 }
+fi
 # kapi METHOD PATH OUTFILE [curl args]: prints the HTTP code (000 = no response)
 kapi() {
   local method="$1" path="$2" out="$3"; shift 3

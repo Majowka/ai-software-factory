@@ -23,8 +23,8 @@ k8s="https://${KUBERNETES_SERVICE_HOST:-kubernetes.default.svc}:${KUBERNETES_SER
 # kapi METHOD PATH OUTFILE [curl args]: prints the HTTP code (000 = no response)
 kapi() {
   local method="$1" path="$2" out="$3" code; shift 3
-  code="$(curl -sS --connect-timeout 10 --max-time 60 --cacert "$sa/ca.crt" \
-    -H "Authorization: Bearer $(cat "$sa/token")" -o "$out" -w '%{http_code}' -X "$method" "${k8s}${path}" "$@" 2>/dev/null)" || true
+  code="$(curl_bearer "$(cat "$sa/token")" -sS --connect-timeout 10 --max-time 60 --cacert "$sa/ca.crt" \
+    -o "$out" -w '%{http_code}' -X "$method" "${k8s}${path}" "$@" 2>/dev/null)" || true
   echo "${code:-000}"
 }
 # klist PATH JQ OUT: every item of a paged list, reduced by JQ (one JSON object per line). 0 when all pages came.
@@ -51,6 +51,7 @@ gh_token() {
 }
 # curl_bearer TOKEN [curl args]: curl with the Authorization header read from a 0600 temp file (-H @file), so the token never
 # shows in the process list (argv); the file is removed right after the call. printf is a builtin: no argv either.
+if ! declare -F curl_bearer >/dev/null; then
 curl_bearer() {
   local _t="$1" _hf _rc; shift
   _hf="$(umask 077; mktemp)" || return 1
@@ -58,6 +59,7 @@ curl_bearer() {
   curl -H @"$_hf" "$@"; _rc=$?
   rm -f "$_hf"; return "$_rc"
 }
+fi
 # gapi METHOD PATH OUTFILE [curl args]: prints the HTTP code. Runs in $(...) subshells, so it only uses the token;
 # the main loop renews it (gh_token) in this shell, where the renewal is kept.
 gapi() {

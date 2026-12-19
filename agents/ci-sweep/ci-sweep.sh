@@ -26,6 +26,17 @@ DRY_RUN="${DRY_RUN:-false}"
 NAMESPACE="${NAMESPACE:-ai-factory}"
 TEMPLATE_NAME="${TEMPLATE_NAME:-ci-fix}"
 
+# curl_bearer TOKEN [curl args]: curl with the Authorization header read from a 0600 temp file (-H @file), so the token never
+# shows in the process list (argv); the file is removed right after the call. printf is a builtin: no argv either.
+if ! declare -F curl_bearer >/dev/null; then
+curl_bearer() {
+  local _t="$1" _hf _rc; shift
+  _hf="$(umask 077; mktemp)" || return 1
+  printf 'Authorization: Bearer %s\n' "$_t" > "$_hf"
+  curl -H @"$_hf" "$@"; _rc=$?
+  rm -f "$_hf"; return "$_rc"
+}
+fi
 log() { echo "ci-sweep: $*"; }
 
 # render_template TEMPLATE_JSON NAME=VALUE...: the first resource template with $(tt.params.NAME) replaced; fails on a leftover
@@ -72,7 +83,7 @@ factory_spoke() {
 
 start_run() {
   local run="$1" sa=/var/run/secrets/kubernetes.io/serviceaccount code
-  code="$(curl -s -o /tmp/response.json -w '%{http_code}' --cacert "$sa/ca.crt" -H "Authorization: Bearer $(cat "$sa/token")" \
+  code="$(curl_bearer "$(cat "$sa/token")" -s -o /tmp/response.json -w '%{http_code}' --cacert "$sa/ca.crt" \
     -H 'Content-Type: application/json' -X POST "https://kubernetes.default.svc/apis/tekton.dev/v1/namespaces/${NAMESPACE}/pipelineruns" --data-binary "$run")"
   case "$code" in
     201) return 0 ;;
@@ -155,7 +166,7 @@ sweep_repo() {
 
 kubectl_get_template() {
   local sa=/var/run/secrets/kubernetes.io/serviceaccount
-  curl -sf --cacert "$sa/ca.crt" -H "Authorization: Bearer $(cat "$sa/token")" \
+  curl_bearer "$(cat "$sa/token")" -sf --cacert "$sa/ca.crt" \
     "https://kubernetes.default.svc/apis/triggers.tekton.dev/v1beta1/namespaces/${NAMESPACE}/triggertemplates/${TEMPLATE_NAME}"
 }
 

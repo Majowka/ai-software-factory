@@ -14,10 +14,21 @@ STANDING_MODE_DIR="${STANDING_MODE_DIR:-/mode}"
 STANDING_CONFIG_DIR="${STANDING_CONFIG_DIR:-/standing-config}"
 
 # standing_kapi METHOD PATH OUTFILE [curl args]: the Kubernetes API with the service account token; prints the HTTP code
+# curl_bearer TOKEN [curl args]: curl with the Authorization header read from a 0600 temp file (-H @file), so the token never
+# shows in the process list (argv); the file is removed right after the call. printf is a builtin: no argv either.
+if ! declare -F curl_bearer >/dev/null; then
+curl_bearer() {
+  local _t="$1" _hf _rc; shift
+  _hf="$(umask 077; mktemp)" || return 1
+  printf 'Authorization: Bearer %s\n' "$_t" > "$_hf"
+  curl -H @"$_hf" "$@"; _rc=$?
+  rm -f "$_hf"; return "$_rc"
+}
+fi
 standing_kapi() {
   local method="$1" path="$2" out="$3" code; shift 3
-  code="$(curl -sS --connect-timeout 10 --max-time 60 --cacert "$SA_DIR/ca.crt" \
-    -H "Authorization: Bearer $(cat "$SA_DIR/token")" -o "$out" -w '%{http_code}' -X "$method" "${K8S}${path}" "$@" 2>/dev/null)" || true
+  code="$(curl_bearer "$(cat "$SA_DIR/token")" -sS --connect-timeout 10 --max-time 60 --cacert "$SA_DIR/ca.crt" \
+    -o "$out" -w '%{http_code}' -X "$method" "${K8S}${path}" "$@" 2>/dev/null)" || true
   echo "${code:-000}"
 }
 

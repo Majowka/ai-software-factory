@@ -31,6 +31,7 @@ app_jwt() {
 }
 # curl_bearer TOKEN [curl args]: curl with the Authorization header read from a 0600 temp file (-H @file), so the token never
 # shows in the process list (argv); the file is removed right after the call. printf is a builtin: no argv either.
+if ! declare -F curl_bearer >/dev/null; then
 curl_bearer() {
   local _t="$1" _hf _rc; shift
   _hf="$(umask 077; mktemp)" || return 1
@@ -38,6 +39,7 @@ curl_bearer() {
   curl -H @"$_hf" "$@"; _rc=$?
   rm -f "$_hf"; return "$_rc"
 }
+fi
 # app_get PATH OUT [HEADERS]: GET with the App JWT; prints the HTTP code
 app_get() {
   [ -n "$jwt" ] || { echo 000; return; }

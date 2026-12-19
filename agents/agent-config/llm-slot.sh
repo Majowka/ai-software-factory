@@ -20,6 +20,17 @@ _llm_prev_exit_cmd=""
 _llm_prev_term_spec=""
 _llm_prev_int_spec=""
 
+# curl_bearer TOKEN [curl args]: curl with the Authorization header read from a 0600 temp file (-H @file), so the token never
+# shows in the process list (argv); the file is removed right after the call. printf is a builtin: no argv either.
+if ! declare -F curl_bearer >/dev/null; then
+curl_bearer() {
+  local _t="$1" _hf _rc; shift
+  _hf="$(umask 077; mktemp)" || return 1
+  printf 'Authorization: Bearer %s\n' "$_t" > "$_hf"
+  curl -H @"$_hf" "$@"; _rc=$?
+  rm -f "$_hf"; return "$_rc"
+}
+fi
 _llm_trap_cmd() {
   local spec="$1"
   [ -n "$spec" ] || return 0
@@ -59,8 +70,8 @@ _llm_now() { date -u +%Y-%m-%dT%H:%M:%S.%6NZ; }
 
 # _llm_k <method> <path below .../leases> [json body]: prints the HTTP code, the body goes to $_llm_out
 _llm_k() {
-  curl -sS -o "$_llm_out" -w '%{http_code}' -X "$1" --max-time 20 --cacert "$_llm_sa/ca.crt" \
-    -H "Authorization: Bearer $(cat "$_llm_sa/token")" -H 'Content-Type: application/json' \
+  curl_bearer "$(cat "$_llm_sa/token")" -sS -o "$_llm_out" -w '%{http_code}' -X "$1" --max-time 20 --cacert "$_llm_sa/ca.crt" \
+    -H 'Content-Type: application/json' \
     ${3:+--data "$3"} "${_llm_api}/apis/coordination.k8s.io/v1/namespaces/${_llm_ns}/leases$2" 2>/dev/null || echo 000
 }
 
@@ -234,7 +245,7 @@ llm_block_until() {
   ns="$(cat "$_llm_sa/namespace" 2>/dev/null || true)"
   [ -n "$ns" ] || { cat "${TMPDIR:-/tmp}/llm-block-$1" 2>/dev/null || echo 0; return 0; }
   out="$(mktemp)"
-  code="$(curl -sS -o "$out" -w '%{http_code}' --max-time 10 --cacert "$_llm_sa/ca.crt" -H "Authorization: Bearer $(cat "$_llm_sa/token")" \
+  code="$(curl_bearer "$(cat "$_llm_sa/token")" -sS -o "$out" -w '%{http_code}' --max-time 10 --cacert "$_llm_sa/ca.crt" \
     "${_llm_api}/apis/coordination.k8s.io/v1/namespaces/${ns}/leases/llm-block-$1" 2>/dev/null || echo 000)"
   [ "$code" = 200 ] && u="$(jq -r '.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0' "$out" 2>/dev/null || echo 0)"
   rm -f "$out"
@@ -242,7 +253,7 @@ llm_block_until() {
   # Read the report too so a task starting during that interval already avoids the just-exhausted egress IP.
   if [[ "$1" = opencode-free || "$1" =~ ^opencode-free-[0-9]+-[0-9]+-[0-9]+-[0-9]+$ ]]; then
     notes_out="$(mktemp)"
-    code="$(curl -sS -o "$notes_out" -w '%{http_code}' --max-time 10 --cacert "$_llm_sa/ca.crt" -H "Authorization: Bearer $(cat "$_llm_sa/token")" \
+    code="$(curl_bearer "$(cat "$_llm_sa/token")" -sS -o "$notes_out" -w '%{http_code}' --max-time 10 --cacert "$_llm_sa/ca.crt" \
       "${_llm_api}/apis/coordination.k8s.io/v1/namespaces/${ns}/leases?labelSelector=ai-factory%2Frun-note%3Dtrue" 2>/dev/null || echo 000)"
     if [ "$code" = 200 ]; then
       n="$(jq -r --arg k "ai-factory/quota-$1" '[.items[]? | .metadata.annotations[$k] // empty
@@ -262,7 +273,7 @@ llm_spend_pct() {
   local out code p=0
   [ -r "$_llm_sa/token" ] && command -v jq >/dev/null || { echo 0; return 0; }
   out="$(mktemp)"
-  code="$(curl -sS -o "$out" -w '%{http_code}' --max-time 10 --cacert "$_llm_sa/ca.crt" -H "Authorization: Bearer $(cat "$_llm_sa/token")" \
+  code="$(curl_bearer "$(cat "$_llm_sa/token")" -sS -o "$out" -w '%{http_code}' --max-time 10 --cacert "$_llm_sa/ca.crt" \
     "${_llm_api}/apis/coordination.k8s.io/v1/namespaces/$(cat "$_llm_sa/namespace")/leases/claude-api-spend" 2>/dev/null || echo 000)"
   [ "$code" = 200 ] && p="$(jq -r '(.metadata.annotations["ai-factory/pct"] // "0") | tonumber? // 0 | floor' "$out" 2>/dev/null || echo 0)"
   rm -f "$out"

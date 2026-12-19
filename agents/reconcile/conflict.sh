@@ -24,6 +24,7 @@ CONFLICT_RUNS_MAX="${CONFLICT_RUNS_MAX:-1}"
 
 # curl_bearer TOKEN [curl args]: curl with the Authorization header read from a 0600 temp file (-H @file), so the token never
 # shows in the process list (argv); the file is removed right after the call. printf is a builtin: no argv either.
+if ! declare -F curl_bearer >/dev/null; then
 curl_bearer() {
   local _t="$1" _hf _rc; shift
   _hf="$(umask 077; mktemp)" || return 1
@@ -31,6 +32,7 @@ curl_bearer() {
   curl -H @"$_hf" "$@"; _rc=$?
   rm -f "$_hf"; return "$_rc"
 }
+fi
 # conflict_jit_call REPO NUMBER BODY OUT: PUT update-branch with a token minted for this call only, revoked after it; prints
 # the HTTP code (000: no token / no answer). A 403 is not a rate limit unless GitHub says so (Retry-After, remaining 0).
 conflict_jit_call() {
