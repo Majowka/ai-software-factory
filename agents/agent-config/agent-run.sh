@@ -805,10 +805,17 @@ run_opencode() { # $1: note for the header
 # claude_usage_apply WIN PCT RESET: the measured usage of one window against the thresholds. RESET is an epoch (or a date text
 # in RESET_TEXT, from a warning); unknown or out of range: the window's length (5 h, 24 h for the week).
 claude_usage_apply() {
-  local win="$1" pct="$2" until_ts="${3:-}" max soft now_ts
+  local win="$1" pct="$2" until_ts="${3:-}" max soft now_ts tmp_max temp_until
   now_ts="$(date +%s)"
   [[ "$pct" =~ ^[0-9]{1,3}$ ]] || return 0
   if [ "$win" = 5h ]; then max="$(pick CLAUDE_MAX_5H_PCT 50)"; else max="$(pick CLAUDE_MAX_7D_PCT 70)"; fi
+  # A temporary threshold (agreed with the owner): CLAUDE_MAX_<5H|7D>_PCT_TEMP applies until the epoch CLAUDE_MAX_PCT_TEMP_UNTIL,
+  # then the normal one is back without a change of configuration.
+  temp_until="$(pick CLAUDE_MAX_PCT_TEMP_UNTIL 0)"
+  if [[ "$temp_until" =~ ^[0-9]+$ ]] && [ "$temp_until" -gt "$now_ts" ]; then
+    tmp_max="$(pick "CLAUDE_MAX_$(printf '%s' "$win" | tr '[:lower:]' '[:upper:]')_PCT_TEMP" "")"
+    [[ "$tmp_max" =~ ^[0-9]{1,3}$ ]] && max="$tmp_max"
+  fi
   if ! [[ "$until_ts" =~ ^[0-9]+$ ]] || [ "$until_ts" -le "$now_ts" ] || [ "$until_ts" -gt $(( now_ts + 8 * 86400 )) ]; then
     if [ "$win" = 5h ]; then until_ts=$(( now_ts + 18000 )); else until_ts=$(( now_ts + 86400 )); fi
   fi
