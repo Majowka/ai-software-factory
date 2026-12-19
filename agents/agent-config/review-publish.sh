@@ -133,7 +133,8 @@ fi
 INLINE="$(jq '[.findings[] | select(.inline)] | length' "$w/findings.json")"
 echo "Findings: $(jq '.findings | length' "$w/findings.json") (blocker ${BLOCKERS}, major ${MAJORS}), ${INLINE} on diff lines, verdict ${VERDICT}"
 # For the run log (record-run, field rv): the verdict and the number of blockers and majors only, no text of the review
-mkdir -p "$w/out" 2>/dev/null && printf '%s %s %s\n' "$VERDICT" "$BLOCKERS" "$MAJORS" > "$w/out/review-result" 2>/dev/null || true
+# REVIEW_RESULT_OUT: the publish step's Tekton result (the step's workspace is read-only and its work directory is its own pod's)
+[ -z "${REVIEW_RESULT_OUT:-}" ] || printf '%s %s %s' "$VERDICT" "$BLOCKERS" "$MAJORS" > "$REVIEW_RESULT_OUT" 2>/dev/null || true
 
 # approve-gate of the image: class of the pull request (A allowlist, B protected paths, C the rest) and the deterministic
 # checks of an approval. Only for REVIEW_ADVICE_REPOS. Fail-closed: when it cannot decide, the class is B (no auto-merge,

@@ -63,6 +63,66 @@ class Month(unittest.TestCase):
         self.assertEqual((total, inc), (1.0, ["2026-12-05"]))
 
 
+class Retry(unittest.TestCase):
+    def test_transient_error_is_retried(self):
+        calls = []
+
+        def flaky():
+            calls.append(1)
+            if len(calls) < 3:
+                raise OSError("Name or service not known")
+            return "ok"
+        self.assertEqual(B.retry(flaky, sleep=lambda s: None), "ok")
+        self.assertEqual(len(calls), 3)
+
+    def test_gives_up_after_the_last_try(self):
+        def bad():
+            raise OSError("down")
+        with self.assertRaises(OSError):
+            B.retry(bad, tries=2, sleep=lambda s: None)
+
+    def test_unreadable_object_after_retries_marks_the_day_incomplete(self):
+        class Dns(Log):
+            def get_json(self, key):
+                raise OSError("Name or service not known")
+        B_retry = B.retry
+        B.retry = lambda fn, **kw: B_retry(fn, tries=2, sleep=lambda s: None)
+        try:
+            usd, ok = B.day_usd(Dns({"runs/2026/12/05/a.json": run(1)}), dt.date(2026, 12, 5), "claude-api")
+        finally:
+            B.retry = B_retry
+        self.assertEqual((usd, ok), (0.0, False))
+
+
+class Ratchet(unittest.TestCase):
+    def test_stored_higher_value_wins(self):
+        st = {"ai-factory/month": "2026-12", "ai-factory/spent-usd": "24.5"}
+        self.assertEqual(B.ratchet(16.3, st, "2026-12"), 24.5)
+        self.assertEqual(B.ratchet(30.0, st, "2026-12"), 30.0)
+
+    def test_other_month_or_garbage_is_ignored(self):
+        self.assertEqual(B.ratchet(1.0, {"ai-factory/month": "2026-11", "ai-factory/spent-usd": "90"}, "2026-12"), 1.0)
+        self.assertEqual(B.ratchet(1.0, {"ai-factory/month": "2026-12", "ai-factory/spent-usd": "x"}, "2026-12"), 1.0)
+
+
+class PermanentError(unittest.TestCase):
+    def test_http_403_is_not_retried_but_503_is(self):
+        import urllib.error
+        n = []
+        def f(code):
+            def g():
+                n.append(code)
+                raise urllib.error.HTTPError("u", code, "m", {}, None)
+            return g
+        with self.assertRaises(urllib.error.HTTPError):
+            B.retry(f(403), tries=4, sleep=lambda s: None)
+        self.assertEqual(len(n), 1)
+        n.clear()
+        with self.assertRaises(urllib.error.HTTPError):
+            B.retry(f(503), tries=3, sleep=lambda s: None)
+        self.assertEqual(len(n), 3)
+
+
 class Parallel(unittest.TestCase):
     def test_many_objects_summed_in_parallel(self):
         data = {f"runs/2026/12/05/{i}.json": run(0.01) for i in range(500)}

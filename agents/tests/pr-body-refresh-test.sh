@@ -71,6 +71,11 @@ export PR_BODY_OUT="$tmp/out"; mkdir -p "$PR_BODY_OUT"
 touch "$PR_BODY_OUT/verify-failed"
 c="$(pr_body_caution)"
 [[ "$c" == *'[!CAUTION]'* && "$c" == *'ai:needs-human'* && "$c" == *'verify-red:start'* ]] && echo "ok   caution with verify-failed" || { echo "FAIL caution text"; fails=$((fails + 1)); }
+# the warning names the cause from verify-reason
+printf 'Build red after 2 fix attempt(s): gate go failed, first error: FAIL mesh-bridge/internal/config\n\n' > "$PR_BODY_OUT/verify-reason"
+c="$(pr_body_caution)"
+[[ "$c" == *'> - Build red after 2 fix attempt(s): gate go failed'* && "$c" == *'#verification-pipeline'* ]] && echo "ok   caution names the cause" || { echo "FAIL caution cause: $c"; fails=$((fails + 1)); }
+rm -f "$PR_BODY_OUT/verify-reason"
 rm -f "$PR_BODY_OUT/verify-failed"
 
 # pr_body_refresh renews the warning: added when verify-failed exists, not duplicated by a second refresh, removed (with its blank line)

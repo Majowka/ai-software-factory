@@ -100,12 +100,12 @@ spec:
       computeResources:
         requests:
           memory: 1Gi
-          cpu: 500m
+          cpu: "1"
         limits:
           memory: 4Gi
           # 2 -> 4: two gate lanes (go + bridge | guards + alembic + backend) run at once and shared 2 CPUs; the CPU of the pod was
-          # throttled (verify of 2026-12-01..02: up to 89% of the periods) and used its whole limit. The request stays 500m: no change to
-          # scheduling, a node under load shares CPU by requests.
+          # throttled (verify of 2026-12-01..02: up to 89% of the periods) and used its whole limit. Request is now 1 CPU after live
+          # samples showed 212m-1317m for verify; a node under load shares CPU by requests.
           cpu: "4"
       env:
         - name: FACTORY_TEL_RUN
@@ -211,10 +211,12 @@ spec:
           [ "$left" -lt "$want" ] && want="$left"; [ "$want" -ge 30 ] || want=30; echo "$want"
         }
         build_secs() { local t="${VERIFY_BUILD_TIMEOUT:-30m}" n; n="${t%[smh]}"; case "$t" in *m) echo $((n * 60));; *h) echo $((n * 3600));; *) echo "$n";; esac; }
-        rm -f "$OUT/verify-note.md" "$OUT/verify-failed" "$OUT/self-review.md" "$OUT/regression-check.md" "$OUT/no-auto-merge" "$OUT/ci-gates.md" "$OUT/stub-scan.md" "$OUT/oom" "$OUT/self-review-failed"
+        rm -f "$OUT/verify-note.md" "$OUT/verify-failed" "$OUT/self-review.md" "$OUT/regression-check.md" "$OUT/no-auto-merge" "$OUT/ci-gates.md" "$OUT/stub-scan.md" "$OUT/oom" "$OUT/self-review-failed" "$OUT/verify-reason"
         # The dependency guard (dep-downgrade-guard.py) ran before this task: its merge hold survives the clean-up above
         [ -f "$OUT/dep-hold" ] && touch "$OUT/no-auto-merge"
         # Notes for the status comment on the issue / PR (run-note.sh)
+        # One line per cause of verify-failed (pr-body.sh puts them in the warning at the top of the PR): what failed, where to look
+        vreason() { printf '%s' "$*" | tr -d '\r\n`<>' | cut -c1-300 >> "$OUT/verify-reason"; printf '\n' >> "$OUT/verify-reason"; }
         run_note() { :; }
         [ -f /config/run-note.sh ] && source /config/run-note.sh
         # Processes left behind by the agent, the build or the regression check (proc-sweep.sh): killed after each build and
@@ -820,6 +822,8 @@ spec:
               touch "$OUT/no-auto-merge"
               if [ "$verdict" -eq 2 ]; then
                 cp "$OUT/verify-note.md" "$OUT/verify-failed"
+                sr_first="$(grep -iE -m1 'blocker' "$OUT/self-review.md" | sed -E 's/^[#*>[:space:]-]+//' | cut -c1-200)"
+                vreason "A self-review blocker is left after the fix rounds: ${sr_first:-see the Self-review section below}"
                 # An open blocker is never only a comment: the task waits for a person (record-run -> label ai:needs-human), and the
                 # independent review gets the blocker to confirm or reject (self-review-carry.sh) (mm#8171)
                 [ -s "$OUT/needs-human" ] || echo "self-review: otwarty bloker" > "$OUT/needs-human"
@@ -844,6 +848,7 @@ spec:
                   printf '```\n\n</details>\n'
                 } >> "$OUT/verify-note.md"
                 cp "$OUT/verify-note.md" "$OUT/verify-failed"
+                vreason "No valid regression test: $(grep -m1 -E '[[:alnum:]]' "$OUT/regression-check.md" 2>/dev/null | cut -c1-200)"
                 [ -s "$OUT/needs-human" ] || echo "brak testu regresyjnego" > "$OUT/needs-human"
                 touch "$OUT/no-auto-merge"
               fi
@@ -945,6 +950,7 @@ spec:
             gates_details
           } > "$OUT/verify-note.md"
           cp "$OUT/verify-note.md" "$OUT/verify-failed"; touch "$OUT/no-auto-merge"
+          vreason "The agent was refused an edit of ${denied_list} (protected file) and the build is still red: a person must make or allow that change"
           run_note verify "the agent was refused an edit (${denied_list}): no fix rounds, a person decides" activity ""
           exit 0
         fi
@@ -961,6 +967,7 @@ spec:
             gates_details
           } > "$OUT/verify-note.md"
           cp "$OUT/verify-note.md" "$OUT/verify-failed"
+          vreason "The build was killed for lack of memory (OOM) in gate ${oom_gate:-unknown}"
           run_note verify "build killed by OOM (gate ${oom_gate:-unknown}) after ${attempt} fix attempt(s): no pull request" activity ""
           exit 1
         fi
@@ -973,6 +980,9 @@ spec:
           gates_details
         } > "$OUT/verify-note.md"
         cp "$OUT/verify-note.md" "$OUT/verify-failed"
+        red_gates="$(awk -F'|' '/\| :x:/ { g = $2; gsub(/^ +| +$/, "", g); print g }' "$OUT/ci-gates.md" 2>/dev/null | paste -sd, - | sed 's/,/, /g' || true)"
+        red_line="$(grep -m1 -E '^(--- FAIL|FAIL[[:space:]]|panic:|.*[Ee]rror:|.*timed out)' "$LOG" 2>/dev/null | cut -c1-160 || true)"
+        vreason "Build red after ${attempt} fix attempt(s): gate ${red_gates:-unknown} failed${red_line:+, first error: ${red_line}} (last lines of the build log under Verification below)"
         # A red build is never only a comment: the task waits for a person (record-run -> label ai:needs-human) and the pull request
         # description says so on top (pr-body.sh), where a session that approves looks first (mm#8210, #8211, #8215)
         [ -s "$OUT/needs-human" ] || echo "build czerwony po poprawkach" > "$OUT/needs-human"

@@ -87,6 +87,7 @@ FC="$(bundle '{"verify": {"command": "false", "max_fix_attempts": 1}}')"
 run_verify
 check "max_fix_attempts 1: exactly one fix attempt" '[ "$(grep -c "^fix" "$w/agent-calls")" = 1 ]'
 check "red build: verify-failed" '[ -e "$w/workspace/out/verify-failed" ]'
+check "red build: verify-reason names the build" 'grep -q "^Build red after" "$w/workspace/out/verify-reason"'
 check "red build: needs-human and no-auto-merge" '[ -s "$w/workspace/out/needs-human" ] && [ -e "$w/workspace/out/no-auto-merge" ]'
 FC="$(bundle '{"verify": {"command": "false", "max_fix_attempts": 3}}')"
 : > "$w/agent-calls"; MAX_FIX_ATTEMPTS=1 run_verify
@@ -161,6 +162,7 @@ check "oom: the step fails (publish is skipped)" '[ "$rc" -ne 0 ]'
 check "oom: exactly one fix attempt, then out/oom" '[ "$(grep -c "^fix" "$w/agent-calls")" = 1 ] && [ -e "$w/workspace/out/oom" ]'
 check "oom: the hint names the limit of the container, not a fixed 3Gi" 'grep -q "out-of-memory" "$w/last-prompt-fix" && grep -q "limit of 3072Mi" "$w/last-prompt-fix"'
 check "oom: the note says so, verify-failed is set" 'grep -q "lack of memory" "$w/workspace/out/verify-note.md" && [ -e "$w/workspace/out/verify-failed" ]'
+check "oom: verify-reason says OOM" 'grep -q "lack of memory" "$w/workspace/out/verify-reason"'
 setup enforce; echo 1073741824 > "$CGROUP_DIR/memory.max"
 FC="$(bundle '{"verify": {"command": "exit 137", "max_fix_attempts": 3}}')"
 run_verify; rc=$?

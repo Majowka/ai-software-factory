@@ -57,7 +57,7 @@ a bieżący opis funkcji w [`README.md`](../README.md). Lista zachowuje kolejno�
 - [x] README: `oc` → `kubectl`, `oc new-project` → `kubectl create ns`, `oc secrets link` → `kubectl patch sa`.
 - [x] `install/README.md`: oznaczony jako log klastra ROSA; instrukcja k3s w `deploy/k3s/README.md` i README (sekcje 1, 6.2).
 - [x] Opisy w README: Ingress/Route, dwa silniki, bez vLLM; skrócone kopie YAML zastąpione odnośnikami do plików.
-- [ ] Diagramy SVG (`docs/diagrams`, `docs/images/factory-overview.svg`) nadal pokazują vLLM/OpenShift — do przerysowania.
+- [x] Diagramy SVG przerysowane 2026-12-15: `docs/images/factory-overview.svg` i sześć scenariuszy w `docs/diagrams` (generator `generate.py`).
 
 ## 6. Test end-to-end
 
