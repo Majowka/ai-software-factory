@@ -32,7 +32,15 @@ spec:
               # Lifting the opt-out starts the run too: `unlabeled` of `no-auto-dispatch` on an open issue that carries
               # `auto-dispatch` and no ai:* state label yet (issues mm#8059/#8060 had it removed 3 min after opening and never
               # started). The run name issue-agent-<issue id> is fixed, so a second delivery cannot start a second run while the earlier PipelineRun still exists (run-pruner deletes old ones; after that, lifting the label again could start one more, accepted).
-              value: (body.action == 'opened' || (body.action == 'unlabeled' && body.label.name == 'no-auto-dispatch'
+              #
+              # Adding `auto-dispatch` starts it as well: `labeled` of `auto-dispatch` on an open issue with no ai:* state label
+              # and (checked below) without `no-auto-dispatch`. Lifting the opt-out and adding auto-dispatch often come within a
+              # second (mm#8312, #8313, #8336, #8349, #8383 2026-12-18/19: auto-dispatch was added ~1 s AFTER the unlabeled event,
+              # which therefore saw no `auto-dispatch` and started nothing). Both events map to the same run name, so the
+              # one that comes second is refused by Tekton; a run in flight already carries an ai:* label or the `@ai` run
+              # (same task lease) is serialised by the dispatcher.
+              value: (body.action == 'opened' || ((body.action == 'unlabeled' && body.label.name == 'no-auto-dispatch'
+                || body.action == 'labeled' && body.label.name == 'auto-dispatch')
                 && body.issue.state == 'open' && body.issue.labels.exists(l, l.name == 'auto-dispatch')
                 && !body.issue.labels.exists(l, l.name.startsWith('ai:'))))
                 && !body.issue.labels.exists(l,
