@@ -799,6 +799,14 @@ class ChecksTest(unittest.TestCase):
         Fake.runs = [pending]  # the required one has not succeeded
         self.assertFalse(self.verdict()[0])
 
+    def test_unfinished_non_required_actions_run_blocks(self):
+        os.environ["REVIEW_REQUIRED_CHECKS"] = "o/r:tests"
+        Fake.rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "tests", "integration_id": 15368}]}}]
+        lint = run("lint")
+        lint["status"], lint["conclusion"] = "in_progress", None
+        Fake.runs = [run("tests"), lint]
+        self.assertFalse(self.verdict()[0])
+
     def test_no_required_unfinished_check_blocks(self):
         pending = run("CodeRabbit", "neutral", app=9, slug="coderabbit")
         pending["status"], pending["conclusion"] = "in_progress", None
