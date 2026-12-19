@@ -1036,8 +1036,11 @@ agy_pool_model() { # $1 pool -> model for --model ("" = agy's default)
 # "- - -" when the pool is not in the reading. Under AGY_MIN_5H_PCT / AGY_MIN_WEEKLY_PCT (the reserve for the IDE) until is the
 # reset of that window (a 5 h window without a reset time: now + 5 h; a weekly one: now + 1 day), the later of the two.
 agy_pool_gate() {
-  local u="$1" re g5 gw a b rt5 rtw r5 rw until_ts=0 now_ts
+  local u="$1" re g5 gw a b rt5 rtw r5 rw until_ts=0 now_ts P m5 mw
   re="$(agy_pool_re "$2")"
+  # Reserve per pool: AGY_MIN_5H_PCT_<POOL> / AGY_MIN_WEEKLY_PCT_<POOL> (e.g. _CLAUDE), else the shared AGY_MIN_5H_PCT / AGY_MIN_WEEKLY_PCT
+  P="$(printf '%s' "$2" | tr '[:lower:]-' '[:upper:]_')"
+  m5="$(pick "AGY_MIN_5H_PCT_${P}" "$(pick AGY_MIN_5H_PCT 10)")"; mw="$(pick "AGY_MIN_WEEKLY_PCT_${P}" "$(pick AGY_MIN_WEEKLY_PCT 10)")"
   [ -n "$(jq -r --arg re "$re" '[.command.data.groups[]? | select((.name // "") | test($re))] | length | select(. > 0)' <<<"$u" 2>/dev/null)" ] || { echo "- - -"; return; }
   g5="$(jq -r --arg re "$re" '[.command.data.groups[]? | select((.name // "") | test($re)) | .buckets[]? | select(.window == "5h")][0] | "\(.remaining_fraction // "") \(.reset_time // "")"' <<<"$u" 2>/dev/null)"
   gw="$(jq -r --arg re "$re" '[.command.data.groups[]? | select((.name // "") | test($re)) | .buckets[]? | select(.window == "weekly")][0] | "\(.remaining_fraction // "") \(.reset_time // "")"' <<<"$u" 2>/dev/null)"
@@ -1045,12 +1048,12 @@ agy_pool_gate() {
   rt5="${g5#* }"; [ "$rt5" = "$g5" ] && rt5=""
   rtw="${gw#* }"; [ "$rtw" = "$gw" ] && rtw=""
   now_ts="$(date +%s)"
-  if [[ "$a" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$a" -v m="$(pick AGY_MIN_5H_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then
+  if [[ "$a" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$a" -v m="$m5" 'BEGIN{exit !(v*100 < m)}'; then
     [ -n "$rt5" ] && r5="$(date -d "$rt5" +%s 2>/dev/null || echo 0)" || r5=0
     [ "$r5" -gt "$now_ts" ] || r5=$(( now_ts + 18000 ))
     [ "$r5" -gt "$until_ts" ] && until_ts="$r5"
   fi
-  if [[ "$b" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$b" -v m="$(pick AGY_MIN_WEEKLY_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then
+  if [[ "$b" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$b" -v m="$mw" 'BEGIN{exit !(v*100 < m)}'; then
     [ -n "$rtw" ] && rw="$(date -d "$rtw" +%s 2>/dev/null || echo 0)" || rw=0
     [ "$rw" -gt "$now_ts" ] || rw=$(( now_ts + 86400 ))
     [ "$rw" -gt "$until_ts" ] && until_ts="$rw"
@@ -1138,7 +1141,9 @@ run_agy() { # $1: note for the header
       return
     fi
     model="$(agy_pool_model "$pool")"
-  llm_slot_acquire agy "$log"
+  # Own queue (and slot count) per pool: the Claude pool of agy has a small weekly quota (LLM_SLOTS_AGY_CLAUDE)
+  slot_engine=agy; [ "$pool" = gemini ] || slot_engine="agy-${pool}"
+  llm_slot_acquire "$slot_engine" "$log"
   if out_of_time; then llm_slot_release; return; fi
   echo "=== ${task}: agy ${pool} ${model:-default}${bug:+ (bug)}${1:+ $1} ===" | tee -a "$log"
   run_note activity "" "engine-${t_note}" "agy ${pool} ${model:-default}${1:+ $1}" "calls-${t_note}" "$calls"
