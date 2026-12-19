@@ -24,6 +24,17 @@ factory_size_scope() {
   [ -n "${FACTORY_CONFIG:-}" ] || return 0
   python3 "${FACTORY_CONFIG_PY:-/opt/factory/factory_config.py}" file "${FACTORY_BUNDLE_DIR:-/workspace/factory}" size-scope --expect "$FACTORY_CONFIG" 2>/dev/null | head -n 1
 }
+# docs_only_change: stdin = the changed paths. True when there is at least one and all are documentation: such a bug fix has
+# no code a test could run, and asking for one held the run for a person (mm#8383).
+docs_only_change() {
+  local f n=0
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    printf '%s\n' "$f" | grep -qE '\.(md|mdx|rst|adoc)$|^docs/.*\.(png|jpe?g|gif|svg|webp)$' || return 1
+    n=$((n + 1))
+  done
+  [ "$n" -gt 0 ]
+}
 is_test_path() {
   printf '%s\n' "$1" | grep -qE '(^|/)(tests?|__tests__|spec|testdata)/|(^|/)test_[^/]*\.py$|_test\.(py|go)$|(Test|Tests|IT)\.(java|kt)$|\.(test|spec)\.[cm]?[jt]sx?$'
 }
