@@ -19,6 +19,7 @@
 # REVIEW_MAX_PER_DAY (3) start per REVIEW_WINDOW_SECONDS (24 h) per pull request, counted in annotation ai-factory/review-starts of the
 # Lease of the pull request when they start (a run over the limit is deleted; observe only logs). `@ai review` by a person is counted but never refused or superseded;
 # so is the factory's review of a push from a person's `@ai fix` (annotation ai-factory/review-for: person-fix), which a newer factory review may still supersede.
+# A waiting `@ai fix`, ci-fix or conflict run takes precedence over an automatic review of the same pull request or task: the waiting review is deleted, the active one cancelled (trace "preempted").
 # Used-up usage limits (Lease llm-block-<engine>): while the default engine (routing.env) is blocked, at most
 # LLM_SLOTS_<LLM_QUOTA_FALLBACK> runs are active; with no usable fallback nothing starts. A run takes its task only when
 # it starts, so a run that waits for an engine holds no task.
@@ -339,6 +340,36 @@ spec:
                     else echo "could not cancel ${run} (HTTP ${code}): $(jq -r '.message // .' /tmp/cancel.json 2>/dev/null)" >&2; fi
                   fi
                 done < /tmp/supersede.txt
+                # A request of a person or the CI sweep (`@ai fix`, ci-fix, a conflict run: a pr-comment-agent run that is not a plain comment)
+                # takes precedence over an automatic review of the same pull request or task (mode auto or observe): the fix pushes a new
+                # head, so that review is stale anyway, and it would hold the task Lease (one run per task) while the fix waits
+                # (mm PR 8307, 2026-12-19: 20 min Pending). A waiting review is deleted, an active one cancelled (never resumed). `@ai review` by
+                # a person (not auto) is never touched. Observe logs once, off does nothing.
+                jq -rs '[.[] | select(.pending and (.done | not) and (.cancelling | not) and .pr != null and .fold != "comment")] as $fix
+                  | .[] | select(.review != null and .auto and (.done | not) and (.cancelling | not)) | . as $rv
+                  | ($fix | map(select(.pr == $rv.review or (.task != null and .task != "?" and .task == $rv.task))) | first) as $by
+                  | select($by != null) | "\(if $rv.pending then "delete" else "cancel" end) \($rv.name) \($by.name) \($rv.review)"' \
+                  /tmp/runs.jsonl > /tmp/preempt.txt
+                while read -r verb run newer rkey; do
+                  [ -n "$run" ] || continue
+                  if [ "$rvmode" != enforce ]; then
+                    grep -qxF "$run" /tmp/review-observed.txt 2>/dev/null && continue
+                    echo "$run" >> /tmp/review-observed.txt
+                    echo "$(date -u +%FT%TZ) observe: would ${verb} ${run} (a request of a person or ci-fix, ${newer}, takes precedence over the automatic review of the same pull request)"
+                    continue
+                  fi
+                  if [ "$verb" = delete ]; then
+                    code="$(api DELETE "${runs_path}/${run}" /tmp/delete.json)"
+                    case "$code" in 200|202|404) echo "$run" >> /tmp/gone.txt; echo "$(date -u +%FT%TZ) deleted ${run}: ${newer} (a request of a person or ci-fix) takes precedence over the waiting automatic review of ${rkey} (HTTP ${code})"
+                        task_review_note "$rkey" "$run" preempted "$newer" || echo "could not note the dropped review ${run} on the Lease of ${rkey}" >&2 ;;
+                      *) echo "could not delete ${run} (HTTP ${code}), tried again: $(jq -r '.message // .' /tmp/delete.json 2>/dev/null)" >&2 ;; esac
+                  else
+                    code="$(api PATCH "${runs_path}/${run}" /tmp/cancel.json -H 'Content-Type: application/merge-patch+json' --data '{"spec":{"status":"CancelledRunFinally"}}')"
+                    if [ "$code" = 200 ]; then echo "$(date -u +%FT%TZ) cancelled ${run}: ${newer} (a request of a person or ci-fix) takes precedence over the active automatic review of ${rkey}"
+                      task_review_note "$rkey" "$run" preempted "$newer" || echo "could not note the cancelled review ${run} on the Lease of ${rkey}" >&2
+                    else echo "could not cancel ${run} (HTTP ${code}): $(jq -r '.message // .' /tmp/cancel.json 2>/dev/null)" >&2; fi
+                  fi
+                done < /tmp/preempt.txt
                 if [ -s /tmp/gone.txt ]; then
                   jq -c --rawfile g /tmp/gone.txt '($g | split("\n")) as $gone | select(.name as $n | $gone | index($n) | not)' /tmp/runs.jsonl > /tmp/runs.tmp && mv /tmp/runs.tmp /tmp/runs.jsonl
                 fi
