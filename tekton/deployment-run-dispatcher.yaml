@@ -575,18 +575,26 @@ spec:
                   fi
                   meta="$(task_run_meta "$task")"
                 fi
-                dispatch_patch="$(jq -cn --argjson m "$meta" --arg ip "$egress_ip" --argjson expr "$egress_expressions" '
-                  $m
+                # PREPULL_GATE=enforce: a run pod may only land on a node that has its images (label ai-factory/prepull-ready, set by the
+                # prepull-labeler of the DaemonSet factory-agent-prepull once all its images are pulled) or on a node outside the autoscaled
+                # Karpenter pool kamil-poc (those hold the images from their first boot). Fresh Karpenter nodes otherwise got a run before
+                # the prepull finished and pulled 1.4 GB inside the run (2026-12-19, kamil-poc-jkb4d: busybox 257 s, factory-agent 451 s).
+                dispatch_patch="$(jq -cn --argjson m "$meta" --arg ip "$egress_ip" --argjson expr "$egress_expressions" --arg gate "${PREPULL_GATE:-off}" '
+                  ($gate == "enforce") as $g
+                  | (if $g then [{matchExpressions: ($expr + [{key: "pool", operator: "NotIn", values: ["kamil-poc"]}])},
+                                 {matchExpressions: ($expr + [{key: "ai-factory/prepull-ready", operator: "Exists"}])}]
+                     else [{matchExpressions: $expr}] end) as $terms
+                  | $m
                   | .metadata = ((.metadata // {}) + {annotations: ((.metadata.annotations // {}) + {"ai-factory/egress-ip": $ip})})
                   | .metadata.annotations |= with_entries(select(.key != "ai-factory/egress-ip"))
                   | .spec = ((.spec // {}) + {status: null})
-                  | if $ip == "" then . else
-                      .metadata.annotations["ai-factory/egress-ip"] = $ip
-                      | .spec.taskRunTemplate = ((.spec.taskRunTemplate // {}) + {podTemplate:
-                          ((.spec.taskRunTemplate.podTemplate // {}) + {
-                            env: (((.spec.taskRunTemplate.podTemplate.env // []) | map(select(.name != "OPENCODE_FREE_EXPECTED_EGRESS_IP")) ) + [{name: "OPENCODE_FREE_EXPECTED_EGRESS_IP", value: $ip}]),
-                            affinity: ((.spec.taskRunTemplate.podTemplate.affinity // {}) + {nodeAffinity: {
-                              requiredDuringSchedulingIgnoredDuringExecution: {nodeSelectorTerms: [{matchExpressions: $expr}]}}})})})
+                  | if $ip != "" then .metadata.annotations["ai-factory/egress-ip"] = $ip else . end
+                  | if $ip == "" and ($g | not) then . else
+                      .spec.taskRunTemplate = ((.spec.taskRunTemplate // {}) + {podTemplate:
+                          ((.spec.taskRunTemplate.podTemplate // {})
+                           + (if $ip == "" then {} else {env: (((.spec.taskRunTemplate.podTemplate.env // []) | map(select(.name != "OPENCODE_FREE_EXPECTED_EGRESS_IP")) ) + [{name: "OPENCODE_FREE_EXPECTED_EGRESS_IP", value: $ip}])} end)
+                           + {affinity: ((.spec.taskRunTemplate.podTemplate.affinity // {}) + {nodeAffinity: {
+                              requiredDuringSchedulingIgnoredDuringExecution: {nodeSelectorTerms: $terms}}})})})
                     end')"
                 code="$(api PATCH "${runs_path}/${run}" /tmp/patch.json \
                   -H 'Content-Type: application/merge-patch+json' --data "$dispatch_patch")"
