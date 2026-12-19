@@ -1332,11 +1332,11 @@ case "$engine" in
     if [ -z "$nofb" ] && [ -n "${OPENCODE_API_KEY:-}" ] && [ "$(llm_block_until opencode)" -le "$(date +%s)" ] \
       && { [ -n "$transient" ] || { [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ]; }; }; then
       echo "The free model could not do ${task} (rc ${rc}${transient:+, ${transient}}): falling back to OpenCode Go" | tee -a "$log"
-      fallback="opencode-free ${transient:-rc ${rc}}"; transient=""; retry_after=0
+      fallback="opencode-free ${transient:-rc ${rc}}"; transient=""; retry_after=0; go_tried=1
       run_opencode "(fallback from opencode-free)"
     fi
     # Still failed (or Go is used up): Claude Haiku does the task. Not on a timeout.
-    if [ -z "$nofb" ] && { [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || claude_api_ready; } && { [ -n "$transient" ] || { [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ]; }; }; then
+    if [ -z "$nofb" ] && { [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || claude_api_ready; } && { [ -n "$transient" ] || { [ "$rc" -ne 0 ] && { [ "$rc" -ne 124 ] || [ -n "${go_tried:-}" ]; }; }; }; then
       echo "The free model could not do ${task} (rc ${rc}${transient:+, ${transient}}): falling back to Claude Code" | tee -a "$log"
       fallback="opencode-free ${transient:-rc ${rc}}"; transient=""; retry_after=0
       fc_model_claude="$(pick OPENCODE_FREE_FALLBACK_MODEL haiku)"

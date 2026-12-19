@@ -73,7 +73,7 @@ ok "free implement: free model, Go key removed, small_model pinned"
 rm -f "$w/tmp/opencode-free-egress-ip"
 stub curl 'printf 203.0.113.9'
 : > "$w/free-claude"
-runi implement CLAUDE_CODE_OAUTH_TOKEN=t
+runi implement OPENCODE_API_KEY= CLAUDE_CODE_OAUTH_TOKEN=t
 [ "$rc" = 0 ] && ! called opencode && [ -s "$w/free-claude" ] || fail "egress mismatch must skip Free and use Haiku (rc $rc): $(cat "$w/log" "$w/calls")"
 ok "free route mismatch skips Free and falls back to Haiku"
 # A run the dispatcher did not pin (no engine label at event time) has no assignment: Free runs on the measured IP.
@@ -83,7 +83,7 @@ runi implement OPENCODE_API_KEY=gokey CLAUDE_CODE_OAUTH_TOKEN=t OPENCODE_FREE_EX
 ok "free run without an assignment uses the measured IP"
 # An IP that cannot be measured is unknown: no Free call.
 stub curl 'exit 7'
-runi implement CLAUDE_CODE_OAUTH_TOKEN=t OPENCODE_FREE_EXPECTED_EGRESS_IP=
+runi implement OPENCODE_API_KEY= CLAUDE_CODE_OAUTH_TOKEN=t OPENCODE_FREE_EXPECTED_EGRESS_IP=
 called claude && ! called opencode || fail "unmeasurable IP must fall back (rc $rc)"
 ok "free run with an unmeasurable IP falls back"
 # With a Go key and Go not used up, the refused free run goes to OpenCode Go first (not Free: key kept, no free model), Claude is not called
