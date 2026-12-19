@@ -6,16 +6,21 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
 eval "$(sed -n '/^scrub_engine_home() {$/,/^}$/p' agents/agent-config/agent-run.sh)"
 plant() { local f; for f in "$@"; do mkdir -p "$(dirname "$f")"; echo x > "$f"; done; }
-bad=(.curlrc .gitconfig .config/git/config .opencode/plugin/a.js .local/share/opencode/auth.json .claude.json
+bad=(.curlrc .config/git/config .opencode/plugin/a.js .local/share/opencode/auth.json .claude.json
   .claude/settings.json .claude/hooks/h.sh .claude/plugins/p/x .gemini/settings.json
   .config/opencode/opencode.json .config/opencode/plugin/a.js .config/opencode/plugins/a.js .config/opencode/node_modules/m/i.js)
 good=(.config/opencode/skills/s/SKILL.md .claude/skills/s/SKILL.md .claude/projects/p/s.jsonl .local/share/opencode/opencode.db .cache/npm/x)
 h="$w/ws/home"
 for f in "${bad[@]}" "${good[@]}"; do plant "$h/$f"; done
+printf '[core]\n\tfsmonitor = touch /tmp/planted\n' > "$h/.gitconfig"
 iso=1 HOME="$h" FACTORY_SCRUB_ROOT="$w/ws" scrub_engine_home
 for f in "${bad[@]}"; do [ ! -e "$h/$f" ] || { echo "FAIL still there: $f"; exit 1; }; done
 for f in "${good[@]}"; do [ -e "$h/$f" ] || { echo "FAIL removed: $f"; exit 1; }; done
 echo "ok   planted configuration is removed, skills, sessions and caches stay"
+[ -z "$(git config -f "$h/.gitconfig" core.fsmonitor || true)" ] || { echo "FAIL planted git setting kept"; exit 1; }
+[ "$(git config -f "$h/.gitconfig" --get-all credential.https://github.com.helper | tail -n 1)" = '!gh auth git-credential' ] \
+  || { echo "FAIL git credential helper lost"; exit 1; }
+echo "ok   gitconfig holds only the gh credential helper"
 # a link instead of the folder: the link goes, its target stays
 plant "$w/other/opencode.json"; rm -rf "$h/.config/opencode"; ln -s "$w/other" "$h/.config/opencode"
 iso=1 HOME="$h" FACTORY_SCRUB_ROOT="$w/ws" scrub_engine_home

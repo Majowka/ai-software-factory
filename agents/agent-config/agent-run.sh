@@ -411,7 +411,9 @@ scrub_engine_home() {
   [ -n "$iso" ] || return 0
   # only a HOME on the workspace: never the home of a person or of a test runner
   case "${HOME:-}" in "${FACTORY_SCRUB_ROOT:-/workspace}"/?*) ;; *) return 0 ;; esac
-  local d
+  local d git_login=""
+  # the pipelines' `gh auth setup-git` writes the global gitconfig: its credential helper is written back below
+  [ ! -e "$HOME/.gitconfig" ] || git_login=1
   # a link in place of a folder would turn the removal onto another tree
   for d in .config .config/opencode .claude .gemini .local .local/share .local/share/opencode; do
     [ ! -L "$HOME/$d" ] || rm -f -- "$HOME/$d"
@@ -420,6 +422,7 @@ scrub_engine_home() {
     "$HOME/.claude.json" "$HOME/.claude/"{settings.json,settings.local.json,CLAUDE.md,hooks,commands,agents,plugins,rules,output-styles} \
     "$HOME/.gemini/"{settings.json,hooks,extensions,GEMINI.md}
   [ ! -d "$HOME/.config/opencode" ] || find "$HOME/.config/opencode" -mindepth 1 -maxdepth 1 ! -name skills -exec rm -rf -- {} +
+  [ -z "$git_login" ] || printf '[credential "https://%s"]\n\thelper =\n\thelper = !gh auth git-credential\n' github.com gist.github.com > "$HOME/.gitconfig"
 }
 # usage_opencode <ms>: the assistant messages OpenCode stored since <ms> (sub-agent sessions included)
 usage_opencode() {
