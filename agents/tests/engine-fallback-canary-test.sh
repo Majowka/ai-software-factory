@@ -15,6 +15,11 @@ blocked=" $(cat "$FAKE/blocks.txt" 2>/dev/null | tr '\n' ' ') "
 read -r eng cap <<<"$(ef_expect "$blocked" "$ROUTING")"
 echo "$(date -u +%FT%TZ) LLM: fake $eng"
 if [ "${BREAK:-}" = 1 ] && [ "$eng" != none ]; then exit 0; fi
+if [ -f "$FAKE/runs.json" ] && jq -e '[.items[].metadata.name] | index("issue-agent-sim-resume1")' "$FAKE/runs.json" >/dev/null 2>&1; then
+  # a limit resume: waits while no engine can take it, starts otherwise
+  if [ "$eng" = none ]; then echo "$(date -u +%FT%TZ) LLM: opencode used up, no usable fallback"; else echo "$(date -u +%FT%TZ) started issue-agent-sim-resume1"; echo issue-agent-sim-resume1 >> "$FAKE/started.txt"; fi
+  exit 0
+fi
 case "$eng" in
   none) echo "$(date -u +%FT%TZ) LLM: opencode used up, no usable fallback"; names="" ;;
   opencode-free) echo "$(date -u +%FT%TZ) LLM: opencode used up, on opencode-free: at most $cap slots in use (only code-writing runs of Majowka/mesh-manager; plan, review and triage wait)"; names="issue-agent-sim-code pr-comment-agent-sim-fix" ;;
@@ -43,6 +48,7 @@ case "$*" in
   "get lease canary-lock "*) echo "$(date +%s)" ;;
   "create -f -") in="$(cat)"
     if jq -e '.kind == "List"' <<<"$in" >/dev/null; then echo "$in" > "$FAKE/runs.json"
+    elif jq -e '.kind == "PipelineRun"' <<<"$in" >/dev/null; then jq -s '{items: .}' <<<"$in" > "$FAKE/runs.json"
     elif jq -e '.metadata.name == "canary-lock"' <<<"$in" >/dev/null; then [ ! -e "$FAKE/lock" ] || exit 1; : > "$FAKE/lock"
     else jq -r '.metadata.labels["ai-factory/llm-block"]' <<<"$in" >> "$FAKE/blocks.txt"; fi ;;
   *) echo "fake kubectl: unexpected: $*" >&2; exit 1 ;;
@@ -58,7 +64,7 @@ export FAKE_DISPATCH="$w/fake-dispatch.sh" PATH="$w/bin:$PATH"
 run() { env ROUTING_ENV="$w/routing.env" MODEL_SH="$MODEL" SCENARIO_TIMEOUT_S=5 bash "$repo_root/agents/canary/engine-fallback-canary.sh" > "$w/out.json" 2> "$w/err.log"; }
 if run; then rc=0; else rc=$?; fi
 v="$(tail -n1 "$w/out.json")"
-[ "$rc" = 0 ] && [ "$(jq -r '.ok' <<<"$v")" = true ] && [ "$(jq -r '.suite' <<<"$v")" = engine-fallback ] && [ "$(jq -r '.scenarios' <<<"$v")" = 9 ] \
+[ "$rc" = 0 ] && [ "$(jq -r '.ok' <<<"$v")" = true ] && [ "$(jq -r '.suite' <<<"$v")" = engine-fallback ] && [ "$(jq -r '.scenarios' <<<"$v")" = 11 ] \
   && [ ! -e "$w/f/lock" ] && ok "all scenarios pass against a dispatcher that follows the model, lock given back: verdict $(jq -c . <<<"$v")" || bad "pass case rc=$rc: $v $(tail -5 "$w/err.log")"
 rm -f "$w/f/"*
 [ ! -e "$w/f/lock" ] && ok "the lock Lease is given back" || bad "lock left behind"

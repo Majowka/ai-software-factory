@@ -137,6 +137,28 @@ for blocked in "${SCENARIOS[@]}"; do
 done
 sim_clean
 
+# A resume after a usage limit (label failure-class quota, not-before already past) must WAIT while every engine is used up and start when one can take
+# it (2026-12-19: 29 such resumes started with no usable engine and failed at once, each with a failure comment)
+resume_round() { # blocked engines...: one dispatch round with a single Pending limit resume; prints the names of the runs started
+  local e
+  sim_clean
+  for e in "$@"; do mkblock "$e" | k create -f - >/dev/null || { log "cannot create the test block $e"; return 2; }; done
+  mkrun issue-agent-sim-resume1 issue-agent "$free_repo" issue 1 | jq -c '.metadata.labels += {"ai-factory/failure-class": "quota", "ai-factory/resume-quota": "1", "ai-factory/resume-attempt": "1"}
+    | .metadata.annotations = {"ai-factory/not-before": "2020-01-01T00:00:00Z"}' | k create -f - >/dev/null || { log "cannot create the test resume"; return 2; }
+  : > "$work/closed.txt"; : > "$work/task-of.txt"; date +%s > "$work/ok"; rm -rf "$work/tmp"; mkdir -p "$work/tmp"
+  ( export NAMESPACE="$SIM_NS" OK_FILE="$work/ok" CLOSED_FILE="$work/closed.txt" TASK_OF_FILE="$work/task-of.txt" HOME="$work/tmp" POLL_SECONDS="$poll" RECONCILE_MAX_AGE=0
+    # shellcheck disable=SC1090
+    source "$work/env.sh"; export NAMESPACE="$SIM_NS"
+    timeout "$SCENARIO_TIMEOUT_S" bash -c "$(sed "s#/tmp/#$work/tmp/#g" "$work/dispatch.sh")" ) > "$work/out.log" 2>&1
+  sed -n 's/^[0-9T:Z-]* started \([^ ]*\).*/\1/p' "$work/out.log" | tr '\n' ' '
+}
+n=$((n + 1)); got="$(resume_round "${ALL[@]}")"
+if [ -n "$got" ]; then failed+=("limit resume with every engine used up started: $got"); log "FAIL limit resume started with every engine used up: $got"; else log "ok   limit resume waits while every engine is used up"; fi
+n=$((n + 1)); agy_free=(); for e in "${ALL[@]}"; do case "$e" in agy-gemini|agy-claude) ;; *) agy_free+=("$e") ;; esac; done
+got="$(resume_round "${agy_free[@]}")"
+if [ "$got" != "issue-agent-sim-resume1 " ]; then failed+=("limit resume with agy usable did not start: ${got:-none}"); log "FAIL limit resume with agy usable: ${got:-none}"; else log "ok   limit resume starts once an engine (agy) is usable"; fi
+sim_clean
+
 ok=true; [ "${#failed[@]}" = 0 ] || ok=false
 jq -cn --argjson ok "$ok" --argjson n "$n" --argjson max "$max_start" --argjson pin "$pin_refused" --argjson pinned "$pinned_n" --argjson f "$(printf '%s\n' "${failed[@]:-}" | jq -R . | jq -sc 'map(select(. != ""))')" \
   '{suite: "engine-fallback", ok: $ok, scenarios: $n, failed: $f, max_start_s: $max, tekton_refused_pinned_patch: ($pin == 1), pinned_runs: $pinned}'

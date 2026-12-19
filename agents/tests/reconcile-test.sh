@@ -1952,4 +1952,22 @@ r_fr="$(printf '%s\n' "$disp_repos" | sed -n 's/^reconcile=//p')"
   && ok "manifest: dispatch and reconcile share FACTORY_REPOS (including Majowka/factory-canary)" \
   || bad "manifest FACTORY_REPOS mismatch: dispatch=[$d_fr] reconcile=[$r_fr]"
 
+# resume_engine_wait: a limit resume created while every engine is used up waits for the nearest `until` (not started, not failed at once)
+rew() { ( export D="$w/d" NAMESPACE=ai-factory CLOSED_FILE="$w/d/closed.txt" TASK_OF_FILE="$w/d/task-of.txt" TL_DIR="$w/d/tl" MODE_DIR="$w/d/mode" STATE_DIR="$w/d/rstate" RS_DIR="$w/d/tmp" SA_DIR="$w/sa" RECONCILE_LIB=1
+    cd "$w/d" && bash -c "source '$w/d/stub.sh'; source '$repo_root/agents/reconcile/reconcile.sh'; resume_engine_wait" 2>/dev/null ); }
+rm -rf "$w/d/leases"; mkdir -p "$w/d/leases"
+blk() { jq -n --arg e "$1" --arg u "$(date -u -d "@$(( $(date +%s) + $2 ))" +%FT%TZ)" '{metadata: {name: ("llm-block-" + $e), labels: {"ai-factory/llm-block": $e}, annotations: {"ai-factory/until": $u}}, spec: {}}' > "$w/d/leases/llm-block-$1.json"; }
+blk opencode 3600; blk claude 1800; blk claude-api 7200; blk agy 5400
+got="$(rew)"; want=$(( $(date +%s) + 1800 ))
+[ "$got" -ge $((want - 5)) ] && [ "$got" -le $((want + 5)) ] && ok "resume engine wait: every engine used up, the nearest until (Claude, 30 min)" || bad "engine wait all blocked: $got want ~$want"
+rm -f "$w/d/leases/llm-block-claude-api.json"
+[ "$(rew)" = 0 ] && ok "resume engine wait: claude-api usable, no wait" || bad "engine wait with claude-api free: $(rew)"
+blk claude-api 7200; rm -f "$w/d/leases/llm-block-agy.json"; blk agy-gemini 900
+[ "$(rew)" = 0 ] && ok "resume engine wait: one agy pool used up, agy takes it, no wait" || bad "engine wait with one agy pool: $(rew)"
+blk agy-claude 4000
+got="$(rew)"; want=$(( $(date +%s) + 900 ))   # agy takes it again when the first pool is back
+[ "$got" -ge $((want - 5)) ] && [ "$got" -le $((want + 5)) ] && ok "resume engine wait: both agy pools used up count as blocked" || bad "engine wait both agy pools: $got"
+rm -rf "$w/d/leases"; mkdir -p "$w/d/leases"
+[ "$(rew)" = 0 ] && ok "resume engine wait: no block, no wait" || bad "engine wait without blocks: $(rew)"
+
 exit "$fail"

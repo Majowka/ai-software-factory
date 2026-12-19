@@ -38,10 +38,15 @@ resume_retry_after() {
 # ai-factory/resume-quota, at most RUN_RESUME_QUOTA_MAX per request) and use up neither RUN_RESUME_MAX nor the task's resume budget.
 # attempt is the number of the resume over all classes; max is the highest attempt the class of this failure still allows.
 # Settings: RUN_RESUME_QUOTA_MAX (10), RUN_RESUME_MAX, RUN_RESUME_BACKOFF, RUN_RESUME_PIPELINES, RUN_RESUME_MAX_WAIT.
+# resume_plan <class> <attempt> <pipeline> [retry-after s] [quota resumes so far] [instant 0|1] [instant resumes so far]:
+# instant=1 is a run that was itself a resume, ended on a used-up limit within RUN_RESUME_INSTANT_SECONDS (no engine could take
+# it). Such a failure is a wait, not an attempt: the plan carries instant: true, resume.sh does not raise ai-factory/resume-quota
+# for it, and report-failure posts no comment. At most RUN_RESUME_INSTANT_MAX (3) in a row; then it counts like any limit failure.
 resume_plan() {
-  local class="$1" n="${2:-0}" pipeline="$3" ra="${4:-0}" q="${5:-0}" max="${RUN_RESUME_MAX:-2}" waits wait used
+  local class="$1" n="${2:-0}" pipeline="$3" ra="${4:-0}" q="${5:-0}" inst="${6:-0}" insn="${7:-0}" max="${RUN_RESUME_MAX:-2}" waits wait used instant=false
   [ -n "$class" ] || { echo '{}'; return 0; }
   [[ "$n" =~ ^[0-9]+$ ]] || n=0
+  [[ "$insn" =~ ^[0-9]+$ ]] || insn=0
   # A refused login (claude-api 401): a repeat gets the same answer, a person has to look
   if [ "$class" = auth ]; then
     jq -cn --argjson n "$n" '{class: "auth", attempt: $n, max: 0, auth_refused: true}'
@@ -51,6 +56,8 @@ resume_plan() {
   # oom: one re-plan at most (RUN_RESUME_OOM_MAX) until the history is in the prompts of the plans (B2): without it a retry is blind
   if [ "$class" = oom ] && [ "$max" -gt "${RUN_RESUME_OOM_MAX:-1}" ]; then max="${RUN_RESUME_OOM_MAX:-1}"; fi
   [[ "$q" =~ ^[0-9]+$ ]] && [ "$q" -le "$n" ] || q=0
+  # An instant failure of a resume is not counted: the label of the failed run already holds its own count, give it back
+  if [ "$inst" = 1 ] && [ "$class" = quota ] && [ "$insn" -lt "${RUN_RESUME_INSTANT_MAX:-3}" ] && [ "$q" -gt 0 ]; then q=$(( q - 1 )); instant=true; fi
   used=$(( n - q ))
   if [ "$class" = quota ]; then used="$q"; [ "$max" -eq 0 ] || max="${RUN_RESUME_QUOTA_MAX:-10}"; fi
   max=$(( n - used + max ))
@@ -64,13 +71,15 @@ resume_plan() {
   # A used-up quota with no known reset: resuming after the usual waits would only hit it again
   if [ "$ra" -gt "${RUN_RESUME_MAX_WAIT:-2700}" ] || { [ "$class" = quota ] && [ "$ra" -eq 0 ]; }; then
     jq -cn --arg c "$class" --argjson n "$n" --argjson m "$max" --argjson r "$ra" \
-      '{class: $c, attempt: $n, max: $m, retry_after_s: $r, too_long: true}'
+      '{class: $c, attempt: $n, max: $m, retry_after_s: $r, too_long: true}' \
+      | jq -c --argjson i "$instant" 'if $i then . + {instant: true} else . end'
     return 0
   fi
   [ "$ra" -gt "$wait" ] && wait=$(( ra + 30 ))
   [ "$class" = oom ] && wait=0
   jq -cn --arg c "$class" --argjson n "$((n + 1))" --argjson m "$max" --argjson w "$wait" \
-    '{class: $c, attempt: $n, max: $m, wait_s: $w, after: ((now + $w) | floor | todate)}'
+    '{class: $c, attempt: $n, max: $m, wait_s: $w, after: ((now + $w) | floor | todate)}' \
+    | jq -c --argjson i "$instant" 'if $i then . + {instant: true} else . end'
 }
 # resume_duration <seconds>: "3 h 20 min", "45 min"
 resume_duration() {
