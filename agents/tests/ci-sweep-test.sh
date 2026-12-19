@@ -45,6 +45,37 @@ c4='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-08T11:30:00Z","b
 factory_spoke "$c4" 2026-12-08T11:00:00Z "<!-- factory:ci-" && ok "factory PR: a ci-fix comment counts" || bad "ci-fix comment"
 factory_spoke "$c3" 2026-12-08T11:00:00Z && ok "dependency PR: any bot comment still counts" || bad "any bot comment"
 
+# red again after the re-run: one more run per commit, once
+S=3b65ef4cf6930080ebcb53202788c58e020309db
+cr1='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-19T00:24:36Z","body":"<!-- factory:ci-rerun '$S' -->\nrerun"}]'
+rerun_followup "$cr1" $S 2026-12-19T00:41:14Z && ok "follow-up: red again after the re-run comment" || bad "followup after rerun"
+rerun_followup "$cr1" $S 2026-12-19T00:10:00Z && bad "red before the re-run is not a follow-up" || ok "follow-up: red before the re-run comment does not count"
+rerun_followup '[]' $S 2026-12-19T00:41:14Z && bad "no re-run comment" || ok "follow-up: no re-run comment, none"
+cr2="$(jq -c '. + [{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-19T00:45:00Z","body":"<!-- factory:ci-sweep-rerun '$S' -->"}]' <<<"$cr1")"
+rerun_followup "$cr2" $S 2026-12-19T00:41:14Z && bad "follow-up queued twice" || ok "follow-up: once per commit (marker)"
+rerun_followup "$cr1" 0000000000000000000000000000000000000000 2026-12-19T00:41:14Z && bad "other sha" || ok "follow-up: re-run of another commit does not count"
+
+# sweep_repo wiring (DRY_RUN, stubbed gh): the sweep marker of the commit does not block the follow-up, which starts the -r2 run
+gh() {
+  case "$*" in
+    *"/pulls?state=open"*) echo '[{"number":8278,"user":{"login":"klaudiuszai[bot]"},"head":{"ref":"issue-1-x","sha":"'$S'","repo":{"full_name":"R"}},"base":{"ref":"develop"}}]';;
+    *check-runs*) echo '{"check_runs":[{"status":"completed","conclusion":"failure","completed_at":"2026-12-19T00:37:38Z"}]}';;
+    *comments*) echo "$SIM_COMMENTS";;
+  esac
+}
+SIM_COMMENTS='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-19T00:05:31Z","body":"<!-- factory:ci-sweep '$S' -->"},{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-19T00:24:36Z","body":"<!-- factory:ci-rerun '$S' -->"}]'
+out="$(DRY_RUN=true sweep_repo R 2>&1)"
+grep -q "would start pr-ci-fix-${S}-r2" <<<"$out" && ok "sweep_repo: follow-up starts the -r2 run although the sweep marker exists" || bad "sweep_repo follow-up: $out"
+SIM_COMMENTS='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-19T00:05:31Z","body":"<!-- factory:ci-sweep '$S' -->"}]'
+out="$(DRY_RUN=true sweep_repo R 2>&1)"
+grep -q "would start" <<<"$out" && bad "sweep marker without a re-run must block: $out" || ok "sweep_repo: sweep marker without a re-run still blocks (once per commit)"
+# a marker quoted by a person does not stop the follow-up; a settled startup_failure counts for the follow-up
+cp2="$(jq -c '. + [{"user":{"login":"somebody"},"created_at":"2026-12-19T00:30:00Z","body":"<!-- factory:ci-sweep-rerun '$S' -->"}]' <<<"$cr1")"
+rerun_followup "$cp2" $S 2026-12-19T00:41:14Z && ok "follow-up: a marker by a non-bot does not count" || bad "non-bot marker"
+[ "$(red_settled "$(cr '[{"status":"completed","conclusion":"startup_failure","completed_at":"2026-12-19T00:40:00Z"}]')")" = 2026-12-19T00:40:00Z ] && ok "red_settled counts startup_failure" || bad "red_settled"
+[ -z "$(red_since "$(cr '[{"status":"completed","conclusion":"startup_failure","completed_at":"2026-12-19T00:40:00Z"}]')")" ] && ok "red_since (ordinary sweep) unchanged" || bad "red_since changed"
+unset -f gh
+
 # the real PR filter: factory branches (issue-*, bot author) are swept, issue-* of a person is not
 prs='[{"number":1,"user":{"login":"klaudiuszai[bot]"},"head":{"ref":"issue-5-x","repo":{"full_name":"R"}}},{"number":2,"user":{"login":"person"},"head":{"ref":"issue-6-x","repo":{"full_name":"R"}}},{"number":3,"user":{"login":"renovate[bot]"},"head":{"ref":"renovate/a","repo":{"full_name":"R"}}}]'
 [ "$(filter_prs R <<<"$prs" | jq -c '[.[].n]')" = "[1,3]" ] && ok "swept: factory issue-* and renovate; a person's issue-* is not" || bad "pr filter"
