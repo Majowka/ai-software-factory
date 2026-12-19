@@ -100,12 +100,12 @@ spec:
       computeResources:
         requests:
           memory: 1Gi
-          cpu: 500m
+          cpu: "1"
         limits:
           memory: 4Gi
           # 2 -> 4: two gate lanes (go + bridge | guards + alembic + backend) run at once and shared 2 CPUs; the CPU of the pod was
-          # throttled (verify of 2026-12-01..02: up to 89% of the periods) and used its whole limit. The request stays 500m: no change to
-          # scheduling, a node under load shares CPU by requests.
+          # throttled (verify of 2026-12-01..02: up to 89% of the periods) and used its whole limit. Request is now 1 CPU after live
+          # samples showed 212m-1317m for verify; a node under load shares CPU by requests.
           cpu: "4"
       env:
         - name: FACTORY_TEL_RUN
