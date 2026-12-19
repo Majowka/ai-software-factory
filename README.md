@@ -1195,6 +1195,21 @@ and reports the largest time consumers. Its optional numbers-only Claude analysi
 qualify for a future learned skill; it does not create skills or call a model. Both start with `DRY_RUN=true` and post
 only when enabled.
 
+**Emergency-path tests (engines used up).** Paths that run only while several engines are blocked at once hid three bugs on 2026-12-19
+(no OpenCode free fallback in the dispatcher #718, Tekton refusing the start of a Pending run with a changed spec #720, one agy Lease for two
+models #719). Three layers, one model of the routing order (`agents/canary/engine-fallback-model.sh`: Go, Claude Max, claude-api, agy while one of
+its pools works, OpenCode free for code-writing runs of `FREE_DEFAULT_REPOS`):
+- `agents/tests/engine-block-matrix-test.sh` (in `tests.yml`): all 64 combinations of used-up engines against the production `routing.env`, the
+  dispatch loop with a stubbed cluster; a code-writing run starts in the first round on the right engine within its slots, nothing starts with a
+  logged reason when no engine is left, start patches are status-only (plus the egress pinning of free, with the fallback after HTTP 400).
+- `.github/workflows/engine-fallback-e2e.yml`: the patches that test built, replayed with `kubectl patch --dry-run=server` on kind with Tekton of the
+  production version (status-only accepted, a spec change refused as control; also weekly, to notice a Tekton upgrade).
+- CronJob `engine-fallback-canary` (every 6 h, `agents/canary/engine-fallback-canary.sh`): the LIVE dispatch script of Deployment run-dispatcher
+  against the isolated namespace `ai-factory-sim` (gitops `apps/ai-factory-sim`) with test `llm-block-*` Leases and Pending test runs, nine
+  scenarios incl. "all but one" and "all"; each must start within 60 s on the expected engine or not start with the reason in the log. Nothing in
+  `ai-factory` is touched (no production Lease, no Max threshold). Verdict line `{"suite":"engine-fallback","ok":...}`, alert
+  `factory-engine-fallback-failed`.
+
 **Factory canary.** `factory-canary` (`agents/canary/canary.sh`, 02:41 UTC) provisions a small task in a sandbox
 repository, then checks that implementation and independent review succeed within the time budget, the size reaches the
 run, LSP is used (not asked of an implement run done by agy), and there are no denied tools or wait calls. Cleanup of the issue and pull request is best-effort:
