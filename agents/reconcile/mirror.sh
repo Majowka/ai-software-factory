@@ -918,7 +918,7 @@ mirror_write() {
   echo "$(date -u +%FT%TZ) mirror: ${task} -> ${label}${reason:+ (${reason})} ($count mutations, one request)"
   jq -r --arg l "$label" --arg t "$(date +%s)" '.[] | "\(.key) \($l) \($t) w"' <<<"$targets" >> "$MIRROR_ECHO_FILE" 2>/dev/null
   # (the Powód the card now holds, for the next transition)
-  if [ -n "$card" ] && grep -q '^s0p: ' <<<"$mutations"; then printf '%s' "$reason" > "$pf"; fi
+  if [ -n "${card:-}" ] && grep -q '^s0p: ' <<<"$mutations"; then printf '%s' "$reason" > "$pf"; fi
   if [ "$label" = ai:needs-human ]; then mirror_needs_human "$task" "$reason" "$issue_json" "$detail"; fi
   mirror_record "$task" "$label" "$reason" enforce
   # Drop the cached issue: its labels changed (next read is a full one)
