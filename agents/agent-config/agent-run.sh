@@ -367,8 +367,8 @@ usage_add() { # i o r cr cw usd
 # (rate_limit_info: rateLimitType five_hour / seven_day, utilization, resetsAt). claude_stream_split turns the stream into the
 # one JSON result the rest of this script reads (so the answer, the token and cost parsing and every check stay as they are) and
 # keeps the last reading of each window in max_h5 / max_d7 (percent, a utilization of at most 1 is a fraction). The readings only
-# go to the run log (agent-tasks.jsonl field max), the log and the OTel event: no block is set from them (claude_usage does that).
-max_h5=""; max_d7=""
+# go to the run log (agent-tasks.jsonl field max), the log and the OTel event; claude_usage_stream sets the block from them (the text warnings of claude_usage may never come).
+max_h5=""; max_d7=""; max_h5_reset=""; max_d7_reset=""
 claude_stream_split() { # <stream file>: replaces it by the result event (or by the assistant's last text when there is none)
   local f="$1" rd tmp t u ev
   tmp="$(mktemp)"
@@ -379,13 +379,16 @@ claude_stream_split() { # <stream file>: replaces it by the result event (or by 
   # Claude Code 2.1.333 puts the reading of both windows in rate_limit_info.unifiedWindows.{five_hour,seven_day}.utilization; an event
   # may also name one window itself (rateLimitType + utilization). The last value of each window wins.
   rd="$(jq -Rr 'fromjson? | select(type == "object" and .type == "rate_limit_event") | (.rate_limit_info // .) | select(type == "object")
-    | ((.unifiedWindows // {}) | select(type == "object") | to_entries[] | select(.value.utilization? != null) | "\(.key) \(.value.utilization)"),
-      (select(.rateLimitType != null and .utilization != null) | "\(.rateLimitType) \(.utilization)")' "$f" 2>/dev/null | awk '{ v[$1] = $2 } END { for (k in v) print k, v[k] }')" || rd=""
-  while read -r t u; do
+    | ((.unifiedWindows // {}) | select(type == "object") | to_entries[] | select(.value.utilization? != null) | "\(.key) \(.value.utilization) \(.value.resetsAt // "")"),
+      (select(.rateLimitType != null and .utilization != null) | "\(.rateLimitType) \(.utilization) \(.resetsAt // "")")' "$f" 2>/dev/null | awk '{ v[$1] = $2; r[$1] = $3 } END { for (k in v) print k, v[k], r[k] }')" || rd=""
+  while read -r t u rs; do
     [[ "$u" =~ ^[0-9]+([.][0-9]+)?$ ]] || continue
     echo "Claude Max usage reading: $t utilization=$u" | tee -a "$log"   # the raw value, to check the fraction / percent guess against real events
     u="$(awk -v u="$u" 'BEGIN { if (u <= 1) u = u * 100; printf "%d", u + 0.5 }')"
-    case "$t" in five_hour) max_h5="$u" ;; seven_day) max_d7="$u" ;; esac
+    # resetsAt: epoch seconds (a value in milliseconds is cut down); anything else = unknown (claude_usage_apply falls back to the window's length)
+    [[ "$rs" =~ ^[0-9]{10,13}$ ]] || rs=""
+    [ "${#rs}" -le 10 ] || rs="${rs:0:10}"
+    case "$t" in five_hour) max_h5="$u"; max_h5_reset="$rs" ;; seven_day) max_d7="$u"; max_d7_reset="$rs" ;; esac
   done <<<"$rd"
   [ -z "$max_h5$max_d7" ] || echo "Claude Max usage: ${max_h5:-?}% of the 5-hour window, ${max_d7:-?}% of the week" | tee -a "$log"
   if jq -c 'select(type == "object" and .type == "result")' "$f" 2>/dev/null | tail -n 1 > "$tmp" && [ -s "$tmp" ]; then :
@@ -798,14 +801,40 @@ run_opencode() { # $1: note for the header
 # "... of your weekly limit · resets Dec 2, 10am") against CLAUDE_MAX_5H_PCT (50) and CLAUDE_MAX_7D_PCT (70): at or
 # above it, the usage is reported as used up until the reset (llm_block_set claude; an unknown reset: the window's
 # length, 5 h or 24 h), so no task calls Claude before it. The reading goes to the run note (usage-claude-5h / -7d).
+# claude_usage_apply WIN PCT RESET: the measured usage of one window against the thresholds. RESET is an epoch (or a date text
+# in RESET_TEXT, from a warning); unknown or out of range: the window's length (5 h, 24 h for the week).
+claude_usage_apply() {
+  local win="$1" pct="$2" until_ts="${3:-}" max soft now_ts
+  now_ts="$(date +%s)"
+  [[ "$pct" =~ ^[0-9]{1,3}$ ]] || return 0
+  if [ "$win" = 5h ]; then max="$(pick CLAUDE_MAX_5H_PCT 50)"; else max="$(pick CLAUDE_MAX_7D_PCT 70)"; fi
+  if ! [[ "$until_ts" =~ ^[0-9]+$ ]] || [ "$until_ts" -le "$now_ts" ] || [ "$until_ts" -gt $(( now_ts + 8 * 86400 )) ]; then
+    if [ "$win" = 5h ]; then until_ts=$(( now_ts + 18000 )); else until_ts=$(( now_ts + 86400 )); fi
+  fi
+  run_note "usage-claude-${win}" "${pct} ${until_ts}"
+  echo "Claude usage: ${pct}% of the ${win} window (threshold ${max}%), resets $(date -u -d "@${until_ts}" '+%F %H:%M UTC')" | tee -a "$log"
+  # Mix threshold (below the hard one): above it Claude is "busy" (llm-block-claude-soft until the reset) and agy takes plan and
+  # implement first (agy_prefer), Claude only when agy cannot. Keeps Claude's share of the 5 h window / week down.
+  soft="$(pick "CLAUDE_MIX_$(printf '%s' "$win" | tr '[:lower:]' '[:upper:]')_PCT" "$([ "$win" = 5h ] && echo 35 || echo 50)")"
+  if [ "$pct" -ge "$soft" ] 2>/dev/null; then llm_block_set claude-soft "$until_ts" "Claude: ${pct}% okna ${win} (próg mieszania ${soft}%)"; fi
+  if [ "$pct" -ge "$max" ] 2>/dev/null; then
+    llm_block_set claude "$until_ts" "Claude: ${pct}% okna ${win} (próg ${max}%)"
+    echo "Claude usage threshold reached: no task calls Claude until $(date -u -d "@${until_ts}" '+%F %H:%M UTC')" | tee -a "$log"
+  fi
+}
+# claude_usage_stream: the readings of claude_stream_split (CLAUDE_USAGE_STREAM=on) set the same blocks as the text warnings, with the
+# reset time of the reading (resetsAt). Before this only the run log got them, so Max went past 50 % / 70 % unblocked (2026-12-19: 66 % / 79 %).
+claude_usage_stream() {
+  [ -z "$max_h5" ] || claude_usage_apply 5h "$max_h5" "$max_h5_reset"
+  [ -z "$max_d7" ] || claude_usage_apply 7d "$max_d7" "$max_d7_reset"
+}
 claude_usage() {
-  local line pct win max soft reset until_ts now_ts
+  local line pct win reset until_ts now_ts
   now_ts="$(date +%s)"
   while IFS= read -r line; do
     pct="$(sed -nE 's/.*used ([0-9]{1,3}) ?% of (your )?(the )?(session|5-hour|weekly|week).*/\1/Ip' <<<"$line")"
     [ -n "$pct" ] || continue
-    if grep -qiE '% of (your )?(the )?(session|5-hour)' <<<"$line"; then win=5h; max="$(pick CLAUDE_MAX_5H_PCT 50)"
-    else win=7d; max="$(pick CLAUDE_MAX_7D_PCT 70)"; fi
+    if grep -qiE '% of (your )?(the )?(session|5-hour)' <<<"$line"; then win=5h; else win=7d; fi
     reset="$(sed -nE 's/.*resets? (at |on )?([^·()]+).*/\2/Ip' <<<"$line" | sed -E 's/ *\([^)]*\)//; s/,/ /g; s/[[:space:].]+$//')"
     until_ts=""
     [ -n "$reset" ] && until_ts="$(date -u -d "$reset" +%s 2>/dev/null || true)"
@@ -814,19 +843,7 @@ claude_usage() {
       if [ "$until_ts" -lt $(( now_ts - 86400 )) ]; then until_ts="$(date -u -d "$reset next year" +%s 2>/dev/null || true)"
       else until_ts=$(( until_ts + 86400 )); fi
     fi
-    if ! [[ "$until_ts" =~ ^[0-9]+$ ]] || [ "$until_ts" -le "$now_ts" ] || [ "$until_ts" -gt $(( now_ts + 8 * 86400 )) ]; then
-      if [ "$win" = 5h ]; then until_ts=$(( now_ts + 18000 )); else until_ts=$(( now_ts + 86400 )); fi
-    fi
-    run_note "usage-claude-${win}" "${pct} ${until_ts}"
-    echo "Claude usage: ${pct}% of the ${win} window (threshold ${max}%), resets $(date -u -d "@${until_ts}" '+%F %H:%M UTC')" | tee -a "$log"
-    # Mix threshold (below the hard one): above it Claude is "busy" (llm-block-claude-soft until the reset) and agy takes plan and
-    # implement first (agy_prefer), Claude only when agy cannot. Keeps Claude's share of the 5 h window / week down.
-    soft="$(pick "CLAUDE_MIX_$(printf '%s' "$win" | tr '[:lower:]' '[:upper:]')_PCT" "$([ "$win" = 5h ] && echo 35 || echo 50)")"
-    if [ "$pct" -ge "$soft" ] 2>/dev/null; then llm_block_set claude-soft "$until_ts" "Claude: ${pct}% okna ${win} (próg mieszania ${soft}%)"; fi
-    if [ "$pct" -ge "$max" ] 2>/dev/null; then
-      llm_block_set claude "$until_ts" "Claude: ${pct}% okna ${win} (próg ${max}%)"
-      echo "Claude usage threshold reached: no task calls Claude until $(date -u -d "@${until_ts}" '+%F %H:%M UTC')" | tee -a "$log"
-    fi
+    claude_usage_apply "$win" "$pct" "$until_ts"
   done < <(grep -oiE "used [0-9]{1,3} ?% of (your )?(the )?(session|5-hour|weekly|week)[^\"]{0,80}" "$1" 2>/dev/null | sort -u)
 }
 # denied_edits <json result file>: the file edits Claude Code refused in this call (a protected or sensitive file, a deny rule)
@@ -945,6 +962,7 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
   # the model's answer: a task's text quoting "used 99% of your weekly limit" blocks nothing
   if jq -e 'type == "object" and .type == "result"' "$raw" >/dev/null 2>&1; then cp "$err" "$raw.usage"; else cat "$raw" "$err" > "$raw.usage"; fi
   [ "$api_mode" = api ] || claude_usage "$raw.usage"
+  [ "$api_mode" = api ] || claude_usage_stream
   denied_edits "$raw"
   rm -f "$raw" "$err" "$raw.usage"
   tool_calls_claude "$cl_mark"; debug_save_claude "$cl_mark"; rm -f "$cl_mark"
