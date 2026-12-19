@@ -755,6 +755,9 @@ class ChecksTest(unittest.TestCase):
         Fake.runs, Fake.status, Fake.rules = [], {"state": "success", "statuses": []}, []
         os.environ.pop("REVIEW_REQUIRED_CHECKS", None)
 
+    def tearDown(self):
+        os.environ.pop("REVIEW_REQUIRED_CHECKS", None)
+
     def verdict(self):
         return g.checks_verdict("o/r", "a" * 40, "main")
 
