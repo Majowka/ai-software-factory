@@ -406,14 +406,15 @@ gate_go() {
   cd bridge-go
   go_lint || return 1
   CGO_ENABLED=0 go build -tags openwrt -o /dev/null ./cmd/bridge || return 1
-  # Test temp files (t.TempDir) on the RAM disk of the verify task: the tests fsync them and wait a few seconds for the
-  # result, which the node disks miss under load. GOTMPDIR stays on disk, so the test binaries do not use memory.
-  local tt="${VERIFY_TEST_TMPDIR:-/test-tmp}"
+  # Temp files of the tests on the RAM disk of the verify task: the tests fsync them, and on the node disks that takes
+  # seconds under load. t.TempDir() reads GOTMPDIR (not TMPDIR), which `go build` uses too, so both are set only for the
+  # test binary (-exec): the build and the binaries stay on disk, not in memory.
+  local tt="${VERIFY_TEST_TMPDIR:-/test-tmp}" run_on_ram=()
   if [ -d "$tt" ] && [ -w "$tt" ]; then
-    export GOTMPDIR="${GOTMPDIR:-${TMPDIR:-/tmp}}" TMPDIR="$tt"
+    run_on_ram=(-exec "env GOTMPDIR=$tt TMPDIR=$tt")
   fi
-  CGO_ENABLED=1 go test -race -count=1 -timeout 300s -p=2 ./... || return 1
-  CGO_ENABLED=0 go test -tags openwrt -count=1 -timeout 300s ./...
+  CGO_ENABLED=1 go test ${run_on_ram[@]+"${run_on_ram[@]}"} -race -count=1 -timeout 300s -p=2 ./... || return 1
+  CGO_ENABLED=0 go test ${run_on_ram[@]+"${run_on_ram[@]}"} -tags openwrt -count=1 -timeout 300s ./...
 }
 
 gate_bridge() {
