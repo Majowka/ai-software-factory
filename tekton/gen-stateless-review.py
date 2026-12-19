@@ -108,7 +108,7 @@ def build():
         "set -euo pipefail\n"
         "# Every step of the pod can write the results of the task: drop what the agent may have left\n"
         '# (an empty file, not a missing one: send-event reads the result in its when)\n'
-        ': > "$(results.event.path)"; : > "$(results.observe.path)"\n'
+        ': > "$(results.event.path)"; : > "$(results.observe.path)"; : > "$(results.review-result.path)"\n'
         'if [ "$(cat "$(steps.step-review.exitCode.path)")" != 0 ]; then echo "The review failed: nothing to publish"; exit 0; fi\n'
     )
     step["script"] = sub(step["script"], "set -euo pipefail\n", guard)
@@ -166,6 +166,7 @@ def build():
             "params": [{"name": n, "type": "string"} for n in names + ["run-uid"]],
             "results": [
                 next(r for r in tasks["publish"]["taskSpec"]["results"] if r["name"] == "observe"),
+                next(r for r in tasks["publish"]["taskSpec"]["results"] if r["name"] == "review-result"),
                 next(r for r in rec_task["spec"]["results"] if r["name"] == "summary"),
                 {"name": "event", "description": "Mode auto: the fix round to start ({id, url, title, base, round, max}), sent by send-event"},
             ],

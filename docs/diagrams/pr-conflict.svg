@@ -1,0 +1,200 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="930" viewBox="0 0 1400 930"><defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#1F2A44"/></marker></defs><rect width="1400" height="930" fill="#FFFFFF"/><text x="24" y="36" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="26" font-weight="700" fill="#1F2A44">Scenario 5: pull request that conflicts with its base</text>
+<text x="24" y="58" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="15" font-weight="400" fill="#5B6678">Handled by reconcile, not by a webhook. A plain out-of-date PR is updated by GitHub without an LLM; a real conflict gets one agent run, the next one goes to a person.</text>
+<rect x="20" y="70" width="1360" height="192" rx="16" fill="#F3F4F6" stroke="#C9CED6" stroke-width="1.6"/>
+<text x="36" y="94" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#57606A">GITHUB</text>
+<path d="M20 276 H1380 V684 H1380 V862 H20 Z" fill="#FFF6F6" stroke="#EE0000" stroke-width="2.2" stroke-linejoin="round"/>
+<text x="36" y="298" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#B91C1C">K3S CLUSTER</text>
+<rect x="34" y="308" width="1332" height="366" rx="14" fill="#E8F1FB" stroke="#9DBBE3" stroke-width="1.6"/>
+<text x="236" y="329" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#245A9E">namespace: ai-factory  (Tekton, run-dispatcher, reconcile)</text>
+<rect x="34" y="686" width="1332" height="172" rx="14" fill="#FDF1E7" stroke="#EBB98B" stroke-width="1.6"/>
+<text x="1350" y="852" text-anchor="end" font-family="Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#B45309">ENGINES (hosted APIs and accounts, outside the cluster)</text>
+<g>
+<rect x="50" y="104" width="200" height="128" rx="14" fill="#FFFFFF" stroke="#24292F" stroke-width="2.2"/>
+<g transform="translate(64,116) scale(0.8000)"><circle cx="24" cy="15" r="9" fill="#24292F"/><path d="M6 44 Q6 27 24 27 Q42 27 42 44 Z" fill="#24292F"/></g>
+<text x="112" y="136" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">GitHub</text>
+<text x="64" y="166" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">base branch moved</text>
+<text x="64" y="184" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#1F2A44">PR has a conflict</text>
+<text x="64" y="202" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">seen by reconcile tick</text>
+</g>
+<g>
+<rect x="270" y="104" width="200" height="128" rx="14" fill="#FFFFFF" stroke="#1F9D55" stroke-width="3.4"/>
+<g transform="translate(284,116) scale(0.8000)"><circle cx="24" cy="15" r="9" fill="#1F9D55"/><path d="M6 44 Q6 27 24 27 Q42 27 42 44 Z" fill="#1F9D55"/></g>
+<text x="332" y="136" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">Reviewer</text>
+<text x="284" y="166" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">merges where auto-merge</text>
+<text x="284" y="184" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">is off (a person)</text>
+</g>
+<g><title>Short-lived installation tokens; the agent process holds no GitHub credentials.</title>
+<rect x="488" y="104" width="190" height="128" rx="14" fill="#FFFFFF" stroke="#24292F" stroke-width="2.2"/>
+<g transform="translate(502,116) scale(0.8000)"><circle cx="14" cy="24" r="9" fill="none" stroke="#24292F" stroke-width="5"/><path d="M23 24 H44 M36 24 V32 M43 24 V30" fill="none" stroke="#24292F" stroke-width="5" stroke-linecap="round"/></g>
+<text x="550" y="136" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">GitHub App</text>
+<text x="502" y="166" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">bot identity</text>
+<text x="502" y="184" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">installation token</text>
+<text x="502" y="202" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">API and git access</text>
+</g>
+<rect x="698" y="104" width="642" height="128" rx="14" fill="#FFFFFF" stroke="#24292F" stroke-width="2.2"/>
+<g transform="translate(714,116) scale(0.9167)"><circle cx="13" cy="9" r="5.5" fill="none" stroke="#24292F" stroke-width="3.5"/><circle cx="13" cy="39" r="5.5" fill="none" stroke="#24292F" stroke-width="3.5"/><circle cx="35" cy="17" r="5.5" fill="none" stroke="#24292F" stroke-width="3.5"/><path d="M13 15 V33 M35 23 Q35 29 13 31" fill="none" stroke="#24292F" stroke-width="3.5" stroke-linecap="round"/></g>
+<text x="770" y="140" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">Repository</text>
+<text x="770" y="160" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#5B6678">issues, pull requests, labels ai:*</text>
+<g>
+<rect x="714" y="186" width="115" height="30" rx="15" fill="#F3F4F6" stroke="#C9CED6" stroke-width="1.4"/>
+<text x="771.5" y="206" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#1F2A44">merge commit</text>
+</g>
+<g>
+<rect x="837" y="186" width="108" height="30" rx="15" fill="#F3F4F6" stroke="#C9CED6" stroke-width="1.4"/>
+<text x="891.0" y="206" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#1F2A44">ai:* labels</text>
+</g>
+<g>
+<rect x="953" y="186" width="186" height="30" rx="15" fill="#F3F4F6" stroke="#C9CED6" stroke-width="1.4"/>
+<text x="1046.0" y="206" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#1F2A44">konflikt (needs-human)</text>
+</g>
+<g><a href="https://github.com/Majowka/ai-software-factory/blob/master/agents/reconcile/conflict.sh" target="_blank"><title>agents/reconcile/conflict.sh; none while a gate waits</title>
+<rect x="60" y="344" width="240" height="84" rx="14" fill="#FFFFFF" stroke="#1E6FD9" stroke-width="2.2"/>
+<g transform="translate(74,356) scale(0.8000)"><circle cx="24" cy="24" r="18" fill="none" stroke="#1E6FD9" stroke-width="3.5"/><path d="M24 12 V24 L32 29" fill="none" stroke="#1E6FD9" stroke-width="3.5" stroke-linecap="round"/></g>
+<text x="122" y="376" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">reconcile (60 s)</text>
+<text x="74" y="400" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">mirror sees the PR</text>
+<text x="74" y="418" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">does not merge cleanly</text>
+</a></g>
+<g><a href="https://github.com/Majowka/ai-software-factory/blob/master/agents/reconcile/conflict.sh" target="_blank"><title>First attempt: update-branch through the API (CONFLICT_JIT_TOKEN scopes the token to that call).</title>
+<rect x="350" y="344" width="270" height="84" rx="14" fill="#FFFFFF" stroke="#1E6FD9" stroke-width="2.2"/>
+<g transform="translate(364,356) scale(0.8000)"><circle cx="13" cy="9" r="5.5" fill="none" stroke="#1E6FD9" stroke-width="3.5"/><circle cx="13" cy="39" r="5.5" fill="none" stroke="#1E6FD9" stroke-width="3.5"/><circle cx="35" cy="27" r="5.5" fill="none" stroke="#1E6FD9" stroke-width="3.5"/><path d="M13 15 V33 M13 15 Q13 27 29 27" fill="none" stroke="#1E6FD9" stroke-width="3.5" stroke-linecap="round"/></g>
+<text x="412" y="376" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">update-branch</text>
+<text x="364" y="400" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">GitHub merges the base,</text>
+<text x="364" y="418" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">a merge commit, no LLM</text>
+</a></g>
+<g><a href="https://github.com/Majowka/ai-software-factory/blob/master/tekton/deployment-run-dispatcher.yaml" target="_blank"><title>Deployment run-dispatcher: FIFO queue, slots per engine, Leases, resume after transient failures; reconcile mirrors ai:* labels every 60 s.</title>
+<rect x="670" y="344" width="330" height="84" rx="14" fill="#FFFFFF" stroke="#1E6FD9" stroke-width="2.2"/>
+<g transform="translate(684,356) scale(0.8000)"><rect x="6" y="8" width="36" height="8" rx="3" fill="#1E6FD9"/><rect x="6" y="20" width="36" height="8" rx="3" fill="#1E6FD9" fill-opacity="0.7"/><rect x="6" y="32" width="36" height="8" rx="3" fill="#1E6FD9" fill-opacity="0.4"/></g>
+<text x="732" y="376" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">run-dispatcher</text>
+<text x="684" y="400" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">PipelineRun is held (pending), FIFO,</text>
+<text x="684" y="418" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">released when an engine slot is free</text>
+</a></g>
+<rect x="50" y="452" width="1300" height="208" rx="14" fill="#FFFFFF" stroke="#1E6FD9" stroke-width="2" stroke-dasharray="6 4"/>
+<text x="64" y="474" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#0F4C9A">PipelineRun: pr-comment-agent   (only for a real conflict, CONFLICT_RUNS_MAX 1 per task)</text>
+<a href="https://github.com/Majowka/ai-software-factory/blob/master/tekton/task-authorize-author.yaml" target="_blank"><g><title>authorize-author: write, maintain or admin permission through the App API (or the App itself).</title>
+<rect x="66" y="492" width="169" height="150" rx="14" fill="#FFFFFF" stroke="#1E6FD9" stroke-width="2.2" fill-opacity="1"/>
+<g transform="translate(76,502) scale(0.6200)"><path d="M24 3 L42 10 V24 Q42 38 24 45 Q6 38 6 24 V10 Z" fill="#1E6FD9"/><path d="M15 24 L22 31 L34 17" fill="none" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/></g>
+<text x="116" y="526" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1F2A44">authorize</text>
+<text x="76" y="556" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">write access of</text>
+<text x="76" y="573" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">the author, else the</text>
+<text x="76" y="590" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">run ends silently</text>
+</g></a>
+<a href="https://github.com/Majowka/ai-software-factory/blob/master/tekton/task-load-factory-config.yaml" target="_blank"><g><title>Loads .factory/factory.yaml of the repository; size comes from @ai size.</title>
+<rect x="249" y="492" width="169" height="150" rx="14" fill="#FFFFFF" stroke="#1E6FD9" stroke-width="2.2" fill-opacity="1"/>
+<g transform="translate(259,502) scale(0.6200)"><circle cx="24" cy="24" r="8" fill="none" stroke="#1E6FD9" stroke-width="4"/><path d="M24 4 V12 M24 36 V44 M4 24 H12 M36 24 H44 M10 10 L16 16 M32 32 L38 38 M38 10 L32 16 M16 32 L10 38" stroke="#1E6FD9" stroke-width="4" stroke-linecap="round"/></g>
+<text x="299" y="526" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1F2A44">load-config</text>
+<text x="259" y="556" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">.factory/factory.yaml</text>
+<text x="259" y="573" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">size, gates, skills</text>
+</g></a>
+<path d="M235 567 H249" fill="none" stroke="#1F2A44" stroke-width="2.5" marker-end="url(#ah)"/>
+<a href="https://github.com/Majowka/ai-software-factory/blob/master/tekton/pipeline-pr-comment-agent.yaml" target="_blank"><g><title>pr-comment-agent started by reconcile (CONFLICT_RUNS_MAX 1 per task).</title>
+<rect x="432" y="492" width="169" height="150" rx="14" fill="#FFFFFF" stroke="#EA580C" stroke-width="3.4" fill-opacity="1"/>
+<g transform="translate(442,502) scale(0.6200)"><circle cx="24" cy="24" r="18" fill="none" stroke="#EA580C" stroke-width="3.5"/><path d="M24 12 V24 L32 29" fill="none" stroke="#EA580C" stroke-width="3.5" stroke-linecap="round"/></g>
+<text x="482" y="526" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1F2A44">plan</text>
+<text x="442" y="556" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">Haiku</text>
+<text x="442" y="573" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">merge base into</text>
+<text x="442" y="590" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">the PR branch</text>
+</g></a>
+<path d="M418 567 H432" fill="none" stroke="#1F2A44" stroke-width="2.5" marker-end="url(#ah)"/>
+<a href="https://github.com/Majowka/ai-software-factory/blob/master/tekton/pipeline-pr-comment-agent.yaml" target="_blank"><g><title>A real conflict gets exactly one agent run.</title>
+<rect x="615" y="492" width="169" height="150" rx="14" fill="#FFFFFF" stroke="#EA580C" stroke-width="3.4" fill-opacity="1"/>
+<g transform="translate(625,502) scale(0.6200)"><path d="M16 3 V11 M16 37 V45 M24 3 V11 M24 37 V45 M32 3 V11 M32 37 V45 M3 16 H11 M37 16 H45 M3 24 H11 M37 24 H45 M3 32 H11 M37 32 H45" stroke="#EA580C" stroke-width="3.5" stroke-linecap="round"/><rect x="10" y="10" width="28" height="28" rx="5" fill="#EA580C"/><rect x="17" y="17" width="14" height="14" rx="2" fill="#FFFFFF" fill-opacity="0.85"/></g>
+<text x="665" y="526" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1F2A44">agent</text>
+<text x="625" y="556" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">merges the base with</text>
+<text x="625" y="573" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">git, resolves the</text>
+<text x="625" y="590" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">conflict</text>
+</g></a>
+<path d="M601 567 H615" fill="none" stroke="#1F2A44" stroke-width="2.5" marker-end="url(#ah)"/>
+<a href="https://github.com/Majowka/ai-software-factory/blob/master/tekton/task-verify-build.yaml" target="_blank"><g><title>verify</title>
+<rect x="799" y="492" width="169" height="150" rx="14" fill="#FFFFFF" stroke="#EA580C" stroke-width="3.4" fill-opacity="1"/>
+<g transform="translate(809,502) scale(0.6200)"><path d="M24 3 L42 10 V24 Q42 38 24 45 Q6 38 6 24 V10 Z" fill="#EA580C"/><path d="M15 24 L22 31 L34 17" fill="none" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/></g>
+<text x="849" y="526" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1F2A44">verify</text>
+<text x="809" y="556" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">build + tests</text>
+<text x="809" y="573" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">self-review</text>
+</g></a>
+<path d="M785 567 H799" fill="none" stroke="#1F2A44" stroke-width="2.5" marker-end="url(#ah)"/>
+<a href="https://github.com/Majowka/ai-software-factory/blob/master/tekton/pipeline-pr-comment-agent.yaml" target="_blank"><g><title>publish</title>
+<rect x="982" y="492" width="169" height="150" rx="14" fill="#FFFFFF" stroke="#1E6FD9" stroke-width="2.2" fill-opacity="1"/>
+<g transform="translate(992,502) scale(0.6200)"><circle cx="13" cy="9" r="5.5" fill="none" stroke="#1E6FD9" stroke-width="3.5"/><circle cx="13" cy="39" r="5.5" fill="none" stroke="#1E6FD9" stroke-width="3.5"/><circle cx="35" cy="17" r="5.5" fill="none" stroke="#1E6FD9" stroke-width="3.5"/><path d="M13 15 V33 M35 23 Q35 29 13 31" fill="none" stroke="#1E6FD9" stroke-width="3.5" stroke-linecap="round"/></g>
+<text x="1032" y="526" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1F2A44">publish</text>
+<text x="992" y="556" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">push the merge</text>
+<text x="992" y="573" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">to the PR branch</text>
+</g></a>
+<path d="M968 567 H982" fill="none" stroke="#1F2A44" stroke-width="2.5" marker-end="url(#ah)"/>
+<a href="https://github.com/Majowka/ai-software-factory/blob/master/tekton/task-record-run.yaml" target="_blank"><g><title>record-run writes the run log entry; report-failure comments on failure and marks a resumable cause.</title>
+<rect x="1165" y="492" width="169" height="150" rx="14" fill="#FFFFFF" stroke="#1E6FD9" stroke-width="2.2" fill-opacity="1"/>
+<g transform="translate(1175,502) scale(0.6200)"><circle cx="24" cy="24" r="18" fill="none" stroke="#1E6FD9" stroke-width="3.5"/><path d="M24 12 V24 L32 29" fill="none" stroke="#1E6FD9" stroke-width="3.5" stroke-linecap="round"/></g>
+<text x="1215" y="526" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1F2A44">record-run</text>
+<text x="1175" y="556" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">run log, cost, time</text>
+<text x="1175" y="573" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">report-failure runs</text>
+<text x="1175" y="590" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">when a run fails</text>
+</g></a>
+<path d="M1151 567 H1165" fill="none" stroke="#1F2A44" stroke-width="2.5" marker-end="url(#ah)"/>
+<g><a href="https://github.com/Majowka/ai-software-factory/blob/master/agents/agent-config/routing.env" target="_blank"><title>claude-api: plan and self-review: Haiku / </title>
+<rect x="40" y="722" width="310" height="116" rx="14" fill="#FFFFFF" stroke="#D97757" stroke-width="3.4"/>
+<g transform="translate(54,734) scale(0.8000)"><path d="M16 3 V11 M16 37 V45 M24 3 V11 M24 37 V45 M32 3 V11 M32 37 V45 M3 16 H11 M37 16 H45 M3 24 H11 M37 24 H45 M3 32 H11 M37 32 H45" stroke="#D97757" stroke-width="3.5" stroke-linecap="round"/><rect x="10" y="10" width="28" height="28" rx="5" fill="#D97757"/><rect x="17" y="17" width="14" height="14" rx="2" fill="#FFFFFF" fill-opacity="0.85"/></g>
+<text x="102" y="754" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">claude-api</text>
+<text x="54" y="784" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">plan and self-review: Haiku</text>
+<text x="54" y="802" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678"></text>
+</a></g>
+<g opacity="0.5"><a href="https://github.com/Majowka/ai-software-factory/blob/master/agents/agent-config/routing.env" target="_blank"><title>OpenCode Go: deepseek-v4.1-flash, 8 slots / default; used-up quota goes to Claude</title>
+<rect x="370" y="722" width="310" height="116" rx="14" fill="#FFFFFF" stroke="#24292F" stroke-width="2.2"/>
+<g transform="translate(384,734) scale(0.8000)"><path d="M16 3 V11 M16 37 V45 M24 3 V11 M24 37 V45 M32 3 V11 M32 37 V45 M3 16 H11 M37 16 H45 M3 24 H11 M37 24 H45 M3 32 H11 M37 32 H45" stroke="#24292F" stroke-width="3.5" stroke-linecap="round"/><rect x="10" y="10" width="28" height="28" rx="5" fill="#24292F"/><rect x="17" y="17" width="14" height="14" rx="2" fill="#FFFFFF" fill-opacity="0.85"/></g>
+<text x="432" y="754" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">OpenCode Go</text>
+<text x="384" y="784" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">deepseek-v4.1-flash, 8 slots</text>
+<text x="384" y="802" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">default; used-up quota goes to Claude</text>
+</a></g>
+<g><a href="https://github.com/Majowka/ai-software-factory/blob/master/agents/agent-config/free-egress-routing.sh" target="_blank"><title>OpenCode Free: size S/M on mesh-manager, cap 360/600/900 s / per-IP quota; cap or refusal: Haiku</title>
+<rect x="700" y="722" width="310" height="116" rx="14" fill="#FFFFFF" stroke="#1F9D55" stroke-width="3.4"/>
+<g transform="translate(714,734) scale(0.8000)"><path d="M16 3 V11 M16 37 V45 M24 3 V11 M24 37 V45 M32 3 V11 M32 37 V45 M3 16 H11 M37 16 H45 M3 24 H11 M37 24 H45 M3 32 H11 M37 32 H45" stroke="#1F9D55" stroke-width="3.5" stroke-linecap="round"/><rect x="10" y="10" width="28" height="28" rx="5" fill="#1F9D55"/><rect x="17" y="17" width="14" height="14" rx="2" fill="#FFFFFF" fill-opacity="0.85"/></g>
+<text x="762" y="754" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">OpenCode Free</text>
+<text x="714" y="784" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">size S/M on mesh-manager, cap 360/600/900 s</text>
+<text x="714" y="802" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">per-IP quota; cap or refusal: Haiku</text>
+</a></g>
+<g opacity="0.5"><a href="https://github.com/Majowka/ai-software-factory/blob/master/agents/agent-config/routing.env" target="_blank"><title>agy (last resort): Antigravity CLI, 2 slots / only when others are out, or by label</title>
+<rect x="1030" y="722" width="310" height="116" rx="14" fill="#FFFFFF" stroke="#7C3AED" stroke-width="2.2"/>
+<g transform="translate(1044,734) scale(0.8000)"><path d="M16 3 V11 M16 37 V45 M24 3 V11 M24 37 V45 M32 3 V11 M32 37 V45 M3 16 H11 M37 16 H45 M3 24 H11 M37 24 H45 M3 32 H11 M37 32 H45" stroke="#7C3AED" stroke-width="3.5" stroke-linecap="round"/><rect x="10" y="10" width="28" height="28" rx="5" fill="#7C3AED"/><rect x="17" y="17" width="14" height="14" rx="2" fill="#FFFFFF" fill-opacity="0.85"/></g>
+<text x="1092" y="754" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">agy (last resort)</text>
+<text x="1044" y="784" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">Antigravity CLI, 2 slots</text>
+<text x="1044" y="802" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">only when others are out, or by label</text>
+</a></g>
+<path d="M150 232 V342" fill="none" stroke="#1F2A44" stroke-width="3" marker-end="url(#ah)"/>
+<circle cx="150" cy="300" r="14" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"/>
+<text x="150" y="305" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">1</text>
+<text x="172" y="305" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F2A44">base moved on</text>
+<path d="M300 386 H350" fill="none" stroke="#1F2A44" stroke-width="3" marker-end="url(#ah)"/>
+<circle cx="325" cy="386" r="14" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"/>
+<text x="325" y="391" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">2</text>
+<path d="M620 386 H670" fill="none" stroke="#1F2A44" stroke-width="3" stroke-dasharray="7 5" marker-end="url(#ah)"/>
+<circle cx="645" cy="386" r="14" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"/>
+<text x="645" y="391" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">3</text>
+<text x="667" y="391" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F2A44"></text>
+<path d="M835 428 V452" fill="none" stroke="#1F2A44" stroke-width="3" marker-end="url(#ah)"/>
+<circle cx="835" cy="440" r="14" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"/>
+<text x="835" y="445" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">4</text>
+<text x="857" y="445" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F2A44">real conflict: 1 run</text>
+<path d="M517 642 V660 H155 V720" fill="none" stroke="#D97757" stroke-width="3" marker-end="url(#ah)" marker-start="url(#ah)"/>
+<circle cx="155" cy="702" r="14" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"/>
+<text x="155" y="707" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">5</text>
+<text x="175" y="707" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F2A44">plan (Haiku)</text>
+<path d="M700 642 V668 H855 V720" fill="none" stroke="#1F9D55" stroke-width="3" marker-end="url(#ah)" marker-start="url(#ah)"/>
+<circle cx="855" cy="702" r="14" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"/>
+<text x="855" y="707" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">6</text>
+<text x="875" y="707" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F2A44">resolve</text>
+<path d="M1066 492 V476 H1170 V234" fill="none" stroke="#1F9D55" stroke-width="3" marker-end="url(#ah)"/>
+<circle cx="1170" cy="252" r="14" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"/>
+<text x="1170" y="257" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">7</text>
+<text x="1152" y="252" text-anchor="end" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F2A44">merge commit</text>
+<rect x="560" y="76" width="360" height="24" rx="12" fill="#F3F4F6" stroke="none" stroke-width="0"/>
+<circle cx="560" cy="88" r="14" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"/>
+<text x="560" y="93" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">8</text>
+<text x="584" y="93" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1D7A45">still conflicting: ai:needs-human (konflikt)</text>
+<path d="M1000 104 V88 H926" fill="none" stroke="#1F9D55" stroke-width="3.4" marker-end="url(#ah)"/>
+<rect x="20" y="874" width="1360" height="46" rx="12" fill="#FFFFFF" stroke="#C9CED6" stroke-width="1.6"/>
+<text x="36" y="903" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#5B6678">Second failure of update-branch on a head is treated as a real conflict. Source: agents/reconcile/conflict.sh, README section 6.12.</text>
+<text x="36" y="903" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="1" font-weight="400" fill="#5B6678"></text><circle r="6" fill="#EE0000" stroke="#FFFFFF" stroke-width="1.5" opacity="0"><animateMotion dur="9.1s" repeatCount="indefinite" path="M150 232 V342" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.0000;0.1429;1"/><animate attributeName="opacity" dur="9.1s" repeatCount="indefinite" calcMode="discrete" values="0;1;0;0" keyTimes="0;0.0000;0.1429;1"/></circle>
+<circle r="6" fill="#EE0000" stroke="#FFFFFF" stroke-width="1.5" opacity="0"><animateMotion dur="9.1s" repeatCount="indefinite" path="M300 386 H350" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.1429;0.2857;1"/><animate attributeName="opacity" dur="9.1s" repeatCount="indefinite" calcMode="discrete" values="0;1;0;0" keyTimes="0;0.1429;0.2857;1"/></circle>
+<circle r="6" fill="#EE0000" stroke="#FFFFFF" stroke-width="1.5" opacity="0"><animateMotion dur="9.1s" repeatCount="indefinite" path="M620 386 H670" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.2857;0.4286;1"/><animate attributeName="opacity" dur="9.1s" repeatCount="indefinite" calcMode="discrete" values="0;1;0;0" keyTimes="0;0.2857;0.4286;1"/></circle>
+<circle r="6" fill="#EE0000" stroke="#FFFFFF" stroke-width="1.5" opacity="0"><animateMotion dur="9.1s" repeatCount="indefinite" path="M835 428 V452" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.4286;0.5714;1"/><animate attributeName="opacity" dur="9.1s" repeatCount="indefinite" calcMode="discrete" values="0;1;0;0" keyTimes="0;0.4286;0.5714;1"/></circle>
+<circle r="6" fill="#EE0000" stroke="#FFFFFF" stroke-width="1.5" opacity="0"><animateMotion dur="9.1s" repeatCount="indefinite" path="M517 642 V660 H155 V720" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.5714;0.7143;1"/><animate attributeName="opacity" dur="9.1s" repeatCount="indefinite" calcMode="discrete" values="0;1;0;0" keyTimes="0;0.5714;0.7143;1"/></circle>
+<circle r="6" fill="#EE0000" stroke="#FFFFFF" stroke-width="1.5" opacity="0"><animateMotion dur="9.1s" repeatCount="indefinite" path="M700 642 V668 H855 V720" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.7143;0.8571;1"/><animate attributeName="opacity" dur="9.1s" repeatCount="indefinite" calcMode="discrete" values="0;1;0;0" keyTimes="0;0.7143;0.8571;1"/></circle>
+<circle r="6" fill="#EE0000" stroke="#FFFFFF" stroke-width="1.5" opacity="0"><animateMotion dur="9.1s" repeatCount="indefinite" path="M1066 492 V476 H1170 V234" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.8571;1.0000;1"/><animate attributeName="opacity" dur="9.1s" repeatCount="indefinite" calcMode="discrete" values="0;1;0;0" keyTimes="0;0.8571;1.0000;1"/></circle></svg>

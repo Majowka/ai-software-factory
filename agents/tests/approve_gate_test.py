@@ -755,6 +755,9 @@ class ChecksTest(unittest.TestCase):
         Fake.runs, Fake.status, Fake.rules = [], {"state": "success", "statuses": []}, []
         os.environ.pop("REVIEW_REQUIRED_CHECKS", None)
 
+    def tearDown(self):
+        os.environ.pop("REVIEW_REQUIRED_CHECKS", None)
+
     def verdict(self):
         return g.checks_verdict("o/r", "a" * 40, "main")
 
@@ -786,6 +789,41 @@ class ChecksTest(unittest.TestCase):
         self.assertFalse(ok); self.assertIn("tests", why)
         Fake.runs = [run("tests")]
         self.assertTrue(self.verdict()[0])
+
+    def test_required_present_unfinished_third_party_check_does_not_block(self):
+        os.environ["REVIEW_REQUIRED_CHECKS"] = "o/r:tests"
+        Fake.rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "tests", "integration_id": 15368}]}}]
+        pending = run("CodeRabbit", "neutral", app=9, slug="coderabbit")
+        pending["status"], pending["conclusion"] = "in_progress", None
+        Fake.runs = [run("tests"), pending]
+        self.assertTrue(self.verdict()[0])
+        Fake.runs = [run("tests"), run("CodeRabbit", "failure", app=9, slug="coderabbit")]
+        self.assertFalse(self.verdict()[0])  # a finished failing check still blocks
+        Fake.runs = [pending]  # the required one has not succeeded
+        self.assertFalse(self.verdict()[0])
+
+    def test_strict_unfinished_third_party_check_blocks(self):
+        os.environ["REVIEW_REQUIRED_CHECKS"] = "o/r:tests"
+        Fake.rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "tests", "integration_id": 15368}]}}]
+        pending = run("CodeRabbit", "neutral", app=9, slug="coderabbit")
+        pending["status"], pending["conclusion"] = "in_progress", None
+        Fake.runs = [run("tests"), pending]
+        self.assertFalse(g.checks_verdict("o/r", "a" * 40, "main", strict=True)[0])  # carry-over keeps the full rule
+        self.assertTrue(self.verdict()[0])
+
+    def test_unfinished_non_required_actions_run_blocks(self):
+        os.environ["REVIEW_REQUIRED_CHECKS"] = "o/r:tests"
+        Fake.rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "tests", "integration_id": 15368}]}}]
+        lint = run("lint")
+        lint["status"], lint["conclusion"] = "in_progress", None
+        Fake.runs = [run("tests"), lint]
+        self.assertFalse(self.verdict()[0])
+
+    def test_no_required_unfinished_check_blocks(self):
+        pending = run("CodeRabbit", "neutral", app=9, slug="coderabbit")
+        pending["status"], pending["conclusion"] = "in_progress", None
+        Fake.runs = [run("tests"), pending]
+        self.assertFalse(self.verdict()[0])
 
     def test_required_context_with_spaces_and_emoji(self):
         os.environ["REVIEW_REQUIRED_CHECKS"] = "o/r:CI%20/%20Backend o/r:\U0001F4CA%20Quality%20Gates"

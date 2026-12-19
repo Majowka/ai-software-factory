@@ -1,151 +1,193 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="930" viewBox="0 0 1400 930">
-<defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#1F2A44"/></marker></defs>
-<rect width="1400" height="930" fill="#FFFFFF"/>
-<text x="24" y="36" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="26" font-weight="700" fill="#1F2A44">Scenario 3: review of a pull request</text>
-<text x="24" y="58" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="15" font-weight="400" fill="#5B6678">A review or inline comment on an open pull request is handled on the PR branch, and a human still approves the pull request.</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="930" viewBox="0 0 1400 930"><defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#1F2A44"/></marker></defs><rect width="1400" height="930" fill="#FFFFFF"/><text x="24" y="36" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="26" font-weight="700" fill="#1F2A44">Scenario 3: independent review of a pull request</text>
+<text x="24" y="58" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="15" font-weight="400" fill="#5B6678">@ai review on any open pull request (or started by the factory for its own PRs). Read-only: never pushes. Blocker means request changes, otherwise a comment or approve.</text>
 <rect x="20" y="70" width="1360" height="192" rx="16" fill="#F3F4F6" stroke="#C9CED6" stroke-width="1.6"/>
 <text x="36" y="94" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#57606A">GITHUB</text>
-<path d="M20 276 H1380 V684 H1118 V862 H690 V684 H20 Z" fill="#FFF6F6" stroke="#EE0000" stroke-width="2.2" stroke-linejoin="round"/>
-<text x="214" y="298" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#B91C1C">OPENSHIFT CLUSTER</text>
-<rect x="34" y="308" width="1332" height="358" rx="14" fill="#E8F1FB" stroke="#9DBBE3" stroke-width="1.6"/>
-<text x="236" y="329" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#245A9E">namespace: ai-factory  (Tekton)</text>
-<rect x="704" y="704" width="400" height="146" rx="14" fill="#E7F6EC" stroke="#8CCBA3" stroke-width="1.6"/>
-<text x="826" y="724" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#1D7A45">namespace: ai  (GPU nodes)</text>
-<rect x="256" y="704" width="226" height="146" rx="14" fill="#FDF1E7" stroke="#EBB98B" stroke-width="1.6"/>
-<text x="272" y="724" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#B45309">EXTERNAL</text>
+<path d="M20 276 H1380 V684 H1380 V862 H20 Z" fill="#FFF6F6" stroke="#EE0000" stroke-width="2.2" stroke-linejoin="round"/>
+<text x="36" y="298" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#B91C1C">K3S CLUSTER</text>
+<rect x="34" y="308" width="1332" height="366" rx="14" fill="#E8F1FB" stroke="#9DBBE3" stroke-width="1.6"/>
+<text x="236" y="329" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#245A9E">namespace: ai-factory  (Tekton, run-dispatcher, reconcile)</text>
+<rect x="34" y="686" width="1332" height="172" rx="14" fill="#FDF1E7" stroke="#EBB98B" stroke-width="1.6"/>
+<text x="1350" y="852" text-anchor="end" font-family="Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#B45309">ENGINES (hosted APIs and accounts, outside the cluster)</text>
+<g>
 <rect x="50" y="104" width="200" height="128" rx="14" fill="#FFFFFF" stroke="#24292F" stroke-width="2.2"/>
-<g transform="translate(64,118) scale(0.9167)"><circle cx="24" cy="15" r="9" fill="#24292F"/><path d="M6 44 Q6 27 24 27 Q42 27 42 44 Z" fill="#24292F"/></g>
-<text x="120" y="138" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">Member</text>
-<text x="120" y="158" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#5B6678">reviews</text>
-<text x="64" y="188" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F2A44">a pull request</text>
-<text x="64" y="208" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#5B6678">event: pull_request_review</text>
+<g transform="translate(64,116) scale(0.8000)"><circle cx="24" cy="15" r="9" fill="#24292F"/><path d="M6 44 Q6 27 24 27 Q42 27 42 44 Z" fill="#24292F"/></g>
+<text x="112" y="136" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">Member</text>
+<text x="64" y="166" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">comments</text>
+<text x="64" y="184" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#1F2A44">&quot;@ai review&quot; on a PR</text>
+<text x="64" y="202" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">event: issue_comment on a PR</text>
+</g>
+<g>
 <rect x="270" y="104" width="200" height="128" rx="14" fill="#FFFFFF" stroke="#1F9D55" stroke-width="3.4"/>
-<g transform="translate(284,118) scale(0.9167)"><circle cx="24" cy="15" r="9" fill="#1F9D55"/><path d="M6 44 Q6 27 24 27 Q42 27 42 44 Z" fill="#1F9D55"/></g>
-<circle cx="322" cy="156" r="11" fill="#1F9D55" stroke="#FFFFFF" stroke-width="2"/>
-<path d="M316 156 L320 160 L328 151" fill="none" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
-<text x="342" y="138" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">Human</text>
-<text x="342" y="158" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#5B6678">reviewer</text>
-<text x="284" y="192" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F2A44">approves the PR</text>
-<text x="284" y="212" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#5B6678">required before merge</text>
+<g transform="translate(284,116) scale(0.8000)"><circle cx="24" cy="15" r="9" fill="#1F9D55"/><path d="M6 44 Q6 27 24 27 Q42 27 42 44 Z" fill="#1F9D55"/></g>
+<text x="332" y="136" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">Reviewer</text>
+<text x="284" y="166" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">merges where auto-merge</text>
+<text x="284" y="184" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">is off (a person)</text>
+</g>
+<g><title>Short-lived installation tokens; the agent process holds no GitHub credentials.</title>
 <rect x="488" y="104" width="190" height="128" rx="14" fill="#FFFFFF" stroke="#24292F" stroke-width="2.2"/>
-<g transform="translate(502,118) scale(0.8750)"><circle cx="14" cy="24" r="9" fill="none" stroke="#24292F" stroke-width="5"/><path d="M23 24 H44 M36 24 V32 M43 24 V30" fill="none" stroke="#24292F" stroke-width="5" stroke-linecap="round"/></g>
-<text x="554" y="138" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">GitHub App</text>
-<text x="554" y="158" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#5B6678">bot identity</text>
-<text x="502" y="192" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F2A44">installation token</text>
-<text x="502" y="212" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#5B6678">API and git access</text>
-<rect x="702" y="104" width="618" height="128" rx="14" fill="#FFFFFF" stroke="#24292F" stroke-width="2.2"/>
-<g transform="translate(716,114) scale(0.8333)"><circle cx="13" cy="9" r="5.5" fill="none" stroke="#24292F" stroke-width="3.5"/><circle cx="13" cy="39" r="5.5" fill="none" stroke="#24292F" stroke-width="3.5"/><circle cx="35" cy="17" r="5.5" fill="none" stroke="#24292F" stroke-width="3.5"/><path d="M13 15 V33 M35 23 Q35 29 13 31" fill="none" stroke="#24292F" stroke-width="3.5" stroke-linecap="round"/></g>
+<g transform="translate(502,116) scale(0.8000)"><circle cx="14" cy="24" r="9" fill="none" stroke="#24292F" stroke-width="5"/><path d="M23 24 H44 M36 24 V32 M43 24 V30" fill="none" stroke="#24292F" stroke-width="5" stroke-linecap="round"/></g>
+<text x="550" y="136" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">GitHub App</text>
+<text x="502" y="166" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">bot identity</text>
+<text x="502" y="184" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">installation token</text>
+<text x="502" y="202" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">API and git access</text>
+</g>
+<rect x="698" y="104" width="642" height="128" rx="14" fill="#FFFFFF" stroke="#24292F" stroke-width="2.2"/>
+<g transform="translate(714,116) scale(0.9167)"><circle cx="13" cy="9" r="5.5" fill="none" stroke="#24292F" stroke-width="3.5"/><circle cx="13" cy="39" r="5.5" fill="none" stroke="#24292F" stroke-width="3.5"/><circle cx="35" cy="17" r="5.5" fill="none" stroke="#24292F" stroke-width="3.5"/><path d="M13 15 V33 M35 23 Q35 29 13 31" fill="none" stroke="#24292F" stroke-width="3.5" stroke-linecap="round"/></g>
 <text x="770" y="140" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">Repository</text>
-<text x="770" y="160" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#5B6678">pull request conversation</text>
-<rect x="722" y="186" width="172" height="32" rx="16" fill="#F3F4F6" stroke="#C9CED6" stroke-width="1.4"/>
-<text x="808.0" y="207" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F2A44">plan (if change)</text>
-<rect x="902" y="186" width="186" height="32" rx="16" fill="#F3F4F6" stroke="#C9CED6" stroke-width="1.4"/>
-<text x="995.0" y="207" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F2A44">push to PR branch</text>
-<rect x="1108" y="186" width="196" height="32" rx="16" fill="#F3F4F6" stroke="#C9CED6" stroke-width="1.4"/>
-<text x="1206.0" y="207" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F2A44">reply on the PR</text>
-<rect x="60" y="340" width="120" height="112" rx="14" fill="#FFFFFF" stroke="#1E6FD9" stroke-width="2.2"/>
-<g transform="translate(98,350) scale(0.9167)"><circle cx="24" cy="24" r="18" fill="none" stroke="#1E6FD9" stroke-width="3.5"/><ellipse cx="24" cy="24" rx="8" ry="18" fill="none" stroke="#1E6FD9" stroke-width="3"/><path d="M6 24 H42 M9 14 H39 M9 34 H39" fill="none" stroke="#1E6FD9" stroke-width="3"/></g>
-<text x="120" y="416" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1F2A44">Route</text>
-<text x="120" y="436" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">HTTPS</text>
-<rect x="206" y="336" width="226" height="124" rx="14" fill="#FFFFFF" stroke="#1E6FD9" stroke-width="2.2"/>
-<g transform="translate(218,346) scale(0.7500)"><path d="M5 8 H43 L28 26 V41 L20 36 V26 Z" fill="#1E6FD9" stroke="#1E6FD9" stroke-width="2" stroke-linejoin="round"/></g>
-<text x="262" y="369" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1F2A44">EventListener</text>
-<rect x="216" y="394" width="206" height="24" rx="12" fill="#EAF2FF" stroke="#9DBBE3" stroke-width="1.2"/>
-<g transform="translate(222,396) scale(0.4167)"><path d="M24 4 L41 10 V24 Q41 38 24 45 Q7 38 7 24 V10 Z" fill="#1E6FD9"/><path d="M15 24 L22 31 L34 17" fill="none" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/></g>
-<text x="248" y="411" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#1F2A44">github: HMAC signature</text>
-<rect x="216" y="424" width="206" height="28" rx="12" fill="#EAF2FF" stroke="#9DBBE3" stroke-width="1.2"/>
-<g transform="translate(223,429) scale(0.3750)"><path d="M5 8 H43 L28 26 V41 L20 36 V26 Z" fill="#1E6FD9" stroke="#1E6FD9" stroke-width="2" stroke-linejoin="round"/></g>
-<text x="248" y="443" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#1F2A44">CEL: PR open, member</text>
-<rect x="458" y="340" width="112" height="112" rx="14" fill="#FFFFFF" stroke="#1E6FD9" stroke-width="2.2"/>
-<g transform="translate(492,350) scale(0.9167)"><path d="M10 4 H29 L40 15 V44 H10 Z" fill="#1E6FD9"/><path d="M29 4 V15 H40" fill="#FFFFFF" fill-opacity="0.45"/><path d="M16 24 H34 M16 30 H34 M16 36 H27" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/></g>
-<text x="514" y="412" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F2A44">Binding +</text>
-<text x="514" y="430" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F2A44">Template</text>
-<line x1="180" y1="396" x2="202" y2="396" stroke="#1F2A44" stroke-width="3" marker-end="url(#ah)"/>
-<line x1="432" y1="396" x2="454" y2="396" stroke="#1F2A44" stroke-width="3" marker-end="url(#ah)"/>
-<line x1="514" y1="452" x2="514" y2="486" stroke="#1F2A44" stroke-width="3" marker-end="url(#ah)"/>
-<rect x="44" y="484" width="1312" height="184" rx="14" fill="#D8E7FA" stroke="#7FA6DA" stroke-width="1.8"/>
-<text x="60" y="504" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#0F4C9A">PipelineRun: pr-comment-agent</text>
-<rect x="60" y="514" width="190" height="142" rx="14" fill="#FFFFFF" stroke="#9DBBE3" stroke-width="1.8"/>
-<g transform="translate(74,528) scale(0.8333)"><rect x="3" y="7" width="42" height="34" rx="6" fill="#334155"/><path d="M11 18 L19 25 L11 32" fill="none" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><path d="M24 33 H35" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round"/></g>
-<text x="74" y="594" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">print-event</text>
-<text x="74" y="616" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">logs the key facts</text>
-<text x="74" y="634" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">PR, review, author</text>
-<line x1="250" y1="585" x2="274" y2="585" stroke="#0F4C9A" stroke-width="2.4" marker-end="url(#ah)"/>
-<rect x="274" y="514" width="190" height="142" rx="14" fill="#FFFFFF" stroke="#9DBBE3" stroke-width="1.8"/>
-<g transform="translate(288,528) scale(0.8333)"><path d="M24 5 V29 M13 20 L24 31 L35 20" fill="none" stroke="#C2410C" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><path d="M6 34 V42 H42 V34" fill="none" stroke="#C2410C" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></g>
-<text x="288" y="594" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">fetch-skills</text>
-<text x="288" y="616" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">oras pull</text>
-<text x="288" y="634" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">skills + subagents</text>
-<line x1="464" y1="585" x2="488" y2="585" stroke="#0F4C9A" stroke-width="2.4" marker-end="url(#ah)"/>
-<rect x="488" y="514" width="190" height="142" rx="14" fill="#FFFFFF" stroke="#9DBBE3" stroke-width="1.8"/>
-<g transform="translate(502,528) scale(0.8333)"><circle cx="13" cy="9" r="5.5" fill="none" stroke="#24292F" stroke-width="3.5"/><circle cx="13" cy="39" r="5.5" fill="none" stroke="#24292F" stroke-width="3.5"/><circle cx="35" cy="17" r="5.5" fill="none" stroke="#24292F" stroke-width="3.5"/><path d="M13 15 V33 M35 23 Q35 29 13 31" fill="none" stroke="#24292F" stroke-width="3.5" stroke-linecap="round"/></g>
-<text x="502" y="594" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">prepare</text>
-<text x="502" y="616" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">App token, PR check</text>
-<text x="502" y="634" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">conversation, PR branch</text>
-<line x1="678" y1="585" x2="702" y2="585" stroke="#0F4C9A" stroke-width="2.4" marker-end="url(#ah)"/>
-<rect x="702" y="514" width="190" height="142" rx="14" fill="#FFFFFF" stroke="#F59E0B" stroke-width="3.2"/>
-<g transform="translate(716,528) scale(0.8333)"><rect x="5" y="5" width="38" height="38" rx="7" fill="#B45309"/><path d="M12 16 L15 19 L20 13 M12 26 L15 29 L20 23 M12 36 L15 39 L20 33" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><path d="M26 16 H37 M26 26 H37 M26 36 H37" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/></g>
-<text x="716" y="594" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">plan</text>
-<text x="716" y="616" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">checklist if a change</text>
-<text x="716" y="634" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">none for a question</text>
-<g transform="translate(814,526) scale(0.6250)"><rect x="0" y="0" width="48" height="48" rx="11" fill="#211E1E"/><path d="M12 10 H36 V38 H12 Z M19 17 V31 H29 V17 Z" fill="#FFFFFF" fill-rule="evenodd"/><rect x="19" y="24" width="10" height="7" fill="#9B9B9B"/></g>
-<g transform="translate(850,526) scale(0.6250)" opacity="0.45"><rect x="0" y="0" width="48" height="48" rx="11" fill="#D97757"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(0 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(40 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(80 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(120 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(160 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(200 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(240 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(280 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(320 24 24)"/></g>
-<line x1="892" y1="585" x2="916" y2="585" stroke="#0F4C9A" stroke-width="2.4" marker-end="url(#ah)"/>
-<rect x="916" y="514" width="190" height="142" rx="14" fill="#FFFFFF" stroke="#F59E0B" stroke-width="3.2"/>
-<g transform="translate(930,528) scale(0.8333)"><rect x="21" y="2" width="6" height="9" rx="2" fill="#B45309" transform="rotate(0 24 24)"/><rect x="21" y="2" width="6" height="9" rx="2" fill="#B45309" transform="rotate(45 24 24)"/><rect x="21" y="2" width="6" height="9" rx="2" fill="#B45309" transform="rotate(90 24 24)"/><rect x="21" y="2" width="6" height="9" rx="2" fill="#B45309" transform="rotate(135 24 24)"/><rect x="21" y="2" width="6" height="9" rx="2" fill="#B45309" transform="rotate(180 24 24)"/><rect x="21" y="2" width="6" height="9" rx="2" fill="#B45309" transform="rotate(225 24 24)"/><rect x="21" y="2" width="6" height="9" rx="2" fill="#B45309" transform="rotate(270 24 24)"/><rect x="21" y="2" width="6" height="9" rx="2" fill="#B45309" transform="rotate(315 24 24)"/><circle cx="24" cy="24" r="13" fill="#B45309"/><circle cx="24" cy="24" r="5.5" fill="#FFFFFF"/></g>
-<text x="930" y="594" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">agent</text>
-<text x="930" y="616" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">implements or answers</text>
-<text x="930" y="634" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">no GitHub credentials</text>
-<g transform="translate(1028,526) scale(0.6250)"><rect x="0" y="0" width="48" height="48" rx="11" fill="#211E1E"/><path d="M12 10 H36 V38 H12 Z M19 17 V31 H29 V17 Z" fill="#FFFFFF" fill-rule="evenodd"/><rect x="19" y="24" width="10" height="7" fill="#9B9B9B"/></g>
-<g transform="translate(1064,526) scale(0.6250)" opacity="0.45"><rect x="0" y="0" width="48" height="48" rx="11" fill="#D97757"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(0 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(40 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(80 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(120 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(160 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(200 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(240 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(280 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(320 24 24)"/></g>
-<line x1="1106" y1="585" x2="1130" y2="585" stroke="#0F4C9A" stroke-width="2.4" marker-end="url(#ah)"/>
-<rect x="1130" y="514" width="190" height="142" rx="14" fill="#FFFFFF" stroke="#9DBBE3" stroke-width="1.8"/>
-<g transform="translate(1144,528) scale(0.8333)"><path d="M24 31 V7 M13 16 L24 5 L35 16" fill="none" stroke="#24292F" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><path d="M6 34 V42 H42 V34" fill="none" stroke="#24292F" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></g>
-<text x="1144" y="594" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">publish</text>
-<text x="1144" y="616" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">push to PR branch</text>
-<text x="1144" y="634" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">fresh token, reply</text>
-<g transform="translate(1066,614) scale(0.5417)"><rect x="9" y="21" width="30" height="22" rx="5" fill="#B45309"/><path d="M15 21 V15 Q15 6 24 6 Q33 6 33 15 V21" fill="none" stroke="#B45309" stroke-width="5"/><circle cx="24" cy="32" r="3.5" fill="#FFFFFF"/></g>
-<rect x="274" y="738" width="190" height="98" rx="14" fill="#FFFFFF" stroke="#C2410C" stroke-width="2.2"/>
-<g transform="translate(288,752) scale(0.8333)"><path d="M24 3 L43 13 V35 L24 45 L5 35 V13 Z" fill="#C2410C"/><path d="M5 13 L24 23 L43 13 M24 23 V45" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linejoin="round"/></g>
-<text x="338" y="774" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">Quay.io</text>
-<text x="288" y="808" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#5B6678">skills OCI artifact</text>
-<line x1="369" y1="656" x2="369" y2="736" stroke="#1F2A44" stroke-width="3" marker-end="url(#ah)" marker-start="url(#ah)"/>
-<rect x="724" y="738" width="360" height="98" rx="14" fill="#FFFFFF" stroke="#1F9D55" stroke-width="2.2"/>
-<g transform="translate(738,752) scale(0.9167)"><path d="M16 3 V11 M16 37 V45 M3 16 H11 M37 16 H45" stroke="#1F9D55" stroke-width="3.5" stroke-linecap="round"/><path d="M24 3 V11 M24 37 V45 M3 24 H11 M37 24 H45" stroke="#1F9D55" stroke-width="3.5" stroke-linecap="round"/><path d="M32 3 V11 M32 37 V45 M3 32 H11 M37 32 H45" stroke="#1F9D55" stroke-width="3.5" stroke-linecap="round"/><rect x="10" y="10" width="28" height="28" rx="5" fill="#1F9D55"/><rect x="17" y="17" width="14" height="14" rx="2" fill="#FFFFFF" fill-opacity="0.85"/></g>
-<text x="796" y="772" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">vLLM  ·  Qwen3.8 Flash</text>
-<text x="796" y="792" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#5B6678">OpenAI-compatible API, :8000</text>
-<text x="796" y="812" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#5B6678">tool calling enabled</text>
-<line x1="797" y1="656" x2="797" y2="736" stroke="#1F9D55" stroke-width="3" marker-end="url(#ah)" marker-start="url(#ah)"/>
-<line x1="1011" y1="656" x2="1011" y2="736" stroke="#1F9D55" stroke-width="3" marker-end="url(#ah)" marker-start="url(#ah)"/>
-<line x1="120" y1="232" x2="120" y2="338" stroke="#1F2A44" stroke-width="3" marker-end="url(#ah)"/>
-<line x1="583" y1="514" x2="583" y2="234" stroke="#1F2A44" stroke-width="3" marker-end="url(#ah)" marker-start="url(#ah)"/>
-<line x1="797" y1="514" x2="797" y2="220" stroke="#1F2A44" stroke-width="3" marker-end="url(#ah)"/>
-<line x1="1225" y1="514" x2="1225" y2="220" stroke="#1F2A44" stroke-width="3" marker-end="url(#ah)"/>
-<path d="M995 104 V88 H370 V102" fill="none" stroke="#1F9D55" stroke-width="3.4" marker-end="url(#ah)"/>
-<circle cx="104" cy="262" r="14" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"/><text x="104" y="267" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">1</text>
-<text x="126" y="267" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F2A44">webhook</text>
-<circle cx="440" cy="340" r="14" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"/><text x="440" y="345" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">2</text>
-<circle cx="496" cy="470" r="14" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"/><text x="496" y="475" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">3</text>
-<text x="476" y="475" text-anchor="end" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F2A44">creates PipelineRun</text>
-<circle cx="369" cy="694" r="14" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"/><text x="369" y="699" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">4</text>
-<text x="389" y="699" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F2A44">pulls skills</text>
-<circle cx="583" cy="400" r="14" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"/><text x="583" y="405" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">5</text>
-<text x="603" y="405" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F2A44">token, clone</text>
-<circle cx="797" cy="694" r="14" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"/><text x="797" y="699" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">6</text>
-<text x="817" y="699" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F2A44">plan with the model</text>
-<circle cx="797" cy="400" r="14" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"/><text x="797" y="405" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">7</text>
-<text x="817" y="405" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F2A44">plan comment</text>
-<circle cx="1011" cy="694" r="14" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"/><text x="1011" y="699" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">8</text>
-<text x="1031" y="699" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F2A44">implement</text>
-<circle cx="1225" cy="400" r="14" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"/><text x="1225" y="405" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">9</text>
-<text x="1245" y="405" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F2A44">push, reply</text>
-<rect x="560" y="76" width="236" height="24" rx="12" fill="#F3F4F6" stroke="none" stroke-width="0"/>
-<circle cx="560" cy="88" r="14" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"/><text x="560" y="93" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">10</text>
-<text x="584" y="93" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1D7A45">human approves, then merge</text>
-<rect x="20" y="874" width="1360" height="46" rx="12" fill="#FFFFFF" stroke="#C9CED6" stroke-width="1.4"/>
-<g transform="translate(36,882) scale(0.6250)"><rect x="0" y="0" width="48" height="48" rx="11" fill="#211E1E"/><path d="M12 10 H36 V38 H12 Z M19 17 V31 H29 V17 Z" fill="#FFFFFF" fill-rule="evenodd"/><rect x="19" y="24" width="10" height="7" fill="#9B9B9B"/></g>
-<text x="76" y="903" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#1F2A44">OpenCode</text>
-<g transform="translate(170,882) scale(0.6250)" opacity="0.45"><rect x="0" y="0" width="48" height="48" rx="11" fill="#D97757"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(0 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(40 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(80 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(120 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(160 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(200 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(240 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(280 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(320 24 24)"/></g>
-<text x="210" y="903" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#5B6678">Claude Code (optional)</text>
-<text x="398" y="903" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#5B6678">The coding agent runs in the highlighted steps (plan, agent). Image: Dockerfile.opencode or Dockerfile.</text>
-</svg>
+<text x="770" y="160" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#5B6678">issues, pull requests, labels ai:*</text>
+<g>
+<rect x="714" y="186" width="72" height="30" rx="15" fill="#F3F4F6" stroke="#C9CED6" stroke-width="1.4"/>
+<text x="750.0" y="206" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#1F2A44">review</text>
+</g>
+<g>
+<rect x="794" y="186" width="136" height="30" rx="15" fill="#F3F4F6" stroke="#C9CED6" stroke-width="1.4"/>
+<text x="862.0" y="206" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#1F2A44">inline comments</text>
+</g>
+<g>
+<rect x="938" y="186" width="79" height="30" rx="15" fill="#F3F4F6" stroke="#C9CED6" stroke-width="1.4"/>
+<text x="977.5" y="206" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#1F2A44">approve</text>
+</g>
+<g>
+<rect x="1025" y="186" width="101" height="30" rx="15" fill="#F3F4F6" stroke="#C9CED6" stroke-width="1.4"/>
+<text x="1075.5" y="206" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#1F2A44">auto-merge</text>
+</g>
+<g><a href="https://github.com/Majowka/ai-software-factory/blob/master/docs/k3s-migration-todo.md" target="_blank"><title>Worker github-openbot-relay forwards only repositories in FACTORY_REPO_IDS; cloudflared in k3s carries the webhook in.</title>
+<rect x="60" y="344" width="240" height="84" rx="14" fill="#FFFFFF" stroke="#1E6FD9" stroke-width="2.2"/>
+<g transform="translate(74,356) scale(0.8000)"><circle cx="24" cy="24" r="18" fill="none" stroke="#1E6FD9" stroke-width="3.5"/><ellipse cx="24" cy="24" rx="8" ry="18" fill="none" stroke="#1E6FD9" stroke-width="3"/><path d="M6 24 H42 M9 14 H39 M9 34 H39" fill="none" stroke="#1E6FD9" stroke-width="3"/></g>
+<text x="122" y="376" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">Cloudflare relay</text>
+<text x="74" y="400" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">Worker + tunnel to k3s</text>
+<text x="74" y="418" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">FACTORY_REPO_IDS filter</text>
+</a></g>
+<g><a href="https://github.com/Majowka/ai-software-factory/blob/master/tekton/eventlistener-new-issue.yaml" target="_blank"><title>Tekton Triggers EventListener: signature check and CEL filter, then TriggerBinding and TriggerTemplate create the PipelineRun.</title>
+<rect x="350" y="344" width="270" height="84" rx="14" fill="#FFFFFF" stroke="#1E6FD9" stroke-width="2.2"/>
+<g transform="translate(364,356) scale(0.8000)"><path d="M5 8 H43 L28 26 V41 L20 36 V26 Z" fill="#1E6FD9" stroke="#1E6FD9" stroke-width="2" stroke-linejoin="round"/></g>
+<text x="412" y="376" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">EventListener</text>
+<text x="364" y="400" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">github: HMAC signature</text>
+<text x="364" y="418" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">CEL: @ai review, PR open, write access</text>
+</a></g>
+<g><a href="https://github.com/Majowka/ai-software-factory/blob/master/tekton/deployment-run-dispatcher.yaml" target="_blank"><title>Deployment run-dispatcher: FIFO queue, slots per engine, Leases, resume after transient failures; reconcile mirrors ai:* labels every 60 s.</title>
+<rect x="670" y="344" width="330" height="84" rx="14" fill="#FFFFFF" stroke="#1E6FD9" stroke-width="2.2"/>
+<g transform="translate(684,356) scale(0.8000)"><rect x="6" y="8" width="36" height="8" rx="3" fill="#1E6FD9"/><rect x="6" y="20" width="36" height="8" rx="3" fill="#1E6FD9" fill-opacity="0.7"/><rect x="6" y="32" width="36" height="8" rx="3" fill="#1E6FD9" fill-opacity="0.4"/></g>
+<text x="732" y="376" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">run-dispatcher</text>
+<text x="684" y="400" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">PipelineRun is held (pending), FIFO,</text>
+<text x="684" y="418" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">released when an engine slot is free</text>
+</a></g>
+<rect x="50" y="452" width="1300" height="208" rx="14" fill="#FFFFFF" stroke="#1E6FD9" stroke-width="2" stroke-dasharray="6 4"/>
+<text x="64" y="474" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#0F4C9A">PipelineRun: pr-review-agent</text>
+<a href="https://github.com/Majowka/ai-software-factory/blob/master/tekton/task-authorize-author.yaml" target="_blank"><g><title>authorize-author: write, maintain or admin permission through the App API (or the App itself).</title>
+<rect x="66" y="492" width="242" height="150" rx="14" fill="#FFFFFF" stroke="#1E6FD9" stroke-width="2.2" fill-opacity="1"/>
+<g transform="translate(76,502) scale(0.6200)"><path d="M24 3 L42 10 V24 Q42 38 24 45 Q6 38 6 24 V10 Z" fill="#1E6FD9"/><path d="M15 24 L22 31 L34 17" fill="none" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/></g>
+<text x="116" y="526" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1F2A44">authorize</text>
+<text x="76" y="556" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">write access of</text>
+<text x="76" y="573" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">the author, else the</text>
+<text x="76" y="590" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">run ends silently</text>
+</g></a>
+<a href="https://github.com/Majowka/ai-software-factory/blob/master/tekton/pipeline-pr-review-agent.yaml" target="_blank"><g><title>Fresh clone with only the linked issue, the diff and the CI state: no plan or notes of the implementing agent.</title>
+<rect x="322" y="492" width="242" height="150" rx="14" fill="#FFFFFF" stroke="#1E6FD9" stroke-width="2.2" fill-opacity="1"/>
+<g transform="translate(332,502) scale(0.6200)"><circle cx="24" cy="24" r="8" fill="none" stroke="#1E6FD9" stroke-width="4"/><path d="M24 4 V12 M24 36 V44 M4 24 H12 M36 24 H44 M10 10 L16 16 M32 32 L38 38 M38 10 L32 16 M16 32 L10 38" stroke="#1E6FD9" stroke-width="4" stroke-linecap="round"/></g>
+<text x="372" y="526" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1F2A44">prepare</text>
+<text x="332" y="556" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">fresh clone of the PR,</text>
+<text x="332" y="573" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">diff, CI state,</text>
+<text x="332" y="590" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">linked issue only</text>
+</g></a>
+<path d="M308 567 H322" fill="none" stroke="#1F2A44" stroke-width="2.5" marker-end="url(#ah)"/>
+<a href="https://github.com/Majowka/ai-software-factory/blob/master/tekton/pipeline-pr-review-agent.yaml" target="_blank"><g><title>Read-only review. Engine other than the IMPLEMENT task&#x27;s; Haiku for size S on Claude, Sonnet for M/L.</title>
+<rect x="579" y="492" width="242" height="150" rx="14" fill="#FFFFFF" stroke="#EA580C" stroke-width="3.4" fill-opacity="1"/>
+<g transform="translate(589,502) scale(0.6200)"><path d="M16 3 V11 M16 37 V45 M24 3 V11 M24 37 V45 M32 3 V11 M32 37 V45 M3 16 H11 M37 16 H45 M3 24 H11 M37 24 H45 M3 32 H11 M37 32 H45" stroke="#EA580C" stroke-width="3.5" stroke-linecap="round"/><rect x="10" y="10" width="28" height="28" rx="5" fill="#EA580C"/><rect x="17" y="17" width="14" height="14" rx="2" fill="#FFFFFF" fill-opacity="0.85"/></g>
+<text x="629" y="526" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1F2A44">review</text>
+<text x="589" y="556" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">code-review skill on the</text>
+<text x="589" y="573" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">engine other than the</text>
+<text x="589" y="590" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">implementer</text>
+</g></a>
+<path d="M565 567 H579" fill="none" stroke="#1F2A44" stroke-width="2.5" marker-end="url(#ah)"/>
+<a href="https://github.com/Majowka/ai-software-factory/blob/master/agents/agent-config/review-publish.sh" target="_blank"><g><title>review-publish.sh: verdict, approve gate (REVIEW_APPROVE_REPOS), auto-merge on only in AUTO_MERGE_REPOS.</title>
+<rect x="835" y="492" width="242" height="150" rx="14" fill="#FFFFFF" stroke="#1E6FD9" stroke-width="2.2" fill-opacity="1"/>
+<g transform="translate(845,502) scale(0.6200)"><path d="M24 3 L42 10 V24 Q42 38 24 45 Q6 38 6 24 V10 Z" fill="#1E6FD9"/><path d="M15 24 L22 31 L34 17" fill="none" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/></g>
+<text x="885" y="526" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1F2A44">publish</text>
+<text x="845" y="556" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">one PR review, inline</text>
+<text x="845" y="573" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">comments quote the line,</text>
+<text x="845" y="590" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">approve gate</text>
+</g></a>
+<path d="M821 567 H835" fill="none" stroke="#1F2A44" stroke-width="2.5" marker-end="url(#ah)"/>
+<a href="https://github.com/Majowka/ai-software-factory/blob/master/tekton/task-record-run.yaml" target="_blank"><g><title>record-run writes the run log entry; report-failure comments on failure and marks a resumable cause.</title>
+<rect x="1092" y="492" width="242" height="150" rx="14" fill="#FFFFFF" stroke="#1E6FD9" stroke-width="2.2" fill-opacity="1"/>
+<g transform="translate(1102,502) scale(0.6200)"><circle cx="24" cy="24" r="18" fill="none" stroke="#1E6FD9" stroke-width="3.5"/><path d="M24 12 V24 L32 29" fill="none" stroke="#1E6FD9" stroke-width="3.5" stroke-linecap="round"/></g>
+<text x="1142" y="526" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1F2A44">record-run</text>
+<text x="1102" y="556" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">run log, cost, time</text>
+<text x="1102" y="573" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">report-failure runs</text>
+<text x="1102" y="590" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">when a run fails</text>
+</g></a>
+<path d="M1078 567 H1092" fill="none" stroke="#1F2A44" stroke-width="2.5" marker-end="url(#ah)"/>
+<g><a href="https://github.com/Majowka/ai-software-factory/blob/master/agents/agent-config/routing.env" target="_blank"><title>claude-api: Haiku for S, Sonnet for M and L / claude-api spend soft mark at 50%</title>
+<rect x="40" y="722" width="310" height="116" rx="14" fill="#FFFFFF" stroke="#D97757" stroke-width="3.4"/>
+<g transform="translate(54,734) scale(0.8000)"><path d="M16 3 V11 M16 37 V45 M24 3 V11 M24 37 V45 M32 3 V11 M32 37 V45 M3 16 H11 M37 16 H45 M3 24 H11 M37 24 H45 M3 32 H11 M37 32 H45" stroke="#D97757" stroke-width="3.5" stroke-linecap="round"/><rect x="10" y="10" width="28" height="28" rx="5" fill="#D97757"/><rect x="17" y="17" width="14" height="14" rx="2" fill="#FFFFFF" fill-opacity="0.85"/></g>
+<text x="102" y="754" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">claude-api</text>
+<text x="54" y="784" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">Haiku for S, Sonnet for M and L</text>
+<text x="54" y="802" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">claude-api spend soft mark at 50%</text>
+</a></g>
+<g><a href="https://github.com/Majowka/ai-software-factory/blob/master/agents/agent-config/routing.env" target="_blank"><title>OpenCode Go: OpenCode reviews when Claude implemented / (AUTO_REVIEW_ENGINE_FOR_CLAUDE)</title>
+<rect x="370" y="722" width="310" height="116" rx="14" fill="#FFFFFF" stroke="#24292F" stroke-width="3.4"/>
+<g transform="translate(384,734) scale(0.8000)"><path d="M16 3 V11 M16 37 V45 M24 3 V11 M24 37 V45 M32 3 V11 M32 37 V45 M3 16 H11 M37 16 H45 M3 24 H11 M37 24 H45 M3 32 H11 M37 32 H45" stroke="#24292F" stroke-width="3.5" stroke-linecap="round"/><rect x="10" y="10" width="28" height="28" rx="5" fill="#24292F"/><rect x="17" y="17" width="14" height="14" rx="2" fill="#FFFFFF" fill-opacity="0.85"/></g>
+<text x="432" y="754" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">OpenCode Go</text>
+<text x="384" y="784" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">OpenCode reviews when Claude implemented</text>
+<text x="384" y="802" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">(AUTO_REVIEW_ENGINE_FOR_CLAUDE)</text>
+</a></g>
+<g opacity="0.5"><a href="https://github.com/Majowka/ai-software-factory/blob/master/agents/agent-config/free-egress-routing.sh" target="_blank"><title>OpenCode Free: size S/M on mesh-manager, cap 360/600/900 s / per-IP quota; cap or refusal: Haiku</title>
+<rect x="700" y="722" width="310" height="116" rx="14" fill="#FFFFFF" stroke="#1F9D55" stroke-width="2.2"/>
+<g transform="translate(714,734) scale(0.8000)"><path d="M16 3 V11 M16 37 V45 M24 3 V11 M24 37 V45 M32 3 V11 M32 37 V45 M3 16 H11 M37 16 H45 M3 24 H11 M37 24 H45 M3 32 H11 M37 32 H45" stroke="#1F9D55" stroke-width="3.5" stroke-linecap="round"/><rect x="10" y="10" width="28" height="28" rx="5" fill="#1F9D55"/><rect x="17" y="17" width="14" height="14" rx="2" fill="#FFFFFF" fill-opacity="0.85"/></g>
+<text x="762" y="754" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">OpenCode Free</text>
+<text x="714" y="784" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">size S/M on mesh-manager, cap 360/600/900 s</text>
+<text x="714" y="802" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">per-IP quota; cap or refusal: Haiku</text>
+</a></g>
+<g><a href="https://github.com/Majowka/ai-software-factory/blob/master/agents/agent-config/routing.env" target="_blank"><title>agy (last resort): review weight 0.8 (not default) / used when Claude is above mix threshold</title>
+<rect x="1030" y="722" width="310" height="116" rx="14" fill="#FFFFFF" stroke="#7C3AED" stroke-width="3.4"/>
+<g transform="translate(1044,734) scale(0.8000)"><path d="M16 3 V11 M16 37 V45 M24 3 V11 M24 37 V45 M32 3 V11 M32 37 V45 M3 16 H11 M37 16 H45 M3 24 H11 M37 24 H45 M3 32 H11 M37 32 H45" stroke="#7C3AED" stroke-width="3.5" stroke-linecap="round"/><rect x="10" y="10" width="28" height="28" rx="5" fill="#7C3AED"/><rect x="17" y="17" width="14" height="14" rx="2" fill="#FFFFFF" fill-opacity="0.85"/></g>
+<text x="1092" y="754" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2A44">agy (last resort)</text>
+<text x="1044" y="784" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">review weight 0.8 (not default)</text>
+<text x="1044" y="802" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#5B6678">used when Claude is above mix threshold</text>
+</a></g>
+<path d="M150 232 V342" fill="none" stroke="#1F2A44" stroke-width="3" marker-end="url(#ah)"/>
+<circle cx="150" cy="300" r="14" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"/>
+<text x="150" y="305" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">1</text>
+<text x="172" y="305" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F2A44">webhook</text>
+<path d="M300 386 H350" fill="none" stroke="#1F2A44" stroke-width="3" marker-end="url(#ah)"/>
+<circle cx="325" cy="386" r="14" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"/>
+<text x="325" y="391" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">2</text>
+<path d="M620 386 H670" fill="none" stroke="#1F2A44" stroke-width="3" marker-end="url(#ah)"/>
+<circle cx="645" cy="386" r="14" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"/>
+<text x="645" y="391" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">3</text>
+<path d="M835 428 V452" fill="none" stroke="#1F2A44" stroke-width="3" marker-end="url(#ah)"/>
+<circle cx="835" cy="440" r="14" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"/>
+<text x="835" y="445" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">4</text>
+<text x="857" y="445" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F2A44">released</text>
+<path d="M700 642 V660 H155 V720" fill="none" stroke="#D97757" stroke-width="3" marker-end="url(#ah)" marker-start="url(#ah)"/>
+<circle cx="155" cy="702" r="14" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"/>
+<text x="155" y="707" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">5</text>
+<text x="175" y="707" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F2A44">review (Haiku S, Sonnet M/L)</text>
+<path d="M700 642 V668 H1185 V720" fill="none" stroke="#7C3AED" stroke-width="3" marker-end="url(#ah)" marker-start="url(#ah)"/>
+<circle cx="1185" cy="702" r="14" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"/>
+<text x="1185" y="707" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">6</text>
+<text x="1205" y="707" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F2A44">or agy / OpenCode</text>
+<path d="M956 492 V482 H1030 V234" fill="none" stroke="#1F9D55" stroke-width="3" marker-end="url(#ah)"/>
+<circle cx="1030" cy="252" r="14" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"/>
+<text x="1030" y="257" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">7</text>
+<text x="1048" y="252" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F2A44">review + inline comments</text>
+<path d="M956 492 V470 H1290 V234" fill="none" stroke="#1F9D55" stroke-width="3" marker-end="url(#ah)"/>
+<circle cx="1290" cy="252" r="14" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"/>
+<text x="1290" y="257" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">8</text>
+<text x="1272" y="252" text-anchor="end" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F2A44">verdict</text>
+<rect x="560" y="76" width="447" height="24" rx="12" fill="#F3F4F6" stroke="none" stroke-width="0"/>
+<circle cx="560" cy="88" r="14" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"/>
+<text x="560" y="93" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">9</text>
+<text x="584" y="93" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1D7A45">approve in REVIEW_APPROVE_REPOS, auto-merge: gitops, asf</text>
+<path d="M1000 104 V88 H1013" fill="none" stroke="#1F9D55" stroke-width="3.4" marker-end="url(#ah)"/>
+<rect x="20" y="874" width="1360" height="46" rx="12" fill="#FFFFFF" stroke="#C9CED6" stroke-width="1.6"/>
+<text x="36" y="903" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#5B6678">A new review supersedes the previous one of the factory. A remark whose quote is not on that line cannot block. Source: tekton/pipeline-pr-review-agent.yaml, review.env.</text>
+<text x="36" y="903" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="1" font-weight="400" fill="#5B6678"></text><circle r="6" fill="#EE0000" stroke="#FFFFFF" stroke-width="1.5" opacity="0"><animateMotion dur="10.4s" repeatCount="indefinite" path="M150 232 V342" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.0000;0.1250;1"/><animate attributeName="opacity" dur="10.4s" repeatCount="indefinite" calcMode="discrete" values="0;1;0;0" keyTimes="0;0.0000;0.1250;1"/></circle>
+<circle r="6" fill="#EE0000" stroke="#FFFFFF" stroke-width="1.5" opacity="0"><animateMotion dur="10.4s" repeatCount="indefinite" path="M300 386 H350" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.1250;0.2500;1"/><animate attributeName="opacity" dur="10.4s" repeatCount="indefinite" calcMode="discrete" values="0;1;0;0" keyTimes="0;0.1250;0.2500;1"/></circle>
+<circle r="6" fill="#EE0000" stroke="#FFFFFF" stroke-width="1.5" opacity="0"><animateMotion dur="10.4s" repeatCount="indefinite" path="M620 386 H670" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.2500;0.3750;1"/><animate attributeName="opacity" dur="10.4s" repeatCount="indefinite" calcMode="discrete" values="0;1;0;0" keyTimes="0;0.2500;0.3750;1"/></circle>
+<circle r="6" fill="#EE0000" stroke="#FFFFFF" stroke-width="1.5" opacity="0"><animateMotion dur="10.4s" repeatCount="indefinite" path="M835 428 V452" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.3750;0.5000;1"/><animate attributeName="opacity" dur="10.4s" repeatCount="indefinite" calcMode="discrete" values="0;1;0;0" keyTimes="0;0.3750;0.5000;1"/></circle>
+<circle r="6" fill="#EE0000" stroke="#FFFFFF" stroke-width="1.5" opacity="0"><animateMotion dur="10.4s" repeatCount="indefinite" path="M700 642 V660 H155 V720" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.5000;0.6250;1"/><animate attributeName="opacity" dur="10.4s" repeatCount="indefinite" calcMode="discrete" values="0;1;0;0" keyTimes="0;0.5000;0.6250;1"/></circle>
+<circle r="6" fill="#EE0000" stroke="#FFFFFF" stroke-width="1.5" opacity="0"><animateMotion dur="10.4s" repeatCount="indefinite" path="M700 642 V668 H1185 V720" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.6250;0.7500;1"/><animate attributeName="opacity" dur="10.4s" repeatCount="indefinite" calcMode="discrete" values="0;1;0;0" keyTimes="0;0.6250;0.7500;1"/></circle>
+<circle r="6" fill="#EE0000" stroke="#FFFFFF" stroke-width="1.5" opacity="0"><animateMotion dur="10.4s" repeatCount="indefinite" path="M956 492 V482 H1030 V234" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.7500;0.8750;1"/><animate attributeName="opacity" dur="10.4s" repeatCount="indefinite" calcMode="discrete" values="0;1;0;0" keyTimes="0;0.7500;0.8750;1"/></circle>
+<circle r="6" fill="#EE0000" stroke="#FFFFFF" stroke-width="1.5" opacity="0"><animateMotion dur="10.4s" repeatCount="indefinite" path="M956 492 V470 H1290 V234" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.8750;1.0000;1"/><animate attributeName="opacity" dur="10.4s" repeatCount="indefinite" calcMode="discrete" values="0;1;0;0" keyTimes="0;0.8750;1.0000;1"/></circle></svg>
