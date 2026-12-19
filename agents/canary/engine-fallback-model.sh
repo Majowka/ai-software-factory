@@ -3,7 +3,7 @@
 # code so a test can compare the two. It reads the same settings of routing.env as the dispatcher (AGENT_ENGINE_DEFAULT, LLM_QUOTA_FALLBACK,
 # CLAUDE_API_FALLBACK, LLM_LAST_RESORT, LLM_FREE_LAST_RESORT, LLM_SLOTS_*). Production order: OpenCode Go (default) -> Claude Max (fallback) ->
 # claude-api (CLAUDE_API_FALLBACK=on) -> agy (last resort; usable while one of its two pools, agy-gemini / agy-claude, is not used up) -> OpenCode free
-# (only code-writing runs of FREE_DEFAULT_REPOS).
+# (only fix and ci-fix runs on pull requests of FREE_DEFAULT_REPOS).
 # Sourced by agents/tests/engine-block-matrix-test.sh (stubbed cluster) and agents/canary/engine-fallback-canary.sh (live cluster, isolated namespace).
 
 # ef_has "<space separated list>" word

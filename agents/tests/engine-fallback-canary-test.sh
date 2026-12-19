@@ -22,7 +22,7 @@ if [ -f "$FAKE/runs.json" ] && jq -e '[.items[].metadata.name] | index("issue-ag
 fi
 case "$eng" in
   none) echo "$(date -u +%FT%TZ) LLM: opencode used up, no usable fallback"; names="" ;;
-  opencode-free) echo "$(date -u +%FT%TZ) LLM: opencode used up, on opencode-free: at most $cap slots in use (only code-writing runs of Majowka/mesh-manager; plan, review and triage wait)"; names="issue-agent-sim-code pr-comment-agent-sim-fix" ;;
+  opencode-free) echo "$(date -u +%FT%TZ) LLM: opencode used up, on opencode-free: at most $cap slots in use (only fix and ci-fix runs on pull requests; issue runs (they need a plan), review and triage wait)"; names="pr-comment-agent-sim-fix" ;;
   default) names="issue-agent-sim-code pr-comment-agent-sim-fix issue-agent-sim-other pr-review-agent-sim-review" ;;
   *) echo "$(date -u +%FT%TZ) LLM: opencode used up, on $eng: at most $cap slots in use"; names="$(echo pr-review-agent-sim-review issue-agent-sim-code pr-comment-agent-sim-fix issue-agent-sim-other | tr ' ' '\n' | head -n "$(ef_starts "$cap" "${MAX_ACTIVE:-6}" "${REVIEW_LANE:-0}")" | tr '\n' ' ')" ;;
 esac
