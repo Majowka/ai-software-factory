@@ -78,11 +78,20 @@ kapi() {
 # App JWT (10 minutes) from gh-app-token.sh in agent-config
 jwt=""
 gh_jwt() { jwt="$(GH_APP_JWT_ONLY=1 bash "${GH_TOKEN_SCRIPT:-/config/gh-app-token.sh}")" && [ -n "$jwt" ]; }
+# curl_bearer TOKEN [curl args]: curl with the Authorization header read from a 0600 temp file (-H @file), so the token never
+# shows in the process list (argv); the file is removed right after the call. printf is a builtin: no argv either.
+curl_bearer() {
+  local _t="$1" _hf _rc; shift
+  _hf="$(umask 077; mktemp)" || return 1
+  printf 'Authorization: Bearer %s\n' "$_t" > "$_hf"
+  curl -H @"$_hf" "$@"; _rc=$?
+  rm -f "$_hf"; return "$_rc"
+}
 # gapi METHOD URL OUTFILE HEADERFILE: prints the HTTP code
 gapi() {
   local code
   : > "$4"
-  code="$(curl -sS --connect-timeout 10 --max-time 30 -H "Authorization: Bearer ${jwt}" -H 'Accept: application/vnd.github+json' \
+  code="$(curl_bearer "$jwt" -sS --connect-timeout 10 --max-time 30 -H 'Accept: application/vnd.github+json' \
     -H 'X-GitHub-Api-Version: 2022-11-28' -X "$1" -D "$4" -o "$3" -w '%{http_code}' "$2" 2>/dev/null)" || true
   echo "${code:-000}"
 }

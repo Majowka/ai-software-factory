@@ -49,12 +49,21 @@ gh_token() {
     token_at="$(date +%s)"
   fi
 }
+# curl_bearer TOKEN [curl args]: curl with the Authorization header read from a 0600 temp file (-H @file), so the token never
+# shows in the process list (argv); the file is removed right after the call. printf is a builtin: no argv either.
+curl_bearer() {
+  local _t="$1" _hf _rc; shift
+  _hf="$(umask 077; mktemp)" || return 1
+  printf 'Authorization: Bearer %s\n' "$_t" > "$_hf"
+  curl -H @"$_hf" "$@"; _rc=$?
+  rm -f "$_hf"; return "$_rc"
+}
 # gapi METHOD PATH OUTFILE [curl args]: prints the HTTP code. Runs in $(...) subshells, so it only uses the token;
 # the main loop renews it (gh_token) in this shell, where the renewal is kept.
 gapi() {
   local method="$1" path="$2" out="$3" code; shift 3
   [ -n "$token" ] || { echo 000; return; }
-  code="$(curl -sS --connect-timeout 10 --max-time 60 -H "Authorization: Bearer ${token}" -H 'Accept: application/vnd.github+json' \
+  code="$(curl_bearer "$token" -sS --connect-timeout 10 --max-time 60 -H 'Accept: application/vnd.github+json' \
     -o "$out" -w '%{http_code}' -X "$method" "${GITHUB_API:-https://api.github.com}/${path}" "$@" 2>/dev/null)" || true
   echo "${code:-000}"
 }

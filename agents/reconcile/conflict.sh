@@ -22,6 +22,15 @@
 
 CONFLICT_RUNS_MAX="${CONFLICT_RUNS_MAX:-1}"
 
+# curl_bearer TOKEN [curl args]: curl with the Authorization header read from a 0600 temp file (-H @file), so the token never
+# shows in the process list (argv); the file is removed right after the call. printf is a builtin: no argv either.
+curl_bearer() {
+  local _t="$1" _hf _rc; shift
+  _hf="$(umask 077; mktemp)" || return 1
+  printf 'Authorization: Bearer %s\n' "$_t" > "$_hf"
+  curl -H @"$_hf" "$@"; _rc=$?
+  rm -f "$_hf"; return "$_rc"
+}
 # conflict_jit_call REPO NUMBER BODY OUT: PUT update-branch with a token minted for this call only, revoked after it; prints
 # the HTTP code (000: no token / no answer). A 403 is not a rate limit unless GitHub says so (Retry-After, remaining 0).
 conflict_jit_call() {
@@ -29,10 +38,10 @@ conflict_jit_call() {
   tok="$(GH_APP_TOKEN_STRICT=1 GH_APP_TOKEN_REPOSITORIES="${repo#*/}" GH_APP_TOKEN_PERMISSIONS="contents=write,pull_requests=write,metadata=read" \
     bash "${GH_TOKEN_SCRIPT:-/config/gh-app-token.sh}" 2>/dev/null)" || { echo "conflict: could not mint the update-branch token for ${repo}" >&2; echo 000; return; }
   [ -n "$tok" ] || { echo 000; return; }
-  code="$(curl -sS --connect-timeout 10 --max-time 30 -X PUT -H "Authorization: Bearer ${tok}" -H 'Accept: application/vnd.github+json' \
+  code="$(curl_bearer "$tok" -sS --connect-timeout 10 --max-time 30 -X PUT -H 'Accept: application/vnd.github+json' \
     -D "$hdr" -o "$out" -w '%{http_code}' --data "$body" "${api}/repos/${repo}/pulls/${n}/update-branch" 2>/dev/null || echo 000)"
   budget_note "$hdr"
-  curl -sS --connect-timeout 10 --max-time 20 -X DELETE -H "Authorization: Bearer ${tok}" -H 'Accept: application/vnd.github+json' \
+  curl_bearer "$tok" -sS --connect-timeout 10 --max-time 20 -X DELETE -H 'Accept: application/vnd.github+json' \
     -o /dev/null "${api}/installation/token" >/dev/null 2>&1 || true
   case "$code" in 403|429) backoff "$hdr" "$out" || true ;; esac
   echo "$code"

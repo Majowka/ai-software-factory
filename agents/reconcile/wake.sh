@@ -29,10 +29,19 @@ app_jwt() {
     jwt_at="$(date +%s)"
   fi
 }
+# curl_bearer TOKEN [curl args]: curl with the Authorization header read from a 0600 temp file (-H @file), so the token never
+# shows in the process list (argv); the file is removed right after the call. printf is a builtin: no argv either.
+curl_bearer() {
+  local _t="$1" _hf _rc; shift
+  _hf="$(umask 077; mktemp)" || return 1
+  printf 'Authorization: Bearer %s\n' "$_t" > "$_hf"
+  curl -H @"$_hf" "$@"; _rc=$?
+  rm -f "$_hf"; return "$_rc"
+}
 # app_get PATH OUT [HEADERS]: GET with the App JWT; prints the HTTP code
 app_get() {
   [ -n "$jwt" ] || { echo 000; return; }
-  curl -sS --connect-timeout 10 --max-time 30 -H "Authorization: Bearer ${jwt}" -H 'Accept: application/vnd.github+json' \
+  curl_bearer "$jwt" -sS --connect-timeout 10 --max-time 30 -H 'Accept: application/vnd.github+json' \
     ${3:+-D "$3"} -o "$2" -w '%{http_code}' "${GITHUB_API:-https://api.github.com}/$1" 2>/dev/null || echo 000
 }
 # The App's deliveries are listed newest first, 100 a page, for every installation and repository together: in a busy

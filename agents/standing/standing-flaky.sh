@@ -27,8 +27,9 @@ else
     export GH_TOKEN
     if [ "$rc" = 0 ]; then
       # gh-app-token.sh falls back to the full token when GitHub refuses the narrow one: never run with that
-      seen="$(curl -sS --max-time 30 -H "Authorization: Bearer ${GH_TOKEN}" -H 'Accept: application/vnd.github+json' \
-        "${GITHUB_API:-https://api.github.com}/installation/repositories?per_page=100" | jq -r '.total_count // empty')"
+      hf="$(umask 077; mktemp)"; printf 'Authorization: Bearer %s\n' "$GH_TOKEN" > "$hf"
+      seen="$(curl -sS --max-time 30 -H @"$hf" -H 'Accept: application/vnd.github+json' \
+        "${GITHUB_API:-https://api.github.com}/installation/repositories?per_page=100" | jq -r '.total_count // empty')"; rm -f "$hf"
       if [ "$seen" != "$n" ]; then
         echo "${AGENT}: the token sees ${seen:-?} repositories, expected ${n}: not narrowed, refusing to run" >&2; rc=1
       fi
