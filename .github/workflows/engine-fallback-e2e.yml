@@ -1,0 +1,75 @@
+name: engine-fallback-e2e
+
+# The start patch of the run-dispatcher against a REAL Tekton (kind + Tekton Pipelines of the production version): kubectl patch --dry-run=server of a
+# Pending PipelineRun must be accepted (status-only), a spec change must be refused (control). 2026-12-19: Tekton 1.6 refused the pinned start patch
+# (HTTP 400 "only status updates are allowed: spec") and 22 runs stayed Pending (asf#720). The unit/matrix tests with a stubbed cluster are in tests.yml
+# (agents/tests/engine-block-matrix-test.sh). Not a required check. Weekly run too, to notice a Tekton upgrade (gitops apps/tekton).
+
+on:
+  pull_request:
+    paths:
+      - tekton/deployment-run-dispatcher.yaml
+      - agents/tests/engine-block-matrix-test.sh
+      - agents/tests/start-patch-dry-run.sh
+      - agents/tests/lib/**
+      - .github/workflows/engine-fallback-e2e.yml
+  push:
+    branches: [master]
+    paths:
+      - tekton/deployment-run-dispatcher.yaml
+      - agents/tests/**
+      - .github/workflows/engine-fallback-e2e.yml
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-fallback-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # keep equal to gitops apps/tekton/manifests/kustomization.yaml
+  TEKTON_PIPELINE_VERSION: v1.6.0
+
+jobs:
+  dry-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Start patches of the dispatcher
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -qq jq python3-yaml >/dev/null
+          PATCH_OUT_DIR="$RUNNER_TEMP/patches" bash agents/tests/engine-block-matrix-test.sh
+          ls "$RUNNER_TEMP/patches"
+      - name: kind cluster
+        run: |
+          set -euo pipefail
+          if ! command -v kind >/dev/null; then
+            curl -fsSLo kind https://github.com/kubernetes-sigs/kind/releases/download/v0.30.0/kind-linux-amd64
+            sudo install kind /usr/local/bin/kind
+          fi
+          kind create cluster --wait 120s
+      - name: Tekton Pipelines
+        run: |
+          set -euo pipefail
+          kubectl apply --server-side -f "https://storage.googleapis.com/tekton-releases/pipeline/previous/${TEKTON_PIPELINE_VERSION}/release.yaml" >/dev/null
+          kubectl -n tekton-pipelines rollout status deploy/tekton-pipelines-controller --timeout=300s
+          kubectl -n tekton-pipelines rollout status deploy/tekton-pipelines-webhook --timeout=300s
+          # the webhook answers before its endpoints are ready for a moment
+          for i in $(seq 1 30); do kubectl get crd pipelineruns.tekton.dev >/dev/null 2>&1 && break; sleep 2; done
+      - name: kubectl patch --dry-run=server of the start patches
+        run: |
+          set -uo pipefail
+          for i in 1 2 3 4 5 6; do
+            bash agents/tests/start-patch-dry-run.sh "$RUNNER_TEMP/patches" && exit 0
+            rc=$?; [ "$rc" = 2 ] || exit "$rc"   # 2 = the Pending run could not be created yet (webhook warming up)
+            sleep 10
+          done
+          exit 1

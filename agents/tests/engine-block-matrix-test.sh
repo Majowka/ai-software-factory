@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# Emergency-path test of the run-dispatcher (tekton/deployment-run-dispatcher.yaml, dispatch loop) with a stubbed cluster:
+# every combination of used-up engines (llm-block Leases of OpenCode Go, Claude Max, claude-api, agy Gemini pool, agy Claude pool,
+# OpenCode free: 2^6 = 64), with the PRODUCTION routing (agents/agent-config/routing.env). Why: on 2026-12-19 three bugs sat in paths that run
+# only while several engines are blocked at once (no free fallback in the dispatcher #718, Tekton refusing the start of a Pending run with a
+# changed spec #720, one agy Lease for two models #719), and the normal-path tests never reach them.
+# Per combination it checks, from an independent model of the routing order (Go -> Claude Max -> claude-api -> agy -> opencode-free):
+#   - a code-writing run starts in the FIRST dispatch round (the loop sleeps POLL_SECONDS, which is <= 60 s, so well inside 5 min) whenever any
+#     engine can work, on the right engine and within that engine's slots,
+#   - when only OpenCode free is left, only code-writing runs of FREE_DEFAULT_REPOS start (not reviews, not other repositories),
+#   - when nothing is left, nothing starts and the log gives the reason ("no usable fallback") so the wait is explained,
+#   - a start patch changes only the status of a Pending run (plus labels/annotations), except the egress pinning of OpenCode free; and when the
+#     API server refuses the pinning ("only status updates are allowed: spec", #720) the run starts without it.
+# Isolation: only files in a temp dir and a stubbed curl; nothing touches a cluster, a Lease of production or a Max threshold.
+# PATCH_OUT_DIR=<dir> keeps the start patches the dispatcher built (free-pinned, free-fallback, normal) for the dry-run test. Needs jq and python3 (yaml). The kubectl --dry-run=server test of the start patch against a real Tekton is .github/workflows/engine-fallback-e2e.yml.
+set -euo pipefail
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+w="$(mktemp -d)"; [ -n "${KEEP_TMP:-}" ] && echo "work dir: $w" >&2 || trap 'rm -rf "$w"' EXIT
+fail=0; checks=0
+ok() { checks=$((checks + 1)); [ -z "${VERBOSE:-}" ] || echo "ok   $*"; }
+bad() { checks=$((checks + 1)); echo "FAIL $*"; fail=1; }
+now_iso() { date -u -d "@$(( $(date +%s) + $1 ))" +%FT%TZ; }
+
+FREE_REPO="Majowka/mesh-manager"; OTHER_REPO="Majowka/other"
+python3 - "$repo_root/tekton/deployment-run-dispatcher.yaml" > "$w/dispatch.sh" <<'PY'
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+c = [c for c in d["spec"]["template"]["spec"]["containers"] if c["name"] == "dispatch"][0]
+print(c["args"][0])
+PY
+poll="$(python3 - "$repo_root/tekton/deployment-run-dispatcher.yaml" <<'PY'
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+c = [c for c in d["spec"]["template"]["spec"]["containers"] if c["name"] == "dispatch"][0]
+print(next((e["value"] for e in c.get("env", []) if e["name"] == "POLL_SECONDS"), ""))
+PY
+)"
+[[ "$poll" =~ ^[0-9]+$ ]] && [ "$poll" -le 60 ] && ok "POLL_SECONDS=$poll: a start follows within a minute of the engine becoming usable" \
+  || bad "POLL_SECONDS of the dispatcher is '$poll' (must be a number <= 60 so a run starts <= 5 min after the engine is usable)"
+
+D="$w/d"; mkdir -p "$D/tmp" "$D/leases" "$D/mode" "$D/tl" "$D/lb" "$w/sa"; : > "$w/sa/token"
+cp "$repo_root/agents/agent-config/routing.env" "$D/routing.env"   # the production routing
+{ echo "# curl stub of the dispatcher tests"; cat "$repo_root/agents/tests/lib/dispatch-stub.sh"; } > "$D/stub.sh"
+: > "$D/closed.txt"; : > "$D/task-of.txt"
+printf '{"groups":[{"ip":"198.51.100.1","priority":0,"matchExpressions":[{"key":"k","operator":"In","values":["a"]}]},{"ip":"198.51.100.2","priority":0,"matchExpressions":[{"key":"k","operator":"In","values":["b"]}]}]}\n' > "$D/routes.json"
+
+# Four waiting (Pending) runs, all old enough to be "aged", each of its own task
+run() { # name repo number [mode]
+  local param=issue; case "$1" in pr-*) param=pr-number ;; esac
+  jq -cn --arg n "$1" --arg repo "$2" --arg nr "$3" --arg p "$param" --arg c "$(now_iso -900)" --arg m "${4:-}" \
+    '{metadata: {name: $n, creationTimestamp: $c, resourceVersion: "rv"}, spec: {pipelineRef: {name: ($n | sub("-run-.*$"; ""))}, status: "PipelineRunPending",
+      params: ([{name: "repo-full-name", value: $repo}, {name: $p, value: $nr}] + (if $m != "" then [{name: "mode", value: $m}] else [] end))}}'
+}
+{
+  run issue-agent-run-code "$FREE_REPO" 1             # coding, a repository of FREE_DEFAULT_REPOS
+  run pr-comment-agent-run-fix "$FREE_REPO" 4         # coding (`@ai fix`), free repository
+  run issue-agent-run-other "$OTHER_REPO" 2           # coding, a repository that is not in FREE_DEFAULT_REPOS
+  run pr-review-agent-run-rev "$FREE_REPO" 3 comment  # `@ai review` of a person: needs a plan/review engine
+} | jq -s '{items: ., metadata: {}}' > "$D/runs.json"
+echo '{"items":[]}' > "$D/taskruns.json"
+
+dispatch() { # run one dispatch round; the output is $D/out.log
+  : > "$D/calls.log"; rm -f "$D/tmp/"* "$D/patch-"*; rm -rf "$D/tl/"* "$D/lb/"*
+  find "$D/leases" -name 'task-*' -delete
+  date +%s > "$D/ok"; mkdir -p "$D/mode"; echo enforce > "$D/mode/lease"; echo enforce > "$D/mode/cancel"; echo enforce > "$D/mode/mirror"
+  ( export D FREE_EGRESS_ROUTES_FILE="$D/routes.json" MAX_ACTIVE=20 POLL_SECONDS=0 RESUME_EVERY=1 NAMESPACE=ai-factory CLOSED_FILE="$D/closed.txt" OK_FILE="$D/ok" \
+      TASK_OF_FILE="$D/task-of.txt" TASK_LEASE_SH="$repo_root/agents/reconcile/task-lease.sh" LLM_BLOCK_SH="$repo_root/agents/reconcile/llm-block.sh" \
+      LB_DIR="$D/lb" TL_DIR="$D/tl" FACTORY_REPOS="$FREE_REPO $OTHER_REPO" MODE_DIR="$D/mode" MODE_SH="$repo_root/agents/reconcile/mode.sh" ROUTING_ENV="$D/routing.env"
+    cd "$D" && bash -c "source '$D/stub.sh'; $(sed "s#/tmp/#$D/tmp/#g; s#/var/run/secrets/kubernetes.io/serviceaccount#$w/sa#; s#/egress/routes.json#$D/routes.json#g; s#/config/free-egress-routing.sh#$repo_root/agents/agent-config/free-egress-routing.sh#g" "$w/dispatch.sh")" > "$D/out.log" 2>&1 ) || true
+}
+set_blocks() { # engine names... : leases llm-block-<engine> (only these) until one hour ahead
+  find "$D/leases" -name 'llm-block-*' -delete
+  local e
+  for e in "$@"; do
+    jq -n --arg e "$e" --arg u "$(now_iso 3600)" '{metadata: {name: ("llm-block-" + $e), labels: {"ai-factory/llm-block": $e}, annotations: {"ai-factory/until": $u}}, spec: {}}' > "$D/leases/llm-block-$e.json"
+  done
+}
+started() { grep -q " started $1\( \|$\)" "$D/out.log"; }
+n_started() { grep -c " started " "$D/out.log" || true; }
+slots_of() { sed -n "s/^LLM_SLOTS_$1=//p" "$D/routing.env" | tail -n1; }
+has_blk() { [[ " $1 " == *" $2 "* ]]; }
+
+ENGINES=(opencode claude claude-api agy-gemini agy-claude opencode-free)
+expect_for() { # blocked-list -> "<engine> <cap>|none", independent of the dispatcher code: Go -> Max -> claude-api -> agy (either pool) -> opencode-free
+  local b="$1"
+  has_blk "$b" opencode || { echo "default 99"; return; }
+  has_blk "$b" claude || { echo "claude $(slots_of CLAUDE)"; return; }
+  { has_blk "$b" claude-api || ! grep -q '^CLAUDE_API_FALLBACK=on' "$D/routing.env"; } || { echo "claude-api $(slots_of CLAUDE_API)"; return; }
+  { has_blk "$b" agy-gemini && has_blk "$b" agy-claude; } || { echo "agy $(slots_of AGY)"; return; }
+  has_blk "$b" opencode-free || { echo "opencode-free $(slots_of OPENCODE_FREE)"; return; }
+  echo none
+}
+
+n_free_only=0; n_none=0; n_fallback=0
+for mask in $(seq 0 $(( (1 << ${#ENGINES[@]}) - 1 ))); do
+  blocked=(); for i in "${!ENGINES[@]}"; do [ $(( (mask >> i) & 1 )) = 1 ] && blocked+=("${ENGINES[$i]}"); done
+  set_blocks "${blocked[@]}"; dispatch
+  b=" ${blocked[*]:-} "; name="blocked: ${blocked[*]:-nothing}"
+  read -r eng cap <<<"$(expect_for "$b")"
+  grep -q "jq: error" "$D/out.log" && bad "$name: jq error: $(grep 'jq: error' "$D/out.log" | head -2)"
+  case "$eng" in
+    default)
+      [ "$(n_started)" = 4 ] && ok "$name: Go usable, all four runs start" || bad "$name: Go usable but $(n_started) of 4 runs started: $(grep -E 'LLM|started' "$D/out.log")" ;;
+    none)
+      n_none=$((n_none + 1))
+      [ "$(n_started)" = 0 ] && grep -q "LLM: opencode used up, no usable fallback" "$D/out.log" \
+        && ok "$name: no engine, nothing starts and the log says why" || bad "$name: expected no start with a reason: $(grep -E 'LLM|started' "$D/out.log")" ;;
+    opencode-free)
+      n_free_only=$((n_free_only + 1))
+      started issue-agent-run-code && started pr-comment-agent-run-fix && [ "$(n_started)" = 2 ] \
+        && grep -q "LLM: opencode used up, on opencode-free: at most $cap slots in use (only code-writing runs of $FREE_REPO; plan, review and triage wait)" "$D/out.log" \
+        && ok "$name: only OpenCode free left, the two coding runs of the free repository start; review and other repository wait" \
+        || bad "$name: free last resort: $(grep -E 'LLM|started' "$D/out.log")" ;;
+    *)
+      n_fallback=$((n_fallback + 1))
+      want=$(( cap < 4 ? cap : 4 ))
+      [ "$(n_started)" = "$want" ] && grep -q "LLM: opencode used up, on $eng: at most $cap slots in use" "$D/out.log" \
+        && ok "$name: on $eng, $want run(s) start within its $cap slots" || bad "$name: expected $want start(s) on $eng: $(grep -E 'LLM|started' "$D/out.log")" ;;
+  esac
+done
+ok "matrix: $(( 1 << ${#ENGINES[@]} )) combinations ($n_fallback on a fallback engine, $n_free_only on OpenCode free only, $n_none with nothing usable)"
+
+# "Everything except X" (the review of the plan asked for it by name): X is the only usable engine
+for x in claude claude-api agy opencode-free; do
+  bl=(); for e in "${ENGINES[@]}"; do
+    case "$x:$e" in claude:claude|claude-api:claude-api|opencode-free:opencode-free|agy:agy-gemini) continue ;; agy:agy-claude) continue ;; esac
+    bl+=("$e")
+  done
+  # all except claude-api still has opencode blocked, so the dispatcher picks claude-api; "except agy" keeps both agy pools free
+  set_blocks "${bl[@]}"; dispatch
+  r="$(expect_for " ${bl[*]} ")"
+  [ "$r" != none ] && [ "$(n_started)" -ge 1 ] && ok "all engines but $x blocked: a run still starts ($r)" || bad "all but $x blocked: started $(n_started), expected '$r': $(grep -E 'LLM|started' "$D/out.log")"
+done
+
+# One agy pool used up (#719): agy keeps working on the other pool; the dispatcher must not treat agy as blocked
+set_blocks opencode claude claude-api agy-gemini; dispatch
+[ "$(n_started)" = 2 ] && grep -q "on agy: at most 2 slots" "$D/out.log" && ok "agy: the Gemini pool used up, the Claude pool still takes runs" || bad "agy half blocked: $(grep -E 'LLM|started' "$D/out.log")"
+set_blocks opencode claude claude-api agy-claude; dispatch
+[ "$(n_started)" = 2 ] && ok "agy: the Claude pool used up, the Gemini pool still takes runs" || bad "agy other half blocked: $(grep -E 'LLM|started' "$D/out.log")"
+
+# Start patches. OpenCode free only: the egress pinning (pod template) is added; the server refuses it ("only status updates are allowed: spec",
+# #720): the run starts without it, with a status-only spec.
+set_blocks opencode claude claude-api agy-gemini agy-claude; dispatch
+pin="$D/patch-issue-agent-run-code.json"
+[ "$(jq -r '.spec.taskRunTemplate.podTemplate.env[0].name' "$pin")" = OPENCODE_FREE_EXPECTED_EGRESS_IP ] && [ "$(jq -r '.spec.status' "$pin")" = null ] \
+  && grep -q "via OpenCode Free egress 198.51.100" "$D/out.log" && ok "free: the start patch pins the egress IP when the server accepts it" || bad "free pin patch: $(cat "$pin") $(grep -E 'started' "$D/out.log")"
+save_patch() { [ -z "${PATCH_OUT_DIR:-}" ] || { mkdir -p "$PATCH_OUT_DIR"; cp "$1" "$PATCH_OUT_DIR/$2.json"; }; }
+save_patch "$pin" free-pinned
+touch "$D/reject-spec"; dispatch; rm -f "$D/reject-spec"
+save_patch "$D/patch-issue-agent-run-code.json" free-fallback
+for r in issue-agent-run-code pr-comment-agent-run-fix; do
+  [ "$(jq -c '.spec' "$D/patch-$r.json")" = '{"status":null}' ] && ! jq -e '.metadata.annotations["ai-factory/egress-ip"]' "$D/patch-$r.json" >/dev/null 2>&1 \
+    && started "$r" && ok "free: the server refused the spec change, $r starts with a status-only patch (#720)" || bad "free refused patch $r: $(cat "$D/patch-$r.json") $(grep -E '400|started|could not' "$D/out.log")"
+done
+grep -q "the spec of a Pending run cannot be changed (HTTP 400), starting without Free egress pinning" "$D/out.log" && grep -q "started .* without Free egress pinning" "$D/out.log" \
+  && ok "free: the refusal is logged" || bad "free refusal not logged: $(cat "$D/out.log" | head)"
+# Every Free egress IP used up: nothing starts, the reason is in the log
+jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-opencode-free-198-51-100-1", labels: {"ai-factory/llm-block": "opencode-free-198-51-100-1"}, annotations: {"ai-factory/until": $u}}, spec: {}}' > "$D/leases/llm-block-opencode-free-198-51-100-1.json"
+jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-opencode-free-198-51-100-2", labels: {"ai-factory/llm-block": "opencode-free-198-51-100-2"}, annotations: {"ai-factory/until": $u}}, spec: {}}' > "$D/leases/llm-block-opencode-free-198-51-100-2.json"
+dispatch
+[ "$(n_started)" = 0 ] && grep -q "opencode-free has no free egress route (every IP blocked)" "$D/out.log" \
+  && ok "free: every egress IP used up, nothing starts and the log says why" || bad "free all IPs blocked: $(grep -E 'LLM|started' "$D/out.log")"
+rm -f "$D/leases/llm-block-opencode-free-198-51-100-"*.json
+# Normal path with one engine blocked at a time: the plain start patch changes only the status
+set_blocks claude; dispatch
+save_patch "$D/patch-issue-agent-run-code.json" normal
+for r in issue-agent-run-code pr-comment-agent-run-fix issue-agent-run-other pr-review-agent-run-rev; do
+  [ "$(jq -c '.spec' "$D/patch-$r.json" 2>/dev/null)" = '{"status":null}' ] && ok "normal start of $r changes only the status" || bad "start patch of $r: $(cat "$D/patch-$r.json" 2>/dev/null)"
+done
+
+[ "$fail" = 0 ] && echo "engine-block-matrix-test: $checks checks passed" || { echo "engine-block-matrix-test: FAILED"; exit 1; }
