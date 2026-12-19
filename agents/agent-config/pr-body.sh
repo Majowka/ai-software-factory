@@ -48,7 +48,18 @@ pr_body_verify() {
 pr_body_caution() {
   local out="${PR_BODY_OUT:-/workspace/out}"
   [ -f "$out/verify-failed" ] || return 0
-  printf '<!-- factory:verify-red:start -->\n> [!CAUTION]\n> **Not ready to merge: the factory verification failed** (build red, no valid regression test, a self-review blocker left or a refused edit; details under "Verification" below). The task is marked `ai:needs-human`: a person decides, not an automatic approve.\n<!-- factory:verify-red:end -->\n\n'
+  local why=""
+  # The cause, one line per reason (verify-reason, written by task-verify-build); older runs without it get the generic list
+  if [ -s "$out/verify-reason" ]; then
+    why="$(grep -E '[[:alnum:]]' "$out/verify-reason" | head -n 4 | sed 's/^/> - /')"
+  fi
+  printf '<!-- factory:verify-red:start -->\n> [!CAUTION]\n> **Not ready to merge: the factory verification failed.**\n'
+  if [ -n "$why" ]; then
+    printf '>\n%s\n>\n> Details: [Verification (pipeline)](#verification-pipeline) below.' "$why"
+  else
+    printf '> Cause: build red, no valid regression test, a self-review blocker left or a refused edit; see [Verification (pipeline)](#verification-pipeline) below.'
+  fi
+  printf ' The task is marked `ai:needs-human`: a person decides, not an automatic approve.\n<!-- factory:verify-red:end -->\n\n'
 }
 pr_body() {
   local issue="$1" out=/workspace/out part
