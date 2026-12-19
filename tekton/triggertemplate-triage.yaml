@@ -61,8 +61,8 @@ spec:
                 topologyKey: topology.kubernetes.io/zone
                 whenUnsatisfiable: ScheduleAnyway
                 labelSelector:
-                  matchLabels:
-                    app.kubernetes.io/managed-by: tekton-pipelines
+                  matchExpressions:
+                    - {key: tekton.dev/pipelineRun, operator: Exists}
         timeouts:
           pipeline: 1h15m0s
           tasks: 1h0m0s
