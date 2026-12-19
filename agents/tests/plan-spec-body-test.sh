@@ -50,7 +50,7 @@ for line in "approve 0 0" "request_changes 1 2" "comment 0 3" "bogus 1 1" "appro
   got="$(printf '%s\n' "$line" | jq -Rc 'split(" ") | select(length == 3 and (.[0] | IN("approve", "comment", "request_changes")) and (.[1] | test("^[0-9]{1,3}$")) and (.[2] | test("^[0-9]{1,3}$"))) | {v: .[0], b: (.[1] | tonumber), m: (.[2] | tonumber)}')"
   case "$line" in bogus*|"approve x 1"|"approve 1") [ -z "$got" ] || fail "rv accepted: $line";; *) [ -n "$got" ] || fail "rv rejected: $line";; esac
 done
-grep -q 'review-result' "$root/agents/agent-config/review-publish.sh" || fail "review-publish does not write review-result"
+grep -q 'REVIEW_RESULT_OUT' "$root/agents/agent-config/review-publish.sh" && grep -q 'name: review-result' "$root/tekton/pipeline-pr-review-agent.yaml" && grep -q 'name: review-result' "$root/tekton/components/stateless-review/pipeline.yaml" || fail "review result not passed to the run log"
 echo "plan-spec-body-test: run log fields ok"
 
 j S '"a"'; plan_spec_floor; [ "$(jq -r .size "$t/plan.json")" = M ] || fail "S not raised to M"

@@ -87,6 +87,8 @@ spec:
       results:
       - name: observe
         description: 'Mode observe: JSON {head, engine, verdict, blockers, majors, findings, class, would}; empty otherwise (read by run-pruner into the run log)'
+      - name: review-result
+        description: The published review as "<verdict> <blockers> <majors>" (no text); empty when nothing was published (run log field rv)
       - name: summary
         description: 'JSON: {agents: [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], tokens?: {i, o, r, cr, cw, t, usd}, pr_url?, pushed?, skipped?, questions?, verify_failed?, gate?, gates? ([[name, p|f|w|i, seconds]] of the last verify attempt), oom? (out/oom of verify), plan_json? (ok|invalid|absent: plan.json of the plan step), size? (S|M|L), confidence? (high|low), approach? (one sentence, <=200 chars, untrusted text), plan_sha? (16 hex of plan.md), plan_engine?, plan_comment_id? (id of the posted plan comment), awaiting_go? (the plan gate held the run: the plan waits for @ai go), plan_gate? ({mode: off|observe|enforce, size: s|m|l|null, hold: bool}), needs_human? (why a person must act: CI, CI: brak zmian ..., bloker recenzji, konflikt, budżet), ci_rerun? (a fix that changed nothing re-ran the failed CI jobs: infrastructure or flaky), factory_config? (<status>@<commit> of .factory/factory.yaml), tsize? (s|m|l of the task), tsize_src? (human|plan|triage), diff_gate? ({mode: off|observe|enforce, reasons: [factory|protected|classB|count|gate], files: N, gates?: [ids]} of the diff gate in publish), skills? ({arm: on|off|shadow, learned: [skill names]} of the learned skills, agent-home.sh), initiator? (maintainer|bot: who started the run), truncated?}'
       - name: event
@@ -709,6 +711,8 @@ spec:
           value: $(steps.review.results.engine)
         - name: REVIEW_OBSERVE_OUT
           value: $(results.observe.path)
+        - name: REVIEW_RESULT_OUT
+          value: $(results.review-result.path)
         - name: HOME
           value: /tmp/publish-home
         - name: REVIEW_WORKDIR
@@ -720,9 +724,10 @@ spec:
           set -euo pipefail
           # Every step of the pod can write the results of the task: drop what the agent may have left
           # (an empty file, not a missing one: send-event reads the result in its when)
-          : > "$(results.event.path)"; : > "$(results.observe.path)"
+          : > "$(results.event.path)"; : > "$(results.observe.path)"; : > "$(results.review-result.path)"
           if [ "$(cat "$(steps.step-review.exitCode.path)")" != 0 ]; then echo "The review failed: nothing to publish"; exit 0; fi
           : > "$REVIEW_OBSERVE_OUT"
+          : > "$REVIEW_RESULT_OUT"
           if [ "$REVIEW_SKIP" != false ]; then echo "Nothing to do"; exit 0; fi
           case "$REVIEW_ENGINE_LABEL" in opencode|claude|claude-api|agy) ;; *) echo "Invalid engine parameter"; exit 1 ;; esac
           if ! [[ "$REVIEW_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then echo "Invalid head commit parameter"; exit 1; fi

@@ -27,6 +27,12 @@ run_log_entry() {
     | ([.spec.params[]? | {(.name): (.value | if type == "string" then . else tojson end)}] | add // {}) as $p
     | (.status.conditions[0] // {}) as $c
     | ($sum.agents // []) as $agents
+    # Why the cheap plan was kept or escalated (record-run, plan_esc) and the published independent review (result
+    # review-result of the publish step, "<verdict> <blockers> <majors>"): closed sets and numbers only
+    | (($sum.plan_esc // "") | if IN("kept", "no_plan", "questions", "no_json", "low_confidence", "size_l", "files") then . else null end) as $pesc
+    | ([$items[] | .status.results[]? | select(.name == "review-result") | .value | strings
+        | capture("^(?<v>approve|comment|request_changes) (?<b>[0-9]{1,3}) (?<m>[0-9]{1,3})\\s*$")?
+        | {v, b: (.b | tonumber), m: (.m | tonumber)}] | first) as $rv
     | ([$items[] | select(ptask == "publish" or (ptask == "review" and stepok("publish"))) | .status.results[]? | select(.name == "observe")
         | .value | (if type == "string" then (fromjson? // null) else . end)] | map(select(. != null)) | first) as $observe
     | (($p.issue // $p["pr-number"]) as $n | if $n == null then null else ($n | tonumber? // $n) end) as $number
@@ -123,6 +129,8 @@ run_log_entry() {
         factory_config: $fc,
         diff_gate: $dg,
         plan_gate: $pg,
+        plan_esc: $pesc,
+        rv: $rv,
         skills: $sk,
         initiator: $init,
         size: $sz.s,
