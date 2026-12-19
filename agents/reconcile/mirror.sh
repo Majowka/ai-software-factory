@@ -581,7 +581,7 @@ mirror_tick() {
     [ "$n" -lt "$MIRROR_PER_TICK" ] || break
     # A run waits or works: past the budget only the hot tasks are taken, the others (first in the next tick) wait
     if [ "$hot_any" = 1 ] && [ $(( $(date +%s) - t0 )) -ge "$MIRROR_BUSY_BUDGET" ] \
-       && ! jq -e '.active or .pending or (.slot_wait // false)' <<<"$line" >/dev/null 2>&1; then over=1; continue; fi
+       && ! jq -e '.active or .pending or (.slot_wait // false) or ((.mirror // "") | test("^ai:(working|queued)( |$)"))' <<<"$line" >/dev/null 2>&1; then over=1; continue; fi
     task="$(jq -r .task <<<"$line")"; repo="${task%#*}"; number="${task##*#}"
     seen=$((seen + 1))
     pulse
@@ -724,13 +724,23 @@ mirror_order() {
   # third pass: each costs several GitHub reads
   tick="$(cat "$STATE/mirror.tickno" 2>/dev/null || echo 0)"; echo $(( tick + 1 )) > "$STATE/mirror.tickno"
   jq -c -s --argjson hot "$hot" --argjson tick "$tick" --argjson now "$2" --argjson at "$at" --argjson n "$n" --argjson keep "${MIRROR_DONE_SECONDS:-172800}" '
+    def hotf: .active or .pending or (.slot_wait // false);
     def busy: .active or .pending or ((.outcome.done // "" | fromdateiso8601? // 0) > $now - 1800);
+    # A state label of a run (working / queued) on a task that has no run: wrong now, taken in every pass (mm#8412 kept ai:working for hours)
+    def stale: ((.mirror // "") | test("^ai:(working|queued)( |$)")) and (hotf | not);
+    # A task with a pull request that is in review or merge: its verification, review or CI can change the label any time (a red
+    # verification must keep ai:needs-human, asf#713); taken as often as the recently finished ones, never left to the idle cursor
+    # (ai:review / ai:merge mean an open pull request, also for a pull request that is its own task and has no .prs)
+    def openpr: ((.mirror // "") | test("^ai:(review|merge)( |$)")) and (hotf | not);
     # Done: out of the rounds at once without a pull request, with one after MIRROR_DONE_SECONDS (2 days). The Lease stays.
     def old: ((.mirror // "") | test("^ai:done( |$)")) and (((.prs // []) | length) == 0
       or ((.renewed // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // $now) < $now - $keep);
-    (map(select(.active or .pending or (.slot_wait // false))) + map(select(busy and ((.active or .pending or (.slot_wait // false)) | not)
-      and ($hot == 0 or $tick % 3 == 0 or ((.outcome.done // "" | fromdateiso8601? // 0) > $now - 300))))) + (map(select((busy or old) | not)) | . as $i | length as $l
-      | if $l <= $n then $i else ($i + $i)[($at % $l):($at % $l) + $n] end) | .[]' "$1"
+    (map(select(hotf)) + map(select(stale))
+      + (map(select((busy or openpr) and (hotf | not) and (stale | not)
+      and ($hot == 0 or $tick % 3 == 0 or ((.outcome.done // "" | fromdateiso8601? // 0) > $now - 300)))) | length as $k
+      | if $k < 2 then . else .[($tick % $k):] + .[:($tick % $k)] end)
+      + (map(select((busy or old or openpr or stale) | not)) | . as $i | length as $l
+      | if $l <= $n then $i else ($i + $i)[($at % $l):($at % $l) + $n] end)) | .[]' "$1"
   echo $(( at + n )) > "$STATE/mirror.cursor"
 }
 

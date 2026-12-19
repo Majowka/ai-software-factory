@@ -851,6 +851,20 @@ printf '%s
 ' '{"task":"d1","mirror":"ai:done","prs":[]}' "{\"task\":\"d2\",\"mirror\":\"ai:done\",\"prs\":[\"x\"],\"renewed\":\"$(now_iso -259200)\"}" "{\"task\":\"d3\",\"mirror\":\"ai:done\",\"prs\":[\"x\"],\"renewed\":\"$(now_iso -3600)\"}" > "$w/order.jsonl"
 [ "$(ord)" = "d3 " ] && ok "mirror_order: old done tasks are left out" || bad "mirror_order done"
 
+# A stale ai:working (no run) and a task with a PR in review are taken in every pass, not left to the idle cursor (mm#8412); a busy pass
+# does not skip the stale one
+printf '%s
+' '{"task":"i1"}' '{"task":"i2"}' '{"task":"i3"}' '{"task":"i4"}' '{"task":"s","mirror":"ai:working","prs":["x"]}' '{"task":"p","mirror":"ai:review"}' '{"task":"h","active":true}' > "$w/order.jsonl"
+ordc() { ( STATE="$w/ord4"; rm -rf "$STATE"; mkdir -p "$STATE"; MIRROR_IDLE_PER_TICK=1 MIRROR_IDLE_PER_TICK_BUSY=1; mirror_order "$w/order.jsonl" "$now" | jq -r .task | tr '
+' ' ' ); }
+[ "$(ordc)" = "h s p i1 " ] && ok "mirror_order: stale label and open-PR tasks are taken every pass" || bad "mirror_order stale/open PR: $(ordc)"
+printf '%s
+' '{"task":"p1","mirror":"ai:review"}' '{"task":"p2","mirror":"ai:merge"}' '{"task":"p3","mirror":"ai:review"}' > "$w/order3.jsonl"
+ordd() { ( STATE="$w/ord5"; rm -rf "$STATE"; mkdir -p "$STATE"; echo "$1" > "$STATE/mirror.tickno"; MIRROR_IDLE_PER_TICK=1 MIRROR_IDLE_PER_TICK_BUSY=1; mirror_order "$w/order3.jsonl" "$now" | jq -r .task | tr '
+' ' ' ); }
+[ "$(ordd 0)" = "p1 p2 p3 " ] && [ "$(ordd 1)" = "p2 p3 p1 " ] && [ "$(ordd 2)" = "p3 p1 p2 " ] && ok "mirror_order: open-PR tasks rotate between passes" || bad "mirror_order rotation: $(ordd 0) | $(ordd 1) | $(ordd 2)"
+grep -qF '(.mirror // "") | test("^ai:(working|queued)( |$)"))'"'"' <<<"$line"' agents/reconcile/mirror.sh && ok "mirror: the busy budget does not skip a stale state label" || bad "mirror busy budget wiring"
+
 # mget: a prefetched answer is taken once, then GitHub is asked again
 ( STATE="$w/pre-t"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"
   gapi_get() { echo "$1" >> "$STATE/asked"; echo body > "$3"; : > "$4"; echo 200; }
