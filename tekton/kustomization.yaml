@@ -53,6 +53,10 @@ resources:
   - role-factory-canary.yaml
   - rolebinding-factory-canary.yaml
   - serviceaccount-factory-canary.yaml
+  - cronjob-factory-pin-gate.yaml
+  - role-factory-pin-gate.yaml
+  - rolebinding-factory-pin-gate.yaml
+  - serviceaccount-factory-pin-gate.yaml
   - deployment-run-dispatcher.yaml
   - deployment-run-status.yaml
   - deployment-verify-postgres.yaml
