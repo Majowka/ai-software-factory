@@ -1,5 +1,5 @@
 # Builds the factory-canary ConfigMap (script of the CronJob factory-canary in tekton/) and the engine-fallback-canary ConfigMap (script + model of the
-# CronJob engine-fallback-canary). No name hash: the CronJobs mount them by name.
+# CronJob engine-fallback-canary) and the factory-pin-gate ConfigMap (pin-gate.sh, the probe it runs in every Job, the renderer of a gitops candidate). No name hash: the CronJobs mount them by name.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: ai-factory
@@ -13,3 +13,8 @@ configMapGenerator:
     files:
       - engine-fallback-canary.sh
       - engine-fallback-model.sh
+  - name: factory-pin-gate
+    files:
+      - pin-gate.sh
+      - step-engine-probe.sh
+      - pin-render.py

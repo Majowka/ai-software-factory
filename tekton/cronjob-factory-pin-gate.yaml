@@ -1,0 +1,82 @@
+# Pre-production gate of the factory (agents/canary/pin-gate.sh, ConfigMap factory-pin-gate), every 5 minutes:
+#  1. every open pull request of STATUS_REPO (gitops) that changes the factory pin gets the matrix step x engine BEFORE merge, run with the candidate
+#     image and configuration (one small probe Job per cell, agents/canary/step-engine-probe.sh), and the commit status `factory/pin-matrix` on its head
+#     commit (gitops CI scripts/check-pin-matrix.sh waits for it);
+#  2. when the Lease llm-block-<engine> of an engine expires, the matrix of that engine runs with the live configuration; a failure is the alert
+#     factory-pin-gate-failed, before the production runs reach the path that was not used while the engine was blocked (asf#726).
+# Probe Jobs are plain Jobs in this namespace (the secrets of the engines are here), not Tekton runs: no slot, Lease or repository is touched, and the pods have
+# no ServiceAccount token. Log line of each judgement: {"suite":"pin-gate","trigger":"pin|engine-return","ok":...,"failed":[...],"skipped":[...]}.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: factory-pin-gate
+  namespace: ai-factory
+spec:
+  schedule: "*/5 * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 3600
+      ttlSecondsAfterFinished: 86400
+      template:
+        spec:
+          serviceAccountName: factory-pin-gate
+          restartPolicy: Never
+          volumes:
+            - name: script
+              configMap:
+                name: factory-pin-gate
+            - name: config
+              projected:
+                sources:
+                  - configMap:
+                      name: agent-config
+                  - configMap:
+                      name: agent-config-ops
+          containers:
+            - name: gate
+              image: ghcr.io/majowka/factory-agent:latest
+              resources:
+                requests:
+                  cpu: 20m
+                  memory: 128Mi
+                limits:
+                  memory: 512Mi
+              env:
+                - name: DRY_RUN
+                  value: "false"
+                - name: STATUS_REPO
+                  value: Majowka/gitops
+                - name: HOME
+                  value: /tmp
+                - name: NAMESPACE
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.namespace
+                - name: GITHUB_APP_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: github-app
+                      key: app-id
+                - name: GITHUB_APP_INSTALLATION_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: github-app
+                      key: installation-id
+                - name: GITHUB_APP_PRIVATE_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: github-app
+                      key: private-key.pem
+              command: [bash, /script/pin-gate.sh]
+              volumeMounts:
+                - name: script
+                  mountPath: /script
+                  readOnly: true
+                - name: config
+                  mountPath: /config
+                  readOnly: true
