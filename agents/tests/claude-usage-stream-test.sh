@@ -23,6 +23,12 @@ J
 run "$w/s1"
 [ "$max_h5" = 20 ] && [ "$max_d7" = 31 ] && ok "last reading of each window (fraction -> percent, percent kept)" || fail "readings: $max_h5 $max_d7"
 jq -e '.type == "result" and .result == "done" and .total_cost_usd == 0.01' "$w/s1" >/dev/null && [ "$(wc -l < "$w/s1")" = 1 ] && ok "the file is the result event alone (cost/token parsing unchanged)" || fail "result: $(cat "$w/s1")"
+cat > "$w/s4" <<'J'
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"five_hour","resetsAt":1797520000,"unifiedWindows":{"five_hour":{"utilization":0.07,"resetsAt":1797520000},"seven_day":{"utilization":0.42,"resetsAt":1797900000}}}}
+{"type":"result","subtype":"success","result":"done"}
+J
+run "$w/s4"
+[ "$max_h5" = 7 ] && [ "$max_d7" = 42 ] && ok "both windows from unifiedWindows (Claude Code 2.1.333)" || fail "unifiedWindows: $max_h5 $max_d7"
 cat > "$w/s2" <<'J'
 {"type":"assistant","message":{"content":[{"type":"text","text":"Claude usage limit reached"}]}}
 J

@@ -87,6 +87,8 @@ spec:
       results:
       - name: observe
         description: 'Mode observe: JSON {head, engine, verdict, blockers, majors, findings, class, would}; empty otherwise (read by run-pruner into the run log)'
+      - name: review-result
+        description: 'The published review as "<verdict> <blockers> <majors>" (no text): the verdict publish came to, also when GitHub refused the post; empty when publish had nothing to do (run log field rv)'
       - name: summary
         description: 'JSON: {agents: [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], tokens?: {i, o, r, cr, cw, t, usd}, pr_url?, pushed?, skipped?, questions?, verify_failed?, gate?, gates? ([[name, p|f|w|i, seconds]] of the last verify attempt), oom? (out/oom of verify), plan_json? (ok|invalid|absent: plan.json of the plan step), size? (S|M|L), confidence? (high|low), approach? (one sentence, <=200 chars, untrusted text), plan_sha? (16 hex of plan.md), plan_engine?, plan_comment_id? (id of the posted plan comment), awaiting_go? (the plan gate held the run: the plan waits for @ai go), plan_gate? ({mode: off|observe|enforce, size: s|m|l|null, hold: bool}), needs_human? (why a person must act: CI, CI: brak zmian ..., bloker recenzji, konflikt, budżet), ci_rerun? (a fix that changed nothing re-ran the failed CI jobs: infrastructure or flaky), factory_config? (<status>@<commit> of .factory/factory.yaml), tsize? (s|m|l of the task), tsize_src? (human|plan|triage), diff_gate? ({mode: off|observe|enforce, reasons: [factory|protected|classB|count|gate], files: N, gates?: [ids]} of the diff gate in publish), skills? ({arm: on|off|shadow, learned: [skill names]} of the learned skills, agent-home.sh), initiator? (maintainer|bot: who started the run), truncated?}'
       - name: event
@@ -711,6 +713,8 @@ spec:
           value: $(steps.review.results.engine)
         - name: REVIEW_OBSERVE_OUT
           value: $(results.observe.path)
+        - name: REVIEW_RESULT_OUT
+          value: $(results.review-result.path)
         - name: HOME
           value: /tmp/publish-home
         - name: REVIEW_WORKDIR
@@ -722,9 +726,10 @@ spec:
           set -euo pipefail
           # Every step of the pod can write the results of the task: drop what the agent may have left
           # (an empty file, not a missing one: send-event reads the result in its when)
-          : > "$(results.event.path)"; : > "$(results.observe.path)"
+          : > "$(results.event.path)"; : > "$(results.observe.path)"; : > "$(results.review-result.path)"
           if [ "$(cat "$(steps.step-review.exitCode.path)")" != 0 ]; then echo "The review failed: nothing to publish"; exit 0; fi
           : > "$REVIEW_OBSERVE_OUT"
+          : > "$REVIEW_RESULT_OUT"
           if [ "$REVIEW_SKIP" != false ]; then echo "Nothing to do"; exit 0; fi
           case "$REVIEW_ENGINE_LABEL" in opencode|claude|claude-api|agy) ;; *) echo "Invalid engine parameter"; exit 1 ;; esac
           if ! [[ "$REVIEW_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then echo "Invalid head commit parameter"; exit 1; fi
@@ -857,8 +862,6 @@ spec:
           fi
           # Why the cheap plan (plan_spec_escalate, plan-spec.sh) was kept or escalated: a closed set
           plan_esc="$(head -c 30 "$out/plan-spec" 2>/dev/null | tr -d '\r\n' | grep -E '^(kept|no_plan|questions|no_json|low_confidence|size_l|files)$' || true)"
-          # The independent review (review-publish.sh, out/review-result: `<verdict> <blockers> <majors>`): numbers and a closed verdict only
-          rv="$(head -c 60 "$out/review-result" 2>/dev/null | tr -d '\r' | head -n 1 | jq -Rc 'split(" ") | select(length == 3 and (.[0] | IN("approve", "comment", "request_changes")) and (.[1] | test("^[0-9]{1,3}$")) and (.[2] | test("^[0-9]{1,3}$"))) | {v: .[0], b: (.[1] | tonumber), m: (.[2] | tonumber)}' 2>/dev/null || true)"
           plan_sha=""
           if [ -s "$out/plan.md" ]; then plan_sha="$(sha256sum "$out/plan.md" 2>/dev/null | cut -c1-16)"; fi
           # The plan comment (plan_post, plan-spec.sh): its id, only when the sha the poster wrote is the sha of plan.md as it is now;
@@ -910,7 +913,7 @@ spec:
             --arg skipped "$([ -f /workspace/skip ] && echo 1)" --arg skip_reason "$(head -n 1 /workspace/skip 2>/dev/null | tr -d '\r\n' | grep -E '^[a-z0-9][a-z0-9-]{0,39}$' || true)" --arg verify_failed "$([ -f "$out/verify-failed" ] && echo 1)" \
             --arg questions "$([ -s "$out/questions.md" ] && echo 1)" --arg needs_human "$(first "$out/needs-human" | cut -c1-60)" --arg ci_rerun "$([ -f "$out/ci-rerun" ] && echo 1)" \
             --argjson gates "${gates:-[]}" --arg gate "$gate" --arg oom "$oom" --arg plan_json "$plan_json" --argjson plan_meta "$plan_meta" \
-            --arg plan_esc "$plan_esc" --argjson rv "${rv:-null}" --arg plan_sha "$plan_sha" --arg plan_engine "$plan_engine" --arg plan_comment_id "$plan_comment_id" --arg awaiting_go "$awaiting_go" --argjson pg "${pg:-null}" \
+            --arg plan_esc "$plan_esc" --arg plan_sha "$plan_sha" --arg plan_engine "$plan_engine" --arg plan_comment_id "$plan_comment_id" --arg awaiting_go "$awaiting_go" --argjson pg "${pg:-null}" \
             --arg size "$(printf '%s' "$size_line" | cut -d' ' -f1 | grep -E '^[sml]$' || true)" \
             --arg size_src "$(printf '%s' "$size_line" | cut -d' ' -f2 | grep -E '^(human|plan|triage)$' || true)" \
             --arg fc "$(jq -r '"\(.status // "")@\((.sha // "")[0:12])"' /workspace/factory/config.json 2>/dev/null | cut -c1-40)" \
@@ -929,7 +932,6 @@ spec:
              + {plan_json: $plan_json}
              + ($plan_meta | with_entries(select(.value != null and .value != "")))
              + (if $plan_esc != "" then {plan_esc: $plan_esc} else {} end)
-             + (if $rv != null then {rv: $rv} else {} end)
              + (if $plan_sha != "" then {plan_sha: $plan_sha} else {} end)
              + (if $plan_engine != "" then {plan_engine: $plan_engine} else {} end)
              + (if $plan_comment_id != "" then {plan_comment_id: $plan_comment_id} else {} end)
