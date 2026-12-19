@@ -70,6 +70,13 @@ spec:
               name: agent-config-verify
           - configMap:
               name: agent-config-repo-mesh-manager
+    # RAM disk for the temp files of the Go tests (gate go): their files are fsynced, and on the node disks (sync writes of
+    # 40-360 kB/s) a write during a build took seconds, so tests with a 2-5 s wait went red (2026-12-18, 5 verify runs).
+    # Counts against the step's memory limit, only for what is written.
+    - name: test-tmp
+      emptyDir:
+        medium: Memory
+        sizeLimit: 512Mi
     - name: anthropic-wif-token
       projected:
         sources:
@@ -85,6 +92,8 @@ spec:
         - name: config
           mountPath: /config
           readOnly: true
+        - name: test-tmp
+          mountPath: /test-tmp
         - name: anthropic-wif-token
           mountPath: /var/run/secrets/anthropic
           readOnly: true
