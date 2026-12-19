@@ -160,6 +160,47 @@ class T(unittest.TestCase):
             S.RunLog = orig
         self.assertNotIn("factory.score ", out.getvalue())  # budget spent: no run is judged, the tick still exits cleanly
 
+    def test_s3_get_retries_network_errors_and_5xx_not_4xx(self):
+        import urllib.error, learner as L
+        orig = L._s3_get_once
+        calls = []
+        def flaky(*a, **k):
+            calls.append(1)
+            if len(calls) < 3:
+                raise urllib.error.URLError(OSError(101, "Network is unreachable"))
+            return b"ok"
+        try:
+            L._s3_get_once = flaky
+            self.assertEqual(L.s3_get("u", "k", "s", "r", "/", sleep=lambda x: None), b"ok")
+            self.assertEqual(len(calls), 3)
+            calls.clear()
+            def busy(*a, **k):
+                calls.append(1)
+                if len(calls) < 3:
+                    raise urllib.error.HTTPError("u", 503 if len(calls) == 1 else 429, "busy", {}, None)
+                return b"ok"
+            L._s3_get_once = busy
+            self.assertEqual(L.s3_get("u", "k", "s", "r", "/", sleep=lambda x: None), b"ok")  # 503 then 429 are retried
+            self.assertEqual(len(calls), 3)
+            calls.clear()
+            def denied(*a, **k):
+                calls.append(1)
+                raise urllib.error.HTTPError("u", 403, "denied", {}, None)
+            L._s3_get_once = denied
+            with self.assertRaises(urllib.error.HTTPError):
+                L.s3_get("u", "k", "s", "r", "/", sleep=lambda x: None)
+            self.assertEqual(len(calls), 1)  # a 403 is not retried
+            calls.clear()
+            def down(*a, **k):
+                calls.append(1)
+                raise urllib.error.URLError("down")
+            L._s3_get_once = down
+            with self.assertRaises(urllib.error.URLError):
+                L.s3_get("u", "k", "s", "r", "/", sleep=lambda x: None)
+            self.assertEqual(len(calls), 4)
+        finally:
+            L._s3_get_once = orig
+
     def test_missing_url_or_key_fails_loudly(self):
         self.assertEqual(S.main({"DRY_RUN": "true", "RUN_LOG_URL": "", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s"}), 2)
 
