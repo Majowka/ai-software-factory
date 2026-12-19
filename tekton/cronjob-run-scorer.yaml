@@ -16,7 +16,7 @@ spec:
   jobTemplate:
     spec:
       backoffLimit: 0
-      activeDeadlineSeconds: 900
+      activeDeadlineSeconds: 1500  # TICK_BUDGET_S (600) stops new judge calls; the rest is headroom for the last call and pod teardown
       template:
         spec:
           automountServiceAccountToken: false
@@ -35,6 +35,10 @@ spec:
               env:
                 - name: DRY_RUN
                   value: "true"
+                - name: TICK_BUDGET_S
+                  value: "600"
+                - name: PYTHONUNBUFFERED
+                  value: "1"
                 - name: MAX_PER_TICK
                   value: "20"
                 - name: JUDGE_MODEL

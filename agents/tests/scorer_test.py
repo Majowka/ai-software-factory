@@ -137,6 +137,29 @@ class T(unittest.TestCase):
         st = sorted(json.loads(x.split(" ", 1)[1])["status"] for x in out.getvalue().splitlines() if x.startswith("factory.score "))
         self.assertEqual(st, ["no_transcript", "score_error"])
 
+    def test_candidates_skip_scored_uids_and_budget_stops_ticks(self):
+        import io
+        now = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
+        ua, ub = "aaaaaaaa-1234-1234-1234-123456789abc", "bbbbbbbb-1234-1234-1234-123456789abc"
+        es = {ua + ".json": entry(uid=ua, run="a"), ub + ".json": entry(uid=ub, run="b")}
+        fetched = []
+
+        class L:
+            url = key_id = secret = region = "x"
+            def list_keys(self, prefix): return ["runs/2026/12/10/" + k for k in es] if prefix == "runs/2026/12/10/" else []
+            def get_json(self, key): fetched.append(key); return es[key.split("/")[-1]]
+
+        got = S.candidates(L(), now, 36, 45, skip_uids={ua})
+        self.assertEqual([e["uid"] for e in got], [ub])
+        self.assertEqual(len(fetched), 1)  # the scored one was never downloaded
+        orig, out = S.RunLog, io.StringIO()
+        S.RunLog = lambda *a, **k: L()
+        try:
+            S.main({"RUN_LOG_URL": "u", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s", "TICK_BUDGET_S": "-1"}, now=now, out=out)
+        finally:
+            S.RunLog = orig
+        self.assertNotIn("factory.score ", out.getvalue())  # budget spent: no run is judged, the tick still exits cleanly
+
     def test_missing_url_or_key_fails_loudly(self):
         self.assertEqual(S.main({"DRY_RUN": "true", "RUN_LOG_URL": "", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s"}), 2)
 

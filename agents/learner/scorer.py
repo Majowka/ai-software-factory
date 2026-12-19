@@ -17,6 +17,7 @@ place with write access; needed for DRY_RUN=false), CLAUDE_CODE_OAUTH_TOKEN, JUD
 """
 import datetime as dt
 import gzip
+import concurrent.futures
 import json
 import os
 import re
@@ -24,6 +25,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import xml.etree.ElementTree as ET
 
@@ -351,17 +353,26 @@ def score_key(entry):
     return f"scores/{fin[0:4]}/{fin[5:7]}/{fin[8:10]}/{uid}.json"
 
 
-def candidates(log, now, window_h, min_age_min):
+def _fetch_entries(log, keys, workers=8):
+    """Run-log entries of the keys, downloaded in parallel (one TLS connection each: sequential reads of ~6 days took ~180 s); order kept."""
+    def one(k):
+        try:
+            return log.get_json(k)
+        except (urllib.error.URLError, ValueError, OSError):
+            return None
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+        return list(ex.map(one, keys))
+
+
+def candidates(log, now, window_h, min_age_min, skip_uids=frozenset()):
     """Entries finished between now-window and now-min_age, with an agent and a rubric, not skipped; newest first."""
     seen, out = set(), []
     lo, hi = now - dt.timedelta(hours=window_h), now - dt.timedelta(minutes=min_age_min)
     for i in range(window_h // 24 + 2):
         d = (now - dt.timedelta(days=i)).date()
-        for key in log.list_keys(f"runs/{d:%Y}/{d:%m}/{d:%d}/"):
-            try:
-                e = log.get_json(key)
-            except (urllib.error.URLError, ValueError):
-                continue
+        # already scored runs (their uid is the object name) are not downloaded at all
+        keys = [k for k in log.list_keys(f"runs/{d:%Y}/{d:%m}/{d:%d}/") if k.rsplit("/", 1)[-1].removesuffix(".json") not in skip_uids]
+        for e in _fetch_entries(log, keys):
             if not isinstance(e, dict) or e.get("uid") in seen or e.get("result") in SKIP_RESULTS or run_type(e) is None:
                 continue
             if e.get("observe") is not None:  # a review that was only logged (mode observe): the real one of the pull request is scored
@@ -393,6 +404,7 @@ def _all_engines_off(env, state):
 
 
 def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None):
+    t0 = time.monotonic()  # the budget covers the candidate download too
     dry = env.get("DRY_RUN", "true") == "true"
     if not dry and not all(env.get(k) for k in ("SCORES_URL", "SCORES_ACCESS_KEY_ID", "SCORES_SECRET_ACCESS_KEY")):
         print("run-scorer: DRY_RUN=false needs SCORES_URL and the write key (Secret factory-scores)", file=sys.stderr)
@@ -402,7 +414,6 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
         return 2
     log = RunLog(env["RUN_LOG_URL"], env["RUN_LOG_ACCESS_KEY_ID"], env["RUN_LOG_SECRET_ACCESS_KEY"], env.get("RUN_LOG_REGION", "auto"))
     now = now or dt.datetime.now(dt.timezone.utc)
-    todo = candidates(log, now, int(env.get("WINDOW_HOURS", 36)), int(env.get("MIN_AGE_MIN", 45)))
     done_keys, today_n = set(), 0
     if not dry:
         sl = RunLog(env["SCORES_URL"], env["SCORES_ACCESS_KEY_ID"], env["SCORES_SECRET_ACCESS_KEY"], env.get("RUN_LOG_REGION", "auto"))
@@ -411,11 +422,18 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
             ks = sl.list_keys(f"scores/{d:%Y}/{d:%m}/{d:%d}/")
             done_keys |= set(ks)
             today_n += len(ks) if i == 0 else 0  # by the day of `finished` (the key's day), a close upper bound of the calls of today
+    skip_uids = {k.rsplit("/", 1)[-1].removesuffix(".json") for k in done_keys}
+    todo = candidates(log, now, int(env.get("WINDOW_HOURS", 36)), int(env.get("MIN_AGE_MIN", 45)), skip_uids)
+    if not dry:
         todo = [e for e in todo if score_key(e) and score_key(e) not in done_keys]
     todo = todo[: int(env.get("MAX_PER_TICK", 20))]
     cap = int(env.get("MAX_CALLS_DAY", 150))
     stats, state, write_failed, persisted = {}, {"free_cap": int(env.get("FREE_MAX_PER_TICK", 4))}, False, 0
+    budget = int(env.get("TICK_BUDGET_S", 600))
     for e in todo:
+        if time.monotonic() - t0 > budget:  # the job deadline is 900 s: stop starting judge calls, the rest waits for the next tick (exit 0)
+            stats["skipped_budget"] = stats.get("skipped_budget", 0) + 1
+            continue
         if write_failed:
             stats["skipped_write_failed"] = stats.get("skipped_write_failed", 0) + 1
             continue
