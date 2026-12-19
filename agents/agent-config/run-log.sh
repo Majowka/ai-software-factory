@@ -39,7 +39,7 @@ run_log_entry() {
     # A timeout of the finally section (record-run could not pull its image) ends the run as plain "Failed" with the
     # TaskRun cancelled "as the PipelineRun it belongs to has timed out": also a timeout, not "other"
     | (if ($c.reason // "") == "PipelineRunTimeout"
-          or any($items[]?; ((.status.conditions[0] // {}) | (.status == "False") and ((.message // "") | test("has timed out|TaskRunTimeout")))) then "timeout" else "" end) as $c_timeout
+          or any($items[]?; ((.status.conditions[0] // {}) | (.status == "False") and (((.reason // "") + " " + (.message // "")) | test("has timed out|TaskRunTimeout")))) then "timeout" else "" end) as $c_timeout
     | ([$items[] | select(ptask != "record-run") | .status.conditions[0] // {} | select(.status == "False")
         | ((.reason // "") + " " + (.message // ""))] | any(test("evict|low on resource|DiskPressure|NodeLost|NodeShutdown|preempt|Usage of EmptyDir|ephemeral local storage usage exceeds"; "i"))) as $evicted
     | ([$items[] | select(ptask != "record-run") | .status.steps[]? | select((.terminated.reason // "") == "OOMKilled")] | length > 0) as $oomk
