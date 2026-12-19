@@ -130,7 +130,7 @@ run_matrix() {
   local id="$1" image="$2" rimage="$3" sources="$4" engines="$5" out="$work/results-$1.jsonl" lease="$work/leases.json" line step eng until img running=0
   : > "$out"
   k get leases -o json > "$lease" 2>/dev/null || echo '{"items":[]}' > "$lease"
-  while read -r eng step; do
+  while read -r step eng; do
     [ -n "$eng" ] || continue
     until="$(blocked_until_epoch "$lease" "$eng")"
     if [ "${until:-0}" -gt "$(date +%s)" ]; then

@@ -14,6 +14,9 @@ ok() { echo "ok: $*"; }
 c="$(cell_list "opencode claude agy" "plan review")"
 [ "$(wc -l <<<"$c")" = 6 ] || fail "cell count: $c"
 [ "$(tail -n 2 <<<"$c" | cut -d" " -f2 | sort -u)" = claude ] || fail "claude cells not last: $c"
+# the consumer of cell_list (run_matrix) reads "step engine": a swapped read sent every cell to the probe as step=<engine> (first live run, 2026-12-19)
+grep -q 'while read -r step eng; do' "$repo_root/agents/canary/pin-gate.sh" || fail "run_matrix does not read cell_list as: step engine"
+[ "$(head -n 1 <<<"$c")" = "plan opencode" ] || fail "cell_list line format is not 'step engine': $(head -n 1 <<<"$c")"
 ok "cell list"
 
 # summary and status text
