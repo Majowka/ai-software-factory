@@ -371,6 +371,7 @@ usage_add() { # i o r cr cw usd
 max_h5=""; max_d7=""; max_h5_reset=""; max_d7_reset=""
 claude_stream_split() { # <stream file>: replaces it by the result event (or by the assistant's last text when there is none)
   local f="$1" rd tmp t u ev
+  max_h5=""; max_d7=""; max_h5_reset=""; max_d7_reset=""   # readings of an earlier Claude call of this process must not be applied again
   tmp="$(mktemp)"
   # What the stream holds (the names of the event types with their counts, and the keys of a rate_limit_event's info: no values), so a
   # missing reading can be told from a stream that carries none
@@ -818,6 +819,9 @@ claude_usage_apply() {
   soft="$(pick "CLAUDE_MIX_$(printf '%s' "$win" | tr '[:lower:]' '[:upper:]')_PCT" "$([ "$win" = 5h ] && echo 35 || echo 50)")"
   if [ "$pct" -ge "$soft" ] 2>/dev/null; then llm_block_set claude-soft "$until_ts" "Claude: ${pct}% okna ${win} (próg mieszania ${soft}%)"; fi
   if [ "$pct" -ge "$max" ] 2>/dev/null; then
+    # Both windows over their thresholds: the block runs to the later reset (llm_block_set replaces the earlier report)
+    [ "$until_ts" -ge "${claude_hard_until:-0}" ] || until_ts="$claude_hard_until"
+    claude_hard_until="$until_ts"
     llm_block_set claude "$until_ts" "Claude: ${pct}% okna ${win} (próg ${max}%)"
     echo "Claude usage threshold reached: no task calls Claude until $(date -u -d "@${until_ts}" '+%F %H:%M UTC')" | tee -a "$log"
   fi
@@ -825,8 +829,10 @@ claude_usage_apply() {
 # claude_usage_stream: the readings of claude_stream_split (CLAUDE_USAGE_STREAM=on) set the same blocks as the text warnings, with the
 # reset time of the reading (resetsAt). Before this only the run log got them, so Max went past 50 % / 70 % unblocked (2026-12-19: 66 % / 79 %).
 claude_usage_stream() {
-  [ -z "$max_h5" ] || claude_usage_apply 5h "$max_h5" "$max_h5_reset"
-  [ -z "$max_d7" ] || claude_usage_apply 7d "$max_d7" "$max_d7_reset"
+  local now_ts; now_ts="$(date +%s)"
+  # A reading whose window has reset by now (the call ran across the reset) is the old window's: no block from it
+  if [ -n "$max_h5" ] && ! { [[ "$max_h5_reset" =~ ^[0-9]+$ ]] && [ "$max_h5_reset" -le "$now_ts" ]; }; then claude_usage_apply 5h "$max_h5" "$max_h5_reset"; fi
+  if [ -n "$max_d7" ] && ! { [[ "$max_d7_reset" =~ ^[0-9]+$ ]] && [ "$max_d7_reset" -le "$now_ts" ]; }; then claude_usage_apply 7d "$max_d7" "$max_d7_reset"; fi
 }
 claude_usage() {
   local line pct win reset until_ts now_ts

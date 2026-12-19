@@ -151,8 +151,15 @@ l="$(run plan)"
 [ ! -e "$w/claude-called" ] || fail "Claude was called above the threshold (stream reading)"
 [ "$(jq -c '.ran' <<<"$l")" = '["claude (usage threshold)","opencode"]' ] || fail "no fallback after a stream reading: $l"
 ok "claude: a stream reading above the thresholds (66% / 79%) blocks Claude until the reset of the window, no new call"
+# a reading whose window has already reset blocks nothing (the call ran across the reset)
+rm -f "$w/tmp/llm-block-claude"
+sed -i "s/\"resetsAt\":[0-9]*/\"resetsAt\":$(( $(date +%s) - 60 ))/g" "$w/bin/claude"
+run plan > /dev/null
+[ ! -s "$w/tmp/llm-block-claude" ] || fail "an expired reading (resetsAt in the past) blocked Claude"
+ok "claude: a stream reading of an already reset window blocks nothing"
 # below the thresholds: no block
 rm -f "$w/tmp/llm-block-claude"
+sed -i "s/\"resetsAt\":[0-9]*/\"resetsAt\":$r5/g" "$w/bin/claude"
 sed -i 's/"utilization":0.66/"utilization":0.30/; s/"utilization":0.79/"utilization":0.40/' "$w/bin/claude"
 run plan > /dev/null
 [ ! -s "$w/tmp/llm-block-claude" ] || fail "30%/40% blocked Claude"
