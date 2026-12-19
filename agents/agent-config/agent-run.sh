@@ -376,8 +376,11 @@ claude_stream_split() { # <stream file>: replaces it by the result event (or by 
   # missing reading can be told from a stream that carries none
   ev="$(jq -Rr 'fromjson? | select(type == "object") | try ((.type // "?") + (if .type == "rate_limit_event" then "[" + ((.rate_limit_info // .) | (try keys catch ["<non-object>"]) | join(",")) + "]" else "" end)) catch "?"' "$f" 2>/dev/null | sort | uniq -c | awk '{printf "%s%s=%s", (n++ ? " " : ""), $2, $1}')" || ev=""
   echo "Claude stream events: ${ev:-none}" | tee -a "$log"
-  rd="$(jq -r 'select(type == "object" and .type == "rate_limit_event") | (.rate_limit_info // .) | select(.rateLimitType != null and .utilization != null)
-    | "\(.rateLimitType) \(.utilization)"' "$f" 2>/dev/null | awk '{ v[$1] = $2 } END { for (k in v) print k, v[k] }')" || rd=""
+  # Claude Code 2.1.333 puts the reading of both windows in rate_limit_info.unifiedWindows.{five_hour,seven_day}.utilization; an event
+  # may also name one window itself (rateLimitType + utilization). The last value of each window wins.
+  rd="$(jq -Rr 'fromjson? | select(type == "object" and .type == "rate_limit_event") | (.rate_limit_info // .) | select(type == "object")
+    | ((.unifiedWindows // {}) | select(type == "object") | to_entries[] | select(.value.utilization? != null) | "\(.key) \(.value.utilization)"),
+      (select(.rateLimitType != null and .utilization != null) | "\(.rateLimitType) \(.utilization)")' "$f" 2>/dev/null | awk '{ v[$1] = $2 } END { for (k in v) print k, v[k] }')" || rd=""
   while read -r t u; do
     [[ "$u" =~ ^[0-9]+([.][0-9]+)?$ ]] || continue
     echo "Claude Max usage reading: $t utilization=$u" | tee -a "$log"   # the raw value, to check the fraction / percent guess against real events
