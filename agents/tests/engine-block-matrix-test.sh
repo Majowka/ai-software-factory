@@ -113,9 +113,9 @@ for mask in $(seq 0 $(( (1 << ${#ENGINES[@]}) - 1 ))); do
         && ok "$name: no engine, nothing starts and the log says why" || bad "$name: expected no start with a reason: $(grep -E 'LLM|started' "$D/out.log")" ;;
     opencode-free)
       n_free_only=$((n_free_only + 1))
-      started issue-agent-run-code && started pr-comment-agent-run-fix && [ "$(n_started)" = 2 ] \
-        && grep -q "LLM: opencode used up, on opencode-free: at most $cap slots in use (only code-writing runs of $FREE_REPO; plan, review and triage wait)" "$D/out.log" \
-        && ok "$name: only OpenCode free left, the two coding runs of the free repository start; review and other repository wait" \
+      started pr-comment-agent-run-fix && ! started issue-agent-run-code && [ "$(n_started)" = 1 ] \
+        && grep -q "LLM: opencode used up, on opencode-free: at most $cap slots in use (only fix and ci-fix runs on pull requests; issue runs (they need a plan), review and triage wait)" "$D/out.log" \
+        && ok "$name: only OpenCode free left, only the fix run on a pull request starts; issue runs (they need a plan) and review wait" \
         || bad "$name: free last resort: $(grep -E 'LLM|started' "$D/out.log")" ;;
     *)
       n_fallback=$((n_fallback + 1))
@@ -147,14 +147,14 @@ set_blocks opencode claude claude-api agy-claude; dispatch
 # Start patches. OpenCode free only: the egress pinning (pod template) is added; the server refuses it ("only status updates are allowed: spec",
 # #720): the run starts without it, with a status-only spec.
 set_blocks opencode claude claude-api agy-gemini agy-claude; dispatch
-pin="$D/patch-issue-agent-run-code.json"
+pin="$D/patch-pr-comment-agent-run-fix.json"
 [ "$(jq -r '.spec.taskRunTemplate.podTemplate.env[0].name' "$pin")" = OPENCODE_FREE_EXPECTED_EGRESS_IP ] && [ "$(jq -r '.spec.status' "$pin")" = null ] \
   && grep -q "via OpenCode Free egress 198.51.100" "$D/out.log" && ok "free: the start patch pins the egress IP when the server accepts it" || bad "free pin patch: $(cat "$pin") $(grep -E 'started' "$D/out.log")"
 save_patch() { [ -z "${PATCH_OUT_DIR:-}" ] || { mkdir -p "$PATCH_OUT_DIR"; cp "$1" "$PATCH_OUT_DIR/$2.json"; }; }
 save_patch "$pin" free-pinned
 touch "$D/reject-spec"; dispatch; rm -f "$D/reject-spec"
-save_patch "$D/patch-issue-agent-run-code.json" free-fallback
-for r in issue-agent-run-code pr-comment-agent-run-fix; do
+save_patch "$D/patch-pr-comment-agent-run-fix.json" free-fallback
+for r in pr-comment-agent-run-fix; do
   [ "$(jq -c '.spec' "$D/patch-$r.json")" = '{"status":null}' ] && ! jq -e '.metadata.annotations["ai-factory/egress-ip"]' "$D/patch-$r.json" >/dev/null 2>&1 \
     && started "$r" && ok "free: the server refused the spec change, $r starts with a status-only patch (#720)" || bad "free refused patch $r: $(cat "$D/patch-$r.json") $(grep -E '400|started|could not' "$D/out.log")"
 done
