@@ -469,6 +469,17 @@ dispatch "$(date +%s)"
 ! grep -q " started " "$w/d/out.log" && grep -q "LLM: opencode used up, no usable fallback" "$w/d/out.log" \
   && ok "llm: default+fallback+last_resort all blocked -> nothing starts" \
   || bad "llm all blocked: $(grep -E 'started|LLM' "$w/d/out.log")"
+# Every engine blocked, OpenCode free usable: code-writing runs of FREE_DEFAULT_REPOS start (LLM_SLOTS_OPENCODE_FREE), reviews wait
+printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=claude\nLLM_LAST_RESORT=agy\nLLM_SLOTS_CLAUDE=3\nLLM_SLOTS_AGY=2\nLLM_SLOTS_OPENCODE_FREE=2\nFREE_DEFAULT_REPOS=o/r\n' > "$w/d/routing.env"; reset_leases
+cp "$w/d/leases.orig/"* "$w/d/leases/" 2>/dev/null
+for e in opencode claude agy; do jq -n --arg e "$e" --arg u "$(now_iso 3600)" '{metadata: {name: ("llm-block-" + $e), labels: {"ai-factory/llm-block": $e}, annotations: {"ai-factory/until": $u}}, spec: {}}' > "$w/d/leases/llm-block-$e.json"; done
+dispatch "$(date +%s)"
+grep -q "LLM: opencode used up, on opencode-free: at most 2 slots in use (only" "$w/d/out.log" && grep -q " started " "$w/d/out.log" && ! grep -q "started pr-review-agent" "$w/d/out.log" \
+  && ok "llm: all engines blocked, free usable -> code-writing runs start on opencode-free, reviews wait" || bad "llm free last resort: $(cat "$w/d/out.log" | head -20)"
+jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-opencode-free", labels: {"ai-factory/llm-block": "opencode-free"}, annotations: {"ai-factory/until": $u}}, spec: {}}' > "$w/d/leases/llm-block-opencode-free.json"
+dispatch "$(date +%s)"
+! grep -q " started " "$w/d/out.log" && grep -q "no usable fallback" "$w/d/out.log" \
+  && ok "llm: free blocked too -> nothing starts" || bad "llm free blocked: $(grep -E 'started|LLM' "$w/d/out.log")"
 printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=claude\nLLM_SLOTS_CLAUDE=3\n' > "$w/d/routing.env"
 
 # Switch lease observe: Leases taken, but runs start by the old rule and resumes are not refused
