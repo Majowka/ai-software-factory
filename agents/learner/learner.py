@@ -101,7 +101,7 @@ class RunLog:
 
 
 
-def s3_get(*args, attempts=3, pause=2.0, sleep=time.sleep, **kw):
+def s3_get(*args, attempts=4, pause=5.0, sleep=time.sleep, **kw):
     """_s3_get_once with retries: a pod on a flaky node sometimes loses the route to R2 for seconds ("Network is unreachable", 2026-12-19
     run-scorer/claude-api-budget jobs failed on it, which turned ArgoCD ai-factory Degraded). Network errors and HTTP 429/5xx are retried
     with a growing pause; other HTTP errors (403, 404) are not. The last error is raised."""

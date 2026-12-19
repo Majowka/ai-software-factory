@@ -174,6 +174,15 @@ class T(unittest.TestCase):
             self.assertEqual(L.s3_get("u", "k", "s", "r", "/", sleep=lambda x: None), b"ok")
             self.assertEqual(len(calls), 3)
             calls.clear()
+            def busy(*a, **k):
+                calls.append(1)
+                if len(calls) < 3:
+                    raise urllib.error.HTTPError("u", 503 if len(calls) == 1 else 429, "busy", {}, None)
+                return b"ok"
+            L._s3_get_once = busy
+            self.assertEqual(L.s3_get("u", "k", "s", "r", "/", sleep=lambda x: None), b"ok")  # 503 then 429 are retried
+            self.assertEqual(len(calls), 3)
+            calls.clear()
             def denied(*a, **k):
                 calls.append(1)
                 raise urllib.error.HTTPError("u", 403, "denied", {}, None)
@@ -188,7 +197,7 @@ class T(unittest.TestCase):
             L._s3_get_once = down
             with self.assertRaises(urllib.error.URLError):
                 L.s3_get("u", "k", "s", "r", "/", sleep=lambda x: None)
-            self.assertEqual(len(calls), 3)
+            self.assertEqual(len(calls), 4)
         finally:
             L._s3_get_once = orig
 
