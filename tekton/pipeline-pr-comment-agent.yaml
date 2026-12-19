@@ -410,7 +410,7 @@ spec:
                     gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" \
                       --body ":x: **No changes, reason: CI of \`${PR_HEAD:0:7}\` failed again after a re-run and every failed check looks like infrastructure, not code.** No agent was started; this pull request needs a person." || true
                     echo infra-after-rerun > /workspace/skip; exit 0
-                  elif [ "$EF_HIST_OK" = 1 ] && empty_fix_rerun "$REPO_FULL_NAME" "$PR_HEAD"; then
+                  elif [ "$EF_HIST_OK" = 1 ] && EMPTY_FIX_RERUN_WAIT=600 empty_fix_rerun "$REPO_FULL_NAME" "$PR_HEAD"; then
                     # The marker comment is the once-per-commit guard: say it again once when the first post fails
                     EF_BODY="<!-- factory:ci-rerun ${PR_HEAD} -->
               :information_source: **No changes, reason: infrastructure or a flaky check, not caused by this pull request.** Every failed check of \`${PR_HEAD:0:7}\` looks like infrastructure, so no agent was started and the failed CI jobs were run again. If they fail again, a person is asked."

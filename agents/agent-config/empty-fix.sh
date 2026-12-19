@@ -40,11 +40,11 @@ empty_fix_class() {
 # GitHub refuses "rerun-failed-jobs" (HTTP 403 "... still in progress") until EVERY job of that run has ended, and a long CI keeps
 # running for tens of minutes after the first job failed (mm PRs 8288, 8300 on 2026-12-19: asked a person, the run ended 41 min after
 # the red job and the later re-run was green). So a refused POST on a run that is not completed is retried every EMPTY_FIX_RERUN_POLL s
-# (default 30) for at most EMPTY_FIX_RERUN_WAIT s (default 900) per call; the GitHub error goes to stderr for the run log.
+# (default 30) for at most EMPTY_FIX_RERUN_WAIT s (default 1500: the task has 1h25m and the agent steps stop 20 min before it) per call; the GitHub error goes to stderr for the run log.
 # Exit 0: at least one run restarted. 1: nothing to re-run or the API refused (no Actions access). 2: a run was still in progress when the wait ended.
 empty_fix_rerun() {
-  local ids id n=0 pend=0 out waited status deadline
-  local wait_max="${EMPTY_FIX_RERUN_WAIT:-900}" poll="${EMPTY_FIX_RERUN_POLL:-30}"
+  local ids id n=0 pend=0 out status deadline
+  local wait_max="${EMPTY_FIX_RERUN_WAIT:-1500}" poll="${EMPTY_FIX_RERUN_POLL:-30}"
   ids="$(gh api --paginate "repos/$1/commits/$2/check-runs?per_page=100" \
     --jq '.check_runs[] | select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled"))) | .details_url' 2>/dev/null \
     | grep -oE '/actions/runs/[0-9]+' | cut -d/ -f4 | sort -u)" || return 1
