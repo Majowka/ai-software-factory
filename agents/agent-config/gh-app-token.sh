@@ -46,7 +46,7 @@ mint() {
   # Retries: a GitHub 5xx while minting the token failed whole runs (2026-11-25)
   # the JWT goes in a 0600 temp file (-H @file), not in argv (visible in ps)
   local hf out rc=0; hf="$(umask 077; mktemp)" || return 1
-  printf 'Authorization: Bearer %s.%s.%s\n' "$header" "$payload" "$signature" > "$hf"
+  printf 'Authorization: Bearer %s.%s.%s\n' "$header" "$payload" "$signature" > "$hf" || { rm -f "$hf"; return 1; }
   out="$(curl -q -fsS --retry 4 --retry-all-errors --retry-delay 5 -X POST \
     -H @"$hf" \
     -H "Accept: application/vnd.github+json" ${1:+--data "$1"} \
