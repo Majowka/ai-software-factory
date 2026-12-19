@@ -314,7 +314,7 @@ spec:
                   | select($by != null and $by.name != $r.name)
                   | "\(if $r.pending then "delete" else "cancel" end) \($r.name) \($by.name) \($r.review)"' \
                   /tmp/runs.jsonl > /tmp/supersede.txt
-                : > /tmp/gone.txt
+                : > /tmp/gone.txt; : > /tmp/handled.txt
                 while read -r verb run newer rkey; do
                   # Not while the newer run would be dropped by the limit: the older review is then the only one the pull request gets
                   if [ "$verb" = cancel ]; then
@@ -330,12 +330,12 @@ spec:
                   fi
                   if [ "$verb" = delete ]; then
                     code="$(api DELETE "${runs_path}/${run}" /tmp/delete.json)"
-                    case "$code" in 200|202|404) echo "$run" >> /tmp/gone.txt; echo "$(date -u +%FT%TZ) deleted ${run}: superseded by ${newer} (waiting review of the same pull request ${rkey}, HTTP ${code})"
+                    case "$code" in 200|202|404) echo "$run" >> /tmp/gone.txt; echo "$run" >> /tmp/handled.txt; echo "$(date -u +%FT%TZ) deleted ${run}: superseded by ${newer} (waiting review of the same pull request ${rkey}, HTTP ${code})"
                         task_review_note "$rkey" "$run" superseded "$newer" || task_review_note "$rkey" "$run" superseded "$newer" || echo "could not note the dropped review ${run} on the Lease of ${rkey}" >&2 ;;
                       *) echo "$run" >> /tmp/gone.txt; echo "could not delete ${run} (HTTP ${code}), it is not started and the delete is tried again: $(jq -r '.message // .' /tmp/delete.json 2>/dev/null)" >&2 ;; esac
                   else
                     code="$(api PATCH "${runs_path}/${run}" /tmp/cancel.json -H 'Content-Type: application/merge-patch+json' --data '{"spec":{"status":"CancelledRunFinally"}}')"
-                    if [ "$code" = 200 ]; then echo "$(date -u +%FT%TZ) cancelled ${run}: superseded by ${newer} (active review of the same pull request ${rkey})"
+                    if [ "$code" = 200 ]; then echo "$run" >> /tmp/handled.txt; echo "$(date -u +%FT%TZ) cancelled ${run}: superseded by ${newer} (active review of the same pull request ${rkey})"
                       task_review_note "$rkey" "$run" cancelled "$newer" || task_review_note "$rkey" "$run" cancelled "$newer" || echo "could not note the cancelled review ${run} on the Lease of ${rkey}" >&2
                     else echo "could not cancel ${run} (HTTP ${code}): $(jq -r '.message // .' /tmp/cancel.json 2>/dev/null)" >&2; fi
                   fi
@@ -344,9 +344,10 @@ spec:
                 # takes precedence over an automatic review of the same pull request or task (mode auto or observe): the fix pushes a new
                 # head, so that review is stale anyway, and it would hold the task Lease (one run per task) while the fix waits
                 # (mm PR 8307, 2026-12-19: 20 min Pending). A waiting review is deleted, an active one cancelled (never resumed). `@ai review` by
-                # a person (not auto) is never touched. Observe logs once, off does nothing.
-                jq -rs '[.[] | select(.pending and (.done | not) and (.cancelling | not) and .pr != null and .fold != "comment")] as $fix
-                  | .[] | select(.review != null and .auto and (.done | not) and (.cancelling | not)) | . as $rv
+                # a person (not auto) is never touched; one the supersede pass just handled (/tmp/handled.txt) is skipped. Observe logs once, off does nothing.
+                jq -rs --rawfile h /tmp/handled.txt '($h | split("\n")) as $handled
+                  | [.[] | select(.pending and (.done | not) and (.cancelling | not) and .pr != null and .fold != "comment")] as $fix
+                  | .[] | select(.review != null and .auto and (.done | not) and (.cancelling | not) and (.name as $n | $handled | index($n) | not)) | . as $rv
                   | ($fix | map(select(.pr == $rv.review or (.task != null and .task != "?" and .task == $rv.task))) | first) as $by
                   | select($by != null) | "\(if $rv.pending then "delete" else "cancel" end) \($rv.name) \($by.name) \($rv.review)"' \
                   /tmp/runs.jsonl > /tmp/preempt.txt
