@@ -96,10 +96,14 @@ spec:
                       timeouts: {pipeline: "1h15m0s", tasks: "1h0m0s", finally: "15m0s"},
                       workspaces: [{name: "work", volumeClaimTemplate: {spec: {accessModes: ["ReadWriteOnce"], resources: {requests: {storage: "5Gi"}}}}}]
                     }}' > /tmp/pipelinerun.json
+                  # curl_bearer TOKEN [curl args]: the Authorization header goes through a 0600 temp file (-H @file), never through argv (ps)
+                  curl_bearer() { local _t="$1" _hf _rc; shift; _hf="$(umask 077; mktemp)" || return 1
+                    printf 'Authorization: Bearer %s\n' "$_t" > "$_hf" || { rm -f "$_hf"; return 1; }
+                    curl -H @"$_hf" "$@"; _rc=$?; rm -f "$_hf"; return "$_rc"; }
                   # The agent image has no kubectl or oc: call the API with the service account token
                   local sa=/var/run/secrets/kubernetes.io/serviceaccount code
-                  code="$(curl -s -o /tmp/response.json -w '%{http_code}' --cacert "$sa/ca.crt" \
-                    -H "Authorization: Bearer $(cat "$sa/token")" -H 'Content-Type: application/json' \
+                  code="$(curl_bearer "$(cat "$sa/token")" -s -o /tmp/response.json -w '%{http_code}' --cacert "$sa/ca.crt" \
+                    -H 'Content-Type: application/json' \
                     -X POST "https://kubernetes.default.svc/apis/tekton.dev/v1/namespaces/${NAMESPACE}/pipelineruns" --data-binary @/tmp/pipelinerun.json)"
                   case "$code" in
                     201) echo "queued: $name (run-dispatcher starts it)" ;;

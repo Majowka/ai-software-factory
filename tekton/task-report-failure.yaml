@@ -95,9 +95,13 @@ spec:
         # Was the cause transient? TaskRuns of this run and the pods of the failed ones (Role run-resume), the agents' log
         set -a; source /config/routing.env; set +a
         source /config/run-resume.sh
+        # curl_bearer TOKEN [curl args]: the Authorization header goes through a 0600 temp file (-H @file), never through argv (ps)
+        curl_bearer() { local _t="$1" _hf _rc; shift; _hf="$(umask 077; mktemp)" || return 1
+          printf 'Authorization: Bearer %s\n' "$_t" > "$_hf" || { rm -f "$_hf"; return 1; }
+          curl -H @"$_hf" "$@"; _rc=$?; rm -f "$_hf"; return "$_rc"; }
         sa=/var/run/secrets/kubernetes.io/serviceaccount
         k8s() { # k8s <path> <out file>: GET from the Kubernetes API, 0 on HTTP 200
-          [ "$(curl -sS --max-time 20 --cacert "$sa/ca.crt" -H "Authorization: Bearer $(cat "$sa/token" 2>/dev/null)" \
+          [ "$(curl_bearer "$(cat "$sa/token" 2>/dev/null)" -sS --max-time 20 --cacert "$sa/ca.crt" \
             -o "$2" -w '%{http_code}' "https://kubernetes.default.svc$1" 2>/dev/null)" = 200 ]
         }
         echo '{"items":[]}' > /tmp/taskruns.json; echo '{}' > /tmp/pods.json
@@ -106,7 +110,7 @@ spec:
           for pod in $(jq -r '.items[] | select(any(.status.conditions[]?; .type == "Succeeded" and .status == "False")) | .status.podName // empty' /tmp/taskruns.json); do
             # A pod that is gone (404) or being deleted although its step ended in error was taken away from outside (kubectl delete,
             # drain, node removal): class evicted, like an eviction (asf: a deleted pod ended as "exit 255", no resume, 2026-12-08)
-            pcode="$(curl -sS --max-time 20 --cacert "$sa/ca.crt" -H "Authorization: Bearer $(cat "$sa/token" 2>/dev/null)" \
+            pcode="$(curl_bearer "$(cat "$sa/token" 2>/dev/null)" -sS --max-time 20 --cacert "$sa/ca.crt" \
               -o /tmp/pod.json -w '%{http_code}' "https://kubernetes.default.svc/api/v1/namespaces/${PIPELINERUN_NAMESPACE}/pods/${pod}" 2>/dev/null)"
             case "$pcode" in
               200) jq --arg p "$pod" --slurpfile pod /tmp/pod.json '.[$p] = {reason: ($pod[0].status.reason // ""),
