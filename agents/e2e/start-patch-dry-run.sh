@@ -42,7 +42,7 @@ fi
 # What the dispatcher does instead (asf: re-create): the Pending run is deleted and created again WITH the pod template pinning and without spec.status.
 # The API server must ACCEPT that create (a create is not a "status update", the webhook validates the whole spec).
 if [ -s "$dir/free-recreated.json" ]; then
-  jq --arg ns "$ns" '.metadata.namespace = $ns | .metadata.name = "dryrun-recreated"
+  jq --arg ns "$ns" '.apiVersion = "tekton.dev/v1" | .kind = "PipelineRun" | .metadata.namespace = $ns | .metadata.name = "dryrun-recreated"
     | .spec.pipelineSpec = {tasks: [{name: "t", taskSpec: {steps: [{name: "s", image: "busybox", script: "true"}]}}]} | del(.spec.pipelineRef, .spec.params)' \
     "$dir/free-recreated.json" > "$dir/free-recreated-dryrun.json"
   if out="$(kubectl create --dry-run=server -f "$dir/free-recreated-dryrun.json" -o name 2>&1)"; then echo "ok   free-recreated (pinned create) accepted by dry-run=server: $out"
