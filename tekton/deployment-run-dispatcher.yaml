@@ -612,14 +612,45 @@ spec:
                     end')"
                 code="$(api PATCH "${runs_path}/${run}" /tmp/patch.json \
                   -H 'Content-Type: application/merge-patch+json' --data "$dispatch_patch")"
-                # Tekton's webhook refuses a change of the spec (the pod template with the egress node affinity) once the run has started
-                # to be admitted: "only status updates are allowed: spec" (HTTP 400, 41 times 2026-12-19 18:12-19:12Z, 22 runs stayed Pending).
-                # The run starts without pinning; agent-run.sh identifies its own egress IP and falls back by itself.
+                # Tekton >= 1.6 refuses a change of the spec of a Pending run: "only status updates are allowed: spec" (HTTP 400, 41 times
+                # 2026-12-19 18:12-19:12Z, 22 runs stayed Pending). The pinning therefore goes in when the run is CREATED: the Pending run (nothing
+                # started yet, no pod, no PVC) is read, deleted and created again under the same name with the pod template (egress node
+                # affinity + expected IP) and without spec.status, which starts it. When that is not possible the run starts without pinning
+                # (status-only patch, asf#720): agent-run.sh identifies its own egress IP and falls back by itself.
                 if [ "$code" = 400 ] && [ -n "$egress_ip" ] && grep -q "only status updates are allowed" /tmp/patch.json 2>/dev/null; then
-                  echo "$(date -u +%FT%TZ) ${run}: the spec of a Pending run cannot be changed (HTTP 400), starting without Free egress pinning" >&2
-                  egress_ip=""
-                  code="$(api PATCH "${runs_path}/${run}" /tmp/patch.json -H 'Content-Type: application/merge-patch+json' \
-                    --data "$(jq -c 'del(.spec.taskRunTemplate) | del(.metadata.annotations["ai-factory/egress-ip"])' <<<"$dispatch_patch")")"
+                  echo "$(date -u +%FT%TZ) ${run}: the spec of a Pending run cannot be changed (HTTP 400), re-creating it with Free egress pinning" >&2
+                  code=000
+                  if [ "$(api GET "${runs_path}/${run}" /tmp/run-orig.json)" = 200 ] \
+                     && jq -e '.spec.status == "PipelineRunPending"' /tmp/run-orig.json >/dev/null 2>&1 \
+                     && jq -c --slurpfile p <(printf '%s' "$dispatch_patch") '
+                          del(.status, .metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.generation,
+                              .metadata.managedFields, .metadata.selfLink, .metadata.deletionTimestamp, .metadata.finalizers)
+                          | . * $p[0] | del(.spec.status)' /tmp/run-orig.json > /tmp/run-pinned.json 2>/dev/null \
+                     && [ -s /tmp/run-pinned.json ]; then
+                    dcode="$(api DELETE "${runs_path}/${run}?propagationPolicy=Background" /tmp/delete.json)"
+                    if [ "$dcode" = 200 ] || [ "$dcode" = 202 ] || [ "$dcode" = 404 ]; then
+                      for _w in 1 2 3 4 5 6 7 8 9 10; do
+                        [ "$(api GET "${runs_path}/${run}" /tmp/run-gone.json)" = 404 ] && break
+                        sleep 1
+                      done
+                      code="$(api POST "${runs_path}" /tmp/create.json -H 'Content-Type: application/json' --data "$(cat /tmp/run-pinned.json)")"
+                      [ "$code" = 201 ] && code=200
+                      if [ "$code" != 200 ]; then
+                        # the run is gone: create it again without the pinning (status-only equivalent) so that it is not lost
+                        echo "$(date -u +%FT%TZ) ${run}: could not create it with pinning (HTTP ${code}), creating it without" >&2
+                        code="$(api POST "${runs_path}" /tmp/create.json -H 'Content-Type: application/json' \
+                          --data "$(jq -c 'del(.spec.taskRunTemplate.podTemplate.affinity, .spec.taskRunTemplate.podTemplate.env) | del(.metadata.annotations["ai-factory/egress-ip"])' /tmp/run-pinned.json)")"
+                        [ "$code" = 201 ] && code=200
+                        egress_ip=""
+                      fi
+                    fi
+                  fi
+                  if [ "$code" != 200 ]; then
+                    echo "$(date -u +%FT%TZ) ${run}: re-creating failed, starting without Free egress pinning" >&2
+                    egress_ip=""
+                    code="$(api PATCH "${runs_path}/${run}" /tmp/patch.json -H 'Content-Type: application/merge-patch+json' \
+                      --data "$(jq -c 'del(.spec.taskRunTemplate) | del(.metadata.annotations["ai-factory/egress-ip"])' <<<"$dispatch_patch")")"
+                  fi
                 fi
                 if [ "$code" = 200 ]; then
                   if [ -n "$egress_ip" ]; then

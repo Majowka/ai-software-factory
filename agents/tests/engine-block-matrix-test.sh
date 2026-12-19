@@ -153,13 +153,19 @@ pin="$D/patch-issue-agent-run-code.json"
 save_patch() { [ -z "${PATCH_OUT_DIR:-}" ] || { mkdir -p "$PATCH_OUT_DIR"; cp "$1" "$PATCH_OUT_DIR/$2.json"; }; }
 save_patch "$pin" free-pinned
 touch "$D/reject-spec"; dispatch; rm -f "$D/reject-spec"
-save_patch "$D/patch-issue-agent-run-code.json" free-fallback
+[ -z "${PATCH_OUT_DIR:-}" ] || { mkdir -p "$PATCH_OUT_DIR"; cp "$D/created-issue-agent-run-code.json" "$PATCH_OUT_DIR/free-recreated.json"; }
+# The server refuses the spec change of a Pending run: the dispatcher deletes it and creates it again WITH the pinning and without spec.status
 for r in issue-agent-run-code pr-comment-agent-run-fix; do
-  [ "$(jq -c '.spec' "$D/patch-$r.json")" = '{"status":null}' ] && ! jq -e '.metadata.annotations["ai-factory/egress-ip"]' "$D/patch-$r.json" >/dev/null 2>&1 \
-    && started "$r" && ok "free: the server refused the spec change, $r starts with a status-only patch (#720)" || bad "free refused patch $r: $(cat "$D/patch-$r.json") $(grep -E '400|started|could not' "$D/out.log")"
+  c="$D/created-$r.json"
+  [ -s "$c" ] && [ "$(jq -r '.spec.taskRunTemplate.podTemplate.env[0].name' "$c")" = OPENCODE_FREE_EXPECTED_EGRESS_IP ] \
+    && jq -e '.spec | has("status") | not' "$c" >/dev/null && jq -e '.spec.taskRunTemplate.podTemplate.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution' "$c" >/dev/null \
+    && jq -e '.metadata | (has("uid") or has("resourceVersion")) | not' "$c" >/dev/null \
+    && started "$r" && grep -q "DELETE .*pipelineruns/$r" "$D/calls.log" \
+    && ok "free: the Pending run $r is re-created with the egress pinning (Tekton refuses a spec patch, #720 -> asf re-create)" \
+    || bad "free re-create $r: $(cat "$c" 2>/dev/null | head -c 600) $(grep -E '400|started|could not|re-creat' "$D/out.log")"
 done
-grep -q "the spec of a Pending run cannot be changed (HTTP 400), starting without Free egress pinning" "$D/out.log" && grep -q "started .* without Free egress pinning" "$D/out.log" \
-  && ok "free: the refusal is logged" || bad "free refusal not logged: $(cat "$D/out.log" | head)"
+grep -q "cannot be changed (HTTP 400), re-creating it with Free egress pinning" "$D/out.log" && grep -q "started .* via OpenCode Free egress" "$D/out.log" \
+  && ok "free: the refusal and the re-creation are logged" || bad "free refusal not logged: $(head "$D/out.log")"
 # Every Free egress IP used up: nothing starts, the reason is in the log
 jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-opencode-free-198-51-100-1", labels: {"ai-factory/llm-block": "opencode-free-198-51-100-1"}, annotations: {"ai-factory/until": $u}}, spec: {}}' > "$D/leases/llm-block-opencode-free-198-51-100-1.json"
 jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-opencode-free-198-51-100-2", labels: {"ai-factory/llm-block": "opencode-free-198-51-100-2"}, annotations: {"ai-factory/until": $u}}, spec: {}}' > "$D/leases/llm-block-opencode-free-198-51-100-2.json"
