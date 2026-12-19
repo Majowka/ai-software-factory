@@ -5,7 +5,7 @@
 # {"suite":"engine-fallback","ok":...} in the log (alert factory-engine-fallback-failed) and the exit code of the Job.
 # Nothing in namespace ai-factory is written: the namespace ai-factory-sim, its Pipelines and its Role are in gitops (apps/ai-factory-sim).
 # Script: agents/canary/engine-fallback-canary.sh + engine-fallback-model.sh (ConfigMap engine-fallback-canary). After a pin run it by hand:
-# kubectl -n ai-factory create job --from=cronjob/engine-fallback-canary engine-fallback-manual-<sha>.
+# kubectl -n ai-factory create job --from=cronjob/engine-fallback-canary engine-fallback-manual-<sha> (it waits up to 15 min for the Lease canary-lock in ai-factory-sim when a scheduled run is active).
 apiVersion: batch/v1
 kind: CronJob
 metadata:

@@ -14,12 +14,29 @@ NS="${NAMESPACE:-ai-factory}"; SIM_NS="${SIM_NS:-ai-factory-sim}"
 START_MAX_S="${START_MAX_S:-60}"; SCENARIO_TIMEOUT_S="${SCENARIO_TIMEOUT_S:-45}"
 ROUTING_ENV="${ROUTING_ENV:-/config/routing.env}"
 MODEL_SH="${MODEL_SH:-/script/engine-fallback-model.sh}"
-work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+work="$(mktemp -d)"
 log() { echo "engine-fallback-canary: $*" >&2; }
 now_iso() { date -u -d "@$(( $(date +%s) + $1 ))" +%FT%TZ; }
 # shellcheck disable=SC1090
 source "$MODEL_SH" || { log "cannot read $MODEL_SH"; exit 2; }
 k() { kubectl -n "$SIM_NS" "$@"; }
+# Test objects carry label ai-factory/sim=true; the dispatcher's own task Leases carry ai-factory/task-lease. Only those are deleted between scenarios.
+sim_clean() { k delete pipelineruns -l ai-factory/sim=true --wait=true >/dev/null 2>&1; k delete leases -l 'ai-factory/sim=true' --wait=true >/dev/null 2>&1
+  k delete leases -l ai-factory/task-lease --wait=true >/dev/null 2>&1; }
+# One check at a time in SIM_NS (a manual Job may overlap a scheduled one, and both use the same fixture names): Lease canary-lock, stale after 25 min
+lock_taken=0
+unlock() { [ "$lock_taken" = 0 ] || k delete lease canary-lock >/dev/null 2>&1; }
+trap 'unlock; rm -rf "$work"' EXIT
+take_lock() {
+  local i started
+  for i in $(seq 1 60); do
+    if jq -cn --arg t "$(date +%s)" '{apiVersion: "coordination.k8s.io/v1", kind: "Lease", metadata: {name: "canary-lock", annotations: {"ai-factory/started": $t}}, spec: {}}' | k create -f - >/dev/null 2>&1; then lock_taken=1; return 0; fi
+    started="$(k get lease canary-lock -o jsonpath='{.metadata.annotations.ai-factory/started}' 2>/dev/null)"
+    [[ "$started" =~ ^[0-9]+$ ]] && [ $(( $(date +%s) - started )) -gt 1500 ] && k delete lease canary-lock >/dev/null 2>&1
+    sleep 15
+  done
+  return 1
+}
 
 # The live dispatch script and its literal environment (volumes and secrets are not needed: no OpenCode key means no usage poll)
 kubectl -n "$NS" get deploy run-dispatcher -o json > "$work/deploy.json" || { log "cannot read Deployment run-dispatcher"; exit 2; }
@@ -35,6 +52,7 @@ REVIEW_LANE="$(jq -r '.spec.template.spec.containers[] | select(.name == "dispat
 free_repo="$(sed -n 's/^FREE_DEFAULT_REPOS=["'"'"']\{0,1\}\([^"'"'"' ,]*\).*/\1/p' "$ROUTING_ENV" | tail -n1)"; free_repo="${free_repo:-Majowka/mesh-manager}"
 other_repo="Majowka/engine-fallback-sim"
 k get pipeline issue-agent pr-comment-agent pr-review-agent >/dev/null 2>&1 || { log "namespace $SIM_NS is not ready (Pipelines issue-agent, pr-comment-agent, pr-review-agent missing)"; exit 2; }
+take_lock || { log "cannot take the lock canary-lock in $SIM_NS (another check holds it for over 15 min)"; exit 2; }
 
 mkrun() { # name pipeline repo param value [mode] -> a Pending PipelineRun that starts only through the dispatcher
   jq -cn --arg n "$1" --arg pl "$2" --arg repo "$3" --arg p "$4" --arg v "$5" --arg m "${6:-}" --arg c "$(now_iso -900)" \
@@ -62,19 +80,21 @@ SCENARIOS=(
 failed=(); max_start=0; pin_refused=0; n=0
 for blocked in "${SCENARIOS[@]}"; do
   n=$((n + 1)); name="blocked: ${blocked:-nothing}"
-  k delete pipelineruns,leases --all --wait=true >/dev/null 2>&1
+  sim_clean
   for e in $blocked; do mkblock "$e" | k create -f - >/dev/null || { log "cannot create the test block $e"; exit 2; }; done
-  { mkrun sim-issue-code issue-agent "$free_repo" issue 1
-    mkrun sim-pr-fix pr-comment-agent "$free_repo" pr-number 4
-    mkrun sim-issue-other issue-agent "$other_repo" issue 2
-    mkrun sim-pr-review pr-review-agent "$free_repo" pr-number 3 comment; } | jq -s '{apiVersion: "v1", kind: "List", items: .}' | k create -f - >/dev/null || { log "cannot create the test runs"; exit 2; }
-  : > "$work/closed.txt"; : > "$work/task-of.txt"; date +%s > "$work/ok"; mkdir -p "$work/tmp"
-  rm -f /tmp/*.txt /tmp/*.json /tmp/*.jsonl /tmp/dispatch-alive 2>/dev/null
+  { mkrun issue-agent-sim-code issue-agent "$free_repo" issue 1
+    mkrun pr-comment-agent-sim-fix pr-comment-agent "$free_repo" pr-number 4
+    mkrun issue-agent-sim-other issue-agent "$other_repo" issue 2
+    mkrun pr-review-agent-sim-review pr-review-agent "$free_repo" pr-number 3 comment; } | jq -s '{apiVersion: "v1", kind: "List", items: .}' | k create -f - >/dev/null || { log "cannot create the test runs"; exit 2; }
+  # The production safeguard stays on: a PR run waits for its task mapping (TASK_MAP_WAIT 180 s); the canary writes the identity mappings reconcile would
+  : > "$work/closed.txt"; printf '%s#4 %s#4\n%s#3 %s#3\n' "$free_repo" "$free_repo" "$free_repo" "$free_repo" > "$work/task-of.txt"; date +%s > "$work/ok"
+  rm -rf "$work/tmp"; mkdir -p "$work/tmp"
   t0="$(date +%s)"
   ( export NAMESPACE="$SIM_NS" OK_FILE="$work/ok" CLOSED_FILE="$work/closed.txt" TASK_OF_FILE="$work/task-of.txt" HOME="$work/tmp" POLL_SECONDS="$poll" RECONCILE_MAX_AGE=0
     # shellcheck disable=SC1090
     source "$work/env.sh"; export NAMESPACE="$SIM_NS"
-    timeout "$SCENARIO_TIMEOUT_S" bash -c "$(cat "$work/dispatch.sh")" ) > "$work/out.log" 2>&1
+    # the dispatch script keeps its state in /tmp/*: a private scratch directory per scenario instead of the real /tmp
+    timeout "$SCENARIO_TIMEOUT_S" bash -c "$(sed "s#/tmp/#$work/tmp/#g" "$work/dispatch.sh")" ) > "$work/out.log" 2>&1
   read -r eng cap <<<"$(ef_expect " $blocked " "$ROUTING_ENV")"
   k get pipelineruns -o json > "$work/runs.json"
   started="$(jq -r '.items[] | select((.spec.status // "") != "PipelineRunPending") | .metadata.name' "$work/runs.json" | sort | tr '\n' ' ')"
@@ -87,7 +107,7 @@ for blocked in "${SCENARIOS[@]}"; do
   case "$eng" in
     default) want="$(ef_starts 99 "${MAX_ACTIVE:-6}" "${REVIEW_LANE:-0}")"; [ "$nstarted" = "$want" ] || bad="expected $want starts, got $nstarted ($started)" ;;
     none) { [ "$nstarted" = 0 ] && grep -q "LLM: opencode used up, no usable fallback" "$work/out.log"; } || bad="expected nothing to start with a logged reason, started: ${started:-none}" ;;
-    opencode-free) { [ "$started" = "sim-issue-code sim-pr-fix " ] && grep -q "on opencode-free: at most $cap slots in use (only code-writing runs of $free_repo" "$work/out.log"; } \
+    opencode-free) { [ "$started" = "issue-agent-sim-code pr-comment-agent-sim-fix " ] && grep -q "on opencode-free: at most $cap slots in use (only code-writing runs of $free_repo" "$work/out.log"; } \
       || bad="expected the two code-writing runs of $free_repo on opencode-free, started: ${started:-none}; $(grep -E 'LLM' "$work/out.log" | tail -n1)" ;;
     *) want="$(ef_starts "$cap" "${MAX_ACTIVE:-6}" "${REVIEW_LANE:-0}")"
        { [ "$nstarted" = "$want" ] && grep -q "on $eng: at most $cap slots in use" "$work/out.log"; } || bad="expected $want start(s) on $eng, got $nstarted; $(grep -E 'LLM' "$work/out.log" | tail -n1)" ;;
@@ -95,7 +115,7 @@ for blocked in "${SCENARIOS[@]}"; do
   [ -z "$bad" ] && [ "$eng" != none ] && [ -n "${lat:-}" ] && [ "$lat" -gt "$START_MAX_S" ] && bad="first start after ${lat}s (limit ${START_MAX_S}s)"
   if [ -n "$bad" ]; then failed+=("$name: $bad"); log "FAIL $name: $bad"; tail -n 12 "$work/out.log" >&2; else log "ok   $name -> $eng$([ -n "${lat:-}" ] && echo ", first start ${lat}s")"; fi
 done
-k delete pipelineruns,leases --all --wait=false >/dev/null 2>&1
+sim_clean
 
 ok=true; [ "${#failed[@]}" = 0 ] || ok=false
 jq -cn --argjson ok "$ok" --argjson n "$n" --argjson max "$max_start" --argjson pin "$pin_refused" --argjson f "$(printf '%s\n' "${failed[@]:-}" | jq -R . | jq -sc 'map(select(. != ""))')" \
