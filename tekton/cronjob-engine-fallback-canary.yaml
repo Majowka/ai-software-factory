@@ -1,0 +1,93 @@
+# Emergency-path canary of the run-dispatcher, every 6 h (23 min past, off the other jobs' minutes): runs the live dispatch script of Deployment
+# run-dispatcher against the isolated namespace ai-factory-sim with test Leases llm-block-<engine> and Pending test runs, for a series of
+# "engines used up" scenarios (OpenCode Go, Claude Max, claude-api, agy pools, OpenCode free, all but one, all). Checks that a code-writing run starts
+# within a minute on the right engine and that nothing starts, with a logged reason, when no engine is left. The result is one JSON line
+# {"suite":"engine-fallback","ok":...} in the log (alert factory-engine-fallback-failed) and the exit code of the Job.
+# Nothing in namespace ai-factory is written: the namespace ai-factory-sim, its Pipelines and its Role are in gitops (apps/ai-factory-sim).
+# Script: agents/canary/engine-fallback-canary.sh + engine-fallback-model.sh (ConfigMap engine-fallback-canary). After a pin run it by hand:
+# kubectl -n ai-factory create job --from=cronjob/engine-fallback-canary engine-fallback-manual-<sha>.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: engine-fallback-canary
+  namespace: ai-factory
+spec:
+  schedule: "23 */6 * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 1200
+      ttlSecondsAfterFinished: 86400
+      template:
+        spec:
+          serviceAccountName: engine-fallback-canary
+          restartPolicy: Never
+          volumes:
+            - name: script
+              configMap:
+                name: engine-fallback-canary
+            # The same mounts as the dispatch container of run-dispatcher: the dispatch script sources them
+            - name: reconcile
+              projected:
+                sources:
+                  - configMap:
+                      name: reconcile
+                  - configMap:
+                      name: reconcile-sync
+            - name: mode
+              configMap:
+                name: reconcile-mode
+                optional: true
+            - name: config
+              projected:
+                sources:
+                  - configMap:
+                      name: agent-config
+                  - configMap:
+                      name: agent-config-ops
+            - name: egress
+              configMap:
+                name: opencode-free-egress
+                optional: true
+                items:
+                  - key: routes.json
+                    path: routes.json
+          containers:
+            - name: canary
+              image: ghcr.io/majowka/factory-agent:latest
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 64Mi
+                limits:
+                  memory: 256Mi
+              env:
+                - name: HOME
+                  value: /tmp
+                - name: NAMESPACE
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.namespace
+                - name: SIM_NS
+                  value: ai-factory-sim
+              command: [bash, /script/engine-fallback-canary.sh]
+              volumeMounts:
+                - name: script
+                  mountPath: /script
+                  readOnly: true
+                - name: reconcile
+                  mountPath: /reconcile
+                  readOnly: true
+                - name: mode
+                  mountPath: /mode
+                  readOnly: true
+                - name: config
+                  mountPath: /config
+                  readOnly: true
+                - name: egress
+                  mountPath: /egress
+                  readOnly: true

@@ -1,0 +1,16 @@
+# Read-only in ai-factory: the Job reads the live dispatch script from Deployment run-dispatcher. Its write rights are in namespace ai-factory-sim only
+# (gitops apps/ai-factory-sim: Role engine-fallback-canary).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: engine-fallback-canary
+  namespace: ai-factory
+rules:
+  - apiGroups:
+      - apps
+    resources:
+      - deployments
+    resourceNames:
+      - run-dispatcher
+    verbs:
+      - get

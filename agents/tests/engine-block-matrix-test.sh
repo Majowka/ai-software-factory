@@ -35,6 +35,21 @@ c = [c for c in d["spec"]["template"]["spec"]["containers"] if c["name"] == "dis
 print(next((e["value"] for e in c.get("env", []) if e["name"] == "POLL_SECONDS"), ""))
 PY
 )"
+max_active="$(python3 - "$repo_root/tekton/deployment-run-dispatcher.yaml" MAX_ACTIVE <<'PY'
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+c = [c for c in d["spec"]["template"]["spec"]["containers"] if c["name"] == "dispatch"][0]
+print(next((e["value"] for e in c.get("env", []) if e["name"] == sys.argv[2]), ""))
+PY
+)"
+review_lane="$(python3 - "$repo_root/tekton/deployment-run-dispatcher.yaml" REVIEW_LANE <<'PY'
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+c = [c for c in d["spec"]["template"]["spec"]["containers"] if c["name"] == "dispatch"][0]
+print(next((e["value"] for e in c.get("env", []) if e["name"] == sys.argv[2]), ""))
+PY
+)"
+[[ "$max_active" =~ ^[0-9]+$ && "$review_lane" =~ ^[0-9]+$ ]] || { echo "FAIL cannot read MAX_ACTIVE/REVIEW_LANE of the dispatcher ($max_active/$review_lane)"; exit 1; }
 [[ "$poll" =~ ^[0-9]+$ ]] && [ "$poll" -le 60 ] && ok "POLL_SECONDS=$poll: a start follows within a minute of the engine becoming usable" \
   || bad "POLL_SECONDS of the dispatcher is '$poll' (must be a number <= 60 so a run starts <= 5 min after the engine is usable)"
 
@@ -63,7 +78,7 @@ dispatch() { # run one dispatch round; the output is $D/out.log
   : > "$D/calls.log"; rm -f "$D/tmp/"* "$D/patch-"*; rm -rf "$D/tl/"* "$D/lb/"*
   find "$D/leases" -name 'task-*' -delete
   date +%s > "$D/ok"; mkdir -p "$D/mode"; echo enforce > "$D/mode/lease"; echo enforce > "$D/mode/cancel"; echo enforce > "$D/mode/mirror"
-  ( export D FREE_EGRESS_ROUTES_FILE="$D/routes.json" MAX_ACTIVE=20 POLL_SECONDS=0 RESUME_EVERY=1 NAMESPACE=ai-factory CLOSED_FILE="$D/closed.txt" OK_FILE="$D/ok" \
+  ( export D FREE_EGRESS_ROUTES_FILE="$D/routes.json" MAX_ACTIVE="$max_active" REVIEW_LANE="$review_lane" POLL_SECONDS=0 RESUME_EVERY=1 NAMESPACE=ai-factory CLOSED_FILE="$D/closed.txt" OK_FILE="$D/ok" \
       TASK_OF_FILE="$D/task-of.txt" TASK_LEASE_SH="$repo_root/agents/reconcile/task-lease.sh" LLM_BLOCK_SH="$repo_root/agents/reconcile/llm-block.sh" \
       LB_DIR="$D/lb" TL_DIR="$D/tl" FACTORY_REPOS="$FREE_REPO $OTHER_REPO" MODE_DIR="$D/mode" MODE_SH="$repo_root/agents/reconcile/mode.sh" ROUTING_ENV="$D/routing.env"
     cd "$D" && bash -c "source '$D/stub.sh'; $(sed "s#/tmp/#$D/tmp/#g; s#/var/run/secrets/kubernetes.io/serviceaccount#$w/sa#; s#/egress/routes.json#$D/routes.json#g; s#/config/free-egress-routing.sh#$repo_root/agents/agent-config/free-egress-routing.sh#g" "$w/dispatch.sh")" > "$D/out.log" 2>&1 ) || true
@@ -77,19 +92,10 @@ set_blocks() { # engine names... : leases llm-block-<engine> (only these) until 
 }
 started() { grep -q " started $1\( \|$\)" "$D/out.log"; }
 n_started() { grep -c " started " "$D/out.log" || true; }
-slots_of() { sed -n "s/^LLM_SLOTS_$1=//p" "$D/routing.env" | tail -n1; }
-has_blk() { [[ " $1 " == *" $2 "* ]]; }
-
+source "$repo_root/agents/canary/engine-fallback-model.sh"
+slots_of() { ef_slots "$D/routing.env" "$1"; }
 ENGINES=(opencode claude claude-api agy-gemini agy-claude opencode-free)
-expect_for() { # blocked-list -> "<engine> <cap>|none", independent of the dispatcher code: Go -> Max -> claude-api -> agy (either pool) -> opencode-free
-  local b="$1"
-  has_blk "$b" opencode || { echo "default 99"; return; }
-  has_blk "$b" claude || { echo "claude $(slots_of CLAUDE)"; return; }
-  { has_blk "$b" claude-api || ! grep -q '^CLAUDE_API_FALLBACK=on' "$D/routing.env"; } || { echo "claude-api $(slots_of CLAUDE_API)"; return; }
-  { has_blk "$b" agy-gemini && has_blk "$b" agy-claude; } || { echo "agy $(slots_of AGY)"; return; }
-  has_blk "$b" opencode-free || { echo "opencode-free $(slots_of OPENCODE_FREE)"; return; }
-  echo none
-}
+expect_for() { ef_expect "$1" "$D/routing.env"; }
 
 n_free_only=0; n_none=0; n_fallback=0
 for mask in $(seq 0 $(( (1 << ${#ENGINES[@]}) - 1 ))); do
@@ -100,7 +106,7 @@ for mask in $(seq 0 $(( (1 << ${#ENGINES[@]}) - 1 ))); do
   grep -q "jq: error" "$D/out.log" && bad "$name: jq error: $(grep 'jq: error' "$D/out.log" | head -2)"
   case "$eng" in
     default)
-      [ "$(n_started)" = 4 ] && ok "$name: Go usable, all four runs start" || bad "$name: Go usable but $(n_started) of 4 runs started: $(grep -E 'LLM|started' "$D/out.log")" ;;
+      [ "$(n_started)" = "$(ef_starts 99 "$max_active" "$review_lane")" ] && ok "$name: Go usable, all four runs start" || bad "$name: Go usable but $(n_started) of 4 runs started: $(grep -E 'LLM|started' "$D/out.log")" ;;
     none)
       n_none=$((n_none + 1))
       [ "$(n_started)" = 0 ] && grep -q "LLM: opencode used up, no usable fallback" "$D/out.log" \
@@ -113,7 +119,7 @@ for mask in $(seq 0 $(( (1 << ${#ENGINES[@]}) - 1 ))); do
         || bad "$name: free last resort: $(grep -E 'LLM|started' "$D/out.log")" ;;
     *)
       n_fallback=$((n_fallback + 1))
-      want=$(( cap < 4 ? cap : 4 ))
+      want="$(ef_starts "$cap" "$max_active" "$review_lane")"
       [ "$(n_started)" = "$want" ] && grep -q "LLM: opencode used up, on $eng: at most $cap slots in use" "$D/out.log" \
         && ok "$name: on $eng, $want run(s) start within its $cap slots" || bad "$name: expected $want start(s) on $eng: $(grep -E 'LLM|started' "$D/out.log")" ;;
   esac
@@ -134,9 +140,9 @@ done
 
 # One agy pool used up (#719): agy keeps working on the other pool; the dispatcher must not treat agy as blocked
 set_blocks opencode claude claude-api agy-gemini; dispatch
-[ "$(n_started)" = 2 ] && grep -q "on agy: at most 2 slots" "$D/out.log" && ok "agy: the Gemini pool used up, the Claude pool still takes runs" || bad "agy half blocked: $(grep -E 'LLM|started' "$D/out.log")"
+[ "$(n_started)" = "$(ef_starts "$(slots_of AGY)" "$max_active" "$review_lane")" ] && grep -q "on agy: at most $(slots_of AGY) slots" "$D/out.log" && ok "agy: the Gemini pool used up, the Claude pool still takes runs" || bad "agy half blocked: $(grep -E 'LLM|started' "$D/out.log")"
 set_blocks opencode claude claude-api agy-claude; dispatch
-[ "$(n_started)" = 2 ] && ok "agy: the Claude pool used up, the Gemini pool still takes runs" || bad "agy other half blocked: $(grep -E 'LLM|started' "$D/out.log")"
+[ "$(n_started)" = "$(ef_starts "$(slots_of AGY)" "$max_active" "$review_lane")" ] && ok "agy: the Claude pool used up, the Gemini pool still takes runs" || bad "agy other half blocked: $(grep -E 'LLM|started' "$D/out.log")"
 
 # Start patches. OpenCode free only: the egress pinning (pod template) is added; the server refuses it ("only status updates are allowed: spec",
 # #720): the run starts without it, with a status-only spec.

@@ -38,6 +38,10 @@ resources:
   - rolebinding-run-learner.yaml
   - serviceaccount-run-learner.yaml
   - cronjob-claude-api-budget.yaml
+  - cronjob-engine-fallback-canary.yaml
+  - serviceaccount-engine-fallback-canary.yaml
+  - role-engine-fallback-canary.yaml
+  - rolebinding-engine-fallback-canary.yaml
   - cronjob-claude-api-probe.yaml
   - role-claude-api-budget.yaml
   - rolebinding-claude-api-budget.yaml

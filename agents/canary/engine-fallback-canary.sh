@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# Emergency-path canary of the run-dispatcher (CronJob engine-fallback-canary): runs the LIVE dispatch script (taken from Deployment run-dispatcher, so
+# it is the code that really runs) against an isolated namespace (SIM_NS, default ai-factory-sim) with test Leases llm-block-<engine> and four
+# Pending PipelineRuns, for a series of "engines used up" scenarios, and checks (model: engine-fallback-model.sh, same as the CI matrix test):
+#   - a code-writing run starts within START_MAX_S (the dispatcher polls every POLL_SECONDS) on the engine the routing order gives, within its slots;
+#   - with only OpenCode free left only code-writing runs of FREE_DEFAULT_REPOS start (the pinned start patch goes through the REAL Tekton webhook,
+#     which refuses a spec change of a Pending run: the dispatcher must fall back to a status-only patch, asf#720);
+#   - with no engine left nothing starts and the log gives the reason.
+# Isolation: nothing in namespace ai-factory is written. The Leases and runs of the production dispatcher, the Max thresholds and the real llm-block
+# Leases are not read or changed; SIM_NS holds only the test objects (Pipelines with a never-true `when`, so a started run makes no pod).
+# Result: one JSON line {"suite":"engine-fallback","ok":bool,"failed":[...],...} (alert factory-engine-fallback-failed) and exit 1 when not ok.
+set -uo pipefail
+NS="${NAMESPACE:-ai-factory}"; SIM_NS="${SIM_NS:-ai-factory-sim}"
+START_MAX_S="${START_MAX_S:-60}"; SCENARIO_TIMEOUT_S="${SCENARIO_TIMEOUT_S:-45}"
+ROUTING_ENV="${ROUTING_ENV:-/config/routing.env}"
+MODEL_SH="${MODEL_SH:-/script/engine-fallback-model.sh}"
+work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+log() { echo "engine-fallback-canary: $*" >&2; }
+now_iso() { date -u -d "@$(( $(date +%s) + $1 ))" +%FT%TZ; }
+# shellcheck disable=SC1090
+source "$MODEL_SH" || { log "cannot read $MODEL_SH"; exit 2; }
+k() { kubectl -n "$SIM_NS" "$@"; }
+
+# The live dispatch script and its literal environment (volumes and secrets are not needed: no OpenCode key means no usage poll)
+kubectl -n "$NS" get deploy run-dispatcher -o json > "$work/deploy.json" || { log "cannot read Deployment run-dispatcher"; exit 2; }
+jq -r '.spec.template.spec.containers[] | select(.name == "dispatch") | .args[0]' "$work/deploy.json" > "$work/dispatch.sh"
+[ -s "$work/dispatch.sh" ] || { log "no dispatch script in Deployment run-dispatcher"; exit 2; }
+jq -r '.spec.template.spec.containers[] | select(.name == "dispatch") | .env[]? | select(.value != null)
+  | select(.name | IN("NAMESPACE","OK_FILE","CLOSED_FILE","TASK_OF_FILE","HOME","POLL_SECONDS","RECONCILE_MAX_AGE") | not) | "export \(.name)=\(.value | @sh)"' "$work/deploy.json" > "$work/env.sh"
+poll="$(jq -r '.spec.template.spec.containers[] | select(.name == "dispatch") | .env[]? | select(.name == "POLL_SECONDS") | .value' "$work/deploy.json")"
+[[ "$poll" =~ ^[0-9]+$ ]] || poll=10
+MAX_ACTIVE="$(jq -r '.spec.template.spec.containers[] | select(.name == "dispatch") | .env[]? | select(.name == "MAX_ACTIVE") | .value' "$work/deploy.json")"
+REVIEW_LANE="$(jq -r '.spec.template.spec.containers[] | select(.name == "dispatch") | .env[]? | select(.name == "REVIEW_LANE") | .value' "$work/deploy.json")"
+[[ "$MAX_ACTIVE" =~ ^[0-9]+$ ]] || MAX_ACTIVE=6; [[ "$REVIEW_LANE" =~ ^[0-9]+$ ]] || REVIEW_LANE=0
+free_repo="$(sed -n 's/^FREE_DEFAULT_REPOS=["'"'"']\{0,1\}\([^"'"'"' ,]*\).*/\1/p' "$ROUTING_ENV" | tail -n1)"; free_repo="${free_repo:-Majowka/mesh-manager}"
+other_repo="Majowka/engine-fallback-sim"
+k get pipeline issue-agent pr-comment-agent pr-review-agent >/dev/null 2>&1 || { log "namespace $SIM_NS is not ready (Pipelines issue-agent, pr-comment-agent, pr-review-agent missing)"; exit 2; }
+
+mkrun() { # name pipeline repo param value [mode] -> a Pending PipelineRun that starts only through the dispatcher
+  jq -cn --arg n "$1" --arg pl "$2" --arg repo "$3" --arg p "$4" --arg v "$5" --arg m "${6:-}" --arg c "$(now_iso -900)" \
+    '{apiVersion: "tekton.dev/v1", kind: "PipelineRun", metadata: {name: $n, labels: {"ai-factory/sim": "true"}},
+      spec: {status: "PipelineRunPending", pipelineRef: {name: $pl},
+        params: ([{name: "repo-full-name", value: $repo}, {name: $p, value: $v}] + (if $m != "" then [{name: "mode", value: $m}] else [] end))}}'
+}
+mkblock() { jq -cn --arg e "$1" --arg u "$(now_iso 3600)" '{apiVersion: "coordination.k8s.io/v1", kind: "Lease", metadata: {name: ("llm-block-" + $e), labels: {"ai-factory/llm-block": $e, "ai-factory/sim": "true"},
+  annotations: {"ai-factory/until": $u, "ai-factory/reason": "engine-fallback-canary", "ai-factory/set-by": "engine-fallback-canary"}}, spec: {}}'; }
+
+ALL=(opencode claude claude-api agy-gemini agy-claude opencode-free)
+minus() { local x="$1" e out=(); shift; for e in "$@"; do [ "$e" = "$x" ] || out+=("$e"); done; echo "${out[*]}"; }
+SCENARIOS=(
+  ""                                                         # nothing used up
+  "opencode"                                                 # Go -> Claude Max
+  "opencode claude"                                          # + Max -> claude-api
+  "opencode claude claude-api"                               # + claude-api -> agy
+  "opencode claude claude-api agy-gemini"                    # one agy pool used up (asf#719): agy still works
+  "opencode claude claude-api agy-gemini agy-claude"         # only OpenCode free left
+  "opencode claude claude-api agy-gemini agy-claude opencode-free"  # nothing left
+  "$(minus claude "${ALL[@]}")"                              # everything except Max
+  "$(minus claude-api "${ALL[@]}")"                          # everything except claude-api
+)
+
+failed=(); max_start=0; pin_refused=0; n=0
+for blocked in "${SCENARIOS[@]}"; do
+  n=$((n + 1)); name="blocked: ${blocked:-nothing}"
+  k delete pipelineruns,leases --all --wait=true >/dev/null 2>&1
+  for e in $blocked; do mkblock "$e" | k create -f - >/dev/null || { log "cannot create the test block $e"; exit 2; }; done
+  { mkrun sim-issue-code issue-agent "$free_repo" issue 1
+    mkrun sim-pr-fix pr-comment-agent "$free_repo" pr-number 4
+    mkrun sim-issue-other issue-agent "$other_repo" issue 2
+    mkrun sim-pr-review pr-review-agent "$free_repo" pr-number 3 comment; } | jq -s '{apiVersion: "v1", kind: "List", items: .}' | k create -f - >/dev/null || { log "cannot create the test runs"; exit 2; }
+  : > "$work/closed.txt"; : > "$work/task-of.txt"; date +%s > "$work/ok"; mkdir -p "$work/tmp"
+  rm -f /tmp/*.txt /tmp/*.json /tmp/*.jsonl /tmp/dispatch-alive 2>/dev/null
+  t0="$(date +%s)"
+  ( export NAMESPACE="$SIM_NS" OK_FILE="$work/ok" CLOSED_FILE="$work/closed.txt" TASK_OF_FILE="$work/task-of.txt" HOME="$work/tmp" POLL_SECONDS="$poll" RECONCILE_MAX_AGE=0
+    # shellcheck disable=SC1090
+    source "$work/env.sh"; export NAMESPACE="$SIM_NS"
+    timeout "$SCENARIO_TIMEOUT_S" bash -c "$(cat "$work/dispatch.sh")" ) > "$work/out.log" 2>&1
+  read -r eng cap <<<"$(ef_expect " $blocked " "$ROUTING_ENV")"
+  k get pipelineruns -o json > "$work/runs.json"
+  started="$(jq -r '.items[] | select((.spec.status // "") != "PipelineRunPending") | .metadata.name' "$work/runs.json" | sort | tr '\n' ' ')"
+  nstarted="$(wc -w <<<"$started")"
+  # start latency: the dispatcher's own "started" line timestamps
+  lat="$(sed -n 's/^\([0-9T:Z-]*\) started .*/\1/p' "$work/out.log" | while read -r ts; do echo $(( $(date -u -d "$ts" +%s) - t0 )); done | sort -n | tail -n1)"
+  [ -z "$lat" ] || { [ "$lat" -le "$max_start" ] || max_start="$lat"; }
+  grep -q "the spec of a Pending run cannot be changed (HTTP 400)" "$work/out.log" && pin_refused=1
+  bad=""
+  case "$eng" in
+    default) want="$(ef_starts 99 "${MAX_ACTIVE:-6}" "${REVIEW_LANE:-0}")"; [ "$nstarted" = "$want" ] || bad="expected $want starts, got $nstarted ($started)" ;;
+    none) { [ "$nstarted" = 0 ] && grep -q "LLM: opencode used up, no usable fallback" "$work/out.log"; } || bad="expected nothing to start with a logged reason, started: ${started:-none}" ;;
+    opencode-free) { [ "$started" = "sim-issue-code sim-pr-fix " ] && grep -q "on opencode-free: at most $cap slots in use (only code-writing runs of $free_repo" "$work/out.log"; } \
+      || bad="expected the two code-writing runs of $free_repo on opencode-free, started: ${started:-none}; $(grep -E 'LLM' "$work/out.log" | tail -n1)" ;;
+    *) want="$(ef_starts "$cap" "${MAX_ACTIVE:-6}" "${REVIEW_LANE:-0}")"
+       { [ "$nstarted" = "$want" ] && grep -q "on $eng: at most $cap slots in use" "$work/out.log"; } || bad="expected $want start(s) on $eng, got $nstarted; $(grep -E 'LLM' "$work/out.log" | tail -n1)" ;;
+  esac
+  [ -z "$bad" ] && [ "$eng" != none ] && [ -n "${lat:-}" ] && [ "$lat" -gt "$START_MAX_S" ] && bad="first start after ${lat}s (limit ${START_MAX_S}s)"
+  if [ -n "$bad" ]; then failed+=("$name: $bad"); log "FAIL $name: $bad"; tail -n 12 "$work/out.log" >&2; else log "ok   $name -> $eng$([ -n "${lat:-}" ] && echo ", first start ${lat}s")"; fi
+done
+k delete pipelineruns,leases --all --wait=false >/dev/null 2>&1
+
+ok=true; [ "${#failed[@]}" = 0 ] || ok=false
+jq -cn --argjson ok "$ok" --argjson n "$n" --argjson max "$max_start" --argjson pin "$pin_refused" --argjson f "$(printf '%s\n' "${failed[@]:-}" | jq -R . | jq -sc 'map(select(. != ""))')" \
+  '{suite: "engine-fallback", ok: $ok, scenarios: $n, failed: $f, max_start_s: $max, tekton_refused_pinned_patch: ($pin == 1)}'
+[ "$ok" = true ]
