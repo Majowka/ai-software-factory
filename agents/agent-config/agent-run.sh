@@ -348,7 +348,7 @@ out_of_time() {
 # backoff LLM_RATE_BACKOFF seconds doubled each time, plus jitter), within the task's own time limit.
 rate_re='(HTTP|status|error|code)[^0-9]{0,20}429|too many requests|rate[ _-]?limit|overloaded|(HTTP|status|error|code)[^0-9]{0,20}529'
 # Provider outage in the engine's output (the run may be resumed later, see `transient`)
-provider_re='(HTTP|status|error|code)[^0-9]{0,20}5(0[0-9]|2[0-9])|service unavailable|bad gateway|gateway time-?out|internal server error|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|socket hang up|fetch failed|connection (reset|refused)|network error'
+provider_re='(HTTP|status|error|code)[^0-9]{0,20}5(0[0-9]|2[0-9])|service unavailable|bad gateway|gateway time-?out|internal server error|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|socket hang up|fetch failed|connection (reset|refused)|network error|EPROTO|TLS handshake (failed|timeout)|SSL routines|ECONNABORTED|EPIPE|UND_ERR_(SOCKET|CONNECT)|other side closed|ENETUNREACH|EHOSTUNREACH'
 transient=""
 # The login of an engine was refused (claude-api: workload identity token exchange 401, OAuth token revoked): not a usage limit,
 # so the last-resort engine must not turn it into `quota` (mm#7563: "resume in 5 d" for a 401 that no reset fixes)

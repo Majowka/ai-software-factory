@@ -358,3 +358,11 @@ assert ".head.sha" in prep and "^[0-9a-f]{40}$" in prep
 print("ok: pipeline: prepare / review / publish are separate pods, publish takes head SHA, skip and engine from prepare")
 PY
 echo "all review-engine tests passed"
+
+# A network/TLS error of the provider is a transient class (provider), so the run is resumed: mm#8519 review failed on EPROTO with class none (2026-12-19)
+re="$(sed -n "s/^provider_re='\(.*\)'\$/\1/p" "$repo_root/agents/agent-config/agent-run.sh")"
+for m in 'EPROTO: The TLS handshake failed' 'write EPIPE' 'ECONNABORTED' 'UND_ERR_SOCKET: other side closed'; do
+  printf '%s\n' "$m" | grep -qiE "$re" || fail "provider_re does not match: $m"
+done
+ok "TLS and socket errors are the transient class provider"
+
