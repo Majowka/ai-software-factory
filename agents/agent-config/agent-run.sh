@@ -1327,8 +1327,16 @@ case "$engine" in
     fi ;;
   opencode-free)
     oc_key=opencode-free; run_opencode ""; oc_key=""
-    # Refused ("Free usage limit reached"), rate limited, hung or failed: Claude Haiku does the task. Not on a timeout.
-    if [ -z "$nofb" ] && { [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || claude_api_ready; } && { [ -n "$transient" ] || { [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ]; }; }; then
+    # Refused ("Free usage limit reached"), rate limited, hung or failed: OpenCode Go takes the task first when its limit is not used up
+    # (2026-12-19 22:30Z: free refused, Claude and agy blocked, Go free but skipped: 9 issue runs failed as quota), then Claude Haiku.
+    if [ -z "$nofb" ] && [ -n "${OPENCODE_API_KEY:-}" ] && [ "$(llm_block_until opencode)" -le "$(date +%s)" ] \
+      && { [ -n "$transient" ] || { [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ]; }; }; then
+      echo "The free model could not do ${task} (rc ${rc}${transient:+, ${transient}}): falling back to OpenCode Go" | tee -a "$log"
+      fallback="opencode-free ${transient:-rc ${rc}}"; transient=""; retry_after=0; go_tried=1
+      run_opencode "(fallback from opencode-free)"
+    fi
+    # Still failed (or Go is used up): Claude Haiku does the task. Not on a timeout.
+    if [ -z "$nofb" ] && { [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || claude_api_ready; } && { [ -n "$transient" ] || { [ "$rc" -ne 0 ] && { [ "$rc" -ne 124 ] || [ -n "${go_tried:-}" ]; }; }; }; then
       echo "The free model could not do ${task} (rc ${rc}${transient:+, ${transient}}): falling back to Claude Code" | tee -a "$log"
       fallback="opencode-free ${transient:-rc ${rc}}"; transient=""; retry_after=0
       fc_model_claude="$(pick OPENCODE_FREE_FALLBACK_MODEL haiku)"
