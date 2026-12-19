@@ -316,7 +316,7 @@ def score_run(log, entry, env=os.environ, run=subprocess.run, nonce=None, state=
     return out
 
 
-def s3_put(base_url, key_id, secret, region, key, body, content_type="application/json", now=None):
+def _s3_put_once(base_url, key_id, secret, region, key, body, content_type="application/json", now=None):
     """PUT one object with AWS Signature V4, only if it does not exist (If-None-Match: *). Returns "put" or "exists" (HTTP 412); raises on any other error."""
     u = urllib.parse.urlsplit(base_url)
     host, path = u.netloc, urllib.parse.quote(u.path.rstrip("/") + "/" + key, safe="/~")
@@ -343,6 +343,24 @@ def s3_put(base_url, key_id, secret, region, key, body, content_type="applicatio
         if ex.code == 412:
             return "exists"
         raise
+
+
+def s3_put(*args, attempts=4, pause=5.0, sleep=time.sleep, **kw):
+    """_s3_put_once with retries on network errors and HTTP 429/5xx (like learner.s3_get). Safe to repeat: the object is written only if it does
+    not exist, so a PUT that reached R2 but lost its answer comes back as "exists". 2026-12-19 11:43: one lost write skipped 7 runs of a tick."""
+    for n in range(attempts):
+        try:
+            return _s3_put_once(*args, **kw)
+        except urllib.error.HTTPError as ex:
+            if ex.code != 429 and ex.code < 500 or n == attempts - 1:
+                raise
+            err = ex
+        except (urllib.error.URLError, OSError) as ex:
+            if n == attempts - 1:
+                raise
+            err = ex
+        print(f"s3_put: attempt {n + 1}/{attempts} failed ({type(err).__name__}: {err}), retrying", file=sys.stderr)
+        sleep(pause * (n + 1))
 
 
 def score_key(entry):
@@ -462,7 +480,7 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
                 stats["written" if res == "put" else "exists"] = stats.get("written" if res == "put" else "exists", 0) + 1
                 persisted += r.get("status") == "scored"
             except (urllib.error.URLError, OSError) as ex:
-                print(f"score of {safe(e.get('run'))} not written: {type(ex).__name__}", file=sys.stderr)
+                print(f"score of {safe(e.get('run'))} not written: {type(ex).__name__}: {ex}", file=sys.stderr)
                 stats["write_error"] = stats.get("write_error", 0) + 1
                 write_failed = True  # the bucket or the key is broken: no more judge calls in this tick (they would be repeated next tick)
         persisted += dry and r.get("status") == "scored"  # a dry run writes nothing: a judged score is the progress
