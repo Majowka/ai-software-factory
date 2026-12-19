@@ -50,11 +50,22 @@ source "$RDIR/gh-budget.sh"
 
 sa="${SA_DIR:-/var/run/secrets/kubernetes.io/serviceaccount}"
 k8s="https://${KUBERNETES_SERVICE_HOST:-kubernetes.default.svc}:${KUBERNETES_SERVICE_PORT:-443}"
+# curl_bearer TOKEN [curl args]: curl with the Authorization header read from a 0600 temp file (-H @file), so the token never
+# shows in the process list (argv); the file is removed right after the call. printf is a builtin: no argv either.
+if ! declare -F curl_bearer >/dev/null; then
+curl_bearer() {
+  local _t="$1" _hf _rc; shift
+  _hf="$(umask 077; mktemp)" || return 1
+  printf 'Authorization: Bearer %s\n' "$_t" > "$_hf" || { rm -f "$_hf"; return 1; }
+  curl -H @"$_hf" "$@"; _rc=$?
+  rm -f "$_hf"; return "$_rc"
+}
+fi
 # kapi METHOD PATH OUTFILE [curl args]: prints the HTTP code (000 = no response)
 kapi() {
   local method="$1" path="$2" out="$3"; shift 3
-  curl -sS --connect-timeout 10 --max-time 60 --cacert "$sa/ca.crt" \
-    -H "Authorization: Bearer $(cat "$sa/token")" -o "$out" -w '%{http_code}' -X "$method" "${k8s}${path}" "$@" 2>/dev/null || echo 000
+  curl_bearer "$(cat "$sa/token")" -sS --connect-timeout 10 --max-time 60 --cacert "$sa/ca.crt" \
+    -o "$out" -w '%{http_code}' -X "$method" "${k8s}${path}" "$@" 2>/dev/null || echo 000
 }
 # GitHub: installation token from gh-app-token.sh (agent-config), renewed every 45 minutes
 token="" token_at=0
@@ -69,7 +80,7 @@ gapi_get() {
   [ -n "$token" ] || { echo 000; return; }
   local code
   : > "$4"
-  code="$(curl -sS --connect-timeout 10 --max-time 30 -H "Authorization: Bearer ${token}" -H 'Accept: application/vnd.github+json' \
+  code="$(curl_bearer "$token" -sS --connect-timeout 10 --max-time 30 -H 'Accept: application/vnd.github+json' \
     ${2:+-H "If-None-Match: $2"} -D "$4" -o "$3" -w '%{http_code}' \
     "${GITHUB_API:-https://api.github.com}/$1" 2>/dev/null || echo 000)"
   budget_note "$4"

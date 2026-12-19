@@ -1477,11 +1477,11 @@ ub=202; : > "$w/c.log"; CONFLICT_JIT_TOKEN=1 CONFLICT_JIT_PRS="O/R#99" conflict_
 grep -q 'jit O/R 8 {"expected_head_sha":"abcdef0123456789"}' "$w/c.log" && ! grep -q '^req ' "$w/c.log" && grep -q 'abcdef0123456789 0 merged' "$w/c.log" \
   && ok "conflict JIT: a listed pull request is updated with the JIT token, not the reconcile token" || bad "conflict JIT: $(cat "$w/c.log")"
 unset -f conflict_jit_call; source "$repo_root/agents/reconcile/conflict.sh"
-mkdir -p "$w/jbin"; printf '#!/bin/sh\necho "args: $*" >> "%s/jit.log"; echo "{}" > /dev/null\nfor a in "$@"; do [ "$a" = -w ] && printf 200; done\nexit 0\n' "$w" > "$w/jbin/curl"; chmod +x "$w/jbin/curl"
+mkdir -p "$w/jbin"; printf '#!/bin/sh\necho "args: $*" >> "%s/jit.log"; echo "{}" > /dev/null\nfor a in "$@"; do case "$a" in @*) echo "hdrfile: $(cat "${a#@}")" >> "%s/jit.log" ;; esac; [ "$a" = -w ] && printf 200; done\nexit 0\n' "$w" "$w" > "$w/jbin/curl"; chmod +x "$w/jbin/curl"
 printf '#!/bin/sh\necho "env: $GH_APP_TOKEN_STRICT $GH_APP_TOKEN_REPOSITORIES $GH_APP_TOKEN_PERMISSIONS" >> "%s/jit.log"; echo jittoken\n' "$w" > "$w/jit-token.sh"
 : > "$w/jit.log"; : > "$STATE/ub.headers"
 code="$(PATH="$w/jbin:$PATH" GH_TOKEN_SCRIPT="$w/jit-token.sh" conflict_jit_call O/R 8 '{"expected_head_sha":"x"}' "$STATE/ub.json")"
-[ "$code" = 200 ] && grep -q 'env: 1 R contents=write,pull_requests=write,metadata=read' "$w/jit.log" && grep -q 'Bearer jittoken.*update-branch' "$w/jit.log" \
+[ "$code" = 200 ] && grep -q 'env: 1 R contents=write,pull_requests=write,metadata=read' "$w/jit.log" && grep -q 'hdrfile: Authorization: Bearer jittoken' "$w/jit.log" && grep -q 'update-branch' "$w/jit.log" && ! grep '^args:' "$w/jit.log" | grep -q jittoken \
   && grep -q 'DELETE.*installation/token' "$w/jit.log" && ok "conflict JIT: minted strict for one repository, used once, revoked" || bad "conflict JIT call: $code $(cat "$w/jit.log")"
 # JIT: a 403 whose body (not a header) says secondary rate limit sets the backoff; a permission 403 does not
 cat > "$w/jbin/curl" <<'STUB'

@@ -343,10 +343,21 @@ mirror_repo_labels() {
   mv "$file.tmp" "$file"; cat "$file"
 }
 
+# curl_bearer TOKEN [curl args]: curl with the Authorization header read from a 0600 temp file (-H @file), so the token never
+# shows in the process list (argv); the file is removed right after the call. printf is a builtin: no argv either.
+if ! declare -F curl_bearer >/dev/null; then
+curl_bearer() {
+  local _t="$1" _hf _rc; shift
+  _hf="$(umask 077; mktemp)" || return 1
+  printf 'Authorization: Bearer %s\n' "$_t" > "$_hf" || { rm -f "$_hf"; return 1; }
+  curl -H @"$_hf" "$@"; _rc=$?
+  rm -f "$_hf"; return "$_rc"
+}
+fi
 # gql BODY OUT: GraphQL request; prints the HTTP code (a 200 with errors is reported as 422)
 gql() {
   local code
-  code="$(curl -sS --connect-timeout 10 --max-time 30 -H "Authorization: Bearer ${token}" -H 'Content-Type: application/json' \
+  code="$(curl_bearer "$token" -sS --connect-timeout 10 --max-time 30 -H 'Content-Type: application/json' \
     -D "$STATE/gql.headers" -o "$2" -w '%{http_code}' --data "$1" "${GITHUB_API:-https://api.github.com}/graphql" 2>/dev/null || echo 000)"
   budget_note "$STATE/gql.headers"
   case "$code" in 403|429) backoff "$STATE/gql.headers" "$2" || true ;; esac
@@ -358,7 +369,7 @@ gql() {
 # gapi_post PATH BODY OUT: REST POST; prints the HTTP code
 gapi_post() {
   local code
-  code="$(curl -sS --connect-timeout 10 --max-time 30 -H "Authorization: Bearer ${token}" -H 'Accept: application/vnd.github+json' \
+  code="$(curl_bearer "$token" -sS --connect-timeout 10 --max-time 30 -H 'Accept: application/vnd.github+json' \
     -D "$STATE/post.headers" -o "$3" -w '%{http_code}' --data "$2" "${GITHUB_API:-https://api.github.com}/$1" 2>/dev/null || echo 000)"
   budget_note "$STATE/post.headers"
   case "$code" in 403|429) backoff "$STATE/post.headers" "$3" || true ;; esac
@@ -368,7 +379,7 @@ gapi_post() {
 # gapi_req METHOD PATH BODY OUT: REST request with a body (empty: none); prints the HTTP code
 gapi_req() {
   local code
-  code="$(curl -sS --connect-timeout 10 --max-time 30 -X "$1" -H "Authorization: Bearer ${token}" -H 'Accept: application/vnd.github+json' \
+  code="$(curl_bearer "$token" -sS --connect-timeout 10 --max-time 30 -X "$1" -H 'Accept: application/vnd.github+json' \
     -D "$STATE/req.headers" -o "$4" -w '%{http_code}' ${3:+--data "$3"} "${GITHUB_API:-https://api.github.com}/$2" 2>/dev/null || echo 000)"
   budget_note "$STATE/req.headers"
   case "$code" in 403|429) backoff "$STATE/req.headers" "$4" || true ;; esac
