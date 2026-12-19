@@ -39,4 +39,31 @@ PATH="$w/bin:$PATH" POSTS="$w/posts" empty_fix_rerun o/r abc && [ "$(wc -l < "$w
   && ok "the failed workflow runs are re-run once each" || fail "rerun: $(cat "$w/posts")"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$w/bin/gh"
 PATH="$w/bin:$PATH" empty_fix_rerun o/r abc && fail "no GitHub Actions job must not count as a re-run" || ok "no job to re-run: not started"
+# a run that is still in progress refuses the re-run (403) until it completes: the call waits and then restarts it
+cat > "$w/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *check-runs*) echo "https://github.com/o/r/actions/runs/333/job/1" ;;
+  *"-X POST"*rerun-failed-jobs*) c=$(cat "$CNT" 2>/dev/null || echo 0); echo $((c + 1)) > "$CNT"
+    if [ "$c" -lt 2 ]; then echo "Cannot rerun a workflow run that is still in progress (HTTP 403)" >&2; exit 1; fi; echo "$*" >> "$POSTS" ;;
+  *actions/runs/333*) echo in_progress ;;
+esac
+STUB
+: > "$w/posts"; rm -f "$w/cnt"
+PATH="$w/bin:$PATH" POSTS="$w/posts" CNT="$w/cnt" EMPTY_FIX_RERUN_POLL=0 empty_fix_rerun o/r abc 2>/dev/null && [ "$(wc -l < "$w/posts")" = 1 ] \
+  && ok "an in-progress run is waited for and then re-run" || fail "in-progress rerun"
+rm -f "$w/cnt"; rc=0
+PATH="$w/bin:$PATH" POSTS="$w/posts" CNT="$w/cnt" EMPTY_FIX_RERUN_POLL=0 EMPTY_FIX_RERUN_WAIT=0 empty_fix_rerun o/r abc 2>/dev/null || rc=$?
+[ "$rc" = 2 ] && ok "still in progress after the wait: exit 2" || fail "pending rc=$rc"
+# a completed run that refuses the re-run (no Actions access) is not waited for: exit 1
+cat > "$w/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *check-runs*) echo "https://github.com/o/r/actions/runs/444/job/1" ;;
+  *"-X POST"*) echo "Resource not accessible by integration (HTTP 403)" >&2; exit 1 ;;
+  *actions/runs/444*) echo completed ;;
+esac
+STUB
+rc=0; PATH="$w/bin:$PATH" EMPTY_FIX_RERUN_POLL=0 empty_fix_rerun o/r abc 2>/dev/null || rc=$?
+[ "$rc" = 1 ] && ok "no Actions access: exit 1 without waiting" || fail "noaccess rc=$rc"
 echo "all empty-fix tests passed"
