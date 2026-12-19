@@ -802,6 +802,15 @@ class ChecksTest(unittest.TestCase):
         Fake.runs = [pending]  # the required one has not succeeded
         self.assertFalse(self.verdict()[0])
 
+    def test_strict_unfinished_third_party_check_blocks(self):
+        os.environ["REVIEW_REQUIRED_CHECKS"] = "o/r:tests"
+        Fake.rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "tests", "integration_id": 15368}]}}]
+        pending = run("CodeRabbit", "neutral", app=9, slug="coderabbit")
+        pending["status"], pending["conclusion"] = "in_progress", None
+        Fake.runs = [run("tests"), pending]
+        self.assertFalse(g.checks_verdict("o/r", "a" * 40, "main", strict=True)[0])  # carry-over keeps the full rule
+        self.assertTrue(self.verdict()[0])
+
     def test_unfinished_non_required_actions_run_blocks(self):
         os.environ["REVIEW_REQUIRED_CHECKS"] = "o/r:tests"
         Fake.rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "tests", "integration_id": 15368}]}}]

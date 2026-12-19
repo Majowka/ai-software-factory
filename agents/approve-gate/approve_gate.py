@@ -611,11 +611,12 @@ def ruleset_contexts(repo, base_ref):
     return ctx
 
 
-def checks_verdict(repo, head, base_ref=""):
+def checks_verdict(repo, head, base_ref="", strict=False):
     """(ok, reason). Checks are told apart by (app, name): a check of another app (or a commit status) with the name of a
     required one does not replace it. Every latest check must have completed without failing, and at least one must have
     succeeded (neutral and skipped are no evidence of CI); the one exception: with required contexts an unfinished check of
-    another app than GitHub Actions is ignored (see the loop). A repository with required contexts (REVIEW_REQUIRED_CHECKS)
+    another app than GitHub Actions is ignored (see the loop), unless strict (the carry-over of an approval skips the fresh
+    review, so it keeps the full rule: every latest check completed). A repository with required contexts (REVIEW_REQUIRED_CHECKS)
     needs each of them as a successful check of GitHub Actions, and the branch rules must require them too (a mismatch means
     the gate and the rules disagree: no approval). Unreadable = not green."""
     p = gh("api", "--paginate", f"repos/{repo}/commits/{head}/check-runs?per_page=100", "--jq", ".check_runs[]")
@@ -629,7 +630,7 @@ def checks_verdict(repo, head, base_ref=""):
         # With required contexts the merge itself waits for them (ruleset); a slow THIRD-PARTY check (a bot reviewer, another
         # app) that has not finished yet must not decide the approval. Unfinished GitHub Actions runs (required or not) and
         # every finished failing check still block.
-        if req and c.get("status") != "completed" and (c.get("app") or {}).get("slug") != ACTIONS_SLUG:
+        if req and not strict and c.get("status") != "completed" and (c.get("app") or {}).get("slug") != ACTIONS_SLUG:
             continue
         if c.get("status") != "completed" or c.get("conclusion") not in ("success", "neutral", "skipped"):
             return False, f"check {c.get('name')} is not green"
@@ -716,7 +717,7 @@ def carry(a):
         if c["class"] != "A" or not c["approve_ok"]:
             why.append("the gate does not allow an approval now: " + "; ".join(c["reasons"]))
         bref = gh("api", f"repos/{a.repo}/pulls/{a.pr}", "--jq", ".base.ref").stdout.strip()
-        ok, reason = checks_verdict(a.repo, a.head_sha, bref)
+        ok, reason = checks_verdict(a.repo, a.head_sha, bref, strict=True)
         if not ok:
             why.append("checks are not all green: " + reason)
         if not threads_resolved(a.repo, a.pr):
