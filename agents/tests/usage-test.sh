@@ -179,6 +179,20 @@ sed -i 's/"utilization":0.66/"utilization":0.30/; s/"utilization":0.79/"utilizat
 run plan > /dev/null
 [ ! -s "$w/tmp/llm-block-claude" ] || fail "30%/40% blocked Claude"
 ok "claude: a stream reading below the thresholds blocks nothing"
+# a temporary threshold (CLAUDE_MAX_7D_PCT_TEMP until CLAUDE_MAX_PCT_TEMP_UNTIL): 79% of the week passes while it holds, blocks again after it
+rm -f "$w/tmp/llm-block-claude" "$w/claude-called"
+printf 'CLAUDE_MAX_7D_PCT_TEMP=90\nCLAUDE_MAX_PCT_TEMP_UNTIL=%s\n' "$(( $(date +%s) + 3600 ))" >> "$w/config/routing.env"
+cat > "$w/bin/claude" <<STUB
+#!/usr/bin/env bash
+echo '{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.10,"resetsAt":$r5},"seven_day":{"utilization":0.79,"resetsAt":$(( r5 + 100000 ))}}}}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"the plan","usage":{"input_tokens":1,"output_tokens":1}}'
+STUB
+run plan > /dev/null
+[ ! -s "$w/tmp/llm-block-claude" ] || fail "79% of the week blocked Claude under the temporary 90% threshold"
+sed -i "s/^CLAUDE_MAX_PCT_TEMP_UNTIL=.*/CLAUDE_MAX_PCT_TEMP_UNTIL=$(( $(date +%s) - 10 ))/" "$w/config/routing.env"
+run plan > /dev/null
+[ -s "$w/tmp/llm-block-claude" ] || fail "after the temporary threshold ended 79% of the week did not block (70% again)"
+ok "claude: temporary weekly threshold 90% holds until its end, then 70% is back by itself"
 unset TMPDIR
 
 # --- usage-footer.sh --------------------------------------------------------------------------------------------
