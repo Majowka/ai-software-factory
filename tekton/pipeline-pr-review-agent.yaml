@@ -675,7 +675,7 @@ spec:
           - name: observe
             description: 'Mode observe: JSON {head, engine, verdict, blockers, majors, findings, class, would}; empty otherwise (read by run-pruner into the run log)'
           - name: review-result
-            description: 'The published review as "<verdict> <blockers> <majors>" (no text); empty when nothing was published (run log field rv)'
+            description: 'The published review as "<verdict> <blockers> <majors>" (no text): the verdict publish came to, also when GitHub refused the post; empty when publish had nothing to do (run log field rv)'
         params:
           - name: factory-config
             type: string
