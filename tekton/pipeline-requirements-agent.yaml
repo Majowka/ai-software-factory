@@ -168,6 +168,8 @@ spec:
               export GH_TOKEN
               # Labels of the issue / PR: engine:<opencode|claude|agy> or engine-<task>:<engine> override routing.env (agent-run.sh)
               gh issue view "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --json labels -q '.labels[].name' > /workspace/agent-labels || true
+              # HOME is on the run workspace: git and gh settings left there by repository code are not read
+              rm -rf -- "$HOME/.gitconfig" "$HOME/.config/git" "$HOME/.config/gh"
               gh auth setup-git
 
               issue="$(gh issue view "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --json title,body)"
