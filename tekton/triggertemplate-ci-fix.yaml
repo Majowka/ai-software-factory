@@ -60,6 +60,16 @@ spec:
           serviceAccountName: pipeline
           podTemplate:
             priorityClassName: ai-factory
+            # Spread factory pods evenly over the DCs (zone ldc / sysclay / kra): soft, never blocks scheduling.
+            # Counted over all Tekton pods of the namespace; the work-disk PVC (local-path) still keeps a run on the
+            # node of its first step.
+            topologySpreadConstraints:
+              - maxSkew: 1
+                topologyKey: topology.kubernetes.io/zone
+                whenUnsatisfiable: ScheduleAnyway
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/managed-by: tekton-pipelines
         timeouts:
           pipeline: 3h15m0s
           tasks: 3h0m0s
