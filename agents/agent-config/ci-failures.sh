@@ -37,11 +37,12 @@ done
 CI_LATEST='def latest_runs: [group_by(.name)[] | (map(select(.conclusion != "skipped")) as $r | if ($r | length) > 0 then $r else . end) | max_by(.started_at // "")][]; '
 # One line on the state of all checks (<output file without .md>.summary): the review reads it, so "nothing failed" is not
 # confused with "nothing finished" (a check still running is not green)
-printf '%s' "$runs" | jq -r "$CI_LATEST"'[latest_runs[]] as $l
+CI_SUMMARY='[latest_runs] as $l
   | ([$l[] | select(.status == "completed" and (.conclusion | IN("failure", "timed_out", "action_required", "startup_failure", "cancelled")))] | length) as $f
   | ([$l[] | select(.status != "completed")]) as $p
   | "\($l | length) check(s): \([$l[] | select(.conclusion == "success")] | length) passed, \($f) failed, \($p | length) still running"
-    + (if ($p | length) > 0 then " (" + ($p | map(.name) | join(", ")) + ")" else "" end)' > "${out%.md}.summary" 2>/dev/null || : > "${out%.md}.summary"
+    + (if ($p | length) > 0 then " (" + ($p | map(.name) | join(", ")) + ")" else "" end)'
+printf '%s' "$runs" | jq -r "$CI_LATEST$CI_SUMMARY" > "${out%.md}.summary" 2>/dev/null || : > "${out%.md}.summary"
 # Latest run per check name (a re-run that passed hides the older failure), only the failed ones
 failed="$(printf '%s' "$runs" | jq -c "$CI_LATEST"'[latest_runs | select(.status == "completed" and (.conclusion | IN("failure", "timed_out", "action_required", "startup_failure", "cancelled")))] | .[]')"
 # An API error (for example 403: the App lacks "Commit statuses: read") is not a failed status: it is said on stderr and
