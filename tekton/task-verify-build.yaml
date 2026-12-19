@@ -716,7 +716,7 @@ spec:
             regression_needed="$regression_wanted"
             if [ "$regression_needed" = true ] && [ -z "$fc_regression_always" ]; then
               git add -A -- . ':(exclude)**/target/**'
-              if git diff --cached --name-only HEAD | docs_only_change; then regression_needed=false; echo "Only documentation changed: no regression test required"; fi
+              if git diff --cached --name-only --no-renames HEAD | docs_only_change; then regression_needed=false; echo "Only documentation changed: no regression test required"; fi
             fi
             if [ "$regression_needed" = true ]; then
               regression_ok=true
