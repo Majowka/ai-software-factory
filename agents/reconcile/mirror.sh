@@ -736,8 +736,9 @@ mirror_order() {
     def old: ((.mirror // "") | test("^ai:done( |$)")) and (((.prs // []) | length) == 0
       or ((.renewed // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // $now) < $now - $keep);
     (map(select(hotf)) + map(select(stale))
-      + map(select((busy or openpr) and (hotf | not) and (stale | not)
-      and ($hot == 0 or $tick % 3 == 0 or ((.outcome.done // "" | fromdateiso8601? // 0) > $now - 300))))
+      + (map(select((busy or openpr) and (hotf | not) and (stale | not)
+      and ($hot == 0 or $tick % 3 == 0 or ((.outcome.done // "" | fromdateiso8601? // 0) > $now - 300)))) | length as $k
+      | if $k < 2 then . else .[($tick % $k):] + .[:($tick % $k)] end)
       + (map(select((busy or old or openpr or stale) | not)) | . as $i | length as $l
       | if $l <= $n then $i else ($i + $i)[($at % $l):($at % $l) + $n] end)) | .[]' "$1"
   echo $(( at + n )) > "$STATE/mirror.cursor"
