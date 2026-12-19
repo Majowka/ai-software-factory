@@ -356,7 +356,7 @@ ok "isolated run: no language servers for OpenCode, no --plugin-dir for Claude C
 printf '#!/usr/bin/env bash\nif [ "$1" = db ]; then echo "[]"; exit 0; fi\necho "LSP_TOOL=[${OPENCODE_EXPERIMENTAL_LSP_TOOL-unset}]" > "%s/oc-env"\necho ok; head -c 600 /dev/zero | tr "\\0" x\n' "$w" > "$w/bin/opencode"
 chmod +x "$w/bin/opencode"
 OPENCODE_EXPERIMENTAL_LSP_TOOL=true AGENT_ISOLATED=1 run implement > /dev/null
-grep -qx 'LSP_TOOL=\[\]' "$w/oc-env" || fail "isolated run still has the lsp tool: $(cat "$w/oc-env")"
+grep -qx 'LSP_TOOL=\[false\]' "$w/oc-env" || fail "isolated run still has the lsp tool: $(cat "$w/oc-env")"
 OPENCODE_EXPERIMENTAL_LSP_TOOL=true run implement > /dev/null
 grep -qx 'LSP_TOOL=\[true\]' "$w/oc-env" || fail "normal run lost the lsp tool: $(cat "$w/oc-env")"
 ok "isolated run: OPENCODE_EXPERIMENTAL_LSP_TOOL emptied, normal run keeps it"
