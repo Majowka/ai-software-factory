@@ -752,7 +752,7 @@ run_opencode() { # $1: note for the header
     [ -n "${engine_rc_file:-}" ] || engine_rc_file="$(mktemp)"
     : > "$engine_rc_file"
     {
-      env "${free_env[@]}" OPENCODE_CONFIG=/config/opencode${rev:+-isolated}.json ${iso:+OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true} ${rev:+OPENCODE_EXPERIMENTAL_LSP_TOOL=} \
+      env "${free_env[@]}" OPENCODE_CONFIG=/config/opencode${rev:+-isolated}.json ${iso:+OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true} ${rev:+OPENCODE_EXPERIMENTAL_LSP_TOOL=false} \
         "${engine_session[@]}" timeout "$left" opencode run ${model:+-m "$model"} ${variant:+--variant "$variant"} \
         < "$prompt_file" 2>&1
       echo $? > "$engine_rc_file"
