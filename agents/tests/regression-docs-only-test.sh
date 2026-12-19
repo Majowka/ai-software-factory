@@ -12,4 +12,10 @@ no_ docs/a.md backend/app/main.py
 no_ requirements.txt
 no_ frontend/public/logo.png
 no_ ""
+no_ AGENTS.md
+no_ docs/CLAUDE.md
+no_ .claude/commands/fix.md
+no_ agents/skills/x/SKILL.md
+no_ docs/prompts/review.md
+no_ README.md .github/pull_request_template.md
 echo "regression docs only OK"

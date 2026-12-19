@@ -30,6 +30,8 @@ docs_only_change() {
   local f n=0
   while IFS= read -r f; do
     [ -n "$f" ] || continue
+    # Markdown that steers agents (instructions, skills, prompts, agent config) is behaviour, not documentation.
+    ! printf '%s\n' "$f" | grep -qiE '(^|/)(AGENTS|CLAUDE|GEMINI|SKILL)\.md$|(^|/)(\.claude|\.agents?|\.gemini|\.opencode|\.cursor|\.factory|\.github|skills?|prompts?)/' || return 1
     printf '%s\n' "$f" | grep -qE '\.(md|mdx|rst|adoc)$|^docs/.*\.(png|jpe?g|gif|svg|webp)$' || return 1
     n=$((n + 1))
   done
