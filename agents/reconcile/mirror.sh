@@ -29,6 +29,9 @@
 
 MIRROR_LABELS="ai:backlog ai:triage ai:queued ai:working ai:review ai:merge ai:done ai:needs-human"
 MIRROR_DEBOUNCE="${MIRROR_DEBOUNCE:-30}"
+# A run that only waits between two steps (ai:working -> ai:queued "w kolejce" / "czeka na slot silnika") is written after this many
+# seconds of waiting (0 = at once): the pause is mostly shorter, and each flip working -> queued -> working cost 8+ budget writes.
+MIRROR_QUEUE_DWELL="${MIRROR_QUEUE_DWELL:-120}"
 MIRROR_PER_TICK="${MIRROR_PER_TICK:-30}"
 MIRROR_ADOPT_PER_TICK="${MIRROR_ADOPT_PER_TICK:-20}"
 MIRROR_IDLE_PER_TICK="${MIRROR_IDLE_PER_TICK:-15}"
@@ -645,7 +648,15 @@ mirror_tick() {
     # Debounce: act only once the wanted label held for MIRROR_DEBOUNCE seconds
     f="$STATE/mirror/$(printf '%s' "$task" | tr '/#' '__')"
     if [ "$(awk '{ print $1 }' "$f" 2>/dev/null)" != "$label" ]; then echo "$label $now" > "$f"; fi
+    # Dwell: leaving ai:working for a waiting ai:queued is written only once the wait lasted MIRROR_QUEUE_DWELL (queued -> working stays at once)
+    qf="$f.q"
+    case "$label${reason:+ $reason}" in "ai:queued w kolejce"|"ai:queued czeka na slot silnika") ;; *) rm -f "$qf" ;; esac
     [ "$cur" -gt 0 ] || { [ "$(jq -r .mirror <<<"$line")" = "$label${reason:+ $reason}" ] || mirror_record "$task" "$label" "$reason" "$m"; continue; }
+    if [ "$MIRROR_QUEUE_DWELL" -gt 0 ] && [ -f "$qf" -o -n "$(jq -r '.mirror | select(startswith("ai:working"))' <<<"$line")" ]; then
+      case "$label${reason:+ $reason}" in "ai:queued w kolejce"|"ai:queued czeka na slot silnika")
+        if [ "$(cut -f1 "$qf" 2>/dev/null)" != "$label${reason:+ $reason}" ]; then printf '%s\t%s\n' "$label${reason:+ $reason}" "$now" > "$qf"; continue; fi
+        [ $(( now - $(cut -f2 "$qf") )) -ge "$MIRROR_QUEUE_DWELL" ] || continue ;; esac
+    fi
     # A person's state (backlog / triage / queued) is not written while a webhook delivery waits for GitHub to list it: it may
     # be a newer move of the same card, which input.sh has not taken yet (a second move seconds after the first)
     # (the bot's own ai:queued for a waiting run / resume / limit carries a reason: a person's never does, so it needs no wait)

@@ -1002,7 +1002,7 @@ W pracy, Recenzja, Merge, Done, Potrzebny człowiek (one per `ai:*` label); fiel
 Silnik (the engines that ran), Porażka (the failure class), PR (the pull request), Wznowienia. The label stays the truth: a transition writes the card's column and Powód in
 the same GraphQL request as the label swap (and puts the issue on the board), and every 5 minutes one full read puts a
 card back in its label's column (re-read first: a card a person moved meanwhile is left alone, and so is a card moved
-in the last `MIRROR_DEBOUNCE` + 60 s or whose task has a person's move the label has not followed yet; a card with no
+(A run that only waits between steps goes from `ai:working` to a waiting `ai:queued` after `MIRROR_QUEUE_DWELL`, 120 s: fewer budget writes for flips.) in the last `MIRROR_DEBOUNCE` + 60 s or whose task has a person's move the label has not followed yet; a card with no
 Status and no `ai:*` label — GitHub's default when the item is only added to the project — is put in Backlog; Etap, Silnik, Porażka and PR
 each only when it changed (an empty one cleared) and under 70 % of the write budget). Order of work: runs start oldest request first (FIFO by the
 time the run was created), not by a card's position in a column. A task waiting for a free slot is W kolejce
