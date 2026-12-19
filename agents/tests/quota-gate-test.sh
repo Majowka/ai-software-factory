@@ -19,6 +19,7 @@ api() { local m="$1" out="$3" data=""; shift 3
     PUT) writes=$((writes + 1)); echo "$data" > "$LEASE"; echo 200 ;;
   esac; }
 curl() { local o=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && o="$2"; shift; done; cp "$w/usage.json" "$o"; }
+curl_bearer() { shift; curl "$@"; }
 source "$w/gate.sh"
 OPENCODE_API_KEY=k
 usage() { echo "$1" > "$w/usage.json"; check_opencode_usage > /dev/null; }
