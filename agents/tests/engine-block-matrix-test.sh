@@ -113,9 +113,9 @@ for mask in $(seq 0 $(( (1 << ${#ENGINES[@]}) - 1 ))); do
         && ok "$name: no engine, nothing starts and the log says why" || bad "$name: expected no start with a reason: $(grep -E 'LLM|started' "$D/out.log")" ;;
     opencode-free)
       n_free_only=$((n_free_only + 1))
-      started issue-agent-run-code && started pr-comment-agent-run-fix && [ "$(n_started)" = 2 ] \
-        && grep -q "LLM: opencode used up, on opencode-free: at most $cap slots in use (only code-writing runs of $FREE_REPO; plan, review and triage wait)" "$D/out.log" \
-        && ok "$name: only OpenCode free left, the two coding runs of the free repository start; review and other repository wait" \
+      started pr-comment-agent-run-fix && ! started issue-agent-run-code && [ "$(n_started)" = 1 ] \
+        && grep -q "LLM: opencode used up, on opencode-free: at most $cap slots in use (only fix and ci-fix runs on pull requests; issue runs (they need a plan), review and triage wait)" "$D/out.log" \
+        && ok "$name: only OpenCode free left, only the fix run on a pull request starts; issue runs (they need a plan) and review wait" \
         || bad "$name: free last resort: $(grep -E 'LLM|started' "$D/out.log")" ;;
     *)
       n_fallback=$((n_fallback + 1))
@@ -147,15 +147,15 @@ set_blocks opencode claude claude-api agy-claude; dispatch
 # Start patches. OpenCode free only: the egress pinning (pod template) is added; the server refuses it ("only status updates are allowed: spec",
 # #720): the run starts without it, with a status-only spec.
 set_blocks opencode claude claude-api agy-gemini agy-claude; dispatch
-pin="$D/patch-issue-agent-run-code.json"
+pin="$D/patch-pr-comment-agent-run-fix.json"
 [ "$(jq -r '.spec.taskRunTemplate.podTemplate.env[0].name' "$pin")" = OPENCODE_FREE_EXPECTED_EGRESS_IP ] && [ "$(jq -r '.spec.status' "$pin")" = null ] \
   && grep -q "via OpenCode Free egress 198.51.100" "$D/out.log" && ok "free: the start patch pins the egress IP when the server accepts it" || bad "free pin patch: $(cat "$pin") $(grep -E 'started' "$D/out.log")"
 save_patch() { [ -z "${PATCH_OUT_DIR:-}" ] || { mkdir -p "$PATCH_OUT_DIR"; cp "$1" "$PATCH_OUT_DIR/$2.json"; }; }
 save_patch "$pin" free-pinned
 touch "$D/reject-spec"; dispatch; rm -f "$D/reject-spec"
-[ -z "${PATCH_OUT_DIR:-}" ] || { mkdir -p "$PATCH_OUT_DIR"; cp "$D/created-issue-agent-run-code.json" "$PATCH_OUT_DIR/free-recreated.json"; }
+[ -z "${PATCH_OUT_DIR:-}" ] || { mkdir -p "$PATCH_OUT_DIR"; cp "$D/created-pr-comment-agent-run-fix.json" "$PATCH_OUT_DIR/free-recreated.json"; }
 # The server refuses the spec change of a Pending run: the dispatcher deletes it and creates it again WITH the pinning and without spec.status
-for r in issue-agent-run-code pr-comment-agent-run-fix; do
+for r in pr-comment-agent-run-fix; do
   c="$D/created-$r.json"
   [ -s "$c" ] && [ "$(jq -r '.spec.taskRunTemplate.podTemplate.env[0].name' "$c")" = OPENCODE_FREE_EXPECTED_EGRESS_IP ] \
     && jq -e '.spec | has("status") | not' "$c" >/dev/null && jq -e '.spec.taskRunTemplate.podTemplate.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution' "$c" >/dev/null \
@@ -168,13 +168,13 @@ grep -q "cannot be changed (HTTP 400), re-creating it with Free egress pinning" 
   && ok "free: the refusal and the re-creation are logged" || bad "free refusal not logged: $(head "$D/out.log")"
 # The create WITH the pinning fails (HTTP 500): the run is created again without it, never lost
 rm -f "$D/gone-"* "$D/created-"*; touch "$D/reject-spec" "$D/reject-create"; dispatch; rm -f "$D/reject-spec" "$D/reject-create"
-c="$D/created-issue-agent-run-code.json"
+c="$D/created-pr-comment-agent-run-fix.json"
 [ -s "$c" ] && ! jq -e '.spec.taskRunTemplate.podTemplate.affinity' "$c" >/dev/null 2>&1 && jq -e '.spec | has("status") | not' "$c" >/dev/null \
-  && grep -q "could not create it with pinning (HTTP 500), creating it without" "$D/out.log" && started issue-agent-run-code \
+  && grep -q "could not create it with pinning (HTTP 500), creating it without" "$D/out.log" && started pr-comment-agent-run-fix \
   && ok "free: the pinned create failed, the run is created again without the pinning" || bad "free pinned create failed: $(cat "$c" 2>/dev/null | head -c 300) $(grep -E 'could not|started|re-creat' "$D/out.log")"
 # Both creates fail after the DELETE: the object is kept for the next round, the task is released, nothing is started
 rm -f "$D/gone-"* "$D/created-"*; rm -rf "$D/tmp/recreate"; touch "$D/reject-spec" "$D/reject-create" "$D/reject-create-all"; dispatch; rm -f "$D/reject-spec" "$D/reject-create" "$D/reject-create-all"
-grep -q "deleted but not created (HTTP 500); kept for the next round" "$D/out.log" && [ -s "$D/tmp/recreate/issue-agent-run-code.json" ] \
+grep -q "deleted but not created (HTTP 500); kept for the next round" "$D/out.log" && [ -s "$D/tmp/recreate/pr-comment-agent-run-fix.json" ] \
   && ok "free: deleted but not created, the run is kept for the next round" || bad "free delete without create: $(grep -E 'could not|deleted|kept' "$D/out.log"); $(ls "$D/tmp/recreate" 2>&1)"
 # Every Free egress IP used up: nothing starts, the reason is in the log
 jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-opencode-free-198-51-100-1", labels: {"ai-factory/llm-block": "opencode-free-198-51-100-1"}, annotations: {"ai-factory/until": $u}}, spec: {}}' > "$D/leases/llm-block-opencode-free-198-51-100-1.json"
@@ -185,8 +185,8 @@ dispatch
 rm -f "$D/leases/llm-block-opencode-free-198-51-100-"*.json
 # Normal path with one engine blocked at a time: the plain start patch changes only the status
 set_blocks claude; dispatch
-save_patch "$D/patch-issue-agent-run-code.json" normal
-for r in issue-agent-run-code pr-comment-agent-run-fix issue-agent-run-other pr-review-agent-run-rev; do
+save_patch "$D/patch-pr-comment-agent-run-fix.json" normal
+for r in pr-comment-agent-run-fix pr-comment-agent-run-fix issue-agent-run-other pr-review-agent-run-rev; do
   [ "$(jq -c '.spec' "$D/patch-$r.json" 2>/dev/null)" = '{"status":null}' ] && ok "normal start of $r changes only the status" || bad "start patch of $r: $(cat "$D/patch-$r.json" 2>/dev/null)"
 done
 
