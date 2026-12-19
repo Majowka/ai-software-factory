@@ -730,7 +730,8 @@ mirror_order() {
     def stale: ((.mirror // "") | test("^ai:(working|queued)( |$)")) and (hotf | not);
     # A task with a pull request that is in review or merge: its verification, review or CI can change the label any time (a red
     # verification must keep ai:needs-human, asf#713); taken as often as the recently finished ones, never left to the idle cursor
-    def openpr: (((.prs // []) | length) > 0) and ((.mirror // "") | test("^ai:(working|queued|review|merge)( |$)")) and (hotf | not);
+    # (ai:review / ai:merge mean an open pull request, also for a pull request that is its own task and has no .prs)
+    def openpr: ((.mirror // "") | test("^ai:(review|merge)( |$)")) and (hotf | not);
     # Done: out of the rounds at once without a pull request, with one after MIRROR_DONE_SECONDS (2 days). The Lease stays.
     def old: ((.mirror // "") | test("^ai:done( |$)")) and (((.prs // []) | length) == 0
       or ((.renewed // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // $now) < $now - $keep);

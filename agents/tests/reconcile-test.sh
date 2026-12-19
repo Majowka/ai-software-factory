@@ -843,7 +843,7 @@ printf '%s
 # A stale ai:working (no run) and a task with a PR in review are taken in every pass, not left to the idle cursor (mm#8412); a busy pass
 # does not skip the stale one
 printf '%s
-' '{"task":"i1"}' '{"task":"i2"}' '{"task":"i3"}' '{"task":"i4"}' '{"task":"s","mirror":"ai:working","prs":["x"]}' '{"task":"p","mirror":"ai:review","prs":["x"]}' '{"task":"h","active":true}' > "$w/order.jsonl"
+' '{"task":"i1"}' '{"task":"i2"}' '{"task":"i3"}' '{"task":"i4"}' '{"task":"s","mirror":"ai:working","prs":["x"]}' '{"task":"p","mirror":"ai:review"}' '{"task":"h","active":true}' > "$w/order.jsonl"
 ordc() { ( STATE="$w/ord4"; rm -rf "$STATE"; mkdir -p "$STATE"; MIRROR_IDLE_PER_TICK=1 MIRROR_IDLE_PER_TICK_BUSY=1; mirror_order "$w/order.jsonl" "$now" | jq -r .task | tr '
 ' ' ' ); }
 [ "$(ordc)" = "h s p i1 " ] && ok "mirror_order: stale label and open-PR tasks are taken every pass" || bad "mirror_order stale/open PR: $(ordc)"
