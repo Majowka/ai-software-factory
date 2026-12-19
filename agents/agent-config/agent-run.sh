@@ -1022,9 +1022,46 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
 agy_quota_re='exhausted your quota|out of quota|individual quota reached|quota exceeded|RESOURCE_EXHAUSTED'
 # A refused Claude login is the failure to report when agy cannot take the task either (no reset fixes it)
 agy_blocked_auth() { [ -z "$claude_auth_refused" ] || { transient=auth; retry_after=0; echo "=== ${task}: ${claude_auth_refused}; reported as auth, not as quota ===" | tee -a "$log"; }; }
+# agy has two independent usage pools (`agy -p /usage` groups): "Gemini Models" and "Claude and GPT models", each with its own 5 h and
+# weekly window. Each pool has its own Lease (llm-block-agy-gemini / llm-block-agy-claude, via llm_block_set); llm_block_until agy
+# is "both pools closed" (llm-slot.sh), plus the whole-engine Lease llm-block-agy (no login). AGY_POOLS (order = preference).
+agy_pool_re() { case "$1" in gemini) echo "Gemini" ;; claude) echo "Claude" ;; *) echo "$1" ;; esac; }
+agy_pool_model() { # $1 pool -> model for --model ("" = agy's default)
+  case "$1" in
+    gemini) pick AGY_MODEL_GEMINI "$(pick AGY_MODEL '')" ;;
+    claude) pick AGY_MODEL_CLAUDE "claude-sonnet-5-5-medium" ;;
+  esac
+}
+# agy_pool_gate <usage json> <pool>: "<until epoch or 0> <fraction left of the 5 h window> <fraction left of the weekly one>";
+# "- - -" when the pool is not in the reading. Under AGY_MIN_5H_PCT / AGY_MIN_WEEKLY_PCT (the reserve for the IDE) until is the
+# reset of that window (a 5 h window without a reset time: now + 5 h; a weekly one: now + 1 day), the later of the two.
+agy_pool_gate() {
+  local u="$1" re g5 gw a b rt5 rtw r5 rw until_ts=0 now_ts
+  re="$(agy_pool_re "$2")"
+  [ -n "$(jq -r --arg re "$re" '[.command.data.groups[]? | select((.name // "") | test($re))] | length | select(. > 0)' <<<"$u" 2>/dev/null)" ] || { echo "- - -"; return; }
+  g5="$(jq -r --arg re "$re" '[.command.data.groups[]? | select((.name // "") | test($re)) | .buckets[]? | select(.window == "5h")][0] | "\(.remaining_fraction // "") \(.reset_time // "")"' <<<"$u" 2>/dev/null)"
+  gw="$(jq -r --arg re "$re" '[.command.data.groups[]? | select((.name // "") | test($re)) | .buckets[]? | select(.window == "weekly")][0] | "\(.remaining_fraction // "") \(.reset_time // "")"' <<<"$u" 2>/dev/null)"
+  a="${g5%% *}"; b="${gw%% *}"
+  rt5="${g5#* }"; [ "$rt5" = "$g5" ] && rt5=""
+  rtw="${gw#* }"; [ "$rtw" = "$gw" ] && rtw=""
+  now_ts="$(date +%s)"
+  if [[ "$a" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$a" -v m="$(pick AGY_MIN_5H_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then
+    [ -n "$rt5" ] && r5="$(date -d "$rt5" +%s 2>/dev/null || echo 0)" || r5=0
+    [ "$r5" -gt "$now_ts" ] || r5=$(( now_ts + 18000 ))
+    [ "$r5" -gt "$until_ts" ] && until_ts="$r5"
+  fi
+  if [[ "$b" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$b" -v m="$(pick AGY_MIN_WEEKLY_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then
+    [ -n "$rtw" ] && rw="$(date -d "$rtw" +%s 2>/dev/null || echo 0)" || rw=0
+    [ "$rw" -gt "$now_ts" ] || rw=$(( now_ts + 86400 ))
+    [ "$rw" -gt "$until_ts" ] && until_ts="$rw"
+  fi
+  [[ "$a" =~ ^[0-9]*\.?[0-9]+$ ]] || a=1
+  [[ "$b" =~ ^[0-9]*\.?[0-9]+$ ]] || b=1
+  echo "$until_ts $a $b"
+}
 run_agy() { # $1: note for the header
   local model raw err out agy_prompt agy_mark until_ts now_ts t s u ucache="${agy_usage_cache:-$HOME/.agy-usage.json}"
-  model="$(pick AGY_MODEL '')"
+  local pool p bu gu g5f gwf min_until tried="" obs_min
   until_ts="$(llm_block_until agy)"; now_ts="$(date +%s)"
   if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -gt "$now_ts" ]; then
     echo "=== ${task}: Antigravity quota used up until $(date -u -d "@${until_ts}" '+%F %H:%M UTC'): not calling agy ===" | tee -a "$log"
@@ -1049,53 +1086,62 @@ run_agy() { # $1: note for the header
     llm_block_set agy $(( $(date +%s) + ${AGY_NO_LOGIN_BLOCK_SECONDS:-900} )) "no usable agy login"
     rc=2; ran+=("agy (no login)"); return
   fi
-  # Usage gate: `agy -p /usage --output-format json` is the official, token-free (0 model turns) read of the plan's windows
-  # (there is no public quota API, and reading the OAuth token ourselves is forbidden by the terms). Below AGY_MIN_5H_PCT of
-  # the 5 h window or AGY_MIN_WEEKLY_PCT of the weekly one (the weekly limit is shared with Kamil's IDE) agy is closed until
-  # that window's reset, before any model call. A failed or empty read does not block: the quota messages below still do.
+  # Usage read: `agy -p /usage --output-format json` is the official, token-free (0 model turns) read of the plan's windows
+  # (there is no public quota API, and reading the OAuth token ourselves is forbidden by the terms). The two pools are independent:
+  # the first pool of AGY_POOLS that is not closed (Lease llm-block-agy-<pool>) and has more than the reserve left (AGY_MIN_5H_PCT /
+  # AGY_MIN_WEEKLY_PCT; the weekly limit is shared with Kamil's IDE) takes the task, with that pool's model. A failed or empty read
+  # does not block: the Gemini pool still runs (the quota messages below block it); the Claude pool only runs on a positive reading.
   if [ -f "$ucache" ]; then
     u="$(cat "$ucache")"; rm -f "$ucache"
   else
     u="$(AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout 40 agy -p /usage --output-format json --print-timeout 20s 2>/dev/null)" || u=""
   fi
-  if [ -n "$u" ] && [ -n "$(jq -r '.command.data.groups // empty' <<<"$u" 2>/dev/null)" ]; then
-    local g5 gw r5 rw v5 vw rt5 rtw
-    g5="$(jq -r '[.command.data.groups[]? | select((.name // "") | test("Gemini")) | .buckets[]? | select(.window == "5h")][0] | "\(.remaining_fraction // "") \(.reset_time // "")"' <<<"$u" 2>/dev/null)"
-    gw="$(jq -r '[.command.data.groups[]? | select((.name // "") | test("Gemini")) | .buckets[]? | select(.window == "weekly")][0] | "\(.remaining_fraction // "") \(.reset_time // "")"' <<<"$u" 2>/dev/null)"
-    v5="${g5%% *}"; vw="${gw%% *}"
-    rt5="${g5#* }"; [ "$rt5" = "$g5" ] && rt5=""
-    rtw="${gw#* }"; [ "$rtw" = "$gw" ] && rtw=""
-    echo "=== ${task}: agy usage left: 5h ${v5:-?}, weekly ${vw:-?} (fractions) ===" | tee -a "$log"
-    until_ts=0; now_ts="$(date +%s)"
-    if [[ "$v5" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$v5" -v m="$(pick AGY_MIN_5H_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then
-      [ -n "$rt5" ] && r5="$(date -d "$rt5" +%s 2>/dev/null || echo 0)" || r5=0
-      [ "$r5" -gt "$now_ts" ] || r5=$(( now_ts + 18000 ))
-      [ "$r5" -gt "$until_ts" ] && until_ts="$r5"
-    fi
-    if [[ "$vw" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$vw" -v m="$(pick AGY_MIN_WEEKLY_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then
-      [ -n "$rtw" ] && rw="$(date -d "$rtw" +%s 2>/dev/null || echo 0)" || rw=0
-      [ "$rw" -gt "$now_ts" ] || rw=$(( now_ts + 86400 ))
-      [ "$rw" -gt "$until_ts" ] && until_ts="$rw"
-    fi
-    if [ "$until_ts" -gt "$now_ts" ]; then
-      llm_block_set agy "$until_ts" "agy usage below the reserve"
-      echo "=== ${task}: Antigravity usage below the reserve: no task calls agy until $(date -u -d "@${until_ts}" '+%F %H:%M UTC') ===" | tee -a "$log"
-      rc=75; transient=quota; retry_after=$(( until_ts - now_ts )); ran+=("agy (usage below the reserve)"); agy_blocked_auth
+  [ -n "$(jq -r '.command.data.groups // empty' <<<"$u" 2>/dev/null)" ] || u=""
+  obs_min="$(pick AGY_OBSERVE_MIN_5H_PCT 25)"
+  while :; do
+    pool=""; min_until=0; now_ts="$(date +%s)"
+    for p in $(pick AGY_POOLS "gemini claude"); do
+      case " $tried " in *" $p "*) continue ;; esac
+      bu="$(llm_block_until "agy-${p}")"
+      if [[ "$bu" =~ ^[0-9]+$ ]] && [ "$bu" -gt "$now_ts" ]; then
+        { [ "$min_until" -eq 0 ] || [ "$bu" -lt "$min_until" ]; } && min_until="$bu"
+        continue
+      fi
+      if [ -n "$u" ]; then
+        read -r gu g5f gwf <<<"$(agy_pool_gate "$u" "$p")"
+        if [ "$gu" = "-" ]; then
+          [ "$p" = gemini ] || continue
+        else
+          echo "=== ${task}: agy ${p} usage left: 5h ${g5f}, weekly ${gwf} (fractions) ===" | tee -a "$log"
+          if [ "$gu" -gt "$now_ts" ]; then
+            llm_block_set "agy-${p}" "$gu" "agy ${p} usage below the reserve"
+            echo "=== ${task}: Antigravity ${p} pool below the reserve: no task calls it until $(date -u -d "@${gu}" '+%F %H:%M UTC') ===" | tee -a "$log"
+            { [ "$min_until" -eq 0 ] || [ "$gu" -lt "$min_until" ]; } && min_until="$gu"
+            continue
+          fi
+          if [ "${REVIEW_MODE:-}" = observe ] && awk -v v="$g5f" -v m="$obs_min" 'BEGIN{exit !(v*100 < m)}'; then
+            echo "=== ${task}: Antigravity ${p} 5h usage below the observe reserve (${obs_min}%): skipping observe run on it ===" | tee -a "$log"
+            { [ "$min_until" -eq 0 ] || [ $(( now_ts + 18000 )) -lt "$min_until" ]; } && min_until=$(( now_ts + 18000 ))
+            continue
+          fi
+        fi
+      elif [ "$p" != gemini ]; then
+        continue
+      fi
+      pool="$p"; break
+    done
+    if [ -z "$pool" ]; then
+      [ "$min_until" -gt "$now_ts" ] || min_until=$(( now_ts + ${LLM_QUOTA_PROBE_SECONDS:-3600} ))
+      [ -z "$tried" ] || echo "=== ${task}: agy: no pool left after ${tried# } ===" | tee -a "$log"
+      echo "=== ${task}: Antigravity: every pool is below the reserve or used up until $(date -u -d "@${min_until}" '+%F %H:%M UTC'): not calling agy ===" | tee -a "$log"
+      rc=75; transient=quota; retry_after=$(( min_until - now_ts )); ran+=("agy (usage below the reserve)"); agy_blocked_auth
       return
     fi
-    local obs_min; obs_min="$(pick AGY_OBSERVE_MIN_5H_PCT 25)"
-    if [ "${REVIEW_MODE:-}" = observe ] && [[ "$v5" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$v5" -v m="$obs_min" 'BEGIN{exit !(v*100 < m)}'; then
-      [ -n "$rt5" ] && r5="$(date -d "$rt5" +%s 2>/dev/null || echo 0)" || r5=0
-      [ "$r5" -gt "$now_ts" ] || r5=$(( now_ts + 18000 ))
-      echo "=== ${task}: Antigravity 5h usage below the observe reserve (${obs_min}%): skipping observe run until $(date -u -d "@${r5}" '+%F %H:%M UTC') ===" | tee -a "$log"
-      rc=75; transient=quota; retry_after=$(( r5 - now_ts )); ran+=("agy (observe reserve)"); agy_blocked_auth
-      return
-    fi
-  fi
+    model="$(agy_pool_model "$pool")"
   llm_slot_acquire agy "$log"
   if out_of_time; then llm_slot_release; return; fi
-  echo "=== ${task}: agy ${model:-default}${bug:+ (bug)}${1:+ $1} ===" | tee -a "$log"
-  run_note activity "" "engine-${t_note}" "agy ${model:-default}${1:+ $1}" "calls-${t_note}" "$calls"
+  echo "=== ${task}: agy ${pool} ${model:-default}${bug:+ (bug)}${1:+ $1} ===" | tee -a "$log"
+  run_note activity "" "engine-${t_note}" "agy ${pool} ${model:-default}${1:+ $1}" "calls-${t_note}" "$calls"
   out="$(mktemp)"; raw="$(mktemp)"; err="$(mktemp)"; agy_prompt="$(mktemp)"
   agy_mark="$(mktemp)"
   if [ -n "${base_prompt+x}" ] && declare -F agent_policy_prompt >/dev/null; then
@@ -1137,12 +1183,20 @@ run_agy() { # $1: note for the header
     if [ -n "$s" ] && s="$(date -d "$s" +%s 2>/dev/null)" && [ "$s" -gt "$(date +%s)" ]; then until_ts="$s"
     else until_ts=$(( $(date +%s) + ${LLM_QUOTA_PROBE_SECONDS:-3600} )); fi
     retry_after=$(( until_ts - $(date +%s) ))
-    llm_block_set agy "$until_ts" "quota used up"
-    echo "Antigravity quota used up (${t:0:200}): no task calls agy until $(date -u -d "@${until_ts}" '+%F %H:%M UTC')" | tee -a "$log"
+    llm_block_set "agy-${pool}" "$until_ts" "quota used up (${pool} pool)"
+    echo "Antigravity ${pool} pool quota used up (${t:0:200}): no task calls it until $(date -u -d "@${until_ts}" '+%F %H:%M UTC')" | tee -a "$log"
   fi
   llm_slot_release
   used="agy${model:+ ${model}}"; ran+=("$used")
   rm -f "$out" "$raw" "$err" "$agy_prompt"
+  # One pool used up: the other pool of agy (Claude <-> Gemini) takes the task before the caller falls back to another engine
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ "$transient" = quota ] && [ -n "$t" ]; then
+    tried="${tried} ${pool}"; transient=""; retry_after=0; rc=0
+    echo "=== ${task}: agy ${pool} pool used up: trying the other pool ===" | tee -a "$log"
+    continue
+  fi
+  break
+  done
 }
 # Router (Kamil 2026-12-07: mix the engines' limits by what is left). For a task without a label, a fixed engine or a
 # factory.yaml engine, every engine that has credentials and is not blocked gets a score
@@ -1180,34 +1234,28 @@ router_remaining() { # $1 engine -> fraction 0..1 (0 = unusable), "-" = no crede
       if ! printf '%s' "${AGY_AUTH:-}" | base64 -d 2>/dev/null | tar -xz -C "$agy_home" 2>/dev/null; then
         rm -rf "$agy_home"; echo 0; return
       fi
-      local ucache="${agy_usage_cache:-$HOME/.agy-usage.json}" g5 gw rt5 rtw r5 rw until_ts=0 now_ts
+      local ucache="${agy_usage_cache:-$HOME/.agy-usage.json}" pp gu g5f gwf now_ts best=0 x
       rm -f "$ucache"
       u="$(HOME="$agy_home" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout 40 agy -p /usage --output-format json --print-timeout 20s 2>/dev/null)" || { rm -rf "$agy_home"; echo 1; return; }
       printf '%s' "$u" > "$ucache"
       rm -rf "$agy_home"
-      g5="$(jq -r '[.command.data.groups[]? | select((.name // "") | test("Gemini")) | .buckets[]? | select(.window == "5h")][0] | "\(.remaining_fraction // "") \(.reset_time // "")"' <<<"$u" 2>/dev/null)"
-      gw="$(jq -r '[.command.data.groups[]? | select((.name // "") | test("Gemini")) | .buckets[]? | select(.window == "weekly")][0] | "\(.remaining_fraction // "") \(.reset_time // "")"' <<<"$u" 2>/dev/null)"
-      a="${g5%% *}"; b="${gw%% *}"
-      rt5="${g5#* }"; [ "$rt5" = "$g5" ] && rt5=""
-      rtw="${gw#* }"; [ "$rtw" = "$gw" ] && rtw=""
       now_ts="$(date +%s)"
-      if [[ "$a" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$a" -v m="$(pick AGY_MIN_5H_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then
-        [ -n "$rt5" ] && r5="$(date -d "$rt5" +%s 2>/dev/null || echo 0)" || r5=0
-        [ "$r5" -gt "$now_ts" ] || r5=$(( now_ts + 18000 ))
-        [ "$r5" -gt "$until_ts" ] && until_ts="$r5"
-      fi
-      if [[ "$b" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$b" -v m="$(pick AGY_MIN_WEEKLY_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then
-        [ -n "$rtw" ] && rw="$(date -d "$rtw" +%s 2>/dev/null || echo 0)" || rw=0
-        [ "$rw" -gt "$now_ts" ] || rw=$(( now_ts + 86400 ))
-        [ "$rw" -gt "$until_ts" ] && until_ts="$rw"
-      fi
-      if [ "$until_ts" -gt "$now_ts" ]; then
-        declare -F llm_block_set >/dev/null && llm_block_set agy "$until_ts" "agy usage below the reserve" >/dev/null
-        echo 0; return
-      fi
-      [[ "$a" =~ ^[0-9]*\.?[0-9]+$ ]] || a=1
-      [[ "$b" =~ ^[0-9]*\.?[0-9]+$ ]] || b=1
-      awk -v a="$a" -v b="$b" 'BEGIN{ x = (a < b ? a : b) / 0.5; print (x > 1 ? 1 : x) }' ;;
+      # The two pools of agy (Gemini, Claude and GPT) are independent: agy is as usable as its best pool that is not closed
+      for pp in $(pick AGY_POOLS "gemini claude"); do
+        [ "$(llm_block_until "agy-${pp}")" -gt "$now_ts" ] && continue
+        read -r gu g5f gwf <<<"$(agy_pool_gate "$u" "$pp")"
+        if [ "$gu" = "-" ]; then
+          [ "$pp" = gemini ] || continue
+          g5f=1; gwf=1; gu=0
+        fi
+        if [ "$gu" -gt "$now_ts" ]; then
+          declare -F llm_block_set >/dev/null && llm_block_set "agy-${pp}" "$gu" "agy ${pp} usage below the reserve" >/dev/null
+          continue
+        fi
+        x="$(awk -v a="$g5f" -v b="$gwf" 'BEGIN{ x = (a < b ? a : b) / 0.5; print (x > 1 ? 1 : x) }')"
+        best="$(awk -v x="$x" -v y="$best" 'BEGIN{print (x > y ? x : y)}')"
+      done
+      echo "$best" ;;
   esac
 }
 router_pick() {

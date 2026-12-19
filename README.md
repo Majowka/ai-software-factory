@@ -1113,7 +1113,10 @@ passes). To lift the block by hand: `kubectl delete lease llm-block-opencode -n 
 
 **Last resort: agy.** With `LLM_LAST_RESORT=agy` (and the secret `antigravity-auth`), a task that neither OpenCode nor
 Claude Code could take because of a usage limit runs once more with agy, one task at a time (`LLM_SLOTS_AGY`, 1).
-A used-up Antigravity quota ("You have exhausted your quota on this model") closes Lease `llm-block-agy` until the reset
+agy has two independent usage pools (`agy -p /usage`: "Gemini Models" and "Claude and GPT models"), each with its own Lease
+(`llm-block-agy-gemini`, `llm-block-agy-claude`) and model (`AGY_MODEL_GEMINI`, `AGY_MODEL_CLAUDE`, default `claude-sonnet-5-5-medium`);
+the first pool of `AGY_POOLS` that is not closed and has more than the 10 % reserve left takes the task, the other one when it runs
+out. `llm_block_until agy` is closed only when both pools are (or Lease `llm-block-agy`, e.g. no login). A used-up quota ("You have exhausted your quota on this model") closes the pool's Lease until the reset
 time in the message, or for `LLM_QUOTA_PROBE_SECONDS`. Every agy task logs one line `agy: status …, N turns, T s, usage
 {…}` and its tokens go to `agent-tasks.jsonl`, so the real capacity of the plan can be read from there. Empty
 `LLM_LAST_RESORT` turns it off.
