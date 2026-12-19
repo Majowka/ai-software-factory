@@ -610,6 +610,15 @@ spec:
                     end')"
                 code="$(api PATCH "${runs_path}/${run}" /tmp/patch.json \
                   -H 'Content-Type: application/merge-patch+json' --data "$dispatch_patch")"
+                # Tekton's webhook refuses a change of the spec (the pod template with the egress node affinity) once the run has started
+                # to be admitted: "only status updates are allowed: spec" (HTTP 400, 41 times 2026-12-19 18:12-19:12Z, 22 runs stayed Pending).
+                # The run starts without pinning; agent-run.sh identifies its own egress IP and falls back by itself.
+                if [ "$code" = 400 ] && [ -n "$egress_ip" ] && grep -q "only status updates are allowed" /tmp/patch.json 2>/dev/null; then
+                  echo "$(date -u +%FT%TZ) ${run}: the spec of a Pending run cannot be changed (HTTP 400), starting without Free egress pinning" >&2
+                  egress_ip=""
+                  code="$(api PATCH "${runs_path}/${run}" /tmp/patch.json -H 'Content-Type: application/merge-patch+json' \
+                    --data "$(jq -c 'del(.spec.taskRunTemplate) | del(.metadata.annotations["ai-factory/egress-ip"])' <<<"$dispatch_patch")")"
+                fi
                 if [ "$code" = 200 ]; then
                   if [ -n "$egress_ip" ]; then
                     egress_added="$(jq -c --arg ip "$egress_ip" '.[$ip] = ((.[$ip] // 0) + 1)' <<<"$egress_added")"
