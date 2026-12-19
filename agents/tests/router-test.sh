@@ -226,6 +226,14 @@ check "agy: Gemini refuses on the call (quota), the Claude pool takes it in the 
   AGY_USAGE_RAW="{\"command\":{\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"buckets\":[{\"window\":\"weekly\",\"remaining_fraction\":0.9},{\"window\":\"5h\",\"remaining_fraction\":0.9}]},{\"name\":\"Claude and GPT models\",\"buckets\":[{\"window\":\"weekly\",\"remaining_fraction\":0.5},{\"window\":\"5h\",\"remaining_fraction\":1}]}]}}}" run_agy "" >/dev/null 2>&1
   [ "$rc" -eq 0 ] && grep -q "^agy-gemini " "$BLOCK_LOG" && grep -q "claude-sonnet-5-5-medium" "$AGY_CALL_LOG"
 )'
+check "agy: Claude pool has its own, larger reserve (weekly 35% < 40%: closed; Gemini keeps 10%)" '(
+  source "$w/h.sh"; source "$w/agy_env.sh"; source "$w/run_agy.sh"
+  task=IMPLEMENT
+  u="{\"command\":{\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"buckets\":[{\"window\":\"weekly\",\"remaining_fraction\":0.35},{\"window\":\"5h\",\"remaining_fraction\":0.9}]},{\"name\":\"Claude and GPT models\",\"buckets\":[{\"window\":\"weekly\",\"remaining_fraction\":0.35},{\"window\":\"5h\",\"remaining_fraction\":0.9}]}]}}}"
+  AGY_MIN_WEEKLY_PCT_CLAUDE=40
+  read -r g _ _ <<<"$(agy_pool_gate "$u" gemini)"; read -r c _ _ <<<"$(agy_pool_gate "$u" claude)"
+  [ "$g" = 0 ] && [ "$c" -gt "$(date +%s)" ]
+)'
 check "llm_block_until agy: closed only when both pools are" '(
   src="$(awk "/^llm_block_until\\(\\) \\{/ { on = 1 } on && /^# llm_spend_pct/ { exit } on { print }" "$cm/llm-slot.sh")"
   _llm_sa=/nonexistent
