@@ -70,6 +70,14 @@ spec:
                 labelSelector:
                   matchExpressions:
                     - {key: tekton.dev/pipelineRun, operator: Exists}
+              # Per node as well: zone alone gave the 3 Sysclay nodes 63% of the pods; counting nodes pulls the share back
+              # towards the DC with more nodes (KRA), the zone rule keeps every DC in play.
+              - maxSkew: 1
+                topologyKey: kubernetes.io/hostname
+                whenUnsatisfiable: ScheduleAnyway
+                labelSelector:
+                  matchExpressions:
+                    - {key: tekton.dev/pipelineRun, operator: Exists}
         timeouts:
           pipeline: 3h15m0s
           tasks: 3h0m0s
