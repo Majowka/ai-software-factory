@@ -370,8 +370,12 @@ usage_add() { # i o r cr cw usd
 # go to the run log (agent-tasks.jsonl field max), the log and the OTel event: no block is set from them (claude_usage does that).
 max_h5=""; max_d7=""
 claude_stream_split() { # <stream file>: replaces it by the result event (or by the assistant's last text when there is none)
-  local f="$1" rd tmp t u
+  local f="$1" rd tmp t u ev
   tmp="$(mktemp)"
+  # What the stream holds (the names of the event types with their counts, and the keys of a rate_limit_event's info: no values), so a
+  # missing reading can be told from a stream that carries none
+  ev="$(jq -Rr 'fromjson? | select(type == "object") | try ((.type // "?") + (if .type == "rate_limit_event" then "[" + ((.rate_limit_info // .) | (try keys catch ["<non-object>"]) | join(",")) + "]" else "" end)) catch "?"' "$f" 2>/dev/null | sort | uniq -c | awk '{printf "%s%s=%s", (n++ ? " " : ""), $2, $1}')" || ev=""
+  echo "Claude stream events: ${ev:-none}" | tee -a "$log"
   rd="$(jq -r 'select(type == "object" and .type == "rate_limit_event") | (.rate_limit_info // .) | select(.rateLimitType != null and .utilization != null)
     | "\(.rateLimitType) \(.utilization)"' "$f" 2>/dev/null | awk '{ v[$1] = $2 } END { for (k in v) print k, v[k] }')" || rd=""
   while read -r t u; do
