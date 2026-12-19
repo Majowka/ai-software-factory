@@ -201,6 +201,29 @@ class T(unittest.TestCase):
         finally:
             L._s3_get_once = orig
 
+    def test_s3_put_retries_network_errors_and_keeps_412_as_exists(self):
+        import urllib.error
+        orig, calls = S._s3_put_once, []
+        def flaky(*a, **k):
+            calls.append(1)
+            if len(calls) < 3:
+                raise urllib.error.URLError(OSError(101, "Network is unreachable"))
+            return "put"
+        try:
+            S._s3_put_once = flaky
+            self.assertEqual(S.s3_put("u", "k", "s", "r", "key", b"{}", sleep=lambda x: None), "put")
+            self.assertEqual(len(calls), 3)
+            calls.clear()
+            def denied(*a, **k):
+                calls.append(1)
+                raise urllib.error.HTTPError("u", 403, "denied", {}, None)
+            S._s3_put_once = denied
+            with self.assertRaises(urllib.error.HTTPError):
+                S.s3_put("u", "k", "s", "r", "key", b"{}", sleep=lambda x: None)
+            self.assertEqual(len(calls), 1)
+        finally:
+            S._s3_put_once = orig
+
     def test_missing_url_or_key_fails_loudly(self):
         self.assertEqual(S.main({"DRY_RUN": "true", "RUN_LOG_URL": "", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s"}), 2)
 
