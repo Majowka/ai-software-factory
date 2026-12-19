@@ -932,7 +932,7 @@ grep -q 'ai:backlog\*|ai:done\*|ai:working|"ai:queued w kolejce"|"ai:queued czek
 # Leaving ai:working for a waiting ai:queued waits MIRROR_QUEUE_DWELL (flips working -> queued -> working cost the budget)
 grep -q 'MIRROR_QUEUE_DWELL:-120' "$repo_root/agents/reconcile/mirror.sh" && grep -q 'now - $(cut -f2 "$qf") )) -ge "$MIRROR_QUEUE_DWELL"' "$repo_root/agents/reconcile/mirror.sh" && ok "mirror: working -> waiting queued is written after MIRROR_QUEUE_DWELL" || bad "queue dwell"
 # The card's Powód is not written again when the Lease's last mirror line carries the same reason
-grep -q "grep -v '^s0p: '" "$repo_root/agents/reconcile/mirror.sh" && grep -q 'MIRROR_PRIOR="$(jq' "$repo_root/agents/reconcile/mirror.sh" && ok "mirror: the same Powód is not written twice" || bad "powod dedupe"
+grep -q "grep -v '^s0p: '" "$repo_root/agents/reconcile/mirror.sh" && grep -q '\.powod"' "$repo_root/agents/reconcile/mirror.sh" && ok "mirror: the same Powód is not written twice" || bad "powod dedupe"
 echo "$out" | grep -q "observe: o/r#70 o/r#70: ai:review, o/r#71: - -> ai:working" && ok "mirror observe: the transition is logged" || bad "mirror observe log: $out"
 echo "$out" | grep -q "o/r#72" && bad "a task already right was logged" || ok "mirror: a task with the right label is left alone"
 echo enforce > "$MODE_DIR/mirror"; : > "$w/gql.log"

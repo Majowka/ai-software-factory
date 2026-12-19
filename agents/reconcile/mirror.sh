@@ -679,7 +679,6 @@ mirror_tick() {
     detail=""
     # only for a failure reason: another reason beside a stale failed outcome must not name that run
     case "$reason" in "błąd"*) detail="$(mirror_failed_run_detail "$line")" ;; esac
-    MIRROR_PRIOR="$(jq -r '.mirror // ""' <<<"$line")"
     mirror_write "$task" "$label" "$reason" "$targets" "$issue_json" "$detail" || { [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && return 1; }
   done < "$STATE/mtasks.jsonl"
   # Old cache entries (tasks gone for two days)
@@ -874,7 +873,7 @@ mirror_failed_run_detail() {
 # mirror_write TASK LABEL REASON TARGETS ISSUE_JSON [DETAIL]: one transition = one GraphQL request (remove the other state labels
 # and add LABEL on every target). 0 when written or nothing was to do.
 mirror_write() {
-  local task="$1" label="$2" reason="$3" targets="$4" issue_json="$5" detail="${6:-}" repo="${1%#*}" ids want_id mutations count body code fresh card before prior_reason
+  local task="$1" label="$2" reason="$3" targets="$4" issue_json="$5" detail="${6:-}" repo="${1%#*}" ids want_id mutations count body code fresh card before pf
   ids="$(mirror_repo_labels "$repo")" || return 1
   want_id="$(awk -v l="$label" '$1 == l { print $2 }' <<<"$ids")"
   [ -n "$want_id" ] || { echo "mirror: no label ${label} in ${repo}" >&2; return 1; }
@@ -904,11 +903,10 @@ mirror_write() {
     elif [ "$reason" = "autor bez uprawnień" ]; then :
     else mutations="$(printf '%s\n%s' "$mutations" "$(sync_add "$(jq -r '.[0].id' <<<"$targets")")")"; touch "$SYNC_DIR/now"; fi
     mutations="$(grep . <<<"$mutations")"
-    # The card's Powód already holds this reason (the Lease's last mirror line, written with it): no second write of the same text
-    if [ -n "$card" ] && [ -n "${MIRROR_PRIOR:-}" ]; then
-      prior_reason=""; case "$MIRROR_PRIOR" in *" "*) prior_reason="${MIRROR_PRIOR#* }" ;; esac
-      [ "$prior_reason" != "$reason" ] || mutations="$(grep -v '^s0p: ' <<<"$mutations")"
-    fi
+    # The card's Powód already holds this reason: this very function wrote it with the last card write (a file per task, not the
+    # Lease's mirror line, which is also recorded when no card write happened): no second write of the same text
+    pf="$STATE/mirror/$(printf '%s' "$task" | tr '/#' '__').powod"
+    if [ -n "$card" ] && [ "$(cat "$pf" 2>/dev/null)" = "$reason" ] && [ -f "$pf" ]; then mutations="$(grep -v '^s0p: ' <<<"$mutations")"; fi
   fi
   count="$(grep -c . <<<"$mutations")"
   budget_take "$count" hi || { echo "$(date -u +%FT%TZ) mirror: ${task} -> ${label} waits: ${BUDGET_WHY}"; return 1; }
@@ -919,6 +917,8 @@ mirror_write() {
   if [ "$code" != 200 ]; then echo "mirror: ${task} -> ${label} failed (HTTP ${code})" >&2; return 1; fi
   echo "$(date -u +%FT%TZ) mirror: ${task} -> ${label}${reason:+ (${reason})} ($count mutations, one request)"
   jq -r --arg l "$label" --arg t "$(date +%s)" '.[] | "\(.key) \($l) \($t) w"' <<<"$targets" >> "$MIRROR_ECHO_FILE" 2>/dev/null
+  # (the Powód the card now holds, for the next transition)
+  if [ -n "$card" ] && grep -q '^s0p: ' <<<"$mutations"; then printf '%s' "$reason" > "$pf"; fi
   if [ "$label" = ai:needs-human ]; then mirror_needs_human "$task" "$reason" "$issue_json" "$detail"; fi
   mirror_record "$task" "$label" "$reason" enforce
   # Drop the cached issue: its labels changed (next read is a full one)
