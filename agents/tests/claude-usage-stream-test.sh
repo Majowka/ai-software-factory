@@ -6,11 +6,11 @@ fail() { echo "FAIL $*"; exit 1; }
 ok() { echo "ok   $*"; }
 w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
 src="agents/agent-config/agent-run.sh"
-sed -n '/^max_h5=""; max_d7=""$/,/^# usage_claude <json result file>/p' "$src" | sed '$d' > "$w/fn.sh"
+sed -n '/^max_h5=""; max_d7=""; max_h5_reset=/,/^# usage_claude <json result file>/p' "$src" | sed '$d' > "$w/fn.sh"
 grep -q claude_stream_split "$w/fn.sh" || fail "claude_stream_split not found in agent-run.sh"
 log="$w/log"; : > "$log"
 run() { # <stream file> -> sets max_h5 max_d7, rewrites the file
-  max_h5=""; max_d7=""; source "$w/fn.sh"; claude_stream_split "$1"
+  max_h5=""; max_d7=""; max_h5_reset=""; max_d7_reset=""; source "$w/fn.sh"; claude_stream_split "$1"
 }
 cat > "$w/s1" <<'J'
 {"type":"system","subtype":"init"}
@@ -29,6 +29,7 @@ cat > "$w/s4" <<'J'
 J
 run "$w/s4"
 [ "$max_h5" = 7 ] && [ "$max_d7" = 42 ] && ok "both windows from unifiedWindows (Claude Code 2.1.333)" || fail "unifiedWindows: $max_h5 $max_d7"
+[ "$max_h5_reset" = 1797520000 ] && [ "$max_d7_reset" = 1797900000 ] && ok "resetsAt of each window kept" || fail "resets: $max_h5_reset $max_d7_reset"
 cat > "$w/s2" <<'J'
 {"type":"assistant","message":{"content":[{"type":"text","text":"Claude usage limit reached"}]}}
 J

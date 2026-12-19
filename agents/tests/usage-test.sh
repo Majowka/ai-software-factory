@@ -132,6 +132,53 @@ l="$(run plan)"
 [ "$(jq -c '.ran' <<<"$l")" = '["claude (usage threshold)","opencode"]' ] || fail "no fallback to OpenCode above the threshold: $l $(cat "$w/run.out" "$w/log")"
 grep -q 'Claude usage threshold reached until' "$w/log" || fail "no reset time in the log: $(cat "$w/log")"
 ok "claude: at 62% of the 5-hour window (threshold 50%) no new Claude call until the reset, the task goes to OpenCode"
+# The reading of the stream (rate_limit_event, no text warning at all) blocks Claude too, until the window's own resetsAt
+rm -f "$w/tmp/llm-block-claude" "$w/warning" "$w/claude-called"
+r5=$(( $(date +%s) + 7200 ))
+printf 'CLAUDE_USAGE_STREAM=on\n' >> "$w/config/routing.env"
+cat > "$w/bin/claude" <<STUB
+#!/usr/bin/env bash
+touch "$w/claude-called"
+echo '{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.66,"resetsAt":$r5},"seven_day":{"utilization":0.79,"resetsAt":$(( r5 + 100000 ))}}}}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"the plan","usage":{"input_tokens":1,"output_tokens":1}}'
+exit 0
+STUB
+run plan > /dev/null
+[ "$(cat "$w/tmp/llm-block-claude" 2>/dev/null || echo 0)" -ge "$r5" ] || fail "stream reading 66%/79% did not block Claude: $(cat "$w/tmp/llm-block-claude" 2>&1) $(cat "$w/log")"
+[ "$(cat "$w/tmp/llm-block-claude")" -eq $(( r5 + 100000 )) ] || fail "the block is not until the later reset (week): $(cat "$w/tmp/llm-block-claude")"
+rm -f "$w/claude-called"
+l="$(run plan)"
+[ ! -e "$w/claude-called" ] || fail "Claude was called above the threshold (stream reading)"
+[ "$(jq -c '.ran' <<<"$l")" = '["claude (usage threshold)","opencode"]' ] || fail "no fallback after a stream reading: $l"
+ok "claude: a stream reading above the thresholds (66% / 79%) blocks Claude until the reset of the window, no new call"
+# the week resets before the 5-hour window (both over): the blocks run to the later reset, not the last applied one
+rm -f "$w/tmp/llm-block-claude" "$w/tmp/llm-block-claude-soft"
+cat > "$w/bin/claude" <<STUB
+#!/usr/bin/env bash
+echo '{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.66,"resetsAt":$r5},"seven_day":{"utilization":0.79,"resetsAt":$(( r5 - 3600 ))}}}}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"the plan","usage":{"input_tokens":1,"output_tokens":1}}'
+STUB
+run plan > /dev/null
+[ "$(cat "$w/tmp/llm-block-claude")" -eq "$r5" ] && [ "$(cat "$w/tmp/llm-block-claude-soft")" -eq "$r5" ] || fail "an earlier reset shortened the block: $(cat "$w/tmp/llm-block-claude") $(cat "$w/tmp/llm-block-claude-soft")"
+ok "claude: with both windows over, hard and soft block run to the later reset"
+cat > "$w/bin/claude" <<STUB
+#!/usr/bin/env bash
+echo '{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.66,"resetsAt":$r5},"seven_day":{"utilization":0.79,"resetsAt":$r5}}}}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"the plan","usage":{"input_tokens":1,"output_tokens":1}}'
+STUB
+# a reading whose window has already reset blocks nothing (the call ran across the reset)
+rm -f "$w/tmp/llm-block-claude"
+sed -i "s/\"resetsAt\":[0-9]*/\"resetsAt\":$(( $(date +%s) - 60 ))/g" "$w/bin/claude"
+run plan > /dev/null
+[ ! -s "$w/tmp/llm-block-claude" ] || fail "an expired reading (resetsAt in the past) blocked Claude"
+ok "claude: a stream reading of an already reset window blocks nothing"
+# below the thresholds: no block
+rm -f "$w/tmp/llm-block-claude"
+sed -i "s/\"resetsAt\":[0-9]*/\"resetsAt\":$r5/g" "$w/bin/claude"
+sed -i 's/"utilization":0.66/"utilization":0.30/; s/"utilization":0.79/"utilization":0.40/' "$w/bin/claude"
+run plan > /dev/null
+[ ! -s "$w/tmp/llm-block-claude" ] || fail "30%/40% blocked Claude"
+ok "claude: a stream reading below the thresholds blocks nothing"
 unset TMPDIR
 
 # --- usage-footer.sh --------------------------------------------------------------------------------------------
