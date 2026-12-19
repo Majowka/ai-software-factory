@@ -11,6 +11,13 @@ t0="$(date +%s)"; ran=(); fallback=""; effort_arm=""
 # and the engines run with the factory's secrets. On by default for every task; only AGENT_ISOLATED=0 turns it off
 # (an empty or any other value keeps it on). $iso is "1" or empty, used as ${iso:+...}.
 case "${AGENT_ISOLATED-1}" in 0) iso="" ;; *) iso=1 ;; esac
+# Hooks and the fsmonitor command of the checkout (.git is writable by code of the repository) would run inside git calls of
+# this step, with its secrets: off for this script and everything it starts. Appended to GIT_CONFIG_* already set.
+if [ -n "$iso" ]; then
+  n="${GIT_CONFIG_COUNT:-0}"
+  export "GIT_CONFIG_KEY_${n}=core.hooksPath" "GIT_CONFIG_VALUE_${n}=/dev/null" \
+    "GIT_CONFIG_KEY_$((n + 1))=core.fsmonitor" "GIT_CONFIG_VALUE_$((n + 1))=" "GIT_CONFIG_COUNT=$((n + 2))"
+fi
 # $rev: the review of a pull request sets AGENT_ISOLATED=1 itself; it also runs without language servers (their tsserver
 # comes from the checkout's node_modules). The default-on isolation of the other tasks keeps the lsp tool.
 case "${AGENT_ISOLATED:-}" in ""|0) rev="" ;; *) rev=1 ;; esac

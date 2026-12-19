@@ -1,5 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# HOME is on the run workspace and outlives a task: what code of the repository left there (skills, git and gh settings read
+# by the shell steps before any engine call) is removed; the skills are installed afresh below. Only on the workspace.
+case "${HOME:-}" in
+  "${FACTORY_SCRUB_ROOT:-/workspace}"/?*)
+    for d in .config .claude .gemini .gemini/config .config/opencode; do [ ! -L "$HOME/$d" ] || rm -f -- "$HOME/$d"; done
+    rm -rf -- "$HOME/.claude/skills" "$HOME/.gemini/config/skills" "$HOME/.config/opencode/skills" \
+      "$HOME/.gitconfig" "$HOME/.config/git" "$HOME/.config/gh" "$HOME/.curlrc" ;;
+esac
 mkdir -p "$HOME/.config/opencode/skills" "$HOME/.claude/skills" "$HOME/.gemini/config/skills" "${FACTORY_OUT_DIR:-/workspace/out}"
 [ "${1:-}" = "--none" ] && exit 0
 root="${FACTORY_SKILLS_DIR:-/opt/factory/skills}"
