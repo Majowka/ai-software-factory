@@ -395,7 +395,10 @@ class T(unittest.TestCase):
                 if prefix == "scores/2026/12/10/":
                     return sorted(done)
                 return []
-            def get_json(self, key): return es[key.split("/")[-1]]
+            def get_json(self, key):
+                if key.startswith("scores/"):
+                    return {"status": "scored"}  # the object of a judged run counts toward the cap
+                return es[key.split("/")[-1]]
 
         written = []
         orig, orig_sr = S.RunLog, S.score_run
@@ -475,6 +478,35 @@ class T(unittest.TestCase):
             self.assertEqual(len(called), 1)
         finally:
             S.s3_get = orig
+
+    def test_cap_ignores_score_objects_written_without_a_judge_call(self):
+        import io
+        now = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
+        es = {c: entry(uid=c * 8 + "-1234-1234-1234-123456789abc", run=c) for c in "ab"}
+        old = ["scores/2026/12/10/%s-0000-0000-0000-000000000000.json" % (str(i) * 8) for i in range(5)]
+        kinds = {k: ("no_transcript" if i < 4 else "scored") for i, k in enumerate(old)}  # 4 without a call, 1 judged
+        calls = []
+
+        class L:
+            url = key_id = secret = region = "x"
+            def list_keys(self, prefix):
+                if prefix == "runs/2026/12/10/":
+                    return ["runs/%s" % k for k in es]
+                return old if prefix == "scores/2026/12/10/" else []
+            def get_json(self, key):
+                return {"status": kinds[key]} if key in kinds else es[key.split("/")[-1]]
+
+        orig, orig_sr = S.RunLog, S.score_run
+        S.RunLog = lambda *a, **k: L()
+        S.score_run = lambda log, e, env, run, state=None: (calls.append(e["run"]), {"v": 1, "run": e["run"], "uid": e["uid"], "status": "scored"})[1]
+        env = {"RUN_LOG_URL": "u", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s", "DRY_RUN": "false", "MAX_CALLS_DAY": "3",
+               "SCORES_URL": "su", "SCORES_ACCESS_KEY_ID": "sk", "SCORES_SECRET_ACCESS_KEY": "ss"}
+        try:
+            S.main(env, now=now, out=io.StringIO(), put=lambda *a: "put")
+        finally:
+            S.RunLog, S.score_run = orig, orig_sr
+        # 5 objects today, but only 1 is a judge call: the cap of 3 leaves room for 2 more (it was 5 >= 3: nothing)
+        self.assertEqual(len(calls), 2)
 
     def test_cap_counts_judge_calls_even_when_writes_fail(self):
         import io
