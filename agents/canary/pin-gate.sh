@@ -184,7 +184,7 @@ pin_gate_prs() {
     if ! python3 "$RENDER_PY" "$work/render-$n.yaml" "$id" > "$work/bundle-$n.json" 2>"$work/err"; then
       set_status "$sha" failure "$(head -c 130 "$work/err" | tr -d '\n')"; continue
     fi
-    jq -c '.configmaps[]' "$work/bundle-$n.json" | while read -r cm; do printf '%s' "$cm" | k apply -f - >/dev/null || log "cannot apply a ConfigMap of the candidate"; done
+    while read -r cm; do printf '%s' "$cm" | k apply -f - >/dev/null || { log "cannot apply a ConfigMap of the candidate"; ok=1; }; done < <(jq -c '.configmaps[]' "$work/bundle-$n.json")
     local out sum
     out="$(run_matrix "$id" "$(jq -r .agent_image "$work/bundle-$n.json")" "$(jq -r .review_image "$work/bundle-$n.json")" "$(jq -c .sources "$work/bundle-$n.json")" "$ENGINES")"
     sum="$(summarize "$out")"
@@ -225,7 +225,7 @@ engine_return() {
     # marked as tested only when at least one cell really ran (a matrix of skips or of Jobs that could not be created is tried again)
     if [ "$(jq -r '.n_ok + .n_fail' <<<"$sum")" -gt 0 ] && ! jq -e '.failed | map(test("cannot create the Job")) | any' <<<"$sum" >/dev/null; then
       k create configmap "$STATE_CM" --dry-run=client -o yaml 2>/dev/null | k apply -f - >/dev/null 2>&1
-      k patch configmap "$STATE_CM" --type merge -p "$(jq -cn --arg k "$name" --arg v "$until" '{data: {($k): $v}}')" >/dev/null 2>&1 || log "state not written"
+      k patch configmap "$STATE_CM" --type merge -p "$(jq -cn --arg k "$name" --arg v "$until" '{data: {($k): $v}}')" >/dev/null 2>&1 || { log "state not written"; rc=1; }
     fi
   done < <(jq -r '.items[] | select(.metadata.name | startswith("llm-block-")) | "\(.metadata.name) \(.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0)"' "$work/leases-now.json")
   return $rc
