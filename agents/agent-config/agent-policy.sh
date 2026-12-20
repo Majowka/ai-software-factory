@@ -1,4 +1,8 @@
 policy_parts() {
+  # a run without the lsp tool (label lsp:off) gets the reading rules without LSP
+  if [ -n "${FACTORY_LSP_OFF:-}" ]; then _policy_parts "$1" | sed 's/^nav\b/readonly/'; else _policy_parts "$1"; fi
+}
+_policy_parts() {
   case "$1" in
     PLAN) echo "nav plan" ;;
     IMPLEMENT|FIX|CI_FIX) echo "nav tests deps lessons" ;;
