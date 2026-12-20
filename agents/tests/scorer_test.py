@@ -259,6 +259,14 @@ class T(unittest.TestCase):
                     out = io.StringIO()
                     self.assertEqual(S.main(env, now=now, out=out, run=stdout_run(texts)), rc)
                     self.assertIn("factory.scorer.alert", out.getvalue())
+            # an invalid answer that did not raise (rc 0, prose) and then the limit: still a defect
+            with self.subTest("invalid answer then limit"):
+                out = io.StringIO()
+                calls = iter([(0, json.dumps({"type": "result", "result": "nope"})), (1, LIMIT)])
+                def invalid_then_limit(cmd, **kw):
+                    rc_, text = next(calls)
+                    return type("R", (), {"returncode": rc_, "stdout": text, "stderr": ""})
+                self.assertEqual(S.main(env, now=now, out=out, run=invalid_then_limit), 3)
             # an earlier non-limit error (a judge answer that is not JSON) and then the limit: still a defect
             with self.subTest("mixed"):
                 out = io.StringIO()

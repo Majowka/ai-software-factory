@@ -310,6 +310,8 @@ def score_run(log, entry, env=os.environ, run=subprocess.run, nonce=None, state=
             break
     if res is None:
         out["status"] = "score_error"
+        if not raised and state is not None:
+            state["hard_fail"] = True  # an answer that did not validate (rc 0, prose or bad JSON) is a judge defect, never waived as a limit
         if raised:
             out["transient"] = True  # not written to S3: the next tick tries again
         return out
