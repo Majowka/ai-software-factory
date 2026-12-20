@@ -22,17 +22,20 @@ rc="${!v:-0}"
 w="WR_$(printf '%s' "$AGENT_ENGINE_FIXED" | tr '[:lower:]' '[:upper:]')"
 { [ "$rc" -eq 0 ] || [ "${!w:-0}" = 1 ]; } && echo review > "$W/out/review.md"
 j="WJ_$(printf '%s' "$AGENT_ENGINE_FIXED" | tr '[:lower:]' '[:upper:]')"
-[ "${!j:-}" = ok ] && echo '{"findings":[]}' > "$W/out/review.json"
+[ "${!j:-}" = ok ] && echo '{"findings":[],"checked":["a.py"]}' > "$W/out/review.json"
+[ "${!j:-}" = skel ] && echo '{"verdict":"comment","findings":[]}' > "$W/out/review.json"
 [ "${!j:-}" = bad ] && echo '{"findings":[' > "$W/out/review.json"
 exit "$rc"
 AR
+cp "$repo_root/agents/agent-config/review-complete.sh" "$w/cfg/review-complete.sh"
+printf '%s\n' 'diff --git a/a.py b/a.py' '--- a/a.py' '+++ b/a.py' '@@ -1 +1 @@' '-x' '+y' > "$w/pr.diff"
 cat > "$w/cfg/llm-slot.sh" <<'LS'
 llm_block_until() { v="B_$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')"; [ "${!v:-0}" = 1 ] && echo 9999999999 || echo 0; }
 LS
 run() { # <engine> <implementation> -> prints the calls and the result, exit code of the block
   rm -f "$w/calls" "$w/out/review.md" "$w/out/review.json" "$w/result"
   ( export W="$w" AGENT_ENGINE_FIXED="$1" IMPLEMENT_ENGINE="$2" PROMPT=p AGY_AUTH=a OPENCODE_API_KEY=k CLAUDE_CODE_OAUTH_TOKEN=t
-    sed -e "s#/config/#$w/cfg/#g" -e "s#/workspace/out/#$w/out/#g" -e "s#/workspace/review.log#$w/log#g" -e "s#\$(results.engine.path)#$w/result#g" "$w/block.sh" > "$w/b.sh"
+    sed -e "s#/config/#$w/cfg/#g" -e "s#/workspace/out/#$w/out/#g" -e "s#/workspace/pr.diff#$w/pr.diff#g" -e "s#/workspace/review.log#$w/log#g" -e "s#\$(results.engine.path)#$w/result#g" "$w/block.sh" > "$w/b.sh"
     set -e; bash "$w/b.sh" >/dev/null 2>&1 )
   local rc=$?
   echo "$(paste -sd, "$w/calls" 2>/dev/null)|$(cat "$w/result" 2>/dev/null)|$rc"
@@ -49,4 +52,7 @@ check "two engines cannot start: the third one" '[ "$(RC_AGY=75 RC_OPENCODE=75 r
 check "no candidate left: the exit code of the last engine" '[ "$(RC_AGY=75 RC_OPENCODE=75 RC_CLAUDE=75 run agy none)" = "agy,opencode,claude|claude|75" ]'
 check "a late error (EPROTO, exit 1) after a complete review.md + valid review.json: the written result is kept (exit 0)" '[ "$(RC_AGY=1 WR_AGY=1 WJ_AGY=ok run agy claude)" = "agy|agy|0" ]'
 check "a late error with a broken review.json: still a failure" '[ "$(RC_AGY=1 WR_AGY=1 WJ_AGY=bad run agy claude)" = "agy|agy|1" ]'
+check "a skeleton review (no checked file, no remark) is not published: the next engine reviews" '[ "$(WJ_AGY=skel WR_AGY=1 run agy claude)" = "agy,opencode|opencode|0" ]'
+check "a skeleton review of a complete exit 0 run with no other engine: one more try on the same engine, then it fails" '[ "$(WJ_AGY=skel WR_AGY=1 B_OPENCODE=1 B_CLAUDE=1 run agy claude)" = "agy,agy|agy|1" ]'
+check "a skeleton review is not kept after a late error either" '[ "$(RC_AGY=1 WR_AGY=1 WJ_AGY=skel B_OPENCODE=1 B_CLAUDE=1 run agy claude)" = "agy|agy|1" ]'
 [ "$fails" -eq 0 ] && echo "all tests passed" || { echo "$fails failed"; exit 1; }
