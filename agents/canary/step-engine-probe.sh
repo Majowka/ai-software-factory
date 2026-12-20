@@ -81,7 +81,9 @@ if [ "$rc" = 75 ]; then skip "usage limit or quota used up (rc 75)" 75; fi
 [ "$rc" = 124 ] && bad "timeout" 124
 [ "$rc" = 0 ] || bad "agent-run.sh exit $rc: $(grep -hiE 'error|invalid|refus|unauthori|usage' "$out" "$log" 2>/dev/null | tail -n 2 | tr '\n' ' ' | cut -c1-160)" "$rc"
 grep -q 'PROBE_OK' "$out" "$log" 2>/dev/null || bad "engine answered but without PROBE_OK" "$rc"
-if grep -qs 'fallback from opencode-free' "$out" "$log"; then bad "free model failed and the run fell back to Claude" "$rc"; fi
+# the free model is limited per egress IP: a used-up quota is the engine being unavailable (skip), not a defect of the candidate; any other reason to leave it fails
+if grep -qs 'The free model could not do .*quota\|OpenCode usage limit used up\|provider.s quota is used up' "$out" "$log"; then skip "free model quota used up on this egress IP" 75; fi
+if grep -qs 'fallback from opencode-free\|falling back to' "$out" "$log"; then bad "free model failed and the run fell back to Claude" "$rc"; fi
 case "$step" in implement|fix|ci-fix)
   grep -qx 'status: PROBE_OK' "$work/repo/probe.txt" || bad "the file was not changed" "$rc" ;;
 esac

@@ -58,4 +58,16 @@ ok "missing credentials and unrouted cells are skips"
 printf '#!/usr/bin/env bash\nif [ "$1" = db ]; then echo "[]"; exit 0; fi\ncat >/dev/null; echo "nothing useful"; head -c 600 /dev/zero | tr "\\0" x\n' > "$w/bin/opencode"
 r="$(probe "$cur" plan opencode OPENCODE_API_KEY=x)"; [ "$(jq -r .status <<<"$r")" = fail ] || fail "answer without PROBE_OK: $r"
 ok "an answer without PROBE_OK fails"
+# free model: its quota used up (per egress IP) is a skip even when a fallback engine then did the work; another reason to fall back fails
+cat > "$w/run-free.sh" <<'RUN'
+#!/usr/bin/env bash
+cat >/dev/null
+echo "OpenCode usage limit used up: no task calls it until 2026-12-20 00:45 UTC"
+echo "The free model could not do IMPLEMENT (rc 143, quota): falling back to Claude Code"
+echo PROBE_OK
+RUN
+r="$(probe "$w/run-free.sh" implement opencode-free)"; [ "$(jq -r .status <<<"$r")" = skip ] || fail "free quota must be a skip: $r"
+sed -i 's/^echo "OpenCode usage limit.*$//; s/(rc 143, quota)/(rc 1, error)/' "$w/run-free.sh"
+r="$(probe "$w/run-free.sh" implement opencode-free)"; [ "$(jq -r .status <<<"$r")" = fail ] || fail "a non-quota fallback of free must fail: $r"
+ok "opencode-free: quota used up is a skip, any other fallback is a failure"
 echo "all step-engine-probe tests passed"
