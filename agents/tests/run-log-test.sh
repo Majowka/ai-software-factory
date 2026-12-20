@@ -202,6 +202,9 @@ jq '(.items[] | select(.metadata.name == "t2") | .status.results[0].value) |= (f
 jq '(.items[] | select(.metadata.name == "t2") | .status.results[0].value) |= (fromjson | .skipped = true | .skip_reason = "Bad @ai text" | tojson)' "$w/f8.json" > "$w/sk2.json"
 [ "$(fl run sk2 'has("skip_reason")')" = false ] || fail "malicious skip_reason not dropped"
 [ "$(fl run f8 'has("skip_reason")')" = false ] || fail "skip_reason on a run that was not skipped"
+jq '(.items[] | select(.metadata.name == "t2") | .status.results[0].value) |= (fromjson | .no_change_class = "unrelated" | tojson)' "$w/f8.json" > "$w/nc1.json"
+[ "$(fl run nc1 '.no_change_class')" = '"unrelated"' ] || fail "no_change_class: $(fl run nc1 .no_change_class)"
+[ "$(fl run f8 '.no_change_class')" = null ] || fail "no_change_class on a run without one"
 
 # origin: label ai-factory/origin or param origin, allowlisted; absent otherwise
 jq '.metadata.labels["ai-factory/origin"] = "standing:flaky"' "$w/run.json" > "$w/o1.json"

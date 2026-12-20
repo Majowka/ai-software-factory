@@ -12,6 +12,7 @@ source "$w/empty-fix.sh"
 cls() { printf '%s\n' "$1" > "$w/sum"; printf '%s\n' "$2" > "$w/fail"; empty_fix_class "$w/sum" "$w/fail"; }
 [ "$(cls $'Looked at it.\nNo-change reason: infra' 'x')" = infra ] && ok "agent says infra" || fail "infra"
 [ "$(cls $'Flaky.\n**No-change reason: Flaky.**' 'x')" = infra ] && ok "flaky counts as infra, markdown and case ignored" || fail "flaky"
+[ "$(cls $'Fails on develop too.\nNo-change reason: unrelated' 'x')" = unrelated ] && ok "agent says unrelated" || fail "unrelated"
 [ "$(cls $'Cannot install.\nNo-change reason: env' 'x')" = env ] && ok "agent says env" || fail "env"
 [ "$(cls $'No-change reason: code' 'Known problem of the repository CI')" = code ] && ok "the agent's reason wins over the CI report" || fail "agent wins"
 [ "$(cls 'nothing' $'> [!NOTE]\n> Known problem of the repository CI, most likely')" = infra ] && ok "a known CI failure is infra without a reason line" || fail "known"
@@ -30,20 +31,21 @@ mkdir -p "$w/bin"; : > "$w/posts"
 cat > "$w/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 case "$*" in
-  *check-runs*) printf '%s\n' "https://github.com/o/r/actions/runs/111/job/1" "https://github.com/o/r/actions/runs/111/job/2" "https://github.com/o/r/actions/runs/222/job/3" ;;
+  *check-runs*) printf '%s\n' '{"name":"CI","conclusion":"failure","app":{"slug":"github-actions"},"details_url":"https://github.com/o/r/actions/runs/111/job/1"}' '{"name":"CI","conclusion":"failure","app":{"slug":"github-actions"},"details_url":"https://github.com/o/r/actions/runs/111/job/2"}' '{"name":"CI","conclusion":"failure","app":{"slug":"github-actions"},"details_url":"https://github.com/o/r/actions/runs/222/job/3"}' '{"name":"Task-ID Collision Guard","conclusion":"cancelled","app":{"slug":"github-actions"},"details_url":"https://github.com/o/r/actions/runs/555/job/9"}' ;;
   *"-X POST"*rerun-failed-jobs*) echo "$*" >> "$POSTS" ;;
 esac
 STUB
 chmod +x "$w/bin/gh"
-PATH="$w/bin:$PATH" POSTS="$w/posts" empty_fix_rerun o/r abc && [ "$(wc -l < "$w/posts")" = 2 ] && grep -q runs/111/ "$w/posts" && grep -q runs/222/ "$w/posts" \
-  && ok "the failed workflow runs are re-run once each" || fail "rerun: $(cat "$w/posts")"
+mkdir -p "$w/cfg"; printf '# c\n\n^Task-ID Collision Guard$\n^Other$\n' > "$w/cfg/ci-cancel-ok--o--r.txt"
+PATH="$w/bin:$PATH" POSTS="$w/posts" CI_CONFIG_DIR="$w/cfg" empty_fix_rerun o/r abc && [ "$(wc -l < "$w/posts")" = 2 ] && ! grep -q runs/555/ "$w/posts" && grep -q runs/111/ "$w/posts" && grep -q runs/222/ "$w/posts" \
+  && ok "the failed workflow runs are re-run once each; a cancel-ok check is not re-run" || fail "rerun: $(cat "$w/posts")"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$w/bin/gh"
 PATH="$w/bin:$PATH" empty_fix_rerun o/r abc && fail "no GitHub Actions job must not count as a re-run" || ok "no job to re-run: not started"
 # a run that is still in progress refuses the re-run (403) until it completes: the call waits and then restarts it
 cat > "$w/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 case "$*" in
-  *check-runs*) echo "https://github.com/o/r/actions/runs/333/job/1" ;;
+  *check-runs*) echo '{"name":"CI","conclusion":"failure","app":{"slug":"github-actions"},"details_url":"https://github.com/o/r/actions/runs/333/job/1"}' ;;
   *"-X POST"*rerun-failed-jobs*) c=$(cat "$CNT" 2>/dev/null || echo 0); echo $((c + 1)) > "$CNT"
     if [ "$c" -lt 2 ]; then echo "Cannot rerun a workflow run that is still in progress (HTTP 403)" >&2; exit 1; fi; echo "$*" >> "$POSTS" ;;
   *actions/runs/333*) echo in_progress ;;
@@ -59,7 +61,7 @@ PATH="$w/bin:$PATH" POSTS="$w/posts" CNT="$w/cnt" EMPTY_FIX_RERUN_POLL=0 EMPTY_F
 cat > "$w/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 case "$*" in
-  *check-runs*) echo "https://github.com/o/r/actions/runs/444/job/1" ;;
+  *check-runs*) echo '{"name":"CI","conclusion":"failure","app":{"slug":"github-actions"},"details_url":"https://github.com/o/r/actions/runs/444/job/1"}' ;;
   *"-X POST"*) echo "Resource not accessible by integration (HTTP 403)" >&2; exit 1 ;;
   *actions/runs/444*) echo completed ;;
 esac

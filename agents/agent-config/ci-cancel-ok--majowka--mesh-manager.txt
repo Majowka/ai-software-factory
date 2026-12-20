@@ -1,0 +1,2 @@
+# check names (regex) whose cancelled conclusion is not a failure, see ci-failures.sh
+^Task-ID Collision Guard$

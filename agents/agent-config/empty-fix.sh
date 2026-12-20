@@ -29,6 +29,8 @@ empty_fix_class() {
     # "env" (the agent could not reproduce it) on a failure the repository lists as known flaky: re-run the jobs, do not ask a person
     env|environment|tooling) if grep -q 'Known problem of the repository CI' "$2" 2>/dev/null; then echo infra; else echo env; fi; return 0 ;;
     code) echo code; return 0 ;;
+    # the failing check fails the same way on the base branch and the PR does not touch it: nothing this PR can fix (mm#7879, #8412, #8565)
+    unrelated|preexisting|pre-existing|base) echo unrelated; return 0 ;;
   esac
   if grep -q 'Known problem of the repository CI' "$2" 2>/dev/null; then echo infra; return 0; fi
   if grep -qiE "$EMPTY_FIX_INFRA_RE" "$2" 2>/dev/null; then
@@ -45,8 +47,13 @@ empty_fix_class() {
 empty_fix_rerun() {
   local ids id n=0 pend=0 out status deadline
   local wait_max="${EMPTY_FIX_RERUN_WAIT:-1500}" poll="${EMPTY_FIX_RERUN_POLL:-30}"
-  ids="$(gh api --paginate "repos/$1/commits/$2/check-runs?per_page=100" \
-    --jq '.check_runs[] | select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled"))) | .details_url' 2>/dev/null \
+  # a cancelled check on the repository's ci-cancel-ok list (ci-failures.sh) is not a failure: its workflow is not re-run for it
+  local cok ok=""
+  cok="${CI_CONFIG_DIR:-/config}/ci-cancel-ok--$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed 's|/|--|').txt"
+  if [ -f "$cok" ]; then ok="$(grep -vE '^[[:space:]]*(#|$)' "$cok" | paste -sd'|' -)"; fi
+  if [ -n "$ok" ] && [ "$(jq -en --arg r "$ok" '"x" | test($r)' 2>&1 >/dev/null | wc -l)" -gt 0 ]; then ok=""; fi
+  ids="$(gh api --paginate "repos/$1/commits/$2/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null \
+    | jq -r --arg ok "$ok" 'select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled")) and ((.conclusion == "cancelled" and $ok != "" and (.name | test($ok))) | not)) | .details_url' 2>/dev/null \
     | grep -oE '/actions/runs/[0-9]+' | cut -d/ -f4 | sort -u)" || return 1
   deadline=$((SECONDS + wait_max))
   for id in $ids; do

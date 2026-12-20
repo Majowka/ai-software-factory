@@ -148,11 +148,13 @@ new_run L; GH_FAIL=1 plan_post 5 1 > /dev/null; rc=$?; [ "$rc" = 1 ] && [ ! -e "
 
 # the hold
 new_run L; COMMENT_ID_NEXT=11 plan_post 5 1; plan_gate_hold
-[ -e "$PLAN_SKIP_FILE" ] && [ -e "$PLAN_OUT/awaiting-go" ] && [ "$(cat "$PLAN_OUT/needs-human")" = "plan do zatwierdzenia" ] \
+[ "$(cat "$PLAN_SKIP_FILE")" = plan-gate-hold ] && [ -e "$PLAN_OUT/awaiting-go" ] && [ "$(cat "$PLAN_OUT/needs-human")" = "plan do zatwierdzenia" ] \
   && ok "plan_gate_hold: skip (later steps do nothing), awaiting-go, needs-human 'plan do zatwierdzenia'" || bad "hold files: $(ls "$PLAN_OUT")"
 new_run L; rm -f "$PLAN_SKIP_FILE"; GH_FAIL=1 plan_post 5 1 > /dev/null; plan_gate_hold
 [ -e "$PLAN_SKIP_FILE" ] && [ ! -e "$PLAN_OUT/awaiting-go" ] && [ "$(cat "$PLAN_OUT/needs-human")" = "plan nieopublikowany" ] \
   && ok "plan_gate_hold: no plan comment -> held all the same (never an unapproved L), but not awaiting_go: a person has to look" || bad "hold without comment"
+echo my-reason > "$PLAN_SKIP_FILE"; plan_gate_hold
+[ "$(cat "$PLAN_SKIP_FILE")" = my-reason ] && ok "plan_gate_hold keeps a skip reason that is already there" || bad "skip reason overwritten"
 
 # ------------------------------------------------------------------------------------------------ 2. record-run, run log
 run_record() { rm -f "$w/result"; bash "$w/record-run.sh" > /dev/null 2>&1; cat "$w/result"; }
