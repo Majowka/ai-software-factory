@@ -440,6 +440,11 @@ spec:
                   else
                     slots="$(sed -n "s/^LLM_SLOTS_$(printf '%s' "$use_fb" | tr '[:lower:]-' '[:upper:]_')=//p" "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"
                     llm_cap="${slots:-3}"; [ "$llm_cap" -gt 0 ] 2>/dev/null || llm_cap="$MAX_ACTIVE"
+                    # agy the only engine left, its Gemini pool open: more slots (the agent narrows them by the pool's usage, agent-run.sh)
+                    if [ "$use_fb" = agy ] && [[ "$blocked" != *" agy-gemini "* ]]; then
+                      wide="$(sed -n 's/^LLM_SLOTS_AGY_WIDE=//p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"
+                      [ "${wide:-0}" -gt "$llm_cap" ] 2>/dev/null && llm_cap="$wide"
+                    fi
                     llm_why="${def_engine} used up, on ${use_fb}: at most ${llm_cap} slots in use"
                     [ "$free_only" != 1 ] || llm_why="${llm_why} (only fix and ci-fix runs on pull requests; issue runs (they need a plan), review and triage wait)"
                     llm_engine="$use_fb"

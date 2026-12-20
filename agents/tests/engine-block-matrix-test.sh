@@ -160,7 +160,7 @@ cp "$D/runs.all.json" "$D/runs.json"
 set_blocks opencode claude claude-api agy-gemini; dispatch
 [ "$(n_started)" = "$(ef_starts "$(slots_of AGY)" "$max_active" "$review_lane")" ] && grep -q "on agy: at most $(slots_of AGY) slots" "$D/out.log" && ok "agy: the Gemini pool used up, the Claude pool still takes runs" || bad "agy half blocked: $(grep -E 'LLM|started' "$D/out.log")"
 set_blocks opencode claude claude-api agy-claude; dispatch
-[ "$(n_started)" = "$(ef_starts "$(slots_of AGY)" "$max_active" "$review_lane")" ] && ok "agy: the Claude pool used up, the Gemini pool still takes runs" || bad "agy other half blocked: $(grep -E 'LLM|started' "$D/out.log")"
+[ "$(n_started)" = "$(ef_starts "$(ef_conf "$D/routing.env" LLM_SLOTS_AGY_WIDE)" "$max_active" "$review_lane")" ] && grep -q "on agy: at most $(ef_conf "$D/routing.env" LLM_SLOTS_AGY_WIDE) slots" "$D/out.log" && ok "agy: the Claude pool used up, the Gemini pool still takes runs (wide cap)" || bad "agy other half blocked: $(grep -E 'LLM|started' "$D/out.log")"
 
 # Start patches. OpenCode free only: the egress pinning (pod template) is added; the server refuses it ("only status updates are allowed: spec",
 # #720): the run starts without it, with a status-only spec.

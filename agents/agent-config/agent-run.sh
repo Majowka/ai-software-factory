@@ -1104,6 +1104,21 @@ agy_pool_gate() {
   [[ "$b" =~ ^[0-9]*\.?[0-9]+$ ]] || b=1
   echo "$until_ts $a $b"
 }
+# agy_wide_slots <usage json> <5h fraction left> <weekly fraction left>: prints LLM_SLOTS_AGY_WIDE (rc 0) when OpenCode, Claude and claude-api
+# are all used up (Leases) and the Gemini pool has at least AGY_WIDE_MIN_5H_PCT / AGY_WIDE_MIN_WEEKLY_PCT % left; rc 1 otherwise
+# (no reading = no widening).
+agy_wide_slots() {
+  local w now_ts e bu
+  w="$(pick LLM_SLOTS_AGY_WIDE 0)"; [ "$w" -gt "${LLM_SLOTS_AGY:-0}" ] 2>/dev/null || return 1
+  [ -n "$1" ] && [[ "$2" =~ ^[0-9]*\.?[0-9]+$ ]] && [[ "$3" =~ ^[0-9]*\.?[0-9]+$ ]] || return 1
+  awk -v a="$2" -v b="$3" -v m5="$(pick AGY_WIDE_MIN_5H_PCT 50)" -v mw="$(pick AGY_WIDE_MIN_WEEKLY_PCT 50)" 'BEGIN{exit !(a*100 >= m5 && b*100 >= mw)}' || return 1
+  now_ts="$(date +%s)"
+  for e in opencode claude claude-api; do
+    bu="$(llm_block_until "$e")"
+    [[ "$bu" =~ ^[0-9]+$ ]] && [ "$bu" -gt "$now_ts" ] || return 1
+  done
+  echo "$w"
+}
 run_agy() { # $1: note for the header
   local model raw err out agy_prompt agy_mark until_ts now_ts t s u ucache="${agy_usage_cache:-$HOME/.agy-usage.json}"
   local pool p bu gu g5f gwf min_until tried="" obs_min
@@ -1186,7 +1201,12 @@ run_agy() { # $1: note for the header
     model="$(agy_pool_model "$pool")"
   # Own queue (and slot count) per pool: the Claude pool of agy has a small weekly quota (LLM_SLOTS_AGY_CLAUDE)
   slot_engine=agy; [ "$pool" = gemini ] || slot_engine="agy-${pool}"
+  local base_slots="${LLM_SLOTS_AGY:-}" wide
+  if [ "$pool" = gemini ] && wide="$(agy_wide_slots "$u" "$g5f" "$gwf")"; then
+    LLM_SLOTS_AGY="$wide"; echo "=== ${task}: OpenCode and Claude are used up, agy Gemini pool has room: up to ${wide} agy slots (base ${base_slots:-0}) ===" | tee -a "$log"
+  fi
   llm_slot_acquire "$slot_engine" "$log"
+  LLM_SLOTS_AGY="$base_slots"
   if out_of_time; then llm_slot_release; return; fi
   echo "=== ${task}: agy ${pool} ${model:-default}${bug:+ (bug)}${1:+ $1} ===" | tee -a "$log"
   run_note activity "" "engine-${t_note}" "agy ${pool} ${model:-default}${1:+ $1}" "calls-${t_note}" "$calls"
