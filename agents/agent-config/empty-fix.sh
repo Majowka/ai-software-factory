@@ -51,6 +51,7 @@ empty_fix_rerun() {
   local cok ok=""
   cok="${CI_CONFIG_DIR:-/config}/ci-cancel-ok--$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed 's|/|--|').txt"
   if [ -f "$cok" ]; then ok="$(grep -vE '^[[:space:]]*(#|$)' "$cok" | paste -sd'|' -)"; fi
+  if [ -n "$ok" ] && [ "$(jq -en --arg r "$ok" '"x" | test($r)' 2>&1 >/dev/null | wc -l)" -gt 0 ]; then ok=""; fi
   ids="$(gh api --paginate "repos/$1/commits/$2/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null \
     | jq -r --arg ok "$ok" 'select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled")) and ((.conclusion == "cancelled" and $ok != "" and (.name | test($ok))) | not)) | .details_url' 2>/dev/null \
     | grep -oE '/actions/runs/[0-9]+' | cut -d/ -f4 | sort -u)" || return 1

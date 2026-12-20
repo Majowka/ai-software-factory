@@ -37,4 +37,9 @@ printf '%s' "$out" | grep -q "A check has failed already" && ok "an unlisted can
 rm -f "$w/cfg/ci-cancel-ok--o--r.txt"
 out="$(run o/r)"
 grep -q '^### Task-ID Collision Guard: cancelled' "$w/out.md" && ok "without the file a cancelled check is red" || fail "no file: $(cat "$w/out.md")"
+# an invalid regex in the list is ignored: the cancelled check is red, the script does not hide the failures
+printf '^Task-ID Collision (Guard$\n' > "$w/cfg/ci-cancel-ok--o--r.txt"
+out="$(run o/r)"
+grep -q '^### Task-ID Collision Guard: cancelled' "$w/out.md" && ok "an invalid regex in the list is ignored (nothing hidden)" || fail "invalid regex: $(cat "$w/out.md")"
+
 [ "$fails" = 0 ] && echo "all ok" || { echo "FAILED"; exit 1; }

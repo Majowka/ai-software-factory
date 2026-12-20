@@ -21,6 +21,10 @@ fi
 cancel_ok=""
 cok="${CI_CONFIG_DIR:-/config}/ci-cancel-ok--$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]' | sed 's|/|--|').txt"
 [ -f "$cok" ] && cancel_ok="$(grep -vE '^[[:space:]]*(#|$)' "$cok" | paste -sd'|' -)"
+# an invalid regex would make every jq filter below abort and hide all failures: then the list is ignored (a cancelled check counts as red)
+if [ -n "$cancel_ok" ] && ! jq -en --arg r "$cancel_ok" '"x" | test($r)' >/dev/null 2>&1; then
+  [ "$(jq -en --arg r "$cancel_ok" '"x" | test($r)' 2>&1 >/dev/null | wc -l)" -gt 0 ] && { echo "ci-cancel-ok list ignored: not a valid regular expression" >&2; cancel_ok=""; }
+fi
 cap="${CI_WAIT_CAP_SECONDS:-0}"; grace="${CI_WAIT_AFTER_FAILURE_SECONDS:-180}"
 if [ "$cap" -gt 0 ] && [ "$wait_s" -gt "$cap" ]; then wait_s="$cap"; fi
 # ci_log_trim: a job log without its closing noise (the "Post job cleanup" steps, "Cleaning up orphan processes", "Complete job")
