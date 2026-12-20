@@ -5,7 +5,15 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 unset FACTORY_LSP_OFF
 source agents/agent-config/agent-policy.sh
 [ "$(policy_parts IMPLEMENT)" = "nav tests deps lessons" ] || { echo "FAIL default parts"; exit 1; }
-[ "$(FACTORY_LSP_OFF=1 policy_parts IMPLEMENT)" = "readonly tests deps lessons" ] || { echo "FAIL parts with lsp:off"; exit 1; }
-[ "$(FACTORY_LSP_OFF=1 policy_parts PLAN)" = "readonly plan" ] || { echo "FAIL plan parts"; exit 1; }
-if FACTORY_LSP_OFF=1 agent_policy_prompt IMPLEMENT claude 2>/dev/null | grep -q 'one LSP'; then echo "FAIL the prompt still demands LSP"; exit 1; fi
+[ "$(FACTORY_LSP_OFF=1 policy_parts IMPLEMENT)" = "nolsp tests deps lessons" ] || { echo "FAIL parts with lsp:off"; exit 1; }
+[ "$(FACTORY_LSP_OFF=1 policy_parts PLAN)" = "nolsp plan" ] || { echo "FAIL plan parts"; exit 1; }
+for t in PLAN IMPLEMENT FIX CI_FIX; do
+  if FACTORY_LSP_OFF=1 agent_policy_prompt "$t" claude 2>/dev/null | grep -qE 'LSP|documentSymbol|findReferences|This review'; then echo "FAIL $t: LSP or review wording in the prompt"; exit 1; fi
+done
+# the edit gate of Claude Code: refuses a first edit of a tracked source file, and must not with lsp:off
+w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
+git init -q "$w/r"; echo 'x = 1' > "$w/r/a.py"; git -C "$w/r" add a.py
+call() { printf '{"tool_input":{"file_path":"%s"}}' "$w/r/a.py" | FACTORY_LSP_GATE_DIR="$w/gate$1" bash agents/agent-config/lsp-gate.sh gate; }
+call 1 | grep -q '"deny"' || { echo "FAIL control: the edit gate did not refuse"; exit 1; }
+[ -z "$(FACTORY_LSP_OFF=1 call 2)" ] || { echo "FAIL the edit gate refuses with lsp:off"; exit 1; }
 echo "ok   lsp:off removes the LSP rules, the default is unchanged"

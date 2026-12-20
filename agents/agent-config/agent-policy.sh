@@ -1,6 +1,6 @@
 policy_parts() {
   # a run without the lsp tool (label lsp:off) gets the reading rules without LSP
-  if [ -n "${FACTORY_LSP_OFF:-}" ]; then _policy_parts "$1" | sed 's/^nav\b/readonly/'; else _policy_parts "$1"; fi
+  if [ -n "${FACTORY_LSP_OFF:-}" ]; then _policy_parts "$1" | sed 's/^nav\b/nolsp/'; else _policy_parts "$1"; fi
 }
 _policy_parts() {
   case "$1" in
@@ -31,6 +31,7 @@ agent_policy_prompt() {
           printf '\n\n%s\n\n%s' "Lessons from earlier factory runs (required, apply them in this task; each one answers a measured problem of the runs):" "$(cat "$lf")"
           echo "Learned lessons in prompt: $(grep -c '^### ' "$lf" 2>/dev/null || true)" >&2
         fi ;;
+      nolsp) printf '\n\n%s' "Reading code (required, the pipeline enforces it): read files with the read tool (offset and limit), not with sed -n, cat, head, tail or nl in bash, which are refused; find symbols with grep -n and read only the range you need. Do not read the same range twice." ;;
       readonly) printf '\n\n%s' "Reading code (required, the pipeline enforces it): read files with the read tool (offset and limit), not with sed -n, cat, head, tail or nl in bash, which are refused; find symbols with grep -n and read only the range you need. This review has no language server (it runs on code of a pull request), so there is no lsp tool; do not read the same range twice." ;;
       plan)
         if [ "$eng" = agy ] || [ -n "${FACTORY_LSP_OFF:-}" ]; then
