@@ -153,7 +153,7 @@ spec:
           --arg ws_mb "$(du -sm /workspace 2>/dev/null | cut -f1)" \
           --arg pr_url "$(first "$out/pr-url.txt")" --arg pushed "$(first "$out/pushed" | cut -c1-12)" \
           --arg skipped "$([ -f /workspace/skip ] && echo 1)" --arg skip_reason "$(head -n 1 /workspace/skip 2>/dev/null | tr -d '\r\n' | grep -E '^[a-z0-9][a-z0-9-]{0,39}$' || true)" --arg verify_failed "$([ -f "$out/verify-failed" ] && echo 1)" \
-          --arg questions "$([ -s "$out/questions.md" ] && echo 1)" --arg needs_human "$(first "$out/needs-human" | cut -c1-60)" --arg ci_rerun "$([ -f "$out/ci-rerun" ] && echo 1)" \
+          --arg questions "$([ -s "$out/questions.md" ] && echo 1)" --arg needs_human "$(first "$out/needs-human" | cut -c1-60)" --arg ci_rerun "$([ -f "$out/ci-rerun" ] && echo 1)" --arg no_change_class "$(first "$out/no-change-class" | grep -E '^[a-z0-9][a-z0-9-]{0,39}$' || true)" \
           --argjson gates "${gates:-[]}" --arg gate "$gate" --arg oom "$oom" --arg plan_json "$plan_json" --argjson plan_meta "$plan_meta" \
           --arg plan_esc "$plan_esc" --arg plan_sha "$plan_sha" --arg plan_engine "$plan_engine" --arg plan_comment_id "$plan_comment_id" --arg awaiting_go "$awaiting_go" --argjson pg "${pg:-null}" \
           --arg size "$(printf '%s' "$size_line" | cut -d' ' -f1 | grep -E '^[sml]$' || true)" \
@@ -166,6 +166,7 @@ spec:
            + (if $tokens != null then {tokens: $tokens} else {} end)
            + (if $tl != null then {tools: $tl} else {} end)
            + (if $skipped != "" then {skipped: true} + (if $skip_reason != "" then {skip_reason: $skip_reason} else {} end) else {} end)
+           + (if $no_change_class != "" then {no_change_class: $no_change_class} else {} end)
            + (if $questions != "" then {questions: true} else {} end)
            + (if $verify_failed != "" then {verify_failed: true} else {} end)
            + (if $gate != "" then {gate: $gate} else {} end)

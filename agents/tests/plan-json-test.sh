@@ -70,7 +70,7 @@ nochg '### Implementation plan\n- [ ] e2e-tests/package.json: change typescript 
 nochg '### Implementation plan\n\n- [ ] Fix it\n' && fail "no_changes: a plan with steps" || ok "no_changes: not for a plan with steps"
 nochg '### Implementation plan\n\n_No code changes._\n- [ ] but a step\n' && fail "no_changes: mixed" || ok "no_changes: not when a step exists"
 new_run; plan_no_changes && fail "no_changes: no plan.md" || ok "no_changes: no plan.md"
-new_run; export PLAN_SKIP_FILE="$w/skip"; rm -f "$PLAN_SKIP_FILE"; plan_stop_no_changes >/dev/null; [ -f "$PLAN_SKIP_FILE" ] && ok "stop_no_changes: skip file" || fail "stop_no_changes: no skip file"; unset PLAN_SKIP_FILE
+new_run; export PLAN_SKIP_FILE="$w/skip"; rm -f "$PLAN_SKIP_FILE"; plan_stop_no_changes >/dev/null; [ "$(cat "$PLAN_SKIP_FILE" 2>/dev/null)" = plan-no-changes ] && ok "stop_no_changes: skip file with skip_reason" || fail "stop_no_changes: no skip file"; unset PLAN_SKIP_FILE
 long="$(printf 'b%.0s' $(seq 300))"
 [ "$(approach "### Implementation plan\n\n- [ ] $long\n" | wc -c)" -eq 200 ] && ok "approach: cut to 200" || fail "approach length"
 

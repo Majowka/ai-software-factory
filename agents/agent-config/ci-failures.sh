@@ -15,6 +15,12 @@ if [ -n "${FACTORY_CONFIG:-}" ] && fc="$(python3 "${FACTORY_CONFIG_PY:-/opt/fact
   fw="$(jq -r '.config.ci.wait_seconds // 0' <<<"$fc")"
   [ "$fw" -gt "$wait_s" ] 2>/dev/null && wait_s="$fw"
 fi
+# ci-cancel-ok--<owner>--<repo>.txt: one regex per line on check names whose `cancelled` conclusion is not a failure (a job that GitHub cancels
+# by its own concurrency group when a newer run starts, mm "Task-ID Collision Guard": 7 ci-fix runs without a push on 2026-12-20 had only
+# this one at the head). Only `cancelled` is ignored; such a check that fails still counts. Without the file nothing changes.
+cancel_ok=""
+cok="/config/ci-cancel-ok--$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]' | sed 's|/|--|').txt"
+[ -f "$cok" ] && cancel_ok="$(grep -vE '^[[:space:]]*(#|$)' "$cok" | paste -sd'|' -)"
 cap="${CI_WAIT_CAP_SECONDS:-0}"; grace="${CI_WAIT_AFTER_FAILURE_SECONDS:-180}"
 if [ "$cap" -gt 0 ] && [ "$wait_s" -gt "$cap" ]; then wait_s="$cap"; fi
 # ci_log_trim: a job log without its closing noise (the "Post job cleanup" steps, "Cleaning up orphan processes", "Complete job")
@@ -38,13 +44,14 @@ CI_LATEST='def latest_runs: [group_by(.name)[] | (map(select(.conclusion != "ski
 # One line on the state of all checks (<output file without .md>.summary): the review reads it, so "nothing failed" is not
 # confused with "nothing finished" (a check still running is not green)
 CI_SUMMARY='[latest_runs] as $l
-  | ([$l[] | select(.status == "completed" and (.conclusion | IN("failure", "timed_out", "action_required", "startup_failure", "cancelled")))] | length) as $f
+  | ([$l[] | select(.status == "completed" and (.conclusion | IN("failure", "timed_out", "action_required", "startup_failure", "cancelled")) and ((.conclusion == "cancelled" and $ok != "" and (.name | test($ok))) | not))] | length) as $f
   | ([$l[] | select(.status != "completed")]) as $p
   | "\($l | length) check(s): \([$l[] | select(.conclusion == "success")] | length) passed, \($f) failed, \($p | length) still running"
     + (if ($p | length) > 0 then " (" + ($p | map(.name) | join(", ")) + ")" else "" end)'
-printf '%s' "$runs" | jq -r "$CI_LATEST$CI_SUMMARY" > "${out%.md}.summary" 2>/dev/null || : > "${out%.md}.summary"
+printf '%s' "$runs" | jq -r --arg ok "$cancel_ok" "$CI_LATEST$CI_SUMMARY" > "${out%.md}.summary" 2>/dev/null || : > "${out%.md}.summary"
 # Latest run per check name (a re-run that passed hides the older failure), only the failed ones
-failed="$(printf '%s' "$runs" | jq -c "$CI_LATEST"'[latest_runs | select(.status == "completed" and (.conclusion | IN("failure", "timed_out", "action_required", "startup_failure", "cancelled")))] | .[]')"
+CI_FAILED_SEL='latest_runs | select(.status == "completed" and (.conclusion | IN("failure", "timed_out", "action_required", "startup_failure", "cancelled")) and ((.conclusion == "cancelled" and $ok != "" and (.name | test($ok))) | not))'
+failed="$(printf '%s' "$runs" | jq -c --arg ok "$cancel_ok" "$CI_LATEST""[$CI_FAILED_SEL] | .[]")"
 # An API error (for example 403: the App lacks "Commit statuses: read") is not a failed status: it is said on stderr and
 # leaves the report empty; the approval re-reads the statuses itself and then says why it does not approve
 if statuses="$(gh api "repos/${repo}/commits/${sha}/status" --jq '.statuses[] | select(.state == "failure" or .state == "error") | "- **\(.context)**: \(.state), \(.description // "") \(.target_url // "")"' 2>&1)"; then :

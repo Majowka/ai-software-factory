@@ -12,6 +12,7 @@ source "$w/empty-fix.sh"
 cls() { printf '%s\n' "$1" > "$w/sum"; printf '%s\n' "$2" > "$w/fail"; empty_fix_class "$w/sum" "$w/fail"; }
 [ "$(cls $'Looked at it.\nNo-change reason: infra' 'x')" = infra ] && ok "agent says infra" || fail "infra"
 [ "$(cls $'Flaky.\n**No-change reason: Flaky.**' 'x')" = infra ] && ok "flaky counts as infra, markdown and case ignored" || fail "flaky"
+[ "$(cls $'Fails on develop too.\nNo-change reason: unrelated' 'x')" = unrelated ] && ok "agent says unrelated" || fail "unrelated"
 [ "$(cls $'Cannot install.\nNo-change reason: env' 'x')" = env ] && ok "agent says env" || fail "env"
 [ "$(cls $'No-change reason: code' 'Known problem of the repository CI')" = code ] && ok "the agent's reason wins over the CI report" || fail "agent wins"
 [ "$(cls 'nothing' $'> [!NOTE]\n> Known problem of the repository CI, most likely')" = infra ] && ok "a known CI failure is infra without a reason line" || fail "known"

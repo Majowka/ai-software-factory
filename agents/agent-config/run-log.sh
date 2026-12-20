@@ -105,6 +105,7 @@ run_log_entry() {
           elif [$items[] | select(ptask == "authorize") | .status.conditions[0].status] == ["False"] then "unauthorized"
           else "failed" end),
         reason: $c.reason,
+        no_change_class: (if ($sum.no_change_class // "" | test("^[a-z0-9][a-z0-9-]{0,39}$")) then $sum.no_change_class else null end),
         skip_reason: (if $sum.skipped then ($sum.skip_reason // "" | if test("^[a-z0-9][a-z0-9-]{0,39}$") then . else null end) else null end),
         tasks: ([$items[] | select(ptask != "record-run")
           | {(ptask): ({r: .status.conditions[0].reason, s: secs(.status.startTime; .status.completionTime),

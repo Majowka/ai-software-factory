@@ -29,6 +29,8 @@ empty_fix_class() {
     # "env" (the agent could not reproduce it) on a failure the repository lists as known flaky: re-run the jobs, do not ask a person
     env|environment|tooling) if grep -q 'Known problem of the repository CI' "$2" 2>/dev/null; then echo infra; else echo env; fi; return 0 ;;
     code) echo code; return 0 ;;
+    # the failing check fails the same way on the base branch and the PR does not touch it: nothing this PR can fix (mm#7879, #8412, #8565)
+    unrelated|preexisting|pre-existing|base) echo unrelated; return 0 ;;
   esac
   if grep -q 'Known problem of the repository CI' "$2" 2>/dev/null; then echo infra; return 0; fi
   if grep -qiE "$EMPTY_FIX_INFRA_RE" "$2" 2>/dev/null; then
