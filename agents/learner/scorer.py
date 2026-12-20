@@ -289,13 +289,20 @@ def score_run(log, entry, env=os.environ, run=subprocess.run, nonce=None, state=
             if getattr(raw, "tokens", None):
                 out["judge_tokens"] = raw.tokens
             res, raised = parse_judge(raw, rtype), False  # an answer that does not validate is final, an engine that raised may work next tick
+            if res is None and state is not None:
+                state["hard_fail"] = True  # an answer that did not validate (rc 0, prose or bad JSON) is a judge defect, never waived as a limit
         except Exception as ex:  # fail-open: the next engine, else the run keeps its det_score
             print(f"judge {eng} failed for {out['run']}: {type(ex).__name__} ({_judge_err_tag(ex)})", file=sys.stderr)
             res, raised = None, True
+            if state is not None and eng == "claude" and _judge_err_tag(ex) != "rate_limit":
+                state["hard_fail"] = True  # a Claude failure that is not a quota/rate limit (auth, credit, overload, timeout...). A free-judge refusal or
+                # hang is the documented best-effort fallback to Claude, not a defect of its own: if Claude then answers, the run is scored
             if eng == "opencode-free" and state is not None:
                 state["free_off"] = True  # a refusal or a hang: no more free calls in this tick, the next tick tries again
             elif eng == "claude" and state is not None and _CLAUDE_LIMIT_RE.search(str(ex)):
                 state["claude_off"] = True  # quota/limit/auth error: stop hammering Claude for the rest of this tick
+                if _judge_err_tag(ex) == "rate_limit":
+                    state["claude_quota"] = True  # only the quota/rate-limit class (not auth, credit, overload)
         tried.append(eng)
         if eng == "opencode-free" and state.get("free_calls", 0) >= state.get("free_cap", 4):
             state["free_off"] = True  # the per-tick cap: the free quota is shared with implement/fix
@@ -465,6 +472,7 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
             r = score_run(log, e, env, run, state=state)
         except (urllib.error.URLError, ET.ParseError, OSError, ValueError) as ex:  # one run's listing or download must not stop the rest
             print(f"scoring {safe(e.get('run'))} failed: {type(ex).__name__}", file=sys.stderr)
+            state["hard_fail"] = True  # a listing/download/parse failure is not a Claude quota wait
             r = {"v": 1, "rubric_v": RUBRIC_V, "run": safe(e.get("run")), "uid": e.get("uid"), "status": "score_error", "transient": True}
         if r.get("status") not in ("no_activity", "no_transcript"):
             today_n += 1  # the cap counts judge calls (also when the write below fails), not only written objects
@@ -489,10 +497,16 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
         print("factory.score " + json.dumps(r, ensure_ascii=False, sort_keys=True), file=out)
     print(f"run-scorer {'dry-run' if dry else 'run'}: {len(todo)} runs, {json.dumps(stats, sort_keys=True)}", file=sys.stderr)
     # A tick with a non-empty queue that scored nothing because the judge or the bucket failed (not because the runs had nothing to judge,
-    # nor the daily cap): the line goes to Loki with the pod logs (Grafana rule factory-scorer-stalled) and the Job fails.
+    # nor the daily cap): the line goes to Loki with the pod logs (Grafana rule factory-scorer-stalled) and the Job fails. Exception: the judge
+    # hit a Claude quota/rate limit (state claude_quota, not auth/credit/overload) and nothing else broke (no hard_fail, no write error). That is waiting for an external limit, not a defect: the alert
+    # line stays (the Grafana rule reads the log), but the Job ends 0, because a failed Job turns ArgoCD ai-factory Degraded for the 1-2 h of the
+    # limit (2026-12-20 16:13-17:43: three failed ticks on rate_limit).
     failed = stats.get("score_error", 0) + stats.get("skipped_engine_off", 0) + stats.get("write_error", 0) + stats.get("skipped_write_failed", 0)
     if todo and not persisted and failed:  # a score the bucket refused (write_error) is no progress
         print("factory.scorer.alert " + json.dumps({"queue": len(todo), "scored": 0, **{k: v for k, v in sorted(stats.items())}}), file=out)
+        if (state.get("claude_quota") and not state.get("hard_fail") and not stats.get("write_error")
+                and not stats.get("skipped_write_failed")):
+            return 0
         return 3
     return 0
 
