@@ -681,7 +681,6 @@ spec:
           readOnly: true
         - name: work
           mountPath: /workspace
-          readOnly: true
         - name: trusted
           mountPath: /workspace/factory
           readOnly: true
