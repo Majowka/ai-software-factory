@@ -292,10 +292,14 @@ def score_run(log, entry, env=os.environ, run=subprocess.run, nonce=None, state=
         except Exception as ex:  # fail-open: the next engine, else the run keeps its det_score
             print(f"judge {eng} failed for {out['run']}: {type(ex).__name__} ({_judge_err_tag(ex)})", file=sys.stderr)
             res, raised = None, True
+            if state is not None and not (eng == "claude" and _judge_err_tag(ex) == "rate_limit"):
+                state["hard_fail"] = True  # any judge failure that is not a Claude quota/rate limit (auth, credit, overload, parse, free refusal...)
             if eng == "opencode-free" and state is not None:
                 state["free_off"] = True  # a refusal or a hang: no more free calls in this tick, the next tick tries again
             elif eng == "claude" and state is not None and _CLAUDE_LIMIT_RE.search(str(ex)):
                 state["claude_off"] = True  # quota/limit/auth error: stop hammering Claude for the rest of this tick
+                if _judge_err_tag(ex) == "rate_limit":
+                    state["claude_quota"] = True  # only the quota/rate-limit class (not auth, credit, overload)
         tried.append(eng)
         if eng == "opencode-free" and state.get("free_calls", 0) >= state.get("free_cap", 4):
             state["free_off"] = True  # the per-tick cap: the free quota is shared with implement/fix
@@ -490,13 +494,14 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
     print(f"run-scorer {'dry-run' if dry else 'run'}: {len(todo)} runs, {json.dumps(stats, sort_keys=True)}", file=sys.stderr)
     # A tick with a non-empty queue that scored nothing because the judge or the bucket failed (not because the runs had nothing to judge,
     # nor the daily cap): the line goes to Loki with the pod logs (Grafana rule factory-scorer-stalled) and the Job fails. Exception: the judge
-    # hit a Claude quota/rate limit (state claude_off) and nothing else broke. That is waiting for an external limit, not a defect: the alert
+    # hit a Claude quota/rate limit (state claude_quota, not auth/credit/overload) and nothing else broke (no hard_fail, no write error). That is waiting for an external limit, not a defect: the alert
     # line stays (the Grafana rule reads the log), but the Job ends 0, because a failed Job turns ArgoCD ai-factory Degraded for the 1-2 h of the
     # limit (2026-12-20 16:13-17:43: three failed ticks on rate_limit).
     failed = stats.get("score_error", 0) + stats.get("skipped_engine_off", 0) + stats.get("write_error", 0) + stats.get("skipped_write_failed", 0)
     if todo and not persisted and failed:  # a score the bucket refused (write_error) is no progress
         print("factory.scorer.alert " + json.dumps({"queue": len(todo), "scored": 0, **{k: v for k, v in sorted(stats.items())}}), file=out)
-        if state.get("claude_off") and not stats.get("write_error") and not stats.get("skipped_write_failed"):
+        if (state.get("claude_quota") and not state.get("hard_fail") and not stats.get("write_error")
+                and not stats.get("skipped_write_failed")):
             return 0
         return 3
     return 0

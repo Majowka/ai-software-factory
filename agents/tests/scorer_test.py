@@ -224,6 +224,48 @@ class T(unittest.TestCase):
         finally:
             S._s3_put_once = orig
 
+    def test_exit_code_only_waived_for_claude_quota(self):
+        """Through the real score_run: a Claude quota limit alone exits 0 (alert line stays); auth/credit/overload, a mix with an earlier
+        non-limit error still exit 3."""
+        import io, gzip
+        now = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
+        uids = ["aaaaaaaa-1234-1234-1234-123456789abc", "bbbbbbbb-1234-1234-1234-123456789abc"]
+        es = {u[:8]: entry(uid=u, run=u[:8]) for u in uids}
+        keys = [f"debug/2026/12/10/{u}/implement-claude.jsonl.gz" for u in uids]
+
+        class L:
+            url = key_id = secret = region = "x"
+            def list_keys(self, prefix):
+                if prefix == "runs/2026/12/10/":
+                    return ["runs/2026/12/10/%s" % k for k in es]
+                return [k for k in keys if k.startswith(prefix)]
+            def get_json(self, key): return es[key.split("/")[-1]]
+
+        def stdout_run(texts):
+            it = iter(texts)
+            return lambda cmd, **kw: type("R", (), {"returncode": 1, "stdout": next(it), "stderr": ""})
+
+        LIMIT = "You've hit your weekly limit · resets 6pm (UTC)"
+        env = {"RUN_LOG_URL": "u", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s", "DRY_RUN": "true", "JUDGE_ENGINES": "claude"}
+        orig_rl, orig_get = S.RunLog, S.s3_get
+        S.RunLog = lambda *a, **k: L()
+        S.s3_get = lambda *a, **k: gzip.compress(TRANSCRIPT.encode())
+        try:
+            for name, texts, rc in (("quota", [LIMIT], 0),
+                                    ("auth", ["API Error: 401 authentication_error"], 3),
+                                    ("credit", ["Credit balance is too low"], 3),
+                                    ("overloaded", ["API Error: 529 overloaded"], 3)):
+                with self.subTest(name):
+                    out = io.StringIO()
+                    self.assertEqual(S.main(env, now=now, out=out, run=stdout_run(texts)), rc)
+                    self.assertIn("factory.scorer.alert", out.getvalue())
+            # an earlier non-limit error (a judge answer that is not JSON) and then the limit: still a defect
+            with self.subTest("mixed"):
+                out = io.StringIO()
+                self.assertEqual(S.main(env, now=now, out=out, run=stdout_run(["garbage", LIMIT])), 3)
+        finally:
+            S.RunLog, S.s3_get = orig_rl, orig_get
+
     def test_missing_url_or_key_fails_loudly(self):
         self.assertEqual(S.main({"DRY_RUN": "true", "RUN_LOG_URL": "", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s"}), 2)
 
@@ -459,7 +501,7 @@ class T(unittest.TestCase):
                     self.assertEqual(S.main(env, now=now, out=out), rc)
                     self.assertEqual("factory.scorer.alert" in out.getvalue(), rc == 3)
             def limited(log, e, env=None, run=None, state=None, **k):
-                state["claude_off"] = True  # the judge hit the Claude limit
+                state["claude_off"] = state["claude_quota"] = True  # the judge hit the Claude quota limit
                 return {"v": 1, "run": e["run"], "uid": e["uid"], "status": "score_error"}
             S.score_run = limited
             out = io.StringIO()
@@ -511,7 +553,7 @@ class T(unittest.TestCase):
 
         def fake_score(log, e, env, run, state=None):
             calls.append(e["run"])
-            state["claude_off"] = True
+            state["claude_off"] = state["claude_quota"] = True
             return {"v": 1, "run": e["run"], "uid": e["uid"], "status": "score_error", "transient": True}
 
         orig, orig_sr = S.RunLog, S.score_run
