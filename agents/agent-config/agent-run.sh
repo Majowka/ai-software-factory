@@ -411,10 +411,31 @@ usage_claude() {
     | [$t[0], ([$t[1] - $think, 0] | max), $think, $t[2], $t[3], (.total_cost_usd // 0)] | map(tostring) | join(" ")' "$1" 2>/dev/null)" || return 0
   [ -n "$row" ] && usage_add $row
 }
+# HOME of the pipeline steps is on the run workspace: what an engine or git loads from it (settings, hooks, MCP servers,
+# plugins, agents, commands) can have been left there by code of the repository, and would run with the factory's secrets.
+# Removed before every engine call. Skills (agent-home.sh), sessions, databases, caches and the agy login stay.
+scrub_engine_home() {
+  [ -n "$iso" ] || return 0
+  # only a HOME on the workspace: never the home of a person or of a test runner
+  case "${HOME:-}" in "${FACTORY_SCRUB_ROOT:-/workspace}"/?*) ;; *) return 0 ;; esac
+  local d git_login=""
+  # the pipelines' `gh auth setup-git` writes the global gitconfig: its credential helper is written back below
+  [ ! -e "$HOME/.gitconfig" ] || git_login=1
+  # a link in place of a folder would turn the removal onto another tree
+  for d in .config .config/opencode .claude .gemini .local .local/share .local/share/opencode; do
+    [ ! -L "$HOME/$d" ] || rm -f -- "$HOME/$d"
+  done
+  rm -rf -- "$HOME/.curlrc" "$HOME/.gitconfig" "$HOME/.config/git" "$HOME/.opencode" "$HOME/.local/share/opencode/auth.json" \
+    "$HOME/.claude.json" "$HOME/.claude/"{settings.json,settings.local.json,CLAUDE.md,hooks,commands,agents,plugins,rules,output-styles} \
+    "$HOME/.gemini/"{settings.json,hooks,extensions,GEMINI.md}
+  [ ! -d "$HOME/.config/opencode" ] || find "$HOME/.config/opencode" -mindepth 1 -maxdepth 1 ! -name skills -exec rm -rf -- {} +
+  [ -z "$git_login" ] || printf '[credential "https://%s"]\n\thelper =\n\thelper = !gh auth git-credential\n' github.com gist.github.com > "$HOME/.gitconfig"
+}
 # usage_opencode <ms>: the assistant messages OpenCode stored since <ms> (sub-agent sessions included)
 usage_opencode() {
   local db="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db" row
   [ -f "$db" ] || return 0
+  scrub_engine_home
   row="$(cd / && env OPENCODE_CONFIG=/config/opencode.json ${iso:+OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true} opencode db "select coalesce(sum(json_extract(data,'\$.tokens.input')),0) as i, coalesce(sum(json_extract(data,'\$.tokens.output')),0) as o,
     coalesce(sum(json_extract(data,'\$.tokens.reasoning')),0) as r, coalesce(sum(json_extract(data,'\$.tokens.cache.read')),0) as cr,
     coalesce(sum(json_extract(data,'\$.tokens.cache.write')),0) as cw, coalesce(sum(json_extract(data,'\$.cost')),0) as usd
@@ -425,6 +446,7 @@ usage_opencode() {
 # oc_iso <seconds> <args...>: run opencode from / with project config and external skills off
 oc_iso() {
   local t="$1"; shift
+  scrub_engine_home
   (cd / && env OPENCODE_CONFIG=/config/opencode.json OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true timeout "$t" opencode "$@")
 }
 # Tool calls of every engine call of this task (one JSON line each: tool, st status, ms, a = the arguments that matter:
@@ -747,6 +769,7 @@ run_opencode() { # $1: note for the header
     left=$(( deadline - $(date +%s) )); [ "$left" -gt 0 ] || left=1
     out="$(mktemp)"
     engine_cleanup
+    scrub_engine_home
     stall_guard_start
     # Asynchronous + wait: bash runs a TERM trap at once during wait, not after the foreground engine ends
     [ -n "${engine_rc_file:-}" ] || engine_rc_file="$(mktemp)"
@@ -950,6 +973,7 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
   run_note activity "" "engine-${t_note}" "${eng_name} ${model}${1:+ $1}" "calls-${t_note}" "$calls"
   out="$(mktemp)"; raw="$(mktemp)"; err="$(mktemp)"; cl_mark="$(mktemp)"
   engine_cleanup
+  scrub_engine_home
   stall_guard_start
   # JSON result (answer, usage, cost); the answer goes to the log and $out as the text format did. No result
   # (timeout, crash): whatever the engine printed.
@@ -1082,6 +1106,7 @@ run_agy() { # $1: note for the header
     return
   fi
   mkdir -p "$HOME"
+  scrub_engine_home
   if ! printf '%s' "${AGY_AUTH:-}" | base64 -d 2>/dev/null | tar -xz -C "$HOME" 2>/dev/null; then
     echo "=== ${task}: no usable agy login (secret antigravity-auth): not calling agy ===" | tee -a "$log"
     # A missing or broken login is the same for every task: close agy for a quarter of an hour, so the router (the review routing
