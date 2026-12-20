@@ -17,6 +17,7 @@ case "$*" in
     echo '{"id":1,"name":"Task-ID Collision Guard","status":"completed","conclusion":"cancelled","started_at":"2026-12-20T10:00:00Z","app":{"slug":"github-actions"}}'
     echo '{"id":2,"name":"Lint","status":"completed","conclusion":"success","started_at":"2026-12-20T10:00:00Z","app":{"slug":"github-actions"}}'
     echo '{"id":3,"name":"Backend","status":"'"$([ "$n" = 0 ] && echo in_progress || echo completed)"'","conclusion":"'"$([ "$n" = 0 ] && echo null || echo success)"'","started_at":"2026-12-20T10:00:00Z","app":{"slug":"github-actions"}}'
+    echo '{"id":5,"name":"Other Guard","status":"completed","conclusion":"cancelled","started_at":"2026-12-20T10:00:00Z","app":{"slug":"github-actions"}}'
     echo '{"id":4,"name":"Build","status":"completed","conclusion":"cancelled","started_at":"2026-12-20T10:00:00Z","app":{"slug":"github-actions"}}' | { [ "${WITH_BUILD:-}" = 1 ] && cat || true; } ;;
 esac
 STUB
