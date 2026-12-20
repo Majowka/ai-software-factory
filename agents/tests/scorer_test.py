@@ -458,6 +458,13 @@ class T(unittest.TestCase):
                 with self.subTest(st=st):
                     self.assertEqual(S.main(env, now=now, out=out), rc)
                     self.assertEqual("factory.scorer.alert" in out.getvalue(), rc == 3)
+            def limited(log, e, env=None, run=None, state=None, **k):
+                state["claude_off"] = True  # the judge hit the Claude limit
+                return {"v": 1, "run": e["run"], "uid": e["uid"], "status": "score_error"}
+            S.score_run = limited
+            out = io.StringIO()
+            self.assertEqual(S.main(env, now=now, out=out), 0)  # a Claude limit alone: the alert line stays, the Job does not fail
+            self.assertIn("factory.scorer.alert", out.getvalue())
             S.RunLog = lambda *a, **k: type("E", (), {"url": "x", "key_id": "x", "secret": "x", "region": "x", "list_keys": lambda s, p: []})()
             out = io.StringIO()
             self.assertEqual(S.main(env, now=now, out=out), 0)  # an empty queue is not an alert
@@ -512,7 +519,7 @@ class T(unittest.TestCase):
         env = {"RUN_LOG_URL": "u", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s",
                "DRY_RUN": "true", "JUDGE_ENGINES": "claude"}
         try:
-            self.assertEqual(S.main(env, now=now, out=io.StringIO()), 3)
+            self.assertEqual(S.main(env, now=now, out=io.StringIO()), 0)  # the Claude limit: alert line yes, failed Job no
         finally:
             S.RunLog, S.score_run = orig, orig_sr
         self.assertEqual(len(calls), 1)  # once every configured engine is off, remaining runs are skipped without downloading transcripts

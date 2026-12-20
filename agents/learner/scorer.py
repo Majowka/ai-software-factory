@@ -489,10 +489,15 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
         print("factory.score " + json.dumps(r, ensure_ascii=False, sort_keys=True), file=out)
     print(f"run-scorer {'dry-run' if dry else 'run'}: {len(todo)} runs, {json.dumps(stats, sort_keys=True)}", file=sys.stderr)
     # A tick with a non-empty queue that scored nothing because the judge or the bucket failed (not because the runs had nothing to judge,
-    # nor the daily cap): the line goes to Loki with the pod logs (Grafana rule factory-scorer-stalled) and the Job fails.
+    # nor the daily cap): the line goes to Loki with the pod logs (Grafana rule factory-scorer-stalled) and the Job fails. Exception: the judge
+    # hit a Claude quota/rate limit (state claude_off) and nothing else broke. That is waiting for an external limit, not a defect: the alert
+    # line stays (the Grafana rule reads the log), but the Job ends 0, because a failed Job turns ArgoCD ai-factory Degraded for the 1-2 h of the
+    # limit (2026-12-20 16:13-17:43: three failed ticks on rate_limit).
     failed = stats.get("score_error", 0) + stats.get("skipped_engine_off", 0) + stats.get("write_error", 0) + stats.get("skipped_write_failed", 0)
     if todo and not persisted and failed:  # a score the bucket refused (write_error) is no progress
         print("factory.scorer.alert " + json.dumps({"queue": len(todo), "scored": 0, **{k: v for k, v in sorted(stats.items())}}), file=out)
+        if state.get("claude_off") and not stats.get("write_error") and not stats.get("skipped_write_failed"):
+            return 0
         return 3
     return 0
 
