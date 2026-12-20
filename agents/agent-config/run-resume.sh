@@ -14,9 +14,12 @@ resume_class() {
       elif any($failed[]; ($pods[.pod] // {}) | (.reason == "Evicted" or .reason == "Preempting" or (.disruption // "") != "" or (.gone // false) or (.deleted // false))) then "evicted"
       elif any($failed[]; .text | test("evict|low on resource|DiskPressure|NodeLost|NodeShutdown|node .*not ready|preempt|pods? \"[^\"]*\" not found"; "i")) then "evicted"
       elif any($failed[]; .text | test("ImagePull|pull image|ErrImage"; "i")) then "image-pull"
+      elif any($failed[]; .text | test("CreateContainerConfigError|CreateContainerError|RunContainerError|failed to sync (secret|configmap) cache|couldn.t find key|configmap \"[^\"]*\" not found|secret \"[^\"]*\" not found"; "i")) then "pod-start"
       elif any($failed[]; .k137) then "oom"
       else "" end' "$1" 2>/dev/null)"
   [ "$c" = none ] && return 0
+  # out/net-error (git_retry / net_retry used up, gh pr create unreachable after the push): GitHub unreachable from the node (KRA network, 2026-12-20)
+  if [ -z "$c" ] && [ -s "$3/net-error" ]; then c=network; fi
   if [ -z "$c" ] && [ -s "$3/agent-tasks.jsonl" ]; then
     c="$(jq -rs '[.[] | objects] | last // {} | if (.rc // 0) != 0 or .transient then (.transient // "") else "" end' \
       "$3/agent-tasks.jsonl" 2>/dev/null)"
@@ -108,6 +111,8 @@ resume_reason() {
   case "$1" in
     evicted) echo "the pod was evicted or its node went away" ;;
     image-pull) echo "the agent image could not be pulled" ;;
+    network) echo "GitHub was not reachable from the node (clone, push or API call cut off after 3 tries)" ;;
+    pod-start) echo "the pod could not start its container (CreateContainerConfigError: a Secret, ConfigMap or key was not available on the node yet)" ;;
     rate-limit) echo "the model provider kept answering with its rate limit" ;;
     quota) echo "the model provider's usage limit is used up" ;;
     auth) echo "the model provider refused the factory's login (HTTP 401), not a usage limit" ;;

@@ -27,7 +27,7 @@ def stage_label($pipeline):
 # Agent tasks (agent-run.sh) whose engine is shown in a stage
 def stage_tasks: {plan: ["plan"], implement: ["implement", "ci-fix"], verify: ["fix", "review"]}[.] // [];
 # Why a run failed in a way that may pass (failure-class of auto-resume, run-resume.sh in agent-config)
-def resume_reason: {evicted: "the pod was evicted or its node went away", "image-pull": "the agent image could not be pulled",
+def resume_reason: {evicted: "the pod was evicted or its node went away", "image-pull": "the agent image could not be pulled", network: "GitHub was not reachable from the node (clone, push or API call cut off)", "pod-start": "the pod could not start its container (a Secret, ConfigMap or key was not available on the node)",
   "rate-limit": "the model provider kept answering with its rate limit", quota: "the model provider's usage limit was used up",
   provider: "the model provider was not reachable or answered with a server error",
   stalled: "the agent produced no output and changed no file for too long"}[.] // .;
