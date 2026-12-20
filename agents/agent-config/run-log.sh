@@ -106,7 +106,9 @@ run_log_entry() {
           if $c.status == "True" then (if $sum.awaiting_go then "awaiting_go" elif $sum.skipped then "skipped" else "succeeded" end)
           elif ($c.reason // "") == "PipelineRunTimeout" then "timeout"
           elif ($c.reason // "") | test("Cancel|Stopped") then "cancelled"
-          elif [$items[] | select(ptask == "authorize") | .status.conditions[0].status] == ["False"] then "unauthorized"
+          elif [$items[] | select(ptask == "authorize") | .status.conditions[0] | select(.status == "False")
+                  # A refusal of the check step, not a pod that never started (config/secret cache timeout, image pull, eviction: infrastructure, class failed; mm#8632/#8597, 2026-12-20)
+                  | select(((.reason // "") + " " + (.message // "")) | test("CreateContainerConfigError|CreateContainerError|PodCreationFailed|ExceededNodeResources|ImagePull|ErrImage|Failed to create pod|config error|failed to sync|Evict|NodeLost|OOMKilled|not found"; "i") | not)] | length > 0 then "unauthorized"
           else "failed" end),
         reason: $c.reason,
         no_change_class: (if ($sum.no_change_class // "" | test("^[a-z0-9][a-z0-9-]{0,39}$")) then $sum.no_change_class else null end),

@@ -221,6 +221,7 @@ spec:
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
+              [ -r /config/gh-retry.sh ] && source /config/gh-retry.sh  # gh retries network faults (fresh nodes, 2026-12-20)
 
               echo "=============== New issue event ==============="
               echo "Repository  : ${REPO_FULL_NAME}"
@@ -354,6 +355,7 @@ spec:
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
+              [ -r /config/gh-retry.sh ] && source /config/gh-retry.sh  # gh retries network faults (fresh nodes, 2026-12-20)
 
               AGENT_DEADLINE="$(cat /workspace/task-deadline 2>/dev/null || true)"; export AGENT_DEADLINE
 
@@ -517,6 +519,7 @@ spec:
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
+              [ -r /config/gh-retry.sh ] && source /config/gh-retry.sh  # gh retries network faults (fresh nodes, 2026-12-20)
 
               AGENT_DEADLINE="$(cat /workspace/task-deadline 2>/dev/null || true)"; export AGENT_DEADLINE
 
@@ -718,6 +721,7 @@ spec:
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
+              [ -r /config/gh-retry.sh ] && source /config/gh-retry.sh  # gh retries network faults (fresh nodes, 2026-12-20)
 
               # The plan step asked questions on the issue instead of planning: no pull request in this run
               if [ -f /workspace/skip ]; then
