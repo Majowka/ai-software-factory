@@ -515,6 +515,15 @@ spec:
               done < /tmp/plan.txt
               while read -r verb run into; do
                 [ "$verb" = fold ] || continue
+                # A person's request folded into the first run of an issue is marked on that run (annotation ai-factory/folded-request):
+                # reconcile does not delete a webhook run of an issue with `no-auto-dispatch` that carries one. Not marked: not folded (next round).
+                if [[ "$into" == issue-agent-* ]]; then
+                  code="$(api PATCH "${runs_path}/${into}" /tmp/fold-mark.json -H 'Content-Type: application/merge-patch+json' \
+                    --data "$(jq -cn --arg r "$run" '{metadata: {annotations: {"ai-factory/folded-request": $r}}}')")"
+                  if [ "$code" != 200 ]; then
+                    echo "could not mark ${into} as holding the request of ${run} (HTTP ${code}): not folded yet" >&2; continue
+                  fi
+                fi
                 code="$(api DELETE "${runs_path}/${run}" /tmp/delete.json)"
                 if [ "$code" = 200 ] || [ "$code" = 202 ]; then
                   echo "$(date -u +%FT%TZ) folded ${run} into ${into} (same pull request or task: that run does the work)"

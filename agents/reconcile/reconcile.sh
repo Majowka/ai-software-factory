@@ -132,7 +132,7 @@ reduce_runs='.items[] | select(((.spec.params // []) | any(.name == "mode" and .
      created: .metadata.creationTimestamp, rv: .metadata.resourceVersion,
      requested: (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp), pending: (.spec.status == "PipelineRunPending"),
      not_before: ((.metadata.annotations["ai-factory/not-before"] // "") | fromdateiso8601? // 0),
-     pipe: (.spec.pipelineRef.name // ""),
+     pipe: (.spec.pipelineRef.name // ""), folded: ((.metadata.annotations["ai-factory/folded-request"] // "") != ""),
      webhook: (.spec.pipelineRef.name == "issue-agent" and ((($p["started-by"] // "webhook")) == "webhook")),
      cancelling: ((.spec.status // "") | startswith("Cancelled")), reconciled: (.metadata.annotations["ai-factory/reconciled"] // null),
      quota: (.metadata.labels["ai-factory/failure-class"] == "quota"),
@@ -302,7 +302,7 @@ reconcile_tick() {
       if jq -e --arg k "$key" 'select(.key == $k and .pipe == "issue-comment-agent" and .done == null and (.cancelling | not))' "$STATE/runs.jsonl" >/dev/null 2>&1; then
         echo "$(date -u +%FT%TZ) ${key} carries no-auto-dispatch but a person's @ai comment run exists: waiting webhook run kept"
       else
-      jq -r --arg k "$key" 'select(.key == $k and .done == null and .pending and .webhook and (.cancelling | not)) | "\(.name) \(.rv)"' "$STATE/runs.jsonl" \
+      jq -r --arg k "$key" 'select(.key == $k and .done == null and .pending and .webhook and (.folded | not) and (.cancelling | not)) | "\(.name) \(.rv)"' "$STATE/runs.jsonl" \
         | while read -r name rv; do
           if [ "$cancel" = observe ]; then
             echo "$(date -u +%FT%TZ) observe: would delete waiting run ${name}: ${key} carries no-auto-dispatch"; continue
@@ -313,10 +313,21 @@ reconcile_tick() {
             || ! jq -e '(.state == "open") and ((.labels // []) | any(.name == "no-auto-dispatch"))' "$STATE/live.json" >/dev/null 2>&1; then
             echo "$(date -u +%FT%TZ) ${name}: ${key} no longer carries no-auto-dispatch (or could not be read): kept"; continue
           fi
+          # The run as it is, to put it back if the label is lifted during the delete (the listener's create of the same name
+          # is refused while the old run exists, and its delivery is not retried)
+          kapi GET "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns/${name}" "$STATE/run-copy.json" >/dev/null 2>&1 || : > "$STATE/run-copy.json"
           code="$(kapi DELETE "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns/${name}" "$STATE/out.json" \
             -H 'Content-Type: application/json' --data "{\"preconditions\":{\"resourceVersion\":\"${rv}\"}}")"
           case "$code" in
-            200|202) echo "$(date -u +%FT%TZ) deleted waiting run ${name}: ${key} carries no-auto-dispatch (label came after the run was created)" ;;
+            200|202) echo "$(date -u +%FT%TZ) deleted waiting run ${name}: ${key} carries no-auto-dispatch (label came after the run was created)"
+              if [ "$(gapi_get "repos/${key%#*}/issues/${key##*#}" "" "$STATE/live.json" "$STATE/live.headers")" = 200 ] \
+                && ! jq -e '(.labels // []) | any(.name == "no-auto-dispatch")' "$STATE/live.json" >/dev/null 2>&1 \
+                && jq -e '.spec' "$STATE/run-copy.json" >/dev/null 2>&1; then
+                jq -c '{apiVersion, kind, metadata: {name: .metadata.name, namespace: .metadata.namespace, labels: (.metadata.labels // {}),
+                  annotations: ((.metadata.annotations // {}) | with_entries(select(.key | startswith("ai-factory/")))) }, spec: .spec}' "$STATE/run-copy.json" > "$STATE/run-new.json"
+                code="$(kapi POST "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns" "$STATE/out.json" -H 'Content-Type: application/json' --data "$(cat "$STATE/run-new.json")")"
+                echo "$(date -u +%FT%TZ) ${key}: the label was lifted during the delete: ${name} created again (HTTP ${code})"
+              fi ;;
             404) ;;
             409) echo "$(date -u +%FT%TZ) ${name} changed (started?) before it could be deleted: next round" ;;
             *) echo "could not delete ${name} (HTTP ${code}): $(jq -r '.message // .' "$STATE/out.json" 2>/dev/null)" >&2 ;;
