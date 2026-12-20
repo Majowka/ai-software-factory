@@ -11,7 +11,7 @@
 # Result: one JSON line {"suite":"engine-fallback","ok":bool,"failed":[...],...} (alert factory-engine-fallback-failed) and exit 1 when not ok.
 set -uo pipefail
 NS="${NAMESPACE:-ai-factory}"; SIM_NS="${SIM_NS:-ai-factory-sim}"
-START_MAX_S="${START_MAX_S:-60}"; SCENARIO_TIMEOUT_S="${SCENARIO_TIMEOUT_S:-45}"
+START_MAX_S="${START_MAX_S:-60}"; ROUND_WINDOW_S="${ROUND_WINDOW_S:-9}"; SCENARIO_TIMEOUT_S="${SCENARIO_TIMEOUT_S:-45}"
 ROUTING_ENV="${ROUTING_ENV:-/config/routing.env}"
 MODEL_SH="${MODEL_SH:-/script/engine-fallback-model.sh}"
 work="$(mktemp -d)"
@@ -103,7 +103,7 @@ for blocked in "${SCENARIOS[@]}"; do
   started=""
   if [ -n "$first_ts" ]; then
     f=$(date -u -d "$first_ts" +%s)
-    started="$(while read -r ts nm; do [ $(( $(date -u -d "$ts" +%s) - f )) -le ${ROUND_WINDOW_S:-9} ] && echo "$nm"; done < <(sed -n 's/^\([0-9T:Z-]*\) started \([^ ]*\).*/\1 \2/p' "$work/out.log") | sort | tr '\n' ' ')"
+    started="$(while read -r ts nm; do [ $(( $(date -u -d "$ts" +%s) - f )) -le $ROUND_WINDOW_S ] && echo "$nm"; done < <(sed -n 's/^\([0-9T:Z-]*\) started \([^ ]*\).*/\1 \2/p' "$work/out.log") | sort | tr '\n' ' ')"
   fi
   nstarted="$(wc -w <<<"$started")"
   # and those runs must really have left Pending in the API
