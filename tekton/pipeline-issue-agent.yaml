@@ -25,6 +25,10 @@ spec:
     - name: issue-author
       type: string
       default: ""
+    - name: started-by
+      type: string
+      default: webhook
+      description: webhook (new issue) or person (ai:queued, input.sh); a webhook run of an issue with no-auto-dispatch is refused by authorize.
     # Build and test command run after the agent step. Empty: the verify--<owner>--<repo>.sh script from agent-config when
     # there is one, otherwise `mvn -B -ntp verify` when there is a pom.xml, otherwise nothing. `skip` disables it.
     - name: verify-command
@@ -47,6 +51,8 @@ spec:
           value: $(params.issue-author)
         - name: issue
           value: $(params.issue)
+        - name: started-by
+          value: $(params.started-by)
     # Factory configuration of the repository (.factory/factory.yaml from the default branch) and the labels of the
     # issue / PR, as a bundle checked by digest: its own TaskRun, before any agent step (docs/factory-yaml.md)
     - name: load-factory-config
