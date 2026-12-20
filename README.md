@@ -911,7 +911,7 @@ Two queues keep the factory from starting more work than the cluster and the mod
 **Runs.** The trigger templates and the requirements scan create every PipelineRun with `status: PipelineRunPending`.
 Tekton does not start such a run: no pods, no PVCs, and its timeouts do not tick yet. The `run-dispatcher` Deployment
 (`tekton/deployment-run-dispatcher.yaml`, no AI) checks every `POLL_SECONDS` (10) how many runs are active (started,
-not finished) and starts the oldest waiting ones, until `MAX_ACTIVE` (6) are active. A newer waiting comment run of a
+not finished) and starts the oldest waiting ones, until `MAX_ACTIVE` (9) are active. A newer waiting comment run of a
 pull request that already has a waiting one is deleted (folded): the older one has not started yet and reads the whole
 PR conversation when it starts. `@ai fix` requests and ci-fix runs are never folded.
 

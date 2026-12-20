@@ -80,7 +80,7 @@ spec:
             failureThreshold: 3
           env:
             - name: MAX_ACTIVE
-              value: "6"
+              value: "9"
             # pr-review-agent runs have their own lane on top of MAX_ACTIVE, so a review never waits behind implement runs
             - name: REVIEW_LANE
               value: "3"
