@@ -2,7 +2,7 @@
 set -uo pipefail
 repo="$1"; sha="$2"; out="$3"; lines="${CI_LOG_LINES:-150}"; max_bytes="${CI_REPORT_MAX_BYTES:-60000}"; wait_s="${CI_WAIT_SECONDS:-0}"
 : > "$out"
-known="/config/ci-known--$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]' | sed 's|/|--|').txt"
+known="${CI_CONFIG_DIR:-/config}/ci-known--$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]' | sed 's|/|--|').txt"
 # .factory/factory.yaml (mode enforce, bundle checked against the load task's result): its ci.known_failures replace
 # the agent-config key, and ci.wait_seconds can make the wait for running checks longer (never shorter than the caller's)
 if [ -n "${FACTORY_CONFIG:-}" ] && fc="$(python3 "${FACTORY_CONFIG_PY:-/opt/factory/factory_config.py}" export "${FACTORY_BUNDLE_DIR:-/workspace/factory}" --expect "$FACTORY_CONFIG" \
@@ -19,7 +19,7 @@ fi
 # by its own concurrency group when a newer run starts, mm "Task-ID Collision Guard": 7 ci-fix runs without a push on 2026-12-20 had only
 # this one at the head). Only `cancelled` is ignored; such a check that fails still counts. Without the file nothing changes.
 cancel_ok=""
-cok="/config/ci-cancel-ok--$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]' | sed 's|/|--|').txt"
+cok="${CI_CONFIG_DIR:-/config}/ci-cancel-ok--$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]' | sed 's|/|--|').txt"
 [ -f "$cok" ] && cancel_ok="$(grep -vE '^[[:space:]]*(#|$)' "$cok" | paste -sd'|' -)"
 cap="${CI_WAIT_CAP_SECONDS:-0}"; grace="${CI_WAIT_AFTER_FAILURE_SECONDS:-180}"
 if [ "$cap" -gt 0 ] && [ "$wait_s" -gt "$cap" ]; then wait_s="$cap"; fi
@@ -30,7 +30,7 @@ ci_log_errors() { grep --no-group-separator -B6 -F -- '##[error]' | head -n 80; 
 list_runs() { gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null | jq -s '.'; }
 runs="$(list_runs)" || { echo "Cannot list check runs of ${sha} (GitHub App needs Checks: read)"; exit 0; }
 while [ "$wait_s" -gt 0 ] && [ "$(printf '%s' "$runs" | jq '[.[] | select(.status != "completed")] | length')" -gt 0 ]; do
-  if [ "$wait_s" -gt "$grace" ] && printf '%s' "$runs" | jq -e 'any(.[]; .status == "completed" and (.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled")))' >/dev/null; then
+  if [ "$wait_s" -gt "$grace" ] && printf '%s' "$runs" | jq -e --arg ok "$cancel_ok" 'any(.[]; .status == "completed" and (.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled")) and ((.conclusion == "cancelled" and $ok != "" and (.name | test($ok))) | not))' >/dev/null; then
     echo "A check has failed already: waiting at most ${grace}s for the others"; wait_s="$grace"
   fi
   echo "Waiting for running checks of ${sha} (${wait_s}s left)"
