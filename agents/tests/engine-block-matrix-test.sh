@@ -113,9 +113,9 @@ for mask in $(seq 0 $(( (1 << ${#ENGINES[@]}) - 1 ))); do
         && ok "$name: no engine, nothing starts and the log says why" || bad "$name: expected no start with a reason: $(grep -E 'LLM|started' "$D/out.log")" ;;
     opencode-free)
       n_free_only=$((n_free_only + 1))
-      started pr-comment-agent-run-fix && ! started issue-agent-run-code && [ "$(n_started)" = 1 ] \
-        && grep -q "LLM: opencode used up, on opencode-free: at most $cap slots in use (only fix and ci-fix runs on pull requests; issue runs (they need a plan), review and triage wait)" "$D/out.log" \
-        && ok "$name: only OpenCode free left, only the fix run on a pull request starts; issue runs (they need a plan) and review wait" \
+      started pr-comment-agent-run-fix && started issue-agent-run-code && ! started issue-agent-run-other && [ "$(n_started)" = 2 ] \
+        && grep -q "LLM: opencode used up, on opencode-free: at most $cap slots in use (fix and ci-fix runs on pull requests, and with PLAN_UNAVAILABLE_SKIP=on issue runs of the free repositories without a plan; review and triage wait)" "$D/out.log" \
+        && ok "$name: only OpenCode free left: the fix run and the issue run of a free repository (no plan) start; other repositories and review wait" \
         || bad "$name: free last resort: $(grep -E 'LLM|started' "$D/out.log")" ;;
     *)
       n_fallback=$((n_fallback + 1))
@@ -150,8 +150,8 @@ cp "$D/runs.json" "$D/runs.all.json"
 set_blocks "${ENGINES[@]}"; dispatch
 [ "$(n_started)" = 0 ] && ok "limit resumes with every engine used up (not-before already past): none starts" || bad "limit resume started with every engine blocked: $(grep -E 'LLM|started' "$D/out.log")"
 set_blocks opencode claude claude-api agy-gemini agy-claude; dispatch
-started pr-comment-agent-run-fix-resume1 && ! started issue-agent-run-code-resume2 && [ "$(n_started)" = 1 ] \
-  && ok "limit resumes with only OpenCode free left: only the fix resume starts, the one that needs a plan waits" || bad "limit resumes on free only: $(grep -E 'LLM|started' "$D/out.log")"
+started pr-comment-agent-run-fix-resume1 && started issue-agent-run-code-resume2 && [ "$(n_started)" = 2 ] \
+  && ok "limit resumes with only OpenCode free left: the fix resume and the issue resume of a free repository (no plan) start" || bad "limit resumes on free only: $(grep -E 'LLM|started' "$D/out.log")"
 set_blocks opencode claude claude-api; dispatch
 started issue-agent-run-code-resume2 && ok "limit resume starts once one engine (agy) is usable" || bad "limit resume with agy usable: $(grep -E 'LLM|started' "$D/out.log")"
 cp "$D/runs.all.json" "$D/runs.json"

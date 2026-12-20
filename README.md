@@ -1131,6 +1131,7 @@ verify (build and test of repository code) steps, because a prompt-injected agen
 `PLAN_UNAVAILABLE_SKIP=on` (routing.env), a run of `issue-agent` / `issue-comment-agent` on a repository of `FREE_DEFAULT_REPOS`
 and not of size L goes on without a plan (`plan_unavailable_skip`, plan-spec.sh) and the free model implements it as size S
 (marker `plan-unavailable`). Elsewhere the step fails and the run is resumed after the reset, as before. `PLAN_UNAVAILABLE_SKIP=off` turns it off.
+With every paid engine used up and OpenCode free the only one left, the run-dispatcher starts such issue runs on free too (they were held back before, because they needed a plan); a size L task fails its plan step and is resumed after the reset. Review and triage still wait. While OpenCode and Claude are used up and agy's Gemini pool has at least `AGY_WIDE_MIN_5H_PCT` / `AGY_WIDE_MIN_WEEKLY_PCT` % left, agy takes up to `LLM_SLOTS_AGY_WIDE` tasks instead of `LLM_SLOTS_AGY`.
 
 **Auto-resume.** A run of `issue-agent`, `issue-comment-agent` or `pr-comment-agent` (`RUN_RESUME_PIPELINES`) that
 failed on a cause that may pass is started again from the beginning, at most `RUN_RESUME_MAX` (2) times per request,
