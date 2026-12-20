@@ -976,6 +976,17 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
   fi
   llm_slot_acquire "$slot_key" "$log"
   if out_of_time; then llm_slot_release; return; fi
+  # Waiting for a slot can take many minutes: the block (claude-api: the budget) may have been set meanwhile
+  if [ "$api_mode" = api ]; then
+    until_ts="$(llm_block_until "$slot_key")"; now_ts="$(date +%s)"
+    if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -gt "$now_ts" ]; then
+      llm_slot_release
+      echo "=== ${task}: claude-api blocked until $(date -u -d "@${until_ts}" '+%F %H:%M UTC') (set or unreadable while waiting for a slot): not calling it ===" | tee -a "$log"
+      effort_arm=""; claude_limited="usage threshold until $(date -u -d "@${until_ts}" +%FT%TZ)"; rc=75; used="${eng_name} (usage threshold)"; ran+=("$used")
+      transient=quota; retry_after=$(( until_ts - now_ts ))
+      return
+    fi
+  fi
   echo "=== ${task}: ${eng_name} ${model}${bug:+ (bug)}${1:+ $1} ===" | tee -a "$log"
   run_note activity "" "engine-${t_note}" "${eng_name} ${model}${1:+ $1}" "calls-${t_note}" "$calls"
   out="$(mktemp)"; raw="$(mktemp)"; err="$(mktemp)"; cl_mark="$(mktemp)"
