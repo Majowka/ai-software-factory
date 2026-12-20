@@ -503,7 +503,7 @@ ignores PR labels and selects its engine from the run parameter or `routing.env`
 Tasks created by the requirements agent inherit the `engine...` labels of their requirements issue. The log of each
 agent call starts with the engine and model it used (`=== IMPLEMENT: claude sonnet ===`).
 
-**OpenCode Free egress.** Before starting a PipelineRun, `run-dispatcher` assigns its TaskRun pods to a preferred, least-loaded
+**OpenCode Free egress.** Before starting a PipelineRun (one that may use Free: an annotated run, the last-resort mode, and every `issue-agent` / `issue-comment-agent` / `pr-comment-agent` run of `FREE_DEFAULT_REPOS`, where Free is the default engine of S/M steps), `run-dispatcher` assigns its TaskRun pods to a preferred, least-loaded
 measured egress IP whose one-hour Free quota block is inactive. All TaskRuns in that PipelineRun share the selected node
 group, which also keeps its local workspace PVC usable. The cluster ConfigMap `opencode-free-egress` (key `routes.json`)
 maps measured public IPs to node selectors; create it from the schema in

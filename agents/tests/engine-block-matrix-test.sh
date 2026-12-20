@@ -201,10 +201,17 @@ dispatch
 [ "$(n_started)" = 0 ] && grep -q "opencode-free has no free egress route (every IP blocked)" "$D/out.log" \
   && ok "free: every egress IP used up, nothing starts and the log says why" || bad "free all IPs blocked: $(grep -E 'LLM|started' "$D/out.log")"
 rm -f "$D/leases/llm-block-opencode-free-198-51-100-"*.json
-# Normal path with one engine blocked at a time: the plain start patch changes only the status
+# Normal path with one engine blocked at a time. Free is the DEFAULT engine of S/M code-writing steps of FREE_DEFAULT_REPOS (decided inside the pod),
+# so their runs are pinned to a free egress IP too (2026-12-20: they carried no annotation and landed on used-up IPs); a repository outside
+# FREE_DEFAULT_REPOS and a review keep the plain start patch that changes only the status
 set_blocks claude; dispatch
 save_patch "$D/patch-pr-comment-agent-run-fix.json" normal
-for r in pr-comment-agent-run-fix pr-comment-agent-run-fix issue-agent-run-other pr-review-agent-run-rev; do
+for r in pr-comment-agent-run-fix issue-agent-run-code; do
+  [ "$(jq -r '.spec.taskRunTemplate.podTemplate.env[0].name' "$D/patch-$r.json" 2>/dev/null)" = OPENCODE_FREE_EXPECTED_EGRESS_IP ] \
+    && grep -q "started $r .*via OpenCode Free egress 198.51.100" "$D/out.log" \
+    && ok "default free: the code-writing run $r of a FREE_DEFAULT_REPOS repository is pinned to a free egress IP" || bad "default free pin of $r: $(cat "$D/patch-$r.json" 2>/dev/null) $(grep started "$D/out.log")"
+done
+for r in issue-agent-run-other pr-review-agent-run-rev; do
   [ "$(jq -c '.spec' "$D/patch-$r.json" 2>/dev/null)" = '{"status":null}' ] && ok "normal start of $r changes only the status" || bad "start patch of $r: $(cat "$D/patch-$r.json" 2>/dev/null)"
 done
 

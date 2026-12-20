@@ -584,7 +584,12 @@ spec:
                   fi
                 fi
                 egress_ip=""; egress_expressions="[]"
-                route_free="$(jq -rs --arg n "$run" '.[] | select(.name == $n) | .route_free' /tmp/runs.jsonl)"
+                # Free is also the DEFAULT engine of S/M code-writing steps of FREE_DEFAULT_REPOS (agent-run.sh decides it inside the pod, after the
+                # plan): such a run carries no free-egress annotation, so without this its pod landed on any node, also on a used-up IP (2026-12-20).
+                # The runs that can write code (issue-agent, issue-comment-agent, pr-comment-agent; never a review) of those repositories are pinned too.
+                route_free="$(jq -rs --arg n "$run" --arg fr " ${free_repos,,} " '.[] | select(.name == $n)
+                  | (" \(.repo | ascii_downcase) ") as $rp
+                  | (.route_free or (.review == null and (.pipe | IN("issue-agent", "issue-comment-agent", "pr-comment-agent")) and ($fr | contains($rp))))' /tmp/runs.jsonl)"
                 [ "$free_only" != 1 ] || route_free=true
                 if [ "$route_free" = true ]; then
                   if [ -r /egress/routes.json ]; then
