@@ -26,6 +26,12 @@ spec:
       type: string
       default: ""
       description: The issue of the run, when the author is the bot (req-N issues carry the actor who asked).
+    - name: started-by
+      type: string
+      default: person
+      description: >-
+        `webhook`: the run started by itself (a new issue). Then the issue's labels are read now and an issue with
+        `no-auto-dispatch` is refused (the label can come a second after the `opened` event the trigger filter saw).
   results:
     - name: actor
       description: The login the run is authorized as.
@@ -70,11 +76,23 @@ spec:
           value: $(params.issue)
         - name: ALLOWED_BOTS
           value: $(params.allowed-bots)
+        - name: STARTED_BY
+          value: $(params.started-by)
       script: |
         #!/usr/bin/env bash
         set -euo pipefail
         printf '%s' "$AUTHOR" > "$(results.actor.path)"
         GH_TOKEN=""
+        # Hard rule: an issue that carries the opt-out `no-auto-dispatch` starts no run on its own. The trigger filter only
+        # sees the labels of the `opened` event; a person's tooling adds them a second later (mm#8446, #8449, #8538, #8541).
+        # A person's `ai:queued` (started-by person), `@ai` and lifting the label stay valid.
+        if [ "$STARTED_BY" = webhook ] && [[ "$ISSUE" =~ ^[0-9]+$ ]]; then
+          GH_TOKEN="$(bash /config/gh-app-token.sh)"; export GH_TOKEN
+          if gh api "repos/${REPO_FULL_NAME}/issues/${ISSUE}" --jq '.labels[].name' 2>/dev/null | grep -qx 'no-auto-dispatch'; then
+            echo "Issue ${REPO_FULL_NAME}#${ISSUE} carries no-auto-dispatch and no person started this run: refused (parked)." >&2
+            exit 1
+          fi
+        fi
         if [ "$AUTHOR" = "$BOT_LOGIN" ]; then
           # A task issue of a requirements issue (req-N): authorized as the person in its actor marker
           actor=""
