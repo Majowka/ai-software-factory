@@ -55,4 +55,9 @@ check "a late error with a broken review.json: still a failure" '[ "$(RC_AGY=1 W
 check "a skeleton review (no checked file, no remark) is not published: the next engine reviews" '[ "$(WJ_AGY=skel WR_AGY=1 run agy claude)" = "agy,opencode|opencode|0" ]'
 check "a skeleton review of a complete exit 0 run with no other engine: one more try on the same engine, then it fails" '[ "$(WJ_AGY=skel WR_AGY=1 B_OPENCODE=1 B_CLAUDE=1 run agy claude)" = "agy,agy|agy|1" ]'
 check "a skeleton review is not kept after a late error either" '[ "$(RC_AGY=1 WR_AGY=1 WJ_AGY=skel B_OPENCODE=1 B_CLAUDE=1 run agy claude)" = "agy|agy|1" ]'
+printf '%s\n' 'diff --git a/old.py b/old.py' 'deleted file mode 100644' '--- a/old.py' '+++ /dev/null' '@@ -1 +0,0 @@' '-x' > "$w/pr.diff"
+check "a deletion-only diff: a skeleton review is still empty" '[ "$(WJ_AGY=skel WR_AGY=1 run agy claude)" = "agy,opencode|opencode|0" ]'
+printf '%s\n' 'diff --git a/a.py b/b.py' 'similarity index 100%' 'rename from a.py' 'rename to b.py' > "$w/pr.diff"
+check "a rename-only diff: a skeleton review is still empty" '[ "$(WJ_AGY=skel WR_AGY=1 run agy claude)" = "agy,opencode|opencode|0" ]'
+printf '%s\n' 'diff --git a/a.py b/a.py' '--- a/a.py' '+++ b/a.py' '@@ -1 +1 @@' '-x' '+y' > "$w/pr.diff"
 [ "$fails" -eq 0 ] && echo "all tests passed" || { echo "$fails failed"; exit 1; }
