@@ -378,6 +378,9 @@ def score_key(entry):
     return f"scores/{fin[0:4]}/{fin[5:7]}/{fin[8:10]}/{uid}.json"
 
 
+NO_CALL_STATUS = ("no_transcript", "no_activity")  # score objects written without a judge call
+
+
 def _fetch_entries(log, keys, workers=8):
     """Run-log entries of the keys, downloaded in parallel (one TLS connection each: sequential reads of ~6 days took ~180 s); order kept."""
     def one(k):
@@ -446,7 +449,11 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
             d = (now - dt.timedelta(days=i)).date()
             ks = sl.list_keys(f"scores/{d:%Y}/{d:%m}/{d:%d}/")
             done_keys |= set(ks)
-            today_n += len(ks) if i == 0 else 0  # by the day of `finished` (the key's day), a close upper bound of the calls of today
+            if i == 0:
+                # By the day of `finished` (the key's day), a close bound of the judge calls of today. Only objects of a judged run count:
+                # no_transcript / no_activity cost no call (2026-12-20: 151 of them used up the cap of 150 and every later tick skipped all runs).
+                # An object that cannot be read counts as a call (the safe side of a cost cap).
+                today_n += sum(1 for o in _fetch_entries(sl, ks) if not (isinstance(o, dict) and o.get("status") in NO_CALL_STATUS))
     skip_uids = {k.rsplit("/", 1)[-1].removesuffix(".json") for k in done_keys}
     todo = candidates(log, now, int(env.get("WINDOW_HOURS", 36)), int(env.get("MIN_AGE_MIN", 45)), skip_uids)
     if not dry:
