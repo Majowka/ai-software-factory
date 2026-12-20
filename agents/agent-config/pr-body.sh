@@ -69,7 +69,7 @@ pr_body() {
   pr_body_caution
   if [ "${PR_KEYWORD:-Resolves}" = "Refs" ]; then
     if [ -n "${PR_CRITERIA_GAP:-}" ]; then
-      printf '> [!NOTE]\n> Partial change: acceptance criteria %s of the plan are not answered in the Testing section, so the issue stays open and is not marked done.\n\n' "$PR_CRITERIA_GAP"
+      printf '> [!NOTE]\n> Partial change: acceptance criteria %s are not met according to the self-review, so the issue stays open and is not marked done.\n\n' "$PR_CRITERIA_GAP"
     else
       printf '> [!NOTE]\n> The agent marked this change as partial: it covers only part of the issue, so the issue stays open.\n\n'
     fi

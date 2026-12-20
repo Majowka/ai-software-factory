@@ -25,18 +25,16 @@ pr_meta() {
   echo "pr-meta: title='$PR_TITLE' keyword=$PR_KEYWORD"
 }
 
-# criteria_gap [PLAN] [SUMMARY]: the numbers of the plan's `### Acceptance criteria` that the `### Testing` section of the
-# agent's summary does not answer (a line that starts with "N." / "N)" / "Criterion N"), as "1 3"; empty when all are
-# answered or the plan has no criteria (the check then has nothing to hold the change against)
+# criteria_gap [SELF_REVIEW]: the numbers of the acceptance criteria that the self-review of verify marks NOT met, as "2 4":
+# its `Acceptance criteria:` list has one line per criterion, `- [x] N. ...` when met and `- [ ] N. ...` when not
+# (task-verify-build, point 5). Empty when all are met, or when there is no self-review / no such list (nothing to judge by:
+# matching numbers in the agent's own summary gave 17 false "partial" of 27 on mm, 2026-12-18..20, because agents number
+# their tests, not the criteria)
 criteria_gap() {
-  local plan="${1:-/workspace/out/plan.md}" sum="${2:-/workspace/out/summary.agent.md}" n i testing gap=""
-  [ -s "$plan" ] && [ -s "$sum" ] || return 0
-  n="$(awk '/^### Acceptance criteria/{f=1;next} /^### /{f=0} f && /^[[:space:]]*[0-9]+[.)][[:space:]]/{c++} END{print c+0}' "$plan")"
-  [ "$n" -gt 0 ] || return 0
-  testing="$(awk '/^### Testing/{f=1;next} /^### /{f=0} f' "$sum")"
-  for i in $(seq 1 "$n"); do
-    # "Criterion N", "Acceptance criterion N", "**N.**", "N)", "N:", "N -" (a bare number needs a separator, so "3 files changed" is no answer)
-    printf '%s\n' "$testing" | grep -qiE "^[[:space:]]*[-*]?[[:space:]]*(\\*\\*)?((acceptance[[:space:]]+)?criterion[[:space:]]+#?${i}([^0-9]|$)|#?${i}(\\*\\*)?([.):]|[[:space:]]+[-–]))" || gap="${gap:+$gap }$i"
-  done
-  printf '%s' "$gap"
+  local sr="${1:-/workspace/out/self-review.md}"
+  [ -s "$sr" ] || return 0
+  awk '/^[[:space:]]*Acceptance criteria:/{f=1;next}
+       f && /^[[:space:]]*- \[[ xX]\]/ { if ($0 ~ /^[[:space:]]*- \[ \]/) { t=$0; sub(/^[[:space:]]*- \[ \][[:space:]]*/, "", t); if (match(t, /^[0-9]+/)) printf "%s%s", (n++ ? " " : ""), substr(t, RSTART, RLENGTH); else printf "%s?", (n++ ? " " : "") } next }
+       f && /^[[:space:]]*$/ {next}
+       f {f=0}' "$sr"
 }

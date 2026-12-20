@@ -607,7 +607,7 @@ Waiting for an LLM slot counts against the deadline. Test: `agents/tests/agent-d
 enables auto-merge and posts the summary on the issue. The commit message and the PR title come from
 `.agent-pr.txt`: the agent proposes a Conventional Commits header there (`title: feat(scope): subject`),
 `/config/pr-meta.sh` validates it and falls back to `feat: implement issue #<n>`. When the agent adds
-`scope: partial`, or the plan's `### Acceptance criteria` are not all answered by a numbered line in the summary's `### Testing`
+`scope: partial`, or the self-review of verify marks an acceptance criterion as not met (`- [ ] N.` in its `Acceptance criteria:` list)
 (`criteria_gap` in pr-meta.sh, `CRITERIA_GATE=observe` turns that off), the body says `Refs #<issue>` and carries
 `<!-- factory:partial -->`: the issue stays open and, once the PR merges, the mirror labels it `ai:needs-human` ("częściowo"), not `ai:done`.
 Issues labelled `no-auto-dispatch` start no run on opening (EventListener new-issue). Tooling often adds the label a second after the
