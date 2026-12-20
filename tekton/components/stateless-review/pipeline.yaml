@@ -346,6 +346,8 @@ spec:
 
           echo "=== Cloning ${REPO_FULL_NAME} at ${HEAD} ==="
           # The credential helper calls gh, which has no token in the review step
+          # HOME is on the run workspace: git and gh settings left there by repository code are not read
+          rm -rf -- "$HOME/.gitconfig" "$HOME/.config/git" "$HOME/.config/gh"
           gh auth setup-git
           # Network cut-offs from GitHub ("early EOF", "unexpected disconnect") ended the whole run; stalls abort after 60 s, 3 tries.
           # git_retry is only for `git clone <url> <dir>`: it deletes its last argument between tries. Other git calls use net_retry.
