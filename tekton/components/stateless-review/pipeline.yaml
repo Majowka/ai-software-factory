@@ -258,6 +258,7 @@ spec:
         script: |
           #!/usr/bin/env bash
           set -euo pipefail
+          [ -r /config/gh-retry.sh ] && source /config/gh-retry.sh  # gh retries network faults (fresh nodes, 2026-12-20)
 
           # Results first: a path that ends early leaves "nothing to review", never an empty or stale value
           R_HEAD="$(step.results.head-sha.path)"; R_SKIP="$(step.results.skip.path)"; R_ENGINE="$(step.results.engine.path)"
@@ -585,6 +586,7 @@ spec:
         script: |
           #!/usr/bin/env bash
           set -euo pipefail
+          [ -r /config/gh-retry.sh ] && source /config/gh-retry.sh  # gh retries network faults (fresh nodes, 2026-12-20)
           printf '%s' "${AGENT_ENGINE_FIXED:-}" > "$(step.results.engine.path)"
           if [ "$REVIEW_SKIP" != false ]; then echo "Nothing to do"; exit 0; fi
           # Working directory outside the repository (and without any file of it): no configuration of the pull request
@@ -734,6 +736,7 @@ spec:
           # (an empty file, not a missing one: send-event reads the result in its when)
           : > "$(results.event.path)"; : > "$(results.observe.path)"; : > "$(results.review-result.path)"
           if [ "$(cat "$(steps.step-review.exitCode.path)")" != 0 ]; then echo "The review failed: nothing to publish"; exit 0; fi
+          [ -r /config/gh-retry.sh ] && source /config/gh-retry.sh  # gh retries network faults (fresh nodes, 2026-12-20)
           : > "$REVIEW_OBSERVE_OUT"
           : > "$REVIEW_RESULT_OUT"
           if [ "$REVIEW_SKIP" != false ]; then echo "Nothing to do"; exit 0; fi
@@ -766,8 +769,8 @@ spec:
           export USAGE_OUT_DIR="$W/out"
 
           # Recomputed here: the base from the API, a clean clone at the reviewed commit, the diff and the CI report
-          git_retry() { local n=0 d="${@: -1}"; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || { mkdir -p /workspace/out 2>/dev/null; echo "network: $1 $2" > /workspace/out/net-error 2>/dev/null; return 1; }; echo "git failed (try $n of 3); retrying" >&2; rm -rf "$d"; sleep $((n*10)); done; }
-          net_retry() { local n=0; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || { mkdir -p /workspace/out 2>/dev/null; echo "network: $1 $2" > /workspace/out/net-error 2>/dev/null; return 1; }; sleep $((n*10)); done; }
+          git_retry() { local n=0 d="${@: -1}"; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || { { mkdir -p /workspace/out && echo "network: $1 $2" > /workspace/out/net-error; } 2>/dev/null; return 1; }; echo "git failed (try $n of 3); retrying" >&2; rm -rf "$d"; sleep $((n*10)); done; }
+          net_retry() { local n=0; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || { { mkdir -p /workspace/out && echo "network: $1 $2" > /workspace/out/net-error; } 2>/dev/null; return 1; }; sleep $((n*10)); done; }
           BASE=""
           for _try in 1 2 3; do BASE="$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}" --jq .base.ref)" && [ -n "$BASE" ] && break; BASE=""; sleep $((_try*5)); done
           [ -n "$BASE" ] || { echo "No base branch from the API"; exit 1; }
