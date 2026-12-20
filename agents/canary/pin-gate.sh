@@ -184,14 +184,14 @@ pin_gate_prs() {
     if ! python3 "$RENDER_PY" "$work/render-$n.yaml" "$id" > "$work/bundle-$n.json" 2>"$work/err"; then
       set_status "$sha" failure "$(head -c 130 "$work/err" | tr -d '\n')"; continue
     fi
-    jq -c '.configmaps[]' "$work/bundle-$n.json" | while read -r cm; do printf '%s' "$cm" | k apply -f - >/dev/null || log "cannot apply a ConfigMap of the candidate"; done
+    while read -r cm; do printf '%s' "$cm" | k apply -f - >/dev/null || { log "cannot apply a ConfigMap of the candidate"; ok=1; }; done < <(jq -c '.configmaps[]' "$work/bundle-$n.json")
     local out sum
     out="$(run_matrix "$id" "$(jq -r .agent_image "$work/bundle-$n.json")" "$(jq -r .review_image "$work/bundle-$n.json")" "$(jq -c .sources "$work/bundle-$n.json")" "$ENGINES")"
     sum="$(summarize "$out")"
     jq -c --argjson n "$n" --arg sha "$sha" '{suite: "pin-gate", trigger: "pin", pr: $n, sha: $sha} + .' <<<"$sum"
     if jq -e .ok <<<"$sum" >/dev/null; then set_status "$sha" success "$(status_text "$sum")"
     elif [ "$(jq -r '.n_fail' <<<"$sum")" = 0 ]; then set_status "$sha" error "$(status_text "$sum")"
-    else set_status "$sha" failure "$(status_text "$sum")"; ok=1; fi
+    else set_status "$sha" failure "$(status_text "$sum")"; fi  # a red matrix is a result (status + log), not a Job failure
     cleanup_id "$id"
   done < <(jq -r '.[] | "\(.number) \(.sha)"' <<<"$prs")
   return $ok
@@ -221,11 +221,11 @@ engine_return() {
     out="$(run_matrix "live-$eng" "$live_image" "${rimage:-$live_image}" "$sources" "$eng")"
     sum="$(summarize "$out")"
     jq -c --arg e "$eng" '{suite: "pin-gate", trigger: "engine-return", engine: $e} + .' <<<"$sum"
-    jq -e .ok <<<"$sum" >/dev/null || [ "$(jq -r .n_fail <<<"$sum")" = 0 ] || rc=1
+    # red cells are reported by the log line above (alert factory-pin-gate-failed), not by the Job's exit code
     # marked as tested only when at least one cell really ran (a matrix of skips or of Jobs that could not be created is tried again)
     if [ "$(jq -r '.n_ok + .n_fail' <<<"$sum")" -gt 0 ] && ! jq -e '.failed | map(test("cannot create the Job")) | any' <<<"$sum" >/dev/null; then
       k create configmap "$STATE_CM" --dry-run=client -o yaml 2>/dev/null | k apply -f - >/dev/null 2>&1
-      k patch configmap "$STATE_CM" --type merge -p "$(jq -cn --arg k "$name" --arg v "$until" '{data: {($k): $v}}')" >/dev/null 2>&1 || log "state not written"
+      k patch configmap "$STATE_CM" --type merge -p "$(jq -cn --arg k "$name" --arg v "$until" '{data: {($k): $v}}')" >/dev/null 2>&1 || { log "state not written"; rc=1; }
     fi
   done < <(jq -r '.items[] | select(.metadata.name | startswith("llm-block-")) | "\(.metadata.name) \(.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0)"' "$work/leases-now.json")
   return $rc
