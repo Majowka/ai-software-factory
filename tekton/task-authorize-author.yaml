@@ -86,7 +86,7 @@ spec:
         # Hard rule: an issue that carries the opt-out `no-auto-dispatch` starts no run on its own. The trigger filter only
         # sees the labels of the `opened` event; a person's tooling adds them a second later (mm#8446, #8449, #8538, #8541).
         # A person's `ai:queued` (started-by person), `@ai` and lifting the label stay valid.
-        if [ "$STARTED_BY" = webhook ] && [[ "$ISSUE" =~ ^[0-9]+$ ]]; then
+        if [ "${STARTED_BY:-person}" = webhook ] && [[ "$ISSUE" =~ ^[0-9]+$ ]]; then
           GH_TOKEN="$(bash /config/gh-app-token.sh)"; export GH_TOKEN
           if gh api "repos/${REPO_FULL_NAME}/issues/${ISSUE}" --jq '.labels[].name' 2>/dev/null | grep -qx 'no-auto-dispatch'; then
             echo "Issue ${REPO_FULL_NAME}#${ISSUE} carries no-auto-dispatch and no person started this run: refused (parked)." >&2
