@@ -123,7 +123,7 @@ if ni:
     pl = open(os.path.join(root, "tekton/pipeline-issue-agent.yaml")).read()
     check("issue-agent: started-by param goes to authorize", "name: started-by" in pl and "value: $(params.started-by)" in pl)
     au = open(os.path.join(root, "tekton/task-authorize-author.yaml")).read()
-    check("authorize-author: webhook run of a no-auto-dispatch issue is refused", 'STARTED_BY:-person}" = webhook' in au and "grep -qx 'no-auto-dispatch'" in au)
+    check("authorize-author: webhook run of a no-auto-dispatch issue is refused", 'STARTED_BY:-person}" = webhook' in au and "grep -qx 'no-auto-dispatch'" in au and "Could not read the labels" in au)
     check("authorize-author: other pipelines default to person (no check)", "default: person" in au)
     inp = open(os.path.join(root, "agents/reconcile/input.sh")).read()
     check("input.sh: a person's ai:queued run is started-by person", '"started-by": "person"' in inp)

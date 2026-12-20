@@ -88,8 +88,14 @@ spec:
         # A person's `ai:queued` (started-by person), `@ai` and lifting the label stay valid.
         if [ "${STARTED_BY:-person}" = webhook ] && [[ "$ISSUE" =~ ^[0-9]+$ ]]; then
           GH_TOKEN="$(bash /config/gh-app-token.sh)"; export GH_TOKEN
-          if gh api "repos/${REPO_FULL_NAME}/issues/${ISSUE}" --jq '.labels[].name' 2>/dev/null | grep -qx 'no-auto-dispatch'; then
-            echo "Issue ${REPO_FULL_NAME}#${ISSUE} carries no-auto-dispatch and no person started this run: refused (parked)." >&2
+          # Fail closed: when the labels cannot be read the rule cannot be checked, so the run is refused too (a person
+          # starts it with ai:queued or @ai; a refusal parks the issue as ai:backlog)
+          if ! labels="$(gh api "repos/${REPO_FULL_NAME}/issues/${ISSUE}" --jq '.labels[].name')"; then
+            echo "Could not read the labels of ${REPO_FULL_NAME}#${ISSUE}: refused (the no-auto-dispatch rule cannot be checked)." >&2
+            exit 1
+          fi
+          if printf '%s\n' "$labels" | grep -qx 'no-auto-dispatch'; then
+            echo "Issue ${REPO_FULL_NAME}#${ISSUE} carries no-auto-dispatch and no person started this run: refused (parked). A person starts it with ai:queued or @ai." >&2
             exit 1
           fi
         fi

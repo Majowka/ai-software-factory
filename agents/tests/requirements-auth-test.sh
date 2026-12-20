@@ -110,9 +110,9 @@ create() { # actor
 [ "$(create outsider)" != 0 ] && [ ! -f "$w/created.md" ] && ok "create-issues: an actor without write creates no issue" || bad "create by outsider"
 
 # ------------------------------------------------------------------ authorize-author
-authorize() { # author issue
+authorize() { # author issue [started-by]
   : > "$w/gh.log"; rm -f "$w/actor.result"
-  ( export REPO_FULL_NAME=o/r AUTHOR="$1" BOT_LOGIN='klaudiuszai[bot]' ISSUE="$2" ALLOWED_BOTS='renovate[bot]'
+  ( export REPO_FULL_NAME=o/r AUTHOR="$1" BOT_LOGIN='klaudiuszai[bot]' ISSUE="$2" ALLOWED_BOTS='renovate[bot]' STARTED_BY="${3:-person}"
     bash -c "source '$w/bin-gh'; $(cat "$w/authorize.run.sh")" > "$w/auth.log" 2>&1 ); echo "$? $(cat "$w/actor.result" 2>/dev/null)"
 }
 jq -n '{user: {login: "klaudiuszai[bot]"}, body: "<!-- requirements:2:one -->\n<!-- ai-factory:actor {\"actor\":\"kamcio2603\",\"from\":\"o/r#2\"} -->\n\nB"}' > "$w/gh/issue-77.json"
@@ -128,6 +128,15 @@ jq -n '{user: {login: "klaudiuszai[bot]"}, body: "plain"}' > "$w/gh/issue-80.jso
 [ "$(authorize 'renovate[bot]' "")" = "0 renovate[bot]" ] && ok "authorize: renovate[bot] is allowed" || bad "authorize renovate: $(cat "$w/auth.log")"
 [ "$(authorize 'dependabot[bot]' "" | cut -d' ' -f1)" != 0 ] && ok "authorize: other bots stay rejected" || bad "authorize dependabot"
 [ "$(authorize kamcio2603 "")" = "0 kamcio2603" ] && ok "authorize: a person with write as before" || bad "authorize person: $(cat "$w/auth.log")"
+# no-auto-dispatch: a run that started by itself (webhook) is refused when the issue carries the label NOW; a person's start
+# (ai:queued) and an issue without it pass; unreadable labels refuse (fail closed)
+echo '{"user": {"login": "kamcio2603"}, "body": "x", "labels": [{"name": "bug"}, {"name": "no-auto-dispatch"}]}' > "$w/gh/issue-91.json"
+echo '{"user": {"login": "kamcio2603"}, "body": "x", "labels": [{"name": "bug"}]}' > "$w/gh/issue-92.json"
+echo '{"user": {"login": "kamcio2603"}, "body": "x"}' > "$w/gh/issue-93.json"
+[ "$(authorize kamcio2603 91 webhook | cut -d' ' -f1)" != 0 ] && grep -q "no-auto-dispatch" "$w/auth.log" && ok "authorize: a webhook run of an issue with no-auto-dispatch is refused" || bad "authorize 91 webhook: $(cat "$w/auth.log")"
+[ "$(authorize kamcio2603 91 person)" = "0 kamcio2603" ] && ok "authorize: a person's start (ai:queued) of an issue with no-auto-dispatch passes" || bad "authorize 91 person: $(cat "$w/auth.log")"
+[ "$(authorize kamcio2603 92 webhook)" = "0 kamcio2603" ] && ok "authorize: a webhook run of an issue without the label passes" || bad "authorize 92 webhook: $(cat "$w/auth.log")"
+[ "$(authorize kamcio2603 93 webhook | cut -d' ' -f1)" != 0 ] && grep -q "Could not read the labels" "$w/auth.log" && ok "authorize: unreadable labels refuse a webhook run (fail closed)" || bad "authorize 93 webhook: $(cat "$w/auth.log")"
 
 # ------------------------------------------------------------------ req_open_prs: a closed task with an open pull request
 prs='[{"number":7267,"headRefName":"issue-91-cancel-lock","body":"x"},{"number":7300,"headRefName":"other","body":"Closes #92."},{"number":7301,"headRefName":"other","body":"Refs #910 and org/repo#91"},{"number":7302,"headRefName":"issue-9-x","body":""}]'
