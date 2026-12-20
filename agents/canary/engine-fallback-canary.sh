@@ -122,8 +122,8 @@ for blocked in "${SCENARIOS[@]}"; do
   case "$eng" in
     default) want="$(ef_starts 99 "${MAX_ACTIVE:-6}" "${REVIEW_LANE:-0}")"; [ "$nstarted" = "$want" ] || bad="expected $want starts, got $nstarted ($started)" ;;
     none) { [ "$nstarted" = 0 ] && grep -q "LLM: opencode used up, no usable fallback" "$work/out.log"; } || bad="expected nothing to start with a logged reason, started: ${started:-none}" ;;
-    opencode-free) { [ "$started" = "pr-comment-agent-sim-fix " ] && grep -q "on opencode-free: at most $cap slots in use (only fix and ci-fix runs on pull requests" "$work/out.log"; } \
-      || bad="expected only the fix run on a pull request of $free_repo on opencode-free (issue runs need a plan), started: ${started:-none}; $(grep -E 'LLM' "$work/out.log" | tail -n1)" ;;
+    opencode-free) { [ "$nstarted" = 2 ] && [[ "$started" == *"pr-comment-agent-sim-fix "* && "$started" == *"issue-agent-sim-code "* ]] && grep -q "on opencode-free: at most $cap slots in use (fix and ci-fix runs on pull requests" "$work/out.log"; } \
+      || bad="expected the fix run and the issue run of $free_repo on opencode-free (no plan), not the other repository or the review, started: ${started:-none}; $(grep -E 'LLM' "$work/out.log" | tail -n1)" ;;
     *) want="$(ef_starts "$cap" "${MAX_ACTIVE:-6}" "${REVIEW_LANE:-0}")"
        { [ "$nstarted" = "$want" ] && grep -q "on $eng: at most $cap slots in use" "$work/out.log"; } || bad="expected $want start(s) on $eng, got $nstarted; $(grep -E 'LLM' "$work/out.log" | tail -n1)" ;;
   esac
