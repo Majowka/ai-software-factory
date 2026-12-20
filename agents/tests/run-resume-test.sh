@@ -47,6 +47,8 @@ expect evicted "eviction message"
 expect evicted "pod gone"
 { ftr fetch-skills TaskRunImagePullFailed 'the step "fetch" in TaskRun "x" failed to pull the image'; } | items
 expect image-pull "image pull"
+{ ftr load-factory-config CreateContainerConfigError 'secret "github-app" not found'; } | items
+expect pod-start "CreateContainerConfigError"
 { ftr implement-and-create-pr Failed '"step-agent" exited with code 1'; ftr report-failure Failed 'evicted'; } | items
 printf '%s\n' '{"task":"plan","rc":0}' '{"task":"implement","rc":0,"transient":"provider"}' > "$w/out/agent-tasks.jsonl"
 expect provider "last agent task answered almost nothing on a provider error"

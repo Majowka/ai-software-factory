@@ -14,6 +14,7 @@ resume_class() {
       elif any($failed[]; ($pods[.pod] // {}) | (.reason == "Evicted" or .reason == "Preempting" or (.disruption // "") != "" or (.gone // false) or (.deleted // false))) then "evicted"
       elif any($failed[]; .text | test("evict|low on resource|DiskPressure|NodeLost|NodeShutdown|node .*not ready|preempt|pods? \"[^\"]*\" not found"; "i")) then "evicted"
       elif any($failed[]; .text | test("ImagePull|pull image|ErrImage"; "i")) then "image-pull"
+      elif any($failed[]; .text | test("CreateContainerConfigError|CreateContainerError|RunContainerError|couldn.t find key|configmap \"[^\"]*\" not found|secret \"[^\"]*\" not found"; "i")) then "pod-start"
       elif any($failed[]; .k137) then "oom"
       else "" end' "$1" 2>/dev/null)"
   [ "$c" = none ] && return 0
@@ -108,6 +109,7 @@ resume_reason() {
   case "$1" in
     evicted) echo "the pod was evicted or its node went away" ;;
     image-pull) echo "the agent image could not be pulled" ;;
+    pod-start) echo "the pod could not start its container (CreateContainerConfigError: a Secret, ConfigMap or key was not available on the node yet)" ;;
     rate-limit) echo "the model provider kept answering with its rate limit" ;;
     quota) echo "the model provider's usage limit is used up" ;;
     auth) echo "the model provider refused the factory's login (HTTP 401), not a usage limit" ;;
