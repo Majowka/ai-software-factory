@@ -15,7 +15,7 @@ pr_meta() {
     PR_TITLE="$1"
   fi
   # A full change resolves the issue (`Resolves #N`); only a change the agent calls partial, or whose acceptance criteria are
-  # not all accounted for in the summary (criteria_gap, a rule of code, not of the prompt), says `Refs #N` and never closes it
+  # are marked not met by the self-review of verify (criteria_gap, a rule of code, not of the prompt), says `Refs #N` and never closes it
   PR_CRITERIA_GAP=""
   case "$scope" in partial*) PR_KEYWORD="Refs" ;; *) PR_KEYWORD="Resolves" ;; esac
   if [ "$PR_KEYWORD" = "Resolves" ] && [ "${CRITERIA_GATE:-enforce}" = "enforce" ]; then
@@ -33,8 +33,8 @@ pr_meta() {
 criteria_gap() {
   local sr="${1:-/workspace/out/self-review.md}"
   [ -s "$sr" ] || return 0
-  # heading forms: "Acceptance criteria:", "### Acceptance criteria:", "**Acceptance criteria:**"; bullets "- [ ]" or "* [ ]"
-  awk '/^[[:space:]#*]*Acceptance criteria:?[[:space:]*]*$/{f=1;next}
+  # heading forms (any case): "Acceptance criteria:", "### Acceptance Criteria:", "**Acceptance criteria**:", "**Acceptance criteria:**"; bullets "- [ ]" or "* [ ]"
+  awk 'tolower($0) ~ /^[[:space:]#*]*acceptance criteria[[:space:]*]*:?[[:space:]*]*$/{f=1;next}
        f && /^[[:space:]]*[-*][[:space:]]+\[[ xX]\]/ { if ($0 ~ /^[[:space:]]*[-*][[:space:]]+\[ \]/) { t=$0; sub(/^[[:space:]]*[-*][[:space:]]+\[ \][[:space:]]*/, "", t); if (match(t, /^[0-9]+/)) printf "%s%s", (n++ ? " " : ""), substr(t, RSTART, RLENGTH); else printf "%s?", (n++ ? " " : "") } next }
        f && /^[[:space:]]*$/ {next}
        f {f=0}' "$sr"
