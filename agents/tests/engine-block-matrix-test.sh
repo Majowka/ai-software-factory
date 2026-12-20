@@ -205,7 +205,7 @@ rm -f "$D/leases/llm-block-opencode-free-198-51-100-"*.json
 # so their runs are pinned to a free egress IP too (2026-12-20: they carried no annotation and landed on used-up IPs); a repository outside
 # FREE_DEFAULT_REPOS and a review keep the plain start patch that changes only the status
 set_blocks claude; dispatch
-save_patch "$D/patch-pr-comment-agent-run-fix.json" normal
+save_patch "$D/patch-issue-agent-run-other.json" normal   # a run that is not pinned: the plain status-only start patch
 for r in pr-comment-agent-run-fix issue-agent-run-code; do
   [ "$(jq -r '.spec.taskRunTemplate.podTemplate.env[0].name' "$D/patch-$r.json" 2>/dev/null)" = OPENCODE_FREE_EXPECTED_EGRESS_IP ] \
     && grep -q "started $r .*via OpenCode Free egress 198.51.100" "$D/out.log" \
