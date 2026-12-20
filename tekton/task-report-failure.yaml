@@ -139,7 +139,15 @@ spec:
         attempt="$(jq -r '[.items[].metadata.labels["ai-factory/resume-attempt"] // empty] | first // "0"' /tmp/taskruns.json)"
         pipeline="$(jq -r '[.items[].metadata.labels["tekton.dev/pipeline"] // empty] | first // ""' /tmp/taskruns.json)"
         quota="$(jq -r '[.items[].metadata.labels["ai-factory/resume-quota"] // empty] | first // "0"' /tmp/taskruns.json)"
-        plan="$(resume_plan "$class" "$attempt" "$pipeline" "$(resume_retry_after "$OUT")" "$quota")"
+        insn="$(jq -r '[.items[].metadata.labels["ai-factory/resume-instant"] // empty] | first // "0"' /tmp/taskruns.json)"
+        # An instant failure: this run was itself a resume and ended on a used-up limit within RUN_RESUME_INSTANT_SECONDS of its start,
+        # because no engine could take it. That is a wait, not a try (resume_plan: not counted) and not news (no comment, below)
+        inst=0
+        if [ "$class" = quota ] && [ "${attempt:-0}" -gt 0 ] 2>/dev/null; then
+          ran_s="$(jq -r --argjson now "$(date +%s)" '[.items[] | select(.metadata.labels["tekton.dev/pipelineTask"] != "report-failure") | .status.startTime // empty | fromdateiso8601] | if length == 0 then -1 else ($now - min) end' /tmp/taskruns.json 2>/dev/null || echo -1)"
+          if [ "${ran_s:--1}" -ge 0 ] && [ "$ran_s" -lt "${RUN_RESUME_INSTANT_SECONDS:-300}" ]; then inst=1; fi
+        fi
+        plan="$(resume_plan "$class" "$attempt" "$pipeline" "$(resume_retry_after "$OUT")" "$quota" "$inst" "$insn")"
         printf '%s' "$plan" > "$(results.resume.path)"
         echo "Failure class: ${class:-none}, resume decision: ${plan}"
 
@@ -150,6 +158,12 @@ spec:
         if [ "$(gh api "repos/${REPO_FULL_NAME}/issues/${NUMBER}" --jq .state 2>/dev/null)" = closed ]; then
           echo '{}' > "$(results.resume.path)"
           echo "${REPO_FULL_NAME}#${NUMBER} is closed: no failure comment, no resume"; exit 0
+        fi
+
+        # No comment for an instant failure of a resume (it said "will resume" again and again, 29 times on 2026-12-19): the status
+        # comment shows that the task waits for a limit; the next resume is created by resume.sh when an engine can take it
+        if [ "$(jq -r '.instant // false' <<<"$plan")" = true ]; then
+          echo "Instant failure of a resume (limit, ${ran_s}s after its start): no failure comment, not counted (resume-instant ${insn})"; exit 0
         fi
 
         logs="Pipeline run \`${PIPELINERUN}\` in namespace \`${PIPELINERUN_NAMESPACE}\`. Logs: the status comment on this issue links the pod logs in Grafana when the factory has a logs URL configured (kept longer than the run); while the run is kept: \`tkn pipelinerun logs ${PIPELINERUN} -n ${PIPELINERUN_NAMESPACE}\`"

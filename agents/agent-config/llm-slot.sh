@@ -239,7 +239,20 @@ llm_slot_release() {
 
 # llm_block_until <engine>: epoch seconds until which the engine's usage limit is used up (Lease llm-block-<engine>,
 # annotation ai-factory/until), 0 when it is not or the API cannot be read (fail-open)
+# agy has two independent usage pools, each with its own Lease (llm-block-agy-gemini, llm-block-agy-claude, agent-run.sh run_agy):
+# "agy" is blocked when its own Lease is (no login) or when BOTH pool Leases are (later of the earliest ends).
 llm_block_until() {
+  local a g c m
+  if [ "$1" = agy ]; then
+    a="$(_llm_block_until_lease agy)"; g="$(_llm_block_until_lease agy-gemini)"; c="$(_llm_block_until_lease agy-claude)"
+    m="$g"; [ "${c:-0}" -lt "${m:-0}" ] && m="$c"
+    [ "${m:-0}" -gt "${a:-0}" ] && a="$m"
+    echo "${a:-0}"
+  else
+    _llm_block_until_lease "$1"
+  fi
+}
+_llm_block_until_lease() {
   local out code u=0 l n notes_out ns
   [ -r "$_llm_sa/token" ] && command -v jq >/dev/null || { cat "${TMPDIR:-/tmp}/llm-block-$1" 2>/dev/null || echo 0; return 0; }
   ns="$(cat "$_llm_sa/namespace" 2>/dev/null || true)"

@@ -19,6 +19,7 @@
 # REVIEW_MAX_PER_DAY (3) start per REVIEW_WINDOW_SECONDS (24 h) per pull request, counted in annotation ai-factory/review-starts of the
 # Lease of the pull request when they start (a run over the limit is deleted; observe only logs). `@ai review` by a person is counted but never refused or superseded;
 # so is the factory's review of a push from a person's `@ai fix` (annotation ai-factory/review-for: person-fix), which a newer factory review may still supersede.
+# A waiting `@ai fix`, ci-fix or conflict run takes precedence over an automatic review of the same pull request or task: the waiting review is deleted, the active one cancelled (trace "preempted").
 # Used-up usage limits (Lease llm-block-<engine>): while the default engine (routing.env) is blocked, at most
 # LLM_SLOTS_<LLM_QUOTA_FALLBACK> runs are active; with no usable fallback nothing starts. A run takes its task only when
 # it starts, so a run that waits for an engine holds no task.
@@ -184,10 +185,10 @@ spec:
             }
             # order_plan: the lines of the plan ("<run> <task> <rev> [aged]", from stdin) in the order they start. One explicit
             # priority per line (lower starts first), the plan order (oldest first) inside a priority; agents/tests/order-plan-test.sh
-            # holds the table. 0 aged pull request run, 1 other aged run, 2 pull request run, 3 new claim, 4 automatic review (A:<pr>).
+            # holds the table. 0 aged run (any kind, oldest first: a steady flow of pull request runs or reviews must not starve an older issue run), 2 pull request run, 3 new claim, 4 automatic review (A:<pr>).
             order_plan() {
               awk '{ p = 4
-                if ($0 ~ / aged$/) p = ($1 ~ /^pr-/) ? 0 : 1
+                if ($0 ~ / aged$/) p = 0
                 else if ($0 !~ / A:/) p = ($1 ~ /^pr-/) ? 2 : 3
                 print p, NR, $0 }' | sort -n -k1,1 -k2,2 | cut -d' ' -f3-
             }
@@ -205,6 +206,18 @@ spec:
                 echo "run-dispatcher heartbeat active=${active:-0} max=${MAX_ACTIVE} waiting=${waiting:-0} startable=$(( ${waiting:-0} - ${held:-0} - ${mapwait:-0} )) oldest_waiting_s=${oldest_waiting:-0} gate=${gate:-none} llm_gated=$([ "${llm_cap:-}" = 0 ] && echo 1 || echo 0) llm_fallback=$([ -n "${llm_why:-}" ] && [ "${llm_cap:-}" != 0 ] && echo 1 || echo 0) round=${round}"
               fi
               if [ $(( $(date +%s) - usage_at )) -ge "${USAGE_POLL_SECONDS:-300}" ]; then usage_at="$(date +%s)"; check_opencode_usage; fi
+              # A run deleted for the egress re-creation whose creation failed (API down): created again here (file written below), until it exists
+              for _f in /tmp/recreate/*.json; do
+                [ -e "$_f" ] || continue
+                _n="$(basename "$_f" .json)"
+                _c="$(api GET "${runs_path}/${_n}" /tmp/run-check.json)"
+                if [ "$_c" = 200 ]; then rm -f "$_f"
+                elif [ "$_c" = 404 ]; then
+                  _c="$(api POST "${runs_path}" /tmp/create.json -H 'Content-Type: application/json' --data "$(cat "$_f")")"
+                  if [ "$_c" = 201 ] || [ "$_c" = 409 ]; then rm -f "$_f"; echo "$(date -u +%FT%TZ) ${_n}: created again after a failed re-creation (HTTP ${_c})" >&2
+                  else echo "$(date -u +%FT%TZ) ${_n}: still cannot create it again (HTTP ${_c})" >&2; fi
+                fi
+              done
               # Only what is needed from each run (a run carries its whole pipeline spec), read in pages
               : > /tmp/runs.jsonl; cont=""; ok=1
               while :; do
@@ -230,6 +243,7 @@ spec:
                   bare_implement: (.spec.pipelineRef.name == "issue-comment-agent" and ($p["approved-plan"] // "") == ""
                     and ($p["comment-body"] // "" | tostring | test("^\\s*@ai\\s+implement\\s*$"; "i"))),
                   repo: ($p["repo-full-name"] // ""),
+                  pipe: (.spec.pipelineRef.name // ""),
                   review: (if .spec.pipelineRef.name == "pr-review-agent" and ($p["pr-number"] // "") != ""
                     then "\($p["repo-full-name"])#\($p["pr-number"])" else null end),
                   auto: ((($p.mode // "comment") == "auto") or (($p.mode // "comment") == "observe")),
@@ -313,7 +327,7 @@ spec:
                   | select($by != null and $by.name != $r.name)
                   | "\(if $r.pending then "delete" else "cancel" end) \($r.name) \($by.name) \($r.review)"' \
                   /tmp/runs.jsonl > /tmp/supersede.txt
-                : > /tmp/gone.txt
+                : > /tmp/gone.txt; : > /tmp/handled.txt
                 while read -r verb run newer rkey; do
                   # Not while the newer run would be dropped by the limit: the older review is then the only one the pull request gets
                   if [ "$verb" = cancel ]; then
@@ -329,16 +343,47 @@ spec:
                   fi
                   if [ "$verb" = delete ]; then
                     code="$(api DELETE "${runs_path}/${run}" /tmp/delete.json)"
-                    case "$code" in 200|202|404) echo "$run" >> /tmp/gone.txt; echo "$(date -u +%FT%TZ) deleted ${run}: superseded by ${newer} (waiting review of the same pull request ${rkey}, HTTP ${code})"
+                    case "$code" in 200|202|404) echo "$run" >> /tmp/gone.txt; echo "$run" >> /tmp/handled.txt; echo "$(date -u +%FT%TZ) deleted ${run}: superseded by ${newer} (waiting review of the same pull request ${rkey}, HTTP ${code})"
                         task_review_note "$rkey" "$run" superseded "$newer" || task_review_note "$rkey" "$run" superseded "$newer" || echo "could not note the dropped review ${run} on the Lease of ${rkey}" >&2 ;;
                       *) echo "$run" >> /tmp/gone.txt; echo "could not delete ${run} (HTTP ${code}), it is not started and the delete is tried again: $(jq -r '.message // .' /tmp/delete.json 2>/dev/null)" >&2 ;; esac
                   else
                     code="$(api PATCH "${runs_path}/${run}" /tmp/cancel.json -H 'Content-Type: application/merge-patch+json' --data '{"spec":{"status":"CancelledRunFinally"}}')"
-                    if [ "$code" = 200 ]; then echo "$(date -u +%FT%TZ) cancelled ${run}: superseded by ${newer} (active review of the same pull request ${rkey})"
+                    if [ "$code" = 200 ]; then echo "$run" >> /tmp/handled.txt; echo "$(date -u +%FT%TZ) cancelled ${run}: superseded by ${newer} (active review of the same pull request ${rkey})"
                       task_review_note "$rkey" "$run" cancelled "$newer" || task_review_note "$rkey" "$run" cancelled "$newer" || echo "could not note the cancelled review ${run} on the Lease of ${rkey}" >&2
                     else echo "could not cancel ${run} (HTTP ${code}): $(jq -r '.message // .' /tmp/cancel.json 2>/dev/null)" >&2; fi
                   fi
                 done < /tmp/supersede.txt
+                # A request of a person or the CI sweep (`@ai fix`, ci-fix, a conflict run: a pr-comment-agent run that is not a plain comment)
+                # takes precedence over an automatic review of the same pull request or task (mode auto or observe): the fix pushes a new
+                # head, so that review is stale anyway, and it would hold the task Lease (one run per task) while the fix waits
+                # (mm PR 8307, 2026-12-19: 20 min Pending). A waiting review is deleted, an active one cancelled (never resumed). `@ai review` by
+                # a person (not auto) is never touched; one the supersede pass just handled (/tmp/handled.txt) is skipped. Observe logs once, off does nothing.
+                jq -rs --rawfile h /tmp/handled.txt '($h | split("\n")) as $handled
+                  | [.[] | select(.pending and (.done | not) and (.cancelling | not) and .pr != null and .fold != "comment")] as $fix
+                  | .[] | select(.review != null and .auto and (.done | not) and (.cancelling | not) and (.name as $n | $handled | index($n) | not)) | . as $rv
+                  | ($fix | map(select(.pr == $rv.review or (.task != null and .task != "?" and .task == $rv.task))) | first) as $by
+                  | select($by != null) | "\(if $rv.pending then "delete" else "cancel" end) \($rv.name) \($by.name) \($rv.review)"' \
+                  /tmp/runs.jsonl > /tmp/preempt.txt
+                while read -r verb run newer rkey; do
+                  [ -n "$run" ] || continue
+                  if [ "$rvmode" != enforce ]; then
+                    grep -qxF "$run" /tmp/review-observed.txt 2>/dev/null && continue
+                    echo "$run" >> /tmp/review-observed.txt
+                    echo "$(date -u +%FT%TZ) observe: would ${verb} ${run} (a request of a person or ci-fix, ${newer}, takes precedence over the automatic review of the same pull request)"
+                    continue
+                  fi
+                  if [ "$verb" = delete ]; then
+                    code="$(api DELETE "${runs_path}/${run}" /tmp/delete.json)"
+                    case "$code" in 200|202|404) echo "$run" >> /tmp/gone.txt; echo "$(date -u +%FT%TZ) deleted ${run}: ${newer} (a request of a person or ci-fix) takes precedence over the waiting automatic review of ${rkey} (HTTP ${code})"
+                        task_review_note "$rkey" "$run" preempted "$newer" || echo "could not note the dropped review ${run} on the Lease of ${rkey}" >&2 ;;
+                      *) echo "could not delete ${run} (HTTP ${code}), tried again: $(jq -r '.message // .' /tmp/delete.json 2>/dev/null)" >&2 ;; esac
+                  else
+                    code="$(api PATCH "${runs_path}/${run}" /tmp/cancel.json -H 'Content-Type: application/merge-patch+json' --data '{"spec":{"status":"CancelledRunFinally"}}')"
+                    if [ "$code" = 200 ]; then echo "$(date -u +%FT%TZ) cancelled ${run}: ${newer} (a request of a person or ci-fix) takes precedence over the active automatic review of ${rkey}"
+                      task_review_note "$rkey" "$run" preempted "$newer" || echo "could not note the cancelled review ${run} on the Lease of ${rkey}" >&2
+                    else echo "could not cancel ${run} (HTTP ${code}): $(jq -r '.message // .' /tmp/cancel.json 2>/dev/null)" >&2; fi
+                  fi
+                done < /tmp/preempt.txt
                 if [ -s /tmp/gone.txt ]; then
                   jq -c --rawfile g /tmp/gone.txt '($g | split("\n")) as $gone | select(.name as $n | $gone | index($n) | not)' /tmp/runs.jsonl > /tmp/runs.tmp && mv /tmp/runs.tmp /tmp/runs.jsonl
                 fi
@@ -349,7 +394,8 @@ spec:
               # the primary fallback is also blocked), so at most LLM_SLOTS_<ENGINE> runs are active; no usable fallback
               # (none, or all blocked): nothing starts. A blocked Claude needs no gate (it falls back to OpenCode by itself).
               # The rest waits in the queue.
-              llm_cap=""; llm_why=""; llm_engine=""; llm_known=0
+              llm_cap=""; llm_why=""; llm_engine=""; llm_known=0; free_only=0
+              free_repos="$(sed -n 's/^FREE_DEFAULT_REPOS=["'"'"']\{0,1\}\([^"'"'"']*\).*/\1/p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1 | tr ',' ' ')"
               llm_code="$(api GET "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases?labelSelector=ai-factory%2Fllm-block" /tmp/llmblock.json)"
               notes_code="$(api GET "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases?labelSelector=ai-factory%2Frun-note%3Dtrue" /tmp/egress-notes.json)"
               if [ "$notes_code" != 200 ] || ! jq -e '.items | type == "array"' /tmp/egress-notes.json >/dev/null 2>&1; then
@@ -360,6 +406,8 @@ spec:
                 llm_known=1
                 blocked=" $(jq -r --argjson now "$(date +%s)" '[.items[] | select((.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0) > $now)
                   | .metadata.labels["ai-factory/llm-block"] // empty] | unique | join(" ")' /tmp/llmblock.json 2>/dev/null) "
+                # agy has two independent pools (Leases llm-block-agy-gemini / llm-block-agy-claude): agy counts as blocked only when both are
+                [[ "$blocked" == *" agy-gemini "* && "$blocked" == *" agy-claude "* && "$blocked" != *" agy "* ]] && blocked="${blocked}agy "
                 def_engine="$(sed -n 's/^AGENT_ENGINE_DEFAULT=//p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"; def_engine="${def_engine:-opencode}"
                 fallback="$(sed -n 's/^LLM_QUOTA_FALLBACK=//p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"; fallback="${fallback:-none}"
                 last_resort="$(sed -n 's/^LLM_LAST_RESORT=//p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"; last_resort="${last_resort:-none}"
@@ -373,12 +421,27 @@ spec:
                   elif [ "$last_resort" != none ] && [ "$last_resort" != "$def_engine" ] && [[ "$blocked" != *" ${last_resort} "* ]]; then
                     use_fb="$last_resort"
                   fi
+                  if [ -z "$use_fb" ] && [ "$(sed -n 's/^LLM_FREE_LAST_RESORT=//p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)" != off ] \
+                    && [[ "$blocked" != *" opencode-free "* ]]; then
+                    # Every engine is used up: OpenCode free (DeepSeek, implement/fix/ci-fix only, Lease llm-block-opencode-free and
+                    # its own slots) still takes the runs that need no plan or review engine (free_only below); the rest waits.
+                    # 2026-12-19: 25 runs waited from 17:14Z although the free model was available.
+                    fslots="$(sed -n 's/^LLM_SLOTS_OPENCODE_FREE=//p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"
+                    if [ "${fslots:-0}" -gt 0 ] 2>/dev/null; then
+                      if [ -r /egress/routes.json ] && ! free_egress_select /tmp/llmblock.json /tmp/egress-notes.json /tmp/runs.jsonl '{}' >/dev/null 2>&1; then
+                        echo "$(date -u +%FT%TZ) LLM: opencode-free has no free egress route (every IP blocked)" >&2
+                      else
+                        use_fb=opencode-free; free_only=1
+                      fi
+                    fi
+                  fi
                   if [ -z "$use_fb" ]; then
                     llm_cap=0; llm_why="${def_engine} used up, no usable fallback"
                   else
                     slots="$(sed -n "s/^LLM_SLOTS_$(printf '%s' "$use_fb" | tr '[:lower:]-' '[:upper:]_')=//p" "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"
                     llm_cap="${slots:-3}"; [ "$llm_cap" -gt 0 ] 2>/dev/null || llm_cap="$MAX_ACTIVE"
                     llm_why="${def_engine} used up, on ${use_fb}: at most ${llm_cap} slots in use"
+                    [ "$free_only" != 1 ] || llm_why="${llm_why} (only fix and ci-fix runs on pull requests; issue runs (they need a plan), review and triage wait)"
                     llm_engine="$use_fb"
                   fi
                 fi
@@ -395,7 +458,7 @@ spec:
               # creation; a newer push replaces it meanwhile) and while no engine can take it ($llm_cap 0: the default engine
               # used up with no usable fallback), and starts last. On the fallback it starts within its slots (LLM_SLOTS_<FALLBACK>).
               llm_yield=""; [ "$llm_cap" != 0 ] || llm_yield="$llm_why"
-              jq -rs --slurpfile closed /tmp/closed.json --arg mode "$lmode" --arg rvmode "$rvmode" --arg yield "$llm_yield" \
+              jq -rs --slurpfile closed /tmp/closed.json --arg mode "$lmode" --arg rvmode "$rvmode" --arg yield "$llm_yield" --argjson freeonly "$free_only" --arg freerepos " ${free_repos,,} " \
                 --argjson now "$(date +%s)" --argjson deb "${REVIEW_DEBOUNCE_SECONDS:-0}" --argjson aged "${REVIEW_AGED_SECONDS:-600}" \
                 --argjson agedrun "${RUN_AGED_SECONDS:-300}" --argjson qgap "${RESUME_QUOTA_MIN_GAP:-300}" --arg canary "${CANARY_REPO:-Majowka/factory-canary}" --argjson engok "$([ "${llm_known:-0}" = 1 ] && [ "${llm_cap:-}" != 0 ] && echo 1 || echo 0)" '
                 # " aged" (keep it the last field of the plan line): a run that waited RUN_AGED_SECONDS (a push review: REVIEW_AGED_SECONDS), and
@@ -414,6 +477,8 @@ spec:
                 # not before RESUME_QUOTA_MIN_GAP (300 s) times its number in the chain (label ai-factory/resume-quota: 5, 10, 15 min ...) after it was created, so a run that fails at once does not start the next one every 2 minutes, 2026-12-17): the not-before is the reset of the engine that failed last (agy, 6 days), another
                 # engine (Claude after its reset, claude-api) may be free long before
                 | [.[] | select(.pending and (.done | not)) | select((.not_before // 0) <= now or ($engok == 1 and ((.quota_resume | not) or ($now - (.created | fromdateiso8601)) >= ($qgap * ([.quota_n, 1] | max)))))
+                    | select($freeonly == 0 or (.review == null and .pipe == "pr-comment-agent"
+                        and ((" \(.repo | ascii_downcase) " as $rp | $freerepos | contains($rp)) or .route_free)))
                     | select($rvmode != "enforce" or (.review != null and .auto | not) or ($yield == "" and ((.low | not) or ($now - (.created | fromdateiso8601)) >= $deb)))
                     | select(.key == null or ($closed[0][.key] // "") == "" or ($closed[0][.key] != "unknown" and .requested > $closed[0][.key]))] | sort_by([($rvmode == "enforce" and .review != null and .low and (($now - (.created | fromdateiso8601)) < $aged)), .created, .name])
                 | reduce .[] as $r ({seen: {}, busy: $busy, out: []};
@@ -520,6 +585,7 @@ spec:
                 fi
                 egress_ip=""; egress_expressions="[]"
                 route_free="$(jq -rs --arg n "$run" '.[] | select(.name == $n) | .route_free' /tmp/runs.jsonl)"
+                [ "$free_only" != 1 ] || route_free=true
                 if [ "$route_free" = true ]; then
                   if [ -r /egress/routes.json ]; then
                     route="$(free_egress_select /tmp/llmblock.json /tmp/egress-notes.json /tmp/runs.jsonl "$egress_added" 2>/dev/null)" || route=""
@@ -558,6 +624,59 @@ spec:
                     end')"
                 code="$(api PATCH "${runs_path}/${run}" /tmp/patch.json \
                   -H 'Content-Type: application/merge-patch+json' --data "$dispatch_patch")"
+                # Tekton >= 1.6 refuses a change of the spec of a Pending run: "only status updates are allowed: spec" (HTTP 400, 41 times
+                # 2026-12-19 18:12-19:12Z, 22 runs stayed Pending). The pinning therefore goes in when the run is CREATED: the Pending run (nothing
+                # started yet, no pod, no PVC) is read, deleted and created again under the same name with the pod template (egress node
+                # affinity + expected IP) and without spec.status, which starts it. When that is not possible the run starts without pinning
+                # (status-only patch, asf#720): agent-run.sh identifies its own egress IP and falls back by itself.
+                if [ "$code" = 400 ] && [ -n "$egress_ip" ] && grep -q "only status updates are allowed" /tmp/patch.json 2>/dev/null; then
+                  echo "$(date -u +%FT%TZ) ${run}: the spec of a Pending run cannot be changed (HTTP 400), re-creating it with Free egress pinning" >&2
+                  code=000
+                  if [ "$(api GET "${runs_path}/${run}" /tmp/run-orig.json)" = 200 ] \
+                     && jq -e '.spec.status == "PipelineRunPending"' /tmp/run-orig.json >/dev/null 2>&1 \
+                     && jq -c --slurpfile p <(printf '%s' "$dispatch_patch") '
+                          .metadata.annotations["ai-factory/requested-at"] = (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp)
+                          | del(.status, .metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.generation,
+                              .metadata.managedFields, .metadata.selfLink, .metadata.deletionTimestamp, .metadata.finalizers)
+                          | . * $p[0] | del(.spec.status)' /tmp/run-orig.json > /tmp/run-pinned.json 2>/dev/null \
+                     && [ -s /tmp/run-pinned.json ]; then
+                    # only the very object that was read (still Pending): a run started in the meantime (manual start) answers 409 and is left alone
+                    dcode="$(api DELETE "${runs_path}/${run}" /tmp/delete.json -H 'Content-Type: application/json' \
+                      --data "$(jq -c '{apiVersion: "v1", kind: "DeleteOptions", propagationPolicy: "Background", preconditions: {uid: .metadata.uid, resourceVersion: .metadata.resourceVersion}}' /tmp/run-orig.json)")"
+                    if [ "$dcode" = 200 ] || [ "$dcode" = 202 ] || [ "$dcode" = 404 ]; then
+                      for _w in 1 2 3 4 5 6 7 8 9 10; do
+                        [ "$(api GET "${runs_path}/${run}" /tmp/run-gone.json)" = 404 ] && break
+                        sleep 1
+                      done
+                      code=000
+                      for _t in 1 2 3; do
+                        code="$(api POST "${runs_path}" /tmp/create.json -H 'Content-Type: application/json' --data "$(cat /tmp/run-pinned.json)")"
+                        { [ "$code" = 201 ] || [ "$code" = 409 ]; } && { code=200; break; }
+                        [ "$_t" = 3 ] || sleep 1
+                      done
+                      if [ "$code" != 200 ]; then
+                        # the run is gone: create it again without the pinning (it is not lost); never started twice
+                        echo "$(date -u +%FT%TZ) ${run}: could not create it with pinning (HTTP ${code}), creating it without" >&2
+                        jq -c 'del(.spec.taskRunTemplate.podTemplate.affinity, .spec.taskRunTemplate.podTemplate.env) | del(.metadata.annotations["ai-factory/egress-ip"])' /tmp/run-pinned.json > /tmp/run-unpinned.json
+                        egress_ip=""
+                        code="$(api POST "${runs_path}" /tmp/create.json -H 'Content-Type: application/json' --data "$(cat /tmp/run-unpinned.json)")"
+                        { [ "$code" = 201 ] || [ "$code" = 409 ]; } && code=200
+                        if [ "$code" != 200 ]; then
+                          # API down after the DELETE: keep the object, the next round creates it (see the start of the round)
+                          mkdir -p /tmp/recreate && cp /tmp/run-unpinned.json "/tmp/recreate/${run}.json"
+                          echo "$(date -u +%FT%TZ) ${run}: deleted but not created (HTTP ${code}); kept for the next round" >&2
+                          [ -z "$took" ] || task_release "$task" "$run"; continue
+                        fi
+                      fi
+                    fi
+                  fi
+                  if [ "$code" != 200 ]; then
+                    echo "$(date -u +%FT%TZ) ${run}: re-creating failed, starting without Free egress pinning" >&2
+                    egress_ip=""
+                    code="$(api PATCH "${runs_path}/${run}" /tmp/patch.json -H 'Content-Type: application/merge-patch+json' \
+                      --data "$(jq -c 'del(.spec.taskRunTemplate) | del(.metadata.annotations["ai-factory/egress-ip"])' <<<"$dispatch_patch")")"
+                  fi
+                fi
                 if [ "$code" = 200 ]; then
                   if [ -n "$egress_ip" ]; then
                     egress_added="$(jq -c --arg ip "$egress_ip" '.[$ip] = ((.[$ip] // 0) + 1)' <<<"$egress_added")"
