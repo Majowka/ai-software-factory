@@ -39,8 +39,9 @@ while [ "$wait_s" -gt 0 ] && [ "$(printf '%s' "$runs" | jq '[.[] | select(.statu
 done
 # The newest run per check name. A `skipped` run (another workflow's job of the same name that did not apply, mm#8324: "Test Suite" skipped
 # at 01:35, started AFTER the red one of 01:31) is not a re-run and must not hide a failed run of that name: skipped runs only count when
-# nothing else of that name exists.
-CI_LATEST='def latest_runs: [group_by(.name)[] | (map(select(.conclusion != "skipped")) as $r | if ($r | length) > 0 then $r else . end) | max_by(.started_at // "")][]; '
+# nothing else of that name exists. A cancelled run of a check on the cancel-ok list is dropped BEFORE the newest run is chosen, so a newer
+# concurrency cancellation does not hide an earlier real failure of the same check.
+CI_LATEST='def latest_runs: [.[] | select(((.conclusion == "cancelled" and $ok != "" and (.name | test($ok))) | not))] | [group_by(.name)[] | (map(select(.conclusion != "skipped")) as $r | if ($r | length) > 0 then $r else . end) | max_by(.started_at // "")][]; '
 # One line on the state of all checks (<output file without .md>.summary): the review reads it, so "nothing failed" is not
 # confused with "nothing finished" (a check still running is not green)
 CI_SUMMARY='[latest_runs] as $l

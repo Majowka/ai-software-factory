@@ -34,6 +34,11 @@ out="$( { r "Task-ID Collision Guard" cancelled 2026-12-20T01:00:00Z; r "Lint" s
 out="$( { r "Task-ID Collision Guard" failure 2026-12-20T01:00:00Z; r "Build" cancelled 2026-12-20T01:00:00Z; } | jq -s . | OK="$OK" failed)"
 [ "$out" = '["Build","Task-ID Collision Guard"]' ] && ok "cancel-ok only covers cancelled and only the listed names" || fail "cancel-ok scope: $out"
 out="$( { r "Task-ID Collision Guard" cancelled 2026-12-20T01:00:00Z; r "Lint" success 2026-12-20T01:00:00Z; } | jq -s . | jq -r --arg ok "$OK" "$CI_LATEST$CI_SUMMARY")"
-[ "$out" = "2 check(s): 1 passed, 0 failed, 0 still running" ] && ok "summary does not count it" || fail "summary cancel-ok: $out"
+[ "$out" = "1 check(s): 1 passed, 0 failed, 0 still running" ] && ok "summary does not count it" || fail "summary cancel-ok: $out"
+
+out="$( { r "Task-ID Collision Guard" failure 2026-12-20T01:00:00Z; r "Task-ID Collision Guard" cancelled 2026-12-20T02:00:00Z; } | jq -s . | OK="$OK" failed)"
+[ "$out" = '["Task-ID Collision Guard"]' ] && ok "a newer listed cancellation does not hide an earlier failure" || fail "hidden failure: $out"
+out="$( { r "Build" failure 2026-12-20T01:00:00Z; r "Build" cancelled 2026-12-20T02:00:00Z; } | jq -s . | OK="$OK" failed)"
+[ "$out" = '["Build"]' ] && ok "an unlisted newer cancellation still wins (old behaviour)" || fail "unlisted: $out"
 
 [ "$fails" = 0 ] && echo "all ok" || { echo "FAILED"; exit 1; }

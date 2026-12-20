@@ -27,7 +27,7 @@ printf '# a comment\n\n^Task-ID Collision Guard$\n^Other Guard$\n' > "$w/cfg/ci-
 out="$(run O/R)"
 [ ! -s "$w/out.md" ] && ok "listed cancelled check: empty report (file name is lower-cased, owner--repo)" || fail "report: $(cat "$w/out.md")"
 printf '%s' "$out" | grep -q "A check has failed already" && fail "the wait loop shortened its wait for a listed cancelled check" || ok "the wait loop ignores a listed cancelled check"
-[ "$(cat "${w}/out.summary" 2>/dev/null)" = "3 check(s): 2 passed, 0 failed, 0 still running" ] && ok "summary" || fail "summary: $(cat "$w/out.summary" 2>/dev/null)"
+[ "$(cat "${w}/out.summary" 2>/dev/null)" = "2 check(s): 2 passed, 0 failed, 0 still running" ] && ok "summary" || fail "summary: $(cat "$w/out.summary" 2>/dev/null)"
 # a second pattern from the list also works, an unlisted cancelled check still counts
 out="$(WITH_BUILD=1 run o/r)"
 grep -q '^### Build: cancelled' "$w/out.md" && ! grep -q '^### Task-ID Collision Guard' "$w/out.md" && ok "an unlisted cancelled check is reported, the listed one is not" || fail "unlisted: $(cat "$w/out.md")"
