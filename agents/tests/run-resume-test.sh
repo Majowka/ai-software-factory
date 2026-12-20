@@ -49,6 +49,10 @@ expect evicted "pod gone"
 expect image-pull "image pull"
 { ftr load-factory-config CreateContainerConfigError 'secret "github-app" not found'; } | items
 expect pod-start "CreateContainerConfigError"
+{ ftr prepare Failed '"step-prepare" exited with code 128'; } | items
+echo 'network: git clone' > "$w/out/net-error"
+expect network "git clone / gh unreachable marker"
+rm "$w/out/net-error"
 { ftr implement-and-create-pr Failed '"step-agent" exited with code 1'; ftr report-failure Failed 'evicted'; } | items
 printf '%s\n' '{"task":"plan","rc":0}' '{"task":"implement","rc":0,"transient":"provider"}' > "$w/out/agent-tasks.jsonl"
 expect provider "last agent task answered almost nothing on a provider error"

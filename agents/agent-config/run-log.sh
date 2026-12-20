@@ -41,13 +41,13 @@ run_log_entry() {
         | ((.reason // "") + " " + (.message // ""))] | any(test("evict|low on resource|DiskPressure|NodeLost|NodeShutdown|preempt|Usage of EmptyDir|ephemeral local storage usage exceeds"; "i"))) as $evicted
     | ([$items[] | select(ptask != "record-run") | .status.steps[]? | select((.terminated.reason // "") == "OOMKilled")] | length > 0) as $oomk
     | ([$items[] | select(ptask != "record-run") | .status.conditions[0] // {} | select(.status == "False")
-        | ((.reason // "") + " " + (.message // ""))] | any(test("CreateContainerConfigError|CreateContainerError|RunContainerError|ImagePull|ErrImage|pull image|couldn.t find key|configmap \"[^\"]*\" not found|secret \"[^\"]*\" not found"; "i"))) as $podstart
+        | ((.reason // "") + " " + (.message // ""))] | any(test("CreateContainerConfigError|CreateContainerError|RunContainerError|failed to sync (secret|configmap) cache|ImagePull|ErrImage|pull image|couldn.t find key|configmap \"[^\"]*\" not found|secret \"[^\"]*\" not found"; "i"))) as $podstart
     | ($sum.needs_human // "") as $nh
     | (if $c_timeout != "" then "timeout"
        elif $evicted then "eviction"
        elif ($sum.oom // false) or $oomk then "oom"
        # The pod never started its container (config of the node, image pull): infrastructure, not the agent (was "other", 2026-12-20)
-       elif $podstart then "infra"
+       elif $podstart or ($sum.net // false) then "infra"
        elif $nh == "CI" or ($nh | startswith("CI: ")) then "ci"
        elif $nh == "bloker recenzji" then "review-blocker"
        elif $nh == "budżet" then "budget"
