@@ -934,6 +934,8 @@ budget; `enforce` applies both.
 
 **Limits of automatic reviews (switch `review`).** Of the automatic review runs (`pr-review-agent`, `mode=auto` or `observe`) of one pull request only the newest counts: run-dispatcher deletes an older waiting one and cancels an older active one (a push made its head commit old). A waiting one starts after `REVIEW_DEBOUNCE_SECONDS` (60 in the Deployment), never while an engine is used up (`llm-block`), and after every other waiting run. At most `REVIEW_MAX_PER_DAY` (3) of them start per pull request in `REVIEW_WINDOW_SECONDS` (24 h), counted in annotation `ai-factory/review-starts` of the Lease of the pull request; a run over the limit is deleted, so the pull request is left to a person (no auto-merge). `@ai review` by a person is counted but never limited or superseded.
 
+**A person's request goes before an automatic review; a queued run says why.** A waiting `@ai fix`, ci-fix or conflict run (a `pr-comment-agent` run that is not a plain comment) takes precedence over an automatic review (`mode=auto` or `observe`) of the same pull request or task: run-dispatcher deletes the waiting review or cancels the active one (trace `preempted` in `ai-factory/review-dropped` of the Lease), because the fix pushes a new head and the review would hold the task Lease meanwhile (mm PR 8307: 20 min Pending). `@ai review` by a person is never stopped. A run that still waits 90 s after it was requested gets one comment with the reason (`queue-note.sh` in reconcile): behind which run, or for a free slot or model engine (annotation `ai-factory/queue-noted` of the Lease; `QUEUE_NOTE=0` turns it off).
+
 **Switches, heartbeat, write budget.** ConfigMap `reconcile-mode` (`agents/reconcile/reconcile-mode.yaml`, mounted
 into both containers, read on every tick, so a change needs no restart) has one switch per feature of the task
 reconciler: `cancel` (stop runs of closed tasks, default `enforce`), `lease` (one run per task, `enforce`), `mirror`,
@@ -1111,7 +1113,10 @@ passes). To lift the block by hand: `kubectl delete lease llm-block-opencode -n 
 
 **Last resort: agy.** With `LLM_LAST_RESORT=agy` (and the secret `antigravity-auth`), a task that neither OpenCode nor
 Claude Code could take because of a usage limit runs once more with agy, one task at a time (`LLM_SLOTS_AGY`, 1).
-A used-up Antigravity quota ("You have exhausted your quota on this model") closes Lease `llm-block-agy` until the reset
+agy has two independent usage pools (`agy -p /usage`: "Gemini Models" and "Claude and GPT models"), each with its own Lease
+(`llm-block-agy-gemini`, `llm-block-agy-claude`) and model (`AGY_MODEL_GEMINI`, `AGY_MODEL_CLAUDE`, default `claude-sonnet-5-5-medium`);
+the first pool of `AGY_POOLS` that is not closed and has more than the 10 % reserve left takes the task, the other one when it runs
+out. `llm_block_until agy` is closed only when both pools are (or Lease `llm-block-agy`, e.g. no login). A used-up quota ("You have exhausted your quota on this model") closes the pool's Lease until the reset
 time in the message, or for `LLM_QUOTA_PROBE_SECONDS`. Every agy task logs one line `agy: status …, N turns, T s, usage
 {…}` and its tokens go to `agent-tasks.jsonl`, so the real capacity of the plan can be read from there. Empty
 `LLM_LAST_RESORT` turns it off.
@@ -1189,6 +1194,21 @@ and reports the largest time consumers. Its optional numbers-only Claude analysi
 (`LLM_ANALYSIS=0`). `run-learner-candidates` (Monday 05:17 UTC) lists failure signatures and pipeline volumes that may
 qualify for a future learned skill; it does not create skills or call a model. Both start with `DRY_RUN=true` and post
 only when enabled.
+
+**Emergency-path tests (engines used up).** Paths that run only while several engines are blocked at once hid three bugs on 2026-12-19
+(no OpenCode free fallback in the dispatcher #718, Tekton refusing the start of a Pending run with a changed spec #720, one agy Lease for two
+models #719). Three layers, one model of the routing order (`agents/canary/engine-fallback-model.sh`: Go, Claude Max, claude-api, agy while one of
+its pools works, OpenCode free for code-writing runs of `FREE_DEFAULT_REPOS`):
+- `agents/tests/engine-block-matrix-test.sh` (in `tests.yml`): all 64 combinations of used-up engines against the production `routing.env`, the
+  dispatch loop with a stubbed cluster; a code-writing run starts in the first round on the right engine within its slots, nothing starts with a
+  logged reason when no engine is left, start patches are status-only (plus the egress pinning of free, with the fallback after HTTP 400).
+- `.github/workflows/engine-fallback-e2e.yml`: the patches that test built, replayed with `kubectl patch --dry-run=server` on kind with Tekton of the
+  production version (status-only accepted, a spec change refused as control; also weekly, to notice a Tekton upgrade).
+- CronJob `engine-fallback-canary` (every 6 h, `agents/canary/engine-fallback-canary.sh`): the LIVE dispatch script of Deployment run-dispatcher
+  against the isolated namespace `ai-factory-sim` (gitops `apps/ai-factory-sim`) with test `llm-block-*` Leases and Pending test runs, nine
+  scenarios incl. "all but one" and "all"; each must start within 60 s on the expected engine or not start with the reason in the log. Nothing in
+  `ai-factory` is touched (no production Lease, no Max threshold). Verdict line `{"suite":"engine-fallback","ok":...}`, alert
+  `factory-engine-fallback-failed`.
 
 **Factory canary.** `factory-canary` (`agents/canary/canary.sh`, 02:41 UTC) provisions a small task in a sandbox
 repository, then checks that implementation and independent review succeed within the time budget, the size reaches the

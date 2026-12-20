@@ -57,7 +57,7 @@ curl_bearer() {
   local _t="$1" _hf _rc; shift
   _hf="$(umask 077; mktemp)" || return 1
   printf 'Authorization: Bearer %s\n' "$_t" > "$_hf" || { rm -f "$_hf"; return 1; }
-  curl -H @"$_hf" "$@"; _rc=$?
+  curl -q -H @"$_hf" "$@"; _rc=$?
   rm -f "$_hf"; return "$_rc"
 }
 fi
@@ -575,6 +575,8 @@ source "$RDIR/conflict.sh"
 source "$RDIR/sync.sh"
 # Reviews dropped at the daily limit: a note on the pull request (review-drop.sh)
 source "$RDIR/review-drop.sh"
+# Runs that wait in the queue: a note with the reason on the pull request (queue-note.sh)
+source "$RDIR/queue-note.sh"
 
 # tick_sleep: the pause before the next tick. RECONCILE_BUSY_SECONDS (15) while a task has a waiting or working run or one that
 # finished in the last 5 minutes (its outcome and the next label are due), otherwise RECONCILE_SECONDS: a transition of the
@@ -648,6 +650,7 @@ while :; do
   mirror_tick; lap mirror
   sync_tick; lap sync
   review_drop_tick
+  queue_note_tick
   date +%s > "$ALIVE_FILE"
   heartbeat "$rc" $(( $(date +%s) - start ))
   [ $(( $(date +%s) - start )) -lt "${SLOW_TICK_SECONDS:-45}" ] || echo "$(date -u +%FT%TZ) slow tick $(( $(date +%s) - start ))s:${laps}"

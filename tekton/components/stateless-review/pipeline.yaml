@@ -654,6 +654,12 @@ spec:
             echo "The review engine ${ENG} could not start (exit ${RC}): the review runs on ${NEXT}"
             ENG="$NEXT"; TRIED="$TRIED $NEXT"; printf '%s' "$ENG" > "$(step.results.engine.path)"
           done
+          # A run that already wrote a complete review (review.md and a valid review.json) and then failed on a late error (network, timeout)
+          # keeps its result: it is published instead of being lost or repeated
+          if [ "$RC" -ne 0 ] && [ -s /workspace/out/review.md ] && jq -e . /workspace/out/review.json >/dev/null 2>&1; then
+            echo "The review engine ${ENG} ended with exit ${RC} after writing a complete review: the written result is published"
+            RC=0
+          fi
           [ "$RC" -eq 0 ] || exit "$RC"
           # --- retry on the next engine (end) ---
           # The checkout is read-only; this only shows that nothing changed it

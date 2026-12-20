@@ -469,6 +469,17 @@ dispatch "$(date +%s)"
 ! grep -q " started " "$w/d/out.log" && grep -q "LLM: opencode used up, no usable fallback" "$w/d/out.log" \
   && ok "llm: default+fallback+last_resort all blocked -> nothing starts" \
   || bad "llm all blocked: $(grep -E 'started|LLM' "$w/d/out.log")"
+# Every engine blocked, OpenCode free usable: code-writing runs of FREE_DEFAULT_REPOS start (LLM_SLOTS_OPENCODE_FREE), reviews wait
+printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=claude\nLLM_LAST_RESORT=agy\nLLM_SLOTS_CLAUDE=3\nLLM_SLOTS_AGY=2\nLLM_SLOTS_OPENCODE_FREE=2\nFREE_DEFAULT_REPOS=o/r\n' > "$w/d/routing.env"; reset_leases
+cp "$w/d/leases.orig/"* "$w/d/leases/" 2>/dev/null
+for e in opencode claude agy; do jq -n --arg e "$e" --arg u "$(now_iso 3600)" '{metadata: {name: ("llm-block-" + $e), labels: {"ai-factory/llm-block": $e}, annotations: {"ai-factory/until": $u}}, spec: {}}' > "$w/d/leases/llm-block-$e.json"; done
+dispatch "$(date +%s)"
+grep -q "LLM: opencode used up, on opencode-free: at most 2 slots in use (only fix" "$w/d/out.log" && grep -q " started " "$w/d/out.log" && ! grep -q "started pr-review-agent" "$w/d/out.log" \
+  && ok "llm: all engines blocked, free usable -> code-writing runs start on opencode-free, reviews wait" || bad "llm free last resort: $(cat "$w/d/out.log" | head -20)"
+jq -n --arg u "$(now_iso 3600)" '{metadata: {name: "llm-block-opencode-free", labels: {"ai-factory/llm-block": "opencode-free"}, annotations: {"ai-factory/until": $u}}, spec: {}}' > "$w/d/leases/llm-block-opencode-free.json"
+dispatch "$(date +%s)"
+! grep -q " started " "$w/d/out.log" && grep -q "no usable fallback" "$w/d/out.log" \
+  && ok "llm: free blocked too -> nothing starts" || bad "llm free blocked: $(grep -E 'started|LLM' "$w/d/out.log")"
 printf 'AGENT_ENGINE_DEFAULT=opencode\nLLM_QUOTA_FALLBACK=claude\nLLM_SLOTS_CLAUDE=3\n' > "$w/d/routing.env"
 
 # Switch lease observe: Leases taken, but runs start by the old rule and resumes are not refused
@@ -767,6 +778,10 @@ done <<EOF2
 {outcome: {status: "succeeded"}, pr: {state: "open", merged: false, auto_merge: true}};ai:merge|;auto-merge on -> merge
 {pr: {state: "closed", merged: true, auto_merge: false}};ai:done|;PR merged -> done
 {pr: {state: "closed", merged: true, auto_merge: false, partial: true}};ai:needs-human|częściowo: reszta zadania otwarta;partial PR merged, issue open -> not done
+{pr: {state: "open", merged: false, auto_merge: false, verify_red: true}, outcome: {status: "succeeded", pipeline: "pr-review-agent"}};ai:needs-human|weryfikacja fabryki czerwona;red verification on the PR keeps needs-human after a later review outcome
+{pr: {state: "open", merged: false, auto_merge: true, verify_red: true}};ai:merge|;a person turned auto-merge on: decided, even with a red verification
+{active: true, pr: {state: "open", merged: false, auto_merge: false, verify_red: true}};ai:working|;a running run still shows ai:working
+{pr: {state: "open", merged: false, auto_merge: false, verify_red: false}, outcome: {status: "succeeded", pipeline: "pr-review-agent"}};ai:review|;green verification: the label follows the PR again
 {issue: {state: "closed", state_reason: "completed"}, pr: {state: "closed", merged: true, auto_merge: false, partial: true}};ai:done|;partial PR merged, issue closed by a person -> done
 {issue: {state: "closed", state_reason: "completed"}};ai:done|;issue closed as completed -> done
 {issue: {state: "closed", state_reason: "not_planned"}};ai:done|anulowane;not planned -> done, cancelled
@@ -835,6 +850,20 @@ grep -v '"active"' "$w/order.jsonl" > "$w/order2.jsonl"
 printf '%s
 ' '{"task":"d1","mirror":"ai:done","prs":[]}' "{\"task\":\"d2\",\"mirror\":\"ai:done\",\"prs\":[\"x\"],\"renewed\":\"$(now_iso -259200)\"}" "{\"task\":\"d3\",\"mirror\":\"ai:done\",\"prs\":[\"x\"],\"renewed\":\"$(now_iso -3600)\"}" > "$w/order.jsonl"
 [ "$(ord)" = "d3 " ] && ok "mirror_order: old done tasks are left out" || bad "mirror_order done"
+
+# A stale ai:working (no run) and a task with a PR in review are taken in every pass, not left to the idle cursor (mm#8412); a busy pass
+# does not skip the stale one
+printf '%s
+' '{"task":"i1"}' '{"task":"i2"}' '{"task":"i3"}' '{"task":"i4"}' '{"task":"s","mirror":"ai:working","prs":["x"]}' '{"task":"p","mirror":"ai:review"}' '{"task":"h","active":true}' > "$w/order.jsonl"
+ordc() { ( STATE="$w/ord4"; rm -rf "$STATE"; mkdir -p "$STATE"; MIRROR_IDLE_PER_TICK=1 MIRROR_IDLE_PER_TICK_BUSY=1; mirror_order "$w/order.jsonl" "$now" | jq -r .task | tr '
+' ' ' ); }
+[ "$(ordc)" = "h s p i1 " ] && ok "mirror_order: stale label and open-PR tasks are taken every pass" || bad "mirror_order stale/open PR: $(ordc)"
+printf '%s
+' '{"task":"p1","mirror":"ai:review"}' '{"task":"p2","mirror":"ai:merge"}' '{"task":"p3","mirror":"ai:review"}' > "$w/order3.jsonl"
+ordd() { ( STATE="$w/ord5"; rm -rf "$STATE"; mkdir -p "$STATE"; echo "$1" > "$STATE/mirror.tickno"; MIRROR_IDLE_PER_TICK=1 MIRROR_IDLE_PER_TICK_BUSY=1; mirror_order "$w/order3.jsonl" "$now" | jq -r .task | tr '
+' ' ' ); }
+[ "$(ordd 0)" = "p1 p2 p3 " ] && [ "$(ordd 1)" = "p2 p3 p1 " ] && [ "$(ordd 2)" = "p3 p1 p2 " ] && ok "mirror_order: open-PR tasks rotate between passes" || bad "mirror_order rotation: $(ordd 0) | $(ordd 1) | $(ordd 2)"
+grep -qF '(.mirror // "") | test("^ai:(working|queued)( |$)"))'"'"' <<<"$line"' agents/reconcile/mirror.sh && ok "mirror: the busy budget does not skip a stale state label" || bad "mirror busy budget wiring"
 
 # mget: a prefetched answer is taken once, then GitHub is asked again
 ( STATE="$w/pre-t"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"
@@ -1629,6 +1658,10 @@ unset -f input_apply; source "$repo_root/agents/reconcile/input.sh"
 rm -f "$MODE_DIR/sync"; SYNC_PROJECT_ID=""
 
 # Review runs (switch review): newest automatic review per PR, limit per day, debounce, low priority
+prc() { # name pr created comment-body: a pr-comment-agent run (pending)
+  jq -cn --arg n "$1" --arg nr "$2" --arg c "$3" --arg b "$4" '{metadata: {name: $n, creationTimestamp: $c, resourceVersion: "rv-\($n)"},
+    spec: {pipelineRef: {name: "pr-comment-agent"}, status: "PipelineRunPending", params: [{name: "repo-full-name", value: "o/r"}, {name: "pr-number", value: $nr}, {name: "comment-body", value: $b}, {name: "mode", value: "comment"}]}, status: {}}'
+}
 rrun() { # name pr created pending(true|false) mode: a pr-review-agent run
   jq -cn --arg n "$1" --arg nr "$2" --arg c "$3" --arg pend "$4" --arg m "$5" '{metadata: {name: $n, creationTimestamp: $c, resourceVersion: "rv-\($n)"},
     spec: ({pipelineRef: {name: "pr-review-agent"}, params: [{name: "repo-full-name", value: "o/r"}, {name: "pr-number", value: $nr}, {name: "mode", value: $m}]}
@@ -1650,6 +1683,15 @@ rrun() { # name pr created pending(true|false) mode: a pr-review-agent run
   rrun pr-review-agent-run-f1 55 "$(now_iso -400)" true auto  # PR 55: review requested by the factory for its own pull request, no debounce
   # PR 58 had 3 reviews today: the factory's review of a push from a person's `@ai fix` still starts (mm PR 6982)
   rrun pr-review-agent-run-p1 58 "$T1" true auto | jq -c '.metadata.annotations = {"ai-factory/review-for": "person-fix"}'
+  # A person's `@ai fix` takes precedence over an automatic review of the same pull request (mm PR 8307)
+  rrun pr-review-agent-run-q1 70 "$T0" false auto     # PR 70: active automatic review ...
+  prc pr-comment-agent-run-q2 70 "$T1" "@ai fix"      # ... a waiting `@ai fix` -> the review is cancelled
+  rrun pr-review-agent-run-q3 71 "$T0" true auto      # PR 71: waiting automatic review ... 
+  prc pr-comment-agent-run-q4 71 "$T1" "@ai fix ci"   # ... a waiting ci-fix -> the review is deleted
+  rrun pr-review-agent-run-q5 72 "$T0" false auto     # PR 72: active automatic review ...
+  prc pr-comment-agent-run-q6 72 "$T1" "looks odd, why?"  # ... a plain comment does not take precedence
+  rrun pr-review-agent-run-q7 73 "$T0" false comment  # PR 73: `@ai review` of a person, active ...
+  prc pr-comment-agent-run-q8 73 "$T1" "@ai fix"      # ... a fix does not stop it
   run issue-agent-run-i1 o/r#60 "$T1" true "" ""      # an implement run starts before any auto review (one free slot)
 } | jq -s '{items: ., metadata: {}}' > "$w/d/runs.json"
 rm -rf "$w/d/leases" "$w/d/tl"; mkdir -p "$w/d/leases" "$w/d/tl"; rm -f "$w/d/patch-"*
@@ -1687,6 +1729,16 @@ grep -q "deleted pr-review-agent-run-a1: superseded by pr-review-agent-run-a2 (w
 grep -q "review limit: pr-review-agent-run-c1 dropped.*no further review of this run's commit" "$w/d/out.log" \
   && jq -e '.metadata.annotations["ai-factory/review-dropped"] | test(":pr-review-agent-run-c1:limit")' "$(lf o/r#52)" >/dev/null \
   && ok "review: a review over the limit leaves a trace too" || bad "limit trace: $(jq -c .metadata.annotations "$(lf o/r#52)" 2>&1)"
+[ "$(cat "$w/d/patch-pr-review-agent-run-q1.json" 2>/dev/null)" = '{"spec":{"status":"CancelledRunFinally"}}' ] \
+  && grep -q "cancelled pr-review-agent-run-q1: pr-comment-agent-run-q2 .*takes precedence" "$w/d/out.log" \
+  && jq -e '.metadata.annotations["ai-factory/review-dropped"] | test(":pr-review-agent-run-q1:preempted:pr-comment-agent-run-q2")' "$(lf o/r#70)" >/dev/null \
+  && ok "review: an active automatic review yields to a person's @ai fix on the same pull request" || bad "preempt active: $(cat "$w/d/out.log")"
+grep -q "^DELETE .*/pipelineruns/pr-review-agent-run-q3$" "$w/d/calls.log" \
+  && ok "review: a waiting automatic review is deleted when a ci-fix of the pull request waits" || bad "preempt waiting: $(cat "$w/d/out.log")"
+! grep -q "^cancelled pr-review-agent-run-q[57]\|DELETE .*run-q[57]" "$w/d/out.log" "$w/d/calls.log" \
+  && ! grep -qF '"CancelledRunFinally"' "$w/d/patch-pr-review-agent-run-q5.json" "$w/d/patch-pr-review-agent-run-q7.json" 2>/dev/null \
+  && ok "review: a plain comment does not stop an automatic review; a person's @ai review is never stopped" || bad "preempt kept: $(cat "$w/d/out.log")"
+jq '.items |= map(select(.metadata.name | test("-run-q[0-9]$") | not))' "$w/d/runs.json" > "$w/d/runs.tmp" && mv "$w/d/runs.tmp" "$w/d/runs.json"
 started pr-review-agent-run-p1 && ! grep -q "DELETE .*run-p1" "$w/d/calls.log" \
   && [ "$(jq -r '.metadata.annotations["ai-factory/review-starts"] | split(" ") | length' "$(lf o/r#58)")" = 4 ] \
   && ok "review: the review of a person's \`@ai fix\` push is counted, never dropped at the limit" || bad "person fix review: $(cat "$w/d/out.log")"
@@ -1843,6 +1895,38 @@ review_drop_tick > "$w/rd.out" 2>&1
 REVIEW_DROP_NOTE=0 review_drop_tick > "$w/rd.out" 2>&1
 [ ! -s "$w/gh.log" ] && ok "review drop: REVIEW_DROP_NOTE=0 posts nothing" || bad "switch off"
 
+# --- queue_note_tick: a run that waits in the queue says why on its pull request (queue-note.sh) ---
+source "$repo_root/agents/reconcile/queue-note.sh"
+now="$(date +%s)"; RUNS_OK=1
+qn_leases() { jq -n '{items: [
+  {metadata: {annotations: {"ai-factory/task": "o/r#90"}}, spec: {holderIdentity: "pr-review-agent-auto-90-0123456789ab"}},
+  {metadata: {annotations: {"ai-factory/task": "o/r#91"}}, spec: {holderIdentity: ""}},
+  {metadata: {annotations: {"ai-factory/task": "o/r#92", "ai-factory/queue-noted": "pr-comment-agent-run-q92"}}, spec: {holderIdentity: "issue-agent-run-x"}}]}'; }
+kapi() { case "$2" in *task-lease*) qn_leases > "$3"; echo 200 ;; *) echo '{}' > "$3"; echo 200 ;; esac; }
+qn_run() { jq -cn --arg n "$1" --arg k "$2" --argjson age "$3" --argjson now "$now" '{name: $n, key: $k, pending: true, done: null, cancelling: false,
+  requested: ($now - $age | todate), created: ($now - $age | todate)}'; }
+{ qn_run pr-comment-agent-run-q90 o/r#90 300; qn_run pr-comment-agent-run-q91 o/r#91 200; qn_run pr-comment-agent-run-q92 o/r#92 300
+  qn_run pr-comment-agent-run-q93 o/r#93 30; qn_run pr-review-agent-auto-94-aaaaaaaaaaaa o/r#94 300; qn_run pr-comment-agent-run-q95 o/r#95 99999; } > "$STATE/runs.jsonl"
+: > "$TASK_OF_FILE"
+gapi_post() { printf 'post %s %s\n' "$1" "$2" >> "$w/gh.log"; echo 201; }
+tl_write() { echo "tl $*" >> "$w/tl.log"; return 0; }
+: > "$w/gh.log"; : > "$w/tl.log"; : > "$BUDGET_FILE"; rm -f "$BUDGET_REMAINING_FILE" "$BACKOFF_FILE"
+queue_note_tick > "$w/qn.out" 2>&1
+grep "issues/90/" "$w/gh.log" | grep -q 'behind the automatic review of `0123456`' && grep "issues/90/" "$w/gh.log" | grep -q "ai-factory:queued pr-comment-agent-run-q90" \
+  && ok "queue note: a run held by an automatic review says so, with the commit" || bad "queue holder: $(cat "$w/gh.log" "$w/qn.out")"
+grep "issues/91/" "$w/gh.log" | grep -q "free slot or for a model engine" && ok "queue note: a run nobody holds waits for a slot" || bad "queue slot: $(cat "$w/gh.log")"
+! grep -q "issues/92/" "$w/gh.log" && ! grep -q "issues/93/" "$w/gh.log" && ! grep -q "issues/94/" "$w/gh.log" \
+  && ok "queue note: noted runs, runs under 90 s and automatic reviews get no note" || bad "queue skipped: $(cat "$w/gh.log")"
+! grep -q "issues/95/" "$w/gh.log" && tr '\n' ' ' < "$w/tl.log" | grep -q "tl o/r#95 .*queue-noted.*--arg run pr-comment-agent-run-q95" && tr '\n' ' ' < "$w/tl.log" | grep -q "tl o/r#90 .*queue-noted.*--arg run pr-comment-agent-run-q90" \
+  && ok "queue note: a run waiting for hours is only remembered, a posted note is remembered on the Lease" || bad "queue remember: $(cat "$w/tl.log" "$w/gh.log")"
+gapi_post() { echo 403; }; : > "$w/tl.log"
+queue_note_tick > "$w/qn.out" 2>&1
+tr '\n' ' ' < "$w/tl.log" | grep -q "tl o/r#90 .*queue-noted.*--arg run pr-comment-agent-run-q90" && grep -q "no note possible (HTTP 403)" "$w/qn.out" \
+  && ok "queue note: a 403 (no write access to the repository) is remembered, not retried every tick" || bad "queue 403: $(cat "$w/tl.log" "$w/qn.out")"
+gapi_post() { printf 'post %s %s\n' "$1" "$2" >> "$w/gh.log"; echo 201; }
+QUEUE_NOTE=0 queue_note_tick; : > "$w/gh.log"; QUEUE_NOTE=0 queue_note_tick
+[ ! -s "$w/gh.log" ] && ok "queue note: QUEUE_NOTE=0 posts nothing" || bad "queue switch"
+
 # Real tl_write over a Lease kept in a file: the noted epoch is stored as the drop's epoch, a second tick posts nothing
 ( source "$repo_root/agents/reconcile/task-lease.sh"
   TL_DIR="$w/rdtl"; mkdir -p "$TL_DIR"; NAMESPACE=ai-factory
@@ -1867,5 +1951,23 @@ r_fr="$(printf '%s\n' "$disp_repos" | sed -n 's/^reconcile=//p')"
 [ -n "$d_fr" ] && [ "$d_fr" = "$r_fr" ] && [[ " $d_fr " == *" Majowka/factory-canary "* ]] \
   && ok "manifest: dispatch and reconcile share FACTORY_REPOS (including Majowka/factory-canary)" \
   || bad "manifest FACTORY_REPOS mismatch: dispatch=[$d_fr] reconcile=[$r_fr]"
+
+# resume_engine_wait: a limit resume created while every engine is used up waits for the nearest `until` (not started, not failed at once)
+rew() { ( export D="$w/d" NAMESPACE=ai-factory CLOSED_FILE="$w/d/closed.txt" TASK_OF_FILE="$w/d/task-of.txt" TL_DIR="$w/d/tl" MODE_DIR="$w/d/mode" STATE_DIR="$w/d/rstate" RS_DIR="$w/d/tmp" SA_DIR="$w/sa" RECONCILE_LIB=1
+    cd "$w/d" && bash -c "source '$w/d/stub.sh'; source '$repo_root/agents/reconcile/reconcile.sh'; resume_engine_wait" 2>/dev/null ); }
+rm -rf "$w/d/leases"; mkdir -p "$w/d/leases"
+blk() { jq -n --arg e "$1" --arg u "$(date -u -d "@$(( $(date +%s) + $2 ))" +%FT%TZ)" '{metadata: {name: ("llm-block-" + $e), labels: {"ai-factory/llm-block": $e}, annotations: {"ai-factory/until": $u}}, spec: {}}' > "$w/d/leases/llm-block-$1.json"; }
+blk opencode 3600; blk claude 1800; blk claude-api 7200; blk agy 5400
+got="$(rew)"; want=$(( $(date +%s) + 1800 ))
+[ "$got" -ge $((want - 5)) ] && [ "$got" -le $((want + 5)) ] && ok "resume engine wait: every engine used up, the nearest until (Claude, 30 min)" || bad "engine wait all blocked: $got want ~$want"
+rm -f "$w/d/leases/llm-block-claude-api.json"
+[ "$(rew)" = 0 ] && ok "resume engine wait: claude-api usable, no wait" || bad "engine wait with claude-api free: $(rew)"
+blk claude-api 7200; rm -f "$w/d/leases/llm-block-agy.json"; blk agy-gemini 900
+[ "$(rew)" = 0 ] && ok "resume engine wait: one agy pool used up, agy takes it, no wait" || bad "engine wait with one agy pool: $(rew)"
+blk agy-claude 4000
+got="$(rew)"; want=$(( $(date +%s) + 900 ))   # agy takes it again when the first pool is back
+[ "$got" -ge $((want - 5)) ] && [ "$got" -le $((want + 5)) ] && ok "resume engine wait: both agy pools used up count as blocked" || bad "engine wait both agy pools: $got"
+rm -rf "$w/d/leases"; mkdir -p "$w/d/leases"
+[ "$(rew)" = 0 ] && ok "resume engine wait: no block, no wait" || bad "engine wait without blocks: $(rew)"
 
 exit "$fail"

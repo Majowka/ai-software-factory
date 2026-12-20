@@ -38,6 +38,10 @@ resources:
   - rolebinding-run-learner.yaml
   - serviceaccount-run-learner.yaml
   - cronjob-claude-api-budget.yaml
+  - cronjob-engine-fallback-canary.yaml
+  - serviceaccount-engine-fallback-canary.yaml
+  - role-engine-fallback-canary.yaml
+  - rolebinding-engine-fallback-canary.yaml
   - cronjob-claude-api-probe.yaml
   - role-claude-api-budget.yaml
   - rolebinding-claude-api-budget.yaml
@@ -49,6 +53,10 @@ resources:
   - role-factory-canary.yaml
   - rolebinding-factory-canary.yaml
   - serviceaccount-factory-canary.yaml
+  - cronjob-factory-pin-gate.yaml
+  - role-factory-pin-gate.yaml
+  - rolebinding-factory-pin-gate.yaml
+  - serviceaccount-factory-pin-gate.yaml
   - deployment-run-dispatcher.yaml
   - deployment-run-status.yaml
   - deployment-verify-postgres.yaml

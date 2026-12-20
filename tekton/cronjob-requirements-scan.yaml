@@ -83,7 +83,7 @@ spec:
                     spec: {
                       status: "PipelineRunPending",
                       pipelineRef: {name: "requirements-agent"},
-                      taskRunTemplate: {serviceAccountName: "pipeline", podTemplate: {priorityClassName: "ai-factory", topologySpreadConstraints: [{maxSkew: 1, topologyKey: "topology.kubernetes.io/zone", whenUnsatisfiable: "ScheduleAnyway", labelSelector: {matchExpressions: [{key: "tekton.dev/pipelineRun", operator: "Exists"}]}}]}},
+                      taskRunTemplate: {serviceAccountName: "pipeline", podTemplate: {priorityClassName: "ai-factory", topologySpreadConstraints: [{maxSkew: 1, topologyKey: "topology.kubernetes.io/zone", whenUnsatisfiable: "ScheduleAnyway", labelSelector: {matchExpressions: [{key: "tekton.dev/pipelineRun", operator: "Exists"}]}}, {maxSkew: 1, topologyKey: "kubernetes.io/hostname", whenUnsatisfiable: "ScheduleAnyway", labelSelector: {matchExpressions: [{key: "tekton.dev/pipelineRun", operator: "Exists"}]}}]}},
                       params: [
                         {name: "repo-url", value: ("https://github.com/" + $repo + ".git")},
                         {name: "repo-full-name", value: $repo},
@@ -99,7 +99,7 @@ spec:
                   # curl_bearer TOKEN [curl args]: the Authorization header goes through a 0600 temp file (-H @file), never through argv (ps)
                   curl_bearer() { local _t="$1" _hf _rc; shift; _hf="$(umask 077; mktemp)" || return 1
                     printf 'Authorization: Bearer %s\n' "$_t" > "$_hf" || { rm -f "$_hf"; return 1; }
-                    curl -H @"$_hf" "$@"; _rc=$?; rm -f "$_hf"; return "$_rc"; }
+                    curl -q -H @"$_hf" "$@"; _rc=$?; rm -f "$_hf"; return "$_rc"; }
                   # The agent image has no kubectl or oc: call the API with the service account token
                   local sa=/var/run/secrets/kubernetes.io/serviceaccount code
                   code="$(curl_bearer "$(cat "$sa/token")" -s -o /tmp/response.json -w '%{http_code}' --cacert "$sa/ca.crt" \

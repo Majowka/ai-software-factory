@@ -8,7 +8,7 @@ w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
 fails=0
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
 cm="$repo_root/agents/agent-config"
-awk '/^router_remaining\(\) \{/ { on = 1 } on && /^if \[ "\$\(pick ROUTER off\)" = on \]/ { exit } on { print }' "$cm/agent-run.sh" > "$w/router.sh"
+awk '/^agy_pool_re\(\) \{/ { on = 1 } on && /^if \[ "\$\(pick ROUTER off\)" = on \]/ { exit } on { print }' "$cm/agent-run.sh" > "$w/router.sh"
 check "the guard: no label, no fixed engine (nofb, AGENT_ENGINE_FIXED), no factory.yaml engine" 'grep -q "pick ROUTER off)\" = on \] && \[ -z \"\${label:-}\" \] && \[ -z \"\$nofb\" \] && \[ -z \"\${AGENT_ENGINE_FIXED:-}\" \] && \[ -z \"\${fc_engine:-}\" \]" "$cm/agent-run.sh"'
 check "router functions found" '[ -s "$w/router.sh" ] && grep -q "^router_pick()" "$w/router.sh"'
 mkdir -p "$w/bin" "$w/home"
@@ -37,6 +37,10 @@ if [ "${1:-}" = -p ] && [ -n "${AGY_CAPTURED_PROMPT:-}" ]; then
   pf="$(sed -nE 's/.*in the file ([^ ]+)\. Read.*/\1/p' <<<"${2:-}")"
   [ -n "${AGY_CAPTURED_PATH:-}" ] && printf '%s' "$pf" > "$AGY_CAPTURED_PATH"
   [ -n "$pf" ] && [ -f "$pf" ] && cp "$pf" "$AGY_CAPTURED_PROMPT"
+fi
+[ -z "${AGY_CALL_LOG:-}" ] || printf '%s\n' "$*" | grep -oE -- '--model [^ ]+' >> "$AGY_CALL_LOG" || echo "--model default" >> "$AGY_CALL_LOG"
+if [ -n "${AGY_FAIL_GEMINI:-}" ] && ! grep -q -- 'claude-' <<<"$*"; then
+  printf '{"status":"ERROR","error":"You have exhausted your quota on this model","num_turns":0}\n'; exit 1
 fi
 printf '{"status":"SUCCESS","response":"ok","num_turns":1,"duration_seconds":1,"usage":{"input_tokens":1,"output_tokens":1}}\n'
 AG
@@ -190,7 +194,56 @@ check "usage read once" '(
   rm -f "$BLOCK_LOG"
   rem="$(AGY_5H=0.05 AGY_5H_RESET=2099-12-08T00:00:00Z router_remaining agy)"
   want_ts="$(date -d "2099-12-08T00:00:00Z" +%s)"
-  [ "$rem" = 0 ] && grep -q "^agy ${want_ts} " "$BLOCK_LOG"
+  [ "$rem" = 0 ] && grep -q "^agy-gemini ${want_ts} " "$BLOCK_LOG"
+)'
+
+# 2b. two independent pools: Gemini below the reserve -> the Claude pool of agy takes the task (its own model), blocks per pool
+USAGE_BOTH='{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0,"reset_time":"2099-12-08T00:00:00Z"},{"window":"5h","remaining_fraction":1,"disabled":true}]},{"name":"Claude and GPT models","buckets":[{"window":"weekly","remaining_fraction":0.5,"reset_time":"2099-12-25T00:00:00Z"},{"window":"5h","remaining_fraction":1}]}]}}}'
+check "agy: Gemini pool empty, Claude pool free: the task runs on the Claude pool, only Gemini is blocked" '(
+  export HOME="$w/home-pools" BLOCK_LOG="$w/block-pools.log" AGY_CALL_LOG="$w/calls-pools.log"
+  mkdir -p "$HOME"; rm -f "$BLOCK_LOG" "$AGY_CALL_LOG"
+  source "$w/h.sh"; source "$w/agy_env.sh"; source "$w/run_agy.sh"
+  llm_block_until() { echo 0; }
+  claude_auth_refused="";   task=IMPLEMENT; engine=agy; log="$w/pools.log"; prompt_file="$w/pools-prompt.txt"; printf "x" > "$prompt_file"
+  AGY_USAGE_RAW="$USAGE_BOTH" run_agy "" >/dev/null 2>&1
+  [ "$rc" -eq 0 ] && grep -q "claude-sonnet-5-5-medium" "$AGY_CALL_LOG" && grep -q "^agy-gemini " "$BLOCK_LOG" && ! grep -q "^agy-claude " "$BLOCK_LOG"
+)'
+check "agy: both pools closed: rc 75, quota" '(
+  export HOME="$w/home-pools2" BLOCK_LOG="$w/block-pools2.log" AGY_CALL_LOG="$w/calls-pools2.log"
+  mkdir -p "$HOME"; rm -f "$BLOCK_LOG" "$AGY_CALL_LOG"
+  source "$w/h.sh"; source "$w/agy_env.sh"; source "$w/run_agy.sh"
+  llm_block_until() { case "$1" in agy-claude) echo 9999999999 ;; *) echo 0 ;; esac; }
+  claude_auth_refused="";   task=IMPLEMENT; engine=agy; log="$w/pools2.log"; prompt_file="$w/pools2-prompt.txt"; printf "x" > "$prompt_file"
+  AGY_USAGE_RAW="$USAGE_BOTH" run_agy "" >/dev/null 2>&1
+  [ "$rc" -eq 75 ] && [ "$transient" = quota ] && [ ! -s "$AGY_CALL_LOG" ]
+)'
+check "agy: Gemini refuses on the call (quota), the Claude pool takes it in the same run" '(
+  export HOME="$w/home-pools3" BLOCK_LOG="$w/block-pools3.log" AGY_CALL_LOG="$w/calls-pools3.log" AGY_FAIL_GEMINI=1
+  mkdir -p "$HOME"; rm -f "$BLOCK_LOG" "$AGY_CALL_LOG"
+  source "$w/h.sh"; source "$w/agy_env.sh"; source "$w/run_agy.sh"
+  llm_block_until() { echo 0; }
+  claude_auth_refused="";   task=IMPLEMENT; engine=agy; log="$w/pools3.log"; prompt_file="$w/pools3-prompt.txt"; printf "x" > "$prompt_file"
+  AGY_USAGE_RAW="{\"command\":{\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"buckets\":[{\"window\":\"weekly\",\"remaining_fraction\":0.9},{\"window\":\"5h\",\"remaining_fraction\":0.9}]},{\"name\":\"Claude and GPT models\",\"buckets\":[{\"window\":\"weekly\",\"remaining_fraction\":0.5},{\"window\":\"5h\",\"remaining_fraction\":1}]}]}}}" run_agy "" >/dev/null 2>&1
+  [ "$rc" -eq 0 ] && grep -q "^agy-gemini " "$BLOCK_LOG" && grep -q "claude-sonnet-5-5-medium" "$AGY_CALL_LOG"
+)'
+check "agy: Claude pool has its own, larger reserve (weekly 35% < 40%: closed; Gemini keeps 10%)" '(
+  source "$w/h.sh"; source "$w/agy_env.sh"; source "$w/run_agy.sh"
+  task=IMPLEMENT
+  u="{\"command\":{\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"buckets\":[{\"window\":\"weekly\",\"remaining_fraction\":0.35},{\"window\":\"5h\",\"remaining_fraction\":0.9}]},{\"name\":\"Claude and GPT models\",\"buckets\":[{\"window\":\"weekly\",\"remaining_fraction\":0.35},{\"window\":\"5h\",\"remaining_fraction\":0.9}]}]}}}"
+  AGY_MIN_WEEKLY_PCT_CLAUDE=40
+  read -r g _ _ <<<"$(agy_pool_gate "$u" gemini)"; read -r c _ _ <<<"$(agy_pool_gate "$u" claude)"
+  [ "$g" = 0 ] && [ "$c" -gt "$(date +%s)" ]
+)'
+check "llm_block_until agy: closed only when both pools are" '(
+  src="$(awk "/^llm_block_until\\(\\) \\{/ { on = 1 } on && /^# llm_spend_pct/ { exit } on { print }" "$cm/llm-slot.sh")"
+  _llm_sa=/nonexistent
+  eval "$src"
+  t="$w/lbtmp"; mkdir -p "$t"; export TMPDIR="$t"
+  now=$(date +%s)
+  echo $((now+100)) > "$t/llm-block-agy-gemini"
+  [ "$(llm_block_until agy)" = 0 ] || exit 1
+  echo $((now+500)) > "$t/llm-block-agy-claude"
+  [ "$(llm_block_until agy)" = $((now+100)) ] && [ "$(llm_block_until agy-claude)" = $((now+500)) ]
 )'
 
 # 3. stall guard watches agy raw/err and ignores .git and node_modules
