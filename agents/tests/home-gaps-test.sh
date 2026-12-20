@@ -2,6 +2,8 @@
 # agent-home.sh removes skills and git/gh settings left on the workspace HOME; agent-run.sh turns git hooks of the checkout off.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+# inside an agent session agent-run.sh already turns hooks off through GIT_CONFIG_*: the control commit needs them on
+unset GIT_CONFIG_COUNT
 w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
 h="$w/ws/home"
 mkdir -p "$h/.claude/skills/planted" "$h/.config/opencode/skills/planted" "$h/.config/gh"
