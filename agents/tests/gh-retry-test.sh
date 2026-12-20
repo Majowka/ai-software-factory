@@ -23,4 +23,7 @@ export GH_MODE=netdown; echo 0 > "$w/n"; gh api x 2>/dev/null; rc=$?
 [ "$rc" = 1 ] && [ "$(cat "$w/n")" = 3 ] || fail "stays down: 3 tries: rc=$rc calls=$(cat "$w/n")"
 bash -c 'gh --version >/dev/null 2>&1; type -t gh' | grep -q function || fail "function is exported"
 bash -euo pipefail -c "source $d/agent-config/gh-retry.sh; sleep() { :; }; export GH_MODE=net; echo 0 > $w/n; gh api x >/dev/null 2>&1; echo survived-set-e" | grep -q survived-set-e || fail "set -e"
+# stdin calls are not repeated, and partial output of a failed try is not printed
+export GH_MODE=netdown; echo 0 > "$w/n"; echo x | gh api y --input - 2>/dev/null; [ "$(cat "$w/n")" = 1 ] || fail "--input - repeated"
+echo 0 > "$w/n"; gh api y --body-file=- </dev/null 2>/dev/null; [ "$(cat "$w/n")" = 1 ] || fail "--body-file=- repeated"
 echo "gh-retry OK"
