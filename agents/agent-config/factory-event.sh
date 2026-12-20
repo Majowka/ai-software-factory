@@ -22,7 +22,7 @@ factory_event() {
   [ -n "${FACTORY_WEBHOOK_SECRET:-}" ] || { echo "factory_event: no FACTORY_WEBHOOK_SECRET in this step" >&2; return 1; }
   sig="$(printf '%s' "$payload" | openssl dgst -sha256 -hmac "$FACTORY_WEBHOOK_SECRET" | sed 's/^.* //')"
   for try in 1 2 3; do
-    code="$(printf '%s' "$payload" | curl -sS -o /dev/null -w '%{http_code}' --max-time 30 -X POST \
+    code="$(printf '%s' "$payload" | curl -q -sS -o /dev/null -w '%{http_code}' --max-time 30 -X POST \
       -H 'Content-Type: application/json' -H "X-GitHub-Event: ${type}" -H "X-GitHub-Delivery: factory-$(date +%s)-${RANDOM}" \
       -H "X-Hub-Signature-256: sha256=${sig}" --data-binary @- "$url" 2>/dev/null || echo 000)"
     case "$code" in 2??) return 0 ;; esac

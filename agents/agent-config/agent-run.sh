@@ -304,7 +304,7 @@ otel_task_event() {
           a("factory.tools.total"; ($tools.n // 0)), a("factory.tools.lsp"; ($tools.lsp_ok // $tools.by.lsp // 0)), a("factory.tools.lsp_calls"; ($tools.by.lsp // 0)), a("factory.tools.denied"; ($tools.denied // 0))]
           + (if $mh5 != "" then [a("factory.max.five_hour_pct"; ($mh5 | tonumber))] else [] end)
           + (if $md7 != "" then [a("factory.max.seven_day_pct"; ($md7 | tonumber))] else [] end)}]}]}]}' \
-    2>/dev/null | curl -sS -o /dev/null --connect-timeout 2 --max-time 3 -X POST -H 'Content-Type: application/json' --data-binary @- \
+    2>/dev/null | curl -q -sS -o /dev/null --connect-timeout 2 --max-time 3 -X POST -H 'Content-Type: application/json' --data-binary @- \
       "${FACTORY_OTLP_ENDPOINT%/}/v1/logs" >/dev/null 2>&1 || true
 }
 engine_session=(bash -c 'echo $$ > "$0"; lib="$1"; shift; "$@"; rc=$?
@@ -701,7 +701,7 @@ run_opencode() { # $1: note for the header
     free_env=(-u OPENCODE_API_KEY "OPENCODE_CONFIG_CONTENT={\"small_model\":\"${model}\"}")
     free_ip="$(cat "${TMPDIR:-/tmp}/opencode-free-egress-ip" 2>/dev/null || true)"
     if ! [[ "$free_ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
-      free_ip="$(curl -4fsS --max-time 8 "$(pick OPENCODE_FREE_EGRESS_IP_URL https://api.ipify.org)" 2>/dev/null | tr -d '[:space:]' || true)"
+      free_ip="$(curl -q -4fsS --max-time 8 "$(pick OPENCODE_FREE_EGRESS_IP_URL https://api.ipify.org)" 2>/dev/null | tr -d '[:space:]' || true)"
       [[ "$free_ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] && printf '%s' "$free_ip" > "${TMPDIR:-/tmp}/opencode-free-egress-ip" 2>/dev/null || true
     fi
     # The dispatcher pins only runs that carried an engine label when the event came in; every other run lands on any
@@ -1226,7 +1226,7 @@ router_remaining() { # $1 engine -> fraction 0..1 (0 = unusable), "-" = no crede
     opencode)
       [ -n "${OPENCODE_API_KEY:-}" ] || { echo "-"; return; }
       if [ "$(llm_block_until opencode)" -gt "$(date +%s)" ]; then echo 0; return; fi
-      u="$(curl -sf --max-time 8 -H "Authorization: Bearer ${OPENCODE_API_KEY}" "${OPENCODE_USAGE_URL:-https://opencode.ai/zen/go/v1/usage}" 2>/dev/null)" || { echo 1; return; }
+      u="$(curl -q -sf --max-time 8 -H "Authorization: Bearer ${OPENCODE_API_KEY}" "${OPENCODE_USAGE_URL:-https://opencode.ai/zen/go/v1/usage}" 2>/dev/null)" || { echo 1; return; }
       r="$(jq -r '[.usage[]? | select(.status != "ok") | 1] | length' <<<"$u" 2>/dev/null)"
       if [ "${r:-0}" -gt 0 ] 2>/dev/null; then echo 0; return; fi
       jq -r '[.usage[]? | (.percent // 0)] | (if length == 0 then 1 else (1 - (max / 100)) end) | (. / 0.5) | if . < 0 then 0 elif . > 1 then 1 else . end' <<<"$u" 2>/dev/null || echo 1 ;;

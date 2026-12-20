@@ -116,7 +116,7 @@ spec:
                 # curl_bearer TOKEN [curl args]: the Authorization header goes through a 0600 temp file (-H @file), never through argv (ps)
                 curl_bearer() { local _t="$1" _hf _rc; shift; _hf="$(umask 077; mktemp)" || return 1
                   printf 'Authorization: Bearer %s\n' "$_t" > "$_hf" || { rm -f "$_hf"; return 1; }
-                  curl -H @"$_hf" "$@"; _rc=$?; rm -f "$_hf"; return "$_rc"; }
+                  curl -q -H @"$_hf" "$@"; _rc=$?; rm -f "$_hf"; return "$_rc"; }
                 # api METHOD PATH OUTFILE [curl args]: prints the final HTTP code (000 = no response)
                 api() {
                   local method="$1" path="$2" out="$3" code attempt wait; shift 3
