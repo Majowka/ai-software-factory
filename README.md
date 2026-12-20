@@ -610,7 +610,10 @@ enables auto-merge and posts the summary on the issue. The commit message and th
 `scope: partial`, or the plan's `### Acceptance criteria` are not all answered by a numbered line in the summary's `### Testing`
 (`criteria_gap` in pr-meta.sh, `CRITERIA_GATE=observe` turns that off), the body says `Refs #<issue>` and carries
 `<!-- factory:partial -->`: the issue stays open and, once the PR merges, the mirror labels it `ai:needs-human` ("częściowo"), not `ai:done`.
-Issues labelled `no-auto-dispatch` start no run on opening (EventListener new-issue); `@ai` and `ai:queued` still work.
+Issues labelled `no-auto-dispatch` start no run on opening (EventListener new-issue). Tooling often adds the label a second after the
+`opened` event, so `authorize-author` also reads the labels when a webhook-started run begins (`started-by` param, default `webhook`) and
+refuses the run (fail closed; the issue is parked as `ai:backlog`). A parked issue is started with `ai:queued` or `@ai`: lifting the
+label alone does not start it, because the refused run keeps the fixed name `issue-agent-<id>` until the pruner removes it.
 
 The PR description comes from `/config/pr-body.sh`: the issue link, the agent's `.agent-summary.md`
 (sections *What changed and why*, *Testing*, *Known limitations*), the verify result with the

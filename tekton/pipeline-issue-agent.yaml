@@ -25,6 +25,10 @@ spec:
     - name: issue-author
       type: string
       default: ""
+    - name: started-by
+      type: string
+      default: webhook
+      description: webhook (new issue) or person (ai:queued, input.sh); a webhook run of an issue with no-auto-dispatch is refused by authorize.
     # Build and test command run after the agent step. Empty: the verify--<owner>--<repo>.sh script from agent-config when
     # there is one, otherwise `mvn -B -ntp verify` when there is a pom.xml, otherwise nothing. `skip` disables it.
     - name: verify-command
@@ -47,6 +51,8 @@ spec:
           value: $(params.issue-author)
         - name: issue
           value: $(params.issue)
+        - name: started-by
+          value: $(params.started-by)
     # Factory configuration of the repository (.factory/factory.yaml from the default branch) and the labels of the
     # issue / PR, as a bundle checked by digest: its own TaskRun, before any agent step (docs/factory-yaml.md)
     - name: load-factory-config
@@ -244,7 +250,7 @@ spec:
 
               # Network cut-offs from GitHub ("early EOF", "unexpected disconnect") ended the whole run; stalls abort after 60 s, 3 tries.
               # git_retry is only for `git clone <url> <dir>`: it deletes its last argument between tries. Other git calls use net_retry.
-              git_retry() { local n=0 d="${@: -1}"; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || return 1; echo "git failed (try $n of 3); retrying" >&2; rm -rf "$d"; sleep $((n*10)); done; }
+              git_retry() { local n=0 d="${@: -1}"; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || { mkdir -p /workspace/out 2>/dev/null; echo "network: $1 $2" > /workspace/out/net-error 2>/dev/null; return 1; }; echo "git failed (try $n of 3); retrying" >&2; rm -rf "$d"; sleep $((n*10)); done; }
               git_retry git clone --single-branch --no-tags --branch "$BASE_BRANCH" -- "$REPO_URL" /workspace/repo
               cd /workspace/repo
               git remote set-head origin "$BASE_BRANCH"
@@ -287,7 +293,7 @@ spec:
                 memory: 256Mi
                 cpu: 100m
               limits:
-                memory: 2Gi
+                memory: 3Gi
                 cpu: "2"
             env:
               # PipelineRun name for the factory.task event (otel_run_id): a pod name is cut at 63 characters, so it cannot be derived from it
@@ -772,13 +778,22 @@ spec:
               git commit --no-verify -m "$PR_TITLE" -m "Refs #${ISSUE_NUMBER}"
               git push origin "$BRANCH"
 
-              PR_URL="$(gh pr create \
-                --repo "$REPO_FULL_NAME" \
-                --base "$BASE_BRANCH" \
-                --head "$BRANCH" \
-                $DRAFT_FLAG \
-                --title "$PR_TITLE" \
-                --body-file /workspace/out/pr-body.md)"
+              # The branch is pushed: a cut-off of the connection to api.github.com while opening the pull request must not lose it (mesh-manager#8507,
+              # 2026-12-20): look for an open pull request of the branch first, retry the call 3 times, class network (out/net-error) when it stays down
+              PR_URL=""; pr_try=0
+              while [ -z "$PR_URL" ] && [ "$pr_try" -lt 3 ]; do
+                PR_URL="$(gh pr list --repo "$REPO_FULL_NAME" --head "$BRANCH" --state open --json url -q '.[0].url' 2>/dev/null || true)"
+                [ -z "$PR_URL" ] || { echo "A pull request of the branch exists already: $PR_URL"; break; }
+                PR_URL="$(gh pr create \
+                  --repo "$REPO_FULL_NAME" \
+                  --base "$BASE_BRANCH" \
+                  --head "$BRANCH" \
+                  $DRAFT_FLAG \
+                  --title "$PR_TITLE" \
+                  --body-file /workspace/out/pr-body.md)" || PR_URL=""
+                [ -n "$PR_URL" ] || { pr_try=$((pr_try+1)); echo "gh pr create failed (try $pr_try of 3)" >&2; sleep $((pr_try*10)); }
+              done
+              [ -n "$PR_URL" ] || { mkdir -p /workspace/out; echo "network: gh pr create" > /workspace/out/net-error; echo "Could not open the pull request of the pushed branch $BRANCH" >&2; exit 1; }
               echo "Created PR: $PR_URL"
               # Link for the status comment on the issue (run-note.sh, run-status Deployment)
               ( source /config/run-note.sh && run_note pr-url "$PR_URL${DRAFT_FLAG:+ (draft)}" ) || true

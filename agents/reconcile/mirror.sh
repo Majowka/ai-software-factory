@@ -191,6 +191,7 @@ mirror_want() {
       elif $o.questions then out("ai:needs-human"; "pytania")
       # authorize-author refused the author (no write on the repository, N8): parked, no comment, no assignee, no card
       # (only the run a new issue started: a refused @ai comment of a stranger on another issue parks nothing)
+      # Also the park of a webhook run of an issue with no-auto-dispatch (authorize-author): the same reason keeps it off the board (mirror_write, N8)
       elif $o.rejected and ($o.pipeline // "") == "issue-agent" and ($f.issue.is_pr | not) and $f.pr == null then out("ai:backlog"; "autor bez uprawnień")
       elif $o.rejected then (if $f.pr != null and $f.pr.state == "open" then out("ai:review"; "") else empty end)
       elif ($o.status // "") == "failed" then out("ai:needs-human"; "błąd\(if ($o.failure_class // "") != "" then ": \($o.failure_class)" else "" end)")
