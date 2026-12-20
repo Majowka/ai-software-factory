@@ -132,6 +132,7 @@ reduce_runs='.items[] | select(((.spec.params // []) | any(.name == "mode" and .
      created: .metadata.creationTimestamp, rv: .metadata.resourceVersion,
      requested: (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp), pending: (.spec.status == "PipelineRunPending"),
      not_before: ((.metadata.annotations["ai-factory/not-before"] // "") | fromdateiso8601? // 0),
+     webhook: (.spec.pipelineRef.name == "issue-agent" and ((($p["started-by"] // "webhook")) == "webhook")),
      cancelling: ((.spec.status // "") | startswith("Cancelled")), reconciled: (.metadata.annotations["ai-factory/reconciled"] // null),
      quota: (.metadata.labels["ai-factory/failure-class"] == "quota"),
      done: .status.completionTime, failed: (((.status.conditions // [])[0].status // "") == "False")}'
@@ -164,7 +165,7 @@ task_keys() {
 }
 
 # task_state KEY: prints "open", "closed <closed_at>" or nothing on an error. The answer is cached with its ETag
-# (cache file: ETag, state, kind issue|pr).
+# (cache file: ETag, state, kind issue|pr, parked|- : the issue carries the opt-out `no-auto-dispatch`).
 task_state() {
   local key="$1" repo="${1%#*}" number="${1##*#}" file etag code
   file="$STATE/cache/$(printf '%s' "$key" | tr '/#' '__')"
@@ -174,7 +175,8 @@ task_state() {
     200)
       etag="$(header "$STATE/issue.headers" etag)"
       jq -r '(if .state == "closed" then "closed \(.closed_at // "9999-12-31T23:59:59Z")" else "open" end),
-          (if .pull_request then "pr" else "issue" end)' "$STATE/issue.json" \
+          (if .pull_request then "pr" else "issue" end),
+          (if ((.labels // []) | any(.name == "no-auto-dispatch")) then "parked" else "-" end)' "$STATE/issue.json" \
         > "$STATE/state.txt" 2>/dev/null || { echo "unreadable answer for ${key}" >&2; return; }
       { echo "$etag"; cat "$STATE/state.txt"; } > "$file"
       sed -n 1p "$STATE/state.txt" ;;
@@ -286,6 +288,26 @@ reconcile_tick() {
       [ -s "$BACKOFF_FILE" ] && [ "$(cat "$BACKOFF_FILE")" -gt "$(date +%s)" ] && return 1
       if [ -n "$task" ]; then echo "${key} ${task}" >> "$STATE/taskof.new"
       else awk -v k="$key" '$1 == k' "$TASK_OF_FILE" >> "$STATE/taskof.new"; fi
+    fi
+    # Hard rule: an issue with the opt-out `no-auto-dispatch` starts no run on its own. The label can come ~1 s after
+    # `opened` (a person's tooling), when the run is already waiting: such a waiting webhook run is deleted at once and
+    # silently (authorize-author would only refuse it after it started, and the run name issue-agent-<id> stayed taken).
+    # A person's `ai:queued` (started-by person) and `@ai` runs are not touched; lifting the label starts a new run.
+    if [ "${st%% *}" = open ] && [ "$(sed -n 4p "$STATE/cache/$(printf '%s' "$key" | tr '/#' '__')" 2>/dev/null)" = parked ] && [ "$cancel" != off ]; then
+      jq -r --arg k "$key" 'select(.key == $k and .done == null and .pending and .webhook and (.cancelling | not)) | "\(.name) \(.rv)"' "$STATE/runs.jsonl" \
+        | while read -r name rv; do
+          if [ "$cancel" = observe ]; then
+            echo "$(date -u +%FT%TZ) observe: would delete waiting run ${name}: ${key} carries no-auto-dispatch"; continue
+          fi
+          code="$(kapi DELETE "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns/${name}" "$STATE/out.json" \
+            -H 'Content-Type: application/json' --data "{\"preconditions\":{\"resourceVersion\":\"${rv}\"}}")"
+          case "$code" in
+            200|202) echo "$(date -u +%FT%TZ) deleted waiting run ${name}: ${key} carries no-auto-dispatch (label came after the run was created)" ;;
+            404) ;;
+            409) echo "$(date -u +%FT%TZ) ${name} changed (started?) before it could be deleted: next round" ;;
+            *) echo "could not delete ${name} (HTTP ${code}): $(jq -r '.message // .' "$STATE/out.json" 2>/dev/null)" >&2 ;;
+          esac
+        done
     fi
     if [ "${st%% *}" = closed ]; then closed_at="${st#closed }"
     else

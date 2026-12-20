@@ -47,6 +47,10 @@ T0="$(now_iso -7200)"; T1="$(now_iso -3600)"; T2="$(now_iso -600)"; T3="$(now_is
   run pr-comment-agent-run-qq o/r#14 "$T1" true "" ""    # PR from a fork on branch issue-32 -> its own task
   run pr-comment-agent-run-rr o/r#15 "$T1" true "" ""    # PR closing #33 by an author with read access only -> its own task
   run pr-comment-agent-run-tt o/r#16 "$T1" true "" ""    # PR closing #34 by an author with maintain access -> task o/r#34
+  run issue-agent-run-pk o/r#60 "$T1" true "" "" | jq -c '.spec.params += [{name: "started-by", value: "webhook"}]'   # waiting webhook run, no-auto-dispatch came later -> deleted
+  run issue-agent-run-pp2 o/r#60 "$T1" true "" "" | jq -c '.spec.params += [{name: "started-by", value: "person"}]'   # a person's ai:queued run on the same issue -> kept
+  run issue-agent-run-pa o/r#60 "$T1" false "" "" | jq -c '.spec.params += [{name: "started-by", value: "webhook"}]'   # already active -> not deleted
+  run issue-agent-run-ok o/r#61 "$T1" true "" "" | jq -c '.spec.params += [{name: "started-by", value: "webhook"}]'   # issue without the label -> kept
   run pr-comment-agent-run-ss z/z#50 "$T1" true "" ""   # repository outside FACTORY_REPOS (token cannot read it) -> not asked, not held
 } | jq -s '{items: ., metadata: {}}' > "$w/runs.json"
 
@@ -59,6 +63,7 @@ kapi() { # METHOD PATH OUT [args]
 }
 declare -A gh_state=([1]="closed $T2" [2]="closed $T2" [3]=open [4]="closed $T2" [5]="closed $T2" [6]=error [8]="closed $T2"
   [40]=404 [41]=404 [42]=301)
+declare -A gh_parked=([60]=1)
 declare -A repo_code=([o/r]=200 [q/x]=404)
 # Pull requests: number -> head branch | description | author (bot = a GitHub App) | head repository
 declare -A gh_pr=([3]="issue-30-fix-it||bot|o/r" [11]="feature-x|Some change.\n\nCloses #31|writer|o/r" [12]="feature-y|no reference|writer|o/r"
@@ -89,7 +94,7 @@ gapi_get() { # PATH ETAG OUT HEADERS
   esac
   [ -n "$2" ] && [ "$2" = "\"e${number}-${s// /}\"" ] && { echo 304; return; }
   printf 'HTTP/2 200\r\nETag: "e%s-%s"\r\n\r\n' "$number" "${s// /}" > "$4"
-  jq -cn --arg s "$s" --arg pr "${gh_pr[$number]:+yes}" '(if ($s | startswith("closed")) then {state: "closed", closed_at: ($s | ltrimstr("closed "))}
+  jq -cn --arg s "$s" --arg pr "${gh_pr[$number]:+yes}" --arg pk "${gh_parked[$number]:-}" '{labels: (if $pk != "" then [{name: "no-auto-dispatch"}] else [] end)} + (if ($s | startswith("closed")) then {state: "closed", closed_at: ($s | ltrimstr("closed "))}
     else {state: "open", closed_at: null} end) + (if $pr != "" then {pull_request: {url: "x"}} else {} end)' > "$3"
   echo 200
 }
@@ -105,6 +110,9 @@ grep -q "^PATCH .*/pipelineruns/issue-agent-run-b .*CancelledRunFinally" "$w/k8s
 grep -q "pr-comment-agent-run-c" "$w/k8s.log" && bad "run of an open PR touched" || ok "a run of an open pull request is untouched"
 grep -q "^DELETE .*/pipelineruns/issue-agent-run-j " "$w/k8s.log" && ok "a run requested in the same second as the close counts as before it" \
   || bad "same-second run not deleted"
+grep -q "^DELETE .*/pipelineruns/issue-agent-run-pk " "$w/k8s.log" && ok "no-auto-dispatch added after the run was created: the waiting webhook run is deleted" || bad "parked issue's waiting run not deleted"
+grep -q "issue-agent-run-pp2\|issue-agent-run-pa \|issue-agent-run-ok" "$w/k8s.log" && bad "a person's, active or unlabelled run touched" || ok "a person's run, an active run and an unlabelled issue's run are untouched"
+grep -q "o/r#60 " "$CLOSED_FILE" && bad "parked open issue in the closed file" || ok "a parked issue is not closed (a person can still start it)"
 grep -q "issue-comment-agent-run-d" "$w/k8s.log" && bad "run asked on a closed issue touched" || ok "a run asked for after the issue was closed is untouched"
 grep -q "issue-agent-run-f" "$w/k8s.log" && bad "run touched on a GitHub error" || ok "a GitHub error changes nothing for that task"
 grep -q "pr-comment-agent-run-h" "$w/k8s.log" && bad "a cancelling run patched again" || ok "a run already cancelling is not patched again"
