@@ -276,6 +276,16 @@ class T(unittest.TestCase):
                     return type("R", (), {"returncode": 1, "stdout": LIMIT, "stderr": ""})
                 out = io.StringIO()
                 self.assertEqual(S.main(one, now=now, out=out, run=free_bad_then_limit), 3)
+            # the deployed fallback: the free judge refuses (rc 1), Claude then hits the limit -> waived, the alert line stays
+            with self.subTest("free refuses then claude limit"):
+                one = dict(env, JUDGE_ENGINES="opencode-free,claude")
+                def free_refuses_then_limit(cmd, **kw):
+                    if cmd[0] == "opencode":
+                        return type("R", (), {"returncode": 1, "stdout": "", "stderr": ""})
+                    return type("R", (), {"returncode": 1, "stdout": LIMIT, "stderr": ""})
+                out = io.StringIO()
+                self.assertEqual(S.main(one, now=now, out=out, run=free_refuses_then_limit), 0)
+                self.assertIn("factory.scorer.alert", out.getvalue())
             # score_run itself raising (a listing failure) before the limit: still a defect
             with self.subTest("listing failure then limit"):
                 import urllib.error

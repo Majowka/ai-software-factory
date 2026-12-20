@@ -294,8 +294,9 @@ def score_run(log, entry, env=os.environ, run=subprocess.run, nonce=None, state=
         except Exception as ex:  # fail-open: the next engine, else the run keeps its det_score
             print(f"judge {eng} failed for {out['run']}: {type(ex).__name__} ({_judge_err_tag(ex)})", file=sys.stderr)
             res, raised = None, True
-            if state is not None and not (eng == "claude" and _judge_err_tag(ex) == "rate_limit"):
-                state["hard_fail"] = True  # any judge failure that is not a Claude quota/rate limit (auth, credit, overload, parse, free refusal...)
+            if state is not None and eng == "claude" and _judge_err_tag(ex) != "rate_limit":
+                state["hard_fail"] = True  # a Claude failure that is not a quota/rate limit (auth, credit, overload, timeout...). A free-judge refusal or
+                # hang is the documented best-effort fallback to Claude, not a defect of its own: if Claude then answers, the run is scored
             if eng == "opencode-free" and state is not None:
                 state["free_off"] = True  # a refusal or a hang: no more free calls in this tick, the next tick tries again
             elif eng == "claude" and state is not None and _CLAUDE_LIMIT_RE.search(str(ex)):
