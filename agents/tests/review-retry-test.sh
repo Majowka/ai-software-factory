@@ -60,4 +60,9 @@ check "a deletion-only diff: a skeleton review is still empty" '[ "$(WJ_AGY=skel
 printf '%s\n' 'diff --git a/a.py b/b.py' 'similarity index 100%' 'rename from a.py' 'rename to b.py' > "$w/pr.diff"
 check "a rename-only diff: a skeleton review is still empty" '[ "$(WJ_AGY=skel WR_AGY=1 run agy claude)" = "agy,opencode|opencode|0" ]'
 printf '%s\n' 'diff --git a/a.py b/a.py' '--- a/a.py' '+++ b/a.py' '@@ -1 +1 @@' '-x' '+y' > "$w/pr.diff"
+printf '%s\n' 'diff --git a/b/n.py b/b/n.py' '--- a/b/n.py' '+++ b/b/n.py' '@@ -1 +1 @@' '-x' '+y' > "$w/pr.diff"
+echo '{"findings":[],"checked":["b/n.py"]}' > "$w/rj.json"
+check "a changed file under a real b/ directory counts as read" '. "$w/cfg/review-complete.sh"; ! review_read_none "$w/rj.json" "$w/pr.diff"'
+echo '{"findings":[],"checked":["./b/n.py"]}' > "$w/rj.json"
+check "a ./ prefix is still accepted" '. "$w/cfg/review-complete.sh"; ! review_read_none "$w/rj.json" "$w/pr.diff"'
 [ "$fails" -eq 0 ] && echo "all tests passed" || { echo "$fails failed"; exit 1; }

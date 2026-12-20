@@ -12,5 +12,5 @@ review_read_none() {
   jq -e --arg files "$files" '
     ($files | split("\n")) as $f
     | ((.findings // []) | length) == 0
-      and ([(.checked // [])[] | strings | sub("^(\\./|b/)"; "") | select(. as $c | $f | index($c))] | length) == 0' "$json" >/dev/null 2>&1
+      and ([(.checked // [])[] | strings | select(. as $c | ($f | index($c)) or ($f | index($c | sub("^(\\./|b/)"; ""))))] | length) == 0' "$json" >/dev/null 2>&1
 }
