@@ -20,7 +20,7 @@ pr_meta() {
   case "$scope" in partial*) PR_KEYWORD="Refs" ;; *) PR_KEYWORD="Resolves" ;; esac
   if [ "$PR_KEYWORD" = "Resolves" ] && [ "${CRITERIA_GATE:-enforce}" = "enforce" ]; then
     PR_CRITERIA_GAP="$(criteria_gap)"
-    [ -z "$PR_CRITERIA_GAP" ] || { PR_KEYWORD="Refs"; echo "pr-meta: acceptance criteria not accounted for in the summary: $PR_CRITERIA_GAP -> Refs" >&2; }
+    [ -z "$PR_CRITERIA_GAP" ] || { PR_KEYWORD="Refs"; echo "pr-meta: acceptance criteria not met according to the self-review: $PR_CRITERIA_GAP -> Refs" >&2; }
   fi
   echo "pr-meta: title='$PR_TITLE' keyword=$PR_KEYWORD"
 }
@@ -33,8 +33,9 @@ pr_meta() {
 criteria_gap() {
   local sr="${1:-/workspace/out/self-review.md}"
   [ -s "$sr" ] || return 0
-  awk '/^[[:space:]]*Acceptance criteria:/{f=1;next}
-       f && /^[[:space:]]*- \[[ xX]\]/ { if ($0 ~ /^[[:space:]]*- \[ \]/) { t=$0; sub(/^[[:space:]]*- \[ \][[:space:]]*/, "", t); if (match(t, /^[0-9]+/)) printf "%s%s", (n++ ? " " : ""), substr(t, RSTART, RLENGTH); else printf "%s?", (n++ ? " " : "") } next }
+  # heading forms: "Acceptance criteria:", "### Acceptance criteria:", "**Acceptance criteria:**"; bullets "- [ ]" or "* [ ]"
+  awk '/^[[:space:]#*]*Acceptance criteria:?[[:space:]*]*$/{f=1;next}
+       f && /^[[:space:]]*[-*][[:space:]]+\[[ xX]\]/ { if ($0 ~ /^[[:space:]]*[-*][[:space:]]+\[ \]/) { t=$0; sub(/^[[:space:]]*[-*][[:space:]]+\[ \][[:space:]]*/, "", t); if (match(t, /^[0-9]+/)) printf "%s%s", (n++ ? " " : ""), substr(t, RSTART, RLENGTH); else printf "%s?", (n++ ? " " : "") } next }
        f && /^[[:space:]]*$/ {next}
        f {f=0}' "$sr"
 }

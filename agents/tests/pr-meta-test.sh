@@ -104,6 +104,10 @@ pr_meta "feat: fb" 2>/dev/null >/dev/null
 # no self-review, or one without the list: nothing to judge by, no gate (the agent's own summary numbers its tests, not the criteria)
 printf 'VERDICT: ok\n\nNo remarks.\n' > "$out_dir/self-review.md"
 [ -z "$(criteria_gap)" ] || fail "criteria_gap: a self-review without the list gives no gap"
+printf 'VERDICT: ok\n\n**Acceptance criteria:**\n* [x] 1. a\n* [ ] 2. b\n' > "$out_dir/self-review.md"
+[ "$(criteria_gap)" = "2" ] || fail "criteria_gap: bold heading and * bullets must work (got '$(criteria_gap)')"
+printf 'VERDICT: ok\n\n### Acceptance criteria:\n- [ ] 1. a\n' > "$out_dir/self-review.md"
+[ "$(criteria_gap)" = "1" ] || fail "criteria_gap: ### heading must work (got '$(criteria_gap)')"
 rm -f "$out_dir/self-review.md"
 [ -z "$(criteria_gap)" ] || fail "criteria_gap: no self-review gives no gap"
 echo "PASS: pr_meta counts characters, not bytes; pr_body marks no-auto-merge; Resolves vs Refs and criteria gate"
