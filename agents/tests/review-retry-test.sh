@@ -65,4 +65,10 @@ echo '{"findings":[],"checked":["b/n.py"]}' > "$w/rj.json"
 check "a changed file under a real b/ directory counts as read" '. "$w/cfg/review-complete.sh"; ! review_read_none "$w/rj.json" "$w/pr.diff"'
 echo '{"findings":[],"checked":["./b/n.py"]}' > "$w/rj.json"
 check "a ./ prefix is still accepted" '. "$w/cfg/review-complete.sh"; ! review_read_none "$w/rj.json" "$w/pr.diff"'
+printf '%s\n' 'diff --git "a/\303\251.py" "b/\303\251.py"' '--- "a/\303\251.py"' > "$w/pr.diff"
+echo '{"findings":[]}' > "$w/rj.json"
+check "a quoted path in a header: no claim, the review is kept" '. "$w/cfg/review-complete.sh"; ! review_read_none "$w/rj.json" "$w/pr.diff"'
+printf '%s\n' 'diff --git a/x b/y.py b/x b/y.py' '--- a/x b/y.py' > "$w/pr.diff"
+echo '{"findings":[],"checked":["x b/y.py"]}' > "$w/rj.json"
+check "a path with ' b/' inside is matched whole" '. "$w/cfg/review-complete.sh"; ! review_read_none "$w/rj.json" "$w/pr.diff"'
 [ "$fails" -eq 0 ] && echo "all tests passed" || { echo "$fails failed"; exit 1; }
