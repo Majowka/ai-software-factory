@@ -230,6 +230,7 @@ v="$(blk '500 000 200' "$body200")"
 [ "$v" -gt "$((now + 86400))" ] && [ "$(wc -l < "$cnt")" = 3 ] || fail "retry until readable: $v / $(wc -l < "$cnt") calls"
 v="$(blk '500')"; [ "$v" -gt "$now" ] && [ "$v" -le "$((now + 700))" ] && [ "$(wc -l < "$cnt")" = 3 ] || fail "unreadable (3 x 500) must block ~600 s: $v / $(wc -l < "$cnt") calls"
 v="$(blk '000')"; [ "$v" -gt "$now" ] || fail "unreadable (timeout) must block: $v"
+v="$(LLM_BLOCK_UNREADABLE_SECONDS=0 blk '500')"; [ "$v" = 0 ] || fail "LLM_BLOCK_UNREADABLE_SECONDS=0: unreadable is no block (0), got $v"
 v="$(blk '500' '' opencode)"; [ "$v" = 0 ] && [ "$(wc -l < "$cnt")" = 1 ] || fail "other engines stay fail-open: $v"
 # claude_api_budget_spent stays fail-open: an unreadable Lease must not hand tasks to the subscription or override a fixed engine
 printf 'CLAUDE_API_SPENT_ENGINE=claude\n' > "$w/routing.env"

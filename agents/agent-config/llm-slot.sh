@@ -266,12 +266,12 @@ _llm_block_until_lease() {
       "${_llm_api}/apis/coordination.k8s.io/v1/namespaces/${ns}/leases/llm-block-$1" 2>/dev/null || echo 000)"
     case "$code" in 200|404) break ;; esac
     [ "$1" = claude-api ] || break
-    sleep "${LLM_BLOCK_RETRY_SLEEP:-1}"
+    [ "$_llm_try" -ge 3 ] || sleep "${LLM_BLOCK_RETRY_SLEEP:-1}"
   done
   [ "$code" = 200 ] && u="$(jq -r '.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0' "$out" 2>/dev/null || echo 0)"
-  if [ "$1" = claude-api ] && [ "$code" != 200 ] && [ "$code" != 404 ]; then
+  if [ "$1" = claude-api ] && [ "$code" != 200 ] && [ "$code" != 404 ] && [ "${LLM_BLOCK_UNREADABLE_SECONDS:-600}" -gt 0 ]; then
     u=$(( $(date +%s) + ${LLM_BLOCK_UNREADABLE_SECONDS:-600} ))
-    [ "${LLM_BLOCK_UNREADABLE_SECONDS:-600}" -le 0 ] || echo "llm-block-claude-api unreadable (HTTP ${code}): claude-api counts as blocked for ${LLM_BLOCK_UNREADABLE_SECONDS:-600} s" >&2
+    echo "llm-block-claude-api unreadable (HTTP ${code}): claude-api counts as blocked for ${LLM_BLOCK_UNREADABLE_SECONDS:-600} s" >&2
   fi
   rm -f "$out"
   # Quota reports reach run-note Leases immediately; reconcile mirrors them into llm-block Leases on its next tick.
