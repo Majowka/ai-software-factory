@@ -289,6 +289,8 @@ def score_run(log, entry, env=os.environ, run=subprocess.run, nonce=None, state=
             if getattr(raw, "tokens", None):
                 out["judge_tokens"] = raw.tokens
             res, raised = parse_judge(raw, rtype), False  # an answer that does not validate is final, an engine that raised may work next tick
+            if res is None and state is not None:
+                state["hard_fail"] = True  # an answer that did not validate (rc 0, prose or bad JSON) is a judge defect, never waived as a limit
         except Exception as ex:  # fail-open: the next engine, else the run keeps its det_score
             print(f"judge {eng} failed for {out['run']}: {type(ex).__name__} ({_judge_err_tag(ex)})", file=sys.stderr)
             res, raised = None, True
@@ -310,8 +312,6 @@ def score_run(log, entry, env=os.environ, run=subprocess.run, nonce=None, state=
             break
     if res is None:
         out["status"] = "score_error"
-        if not raised and state is not None:
-            state["hard_fail"] = True  # an answer that did not validate (rc 0, prose or bad JSON) is a judge defect, never waived as a limit
         if raised:
             out["transient"] = True  # not written to S3: the next tick tries again
         return out
@@ -471,6 +471,7 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
             r = score_run(log, e, env, run, state=state)
         except (urllib.error.URLError, ET.ParseError, OSError, ValueError) as ex:  # one run's listing or download must not stop the rest
             print(f"scoring {safe(e.get('run'))} failed: {type(ex).__name__}", file=sys.stderr)
+            state["hard_fail"] = True  # a listing/download/parse failure is not a Claude quota wait
             r = {"v": 1, "rubric_v": RUBRIC_V, "run": safe(e.get("run")), "uid": e.get("uid"), "status": "score_error", "transient": True}
         if r.get("status") not in ("no_activity", "no_transcript"):
             today_n += 1  # the cap counts judge calls (also when the write below fails), not only written objects

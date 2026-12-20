@@ -267,6 +267,30 @@ class T(unittest.TestCase):
                     rc_, text = next(calls)
                     return type("R", (), {"returncode": rc_, "stdout": text, "stderr": ""})
                 self.assertEqual(S.main(env, now=now, out=out, run=invalid_then_limit), 3)
+            # the default engines in ONE run: the free judge answers with prose (invalid), then Claude hits the limit: still a defect
+            with self.subTest("free invalid then claude limit, one run"):
+                one = dict(env, JUDGE_ENGINES="opencode-free,claude")
+                def free_bad_then_limit(cmd, **kw):
+                    if cmd[0] == "opencode":
+                        return type("R", (), {"returncode": 0, "stdout": "this is prose, not json", "stderr": ""})
+                    return type("R", (), {"returncode": 1, "stdout": LIMIT, "stderr": ""})
+                out = io.StringIO()
+                self.assertEqual(S.main(one, now=now, out=out, run=free_bad_then_limit), 3)
+            # score_run itself raising (a listing failure) before the limit: still a defect
+            with self.subTest("listing failure then limit"):
+                import urllib.error
+                real, n = S.score_run, [0]
+                def flaky_listing(log, e, env_, run_, state=None, **k):
+                    n[0] += 1
+                    if n[0] == 1:
+                        raise urllib.error.URLError("list failed")
+                    return real(log, e, env_, run_, state=state, **k)
+                S.score_run = flaky_listing
+                try:
+                    out = io.StringIO()
+                    self.assertEqual(S.main(env, now=now, out=out, run=stdout_run([LIMIT])), 3)
+                finally:
+                    S.score_run = real
             # an earlier non-limit error (a judge answer that is not JSON) and then the limit: still a defect
             with self.subTest("mixed"):
                 out = io.StringIO()
