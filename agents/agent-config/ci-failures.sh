@@ -2,7 +2,7 @@
 set -uo pipefail
 repo="$1"; sha="$2"; out="$3"; lines="${CI_LOG_LINES:-150}"; max_bytes="${CI_REPORT_MAX_BYTES:-60000}"; wait_s="${CI_WAIT_SECONDS:-0}"
 : > "$out"
-known="/config/ci-known--$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]' | sed 's|/|--|').txt"
+known="${CI_CONFIG_DIR:-/config}/ci-known--$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]' | sed 's|/|--|').txt"
 # .factory/factory.yaml (mode enforce, bundle checked against the load task's result): its ci.known_failures replace
 # the agent-config key, and ci.wait_seconds can make the wait for running checks longer (never shorter than the caller's)
 if [ -n "${FACTORY_CONFIG:-}" ] && fc="$(python3 "${FACTORY_CONFIG_PY:-/opt/factory/factory_config.py}" export "${FACTORY_BUNDLE_DIR:-/workspace/factory}" --expect "$FACTORY_CONFIG" \
@@ -15,6 +15,16 @@ if [ -n "${FACTORY_CONFIG:-}" ] && fc="$(python3 "${FACTORY_CONFIG_PY:-/opt/fact
   fw="$(jq -r '.config.ci.wait_seconds // 0' <<<"$fc")"
   [ "$fw" -gt "$wait_s" ] 2>/dev/null && wait_s="$fw"
 fi
+# ci-cancel-ok--<owner>--<repo>.txt: one regex per line on check names whose `cancelled` conclusion is not a failure (a job that GitHub cancels
+# by its own concurrency group when a newer run starts, mm "Task-ID Collision Guard": 7 ci-fix runs without a push on 2026-12-20 had only
+# this one at the head). Only `cancelled` is ignored; such a check that fails still counts. Without the file nothing changes.
+cancel_ok=""
+cok="${CI_CONFIG_DIR:-/config}/ci-cancel-ok--$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]' | sed 's|/|--|').txt"
+[ -f "$cok" ] && cancel_ok="$(grep -vE '^[[:space:]]*(#|$)' "$cok" | paste -sd'|' -)"
+# an invalid regex would make every jq filter below abort and hide all failures: then the list is ignored (a cancelled check counts as red)
+if [ -n "$cancel_ok" ] && ! jq -en --arg r "$cancel_ok" '"x" | test($r)' >/dev/null 2>&1; then
+  [ "$(jq -en --arg r "$cancel_ok" '"x" | test($r)' 2>&1 >/dev/null | wc -l)" -gt 0 ] && { echo "ci-cancel-ok list ignored: not a valid regular expression" >&2; cancel_ok=""; }
+fi
 cap="${CI_WAIT_CAP_SECONDS:-0}"; grace="${CI_WAIT_AFTER_FAILURE_SECONDS:-180}"
 if [ "$cap" -gt 0 ] && [ "$wait_s" -gt "$cap" ]; then wait_s="$cap"; fi
 # ci_log_trim: a job log without its closing noise (the "Post job cleanup" steps, "Cleaning up orphan processes", "Complete job")
@@ -24,7 +34,7 @@ ci_log_errors() { grep --no-group-separator -B6 -F -- '##[error]' | head -n 80; 
 list_runs() { gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null | jq -s '.'; }
 runs="$(list_runs)" || { echo "Cannot list check runs of ${sha} (GitHub App needs Checks: read)"; exit 0; }
 while [ "$wait_s" -gt 0 ] && [ "$(printf '%s' "$runs" | jq '[.[] | select(.status != "completed")] | length')" -gt 0 ]; do
-  if [ "$wait_s" -gt "$grace" ] && printf '%s' "$runs" | jq -e 'any(.[]; .status == "completed" and (.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled")))' >/dev/null; then
+  if [ "$wait_s" -gt "$grace" ] && printf '%s' "$runs" | jq -e --arg ok "$cancel_ok" 'any(.[]; .status == "completed" and (.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled")) and ((.conclusion == "cancelled" and $ok != "" and (.name | test($ok))) | not))' >/dev/null; then
     echo "A check has failed already: waiting at most ${grace}s for the others"; wait_s="$grace"
   fi
   echo "Waiting for running checks of ${sha} (${wait_s}s left)"
@@ -33,18 +43,20 @@ while [ "$wait_s" -gt 0 ] && [ "$(printf '%s' "$runs" | jq '[.[] | select(.statu
 done
 # The newest run per check name. A `skipped` run (another workflow's job of the same name that did not apply, mm#8324: "Test Suite" skipped
 # at 01:35, started AFTER the red one of 01:31) is not a re-run and must not hide a failed run of that name: skipped runs only count when
-# nothing else of that name exists.
-CI_LATEST='def latest_runs: [group_by(.name)[] | (map(select(.conclusion != "skipped")) as $r | if ($r | length) > 0 then $r else . end) | max_by(.started_at // "")][]; '
+# nothing else of that name exists. A cancelled run of a check on the cancel-ok list is dropped BEFORE the newest run is chosen, so a newer
+# concurrency cancellation does not hide an earlier real failure of the same check.
+CI_LATEST='def latest_runs: [.[] | select(((.conclusion == "cancelled" and $ok != "" and (.name | test($ok))) | not))] | [group_by(.name)[] | (map(select(.conclusion != "skipped")) as $r | if ($r | length) > 0 then $r else . end) | max_by(.started_at // "")][]; '
 # One line on the state of all checks (<output file without .md>.summary): the review reads it, so "nothing failed" is not
 # confused with "nothing finished" (a check still running is not green)
 CI_SUMMARY='[latest_runs] as $l
-  | ([$l[] | select(.status == "completed" and (.conclusion | IN("failure", "timed_out", "action_required", "startup_failure", "cancelled")))] | length) as $f
+  | ([$l[] | select(.status == "completed" and (.conclusion | IN("failure", "timed_out", "action_required", "startup_failure", "cancelled")) and ((.conclusion == "cancelled" and $ok != "" and (.name | test($ok))) | not))] | length) as $f
   | ([$l[] | select(.status != "completed")]) as $p
   | "\($l | length) check(s): \([$l[] | select(.conclusion == "success")] | length) passed, \($f) failed, \($p | length) still running"
     + (if ($p | length) > 0 then " (" + ($p | map(.name) | join(", ")) + ")" else "" end)'
-printf '%s' "$runs" | jq -r "$CI_LATEST$CI_SUMMARY" > "${out%.md}.summary" 2>/dev/null || : > "${out%.md}.summary"
+printf '%s' "$runs" | jq -r --arg ok "$cancel_ok" "$CI_LATEST$CI_SUMMARY" > "${out%.md}.summary" 2>/dev/null || : > "${out%.md}.summary"
 # Latest run per check name (a re-run that passed hides the older failure), only the failed ones
-failed="$(printf '%s' "$runs" | jq -c "$CI_LATEST"'[latest_runs | select(.status == "completed" and (.conclusion | IN("failure", "timed_out", "action_required", "startup_failure", "cancelled")))] | .[]')"
+CI_FAILED_SEL='latest_runs | select(.status == "completed" and (.conclusion | IN("failure", "timed_out", "action_required", "startup_failure", "cancelled")) and ((.conclusion == "cancelled" and $ok != "" and (.name | test($ok))) | not))'
+failed="$(printf '%s' "$runs" | jq -c --arg ok "$cancel_ok" "$CI_LATEST""[$CI_FAILED_SEL] | .[]")"
 # An API error (for example 403: the App lacks "Commit statuses: read") is not a failed status: it is said on stderr and
 # leaves the report empty; the approval re-reads the statuses itself and then says why it does not approve
 if statuses="$(gh api "repos/${repo}/commits/${sha}/status" --jq '.statuses[] | select(.state == "failure" or .state == "error") | "- **\(.context)**: \(.state), \(.description // "") \(.target_url // "")"' 2>&1)"; then :

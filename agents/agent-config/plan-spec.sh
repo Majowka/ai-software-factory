@@ -289,7 +289,8 @@ plan_no_changes() {
 # plan_stop_no_changes: the run ends here with a message (/workspace/skip: no implementation, verify or pull request)
 plan_stop_no_changes() {
   echo "The plan accepts no code changes: ending the run without an implementation (the plan comment is on the issue)"
-  touch "${PLAN_SKIP_FILE:-/workspace/skip}"
+  # the reason slug goes to the run log (skip_reason); a skip file that already has one keeps it
+  [ -s "${PLAN_SKIP_FILE:-/workspace/skip}" ] || echo plan-no-changes > "${PLAN_SKIP_FILE:-/workspace/skip}"
 }
 # plan_gate_hold: the run stops here, a person approves the plan. /workspace/skip makes the later steps do nothing,
 # out/awaiting-go and out/needs-human are read by record-run (summary awaiting_go, needs_human). Without a posted
@@ -303,7 +304,7 @@ plan_gate_hold() {
   else
     echo "plan nieopublikowany" > "$out/needs-human"
   fi
-  touch "${PLAN_SKIP_FILE:-/workspace/skip}"
+  [ -s "${PLAN_SKIP_FILE:-/workspace/skip}" ] || echo plan-gate-hold > "${PLAN_SKIP_FILE:-/workspace/skip}"
 }
 # Plan of an issue whose body already is a plan (PLAN_SPEC, routing.env CLAUDE_MODEL_PLAN_SPEC; empty = off).
 # plan_spec_body <issue file>: 0 when the flag is on, the task is not a bug, and the body has Files, Steps and

@@ -82,3 +82,4 @@ configMapGenerator:
       - verify--majowka--mesh-manager.sh
       - openapi-snapshot--majowka--mesh-manager.sh
       - ci-known--majowka--mesh-manager.txt
+      - ci-cancel-ok--majowka--mesh-manager.txt
