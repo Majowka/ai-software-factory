@@ -51,6 +51,8 @@ T0="$(now_iso -7200)"; T1="$(now_iso -3600)"; T2="$(now_iso -600)"; T3="$(now_is
   run issue-agent-run-pp2 o/r#60 "$T1" true "" "" | jq -c '.spec.params += [{name: "started-by", value: "person"}]'   # a person's ai:queued run on the same issue -> kept
   run issue-agent-run-pa o/r#60 "$T1" false "" "" | jq -c '.spec.params += [{name: "started-by", value: "webhook"}]'   # already active -> not deleted
   run issue-agent-run-ok o/r#61 "$T1" true "" "" | jq -c '.spec.params += [{name: "started-by", value: "webhook"}]'   # issue without the label -> kept
+  run issue-agent-run-ck o/r#62 "$T1" true "" "" | jq -c '.spec.params += [{name: "started-by", value: "webhook"}]'   # parked, but a person's @ai comment run exists -> kept
+  run issue-comment-agent-run-ck2 o/r#62 "$T3" true "" ""
   run pr-comment-agent-run-ss z/z#50 "$T1" true "" ""   # repository outside FACTORY_REPOS (token cannot read it) -> not asked, not held
 } | jq -s '{items: ., metadata: {}}' > "$w/runs.json"
 
@@ -63,7 +65,7 @@ kapi() { # METHOD PATH OUT [args]
 }
 declare -A gh_state=([1]="closed $T2" [2]="closed $T2" [3]=open [4]="closed $T2" [5]="closed $T2" [6]=error [8]="closed $T2"
   [40]=404 [41]=404 [42]=301)
-declare -A gh_parked=([60]=1)
+declare -A gh_parked=([60]=1 [62]=1)
 declare -A repo_code=([o/r]=200 [q/x]=404)
 # Pull requests: number -> head branch | description | author (bot = a GitHub App) | head repository
 declare -A gh_pr=([3]="issue-30-fix-it||bot|o/r" [11]="feature-x|Some change.\n\nCloses #31|writer|o/r" [12]="feature-y|no reference|writer|o/r"
@@ -112,6 +114,7 @@ grep -q "^DELETE .*/pipelineruns/issue-agent-run-j " "$w/k8s.log" && ok "a run r
   || bad "same-second run not deleted"
 grep -q "^DELETE .*/pipelineruns/issue-agent-run-pk " "$w/k8s.log" && ok "no-auto-dispatch added after the run was created: the waiting webhook run is deleted" || bad "parked issue's waiting run not deleted"
 grep -q "issue-agent-run-pp2\|issue-agent-run-pa \|issue-agent-run-ok" "$w/k8s.log" && bad "a person's, active or unlabelled run touched" || ok "a person's run, an active run and an unlabelled issue's run are untouched"
+grep -q "issue-agent-run-ck " "$w/k8s.log" && bad "run deleted despite a person's @ai run" || ok "a person's @ai comment run on the issue keeps the waiting webhook run"
 grep -q "o/r#60 " "$CLOSED_FILE" && bad "parked open issue in the closed file" || ok "a parked issue is not closed (a person can still start it)"
 grep -q "issue-comment-agent-run-d" "$w/k8s.log" && bad "run asked on a closed issue touched" || ok "a run asked for after the issue was closed is untouched"
 grep -q "issue-agent-run-f" "$w/k8s.log" && bad "run touched on a GitHub error" || ok "a GitHub error changes nothing for that task"
