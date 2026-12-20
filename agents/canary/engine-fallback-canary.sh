@@ -97,13 +97,13 @@ for blocked in "${SCENARIOS[@]}"; do
     timeout "$SCENARIO_TIMEOUT_S" bash -c "$(sed "s#/tmp/#$work/tmp/#g" "$work/dispatch.sh")" ) > "$work/out.log" 2>&1
   read -r eng cap <<<"$(ef_expect " $blocked " "$ROUTING_ENV")"
   # A started test run ends at once (its Pipeline skips every task), so its slot is free again after ~12 s and the NEXT dispatch round starts more runs.
-  # Only the first round is judged: the "started" lines within 4 s of the first one. The runs are still read from the API (a failed read is no pass).
+  # Only the first round is judged: the "started" lines within ROUND_WINDOW_S (9) s of the first one; a slow API spread 4 starts over 7 s on 20.12. The runs are still read from the API (a failed read is no pass).
   k get pipelineruns -o json > "$work/runs.json" || { failed+=("$name: cannot read the PipelineRuns"); log "FAIL $name: cannot read the PipelineRuns"; continue; }
   first_ts="$(sed -n 's/^\([0-9T:Z-]*\) started .*/\1/p' "$work/out.log" | head -n1)"
   started=""
   if [ -n "$first_ts" ]; then
     f=$(date -u -d "$first_ts" +%s)
-    started="$(while read -r ts nm; do [ $(( $(date -u -d "$ts" +%s) - f )) -le 4 ] && echo "$nm"; done < <(sed -n 's/^\([0-9T:Z-]*\) started \([^ ]*\).*/\1 \2/p' "$work/out.log") | sort | tr '\n' ' ')"
+    started="$(while read -r ts nm; do [ $(( $(date -u -d "$ts" +%s) - f )) -le ${ROUND_WINDOW_S:-9} ] && echo "$nm"; done < <(sed -n 's/^\([0-9T:Z-]*\) started \([^ ]*\).*/\1 \2/p' "$work/out.log") | sort | tr '\n' ' ')"
   fi
   nstarted="$(wc -w <<<"$started")"
   # and those runs must really have left Pending in the API
