@@ -185,10 +185,10 @@ spec:
             }
             # order_plan: the lines of the plan ("<run> <task> <rev> [aged]", from stdin) in the order they start. One explicit
             # priority per line (lower starts first), the plan order (oldest first) inside a priority; agents/tests/order-plan-test.sh
-            # holds the table. 0 aged pull request run, 1 other aged run, 2 pull request run, 3 new claim, 4 automatic review (A:<pr>).
+            # holds the table. 0 aged run (any kind, oldest first: a steady flow of pull request runs or reviews must not starve an older issue run), 2 pull request run, 3 new claim, 4 automatic review (A:<pr>).
             order_plan() {
               awk '{ p = 4
-                if ($0 ~ / aged$/) p = ($1 ~ /^pr-/) ? 0 : 1
+                if ($0 ~ / aged$/) p = 0
                 else if ($0 !~ / A:/) p = ($1 ~ /^pr-/) ? 2 : 3
                 print p, NR, $0 }' | sort -n -k1,1 -k2,2 | cut -d' ' -f3-
             }
