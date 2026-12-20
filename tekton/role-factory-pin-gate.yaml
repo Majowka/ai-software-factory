@@ -1,0 +1,27 @@
+# factory-pin-gate: creates and reads the probe Jobs, the copies of the candidate ConfigMaps (pin-gate-<id>-*) and its own state ConfigMap,
+# reads Leases (llm-block-*), the live review Pipeline and the image of run-dispatcher. Writes no Lease and no Tekton run.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: factory-pin-gate
+  namespace: ai-factory
+rules:
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, create, delete]
+  - apiGroups: [""]
+    resources: [pods, pods/log]
+    verbs: [get, list]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list, create, patch, update, delete]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, list]
+  - apiGroups: [tekton.dev]
+    resources: [pipelines]
+    verbs: [get, list]
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [run-dispatcher]
+    verbs: [get]

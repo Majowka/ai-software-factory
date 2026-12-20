@@ -73,7 +73,7 @@ ok "free implement: free model, Go key removed, small_model pinned"
 rm -f "$w/tmp/opencode-free-egress-ip"
 stub curl 'printf 203.0.113.9'
 : > "$w/free-claude"
-runi implement CLAUDE_CODE_OAUTH_TOKEN=t
+runi implement OPENCODE_API_KEY= CLAUDE_CODE_OAUTH_TOKEN=t
 [ "$rc" = 0 ] && ! called opencode && [ -s "$w/free-claude" ] || fail "egress mismatch must skip Free and use Haiku (rc $rc): $(cat "$w/log" "$w/calls")"
 ok "free route mismatch skips Free and falls back to Haiku"
 # A run the dispatcher did not pin (no engine label at event time) has no assignment: Free runs on the measured IP.
@@ -83,9 +83,15 @@ runi implement OPENCODE_API_KEY=gokey CLAUDE_CODE_OAUTH_TOKEN=t OPENCODE_FREE_EX
 ok "free run without an assignment uses the measured IP"
 # An IP that cannot be measured is unknown: no Free call.
 stub curl 'exit 7'
-runi implement OPENCODE_API_KEY=gokey CLAUDE_CODE_OAUTH_TOKEN=t OPENCODE_FREE_EXPECTED_EGRESS_IP=
+runi implement OPENCODE_API_KEY= CLAUDE_CODE_OAUTH_TOKEN=t OPENCODE_FREE_EXPECTED_EGRESS_IP=
 called claude && ! called opencode || fail "unmeasurable IP must fall back (rc $rc)"
 ok "free run with an unmeasurable IP falls back"
+# With a Go key and Go not used up, the refused free run goes to OpenCode Go first (not Free: key kept, no free model), Claude is not called
+: > "$w/free-claude"
+runi implement OPENCODE_API_KEY=gokey CLAUDE_CODE_OAUTH_TOKEN=t OPENCODE_FREE_EXPECTED_EGRESS_IP=
+[ "$rc" = 0 ] && called opencode && grep -q "key=gokey" "$w/free-env" && ! grep -q "$m" "$w/free-env" && ! called claude \
+  || fail "refused free run must fall back to OpenCode Go before Claude (rc $rc): $(cat "$w/free-env" "$w/log")"
+ok "free run refused: OpenCode Go takes it before Claude"
 stub curl 'printf 198.51.100.24'
 # slower than the cap: Claude takes the task
 cp "$w/config/routing.env" "$w/routing.bak" 2>/dev/null || : > "$w/routing.bak"
@@ -352,3 +358,11 @@ assert ".head.sha" in prep and "^[0-9a-f]{40}$" in prep
 print("ok: pipeline: prepare / review / publish are separate pods, publish takes head SHA, skip and engine from prepare")
 PY
 echo "all review-engine tests passed"
+
+# A network/TLS error of the provider is a transient class (provider), so the run is resumed: mm#8519 review failed on EPROTO with class none (2026-12-19)
+re="$(sed -n "s/^provider_re='\(.*\)'\$/\1/p" "$repo_root/agents/agent-config/agent-run.sh")"
+for m in 'EPROTO: The TLS handshake failed' 'write EPIPE' 'ECONNABORTED' 'UND_ERR_SOCKET: other side closed'; do
+  printf '%s\n' "$m" | grep -qiE "$re" || fail "provider_re does not match: $m"
+done
+ok "TLS and socket errors are the transient class provider"
+

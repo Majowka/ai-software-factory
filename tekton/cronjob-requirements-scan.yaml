@@ -83,7 +83,7 @@ spec:
                     spec: {
                       status: "PipelineRunPending",
                       pipelineRef: {name: "requirements-agent"},
-                      taskRunTemplate: {serviceAccountName: "pipeline", podTemplate: {priorityClassName: "ai-factory", topologySpreadConstraints: [{maxSkew: 1, topologyKey: "topology.kubernetes.io/zone", whenUnsatisfiable: "ScheduleAnyway", labelSelector: {matchExpressions: [{key: "tekton.dev/pipelineRun", operator: "Exists"}]}}]}},
+                      taskRunTemplate: {serviceAccountName: "pipeline", podTemplate: {priorityClassName: "ai-factory", topologySpreadConstraints: [{maxSkew: 1, topologyKey: "topology.kubernetes.io/zone", whenUnsatisfiable: "ScheduleAnyway", labelSelector: {matchExpressions: [{key: "tekton.dev/pipelineRun", operator: "Exists"}]}}, {maxSkew: 1, topologyKey: "kubernetes.io/hostname", whenUnsatisfiable: "ScheduleAnyway", labelSelector: {matchExpressions: [{key: "tekton.dev/pipelineRun", operator: "Exists"}]}}]}},
                       params: [
                         {name: "repo-url", value: ("https://github.com/" + $repo + ".git")},
                         {name: "repo-full-name", value: $repo},
