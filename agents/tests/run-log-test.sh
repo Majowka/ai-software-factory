@@ -154,6 +154,9 @@ mk() { jq -n --arg nh "$2" --arg gate "$3" --argjson vf "$4" --arg msg "$5" '{it
 mk fq "" "" false "limit"
 jq '(.items[] | select(.metadata.labels["tekton.dev/pipelineTask"] == "record-run") | .status.results[0].value) |= (fromjson | .agents = [{task: "review", engine: "agy", ran: ["agy (quota used up)"], rc: 75, s: 5, transient: "quota"}] | tojson)' "$w/fq.json" > "$w/fq2.json"
 [ "$(fl failed fq2 '.fail.cls')" = '"limit"' ] || fail "transient quota without fallback must be class limit: $(fl failed fq2 .fail)"
+# rc 75 (agent-run.sh: no engine could take the task, limit exit) without a transient field is "limit" too (10 runs were "other", 2026-12-19)
+jq '(.items[] | select(.metadata.labels["tekton.dev/pipelineTask"] == "record-run") | .status.results[0].value) |= (fromjson | .agents = [{task: "review", engine: "agy", ran: ["agy"], rc: 75, s: 1}] | tojson)' "$w/fq.json" > "$w/fq75.json"
+[ "$(fl failed fq75 '.fail.cls')" = '"limit"' ] || fail "rc 75 without transient must be class limit: $(fl failed fq75 .fail)"
 mk f1 "CI" "unit-core" false ""
 [ "$(fl run f1 '.fail')" = '{"cls":"ci","gate":"unit-core"}' ] || fail "needs_human CI: $(fl run f1 .fail)"
 [ "$(fl run f1 '.image')" = '"0123456789ab"' ] || fail "image digest"

@@ -56,7 +56,7 @@ run_log_entry() {
        elif $nh != "" and (($sum.awaiting_go // false) | not) then "hold"
        elif $sum.verify_failed then "verify"
        elif any($agents[]?; (.transient // "") == "auth") and $c.status != "True" then "auth"
-       elif any($agents[]?; ((.fallback // "") | test("limit")) or ((.transient // "") | IN("quota", "rate-limit"))) and $c.status != "True" then "limit"
+       elif any($agents[]?; ((.fallback // "") | test("limit")) or ((.transient // "") | IN("quota", "rate-limit")) or ((.rc // 0) == 75)) and $c.status != "True" then "limit"
        elif $c.status == "False" and (($c.reason // "") | test("Cancel|Stopped") | not) then "other"
        else "" end) as $cls
     | (($sum.gate // "") | if test("^[a-z0-9][a-z0-9._-]{0,39}$") then . else "" end) as $gate
