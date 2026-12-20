@@ -191,7 +191,7 @@ pin_gate_prs() {
     jq -c --argjson n "$n" --arg sha "$sha" '{suite: "pin-gate", trigger: "pin", pr: $n, sha: $sha} + .' <<<"$sum"
     if jq -e .ok <<<"$sum" >/dev/null; then set_status "$sha" success "$(status_text "$sum")"
     elif [ "$(jq -r '.n_fail' <<<"$sum")" = 0 ]; then set_status "$sha" error "$(status_text "$sum")"
-    else set_status "$sha" failure "$(status_text "$sum")"; ok=1; fi
+    else set_status "$sha" failure "$(status_text "$sum")"; fi  # a red matrix is a result (status + log), not a Job failure
     cleanup_id "$id"
   done < <(jq -r '.[] | "\(.number) \(.sha)"' <<<"$prs")
   return $ok
@@ -221,7 +221,7 @@ engine_return() {
     out="$(run_matrix "live-$eng" "$live_image" "${rimage:-$live_image}" "$sources" "$eng")"
     sum="$(summarize "$out")"
     jq -c --arg e "$eng" '{suite: "pin-gate", trigger: "engine-return", engine: $e} + .' <<<"$sum"
-    jq -e .ok <<<"$sum" >/dev/null || [ "$(jq -r .n_fail <<<"$sum")" = 0 ] || rc=1
+    # red cells are reported by the log line above (alert factory-pin-gate-failed), not by the Job's exit code
     # marked as tested only when at least one cell really ran (a matrix of skips or of Jobs that could not be created is tried again)
     if [ "$(jq -r '.n_ok + .n_fail' <<<"$sum")" -gt 0 ] && ! jq -e '.failed | map(test("cannot create the Job")) | any' <<<"$sum" >/dev/null; then
       k create configmap "$STATE_CM" --dry-run=client -o yaml 2>/dev/null | k apply -f - >/dev/null 2>&1
