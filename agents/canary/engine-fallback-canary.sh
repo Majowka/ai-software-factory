@@ -97,14 +97,10 @@ for blocked in "${SCENARIOS[@]}"; do
     timeout "$SCENARIO_TIMEOUT_S" bash -c "$(sed "s#/tmp/#$work/tmp/#g" "$work/dispatch.sh")" ) > "$work/out.log" 2>&1
   read -r eng cap <<<"$(ef_expect " $blocked " "$ROUTING_ENV")"
   # A started test run ends at once (its Pipeline skips every task), so its slot is free again after ~12 s and the NEXT dispatch round starts more runs.
-  # Only the first round is judged: the "started" lines within 4 s of the first one. The runs are still read from the API (a failed read is no pass).
+  # Only the first round is judged: the "started" lines of the first dispatcher round. The runs are still read from the API (a failed read is no pass).
   k get pipelineruns -o json > "$work/runs.json" || { failed+=("$name: cannot read the PipelineRuns"); log "FAIL $name: cannot read the PipelineRuns"; continue; }
-  first_ts="$(sed -n 's/^\([0-9T:Z-]*\) started .*/\1/p' "$work/out.log" | head -n1)"
-  started=""
-  if [ -n "$first_ts" ]; then
-    f=$(date -u -d "$first_ts" +%s)
-    started="$(while read -r ts nm; do [ $(( $(date -u -d "$ts" +%s) - f )) -le 4 ] && echo "$nm"; done < <(sed -n 's/^\([0-9T:Z-]*\) started \([^ ]*\).*/\1 \2/p' "$work/out.log") | sort | tr '\n' ' ')"
-  fi
+  # The first round = the "started" lines between the first and the second "active N/M, waiting" line of the dispatcher (not a time window: a round can last longer than 4 s)
+  started="$(awk '/ active [0-9]+\/[0-9]+, waiting / { r++; next } r == 1 && / started [^ ]+/ { for (i = 1; i <= NF; i++) if ($i == "started") { print $(i + 1); break } }' "$work/out.log" | sort | tr '\n' ' ')"
   nstarted="$(wc -w <<<"$started")"
   # and those runs must really have left Pending in the API
   for r in $started; do jq -e --arg n "$r" '.items[] | select(.metadata.name == $n and (.spec.status // "") == "PipelineRunPending")' "$work/runs.json" >/dev/null 2>&1 && { failed+=("$name: $r logged as started but still Pending"); }; done
