@@ -13,7 +13,7 @@ done
 # the edit gate of Claude Code: refuses a first edit of a tracked source file, and must not with lsp:off
 w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
 git init -q "$w/r"; echo 'x = 1' > "$w/r/a.py"; git -C "$w/r" add a.py
-call() { printf '{"tool_input":{"file_path":"%s"}}' "$w/r/a.py" | FACTORY_LSP_GATE_DIR="$w/gate$1" bash agents/agent-config/lsp-gate.sh gate; }
+call() { printf '{"session_id":"s1","tool_name":"Edit","tool_input":{"file_path":"%s"}}' "$w/r/a.py" | FACTORY_LSP_GATE_DIR="$w/gate$1" bash agents/agent-config/lsp-gate.sh gate; }
 call 1 | grep -q '"deny"' || { echo "FAIL control: the edit gate did not refuse"; exit 1; }
 [ -z "$(FACTORY_LSP_OFF=1 call 2)" ] || { echo "FAIL the edit gate refuses with lsp:off"; exit 1; }
 echo "ok   lsp:off removes the LSP rules, the default is unchanged"
