@@ -76,7 +76,7 @@ job_json() {
     def sec(env; name; key): {name: env, valueFrom: {secretKeyRef: {name: name, key: key, optional: true}}};
     {apiVersion: "batch/v1", kind: "Job",
      metadata: {name: $n, namespace: $ns, labels: {"ai-factory/pin-gate": $id, "ai-factory/pin-step": $step, "ai-factory/pin-engine": $eng}},
-     spec: {backoffLimit: 0, activeDeadlineSeconds: 540, ttlSecondsAfterFinished: 86400,
+     spec: {backoffLimit: 0, activeDeadlineSeconds: 540, ttlSecondsAfterFinished: 7200,
        template: {metadata: {labels: {"ai-factory/pin-gate": $id}}, spec: {
          serviceAccountName: "pipeline", automountServiceAccountToken: false, restartPolicy: "Never",
          affinity: {nodeAffinity: {requiredDuringSchedulingIgnoredDuringExecution: {nodeSelectorTerms: [{matchExpressions: [{key: "topology.kubernetes.io/zone", operator: "In", values: ["ldc", "sysclay"]}]}]}}},

@@ -69,6 +69,7 @@ j="$(job_json abc1234 review opencode ghcr.io/x/reviewer@sha256:1 '["pin-gate-ab
 [ "$(jq -r '.spec.template.spec.containers[0].image' <<<"$j")" = ghcr.io/x/reviewer@sha256:1 ] || fail "image"
 [ "$(jq -r '.spec.template.spec.volumes[1].projected.sources | length' <<<"$j")" = 2 ] || fail "config sources"
 [ "$(jq -r '.metadata.name' <<<"$j")" = pg-abc1234-review-opencode ] || fail "name $(jq -r .metadata.name <<<"$j")"
+[ "$(jq -r .spec.ttlSecondsAfterFinished <<<"$j")" = 7200 ] || fail "probe Jobs live 2 h after finishing"
 ok "job manifest"
 
 # render of a candidate
