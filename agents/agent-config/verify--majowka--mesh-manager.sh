@@ -444,9 +444,31 @@ gate_frontend() {
   fi
   cd frontend || return 1
   # CI=1: no watch mode and no prompts. NODE_OPTIONS: the step is shared with the other gates (6 GiB), CI gives Node 3 GiB
+  # Stall guard: Vitest prints a line when a test file finishes. No new output for VERIFY_FRONTEND_STALL seconds (default 300,
+  # 0 = off) is a hang (mm 8735: a mock returned a new object on every render, no file finished for ~20 min and the gate waited
+  # for the whole 1400 s limit): the run is killed at once and the error names the stall, so the fix round starts minutes earlier.
+  local stall="${VERIFY_FRONTEND_STALL:-300}" vlog="${GATE_LOGS}/frontend.vitest.out" vpid wpid="" stalled="${GATE_LOGS}/frontend.stalled"
+  rm -f "$stalled"; : > "$vlog"
   CI=1 NO_COLOR=1 NODE_OPTIONS="--max-old-space-size=2048" timeout -k 15 "$limit" \
-    npx --no-install vitest --config ./vitest.config.ts --run --passWithNoTests --bail=5 --maxWorkers="${VERIFY_FRONTEND_WORKERS:-2}" "${args[@]}" || rc=$?
-  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+    npx --no-install vitest --config ./vitest.config.ts --run --passWithNoTests --bail=5 --maxWorkers="${VERIFY_FRONTEND_WORKERS:-2}" "${args[@]}" > "$vlog" 2>&1 &
+  vpid=$!
+  if [ "$stall" -gt 0 ] 2>/dev/null; then
+    ( while kill -0 "$vpid" 2>/dev/null; do
+        sleep 5
+        now=$(date +%s); last=$(stat -c %Y "$vlog" 2>/dev/null || echo "$now")
+        if [ $((now - last)) -ge "$stall" ]; then : > "$stalled"; kill_tree "$vpid"; break; fi
+      done ) &
+    wpid=$!
+  fi
+  tail -n +1 -f "$vlog" --pid="$vpid" 2>/dev/null &
+  local tpid=$!
+  wait "$vpid" || rc=$?
+  [ -n "$wpid" ] && { kill "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null; }
+  sleep 1; kill "$tpid" 2>/dev/null; wait "$tpid" 2>/dev/null
+  if [ -f "$stalled" ]; then
+    rm -f "$stalled"; [ "$rc" -ne 0 ] || rc=124
+    echo "error: Vitest stalled: no test file finished for ${stall}s, killed (limit ${limit}s not reached). This is a hang, not a slow run: a promise or timer that never resolves, a mock that returns a new object on every render (a render loop), a socket that never closes. Find the test file that never printed a result in the log above and fix it."
+  elif [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
     echo "error: Vitest did not finish within ${limit}s. First check the log above: if the test files kept finishing with passes until the kill, the run was only slow (a change to a shared util pulls in 100+ test files), not hung: change nothing in the code and re-run the gate. Only if one test file never completes is it a hang (a promise or timer that never resolves, a socket that never closes): fix that test."
   elif [ "$rc" -ne 0 ]; then
     echo "error: frontend tests failed (Vitest exit ${rc}); unhandled errors after the tests (for example a reconnect timer that survives the test) count as failures, as in CI. Run the same command from frontend/ to see them."
