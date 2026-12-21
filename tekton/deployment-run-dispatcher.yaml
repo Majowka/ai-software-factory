@@ -183,7 +183,7 @@ spec:
               # (go_<window>_pct), so an alert can see "window barely used while runs wait" in one Loki line. Before the gate
               # computation below, so a window without resetsAt cannot hide it.
               jq -r '.usage | to_entries[] | "run-dispatcher engine-usage engine=go window=" + .key + " percent=" + (.value.percent | tostring)
-                + " status=" + (.value.status | tostring) + " resets_at=" + (.value.resetsAt // "unknown" | tostring)' /tmp/usage.json 2>/dev/null
+                + " status=" + (.value.status | tostring) + " resets_at=" + (.value.resetsAt // "unknown" | tostring)' /tmp/usage.json 2>/dev/null || true
               go_pct="$(jq -r '[.usage | to_entries[] | "go_" + .key + "_pct=" + (.value.percent | floor | tostring)] | join(" ")' /tmp/usage.json 2>/dev/null)" || go_pct=""
               st="$(jq -r '[.usage | to_entries[] | select(.value.status != "ok")]
                 | if length == 0 then "0 all windows ok" else (map(.value.resetsAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) | max | floor | tostring)

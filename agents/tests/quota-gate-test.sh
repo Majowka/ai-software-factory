@@ -59,3 +59,10 @@ done
 grep -q 'llm_cap=0; llm_why="the llm-block leases could not be read' "$d" || fail "dispatcher: an unreadable lease list must close the gate (llm_cap 0)"
 grep -q "jq -e '.items | type == \"array\"' /tmp/llmblock.json" "$d" || fail "dispatcher: the lease answer must be checked to be a list"
 echo "all quota-gate tests passed"
+# Gauge: one engine-usage line per window (also all ok), go_<window>_pct for the heartbeat, cleared when the answer is missing
+out="$(echo '{"usage":{"rolling":{"status":"ok","percent":20.4},"weekly":{"status":"ok","percent":10}}}' > "$w/usage.json"; check_opencode_usage)"
+grep -q 'run-dispatcher engine-usage engine=go window=rolling percent=20.4 status=ok' <<<"$out" || fail "no engine-usage line: $out"
+check_opencode_usage > /dev/null
+[ "$go_pct" = "go_rolling_pct=20 go_weekly_pct=10" ] || fail "go_pct: [$go_pct]"
+OPENCODE_API_KEY=""; check_opencode_usage > /dev/null; [ -z "$go_pct" ] || fail "go_pct kept without a key: [$go_pct]"
+echo "gauge tests passed"
