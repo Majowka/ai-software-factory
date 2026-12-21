@@ -207,6 +207,18 @@ sed -n '/^quota_re=/p; /^reset_seconds() {/,/^}/p' "$w/agent-run.sh" > "$w/reset
 [ "$(reset_seconds 'GoUsageLimitError retry-after: 7200')" = 7200 ] || fail "retry-after"
 [ "$(reset_seconds 'usage limit reached')" = 0 ] || fail "no reset"
 ok "reset_seconds: '3 days 15 hours', '3d 15h', retry-after"
+# free_block_until: a refusal right after the IP's previous block doubles it (1 h, 2 h, 4 h, 8 h); a quiet spell or no previous block starts at 1 h
+sed -n '/^free_block_until() {/,/^}/p' "$w/agent-run.sh" > "$w/fbu.sh"; source "$w/fbu.sh"
+n=1800000000
+b0="$(free_block_until 0 $n)"; d0=$(( b0 - n ))
+[ "$d0" -ge 3600 ] && [ "$d0" -le 3615 ] && [ $(( b0 % 16 )) = 12 ] || fail "free block, first refusal: $d0 s, $((b0 % 16))"
+b1="$(free_block_until "$b0" $(( b0 + 30 )))"; d1=$(( b1 - b0 - 30 ))
+[ "$d1" -ge 7200 ] && [ "$d1" -le 7215 ] && [ $(( b1 % 16 )) = 13 ] || fail "free block, failed probe: $d1 s, $((b1 % 16))"
+b2="$(free_block_until "$b1" $(( b1 + 30 )))"; [ $(( b2 - b1 - 30 )) -ge 14400 ] && [ $(( b2 % 16 )) = 14 ] || fail "free block, second failed probe: $((b2 - b1 - 30))"
+b3="$(free_block_until "$b2" $(( b2 + 30 )))"; [ $(( b3 - b2 - 30 )) -ge 28800 ] && [ $(( b3 % 16 )) = 15 ] || fail "free block, third: $((b3 - b2 - 30))"
+b4="$(free_block_until "$b3" $(( b3 + 30 )))"; [ $(( b4 - b3 - 30 )) -ge 28800 ] && [ $(( b4 - b3 - 30 )) -le 28815 ] || fail "free block capped at 8 h: $((b4 - b3 - 30))"
+bq="$(free_block_until "$b3" $(( b3 + 8000 )))"; [ $(( bq - b3 - 8000 )) -le 3615 ] || fail "after a quiet spell the block starts again at 1 h: $((bq - b3 - 8000))"
+ok "free_block_until: backoff 1 h -> 2 h -> 4 h -> 8 h on failed probes, reset after a quiet spell"
 t0=$(date +%s)
 l="$(run 'mkdir -p "$HOME/.local/share/opencode/log"; echo "ERROR service=session error=weekly usage limit reached. It will reset in 2 days 1 hours. To continue using this model now, enable usage" >> "$HOME/.local/share/opencode/log/run.log"; sleep 30')"
 el=$(( $(date +%s) - t0 ))
