@@ -167,9 +167,16 @@ changed() {
   # suite, 12 min). The change under test is the tree against the merged base: what the PR itself changes.
   # Only when MERGE_HEAD is a commit of the base branch (an ancestor of base_ref): after a reset the unwind may also leave the
   # agent's own merge commit there, and the tree then equals it (an empty list) - that case keeps the fork-point diff below.
-  if mh="$(git rev-parse -q --verify MERGE_HEAD 2>/dev/null)" && git merge-base --is-ancestor "$mh" "$base_ref" 2>/dev/null; then
-    { git diff --name-only MERGE_HEAD; git ls-files --others --exclude-standard; } | sort -u
-    return 0
+  # Also a commit of the default branch counts: a fix run on a PR branch has base_ref = the PR branch's upstream (origin/issue-...), and a
+  # staged merge of develop is not an ancestor of it (mm 8724: 51 files instead of 7, package.json => the whole Vitest, 1453 s timeout).
+  if mh="$(git rev-parse -q --verify MERGE_HEAD 2>/dev/null)" && { git merge-base --is-ancestor "$mh" "$base_ref" 2>/dev/null || git merge-base --is-ancestor "$mh" "$default_ref" 2>/dev/null; }; then
+    local m; m="$({ git diff --name-only MERGE_HEAD; git ls-files --others --exclude-standard; } | sort -u)"
+    # An empty list = the tree equals MERGE_HEAD. When MERGE_HEAD is the tip of the base branch (a real staged merge that adds nothing of
+    # the PR's own) the empty list is right. When it is an older commit (the agent's own merge commit that develop already contains) the
+    # PR's files are in the fork-point diff below.
+    if [ -n "$m" ] || [ "$mh" = "$(git rev-parse -q --verify "$base_ref" 2>/dev/null)" ] || [ "$mh" = "$(git rev-parse -q --verify "$default_ref" 2>/dev/null)" ]; then
+      printf '%s' "$m"; [ -z "$m" ] || printf '\n'; return 0
+    fi
   fi
   local mb; mb="$(git merge-base HEAD "$base_ref" 2>/dev/null || git rev-parse HEAD)"
   { git diff --name-only "$mb"; git ls-files --others --exclude-standard; } | sort -u
