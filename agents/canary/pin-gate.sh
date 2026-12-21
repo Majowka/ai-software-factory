@@ -116,7 +116,7 @@ run_cell() {
   done
   # the read is retried: a blip of the API (or a pod not listed yet) must not turn a cell red
   for i in 1 2 3 4; do
-    res="$(k logs "job/$name" --tail=200 2>/dev/null | sed -n 's/^PROBE_RESULT //p' | tail -n 1)"
+    res="$(k logs "job/$name" --tail=200 2>/dev/null | sed -n 's/^PROBE_RESULT //p' | tail -n 1 || true)"
     [ -z "$res" ] || break
     sleep 5
   done
@@ -241,7 +241,7 @@ engine_return() {
     # red cells are reported by the log line above (alert factory-pin-gate-failed), not by the Job's exit code
     # marked as tested only when at least one cell really ran (a matrix of skips or of Jobs that could not be created is tried again)
     if [ "$(jq -r '.n_ok + .n_fail' <<<"$sum")" -gt 0 ] && ! jq -e '.failed | map(test("cannot create the Job")) | any' <<<"$sum" >/dev/null; then
-      k create configmap "$STATE_CM" --dry-run=client -o yaml 2>/dev/null | k apply -f - >/dev/null 2>"$work/err-state" || log "state ConfigMap not ensured: $(head -c 200 "$work/err-state" | tr '\n' ' ')"
+      k create configmap "$STATE_CM" --dry-run=client -o yaml 2>"$work/err-state" | k apply -f - >/dev/null 2>"$work/err-state" || log "state ConfigMap not ensured: $(head -c 200 "$work/err-state" | tr '\n' ' ')"
       k patch configmap "$STATE_CM" --type merge -p "$(jq -cn --arg k "$name" --arg v "$until" '{data: {($k): $v}}')" >/dev/null 2>"$work/err-state" || { log "state not written: $(head -c 200 "$work/err-state" | tr '\n' ' ')"; rc=1; }
     fi
   done < <(jq -r '.items[] | select(.metadata.name | startswith("llm-block-")) | "\(.metadata.name) \(.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0)"' "$work/leases-now.json")
