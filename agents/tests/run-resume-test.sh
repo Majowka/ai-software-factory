@@ -214,6 +214,15 @@ el=$(( $(date +%s) - t0 ))
 [ "$el" -lt 10 ] || fail "quota: engine stopped after ${el}s"
 ok "agent-run: OpenCode silently waiting on a used-up quota stopped after ${el}s -> quota, reset in 2 d 1 h"
 rm -rf "$w/home/.local/share/opencode/log"
+# The quota line while the engine KEEPS WRITING (the free model, 2026-12-21: session files changed, the line was read only when the activity stopped ~3 min later,
+# the IP was blocked late): stopped at the next check anyway
+t0=$(date +%s)
+l="$(AGENT_STALL_SECONDS=60 run 'mkdir -p "$HOME/.local/share/opencode/log"; echo "ERROR service=session error=weekly usage limit reached. It will reset in 1 hours. To continue" >> "$HOME/.local/share/opencode/log/run.log"; for i in $(seq 1 30); do touch "busy$i"; sleep 1; done')"
+el=$(( $(date +%s) - t0 ))
+[ "$(jq -c '.transient' <<<"$l")" = '"quota"' ] || fail "quota while the engine writes: $l ($(cat "$w/log"))"
+[ "$el" -lt 12 ] || fail "quota while the engine writes: stopped after ${el}s"
+ok "agent-run: a used-up quota is read while the engine still changes files (stopped after ${el}s)"
+rm -rf "$w/home/.local/share/opencode/log"
 t0=$(date +%s)
 l="$(AGENT_RATE_QUIET_SECONDS=2 run 'mkdir -p "$HOME/.local/share/opencode/log"; echo "WARN retrying status=429 Too Many Requests retry-after=600" >> "$HOME/.local/share/opencode/log/run.log"; sleep 30')"
 el=$(( $(date +%s) - t0 ))

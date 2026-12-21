@@ -675,14 +675,17 @@ stall_guard_start() {
   oc_log_mark "$ocl"
   (
     while sleep "${AGENT_STALL_CHECK_SECONDS:-60}"; do
+      # A used-up quota is read at EVERY check, also while the engine still writes (2026-12-21: the free model answered "usage limit" within 15 s, its
+      # session files kept changing and the quota line was read only ~3 min later, when the activity stopped: the IP got blocked late and the next
+      # run was started on it). The rate-limit and stall checks below still need quiet.
+      qline=""; [ ! -d "$ocl" ] || qline="$(oc_log_new "$ocl" "$quota_re")"
       # Activity: output (incl. $raw/$err), session files (OpenCode's own log does not count: it is written while it waits), repository (without .git/node_modules)
-      if [ -n "$(find ${out:+"$out"} ${raw:+"$raw"} ${err:+"$err"} "$HOME/.claude/projects" "$HOME/.local/share/opencode" . -path "$ocl" -prune -o -name .git -prune -o -name node_modules -prune -o -newer "$stamp" -print -quit 2>/dev/null)" ]; then
+      if [ -z "$qline" ] && [ -n "$(find ${out:+"$out"} ${raw:+"$raw"} ${err:+"$err"} "$HOME/.claude/projects" "$HOME/.local/share/opencode" . -path "$ocl" -prune -o -name .git -prune -o -name node_modules -prune -o -newer "$stamp" -print -quit 2>/dev/null)" ]; then
         touch "$stamp"; continue
       fi
       quiet=$(( $(date +%s) - $(stat -c %Y "$stamp") ))
-      line=""; qline=""
+      line=""
       if [ -d "$ocl" ]; then
-        qline="$(oc_log_new "$ocl" "$quota_re")"
         if [ -z "$qline" ] && [ "$quiet" -ge "${AGENT_RATE_QUIET_SECONDS:-180}" ]; then
           line="$(oc_log_new "$ocl" "${rate_re}|retry-after")"
         fi
