@@ -68,7 +68,7 @@ cat > "$FIX/event-$type.json"; printf '%s' "$sig" > "$FIX/event-$type.sig"
 printf 202
 EOF
 chmod +x "$tmp/bin/gh" "$tmp/bin/curl"
-export PATH="$tmp/bin:$PATH" FACTORY_WEBHOOK_SECRET=test-secret REPO_FULL_NAME=Majowka/demo PR_NUMBER=7 COMMENT_AUTHOR='klaudiuszai[bot]'
+export PATH="$tmp/bin:$PATH" FACTORY_WEBHOOK_SECRET=test-secret REPO_FULL_NAME=Majowka/demo PR_NUMBER=7 COMMENT_AUTHOR='klaudiuszai[bot]' REVIEW_CHECKS_WAIT=0
 
 # A reviewed checkout and its diff
 w="$tmp/w"; mkdir -p "$w/out" "$w/repo/src"
@@ -448,6 +448,39 @@ cls_a() { advice_fix "$1" '[{"filename": "docs/archive/a.md", "status": "modifie
   echo "$2" > "$FIX/GET_repos_Majowka_demo_commits_${PR_HEAD}_check-runs.json"; }
 cls_a classa-ok "$RUN_OK"; echo '{"verdict": "approve", "findings": [], "checked": ["docs/archive/a.md"], "advice": {"opinion": "raczej tak", "reason": "small"}}' > "$w/out/review.json"; publish comment
 check "class A, a successful Actions check -> APPROVE" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = APPROVE ]'
+# The review is faster than CI: a running check is waited for (stub gate: `checks` says "still running" N times, then asks the real gate)
+cat > "$tmp/gate-wait.py" <<PYEOF
+import os, subprocess, sys
+real = "$repo_root/agents/approve-gate/approve_gate.py"
+if len(sys.argv) > 1 and sys.argv[1] == "threads":
+    sys.exit(int(os.environ.get("GATE_THREADS_RC", "0")))
+if len(sys.argv) > 1 and sys.argv[1] == "checks":
+    cnt = os.environ["GATE_COUNT_FILE"]
+    n = int(open(cnt).read() or 0) + 1 if os.path.exists(cnt) else 1
+    open(cnt, "w").write(str(n))
+    mode = os.environ.get("GATE_STUB_MODE", "")
+    if mode == "red":
+        print("check tests is not green"); sys.exit(1)
+    if mode == "running" or n <= int(os.environ.get("GATE_RUNNING_TIMES", "0")):
+        print("check kustomize is still running"); sys.exit(1)
+sys.exit(subprocess.call([sys.executable, real] + sys.argv[1:]))
+PYEOF
+wait_case() { # name, mode, running_times, wait, poll
+  cls_a "$1" "$RUN_OK"; echo '{"verdict": "approve", "findings": [], "checked": ["docs/archive/a.md"], "advice": {"opinion": "raczej tak", "reason": "small"}}' > "$w/out/review.json"
+  rm -f "$FIX/gate-count"
+  APPROVE_GATE="$tmp/gate-wait.py" GATE_THREADS_RC="${6:-0}" GATE_COUNT_FILE="$FIX/gate-count" GATE_STUB_MODE="$2" GATE_RUNNING_TIMES="$3" REVIEW_CHECKS_WAIT="$4" REVIEW_CHECKS_POLL="$5" publish comment; }
+wait_case wait-ok "" 2 10 1
+check "wait: a check still running twice, then green -> APPROVE after 3 asks" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = APPROVE ] && [ "$(cat "$FIX/gate-count")" = 3 ]'
+wait_case wait-threads "" 1 10 1 1
+check "wait: green after a wait but threads were opened meanwhile -> COMMENT" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ] && grep -q "unresolved review threads (or a request for changes) opened while waiting" "$FIX/out.log"'
+wait_case wait-nowait-threads "" 0 10 1 1
+check "no wait needed: the thread check is not asked (APPROVE as before)" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = APPROVE ]'
+wait_case wait-red red 0 10 1
+check "wait: a finished red check ends the wait at once -> COMMENT after 1 ask" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ] && [ "$(cat "$FIX/gate-count")" = 1 ]'
+wait_case wait-timeout running 0 2 1
+check "wait: still running until the limit -> COMMENT after 2 to 4 asks (the limit is elapsed time)" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ] && [ "$(cat "$FIX/gate-count")" -ge 2 ] && [ "$(cat "$FIX/gate-count")" -le 4 ]'
+wait_case wait-poll00 running 0 3 00
+check "wait: REVIEW_CHECKS_POLL=00 falls back to the default (no busy loop) -> COMMENT after at most 4 asks" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ] && [ "$(cat "$FIX/gate-count")" -le 4 ]'
 cls_a classa-zero '{"check_runs": []}'; publish comment
 check "class A, no check at all -> COMMENT, reason logged" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ]'
 # REVIEW_REQUIRED_CHECKS of review.env reaches the gate: the required context must be a GitHub Actions run (and the rules must
