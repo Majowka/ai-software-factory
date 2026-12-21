@@ -51,6 +51,15 @@ resume_engine_wait() {
     | if any($u[]; . == null) then 0 else ($u | min) end' ${RS_DIR}/blocks.json 2>/dev/null || echo 0
 }
 
+# resume_superseded RUN RUNS_JSONL: succeeds when a newer run of the same issue / PR replaces the resume of RUN (a person asked again).
+# A newer pr-review-agent run (the automatic review of a push) does not: it answers no request, so the resume of a person's
+# `@ai fix` / comment run that died on an engine limit must still happen (2026-12-20: 3 resumes were dropped for an auto review).
+resume_superseded() {
+  jq -se --arg r "$1" '(map(select(.name == $r)) | first) as $o | $o != null and $o.key != null
+    and any(.[]; .key == $o.key and .created > $o.created and .name != $o.name
+      and (.pipe != "pr-review-agent" or $o.pipe == "pr-review-agent"))' "$2" >/dev/null
+}
+
 resume_runs() {
   local code run new attempt task seen
   code="$(api GET "/apis/tekton.dev/v1/namespaces/${NAMESPACE}/taskruns?labelSelector=tekton.dev%2FpipelineTask%3Dreport-failure" ${RS_DIR}/rf.json)"
@@ -84,8 +93,7 @@ resume_runs() {
     fi
     # Already there (created earlier), or superseded by a newer run of the same issue / PR
     if jq -se --arg n "$new" 'any(.[]; .name == $n)' ${RS_DIR}/runs.jsonl >/dev/null; then echo "$new" >> ${RS_DIR}/resumed.txt; continue; fi
-    if jq -se --arg r "$run" '(map(select(.name == $r)) | first) as $o | $o != null and $o.key != null
-        and any(.[]; .key == $o.key and .created > $o.created and .name != $o.name)' ${RS_DIR}/runs.jsonl >/dev/null; then
+    if resume_superseded "$run" ${RS_DIR}/runs.jsonl; then
       echo "$(date -u +%FT%TZ) not resuming ${run}: a newer run of the same issue / PR exists"; echo "$new" >> ${RS_DIR}/resumed.txt; continue
     fi
     # oom: the history of the task must be in its Lease before the new plan runs: wait for ai-factory/reconciled of the run,
