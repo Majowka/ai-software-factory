@@ -60,11 +60,12 @@ ci_refresh_stale_branch() {
 # the red job and the later re-run was green). So a refused POST on a run that is not completed is retried every EMPTY_FIX_RERUN_POLL s
 # (default 30) for at most EMPTY_FIX_RERUN_WAIT s (default 1500: the task has 1h25m and the agent steps stop 20 min before it) per call; the GitHub error goes to stderr for the run log.
 # Exit 0: at least one run restarted. 1: nothing to re-run or the API refused (no Actions access). 2: a run was still in progress when the wait ended.
+# 3: no run was restarted, the branch was merged with the moved base (ci_refresh_stale_branch) and new CI runs on the new commit: callers must not say "re-run".
 empty_fix_rerun() {
   local ids id n=0 pend=0 out status deadline
   local wait_max="${EMPTY_FIX_RERUN_WAIT:-1500}" poll="${EMPTY_FIX_RERUN_POLL:-30}"
-  # the base moved after the red: the branch is updated instead (a re-run would reuse the old merge commit); counts as started
-  if [ "${REFRESH_STALE:-true}" = true ] && ci_refresh_stale_branch "$1" "$2"; then echo "empty_fix_rerun: base moved after the red CI, branch updated" >&2; return 0; fi
+  # the base moved after the red: the branch is updated instead (a re-run would reuse the old merge commit)
+  if [ "${REFRESH_STALE:-true}" = true ] && ci_refresh_stale_branch "$1" "$2"; then echo "empty_fix_rerun: base moved after the red CI, branch updated" >&2; return 3; fi
   # a cancelled check on the repository's ci-cancel-ok list (ci-failures.sh) is not a failure: its workflow is not re-run for it
   local cok ok=""
   cok="${CI_CONFIG_DIR:-/config}/ci-cancel-ok--$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed 's|/|--|').txt"

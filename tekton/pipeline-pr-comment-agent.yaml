@@ -411,7 +411,13 @@ spec:
                     gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" \
                       --body ":x: **No changes, reason: CI of \`${PR_HEAD:0:7}\` failed again after a re-run and every failed check looks like infrastructure, not code.** No agent was started; this pull request needs a person." || true
                     echo infra-after-rerun > /workspace/skip; exit 0
-                  elif [ "$EF_HIST_OK" = 1 ] && EMPTY_FIX_RERUN_WAIT=600 empty_fix_rerun "$REPO_FULL_NAME" "$PR_HEAD"; then
+                  elif [ "$EF_HIST_OK" = 1 ] && { EMPTY_FIX_RERUN_WAIT=600 empty_fix_rerun "$REPO_FULL_NAME" "$PR_HEAD"; EF_RC=$?; [ "$EF_RC" = 0 ] || [ "$EF_RC" = 3 ]; }; then
+                    if [ "$EF_RC" = 3 ]; then
+                      # The base moved after the red CI: the branch was updated, new CI runs on the new commit (no re-run marker: the commit changed)
+                      gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" \
+                        --body ":information_source: **No changes, reason: the base branch moved after the red CI of \`${PR_HEAD:0:7}\`.** The branch was updated with the base through GitHub and CI runs again on the new commit. No agent was started." || true
+                      echo infra-refreshed > /workspace/skip; exit 0
+                    fi
                     # The marker comment is the once-per-commit guard: say it again once when the first post fails
                     EF_BODY="<!-- factory:ci-rerun ${PR_HEAD} -->
               :information_source: **No changes, reason: infrastructure or a flaky check, not caused by this pull request.** Every failed check of \`${PR_HEAD:0:7}\` looks like infrastructure, so no agent was started and the failed CI jobs were run again. If they fail again, a person is asked."
@@ -1257,12 +1263,20 @@ spec:
                     EF_CLASS=code; EF_WHY="the comment history could not be read, so the once-per-commit limit of the CI re-run cannot be checked"
                   elif grep -qF "<!-- factory:ci-rerun ${START_SHA} -->" <<<"$EF_HIST"; then
                     EF_CLASS=code; EF_TAG=infra-persistent; EF_WHY="CI failed again after a re-run of the jobs, so it is not only flaky infrastructure"
-                  elif { empty_fix_rerun "$REPO_FULL_NAME" "$START_SHA"; EF_RERUN_RC=$?; [ "$EF_RERUN_RC" = 0 ]; }; then
+                  elif { empty_fix_rerun "$REPO_FULL_NAME" "$START_SHA"; EF_RERUN_RC=$?; [ "$EF_RERUN_RC" = 0 ] || [ "$EF_RERUN_RC" = 3 ]; }; then
+                    if [ "$EF_RERUN_RC" = 3 ]; then
+                      # The base moved after the red CI: the branch was updated, new CI runs on the new commit (no ci-rerun flag or marker)
+                      EF_TAG=infra-refreshed
+                      ( source /config/run-note.sh && run_note no-change "CI: branch updated with the moved base" ) || true
+                      { printf ':information_source: **No changes, reason: the base branch moved after the red CI of `%s`.** The branch was updated with the base through GitHub and CI runs again on the new commit.\n\n' "${START_SHA:0:7}"
+                        cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.ef.md
+                    else
                     echo 1 > /workspace/out/ci-rerun
                     EF_TAG=infra-rerun
                     ( source /config/run-note.sh && run_note no-change "CI, infrastructure: jobs re-run" ) || true
                     { printf '<!-- factory:ci-rerun %s -->\n:information_source: **No changes, reason: infrastructure or a flaky check, not caused by this pull request.** The failed CI jobs of `%s` were started again. If they fail again, a person is asked.\n\n' "$START_SHA" "${START_SHA:0:7}"
                       cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.ef.md
+                    fi
                     mv /workspace/out/summary.ef.md /workspace/out/summary.md
                   else
                     if [ "$EF_RERUN_RC" = 2 ]; then EF_WHY="the failed jobs could not be started again: the CI workflow was still running after the wait (GitHub allows a re-run only when every job has ended)"

@@ -80,8 +80,9 @@ case "$*" in
 esac
 STUB
 : > "$w/posts"
-PATH="$w/bin:$PATH" POSTS="$w/posts" BASE_DATE=2026-12-21T09:30:00Z empty_fix_rerun o/r abc 2>/dev/null && grep -q 'pulls/77/update-branch' "$w/posts" && grep -q 'expected_head_sha=abc' "$w/posts" && ! grep -q rerun-failed-jobs "$w/posts" \
-  && ok "base newer than the red: the branch is updated, no re-run" || fail "refresh: $(cat "$w/posts")"
+rc=0; PATH="$w/bin:$PATH" POSTS="$w/posts" BASE_DATE=2026-12-21T09:30:00Z empty_fix_rerun o/r abc 2>/dev/null || rc=$?
+[ "$rc" = 3 ] && grep -q 'pulls/77/update-branch' "$w/posts" && grep -q 'expected_head_sha=abc' "$w/posts" && ! grep -q rerun-failed-jobs "$w/posts" \
+  && ok "base newer than the red: the branch is updated (exit 3, not 0), no re-run" || fail "refresh: $(cat "$w/posts")"
 : > "$w/posts"
 PATH="$w/bin:$PATH" POSTS="$w/posts" BASE_DATE=2026-12-21T08:00:00Z empty_fix_rerun o/r abc 2>/dev/null && grep -q 'actions/runs/1/rerun-failed-jobs' "$w/posts" && ! grep -q update-branch "$w/posts" \
   && ok "base older than the red: the jobs are re-run" || fail "no refresh: $(cat "$w/posts")"
