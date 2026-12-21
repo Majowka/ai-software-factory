@@ -87,10 +87,13 @@ EXEMPT_FROM_B = {
 # agents/tests/ is not exempt at all: guard tests and the required `tests` check must not be weakened by an approved PR.
 # The reviewer's own instructions stay protected too (the reviewer must not approve a rewrite of itself).
 EXEMPT_DENY_PREFIXES = ("agents/skills/code-review/",)
-# gitops pins: the only file and the only change allowed (a 40-hex ref swap of a factory kustomize base), the new commit must be
+# gitops pins: the only file and the only change allowed (a 40-hex ref swap of a factory kustomize base, or the 40-hex newTag of the factory-agent image entry), the new commit must be
 # already on the default branch of ai-software-factory (merged after its own review) and a descendant of the old one.
 PIN_REPOS = {"majowka/gitops": ("apps/ai-factory/manifests/kustomization.yaml", "Majowka/ai-software-factory")}
 PIN_LINE_RE = re.compile(r"^\s*- https://github\.com/Majowka/ai-software-factory//([A-Za-z0-9_./\-]+)\?ref=([0-9a-f]{40})\s*$")
+# the image tag of the agent (a factory commit too): the same swap rule as a ref, the only other line a pin may change
+NEWTAG_ENTRY_RE = re.compile(r"^\s*- name:\s*ghcr\.io/majowka/factory-agent\s*$")
+NEWTAG_RE = re.compile(r"^\s*newTag:\s*([0-9a-f]{40})\s*(#.*)?$")
 
 B_BASENAMES = [
     ("claude.md", "instructions of Claude Code"),
@@ -124,7 +127,7 @@ def is_exempt(repo, path):
 
 
 def pin_change_ok(repo, names, diff_text, gh_fn=None):
-    """gitops pin: only the pin file, every removed line paired with an added line that differs in the 40-hex ref only,
+    """gitops pin: only the pin file, every removed line paired with an added line that differs in the 40-hex ref of a factory base or in the 40-hex agent newTag only,
     new commit reachable from the default branch of the factory repo and ahead of the old one. Returns (ok, reason)."""
     spec = PIN_REPOS.get((repo or "").lower())
     if not spec:
@@ -133,25 +136,37 @@ def pin_change_ok(repo, names, diff_text, gh_fn=None):
     if set(names) != {path}:
         return False, "not only the pin file"
     gh_fn = gh_fn or gh
-    rem, add = [], []
-    started = False
+    rem, add, rem_prev, add_prev = [], [], [], []
+    started, prev_old, prev_new = False, "", ""  # the line before in the old file / in the new file
     for ln in diff_text.splitlines():
         if ln.startswith("@@"):
-            started = True
+            started, prev_old, prev_new = True, "", ""
             continue
         if not started:  # file headers only; a content line such as "----" (a removed YAML "---") must count
             continue
         if ln.startswith("-"):
-            rem.append(ln[1:])
+            rem.append(ln[1:]); rem_prev.append(prev_old); prev_old = ln[1:]
         elif ln.startswith("+"):
-            add.append(ln[1:])
+            add.append(ln[1:]); add_prev.append(prev_new); prev_new = ln[1:]
+        else:
+            prev_old = prev_new = ln[1:]
     if not rem or len(rem) != len(add):
         return False, "removed and added lines do not pair"
-    for r, a in zip(rem, add):
+    for r, a, before, before_new in zip(rem, add, rem_prev, add_prev):
         mr, ma = PIN_LINE_RE.match(r), PIN_LINE_RE.match(a)
-        if not mr or not ma or mr.group(1) != ma.group(1):
-            return False, "a changed line is not a ref swap of a factory base"
-        new, old = ma.group(2), mr.group(2)
+        if mr and ma and mr.group(1) == ma.group(1):
+            new, old = ma.group(2), mr.group(2)
+        else:
+            tr, ta = NEWTAG_RE.match(r), NEWTAG_RE.match(a)
+            if not tr or not ta:
+                return False, "a changed line is not a ref swap of a factory base or a newTag swap"
+            # only the tag of the agent image entry: same indentation, directly under its `- name:` line (a tag moved to
+            # another entry, such as the reviewer's, would leave the agent on :latest)
+            ind = lambda x: len(x) - len(x.lstrip())
+            if (ind(r) != ind(a) or not NEWTAG_ENTRY_RE.match(before) or ind(r) != ind(before) + 2
+                    or not NEWTAG_ENTRY_RE.match(before_new) or ind(a) != ind(before_new) + 2):
+                return False, "the newTag line is not the tag of the factory-agent image entry"
+            new, old = ta.group(1), tr.group(1)
         up = gh_fn("api", f"repos/{src}/compare/{old}...{new}", "--jq", ".status", check=False)
         if up.returncode != 0 or up.stdout.strip() not in ("ahead", "identical"):
             return False, f"{new[:7]} is not ahead of {old[:7]}"
@@ -462,7 +477,7 @@ def classify(a):
         excl = parse_excludes(fetch_excludes(a.repo, ref)) if da else []
         res["class"] = decide_class(res["files"], patterns, bool(files), da, excl, a.repo)
         if res["class"] == "B" and not a.preview and (a.repo or "").lower() in PIN_REPOS:
-            d = subprocess.run(["git", "-C", a.clone, "diff", "--unified=0", a.base_sha, a.head_sha, "--", PIN_REPOS[a.repo.lower()][0]],
+            d = subprocess.run(["git", "-C", a.clone, "diff", "--unified=1", a.base_sha, a.head_sha, "--", PIN_REPOS[a.repo.lower()][0]],
                                capture_output=True, text=True)
             ok, why_pin = pin_change_ok(a.repo, res["files"], d.stdout) if d.returncode == 0 else (False, "diff unreadable")
             if ok:
