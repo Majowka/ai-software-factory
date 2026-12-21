@@ -22,5 +22,8 @@ near "$(oldest)" 300 "oldest plain run"
 # waiting for an engine reset is not queue wait; started and finished runs do not count
 printf '%s\n' "{\"pending\":true,\"done\":false,\"created\":\"$(iso 4000)\",\"requested\":\"$(iso 4000)\",\"not_before\":$(( $(date +%s) + 3600 ))}" "{\"pending\":false,\"done\":false,\"created\":\"$(iso 9000)\",\"requested\":\"$(iso 9000)\",\"not_before\":0}" > "$w/runs.jsonl"
 [ "$(oldest)" = 0 ] || fail "not-before / started run counted: $(oldest)"
+# not-before already over: the wait for a slot starts at the not-before, not at the creation (days earlier)
+printf '%s\n' "{\"pending\":true,\"done\":false,\"created\":\"$(iso 90000)\",\"requested\":\"$(iso 90000)\",\"not_before\":$(( $(date +%s) - 120 ))}" > "$w/runs.jsonl"
+near "$(oldest)" 120 "waiting counts from the past not-before"
 : > "$w/runs.jsonl"; [ "$(oldest)" = 0 ] || fail "no runs: $(oldest)"
 echo "oldest-waiting tests passed"
