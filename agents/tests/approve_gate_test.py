@@ -905,7 +905,8 @@ class ChecksTest(unittest.TestCase):
     def test_pending_combined_status_blocks(self):
         Fake.runs = [run("tests")]
         Fake.status = {"state": "pending", "statuses": [{}]}
-        self.assertFalse(self.verdict()[0])
+        ok, why = self.verdict()
+        self.assertFalse(ok); self.assertEqual(why, "the combined commit status is " + g.PENDING_WORD)
 
 
 if __name__ == "__main__":

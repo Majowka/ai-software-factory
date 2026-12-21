@@ -643,6 +643,8 @@ def checks_verdict(repo, head, base_ref="", strict=False):
             continue
         if c.get("status") != "completed":
             return False, f"check {c.get('name')} is {PENDING_WORD}"  # the caller may wait and ask again
+    if st.get("statuses") and st.get("state") == "pending":
+        return False, f"the combined commit status is {PENDING_WORD}"  # the caller may wait and ask again
     if st.get("statuses") and st.get("state") != "success":
         return False, "the combined commit status is not success"
     ok_runs = [c for c in latest.values() if c.get("conclusion") == "success"]

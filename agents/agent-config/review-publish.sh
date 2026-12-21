@@ -314,7 +314,7 @@ elif [ "$VERDICT" = "approve" ] && [ "$MAJORS" -eq 0 ] && [ "$APPROVE_OK" = true
     checks_rc=0; checks_why="$(python3 "$APPROVE_GATE" checks --repo "$REPO_FULL_NAME" --head-sha "$HEAD" --base-ref "$BASE_REF")" || checks_rc=$?
     [ "$checks_rc" -ne 0 ] || break
     # exactly the two reasons of approve_gate.py that mean "not yet" (a check named like one of them ends in "is not green")
-    case "$checks_why" in "check "*" is still running"|"required check(s) without a successful GitHub Actions run"*) ;; *) break ;; esac
+    case "$checks_why" in "check "*" is still running"|"the combined commit status is still running"|"required check(s) without a successful GitHub Actions run"*) ;; *) break ;; esac
     checks_left=$((checks_wait_max - (SECONDS - checks_t0)))
     [ "$checks_left" -gt 0 ] || break
     [ "$checks_poll" -le "$checks_left" ] && sleep "$checks_poll" || sleep "$checks_left"
