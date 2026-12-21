@@ -449,14 +449,21 @@ gate_frontend() {
   # for the whole 1400 s limit): the run is killed at once and the error names the stall, so the fix round starts minutes earlier.
   local stall="${VERIFY_FRONTEND_STALL:-300}" vlog="${GATE_LOGS}/frontend.vitest.out" vpid wpid="" stalled="${GATE_LOGS}/frontend.stalled"
   rm -f "$stalled"; : > "$vlog"
-  CI=1 NO_COLOR=1 NODE_OPTIONS="--max-old-space-size=2048" timeout -k 15 "$limit" \
+  # Own session (setsid) when there is one: the watcher then ends the whole group (SIGTERM, then SIGKILL after a grace period), also workers
+  # that outlive the killed parent; without setsid it walks the process tree (SIGTERM only).
+  local sid=(); command -v setsid >/dev/null 2>&1 && sid=(setsid)
+  CI=1 NO_COLOR=1 NODE_OPTIONS="--max-old-space-size=2048" ${sid[@]+"${sid[@]}"} timeout -k 15 "$limit" \
     npx --no-install vitest --config ./vitest.config.ts --run --passWithNoTests --bail=5 --maxWorkers="${VERIFY_FRONTEND_WORKERS:-2}" "${args[@]}" > "$vlog" 2>&1 &
   vpid=$!
   if [ "$stall" -gt 0 ] 2>/dev/null; then
     ( while kill -0 "$vpid" 2>/dev/null; do
         sleep 5
         now=$(date +%s); last=$(stat -c %Y "$vlog" 2>/dev/null || echo "$now")
-        if [ $((now - last)) -ge "$stall" ]; then : > "$stalled"; kill_tree "$vpid"; break; fi
+        if [ $((now - last)) -ge "$stall" ]; then
+          : > "$stalled"
+          if [ "${#sid[@]}" -gt 0 ]; then kill -TERM -- "-$vpid" 2>/dev/null; sleep 10; kill -KILL -- "-$vpid" 2>/dev/null; else kill_tree "$vpid"; fi
+          break
+        fi
       done ) &
     wpid=$!
   fi

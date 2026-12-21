@@ -14,6 +14,7 @@ cat > "$w/bin/npx" <<'N'
 #!/usr/bin/env bash
 case "${FAKE_MODE:-}" in
   hang) echo "✓ src/a.test.ts"; sleep 60 ;;
+  silent) sleep 8; echo "✓ late"; exit 0 ;;
   slow) for i in 1 2 3 4; do echo "✓ file$i"; sleep 2; done ;;
   *) echo "✓ src/a.test.ts"; exit 0 ;;
 esac
@@ -23,6 +24,11 @@ run() { ( export PATH="$w/bin:$PATH" FAKE_MODE="$1" VERIFY_FRONTEND_STALL="$2"; 
   env_run() { return 0; }; source "$w/fn.sh"; gate_frontend; ) > "$w/out" 2>&1; echo $?; }
 rc="$(run hang 6)"; check "hang: killed by the stall guard (rc != 0)" "[ '$rc' != 0 ]"
 check "hang: error names the stall" "grep -q 'Vitest stalled' $w/out"
+check "hang: Vitest output reaches the gate log" "grep -q 'src/a.test.ts' $w/out"
+check "hang: no Vitest process is left behind" "! pgrep -f 'sleep 60' >/dev/null"
 rc="$(run slow 6)"; check "steady output with gaps below the limit: passes" "[ '$rc' = 0 ]"
 rc="$(run ok 6)"; check "clean run passes" "[ '$rc' = 0 ]"
+check "clean run: Vitest output reaches the gate log" "grep -q 'src/a.test.ts' $w/out"
+rc="$(run silent 0)"; check "VERIFY_FRONTEND_STALL=0: a silent run is not killed" "[ '$rc' = 0 ]"
+rc="$(run silent 4)"; check "a silent run past the limit is killed" "[ '$rc' != 0 ]"
 [ "$fails" -eq 0 ] || { cat "$w/out"; exit 1; }
