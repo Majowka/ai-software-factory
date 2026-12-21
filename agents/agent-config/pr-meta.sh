@@ -38,7 +38,7 @@ criteria_gap() {
   local sr="${1:-/workspace/out/self-review.md}" plan="${PLAN_FILE:-/workspace/out/plan.md}" skip=""
   [ -s "$sr" ] || return 0
   if [ -s "$plan" ]; then
-    skip="$(sed -nE 's/^[[:space:]]*([0-9]+)[.)][[:space:]].*[Nn]ot testable.*$/\1/p' "$plan" | tr '\n' ' ')"
+    skip="$(sed -nE 's/^[[:space:]]*([0-9]+)[.)][[:space:]].*(—|--?)[[:space:]]*[Nn]ot testable([:.,]|[[:space:]]|$).*$/\1/p' "$plan" | tr '\n' ' ')"
   fi
   criteria_gap_raw "$sr" | awk -v skip=" $skip" '{ n = split($0, a, " "); out = ""; for (i = 1; i <= n; i++) if (index(skip, " " a[i] " ") == 0) out = out (out == "" ? "" : " ") a[i]; print out }'
 }
