@@ -729,14 +729,21 @@ class ExemptAndPinTest(unittest.TestCase):
 
     def test_pin_newtag_swap(self):
         f = g.PIN_REPOS["majowka/gitops"][0]
-        d = self.pin_diff() + f"-    newTag: {self.OLD}\n+    newTag: {self.NEW}\n"
-        ok, why = g.pin_change_ok("Majowka/gitops", [f], d, self.fake_gh({"default": "master", "compare": ["ahead", "ahead"] * 2}))
+        ok_gh = lambda *extra: self.fake_gh({"default": "master", "compare": ["ahead", "ahead"] * 2 + list(extra)})
+        entry = "   - name: ghcr.io/majowka/factory-agent\n"
+        tag = lambda ind="    ", o=None, n=None: f"-{ind}newTag: {o or self.OLD}\n+{ind}newTag: {n or self.NEW}\n"
+        d = self.pin_diff() + "@@\n" + entry + tag()
+        ok, why = g.pin_change_ok("Majowka/gitops", [f], d, ok_gh())
         self.assertTrue(ok, why)
         # only a 40-hex tag swap that is ahead of the old one: not a name change, not the reviewer digest, not a downgrade
-        for bad in (f"-    newTag: {self.OLD}\n+    newTag: latest\n",
-                    f"-    digest: sha256:{'a' * 64}\n+    digest: sha256:{'b' * 64}\n"):
-            self.assertFalse(g.pin_change_ok("Majowka/gitops", [f], self.pin_diff() + bad,
-                                             self.fake_gh({"default": "master", "compare": ["ahead", "ahead"] * 2}))[0])
+        for bad in (entry + f"-    newTag: {self.OLD}\n+    newTag: latest\n",
+                    entry + f"-    digest: sha256:{'a' * 64}\n+    digest: sha256:{'b' * 64}\n",
+                    # the tag moved to another entry (the reviewer's) or re-indented: the agent would fall back to :latest
+                    "   - name: factory-agent-reviewer\n" + tag(),
+                    entry + tag("      "),
+                    entry + f"-    newTag: {self.OLD}\n+      newTag: {self.NEW}\n",
+                    tag()):  # no entry line before it
+            self.assertFalse(g.pin_change_ok("Majowka/gitops", [f], self.pin_diff() + "@@\n" + bad, ok_gh())[0], bad)
         self.assertFalse(g.pin_change_ok("Majowka/gitops", [f], d, self.fake_gh({"default": "master", "compare": ["ahead", "ahead", "behind"]}))[0])
 
     def test_pin_rejects(self):
