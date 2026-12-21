@@ -22,8 +22,8 @@
       "**/.env.*": "deny",
       "*.env.example": "allow",
       "*.env.sample": "allow",
-      "agents/agent-config/*.env": "allow",
-      "**/agents/agent-config/*.env": "allow"
+      "agents/agent-config/review.env": "allow",
+      "**/agents/agent-config/review.env": "allow"
     },
     "bash": {
       "*": "allow",
