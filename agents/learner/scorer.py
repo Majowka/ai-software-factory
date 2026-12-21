@@ -481,10 +481,12 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
     if dry:
         todo = todo[:per_tick]
     else:
-        # Only the runs finished today (UTC): the cap counts the score objects of the day of `finished`, so the budget of the day is spent on
+        # Only the runs finished today (UTC) and in the last 2 h of yesterday: the cap counts the score objects of the day of `finished`, so the budget of the day is spent on
         # the runs of the day; an earlier day's leftovers are not judged any more (they would be calls outside the counted budget).
         today = f"{now:%Y-%m-%d}"
-        todo = [e for e in todo if str(e.get("finished") or "").startswith(today)]
+        # Plus the last 2 h of yesterday: MIN_AGE_MIN keeps those runs from being judged before midnight, so they would never be scored.
+        cutoff = (now.replace(hour=0, minute=0, second=0, microsecond=0) - dt.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M")
+        todo = [e for e in todo if str(e.get("finished") or "")[:16] >= cutoff and str(e.get("finished") or "")[:10] <= today]
         todo = spread_sample(todo, today_n, cap, ticks_left_today(now), per_tick)
     stats, state, write_failed, persisted = {}, {"free_cap": int(env.get("FREE_MAX_PER_TICK", 4))}, False, 0
     budget = int(env.get("TICK_BUDGET_S", 600))

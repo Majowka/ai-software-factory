@@ -513,7 +513,8 @@ class T(unittest.TestCase):
         now = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
         mk = lambda c, fin: entry(uid=c * 8 + "-1234-1234-1234-123456789abc", run=c, finished=fin)
         es = {c: mk(c, f"2026-12-10T0{i}:00:00Z") for i, c in enumerate("abcdef")}      # six runs of today
-        es["y"] = mk("y", "2026-12-09T23:00:00Z")                                          # yesterday's leftover
+        es["1"] = mk("1", "2026-12-09T21:00:00Z")                                          # yesterday's leftover
+        es["2"] = mk("2", "2026-12-09T22:30:00Z")                                          # yesterday's last 2 h: too young to judge before midnight
         calls = []
 
         class L:
@@ -534,8 +535,9 @@ class T(unittest.TestCase):
             S.main(env, now=now, out=io.StringIO(), put=lambda *a: "put")
         finally:
             S.RunLog, S.score_run = orig, orig_sr
-        # the cap of 48 at midday (25th tick): 25 calls may be used by now, none was, so up to per_tick (20) - but only today's 6 runs exist
-        self.assertEqual(sorted(calls), ["a", "b", "c", "d", "e", "f"])
+        # the cap of 48 at midday (25th tick): 25 calls may be used by now, none was, so up to per_tick (20)
+        # today's 6 plus the run of yesterday's last 2 h ("2"); an older leftover ("1") is not judged
+        self.assertEqual(sorted(calls), ["2", "a", "b", "c", "d", "e", "f"])
 
     def test_cap_ignores_score_objects_written_without_a_judge_call(self):
         import io
