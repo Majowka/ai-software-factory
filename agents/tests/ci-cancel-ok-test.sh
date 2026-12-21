@@ -42,4 +42,8 @@ printf '^Task-ID Collision (Guard$\n' > "$w/cfg/ci-cancel-ok--o--r.txt"
 out="$(run o/r)"
 grep -q '^### Task-ID Collision Guard: cancelled' "$w/out.md" && ok "an invalid regex in the list is ignored (nothing hidden)" || fail "invalid regex: $(cat "$w/out.md")"
 
+# the inventory next to the report: one conclusion<TAB>name line per red check (fresh config: no cancel-ok file)
+rm -f "$w/cfg/"*; out="$(WITH_BUILD=1 run o/r)"
+[ "$(sort "$w/out.checks")" = "$(printf 'cancelled\tBuild\ncancelled\tOther Guard\ncancelled\tTask-ID Collision Guard')" ] && ok "inventory file lists every red check" || fail "inventory: $(cat "$w/out.checks")"
+
 [ "$fails" = 0 ] && echo "all ok" || { echo "FAILED"; exit 1; }
