@@ -98,12 +98,6 @@ job_json() {
              sec("AGY_AUTH"; "antigravity-auth"; "auth.tgz.b64")]}]}}}}'
 }
 
-[ -z "${PIN_GATE_LIB:-}" ] || return 0 2>/dev/null || exit 0
-
-k() { kubectl -n "$NS" "$@"; }
-work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
-gh_token() { GH_APP_TOKEN_REPOSITORIES="${STATUS_REPO#*/}" GH_APP_TOKEN_PERMISSIONS="${1:-contents=read,pull_requests=read,statuses=write}" GH_APP_TOKEN_STRICT=1 bash "$GH_TOKEN_SH"; }
-
 # run_cell <id> <step> <engine> <image> <sources json> -> echoes one PROBE_RESULT json (also when the Job never produced one)
 run_cell() {
   local id="$1" step="$2" eng="$3" image="$4" sources="$5" name phase i res
@@ -120,12 +114,27 @@ run_cell() {
     [ "$phase" = done ] && break
     sleep 10
   done
-  res="$(k logs "job/$name" --tail=200 2>/dev/null | sed -n 's/^PROBE_RESULT //p' | tail -n 1)"
+  # the read is retried: a blip of the API (or a pod not listed yet) must not turn a cell red
+  for i in 1 2 3 4; do
+    res="$(k logs "job/$name" --tail=200 2>/dev/null | sed -n 's/^PROBE_RESULT //p' | tail -n 1)"
+    [ -z "$res" ] || break
+    sleep 5
+  done
   if [ -n "$res" ]; then echo "$res"; return; fi
   # no result: the pod never ran the probe (image not pullable, config missing, node trouble) or timed out: the candidate is red
   local why; why="$(k get pods -l "job-name=$name" -o json 2>/dev/null | jq -r '[.items[].status | (.containerStatuses[]?.state | (.waiting.reason // .terminated.reason // empty)), (.conditions[]? | select(.status == "False") | .reason // empty)] | unique | join(",")')"
+  # no pod at all after the Job ended: the pod was removed (node eviction, drain) or the API could not be read: the cell was NOT tested, which is a skip, not a red result
+  if [ -z "$why" ] && [ "$phase" = done ]; then
+    jq -cn --arg s "$step" --arg e "$eng" '{step: $s, engine: $e, status: "skip", reason: "probe pod vanished after the Job ended (eviction or API read error): not tested"}'; return
+  fi
   jq -cn --arg s "$step" --arg e "$eng" --arg r "no probe result (${why:-no pod}${phase:+, $phase})" '{step: $s, engine: $e, status: "fail", reason: $r}'
 }
+
+[ -z "${PIN_GATE_LIB:-}" ] || return 0 2>/dev/null || exit 0
+
+k() { kubectl -n "$NS" "$@"; }
+work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+gh_token() { GH_APP_TOKEN_REPOSITORIES="${STATUS_REPO#*/}" GH_APP_TOKEN_PERMISSIONS="${1:-contents=read,pull_requests=read,statuses=write}" GH_APP_TOKEN_STRICT=1 bash "$GH_TOKEN_SH"; }
 
 # run_matrix <id> <agent image> <review image> <sources json> <engines> -> results file path in $work
 run_matrix() {
@@ -224,8 +233,8 @@ engine_return() {
     # red cells are reported by the log line above (alert factory-pin-gate-failed), not by the Job's exit code
     # marked as tested only when at least one cell really ran (a matrix of skips or of Jobs that could not be created is tried again)
     if [ "$(jq -r '.n_ok + .n_fail' <<<"$sum")" -gt 0 ] && ! jq -e '.failed | map(test("cannot create the Job")) | any' <<<"$sum" >/dev/null; then
-      k create configmap "$STATE_CM" --dry-run=client -o yaml 2>/dev/null | k apply -f - >/dev/null 2>&1
-      k patch configmap "$STATE_CM" --type merge -p "$(jq -cn --arg k "$name" --arg v "$until" '{data: {($k): $v}}')" >/dev/null 2>&1 || { log "state not written"; rc=1; }
+      k create configmap "$STATE_CM" --dry-run=client -o yaml 2>/dev/null | k apply -f - >/dev/null 2>"$work/err-state" || log "state ConfigMap not ensured: $(head -c 200 "$work/err-state" | tr '\n' ' ')"
+      k patch configmap "$STATE_CM" --type merge -p "$(jq -cn --arg k "$name" --arg v "$until" '{data: {($k): $v}}')" >/dev/null 2>"$work/err-state" || { log "state not written: $(head -c 200 "$work/err-state" | tr '\n' ' ')"; rc=1; }
     fi
   done < <(jq -r '.items[] | select(.metadata.name | startswith("llm-block-")) | "\(.metadata.name) \(.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0)"' "$work/leases-now.json")
   return $rc

@@ -125,4 +125,24 @@ cat > "$w/pl.json" <<'J'
 J
 [ "$(jq -c "$f" "$w/pl.json")" = '["agent-config","agent-config-ops"]' ] || fail "live sources filter: $(jq -c "$f" "$w/pl.json")"
 ok "live config sources are an array"
+# run_cell: a Job that ended with no readable pod/log is a skip (not tested), a visible pod without a result stays a fail
+(
+  w2="$(mktemp -d)"; work="$w2"; CELL_WAIT_S=20
+  sleep() { :; }
+  PODS_JSON='{"items":[]}'
+  k() {
+    case "$1" in
+      delete|create) return 0 ;;
+      get) case "$2" in job) echo '{"status":{"succeeded":1}}' ;; pods) echo "$PODS_JSON" ;; esac ;;
+      logs) return 1 ;;
+    esac
+  }
+  r="$(run_cell abc1234 ci-fix opencode-free img '["cm"]')"
+  [ "$(jq -r .status <<<"$r")" = skip ] || fail "vanished pod must be a skip: $r"
+  PODS_JSON='{"items":[{"status":{"containerStatuses":[{"state":{"waiting":{"reason":"ImagePullBackOff"}}}]}}]}'
+  r="$(run_cell abc1234 ci-fix opencode-free img '["cm"]')"
+  [ "$(jq -r .status <<<"$r")" = fail ] || fail "visible pod without result must be a fail: $r"
+  rm -rf "$w2"
+)
+ok "run_cell: vanished pod is a skip, ImagePullBackOff stays red"
 echo "all pin-gate tests passed"
