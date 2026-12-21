@@ -626,7 +626,7 @@ kapi() { # METHOD PATH OUT [args]: Leases in $w/o, TaskRuns per run
       jq -n '{items: [{metadata: {labels: {"tekton.dev/pipelineTask": "report-failure"}},
         status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, after: "2026-11-30T00:10:00Z"} | tojson)}]}}]}' > "$3"; echo 200 ;;
     "GET "*taskruns*z4)
-      jq -n '{items: [{metadata: {labels: {"tekton.dev/pipelineTask": "verify"}}, status: {conditions: [{type: "Succeeded", status: "False", reason: "TaskRunTimeout"}]}},
+      jq -n '{items: [{metadata: {labels: {"tekton.dev/pipelineTask": "verify"}}, status: {conditions: [{type: "Succeeded", status: "False", reason: "TaskRunTimeout"}], steps: [{name: "step-plan", terminated: {reason: "Completed"}}, {name: "step-agent", terminated: {reason: "OOMKilled"}}]}},
         {metadata: {labels: {"tekton.dev/pipelineTask": "report-failure"}}, status: {results: [{name: "resume", value: "{}"}]}}]}' > "$3"; echo 200 ;;
     "GET "*taskruns*) echo '{"items":[]}' > "$3"; echo 200 ;;
     "GET "*/leases/*) [ -f "$w/o/$a.json" ] || { echo '{}' > "$3"; echo 404; return; }; cp "$w/o/$a.json" "$3"; echo 200 ;;
@@ -646,6 +646,8 @@ outcomes_tick > "$w/o/out.log" 2>&1
   && ok "outcome: a PR run's outcome names its pull request (the mirror keeps the link after the run is gone)" || bad "outcome z2 pr_url: $(jq -c . "$w/o/$(tln o/r#60).json")"
 [ "$(jq -r '.metadata.annotations["ai-factory/outcome"] | fromjson | .failure_class' "$w/o/$(tln o/r#64).json" 2>/dev/null)" = timeout ] \
   && ok "outcome: a failed run without a transient class gets one from its failed task (Porażka of the board)" || bad "outcome z4 class: $(jq -c . "$w/o/$(tln o/r#64).json")"
+[ "$(jq -r '.metadata.annotations["ai-factory/outcome"] | fromjson | "\(.stage) \(.engines)"' "$w/o/$(tln o/r#64).json" 2>/dev/null)" = "implement killed (oom)" ] \
+  && ok "outcome: an OOMKilled step is the stage of the run (not the last finished agent, mm#8840)" || bad "outcome z4 oom stage: $(jq -c . "$w/o/$(tln o/r#64).json")"
 [ "$(grep -c '^PATCH .*/pipelineruns/.*ai-factory/reconciled' "$w/k8s.log")" = 4 ] && ok "outcome: every finished run is marked reconciled, also one without a task" \
   || bad "reconciled marks: $(grep PATCH "$w/k8s.log")"
 # A Lease that cannot be written: the run is not marked (next tick)
