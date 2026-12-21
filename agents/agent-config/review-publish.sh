@@ -308,7 +308,7 @@ elif [ "$VERDICT" = "approve" ] && [ "$MAJORS" -eq 0 ] && [ "$APPROVE_OK" = true
   # REVIEW_CHECKS_WAIT seconds (0 = do not wait), asking again every REVIEW_CHECKS_POLL seconds. A finished red check ends it at once.
   checks_waited=0
   case "${REVIEW_CHECKS_WAIT:-480}" in ''|*[!0-9]*) checks_wait_max=480 ;; *) checks_wait_max="${REVIEW_CHECKS_WAIT:-480}" ;; esac
-  case "${REVIEW_CHECKS_POLL:-20}" in ''|*[!0-9]*|0) checks_poll=20 ;; *) checks_poll="${REVIEW_CHECKS_POLL:-20}" ;; esac
+  case "${REVIEW_CHECKS_POLL:-20}" in ""|*[!0-9]*) checks_poll=20 ;; *) checks_poll=$((10#${REVIEW_CHECKS_POLL:-20})); [ "$checks_poll" -gt 0 ] || checks_poll=20 ;; esac
   checks_t0=$SECONDS
   while :; do
     checks_rc=0; checks_why="$(python3 "$APPROVE_GATE" checks --repo "$REPO_FULL_NAME" --head-sha "$HEAD" --base-ref "$BASE_REF")" || checks_rc=$?
