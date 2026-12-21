@@ -155,6 +155,10 @@ echo '{"items":[{"metadata":{"labels":{"tekton.dev/pipelineTask":"review"}},"sta
 # cancelled on purpose (spec.status CancelledRunFinally), then the finally task timed out and the PipelineRun ended Failed: cancelled, no class (asf#761)
 jq '.spec.status = "CancelledRunFinally" | .status.conditions[0] = {status: "False", reason: "Failed"}' "$w/run.json" > "$w/sup.json"
 [ "$(run_log_entry "$w/sup.json" "$w/nodes-tr.json" | jq -r '[.result, (.fail.cls // "none")] | join(" ")')" = "cancelled none" ] || fail "superseded run whose finally timed out must be cancelled: $(run_log_entry "$w/sup.json" "$w/nodes-tr.json" | jq -c '[.result, .fail]')"
+# a cancelled run never gets a failure class, even when a pod also failed to start (review of asf#784)
+[ "$(run_log_entry "$w/sup.json" "$w/rr-infra.json" | jq -r '[.result, (.fail.cls // "none")] | join(" ")')" = "cancelled none" ] || fail "cancelled run with a record-run pod error must have no class: $(run_log_entry "$w/sup.json" "$w/rr-infra.json" | jq -c '[.result, .fail]')"
+jq '.spec.status = "StoppedRunFinally"' "$w/sup.json" > "$w/stopped.json"
+[ "$(run_log_entry "$w/stopped.json" "$w/rr-infra.json" | jq -r '[.result, (.fail.cls // "none")] | join(" ")')" = "cancelled none" ] || fail "stopped run must be cancelled without class"
 jq '.status.conditions[0] = {status: "False", reason: "PipelineRunTimeout"}' "$w/run.json" > "$w/timeout.json"
 [ "$(run_log_entry "$w/timeout.json" "$w/denied.json" | jq -r .result)" = timeout ] || fail "timeout"
 
