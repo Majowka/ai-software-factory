@@ -73,7 +73,7 @@ cat > "$w/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 case "$*" in
   *"-X PUT"*update-branch*) echo "$*" >> "$POSTS" ;;
-  *commits/abc/pulls*) echo '[{"number":77,"state":"open","head":{"sha":"abc","repo":{"full_name":"o/r"}},"base":{"ref":"develop"}}]' ;;
+  *commits/abc/pulls*) echo '[{"number":77,"state":"open","head":{"sha":"abc","repo":{"full_name":"o/r"}},"base":{"ref":"develop"}},{"number":88,"state":"open","head":{"sha":"abc","repo":{"full_name":"o/r"}},"base":{"ref":"develop"}}]' ;;
   *check-runs*) echo '{"conclusion":"failure","completed_at":"2026-12-21T09:00:00Z","app":{"slug":"github-actions"},"details_url":"https://github.com/o/r/actions/runs/1/job/1"}' ;;
   *commits/develop*) echo "$BASE_DATE" ;;
   *"-X POST"*rerun-failed-jobs*) echo "$*" >> "$POSTS" ;;
@@ -89,4 +89,25 @@ PATH="$w/bin:$PATH" POSTS="$w/posts" BASE_DATE=2026-12-21T08:00:00Z empty_fix_re
 : > "$w/posts"
 PATH="$w/bin:$PATH" POSTS="$w/posts" BASE_DATE=2026-12-21T09:30:00Z REFRESH_STALE=false empty_fix_rerun o/r abc 2>/dev/null && ! grep -q update-branch "$w/posts" \
   && ok "REFRESH_STALE=false switches the refresh off" || fail "switch: $(cat "$w/posts")"
+# the caller's pull request is the one that is updated (a commit can belong to several)
+: > "$w/posts"
+rc=0; PATH="$w/bin:$PATH" POSTS="$w/posts" BASE_DATE=2026-12-21T09:30:00Z empty_fix_rerun o/r abc 88 2>/dev/null || rc=$?
+[ "$rc" = 3 ] && grep -q 'pulls/88/update-branch' "$w/posts" && ! grep -q 'pulls/77/' "$w/posts" && ok "update-branch goes to the caller's pull request" || fail "pr identity: $(cat "$w/posts")"
+: > "$w/posts"
+rc=0; PATH="$w/bin:$PATH" POSTS="$w/posts" BASE_DATE=2026-12-21T09:30:00Z empty_fix_rerun o/r abc 99 2>/dev/null || rc=$?
+[ "$rc" = 0 ] && ! grep -q update-branch "$w/posts" && grep -q rerun-failed-jobs "$w/posts" && ok "a pull request that does not own the commit is not updated: jobs re-run" || fail "pr 99: rc=$rc $(cat "$w/posts")"
+# an allowlisted cancellation finishing after the base moved is not the failure time
+cat > "$w/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *"-X PUT"*update-branch*) echo "$*" >> "$POSTS" ;;
+  *commits/abc/pulls*) echo '[{"number":77,"state":"open","head":{"sha":"abc","repo":{"full_name":"o/r"}},"base":{"ref":"develop"}}]' ;;
+  *check-runs*) printf '%s\n' '{"name":"CI","conclusion":"failure","completed_at":"2026-12-21T09:00:00Z","app":{"slug":"github-actions"},"details_url":"https://github.com/o/r/actions/runs/1/job/1"}' '{"name":"Task-ID Collision Guard","conclusion":"cancelled","completed_at":"2026-12-21T09:50:00Z","app":{"slug":"github-actions"},"details_url":"https://github.com/o/r/actions/runs/2/job/2"}' ;;
+  *commits/develop*) echo 2026-12-21T09:30:00Z ;;
+  *"-X POST"*rerun-failed-jobs*) echo "$*" >> "$POSTS" ;;
+esac
+STUB
+: > "$w/posts"
+rc=0; PATH="$w/bin:$PATH" POSTS="$w/posts" CI_CONFIG_DIR="$w/cfg" empty_fix_rerun o/r abc 77 2>/dev/null || rc=$?
+[ "$rc" = 3 ] && grep -q update-branch "$w/posts" && ok "a cancel-ok check finishing later does not hide the stale base" || fail "cancel-ok: rc=$rc $(cat "$w/posts")"
 echo "all empty-fix tests passed"

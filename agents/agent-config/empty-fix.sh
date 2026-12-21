@@ -38,23 +38,23 @@ empty_fix_class() {
   fi
   echo code
 }
-# ci_refresh_stale_branch <repo> <sha>: when the base branch moved after the newest failed GitHub Actions check of <sha>, merge the base
-# into the pull request branch through GitHub (update-branch). A re-run of failed jobs reuses the OLD merge commit, so it stays red when the
-# base was the cause (mm 2026-12-21: develop failed type-check, 9 pull requests red, re-runs red until update-branch). New CI starts on the new commit.
-# Exit 0: branch updated. 1: not stale / no open pull request of this repository / GitHub refused (conflict, no access).
+# ci_refresh_stale_branch <repo> <sha> <failed-at> [pr-number]: when the base branch has a commit newer than <failed-at> (ISO time the newest
+# real failure completed; cancel-ok checks are not failures), merge the base into the pull request branch through GitHub (update-branch). A re-run
+# of failed jobs reuses the OLD merge commit, so it stays red when the base was the cause (mm 2026-12-21: develop failed type-check, 9 pull requests
+# red, re-runs red until update-branch). New CI starts on the new commit. With <pr-number> only that pull request is updated (a commit can belong to
+# several pull requests: the caller's identity is kept), without it the first open one of this repository.
+# Exit 0: branch updated. 1: not stale / no such open pull request / GitHub refused (conflict, no access).
 ci_refresh_stale_branch() {
-  local pr number base failed base_date
-  pr="$(gh api "repos/$1/commits/$2/pulls" 2>/dev/null | jq -r --arg s "$2" --arg r "$1" 'first(.[]? | select(.state == "open" and .head.sha == $s and .head.repo.full_name == $r)) | "\(.number) \(.base.ref)"' 2>/dev/null)" || return 1
+  local pr number base base_date
+  [ -n "$3" ] || return 1
+  pr="$(gh api "repos/$1/commits/$2/pulls" 2>/dev/null | jq -r --arg s "$2" --arg r "$1" --arg n "${4:-}" 'first(.[]? | select(.state == "open" and .head.sha == $s and .head.repo.full_name == $r and ($n == "" or (.number | tostring) == $n))) | "\(.number) \(.base.ref)"' 2>/dev/null)" || return 1
   [ -n "$pr" ] && [ "$pr" != null ] || return 1
   number="${pr%% *}"; base="${pr#* }"
-  failed="$(gh api --paginate "repos/$1/commits/$2/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null \
-    | jq -rs '[.[] | select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled"))) | .completed_at // empty] | max // empty' 2>/dev/null)" || return 1
-  [ -n "$failed" ] || return 1
   base_date="$(gh api "repos/$1/commits/$base" --jq .commit.committer.date 2>/dev/null)" || return 1
-  [ -n "$base_date" ] && [[ "$base_date" > "$failed" ]] || return 1
+  [ -n "$base_date" ] && [[ "$base_date" > "$3" ]] || return 1
   gh api -X PUT "repos/$1/pulls/${number}/update-branch" -f expected_head_sha="$2" >/dev/null 2>&1
 }
-# empty_fix_rerun <repo> <sha>: run the failed jobs of the GitHub Actions workflow runs of a commit again, once per workflow run.
+# empty_fix_rerun <repo> <sha> [pr-number]: run the failed jobs of the GitHub Actions workflow runs of a commit again, once per workflow run.
 # GitHub refuses "rerun-failed-jobs" (HTTP 403 "... still in progress") until EVERY job of that run has ended, and a long CI keeps
 # running for tens of minutes after the first job failed (mm PRs 8288, 8300 on 2026-12-19: asked a person, the run ended 41 min after
 # the red job and the later re-run was green). So a refused POST on a run that is not completed is retried every EMPTY_FIX_RERUN_POLL s
@@ -62,10 +62,8 @@ ci_refresh_stale_branch() {
 # Exit 0: at least one run restarted. 1: nothing to re-run or the API refused (no Actions access). 2: a run was still in progress when the wait ended.
 # 3: no run was restarted, the branch was merged with the moved base (ci_refresh_stale_branch) and new CI runs on the new commit: callers must not say "re-run".
 empty_fix_rerun() {
-  local ids id n=0 pend=0 out status deadline
+  local ids id n=0 pend=0 out status deadline failed_at
   local wait_max="${EMPTY_FIX_RERUN_WAIT:-1500}" poll="${EMPTY_FIX_RERUN_POLL:-30}"
-  # the base moved after the red: the branch is updated instead (a re-run would reuse the old merge commit)
-  if [ "${REFRESH_STALE:-true}" = true ] && ci_refresh_stale_branch "$1" "$2"; then echo "empty_fix_rerun: base moved after the red CI, branch updated" >&2; return 3; fi
   # a cancelled check on the repository's ci-cancel-ok list (ci-failures.sh) is not a failure: its workflow is not re-run for it
   local cok ok=""
   cok="${CI_CONFIG_DIR:-/config}/ci-cancel-ok--$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed 's|/|--|').txt"
@@ -74,6 +72,12 @@ empty_fix_rerun() {
   ids="$(gh api --paginate "repos/$1/commits/$2/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null \
     | jq -r --arg ok "$ok" 'select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled")) and ((.conclusion == "cancelled" and $ok != "" and (.name | test($ok))) | not)) | .details_url' 2>/dev/null \
     | grep -oE '/actions/runs/[0-9]+' | cut -d/ -f4 | sort -u)" || return 1
+  # the base moved after the newest real failure (cancel-ok checks excluded): the branch is updated instead (a re-run would reuse the old merge commit)
+  if [ "${REFRESH_STALE:-true}" = true ] && [ -n "$ids" ]; then
+    failed_at="$(gh api --paginate "repos/$1/commits/$2/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null \
+      | jq -rs --arg ok "$ok" '[.[] | select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled")) and ((.conclusion == "cancelled" and $ok != "" and (.name | test($ok))) | not)) | .completed_at // empty] | max // empty' 2>/dev/null)" || failed_at=""
+    if ci_refresh_stale_branch "$1" "$2" "$failed_at" "${3:-}"; then echo "empty_fix_rerun: base moved after the red CI, branch updated" >&2; return 3; fi
+  fi
   deadline=$((SECONDS + wait_max))
   for id in $ids; do
     while :; do
