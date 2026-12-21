@@ -197,13 +197,52 @@ def _judge_err_tag(ex):
     return type(ex).__name__
 
 
+def _pct(u):
+    """A utilization reading as whole percent (a value of at most 1 is a fraction, like agent-run.sh claude_stream_split); None when not a number."""
+    try:
+        u = float(u)
+    except (TypeError, ValueError):
+        return None
+    return int(u * 100 + 0.5) if u <= 1 else int(u + 0.5)
+
+
+def max_readings(events):
+    """Claude Max usage of the 5-hour and the weekly window from the rate_limit_events of a stream (the last reading of each wins): {"five_hour": %, "seven_day": %}."""
+    out = {}
+    for ev in events:
+        if not isinstance(ev, dict) or ev.get("type") != "rate_limit_event":
+            continue
+        info = ev.get("rate_limit_info") if isinstance(ev.get("rate_limit_info"), dict) else ev
+        wins = info.get("unifiedWindows") if isinstance(info.get("unifiedWindows"), dict) else {}
+        for k, v in wins.items():
+            if k in ("five_hour", "seven_day") and isinstance(v, dict) and _pct(v.get("utilization")) is not None:
+                out[k] = _pct(v["utilization"])
+        if info.get("rateLimitType") in ("five_hour", "seven_day") and _pct(info.get("utilization")) is not None:
+            out[info["rateLimitType"]] = _pct(info["utilization"])
+    return out
+
+
 def call_judge(prompt, env=os.environ, run=subprocess.run):
+    stream = env.get("JUDGE_USAGE_STREAM", "off") == "on"  # stream-json carries the Max usage readings (rate_limit_event); plain json does not
     cmd = ["claude", "-p", prompt, "--model", env.get("JUDGE_MODEL", "claude-haiku-5-5"), "--tools", "", "--setting-sources", "user",
-           "--strict-mcp-config", "--output-format", "json"]
+           "--strict-mcp-config", "--output-format", "stream-json" if stream else "json"] + (["--verbose"] if stream else [])
     sub_env = {k: env[k] for k in ("PATH", "HOME", "CLAUDE_CODE_OAUTH_TOKEN", "LANG", "SSL_CERT_FILE") if k in env}
     r = run(cmd, capture_output=True, text=True, timeout=int(env.get("JUDGE_TIMEOUT", 120)), check=False, env=sub_env)
+    readings = {}
     try:
-        d = json.loads(r.stdout)
+        if stream:
+            evs = []
+            for line in (r.stdout or "").splitlines():
+                try:
+                    evs.append(json.loads(line))
+                except ValueError:
+                    continue
+            readings = max_readings(evs)
+            d = next((e for e in reversed(evs) if isinstance(e, dict) and e.get("type") == "result"), None)
+            if d is None:
+                raise ValueError("no result event")
+        else:
+            d = json.loads(r.stdout)
     except ValueError as ex:
         msg = ((r.stdout or "") + " " + (getattr(r, "stderr", "") or "")).strip()[:200]
         raise RuntimeError(f"judge: non-json ({msg})") from ex
@@ -214,7 +253,11 @@ def call_judge(prompt, env=os.environ, run=subprocess.run):
     # tokens the judge used (input incl. cache, output) for the cost measurement of S2; the free judge reports none
     toks = {"i": sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")),
             "o": int(u.get("output_tokens") or 0)}
-    return d["result"] if toks["i"] + toks["o"] == 0 else _Judged(d["result"], toks)
+    if readings or toks["i"] + toks["o"]:
+        j = _Judged(d["result"], toks)
+        j.max = readings
+        return j
+    return d["result"]
 
 
 # The free judge reads untrusted transcripts: every tool of the agent is off and every permission denied (the Claude judge runs with --tools "").
@@ -288,6 +331,12 @@ def score_run(log, entry, env=os.environ, run=subprocess.run, nonce=None, state=
             raw = call_free(prompt, env, run) if eng == "opencode-free" else call_judge(prompt, env, run)
             if getattr(raw, "tokens", None):
                 out["judge_tokens"] = raw.tokens
+            if getattr(raw, "max", None) and state is not None:
+                state["max"] = raw.max
+                h5, d7 = raw.max.get("five_hour"), raw.max.get("seven_day")
+                # Claude Max thresholds of the factory (50 % of the 5-hour window, 70 % of the week): above them the scorer leaves Claude to the agents
+                if (h5 is not None and h5 >= int(env.get("MAX_PAUSE_5H_PCT", 50))) or (d7 is not None and d7 >= int(env.get("MAX_PAUSE_7D_PCT", 70))):
+                    state["claude_off"] = state["claude_quota"] = state["max_paused"] = True
             res, raised = parse_judge(raw, rtype), False  # an answer that does not validate is final, an engine that raised may work next tick
             if res is None and state is not None:
                 state["hard_fail"] = True  # an answer that did not validate (rc 0, prose or bad JSON) is a judge defect, never waived as a limit
@@ -537,6 +586,10 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
         r.pop("transient", None)
         r.pop("note", None)  # the note stays in the R2 object, never in logs or reports
         print("factory.score " + json.dumps(r, ensure_ascii=False, sort_keys=True), file=out)
+    if state.get("max"):  # the last Claude Max reading of this tick (percent of the 5-hour window / the week), for the dashboards and the check of the pause
+        print("factory.scorer.max " + json.dumps({**state["max"], "paused": bool(state.get("max_paused"))}, sort_keys=True), file=out)
+    if state.get("max_paused"):
+        stats["max_paused"] = 1
     print(f"run-scorer {'dry-run' if dry else 'run'}: {len(todo)} runs, {json.dumps(stats, sort_keys=True)}", file=sys.stderr)
     # A tick with a non-empty queue that scored nothing because the judge or the bucket failed (not because the runs had nothing to judge,
     # nor the daily cap): the line goes to Loki with the pod logs (Grafana rule factory-scorer-stalled) and the Job fails. Exception: the judge

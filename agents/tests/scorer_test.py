@@ -732,6 +732,51 @@ class T(unittest.TestCase):
         finally:
             S.RunLog, S.score_run = orig, orig_sr
 
+    def test_claude_max_readings_from_the_stream_and_the_pause(self):
+        ev = [{"type": "system"},
+              {"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {"five_hour": {"utilization": 0.31}, "seven_day": {"utilization": 66}}}},
+              {"type": "rate_limit_event", "rate_limit_info": {"rateLimitType": "five_hour", "utilization": 0.52}},
+              {"type": "rate_limit_event", "rate_limit_info": {"rateLimitType": "other", "utilization": 99}}, "junk"]
+        self.assertEqual(S.max_readings(ev), {"five_hour": 52, "seven_day": 66})
+        self.assertEqual(S.max_readings([]), {})
+        answer = json.dumps({"score": 70, "flags": [], "note": "ok", "dims": {}})
+
+        def fake_run(readings):
+            lines = [json.dumps(e) for e in [{"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": readings}},
+                                              {"type": "result", "result": answer, "usage": {"input_tokens": 5, "output_tokens": 2}}]]
+            return lambda cmd, **k: types.SimpleNamespace(stdout="\n".join(lines), stderr="", returncode=0, cmd=cmd)
+
+        import types
+        env = {"JUDGE_USAGE_STREAM": "on"}
+        j = S.call_judge("p", env, fake_run({"five_hour": {"utilization": 0.3}, "seven_day": {"utilization": 0.4}}))
+        self.assertEqual(j.max, {"five_hour": 30, "seven_day": 40})
+        self.assertEqual(str(j), answer)
+        # without the stream flag the command stays plain json (no readings), unchanged behaviour
+        seen = []
+        S.call_judge("p", {}, lambda cmd, **k: (seen.append(cmd), types.SimpleNamespace(stdout=json.dumps({"type": "result", "result": answer}), stderr="", returncode=0))[1])
+        self.assertIn("json", seen[0]); self.assertNotIn("--verbose", seen[0])
+        # score_run: a reading over 50 % of the 5-hour window (or 70 % of the week) turns Claude off for the tick, the answer itself is kept
+        good = '{"type":"implement","dims":{"scope":4,"plan_adherence":4},"flags":[]}'
+        key = f"debug/2026/12/10/{UID}/implement-claude.jsonl.gz"
+
+        def stream_run(readings):
+            lines = [json.dumps({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": readings}}),
+                     json.dumps({"type": "result", "result": good, "usage": {"input_tokens": 5, "output_tokens": 2}})]
+            return lambda cmd, **k: types.SimpleNamespace(stdout="\n".join(lines), stderr="", returncode=0)
+
+        orig = S.s3_get
+        S.s3_get = lambda *a, **k: gzip.compress(TRANSCRIPT.encode())
+        try:
+            for readings, paused in (({"five_hour": {"utilization": 0.3}, "seven_day": {"utilization": 0.4}}, False),
+                                     ({"five_hour": {"utilization": 0.5}}, True), ({"seven_day": {"utilization": 0.7}}, True)):
+                state = {}
+                out = S.score_run(FakeLog([key]), entry(), {"JUDGE_ENGINES": "claude", "JUDGE_USAGE_STREAM": "on"}, stream_run(readings), state=state)
+                self.assertEqual(out["status"], "scored", out)
+                self.assertEqual((bool(state.get("claude_off")), bool(state.get("max_paused")), bool(state.get("claude_quota"))), (paused,) * 3, readings)
+                self.assertFalse(state.get("hard_fail"))
+        finally:
+            S.s3_get = orig
+
     def test_all_engines_off_stops_tick(self):
         import io
         now = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
