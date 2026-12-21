@@ -32,4 +32,9 @@ git reset -q --hard HEAD~1 2>/dev/null; git checkout -q -B pr2 pr 2>/dev/null
 git -c merge.verifySignatures=false merge --no-commit --no-ff develop >/dev/null 2>&1; echo merged > frontend/src/a.ts; git add -A
 git branch -q prbase pr 2>/dev/null; base_ref=prbase; default_ref=develop
 out="$(changed)"; check "base_ref = PR branch, merge of develop: only the PR's change" "[ \"\$out\" = frontend/src/a.ts ]"
+# The agent's own merge commit M is in develop but not in the PR upstream, tree == M (empty MERGE_HEAD diff): the fork-point diff, not an empty list
+git checkout -q -B pr3 pr 2>/dev/null; git -c merge.verifySignatures=false merge -q --no-edit develop >/dev/null 2>&1; m="$(git rev-parse HEAD)"
+git branch -q -f develop "$m"; echo "$m" > "$(git rev-parse --git-dir)/MERGE_HEAD"; base_ref=prbase; default_ref=develop
+out="$(changed)"; check "own merge commit in develop, empty MERGE_HEAD diff: fork-point fallback, not empty" "[ -n \"\$out\" ]"
+rm -f "$(git rev-parse --git-dir)/MERGE_HEAD"
 [ "$fails" -eq 0 ] || exit 1
