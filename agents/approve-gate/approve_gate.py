@@ -126,7 +126,7 @@ def is_exempt(repo, path):
 
 
 def pin_change_ok(repo, names, diff_text, gh_fn=None):
-    """gitops pin: only the pin file, every removed line paired with an added line that differs in the 40-hex ref only,
+    """gitops pin: only the pin file, every removed line paired with an added line that differs in the 40-hex ref of a factory base or in the 40-hex agent newTag only,
     new commit reachable from the default branch of the factory repo and ahead of the old one. Returns (ok, reason)."""
     spec = PIN_REPOS.get((repo or "").lower())
     if not spec:
@@ -156,7 +156,7 @@ def pin_change_ok(repo, names, diff_text, gh_fn=None):
         else:
             tr, ta = NEWTAG_RE.match(r), NEWTAG_RE.match(a)
             if not tr or not ta:
-                return False, "a changed line is not a ref swap of a factory base"
+                return False, "a changed line is not a ref swap of a factory base or a newTag swap"
             new, old = ta.group(1), tr.group(1)
         up = gh_fn("api", f"repos/{src}/compare/{old}...{new}", "--jq", ".status", check=False)
         if up.returncode != 0 or up.stdout.strip() not in ("ahead", "identical"):
