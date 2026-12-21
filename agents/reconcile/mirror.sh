@@ -141,7 +141,7 @@ mirror_fetch() {
         head_ref: (.head.ref // null), base_ref: (.base.ref // null), mergeable_state: (.mergeable_state // null),
         title: (if .head then .title else null end), partial: ((.body // "") | contains("<!-- factory:partial -->")),
         verify_red: ((.body // "") | contains("<!-- factory:verify-red:start -->")),
-        verify_red_self_review: ((.body // "") | contains("<!-- factory:verify-red:start -->") and contains("A self-review blocker is left")),
+        verify_red_self_review: ((.body // "") | contains("<!-- factory:verify-red:cause self-review -->")),
         assignees: [.assignees[]?.login], sha: (if .pull_request == null and .head == null then $sha else null end)}' "$STATE/m.json" > "$base.json" 2>/dev/null || return
       header "$STATE/m.headers" etag > "$base.etag"; echo "$base.json" ;;
     304) [ -s "$base.json" ] && echo "$base.json" ;;

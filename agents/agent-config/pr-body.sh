@@ -53,7 +53,12 @@ pr_body_caution() {
   if [ -s "$out/verify-reason" ]; then
     why="$(grep -E '[[:alnum:]]' "$out/verify-reason" | head -n 4 | sed 's/^/> - /')"
   fi
-  printf '<!-- factory:verify-red:start -->\n> [!CAUTION]\n> **Not ready to merge: the factory verification failed.**\n'
+  # Machine-readable cause for the reconcile mirror (Powód of ai:needs-human): only a left self-review blocker, the build was not red
+  local cause=""
+  if [ -s "$out/verify-reason" ] && grep -q 'self-review blocker' "$out/verify-reason" && ! grep -q 'Build red' "$out/verify-reason"; then
+    cause='<!-- factory:verify-red:cause self-review -->\n'
+  fi
+  printf '<!-- factory:verify-red:start -->\n'"$cause"'> [!CAUTION]\n> **Not ready to merge: the factory verification failed.**\n'
   if [ -n "$why" ]; then
     printf '>\n%s\n>\n> Details: [Verification (pipeline)](#verification-pipeline) below.' "$why"
   else
