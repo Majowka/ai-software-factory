@@ -13,10 +13,11 @@ c = d["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]
 open(sys.argv[2], "w").write(c["args"][0])
 P
 sed -i 's/^                api() {/api_real() {/; s/^api() {/api_real() {/' "$w/script.sh"
+: > "$w/run-log-stub.sh"; sed -i "s#source /config/run-log.sh#source $w/run-log-stub.sh#" "$w/script.sh"
 now=$(date +%s)
 iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 run() { printf '{"metadata":{"name":"%s","annotations":{"ai-factory/reconciled":"1"}},"status":{"completionTime":"%s","conditions":[{"status":"%s"}]}}' "$1" "$(iso "$2")" "$3"; }
-{ echo '{"items":['; run stuck-run $((now - 1800)) False; echo ,; run fresh-run $((now - 300)) False; echo ,; run clean-run $((now - 1800)) False; echo ']}'; } > "$w/runs.json"
+{ echo '{"items":['; run stuck-run $((now - 9000)) False; echo ,; run fresh-run $((now - 300)) False; echo ,; run clean-run $((now - 1800)) False; echo ']}'; } > "$w/runs.json"
 echo '{"items":[{"metadata":{"labels":{"tekton.dev/pipelineRun":"stuck-run"}}},{"metadata":{"labels":{"tekton.dev/pipelineRun":"fresh-run"}}}]}' > "$w/pods.json"
 cat > "$w/pre.sh" <<P
 api() { case "\$2" in
@@ -31,4 +32,7 @@ echo "$out" | sed 's/^/  | /'
 check "stuck run is deleted (even within KEEP_LAST)" "grep -q 'would delete PipelineRun stuck-run' <<<\"\$out\""
 check "fresh finished run with a Running pod stays" "! grep -q 'fresh-run$' <<<\"\$(grep 'would delete' <<<\"\$out\")\""
 check "run without a Running pod stays (KEEP_LAST)" "! grep -q 'clean-run' <<<\"\$(grep 'would delete' <<<\"\$out\")\""
-[ "$fails" -eq 0 ] || exit 1
+# Run log on but the run is not in it (no S3 key here): a stuck run waits for the normal keep time + LOG_GRACE_HOURS, not 2 h after completion
+out2="$(cat "$w/pre.sh" "$w/script.sh" | RUN_LOG_URL=https://example.invalid/bucket LOG_GRACE_HOURS=2 bash 2>&1)"
+check "stuck run not in the run log is kept (grace from the normal keep time)" "! grep -q 'would delete PipelineRun stuck-run' <<<\"\$out2\""
+[ "$fails" -eq 0 ] || { echo "$out2"; exit 1; }

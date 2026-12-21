@@ -239,10 +239,10 @@ spec:
                   '($just | split("\n")) as $just | ($stuck | split("\n")) as $stuck
                   | map(. + {stuck: (.name as $n | $stuck | index($n) != null)})
                   | sort_by(-.done) | (map(select(.stuck)) + (map(select(.stuck | not)) | .[$last:]))[]
-                  | (if .stuck then 0 elif .ok then ([$keepok, $keep] | min) else $keep end) as $k | select($now - .done > $k)
+                  | (if .ok then ([$keepok, $keep] | min) else $keep end) as $kn | (if .stuck then 0 else $kn end) as $k | select($now - .done > $k)
                   | (.logged or (.name as $n | $just | index($n) != null)) as $in_log
                   | if ($log_on == "" or $in_log) and .reconciled then .name
-                    elif $now - .done > $k + $grace then (if .reconciled then "\(.name) unlogged" else "\(.name) unreconciled" end)
+                    elif $now - .done > $kn + $grace then (if .reconciled then "\(.name) unlogged" else "\(.name) unreconciled" end)
                     else empty end' /tmp/finished.jsonl > /tmp/old-runs.txt
                 echo "to delete: $(wc -l < /tmp/old-runs.txt)"
                 while read -r run flag; do
