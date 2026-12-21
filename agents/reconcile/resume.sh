@@ -21,7 +21,7 @@ mkdir -p "$RS_DIR"
 # resume_prepare: the runs of this tick with their task, and the closed tasks (switch cancel not enforce: none)
 resume_prepare() {
   jq -c --rawfile m "$TASK_OF_FILE" '($m | split("\n") | map(select(length > 0) | split(" ") | {key: .[0], value: .[1]}) | from_entries) as $of
-    | {name, key, created, requested, done, reconciled, quota, task: (if .key == null then null else ($of[.key] // .key) end)}' "$STATE/runs.jsonl" > "$RS_DIR/runs.jsonl" 2>/dev/null \
+    | {name, key, created, requested, done, reconciled, quota, pipe, task: (if .key == null then null else ($of[.key] // .key) end)}' "$STATE/runs.jsonl" > "$RS_DIR/runs.jsonl" 2>/dev/null \
     || return 1
   if [ "$(mode cancel)" = enforce ]; then
     { cat "$CLOSED_FILE" 2>/dev/null || true; } | jq -Rn '[inputs | split(" ") | select(length == 2) | {key: .[0], value: .[1]}] | from_entries' \
