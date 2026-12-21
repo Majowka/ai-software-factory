@@ -163,11 +163,11 @@ for f, task, run in (("pipeline-issue-agent", "implement-and-create-pr", "agent-
     assert "[test-env] prepare.tsv: " in sc and "[test-env] took" in sc and "test-env.log" in sc, f   # the result reaches the pod log
     env = {e["name"]: e.get("value") for e in step["env"]}
     assert env["VERIFY_COMMAND"] == "$(params.verify-command)" and env["REPO_FULL_NAME"] == "$(params.repo-full-name)" and env["GOMEMLIMIT"], f
-    assert step["computeResources"]["limits"]["memory"] == "3Gi", f
+    assert step["computeResources"]["limits"]["memory"] == "4Gi", f
     assert any(p["name"] == "verify-command" for p in spec["params"]), f
     assert any(p["name"] == "verify-command" for p in t["params"]), f
     if f == "pipeline-issue-agent":
         assert sc.index("/workspace/skip") < sc.index("test-env.sh")
 PY
-check "the pipelines with an implement step: order, fail-open, env, 3Gi, verify-command passed" "[ $ok_step -eq 1 ]"
+check "the pipelines with an implement step: order, fail-open, env, 4Gi, verify-command passed" "[ $ok_step -eq 1 ]"
 [ "$fails" -eq 0 ] && echo "all tests passed" || { echo "$fails check(s) failed"; exit 1; }

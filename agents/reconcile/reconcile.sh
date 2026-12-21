@@ -486,8 +486,14 @@ outcomes_tick() {
         # Etap and Silnik of the board (sync.sh): the last agent task of the run and the engines of THAT task (a fallback
         # adds one); "none started" when its engine never ran (the task died before the model, e.g. on a usage limit).
         # Not the engines of the whole run: the plan on Opus would show as the engine of a failed implementation.
-        + (if (($s.agents // []) | length) > 0 then {stage: ($s.agents | last | .task // ""),
-            engines: (($s.agents | last | .ran // []) | unique | join(", ") | if . == "" then "none started" else .[0:100] end)} else {} end)
+        # A step killed for lack of memory never wrote its agent entry (record-run runs after it), so the last entry is an EARLIER
+        # task (a plan that ended well): the stage is then the OOMKilled step (agent = implement), its engine unknown (2026-12-21, mm#8840).
+        + (([.items[]? | select((.metadata.labels["tekton.dev/pipelineTask"] // "") != "record-run")
+              | .status.steps[]? | select((.terminated.reason // "") == "OOMKilled") | (.name // "" | sub("^step-"; ""))
+              | if . == "agent" then "implement" else . end] | first // "") as $oomt
+           | if $oomt != "" then {stage: $oomt, engines: "killed (oom)"}
+             elif (($s.agents // []) | length) > 0 then {stage: ($s.agents | last | .task // ""),
+              engines: (($s.agents | last | .ran // []) | unique | join(", ") | if . == "" then "none started" else .[0:100] end)} else {} end)
         # Porażka of the board: the transient class of report-failure, else why a failed run failed (oom, verify, timeout,
         # cancelled, agent exit, the failed task); only for a failed run. Display only: resuming reads $f, not this.
         + ((if ($f.class // "") != "" then $f.class

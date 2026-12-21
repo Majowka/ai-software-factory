@@ -451,7 +451,7 @@ spec:
                 memory: 256Mi
                 cpu: "1"
               limits:
-                memory: 3Gi
+                memory: 4Gi
                 cpu: "2"
             env:
               # PipelineRun name for the factory.task event (otel_run_id): a pod name is cut at 63 characters, so it cannot be derived from it
@@ -465,7 +465,7 @@ spec:
                 value: $(params.repo-full-name)
               - name: VERIFY_COMMAND
                 value: $(params.verify-command)
-              # Tests the agent runs must not size themselves by the node (the step has 3Gi): same limits as verify
+              # Tests the agent runs must not size themselves by the node (the step has 4Gi): same limits as verify
               - name: GOMAXPROCS
                 value: "2"
               - name: GOMEMLIMIT
