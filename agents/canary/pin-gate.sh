@@ -98,15 +98,9 @@ job_json() {
              sec("AGY_AUTH"; "antigravity-auth"; "auth.tgz.b64")]}]}}}}'
 }
 
-[ -z "${PIN_GATE_LIB:-}" ] || return 0 2>/dev/null || exit 0
-
-k() { kubectl -n "$NS" "$@"; }
-work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
-gh_token() { GH_APP_TOKEN_REPOSITORIES="${STATUS_REPO#*/}" GH_APP_TOKEN_PERMISSIONS="${1:-contents=read,pull_requests=read,statuses=write}" GH_APP_TOKEN_STRICT=1 bash "$GH_TOKEN_SH"; }
-
 # run_cell <id> <step> <engine> <image> <sources json> -> echoes one PROBE_RESULT json (also when the Job never produced one)
 run_cell() {
-  local id="$1" step="$2" eng="$3" image="$4" sources="$5" name phase i res
+  local id="$1" step="$2" eng="$3" image="$4" sources="$5" name phase="" i res
   if ! job_json "$id" "$step" "$eng" "$image" "$sources" > "$work/job-$id-$step-$eng.json" 2>"$work/err" || [ ! -s "$work/job-$id-$step-$eng.json" ]; then
     jq -cn --arg s "$step" --arg e "$eng" --arg r "cannot create the Job: bad manifest input ($(head -c 100 "$work/err" | tr '\n' ' '))" '{step: $s, engine: $e, status: "fail", reason: $r}'; return
   fi
@@ -116,16 +110,39 @@ run_cell() {
     jq -cn --arg s "$step" --arg e "$eng" --arg r "cannot create the Job: $(head -c 120 "$work/err")" '{step: $s, engine: $e, status: "fail", reason: $r}'; return
   fi
   for ((i = 0; i < CELL_WAIT_S / 10; i++)); do
-    phase="$(k get job "$name" -o json 2>/dev/null | jq -r 'if (.status.succeeded // 0) > 0 then "done" elif (.status.failed // 0) > 0 then "done" else "wait" end')"
-    [ "$phase" = done ] && break
+    phase="$(k get job "$name" -o json 2>/dev/null | jq -r 'if (.status.succeeded // 0) > 0 then "done" elif (.status.failed // 0) > 0 then "failed" else "wait" end')"
+    case "$phase" in done|failed) break ;; esac
     sleep 10
   done
-  res="$(k logs "job/$name" --tail=200 2>/dev/null | sed -n 's/^PROBE_RESULT //p' | tail -n 1)"
+  # the read is retried: a blip of the API (or a pod not listed yet) must not turn a cell red
+  for i in 1 2 3 4; do
+    res="$(k logs "job/$name" --tail=200 2>/dev/null | sed -n 's/^PROBE_RESULT //p' | tail -n 1 || true)"
+    [ -z "$res" ] || break
+    sleep 5
+  done
   if [ -n "$res" ]; then echo "$res"; return; fi
   # no result: the pod never ran the probe (image not pullable, config missing, node trouble) or timed out: the candidate is red
-  local why; why="$(k get pods -l "job-name=$name" -o json 2>/dev/null | jq -r '[.items[].status | (.containerStatuses[]?.state | (.waiting.reason // .terminated.reason // empty)), (.conditions[]? | select(.status == "False") | .reason // empty)] | unique | join(",")')"
+  local why pods_ok=0
+  for i in 1 2 3; do
+    if k get pods -l "job-name=$name" -o json > "$work/pods-$name.json" 2>/dev/null; then pods_ok=1; break; fi
+    sleep 5
+  done
+  why=""
+  if [ "$pods_ok" = 1 ]; then why="$(jq -r '[.items[].status | (.containerStatuses[]?.state | (.waiting.reason // .terminated.reason // empty)), (.conditions[]? | select(.status == "False") | .reason // empty)] | unique | join(",")' "$work/pods-$name.json")"; fi
+  # no pod at all after a SUCCESSFUL Job (read fine, empty list): the pod was removed (node eviction, drain), the cell was NOT tested: a skip.
+  # A failed or timed-out Job, an unreadable API or a pod that is visible without a result stay red: a hung candidate must not pass.
+  if [ "$pods_ok" = 1 ] && [ -z "$why" ] && [ "${phase:-}" = done ] && [ "$(jq '.items | length' "$work/pods-$name.json")" = 0 ]; then
+    jq -cn --arg s "$step" --arg e "$eng" '{step: $s, engine: $e, status: "skip", reason: "probe pod vanished after the Job succeeded (eviction or drain): not tested"}'; return
+  fi
+  [ "$pods_ok" = 1 ] || why="API read error"
   jq -cn --arg s "$step" --arg e "$eng" --arg r "no probe result (${why:-no pod}${phase:+, $phase})" '{step: $s, engine: $e, status: "fail", reason: $r}'
 }
+
+[ -z "${PIN_GATE_LIB:-}" ] || return 0 2>/dev/null || exit 0
+
+k() { kubectl -n "$NS" "$@"; }
+work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+gh_token() { GH_APP_TOKEN_REPOSITORIES="${STATUS_REPO#*/}" GH_APP_TOKEN_PERMISSIONS="${1:-contents=read,pull_requests=read,statuses=write}" GH_APP_TOKEN_STRICT=1 bash "$GH_TOKEN_SH"; }
 
 # run_matrix <id> <agent image> <review image> <sources json> <engines> -> results file path in $work
 run_matrix() {
@@ -224,8 +241,8 @@ engine_return() {
     # red cells are reported by the log line above (alert factory-pin-gate-failed), not by the Job's exit code
     # marked as tested only when at least one cell really ran (a matrix of skips or of Jobs that could not be created is tried again)
     if [ "$(jq -r '.n_ok + .n_fail' <<<"$sum")" -gt 0 ] && ! jq -e '.failed | map(test("cannot create the Job")) | any' <<<"$sum" >/dev/null; then
-      k create configmap "$STATE_CM" --dry-run=client -o yaml 2>/dev/null | k apply -f - >/dev/null 2>&1
-      k patch configmap "$STATE_CM" --type merge -p "$(jq -cn --arg k "$name" --arg v "$until" '{data: {($k): $v}}')" >/dev/null 2>&1 || { log "state not written"; rc=1; }
+      k create configmap "$STATE_CM" --dry-run=client -o yaml 2>"$work/err-state" | k apply -f - >/dev/null 2>"$work/err-state" || log "state ConfigMap not ensured: $(head -c 200 "$work/err-state" | tr '\n' ' ')"
+      k patch configmap "$STATE_CM" --type merge -p "$(jq -cn --arg k "$name" --arg v "$until" '{data: {($k): $v}}')" >/dev/null 2>"$work/err-state" || { log "state not written: $(head -c 200 "$work/err-state" | tr '\n' ' ')"; rc=1; }
     fi
   done < <(jq -r '.items[] | select(.metadata.name | startswith("llm-block-")) | "\(.metadata.name) \(.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0)"' "$work/leases-now.json")
   return $rc
