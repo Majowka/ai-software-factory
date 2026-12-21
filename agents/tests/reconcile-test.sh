@@ -626,7 +626,8 @@ kapi() { # METHOD PATH OUT [args]: Leases in $w/o, TaskRuns per run
       jq -n '{items: [{metadata: {labels: {"tekton.dev/pipelineTask": "report-failure"}},
         status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, after: "2026-11-30T00:10:00Z"} | tojson)}]}}]}' > "$3"; echo 200 ;;
     "GET "*taskruns*z4)
-      jq -n '{items: [{metadata: {labels: {"tekton.dev/pipelineTask": "verify"}}, status: {conditions: [{type: "Succeeded", status: "False", reason: "TaskRunTimeout"}], steps: [{name: "step-plan", terminated: {reason: "Completed"}}, {name: "step-agent", terminated: {reason: "OOMKilled"}}]}},
+      jq -n '{items: [{metadata: {labels: {"tekton.dev/pipelineTask": "record-run"}}, status: {results: [{name: "summary", value: ({agents: [{task: "plan", ran: ["claude sonnet"]}]} | tojson)}]}},
+        {metadata: {labels: {"tekton.dev/pipelineTask": "verify"}}, status: {conditions: [{type: "Succeeded", status: "False", reason: "TaskRunTimeout"}], steps: [{name: "step-plan", terminated: {reason: "Completed"}}, {name: "step-agent", terminated: {reason: "OOMKilled"}}]}},
         {metadata: {labels: {"tekton.dev/pipelineTask": "report-failure"}}, status: {results: [{name: "resume", value: "{}"}]}}]}' > "$3"; echo 200 ;;
     "GET "*taskruns*) echo '{"items":[]}' > "$3"; echo 200 ;;
     "GET "*/leases/*) [ -f "$w/o/$a.json" ] || { echo '{}' > "$3"; echo 404; return; }; cp "$w/o/$a.json" "$3"; echo 200 ;;
