@@ -28,6 +28,8 @@ printf '%s\n' "### Alembic: cancelled (github-actions)" "log" "### Bridge Platfo
 ci_report_cancelled "$w/c1.md" && ok "only cancelled checks (a Gate is ignored): cancelled-only report" || fail "cancelled only"
 printf '%s\n' "### Alembic: cancelled (github-actions)" "### Unit: failure (github-actions)" > "$w/c2.md"
 ci_report_cancelled "$w/c2.md" && fail "a failed check next to a cancelled one is not cancelled-only" || ok "cancelled plus a real failure is not cancelled-only"
+printf '' > "$w/c0.md"; ci_report_cancelled "$w/c0.md" && fail "empty report" || ok "empty report is not cancelled-only"
+printf '%s\n' "### Bridge Platform Gate: failure (github-actions)" > "$w/c4.md"; ci_report_cancelled "$w/c4.md" && fail "only a Gate" || ok "only an aggregate Gate is not cancelled-only"
 printf '%s\n' "### Commit statuses" "### X: cancelled (github-actions)" > "$w/c3.md"
 ci_report_cancelled "$w/c3.md" && fail "commit statuses" || ok "commit status section is not cancelled-only"
 printf '%s\n' "### Build: failure (github-actions)" "failed to register layer: no space" > "$w/pull.md"
