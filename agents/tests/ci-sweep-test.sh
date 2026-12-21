@@ -108,7 +108,7 @@ gh() {
   case "$a" in
     *"-X PUT"*update-branch*) echo "$a" >> "$SW/puts"; return "${PUT_RC:-0}" ;;
     "pr comment"*) echo "$a" >> "$SW/comments-posted"; return 0 ;;
-    *"--paginate"*"/pulls?"*) echo '[{"number":7,"head":{"sha":"abc","ref":"issue-7-x","repo":{"full_name":"o/r"}},"base":{"ref":"develop"},"user":{"login":"klaudiuszai[bot]"}}]' ;;
+    *"--paginate"*"/pulls?"*) echo '[{"number":7,"head":{"sha":"abc","ref":"'"${PR_BRANCH:-issue-7-x}"'","repo":{"full_name":"o/r"}},"base":{"ref":"develop"},"user":{"login":"'"${PR_AUTHOR:-klaudiuszai[bot]}"'"}}]' ;;
     *"--paginate"*check-runs*) echo '{"check_runs":[{"status":"completed","conclusion":"failure","completed_at":"2026-12-21T09:00:00Z"}]}' ;;
     *"--paginate"*"/comments"*) echo "${COMMENTS:-[]}" ;;
     *commits/develop*) echo "$BASEDATE" ;;
@@ -125,14 +125,21 @@ REFRESH_STALE=false PUT_RC=0 COMMENTS='[]' run_sweep
 [ ! -s "$sw/puts" ] && [ -s "$sw/runs" ] && ok "sweep_repo: REFRESH_STALE=false queues the fix run" || bad "sweep switch-off"
 PUT_RC=1 COMMENTS='[]' run_sweep
 [ -s "$sw/puts" ] && [ -s "$sw/runs" ] && ok "sweep_repo: a refused update falls back to the fix run" || bad "sweep fallback"
-# a refresh comment of the bot after the red is not an answer: the sweep asks again (the head did not move)
-PUT_RC=1 COMMENTS='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-21T09:20:00Z","body":"<!-- factory:ci-refresh abc -->\n<!-- factory:ci-fix -->"}]' run_sweep
-[ -s "$sw/puts" ] && [ -s "$sw/runs" ] && ok "sweep_repo: a refresh comment does not count as the factory's answer" || bad "refresh comment is an answer"
-# the comment of the first version (asf#767) has no marker: its wording is matched
-PUT_RC=1 COMMENTS='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-21T09:20:00Z","body":":information_source: **No changes, reason: the base branch moved after the red CI of `abc`.** The branch was updated with the base through GitHub and CI runs again on the new commit."}]' run_sweep
-[ -s "$sw/puts" ] && [ -s "$sw/runs" ] && ok "sweep_repo: a marker-less refresh comment of asf#767 is not an answer either" || bad "legacy refresh comment is an answer"
-PUT_RC=1 COMMENTS='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-21T09:20:00Z","body":"<!-- factory:ci-fix -->"}]' run_sweep
-[ ! -s "$sw/runs" ] && ok "sweep_repo: an ordinary ci-fix comment still counts as an answer" || bad "ordinary comment must answer"
+# a refresh comment of the bot after the red is not an answer: the sweep asks again (the head did not move). Factory PR (issue-*, marker ci-) and dependency PR
+# (renovate/*, no marker: any bot comment counts), so the exclusion itself is what keeps factory_spoke false
+NEW='<!-- factory:ci-refresh abc -->\n<!-- factory:ci-fix -->'
+OLD=':information_source: **No changes, reason: the base branch moved after the red CI of `abc`.** The branch was updated with the base through GitHub and CI runs again on the new commit.'
+ORD='<!-- factory:ci-fix -->'
+for kind in factory dependency; do
+  if [ "$kind" = factory ]; then export PR_BRANCH=issue-7-x PR_AUTHOR='klaudiuszai[bot]'; else export PR_BRANCH=renovate/x PR_AUTHOR='renovate[bot]'; fi
+  for c in "$NEW" "$OLD"; do
+    PUT_RC=1 COMMENTS="[{\"user\":{\"login\":\"klaudiuszai[bot]\"},\"created_at\":\"2026-12-21T09:20:00Z\",\"body\":\"${c//$'\n'/\\n}\"}]" run_sweep
+    [ -s "$sw/puts" ] && [ -s "$sw/runs" ] && ok "sweep_repo ($kind PR): a refresh comment does not count as the factory's answer" || bad "$kind: refresh comment is an answer: $c"
+  done
+  PUT_RC=1 COMMENTS="[{\"user\":{\"login\":\"klaudiuszai[bot]\"},\"created_at\":\"2026-12-21T09:20:00Z\",\"body\":\"$ORD\"}]" run_sweep
+  [ ! -s "$sw/runs" ] && ok "sweep_repo ($kind PR): an ordinary ci-fix comment still counts as an answer" || bad "$kind: ordinary comment must answer"
+done
+unset PR_BRANCH PR_AUTHOR
 unset -f gh kubectl_get_template render_template start_run
 rm -rf "$sw"
 
