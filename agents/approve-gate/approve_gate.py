@@ -91,6 +91,8 @@ EXEMPT_DENY_PREFIXES = ("agents/skills/code-review/",)
 # already on the default branch of ai-software-factory (merged after its own review) and a descendant of the old one.
 PIN_REPOS = {"majowka/gitops": ("apps/ai-factory/manifests/kustomization.yaml", "Majowka/ai-software-factory")}
 PIN_LINE_RE = re.compile(r"^\s*- https://github\.com/Majowka/ai-software-factory//([A-Za-z0-9_./\-]+)\?ref=([0-9a-f]{40})\s*$")
+# the image tag of the agent (a factory commit too): the same swap rule as a ref, the only other line a pin may change
+NEWTAG_RE = re.compile(r"^\s*newTag:\s*([0-9a-f]{40})\s*(#.*)?$")
 
 B_BASENAMES = [
     ("claude.md", "instructions of Claude Code"),
@@ -149,9 +151,13 @@ def pin_change_ok(repo, names, diff_text, gh_fn=None):
         return False, "removed and added lines do not pair"
     for r, a in zip(rem, add):
         mr, ma = PIN_LINE_RE.match(r), PIN_LINE_RE.match(a)
-        if not mr or not ma or mr.group(1) != ma.group(1):
-            return False, "a changed line is not a ref swap of a factory base"
-        new, old = ma.group(2), mr.group(2)
+        if mr and ma and mr.group(1) == ma.group(1):
+            new, old = ma.group(2), mr.group(2)
+        else:
+            tr, ta = NEWTAG_RE.match(r), NEWTAG_RE.match(a)
+            if not tr or not ta:
+                return False, "a changed line is not a ref swap of a factory base"
+            new, old = ta.group(1), tr.group(1)
         up = gh_fn("api", f"repos/{src}/compare/{old}...{new}", "--jq", ".status", check=False)
         if up.returncode != 0 or up.stdout.strip() not in ("ahead", "identical"):
             return False, f"{new[:7]} is not ahead of {old[:7]}"

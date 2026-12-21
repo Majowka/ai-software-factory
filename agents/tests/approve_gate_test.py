@@ -727,6 +727,18 @@ class ExemptAndPinTest(unittest.TestCase):
                                   self.fake_gh({"default": "master", "compare": ["ahead", "ahead"]}))
         self.assertTrue(ok, why)
 
+    def test_pin_newtag_swap(self):
+        f = g.PIN_REPOS["majowka/gitops"][0]
+        d = self.pin_diff() + f"-    newTag: {self.OLD}\n+    newTag: {self.NEW}\n"
+        ok, why = g.pin_change_ok("Majowka/gitops", [f], d, self.fake_gh({"default": "master", "compare": ["ahead", "ahead"] * 2}))
+        self.assertTrue(ok, why)
+        # only a 40-hex tag swap that is ahead of the old one: not a name change, not the reviewer digest, not a downgrade
+        for bad in (f"-    newTag: {self.OLD}\n+    newTag: latest\n",
+                    f"-    digest: sha256:{'a' * 64}\n+    digest: sha256:{'b' * 64}\n"):
+            self.assertFalse(g.pin_change_ok("Majowka/gitops", [f], self.pin_diff() + bad,
+                                             self.fake_gh({"default": "master", "compare": ["ahead", "ahead"] * 2}))[0])
+        self.assertFalse(g.pin_change_ok("Majowka/gitops", [f], d, self.fake_gh({"default": "master", "compare": ["ahead", "ahead", "behind"]}))[0])
+
     def test_pin_rejects(self):
         f = g.PIN_REPOS["majowka/gitops"][0]
         gh_ok = lambda: self.fake_gh({"default": "master", "compare": ["ahead", "ahead"]})
