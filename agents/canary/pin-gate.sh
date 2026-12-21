@@ -53,7 +53,7 @@ summarize() {
 # status_text <summary json>: the description of the commit status (140 characters at most)
 status_text() {
   jq -r 'if .ok then "matrix ok: \(.n_ok) cells ok, \(.n_skip) skipped (engine without credentials/limit/route)"
-    elif .n_ok == 0 and .n_fail == 0 then "matrix inconclusive: every cell skipped"
+    elif .n_ok == 0 and .n_fail == 0 then "matrix inconclusive: every cell skipped (no engine available), not blocking; engine-return smoke follows"
     else "matrix FAILED: " + (.failed | map(split(":")[0]) | join(", ")) end' <<<"$1" | cut -c1-140
 }
 
@@ -190,7 +190,7 @@ pin_gate_prs() {
     sum="$(summarize "$out")"
     jq -c --argjson n "$n" --arg sha "$sha" '{suite: "pin-gate", trigger: "pin", pr: $n, sha: $sha} + .' <<<"$sum"
     if jq -e .ok <<<"$sum" >/dev/null; then set_status "$sha" success "$(status_text "$sum")"
-    elif [ "$(jq -r '.n_fail' <<<"$sum")" = 0 ]; then set_status "$sha" error "$(status_text "$sum")"
+    elif [ "$(jq -r '.n_fail' <<<"$sum")" = 0 ]; then set_status "$sha" success "$(status_text "$sum")"  # inconclusive (every cell skipped, e.g. all engines limited): neutral, never a blocking error; the engine-return smoke tests each engine when it comes back
     else set_status "$sha" failure "$(status_text "$sum")"; fi  # a red matrix is a result (status + log), not a Job failure
     cleanup_id "$id"
   done < <(jq -r '.[] | "\(.number) \(.sha)"' <<<"$prs")

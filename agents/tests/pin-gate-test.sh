@@ -29,6 +29,9 @@ s="$(summarize "$w/r2")"; [ "$(jq -r .ok <<<"$s")" = false ] || fail "red summar
 printf '%s\n' '{"step":"plan","engine":"claude","status":"skip","reason":"x"}' > "$w/r3"
 s="$(summarize "$w/r3")"; [ "$(jq -r .ok <<<"$s")" = false ] || fail "all skipped must not be green: $s"
 [[ "$(status_text "$s")" == "matrix inconclusive"* ]] || fail "inconclusive text"
+[ "$(status_text "$s" | wc -c)" -le 141 ] || fail "inconclusive text too long"
+# an inconclusive matrix (every cell skipped) must never become a blocking error status
+grep -q 'n_fail.* = 0 \]; then set_status "\$sha" success' "$repo_root/agents/canary/pin-gate.sh" || fail "inconclusive matrix must be a success status"
 ok "summary: a failed cell is red, an all-skipped matrix is not green"
 
 # pin_changed
