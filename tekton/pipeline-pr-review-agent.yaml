@@ -625,9 +625,28 @@ spec:
                 if [[ "$blk" =~ ^[0-9]+$ ]] && [ "$blk" -gt "$(date +%s)" ]; then return 0; fi
                 echo "$e"; return 0
               }
+              # A review that read none of the changed files (only the skeleton of the code-review skill, asf#743: "code inspection in
+              # progress", 0 of 16 files) is no review: it is dropped and the review runs again on the next engine, or once more on the same
+              # one when no other is free. Still empty: the step fails and nothing is posted.
+              . /config/review-complete.sh
+              SAME_RETRY=0
               while :; do
                 RC=0
                 AGENT_ENGINE_FIXED="$ENG" bash /config/agent-run.sh review 30m /workspace/review.log - <<<"$PROMPT" || RC=$?
+                if review_read_none /workspace/out/review.json /workspace/pr.diff /workspace/out/review.md; then
+                  echo "The review by ${ENG} read none of the changed files (skeleton only, exit ${RC}): not published"
+                  rm -f /workspace/out/review.md /workspace/out/review.json
+                  NEXT="$(next_engine)"
+                  if [ -n "$NEXT" ]; then
+                    echo "The review runs again on ${NEXT}"
+                    ENG="$NEXT"; TRIED="$TRIED $NEXT"; printf '%s' "$ENG" > "$(results.engine.path)"; continue
+                  fi
+                  if [ "$SAME_RETRY" -eq 0 ] && [ "$RC" -eq 0 ]; then
+                    SAME_RETRY=1; echo "No other engine is free: the review runs again on ${ENG}"; continue
+                  fi
+                  echo "The review of ${ENG} is empty (no changed file read) and no engine is left"
+                  RC=1; break
+                fi
                 [ "$RC" -ne 0 ] || break
                 case "$RC" in 75|2|126|127) ;; *) break ;; esac
                 if [ -s /workspace/out/review.md ]; then break; fi
