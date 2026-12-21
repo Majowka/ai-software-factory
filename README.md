@@ -862,6 +862,11 @@ their TaskRuns, pods, logs and PVCs go too. Deleting only the PVCs is not enough
 still name them, so the `kubernetes.io/pvc-protection` finalizer keeps them (and the data on the node) in
 `Terminating` until the pods are gone.
 
+A finished run whose pod is still `Running` or `Pending` after `RUN_STUCK_POD_MINUTES` (60, above `RUN_RESUME_MAX_WAIT` plus a reconcile tick, so a failed run still gets its auto-resume, which copies the original run) is deleted without waiting for `RUN_KEEP_HOURS` or the
+`KEEP_LAST` window, once it is in the run log and reconciled (the log grace stays the normal one). Reason: Tekton 1.6 marks a TaskRun with
+`CreateContainerConfigError` Failed at once and never stops its pod, whose last step waits for the ready annotation for ever (mm 8729:
+`record-run` pod Running 69 min). Such a run holds no lease, the dispatcher reads `completionTime`.
+
 The API server may throttle the pruner (HTTP 429), most of all when the nodes are under pressure, so every call
 is retried with backoff (honouring `Retry-After`), the run list is read in pages of 20 and deletes are spaced out.
 
