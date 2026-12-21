@@ -209,3 +209,32 @@ sp() { SPEND_CODE="$1" SPEND_BODY="$2" llm_spend_pct; }
 [ "$(sp 500 '{"metadata":{"annotations":{"ai-factory/pct":"90"}}}')" = 0 ] || fail "HTTP 500 -> 0 (body ignored)"
 unset -f curl
 ok "llm_spend_pct: integer part of the pct annotation, 0 for a missing or non-numeric value and for an API error"
+
+# --- llm_block_until claude-api fails closed (mm#8653, 2026-12-20: Lease unreadable -> claude-api called despite the block) ---
+export LLM_BLOCK_RETRY_SLEEP=0 TMPDIR="$w"
+rm -f "$w"/llm-block-*
+cnt="$w/curl-count"; : > "$cnt"
+curl() { # stub: BLK_CODES = space separated HTTP codes, one per call (the last repeats); BLK_BODY the body of a 200
+  local f="" n; while [ $# -gt 0 ]; do [ "$1" = -o ] && f="$2"; shift; done
+  echo x >> "$cnt"; n="$(wc -l < "$cnt")"
+  set -- $BLK_CODES; [ "$n" -le $# ] && eval "c=\${$n}" || eval "c=\${$#}"
+  printf '%s' "${BLK_BODY:-}" > "$f"; printf '%s' "$c"
+}
+blk() { : > "$cnt"; BLK_CODES="$1" BLK_BODY="${2:-}" llm_block_until "${3:-claude-api}" 2>/dev/null; }
+now="$(date +%s)"
+fut="$(date -u -d "@$((now + 172800))" +%Y-%m-%dT%H:%M:%SZ)"; body200="{\"metadata\":{\"annotations\":{\"ai-factory/until\":\"$fut\"}}}"
+v="$(blk '200' "$body200")"
+[ "$v" -gt "$now" ] && [ "$(wc -l < "$cnt")" = 1 ] || fail "readable block: $v / $(wc -l < "$cnt") calls"
+[ "$(blk 404)" = 0 ] && [ "$(wc -l < "$cnt")" = 1 ] || fail "404 (no Lease) is no block, no retry"
+v="$(blk '500 000 200' "$body200")"
+[ "$v" -gt "$((now + 86400))" ] && [ "$(wc -l < "$cnt")" = 3 ] || fail "retry until readable: $v / $(wc -l < "$cnt") calls"
+v="$(blk '500')"; [ "$v" -gt "$now" ] && [ "$v" -le "$((now + 700))" ] && [ "$(wc -l < "$cnt")" = 3 ] || fail "unreadable (3 x 500) must block ~600 s: $v / $(wc -l < "$cnt") calls"
+v="$(blk '000')"; [ "$v" -gt "$now" ] || fail "unreadable (timeout) must block: $v"
+v="$(LLM_BLOCK_UNREADABLE_SECONDS=0 blk '500')"; [ "$v" = 0 ] || fail "LLM_BLOCK_UNREADABLE_SECONDS=0: unreadable is no block (0), got $v"
+v="$(blk '500' '' opencode)"; [ "$v" = 0 ] && [ "$(wc -l < "$cnt")" = 1 ] || fail "other engines stay fail-open: $v"
+# claude_api_budget_spent stays fail-open: an unreadable Lease must not hand tasks to the subscription or override a fixed engine
+printf 'CLAUDE_API_SPENT_ENGINE=claude\n' > "$w/routing.env"
+! BLK_CODES=500 AGENT_CONFIG_DIR="$w" claude_api_budget_spent 2>/dev/null || fail "claude_api_budget_spent must NOT hold when the Leases are merely unreadable"
+BLK_CODES=200 BLK_BODY="$body200" AGENT_CONFIG_DIR="$w" claude_api_budget_spent 2>/dev/null || fail "claude_api_budget_spent holds with a readable active block"
+unset -f curl
+ok "llm_block_until claude-api: 3 tries, an unreadable Lease blocks it for ~600 s (404 = no block); other engines unchanged; budget_spent stays fail-open"

@@ -7,8 +7,14 @@
 # compared this way: then nothing is claimed (exit 1), a real review is never dropped on a guess.
 # Exit 1: the review read something, it cannot be judged, or review.json is missing or invalid (review-publish.sh handles that case).
 review_read_none() {
-  local json="$1" diff="$2" headers
+  local json="$1" diff="$2" md="${3:-}" headers
   jq -e . "$json" >/dev/null 2>&1 || return 1
+  # The placeholder text of the skeleton ("Code inspection in progress", asf#766) in review.md or in the summary/verdict of review.json
+  # is an unfinished review, whatever else the file says; a remark still counts as read work.
+  if { [ -n "$md" ] && grep -qiE 'inspection (is )?in progress' "$md" 2>/dev/null; } \
+     || jq -e '[.summary?, .verdict?, .tests?] | map(strings) | any(test("inspection (is )?in progress"; "i"))' "$json" >/dev/null 2>&1; then
+    jq -e '((.findings // []) | length) == 0' "$json" >/dev/null 2>&1 && return 0
+  fi
   headers="$(grep '^diff --git ' "$diff" 2>/dev/null)" || return 1
   case "$headers" in *'"'*) return 1 ;; esac
   jq -e --arg headers "$headers" '

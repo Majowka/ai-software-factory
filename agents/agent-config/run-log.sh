@@ -41,7 +41,7 @@ run_log_entry() {
         | ((.reason // "") + " " + (.message // ""))] | any(test("evict|low on resource|DiskPressure|NodeLost|NodeShutdown|preempt|Usage of EmptyDir|ephemeral local storage usage exceeds"; "i"))) as $evicted
     | ([$items[] | select(ptask != "record-run") | .status.steps[]? | select((.terminated.reason // "") == "OOMKilled")] | length > 0) as $oomk
     | ([$items[] | select(ptask != "record-run") | .status.conditions[0] // {} | select(.status == "False")
-        | ((.reason // "") + " " + (.message // ""))] | any(test("CreateContainerConfigError|CreateContainerError|RunContainerError|failed to sync (secret|configmap) cache|ImagePull|ErrImage|pull image|couldn.t find key|configmap \"[^\"]*\" not found|secret \"[^\"]*\" not found"; "i"))) as $podstart
+        | ((.reason // "") + " " + (.message // ""))] | any(test("CreateContainerConfigError|CreateContainerError|RunContainerError|PodCreationFailed|ExceededNodeResources|Failed to create pod|config error|failed to sync (secret|configmap) cache|ImagePull|ErrImage|pull image|couldn.t find key|configmap \"[^\"]*\" not found|secret \"[^\"]*\" not found"; "i"))) as $podstart
     | ($sum.needs_human // "") as $nh
     | (if $c_timeout != "" then "timeout"
        elif $evicted then "eviction"
@@ -106,7 +106,7 @@ run_log_entry() {
           if $c.status == "True" then (if $sum.awaiting_go then "awaiting_go" elif $sum.skipped then "skipped" else "succeeded" end)
           elif ($c.reason // "") == "PipelineRunTimeout" then "timeout"
           elif ($c.reason // "") | test("Cancel|Stopped") then "cancelled"
-          elif [$items[] | select(ptask == "authorize") | .status.conditions[0].status] == ["False"] then "unauthorized"
+          elif ([$items[] | select(ptask == "authorize") | .status.conditions[0].status] == ["False"]) and ($evicted or $oomk or $podstart | not) then "unauthorized"
           else "failed" end),
         reason: $c.reason,
         no_change_class: (if ($sum.no_change_class // "" | test("^[a-z0-9][a-z0-9-]{0,39}$")) then $sum.no_change_class else null end),

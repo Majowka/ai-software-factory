@@ -21,7 +21,7 @@ mkdir -p "$RS_DIR"
 # resume_prepare: the runs of this tick with their task, and the closed tasks (switch cancel not enforce: none)
 resume_prepare() {
   jq -c --rawfile m "$TASK_OF_FILE" '($m | split("\n") | map(select(length > 0) | split(" ") | {key: .[0], value: .[1]}) | from_entries) as $of
-    | {name, key, created, requested, done, reconciled, quota, task: (if .key == null then null else ($of[.key] // .key) end)}' "$STATE/runs.jsonl" > "$RS_DIR/runs.jsonl" 2>/dev/null \
+    | {name, key, created, requested, done, reconciled, quota, pipe, task: (if .key == null then null else ($of[.key] // .key) end)}' "$STATE/runs.jsonl" > "$RS_DIR/runs.jsonl" 2>/dev/null \
     || return 1
   if [ "$(mode cancel)" = enforce ]; then
     { cat "$CLOSED_FILE" 2>/dev/null || true; } | jq -Rn '[inputs | split(" ") | select(length == 2) | {key: .[0], value: .[1]}] | from_entries' \
@@ -49,6 +49,15 @@ resume_engine_wait() {
     | ([$b.agy, (if $b["agy-gemini"] and $b["agy-claude"] then ([$b["agy-gemini"], $b["agy-claude"]] | min) else null end)] | map(select(. != null)) | max) as $agy
     | [$b.opencode, $b.claude, $b["claude-api"], $agy] as $u
     | if any($u[]; . == null) then 0 else ($u | min) end' ${RS_DIR}/blocks.json 2>/dev/null || echo 0
+}
+
+# resume_superseded RUN RUNS_JSONL: succeeds when a newer run of the same issue / PR replaces the resume of RUN (a person asked again).
+# A newer pr-review-agent run (the automatic review of a push) does not: it answers no request, so the resume of a person's
+# `@ai fix` / comment run that died on an engine limit must still happen (2026-12-20: 3 resumes were dropped for an auto review).
+resume_superseded() {
+  jq -se --arg r "$1" '(map(select(.name == $r)) | first) as $o | $o != null and $o.key != null
+    and any(.[]; .key == $o.key and .created > $o.created and .name != $o.name
+      and (.pipe != "pr-review-agent" or $o.pipe == "pr-review-agent"))' "$2" >/dev/null
 }
 
 resume_runs() {
@@ -84,8 +93,7 @@ resume_runs() {
     fi
     # Already there (created earlier), or superseded by a newer run of the same issue / PR
     if jq -se --arg n "$new" 'any(.[]; .name == $n)' ${RS_DIR}/runs.jsonl >/dev/null; then echo "$new" >> ${RS_DIR}/resumed.txt; continue; fi
-    if jq -se --arg r "$run" '(map(select(.name == $r)) | first) as $o | $o != null and $o.key != null
-        and any(.[]; .key == $o.key and .created > $o.created and .name != $o.name)' ${RS_DIR}/runs.jsonl >/dev/null; then
+    if resume_superseded "$run" ${RS_DIR}/runs.jsonl; then
       echo "$(date -u +%FT%TZ) not resuming ${run}: a newer run of the same issue / PR exists"; echo "$new" >> ${RS_DIR}/resumed.txt; continue
     fi
     # oom: the history of the task must be in its Lease before the new plan runs: wait for ai-factory/reconciled of the run,

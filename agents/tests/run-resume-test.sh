@@ -221,6 +221,14 @@ el=$(( $(date +%s) - t0 ))
 ok "agent-run: OpenCode silently waiting on a 429 stopped after ${el}s -> rate-limit, Retry-After 600"
 rm -rf "$w/home/.local/share/opencode/log"
 
+# An old limit line in a log file that already existed (earlier step, e.g. the free model) must not stop this call
+mkdir -p "$w/home/.local/share/opencode/log"
+echo "ERROR service=session error=usage limit reached. It will reset in 5 hours (old free-model line)" > "$w/home/.local/share/opencode/log/run.log"
+l="$(AGENT_STALL_SECONDS=20 AGENT_RATE_QUIET_SECONDS=1 run 'echo "next call, appended" >> "$HOME/.local/share/opencode/log/run.log"; sleep 6; head -c 600 /dev/zero | tr "\\0" x')"
+[ "$(jq -c '[.rc, .transient]' <<<"$l")" = '[0,null]' ] || fail "old log line stopped the engine: $l ($(cat "$w/log"))"
+ok "agent-run: a limit line written before this call (same log file) does not stop the engine"
+rm -rf "$w/home/.local/share/opencode/log"
+
 # Used-up OpenCode quota: kept until the reset (fake llm-slot.sh: the block in a file), tasks go to Claude Code
 cat > "$w/config/llm-slot.sh" <<EOF2
 llm_block_until() { cat "$w/block-\$1" 2>/dev/null || echo 0; }

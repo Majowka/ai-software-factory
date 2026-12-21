@@ -74,7 +74,9 @@ for a in "$@"; do
   case "$a" in
     repos/*/pulls/*/reviews*)
       if [ "$method" = POST ]; then
-        cat > "$FIX_OUT/posted-review.json"
+        # the request comes from stdin (--input -) or from a file (--input <file>, which gh-retry can repeat)
+        inp=-; for ((k = 1; k < $#; k++)); do [ "${!k}" = "--input" ] && { n=$((k + 1)); inp="${!n}"; }; done
+        if [ "$inp" = - ]; then cat > "$FIX_OUT/posted-review.json"; else cp "$inp" "$FIX_OUT/posted-review.json"; fi
         echo '{"id":1,"html_url":"https://example.test/r/1"}'
       else
         echo '[]'

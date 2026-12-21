@@ -246,6 +246,7 @@ spec:
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
+              [ -r /config/gh-retry.sh ] && source /config/gh-retry.sh  # gh retries network faults (fresh nodes, 2026-12-20)
 
               echo "=============== PR comment event ==============="
               echo "Event type    : ${EVENT_TYPE}"
@@ -636,6 +637,7 @@ spec:
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
+              [ -r /config/gh-retry.sh ] && source /config/gh-retry.sh  # gh retries network faults (fresh nodes, 2026-12-20)
 
               AGENT_DEADLINE="$(cat /workspace/task-deadline 2>/dev/null || true)"; export AGENT_DEADLINE
 
@@ -820,6 +822,7 @@ spec:
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
+              [ -r /config/gh-retry.sh ] && source /config/gh-retry.sh  # gh retries network faults (fresh nodes, 2026-12-20)
 
               AGENT_DEADLINE="$(cat /workspace/task-deadline 2>/dev/null || true)"; export AGENT_DEADLINE
 
@@ -1076,6 +1079,7 @@ spec:
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
+              [ -r /config/gh-retry.sh ] && source /config/gh-retry.sh  # gh retries network faults (fresh nodes, 2026-12-20)
 
               # The repo is cloned by the prepare step: a workingDir of /workspace/repo would be created as root by Tekton and could not be cloned into
               if [ -f /workspace/skip ]; then

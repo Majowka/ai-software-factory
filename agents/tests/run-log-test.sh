@@ -139,6 +139,11 @@ got="$(run_log_entry "$w/run.json" "$w/nodes-tr.json" "$w/pods.json" | jq -c '[.
 echo '{"items":[{"metadata":{"labels":{"tekton.dev/pipelineTask":"authorize"}},"status":{"conditions":[{"status":"False","reason":"Failed"}]}}]}' > "$w/denied.json"
 jq '.status.conditions[0] = {status: "False", reason: "Failed"}' "$w/run.json" > "$w/failed.json"
 [ "$(run_log_entry "$w/failed.json" "$w/denied.json" | jq -r .result)" = unauthorized ] || fail "authorize failed: not unauthorized"
+# authorize pod that never started (config error, secret cache timeout) is an infrastructure failure, not a refusal (mm#8632/#8597, 2026-12-20)
+echo '{"items":[{"metadata":{"labels":{"tekton.dev/pipelineTask":"authorize"}},"status":{"conditions":[{"status":"False","reason":"CreateContainerConfigError","message":"Failed to create pod due to config error"}]}}]}' > "$w/auth-infra.json"
+[ "$(run_log_entry "$w/failed.json" "$w/auth-infra.json" | jq -r '[.result, .fail.cls] | join(" ")')" = "failed infra" ] || fail "authorize pod config error must be failed/infra, not unauthorized: $(run_log_entry "$w/failed.json" "$w/auth-infra.json" | jq -c '[.result, .fail]')"
+echo '{"items":[{"metadata":{"labels":{"tekton.dev/pipelineTask":"authorize"}},"status":{"conditions":[{"status":"False","reason":"Failed"}],"steps":[{"terminated":{"reason":"OOMKilled","exitCode":137}}]}}]}' > "$w/auth-oom.json"
+[ "$(run_log_entry "$w/failed.json" "$w/auth-oom.json" | jq -r .result)" = failed ] || fail "authorize OOMKilled must be failed"
 jq '.status.conditions[0] = {status: "False", reason: "PipelineRunTimeout"}' "$w/run.json" > "$w/timeout.json"
 [ "$(run_log_entry "$w/timeout.json" "$w/denied.json" | jq -r .result)" = timeout ] || fail "timeout"
 

@@ -503,7 +503,7 @@ ignores PR labels and selects its engine from the run parameter or `routing.env`
 Tasks created by the requirements agent inherit the `engine...` labels of their requirements issue. The log of each
 agent call starts with the engine and model it used (`=== IMPLEMENT: claude sonnet ===`).
 
-**OpenCode Free egress.** Before starting a PipelineRun, `run-dispatcher` assigns its TaskRun pods to a preferred, least-loaded
+**OpenCode Free egress.** Before starting a PipelineRun (one that may use Free: an annotated run, the last-resort mode, and every `issue-agent` / `issue-comment-agent` / `pr-comment-agent` run of `FREE_DEFAULT_REPOS`, where Free is the default engine of S/M steps), `run-dispatcher` assigns its TaskRun pods to a preferred, least-loaded
 measured egress IP whose one-hour Free quota block is inactive. All TaskRuns in that PipelineRun share the selected node
 group, which also keeps its local workspace PVC usable. The cluster ConfigMap `opencode-free-egress` (key `routes.json`)
 maps measured public IPs to node selectors; create it from the schema in
@@ -862,6 +862,11 @@ their TaskRuns, pods, logs and PVCs go too. Deleting only the PVCs is not enough
 still name them, so the `kubernetes.io/pvc-protection` finalizer keeps them (and the data on the node) in
 `Terminating` until the pods are gone.
 
+A finished run whose pod is still `Running` or `Pending` after `RUN_STUCK_POD_MINUTES` (60, above `RUN_RESUME_MAX_WAIT` plus a reconcile tick, so a failed run still gets its auto-resume, which copies the original run) is deleted without waiting for `RUN_KEEP_HOURS` or the
+`KEEP_LAST` window, once it is in the run log and reconciled (the log grace stays the normal one). Reason: Tekton 1.6 marks a TaskRun with
+`CreateContainerConfigError` Failed at once and never stops its pod, whose last step waits for the ready annotation for ever (mm 8729:
+`record-run` pod Running 69 min). Such a run holds no lease, the dispatcher reads `completionTime`.
+
 The API server may throttle the pruner (HTTP 429), most of all when the nodes are under pressure, so every call
 is retried with backoff (honouring `Retry-After`), the run list is read in pages of 20 and deletes are spaced out.
 
@@ -911,7 +916,7 @@ Two queues keep the factory from starting more work than the cluster and the mod
 **Runs.** The trigger templates and the requirements scan create every PipelineRun with `status: PipelineRunPending`.
 Tekton does not start such a run: no pods, no PVCs, and its timeouts do not tick yet. The `run-dispatcher` Deployment
 (`tekton/deployment-run-dispatcher.yaml`, no AI) checks every `POLL_SECONDS` (10) how many runs are active (started,
-not finished) and starts the oldest waiting ones, until `MAX_ACTIVE` (6) are active. A newer waiting comment run of a
+not finished) and starts the oldest waiting ones, until `MAX_ACTIVE` (9) are active. A newer waiting comment run of a
 pull request that already has a waiting one is deleted (folded): the older one has not started yet and reads the whole
 PR conversation when it starts. `@ai fix` requests and ci-fix runs are never folded.
 
@@ -1131,6 +1136,7 @@ verify (build and test of repository code) steps, because a prompt-injected agen
 `PLAN_UNAVAILABLE_SKIP=on` (routing.env), a run of `issue-agent` / `issue-comment-agent` on a repository of `FREE_DEFAULT_REPOS`
 and not of size L goes on without a plan (`plan_unavailable_skip`, plan-spec.sh) and the free model implements it as size S
 (marker `plan-unavailable`). Elsewhere the step fails and the run is resumed after the reset, as before. `PLAN_UNAVAILABLE_SKIP=off` turns it off.
+With every paid engine used up and OpenCode free the only one left, the run-dispatcher starts such issue runs on free too (they were held back before, because they needed a plan); a size L task fails its plan step and is resumed after the reset. Review and triage still wait. While OpenCode and Claude are used up and agy's Gemini pool has at least `AGY_WIDE_MIN_5H_PCT` / `AGY_WIDE_MIN_WEEKLY_PCT` % left, agy takes up to `LLM_SLOTS_AGY_WIDE` tasks instead of `LLM_SLOTS_AGY`.
 
 **Auto-resume.** A run of `issue-agent`, `issue-comment-agent` or `pr-comment-agent` (`RUN_RESUME_PIPELINES`) that
 failed on a cause that may pass is started again from the beginning, at most `RUN_RESUME_MAX` (2) times per request,

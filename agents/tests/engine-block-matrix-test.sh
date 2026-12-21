@@ -113,9 +113,9 @@ for mask in $(seq 0 $(( (1 << ${#ENGINES[@]}) - 1 ))); do
         && ok "$name: no engine, nothing starts and the log says why" || bad "$name: expected no start with a reason: $(grep -E 'LLM|started' "$D/out.log")" ;;
     opencode-free)
       n_free_only=$((n_free_only + 1))
-      started pr-comment-agent-run-fix && ! started issue-agent-run-code && [ "$(n_started)" = 1 ] \
-        && grep -q "LLM: opencode used up, on opencode-free: at most $cap slots in use (only fix and ci-fix runs on pull requests; issue runs (they need a plan), review and triage wait)" "$D/out.log" \
-        && ok "$name: only OpenCode free left, only the fix run on a pull request starts; issue runs (they need a plan) and review wait" \
+      started pr-comment-agent-run-fix && started issue-agent-run-code && ! started issue-agent-run-other && [ "$(n_started)" = 2 ] \
+        && grep -q "LLM: opencode used up, on opencode-free: at most $cap slots in use (fix and ci-fix runs on pull requests, and with PLAN_UNAVAILABLE_SKIP=on issue runs of the free repositories without a plan; review and triage wait)" "$D/out.log" \
+        && ok "$name: only OpenCode free left: the fix run and the issue run of a free repository (no plan) start; other repositories and review wait" \
         || bad "$name: free last resort: $(grep -E 'LLM|started' "$D/out.log")" ;;
     *)
       n_fallback=$((n_fallback + 1))
@@ -150,8 +150,8 @@ cp "$D/runs.json" "$D/runs.all.json"
 set_blocks "${ENGINES[@]}"; dispatch
 [ "$(n_started)" = 0 ] && ok "limit resumes with every engine used up (not-before already past): none starts" || bad "limit resume started with every engine blocked: $(grep -E 'LLM|started' "$D/out.log")"
 set_blocks opencode claude claude-api agy-gemini agy-claude; dispatch
-started pr-comment-agent-run-fix-resume1 && ! started issue-agent-run-code-resume2 && [ "$(n_started)" = 1 ] \
-  && ok "limit resumes with only OpenCode free left: only the fix resume starts, the one that needs a plan waits" || bad "limit resumes on free only: $(grep -E 'LLM|started' "$D/out.log")"
+started pr-comment-agent-run-fix-resume1 && started issue-agent-run-code-resume2 && [ "$(n_started)" = 2 ] \
+  && ok "limit resumes with only OpenCode free left: the fix resume and the issue resume of a free repository (no plan) start" || bad "limit resumes on free only: $(grep -E 'LLM|started' "$D/out.log")"
 set_blocks opencode claude claude-api; dispatch
 started issue-agent-run-code-resume2 && ok "limit resume starts once one engine (agy) is usable" || bad "limit resume with agy usable: $(grep -E 'LLM|started' "$D/out.log")"
 cp "$D/runs.all.json" "$D/runs.json"
@@ -160,7 +160,7 @@ cp "$D/runs.all.json" "$D/runs.json"
 set_blocks opencode claude claude-api agy-gemini; dispatch
 [ "$(n_started)" = "$(ef_starts "$(slots_of AGY)" "$max_active" "$review_lane")" ] && grep -q "on agy: at most $(slots_of AGY) slots" "$D/out.log" && ok "agy: the Gemini pool used up, the Claude pool still takes runs" || bad "agy half blocked: $(grep -E 'LLM|started' "$D/out.log")"
 set_blocks opencode claude claude-api agy-claude; dispatch
-[ "$(n_started)" = "$(ef_starts "$(slots_of AGY)" "$max_active" "$review_lane")" ] && ok "agy: the Claude pool used up, the Gemini pool still takes runs" || bad "agy other half blocked: $(grep -E 'LLM|started' "$D/out.log")"
+[ "$(n_started)" = "$(ef_starts "$(ef_conf "$D/routing.env" LLM_SLOTS_AGY_WIDE)" "$max_active" "$review_lane")" ] && grep -q "on agy: at most $(ef_conf "$D/routing.env" LLM_SLOTS_AGY_WIDE) slots" "$D/out.log" && ok "agy: the Claude pool used up, the Gemini pool still takes runs (wide cap)" || bad "agy other half blocked: $(grep -E 'LLM|started' "$D/out.log")"
 
 # Start patches. OpenCode free only: the egress pinning (pod template) is added; the server refuses it ("only status updates are allowed: spec",
 # #720): the run starts without it, with a status-only spec.
@@ -201,10 +201,17 @@ dispatch
 [ "$(n_started)" = 0 ] && grep -q "opencode-free has no free egress route (every IP blocked)" "$D/out.log" \
   && ok "free: every egress IP used up, nothing starts and the log says why" || bad "free all IPs blocked: $(grep -E 'LLM|started' "$D/out.log")"
 rm -f "$D/leases/llm-block-opencode-free-198-51-100-"*.json
-# Normal path with one engine blocked at a time: the plain start patch changes only the status
+# Normal path with one engine blocked at a time. Free is the DEFAULT engine of S/M code-writing steps of FREE_DEFAULT_REPOS (decided inside the pod),
+# so their runs are pinned to a free egress IP too (2026-12-20: they carried no annotation and landed on used-up IPs); a repository outside
+# FREE_DEFAULT_REPOS and a review keep the plain start patch that changes only the status
 set_blocks claude; dispatch
-save_patch "$D/patch-pr-comment-agent-run-fix.json" normal
-for r in pr-comment-agent-run-fix pr-comment-agent-run-fix issue-agent-run-other pr-review-agent-run-rev; do
+save_patch "$D/patch-issue-agent-run-other.json" normal   # a run that is not pinned: the plain status-only start patch
+for r in pr-comment-agent-run-fix issue-agent-run-code; do
+  [ "$(jq -r '.spec.taskRunTemplate.podTemplate.env[0].name' "$D/patch-$r.json" 2>/dev/null)" = OPENCODE_FREE_EXPECTED_EGRESS_IP ] \
+    && grep -q "started $r .*via OpenCode Free egress 198.51.100" "$D/out.log" \
+    && ok "default free: the code-writing run $r of a FREE_DEFAULT_REPOS repository is pinned to a free egress IP" || bad "default free pin of $r: $(cat "$D/patch-$r.json" 2>/dev/null) $(grep started "$D/out.log")"
+done
+for r in issue-agent-run-other pr-review-agent-run-rev; do
   [ "$(jq -c '.spec' "$D/patch-$r.json" 2>/dev/null)" = '{"status":null}' ] && ok "normal start of $r changes only the status" || bad "start patch of $r: $(cat "$D/patch-$r.json" 2>/dev/null)"
 done
 

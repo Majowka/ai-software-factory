@@ -649,12 +649,30 @@ reset_seconds() {
 # the engine at once and writes `quota <seconds until the reset>`; a rate-limit line with nothing else moving for
 # AGENT_RATE_QUIET_SECONDS (180) writes `rate-limit <Retry-After seconds>` (0 when unknown).
 stall_flag="$(mktemp)"; rm -f "$stall_flag"; stall_pid=""
+# OpenCode's log directory outlives the call (an earlier step, e.g. the free model that hit its limit, wrote to it, and a
+# file can be appended to again), so the guard must read only what this call wrote: oc_log_mark records every log file's
+# size at the start of the call, oc_log_new prints only the bytes added after it (a new file whole).
+declare -A oc_log_off=()
+oc_log_mark() { # $1: log dir
+  local f; oc_log_off=()
+  [ -d "$1" ] || return 0
+  while IFS= read -r -d '' f; do oc_log_off["$f"]="$(stat -c %s "$f" 2>/dev/null || echo 0)"; done < <(find "$1" -type f -print0 2>/dev/null)
+}
+oc_log_new() { # $1: log dir, $2: ERE; prints the last matching line written since oc_log_mark
+  local f off
+  [ -d "$1" ] || return 0
+  while IFS= read -r -d '' f; do
+    off="${oc_log_off[$f]:-0}"
+    tail -c "+$(( off + 1 ))" "$f" 2>/dev/null | grep -iE "$2"
+  done < <(find "$1" -type f -print0 2>/dev/null) | tail -n 1
+}
 stall_guard_start() {
   # AGENT_STALL_SECONDS and AGENT_STALL_CHECK_SECONDS only for the test (agents/tests/run-resume-test.sh)
-  local mins="${AGENT_STALL_MINUTES:-30}" stamp t0 me=$$ limit_s quiet ocl="$HOME/.local/share/opencode/log" line ra sid sess
+  local mins="${AGENT_STALL_MINUTES:-30}" stamp me=$$ limit_s quiet ocl="$HOME/.local/share/opencode/log" line ra sid sess
   [ "$mins" -gt 0 ] 2>/dev/null || return 0
   limit_s="${AGENT_STALL_SECONDS:-$(( mins * 60 ))}"
-  rm -f "$stall_flag"; stamp="$(mktemp)"; t0="$(mktemp)"
+  rm -f "$stall_flag"; stamp="$(mktemp)"
+  oc_log_mark "$ocl"
   (
     while sleep "${AGENT_STALL_CHECK_SECONDS:-60}"; do
       # Activity: output (incl. $raw/$err), session files (OpenCode's own log does not count: it is written while it waits), repository (without .git/node_modules)
@@ -664,9 +682,9 @@ stall_guard_start() {
       quiet=$(( $(date +%s) - $(stat -c %Y "$stamp") ))
       line=""; qline=""
       if [ -d "$ocl" ]; then
-        qline="$(find "$ocl" -type f -newer "$t0" -exec grep -hiE "$quota_re" {} + 2>/dev/null | tail -n 1)"
+        qline="$(oc_log_new "$ocl" "$quota_re")"
         if [ -z "$qline" ] && [ "$quiet" -ge "${AGENT_RATE_QUIET_SECONDS:-180}" ]; then
-          line="$(find "$ocl" -type f -newer "$t0" -exec grep -hiE "${rate_re}|retry-after" {} + 2>/dev/null | tail -n 1)"
+          line="$(oc_log_new "$ocl" "${rate_re}|retry-after")"
         fi
       fi
       if [ -n "$qline" ]; then
@@ -693,7 +711,7 @@ stall_guard_start() {
       done
       break
     done
-    rm -f "$stamp" "$t0"
+    rm -f "$stamp"
   ) &
   stall_pid=$!
 }
@@ -917,6 +935,10 @@ claude_api_ready() {
     && [ -n "${ANTHROPIC_ORGANIZATION_ID:-}" ] && [ -n "${ANTHROPIC_SERVICE_ACCOUNT_ID:-}" ] \
     && [ -n "${ANTHROPIC_FEDERATION_RULE_ID:-}" ]
 }
+# claude_api_open: claude-api has credentials AND its block (llm-block-claude-api: the budget, a provider refusal, an unreadable Lease) is not active.
+# Every FALLBACK to claude-api asks this, so a blocked claude-api is never entered (mm ci-fix 2026-12-21 00:40Z: fallback -> "usage threshold" -> agy).
+# The engine:claude-api label and the router keep claude_api_ready / their own block read.
+claude_api_open() { claude_api_ready && [ "$(llm_block_until claude-api)" -le "$(date +%s)" ]; }
 run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (claude-api), empty for OAuth subscription. Sets claude_limited when Claude Code hit its limit or was refused.
   local api_mode="${2:-}" eng_name="claude" slot_key="claude" model out raw err until_ts now_ts lsp_root lsp_dir lsp_args=() stream_args=()
   local -a auth_env=(-u ANTHROPIC_API_KEY -u ANTHROPIC_IDENTITY_TOKEN_FILE -u ANTHROPIC_ORGANIZATION_ID -u ANTHROPIC_SERVICE_ACCOUNT_ID -u ANTHROPIC_FEDERATION_RULE_ID -u ANTHROPIC_WORKSPACE_ID)
@@ -976,6 +998,17 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
   fi
   llm_slot_acquire "$slot_key" "$log"
   if out_of_time; then llm_slot_release; return; fi
+  # Waiting for a slot can take many minutes: the block (claude-api: the budget) may have been set meanwhile
+  if [ "$api_mode" = api ]; then
+    until_ts="$(llm_block_until "$slot_key")"; now_ts="$(date +%s)"
+    if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -gt "$now_ts" ]; then
+      llm_slot_release
+      echo "=== ${task}: claude-api blocked until $(date -u -d "@${until_ts}" '+%F %H:%M UTC') (set or unreadable while waiting for a slot): not calling it ===" | tee -a "$log"
+      effort_arm=""; claude_limited="usage threshold until $(date -u -d "@${until_ts}" +%FT%TZ)"; rc=75; used="${eng_name} (usage threshold)"; ran+=("$used")
+      transient=quota; retry_after=$(( until_ts - now_ts ))
+      return
+    fi
+  fi
   echo "=== ${task}: ${eng_name} ${model}${bug:+ (bug)}${1:+ $1} ===" | tee -a "$log"
   run_note activity "" "engine-${t_note}" "${eng_name} ${model}${1:+ $1}" "calls-${t_note}" "$calls"
   out="$(mktemp)"; raw="$(mktemp)"; err="$(mktemp)"; cl_mark="$(mktemp)"
@@ -1093,6 +1126,21 @@ agy_pool_gate() {
   [[ "$b" =~ ^[0-9]*\.?[0-9]+$ ]] || b=1
   echo "$until_ts $a $b"
 }
+# agy_wide_slots <usage json> <5h fraction left> <weekly fraction left>: prints LLM_SLOTS_AGY_WIDE (rc 0) when OpenCode, Claude and claude-api
+# are all used up (Leases) and the Gemini pool has at least AGY_WIDE_MIN_5H_PCT / AGY_WIDE_MIN_WEEKLY_PCT % left; rc 1 otherwise
+# (no reading = no widening).
+agy_wide_slots() {
+  local w now_ts e bu
+  w="$(pick LLM_SLOTS_AGY_WIDE 0)"; [ "$w" -gt "${LLM_SLOTS_AGY:-0}" ] 2>/dev/null || return 1
+  [ -n "$1" ] && [[ "$2" =~ ^[0-9]*\.?[0-9]+$ ]] && [[ "$3" =~ ^[0-9]*\.?[0-9]+$ ]] || return 1
+  awk -v a="$2" -v b="$3" -v m5="$(pick AGY_WIDE_MIN_5H_PCT 50)" -v mw="$(pick AGY_WIDE_MIN_WEEKLY_PCT 50)" 'BEGIN{exit !(a*100 >= m5 && b*100 >= mw)}' || return 1
+  now_ts="$(date +%s)"
+  for e in opencode claude claude-api; do
+    bu="$(llm_block_until "$e")"
+    [[ "$bu" =~ ^[0-9]+$ ]] && [ "$bu" -gt "$now_ts" ] || return 1
+  done
+  echo "$w"
+}
 run_agy() { # $1: note for the header
   local model raw err out agy_prompt agy_mark until_ts now_ts t s u ucache="${agy_usage_cache:-$HOME/.agy-usage.json}"
   local pool p bu gu g5f gwf min_until tried="" obs_min
@@ -1175,7 +1223,12 @@ run_agy() { # $1: note for the header
     model="$(agy_pool_model "$pool")"
   # Own queue (and slot count) per pool: the Claude pool of agy has a small weekly quota (LLM_SLOTS_AGY_CLAUDE)
   slot_engine=agy; [ "$pool" = gemini ] || slot_engine="agy-${pool}"
+  local base_slots="${LLM_SLOTS_AGY:-}" wide
+  if [ "$pool" = gemini ] && wide="$(agy_wide_slots "$u" "$g5f" "$gwf")"; then
+    LLM_SLOTS_AGY="$wide"; echo "=== ${task}: OpenCode and Claude are used up, agy Gemini pool has room: up to ${wide} agy slots (base ${base_slots:-0}) ===" | tee -a "$log"
+  fi
   llm_slot_acquire "$slot_engine" "$log"
+  LLM_SLOTS_AGY="$base_slots"
   if out_of_time; then llm_slot_release; return; fi
   echo "=== ${task}: agy ${pool} ${model:-default}${bug:+ (bug)}${1:+ $1} ===" | tee -a "$log"
   run_note activity "" "engine-${t_note}" "agy ${pool} ${model:-default}${1:+ $1}" "calls-${t_note}" "$calls"
@@ -1324,7 +1377,7 @@ if [ "$(pick ROUTER off)" = on ] && [ -z "${label:-}" ] && [ -z "$nofb" ] && [ -
     engine="$engine_routed"
   else echo "Router: no engine scored above 0, routing.env's ${engine} stays" | tee -a "$log"; fi
 fi
-if [ -z "${label:-}" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ "$engine" = claude ] && [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ]; then
+if [ -z "${label:-}" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ "$engine" = claude ] && [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ] && claude_api_open; then
   engine="claude-api"
 fi
 case "$engine" in
@@ -1334,7 +1387,7 @@ case "$engine" in
     # no login, a CPU without pclmulqdq) Claude Code takes it, or OpenCode without its token. A label means "agy only".
     if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ -z "$nofb" ] && [ -z "${label:-}" ] && { [ "$transient" = quota ] || [ "$rc" -eq 75 ] || [ "$rc" -eq 2 ]; }; then
       fallback="agy could not take it (rc ${rc})"
-      if [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ] && claude_api_ready; then
+      if [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ] && claude_api_open; then
         echo "agy could not take ${task}: falling back to claude-api" | tee -a "$log"
         transient=""; run_claude "(fallback from agy)" api
         if [ -n "$claude_limited" ]; then
@@ -1368,15 +1421,15 @@ case "$engine" in
       run_opencode "(fallback from opencode-free)"
     fi
     # Still failed (or Go is used up): Claude Haiku does the task. Not on a timeout.
-    if [ -z "$nofb" ] && { [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || claude_api_ready; } && { [ -n "$transient" ] || { [ "$rc" -ne 0 ] && { [ "$rc" -ne 124 ] || [ -n "${go_tried:-}" ]; }; }; }; then
+    if [ -z "$nofb" ] && { [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || claude_api_open; } && { [ -n "$transient" ] || { [ "$rc" -ne 0 ] && { [ "$rc" -ne 124 ] || [ -n "${go_tried:-}" ]; }; }; }; then
       echo "The free model could not do ${task} (rc ${rc}${transient:+, ${transient}}): falling back to Claude Code" | tee -a "$log"
       fallback="opencode-free ${transient:-rc ${rc}}"; transient=""; retry_after=0
       fc_model_claude="$(pick OPENCODE_FREE_FALLBACK_MODEL haiku)"
-      if [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ] && claude_api_ready; then
+      if [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ] && claude_api_open; then
         run_claude "(fallback from opencode-free)" api
       elif [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
         run_claude "(fallback from opencode-free)"
-        if [ -n "$claude_limited" ] && claude_api_ready && [ "$(pick CLAUDE_API_FALLBACK on)" = on ]; then
+        if [ -n "$claude_limited" ] && claude_api_open && [ "$(pick CLAUDE_API_FALLBACK on)" = on ]; then
           echo "Claude Code hit a usage/rate limit or was refused (${claude_limited}): falling back to claude-api" | tee -a "$log"
           fallback="${fallback}; claude limit or refused (${claude_limited})"
           claude_limited=""; effort_arm=""
@@ -1389,12 +1442,12 @@ case "$engine" in
   opencode)
     run_opencode ""
     # OpenCode's usage limit is used up (now or by an earlier task): Claude Code takes the task (its slots apply)
-    if [ -z "$nofb" ] && [ "$transient" = quota ] && [ "$(pick LLM_QUOTA_FALLBACK claude)" = claude-api ] && claude_api_ready; then
+    if [ -z "$nofb" ] && [ "$transient" = quota ] && [ "$(pick LLM_QUOTA_FALLBACK claude)" = claude-api ] && claude_api_open; then
       echo "OpenCode usage limit used up: falling back to claude-api" | tee -a "$log"
       fallback="opencode usage limit used up"
       run_claude "(fallback from opencode: usage limit used up)" api
     elif [ -z "$nofb" ] && [ "$transient" = quota ] && [ "$(pick LLM_QUOTA_FALLBACK claude)" = claude ]; then
-      if [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ] && claude_api_ready; then
+      if [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ] && claude_api_open; then
         echo "OpenCode usage limit used up: falling back to claude-api" | tee -a "$log"
         fallback="opencode usage limit used up"
         run_claude "(fallback from opencode: usage limit used up)" api
@@ -1402,13 +1455,13 @@ case "$engine" in
         echo "OpenCode usage limit used up: falling back to Claude Code" | tee -a "$log"
         fallback="opencode usage limit used up"
         run_claude "(fallback from opencode: usage limit used up)"
-        if [ -n "$claude_limited" ] && claude_api_ready && [ "$(pick CLAUDE_API_FALLBACK on)" = on ]; then
+        if [ -n "$claude_limited" ] && claude_api_open && [ "$(pick CLAUDE_API_FALLBACK on)" = on ]; then
           echo "Claude Code hit a usage/rate limit or was refused (${claude_limited}): falling back to claude-api" | tee -a "$log"
           fallback="${fallback}; claude limit or refused (${claude_limited})"
           claude_limited=""; effort_arm=""
           run_claude "(fallback from claude)" api
         fi
-      elif claude_api_ready; then
+      elif claude_api_open; then
         echo "OpenCode usage limit used up: falling back to claude-api" | tee -a "$log"
         fallback="opencode usage limit used up"
         run_claude "(fallback from opencode: usage limit used up)" api
@@ -1418,7 +1471,7 @@ case "$engine" in
     if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [ -n "$nofb" ]; then
       echo "No CLAUDE_CODE_OAUTH_TOKEN (secret claude-code-oauth) and no fallback for this task: failing" | tee -a "$log"; rc=2
     elif [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
-      if claude_api_ready && [ "$(pick CLAUDE_API_FALLBACK on)" = on ]; then
+      if claude_api_open && [ "$(pick CLAUDE_API_FALLBACK on)" = on ]; then
         echo "No CLAUDE_CODE_OAUTH_TOKEN (secret claude-code-oauth): falling back to claude-api" | tee -a "$log"
         fallback="no token"
         run_claude "(fallback from claude: no token)" api
@@ -1442,7 +1495,7 @@ case "$engine" in
       elif [ -n "$claude_limited" ]; then
         fallback="limit or refused (${claude_limited})"
         claude_limited=""; effort_arm=""
-        if claude_api_ready && [ "$(pick CLAUDE_API_FALLBACK on)" = on ]; then
+        if claude_api_open && [ "$(pick CLAUDE_API_FALLBACK on)" = on ]; then
           echo "Claude Code hit a usage/rate limit or was refused (${fallback}): falling back to claude-api" | tee -a "$log"
           run_claude "(fallback from ${used}: ${fallback})" api
           if [ -n "$claude_limited" ]; then

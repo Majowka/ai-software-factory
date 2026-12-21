@@ -56,6 +56,8 @@ script = next(s["script"] for s in t["spec"]["steps"] if "record-summary" in s.g
 head = "jq -r '"
 start = script.index(head + ".items[] | select(.metadata.labels[\"tekton.dev/pipelineTask\"] == \"review\")") + len(head)
 open(f"{w}/rebuild.jq", "w").write(script[start:script.index("' /tmp/taskruns.json", start)])
+nstart = script.index("jq -e '") + len("jq -e '")
+open(f"{w}/net.jq", "w").write(script[nstart:script.index("' /tmp/taskruns.json", nstart)])
 PY
 tr_json() { # tr_json <exit code of record-summary>
   jq -cn --argjson c "$1" '{items: [{metadata: {labels: {"tekton.dev/pipelineTask": "review"}},
@@ -64,4 +66,19 @@ tr_json() { # tr_json <exit code of record-summary>
 }
 [ "$(tr_json 0 | jq -r -f "$w/rebuild.jq" | jq -r .err)" = boom ] || fail "agents' log not rebuilt from summary"
 [ -z "$(tr_json 1 | jq -r -f "$w/rebuild.jq")" ] || fail "agents' log rebuilt although record-summary failed"
+# publish could not reach GitHub: the summary says net: true, report-failure writes out/net-error (resume_class reads it as network)
+tr_net() { # tr_net <exit code of record-summary> <summary>
+  jq -cn --argjson c "$1" --arg s "$2" '{items: [{metadata: {labels: {"tekton.dev/pipelineTask": "review"}},
+    status: {steps: [{name: "record-summary", terminated: {exitCode: $c}}], results: [{name: "summary", value: $s}]}}]}'
+}
+tr_net 0 '{"agents":[],"net":true}' | jq -e -f "$w/net.jq" >/dev/null || fail "summary net: true not detected"
+tr_net 0 '{"agents":[]}' | jq -e -f "$w/net.jq" >/dev/null && fail "net detected without net: true"
+tr_net 1 '{"agents":[],"net":true}' | jq -e -f "$w/net.jq" >/dev/null && fail "net read although record-summary failed"
+python3 - "$repo_root" <<'PY' || fail "stateless publish workspace writable"
+import sys, yaml
+p = yaml.safe_load(open(f"{sys.argv[1]}/tekton/components/stateless-review/pipeline.yaml", encoding="utf-8"))
+steps = {s["name"]: s for s in next(t for t in p["spec"]["tasks"] if t["name"] == "review")["taskSpec"]["steps"]}
+w = next(m for m in steps["publish"]["volumeMounts"] if m["name"] == "work")
+assert not w.get("readOnly"), "publish must be able to write out/net-error"
+PY
 echo "stateless-review test passed"

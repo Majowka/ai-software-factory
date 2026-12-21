@@ -26,6 +26,7 @@ configMapGenerator:
   - name: agent-config-ops
     files:
       - gh-app-token.sh
+      - gh-retry.sh
       - run-log.sh
       - run-resume.sh
       - run-note.sh

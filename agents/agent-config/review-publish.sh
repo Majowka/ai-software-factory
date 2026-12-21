@@ -21,6 +21,11 @@ HEAD="${REVIEW_HEAD_SHA:-$(cat "$w/head-sha" 2>/dev/null || true)}"
 ENGINE="${REVIEW_ENGINE_LABEL:-$(cat "$w/review-engine" 2>/dev/null || true)}"; ENGINE="${ENGINE:-unknown}"
 MARKER='<!-- factory:review -->'
 FIX_MARKER='<!-- factory:auto-review-fix -->'
+# GitHub unreachable (same messages as gh-retry.sh): the run is then classed network and resumed (run-resume.sh reads out/net-error).
+# The marker goes to the workspace of the run (REVIEW_NET_MARKER); a write that fails is no reason to hide the real error.
+NET_FAULT=0
+is_net_fault() { grep -Eiq 'error connecting to|connection reset|could not resolve host|no such host|i/o timeout|TLS handshake timeout|unexpected EOF|connection refused|temporary failure in name resolution|dial tcp' "$1" 2>/dev/null; }
+mark_net_error() { { mkdir -p "$(dirname "${REVIEW_NET_MARKER:-/workspace/out/net-error}")" && echo "network: $1" > "${REVIEW_NET_MARKER:-/workspace/out/net-error}"; } 2>/dev/null || true; }
 
 # Lines of the head version a comment can sit on: added and context lines of the hunks of pr.diff ("path<TAB>line")
 awk '
@@ -388,9 +393,15 @@ post_review() { # $1 event, $2 inline 1/0
   # An approval carries the patch-id of what it approved, so a later run can carry it over to an identical change (N1)
   if [ "$1" = APPROVE ] && [ -n "${PATCH_ID:-}" ]; then printf '\n<!-- factory:approved-patch-id:%s -->\n' "$PATCH_ID" >> "$w/review-body.md"; fi
   if [ "$2" = 1 ]; then comments_json; else echo '[]'; fi > "$w/review-comments.json"
+  # The request goes through a file (not stdin): gh-retry repeats a call only when its input can be read again
   jq -n --arg sha "$HEAD" --arg event "$1" --rawfile body "$w/review-body.md" --slurpfile c "$w/review-comments.json" \
     '{commit_id: $sha, event: $event, body: $body} + (if ($c[0] | length) > 0 then {comments: $c[0]} else {} end)' \
-    | gh api -X POST "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}/reviews" --input - > "$w/review-posted.json"
+    > "$w/review-req.json"
+  local rc=0
+  gh api -X POST "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}/reviews" --input "$w/review-req.json" > "$w/review-posted.json" 2> "$w/review-err.txt" || rc=$?
+  cat "$w/review-err.txt" >&2
+  if [ "$rc" -ne 0 ] && is_net_fault "$w/review-err.txt"; then NET_FAULT=1; fi
+  return "$rc"
 }
 
 # Acts on GATE after the review is posted ($1: id for the name of the fix run). Never fails the step: what it could not
@@ -468,6 +479,9 @@ for attempt in "${EVENT} 1" "COMMENT 1" "${EVENT} 0" "COMMENT 0"; do
   case " ${POSTED_TRIED:-} " in *" ${attempt/ /:} "*) continue ;; esac
   POSTED_TRIED="${POSTED_TRIED:-} ${attempt/ /:}"
   if post_review ${attempt}; then POSTED="$attempt"; break; fi
+  # GitHub unreachable: the other forms would fail the same way (or post a poorer review once it is back). Fail the step with the
+  # marker, so that the run is classed network and resumed; the complete review is published by the resumed run (asf#752).
+  if [ "${NET_FAULT:-0}" = 1 ]; then mark_net_error "gh api reviews"; echo "GitHub unreachable: the review is not published; the run is resumed"; exit 1; fi
   echo "Review refused (event ${attempt% *}, inline comments ${attempt#* }); trying the next fallback"
 done
 if [ -z "$POSTED" ] && [ "$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}" --jq .state 2>/dev/null || true)" = closed ]; then
@@ -477,8 +491,12 @@ if [ -z "$POSTED" ]; then
   # Last resort: the report as a plain PR comment. Older reviews stay as they are.
   echo "GitHub refused every form of the review; posting the report as a PR comment"
   build_body COMMENT 0 > "$w/review-body.md"
-  jq -n --rawfile body "$w/review-body.md" '{body: $body}' \
-    | gh api -X POST "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" --input - > "$w/comment-posted.json"
+  jq -n --rawfile body "$w/review-body.md" '{body: $body}' > "$w/comment-req.json"
+  if ! gh api -X POST "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" --input "$w/comment-req.json" > "$w/comment-posted.json" 2> "$w/comment-err.txt"; then
+    cat "$w/comment-err.txt" >&2
+    if is_net_fault "$w/comment-err.txt"; then mark_net_error "gh api comments"; fi
+    exit 1
+  fi
   URL="$(jq -r .html_url "$w/comment-posted.json")"; echo "Posted the report as a comment: ${URL}"
   post_advice
   apply_gate "c$(jq -r .id "$w/comment-posted.json")"

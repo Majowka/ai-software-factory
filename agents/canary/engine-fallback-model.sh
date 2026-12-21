@@ -26,6 +26,10 @@ ef_expect() {
   elif [ "$(ef_conf "$r" LLM_FREE_LAST_RESORT)" != off ] && ! ef_has "$b" opencode-free && [ "$(ef_conf "$r" LLM_SLOTS_OPENCODE_FREE)" -gt 0 ] 2>/dev/null; then use=opencode-free
   fi
   [ -n "$use" ] || { echo none; return; }
+  # agy with its Gemini pool open: LLM_SLOTS_AGY_WIDE (the dispatcher's cap while OpenCode and Claude are used up; the agent narrows it by usage)
+  if [ "$use" = agy ] && ! ef_has "$b" agy-gemini && [ "$(ef_conf "$r" LLM_SLOTS_AGY_WIDE)" -gt 0 ] 2>/dev/null; then
+    echo "agy $(ef_conf "$r" LLM_SLOTS_AGY_WIDE)"; return
+  fi
   echo "$use $(ef_slots "$r" "$(printf '%s' "$use" | tr '[:lower:]-' '[:upper:]_')")"
 }
 # ef_starts <slots> <MAX_ACTIVE> <REVIEW_LANE>: runs that start in one round out of three waiting non-review runs and one review run (named

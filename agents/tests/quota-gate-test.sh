@@ -43,12 +43,15 @@ echo '{"error":"x"}' > "$w/usage.json"; check_opencode_usage > /dev/null 2>&1; [
 d="$repo_root/tekton/deployment-run-dispatcher.yaml"
 grep -q 'select((.not_before // 0) <= now or ($engok == 1' "$d" || fail "dispatcher: a waiting resume must not wait for not-before while an engine is usable"
 grep -q 'llm_known=1' "$d" && grep -q -- '--argjson engok "$(\[ "${llm_known:-0}" = 1 \] && \[ "${llm_cap:-}" != 0 \] && echo 1 || echo 0)"' "$d" || fail "dispatcher: engok is 1 only when the leases were read and llm_cap is not 0"
-grep -q 'select((.not_before // 0) <= now or ($engok == 1 and ((.quota_resume | not) or ($now - (.created | fromdateiso8601)) >= ($qgap \* (\[.quota_n, 1\] | max)))))' "$d" || fail "dispatcher: a resume after a usage limit waits RESUME_QUOTA_MIN_GAP before an early start"
+grep -q 'select((.not_before // 0) <= now or ($engok == 1 and ((.quota_resume | not) or ($freeonly == 0 and ($now - (.created | fromdateiso8601)) >= ($qgap \* (\[.quota_n, 1\] | max))))))' "$d" || fail "dispatcher: a resume after a usage limit waits RESUME_QUOTA_MIN_GAP before an early start"
 grep -q 'quota_resume: ((.metadata.labels\["ai-factory/failure-class"\] // "") == "quota")' "$d" && grep -q -- '--argjson qgap' "$d" || fail "dispatcher: quota_resume / qgap missing"
-qsel='[.[] | select((.not_before // 0) <= now or ($engok == 1 and ((.quota_resume | not) or ($now - (.created | fromdateiso8601)) >= ($qgap * ([.quota_n, 1] | max))))) | .name]'
+qsel='[.[] | select((.not_before // 0) <= now or ($engok == 1 and ((.quota_resume | not) or ($freeonly == 0 and ($now - (.created | fromdateiso8601)) >= ($qgap * ([.quota_n, 1] | max)))))) | .name]'
 qin='[{"name":"quota-new","not_before":99999999999,"quota_resume":true,"created":"2026-12-17T11:00:00Z"},{"name":"quota-old","not_before":99999999999,"quota_resume":true,"created":"2026-12-17T10:50:00Z"},{"name":"other-new","not_before":99999999999,"quota_resume":false,"created":"2026-12-17T11:00:00Z"},{"name":"quota-n3-young","not_before":99999999999,"quota_resume":true,"quota_n":3,"created":"2026-12-17T10:55:00Z"},{"name":"quota-n3-old","not_before":99999999999,"quota_resume":true,"quota_n":3,"created":"2026-12-17T10:45:00Z"}]'
-got="$(jq -c --argjson engok 1 --argjson now 1797505300 --argjson qgap 300 "$qsel" <<<"$qin")"
+got="$(jq -c --argjson engok 1 --argjson freeonly 0 --argjson now 1797505300 --argjson qgap 300 "$qsel" <<<"$qin")"
 [ "$got" = '["quota-old","other-new","quota-n3-old"]' ] || fail "quota resume gap: $got"
+# Only OpenCode free usable (freeonly 1): a limit resume does not start before its not-before; other waiting runs still may
+got="$(jq -c --argjson engok 1 --argjson freeonly 1 --argjson now 1797505300 --argjson qgap 300 "$qsel" <<<"$qin")"
+[ "$got" = '["other-new"]' ] || fail "quota resume with only free usable: $got"
 sel='[.[] | select((.not_before // 0) <= now or $engok == 1) | .name]'
 for e in 0 1; do
   got="$(jq -c --argjson engok "$e" "$sel" <<<'[{"name":"future","not_before":99999999999},{"name":"past","not_before":1}]')"
@@ -59,3 +62,10 @@ done
 grep -q 'llm_cap=0; llm_why="the llm-block leases could not be read' "$d" || fail "dispatcher: an unreadable lease list must close the gate (llm_cap 0)"
 grep -q "jq -e '.items | type == \"array\"' /tmp/llmblock.json" "$d" || fail "dispatcher: the lease answer must be checked to be a list"
 echo "all quota-gate tests passed"
+# Gauge: one engine-usage line per window (also all ok), go_<window>_pct for the heartbeat, cleared when the answer is missing
+out="$(echo '{"usage":{"rolling":{"status":"ok","percent":20.4},"weekly":{"status":"ok","percent":10}}}' > "$w/usage.json"; check_opencode_usage)"
+grep -q 'run-dispatcher engine-usage engine=go window=rolling percent=20.4 status=ok' <<<"$out" || fail "no engine-usage line: $out"
+check_opencode_usage > /dev/null
+[ "$go_pct" = "go_rolling_pct=20 go_weekly_pct=10" ] || fail "go_pct: [$go_pct]"
+OPENCODE_API_KEY=""; check_opencode_usage > /dev/null; [ -z "$go_pct" ] || fail "go_pct kept without a key: [$go_pct]"
+echo "gauge tests passed"

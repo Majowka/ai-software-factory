@@ -39,6 +39,7 @@ for ((i = 0; i < ${#args[@]}; i++)); do
   esac
 done
 if [ -n "${GH_FAIL_PATH:-}" ] && [[ "$path" == *"$GH_FAIL_PATH" ]]; then echo "HTTP 502" >&2; exit 1; fi
+if [ -n "${GH_NET_PATH:-}" ] && [[ "$path" == *"$GH_NET_PATH" ]] && [ "$method" = POST ]; then echo 'error connecting to api.github.com' >&2; exit 1; fi
 if [ "$1" = pr ]; then
   case "$2" in
     view) f="$FIX/prview.json" ;;
@@ -47,7 +48,8 @@ if [ "$1" = pr ]; then
   esac
 else
   key="$(printf '%s' "$method $path" | tr ' /' '__')"
-  if [ "$input" = - ]; then n=$(ls "$FIX" | grep -c '^posted-'); cat > "$FIX/posted-$n-$key.json"; fi
+  if [ "$input" = - ]; then n=$(ls "$FIX" | grep -c '^posted-'); cat > "$FIX/posted-$n-$key.json"
+  elif [ -n "$input" ]; then n=$(ls "$FIX" | grep -c '^posted-'); cp "$input" "$FIX/posted-$n-$key.json"; fi
   f="$FIX/$key.json"
 fi
 [ -f "$f" ] || { [ "$method" = GET ] && f=/dev/null || { echo '{}'; exit 0; }; echo '[]' > "$FIX/empty.json"; f="$FIX/empty.json"; }
@@ -167,6 +169,22 @@ new_fix partial-unreadable
 echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
 GH_FAIL_PATH=repos/Majowka/demo/pulls/7 publish auto
 check "auto, PR body unreadable, no blocker: fail-closed (marker check), auto-merge not enabled" '! grep -q -- "--auto --merge" "$FIX/calls.log" && grep -q "body could not be read" "$FIX/out.log"'
+# GitHub unreachable while the review is posted: the step fails with the marker out/net-error (run-resume.sh classes it network),
+# no fallback form (comment, no inline) is posted; an HTTP refusal (422) leaves no marker and still falls back (asf#752)
+new_fix net-down
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+rm -f "$tmp/net-marker"
+GH_NET_PATH=pulls/7/reviews REVIEW_NET_MARKER="$tmp/net-marker" publish auto; net_rc=$?
+check "net fault on the review post: exit 1, marker written, no fallback review or comment" '[ "$net_rc" -ne 0 ] && grep -q "^network: " "$tmp/net-marker" && [ "$(ls "$FIX" | grep -c "^posted-")" = 0 ] && grep -q "GitHub unreachable" "$FIX/out.log"'
+new_fix net-down-comment
+rm -f "$tmp/net-marker"
+GH_FAIL_PATH=pulls/7/reviews GH_NET_PATH=issues/7/comments REVIEW_NET_MARKER="$tmp/net-marker" publish auto; net_rc=$?
+check "HTTP refusal of every review form, then a net fault on the last-resort comment: marker written, exit 1" '[ "$net_rc" -ne 0 ] && grep -q "^network: gh api comments" "$tmp/net-marker"'
+new_fix http-refused
+rm -f "$tmp/net-marker"
+GH_FAIL_PATH=pulls/7/reviews REVIEW_NET_MARKER="$tmp/net-marker" publish auto
+check "an HTTP error (no network message) leaves no marker" '[ ! -e "$tmp/net-marker" ]'
+
 new_fix partial-blocker
 echo '{"user": {"type": "Bot", "login": "klaudiuszai[bot]"}, "body": "Refs #5\n\n<!-- factory:no-auto-merge -->"}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
 echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "price can be None"}]}' > "$w/out/review.json"

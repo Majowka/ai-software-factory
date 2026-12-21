@@ -71,4 +71,20 @@ check "a quoted path in a header: no claim, the review is kept" '. "$w/cfg/revie
 printf '%s\n' 'diff --git a/x b/y.py b/x b/y.py' '--- a/x b/y.py' > "$w/pr.diff"
 echo '{"findings":[],"checked":["x b/y.py"]}' > "$w/rj.json"
 check "a path with ' b/' inside is matched whole" '. "$w/cfg/review-complete.sh"; ! review_read_none "$w/rj.json" "$w/pr.diff"'
+# publish writes out/net-error when GitHub is unreachable (report-failure and resume read it): its workspace must be writable (asf#752)
+check "publish of pr-review-agent mounts the workspace writable (net-error marker)" 'python3 - "$y" <<PY
+import sys, yaml
+p = yaml.safe_load(open(sys.argv[1]))
+t = next(t for t in p["spec"]["tasks"] if t["name"] == "publish")
+ws = t["taskSpec"]["workspaces"][0]
+sys.exit(1 if ws.get("readOnly") else 0)
+PY'
+printf '%s\n' 'diff --git a/a.py b/a.py' '--- a/a.py' '+++ b/a.py' '@@ -1 +1 @@' '-x' '+y' > "$w/pr.diff"
+printf '# Summary\n\nChange under review. Code inspection in progress.\n' > "$w/rp.md"
+echo '{"findings":[],"checked":["a.py"]}' > "$w/rj.json"
+check "placeholder text in review.md is an empty review even when checked lists a file (asf#766)" '. "$w/cfg/review-complete.sh"; review_read_none "$w/rj.json" "$w/pr.diff" "$w/rp.md"'
+echo '{"findings":[{"severity":"minor","path":"a.py","line":1,"body":"x"}],"checked":["a.py"]}' > "$w/rj.json"
+check "a placeholder with a real remark is kept" '. "$w/cfg/review-complete.sh"; ! review_read_none "$w/rj.json" "$w/pr.diff" "$w/rp.md"'
+echo '{"findings":[],"checked":["a.py"]}' > "$w/rj.json"; echo '# Summary\nAll good.' > "$w/rp.md"
+check "a finished review with checked file is kept" '. "$w/cfg/review-complete.sh"; ! review_read_none "$w/rj.json" "$w/pr.diff" "$w/rp.md"'
 [ "$fails" -eq 0 ] && echo "all tests passed" || { echo "$fails failed"; exit 1; }
