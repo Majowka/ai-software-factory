@@ -60,9 +60,11 @@ spec:
                 # Print what would be deleted and logged without deleting or writing anything
                 - name: DRY_RUN
                   value: "false"
-                # A finished run whose pod is still Running after this many minutes is deleted at once (once in the run log)
+                # A finished run whose pod is still Running or Pending after this many minutes is deleted at once (once in the run log).
+                # Must stay above RUN_RESUME_MAX_WAIT (45 min) plus a reconcile tick: a failed run waits for its auto-resume, which copies
+                # the spec of the original run
                 - name: RUN_STUCK_POD_MINUTES
-                  value: "20"
+                  value: "60"
                 # Run log: S3 URL of the bucket (https://<account>.r2.cloudflarestorage.com/<bucket>, empty = no log) and
                 # an S3 key that may write objects to it (R2 API token "Object Read & Write" for this bucket only),
                 # from the Secret factory-run-log. The log names repositories, issues and authors: keep the bucket private.
@@ -184,15 +186,15 @@ spec:
                 failed=0
                 echo "runs: $total ($(wc -l < /tmp/finished.jsonl) finished, $(ls /tmp/runs | wc -l) not in the run log yet)"
 
-                # Pods still Running in a run that finished more than RUN_STUCK_POD_MINUTES ago (Tekton 1.6: a TaskRun failed with
+                # Pods still Running or Pending in a run that finished more than RUN_STUCK_POD_MINUTES ago (Tekton 1.6: a TaskRun failed with
                 # CreateContainerConfigError is marked Failed at once, its pod is never stopped and its last step waits for the ready
                 # annotation for ever; mm 8729: pod Running 69 min). Such a run is deleted (pod and PVC with it) once it is in the
                 # run log, without waiting RUN_KEEP_HOURS or the KEEP_LAST newest. It holds no lease: the dispatcher reads completionTime.
                 : > /tmp/stuck.txt
-                code="$(api GET "/api/v1/namespaces/${NAMESPACE}/pods?labelSelector=tekton.dev%2FpipelineRun&fieldSelector=status.phase%3DRunning" /tmp/stuckpods.json)"
+                code="$(api GET "/api/v1/namespaces/${NAMESPACE}/pods?labelSelector=tekton.dev%2FpipelineRun" /tmp/stuckpods.json)"
                 if [ "$code" = 200 ]; then
-                  jq -r '.items[] | .metadata.labels["tekton.dev/pipelineRun"]' /tmp/stuckpods.json | sort -u > /tmp/running-runs.txt
-                  jq -rs --argjson now "$now" --argjson min "$(( ${RUN_STUCK_POD_MINUTES:-20} * 60 ))" --rawfile r /tmp/running-runs.txt \
+                  jq -r '.items[] | select(.status.phase == "Running" or .status.phase == "Pending") | .metadata.labels["tekton.dev/pipelineRun"]' /tmp/stuckpods.json | sort -u > /tmp/running-runs.txt
+                  jq -rs --argjson now "$now" --argjson min "$(( ${RUN_STUCK_POD_MINUTES:-60} * 60 ))" --rawfile r /tmp/running-runs.txt \
                     '($r | split("\n")) as $r | .[] | select(.name as $n | $r | index($n) != null) | select($now - .done > $min) | .name' \
                     /tmp/finished.jsonl > /tmp/stuck.txt || : > /tmp/stuck.txt
                   [ ! -s /tmp/stuck.txt ] || echo "finished runs with a pod still Running: $(tr '\n' ' ' < /tmp/stuck.txt)"

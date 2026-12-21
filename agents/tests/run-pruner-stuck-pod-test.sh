@@ -16,23 +16,36 @@ sed -i 's/^                api() {/api_real() {/; s/^api() {/api_real() {/' "$w/
 : > "$w/run-log-stub.sh"; sed -i "s#source /config/run-log.sh#source $w/run-log-stub.sh#" "$w/script.sh"
 now=$(date +%s)
 iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
-run() { printf '{"metadata":{"name":"%s","annotations":{"ai-factory/reconciled":"1"}},"status":{"completionTime":"%s","conditions":[{"status":"%s"}]}}' "$1" "$(iso "$2")" "$3"; }
-{ echo '{"items":['; run stuck-run $((now - 9000)) False; echo ,; run fresh-run $((now - 300)) False; echo ,; run clean-run $((now - 1800)) False; echo ']}'; } > "$w/runs.json"
-echo '{"items":[{"metadata":{"labels":{"tekton.dev/pipelineRun":"stuck-run"}}},{"metadata":{"labels":{"tekton.dev/pipelineRun":"fresh-run"}}}]}' > "$w/pods.json"
+# run <name> <age s> <ok> <annotations json>
+run() { printf '{"metadata":{"name":"%s","annotations":%s},"status":{"completionTime":"%s","conditions":[{"status":"%s"}]}}' "$1" "$4" "$(iso $((now - $2)))" "$3"; }
+rec='{"ai-factory/reconciled":"1"}'; logged='{"ai-factory/reconciled":"1","ai-factory/run-log":"k"}'; unrec='{"ai-factory/run-log":"k"}'
+{ echo '{"items":['
+  run stuck-run 9000 False "$rec"; echo ,; run pend-run 9000 False "$rec"; echo ,; run fresh-run 300 False "$rec"; echo ,
+  run resume-window-run 2400 False "$rec"; echo ,; run clean-run 1800 False "$rec"; echo ,
+  run logged-run 9000 False "$logged"; echo ,; run unrec-run 9000 False "$unrec"; echo ']}'; } > "$w/runs.json"
+pod() { printf '{"metadata":{"labels":{"tekton.dev/pipelineRun":"%s"}},"status":{"phase":"%s"}}' "$1" "$2"; }
+{ echo '{"items":['; pod stuck-run Running; echo ,; pod pend-run Pending; echo ,; pod fresh-run Running; echo ,; pod resume-window-run Running; echo ,
+  pod logged-run Running; echo ,; pod unrec-run Running; echo ,; pod clean-run Succeeded; echo ']}'; } > "$w/pods.json"
 cat > "$w/pre.sh" <<P
 api() { case "\$2" in
   *pipelineruns*) cp "$w/runs.json" "\$3"; echo 200 ;;
-  *fieldSelector=status.phase*) cp "$w/pods.json" "\$3"; echo 200 ;;
+  *pods?labelSelector=tekton.dev%2FpipelineRun) cp "$w/pods.json" "\$3"; echo 200 ;;
   *) echo '{"items":[]}' > "\$3"; echo 200 ;; esac; }
 sleep() { :; }
 P
-export NAMESPACE=t KEEP_LAST=10 RUN_KEEP_HOURS=3 DRY_RUN=true RUN_STUCK_POD_MINUTES=20 HOME="$w"
+export NAMESPACE=t KEEP_LAST=10 RUN_KEEP_HOURS=3 DRY_RUN=true RUN_STUCK_POD_MINUTES=60 HOME="$w"
 out="$(cat "$w/pre.sh" "$w/script.sh" | bash 2>&1)"
 echo "$out" | sed 's/^/  | /'
-check "stuck run is deleted (even within KEEP_LAST)" "grep -q 'would delete PipelineRun stuck-run' <<<\"\$out\""
-check "fresh finished run with a Running pod stays" "! grep -q 'fresh-run$' <<<\"\$(grep 'would delete' <<<\"\$out\")\""
-check "run without a Running pod stays (KEEP_LAST)" "! grep -q 'clean-run' <<<\"\$(grep 'would delete' <<<\"\$out\")\""
-# Run log on but the run is not in it (no S3 key here): a stuck run waits for the normal keep time + LOG_GRACE_HOURS, not 2 h after completion
+del() { grep 'would delete' <<<"$1"; }
+check "stuck run (Running pod) is deleted, even within KEEP_LAST" "del \"\$out\" | grep -q 'stuck-run\$'"
+check "stuck run with a Pending pod is deleted" "del \"\$out\" | grep -q 'pend-run'"
+check "fresh finished run with a Running pod stays" "! del \"\$out\" | grep -q 'fresh-run'"
+check "failed run inside the resume window (40 min) stays" "! del \"\$out\" | grep -q 'resume-window-run'"
+check "run without a Running pod stays (KEEP_LAST)" "! del \"\$out\" | grep -q 'clean-run'"
+# Run log on (no S3 key here, so nothing gets logged): a stuck run in the log and reconciled is deleted, one not in it or not reconciled waits
+# for the normal keep time + LOG_GRACE_HOURS, not 2 h after completion
 out2="$(cat "$w/pre.sh" "$w/script.sh" | RUN_LOG_URL=https://example.invalid/bucket LOG_GRACE_HOURS=2 bash 2>&1)"
-check "stuck run not in the run log is kept (grace from the normal keep time)" "! grep -q 'would delete PipelineRun stuck-run' <<<\"\$out2\""
-[ "$fails" -eq 0 ] || { echo "$out2"; exit 1; }
+check "log on: stuck run in the log and reconciled is deleted" "del \"\$out2\" | grep -q 'logged-run'"
+check "log on: stuck run not in the run log is kept" "! del \"\$out2\" | grep -q 'stuck-run'"
+check "log on: stuck run in the log but not reconciled is kept" "! del \"\$out2\" | grep -q 'unrec-run'"
+[ "$fails" -eq 0 ] || { echo "$out"; echo "$out2"; exit 1; }
