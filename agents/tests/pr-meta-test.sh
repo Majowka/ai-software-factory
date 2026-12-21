@@ -118,6 +118,10 @@ printf '### Implementation plan\n- [ ] x\n\n### Acceptance criteria\n1. a \xe2\x
 printf '### Acceptance criteria\n4. d \xe2\x80\x94 Not testable: x\n' > "$plan_fixture"
 printf 'VERDICT: ok\n\nAcceptance criteria:\n- [ ] 4. d\n' > "$out_dir/self-review.md"
 [ -z "$(criteria_gap)" ] || fail "criteria_gap: only Not testable criteria unmet gives no gap (got '$(criteria_gap)')"
+# the phrase quoted in a testable criterion (final annotation is Test:) does not skip it
+printf '2. Docs explain "\xe2\x80\x94 Not testable: why" \xe2\x80\x94 Test: t\n' > "$plan_fixture"
+printf 'VERDICT: ok\n\nAcceptance criteria:\n- [ ] 2. docs\n' > "$out_dir/self-review.md"
+[ "$(criteria_gap)" = "2" ] || fail "criteria_gap: a quoted Not testable must not skip a Test: criterion (got '$(criteria_gap)')"
 rm -f "$plan_fixture"; unset PLAN_FILE
 rm -f "$out_dir/self-review.md"
 [ -z "$(criteria_gap)" ] || fail "criteria_gap: no self-review gives no gap"
