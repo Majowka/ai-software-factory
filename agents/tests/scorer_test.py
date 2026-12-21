@@ -479,9 +479,128 @@ class T(unittest.TestCase):
         finally:
             S.s3_get = orig
 
-    def test_cap_ignores_score_objects_written_without_a_judge_call(self):
+    def test_spread_sample_spreads_the_cap_over_the_ticks_and_the_queue(self):
+        at = lambda h, m=0: dt.datetime(2026, 12, 10, h, m, tzinfo=dt.timezone.utc)
+        self.assertEqual((S.ticks_left_today(at(0, 0)), S.ticks_left_today(at(12, 0)), S.ticks_left_today(at(23, 45))), (48, 24, 1))
+        q = list(range(100))  # newest first
+        # the first tick of the day (150 per day over 48 ticks): ceil(150/48) = 4 of the newest runs
+        self.assertEqual(S.spread_sample(q, 0, 150, 48, 20), [0, 1, 2, 3])  # the newest ones
+        # an exact share: after 24 ticks with 75 used, the 25th tick may take up to ceil(150*25/48) = 79 -> 4... and a tick with nothing due takes none
+        self.assertEqual(len(S.spread_sample(q, 75, 150, 24, 20)), 4)
+        self.assertEqual(S.spread_sample(q, 79, 150, 24, 20), [])
+        # budget not used by earlier ticks is carried over (bounded by per_tick); a spent day takes none; an empty queue takes none
+        self.assertEqual(len(S.spread_sample(q, 10, 150, 24, 20)), 20)
+        self.assertEqual(S.spread_sample(q, 150, 150, 1, 20), [])
+        self.assertEqual(S.spread_sample([], 0, 150, 24, 20), [])
+        self.assertEqual(S.spread_sample([1, 2], 0, 150, 1, 20), [1, 2])
+        # a whole day with steady arrivals (5 runs per tick, more than the budget): the budget is released evenly, the judged runs cover
+        # every part of the day, and the cap is respected
+        used, waiting, judged, per_tick = 0, [], [], []
+        for tick in range(48):
+            waiting = [tick * 5 + i for i in range(5)][::-1] + waiting   # newest first
+            pick = S.spread_sample(waiting, used, 150, 48 - tick, 20)
+            per_tick.append(len(pick)); judged += pick; used += len(pick)
+            waiting = [r for r in waiting if r not in pick]
+        self.assertEqual(len(judged), 150)
+        self.assertLessEqual(max(per_tick), 4)
+        self.assertGreaterEqual(min(per_tick), 3)
+        for block in range(4):   # 6 h blocks of 60 arrivals each (150 judged of 240): none of the blocks starved or favoured
+            n = sum(1 for r in judged if block * 60 <= r < (block + 1) * 60)
+            self.assertTrue(35 <= n <= 40, (block, n))
+
+    def test_main_spreads_the_cap_at_midday_and_only_judges_todays_runs(self):
         import io
         now = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
+        mk = lambda c, fin: entry(uid=c * 8 + "-1234-1234-1234-123456789abc", run=c, finished=fin)
+        es = {c: mk(c, f"2026-12-10T0{i}:00:00Z") for i, c in enumerate("abcdef")}      # six runs of today
+        es["1"] = mk("1", "2026-12-09T21:00:00Z")                                          # yesterday's leftover
+        es["2"] = mk("2", "2026-12-09T22:30:00Z")                                          # yesterday's last 2 h: too young to judge before midnight
+        calls = []
+
+        class L:
+            url = key_id = secret = region = "x"
+            def list_keys(self, prefix):
+                if prefix in ("runs/2026/12/10/", "runs/2026/12/09/"):
+                    day = prefix[5:15]
+                    return ["runs/%s" % k for k, e in es.items() if e["finished"].startswith(day.replace("/", "-"))]
+                return []
+            def get_json(self, key): return es[key.split("/")[-1]]
+
+        orig, orig_sr = S.RunLog, S.score_run
+        S.RunLog = lambda *a, **k: L()
+        S.score_run = lambda log, e, env, run, state=None: (calls.append(e["run"]), {"v": 1, "run": e["run"], "uid": e["uid"], "status": "scored"})[1]
+        env = {"RUN_LOG_URL": "u", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s", "DRY_RUN": "false", "MAX_CALLS_DAY": "48",
+               "SCORES_URL": "su", "SCORES_ACCESS_KEY_ID": "sk", "SCORES_SECRET_ACCESS_KEY": "ss"}
+        try:
+            S.main(env, now=now, out=io.StringIO(), put=lambda *a: "put")
+        finally:
+            S.RunLog, S.score_run = orig, orig_sr
+        # the cap of 48 at midday (25th tick): 25 calls may be used by now, none was, so up to per_tick (20)
+        # today's 6 plus the run of yesterday's last 2 h ("2"); an older leftover ("1") is not judged
+        self.assertEqual(sorted(calls), ["2", "a", "b", "c", "d", "e", "f"])
+        # the spread limit itself: cap 4 at the 25th tick of 48 releases ceil(4*25/48) = 3 calls
+        calls.clear()
+        S.RunLog = lambda *a, **k: L()
+        S.score_run = lambda log, e, env, run, state=None: (calls.append(e["run"]), {"v": 1, "run": e["run"], "uid": e["uid"], "status": "scored"})[1]
+        try:
+            S.main(dict(env, MAX_CALLS_DAY="4"), now=now, out=io.StringIO(), put=lambda *a: "put")
+        finally:
+            S.RunLog, S.score_run = orig, orig_sr
+        self.assertEqual(calls, ["2", "f", "e"])  # the late run of yesterday first, then the newest of today
+
+    def test_late_yesterday_runs_go_first_and_are_charged_to_todays_cap(self):
+        import io
+        now = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
+        mk = lambda c, fin: entry(uid=c * 8 + "-1234-1234-1234-123456789abc", run=c, finished=fin)
+        es = {c: mk(c, "2026-12-10T05:00:00Z") for c in "abcdef"}                          # 6 fresh runs of today
+        late = {str(i): mk(str(i), "2026-12-09T22:%02d:00Z" % (10 + i)) for i in range(8)}  # 8 runs of yesterday's last 2 h
+        es.update(late)
+        written = ["scores/2026/12/09/%s-0000-0000-0000-000000000000.json" % (c * 8) for c in "ab"]
+        calls = []
+
+        class L:
+            url = key_id = secret = region = "x"
+            def list_keys(self, prefix):
+                if prefix.startswith("scores/2026/12/09/"):
+                    return written
+                if prefix.startswith("runs/"):
+                    day = prefix[5:15].replace("/", "-")
+                    return ["runs/%s" % k for k, e in es.items() if e["finished"].startswith(day)]
+                return []
+            def get_json(self, key):
+                if key.startswith("scores/"):   # two late runs of yesterday were judged earlier today
+                    return {"status": "scored", "scored_at": "2026-12-10T00:13:00Z"}
+                return es[key.split("/")[-1]]
+
+        orig, orig_sr = S.RunLog, S.score_run
+        S.RunLog = lambda *a, **k: L()
+        S.score_run = lambda log, e, env, run, state=None: (calls.append(e["run"]), {"v": 1, "run": e["run"], "uid": e["uid"], "status": "scored"})[1]
+        env = {"RUN_LOG_URL": "u", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s", "DRY_RUN": "false", "MAX_CALLS_DAY": "48",
+               "MAX_PER_TICK": "10", "SCORES_URL": "su", "SCORES_ACCESS_KEY_ID": "sk", "SCORES_SECRET_ACCESS_KEY": "ss"}
+        try:
+            S.main(env, now=now, out=io.StringIO(), put=lambda *a: "put")
+        finally:
+            S.RunLog, S.score_run = orig, orig_sr
+        # per tick 10: all 8 late runs first (more than the 4-7 a newest-first order would reach), then fresh ones
+        self.assertEqual(sorted(calls[:8]), sorted(late))
+        self.assertEqual(len(calls), 10)
+        # the tick after the late queue drained: the 2 calls of yesterday's key judged today still count (cap 4 at tick 25: 2 used + 2 of today)
+        calls.clear()
+        for k in list(es):
+            if k in late:
+                del es[k]
+        env["MAX_CALLS_DAY"] = "4"
+        S.RunLog = lambda *a, **k: L()
+        S.score_run = lambda log, e, env, run, state=None: (calls.append(e["run"]), {"v": 1, "run": e["run"], "uid": e["uid"], "status": "scored"})[1]
+        try:
+            S.main(env, now=now.replace(hour=23, minute=50), out=io.StringIO(), put=lambda *a: "put")
+        finally:
+            S.RunLog, S.score_run = orig, orig_sr
+        self.assertEqual(len(calls), 2)
+
+    def test_cap_ignores_score_objects_written_without_a_judge_call(self):
+        import io
+        now = dt.datetime(2026, 12, 10, 23, 50, tzinfo=dt.timezone.utc)  # the last tick of the day: the whole remaining cap is spendable
         es = {c: entry(uid=c * 8 + "-1234-1234-1234-123456789abc", run=c) for c in "ab"}
         old = ["scores/2026/12/10/%s-0000-0000-0000-000000000000.json" % (str(i) * 8) for i in range(5)]
         kinds = {k: ("no_transcript" if i < 4 else "scored") for i, k in enumerate(old)}  # 4 without a call, 1 judged
@@ -510,7 +629,7 @@ class T(unittest.TestCase):
 
     def test_cap_counts_judge_calls_even_when_writes_fail(self):
         import io
-        now = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
+        now = dt.datetime(2026, 12, 10, 23, 50, tzinfo=dt.timezone.utc)  # the last tick of the day: the whole remaining cap is spendable
         es = {c: entry(uid=c * 8 + "-1234-1234-1234-123456789abc", run=c) for c in "abc"}
         calls = []
 

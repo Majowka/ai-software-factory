@@ -370,6 +370,24 @@ def s3_put(*args, attempts=4, pause=5.0, sleep=time.sleep, **kw):
         sleep(pause * (n + 1))
 
 
+def ticks_left_today(now, tick_min=30):
+    """Ticks (every `tick_min` minutes) left until the UTC midnight, this one included; at least 1."""
+    minutes_left = 24 * 60 - (now.hour * 60 + now.minute)
+    return max(1, -(-minutes_left // tick_min))
+
+
+def spread_sample(todo, used, cap, ticks_left, per_tick, day_ticks=48):
+    """The runs to judge in this tick, from `todo` (newest first): the newest ones, as many as the budget of the day allows right now. The
+    budget is released evenly over the day: by the end of this tick at most ceil(cap * ticks_so_far / day_ticks) calls of the day may be used,
+    so a tick takes the difference to `used` (the calls of today so far; what an earlier tick did not use is carried over), at most per_tick.
+    Every tick judging its own freshest runs makes the judged runs uniform in time and keeps the latency low; the old rule (20 newest per
+    tick, no spreading) spent the whole cap by midday and left the rest of the day unscored (2026-12-21: 20/20 skipped_cap for hours). The
+    budget is smaller than the arrivals, so some runs stay unscored by design."""
+    ticks_so_far = max(1, day_ticks - max(1, ticks_left) + 1)
+    allowed = min(cap, -(-cap * ticks_so_far // day_ticks)) - used
+    return todo[: max(0, min(per_tick, allowed))]
+
+
 def score_key(entry):
     """scores/<yyyy>/<mm>/<dd>/<uid>.json by the UTC day of `finished` (like runs/); None for an entry without a valid uid or day."""
     uid, fin = entry.get("uid"), str(entry.get("finished") or "")
@@ -449,6 +467,10 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
             d = (now - dt.timedelta(days=i)).date()
             ks = sl.list_keys(f"scores/{d:%Y}/{d:%m}/{d:%d}/")
             done_keys |= set(ks)
+            if i == 1:
+                # Score objects of yesterday's key judged today (late runs of yesterday): calls of today, charged for the whole day.
+                today_n += sum(1 for o in _fetch_entries(sl, ks)
+                               if not isinstance(o, dict) or (o.get("status") not in NO_CALL_STATUS and str(o.get("scored_at") or "").startswith(f"{now:%Y-%m-%d}")))
             if i == 0:
                 # By the day of `finished` (the key's day), a close bound of the judge calls of today. Only objects of a judged run count:
                 # no_transcript / no_activity cost no call (2026-12-20: 151 of them used up the cap of 150 and every later tick skipped all runs).
@@ -458,8 +480,21 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
     todo = candidates(log, now, int(env.get("WINDOW_HOURS", 36)), int(env.get("MIN_AGE_MIN", 45)), skip_uids)
     if not dry:
         todo = [e for e in todo if score_key(e) and score_key(e) not in done_keys]
-    todo = todo[: int(env.get("MAX_PER_TICK", 20))]
     cap = int(env.get("MAX_CALLS_DAY", 150))
+    per_tick = int(env.get("MAX_PER_TICK", 20))
+    if dry:
+        todo = todo[:per_tick]
+    else:
+        # Only the runs finished today (UTC) and in the last 2 h of yesterday: older leftovers are not judged any more (calls outside the counted budget).
+        today = f"{now:%Y-%m-%d}"
+        # Plus the last 2 h of yesterday: MIN_AGE_MIN keeps those runs from being judged before midnight, so they would never be scored.
+        cutoff = (now.replace(hour=0, minute=0, second=0, microsecond=0) - dt.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M")
+        todo = [e for e in todo if str(e.get("finished") or "")[:16] >= cutoff and str(e.get("finished") or "")[:10] <= today]
+        late = [e for e in todo if not str(e.get("finished") or "").startswith(today)]
+        if late:
+            # The late runs of yesterday are judged first (they would age out); their calls are charged to today's budget at the top of main.
+            todo = late + [e for e in todo if e not in late]
+        todo = spread_sample(todo, today_n, cap, ticks_left_today(now), per_tick)
     stats, state, write_failed, persisted = {}, {"free_cap": int(env.get("FREE_MAX_PER_TICK", 4))}, False, 0
     budget = int(env.get("TICK_BUDGET_S", 600))
     for e in todo:
