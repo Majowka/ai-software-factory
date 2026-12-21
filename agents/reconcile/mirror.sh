@@ -208,7 +208,9 @@ mirror_want() {
       # The independent review found no blocker and the factory keeps auto-merge off for the repository (review-publish, gate optin):
       # nothing is wrong, a person only has to merge. State ai:merge (Powód "czeka na merge człowieka"), not ai:needs-human, so the
       # needs-human list holds only what is stuck
-      elif ($o.needs_human // "") == "auto-merge nie jest włączony dla repo" and $f.pr != null and $f.pr.state == "open" then out("ai:merge"; "czeka na merge człowieka")
+      elif ($o.needs_human // "") == "auto-merge nie jest włączony dla repo" and $f.pr != null and $f.pr.state == "open"
+        and ($f.review // "") != "changes" and ($f.review // "") != "unknown" and ($f.gate // "") == "" and ($f.conflict // "") != "human"
+        then out("ai:merge"; "czeka na merge człowieka")
       elif ($o.needs_human // "") != "" then out("ai:needs-human"; $o.needs_human)
       elif ($f.gate // "") != "" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; $f.gate)
       elif ($f.conflict // "") == "human" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; "konflikt")

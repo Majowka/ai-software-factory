@@ -1345,6 +1345,9 @@ while IFS=';' read -r facts expect name; do
   [ "$got" = "$expect" ] && ok "mirror rule: $name" || bad "mirror rule $name: got '$got', want '$expect'"
 done <<EOF2
 {outcome: {status: "succeeded", needs_human: "auto-merge nie jest włączony dla repo"}, pr: {state: "open", merged: false, auto_merge: false}};ai:merge|czeka na merge człowieka;clean review, auto-merge off for the repo -> waits for a person's merge (ai:merge), not needs-human
+{outcome: {status: "succeeded", needs_human: "auto-merge nie jest włączony dla repo"}, pr: {state: "open", merged: false, auto_merge: false}, review: "changes"};ai:needs-human|auto-merge nie jest włączony dla repo;a CHANGES_REQUESTED review on the head beats the waiting-for-merge state
+{outcome: {status: "succeeded", needs_human: "auto-merge nie jest włączony dla repo"}, pr: {state: "open", merged: false, auto_merge: false}, gate: "Maintainer Gate"};ai:needs-human|auto-merge nie jest włączony dla repo;a waiting gate beats the waiting-for-merge state
+{outcome: {status: "succeeded", needs_human: "auto-merge nie jest włączony dla repo"}, pr: {state: "open", merged: false, auto_merge: false}, conflict: "human"};ai:needs-human|auto-merge nie jest włączony dla repo;a merge conflict beats the waiting-for-merge state
 {outcome: {status: "succeeded", needs_human: "auto-merge nie jest włączony dla repo"}, pr: {state: "open", merged: false, auto_merge: false, verify_red: true}};ai:needs-human|weryfikacja fabryki czerwona;red verification still beats the waiting-for-merge state
 {outcome: {status: "succeeded", skipped: true, needs_human: "CI"}, pr: {state: "open", merged: false, auto_merge: false}};ai:needs-human|CI;ci-fix attempts used up -> needs-human CI
 {outcome: {status: "succeeded", needs_human: "CI: brak zmian, błąd kodu"}, pr: {state: "open", merged: false, auto_merge: false}};ai:needs-human|CI: brak zmian, błąd kodu;empty fix of a code failure -> needs-human, not review
