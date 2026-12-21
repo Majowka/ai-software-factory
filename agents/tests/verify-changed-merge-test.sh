@@ -36,10 +36,17 @@ out="$(changed)"; check "base_ref = PR branch, merge of develop: only the PR's c
 git merge --abort >/dev/null 2>&1 || true; git reset -q --hard; git clean -qfd; rm -f "$(git rev-parse --git-dir)/MERGE_HEAD"
 git checkout -q -B pr3 pr || { echo "FAIL fixture: checkout pr3"; exit 1; }
 git -c merge.verifySignatures=false merge -q --no-edit develop >/dev/null 2>&1 || { echo "FAIL fixture: merge of develop"; exit 1; }
-m="$(git rev-parse HEAD)"; git branch -q -f develop "$m"; echo "$m" > "$(git rev-parse --git-dir)/MERGE_HEAD"; base_ref=prbase; default_ref=develop
+m="$(git rev-parse HEAD)"; git branch -q -f develop "$m"
+git checkout -q develop && echo later > later.txt && git add -A && git commit -qm later && git checkout -q pr3   # develop moved on: M is an older commit of it
+echo "$m" > "$(git rev-parse --git-dir)/MERGE_HEAD"; base_ref=prbase; default_ref=develop
 check "fixture: M is an ancestor of develop" "git merge-base --is-ancestor MERGE_HEAD develop"
 check "fixture: M is not an ancestor of the PR upstream" "! git merge-base --is-ancestor MERGE_HEAD prbase"
 check "fixture: the MERGE_HEAD diff is empty" "[ -z \"\$(git diff --name-only MERGE_HEAD)\" ]"
-out="$(changed)"; check "own merge commit in develop, empty MERGE_HEAD diff: fork-point fallback, not empty" "[ -n \"\$out\" ]"
+out="$(changed)"; check "own merge commit in develop, empty MERGE_HEAD diff: fork-point fallback, not empty" "grep -qx frontend/src/new.ts <<<\"\$out\""
+rm -f "$(git rev-parse --git-dir)/MERGE_HEAD"
+# A real staged merge of the tip of develop that adds nothing of the PR's own: the empty list is right (not the fork-point diff)
+git reset -q --hard pr3; git checkout -q -B pr4 pr3; git reset -q --hard develop; git checkout -q -B pr5 pr3
+git reset -q --hard "$m"; tip="$(git rev-parse develop)"; echo "$tip" > "$(git rev-parse --git-dir)/MERGE_HEAD"; git read-tree -u --reset "$tip"
+out="$(changed)"; check "staged merge of the tip of develop, nothing of the PR's own: empty list" "[ -z \"\$out\" ]"
 rm -f "$(git rev-parse --git-dir)/MERGE_HEAD"
 [ "$fails" -eq 0 ] || exit 1
