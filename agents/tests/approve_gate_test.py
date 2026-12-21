@@ -811,6 +811,15 @@ class ChecksTest(unittest.TestCase):
         self.assertFalse(g.checks_verdict("o/r", "a" * 40, "main", strict=True)[0])  # carry-over keeps the full rule
         self.assertTrue(self.verdict()[0])
 
+    def test_unfinished_actions_run_says_still_running(self):
+        pending = run("kustomize"); pending["status"], pending["conclusion"] = "in_progress", None
+        Fake.runs = [pending]
+        ok, why = self.verdict()
+        self.assertFalse(ok); self.assertIn("still running", why)  # review-publish.sh waits on this word
+        Fake.runs = [run("kustomize", "failure")]
+        ok, why = self.verdict()
+        self.assertFalse(ok); self.assertNotIn("still running", why)  # a finished red check ends the wait
+
     def test_unfinished_non_required_actions_run_blocks(self):
         os.environ["REVIEW_REQUIRED_CHECKS"] = "o/r:tests"
         Fake.rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "tests", "integration_id": 15368}]}}]

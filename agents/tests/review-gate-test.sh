@@ -68,7 +68,7 @@ cat > "$FIX/event-$type.json"; printf '%s' "$sig" > "$FIX/event-$type.sig"
 printf 202
 EOF
 chmod +x "$tmp/bin/gh" "$tmp/bin/curl"
-export PATH="$tmp/bin:$PATH" FACTORY_WEBHOOK_SECRET=test-secret REPO_FULL_NAME=Majowka/demo PR_NUMBER=7 COMMENT_AUTHOR='klaudiuszai[bot]'
+export PATH="$tmp/bin:$PATH" FACTORY_WEBHOOK_SECRET=test-secret REPO_FULL_NAME=Majowka/demo PR_NUMBER=7 COMMENT_AUTHOR='klaudiuszai[bot]' REVIEW_CHECKS_WAIT=0
 
 # A reviewed checkout and its diff
 w="$tmp/w"; mkdir -p "$w/out" "$w/repo/src"

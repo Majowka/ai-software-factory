@@ -304,7 +304,17 @@ elif [ "$VERDICT" = "approve" ] && [ "$MAJORS" -eq 0 ] && [ "$APPROVE_OK" = true
   BASE_REF="$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}" --jq .base.ref 2>/dev/null || true)"
   # approve_gate.py checks: checks told apart by (app, name), required contexts as successful GitHub Actions runs that the
   # branch rules require too, at least one successful check, combined status not failing. Not readable = no approval.
-  if checks_why="$(python3 "$APPROVE_GATE" checks --repo "$REPO_FULL_NAME" --head-sha "$HEAD" --base-ref "$BASE_REF")"; then
+  # The review is faster than CI: a check that is still running (or a required one not started yet) is waited for, up to
+  # REVIEW_CHECKS_WAIT seconds (0 = do not wait), asking again every REVIEW_CHECKS_POLL seconds. A finished red check ends it at once.
+  checks_waited=0
+  while :; do
+    checks_rc=0; checks_why="$(python3 "$APPROVE_GATE" checks --repo "$REPO_FULL_NAME" --head-sha "$HEAD" --base-ref "$BASE_REF")" || checks_rc=$?
+    [ "$checks_rc" -ne 0 ] || break
+    case "$checks_why" in *"still running"*|*"without a successful GitHub Actions run"*) ;; *) break ;; esac
+    [ "$checks_waited" -lt "${REVIEW_CHECKS_WAIT:-480}" ] || break
+    sleep "${REVIEW_CHECKS_POLL:-20}"; checks_waited=$((checks_waited + ${REVIEW_CHECKS_POLL:-20}))
+  done
+  if [ "$checks_rc" -eq 0 ]; then
     EVENT=APPROVE
   else
     echo "No approval: checks of ${HEAD}: ${checks_why:-not all green (or could not be read)}: posting a comment"

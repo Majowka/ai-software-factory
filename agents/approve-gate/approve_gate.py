@@ -46,6 +46,7 @@ def limits(repo):
 API_FILES_CAP = 3000
 ADVICE_MAX_BYTES = 2000
 MARKER = "<!-- factory:advice -->"
+PENDING_WORD = "still running"  # review-publish.sh waits and asks again while the reason has this word
 
 # Protected paths (class B), compared in lower case. (prefix, what it controls)
 B_PREFIXES = [
@@ -632,7 +633,9 @@ def checks_verdict(repo, head, base_ref="", strict=False):
         # every finished failing check still block.
         if req and not strict and c.get("status") != "completed" and (c.get("app") or {}).get("slug") != ACTIONS_SLUG:
             continue
-        if c.get("status") != "completed" or c.get("conclusion") not in ("success", "neutral", "skipped"):
+        if c.get("status") != "completed":
+            return False, f"check {c.get('name')} is {PENDING_WORD}"  # the caller may wait and ask again
+        if c.get("conclusion") not in ("success", "neutral", "skipped"):
             return False, f"check {c.get('name')} is not green"
     st = json.loads(gh("api", f"repos/{repo}/commits/{head}/status").stdout)
     if st.get("statuses") and st.get("state") != "success":
