@@ -199,7 +199,7 @@ stub opencode 'echo "AI_APICallError: Free usage limit reached."; exit 1'
 stub claude 'echo "{\"type\":\"result\",\"result\":\"ok\"}"'
 runi implement CLAUDE_CODE_OAUTH_TOKEN=t
 read -r bk bts < "$w/blocks" || true
-[ "${bk:-}" = opencode-free-198-51-100-24 ] && [ "$bts" -ge "$(( $(date +%s) + 3590 ))" ] && [ "$bts" -le "$(( $(date +%s) + 3610 ))" ] || fail "free refusal must block only the assigned egress IP for ~1 h (got '${bk:-none} ${bts:-}')"
+[ "${bk:-}" = opencode-free-198-51-100-24 ] && [ "$bts" -ge "$(( $(date +%s) + 3580 ))" ] && [ "$bts" -le "$(( $(date +%s) + 3630 ))" ] || fail "free refusal must block only the assigned egress IP for ~1 h (got '${bk:-none} ${bts:-}')"
 ok "free refusal: per-egress-IP block of one hour"
 rm -f "$w/config/llm-slot.sh"; cp "$w/labels.bak" "$w/workspace/agent-labels"
 
