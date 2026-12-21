@@ -668,10 +668,10 @@ oc_log_new() { # $1: log dir, $2: ERE; prints the last matching line written sin
 }
 stall_guard_start() {
   # AGENT_STALL_SECONDS and AGENT_STALL_CHECK_SECONDS only for the test (agents/tests/run-resume-test.sh)
-  local mins="${AGENT_STALL_MINUTES:-30}" stamp t0 me=$$ limit_s quiet ocl="$HOME/.local/share/opencode/log" line ra sid sess
+  local mins="${AGENT_STALL_MINUTES:-30}" stamp me=$$ limit_s quiet ocl="$HOME/.local/share/opencode/log" line ra sid sess
   [ "$mins" -gt 0 ] 2>/dev/null || return 0
   limit_s="${AGENT_STALL_SECONDS:-$(( mins * 60 ))}"
-  rm -f "$stall_flag"; stamp="$(mktemp)"; t0="$(mktemp)"
+  rm -f "$stall_flag"; stamp="$(mktemp)"
   oc_log_mark "$ocl"
   (
     while sleep "${AGENT_STALL_CHECK_SECONDS:-60}"; do
@@ -711,7 +711,7 @@ stall_guard_start() {
       done
       break
     done
-    rm -f "$stamp" "$t0"
+    rm -f "$stamp"
   ) &
   stall_pid=$!
 }
