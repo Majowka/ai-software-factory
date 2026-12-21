@@ -95,7 +95,7 @@ start_run() {
 # filter_prs REPO: (stdin: the pages of `pulls`) the pull requests to sweep: renovate/* and dependabot/*, and issue-* opened by SWEEP_BOT
 filter_prs() {
   jq -cs --arg repo "$1" --arg bot "$SWEEP_BOT" \
-    '[.[][] | select(((.head.ref | test("^(renovate|dependabot)/")) or ((.head.ref | test("^issue-")) and .user.login == $bot)) and .head.repo.full_name == $repo) | {n: .number, sha: .head.sha, branch: .head.ref, base: .base.ref}]'
+    '[.[][] | select(((.head.ref | test("^(renovate|dependabot)/")) or ((.head.ref | test("^issue-")) and .user.login == $bot)) and .head.repo.full_name == $repo) | {n: .number, sha: .head.sha, branch: .head.ref, base: .base.ref, author: .user.login}]'
 }
 
 # rerun_followup COMMENTS_JSON SHA RED_ALL: the factory re-ran the failed jobs of SHA (comment `<!-- factory:ci-rerun SHA -->`, "infrastructure or
@@ -142,13 +142,13 @@ refresh_stale_branch() {
 refresh_stale_branch_dry() { local d; d="$(gh api "repos/$1/commits/$2" --jq .commit.committer.date 2>/dev/null)" || return 1; [ -n "$d" ] && [[ "$d" > "$3" ]]; }
 
 sweep_repo() {
-  local repo="$1" min_age spoke_marker followup red_all run_name marker prs pr n sha branch base checks red failed_at comments tpl run started=0 now age
+  local repo="$1" min_age spoke_marker followup red_all run_name marker prs pr n sha branch base checks red failed_at author refresh comments tpl run started=0 now age
   prs="$(gh api --paginate "repos/${repo}/pulls?state=open&per_page=100" 2>/dev/null | filter_prs "$repo")" \
     || { log "$repo: cannot list pull requests" >&2; return 1; }
   now="$(date +%s)"
   while IFS= read -r pr; do
     [ -n "$pr" ] || continue
-    n="$(jq -r .n <<<"$pr")"; sha="$(jq -r .sha <<<"$pr")"; branch="$(jq -r .branch <<<"$pr")"; base="$(jq -r .base <<<"$pr")"
+    n="$(jq -r .n <<<"$pr")"; sha="$(jq -r .sha <<<"$pr")"; branch="$(jq -r .branch <<<"$pr")"; base="$(jq -r .base <<<"$pr")"; author="$(jq -r '.author // ""' <<<"$pr")"
     checks="$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" 2>/dev/null | jq -cs '{check_runs: [.[].check_runs[]?]}')" || { log "$repo#$n: cannot read checks" >&2; continue; }
     case "$branch" in issue-*) red="$(first_red_since "$checks")" ;; *) red="$(red_since "$checks")" ;; esac
     red_all="$(red_settled "$checks")"
@@ -168,12 +168,14 @@ sweep_repo() {
     run_name="pr-ci-fix-$sha"; marker="factory:ci-sweep"; [ "$followup" = 1 ] && { run_name="pr-ci-fix-${sha}-r2"; marker="factory:ci-sweep-rerun"; }
     log "$repo#$n ($branch): red since $red ($((age / 60)) min), the factory has not answered$([ "$followup" = 1 ] && echo " (follow-up: red again after the re-run)")"
     failed_at="$(last_failed_at "$checks")"; [ -n "$failed_at" ] || failed_at="$red"
+    # the branch is written only for the bots the sweep serves (Tekton enforced the same boundary for the fix run): a person's branch named renovate/* is not touched
+    refresh=false; [ "${REFRESH_STALE:-true}" = true ] && case "$author" in "$SWEEP_BOT"|"renovate[bot]"|"dependabot[bot]") refresh=true ;; esac
     if [ "$DRY_RUN" = true ]; then
-      if [ "${REFRESH_STALE:-true}" = true ] && refresh_stale_branch_dry "$repo" "$base" "$failed_at"; then log "$repo#$n: the base moved after the red, would update the branch instead of starting $run_name"
+      if [ "$refresh" = true ] && refresh_stale_branch_dry "$repo" "$base" "$failed_at"; then log "$repo#$n: the base moved after the red, would update the branch instead of starting $run_name"
       else log "$repo#$n: would start $run_name"; fi
       continue
     fi
-    if [ "${REFRESH_STALE:-true}" = true ] && refresh_stale_branch "$repo" "$n" "$sha" "$base" "$failed_at"; then
+    if [ "$refresh" = true ] && refresh_stale_branch "$repo" "$n" "$sha" "$base" "$failed_at"; then
       log "$repo#$n: the base branch moved after the red CI of ${sha:0:7}: branch updated, new CI runs, no fix run queued"; continue
     fi
     tpl="$(kubectl_get_template)" || { log "cannot read TriggerTemplate ${TEMPLATE_NAME}" >&2; return 1; }
