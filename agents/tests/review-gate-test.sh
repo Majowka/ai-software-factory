@@ -472,7 +472,7 @@ wait_case() { # name, mode, running_times, wait, poll
 wait_case wait-ok "" 2 10 1
 check "wait: a check still running twice, then green -> APPROVE after 3 asks" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = APPROVE ] && [ "$(cat "$FIX/gate-count")" = 3 ]'
 wait_case wait-threads "" 1 10 1 1
-check "wait: green after a wait but threads were opened meanwhile -> COMMENT" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ] && grep -q "unresolved review threads (opened while waiting" "$FIX/out.log"'
+check "wait: green after a wait but threads were opened meanwhile -> COMMENT" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ] && grep -q "unresolved review threads (or a request for changes) opened while waiting" "$FIX/out.log"'
 wait_case wait-nowait-threads "" 0 10 1 1
 check "no wait needed: the thread check is not asked (APPROVE as before)" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = APPROVE ]'
 wait_case wait-red red 0 10 1

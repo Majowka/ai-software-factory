@@ -666,13 +666,14 @@ def checks_green(repo, head, base_ref=""):
     return checks_verdict(repo, head, base_ref)[0]
 
 
-def threads_resolved(repo, pr):
+def threads_resolved(repo, pr, ignore_outdated=False):
     owner, name = repo.split("/", 1)
     q = ("query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p){"
-         "reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved}}}}}")
+         "reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved isOutdated}}}}}")
     d = json.loads(gh("api", "graphql", "-f", f"query={q}", "-f", f"o={owner}", "-f", f"n={name}", "-F", f"p={int(pr)}").stdout)
     t = d["data"]["repository"]["pullRequest"]["reviewThreads"]
-    return not t["pageInfo"]["hasNextPage"] and all(n["isResolved"] for n in t["nodes"])
+    return not t["pageInfo"]["hasNextPage"] and all(
+        n["isResolved"] or (ignore_outdated and n.get("isOutdated")) for n in t["nodes"])
 
 
 def carry_body(ids, old, head):
@@ -959,7 +960,11 @@ def main():
         return 0 if ok else 1
     if a.cmd == "threads":
         try:
-            return 0 if threads_resolved(a.repo, a.pr) else 1
+            # like the gate before the review: outdated threads do not count; a person's changes-requested review does
+            # (it may have no inline threads at all)
+            if "CHANGES_REQUESTED" in last_factory_review(a.repo, a.pr)[1].values():
+                return 1
+            return 0 if threads_resolved(a.repo, a.pr, ignore_outdated=True) else 1
         except Exception:  # fail-closed
             return 1
     if a.cmd == "patchid":

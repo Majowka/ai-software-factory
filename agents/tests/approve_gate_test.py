@@ -22,6 +22,7 @@ class Fake:
     exclude, fail_exclude, requested = None, False, []
     rules = []
     commits = []
+    outdated = ()
     reviews, runs, status, threads, pr_head, posts, events = [], [], {"state": "success", "statuses": []}, [], "", [], []
 
     @classmethod
@@ -61,7 +62,7 @@ class Fake:
         if "/status" in a:
             return subprocess.CompletedProcess(args, 0, json.dumps(cls.status), "")
         if "api graphql" in a:
-            nodes = [{"isResolved": x} for x in cls.threads]
+            nodes = [{"isResolved": x, "isOutdated": i in cls.outdated} for i, x in enumerate(cls.threads)]
             return subprocess.CompletedProcess(args, 0, json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": {
                 "pageInfo": {"hasNextPage": False}, "nodes": nodes}}}}}), "")
         if "/rules/branches/" in a:
@@ -747,6 +748,32 @@ class ExemptAndPinTest(unittest.TestCase):
 
 def run(name, concl="success", app=15368, slug="github-actions", t="1", status="completed"):
     return {"name": name, "status": status, "conclusion": concl, "started_at": t, "app": {"id": app, "slug": slug}}
+
+
+class ThreadsCommandTest(unittest.TestCase):
+    """`threads` (the recheck after a wait): outdated threads do not count, a person's changes-requested review does."""
+    def setUp(self):
+        self.orig = g.gh; g.gh = Fake.gh
+        Fake.reviews, Fake.threads, Fake.outdated = [], [], ()
+
+    def tearDown(self):
+        g.gh = self.orig; Fake.reviews, Fake.threads, Fake.outdated = [], [], ()
+
+    def rc(self):
+        sys.argv = ["approve_gate.py", "threads", "--repo", "o/r", "--pr", "1"]
+        return g.main()
+
+    def test_threads(self):
+        self.assertEqual(self.rc(), 0)
+        Fake.threads = [True, False]; self.assertEqual(self.rc(), 1)
+        Fake.outdated = (1,); self.assertEqual(self.rc(), 0)  # the only open thread is outdated
+        Fake.threads = [False]; Fake.outdated = (); self.assertEqual(self.rc(), 1)
+
+    def test_body_only_changes_requested(self):
+        Fake.reviews = [{"id": 5, "state": "CHANGES_REQUESTED", "commit_id": "a", "body": "x", "login": "kamcio2603", "type": "User"}]
+        self.assertEqual(self.rc(), 1)
+        Fake.reviews.append({"id": 6, "state": "APPROVED", "commit_id": "a", "body": "x", "login": "kamcio2603", "type": "User"})
+        self.assertEqual(self.rc(), 0)  # the latest state of that person wins
 
 
 class ChecksTest(unittest.TestCase):
