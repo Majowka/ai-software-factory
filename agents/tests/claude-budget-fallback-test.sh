@@ -27,6 +27,18 @@ check "agent-run: used up: claude-api becomes claude, no fallback to claude-api"
 check "agent-run: another engine stays" '[ "$(run 0 opencode-free)" = "opencode-free claude off" ]'
 check "agent-run: an engine:claude-api label stays" '[ "$(run 0 claude-api engine:claude-api)" = "claude-api claude off" ]'
 check "agent-run: without the subscription token nothing changes" '[ "$(run 0 claude-api "" "")" = "claude-api claude-api on" ]'
+# claude_api_open: a FALLBACK to claude-api needs credentials AND no active block (mm ci-fix 2026-12-21 00:40Z: fallback -> "usage threshold" -> agy)
+awk '/^claude_api_open\(\) \{/ { print }' "$cm/agent-run.sh" > "$w/open.sh"
+check "claude_api_open is defined" '[ -s "$w/open.sh" ]'
+open() { ( claude_api_ready() { [ "${READY:-1}" = 1 ]; }; llm_block_until() { echo "${B:-0}"; }; source "$w/open.sh"; claude_api_open ); }
+check "claude_api_open: credentials, no block: open" 'open'
+check "claude_api_open: block active (budget / provider refusal / unreadable Lease): closed" '! B=$(( $(date +%s) + 600 )) open'
+check "claude_api_open: block over: open" 'B=$(( $(date +%s) - 5 )) open'
+check "claude_api_open: no credentials: closed" '! READY=0 open'
+# every entry to claude-api outside the claude-api case itself and the router's own read goes through claude_api_open
+left="$(grep -n 'claude_api_ready' "$cm/agent-run.sh" | grep -v '^[0-9]*:claude_api_ready()' | grep -v 'claude_api_ready || { echo "-"' | grep -v '! claude_api_ready' | grep -v 'claude_api_open()' | grep -v ':# ')"
+check "agent-run: no fallback to claude-api checks only the credentials (claude_api_ready left in: ${left:-none})" '[ -z "$left" ]'
+check "agent-run: engine=claude-api by ROUTER_CLAUDE_ENGINE needs claude_api_open" 'grep -q "ROUTER_CLAUDE_ENGINE claude)\" = claude-api \] && claude_api_open; then" "$cm/agent-run.sh"'
 # review-gate.sh: the reviewer follows the same switch
 awk '/^review_engine_route\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/review-gate.sh" > "$w/rev.sh"
 printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_ENGINE=claude-api\n' > "$w/cfg/routing.env"
