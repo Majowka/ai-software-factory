@@ -93,6 +93,14 @@ spec:
                       optional: true
                 - name: MAX_CALLS_DAY
                   value: "150"
+                # Claude Max pause: with "on" the Claude judge runs as stream-json and reads the usage of the 5-hour window and the week from
+                # its rate_limit_events; over MAX_PAUSE_5H_PCT / MAX_PAUSE_7D_PCT the scorer leaves Claude to the agents for the rest of the tick
+                - name: JUDGE_USAGE_STREAM
+                  value: "off"
+                - name: MAX_PAUSE_5H_PCT
+                  value: "50"
+                - name: MAX_PAUSE_7D_PCT
+                  value: "70"
                 - name: HOME
                   value: /tmp
               command: [python3, /script/scorer.py]
