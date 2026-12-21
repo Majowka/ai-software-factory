@@ -40,8 +40,10 @@ run_log_entry() {
     | ([$items[] | select(ptask != "record-run") | .status.conditions[0] // {} | select(.status == "False")
         | ((.reason // "") + " " + (.message // ""))] | any(test("evict|low on resource|DiskPressure|NodeLost|NodeShutdown|preempt|Usage of EmptyDir|ephemeral local storage usage exceeds"; "i"))) as $evicted
     | ([$items[] | select(ptask != "record-run") | .status.steps[]? | select((.terminated.reason // "") == "OOMKilled")] | length > 0) as $oomk
-    | ([$items[] | .status.conditions[0] // {} | select(.status == "False")
+    | ([$items[] | select(ptask != "record-run") | .status.conditions[0] // {} | select(.status == "False")
         | ((.reason // "") + " " + (.message // ""))] | any(test("CreateContainerConfigError|CreateContainerError|RunContainerError|PodCreationFailed|ExceededNodeResources|Failed to create pod|config error|failed to sync (secret|configmap) cache|ImagePull|ErrImage|pull image|couldn.t find key|configmap \"[^\"]*\" not found|secret \"[^\"]*\" not found"; "i"))) as $podstart
+    | ([$items[] | select(ptask == "record-run") | .status.conditions[0] // {} | select(.status == "False")
+        | ((.reason // "") + " " + (.message // ""))] | any(test("CreateContainerConfigError|CreateContainerError|RunContainerError|PodCreationFailed|ExceededNodeResources|Failed to create pod|config error|failed to sync (secret|configmap) cache|ImagePull|ErrImage|pull image|couldn.t find key|configmap \"[^\"]*\" not found|secret \"[^\"]*\" not found"; "i"))) as $rrstart
     | ($sum.needs_human // "") as $nh
     | (if $c_timeout != "" then "timeout"
        elif $evicted then "eviction"
@@ -57,6 +59,8 @@ run_log_entry() {
        elif $sum.verify_failed then "verify"
        elif any($agents[]?; (.transient // "") == "auth") and $c.status != "True" then "auth"
        elif any($agents[]?; ((.fallback // "") | test("limit")) or ((.transient // "") | IN("quota", "rate-limit")) or ((.rc // 0) == 75)) and $c.status != "True" then "limit"
+       # Only the finally task record-run never started (secret cache timeout) and no earlier class applies: infrastructure too (mm 2026-12-21)
+       elif $rrstart and $c.status == "False" then "infra"
        elif $c.status == "False" and (($c.reason // "") | test("Cancel|Stopped") | not) then "other"
        else "" end) as $cls
     | (($sum.gate // "") | if test("^[a-z0-9][a-z0-9._-]{0,39}$") then . else "" end) as $gate
