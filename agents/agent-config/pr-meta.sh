@@ -30,9 +30,20 @@ pr_meta() {
 # (task-verify-build, point 5). Empty when all are met, or when there is no self-review / no such list (nothing to judge by:
 # matching numbers in the agent's own summary gave 17 false "partial" of 27 on mm, 2026-12-18..20, because agents number
 # their tests, not the criteria)
+#
+# A criterion that the plan itself marks "Not testable" (a measurement after merge, real hardware) is no gap: the factory
+# cannot check it, so counting it made every such plan partial (mm#8811, #8873: Refs + no auto-merge + ai:needs-human, 2026-12-21).
+# The plan is read from PLAN_FILE (default /workspace/out/plan.md); without it nothing is skipped.
 criteria_gap() {
-  local sr="${1:-/workspace/out/self-review.md}"
+  local sr="${1:-/workspace/out/self-review.md}" plan="${PLAN_FILE:-/workspace/out/plan.md}" skip=""
   [ -s "$sr" ] || return 0
+  if [ -s "$plan" ]; then
+    skip="$(sed -nE 's/^[[:space:]]*([0-9]+)[.)][[:space:]].*[Nn]ot testable.*$/\1/p' "$plan" | tr '\n' ' ')"
+  fi
+  criteria_gap_raw "$sr" | awk -v skip=" $skip" '{ n = split($0, a, " "); out = ""; for (i = 1; i <= n; i++) if (index(skip, " " a[i] " ") == 0) out = out (out == "" ? "" : " ") a[i]; print out }'
+}
+criteria_gap_raw() {
+  local sr="$1"
   # heading forms (any case): "Acceptance criteria:", "### Acceptance Criteria:", "**Acceptance criteria**:", "**Acceptance criteria:**"; bullets "- [ ]" or "* [ ]"
   awk 'tolower($0) ~ /^[[:space:]#*]*acceptance criteria[[:space:]*]*:?[[:space:]*]*$/{f=1;next}
        f && /^[[:space:]]*[-*][[:space:]]+\[[ xX]\]/ { if ($0 ~ /^[[:space:]]*[-*][[:space:]]+\[ \]/) { t=$0; sub(/^[[:space:]]*[-*][[:space:]]+\[ \][[:space:]]*/, "", t); if (match(t, /^[0-9]+/)) printf "%s%s", (n++ ? " " : ""), substr(t, RSTART, RLENGTH); else printf "%s?", (n++ ? " " : "") } next }
