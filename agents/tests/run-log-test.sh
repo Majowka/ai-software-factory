@@ -152,6 +152,13 @@ echo '{"items":[{"metadata":{"labels":{"tekton.dev/pipelineTask":"authorize"}},"
 [ "$(run_log_entry "$w/failed.json" "$w/denied-rr.json" | jq -r .result)" = unauthorized ] || fail "refusal plus record-run pod error must stay unauthorized"
 echo '{"items":[{"metadata":{"labels":{"tekton.dev/pipelineTask":"review"}},"status":{"conditions":[{"status":"False","reason":"Failed"}],"steps":[{"name":"record-summary","terminated":{"exitCode":0}}],"results":[{"name":"summary","type":"string","value":"{\"needs_human\":\"CI\",\"agents\":[]}"}]}},{"metadata":{"labels":{"tekton.dev/pipelineTask":"record-run"}},"status":{"conditions":[{"status":"False","reason":"CreateContainerConfigError","message":"Failed to create pod due to config error"}]}}]}' > "$w/rr-ci.json"
 [ "$(run_log_entry "$w/failed.json" "$w/rr-ci.json" | jq -r .fail.cls)" = ci ] || fail "record-run pod error must not hide the class ci: $(run_log_entry "$w/failed.json" "$w/rr-ci.json" | jq -c .fail)"
+# cancelled on purpose (spec.status CancelledRunFinally), then the finally task timed out and the PipelineRun ended Failed: cancelled, no class (asf#761)
+jq '.spec.status = "CancelledRunFinally" | .status.conditions[0] = {status: "False", reason: "Failed"}' "$w/run.json" > "$w/sup.json"
+[ "$(run_log_entry "$w/sup.json" "$w/nodes-tr.json" | jq -r '[.result, (.fail.cls // "none")] | join(" ")')" = "cancelled none" ] || fail "superseded run whose finally timed out must be cancelled: $(run_log_entry "$w/sup.json" "$w/nodes-tr.json" | jq -c '[.result, .fail]')"
+# a cancelled run never gets a failure class, even when a pod also failed to start (review of asf#784)
+[ "$(run_log_entry "$w/sup.json" "$w/rr-infra.json" | jq -r '[.result, (.fail.cls // "none")] | join(" ")')" = "cancelled none" ] || fail "cancelled run with a record-run pod error must have no class: $(run_log_entry "$w/sup.json" "$w/rr-infra.json" | jq -c '[.result, .fail]')"
+jq '.spec.status = "StoppedRunFinally"' "$w/sup.json" > "$w/stopped.json"
+[ "$(run_log_entry "$w/stopped.json" "$w/rr-infra.json" | jq -r '[.result, (.fail.cls // "none")] | join(" ")')" = "cancelled none" ] || fail "stopped run must be cancelled without class"
 jq '.status.conditions[0] = {status: "False", reason: "PipelineRunTimeout"}' "$w/run.json" > "$w/timeout.json"
 [ "$(run_log_entry "$w/timeout.json" "$w/denied.json" | jq -r .result)" = timeout ] || fail "timeout"
 
