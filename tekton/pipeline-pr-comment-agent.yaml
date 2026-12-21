@@ -403,7 +403,7 @@ spec:
               # once per commit; a second failure goes to a person (13 such runs ended without a push, 24 h up to 2026-12-08).
               if { [ -f /workspace/ci-fix-request ] || [ "$MODE" = ci-fix ]; } && [ ! -s /workspace/open-work.md ] && [ -s /workspace/ci-failures.md ]; then
                 source /config/empty-fix.sh
-                if ci_report_infra /workspace/ci-failures.md; then
+                if ci_report_infra /workspace/ci-failures.md || ci_report_cancelled /workspace/ci-failures.md; then
                   EF_HIST_OK=0
                   EF_HIST="$(gh api --paginate "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" --jq '.[] | select(.user.type == "Bot") | .body' 2>/dev/null)" && EF_HIST_OK=1
                   if [ "$EF_HIST_OK" = 1 ] && grep -qF "<!-- factory:ci-rerun ${PR_HEAD} -->" <<<"$EF_HIST" && empty_fix_refresh "$REPO_FULL_NAME" "$PR_HEAD" "$PR_NUMBER"; then
@@ -414,7 +414,8 @@ spec:
                   elif [ "$EF_HIST_OK" = 1 ] && grep -qF "<!-- factory:ci-rerun ${PR_HEAD} -->" <<<"$EF_HIST"; then
                     mkdir -p /workspace/out && echo "CI: infrastruktura, po ponowieniu nadal czerwone" > /workspace/out/needs-human
                     gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" \
-                      --body ":x: **No changes, reason: CI of \`${PR_HEAD:0:7}\` failed again after a re-run and every failed check looks like infrastructure, not code.** No agent was started; this pull request needs a person." || true
+                      --body ":x: **No changes, reason: CI of \`${PR_HEAD:0:7}\` failed again after a re-run and every failed check looks like infrastructure (or was cancelled, e.g. at a job time limit), not code.** This is a repeating infrastructure problem, reported as such: no agent was started and no fix attempt was used; this pull request needs a person (or a change of the CI job limit)." || true
+                    echo infra-persistent > /workspace/out/no-change-class
                     echo infra-after-rerun > /workspace/skip; exit 0
                   elif [ "$EF_HIST_OK" = 1 ] && { EMPTY_FIX_RERUN_WAIT=600 empty_fix_rerun "$REPO_FULL_NAME" "$PR_HEAD" "$PR_NUMBER"; EF_RC=$?; [ "$EF_RC" = 0 ] || [ "$EF_RC" = 3 ]; }; then
                     if [ "$EF_RC" = 3 ]; then

@@ -24,6 +24,12 @@ printf '%s\n' "### Build: cancelled (github-actions)" "https://x" "> [!NOTE]" ">
 ci_report_infra "$w/cancel.md" && fail "a cancelled section with a code error was classed as infra" || ok "cancelled note alone is not infra"
 printf '%s\n' "### Build: cancelled (github-actions)" "The job exceeded the maximum execution time of 15m0s" > "$w/cancel2.md"
 ci_report_infra "$w/cancel2.md" && ok "cancelled with a time-limit line is infra" || fail "cancelled timeout"
+printf '%s\n' "### Alembic: cancelled (github-actions)" "log" "### Bridge Platform Gate: failure (github-actions)" > "$w/c1.md"
+ci_report_cancelled "$w/c1.md" && ok "only cancelled checks (a Gate is ignored): cancelled-only report" || fail "cancelled only"
+printf '%s\n' "### Alembic: cancelled (github-actions)" "### Unit: failure (github-actions)" > "$w/c2.md"
+ci_report_cancelled "$w/c2.md" && fail "a failed check next to a cancelled one is not cancelled-only" || ok "cancelled plus a real failure is not cancelled-only"
+printf '%s\n' "### Commit statuses" "### X: cancelled (github-actions)" > "$w/c3.md"
+ci_report_cancelled "$w/c3.md" && fail "commit statuses" || ok "commit status section is not cancelled-only"
 printf '%s\n' "### Build: failure (github-actions)" "failed to register layer: no space" > "$w/pull.md"
 ci_report_infra "$w/pull.md" && ok "image layer error is infra" || fail "layer pattern"
 # empty_fix_rerun: one POST per workflow run of the failed GitHub Actions jobs
