@@ -538,6 +538,15 @@ class T(unittest.TestCase):
         # the cap of 48 at midday (25th tick): 25 calls may be used by now, none was, so up to per_tick (20)
         # today's 6 plus the run of yesterday's last 2 h ("2"); an older leftover ("1") is not judged
         self.assertEqual(sorted(calls), ["2", "a", "b", "c", "d", "e", "f"])
+        # the spread limit itself: cap 4 at the 25th tick of 48 releases ceil(4*25/48) = 3 calls
+        calls.clear()
+        S.RunLog = lambda *a, **k: L()
+        S.score_run = lambda log, e, env, run, state=None: (calls.append(e["run"]), {"v": 1, "run": e["run"], "uid": e["uid"], "status": "scored"})[1]
+        try:
+            S.main(dict(env, MAX_CALLS_DAY="4"), now=now, out=io.StringIO(), put=lambda *a: "put")
+        finally:
+            S.RunLog, S.score_run = orig, orig_sr
+        self.assertEqual(calls, ["2", "f", "e"])  # the late run of yesterday first, then the newest of today
 
     def test_late_yesterday_runs_go_first_and_are_charged_to_todays_cap(self):
         import io

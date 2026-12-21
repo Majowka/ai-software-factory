@@ -470,7 +470,7 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
             if i == 1:
                 # Score objects of yesterday's key judged today (late runs of yesterday): calls of today, charged for the whole day.
                 today_n += sum(1 for o in _fetch_entries(sl, ks)
-                               if isinstance(o, dict) and o.get("status") not in NO_CALL_STATUS and str(o.get("scored_at") or "").startswith(f"{now:%Y-%m-%d}"))
+                               if not isinstance(o, dict) or (o.get("status") not in NO_CALL_STATUS and str(o.get("scored_at") or "").startswith(f"{now:%Y-%m-%d}")))
             if i == 0:
                 # By the day of `finished` (the key's day), a close bound of the judge calls of today. Only objects of a judged run count:
                 # no_transcript / no_activity cost no call (2026-12-20: 151 of them used up the cap of 150 and every later tick skipped all runs).
