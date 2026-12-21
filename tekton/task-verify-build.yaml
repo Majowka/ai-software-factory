@@ -762,6 +762,7 @@ spec:
               if [ "$verdict" -ne 3 ]; then review_done=1; fi
               if { [ "$verdict" -eq 1 ] || [ "$verdict" -eq 2 ]; } && [ "$review_fixes" -lt "$SELF_REVIEW_FIX_ROUNDS" ] && [ "$(date +%s)" -lt "$deadline" ] && [ ! -s "$OUT/agent-denied" ]; then
                 review_fixes=$((review_fixes + 1))
+                echo "$review_fixes" > "$OUT/self-review-fixes"  # read by the empty ci-fix reply, also when the build ends red
                 echo "=== Self-review asks for changes, asking the agent to fix them (round ${review_fixes}/${SELF_REVIEW_FIX_ROUNDS}) ==="
                 PROMPT="A reviewer checked your change in this repository and found problems. Fix them in the code and tests; the build must still pass: ${cmd}$(git_note)
 
@@ -892,6 +893,7 @@ spec:
             self_review_finish; rv=$?
             if { [ "$rv" -eq 1 ] || [ "$rv" -eq 2 ]; } && [ "$review_fixes" -lt "$SELF_REVIEW_FIX_ROUNDS" ]; then
               review_fixes=$((review_fixes + 1))
+              echo "$review_fixes" > "$OUT/self-review-fixes"
               review_note="
 
         A reviewer also checked the change (the review ran next to the build) and found problems. Fix them in the same go (the limits of tool calls and time above cover both); if a remark is wrong, leave the code as it is and say why in one line in .agent-review-reply.md. Do not delete or weaken tests.
