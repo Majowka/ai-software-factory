@@ -406,7 +406,12 @@ spec:
                 if ci_report_infra /workspace/ci-failures.md; then
                   EF_HIST_OK=0
                   EF_HIST="$(gh api --paginate "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" --jq '.[] | select(.user.type == "Bot") | .body' 2>/dev/null)" && EF_HIST_OK=1
-                  if [ "$EF_HIST_OK" = 1 ] && grep -qF "<!-- factory:ci-rerun ${PR_HEAD} -->" <<<"$EF_HIST"; then
+                  if [ "$EF_HIST_OK" = 1 ] && grep -qF "<!-- factory:ci-rerun ${PR_HEAD} -->" <<<"$EF_HIST" && empty_fix_refresh "$REPO_FULL_NAME" "$PR_HEAD" "$PR_NUMBER"; then
+                    # Re-run already made and still red, but the base moved after the red: the branch was updated, a person is not asked
+                    gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" \
+                      --body ":information_source: **No changes, reason: the base branch moved after the red CI of \`${PR_HEAD:0:7}\`.** The branch was updated with the base through GitHub and CI runs again on the new commit. No agent was started." || true
+                    echo infra-refreshed > /workspace/skip; exit 0
+                  elif [ "$EF_HIST_OK" = 1 ] && grep -qF "<!-- factory:ci-rerun ${PR_HEAD} -->" <<<"$EF_HIST"; then
                     mkdir -p /workspace/out && echo "CI: infrastruktura, po ponowieniu nadal czerwone" > /workspace/out/needs-human
                     gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" \
                       --body ":x: **No changes, reason: CI of \`${PR_HEAD:0:7}\` failed again after a re-run and every failed check looks like infrastructure, not code.** No agent was started; this pull request needs a person." || true
@@ -1261,6 +1266,13 @@ spec:
                   # The once-per-commit limit needs the comment history: an unreadable one is not "no re-run yet"
                   if ! EF_HIST="$(gh api --paginate "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" --jq '.[] | select(.user.type == "Bot") | .body' 2>/dev/null)"; then
                     EF_CLASS=code; EF_WHY="the comment history could not be read, so the once-per-commit limit of the CI re-run cannot be checked"
+                  elif grep -qF "<!-- factory:ci-rerun ${START_SHA} -->" <<<"$EF_HIST" && empty_fix_refresh "$REPO_FULL_NAME" "$START_SHA" "$PR_NUMBER"; then
+                    # Re-run already made and still red, but the base moved after the red: the branch was updated, a person is not asked
+                    EF_TAG=infra-refreshed
+                    ( source /config/run-note.sh && run_note no-change "CI: branch updated with the moved base" ) || true
+                    { printf ':information_source: **No changes, reason: the base branch moved after the red CI of `%s`.** The branch was updated with the base through GitHub and CI runs again on the new commit.\n\n' "${START_SHA:0:7}"
+                      cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.ef.md
+                    mv /workspace/out/summary.ef.md /workspace/out/summary.md
                   elif grep -qF "<!-- factory:ci-rerun ${START_SHA} -->" <<<"$EF_HIST"; then
                     EF_CLASS=code; EF_TAG=infra-persistent; EF_WHY="CI failed again after a re-run of the jobs, so it is not only flaky infrastructure"
                   elif { empty_fix_rerun "$REPO_FULL_NAME" "$START_SHA" "$PR_NUMBER"; EF_RERUN_RC=$?; [ "$EF_RERUN_RC" = 0 ] || [ "$EF_RERUN_RC" = 3 ]; }; then

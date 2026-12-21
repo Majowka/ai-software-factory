@@ -110,4 +110,7 @@ STUB
 : > "$w/posts"
 rc=0; PATH="$w/bin:$PATH" POSTS="$w/posts" CI_CONFIG_DIR="$w/cfg" empty_fix_rerun o/r abc 77 2>/dev/null || rc=$?
 [ "$rc" = 3 ] && grep -q update-branch "$w/posts" && ok "a cancel-ok check finishing later does not hide the stale base" || fail "cancel-ok: rc=$rc $(cat "$w/posts")"
+# empty_fix_refresh alone (used after a re-run was already made)
+: > "$w/posts"
+PATH="$w/bin:$PATH" POSTS="$w/posts" CI_CONFIG_DIR="$w/cfg" empty_fix_refresh o/r abc 77 2>/dev/null && grep -q 'pulls/77/update-branch' "$w/posts" && ok "empty_fix_refresh updates a stale branch without a re-run" || fail "refresh alone: $(cat "$w/posts")"
 echo "all empty-fix tests passed"
