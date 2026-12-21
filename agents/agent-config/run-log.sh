@@ -61,7 +61,7 @@ run_log_entry() {
        elif any($agents[]?; ((.fallback // "") | test("limit")) or ((.transient // "") | IN("quota", "rate-limit")) or ((.rc // 0) == 75)) and $c.status != "True" then "limit"
        # Only the finally task record-run never started (secret cache timeout) and no earlier class applies: infrastructure too (mm 2026-12-21)
        elif $rrstart and $c.status == "False" then "infra"
-       elif $c.status == "False" and (($c.reason // "") | test("Cancel|Stopped") | not) then "other"
+       elif $c.status == "False" and (($c.reason // "") | test("Cancel|Stopped") | not) and ((.spec.status // "") | test("Cancel") | not) then "other"
        else "" end) as $cls
     | (($sum.gate // "") | if test("^[a-z0-9][a-z0-9._-]{0,39}$") then . else "" end) as $gate
     | ([$items[] | select(ptask != "record-run" and ptask != "authorize") | .status.steps[]?.imageID // empty
@@ -110,6 +110,9 @@ run_log_entry() {
           if $c.status == "True" then (if $sum.awaiting_go then "awaiting_go" elif $sum.skipped then "skipped" else "succeeded" end)
           elif ($c.reason // "") == "PipelineRunTimeout" then "timeout"
           elif ($c.reason // "") | test("Cancel|Stopped") then "cancelled"
+          # Cancelled on purpose (dispatcher: superseded by a newer review, spec.status CancelledRunFinally), then the finally record-run
+          # ran out of time and the PipelineRun ended Failed: still cancelled, not failed/other (asf#761, 2026-12-21)
+          elif (.spec.status // "") | test("Cancel") then "cancelled"
           elif ([$items[] | select(ptask == "authorize") | .status.conditions[0].status] == ["False"]) and ($evicted or $oomk or $podstart | not) then "unauthorized"
           else "failed" end),
         reason: $c.reason,
