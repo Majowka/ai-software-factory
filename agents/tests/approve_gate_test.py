@@ -820,6 +820,13 @@ class ChecksTest(unittest.TestCase):
         ok, why = self.verdict()
         self.assertFalse(ok); self.assertNotIn("still running", why)  # a finished red check ends the wait
 
+    def test_red_wins_over_running_in_any_order(self):
+        pending = run("kustomize"); pending["status"], pending["conclusion"] = "in_progress", None
+        for runs in ([pending, run("tests", "failure")], [run("tests", "failure"), pending]):
+            Fake.runs = runs
+            ok, why = self.verdict()
+            self.assertFalse(ok); self.assertNotIn("still running", why)
+
     def test_unfinished_non_required_actions_run_blocks(self):
         os.environ["REVIEW_REQUIRED_CHECKS"] = "o/r:tests"
         Fake.rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "tests", "integration_id": 15368}]}}]

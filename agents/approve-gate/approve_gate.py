@@ -627,6 +627,10 @@ def checks_verdict(repo, head, base_ref="", strict=False):
         if k not in latest or (c.get("started_at") or "") >= (latest[k].get("started_at") or ""):
             latest[k] = c
     req = required_checks(repo)
+    # A finished failing check wins over a running one, whatever the order of the API (the caller waits only on "still running").
+    for c in latest.values():
+        if c.get("status") == "completed" and c.get("conclusion") not in ("success", "neutral", "skipped"):
+            return False, f"check {c.get('name')} is not green"
     for c in latest.values():
         # With required contexts the merge itself waits for them (ruleset); a slow THIRD-PARTY check (a bot reviewer, another
         # app) that has not finished yet must not decide the approval. Unfinished GitHub Actions runs (required or not) and
@@ -635,8 +639,6 @@ def checks_verdict(repo, head, base_ref="", strict=False):
             continue
         if c.get("status") != "completed":
             return False, f"check {c.get('name')} is {PENDING_WORD}"  # the caller may wait and ask again
-        if c.get("conclusion") not in ("success", "neutral", "skipped"):
-            return False, f"check {c.get('name')} is not green"
     st = json.loads(gh("api", f"repos/{repo}/commits/{head}/status").stdout)
     if st.get("statuses") and st.get("state") != "success":
         return False, "the combined commit status is not success"
