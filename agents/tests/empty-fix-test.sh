@@ -24,6 +24,18 @@ printf '%s\n' "### Build: cancelled (github-actions)" "https://x" "> [!NOTE]" ">
 ci_report_infra "$w/cancel.md" && fail "a cancelled section with a code error was classed as infra" || ok "cancelled note alone is not infra"
 printf '%s\n' "### Build: cancelled (github-actions)" "The job exceeded the maximum execution time of 15m0s" > "$w/cancel2.md"
 ci_report_infra "$w/cancel2.md" && ok "cancelled with a time-limit line is infra" || fail "cancelled timeout"
+cc() { printf 'report\n' > "$w/k.md"; printf "$1" > "$w/k.checks"; ci_report_cancelled "$w/k.md"; }
+cc 'cancelled\tAlembic\nfailure\tBridge Platform Gate\n' && ok "only cancelled checks (a Gate is ignored): cancelled-only" || fail "cancelled only"
+cc 'cancelled\tAlembic\nfailure\tUnit\n' && fail "a failed check next to a cancelled one" || ok "cancelled plus a real failure is not cancelled-only"
+cc 'cancelled\tX\nstatus\t-\n' && fail "commit status" || ok "a failed commit status is not cancelled-only"
+cc '' && fail "empty inventory" || ok "empty inventory is not cancelled-only"
+cc 'failure\tBridge Platform Gate\n' && fail "only a Gate" || ok "only an aggregate Gate is not cancelled-only"
+# a report cut at max bytes or with a log line that looks like a check header does not matter: the inventory decides
+printf '### Alembic: cancelled (x)\n### Test results\n' > "$w/k.md"; printf 'cancelled\tAlembic\n' > "$w/k.checks"
+ci_report_cancelled "$w/k.md" && ok "a log heading '### Test results' does not break the classification" || fail "log heading"
+printf '### Alembic: cancelled (x)\n' > "$w/k.md"; printf 'cancelled\tAlembic\nfailure\tUnit\n' > "$w/k.checks"
+ci_report_cancelled "$w/k.md" && fail "truncated report" || ok "a failure cut off from the report text still counts (inventory)"
+rm -f "$w/k.checks"; ci_report_cancelled "$w/k.md" && fail "no inventory" || ok "no inventory file: not cancelled-only (fails closed)"
 printf '%s\n' "### Build: failure (github-actions)" "failed to register layer: no space" > "$w/pull.md"
 ci_report_infra "$w/pull.md" && ok "image layer error is infra" || fail "layer pattern"
 # empty_fix_rerun: one POST per workflow run of the failed GitHub Actions jobs

@@ -13,6 +13,17 @@ ci_report_infra() {
     n > 0 && (/Known problem of the repository CI/ || tolower($0) ~ tolower(re)) { ok = 1 }
     END { flush(); exit (n > 0 && !bad) ? 0 : 1 }' "$1"
 }
+# ci_report_cancelled <ci-failures file>: exit 0 when every failed check in the report (an aggregate "... Gate" only repeats the jobs it
+# waits for) was cancelled: a job that hit its time limit or was cancelled by GitHub (mm#8278: the alembic job at its 10 min limit, twice).
+# The jobs are run again once per commit without an agent; a second cancellation is reported as a repeating infrastructure problem.
+ci_report_cancelled() {
+  local c="${1%.md}.checks"
+  [ -s "$1" ] && [ -s "$c" ] || return 1
+  awk -F'\t' '$1 == "status" { bad = 1; next }
+       $2 ~ / Gate$/ && $2 !~ /^Maintainer Review/ { next }
+       { n++; if ($1 != "cancelled") bad = 1 }
+       END { exit (n > 0 && !bad) ? 0 : 1 }' "$c"
+}
 # ci_report_gate <ci-failures file>: exit 0 when every failed check is the "Maintainer Review & Assignee Gate" (it needs a person
 # to assign the issue, no code change helps) and nothing else failed.
 ci_report_gate() {

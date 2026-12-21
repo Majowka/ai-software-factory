@@ -61,6 +61,10 @@ failed="$(printf '%s' "$runs" | jq -c --arg ok "$cancel_ok" "$CI_LATEST""[$CI_FA
 # leaves the report empty; the approval re-reads the statuses itself and then says why it does not approve
 if statuses="$(gh api "repos/${repo}/commits/${sha}/status" --jq '.statuses[] | select(.state == "failure" or .state == "error") | "- **\(.context)**: \(.state), \(.description // "") \(.target_url // "")"' 2>&1)"; then :
 else echo "Cannot read the commit statuses of ${sha} (GitHub App needs Commit statuses: read): $(printf '%s' "$statuses" | head -c 200)" >&2; statuses=""; fi
+# Machine-readable inventory of what is red, written BEFORE the report is cut at max_bytes (<report without .md>.checks): one "conclusion<TAB>name"
+# line per failed check and a "status<TAB>-" line when a commit status failed. empty-fix.sh classifies from this file, never from the report text
+# (a long log can cut the report, and a log line can look like a check header).
+{ [ -z "$failed" ] || printf '%s\n' "$failed" | jq -r '[.conclusion, .name] | @tsv'; [ -z "$statuses" ] || printf 'status\t-\n'; } > "${out%.md}.checks" 2>/dev/null || : > "${out%.md}.checks"
 [ -n "$failed" ] || [ -n "$statuses" ] || exit 0
 {
   printf 'Failed checks of commit %s:\n' "$sha"
