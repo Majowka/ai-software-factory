@@ -648,6 +648,17 @@ reset_seconds() {
 # shows it. A used-up quota there (OpenCode Go: "weekly usage limit reached. It will reset in 3 days 15 hours") stops
 # the engine at once and writes `quota <seconds until the reset>`; a rate-limit line with nothing else moving for
 # AGENT_RATE_QUIET_SECONDS (180) writes `rate-limit <Retry-After seconds>` (0 when unknown).
+# free_block_until PREV_UNTIL NOW: the end of a new block of an OpenCode Free egress IP that was just refused. PREV_UNTIL is the end of the IP's
+# previous block (0: none). A refusal within FREE_BACKOFF_WINDOW (7200 s) after it is a failed probe: the block doubles (FREE_BLOCK_SECONDS 3600 x 2^step,
+# step 0-3, kept in the epoch's last four bits as 12 + step, which an older, unmarked block rarely has); a refusal after a longer quiet spell starts at step 0.
+free_block_until() {
+  local prev="${1:-0}" now="$2" step=0 base="${FREE_BLOCK_SECONDS:-3600}" win="${FREE_BACKOFF_WINDOW:-7200}"
+  [[ "$prev" =~ ^[0-9]+$ ]] || prev=0
+  if [ "$prev" -gt 0 ] && [ "$now" -ge "$prev" ] && [ $(( now - prev )) -le "$win" ]; then
+    [ $(( prev % 16 )) -ge 12 ] && step=$(( prev % 16 - 12 + 1 )); [ "$step" -le 3 ] || step=3
+  fi
+  echo $(( ((now + base * (1 << step)) / 16) * 16 + 12 + step ))
+}
 stall_flag="$(mktemp)"; rm -f "$stall_flag"; stall_pid=""
 # OpenCode's log directory outlives the call (an earlier step, e.g. the free model that hit its limit, wrote to it, and a
 # file can be appended to again), so the guard must read only what this call wrote: oc_log_mark records every log file's
@@ -840,7 +851,10 @@ run_opencode() { # $1: note for the header
     # even when the provider's error includes a longer reset time; the next PipelineRun is assigned another available IP.
     probe="${LLM_QUOTA_PROBE_SECONDS:-3600}"
     if [ "$key" = opencode-free ]; then
-      until_ts=$(( $(date +%s) + 3600 ))
+      # Backoff (2026-12-21: free refused every call within 10-24 s for 9+ hours; each hourly probe of each IP cost a step its time and a fallback):
+      # a call right after the IP's previous block ended (a failed probe) doubles the block, 1 h -> 2 h -> 4 h -> 8 h; a quiet spell resets it.
+      # The step is kept in the last bits of the until (no extra state; seconds of a reset do not matter).
+      until_ts="$(free_block_until "${until_ts:-0}" "$(date +%s)")"
     else
       [ "$retry_after" -gt 0 ] && probe="$retry_after"
       until_ts=$(( $(date +%s) + probe ))
