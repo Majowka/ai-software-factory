@@ -1304,6 +1304,12 @@ spec:
                   code) EF_NH="CI: brak zmian, błąd kodu"
                        [ -n "$EF_WHY" ] || EF_WHY="a failure of the code that the agent could not fix" ;;
                 esac
+                # A self-review fix round can undo the agent's change (mm#8861, 2026-12-21: the agent changed the test, the review took the
+                # task text "CI is red on purpose" as an order to leave it, the fix round reverted the edit). The agent's summary below then
+                # describes a change that is not in the branch: say so, or the reply contradicts itself.
+                if [ "$EF_CLASS" = code ] && [ -s /workspace/out/self-review-fixes ]; then
+                  EF_WHY="${EF_WHY%.}. The self-review of this run asked for changes and its fix round left the branch unchanged: the agent's summary below may describe an edit that was reverted, so read the self-review remarks (the cause may be the task text, not the code)"
+                fi
                 # The dependency guard (out/dep-hold) already holds the run with its own reason and header (below): not overwritten
                 # The class goes to the run log (no_change_class), so the "ended without a push" metric can tell a failure of the PR from one it cannot fix
                 mkdir -p /workspace/out && echo "${EF_TAG:-$EF_CLASS}" > /workspace/out/no-change-class
