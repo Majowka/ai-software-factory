@@ -174,9 +174,17 @@ spec:
             # Fail-open on any error.
             check_opencode_usage() {
               local st
+              # Stale numbers must not look current: cleared before every attempt (no key, no answer, bad JSON)
+              go_pct=""; rm -f /tmp/usage.json
               [ -n "${OPENCODE_API_KEY:-}" ] || return 0
               curl_bearer "${OPENCODE_API_KEY}" -sf --max-time 15 -o /tmp/usage.json \
-                "${OPENCODE_USAGE_URL:-https://opencode.ai/zen/go/v1/usage}" || { echo "OpenCode usage endpoint did not answer" >&2; return 0; }
+                "${OPENCODE_USAGE_URL:-https://opencode.ai/zen/go/v1/usage}" || { echo "OpenCode usage endpoint did not answer" >&2; rm -f /tmp/usage.json; return 0; }
+              # Gauge for Grafana/alerts: one line per window every poll (also while all are ok) and the same numbers in the heartbeat
+              # (go_<window>_pct), so an alert can see "window barely used while runs wait" in one Loki line. Before the gate
+              # computation below, so a window without resetsAt cannot hide it.
+              jq -r '.usage | to_entries[] | "run-dispatcher engine-usage engine=go window=" + .key + " percent=" + (.value.percent | tostring)
+                + " status=" + (.value.status | tostring) + " resets_at=" + (.value.resetsAt // "unknown" | tostring)' /tmp/usage.json 2>/dev/null || true
+              go_pct="$(jq -r '[.usage | to_entries[] | "go_" + .key + "_pct=" + (.value.percent | floor | tostring)] | join(" ")' /tmp/usage.json 2>/dev/null)" || go_pct=""
               st="$(jq -r '[.usage | to_entries[] | select(.value.status != "ok")]
                 | if length == 0 then "0 all windows ok" else (map(.value.resetsAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) | max | floor | tostring)
                   + " usage endpoint: " + (map(.key + " " + (.value.percent | tostring) + "% " + .value.status) | join(", ")) end' /tmp/usage.json 2>/dev/null)" || return 0
@@ -193,17 +201,19 @@ spec:
                 print p, NR, $0 }' | sort -n -k1,1 -k2,2 | cut -d' ' -f3-
             }
             echo "run-dispatcher: at most ${MAX_ACTIVE} active runs, FIFO"
-            last=""; round=0; gate=""; usage_at=0
+            last=""; round=0; gate=""; usage_at=0; go_pct=""; reviews=0
             while :; do
               sleep "$POLL_SECONDS"
               round=$((round + 1))
               # Liveness (livenessProbe below) and one heartbeat line per HEARTBEAT_SECONDS, whatever the round below ends
               # with (GitHub or API errors, closed gate): alerts read it from Loki (infrastructure grafana/alerting/rules.yaml).
+              # active = every started, unfinished run: implement/fix runs (impl, at most MAX_ACTIVE) plus reviews in their own lane
+              # (reviews, at most REVIEW_LANE more), so active <= max + review_lane is by design, not an overrun.
               # startable = waiting minus runs held behind their task or waiting for it; llm_gated = 1 only while NO engine can take a run (llm_cap 0); llm_fallback = 1 while the default engine is used up and the fallback works. Was: an engine is blocked.
               date +%s > /tmp/dispatch-alive
               if [ $(( $(date +%s) - ${hb_at:-0} )) -ge "${HEARTBEAT_SECONDS:-60}" ]; then
                 hb_at="$(date +%s)"
-                echo "run-dispatcher heartbeat active=${active:-0} max=${MAX_ACTIVE} waiting=${waiting:-0} startable=$(( ${waiting:-0} - ${held:-0} - ${mapwait:-0} )) oldest_waiting_s=${oldest_waiting:-0} gate=${gate:-none} llm_gated=$([ "${llm_cap:-}" = 0 ] && echo 1 || echo 0) llm_fallback=$([ -n "${llm_why:-}" ] && [ "${llm_cap:-}" != 0 ] && echo 1 || echo 0) round=${round}"
+                echo "run-dispatcher heartbeat active=${active:-0} max=${MAX_ACTIVE} waiting=${waiting:-0} startable=$(( ${waiting:-0} - ${held:-0} - ${mapwait:-0} )) oldest_waiting_s=${oldest_waiting:-0} impl=$(( ${active:-0} - ${reviews:-0} )) reviews=${reviews:-0} review_lane=${REVIEW_LANE:-0} ${go_pct:-} gate=${gate:-none} llm_gated=$([ "${llm_cap:-}" = 0 ] && echo 1 || echo 0) llm_fallback=$([ -n "${llm_why:-}" ] && [ "${llm_cap:-}" != 0 ] && echo 1 || echo 0) round=${round}"
               fi
               if [ $(( $(date +%s) - usage_at )) -ge "${USAGE_POLL_SECONDS:-300}" ]; then usage_at="$(date +%s)"; check_opencode_usage; fi
               # A run deleted for the egress re-creation whose creation failed (API down): created again here (file written below), until it exists
