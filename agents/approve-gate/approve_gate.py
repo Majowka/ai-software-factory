@@ -627,10 +627,14 @@ def checks_verdict(repo, head, base_ref="", strict=False):
         if k not in latest or (c.get("started_at") or "") >= (latest[k].get("started_at") or ""):
             latest[k] = c
     req = required_checks(repo)
-    # A finished failing check wins over a running one, whatever the order of the API (the caller waits only on "still running").
+    # A finished failing check or a failed commit status wins over a running check, whatever the order of the API (the caller
+    # waits only on "still running").
     for c in latest.values():
         if c.get("status") == "completed" and c.get("conclusion") not in ("success", "neutral", "skipped"):
             return False, f"check {c.get('name')} is not green"
+    st = json.loads(gh("api", f"repos/{repo}/commits/{head}/status").stdout)
+    if st.get("statuses") and st.get("state") in ("failure", "error"):
+        return False, "the combined commit status is not success"
     for c in latest.values():
         # With required contexts the merge itself waits for them (ruleset); a slow THIRD-PARTY check (a bot reviewer, another
         # app) that has not finished yet must not decide the approval. Unfinished GitHub Actions runs (required or not) and
@@ -639,7 +643,6 @@ def checks_verdict(repo, head, base_ref="", strict=False):
             continue
         if c.get("status") != "completed":
             return False, f"check {c.get('name')} is {PENDING_WORD}"  # the caller may wait and ask again
-    st = json.loads(gh("api", f"repos/{repo}/commits/{head}/status").stdout)
     if st.get("statuses") and st.get("state") != "success":
         return False, "the combined commit status is not success"
     ok_runs = [c for c in latest.values() if c.get("conclusion") == "success"]
@@ -923,6 +926,8 @@ def main():
     pi.add_argument("--clone", required=True); pi.add_argument("--base-sha", required=True); pi.add_argument("--head-sha", required=True)
     ck = sub.add_parser("checks")  # exit 0 = the checks of the commit allow an approval, 1 = not (reason on stdout)
     ck.add_argument("--repo", required=True); ck.add_argument("--head-sha", required=True); ck.add_argument("--base-ref", default="")
+    th = sub.add_parser("threads")  # exit 0 = every review thread of the pull request is resolved
+    th.add_argument("--repo", required=True); th.add_argument("--pr", required=True)
     d = sub.add_parser("advice")
     d.add_argument("--gate", required=True); d.add_argument("--review-json", required=True)
     d.add_argument("--findings", required=True); d.add_argument("--repo", required=True)
@@ -952,6 +957,11 @@ def main():
             ok, reason = False, f"could not read the checks: {e}"
         print(reason or "all green")
         return 0 if ok else 1
+    if a.cmd == "threads":
+        try:
+            return 0 if threads_resolved(a.repo, a.pr) else 1
+        except Exception:  # fail-closed
+            return 1
     if a.cmd == "patchid":
         try:
             print(change_ids(a.clone, a.base_sha, a.head_sha)[0])

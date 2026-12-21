@@ -452,6 +452,8 @@ check "class A, a successful Actions check -> APPROVE" '[ "$(jq -r .event "$FIX"
 cat > "$tmp/gate-wait.py" <<PYEOF
 import os, subprocess, sys
 real = "$repo_root/agents/approve-gate/approve_gate.py"
+if len(sys.argv) > 1 and sys.argv[1] == "threads":
+    sys.exit(int(os.environ.get("GATE_THREADS_RC", "0")))
 if len(sys.argv) > 1 and sys.argv[1] == "checks":
     cnt = os.environ["GATE_COUNT_FILE"]
     n = int(open(cnt).read() or 0) + 1 if os.path.exists(cnt) else 1
@@ -466,13 +468,17 @@ PYEOF
 wait_case() { # name, mode, running_times, wait, poll
   cls_a "$1" "$RUN_OK"; echo '{"verdict": "approve", "findings": [], "checked": ["docs/archive/a.md"], "advice": {"opinion": "raczej tak", "reason": "small"}}' > "$w/out/review.json"
   rm -f "$FIX/gate-count"
-  APPROVE_GATE="$tmp/gate-wait.py" GATE_COUNT_FILE="$FIX/gate-count" GATE_STUB_MODE="$2" GATE_RUNNING_TIMES="$3" REVIEW_CHECKS_WAIT="$4" REVIEW_CHECKS_POLL="$5" publish comment; }
+  APPROVE_GATE="$tmp/gate-wait.py" GATE_THREADS_RC="${6:-0}" GATE_COUNT_FILE="$FIX/gate-count" GATE_STUB_MODE="$2" GATE_RUNNING_TIMES="$3" REVIEW_CHECKS_WAIT="$4" REVIEW_CHECKS_POLL="$5" publish comment; }
 wait_case wait-ok "" 2 10 1
 check "wait: a check still running twice, then green -> APPROVE after 3 asks" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = APPROVE ] && [ "$(cat "$FIX/gate-count")" = 3 ]'
+wait_case wait-threads "" 1 10 1 1
+check "wait: green after a wait but threads were opened meanwhile -> COMMENT" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ] && grep -q "unresolved review threads (opened while waiting" "$FIX/out.log"'
+wait_case wait-nowait-threads "" 0 10 1 1
+check "no wait needed: the thread check is not asked (APPROVE as before)" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = APPROVE ]'
 wait_case wait-red red 0 10 1
 check "wait: a finished red check ends the wait at once -> COMMENT after 1 ask" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ] && [ "$(cat "$FIX/gate-count")" = 1 ]'
 wait_case wait-timeout running 0 2 1
-check "wait: still running until the limit -> COMMENT, asked 3 times (0 s, 1 s, 2 s)" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ] && [ "$(cat "$FIX/gate-count")" = 3 ]'
+check "wait: still running until the limit -> COMMENT after 2 to 4 asks (the limit is elapsed time)" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ] && [ "$(cat "$FIX/gate-count")" -ge 2 ] && [ "$(cat "$FIX/gate-count")" -le 4 ]'
 cls_a classa-zero '{"check_runs": []}'; publish comment
 check "class A, no check at all -> COMMENT, reason logged" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ]'
 # REVIEW_REQUIRED_CHECKS of review.env reaches the gate: the required context must be a GitHub Actions run (and the rules must

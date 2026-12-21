@@ -827,6 +827,18 @@ class ChecksTest(unittest.TestCase):
             ok, why = self.verdict()
             self.assertFalse(ok); self.assertNotIn("still running", why)
 
+    def test_failed_status_wins_over_running_check(self):
+        pending = run("kustomize"); pending["status"], pending["conclusion"] = "in_progress", None
+        Fake.runs = [pending]
+        Fake.status = {"state": "failure", "statuses": [{"context": "x"}]}
+        ok, why = self.verdict()
+        self.assertFalse(ok); self.assertNotIn("still running", why)
+
+    def test_check_named_still_running_is_not_pending(self):
+        Fake.runs = [run("still running", "failure")]
+        ok, why = self.verdict()
+        self.assertFalse(ok); self.assertFalse(why.startswith("check ") and why.endswith(" is still running"))
+
     def test_unfinished_non_required_actions_run_blocks(self):
         os.environ["REVIEW_REQUIRED_CHECKS"] = "o/r:tests"
         Fake.rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "tests", "integration_id": 15368}]}}]

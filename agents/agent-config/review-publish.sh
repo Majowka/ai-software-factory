@@ -307,13 +307,23 @@ elif [ "$VERDICT" = "approve" ] && [ "$MAJORS" -eq 0 ] && [ "$APPROVE_OK" = true
   # The review is faster than CI: a check that is still running (or a required one not started yet) is waited for, up to
   # REVIEW_CHECKS_WAIT seconds (0 = do not wait), asking again every REVIEW_CHECKS_POLL seconds. A finished red check ends it at once.
   checks_waited=0
+  case "${REVIEW_CHECKS_WAIT:-480}" in ''|*[!0-9]*) checks_wait_max=480 ;; *) checks_wait_max="${REVIEW_CHECKS_WAIT:-480}" ;; esac
+  case "${REVIEW_CHECKS_POLL:-20}" in ''|*[!0-9]*|0) checks_poll=20 ;; *) checks_poll="${REVIEW_CHECKS_POLL:-20}" ;; esac
+  checks_t0=$SECONDS
   while :; do
     checks_rc=0; checks_why="$(python3 "$APPROVE_GATE" checks --repo "$REPO_FULL_NAME" --head-sha "$HEAD" --base-ref "$BASE_REF")" || checks_rc=$?
     [ "$checks_rc" -ne 0 ] || break
-    case "$checks_why" in *"still running"*|*"without a successful GitHub Actions run"*) ;; *) break ;; esac
-    [ "$checks_waited" -lt "${REVIEW_CHECKS_WAIT:-480}" ] || break
-    sleep "${REVIEW_CHECKS_POLL:-20}"; checks_waited=$((checks_waited + ${REVIEW_CHECKS_POLL:-20}))
+    # exactly the two reasons of approve_gate.py that mean "not yet" (a check named like one of them ends in "is not green")
+    case "$checks_why" in "check "*" is still running"|"required check(s) without a successful GitHub Actions run"*) ;; *) break ;; esac
+    checks_left=$((checks_wait_max - (SECONDS - checks_t0)))
+    [ "$checks_left" -gt 0 ] || break
+    [ "$checks_poll" -le "$checks_left" ] && sleep "$checks_poll" || sleep "$checks_left"
+    checks_waited=$((SECONDS - checks_t0))
   done
+  # An approval decided after a wait: another review may have opened threads on this head meanwhile, so ask again for them
+  if [ "$checks_rc" -eq 0 ] && [ "$checks_waited" -gt 0 ] && ! python3 "$APPROVE_GATE" threads --repo "$REPO_FULL_NAME" --pr "$PR_NUMBER"; then
+    checks_rc=1; checks_why="there are unresolved review threads (opened while waiting for the checks)"
+  fi
   if [ "$checks_rc" -eq 0 ]; then
     EVENT=APPROVE
   else
