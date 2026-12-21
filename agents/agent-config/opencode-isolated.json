@@ -12,6 +12,19 @@
     "lsp": "allow",
     "webfetch": "deny",
     "external_directory": "allow",
+    "read": {
+      "*": "allow",
+      "*.env": "deny",
+      "*.env.*": "deny",
+      ".env": "deny",
+      "**/.env": "deny",
+      ".env.*": "deny",
+      "**/.env.*": "deny",
+      "*.env.example": "allow",
+      "*.env.sample": "allow",
+      "agents/agent-config/review.env": "allow",
+      "**/agents/agent-config/review.env": "allow"
+    },
     "bash": {
       "*": "allow",
       "git commit*": "deny",

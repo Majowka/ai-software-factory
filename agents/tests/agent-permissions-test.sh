@@ -639,3 +639,18 @@ printf -- '- [ ] cmd/main.go:Run lines 1-20\n' > "$w/plan.md"
 [ -z "$(pg q1 "$w/repo2/cmd/main.go" Read 1 read)" ] || { echo "FAIL: cmd/main.go is named by the plan" >&2; exit 1; }
 [ "$(pg q2 "$w/repo2/main.go" Read 1 read | jq -r '.hookSpecificOutput.permissionDecision')" = deny ] || { echo "FAIL: main.go matched cmd/main.go by substring" >&2; exit 1; }
 echo "ok: Read guard decides LSP first and records only allowed reads; the plan exemption is anchored"
+# OpenCode asks for *.env reads by default; a headless run auto-rejects the ask and the session ends (asf#766 review, 2026-12-21).
+# Explicit rules, last match wins: only the factory's own agents/agent-config/review.env are readable, any other *.env / .env is denied
+# (a denial is an error for the model, the session goes on; .env files of a reviewed repo may hold secrets and free engines send content out)
+python3 - "$(dirname "$0")/../agent-config" <<'PY'
+import json, sys, os
+for f in ("opencode.json", "opencode-isolated.json"):
+    r = json.load(open(os.path.join(sys.argv[1], f)))["permission"]["read"]
+    keys = list(r)
+    assert r.get("*") == "allow", f
+    for k in ("*.env", "*.env.*", ".env", "**/.env"):
+        assert r.get(k) == "deny", f + ": " + k + " must be denied"
+    for k in ("agents/agent-config/review.env", "**/agents/agent-config/review.env"):
+        assert r.get(k) == "allow" and keys.index(k) > keys.index("*.env"), f + ": " + k + " allow must come after the *.env deny"
+print("ok: opencode read permission is explicit: only agents/agent-config/review.env readable, other .env denied (no interactive ask)")
+PY
