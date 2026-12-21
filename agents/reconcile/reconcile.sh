@@ -132,6 +132,8 @@ reduce_runs='.items[] | select(((.spec.params // []) | any(.name == "mode" and .
      created: .metadata.creationTimestamp, rv: .metadata.resourceVersion,
      requested: (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp), pending: (.spec.status == "PipelineRunPending"),
      not_before: ((.metadata.annotations["ai-factory/not-before"] // "") | fromdateiso8601? // 0),
+     pipe: (.spec.pipelineRef.name // ""), folded: ((.metadata.annotations["ai-factory/folded-request"] // "") != ""),
+     webhook: (.spec.pipelineRef.name == "issue-agent" and ((($p["started-by"] // "webhook")) == "webhook")),
      cancelling: ((.spec.status // "") | startswith("Cancelled")), reconciled: (.metadata.annotations["ai-factory/reconciled"] // null),
      quota: (.metadata.labels["ai-factory/failure-class"] == "quota"),
      done: .status.completionTime, failed: (((.status.conditions // [])[0].status // "") == "False")}'
@@ -164,17 +166,20 @@ task_keys() {
 }
 
 # task_state KEY: prints "open", "closed <closed_at>" or nothing on an error. The answer is cached with its ETag
-# (cache file: ETag, state, kind issue|pr).
+# (cache file: ETag, state, kind issue|pr, parked|- : the issue carries the opt-out `no-auto-dispatch`).
 task_state() {
   local key="$1" repo="${1%#*}" number="${1##*#}" file etag code
   file="$STATE/cache/$(printf '%s' "$key" | tr '/#' '__')"
   etag="$(sed -n 1p "$file" 2>/dev/null)"
+  # A cache written before the fourth field (parked|-) existed is a miss: a 304 would never repair it (hot reload keeps the cache)
+  case "$(sed -n 4p "$file" 2>/dev/null)" in parked|-) ;; *) etag="" ;; esac
   code="$(gapi_get "repos/${repo}/issues/${number}" "$etag" "$STATE/issue.json" "$STATE/issue.headers")"
   case "$code" in
     200)
       etag="$(header "$STATE/issue.headers" etag)"
       jq -r '(if .state == "closed" then "closed \(.closed_at // "9999-12-31T23:59:59Z")" else "open" end),
-          (if .pull_request then "pr" else "issue" end)' "$STATE/issue.json" \
+          (if .pull_request then "pr" else "issue" end),
+          (if ((.labels // []) | any(.name == "no-auto-dispatch")) then "parked" else "-" end)' "$STATE/issue.json" \
         > "$STATE/state.txt" 2>/dev/null || { echo "unreadable answer for ${key}" >&2; return; }
       { echo "$etag"; cat "$STATE/state.txt"; } > "$file"
       sed -n 1p "$STATE/state.txt" ;;
@@ -286,6 +291,49 @@ reconcile_tick() {
       [ -s "$BACKOFF_FILE" ] && [ "$(cat "$BACKOFF_FILE")" -gt "$(date +%s)" ] && return 1
       if [ -n "$task" ]; then echo "${key} ${task}" >> "$STATE/taskof.new"
       else awk -v k="$key" '$1 == k' "$TASK_OF_FILE" >> "$STATE/taskof.new"; fi
+    fi
+    # Hard rule: an issue with the opt-out `no-auto-dispatch` starts no run on its own. The label can come ~1 s after
+    # `opened` (a person's tooling), when the run is already waiting: such a waiting webhook run is deleted at once and
+    # silently (authorize-author would only refuse it after it started, and the run name issue-agent-<id> stayed taken).
+    # A person's `ai:queued` (started-by person) and `@ai` runs are not touched; lifting the label starts a new run.
+    if [ "${st%% *}" = open ] && [ "$(sed -n 4p "$STATE/cache/$(printf '%s' "$key" | tr '/#' '__')" 2>/dev/null)" = parked ] && [ "$cancel" != off ]; then
+      # A person's `@ai` comment run of the same issue (pending or active) may be the request the dispatcher folds into this
+      # webhook run: leave the run alone then (authorize-author refuses it anyway if the label still holds)
+      if jq -e --arg k "$key" 'select(.key == $k and .pipe == "issue-comment-agent" and .done == null and (.cancelling | not))' "$STATE/runs.jsonl" >/dev/null 2>&1; then
+        echo "$(date -u +%FT%TZ) ${key} carries no-auto-dispatch but a person's @ai comment run exists: waiting webhook run kept"
+      else
+      jq -r --arg k "$key" 'select(.key == $k and .done == null and .pending and .webhook and (.folded | not) and (.cancelling | not)) | "\(.name) \(.rv)"' "$STATE/runs.jsonl" \
+        | while read -r name rv; do
+          if [ "$cancel" = observe ]; then
+            echo "$(date -u +%FT%TZ) observe: would delete waiting run ${name}: ${key} carries no-auto-dispatch"; continue
+          fi
+          # Read the labels again, uncached, right before the delete: the label may have been lifted since the cached read
+          # (the listener's replacement run would then find the name taken and be refused)
+          if [ "$(gapi_get "repos/${key%#*}/issues/${key##*#}" "" "$STATE/live.json" "$STATE/live.headers")" != 200 ] \
+            || ! jq -e '(.state == "open") and ((.labels // []) | any(.name == "no-auto-dispatch"))' "$STATE/live.json" >/dev/null 2>&1; then
+            echo "$(date -u +%FT%TZ) ${name}: ${key} no longer carries no-auto-dispatch (or could not be read): kept"; continue
+          fi
+          # The run as it is, to put it back if the label is lifted during the delete (the listener's create of the same name
+          # is refused while the old run exists, and its delivery is not retried)
+          kapi GET "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns/${name}" "$STATE/run-copy.json" >/dev/null 2>&1 || : > "$STATE/run-copy.json"
+          code="$(kapi DELETE "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns/${name}" "$STATE/out.json" \
+            -H 'Content-Type: application/json' --data "{\"preconditions\":{\"resourceVersion\":\"${rv}\"}}")"
+          case "$code" in
+            200|202) echo "$(date -u +%FT%TZ) deleted waiting run ${name}: ${key} carries no-auto-dispatch (label came after the run was created)"
+              if [ "$(gapi_get "repos/${key%#*}/issues/${key##*#}" "" "$STATE/live.json" "$STATE/live.headers")" = 200 ] \
+                && ! jq -e '(.labels // []) | any(.name == "no-auto-dispatch")' "$STATE/live.json" >/dev/null 2>&1 \
+                && jq -e '.spec' "$STATE/run-copy.json" >/dev/null 2>&1; then
+                jq -c '{apiVersion, kind, metadata: {name: .metadata.name, namespace: .metadata.namespace, labels: (.metadata.labels // {}),
+                  annotations: ((.metadata.annotations // {}) | with_entries(select(.key | startswith("ai-factory/")))) }, spec: .spec}' "$STATE/run-copy.json" > "$STATE/run-new.json"
+                code="$(kapi POST "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns" "$STATE/out.json" -H 'Content-Type: application/json' --data "$(cat "$STATE/run-new.json")")"
+                echo "$(date -u +%FT%TZ) ${key}: the label was lifted during the delete: ${name} created again (HTTP ${code})"
+              fi ;;
+            404) ;;
+            409) echo "$(date -u +%FT%TZ) ${name} changed (started?) before it could be deleted: next round" ;;
+            *) echo "could not delete ${name} (HTTP ${code}): $(jq -r '.message // .' "$STATE/out.json" 2>/dev/null)" >&2 ;;
+          esac
+        done
+      fi
     fi
     if [ "${st%% *}" = closed ]; then closed_at="${st#closed }"
     else
