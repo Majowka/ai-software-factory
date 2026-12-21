@@ -917,6 +917,10 @@ claude_api_ready() {
     && [ -n "${ANTHROPIC_ORGANIZATION_ID:-}" ] && [ -n "${ANTHROPIC_SERVICE_ACCOUNT_ID:-}" ] \
     && [ -n "${ANTHROPIC_FEDERATION_RULE_ID:-}" ]
 }
+# claude_api_open: claude-api has credentials AND its block (llm-block-claude-api: the budget, a provider refusal, an unreadable Lease) is not active.
+# Every FALLBACK to claude-api asks this, so a blocked claude-api is never entered (mm ci-fix 2026-12-21 00:40Z: fallback -> "usage threshold" -> agy).
+# The engine:claude-api label and the router keep claude_api_ready / their own block read.
+claude_api_open() { claude_api_ready && [ "$(llm_block_until claude-api)" -le "$(date +%s)" ]; }
 run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (claude-api), empty for OAuth subscription. Sets claude_limited when Claude Code hit its limit or was refused.
   local api_mode="${2:-}" eng_name="claude" slot_key="claude" model out raw err until_ts now_ts lsp_root lsp_dir lsp_args=() stream_args=()
   local -a auth_env=(-u ANTHROPIC_API_KEY -u ANTHROPIC_IDENTITY_TOKEN_FILE -u ANTHROPIC_ORGANIZATION_ID -u ANTHROPIC_SERVICE_ACCOUNT_ID -u ANTHROPIC_FEDERATION_RULE_ID -u ANTHROPIC_WORKSPACE_ID)
@@ -1355,7 +1359,7 @@ if [ "$(pick ROUTER off)" = on ] && [ -z "${label:-}" ] && [ -z "$nofb" ] && [ -
     engine="$engine_routed"
   else echo "Router: no engine scored above 0, routing.env's ${engine} stays" | tee -a "$log"; fi
 fi
-if [ -z "${label:-}" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ "$engine" = claude ] && [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ]; then
+if [ -z "${label:-}" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ "$engine" = claude ] && [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ] && claude_api_open; then
   engine="claude-api"
 fi
 case "$engine" in
@@ -1365,7 +1369,7 @@ case "$engine" in
     # no login, a CPU without pclmulqdq) Claude Code takes it, or OpenCode without its token. A label means "agy only".
     if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ -z "$nofb" ] && [ -z "${label:-}" ] && { [ "$transient" = quota ] || [ "$rc" -eq 75 ] || [ "$rc" -eq 2 ]; }; then
       fallback="agy could not take it (rc ${rc})"
-      if [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ] && claude_api_ready; then
+      if [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ] && claude_api_open; then
         echo "agy could not take ${task}: falling back to claude-api" | tee -a "$log"
         transient=""; run_claude "(fallback from agy)" api
         if [ -n "$claude_limited" ]; then
@@ -1399,15 +1403,15 @@ case "$engine" in
       run_opencode "(fallback from opencode-free)"
     fi
     # Still failed (or Go is used up): Claude Haiku does the task. Not on a timeout.
-    if [ -z "$nofb" ] && { [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || claude_api_ready; } && { [ -n "$transient" ] || { [ "$rc" -ne 0 ] && { [ "$rc" -ne 124 ] || [ -n "${go_tried:-}" ]; }; }; }; then
+    if [ -z "$nofb" ] && { [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || claude_api_open; } && { [ -n "$transient" ] || { [ "$rc" -ne 0 ] && { [ "$rc" -ne 124 ] || [ -n "${go_tried:-}" ]; }; }; }; then
       echo "The free model could not do ${task} (rc ${rc}${transient:+, ${transient}}): falling back to Claude Code" | tee -a "$log"
       fallback="opencode-free ${transient:-rc ${rc}}"; transient=""; retry_after=0
       fc_model_claude="$(pick OPENCODE_FREE_FALLBACK_MODEL haiku)"
-      if [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ] && claude_api_ready; then
+      if [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ] && claude_api_open; then
         run_claude "(fallback from opencode-free)" api
       elif [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
         run_claude "(fallback from opencode-free)"
-        if [ -n "$claude_limited" ] && claude_api_ready && [ "$(pick CLAUDE_API_FALLBACK on)" = on ]; then
+        if [ -n "$claude_limited" ] && claude_api_open && [ "$(pick CLAUDE_API_FALLBACK on)" = on ]; then
           echo "Claude Code hit a usage/rate limit or was refused (${claude_limited}): falling back to claude-api" | tee -a "$log"
           fallback="${fallback}; claude limit or refused (${claude_limited})"
           claude_limited=""; effort_arm=""
@@ -1420,12 +1424,12 @@ case "$engine" in
   opencode)
     run_opencode ""
     # OpenCode's usage limit is used up (now or by an earlier task): Claude Code takes the task (its slots apply)
-    if [ -z "$nofb" ] && [ "$transient" = quota ] && [ "$(pick LLM_QUOTA_FALLBACK claude)" = claude-api ] && claude_api_ready; then
+    if [ -z "$nofb" ] && [ "$transient" = quota ] && [ "$(pick LLM_QUOTA_FALLBACK claude)" = claude-api ] && claude_api_open; then
       echo "OpenCode usage limit used up: falling back to claude-api" | tee -a "$log"
       fallback="opencode usage limit used up"
       run_claude "(fallback from opencode: usage limit used up)" api
     elif [ -z "$nofb" ] && [ "$transient" = quota ] && [ "$(pick LLM_QUOTA_FALLBACK claude)" = claude ]; then
-      if [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ] && claude_api_ready; then
+      if [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ] && claude_api_open; then
         echo "OpenCode usage limit used up: falling back to claude-api" | tee -a "$log"
         fallback="opencode usage limit used up"
         run_claude "(fallback from opencode: usage limit used up)" api
@@ -1433,13 +1437,13 @@ case "$engine" in
         echo "OpenCode usage limit used up: falling back to Claude Code" | tee -a "$log"
         fallback="opencode usage limit used up"
         run_claude "(fallback from opencode: usage limit used up)"
-        if [ -n "$claude_limited" ] && claude_api_ready && [ "$(pick CLAUDE_API_FALLBACK on)" = on ]; then
+        if [ -n "$claude_limited" ] && claude_api_open && [ "$(pick CLAUDE_API_FALLBACK on)" = on ]; then
           echo "Claude Code hit a usage/rate limit or was refused (${claude_limited}): falling back to claude-api" | tee -a "$log"
           fallback="${fallback}; claude limit or refused (${claude_limited})"
           claude_limited=""; effort_arm=""
           run_claude "(fallback from claude)" api
         fi
-      elif claude_api_ready; then
+      elif claude_api_open; then
         echo "OpenCode usage limit used up: falling back to claude-api" | tee -a "$log"
         fallback="opencode usage limit used up"
         run_claude "(fallback from opencode: usage limit used up)" api
@@ -1449,7 +1453,7 @@ case "$engine" in
     if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [ -n "$nofb" ]; then
       echo "No CLAUDE_CODE_OAUTH_TOKEN (secret claude-code-oauth) and no fallback for this task: failing" | tee -a "$log"; rc=2
     elif [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
-      if claude_api_ready && [ "$(pick CLAUDE_API_FALLBACK on)" = on ]; then
+      if claude_api_open && [ "$(pick CLAUDE_API_FALLBACK on)" = on ]; then
         echo "No CLAUDE_CODE_OAUTH_TOKEN (secret claude-code-oauth): falling back to claude-api" | tee -a "$log"
         fallback="no token"
         run_claude "(fallback from claude: no token)" api
@@ -1473,7 +1477,7 @@ case "$engine" in
       elif [ -n "$claude_limited" ]; then
         fallback="limit or refused (${claude_limited})"
         claude_limited=""; effort_arm=""
-        if claude_api_ready && [ "$(pick CLAUDE_API_FALLBACK on)" = on ]; then
+        if claude_api_open && [ "$(pick CLAUDE_API_FALLBACK on)" = on ]; then
           echo "Claude Code hit a usage/rate limit or was refused (${fallback}): falling back to claude-api" | tee -a "$log"
           run_claude "(fallback from ${used}: ${fallback})" api
           if [ -n "$claude_limited" ]; then
