@@ -38,7 +38,11 @@ criteria_gap() {
   local sr="${1:-/workspace/out/self-review.md}" plan="${PLAN_FILE:-/workspace/out/plan.md}" skip=""
   [ -s "$sr" ] || return 0
   if [ -s "$plan" ]; then
-    skip="$(sed -nE 's/^[[:space:]]*([0-9]+)[.)][[:space:]].*(—|--?)[[:space:]]*[Nn]ot testable([:.,]|[[:space:]]|$)[^—]*$/\1/p' "$plan" | tr '\n' ' ')"
+    # the LAST annotation of a numbered line decides (" — Test: ..." or " — Not testable: ..."; separator em dash, -- or -): a quoted
+    # phrase or an em dash inside a reason does not change it
+    skip="$(LC_ALL=C awk '/^[[:space:]]*[0-9]+[.)][[:space:]]/ { line=$0; last=""; rest=line
+        while (match(rest, /(\xe2\x80\x94|--?)[[:space:]]*([Tt]est|[Nn]ot testable)([:.,]|[[:space:]]|$)/)) { last=substr(rest, RSTART, RLENGTH); rest=substr(rest, RSTART + RLENGTH) }
+        if (last ~ /[Nn]ot testable/) { n=line; sub(/^[[:space:]]*/, "", n); sub(/[^0-9].*$/, "", n); printf "%s ", n } }' "$plan")"
   fi
   criteria_gap_raw "$sr" | awk -v skip=" $skip" '{ n = split($0, a, " "); out = ""; for (i = 1; i <= n; i++) if (index(skip, " " a[i] " ") == 0) out = out (out == "" ? "" : " ") a[i]; print out }'
 }

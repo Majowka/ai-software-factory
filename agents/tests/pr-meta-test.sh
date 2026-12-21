@@ -122,6 +122,10 @@ printf 'VERDICT: ok\n\nAcceptance criteria:\n- [ ] 4. d\n' > "$out_dir/self-revi
 printf '2. Docs explain "\xe2\x80\x94 Not testable: why" \xe2\x80\x94 Test: t\n' > "$plan_fixture"
 printf 'VERDICT: ok\n\nAcceptance criteria:\n- [ ] 2. docs\n' > "$out_dir/self-review.md"
 [ "$(criteria_gap)" = "2" ] || fail "criteria_gap: a quoted Not testable must not skip a Test: criterion (got '$(criteria_gap)')"
+# an em dash inside the reason of a Not testable criterion, and the plain - / -- separators
+printf '4. d \xe2\x80\x94 Not testable: measured \xe2\x80\x94 after merge\n5. e -- Not testable: hw\n6. f - Not testable: hw\n' > "$plan_fixture"
+printf 'VERDICT: ok\n\nAcceptance criteria:\n- [ ] 4. d\n- [ ] 5. e\n- [ ] 6. f\n' > "$out_dir/self-review.md"
+[ -z "$(criteria_gap)" ] || fail "criteria_gap: Not testable with an em dash in the reason or -/-- separator must be skipped (got '$(criteria_gap)')"
 rm -f "$plan_fixture"; unset PLAN_FILE
 rm -f "$out_dir/self-review.md"
 [ -z "$(criteria_gap)" ] || fail "criteria_gap: no self-review gives no gap"
