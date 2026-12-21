@@ -19,6 +19,7 @@ import datetime as dt
 import gzip
 import concurrent.futures
 import json
+import math
 import os
 import re
 import secrets
@@ -203,21 +204,34 @@ def _pct(u):
         u = float(u)
     except (TypeError, ValueError):
         return None
+    if not math.isfinite(u) or u < 0:
+        return None
     return int(u * 100 + 0.5) if u <= 1 else int(u + 0.5)
 
 
-def max_readings(events):
+def _expired(resets_at, now):
+    """True when a window's `resetsAt` (epoch seconds or milliseconds) is already past: its reading is from before the reset (unknown = not expired)."""
+    try:
+        t = float(resets_at)
+    except (TypeError, ValueError):
+        return False
+    if not math.isfinite(t):
+        return False
+    return (t / 1000 if t > 1e11 else t) <= now
+
+
+def max_readings(events, now=None):
     """Claude Max usage of the 5-hour and the weekly window from the rate_limit_events of a stream (the last reading of each wins): {"five_hour": %, "seven_day": %}."""
-    out = {}
+    out, now = {}, now if now is not None else time.time()
     for ev in events:
         if not isinstance(ev, dict) or ev.get("type") != "rate_limit_event":
             continue
         info = ev.get("rate_limit_info") if isinstance(ev.get("rate_limit_info"), dict) else ev
         wins = info.get("unifiedWindows") if isinstance(info.get("unifiedWindows"), dict) else {}
         for k, v in wins.items():
-            if k in ("five_hour", "seven_day") and isinstance(v, dict) and _pct(v.get("utilization")) is not None:
+            if k in ("five_hour", "seven_day") and isinstance(v, dict) and _pct(v.get("utilization")) is not None and not _expired(v.get("resetsAt"), now):
                 out[k] = _pct(v["utilization"])
-        if info.get("rateLimitType") in ("five_hour", "seven_day") and _pct(info.get("utilization")) is not None:
+        if info.get("rateLimitType") in ("five_hour", "seven_day") and _pct(info.get("utilization")) is not None and not _expired(info.get("resetsAt"), now):
             out[info["rateLimitType"]] = _pct(info["utilization"])
     return out
 

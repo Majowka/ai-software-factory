@@ -739,6 +739,14 @@ class T(unittest.TestCase):
               {"type": "rate_limit_event", "rate_limit_info": {"rateLimitType": "other", "utilization": 99}}, "junk"]
         self.assertEqual(S.max_readings(ev), {"five_hour": 52, "seven_day": 66})
         self.assertEqual(S.max_readings([]), {})
+        # a non-finite or negative utilization is no reading (and never raises); a window whose resetsAt is past is a stale reading
+        bad = [{"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {"five_hour": {"utilization": float("nan")}, "seven_day": {"utilization": "inf"}}}},
+               {"type": "rate_limit_event", "rate_limit_info": {"rateLimitType": "five_hour", "utilization": -1}}]
+        self.assertEqual(S.max_readings(bad), {})
+        stale = [{"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {"five_hour": {"utilization": 0.9, "resetsAt": 1000},
+                                                                                       "seven_day": {"utilization": 0.4, "resetsAt": 4102444800}}}}]
+        self.assertEqual(S.max_readings(stale, now=2000), {"seven_day": 40})
+        self.assertEqual(S.max_readings([{"type": "rate_limit_event", "rate_limit_info": {"rateLimitType": "five_hour", "utilization": 0.9, "resetsAt": 1500000000000}}], now=4000000000), {})  # milliseconds
         answer = json.dumps({"score": 70, "flags": [], "note": "ok", "dims": {}})
 
         def fake_run(readings):
@@ -776,6 +784,47 @@ class T(unittest.TestCase):
                 self.assertFalse(state.get("hard_fail"))
         finally:
             S.s3_get = orig
+
+    def test_main_logs_the_max_reading_and_honours_the_threshold_env(self):
+        import io, types
+        now = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
+        es = {c: entry(uid=c * 8 + "-1234-1234-1234-123456789abc", run=c) for c in "ab"}
+        good = '{"type":"implement","dims":{"scope":4,"plan_adherence":4},"flags":[]}'
+        calls = []
+
+        class L:
+            url = key_id = secret = region = "x"
+            def list_keys(self, prefix):
+                if prefix == "runs/2026/12/10/":
+                    return ["runs/%s" % k for k in es]
+                return [f"debug/2026/12/10/{e['uid']}/implement-claude.jsonl.gz" for e in es.values()] if prefix.startswith("debug/") else []
+            def get_json(self, key): return es[key.split("/")[-1]]
+
+        def run(cmd, **k):
+            calls.append(cmd)
+            lines = [json.dumps({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {"five_hour": {"utilization": 0.3}}}}),
+                     json.dumps({"type": "result", "result": good, "usage": {"input_tokens": 5, "output_tokens": 2}})]
+            return types.SimpleNamespace(stdout="\n".join(lines), stderr="", returncode=0)
+
+        env = {"RUN_LOG_URL": "u", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s", "DRY_RUN": "true", "JUDGE_ENGINES": "claude",
+               "JUDGE_USAGE_STREAM": "on"}
+        orig, orig_get = S.RunLog, S.s3_get
+        S.RunLog, S.s3_get = (lambda *a, **k: L()), (lambda *a, **k: gzip.compress(TRANSCRIPT.encode()))
+        try:
+            for extra, n_calls, paused in (({}, 2, False), ({"MAX_PAUSE_5H_PCT": "30"}, 1, True)):
+                calls.clear()
+                out, err = io.StringIO(), io.StringIO()
+                old_err, sys.stderr = sys.stderr, err
+                try:
+                    self.assertEqual(S.main(dict(env, **extra), now=now, out=out, run=run), 0)
+                finally:
+                    sys.stderr = old_err
+                line = [x for x in out.getvalue().splitlines() if x.startswith("factory.scorer.max ")]
+                self.assertEqual(json.loads(line[0].split(" ", 1)[1]), {"five_hour": 30, "paused": paused})
+                self.assertEqual(len(calls), n_calls)
+                self.assertEqual('"max_paused": 1' in err.getvalue(), paused)
+        finally:
+            S.RunLog, S.s3_get = orig, orig_get
 
     def test_all_engines_off_stops_tick(self):
         import io
