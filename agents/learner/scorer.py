@@ -460,13 +460,15 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
         return 2
     log = RunLog(env["RUN_LOG_URL"], env["RUN_LOG_ACCESS_KEY_ID"], env["RUN_LOG_SECRET_ACCESS_KEY"], env.get("RUN_LOG_REGION", "auto"))
     now = now or dt.datetime.now(dt.timezone.utc)
-    done_keys, today_n = set(), 0
+    done_keys, today_n, prev_keys = set(), 0, []
     if not dry:
         sl = RunLog(env["SCORES_URL"], env["SCORES_ACCESS_KEY_ID"], env["SCORES_SECRET_ACCESS_KEY"], env.get("RUN_LOG_REGION", "auto"))
         for i in range(int(env.get("WINDOW_HOURS", 36)) // 24 + 2):
             d = (now - dt.timedelta(days=i)).date()
             ks = sl.list_keys(f"scores/{d:%Y}/{d:%m}/{d:%d}/")
             done_keys |= set(ks)
+            if i == 1:
+                prev_keys = ks
             if i == 0:
                 # By the day of `finished` (the key's day), a close bound of the judge calls of today. Only objects of a judged run count:
                 # no_transcript / no_activity cost no call (2026-12-20: 151 of them used up the cap of 150 and every later tick skipped all runs).
@@ -481,12 +483,18 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
     if dry:
         todo = todo[:per_tick]
     else:
-        # Only the runs finished today (UTC) and in the last 2 h of yesterday: the cap counts the score objects of the day of `finished`, so the budget of the day is spent on
-        # the runs of the day; an earlier day's leftovers are not judged any more (they would be calls outside the counted budget).
+        # Only the runs finished today (UTC) and in the last 2 h of yesterday: older leftovers are not judged any more (calls outside the counted budget).
         today = f"{now:%Y-%m-%d}"
         # Plus the last 2 h of yesterday: MIN_AGE_MIN keeps those runs from being judged before midnight, so they would never be scored.
         cutoff = (now.replace(hour=0, minute=0, second=0, microsecond=0) - dt.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M")
         todo = [e for e in todo if str(e.get("finished") or "")[:16] >= cutoff and str(e.get("finished") or "")[:10] <= today]
+        late = [e for e in todo if not str(e.get("finished") or "").startswith(today)]
+        if late:
+            # The late runs of yesterday are judged first (they would age out), and their calls are charged to today's budget:
+            # their score objects sit under yesterday's key, so count the objects written today (`scored_at`) there.
+            today_n += sum(1 for o in _fetch_entries(sl, prev_keys)
+                           if isinstance(o, dict) and o.get("status") not in NO_CALL_STATUS and str(o.get("scored_at") or "").startswith(today))
+            todo = late + [e for e in todo if e not in late]
         todo = spread_sample(todo, today_n, cap, ticks_left_today(now), per_tick)
     stats, state, write_failed, persisted = {}, {"free_cap": int(env.get("FREE_MAX_PER_TICK", 4))}, False, 0
     budget = int(env.get("TICK_BUDGET_S", 600))
