@@ -639,3 +639,12 @@ printf -- '- [ ] cmd/main.go:Run lines 1-20\n' > "$w/plan.md"
 [ -z "$(pg q1 "$w/repo2/cmd/main.go" Read 1 read)" ] || { echo "FAIL: cmd/main.go is named by the plan" >&2; exit 1; }
 [ "$(pg q2 "$w/repo2/main.go" Read 1 read | jq -r '.hookSpecificOutput.permissionDecision')" = deny ] || { echo "FAIL: main.go matched cmd/main.go by substring" >&2; exit 1; }
 echo "ok: Read guard decides LSP first and records only allowed reads; the plan exemption is anchored"
+# OpenCode asks for *.env reads by default; a headless run auto-rejects the ask and the session ends (asf#766 review, 2026-12-21): explicit read rules
+python3 - "$(dirname "$0")/../agent-config" <<'PY'
+import json, sys, os
+for f in ("opencode.json", "opencode-isolated.json"):
+    r = json.load(open(os.path.join(sys.argv[1], f)))["permission"]["read"]
+    assert r.get("*") == "allow" and r.get("*.env") == "allow", f + ": review.env style files must be readable"
+    assert r.get(".env") == "deny" and r.get("**/.env") == "deny", f + ": plain .env stays denied (no ask)"
+print("ok: opencode read permission is explicit (no interactive ask for *.env)")
+PY
