@@ -100,7 +100,7 @@ job_json() {
 
 # run_cell <id> <step> <engine> <image> <sources json> -> echoes one PROBE_RESULT json (also when the Job never produced one)
 run_cell() {
-  local id="$1" step="$2" eng="$3" image="$4" sources="$5" name phase i res
+  local id="$1" step="$2" eng="$3" image="$4" sources="$5" name phase="" i res
   if ! job_json "$id" "$step" "$eng" "$image" "$sources" > "$work/job-$id-$step-$eng.json" 2>"$work/err" || [ ! -s "$work/job-$id-$step-$eng.json" ]; then
     jq -cn --arg s "$step" --arg e "$eng" --arg r "cannot create the Job: bad manifest input ($(head -c 100 "$work/err" | tr '\n' ' '))" '{step: $s, engine: $e, status: "fail", reason: $r}'; return
   fi
@@ -110,8 +110,8 @@ run_cell() {
     jq -cn --arg s "$step" --arg e "$eng" --arg r "cannot create the Job: $(head -c 120 "$work/err")" '{step: $s, engine: $e, status: "fail", reason: $r}'; return
   fi
   for ((i = 0; i < CELL_WAIT_S / 10; i++)); do
-    phase="$(k get job "$name" -o json 2>/dev/null | jq -r 'if (.status.succeeded // 0) > 0 then "done" elif (.status.failed // 0) > 0 then "done" else "wait" end')"
-    [ "$phase" = done ] && break
+    phase="$(k get job "$name" -o json 2>/dev/null | jq -r 'if (.status.succeeded // 0) > 0 then "done" elif (.status.failed // 0) > 0 then "failed" else "wait" end')"
+    case "$phase" in done|failed) break ;; esac
     sleep 10
   done
   # the read is retried: a blip of the API (or a pod not listed yet) must not turn a cell red
@@ -122,11 +122,18 @@ run_cell() {
   done
   if [ -n "$res" ]; then echo "$res"; return; fi
   # no result: the pod never ran the probe (image not pullable, config missing, node trouble) or timed out: the candidate is red
-  local why; why="$(k get pods -l "job-name=$name" -o json 2>/dev/null | jq -r '[.items[].status | (.containerStatuses[]?.state | (.waiting.reason // .terminated.reason // empty)), (.conditions[]? | select(.status == "False") | .reason // empty)] | unique | join(",")')"
-  # no pod at all after the Job ended: the pod was removed (node eviction, drain) or the API could not be read: the cell was NOT tested, which is a skip, not a red result
-  if [ -z "$why" ] && [ "$phase" = done ]; then
-    jq -cn --arg s "$step" --arg e "$eng" '{step: $s, engine: $e, status: "skip", reason: "probe pod vanished after the Job ended (eviction or API read error): not tested"}'; return
+  local why pods_ok=0
+  for i in 1 2 3; do
+    if k get pods -l "job-name=$name" -o json > "$work/pods-$name.json" 2>/dev/null; then pods_ok=1; break; fi
+    sleep 5
+  done
+  why="$([ "$pods_ok" = 1 ] && jq -r '[.items[].status | (.containerStatuses[]?.state | (.waiting.reason // .terminated.reason // empty)), (.conditions[]? | select(.status == "False") | .reason // empty)] | unique | join(",")' "$work/pods-$name.json")"
+  # no pod at all after a SUCCESSFUL Job (read fine, empty list): the pod was removed (node eviction, drain), the cell was NOT tested: a skip.
+  # A failed or timed-out Job, an unreadable API or a pod that is visible without a result stay red: a hung candidate must not pass.
+  if [ "$pods_ok" = 1 ] && [ -z "$why" ] && [ "${phase:-}" = done ] && [ "$(jq '.items | length' "$work/pods-$name.json")" = 0 ]; then
+    jq -cn --arg s "$step" --arg e "$eng" '{step: $s, engine: $e, status: "skip", reason: "probe pod vanished after the Job succeeded (eviction or drain): not tested"}'; return
   fi
+  [ "$pods_ok" = 1 ] || why="API read error"
   jq -cn --arg s "$step" --arg e "$eng" --arg r "no probe result (${why:-no pod}${phase:+, $phase})" '{step: $s, engine: $e, status: "fail", reason: $r}'
 }
 

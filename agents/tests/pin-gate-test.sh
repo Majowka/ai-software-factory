@@ -125,24 +125,27 @@ cat > "$w/pl.json" <<'J'
 J
 [ "$(jq -c "$f" "$w/pl.json")" = '["agent-config","agent-config-ops"]' ] || fail "live sources filter: $(jq -c "$f" "$w/pl.json")"
 ok "live config sources are an array"
-# run_cell: a Job that ended with no readable pod/log is a skip (not tested), a visible pod without a result stays a fail
+# run_cell: a SUCCEEDED Job whose pod vanished is a skip (not tested); a failed/timed-out Job without a pod, an unreadable pod list, a visible pod without a result stay red
 (
   w2="$(mktemp -d)"; work="$w2"; CELL_WAIT_S=20
   sleep() { :; }
-  PODS_JSON='{"items":[]}'
+  PODS_JSON='{"items":[]}'; JOB_JSON='{"status":{"succeeded":1}}'; PODS_RC=0
   k() {
     case "$1" in
       delete|create) return 0 ;;
-      get) case "$2" in job) echo '{"status":{"succeeded":1}}' ;; pods) echo "$PODS_JSON" ;; esac ;;
+      get) case "$2" in job) echo "$JOB_JSON" ;; pods) [ "$PODS_RC" = 0 ] || return 1; echo "$PODS_JSON" ;; esac ;;
       logs) return 1 ;;
     esac
   }
-  r="$(run_cell abc1234 ci-fix opencode-free img '["cm"]')"
-  [ "$(jq -r .status <<<"$r")" = skip ] || fail "vanished pod must be a skip: $r"
-  PODS_JSON='{"items":[{"status":{"containerStatuses":[{"state":{"waiting":{"reason":"ImagePullBackOff"}}}]}}]}'
-  r="$(run_cell abc1234 ci-fix opencode-free img '["cm"]')"
-  [ "$(jq -r .status <<<"$r")" = fail ] || fail "visible pod without result must be a fail: $r"
+  st() { run_cell abc1234 ci-fix opencode-free img '["cm"]' | jq -r .status; }
+  [ "$(st)" = skip ] || fail "succeeded Job with a vanished pod must be a skip"
+  JOB_JSON='{"status":{"failed":1}}'
+  [ "$(st)" = fail ] || fail "failed/timed-out Job without a pod must stay red"
+  JOB_JSON='{"status":{"succeeded":1}}'; PODS_RC=1
+  [ "$(st)" = fail ] || fail "unreadable pod list must stay red"
+  PODS_RC=0; PODS_JSON='{"items":[{"status":{"containerStatuses":[{"state":{"waiting":{"reason":"ImagePullBackOff"}}}]}}]}'
+  [ "$(st)" = fail ] || fail "visible pod without a result must be a fail"
   rm -rf "$w2"
 )
-ok "run_cell: vanished pod is a skip, ImagePullBackOff stays red"
+ok "run_cell: only a vanished pod of a succeeded Job is a skip"
 echo "all pin-gate tests passed"
