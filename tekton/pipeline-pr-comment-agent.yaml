@@ -409,7 +409,7 @@ spec:
                   if [ "$EF_HIST_OK" = 1 ] && grep -qF "<!-- factory:ci-rerun ${PR_HEAD} -->" <<<"$EF_HIST" && empty_fix_refresh "$REPO_FULL_NAME" "$PR_HEAD" "$PR_NUMBER"; then
                     # Re-run already made and still red, but the base moved after the red: the branch was updated, a person is not asked
                     gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" \
-                      --body ":information_source: **No changes, reason: the base branch moved after the red CI of \`${PR_HEAD:0:7}\`.** The branch was updated with the base through GitHub and CI runs again on the new commit. No agent was started." || true
+                      --body "$(printf '<!-- factory:ci-refresh %s -->\n:information_source: **No changes, reason: the base branch moved after the red CI of `%s`.** The update with the base was requested through GitHub; CI runs again on the new commit once it is applied (the sweep asks again when the head does not move). No agent was started.' "$PR_HEAD" "${PR_HEAD:0:7}")" || true
                     echo infra-refreshed > /workspace/skip; exit 0
                   elif [ "$EF_HIST_OK" = 1 ] && grep -qF "<!-- factory:ci-rerun ${PR_HEAD} -->" <<<"$EF_HIST"; then
                     mkdir -p /workspace/out && echo "CI: infrastruktura, po ponowieniu nadal czerwone" > /workspace/out/needs-human
@@ -420,7 +420,7 @@ spec:
                     if [ "$EF_RC" = 3 ]; then
                       # The base moved after the red CI: the branch was updated, new CI runs on the new commit (no re-run marker: the commit changed)
                       gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" \
-                        --body ":information_source: **No changes, reason: the base branch moved after the red CI of \`${PR_HEAD:0:7}\`.** The branch was updated with the base through GitHub and CI runs again on the new commit. No agent was started." || true
+                        --body "$(printf '<!-- factory:ci-refresh %s -->\n:information_source: **No changes, reason: the base branch moved after the red CI of `%s`.** The update with the base was requested through GitHub; CI runs again on the new commit once it is applied (the sweep asks again when the head does not move). No agent was started.' "$PR_HEAD" "${PR_HEAD:0:7}")" || true
                       echo infra-refreshed > /workspace/skip; exit 0
                     fi
                     # The marker comment is the once-per-commit guard: say it again once when the first post fails
@@ -1270,7 +1270,7 @@ spec:
                     # Re-run already made and still red, but the base moved after the red: the branch was updated, a person is not asked
                     EF_TAG=infra-refreshed
                     ( source /config/run-note.sh && run_note no-change "CI: branch updated with the moved base" ) || true
-                    { printf ':information_source: **No changes, reason: the base branch moved after the red CI of `%s`.** The branch was updated with the base through GitHub and CI runs again on the new commit.\n\n' "${START_SHA:0:7}"
+                    { printf '<!-- factory:ci-refresh %s -->\n:information_source: **No changes, reason: the base branch moved after the red CI of `%s`.** The update was requested through GitHub; CI runs again on the new commit once it is applied (the sweep asks again when the head does not move).\n\n' "$START_SHA" "${START_SHA:0:7}"
                       cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.ef.md
                     mv /workspace/out/summary.ef.md /workspace/out/summary.md
                   elif grep -qF "<!-- factory:ci-rerun ${START_SHA} -->" <<<"$EF_HIST"; then
@@ -1280,7 +1280,7 @@ spec:
                       # The base moved after the red CI: the branch was updated, new CI runs on the new commit (no ci-rerun flag or marker)
                       EF_TAG=infra-refreshed
                       ( source /config/run-note.sh && run_note no-change "CI: branch updated with the moved base" ) || true
-                      { printf ':information_source: **No changes, reason: the base branch moved after the red CI of `%s`.** The branch was updated with the base through GitHub and CI runs again on the new commit.\n\n' "${START_SHA:0:7}"
+                      { printf '<!-- factory:ci-refresh %s -->\n:information_source: **No changes, reason: the base branch moved after the red CI of `%s`.** The update was requested through GitHub; CI runs again on the new commit once it is applied (the sweep asks again when the head does not move).\n\n' "$START_SHA" "${START_SHA:0:7}"
                         cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.ef.md
                     else
                     echo 1 > /workspace/out/ci-rerun
