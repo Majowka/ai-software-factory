@@ -633,8 +633,10 @@ spec:
               while :; do
                 RC=0
                 AGENT_ENGINE_FIXED="$ENG" bash /config/agent-run.sh review 30m /workspace/review.log - <<<"$PROMPT" || RC=$?
-                if review_read_none /workspace/out/review.json /workspace/pr.diff /workspace/out/review.md; then
-                  echo "The review by ${ENG} read none of the changed files (skeleton only, exit ${RC}): not published"
+                # A clean exit (0) with no review.md at all (asf#766, 2026-12-21: OpenCode exited cleanly after a rejected permission and
+                # wrote nothing): the same path as a skeleton review, next engine or one more try on the same one
+                if { [ "$RC" -eq 0 ] && [ ! -s /workspace/out/review.md ]; } || review_read_none /workspace/out/review.json /workspace/pr.diff /workspace/out/review.md; then
+                  echo "The review by ${ENG} wrote no review or read none of the changed files (exit ${RC}): not published"
                   rm -f /workspace/out/review.md /workspace/out/review.json
                   NEXT="$(next_engine)"
                   if [ -n "$NEXT" ]; then
@@ -644,7 +646,7 @@ spec:
                   if [ "$SAME_RETRY" -eq 0 ] && [ "$RC" -eq 0 ]; then
                     SAME_RETRY=1; echo "No other engine is free: the review runs again on ${ENG}"; continue
                   fi
-                  echo "The review of ${ENG} is empty (no changed file read) and no engine is left"
+                  echo "The review of ${ENG} is empty (no review or no changed file read) and no engine is left"
                   RC=1; break
                 fi
                 [ "$RC" -ne 0 ] || break

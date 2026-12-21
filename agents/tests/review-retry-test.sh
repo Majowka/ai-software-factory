@@ -88,3 +88,6 @@ check "a placeholder with a real remark is kept" '. "$w/cfg/review-complete.sh";
 echo '{"findings":[],"checked":["a.py"]}' > "$w/rj.json"; echo '# Summary\nAll good.' > "$w/rp.md"
 check "a finished review with checked file is kept" '. "$w/cfg/review-complete.sh"; ! review_read_none "$w/rj.json" "$w/pr.diff" "$w/rp.md"'
 [ "$fails" -eq 0 ] && echo "all tests passed" || { echo "$fails failed"; exit 1; }
+# A clean exit with no review.md (asf#766, 2026-12-21) takes the same path as a skeleton review, a time limit keeps its own rule
+grep -q 'RC" -eq 0 \] && \[ ! -s /workspace/out/review.md \]' "$repo_root/tekton/pipeline-pr-review-agent.yaml" || { echo "FAIL a clean exit without review.md must retry on the next engine" >&2; exit 1; }
+echo "ok   a clean exit (0) without review.md retries on the next engine"
