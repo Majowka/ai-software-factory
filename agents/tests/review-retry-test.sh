@@ -21,6 +21,8 @@ v="RC_$(printf '%s' "$AGENT_ENGINE_FIXED" | tr '[:lower:]' '[:upper:]')"
 rc="${!v:-0}"
 w="WR_$(printf '%s' "$AGENT_ENGINE_FIXED" | tr '[:lower:]' '[:upper:]')"
 { [ "$rc" -eq 0 ] || [ "${!w:-0}" = 1 ]; } && echo review > "$W/out/review.md"
+nw="NOWR_$(printf '%s' "$AGENT_ENGINE_FIXED" | tr '[:lower:]' '[:upper:]')"
+[ "${!nw:-0}" = 1 ] && rm -f "$W/out/review.md"
 j="WJ_$(printf '%s' "$AGENT_ENGINE_FIXED" | tr '[:lower:]' '[:upper:]')"
 [ "${!j:-}" = ok ] && echo '{"findings":[],"checked":["a.py"]}' > "$W/out/review.json"
 [ "${!j:-}" = skel ] && echo '{"verdict":"comment","findings":[]}' > "$W/out/review.json"
@@ -87,7 +89,9 @@ echo '{"findings":[{"severity":"minor","path":"a.py","line":1,"body":"x"}],"chec
 check "a placeholder with a real remark is kept" '. "$w/cfg/review-complete.sh"; ! review_read_none "$w/rj.json" "$w/pr.diff" "$w/rp.md"'
 echo '{"findings":[],"checked":["a.py"]}' > "$w/rj.json"; echo '# Summary\nAll good.' > "$w/rp.md"
 check "a finished review with checked file is kept" '. "$w/cfg/review-complete.sh"; ! review_read_none "$w/rj.json" "$w/pr.diff" "$w/rp.md"'
+# a clean exit (0) without review.md (asf#766, 2026-12-21: OpenCode exited after a rejected permission and wrote nothing): next engine, or one more try on the same one, then exit 1
+printf '%s\n' 'diff --git a/a.py b/a.py' '--- a/a.py' '+++ b/a.py' '@@ -1 +1 @@' '-x' '+y' > "$w/pr.diff"
+check "exit 0 without review.md: the next engine reviews" '[ "$(NOWR_OPENCODE=1 run opencode claude)" = "opencode,agy|agy|0" ]'
+check "exit 0 without review.md, no other engine free: one more try on the same engine, then exit 1" '[ "$(NOWR_AGY=1 B_OPENCODE=1 B_CLAUDE=1 run agy claude)" = "agy,agy|agy|1" ]'
+check "exit 124 without review.md stays unretried" '[ "$(RC_AGY=124 run agy claude)" = "agy|agy|124" ]'
 [ "$fails" -eq 0 ] && echo "all tests passed" || { echo "$fails failed"; exit 1; }
-# A clean exit with no review.md (asf#766, 2026-12-21) takes the same path as a skeleton review, a time limit keeps its own rule
-grep -q 'RC" -eq 0 \] && \[ ! -s /workspace/out/review.md \]' "$repo_root/tekton/pipeline-pr-review-agent.yaml" || { echo "FAIL a clean exit without review.md must retry on the next engine" >&2; exit 1; }
-echo "ok   a clean exit (0) without review.md retries on the next engine"
