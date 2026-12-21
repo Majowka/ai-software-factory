@@ -11,7 +11,8 @@
 #                   czeka na limit do <time>)
 #   ai:working      a run is released and works (not pending, not waiting for an engine slot: Powód "czeka na slot silnika")
 #   ai:review       the last run opened / pushed to a pull request that is open and waits for a review
-#   ai:merge        that pull request has auto-merge on, or it is approved on its head and GitHub calls it clean
+#   ai:merge        that pull request has auto-merge on, or it is approved on its head and GitHub calls it clean, or the factory's
+#                   review found no blocker and only the repository's opt-in keeps auto-merge off (Powód: czeka na merge człowieka)
 #   ai:done         the issue was closed as completed (and no pull request of it is open), or its pull request merged; closed as not planned / duplicate:
 #                   ai:done with Powód "anulowane"
 #   ai:needs-human  questions to the author, a failure without a resume, a cancelled run, or the pull request closed
@@ -204,6 +205,12 @@ mirror_want() {
       elif $f.pr != null and $f.pr.state == "open" and ($f.pr.verify_red // false) then out("ai:needs-human"; (if ($f.pr.verify_red_self_review // false) then "self-review: otwarty bloker (build zielony)" else "weryfikacja fabryki czerwona" end))
       # A person turned auto-merge on: decided. Otherwise a run that left the task to a person (CI, bloker recenzji,
       # konflikt, budżet) or a gate check waiting for one (Maintainer Gate) on the open pull request
+      # The independent review found no blocker and the factory keeps auto-merge off for the repository (review-publish, gate optin):
+      # nothing is wrong, a person only has to merge. State ai:merge (Powód "czeka na merge człowieka"), not ai:needs-human, so the
+      # needs-human list holds only what is stuck
+      elif ($o.needs_human // "") == "auto-merge nie jest włączony dla repo" and $f.pr != null and $f.pr.state == "open"
+        and ($f.review // "") != "changes" and ($f.review // "") != "unknown" and ($f.gate // "") == "" and ($f.conflict // "") != "human"
+        then out("ai:merge"; "czeka na merge człowieka")
       elif ($o.needs_human // "") != "" then out("ai:needs-human"; $o.needs_human)
       elif ($f.gate // "") != "" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; $f.gate)
       elif ($f.conflict // "") == "human" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; "konflikt")

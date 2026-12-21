@@ -958,7 +958,7 @@ points remain.
 **State labels (mirror).** With the switch `mirror` (`enforce` in `agents/reconcile/reconcile-mode.yaml`) `reconcile` keeps exactly one state label on
 every task's issue and its pull request (`agents/reconcile/mirror.sh`): `ai:working` (a released run works), `ai:queued` (a run waits: PipelineRunPending without a free slot,
 `not-before`, a resume is due, or an engine's used-up limit), `ai:review` (open pull request), `ai:merge`
-(auto-merge on), `ai:done` (closed as completed or merged; not planned / duplicate: "anulowane"), `ai:needs-human`
+(auto-merge on, or a clean factory review waiting for a person to merge, Powód "czeka na merge człowieka"), `ai:done` (closed as completed or merged; not planned / duplicate: "anulowane"), `ai:needs-human`
 (questions, a failure without a resume, a cancelled run, or the pull request closed without a merge; entering it posts
 a new comment with a transition marker and assigns `NEEDS_HUMAN_ASSIGNEE`, and once a day a digest of these tasks is a NEW issue "Daily Digest <date>"
 (in the repository of `NEEDS_HUMAN_DIGEST_ISSUE`, which seeds the first previous digest; the number of the last one is kept on the
