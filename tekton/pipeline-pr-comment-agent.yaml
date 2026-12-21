@@ -456,7 +456,7 @@ spec:
                 bash /config/ci-failures.sh "$REPO_FULL_NAME" "$PR_HEAD" /workspace/ci-failures.md || : > /workspace/ci-failures.md
                 source /config/empty-fix.sh
                 if [ ! -s /workspace/open-work.md ] && [ ! -s /workspace/open-work.md.error ] && [ -s /workspace/ci-failures.md ] \
-                   && { ci_report_infra /workspace/ci-failures.md || ci_report_gate /workspace/ci-failures.md; }; then
+                   && { ci_report_infra /workspace/ci-failures.md || ci_report_gate /workspace/ci-failures.md || ci_report_cancelled /workspace/ci-failures.md; }; then
                   echo "Review of ${COMMENT_AUTHOR} holds its approval for CI; the only red checks are infrastructure or the assignee gate: nothing to do"
                   echo review-holds-for-ci > /workspace/skip; exit 0
                 fi
