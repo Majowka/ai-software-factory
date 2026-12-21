@@ -127,7 +127,8 @@ run_cell() {
     if k get pods -l "job-name=$name" -o json > "$work/pods-$name.json" 2>/dev/null; then pods_ok=1; break; fi
     sleep 5
   done
-  why="$([ "$pods_ok" = 1 ] && jq -r '[.items[].status | (.containerStatuses[]?.state | (.waiting.reason // .terminated.reason // empty)), (.conditions[]? | select(.status == "False") | .reason // empty)] | unique | join(",")' "$work/pods-$name.json")"
+  why=""
+  if [ "$pods_ok" = 1 ]; then why="$(jq -r '[.items[].status | (.containerStatuses[]?.state | (.waiting.reason // .terminated.reason // empty)), (.conditions[]? | select(.status == "False") | .reason // empty)] | unique | join(",")' "$work/pods-$name.json")"; fi
   # no pod at all after a SUCCESSFUL Job (read fine, empty list): the pod was removed (node eviction, drain), the cell was NOT tested: a skip.
   # A failed or timed-out Job, an unreadable API or a pod that is visible without a result stay red: a hung candidate must not pass.
   if [ "$pods_ok" = 1 ] && [ -z "$why" ] && [ "${phase:-}" = done ] && [ "$(jq '.items | length' "$work/pods-$name.json")" = 0 ]; then
