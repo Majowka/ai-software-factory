@@ -575,6 +575,19 @@ class T(unittest.TestCase):
         # per tick 10: all 8 late runs first (more than the 4-7 a newest-first order would reach), then fresh ones
         self.assertEqual(sorted(calls[:8]), sorted(late))
         self.assertEqual(len(calls), 10)
+        # the tick after the late queue drained: the 2 calls of yesterday's key judged today still count (cap 4 at tick 25: 2 used + 2 of today)
+        calls.clear()
+        for k in list(es):
+            if k in late:
+                del es[k]
+        env["MAX_CALLS_DAY"] = "4"
+        S.RunLog = lambda *a, **k: L()
+        S.score_run = lambda log, e, env, run, state=None: (calls.append(e["run"]), {"v": 1, "run": e["run"], "uid": e["uid"], "status": "scored"})[1]
+        try:
+            S.main(env, now=now.replace(hour=23, minute=50), out=io.StringIO(), put=lambda *a: "put")
+        finally:
+            S.RunLog, S.score_run = orig, orig_sr
+        self.assertEqual(len(calls), 2)
 
     def test_cap_ignores_score_objects_written_without_a_judge_call(self):
         import io
