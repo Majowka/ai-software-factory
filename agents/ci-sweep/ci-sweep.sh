@@ -95,7 +95,7 @@ start_run() {
 # filter_prs REPO: (stdin: the pages of `pulls`) the pull requests to sweep: renovate/* and dependabot/*, and issue-* opened by SWEEP_BOT
 filter_prs() {
   jq -cs --arg repo "$1" --arg bot "$SWEEP_BOT" \
-    '[.[][] | select(((.head.ref | test("^(renovate|dependabot)/")) or ((.head.ref | test("^issue-")) and .user.login == $bot)) and .head.repo.full_name == $repo) | {n: .number, sha: .head.sha, branch: .head.ref, base: .base.ref}]'
+    '[.[][] | select(((.head.ref | test("^(renovate|dependabot)/")) or ((.head.ref | test("^issue-")) and .user.login == $bot)) and .head.repo.full_name == $repo) | {n: .number, sha: .head.sha, branch: .head.ref, base: .base.ref, author: .user.login}]'
 }
 
 # rerun_followup COMMENTS_JSON SHA RED_ALL: the factory re-ran the failed jobs of SHA (comment `<!-- factory:ci-rerun SHA -->`, "infrastructure or
@@ -123,14 +123,32 @@ post_marker() {
   return 0
 }
 
+# last_failed_at CHECKRUNS_JSON: the newest completed_at among the FAILED checks (not among passing ones that finished later), else empty
+last_failed_at() {
+  jq -r '[.check_runs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure") | .completed_at // empty] | if length == 0 then empty else max end' <<<"$1"
+}
+
+# refresh_stale_branch REPO N SHA BASE FAILED: the base branch moved after the failed check of SHA completed (FAILED = ISO time, see last_failed_at), so the red may
+# be caused by the base (mm 2026-12-21: develop failed type-check, 9 PRs red; a re-run reuses the old merge commit and stays red).
+# The branch is merged with the base through GitHub (update-branch, expected_head_sha = SHA); new CI starts on the new commit, no fix run is queued.
+# Exit 0: branch updated. 1: not stale, or GitHub refused (conflict, no access): go on as before.
+refresh_stale_branch() {
+  local base_date
+  base_date="$(gh api "repos/$1/commits/$4" --jq .commit.committer.date 2>/dev/null)" || return 1
+  [ -n "$base_date" ] && [[ "$base_date" > "$5" ]] || return 1
+  gh api -X PUT "repos/$1/pulls/$2/update-branch" -f expected_head_sha="$3" >/dev/null 2>&1
+}
+
+refresh_stale_branch_dry() { local d; d="$(gh api "repos/$1/commits/$2" --jq .commit.committer.date 2>/dev/null)" || return 1; [ -n "$d" ] && [[ "$d" > "$3" ]]; }
+
 sweep_repo() {
-  local repo="$1" min_age spoke_marker followup red_all run_name marker prs pr n sha branch base checks red comments tpl run started=0 now age
+  local repo="$1" min_age spoke_marker followup red_all run_name marker prs pr n sha branch base checks red failed_at author refresh comments tpl run started=0 now age
   prs="$(gh api --paginate "repos/${repo}/pulls?state=open&per_page=100" 2>/dev/null | filter_prs "$repo")" \
     || { log "$repo: cannot list pull requests" >&2; return 1; }
   now="$(date +%s)"
   while IFS= read -r pr; do
     [ -n "$pr" ] || continue
-    n="$(jq -r .n <<<"$pr")"; sha="$(jq -r .sha <<<"$pr")"; branch="$(jq -r .branch <<<"$pr")"; base="$(jq -r .base <<<"$pr")"
+    n="$(jq -r .n <<<"$pr")"; sha="$(jq -r .sha <<<"$pr")"; branch="$(jq -r .branch <<<"$pr")"; base="$(jq -r .base <<<"$pr")"; author="$(jq -r '.author // ""' <<<"$pr")"
     checks="$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" 2>/dev/null | jq -cs '{check_runs: [.[].check_runs[]?]}')" || { log "$repo#$n: cannot read checks" >&2; continue; }
     case "$branch" in issue-*) red="$(first_red_since "$checks")" ;; *) red="$(red_since "$checks")" ;; esac
     red_all="$(red_settled "$checks")"
@@ -149,7 +167,17 @@ sweep_repo() {
     if [ "$started" -ge "$MAX_START" ]; then log "$repo#$n: red ${age}s without a factory comment, over MAX_START: next tick"; continue; fi
     run_name="pr-ci-fix-$sha"; marker="factory:ci-sweep"; [ "$followup" = 1 ] && { run_name="pr-ci-fix-${sha}-r2"; marker="factory:ci-sweep-rerun"; }
     log "$repo#$n ($branch): red since $red ($((age / 60)) min), the factory has not answered$([ "$followup" = 1 ] && echo " (follow-up: red again after the re-run)")"
-    if [ "$DRY_RUN" = true ]; then log "$repo#$n: would start $run_name"; continue; fi
+    failed_at="$(last_failed_at "$checks")"; [ -n "$failed_at" ] || failed_at="$red"
+    # the branch is written only for the bots the sweep serves (Tekton enforced the same boundary for the fix run): a person's branch named renovate/* is not touched
+    refresh=false; [ "${REFRESH_STALE:-true}" = true ] && case "$author" in "$SWEEP_BOT"|"renovate[bot]"|"dependabot[bot]") refresh=true ;; esac
+    if [ "$DRY_RUN" = true ]; then
+      if [ "$refresh" = true ] && refresh_stale_branch_dry "$repo" "$base" "$failed_at"; then log "$repo#$n: the base moved after the red, would update the branch instead of starting $run_name"
+      else log "$repo#$n: would start $run_name"; fi
+      continue
+    fi
+    if [ "$refresh" = true ] && refresh_stale_branch "$repo" "$n" "$sha" "$base" "$failed_at"; then
+      log "$repo#$n: the base branch moved after the red CI of ${sha:0:7}: branch updated, new CI runs, no fix run queued"; continue
+    fi
     tpl="$(kubectl_get_template)" || { log "cannot read TriggerTemplate ${TEMPLATE_NAME}" >&2; return 1; }
     run="$(render_template "$tpl" "head-sha=$sha" "event-type=check_suite" "repo-url=https://github.com/${repo}.git" "repo-full-name=$repo" \
       "pr-number=$n" "branch=$branch" "check-app=ci-sweep" "base-branch=$base" "delivery=sweep$([ "$followup" = 1 ] && echo 2)-${sha:0:12}")" || return 1
