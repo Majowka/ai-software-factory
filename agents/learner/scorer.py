@@ -370,6 +370,23 @@ def s3_put(*args, attempts=4, pause=5.0, sleep=time.sleep, **kw):
         sleep(pause * (n + 1))
 
 
+def ticks_left_today(now, tick_min=30):
+    """Ticks (every `tick_min` minutes) left until the UTC midnight, this one included; at least 1."""
+    minutes_left = 24 * 60 - (now.hour * 60 + now.minute)
+    return max(1, -(-minutes_left // tick_min))
+
+
+def spread_sample(todo, remaining, ticks_left, per_tick):
+    """The runs to judge in this tick: the remaining daily budget is spread over the ticks left in the UTC day (ceil(remaining / ticks_left),
+    at most per_tick), and they are evenly spaced over the queue (newest first), not the newest ones. Taking the newest ones used the whole
+    cap by midday and left the rest of the day unscored (2026-12-21: 20/20 skipped_cap for hours); the runs left over stay in the queue and
+    are met by a later tick, so the coverage of the day is uniform in time."""
+    if remaining <= 0 or not todo:
+        return []
+    k = min(per_tick, len(todo), -(-remaining // max(1, ticks_left)))
+    return [todo[int((j + 0.5) * len(todo) / k)] for j in range(k)]
+
+
 def score_key(entry):
     """scores/<yyyy>/<mm>/<dd>/<uid>.json by the UTC day of `finished` (like runs/); None for an entry without a valid uid or day."""
     uid, fin = entry.get("uid"), str(entry.get("finished") or "")
@@ -458,8 +475,12 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
     todo = candidates(log, now, int(env.get("WINDOW_HOURS", 36)), int(env.get("MIN_AGE_MIN", 45)), skip_uids)
     if not dry:
         todo = [e for e in todo if score_key(e) and score_key(e) not in done_keys]
-    todo = todo[: int(env.get("MAX_PER_TICK", 20))]
     cap = int(env.get("MAX_CALLS_DAY", 150))
+    per_tick = int(env.get("MAX_PER_TICK", 20))
+    if dry:
+        todo = todo[:per_tick]
+    else:
+        todo = spread_sample(todo, cap - today_n, ticks_left_today(now), per_tick)
     stats, state, write_failed, persisted = {}, {"free_cap": int(env.get("FREE_MAX_PER_TICK", 4))}, False, 0
     budget = int(env.get("TICK_BUDGET_S", 600))
     for e in todo:

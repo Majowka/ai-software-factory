@@ -479,9 +479,33 @@ class T(unittest.TestCase):
         finally:
             S.s3_get = orig
 
+    def test_spread_sample_spreads_the_cap_over_the_ticks_and_the_queue(self):
+        at = lambda h, m=0: dt.datetime(2026, 12, 10, h, m, tzinfo=dt.timezone.utc)
+        self.assertEqual((S.ticks_left_today(at(0, 0)), S.ticks_left_today(at(12, 0)), S.ticks_left_today(at(23, 45))), (48, 24, 1))
+        q = list(range(100))  # newest first
+        # 150 per day over 48 ticks: 4 per tick at midnight (ceil(150/48)), evenly spaced over the queue, not the 4 newest
+        got = S.spread_sample(q, 150, 48, 20)
+        self.assertEqual(len(got), 4)
+        self.assertEqual(got, [12, 37, 62, 87])
+        # a small remaining budget late in the day still takes at least one, a spent one takes none
+        self.assertEqual(len(S.spread_sample(q, 3, 24, 20)), 1)
+        self.assertEqual(S.spread_sample(q, 0, 24, 20), [])
+        self.assertEqual(S.spread_sample([], 50, 24, 20), [])
+        # the last tick of the day spends what is left, but never more than per_tick or the queue
+        self.assertEqual(len(S.spread_sample(q, 90, 1, 20)), 20)
+        self.assertEqual(S.spread_sample([1, 2], 90, 1, 20), [1, 2])
+        # over a whole day the budget is spent evenly: simulate 48 ticks with a queue that always has enough runs
+        remaining, spent = 150, []
+        for tick in range(48):
+            n = len(S.spread_sample(list(range(200)), remaining, 48 - tick, 20))
+            spent.append(n); remaining -= n
+        self.assertEqual(sum(spent), 150)
+        self.assertLessEqual(max(spent), 4)   # no burst: the cap lasts until the end of the day
+        self.assertGreaterEqual(min(spent), 3)
+
     def test_cap_ignores_score_objects_written_without_a_judge_call(self):
         import io
-        now = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
+        now = dt.datetime(2026, 12, 10, 23, 50, tzinfo=dt.timezone.utc)  # the last tick of the day: the whole remaining cap is spendable
         es = {c: entry(uid=c * 8 + "-1234-1234-1234-123456789abc", run=c) for c in "ab"}
         old = ["scores/2026/12/10/%s-0000-0000-0000-000000000000.json" % (str(i) * 8) for i in range(5)]
         kinds = {k: ("no_transcript" if i < 4 else "scored") for i, k in enumerate(old)}  # 4 without a call, 1 judged
@@ -510,7 +534,7 @@ class T(unittest.TestCase):
 
     def test_cap_counts_judge_calls_even_when_writes_fail(self):
         import io
-        now = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
+        now = dt.datetime(2026, 12, 10, 23, 50, tzinfo=dt.timezone.utc)  # the last tick of the day: the whole remaining cap is spendable
         es = {c: entry(uid=c * 8 + "-1234-1234-1234-123456789abc", run=c) for c in "abc"}
         calls = []
 
