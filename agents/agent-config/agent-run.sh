@@ -649,12 +649,30 @@ reset_seconds() {
 # the engine at once and writes `quota <seconds until the reset>`; a rate-limit line with nothing else moving for
 # AGENT_RATE_QUIET_SECONDS (180) writes `rate-limit <Retry-After seconds>` (0 when unknown).
 stall_flag="$(mktemp)"; rm -f "$stall_flag"; stall_pid=""
+# OpenCode's log directory outlives the call (an earlier step, e.g. the free model that hit its limit, wrote to it, and a
+# file can be appended to again), so the guard must read only what this call wrote: oc_log_mark records every log file's
+# size at the start of the call, oc_log_new prints only the bytes added after it (a new file whole).
+declare -A oc_log_off=()
+oc_log_mark() { # $1: log dir
+  local f; oc_log_off=()
+  [ -d "$1" ] || return 0
+  while IFS= read -r -d '' f; do oc_log_off["$f"]="$(stat -c %s "$f" 2>/dev/null || echo 0)"; done < <(find "$1" -type f -print0 2>/dev/null)
+}
+oc_log_new() { # $1: log dir, $2: ERE; prints the last matching line written since oc_log_mark
+  local f off
+  [ -d "$1" ] || return 0
+  while IFS= read -r -d '' f; do
+    off="${oc_log_off[$f]:-0}"
+    tail -c "+$(( off + 1 ))" "$f" 2>/dev/null | grep -iE "$2"
+  done < <(find "$1" -type f -print0 2>/dev/null) | tail -n 1
+}
 stall_guard_start() {
   # AGENT_STALL_SECONDS and AGENT_STALL_CHECK_SECONDS only for the test (agents/tests/run-resume-test.sh)
   local mins="${AGENT_STALL_MINUTES:-30}" stamp t0 me=$$ limit_s quiet ocl="$HOME/.local/share/opencode/log" line ra sid sess
   [ "$mins" -gt 0 ] 2>/dev/null || return 0
   limit_s="${AGENT_STALL_SECONDS:-$(( mins * 60 ))}"
   rm -f "$stall_flag"; stamp="$(mktemp)"; t0="$(mktemp)"
+  oc_log_mark "$ocl"
   (
     while sleep "${AGENT_STALL_CHECK_SECONDS:-60}"; do
       # Activity: output (incl. $raw/$err), session files (OpenCode's own log does not count: it is written while it waits), repository (without .git/node_modules)
@@ -664,9 +682,9 @@ stall_guard_start() {
       quiet=$(( $(date +%s) - $(stat -c %Y "$stamp") ))
       line=""; qline=""
       if [ -d "$ocl" ]; then
-        qline="$(find "$ocl" -type f -newer "$t0" -exec grep -hiE "$quota_re" {} + 2>/dev/null | tail -n 1)"
+        qline="$(oc_log_new "$ocl" "$quota_re")"
         if [ -z "$qline" ] && [ "$quiet" -ge "${AGENT_RATE_QUIET_SECONDS:-180}" ]; then
-          line="$(find "$ocl" -type f -newer "$t0" -exec grep -hiE "${rate_re}|retry-after" {} + 2>/dev/null | tail -n 1)"
+          line="$(oc_log_new "$ocl" "${rate_re}|retry-after")"
         fi
       fi
       if [ -n "$qline" ]; then
