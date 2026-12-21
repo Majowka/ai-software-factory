@@ -741,6 +741,8 @@ class ExemptAndPinTest(unittest.TestCase):
                     # the tag moved to another entry (the reviewer's) or re-indented: the agent would fall back to :latest
                     "   - name: factory-agent-reviewer\n" + tag(),
                     entry + tag("      "),
+                    # removed under the agent entry, added under another entry (the agent loses its pin)
+                    entry + f"-    newTag: {self.OLD}\n   - name: factory-agent-reviewer\n+    newTag: {self.NEW}\n",
                     entry + f"-    newTag: {self.OLD}\n+      newTag: {self.NEW}\n",
                     tag()):  # no entry line before it
             self.assertFalse(g.pin_change_ok("Majowka/gitops", [f], self.pin_diff() + "@@\n" + bad, ok_gh())[0], bad)

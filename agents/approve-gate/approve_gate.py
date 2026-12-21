@@ -136,23 +136,23 @@ def pin_change_ok(repo, names, diff_text, gh_fn=None):
     if set(names) != {path}:
         return False, "not only the pin file"
     gh_fn = gh_fn or gh
-    rem, add, rem_prev = [], [], []
-    started, prev = False, ""
+    rem, add, rem_prev, add_prev = [], [], [], []
+    started, prev_old, prev_new = False, "", ""  # the line before in the old file / in the new file
     for ln in diff_text.splitlines():
         if ln.startswith("@@"):
-            started, prev = True, ""
+            started, prev_old, prev_new = True, "", ""
             continue
         if not started:  # file headers only; a content line such as "----" (a removed YAML "---") must count
             continue
         if ln.startswith("-"):
-            rem.append(ln[1:]); rem_prev.append(prev)
+            rem.append(ln[1:]); rem_prev.append(prev_old); prev_old = ln[1:]
         elif ln.startswith("+"):
-            add.append(ln[1:])
-        if not ln.startswith("+"):
-            prev = ln[1:]
+            add.append(ln[1:]); add_prev.append(prev_new); prev_new = ln[1:]
+        else:
+            prev_old = prev_new = ln[1:]
     if not rem or len(rem) != len(add):
         return False, "removed and added lines do not pair"
-    for r, a, before in zip(rem, add, rem_prev):
+    for r, a, before, before_new in zip(rem, add, rem_prev, add_prev):
         mr, ma = PIN_LINE_RE.match(r), PIN_LINE_RE.match(a)
         if mr and ma and mr.group(1) == ma.group(1):
             new, old = ma.group(2), mr.group(2)
@@ -163,7 +163,8 @@ def pin_change_ok(repo, names, diff_text, gh_fn=None):
             # only the tag of the agent image entry: same indentation, directly under its `- name:` line (a tag moved to
             # another entry, such as the reviewer's, would leave the agent on :latest)
             ind = lambda x: len(x) - len(x.lstrip())
-            if ind(r) != ind(a) or not NEWTAG_ENTRY_RE.match(before) or ind(r) != ind(before) + 2:
+            if (ind(r) != ind(a) or not NEWTAG_ENTRY_RE.match(before) or ind(r) != ind(before) + 2
+                    or not NEWTAG_ENTRY_RE.match(before_new) or ind(a) != ind(before_new) + 2):
                 return False, "the newTag line is not the tag of the factory-agent image entry"
             new, old = ta.group(1), tr.group(1)
         up = gh_fn("api", f"repos/{src}/compare/{old}...{new}", "--jq", ".status", check=False)
