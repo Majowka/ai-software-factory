@@ -40,7 +40,7 @@ run_log_entry() {
     | ([$items[] | select(ptask != "record-run") | .status.conditions[0] // {} | select(.status == "False")
         | ((.reason // "") + " " + (.message // ""))] | any(test("evict|low on resource|DiskPressure|NodeLost|NodeShutdown|preempt|Usage of EmptyDir|ephemeral local storage usage exceeds"; "i"))) as $evicted
     | ([$items[] | select(ptask != "record-run") | .status.steps[]? | select((.terminated.reason // "") == "OOMKilled")] | length > 0) as $oomk
-    | ([$items[] | select(ptask != "record-run") | .status.conditions[0] // {} | select(.status == "False")
+    | ([$items[] | .status.conditions[0] // {} | select(.status == "False")
         | ((.reason // "") + " " + (.message // ""))] | any(test("CreateContainerConfigError|CreateContainerError|RunContainerError|PodCreationFailed|ExceededNodeResources|Failed to create pod|config error|failed to sync (secret|configmap) cache|ImagePull|ErrImage|pull image|couldn.t find key|configmap \"[^\"]*\" not found|secret \"[^\"]*\" not found"; "i"))) as $podstart
     | ($sum.needs_human // "") as $nh
     | (if $c_timeout != "" then "timeout"

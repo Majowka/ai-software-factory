@@ -144,6 +144,9 @@ echo '{"items":[{"metadata":{"labels":{"tekton.dev/pipelineTask":"authorize"}},"
 [ "$(run_log_entry "$w/failed.json" "$w/auth-infra.json" | jq -r '[.result, .fail.cls] | join(" ")')" = "failed infra" ] || fail "authorize pod config error must be failed/infra, not unauthorized: $(run_log_entry "$w/failed.json" "$w/auth-infra.json" | jq -c '[.result, .fail]')"
 echo '{"items":[{"metadata":{"labels":{"tekton.dev/pipelineTask":"authorize"}},"status":{"conditions":[{"status":"False","reason":"Failed"}],"steps":[{"terminated":{"reason":"OOMKilled","exitCode":137}}]}}]}' > "$w/auth-oom.json"
 [ "$(run_log_entry "$w/failed.json" "$w/auth-oom.json" | jq -r .result)" = failed ] || fail "authorize OOMKilled must be failed"
+# only the finally task record-run could not start (secret cache timeout): infrastructure, not "other" (mm review runs 20-21.12)
+echo '{"items":[{"metadata":{"labels":{"tekton.dev/pipelineTask":"review"}},"status":{"conditions":[{"status":"True","reason":"Succeeded"}]}},{"metadata":{"labels":{"tekton.dev/pipelineTask":"record-run"}},"status":{"conditions":[{"status":"False","reason":"CreateContainerConfigError","message":"Failed to create pod due to config error"}]}}]}' > "$w/rr-infra.json"
+[ "$(run_log_entry "$w/failed.json" "$w/rr-infra.json" | jq -r .fail.cls)" = infra ] || fail "record-run pod config error must be class infra: $(run_log_entry "$w/failed.json" "$w/rr-infra.json" | jq -c .fail)"
 jq '.status.conditions[0] = {status: "False", reason: "PipelineRunTimeout"}' "$w/run.json" > "$w/timeout.json"
 [ "$(run_log_entry "$w/timeout.json" "$w/denied.json" | jq -r .result)" = timeout ] || fail "timeout"
 
