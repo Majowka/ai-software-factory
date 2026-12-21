@@ -77,10 +77,11 @@ first_red_since() {
 # Factory PRs pass MARKER (a ci-fix / ci-sweep comment): the bot also posts status, plan, review and advice comments while the
 # CI is red, and those are not an answer to the red CI.
 # A branch-refresh comment (`<!-- factory:ci-refresh SHA -->`: update-branch was accepted) is never an answer: GitHub answers 202 before the merge is
-# applied, and when the head does not move the next tick must try again (it also carries the ci-fix marker in a publish summary).
+# applied, and when the head does not move the next tick must try again (it also carries the ci-fix marker in a publish summary). The wording of the
+# first version (asf#767, without the marker) is matched too.
 factory_spoke() {
   jq -e --arg bot "$SWEEP_BOT" --arg since "$2" --arg marker "${3:-}" \
-    '[.[] | select(.user.login == $bot and .created_at >= $since and (((.body // "") | contains("<!-- factory:ci-refresh ")) | not) and ($marker == "" or ((.body // "") | contains($marker))))] | length > 0' <<<"$1" >/dev/null
+    '[.[] | select(.user.login == $bot and .created_at >= $since and (((.body // "") | (contains("<!-- factory:ci-refresh ") or contains("the base branch moved after the red CI of"))) | not) and ($marker == "" or ((.body // "") | contains($marker))))] | length > 0' <<<"$1" >/dev/null
 }
 
 start_run() {

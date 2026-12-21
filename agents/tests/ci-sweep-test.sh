@@ -128,6 +128,9 @@ PUT_RC=1 COMMENTS='[]' run_sweep
 # a refresh comment of the bot after the red is not an answer: the sweep asks again (the head did not move)
 PUT_RC=1 COMMENTS='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-21T09:20:00Z","body":"<!-- factory:ci-refresh abc -->\n<!-- factory:ci-fix -->"}]' run_sweep
 [ -s "$sw/puts" ] && [ -s "$sw/runs" ] && ok "sweep_repo: a refresh comment does not count as the factory's answer" || bad "refresh comment is an answer"
+# the comment of the first version (asf#767) has no marker: its wording is matched
+PUT_RC=1 COMMENTS='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-21T09:20:00Z","body":":information_source: **No changes, reason: the base branch moved after the red CI of `abc`.** The branch was updated with the base through GitHub and CI runs again on the new commit."}]' run_sweep
+[ -s "$sw/puts" ] && [ -s "$sw/runs" ] && ok "sweep_repo: a marker-less refresh comment of asf#767 is not an answer either" || bad "legacy refresh comment is an answer"
 PUT_RC=1 COMMENTS='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-21T09:20:00Z","body":"<!-- factory:ci-fix -->"}]' run_sweep
 [ ! -s "$sw/runs" ] && ok "sweep_repo: an ordinary ci-fix comment still counts as an answer" || bad "ordinary comment must answer"
 unset -f gh kubectl_get_template render_template start_run
