@@ -14,7 +14,7 @@ echo a > frontend/src/a.ts; echo '{}' > frontend/package.json; git add -A; git c
 git checkout -q -b pr; echo pr > frontend/src/a.ts; git commit -qam pr
 git checkout -q develop; echo dev > frontend/package.json; echo n > frontend/src/new.ts; git add -A; git commit -qm dev
 git checkout -q pr; git remote add origin "$repo"; git fetch -q origin 2>/dev/null
-base_ref=develop
+base_ref=develop; default_ref=develop
 source "$w/changed.sh"
 out="$(changed)"; check "no merge: the diff from the fork point (the PR only)" "[ \"\$out\" = frontend/src/a.ts ]"
 git -c merge.verifySignatures=false merge --no-commit --no-ff develop >/dev/null 2>&1 || { echo "FAIL merge fixture: git merge failed"; exit 1; }
@@ -27,4 +27,9 @@ git merge-base --is-ancestor MERGE_HEAD develop || exit 1
 git commit -qm merged; own="$(git rev-parse HEAD)"; echo "$own" > "$(git rev-parse --git-dir)/MERGE_HEAD"
 out="$(changed)"; check "MERGE_HEAD not on the base branch: fork-point fallback" "[ -n \"\$out\" ]"
 rm -f "$(git rev-parse --git-dir)/MERGE_HEAD"
+# PR branch with an upstream (base_ref = the PR branch's own upstream, develop only as default_ref): develop's staged merge is still excluded
+git reset -q --hard HEAD~1 2>/dev/null; git checkout -q -B pr2 pr 2>/dev/null
+git -c merge.verifySignatures=false merge --no-commit --no-ff develop >/dev/null 2>&1; echo merged > frontend/src/a.ts; git add -A
+git branch -q prbase pr 2>/dev/null; base_ref=prbase; default_ref=develop
+out="$(changed)"; check "base_ref = PR branch, merge of develop: only the PR's change" "[ \"\$out\" = frontend/src/a.ts ]"
 [ "$fails" -eq 0 ] || exit 1
