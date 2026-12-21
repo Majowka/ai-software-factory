@@ -174,17 +174,20 @@ spec:
             # Fail-open on any error.
             check_opencode_usage() {
               local st
+              # Stale numbers must not look current: cleared before every attempt (no key, no answer, bad JSON)
+              go_pct=""; rm -f /tmp/usage.json
               [ -n "${OPENCODE_API_KEY:-}" ] || return 0
               curl_bearer "${OPENCODE_API_KEY}" -sf --max-time 15 -o /tmp/usage.json \
-                "${OPENCODE_USAGE_URL:-https://opencode.ai/zen/go/v1/usage}" || { echo "OpenCode usage endpoint did not answer" >&2; return 0; }
-              st="$(jq -r '[.usage | to_entries[] | select(.value.status != "ok")]
-                | if length == 0 then "0 all windows ok" else (map(.value.resetsAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) | max | floor | tostring)
-                  + " usage endpoint: " + (map(.key + " " + (.value.percent | tostring) + "% " + .value.status) | join(", ")) end' /tmp/usage.json 2>/dev/null)" || return 0
+                "${OPENCODE_USAGE_URL:-https://opencode.ai/zen/go/v1/usage}" || { echo "OpenCode usage endpoint did not answer" >&2; rm -f /tmp/usage.json; return 0; }
               # Gauge for Grafana/alerts: one line per window every poll (also while all are ok) and the same numbers in the heartbeat
-              # (go_<window>_pct), so an alert can see "window barely used while runs wait" in one Loki line.
+              # (go_<window>_pct), so an alert can see "window barely used while runs wait" in one Loki line. Before the gate
+              # computation below, so a window without resetsAt cannot hide it.
               jq -r '.usage | to_entries[] | "run-dispatcher engine-usage engine=go window=" + .key + " percent=" + (.value.percent | tostring)
                 + " status=" + (.value.status | tostring) + " resets_at=" + (.value.resetsAt // "unknown" | tostring)' /tmp/usage.json 2>/dev/null
               go_pct="$(jq -r '[.usage | to_entries[] | "go_" + .key + "_pct=" + (.value.percent | floor | tostring)] | join(" ")' /tmp/usage.json 2>/dev/null)" || go_pct=""
+              st="$(jq -r '[.usage | to_entries[] | select(.value.status != "ok")]
+                | if length == 0 then "0 all windows ok" else (map(.value.resetsAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) | max | floor | tostring)
+                  + " usage endpoint: " + (map(.key + " " + (.value.percent | tostring) + "% " + .value.status) | join(", ")) end' /tmp/usage.json 2>/dev/null)" || return 0
               [[ "$st" =~ ^[0-9]+\  ]] && set_gate opencode "${st%% *}" "${st#* }"
               return 0
             }
