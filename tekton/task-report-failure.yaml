@@ -133,6 +133,11 @@ spec:
             | select(any(.status.steps[]?; .name == "record-summary" and .terminated.exitCode == 0))
             | .status.results[]? | select(.name == "summary") | .value | fromjson? | .agents[]? | tojson' /tmp/taskruns.json \
             > "$OUT/agent-tasks.jsonl" 2>/dev/null || true
+          # The marker out/net-error of publish (GitHub unreachable) lives in the pod of the review: record-summary carries it as net: true
+          jq -e '.items[] | select(.metadata.labels["tekton.dev/pipelineTask"] == "review")
+            | select(any(.status.steps[]?; .name == "record-summary" and .terminated.exitCode == 0))
+            | .status.results[]? | select(.name == "summary") | .value | fromjson? | select(.net == true)' /tmp/taskruns.json \
+            >/dev/null 2>&1 && echo "network: publish (summary net)" > "$OUT/net-error" || true
         fi
         class="$(resume_class /tmp/taskruns.json /tmp/pods.json "$OUT")"
         # Tekton copies the PipelineRun's labels to its TaskRuns: the resume count and the pipeline

@@ -120,7 +120,7 @@ def build():
     step["env"] = [e for e in step["env"] if e["name"] != "FACTORY_WEBHOOK_SECRET"]
     set_env(step, "FACTORY_EVENT_OUTBOX", "$(results.event.path)")
     step["computeResources"] = {"requests": {"cpu": "50m", "memory": "128Mi"}}
-    mounts(step, work_ro=True)
+    mounts(step)  # writable: out/net-error is the marker of a publish that could not reach GitHub (asf#752)
     s_publish = step
 
     # --- record: the steps of Task record-run, in the same pod ---

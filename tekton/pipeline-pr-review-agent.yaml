@@ -706,10 +706,11 @@ spec:
             type: string
           - name: engine
             type: string
+        # Writable for one file only: out/net-error (publish cannot reach GitHub: the marker that report-failure reads and resume
+        # classes network). It was read-only before and the write failed silently, so no review run was ever resumed after it (asf#752).
         workspaces:
           - name: work
             mountPath: /workspace
-            readOnly: true
         volumes:
           - name: config
             projected:

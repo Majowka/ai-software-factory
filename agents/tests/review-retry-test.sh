@@ -49,4 +49,12 @@ check "two engines cannot start: the third one" '[ "$(RC_AGY=75 RC_OPENCODE=75 r
 check "no candidate left: the exit code of the last engine" '[ "$(RC_AGY=75 RC_OPENCODE=75 RC_CLAUDE=75 run agy none)" = "agy,opencode,claude|claude|75" ]'
 check "a late error (EPROTO, exit 1) after a complete review.md + valid review.json: the written result is kept (exit 0)" '[ "$(RC_AGY=1 WR_AGY=1 WJ_AGY=ok run agy claude)" = "agy|agy|0" ]'
 check "a late error with a broken review.json: still a failure" '[ "$(RC_AGY=1 WR_AGY=1 WJ_AGY=bad run agy claude)" = "agy|agy|1" ]'
+# publish writes out/net-error when GitHub is unreachable (report-failure and resume read it): its workspace must be writable (asf#752)
+check "publish of pr-review-agent mounts the workspace writable (net-error marker)" 'python3 - "$y" <<PY
+import sys, yaml
+p = yaml.safe_load(open(sys.argv[1]))
+t = next(t for t in p["spec"]["tasks"] if t["name"] == "publish")
+ws = t["taskSpec"]["workspaces"][0]
+sys.exit(1 if ws.get("readOnly") else 0)
+PY'
 [ "$fails" -eq 0 ] && echo "all tests passed" || { echo "$fails failed"; exit 1; }
