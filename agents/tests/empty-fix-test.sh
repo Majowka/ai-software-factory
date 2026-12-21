@@ -68,4 +68,24 @@ esac
 STUB
 rc=0; PATH="$w/bin:$PATH" EMPTY_FIX_RERUN_POLL=0 empty_fix_rerun o/r abc 2>/dev/null || rc=$?
 [ "$rc" = 1 ] && ok "no Actions access: exit 1 without waiting" || fail "noaccess rc=$rc"
+# the base moved after the red CI: update-branch instead of a re-run (a re-run reuses the old merge commit)
+cat > "$w/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *"-X PUT"*update-branch*) echo "$*" >> "$POSTS" ;;
+  *commits/abc/pulls*) echo '[{"number":77,"state":"open","head":{"sha":"abc","repo":{"full_name":"o/r"}},"base":{"ref":"develop"}}]' ;;
+  *check-runs*) echo '{"conclusion":"failure","completed_at":"2026-12-21T09:00:00Z","app":{"slug":"github-actions"},"details_url":"https://github.com/o/r/actions/runs/1/job/1"}' ;;
+  *commits/develop*) echo "$BASE_DATE" ;;
+  *"-X POST"*rerun-failed-jobs*) echo "$*" >> "$POSTS" ;;
+esac
+STUB
+: > "$w/posts"
+PATH="$w/bin:$PATH" POSTS="$w/posts" BASE_DATE=2026-12-21T09:30:00Z empty_fix_rerun o/r abc 2>/dev/null && grep -q 'pulls/77/update-branch' "$w/posts" && grep -q 'expected_head_sha=abc' "$w/posts" && ! grep -q rerun-failed-jobs "$w/posts" \
+  && ok "base newer than the red: the branch is updated, no re-run" || fail "refresh: $(cat "$w/posts")"
+: > "$w/posts"
+PATH="$w/bin:$PATH" POSTS="$w/posts" BASE_DATE=2026-12-21T08:00:00Z empty_fix_rerun o/r abc 2>/dev/null && grep -q 'actions/runs/1/rerun-failed-jobs' "$w/posts" && ! grep -q update-branch "$w/posts" \
+  && ok "base older than the red: the jobs are re-run" || fail "no refresh: $(cat "$w/posts")"
+: > "$w/posts"
+PATH="$w/bin:$PATH" POSTS="$w/posts" BASE_DATE=2026-12-21T09:30:00Z REFRESH_STALE=false empty_fix_rerun o/r abc 2>/dev/null && ! grep -q update-branch "$w/posts" \
+  && ok "REFRESH_STALE=false switches the refresh off" || fail "switch: $(cat "$w/posts")"
 echo "all empty-fix tests passed"

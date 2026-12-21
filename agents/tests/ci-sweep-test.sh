@@ -80,4 +80,19 @@ unset -f gh
 prs='[{"number":1,"user":{"login":"klaudiuszai[bot]"},"head":{"ref":"issue-5-x","repo":{"full_name":"R"}}},{"number":2,"user":{"login":"person"},"head":{"ref":"issue-6-x","repo":{"full_name":"R"}}},{"number":3,"user":{"login":"renovate[bot]"},"head":{"ref":"renovate/a","repo":{"full_name":"R"}}}]'
 [ "$(filter_prs R <<<"$prs" | jq -c '[.[].n]')" = "[1,3]" ] && ok "swept: factory issue-* and renovate; a person's issue-* is not" || bad "pr filter"
 
+# refresh_stale_branch: the base moved after the red -> update-branch (expected_head_sha), otherwise nothing
+sw="$(mktemp -d)"; mkdir -p "$sw/bin"; : > "$sw/puts"
+cat > "$sw/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *"-X PUT"*update-branch*) echo "$*" >> "$PUTS" ;;
+  *commits/develop*) echo "$BASE_DATE" ;;
+esac
+STUB
+chmod +x "$sw/bin/gh"
+PATH="$sw/bin:$PATH" PUTS="$sw/puts" BASE_DATE=2026-12-21T09:30:00Z refresh_stale_branch o/r 7 abc develop 2026-12-21T09:00:00Z && grep -q 'pulls/7/update-branch.*expected_head_sha=abc' "$sw/puts" && ok "base newer than the red: branch updated" || bad "refresh newer"
+: > "$sw/puts"
+PATH="$sw/bin:$PATH" PUTS="$sw/puts" BASE_DATE=2026-12-21T08:00:00Z refresh_stale_branch o/r 7 abc develop 2026-12-21T09:00:00Z && bad "old base must not update" || { [ ! -s "$sw/puts" ] && ok "base older than the red: no update"; }
+rm -rf "$sw"
+
 [ "$fail" = 0 ] && echo "all ok" || { echo "FAILED"; exit 1; }
