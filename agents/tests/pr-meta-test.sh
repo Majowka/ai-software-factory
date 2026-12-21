@@ -110,14 +110,15 @@ printf 'VERDICT: ok\n\n### Acceptance criteria:\n- [ ] 1. a\n' > "$out_dir/self-
 [ "$(criteria_gap)" = "1" ] || fail "criteria_gap: ### heading must work (got '$(criteria_gap)')"
 printf 'VERDICT: ok\n\n**Acceptance Criteria**:\n- [ ] 3. c\n' > "$out_dir/self-review.md"
 [ "$(criteria_gap)" = "3" ] || fail "criteria_gap: mixed-case heading with the colon outside the bold must work (got '$(criteria_gap)')"
+plan_fixture="$(mktemp)"; export PLAN_FILE="$plan_fixture"
 # a criterion that the plan marks "Not testable" is no gap (it cannot be checked by the factory); the others still are
 printf 'VERDICT: ok\n\nAcceptance criteria:\n- [x] 1. a\n- [ ] 2. b\n- [ ] 4. d\n' > "$out_dir/self-review.md"
-printf '### Implementation plan\n- [ ] x\n\n### Acceptance criteria\n1. a \xe2\x80\x94 Test: t\n2. b \xe2\x80\x94 Test: t\n4. d \xe2\x80\x94 Not testable: measured after merge\n' > "$out_dir/plan.md"
+printf '### Implementation plan\n- [ ] x\n\n### Acceptance criteria\n1. a \xe2\x80\x94 Test: t\n2. b \xe2\x80\x94 Test: t\n4. d \xe2\x80\x94 Not testable: measured after merge\n' > "$plan_fixture"
 [ "$(criteria_gap)" = "2" ] || fail "criteria_gap: Not testable criterion 4 must be skipped (got '$(criteria_gap)')"
-printf '### Acceptance criteria\n4. d \xe2\x80\x94 Not testable: x\n' > "$out_dir/plan.md"
+printf '### Acceptance criteria\n4. d \xe2\x80\x94 Not testable: x\n' > "$plan_fixture"
 printf 'VERDICT: ok\n\nAcceptance criteria:\n- [ ] 4. d\n' > "$out_dir/self-review.md"
 [ -z "$(criteria_gap)" ] || fail "criteria_gap: only Not testable criteria unmet gives no gap (got '$(criteria_gap)')"
-rm -f "$out_dir/plan.md"
+rm -f "$plan_fixture"; unset PLAN_FILE
 rm -f "$out_dir/self-review.md"
 [ -z "$(criteria_gap)" ] || fail "criteria_gap: no self-review gives no gap"
 echo "PASS: pr_meta counts characters, not bytes; pr_body marks no-auto-merge; Resolves vs Refs and criteria gate"
