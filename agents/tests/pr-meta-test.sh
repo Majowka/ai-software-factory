@@ -110,6 +110,23 @@ printf 'VERDICT: ok\n\n### Acceptance criteria:\n- [ ] 1. a\n' > "$out_dir/self-
 [ "$(criteria_gap)" = "1" ] || fail "criteria_gap: ### heading must work (got '$(criteria_gap)')"
 printf 'VERDICT: ok\n\n**Acceptance Criteria**:\n- [ ] 3. c\n' > "$out_dir/self-review.md"
 [ "$(criteria_gap)" = "3" ] || fail "criteria_gap: mixed-case heading with the colon outside the bold must work (got '$(criteria_gap)')"
+plan_fixture="$(mktemp)"; export PLAN_FILE="$plan_fixture"
+# a criterion that the plan marks "Not testable" is no gap (it cannot be checked by the factory); the others still are
+printf 'VERDICT: ok\n\nAcceptance criteria:\n- [x] 1. a\n- [ ] 2. b\n- [ ] 4. d\n' > "$out_dir/self-review.md"
+printf '### Implementation plan\n- [ ] x\n\n### Acceptance criteria\n1. a \xe2\x80\x94 Test: t\n2. b \xe2\x80\x94 Test: t\n4. d \xe2\x80\x94 Not testable: measured after merge\n' > "$plan_fixture"
+[ "$(criteria_gap)" = "2" ] || fail "criteria_gap: Not testable criterion 4 must be skipped (got '$(criteria_gap)')"
+printf '### Acceptance criteria\n4. d \xe2\x80\x94 Not testable: x\n' > "$plan_fixture"
+printf 'VERDICT: ok\n\nAcceptance criteria:\n- [ ] 4. d\n' > "$out_dir/self-review.md"
+[ -z "$(criteria_gap)" ] || fail "criteria_gap: only Not testable criteria unmet gives no gap (got '$(criteria_gap)')"
+# the phrase quoted in a testable criterion (final annotation is Test:) does not skip it
+printf '2. Docs explain "\xe2\x80\x94 Not testable: why" \xe2\x80\x94 Test: t\n' > "$plan_fixture"
+printf 'VERDICT: ok\n\nAcceptance criteria:\n- [ ] 2. docs\n' > "$out_dir/self-review.md"
+[ "$(criteria_gap)" = "2" ] || fail "criteria_gap: a quoted Not testable must not skip a Test: criterion (got '$(criteria_gap)')"
+# an em dash inside the reason of a Not testable criterion, and the plain - / -- separators
+printf '4. d \xe2\x80\x94 Not testable: measured \xe2\x80\x94 after merge\n5. e -- Not testable: hw\n6. f - Not testable: hw\n' > "$plan_fixture"
+printf 'VERDICT: ok\n\nAcceptance criteria:\n- [ ] 4. d\n- [ ] 5. e\n- [ ] 6. f\n' > "$out_dir/self-review.md"
+[ -z "$(criteria_gap)" ] || fail "criteria_gap: Not testable with an em dash in the reason or -/-- separator must be skipped (got '$(criteria_gap)')"
+rm -f "$plan_fixture"; unset PLAN_FILE
 rm -f "$out_dir/self-review.md"
 [ -z "$(criteria_gap)" ] || fail "criteria_gap: no self-review gives no gap"
 echo "PASS: pr_meta counts characters, not bytes; pr_body marks no-auto-merge; Resolves vs Refs and criteria gate"
