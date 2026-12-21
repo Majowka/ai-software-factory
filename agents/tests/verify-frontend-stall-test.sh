@@ -15,6 +15,7 @@ cat > "$w/bin/npx" <<'N'
 case "${FAKE_MODE:-}" in
   hang) echo "✓ src/a.test.ts"; exec -a vitest-fake-hang sleep 60 ;;
   stubborn) (trap '' TERM; exec -a stubborn-child sleep 61) & trap '' TERM; echo "✓ src/a.test.ts"; exec -a vitest-fake-stub sleep 62 ;;
+  orphan) (trap '' TERM; exec -a orphan-grandchild sleep 63) & echo "✓ src/a.test.ts"; exec -a vitest-fake-orph sleep 64 ;;
   silent) sleep 8; echo "✓ late"; exit 0 ;;
   slow) for i in 1 2 3 4; do echo "✓ file$i"; sleep 2; done ;;
   *) echo "✓ src/a.test.ts"; exit 0 ;;
@@ -29,6 +30,8 @@ check "hang: Vitest output reaches the gate log" "grep -q 'src/a.test.ts' $w/out
 check "hang: no Vitest process is left behind" "sleep 1; ! pgrep -f vitest-fake-hang >/dev/null"
 rc="$(run stubborn 5)"; check "stubborn: killed" "[ '$rc' != 0 ]"
 check "stubborn: processes that ignore SIGTERM are killed too" "! pgrep -f 'vitest-fake-stub|stubborn-child' >/dev/null"
+rc="$(run orphan 5)"; check "orphan: killed" "[ '$rc' != 0 ]"
+check "orphan: a grandchild that traps SIGTERM dies when its parent dies on SIGTERM" "sleep 1; ! pgrep -f 'orphan-grandchild|vitest-fake-orph' >/dev/null"
 rc="$(run slow 6)"; check "steady output with gaps below the limit: passes" "[ '$rc' = 0 ]"
 rc="$(run ok 6)"; check "clean run passes" "[ '$rc' = 0 ]"
 check "clean run: Vitest output reaches the gate log" "grep -q 'src/a.test.ts' $w/out"

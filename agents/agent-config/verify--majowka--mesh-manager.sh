@@ -471,6 +471,9 @@ gate_frontend() {
   local tpid=$!
   wait "$vpid" || rc=$?
   [ -n "$wpid" ] && { kill "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null; }
+  # The parent may die on SIGTERM before the watcher's grace period ends and the watcher is gone by now: finish the group here,
+  # so a worker that traps SIGTERM does not outlive the gate.
+  if [ -f "$stalled" ] && [ "${#sid[@]}" -gt 0 ]; then sleep 2; kill -KILL -- "-$vpid" 2>/dev/null; fi
   sleep 1; kill "$tpid" 2>/dev/null; wait "$tpid" 2>/dev/null
   if [ -f "$stalled" ]; then
     rm -f "$stalled"; [ "$rc" -ne 0 ] || rc=124
