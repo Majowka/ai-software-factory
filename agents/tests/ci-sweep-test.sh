@@ -100,4 +100,47 @@ PATH="$sw/bin:$PATH" BASE_DATE=2026-12-21T09:30:00Z refresh_stale_branch_dry o/r
 PATH="$sw/bin:$PATH" BASE_DATE=2026-12-21T08:00:00Z refresh_stale_branch_dry o/r develop 2026-12-21T09:00:00Z && bad "dry check: base older must not match" || ok "dry check: base older"
 rm -rf "$sw"
 
+# sweep_repo wiring: a stale base updates the branch and queues no fix run; switch-off, a refused update and a refresh comment (never an answer) queue it
+sw="$(mktemp -d)"; export SW="$sw"
+REPO=o/r; BASEDATE=2026-12-21T09:30:00Z
+gh() {
+  local a="$*"
+  case "$a" in
+    *"-X PUT"*update-branch*) echo "$a" >> "$SW/puts"; return "${PUT_RC:-0}" ;;
+    "pr comment"*) echo "$a" >> "$SW/comments-posted"; return 0 ;;
+    *"--paginate"*"/pulls?"*) echo '[{"number":7,"head":{"sha":"abc","ref":"'"${PR_BRANCH:-issue-7-x}"'","repo":{"full_name":"o/r"}},"base":{"ref":"develop"},"user":{"login":"'"${PR_AUTHOR:-klaudiuszai[bot]}"'"}}]' ;;
+    *"--paginate"*check-runs*) echo '{"check_runs":[{"status":"completed","conclusion":"failure","completed_at":"2026-12-21T09:00:00Z"}]}' ;;
+    *"--paginate"*"/comments"*) echo "${COMMENTS:-[]}" ;;
+    *commits/develop*) echo "$BASEDATE" ;;
+  esac
+}
+kubectl_get_template() { echo '{}'; }
+render_template() { echo '{"metadata":{"name":"x"}}'; }
+start_run() { echo started >> "$SW/runs"; return 0; }
+run_sweep() { : > "$SW/puts"; : > "$SW/runs"; : > "$SW/comments-posted"; ( sweep_repo o/r ) >/dev/null 2>&1; }
+SWEEP_BOT='klaudiuszai[bot]'; FACTORY_MIN_AGE_MINUTES=3; MAX_START=3; DRY_RUN=false
+PUT_RC=0 COMMENTS='[]' run_sweep
+[ -s "$sw/puts" ] && grep -q 'pulls/7/update-branch.*expected_head_sha=abc' "$sw/puts" && [ ! -s "$sw/runs" ] && ok "sweep_repo: stale base updates the branch, no fix run queued" || bad "sweep wiring: puts=$(cat "$sw/puts") runs=$(cat "$sw/runs")"
+REFRESH_STALE=false PUT_RC=0 COMMENTS='[]' run_sweep
+[ ! -s "$sw/puts" ] && [ -s "$sw/runs" ] && ok "sweep_repo: REFRESH_STALE=false queues the fix run" || bad "sweep switch-off"
+PUT_RC=1 COMMENTS='[]' run_sweep
+[ -s "$sw/puts" ] && [ -s "$sw/runs" ] && ok "sweep_repo: a refused update falls back to the fix run" || bad "sweep fallback"
+# a refresh comment of the bot after the red is not an answer: the sweep asks again (the head did not move). Factory PR (issue-*, marker ci-) and dependency PR
+# (renovate/*, no marker: any bot comment counts), so the exclusion itself is what keeps factory_spoke false
+NEW='<!-- factory:ci-refresh abc -->\n<!-- factory:ci-fix -->'
+OLD=':information_source: **No changes, reason: the base branch moved after the red CI of `abc`.** The branch was updated with the base through GitHub and CI runs again on the new commit.'
+ORD='<!-- factory:ci-fix -->'
+for kind in factory dependency; do
+  if [ "$kind" = factory ]; then export PR_BRANCH=issue-7-x PR_AUTHOR='klaudiuszai[bot]'; else export PR_BRANCH=renovate/x PR_AUTHOR='renovate[bot]'; fi
+  for c in "$NEW" "$OLD"; do
+    PUT_RC=1 COMMENTS="[{\"user\":{\"login\":\"klaudiuszai[bot]\"},\"created_at\":\"2026-12-21T09:20:00Z\",\"body\":\"${c//$'\n'/\\n}\"}]" run_sweep
+    [ -s "$sw/puts" ] && [ -s "$sw/runs" ] && ok "sweep_repo ($kind PR): a refresh comment does not count as the factory's answer" || bad "$kind: refresh comment is an answer: $c"
+  done
+  PUT_RC=1 COMMENTS="[{\"user\":{\"login\":\"klaudiuszai[bot]\"},\"created_at\":\"2026-12-21T09:20:00Z\",\"body\":\"$ORD\"}]" run_sweep
+  [ ! -s "$sw/runs" ] && ok "sweep_repo ($kind PR): an ordinary ci-fix comment still counts as an answer" || bad "$kind: ordinary comment must answer"
+done
+unset PR_BRANCH PR_AUTHOR
+unset -f gh kubectl_get_template render_template start_run
+rm -rf "$sw"
+
 [ "$fail" = 0 ] && echo "all ok" || { echo "FAILED"; exit 1; }
