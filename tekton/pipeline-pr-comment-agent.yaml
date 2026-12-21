@@ -767,7 +767,7 @@ spec:
                 value: $(params.repo-full-name)
               - name: VERIFY_COMMAND
                 value: $(params.verify-command)
-              # Tests the agent runs must not size themselves by the node (the step has 3Gi): same limits as verify
+              # Tests the agent runs must not size themselves by the node (the step has 4Gi): same limits as verify
               - name: GOMAXPROCS
                 value: "2"
               - name: GOMEMLIMIT
