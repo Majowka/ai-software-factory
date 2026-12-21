@@ -33,8 +33,13 @@ git -c merge.verifySignatures=false merge --no-commit --no-ff develop >/dev/null
 git branch -q prbase pr 2>/dev/null; base_ref=prbase; default_ref=develop
 out="$(changed)"; check "base_ref = PR branch, merge of develop: only the PR's change" "[ \"\$out\" = frontend/src/a.ts ]"
 # The agent's own merge commit M is in develop but not in the PR upstream, tree == M (empty MERGE_HEAD diff): the fork-point diff, not an empty list
-git checkout -q -B pr3 pr 2>/dev/null; git -c merge.verifySignatures=false merge -q --no-edit develop >/dev/null 2>&1; m="$(git rev-parse HEAD)"
-git branch -q -f develop "$m"; echo "$m" > "$(git rev-parse --git-dir)/MERGE_HEAD"; base_ref=prbase; default_ref=develop
+git merge --abort >/dev/null 2>&1 || true; git reset -q --hard; git clean -qfd; rm -f "$(git rev-parse --git-dir)/MERGE_HEAD"
+git checkout -q -B pr3 pr || { echo "FAIL fixture: checkout pr3"; exit 1; }
+git -c merge.verifySignatures=false merge -q --no-edit develop >/dev/null 2>&1 || { echo "FAIL fixture: merge of develop"; exit 1; }
+m="$(git rev-parse HEAD)"; git branch -q -f develop "$m"; echo "$m" > "$(git rev-parse --git-dir)/MERGE_HEAD"; base_ref=prbase; default_ref=develop
+check "fixture: M is an ancestor of develop" "git merge-base --is-ancestor MERGE_HEAD develop"
+check "fixture: M is not an ancestor of the PR upstream" "! git merge-base --is-ancestor MERGE_HEAD prbase"
+check "fixture: the MERGE_HEAD diff is empty" "[ -z \"\$(git diff --name-only MERGE_HEAD)\" ]"
 out="$(changed)"; check "own merge commit in develop, empty MERGE_HEAD diff: fork-point fallback, not empty" "[ -n \"\$out\" ]"
 rm -f "$(git rev-parse --git-dir)/MERGE_HEAD"
 [ "$fails" -eq 0 ] || exit 1
