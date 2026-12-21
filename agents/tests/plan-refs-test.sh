@@ -11,6 +11,7 @@ cat > "$tmp/bin/gh" <<'GH'
 echo "$*" >> "$GH_LOG"
 case "$2" in
   repos/o/r/pulls/comments/4996143749) echo 'docs/a.md:12 rev: please fix the stale line' ;;
+  repos/o/r/issues/comments/444444444) echo 'carl: fallback issue comment' ;;
   repos/o/r/issues/comments/555555555) echo 'bob: from an issue comment' ;;
   repos/o/r/pulls/comments/777777777) echo 'inline: from discussion url' ;;
   repos/o/r/pulls/comments/66666666?) echo "body for ${2##*/}" ;;
@@ -45,4 +46,13 @@ check "body cut at 3000 characters" '[ "$(grep "^- comment" <<<"$out" | tr -cd x
 printf 'https://github.com/o/r/issues/3#issuecomment-555555555 and comment 555555555\n' > "$tmp/i9"
 out="$(plan_refs_rules "$tmp/i9")"
 check "same comment by URL and bare id: once" '[ "$(grep -c "from an issue comment" <<<"$out")" = 1 ]'
+printf 'see comment 444444444\n' > "$tmp/i10"
+check "bare id falls back from pulls/comments to issues/comments" 'grep -q "fallback issue comment" <<<"$(plan_refs_rules "$tmp/i10")"'
+printf 'https://github.com/o.r/pull/9#discussion_r123456789 https://github.com/oXr/pull/9#discussion_r123456789\n' > "$tmp/i11"
+cat > "$tmp/bin/gh" <<'GH2'
+#!/usr/bin/env bash
+echo "$*" >> "$GH_LOG"; echo "dotted repo comment"
+GH2
+: > "$GH_LOG"; out="$(REPO_FULL_NAME=o.r plan_refs_rules "$tmp/i11")"
+check "repo dot is literal: o.r matches itself, not oXr" 'grep -q "dotted repo comment" <<<"$out" && [ "$(wc -l < "$GH_LOG")" = 1 ]'
 rm -rf "$tmp"; [ "$fails" = 0 ] || exit 1; echo "PASS: plan_refs_rules"
