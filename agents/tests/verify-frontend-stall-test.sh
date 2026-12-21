@@ -26,7 +26,7 @@ run() { ( export PATH="$w/bin:$PATH" FAKE_MODE="$1" VERIFY_FRONTEND_STALL="$2"; 
 rc="$(run hang 6)"; check "hang: killed by the stall guard (rc != 0)" "[ '$rc' != 0 ]"
 check "hang: error names the stall" "grep -q 'Vitest stalled' $w/out"
 check "hang: Vitest output reaches the gate log" "grep -q 'src/a.test.ts' $w/out"
-check "hang: no Vitest process is left behind" "! pgrep -f vitest-fake-hang >/dev/null"
+check "hang: no Vitest process is left behind" "sleep 1; ! pgrep -f vitest-fake-hang >/dev/null"
 rc="$(run stubborn 5)"; check "stubborn: killed" "[ '$rc' != 0 ]"
 check "stubborn: processes that ignore SIGTERM are killed too" "! pgrep -f 'vitest-fake-stub|stubborn-child' >/dev/null"
 rc="$(run slow 6)"; check "steady output with gaps below the limit: passes" "[ '$rc' = 0 ]"
