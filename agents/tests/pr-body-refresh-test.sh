@@ -75,6 +75,14 @@ c="$(pr_body_caution)"
 printf 'Build red after 2 fix attempt(s): gate go failed, first error: FAIL mesh-bridge/internal/config\n\n' > "$PR_BODY_OUT/verify-reason"
 c="$(pr_body_caution)"
 [[ "$c" == *'> - Build red after 2 fix attempt(s): gate go failed'* && "$c" == *'#verification-pipeline'* ]] && echo "ok   caution names the cause" || { echo "FAIL caution cause: $c"; fails=$((fails + 1)); }
+# the mirror's cause marker: only a left self-review blocker (the real vreason sentence), never a red build
+printf 'A self-review blocker is left after the fix rounds: 1. [blocker] x\n' > "$PR_BODY_OUT/verify-reason"
+c="$(pr_body_caution)"
+[[ "$c" == *'<!-- factory:verify-red:cause self-review -->'* ]] && echo "ok   self-review cause marker" || { echo "FAIL self-review cause marker"; fails=$((fails + 1)); }
+printf 'Build red after 2 fix attempt(s): gate go failed\n' > "$PR_BODY_OUT/verify-reason"
+c="$(pr_body_caution)"
+[[ "$c" != *'verify-red:cause'* ]] && echo "ok   no cause marker for a red build" || { echo "FAIL cause marker on red build"; fails=$((fails + 1)); }
+grep -qF '<!-- factory:verify-red:cause self-review -->' agents/reconcile/mirror.sh && echo "ok   mirror reads the same marker" || { echo "FAIL mirror marker differs"; fails=$((fails + 1)); }
 rm -f "$PR_BODY_OUT/verify-reason"
 rm -f "$PR_BODY_OUT/verify-failed"
 
