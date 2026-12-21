@@ -376,15 +376,16 @@ def ticks_left_today(now, tick_min=30):
     return max(1, -(-minutes_left // tick_min))
 
 
-def spread_sample(todo, remaining, ticks_left, per_tick):
-    """The runs to judge in this tick: the remaining daily budget is spread over the ticks left in the UTC day (ceil(remaining / ticks_left),
-    at most per_tick), and they are evenly spaced over the queue (newest first), not the newest ones. Taking the newest ones used the whole
-    cap by midday and left the rest of the day unscored (2026-12-21: 20/20 skipped_cap for hours); the runs left over stay in the queue and
-    are met by a later tick, so the coverage of the day is uniform in time."""
-    if remaining <= 0 or not todo:
-        return []
-    k = min(per_tick, len(todo), -(-remaining // max(1, ticks_left)))
-    return [todo[int((j + 0.5) * len(todo) / k)] for j in range(k)]
+def spread_sample(todo, used, cap, ticks_left, per_tick, day_ticks=48):
+    """The runs to judge in this tick, from `todo` (newest first): the newest ones, as many as the budget of the day allows right now. The
+    budget is released evenly over the day: by the end of this tick at most ceil(cap * ticks_so_far / day_ticks) calls of the day may be used,
+    so a tick takes the difference to `used` (the calls of today so far; what an earlier tick did not use is carried over), at most per_tick.
+    Every tick judging its own freshest runs makes the judged runs uniform in time and keeps the latency low; the old rule (20 newest per
+    tick, no spreading) spent the whole cap by midday and left the rest of the day unscored (2026-12-21: 20/20 skipped_cap for hours). The
+    budget is smaller than the arrivals, so some runs stay unscored by design."""
+    ticks_so_far = max(1, day_ticks - max(1, ticks_left) + 1)
+    allowed = min(cap, -(-cap * ticks_so_far // day_ticks)) - used
+    return todo[: max(0, min(per_tick, allowed))]
 
 
 def score_key(entry):
@@ -480,7 +481,11 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
     if dry:
         todo = todo[:per_tick]
     else:
-        todo = spread_sample(todo, cap - today_n, ticks_left_today(now), per_tick)
+        # Only the runs finished today (UTC): the cap counts the score objects of the day of `finished`, so the budget of the day is spent on
+        # the runs of the day; an earlier day's leftovers are not judged any more (they would be calls outside the counted budget).
+        today = f"{now:%Y-%m-%d}"
+        todo = [e for e in todo if str(e.get("finished") or "").startswith(today)]
+        todo = spread_sample(todo, today_n, cap, ticks_left_today(now), per_tick)
     stats, state, write_failed, persisted = {}, {"free_cap": int(env.get("FREE_MAX_PER_TICK", 4))}, False, 0
     budget = int(env.get("TICK_BUDGET_S", 600))
     for e in todo:

@@ -483,25 +483,59 @@ class T(unittest.TestCase):
         at = lambda h, m=0: dt.datetime(2026, 12, 10, h, m, tzinfo=dt.timezone.utc)
         self.assertEqual((S.ticks_left_today(at(0, 0)), S.ticks_left_today(at(12, 0)), S.ticks_left_today(at(23, 45))), (48, 24, 1))
         q = list(range(100))  # newest first
-        # 150 per day over 48 ticks: 4 per tick at midnight (ceil(150/48)), evenly spaced over the queue, not the 4 newest
-        got = S.spread_sample(q, 150, 48, 20)
-        self.assertEqual(len(got), 4)
-        self.assertEqual(got, [12, 37, 62, 87])
-        # a small remaining budget late in the day still takes at least one, a spent one takes none
-        self.assertEqual(len(S.spread_sample(q, 3, 24, 20)), 1)
-        self.assertEqual(S.spread_sample(q, 0, 24, 20), [])
-        self.assertEqual(S.spread_sample([], 50, 24, 20), [])
-        # the last tick of the day spends what is left, but never more than per_tick or the queue
-        self.assertEqual(len(S.spread_sample(q, 90, 1, 20)), 20)
-        self.assertEqual(S.spread_sample([1, 2], 90, 1, 20), [1, 2])
-        # over a whole day the budget is spent evenly: simulate 48 ticks with a queue that always has enough runs
-        remaining, spent = 150, []
+        # the first tick of the day (150 per day over 48 ticks): ceil(150/48) = 4 of the newest runs
+        self.assertEqual(S.spread_sample(q, 0, 150, 48, 20), [0, 1, 2, 3])  # the newest ones
+        # an exact share: after 24 ticks with 75 used, the 25th tick may take up to ceil(150*25/48) = 79 -> 4... and a tick with nothing due takes none
+        self.assertEqual(len(S.spread_sample(q, 75, 150, 24, 20)), 4)
+        self.assertEqual(S.spread_sample(q, 79, 150, 24, 20), [])
+        # budget not used by earlier ticks is carried over (bounded by per_tick); a spent day takes none; an empty queue takes none
+        self.assertEqual(len(S.spread_sample(q, 10, 150, 24, 20)), 20)
+        self.assertEqual(S.spread_sample(q, 150, 150, 1, 20), [])
+        self.assertEqual(S.spread_sample([], 0, 150, 24, 20), [])
+        self.assertEqual(S.spread_sample([1, 2], 0, 150, 1, 20), [1, 2])
+        # a whole day with steady arrivals (5 runs per tick, more than the budget): the budget is released evenly, the judged runs cover
+        # every part of the day, and the cap is respected
+        used, waiting, judged, per_tick = 0, [], [], []
         for tick in range(48):
-            n = len(S.spread_sample(list(range(200)), remaining, 48 - tick, 20))
-            spent.append(n); remaining -= n
-        self.assertEqual(sum(spent), 150)
-        self.assertLessEqual(max(spent), 4)   # no burst: the cap lasts until the end of the day
-        self.assertGreaterEqual(min(spent), 3)
+            waiting = [tick * 5 + i for i in range(5)][::-1] + waiting   # newest first
+            pick = S.spread_sample(waiting, used, 150, 48 - tick, 20)
+            per_tick.append(len(pick)); judged += pick; used += len(pick)
+            waiting = [r for r in waiting if r not in pick]
+        self.assertEqual(len(judged), 150)
+        self.assertLessEqual(max(per_tick), 4)
+        self.assertGreaterEqual(min(per_tick), 3)
+        for block in range(4):   # 6 h blocks of 60 arrivals each (150 judged of 240): none of the blocks starved or favoured
+            n = sum(1 for r in judged if block * 60 <= r < (block + 1) * 60)
+            self.assertTrue(35 <= n <= 40, (block, n))
+
+    def test_main_spreads_the_cap_at_midday_and_only_judges_todays_runs(self):
+        import io
+        now = dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.timezone.utc)
+        mk = lambda c, fin: entry(uid=c * 8 + "-1234-1234-1234-123456789abc", run=c, finished=fin)
+        es = {c: mk(c, f"2026-12-10T0{i}:00:00Z") for i, c in enumerate("abcdef")}      # six runs of today
+        es["y"] = mk("y", "2026-12-09T23:00:00Z")                                          # yesterday's leftover
+        calls = []
+
+        class L:
+            url = key_id = secret = region = "x"
+            def list_keys(self, prefix):
+                if prefix in ("runs/2026/12/10/", "runs/2026/12/09/"):
+                    day = prefix[5:15]
+                    return ["runs/%s" % k for k, e in es.items() if e["finished"].startswith(day.replace("/", "-"))]
+                return []
+            def get_json(self, key): return es[key.split("/")[-1]]
+
+        orig, orig_sr = S.RunLog, S.score_run
+        S.RunLog = lambda *a, **k: L()
+        S.score_run = lambda log, e, env, run, state=None: (calls.append(e["run"]), {"v": 1, "run": e["run"], "uid": e["uid"], "status": "scored"})[1]
+        env = {"RUN_LOG_URL": "u", "RUN_LOG_ACCESS_KEY_ID": "k", "RUN_LOG_SECRET_ACCESS_KEY": "s", "DRY_RUN": "false", "MAX_CALLS_DAY": "48",
+               "SCORES_URL": "su", "SCORES_ACCESS_KEY_ID": "sk", "SCORES_SECRET_ACCESS_KEY": "ss"}
+        try:
+            S.main(env, now=now, out=io.StringIO(), put=lambda *a: "put")
+        finally:
+            S.RunLog, S.score_run = orig, orig_sr
+        # the cap of 48 at midday (25th tick): 25 calls may be used by now, none was, so up to per_tick (20) - but only today's 6 runs exist
+        self.assertEqual(sorted(calls), ["a", "b", "c", "d", "e", "f"])
 
     def test_cap_ignores_score_objects_written_without_a_judge_call(self):
         import io
