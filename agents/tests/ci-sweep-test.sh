@@ -401,6 +401,10 @@ grep -q '"n":31' <<<"$out" && ok "stall: Pending 4 h after not-before, nothing r
 ! grep -q '"n":32' <<<"$out" && ok "stall: Pending run whose task has a started run: held by the dispatcher, not a stall" || bad "stall 32: $out"
 out="$(stall_runs R '[]' "$(ep 2026-12-22T08:50:00Z)")"
 [ -z "$out" ] && ok "stall: Pending 50 min after not-before is within the engine-wait term (STALL_PENDING_MIN)" || bad "stall 31 early: $out"
+out="$(stall_runs R '[]' "$(ep 2026-12-22T09:05:00Z)")"
+[ -z "$out" ] && ok "stall: Pending 65 min after not-before: still within term plus grace (70 min)" || bad "stall 31 grace: $out"
+out="$(stall_runs R '[]' "$(ep 2026-12-22T09:15:00Z)")"
+grep -q '"n":31' <<<"$out" && ok "stall: Pending 75 min after not-before: reported" || bad "stall 31 late: $out"
 unset -f curl_bearer gh; unset SA_DIR; rm -rf "$sd2"; STALL_OUT="$(mktemp)"
 # stall_pr: an allowlisted cancelled check does not hide an unreviewed green factory PR
 cr_ok="$(mktemp -d)"; echo '^Task-ID Collision Guard$' > "$cr_ok/ci-cancel-ok--r.txt"
@@ -415,5 +419,17 @@ unset -f gh; rm -rf "$cr_ok"
 : > "$STALL_OUT"; stall_emit red-unanswered R 1 abc 2026-12-22T10:00:00Z "$(ep 2026-12-22T10:45:00Z)" d >/dev/null; stall_emit red-unanswered R 2 abc 2026-12-22T10:00:00Z "$(ep 2026-12-22T10:45:00Z)" d >/dev/null
 tick="$(stall_tick)"
 [ "$(jq -r '.counts["red-unanswered"]' <<<"${tick#factory.stall.tick }")" = 2 ] && [ "$(jq -r '.counts["working-no-run"]' <<<"${tick#factory.stall.tick }")" = 0 ] && ok "stall: tick line counts every state (0 included)" || bad "stall tick: $tick"
+
+# gh_to: a real gh binary runs under timeout 60 (a fake timeout in PATH records the limit); a timed-out call (exit 124) fails the call, which the callers treat as "skip"
+gt="$(mktemp -d)"
+printf '#!/bin/sh\necho "$@" > "%s/timeout.args"\nexit 124\n' "$gt" > "$gt/timeout"
+printf '#!/bin/sh\necho real-gh\n' > "$gt/gh"; chmod +x "$gt/timeout" "$gt/gh"
+( unset -f gh; PATH="$gt:$PATH"; gh_to api repos/x/y >/dev/null; echo $? > "$gt/rc" )
+[ "$(cat "$gt/rc")" = 124 ] && grep -q '^60 gh api repos/x/y' "$gt/timeout.args" && ok "gh_to: real gh runs under timeout 60 and a timeout fails the call" || bad "gh_to: $(cat "$gt/timeout.args" 2>&1) rc=$(cat "$gt/rc")"
+# every Kubernetes call goes through curl_bearer, which bounds it (connect 10 s, total 30 s)
+printf '#!/bin/sh\necho "$@" > "%s/curl.args"\n' "$gt" > "$gt/curl"; chmod +x "$gt/curl"
+( unset -f curl_bearer; . "$repo_root/agents/ci-sweep/ci-sweep.sh" >/dev/null 2>&1; PATH="$gt:$PATH"; curl_bearer tok -s http://x >/dev/null )
+grep -q -- '--connect-timeout 10 --max-time 30' "$gt/curl.args" 2>/dev/null && ok "curl_bearer: Kubernetes calls are bounded" || bad "curl_bearer bound: $(cat "$gt/curl.args" 2>&1)"
+rm -rf "$gt"
 
 [ "$fail" = 0 ] && echo "all ok" || { echo "FAILED"; exit 1; }
