@@ -495,7 +495,7 @@ spec:
                 # The reverse: a webhook issue-agent run (new issue, label lifted) that still waits, while a `@ai` comment run of a person on the
                 # same issue exists, is folded into that comment run (18 issues 19-21.12 ran both: two plans, two verifies, mm#8707, #8658).
                 # The comment run carries the words of the person; the webhook run adds nothing.
-                | ([.[] | select(.person_comment and (.done | not) and .key != null) | {key: .key, value: .name}] | from_entries) as $pcomment
+                | ([.[] | select(.person_comment and (.bare_implement | not) and (.done | not) and .key != null) | {key: .key, value: .name}] | from_entries) as $pcomment
                 # A run of a task closed after it was requested is not started (reconcile deletes it)
                 # A resume after an engine limit (annotation ai-factory/not-before, resume.sh) waits until then, or until an engine can
                 # take it ($engok: the leases were read and llm_cap is not 0; an API error holds it; a resume after a usage limit, failure-class quota,
