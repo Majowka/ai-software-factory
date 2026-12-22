@@ -58,19 +58,24 @@ d="$repo_root/tekton/deployment-run-dispatcher.yaml"
 line='select($ciwait != "on" or .review == null or (.auto | not) or .ci_ok or ($now - (.created | fromdateiso8601)) >= (if .ci_red then $redcap else $cicap end))'
 grep -qF "$line" "$d" && ok "dispatcher: start rule present" || bad "dispatcher rule missing"
 grep -q 'ci_ok: ((.metadata.annotations\["ai-factory/ci-state"\] // "") == "ok")' "$d" && ok "dispatcher: ci_ok read from the annotation" || bad "ci_ok field"
-grep -q -- '--arg ciwait "${REVIEW_WAIT_CI:-off}" --argjson cicap "${REVIEW_CI_WAIT_SECONDS:-1800}"' "$d" && ok "dispatcher: switch and cap passed to jq" || bad "args"
+grep -q -- '--arg ciwait "${REVIEW_WAIT_CI:-off}" --argjson cicap "${REVIEW_CI_WAIT_SECONDS:-1800}" --argjson redcap "${REVIEW_CI_RED_HOLD_SECONDS:-21600}"' "$d" && ok "dispatcher: switch, cap and red hold passed to jq" || bad "args"
+grep -q 'ci_red: ((.metadata.annotations\["ai-factory/ci-state"\] // "") == "red")' "$d" && ok "dispatcher: ci_red read from the annotation" || bad "ci_red field"
+grep -q -A1 'name: REVIEW_CI_RED_HOLD_SECONDS' "$d" && grep -q 'name: REVIEW_CI_RED_SKIP' "$d" && ok "Deployment: REVIEW_CI_RED_HOLD_SECONDS (dispatch) and REVIEW_CI_RED_SKIP (reconcile) set" || bad "env of the red hold"
 now=1797940000
 in='[{"name":"auto-wait","review":"o/r#1","auto":true,"created":"2026-12-22T12:00:00Z"},
 {"name":"auto-ok","review":"o/r#2","auto":true,"ci_ok":true,"created":"2026-12-22T12:00:00Z"},
 {"name":"manual","review":"o/r#3","auto":false,"created":"2026-12-22T12:00:00Z"},
 {"name":"impl","review":null,"auto":false,"created":"2026-12-22T12:00:00Z"},
-{"name":"auto-old","review":"o/r#4","auto":true,"created":"2026-12-22T11:00:00Z"}]'
+{"name":"auto-old","review":"o/r#4","auto":true,"created":"2026-12-22T11:00:00Z"},
+{"name":"red-2h","review":"o/r#5","auto":true,"ci_red":true,"created":"2026-12-22T10:00:00Z"},
+{"name":"red-1h","review":"o/r#6","auto":true,"ci_red":true,"created":"2026-12-22T11:05:00Z"},
+{"name":"red-7h","review":"o/r#7","auto":true,"ci_red":true,"created":"2026-12-22T05:00:00Z"}]'
 t="2026-12-22T12:05:00Z"; now="$(date -u -d "$t" +%s)"
 sel="[.[] | $line | .name]"
 got="$(jq -c --arg ciwait on --argjson cicap 1800 --argjson redcap 21600 --argjson now "$now" "$sel" <<<"$in")"
-[ "$got" = '["auto-ok","manual","impl","auto-old"]' ] && ok "on: green, manual, non-review and an over-cap review start; a fresh unmarked auto review waits" || bad "on: $got"
+[ "$got" = '["auto-ok","manual","impl","auto-old","red-7h"]' ] && ok "on: green, manual, non-review and an over-cap review start; a fresh unmarked auto review waits; a red run starts only after the red hold (6 h), not at the 1800 s cap" || bad "on: $got"
 got="$(jq -c --arg ciwait off --argjson cicap 1800 --argjson redcap 21600 --argjson now "$now" "$sel" <<<"$in")"
-[ "$got" = '["auto-wait","auto-ok","manual","impl","auto-old"]' ] && ok "off: everything starts as before" || bad "off: $got"
+[ "$got" = '["auto-wait","auto-ok","manual","impl","auto-old","red-2h","red-1h","red-7h"]' ] && ok "off: everything starts as before" || bad "off: $got"
 # review_ci_tick: marks the waiting automatic runs whose CI is finished; leaves manual runs, marked runs and runs with running CI
 ns=ai-factory; token=x; gh_token() { return 0; }
 cat > "$w/page.json" <<'JSON'
