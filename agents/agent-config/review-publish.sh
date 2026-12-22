@@ -308,7 +308,7 @@ gate_text() {
 # Event: blockers request changes; approve only where the repository allows it, with no blocker or major remark and no failed check
 EVENT=COMMENT; NO_APPROVE_WHY=""; CHECKS_WHY=""
 # The verdict is binary: request_changes (any remark that should be fixed) or approve. A blocker always requests changes.
-if [ "$BLOCKERS" -gt 0 ] || { [ "$MODE" != auto ] && { [ "$VERDICT" = "request_changes" ] || [ "$MAJORS" -gt 0 ]; }; } \
+if [ "$BLOCKERS" -gt 0 ] || { [ "$MODE" != auto ] && { { [ "$VERDICT" = "request_changes" ] && [ "$NOREMARK" != 1 ]; } || [ "$MAJORS" -gt 0 ]; }; } \
    || { [ "$MODE" = auto ] && [ "$VERDICT" = "request_changes" ] && [ "$VMAJORS" -gt 0 ]; }; then
   EVENT=REQUEST_CHANGES
 elif [ "$VERDICT" = "approve" ] && [ "$MAJORS" -eq 0 ] && [ "$APPROVE_OK" = true ] \

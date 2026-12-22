@@ -1306,6 +1306,7 @@ step asks for a review instead (`auto_merge_gate` in `review-gate.sh`):
      `pr-comment-agent` with `@ai fix the blocker remarks of the independent review <link>`. After that round a person
      reviews and merges; the counter is the marker `<!-- factory:auto-review-fix -->` in the factory's reviews;
    - no valid `review.json`, or the fix rounds used up: auto-merge stays off, a person decides.
+   - a verdict `request_changes` with a verified major remark, or with no remark at all (`noremark`; the review is a comment that says nothing was listed, reason in `needs-human`): auto-merge stays off, a person decides.
 
 If the event cannot be sent, auto-merge stays off and the summary on the issue says so. `AUTO_REVIEW=0` in `review.env`
 goes back to auto-merge right after the pull request is opened. `agents/tests/review-gate-test.sh` covers the citation
