@@ -125,4 +125,11 @@ rc=0; PATH="$w/bin:$PATH" POSTS="$w/posts" CI_CONFIG_DIR="$w/cfg" empty_fix_reru
 # empty_fix_refresh alone (used after a re-run was already made)
 : > "$w/posts"
 PATH="$w/bin:$PATH" POSTS="$w/posts" CI_CONFIG_DIR="$w/cfg" empty_fix_refresh o/r abc 77 2>/dev/null && grep -q 'pulls/77/update-branch' "$w/posts" && ok "empty_fix_refresh updates a stale branch without a re-run" || fail "refresh alone: $(cat "$w/posts")"
+# ci_sweep_covers: only the pull requests the ci-sweep CronJob looks at can be left to it (ci-rerun-pending)
+(
+  source "$repo_root/agents/agent-config/empty-fix.sh"
+  gh() { case "$*" in *pulls/1*) printf 'issue-5-x\tklaudiuszai[bot]\tR/r\n';; *pulls/2*) printf 'feature/x\tperson\tR/r\n';; *pulls/3*) printf 'renovate/a\trenovate[bot]\tR/r\n';; *pulls/4*) printf 'issue-6-x\tperson\tR/r\n';; *) return 1;; esac; }
+  export CI_SWEEP_REPOS="R/r"
+  ci_sweep_covers R/r 1 && ci_sweep_covers R/r 3 && ! ci_sweep_covers R/r 2 && ! ci_sweep_covers R/r 4 && ! ci_sweep_covers R/r 9 && ! ci_sweep_covers Other/x 1
+) && ok "ci_sweep_covers: factory issue-*, dependency branches; not a person's branch, other repositories or an unreadable PR" || fail "ci_sweep_covers"
 echo "all empty-fix tests passed"

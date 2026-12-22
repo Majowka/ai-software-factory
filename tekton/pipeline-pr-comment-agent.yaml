@@ -417,7 +417,7 @@ spec:
                       --body ":x: **No changes, reason: CI of \`${PR_HEAD:0:7}\` failed again after a re-run and every failed check looks like infrastructure (or was cancelled, e.g. at a job time limit), not code.** This is a repeating infrastructure problem, reported as such: no agent was started and no fix attempt was used; this pull request needs a person (or a change of the CI job limit)." || true
                     echo infra-persistent > /workspace/out/no-change-class
                     echo infra-after-rerun > /workspace/skip; exit 0
-                  elif [ "$EF_HIST_OK" = 1 ] && { EMPTY_FIX_RERUN_WAIT="${CI_RERUN_WAIT_PREPARE:-120}" empty_fix_rerun "$REPO_FULL_NAME" "$PR_HEAD" "$PR_NUMBER"; EF_RC=$?; [ "$EF_RC" = 0 ] || [ "$EF_RC" = 3 ]; }; then
+                  elif [ "$EF_HIST_OK" = 1 ] && { if ci_sweep_covers "$REPO_FULL_NAME" "$PR_NUMBER"; then EF_SWEEP=1; EF_W="${CI_RERUN_WAIT_PREPARE:-120}"; else EF_SWEEP=0; EF_W=600; fi; EMPTY_FIX_RERUN_WAIT="$EF_W" empty_fix_rerun "$REPO_FULL_NAME" "$PR_HEAD" "$PR_NUMBER"; EF_RC=$?; [ "$EF_RC" = 0 ] || [ "$EF_RC" = 3 ]; }; then
                     if [ "$EF_RC" = 3 ]; then
                       # The base moved after the red CI: the branch was updated, new CI runs on the new commit (no re-run marker: the commit changed)
                       gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" \
@@ -430,7 +430,7 @@ spec:
                     gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body "$EF_BODY" \
                       || { sleep 5; gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body "$EF_BODY"; } || true
                     echo infra-rerun > /workspace/skip; exit 0
-                  elif [ "$EF_HIST_OK" = 1 ] && [ "${EF_RC:-1}" = 2 ]; then
+                  elif [ "$EF_HIST_OK" = 1 ] && [ "${EF_RC:-1}" = 2 ] && [ "${EF_SWEEP:-0}" = 1 ]; then
                     # CI is still running: no agent, no waiting; the sweep (ci-sweep.sh rerun_pending) starts the one re-run when the CI has ended
                     EF_BODY="<!-- factory:ci-rerun-pending ${PR_HEAD} -->
               :information_source: **No changes, reason: infrastructure or a flaky check, not caused by this pull request.** Every failed check of \`${PR_HEAD:0:7}\` looks like infrastructure, but the CI is still running, so the failed jobs cannot be started again yet (GitHub allows a re-run only when every job has ended). No agent was started; the factory starts the one re-run by itself when the CI has ended, and a person is asked only when that re-run fails or the CI does not end within 2 h."
@@ -1284,7 +1284,7 @@ spec:
                     mv /workspace/out/summary.ef.md /workspace/out/summary.md
                   elif grep -qF "<!-- factory:ci-rerun ${START_SHA} -->" <<<"$EF_HIST"; then
                     EF_CLASS=code; EF_TAG=infra-persistent; EF_WHY="CI failed again after a re-run of the jobs, so it is not only flaky infrastructure"
-                  elif { EMPTY_FIX_RERUN_WAIT="${CI_RERUN_WAIT_AFTER_AGENT:-120}" empty_fix_rerun "$REPO_FULL_NAME" "$START_SHA" "$PR_NUMBER"; EF_RERUN_RC=$?; [ "$EF_RERUN_RC" = 0 ] || [ "$EF_RERUN_RC" = 3 ]; }; then
+                  elif { if ci_sweep_covers "$REPO_FULL_NAME" "$PR_NUMBER"; then EF_SWEEP=1; EF_W="${CI_RERUN_WAIT_AFTER_AGENT:-120}"; else EF_SWEEP=0; EF_W=1500; fi; EMPTY_FIX_RERUN_WAIT="$EF_W" empty_fix_rerun "$REPO_FULL_NAME" "$START_SHA" "$PR_NUMBER"; EF_RERUN_RC=$?; [ "$EF_RERUN_RC" = 0 ] || [ "$EF_RERUN_RC" = 3 ]; }; then
                     if [ "$EF_RERUN_RC" = 3 ]; then
                       # The base moved after the red CI: the branch was updated, new CI runs on the new commit (no ci-rerun flag or marker)
                       EF_TAG=infra-refreshed
@@ -1299,17 +1299,19 @@ spec:
                       cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.ef.md
                     fi
                     mv /workspace/out/summary.ef.md /workspace/out/summary.md
-                  elif [ "$EF_RERUN_RC" = 2 ]; then
+                  elif [ "$EF_RERUN_RC" = 2 ] && [ "$EF_SWEEP" = 1 ]; then
                     # CI is still running (GitHub allows a re-run only after every job ended; mm#9079, 2026-12-22: 25 min of waiting that ended with a person anyway).
                     # The run ends now and frees its slot; the sweep (ci-sweep.sh, `rerun_pending`) starts the one re-run when CI has ended and asks a person only
                     # when the re-run fails or CI does not end within PENDING_MAX_MINUTES.
                     EF_TAG=infra-rerun-pending
+                    echo 1 > /workspace/out/ci-rerun   # the mirror holds the label as for a started re-run (ai:working), then looks at the CI result
                     ( source /config/run-note.sh && run_note no-change "CI, infrastructure: re-run waits for the CI to end" ) || true
                     { printf '<!-- factory:ci-rerun-pending %s -->\n:information_source: **No changes, reason: infrastructure or a flaky check, not caused by this pull request.** CI of `%s` is still running, so the failed jobs cannot be started again yet (GitHub allows a re-run only when every job has ended). The factory starts the one re-run by itself when the CI has ended; a person is asked only when that re-run fails or the CI does not end within 2 h.\n\n' "$START_SHA" "${START_SHA:0:7}"
                       cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.ef.md
                     mv /workspace/out/summary.ef.md /workspace/out/summary.md
                   else
-                    EF_WHY="the failed jobs could not be started again (no Actions access or no GitHub Actions job)"
+                    if [ "$EF_RERUN_RC" = 2 ]; then EF_WHY="the failed jobs could not be started again: the CI workflow was still running after the wait (GitHub allows a re-run only when every job has ended)"
+                    else EF_WHY="the failed jobs could not be started again (no Actions access or no GitHub Actions job)"; fi
                     EF_CLASS=code; EF_TAG=infra-rerun-failed
                   fi
                 fi

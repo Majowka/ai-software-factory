@@ -161,9 +161,16 @@ rerun_pending() {
 # A person is asked (comment + ai:needs-human, once; marker ci-rerun-failed / ci-rerun-expired) when the re-run is refused or there is nothing to re-run, or when
 # more than PENDING_MAX_MINUTES passed since the pending comment (whether the CI ended or not).
 rerun_pending_run() {
-  local repo="$1" n="$2" sha="$3" done_="$4" pending_at="$5" base="${6:-}" failed_at="${7:-}" refresh="${8:-false}" ids id ok=0 age body kind=""
-  local max="${PENDING_MAX_MINUTES:-120}"
-  age=$(( $(date +%s) - $(date -d "$pending_at" +%s) ))
+  local repo="$1" n="$2" sha="$3" done_="$4" pending_at="$5" base="${6:-}" failed_at="${7:-}" refresh="${8:-false}" done_at="${9:-}" ids id ok=0 refused=0 age body kind="" cr
+  local max="${PENDING_MAX_MINUTES:-120}" end_ts
+  # CI that ended: the limit is measured to the end of the CI (a sweep tick a little later must not turn a re-run in time into "did not end"); CI still running: to now
+  end_ts="$(date +%s)"; [ "$done_" = 1 ] && [ -n "$done_at" ] && end_ts="$(date -d "$done_at" +%s)"
+  age=$(( end_ts - $(date -d "$pending_at" +%s) ))
+  # CI ended and nothing failed any more (re-run by hand and green): settled, no comment, no label, whatever the age
+  if [ "$done_" = 1 ]; then
+    cr="$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null)" || return 0
+    jq -e 'select(.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled", "action_required"))' <<<"$cr" >/dev/null 2>&1 || return 0
+  fi
   if [ "$age" -ge $(( max * 60 )) ]; then
     kind=ci-rerun-expired
     body=":x: **No changes, reason: the CI of \`${sha:0:7}\` did not end within ${max} minutes after the failure, so the failed jobs were not started again.** This pull request needs a person."
@@ -175,20 +182,15 @@ rerun_pending_run() {
         log "$repo#$n: the base branch moved after the red CI of ${sha:0:7}: branch updated instead of the pending re-run"; return 0
       fi
     fi
-    ids="$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null \
+    ids="$(printf '%s\n' "$cr" \
       | jq -r 'select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure"))) | .details_url' 2>/dev/null \
       | grep -oE '/actions/runs/[0-9]+' | cut -d/ -f4 | sort -u)"
-    # Only real failures are re-run (a cancelled check may be on the ci-cancel-ok list, and a cancelled re-run is not seen by the sweep): nothing failed any more
-    # (re-run by hand and green, or only cancelled checks): a green PR is left alone, cancelled-only is a person's
-    if [ -z "$ids" ]; then
-      gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null \
-        | jq -e 'select(.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled", "action_required"))' >/dev/null 2>&1 || return 0
-    fi
     for id in $ids; do
       if [ "$DRY_RUN" = true ]; then ok=1; continue; fi
-      gh api -X POST "repos/${repo}/actions/runs/${id}/rerun-failed-jobs" >/dev/null 2>&1 && ok=1 || log "$repo#$n: run ${id} could not be re-run" >&2
+      gh api -X POST "repos/${repo}/actions/runs/${id}/rerun-failed-jobs" >/dev/null 2>&1 && ok=1 || { refused=1; log "$repo#$n: run ${id} could not be re-run" >&2; }
     done
-    if [ "$ok" = 1 ]; then
+    # a refused run stays red and the success marker would end the pending check: with any refusal a person is asked
+    if [ "$ok" = 1 ] && [ "$refused" = 0 ]; then
       log "$repo#$n: CI of ${sha:0:7} ended, the pending re-run of the failed jobs$([ "$DRY_RUN" = true ] && echo " (dry run: not started)")"
       [ "$DRY_RUN" = true ] && return 0
       body="<!-- factory:ci-rerun ${sha} -->
@@ -228,7 +230,7 @@ sweep_repo() {
       done_=$(jq -r 'if (.check_runs | length) > 0 and ([.check_runs[] | select(.status != "completed")] | length) == 0 then 1 else 0 end' <<<"$checks")
       failed_at="$(last_failed_at "$checks")"
       refresh=false; [ "${REFRESH_STALE:-true}" = true ] && case "$author" in "$SWEEP_BOT"|"renovate[bot]"|"dependabot[bot]") refresh=true ;; esac
-      rerun_pending_run "$repo" "$n" "$sha" "$done_" "$pending_at" "$base" "$failed_at" "$refresh"; continue
+      rerun_pending_run "$repo" "$n" "$sha" "$done_" "$pending_at" "$base" "$failed_at" "$refresh" "$(jq -r '[.check_runs[].completed_at // empty] | max // empty' <<<"$checks")"; continue
     fi
     [ -n "$red" ] || [ -n "$red_all" ] || continue
     followup=0
