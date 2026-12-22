@@ -36,10 +36,12 @@ run_log_entry() {
     | ([$items[] | select(ptask == "publish" or (ptask == "review" and stepok("publish"))) | .status.results[]? | select(.name == "observe")
         | .value | (if type == "string" then (fromjson? // null) else . end)] | map(select(. != null)) | first) as $observe
     | (($p.issue // $p["pr-number"]) as $n | if $n == null then null else ($n | tonumber? // $n) end) as $number
+    # Cancelled on purpose (dispatcher, spec.status Cancelled*/Stopped*): never a failure class, whatever else the pods show
+    | ($c.status != "True" and ((($c.reason // "") | test("Cancel|Stopped")) or ((.spec.status // "") | test("Cancel|Stopped")))) as $cancelled
     # A timeout of the finally section (record-run could not pull its image) ends the run as plain "Failed" with the
     # TaskRun cancelled "as the PipelineRun it belongs to has timed out": also a timeout, not "other"
     | (if ($c.reason // "") == "PipelineRunTimeout"
-          or (((.spec.status // "") | test("Cancel|Stopped") | not) and any($items[]?; ((.status.conditions[0] // {}) | (.status == "False") and (((.reason // "") + " " + (.message // "")) | test("has timed out|TaskRunTimeout"))))) then "timeout" else "" end) as $c_timeout
+          or (($cancelled | not) and any($items[]?; ((.status.conditions[0] // {}) | (.status == "False") and (((.reason // "") + " " + (.message // "")) | test("has timed out|TaskRunTimeout"))))) then "timeout" else "" end) as $c_timeout
     | ([$items[] | select(ptask != "record-run") | .status.conditions[0] // {} | select(.status == "False")
         | ((.reason // "") + " " + (.message // ""))] | any(test("evict|low on resource|DiskPressure|NodeLost|NodeShutdown|preempt|Usage of EmptyDir|ephemeral local storage usage exceeds"; "i"))) as $evicted
     | ([$items[] | select(ptask != "record-run") | .status.steps[]? | select((.terminated.reason // "") == "OOMKilled")] | length > 0) as $oomk
@@ -50,8 +52,6 @@ run_log_entry() {
     # The prepare step (clone, gh, token) of a task failed before any agent ran: network or API fault of the node, not the agent
     | ((($sum.agents // []) | length) == 0 and ([$items[] | select(ptask != "record-run") | .status.steps[]? | select(.name == "step-prepare" or .name == "prepare") | select((.terminated.exitCode // 0) != 0)] | length > 0)) as $prepfail
     | ($sum.needs_human // "") as $nh
-    # Cancelled on purpose (dispatcher, spec.status Cancelled*/Stopped*): never a failure class, whatever else the pods show
-    | ($c.status != "True" and ((($c.reason // "") | test("Cancel|Stopped")) or ((.spec.status // "") | test("Cancel|Stopped")))) as $cancelled
     | (if $c_timeout != "" then "timeout"
        elif $cancelled then ""
        elif $evicted then "eviction"

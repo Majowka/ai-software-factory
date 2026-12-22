@@ -216,6 +216,10 @@ jq '(.items[] | select(.metadata.name == "t4") | .status.steps[0]) += {terminate
 mk f9t "" "" false ""
 jq '(.items[] | select(.metadata.name == "t2") | .status.conditions[0]) = {status: "False", reason: "TaskRunCancelled", message: "TaskRun cancelled as the PipelineRun it belongs to has timed out."}' "$w/f9t.json" > "$w/f9tt.json"
 [ "$(fl failed f9tt '.fail.cls')" = '"timeout"' ] || fail "finally timeout must be class timeout: $(fl failed f9tt .fail)"
+# A purposely cancelled run whose finally task also timed out stays unclassified (cancelled never a failure class)
+jq '.status.conditions[0] = {status: "False", reason: "Cancelled"}' "$w/failed.json" > "$w/cx.json"
+mk fcx "" "" false ""; jq '(.items[] | select(.metadata.name == "t2") | .status.conditions[0]) = {status: "False", reason: "TaskRunCancelled", message: "TaskRun cancelled as the PipelineRun it belongs to has timed out."}' "$w/fcx.json" > "$w/fcx2.json"
+[ "$(fl cx fcx2 'has("fail")')" = false ] || fail "cancelled run with a timed-out finally task must have no fail class: $(fl cx fcx2 .fail)"
 # prepare failed before any agent ran (gh / network fault): infra, not other
 jq '(.items[] | select(.metadata.name == "t4") | .status.steps) = [{name: "prepare", terminated: {exitCode: 1, reason: "Error"}}]' "$w/f9.json" > "$w/f9p.json"
 [ "$(fl failed f9p '.fail.cls')" = '"infra"' ] || fail "prepare failure before the agent must be infra: $(fl failed f9p .fail)"
