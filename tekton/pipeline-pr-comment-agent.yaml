@@ -716,6 +716,7 @@ spec:
 
               plan_failed=0
               AGENT_ROUTE_TAG=PR bash /config/agent-run.sh plan 15m /workspace/plan.log - <<<"$PLAN_PROMPT" || { arc=$?; case $arc in 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; 75) echo "The model provider's limit is used up (exit 75): failing the step, the run is resumed after the reset"; exit 1 ;; esac; echo "Continuing without a plan"; plan_failed=1; }
+              bash /config/scrub-markers.sh /workspace/out/plan.md || true   # agent text posted under the factory identity carries no control marker
               if [ -s /workspace/out/plan.md ]; then
                 # Footer with the tokens and time of the plan (usage-footer.sh); not part of plan.md, which goes into the pull request description
                 { cat /workspace/out/plan.md; ( source /config/usage-footer.sh && usage_footer plan ) || true; } > /workspace/out/plan-post.md
@@ -941,11 +942,11 @@ spec:
               AGENT_FREE_UNSIZED=1 bash /config/agent-run.sh "$TASK" 65m /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 124) ;; 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; *) echo "The agent exited with $arc (not a time limit): failing the step, never reporting it as a success"; exit 1 ;; esac; echo "Continuing"; }
 
               # Only sources: never commit build output (target/ is tracked in this repo) or the agent summary
-              if [ -f .agent-summary.md ]; then mv .agent-summary.md /workspace/out/summary.md; fi
+              if [ -f .agent-summary.md ]; then mv .agent-summary.md /workspace/out/summary.md; bash /config/scrub-markers.sh /workspace/out/summary.md || true; fi
               if [ -f .agent-thread-replies.json ]; then mv .agent-thread-replies.json /workspace/out/thread-replies.json; fi
               if [ -f .agent-plan-done ]; then head -c 4000 .agent-plan-done > /workspace/out/plan-done.txt; rm -f .agent-plan-done; fi
               if [ -f .agent-pr-description.md ]; then
-                if grep -q '^### What changed and why' .agent-pr-description.md; then mv .agent-pr-description.md /workspace/out/pr-description.md; else rm -f .agent-pr-description.md; fi
+                if grep -q '^### What changed and why' .agent-pr-description.md; then mv .agent-pr-description.md /workspace/out/pr-description.md; bash /config/scrub-markers.sh /workspace/out/pr-description.md || true; else rm -f .agent-pr-description.md; fi
               fi
 
     - name: verify
@@ -1120,6 +1121,7 @@ spec:
 
               # Result of the verify step goes in front of the reply
               if [ -s /workspace/out/verify-note.md ]; then
+                bash /config/scrub-markers.sh /workspace/out/verify-note.md || true   # holds the agent-written regression command
                 { cat /workspace/out/verify-note.md; echo; cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.full.md
                 mv /workspace/out/summary.full.md /workspace/out/summary.md
               fi
@@ -1199,6 +1201,7 @@ spec:
                   PUSHED=1
                   # Every pushed fix refreshes the pipeline parts of the body (verification, plan, cost); a description of the agent (or of a
                   # fix round of verify) also replaces the agent's part of it, without one that part stays (pr-body.sh)
+                  bash /config/scrub-markers.sh /workspace/out/pr-description.md || true   # verify may have replaced it with the fix agent's text
                   ( source /config/pr-body.sh && pr_body_refresh "$REPO_FULL_NAME" "$PR_NUMBER" /workspace/out/pr-description.md ) \
                     || echo "the pull request description was not refreshed"
                 else

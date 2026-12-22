@@ -855,7 +855,34 @@ done <<EOF2
 {pr: {state: "open", mergeable_state: "blocked"}, review: "approved"};ai:review|;approved but blocked -> review
 {pr: {state: "open", mergeable_state: "clean"}, review: ""};ai:review|;no verdict on the head -> review
 {pr: {state: "open"}, review: "unknown"};;reviews not readable -> no write
+{outcome: {status: "succeeded", ci_rerun: true, done: "$(date -u -d "@$((now - 300))" +%FT%TZ)"}, sweep_terminal: "failed", pr: {state: "open", merged: false, auto_merge: false}};ai:needs-human|CI: ponowne uruchomienie nie powiodło się;the sweep gave up (re-run refused) -> stays needs-human, not working
+{outcome: {status: "succeeded"}, sweep_terminal: "expired", pr: {state: "open", merged: false, auto_merge: false}};ai:needs-human|CI nie zakończyło się w 2 h;the sweep expired the pending re-run -> needs-human, not review
+{outcome: {status: "succeeded"}, sweep_terminal: "unknown", pr: {state: "open", merged: false, auto_merge: false}};;the sweep marker could not be read -> no opinion, the label stays
+{outcome: {status: "succeeded"}, sweep_terminal: "expired", pr: {state: "closed", merged: false, auto_merge: false}};ai:needs-human|PR zamknięty;a closed PR keeps its own rule
+{outcome: {status: "succeeded", needs_human: "auto-merge nie jest włączony dla repo"}, sweep_terminal: "failed", pr: {state: "open", merged: false, auto_merge: false}};ai:needs-human|CI: ponowne uruchomienie nie powiodło się;a terminal sweep marker wins over the manual-merge shortcut
 EOF2
+
+# mirror_sweep_terminal: the sweep's ci-rerun-failed / ci-rerun-expired marker of the head commit (bot comments only)
+tm() { # COMMENTS_JSON CODE: the answer for head "abc1234"
+  ( rm -rf "$w/tm"; mkdir -p "$w/tm"; MCACHE="$w/tm"; STATE="$w/tm"
+    gapi_get() { printf '%s' "$tm_body" > "$3"; : > "$4"; echo "$tm_code"; }; backoff() { :; }
+    tm_body="$1" tm_code="${2:-200}"; mirror_sweep_terminal o/r 9 abc1234 )
+}
+c() { jq -cn --arg t "$1" --arg b "$2" '{user: {type: $t}, body: $b}'; }
+[ "$(tm "[$(c Bot '<!-- factory:ci-rerun-failed abc1234 -->
+x')]")" = failed ] && [ "$(tm "[$(c Bot '<!-- factory:ci-rerun-expired abc1234 -->')]")" = expired ] \
+  && ok "mirror_sweep_terminal: failed / expired marker of the head" || bad "mirror_sweep_terminal markers"
+[ -z "$(tm "[$(c Bot '<!-- factory:ci-rerun-failed old9999 -->')]")" ] && [ -z "$(tm "[$(c User '<!-- factory:ci-rerun-failed abc1234 -->')]")" ] && [ -z "$(tm '[]')" ] \
+  && ok "mirror_sweep_terminal: another head or a person's comment is no marker" || bad "mirror_sweep_terminal other"
+# a marker on page 2 (comment 101 or later) is found; an unreadable page 2 is unknown, not "no marker"
+tm2() { # PAGE2_CODE: page 1 has 100 bot comments, page 2 holds the marker
+  ( rm -rf "$w/tm"; mkdir -p "$w/tm"; MCACHE="$w/tm"; STATE="$w/tm"
+    gapi_get() { case "$1" in *page=1) jq -cn '[range(100) | {user: {type: "Bot"}, body: "x"}]' > "$3";; *) printf '%s' "[$(c Bot '<!-- factory:ci-rerun-expired abc1234 -->')]" > "$3";; esac; : > "$4"
+      case "$1" in *page=2) echo "$tm2_code";; *) echo 200;; esac; }; backoff() { :; }
+    tm2_code="$1"; mirror_sweep_terminal o/r 9 abc1234 )
+}
+[ "$(tm2 200)" = expired ] && [ "$(tm2 500)" = unknown ] && ok "mirror_sweep_terminal: reads page 2, unreadable page is unknown" || bad "mirror_sweep_terminal pagination"
+[ "$(tm '{}' 403)" = unknown ] && [ "$(tm '{}' 404)" = unknown ] && ok "mirror_sweep_terminal: unreadable is unknown" || bad "mirror_sweep_terminal errors"
 
 # mirror_review: the latest verdict of each reviewer, only on the head commit
 rv() { # REVIEWS_JSON CODE: the verdict on head "new"
@@ -1252,7 +1279,7 @@ mt="$(mirror_tasks "$w/ml.jsonl" "$w/mr.jsonl")"
   kapi() { case "$2" in *task-lease*) jq -n '{items: [{metadata: {annotations: {"ai-factory/task": "o/r#1", "ai-factory/mirror": "ai:review"}}}]}' > "$3" ;;
     *) echo '{"items":[]}' > "$3" ;; esac; echo 200; }
   gh_token() { token=x; }; gapi_get() { echo 404; }; mirror_prefetch() { :; }; mirror_stale_prs() { :; }; mirror_sweep_closed() { :; }; mirror_sweep_idle() { :; }; mirror_digest() { :; }
-  mirror_review() { echo none; }; mirror_ci_red() { echo green; }; mirror_gate() { return 1; }
+  mirror_review() { echo none; }; mirror_sweep_terminal() { :; }; mirror_ci_red() { echo green; }; mirror_gate() { return 1; }
   declare -A rmi=(
     [issues/1]='{"node_id":"I1","state":"open","state_reason":null,"merged":false,"auto_merge":false,"labels":["ai:review"],"is_pr":false}'
     [pulls/9]='{"node_id":"P9","state":"closed","state_reason":null,"merged":true,"auto_merge":false,"labels":[],"is_pr":true}'

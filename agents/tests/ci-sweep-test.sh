@@ -95,6 +95,22 @@ gh() {
   esac
   return 0
 }
+# cancelled workflows are re-run too, except the checks of the repository's ci-cancel-ok list
+cfg="$(mktemp -d)"; printf '%s\n' '^Task-ID Collision Guard$' > "$cfg/ci-cancel-ok--r--r.txt"
+[ "$(CI_CONFIG_DIR=$cfg cancel_ok_regex R/R)" = '^Task-ID Collision Guard$' ] && [ -z "$(CI_CONFIG_DIR=$cfg cancel_ok_regex o/none)" ] && ok "cancel_ok_regex reads the repository list" || bad "cancel_ok_regex"
+printf '%s\n' '([' > "$cfg/ci-cancel-ok--r--bad.txt"
+[ -z "$(CI_CONFIG_DIR=$cfg cancel_ok_regex R/bad)" ] && ok "cancel_ok_regex: an invalid regex hides nothing" || bad "cancel_ok_regex invalid"
+: > "$swp/log"
+gh() { echo "$*" >> "$swp/log"; case "$*" in
+  *check-runs*--jq*) printf '%s\n' '{"name":"Task-ID Collision Guard","app":{"slug":"github-actions"},"status":"completed","conclusion":"cancelled","details_url":"https://github.com/R/R/actions/runs/777/job/1"}' '{"name":"Build","app":{"slug":"github-actions"},"status":"completed","conclusion":"cancelled","details_url":"https://github.com/R/R/actions/runs/778/job/1"}';; esac; return 0; }
+CI_CONFIG_DIR="$cfg" rerun_pending_run R/R 9079 $S 1 "$RECENT"
+{ ! grep -q "runs/777/rerun-failed-jobs" "$swp/log" && grep -q "runs/778/rerun-failed-jobs" "$swp/log" && grep -q "factory:ci-rerun $S" "$swp/log"; } && ok "pending re-run: a cancelled run is re-run, an allowlisted cancelled check is not" || bad "cancelled re-run: $(cat "$swp/log")"
+# only an allowlisted cancelled check is left after the pending re-run: settled like green, no comment, no label
+: > "$swp/log"
+gh() { echo "$*" >> "$swp/log"; case "$*" in
+  *check-runs*--jq*) echo '{"name":"Task-ID Collision Guard","app":{"slug":"github-actions"},"status":"completed","conclusion":"cancelled","details_url":"https://github.com/R/R/actions/runs/777/job/1"}';; esac; return 0; }
+CI_CONFIG_DIR="$cfg" rerun_pending_run R/R 9079 $S 1 "$RECENT"
+{ ! grep -q "ci-rerun-failed\|ai:needs-human\|rerun-failed-jobs" "$swp/log"; } && ok "pending re-run: only an allowlisted cancelled check left settles silently" || bad "allowlisted cancelled only: $(cat "$swp/log")"
 # a run that already has a second attempt (re-run by the factory before the wait ended) is not re-run again
 : > "$swp/log"
 gh() { echo "$*" >> "$swp/log"; case "$*" in
