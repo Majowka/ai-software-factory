@@ -868,9 +868,9 @@ spec:
               st = (r ~ /:white_check_mark:/) ? "p" : (r ~ /:x:/) ? "f" : (r ~ /:warning:/) ? "w" : (r ~ /:construction:/) ? "i" : ""
               if (st != "" && n ~ /^[a-z0-9][a-z0-9._-]{0,39}$/ && t ~ /^[0-9]+$/) printf "%s%s\t%s\t%s", (c++ ? "\n" : ""), n, st, t
             }' "$out/ci-gates.md" 2>/dev/null; } | head -n 12 | jq -Rsc '[split("\n")[] | select(length > 0) | split("\t") | [.[0], .[1], (.[2] | tonumber)]]' 2>/dev/null || echo '[]')
-          # Time of each verify stage (verify-build writes `label<TAB>seconds`; labels su rs b rw rg fr fv fb): "su=12,rs=3,b=300,rw=40" in order, at most 150 chars (the summary budget is small).
+          # Time of each verify stage (verify-build writes `label<TAB>seconds`; labels su rs b rw rg fr fv fb): "su=12,rs=3,b=300,rw=40" in order, whole pairs only, at most 150 chars (the summary budget is small; the rest is dropped).
           # No file (a run without verify): empty. `|| true`: a failed awk leaves the summary as it is.
-          vt=""; if [ -s "$out/verify-timing.tsv" ]; then vt="$(awk -F'\t' 'NF == 2 && $1 ~ /^[a-z0-9]{1,6}$/ && $2 ~ /^[0-9]+$/ { printf "%s%s=%s", (c++ ? "," : ""), $1, $2 }' "$out/verify-timing.tsv" 2>/dev/null | cut -c1-150 || true)"; fi
+          vt=""; if [ -s "$out/verify-timing.tsv" ]; then vt="$(awk -F'\t' 'NF == 2 && $1 ~ /^[a-z0-9]{1,6}$/ && $2 ~ /^[0-9]+$/ { e = $1 "=" $2; if (length(o) + length(e) + (o != "") > 150) exit; o = o (o != "" ? "," : "") e } END { printf "%s", o }' "$out/verify-timing.tsv" 2>/dev/null || true)"; fi
           # out/oom (verify: a child process of the build was OOM-killed again after the fix with the OOM hint): the class oom
           # in the run log; its first line is the gate that was running when ci-gates.md has no red one
           oom=""; if [ -f "$out/oom" ]; then oom=1; fi

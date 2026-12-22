@@ -276,6 +276,9 @@ vts() { jq -n --arg s "$(jq -c --arg v "$1" '. + {vt: $v}' <<<"$summary")" '{ite
 printf 'su\t12\nb\t300\nBAD ROW\t1\nrw\tx\nb\t45\n' > "$w/verify-timing.tsv"
 vt_of() { local out="$w"; eval "$(grep -E '^        vt=""; if' "$repo_root/tekton/task-record-run.yaml" | sed 's/^        //')"; printf '%s' "$vt"; }
 [ "$(vt_of)" = 'su=12,b=300,b=45' ] || fail "vt_of: $(vt_of)"
+# over 150 chars: stops between pairs, never inside one
+for i in $(seq 1 30); do printf 'b\t%s\n' "$((1000+i))"; done > "$w/verify-timing.tsv"
+v="$(vt_of)"; [ "${#v}" -le 150 ] && [[ "$v" =~ ^(b=[0-9]+,)*b=[0-9]+$ ]] && [ "${v%%,*}" = 'b=1001' ] && [ "${v##*,}" = 'b=1021' ] || fail "vt_of cap: $v"
 rm -f "$w/verify-timing.tsv"; [ -z "$(vt_of)" ] || fail "vt_of without the file"
 echo "run-log gates OK"
 
