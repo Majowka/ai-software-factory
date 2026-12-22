@@ -2039,4 +2039,24 @@ got="$(rew)"; want=$(( $(date +%s) + 900 ))   # agy takes it again when the firs
 rm -rf "$w/d/leases"; mkdir -p "$w/d/leases"
 [ "$(rew)" = 0 ] && ok "resume engine wait: no block, no wait" || bad "engine wait without blocks: $(rew)"
 
+# partial change from the description: the marker, or `Refs #N` without a closing keyword (a description edited by a person or a tool)
+eval "$(sed -n '/^MIRROR_PARTIAL_DEF=/p' "$(dirname "$0")/../reconcile/mirror.sh")"
+pb() { printf '%s' "$1" | jq -Rs "$MIRROR_PARTIAL_DEF"' partial_body'; }
+[ "$(pb $'Refs #9\n\n### What changed')" = true ] && ok "partial body: Refs without the marker (description edited)" || bad "partial body: Refs without marker"
+[ "$(pb $'x\n<!-- factory:partial -->')" = true ] && ok "partial body: the marker" || bad "partial body: marker"
+[ "$(pb $'Resolves #9\n\nbody\nRefs #3')" = false ] && ok "partial body: Resolves with a Refs line stays a full change" || bad "partial body: Resolves + Refs"
+[ "$(pb $'Refs #9\nCloses #4')" = true ] && ok "partial body: a closing keyword for another issue does not cancel Refs" || bad "partial body: Refs #9 + Closes #4"
+[ "$(pb $'Refs #9\ncloses: #9')" = false ] && ok "partial body: a closing keyword for the same issue wins (any case, colon)" || bad "partial body: Refs #9 + closes: #9"
+[ "$(pb $'Refs #9\nFix #9')" = false ] && ok "partial body: Fix #N closes too" || bad "partial body: Refs #9 + Fix #9"
+[ "$(pb $'- Refs #9\nmore')" = true ] && ok "partial body: Refs in a bullet" || bad "partial body: bullet Refs"
+[ "$(pb $'> Refs #9')" = true ] && ok "partial body: Refs in a quote" || bad "partial body: quote Refs"
+[ "$(pb $'Partial change; Refs #9 stays open')" = true ] && ok "partial body: Refs inline" || bad "partial body: inline Refs"
+[ "$(pb $'Resolves #9\n\nLimitations: the rest is under Refs #3')" = false ] && ok "partial body: the first reference decides, a later Refs does not" || bad "partial body: later Refs"
+[ "$(pb $'Refs #9\n\n### What changed\nthe description replaces Resolves #9 with Refs #9')" = true ] && ok "partial body: a keyword quoted in the summary does not cancel the header Refs" || bad "partial body: quoted Resolves"
+[ "$(pb $'<!-- attribution -->\n_Requested by Kamil_\n\n## Summary\nRefs #9 for now')" = true ] && ok "partial body: a preamble without a reference, the Refs under a heading" || bad "partial body: preamble then heading"
+[ "$(pb $'<!-- attribution -->\n\n## Summary\nResolves #9')" = false ] && ok "partial body: preamble then Resolves under a heading" || bad "partial body: preamble then Resolves"
+[ "$(pb $'prefix #9 and suffix')" = false ] && ok "partial body: no word boundary, no reference" || bad "partial body: prefix"
+[ "$(pb $'refs #9\n')" = true ] && ok "partial body: lowercase refs" || bad "partial body: lowercase refs"
+[ "$(pb '')" = false ] && ok "partial body: empty body is not partial" || bad "partial body: empty"
+
 exit "$fail"
