@@ -188,7 +188,9 @@ rerun_pending_run() {
   # CI ended and nothing failed any more (re-run by hand and green): settled, no comment, no label, whatever the age
   if [ "$done_" = 1 ]; then
     cr="$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null)" || return 0
-    jq -e 'select(.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled", "action_required"))' <<<"$cr" >/dev/null 2>&1 || return 0
+    # an allowlisted cancelled check (ci-cancel-ok) is not a failure: only that left = settled, like green
+    cok="$(cancel_ok_regex "$repo")"
+    jq -e --arg ok "$cok" 'select((.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled", "action_required")) and ((.conclusion == "cancelled" and $ok != "" and (.name // "" | test($ok))) | not))' <<<"$cr" >/dev/null 2>&1 || return 0
   fi
   if [ "$age" -ge $(( max * 60 )) ]; then
     kind=ci-rerun-expired
@@ -201,8 +203,7 @@ rerun_pending_run() {
         log "$repo#$n: the base branch moved after the red CI of ${sha:0:7}: branch updated instead of the pending re-run"; return 0
       fi
     fi
-    # cancelled counts too (a cancelled-only report was handed over by ci-fix, asf#780), except the checks the repository lists in ci-cancel-ok--<repo>.txt
-    cok="$(cancel_ok_regex "$repo")"
+    # cancelled counts too (a cancelled-only report was handed over by ci-fix, asf#780), except the checks the repository lists in ci-cancel-ok--<repo>.txt (cok, above)
     ids="$(printf '%s\n' "$cr" \
       | jq -r --arg ok "$cok" 'select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled")) and ((.conclusion == "cancelled" and $ok != "" and (.name // "" | test($ok))) | not)) | .details_url' 2>/dev/null \
       | grep -oE '/actions/runs/[0-9]+' | cut -d/ -f4 | sort -u)"

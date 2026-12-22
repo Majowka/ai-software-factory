@@ -843,6 +843,7 @@ spec:
               cp /workspace/out/summary.md /workspace/out/summary.agent.md 2>/dev/null || true
               # Result of the verify step goes in front of the reply
               if [ -s /workspace/out/verify-note.md ]; then
+                bash /config/scrub-markers.sh /workspace/out/verify-note.md || true   # holds the agent-written regression command
                 { cat /workspace/out/verify-note.md; echo; cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.full.md
                 mv /workspace/out/summary.full.md /workspace/out/summary.md
               fi

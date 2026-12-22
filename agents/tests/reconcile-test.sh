@@ -838,6 +838,7 @@ done <<EOF2
 {pr: {state: "open"}, review: "unknown"};;reviews not readable -> no write
 {outcome: {status: "succeeded", ci_rerun: true, done: "$(date -u -d "@$((now - 300))" +%FT%TZ)"}, sweep_terminal: "failed", pr: {state: "open", merged: false, auto_merge: false}};ai:needs-human|CI: ponowne uruchomienie nie powiodło się;the sweep gave up (re-run refused) -> stays needs-human, not working
 {outcome: {status: "succeeded"}, sweep_terminal: "expired", pr: {state: "open", merged: false, auto_merge: false}};ai:needs-human|CI nie zakończyło się w 2 h;the sweep expired the pending re-run -> needs-human, not review
+{outcome: {status: "succeeded"}, sweep_terminal: "unknown", pr: {state: "open", merged: false, auto_merge: false}};;the sweep marker could not be read -> no opinion, the label stays
 {outcome: {status: "succeeded"}, sweep_terminal: "expired", pr: {state: "closed", merged: false, auto_merge: false}};ai:needs-human|PR zamknięty;a closed PR keeps its own rule
 EOF2
 

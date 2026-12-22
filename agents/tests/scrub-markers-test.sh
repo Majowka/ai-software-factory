@@ -33,5 +33,9 @@ for f in pipeline-*.yaml; do
   # pr-description.md that replaces the summary is scrubbed where it is copied or moved
   grep -E 'cp /workspace/out/pr-description.md /workspace/out/summary.md' "$f" | grep -vqF 'scrub-markers.sh /workspace/out/summary.md' && fail "$f: pr-description copied into the summary without scrub"
 done
+for f in pipeline-*.yaml; do
+  # the verify note holds the agent-written regression command and is prepended to the summary
+  if grep -qF 'cat /workspace/out/verify-note.md' "$f" && ! grep -qF 'scrub-markers.sh /workspace/out/verify-note.md' "$f"; then fail "$f: verify-note.md is posted without scrub"; fi
+done
 echo "agent files are scrubbed in every pipeline: OK"
 echo "scrub-markers test passed"

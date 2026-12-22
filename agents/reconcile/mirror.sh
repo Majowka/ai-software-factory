@@ -217,6 +217,8 @@ mirror_want() {
       # The ci-sweep gave up on this head (the re-run was refused, nothing could be re-run, or the CI did not end in 2 h) and asked a person: keep ai:needs-human
       elif ($f.sweep_terminal // "") == "failed" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; "CI: ponowne uruchomienie nie powiodło się")
       elif ($f.sweep_terminal // "") == "expired" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; "CI nie zakończyło się w 2 h")
+      # The comments could not be read: no opinion (the label stays), the sweep may have asked a person
+      elif ($f.sweep_terminal // "") == "unknown" and $f.pr != null and $f.pr.state == "open" then empty
       # A fix that changed nothing re-ran the failed CI jobs (infrastructure, flaky): not ai:review, the CI result is not known yet. Held 30 min
       # (a re-run is a few minutes to ~20); then ai:review as for any open PR. A second red CI on the same head is the next `@ai fix`: needs-human.
       elif ($o.ci_rerun // false) and (($o.done // "") | fromdateiso8601? // 0) > ($f.now - 1800) and $f.pr != null and $f.pr.state == "open" then out("ai:working"; "CI uruchomione ponownie")
@@ -675,7 +677,6 @@ mirror_tick() {
     if [ "$pr_json" != null ] && [ "$(jq -r '.state' <<<"$pr_json")" = open ]; then
       pk="$(jq -r '.key // empty' <<<"$pr_json")"; pk="${pk:-$task}"
       sweep_terminal="$(mirror_sweep_terminal "${pk%#*}" "${pk##*#}" "$(jq -r '.head_sha // empty' <<<"$pr_json")")"
-      [ "$sweep_terminal" = unknown ] && sweep_terminal=""
     fi
     # A conflict of the factory's open pull request with its base (conflict.sh); none while a gate waits for a person
     conflict=""
