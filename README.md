@@ -1140,10 +1140,10 @@ With every paid engine used up and OpenCode free the only one left, the run-disp
 
 **Auto-resume.** A run of `issue-agent`, `issue-comment-agent` or `pr-comment-agent` (`RUN_RESUME_PIPELINES`) that
 failed on a cause that may pass is started again from the beginning, at most `RUN_RESUME_MAX` (2) times per request,
-after `RUN_RESUME_BACKOFF` (300, then 1200 seconds). A used-up usage limit (class `quota`) is a wait, not a failure:
+after `RUN_RESUME_BACKOFF` (300, then 1200 seconds); class `pod-start` (a Secret or ConfigMap cache of the kubelet timed out, the TaskRun is `CreateContainerConfigError`) after `RUN_RESUME_PODSTART_WAIT` (30 seconds), because nothing but the kubelet's own retry is awaited. A used-up usage limit (class `quota`) is a wait, not a failure:
 these resumes are counted apart (label `ai-factory/resume-quota`, at most `RUN_RESUME_QUOTA_MAX` (10) per request),
 use up neither `RUN_RESUME_MAX` nor the task's resumes, and stop only when the task is over its budget. Transient causes: the pod was evicted or preempted or its node went
-away (DiskPressure), the image could not be pulled, and in the last agent task the provider's rate limit after all
+away (DiskPressure), the image could not be pulled, the pod could not start its container (`pod-start`), and in the last agent task the provider's rate limit after all
 retries, a provider outage (5xx, connection errors) or the liveness guard. Not transient: a timeout (another try ends
 the same way), a cancel, a failed build or an agent that made no changes, and anything after a push or a pull request.
 `report-failure` decides (`run-resume.sh` in `agent-config`; it reads the run's TaskRuns and pods with Role
