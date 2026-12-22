@@ -2012,4 +2012,13 @@ got="$(rew)"; want=$(( $(date +%s) + 900 ))   # agy takes it again when the firs
 rm -rf "$w/d/leases"; mkdir -p "$w/d/leases"
 [ "$(rew)" = 0 ] && ok "resume engine wait: no block, no wait" || bad "engine wait without blocks: $(rew)"
 
+# partial change from the description: the marker, or `Refs #N` without a closing keyword (a description edited by a person or a tool)
+eval "$(sed -n '/^MIRROR_PARTIAL_DEF=/p' "$(dirname "$0")/../reconcile/mirror.sh")"
+pb() { printf '%s' "$1" | jq -Rs "$MIRROR_PARTIAL_DEF"' partial_body'; }
+[ "$(pb $'Refs #9\n\n### What changed')" = true ] && ok "partial body: Refs without the marker (description edited)" || bad "partial body: Refs without marker"
+[ "$(pb $'x\n<!-- factory:partial -->')" = true ] && ok "partial body: the marker" || bad "partial body: marker"
+[ "$(pb $'Resolves #9\n\nbody\nRefs #3')" = false ] && ok "partial body: Resolves with a Refs line stays a full change" || bad "partial body: Resolves + Refs"
+[ "$(pb $'Refs #9\nCloses #4')" = false ] && ok "partial body: a closing keyword wins over Refs" || bad "partial body: Refs + Closes"
+[ "$(pb '')" = false ] && ok "partial body: empty body is not partial" || bad "partial body: empty"
+
 exit "$fail"

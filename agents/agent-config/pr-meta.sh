@@ -14,7 +14,7 @@ pr_meta() {
     [ -n "$title" ] && echo "pr-meta: rejected title proposed by the agent: $title" >&2
     PR_TITLE="$1"
   fi
-  # A full change resolves the issue (`Resolves #N`); only a change the agent calls partial, or whose acceptance criteria are
+  # A full change resolves the issue (`Resolves #N`); only a change the agent calls partial, or whose acceptance criteria
   # are marked not met by the self-review of verify (criteria_gap, a rule of code, not of the prompt), says `Refs #N` and never closes it
   PR_CRITERIA_GAP=""
   case "$scope" in partial*) PR_KEYWORD="Refs" ;; *) PR_KEYWORD="Resolves" ;; esac

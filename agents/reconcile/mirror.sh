@@ -29,6 +29,10 @@
 # observe: logs every transition it would write, writes nothing.
 
 MIRROR_LABELS="ai:backlog ai:triage ai:queued ai:working ai:review ai:merge ai:done ai:needs-human"
+# A pull request is a partial change when its body carries the marker of pr_body, or says `Refs #N` with no closing keyword: a person
+# or another tool that edited the description (mm 2026-12-22: 7 factory PRs rewritten to `Refs` without the marker) must not make the
+# merge of a partial change look like a finished task (ai:done).
+MIRROR_PARTIAL_DEF='def partial_body: contains("<!-- factory:partial -->") or (test("(^|\\n)[Rr]efs #[0-9]") and (test("(^|\\n)(Resolves|Closes|Fixes|Fixed|Resolved|Closed) #[0-9]") | not));'
 MIRROR_DEBOUNCE="${MIRROR_DEBOUNCE:-30}"
 # A run that only waits between two steps (ai:working -> ai:queued "w kolejce" / "czeka na slot silnika") is written after this many
 # seconds of waiting (0 = at once): the pause is mostly shorter, and each flip working -> queued -> working cost 8+ budget writes.
@@ -135,11 +139,11 @@ mirror_fetch() {
   code="$(mget "repos/${repo}/${kind}/${number}" "$etag" "$STATE/m.json" "$STATE/m.headers")"
   case "$code" in
     200)
-      jq -c --arg sha "$(mirror_issue_sha "$STATE/m.json" 2>/dev/null)" '{node_id, state, state_reason: (.state_reason // null),
+      jq -c --arg sha "$(mirror_issue_sha "$STATE/m.json" 2>/dev/null)" "$MIRROR_PARTIAL_DEF"'{node_id, state, state_reason: (.state_reason // null),
         merged: (.merged // (.pull_request.merged_at != null)), auto_merge: (.auto_merge != null), labels: [.labels[]?.name],
         is_pr: (.pull_request != null or .head != null), head_repo: (.head.repo.full_name // null), head_sha: (.head.sha // null),
         head_ref: (.head.ref // null), base_ref: (.base.ref // null), mergeable_state: (.mergeable_state // null),
-        title: (if .head then .title else null end), partial: ((.body // "") | contains("<!-- factory:partial -->")),
+        title: (if .head then .title else null end), partial: ((.body // "") | partial_body),
         verify_red: ((.body // "") | contains("<!-- factory:verify-red:start -->")),
         verify_red_self_review: ((.body // "") | contains("<!-- factory:verify-red:cause self-review -->")),
         assignees: [.assignees[]?.login], sha: (if .pull_request == null and .head == null then $sha else null end)}' "$STATE/m.json" > "$base.json" 2>/dev/null || return
