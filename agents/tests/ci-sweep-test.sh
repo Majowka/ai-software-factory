@@ -283,4 +283,67 @@ unset PR_BRANCH PR_AUTHOR
 unset -f gh kubectl_get_template render_template start_run
 rm -rf "$sw"
 
+# ---- stall detector (observe): the layout of mm#9235 and the other waiting states ----
+export STALL_OUT; STALL_OUT="$(mktemp)"; SWEEP_BOT='klaudiuszai[bot]'; STALL_DETECT=observe; STALL_GRACE_MIN=10; MIN_AGE_MINUTES=30; FACTORY_MIN_AGE_MINUTES=3; STALL_REVIEW_MIN=20
+unset -f gh
+S9=c21f472000000000000000000000000000000000
+ep() { date -u -d "$1" +%s; }
+dpr="$(jq -cn --arg s $S9 '{n:9235,sha:$s,branch:"renovate/x",base:"develop",author:"renovate[bot]",labels:[],draft:false}')"
+# the CI of attempt 1 ended 12:17:59 with one failure and one cancelled check; the pending comment was posted 12:14
+pend="[{\"user\":{\"login\":\"klaudiuszai[bot]\"},\"created_at\":\"2026-12-22T12:14:00Z\",\"body\":\"<!-- factory:ci-rerun-pending $S9 -->\"}]"
+ended='{"check_runs":[{"status":"completed","conclusion":"failure","completed_at":"2026-12-22T12:17:00Z"},{"status":"completed","conclusion":"cancelled","completed_at":"2026-12-22T12:17:59Z"}]}'
+: > "$STALL_OUT"; out="$(stall_pr R "$dpr" "$ended" "$pend" "$(ep 2026-12-22T12:48:00Z)")"
+grep -q '^factory.stall .*"state":"rerun-pending-ci-ended".*"n":9235' <<<"$out" && ok "stall: mm#9235 (pending, CI ended 12:17:59, no re-run at 12:48) is reported" || bad "stall 9235: $out"
+[ "$(jq -r '.age_min' <<<"${out#factory.stall }")" = 30 ] && ok "stall: age counted from the end of the CI (30 min)" || bad "stall age: $out"
+: > "$STALL_OUT"; out="$(stall_pr R "$dpr" "$ended" "$pend" "$(ep 2026-12-22T12:25:00Z)")"
+[ -z "$out" ] && ok "stall: 7 min after the end of the CI is within the grace" || bad "stall grace: $out"
+only_cancel='{"check_runs":[{"status":"completed","conclusion":"cancelled","completed_at":"2026-12-22T12:17:59Z"}]}'
+out="$(stall_pr R "$dpr" "$only_cancel" "$pend" "$(ep 2026-12-22T12:48:00Z)")"
+grep -q 'rerun-pending-ci-ended' <<<"$out" && ok "stall: a CI that settled only as cancelled is reported (the sweep skipped it before asf#806)" || bad "stall cancelled: $out"
+settled="$(jq -c ". + [{\"user\":{\"login\":\"klaudiuszai[bot]\"},\"created_at\":\"2026-12-22T12:30:00Z\",\"body\":\"<!-- factory:ci-rerun $S9 -->\"}]" <<<"$pend")"
+out="$(stall_pr R "$dpr" "$ended" "$settled" "$(ep 2026-12-22T12:48:00Z)")"; [ -z "$out" ] && ok "stall: re-run marker present: not a stall" || bad "stall settled: $out"
+green_ended='{"check_runs":[{"status":"completed","conclusion":"success","completed_at":"2026-12-22T12:17:59Z"}]}'
+out="$(stall_pr R "$dpr" "$green_ended" "$pend" "$(ep 2026-12-22T12:48:00Z)")"; [ -z "$out" ] && ok "stall: pending but green (re-run by hand): not a stall" || bad "stall green: $out"
+dpr_h="$(jq -c '.labels=["ai:needs-human"]' <<<"$dpr")"
+out="$(stall_pr R "$dpr_h" "$ended" "$pend" "$(ep 2026-12-22T12:48:00Z)")"; [ -z "$out" ] && ok "stall: ai:needs-human = a person's queue, not a stall" || bad "stall needs-human: $out"
+running='{"check_runs":[{"status":"in_progress","conclusion":null,"completed_at":null}]}'
+out="$(stall_pr R "$dpr" "$running" "$pend" "$(ep 2026-12-22T14:20:00Z)")"; [ -z "$out" ] && ok "stall: CI still running at 2 h 6 min: the sweep's own limit comes first" || bad "stall running: $out"
+out="$(stall_pr R "$dpr" "$running" "$pend" "$(ep 2026-12-22T14:30:00Z)")"; grep -q 'rerun-pending-expired' <<<"$out" && ok "stall: CI running past the limit + grace and nobody asked: reported" || bad "stall expired: $out"
+STALL_DETECT=off; out="$(stall_pr R "$dpr" "$ended" "$pend" "$(ep 2026-12-22T12:48:00Z)")"; [ -z "$out" ] && ok "stall: STALL_DETECT=off reports nothing" || bad "stall off"; STALL_DETECT=observe
+# red CI without a factory answer
+red='{"check_runs":[{"status":"completed","conclusion":"failure","completed_at":"2026-12-22T10:00:00Z"}]}'
+out="$(stall_pr R "$dpr" "$red" '[]' "$(ep 2026-12-22T10:35:00Z)")"; [ -z "$out" ] && ok "stall: red 35 min, dependency PR (term 30 + 10): not yet" || bad "stall red early: $out"
+out="$(stall_pr R "$dpr" "$red" '[]' "$(ep 2026-12-22T10:45:00Z)")"; grep -q 'red-unanswered' <<<"$out" && ok "stall: red 45 min without an answer: reported" || bad "stall red: $out"
+out="$(stall_pr R "$dpr" "$red" "[{\"user\":{\"login\":\"klaudiuszai[bot]\"},\"created_at\":\"2026-12-22T10:20:00Z\",\"body\":\"x\"}]" "$(ep 2026-12-22T10:45:00Z)")"; [ -z "$out" ] && ok "stall: red but the factory answered: not a stall" || bad "stall red answered: $out"
+fpr="$(jq -cn '{n:70,sha:"abc",branch:"issue-7-x",base:"develop",author:"klaudiuszai[bot]",labels:[],draft:false}')"
+out="$(stall_pr R "$fpr" "$red" '[]' "$(ep 2026-12-22T10:14:00Z)")"; grep -q 'red-unanswered' <<<"$out" && ok "stall: factory PR red 14 min (term 3 + 10): reported" || bad "stall factory red: $out"
+# green factory PR without a review
+green='{"check_runs":[{"status":"completed","conclusion":"success","completed_at":"2026-12-22T10:00:00Z"}]}'
+gh() { case "$*" in *"/reviews"*) echo "${REVIEWS:-[]}" ;; esac; }
+REVIEWS='[]' out="$(stall_pr R "$fpr" "$green" '[]' "$(ep 2026-12-22T10:25:00Z)")"; [ -z "$out" ] && ok "stall: green 25 min (term 20 + 10): not yet" || bad "stall green early: $out"
+REVIEWS='[]' out="$(stall_pr R "$fpr" "$green" '[]' "$(ep 2026-12-22T10:35:00Z)")"; grep -q 'green-no-review' <<<"$out" && ok "stall: green 35 min, no review: reported" || bad "stall green no review: $out"
+REVIEWS='[{"commit_id":"abc"}]' out="$(stall_pr R "$fpr" "$green" '[]' "$(ep 2026-12-22T10:35:00Z)")"; [ -z "$out" ] && ok "stall: a review of this commit: not a stall" || bad "stall reviewed: $out"
+dr="$(jq -c '.draft=true' <<<"$fpr")"; REVIEWS='[]' out="$(stall_pr R "$dr" "$green" '[]' "$(ep 2026-12-22T10:35:00Z)")"; [ -z "$out" ] && ok "stall: a draft is not waiting for a review" || bad "stall draft: $out"
+unset -f gh
+# stall_runs: a resume past its not-before that still waits, and ai:working with no unfinished run (also via the factory PR of the issue)
+sd="$(mktemp -d)"; echo tok > "$sd/token"; export SA_DIR="$sd"; STALL_OUT="$sd/out"; : > "$STALL_OUT"
+mkrun() { jq -cn --arg n "$1" --argjson num "$2" --arg st "$3" --arg done "$4" --arg nb "$5" \
+  '{metadata:{name:$n,creationTimestamp:"2026-12-22T09:00:00Z",annotations:(if $nb=="" then {} else {"ai-factory/not-before":$nb} end)},spec:({params:[{name:"repo-full-name",value:"R"},{name:"issue",value:($num|tostring)}]} + (if $st=="pending" then {status:"PipelineRunPending"} else {} end)),status:(if $done=="" then {} else {completionTime:$done} end)}'; }
+echo "{\"items\":[$(mkrun a 11 pending "" 2026-12-22T10:00:00Z),$(mkrun b 12 run "" ""),$(mkrun c 13 run 2026-12-22T09:30:00Z ""),$(mkrun d 80 run "" "")]}" > "$sd/runs.json"
+curl_bearer() { local o=; while [ $# -gt 0 ]; do [ "$1" = -o ] && o="$2"; shift; done; cp "$sd/runs.json" "$o"; echo 200; }
+gh() { echo '[{"number":11,"updated_at":"2026-12-22T09:00:00Z"},{"number":12,"updated_at":"2026-12-22T09:00:00Z"},{"number":13,"updated_at":"2026-12-22T09:00:00Z"},{"number":14,"updated_at":"2026-12-22T09:00:00Z"},{"number":15,"updated_at":"2026-12-22T11:55:00Z"}]'; }
+sprs='[{"n":80,"branch":"issue-14-fix"}]'
+out="$(stall_runs R "$sprs" "$(ep 2026-12-22T12:00:00Z)")"
+grep -q '"state":"pending-past-not-before".*"n":11' <<<"$out" && ok "stall: a run Pending 2 h after its not-before is reported" || bad "stall not-before: $out"
+grep -q '"state":"working-no-run".*"n":13' <<<"$out" && ok "stall: ai:working, the only run finished 2 h 30 min ago: reported" || bad "stall working: $out"
+! grep -q '"n":12,' <<<"$out" && ok "stall: ai:working with an unfinished run: not a stall" || bad "stall 12"
+! grep -q '"n":14,' <<<"$out" && ok "stall: an issue whose factory PR (issue-14-*) has a run: not a stall" || bad "stall 14"
+! grep -q '"n":15,' <<<"$out" && ok "stall: ai:working touched 5 min ago, no run yet: inside the grace" || bad "stall 15"
+unset -f curl_bearer gh; unset SA_DIR; rm -rf "$sd"; STALL_OUT="$(mktemp)"
+
+# the heartbeat: one line, one counter per state
+: > "$STALL_OUT"; stall_emit red-unanswered R 1 abc 2026-12-22T10:00:00Z "$(ep 2026-12-22T10:45:00Z)" d >/dev/null; stall_emit red-unanswered R 2 abc 2026-12-22T10:00:00Z "$(ep 2026-12-22T10:45:00Z)" d >/dev/null
+tick="$(stall_tick)"
+[ "$(jq -r '.counts["red-unanswered"]' <<<"${tick#factory.stall.tick }")" = 2 ] && [ "$(jq -r '.counts["working-no-run"]' <<<"${tick#factory.stall.tick }")" = 0 ] && ok "stall: tick line counts every state (0 included)" || bad "stall tick: $tick"
+
 [ "$fail" = 0 ] && echo "all ok" || { echo "FAILED"; exit 1; }
