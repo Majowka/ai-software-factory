@@ -49,6 +49,11 @@ echo "### Implementation plan" > "$t/plan.md"
 rr="$root/tekton/task-record-run.yaml"
 grep -q 'plan_esc=.*(kept|no_plan|questions|no_json|low_confidence|size_l|files)' "$rr" || fail "record-run: plan_esc closed set"
 grep -q 'REVIEW_RESULT_OUT' "$root/agents/agent-config/review-publish.sh" && grep -q 'name: review-result' "$root/tekton/pipeline-pr-review-agent.yaml" && grep -q 'name: review-result' "$root/tekton/components/stateless-review/pipeline.yaml" || fail "review result not passed to the run log"
+# producer of no_push: every failure branch of the push sets its reason, the publish step writes the file when nothing was pushed
+pc="$root/tekton/pipeline-pr-comment-agent.yaml"
+for r in factory_config fetch_failed conflict moved push_failed; do grep -q "NP_WHY=$r" "$pc" || fail "pr-comment: NP_WHY=$r not set"; done
+grep -q 'echo "${NP_WHY:-no_change}" > /workspace/out/no-push-reason' "$pc" || fail "pr-comment: no-push-reason not written"
+grep -q 'no-push-reason' "$rr" || fail "record-run does not read no-push-reason"
 echo "plan-spec-body-test: run log fields ok"
 
 j S '"a"'; plan_spec_floor; [ "$(jq -r .size "$t/plan.json")" = M ] || fail "S not raised to M"
