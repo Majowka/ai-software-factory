@@ -369,7 +369,6 @@ build_body() { # $1 event, $2 1 = inline comments are posted
          else why="GitHub did not accept a review requesting changes here (for example on a pull request of the factory itself)"; fi
          effect="**The verdict is that changes are needed** (${BLOCKERS} blocker(s), ${MAJORS} major remark(s)), but ${why}, so it is posted as a comment. The remarks stand and must be fixed before merging.$([ "$MODE" != auto ] || echo " Auto-merge is held by the factory.")"
        elif [ "$VERDICT" = "request_changes" ]; then effect="**The verdict is that changes are needed**, but no remark is verified as a blocker or major, so this is a comment; the remarks stand."
-       elif [ "$MODE" != auto ] && [ "$MAJORS" -gt 0 ]; then effect="The reviewer ruled that changes are needed (${MAJORS} major remark(s)), but GitHub did not accept a review requesting changes here, so it is a comment; the remarks still stand."
        else effect="This review neither approves nor blocks the pull request."
          [ -z "$NO_APPROVE_WHY" ] || effect="${effect} **Why no approval:** $(printf '%s' "$NO_APPROVE_WHY" | tr '\n' ' ' | sed 's/[<>`]//g')."; fi ;;
   esac
