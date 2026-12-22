@@ -562,9 +562,11 @@ spec:
               state="active ${active}/${MAX_ACTIVE}, waiting ${waiting} (${held} held behind a run of the same task, ${mapwait} waiting for the task of their pull request)"
               [ "$state" = "$last" ] || { echo "$(date -u +%FT%TZ) ${state}"; last="$state"; }
               # Waiting time of a run = since this PipelineRun was created (.created), not since the original request (.requested keeps
-              # the time of the first run for a resume, so a resume that starts 7 s after its creation would show the whole chain's age);
-              # a run that waits for its not-before (engine reset) is waiting for time, not for a slot: it is left out until then and counts from the not-before after it.
-              oldest_waiting="$(jq -rs 'now as $n | [.[] | select(.pending and (.done | not) and ((.not_before // 0) <= $n)) | [(.created | fromdateiso8601), (.not_before // 0)] | max] | if length == 0 then 0 else ($n - min | floor) end' /tmp/runs.jsonl 2>/dev/null || echo 0)"
+              # the time of the first run for a resume, so a resume that starts 7 s after its creation would show the whole chain's age).
+              # Only the runs of the plan count (start / hold / mapwait, the same set as `waiting`): a run that waits for its
+              # not-before (engine reset), for a review debounce or that is folded is not waiting for a slot.
+              sed -n 's/^\(start\|hold\|mapwait\) \([^ ]*\).*/\2/p' /tmp/plan.txt > /tmp/plan-names.txt
+              oldest_waiting="$(jq -rs --rawfile names /tmp/plan-names.txt 'now as $n | ($names | split("\n")) as $in | [.[] | select(.pending and (.done | not) and (.name as $x | $in | index($x))) | .created | fromdateiso8601] | if length == 0 then 0 else ($n - min | floor) end' /tmp/runs.jsonl 2>/dev/null || echo 0)"
               # Review lane: up to REVIEW_LANE active reviews do not count against MAX_ACTIVE
               reviews="$(jq -s '[.[] | select((.pending | not) and (.done | not) and (.name | startswith("pr-review-agent-")))] | length' /tmp/runs.jsonl)"
               lane="${REVIEW_LANE:-0}"
