@@ -265,6 +265,18 @@ gs() { jq -n --arg s "$(jq -c --argjson g "$1" '. + {gates: $g}' <<<"$summary")"
     status: {conditions: [{status: "True", reason: "Succeeded"}], results: [{name: "summary", type: "string", value: $s}]}}]}' > "$w/gs.json"; run_log_entry "$w/run.json" "$w/gs.json" | jq -c '.gates'; }
 [ "$(gs '[["guards","p",41],["go","f",120],["BAD NAME","p",1],["x","z",1],["y","p","1"]]')" = '[["guards","p",41],["go","f",120]]' ] || fail "gates: $(gs '[["guards","p",41],["go","f",120],["BAD NAME","p",1],["x","z",1],["y","p","1"]]')"
 [ "$(gs '[]')" = 'null' ] || fail "gates: an empty list stays out of the entry"
+
+# vt (time per verify stage, written by task-verify-build to verify-timing.tsv): a well-formed string passes, the rest is dropped
+vts() { jq -n --arg s "$(jq -c --arg v "$1" '. + {vt: $v}' <<<"$summary")" '{items: [{metadata: {name: "t3", labels: {"tekton.dev/pipelineTask": "record-run"}},
+    status: {conditions: [{status: "True", reason: "Succeeded"}], results: [{name: "summary", type: "string", value: $s}]}}]}' > "$w/vt.json"; run_log_entry "$w/run.json" "$w/vt.json" | jq -c '.vt'; }
+[ "$(vts 'su=12,rs=3,b=300,rw=40')" = '"su=12,rs=3,b=300,rw=40"' ] || fail "vt: $(vts 'su=12,rs=3,b=300,rw=40')"
+[ "$(vts 'BAD NAME=1')" = 'null' ] || fail "vt: a malformed string must be dropped"
+[ "$(vts '')" = 'null' ] || fail "vt: empty stays out of the entry"
+# record-run: the file of verify-build becomes the string (bad rows skipped, none = empty)
+printf 'su\t12\nb\t300\nBAD ROW\t1\nrw\tx\nb\t45\n' > "$w/verify-timing.tsv"
+vt_of() { local out="$w"; eval "$(grep -E '^        vt=""; if' "$repo_root/tekton/task-record-run.yaml" | sed 's/^        //')"; printf '%s' "$vt"; }
+[ "$(vt_of)" = 'su=12,b=300,b=45' ] || fail "vt_of: $(vt_of)"
+rm -f "$w/verify-timing.tsv"; [ -z "$(vt_of)" ] || fail "vt_of without the file"
 echo "run-log gates OK"
 
 # record-run: gates from ci-gates.md (4 columns of the mesh-manager script, 3 columns of .factory/verify.sh)
