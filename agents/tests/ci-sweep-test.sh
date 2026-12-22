@@ -88,7 +88,7 @@ out="$(DRY_RUN=true sweep_repo R 2>&1)"
 grep -q "waits for the next tick" <<<"$out" && ok "sweep_repo: a stage that is quiet for 90 min (the longest task, 1h25m) still defers" || bad "quiet stage: $out"
 SIM_COMMENTS='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-19T00:05:31Z","body":"<!-- factory:ci-sweep '$S' -->"},{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-19T00:24:36Z","body":"<!-- factory:ci-rerun '$S' -->"},{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-19T00:30:00Z","updated_at":"'$NOWT'","body":"<!-- ai-factory:run-status -->\n:hourglass_flowing_sand: **Running**: Implementation"}]'
 out="$(DRY_RUN=true sweep_repo R 2>&1)"
-grep -q "would start" <<<"$out" && bad "the follow-up must defer too: $out" || ok "sweep_repo: the follow-up run is deferred while a factory run is running"
+{ grep -q "would start" <<<"$out" && bad "the follow-up must defer too: $out"; } || { grep -q "waits for the next tick" <<<"$out" && ok "sweep_repo: the follow-up run is deferred while a factory run is running" || bad "follow-up deferral log: $out"; }
 # the boundary of the window (100 min), relative to now
 for m in 99 101; do
   T="$(date -u -d "-$m min" +%Y-%m-%dT%H:%M:%SZ)"

@@ -280,7 +280,6 @@ sweep_repo() {
     if factory_spoke "$comments" "$red" "$spoke_marker"; then continue; fi
     # The once-per-commit guard: a sweep marker of this very commit (the run may be pruned by now) is an answer too
     if [ "$followup" = 0 ] && jq -e --arg m "<!-- factory:ci-sweep ${sha} -->" '[.[] | select((.body // "") | contains($m))] | length > 0' <<<"$comments" >/dev/null; then continue; fi
-    if factory_run_active "$comments" "$now"; then log "$repo#$n: another factory run is working on this pull request, the fix run waits for the next tick (no queueing behind it)"; continue; fi
     if [ "$started" -ge "$MAX_START" ]; then log "$repo#$n: red ${age}s without a factory comment, over MAX_START: next tick"; continue; fi
     run_name="pr-ci-fix-$sha"; marker="factory:ci-sweep"; [ "$followup" = 1 ] && { run_name="pr-ci-fix-${sha}-r2"; marker="factory:ci-sweep-rerun"; }
     log "$repo#$n ($branch): red since $red ($((age / 60)) min), the factory has not answered$([ "$followup" = 1 ] && echo " (follow-up: red again after the re-run)")"
@@ -290,12 +289,15 @@ sweep_repo() {
     refresh=false; [ "${REFRESH_STALE:-true}" = true ] && case "$author" in "$SWEEP_BOT"|"renovate[bot]"|"dependabot[bot]") refresh=true ;; esac
     if [ "$DRY_RUN" = true ]; then
       if [ "$refresh" = true ] && refresh_stale_branch_dry "$repo" "$base" "$failed_at"; then log "$repo#$n: the base moved after the red, would update the branch instead of starting $run_name"
+      elif factory_run_active "$comments" "$now"; then log "$repo#$n: another factory run is working on this pull request, the fix run waits for the next tick (no queueing behind it)"
       else log "$repo#$n: would start $run_name"; fi
       continue
     fi
     if [ "$refresh" = true ] && refresh_stale_branch "$repo" "$n" "$sha" "$base" "$failed_at"; then
       log "$repo#$n: the base branch moved after the red CI of ${sha:0:7}: branch updated, new CI runs, no fix run queued"; continue
     fi
+    # The branch refresh above needs no slot; only the queued fix run waits for a running factory run of the same pull request
+    if factory_run_active "$comments" "$now"; then log "$repo#$n: another factory run is working on this pull request, the fix run waits for the next tick (no queueing behind it)"; continue; fi
     tpl="$(kubectl_get_template)" || { log "cannot read TriggerTemplate ${TEMPLATE_NAME}" >&2; return 1; }
     run="$(render_template "$tpl" "head-sha=$sha" "event-type=check_suite" "repo-url=https://github.com/${repo}.git" "repo-full-name=$repo" \
       "pr-number=$n" "branch=$branch" "check-app=ci-sweep" "base-branch=$base" "delivery=sweep$([ "$followup" = 1 ] && echo 2)-${sha:0:12}")" || return 1
