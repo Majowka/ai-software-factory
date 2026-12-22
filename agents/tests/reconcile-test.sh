@@ -2021,6 +2021,12 @@ pb() { printf '%s' "$1" | jq -Rs "$MIRROR_PARTIAL_DEF"' partial_body'; }
 [ "$(pb $'Refs #9\nCloses #4')" = true ] && ok "partial body: a closing keyword for another issue does not cancel Refs" || bad "partial body: Refs #9 + Closes #4"
 [ "$(pb $'Refs #9\ncloses: #9')" = false ] && ok "partial body: a closing keyword for the same issue wins (any case, colon)" || bad "partial body: Refs #9 + closes: #9"
 [ "$(pb $'Refs #9\nFix #9')" = false ] && ok "partial body: Fix #N closes too" || bad "partial body: Refs #9 + Fix #9"
+[ "$(pb $'- Refs #9\nmore')" = true ] && ok "partial body: Refs in a bullet" || bad "partial body: bullet Refs"
+[ "$(pb $'> Refs #9')" = true ] && ok "partial body: Refs in a quote" || bad "partial body: quote Refs"
+[ "$(pb $'Partial change; Refs #9 stays open')" = true ] && ok "partial body: Refs inline" || bad "partial body: inline Refs"
+[ "$(pb $'Resolves #9\n\nLimitations: the rest is under Refs #3')" = false ] && ok "partial body: the first reference decides, a later Refs does not" || bad "partial body: later Refs"
+[ "$(pb $'Refs #9\n\n### What changed\nthe description replaces Resolves #9 with Refs #9')" = true ] && ok "partial body: a keyword quoted in the summary does not cancel the header Refs" || bad "partial body: quoted Resolves"
+[ "$(pb $'prefix #9 and suffix')" = false ] && ok "partial body: no word boundary, no reference" || bad "partial body: prefix"
 [ "$(pb $'refs #9\n')" = true ] && ok "partial body: lowercase refs" || bad "partial body: lowercase refs"
 [ "$(pb '')" = false ] && ok "partial body: empty body is not partial" || bad "partial body: empty"
 

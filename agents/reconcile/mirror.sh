@@ -29,10 +29,10 @@
 # observe: logs every transition it would write, writes nothing.
 
 MIRROR_LABELS="ai:backlog ai:triage ai:queued ai:working ai:review ai:merge ai:done ai:needs-human"
-# A pull request is a partial change when its body carries the marker of pr_body, or its first reference is `Refs #N` that no closing keyword (Closes/Fixes/Resolves, any case) names: a person
+# A pull request is a partial change when its body carries the marker of pr_body, or its first reference (in the part before the first heading: the header the factory writes, not the summary that may quote another keyword) is `Refs #N` that no closing keyword (Closes/Fixes/Resolves, any case) names: a person
 # or another tool that edited the description (mm 2026-12-22: 7 factory PRs rewritten to `Refs` without the marker) must not make the
 # merge of a partial change look like a finished task (ai:done).
-MIRROR_PARTIAL_DEF='def partial_body: . as $b | ($b | contains("<!-- factory:partial -->")) or (([$b | scan("(?i)(?:^|\\n)[[:space:]]*(refs|close[sd]?|fix(?:e[sd])?|resolve[sd]?)[[:space:]]*:?[[:space:]]+#([0-9]+)")] | .[0]) as $first | $first != null and ($first[0] | ascii_downcase) == "refs" and ($b | test("(?i)\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[[:space:]]*:?[[:space:]]+#" + $first[1] + "\\b") | not));'
+MIRROR_PARTIAL_DEF='def partial_body: . as $all | ((split("\n#")[0]) // "") as $b | ($all | contains("<!-- factory:partial -->")) or (([$b | scan("(?i)\\b(refs|close[sd]?|fix(?:e[sd])?|resolve[sd]?)[[:space:]]*:?[[:space:]]+#([0-9]+)")] | .[0]) as $first | $first != null and ($first[0] | ascii_downcase) == "refs" and ($b | test("(?i)\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[[:space:]]*:?[[:space:]]+#" + $first[1] + "\\b") | not));'
 MIRROR_DEBOUNCE="${MIRROR_DEBOUNCE:-30}"
 # A run that only waits between two steps (ai:working -> ai:queued "w kolejce" / "czeka na slot silnika") is written after this many
 # seconds of waiting (0 = at once): the pause is mostly shorter, and each flip working -> queued -> working cost 8+ budget writes.
