@@ -11,6 +11,7 @@ case "$GH_MODE" in
   http) echo "gh: Not Found (HTTP 404)" >&2; exit 1;;
   s503) if [ "$c" -lt 2 ]; then echo "gh: Service Unavailable (HTTP 503)" >&2; exit 1; fi; echo ok; exit 0;;
   s503down) echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1;;
+  ok) echo ok; exit 0;;
   netdown) echo "Could not resolve host: api.github.com" >&2; exit 1;;
 esac
 G
@@ -30,12 +31,12 @@ export GH_MODE=netdown; echo 0 > "$w/n"; echo x | gh api y --input - 2>/dev/null
 echo 0 > "$w/n"; gh api y --body-file=- </dev/null 2>/dev/null; [ "$(cat "$w/n")" = 1 ] || fail "--body-file=- repeated"
 # HTTP 502/503/504 of GitHub: repeated for a call that only reads, never for one that writes (it may have been applied)
 export GH_MODE=s503
-for c in "api x" "api -X GET x" "pr view 7 --json state" "issue list"; do
+for c in "api x" "api -X GET x" "api x -i" "api x --paginate --jq .a" "api -H a:b x" "pr view 7 --json state" "issue list"; do
   echo 0 > "$w/n"; out="$(gh $c 2>/dev/null)"; rc=$?
   [ "$rc" = 0 ] && [ "$out" = ok ] && [ "$(cat "$w/n")" = 3 ] || fail "read '$c' must be repeated on 503: rc=$rc calls=$(cat "$w/n")"
 done
 export GH_MODE=s503down
-for c in "api -X POST x" "api x -f a=b" "api x -F a=b" "api x -fa=b" "api x -Fbody=x" "api x -f=a=b" "api -XPOST x" "api --method PATCH x" "pr comment 7" "pr create" "issue edit 1"; do
+for c in "api -X POST x" "api x -f a=b" "api x -F a=b" "api x -iXPOST" "api x -if body=x" "api x --unknown" "api x -fa=b" "api x -Fbody=x" "api x -f=a=b" "api -XPOST x" "api --method PATCH x" "pr comment 7" "pr create" "issue edit 1"; do
   echo 0 > "$w/n"; gh $c 2>/dev/null; rc=$?
   [ "$rc" = 1 ] && [ "$(cat "$w/n")" = 1 ] || fail "write '$c' must not be repeated on 502: rc=$rc calls=$(cat "$w/n")"
 done
@@ -46,5 +47,9 @@ export GH_MODE=s503down; echo 0 > "$w/n"; rm -rf "$w/out"; gh pr view 7 2>/dev/n
 rm -rf "$w/out"; echo 0 > "$w/n"; gh api -X POST x 2>/dev/null; [ ! -e "$GH_NET_MARKER" ] || fail "a write must not leave the marker"
 export GH_MODE=http; rm -rf "$w/out"; echo 0 > "$w/n"; gh api x 2>/dev/null; [ ! -e "$GH_NET_MARKER" ] || fail "an HTTP 404 must not leave the marker"
 export GH_MODE=net; rm -rf "$w/out"; echo 0 > "$w/n"; gh api x >/dev/null 2>&1; [ ! -e "$GH_NET_MARKER" ] || fail "a read that recovered must not leave the marker"
+# a later successful gh call clears the marker of an ignored read failure; a marker of another writer (git) stays
+export GH_MODE=s503down; echo 0 > "$w/n"; rm -rf "$w/out"; gh pr view 7 2>/dev/null; [ -s "$GH_NET_MARKER" ] || fail "marker expected"
+export GH_MODE=ok; gh api x >/dev/null 2>&1; [ ! -e "$GH_NET_MARKER" ] || fail "a later success must clear the gh marker"
+mkdir -p "$w/out"; echo "network: git clone" > "$GH_NET_MARKER"; gh api x >/dev/null 2>&1; [ -s "$GH_NET_MARKER" ] || fail "a git marker must stay"
 unset GH_NET_MARKER
 echo "gh-retry OK"

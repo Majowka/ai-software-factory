@@ -6,17 +6,21 @@
 # of GitHub (mm#9253, 2026-12-22 15:18Z: 30 x 503 in 13 min, the prepare step ended the run); a call that writes is not (it may have been applied).
 # stdout and stderr of a try are buffered and printed once the try is final, so a cut stream never leaves partial output before the next try.
 # Calls that read stdin (--input -, --body-file -) are not repeated (the input is gone after the first try).
-_gh_is_read() { # 0 when the gh call only reads (safe to repeat after an HTTP 5xx)
-  local a prev="" method=GET
+_gh_is_read() { # 0 when the gh call only reads (safe to repeat after an HTTP 5xx). Allow-list: anything not known to read counts as a write.
+  local a skip=0 method=GET
   case "${1:-}" in
     api)
       shift
       for a in "$@"; do
-        case "$a" in -f*|-F*|--field|--raw-field|--input|--input=*|--field=*|--raw-field=*|-X*|--method*)
-          case "$a" in -X|--method) ;; -XGET|--method=GET) ;; *) return 1 ;; esac ;;
+        if [ "$skip" = method ]; then [ "$a" = GET ] || return 1; skip=0; continue; fi
+        if [ "$skip" = 1 ]; then skip=0; continue; fi
+        case "$a" in
+          -X|--method) skip=method ;;
+          -XGET|--method=GET) ;;
+          --jq|-q|--header|-H|--hostname|--cache|--template|-t) skip=1 ;;
+          --jq=*|--header=*|--hostname=*|--cache=*|--template=*|--paginate|--slurp|--include|-i|--silent|--verbose) ;;
+          -*) return 1 ;;  # -f -F --field --raw-field --input, -XPOST, clusters such as -iXPOST, anything unknown
         esac
-        case "$prev" in -X|--method) [ "$a" = GET ] || return 1 ;; esac
-        prev="$a"
       done
       return 0 ;;
     pr|issue|run|release) case "${2:-}" in view|list|diff|checks|status) return 0 ;; esac ;;
@@ -48,6 +52,11 @@ gh() {
   if [ "$rc" -ne 0 ] && [ "$fault" = 1 ] && [ "$read" = 1 ] && { [ -n "${GH_NET_MARKER:-}" ] || [ -d /workspace ]; }; then
     local marker="${GH_NET_MARKER:-/workspace/out/net-error}"
     { mkdir -p "$(dirname "$marker")" && echo "network: gh $1 $2" > "$marker"; } 2>/dev/null || true
+  fi
+  # A later successful gh call: the failed read did not end the step (caller handled it), so its marker no longer says why the run ended
+  if [ "$rc" -eq 0 ] && { [ -n "${GH_NET_MARKER:-}" ] || [ -d /workspace ]; }; then
+    local m="${GH_NET_MARKER:-/workspace/out/net-error}"
+    [ -f "$m" ] && [[ "$(head -c 12 "$m" 2>/dev/null)" == "network: gh " ]] && rm -f "$m" 2>/dev/null
   fi
   cat "$out"; cat "$err" >&2
   rm -f "$out" "$err"
