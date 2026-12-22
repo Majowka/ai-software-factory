@@ -7,7 +7,7 @@ done_n=0; resolved_n=0
 while IFS= read -r row; do
   [ "$done_n" -lt 40 ] || break
   id="$(jq -r '.thread // ""' <<<"$row")"; st="$(jq -r '.status // ""' <<<"$row")"
-  body="$(jq -r '.reply // ""' <<<"$row" | head -c 1500)"
+  body="$(jq -r '.reply // ""' <<<"$row" | head -c 1500 | sed 's/<!--/\&lt;!--/g')"   # no control marker in agent prose (scrub-markers.sh)
   jq -e --arg id "$id" 'any(.[]; .id == $id)' "$threads" >/dev/null 2>&1 || { echo "thread replies: unknown thread id, skipped"; continue; }
   case "$st" in fixed|already-fixed|outdated|declined|owner) ;; *) echo "thread replies: unknown status '${st}', skipped"; continue ;; esac
   [ -n "$body" ] || continue

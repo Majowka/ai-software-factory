@@ -591,7 +591,7 @@ spec:
               fi
 
               # Only sources: never commit build output (target/ is tracked in this repo) or the agent summary
-              if [ -f .agent-summary.md ]; then mv .agent-summary.md /workspace/out/summary.md; fi
+              if [ -f .agent-summary.md ]; then mv .agent-summary.md /workspace/out/summary.md; bash /config/scrub-markers.sh /workspace/out/summary.md || true; fi
 
     - name: verify
       runAfter:
@@ -745,7 +745,7 @@ spec:
               DRAFT_FLAG=""
               if [ -f /workspace/out/verify-failed ]; then DRAFT_FLAG="--draft"; fi
               # A fix round of verify refreshed the description (out/pr-description.md): it replaces the implement summary
-              if [ -s /workspace/out/pr-description.md ]; then cp /workspace/out/pr-description.md /workspace/out/summary.md; fi
+              if [ -s /workspace/out/pr-description.md ]; then cp /workspace/out/pr-description.md /workspace/out/summary.md; bash /config/scrub-markers.sh /workspace/out/summary.md || true; fi
               rm -f .agent-pr-description.md
               # The PR description is built from the agent's own summary, so read it before the verify note is put in front
               cp /workspace/out/summary.md /workspace/out/summary.agent.md 2>/dev/null || true
