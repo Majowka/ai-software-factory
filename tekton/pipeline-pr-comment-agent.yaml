@@ -430,6 +430,14 @@ spec:
                     gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body "$EF_BODY" \
                       || { sleep 5; gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body "$EF_BODY"; } || true
                     echo infra-rerun > /workspace/skip; exit 0
+                  elif [ "$EF_HIST_OK" = 1 ] && [ "${EF_RC:-1}" = 2 ]; then
+                    # CI is still running: no agent, no waiting; the sweep (ci-sweep.sh rerun_pending) starts the one re-run when the CI has ended
+                    EF_BODY="<!-- factory:ci-rerun-pending ${PR_HEAD} -->
+              :information_source: **No changes, reason: infrastructure or a flaky check, not caused by this pull request.** Every failed check of \`${PR_HEAD:0:7}\` looks like infrastructure, but the CI is still running, so the failed jobs cannot be started again yet (GitHub allows a re-run only when every job has ended). No agent was started; the factory starts the one re-run by itself when the CI has ended, and a person is asked only when that re-run fails or the CI does not end within 2 h."
+                    gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body "$EF_BODY" \
+                      || { sleep 5; gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body "$EF_BODY"; } || true
+                    mkdir -p /workspace/out && echo infra-rerun-pending > /workspace/out/no-change-class
+                    echo infra-rerun-pending > /workspace/skip; exit 0
                   fi
                 fi
               fi

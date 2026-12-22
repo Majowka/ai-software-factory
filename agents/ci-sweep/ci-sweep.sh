@@ -154,16 +154,29 @@ rerun_pending() {
     else ([.[] | select(.user.login == $bot and ((.body // "") | contains("<!-- factory:ci-rerun-pending " + $sha + " -->"))) | .created_at] | max) // empty end' <<<"$1"
 }
 
-# rerun_pending_run REPO N SHA CHECKS_SETTLED PENDING_AT: one tick of a pending re-run. CI ended red (CHECKS_SETTLED non-empty): the failed GitHub Actions
-# runs of SHA run again once (marker `<!-- factory:ci-rerun SHA -->`: the same marker the ci-fix run writes, so a red CI after it queues the follow-up fix run
-# and a second failure is a repeating infrastructure problem). The re-run is refused or there is nothing to re-run, or the CI has not ended PENDING_MAX_MINUTES
-# after the pending comment: a person is asked (comment + ai:needs-human), once (marker ci-rerun-failed / ci-rerun-expired).
+# rerun_pending_run REPO N SHA DONE PENDING_AT BASE FAILED REFRESH: one tick of a pending re-run. DONE = 1 when every check of SHA has finished (any conclusion,
+# cancelled included). CI ended in time: the base moved after the red (REFRESH=true, FAILED = time of the newest failure) -> the branch is updated instead (a re-run
+# would reuse the old merge commit; the new head has its own CI); else the failed GitHub Actions runs of SHA run again once (marker `<!-- factory:ci-rerun SHA -->`: the
+# same marker the ci-fix run writes, so a red CI after it queues the follow-up fix run and a second failure is a repeating infrastructure problem).
+# A person is asked (comment + ai:needs-human, once; marker ci-rerun-failed / ci-rerun-expired) when the re-run is refused or there is nothing to re-run, or when
+# more than PENDING_MAX_MINUTES passed since the pending comment (whether the CI ended or not).
 rerun_pending_run() {
-  local repo="$1" n="$2" sha="$3" settled="$4" pending_at="$5" ids id ok=0 age body kind=""
+  local repo="$1" n="$2" sha="$3" done_="$4" pending_at="$5" base="${6:-}" failed_at="${7:-}" refresh="${8:-false}" ids id ok=0 age body kind=""
+  local max="${PENDING_MAX_MINUTES:-120}"
   age=$(( $(date +%s) - $(date -d "$pending_at" +%s) ))
-  if [ -n "$settled" ]; then
+  if [ "$age" -ge $(( max * 60 )) ]; then
+    kind=ci-rerun-expired
+    body=":x: **No changes, reason: the CI of \`${sha:0:7}\` did not end within ${max} minutes after the failure, so the failed jobs were not started again.** This pull request needs a person."
+  elif [ "$done_" = 1 ]; then
+    if [ "$refresh" = true ] && [ -n "$base" ] && [ -n "$failed_at" ]; then
+      if [ "$DRY_RUN" = true ]; then
+        refresh_stale_branch_dry "$repo" "$base" "$failed_at" && { log "$repo#$n: the base moved after the red, would update the branch instead of the pending re-run"; return 0; }
+      elif refresh_stale_branch "$repo" "$n" "$sha" "$base" "$failed_at"; then
+        log "$repo#$n: the base branch moved after the red CI of ${sha:0:7}: branch updated instead of the pending re-run"; return 0
+      fi
+    fi
     ids="$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null \
-      | jq -r 'select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure"))) | .details_url' 2>/dev/null \
+      | jq -r 'select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled"))) | .details_url' 2>/dev/null \
       | grep -oE '/actions/runs/[0-9]+' | cut -d/ -f4 | sort -u)"
     for id in $ids; do
       if [ "$DRY_RUN" = true ]; then ok=1; continue; fi
@@ -179,9 +192,6 @@ rerun_pending_run() {
     fi
     kind=ci-rerun-failed
     body=":x: **No changes, reason: the failed jobs could not be started again (no Actions access or no GitHub Actions job)** after the CI of \`${sha:0:7}\` ended, so this pull request needs a person."
-  elif [ "$age" -ge $(( ${PENDING_MAX_MINUTES:-120} * 60 )) ]; then
-    kind=ci-rerun-expired
-    body=":x: **No changes, reason: the CI of \`${sha:0:7}\` did not end within ${PENDING_MAX_MINUTES:-120} minutes after the failure, so the failed jobs could not be started again.** This pull request needs a person."
   else
     return 0
   fi
@@ -205,12 +215,16 @@ sweep_repo() {
     checks="$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" 2>/dev/null | jq -cs '{check_runs: [.[].check_runs[]?]}')" || { log "$repo#$n: cannot read checks" >&2; continue; }
     case "$branch" in issue-*) red="$(first_red_since "$checks")" ;; *) red="$(red_since "$checks")" ;; esac
     red_all="$(red_settled "$checks")"
-    [ -n "$red" ] || [ -n "$red_all" ] || continue
     comments="$(gh api --paginate "repos/${repo}/issues/${n}/comments?per_page=100" 2>/dev/null | jq -cs 'add // []')" || { log "$repo#$n: cannot read comments" >&2; continue; }
-    # A ci-fix run that ended while the CI was still running left the one re-run to the sweep (comment ci-rerun-pending): done first, no age wait
+    # A ci-fix run that ended while the CI was still running left the one re-run to the sweep (comment ci-rerun-pending): done first, no age wait, whatever the
+    # red state (a dependency PR with a running check, a CI that settled only as cancelled): the 2 h limit must fire in every case
     if pending_at="$(rerun_pending "$comments" "$sha")"; then
-      rerun_pending_run "$repo" "$n" "$sha" "$red_all" "$pending_at"; continue
+      done_=$(jq -r 'if (.check_runs | length) > 0 and ([.check_runs[] | select(.status != "completed")] | length) == 0 then 1 else 0 end' <<<"$checks")
+      failed_at="$(last_failed_at "$checks")"; [ -n "$failed_at" ] || failed_at="$(jq -r '[.check_runs[].completed_at // empty] | max // empty' <<<"$checks")"
+      refresh=false; [ "${REFRESH_STALE:-true}" = true ] && case "$author" in "$SWEEP_BOT"|"renovate[bot]"|"dependabot[bot]") refresh=true ;; esac
+      rerun_pending_run "$repo" "$n" "$sha" "$done_" "$pending_at" "$base" "$failed_at" "$refresh"; continue
     fi
+    [ -n "$red" ] || [ -n "$red_all" ] || continue
     followup=0
     if [ -n "$red_all" ] && rerun_followup "$comments" "$sha" "$red_all"; then followup=1; red="$red_all"; fi
     [ -n "$red" ] || continue
