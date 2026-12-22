@@ -51,12 +51,12 @@ gh() {
   # pull request is never resumed, so a write is not repeated). Not for a call that writes: it may have been applied.
   if [ "$rc" -ne 0 ] && [ "$fault" = 1 ] && [ "$read" = 1 ] && { [ -n "${GH_NET_MARKER:-}" ] || [ -d /workspace ]; }; then
     local marker="${GH_NET_MARKER:-/workspace/out/net-error}"
-    { mkdir -p "$(dirname "$marker")" && echo "network: gh $1 $2" > "$marker"; } 2>/dev/null || true
+    { mkdir -p "$(dirname "$marker")" && echo "network: gh-retry $1 $2" > "$marker"; } 2>/dev/null || true
   fi
   # A later successful gh call: the failed read did not end the step (caller handled it), so its marker no longer says why the run ended
   if [ "$rc" -eq 0 ] && { [ -n "${GH_NET_MARKER:-}" ] || [ -d /workspace ]; }; then
     local m="${GH_NET_MARKER:-/workspace/out/net-error}"
-    [ -f "$m" ] && [[ "$(head -c 12 "$m" 2>/dev/null)" == "network: gh " ]] && rm -f "$m" 2>/dev/null
+    if [ -f "$m" ] && [[ "$(head -c 18 "$m" 2>/dev/null)" == "network: gh-retry " ]]; then rm -f "$m" 2>/dev/null || true; fi
   fi
   cat "$out"; cat "$err" >&2
   rm -f "$out" "$err"

@@ -50,6 +50,7 @@ export GH_MODE=net; rm -rf "$w/out"; echo 0 > "$w/n"; gh api x >/dev/null 2>&1; 
 # a later successful gh call clears the marker of an ignored read failure; a marker of another writer (git) stays
 export GH_MODE=s503down; echo 0 > "$w/n"; rm -rf "$w/out"; gh pr view 7 2>/dev/null; [ -s "$GH_NET_MARKER" ] || fail "marker expected"
 export GH_MODE=ok; gh api x >/dev/null 2>&1; [ ! -e "$GH_NET_MARKER" ] || fail "a later success must clear the gh marker"
-mkdir -p "$w/out"; echo "network: git clone" > "$GH_NET_MARKER"; gh api x >/dev/null 2>&1; [ -s "$GH_NET_MARKER" ] || fail "a git marker must stay"
+mkdir -p "$w/out"; echo "network: gh pr create" > "$GH_NET_MARKER"; gh api x >/dev/null 2>&1; [ -s "$GH_NET_MARKER" ] || fail "a marker of a pipeline writer (network: gh pr create) must stay"
+echo "network: git clone" > "$GH_NET_MARKER"; gh api x >/dev/null 2>&1; [ -s "$GH_NET_MARKER" ] || fail "a git marker must stay"
 unset GH_NET_MARKER
 echo "gh-retry OK"
