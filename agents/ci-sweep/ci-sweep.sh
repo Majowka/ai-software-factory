@@ -124,7 +124,7 @@ post_marker() {
     body="<!-- ${marker} ${sha} -->
 :information_source: CI of \`${sha:0:7}\` has been red since ${red} and the factory had not answered on this pull request, so the automatic CI fix was queued now (it fixes the code, or says why it cannot be fixed and asks a person; the attempt limit applies)."
   fi
-  gh pr comment "$n" --repo "$repo" --body "$body" >/dev/null 2>&1 || { sleep "${MARKER_RETRY_SLEEP:-5}"; gh pr comment "$n" --repo "$repo" --body "$body" >/dev/null 2>&1; } || log "$repo#$n: could not post the marker ${marker}" >&2
+  gh_to pr comment "$n" --repo "$repo" --body "$body" >/dev/null 2>&1 || { sleep "${MARKER_RETRY_SLEEP:-5}"; gh_to pr comment "$n" --repo "$repo" --body "$body" >/dev/null 2>&1; } || log "$repo#$n: could not post the marker ${marker}" >&2
   return 0
 }
 
@@ -137,7 +137,7 @@ last_failed_at() {
 # jobs reuses that merge commit but finishes much later, so the check's completed_at alone hides that the base moved in between (mm#9081 2026-12-22: run 02:51,
 # re-run failed 04:05, develop fixed 03:57, the branch was never updated and the factory gave up). Empty when unknown.
 first_failed_run_created() {
-  gh api --paginate "repos/$1/actions/runs?head_sha=$2&per_page=100" 2>/dev/null | jq -rs '[.[].workflow_runs[]? | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure") | .created_at] | if length == 0 then empty else min end' 2>/dev/null
+  gh_to api --paginate "repos/$1/actions/runs?head_sha=$2&per_page=100" 2>/dev/null | jq -rs '[.[].workflow_runs[]? | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure") | .created_at] | if length == 0 then empty else min end' 2>/dev/null
 }
 
 # refresh_stale_branch REPO N SHA BASE FAILED: the base branch moved after the failed check of SHA completed (FAILED = ISO time, see last_failed_at), so the red may
@@ -146,12 +146,12 @@ first_failed_run_created() {
 # Exit 0: branch updated. 1: not stale, or GitHub refused (conflict, no access): go on as before.
 refresh_stale_branch() {
   local base_date
-  base_date="$(gh api "repos/$1/commits/$4" --jq .commit.committer.date 2>/dev/null)" || return 1
+  base_date="$(gh_to api "repos/$1/commits/$4" --jq .commit.committer.date 2>/dev/null)" || return 1
   [ -n "$base_date" ] && [[ "$base_date" > "$5" ]] || return 1
-  gh api -X PUT "repos/$1/pulls/$2/update-branch" -f expected_head_sha="$3" >/dev/null 2>&1
+  gh_to api -X PUT "repos/$1/pulls/$2/update-branch" -f expected_head_sha="$3" >/dev/null 2>&1
 }
 
-refresh_stale_branch_dry() { local d; d="$(gh api "repos/$1/commits/$2" --jq .commit.committer.date 2>/dev/null)" || return 1; [ -n "$d" ] && [[ "$d" > "$3" ]]; }
+refresh_stale_branch_dry() { local d; d="$(gh_to api "repos/$1/commits/$2" --jq .commit.committer.date 2>/dev/null)" || return 1; [ -n "$d" ] && [[ "$d" > "$3" ]]; }
 
 # cancel_ok_regex REPO: the checks of the repository that may end as `cancelled` (ci-cancel-ok--<owner>--<repo>.txt, one regex per line, the same
 # file as ci-failures.sh / empty_fix_rerun); empty when there is no file or the regex is invalid (an invalid list hides nothing)
@@ -189,7 +189,7 @@ rerun_pending_run() {
   age=$(( end_ts - $(date -d "$pending_at" +%s) ))
   # CI ended and nothing failed any more (re-run by hand and green): settled, no comment, no label, whatever the age
   if [ "$done_" = 1 ]; then
-    cr="$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null)" || return 0
+    cr="$(gh_to api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null)" || return 0
     # an allowlisted cancelled check (ci-cancel-ok) is not a failure: only that left = settled, like green
     cok="$(cancel_ok_regex "$repo")"
     jq -e --arg ok "$cok" 'select((.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled", "action_required")) and ((.conclusion == "cancelled" and $ok != "" and (.name // "" | test($ok))) | not))' <<<"$cr" >/dev/null 2>&1 || return 0
@@ -213,9 +213,9 @@ rerun_pending_run() {
       if [ "$DRY_RUN" = true ]; then ok=1; continue; fi
       # a run that already has a second attempt was re-run by the factory (partial re-run before the wait ended): one re-run per case
       # an unreadable run is not re-run blind (it may already have its retry): counted as refused, so a person is asked
-      att="$(gh api "repos/${repo}/actions/runs/${id}" --jq '.run_attempt // 1' 2>/dev/null)" || { refused=1; log "$repo#$n: run ${id}: attempt unreadable, not re-run" >&2; continue; }
+      att="$(gh_to api "repos/${repo}/actions/runs/${id}" --jq '.run_attempt // 1' 2>/dev/null)" || { refused=1; log "$repo#$n: run ${id}: attempt unreadable, not re-run" >&2; continue; }
       [ "${att:-1}" -gt 1 ] 2>/dev/null && continue
-      gh api -X POST "repos/${repo}/actions/runs/${id}/rerun-failed-jobs" >/dev/null 2>&1 && ok=1 || { refused=1; log "$repo#$n: run ${id} could not be re-run" >&2; }
+      gh_to api -X POST "repos/${repo}/actions/runs/${id}/rerun-failed-jobs" >/dev/null 2>&1 && ok=1 || { refused=1; log "$repo#$n: run ${id} could not be re-run" >&2; }
     done
     # a refused run stays red and the success marker would end the pending check: with any refusal a person is asked
     if [ "$ok" = 1 ] && [ "$refused" = 0 ]; then
@@ -223,7 +223,7 @@ rerun_pending_run() {
       [ "$DRY_RUN" = true ] && return 0
       body="<!-- factory:ci-rerun ${sha} -->
 :information_source: **No changes, reason: infrastructure or a flaky check, not caused by this pull request.** The CI of \`${sha:0:7}\` has ended, so the failed CI jobs were started again (the re-run waited for the end of the CI). If they fail again, a person is asked."
-      gh pr comment "$n" --repo "$repo" --body "$body" >/dev/null 2>&1 || { sleep "${MARKER_RETRY_SLEEP:-5}"; gh pr comment "$n" --repo "$repo" --body "$body" >/dev/null 2>&1; } || log "$repo#$n: could not post the re-run marker" >&2
+      gh_to pr comment "$n" --repo "$repo" --body "$body" >/dev/null 2>&1 || { sleep "${MARKER_RETRY_SLEEP:-5}"; gh_to pr comment "$n" --repo "$repo" --body "$body" >/dev/null 2>&1; } || log "$repo#$n: could not post the re-run marker" >&2
       return 0
     fi
     kind=ci-rerun-failed
@@ -235,8 +235,8 @@ rerun_pending_run() {
   [ "$DRY_RUN" = true ] && return 0
   body="<!-- factory:${kind} ${sha} -->
 ${body}"
-  gh pr comment "$n" --repo "$repo" --body "$body" >/dev/null 2>&1 || { sleep "${MARKER_RETRY_SLEEP:-5}"; gh pr comment "$n" --repo "$repo" --body "$body" >/dev/null 2>&1; } || log "$repo#$n: could not post ${kind}" >&2
-  gh api -X POST "repos/${repo}/issues/${n}/labels" -f 'labels[]=ai:needs-human' >/dev/null 2>&1 || log "$repo#$n: could not set ai:needs-human" >&2
+  gh_to pr comment "$n" --repo "$repo" --body "$body" >/dev/null 2>&1 || { sleep "${MARKER_RETRY_SLEEP:-5}"; gh_to pr comment "$n" --repo "$repo" --body "$body" >/dev/null 2>&1; } || log "$repo#$n: could not post ${kind}" >&2
+  gh_to api -X POST "repos/${repo}/issues/${n}/labels" -f 'labels[]=ai:needs-human' >/dev/null 2>&1 || log "$repo#$n: could not set ai:needs-human" >&2
   return 0
 }
 
@@ -323,7 +323,7 @@ stall_pr() {
   [ -n "$green_at" ] && [ $(( now - $(date -d "$green_at" +%s) )) -gt $(( STALL_REVIEW_MIN * 60 + grace )) ] || return 0
   # a review comment of the factory after the green (also a superseded / dropped review) or a review of this commit is an answer
   jq -e --arg bot "$SWEEP_BOT" --arg since "$green_at" '[.[] | select(.user.login == $bot and .created_at >= $since and ((.body // "") | contains("<!-- factory:review")))] | length > 0' <<<"$comments" >/dev/null && return 0
-  reviews="$(gh api --paginate "repos/${repo}/pulls/${n}/reviews?per_page=100" 2>/dev/null | jq -cs 'add // []')" || return 0
+  reviews="$(gh_to api --paginate "repos/${repo}/pulls/${n}/reviews?per_page=100" 2>/dev/null | jq -cs 'add // []')" || return 0
   jq -e --arg sha "$sha" '[.[] | select(.commit_id == $sha)] | length > 0' <<<"$reviews" >/dev/null && return 0
   stall_emit green-no-review "$repo" "$n" "$sha" "$green_at" "$now" "green CI, no review of this commit and no review comment of the factory (term ${STALL_REVIEW_MIN} min)"
 }
@@ -400,16 +400,16 @@ stall_tick() {
 
 sweep_repo() {
   local repo="$1" pending_at min_age spoke_marker followup red_all run_name marker prs pr n sha branch base checks red failed_at created_at author refresh comments tpl run started=0 now age
-  prs="$(gh api --paginate "repos/${repo}/pulls?state=open&per_page=100" 2>/dev/null | filter_prs "$repo")" \
+  prs="$(gh_to api --paginate "repos/${repo}/pulls?state=open&per_page=100" 2>/dev/null | filter_prs "$repo")" \
     || { log "$repo: cannot list pull requests" >&2; return 1; }
   now="$(date +%s)"
   while IFS= read -r pr; do
     [ -n "$pr" ] || continue
     n="$(jq -r .n <<<"$pr")"; sha="$(jq -r .sha <<<"$pr")"; branch="$(jq -r .branch <<<"$pr")"; base="$(jq -r .base <<<"$pr")"; author="$(jq -r '.author // ""' <<<"$pr")"
-    checks="$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" 2>/dev/null | jq -cs '{check_runs: [.[].check_runs[]?]}')" || { log "$repo#$n: cannot read checks" >&2; continue; }
+    checks="$(gh_to api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" 2>/dev/null | jq -cs '{check_runs: [.[].check_runs[]?]}')" || { log "$repo#$n: cannot read checks" >&2; continue; }
     case "$branch" in issue-*) red="$(first_red_since "$checks")" ;; *) red="$(red_since "$checks")" ;; esac
     red_all="$(red_settled "$checks")"
-    comments="$(gh api --paginate "repos/${repo}/issues/${n}/comments?per_page=100" 2>/dev/null | jq -cs 'add // []')" || { log "$repo#$n: cannot read comments" >&2; continue; }
+    comments="$(gh_to api --paginate "repos/${repo}/issues/${n}/comments?per_page=100" 2>/dev/null | jq -cs 'add // []')" || { log "$repo#$n: cannot read comments" >&2; continue; }
     stall_pr "$repo" "$pr" "$checks" "$comments" "$now"
     # A ci-fix run that ended while the CI was still running left the one re-run to the sweep (comment ci-rerun-pending): done first, no age wait, whatever the
     # red state (a dependency PR with a running check, a CI that settled only as cancelled): the 2 h limit must fire in every case

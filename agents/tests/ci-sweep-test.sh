@@ -392,4 +392,12 @@ unset -f gh; rm -rf "$cr_ok"
 tick="$(stall_tick)"
 [ "$(jq -r '.counts["red-unanswered"]' <<<"${tick#factory.stall.tick }")" = 2 ] && [ "$(jq -r '.counts["working-no-run"]' <<<"${tick#factory.stall.tick }")" = 0 ] && ok "stall: tick line counts every state (0 included)" || bad "stall tick: $tick"
 
+# gh_to: a real gh binary runs under timeout 60 (a fake timeout in PATH records the limit); a timed-out call (exit 124) fails the call, which the callers treat as "skip"
+gt="$(mktemp -d)"
+printf '#!/bin/sh\necho "$@" > "%s/timeout.args"\nexit 124\n' "$gt" > "$gt/timeout"
+printf '#!/bin/sh\necho real-gh\n' > "$gt/gh"; chmod +x "$gt/timeout" "$gt/gh"
+( unset -f gh; PATH="$gt:$PATH"; gh_to api repos/x/y >/dev/null; echo $? > "$gt/rc" )
+[ "$(cat "$gt/rc")" = 124 ] && grep -q '^60 .*gh api repos/x/y' "$gt/timeout.args" 2>/dev/null || grep -q '^60 ' "$gt/timeout.args" && ok "gh_to: real gh runs under timeout 60 and a timeout fails the call" || bad "gh_to: $(cat "$gt/timeout.args" 2>&1) rc=$(cat "$gt/rc")"
+rm -rf "$gt"
+
 [ "$fail" = 0 ] && echo "all ok" || { echo "FAILED"; exit 1; }
