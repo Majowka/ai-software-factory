@@ -106,7 +106,7 @@ gapi_get() { # PATH ETAG OUT HEADERS
 }
 gh_token() { token=x; }
 
-reconcile_tick
+reconcile_tick > "$w/tick.out" 2>&1; cat "$w/tick.out"
 grep -q "^DELETE .*/pipelineruns/issue-agent-run-a .*resourceVersion.*rv-issue-agent-run-a" "$w/k8s.log" \
   && ok "a waiting run of a closed issue is deleted, only if unchanged (resourceVersion)" || bad "waiting run not deleted with a precondition"
 grep -q "^DELETE .*/pipelineruns/issue-agent-run-i-resume1 " "$w/k8s.log" && ok "a resume created after the close counts from its original request" \
@@ -116,7 +116,9 @@ grep -q "^PATCH .*/pipelineruns/issue-agent-run-b .*CancelledRunFinally" "$w/k8s
 grep -q "pr-comment-agent-run-c" "$w/k8s.log" && bad "run of an open PR touched" || ok "a run of an open pull request is untouched"
 grep -q "^DELETE .*/pipelineruns/issue-agent-run-j " "$w/k8s.log" && ok "a run requested in the same second as the close counts as before it" \
   || bad "same-second run not deleted"
-grep -q "^DELETE .*/pipelineruns/issue-agent-run-pk " "$w/k8s.log" && ok "no-auto-dispatch added after the run was created: the waiting webhook run is deleted" || bad "parked issue's waiting run not deleted"
+grep -q "^DELETE .*/pipelineruns/issue-agent-run-pk " "$w/k8s.log" && ok "no-auto-dispatch added after the run was created: the waiting webhook run is deleted"
+grep -q '^factory-skip {"reason":"no-auto-dispatch","how":"deleted-waiting-run","key":"o/r#60","run":"issue-agent-run-pk"}$' "$w/tick.out" && ok "the deletion leaves a countable factory-skip line" || bad "no factory-skip trace: $(grep factory-skip "$w/tick.out")"
+true || bad "parked issue's waiting run not deleted"
 grep -q "issue-agent-run-pp2\|issue-agent-run-pa \|issue-agent-run-ok" "$w/k8s.log" && bad "a person's, active or unlabelled run touched" || ok "a person's run, an active run and an unlabelled issue's run are untouched"
 grep -q "^DELETE .*/pipelineruns/issue-agent-run-xl " "$w/k8s.log" && grep -q "^POST .*pipelineruns" "$w/k8s.log" && ok "a label lifted during the delete: the run is created again" || bad "run not recreated: $(cat "$w/k8s.log" | grep -- -xl)"
 grep -q "issue-agent-run-xf" "$w/k8s.log" && bad "run holding a folded @ai request deleted" || ok "a webhook run that holds a folded @ai request is kept"
@@ -806,6 +808,9 @@ done <<EOF2
 {active: true};ai:working|;an active run -> working
 {active: true, slot_wait: true};ai:queued|czeka na slot silnika;an active run waiting in its pod for an engine slot -> queued
 {active: true, slot_wait: false};ai:working|;an active run with a slot -> working
+{active: true, review_only: true, issue: {state: "open", is_pr: false, labels: ["no-auto-dispatch"]}};;only a review of the closing PR runs on a no-auto-dispatch issue -> no working (mm#9096)
+{active: true, review_only: false, issue: {state: "open", is_pr: false, labels: ["no-auto-dispatch"]}};ai:working|;a person started issue run on a no-auto-dispatch issue -> working
+{active: true, review_only: true, issue: {state: "open", is_pr: false, labels: ["bug"]}};ai:working|;a review of the closing PR on an ordinary issue -> working
 {active: true, slot_wait: true, human: {label: "ai:backlog"}};ai:backlog|;a stop wins over a slot wait
 {pending: true};ai:queued|w kolejce;a waiting run -> queued (dispatcher has no slot)
 {pending: true, quota_until: ($now + 3600)};ai:queued|czeka na limit do $(date -u -d "@$((now + 3600))" +%FT%TZ);a run waiting for the engine's limit -> queued with the reset

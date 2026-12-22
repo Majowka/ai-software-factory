@@ -320,6 +320,8 @@ reconcile_tick() {
             -H 'Content-Type: application/json' --data "{\"preconditions\":{\"resourceVersion\":\"${rv}\"}}")"
           case "$code" in
             200|202) echo "$(date -u +%FT%TZ) deleted waiting run ${name}: ${key} carries no-auto-dispatch (label came after the run was created)"
+              # Countable trace (Loki): one line per skipped run, same prefix as authorize-author
+              printf 'factory-skip %s\n' "$(jq -cn --arg k "$key" --arg r "$name" '{reason: "no-auto-dispatch", how: "deleted-waiting-run", key: $k, run: $r}')"
               if [ "$(gapi_get "repos/${key%#*}/issues/${key##*#}" "" "$STATE/live.json" "$STATE/live.headers")" = 200 ] \
                 && ! jq -e '(.labels // []) | any(.name == "no-auto-dispatch")' "$STATE/live.json" >/dev/null 2>&1 \
                 && jq -e '.spec' "$STATE/run-copy.json" >/dev/null 2>&1; then

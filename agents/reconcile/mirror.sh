@@ -167,13 +167,16 @@ mirror_want() {
     def out($l; $r): "\($l)\t\($r)";
     . as $f | ($f.outcome // {}) as $o | ($f.human // {}) as $h
     # A closed issue whose pull request is still open is not done: the pull request is in work, its label follows its own runs
+    # An issue with the opt-out `no-auto-dispatch` that only a review of its pull request runs on is not "worked on" by the factory (the person
+    # started that review, mm#9096, #9040): no ai:working from it; a run of the issue itself (a person'"'"'s ai:queued / @ai) still is
+    | (($f.active // false) and ((($f.review_only // false) and (($f.issue.labels // []) | index("no-auto-dispatch") != null)) | not)) as $act
     | if $f.issue.state == "closed" and (($f.issue.is_pr | not) and $f.pr != null and $f.pr.state == "open" | not) then
         (if $f.issue.is_pr then (if $f.issue.merged then out("ai:done"; "") else out("ai:done"; "anulowane") end)
          elif ($f.issue.state_reason // "completed") == "completed" then out("ai:done"; "")
          else out("ai:done"; "anulowane") end)
       # every released run of the task waits inside its pod for a free engine slot (queue ticket, mirror_slot_waits): not working yet
-      elif $f.active and ($f.slot_wait // false) and ($h.label // "") != "ai:backlog" then out("ai:queued"; "czeka na slot silnika")
-      elif $f.active and ($h.label // "") != "ai:backlog" then out("ai:working"; "")
+      elif $act and ($f.slot_wait // false) and ($h.label // "") != "ai:backlog" then out("ai:queued"; "czeka na slot silnika")
+      elif $act and ($h.label // "") != "ai:backlog" then out("ai:working"; "")
       elif ($h.label // "") == "ai:backlog" then out("ai:backlog"; "")
       elif $f.pending and ($f.quota_until // 0) > $f.now then out("ai:queued"; "czeka na limit do \($f.quota_until | todate)")
       elif $f.pending then out("ai:queued"; "w kolejce")
@@ -439,6 +442,8 @@ mirror_tasks() {
     | (([$runs[].task] + ($leases | keys)) | unique)[] as $t
     | ($leases[$t] // {}) as $lease | (($lease.outcome // "") | fromjson? // null) as $o
     | {task: $t, active: any($runs[]; .task == $t and (.pending | not) and .done == null),
+       # Every active run of the task is a review of a pull request (a person'"'"'s `@ai review` of the PR that closes the issue)
+       review_only: (any($runs[]; .task == $t and (.pending | not) and .done == null) and all($runs[] | select(.task == $t and (.pending | not) and .done == null); .pipe == "pr-review-agent")),
        pending: any($runs[]; .task == $t and .pending and .done == null),
        slot_wait: ([$runs[] | select(.task == $t and (.pending | not) and .done == null)] as $act
          | ($act | length) > 0 and all($act[]; .name as $n | ($sws | index($n)) != null)),
@@ -661,7 +666,7 @@ mirror_tick() {
     fi
     facts="$(jq -cn --slurpfile i "$issue_json" --argjson p "$pr_json" --argjson t "$line" --argjson q "${quota:-0}" --argjson now "$now" --arg gate "$gate" --arg conflict "$conflict" --arg ci_red "$ci_red" --arg review "$review" \
       '{issue: ($i[0] + (if $i[0].is_pr then {merged: ($p.merged // false)} else {} end)),
-        pr: $p, active: $t.active, pending: $t.pending, slot_wait: ($t.slot_wait // false), quota_until: ([$q, ($t.not_before // 0)] | max), now: $now, outcome: $t.outcome,
+        pr: $p, active: $t.active, review_only: ($t.review_only // false), pending: $t.pending, slot_wait: ($t.slot_wait // false), quota_until: ([$q, ($t.not_before // 0)] | max), now: $now, outcome: $t.outcome,
         human: (if $t.human_done then null else $t.human end), accepted: ($t.accepted // ""), gate: $gate, conflict: $conflict, ci_red: $ci_red, review: $review}')"
     want="$(mirror_want "$facts")"
     [ -n "$want" ] || continue
