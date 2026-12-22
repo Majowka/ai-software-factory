@@ -34,7 +34,7 @@ req="$(review_ci_required o/req | paste -sd'|')"
 { cr "CI / Backend" in_progress ""; cr "Quality Gates" completed success; } | mk
 [ "$(state o/req)" = wait ] && ok "a required check running: wait" || bad "req running"
 { cr "CI / Backend" completed failure; cr "Quality Gates" completed success; } | mk
-[ "$(state o/req)" = wait ] && ok "a required check red: wait (the ci-fix pushes a new commit)" || bad "req red"
+[ "$(state o/req)" = "red:CI / Backend" ] && ok "a required check red: red:<check> (the ci-fix pushes a new commit)" || bad "req red: $(state o/req)"
 { cr "CI / Backend" completed success; } | mk
 [ "$(state o/req)" = wait ] && ok "a required check not started yet: wait" || bad "req missing"
 { :; } | mk
@@ -55,7 +55,7 @@ rm -f "$w/code"
 
 # Start rule of the dispatcher: the select line of the plan
 d="$repo_root/tekton/deployment-run-dispatcher.yaml"
-line='select($ciwait != "on" or .review == null or (.auto | not) or .ci_ok or ($now - (.created | fromdateiso8601)) >= $cicap)'
+line='select($ciwait != "on" or .review == null or (.auto | not) or .ci_ok or ($now - (.created | fromdateiso8601)) >= (if .ci_red then $redcap else $cicap end))'
 grep -qF "$line" "$d" && ok "dispatcher: start rule present" || bad "dispatcher rule missing"
 grep -q 'ci_ok: ((.metadata.annotations\["ai-factory/ci-state"\] // "") == "ok")' "$d" && ok "dispatcher: ci_ok read from the annotation" || bad "ci_ok field"
 grep -q -- '--arg ciwait "${REVIEW_WAIT_CI:-off}" --argjson cicap "${REVIEW_CI_WAIT_SECONDS:-1800}"' "$d" && ok "dispatcher: switch and cap passed to jq" || bad "args"
@@ -67,9 +67,9 @@ in='[{"name":"auto-wait","review":"o/r#1","auto":true,"created":"2026-12-22T12:0
 {"name":"auto-old","review":"o/r#4","auto":true,"created":"2026-12-22T11:00:00Z"}]'
 t="2026-12-22T12:05:00Z"; now="$(date -u -d "$t" +%s)"
 sel="[.[] | $line | .name]"
-got="$(jq -c --arg ciwait on --argjson cicap 1800 --argjson now "$now" "$sel" <<<"$in")"
+got="$(jq -c --arg ciwait on --argjson cicap 1800 --argjson redcap 21600 --argjson now "$now" "$sel" <<<"$in")"
 [ "$got" = '["auto-ok","manual","impl","auto-old"]' ] && ok "on: green, manual, non-review and an over-cap review start; a fresh unmarked auto review waits" || bad "on: $got"
-got="$(jq -c --arg ciwait off --argjson cicap 1800 --argjson now "$now" "$sel" <<<"$in")"
+got="$(jq -c --arg ciwait off --argjson cicap 1800 --argjson redcap 21600 --argjson now "$now" "$sel" <<<"$in")"
 [ "$got" = '["auto-wait","auto-ok","manual","impl","auto-old"]' ] && ok "off: everything starts as before" || bad "off: $got"
 # review_ci_tick: marks the waiting automatic runs whose CI is finished; leaves manual runs, marked runs and runs with running CI
 ns=ai-factory; token=x; gh_token() { return 0; }
@@ -131,4 +131,42 @@ cat > "$w/page.json" <<'JSON'
 JSON
 : > "$w/patched.txt"; FACTORY_REPOS="o/none" REVIEW_WAIT_CI=on review_ci_tick >/dev/null
 [ "$(cat "$w/patched.txt")" = "pr-review-agent-auto-6-eeeeeeeeeeee" ] && ok "tick: no CI at all: released only after REVIEW_CI_NONE_SECONDS" || bad "none release: $(cat "$w/patched.txt")"
+# Red CI (a required check failed): REVIEW_WAIT_CHECKS is a quick subset; a red required check skips the review; a re-run that turns green releases it
+gapi_get() { : > "$4"; case "$1" in */check-runs*) cp "$w/runs.json" "$3" ;; */status*) cp "$w/status.json" "$3" ;; esac; echo 200; }
+export REVIEW_REQUIRED_CHECKS="o/mm:Detect o/mm:Smoke o/mm:Backend o/mm:Gates" REVIEW_WAIT_CHECKS="o/mm:Detect o/mm:Smoke"
+[ "$(review_ci_wait_list o/mm | paste -sd'|')" = "Detect|Smoke" ] && ok "wait list: the quick subset" || bad "wait list"
+{ cr Detect completed success; cr Smoke completed success; cr Backend in_progress ""; cr Gates queued ""; } | mk
+[ "$(state o/mm)" = ok ] && ok "the quick checks are green, Backend still running: ok (the review does not wait for the long ones)" || bad "quick green: $(state o/mm)"
+{ cr Detect completed success; cr Smoke in_progress ""; cr Backend completed failure; } | mk
+[ "$(state o/mm)" = "red:Backend" ] && ok "a long required check failed before the quick ones ended: red" || bad "long red: $(state o/mm)"
+{ cr Detect completed success; cr Smoke completed success; cr Backend completed cancelled; cr Gates completed skipped; } | mk
+[ "$(state o/mm)" = ok ] && ok "cancelled / skipped is not red" || bad "cancelled: $(state o/mm)"
+unset REVIEW_WAIT_CHECKS
+{ cr Detect completed success; cr Smoke completed success; cr Backend in_progress ""; cr Gates queued ""; } | mk
+[ "$(state o/mm)" = wait ] && ok "no wait list: the required ones count (as before)" || bad "no wait list: $(state o/mm)"
+export REVIEW_WAIT_CHECKS="o/mm:Detect o/mm:Smoke"
+# tick: red marks the run red once (log line with the cause), a re-run that turns green marks it ok, switch off leaves it as before
+cat > "$w/page.json" <<'JSON'
+{"metadata":{},"items":[
+ {"metadata":{"name":"pr-review-agent-auto-9-ffffffffffff","creationTimestamp":"2026-12-22T12:00:00Z","annotations":{}},"spec":{"status":"PipelineRunPending","pipelineRef":{"name":"pr-review-agent"},"params":[{"name":"mode","value":"auto"},{"name":"repo-full-name","value":"o/mm"}]}},
+ {"metadata":{"name":"pr-review-agent-auto-10-aaaaaaaaaaaa","creationTimestamp":"2026-12-22T12:00:00Z","annotations":{"ai-factory/ci-state":"red"}},"spec":{"status":"PipelineRunPending","pipelineRef":{"name":"pr-review-agent"},"params":[{"name":"mode","value":"auto"},{"name":"repo-full-name","value":"o/mm"}]}}
+]}
+JSON
+kapi() { case "$1" in GET) cp "$w/page.json" "$3"; echo 200 ;; PATCH) echo "${2##*/} $(jq -r '.metadata.annotations["ai-factory/ci-state"]' <<<"${@: -1}")" >> "$w/patched.txt"; echo '{}' > "$3"; echo 200 ;; esac; }
+gapi_get() { : > "$4"; case "$1" in */check-runs*) cp "$w/runs.json" "$3" ;; */status*) cp "$w/status.json" "$3" ;; esac; echo 200; }
+{ cr Detect completed success; cr Smoke completed success; cr Backend completed failure; } | mk
+: > "$w/patched.txt"; FACTORY_REPOS="o/mm" REVIEW_CI_RED_SKIP=on REVIEW_WAIT_CI=on review_ci_tick > "$w/tick.log"
+grep -qx "pr-review-agent-auto-9-ffffffffffff red" "$w/patched.txt" && [ "$(wc -l < "$w/patched.txt")" = 1 ] && grep -q "review-ci: pr-review-agent-auto-9-ffffffffffff: CI of ffffffffffff is red (Backend), the review is skipped" "$w/tick.log" \
+  && ok "tick: red CI: the run is marked red once (a run already red is not patched again), the skip is logged with the cause" || bad "tick red: $(cat "$w/patched.txt") $(cat "$w/tick.log")"
+: > "$w/patched.txt"; FACTORY_REPOS="o/mm" REVIEW_CI_RED_SKIP=off REVIEW_WAIT_CI=on review_ci_tick > "$w/tick.log"
+[ ! -s "$w/patched.txt" ] && ok "tick: REVIEW_CI_RED_SKIP=off: a red CI marks nothing (wait, as before)" || bad "red skip off: $(cat "$w/patched.txt")"
+# the sweep re-runs the failed check on the same commit: queued (no longer red), then green
+{ cr Detect completed success; cr Smoke completed success; cr Backend completed failure; jq -cn '{name: "Backend", status: "queued", conclusion: null, started_at: null}'; } | mk
+: > "$w/patched.txt"; FACTORY_REPOS="o/mm" REVIEW_CI_RED_SKIP=on REVIEW_WAIT_CI=on review_ci_tick > "$w/tick.log"
+grep -qx "pr-review-agent-auto-10-aaaaaaaaaaaa ok" "$w/patched.txt" \
+  && ok "tick: the failed check is re-run (queued, no longer red) and the quick checks are green: the skipped review is released" || bad "rerun queued: $(cat "$w/patched.txt")"
+{ cr Detect completed success; cr Smoke completed success; cr Backend completed failure; jq -cn '{name: "Backend", status: "completed", conclusion: "success", started_at: "2026-12-22T12:30:00Z"}'; } | mk
+: > "$w/patched.txt"; FACTORY_REPOS="o/mm" REVIEW_CI_RED_SKIP=on REVIEW_WAIT_CI=on review_ci_tick > "$w/tick.log"
+grep -qx "pr-review-agent-auto-10-aaaaaaaaaaaa ok" "$w/patched.txt" && grep -qx "pr-review-agent-auto-9-ffffffffffff ok" "$w/patched.txt" \
+  && ok "tick: the re-run turned green: the skipped (red) review is marked ok and starts" || bad "rerun green: $(cat "$w/patched.txt")"
 exit $fail
