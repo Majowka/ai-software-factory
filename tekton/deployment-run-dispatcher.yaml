@@ -250,6 +250,9 @@ spec:
                     then "\($p["repo-full-name"])#\($p.issue // $p["pr-number"])" else null end),
                   prrun: (($p["pr-number"] // "") != ""),
                   first_run: (.spec.pipelineRef.name == "issue-agent" and (.spec.status // "" | startswith("Cancelled") | not)),
+                  webhook_first: (.spec.pipelineRef.name == "issue-agent" and (($p["started-by"] // "") == "webhook")
+                    and (.spec.status // "" | startswith("Cancelled") | not)),
+                  person_comment: (.spec.pipelineRef.name == "issue-comment-agent" and (.spec.status // "" | startswith("Cancelled") | not)),
                   bare_implement: (.spec.pipelineRef.name == "issue-comment-agent" and ($p["approved-plan"] // "") == ""
                     and ($p["comment-body"] // "" | tostring | test("^\\s*@ai\\s+implement\\s*$"; "i"))),
                   repo: ($p["repo-full-name"] // ""),
@@ -489,6 +492,10 @@ spec:
                 ([.[] | select((.pending | not) and (.done | not)) | hold_key | select(. != null and . != "?") | {key: ., value: true}] | from_entries) as $busy
                 # A bare `@ai implement` on an issue whose first run (issue-agent) waits or works asks for the same work: folded
                 | ([.[] | select(.first_run and (.done | not) and .key != null) | {key: .key, value: .name}] | from_entries) as $first
+                # The reverse: a webhook issue-agent run (new issue, label lifted) that still waits, while a `@ai` comment run of a person on the
+                # same issue exists, is folded into that comment run (18 issues 19-21.12 ran both: two plans, two verifies, mm#8707, #8658).
+                # The comment run carries the words of the person; the webhook run adds nothing.
+                | ([.[] | select(.person_comment and (.done | not) and .key != null) | {key: .key, value: .name}] | from_entries) as $pcomment
                 # A run of a task closed after it was requested is not started (reconcile deletes it)
                 # A resume after an engine limit (annotation ai-factory/not-before, resume.sh) waits until then, or until an engine can
                 # take it ($engok: the leases were read and llm_cap is not 0; an API error holds it; a resume after a usage limit, failure-class quota,
@@ -504,6 +511,7 @@ spec:
                 | reduce .[] as $r ({seen: {}, busy: $busy, out: []};
                     if $r.pr != null and .seen["\($r.pr) \($r.fold)"] then .out += ["fold \($r.name) \(.seen["\($r.pr) \($r.fold)"])"]
                     elif $r.bare_implement and $r.key != null and $first[$r.key] then .out += ["fold \($r.name) \($first[$r.key])"]
+                    elif $r.webhook_first and $r.key != null and $pcomment[$r.key] then .out += ["fold \($r.name) \($pcomment[$r.key])"]
                     else (if $r.pr != null then .seen["\($r.pr) \($r.fold)"] = $r.name else . end)
                       | ($r | hold_key) as $h
                       | if $h == null then .out += ["start \($r.name) \($r | lease) \($r | rev)"]
