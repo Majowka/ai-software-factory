@@ -631,6 +631,8 @@ source "$RDIR/sync.sh"
 source "$RDIR/review-drop.sh"
 # Runs that wait in the queue: a note with the reason on the pull request (queue-note.sh)
 source "$RDIR/queue-note.sh"
+# Automatic reviews wait for the finished CI of their commit (review-ci.sh; switch REVIEW_WAIT_CI)
+source "$RDIR/review-ci.sh"
 
 # tick_sleep: the pause before the next tick. RECONCILE_BUSY_SECONDS (15) while a task has a waiting or working run or one that
 # finished in the last 5 minutes (its outcome and the next label are due), otherwise RECONCILE_SECONDS: a transition of the
@@ -704,6 +706,7 @@ while :; do
   mirror_tick; lap mirror
   sync_tick; lap sync
   review_drop_tick
+  review_ci_tick
   queue_note_tick
   date +%s > "$ALIVE_FILE"
   heartbeat "$rc" $(( $(date +%s) - start ))
