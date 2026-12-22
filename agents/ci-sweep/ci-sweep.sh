@@ -35,7 +35,7 @@ curl_bearer() {
   local _t="$1" _hf _rc; shift
   _hf="$(umask 077; mktemp)" || return 1
   printf 'Authorization: Bearer %s\n' "$_t" > "$_hf" || { rm -f "$_hf"; return 1; }
-  curl -q -H @"$_hf" "$@"; _rc=$?
+  curl -q --connect-timeout 10 --max-time "${KUBE_MAX_TIME:-30}" -H @"$_hf" "$@"; _rc=$?
   rm -f "$_hf"; return "$_rc"
 }
 fi
@@ -342,7 +342,7 @@ stall_runs() {
   grace=$(( STALL_GRACE_MIN * 60 ))
   runs=""
   while :; do
-    code="$(curl_bearer "$(cat "$sa/token")" -s --max-time 30 -o /tmp/stall-runs.json -w '%{http_code}' --cacert "$sa/ca.crt" \
+    code="$(curl_bearer "$(cat "$sa/token")" -s -o /tmp/stall-runs.json -w '%{http_code}' --cacert "$sa/ca.crt" \
       "https://kubernetes.default.svc/apis/tekton.dev/v1/namespaces/${NAMESPACE}/pipelineruns?limit=200${cont:+&continue=$cont}")" || return 0
     [ "$code" = 200 ] || { log "stall detector: cannot list PipelineRuns (HTTP $code)" >&2; return 0; }
     page="$(jq -c --arg repo "$repo" '.items[] | ((.spec.params // []) | map({key: .name, value: (.value | tostring)}) | from_entries) as $p
