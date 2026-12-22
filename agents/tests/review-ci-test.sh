@@ -149,17 +149,27 @@ export REVIEW_WAIT_CHECKS="o/mm:Detect o/mm:Smoke"
 cat > "$w/page.json" <<'JSON'
 {"metadata":{},"items":[
  {"metadata":{"name":"pr-review-agent-auto-9-ffffffffffff","creationTimestamp":"2026-12-22T12:00:00Z","annotations":{}},"spec":{"status":"PipelineRunPending","pipelineRef":{"name":"pr-review-agent"},"params":[{"name":"mode","value":"auto"},{"name":"repo-full-name","value":"o/mm"}]}},
- {"metadata":{"name":"pr-review-agent-auto-10-aaaaaaaaaaaa","creationTimestamp":"2026-12-22T12:00:00Z","annotations":{"ai-factory/ci-state":"red"}},"spec":{"status":"PipelineRunPending","pipelineRef":{"name":"pr-review-agent"},"params":[{"name":"mode","value":"auto"},{"name":"repo-full-name","value":"o/mm"}]}}
+ {"metadata":{"name":"pr-review-agent-auto-10-aaaaaaaaaaaa","creationTimestamp":"2026-12-22T12:00:00Z","annotations":{"ai-factory/ci-state":"red"}},"spec":{"status":"PipelineRunPending","pipelineRef":{"name":"pr-review-agent"},"params":[{"name":"mode","value":"auto"},{"name":"repo-full-name","value":"o/mm"}]}},
+ {"metadata":{"name":"pr-review-agent-auto-11-bbbbbbbbbbbb","creationTimestamp":"2026-12-22T12:00:00Z","annotations":{"ai-factory/ci-state":"ok"}},"spec":{"status":"PipelineRunPending","pipelineRef":{"name":"pr-review-agent"},"params":[{"name":"mode","value":"auto"},{"name":"repo-full-name","value":"o/mm"}]}}
 ]}
 JSON
 kapi() { case "$1" in GET) cp "$w/page.json" "$3"; echo 200 ;; PATCH) echo "${2##*/} $(jq -r '.metadata.annotations["ai-factory/ci-state"]' <<<"${@: -1}")" >> "$w/patched.txt"; echo '{}' > "$3"; echo 200 ;; esac; }
 gapi_get() { : > "$4"; case "$1" in */check-runs*) cp "$w/runs.json" "$3" ;; */status*) cp "$w/status.json" "$3" ;; esac; echo 200; }
 { cr Detect completed success; cr Smoke completed success; cr Backend completed failure; } | mk
 : > "$w/patched.txt"; FACTORY_REPOS="o/mm" REVIEW_CI_RED_SKIP=on REVIEW_WAIT_CI=on review_ci_tick > "$w/tick.log"
-grep -qx "pr-review-agent-auto-9-ffffffffffff red" "$w/patched.txt" && [ "$(wc -l < "$w/patched.txt")" = 1 ] && grep -q "review-ci: pr-review-agent-auto-9-ffffffffffff: CI of ffffffffffff is red (Backend), the review is skipped" "$w/tick.log" \
-  && ok "tick: red CI: the run is marked red once (a run already red is not patched again), the skip is logged with the cause" || bad "tick red: $(cat "$w/patched.txt") $(cat "$w/tick.log")"
+grep -qx "pr-review-agent-auto-9-ffffffffffff red" "$w/patched.txt" && grep -qx "pr-review-agent-auto-11-bbbbbbbbbbbb red" "$w/patched.txt" && [ "$(wc -l < "$w/patched.txt")" = 2 ] && grep -q "review-ci: pr-review-agent-auto-9-ffffffffffff: CI of ffffffffffff is red (Backend), the review is skipped" "$w/tick.log" \
+  && ok "tick: red CI: an unmarked run and a run that got an early ok are marked red once (a run already red is not patched again), the skip is logged with the cause" || bad "tick red: $(cat "$w/patched.txt") $(cat "$w/tick.log")"
 : > "$w/patched.txt"; FACTORY_REPOS="o/mm" REVIEW_CI_RED_SKIP=off REVIEW_WAIT_CI=on review_ci_tick > "$w/tick.log"
-[ ! -s "$w/patched.txt" ] && ok "tick: REVIEW_CI_RED_SKIP=off: a red CI marks nothing (wait, as before)" || bad "red skip off: $(cat "$w/patched.txt")"
+[ "$(cat "$w/patched.txt")" = "pr-review-agent-auto-10-aaaaaaaaaaaa null" ] && grep -q "the red mark is removed (REVIEW_CI_RED_SKIP is off)" "$w/tick.log" \
+  && ok "tick: REVIEW_CI_RED_SKIP=off: an existing red mark is removed (ordinary cap again), a red CI marks nothing new" || bad "red skip off: $(cat "$w/patched.txt")"
+# a repository without a required list: a failed check is not red (wait, the ordinary cap)
+{ cr build completed failure; } | mk
+[ "$(state o/free)" = wait ] && ok "no required list: a failed check is wait, never red" || bad "free failed: $(state o/free)"
+# the failed check is re-run (queued, with the quick check also queued): not red, not finished: the red mark is removed, the ordinary cap applies
+{ cr Detect completed success; jq -cn '{name: "Smoke", status: "queued", conclusion: null, started_at: null}'; jq -cn '{name: "Backend", status: "queued", conclusion: null, started_at: null}'; } | mk
+: > "$w/patched.txt"; FACTORY_REPOS="o/mm" REVIEW_CI_RED_SKIP=on REVIEW_WAIT_CI=on review_ci_tick > "$w/tick.log"
+[ "$(cat "$w/patched.txt")" = "pr-review-agent-auto-10-aaaaaaaaaaaa null" ] && grep -q "the failed check of bbbbbbbbbbbb is re-run\|is re-run" "$w/tick.log" \
+  && ok "tick: a re-run in progress: the red mark is removed (ordinary cap), the early-ok run is left alone" || bad "rerun running: $(cat "$w/patched.txt")"
 # the sweep re-runs the failed check on the same commit: queued (no longer red), then green
 { cr Detect completed success; cr Smoke completed success; cr Backend completed failure; jq -cn '{name: "Backend", status: "queued", conclusion: null, started_at: null}'; } | mk
 : > "$w/patched.txt"; FACTORY_REPOS="o/mm" REVIEW_CI_RED_SKIP=on REVIEW_WAIT_CI=on review_ci_tick > "$w/tick.log"

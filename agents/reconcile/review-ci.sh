@@ -37,7 +37,7 @@ review_ci_wait_list() { review_ci_list REVIEW_WAIT_CHECKS "$1"; }
 
 # review_ci_state REPO SHA: "ok" (the checks the review waits for are finished and green, or there is no CI), "none"
 # (GitHub knows no check or status of the commit yet), "red:<check>" (a required check failed: the ci-fix pushes a new commit, or a re-run turns green),
-# "wait" (running) or "unknown" (GitHub not readable)
+# "wait" (running; also a failed check of a repository without a required list: the ordinary cap) or "unknown" (GitHub not readable)
 review_ci_fetch() {
   local repo="$1" sha="$2" code page=1 all="[]" req n
   [ -n "$sha" ] || { echo unknown; return 0; }
@@ -71,10 +71,9 @@ review_ci_fetch() {
     | ($st[0].statuses // []) as $statuses
     | def good: (.status == "completed" and (.conclusion | IN("success", "neutral", "skipped")));
       def bad: (.status == "completed" and (.conclusion | IN("failure", "timed_out", "action_required")));
-      (if ($req | length) > 0 then [$req[] | . as $n | ($latest | map(select(.name == $n)) | first) | select(. != null)] else $latest end) as $watched
+      (if ($req | length) > 0 then [$req[] | . as $n | ($latest | map(select(.name == $n)) | first) | select(. != null)] else [] end) as $watched
     | ([$watched[] | select(bad) | .name] | first) as $red
     | if $red != null then "red:\($red)"
-      elif ($req | length) == 0 and any($statuses[]; .state | IN("failure", "error")) then "red:status"
       elif ($wreq | length) > 0 then
         ([$wreq[] | . as $n | ($latest | map(select(.name == $n)) | first)] ) as $mine
         | if any($mine[]; . == null) then (if ($latest | length) == 0 and ($statuses | length) == 0 then "none" else "wait" end)
@@ -95,6 +94,15 @@ review_ci_state() {
   printf '%s' "$st"
 }
 
+# review_ci_unmark RUN WHY: remove the ci-state annotation of a waiting run (back to the ordinary cap), logged
+review_ci_unmark() {
+  local code
+  code="$(kapi PATCH "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns/$1" "$STATE/rci-patch.json" \
+    -H 'Content-Type: application/merge-patch+json' --data '{"metadata":{"annotations":{"ai-factory/ci-state":null}}}')"
+  if [ "$code" = 200 ]; then echo "$(date -u +%FT%TZ) review-ci: $1: the red mark is removed ($2)"
+  else echo "review-ci: could not remove the mark of $1 (HTTP ${code})" >&2; fi
+}
+
 # review_ci_tick: the waiting automatic review runs without the annotation: look at the CI of the head commit, mark the runs that may start
 review_ci_tick() {
   [ "${REVIEW_WAIT_CI:-off}" = on ] || return 0
@@ -105,19 +113,26 @@ review_ci_tick() {
   while :; do
     code="$(kapi GET "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns?limit=50${cont:+&continue=$cont}" "$STATE/rci-page.json")"
     [ "$code" = 200 ] || { echo "review-ci: could not list PipelineRuns (HTTP ${code})" >&2; return 0; }
-    jq -r '.items[] | select(.spec.pipelineRef.name == "pr-review-agent" and .spec.status == "PipelineRunPending" and ((.metadata.annotations["ai-factory/ci-state"] // "") | IN("", "red")))
+    jq -r '.items[] | select(.spec.pipelineRef.name == "pr-review-agent" and .spec.status == "PipelineRunPending" and ((.metadata.annotations["ai-factory/ci-state"] // "") | IN("", "red", "ok")))
       | ((.spec.params // []) | map({key: .name, value: (.value | tostring)}) | from_entries) as $p
       | select(($p.mode // "comment") == "auto" or ($p.mode // "comment") == "observe")
       | select(.metadata.name | test("-[0-9a-f]{12}(-resume[0-9]+)?$"))
-      | "\(if (.metadata.annotations["ai-factory/ci-state"] // "") == "red" then 1 else 0 end) \(.metadata.name) \($p["repo-full-name"]) \(.metadata.creationTimestamp)"' "$STATE/rci-page.json" >> "$STATE/rci.part"
+      | "\(if (.metadata.annotations["ai-factory/ci-state"] // "") == "red" then 1 elif (.metadata.annotations["ai-factory/ci-state"] // "") == "ok" then 2 else 0 end) \(.metadata.name) \($p["repo-full-name"]) \(.metadata.creationTimestamp)"' "$STATE/rci-page.json" >> "$STATE/rci.part"
     cont="$(jq -r '.metadata.continue // "" | @uri' "$STATE/rci-page.json")"
     [ -n "$cont" ] || break
   done
   gh_token || return 0
-  # Runs not looked at yet first, then the red ones (looked at again to see a re-run turn green)
+  # Runs not looked at yet first, then the red ones (looked at again to see a re-run turn green), then the ones marked ok that still wait for a
+  # slot (a required check may fail meanwhile). was = 0 not marked, 1 red, 2 ok.
   sort -s -n -k1,1 "$STATE/rci.part" > "$STATE/rci.sorted"
-  while read -r wasred name repo created; do
+  while read -r was name repo created; do
     [ -n "$name" ] || continue
+    # Red skipping switched off: the red mark goes (the dispatcher would hold the run for REVIEW_CI_RED_HOLD_SECONDS), the ordinary cap applies again
+    if [ "$was" = 1 ] && [ "${REVIEW_CI_RED_SKIP:-off}" != on ]; then
+      review_ci_unmark "$name" "REVIEW_CI_RED_SKIP is off"; continue
+    fi
+    # Marked ok and outside the token of reconcile (gitops): nothing to look at
+    if [ "$was" = 2 ] && [ -n "${FACTORY_REPOS:-}" ] && ! printf ' %s ' $FACTORY_REPOS | grep -qiF " ${repo} "; then continue; fi
     [ "$checked" -lt "$REVIEW_CI_MAX_CHECKS" ] || break
     [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && break
     sha="$(printf '%s' "$name" | sed -n 's/.*-\([0-9a-f]\{12\}\)\(-resume[0-9]*\)\{0,1\}$/\1/p')"
@@ -130,18 +145,22 @@ review_ci_tick() {
       st="$(review_ci_state "$repo" "$sha")"
     fi
     case "$st" in
-      ok) ;;
+      ok) [ "$was" != 2 ] || continue ;;
       red:*)
         # A required check failed: the review is skipped (the run stays Pending: a re-run that turns green marks it ok, a newer push supersedes it,
         # REVIEW_CI_RED_HOLD_SECONDS at the latest it starts anyway). Switch REVIEW_CI_RED_SKIP=off: red = wait, as before.
-        if [ "${REVIEW_CI_RED_SKIP:-off}" = on ] && [ "$wasred" = 0 ]; then
+        if [ "${REVIEW_CI_RED_SKIP:-off}" = on ] && [ "$was" != 1 ]; then
           code="$(kapi PATCH "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns/${name}" "$STATE/rci-patch.json" \
             -H 'Content-Type: application/merge-patch+json' --data '{"metadata":{"annotations":{"ai-factory/ci-state":"red"}}}')"
           if [ "$code" = 200 ]; then echo "$(date -u +%FT%TZ) review-ci: ${name}: CI of ${sha} is red (${st#red:}), the review is skipped until a re-run is green, a newer push replaces it, or ${REVIEW_CI_RED_HOLD_SECONDS:-21600} s"
           else echo "review-ci: could not mark ${name} red (HTTP ${code})" >&2; fi
         fi
         continue ;;
-      none) [ $(( now - $(date -u -d "$created" +%s 2>/dev/null || echo "$now") )) -ge "$REVIEW_CI_NONE_SECONDS" ] || continue ;;
+      wait)
+        # A red run whose failed check is re-run (queued / running): no longer red, the ordinary cap applies
+        [ "$was" != 1 ] || review_ci_unmark "$name" "the failed check of ${sha} is re-run"
+        continue ;;
+      none) [ "$was" = 0 ] && [ $(( now - $(date -u -d "$created" +%s 2>/dev/null || echo "$now") )) -ge "$REVIEW_CI_NONE_SECONDS" ] || continue ;;
       *) continue ;;
     esac
     code="$(kapi PATCH "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns/${name}" "$STATE/rci-patch.json" \
