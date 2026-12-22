@@ -645,6 +645,20 @@ new_fix rereview-nosecret
 ( unset FACTORY_WEBHOOK_SECRET; source "$AGENT_CONFIG_DIR/review-gate.sh"; set -euo pipefail; rereview_after_push https://github.com/Majowka/demo/pull/7 "$NEW_HEAD"; echo survived ) > "$FIX/out.log" 2>&1
 check "rereview: no secret -> step goes on, reply asks for @ai review" 'grep -q survived "$FIX/out.log" && grep -q "No independent review of the new head" "$REVIEW_GATE_OUT/summary.md"'
 
+# --- rereview_if_unreviewed: a fix / CI fix that pushed nothing, the review of the head was cancelled for it (mm#9139) ---
+new_fix unrev-none
+: > "$REVIEW_GATE_OUT/summary.md"
+echo '[{"commit_id": "'"$NEW_HEAD"'", "body": "human remark"}, {"commit_id": "0000000000000000000000000000000000000000", "body": "<!-- factory:review -->\nold"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_reviews.json"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; rereview_if_unreviewed https://github.com/Majowka/demo/pull/7 "$NEW_HEAD" ) > "$FIX/out.log" 2>&1
+check "unreviewed head: review requested, the note says why" '[ "$(jq -r .pull_request.head_sha "$FIX/event-factory_review.json")" = "$NEW_HEAD" ] && grep -q "no review of this commit was posted" "$REVIEW_GATE_OUT/summary.md"'
+new_fix unrev-has
+echo '[{"commit_id": "'"$NEW_HEAD"'", "body": "<!-- factory:review -->\n## Automated review"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_reviews.json"
+( source "$AGENT_CONFIG_DIR/review-gate.sh"; rereview_if_unreviewed https://github.com/Majowka/demo/pull/7 "$NEW_HEAD" ) > "$FIX/out.log" 2>&1
+check "reviewed head: nothing requested" '[ ! -f "$FIX/event-factory_review.json" ]'
+new_fix unrev-unreadable
+( export GH_FAIL_PATH=pulls/7/reviews; source "$AGENT_CONFIG_DIR/review-gate.sh"; set -euo pipefail; rereview_if_unreviewed https://github.com/Majowka/demo/pull/7 "$NEW_HEAD"; echo survived ) > "$FIX/out.log" 2>&1
+check "unreadable review list: no request on a guess, step goes on" '[ ! -f "$FIX/event-factory_review.json" ] && grep -q survived "$FIX/out.log"'
+
 # --- factory_hold: the repository's .factory/factory.yaml in mode enforce (PR C2) ---
 export FACTORY_CONFIG_PY="$repo_root/agents/factory-config/factory_config.py" FACTORY_BUNDLE_DIR="$tmp/bundle"
 fbundle() { python3 - "$repo_root/agents/factory-config" "$FACTORY_BUNDLE_DIR" "$1" <<'PY2'

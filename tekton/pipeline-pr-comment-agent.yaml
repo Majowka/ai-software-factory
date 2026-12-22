@@ -1255,6 +1255,14 @@ spec:
                 ( export REVIEW_FOR; source /config/review-gate.sh && rereview_after_push "https://github.com/${REPO_FULL_NAME}/pull/${PR_NUMBER}" "$(git rev-parse HEAD)" ) || true
               fi
 
+              # Nothing pushed by a fix or a CI fix: the automatic review of this head may have been cancelled in favour of this run
+              # (dispatcher preempt) and nothing asks for it again; ask for it when the head has no review of the factory (mm#9139)
+              if [ "${PUSHED:-0}" != 1 ] && [ "${NO_PUSH:-0}" != 1 ] && [ "$EVENT_TYPE" != conflict ] && { [ "$MODE" = ci-fix ] || [ "$EVENT_TYPE" = fix ]; }; then
+                REVIEW_FOR=""
+                if [ "$MODE" != ci-fix ] && [ -n "$COMMENT_AUTHOR" ] && [[ "$COMMENT_AUTHOR" != *"[bot]" ]]; then REVIEW_FOR=person-fix; fi
+                ( export REVIEW_FOR; source /config/review-gate.sh && rereview_if_unreviewed "https://github.com/${REPO_FULL_NAME}/pull/${PR_NUMBER}" "$(git rev-parse HEAD)" ) || true
+              fi
+
               # A CI fix that changed nothing while CI is still red is not a finished fix (mm PRs 7180, 7172, 7171, 7083, 7097 ended
               # "Finished" with ai:review): the reply says "No changes, reason", a person is asked (code, agent environment) or the failed
               # jobs run again (infrastructure, flaky; once per commit). Never ai:review: needs-human (the mirror allows one comment a day) or ai:working.

@@ -97,7 +97,7 @@ review_request() {
 # Never fails. Needs GH_TOKEN, REPO_FULL_NAME and FACTORY_WEBHOOK_SECRET. REVIEW_FOR=person-fix: the push came from a
 # person's `@ai fix` (review_request).
 rereview_after_push() {
-  local pr_url="$1" head="$2" number note rev impl
+  local pr_url="$1" head="$2" number note rev impl why="${3:-}"
   local AUTO_REVIEW=1 AUTO_REVIEW_ENGINE_FOR_OPENCODE=claude AUTO_REVIEW_ENGINE_FOR_CLAUDE=opencode AUTO_REVIEW_ENGINE_FOR_CLAUDE_API=opencode
   # shellcheck disable=SC1091
   [ -f "${AGENT_CONFIG_DIR:-/config}/review.env" ] && . "${AGENT_CONFIG_DIR:-/config}/review.env"
@@ -115,11 +115,30 @@ rereview_after_push() {
     rev="$(review_engine_effective "$rev")"
     echo "independent review of the new head ${head:0:12} requested (reviewer ${rev}, implementation ${impl})"
     note="**Independent review** of the new head \`${head:0:7}\` is requested from **${rev}**; the earlier review was for an older commit."
+    [ "$why" = unreviewed ] && note="**Independent review** of the head \`${head:0:7}\` is requested from **${rev}**: no review of this commit was posted (the automatic review was cancelled because a fix or CI fix took precedence, and that run changed nothing)."
   else
     echo "the independent review of the new head could not be requested"
     note="**No independent review of the new head** \`${head:0:7}\`: it could not be started. Comment \`@ai review\` on the pull request."
   fi
   [ -d "${REVIEW_GATE_OUT:-/workspace/out}" ] && printf '\n%s\n' "$note" >> "${REVIEW_GATE_OUT:-/workspace/out}/summary.md" 2>/dev/null || true
+  return 0
+}
+# rereview_if_unreviewed <PR URL> <head sha>: a fix or CI-fix run that pushed nothing (REVIEW_FOR as in rereview_after_push) while the
+# head has no review of the factory: the automatic review of this commit may have been cancelled in favour of that run (dispatcher:
+# a fix or ci-fix takes precedence over an active automatic review), and nothing else asks for it again (mm#9139, 2026-12-22).
+# Asks for the review of the unchanged head; the dispatcher keeps one run per PR and commit and the daily review limit.
+# Needs GH_TOKEN and REPO_FULL_NAME. Never fails.
+rereview_if_unreviewed() {
+  local pr_url="$1" head="$2" number n
+  number="${pr_url##*/}"
+  [[ "$head" =~ ^[0-9a-f]{40}$ ]] || return 0
+  # Unreadable review list: not "unreviewed" (no review is requested on a guess)
+  n="$(gh api --paginate "repos/${REPO_FULL_NAME}/pulls/${number}/reviews?per_page=100" \
+        --jq "[.[] | select(.commit_id == \"${head}\" and ((.body // \"\") | contains(\"<!-- factory:review\")))] | length" 2>/dev/null)" || return 0
+  n="$(printf '%s\n' "$n" | awk '{s += $1} END {print s + 0}')"
+  [[ "$n" =~ ^[0-9]+$ ]] || return 0
+  [ "$n" -eq 0 ] || { echo "the head ${head:0:12} has a review of the factory: none requested"; return 0; }
+  rereview_after_push "$pr_url" "$head" unreviewed || true
   return 0
 }
 # auto_merge_gate <PR URL> [review-only]: review-only (partial change, remarks left): the independent review always
