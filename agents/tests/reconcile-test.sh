@@ -116,9 +116,9 @@ grep -q "^PATCH .*/pipelineruns/issue-agent-run-b .*CancelledRunFinally" "$w/k8s
 grep -q "pr-comment-agent-run-c" "$w/k8s.log" && bad "run of an open PR touched" || ok "a run of an open pull request is untouched"
 grep -q "^DELETE .*/pipelineruns/issue-agent-run-j " "$w/k8s.log" && ok "a run requested in the same second as the close counts as before it" \
   || bad "same-second run not deleted"
-grep -q "^DELETE .*/pipelineruns/issue-agent-run-pk " "$w/k8s.log" && ok "no-auto-dispatch added after the run was created: the waiting webhook run is deleted"
+grep -q "^DELETE .*/pipelineruns/issue-agent-run-pk " "$w/k8s.log" && ok "no-auto-dispatch added after the run was created: the waiting webhook run is deleted" || bad "parked issue's waiting run not deleted"
 grep -q '^factory-skip {"reason":"no-auto-dispatch","how":"deleted-waiting-run","key":"o/r#60","run":"issue-agent-run-pk"}$' "$w/tick.out" && ok "the deletion leaves a countable factory-skip line" || bad "no factory-skip trace: $(grep factory-skip "$w/tick.out")"
-true || bad "parked issue's waiting run not deleted"
+grep -q '^factory-skip .*issue-agent-run-xl' "$w/tick.out" && bad "a run created again is counted as skipped" || ok "a run created again leaves no factory-skip line"
 grep -q "issue-agent-run-pp2\|issue-agent-run-pa \|issue-agent-run-ok" "$w/k8s.log" && bad "a person's, active or unlabelled run touched" || ok "a person's run, an active run and an unlabelled issue's run are untouched"
 grep -q "^DELETE .*/pipelineruns/issue-agent-run-xl " "$w/k8s.log" && grep -q "^POST .*pipelineruns" "$w/k8s.log" && ok "a label lifted during the delete: the run is created again" || bad "run not recreated: $(cat "$w/k8s.log" | grep -- -xl)"
 grep -q "issue-agent-run-xf" "$w/k8s.log" && bad "run holding a folded @ai request deleted" || ok "a webhook run that holds a folded @ai request is kept"
@@ -1211,6 +1211,15 @@ printf '%s\n' '{"key":"o/r#97","outcome":"","mirror":"","intent":"","human":"","
 mt="$(mirror_tasks "$w/ml.jsonl" "$w/mr.jsonl" "$w/slots.txt")"
 [ "$(jq -r 'select(.task == "o/r#97") | .slot_wait' <<<"$mt")" = true ] && [ "$(jq -r 'select(.task == "o/r#98") | .slot_wait' <<<"$mt")" = false ] \
   && ok "mirror: slot_wait only when every released run of the task waits for a slot" || bad "mirror_tasks slot_wait: $mt"
+# mirror_tasks review_only: only runs of pr-review-agent (a review of the PR that closes the issue, mapped to the issue task) are active
+printf '%s\n' '{"key":"o/r#201","outcome":"","mirror":"","intent":"","human":"","accepted":""}' '{"key":"o/r#202","outcome":"","mirror":"","intent":"","human":"","accepted":""}' > "$w/ml.jsonl"
+{ jq -cn '{name: "pr-review-agent-ro1", key: "o/r#301", pipe: "pr-review-agent", pending: false, done: null}'
+  jq -cn '{name: "pr-review-agent-ro2", key: "o/r#302", pipe: "pr-review-agent", pending: false, done: null}'
+  jq -cn '{name: "issue-agent-ro2", key: "o/r#202", pipe: "issue-agent", pending: false, done: null}'; } > "$w/mr.jsonl"
+printf 'o/r#301 o/r#201\no/r#302 o/r#202\n' > "$TASK_OF_FILE"
+mt="$(mirror_tasks "$w/ml.jsonl" "$w/mr.jsonl")"
+[ "$(jq -r 'select(.task == "o/r#201") | .review_only' <<<"$mt")" = true ] && [ "$(jq -r 'select(.task == "o/r#202") | .review_only' <<<"$mt")" = false ] \
+  && ok "mirror: review_only only when every active run of the task is a PR review" || bad "mirror_tasks review_only: $mt"
 (
   kapi() { case "$2" in *leases*) jq -cn --arg t "$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)" --arg o "1970-01-01T00:00:00.000000Z" \
       '{items: [{spec: {holderIdentity: "pod-a-123", renewTime: $t, leaseDurationSeconds: 90}}, {spec: {holderIdentity: "pod-b-9", renewTime: $o, leaseDurationSeconds: 90}}]}' > "$3" ;;

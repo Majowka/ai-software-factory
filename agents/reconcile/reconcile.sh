@@ -320,8 +320,6 @@ reconcile_tick() {
             -H 'Content-Type: application/json' --data "{\"preconditions\":{\"resourceVersion\":\"${rv}\"}}")"
           case "$code" in
             200|202) echo "$(date -u +%FT%TZ) deleted waiting run ${name}: ${key} carries no-auto-dispatch (label came after the run was created)"
-              # Countable trace (Loki): one line per skipped run, same prefix as authorize-author
-              printf 'factory-skip %s\n' "$(jq -cn --arg k "$key" --arg r "$name" '{reason: "no-auto-dispatch", how: "deleted-waiting-run", key: $k, run: $r}')"
               if [ "$(gapi_get "repos/${key%#*}/issues/${key##*#}" "" "$STATE/live.json" "$STATE/live.headers")" = 200 ] \
                 && ! jq -e '(.labels // []) | any(.name == "no-auto-dispatch")' "$STATE/live.json" >/dev/null 2>&1 \
                 && jq -e '.spec' "$STATE/run-copy.json" >/dev/null 2>&1; then
@@ -329,6 +327,9 @@ reconcile_tick() {
                   annotations: ((.metadata.annotations // {}) | with_entries(select(.key | startswith("ai-factory/")))) }, spec: .spec}' "$STATE/run-copy.json" > "$STATE/run-new.json"
                 code="$(kapi POST "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns" "$STATE/out.json" -H 'Content-Type: application/json' --data "$(cat "$STATE/run-new.json")")"
                 echo "$(date -u +%FT%TZ) ${key}: the label was lifted during the delete: ${name} created again (HTTP ${code})"
+              else
+                # Countable trace (Loki): one line per skipped run (not for a run created again), same prefix as authorize-author
+                printf 'factory-skip %s\n' "$(jq -cn --arg k "$key" --arg r "$name" '{reason: "no-auto-dispatch", how: "deleted-waiting-run", key: $k, run: $r}')"
               fi ;;
             404) ;;
             409) echo "$(date -u +%FT%TZ) ${name} changed (started?) before it could be deleted: next round" ;;
