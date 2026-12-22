@@ -863,7 +863,7 @@ tm2() { # PAGE2_CODE: page 1 has 100 bot comments, page 2 holds the marker
     tm2_code="$1"; mirror_sweep_terminal o/r 9 abc1234 )
 }
 [ "$(tm2 200)" = expired ] && [ "$(tm2 500)" = unknown ] && ok "mirror_sweep_terminal: reads page 2, unreadable page is unknown" || bad "mirror_sweep_terminal pagination"
-[ "$(tm '{}' 403)" = unknown ] && [ -z "$(tm '{}' 404)" ] && ok "mirror_sweep_terminal: unreadable is unknown" || bad "mirror_sweep_terminal errors"
+[ "$(tm '{}' 403)" = unknown ] && [ "$(tm '{}' 404)" = unknown ] && ok "mirror_sweep_terminal: unreadable is unknown" || bad "mirror_sweep_terminal errors"
 
 # mirror_review: the latest verdict of each reviewer, only on the head commit
 rv() { # REVIEWS_JSON CODE: the verdict on head "new"

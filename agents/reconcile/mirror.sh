@@ -302,7 +302,7 @@ mirror_sweep_terminal() {
     case "$code" in
       200) ;;
       403|429) backoff "$STATE/tm.headers" "$STATE/tm.json" || true; echo unknown; return 0 ;;
-      404) [ "$page" -gt 1 ] || return 0; echo unknown; return 0 ;;
+      404) echo unknown; return 0 ;;
       *) echo unknown; return 0 ;;
     esac
     all="$(jq -c --slurpfile n "$STATE/tm.json" '. + [$n[0][]? | select(.user.type == "Bot") | .body // "" | match("<!-- factory:(ci-rerun-failed|ci-rerun-expired) ([0-9a-f]{7,40}) -->") | {kind: .captures[0].string, sha: .captures[1].string}]' <<<"$all" 2>/dev/null)" || { echo unknown; return 0; }
