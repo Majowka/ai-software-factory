@@ -1849,6 +1849,9 @@ started issue-comment-agent-run-k5 && started pr-comment-agent-run-k1 && ! start
 CANARY_REPO=none review_dispatch enforce 0 2
 started pr-comment-agent-run-k1 && started pr-comment-agent-run-k2 && ! started issue-comment-agent-run-k4 && ! started issue-comment-agent-run-k5 \
   && ok "dispatcher: without aging and canary priority the pull request runs go first (the old order)" || bad "old order: $(grep -E 'started|active' "$w/d/out.log")"
+RUN_FAIR_EVERY=4 CANARY_REPO=none review_dispatch enforce 0 1
+started pr-comment-agent-run-k1 && ! started issue-comment-agent-run-k4 \
+  && ok "dispatcher: below RUN_FAIR_EVERY the class order holds (the fair counter has not reached the threshold)" || bad "fair threshold: $(grep -E 'started|active' "$w/d/out.log")"
 RUN_FAIR_EVERY=1 CANARY_REPO=none review_dispatch enforce 0 1
 started issue-comment-agent-run-k4 && ! started pr-comment-agent-run-k1 \
   && ok "dispatcher: every RUN_FAIR_EVERY-th start is the oldest run whatever its class (no run waits for ever)" || bad "fair start: $(grep -E 'started|active' "$w/d/out.log")"
