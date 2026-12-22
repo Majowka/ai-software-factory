@@ -364,10 +364,11 @@ build_body() { # $1 event, $2 1 = inline comments are posted
   case "$event" in
     REQUEST_CHANGES) effect="This review **requests changes**: it found remarks that should be fixed before merging (${BLOCKERS} blocker(s), ${MAJORS} major)." ;;
     APPROVE) effect="This review **approves** the pull request (enabled for this repository)." ;;
-    *) if [ "${INTENDED_EVENT:-}" = REQUEST_CHANGES ]; then effect="**The verdict is that changes are needed** (${BLOCKERS} blocker(s), ${MAJORS} major remark(s)), but GitHub does not let the factory's App request changes on a pull request of the factory itself, so it is posted as a comment. The remarks stand and must be fixed before merging.$([ "$MODE" != auto ] || echo " Auto-merge is held by the factory.")"
-       elif [ "$BLOCKERS" -gt 0 ]; then effect="It found ${BLOCKERS} blocker(s), but GitHub did not accept a review requesting changes here (for example on a pull request of the factory itself), so it is a comment."
+    *) if [ "${INTENDED_EVENT:-}" = REQUEST_CHANGES ]; then
+         if [ "${OWN_PR_REFUSAL:-0}" = 1 ]; then why="GitHub does not let the factory's App request changes on a pull request of the factory itself"
+         else why="GitHub did not accept a review requesting changes here (for example on a pull request of the factory itself)"; fi
+         effect="**The verdict is that changes are needed** (${BLOCKERS} blocker(s), ${MAJORS} major remark(s)), but ${why}, so it is posted as a comment. The remarks stand and must be fixed before merging.$([ "$MODE" != auto ] || echo " Auto-merge is held by the factory.")"
        elif [ "$VERDICT" = "request_changes" ]; then effect="**The verdict is that changes are needed**, but no remark is verified as a blocker or major, so this is a comment; the remarks stand."
-       elif [ "$MODE" != auto ] && { [ "$MAJORS" -gt 0 ] || [ "$VERDICT" = "request_changes" ]; }; then effect="The reviewer ruled that changes are needed (${MAJORS} major remark(s)), but GitHub did not accept a review requesting changes here, so it is a comment; the remarks still stand."
        else effect="This review neither approves nor blocks the pull request."
          [ -z "$NO_APPROVE_WHY" ] || effect="${effect} **Why no approval:** $(printf '%s' "$NO_APPROVE_WHY" | tr '\n' ' ' | sed 's/[<>`]//g')."; fi ;;
   esac
@@ -502,6 +503,7 @@ for attempt in "${EVENT} 1" "COMMENT 1" "${EVENT} 0" "COMMENT 0"; do
   case " ${POSTED_TRIED:-} " in *" ${attempt/ /:} "*) continue ;; esac
   POSTED_TRIED="${POSTED_TRIED:-} ${attempt/ /:}"
   if post_review ${attempt}; then POSTED="$attempt"; break; fi
+  if [ "${attempt% *}" = REQUEST_CHANGES ] && grep -qi "own pull request" "$w/review-err.txt" 2>/dev/null; then OWN_PR_REFUSAL=1; fi
   # GitHub unreachable: the other forms would fail the same way (or post a poorer review once it is back). Fail the step with the
   # marker, so that the run is classed network and resumed; the complete review is published by the resumed run (asf#752).
   if [ "${NET_FAULT:-0}" = 1 ]; then mark_net_error "gh api reviews"; echo "GitHub unreachable: the review is not published; the run is resumed"; exit 1; fi
