@@ -34,7 +34,10 @@ CONFLICT_RUNS_HARD="${CONFLICT_RUNS_HARD:-3}"
 conflict_base_sha() {
   local code
   code="$(gapi_get "repos/${1}/git/ref/heads/${2}" "" "$STATE/cb.json" "$STATE/cb.headers" 2>/dev/null)" || return 0
-  [ "$code" = 200 ] && jq -r '.object.sha // empty' "$STATE/cb.json" 2>/dev/null
+  case "$code" in
+    200) jq -r '.object.sha // empty' "$STATE/cb.json" 2>/dev/null ;;
+    403|429) backoff "$STATE/cb.headers" "$STATE/cb.json" || true ;;
+  esac
   return 0
 }
 
