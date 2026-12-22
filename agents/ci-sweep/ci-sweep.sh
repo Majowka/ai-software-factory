@@ -267,6 +267,7 @@ STALL_GRACE_MIN="${STALL_GRACE_MIN:-10}"
 STALL_REVIEW_MIN="${STALL_REVIEW_MIN:-20}"
 STALL_PENDING_MIN="${STALL_PENDING_MIN:-60}"
 STALL_RUN_STATES="${STALL_RUN_STATES:-off}" # on: also pending-past-not-before and working-no-run (needs get,list on pipelineruns, not granted by default)
+STALL_ISSUE_REPO="${STALL_ISSUE_REPO:-}" # owner/repo: keep one open issue "Factory stalls" there (numbers and state only); empty = off
 STALL_STATES="rerun-pending-ci-ended rerun-pending-expired red-unanswered green-no-review pending-past-not-before working-no-run"
 STALL_OUT="${STALL_OUT:-/tmp/stalls.jsonl}"
 
@@ -412,6 +413,25 @@ stall_tick() {
   echo "factory.stall.tick {\"mode\":\"${STALL_DETECT}\",\"run_states\":\"${STALL_RUN_STATES}\",\"counts\":${counts}}"
 }
 
+# stall_issue: the open stalls as one open issue in STALL_ISSUE_REPO (public repository: only a repository index, a number, the state and the time, no titles or text);
+# rewritten only when the list changed. A failed write is logged, never fatal.
+stall_issue() {
+  local list body sum num title="Factory stalls" repos="$SWEEP_REPOS"
+  [ -n "$STALL_ISSUE_REPO" ] && [ "$STALL_DETECT" != off ] || return 0
+  list="$(jq -rs --arg repos "$repos" '($repos | split(" ")) as $r | map(. as $l | "| repo\(($r | index($l.repo)) // -1 | . + 1) | #\($l.n) | \($l.state) | \($l.since) |") | .[]' "$STALL_OUT" 2>/dev/null)" || return 0
+  sum="$(printf '%s' "$list" | sha256sum | cut -c1-16)"
+  body="$(printf '<!-- factory:stalls %s -->\nOpen stalls found by ci-sweep (observe mode). repoN is the position in SWEEP_REPOS. Numbers and state only.\n\n' "$sum")"
+  if [ -n "$list" ]; then body="${body}$(printf '| repo | number | state | since |\n|---|---|---|---|\n%s\n' "$list")"; else body="${body}No open stalls."; fi
+  num="$(gh_to api --paginate "repos/${STALL_ISSUE_REPO}/issues?state=open&per_page=100" --jq ".[] | select(.title == \"${title}\" and (.pull_request | not)) | .number" 2>/dev/null | head -n1)"
+  if [ -z "$num" ]; then
+    [ -n "$list" ] || return 0
+    gh_to api -X POST "repos/${STALL_ISSUE_REPO}/issues" -f title="$title" -f body="$body" >/dev/null 2>&1 || log "stall issue: could not create in ${STALL_ISSUE_REPO}" >&2
+    return 0
+  fi
+  gh_to api "repos/${STALL_ISSUE_REPO}/issues/${num}" --jq .body 2>/dev/null | grep -q "factory:stalls ${sum} " && return 0
+  gh_to api -X PATCH "repos/${STALL_ISSUE_REPO}/issues/${num}" -f body="$body" >/dev/null 2>&1 || log "stall issue: could not update #${num} in ${STALL_ISSUE_REPO}" >&2
+}
+
 sweep_repo() {
   local repo="$1" pending_at min_age spoke_marker followup red_all run_name marker prs pr n sha branch base checks red failed_at created_at author refresh comments tpl run started=0 now age
   prs="$(gh_to api --paginate "repos/${repo}/pulls?state=open&per_page=100" 2>/dev/null | filter_prs "$repo")" \
@@ -490,6 +510,7 @@ main() {
   : > "$STALL_OUT"
   for repo in $SWEEP_REPOS; do sweep_repo "$repo" || rc=1; done
   stall_tick
+  stall_issue
   exit "$rc"
 }
 
