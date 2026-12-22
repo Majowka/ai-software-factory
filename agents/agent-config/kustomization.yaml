@@ -50,6 +50,7 @@ configMapGenerator:
       - deny-full-suite.sh
       - deny-workflow-edit.sh
       - lsp-gate.sh
+      - lsp-compact.js
       - read-guard.sh
       - deny-reread.sh
   - name: agent-config-review
