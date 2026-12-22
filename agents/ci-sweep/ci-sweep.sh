@@ -303,8 +303,11 @@ stall_pr() {
   red_all="$(red_settled "$checks")"
   if [ -n "$red_all" ] && rerun_followup "$comments" "$sha" "$red_all"; then red="$red_all"; fi
   if [ -n "$red" ] && [ $(( now - $(date -d "$red" +%s) )) -gt $(( min_age * 60 + grace )) ]; then
+    local followup=0
+    if [ -n "$red_all" ] && rerun_followup "$comments" "$sha" "$red_all"; then followup=1; fi
+    # the original sweep marker answers the first failure only: a follow-up (red again after the re-run) is not hidden by it (same rule as sweep_repo)
     if ! factory_spoke "$comments" "$red" "$([ "${branch#issue-}" != "$branch" ] && echo '<!-- factory:ci-')" \
-       && ! jq -e --arg m "<!-- factory:ci-sweep ${sha} -->" '[.[] | select((.body // "") | contains($m))] | length > 0' <<<"$comments" >/dev/null; then
+       && { [ "$followup" = 1 ] || ! jq -e --arg m "<!-- factory:ci-sweep ${sha} -->" '[.[] | select((.body // "") | contains($m))] | length > 0' <<<"$comments" >/dev/null; }; then
       stall_emit red-unanswered "$repo" "$n" "$sha" "$red" "$now" "red CI, no factory answer (term ${min_age} min), branch ${branch}"
     fi
     return 0
@@ -324,7 +327,7 @@ stall_pr() {
 
 # stall_runs REPO PRS_JSON NOW: states of runs and labels: a resume past its not-before that still waits, and ai:working without an unfinished run
 stall_runs() {
-  local repo="$1" prs="$2" now="$3" sa="${SA_DIR:-/var/run/secrets/kubernetes.io/serviceaccount}" runs items item n key since grace nb created last pr_n code cont="" page
+  local rel human repo="$1" prs="$2" now="$3" sa="${SA_DIR:-/var/run/secrets/kubernetes.io/serviceaccount}" runs items item n key since grace nb created last pr_n code cont="" page
   [ "$STALL_DETECT" = off ] && return 0
   [ -r "$sa/token" ] || return 0
   grace=$(( STALL_GRACE_MIN * 60 ))
@@ -342,8 +345,12 @@ stall_runs() {
   done
   runs="$(jq -cs '.' <<<"$runs")" || return 0
   # a resume (or any run) whose not-before has passed and that still waits (the dispatcher starts it as soon as it is due; llm-block waits are in the detail of the heartbeat)
+  # the human queue (ai:needs-human) is not a stall, for run states as well
+  human="$(gh api --paginate "repos/${repo}/issues?labels=ai:needs-human&state=open&per_page=100" 2>/dev/null | jq -cs '[.[][] | .number]')" || human='[]'
+  [ -n "$human" ] || human='[]'
   while IFS=$'\t' read -r n nb created; do
     [ -n "$n" ] || continue
+    jq -e --argjson n "$n" 'index($n) != null' <<<"$human" >/dev/null && continue
     stall_emit pending-past-not-before "$repo" "$n" "" "$(date -u -d "@$nb" +%Y-%m-%dT%H:%M:%SZ)" "$now" "run still Pending $(( (now - nb) / 60 )) min after its ai-factory/not-before (created ${created})"
   done < <(jq -r --argjson now "$now" --argjson g "$grace" '.[] | select(.pending and (.done | not) and .not_before > 0 and ($now - .not_before) > $g) | [.n, .not_before, .created] | @tsv' <<<"$runs")
   # ai:working with no unfinished run for the item (or, for an issue, for its factory pull request issue-<n>-*)
@@ -351,11 +358,16 @@ stall_runs() {
   while IFS= read -r item; do
     [ -n "$item" ] || continue
     n="$(jq -r .n <<<"$item")"; since="$(jq -r .updated <<<"$item")"
-    pr_n="$(jq -r --arg p "issue-${n}-" '[.[] | select(.branch | startswith($p)) | .n] | first // 0' <<<"$prs")"
-    if jq -e --argjson n "$n" --argjson m "$pr_n" '[.[] | select((.n == $n or .n == $m) and (.done | not))] | length > 0' <<<"$runs" >/dev/null; then continue; fi
-    last="$(jq -r --argjson n "$n" --argjson m "$pr_n" '[.[] | select((.n == $n or .n == $m) and .done) | .done] | max // empty' <<<"$runs")"
+    jq -e --argjson n "$n" 'index($n) != null' <<<"$human" >/dev/null && continue
+    # the runs of the item: its own number, the factory pull request of an issue (issue-<n>-*), and for a pull request the issue of its branch (issue-<k>-*) and the
+    # sibling pull requests of that issue
+    rel="$(jq -c --argjson n "$n" '([.[] | select(.n == $n) | .branch | capture("^issue-(?<k>[0-9]+)-")? | .k | tonumber] | first) as $k
+      | [$n] + (if $k != null then [$k] + [.[] | select(.branch | startswith("issue-\($k)-")) | .n] else [.[] | select(.branch | startswith("issue-\($n)-")) | .n] end) | unique' <<<"$prs")"
+    if jq -e --argjson r "$rel" '[.[] | select((.n | IN($r[])) and (.done | not))] | length > 0' <<<"$runs" >/dev/null; then continue; fi
+    last="$(jq -r --argjson r "$rel" '[.[] | select((.n | IN($r[])) and .done) | .done] | max // empty' <<<"$runs")"
     [ -n "$last" ] && since="$last"
-    [ $(( now - $(date -d "$since" +%s) )) -gt "$grace" ] || continue
+    # the mirror keeps ai:working for 30 min after a run while the re-run CI runs (intentional hold): the term is 30 min plus the grace
+    [ $(( now - $(date -d "$since" +%s) )) -gt $(( grace + ${STALL_WORKING_HOLD_MIN:-30} * 60 )) ] || continue
     stall_emit working-no-run "$repo" "$n" "" "$since" "$now" "label ai:working, no unfinished run (last run ended ${last:-unknown}; label updated $(jq -r .updated <<<"$item"))"
   done < <(jq -c '.[]' <<<"$items")
 }
@@ -364,7 +376,8 @@ stall_runs() {
 stall_tick() {
   local counts
   [ "$STALL_DETECT" = off ] && return 0
-  counts="$(jq -cs --arg states "$STALL_STATES" '. as $l | $states | split(" ") | map(. as $s | {key: $s, value: ([$l[] | select(.state == $s)] | length)}) | from_entries' "$STALL_OUT" 2>/dev/null)" || counts='{}'
+  counts="$(jq -cs --arg states "$STALL_STATES" '. as $l | $states | split(" ") | map(. as $s | {key: $s, value: ([$l[] | select(.state == $s)] | length)}) | from_entries' "$STALL_OUT" 2>/dev/null)" \
+    || counts="$(jq -cn --arg states "$STALL_STATES" '$states | split(" ") | map({key: ., value: 0}) | from_entries')"
   [ -n "$counts" ] || counts='{}'
   echo "factory.stall.tick {\"mode\":\"${STALL_DETECT}\",\"counts\":${counts}}"
 }
