@@ -347,7 +347,7 @@ stall_runs() {
       | select(($p["repo-full-name"] // "") == $repo and (($p.issue // $p["pr-number"] // "") != ""))
       | {name: .metadata.name, n: (($p.issue // $p["pr-number"]) | tonumber), pending: (.spec.status == "PipelineRunPending"), done: .status.completionTime, created: .metadata.creationTimestamp,
          not_before: ((.metadata.annotations["ai-factory/not-before"] // "") | fromdateiso8601? // 0),
-         quota: (.metadata.labels["ai-factory/failure-class"] == "quota")}' /tmp/stall-runs.json)" || return 0
+         quota: ((.metadata.labels["ai-factory/failure-class"] // "") != "")}' /tmp/stall-runs.json)" || return 0
     runs="${runs}${page}"$'\n'
     cont="$(jq -r '.metadata.continue // empty | @uri' /tmp/stall-runs.json)"; [ -n "$cont" ] || break
   done
@@ -363,7 +363,7 @@ stall_runs() {
     # the dispatcher holds a run while its task has a started, unfinished run: that is work, not a stall
     rel="$(stall_rel "$n" "$prs")"
     jq -e --argjson r "$rel" '[.[] | select((.n | IN($r[])) and (.pending | not) and (.done | not))] | length > 0' <<<"$runs" >/dev/null && continue
-    # a resume after an engine limit (label failure-class quota) waits for the engine's reset by design and is not listed; another wait for an engine (all engines blocked, slots) is not visible here, so the term is long (STALL_PENDING_MIN)
+    # a resume after an engine limit (any label failure-class, e.g. quota or rate-limit) waits for the engine's reset by design and is not listed; another wait for an engine (all engines blocked, slots) is not visible here, so the term is long (STALL_PENDING_MIN)
     [ $(( now - nb )) -gt $(( STALL_PENDING_MIN * 60 )) ] || continue
     stall_emit pending-past-not-before "$repo" "$n" "" "$(date -u -d "@$nb" +%Y-%m-%dT%H:%M:%SZ)" "$now" "run still Pending $(( (now - nb) / 60 )) min after its ai-factory/not-before (created ${created})"
   done < <(jq -r --argjson now "$now" --argjson g "$grace" '.[] | select(.pending and (.done | not) and (.quota | not) and .not_before > 0 and ($now - .not_before) > $g) | [.n, .not_before, .created] | @tsv' <<<"$runs")
