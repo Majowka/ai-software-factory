@@ -1,29 +1,28 @@
 #!/usr/bin/env bash
 # oldest_waiting_s of the dispatcher heartbeat: the age of the oldest waiting PipelineRun counted from its own creation,
-# not from ai-factory/requested-at (a resume keeps the original request time), and without runs that wait for a
-# not-before. The jq expression is taken from tekton/deployment-run-dispatcher.yaml. Needs jq, python3 with yaml.
+# not from ai-factory/requested-at (a resume keeps the original request time), over the runs of the plan only (start /
+# hold / mapwait lines, the same set as `waiting`; a run waiting for its not-before is not in the plan). The two lines
+# are taken from tekton/deployment-run-dispatcher.yaml. Needs jq, python3 with yaml.
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 python3 -c "import sys,yaml;d=yaml.safe_load(open(sys.argv[1]));print(d['spec']['template']['spec']['containers'][0]['args'][0])" \
-  "$repo_root/tekton/deployment-run-dispatcher.yaml" | grep -F 'oldest_waiting="$(jq -rs' | head -1 > "$w/line.txt"
-[ -s "$w/line.txt" ] || fail "oldest_waiting line not found"
-expr="$(sed -E "s/^ *oldest_waiting=\"\\$\\(jq -rs '(.*)' \/tmp\/runs.jsonl.*/\\1/" "$w/line.txt")"
+  "$repo_root/tekton/deployment-run-dispatcher.yaml" | grep -E "plan-names.txt$|^ *oldest_waiting=\"\\$\\(jq -rs" | sed "s#/tmp/#$w/#g" > "$w/calc.sh"
+[ "$(wc -l < "$w/calc.sh")" = 2 ] || fail "oldest_waiting lines not found: $(cat "$w/calc.sh")"
 iso() { date -u -d "@$(( $(date +%s) - $1 ))" +%FT%TZ; }
-oldest() { jq -rs "$expr" "$w/runs.jsonl"; }
+run() { printf '{"name":"%s","pending":%s,"done":false,"created":"%s","requested":"%s","not_before":0}\n' "$1" "${4:-true}" "$(iso "$2")" "$(iso "$3")"; }
+oldest() { bash -c "$(cat "$w/calc.sh"); echo \$oldest_waiting"; }
 near() { [ "$1" -ge "$2" ] && [ "$1" -le $(( $2 + 5 )) ] || fail "$3: got $1, want $2..$(( $2 + 5 ))"; }
 # resume created 7 s ago of a request made 2212 s ago: waits 7 s
-printf '%s\n' "{\"pending\":true,\"done\":false,\"created\":\"$(iso 7)\",\"requested\":\"$(iso 2212)\",\"not_before\":0}" > "$w/runs.jsonl"
+{ run resume 7 2212; } > "$w/runs.jsonl"; echo "start resume x y" > "$w/plan.txt"
 near "$(oldest)" 7 "resume counts from its creation"
-# an older plain run still wins
-printf '%s\n' "{\"pending\":true,\"done\":false,\"created\":\"$(iso 7)\",\"requested\":\"$(iso 2212)\",\"not_before\":0}" "{\"pending\":true,\"done\":false,\"created\":\"$(iso 300)\",\"requested\":\"$(iso 300)\",\"not_before\":0}" > "$w/runs.jsonl"
-near "$(oldest)" 300 "oldest plain run"
-# waiting for an engine reset is not queue wait; started and finished runs do not count
-printf '%s\n' "{\"pending\":true,\"done\":false,\"created\":\"$(iso 4000)\",\"requested\":\"$(iso 4000)\",\"not_before\":$(( $(date +%s) + 3600 ))}" "{\"pending\":false,\"done\":false,\"created\":\"$(iso 9000)\",\"requested\":\"$(iso 9000)\",\"not_before\":0}" > "$w/runs.jsonl"
-[ "$(oldest)" = 0 ] || fail "not-before / started run counted: $(oldest)"
-# not-before already over: the wait for a slot starts at the not-before, not at the creation (days earlier)
-printf '%s\n' "{\"pending\":true,\"done\":false,\"created\":\"$(iso 90000)\",\"requested\":\"$(iso 90000)\",\"not_before\":$(( $(date +%s) - 120 ))}" > "$w/runs.jsonl"
-near "$(oldest)" 120 "waiting counts from the past not-before"
-: > "$w/runs.jsonl"; [ "$(oldest)" = 0 ] || fail "no runs: $(oldest)"
+# an older plain run (held behind a task) still wins
+{ run resume 7 2212; run plain 300 300; } > "$w/runs.jsonl"; printf '%s\n' "start resume x y" "hold plain" > "$w/plan.txt"
+near "$(oldest)" 300 "oldest held run"
+# a run that is not in the plan (waits for not-before / debounce), a started run and a folded run do not count
+{ run late 4000 4000; run going 9000 9000 false; run folded 5000 5000; run waitmap 60 60; } > "$w/runs.jsonl"
+printf '%s\n' "fold folded other" "mapwait waitmap" > "$w/plan.txt"
+near "$(oldest)" 60 "only plan runs count"
+: > "$w/runs.jsonl"; : > "$w/plan.txt"; [ "$(oldest)" = 0 ] || fail "no runs: $(oldest)"
 echo "oldest-waiting tests passed"
