@@ -875,6 +875,10 @@ spec:
           if [ -z "$gate" ] && [ -n "$oom" ]; then
             gate="$(head -n 1 "$out/oom" | tr -d '\r\n' | grep -E '^[a-z0-9][a-z0-9._-]{0,39}$' || true)"
           fi
+          # Verify failed on the self-review only (build green: no red gate, no OOM): name it, so a red verify never has an empty gate
+          if [ -z "$gate" ] && [ -s "$out/verify-reason" ] && grep -qi 'self-review blocker' "$out/verify-reason" && ! grep -qi 'build red' "$out/verify-reason"; then
+            gate=self-review
+          fi
           # plan.json (observe only, B1): plan_json_check (plan-spec.sh) leaves plan-json-status `ok` or `invalid`, no status =
           # absent. size / confidence / approach are read again here with the same limits (approach: no control characters or
           # backticks, <=200 chars; it is untrusted model text, kept in this summary only). pr-comment-agent has no plan.json:
