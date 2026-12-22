@@ -137,7 +137,7 @@ case "$*" in
 esac
 STUB
 : > "$w/posts"
-PATH="$w/bin:$PATH" POSTS="$w/posts" RUN_JSON='{"workflow_runs":[{"conclusion":"failure","created_at":"2026-12-21T09:20:00Z"},{"conclusion":"failure","created_at":"2026-12-21T08:00:00Z"}]}' CI_CONFIG_DIR="$w/cfg" empty_fix_refresh o/r abc 77 2>/dev/null && grep -q 'pulls/77/update-branch' "$w/posts" && ok "re-run finished late, first run predates the base: branch updated" || fail "first-run time: $(cat "$w/posts")"
+PATH="$w/bin:$PATH" POSTS="$w/posts" RUN_JSON='{"workflow_runs":[{"conclusion":"failure","created_at":"2026-12-21T09:40:00Z"},{"conclusion":"failure","created_at":"2026-12-21T09:00:00Z"}]}' CI_CONFIG_DIR="$w/cfg" empty_fix_refresh o/r abc 77 2>/dev/null && grep -q 'pulls/77/update-branch' "$w/posts" && ok "re-run finished late, first run predates the base: branch updated" || fail "first-run time: $(cat "$w/posts")"
 : > "$w/posts"
 PATH="$w/bin:$PATH" POSTS="$w/posts" RUN_JSON= CI_CONFIG_DIR="$w/cfg" empty_fix_refresh o/r abc 77 2>/dev/null && fail "unknown first run must not update: $(cat "$w/posts")" || ok "first run time unknown, late failure: not updated"
 # the first failed run (10:00) is NEWER than the base (09:30): the merge commit already contains it, no update although the check ended later
