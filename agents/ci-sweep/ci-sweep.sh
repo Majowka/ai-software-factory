@@ -267,6 +267,7 @@ STALL_GRACE_MIN="${STALL_GRACE_MIN:-10}"
 STALL_REVIEW_MIN="${STALL_REVIEW_MIN:-20}"
 STALL_PENDING_MIN="${STALL_PENDING_MIN:-60}"
 STALL_RUN_STATES="${STALL_RUN_STATES:-off}" # on: also pending-past-not-before and working-no-run (needs get,list on pipelineruns, not granted by default)
+STALL_COMPLETE=true # false once any read of the scan failed: the issue is then not rewritten
 STALL_ISSUE_REPO="${STALL_ISSUE_REPO:-}" # owner/repo: keep one open issue "Factory stalls" there (numbers and state only); empty = off
 STALL_STATES="rerun-pending-ci-ended rerun-pending-expired red-unanswered green-no-review pending-past-not-before working-no-run"
 STALL_OUT="${STALL_OUT:-/tmp/stalls.jsonl}"
@@ -337,7 +338,7 @@ stall_pr() {
   [ -n "$green_at" ] && [ $(( now - $(date -d "$green_at" +%s) )) -gt $(( STALL_REVIEW_MIN * 60 + grace )) ] || return 0
   # a review comment of the factory after the green (also a superseded / dropped review) or a review of this commit is an answer
   jq -e --arg bot "$SWEEP_BOT" --arg since "$green_at" '[.[] | select(.user.login == $bot and .created_at >= $since and ((.body // "") | contains("<!-- factory:review")))] | length > 0' <<<"$comments" >/dev/null && return 0
-  reviews="$(gh_to api --paginate "repos/${repo}/pulls/${n}/reviews?per_page=100" 2>/dev/null | jq -cs 'add // []')" || return 0
+  reviews="$(gh_to api --paginate "repos/${repo}/pulls/${n}/reviews?per_page=100" 2>/dev/null | jq -cs 'add // []')" || { STALL_COMPLETE=false; return 0; }
   jq -e --arg sha "$sha" '[.[] | select(.commit_id == $sha)] | length > 0' <<<"$reviews" >/dev/null && return 0
   stall_emit green-no-review "$repo" "$n" "$sha" "$green_at" "$now" "green CI, no review of this commit and no review comment of the factory (term ${STALL_REVIEW_MIN} min)"
 }
@@ -353,26 +354,26 @@ stall_runs() {
   local hold rel human repo="$1" prs="$2" now="$3" sa="${SA_DIR:-/var/run/secrets/kubernetes.io/serviceaccount}" runs items item n key since grace nb created last pr_n code cont="" page
   [ "$STALL_DETECT" = off ] && return 0
   [ "$STALL_RUN_STATES" = on ] || return 0
-  [ -r "$sa/token" ] || return 0
+  [ -r "$sa/token" ] || { STALL_COMPLETE=false; return 0; }
   grace=$(( STALL_GRACE_MIN * 60 ))
   runs=""
   while :; do
     code="$(curl_bearer "$(cat "$sa/token")" -s -o /tmp/stall-runs.json -w '%{http_code}' --cacert "$sa/ca.crt" \
-      "https://kubernetes.default.svc/apis/tekton.dev/v1/namespaces/${NAMESPACE}/pipelineruns?limit=200${cont:+&continue=$cont}")" || return 0
-    [ "$code" = 200 ] || { log "stall detector: cannot list PipelineRuns (HTTP $code)" >&2; return 0; }
+      "https://kubernetes.default.svc/apis/tekton.dev/v1/namespaces/${NAMESPACE}/pipelineruns?limit=200${cont:+&continue=$cont}")" || { STALL_COMPLETE=false; return 0; }
+    [ "$code" = 200 ] || { STALL_COMPLETE=false; log "stall detector: cannot list PipelineRuns (HTTP $code)" >&2; return 0; }
     page="$(jq -c --arg repo "$repo" '.items[] | ((.spec.params // []) | map({key: .name, value: (.value | tostring)}) | from_entries) as $p
       | select(($p["repo-full-name"] // "") == $repo and (($p.issue // $p["pr-number"] // "") != ""))
       | {name: .metadata.name, n: (($p.issue // $p["pr-number"]) | tonumber), pending: (.spec.status == "PipelineRunPending"), done: .status.completionTime, created: .metadata.creationTimestamp,
          not_before: ((.metadata.annotations["ai-factory/not-before"] // "") | fromdateiso8601? // 0),
-         quota: ((.metadata.labels["ai-factory/failure-class"] // "") != "")}' /tmp/stall-runs.json)" || return 0
+         quota: ((.metadata.labels["ai-factory/failure-class"] // "") != "")}' /tmp/stall-runs.json)" || { STALL_COMPLETE=false; return 0; }
     runs="${runs}${page}"$'\n'
     cont="$(jq -r '.metadata.continue // empty | @uri' /tmp/stall-runs.json)"; [ -n "$cont" ] || break
   done
-  runs="$(jq -cs '.' <<<"$runs")" || return 0
+  runs="$(jq -cs '.' <<<"$runs")" || { STALL_COMPLETE=false; return 0; }
   # a resume (or any run) whose not-before has passed and that still waits (the dispatcher starts it as soon as it is due)
   # the human queue (ai:needs-human) is not a stall, for run states as well
   # an unreadable queue is not an empty queue: skip the run states this tick (the heartbeat still counts the PR states)
-  human="$(gh_to api --paginate "repos/${repo}/issues?labels=ai:needs-human&state=open&per_page=100" 2>/dev/null | jq -cs '[.[][] | .number]')" || { log "stall detector: cannot read the ai:needs-human queue" >&2; return 0; }
+  human="$(gh_to api --paginate "repos/${repo}/issues?labels=ai:needs-human&state=open&per_page=100" 2>/dev/null | jq -cs '[.[][] | .number]')" || { STALL_COMPLETE=false; log "stall detector: cannot read the ai:needs-human queue" >&2; return 0; }
   [ -n "$human" ] || return 0
   while IFS=$'\t' read -r n nb created; do
     [ -n "$n" ] || continue
@@ -385,7 +386,7 @@ stall_runs() {
     stall_emit pending-past-not-before "$repo" "$n" "" "$(date -u -d "@$nb" +%Y-%m-%dT%H:%M:%SZ)" "$now" "run still Pending $(( (now - nb) / 60 )) min after its ai-factory/not-before (created ${created})"
   done < <(jq -r --argjson now "$now" --argjson g "$grace" '.[] | select(.pending and (.done | not) and (.quota | not) and .not_before > 0 and ($now - .not_before) > $g) | [.n, .not_before, .created] | @tsv' <<<"$runs")
   # ai:working with no unfinished run for the item (or, for an issue, for its factory pull request issue-<n>-*)
-  items="$(gh_to api --paginate "repos/${repo}/issues?labels=ai:working&state=open&per_page=100" 2>/dev/null | jq -cs '[.[][] | select(any(.labels[]?; .name == "ai:needs-human") | not) | {n: .number, updated: .updated_at, pr: (.pull_request != null)}]')" || return 0
+  items="$(gh_to api --paginate "repos/${repo}/issues?labels=ai:working&state=open&per_page=100" 2>/dev/null | jq -cs '[.[][] | select(any(.labels[]?; .name == "ai:needs-human") | not) | {n: .number, updated: .updated_at, pr: (.pull_request != null)}]')" || { STALL_COMPLETE=false; return 0; }
   while IFS= read -r item; do
     [ -n "$item" ] || continue
     n="$(jq -r .n <<<"$item")"; since="$(jq -r .updated <<<"$item")"
@@ -419,6 +420,7 @@ stall_issue() {
   local list body sum num cur title="Factory stalls" repos="$SWEEP_REPOS"
   [ -n "$STALL_ISSUE_REPO" ] && [ "$STALL_DETECT" != off ] || return 0
   [ "${DRY_RUN:-false}" = true ] && { log "DRY_RUN: stall issue not written"; return 0; }
+  [ "$STALL_COMPLETE" = true ] || { log "stall issue: the scan was incomplete, the report is kept" >&2; return 0; }
   list="$(jq -rs --arg repos "$repos" '($repos | [splits("\\s+")] | map(select(length > 0))) as $r | map(. as $l | "| repo\(($r | index($l.repo)) // -1 | . + 1) | #\($l.n) | \($l.state) | \($l.since) |") | .[]' "$STALL_OUT" 2>/dev/null)" || return 0
   sum="$(printf '%s' "$list" | sha256sum | cut -c1-16)"
   body="$(printf '<!-- factory:stalls %s -->\nOpen stalls found by ci-sweep (observe mode). Numbers and state only.' "$sum")"
@@ -446,10 +448,10 @@ sweep_repo() {
   while IFS= read -r pr; do
     [ -n "$pr" ] || continue
     n="$(jq -r .n <<<"$pr")"; sha="$(jq -r .sha <<<"$pr")"; branch="$(jq -r .branch <<<"$pr")"; base="$(jq -r .base <<<"$pr")"; author="$(jq -r '.author // ""' <<<"$pr")"
-    checks="$(gh_to api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" 2>/dev/null | jq -cs '{check_runs: [.[].check_runs[]?]}')" || { log "$repo#$n: cannot read checks" >&2; continue; }
+    checks="$(gh_to api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" 2>/dev/null | jq -cs '{check_runs: [.[].check_runs[]?]}')" || { STALL_COMPLETE=false; log "$repo#$n: cannot read checks" >&2; continue; }
     case "$branch" in issue-*) red="$(first_red_since "$checks")" ;; *) red="$(red_since "$checks")" ;; esac
     red_all="$(red_settled "$checks")"
-    comments="$(gh_to api --paginate "repos/${repo}/issues/${n}/comments?per_page=100" 2>/dev/null | jq -cs 'add // []')" || { log "$repo#$n: cannot read comments" >&2; continue; }
+    comments="$(gh_to api --paginate "repos/${repo}/issues/${n}/comments?per_page=100" 2>/dev/null | jq -cs 'add // []')" || { STALL_COMPLETE=false; log "$repo#$n: cannot read comments" >&2; continue; }
     stall_pr "$repo" "$pr" "$checks" "$comments" "$now"
     # A ci-fix run that ended while the CI was still running left the one re-run to the sweep (comment ci-rerun-pending): done first, no age wait, whatever the
     # red state (a dependency PR with a running check, a CI that settled only as cancelled): the 2 h limit must fire in every case
@@ -514,6 +516,7 @@ main() {
   GH_TOKEN="$(bash "${GH_TOKEN_SCRIPT:-/config/gh-app-token.sh}")" || { log "no GitHub token" >&2; exit 1; }
   export GH_TOKEN
   : > "$STALL_OUT"
+  STALL_COMPLETE=true
   for repo in $SWEEP_REPOS; do sweep_repo "$repo" || rc=1; done
   stall_tick
   # an incomplete scan (a failed repository) must not publish "no open stalls"

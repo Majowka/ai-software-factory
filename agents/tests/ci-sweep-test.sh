@@ -442,7 +442,7 @@ rm -f "$offd/called"; offrun ""; [ ! -e "$offd/called" ] && ok "stall: STALL_RUN
 rm -f "$offd/called"; offrun on; [ -e "$offd/called" ] && ok "stall: STALL_RUN_STATES=on makes the kube call (control of the gate test)" || bad "stall run states on"
 
 # stall_issue: one issue with numbers and state only (no detail, no title, no repository name); rewritten only when the list changed
-si="$(mktemp -d)"; STALL_OUT="$si/out"; : > "$STALL_OUT"; SWEEP_REPOS="Owner/private-repo"; STALL_ISSUE_REPO="Owner/public"
+STALL_COMPLETE=true; si="$(mktemp -d)"; STALL_OUT="$si/out"; : > "$STALL_OUT"; SWEEP_REPOS="Owner/private-repo"; STALL_ISSUE_REPO="Owner/public"
 stall_emit red-unanswered Owner/private-repo 77 abc 2026-12-22T10:00:00Z "$(ep 2026-12-22T10:45:00Z)" "SECRET TITLE detail" >/dev/null
 gh() { echo "$*" >> "$si/calls"; case "$*" in *"--jq .body"*) cat "$si/body" 2>/dev/null ;; *"-X POST"*|*"-X PATCH"*) echo "$*" > "$si/write" ;; *"--paginate"*) echo "$si_num" ;; esac; }
 si_num=""; stall_issue
@@ -466,6 +466,12 @@ stall_issue 2>/dev/null; [ ! -e "$si/write" ] && ok "stall issue: a failed body 
 rm -f "$si/write"; gh() { case "$*" in *"-X POST"*|*"-X PATCH"*) echo "$*" > "$si/write" ;; *"--paginate"*) echo "" ;; esac; }
 stall_issue 2>/dev/null; grep -q "| repo3 | #9 |" "$si/write" && ok "stall issue: repository index follows the sweep tokenization" || bad "stall issue index: $(cat "$si/write" 2>&1)"
 tr '\n' '~' < "$si/write" | grep -q 'only\.~~| repo | number' && ok "stall issue: the table starts on its own paragraph" || bad "stall issue separator: $(cat "$si/write")"
+# an incomplete scan (a failed read of one pull request) is not published as a list or as "no open stalls"
+rm -f "$si/write"; STALL_COMPLETE=false; stall_issue 2>/dev/null; [ ! -e "$si/write" ] && ok "stall issue: an incomplete scan is not published" || bad "stall issue incomplete: $(cat "$si/write")"
+STALL_COMPLETE=true; rm -f "$si/write"; stall_issue 2>/dev/null; [ -e "$si/write" ] && ok "stall issue: a complete scan is published (control)" || bad "stall issue complete control"
+# a failed per-PR / PipelineRun read marks the scan incomplete
+sd2="$(mktemp -d)"; echo tok > "$sd2/token"; ( SA_DIR="$sd2"; STALL_RUN_STATES=on; STALL_COMPLETE=true; curl_bearer() { echo 500; }; gh() { return 1; }; stall_runs R '[]' "$(date +%s)" >/dev/null 2>&1; [ "$STALL_COMPLETE" = false ] ) && ok "stall: a failed PipelineRun read marks the scan incomplete" || bad "stall incomplete flag"
+rm -rf "$sd2"
 unset -f gh; rm -rf "$si"
 
 [ "$fail" = 0 ] && echo "all ok" || { echo "FAILED"; exit 1; }
