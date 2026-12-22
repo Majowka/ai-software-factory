@@ -203,6 +203,9 @@ mirror_want() {
       # every later verify run renews or removes it): the label stays until a green verification or a decision of a person, whatever
       # outcome a later review or skipped run left (mm: needs-human was lost in 10 of 14 red runs). A person turning auto-merge on decides (above).
       elif $f.pr != null and $f.pr.state == "open" and ($f.pr.verify_red // false) then out("ai:needs-human"; (if ($f.pr.verify_red_self_review // false) then "self-review: otwarty bloker (build zielony)" else "weryfikacja fabryki czerwona" end))
+      # The ci-sweep gave up on this head (the re-run was refused, nothing could be re-run, or the CI did not end in 2 h) and asked a person: keep ai:needs-human
+      elif ($f.sweep_terminal // "") == "failed" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; "CI: ponowne uruchomienie nie powiodło się")
+      elif ($f.sweep_terminal // "") == "expired" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; "CI nie zakończyło się w 2 h")
       # A person turned auto-merge on: decided. Otherwise a run that left the task to a person (CI, bloker recenzji,
       # konflikt, budżet) or a gate check waiting for one (Maintainer Gate) on the open pull request
       # The independent review found no blocker and the factory keeps auto-merge off for the repository (review-publish, gate optin):
@@ -214,9 +217,6 @@ mirror_want() {
       elif ($o.needs_human // "") != "" then out("ai:needs-human"; $o.needs_human)
       elif ($f.gate // "") != "" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; $f.gate)
       elif ($f.conflict // "") == "human" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; "konflikt")
-      # The ci-sweep gave up on this head (the re-run was refused, nothing could be re-run, or the CI did not end in 2 h) and asked a person: keep ai:needs-human
-      elif ($f.sweep_terminal // "") == "failed" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; "CI: ponowne uruchomienie nie powiodło się")
-      elif ($f.sweep_terminal // "") == "expired" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; "CI nie zakończyło się w 2 h")
       # The comments could not be read: no opinion (the label stays), the sweep may have asked a person
       elif ($f.sweep_terminal // "") == "unknown" and $f.pr != null and $f.pr.state == "open" then empty
       # A fix that changed nothing re-ran the failed CI jobs (infrastructure, flaky): not ai:review, the CI result is not known yet. Held 30 min
@@ -293,20 +293,25 @@ mirror_review() {
 # `<!-- factory:ci-rerun-expired SHA -->` (ci-sweep.sh rerun_pending_run, asf#794). Prints "failed", "expired", empty (none) or "unknown" (GitHub could not
 # be read: no opinion). Without it the mirror put the label back to ai:working / ai:review and undid the sweep's ai:needs-human. Conditional request.
 mirror_sweep_terminal() {
-  local repo="$1" n="$2" sha="$3" base code etag
+  local repo="$1" n="$2" sha="$3" code page=1 all="[]" cnt
   [ -n "$sha" ] || return 0
-  base="$MCACHE/$(printf '%s' "${repo}_terminal_${n}" | tr '/' '_')"
-  etag="$(cat "$base.etag" 2>/dev/null)"
-  code="$(mget "repos/${repo}/issues/${n}/comments?per_page=100&sort=created&direction=desc" "$etag" "$STATE/tm.json" "$STATE/tm.headers")"
-  case "$code" in
-    200) jq -c '[.[] | select(.user.type == "Bot") | .body // "" | [match("<!-- factory:(ci-rerun-failed|ci-rerun-expired) ([0-9a-f]{7,40}) -->") | {kind: .captures[0].string, sha: .captures[1].string}] | .[]]' "$STATE/tm.json" > "$base.json" 2>/dev/null || { echo unknown; return 0; }
-      header "$STATE/tm.headers" etag > "$base.etag" ;;
-    304) ;;
-    403|429) backoff "$STATE/tm.headers" "$STATE/tm.json" || true; echo unknown; return 0 ;;
-    404) return 0 ;;
-    *) echo unknown; return 0 ;;
-  esac
-  jq -r --arg sha "$sha" '[.[] | select(.sha == $sha) | .kind] | if index("ci-rerun-failed") then "failed" elif index("ci-rerun-expired") then "expired" else "" end' "$base.json" 2>/dev/null || echo unknown
+  # The comments come oldest first (no sort parameter): all pages are read (a marker can be comment 101 or later). A page that cannot
+  # be read is "unknown", never "no marker".
+  while [ "$page" -le 10 ]; do
+    code="$(gapi_get "repos/${repo}/issues/${n}/comments?per_page=100&page=${page}" "" "$STATE/tm.json" "$STATE/tm.headers")"
+    case "$code" in
+      200) ;;
+      403|429) backoff "$STATE/tm.headers" "$STATE/tm.json" || true; echo unknown; return 0 ;;
+      404) [ "$page" -gt 1 ] || return 0; echo unknown; return 0 ;;
+      *) echo unknown; return 0 ;;
+    esac
+    all="$(jq -c --slurpfile n "$STATE/tm.json" '. + [$n[0][]? | select(.user.type == "Bot") | .body // "" | match("<!-- factory:(ci-rerun-failed|ci-rerun-expired) ([0-9a-f]{7,40}) -->") | {kind: .captures[0].string, sha: .captures[1].string}]' <<<"$all" 2>/dev/null)" || { echo unknown; return 0; }
+    cnt="$(jq 'length' "$STATE/tm.json" 2>/dev/null || echo 0)"
+    [ "$cnt" -ge 100 ] || { page=0; break; }
+    page=$((page + 1))
+  done
+  [ "$page" -eq 0 ] || { echo unknown; return 0; }
+  jq -r --arg sha "$sha" '[.[] | select(.sha == $sha) | .kind] | if index("ci-rerun-failed") then "failed" elif index("ci-rerun-expired") then "expired" else "" end' <<<"$all" 2>/dev/null || echo unknown
 }
 
 # mirror_ci_red REPO HEAD_SHA: "red" when a check run of the head commit (the latest of each name, all pages) ended as failure / timed out

@@ -5,4 +5,4 @@
 # The pipelines add their own markers AFTER this step. A missing file is fine; an unreadable one is emptied (nothing unscrubbed is posted).
 f="${1:-}"
 [ -n "$f" ] && [ -f "$f" ] || exit 0
-if ! sed -i 's/<!--/\&lt;!--/g' "$f" 2>/dev/null; then : > "$f"; exit 1; fi
+if ! sed -i -e 's/\r//g' -e 's/<!--/\&lt;!--/g' "$f" 2>/dev/null; then : > "$f"; exit 1; fi

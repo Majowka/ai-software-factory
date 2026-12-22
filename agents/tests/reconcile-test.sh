@@ -840,6 +840,7 @@ done <<EOF2
 {outcome: {status: "succeeded"}, sweep_terminal: "expired", pr: {state: "open", merged: false, auto_merge: false}};ai:needs-human|CI nie zakończyło się w 2 h;the sweep expired the pending re-run -> needs-human, not review
 {outcome: {status: "succeeded"}, sweep_terminal: "unknown", pr: {state: "open", merged: false, auto_merge: false}};;the sweep marker could not be read -> no opinion, the label stays
 {outcome: {status: "succeeded"}, sweep_terminal: "expired", pr: {state: "closed", merged: false, auto_merge: false}};ai:needs-human|PR zamknięty;a closed PR keeps its own rule
+{outcome: {status: "succeeded", needs_human: "auto-merge nie jest włączony dla repo"}, sweep_terminal: "failed", pr: {state: "open", merged: false, auto_merge: false}};ai:needs-human|CI: ponowne uruchomienie nie powiodło się;a terminal sweep marker wins over the manual-merge shortcut
 EOF2
 
 # mirror_sweep_terminal: the sweep's ci-rerun-failed / ci-rerun-expired marker of the head commit (bot comments only)
@@ -854,6 +855,14 @@ x')]")" = failed ] && [ "$(tm "[$(c Bot '<!-- factory:ci-rerun-expired abc1234 -
   && ok "mirror_sweep_terminal: failed / expired marker of the head" || bad "mirror_sweep_terminal markers"
 [ -z "$(tm "[$(c Bot '<!-- factory:ci-rerun-failed old9999 -->')]")" ] && [ -z "$(tm "[$(c User '<!-- factory:ci-rerun-failed abc1234 -->')]")" ] && [ -z "$(tm '[]')" ] \
   && ok "mirror_sweep_terminal: another head or a person's comment is no marker" || bad "mirror_sweep_terminal other"
+# a marker on page 2 (comment 101 or later) is found; an unreadable page 2 is unknown, not "no marker"
+tm2() { # PAGE2_CODE: page 1 has 100 bot comments, page 2 holds the marker
+  ( rm -rf "$w/tm"; mkdir -p "$w/tm"; MCACHE="$w/tm"; STATE="$w/tm"
+    gapi_get() { case "$1" in *page=1) jq -cn '[range(100) | {user: {type: "Bot"}, body: "x"}]' > "$3";; *) printf '%s' "[$(c Bot '<!-- factory:ci-rerun-expired abc1234 -->')]" > "$3";; esac; : > "$4"
+      case "$1" in *page=2) echo "$tm2_code";; *) echo 200;; esac; }; backoff() { :; }
+    tm2_code="$1"; mirror_sweep_terminal o/r 9 abc1234 )
+}
+[ "$(tm2 200)" = expired ] && [ "$(tm2 500)" = unknown ] && ok "mirror_sweep_terminal: reads page 2, unreadable page is unknown" || bad "mirror_sweep_terminal pagination"
 [ "$(tm '{}' 403)" = unknown ] && [ -z "$(tm '{}' 404)" ] && ok "mirror_sweep_terminal: unreadable is unknown" || bad "mirror_sweep_terminal errors"
 
 # mirror_review: the latest verdict of each reviewer, only on the head commit

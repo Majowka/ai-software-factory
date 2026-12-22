@@ -9,6 +9,10 @@ printf 'ok text\n<!-- factory:ci-rerun-pending abc -->\nmore <!--factory:ci-reru
 bash "$S" "$w/s.md" || fail "exit"
 grep -q '<!--' "$w/s.md" && fail "a comment survived: $(cat "$w/s.md")"
 grep -q '&lt;!-- factory:ci-rerun-pending abc -->' "$w/s.md" && grep -q '^ok text$' "$w/s.md" || fail "text changed: $(cat "$w/s.md")"
+# a carriage return inside the opener (the plan normalizer deletes it later and would restore the marker)
+printf 'a <\r!-- factory:no-auto-merge --> b\n' > "$w/cr.md"; bash "$S" "$w/cr.md"
+grep -q '<!--' "$w/cr.md" && fail "CR-split comment survived: $(cat "$w/cr.md")"
+tr -d '\r' < "$w/cr.md" | grep -q '<!--' && fail "marker restored after CR removal"
 bash "$S" "$w/none.md" || fail "missing file"
 bash "$S" || fail "no argument"
 # the comparison the sweep makes on a posted comment no longer matches

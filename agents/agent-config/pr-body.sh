@@ -23,7 +23,7 @@ plan_tick() {
 pr_body_verify() {
   local out=/workspace/out part
   # agent text (verify note with the regression command, self-review): no HTML comment, so it cannot forge the markers read from the body (factory:partial, ...)
-  cap() { if command -v iconv >/dev/null 2>&1; then head -c "$1" | iconv -f utf-8 -t utf-8 -c; else head -c "$1"; fi | sed 's/<!--/\&lt;!--/g'; }
+  cap() { if command -v iconv >/dev/null 2>&1; then head -c "$1" | iconv -f utf-8 -t utf-8 -c; else head -c "$1"; fi | tr -d '\r' | sed 's/<!--/\&lt;!--/g'; }
   printf '### Verification (pipeline)\n\n'
   if [ -s "$out/verify-note.md" ]; then
     cap 15000 < "$out/verify-note.md"; printf '\n'
@@ -71,7 +71,7 @@ pr_body() {
   local issue="$1" out=/workspace/out part
   # Cut at a byte limit; iconv drops a multi-byte character cut in half (when the image has it)
   # agent text (verify note with the regression command, self-review): no HTML comment, so it cannot forge the markers read from the body (factory:partial, ...)
-  cap() { if command -v iconv >/dev/null 2>&1; then head -c "$1" | iconv -f utf-8 -t utf-8 -c; else head -c "$1"; fi | sed 's/<!--/\&lt;!--/g'; }
+  cap() { if command -v iconv >/dev/null 2>&1; then head -c "$1" | iconv -f utf-8 -t utf-8 -c; else head -c "$1"; fi | tr -d '\r' | sed 's/<!--/\&lt;!--/g'; }
   printf '%s #%s\n\n' "${PR_KEYWORD:-Resolves}" "$issue"
   pr_body_caution
   if [ "${PR_KEYWORD:-Resolves}" = "Refs" ]; then
