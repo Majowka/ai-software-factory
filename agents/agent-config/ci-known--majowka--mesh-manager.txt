@@ -4,3 +4,5 @@ mosquitto-ci.*(manifest unknown|not found|pull access denied|failed to resolve)	
 (junit[^ ]*\.xml.*(not found|no such file|does not exist)|no test report files were found|unable to find.*junit)	The real-integration shard ended without writing its JUnit report (flaky in real-integration-2). Re-run the job.
 # bridge-go OpenWRT integration scenario 06 is flaky (mm#8126, release PR, develop: 2 of 7 finished jobs)
 06-reload-credential-preservation|UCI log_level change not applied	OpenWRT integration scenario 06 (reload credential preservation) is flaky: the same error appears on develop and on unrelated PRs. Re-run the job.
+# Python 3.14 jobs sometimes die with a segmentation fault in the traceback formatter on a uvloop thread (mm#9027, open)
+Fatal Python error: Segmentation fault|pytest_missing_junit	Python 3.14 pytest jobs (unit-core, real-integration-3) sometimes crash with a segmentation fault unrelated to the change (mm#9027); the same jobs pass on develop and on other PRs. Re-run only the failed jobs.
