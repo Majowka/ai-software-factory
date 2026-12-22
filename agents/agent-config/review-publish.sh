@@ -364,7 +364,9 @@ build_body() { # $1 event, $2 1 = inline comments are posted
   case "$event" in
     REQUEST_CHANGES) effect="This review **requests changes**: it found remarks that should be fixed before merging (${BLOCKERS} blocker(s), ${MAJORS} major)." ;;
     APPROVE) effect="This review **approves** the pull request (enabled for this repository)." ;;
-    *) if [ "$BLOCKERS" -gt 0 ]; then effect="It found ${BLOCKERS} blocker(s), but GitHub did not accept a review requesting changes here (for example on a pull request of the factory itself), so it is a comment."
+    *) if [ "${INTENDED_EVENT:-}" = REQUEST_CHANGES ]; then effect="**The verdict is that changes are needed** (${BLOCKERS} blocker(s), ${MAJORS} major remark(s)), but GitHub does not let the factory's App request changes on a pull request of the factory itself, so it is posted as a comment. The remarks stand and must be fixed before merging.$([ "$MODE" = auto ] && echo " Auto-merge is held by the factory.")"
+       elif [ "$BLOCKERS" -gt 0 ]; then effect="It found ${BLOCKERS} blocker(s), but GitHub did not accept a review requesting changes here (for example on a pull request of the factory itself), so it is a comment."
+       elif [ "$VERDICT" = "request_changes" ]; then effect="**The verdict is that changes are needed**, but no remark is verified as a blocker or major, so this is a comment; the remarks stand. A person decides."
        elif [ "$MODE" != auto ] && { [ "$MAJORS" -gt 0 ] || [ "$VERDICT" = "request_changes" ]; }; then effect="The reviewer ruled that changes are needed (${MAJORS} major remark(s)), but GitHub did not accept a review requesting changes here, so it is a comment; the remarks still stand."
        else effect="This review neither approves nor blocks the pull request."
          [ -z "$NO_APPROVE_WHY" ] || effect="${effect} **Why no approval:** $(printf '%s' "$NO_APPROVE_WHY" | tr '\n' ' ' | sed 's/[<>`]//g')."; fi ;;
@@ -494,6 +496,7 @@ post_advice() {
 
 # GitHub refuses to approve or request changes on a pull request of the App itself (factory PRs), and a line it does
 # not accept fails the whole review: fall back to a comment, then to a review without inline comments.
+INTENDED_EVENT="$EVENT"
 POSTED=""
 for attempt in "${EVENT} 1" "COMMENT 1" "${EVENT} 0" "COMMENT 0"; do
   case " ${POSTED_TRIED:-} " in *" ${attempt/ /:} "*) continue ;; esac
