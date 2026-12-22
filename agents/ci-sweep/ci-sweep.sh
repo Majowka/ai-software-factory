@@ -419,9 +419,10 @@ stall_issue() {
   local list body sum num cur title="Factory stalls" repos="$SWEEP_REPOS"
   [ -n "$STALL_ISSUE_REPO" ] && [ "$STALL_DETECT" != off ] || return 0
   [ "${DRY_RUN:-false}" = true ] && { log "DRY_RUN: stall issue not written"; return 0; }
-  list="$(jq -rs --arg repos "$repos" '($repos | split(" ")) as $r | map(. as $l | "| repo\(($r | index($l.repo)) // -1 | . + 1) | #\($l.n) | \($l.state) | \($l.since) |") | .[]' "$STALL_OUT" 2>/dev/null)" || return 0
+  list="$(jq -rs --arg repos "$repos" '($repos | [splits("\\s+")] | map(select(length > 0))) as $r | map(. as $l | "| repo\(($r | index($l.repo)) // -1 | . + 1) | #\($l.n) | \($l.state) | \($l.since) |") | .[]' "$STALL_OUT" 2>/dev/null)" || return 0
   sum="$(printf '%s' "$list" | sha256sum | cut -c1-16)"
-  body="$(printf '<!-- factory:stalls %s -->\nOpen stalls found by ci-sweep (observe mode). repoN is the position in SWEEP_REPOS. Numbers and state only.\n\n' "$sum")"
+  body="$(printf '<!-- factory:stalls %s -->\nOpen stalls found by ci-sweep (observe mode). repoN is the position in SWEEP_REPOS. Numbers and state only.' "$sum")"
+  body="${body}"$'\n\n'
   if [ -n "$list" ]; then body="${body}$(printf '| repo | number | state | since |\n|---|---|---|---|\n%s\n' "$list")"; else body="${body}No open stalls."; fi
   # a failed lookup is not "no issue": skip the tick instead of creating a second issue
   num="$(gh_to api --paginate "repos/${STALL_ISSUE_REPO}/issues?state=open&per_page=100" --jq ".[] | select(.title == \"${title}\" and (.pull_request | not)) | .number" 2>/dev/null)" \
@@ -515,7 +516,8 @@ main() {
   : > "$STALL_OUT"
   for repo in $SWEEP_REPOS; do sweep_repo "$repo" || rc=1; done
   stall_tick
-  stall_issue
+  # an incomplete scan (a failed repository) must not publish "no open stalls"
+  [ "$rc" = 0 ] && stall_issue
   exit "$rc"
 }
 
