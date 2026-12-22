@@ -266,6 +266,7 @@ STALL_DETECT="${STALL_DETECT:-observe}"
 STALL_GRACE_MIN="${STALL_GRACE_MIN:-10}"
 STALL_REVIEW_MIN="${STALL_REVIEW_MIN:-20}"
 STALL_PENDING_MIN="${STALL_PENDING_MIN:-60}"
+STALL_RUN_STATES="${STALL_RUN_STATES:-off}" # on: also pending-past-not-before and working-no-run (needs get,list on pipelineruns, not granted by default)
 STALL_STATES="rerun-pending-ci-ended rerun-pending-expired red-unanswered green-no-review pending-past-not-before working-no-run"
 STALL_OUT="${STALL_OUT:-/tmp/stalls.jsonl}"
 
@@ -350,6 +351,7 @@ stall_rel() {
 stall_runs() {
   local hold rel human repo="$1" prs="$2" now="$3" sa="${SA_DIR:-/var/run/secrets/kubernetes.io/serviceaccount}" runs items item n key since grace nb created last pr_n code cont="" page
   [ "$STALL_DETECT" = off ] && return 0
+  [ "$STALL_RUN_STATES" = on ] || return 0
   [ -r "$sa/token" ] || return 0
   grace=$(( STALL_GRACE_MIN * 60 ))
   runs=""
@@ -407,7 +409,7 @@ stall_tick() {
   counts="$(jq -cs --arg states "$STALL_STATES" '. as $l | $states | split(" ") | map(. as $s | {key: $s, value: ([$l[] | select(.state == $s)] | length)}) | from_entries' "$STALL_OUT" 2>/dev/null)" \
     || counts="$(jq -cn --arg states "$STALL_STATES" '$states | split(" ") | map({key: ., value: 0}) | from_entries')"
   [ -n "$counts" ] || counts='{}'
-  echo "factory.stall.tick {\"mode\":\"${STALL_DETECT}\",\"counts\":${counts}}"
+  echo "factory.stall.tick {\"mode\":\"${STALL_DETECT}\",\"run_states\":\"${STALL_RUN_STATES}\",\"counts\":${counts}}"
 }
 
 sweep_repo() {

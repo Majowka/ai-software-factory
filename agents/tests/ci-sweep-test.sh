@@ -8,6 +8,7 @@ ok() { echo "ok   $*"; }
 bad() { echo "FAIL $*"; fail=1; }
 export CI_SWEEP_LIB=1
 source "$repo_root/agents/ci-sweep/ci-sweep.sh"
+STALL_RUN_STATES=on
 
 tpl="$(python3 - "$repo_root/tekton/triggertemplate-ci-fix.yaml" <<'PY'
 import sys, yaml, json
@@ -418,6 +419,7 @@ unset -f gh; rm -rf "$cr_ok"
 # the heartbeat: one line, one counter per state
 : > "$STALL_OUT"; stall_emit red-unanswered R 1 abc 2026-12-22T10:00:00Z "$(ep 2026-12-22T10:45:00Z)" d >/dev/null; stall_emit red-unanswered R 2 abc 2026-12-22T10:00:00Z "$(ep 2026-12-22T10:45:00Z)" d >/dev/null
 tick="$(stall_tick)"
+[ "$(jq -r .run_states <<<"${tick#factory.stall.tick }")" = on ] && ok "stall: the heartbeat says whether the run states were scanned (run_states)" || bad "stall tick run_states: $tick"
 [ "$(jq -r '.counts["red-unanswered"]' <<<"${tick#factory.stall.tick }")" = 2 ] && [ "$(jq -r '.counts["working-no-run"]' <<<"${tick#factory.stall.tick }")" = 0 ] && ok "stall: tick line counts every state (0 included)" || bad "stall tick: $tick"
 
 # gh_to: a real gh binary runs under timeout 60 (a fake timeout in PATH records the limit); a timed-out call (exit 124) fails the call, which the callers treat as "skip"
@@ -431,5 +433,12 @@ printf '#!/bin/sh\necho "$@" > "%s/curl.args"\n' "$gt" > "$gt/curl"; chmod +x "$
 ( unset -f curl_bearer; . "$repo_root/agents/ci-sweep/ci-sweep.sh" >/dev/null 2>&1; PATH="$gt:$PATH"; curl_bearer tok -s http://x >/dev/null )
 grep -q -- '--connect-timeout 10 --max-time 30' "$gt/curl.args" 2>/dev/null && ok "curl_bearer: Kubernetes calls are bounded" || bad "curl_bearer bound: $(cat "$gt/curl.args" 2>&1)"
 rm -rf "$gt"
+
+# without the pipelineruns read permission the run states are off by default: no kube call, no output
+offd="$(mktemp -d)"; echo tok > "$offd/token"; : > "$offd/ca.crt"
+# fresh source with STALL_RUN_STATES unset: the default is off; the sentinel curl_bearer proves whether a kube call is made (a readable SA token is present, so only the gate can stop it)
+offrun() { ( unset STALL_RUN_STATES; [ -n "$1" ] && STALL_RUN_STATES="$1"; source "$repo_root/agents/ci-sweep/ci-sweep.sh"; curl_bearer() { echo called > "$offd/called"; echo 404; }; gh() { echo '[]'; }; SA_DIR="$offd"; stall_runs R '[]' "$(ep 2026-12-22T12:00:00Z)" >/dev/null 2>&1 ); }
+rm -f "$offd/called"; offrun ""; [ ! -e "$offd/called" ] && ok "stall: STALL_RUN_STATES defaults to off: no kube call" || bad "stall run states default"
+rm -f "$offd/called"; offrun on; [ -e "$offd/called" ] && ok "stall: STALL_RUN_STATES=on makes the kube call (control of the gate test)" || bad "stall run states on"
 
 [ "$fail" = 0 ] && echo "all ok" || { echo "FAILED"; exit 1; }
