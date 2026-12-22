@@ -69,6 +69,7 @@ configMapGenerator:
       - pr-open-work.sh
       - self-review-carry.sh
       - pr-thread-replies.sh
+      - scrub-markers.sh
       - pr-review-settled.sh
       - issue-branch.sh
       - empty-fix.sh

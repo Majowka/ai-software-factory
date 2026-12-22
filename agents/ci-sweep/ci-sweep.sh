@@ -151,6 +151,18 @@ refresh_stale_branch() {
 
 refresh_stale_branch_dry() { local d; d="$(gh api "repos/$1/commits/$2" --jq .commit.committer.date 2>/dev/null)" || return 1; [ -n "$d" ] && [[ "$d" > "$3" ]]; }
 
+# cancel_ok_regex REPO: the checks of the repository that may end as `cancelled` (ci-cancel-ok--<owner>--<repo>.txt, one regex per line, the same
+# file as ci-failures.sh / empty_fix_rerun); empty when there is no file or the regex is invalid (an invalid list hides nothing)
+cancel_ok_regex() {
+  local f ok
+  f="${CI_CONFIG_DIR:-/config}/ci-cancel-ok--$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed 's|/|--|').txt"
+  [ -f "$f" ] || return 0
+  ok="$(grep -vE '^[[:space:]]*(#|$)' "$f" | paste -sd'|' -)"
+  [ -n "$ok" ] || return 0
+  if [ "$(jq -en --arg r "$ok" '"x" | test($r)' 2>&1 >/dev/null | wc -l)" -gt 0 ]; then return 0; fi
+  printf '%s' "$ok"
+}
+
 # rerun_pending COMMENTS_JSON SHA: the ci-fix run ended while the CI was still running (comment `<!-- factory:ci-rerun-pending SHA -->`, the failed jobs cannot be
 # re-run until every job ends) and nothing settled it yet (no `<!-- factory:ci-rerun SHA -->`, `ci-rerun-failed`, `ci-rerun-expired` marker of the bot).
 # Prints the creation time of the pending comment (mm#9079, 2026-12-22: the run held its slot for 25 min and asked a person anyway).
@@ -168,7 +180,7 @@ rerun_pending() {
 # A person is asked (comment + ai:needs-human, once; marker ci-rerun-failed / ci-rerun-expired) when the re-run is refused or there is nothing to re-run, or when
 # more than PENDING_MAX_MINUTES passed since the pending comment (whether the CI ended or not).
 rerun_pending_run() {
-  local repo="$1" n="$2" sha="$3" done_="$4" pending_at="$5" base="${6:-}" failed_at="${7:-}" refresh="${8:-false}" done_at="${9:-}" ids id att ok=0 refused=0 age body kind="" cr
+  local repo="$1" n="$2" sha="$3" done_="$4" pending_at="$5" base="${6:-}" failed_at="${7:-}" refresh="${8:-false}" done_at="${9:-}" ids id att cok ok=0 refused=0 age body kind="" cr
   local max="${PENDING_MAX_MINUTES:-120}" end_ts
   # CI that ended: the limit is measured to the end of the CI (a sweep tick a little later must not turn a re-run in time into "did not end"); CI still running: to now
   end_ts="$(date +%s)"; [ "$done_" = 1 ] && [ -n "$done_at" ] && end_ts="$(date -d "$done_at" +%s)"
@@ -176,7 +188,9 @@ rerun_pending_run() {
   # CI ended and nothing failed any more (re-run by hand and green): settled, no comment, no label, whatever the age
   if [ "$done_" = 1 ]; then
     cr="$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null)" || return 0
-    jq -e 'select(.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled", "action_required"))' <<<"$cr" >/dev/null 2>&1 || return 0
+    # an allowlisted cancelled check (ci-cancel-ok) is not a failure: only that left = settled, like green
+    cok="$(cancel_ok_regex "$repo")"
+    jq -e --arg ok "$cok" 'select((.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled", "action_required")) and ((.conclusion == "cancelled" and $ok != "" and (.name // "" | test($ok))) | not))' <<<"$cr" >/dev/null 2>&1 || return 0
   fi
   if [ "$age" -ge $(( max * 60 )) ]; then
     kind=ci-rerun-expired
@@ -189,8 +203,9 @@ rerun_pending_run() {
         log "$repo#$n: the base branch moved after the red CI of ${sha:0:7}: branch updated instead of the pending re-run"; return 0
       fi
     fi
+    # cancelled counts too (a cancelled-only report was handed over by ci-fix, asf#780), except the checks the repository lists in ci-cancel-ok--<repo>.txt (cok, above)
     ids="$(printf '%s\n' "$cr" \
-      | jq -r 'select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure"))) | .details_url' 2>/dev/null \
+      | jq -r --arg ok "$cok" 'select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled")) and ((.conclusion == "cancelled" and $ok != "" and (.name // "" | test($ok))) | not)) | .details_url' 2>/dev/null \
       | grep -oE '/actions/runs/[0-9]+' | cut -d/ -f4 | sort -u)"
     for id in $ids; do
       if [ "$DRY_RUN" = true ]; then ok=1; continue; fi

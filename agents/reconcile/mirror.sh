@@ -203,6 +203,9 @@ mirror_want() {
       # every later verify run renews or removes it): the label stays until a green verification or a decision of a person, whatever
       # outcome a later review or skipped run left (mm: needs-human was lost in 10 of 14 red runs). A person turning auto-merge on decides (above).
       elif $f.pr != null and $f.pr.state == "open" and ($f.pr.verify_red // false) then out("ai:needs-human"; (if ($f.pr.verify_red_self_review // false) then "self-review: otwarty bloker (build zielony)" else "weryfikacja fabryki czerwona" end))
+      # The ci-sweep gave up on this head (the re-run was refused, nothing could be re-run, or the CI did not end in 2 h) and asked a person: keep ai:needs-human
+      elif ($f.sweep_terminal // "") == "failed" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; "CI: ponowne uruchomienie nie powiodło się")
+      elif ($f.sweep_terminal // "") == "expired" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; "CI nie zakończyło się w 2 h")
       # A person turned auto-merge on: decided. Otherwise a run that left the task to a person (CI, bloker recenzji,
       # konflikt, budżet) or a gate check waiting for one (Maintainer Gate) on the open pull request
       # The independent review found no blocker and the factory keeps auto-merge off for the repository (review-publish, gate optin):
@@ -214,6 +217,8 @@ mirror_want() {
       elif ($o.needs_human // "") != "" then out("ai:needs-human"; $o.needs_human)
       elif ($f.gate // "") != "" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; $f.gate)
       elif ($f.conflict // "") == "human" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; "konflikt")
+      # The comments could not be read: no opinion (the label stays), the sweep may have asked a person
+      elif ($f.sweep_terminal // "") == "unknown" and $f.pr != null and $f.pr.state == "open" then empty
       # A fix that changed nothing re-ran the failed CI jobs (infrastructure, flaky): not ai:review, the CI result is not known yet. Held 30 min
       # (a re-run is a few minutes to ~20); then ai:review as for any open PR. A second red CI on the same head is the next `@ai fix`: needs-human.
       elif ($o.ci_rerun // false) and (($o.done // "") | fromdateiso8601? // 0) > ($f.now - 1800) and $f.pr != null and $f.pr.state == "open" then out("ai:working"; "CI uruchomione ponownie")
@@ -282,6 +287,31 @@ mirror_review() {
   esac
   jq -r --arg sha "$sha" '[group_by(.user)[] | last | select(.sha == $sha) | .state]
     | if index("CHANGES_REQUESTED") then "changes" elif index("APPROVED") then "approved" else "" end' "$base.json" 2>/dev/null || echo unknown
+}
+
+# mirror_sweep_terminal REPO NUMBER HEAD_SHA: the ci-sweep gave up on this head and asked a person: a bot comment `<!-- factory:ci-rerun-failed SHA -->` or
+# `<!-- factory:ci-rerun-expired SHA -->` (ci-sweep.sh rerun_pending_run, asf#794). Prints "failed", "expired", empty (none) or "unknown" (GitHub could not
+# be read: no opinion). Without it the mirror put the label back to ai:working / ai:review and undid the sweep's ai:needs-human. Conditional request.
+mirror_sweep_terminal() {
+  local repo="$1" n="$2" sha="$3" code page=1 all="[]" cnt
+  [ -n "$sha" ] || return 0
+  # The comments come oldest first (no sort parameter): all pages are read (a marker can be comment 101 or later). A page that cannot
+  # be read is "unknown", never "no marker".
+  while [ "$page" -le 10 ]; do
+    code="$(gapi_get "repos/${repo}/issues/${n}/comments?per_page=100&page=${page}" "" "$STATE/tm.json" "$STATE/tm.headers")"
+    case "$code" in
+      200) ;;
+      403|429) backoff "$STATE/tm.headers" "$STATE/tm.json" || true; echo unknown; return 0 ;;
+      404) echo unknown; return 0 ;;
+      *) echo unknown; return 0 ;;
+    esac
+    all="$(jq -c --slurpfile n "$STATE/tm.json" '. + [$n[0][]? | select(.user.type == "Bot") | .body // "" | match("<!-- factory:(ci-rerun-failed|ci-rerun-expired) ([0-9a-f]{7,40}) -->") | {kind: .captures[0].string, sha: .captures[1].string}]' <<<"$all" 2>/dev/null)" || { echo unknown; return 0; }
+    cnt="$(jq 'length' "$STATE/tm.json" 2>/dev/null || echo 0)"
+    [ "$cnt" -ge 100 ] || { page=0; break; }
+    page=$((page + 1))
+  done
+  [ "$page" -eq 0 ] || { echo unknown; return 0; }
+  jq -r --arg sha "$sha" '[.[] | select(.sha == $sha) | .kind] | if index("ci-rerun-failed") then "failed" elif index("ci-rerun-expired") then "expired" else "" end' <<<"$all" 2>/dev/null || echo unknown
 }
 
 # mirror_ci_red REPO HEAD_SHA: "red" when a check run of the head commit (the latest of each name, all pages) ended as failure / timed out
@@ -648,6 +678,11 @@ mirror_tick() {
        && [ "$(date -d "$(jq -r '.outcome.done // empty' <<<"$line")" +%s 2>/dev/null || echo "$now")" -le $((now - 1800)) ]; then
       ci_red="$(mirror_ci_red "$repo" "$(jq -r '.head_sha // empty' <<<"$pr_json")")"
     fi
+    sweep_terminal=""
+    if [ "$pr_json" != null ] && [ "$(jq -r '.state' <<<"$pr_json")" = open ]; then
+      pk="$(jq -r '.key // empty' <<<"$pr_json")"; pk="${pk:-$task}"
+      sweep_terminal="$(mirror_sweep_terminal "${pk%#*}" "${pk##*#}" "$(jq -r '.head_sha // empty' <<<"$pr_json")")"
+    fi
     # A conflict of the factory's open pull request with its base (conflict.sh); none while a gate waits for a person
     conflict=""
     if [ "$pr_json" != null ] && [ -z "$gate" ] && [ "$(jq -r '"\(.state) \(.mergeable_state)"' <<<"$pr_json")" = "open dirty" ]; then
@@ -659,10 +694,10 @@ mirror_tick() {
       pr="$(jq -r '.key // empty' <<<"$pr_json")"; pr="${pr:-$task}"
       review="$(mirror_review "${pr%#*}" "${pr##*#}" "$(jq -r '.head_sha // empty' <<<"$pr_json")")"
     fi
-    facts="$(jq -cn --slurpfile i "$issue_json" --argjson p "$pr_json" --argjson t "$line" --argjson q "${quota:-0}" --argjson now "$now" --arg gate "$gate" --arg conflict "$conflict" --arg ci_red "$ci_red" --arg review "$review" \
+    facts="$(jq -cn --slurpfile i "$issue_json" --argjson p "$pr_json" --argjson t "$line" --argjson q "${quota:-0}" --argjson now "$now" --arg gate "$gate" --arg conflict "$conflict" --arg ci_red "$ci_red" --arg review "$review" --arg sweep_terminal "$sweep_terminal" \
       '{issue: ($i[0] + (if $i[0].is_pr then {merged: ($p.merged // false)} else {} end)),
         pr: $p, active: $t.active, pending: $t.pending, slot_wait: ($t.slot_wait // false), quota_until: ([$q, ($t.not_before // 0)] | max), now: $now, outcome: $t.outcome,
-        human: (if $t.human_done then null else $t.human end), accepted: ($t.accepted // ""), gate: $gate, conflict: $conflict, ci_red: $ci_red, review: $review}')"
+        human: (if $t.human_done then null else $t.human end), accepted: ($t.accepted // ""), gate: $gate, conflict: $conflict, ci_red: $ci_red, review: $review, sweep_terminal: $sweep_terminal}')"
     want="$(mirror_want "$facts")"
     [ -n "$want" ] || continue
     label="${want%%$'\t'*}"; reason="${want#*$'\t'}"

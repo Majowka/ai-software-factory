@@ -414,6 +414,8 @@ spec:
                   plan_spec_floor
                 fi
               fi
+              # Agent text posted under the factory identity carries no control marker (scrub-markers.sh): the plan and the questions
+              bash /config/scrub-markers.sh /workspace/out/plan.md || true; bash /config/scrub-markers.sh /workspace/out/questions.md || true
               # plan.json (see plan-spec.sh): validated and recorded by record-run; the plan gate reads its size
               plan_json_check || true
               # Plan gate (PLAN_GATE, plan-spec.sh): a size L plan waits for @ai go (enforce) or is only logged (observe)
@@ -591,7 +593,7 @@ spec:
               fi
 
               # Only sources: never commit build output (target/ is tracked in this repo) or the agent summary
-              if [ -f .agent-summary.md ]; then mv .agent-summary.md /workspace/out/summary.md; fi
+              if [ -f .agent-summary.md ]; then mv .agent-summary.md /workspace/out/summary.md; bash /config/scrub-markers.sh /workspace/out/summary.md || true; fi
 
     - name: verify
       runAfter:
@@ -745,12 +747,13 @@ spec:
               DRAFT_FLAG=""
               if [ -f /workspace/out/verify-failed ]; then DRAFT_FLAG="--draft"; fi
               # A fix round of verify refreshed the description (out/pr-description.md): it replaces the implement summary
-              if [ -s /workspace/out/pr-description.md ]; then cp /workspace/out/pr-description.md /workspace/out/summary.md; fi
+              if [ -s /workspace/out/pr-description.md ]; then cp /workspace/out/pr-description.md /workspace/out/summary.md; bash /config/scrub-markers.sh /workspace/out/summary.md || true; fi
               rm -f .agent-pr-description.md
               # The PR description is built from the agent's own summary, so read it before the verify note is put in front
               cp /workspace/out/summary.md /workspace/out/summary.agent.md 2>/dev/null || true
               # Result of the verify step goes in front of the reply
               if [ -s /workspace/out/verify-note.md ]; then
+                bash /config/scrub-markers.sh /workspace/out/verify-note.md || true   # holds the agent-written regression command
                 { cat /workspace/out/verify-note.md; echo; cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.full.md
                 mv /workspace/out/summary.full.md /workspace/out/summary.md
               fi
