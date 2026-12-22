@@ -19,6 +19,9 @@ sed 's|^- src/b.ts|- src/b.ts src/c.ts src/d.ts src/e.ts src/f.ts src/g.ts|' "$t
 if plan_spec_body "$t/many.txt"; then fail "more than 6 files"; fi
 awk '{print} /^## Files/ {for (i = 1; i <= 8; i++) printf "- frontend/public/locales/x%d/a.json\n- frontend/src/x%d.test.ts\n", i, i}' "$t/issue.txt" > "$t/l10n.txt"
 plan_spec_body "$t/l10n.txt" || fail "tests and translations counted against the file limit"
+# the headings of real issue bodies (mesh-manager, 2026-12-22)
+printf '## What\nx\n## Files to Modify\n- src/a.tsx\n## Implementation Steps\n1. do\n## Acceptance Criteria\nok\n' > "$t/real.txt"
+plan_spec_body "$t/real.txt" || fail "Implementation Steps / Acceptance Criteria not detected"
 echo "plan-spec-body-test: detection ok"
 
 plan_spec_escalate || fail "no plan must escalate"

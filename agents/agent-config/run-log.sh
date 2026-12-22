@@ -120,6 +120,7 @@ run_log_entry() {
           elif ([$items[] | select(ptask == "authorize") | .status.conditions[0].status] == ["False"]) and ($evicted or $oomk or $podstart | not) then "unauthorized"
           else "failed" end),
         reason: $c.reason,
+        no_push: (if ($sum.no_push // "" | IN("no_change", "factory_config", "fetch_failed", "conflict", "moved", "push_failed")) then $sum.no_push else null end),
         no_change_class: (if ($sum.no_change_class // "" | test("^[a-z0-9][a-z0-9-]{0,39}$")) then $sum.no_change_class else null end),
         skip_reason: (if $sum.skipped then ($sum.skip_reason // "" | if test("^[a-z0-9][a-z0-9-]{0,39}$") then . else null end) else null end),
         tasks: ([$items[] | select(ptask != "record-run")

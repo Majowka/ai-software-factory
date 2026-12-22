@@ -225,6 +225,10 @@ jq '(.items[] | select(.metadata.name == "t2") | .status.results[0].value) |= (f
 jq '(.items[] | select(.metadata.name == "t2") | .status.results[0].value) |= (fromjson | .no_change_class = "unrelated" | tojson)' "$w/f8.json" > "$w/nc1.json"
 [ "$(fl run nc1 '.no_change_class')" = '"unrelated"' ] || fail "no_change_class: $(fl run nc1 .no_change_class)"
 [ "$(fl run f8 '.no_change_class')" = null ] || fail "no_change_class on a run without one"
+jq '(.items[] | select(.metadata.name == "t2") | .status.results[0].value) |= (fromjson | .no_push = "conflict" | tojson)' "$w/f8.json" > "$w/np1.json"
+[ "$(fl run np1 '.no_push')" = '"conflict"' ] || fail "no_push: $(fl run np1 .no_push)"
+jq '(.items[] | select(.metadata.name == "t2") | .status.results[0].value) |= (fromjson | .no_push = "free text" | tojson)' "$w/f8.json" > "$w/np2.json"
+[ "$(fl run np2 '.no_push')" = null ] || fail "no_push outside the closed set"
 
 # origin: label ai-factory/origin or param origin, allowlisted; absent otherwise
 jq '.metadata.labels["ai-factory/origin"] = "standing:flaky"' "$w/run.json" > "$w/o1.json"

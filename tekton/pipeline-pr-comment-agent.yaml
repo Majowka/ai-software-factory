@@ -1154,7 +1154,7 @@ spec:
                     { printf ':warning: **Not pushed.** This change touches the factory configuration (`.factory/`) and GitHub did not confirm that auto-merge of this pull request is off, so the factory did not push it. Turn auto-merge off and comment again.\n\n'
                       cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.np.md
                     mv /workspace/out/summary.np.md /workspace/out/summary.md
-                    NO_PUSH=1
+                    NO_PUSH=1; NP_WHY=factory_config
                   fi
                 fi
                 # A plain push: when someone pushed to the branch during the run it is rejected as non-fast-forward.
@@ -1167,19 +1167,19 @@ spec:
                   # A conflict is not resolved here: the merge is aborted and the reply says so.
                   PUSH_OK=1; MOVED_NOTE=""
                   for _try in 1 2 3; do
-                    if ! git fetch --no-tags origin "refs/heads/${BRANCH}"; then PUSH_OK=0; MOVED_NOTE="the new head of the branch could not be fetched"; break; fi
+                    if ! git fetch --no-tags origin "refs/heads/${BRANCH}"; then PUSH_OK=0; NP_WHY=fetch_failed; MOVED_NOTE="the new head of the branch could not be fetched"; break; fi
                     if git merge-base --is-ancestor FETCH_HEAD HEAD; then :; else
                       if ! git merge --no-edit -m "chore: merge ${BRANCH} (new commits during the run) into the fix" FETCH_HEAD >/dev/null 2>&1; then
                         git merge --abort >/dev/null 2>&1 || git reset --hard HEAD >/dev/null 2>&1 || true
-                        PUSH_OK=0; MOVED_NOTE="the new commits of the branch conflict with the change of this run"; break
+                        PUSH_OK=0; NP_WHY=conflict; MOVED_NOTE="the new commits of the branch conflict with the change of this run"; break
                       fi
                     fi
                     if PUSH_OUT="$(git push origin "HEAD:refs/heads/${BRANCH}" 2>&1)"; then PUSH_OK=1; MOVED_NOTE="the branch moved during the run; its new commits were merged into the fix before the push (attempt ${_try}); verify ran before that merge and was not repeated on the merged result"; break; fi
                     PUSH_OK=0
                     if grep -qiE 'non-fast-forward|fetch first|stale info|rejected' <<<"$PUSH_OUT" && ! grep -qiE 'protected branch|hook declined|permission|denied|403|authentication' <<<"$PUSH_OUT"; then
-                      MOVED_NOTE="the branch kept moving (3 pushes rejected)"
+                      NP_WHY=moved; MOVED_NOTE="the branch kept moving (3 pushes rejected)"
                     else
-                      MOVED_NOTE="the push failed for another reason: $(printf '%s' "$PUSH_OUT" | tail -n1 | cut -c1-200)"; break
+                      NP_WHY=push_failed; MOVED_NOTE="the push failed for another reason: $(printf '%s' "$PUSH_OUT" | tail -n1 | cut -c1-200)"; break
                     fi
                   done
                   [ "$PUSH_OK" = 1 ]
@@ -1198,6 +1198,11 @@ spec:
                     cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.np.md
                   mv /workspace/out/summary.np.md /workspace/out/summary.md
                 fi
+              fi
+
+              # Why nothing was pushed (run log: no_push), a closed set; never text. No change = the agent left the tree as it was.
+              if [ "${PUSHED:-0}" != 1 ]; then
+                mkdir -p /workspace/out && echo "${NP_WHY:-no_change}" > /workspace/out/no-push-reason || true
               fi
 
               # Auto-merge enabled when the PR was opened must not merge a fix round whose self-review still has remarks
