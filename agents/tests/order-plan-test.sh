@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Table test of order_plan in tekton/deployment-run-dispatcher.yaml: the start order of waiting runs by priority
-# (0 aged run of any kind in plan order, 2 pull request run, 3 new claim, 4 automatic review), the plan order inside one.
+# (0 aged run that is no automatic review, 1 pull request run, 2 aged automatic review, 3 new claim, 4 automatic review), the plan order inside one.
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 fn="$(awk '/^            order_plan\(\) \{/,/^            \}/' "$repo_root/tekton/deployment-run-dispatcher.yaml" | sed 's/^            //')"
@@ -17,8 +17,8 @@ got="$(printf '%s\n' \
   'pr-comment-agent-run-p3 o/r#7 -' \
   'issue-agent-run-n3 o/r#8 -' \
   | order_plan | awk '{print $1}' | tr '\n' ' ')"
-# aged runs of any kind are one tier in plan order (oldest first): a flow of pr-* runs and reviews cannot starve an older issue run
-want='issue-comment-agent-run-n2 pr-review-agent-run-a2 pr-comment-agent-run-p2 pr-comment-agent-run-p1 pr-comment-agent-run-p3 issue-agent-run-n1 issue-agent-run-n3 pr-review-agent-run-a1 '
+# repairs of pull requests first, then an aged review, then new claims, then the other reviews; an aged run (6 h) still goes first, oldest first
+want='issue-comment-agent-run-n2 pr-comment-agent-run-p2 pr-comment-agent-run-p1 pr-comment-agent-run-p3 pr-review-agent-run-a2 issue-agent-run-n1 issue-agent-run-n3 pr-review-agent-run-a1 '
 [ "$got" = "$want" ] || fail "order: got '$got', want '$want'"
 [ -z "$(printf '' | order_plan)" ] || fail "empty plan"
 echo "order-plan ok"
