@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Test of the CI wait of automatic reviews: review_ci_state / review_ci_required (agents/reconcile/review-ci.sh) and the start rule
+# in tekton/deployment-run-dispatcher.yaml (switch REVIEW_WAIT_CI, REVIEW_CI_WAIT_SECONDS). Needs jq.
+set -uo pipefail
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
+fail=0
+ok() { echo "ok: $*"; }
+bad() { echo "FAIL: $*" >&2; fail=1; }
+STATE="$w/state"; mkdir -p "$STATE"
+# GitHub stub: $w/runs.json (check-runs) and $w/status.json (combined status) of the commit; $w/code overrides the HTTP code
+gapi_get() { # PATH ETAG OUT HEADERS
+  : > "$4"; local c; c="$(cat "$w/code" 2>/dev/null || echo 200)"
+  case "$1" in
+    */check-runs*) cp "$w/runs.json" "$3" ;;
+    */status*) cp "$w/status.json" "$3" ;;
+  esac
+  echo "$c"
+}
+backoff() { return 0; }
+source "$repo_root/agents/reconcile/review-ci.sh"
+state() { review_ci_state "$1" abc123456789; }
+cr() { jq -cn --arg n "$1" --arg s "$2" --arg c "$3" '{name: $n, status: $s, conclusion: (if $c == "" then null else $c end), started_at: "2026-12-22T12:00:00Z"}'; }
+mk() { jq -s '{check_runs: .}' > "$w/runs.json"; echo "${1:-{\"statuses\":[]\}}" > "$w/status.json"; }
+
+export REVIEW_REQUIRED_CHECKS="o/req:CI%20/%20Backend o/req:Quality%20Gates"
+req="$(review_ci_required o/req | paste -sd'|')"
+[ "$req" = "CI / Backend|Quality Gates" ] && ok "required checks decoded" || bad "required: $req"
+[ -z "$(review_ci_required o/other)" ] && ok "no required checks for another repository" || bad "required other"
+
+{ cr "CI / Backend" completed success; cr "Quality Gates" completed success; cr "Unrelated" in_progress ""; } | mk
+[ "$(state o/req)" = ok ] && ok "required checks green, an unrelated one still running: ok" || bad "req green: $(state o/req)"
+{ cr "CI / Backend" in_progress ""; cr "Quality Gates" completed success; } | mk
+[ "$(state o/req)" = wait ] && ok "a required check running: wait" || bad "req running"
+{ cr "CI / Backend" completed failure; cr "Quality Gates" completed success; } | mk
+[ "$(state o/req)" = wait ] && ok "a required check red: wait (the ci-fix pushes a new commit)" || bad "req red"
+{ cr "CI / Backend" completed success; } | mk
+[ "$(state o/req)" = wait ] && ok "a required check not started yet: wait" || bad "req missing"
+{ :; } | mk
+[ "$(state o/req)" = none ] && ok "no check and no status at all: none" || bad "req none: $(state o/req)"
+{ cr "build" completed success; cr "lint" completed neutral; } | mk
+[ "$(state o/free)" = ok ] && ok "no required list: all checks finished: ok" || bad "free green"
+{ cr "build" completed success; cr "lint" queued ""; } | mk
+[ "$(state o/free)" = wait ] && ok "no required list: one check queued: wait" || bad "free queued"
+{ cr "build" completed success; } | mk '{"statuses":[{"state":"pending","context":"factory/pin-matrix"}]}'
+[ "$(state o/free)" = wait ] && ok "a pending commit status: wait" || bad "status pending"
+{ :; } | mk '{"statuses":[{"state":"success","context":"ci"}]}'
+[ "$(state o/free)" = ok ] && ok "only a green status: ok" || bad "status green"
+{ :; } | mk
+[ "$(state o/free)" = none ] && ok "repository without CI: none (the tick releases it after REVIEW_CI_NONE_SECONDS)" || bad "free none"
+echo 403 > "$w/code"; { :; } | mk
+[ "$(state o/free)" = unknown ] && ok "GitHub not readable: unknown (not green)" || bad "unknown"
+rm -f "$w/code"
+
+# Start rule of the dispatcher: the select line of the plan
+d="$repo_root/tekton/deployment-run-dispatcher.yaml"
+line='select($ciwait != "on" or .review == null or (.auto | not) or .ci_ok or ($now - (.created | fromdateiso8601)) >= $cicap)'
+grep -qF "$line" "$d" && ok "dispatcher: start rule present" || bad "dispatcher rule missing"
+grep -q 'ci_ok: ((.metadata.annotations\["ai-factory/ci-state"\] // "") == "ok")' "$d" && ok "dispatcher: ci_ok read from the annotation" || bad "ci_ok field"
+grep -q -- '--arg ciwait "${REVIEW_WAIT_CI:-off}" --argjson cicap "${REVIEW_CI_WAIT_SECONDS:-1800}"' "$d" && ok "dispatcher: switch and cap passed to jq" || bad "args"
+now=1797940000
+in='[{"name":"auto-wait","review":"o/r#1","auto":true,"created":"2026-12-22T12:00:00Z"},
+{"name":"auto-ok","review":"o/r#2","auto":true,"ci_ok":true,"created":"2026-12-22T12:00:00Z"},
+{"name":"manual","review":"o/r#3","auto":false,"created":"2026-12-22T12:00:00Z"},
+{"name":"impl","review":null,"auto":false,"created":"2026-12-22T12:00:00Z"},
+{"name":"auto-old","review":"o/r#4","auto":true,"created":"2026-12-22T11:00:00Z"}]'
+t="2026-12-22T12:05:00Z"; now="$(date -u -d "$t" +%s)"
+sel="[.[] | $line | .name]"
+got="$(jq -c --arg ciwait on --argjson cicap 1800 --argjson now "$now" "$sel" <<<"$in")"
+[ "$got" = '["auto-ok","manual","impl","auto-old"]' ] && ok "on: green, manual, non-review and an over-cap review start; a fresh unmarked auto review waits" || bad "on: $got"
+got="$(jq -c --arg ciwait off --argjson cicap 1800 --argjson now "$now" "$sel" <<<"$in")"
+[ "$got" = '["auto-wait","auto-ok","manual","impl","auto-old"]' ] && ok "off: everything starts as before" || bad "off: $got"
+# review_ci_tick: marks the waiting automatic runs whose CI is finished; leaves manual runs, marked runs and runs with running CI
+ns=ai-factory; token=x; gh_token() { return 0; }
+cat > "$w/page.json" <<'JSON'
+{"metadata":{},"items":[
+ {"metadata":{"name":"pr-review-agent-auto-5-aaaaaaaaaaaa","creationTimestamp":"2026-12-22T12:00:00Z","annotations":{}},"spec":{"status":"PipelineRunPending","pipelineRef":{"name":"pr-review-agent"},"params":[{"name":"mode","value":"auto"},{"name":"repo-full-name","value":"o/green"}]}},
+ {"metadata":{"name":"pr-review-agent-obs-1-6-bbbbbbbbbbbb","creationTimestamp":"2026-12-22T12:00:00Z","annotations":{}},"spec":{"status":"PipelineRunPending","pipelineRef":{"name":"pr-review-agent"},"params":[{"name":"mode","value":"observe"},{"name":"repo-full-name","value":"o/running"}]}},
+ {"metadata":{"name":"pr-review-agent-777","creationTimestamp":"2026-12-22T12:00:00Z","annotations":{}},"spec":{"status":"PipelineRunPending","pipelineRef":{"name":"pr-review-agent"},"params":[{"name":"mode","value":"comment"},{"name":"repo-full-name","value":"o/green"}]}},
+ {"metadata":{"name":"pr-review-agent-auto-7-cccccccccccc","creationTimestamp":"2026-12-22T12:00:00Z","annotations":{"ai-factory/ci-state":"ok"}},"spec":{"status":"PipelineRunPending","pipelineRef":{"name":"pr-review-agent"},"params":[{"name":"mode","value":"auto"},{"name":"repo-full-name","value":"o/green"}]}}
+]}
+JSON
+: > "$w/patched.txt"
+kapi() { # METHOD PATH OUT [args]
+  case "$1" in GET) cp "$w/page.json" "$3"; echo 200 ;; PATCH) echo "${2##*/}" >> "$w/patched.txt"; echo '{}' > "$3"; echo 200 ;; esac; }
+gapi_get() { : > "$4"; case "$1" in
+  */check-runs*) case "$1" in repos/o/green/*) echo '{"check_runs":[{"name":"b","status":"completed","conclusion":"success","started_at":"2026-12-22T12:00:00Z"}]}' > "$3" ;; *) echo '{"check_runs":[{"name":"b","status":"in_progress","started_at":"2026-12-22T12:00:00Z"}]}' > "$3" ;; esac ;;
+  */status*) echo '{"statuses":[]}' > "$3" ;; esac; echo 200; }
+REVIEW_WAIT_CI=off review_ci_tick
+[ ! -s "$w/patched.txt" ] && ok "tick: switch off marks nothing" || bad "tick off"
+REVIEW_WAIT_CI=on review_ci_tick >/dev/null
+[ "$(cat "$w/patched.txt")" = "pr-review-agent-auto-5-aaaaaaaaaaaa" ] && ok "tick: only the waiting automatic run with finished CI is marked" || bad "tick: $(cat "$w/patched.txt")"
+exit $fail

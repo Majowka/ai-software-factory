@@ -89,6 +89,11 @@ spec:
             # Automatic review runs (pr-review-agent, mode auto or observe): a waiting one starts after this many seconds of quiet
             - name: REVIEW_DEBOUNCE_SECONDS
               value: "60"
+            # Automatic reviews start after the CI of their commit is finished (reconcile container marks the run, review-ci.sh); at the latest after this many seconds
+            - name: REVIEW_WAIT_CI
+              value: "on"
+            - name: REVIEW_CI_WAIT_SECONDS
+              value: "1800"
             # OpenCode Go quota gate: every USAGE_POLL_SECONDS read the free usage endpoint (no model call) and keep the
             # Lease llm-block-opencode (annotation ai-factory/until, ISO time) that agent-run.sh reads before every
             # OpenCode task (its tasks go to Claude Code until then). Without the key the gate is left to agent-run.sh.
@@ -244,6 +249,7 @@ spec:
                   route_free: ((.metadata.annotations["ai-factory/free-egress"] // "false") == "true"),
                   started: ((.status.startTime // "") | fromdateiso8601? // 0),
                   not_before: ((.metadata.annotations["ai-factory/not-before"] // "") | fromdateiso8601? // 0),
+                  ci_ok: ((.metadata.annotations["ai-factory/ci-state"] // "") == "ok"),
                   quota_resume: ((.metadata.labels["ai-factory/failure-class"] // "") == "quota"),
                   quota_n: ((.metadata.labels["ai-factory/resume-quota"] // "0") | tonumber? // 0),
                   key: (if ($p.mode // "") != "observe" and ($p["repo-full-name"] // "") != "" and (($p.issue // $p["pr-number"] // "") != "")
@@ -481,7 +487,7 @@ spec:
               llm_yield=""; [ "$llm_cap" != 0 ] || llm_yield="$llm_why"
               jq -rs --slurpfile closed /tmp/closed.json --arg mode "$lmode" --arg rvmode "$rvmode" --arg yield "$llm_yield" --argjson freeonly "$free_only" --arg freerepos " ${free_repos,,} " --arg planskip "$plan_skip" \
                 --argjson now "$(date +%s)" --argjson deb "${REVIEW_DEBOUNCE_SECONDS:-0}" --argjson aged "${REVIEW_AGED_SECONDS:-600}" \
-                --argjson agedrun "${RUN_AGED_SECONDS:-300}" --argjson qgap "${RESUME_QUOTA_MIN_GAP:-300}" --arg canary "${CANARY_REPO:-Majowka/factory-canary}" --argjson engok "$([ "${llm_known:-0}" = 1 ] && [ "${llm_cap:-}" != 0 ] && echo 1 || echo 0)" '
+                --argjson agedrun "${RUN_AGED_SECONDS:-300}" --argjson qgap "${RESUME_QUOTA_MIN_GAP:-300}" --arg canary "${CANARY_REPO:-Majowka/factory-canary}" --arg ciwait "${REVIEW_WAIT_CI:-off}" --argjson cicap "${REVIEW_CI_WAIT_SECONDS:-1800}" --argjson engok "$([ "${llm_known:-0}" = 1 ] && [ "${llm_cap:-}" != 0 ] && echo 1 || echo 0)" '
                 # " aged" (keep it the last field of the plan line): a run that waited RUN_AGED_SECONDS (a push review: REVIEW_AGED_SECONDS), and
                 # every run of the canary repository, starts before the rest, so a steady flow of pull request runs cannot starve it
                 def aged: .repo == $canary or (($now - (.created | fromdateiso8601)) >= (if .review != null and .low then $aged else $agedrun end));
@@ -506,6 +512,9 @@ spec:
                         and ((" \(.repo | ascii_downcase) " as $rp | $freerepos | contains($rp)) or .route_free))
                       or (($planskip == "on") and (.pipe == "issue-agent" or .pipe == "issue-comment-agent")
                         and (" \(.repo | ascii_downcase) " as $rp | $freerepos | contains($rp))))))
+                    # An automatic review (mode auto / observe) waits for the finished CI of its commit (reconcile review-ci.sh marks it ai-factory/ci-state=ok),
+                    # at most REVIEW_CI_WAIT_SECONDS; `@ai review` of a person is not gated. Switch REVIEW_WAIT_CI=off: as before.
+                    | select($ciwait != "on" or .review == null or (.auto | not) or .ci_ok or ($now - (.created | fromdateiso8601)) >= $cicap)
                     | select($rvmode != "enforce" or (.review != null and .auto | not) or ($yield == "" and ((.low | not) or ($now - (.created | fromdateiso8601)) >= $deb)))
                     | select(.key == null or ($closed[0][.key] // "") == "" or ($closed[0][.key] != "unknown" and .requested > $closed[0][.key]))] | sort_by([($rvmode == "enforce" and .review != null and .low and (($now - (.created | fromdateiso8601)) < $aged)), .created, .name])
                 | reduce .[] as $r ({seen: {}, busy: $busy, out: []};
@@ -753,6 +762,8 @@ spec:
           env:
             - name: RECONCILE_SECONDS
               value: "60"
+            - name: REVIEW_WAIT_CI
+              value: "on"
             - name: CLOSED_FILE
               value: /shared/closed-tasks.txt
             - name: TASK_OF_FILE
