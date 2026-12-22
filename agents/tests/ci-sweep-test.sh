@@ -434,6 +434,10 @@ grep -q -- '--connect-timeout 10 --max-time 30' "$gt/curl.args" 2>/dev/null && o
 rm -rf "$gt"
 
 # without the pipelineruns read permission the run states are off by default: no kube call, no output
-offd="$(mktemp -d)"; ( STALL_RUN_STATES=off; curl_bearer() { echo called > "$offd/called"; return 1; }; SA_DIR=/nonexistent; out="$(stall_runs R '[]' "$(ep 2026-12-22T12:00:00Z)")"; [ -z "$out" ] && [ ! -e "$offd/called" ] ) && ok "stall: STALL_RUN_STATES=off skips the run states without a kube call" || bad "stall run states off"
+offd="$(mktemp -d)"; echo tok > "$offd/token"; : > "$offd/ca.crt"
+# fresh source with STALL_RUN_STATES unset: the default is off; the sentinel curl_bearer proves whether a kube call is made (a readable SA token is present, so only the gate can stop it)
+offrun() { ( unset STALL_RUN_STATES; [ -n "$1" ] && STALL_RUN_STATES="$1"; source "$repo_root/agents/ci-sweep/ci-sweep.sh"; curl_bearer() { echo called > "$offd/called"; echo 404; }; gh() { echo '[]'; }; SA_DIR="$offd"; stall_runs R '[]' "$(ep 2026-12-22T12:00:00Z)" >/dev/null 2>&1 ); }
+rm -f "$offd/called"; offrun ""; [ ! -e "$offd/called" ] && ok "stall: STALL_RUN_STATES defaults to off: no kube call" || bad "stall run states default"
+rm -f "$offd/called"; offrun on; [ -e "$offd/called" ] && ok "stall: STALL_RUN_STATES=on makes the kube call (control of the gate test)" || bad "stall run states on"
 
 [ "$fail" = 0 ] && echo "all ok" || { echo "FAILED"; exit 1; }
