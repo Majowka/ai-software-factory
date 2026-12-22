@@ -419,6 +419,7 @@ unset -f gh; rm -rf "$cr_ok"
 # the heartbeat: one line, one counter per state
 : > "$STALL_OUT"; stall_emit red-unanswered R 1 abc 2026-12-22T10:00:00Z "$(ep 2026-12-22T10:45:00Z)" d >/dev/null; stall_emit red-unanswered R 2 abc 2026-12-22T10:00:00Z "$(ep 2026-12-22T10:45:00Z)" d >/dev/null
 tick="$(stall_tick)"
+[ "$(jq -r .run_states <<<"${tick#factory.stall.tick }")" = on ] && ok "stall: the heartbeat says whether the run states were scanned (run_states)" || bad "stall tick run_states: $tick"
 [ "$(jq -r '.counts["red-unanswered"]' <<<"${tick#factory.stall.tick }")" = 2 ] && [ "$(jq -r '.counts["working-no-run"]' <<<"${tick#factory.stall.tick }")" = 0 ] && ok "stall: tick line counts every state (0 included)" || bad "stall tick: $tick"
 
 # gh_to: a real gh binary runs under timeout 60 (a fake timeout in PATH records the limit); a timed-out call (exit 124) fails the call, which the callers treat as "skip"

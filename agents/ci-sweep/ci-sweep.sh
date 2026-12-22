@@ -409,7 +409,7 @@ stall_tick() {
   counts="$(jq -cs --arg states "$STALL_STATES" '. as $l | $states | split(" ") | map(. as $s | {key: $s, value: ([$l[] | select(.state == $s)] | length)}) | from_entries' "$STALL_OUT" 2>/dev/null)" \
     || counts="$(jq -cn --arg states "$STALL_STATES" '$states | split(" ") | map({key: ., value: 0}) | from_entries')"
   [ -n "$counts" ] || counts='{}'
-  echo "factory.stall.tick {\"mode\":\"${STALL_DETECT}\",\"counts\":${counts}}"
+  echo "factory.stall.tick {\"mode\":\"${STALL_DETECT}\",\"run_states\":\"${STALL_RUN_STATES}\",\"counts\":${counts}}"
 }
 
 sweep_repo() {
