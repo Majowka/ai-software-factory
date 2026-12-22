@@ -69,6 +69,20 @@ PATH="$w/bin:$PATH" POSTS="$w/posts" CNT="$w/cnt" EMPTY_FIX_RERUN_POLL=0 empty_f
 rm -f "$w/cnt"; rc=0
 PATH="$w/bin:$PATH" POSTS="$w/posts" CNT="$w/cnt" EMPTY_FIX_RERUN_POLL=0 EMPTY_FIX_RERUN_WAIT=0 empty_fix_rerun o/r abc 2>/dev/null || rc=$?
 [ "$rc" = 2 ] && ok "still in progress after the wait: exit 2" || fail "pending rc=$rc"
+# partial: run 111 is re-run, run 333 still runs at the deadline. Without the sweep the re-run made counts (0); with the sweep covering the PR the answer is "still running" (2)
+cat > "$w/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *check-runs*) printf '%s\n' '{"name":"A","conclusion":"failure","app":{"slug":"github-actions"},"details_url":"https://github.com/o/r/actions/runs/111/job/1"}' '{"name":"B","conclusion":"failure","app":{"slug":"github-actions"},"details_url":"https://github.com/o/r/actions/runs/333/job/1"}' ;;
+  *"-X POST"*runs/111/rerun-failed-jobs*) echo "$*" >> "$POSTS" ;;
+  *"-X POST"*rerun-failed-jobs*) echo "Cannot rerun a workflow run that is still in progress (HTTP 403)" >&2; exit 1 ;;
+  *actions/runs/333*) echo in_progress ;;
+esac
+STUB
+rc=0; : > "$w/posts"; PATH="$w/bin:$PATH" POSTS="$w/posts" EMPTY_FIX_RERUN_POLL=0 EMPTY_FIX_RERUN_WAIT=0 empty_fix_rerun o/r abc 2>/dev/null || rc=$?
+[ "$rc" = 0 ] && ok "partial re-run without the sweep: the re-run made counts" || fail "partial without sweep rc=$rc"
+rc=0; : > "$w/posts"; PATH="$w/bin:$PATH" POSTS="$w/posts" EMPTY_FIX_RERUN_POLL=0 EMPTY_FIX_RERUN_WAIT=0 EMPTY_FIX_PARTIAL_PENDING=1 empty_fix_rerun o/r abc 2>/dev/null || rc=$?
+[ "$rc" = 2 ] && grep -q runs/111/ "$w/posts" && ok "partial re-run with the sweep: exit 2, the finished run was re-run once" || fail "partial with sweep rc=$rc"
 # a completed run that refuses the re-run (no Actions access) is not waited for: exit 1
 cat > "$w/bin/gh" <<'STUB'
 #!/usr/bin/env bash

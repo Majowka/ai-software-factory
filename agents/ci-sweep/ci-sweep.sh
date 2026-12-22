@@ -168,7 +168,7 @@ rerun_pending() {
 # A person is asked (comment + ai:needs-human, once; marker ci-rerun-failed / ci-rerun-expired) when the re-run is refused or there is nothing to re-run, or when
 # more than PENDING_MAX_MINUTES passed since the pending comment (whether the CI ended or not).
 rerun_pending_run() {
-  local repo="$1" n="$2" sha="$3" done_="$4" pending_at="$5" base="${6:-}" failed_at="${7:-}" refresh="${8:-false}" done_at="${9:-}" ids id ok=0 refused=0 age body kind="" cr
+  local repo="$1" n="$2" sha="$3" done_="$4" pending_at="$5" base="${6:-}" failed_at="${7:-}" refresh="${8:-false}" done_at="${9:-}" ids id att ok=0 refused=0 age body kind="" cr
   local max="${PENDING_MAX_MINUTES:-120}" end_ts
   # CI that ended: the limit is measured to the end of the CI (a sweep tick a little later must not turn a re-run in time into "did not end"); CI still running: to now
   end_ts="$(date +%s)"; [ "$done_" = 1 ] && [ -n "$done_at" ] && end_ts="$(date -d "$done_at" +%s)"
@@ -194,6 +194,9 @@ rerun_pending_run() {
       | grep -oE '/actions/runs/[0-9]+' | cut -d/ -f4 | sort -u)"
     for id in $ids; do
       if [ "$DRY_RUN" = true ]; then ok=1; continue; fi
+      # a run that already has a second attempt was re-run by the factory (partial re-run before the wait ended): one re-run per case
+      att="$(gh api "repos/${repo}/actions/runs/${id}" --jq '.run_attempt // 1' 2>/dev/null || echo 1)"
+      [ "${att:-1}" -gt 1 ] 2>/dev/null && continue
       gh api -X POST "repos/${repo}/actions/runs/${id}/rerun-failed-jobs" >/dev/null 2>&1 && ok=1 || { refused=1; log "$repo#$n: run ${id} could not be re-run" >&2; }
     done
     # a refused run stays red and the success marker would end the pending check: with any refusal a person is asked

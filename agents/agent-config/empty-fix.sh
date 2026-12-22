@@ -123,6 +123,9 @@ empty_fix_rerun() {
       sleep "$poll"
     done
   done
+  # some runs were re-run but another still ran at the deadline: with EMPTY_FIX_PARTIAL_PENDING=1 (the ci-sweep covers this PR) the answer is "still running" (2),
+  # so the sweep re-runs the rest once the CI ends (it skips the runs that already have a second attempt); otherwise the re-runs made count
+  [ "$n" -gt 0 ] && [ "$pend" = 1 ] && [ "${EMPTY_FIX_PARTIAL_PENDING:-0}" = 1 ] && return 2
   [ "$n" -gt 0 ] && return 0
   [ "$pend" = 1 ] && return 2
   return 1

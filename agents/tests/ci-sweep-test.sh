@@ -95,6 +95,23 @@ gh() {
   esac
   return 0
 }
+# a run that already has a second attempt (re-run by the factory before the wait ended) is not re-run again
+: > "$swp/log"
+gh() { echo "$*" >> "$swp/log"; case "$*" in
+  *check-runs*--jq*) printf '%s\n' '{"app":{"slug":"github-actions"},"status":"completed","conclusion":"failure","details_url":"https://github.com/R/actions/runs/555/job/1"}' '{"app":{"slug":"github-actions"},"status":"completed","conclusion":"failure","details_url":"https://github.com/R/actions/runs/556/job/1"}';;
+  *"actions/runs/555"*--jq*) echo 2;; *"actions/runs/556"*--jq*) echo 1;; esac; return 0; }
+MARKER_RETRY_SLEEP=0
+rerun_pending_run R 9079 $S 1 "$RECENT"
+{ ! grep -q "runs/555/rerun-failed-jobs" "$swp/log" && grep -q "runs/556/rerun-failed-jobs" "$swp/log" && grep -q "factory:ci-rerun $S" "$swp/log"; } && ok "pending re-run: a run with a second attempt is skipped, the rest re-run" || bad "attempt skip: $(cat "$swp/log")"
+: > "$swp/log"
+gh() {
+  echo "$*" >> "$swp/log"
+  case "$*" in
+    *check-runs*--jq*) echo '{"app":{"slug":"github-actions"},"status":"completed","conclusion":"failure","details_url":"https://github.com/R/actions/runs/555/job/1"}';;
+    *rerun-failed-jobs*) [ "${RERUN_RC:-0}" = 0 ] || return 1;;
+  esac
+  return 0
+}
 MARKER_RETRY_SLEEP=0
 rerun_pending_run R 9079 $S 1 "$RECENT"
 grep -q "POST repos/R/actions/runs/555/rerun-failed-jobs" "$swp/log" && grep -q "factory:ci-rerun $S" "$swp/log" && ! grep -q "ai:needs-human" "$swp/log" \
