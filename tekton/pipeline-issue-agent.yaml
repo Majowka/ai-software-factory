@@ -414,6 +414,8 @@ spec:
                   plan_spec_floor
                 fi
               fi
+              # Agent text posted under the factory identity carries no control marker (scrub-markers.sh): the plan and the questions
+              bash /config/scrub-markers.sh /workspace/out/plan.md || true; bash /config/scrub-markers.sh /workspace/out/questions.md || true
               # plan.json (see plan-spec.sh): validated and recorded by record-run; the plan gate reads its size
               plan_json_check || true
               # Plan gate (PLAN_GATE, plan-spec.sh): a size L plan waits for @ai go (enforce) or is only logged (observe)
