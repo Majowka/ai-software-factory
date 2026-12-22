@@ -12,7 +12,7 @@ _gh_is_read() { # 0 when the gh call only reads (safe to repeat after an HTTP 5x
     api)
       shift
       for a in "$@"; do
-        case "$a" in -f|-F|--field|--raw-field|--input|--input=*|--field=*|--raw-field=*|-X*|--method*)
+        case "$a" in -f*|-F*|--field|--raw-field|--input|--input=*|--field=*|--raw-field=*|-X*|--method*)
           case "$a" in -X|--method) ;; -XGET|--method=GET) ;; *) return 1 ;; esac ;;
         esac
         case "$prev" in -X|--method) [ "$a" = GET ] || return 1 ;; esac

@@ -35,7 +35,7 @@ for c in "api x" "api -X GET x" "pr view 7 --json state" "issue list"; do
   [ "$rc" = 0 ] && [ "$out" = ok ] && [ "$(cat "$w/n")" = 3 ] || fail "read '$c' must be repeated on 503: rc=$rc calls=$(cat "$w/n")"
 done
 export GH_MODE=s503down
-for c in "api -X POST x" "api x -f a=b" "api x -F a=b" "api --method PATCH x" "pr comment 7" "pr create" "issue edit 1"; do
+for c in "api -X POST x" "api x -f a=b" "api x -F a=b" "api x -fa=b" "api x -Fbody=x" "api x -f=a=b" "api -XPOST x" "api --method PATCH x" "pr comment 7" "pr create" "issue edit 1"; do
   echo 0 > "$w/n"; gh $c 2>/dev/null; rc=$?
   [ "$rc" = 1 ] && [ "$(cat "$w/n")" = 1 ] || fail "write '$c' must not be repeated on 502: rc=$rc calls=$(cat "$w/n")"
 done
