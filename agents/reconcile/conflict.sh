@@ -7,7 +7,8 @@
 #   2. Refused (a real conflict): one pr-comment-agent run of the task (TriggerTemplate pr-comment) that merges the base
 #      and resolves the conflict, keeping the intent of the branch (its plan.md and pull request), CONFLICT_RUNS_MAX (1)
 #      per task.
-#   3. The next conflict: the task waits for a person (label ai:needs-human, Powód konflikt).
+#   3. The next conflict: the task waits for a person (label ai:needs-human, Powód konflikt), unless the base branch has a commit
+#      the last run did not see: then another run, up to CONFLICT_RUNS_HARD (3) in all (the base moves fast, mm#9226).
 # The merge needs Contents:write, which the narrowed reconcile token does not have (every call answered 403, 2026-11-30).
 # CONFLICT_JIT_TOKEN=1: step 1 uses a just-in-time token minted for that one call (contents + pull requests write on that
 # repository only, fail-closed: never the full token), revoked right after it (DELETE /installation/token). CONFLICT_JIT_PRS
@@ -21,6 +22,24 @@
 # Sourced by reconcile.sh; needs gapi_req, budget_take, tl_write, input_template_run, FACTORY_BOT_LOGIN, STATE.
 
 CONFLICT_RUNS_MAX="${CONFLICT_RUNS_MAX:-1}"
+# A conflict run that worked is followed by a new head (its merge). When the base then moves on and that head conflicts again,
+# the first run did not fail: the task may have up to CONFLICT_RUNS_HARD conflict runs in all, a new one only when the base
+# branch has a commit the last run did not see (the same conflict on the same base still goes to a person; an annotation with
+# no base, from before this or from an unreadable tip, counts as "a base the run did not see"). Annotation:
+# "<head sha> <runs> <merged|run|human|ubfail1> <base sha of the last run>". CONFLICT_RUNS_HARD=1 (or <= CONFLICT_RUNS_MAX)
+# is the old behaviour: one run per task. (mm#9226: second conflict 18 min after the first run ended went to a person.)
+CONFLICT_RUNS_HARD="${CONFLICT_RUNS_HARD:-3}"
+
+# conflict_base_sha REPO BASE: tip of the base branch (empty when unknown)
+conflict_base_sha() {
+  local code
+  code="$(gapi_get "repos/${1}/git/ref/heads/${2}" "" "$STATE/cb.json" "$STATE/cb.headers" 2>/dev/null)" || return 0
+  case "$code" in
+    200) jq -r '.object.sha // empty' "$STATE/cb.json" 2>/dev/null ;;
+    403|429) backoff "$STATE/cb.headers" "$STATE/cb.json" || true ;;
+  esac
+  return 0
+}
 
 # curl_bearer TOKEN [curl args]: curl with the Authorization header read from a 0600 temp file (-H @file), so the token never
 # shows in the process list (argv); the file is removed right after the call. printf is a builtin: no argv either.
@@ -67,7 +86,7 @@ conflict_handle() {
   [ -n "$sha" ] || return 0
   # Only the factory's own pull requests of this repository
   [[ "$ref" =~ ^issue-[0-9]+(-|$) ]] && [ "$(jq -r '.head_repo // ""' <<<"$pj")" = "$repo" ] || return 0
-  read -r _ runs state <<<"$cur"; runs="${runs:-0}"; [[ "$runs" =~ ^[0-9]+$ ]] || runs=0
+  read -r _ runs state lastbase <<<"$cur"; runs="${runs:-0}"; [[ "$runs" =~ ^[0-9]+$ ]] || runs=0; lastbase="${lastbase:-}"
   # This head was handled already
   # (a head whose update-branch call failed once is tried again, see ubfail1 below)
   if [ "${cur%% *}" = "$sha" ] && [ "$state" != ubfail1 ]; then [ "$state" = human ] && echo human; return 0; fi
@@ -80,7 +99,7 @@ conflict_handle() {
   case "$code" in
     202)
       echo "$(date -u +%FT%TZ) conflict: ${pr} merged with ${base} by GitHub (no LLM)" >&2
-      tl_write "$task" '.metadata.annotations["ai-factory/conflict"] = $c' --arg c "$sha $runs merged" >/dev/null 2>&1 || true
+      tl_write "$task" '.metadata.annotations["ai-factory/conflict"] = $c' --arg c "$sha $runs merged $lastbase" >/dev/null 2>&1 || true
       return 0 ;;
     422) ;;
     403) # Not the rate limit (that sets the backoff and the next tick retries): the App may not write this repository or
@@ -93,14 +112,22 @@ conflict_handle() {
     *)
       echo "conflict: update-branch of ${pr} answered HTTP ${code}: $(jq -r '.message // empty' "$STATE/ub.json" 2>/dev/null | head -c 200)" >&2
       if [ "${cur%% *}" != "$sha" ] || [ "$state" != ubfail1 ]; then
-        tl_write "$task" '.metadata.annotations["ai-factory/conflict"] = $c' --arg c "$sha $runs ubfail1" >/dev/null 2>&1 || true
+        tl_write "$task" '.metadata.annotations["ai-factory/conflict"] = $c' --arg c "$sha $runs ubfail1 $lastbase" >/dev/null 2>&1 || true
         return 0
       fi
       echo "$(date -u +%FT%TZ) conflict: update-branch of ${pr} failed twice on this head: handled like a real conflict" >&2 ;;
   esac
-  if [ "$runs" -ge "$CONFLICT_RUNS_MAX" ]; then
+  # The next conflict on a new head, with a base commit the last run did not see: another run, up to CONFLICT_RUNS_HARD in all
+  local again=0 nowbase=""
+  if [ "$runs" -ge "$CONFLICT_RUNS_MAX" ] && [ "$runs" -lt "$CONFLICT_RUNS_HARD" ] && [ "${cur%% *}" != "$sha" ]; then
+    nowbase="$(conflict_base_sha "$repo" "$base")"
+    # The tip could not be read (an API error): not "the base did not move", no verdict for this head, next tick
+    [ -n "$nowbase" ] || { echo "conflict: the tip of ${base} could not be read for ${pr}, next tick" >&2; return 0; }
+    [ "$nowbase" != "$lastbase" ] && again=1
+  fi
+  if [ "$runs" -ge "$CONFLICT_RUNS_MAX" ] && [ "$again" = 0 ]; then
     echo "$(date -u +%FT%TZ) conflict: ${pr} conflicts again with ${base}: the task waits for a person" >&2
-    tl_write "$task" '.metadata.annotations["ai-factory/conflict"] = $c' --arg c "$sha $runs human" >/dev/null 2>&1 || true
+    tl_write "$task" '.metadata.annotations["ai-factory/conflict"] = $c' --arg c "$sha $runs human $lastbase" >/dev/null 2>&1 || true
     echo human; return 0
   fi
   name="pr-comment-agent-conflict-$(printf '%s' "${repo}-${n}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9-' '-' | cut -c1-24)-${sha:0:8}"
@@ -110,7 +137,7 @@ conflict_handle() {
        "pr-title": $t, branch: $b, "comment-author": $bot, "base-branch": $base,
        "comment-body": "@ai fix: this pull request conflicts with \($base). Merge \($base) into the branch with git merge (never rebase, never force-push), resolve every conflict keeping the intent of this branch (its plan.md and the pull request description) together with the changes on \($base), run the tests, and leave the merge resolved for the commit. Change nothing else."}')" \
       "$(jq -cn --arg s "$sha" '{"ai-factory/started-by": "conflict", "ai-factory/conflict-head": $s}')" >&2; then
-    tl_write "$task" '.metadata.annotations["ai-factory/conflict"] = $c' --arg c "$sha $((runs + 1)) run" >/dev/null 2>&1 || true
+    tl_write "$task" '.metadata.annotations["ai-factory/conflict"] = $c' --arg c "$sha $((runs + 1)) run ${nowbase:-$(conflict_base_sha "$repo" "$base")}" >/dev/null 2>&1 || true
   fi
   return 0
 }

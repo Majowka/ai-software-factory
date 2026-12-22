@@ -1551,6 +1551,7 @@ pj='{"state":"open","mergeable_state":"dirty","head_sha":"abcdef0123456789","hea
 ub=422; gapi_req() { echo "req $1 $2 $3" >> "$w/c.log"; echo "$ub"; }
 tl_write() { echo "tl $*" >> "$w/c.log"; return 0; }
 input_template_run() { echo "tt $1 $2 $3" >> "$w/c.log"; }
+gapi_get() { jq -cn '{object: {sha: "base1"}}' > "$3"; : > "$4"; echo 200; }   # the base tip of the conflict tests: base1
 BUDGET_FILE="$w/c-budget.log"; : > "$BUDGET_FILE"; rm -f "$BACKOFF_FILE"
 : > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$pj" "" observe 2>/dev/null)"
 [ -z "$r" ] && [ ! -s "$w/c.log" ] && ok "conflict observe: nothing written" || bad "conflict observe: $(cat "$w/c.log")"
@@ -1564,9 +1565,9 @@ ub=422; : > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$pj" "" enforce 2>/dev
 grep -q '^tt pr-comment pr-comment-agent-conflict-o-r-8-abcdef01 ' "$w/c.log" && grep -q '"comment-body":"@ai fix: this pull request conflicts with main' "$w/c.log" \
   && grep -q '"branch":"issue-7-x"' "$w/c.log" && grep -q 'abcdef0123456789 1 run' "$w/c.log" && [ -z "$r" ] \
   && ok "conflict: a real conflict starts one conflict run of the task" || bad "conflict run: $(cat "$w/c.log")"
-: > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$pj" "abcdef0123456789 1 run" enforce 2>/dev/null)"
+: > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$pj" "abcdef0123456789 1 run base1" enforce 2>/dev/null)"
 [ ! -s "$w/c.log" ] && [ -z "$r" ] && ok "conflict: a head is handled once" || bad "conflict same head: $(cat "$w/c.log")"
-: > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$(jq -c '.head_sha = "1234567890abcdef"' <<<"$pj")" "abcdef0123456789 1 run" enforce 2>/dev/null)"
+: > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$(jq -c '.head_sha = "1234567890abcdef"' <<<"$pj")" "abcdef0123456789 1 run base1" enforce 2>/dev/null)"
 [ "$r" = human ] && ! grep -q '^tt ' "$w/c.log" && grep -q '1234567890abcdef 1 human' "$w/c.log" \
   && ok "conflict: the next conflict goes to a person, no second run" || bad "conflict second: $r $(cat "$w/c.log")"
 r="$(conflict_handle O/R#7 O/R#8 "$(jq -c '.head_sha = "1234567890abcdef"' <<<"$pj")" "1234567890abcdef 1 human" enforce 2>/dev/null)"
@@ -1585,8 +1586,29 @@ r="$(conflict_handle O/R#7 O/R#8 "$pj" "" enforce 2>/dev/null)"
 [ -z "$r" ] && grep -q '^tt pr-comment ' "$w/c.log" && grep -q 'abcdef0123456789 1 run' "$w/c.log" && ! grep -q ' human' "$w/c.log" \
   && ok "conflict: a 403 without rate limit starts the conflict run, not a person" || bad "conflict 403: $r $(cat "$w/c.log")"
 # the run failed / the next head conflicts again: only then a person
-: > "$w/c.log"; ub=403; r="$(conflict_handle O/R#7 O/R#8 "$(jq -c '.head_sha = "1234567890abcdef"' <<<"$pj")" "abcdef0123456789 1 run" enforce 2>/dev/null)"
+: > "$w/c.log"; ub=403; r="$(conflict_handle O/R#7 O/R#8 "$(jq -c '.head_sha = "1234567890abcdef"' <<<"$pj")" "abcdef0123456789 1 run base1" enforce 2>/dev/null)"
 [ "$r" = human ] && ! grep -q '^tt ' "$w/c.log" && ok "conflict: after a 403 and a failed run the task goes to a person" || bad "conflict 403 second: $r $(cat "$w/c.log")"
+# an annotation without a base (older, or the tip could not be read at the run) counts as a base the run did not see
+: > "$w/c.log"; ub=403; r="$(conflict_handle O/R#7 O/R#8 "$(jq -c '.head_sha = "1234567890abcdef"' <<<"$pj")" "abcdef0123456789 1 human" enforce 2>/dev/null)"
+[ -z "$r" ] && grep -q '^tt pr-comment ' "$w/c.log" && grep -q '1234567890abcdef 2 run base1' "$w/c.log" \
+  && ok "conflict: an annotation without a base allows the next run (up to the cap)" || bad "conflict no base: $r $(cat "$w/c.log")"
+# a conflict run that worked, then the base moved on and the new head conflicts again: another run (up to CONFLICT_RUNS_HARD), only for a base commit
+# the last run did not see; the same base, an annotation without a base, the third run's successor and CONFLICT_RUNS_HARD=1 still go to a person
+GB=base2; gapi_get() { jq -cn --arg s "$GB" '{object: {sha: $s}}' > "$3"; : > "$4"; echo 200; }
+nh="$(jq -c '.head_sha = "1234567890abcdef"' <<<"$pj")"; ub=403
+: > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$nh" "abcdef0123456789 1 run base1" enforce 2>/dev/null)"
+[ -z "$r" ] && grep -q '^tt pr-comment ' "$w/c.log" && grep -q '1234567890abcdef 2 run base2' "$w/c.log" \
+  && ok "conflict: a new base commit after a conflict run gives the second run, with the base kept in the annotation" || bad "conflict rerun: $r $(cat "$w/c.log")"
+: > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$nh" "abcdef0123456789 1 run base2" enforce 2>/dev/null)"
+[ "$r" = human ] && ! grep -q '^tt ' "$w/c.log" && ok "conflict: the same base commit again goes to a person" || bad "conflict same base: $r $(cat "$w/c.log")"
+gapi_get() { : > "$3"; : > "$4"; echo 502; }
+: > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$nh" "abcdef0123456789 1 run base1" enforce 2>/dev/null)"
+[ -z "$r" ] && ! grep -q '^tt \| human' "$w/c.log" && ok "conflict: an unreadable base tip gives no verdict (no run, no person), the next tick tries again" || bad "conflict base GET fails: $r $(cat "$w/c.log")"
+GB=base2; gapi_get() { jq -cn --arg s "$GB" '{object: {sha: $s}}' > "$3"; : > "$4"; echo 200; }
+: > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$nh" "abcdef0123456789 3 run base1" enforce 2>/dev/null)"
+[ "$r" = human ] && ! grep -q '^tt ' "$w/c.log" && ok "conflict: at most CONFLICT_RUNS_HARD (3) conflict runs per task" || bad "conflict hard cap: $r $(cat "$w/c.log")"
+: > "$w/c.log"; r="$(CONFLICT_RUNS_HARD=1 conflict_handle O/R#7 O/R#8 "$nh" "abcdef0123456789 1 run base1" enforce 2>/dev/null)"
+[ "$r" = human ] && ! grep -q '^tt ' "$w/c.log" && ok "conflict: CONFLICT_RUNS_HARD=1 is the old behaviour (one run per task)" || bad "conflict hard=1: $r $(cat "$w/c.log")"
 # JIT token: only listed pull requests, the real call mints, uses and revokes
 conflict_jit_call() { echo "jit $1 $2 $3" >> "$w/c.log"; echo "$ub"; }
 ub=202; : > "$w/c.log"; CONFLICT_JIT_TOKEN=1 CONFLICT_JIT_PRS="O/R#99" conflict_handle O/R#7 O/R#8 "$pj" "" enforce 2>/dev/null

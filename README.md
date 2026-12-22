@@ -1007,7 +1007,7 @@ independent review's blockers after the fix rounds ("bloker recenzji"); a gate c
 pull request (`MIRROR_GATE_CHECKS`, "Maintainer Gate") does the same, and a person turning auto-merge on wins. A factory
 pull request that conflicts with its base (`agents/reconcile/conflict.sh`, none while a gate waits) is first merged by
 GitHub itself (`update-branch`, a merge commit, no LLM); a real conflict gets one `pr-comment-agent` run that merges the
-base with git and resolves it (`CONFLICT_RUNS_MAX` 1 per task), the next one goes to a person ("konflikt"). `update-branch`
+base with git and resolves it (`CONFLICT_RUNS_MAX` 1 per task; a new conflict on a new head after the base branch moved on gets another run, up to `CONFLICT_RUNS_HARD` 3 in all, `CONFLICT_RUNS_HARD=1` = one per task), the next one goes to a person ("konflikt"). `update-branch`
 needs Contents:write, which the narrowed reconcile token lacks (it answered 403 every time in production, 2026-11-30):
 with `CONFLICT_JIT_TOKEN=1` the call uses a token minted for that call only (contents + pull requests write on that one
 repository, `GH_APP_TOKEN_STRICT=1` so a refused scope never falls back to the full token) and revoked right after it;
