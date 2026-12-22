@@ -245,9 +245,9 @@ ${body}"
 # and one line `factory.stall.tick {...counts per state...}` (the heartbeat of the detector; the alert factory-stall-detector-silent watches it).
 # A state is a stall when it is older than its term plus STALL_GRACE_MIN (so it is reported within STALL_GRACE_MIN + one tick of the term). STALL_DETECT=observe only logs
 # (the first version: nothing is written to GitHub); off disables it. A person's own queue (ai:needs-human) is not a stall.
-# Terms (minutes): rerun-pending-ci-ended 0 (the re-run is due when the CI ends); rerun-pending-expired PENDING_MAX_MINUTES (the sweep asks a person then);
+# Terms (minutes, each plus STALL_GRACE_MIN): rerun-pending-ci-ended 0 (the re-run is due when the CI ends); rerun-pending-expired PENDING_MAX_MINUTES (the sweep asks a person then);
 # red-unanswered MIN_AGE (3 factory PR / 30 dependency PR); green-no-review STALL_REVIEW_MIN (20); pending-past-not-before STALL_PENDING_MIN (60: a resume whose wait is over; the dispatcher also holds a run for a started run of its task or while every engine is blocked, which is not visible here);
-# working-no-run 0 (label ai:working, no unfinished run).
+# working-no-run STALL_GRACE_MIN, or 30 min more (STALL_WORKING_HOLD_MIN) after a finished run, because the mirror keeps ai:working while the re-run CI runs (label ai:working, no unfinished run).
 STALL_DETECT="${STALL_DETECT:-observe}"
 STALL_GRACE_MIN="${STALL_GRACE_MIN:-10}"
 STALL_REVIEW_MIN="${STALL_REVIEW_MIN:-20}"
@@ -346,7 +346,8 @@ stall_runs() {
     page="$(jq -c --arg repo "$repo" '.items[] | ((.spec.params // []) | map({key: .name, value: (.value | tostring)}) | from_entries) as $p
       | select(($p["repo-full-name"] // "") == $repo and (($p.issue // $p["pr-number"] // "") != ""))
       | {name: .metadata.name, n: (($p.issue // $p["pr-number"]) | tonumber), pending: (.spec.status == "PipelineRunPending"), done: .status.completionTime, created: .metadata.creationTimestamp,
-         not_before: ((.metadata.annotations["ai-factory/not-before"] // "") | fromdateiso8601? // 0)}' /tmp/stall-runs.json)" || return 0
+         not_before: ((.metadata.annotations["ai-factory/not-before"] // "") | fromdateiso8601? // 0),
+         quota: (.metadata.labels["ai-factory/failure-class"] == "quota")}' /tmp/stall-runs.json)" || return 0
     runs="${runs}${page}"$'\n'
     cont="$(jq -r '.metadata.continue // empty | @uri' /tmp/stall-runs.json)"; [ -n "$cont" ] || break
   done
@@ -362,10 +363,10 @@ stall_runs() {
     # the dispatcher holds a run while its task has a started, unfinished run: that is work, not a stall
     rel="$(stall_rel "$n" "$prs")"
     jq -e --argjson r "$rel" '[.[] | select((.n | IN($r[])) and (.pending | not) and (.done | not))] | length > 0' <<<"$runs" >/dev/null && continue
-    # a wait for an engine (every engine blocked or at its limit) is also normal and not visible here: the term is long (STALL_PENDING_MIN, 60 min after the not-before)
+    # a resume after an engine limit (label failure-class quota) waits for the engine's reset by design and is not listed; another wait for an engine (all engines blocked, slots) is not visible here, so the term is long (STALL_PENDING_MIN)
     [ $(( now - nb )) -gt $(( STALL_PENDING_MIN * 60 )) ] || continue
     stall_emit pending-past-not-before "$repo" "$n" "" "$(date -u -d "@$nb" +%Y-%m-%dT%H:%M:%SZ)" "$now" "run still Pending $(( (now - nb) / 60 )) min after its ai-factory/not-before (created ${created})"
-  done < <(jq -r --argjson now "$now" --argjson g "$grace" '.[] | select(.pending and (.done | not) and .not_before > 0 and ($now - .not_before) > $g) | [.n, .not_before, .created] | @tsv' <<<"$runs")
+  done < <(jq -r --argjson now "$now" --argjson g "$grace" '.[] | select(.pending and (.done | not) and (.quota | not) and .not_before > 0 and ($now - .not_before) > $g) | [.n, .not_before, .created] | @tsv' <<<"$runs")
   # ai:working with no unfinished run for the item (or, for an issue, for its factory pull request issue-<n>-*)
   items="$(gh api --paginate "repos/${repo}/issues?labels=ai:working&state=open&per_page=100" 2>/dev/null | jq -cs '[.[][] | select(any(.labels[]?; .name == "ai:needs-human") | not) | {n: .number, updated: .updated_at, pr: (.pull_request != null)}]')" || return 0
   while IFS= read -r item; do

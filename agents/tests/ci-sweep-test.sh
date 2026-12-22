@@ -358,7 +358,8 @@ gc='{"check_runs":[{"name":"Task-ID Collision Guard","status":"completed","concl
 [ -n "$(checks_green "$gc" '^Task-ID Collision Guard$')" ] && [ -z "$(checks_green "$gc" '')" ] && ok "stall: an allowlisted cancelled check is green for green-no-review, others are not" || bad "checks_green cancel-ok"
 # unreadable ai:needs-human queue: the run states are skipped (not "queue empty")
 sd2="$(mktemp -d)"; echo tok > "$sd2/token"; export SA_DIR="$sd2"; STALL_OUT="$sd2/out"; : > "$STALL_OUT"
-echo "{\"items\":[$(mkrun h1 31 pending "" 2026-12-22T08:00:00Z),$(mkrun h2 32 pending "" 2026-12-22T08:00:00Z),$(mkrun h3 32 run "" "")]}" > "$sd2/runs.json"
+qrun="$(mkrun q 33 pending "" 2026-12-22T08:00:00Z | jq -c '.metadata.labels = {"ai-factory/failure-class": "quota"}')"
+echo "{\"items\":[$qrun,$(mkrun h1 31 pending "" 2026-12-22T08:00:00Z),$(mkrun h2 32 pending "" 2026-12-22T08:00:00Z),$(mkrun h3 32 run "" "")]}" > "$sd2/runs.json"
 curl_bearer() { local o=; while [ $# -gt 0 ]; do [ "$1" = -o ] && o="$2"; shift; done; cp "$sd2/runs.json" "$o"; echo 200; }
 gh() { case "$*" in *labels=ai:needs-human*) return 1 ;; *) echo '[]' ;; esac; }
 out="$(stall_runs R '[]' "$(ep 2026-12-22T12:00:00Z)" 2>/dev/null)"
@@ -366,6 +367,7 @@ out="$(stall_runs R '[]' "$(ep 2026-12-22T12:00:00Z)" 2>/dev/null)"
 gh() { echo '[]'; }
 out="$(stall_runs R '[]' "$(ep 2026-12-22T12:00:00Z)")"
 grep -q '"n":31' <<<"$out" && ok "stall: Pending 4 h after not-before, nothing running for the task: reported" || bad "stall 31: $out"
+! grep -q '"n":33' <<<"$out" && ok "stall: a quota resume waits for the engine reset by design: not a stall" || bad "stall 33: $out"
 ! grep -q '"n":32' <<<"$out" && ok "stall: Pending run whose task has a started run: held by the dispatcher, not a stall" || bad "stall 32: $out"
 out="$(stall_runs R '[]' "$(ep 2026-12-22T08:50:00Z)")"
 [ -z "$out" ] && ok "stall: Pending 50 min after not-before is within the engine-wait term (STALL_PENDING_MIN)" || bad "stall 31 early: $out"
