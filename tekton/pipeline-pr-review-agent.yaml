@@ -175,6 +175,7 @@ spec:
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
+              [ -r /config/gh-retry.sh ] && source /config/gh-retry.sh  # gh retries network faults (fresh nodes, 2026-12-20)
 
               # Results first: a path that ends early leaves "nothing to review", never an empty or stale value
               R_HEAD="$(results.head-sha.path)"; R_SKIP="$(results.skip.path)"; R_ENGINE="$(results.engine.path)"
@@ -263,11 +264,13 @@ spec:
 
               echo "=== Cloning ${REPO_FULL_NAME} at ${HEAD} ==="
               # The credential helper calls gh, which has no token in the review step
+              # HOME is on the run workspace: git and gh settings left there by repository code are not read
+              rm -rf -- "$HOME/.gitconfig" "$HOME/.config/git" "$HOME/.config/gh"
               gh auth setup-git
               # Network cut-offs from GitHub ("early EOF", "unexpected disconnect") ended the whole run; stalls abort after 60 s, 3 tries.
               # git_retry is only for `git clone <url> <dir>`: it deletes its last argument between tries. Other git calls use net_retry.
-              git_retry() { local n=0 d="${@: -1}"; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || return 1; echo "git failed (try $n of 3); retrying" >&2; rm -rf "$d"; sleep $((n*10)); done; }
-              net_retry() { local n=0; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || return 1; sleep $((n*10)); done; }
+              git_retry() { local n=0 d="${@: -1}"; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || { mkdir -p /workspace/out 2>/dev/null; echo "network: $1 $2" > /workspace/out/net-error 2>/dev/null; return 1; }; echo "git failed (try $n of 3); retrying" >&2; rm -rf "$d"; sleep $((n*10)); done; }
+              net_retry() { local n=0; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || { mkdir -p /workspace/out 2>/dev/null; echo "network: $1 $2" > /workspace/out/net-error 2>/dev/null; return 1; }; sleep $((n*10)); done; }
               git_retry git clone --no-tags --single-branch --branch "$BASE" -- "$REPO_URL" /workspace/repo
               net_retry git -C /workspace/repo fetch -q origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/pull/${PR_NUMBER}"
               git -C /workspace/repo checkout -q --detach "$HEAD"
@@ -563,6 +566,7 @@ spec:
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
+              [ -r /config/gh-retry.sh ] && source /config/gh-retry.sh  # gh retries network faults (fresh nodes, 2026-12-20)
               printf '%s' "${AGENT_ENGINE_FIXED:-}" > "$(results.engine.path)"
               if [ "$REVIEW_SKIP" != false ]; then echo "Nothing to do"; exit 0; fi
               # Working directory outside the repository (and without any file of it): no configuration of the pull request
@@ -621,9 +625,30 @@ spec:
                 if [[ "$blk" =~ ^[0-9]+$ ]] && [ "$blk" -gt "$(date +%s)" ]; then return 0; fi
                 echo "$e"; return 0
               }
+              # A review that read none of the changed files (only the skeleton of the code-review skill, asf#743: "code inspection in
+              # progress", 0 of 16 files) is no review: it is dropped and the review runs again on the next engine, or once more on the same
+              # one when no other is free. Still empty: the step fails and nothing is posted.
+              . /config/review-complete.sh
+              SAME_RETRY=0
               while :; do
                 RC=0
                 AGENT_ENGINE_FIXED="$ENG" bash /config/agent-run.sh review 30m /workspace/review.log - <<<"$PROMPT" || RC=$?
+                # A clean exit (0) with no review.md at all (asf#766, 2026-12-21: OpenCode exited cleanly after a rejected permission and
+                # wrote nothing): the same path as a skeleton review, next engine or one more try on the same one
+                if { [ "$RC" -eq 0 ] && [ ! -s /workspace/out/review.md ]; } || review_read_none /workspace/out/review.json /workspace/pr.diff /workspace/out/review.md; then
+                  echo "The review by ${ENG} wrote no review or read none of the changed files (exit ${RC}): not published"
+                  rm -f /workspace/out/review.md /workspace/out/review.json
+                  NEXT="$(next_engine)"
+                  if [ -n "$NEXT" ]; then
+                    echo "The review runs again on ${NEXT}"
+                    ENG="$NEXT"; TRIED="$TRIED $NEXT"; printf '%s' "$ENG" > "$(results.engine.path)"; continue
+                  fi
+                  if [ "$SAME_RETRY" -eq 0 ] && [ "$RC" -eq 0 ]; then
+                    SAME_RETRY=1; echo "No other engine is free: the review runs again on ${ENG}"; continue
+                  fi
+                  echo "The review of ${ENG} is empty (no review or no changed file read) and no engine is left"
+                  RC=1; break
+                fi
                 [ "$RC" -ne 0 ] || break
                 case "$RC" in 75|2|126|127) ;; *) break ;; esac
                 if [ -s /workspace/out/review.md ]; then break; fi
@@ -632,6 +657,12 @@ spec:
                 echo "The review engine ${ENG} could not start (exit ${RC}): the review runs on ${NEXT}"
                 ENG="$NEXT"; TRIED="$TRIED $NEXT"; printf '%s' "$ENG" > "$(results.engine.path)"
               done
+              # A run that already wrote a complete review (review.md and a valid review.json) and then failed on a late error (network, timeout)
+              # keeps its result: it is published instead of being lost or repeated
+              if [ "$RC" -ne 0 ] && [ -s /workspace/out/review.md ] && jq -e . /workspace/out/review.json >/dev/null 2>&1; then
+                echo "The review engine ${ENG} ended with exit ${RC} after writing a complete review: the written result is published"
+                RC=0
+              fi
               [ "$RC" -eq 0 ] || exit "$RC"
               # --- retry on the next engine (end) ---
               # The checkout is read-only; this only shows that nothing changed it
@@ -696,10 +727,11 @@ spec:
             type: string
           - name: engine
             type: string
+        # Writable for one file only: out/net-error (publish cannot reach GitHub: the marker that report-failure reads and resume
+        # classes network). It was read-only before and the write failed silently, so no review run was ever resumed after it (asf#752).
         workspaces:
           - name: work
             mountPath: /workspace
-            readOnly: true
         volumes:
           - name: config
             projected:
@@ -779,6 +811,7 @@ spec:
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
+              [ -r /config/gh-retry.sh ] && source /config/gh-retry.sh  # gh retries network faults (fresh nodes, 2026-12-20)
               : > "$REVIEW_OBSERVE_OUT"
               : > "$REVIEW_RESULT_OUT"
               if [ "$REVIEW_SKIP" != false ]; then echo "Nothing to do"; exit 0; fi
@@ -811,8 +844,8 @@ spec:
               export USAGE_OUT_DIR="$W/out"
 
               # Recomputed here: the base from the API, a clean clone at the reviewed commit, the diff and the CI report
-              git_retry() { local n=0 d="${@: -1}"; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || return 1; echo "git failed (try $n of 3); retrying" >&2; rm -rf "$d"; sleep $((n*10)); done; }
-              net_retry() { local n=0; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || return 1; sleep $((n*10)); done; }
+              git_retry() { local n=0 d="${@: -1}"; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || { { mkdir -p /workspace/out && echo "network: $1 $2" > /workspace/out/net-error; } 2>/dev/null; return 1; }; echo "git failed (try $n of 3); retrying" >&2; rm -rf "$d"; sleep $((n*10)); done; }
+              net_retry() { local n=0; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || { { mkdir -p /workspace/out && echo "network: $1 $2" > /workspace/out/net-error; } 2>/dev/null; return 1; }; sleep $((n*10)); done; }
               BASE=""
               for _try in 1 2 3; do BASE="$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}" --jq .base.ref)" && [ -n "$BASE" ] && break; BASE=""; sleep $((_try*5)); done
               [ -n "$BASE" ] || { echo "No base branch from the API"; exit 1; }

@@ -18,7 +18,7 @@ check "relative time still works" '[ "$(reset_seconds "It will reset in 3 days 1
 check "no reset named: 0" '[ "$(reset_seconds "something failed")" = 0 ]'
 
 # claude_usage: Dec -> Jan year rollover (must never write an already-expired block)
-cu_src="$(awk '/^claude_usage\(\) \{/{on=1} on{print} on&&/^\}/{exit}' agents/agent-config/agent-run.sh)"
+cu_src="$(awk '/^claude_usage_apply\(\) \{|^claude_usage\(\) \{/{on=1} on{print} on&&/^\}/{on=0}' agents/agent-config/agent-run.sh)"
 [ -n "$cu_src" ] || { echo "claude_usage not found"; exit 1; }
 eval "$cu_src"
 cu_tmp="$(mktemp -d)"; trap 'rm -rf "$cu_tmp"' EXIT

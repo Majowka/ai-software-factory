@@ -11,7 +11,8 @@
 #                   czeka na limit do <time>)
 #   ai:working      a run is released and works (not pending, not waiting for an engine slot: Powód "czeka na slot silnika")
 #   ai:review       the last run opened / pushed to a pull request that is open and waits for a review
-#   ai:merge        that pull request has auto-merge on, or it is approved on its head and GitHub calls it clean
+#   ai:merge        that pull request has auto-merge on, or it is approved on its head and GitHub calls it clean, or the factory's
+#                   review found no blocker and only the repository's opt-in keeps auto-merge off (Powód: czeka na merge człowieka)
 #   ai:done         the issue was closed as completed (and no pull request of it is open), or its pull request merged; closed as not planned / duplicate:
 #                   ai:done with Powód "anulowane"
 #   ai:needs-human  questions to the author, a failure without a resume, a cancelled run, or the pull request closed
@@ -139,6 +140,8 @@ mirror_fetch() {
         is_pr: (.pull_request != null or .head != null), head_repo: (.head.repo.full_name // null), head_sha: (.head.sha // null),
         head_ref: (.head.ref // null), base_ref: (.base.ref // null), mergeable_state: (.mergeable_state // null),
         title: (if .head then .title else null end), partial: ((.body // "") | contains("<!-- factory:partial -->")),
+        verify_red: ((.body // "") | contains("<!-- factory:verify-red:start -->")),
+        verify_red_self_review: ((.body // "") | contains("<!-- factory:verify-red:cause self-review -->")),
         assignees: [.assignees[]?.login], sha: (if .pull_request == null and .head == null then $sha else null end)}' "$STATE/m.json" > "$base.json" 2>/dev/null || return
       header "$STATE/m.headers" etag > "$base.etag"; echo "$base.json" ;;
     304) [ -s "$base.json" ] && echo "$base.json" ;;
@@ -190,13 +193,24 @@ mirror_want() {
       elif $o.questions then out("ai:needs-human"; "pytania")
       # authorize-author refused the author (no write on the repository, N8): parked, no comment, no assignee, no card
       # (only the run a new issue started: a refused @ai comment of a stranger on another issue parks nothing)
+      # Also the park of a webhook run of an issue with no-auto-dispatch (authorize-author): the same reason keeps it off the board (mirror_write, N8)
       elif $o.rejected and ($o.pipeline // "") == "issue-agent" and ($f.issue.is_pr | not) and $f.pr == null then out("ai:backlog"; "autor bez uprawnień")
       elif $o.rejected then (if $f.pr != null and $f.pr.state == "open" then out("ai:review"; "") else empty end)
       elif ($o.status // "") == "failed" then out("ai:needs-human"; "błąd\(if ($o.failure_class // "") != "" then ": \($o.failure_class)" else "" end)")
       elif ($o.status // "") == "cancelled" then out("ai:needs-human"; "run anulowany")
       elif $f.pr != null and $f.pr.auto_merge then out("ai:merge"; "")
+      # The factory verification of the pull request is red (the CAUTION block that verify-build puts on top of the description, pr-body.sh;
+      # every later verify run renews or removes it): the label stays until a green verification or a decision of a person, whatever
+      # outcome a later review or skipped run left (mm: needs-human was lost in 10 of 14 red runs). A person turning auto-merge on decides (above).
+      elif $f.pr != null and $f.pr.state == "open" and ($f.pr.verify_red // false) then out("ai:needs-human"; (if ($f.pr.verify_red_self_review // false) then "self-review: otwarty bloker (build zielony)" else "weryfikacja fabryki czerwona" end))
       # A person turned auto-merge on: decided. Otherwise a run that left the task to a person (CI, bloker recenzji,
       # konflikt, budżet) or a gate check waiting for one (Maintainer Gate) on the open pull request
+      # The independent review found no blocker and the factory keeps auto-merge off for the repository (review-publish, gate optin):
+      # nothing is wrong, a person only has to merge. State ai:merge (Powód "czeka na merge człowieka"), not ai:needs-human, so the
+      # needs-human list holds only what is stuck
+      elif ($o.needs_human // "") == "auto-merge nie jest włączony dla repo" and $f.pr != null and $f.pr.state == "open"
+        and ($f.review // "") != "changes" and ($f.review // "") != "unknown" and ($f.gate // "") == "" and ($f.conflict // "") != "human"
+        then out("ai:merge"; "czeka na merge człowieka")
       elif ($o.needs_human // "") != "" then out("ai:needs-human"; $o.needs_human)
       elif ($f.gate // "") != "" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; $f.gate)
       elif ($f.conflict // "") == "human" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; "konflikt")
@@ -350,7 +364,7 @@ curl_bearer() {
   local _t="$1" _hf _rc; shift
   _hf="$(umask 077; mktemp)" || return 1
   printf 'Authorization: Bearer %s\n' "$_t" > "$_hf" || { rm -f "$_hf"; return 1; }
-  curl -H @"$_hf" "$@"; _rc=$?
+  curl -q -H @"$_hf" "$@"; _rc=$?
   rm -f "$_hf"; return "$_rc"
 }
 fi
@@ -576,7 +590,7 @@ mirror_tick() {
     [ "$n" -lt "$MIRROR_PER_TICK" ] || break
     # A run waits or works: past the budget only the hot tasks are taken, the others (first in the next tick) wait
     if [ "$hot_any" = 1 ] && [ $(( $(date +%s) - t0 )) -ge "$MIRROR_BUSY_BUDGET" ] \
-       && ! jq -e '.active or .pending or (.slot_wait // false)' <<<"$line" >/dev/null 2>&1; then over=1; continue; fi
+       && ! jq -e '.active or .pending or (.slot_wait // false) or ((.mirror // "") | test("^ai:(working|queued)( |$)"))' <<<"$line" >/dev/null 2>&1; then over=1; continue; fi
     task="$(jq -r .task <<<"$line")"; repo="${task%#*}"; number="${task##*#}"
     seen=$((seen + 1))
     pulse
@@ -719,13 +733,23 @@ mirror_order() {
   # third pass: each costs several GitHub reads
   tick="$(cat "$STATE/mirror.tickno" 2>/dev/null || echo 0)"; echo $(( tick + 1 )) > "$STATE/mirror.tickno"
   jq -c -s --argjson hot "$hot" --argjson tick "$tick" --argjson now "$2" --argjson at "$at" --argjson n "$n" --argjson keep "${MIRROR_DONE_SECONDS:-172800}" '
+    def hotf: .active or .pending or (.slot_wait // false);
     def busy: .active or .pending or ((.outcome.done // "" | fromdateiso8601? // 0) > $now - 1800);
+    # A state label of a run (working / queued) on a task that has no run: wrong now, taken in every pass (mm#8412 kept ai:working for hours)
+    def stale: ((.mirror // "") | test("^ai:(working|queued)( |$)")) and (hotf | not);
+    # A task with a pull request that is in review or merge: its verification, review or CI can change the label any time (a red
+    # verification must keep ai:needs-human, asf#713); taken as often as the recently finished ones, never left to the idle cursor
+    # (ai:review / ai:merge mean an open pull request, also for a pull request that is its own task and has no .prs)
+    def openpr: ((.mirror // "") | test("^ai:(review|merge)( |$)")) and (hotf | not);
     # Done: out of the rounds at once without a pull request, with one after MIRROR_DONE_SECONDS (2 days). The Lease stays.
     def old: ((.mirror // "") | test("^ai:done( |$)")) and (((.prs // []) | length) == 0
       or ((.renewed // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // $now) < $now - $keep);
-    (map(select(.active or .pending or (.slot_wait // false))) + map(select(busy and ((.active or .pending or (.slot_wait // false)) | not)
-      and ($hot == 0 or $tick % 3 == 0 or ((.outcome.done // "" | fromdateiso8601? // 0) > $now - 300))))) + (map(select((busy or old) | not)) | . as $i | length as $l
-      | if $l <= $n then $i else ($i + $i)[($at % $l):($at % $l) + $n] end) | .[]' "$1"
+    (map(select(hotf)) + map(select(stale))
+      + (map(select((busy or openpr) and (hotf | not) and (stale | not)
+      and ($hot == 0 or $tick % 3 == 0 or ((.outcome.done // "" | fromdateiso8601? // 0) > $now - 300)))) | length as $k
+      | if $k < 2 then . else .[($tick % $k):] + .[:($tick % $k)] end)
+      + (map(select((busy or old or openpr or stale) | not)) | . as $i | length as $l
+      | if $l <= $n then $i else ($i + $i)[($at % $l):($at % $l) + $n] end)) | .[]' "$1"
   echo $(( at + n )) > "$STATE/mirror.cursor"
 }
 

@@ -87,29 +87,48 @@ case "$body" in *"$marker"*) ;; *) fail "no-auto-merge file: marker missing" ;; 
 case "$(PR_KEYWORD=Resolves; pr_body 5 2>/dev/null)" in "Resolves #5"*) ;; *) fail "full change: body must start with Resolves #N" ;; esac
 case "$(PR_KEYWORD=Refs; pr_body 5 2>/dev/null)" in *"<!-- factory:partial -->"*) ;; *) fail "partial change: factory:partial marker missing" ;; esac
 case "$(PR_KEYWORD=Resolves; pr_body 5 2>/dev/null)" in *"factory:partial"*) fail "full change must not carry factory:partial" ;; esac
-PR_KEYWORD=Refs; PR_CRITERIA_GAP="2 3"; case "$(pr_body 5 2>/dev/null)" in *"criteria 2 3 of the plan are not answered"*) ;; *) fail "gap note missing" ;; esac
+PR_KEYWORD=Refs; PR_CRITERIA_GAP="2 3"; case "$(pr_body 5 2>/dev/null)" in *"criteria 2 3 are not met according to the self-review"*) ;; *) fail "gap note missing" ;; esac
 PR_CRITERIA_GAP=""
 
-# criteria_gap / acceptance gate: every numbered criterion of the plan needs a line in the summary's Testing section
-printf '### Implementation plan\n\n- [ ] a\n\n### Acceptance criteria\n1. one - Test: x\n2. two - Not testable: y\n3. three - Test: z\n\n### Not doing\n- n\n' > "$out_dir/plan.md"
-printf '### What changed and why\n- c\n\n### Testing\n1. one: passes\n- Criterion 2: not testable\n\n### Known limitations\n3. not a testing line\n' > "$out_dir/summary.agent.md"
-[ "$(criteria_gap)" = "3" ] || fail "criteria_gap: expected 3, got '$(criteria_gap)'"
+# criteria_gap / acceptance gate: the unchecked lines of the self-review's `Acceptance criteria:` list decide (verify, point 5)
+printf 'VERDICT: ok\n\nAcceptance criteria:\n- [x] 1. one: test x\n- [ ] 2. two: not done\n- [x] 3. three: ok\n- [ ] 4. four: missing\n\nNotes:\n- [ ] 9. a note, not a criterion\n' > "$out_dir/self-review.md"
+[ "$(criteria_gap)" = "2 4" ] || fail "criteria_gap: expected '2 4', got '$(criteria_gap)'"
 printf 'title: fix(x): y\n' > "$out_dir/pr.txt"; PR_KEYWORD=""
 pr_meta "feat: fb" 2>/dev/null >/dev/null
-[ "$PR_KEYWORD" = "Refs" ] && [ "$PR_CRITERIA_GAP" = "3" ] || fail "gate: unanswered criterion must give Refs (got $PR_KEYWORD / $PR_CRITERIA_GAP)"
+[ "$PR_KEYWORD" = "Refs" ] && [ "$PR_CRITERIA_GAP" = "2 4" ] || fail "gate: unmet criteria must give Refs (got $PR_KEYWORD / $PR_CRITERIA_GAP)"
 CRITERIA_GATE=observe pr_meta "feat: fb" 2>/dev/null >/dev/null
 [ "$PR_KEYWORD" = "Resolves" ] || fail "gate observe must not change the keyword"
-printf '### Testing\n1. a\n2) b\n- 3: c\n' > "$out_dir/summary.agent.md"
+printf 'VERDICT: ok\n\nAcceptance criteria:\n- [x] 1. a\n- [x] 2. b\n' > "$out_dir/self-review.md"
 pr_meta "feat: fb" 2>/dev/null >/dev/null
-[ "$PR_KEYWORD" = "Resolves" ] && [ -z "$PR_CRITERIA_GAP" ] || fail "gate: all criteria answered must give Resolves (got $PR_KEYWORD / $PR_CRITERIA_GAP)"
-printf '### Testing\n- **1.** a\n- Criterion #2 - b\n3 - c\n' > "$out_dir/summary.agent.md"
-[ -z "$(criteria_gap)" ] || fail "criteria_gap: bold / # / dash forms must count as answered (got '$(criteria_gap)')"
-# real summaries of mm#8138 / #8112 / #8000 (2026-12-18): "Criterion 1 (...)", "Acceptance criterion 2 (...)" must count as answers
-printf '### Testing\n- Criterion 1 (only DESIGN.md): pass\n- Acceptance criterion 2 (x): passed\n- Criterion 3 (y): ok\n' > "$out_dir/summary.agent.md"
-[ -z "$(criteria_gap)" ] || fail "criteria_gap: 'Criterion N (...)' must count as answered (got '$(criteria_gap)')"
-printf '### Testing\n- 3 files changed\n- Criterion 1 (a): ok\n' > "$out_dir/summary.agent.md"
-[ "$(criteria_gap)" = "2 3" ] || fail "criteria_gap: a bare '3 files' is no answer for criterion 3 (got '$(criteria_gap)')"
-rm -f "$out_dir/plan.md" "$out_dir/summary.agent.md"
+[ "$PR_KEYWORD" = "Resolves" ] && [ -z "$PR_CRITERIA_GAP" ] || fail "gate: all criteria met must give Resolves (got $PR_KEYWORD / $PR_CRITERIA_GAP)"
+# no self-review, or one without the list: nothing to judge by, no gate (the agent's own summary numbers its tests, not the criteria)
+printf 'VERDICT: ok\n\nNo remarks.\n' > "$out_dir/self-review.md"
+[ -z "$(criteria_gap)" ] || fail "criteria_gap: a self-review without the list gives no gap"
+printf 'VERDICT: ok\n\n**Acceptance criteria:**\n* [x] 1. a\n* [ ] 2. b\n' > "$out_dir/self-review.md"
+[ "$(criteria_gap)" = "2" ] || fail "criteria_gap: bold heading and * bullets must work (got '$(criteria_gap)')"
+printf 'VERDICT: ok\n\n### Acceptance criteria:\n- [ ] 1. a\n' > "$out_dir/self-review.md"
+[ "$(criteria_gap)" = "1" ] || fail "criteria_gap: ### heading must work (got '$(criteria_gap)')"
+printf 'VERDICT: ok\n\n**Acceptance Criteria**:\n- [ ] 3. c\n' > "$out_dir/self-review.md"
+[ "$(criteria_gap)" = "3" ] || fail "criteria_gap: mixed-case heading with the colon outside the bold must work (got '$(criteria_gap)')"
+plan_fixture="$(mktemp)"; export PLAN_FILE="$plan_fixture"
+# a criterion that the plan marks "Not testable" is no gap (it cannot be checked by the factory); the others still are
+printf 'VERDICT: ok\n\nAcceptance criteria:\n- [x] 1. a\n- [ ] 2. b\n- [ ] 4. d\n' > "$out_dir/self-review.md"
+printf '### Implementation plan\n- [ ] x\n\n### Acceptance criteria\n1. a \xe2\x80\x94 Test: t\n2. b \xe2\x80\x94 Test: t\n4. d \xe2\x80\x94 Not testable: measured after merge\n' > "$plan_fixture"
+[ "$(criteria_gap)" = "2" ] || fail "criteria_gap: Not testable criterion 4 must be skipped (got '$(criteria_gap)')"
+printf '### Acceptance criteria\n4. d \xe2\x80\x94 Not testable: x\n' > "$plan_fixture"
+printf 'VERDICT: ok\n\nAcceptance criteria:\n- [ ] 4. d\n' > "$out_dir/self-review.md"
+[ -z "$(criteria_gap)" ] || fail "criteria_gap: only Not testable criteria unmet gives no gap (got '$(criteria_gap)')"
+# the phrase quoted in a testable criterion (final annotation is Test:) does not skip it
+printf '2. Docs explain "\xe2\x80\x94 Not testable: why" \xe2\x80\x94 Test: t\n' > "$plan_fixture"
+printf 'VERDICT: ok\n\nAcceptance criteria:\n- [ ] 2. docs\n' > "$out_dir/self-review.md"
+[ "$(criteria_gap)" = "2" ] || fail "criteria_gap: a quoted Not testable must not skip a Test: criterion (got '$(criteria_gap)')"
+# an em dash inside the reason of a Not testable criterion, and the plain - / -- separators
+printf '4. d \xe2\x80\x94 Not testable: measured \xe2\x80\x94 after merge\n5. e -- Not testable: hw\n6. f - Not testable: hw\n' > "$plan_fixture"
+printf 'VERDICT: ok\n\nAcceptance criteria:\n- [ ] 4. d\n- [ ] 5. e\n- [ ] 6. f\n' > "$out_dir/self-review.md"
+[ -z "$(criteria_gap)" ] || fail "criteria_gap: Not testable with an em dash in the reason or -/-- separator must be skipped (got '$(criteria_gap)')"
+rm -f "$plan_fixture"; unset PLAN_FILE
+rm -f "$out_dir/self-review.md"
+[ -z "$(criteria_gap)" ] || fail "criteria_gap: no self-review gives no gap"
 echo "PASS: pr_meta counts characters, not bytes; pr_body marks no-auto-merge; Resolves vs Refs and criteria gate"
 
 # pr_body_splice: a later fix replaces only the agent part of the factory's description (from "### What changed and why" to

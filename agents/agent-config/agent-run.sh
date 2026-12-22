@@ -11,6 +11,13 @@ t0="$(date +%s)"; ran=(); fallback=""; effort_arm=""
 # and the engines run with the factory's secrets. On by default for every task; only AGENT_ISOLATED=0 turns it off
 # (an empty or any other value keeps it on). $iso is "1" or empty, used as ${iso:+...}.
 case "${AGENT_ISOLATED-1}" in 0) iso="" ;; *) iso=1 ;; esac
+# Hooks and the fsmonitor command of the checkout (.git is writable by code of the repository) would run inside git calls of
+# this step, with its secrets: off for this script and everything it starts. Appended to GIT_CONFIG_* already set.
+if [ -n "$iso" ]; then
+  n="${GIT_CONFIG_COUNT:-0}"
+  export "GIT_CONFIG_KEY_${n}=core.hooksPath" "GIT_CONFIG_VALUE_${n}=/dev/null" \
+    "GIT_CONFIG_KEY_$((n + 1))=core.fsmonitor" "GIT_CONFIG_VALUE_$((n + 1))=" "GIT_CONFIG_COUNT=$((n + 2))"
+fi
 # $rev: the review of a pull request sets AGENT_ISOLATED=1 itself; it also runs without language servers (their tsserver
 # comes from the checkout's node_modules). The default-on isolation of the other tasks keeps the lsp tool.
 case "${AGENT_ISOLATED:-}" in ""|0) rev="" ;; *) rev=1 ;; esac
@@ -304,7 +311,7 @@ otel_task_event() {
           a("factory.tools.total"; ($tools.n // 0)), a("factory.tools.lsp"; ($tools.lsp_ok // $tools.by.lsp // 0)), a("factory.tools.lsp_calls"; ($tools.by.lsp // 0)), a("factory.tools.denied"; ($tools.denied // 0))]
           + (if $mh5 != "" then [a("factory.max.five_hour_pct"; ($mh5 | tonumber))] else [] end)
           + (if $md7 != "" then [a("factory.max.seven_day_pct"; ($md7 | tonumber))] else [] end)}]}]}]}' \
-    2>/dev/null | curl -sS -o /dev/null --connect-timeout 2 --max-time 3 -X POST -H 'Content-Type: application/json' --data-binary @- \
+    2>/dev/null | curl -q -sS -o /dev/null --connect-timeout 2 --max-time 3 -X POST -H 'Content-Type: application/json' --data-binary @- \
       "${FACTORY_OTLP_ENDPOINT%/}/v1/logs" >/dev/null 2>&1 || true
 }
 engine_session=(bash -c 'echo $$ > "$0"; lib="$1"; shift; "$@"; rc=$?
@@ -348,7 +355,7 @@ out_of_time() {
 # backoff LLM_RATE_BACKOFF seconds doubled each time, plus jitter), within the task's own time limit.
 rate_re='(HTTP|status|error|code)[^0-9]{0,20}429|too many requests|rate[ _-]?limit|overloaded|(HTTP|status|error|code)[^0-9]{0,20}529'
 # Provider outage in the engine's output (the run may be resumed later, see `transient`)
-provider_re='(HTTP|status|error|code)[^0-9]{0,20}5(0[0-9]|2[0-9])|service unavailable|bad gateway|gateway time-?out|internal server error|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|socket hang up|fetch failed|connection (reset|refused)|network error'
+provider_re='(HTTP|status|error|code)[^0-9]{0,20}5(0[0-9]|2[0-9])|service unavailable|bad gateway|gateway time-?out|internal server error|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|socket hang up|fetch failed|connection (reset|refused)|network error|EPROTO|TLS handshake (failed|timeout)|SSL routines|ECONNABORTED|EPIPE|UND_ERR_(SOCKET|CONNECT)|other side closed|ENETUNREACH|EHOSTUNREACH'
 transient=""
 # The login of an engine was refused (claude-api: workload identity token exchange 401, OAuth token revoked): not a usage limit,
 # so the last-resort engine must not turn it into `quota` (mm#7563: "resume in 5 d" for a 401 that no reset fixes)
@@ -367,10 +374,11 @@ usage_add() { # i o r cr cw usd
 # (rate_limit_info: rateLimitType five_hour / seven_day, utilization, resetsAt). claude_stream_split turns the stream into the
 # one JSON result the rest of this script reads (so the answer, the token and cost parsing and every check stay as they are) and
 # keeps the last reading of each window in max_h5 / max_d7 (percent, a utilization of at most 1 is a fraction). The readings only
-# go to the run log (agent-tasks.jsonl field max), the log and the OTel event: no block is set from them (claude_usage does that).
-max_h5=""; max_d7=""
+# go to the run log (agent-tasks.jsonl field max), the log and the OTel event; claude_usage_stream sets the block from them (the text warnings of claude_usage may never come).
+max_h5=""; max_d7=""; max_h5_reset=""; max_d7_reset=""
 claude_stream_split() { # <stream file>: replaces it by the result event (or by the assistant's last text when there is none)
   local f="$1" rd tmp t u ev
+  max_h5=""; max_d7=""; max_h5_reset=""; max_d7_reset=""   # readings of an earlier Claude call of this process must not be applied again
   tmp="$(mktemp)"
   # What the stream holds (the names of the event types with their counts, and the keys of a rate_limit_event's info: no values), so a
   # missing reading can be told from a stream that carries none
@@ -379,13 +387,16 @@ claude_stream_split() { # <stream file>: replaces it by the result event (or by 
   # Claude Code 2.1.333 puts the reading of both windows in rate_limit_info.unifiedWindows.{five_hour,seven_day}.utilization; an event
   # may also name one window itself (rateLimitType + utilization). The last value of each window wins.
   rd="$(jq -Rr 'fromjson? | select(type == "object" and .type == "rate_limit_event") | (.rate_limit_info // .) | select(type == "object")
-    | ((.unifiedWindows // {}) | select(type == "object") | to_entries[] | select(.value.utilization? != null) | "\(.key) \(.value.utilization)"),
-      (select(.rateLimitType != null and .utilization != null) | "\(.rateLimitType) \(.utilization)")' "$f" 2>/dev/null | awk '{ v[$1] = $2 } END { for (k in v) print k, v[k] }')" || rd=""
-  while read -r t u; do
+    | ((.unifiedWindows // {}) | select(type == "object") | to_entries[] | select(.value.utilization? != null) | "\(.key) \(.value.utilization) \(.value.resetsAt // "")"),
+      (select(.rateLimitType != null and .utilization != null) | "\(.rateLimitType) \(.utilization) \(.resetsAt // "")")' "$f" 2>/dev/null | awk '{ v[$1] = $2; r[$1] = $3 } END { for (k in v) print k, v[k], r[k] }')" || rd=""
+  while read -r t u rs; do
     [[ "$u" =~ ^[0-9]+([.][0-9]+)?$ ]] || continue
     echo "Claude Max usage reading: $t utilization=$u" | tee -a "$log"   # the raw value, to check the fraction / percent guess against real events
     u="$(awk -v u="$u" 'BEGIN { if (u <= 1) u = u * 100; printf "%d", u + 0.5 }')"
-    case "$t" in five_hour) max_h5="$u" ;; seven_day) max_d7="$u" ;; esac
+    # resetsAt: epoch seconds (a value in milliseconds is cut down); anything else = unknown (claude_usage_apply falls back to the window's length)
+    [[ "$rs" =~ ^[0-9]{10,13}$ ]] || rs=""
+    [ "${#rs}" -le 10 ] || rs="${rs:0:10}"
+    case "$t" in five_hour) max_h5="$u"; max_h5_reset="$rs" ;; seven_day) max_d7="$u"; max_d7_reset="$rs" ;; esac
   done <<<"$rd"
   [ -z "$max_h5$max_d7" ] || echo "Claude Max usage: ${max_h5:-?}% of the 5-hour window, ${max_d7:-?}% of the week" | tee -a "$log"
   if jq -c 'select(type == "object" and .type == "result")' "$f" 2>/dev/null | tail -n 1 > "$tmp" && [ -s "$tmp" ]; then :
@@ -407,10 +418,31 @@ usage_claude() {
     | [$t[0], ([$t[1] - $think, 0] | max), $think, $t[2], $t[3], (.total_cost_usd // 0)] | map(tostring) | join(" ")' "$1" 2>/dev/null)" || return 0
   [ -n "$row" ] && usage_add $row
 }
+# HOME of the pipeline steps is on the run workspace: what an engine or git loads from it (settings, hooks, MCP servers,
+# plugins, agents, commands) can have been left there by code of the repository, and would run with the factory's secrets.
+# Removed before every engine call. Skills (agent-home.sh), sessions, databases, caches and the agy login stay.
+scrub_engine_home() {
+  [ -n "$iso" ] || return 0
+  # only a HOME on the workspace: never the home of a person or of a test runner
+  case "${HOME:-}" in "${FACTORY_SCRUB_ROOT:-/workspace}"/?*) ;; *) return 0 ;; esac
+  local d git_login=""
+  # the pipelines' `gh auth setup-git` writes the global gitconfig: its credential helper is written back below
+  [ ! -e "$HOME/.gitconfig" ] || git_login=1
+  # a link in place of a folder would turn the removal onto another tree
+  for d in .config .config/opencode .claude .gemini .local .local/share .local/share/opencode; do
+    [ ! -L "$HOME/$d" ] || rm -f -- "$HOME/$d"
+  done
+  rm -rf -- "$HOME/.curlrc" "$HOME/.gitconfig" "$HOME/.config/git" "$HOME/.opencode" "$HOME/.local/share/opencode/auth.json" \
+    "$HOME/.claude.json" "$HOME/.claude/"{settings.json,settings.local.json,CLAUDE.md,hooks,commands,agents,plugins,rules,output-styles} \
+    "$HOME/.gemini/"{settings.json,hooks,extensions,GEMINI.md}
+  [ ! -d "$HOME/.config/opencode" ] || find "$HOME/.config/opencode" -mindepth 1 -maxdepth 1 ! -name skills -exec rm -rf -- {} +
+  [ -z "$git_login" ] || printf '[credential "https://%s"]\n\thelper =\n\thelper = !gh auth git-credential\n' github.com gist.github.com > "$HOME/.gitconfig"
+}
 # usage_opencode <ms>: the assistant messages OpenCode stored since <ms> (sub-agent sessions included)
 usage_opencode() {
   local db="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db" row
   [ -f "$db" ] || return 0
+  scrub_engine_home
   row="$(cd / && env OPENCODE_CONFIG=/config/opencode.json ${iso:+OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true} opencode db "select coalesce(sum(json_extract(data,'\$.tokens.input')),0) as i, coalesce(sum(json_extract(data,'\$.tokens.output')),0) as o,
     coalesce(sum(json_extract(data,'\$.tokens.reasoning')),0) as r, coalesce(sum(json_extract(data,'\$.tokens.cache.read')),0) as cr,
     coalesce(sum(json_extract(data,'\$.tokens.cache.write')),0) as cw, coalesce(sum(json_extract(data,'\$.cost')),0) as usd
@@ -421,6 +453,7 @@ usage_opencode() {
 # oc_iso <seconds> <args...>: run opencode from / with project config and external skills off
 oc_iso() {
   local t="$1"; shift
+  scrub_engine_home
   (cd / && env OPENCODE_CONFIG=/config/opencode.json OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true timeout "$t" opencode "$@")
 }
 # Tool calls of every engine call of this task (one JSON line each: tool, st status, ms, a = the arguments that matter:
@@ -615,25 +648,57 @@ reset_seconds() {
 # shows it. A used-up quota there (OpenCode Go: "weekly usage limit reached. It will reset in 3 days 15 hours") stops
 # the engine at once and writes `quota <seconds until the reset>`; a rate-limit line with nothing else moving for
 # AGENT_RATE_QUIET_SECONDS (180) writes `rate-limit <Retry-After seconds>` (0 when unknown).
+# free_block_until PREV_UNTIL NOW: the end of a new block of an OpenCode Free egress IP that was just refused. PREV_UNTIL is the end of the IP's
+# previous block (0: none). A refusal within FREE_BACKOFF_WINDOW (7200 s) after it is a failed probe: the block doubles (FREE_BLOCK_SECONDS 3600 x 2^step,
+# step 0-3, kept in the epoch's last four bits as 12 + step, which an older, unmarked block rarely has); a refusal after a longer quiet spell starts at step 0.
+free_block_until() {
+  local prev="${1:-0}" now="$2" step=0 base="${FREE_BLOCK_SECONDS:-3600}" win="${FREE_BACKOFF_WINDOW:-7200}"
+  [[ "$prev" =~ ^[0-9]+$ ]] || prev=0
+  if [ "$prev" -gt 0 ] && [ "$now" -ge "$prev" ] && [ $(( now - prev )) -le "$win" ]; then
+    [ $(( prev % 16 )) -ge 12 ] && step=$(( prev % 16 - 12 + 1 )); [ "$step" -le 3 ] || step=3
+  fi
+  echo $(( ((now + base * (1 << step)) / 16) * 16 + 12 + step ))
+}
 stall_flag="$(mktemp)"; rm -f "$stall_flag"; stall_pid=""
+# OpenCode's log directory outlives the call (an earlier step, e.g. the free model that hit its limit, wrote to it, and a
+# file can be appended to again), so the guard must read only what this call wrote: oc_log_mark records every log file's
+# size at the start of the call, oc_log_new prints only the bytes added after it (a new file whole).
+declare -A oc_log_off=()
+oc_log_mark() { # $1: log dir
+  local f; oc_log_off=()
+  [ -d "$1" ] || return 0
+  while IFS= read -r -d '' f; do oc_log_off["$f"]="$(stat -c %s "$f" 2>/dev/null || echo 0)"; done < <(find "$1" -type f -print0 2>/dev/null)
+}
+oc_log_new() { # $1: log dir, $2: ERE; prints the last matching line written since oc_log_mark
+  local f off
+  [ -d "$1" ] || return 0
+  while IFS= read -r -d '' f; do
+    off="${oc_log_off[$f]:-0}"
+    tail -c "+$(( off + 1 ))" "$f" 2>/dev/null | grep -iE "$2"
+  done < <(find "$1" -type f -print0 2>/dev/null) | tail -n 1
+}
 stall_guard_start() {
   # AGENT_STALL_SECONDS and AGENT_STALL_CHECK_SECONDS only for the test (agents/tests/run-resume-test.sh)
-  local mins="${AGENT_STALL_MINUTES:-30}" stamp t0 me=$$ limit_s quiet ocl="$HOME/.local/share/opencode/log" line ra sid sess
+  local mins="${AGENT_STALL_MINUTES:-30}" stamp me=$$ limit_s quiet ocl="$HOME/.local/share/opencode/log" line ra sid sess
   [ "$mins" -gt 0 ] 2>/dev/null || return 0
   limit_s="${AGENT_STALL_SECONDS:-$(( mins * 60 ))}"
-  rm -f "$stall_flag"; stamp="$(mktemp)"; t0="$(mktemp)"
+  rm -f "$stall_flag"; stamp="$(mktemp)"
+  oc_log_mark "$ocl"
   (
     while sleep "${AGENT_STALL_CHECK_SECONDS:-60}"; do
+      # A used-up quota is read at EVERY check, also while the engine still writes (2026-12-21: the free model answered "usage limit" within 15 s, its
+      # session files kept changing and the quota line was read only ~3 min later, when the activity stopped: the IP got blocked late and the next
+      # run was started on it). The rate-limit and stall checks below still need quiet.
+      qline=""; [ ! -d "$ocl" ] || qline="$(oc_log_new "$ocl" "$quota_re")"
       # Activity: output (incl. $raw/$err), session files (OpenCode's own log does not count: it is written while it waits), repository (without .git/node_modules)
-      if [ -n "$(find ${out:+"$out"} ${raw:+"$raw"} ${err:+"$err"} "$HOME/.claude/projects" "$HOME/.local/share/opencode" . -path "$ocl" -prune -o -name .git -prune -o -name node_modules -prune -o -newer "$stamp" -print -quit 2>/dev/null)" ]; then
+      if [ -z "$qline" ] && [ -n "$(find ${out:+"$out"} ${raw:+"$raw"} ${err:+"$err"} "$HOME/.claude/projects" "$HOME/.local/share/opencode" . -path "$ocl" -prune -o -name .git -prune -o -name node_modules -prune -o -newer "$stamp" -print -quit 2>/dev/null)" ]; then
         touch "$stamp"; continue
       fi
       quiet=$(( $(date +%s) - $(stat -c %Y "$stamp") ))
-      line=""; qline=""
+      line=""
       if [ -d "$ocl" ]; then
-        qline="$(find "$ocl" -type f -newer "$t0" -exec grep -hiE "$quota_re" {} + 2>/dev/null | tail -n 1)"
         if [ -z "$qline" ] && [ "$quiet" -ge "${AGENT_RATE_QUIET_SECONDS:-180}" ]; then
-          line="$(find "$ocl" -type f -newer "$t0" -exec grep -hiE "${rate_re}|retry-after" {} + 2>/dev/null | tail -n 1)"
+          line="$(oc_log_new "$ocl" "${rate_re}|retry-after")"
         fi
       fi
       if [ -n "$qline" ]; then
@@ -660,7 +725,7 @@ stall_guard_start() {
       done
       break
     done
-    rm -f "$stamp" "$t0"
+    rm -f "$stamp"
   ) &
   stall_pid=$!
 }
@@ -697,7 +762,7 @@ run_opencode() { # $1: note for the header
     free_env=(-u OPENCODE_API_KEY "OPENCODE_CONFIG_CONTENT={\"small_model\":\"${model}\"}")
     free_ip="$(cat "${TMPDIR:-/tmp}/opencode-free-egress-ip" 2>/dev/null || true)"
     if ! [[ "$free_ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
-      free_ip="$(curl -4fsS --max-time 8 "$(pick OPENCODE_FREE_EGRESS_IP_URL https://api.ipify.org)" 2>/dev/null | tr -d '[:space:]' || true)"
+      free_ip="$(curl -q -4fsS --max-time 8 "$(pick OPENCODE_FREE_EGRESS_IP_URL https://api.ipify.org)" 2>/dev/null | tr -d '[:space:]' || true)"
       [[ "$free_ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] && printf '%s' "$free_ip" > "${TMPDIR:-/tmp}/opencode-free-egress-ip" 2>/dev/null || true
     fi
     # The dispatcher pins only runs that carried an engine label when the event came in; every other run lands on any
@@ -743,12 +808,13 @@ run_opencode() { # $1: note for the header
     left=$(( deadline - $(date +%s) )); [ "$left" -gt 0 ] || left=1
     out="$(mktemp)"
     engine_cleanup
+    scrub_engine_home
     stall_guard_start
     # Asynchronous + wait: bash runs a TERM trap at once during wait, not after the foreground engine ends
     [ -n "${engine_rc_file:-}" ] || engine_rc_file="$(mktemp)"
     : > "$engine_rc_file"
     {
-      env "${free_env[@]}" OPENCODE_CONFIG=/config/opencode${rev:+-isolated}.json ${iso:+OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true} ${rev:+OPENCODE_EXPERIMENTAL_LSP_TOOL=} \
+      env "${free_env[@]}" OPENCODE_CONFIG=/config/opencode${rev:+-isolated}.json ${iso:+OPENCODE_DISABLE_PROJECT_CONFIG=true OPENCODE_DISABLE_EXTERNAL_SKILLS=true} ${rev:+OPENCODE_EXPERIMENTAL_LSP_TOOL=false} \
         "${engine_session[@]}" timeout "$left" opencode run ${model:+-m "$model"} ${variant:+--variant "$variant"} \
         < "$prompt_file" 2>&1
       echo $? > "$engine_rc_file"
@@ -785,7 +851,10 @@ run_opencode() { # $1: note for the header
     # even when the provider's error includes a longer reset time; the next PipelineRun is assigned another available IP.
     probe="${LLM_QUOTA_PROBE_SECONDS:-3600}"
     if [ "$key" = opencode-free ]; then
-      until_ts=$(( $(date +%s) + 3600 ))
+      # Backoff (2026-12-21: free refused every call within 10-24 s for 9+ hours; each hourly probe of each IP cost a step its time and a fallback):
+      # a call right after the IP's previous block ended (a failed probe) doubles the block, 1 h -> 2 h -> 4 h -> 8 h; a quiet spell resets it.
+      # The step is kept in the last bits of the until (no extra state; seconds of a reset do not matter).
+      until_ts="$(free_block_until "${until_ts:-0}" "$(date +%s)")"
     else
       [ "$retry_after" -gt 0 ] && probe="$retry_after"
       until_ts=$(( $(date +%s) + probe ))
@@ -798,14 +867,56 @@ run_opencode() { # $1: note for the header
 # "... of your weekly limit · resets Dec 2, 10am") against CLAUDE_MAX_5H_PCT (50) and CLAUDE_MAX_7D_PCT (70): at or
 # above it, the usage is reported as used up until the reset (llm_block_set claude; an unknown reset: the window's
 # length, 5 h or 24 h), so no task calls Claude before it. The reading goes to the run note (usage-claude-5h / -7d).
+# claude_usage_apply WIN PCT RESET: the measured usage of one window against the thresholds. RESET is an epoch (or a date text
+# in RESET_TEXT, from a warning); unknown or out of range: the window's length (5 h, 24 h for the week).
+claude_usage_apply() {
+  local win="$1" pct="$2" until_ts="${3:-}" max soft now_ts tmp_max temp_until
+  now_ts="$(date +%s)"
+  [[ "$pct" =~ ^[0-9]{1,3}$ ]] || return 0
+  if [ "$win" = 5h ]; then max="$(pick CLAUDE_MAX_5H_PCT 50)"; else max="$(pick CLAUDE_MAX_7D_PCT 70)"; fi
+  # A temporary threshold (agreed with the owner): CLAUDE_MAX_<5H|7D>_PCT_TEMP applies until the epoch CLAUDE_MAX_PCT_TEMP_UNTIL,
+  # then the normal one is back without a change of configuration.
+  temp_until="$(pick CLAUDE_MAX_PCT_TEMP_UNTIL 0)"
+  if [[ "$temp_until" =~ ^[0-9]+$ ]] && [ "$temp_until" -gt "$now_ts" ]; then
+    tmp_max="$(pick "CLAUDE_MAX_$(printf '%s' "$win" | tr '[:lower:]' '[:upper:]')_PCT_TEMP" "")"
+    [[ "$tmp_max" =~ ^[0-9]{1,3}$ ]] && max="$tmp_max"
+  fi
+  if ! [[ "$until_ts" =~ ^[0-9]+$ ]] || [ "$until_ts" -le "$now_ts" ] || [ "$until_ts" -gt $(( now_ts + 8 * 86400 )) ]; then
+    if [ "$win" = 5h ]; then until_ts=$(( now_ts + 18000 )); else until_ts=$(( now_ts + 86400 )); fi
+  fi
+  run_note "usage-claude-${win}" "${pct} ${until_ts}"
+  echo "Claude usage: ${pct}% of the ${win} window (threshold ${max}%), resets $(date -u -d "@${until_ts}" '+%F %H:%M UTC')" | tee -a "$log"
+  # Mix threshold (below the hard one): above it Claude is "busy" (llm-block-claude-soft until the reset) and agy takes plan and
+  # implement first (agy_prefer), Claude only when agy cannot. Keeps Claude's share of the 5 h window / week down.
+  soft="$(pick "CLAUDE_MIX_$(printf '%s' "$win" | tr '[:lower:]' '[:upper:]')_PCT" "$([ "$win" = 5h ] && echo 35 || echo 50)")"
+  if [ "$pct" -ge "$soft" ] 2>/dev/null; then
+    # the later reset of the two windows, as with the hard block below
+    [ "$until_ts" -ge "${claude_soft_until:-0}" ] && claude_soft_until="$until_ts"
+    llm_block_set claude-soft "$claude_soft_until" "Claude: ${pct}% okna ${win} (próg mieszania ${soft}%)"
+  fi
+  if [ "$pct" -ge "$max" ] 2>/dev/null; then
+    # Both windows over their thresholds: the block runs to the later reset (llm_block_set replaces the earlier report)
+    [ "$until_ts" -ge "${claude_hard_until:-0}" ] || until_ts="$claude_hard_until"
+    claude_hard_until="$until_ts"
+    llm_block_set claude "$until_ts" "Claude: ${pct}% okna ${win} (próg ${max}%)"
+    echo "Claude usage threshold reached: no task calls Claude until $(date -u -d "@${until_ts}" '+%F %H:%M UTC')" | tee -a "$log"
+  fi
+}
+# claude_usage_stream: the readings of claude_stream_split (CLAUDE_USAGE_STREAM=on) set the same blocks as the text warnings, with the
+# reset time of the reading (resetsAt). Before this only the run log got them, so Max went past 50 % / 70 % unblocked (2026-12-19: 66 % / 79 %).
+claude_usage_stream() {
+  local now_ts; now_ts="$(date +%s)"
+  # A reading whose window has reset by now (the call ran across the reset) is the old window's: no block from it
+  if [ -n "$max_h5" ] && ! { [[ "$max_h5_reset" =~ ^[0-9]+$ ]] && [ "$max_h5_reset" -le "$now_ts" ]; }; then claude_usage_apply 5h "$max_h5" "$max_h5_reset"; fi
+  if [ -n "$max_d7" ] && ! { [[ "$max_d7_reset" =~ ^[0-9]+$ ]] && [ "$max_d7_reset" -le "$now_ts" ]; }; then claude_usage_apply 7d "$max_d7" "$max_d7_reset"; fi
+}
 claude_usage() {
-  local line pct win max soft reset until_ts now_ts
+  local line pct win reset until_ts now_ts
   now_ts="$(date +%s)"
   while IFS= read -r line; do
     pct="$(sed -nE 's/.*used ([0-9]{1,3}) ?% of (your )?(the )?(session|5-hour|weekly|week).*/\1/Ip' <<<"$line")"
     [ -n "$pct" ] || continue
-    if grep -qiE '% of (your )?(the )?(session|5-hour)' <<<"$line"; then win=5h; max="$(pick CLAUDE_MAX_5H_PCT 50)"
-    else win=7d; max="$(pick CLAUDE_MAX_7D_PCT 70)"; fi
+    if grep -qiE '% of (your )?(the )?(session|5-hour)' <<<"$line"; then win=5h; else win=7d; fi
     reset="$(sed -nE 's/.*resets? (at |on )?([^·()]+).*/\2/Ip' <<<"$line" | sed -E 's/ *\([^)]*\)//; s/,/ /g; s/[[:space:].]+$//')"
     until_ts=""
     [ -n "$reset" ] && until_ts="$(date -u -d "$reset" +%s 2>/dev/null || true)"
@@ -814,19 +925,7 @@ claude_usage() {
       if [ "$until_ts" -lt $(( now_ts - 86400 )) ]; then until_ts="$(date -u -d "$reset next year" +%s 2>/dev/null || true)"
       else until_ts=$(( until_ts + 86400 )); fi
     fi
-    if ! [[ "$until_ts" =~ ^[0-9]+$ ]] || [ "$until_ts" -le "$now_ts" ] || [ "$until_ts" -gt $(( now_ts + 8 * 86400 )) ]; then
-      if [ "$win" = 5h ]; then until_ts=$(( now_ts + 18000 )); else until_ts=$(( now_ts + 86400 )); fi
-    fi
-    run_note "usage-claude-${win}" "${pct} ${until_ts}"
-    echo "Claude usage: ${pct}% of the ${win} window (threshold ${max}%), resets $(date -u -d "@${until_ts}" '+%F %H:%M UTC')" | tee -a "$log"
-    # Mix threshold (below the hard one): above it Claude is "busy" (llm-block-claude-soft until the reset) and agy takes plan and
-    # implement first (agy_prefer), Claude only when agy cannot. Keeps Claude's share of the 5 h window / week down.
-    soft="$(pick "CLAUDE_MIX_$(printf '%s' "$win" | tr '[:lower:]' '[:upper:]')_PCT" "$([ "$win" = 5h ] && echo 35 || echo 50)")"
-    if [ "$pct" -ge "$soft" ] 2>/dev/null; then llm_block_set claude-soft "$until_ts" "Claude: ${pct}% okna ${win} (próg mieszania ${soft}%)"; fi
-    if [ "$pct" -ge "$max" ] 2>/dev/null; then
-      llm_block_set claude "$until_ts" "Claude: ${pct}% okna ${win} (próg ${max}%)"
-      echo "Claude usage threshold reached: no task calls Claude until $(date -u -d "@${until_ts}" '+%F %H:%M UTC')" | tee -a "$log"
-    fi
+    claude_usage_apply "$win" "$pct" "$until_ts"
   done < <(grep -oiE "used [0-9]{1,3} ?% of (your )?(the )?(session|5-hour|weekly|week)[^\"]{0,80}" "$1" 2>/dev/null | sort -u)
 }
 # denied_edits <json result file>: the file edits Claude Code refused in this call (a protected or sensitive file, a deny rule)
@@ -853,6 +952,10 @@ claude_api_ready() {
     && [ -n "${ANTHROPIC_ORGANIZATION_ID:-}" ] && [ -n "${ANTHROPIC_SERVICE_ACCOUNT_ID:-}" ] \
     && [ -n "${ANTHROPIC_FEDERATION_RULE_ID:-}" ]
 }
+# claude_api_open: claude-api has credentials AND its block (llm-block-claude-api: the budget, a provider refusal, an unreadable Lease) is not active.
+# Every FALLBACK to claude-api asks this, so a blocked claude-api is never entered (mm ci-fix 2026-12-21 00:40Z: fallback -> "usage threshold" -> agy).
+# The engine:claude-api label and the router keep claude_api_ready / their own block read.
+claude_api_open() { claude_api_ready && [ "$(llm_block_until claude-api)" -le "$(date +%s)" ]; }
 run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (claude-api), empty for OAuth subscription. Sets claude_limited when Claude Code hit its limit or was refused.
   local api_mode="${2:-}" eng_name="claude" slot_key="claude" model out raw err until_ts now_ts lsp_root lsp_dir lsp_args=() stream_args=()
   local -a auth_env=(-u ANTHROPIC_API_KEY -u ANTHROPIC_IDENTITY_TOKEN_FILE -u ANTHROPIC_ORGANIZATION_ID -u ANTHROPIC_SERVICE_ACCOUNT_ID -u ANTHROPIC_FEDERATION_RULE_ID -u ANTHROPIC_WORKSPACE_ID)
@@ -912,10 +1015,22 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
   fi
   llm_slot_acquire "$slot_key" "$log"
   if out_of_time; then llm_slot_release; return; fi
+  # Waiting for a slot can take many minutes: the block (claude-api: the budget) may have been set meanwhile
+  if [ "$api_mode" = api ]; then
+    until_ts="$(llm_block_until "$slot_key")"; now_ts="$(date +%s)"
+    if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -gt "$now_ts" ]; then
+      llm_slot_release
+      echo "=== ${task}: claude-api blocked until $(date -u -d "@${until_ts}" '+%F %H:%M UTC') (set or unreadable while waiting for a slot): not calling it ===" | tee -a "$log"
+      effort_arm=""; claude_limited="usage threshold until $(date -u -d "@${until_ts}" +%FT%TZ)"; rc=75; used="${eng_name} (usage threshold)"; ran+=("$used")
+      transient=quota; retry_after=$(( until_ts - now_ts ))
+      return
+    fi
+  fi
   echo "=== ${task}: ${eng_name} ${model}${bug:+ (bug)}${1:+ $1} ===" | tee -a "$log"
   run_note activity "" "engine-${t_note}" "${eng_name} ${model}${1:+ $1}" "calls-${t_note}" "$calls"
   out="$(mktemp)"; raw="$(mktemp)"; err="$(mktemp)"; cl_mark="$(mktemp)"
   engine_cleanup
+  scrub_engine_home
   stall_guard_start
   # JSON result (answer, usage, cost); the answer goes to the log and $out as the text format did. No result
   # (timeout, crash): whatever the engine printed.
@@ -945,6 +1060,7 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
   # the model's answer: a task's text quoting "used 99% of your weekly limit" blocks nothing
   if jq -e 'type == "object" and .type == "result"' "$raw" >/dev/null 2>&1; then cp "$err" "$raw.usage"; else cat "$raw" "$err" > "$raw.usage"; fi
   [ "$api_mode" = api ] || claude_usage "$raw.usage"
+  [ "$api_mode" = api ] || claude_usage_stream
   denied_edits "$raw"
   rm -f "$raw" "$err" "$raw.usage"
   tool_calls_claude "$cl_mark"; debug_save_claude "$cl_mark"; rm -f "$cl_mark"
@@ -987,9 +1103,64 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
 agy_quota_re='exhausted your quota|out of quota|individual quota reached|quota exceeded|RESOURCE_EXHAUSTED'
 # A refused Claude login is the failure to report when agy cannot take the task either (no reset fixes it)
 agy_blocked_auth() { [ -z "$claude_auth_refused" ] || { transient=auth; retry_after=0; echo "=== ${task}: ${claude_auth_refused}; reported as auth, not as quota ===" | tee -a "$log"; }; }
+# agy has two independent usage pools (`agy -p /usage` groups): "Gemini Models" and "Claude and GPT models", each with its own 5 h and
+# weekly window. Each pool has its own Lease (llm-block-agy-gemini / llm-block-agy-claude, via llm_block_set); llm_block_until agy
+# is "both pools closed" (llm-slot.sh), plus the whole-engine Lease llm-block-agy (no login). AGY_POOLS (order = preference).
+agy_pool_re() { case "$1" in gemini) echo "Gemini" ;; claude) echo "Claude" ;; *) echo "$1" ;; esac; }
+agy_pool_model() { # $1 pool -> model for --model ("" = agy's default)
+  case "$1" in
+    gemini) pick AGY_MODEL_GEMINI "$(pick AGY_MODEL '')" ;;
+    claude) pick AGY_MODEL_CLAUDE "claude-sonnet-5-5-medium" ;;
+  esac
+}
+# agy_pool_gate <usage json> <pool>: "<until epoch or 0> <fraction left of the 5 h window> <fraction left of the weekly one>";
+# "- - -" when the pool is not in the reading. Under AGY_MIN_5H_PCT / AGY_MIN_WEEKLY_PCT (the reserve for the IDE) until is the
+# reset of that window (a 5 h window without a reset time: now + 5 h; a weekly one: now + 1 day), the later of the two.
+agy_pool_gate() {
+  local u="$1" re g5 gw a b rt5 rtw r5 rw until_ts=0 now_ts P m5 mw
+  re="$(agy_pool_re "$2")"
+  # Reserve per pool: AGY_MIN_5H_PCT_<POOL> / AGY_MIN_WEEKLY_PCT_<POOL> (e.g. _CLAUDE), else the shared AGY_MIN_5H_PCT / AGY_MIN_WEEKLY_PCT
+  P="$(printf '%s' "$2" | tr '[:lower:]-' '[:upper:]_')"
+  m5="$(pick "AGY_MIN_5H_PCT_${P}" "$(pick AGY_MIN_5H_PCT 10)")"; mw="$(pick "AGY_MIN_WEEKLY_PCT_${P}" "$(pick AGY_MIN_WEEKLY_PCT 10)")"
+  [ -n "$(jq -r --arg re "$re" '[.command.data.groups[]? | select((.name // "") | test($re))] | length | select(. > 0)' <<<"$u" 2>/dev/null)" ] || { echo "- - -"; return; }
+  g5="$(jq -r --arg re "$re" '[.command.data.groups[]? | select((.name // "") | test($re)) | .buckets[]? | select(.window == "5h")][0] | "\(.remaining_fraction // "") \(.reset_time // "")"' <<<"$u" 2>/dev/null)"
+  gw="$(jq -r --arg re "$re" '[.command.data.groups[]? | select((.name // "") | test($re)) | .buckets[]? | select(.window == "weekly")][0] | "\(.remaining_fraction // "") \(.reset_time // "")"' <<<"$u" 2>/dev/null)"
+  a="${g5%% *}"; b="${gw%% *}"
+  rt5="${g5#* }"; [ "$rt5" = "$g5" ] && rt5=""
+  rtw="${gw#* }"; [ "$rtw" = "$gw" ] && rtw=""
+  now_ts="$(date +%s)"
+  if [[ "$a" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$a" -v m="$m5" 'BEGIN{exit !(v*100 < m)}'; then
+    [ -n "$rt5" ] && r5="$(date -d "$rt5" +%s 2>/dev/null || echo 0)" || r5=0
+    [ "$r5" -gt "$now_ts" ] || r5=$(( now_ts + 18000 ))
+    [ "$r5" -gt "$until_ts" ] && until_ts="$r5"
+  fi
+  if [[ "$b" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$b" -v m="$mw" 'BEGIN{exit !(v*100 < m)}'; then
+    [ -n "$rtw" ] && rw="$(date -d "$rtw" +%s 2>/dev/null || echo 0)" || rw=0
+    [ "$rw" -gt "$now_ts" ] || rw=$(( now_ts + 86400 ))
+    [ "$rw" -gt "$until_ts" ] && until_ts="$rw"
+  fi
+  [[ "$a" =~ ^[0-9]*\.?[0-9]+$ ]] || a=1
+  [[ "$b" =~ ^[0-9]*\.?[0-9]+$ ]] || b=1
+  echo "$until_ts $a $b"
+}
+# agy_wide_slots <usage json> <5h fraction left> <weekly fraction left>: prints LLM_SLOTS_AGY_WIDE (rc 0) when OpenCode, Claude and claude-api
+# are all used up (Leases) and the Gemini pool has at least AGY_WIDE_MIN_5H_PCT / AGY_WIDE_MIN_WEEKLY_PCT % left; rc 1 otherwise
+# (no reading = no widening).
+agy_wide_slots() {
+  local w now_ts e bu
+  w="$(pick LLM_SLOTS_AGY_WIDE 0)"; [ "$w" -gt "${LLM_SLOTS_AGY:-0}" ] 2>/dev/null || return 1
+  [ -n "$1" ] && [[ "$2" =~ ^[0-9]*\.?[0-9]+$ ]] && [[ "$3" =~ ^[0-9]*\.?[0-9]+$ ]] || return 1
+  awk -v a="$2" -v b="$3" -v m5="$(pick AGY_WIDE_MIN_5H_PCT 50)" -v mw="$(pick AGY_WIDE_MIN_WEEKLY_PCT 50)" 'BEGIN{exit !(a*100 >= m5 && b*100 >= mw)}' || return 1
+  now_ts="$(date +%s)"
+  for e in opencode claude claude-api; do
+    bu="$(llm_block_until "$e")"
+    [[ "$bu" =~ ^[0-9]+$ ]] && [ "$bu" -gt "$now_ts" ] || return 1
+  done
+  echo "$w"
+}
 run_agy() { # $1: note for the header
   local model raw err out agy_prompt agy_mark until_ts now_ts t s u ucache="${agy_usage_cache:-$HOME/.agy-usage.json}"
-  model="$(pick AGY_MODEL '')"
+  local pool p bu gu g5f gwf min_until tried="" obs_min
   until_ts="$(llm_block_until agy)"; now_ts="$(date +%s)"
   if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -gt "$now_ts" ]; then
     echo "=== ${task}: Antigravity quota used up until $(date -u -d "@${until_ts}" '+%F %H:%M UTC'): not calling agy ===" | tee -a "$log"
@@ -1007,6 +1178,7 @@ run_agy() { # $1: note for the header
     return
   fi
   mkdir -p "$HOME"
+  scrub_engine_home
   if ! printf '%s' "${AGY_AUTH:-}" | base64 -d 2>/dev/null | tar -xz -C "$HOME" 2>/dev/null; then
     echo "=== ${task}: no usable agy login (secret antigravity-auth): not calling agy ===" | tee -a "$log"
     # A missing or broken login is the same for every task: close agy for a quarter of an hour, so the router (the review routing
@@ -1014,53 +1186,69 @@ run_agy() { # $1: note for the header
     llm_block_set agy $(( $(date +%s) + ${AGY_NO_LOGIN_BLOCK_SECONDS:-900} )) "no usable agy login"
     rc=2; ran+=("agy (no login)"); return
   fi
-  # Usage gate: `agy -p /usage --output-format json` is the official, token-free (0 model turns) read of the plan's windows
-  # (there is no public quota API, and reading the OAuth token ourselves is forbidden by the terms). Below AGY_MIN_5H_PCT of
-  # the 5 h window or AGY_MIN_WEEKLY_PCT of the weekly one (the weekly limit is shared with Kamil's IDE) agy is closed until
-  # that window's reset, before any model call. A failed or empty read does not block: the quota messages below still do.
+  # Usage read: `agy -p /usage --output-format json` is the official, token-free (0 model turns) read of the plan's windows
+  # (there is no public quota API, and reading the OAuth token ourselves is forbidden by the terms). The two pools are independent:
+  # the first pool of AGY_POOLS that is not closed (Lease llm-block-agy-<pool>) and has more than the reserve left (AGY_MIN_5H_PCT /
+  # AGY_MIN_WEEKLY_PCT; the weekly limit is shared with Kamil's IDE) takes the task, with that pool's model. A failed or empty read
+  # does not block: the Gemini pool still runs (the quota messages below block it); the Claude pool only runs on a positive reading.
   if [ -f "$ucache" ]; then
     u="$(cat "$ucache")"; rm -f "$ucache"
   else
     u="$(AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout 40 agy -p /usage --output-format json --print-timeout 20s 2>/dev/null)" || u=""
   fi
-  if [ -n "$u" ] && [ -n "$(jq -r '.command.data.groups // empty' <<<"$u" 2>/dev/null)" ]; then
-    local g5 gw r5 rw v5 vw rt5 rtw
-    g5="$(jq -r '[.command.data.groups[]? | select((.name // "") | test("Gemini")) | .buckets[]? | select(.window == "5h")][0] | "\(.remaining_fraction // "") \(.reset_time // "")"' <<<"$u" 2>/dev/null)"
-    gw="$(jq -r '[.command.data.groups[]? | select((.name // "") | test("Gemini")) | .buckets[]? | select(.window == "weekly")][0] | "\(.remaining_fraction // "") \(.reset_time // "")"' <<<"$u" 2>/dev/null)"
-    v5="${g5%% *}"; vw="${gw%% *}"
-    rt5="${g5#* }"; [ "$rt5" = "$g5" ] && rt5=""
-    rtw="${gw#* }"; [ "$rtw" = "$gw" ] && rtw=""
-    echo "=== ${task}: agy usage left: 5h ${v5:-?}, weekly ${vw:-?} (fractions) ===" | tee -a "$log"
-    until_ts=0; now_ts="$(date +%s)"
-    if [[ "$v5" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$v5" -v m="$(pick AGY_MIN_5H_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then
-      [ -n "$rt5" ] && r5="$(date -d "$rt5" +%s 2>/dev/null || echo 0)" || r5=0
-      [ "$r5" -gt "$now_ts" ] || r5=$(( now_ts + 18000 ))
-      [ "$r5" -gt "$until_ts" ] && until_ts="$r5"
-    fi
-    if [[ "$vw" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$vw" -v m="$(pick AGY_MIN_WEEKLY_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then
-      [ -n "$rtw" ] && rw="$(date -d "$rtw" +%s 2>/dev/null || echo 0)" || rw=0
-      [ "$rw" -gt "$now_ts" ] || rw=$(( now_ts + 86400 ))
-      [ "$rw" -gt "$until_ts" ] && until_ts="$rw"
-    fi
-    if [ "$until_ts" -gt "$now_ts" ]; then
-      llm_block_set agy "$until_ts" "agy usage below the reserve"
-      echo "=== ${task}: Antigravity usage below the reserve: no task calls agy until $(date -u -d "@${until_ts}" '+%F %H:%M UTC') ===" | tee -a "$log"
-      rc=75; transient=quota; retry_after=$(( until_ts - now_ts )); ran+=("agy (usage below the reserve)"); agy_blocked_auth
+  [ -n "$(jq -r '.command.data.groups // empty' <<<"$u" 2>/dev/null)" ] || u=""
+  obs_min="$(pick AGY_OBSERVE_MIN_5H_PCT 25)"
+  while :; do
+    pool=""; min_until=0; now_ts="$(date +%s)"
+    for p in $(pick AGY_POOLS "gemini claude"); do
+      case " $tried " in *" $p "*) continue ;; esac
+      bu="$(llm_block_until "agy-${p}")"
+      if [[ "$bu" =~ ^[0-9]+$ ]] && [ "$bu" -gt "$now_ts" ]; then
+        { [ "$min_until" -eq 0 ] || [ "$bu" -lt "$min_until" ]; } && min_until="$bu"
+        continue
+      fi
+      if [ -n "$u" ]; then
+        read -r gu g5f gwf <<<"$(agy_pool_gate "$u" "$p")"
+        if [ "$gu" = "-" ]; then
+          [ "$p" = gemini ] || continue
+        else
+          echo "=== ${task}: agy ${p} usage left: 5h ${g5f}, weekly ${gwf} (fractions) ===" | tee -a "$log"
+          if [ "$gu" -gt "$now_ts" ]; then
+            llm_block_set "agy-${p}" "$gu" "agy ${p} usage below the reserve"
+            echo "=== ${task}: Antigravity ${p} pool below the reserve: no task calls it until $(date -u -d "@${gu}" '+%F %H:%M UTC') ===" | tee -a "$log"
+            { [ "$min_until" -eq 0 ] || [ "$gu" -lt "$min_until" ]; } && min_until="$gu"
+            continue
+          fi
+          if [ "${REVIEW_MODE:-}" = observe ] && awk -v v="$g5f" -v m="$obs_min" 'BEGIN{exit !(v*100 < m)}'; then
+            echo "=== ${task}: Antigravity ${p} 5h usage below the observe reserve (${obs_min}%): skipping observe run on it ===" | tee -a "$log"
+            { [ "$min_until" -eq 0 ] || [ $(( now_ts + 18000 )) -lt "$min_until" ]; } && min_until=$(( now_ts + 18000 ))
+            continue
+          fi
+        fi
+      elif [ "$p" != gemini ]; then
+        continue
+      fi
+      pool="$p"; break
+    done
+    if [ -z "$pool" ]; then
+      [ "$min_until" -gt "$now_ts" ] || min_until=$(( now_ts + ${LLM_QUOTA_PROBE_SECONDS:-3600} ))
+      [ -z "$tried" ] || echo "=== ${task}: agy: no pool left after ${tried# } ===" | tee -a "$log"
+      echo "=== ${task}: Antigravity: every pool is below the reserve or used up until $(date -u -d "@${min_until}" '+%F %H:%M UTC'): not calling agy ===" | tee -a "$log"
+      rc=75; transient=quota; retry_after=$(( min_until - now_ts )); ran+=("agy (usage below the reserve)"); agy_blocked_auth
       return
     fi
-    local obs_min; obs_min="$(pick AGY_OBSERVE_MIN_5H_PCT 25)"
-    if [ "${REVIEW_MODE:-}" = observe ] && [[ "$v5" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$v5" -v m="$obs_min" 'BEGIN{exit !(v*100 < m)}'; then
-      [ -n "$rt5" ] && r5="$(date -d "$rt5" +%s 2>/dev/null || echo 0)" || r5=0
-      [ "$r5" -gt "$now_ts" ] || r5=$(( now_ts + 18000 ))
-      echo "=== ${task}: Antigravity 5h usage below the observe reserve (${obs_min}%): skipping observe run until $(date -u -d "@${r5}" '+%F %H:%M UTC') ===" | tee -a "$log"
-      rc=75; transient=quota; retry_after=$(( r5 - now_ts )); ran+=("agy (observe reserve)"); agy_blocked_auth
-      return
-    fi
+    model="$(agy_pool_model "$pool")"
+  # Own queue (and slot count) per pool: the Claude pool of agy has a small weekly quota (LLM_SLOTS_AGY_CLAUDE)
+  slot_engine=agy; [ "$pool" = gemini ] || slot_engine="agy-${pool}"
+  local base_slots="${LLM_SLOTS_AGY:-}" wide
+  if [ "$pool" = gemini ] && wide="$(agy_wide_slots "$u" "$g5f" "$gwf")"; then
+    LLM_SLOTS_AGY="$wide"; echo "=== ${task}: OpenCode and Claude are used up, agy Gemini pool has room: up to ${wide} agy slots (base ${base_slots:-0}) ===" | tee -a "$log"
   fi
-  llm_slot_acquire agy "$log"
+  llm_slot_acquire "$slot_engine" "$log"
+  LLM_SLOTS_AGY="$base_slots"
   if out_of_time; then llm_slot_release; return; fi
-  echo "=== ${task}: agy ${model:-default}${bug:+ (bug)}${1:+ $1} ===" | tee -a "$log"
-  run_note activity "" "engine-${t_note}" "agy ${model:-default}${1:+ $1}" "calls-${t_note}" "$calls"
+  echo "=== ${task}: agy ${pool} ${model:-default}${bug:+ (bug)}${1:+ $1} ===" | tee -a "$log"
+  run_note activity "" "engine-${t_note}" "agy ${pool} ${model:-default}${1:+ $1}" "calls-${t_note}" "$calls"
   out="$(mktemp)"; raw="$(mktemp)"; err="$(mktemp)"; agy_prompt="$(mktemp)"
   agy_mark="$(mktemp)"
   if [ -n "${base_prompt+x}" ] && declare -F agent_policy_prompt >/dev/null; then
@@ -1102,12 +1290,20 @@ run_agy() { # $1: note for the header
     if [ -n "$s" ] && s="$(date -d "$s" +%s 2>/dev/null)" && [ "$s" -gt "$(date +%s)" ]; then until_ts="$s"
     else until_ts=$(( $(date +%s) + ${LLM_QUOTA_PROBE_SECONDS:-3600} )); fi
     retry_after=$(( until_ts - $(date +%s) ))
-    llm_block_set agy "$until_ts" "quota used up"
-    echo "Antigravity quota used up (${t:0:200}): no task calls agy until $(date -u -d "@${until_ts}" '+%F %H:%M UTC')" | tee -a "$log"
+    llm_block_set "agy-${pool}" "$until_ts" "quota used up (${pool} pool)"
+    echo "Antigravity ${pool} pool quota used up (${t:0:200}): no task calls it until $(date -u -d "@${until_ts}" '+%F %H:%M UTC')" | tee -a "$log"
   fi
   llm_slot_release
   used="agy${model:+ ${model}}"; ran+=("$used")
   rm -f "$out" "$raw" "$err" "$agy_prompt"
+  # One pool used up: the other pool of agy (Claude <-> Gemini) takes the task before the caller falls back to another engine
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ "$transient" = quota ] && [ -n "$t" ]; then
+    tried="${tried} ${pool}"; transient=""; retry_after=0; rc=0
+    echo "=== ${task}: agy ${pool} pool used up: trying the other pool ===" | tee -a "$log"
+    continue
+  fi
+  break
+  done
 }
 # Router (Kamil 2026-12-07: mix the engines' limits by what is left). For a task without a label, a fixed engine or a
 # factory.yaml engine, every engine that has credentials and is not blocked gets a score
@@ -1132,7 +1328,7 @@ router_remaining() { # $1 engine -> fraction 0..1 (0 = unusable), "-" = no crede
     opencode)
       [ -n "${OPENCODE_API_KEY:-}" ] || { echo "-"; return; }
       if [ "$(llm_block_until opencode)" -gt "$(date +%s)" ]; then echo 0; return; fi
-      u="$(curl -sf --max-time 8 -H "Authorization: Bearer ${OPENCODE_API_KEY}" "${OPENCODE_USAGE_URL:-https://opencode.ai/zen/go/v1/usage}" 2>/dev/null)" || { echo 1; return; }
+      u="$(curl -q -sf --max-time 8 -H "Authorization: Bearer ${OPENCODE_API_KEY}" "${OPENCODE_USAGE_URL:-https://opencode.ai/zen/go/v1/usage}" 2>/dev/null)" || { echo 1; return; }
       r="$(jq -r '[.usage[]? | select(.status != "ok") | 1] | length' <<<"$u" 2>/dev/null)"
       if [ "${r:-0}" -gt 0 ] 2>/dev/null; then echo 0; return; fi
       jq -r '[.usage[]? | (.percent // 0)] | (if length == 0 then 1 else (1 - (max / 100)) end) | (. / 0.5) | if . < 0 then 0 elif . > 1 then 1 else . end' <<<"$u" 2>/dev/null || echo 1 ;;
@@ -1145,34 +1341,28 @@ router_remaining() { # $1 engine -> fraction 0..1 (0 = unusable), "-" = no crede
       if ! printf '%s' "${AGY_AUTH:-}" | base64 -d 2>/dev/null | tar -xz -C "$agy_home" 2>/dev/null; then
         rm -rf "$agy_home"; echo 0; return
       fi
-      local ucache="${agy_usage_cache:-$HOME/.agy-usage.json}" g5 gw rt5 rtw r5 rw until_ts=0 now_ts
+      local ucache="${agy_usage_cache:-$HOME/.agy-usage.json}" pp gu g5f gwf now_ts best=0 x
       rm -f "$ucache"
       u="$(HOME="$agy_home" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout 40 agy -p /usage --output-format json --print-timeout 20s 2>/dev/null)" || { rm -rf "$agy_home"; echo 1; return; }
       printf '%s' "$u" > "$ucache"
       rm -rf "$agy_home"
-      g5="$(jq -r '[.command.data.groups[]? | select((.name // "") | test("Gemini")) | .buckets[]? | select(.window == "5h")][0] | "\(.remaining_fraction // "") \(.reset_time // "")"' <<<"$u" 2>/dev/null)"
-      gw="$(jq -r '[.command.data.groups[]? | select((.name // "") | test("Gemini")) | .buckets[]? | select(.window == "weekly")][0] | "\(.remaining_fraction // "") \(.reset_time // "")"' <<<"$u" 2>/dev/null)"
-      a="${g5%% *}"; b="${gw%% *}"
-      rt5="${g5#* }"; [ "$rt5" = "$g5" ] && rt5=""
-      rtw="${gw#* }"; [ "$rtw" = "$gw" ] && rtw=""
       now_ts="$(date +%s)"
-      if [[ "$a" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$a" -v m="$(pick AGY_MIN_5H_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then
-        [ -n "$rt5" ] && r5="$(date -d "$rt5" +%s 2>/dev/null || echo 0)" || r5=0
-        [ "$r5" -gt "$now_ts" ] || r5=$(( now_ts + 18000 ))
-        [ "$r5" -gt "$until_ts" ] && until_ts="$r5"
-      fi
-      if [[ "$b" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$b" -v m="$(pick AGY_MIN_WEEKLY_PCT 10)" 'BEGIN{exit !(v*100 < m)}'; then
-        [ -n "$rtw" ] && rw="$(date -d "$rtw" +%s 2>/dev/null || echo 0)" || rw=0
-        [ "$rw" -gt "$now_ts" ] || rw=$(( now_ts + 86400 ))
-        [ "$rw" -gt "$until_ts" ] && until_ts="$rw"
-      fi
-      if [ "$until_ts" -gt "$now_ts" ]; then
-        declare -F llm_block_set >/dev/null && llm_block_set agy "$until_ts" "agy usage below the reserve" >/dev/null
-        echo 0; return
-      fi
-      [[ "$a" =~ ^[0-9]*\.?[0-9]+$ ]] || a=1
-      [[ "$b" =~ ^[0-9]*\.?[0-9]+$ ]] || b=1
-      awk -v a="$a" -v b="$b" 'BEGIN{ x = (a < b ? a : b) / 0.5; print (x > 1 ? 1 : x) }' ;;
+      # The two pools of agy (Gemini, Claude and GPT) are independent: agy is as usable as its best pool that is not closed
+      for pp in $(pick AGY_POOLS "gemini claude"); do
+        [ "$(llm_block_until "agy-${pp}")" -gt "$now_ts" ] && continue
+        read -r gu g5f gwf <<<"$(agy_pool_gate "$u" "$pp")"
+        if [ "$gu" = "-" ]; then
+          [ "$pp" = gemini ] || continue
+          g5f=1; gwf=1; gu=0
+        fi
+        if [ "$gu" -gt "$now_ts" ]; then
+          declare -F llm_block_set >/dev/null && llm_block_set "agy-${pp}" "$gu" "agy ${pp} usage below the reserve" >/dev/null
+          continue
+        fi
+        x="$(awk -v a="$g5f" -v b="$gwf" 'BEGIN{ x = (a < b ? a : b) / 0.5; print (x > 1 ? 1 : x) }')"
+        best="$(awk -v x="$x" -v y="$best" 'BEGIN{print (x > y ? x : y)}')"
+      done
+      echo "$best" ;;
   esac
 }
 router_pick() {
@@ -1204,7 +1394,7 @@ if [ "$(pick ROUTER off)" = on ] && [ -z "${label:-}" ] && [ -z "$nofb" ] && [ -
     engine="$engine_routed"
   else echo "Router: no engine scored above 0, routing.env's ${engine} stays" | tee -a "$log"; fi
 fi
-if [ -z "${label:-}" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ "$engine" = claude ] && [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ]; then
+if [ -z "${label:-}" ] && [ -z "${AGENT_ENGINE_FIXED:-}" ] && [ "$engine" = claude ] && [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ] && claude_api_open; then
   engine="claude-api"
 fi
 case "$engine" in
@@ -1214,7 +1404,7 @@ case "$engine" in
     # no login, a CPU without pclmulqdq) Claude Code takes it, or OpenCode without its token. A label means "agy only".
     if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ -z "$nofb" ] && [ -z "${label:-}" ] && { [ "$transient" = quota ] || [ "$rc" -eq 75 ] || [ "$rc" -eq 2 ]; }; then
       fallback="agy could not take it (rc ${rc})"
-      if [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ] && claude_api_ready; then
+      if [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ] && claude_api_open; then
         echo "agy could not take ${task}: falling back to claude-api" | tee -a "$log"
         transient=""; run_claude "(fallback from agy)" api
         if [ -n "$claude_limited" ]; then
@@ -1239,16 +1429,24 @@ case "$engine" in
     fi ;;
   opencode-free)
     oc_key=opencode-free; run_opencode ""; oc_key=""
-    # Refused ("Free usage limit reached"), rate limited, hung or failed: Claude Haiku does the task. Not on a timeout.
-    if [ -z "$nofb" ] && { [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || claude_api_ready; } && { [ -n "$transient" ] || { [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ]; }; }; then
+    # Refused ("Free usage limit reached"), rate limited, hung or failed: OpenCode Go takes the task first when its limit is not used up
+    # (2026-12-19 22:30Z: free refused, Claude and agy blocked, Go free but skipped: 9 issue runs failed as quota), then Claude Haiku.
+    if [ -z "$nofb" ] && [ -n "${OPENCODE_API_KEY:-}" ] && [ "$(llm_block_until opencode)" -le "$(date +%s)" ] \
+      && { [ -n "$transient" ] || { [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ]; }; }; then
+      echo "The free model could not do ${task} (rc ${rc}${transient:+, ${transient}}): falling back to OpenCode Go" | tee -a "$log"
+      fallback="opencode-free ${transient:-rc ${rc}}"; transient=""; retry_after=0; go_tried=1
+      run_opencode "(fallback from opencode-free)"
+    fi
+    # Still failed (or Go is used up): Claude Haiku does the task. Not on a timeout.
+    if [ -z "$nofb" ] && { [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || claude_api_open; } && { [ -n "$transient" ] || { [ "$rc" -ne 0 ] && { [ "$rc" -ne 124 ] || [ -n "${go_tried:-}" ]; }; }; }; then
       echo "The free model could not do ${task} (rc ${rc}${transient:+, ${transient}}): falling back to Claude Code" | tee -a "$log"
       fallback="opencode-free ${transient:-rc ${rc}}"; transient=""; retry_after=0
       fc_model_claude="$(pick OPENCODE_FREE_FALLBACK_MODEL haiku)"
-      if [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ] && claude_api_ready; then
+      if [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ] && claude_api_open; then
         run_claude "(fallback from opencode-free)" api
       elif [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
         run_claude "(fallback from opencode-free)"
-        if [ -n "$claude_limited" ] && claude_api_ready && [ "$(pick CLAUDE_API_FALLBACK on)" = on ]; then
+        if [ -n "$claude_limited" ] && claude_api_open && [ "$(pick CLAUDE_API_FALLBACK on)" = on ]; then
           echo "Claude Code hit a usage/rate limit or was refused (${claude_limited}): falling back to claude-api" | tee -a "$log"
           fallback="${fallback}; claude limit or refused (${claude_limited})"
           claude_limited=""; effort_arm=""
@@ -1261,12 +1459,12 @@ case "$engine" in
   opencode)
     run_opencode ""
     # OpenCode's usage limit is used up (now or by an earlier task): Claude Code takes the task (its slots apply)
-    if [ -z "$nofb" ] && [ "$transient" = quota ] && [ "$(pick LLM_QUOTA_FALLBACK claude)" = claude-api ] && claude_api_ready; then
+    if [ -z "$nofb" ] && [ "$transient" = quota ] && [ "$(pick LLM_QUOTA_FALLBACK claude)" = claude-api ] && claude_api_open; then
       echo "OpenCode usage limit used up: falling back to claude-api" | tee -a "$log"
       fallback="opencode usage limit used up"
       run_claude "(fallback from opencode: usage limit used up)" api
     elif [ -z "$nofb" ] && [ "$transient" = quota ] && [ "$(pick LLM_QUOTA_FALLBACK claude)" = claude ]; then
-      if [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ] && claude_api_ready; then
+      if [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ] && claude_api_open; then
         echo "OpenCode usage limit used up: falling back to claude-api" | tee -a "$log"
         fallback="opencode usage limit used up"
         run_claude "(fallback from opencode: usage limit used up)" api
@@ -1274,13 +1472,13 @@ case "$engine" in
         echo "OpenCode usage limit used up: falling back to Claude Code" | tee -a "$log"
         fallback="opencode usage limit used up"
         run_claude "(fallback from opencode: usage limit used up)"
-        if [ -n "$claude_limited" ] && claude_api_ready && [ "$(pick CLAUDE_API_FALLBACK on)" = on ]; then
+        if [ -n "$claude_limited" ] && claude_api_open && [ "$(pick CLAUDE_API_FALLBACK on)" = on ]; then
           echo "Claude Code hit a usage/rate limit or was refused (${claude_limited}): falling back to claude-api" | tee -a "$log"
           fallback="${fallback}; claude limit or refused (${claude_limited})"
           claude_limited=""; effort_arm=""
           run_claude "(fallback from claude)" api
         fi
-      elif claude_api_ready; then
+      elif claude_api_open; then
         echo "OpenCode usage limit used up: falling back to claude-api" | tee -a "$log"
         fallback="opencode usage limit used up"
         run_claude "(fallback from opencode: usage limit used up)" api
@@ -1290,7 +1488,7 @@ case "$engine" in
     if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [ -n "$nofb" ]; then
       echo "No CLAUDE_CODE_OAUTH_TOKEN (secret claude-code-oauth) and no fallback for this task: failing" | tee -a "$log"; rc=2
     elif [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
-      if claude_api_ready && [ "$(pick CLAUDE_API_FALLBACK on)" = on ]; then
+      if claude_api_open && [ "$(pick CLAUDE_API_FALLBACK on)" = on ]; then
         echo "No CLAUDE_CODE_OAUTH_TOKEN (secret claude-code-oauth): falling back to claude-api" | tee -a "$log"
         fallback="no token"
         run_claude "(fallback from claude: no token)" api
@@ -1314,7 +1512,7 @@ case "$engine" in
       elif [ -n "$claude_limited" ]; then
         fallback="limit or refused (${claude_limited})"
         claude_limited=""; effort_arm=""
-        if claude_api_ready && [ "$(pick CLAUDE_API_FALLBACK on)" = on ]; then
+        if claude_api_open && [ "$(pick CLAUDE_API_FALLBACK on)" = on ]; then
           echo "Claude Code hit a usage/rate limit or was refused (${fallback}): falling back to claude-api" | tee -a "$log"
           run_claude "(fallback from ${used}: ${fallback})" api
           if [ -n "$claude_limited" ]; then

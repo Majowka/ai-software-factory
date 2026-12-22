@@ -85,7 +85,7 @@ curl_bearer() {
   local _t="$1" _hf _rc; shift
   _hf="$(umask 077; mktemp)" || return 1
   printf 'Authorization: Bearer %s\n' "$_t" > "$_hf" || { rm -f "$_hf"; return 1; }
-  curl -H @"$_hf" "$@"; _rc=$?
+  curl -q -H @"$_hf" "$@"; _rc=$?
   rm -f "$_hf"; return "$_rc"
 }
 fi
@@ -101,7 +101,7 @@ gapi() {
 el_live() {
   local code
   [ -n "$EL_LIVE_URL" ] || { echo 200; return; }
-  code="$(curl -sS --connect-timeout 5 --max-time 10 -o /dev/null -w '%{http_code}' "$EL_LIVE_URL" 2>/dev/null)" || true
+  code="$(curl -q -sS --connect-timeout 5 --max-time 10 -o /dev/null -w '%{http_code}' "$EL_LIVE_URL" 2>/dev/null)" || true
   echo "${code:-000}"
 }
 # next_link HEADERFILE: the URL of rel="next" in the Link header (empty on the last page)

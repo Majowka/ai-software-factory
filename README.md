@@ -503,7 +503,7 @@ ignores PR labels and selects its engine from the run parameter or `routing.env`
 Tasks created by the requirements agent inherit the `engine...` labels of their requirements issue. The log of each
 agent call starts with the engine and model it used (`=== IMPLEMENT: claude sonnet ===`).
 
-**OpenCode Free egress.** Before starting a PipelineRun, `run-dispatcher` assigns its TaskRun pods to a preferred, least-loaded
+**OpenCode Free egress.** Before starting a PipelineRun (one that may use Free: an annotated run, the last-resort mode, and every `issue-agent` / `issue-comment-agent` / `pr-comment-agent` run of `FREE_DEFAULT_REPOS`, where Free is the default engine of S/M steps), `run-dispatcher` assigns its TaskRun pods to a preferred, least-loaded
 measured egress IP whose one-hour Free quota block is inactive. All TaskRuns in that PipelineRun share the selected node
 group, which also keeps its local workspace PVC usable. The cluster ConfigMap `opencode-free-egress` (key `routes.json`)
 maps measured public IPs to node selectors; create it from the schema in
@@ -607,10 +607,13 @@ Waiting for an LLM slot counts against the deadline. Test: `agents/tests/agent-d
 enables auto-merge and posts the summary on the issue. The commit message and the PR title come from
 `.agent-pr.txt`: the agent proposes a Conventional Commits header there (`title: feat(scope): subject`),
 `/config/pr-meta.sh` validates it and falls back to `feat: implement issue #<n>`. When the agent adds
-`scope: partial`, or the plan's `### Acceptance criteria` are not all answered by a numbered line in the summary's `### Testing`
+`scope: partial`, or the self-review of verify marks an acceptance criterion as not met (`- [ ] N.` in its `Acceptance criteria:` list)
 (`criteria_gap` in pr-meta.sh, `CRITERIA_GATE=observe` turns that off), the body says `Refs #<issue>` and carries
 `<!-- factory:partial -->`: the issue stays open and, once the PR merges, the mirror labels it `ai:needs-human` ("częściowo"), not `ai:done`.
-Issues labelled `no-auto-dispatch` start no run on opening (EventListener new-issue); `@ai` and `ai:queued` still work.
+Issues labelled `no-auto-dispatch` start no run on opening (EventListener new-issue). Tooling often adds the label a second after the
+`opened` event, so `authorize-author` also reads the labels when a webhook-started run begins (`started-by` param, default `webhook`) and
+refuses the run (fail closed; the issue is parked as `ai:backlog`). A parked issue is started with `ai:queued` or `@ai`: lifting the
+label alone does not start it, because the refused run keeps the fixed name `issue-agent-<id>` until the pruner removes it.
 
 The PR description comes from `/config/pr-body.sh`: the issue link, the agent's `.agent-summary.md`
 (sections *What changed and why*, *Testing*, *Known limitations*), the verify result with the
@@ -859,6 +862,11 @@ their TaskRuns, pods, logs and PVCs go too. Deleting only the PVCs is not enough
 still name them, so the `kubernetes.io/pvc-protection` finalizer keeps them (and the data on the node) in
 `Terminating` until the pods are gone.
 
+A finished run whose pod is still `Running` or `Pending` after `RUN_STUCK_POD_MINUTES` (60, above `RUN_RESUME_MAX_WAIT` plus a reconcile tick, so a failed run still gets its auto-resume, which copies the original run) is deleted without waiting for `RUN_KEEP_HOURS` or the
+`KEEP_LAST` window, once it is in the run log and reconciled (the log grace stays the normal one). Reason: Tekton 1.6 marks a TaskRun with
+`CreateContainerConfigError` Failed at once and never stops its pod, whose last step waits for the ready annotation for ever (mm 8729:
+`record-run` pod Running 69 min). Such a run holds no lease, the dispatcher reads `completionTime`.
+
 The API server may throttle the pruner (HTTP 429), most of all when the nodes are under pressure, so every call
 is retried with backoff (honouring `Retry-After`), the run list is read in pages of 20 and deletes are spaced out.
 
@@ -908,7 +916,7 @@ Two queues keep the factory from starting more work than the cluster and the mod
 **Runs.** The trigger templates and the requirements scan create every PipelineRun with `status: PipelineRunPending`.
 Tekton does not start such a run: no pods, no PVCs, and its timeouts do not tick yet. The `run-dispatcher` Deployment
 (`tekton/deployment-run-dispatcher.yaml`, no AI) checks every `POLL_SECONDS` (10) how many runs are active (started,
-not finished) and starts the oldest waiting ones, until `MAX_ACTIVE` (6) are active. A newer waiting comment run of a
+not finished) and starts the oldest waiting ones, until `MAX_ACTIVE` (9) are active. A newer waiting comment run of a
 pull request that already has a waiting one is deleted (folded): the older one has not started yet and reads the whole
 PR conversation when it starts. `@ai fix` requests and ci-fix runs are never folded.
 
@@ -934,6 +942,8 @@ budget; `enforce` applies both.
 
 **Limits of automatic reviews (switch `review`).** Of the automatic review runs (`pr-review-agent`, `mode=auto` or `observe`) of one pull request only the newest counts: run-dispatcher deletes an older waiting one and cancels an older active one (a push made its head commit old). A waiting one starts after `REVIEW_DEBOUNCE_SECONDS` (60 in the Deployment), never while an engine is used up (`llm-block`), and after every other waiting run. At most `REVIEW_MAX_PER_DAY` (3) of them start per pull request in `REVIEW_WINDOW_SECONDS` (24 h), counted in annotation `ai-factory/review-starts` of the Lease of the pull request; a run over the limit is deleted, so the pull request is left to a person (no auto-merge). `@ai review` by a person is counted but never limited or superseded.
 
+**A person's request goes before an automatic review; a queued run says why.** A waiting `@ai fix`, ci-fix or conflict run (a `pr-comment-agent` run that is not a plain comment) takes precedence over an automatic review (`mode=auto` or `observe`) of the same pull request or task: run-dispatcher deletes the waiting review or cancels the active one (trace `preempted` in `ai-factory/review-dropped` of the Lease), because the fix pushes a new head and the review would hold the task Lease meanwhile (mm PR 8307: 20 min Pending). `@ai review` by a person is never stopped. A run that still waits 90 s after it was requested gets one comment with the reason (`queue-note.sh` in reconcile): behind which run, or for a free slot or model engine (annotation `ai-factory/queue-noted` of the Lease; `QUEUE_NOTE=0` turns it off).
+
 **Switches, heartbeat, write budget.** ConfigMap `reconcile-mode` (`agents/reconcile/reconcile-mode.yaml`, mounted
 into both containers, read on every tick, so a change needs no restart) has one switch per feature of the task
 reconciler: `cancel` (stop runs of closed tasks, default `enforce`), `lease` (one run per task, `enforce`), `mirror`,
@@ -948,7 +958,7 @@ points remain.
 **State labels (mirror).** With the switch `mirror` (`enforce` in `agents/reconcile/reconcile-mode.yaml`) `reconcile` keeps exactly one state label on
 every task's issue and its pull request (`agents/reconcile/mirror.sh`): `ai:working` (a released run works), `ai:queued` (a run waits: PipelineRunPending without a free slot,
 `not-before`, a resume is due, or an engine's used-up limit), `ai:review` (open pull request), `ai:merge`
-(auto-merge on), `ai:done` (closed as completed or merged; not planned / duplicate: "anulowane"), `ai:needs-human`
+(auto-merge on, or a clean factory review waiting for a person to merge, Powód "czeka na merge człowieka"), `ai:done` (closed as completed or merged; not planned / duplicate: "anulowane"), `ai:needs-human`
 (questions, a failure without a resume, a cancelled run, or the pull request closed without a merge; entering it posts
 a new comment with a transition marker and assigns `NEEDS_HUMAN_ASSIGNEE`, and once a day a digest of these tasks is a NEW issue "Daily Digest <date>"
 (in the repository of `NEEDS_HUMAN_DIGEST_ISSUE`, which seeds the first previous digest; the number of the last one is kept on the
@@ -1054,7 +1064,7 @@ Tests: `agents/tests/router-test.sh`.
 other than the implementing one by the engines' Leases (OpenCode and agy 0 while blocked, Claude 0 / `ROUTER_CLAUDE_SOFT` above its
 hard / mix threshold, else 1); each score is multiplied by `ROUTER_REVIEW_SPEED_<ENGINE>` (agy 1.2: the review does not count to the run time, so agy reviews while its window is free, above the `AGY_MIN_*` reserve, and Claude keeps the weekly limit; Claude is the fallback when an agy review cannot run). `ROUTER_REVIEW_SPEED_AGY=0.8` switches back: agy reviews only when Claude is above its mix threshold (0.4) or the others are out. agy can review (Kamil, 2026-12-07):
 the `pr-review-agent` review step gets `AGY_AUTH`, the review skill is appended to agy's prompt file (agy has no skill tool), and the
-review has no silent fallback inside agent-run.sh (`AGENT_NO_FALLBACK`), but an agy review that cannot run (usage below the reserve, no login) is retried at once on the next engine by the review step (see "A lost review is a factory bug", #391).
+review has no silent fallback inside agent-run.sh (`AGENT_NO_FALLBACK`), but an agy review that cannot run (usage below the reserve, no login) is retried at once on the next engine by the review step (see "A lost review is a factory bug", #391). An empty review is a lost review too: a `review.json` with no remark and none of the changed files in `checked` (the skeleton the skill writes first, asf#743: "code inspection in progress") is dropped by the review step (`review-complete.sh`, `review_read_none`), the review runs again on the next engine (or once more on the same one), and when it is still empty the step fails and nothing is posted. The changed files come from the `diff --git` headers; a quoted path in a header makes no claim.
 `AUTO_REVIEW_ENGINE_FOR_AGY=claude` is the default when agy implemented. `ROUTER_REVIEW=off`: the `AUTO_REVIEW_ENGINE_FOR_*` mapping as before.
 
 **A lost review is a factory bug.** If the review step of `pr-review-agent` ends with a limit, a missing login or a missing token (exit 75, 2, 126, 127) and wrote no `review.md`, it retries at once on the next engine (order agy, OpenCode, Claude) that is not the implementer, not yet tried, has credentials and no `llm-block` Lease. When no independent engine is left, the implementing engine reviews as the last resort (publish says the review is less independent). The engine that really reviewed is the `engine` result of the review task, and publish takes it from there. Tests: `agents/tests/review-retry-test.sh`.
@@ -1111,7 +1121,10 @@ passes). To lift the block by hand: `kubectl delete lease llm-block-opencode -n 
 
 **Last resort: agy.** With `LLM_LAST_RESORT=agy` (and the secret `antigravity-auth`), a task that neither OpenCode nor
 Claude Code could take because of a usage limit runs once more with agy, one task at a time (`LLM_SLOTS_AGY`, 1).
-A used-up Antigravity quota ("You have exhausted your quota on this model") closes Lease `llm-block-agy` until the reset
+agy has two independent usage pools (`agy -p /usage`: "Gemini Models" and "Claude and GPT models"), each with its own Lease
+(`llm-block-agy-gemini`, `llm-block-agy-claude`) and model (`AGY_MODEL_GEMINI`, `AGY_MODEL_CLAUDE`, default `claude-sonnet-5-5-medium`);
+the first pool of `AGY_POOLS` that is not closed and has more than the 10 % reserve left takes the task, the other one when it runs
+out. `llm_block_until agy` is closed only when both pools are (or Lease `llm-block-agy`, e.g. no login). A used-up quota ("You have exhausted your quota on this model") closes the pool's Lease until the reset
 time in the message, or for `LLM_QUOTA_PROBE_SECONDS`. Every agy task logs one line `agy: status …, N turns, T s, usage
 {…}` and its tokens go to `agent-tasks.jsonl`, so the real capacity of the plan can be read from there. Empty
 `LLM_LAST_RESORT` turns it off.
@@ -1123,13 +1136,14 @@ verify (build and test of repository code) steps, because a prompt-injected agen
 `PLAN_UNAVAILABLE_SKIP=on` (routing.env), a run of `issue-agent` / `issue-comment-agent` on a repository of `FREE_DEFAULT_REPOS`
 and not of size L goes on without a plan (`plan_unavailable_skip`, plan-spec.sh) and the free model implements it as size S
 (marker `plan-unavailable`). Elsewhere the step fails and the run is resumed after the reset, as before. `PLAN_UNAVAILABLE_SKIP=off` turns it off.
+With every paid engine used up and OpenCode free the only one left, the run-dispatcher starts such issue runs on free too (they were held back before, because they needed a plan); a size L task fails its plan step and is resumed after the reset. Review and triage still wait. While OpenCode and Claude are used up and agy's Gemini pool has at least `AGY_WIDE_MIN_5H_PCT` / `AGY_WIDE_MIN_WEEKLY_PCT` % left, agy takes up to `LLM_SLOTS_AGY_WIDE` tasks instead of `LLM_SLOTS_AGY`.
 
 **Auto-resume.** A run of `issue-agent`, `issue-comment-agent` or `pr-comment-agent` (`RUN_RESUME_PIPELINES`) that
 failed on a cause that may pass is started again from the beginning, at most `RUN_RESUME_MAX` (2) times per request,
-after `RUN_RESUME_BACKOFF` (300, then 1200 seconds). A used-up usage limit (class `quota`) is a wait, not a failure:
+after `RUN_RESUME_BACKOFF` (300, then 1200 seconds); class `pod-start` (a Secret or ConfigMap cache of the kubelet timed out, the TaskRun is `CreateContainerConfigError`) after `RUN_RESUME_PODSTART_WAIT` (30 seconds), because nothing but the kubelet's own retry is awaited. A used-up usage limit (class `quota`) is a wait, not a failure:
 these resumes are counted apart (label `ai-factory/resume-quota`, at most `RUN_RESUME_QUOTA_MAX` (10) per request),
 use up neither `RUN_RESUME_MAX` nor the task's resumes, and stop only when the task is over its budget. Transient causes: the pod was evicted or preempted or its node went
-away (DiskPressure), the image could not be pulled, and in the last agent task the provider's rate limit after all
+away (DiskPressure), the image could not be pulled, the pod could not start its container (`pod-start`), and in the last agent task the provider's rate limit after all
 retries, a provider outage (5xx, connection errors) or the liveness guard. Not transient: a timeout (another try ends
 the same way), a cancel, a failed build or an agent that made no changes, and anything after a push or a pull request.
 `report-failure` decides (`run-resume.sh` in `agent-config`; it reads the run's TaskRuns and pods with Role
@@ -1189,6 +1203,21 @@ and reports the largest time consumers. Its optional numbers-only Claude analysi
 (`LLM_ANALYSIS=0`). `run-learner-candidates` (Monday 05:17 UTC) lists failure signatures and pipeline volumes that may
 qualify for a future learned skill; it does not create skills or call a model. Both start with `DRY_RUN=true` and post
 only when enabled.
+
+**Emergency-path tests (engines used up).** Paths that run only while several engines are blocked at once hid three bugs on 2026-12-19
+(no OpenCode free fallback in the dispatcher #718, Tekton refusing the start of a Pending run with a changed spec #720, one agy Lease for two
+models #719). Three layers, one model of the routing order (`agents/canary/engine-fallback-model.sh`: Go, Claude Max, claude-api, agy while one of
+its pools works, OpenCode free for code-writing runs of `FREE_DEFAULT_REPOS`):
+- `agents/tests/engine-block-matrix-test.sh` (in `tests.yml`): all 64 combinations of used-up engines against the production `routing.env`, the
+  dispatch loop with a stubbed cluster; a code-writing run starts in the first round on the right engine within its slots, nothing starts with a
+  logged reason when no engine is left, start patches are status-only (plus the egress pinning of free, with the fallback after HTTP 400).
+- `.github/workflows/engine-fallback-e2e.yml`: the patches that test built, replayed with `kubectl patch --dry-run=server` on kind with Tekton of the
+  production version (status-only accepted, a spec change refused as control; also weekly, to notice a Tekton upgrade).
+- CronJob `engine-fallback-canary` (every 6 h, `agents/canary/engine-fallback-canary.sh`): the LIVE dispatch script of Deployment run-dispatcher
+  against the isolated namespace `ai-factory-sim` (gitops `apps/ai-factory-sim`) with test `llm-block-*` Leases and Pending test runs, nine
+  scenarios incl. "all but one" and "all"; each must start within 60 s on the expected engine or not start with the reason in the log. Nothing in
+  `ai-factory` is touched (no production Lease, no Max threshold). Verdict line `{"suite":"engine-fallback","ok":...}`, alert
+  `factory-engine-fallback-failed`.
 
 **Factory canary.** `factory-canary` (`agents/canary/canary.sh`, 02:41 UTC) provisions a small task in a sandbox
 repository, then checks that implementation and independent review succeed within the time budget, the size reaches the

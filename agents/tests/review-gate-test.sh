@@ -39,6 +39,7 @@ for ((i = 0; i < ${#args[@]}; i++)); do
   esac
 done
 if [ -n "${GH_FAIL_PATH:-}" ] && [[ "$path" == *"$GH_FAIL_PATH" ]]; then echo "HTTP 502" >&2; exit 1; fi
+if [ -n "${GH_NET_PATH:-}" ] && [[ "$path" == *"$GH_NET_PATH" ]] && [ "$method" = POST ]; then echo 'error connecting to api.github.com' >&2; exit 1; fi
 if [ "$1" = pr ]; then
   case "$2" in
     view) f="$FIX/prview.json" ;;
@@ -47,7 +48,8 @@ if [ "$1" = pr ]; then
   esac
 else
   key="$(printf '%s' "$method $path" | tr ' /' '__')"
-  if [ "$input" = - ]; then n=$(ls "$FIX" | grep -c '^posted-'); cat > "$FIX/posted-$n-$key.json"; fi
+  if [ "$input" = - ]; then n=$(ls "$FIX" | grep -c '^posted-'); cat > "$FIX/posted-$n-$key.json"
+  elif [ -n "$input" ]; then n=$(ls "$FIX" | grep -c '^posted-'); cp "$input" "$FIX/posted-$n-$key.json"; fi
   f="$FIX/$key.json"
 fi
 [ -f "$f" ] || { [ "$method" = GET ] && f=/dev/null || { echo '{}'; exit 0; }; echo '[]' > "$FIX/empty.json"; f="$FIX/empty.json"; }
@@ -66,7 +68,7 @@ cat > "$FIX/event-$type.json"; printf '%s' "$sig" > "$FIX/event-$type.sig"
 printf 202
 EOF
 chmod +x "$tmp/bin/gh" "$tmp/bin/curl"
-export PATH="$tmp/bin:$PATH" FACTORY_WEBHOOK_SECRET=test-secret REPO_FULL_NAME=Majowka/demo PR_NUMBER=7 COMMENT_AUTHOR='klaudiuszai[bot]'
+export PATH="$tmp/bin:$PATH" FACTORY_WEBHOOK_SECRET=test-secret REPO_FULL_NAME=Majowka/demo PR_NUMBER=7 COMMENT_AUTHOR='klaudiuszai[bot]' REVIEW_CHECKS_WAIT=0
 
 # A reviewed checkout and its diff
 w="$tmp/w"; mkdir -p "$w/out" "$w/repo/src"
@@ -167,6 +169,22 @@ new_fix partial-unreadable
 echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
 GH_FAIL_PATH=repos/Majowka/demo/pulls/7 publish auto
 check "auto, PR body unreadable, no blocker: fail-closed (marker check), auto-merge not enabled" '! grep -q -- "--auto --merge" "$FIX/calls.log" && grep -q "body could not be read" "$FIX/out.log"'
+# GitHub unreachable while the review is posted: the step fails with the marker out/net-error (run-resume.sh classes it network),
+# no fallback form (comment, no inline) is posted; an HTTP refusal (422) leaves no marker and still falls back (asf#752)
+new_fix net-down
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+rm -f "$tmp/net-marker"
+GH_NET_PATH=pulls/7/reviews REVIEW_NET_MARKER="$tmp/net-marker" publish auto; net_rc=$?
+check "net fault on the review post: exit 1, marker written, no fallback review or comment" '[ "$net_rc" -ne 0 ] && grep -q "^network: " "$tmp/net-marker" && [ "$(ls "$FIX" | grep -c "^posted-")" = 0 ] && grep -q "GitHub unreachable" "$FIX/out.log"'
+new_fix net-down-comment
+rm -f "$tmp/net-marker"
+GH_FAIL_PATH=pulls/7/reviews GH_NET_PATH=issues/7/comments REVIEW_NET_MARKER="$tmp/net-marker" publish auto; net_rc=$?
+check "HTTP refusal of every review form, then a net fault on the last-resort comment: marker written, exit 1" '[ "$net_rc" -ne 0 ] && grep -q "^network: gh api comments" "$tmp/net-marker"'
+new_fix http-refused
+rm -f "$tmp/net-marker"
+GH_FAIL_PATH=pulls/7/reviews REVIEW_NET_MARKER="$tmp/net-marker" publish auto
+check "an HTTP error (no network message) leaves no marker" '[ ! -e "$tmp/net-marker" ]'
+
 new_fix partial-blocker
 echo '{"user": {"type": "Bot", "login": "klaudiuszai[bot]"}, "body": "Refs #5\n\n<!-- factory:no-auto-merge -->"}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
 echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "price can be None"}]}' > "$w/out/review.json"
@@ -430,6 +448,39 @@ cls_a() { advice_fix "$1" '[{"filename": "docs/archive/a.md", "status": "modifie
   echo "$2" > "$FIX/GET_repos_Majowka_demo_commits_${PR_HEAD}_check-runs.json"; }
 cls_a classa-ok "$RUN_OK"; echo '{"verdict": "approve", "findings": [], "checked": ["docs/archive/a.md"], "advice": {"opinion": "raczej tak", "reason": "small"}}' > "$w/out/review.json"; publish comment
 check "class A, a successful Actions check -> APPROVE" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = APPROVE ]'
+# The review is faster than CI: a running check is waited for (stub gate: `checks` says "still running" N times, then asks the real gate)
+cat > "$tmp/gate-wait.py" <<PYEOF
+import os, subprocess, sys
+real = "$repo_root/agents/approve-gate/approve_gate.py"
+if len(sys.argv) > 1 and sys.argv[1] == "threads":
+    sys.exit(int(os.environ.get("GATE_THREADS_RC", "0")))
+if len(sys.argv) > 1 and sys.argv[1] == "checks":
+    cnt = os.environ["GATE_COUNT_FILE"]
+    n = int(open(cnt).read() or 0) + 1 if os.path.exists(cnt) else 1
+    open(cnt, "w").write(str(n))
+    mode = os.environ.get("GATE_STUB_MODE", "")
+    if mode == "red":
+        print("check tests is not green"); sys.exit(1)
+    if mode == "running" or n <= int(os.environ.get("GATE_RUNNING_TIMES", "0")):
+        print("check kustomize is still running"); sys.exit(1)
+sys.exit(subprocess.call([sys.executable, real] + sys.argv[1:]))
+PYEOF
+wait_case() { # name, mode, running_times, wait, poll
+  cls_a "$1" "$RUN_OK"; echo '{"verdict": "approve", "findings": [], "checked": ["docs/archive/a.md"], "advice": {"opinion": "raczej tak", "reason": "small"}}' > "$w/out/review.json"
+  rm -f "$FIX/gate-count"
+  APPROVE_GATE="$tmp/gate-wait.py" GATE_THREADS_RC="${6:-0}" GATE_COUNT_FILE="$FIX/gate-count" GATE_STUB_MODE="$2" GATE_RUNNING_TIMES="$3" REVIEW_CHECKS_WAIT="$4" REVIEW_CHECKS_POLL="$5" publish comment; }
+wait_case wait-ok "" 2 10 1
+check "wait: a check still running twice, then green -> APPROVE after 3 asks" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = APPROVE ] && [ "$(cat "$FIX/gate-count")" = 3 ]'
+wait_case wait-threads "" 1 10 1 1
+check "wait: green after a wait but threads were opened meanwhile -> COMMENT" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ] && grep -q "unresolved review threads (or a request for changes) opened while waiting" "$FIX/out.log"'
+wait_case wait-nowait-threads "" 0 10 1 1
+check "no wait needed: the thread check is not asked (APPROVE as before)" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = APPROVE ]'
+wait_case wait-red red 0 10 1
+check "wait: a finished red check ends the wait at once -> COMMENT after 1 ask" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ] && [ "$(cat "$FIX/gate-count")" = 1 ]'
+wait_case wait-timeout running 0 2 1
+check "wait: still running until the limit -> COMMENT after 2 to 4 asks (the limit is elapsed time)" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ] && [ "$(cat "$FIX/gate-count")" -ge 2 ] && [ "$(cat "$FIX/gate-count")" -le 4 ]'
+wait_case wait-poll00 running 0 3 00
+check "wait: REVIEW_CHECKS_POLL=00 falls back to the default (no busy loop) -> COMMENT after at most 4 asks" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ] && [ "$(cat "$FIX/gate-count")" -le 4 ]'
 cls_a classa-zero '{"check_runs": []}'; publish comment
 check "class A, no check at all -> COMMENT, reason logged" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ]'
 # REVIEW_REQUIRED_CHECKS of review.env reaches the gate: the required context must be a GitHub Actions run (and the rules must

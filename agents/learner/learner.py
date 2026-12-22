@@ -28,7 +28,7 @@ SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._/#-]{0,79}$")
 GATE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
 # The closed set of fail.cls of the run log (run-log.sh, v:1). A new class is added to both in one PR; a class this version
 # does not know (a newer writer, N / N-1) is counted as "other", never passed on as free text.
-FAIL_CLASSES = frozenset(["timeout", "eviction", "oom", "ci", "review-blocker", "budget", "conflict", "hold", "verify", "limit", "other"])
+FAIL_CLASSES = frozenset(["timeout", "eviction", "oom", "ci", "review-blocker", "budget", "conflict", "hold", "verify", "limit", "infra", "other"])
 SIZES = ("s", "m", "l")
 SIZE_SRC = ("human", "plan", "triage")
 LEARNER_TITLE = "Raport tygodniowy fabryki"

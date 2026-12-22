@@ -46,6 +46,7 @@ def limits(repo):
 API_FILES_CAP = 3000
 ADVICE_MAX_BYTES = 2000
 MARKER = "<!-- factory:advice -->"
+PENDING_WORD = "still running"  # review-publish.sh waits and asks again while the reason has this word
 
 # Protected paths (class B), compared in lower case. (prefix, what it controls)
 B_PREFIXES = [
@@ -86,10 +87,13 @@ EXEMPT_FROM_B = {
 # agents/tests/ is not exempt at all: guard tests and the required `tests` check must not be weakened by an approved PR.
 # The reviewer's own instructions stay protected too (the reviewer must not approve a rewrite of itself).
 EXEMPT_DENY_PREFIXES = ("agents/skills/code-review/",)
-# gitops pins: the only file and the only change allowed (a 40-hex ref swap of a factory kustomize base), the new commit must be
+# gitops pins: the only file and the only change allowed (a 40-hex ref swap of a factory kustomize base, or the 40-hex newTag of the factory-agent image entry), the new commit must be
 # already on the default branch of ai-software-factory (merged after its own review) and a descendant of the old one.
 PIN_REPOS = {"majowka/gitops": ("apps/ai-factory/manifests/kustomization.yaml", "Majowka/ai-software-factory")}
 PIN_LINE_RE = re.compile(r"^\s*- https://github\.com/Majowka/ai-software-factory//([A-Za-z0-9_./\-]+)\?ref=([0-9a-f]{40})\s*$")
+# the image tag of the agent (a factory commit too): the same swap rule as a ref, the only other line a pin may change
+NEWTAG_ENTRY_RE = re.compile(r"^\s*- name:\s*ghcr\.io/majowka/factory-agent\s*$")
+NEWTAG_RE = re.compile(r"^\s*newTag:\s*([0-9a-f]{40})\s*(#.*)?$")
 
 B_BASENAMES = [
     ("claude.md", "instructions of Claude Code"),
@@ -123,7 +127,7 @@ def is_exempt(repo, path):
 
 
 def pin_change_ok(repo, names, diff_text, gh_fn=None):
-    """gitops pin: only the pin file, every removed line paired with an added line that differs in the 40-hex ref only,
+    """gitops pin: only the pin file, every removed line paired with an added line that differs in the 40-hex ref of a factory base or in the 40-hex agent newTag only,
     new commit reachable from the default branch of the factory repo and ahead of the old one. Returns (ok, reason)."""
     spec = PIN_REPOS.get((repo or "").lower())
     if not spec:
@@ -132,25 +136,37 @@ def pin_change_ok(repo, names, diff_text, gh_fn=None):
     if set(names) != {path}:
         return False, "not only the pin file"
     gh_fn = gh_fn or gh
-    rem, add = [], []
-    started = False
+    rem, add, rem_prev, add_prev = [], [], [], []
+    started, prev_old, prev_new = False, "", ""  # the line before in the old file / in the new file
     for ln in diff_text.splitlines():
         if ln.startswith("@@"):
-            started = True
+            started, prev_old, prev_new = True, "", ""
             continue
         if not started:  # file headers only; a content line such as "----" (a removed YAML "---") must count
             continue
         if ln.startswith("-"):
-            rem.append(ln[1:])
+            rem.append(ln[1:]); rem_prev.append(prev_old); prev_old = ln[1:]
         elif ln.startswith("+"):
-            add.append(ln[1:])
+            add.append(ln[1:]); add_prev.append(prev_new); prev_new = ln[1:]
+        else:
+            prev_old = prev_new = ln[1:]
     if not rem or len(rem) != len(add):
         return False, "removed and added lines do not pair"
-    for r, a in zip(rem, add):
+    for r, a, before, before_new in zip(rem, add, rem_prev, add_prev):
         mr, ma = PIN_LINE_RE.match(r), PIN_LINE_RE.match(a)
-        if not mr or not ma or mr.group(1) != ma.group(1):
-            return False, "a changed line is not a ref swap of a factory base"
-        new, old = ma.group(2), mr.group(2)
+        if mr and ma and mr.group(1) == ma.group(1):
+            new, old = ma.group(2), mr.group(2)
+        else:
+            tr, ta = NEWTAG_RE.match(r), NEWTAG_RE.match(a)
+            if not tr or not ta:
+                return False, "a changed line is not a ref swap of a factory base or a newTag swap"
+            # only the tag of the agent image entry: same indentation, directly under its `- name:` line (a tag moved to
+            # another entry, such as the reviewer's, would leave the agent on :latest)
+            ind = lambda x: len(x) - len(x.lstrip())
+            if (ind(r) != ind(a) or not NEWTAG_ENTRY_RE.match(before) or ind(r) != ind(before) + 2
+                    or not NEWTAG_ENTRY_RE.match(before_new) or ind(a) != ind(before_new) + 2):
+                return False, "the newTag line is not the tag of the factory-agent image entry"
+            new, old = ta.group(1), tr.group(1)
         up = gh_fn("api", f"repos/{src}/compare/{old}...{new}", "--jq", ".status", check=False)
         if up.returncode != 0 or up.stdout.strip() not in ("ahead", "identical"):
             return False, f"{new[:7]} is not ahead of {old[:7]}"
@@ -461,7 +477,7 @@ def classify(a):
         excl = parse_excludes(fetch_excludes(a.repo, ref)) if da else []
         res["class"] = decide_class(res["files"], patterns, bool(files), da, excl, a.repo)
         if res["class"] == "B" and not a.preview and (a.repo or "").lower() in PIN_REPOS:
-            d = subprocess.run(["git", "-C", a.clone, "diff", "--unified=0", a.base_sha, a.head_sha, "--", PIN_REPOS[a.repo.lower()][0]],
+            d = subprocess.run(["git", "-C", a.clone, "diff", "--unified=1", a.base_sha, a.head_sha, "--", PIN_REPOS[a.repo.lower()][0]],
                                capture_output=True, text=True)
             ok, why_pin = pin_change_ok(a.repo, res["files"], d.stdout) if d.returncode == 0 else (False, "diff unreadable")
             if ok:
@@ -626,15 +642,24 @@ def checks_verdict(repo, head, base_ref="", strict=False):
         if k not in latest or (c.get("started_at") or "") >= (latest[k].get("started_at") or ""):
             latest[k] = c
     req = required_checks(repo)
+    # A finished failing check or a failed commit status wins over a running check, whatever the order of the API (the caller
+    # waits only on "still running").
+    for c in latest.values():
+        if c.get("status") == "completed" and c.get("conclusion") not in ("success", "neutral", "skipped"):
+            return False, f"check {c.get('name')} is not green"
+    st = json.loads(gh("api", f"repos/{repo}/commits/{head}/status").stdout)
+    if st.get("statuses") and st.get("state") in ("failure", "error"):
+        return False, "the combined commit status is not success"
     for c in latest.values():
         # With required contexts the merge itself waits for them (ruleset); a slow THIRD-PARTY check (a bot reviewer, another
         # app) that has not finished yet must not decide the approval. Unfinished GitHub Actions runs (required or not) and
         # every finished failing check still block.
         if req and not strict and c.get("status") != "completed" and (c.get("app") or {}).get("slug") != ACTIONS_SLUG:
             continue
-        if c.get("status") != "completed" or c.get("conclusion") not in ("success", "neutral", "skipped"):
-            return False, f"check {c.get('name')} is not green"
-    st = json.loads(gh("api", f"repos/{repo}/commits/{head}/status").stdout)
+        if c.get("status") != "completed":
+            return False, f"check {c.get('name')} is {PENDING_WORD}"  # the caller may wait and ask again
+    if st.get("statuses") and st.get("state") == "pending":
+        return False, f"the combined commit status is {PENDING_WORD}"  # the caller may wait and ask again
     if st.get("statuses") and st.get("state") != "success":
         return False, "the combined commit status is not success"
     ok_runs = [c for c in latest.values() if c.get("conclusion") == "success"]
@@ -658,13 +683,14 @@ def checks_green(repo, head, base_ref=""):
     return checks_verdict(repo, head, base_ref)[0]
 
 
-def threads_resolved(repo, pr):
+def threads_resolved(repo, pr, ignore_outdated=False):
     owner, name = repo.split("/", 1)
     q = ("query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p){"
-         "reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved}}}}}")
+         "reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved isOutdated}}}}}")
     d = json.loads(gh("api", "graphql", "-f", f"query={q}", "-f", f"o={owner}", "-f", f"n={name}", "-F", f"p={int(pr)}").stdout)
     t = d["data"]["repository"]["pullRequest"]["reviewThreads"]
-    return not t["pageInfo"]["hasNextPage"] and all(n["isResolved"] for n in t["nodes"])
+    return not t["pageInfo"]["hasNextPage"] and all(
+        n["isResolved"] or (ignore_outdated and n.get("isOutdated")) for n in t["nodes"])
 
 
 def carry_body(ids, old, head):
@@ -918,6 +944,8 @@ def main():
     pi.add_argument("--clone", required=True); pi.add_argument("--base-sha", required=True); pi.add_argument("--head-sha", required=True)
     ck = sub.add_parser("checks")  # exit 0 = the checks of the commit allow an approval, 1 = not (reason on stdout)
     ck.add_argument("--repo", required=True); ck.add_argument("--head-sha", required=True); ck.add_argument("--base-ref", default="")
+    th = sub.add_parser("threads")  # exit 0 = every review thread of the pull request is resolved
+    th.add_argument("--repo", required=True); th.add_argument("--pr", required=True)
     d = sub.add_parser("advice")
     d.add_argument("--gate", required=True); d.add_argument("--review-json", required=True)
     d.add_argument("--findings", required=True); d.add_argument("--repo", required=True)
@@ -947,6 +975,15 @@ def main():
             ok, reason = False, f"could not read the checks: {e}"
         print(reason or "all green")
         return 0 if ok else 1
+    if a.cmd == "threads":
+        try:
+            # like the gate before the review: outdated threads do not count; a person's changes-requested review does
+            # (it may have no inline threads at all)
+            if "CHANGES_REQUESTED" in last_factory_review(a.repo, a.pr)[1].values():
+                return 1
+            return 0 if threads_resolved(a.repo, a.pr, ignore_outdated=True) else 1
+        except Exception:  # fail-closed
+            return 1
     if a.cmd == "patchid":
         try:
             print(change_ids(a.clone, a.base_sha, a.head_sha)[0])

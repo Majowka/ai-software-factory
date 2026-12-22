@@ -139,6 +139,26 @@ got="$(run_log_entry "$w/run.json" "$w/nodes-tr.json" "$w/pods.json" | jq -c '[.
 echo '{"items":[{"metadata":{"labels":{"tekton.dev/pipelineTask":"authorize"}},"status":{"conditions":[{"status":"False","reason":"Failed"}]}}]}' > "$w/denied.json"
 jq '.status.conditions[0] = {status: "False", reason: "Failed"}' "$w/run.json" > "$w/failed.json"
 [ "$(run_log_entry "$w/failed.json" "$w/denied.json" | jq -r .result)" = unauthorized ] || fail "authorize failed: not unauthorized"
+# authorize pod that never started (config error, secret cache timeout) is an infrastructure failure, not a refusal (mm#8632/#8597, 2026-12-20)
+echo '{"items":[{"metadata":{"labels":{"tekton.dev/pipelineTask":"authorize"}},"status":{"conditions":[{"status":"False","reason":"CreateContainerConfigError","message":"Failed to create pod due to config error"}]}}]}' > "$w/auth-infra.json"
+[ "$(run_log_entry "$w/failed.json" "$w/auth-infra.json" | jq -r '[.result, .fail.cls] | join(" ")')" = "failed infra" ] || fail "authorize pod config error must be failed/infra, not unauthorized: $(run_log_entry "$w/failed.json" "$w/auth-infra.json" | jq -c '[.result, .fail]')"
+echo '{"items":[{"metadata":{"labels":{"tekton.dev/pipelineTask":"authorize"}},"status":{"conditions":[{"status":"False","reason":"Failed"}],"steps":[{"terminated":{"reason":"OOMKilled","exitCode":137}}]}}]}' > "$w/auth-oom.json"
+[ "$(run_log_entry "$w/failed.json" "$w/auth-oom.json" | jq -r .result)" = failed ] || fail "authorize OOMKilled must be failed"
+# only the finally task record-run could not start (secret cache timeout): infrastructure, not "other" (mm review runs 20-21.12)
+echo '{"items":[{"metadata":{"labels":{"tekton.dev/pipelineTask":"review"}},"status":{"conditions":[{"status":"True","reason":"Succeeded"}]}},{"metadata":{"labels":{"tekton.dev/pipelineTask":"record-run"}},"status":{"conditions":[{"status":"False","reason":"CreateContainerConfigError","message":"Failed to create pod due to config error"}]}}]}' > "$w/rr-infra.json"
+[ "$(run_log_entry "$w/failed.json" "$w/rr-infra.json" | jq -r .fail.cls)" = infra ] || fail "record-run pod config error must be class infra: $(run_log_entry "$w/failed.json" "$w/rr-infra.json" | jq -c .fail)"
+# record-run pod start must not turn a refusal into failed, nor hide a more specific class (review of asf#769)
+echo '{"items":[{"metadata":{"labels":{"tekton.dev/pipelineTask":"authorize"}},"status":{"conditions":[{"status":"False","reason":"Failed"}]}},{"metadata":{"labels":{"tekton.dev/pipelineTask":"record-run"}},"status":{"conditions":[{"status":"False","reason":"CreateContainerConfigError","message":"Failed to create pod due to config error"}]}}]}' > "$w/denied-rr.json"
+[ "$(run_log_entry "$w/failed.json" "$w/denied-rr.json" | jq -r .result)" = unauthorized ] || fail "refusal plus record-run pod error must stay unauthorized"
+echo '{"items":[{"metadata":{"labels":{"tekton.dev/pipelineTask":"review"}},"status":{"conditions":[{"status":"False","reason":"Failed"}],"steps":[{"name":"record-summary","terminated":{"exitCode":0}}],"results":[{"name":"summary","type":"string","value":"{\"needs_human\":\"CI\",\"agents\":[]}"}]}},{"metadata":{"labels":{"tekton.dev/pipelineTask":"record-run"}},"status":{"conditions":[{"status":"False","reason":"CreateContainerConfigError","message":"Failed to create pod due to config error"}]}}]}' > "$w/rr-ci.json"
+[ "$(run_log_entry "$w/failed.json" "$w/rr-ci.json" | jq -r .fail.cls)" = ci ] || fail "record-run pod error must not hide the class ci: $(run_log_entry "$w/failed.json" "$w/rr-ci.json" | jq -c .fail)"
+# cancelled on purpose (spec.status CancelledRunFinally), then the finally task timed out and the PipelineRun ended Failed: cancelled, no class (asf#761)
+jq '.spec.status = "CancelledRunFinally" | .status.conditions[0] = {status: "False", reason: "Failed"}' "$w/run.json" > "$w/sup.json"
+[ "$(run_log_entry "$w/sup.json" "$w/nodes-tr.json" | jq -r '[.result, (.fail.cls // "none")] | join(" ")')" = "cancelled none" ] || fail "superseded run whose finally timed out must be cancelled: $(run_log_entry "$w/sup.json" "$w/nodes-tr.json" | jq -c '[.result, .fail]')"
+# a cancelled run never gets a failure class, even when a pod also failed to start (review of asf#784)
+[ "$(run_log_entry "$w/sup.json" "$w/rr-infra.json" | jq -r '[.result, (.fail.cls // "none")] | join(" ")')" = "cancelled none" ] || fail "cancelled run with a record-run pod error must have no class: $(run_log_entry "$w/sup.json" "$w/rr-infra.json" | jq -c '[.result, .fail]')"
+jq '.spec.status = "StoppedRunFinally"' "$w/sup.json" > "$w/stopped.json"
+[ "$(run_log_entry "$w/stopped.json" "$w/rr-infra.json" | jq -r '[.result, (.fail.cls // "none")] | join(" ")')" = "cancelled none" ] || fail "stopped run must be cancelled without class"
 jq '.status.conditions[0] = {status: "False", reason: "PipelineRunTimeout"}' "$w/run.json" > "$w/timeout.json"
 [ "$(run_log_entry "$w/timeout.json" "$w/denied.json" | jq -r .result)" = timeout ] || fail "timeout"
 
@@ -154,6 +174,9 @@ mk() { jq -n --arg nh "$2" --arg gate "$3" --argjson vf "$4" --arg msg "$5" '{it
 mk fq "" "" false "limit"
 jq '(.items[] | select(.metadata.labels["tekton.dev/pipelineTask"] == "record-run") | .status.results[0].value) |= (fromjson | .agents = [{task: "review", engine: "agy", ran: ["agy (quota used up)"], rc: 75, s: 5, transient: "quota"}] | tojson)' "$w/fq.json" > "$w/fq2.json"
 [ "$(fl failed fq2 '.fail.cls')" = '"limit"' ] || fail "transient quota without fallback must be class limit: $(fl failed fq2 .fail)"
+# rc 75 (agent-run.sh: no engine could take the task, limit exit) without a transient field is "limit" too (10 runs were "other", 2026-12-19)
+jq '(.items[] | select(.metadata.labels["tekton.dev/pipelineTask"] == "record-run") | .status.results[0].value) |= (fromjson | .agents = [{task: "review", engine: "agy", ran: ["agy"], rc: 75, s: 1}] | tojson)' "$w/fq.json" > "$w/fq75.json"
+[ "$(fl failed fq75 '.fail.cls')" = '"limit"' ] || fail "rc 75 without transient must be class limit: $(fl failed fq75 .fail)"
 mk f1 "CI" "unit-core" false ""
 [ "$(fl run f1 '.fail')" = '{"cls":"ci","gate":"unit-core"}' ] || fail "needs_human CI: $(fl run f1 .fail)"
 [ "$(fl run f1 '.image')" = '"0123456789ab"' ] || fail "image digest"
@@ -180,6 +203,11 @@ mk f8 "" "backend" true ""
 jq '(.items[] | select(.metadata.name == "t2") | .status.results[0].value) |= (fromjson | .oom = true | tojson)' "$w/f8.json" > "$w/f8o.json"
 [ "$(fl run f8o '.fail')" = '{"cls":"oom","gate":"backend"}' ] || fail "oom from the summary: $(fl run f8o .fail)"
 [ "$(fl run f8o '.v')" = 1 ] || fail "oom changed v"
+mk f4c "" "" false "CreateContainerConfigError: couldn't find key token in Secret ai-factory/x"
+[ "$(fl failed f4c '.fail.cls')" = '"infra"' ] || fail "CreateContainerConfigError must be infra, not other: $(fl failed f4c .fail)"
+mk f4n "" "" false "step failed"
+jq '(.items[] | select(.metadata.name == "t2") | .status.results[0].value) |= (fromjson | .net = true | tojson)' "$w/f4n.json" > "$w/f4n2.json"
+[ "$(fl failed f4n2 '.fail.cls')" = '"infra"' ] || fail "net marker must be infra: $(fl failed f4n2 .fail)"
 mk f9 "" "" false "step failed"
 jq '(.items[] | select(.metadata.name == "t4") | .status.steps[0]) += {terminated: {reason: "OOMKilled", exitCode: 137}}' "$w/f9.json" > "$w/f9o.json"
 [ "$(fl failed f9o '.fail.cls')" = '"oom"' ] || fail "oom from a step OOMKilled: $(fl failed f9o .fail)"
@@ -201,6 +229,9 @@ jq '(.items[] | select(.metadata.name == "t2") | .status.results[0].value) |= (f
 jq '(.items[] | select(.metadata.name == "t2") | .status.results[0].value) |= (fromjson | .skipped = true | .skip_reason = "Bad @ai text" | tojson)' "$w/f8.json" > "$w/sk2.json"
 [ "$(fl run sk2 'has("skip_reason")')" = false ] || fail "malicious skip_reason not dropped"
 [ "$(fl run f8 'has("skip_reason")')" = false ] || fail "skip_reason on a run that was not skipped"
+jq '(.items[] | select(.metadata.name == "t2") | .status.results[0].value) |= (fromjson | .no_change_class = "unrelated" | tojson)' "$w/f8.json" > "$w/nc1.json"
+[ "$(fl run nc1 '.no_change_class')" = '"unrelated"' ] || fail "no_change_class: $(fl run nc1 .no_change_class)"
+[ "$(fl run f8 '.no_change_class')" = null ] || fail "no_change_class on a run without one"
 
 # origin: label ai-factory/origin or param origin, allowlisted; absent otherwise
 jq '.metadata.labels["ai-factory/origin"] = "standing:flaky"' "$w/run.json" > "$w/o1.json"
@@ -241,6 +272,21 @@ gs() { jq -n --arg s "$(jq -c --argjson g "$1" '. + {gates: $g}' <<<"$summary")"
     status: {conditions: [{status: "True", reason: "Succeeded"}], results: [{name: "summary", type: "string", value: $s}]}}]}' > "$w/gs.json"; run_log_entry "$w/run.json" "$w/gs.json" | jq -c '.gates'; }
 [ "$(gs '[["guards","p",41],["go","f",120],["BAD NAME","p",1],["x","z",1],["y","p","1"]]')" = '[["guards","p",41],["go","f",120]]' ] || fail "gates: $(gs '[["guards","p",41],["go","f",120],["BAD NAME","p",1],["x","z",1],["y","p","1"]]')"
 [ "$(gs '[]')" = 'null' ] || fail "gates: an empty list stays out of the entry"
+
+# vt (time per verify stage, written by task-verify-build to verify-timing.tsv): a well-formed string passes, the rest is dropped
+vts() { jq -n --arg s "$(jq -c --arg v "$1" '. + {vt: $v}' <<<"$summary")" '{items: [{metadata: {name: "t3", labels: {"tekton.dev/pipelineTask": "record-run"}},
+    status: {conditions: [{status: "True", reason: "Succeeded"}], results: [{name: "summary", type: "string", value: $s}]}}]}' > "$w/vt.json"; run_log_entry "$w/run.json" "$w/vt.json" | jq -c '.vt'; }
+[ "$(vts 'su=12,rs=3,b=300,rw=40')" = '"su=12,rs=3,b=300,rw=40"' ] || fail "vt: $(vts 'su=12,rs=3,b=300,rw=40')"
+[ "$(vts 'BAD NAME=1')" = 'null' ] || fail "vt: a malformed string must be dropped"
+[ "$(vts '')" = 'null' ] || fail "vt: empty stays out of the entry"
+# record-run: the file of verify-build becomes the string (bad rows skipped, none = empty)
+printf 'su\t12\nb\t300\nBAD ROW\t1\nrw\tx\nb\t45\n' > "$w/verify-timing.tsv"
+vt_of() { local out="$w"; eval "$(grep -E '^        vt=""; if' "$repo_root/tekton/task-record-run.yaml" | sed 's/^        //')"; printf '%s' "$vt"; }
+[ "$(vt_of)" = 'su=12,b=300,b=45' ] || fail "vt_of: $(vt_of)"
+# over 150 chars: stops between pairs, never inside one
+for i in $(seq 1 30); do printf 'b\t%s\n' "$((1000+i))"; done > "$w/verify-timing.tsv"
+v="$(vt_of)"; [ "${#v}" -le 150 ] && [[ "$v" =~ ^(b=[0-9]+,)*b=[0-9]+$ ]] && [ "${v%%,*}" = 'b=1001' ] && [ "${v##*,}" = 'b=1021' ] || fail "vt_of cap: $v"
+rm -f "$w/verify-timing.tsv"; [ -z "$(vt_of)" ] || fail "vt_of without the file"
 echo "run-log gates OK"
 
 # record-run: gates from ci-gates.md (4 columns of the mesh-manager script, 3 columns of .factory/verify.sh)
@@ -331,3 +377,12 @@ import sys, yaml
 assert len(yaml.safe_load(open(sys.argv[1]))["spec"]["steps"]) <= 3
 PY
 echo "record-run step count OK"
+
+# record-run: verify failed on the self-review only (build green) names the gate "self-review"; a red build or a red gate keeps its own
+sr_gate() { # $1 = verify-reason text, $2 = starting gate
+  local gate="$2" out="$w/sr"; rm -rf "$out"; mkdir -p "$out"; [ -z "$1" ] || printf '%s\n' "$1" > "$out/verify-reason"
+  eval "$(sed -n '/^        # Verify failed on the self-review only/,/^        fi$/p' "$repo_root/tekton/task-record-run.yaml" | sed 's/^        //')"; printf '%s' "$gate"; }
+[ "$(sr_gate 'A self-review blocker is left after the fix rounds: x' '')" = self-review ] || fail "self-review gate name"
+[ "$(sr_gate 'Build red after 2 fix attempt(s): gate go failed' '')" = '' ] || fail "build red must not be named self-review"
+[ "$(sr_gate 'A self-review blocker is left after the fix rounds: x' backend)" = backend ] || fail "a red gate keeps its name"
+[ "$(sr_gate '' '')" = '' ] || fail "no verify-reason, no gate"

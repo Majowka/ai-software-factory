@@ -15,28 +15,42 @@ pr_meta() {
     PR_TITLE="$1"
   fi
   # A full change resolves the issue (`Resolves #N`); only a change the agent calls partial, or whose acceptance criteria are
-  # not all accounted for in the summary (criteria_gap, a rule of code, not of the prompt), says `Refs #N` and never closes it
+  # are marked not met by the self-review of verify (criteria_gap, a rule of code, not of the prompt), says `Refs #N` and never closes it
   PR_CRITERIA_GAP=""
   case "$scope" in partial*) PR_KEYWORD="Refs" ;; *) PR_KEYWORD="Resolves" ;; esac
   if [ "$PR_KEYWORD" = "Resolves" ] && [ "${CRITERIA_GATE:-enforce}" = "enforce" ]; then
     PR_CRITERIA_GAP="$(criteria_gap)"
-    [ -z "$PR_CRITERIA_GAP" ] || { PR_KEYWORD="Refs"; echo "pr-meta: acceptance criteria not accounted for in the summary: $PR_CRITERIA_GAP -> Refs" >&2; }
+    [ -z "$PR_CRITERIA_GAP" ] || { PR_KEYWORD="Refs"; echo "pr-meta: acceptance criteria not met according to the self-review: $PR_CRITERIA_GAP -> Refs" >&2; }
   fi
   echo "pr-meta: title='$PR_TITLE' keyword=$PR_KEYWORD"
 }
 
-# criteria_gap [PLAN] [SUMMARY]: the numbers of the plan's `### Acceptance criteria` that the `### Testing` section of the
-# agent's summary does not answer (a line that starts with "N." / "N)" / "Criterion N"), as "1 3"; empty when all are
-# answered or the plan has no criteria (the check then has nothing to hold the change against)
+# criteria_gap [SELF_REVIEW]: the numbers of the acceptance criteria that the self-review of verify marks NOT met, as "2 4":
+# its `Acceptance criteria:` list has one line per criterion, `- [x] N. ...` when met and `- [ ] N. ...` when not
+# (task-verify-build, point 5). Empty when all are met, or when there is no self-review / no such list (nothing to judge by:
+# matching numbers in the agent's own summary gave 17 false "partial" of 27 on mm, 2026-12-18..20, because agents number
+# their tests, not the criteria)
+#
+# A criterion that the plan itself marks "Not testable" (a measurement after merge, real hardware) is no gap: the factory
+# cannot check it, so counting it made every such plan partial (mm#8811, #8873: Refs + no auto-merge + ai:needs-human, 2026-12-21).
+# The plan is read from PLAN_FILE (default /workspace/out/plan.md); without it nothing is skipped.
 criteria_gap() {
-  local plan="${1:-/workspace/out/plan.md}" sum="${2:-/workspace/out/summary.agent.md}" n i testing gap=""
-  [ -s "$plan" ] && [ -s "$sum" ] || return 0
-  n="$(awk '/^### Acceptance criteria/{f=1;next} /^### /{f=0} f && /^[[:space:]]*[0-9]+[.)][[:space:]]/{c++} END{print c+0}' "$plan")"
-  [ "$n" -gt 0 ] || return 0
-  testing="$(awk '/^### Testing/{f=1;next} /^### /{f=0} f' "$sum")"
-  for i in $(seq 1 "$n"); do
-    # "Criterion N", "Acceptance criterion N", "**N.**", "N)", "N:", "N -" (a bare number needs a separator, so "3 files changed" is no answer)
-    printf '%s\n' "$testing" | grep -qiE "^[[:space:]]*[-*]?[[:space:]]*(\\*\\*)?((acceptance[[:space:]]+)?criterion[[:space:]]+#?${i}([^0-9]|$)|#?${i}(\\*\\*)?([.):]|[[:space:]]+[-–]))" || gap="${gap:+$gap }$i"
-  done
-  printf '%s' "$gap"
+  local sr="${1:-/workspace/out/self-review.md}" plan="${PLAN_FILE:-/workspace/out/plan.md}" skip=""
+  [ -s "$sr" ] || return 0
+  if [ -s "$plan" ]; then
+    # the LAST annotation of a numbered line decides (" — Test: ..." or " — Not testable: ..."; separator em dash, -- or -): a quoted
+    # phrase or an em dash inside a reason does not change it
+    skip="$(LC_ALL=C awk '/^[[:space:]]*[0-9]+[.)][[:space:]]/ { line=$0; last=""; rest=line
+        while (match(rest, /(\xe2\x80\x94|--?)[[:space:]]*([Tt]est|[Nn]ot testable)([:.,]|[[:space:]]|$)/)) { last=substr(rest, RSTART, RLENGTH); rest=substr(rest, RSTART + RLENGTH) }
+        if (last ~ /[Nn]ot testable/) { n=line; sub(/^[[:space:]]*/, "", n); sub(/[^0-9].*$/, "", n); printf "%s ", n } }' "$plan")"
+  fi
+  criteria_gap_raw "$sr" | awk -v skip=" $skip" '{ n = split($0, a, " "); out = ""; for (i = 1; i <= n; i++) if (index(skip, " " a[i] " ") == 0) out = out (out == "" ? "" : " ") a[i]; print out }'
+}
+criteria_gap_raw() {
+  local sr="$1"
+  # heading forms (any case): "Acceptance criteria:", "### Acceptance Criteria:", "**Acceptance criteria**:", "**Acceptance criteria:**"; bullets "- [ ]" or "* [ ]"
+  awk 'tolower($0) ~ /^[[:space:]#*]*acceptance criteria[[:space:]*]*:?[[:space:]*]*$/{f=1;next}
+       f && /^[[:space:]]*[-*][[:space:]]+\[[ xX]\]/ { if ($0 ~ /^[[:space:]]*[-*][[:space:]]+\[ \]/) { t=$0; sub(/^[[:space:]]*[-*][[:space:]]+\[ \][[:space:]]*/, "", t); if (match(t, /^[0-9]+/)) printf "%s%s", (n++ ? " " : ""), substr(t, RSTART, RLENGTH); else printf "%s?", (n++ ? " " : "") } next }
+       f && /^[[:space:]]*$/ {next}
+       f {f=0}' "$sr"
 }

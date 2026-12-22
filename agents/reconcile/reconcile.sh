@@ -57,7 +57,7 @@ curl_bearer() {
   local _t="$1" _hf _rc; shift
   _hf="$(umask 077; mktemp)" || return 1
   printf 'Authorization: Bearer %s\n' "$_t" > "$_hf" || { rm -f "$_hf"; return 1; }
-  curl -H @"$_hf" "$@"; _rc=$?
+  curl -q -H @"$_hf" "$@"; _rc=$?
   rm -f "$_hf"; return "$_rc"
 }
 fi
@@ -132,6 +132,8 @@ reduce_runs='.items[] | select(((.spec.params // []) | any(.name == "mode" and .
      created: .metadata.creationTimestamp, rv: .metadata.resourceVersion,
      requested: (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp), pending: (.spec.status == "PipelineRunPending"),
      not_before: ((.metadata.annotations["ai-factory/not-before"] // "") | fromdateiso8601? // 0),
+     pipe: (.spec.pipelineRef.name // ""), folded: ((.metadata.annotations["ai-factory/folded-request"] // "") != ""),
+     webhook: (.spec.pipelineRef.name == "issue-agent" and ((($p["started-by"] // "webhook")) == "webhook")),
      cancelling: ((.spec.status // "") | startswith("Cancelled")), reconciled: (.metadata.annotations["ai-factory/reconciled"] // null),
      quota: (.metadata.labels["ai-factory/failure-class"] == "quota"),
      done: .status.completionTime, failed: (((.status.conditions // [])[0].status // "") == "False")}'
@@ -164,17 +166,20 @@ task_keys() {
 }
 
 # task_state KEY: prints "open", "closed <closed_at>" or nothing on an error. The answer is cached with its ETag
-# (cache file: ETag, state, kind issue|pr).
+# (cache file: ETag, state, kind issue|pr, parked|- : the issue carries the opt-out `no-auto-dispatch`).
 task_state() {
   local key="$1" repo="${1%#*}" number="${1##*#}" file etag code
   file="$STATE/cache/$(printf '%s' "$key" | tr '/#' '__')"
   etag="$(sed -n 1p "$file" 2>/dev/null)"
+  # A cache written before the fourth field (parked|-) existed is a miss: a 304 would never repair it (hot reload keeps the cache)
+  case "$(sed -n 4p "$file" 2>/dev/null)" in parked|-) ;; *) etag="" ;; esac
   code="$(gapi_get "repos/${repo}/issues/${number}" "$etag" "$STATE/issue.json" "$STATE/issue.headers")"
   case "$code" in
     200)
       etag="$(header "$STATE/issue.headers" etag)"
       jq -r '(if .state == "closed" then "closed \(.closed_at // "9999-12-31T23:59:59Z")" else "open" end),
-          (if .pull_request then "pr" else "issue" end)' "$STATE/issue.json" \
+          (if .pull_request then "pr" else "issue" end),
+          (if ((.labels // []) | any(.name == "no-auto-dispatch")) then "parked" else "-" end)' "$STATE/issue.json" \
         > "$STATE/state.txt" 2>/dev/null || { echo "unreadable answer for ${key}" >&2; return; }
       { echo "$etag"; cat "$STATE/state.txt"; } > "$file"
       sed -n 1p "$STATE/state.txt" ;;
@@ -286,6 +291,49 @@ reconcile_tick() {
       [ -s "$BACKOFF_FILE" ] && [ "$(cat "$BACKOFF_FILE")" -gt "$(date +%s)" ] && return 1
       if [ -n "$task" ]; then echo "${key} ${task}" >> "$STATE/taskof.new"
       else awk -v k="$key" '$1 == k' "$TASK_OF_FILE" >> "$STATE/taskof.new"; fi
+    fi
+    # Hard rule: an issue with the opt-out `no-auto-dispatch` starts no run on its own. The label can come ~1 s after
+    # `opened` (a person's tooling), when the run is already waiting: such a waiting webhook run is deleted at once and
+    # silently (authorize-author would only refuse it after it started, and the run name issue-agent-<id> stayed taken).
+    # A person's `ai:queued` (started-by person) and `@ai` runs are not touched; lifting the label starts a new run.
+    if [ "${st%% *}" = open ] && [ "$(sed -n 4p "$STATE/cache/$(printf '%s' "$key" | tr '/#' '__')" 2>/dev/null)" = parked ] && [ "$cancel" != off ]; then
+      # A person's `@ai` comment run of the same issue (pending or active) may be the request the dispatcher folds into this
+      # webhook run: leave the run alone then (authorize-author refuses it anyway if the label still holds)
+      if jq -e --arg k "$key" 'select(.key == $k and .pipe == "issue-comment-agent" and .done == null and (.cancelling | not))' "$STATE/runs.jsonl" >/dev/null 2>&1; then
+        echo "$(date -u +%FT%TZ) ${key} carries no-auto-dispatch but a person's @ai comment run exists: waiting webhook run kept"
+      else
+      jq -r --arg k "$key" 'select(.key == $k and .done == null and .pending and .webhook and (.folded | not) and (.cancelling | not)) | "\(.name) \(.rv)"' "$STATE/runs.jsonl" \
+        | while read -r name rv; do
+          if [ "$cancel" = observe ]; then
+            echo "$(date -u +%FT%TZ) observe: would delete waiting run ${name}: ${key} carries no-auto-dispatch"; continue
+          fi
+          # Read the labels again, uncached, right before the delete: the label may have been lifted since the cached read
+          # (the listener's replacement run would then find the name taken and be refused)
+          if [ "$(gapi_get "repos/${key%#*}/issues/${key##*#}" "" "$STATE/live.json" "$STATE/live.headers")" != 200 ] \
+            || ! jq -e '(.state == "open") and ((.labels // []) | any(.name == "no-auto-dispatch"))' "$STATE/live.json" >/dev/null 2>&1; then
+            echo "$(date -u +%FT%TZ) ${name}: ${key} no longer carries no-auto-dispatch (or could not be read): kept"; continue
+          fi
+          # The run as it is, to put it back if the label is lifted during the delete (the listener's create of the same name
+          # is refused while the old run exists, and its delivery is not retried)
+          kapi GET "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns/${name}" "$STATE/run-copy.json" >/dev/null 2>&1 || : > "$STATE/run-copy.json"
+          code="$(kapi DELETE "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns/${name}" "$STATE/out.json" \
+            -H 'Content-Type: application/json' --data "{\"preconditions\":{\"resourceVersion\":\"${rv}\"}}")"
+          case "$code" in
+            200|202) echo "$(date -u +%FT%TZ) deleted waiting run ${name}: ${key} carries no-auto-dispatch (label came after the run was created)"
+              if [ "$(gapi_get "repos/${key%#*}/issues/${key##*#}" "" "$STATE/live.json" "$STATE/live.headers")" = 200 ] \
+                && ! jq -e '(.labels // []) | any(.name == "no-auto-dispatch")' "$STATE/live.json" >/dev/null 2>&1 \
+                && jq -e '.spec' "$STATE/run-copy.json" >/dev/null 2>&1; then
+                jq -c '{apiVersion, kind, metadata: {name: .metadata.name, namespace: .metadata.namespace, labels: (.metadata.labels // {}),
+                  annotations: ((.metadata.annotations // {}) | with_entries(select(.key | startswith("ai-factory/")))) }, spec: .spec}' "$STATE/run-copy.json" > "$STATE/run-new.json"
+                code="$(kapi POST "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns" "$STATE/out.json" -H 'Content-Type: application/json' --data "$(cat "$STATE/run-new.json")")"
+                echo "$(date -u +%FT%TZ) ${key}: the label was lifted during the delete: ${name} created again (HTTP ${code})"
+              fi ;;
+            404) ;;
+            409) echo "$(date -u +%FT%TZ) ${name} changed (started?) before it could be deleted: next round" ;;
+            *) echo "could not delete ${name} (HTTP ${code}): $(jq -r '.message // .' "$STATE/out.json" 2>/dev/null)" >&2 ;;
+          esac
+        done
+      fi
     fi
     if [ "${st%% *}" = closed ]; then closed_at="${st#closed }"
     else
@@ -438,8 +486,14 @@ outcomes_tick() {
         # Etap and Silnik of the board (sync.sh): the last agent task of the run and the engines of THAT task (a fallback
         # adds one); "none started" when its engine never ran (the task died before the model, e.g. on a usage limit).
         # Not the engines of the whole run: the plan on Opus would show as the engine of a failed implementation.
-        + (if (($s.agents // []) | length) > 0 then {stage: ($s.agents | last | .task // ""),
-            engines: (($s.agents | last | .ran // []) | unique | join(", ") | if . == "" then "none started" else .[0:100] end)} else {} end)
+        # A step killed for lack of memory never wrote its agent entry (record-run runs after it), so the last entry is an EARLIER
+        # task (a plan that ended well): the stage is then the OOMKilled step (agent = implement), its engine unknown (2026-12-21, mm#8840).
+        + (([.items[]? | select((.metadata.labels["tekton.dev/pipelineTask"] // "") != "record-run")
+              | .status.steps[]? | select((.terminated.reason // "") == "OOMKilled") | (.name // "" | sub("^step-"; ""))
+              | if . == "agent" then "implement" else . end] | first // "") as $oomt
+           | if $oomt != "" then {stage: $oomt, engines: "killed (oom)"}
+             elif (($s.agents // []) | length) > 0 then {stage: ($s.agents | last | .task // ""),
+              engines: (($s.agents | last | .ran // []) | unique | join(", ") | if . == "" then "none started" else .[0:100] end)} else {} end)
         # Porażka of the board: the transient class of report-failure, else why a failed run failed (oom, verify, timeout,
         # cancelled, agent exit, the failed task); only for a failed run. Display only: resuming reads $f, not this.
         + ((if ($f.class // "") != "" then $f.class
@@ -575,6 +629,8 @@ source "$RDIR/conflict.sh"
 source "$RDIR/sync.sh"
 # Reviews dropped at the daily limit: a note on the pull request (review-drop.sh)
 source "$RDIR/review-drop.sh"
+# Runs that wait in the queue: a note with the reason on the pull request (queue-note.sh)
+source "$RDIR/queue-note.sh"
 
 # tick_sleep: the pause before the next tick. RECONCILE_BUSY_SECONDS (15) while a task has a waiting or working run or one that
 # finished in the last 5 minutes (its outcome and the next label are due), otherwise RECONCILE_SECONDS: a transition of the
@@ -648,6 +704,7 @@ while :; do
   mirror_tick; lap mirror
   sync_tick; lap sync
   review_drop_tick
+  queue_note_tick
   date +%s > "$ALIVE_FILE"
   heartbeat "$rc" $(( $(date +%s) - start ))
   [ $(( $(date +%s) - start )) -lt "${SLOW_TICK_SECONDS:-45}" ] || echo "$(date -u +%FT%TZ) slow tick $(( $(date +%s) - start ))s:${laps}"

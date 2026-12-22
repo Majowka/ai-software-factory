@@ -71,14 +71,11 @@ spec:
                 labelSelector:
                   matchExpressions:
                     - {key: tekton.dev/pipelineRun, operator: Exists}
-              # Per node as well: zone alone gave the 3 Sysclay nodes 63% of the pods; counting nodes pulls the share back
-              # towards the DC with more nodes (KRA), the zone rule keeps every DC in play.
-              - maxSkew: 1
-                topologyKey: kubernetes.io/hostname
-                whenUnsatisfiable: ScheduleAnyway
-                labelSelector:
-                  matchExpressions:
-                    - {key: tekton.dev/pipelineRun, operator: Exists}
+              # No per-node rule for reviews (the other templates have one, asf#707): counting pods per node favours an EMPTY node,
+              # and the empty node is the fresh Karpenter node (KRA) that is still pulling the agent image, so the first pod of a
+              # review waited 5-18 min (22.12: authorize 1078 s, 1026 s; nodes under 15 min old: 4 of 5 pods over 120 s). Without it
+              # the scheduler's image locality prefers a node that has the image. The zone rule keeps every DC in play.
+              # Revert: put the hostname constraint of triggertemplate-pr-comment.yaml back.
         timeouts:
           pipeline: 1h15m0s
           tasks: 1h0m0s

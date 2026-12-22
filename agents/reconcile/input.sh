@@ -172,7 +172,7 @@ input_apply() {
         tl_write "$task" '.metadata.annotations["ai-factory/accepted-sha"] = $s' --arg s "$(mirror_issue_sha "$STATE/issue.json")" >/dev/null 2>&1 || true
         input_template_run new-issue "issue-agent-$(jq -r .id "$STATE/issue.json")-q${name}" "$(jq -c --arg r "$trepo" --arg b "$base" --arg a "$actor" --arg d "$(jq -r '.delivery // ""' <<<"$rec")" \
           '{"repo-url": "https://github.com/\($r).git", "repo-full-name": $r, issue: (.number | tostring), "issue-title": .title,
-            "issue-body": (.body // ""), "base-branch": $b, "issue-id": (.id | tostring), "issue-author": $a, delivery: $d}' "$STATE/issue.json")" \
+            "issue-body": (.body // ""), "base-branch": $b, "issue-id": (.id | tostring), "issue-author": $a, delivery: $d, "started-by": "person"}' "$STATE/issue.json")" \
           "$(jq -cn --arg a "$actor" '{"ai-factory/actor": $a, "ai-factory/started-by": "label ai:queued"}')" \
           && input_human "$task" "$label" "$hat" "$actor"
       else

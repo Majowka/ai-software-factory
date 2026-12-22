@@ -90,7 +90,7 @@ spec:
       - name: review-result
         description: 'The published review as "<verdict> <blockers> <majors>" (no text): the verdict publish came to, also when GitHub refused the post; empty when publish had nothing to do (run log field rv)'
       - name: summary
-        description: 'JSON: {agents: [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], tokens?: {i, o, r, cr, cw, t, usd}, pr_url?, pushed?, skipped?, questions?, verify_failed?, gate?, gates? ([[name, p|f|w|i, seconds]] of the last verify attempt), oom? (out/oom of verify), plan_json? (ok|invalid|absent: plan.json of the plan step), size? (S|M|L), confidence? (high|low), approach? (one sentence, <=200 chars, untrusted text), plan_sha? (16 hex of plan.md), plan_engine?, plan_comment_id? (id of the posted plan comment), awaiting_go? (the plan gate held the run: the plan waits for @ai go), plan_gate? ({mode: off|observe|enforce, size: s|m|l|null, hold: bool}), needs_human? (why a person must act: CI, CI: brak zmian ..., bloker recenzji, konflikt, budżet), ci_rerun? (a fix that changed nothing re-ran the failed CI jobs: infrastructure or flaky), factory_config? (<status>@<commit> of .factory/factory.yaml), tsize? (s|m|l of the task), tsize_src? (human|plan|triage), diff_gate? ({mode: off|observe|enforce, reasons: [factory|protected|classB|count|gate], files: N, gates?: [ids]} of the diff gate in publish), skills? ({arm: on|off|shadow, learned: [skill names]} of the learned skills, agent-home.sh), initiator? (maintainer|bot: who started the run), truncated?}'
+        description: 'JSON: {agents: [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], tokens?: {i, o, r, cr, cw, t, usd}, pr_url?, pushed?, skipped?, questions?, verify_failed?, gate?, gates? ([[name, p|f|w|i, seconds]] of the last verify attempt), vt? (seconds per verify stage "su=12,rs=3,b=300,rw=40": su setup, rs self-review start, b build attempt, rw wait for the self-review, rg regression check, fr/fv/fb fix agent), oom? (out/oom of verify), net? (out/net-error: GitHub unreachable, retries used up), plan_json? (ok|invalid|absent: plan.json of the plan step), size? (S|M|L), confidence? (high|low), approach? (one sentence, <=200 chars, untrusted text), plan_sha? (16 hex of plan.md), plan_engine?, plan_comment_id? (id of the posted plan comment), awaiting_go? (the plan gate held the run: the plan waits for @ai go), plan_gate? ({mode: off|observe|enforce, size: s|m|l|null, hold: bool}), needs_human? (why a person must act: CI, CI: brak zmian ..., bloker recenzji, konflikt, budżet), ci_rerun? (a fix that changed nothing re-ran the failed CI jobs: infrastructure or flaky), factory_config? (<status>@<commit> of .factory/factory.yaml), tsize? (s|m|l of the task), tsize_src? (human|plan|triage), diff_gate? ({mode: off|observe|enforce, reasons: [factory|protected|classB|count|gate], files: N, gates?: [ids]} of the diff gate in publish), skills? ({arm: on|off|shadow, learned: [skill names]} of the learned skills, agent-home.sh), initiator? (maintainer|bot: who started the run), truncated?}'
       - name: event
         description: 'Mode auto: the fix round to start ({id, url, title, base, round, max}), sent by send-event'
       volumes:
@@ -258,6 +258,7 @@ spec:
         script: |
           #!/usr/bin/env bash
           set -euo pipefail
+          [ -r /config/gh-retry.sh ] && source /config/gh-retry.sh  # gh retries network faults (fresh nodes, 2026-12-20)
 
           # Results first: a path that ends early leaves "nothing to review", never an empty or stale value
           R_HEAD="$(step.results.head-sha.path)"; R_SKIP="$(step.results.skip.path)"; R_ENGINE="$(step.results.engine.path)"
@@ -346,11 +347,13 @@ spec:
 
           echo "=== Cloning ${REPO_FULL_NAME} at ${HEAD} ==="
           # The credential helper calls gh, which has no token in the review step
+          # HOME is on the run workspace: git and gh settings left there by repository code are not read
+          rm -rf -- "$HOME/.gitconfig" "$HOME/.config/git" "$HOME/.config/gh"
           gh auth setup-git
           # Network cut-offs from GitHub ("early EOF", "unexpected disconnect") ended the whole run; stalls abort after 60 s, 3 tries.
           # git_retry is only for `git clone <url> <dir>`: it deletes its last argument between tries. Other git calls use net_retry.
-          git_retry() { local n=0 d="${@: -1}"; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || return 1; echo "git failed (try $n of 3); retrying" >&2; rm -rf "$d"; sleep $((n*10)); done; }
-          net_retry() { local n=0; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || return 1; sleep $((n*10)); done; }
+          git_retry() { local n=0 d="${@: -1}"; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || { mkdir -p /workspace/out 2>/dev/null; echo "network: $1 $2" > /workspace/out/net-error 2>/dev/null; return 1; }; echo "git failed (try $n of 3); retrying" >&2; rm -rf "$d"; sleep $((n*10)); done; }
+          net_retry() { local n=0; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || { mkdir -p /workspace/out 2>/dev/null; echo "network: $1 $2" > /workspace/out/net-error 2>/dev/null; return 1; }; sleep $((n*10)); done; }
           git_retry git clone --no-tags --single-branch --branch "$BASE" -- "$REPO_URL" /workspace/repo
           net_retry git -C /workspace/repo fetch -q origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/pull/${PR_NUMBER}"
           git -C /workspace/repo checkout -q --detach "$HEAD"
@@ -583,6 +586,7 @@ spec:
         script: |
           #!/usr/bin/env bash
           set -euo pipefail
+          [ -r /config/gh-retry.sh ] && source /config/gh-retry.sh  # gh retries network faults (fresh nodes, 2026-12-20)
           printf '%s' "${AGENT_ENGINE_FIXED:-}" > "$(step.results.engine.path)"
           if [ "$REVIEW_SKIP" != false ]; then echo "Nothing to do"; exit 0; fi
           # Working directory outside the repository (and without any file of it): no configuration of the pull request
@@ -641,9 +645,30 @@ spec:
             if [[ "$blk" =~ ^[0-9]+$ ]] && [ "$blk" -gt "$(date +%s)" ]; then return 0; fi
             echo "$e"; return 0
           }
+          # A review that read none of the changed files (only the skeleton of the code-review skill, asf#743: "code inspection in
+          # progress", 0 of 16 files) is no review: it is dropped and the review runs again on the next engine, or once more on the same
+          # one when no other is free. Still empty: the step fails and nothing is posted.
+          . /config/review-complete.sh
+          SAME_RETRY=0
           while :; do
             RC=0
             AGENT_ENGINE_FIXED="$ENG" bash /config/agent-run.sh review 30m /workspace/review.log - <<<"$PROMPT" || RC=$?
+            # A clean exit (0) with no review.md at all (asf#766, 2026-12-21: OpenCode exited cleanly after a rejected permission and
+            # wrote nothing): the same path as a skeleton review, next engine or one more try on the same one
+            if { [ "$RC" -eq 0 ] && [ ! -s /workspace/out/review.md ]; } || review_read_none /workspace/out/review.json /workspace/pr.diff /workspace/out/review.md; then
+              echo "The review by ${ENG} wrote no review or read none of the changed files (exit ${RC}): not published"
+              rm -f /workspace/out/review.md /workspace/out/review.json
+              NEXT="$(next_engine)"
+              if [ -n "$NEXT" ]; then
+                echo "The review runs again on ${NEXT}"
+                ENG="$NEXT"; TRIED="$TRIED $NEXT"; printf '%s' "$ENG" > "$(step.results.engine.path)"; continue
+              fi
+              if [ "$SAME_RETRY" -eq 0 ] && [ "$RC" -eq 0 ]; then
+                SAME_RETRY=1; echo "No other engine is free: the review runs again on ${ENG}"; continue
+              fi
+              echo "The review of ${ENG} is empty (no review or no changed file read) and no engine is left"
+              RC=1; break
+            fi
             [ "$RC" -ne 0 ] || break
             case "$RC" in 75|2|126|127) ;; *) break ;; esac
             if [ -s /workspace/out/review.md ]; then break; fi
@@ -652,6 +677,12 @@ spec:
             echo "The review engine ${ENG} could not start (exit ${RC}): the review runs on ${NEXT}"
             ENG="$NEXT"; TRIED="$TRIED $NEXT"; printf '%s' "$ENG" > "$(step.results.engine.path)"
           done
+          # A run that already wrote a complete review (review.md and a valid review.json) and then failed on a late error (network, timeout)
+          # keeps its result: it is published instead of being lost or repeated
+          if [ "$RC" -ne 0 ] && [ -s /workspace/out/review.md ] && jq -e . /workspace/out/review.json >/dev/null 2>&1; then
+            echo "The review engine ${ENG} ended with exit ${RC} after writing a complete review: the written result is published"
+            RC=0
+          fi
           [ "$RC" -eq 0 ] || exit "$RC"
           # --- retry on the next engine (end) ---
           # The checkout is read-only; this only shows that nothing changed it
@@ -671,7 +702,6 @@ spec:
           readOnly: true
         - name: work
           mountPath: /workspace
-          readOnly: true
         - name: trusted
           mountPath: /workspace/factory
           readOnly: true
@@ -726,6 +756,7 @@ spec:
           # (an empty file, not a missing one: send-event reads the result in its when)
           : > "$(results.event.path)"; : > "$(results.observe.path)"; : > "$(results.review-result.path)"
           if [ "$(cat "$(steps.step-review.exitCode.path)")" != 0 ]; then echo "The review failed: nothing to publish"; exit 0; fi
+          [ -r /config/gh-retry.sh ] && source /config/gh-retry.sh  # gh retries network faults (fresh nodes, 2026-12-20)
           : > "$REVIEW_OBSERVE_OUT"
           : > "$REVIEW_RESULT_OUT"
           if [ "$REVIEW_SKIP" != false ]; then echo "Nothing to do"; exit 0; fi
@@ -758,8 +789,8 @@ spec:
           export USAGE_OUT_DIR="$W/out"
 
           # Recomputed here: the base from the API, a clean clone at the reviewed commit, the diff and the CI report
-          git_retry() { local n=0 d="${@: -1}"; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || return 1; echo "git failed (try $n of 3); retrying" >&2; rm -rf "$d"; sleep $((n*10)); done; }
-          net_retry() { local n=0; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || return 1; sleep $((n*10)); done; }
+          git_retry() { local n=0 d="${@: -1}"; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || { { mkdir -p /workspace/out && echo "network: $1 $2" > /workspace/out/net-error; } 2>/dev/null; return 1; }; echo "git failed (try $n of 3); retrying" >&2; rm -rf "$d"; sleep $((n*10)); done; }
+          net_retry() { local n=0; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || { { mkdir -p /workspace/out && echo "network: $1 $2" > /workspace/out/net-error; } 2>/dev/null; return 1; }; sleep $((n*10)); done; }
           BASE=""
           for _try in 1 2 3; do BASE="$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}" --jq .base.ref)" && [ -n "$BASE" ] && break; BASE=""; sleep $((_try*5)); done
           [ -n "$BASE" ] || { echo "No base branch from the API"; exit 1; }
@@ -837,11 +868,19 @@ spec:
               st = (r ~ /:white_check_mark:/) ? "p" : (r ~ /:x:/) ? "f" : (r ~ /:warning:/) ? "w" : (r ~ /:construction:/) ? "i" : ""
               if (st != "" && n ~ /^[a-z0-9][a-z0-9._-]{0,39}$/ && t ~ /^[0-9]+$/) printf "%s%s\t%s\t%s", (c++ ? "\n" : ""), n, st, t
             }' "$out/ci-gates.md" 2>/dev/null; } | head -n 12 | jq -Rsc '[split("\n")[] | select(length > 0) | split("\t") | [.[0], .[1], (.[2] | tonumber)]]' 2>/dev/null || echo '[]')
+          # Time of each verify stage (verify-build writes `label<TAB>seconds`; labels su rs b rw rg fr fv fb): "su=12,rs=3,b=300,rw=40" in order, whole pairs only, at most 150 chars (the summary budget is small; the rest is dropped).
+          # No file (a run without verify): empty. `|| true`: a failed awk leaves the summary as it is.
+          vt=""; if [ -s "$out/verify-timing.tsv" ]; then vt="$(awk -F'\t' 'NF == 2 && $1 ~ /^[a-z0-9]{1,6}$/ && $2 ~ /^[0-9]+$/ { e = $1 "=" $2; if (length(o) + length(e) + (o != "") > 150) exit; o = o (o != "" ? "," : "") e } END { printf "%s", o }' "$out/verify-timing.tsv" 2>/dev/null || true)"; fi
           # out/oom (verify: a child process of the build was OOM-killed again after the fix with the OOM hint): the class oom
           # in the run log; its first line is the gate that was running when ci-gates.md has no red one
           oom=""; if [ -f "$out/oom" ]; then oom=1; fi
+          net=""; if [ -s "$out/net-error" ]; then net=1; fi
           if [ -z "$gate" ] && [ -n "$oom" ]; then
             gate="$(head -n 1 "$out/oom" | tr -d '\r\n' | grep -E '^[a-z0-9][a-z0-9._-]{0,39}$' || true)"
+          fi
+          # Verify failed on the self-review only (build green: no red gate, no OOM): name it, so a red verify never has an empty gate
+          if [ -z "$gate" ] && [ -s "$out/verify-reason" ] && grep -qi 'self-review blocker' "$out/verify-reason" && ! grep -qi 'build red' "$out/verify-reason"; then
+            gate=self-review
           fi
           # plan.json (observe only, B1): plan_json_check (plan-spec.sh) leaves plan-json-status `ok` or `invalid`, no status =
           # absent. size / confidence / approach are read again here with the same limits (approach: no control characters or
@@ -909,8 +948,8 @@ spec:
             --arg ws_mb "$(du -sm /workspace 2>/dev/null | cut -f1)" \
             --arg pr_url "$(first "$out/pr-url.txt")" --arg pushed "$(first "$out/pushed" | cut -c1-12)" \
             --arg skipped "$([ -f /workspace/skip ] && echo 1)" --arg skip_reason "$(head -n 1 /workspace/skip 2>/dev/null | tr -d '\r\n' | grep -E '^[a-z0-9][a-z0-9-]{0,39}$' || true)" --arg verify_failed "$([ -f "$out/verify-failed" ] && echo 1)" \
-            --arg questions "$([ -s "$out/questions.md" ] && echo 1)" --arg needs_human "$(first "$out/needs-human" | cut -c1-60)" --arg ci_rerun "$([ -f "$out/ci-rerun" ] && echo 1)" \
-            --argjson gates "${gates:-[]}" --arg gate "$gate" --arg oom "$oom" --arg plan_json "$plan_json" --argjson plan_meta "$plan_meta" \
+            --arg questions "$([ -s "$out/questions.md" ] && echo 1)" --arg needs_human "$(first "$out/needs-human" | cut -c1-60)" --arg ci_rerun "$([ -f "$out/ci-rerun" ] && echo 1)" --arg no_change_class "$(first "$out/no-change-class" | grep -E '^[a-z0-9][a-z0-9-]{0,39}$' || true)" \
+            --arg vt "$vt" --argjson gates "${gates:-[]}" --arg gate "$gate" --arg oom "$oom" --arg net "$net" --arg plan_json "$plan_json" --argjson plan_meta "$plan_meta" \
             --arg plan_esc "$plan_esc" --arg plan_sha "$plan_sha" --arg plan_engine "$plan_engine" --arg plan_comment_id "$plan_comment_id" --arg awaiting_go "$awaiting_go" --argjson pg "${pg:-null}" \
             --arg size "$(printf '%s' "$size_line" | cut -d' ' -f1 | grep -E '^[sml]$' || true)" \
             --arg size_src "$(printf '%s' "$size_line" | cut -d' ' -f2 | grep -E '^(human|plan|triage)$' || true)" \
@@ -922,11 +961,14 @@ spec:
              + (if $tokens != null then {tokens: $tokens} else {} end)
              + (if $tl != null then {tools: $tl} else {} end)
              + (if $skipped != "" then {skipped: true} + (if $skip_reason != "" then {skip_reason: $skip_reason} else {} end) else {} end)
+             + (if $no_change_class != "" then {no_change_class: $no_change_class} else {} end)
              + (if $questions != "" then {questions: true} else {} end)
              + (if $verify_failed != "" then {verify_failed: true} else {} end)
              + (if $gate != "" then {gate: $gate} else {} end)
              + (if ($gates | length) > 0 then {gates: $gates} else {} end)
+             + (if $vt != "" then {vt: $vt} else {} end)
              + (if $oom != "" then {oom: true} else {} end)
+             + (if $net != "" then {net: true} else {} end)
              + {plan_json: $plan_json}
              + ($plan_meta | with_entries(select(.value != null and .value != "")))
              + (if $plan_esc != "" then {plan_esc: $plan_esc} else {} end)

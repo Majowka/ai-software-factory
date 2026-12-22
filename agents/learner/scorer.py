@@ -10,8 +10,8 @@ S3 (DRY_RUN=false): one object per run, scores/<yyyy>/<mm>/<dd>/<uid>.json in th
 the done-list and the daily cap of judge calls. A line `factory.score {...}` (no `note`) goes to stdout, which Alloy ships to Loki with the pod logs.
 
 Environment: RUN_LOG_URL, RUN_LOG_ACCESS_KEY_ID, RUN_LOG_SECRET_ACCESS_KEY, RUN_LOG_REGION (auto) (read-only key), WINDOW_HOURS (36),
-MIN_AGE_MIN (45), MAX_PER_TICK (20) (the daily cap of calls, 150, needs the score objects of S3 to be counted and comes with S3), DRY_RUN (default true; false is refused until S3), JUDGE_MODEL (claude-haiku-5-5),
-JUDGE_TIMEOUT (120), MAX_CALLS_DAY (150), SCORES_URL / SCORES_ACCESS_KEY_ID / SCORES_SECRET_ACCESS_KEY (the own bucket factory-scores, the only
+MIN_AGE_MIN (45), MAX_PER_TICK (20) (the daily cap of calls, MAX_CALLS_DAY below, needs the score objects of S3 to be counted and comes with S3), DRY_RUN (default true; false is refused until S3), JUDGE_MODEL (claude-haiku-5-5),
+JUDGE_TIMEOUT (120), MAX_CALLS_DAY (300 since 2026-12-22, the code default stays 150), SCORES_URL / SCORES_ACCESS_KEY_ID / SCORES_SECRET_ACCESS_KEY (the own bucket factory-scores, the only
 place with write access; needed for DRY_RUN=false), CLAUDE_CODE_OAUTH_TOKEN, JUDGE_ENGINES (opencode-free,claude: the free model first, Claude Haiku when it fails or refuses), FREE_MODEL
 (opencode/deepseek-v4.1-flash-free), FREE_MAX_PER_TICK (4: the free quota is shared with implement/fix, so the scorer takes little of it), FREE_TIMEOUT (90).
 """
@@ -19,6 +19,7 @@ import datetime as dt
 import gzip
 import concurrent.futures
 import json
+import math
 import os
 import re
 import secrets
@@ -197,13 +198,65 @@ def _judge_err_tag(ex):
     return type(ex).__name__
 
 
+def _pct(u):
+    """A utilization reading as whole percent (a value of at most 1 is a fraction, like agent-run.sh claude_stream_split); None when not a number."""
+    try:
+        u = float(u)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(u) or u < 0:
+        return None
+    return int(u * 100 + 0.5) if u <= 1 else int(u + 0.5)
+
+
+def _expired(resets_at, now):
+    """True when a window's `resetsAt` (epoch seconds or milliseconds) is already past: its reading is from before the reset (unknown = not expired)."""
+    try:
+        t = float(resets_at)
+    except (TypeError, ValueError):
+        return False
+    if not math.isfinite(t):
+        return False
+    return (t / 1000 if t > 1e11 else t) <= now
+
+
+def max_readings(events, now=None):
+    """Claude Max usage of the 5-hour and the weekly window from the rate_limit_events of a stream (the last reading of each wins): {"five_hour": %, "seven_day": %}."""
+    out, now = {}, now if now is not None else time.time()
+    for ev in events:
+        if not isinstance(ev, dict) or ev.get("type") != "rate_limit_event":
+            continue
+        info = ev.get("rate_limit_info") if isinstance(ev.get("rate_limit_info"), dict) else ev
+        wins = info.get("unifiedWindows") if isinstance(info.get("unifiedWindows"), dict) else {}
+        for k, v in wins.items():
+            if k in ("five_hour", "seven_day") and isinstance(v, dict) and _pct(v.get("utilization")) is not None and not _expired(v.get("resetsAt"), now):
+                out[k] = _pct(v["utilization"])
+        if info.get("rateLimitType") in ("five_hour", "seven_day") and _pct(info.get("utilization")) is not None and not _expired(info.get("resetsAt"), now):
+            out[info["rateLimitType"]] = _pct(info["utilization"])
+    return out
+
+
 def call_judge(prompt, env=os.environ, run=subprocess.run):
+    stream = env.get("JUDGE_USAGE_STREAM", "off") == "on"  # stream-json carries the Max usage readings (rate_limit_event); plain json does not
     cmd = ["claude", "-p", prompt, "--model", env.get("JUDGE_MODEL", "claude-haiku-5-5"), "--tools", "", "--setting-sources", "user",
-           "--strict-mcp-config", "--output-format", "json"]
+           "--strict-mcp-config", "--output-format", "stream-json" if stream else "json"] + (["--verbose"] if stream else [])
     sub_env = {k: env[k] for k in ("PATH", "HOME", "CLAUDE_CODE_OAUTH_TOKEN", "LANG", "SSL_CERT_FILE") if k in env}
     r = run(cmd, capture_output=True, text=True, timeout=int(env.get("JUDGE_TIMEOUT", 120)), check=False, env=sub_env)
+    readings = {}
     try:
-        d = json.loads(r.stdout)
+        if stream:
+            evs = []
+            for line in (r.stdout or "").splitlines():
+                try:
+                    evs.append(json.loads(line))
+                except ValueError:
+                    continue
+            readings = max_readings(evs)
+            d = next((e for e in reversed(evs) if isinstance(e, dict) and e.get("type") == "result"), None)
+            if d is None:
+                raise ValueError("no result event")
+        else:
+            d = json.loads(r.stdout)
     except ValueError as ex:
         msg = ((r.stdout or "") + " " + (getattr(r, "stderr", "") or "")).strip()[:200]
         raise RuntimeError(f"judge: non-json ({msg})") from ex
@@ -214,7 +267,11 @@ def call_judge(prompt, env=os.environ, run=subprocess.run):
     # tokens the judge used (input incl. cache, output) for the cost measurement of S2; the free judge reports none
     toks = {"i": sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")),
             "o": int(u.get("output_tokens") or 0)}
-    return d["result"] if toks["i"] + toks["o"] == 0 else _Judged(d["result"], toks)
+    if readings or toks["i"] + toks["o"]:
+        j = _Judged(d["result"], toks)
+        j.max = readings
+        return j
+    return d["result"]
 
 
 # The free judge reads untrusted transcripts: every tool of the agent is off and every permission denied (the Claude judge runs with --tools "").
@@ -288,14 +345,27 @@ def score_run(log, entry, env=os.environ, run=subprocess.run, nonce=None, state=
             raw = call_free(prompt, env, run) if eng == "opencode-free" else call_judge(prompt, env, run)
             if getattr(raw, "tokens", None):
                 out["judge_tokens"] = raw.tokens
+            if getattr(raw, "max", None) and state is not None:
+                state["max"] = raw.max
+                h5, d7 = raw.max.get("five_hour"), raw.max.get("seven_day")
+                # Claude Max thresholds of the factory (50 % of the 5-hour window, 70 % of the week): above them the scorer leaves Claude to the agents
+                if (h5 is not None and h5 >= int(env.get("MAX_PAUSE_5H_PCT", 50))) or (d7 is not None and d7 >= int(env.get("MAX_PAUSE_7D_PCT", 70))):
+                    state["claude_off"] = state["claude_quota"] = state["max_paused"] = True
             res, raised = parse_judge(raw, rtype), False  # an answer that does not validate is final, an engine that raised may work next tick
+            if res is None and state is not None:
+                state["hard_fail"] = True  # an answer that did not validate (rc 0, prose or bad JSON) is a judge defect, never waived as a limit
         except Exception as ex:  # fail-open: the next engine, else the run keeps its det_score
             print(f"judge {eng} failed for {out['run']}: {type(ex).__name__} ({_judge_err_tag(ex)})", file=sys.stderr)
             res, raised = None, True
+            if state is not None and eng == "claude" and _judge_err_tag(ex) != "rate_limit":
+                state["hard_fail"] = True  # a Claude failure that is not a quota/rate limit (auth, credit, overload, timeout...). A free-judge refusal or
+                # hang is the documented best-effort fallback to Claude, not a defect of its own: if Claude then answers, the run is scored
             if eng == "opencode-free" and state is not None:
                 state["free_off"] = True  # a refusal or a hang: no more free calls in this tick, the next tick tries again
             elif eng == "claude" and state is not None and _CLAUDE_LIMIT_RE.search(str(ex)):
                 state["claude_off"] = True  # quota/limit/auth error: stop hammering Claude for the rest of this tick
+                if _judge_err_tag(ex) == "rate_limit":
+                    state["claude_quota"] = True  # only the quota/rate-limit class (not auth, credit, overload)
         tried.append(eng)
         if eng == "opencode-free" and state.get("free_calls", 0) >= state.get("free_cap", 4):
             state["free_off"] = True  # the per-tick cap: the free quota is shared with implement/fix
@@ -363,12 +433,33 @@ def s3_put(*args, attempts=4, pause=5.0, sleep=time.sleep, **kw):
         sleep(pause * (n + 1))
 
 
+def ticks_left_today(now, tick_min=30):
+    """Ticks (every `tick_min` minutes) left until the UTC midnight, this one included; at least 1."""
+    minutes_left = 24 * 60 - (now.hour * 60 + now.minute)
+    return max(1, -(-minutes_left // tick_min))
+
+
+def spread_sample(todo, used, cap, ticks_left, per_tick, day_ticks=48):
+    """The runs to judge in this tick, from `todo` (newest first): the newest ones, as many as the budget of the day allows right now. The
+    budget is released evenly over the day: by the end of this tick at most ceil(cap * ticks_so_far / day_ticks) calls of the day may be used,
+    so a tick takes the difference to `used` (the calls of today so far; what an earlier tick did not use is carried over), at most per_tick.
+    Every tick judging its own freshest runs makes the judged runs uniform in time and keeps the latency low; the old rule (20 newest per
+    tick, no spreading) spent the whole cap by midday and left the rest of the day unscored (2026-12-21: 20/20 skipped_cap for hours). The
+    budget is smaller than the arrivals, so some runs stay unscored by design."""
+    ticks_so_far = max(1, day_ticks - max(1, ticks_left) + 1)
+    allowed = min(cap, -(-cap * ticks_so_far // day_ticks)) - used
+    return todo[: max(0, min(per_tick, allowed))]
+
+
 def score_key(entry):
     """scores/<yyyy>/<mm>/<dd>/<uid>.json by the UTC day of `finished` (like runs/); None for an entry without a valid uid or day."""
     uid, fin = entry.get("uid"), str(entry.get("finished") or "")
     if not (isinstance(uid, str) and re.fullmatch(r"[0-9a-f-]{36}", uid) and re.match(r"\d{4}-\d{2}-\d{2}", fin)):
         return None
     return f"scores/{fin[0:4]}/{fin[5:7]}/{fin[8:10]}/{uid}.json"
+
+
+NO_CALL_STATUS = ("no_transcript", "no_activity")  # score objects written without a judge call
 
 
 def _fetch_entries(log, keys, workers=8):
@@ -439,13 +530,34 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
             d = (now - dt.timedelta(days=i)).date()
             ks = sl.list_keys(f"scores/{d:%Y}/{d:%m}/{d:%d}/")
             done_keys |= set(ks)
-            today_n += len(ks) if i == 0 else 0  # by the day of `finished` (the key's day), a close upper bound of the calls of today
+            if i == 1:
+                # Score objects of yesterday's key judged today (late runs of yesterday): calls of today, charged for the whole day.
+                today_n += sum(1 for o in _fetch_entries(sl, ks)
+                               if not isinstance(o, dict) or (o.get("status") not in NO_CALL_STATUS and str(o.get("scored_at") or "").startswith(f"{now:%Y-%m-%d}")))
+            if i == 0:
+                # By the day of `finished` (the key's day), a close bound of the judge calls of today. Only objects of a judged run count:
+                # no_transcript / no_activity cost no call (2026-12-20: 151 of them used up the cap of 150 and every later tick skipped all runs).
+                # An object that cannot be read counts as a call (the safe side of a cost cap).
+                today_n += sum(1 for o in _fetch_entries(sl, ks) if not (isinstance(o, dict) and o.get("status") in NO_CALL_STATUS))
     skip_uids = {k.rsplit("/", 1)[-1].removesuffix(".json") for k in done_keys}
     todo = candidates(log, now, int(env.get("WINDOW_HOURS", 36)), int(env.get("MIN_AGE_MIN", 45)), skip_uids)
     if not dry:
         todo = [e for e in todo if score_key(e) and score_key(e) not in done_keys]
-    todo = todo[: int(env.get("MAX_PER_TICK", 20))]
     cap = int(env.get("MAX_CALLS_DAY", 150))
+    per_tick = int(env.get("MAX_PER_TICK", 20))
+    if dry:
+        todo = todo[:per_tick]
+    else:
+        # Only the runs finished today (UTC) and in the last 2 h of yesterday: older leftovers are not judged any more (calls outside the counted budget).
+        today = f"{now:%Y-%m-%d}"
+        # Plus the last 2 h of yesterday: MIN_AGE_MIN keeps those runs from being judged before midnight, so they would never be scored.
+        cutoff = (now.replace(hour=0, minute=0, second=0, microsecond=0) - dt.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M")
+        todo = [e for e in todo if str(e.get("finished") or "")[:16] >= cutoff and str(e.get("finished") or "")[:10] <= today]
+        late = [e for e in todo if not str(e.get("finished") or "").startswith(today)]
+        if late:
+            # The late runs of yesterday are judged first (they would age out); their calls are charged to today's budget at the top of main.
+            todo = late + [e for e in todo if e not in late]
+        todo = spread_sample(todo, today_n, cap, ticks_left_today(now), per_tick)
     stats, state, write_failed, persisted = {}, {"free_cap": int(env.get("FREE_MAX_PER_TICK", 4))}, False, 0
     budget = int(env.get("TICK_BUDGET_S", 600))
     for e in todo:
@@ -465,6 +577,7 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
             r = score_run(log, e, env, run, state=state)
         except (urllib.error.URLError, ET.ParseError, OSError, ValueError) as ex:  # one run's listing or download must not stop the rest
             print(f"scoring {safe(e.get('run'))} failed: {type(ex).__name__}", file=sys.stderr)
+            state["hard_fail"] = True  # a listing/download/parse failure is not a Claude quota wait
             r = {"v": 1, "rubric_v": RUBRIC_V, "run": safe(e.get("run")), "uid": e.get("uid"), "status": "score_error", "transient": True}
         if r.get("status") not in ("no_activity", "no_transcript"):
             today_n += 1  # the cap counts judge calls (also when the write below fails), not only written objects
@@ -487,12 +600,22 @@ def main(env=os.environ, now=None, run=subprocess.run, out=sys.stdout, put=None)
         r.pop("transient", None)
         r.pop("note", None)  # the note stays in the R2 object, never in logs or reports
         print("factory.score " + json.dumps(r, ensure_ascii=False, sort_keys=True), file=out)
+    if state.get("max"):  # the last Claude Max reading of this tick (percent of the 5-hour window / the week), for the dashboards and the check of the pause
+        print("factory.scorer.max " + json.dumps({**state["max"], "paused": bool(state.get("max_paused"))}, sort_keys=True), file=out)
+    if state.get("max_paused"):
+        stats["max_paused"] = 1
     print(f"run-scorer {'dry-run' if dry else 'run'}: {len(todo)} runs, {json.dumps(stats, sort_keys=True)}", file=sys.stderr)
     # A tick with a non-empty queue that scored nothing because the judge or the bucket failed (not because the runs had nothing to judge,
-    # nor the daily cap): the line goes to Loki with the pod logs (Grafana rule factory-scorer-stalled) and the Job fails.
+    # nor the daily cap): the line goes to Loki with the pod logs (Grafana rule factory-scorer-stalled) and the Job fails. Exception: the judge
+    # hit a Claude quota/rate limit (state claude_quota, not auth/credit/overload) and nothing else broke (no hard_fail, no write error). That is waiting for an external limit, not a defect: the alert
+    # line stays (the Grafana rule reads the log), but the Job ends 0, because a failed Job turns ArgoCD ai-factory Degraded for the 1-2 h of the
+    # limit (2026-12-20 16:13-17:43: three failed ticks on rate_limit).
     failed = stats.get("score_error", 0) + stats.get("skipped_engine_off", 0) + stats.get("write_error", 0) + stats.get("skipped_write_failed", 0)
     if todo and not persisted and failed:  # a score the bucket refused (write_error) is no progress
         print("factory.scorer.alert " + json.dumps({"queue": len(todo), "scored": 0, **{k: v for k, v in sorted(stats.items())}}), file=out)
+        if (state.get("claude_quota") and not state.get("hard_fail") and not stats.get("write_error")
+                and not stats.get("skipped_write_failed")):
+            return 0
         return 3
     return 0
 

@@ -19,6 +19,10 @@ spec:
       name: issue-author
     - default: ''
       name: delivery
+    # Who started the run: `webhook` (the issue was opened / the opt-out lifted) or `person` (input.sh: ai:queued by a person).
+    # authorize-author parks a webhook run of an issue that carries `no-auto-dispatch` NOW (the label may come after `opened`)
+    - default: webhook
+      name: started-by
   resourcetemplates:
     - apiVersion: tekton.dev/v1
       kind: PipelineRun
@@ -49,6 +53,8 @@ spec:
             value: $(tt.params.issue-id)
           - name: issue-author
             value: $(tt.params.issue-author)
+          - name: started-by
+            value: $(tt.params.started-by)
         pipelineRef:
           name: issue-agent
         taskRunTemplate:

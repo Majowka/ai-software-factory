@@ -20,6 +20,17 @@ mkdir -p "$w/out"; echo '{}' > "$w/pods.json"
 class() { resume_class "$w/tr.json" "$w/pods.json" "$w/out"; }
 expect() { local got; got="$(class)"; [ "$got" = "$1" ] || fail "$2: expected '$1', got '$got'"; ok "$2 -> ${1:-not transient}"; }
 
+# --- run_cancelled: a purposely cancelled run is not reported or resumed (mm#9139) ---
+{ ftr prepare TaskRunCancelled 'TaskRun "x" was cancelled as the PipelineRun it belongs to has been cancelled.'; } | items
+run_cancelled "$w/tr.json" || fail "TaskRunCancelled must count as a cancelled run"
+{ ftr review TaskRunTimeout 'TaskRun "x" failed to finish'; ftr prepare Failed 'boom'; } | items
+run_cancelled "$w/tr.json" && fail "a timeout or a failure is not a cancellation"
+{ ftr prepare TaskRunCancelled 'TaskRun "x" was cancelled as the PipelineRun it belongs to has timed out.'; } | items
+run_cancelled "$w/tr.json" && fail "a PipelineRun timeout (TaskRunCancelled, has timed out) is still a failure"
+{ ftr report-failure TaskRunCancelled 'was cancelled as the PipelineRun it belongs to has been cancelled.'; } | items
+run_cancelled "$w/tr.json" && fail "report-failure itself does not count"
+ok "run_cancelled"
+
 { ftr implement-and-create-pr TaskRunTimeout 'TaskRun "x" failed to finish within "1h0m0s"'; } | items
 echo '{"task":"implement","rc":1,"transient":"rate-limit"}' > "$w/out/agent-tasks.jsonl"
 expect "" "timeout wins over an agent class"
@@ -47,6 +58,14 @@ expect evicted "eviction message"
 expect evicted "pod gone"
 { ftr fetch-skills TaskRunImagePullFailed 'the step "fetch" in TaskRun "x" failed to pull the image'; } | items
 expect image-pull "image pull"
+{ ftr load-factory-config CreateContainerConfigError 'secret "github-app" not found'; } | items
+expect pod-start "CreateContainerConfigError"
+{ ftr review CreateContainerConfigError 'Failed to create pod due to config error'; } | items
+expect pod-start "Tekton message: Failed to create pod due to config error"
+{ ftr prepare Failed '"step-prepare" exited with code 128'; } | items
+echo 'network: git clone' > "$w/out/net-error"
+expect network "git clone / gh unreachable marker"
+rm "$w/out/net-error"
 { ftr implement-and-create-pr Failed '"step-agent" exited with code 1'; ftr report-failure Failed 'evicted'; } | items
 printf '%s\n' '{"task":"plan","rc":0}' '{"task":"implement","rc":0,"transient":"provider"}' > "$w/out/agent-tasks.jsonl"
 expect provider "last agent task answered almost nothing on a provider error"
@@ -117,6 +136,13 @@ p="$(resume_plan evicted 0 pr-review-agent)"
 p="$(RUN_RESUME_MAX=0 resume_plan evicted 0 issue-agent)"; [ "$(jq -c .exhausted <<<"$p")" = true ] || fail "RUN_RESUME_MAX=0: $p"
 p="$(RUN_RESUME_MAX=3 RUN_RESUME_BACKOFF="60" resume_plan evicted 2 issue-agent)"
 [ "$(jq -c '[.attempt, .wait_s]' <<<"$p")" = '[3,60]' ] || fail "short backoff list: $p"
+p="$(resume_plan pod-start 0 issue-comment-agent)"
+[ "$(jq -c '[.class, .attempt, .wait_s]' <<<"$p")" = '["pod-start",1,30]' ] || fail "pod-start resumes after 30 s, not the backoff: $p"
+p="$(RUN_RESUME_PODSTART_WAIT=10 resume_plan pod-start 1 issue-agent)"
+[ "$(jq -c '[.attempt, .wait_s]' <<<"$p")" = '[2,10]' ] || fail "RUN_RESUME_PODSTART_WAIT: $p"
+p="$(resume_plan pod-start 2 issue-agent)"; [ "$(jq -c .exhausted <<<"$p")" = true ] || fail "pod-start uses RUN_RESUME_MAX: $p"
+# observe runs (pr-review-agent, mode=observe) are not resumed and say nothing: report-failure is skipped by its when
+awk '/- name: report-failure/{f=1} f&&/notin/{n=1} f&&n&&/- observe/{print "ok"; exit}' "$(dirname "$0")/../../tekton/pipeline-pr-review-agent.yaml" | grep -q ok || fail "report-failure of pr-review-agent must be skipped in mode observe"
 ok "resume_plan: waits, limit, pipelines"
 p="$(resume_plan quota 2 issue-agent 1200 0)"
 [ "$(jq -c '[.attempt, .max, .exhausted]' <<<"$p")" = '[3,12,null]' ] || fail "quota after two failures of other classes: $p"
@@ -126,6 +152,13 @@ p="$(resume_plan evicted 5 issue-agent 0 3)"; [ "$(jq -c .exhausted <<<"$p")" = 
 p="$(resume_plan quota 10 issue-agent 1200 10)"; [ "$(jq -c .exhausted <<<"$p")" = true ] || fail "RUN_RESUME_QUOTA_MAX: $p"
 p="$(RUN_RESUME_MAX=0 resume_plan quota 0 issue-agent 1200 0)"; [ "$(jq -c .exhausted <<<"$p")" = true ] || fail "off switch covers quota: $p"
 ok "resume_plan: a usage limit is counted apart"
+p="$(resume_plan quota 3 issue-agent 1200 3 1 0)"
+[ "$(jq -c '[.instant, .attempt, .max]' <<<"$p")" = '[true,4,11]' ] || fail "instant failure of a resume is not counted (the count of the failed run is given back): $p"
+p="$(resume_plan quota 3 issue-agent 1200 3 1 3)"; [ "$(jq -c '.instant' <<<"$p")" = null ] || fail "after RUN_RESUME_INSTANT_MAX instant failures it counts again: $p"
+p="$(resume_plan quota 1 issue-agent 1200 0 1 0)"; [ "$(jq -c '.instant' <<<"$p")" = null ] || fail "instant without a counted limit resume: $p"
+p="$(resume_plan evicted 1 issue-agent 0 0 1 0)"; [ "$(jq -c '.instant' <<<"$p")" = null ] || fail "instant is for the usage limit only: $p"
+p="$(resume_plan quota 10 issue-agent 1200 10 1 0)"; [ "$(jq -c '[.instant, .exhausted]' <<<"$p")" = '[true,null]' ] || fail "the last counted resume failed instantly, the budget is given back: $p"
+ok "resume_plan: an instant failure of a resume (no engine) is not counted"
 p="$(resume_plan rate-limit 0 issue-agent 900)"
 [ "$(jq -c '[.attempt, .wait_s]' <<<"$p")" = '[1,930]' ] || fail "Retry-After longer than the backoff: $p"
 p="$(resume_plan quota 0 issue-agent 300000)"
@@ -194,6 +227,18 @@ sed -n '/^quota_re=/p; /^reset_seconds() {/,/^}/p' "$w/agent-run.sh" > "$w/reset
 [ "$(reset_seconds 'GoUsageLimitError retry-after: 7200')" = 7200 ] || fail "retry-after"
 [ "$(reset_seconds 'usage limit reached')" = 0 ] || fail "no reset"
 ok "reset_seconds: '3 days 15 hours', '3d 15h', retry-after"
+# free_block_until: a refusal right after the IP's previous block doubles it (1 h, 2 h, 4 h, 8 h); a quiet spell or no previous block starts at 1 h
+sed -n '/^free_block_until() {/,/^}/p' "$w/agent-run.sh" > "$w/fbu.sh"; source "$w/fbu.sh"
+n=1800000000
+b0="$(free_block_until 0 $n)"; d0=$(( b0 - n ))
+[ "$d0" -ge 3600 ] && [ "$d0" -le 3615 ] && [ $(( b0 % 16 )) = 12 ] || fail "free block, first refusal: $d0 s, $((b0 % 16))"
+b1="$(free_block_until "$b0" $(( b0 + 30 )))"; d1=$(( b1 - b0 - 30 ))
+[ "$d1" -ge 7200 ] && [ "$d1" -le 7215 ] && [ $(( b1 % 16 )) = 13 ] || fail "free block, failed probe: $d1 s, $((b1 % 16))"
+b2="$(free_block_until "$b1" $(( b1 + 30 )))"; [ $(( b2 - b1 - 30 )) -ge 14400 ] && [ $(( b2 % 16 )) = 14 ] || fail "free block, second failed probe: $((b2 - b1 - 30))"
+b3="$(free_block_until "$b2" $(( b2 + 30 )))"; [ $(( b3 - b2 - 30 )) -ge 28800 ] && [ $(( b3 % 16 )) = 15 ] || fail "free block, third: $((b3 - b2 - 30))"
+b4="$(free_block_until "$b3" $(( b3 + 30 )))"; [ $(( b4 - b3 - 30 )) -ge 28800 ] && [ $(( b4 - b3 - 30 )) -le 28815 ] || fail "free block capped at 8 h: $((b4 - b3 - 30))"
+bq="$(free_block_until "$b3" $(( b3 + 8000 )))"; [ $(( bq - b3 - 8000 )) -le 3615 ] || fail "after a quiet spell the block starts again at 1 h: $((bq - b3 - 8000))"
+ok "free_block_until: backoff 1 h -> 2 h -> 4 h -> 8 h on failed probes, reset after a quiet spell"
 t0=$(date +%s)
 l="$(run 'mkdir -p "$HOME/.local/share/opencode/log"; echo "ERROR service=session error=weekly usage limit reached. It will reset in 2 days 1 hours. To continue using this model now, enable usage" >> "$HOME/.local/share/opencode/log/run.log"; sleep 30')"
 el=$(( $(date +%s) - t0 ))
@@ -201,11 +246,28 @@ el=$(( $(date +%s) - t0 ))
 [ "$el" -lt 10 ] || fail "quota: engine stopped after ${el}s"
 ok "agent-run: OpenCode silently waiting on a used-up quota stopped after ${el}s -> quota, reset in 2 d 1 h"
 rm -rf "$w/home/.local/share/opencode/log"
+# The quota line while the engine KEEPS WRITING (the free model, 2026-12-21: session files changed, the line was read only when the activity stopped ~3 min later,
+# the IP was blocked late): stopped at the next check anyway
+t0=$(date +%s)
+l="$(AGENT_STALL_SECONDS=60 run 'mkdir -p "$HOME/.local/share/opencode/log"; echo "ERROR service=session error=weekly usage limit reached. It will reset in 1 hours. To continue" >> "$HOME/.local/share/opencode/log/run.log"; for i in $(seq 1 30); do touch "busy$i"; sleep 1; done')"
+el=$(( $(date +%s) - t0 ))
+[ "$(jq -c '.transient' <<<"$l")" = '"quota"' ] || fail "quota while the engine writes: $l ($(cat "$w/log"))"
+[ "$el" -lt 12 ] || fail "quota while the engine writes: stopped after ${el}s"
+ok "agent-run: a used-up quota is read while the engine still changes files (stopped after ${el}s)"
+rm -rf "$w/home/.local/share/opencode/log"
 t0=$(date +%s)
 l="$(AGENT_RATE_QUIET_SECONDS=2 run 'mkdir -p "$HOME/.local/share/opencode/log"; echo "WARN retrying status=429 Too Many Requests retry-after=600" >> "$HOME/.local/share/opencode/log/run.log"; sleep 30')"
 el=$(( $(date +%s) - t0 ))
 [ "$(jq -c '[.transient, .retry_after_s]' <<<"$l")" = '["rate-limit",600]' ] || fail "silent rate-limit wait: $l ($(cat "$w/log"))"
 ok "agent-run: OpenCode silently waiting on a 429 stopped after ${el}s -> rate-limit, Retry-After 600"
+rm -rf "$w/home/.local/share/opencode/log"
+
+# An old limit line in a log file that already existed (earlier step, e.g. the free model) must not stop this call
+mkdir -p "$w/home/.local/share/opencode/log"
+echo "ERROR service=session error=usage limit reached. It will reset in 5 hours (old free-model line)" > "$w/home/.local/share/opencode/log/run.log"
+l="$(AGENT_STALL_SECONDS=20 AGENT_RATE_QUIET_SECONDS=1 run 'echo "next call, appended" >> "$HOME/.local/share/opencode/log/run.log"; sleep 6; head -c 600 /dev/zero | tr "\\0" x')"
+[ "$(jq -c '[.rc, .transient]' <<<"$l")" = '[0,null]' ] || fail "old log line stopped the engine: $l ($(cat "$w/log"))"
+ok "agent-run: a limit line written before this call (same log file) does not stop the engine"
 rm -rf "$w/home/.local/share/opencode/log"
 
 # Used-up OpenCode quota: kept until the reset (fake llm-slot.sh: the block in a file), tasks go to Claude Code

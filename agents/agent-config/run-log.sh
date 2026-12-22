@@ -8,9 +8,9 @@
 # run_log_entry <pipelinerun.json> <taskruns.json> [pods.json]: prints the entry of one run. taskruns.json is the TaskRun list of
 # the run; pods.json (optional) is the Pod list of the run: it gives every task its node (tasks.<name>.n) and the entry `node` (node of the first agent task, else of the first task that has one); the TaskRun of the finally task record-run carries the agents' side as its result `summary`.
 # Fields: v, finished, run, uid, pipeline, repo, kind (issue|pr), number, mode, author, created, started, queued_s
-# (waiting for the dispatcher), duration_s, total_s (created to completed = queue + run), result (succeeded|skipped|awaiting_go|failed|timeout|cancelled|unauthorized), reason, skip_reason (only for skipped: why nothing was done, slug [a-z0-9-]{1,40}, from the /workspace/skip file),
+# (waiting for the dispatcher), duration_s, total_s (created to completed = queue + run), result (succeeded|skipped|awaiting_go|failed|timeout|cancelled|unauthorized), reason, no_change_class (ci-fix that pushed nothing: infra-rerun|infra-persistent|infra-rerun-failed|env|code|unrelated, slug from out/no-change-class), skip_reason (only for skipped: why nothing was done, slug [a-z0-9-]{1,40}, from the /workspace/skip file),
 # tasks {name: {r: reason, s: seconds, p: seconds from TaskRun start to its first step running (schedule, image pull, init; P0 of the stateless run design)}}, workspace_mb (du of /workspace at record-run), agents [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], claude {tasks, s},
-# tokens {i input, o output, r reasoning, cr cache read, cw cache write, t total, usd cost the engines report}, fallbacks, pr_url, pushed, verify_failed, gates ([[name, p pass|f fail|w repo problem|i infrastructure, seconds]] of the last verify attempt, from record-run), fail {cls (timeout|eviction|oom|ci|review-blocker|budget|conflict|hold|verify|limit|other), gate (first red gate of the last verify attempt, [a-z0-9._-]{1,40})}, image (12 hex of the first step image digest), origin (where the run came from, e.g. standing:flaky: label ai-factory/origin or param origin of the PipelineRun, [a-z0-9:._-]{1,40}; absent = a person or a webhook), observe (mode observe: the verdict of the review that was only logged), factory_config (<status>@<12 hex of the default branch> of .factory/factory.yaml, from record-run), diff_gate ({mode: off|observe|enforce, reasons: [factory|protected|classB|count|gate], files: N, gates: [ids of the gates of factory.yaml that fired, [a-z0-9-]{1,40}, at most 10; absent = none]}, from record-run; closed values only, v stays 1: readers N and N-1 ignore a missing or unknown field), skills ({arm: on|off|shadow, learned: [names]}: the learned skills of the run, from record-run), initiator (maintainer|bot: who started the run, from record-run; absent = a writer N-1 or a run that did nothing), size (s|m|l of the task) and size_src (human|plan|triage; plan also when the size is the plan's own S/M/L or the plan gate's, with no @ai size), from record-run, plan_gate ({mode: off|observe|enforce, size: s|m|l|null, hold: bool}, the plan gate of the plan step, from record-run; hold = a size L plan, held in enforce, only logged in observe), truncated. result `awaiting_go`: the plan waits for @ai go (planning flow D2), no fail class. Empty fields are left out.
+# tokens {i input, o output, r reasoning, cr cache read, cw cache write, t total, usd cost the engines report}, fallbacks, pr_url, pushed, verify_failed, gates ([[name, p pass|f fail|w repo problem|i infrastructure, seconds]] of the last verify attempt, from record-run), vt (seconds per stage of the verify step, "su=12,rs=3,b=300,rw=40": su setup, rs self-review start, b one build attempt, rw wait for the self-review, rg regression check, fr/fv/fb fix agent for regression test/review remarks/red build; from record-run), fail {cls (timeout|eviction|oom|ci|review-blocker|budget|conflict|hold|verify|limit|infra|other), gate (first red gate of the last verify attempt, [a-z0-9._-]{1,40})}, image (12 hex of the first step image digest), origin (where the run came from, e.g. standing:flaky: label ai-factory/origin or param origin of the PipelineRun, [a-z0-9:._-]{1,40}; absent = a person or a webhook), observe (mode observe: the verdict of the review that was only logged), factory_config (<status>@<12 hex of the default branch> of .factory/factory.yaml, from record-run), diff_gate ({mode: off|observe|enforce, reasons: [factory|protected|classB|count|gate], files: N, gates: [ids of the gates of factory.yaml that fired, [a-z0-9-]{1,40}, at most 10; absent = none]}, from record-run; closed values only, v stays 1: readers N and N-1 ignore a missing or unknown field), skills ({arm: on|off|shadow, learned: [names]}: the learned skills of the run, from record-run), initiator (maintainer|bot: who started the run, from record-run; absent = a writer N-1 or a run that did nothing), size (s|m|l of the task) and size_src (human|plan|triage; plan also when the size is the plan's own S/M/L or the plan gate's, with no @ai size), from record-run, plan_gate ({mode: off|observe|enforce, size: s|m|l|null, hold: bool}, the plan gate of the plan step, from record-run; hold = a size L plan, held in enforce, only logged in observe), truncated. result `awaiting_go`: the plan waits for @ai go (planning flow D2), no fail class. Empty fields are left out.
 run_log_entry() {
   jq -c --slurpfile tr "$2" --slurpfile pods "${3:-/dev/null}" '
     def secs(a; b): if a != null and b != null then ((b | fromdateiso8601) - (a | fromdateiso8601)) else null end;
@@ -43,10 +43,19 @@ run_log_entry() {
     | ([$items[] | select(ptask != "record-run") | .status.conditions[0] // {} | select(.status == "False")
         | ((.reason // "") + " " + (.message // ""))] | any(test("evict|low on resource|DiskPressure|NodeLost|NodeShutdown|preempt|Usage of EmptyDir|ephemeral local storage usage exceeds"; "i"))) as $evicted
     | ([$items[] | select(ptask != "record-run") | .status.steps[]? | select((.terminated.reason // "") == "OOMKilled")] | length > 0) as $oomk
+    | ([$items[] | select(ptask != "record-run") | .status.conditions[0] // {} | select(.status == "False")
+        | ((.reason // "") + " " + (.message // ""))] | any(test("CreateContainerConfigError|CreateContainerError|RunContainerError|PodCreationFailed|ExceededNodeResources|Failed to create pod|config error|failed to sync (secret|configmap) cache|ImagePull|ErrImage|pull image|couldn.t find key|configmap \"[^\"]*\" not found|secret \"[^\"]*\" not found"; "i"))) as $podstart
+    | ([$items[] | select(ptask == "record-run") | .status.conditions[0] // {} | select(.status == "False")
+        | ((.reason // "") + " " + (.message // ""))] | any(test("CreateContainerConfigError|CreateContainerError|RunContainerError|PodCreationFailed|ExceededNodeResources|Failed to create pod|config error|failed to sync (secret|configmap) cache|ImagePull|ErrImage|pull image|couldn.t find key|configmap \"[^\"]*\" not found|secret \"[^\"]*\" not found"; "i"))) as $rrstart
     | ($sum.needs_human // "") as $nh
+    # Cancelled on purpose (dispatcher, spec.status Cancelled*/Stopped*): never a failure class, whatever else the pods show
+    | ($c.status != "True" and ((($c.reason // "") | test("Cancel|Stopped")) or ((.spec.status // "") | test("Cancel|Stopped")))) as $cancelled
     | (if $c_timeout != "" then "timeout"
+       elif $cancelled then ""
        elif $evicted then "eviction"
        elif ($sum.oom // false) or $oomk then "oom"
+       # The pod never started its container (config of the node, image pull): infrastructure, not the agent (was "other", 2026-12-20)
+       elif $podstart or ($sum.net // false) then "infra"
        elif $nh == "CI" or ($nh | startswith("CI: ")) then "ci"
        elif $nh == "bloker recenzji" then "review-blocker"
        elif $nh == "budżet" then "budget"
@@ -55,8 +64,10 @@ run_log_entry() {
        elif $nh != "" and (($sum.awaiting_go // false) | not) then "hold"
        elif $sum.verify_failed then "verify"
        elif any($agents[]?; (.transient // "") == "auth") and $c.status != "True" then "auth"
-       elif any($agents[]?; ((.fallback // "") | test("limit")) or ((.transient // "") | IN("quota", "rate-limit"))) and $c.status != "True" then "limit"
-       elif $c.status == "False" and (($c.reason // "") | test("Cancel|Stopped") | not) then "other"
+       elif any($agents[]?; ((.fallback // "") | test("limit")) or ((.transient // "") | IN("quota", "rate-limit")) or ((.rc // 0) == 75)) and $c.status != "True" then "limit"
+       # Only the finally task record-run never started (secret cache timeout) and no earlier class applies: infrastructure too (mm 2026-12-21)
+       elif $rrstart and $c.status == "False" then "infra"
+       elif $c.status == "False" then "other"
        else "" end) as $cls
     | (($sum.gate // "") | if test("^[a-z0-9][a-z0-9._-]{0,39}$") then . else "" end) as $gate
     | ([$items[] | select(ptask != "record-run" and ptask != "authorize") | .status.steps[]?.imageID // empty
@@ -75,6 +86,7 @@ run_log_entry() {
         then {mode, size: (.size | if IN("s", "m", "l") then . else null end), hold: (.hold == true)} else null end) as $pg
     | ($sum.gates | if type == "array" then [.[]? | select(type == "array" and length == 3 and (.[0] | type == "string" and test("^[a-z0-9][a-z0-9._-]{0,39}$"))
         and (.[1] | IN("p", "f", "w", "i")) and (.[2] | type == "number" and . >= 0))][0:12] | if length == 0 then null else . end else null end) as $gates
+    | (($sum.vt // "") | if type == "string" and length <= 150 and test("^[a-z0-9]{1,6}=[0-9]+(,[a-z0-9]{1,6}=[0-9]+)*$") then . else null end) as $vt
     | (($sum.tsize // "") | if test("^[sml]$") then . else null end) as $hsize
     | (($sum.tsize_src // "") | if test("^(human|plan|triage)$") then . else null end) as $hsrc
     | (($sum.plan_gate | if type == "object" then .size else null end // "") | if IN("s", "m", "l") then . else null end) as $gsize
@@ -105,9 +117,13 @@ run_log_entry() {
           if $c.status == "True" then (if $sum.awaiting_go then "awaiting_go" elif $sum.skipped then "skipped" else "succeeded" end)
           elif ($c.reason // "") == "PipelineRunTimeout" then "timeout"
           elif ($c.reason // "") | test("Cancel|Stopped") then "cancelled"
-          elif [$items[] | select(ptask == "authorize") | .status.conditions[0].status] == ["False"] then "unauthorized"
+          # Cancelled on purpose (dispatcher: superseded by a newer review, spec.status CancelledRunFinally), then the finally record-run
+          # ran out of time and the PipelineRun ended Failed: still cancelled, not failed/other (asf#761, 2026-12-21)
+          elif (.spec.status // "") | test("Cancel|Stopped") then "cancelled"
+          elif ([$items[] | select(ptask == "authorize") | .status.conditions[0].status] == ["False"]) and ($evicted or $oomk or $podstart | not) then "unauthorized"
           else "failed" end),
         reason: $c.reason,
+        no_change_class: (if ($sum.no_change_class // "" | test("^[a-z0-9][a-z0-9-]{0,39}$")) then $sum.no_change_class else null end),
         skip_reason: (if $sum.skipped then ($sum.skip_reason // "" | if test("^[a-z0-9][a-z0-9-]{0,39}$") then . else null end) else null end),
         tasks: ([$items[] | select(ptask != "record-run")
           | {(ptask): ({r: .status.conditions[0].reason, s: secs(.status.startTime; .status.completionTime),
@@ -125,6 +141,7 @@ run_log_entry() {
         workspace_mb: $sum.ws_mb,
         verify_failed: $sum.verify_failed,
         gates: $gates,
+        vt: $vt,
         fail: (if $cls == "" then null else ({cls: $cls} + (if $gate != "" then {gate: $gate} else {} end)) end),
         image: $image,
         origin: (if $origin == "" then null else $origin end),
@@ -197,7 +214,7 @@ run_log_put_key() {
     k="$(_run_log_hmac "$k" s3)"; k="$(_run_log_hmac "$k" aws4_request)"
     sig="$(_run_log_hmac "$k" "$sts")"
     [ -n "${RUN_LOG_DEBUG:-}" ] && { echo "$sig"; return 0; }
-    code="$(curl -sS -o /tmp/run-log-resp.txt -w '%{http_code}' --max-time 30 -X PUT --data-binary "@${file}" \
+    code="$(curl -q -sS -o /tmp/run-log-resp.txt -w '%{http_code}' --max-time 30 -X PUT --data-binary "@${file}" \
       -H "Content-Type: ${ctype}" -H "x-amz-content-sha256: ${hash}" -H "x-amz-date: ${amzdate}" \
       -H "Authorization: AWS4-HMAC-SHA256 Credential=${RUN_LOG_ACCESS_KEY_ID}/${scope}, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=${sig}" \
       "$url" || true)"
@@ -231,7 +248,7 @@ run_log_loki() {
   local try=1 tries="${LOKI_TRIES:-3}"
   while :; do
     # credentials through stdin (-K -), not in the argument list (visible in /proc)
-    code="$(printf 'user = "%s:%s"\n' "$LOKI_USER" "$LOKI_TOKEN" | curl -sS -o /tmp/loki-resp.txt -w '%{http_code}' --connect-timeout 5 --max-time 10 \
+    code="$(printf 'user = "%s:%s"\n' "$LOKI_USER" "$LOKI_TOKEN" | curl -q -sS -o /tmp/loki-resp.txt -w '%{http_code}' --connect-timeout 5 --max-time 10 \
       -X POST -K - -H 'Content-Type: application/json' --data-binary @/tmp/loki-body.json "$LOKI_URL" || true)"
     case "$code" in 2*) _loki_spent=$(( ${_loki_spent:-0} + SECONDS - t0 )); return 0 ;; esac
     echo "loki: push HTTP ${code:-000} (attempt $try/$tries) $(head -c 200 /tmp/loki-resp.txt 2>/dev/null)" >&2

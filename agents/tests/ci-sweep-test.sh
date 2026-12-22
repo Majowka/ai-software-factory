@@ -80,4 +80,83 @@ unset -f gh
 prs='[{"number":1,"user":{"login":"klaudiuszai[bot]"},"head":{"ref":"issue-5-x","repo":{"full_name":"R"}}},{"number":2,"user":{"login":"person"},"head":{"ref":"issue-6-x","repo":{"full_name":"R"}}},{"number":3,"user":{"login":"renovate[bot]"},"head":{"ref":"renovate/a","repo":{"full_name":"R"}}}]'
 [ "$(filter_prs R <<<"$prs" | jq -c '[.[].n]')" = "[1,3]" ] && ok "swept: factory issue-* and renovate; a person's issue-* is not" || bad "pr filter"
 
+# refresh_stale_branch: the base moved after the red -> update-branch (expected_head_sha), otherwise nothing
+sw="$(mktemp -d)"; mkdir -p "$sw/bin"; : > "$sw/puts"
+cat > "$sw/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *"-X PUT"*update-branch*) echo "$*" >> "$PUTS" ;;
+  *commits/develop*) echo "$BASE_DATE" ;;
+esac
+STUB
+chmod +x "$sw/bin/gh"
+PATH="$sw/bin:$PATH" PUTS="$sw/puts" BASE_DATE=2026-12-21T09:30:00Z refresh_stale_branch o/r 7 abc develop 2026-12-21T09:00:00Z && grep -q 'pulls/7/update-branch.*expected_head_sha=abc' "$sw/puts" && ok "base newer than the red: branch updated" || bad "refresh newer"
+: > "$sw/puts"
+PATH="$sw/bin:$PATH" PUTS="$sw/puts" BASE_DATE=2026-12-21T08:00:00Z refresh_stale_branch o/r 7 abc develop 2026-12-21T09:00:00Z && bad "old base must not update" || { [ ! -s "$sw/puts" ] && ok "base older than the red: no update"; }
+# the failed check time, not the newest check: a slow passing check that ends after the base moved must not hide a stale branch
+[ "$(last_failed_at "$(cr '[{"conclusion":"failure","completed_at":"2026-12-21T09:00:00Z"},{"conclusion":"success","completed_at":"2026-12-21T09:40:00Z"}]')")" = 2026-12-21T09:00:00Z ] && ok "last_failed_at ignores passing checks" || bad "last_failed_at"
+[ -z "$(last_failed_at "$(cr '[{"conclusion":"success","completed_at":"2026-12-21T09:40:00Z"}]')")" ] && ok "last_failed_at: green is empty" || bad "last_failed_at green"
+PATH="$sw/bin:$PATH" BASE_DATE=2026-12-21T09:30:00Z refresh_stale_branch_dry o/r develop 2026-12-21T09:00:00Z && ok "dry check: base newer" || bad "dry newer"
+PATH="$sw/bin:$PATH" BASE_DATE=2026-12-21T08:00:00Z refresh_stale_branch_dry o/r develop 2026-12-21T09:00:00Z && bad "dry check: base older must not match" || ok "dry check: base older"
+rm -rf "$sw"
+
+# sweep_repo wiring: a stale base updates the branch and queues no fix run; switch-off, a refused update and a refresh comment (never an answer) queue it
+sw="$(mktemp -d)"; export SW="$sw"
+REPO=o/r; BASEDATE=2026-12-21T09:30:00Z
+gh() {
+  local a="$*"
+  case "$a" in
+    *"-X PUT"*update-branch*) echo "$a" >> "$SW/puts"; return "${PUT_RC:-0}" ;;
+    "pr comment"*) echo "$a" >> "$SW/comments-posted"; return 0 ;;
+    *"--paginate"*"/pulls?"*) echo '[{"number":7,"head":{"sha":"abc","ref":"'"${PR_BRANCH:-issue-7-x}"'","repo":{"full_name":"o/r"}},"base":{"ref":"develop"},"user":{"login":"'"${PR_AUTHOR:-klaudiuszai[bot]}"'"}}]' ;;
+    *"--paginate"*check-runs*) echo '{"check_runs":[{"status":"completed","conclusion":"failure","completed_at":"2026-12-21T09:00:00Z"}]}' ;;
+    *"--paginate"*"/comments"*) echo "${COMMENTS:-[]}" ;;
+    *commits/develop*) echo "$BASEDATE" ;;
+    *"actions/runs?head_sha="*) [ -z "${RUN_JSON:-}" ] || echo "$RUN_JSON" ;;
+  esac
+}
+kubectl_get_template() { echo '{}'; }
+render_template() { echo '{"metadata":{"name":"x"}}'; }
+start_run() { echo started >> "$SW/runs"; return 0; }
+run_sweep() { : > "$SW/puts"; : > "$SW/runs"; : > "$SW/comments-posted"; ( sweep_repo o/r ) >/dev/null 2>&1; }
+SWEEP_BOT='klaudiuszai[bot]'; FACTORY_MIN_AGE_MINUTES=3; MAX_START=3; DRY_RUN=false
+PUT_RC=0 COMMENTS='[]' run_sweep
+[ -s "$sw/puts" ] && grep -q 'pulls/7/update-branch.*expected_head_sha=abc' "$sw/puts" && [ ! -s "$sw/runs" ] && ok "sweep_repo: stale base updates the branch, no fix run queued" || bad "sweep wiring: puts=$(cat "$sw/puts") runs=$(cat "$sw/runs")"
+# a re-run finishes late but reuses the merge commit of the first run (mm#9081): failed check 10:00 (re-run), base moved 09:30, first run created 08:00 -> update; unknown -> fix run
+sed_checks_late='{"check_runs":[{"status":"completed","conclusion":"failure","completed_at":"2026-12-21T10:00:00Z"}]}'
+gh_orig="$(declare -f gh)"
+gh() { case "$*" in *"--paginate"*check-runs*) echo "$sed_checks_late" ;; *) eval "gh_o() ${gh_orig#gh ()}"; gh_o "$@" ;; esac; }
+RUN_JSON='{"workflow_runs":[{"conclusion":"failure","created_at":"2026-12-21T09:20:00Z"},{"conclusion":"success","created_at":"2026-12-21T07:00:00Z"},{"conclusion":"failure","created_at":"2026-12-21T08:00:00Z"}]}' PUT_RC=0 COMMENTS='[]' run_sweep
+[ -s "$sw/puts" ] && [ ! -s "$sw/runs" ] && ok "sweep_repo: re-run finished after the base moved, but the first run predates it: branch updated" || bad "re-run base: puts=$(cat "$sw/puts") runs=$(cat "$sw/runs")"
+RUN_JSON= PUT_RC=0 COMMENTS='[]' run_sweep
+[ ! -s "$sw/puts" ] && [ -s "$sw/runs" ] && ok "sweep_repo: first run time unknown, late check: no refresh (fix run)" || bad "re-run unknown: puts=$(cat "$sw/puts")"
+# base (09:30) is OLDER than the first failed run (10:00): the merge commit already contains it, no update, the fix run is queued
+RUN_JSON='{"workflow_runs":[{"conclusion":"failure","created_at":"2026-12-21T10:00:00Z"}]}' PUT_RC=0 COMMENTS='[]' run_sweep
+[ ! -s "$sw/puts" ] && [ -s "$sw/runs" ] && ok "sweep_repo: base older than the first failed run: no update" || bad "negative: puts=$(cat "$sw/puts")"
+# selection: the oldest FAILED run wins (a success and a later failure are ignored), also across pages
+[ "$(gh() { echo '{"workflow_runs":[{"conclusion":"failure","created_at":"2026-12-21T09:20:00Z"},{"conclusion":"success","created_at":"2026-12-21T07:00:00Z"}]}'; echo '{"workflow_runs":[{"conclusion":"timed_out","created_at":"2026-12-21T08:00:00Z"}]}'; }; first_failed_run_created o/r abc)" = 2026-12-21T08:00:00Z ] && ok "first_failed_run_created: oldest failed run across pages, successes ignored" || bad "selection"
+[ -z "$(gh() { echo '{"workflow_runs":[{"conclusion":"success","created_at":"2026-12-21T07:00:00Z"}]}'; }; first_failed_run_created o/r abc)" ] && ok "first_failed_run_created: no failed run is empty" || bad "selection empty"
+eval "$gh_orig"
+REFRESH_STALE=false PUT_RC=0 COMMENTS='[]' run_sweep
+[ ! -s "$sw/puts" ] && [ -s "$sw/runs" ] && ok "sweep_repo: REFRESH_STALE=false queues the fix run" || bad "sweep switch-off"
+PUT_RC=1 COMMENTS='[]' run_sweep
+[ -s "$sw/puts" ] && [ -s "$sw/runs" ] && ok "sweep_repo: a refused update falls back to the fix run" || bad "sweep fallback"
+# a refresh comment of the bot after the red is not an answer: the sweep asks again (the head did not move). Factory PR (issue-*, marker ci-) and dependency PR
+# (renovate/*, no marker: any bot comment counts), so the exclusion itself is what keeps factory_spoke false
+NEW='<!-- factory:ci-refresh abc -->\n<!-- factory:ci-fix -->'
+OLD=':information_source: **No changes, reason: the base branch moved after the red CI of `abc`.** The branch was updated with the base through GitHub and CI runs again on the new commit.'
+ORD='<!-- factory:ci-fix -->'
+for kind in factory dependency; do
+  if [ "$kind" = factory ]; then export PR_BRANCH=issue-7-x PR_AUTHOR='klaudiuszai[bot]'; else export PR_BRANCH=renovate/x PR_AUTHOR='renovate[bot]'; fi
+  for c in "$NEW" "$OLD"; do
+    PUT_RC=1 COMMENTS="[{\"user\":{\"login\":\"klaudiuszai[bot]\"},\"created_at\":\"2026-12-21T09:20:00Z\",\"body\":\"${c//$'\n'/\\n}\"}]" run_sweep
+    [ -s "$sw/puts" ] && [ -s "$sw/runs" ] && ok "sweep_repo ($kind PR): a refresh comment does not count as the factory's answer" || bad "$kind: refresh comment is an answer: $c"
+  done
+  PUT_RC=1 COMMENTS="[{\"user\":{\"login\":\"klaudiuszai[bot]\"},\"created_at\":\"2026-12-21T09:20:00Z\",\"body\":\"$ORD\"}]" run_sweep
+  [ ! -s "$sw/runs" ] && ok "sweep_repo ($kind PR): an ordinary ci-fix comment still counts as an answer" || bad "$kind: ordinary comment must answer"
+done
+unset PR_BRANCH PR_AUTHOR
+unset -f gh kubectl_get_template render_template start_run
+rm -rf "$sw"
+
 [ "$fail" = 0 ] && echo "all ok" || { echo "FAILED"; exit 1; }

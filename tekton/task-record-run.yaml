@@ -33,7 +33,7 @@ spec:
       optional: true
   results:
     - name: summary
-      description: 'JSON: {agents: [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], tokens?: {i, o, r, cr, cw, t, usd}, pr_url?, pushed?, skipped?, questions?, verify_failed?, gate?, gates? ([[name, p|f|w|i, seconds]] of the last verify attempt), oom? (out/oom of verify), plan_json? (ok|invalid|absent: plan.json of the plan step), size? (S|M|L), confidence? (high|low), approach? (one sentence, <=200 chars, untrusted text), plan_sha? (16 hex of plan.md), plan_engine?, plan_comment_id? (id of the posted plan comment), awaiting_go? (the plan gate held the run: the plan waits for @ai go), plan_gate? ({mode: off|observe|enforce, size: s|m|l|null, hold: bool}), needs_human? (why a person must act: CI, CI: brak zmian ..., bloker recenzji, konflikt, budżet), ci_rerun? (a fix that changed nothing re-ran the failed CI jobs: infrastructure or flaky), factory_config? (<status>@<commit> of .factory/factory.yaml), tsize? (s|m|l of the task), tsize_src? (human|plan|triage), diff_gate? ({mode: off|observe|enforce, reasons: [factory|protected|classB|count|gate], files: N, gates?: [ids]} of the diff gate in publish), skills? ({arm: on|off|shadow, learned: [skill names]} of the learned skills, agent-home.sh), initiator? (maintainer|bot: who started the run), truncated?}'
+      description: 'JSON: {agents: [{task, engine, ran, rc, s, tok?, usd?, fallback?, bug?}], tokens?: {i, o, r, cr, cw, t, usd}, pr_url?, pushed?, skipped?, questions?, verify_failed?, gate?, gates? ([[name, p|f|w|i, seconds]] of the last verify attempt), vt? (seconds per verify stage "su=12,rs=3,b=300,rw=40": su setup, rs self-review start, b build attempt, rw wait for the self-review, rg regression check, fr/fv/fb fix agent), oom? (out/oom of verify), net? (out/net-error: GitHub unreachable, retries used up), plan_json? (ok|invalid|absent: plan.json of the plan step), size? (S|M|L), confidence? (high|low), approach? (one sentence, <=200 chars, untrusted text), plan_sha? (16 hex of plan.md), plan_engine?, plan_comment_id? (id of the posted plan comment), awaiting_go? (the plan gate held the run: the plan waits for @ai go), plan_gate? ({mode: off|observe|enforce, size: s|m|l|null, hold: bool}), needs_human? (why a person must act: CI, CI: brak zmian ..., bloker recenzji, konflikt, budżet), ci_rerun? (a fix that changed nothing re-ran the failed CI jobs: infrastructure or flaky), factory_config? (<status>@<commit> of .factory/factory.yaml), tsize? (s|m|l of the task), tsize_src? (human|plan|triage), diff_gate? ({mode: off|observe|enforce, reasons: [factory|protected|classB|count|gate], files: N, gates?: [ids]} of the diff gate in publish), skills? ({arm: on|off|shadow, learned: [skill names]} of the learned skills, agent-home.sh), initiator? (maintainer|bot: who started the run), truncated?}'
   volumes:
     - name: config
       projected:
@@ -81,11 +81,19 @@ spec:
             st = (r ~ /:white_check_mark:/) ? "p" : (r ~ /:x:/) ? "f" : (r ~ /:warning:/) ? "w" : (r ~ /:construction:/) ? "i" : ""
             if (st != "" && n ~ /^[a-z0-9][a-z0-9._-]{0,39}$/ && t ~ /^[0-9]+$/) printf "%s%s\t%s\t%s", (c++ ? "\n" : ""), n, st, t
           }' "$out/ci-gates.md" 2>/dev/null; } | head -n 12 | jq -Rsc '[split("\n")[] | select(length > 0) | split("\t") | [.[0], .[1], (.[2] | tonumber)]]' 2>/dev/null || echo '[]')
+        # Time of each verify stage (verify-build writes `label<TAB>seconds`; labels su rs b rw rg fr fv fb): "su=12,rs=3,b=300,rw=40" in order, whole pairs only, at most 150 chars (the summary budget is small; the rest is dropped).
+        # No file (a run without verify): empty. `|| true`: a failed awk leaves the summary as it is.
+        vt=""; if [ -s "$out/verify-timing.tsv" ]; then vt="$(awk -F'\t' 'NF == 2 && $1 ~ /^[a-z0-9]{1,6}$/ && $2 ~ /^[0-9]+$/ { e = $1 "=" $2; if (length(o) + length(e) + (o != "") > 150) exit; o = o (o != "" ? "," : "") e } END { printf "%s", o }' "$out/verify-timing.tsv" 2>/dev/null || true)"; fi
         # out/oom (verify: a child process of the build was OOM-killed again after the fix with the OOM hint): the class oom
         # in the run log; its first line is the gate that was running when ci-gates.md has no red one
         oom=""; if [ -f "$out/oom" ]; then oom=1; fi
+        net=""; if [ -s "$out/net-error" ]; then net=1; fi
         if [ -z "$gate" ] && [ -n "$oom" ]; then
           gate="$(head -n 1 "$out/oom" | tr -d '\r\n' | grep -E '^[a-z0-9][a-z0-9._-]{0,39}$' || true)"
+        fi
+        # Verify failed on the self-review only (build green: no red gate, no OOM): name it, so a red verify never has an empty gate
+        if [ -z "$gate" ] && [ -s "$out/verify-reason" ] && grep -qi 'self-review blocker' "$out/verify-reason" && ! grep -qi 'build red' "$out/verify-reason"; then
+          gate=self-review
         fi
         # plan.json (observe only, B1): plan_json_check (plan-spec.sh) leaves plan-json-status `ok` or `invalid`, no status =
         # absent. size / confidence / approach are read again here with the same limits (approach: no control characters or
@@ -153,8 +161,8 @@ spec:
           --arg ws_mb "$(du -sm /workspace 2>/dev/null | cut -f1)" \
           --arg pr_url "$(first "$out/pr-url.txt")" --arg pushed "$(first "$out/pushed" | cut -c1-12)" \
           --arg skipped "$([ -f /workspace/skip ] && echo 1)" --arg skip_reason "$(head -n 1 /workspace/skip 2>/dev/null | tr -d '\r\n' | grep -E '^[a-z0-9][a-z0-9-]{0,39}$' || true)" --arg verify_failed "$([ -f "$out/verify-failed" ] && echo 1)" \
-          --arg questions "$([ -s "$out/questions.md" ] && echo 1)" --arg needs_human "$(first "$out/needs-human" | cut -c1-60)" --arg ci_rerun "$([ -f "$out/ci-rerun" ] && echo 1)" \
-          --argjson gates "${gates:-[]}" --arg gate "$gate" --arg oom "$oom" --arg plan_json "$plan_json" --argjson plan_meta "$plan_meta" \
+          --arg questions "$([ -s "$out/questions.md" ] && echo 1)" --arg needs_human "$(first "$out/needs-human" | cut -c1-60)" --arg ci_rerun "$([ -f "$out/ci-rerun" ] && echo 1)" --arg no_change_class "$(first "$out/no-change-class" | grep -E '^[a-z0-9][a-z0-9-]{0,39}$' || true)" \
+          --arg vt "$vt" --argjson gates "${gates:-[]}" --arg gate "$gate" --arg oom "$oom" --arg net "$net" --arg plan_json "$plan_json" --argjson plan_meta "$plan_meta" \
           --arg plan_esc "$plan_esc" --arg plan_sha "$plan_sha" --arg plan_engine "$plan_engine" --arg plan_comment_id "$plan_comment_id" --arg awaiting_go "$awaiting_go" --argjson pg "${pg:-null}" \
           --arg size "$(printf '%s' "$size_line" | cut -d' ' -f1 | grep -E '^[sml]$' || true)" \
           --arg size_src "$(printf '%s' "$size_line" | cut -d' ' -f2 | grep -E '^(human|plan|triage)$' || true)" \
@@ -166,11 +174,14 @@ spec:
            + (if $tokens != null then {tokens: $tokens} else {} end)
            + (if $tl != null then {tools: $tl} else {} end)
            + (if $skipped != "" then {skipped: true} + (if $skip_reason != "" then {skip_reason: $skip_reason} else {} end) else {} end)
+           + (if $no_change_class != "" then {no_change_class: $no_change_class} else {} end)
            + (if $questions != "" then {questions: true} else {} end)
            + (if $verify_failed != "" then {verify_failed: true} else {} end)
            + (if $gate != "" then {gate: $gate} else {} end)
            + (if ($gates | length) > 0 then {gates: $gates} else {} end)
+           + (if $vt != "" then {vt: $vt} else {} end)
            + (if $oom != "" then {oom: true} else {} end)
+           + (if $net != "" then {net: true} else {} end)
            + {plan_json: $plan_json}
            + ($plan_meta | with_entries(select(.value != null and .value != "")))
            + (if $plan_esc != "" then {plan_esc: $plan_esc} else {} end)

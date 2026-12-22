@@ -22,6 +22,7 @@ class Fake:
     exclude, fail_exclude, requested = None, False, []
     rules = []
     commits = []
+    outdated = ()
     reviews, runs, status, threads, pr_head, posts, events = [], [], {"state": "success", "statuses": []}, [], "", [], []
 
     @classmethod
@@ -61,7 +62,7 @@ class Fake:
         if "/status" in a:
             return subprocess.CompletedProcess(args, 0, json.dumps(cls.status), "")
         if "api graphql" in a:
-            nodes = [{"isResolved": x} for x in cls.threads]
+            nodes = [{"isResolved": x, "isOutdated": i in cls.outdated} for i, x in enumerate(cls.threads)]
             return subprocess.CompletedProcess(args, 0, json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": {
                 "pageInfo": {"hasNextPage": False}, "nodes": nodes}}}}}), "")
         if "/rules/branches/" in a:
@@ -726,6 +727,27 @@ class ExemptAndPinTest(unittest.TestCase):
                                   self.fake_gh({"default": "master", "compare": ["ahead", "ahead"]}))
         self.assertTrue(ok, why)
 
+    def test_pin_newtag_swap(self):
+        f = g.PIN_REPOS["majowka/gitops"][0]
+        ok_gh = lambda *extra: self.fake_gh({"default": "master", "compare": ["ahead", "ahead"] * 2 + list(extra)})
+        entry = "   - name: ghcr.io/majowka/factory-agent\n"
+        tag = lambda ind="    ", o=None, n=None: f"-{ind}newTag: {o or self.OLD}\n+{ind}newTag: {n or self.NEW}\n"
+        d = self.pin_diff() + "@@\n" + entry + tag()
+        ok, why = g.pin_change_ok("Majowka/gitops", [f], d, ok_gh())
+        self.assertTrue(ok, why)
+        # only a 40-hex tag swap that is ahead of the old one: not a name change, not the reviewer digest, not a downgrade
+        for bad in (entry + f"-    newTag: {self.OLD}\n+    newTag: latest\n",
+                    entry + f"-    digest: sha256:{'a' * 64}\n+    digest: sha256:{'b' * 64}\n",
+                    # the tag moved to another entry (the reviewer's) or re-indented: the agent would fall back to :latest
+                    "   - name: factory-agent-reviewer\n" + tag(),
+                    entry + tag("      "),
+                    # removed under the agent entry, added under another entry (the agent loses its pin)
+                    entry + f"-    newTag: {self.OLD}\n   - name: factory-agent-reviewer\n+    newTag: {self.NEW}\n",
+                    entry + f"-    newTag: {self.OLD}\n+      newTag: {self.NEW}\n",
+                    tag()):  # no entry line before it
+            self.assertFalse(g.pin_change_ok("Majowka/gitops", [f], self.pin_diff() + "@@\n" + bad, ok_gh())[0], bad)
+        self.assertFalse(g.pin_change_ok("Majowka/gitops", [f], d, self.fake_gh({"default": "master", "compare": ["ahead", "ahead", "behind"]}))[0])
+
     def test_pin_rejects(self):
         f = g.PIN_REPOS["majowka/gitops"][0]
         gh_ok = lambda: self.fake_gh({"default": "master", "compare": ["ahead", "ahead"]})
@@ -747,6 +769,32 @@ class ExemptAndPinTest(unittest.TestCase):
 
 def run(name, concl="success", app=15368, slug="github-actions", t="1", status="completed"):
     return {"name": name, "status": status, "conclusion": concl, "started_at": t, "app": {"id": app, "slug": slug}}
+
+
+class ThreadsCommandTest(unittest.TestCase):
+    """`threads` (the recheck after a wait): outdated threads do not count, a person's changes-requested review does."""
+    def setUp(self):
+        self.orig = g.gh; g.gh = Fake.gh
+        Fake.reviews, Fake.threads, Fake.outdated = [], [], ()
+
+    def tearDown(self):
+        g.gh = self.orig; Fake.reviews, Fake.threads, Fake.outdated = [], [], ()
+
+    def rc(self):
+        sys.argv = ["approve_gate.py", "threads", "--repo", "o/r", "--pr", "1"]
+        return g.main()
+
+    def test_threads(self):
+        self.assertEqual(self.rc(), 0)
+        Fake.threads = [True, False]; self.assertEqual(self.rc(), 1)
+        Fake.outdated = (1,); self.assertEqual(self.rc(), 0)  # the only open thread is outdated
+        Fake.threads = [False]; Fake.outdated = (); self.assertEqual(self.rc(), 1)
+
+    def test_body_only_changes_requested(self):
+        Fake.reviews = [{"id": 5, "state": "CHANGES_REQUESTED", "commit_id": "a", "body": "x", "login": "kamcio2603", "type": "User"}]
+        self.assertEqual(self.rc(), 1)
+        Fake.reviews.append({"id": 6, "state": "APPROVED", "commit_id": "a", "body": "x", "login": "kamcio2603", "type": "User"})
+        self.assertEqual(self.rc(), 0)  # the latest state of that person wins
 
 
 class ChecksTest(unittest.TestCase):
@@ -811,6 +859,34 @@ class ChecksTest(unittest.TestCase):
         self.assertFalse(g.checks_verdict("o/r", "a" * 40, "main", strict=True)[0])  # carry-over keeps the full rule
         self.assertTrue(self.verdict()[0])
 
+    def test_unfinished_actions_run_says_still_running(self):
+        pending = run("kustomize"); pending["status"], pending["conclusion"] = "in_progress", None
+        Fake.runs = [pending]
+        ok, why = self.verdict()
+        self.assertFalse(ok); self.assertIn("still running", why)  # review-publish.sh waits on this word
+        Fake.runs = [run("kustomize", "failure")]
+        ok, why = self.verdict()
+        self.assertFalse(ok); self.assertNotIn("still running", why)  # a finished red check ends the wait
+
+    def test_red_wins_over_running_in_any_order(self):
+        pending = run("kustomize"); pending["status"], pending["conclusion"] = "in_progress", None
+        for runs in ([pending, run("tests", "failure")], [run("tests", "failure"), pending]):
+            Fake.runs = runs
+            ok, why = self.verdict()
+            self.assertFalse(ok); self.assertNotIn("still running", why)
+
+    def test_failed_status_wins_over_running_check(self):
+        pending = run("kustomize"); pending["status"], pending["conclusion"] = "in_progress", None
+        Fake.runs = [pending]
+        Fake.status = {"state": "failure", "statuses": [{"context": "x"}]}
+        ok, why = self.verdict()
+        self.assertFalse(ok); self.assertNotIn("still running", why)
+
+    def test_check_named_still_running_is_not_pending(self):
+        Fake.runs = [run("still running", "failure")]
+        ok, why = self.verdict()
+        self.assertFalse(ok); self.assertFalse(why.startswith("check ") and why.endswith(" is still running"))
+
     def test_unfinished_non_required_actions_run_blocks(self):
         os.environ["REVIEW_REQUIRED_CHECKS"] = "o/r:tests"
         Fake.rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "tests", "integration_id": 15368}]}}]
@@ -850,7 +926,8 @@ class ChecksTest(unittest.TestCase):
     def test_pending_combined_status_blocks(self):
         Fake.runs = [run("tests")]
         Fake.status = {"state": "pending", "statuses": [{}]}
-        self.assertFalse(self.verdict()[0])
+        ok, why = self.verdict()
+        self.assertFalse(ok); self.assertEqual(why, "the combined commit status is " + g.PENDING_WORD)
 
 
 if __name__ == "__main__":

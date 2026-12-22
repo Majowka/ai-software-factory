@@ -12,6 +12,7 @@ source "$w/empty-fix.sh"
 cls() { printf '%s\n' "$1" > "$w/sum"; printf '%s\n' "$2" > "$w/fail"; empty_fix_class "$w/sum" "$w/fail"; }
 [ "$(cls $'Looked at it.\nNo-change reason: infra' 'x')" = infra ] && ok "agent says infra" || fail "infra"
 [ "$(cls $'Flaky.\n**No-change reason: Flaky.**' 'x')" = infra ] && ok "flaky counts as infra, markdown and case ignored" || fail "flaky"
+[ "$(cls $'Fails on develop too.\nNo-change reason: unrelated' 'x')" = unrelated ] && ok "agent says unrelated" || fail "unrelated"
 [ "$(cls $'Cannot install.\nNo-change reason: env' 'x')" = env ] && ok "agent says env" || fail "env"
 [ "$(cls $'No-change reason: code' 'Known problem of the repository CI')" = code ] && ok "the agent's reason wins over the CI report" || fail "agent wins"
 [ "$(cls 'nothing' $'> [!NOTE]\n> Known problem of the repository CI, most likely')" = infra ] && ok "a known CI failure is infra without a reason line" || fail "known"
@@ -23,6 +24,18 @@ printf '%s\n' "### Build: cancelled (github-actions)" "https://x" "> [!NOTE]" ">
 ci_report_infra "$w/cancel.md" && fail "a cancelled section with a code error was classed as infra" || ok "cancelled note alone is not infra"
 printf '%s\n' "### Build: cancelled (github-actions)" "The job exceeded the maximum execution time of 15m0s" > "$w/cancel2.md"
 ci_report_infra "$w/cancel2.md" && ok "cancelled with a time-limit line is infra" || fail "cancelled timeout"
+cc() { printf 'report\n' > "$w/k.md"; printf "$1" > "$w/k.checks"; ci_report_cancelled "$w/k.md"; }
+cc 'cancelled\tAlembic\nfailure\tBridge Platform Gate\n' && ok "only cancelled checks (a Gate is ignored): cancelled-only" || fail "cancelled only"
+cc 'cancelled\tAlembic\nfailure\tUnit\n' && fail "a failed check next to a cancelled one" || ok "cancelled plus a real failure is not cancelled-only"
+cc 'cancelled\tX\nstatus\t-\n' && fail "commit status" || ok "a failed commit status is not cancelled-only"
+cc '' && fail "empty inventory" || ok "empty inventory is not cancelled-only"
+cc 'failure\tBridge Platform Gate\n' && fail "only a Gate" || ok "only an aggregate Gate is not cancelled-only"
+# a report cut at max bytes or with a log line that looks like a check header does not matter: the inventory decides
+printf '### Alembic: cancelled (x)\n### Test results\n' > "$w/k.md"; printf 'cancelled\tAlembic\n' > "$w/k.checks"
+ci_report_cancelled "$w/k.md" && ok "a log heading '### Test results' does not break the classification" || fail "log heading"
+printf '### Alembic: cancelled (x)\n' > "$w/k.md"; printf 'cancelled\tAlembic\nfailure\tUnit\n' > "$w/k.checks"
+ci_report_cancelled "$w/k.md" && fail "truncated report" || ok "a failure cut off from the report text still counts (inventory)"
+rm -f "$w/k.checks"; ci_report_cancelled "$w/k.md" && fail "no inventory" || ok "no inventory file: not cancelled-only (fails closed)"
 printf '%s\n' "### Build: failure (github-actions)" "failed to register layer: no space" > "$w/pull.md"
 ci_report_infra "$w/pull.md" && ok "image layer error is infra" || fail "layer pattern"
 # empty_fix_rerun: one POST per workflow run of the failed GitHub Actions jobs
@@ -30,20 +43,21 @@ mkdir -p "$w/bin"; : > "$w/posts"
 cat > "$w/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 case "$*" in
-  *check-runs*) printf '%s\n' "https://github.com/o/r/actions/runs/111/job/1" "https://github.com/o/r/actions/runs/111/job/2" "https://github.com/o/r/actions/runs/222/job/3" ;;
+  *check-runs*) printf '%s\n' '{"name":"CI","conclusion":"failure","app":{"slug":"github-actions"},"details_url":"https://github.com/o/r/actions/runs/111/job/1"}' '{"name":"CI","conclusion":"failure","app":{"slug":"github-actions"},"details_url":"https://github.com/o/r/actions/runs/111/job/2"}' '{"name":"CI","conclusion":"failure","app":{"slug":"github-actions"},"details_url":"https://github.com/o/r/actions/runs/222/job/3"}' '{"name":"Task-ID Collision Guard","conclusion":"cancelled","app":{"slug":"github-actions"},"details_url":"https://github.com/o/r/actions/runs/555/job/9"}' ;;
   *"-X POST"*rerun-failed-jobs*) echo "$*" >> "$POSTS" ;;
 esac
 STUB
 chmod +x "$w/bin/gh"
-PATH="$w/bin:$PATH" POSTS="$w/posts" empty_fix_rerun o/r abc && [ "$(wc -l < "$w/posts")" = 2 ] && grep -q runs/111/ "$w/posts" && grep -q runs/222/ "$w/posts" \
-  && ok "the failed workflow runs are re-run once each" || fail "rerun: $(cat "$w/posts")"
+mkdir -p "$w/cfg"; printf '# c\n\n^Task-ID Collision Guard$\n^Other$\n' > "$w/cfg/ci-cancel-ok--o--r.txt"
+PATH="$w/bin:$PATH" POSTS="$w/posts" CI_CONFIG_DIR="$w/cfg" empty_fix_rerun o/r abc && [ "$(wc -l < "$w/posts")" = 2 ] && ! grep -q runs/555/ "$w/posts" && grep -q runs/111/ "$w/posts" && grep -q runs/222/ "$w/posts" \
+  && ok "the failed workflow runs are re-run once each; a cancel-ok check is not re-run" || fail "rerun: $(cat "$w/posts")"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$w/bin/gh"
 PATH="$w/bin:$PATH" empty_fix_rerun o/r abc && fail "no GitHub Actions job must not count as a re-run" || ok "no job to re-run: not started"
 # a run that is still in progress refuses the re-run (403) until it completes: the call waits and then restarts it
 cat > "$w/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 case "$*" in
-  *check-runs*) echo "https://github.com/o/r/actions/runs/333/job/1" ;;
+  *check-runs*) echo '{"name":"CI","conclusion":"failure","app":{"slug":"github-actions"},"details_url":"https://github.com/o/r/actions/runs/333/job/1"}' ;;
   *"-X POST"*rerun-failed-jobs*) c=$(cat "$CNT" 2>/dev/null || echo 0); echo $((c + 1)) > "$CNT"
     if [ "$c" -lt 2 ]; then echo "Cannot rerun a workflow run that is still in progress (HTTP 403)" >&2; exit 1; fi; echo "$*" >> "$POSTS" ;;
   *actions/runs/333*) echo in_progress ;;
@@ -59,11 +73,74 @@ PATH="$w/bin:$PATH" POSTS="$w/posts" CNT="$w/cnt" EMPTY_FIX_RERUN_POLL=0 EMPTY_F
 cat > "$w/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 case "$*" in
-  *check-runs*) echo "https://github.com/o/r/actions/runs/444/job/1" ;;
+  *check-runs*) echo '{"name":"CI","conclusion":"failure","app":{"slug":"github-actions"},"details_url":"https://github.com/o/r/actions/runs/444/job/1"}' ;;
   *"-X POST"*) echo "Resource not accessible by integration (HTTP 403)" >&2; exit 1 ;;
   *actions/runs/444*) echo completed ;;
 esac
 STUB
 rc=0; PATH="$w/bin:$PATH" EMPTY_FIX_RERUN_POLL=0 empty_fix_rerun o/r abc 2>/dev/null || rc=$?
 [ "$rc" = 1 ] && ok "no Actions access: exit 1 without waiting" || fail "noaccess rc=$rc"
+# the base moved after the red CI: update-branch instead of a re-run (a re-run reuses the old merge commit)
+cat > "$w/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *"-X PUT"*update-branch*) echo "$*" >> "$POSTS" ;;
+  *commits/abc/pulls*) echo '[{"number":77,"state":"open","head":{"sha":"abc","repo":{"full_name":"o/r"}},"base":{"ref":"develop"}},{"number":88,"state":"open","head":{"sha":"abc","repo":{"full_name":"o/r"}},"base":{"ref":"develop"}}]' ;;
+  *check-runs*) echo '{"conclusion":"failure","completed_at":"2026-12-21T09:00:00Z","app":{"slug":"github-actions"},"details_url":"https://github.com/o/r/actions/runs/1/job/1"}' ;;
+  *commits/develop*) echo "$BASE_DATE" ;;
+  *"-X POST"*rerun-failed-jobs*) echo "$*" >> "$POSTS" ;;
+esac
+STUB
+: > "$w/posts"
+rc=0; PATH="$w/bin:$PATH" POSTS="$w/posts" BASE_DATE=2026-12-21T09:30:00Z empty_fix_rerun o/r abc 2>/dev/null || rc=$?
+[ "$rc" = 3 ] && grep -q 'pulls/77/update-branch' "$w/posts" && grep -q 'expected_head_sha=abc' "$w/posts" && ! grep -q rerun-failed-jobs "$w/posts" \
+  && ok "base newer than the red: the branch is updated (exit 3, not 0), no re-run" || fail "refresh: $(cat "$w/posts")"
+: > "$w/posts"
+PATH="$w/bin:$PATH" POSTS="$w/posts" BASE_DATE=2026-12-21T08:00:00Z empty_fix_rerun o/r abc 2>/dev/null && grep -q 'actions/runs/1/rerun-failed-jobs' "$w/posts" && ! grep -q update-branch "$w/posts" \
+  && ok "base older than the red: the jobs are re-run" || fail "no refresh: $(cat "$w/posts")"
+: > "$w/posts"
+PATH="$w/bin:$PATH" POSTS="$w/posts" BASE_DATE=2026-12-21T09:30:00Z REFRESH_STALE=false empty_fix_rerun o/r abc 2>/dev/null && ! grep -q update-branch "$w/posts" \
+  && ok "REFRESH_STALE=false switches the refresh off" || fail "switch: $(cat "$w/posts")"
+# the caller's pull request is the one that is updated (a commit can belong to several)
+: > "$w/posts"
+rc=0; PATH="$w/bin:$PATH" POSTS="$w/posts" BASE_DATE=2026-12-21T09:30:00Z empty_fix_rerun o/r abc 88 2>/dev/null || rc=$?
+[ "$rc" = 3 ] && grep -q 'pulls/88/update-branch' "$w/posts" && ! grep -q 'pulls/77/' "$w/posts" && ok "update-branch goes to the caller's pull request" || fail "pr identity: $(cat "$w/posts")"
+: > "$w/posts"
+rc=0; PATH="$w/bin:$PATH" POSTS="$w/posts" BASE_DATE=2026-12-21T09:30:00Z empty_fix_rerun o/r abc 99 2>/dev/null || rc=$?
+[ "$rc" = 0 ] && ! grep -q update-branch "$w/posts" && grep -q rerun-failed-jobs "$w/posts" && ok "a pull request that does not own the commit is not updated: jobs re-run" || fail "pr 99: rc=$rc $(cat "$w/posts")"
+# an allowlisted cancellation finishing after the base moved is not the failure time
+cat > "$w/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *"-X PUT"*update-branch*) echo "$*" >> "$POSTS" ;;
+  *commits/abc/pulls*) echo '[{"number":77,"state":"open","head":{"sha":"abc","repo":{"full_name":"o/r"}},"base":{"ref":"develop"}}]' ;;
+  *check-runs*) printf '%s\n' '{"name":"CI","conclusion":"failure","completed_at":"2026-12-21T09:00:00Z","app":{"slug":"github-actions"},"details_url":"https://github.com/o/r/actions/runs/1/job/1"}' '{"name":"Task-ID Collision Guard","conclusion":"cancelled","completed_at":"2026-12-21T09:50:00Z","app":{"slug":"github-actions"},"details_url":"https://github.com/o/r/actions/runs/2/job/2"}' ;;
+  *commits/develop*) echo 2026-12-21T09:30:00Z ;;
+  *"-X POST"*rerun-failed-jobs*) echo "$*" >> "$POSTS" ;;
+esac
+STUB
+: > "$w/posts"
+rc=0; PATH="$w/bin:$PATH" POSTS="$w/posts" CI_CONFIG_DIR="$w/cfg" empty_fix_rerun o/r abc 77 2>/dev/null || rc=$?
+[ "$rc" = 3 ] && grep -q update-branch "$w/posts" && ok "a cancel-ok check finishing later does not hide the stale base" || fail "cancel-ok: rc=$rc $(cat "$w/posts")"
+# empty_fix_refresh alone (used after a re-run was already made)
+: > "$w/posts"
+PATH="$w/bin:$PATH" POSTS="$w/posts" CI_CONFIG_DIR="$w/cfg" empty_fix_refresh o/r abc 77 2>/dev/null && grep -q 'pulls/77/update-branch' "$w/posts" && ok "empty_fix_refresh updates a stale branch without a re-run" || fail "refresh alone: $(cat "$w/posts")"
+# a re-run finishes after the base moved but reuses the merge commit of the first run (mm#9081): the first run's creation time decides
+cat > "$w/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *"-X PUT"*update-branch*) echo "$*" >> "$POSTS" ;;
+  *commits/abc/pulls*) echo '[{"number":77,"state":"open","head":{"sha":"abc","repo":{"full_name":"o/r"}},"base":{"ref":"develop"}}]' ;;
+  *"actions/runs?head_sha="*) [ -z "${RUN_JSON:-}" ] || echo "$RUN_JSON" ;;
+  *check-runs*) echo '{"name":"CI","conclusion":"failure","completed_at":"2026-12-21T10:00:00Z","app":{"slug":"github-actions"},"details_url":"https://github.com/o/r/actions/runs/1/job/1"}' ;;
+  *commits/develop*) echo 2026-12-21T09:30:00Z ;;
+esac
+STUB
+: > "$w/posts"
+PATH="$w/bin:$PATH" POSTS="$w/posts" RUN_JSON='{"workflow_runs":[{"conclusion":"failure","created_at":"2026-12-21T09:40:00Z"},{"conclusion":"failure","created_at":"2026-12-21T09:00:00Z"}]}' CI_CONFIG_DIR="$w/cfg" empty_fix_refresh o/r abc 77 2>/dev/null && grep -q 'pulls/77/update-branch' "$w/posts" && ok "re-run finished late, first run predates the base: branch updated" || fail "first-run time: $(cat "$w/posts")"
+: > "$w/posts"
+PATH="$w/bin:$PATH" POSTS="$w/posts" RUN_JSON= CI_CONFIG_DIR="$w/cfg" empty_fix_refresh o/r abc 77 2>/dev/null && fail "unknown first run must not update: $(cat "$w/posts")" || ok "first run time unknown, late failure: not updated"
+# the first failed run (10:00) is NEWER than the base (09:30): the merge commit already contains it, no update although the check ended later
+: > "$w/posts"
+PATH="$w/bin:$PATH" POSTS="$w/posts" RUN_JSON='{"workflow_runs":[{"conclusion":"failure","created_at":"2026-12-21T10:00:00Z"}]}' CI_CONFIG_DIR="$w/cfg" empty_fix_refresh o/r abc 77 2>/dev/null && fail "base older than the first run must not update: $(cat "$w/posts")" || ok "base older than the first failed run: not updated"
 echo "all empty-fix tests passed"

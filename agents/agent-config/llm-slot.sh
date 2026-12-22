@@ -27,7 +27,7 @@ curl_bearer() {
   local _t="$1" _hf _rc; shift
   _hf="$(umask 077; mktemp)" || return 1
   printf 'Authorization: Bearer %s\n' "$_t" > "$_hf" || { rm -f "$_hf"; return 1; }
-  curl -H @"$_hf" "$@"; _rc=$?
+  curl -q -H @"$_hf" "$@"; _rc=$?
   rm -f "$_hf"; return "$_rc"
 }
 fi
@@ -239,15 +239,40 @@ llm_slot_release() {
 
 # llm_block_until <engine>: epoch seconds until which the engine's usage limit is used up (Lease llm-block-<engine>,
 # annotation ai-factory/until), 0 when it is not or the API cannot be read (fail-open)
+# agy has two independent usage pools, each with its own Lease (llm-block-agy-gemini, llm-block-agy-claude, agent-run.sh run_agy):
+# "agy" is blocked when its own Lease is (no login) or when BOTH pool Leases are (later of the earliest ends).
 llm_block_until() {
+  local a g c m
+  if [ "$1" = agy ]; then
+    a="$(_llm_block_until_lease agy)"; g="$(_llm_block_until_lease agy-gemini)"; c="$(_llm_block_until_lease agy-claude)"
+    m="$g"; [ "${c:-0}" -lt "${m:-0}" ] && m="$c"
+    [ "${m:-0}" -gt "${a:-0}" ] && a="$m"
+    echo "${a:-0}"
+  else
+    _llm_block_until_lease "$1"
+  fi
+}
+_llm_block_until_lease() {
   local out code u=0 l n notes_out ns
   [ -r "$_llm_sa/token" ] && command -v jq >/dev/null || { cat "${TMPDIR:-/tmp}/llm-block-$1" 2>/dev/null || echo 0; return 0; }
   ns="$(cat "$_llm_sa/namespace" 2>/dev/null || true)"
   [ -n "$ns" ] || { cat "${TMPDIR:-/tmp}/llm-block-$1" 2>/dev/null || echo 0; return 0; }
   out="$(mktemp)"
-  code="$(curl_bearer "$(cat "$_llm_sa/token")" -sS -o "$out" -w '%{http_code}' --max-time 10 --cacert "$_llm_sa/ca.crt" \
-    "${_llm_api}/apis/coordination.k8s.io/v1/namespaces/${ns}/leases/llm-block-$1" 2>/dev/null || echo 000)"
+  # claude-api is paid by the request: a Lease that cannot be read (API hiccup, 5xx, timeout) must not read as "no block"
+  # (mm#8653, 2026-12-20: a plan step called claude-api while the Lease said blocked until 2027-01-01). 3 tries, then it is
+  # blocked for LLM_BLOCK_UNREADABLE_SECONDS (600) - not a missing Lease (404), which is "no block".
+  for _llm_try in 1 2 3; do
+    code="$(curl_bearer "$(cat "$_llm_sa/token")" -sS -o "$out" -w '%{http_code}' --max-time 10 --cacert "$_llm_sa/ca.crt" \
+      "${_llm_api}/apis/coordination.k8s.io/v1/namespaces/${ns}/leases/llm-block-$1" 2>/dev/null || echo 000)"
+    case "$code" in 200|404) break ;; esac
+    [ "$1" = claude-api ] || break
+    [ "$_llm_try" -ge 3 ] || sleep "${LLM_BLOCK_RETRY_SLEEP:-1}"
+  done
   [ "$code" = 200 ] && u="$(jq -r '.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0' "$out" 2>/dev/null || echo 0)"
+  if [ "$1" = claude-api ] && [ "$code" != 200 ] && [ "$code" != 404 ] && [ "${LLM_BLOCK_UNREADABLE_SECONDS:-600}" -gt 0 ]; then
+    u=$(( $(date +%s) + ${LLM_BLOCK_UNREADABLE_SECONDS:-600} ))
+    echo "llm-block-claude-api unreadable (HTTP ${code}): claude-api counts as blocked for ${LLM_BLOCK_UNREADABLE_SECONDS:-600} s" >&2
+  fi
   rm -f "$out"
   # Quota reports reach run-note Leases immediately; reconcile mirrors them into llm-block Leases on its next tick.
   # Read the report too so a task starting during that interval already avoids the just-exhausted egress IP.
@@ -287,7 +312,9 @@ llm_spend_pct() {
 # limit was reached; every task then went claude-api -> OpenCode -> agy, both used up, and never to the subscription).
 claude_api_budget_spent() {
   grep -qE '^CLAUDE_API_SPENT_ENGINE=claude[[:space:]]*$' "${AGENT_CONFIG_DIR:-/config}/routing.env" 2>/dev/null || return 1
-  [ "$(llm_spend_pct)" -ge "${CLAUDE_API_SPENT_PCT:-98}" ] || [ "$(llm_block_until claude-api)" -gt "$(date +%s)" ]
+  # An unreadable Lease is NOT "budget spent" here (LLM_BLOCK_UNREADABLE_SECONDS=0): that would hand tasks to the subscription
+  # (and override a fixed engine) on a mere API hiccup. Calling claude-api itself is stopped by run_claude / the router.
+  [ "$(llm_spend_pct)" -ge "${CLAUDE_API_SPENT_PCT:-98}" ] || [ "$(LLM_BLOCK_UNREADABLE_SECONDS=0 llm_block_until claude-api)" -gt "$(date +%s)" ]
 }
 # llm_block_set <engine> <until epoch> <reason>: reports the engine's usage limit used up until then. Agents do not
 # write Lease llm-block-<engine>: the report goes to the run note of the pod (annotation ai-factory/quota-<engine> =

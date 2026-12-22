@@ -29,7 +29,7 @@ curl_bearer() {
   local _t="$1" _hf _rc; shift
   _hf="$(umask 077; mktemp)" || return 1
   printf 'Authorization: Bearer %s\n' "$_t" > "$_hf" || { rm -f "$_hf"; return 1; }
-  curl -H @"$_hf" "$@"; _rc=$?
+  curl -q -H @"$_hf" "$@"; _rc=$?
   rm -f "$_hf"; return "$_rc"
 }
 fi
@@ -75,7 +75,7 @@ conflict_handle() {
     echo "$(date -u +%FT%TZ) observe: conflict: ${pr} (${task}) conflicts with ${base}: would let GitHub merge it, else $([ "$runs" -lt "$CONFLICT_RUNS_MAX" ] && echo "start a conflict run" || echo "hand it to a person")" >&2
     return 0
   fi
-  budget_take 1 || { echo "$(date -u +%FT%TZ) conflict: ${pr} waits: ${BUDGET_WHY}" >&2; return 0; }
+  budget_take 1 conflict || { echo "$(date -u +%FT%TZ) conflict: ${pr} waits: ${BUDGET_WHY}" >&2; return 0; }
   code="$(conflict_update_branch "$repo" "$n" "$sha")"
   case "$code" in
     202)

@@ -98,7 +98,7 @@ spec:
         # curl_bearer TOKEN [curl args]: the Authorization header goes through a 0600 temp file (-H @file), never through argv (ps)
         curl_bearer() { local _t="$1" _hf _rc; shift; _hf="$(umask 077; mktemp)" || return 1
           printf 'Authorization: Bearer %s\n' "$_t" > "$_hf" || { rm -f "$_hf"; return 1; }
-          curl -H @"$_hf" "$@"; _rc=$?; rm -f "$_hf"; return "$_rc"; }
+          curl -q -H @"$_hf" "$@"; _rc=$?; rm -f "$_hf"; return "$_rc"; }
         sa=/var/run/secrets/kubernetes.io/serviceaccount
         k8s() { # k8s <path> <out file>: GET from the Kubernetes API, 0 on HTTP 200
           [ "$(curl_bearer "$(cat "$sa/token" 2>/dev/null)" -sS --max-time 20 --cacert "$sa/ca.crt" \
@@ -133,13 +133,26 @@ spec:
             | select(any(.status.steps[]?; .name == "record-summary" and .terminated.exitCode == 0))
             | .status.results[]? | select(.name == "summary") | .value | fromjson? | .agents[]? | tojson' /tmp/taskruns.json \
             > "$OUT/agent-tasks.jsonl" 2>/dev/null || true
+          # The marker out/net-error of publish (GitHub unreachable) lives in the pod of the review: record-summary carries it as net: true
+          jq -e '.items[] | select(.metadata.labels["tekton.dev/pipelineTask"] == "review")
+            | select(any(.status.steps[]?; .name == "record-summary" and .terminated.exitCode == 0))
+            | .status.results[]? | select(.name == "summary") | .value | fromjson? | select(.net == true)' /tmp/taskruns.json \
+            >/dev/null 2>&1 && echo "network: publish (summary net)" > "$OUT/net-error" || true
         fi
         class="$(resume_class /tmp/taskruns.json /tmp/pods.json "$OUT")"
         # Tekton copies the PipelineRun's labels to its TaskRuns: the resume count and the pipeline
         attempt="$(jq -r '[.items[].metadata.labels["ai-factory/resume-attempt"] // empty] | first // "0"' /tmp/taskruns.json)"
         pipeline="$(jq -r '[.items[].metadata.labels["tekton.dev/pipeline"] // empty] | first // ""' /tmp/taskruns.json)"
         quota="$(jq -r '[.items[].metadata.labels["ai-factory/resume-quota"] // empty] | first // "0"' /tmp/taskruns.json)"
-        plan="$(resume_plan "$class" "$attempt" "$pipeline" "$(resume_retry_after "$OUT")" "$quota")"
+        insn="$(jq -r '[.items[].metadata.labels["ai-factory/resume-instant"] // empty] | first // "0"' /tmp/taskruns.json)"
+        # An instant failure: this run was itself a resume and ended on a used-up limit within RUN_RESUME_INSTANT_SECONDS of its start,
+        # because no engine could take it. That is a wait, not a try (resume_plan: not counted) and not news (no comment, below)
+        inst=0
+        if [ "$class" = quota ] && [ "${attempt:-0}" -gt 0 ] 2>/dev/null; then
+          ran_s="$(jq -r --argjson now "$(date +%s)" '[.items[] | select(.metadata.labels["tekton.dev/pipelineTask"] != "report-failure") | .status.startTime // empty | fromdateiso8601] | if length == 0 then -1 else ($now - min) end' /tmp/taskruns.json 2>/dev/null || echo -1)"
+          if [ "${ran_s:--1}" -ge 0 ] && [ "$ran_s" -lt "${RUN_RESUME_INSTANT_SECONDS:-300}" ]; then inst=1; fi
+        fi
+        plan="$(resume_plan "$class" "$attempt" "$pipeline" "$(resume_retry_after "$OUT")" "$quota" "$inst" "$insn")"
         printf '%s' "$plan" > "$(results.resume.path)"
         echo "Failure class: ${class:-none}, resume decision: ${plan}"
 
@@ -152,11 +165,40 @@ spec:
           echo "${REPO_FULL_NAME}#${NUMBER} is closed: no failure comment, no resume"; exit 0
         fi
 
-        logs="Pipeline run \`${PIPELINERUN}\` in namespace \`${PIPELINERUN_NAMESPACE}\`. Logs: the status comment on this issue links the pod logs in Grafana when the factory has a logs URL configured (kept longer than the run); while the run is kept: \`tkn pipelinerun logs ${PIPELINERUN} -n ${PIPELINERUN_NAMESPACE}\`"
+        # Cancelled on purpose (superseded review, ci-fix takes precedence): not a failure, nothing to report and nothing to resume
+        if run_cancelled /tmp/taskruns.json; then
+          echo '{}' > "$(results.resume.path)"
+          echo "${PIPELINERUN} was cancelled (TaskRunCancelled): no failure comment, no resume"; exit 0
+        fi
+
+        # No comment for an instant failure of a resume (it said "will resume" again and again, 29 times on 2026-12-19): the status
+        # comment shows that the task waits for a limit; the next resume is created by resume.sh when an engine can take it
+        if [ "$(jq -r '.instant // false' <<<"$plan")" = true ]; then
+          echo "Instant failure of a resume (limit, ${ran_s}s after its start): no failure comment, not counted (resume-instant ${insn})"; exit 0
+        fi
+
+        # Direct link to the pod logs in Grafana Explore (Loki keeps them after the pods are gone), the same query as the status comment
+        # (run-status render.jq logs_link); window: first TaskRun start - 5 min .. now + 15 min
+        glink=""
+        if [ -n "${FACTORY_LOGS_URL:-}" ]; then
+          t0="$(jq -r '[.items[].status.startTime // empty | fromdateiso8601] | if length == 0 then empty else min end' /tmp/taskruns.json 2>/dev/null || true)"
+          [ -n "$t0" ] || t0="$(( $(date +%s) - 3600 ))"
+          glink="$(jq -rn --arg base "$FACTORY_LOGS_URL" --arg ns "$PIPELINERUN_NAMESPACE" --arg run "$PIPELINERUN" --argjson from "$t0" --argjson to "$(date +%s)" '
+            ({a: {datasource: "grafanacloud-logs",
+                  queries: [{refId: "A", expr: "{namespace=\"\($ns)\", pod=~\"\($run)-.+-pod\"}", queryType: "range",
+                             datasource: {type: "loki", uid: "grafanacloud-logs"}}],
+                  range: {from: (($from - 300) * 1000 | floor | tostring), to: (($to + 900) * 1000 | floor | tostring)}}} | tojson | @uri) as $panes
+            | "\($base | rtrimstr("/"))/explore?schemaVersion=1&orgId=1&panes=\($panes)"' 2>/dev/null || true)"
+        fi
+        if [ -n "$glink" ]; then
+          logs="Pipeline run \`${PIPELINERUN}\` in namespace \`${PIPELINERUN_NAMESPACE}\`. Logs: [pod logs in Grafana](${glink}) (kept longer than the run); while the run is kept: \`tkn pipelinerun logs ${PIPELINERUN} -n ${PIPELINERUN_NAMESPACE}\`"
+        else
+          logs="Pipeline run \`${PIPELINERUN}\` in namespace \`${PIPELINERUN_NAMESPACE}\`. Logs: the status comment on this issue links the pod logs in Grafana when the factory has a logs URL configured (kept longer than the run); while the run is kept: \`tkn pipelinerun logs ${PIPELINERUN} -n ${PIPELINERUN_NAMESPACE}\`"
+        fi
         if [ "$(jq -r '.after // empty' <<<"$plan")" != "" ]; then
-          printf ':hourglass_flowing_sand: **The agent run failed, the factory will resume it by itself (resume %s of %s).** The cause looks transient: %s. Nothing was pushed; a new run starts from the beginning in about %s minutes.\n\n%s\n' \
+          printf ':hourglass_flowing_sand: **The agent run failed, the factory will resume it by itself (resume %s of %s).** The cause looks transient: %s. Nothing was pushed; a new run starts from the beginning in about %s.\n\n%s\n' \
             "$(jq -r '.attempt // 0' <<<"$plan")" "$(jq -r '.max // 0' <<<"$plan")" "$(resume_reason "$class")" \
-            "$(( $(jq -r '.wait_s // 0' <<<"$plan") / 60 ))" "$logs" > /tmp/failure.md
+            "$(resume_duration "$(jq -r '.wait_s // 0' <<<"$plan")")" "$logs" > /tmp/failure.md
         else
           printf ':x: **The agent run failed.** %s\n\n%s\n\n' "$WHAT" "$logs" > /tmp/failure.md
           summary="$(failed_summary /tmp/taskruns.json)"

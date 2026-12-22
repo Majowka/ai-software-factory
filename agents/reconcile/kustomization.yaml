@@ -25,6 +25,7 @@ configMapGenerator:
       - reserved-command.sh
       - plan-state.sh
       - review-drop.sh
+      - queue-note.sh
   - name: reconcile-sync
     files:
       - mirror.sh

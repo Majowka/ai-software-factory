@@ -13,6 +13,17 @@ ci_report_infra() {
     n > 0 && (/Known problem of the repository CI/ || tolower($0) ~ tolower(re)) { ok = 1 }
     END { flush(); exit (n > 0 && !bad) ? 0 : 1 }' "$1"
 }
+# ci_report_cancelled <ci-failures file>: exit 0 when every failed check in the report (an aggregate "... Gate" only repeats the jobs it
+# waits for) was cancelled: a job that hit its time limit or was cancelled by GitHub (mm#8278: the alembic job at its 10 min limit, twice).
+# The jobs are run again once per commit without an agent; a second cancellation is reported as a repeating infrastructure problem.
+ci_report_cancelled() {
+  local c="${1%.md}.checks"
+  [ -s "$1" ] && [ -s "$c" ] || return 1
+  awk -F'\t' '$1 == "status" { bad = 1; next }
+       $2 ~ / Gate$/ && $2 !~ /^Maintainer Review/ { next }
+       { n++; if ($1 != "cancelled") bad = 1 }
+       END { exit (n > 0 && !bad) ? 0 : 1 }' "$c"
+}
 # ci_report_gate <ci-failures file>: exit 0 when every failed check is the "Maintainer Review & Assignee Gate" (it needs a person
 # to assign the issue, no code change helps) and nothing else failed.
 ci_report_gate() {
@@ -29,6 +40,8 @@ empty_fix_class() {
     # "env" (the agent could not reproduce it) on a failure the repository lists as known flaky: re-run the jobs, do not ask a person
     env|environment|tooling) if grep -q 'Known problem of the repository CI' "$2" 2>/dev/null; then echo infra; else echo env; fi; return 0 ;;
     code) echo code; return 0 ;;
+    # the failing check fails the same way on the base branch and the PR does not touch it: nothing this PR can fix (mm#7879, #8412, #8565)
+    unrelated|preexisting|pre-existing|base) echo unrelated; return 0 ;;
   esac
   if grep -q 'Known problem of the repository CI' "$2" 2>/dev/null; then echo infra; return 0; fi
   if grep -qiE "$EMPTY_FIX_INFRA_RE" "$2" 2>/dev/null; then
@@ -36,18 +49,58 @@ empty_fix_class() {
   fi
   echo code
 }
-# empty_fix_rerun <repo> <sha>: run the failed jobs of the GitHub Actions workflow runs of a commit again, once per workflow run.
+# ci_refresh_stale_branch <repo> <sha> <failed-at> [pr-number]: when the base branch has a commit newer than <failed-at> (ISO time the newest
+# real failure completed; cancel-ok checks are not failures), merge the base into the pull request branch through GitHub (update-branch). A re-run
+# of failed jobs reuses the OLD merge commit, so it stays red when the base was the cause (mm 2026-12-21: develop failed type-check, 9 pull requests
+# red, re-runs red until update-branch). New CI starts on the new commit. With <pr-number> only that pull request is updated (a commit can belong to
+# several pull requests: the caller's identity is kept), without it the first open one of this repository.
+# Exit 0: branch updated. 1: not stale / no such open pull request / GitHub refused (conflict, no access).
+ci_refresh_stale_branch() {
+  local pr number base base_date
+  [ -n "$3" ] || return 1
+  pr="$(gh api "repos/$1/commits/$2/pulls" 2>/dev/null | jq -r --arg s "$2" --arg r "$1" --arg n "${4:-}" 'first(.[]? | select(.state == "open" and .head.sha == $s and .head.repo.full_name == $r and ($n == "" or (.number | tostring) == $n))) | "\(.number) \(.base.ref)"' 2>/dev/null)" || return 1
+  [ -n "$pr" ] && [ "$pr" != null ] || return 1
+  number="${pr%% *}"; base="${pr#* }"
+  base_date="$(gh api "repos/$1/commits/$base" --jq .commit.committer.date 2>/dev/null)" || return 1
+  [ -n "$base_date" ] && [[ "$base_date" > "$3" ]] || return 1
+  gh api -X PUT "repos/$1/pulls/${number}/update-branch" -f expected_head_sha="$2" >/dev/null 2>&1
+}
+# empty_fix_refresh <repo> <sha> [pr-number]: ci_refresh_stale_branch with the failure time of the commit (newest real failure: a cancelled check
+# on the repository's ci-cancel-ok list is not one). Also used where a re-run was already made (the base moved after it, so asking a person is wrong).
+# REFRESH_STALE=false switches it off. Exit 0: branch updated.
+empty_fix_refresh() {
+  [ "${REFRESH_STALE:-true}" = true ] || return 1
+  local cok ok="" failed_at created_at
+  cok="${CI_CONFIG_DIR:-/config}/ci-cancel-ok--$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed 's|/|--|').txt"
+  if [ -f "$cok" ]; then ok="$(grep -vE '^[[:space:]]*(#|$)' "$cok" | paste -sd'|' -)"; fi
+  if [ -n "$ok" ] && [ "$(jq -en --arg r "$ok" '"x" | test($r)' 2>&1 >/dev/null | wc -l)" -gt 0 ]; then ok=""; fi
+  failed_at="$(gh api --paginate "repos/$1/commits/$2/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null \
+    | jq -rs --arg ok "$ok" '[.[] | select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled")) and ((.conclusion == "cancelled" and $ok != "" and (.name | test($ok))) | not)) | .completed_at // empty] | max // empty' 2>/dev/null)" || return 1
+  # the merge commit of a re-run is the one of the oldest failed run (a re-run finishes later but does not rebuild it): the base moved since THEN is what counts
+  created_at="$(gh api --paginate "repos/$1/actions/runs?head_sha=$2&per_page=100" 2>/dev/null | jq -rs '[.[].workflow_runs[]? | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure") | .created_at] | if length == 0 then empty else min end' 2>/dev/null)" || created_at=""
+  [ -z "$created_at" ] || [ -z "$failed_at" ] || [[ "$created_at" > "$failed_at" ]] || failed_at="$created_at"
+  ci_refresh_stale_branch "$1" "$2" "$failed_at" "${3:-}"
+}
+# empty_fix_rerun <repo> <sha> [pr-number]: run the failed jobs of the GitHub Actions workflow runs of a commit again, once per workflow run.
 # GitHub refuses "rerun-failed-jobs" (HTTP 403 "... still in progress") until EVERY job of that run has ended, and a long CI keeps
 # running for tens of minutes after the first job failed (mm PRs 8288, 8300 on 2026-12-19: asked a person, the run ended 41 min after
 # the red job and the later re-run was green). So a refused POST on a run that is not completed is retried every EMPTY_FIX_RERUN_POLL s
 # (default 30) for at most EMPTY_FIX_RERUN_WAIT s (default 1500: the task has 1h25m and the agent steps stop 20 min before it) per call; the GitHub error goes to stderr for the run log.
 # Exit 0: at least one run restarted. 1: nothing to re-run or the API refused (no Actions access). 2: a run was still in progress when the wait ended.
+# 3: no run was restarted, the branch was merged with the moved base (ci_refresh_stale_branch) and new CI runs on the new commit: callers must not say "re-run".
 empty_fix_rerun() {
   local ids id n=0 pend=0 out status deadline
   local wait_max="${EMPTY_FIX_RERUN_WAIT:-1500}" poll="${EMPTY_FIX_RERUN_POLL:-30}"
-  ids="$(gh api --paginate "repos/$1/commits/$2/check-runs?per_page=100" \
-    --jq '.check_runs[] | select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled"))) | .details_url' 2>/dev/null \
+  # a cancelled check on the repository's ci-cancel-ok list (ci-failures.sh) is not a failure: its workflow is not re-run for it
+  local cok ok=""
+  cok="${CI_CONFIG_DIR:-/config}/ci-cancel-ok--$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed 's|/|--|').txt"
+  if [ -f "$cok" ]; then ok="$(grep -vE '^[[:space:]]*(#|$)' "$cok" | paste -sd'|' -)"; fi
+  if [ -n "$ok" ] && [ "$(jq -en --arg r "$ok" '"x" | test($r)' 2>&1 >/dev/null | wc -l)" -gt 0 ]; then ok=""; fi
+  ids="$(gh api --paginate "repos/$1/commits/$2/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null \
+    | jq -r --arg ok "$ok" 'select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled")) and ((.conclusion == "cancelled" and $ok != "" and (.name | test($ok))) | not)) | .details_url' 2>/dev/null \
     | grep -oE '/actions/runs/[0-9]+' | cut -d/ -f4 | sort -u)" || return 1
+  # the base moved after the newest real failure: the branch is updated instead (a re-run would reuse the old merge commit)
+  if [ -n "$ids" ] && empty_fix_refresh "$1" "$2" "${3:-}"; then echo "empty_fix_rerun: base moved after the red CI, branch updated" >&2; return 3; fi
   deadline=$((SECONDS + wait_max))
   for id in $ids; do
     while :; do

@@ -167,9 +167,16 @@ changed() {
   # suite, 12 min). The change under test is the tree against the merged base: what the PR itself changes.
   # Only when MERGE_HEAD is a commit of the base branch (an ancestor of base_ref): after a reset the unwind may also leave the
   # agent's own merge commit there, and the tree then equals it (an empty list) - that case keeps the fork-point diff below.
-  if mh="$(git rev-parse -q --verify MERGE_HEAD 2>/dev/null)" && git merge-base --is-ancestor "$mh" "$base_ref" 2>/dev/null; then
-    { git diff --name-only MERGE_HEAD; git ls-files --others --exclude-standard; } | sort -u
-    return 0
+  # Also a commit of the default branch counts: a fix run on a PR branch has base_ref = the PR branch's upstream (origin/issue-...), and a
+  # staged merge of develop is not an ancestor of it (mm 8724: 51 files instead of 7, package.json => the whole Vitest, 1453 s timeout).
+  if mh="$(git rev-parse -q --verify MERGE_HEAD 2>/dev/null)" && { git merge-base --is-ancestor "$mh" "$base_ref" 2>/dev/null || git merge-base --is-ancestor "$mh" "$default_ref" 2>/dev/null; }; then
+    local m; m="$({ git diff --name-only MERGE_HEAD; git ls-files --others --exclude-standard; } | sort -u)"
+    # An empty list = the tree equals MERGE_HEAD. When MERGE_HEAD is the tip of the base branch (a real staged merge that adds nothing of
+    # the PR's own) the empty list is right. When it is an older commit (the agent's own merge commit that develop already contains) the
+    # PR's files are in the fork-point diff below.
+    if [ -n "$m" ] || [ "$mh" = "$(git rev-parse -q --verify "$base_ref" 2>/dev/null)" ] || [ "$mh" = "$(git rev-parse -q --verify "$default_ref" 2>/dev/null)" ]; then
+      printf '%s' "$m"; [ -z "$m" ] || printf '\n'; return 0
+    fi
   fi
   local mb; mb="$(git merge-base HEAD "$base_ref" 2>/dev/null || git rev-parse HEAD)"
   { git diff --name-only "$mb"; git ls-files --others --exclude-standard; } | sort -u
@@ -444,9 +451,41 @@ gate_frontend() {
   fi
   cd frontend || return 1
   # CI=1: no watch mode and no prompts. NODE_OPTIONS: the step is shared with the other gates (6 GiB), CI gives Node 3 GiB
-  CI=1 NO_COLOR=1 NODE_OPTIONS="--max-old-space-size=2048" timeout -k 15 "$limit" \
-    npx --no-install vitest --config ./vitest.config.ts --run --passWithNoTests --bail=5 --maxWorkers="${VERIFY_FRONTEND_WORKERS:-2}" "${args[@]}" || rc=$?
-  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+  # Stall guard: Vitest prints a line when a test file finishes. No new output for VERIFY_FRONTEND_STALL seconds (default 300,
+  # 0 = off) is a hang (mm 8735: a mock returned a new object on every render, no file finished for ~20 min and the gate waited
+  # for the whole 1400 s limit): the run is killed at once and the error names the stall, so the fix round starts minutes earlier.
+  local stall="${VERIFY_FRONTEND_STALL:-300}" vlog="${GATE_LOGS}/frontend.vitest.out" vpid wpid="" stalled="${GATE_LOGS}/frontend.stalled"
+  rm -f "$stalled"; : > "$vlog"
+  # Own session (setsid) when there is one: the watcher then ends the whole group (SIGTERM, then SIGKILL after a grace period), also workers
+  # that outlive the killed parent; without setsid it walks the process tree (SIGTERM only).
+  local sid=(); command -v setsid >/dev/null 2>&1 && sid=(setsid)
+  CI=1 NO_COLOR=1 NODE_OPTIONS="--max-old-space-size=2048" ${sid[@]+"${sid[@]}"} timeout -k 15 "$limit" \
+    npx --no-install vitest --config ./vitest.config.ts --run --passWithNoTests --bail=5 --maxWorkers="${VERIFY_FRONTEND_WORKERS:-2}" "${args[@]}" > "$vlog" 2>&1 &
+  vpid=$!
+  if [ "$stall" -gt 0 ] 2>/dev/null; then
+    ( while kill -0 "$vpid" 2>/dev/null; do
+        sleep 5
+        now=$(date +%s); last=$(stat -c %Y "$vlog" 2>/dev/null || echo "$now")
+        if [ $((now - last)) -ge "$stall" ]; then
+          : > "$stalled"
+          if [ "${#sid[@]}" -gt 0 ]; then kill -TERM -- "-$vpid" 2>/dev/null; sleep 10; kill -KILL -- "-$vpid" 2>/dev/null; else kill_tree "$vpid"; fi
+          break
+        fi
+      done ) &
+    wpid=$!
+  fi
+  tail -n +1 -f "$vlog" --pid="$vpid" 2>/dev/null &
+  local tpid=$!
+  wait "$vpid" || rc=$?
+  [ -n "$wpid" ] && { kill "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null; }
+  # The parent may die on SIGTERM before the watcher's grace period ends and the watcher is gone by now: finish the group here,
+  # so a worker that traps SIGTERM does not outlive the gate.
+  if [ -f "$stalled" ] && [ "${#sid[@]}" -gt 0 ]; then sleep 2; kill -KILL -- "-$vpid" 2>/dev/null; fi
+  sleep 1; kill "$tpid" 2>/dev/null; wait "$tpid" 2>/dev/null
+  if [ -f "$stalled" ]; then
+    rm -f "$stalled"; [ "$rc" -ne 0 ] || rc=124
+    echo "error: Vitest stalled: no test file finished for ${stall}s, killed (limit ${limit}s not reached). This is a hang, not a slow run: a promise or timer that never resolves, a mock that returns a new object on every render (a render loop), a socket that never closes. Find the test file that never printed a result in the log above and fix it."
+  elif [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
     echo "error: Vitest did not finish within ${limit}s. First check the log above: if the test files kept finishing with passes until the kill, the run was only slow (a change to a shared util pulls in 100+ test files), not hung: change nothing in the code and re-run the gate. Only if one test file never completes is it a hang (a promise or timer that never resolves, a socket that never closes): fix that test."
   elif [ "$rc" -ne 0 ]; then
     echo "error: frontend tests failed (Vitest exit ${rc}); unhandled errors after the tests (for example a reconnect timer that survives the test) count as failures, as in CI. Run the same command from frontend/ to see them."
