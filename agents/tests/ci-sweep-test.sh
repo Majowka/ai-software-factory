@@ -441,4 +441,39 @@ offrun() { ( unset STALL_RUN_STATES; [ -n "$1" ] && STALL_RUN_STATES="$1"; sourc
 rm -f "$offd/called"; offrun ""; [ ! -e "$offd/called" ] && ok "stall: STALL_RUN_STATES defaults to off: no kube call" || bad "stall run states default"
 rm -f "$offd/called"; offrun on; [ -e "$offd/called" ] && ok "stall: STALL_RUN_STATES=on makes the kube call (control of the gate test)" || bad "stall run states on"
 
+# stall_issue: one issue with numbers and state only (no detail, no title, no repository name); rewritten only when the list changed
+STALL_COMPLETE=true; si="$(mktemp -d)"; STALL_OUT="$si/out"; : > "$STALL_OUT"; SWEEP_REPOS="Owner/private-repo"; STALL_ISSUE_REPO="Owner/public"
+stall_emit red-unanswered Owner/private-repo 77 abc 2026-12-22T10:00:00Z "$(ep 2026-12-22T10:45:00Z)" "SECRET TITLE detail" >/dev/null
+gh() { echo "$*" >> "$si/calls"; case "$*" in *"--jq .body"*) cat "$si/body" 2>/dev/null ;; *"-X POST"*|*"-X PATCH"*) echo "$*" > "$si/write" ;; *"--paginate"*) echo "$si_num" ;; esac; }
+si_num=""; stall_issue
+grep -q "issues -f title=Factory stalls" "$si/write" && grep -q "| repo1 | #77 | red-unanswered |" "$si/write" && ! grep -q "SECRET\|private-repo" "$si/write" && ok "stall issue: created with numbers and state only" || bad "stall issue create: $(cat "$si/write" 2>&1)"
+sed -n 's/.*-f body=//p' "$si/write" > "$si/body"; rm -f "$si/write"; si_num=5; stall_issue
+[ ! -e "$si/write" ] && ok "stall issue: an unchanged list is not rewritten" || bad "stall issue rewrite: $(cat "$si/write")"
+: > "$STALL_OUT"; stall_issue
+grep -q "PATCH.*issues/5" "$si/write" && grep -q "No open stalls" "$si/write" && ok "stall issue: the list emptied: the issue says so" || bad "stall issue empty: $(cat "$si/write" 2>&1)"
+STALL_ISSUE_REPO=""; rm -f "$si/write" "$si/calls"; stall_issue; [ ! -e "$si/calls" ] && ok "stall issue: off when STALL_ISSUE_REPO is empty" || bad "stall issue off"
+# a failed lookup creates nothing; DRY_RUN=true writes nothing
+rm -f "$si/write"; : > "$STALL_OUT"; stall_emit red-unanswered Owner/private-repo 78 abc 2026-12-22T10:00:00Z "$(ep 2026-12-22T10:45:00Z)" d >/dev/null; STALL_ISSUE_REPO="Owner/public"
+gh() { case "$*" in *"-X POST"*|*"-X PATCH"*) echo "$*" > "$si/write" ;; *"--paginate"*) return 1 ;; esac; }
+stall_issue 2>/dev/null; [ ! -e "$si/write" ] && ok "stall issue: a failed lookup creates no second issue" || bad "stall issue lookup failure: $(cat "$si/write")"
+gh() { case "$*" in *"-X POST"*|*"-X PATCH"*) echo "$*" > "$si/write" ;; esac; }
+DRY_RUN=true stall_issue 2>/dev/null; [ ! -e "$si/write" ] && ok "stall issue: DRY_RUN=true writes nothing" || bad "stall issue dry run: $(cat "$si/write")"
+# a failed read of the issue body is not a changed list: no rewrite
+rm -f "$si/write"; gh() { case "$*" in *"--jq .body"*) return 1 ;; *"-X POST"*|*"-X PATCH"*) echo "$*" > "$si/write" ;; *"--paginate"*) echo 5 ;; esac; }
+stall_issue 2>/dev/null; [ ! -e "$si/write" ] && ok "stall issue: a failed body read does not rewrite the issue" || bad "stall issue body read: $(cat "$si/write")"
+# repository index follows the sweep tokenization (extra spaces, newline); the table header is on its own line
+: > "$STALL_OUT"; SWEEP_REPOS=$'A/a  B/b\nC/c'; stall_emit red-unanswered C/c 9 abc 2026-12-22T10:00:00Z "$(ep 2026-12-22T10:45:00Z)" d >/dev/null
+rm -f "$si/write"; gh() { case "$*" in *"-X POST"*|*"-X PATCH"*) echo "$*" > "$si/write" ;; *"--paginate"*) echo "" ;; esac; }
+stall_issue 2>/dev/null; grep -q "| repo3 | #9 |" "$si/write" && ok "stall issue: repository index follows the sweep tokenization" || bad "stall issue index: $(cat "$si/write" 2>&1)"
+tr '\n' '~' < "$si/write" | grep -q 'only\.~~| repo | number' && ok "stall issue: the table starts on its own paragraph" || bad "stall issue separator: $(cat "$si/write")"
+# an incomplete scan (a failed read of one pull request) is not published as a list or as "no open stalls"
+rm -f "$si/write"; STALL_COMPLETE=false; stall_issue 2>/dev/null; [ ! -e "$si/write" ] && ok "stall issue: an incomplete scan is not published" || bad "stall issue incomplete: $(cat "$si/write")"
+STALL_COMPLETE=true; rm -f "$si/write"; stall_issue 2>/dev/null; [ -e "$si/write" ] && ok "stall issue: a complete scan is published (control)" || bad "stall issue complete control"
+# a failed per-PR / PipelineRun read marks the scan incomplete
+sd2="$(mktemp -d)"; echo tok > "$sd2/token"; ( SA_DIR="$sd2"; STALL_RUN_STATES=on; STALL_COMPLETE=true; curl_bearer() { echo 500; }; gh() { return 1; }; stall_runs R '[]' "$(date +%s)" >/dev/null 2>&1; [ "$STALL_COMPLETE" = false ] ) && ok "stall: a failed PipelineRun read marks the scan incomplete" || bad "stall incomplete flag"
+rm -rf "$sd2"
+gh() { case "$*" in *"/reviews"*) return 1 ;; esac; }
+STALL_COMPLETE=true; stall_pr R "$fpr" "$green" '[]' "$(ep 2026-12-22T10:35:00Z)" >/dev/null 2>&1; [ "$STALL_COMPLETE" = false ] && ok "stall: a failed reviews read marks the scan incomplete" || bad "stall reviews flag"
+unset -f gh; rm -rf "$si"
+
 [ "$fail" = 0 ] && echo "all ok" || { echo "FAILED"; exit 1; }
