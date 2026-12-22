@@ -197,6 +197,14 @@ new_fix own-pr-blocker
 echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "price can be None"}]}' > "$w/out/review.json"
 GH_REFUSE_RC=1 publish auto
 check "own PR of the App: REQUEST_CHANGES refused, comment says the verdict is changes needed, GitHub does not allow it, auto-merge held; inline kept" '[ "$(jq -r .event "$FIX"/posted-*reviews.json | tail -n 1)" = COMMENT ] && posted_body | grep -q "verdict is that changes are needed" && posted_body | grep -q "does not let the factory" && ! grep -q -- "--auto --merge" "$FIX/calls.log" && jq -e ".comments | length > 0" "$FIX"/posted-*reviews.json >/dev/null'
+new_fix own-pr-manual
+echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "price can be None"}]}' > "$w/out/review.json"
+GH_REFUSE_RC=1 GH_FAIL_PATH=pulls/7/reviews publish comment
+check "manual review, every review form refused: the report is still posted as a comment (no set -e abort)" 'ls "$FIX"/posted-*issues_7_comments.json >/dev/null 2>&1'
+new_fix minor-verdict-rc
+echo '{"verdict": "request_changes", "findings": [{"severity": "minor", "path": "src/orders.py", "line": 2, "quote": "s = 0", "body": "name"}]}' > "$w/out/review.json"
+publish auto
+check "auto, request_changes verdict with no verified blocker/major: comment says changes are needed, no contradiction with the gate" 'posted_body | grep -q "verdict is that changes are needed" && ! posted_body | grep -q "A person decides.*Auto-merge"'
 echo '{"verdict": "approve", "findings": [{"severity": "minor", "path": "src/orders.py", "line": 2, "quote": "s = 0", "body": "name"}]}' > "$w/out/review.json"
 
 new_fix optout
