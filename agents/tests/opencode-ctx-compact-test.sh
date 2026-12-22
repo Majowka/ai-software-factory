@@ -39,6 +39,10 @@ run implement "$M
 OPENCODE_CTX_COMPACT_IMPLEMENT=1000" run-a
 [ "$(cat "$w/cfg")" = none ] || fail "a ceiling below 50000 must be ignored"
 ok "an absurdly low ceiling is ignored"
+run implement "OPENCODE_MODEL=opencode-go/some-other-model
+OPENCODE_CTX_COMPACT_IMPLEMENT=200000" run-a
+[ "$(cat "$w/cfg")" = none ] && [ "$(jq -r '.ctx // "none"' "$w/workspace/out/agent-tasks.jsonl")" = none ] || fail "another model must keep its own limits"
+ok "another model is left alone"
 on=0; off=0
 for i in $(seq 1 24); do
   run implement "$M

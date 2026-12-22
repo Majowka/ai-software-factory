@@ -784,17 +784,18 @@ run_opencode() { # $1: note for the header
   # of runs that get it, chosen by a hash of the run uid (an A/B on the same task kind); ctx_arm ("<tokens>" or "off") goes to
   # the task line of the run log. Not for Free (its window is 200k already). Passed as OPENCODE_CONFIG_CONTENT, which the
   # free engine uses for small_model (the last variable wins).
-  ctx_arm=""
-  local ctx_tok; ctx_tok="$(pick OPENCODE_CTX_COMPACT)"
-  if [ "$key" != opencode-free ] && [[ "$ctx_tok" =~ ^[0-9]+$ ]] && [ "$ctx_tok" -ge 50000 ] && [[ "$model" == */* ]]; then
+  # The window and output limits written below are those of OPENCODE_CTX_COMPACT_MODEL (default the paid default model): another model keeps its own.
+  # The arm is logged only when the call is about to run (ctx_pend becomes ctx_arm after the usage-limit check).
+  ctx_arm=""; local ctx_pend="" ctx_tok; ctx_tok="$(pick OPENCODE_CTX_COMPACT)"
+  if [ "$key" != opencode-free ] && [[ "$ctx_tok" =~ ^[0-9]+$ ]] && [ "$ctx_tok" -ge 50000 ] && [ "$model" = "${OPENCODE_CTX_COMPACT_MODEL:-opencode-go/deepseek-v4.1-flash}" ]; then
     local cab="${OPENCODE_CTX_COMPACT_AB_PERCENT:-100}" cres="${OPENCODE_CTX_COMPACT_RESERVED:-20000}"
     case "$cab" in ''|*[!0-9]*) echo "agent-run.sh: OPENCODE_CTX_COMPACT_AB_PERCENT='$cab' is not a number: the context ceiling is off (0)" | tee -a "$log"; cab=0 ;; esac
     [[ "$cres" =~ ^[0-9]+$ ]] || cres=20000
     if [ "$((16#$(printf '%s' "${FACTORY_RUN_UID:-${HOSTNAME:-run}}:ctx" | sha256sum | cut -c1-8) % 100))" -lt "$cab" ]; then
-      ctx_arm="$ctx_tok"
+      ctx_pend="$ctx_tok"
       free_env+=("OPENCODE_CONFIG_CONTENT=$(jq -cn --arg p "${model%%/*}" --arg m "${model#*/}" --argjson i "$((ctx_tok + cres))" --argjson r "$cres" \
         '{compaction: {reserved: $r}, provider: {($p): {models: {($m): {limit: {context: 1048576, input: $i, output: 65536}}}}}}')")
-    else ctx_arm=off; fi
+    else ctx_pend=off; fi
   fi
   # Usage limit used up (another task saw it): do not call OpenCode before the reset
   until_ts="$(llm_block_until "$block_key")"; now_ts="$(date +%s)"
@@ -810,6 +811,7 @@ run_opencode() { # $1: note for the header
   fi
   llm_slot_acquire "$key" "$log"
   if out_of_time; then llm_slot_release; return; fi
+  ctx_arm="$ctx_pend"
   oc_start_ms=$(( $(date +%s) * 1000 ))
   deadline=$(( $(date +%s) + $(run_seconds) ))
   # The free model may be slow rather than silent: cap its time when Claude can take over
