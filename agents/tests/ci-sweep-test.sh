@@ -458,6 +458,9 @@ gh() { case "$*" in *"-X POST"*|*"-X PATCH"*) echo "$*" > "$si/write" ;; *"--pag
 stall_issue 2>/dev/null; [ ! -e "$si/write" ] && ok "stall issue: a failed lookup creates no second issue" || bad "stall issue lookup failure: $(cat "$si/write")"
 gh() { case "$*" in *"-X POST"*|*"-X PATCH"*) echo "$*" > "$si/write" ;; esac; }
 DRY_RUN=true stall_issue 2>/dev/null; [ ! -e "$si/write" ] && ok "stall issue: DRY_RUN=true writes nothing" || bad "stall issue dry run: $(cat "$si/write")"
+# a failed read of the issue body is not a changed list: no rewrite
+rm -f "$si/write"; gh() { case "$*" in *"--jq .body"*) return 1 ;; *"-X POST"*|*"-X PATCH"*) echo "$*" > "$si/write" ;; *"--paginate"*) echo 5 ;; esac; }
+stall_issue 2>/dev/null; [ ! -e "$si/write" ] && ok "stall issue: a failed body read does not rewrite the issue" || bad "stall issue body read: $(cat "$si/write")"
 unset -f gh; rm -rf "$si"
 
 [ "$fail" = 0 ] && echo "all ok" || { echo "FAILED"; exit 1; }

@@ -416,7 +416,7 @@ stall_tick() {
 # stall_issue: the open stalls as one open issue in STALL_ISSUE_REPO (public repository: only a repository index, a number, the state and the time, no titles or text);
 # rewritten only when the list changed. A failed write is logged, never fatal.
 stall_issue() {
-  local list body sum num title="Factory stalls" repos="$SWEEP_REPOS"
+  local list body sum num cur title="Factory stalls" repos="$SWEEP_REPOS"
   [ -n "$STALL_ISSUE_REPO" ] && [ "$STALL_DETECT" != off ] || return 0
   [ "${DRY_RUN:-false}" = true ] && { log "DRY_RUN: stall issue not written"; return 0; }
   list="$(jq -rs --arg repos "$repos" '($repos | split(" ")) as $r | map(. as $l | "| repo\(($r | index($l.repo)) // -1 | . + 1) | #\($l.n) | \($l.state) | \($l.since) |") | .[]' "$STALL_OUT" 2>/dev/null)" || return 0
@@ -432,7 +432,8 @@ stall_issue() {
     gh_to api -X POST "repos/${STALL_ISSUE_REPO}/issues" -f title="$title" -f body="$body" >/dev/null 2>&1 || log "stall issue: could not create in ${STALL_ISSUE_REPO}" >&2
     return 0
   fi
-  gh_to api "repos/${STALL_ISSUE_REPO}/issues/${num}" --jq .body 2>/dev/null | grep -q "factory:stalls ${sum} " && return 0
+  cur="$(gh_to api "repos/${STALL_ISSUE_REPO}/issues/${num}" --jq .body 2>/dev/null)" || { log "stall issue: cannot read #${num} in ${STALL_ISSUE_REPO}" >&2; return 0; }
+  grep -q "factory:stalls ${sum} " <<<"$cur" && return 0
   gh_to api -X PATCH "repos/${STALL_ISSUE_REPO}/issues/${num}" -f body="$body" >/dev/null 2>&1 || log "stall issue: could not update #${num} in ${STALL_ISSUE_REPO}" >&2
 }
 
