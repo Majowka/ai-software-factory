@@ -125,4 +125,22 @@ rc=0; PATH="$w/bin:$PATH" POSTS="$w/posts" CI_CONFIG_DIR="$w/cfg" empty_fix_reru
 # empty_fix_refresh alone (used after a re-run was already made)
 : > "$w/posts"
 PATH="$w/bin:$PATH" POSTS="$w/posts" CI_CONFIG_DIR="$w/cfg" empty_fix_refresh o/r abc 77 2>/dev/null && grep -q 'pulls/77/update-branch' "$w/posts" && ok "empty_fix_refresh updates a stale branch without a re-run" || fail "refresh alone: $(cat "$w/posts")"
+# a re-run finishes after the base moved but reuses the merge commit of the first run (mm#9081): the first run's creation time decides
+cat > "$w/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *"-X PUT"*update-branch*) echo "$*" >> "$POSTS" ;;
+  *commits/abc/pulls*) echo '[{"number":77,"state":"open","head":{"sha":"abc","repo":{"full_name":"o/r"}},"base":{"ref":"develop"}}]' ;;
+  *"actions/runs?head_sha="*) [ -z "${RUN_JSON:-}" ] || echo "$RUN_JSON" ;;
+  *check-runs*) echo '{"name":"CI","conclusion":"failure","completed_at":"2026-12-21T10:00:00Z","app":{"slug":"github-actions"},"details_url":"https://github.com/o/r/actions/runs/1/job/1"}' ;;
+  *commits/develop*) echo 2026-12-21T09:30:00Z ;;
+esac
+STUB
+: > "$w/posts"
+PATH="$w/bin:$PATH" POSTS="$w/posts" RUN_JSON='{"workflow_runs":[{"conclusion":"failure","created_at":"2026-12-21T09:40:00Z"},{"conclusion":"failure","created_at":"2026-12-21T09:00:00Z"}]}' CI_CONFIG_DIR="$w/cfg" empty_fix_refresh o/r abc 77 2>/dev/null && grep -q 'pulls/77/update-branch' "$w/posts" && ok "re-run finished late, first run predates the base: branch updated" || fail "first-run time: $(cat "$w/posts")"
+: > "$w/posts"
+PATH="$w/bin:$PATH" POSTS="$w/posts" RUN_JSON= CI_CONFIG_DIR="$w/cfg" empty_fix_refresh o/r abc 77 2>/dev/null && fail "unknown first run must not update: $(cat "$w/posts")" || ok "first run time unknown, late failure: not updated"
+# the first failed run (10:00) is NEWER than the base (09:30): the merge commit already contains it, no update although the check ended later
+: > "$w/posts"
+PATH="$w/bin:$PATH" POSTS="$w/posts" RUN_JSON='{"workflow_runs":[{"conclusion":"failure","created_at":"2026-12-21T10:00:00Z"}]}' CI_CONFIG_DIR="$w/cfg" empty_fix_refresh o/r abc 77 2>/dev/null && fail "base older than the first run must not update: $(cat "$w/posts")" || ok "base older than the first failed run: not updated"
 echo "all empty-fix tests passed"
