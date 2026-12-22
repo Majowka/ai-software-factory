@@ -40,7 +40,7 @@ resume_retry_after() {
 # A used-up usage limit (class quota) is a wait, not a failure of the run: these resumes are counted apart (label
 # ai-factory/resume-quota, at most RUN_RESUME_QUOTA_MAX per request) and use up neither RUN_RESUME_MAX nor the task's resume budget.
 # attempt is the number of the resume over all classes; max is the highest attempt the class of this failure still allows.
-# Settings: RUN_RESUME_QUOTA_MAX (10), RUN_RESUME_MAX, RUN_RESUME_BACKOFF, RUN_RESUME_PIPELINES, RUN_RESUME_MAX_WAIT.
+# Settings: RUN_RESUME_QUOTA_MAX (10), RUN_RESUME_MAX, RUN_RESUME_BACKOFF, RUN_RESUME_PODSTART_WAIT (30 s, class pod-start only), RUN_RESUME_PIPELINES, RUN_RESUME_MAX_WAIT.
 # resume_plan <class> <attempt> <pipeline> [retry-after s] [quota resumes so far] [instant 0|1] [instant resumes so far]:
 # instant=1 is a run that was itself a resume, ended on a used-up limit within RUN_RESUME_INSTANT_SECONDS (no engine could take
 # it). Such a failure is a wait, not an attempt: the plan carries instant: true, resume.sh does not raise ai-factory/resume-quota
