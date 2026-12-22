@@ -1,9 +1,11 @@
-# run_cancelled TASKRUNS_JSON: 0 when a TaskRun of the run ended TaskRunCancelled, i.e. the run was cancelled on purpose (dispatcher: superseded by a
+# run_cancelled TASKRUNS_JSON: 0 when a TaskRun of the run ended TaskRunCancelled because its PipelineRun "has been cancelled" (message of Tekton;
+# a PipelineRun that timed out also cancels its TaskRuns, with "has timed out": that stays a failure), i.e. the run was cancelled on purpose (dispatcher: superseded by a
 # newer review, or a ci-fix / @ai fix takes precedence). Tekton then ends the PipelineRun Failed and the finally report-failure would post
 # "The agent run failed" and resume it (mm#9139, 2026-12-22: the resume of a review was preempted by ci-fix and reported as failed).
 run_cancelled() {
   jq -e '[.items[]? | select(.metadata.labels["tekton.dev/pipelineTask"] != "report-failure")
-    | .status.conditions[]? | select(.type == "Succeeded" and .status == "False" and (.reason // "") == "TaskRunCancelled")] | length > 0' "$1" >/dev/null 2>&1
+    | .status.conditions[]? | select(.type == "Succeeded" and .status == "False" and (.reason // "") == "TaskRunCancelled"
+      and ((.message // "") | test("has been cancelled")))] | length > 0' "$1" >/dev/null 2>&1
 }
 
 resume_class() {

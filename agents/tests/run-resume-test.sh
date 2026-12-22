@@ -21,11 +21,13 @@ class() { resume_class "$w/tr.json" "$w/pods.json" "$w/out"; }
 expect() { local got; got="$(class)"; [ "$got" = "$1" ] || fail "$2: expected '$1', got '$got'"; ok "$2 -> ${1:-not transient}"; }
 
 # --- run_cancelled: a purposely cancelled run is not reported or resumed (mm#9139) ---
-{ ftr prepare TaskRunCancelled 'TaskRun "x" was cancelled'; } | items
+{ ftr prepare TaskRunCancelled 'TaskRun "x" was cancelled as the PipelineRun it belongs to has been cancelled.'; } | items
 run_cancelled "$w/tr.json" || fail "TaskRunCancelled must count as a cancelled run"
 { ftr review TaskRunTimeout 'TaskRun "x" failed to finish'; ftr prepare Failed 'boom'; } | items
 run_cancelled "$w/tr.json" && fail "a timeout or a failure is not a cancellation"
-{ ftr report-failure TaskRunCancelled 'x'; } | items
+{ ftr prepare TaskRunCancelled 'TaskRun "x" was cancelled as the PipelineRun it belongs to has timed out.'; } | items
+run_cancelled "$w/tr.json" && fail "a PipelineRun timeout (TaskRunCancelled, has timed out) is still a failure"
+{ ftr report-failure TaskRunCancelled 'was cancelled as the PipelineRun it belongs to has been cancelled.'; } | items
 run_cancelled "$w/tr.json" && fail "report-failure itself does not count"
 ok "run_cancelled"
 
