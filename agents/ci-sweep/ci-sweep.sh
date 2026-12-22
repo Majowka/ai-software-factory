@@ -176,8 +176,14 @@ rerun_pending_run() {
       fi
     fi
     ids="$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null \
-      | jq -r 'select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled"))) | .details_url' 2>/dev/null \
+      | jq -r 'select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure"))) | .details_url' 2>/dev/null \
       | grep -oE '/actions/runs/[0-9]+' | cut -d/ -f4 | sort -u)"
+    # Only real failures are re-run (a cancelled check may be on the ci-cancel-ok list, and a cancelled re-run is not seen by the sweep): nothing failed any more
+    # (re-run by hand and green, or only cancelled checks): a green PR is left alone, cancelled-only is a person's
+    if [ -z "$ids" ]; then
+      gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null \
+        | jq -e 'select(.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled", "action_required"))' >/dev/null 2>&1 || return 0
+    fi
     for id in $ids; do
       if [ "$DRY_RUN" = true ]; then ok=1; continue; fi
       gh api -X POST "repos/${repo}/actions/runs/${id}/rerun-failed-jobs" >/dev/null 2>&1 && ok=1 || log "$repo#$n: run ${id} could not be re-run" >&2
@@ -220,7 +226,7 @@ sweep_repo() {
     # red state (a dependency PR with a running check, a CI that settled only as cancelled): the 2 h limit must fire in every case
     if pending_at="$(rerun_pending "$comments" "$sha")"; then
       done_=$(jq -r 'if (.check_runs | length) > 0 and ([.check_runs[] | select(.status != "completed")] | length) == 0 then 1 else 0 end' <<<"$checks")
-      failed_at="$(last_failed_at "$checks")"; [ -n "$failed_at" ] || failed_at="$(jq -r '[.check_runs[].completed_at // empty] | max // empty' <<<"$checks")"
+      failed_at="$(last_failed_at "$checks")"
       refresh=false; [ "${REFRESH_STALE:-true}" = true ] && case "$author" in "$SWEEP_BOT"|"renovate[bot]"|"dependabot[bot]") refresh=true ;; esac
       rerun_pending_run "$repo" "$n" "$sha" "$done_" "$pending_at" "$base" "$failed_at" "$refresh"; continue
     fi

@@ -108,6 +108,10 @@ grep -q "factory:ci-rerun-failed $S" "$swp/log" && grep -q "labels\[\]=ai:needs-
 grep -q "factory:ci-rerun-expired $S" "$swp/log" && grep -q "ai:needs-human" "$swp/log" && ok "pending re-run: CI not ended after 2 h asks a person" || bad "pending expired: $(cat "$swp/log")"
 : > "$swp/log"; DRY_RUN=true rerun_pending_run R 9079 $S 1 "$RECENT"
 ! grep -qE "POST|pr comment" "$swp/log" && ok "pending re-run: DRY_RUN writes nothing" || bad "dry run wrote: $(cat "$swp/log")"
+# nothing failed any more (re-run by hand and green): no comment, no label
+gh() { echo "$*" >> "$swp/log"; case "$*" in *check-runs*) echo '{"app":{"slug":"github-actions"},"status":"completed","conclusion":"success","details_url":"https://github.com/R/actions/runs/555/job/1"}';; esac; return 0; }
+: > "$swp/log"; rerun_pending_run R 9079 $S 1 "$RECENT"
+! grep -qE "pr comment|labels" "$swp/log" && ok "pending re-run: a green PR gets no comment and no label" || bad "pending green: $(cat "$swp/log")"
 # CI ended red only after the 2 h limit: a person is asked, no re-run
 : > "$swp/log"; rerun_pending_run R 9079 $S 1 "$(date -u -d '-3 hours' +%Y-%m-%dT%H:%M:%SZ)"
 grep -q "factory:ci-rerun-expired $S" "$swp/log" && ! grep -q "rerun-failed-jobs" "$swp/log" && ok "pending re-run: CI ended after 2 h asks a person, no re-run" || bad "pending late end: $(cat "$swp/log")"
