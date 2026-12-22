@@ -1596,6 +1596,10 @@ nh="$(jq -c '.head_sha = "1234567890abcdef"' <<<"$pj")"; ub=403
   && ok "conflict: a new base commit after a conflict run gives the second run, with the base kept in the annotation" || bad "conflict rerun: $r $(cat "$w/c.log")"
 : > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$nh" "abcdef0123456789 1 run base2" enforce 2>/dev/null)"
 [ "$r" = human ] && ! grep -q '^tt ' "$w/c.log" && ok "conflict: the same base commit again goes to a person" || bad "conflict same base: $r $(cat "$w/c.log")"
+gapi_get() { : > "$3"; : > "$4"; echo 502; }
+: > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$nh" "abcdef0123456789 1 run base1" enforce 2>/dev/null)"
+[ -z "$r" ] && ! grep -q '^tt \| human' "$w/c.log" && ok "conflict: an unreadable base tip gives no verdict (no run, no person), the next tick tries again" || bad "conflict base GET fails: $r $(cat "$w/c.log")"
+GB=base2; gapi_get() { jq -cn --arg s "$GB" '{object: {sha: $s}}' > "$3"; : > "$4"; echo 200; }
 : > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$nh" "abcdef0123456789 3 run base1" enforce 2>/dev/null)"
 [ "$r" = human ] && ! grep -q '^tt ' "$w/c.log" && ok "conflict: at most CONFLICT_RUNS_HARD (3) conflict runs per task" || bad "conflict hard cap: $r $(cat "$w/c.log")"
 : > "$w/c.log"; r="$(CONFLICT_RUNS_HARD=1 conflict_handle O/R#7 O/R#8 "$nh" "abcdef0123456789 1 run base1" enforce 2>/dev/null)"

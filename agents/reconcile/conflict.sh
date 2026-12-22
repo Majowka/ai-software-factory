@@ -117,7 +117,9 @@ conflict_handle() {
   local again=0 nowbase=""
   if [ "$runs" -ge "$CONFLICT_RUNS_MAX" ] && [ "$runs" -lt "$CONFLICT_RUNS_HARD" ] && [ "${cur%% *}" != "$sha" ] && [ -n "$lastbase" ]; then
     nowbase="$(conflict_base_sha "$repo" "$base")"
-    [ -n "$nowbase" ] && [ "$nowbase" != "$lastbase" ] && again=1
+    # The tip could not be read (an API error): not "the base did not move", no verdict for this head, next tick
+    [ -n "$nowbase" ] || { echo "conflict: the tip of ${base} could not be read for ${pr}, next tick" >&2; return 0; }
+    [ "$nowbase" != "$lastbase" ] && again=1
   fi
   if [ "$runs" -ge "$CONFLICT_RUNS_MAX" ] && [ "$again" = 0 ]; then
     echo "$(date -u +%FT%TZ) conflict: ${pr} conflicts again with ${base}: the task waits for a person" >&2
