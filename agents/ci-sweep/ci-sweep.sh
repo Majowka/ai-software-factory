@@ -418,11 +418,15 @@ stall_tick() {
 stall_issue() {
   local list body sum num title="Factory stalls" repos="$SWEEP_REPOS"
   [ -n "$STALL_ISSUE_REPO" ] && [ "$STALL_DETECT" != off ] || return 0
+  [ "${DRY_RUN:-false}" = true ] && { log "DRY_RUN: stall issue not written"; return 0; }
   list="$(jq -rs --arg repos "$repos" '($repos | split(" ")) as $r | map(. as $l | "| repo\(($r | index($l.repo)) // -1 | . + 1) | #\($l.n) | \($l.state) | \($l.since) |") | .[]' "$STALL_OUT" 2>/dev/null)" || return 0
   sum="$(printf '%s' "$list" | sha256sum | cut -c1-16)"
   body="$(printf '<!-- factory:stalls %s -->\nOpen stalls found by ci-sweep (observe mode). repoN is the position in SWEEP_REPOS. Numbers and state only.\n\n' "$sum")"
   if [ -n "$list" ]; then body="${body}$(printf '| repo | number | state | since |\n|---|---|---|---|\n%s\n' "$list")"; else body="${body}No open stalls."; fi
-  num="$(gh_to api --paginate "repos/${STALL_ISSUE_REPO}/issues?state=open&per_page=100" --jq ".[] | select(.title == \"${title}\" and (.pull_request | not)) | .number" 2>/dev/null | head -n1)"
+  # a failed lookup is not "no issue": skip the tick instead of creating a second issue
+  num="$(gh_to api --paginate "repos/${STALL_ISSUE_REPO}/issues?state=open&per_page=100" --jq ".[] | select(.title == \"${title}\" and (.pull_request | not)) | .number" 2>/dev/null)" \
+    || { log "stall issue: cannot list the issues of ${STALL_ISSUE_REPO}" >&2; return 0; }
+  num="$(printf '%s\n' "$num" | head -n1)"
   if [ -z "$num" ]; then
     [ -n "$list" ] || return 0
     gh_to api -X POST "repos/${STALL_ISSUE_REPO}/issues" -f title="$title" -f body="$body" >/dev/null 2>&1 || log "stall issue: could not create in ${STALL_ISSUE_REPO}" >&2

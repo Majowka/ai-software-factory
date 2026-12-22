@@ -452,6 +452,12 @@ sed -n 's/.*-f body=//p' "$si/write" > "$si/body"; rm -f "$si/write"; si_num=5; 
 : > "$STALL_OUT"; stall_issue
 grep -q "PATCH.*issues/5" "$si/write" && grep -q "No open stalls" "$si/write" && ok "stall issue: the list emptied: the issue says so" || bad "stall issue empty: $(cat "$si/write" 2>&1)"
 STALL_ISSUE_REPO=""; rm -f "$si/write" "$si/calls"; stall_issue; [ ! -e "$si/calls" ] && ok "stall issue: off when STALL_ISSUE_REPO is empty" || bad "stall issue off"
+# a failed lookup creates nothing; DRY_RUN=true writes nothing
+rm -f "$si/write"; : > "$STALL_OUT"; stall_emit red-unanswered Owner/private-repo 78 abc 2026-12-22T10:00:00Z "$(ep 2026-12-22T10:45:00Z)" d >/dev/null; STALL_ISSUE_REPO="Owner/public"
+gh() { case "$*" in *"-X POST"*|*"-X PATCH"*) echo "$*" > "$si/write" ;; *"--paginate"*) return 1 ;; esac; }
+stall_issue 2>/dev/null; [ ! -e "$si/write" ] && ok "stall issue: a failed lookup creates no second issue" || bad "stall issue lookup failure: $(cat "$si/write")"
+gh() { case "$*" in *"-X POST"*|*"-X PATCH"*) echo "$*" > "$si/write" ;; esac; }
+DRY_RUN=true stall_issue 2>/dev/null; [ ! -e "$si/write" ] && ok "stall issue: DRY_RUN=true writes nothing" || bad "stall issue dry run: $(cat "$si/write")"
 unset -f gh; rm -rf "$si"
 
 [ "$fail" = 0 ] && echo "all ok" || { echo "FAILED"; exit 1; }
