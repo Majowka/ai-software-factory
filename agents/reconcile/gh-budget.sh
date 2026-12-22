@@ -42,14 +42,20 @@ budget_note() {
   return 0
 }
 
-# budget_take N [hi]: takes N writes. 0 when they may go out now (after the 1 s gap between each of the N), 1 with the
+# budget_take N [hi|conflict]: takes N writes. conflict (PR conflict handling) may also go GH_CONFLICT_RESERVE (10) past the
+# budget, so cards and notes never hold a conflicting PR back (mesh-manager#8988 waited 22 min at 269/240); the per-minute cap still holds. 0 when they may go out now (after the 1 s gap between each of the N), 1 with the
 # reason in BUDGET_WHY. The state labels of the mirror (hi) may use the whole GH_WRITE_BUDGET; every other writer (cards,
 # reactions, comments, sweeps) leaves GH_LABEL_RESERVE of it (a fifth) to them, so a busy hour never holds ai:* labels
 # back. Every write is noted with its caller (second column), and a refusal for the hour names the callers (at most once
 # in 10 minutes). Parallel takes serialize on BUDGET_FILE.lock so prune/append cannot collide.
 budget_take() {
   local n="${1:-1}" prio="${2:-}" now hour minute rem last limit="$GH_WRITE_BUDGET" who lockfd i tmp
-  [ "$prio" = hi ] || limit=$(( GH_WRITE_BUDGET - ${GH_LABEL_RESERVE:-$(( GH_WRITE_BUDGET / 5 ))} ))
+  if [ "$prio" = conflict ]; then
+    # conflict handling (update-branch, conflict run) is rare and a PR waits on it: the whole budget plus a small reserve of its own
+    limit=$(( GH_WRITE_BUDGET + ${GH_CONFLICT_RESERVE:-10} ))
+  elif [ "$prio" != hi ]; then
+    limit=$(( GH_WRITE_BUDGET - ${GH_LABEL_RESERVE:-$(( GH_WRITE_BUDGET / 5 ))} ))
+  fi
   # (a reserve of the whole budget or more would stop every other writer: it keeps at least a tenth)
   [ "$limit" -ge $(( GH_WRITE_BUDGET / 10 )) ] || limit=$(( GH_WRITE_BUDGET / 10 ))
   now="$(date +%s)"; BUDGET_WHY=""
