@@ -14,7 +14,7 @@ resume_class() {
       elif any($failed[]; ($pods[.pod] // {}) | (.reason == "Evicted" or .reason == "Preempting" or (.disruption // "") != "" or (.gone // false) or (.deleted // false))) then "evicted"
       elif any($failed[]; .text | test("evict|low on resource|DiskPressure|NodeLost|NodeShutdown|node .*not ready|preempt|pods? \"[^\"]*\" not found"; "i")) then "evicted"
       elif any($failed[]; .text | test("ImagePull|pull image|ErrImage"; "i")) then "image-pull"
-      elif any($failed[]; .text | test("CreateContainerConfigError|CreateContainerError|RunContainerError|failed to sync (secret|configmap) cache|couldn.t find key|configmap \"[^\"]*\" not found|secret \"[^\"]*\" not found"; "i")) then "pod-start"
+      elif any($failed[]; .text | test("CreateContainerConfigError|CreateContainerError|RunContainerError|failed to sync (secret|configmap) cache|Failed to create pod due to config error|couldn.t find key|configmap \"[^\"]*\" not found|secret \"[^\"]*\" not found"; "i")) then "pod-start"
       elif any($failed[]; .k137) then "oom"
       else "" end' "$1" 2>/dev/null)"
   [ "$c" = none ] && return 0
@@ -40,7 +40,7 @@ resume_retry_after() {
 # A used-up usage limit (class quota) is a wait, not a failure of the run: these resumes are counted apart (label
 # ai-factory/resume-quota, at most RUN_RESUME_QUOTA_MAX per request) and use up neither RUN_RESUME_MAX nor the task's resume budget.
 # attempt is the number of the resume over all classes; max is the highest attempt the class of this failure still allows.
-# Settings: RUN_RESUME_QUOTA_MAX (10), RUN_RESUME_MAX, RUN_RESUME_BACKOFF, RUN_RESUME_PIPELINES, RUN_RESUME_MAX_WAIT.
+# Settings: RUN_RESUME_QUOTA_MAX (10), RUN_RESUME_MAX, RUN_RESUME_BACKOFF, RUN_RESUME_PODSTART_WAIT (30 s, class pod-start only), RUN_RESUME_PIPELINES, RUN_RESUME_MAX_WAIT.
 # resume_plan <class> <attempt> <pipeline> [retry-after s] [quota resumes so far] [instant 0|1] [instant resumes so far]:
 # instant=1 is a run that was itself a resume, ended on a used-up limit within RUN_RESUME_INSTANT_SECONDS (no engine could take
 # it). Such a failure is a wait, not an attempt: the plan carries instant: true, resume.sh does not raise ai-factory/resume-quota
@@ -80,6 +80,9 @@ resume_plan() {
   fi
   [ "$ra" -gt "$wait" ] && wait=$(( ra + 30 ))
   [ "$class" = oom ] && wait=0
+  # pod-start: nothing to wait for but the kubelet's own retry (it started the containers seconds after Tekton had marked the TaskRun
+  # failed: mm#9005 and gitops#799, 2026-12-22, failed to sync secret cache), so the resume starts after RUN_RESUME_PODSTART_WAIT, not 5 min
+  if [ "$class" = pod-start ] && [ "$ra" -eq 0 ]; then wait="${RUN_RESUME_PODSTART_WAIT:-30}"; fi
   jq -cn --arg c "$class" --argjson n "$((n + 1))" --argjson m "$max" --argjson w "$wait" \
     '{class: $c, attempt: $n, max: $m, wait_s: $w, after: ((now + $w) | floor | todate)}' \
     | jq -c --argjson i "$instant" 'if $i then . + {instant: true} else . end'

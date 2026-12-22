@@ -190,9 +190,9 @@ spec:
           logs="Pipeline run \`${PIPELINERUN}\` in namespace \`${PIPELINERUN_NAMESPACE}\`. Logs: the status comment on this issue links the pod logs in Grafana when the factory has a logs URL configured (kept longer than the run); while the run is kept: \`tkn pipelinerun logs ${PIPELINERUN} -n ${PIPELINERUN_NAMESPACE}\`"
         fi
         if [ "$(jq -r '.after // empty' <<<"$plan")" != "" ]; then
-          printf ':hourglass_flowing_sand: **The agent run failed, the factory will resume it by itself (resume %s of %s).** The cause looks transient: %s. Nothing was pushed; a new run starts from the beginning in about %s minutes.\n\n%s\n' \
+          printf ':hourglass_flowing_sand: **The agent run failed, the factory will resume it by itself (resume %s of %s).** The cause looks transient: %s. Nothing was pushed; a new run starts from the beginning in about %s.\n\n%s\n' \
             "$(jq -r '.attempt // 0' <<<"$plan")" "$(jq -r '.max // 0' <<<"$plan")" "$(resume_reason "$class")" \
-            "$(( $(jq -r '.wait_s // 0' <<<"$plan") / 60 ))" "$logs" > /tmp/failure.md
+            "$(resume_duration "$(jq -r '.wait_s // 0' <<<"$plan")")" "$logs" > /tmp/failure.md
         else
           printf ':x: **The agent run failed.** %s\n\n%s\n\n' "$WHAT" "$logs" > /tmp/failure.md
           summary="$(failed_summary /tmp/taskruns.json)"

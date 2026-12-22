@@ -49,6 +49,8 @@ expect evicted "pod gone"
 expect image-pull "image pull"
 { ftr load-factory-config CreateContainerConfigError 'secret "github-app" not found'; } | items
 expect pod-start "CreateContainerConfigError"
+{ ftr review CreateContainerConfigError 'Failed to create pod due to config error'; } | items
+expect pod-start "Tekton message: Failed to create pod due to config error"
 { ftr prepare Failed '"step-prepare" exited with code 128'; } | items
 echo 'network: git clone' > "$w/out/net-error"
 expect network "git clone / gh unreachable marker"
@@ -123,6 +125,13 @@ p="$(resume_plan evicted 0 pr-review-agent)"
 p="$(RUN_RESUME_MAX=0 resume_plan evicted 0 issue-agent)"; [ "$(jq -c .exhausted <<<"$p")" = true ] || fail "RUN_RESUME_MAX=0: $p"
 p="$(RUN_RESUME_MAX=3 RUN_RESUME_BACKOFF="60" resume_plan evicted 2 issue-agent)"
 [ "$(jq -c '[.attempt, .wait_s]' <<<"$p")" = '[3,60]' ] || fail "short backoff list: $p"
+p="$(resume_plan pod-start 0 issue-comment-agent)"
+[ "$(jq -c '[.class, .attempt, .wait_s]' <<<"$p")" = '["pod-start",1,30]' ] || fail "pod-start resumes after 30 s, not the backoff: $p"
+p="$(RUN_RESUME_PODSTART_WAIT=10 resume_plan pod-start 1 issue-agent)"
+[ "$(jq -c '[.attempt, .wait_s]' <<<"$p")" = '[2,10]' ] || fail "RUN_RESUME_PODSTART_WAIT: $p"
+p="$(resume_plan pod-start 2 issue-agent)"; [ "$(jq -c .exhausted <<<"$p")" = true ] || fail "pod-start uses RUN_RESUME_MAX: $p"
+# observe runs (pr-review-agent, mode=observe) are not resumed and say nothing: report-failure is skipped by its when
+awk '/- name: report-failure/{f=1} f&&/notin/{n=1} f&&n&&/- observe/{print "ok"; exit}' "$(dirname "$0")/../../tekton/pipeline-pr-review-agent.yaml" | grep -q ok || fail "report-failure of pr-review-agent must be skipped in mode observe"
 ok "resume_plan: waits, limit, pipelines"
 p="$(resume_plan quota 2 issue-agent 1200 0)"
 [ "$(jq -c '[.attempt, .max, .exhausted]' <<<"$p")" = '[3,12,null]' ] || fail "quota after two failures of other classes: $p"
