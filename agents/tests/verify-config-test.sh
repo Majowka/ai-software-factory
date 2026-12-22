@@ -211,7 +211,10 @@ check "uncollected review: the step does not wait for it" '[ "$dt" -lt 15 ]'
 sleep 1
 check "uncollected review: its child process is gone" '! pgrep -f "sleep 23" >/dev/null'
 setup enforce
-FC="$(bundle '{"verify": {"command": "false", "max_fix_attempts": 1}}')"
+# The build is red at once, and a review that is still starting when the build ends is stopped as uncollected (it has not
+# recorded its call yet): the build waits until the review of its tree has started (reviews = fixes + 1), so the count is not a race
+wait_review="for i in \$(seq 100); do [ \"\$(grep -c '^review' $w/agent-calls)\" -gt \"\$(grep -c '^fix' $w/agent-calls)\" ] && break; sleep 0.1; done; false"
+FC="$(bundle "$(jq -cn --arg c "$wait_review" '{verify: {command: $c, max_fix_attempts: 1}}')")"
 run_verify
 check "red build, review without remarks: the fixed tree is reviewed again (2 reviews, 1 fix)" '[ "$(grep -c "^review" "$w/agent-calls")" = 2 ] && [ "$(grep -c "^fix" "$w/agent-calls")" = 1 ]'
 check "red build, review without remarks: the fix prompt has no review section" '! grep -q "The review:" "$w/last-prompt-fix"'
