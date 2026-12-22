@@ -472,6 +472,8 @@ STALL_COMPLETE=true; rm -f "$si/write"; stall_issue 2>/dev/null; [ -e "$si/write
 # a failed per-PR / PipelineRun read marks the scan incomplete
 sd2="$(mktemp -d)"; echo tok > "$sd2/token"; ( SA_DIR="$sd2"; STALL_RUN_STATES=on; STALL_COMPLETE=true; curl_bearer() { echo 500; }; gh() { return 1; }; stall_runs R '[]' "$(date +%s)" >/dev/null 2>&1; [ "$STALL_COMPLETE" = false ] ) && ok "stall: a failed PipelineRun read marks the scan incomplete" || bad "stall incomplete flag"
 rm -rf "$sd2"
+gh() { case "$*" in *"/reviews"*) return 1 ;; esac; }
+STALL_COMPLETE=true; stall_pr R "$fpr" "$green" '[]' "$(ep 2026-12-22T10:35:00Z)" >/dev/null 2>&1; [ "$STALL_COMPLETE" = false ] && ok "stall: a failed reviews read marks the scan incomplete" || bad "stall reviews flag"
 unset -f gh; rm -rf "$si"
 
 [ "$fail" = 0 ] && echo "all ok" || { echo "FAILED"; exit 1; }
