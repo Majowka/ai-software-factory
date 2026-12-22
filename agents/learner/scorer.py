@@ -10,7 +10,7 @@ S3 (DRY_RUN=false): one object per run, scores/<yyyy>/<mm>/<dd>/<uid>.json in th
 the done-list and the daily cap of judge calls. A line `factory.score {...}` (no `note`) goes to stdout, which Alloy ships to Loki with the pod logs.
 
 Environment: RUN_LOG_URL, RUN_LOG_ACCESS_KEY_ID, RUN_LOG_SECRET_ACCESS_KEY, RUN_LOG_REGION (auto) (read-only key), WINDOW_HOURS (36),
-MIN_AGE_MIN (45), MAX_PER_TICK (20) (the daily cap of calls, 150, needs the score objects of S3 to be counted and comes with S3), DRY_RUN (default true; false is refused until S3), JUDGE_MODEL (claude-haiku-5-5),
+MIN_AGE_MIN (45), MAX_PER_TICK (20) (the daily cap of calls, MAX_CALLS_DAY below, needs the score objects of S3 to be counted and comes with S3), DRY_RUN (default true; false is refused until S3), JUDGE_MODEL (claude-haiku-5-5),
 JUDGE_TIMEOUT (120), MAX_CALLS_DAY (300 since 2026-12-22, the code default stays 150), SCORES_URL / SCORES_ACCESS_KEY_ID / SCORES_SECRET_ACCESS_KEY (the own bucket factory-scores, the only
 place with write access; needed for DRY_RUN=false), CLAUDE_CODE_OAUTH_TOKEN, JUDGE_ENGINES (opencode-free,claude: the free model first, Claude Haiku when it fails or refuses), FREE_MODEL
 (opencode/deepseek-v4.1-flash-free), FREE_MAX_PER_TICK (4: the free quota is shared with implement/fix, so the scorer takes little of it), FREE_TIMEOUT (90).
