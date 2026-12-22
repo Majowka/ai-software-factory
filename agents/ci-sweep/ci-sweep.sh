@@ -131,6 +131,13 @@ last_failed_at() {
   jq -r '[.check_runs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure") | .completed_at // empty] | if length == 0 then empty else max end' <<<"$1"
 }
 
+# first_failed_run_created REPO SHA: created_at of the OLDEST failed GitHub Actions run of the commit (attempt 1: its merge ref was built then). A re-run of failed
+# jobs reuses that merge commit but finishes much later, so the check's completed_at alone hides that the base moved in between (mm#9081 2026-12-22: run 02:51,
+# re-run failed 04:05, develop fixed 03:57, the branch was never updated and the factory gave up). Empty when unknown.
+first_failed_run_created() {
+  gh api --paginate "repos/$1/actions/runs?head_sha=$2&per_page=100" 2>/dev/null | jq -rs '[.[].workflow_runs[]? | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure") | .created_at] | if length == 0 then empty else min end' 2>/dev/null
+}
+
 # refresh_stale_branch REPO N SHA BASE FAILED: the base branch moved after the failed check of SHA completed (FAILED = ISO time, see last_failed_at), so the red may
 # be caused by the base (mm 2026-12-21: develop failed type-check, 9 PRs red; a re-run reuses the old merge commit and stays red).
 # The branch is merged with the base through GitHub (update-branch, expected_head_sha = SHA); new CI starts on the new commit, no fix run is queued.
@@ -213,7 +220,7 @@ ${body}"
 }
 
 sweep_repo() {
-  local repo="$1" pending_at min_age spoke_marker followup red_all run_name marker prs pr n sha branch base checks red failed_at author refresh comments tpl run started=0 now age
+  local repo="$1" pending_at min_age spoke_marker followup red_all run_name marker prs pr n sha branch base checks red failed_at created_at author refresh comments tpl run started=0 now age
   prs="$(gh api --paginate "repos/${repo}/pulls?state=open&per_page=100" 2>/dev/null | filter_prs "$repo")" \
     || { log "$repo: cannot list pull requests" >&2; return 1; }
   now="$(date +%s)"
@@ -247,6 +254,7 @@ sweep_repo() {
     run_name="pr-ci-fix-$sha"; marker="factory:ci-sweep"; [ "$followup" = 1 ] && { run_name="pr-ci-fix-${sha}-r2"; marker="factory:ci-sweep-rerun"; }
     log "$repo#$n ($branch): red since $red ($((age / 60)) min), the factory has not answered$([ "$followup" = 1 ] && echo " (follow-up: red again after the re-run)")"
     failed_at="$(last_failed_at "$checks")"; [ -n "$failed_at" ] || failed_at="$red"
+    created_at="$(first_failed_run_created "$repo" "$sha")"; [ -z "$created_at" ] || [[ "$created_at" > "$failed_at" ]] || failed_at="$created_at"
     # the branch is written only for the bots the sweep serves (Tekton enforced the same boundary for the fix run): a person's branch named renovate/* is not touched
     refresh=false; [ "${REFRESH_STALE:-true}" = true ] && case "$author" in "$SWEEP_BOT"|"renovate[bot]"|"dependabot[bot]") refresh=true ;; esac
     if [ "$DRY_RUN" = true ]; then

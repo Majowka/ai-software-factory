@@ -265,6 +265,21 @@ gs() { jq -n --arg s "$(jq -c --argjson g "$1" '. + {gates: $g}' <<<"$summary")"
     status: {conditions: [{status: "True", reason: "Succeeded"}], results: [{name: "summary", type: "string", value: $s}]}}]}' > "$w/gs.json"; run_log_entry "$w/run.json" "$w/gs.json" | jq -c '.gates'; }
 [ "$(gs '[["guards","p",41],["go","f",120],["BAD NAME","p",1],["x","z",1],["y","p","1"]]')" = '[["guards","p",41],["go","f",120]]' ] || fail "gates: $(gs '[["guards","p",41],["go","f",120],["BAD NAME","p",1],["x","z",1],["y","p","1"]]')"
 [ "$(gs '[]')" = 'null' ] || fail "gates: an empty list stays out of the entry"
+
+# vt (time per verify stage, written by task-verify-build to verify-timing.tsv): a well-formed string passes, the rest is dropped
+vts() { jq -n --arg s "$(jq -c --arg v "$1" '. + {vt: $v}' <<<"$summary")" '{items: [{metadata: {name: "t3", labels: {"tekton.dev/pipelineTask": "record-run"}},
+    status: {conditions: [{status: "True", reason: "Succeeded"}], results: [{name: "summary", type: "string", value: $s}]}}]}' > "$w/vt.json"; run_log_entry "$w/run.json" "$w/vt.json" | jq -c '.vt'; }
+[ "$(vts 'su=12,rs=3,b=300,rw=40')" = '"su=12,rs=3,b=300,rw=40"' ] || fail "vt: $(vts 'su=12,rs=3,b=300,rw=40')"
+[ "$(vts 'BAD NAME=1')" = 'null' ] || fail "vt: a malformed string must be dropped"
+[ "$(vts '')" = 'null' ] || fail "vt: empty stays out of the entry"
+# record-run: the file of verify-build becomes the string (bad rows skipped, none = empty)
+printf 'su\t12\nb\t300\nBAD ROW\t1\nrw\tx\nb\t45\n' > "$w/verify-timing.tsv"
+vt_of() { local out="$w"; eval "$(grep -E '^        vt=""; if' "$repo_root/tekton/task-record-run.yaml" | sed 's/^        //')"; printf '%s' "$vt"; }
+[ "$(vt_of)" = 'su=12,b=300,b=45' ] || fail "vt_of: $(vt_of)"
+# over 150 chars: stops between pairs, never inside one
+for i in $(seq 1 30); do printf 'b\t%s\n' "$((1000+i))"; done > "$w/verify-timing.tsv"
+v="$(vt_of)"; [ "${#v}" -le 150 ] && [[ "$v" =~ ^(b=[0-9]+,)*b=[0-9]+$ ]] && [ "${v%%,*}" = 'b=1001' ] && [ "${v##*,}" = 'b=1021' ] || fail "vt_of cap: $v"
+rm -f "$w/verify-timing.tsv"; [ -z "$(vt_of)" ] || fail "vt_of without the file"
 echo "run-log gates OK"
 
 # record-run: gates from ci-gates.md (4 columns of the mesh-manager script, 3 columns of .factory/verify.sh)
@@ -355,3 +370,12 @@ import sys, yaml
 assert len(yaml.safe_load(open(sys.argv[1]))["spec"]["steps"]) <= 3
 PY
 echo "record-run step count OK"
+
+# record-run: verify failed on the self-review only (build green) names the gate "self-review"; a red build or a red gate keeps its own
+sr_gate() { # $1 = verify-reason text, $2 = starting gate
+  local gate="$2" out="$w/sr"; rm -rf "$out"; mkdir -p "$out"; [ -z "$1" ] || printf '%s\n' "$1" > "$out/verify-reason"
+  eval "$(sed -n '/^        # Verify failed on the self-review only/,/^        fi$/p' "$repo_root/tekton/task-record-run.yaml" | sed 's/^        //')"; printf '%s' "$gate"; }
+[ "$(sr_gate 'A self-review blocker is left after the fix rounds: x' '')" = self-review ] || fail "self-review gate name"
+[ "$(sr_gate 'Build red after 2 fix attempt(s): gate go failed' '')" = '' ] || fail "build red must not be named self-review"
+[ "$(sr_gate 'A self-review blocker is left after the fix rounds: x' backend)" = backend ] || fail "a red gate keeps its name"
+[ "$(sr_gate '' '')" = '' ] || fail "no verify-reason, no gate"
