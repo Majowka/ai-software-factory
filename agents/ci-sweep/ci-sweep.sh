@@ -338,7 +338,7 @@ stall_runs() {
       | {name: .metadata.name, n: (($p.issue // $p["pr-number"]) | tonumber), pending: (.spec.status == "PipelineRunPending"), done: .status.completionTime, created: .metadata.creationTimestamp,
          not_before: ((.metadata.annotations["ai-factory/not-before"] // "") | fromdateiso8601? // 0)}' /tmp/stall-runs.json)" || return 0
     runs="${runs}${page}"$'\n'
-    cont="$(jq -r '.metadata.continue // empty' /tmp/stall-runs.json)"; [ -n "$cont" ] || break
+    cont="$(jq -r '.metadata.continue // empty | @uri' /tmp/stall-runs.json)"; [ -n "$cont" ] || break
   done
   runs="$(jq -cs '.' <<<"$runs")" || return 0
   # a resume (or any run) whose not-before has passed and that still waits (the dispatcher starts it as soon as it is due; llm-block waits are in the detail of the heartbeat)
@@ -347,7 +347,7 @@ stall_runs() {
     stall_emit pending-past-not-before "$repo" "$n" "" "$(date -u -d "@$nb" +%Y-%m-%dT%H:%M:%SZ)" "$now" "run still Pending $(( (now - nb) / 60 )) min after its ai-factory/not-before (created ${created})"
   done < <(jq -r --argjson now "$now" --argjson g "$grace" '.[] | select(.pending and (.done | not) and .not_before > 0 and ($now - .not_before) > $g) | [.n, .not_before, .created] | @tsv' <<<"$runs")
   # ai:working with no unfinished run for the item (or, for an issue, for its factory pull request issue-<n>-*)
-  items="$(gh api --paginate "repos/${repo}/issues?labels=ai:working&state=open&per_page=100" 2>/dev/null | jq -cs '[.[][] | {n: .number, updated: .updated_at, pr: (.pull_request != null)}]')" || return 0
+  items="$(gh api --paginate "repos/${repo}/issues?labels=ai:working&state=open&per_page=100" 2>/dev/null | jq -cs '[.[][] | select(any(.labels[]?; .name == "ai:needs-human") | not) | {n: .number, updated: .updated_at, pr: (.pull_request != null)}]')" || return 0
   while IFS= read -r item; do
     [ -n "$item" ] || continue
     n="$(jq -r .n <<<"$item")"; since="$(jq -r .updated <<<"$item")"
