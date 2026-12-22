@@ -664,6 +664,7 @@ free_block_until() {
   fi
   local ra="${3:-0}" end
   [[ "$ra" =~ ^[0-9]+$ ]] || ra=0
+  ra=$((10#$ra))
   end=$(( now + base * (1 << step) ))
   if [ "$ra" -ge 60 ] && [ "$ra" -le 604800 ] && [ $(( now + ra + 30 )) -gt "$end" ]; then end=$(( now + ra + 30 )); fi
   echo $(( ((end + 15) / 16) * 16 + 12 + step ))

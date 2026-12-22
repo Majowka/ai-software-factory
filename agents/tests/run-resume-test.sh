@@ -241,8 +241,9 @@ bq="$(free_block_until "$b3" $(( b3 + 8000 )))"; [ $(( bq - b3 - 8000 )) -le 363
 ok "free_block_until: backoff 1 h -> 2 h -> 4 h -> 8 h on failed probes, reset after a quiet spell"
 # a reset the provider names lengthens the block (never shortens it); an absurd one (> 24 h, < 60 s) is ignored
 br="$(free_block_until 0 $n 18000)"; [ $(( br - n )) -ge 18030 ] && [ $(( br - n )) -le 18075 ] && [ $(( br % 16 )) = 12 ] || fail "free block with a named reset of 5 h: $((br - n))"
-bs="$(free_block_until 0 $n 600)"; [ $(( bs - n )) -le 3630 ] || fail "a named reset shorter than the step does not shorten it: $((bs - n))"
-bz="$(free_block_until 0 $n 900000)"; [ $(( bz - n )) -le 3630 ] || fail "a reset over 7 days is ignored: $((bz - n))"
+bs="$(free_block_until 0 $n 600)"; [ $(( bs - n )) -ge 3600 ] && [ $(( bs - n )) -le 3630 ] || fail "a named reset shorter than the step does not shorten it: $((bs - n))"
+bz="$(free_block_until 0 $n 900000)"; [ $(( bz - n )) -ge 3600 ] && [ $(( bz - n )) -le 3630 ] || fail "a reset over 7 days is ignored: $((bz - n))"
+bo="$(free_block_until 0 $n 018000)"; [ -n "$bo" ] && [ $(( bo - n )) -ge 18000 ] || fail "a zero-prefixed reset is read as decimal: ${bo:-empty}"
 bw="$(free_block_until 0 $n 176400)"; [ $(( bw - n )) -ge 176430 ] && [ $(( bw - n )) -le 176460 ] || fail "a reset of 2 days 1 h (a weekly window) lengthens the block: $((bw - n))"
 ok "free_block_until: a reset named by the provider lengthens the block, weekly resets count, absurd values are ignored"
 sed -n '/^provider_refusal_text() {/,/^}/p' "$w/agent-run.sh" > "$w/prt.sh"; source "$w/prt.sh"
