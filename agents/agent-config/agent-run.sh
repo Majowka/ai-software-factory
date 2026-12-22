@@ -650,7 +650,7 @@ reset_seconds() {
 # AGENT_RATE_QUIET_SECONDS (180) writes `rate-limit <Retry-After seconds>` (0 when unknown).
 # provider_refusal_text LINE: the engine's log line of a refusal, secrets removed (tokens, keys, bearer headers), at most 1500 characters
 provider_refusal_text() {
-  printf '%s' "$1" | tr '\n\r' '  ' | sed -E 's/(sk-|ghp_|gho_|ghs_|github_pat_|xox[a-z]-|AIza)[A-Za-z0-9._~+\/=-]+/\1[redacted]/g; s/(bearer|authorization|token|api[-_]?key|key|secret|password)(["'"'"']?[ =:]+["'"'"']?)[A-Za-z0-9._~+\/=-]{12,}/\1\2[redacted]/Ig' | cut -c1-1500
+  printf '%s' "$1" | tr '\n\r' '  ' | sed -E 's/(sk-|ghp_|gho_|ghs_|github_pat_|xox[a-z]-|AIza)[A-Za-z0-9._~+\/=-]+/\1[redacted]/g; s/(basic|bearer)[ ]+[A-Za-z0-9._~+\/=-]+/\1 [redacted]/Ig; s/(authorization|token|api[-_]?key|key|secret|password|passwd)(["'"'"']?[ =:]+["'"'"']?)(basic |bearer )?[^ "'"'"',;&]+/\1\2[redacted]/Ig' | cut -c1-1500
 }
 # free_block_until PREV_UNTIL NOW [RETRY_AFTER]: the end of a new block of an OpenCode Free egress IP that was just refused. PREV_UNTIL is the end of the IP's
 # previous block (0: none). A refusal within FREE_BACKOFF_WINDOW (7200 s) after it is a failed probe: the block doubles (FREE_BLOCK_SECONDS 3600 x 2^step,
@@ -859,8 +859,8 @@ run_opencode() { # $1: note for the header
   # Used-up usage limit: no task calls OpenCode until the reset; when the reset is unknown, one task tries again
   # after LLM_QUOTA_PROBE_SECONDS (an hour)
   if [ "$transient" = quota ]; then
-    # Free usage limits are per measured egress IP, so only that IP's Lease is closed. Keep the agreed one-hour cooldown
-    # even when the provider's error includes a longer reset time; the next PipelineRun is assigned another available IP.
+    # Free usage limits are per measured egress IP, so only that IP's Lease is closed; the next PipelineRun is assigned another available IP.
+    # The default cooldown is an hour; for opencode-free a reset the provider names (up to 7 days) lengthens it below, never shortens it.
     probe="${LLM_QUOTA_PROBE_SECONDS:-3600}"
     if [ "$key" = opencode-free ]; then
       # Backoff (2026-12-21: free refused every call within 10-24 s for 9+ hours; each hourly probe of each IP cost a step its time and a fallback):

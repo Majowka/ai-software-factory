@@ -252,6 +252,8 @@ grep -q "resets in 5h" <<<"$t" && ! grep -q "abcdefghijklmnopqrstuvwx" <<<"$t" &
 t2="$(provider_refusal_text 'OPENCODE_API_KEY=abcdefghijklmnopqrstuvwxyz TOKEN=zyxwvutsrqponmlkjihgfedcba {"api_key":"qwertyuiopasdfghjkl123"} BEARER mnbvcxzlkjhgfdsapoiuy limit reached')"
 for secret in abcdefghijklmnopqrstuvwxyz zyxwvutsrqponmlkjihgfedcba qwertyuiopasdfghjkl123 mnbvcxzlkjhgfdsapoiuy; do ! grep -q "$secret" <<<"$t2" || fail "refusal text keeps a secret ($secret): $t2"; done
 grep -q "limit reached" <<<"$t2" || fail "refusal text lost the message: $t2"
+t3="$(provider_refusal_text 'Authorization: Basic dXNlcjpwYXNzd29yZA== Bearer abcdefghijk password=hunter2 limit resets in 2 days')"
+[[ "$t3" != *dXNlcjpw* && "$t3" != *abcdefghijk* && "$t3" != *hunter2* && "$t3" == *"resets in 2 days"* ]] || fail "short or Basic credentials not redacted: $t3"
 [ "$(provider_refusal_text "$(head -c 4000 /dev/zero | tr '\0' x)" | wc -c)" -le 1501 ] || fail "refusal text length"
 ok "provider_refusal_text: the provider's words kept, secrets removed, at most 1500 characters"
 t0=$(date +%s)
