@@ -355,3 +355,12 @@ import sys, yaml
 assert len(yaml.safe_load(open(sys.argv[1]))["spec"]["steps"]) <= 3
 PY
 echo "record-run step count OK"
+
+# record-run: verify failed on the self-review only (build green) names the gate "self-review"; a red build or a red gate keeps its own
+sr_gate() { # $1 = verify-reason text, $2 = starting gate
+  local gate="$2" out="$w/sr"; rm -rf "$out"; mkdir -p "$out"; [ -z "$1" ] || printf '%s\n' "$1" > "$out/verify-reason"
+  eval "$(sed -n '/^        # Verify failed on the self-review only/,/^        fi$/p' "$repo_root/tekton/task-record-run.yaml" | sed 's/^        //')"; printf '%s' "$gate"; }
+[ "$(sr_gate 'A self-review blocker is left after the fix rounds: x' '')" = self-review ] || fail "self-review gate name"
+[ "$(sr_gate 'Build red after 2 fix attempt(s): gate go failed' '')" = '' ] || fail "build red must not be named self-review"
+[ "$(sr_gate 'A self-review blocker is left after the fix rounds: x' backend)" = backend ] || fail "a red gate keeps its name"
+[ "$(sr_gate '' '')" = '' ] || fail "no verify-reason, no gate"
