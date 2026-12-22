@@ -97,7 +97,8 @@ if jq -e '(.findings | type == "array") and (.verdict | type == "string")
       jq --slurpfile d "$w/findings.dedup.json" '.findings = $d[0].keep' "$w/findings.json" > "$w/findings.json.new" && mv "$w/findings.json.new" "$w/findings.json"
       { printf '\n\n### Open threads that still apply\n\n'
         jq -r '.dup[] | "- Open thread \(.path):\(.line): still valid, \(.severity)"' "$w/findings.dedup.json"; } >> "$w/out/review.md"
-      echo "Open threads: $(jq '.dup | length' "$w/findings.dedup.json") remark(s) already covered by an open thread, cited instead of posted"
+      DUPN="$(jq '.dup | length' "$w/findings.dedup.json")"
+      echo "Open threads: ${DUPN} remark(s) already covered by an open thread, cited instead of posted"
     fi
   fi
   # A remark on a line outside the changed lines would only show in the review text, with no thread to resolve. Every remark becomes an
@@ -143,6 +144,12 @@ if [ "$VERDICT" = "approve" ] && [ -s "$w/open-threads.md.threads.json" ] \
 fi
 INLINE="$(jq '[.findings[] | select(.inline)] | length' "$w/findings.json")"
 echo "Findings: $(jq '.findings | length' "$w/findings.json") (blocker ${BLOCKERS}, major ${MAJORS}), ${INLINE} on diff lines, verdict ${VERDICT}"
+# A verdict "changes needed" with no remark at all (none listed, none cited from an open thread) has nothing to show inline: say so
+# in the review and keep auto-merge off, instead of a verdict without anything to fix
+NOREMARK=0
+if [ "$STRUCTURED" = 1 ] && [ "$VERDICT" = "request_changes" ] && [ "$(jq '.findings | length' "$w/findings.json")" -eq 0 ] && [ "${DUPN:-0}" -eq 0 ]; then
+  NOREMARK=1; echo "Verdict request_changes but no remark to show: the review says so, auto-merge stays off"
+fi
 # For the run log (record-run, field rv): the verdict and the number of blockers and majors only, no text of the review
 # REVIEW_RESULT_OUT: the publish step's Tekton result (the step's workspace is read-only and its work directory is its own pod's)
 [ -z "${REVIEW_RESULT_OUT:-}" ] || printf '%s %s %s' "$VERDICT" "$BLOCKERS" "$MAJORS" > "$REVIEW_RESULT_OUT" 2>/dev/null || true
@@ -259,6 +266,7 @@ if [ "$MODE" = auto ]; then
   # The verdict is "changes needed" with a verified major remark: auto-merge stays off. After the checks above, so a person's
   # pull request keeps its advice-only note and a gate failure keeps its own.
   if [ "$GATE" = merge ] && [ "$VERDICT" = "request_changes" ] && [ "$VMAJORS" -gt 0 ]; then GATE=hold; GATE_NOTE=majors; fi
+  if [ "$GATE" = merge ] && [ "$NOREMARK" = 1 ]; then GATE=hold; GATE_NOTE=noremark; fi
   echo "Independent review: ${BLOCKING} blocking remark(s) (${AUTO_REVIEW_BLOCKING}), gate ${GATE}"
   # Auto-merge stays off and no fix round is left: the task waits for a person (label ai:needs-human, Powód)
   if [ "$GATE" = hold ]; then
@@ -269,6 +277,7 @@ if [ "$MODE" = auto ]; then
       sameengine) reason="recenzja na tym samym silniku co kod" ;;
       human) reason="PR człowieka (tylko recenzja)" ;;
       majors) reason="uwagi do poprawy (verdict: zmiany potrzebne)" ;;
+      noremark) reason="werdykt „zmiany potrzebne” bez żadnej uwagi" ;;
       partial) reason="zmiana częściowa lub uwagi po self-review" ;;
       repo) reason="reguły repo (.factory/factory.yaml)" ;;
       gatefail) reason="bramka nie zdecydowała" ;;
@@ -284,6 +293,7 @@ gate_text() {
     hold) if [ "$GATE_NOTE" = gatefail ]; then printf '**Auto-merge:** off: the approve-gate could not decide the class of this pull request, so a person decides.\n\n'
           elif [ "$GATE_NOTE" = protected ]; then printf '**Auto-merge:** off: the pull request changes protected paths (class B), so a person decides. See the separate AI opinion comment.\n\n'
           elif [ "$GATE_NOTE" = majors ]; then printf '**Auto-merge:** off: the verdict is that changes are needed (%s verified major remark(s)). A person decides.\n\n' "$VMAJORS"
+          elif [ "$GATE_NOTE" = noremark ]; then printf '**Auto-merge:** off: the verdict is that changes are needed but the reviewer listed no remark to fix. A person decides; comment `@ai review` to run it again.\n\n'
           elif [ "$GATE_NOTE" = optin ]; then printf '**Auto-merge:** off: auto-merge is not enabled for this repository (the operator opts repositories in), so the review found no blocker but a person merges.\n\n'
           elif [ "$GATE_NOTE" = sameengine ]; then printf '**Auto-merge:** off: this review ran on the same engine that wrote the code (the other one had its usage limit used up), so it is not independent. A person decides.\n\n'
           elif [ "$GATE_NOTE" = partial ]; then printf '**Auto-merge:** off: this pull request is a partial change (or its build verification or self-review left remarks), so a person decides. This review found no blocking remark.\n\n'
@@ -366,7 +376,7 @@ fi
 
 # Body: the report without its Remarks section (they come from findings.json), then the remarks not on a diff line
 build_body() { # $1 event, $2 1 = inline comments are posted
-  local event="$1" inline="$2" effect
+  local event="$1" inline="$2" effect why
   case "$event" in
     REQUEST_CHANGES) effect="This review **requests changes**: it found remarks that should be fixed before merging (${BLOCKERS} blocker(s), ${MAJORS} major)." ;;
     APPROVE) effect="This review **approves** the pull request (enabled for this repository)." ;;
@@ -375,6 +385,7 @@ build_body() { # $1 event, $2 1 = inline comments are posted
          else why="GitHub did not accept a review requesting changes here (for example on a pull request of the factory itself)"; fi
          effect="**The verdict is that changes are needed** (${BLOCKERS} blocker(s), ${MAJORS} major remark(s)), but ${why}, so it is posted as a comment. The remarks stand and must be fixed before merging.$([ "$MODE" != auto ] || echo " Auto-merge is held by the factory.")"
        elif [ "$VERDICT" = "request_changes" ]; then effect="**The verdict is that changes are needed**, but no remark is verified as a blocker or major, so this is a comment; the remarks stand."
+         [ "$NOREMARK" != 1 ] || effect="**The verdict is that changes are needed, but the reviewer listed no remark to fix**, so there is nothing to show inline. Treat it as a comment and run \`@ai review\` again if it matters."
        else effect="This review neither approves nor blocks the pull request."
          [ -z "$NO_APPROVE_WHY" ] || effect="${effect} **Why no approval:** $(printf '%s' "$NO_APPROVE_WHY" | tr '\n' ' ' | sed 's/[<>`]//g')."; fi ;;
   esac
