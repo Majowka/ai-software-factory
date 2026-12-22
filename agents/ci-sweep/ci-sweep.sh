@@ -195,7 +195,8 @@ rerun_pending_run() {
     for id in $ids; do
       if [ "$DRY_RUN" = true ]; then ok=1; continue; fi
       # a run that already has a second attempt was re-run by the factory (partial re-run before the wait ended): one re-run per case
-      att="$(gh api "repos/${repo}/actions/runs/${id}" --jq '.run_attempt // 1' 2>/dev/null || echo 1)"
+      # an unreadable run is not re-run blind (it may already have its retry): counted as refused, so a person is asked
+      att="$(gh api "repos/${repo}/actions/runs/${id}" --jq '.run_attempt // 1' 2>/dev/null)" || { refused=1; log "$repo#$n: run ${id}: attempt unreadable, not re-run" >&2; continue; }
       [ "${att:-1}" -gt 1 ] 2>/dev/null && continue
       gh api -X POST "repos/${repo}/actions/runs/${id}/rerun-failed-jobs" >/dev/null 2>&1 && ok=1 || { refused=1; log "$repo#$n: run ${id} could not be re-run" >&2; }
     done

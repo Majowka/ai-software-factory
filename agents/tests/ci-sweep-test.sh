@@ -103,6 +103,11 @@ gh() { echo "$*" >> "$swp/log"; case "$*" in
 MARKER_RETRY_SLEEP=0
 rerun_pending_run R 9079 $S 1 "$RECENT"
 { ! grep -q "runs/555/rerun-failed-jobs" "$swp/log" && grep -q "runs/556/rerun-failed-jobs" "$swp/log" && grep -q "factory:ci-rerun $S" "$swp/log"; } && ok "pending re-run: a run with a second attempt is skipped, the rest re-run" || bad "attempt skip: $(cat "$swp/log")"
+gh() { echo "$*" >> "$swp/log"; case "$*" in
+  *check-runs*--jq*) echo '{"app":{"slug":"github-actions"},"status":"completed","conclusion":"failure","details_url":"https://github.com/R/actions/runs/555/job/1"}';;
+  *"actions/runs/555"*--jq*) return 1;; esac; return 0; }
+: > "$swp/log"; rerun_pending_run R 9079 $S 1 "$RECENT"
+{ ! grep -q "runs/555/rerun-failed-jobs" "$swp/log" && grep -q "ci-rerun-failed" "$swp/log" && grep -q "ai:needs-human" "$swp/log"; } && ok "pending re-run: an unreadable run attempt is not re-run blind, a person is asked" || bad "attempt unreadable: $(cat "$swp/log")"
 : > "$swp/log"
 gh() {
   echo "$*" >> "$swp/log"
