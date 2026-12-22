@@ -211,6 +211,9 @@ spec:
                 if (fair == 1 && NR == 1) p = -1
                 print p, NR, $0 }' | sort -n -k1,1 -k2,2 | cut -d' ' -f3-
             }
+            # fair_due / fair_count: the counter of the fair start (tests: agents/tests/order-plan-test.sh). fair_n = starts since the last fair one.
+            fair_due() { [ "${fair_n:-0}" -ge $(( ${RUN_FAIR_EVERY:-4} - 1 )) ]; }
+            fair_count() { if [ -n "${2:-}" ] && [ "$1" = "$2" ]; then fair_n=0; else fair_n=$(( ${fair_n:-0} + 1 )); fi; }
             echo "run-dispatcher: at most ${MAX_ACTIVE} active runs, FIFO"
             last=""; round=0; gate=""; usage_at=0; go_pct=""; reviews=0; fair_n=0
             while :; do
@@ -572,7 +575,7 @@ spec:
               if [ "$rvmode" = enforce ]; then
                 sed -n 's/^start //p' /tmp/plan.txt > /tmp/startall.txt
                 fair=0; fair_head=""
-                [ "$fair_n" -lt $(( ${RUN_FAIR_EVERY:-4} - 1 )) ] || fair=1
+                ! fair_due || fair=1
                 order_plan "$fair" < /tmp/startall.txt > /tmp/waiting.txt
                 [ "$fair" = 0 ] || fair_head="$(head -n1 /tmp/waiting.txt | cut -d' ' -f1)"
               else
@@ -751,7 +754,7 @@ spec:
                     echo "$(date -u +%FT%TZ) started ${run}$([ "$task" = - ] || echo " (task ${task})") without Free egress pinning"
                   fi
                   if [ "$inlane" = 1 ]; then rfree=$((rfree - 1)); else free=$((free - 1)); fi
-                  if [ -n "${fair_head:-}" ] && [ "$run" = "$fair_head" ]; then fair_n=0; else fair_n=$((fair_n + 1)); fi
+                  fair_count "$run" "${fair_head:-}"
                   # Counted when it started (enforce only: observe writes nothing); a person's review (M:) is counted too
                   [ "$rvmode" = enforce ] && [ -n "$rkey" ] && { task_review_take "$rkey" "$run" 0 "${REVIEW_WINDOW_SECONDS:-86400}" || task_review_take "$rkey" "$run" 0 "${REVIEW_WINDOW_SECONDS:-86400}" || { echo "could not count the review ${run} of ${rkey}, tried again next round" >&2; echo "$rkey $run" >> /tmp/review-unrecorded.txt; }; }
                 else

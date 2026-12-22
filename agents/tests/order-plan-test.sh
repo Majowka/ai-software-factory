@@ -32,4 +32,13 @@ got="$(printf '%s\n' "$queue" | order_plan 1 | awk '{print $1}' | tr '\n' ' ')"
 want='issue-agent-run-o1 pr-comment-agent-run-o2 pr-comment-agent-run-o4 issue-comment-agent-run-o3 pr-review-agent-run-o5 '
 [ "$got" = "$want" ] || fail "fair: got '$got', want '$want'"
 [ -z "$(printf '' | order_plan)" ] || fail "empty plan"
+# The counter of the fair start (default RUN_FAIR_EVERY 4): three ordinary starts, then the oldest run is due; its start resets the counter.
+eval "$(awk '/^            fair_due\(\) /,/^            fair_count\(\) /' "$repo_root/tekton/deployment-run-dispatcher.yaml" | sed 's/^            //')"
+unset RUN_FAIR_EVERY; fair_n=0
+for i in 1 2 3; do ! fair_due || fail "fair due after $((i - 1)) starts"; fair_count "r$i" "o1"; done
+fair_due || fail "fair not due after 3 starts (default 4)"
+fair_count o1 o1; [ "$fair_n" = 0 ] || fail "fair start does not reset the counter"
+! fair_due || fail "fair due right after a fair start"
+RUN_FAIR_EVERY=2; fair_count r9 ""; fair_due || fail "fair not due after 1 start (RUN_FAIR_EVERY=2)"
+fair_count r9 ""; [ "$fair_n" = 2 ] || fail "counter not incremented when the oldest did not start"
 echo "order-plan ok"
