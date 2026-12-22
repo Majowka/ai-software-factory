@@ -85,14 +85,14 @@ factory_spoke() {
 }
 
 # factory_run_active COMMENTS_JSON NOW_EPOCH: another factory run is working on this pull request now: the status comment of the factory
-# (`<!-- ai-factory:run-status -->`, bot) says **Running** and was updated in the last 85 min (a run has a 1 h 20 min timeout and the comment is edited only when a stage changes, so a quiet stage of a live run can be long; a run cannot outlive the window). A fix run started now would queue behind it (one
+# (`<!-- ai-factory:run-status -->`, bot) says **Running** and was updated in the last 100 min (the status comment is edited when a stage changes, and the longest task has a 1 h 25 min timeout, so a live run cannot be quiet for longer; the whole run may take 3 h). A fix run started now would queue behind it (one
 # run per task at a time), wait up to an hour and then find the commit stale (mm#9224, 2026-12-22: 50 min of queue, 75 s of run, skipped
 # stale-head). The sweep tries again at the next tick; when that run ended without a push and the CI is still red on the commit, the run is queued
 # then. An older or missing status comment is no reason to wait (the run is dead).
 factory_run_active() {
   jq -e --arg bot "$SWEEP_BOT" --argjson now "$2" '
     [.[] | select(.user.login == $bot and ((.body // "") | contains("<!-- ai-factory:run-status")) and ((.body // "") | contains("**Running**"))
-      and ((.updated_at // "") != "") and (($now - ((.updated_at | fromdateiso8601?) // 0)) < 5100))] | length > 0' <<<"$1" >/dev/null 2>&1
+      and ((.updated_at // "") != "") and (($now - ((.updated_at | fromdateiso8601?) // 0)) < 6000))] | length > 0' <<<"$1" >/dev/null 2>&1
 }
 
 start_run() {

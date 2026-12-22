@@ -80,12 +80,12 @@ out="$(DRY_RUN=true sweep_repo R 2>&1)"
 grep -q "would start pr-ci-fix-${S}" <<<"$out" && ok "sweep_repo: the run ended without a push, CI still red: the fix run is queued (not stuck)" || bad "after the run ended: $out"
 SIM_COMMENTS='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-19T00:05:31Z","updated_at":"2026-12-19T00:10:00Z","body":"<!-- ai-factory:run-status -->\n:hourglass_flowing_sand: **Running**: Implementation"}]'
 out="$(DRY_RUN=true sweep_repo R 2>&1)"
-grep -q "would start pr-ci-fix-${S}" <<<"$out" && ok "sweep_repo: a Running status not updated for 85 min (the run cannot be alive) does not defer forever" || bad "stale running status: $out"
+grep -q "would start pr-ci-fix-${S}" <<<"$out" && ok "sweep_repo: a Running status not updated for 110 min (the run cannot be alive) does not defer forever" || bad "stale running status: $out"
 # a quiet stage of a live run (status edited 50 min ago) still defers; so does the follow-up run after a re-run
-OLD50="$(date -u -d '-50 min' +%Y-%m-%dT%H:%M:%SZ)"
+OLD50="$(date -u -d '-90 min' +%Y-%m-%dT%H:%M:%SZ)"
 SIM_COMMENTS='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-19T00:05:31Z","updated_at":"'$OLD50'","body":"<!-- ai-factory:run-status -->\n:hourglass_flowing_sand: **Running**: Verify"}]'
 out="$(DRY_RUN=true sweep_repo R 2>&1)"
-grep -q "waits for the next tick" <<<"$out" && ok "sweep_repo: a stage that is quiet for 50 min (live run) still defers" || bad "quiet stage: $out"
+grep -q "waits for the next tick" <<<"$out" && ok "sweep_repo: a stage that is quiet for 90 min (the longest task, 1h25m) still defers" || bad "quiet stage: $out"
 SIM_COMMENTS='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-19T00:05:31Z","body":"<!-- factory:ci-sweep '$S' -->"},{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-19T00:24:36Z","body":"<!-- factory:ci-rerun '$S' -->"},{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-19T00:30:00Z","updated_at":"'$NOWT'","body":"<!-- ai-factory:run-status -->\n:hourglass_flowing_sand: **Running**: Implementation"}]'
 out="$(DRY_RUN=true sweep_repo R 2>&1)"
 grep -q "would start" <<<"$out" && bad "the follow-up must defer too: $out" || ok "sweep_repo: the follow-up run is deferred while a factory run is running"
