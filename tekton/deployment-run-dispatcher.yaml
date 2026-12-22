@@ -17,7 +17,8 @@
 # counts (an older waiting one is deleted, an older active one cancelled), a waiting observe one starts after
 # REVIEW_DEBOUNCE_SECONDS, no review while an engine is used up, and (observe only) after every other waiting run (once it has waited REVIEW_AGED_SECONDS, default 600 s, it queues like the others so a steady flow of runs cannot starve it); at most
 # REVIEW_MAX_PER_DAY (3) start per REVIEW_WINDOW_SECONDS (24 h) per pull request, counted in annotation ai-factory/review-starts of the
-# Lease of the pull request when they start (a run over the limit is deleted; observe only logs). `@ai review` by a person is counted but never refused or superseded;
+# Lease of the pull request when they start (a run over the limit is deleted; observe only logs). With REVIEW_WAIT_CI=on an automatic review (auto / observe) starts only when reconcile marked it
+# ai-factory/ci-state=ok (the CI of its commit is finished, review-ci.sh) or it waited REVIEW_CI_WAIT_SECONDS (1800); `@ai review` of a person is not gated. `@ai review` by a person is counted but never refused or superseded;
 # so is the factory's review of a push from a person's `@ai fix` (annotation ai-factory/review-for: person-fix), which a newer factory review may still supersede.
 # A waiting `@ai fix`, ci-fix or conflict run takes precedence over an automatic review of the same pull request or task: the waiting review is deleted, the active one cancelled (trace "preempted").
 # Used-up usage limits (Lease llm-block-<engine>): while the default engine (routing.env) is blocked, at most

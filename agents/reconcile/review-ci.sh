@@ -6,11 +6,14 @@
 # commit is finished and not red (or the repository has no CI); the dispatcher starts it only then, or after
 # REVIEW_CI_WAIT_SECONDS (1800) at the latest, so a check that never ends cannot hold a review back for good. `@ai review` of a
 # person (mode comment) is never gated. The head commit is the last 12 characters of the run name (pr-review-agent-auto-<pr>-<sha>,
-# pr-review-agent-obs-<id>-<pr>-<sha>). Only GitHub reads (the budget of gh-budget.sh counts writes); the answer is kept for 60 s per commit.
+# pr-review-agent-obs-<id>-<pr>-<sha>). Only GitHub reads (the budget of gh-budget.sh counts writes); the state of a commit is cached for REVIEW_CI_CACHE_SECONDS (60) in $STATE/ci-cache, nothing is asked while the GitHub backoff runs. A
+# repository the narrow token of reconcile does not reach (GH_APP_TOKEN_REPOSITORY_IDS, FACTORY_REPOS: gitops is left out on purpose) cannot be looked at: its runs are marked ok at once (logged).
+# A resumed run (<name>-resume<n>) carries the same commit.
 # Sourced by reconcile.sh; needs kapi, gapi_get, gh_token, backoff, STATE, ns.
 
 REVIEW_CI_MAX_CHECKS="${REVIEW_CI_MAX_CHECKS:-30}"
 REVIEW_CI_NONE_SECONDS="${REVIEW_CI_NONE_SECONDS:-180}"
+REVIEW_CI_CACHE_SECONDS="${REVIEW_CI_CACHE_SECONDS:-60}"
 
 # review_ci_required REPO: the required check names of the repository (REVIEW_REQUIRED_CHECKS "repo:name ...", URL-encoded), one per line;
 # read from the environment or from review.env in /config
@@ -25,7 +28,7 @@ review_ci_required() {
 
 # review_ci_state REPO SHA: "ok" (the CI of the commit is finished and none of the checks that count failed, or there is none), "none"
 # (GitHub knows no check or status of the commit yet), "wait" (running, or a failed one: the ci-fix pushes a new commit) or "unknown" (GitHub not readable)
-review_ci_state() {
+review_ci_fetch() {
   local repo="$1" sha="$2" code page=1 all="[]" req n
   [ -n "$sha" ] || { echo unknown; return 0; }
   while [ "$page" -le 10 ]; do
@@ -40,15 +43,19 @@ review_ci_state() {
     [ "$n" -ge 100 ] || break
     page=$((page + 1))
   done
-  code="$(gapi_get "repos/${repo}/commits/${sha}/status" "" "$STATE/rs.json" "$STATE/rs.headers")"
-  case "$code" in
-    200) ;;
-    403|429) backoff "$STATE/rs.headers" "$STATE/rs.json" || true; echo unknown; return 0 ;;
-    *) echo unknown; return 0 ;;
-  esac
   req="$(review_ci_required "$repo" | jq -R . | jq -sc .)"
+  # The combined status only counts when the repository has no list of required checks (one request less)
+  echo '{"statuses":[]}' > "$STATE/rs.json"
+  if [ "$req" = "[]" ]; then
+    code="$(gapi_get "repos/${repo}/commits/${sha}/status" "" "$STATE/rs.json" "$STATE/rs.headers")"
+    case "$code" in
+      200) ;;
+      403|429) backoff "$STATE/rs.headers" "$STATE/rs.json" || true; echo unknown; return 0 ;;
+      *) echo unknown; return 0 ;;
+    esac
+  fi
   jq -rn --argjson runs "$all" --slurpfile st "$STATE/rs.json" --argjson req "$req" '
-    ($runs | group_by(.name) | map(max_by(.at))) as $latest
+    ($runs | group_by(.name) | map(max_by([(.status != "completed"), .at]))) as $latest
     | ($st[0].statuses // []) as $statuses
     | def good: (.status == "completed" and (.conclusion | IN("success", "neutral", "skipped")));
       if ($req | length) > 0 then
@@ -60,11 +67,23 @@ review_ci_state() {
       else "wait" end'
 }
 
+# review_ci_state REPO SHA: review_ci_fetch with a cache per commit (REVIEW_CI_CACHE_SECONDS); "unknown" is never kept
+review_ci_state() {
+  local f st
+  f="$STATE/ci-cache/$(printf '%s' "$1_$2" | tr '/ ' '__')"
+  mkdir -p "$STATE/ci-cache"
+  if [ -s "$f" ] && [ $(( $(date +%s) - $(stat -c %Y "$f" 2>/dev/null || echo 0) )) -lt "$REVIEW_CI_CACHE_SECONDS" ]; then cat "$f"; return 0; fi
+  st="$(review_ci_fetch "$1" "$2")"
+  [ "$st" = unknown ] || printf '%s' "$st" > "$f"
+  printf '%s' "$st"
+}
+
 # review_ci_tick: the waiting automatic review runs without the annotation: look at the CI of the head commit, mark the runs that may start
 review_ci_tick() {
   [ "${REVIEW_WAIT_CI:-off}" = on ] || return 0
   local now cont="" code checked=0 name repo sha created st
   now="$(date +%s)"
+  [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$now" ] && return 0
   : > "$STATE/rci.part"
   while :; do
     code="$(kapi GET "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns?limit=50${cont:+&continue=$cont}" "$STATE/rci-page.json")"
@@ -72,7 +91,7 @@ review_ci_tick() {
     jq -r '.items[] | select(.spec.pipelineRef.name == "pr-review-agent" and .spec.status == "PipelineRunPending" and (.metadata.annotations["ai-factory/ci-state"] // "") == "")
       | ((.spec.params // []) | map({key: .name, value: (.value | tostring)}) | from_entries) as $p
       | select(($p.mode // "comment") == "auto" or ($p.mode // "comment") == "observe")
-      | select(.metadata.name | test("-[0-9a-f]{12}$"))
+      | select(.metadata.name | test("-[0-9a-f]{12}(-resume[0-9]+)?$"))
       | "\(.metadata.name) \($p["repo-full-name"]) \(.metadata.creationTimestamp)"' "$STATE/rci-page.json" >> "$STATE/rci.part"
     cont="$(jq -r '.metadata.continue // "" | @uri' "$STATE/rci-page.json")"
     [ -n "$cont" ] || break
@@ -81,9 +100,16 @@ review_ci_tick() {
   while read -r name repo created; do
     [ -n "$name" ] || continue
     [ "$checked" -lt "$REVIEW_CI_MAX_CHECKS" ] || break
+    [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && break
+    sha="$(printf '%s' "$name" | sed -n 's/.*-\([0-9a-f]\{12\}\)\(-resume[0-9]*\)\{0,1\}$/\1/p')"
+    [ -n "$sha" ] || continue
     checked=$((checked + 1))
-    sha="${name##*-}"
-    st="$(review_ci_state "$repo" "$sha")"
+    # A repository outside the narrow token of this container (gitops): not visible here, released at once
+    if [ -n "${FACTORY_REPOS:-}" ] && ! printf ' %s ' $FACTORY_REPOS | grep -qiF " ${repo} "; then
+      st=ok; echo "$(date -u +%FT%TZ) review-ci: ${name}: ${repo} is outside the token of reconcile, its CI cannot be read, the review may start"
+    else
+      st="$(review_ci_state "$repo" "$sha")"
+    fi
     case "$st" in
       ok) ;;
       none) [ $(( now - $(date -u -d "$created" +%s 2>/dev/null || echo "$now") )) -ge "$REVIEW_CI_NONE_SECONDS" ] || continue ;;

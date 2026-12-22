@@ -7,7 +7,7 @@ w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
 fail=0
 ok() { echo "ok: $*"; }
 bad() { echo "FAIL: $*" >&2; fail=1; }
-STATE="$w/state"; mkdir -p "$STATE"
+STATE="$w/state"; mkdir -p "$STATE"; BACKOFF_FILE="$STATE/backoff"
 # GitHub stub: $w/runs.json (check-runs) and $w/status.json (combined status) of the commit; $w/code overrides the HTTP code
 gapi_get() { # PATH ETAG OUT HEADERS
   : > "$4"; local c; c="$(cat "$w/code" 2>/dev/null || echo 200)"
@@ -18,6 +18,7 @@ gapi_get() { # PATH ETAG OUT HEADERS
   echo "$c"
 }
 backoff() { return 0; }
+REVIEW_CI_CACHE_SECONDS=0
 source "$repo_root/agents/reconcile/review-ci.sh"
 state() { review_ci_state "$1" abc123456789; }
 cr() { jq -cn --arg n "$1" --arg s "$2" --arg c "$3" '{name: $n, status: $s, conclusion: (if $c == "" then null else $c end), started_at: "2026-12-22T12:00:00Z"}'; }
@@ -90,4 +91,44 @@ REVIEW_WAIT_CI=off review_ci_tick
 [ ! -s "$w/patched.txt" ] && ok "tick: switch off marks nothing" || bad "tick off"
 REVIEW_WAIT_CI=on review_ci_tick >/dev/null
 [ "$(cat "$w/patched.txt")" = "pr-review-agent-auto-5-aaaaaaaaaaaa" ] && ok "tick: only the waiting automatic run with finished CI is marked" || bad "tick: $(cat "$w/patched.txt")"
+# A re-requested check run (queued, no start time) after a finished one of the same name: not green
+{ cr "b" completed success; jq -cn '{name: "b", status: "queued", conclusion: null, started_at: null}'; } | mk
+[ "$(state o/free)" = wait ] && ok "a queued re-run after a finished run of the same check: wait" || bad "queued rerun: $(state o/free)"
+# Cache: a second call within the window asks GitHub nothing
+gapi_get() { echo x >> "$w/calls"; : > "$4"; case "$1" in */check-runs*) cp "$w/runs.json" "$3" ;; */status*) cp "$w/status.json" "$3" ;; esac; echo 200; }
+{ cr "build" completed success; } | mk
+REVIEW_CI_CACHE_SECONDS=60; rm -rf "$STATE/ci-cache"
+rm -f "$w/calls"; review_ci_state o/cached abc123456789 >/dev/null; c1="$(wc -l < "$w/calls")"
+r="$(review_ci_state o/cached abc123456789)"
+c2="$(wc -l < "$w/calls")"
+[ "$c1" -gt 0 ] && [ "$c2" = "$c1" ] && [ "$r" = ok ] && ok "cache: the second call within 60 s asks GitHub nothing" || bad "cache: $c2 vs $c1 ($r)"
+REVIEW_CI_CACHE_SECONDS=0
+# With required checks the combined status is not asked (one request)
+rm -f "$w/calls"; { cr "CI / Backend" completed success; cr "Quality Gates" completed success; } | mk
+review_ci_fetch o/req abc123456789 >/dev/null
+[ "$(wc -l < "$w/calls")" = 1 ] && ok "required checks: one request (no combined status)" || bad "requests with a required list: $(wc -l < "$w/calls")"
+# review_ci_tick: resumed run name, repository outside the token, backoff
+gapi_get() { : > "$4"; case "$1" in */check-runs*) echo '{"check_runs":[{"name":"b","status":"completed","conclusion":"success","started_at":"2026-12-22T12:00:00Z"}]}' > "$3" ;; */status*) echo '{"statuses":[]}' > "$3" ;; esac; echo 200; }
+cat > "$w/page.json" <<'JSON'
+{"metadata":{},"items":[
+ {"metadata":{"name":"pr-review-agent-auto-5-aaaaaaaaaaaa-resume1","creationTimestamp":"2026-12-22T12:00:00Z","annotations":{}},"spec":{"status":"PipelineRunPending","pipelineRef":{"name":"pr-review-agent"},"params":[{"name":"mode","value":"auto"},{"name":"repo-full-name","value":"o/green"}]}},
+ {"metadata":{"name":"pr-review-agent-obs-1-6-bbbbbbbbbbbb","creationTimestamp":"2026-12-22T12:00:00Z","annotations":{}},"spec":{"status":"PipelineRunPending","pipelineRef":{"name":"pr-review-agent"},"params":[{"name":"mode","value":"observe"},{"name":"repo-full-name","value":"o/gitops"}]}}
+]}
+JSON
+: > "$w/patched.txt"; FACTORY_REPOS="o/green" REVIEW_WAIT_CI=on review_ci_tick > "$w/tick.log"
+grep -qx "pr-review-agent-auto-5-aaaaaaaaaaaa-resume1" "$w/patched.txt" && grep -qx "pr-review-agent-obs-1-6-bbbbbbbbbbbb" "$w/patched.txt" && grep -q "outside the token of reconcile" "$w/tick.log" \
+  && ok "tick: a resumed run is matched, a repository outside the token is released at once (logged)" || bad "tick resume/outside: $(cat "$w/patched.txt") $(cat "$w/tick.log")"
+: > "$w/patched.txt"; echo $(( $(date +%s) + 600 )) > "$STATE/backoff"; FACTORY_REPOS="o/green" REVIEW_WAIT_CI=on review_ci_tick >/dev/null
+[ ! -s "$w/patched.txt" ] && ok "tick: nothing is asked or marked while the GitHub backoff runs" || bad "backoff"
+rm -f "$STATE/backoff"
+# A repository without CI: marked only after REVIEW_CI_NONE_SECONDS
+gapi_get() { : > "$4"; case "$1" in */check-runs*) echo '{"check_runs":[]}' > "$3" ;; */status*) echo '{"statuses":[]}' > "$3" ;; esac; echo 200; }
+cat > "$w/page.json" <<'JSON'
+{"metadata":{},"items":[
+ {"metadata":{"name":"pr-review-agent-auto-5-dddddddddddd","creationTimestamp":"2099-01-01T00:00:00Z","annotations":{}},"spec":{"status":"PipelineRunPending","pipelineRef":{"name":"pr-review-agent"},"params":[{"name":"mode","value":"auto"},{"name":"repo-full-name","value":"o/none"}]}},
+ {"metadata":{"name":"pr-review-agent-auto-6-eeeeeeeeeeee","creationTimestamp":"2020-01-01T00:00:00Z","annotations":{}},"spec":{"status":"PipelineRunPending","pipelineRef":{"name":"pr-review-agent"},"params":[{"name":"mode","value":"auto"},{"name":"repo-full-name","value":"o/none"}]}}
+]}
+JSON
+: > "$w/patched.txt"; FACTORY_REPOS="o/none" REVIEW_WAIT_CI=on review_ci_tick >/dev/null
+[ "$(cat "$w/patched.txt")" = "pr-review-agent-auto-6-eeeeeeeeeeee" ] && ok "tick: no CI at all: released only after REVIEW_CI_NONE_SECONDS" || bad "none release: $(cat "$w/patched.txt")"
 exit $fail
