@@ -650,12 +650,12 @@ reset_seconds() {
 # AGENT_RATE_QUIET_SECONDS (180) writes `rate-limit <Retry-After seconds>` (0 when unknown).
 # provider_refusal_text LINE: the engine's log line of a refusal, secrets removed (tokens, keys, bearer headers), at most 1500 characters
 provider_refusal_text() {
-  printf '%s' "$1" | tr '\n\r' '  ' | sed -E 's/(sk-|ghp_|gho_|ghs_|github_pat_|xox[a-z]-|AIza)[A-Za-z0-9._~+\/=-]+/\1[redacted]/g; s/([Bb]earer|[Aa]uthorization|[Tt]oken|[Aa]pi[-_]?[Kk]ey|[Kk]ey|[Ss]ecret|[Pp]assword)([ =:]+)[A-Za-z0-9._~+\/=-]{12,}/\1\2[redacted]/g' | cut -c1-1500
+  printf '%s' "$1" | tr '\n\r' '  ' | sed -E 's/(sk-|ghp_|gho_|ghs_|github_pat_|xox[a-z]-|AIza)[A-Za-z0-9._~+\/=-]+/\1[redacted]/g; s/(bearer|authorization|token|api[-_]?key|key|secret|password)(["'"'"']?[ =:]+["'"'"']?)[A-Za-z0-9._~+\/=-]{12,}/\1\2[redacted]/Ig' | cut -c1-1500
 }
 # free_block_until PREV_UNTIL NOW [RETRY_AFTER]: the end of a new block of an OpenCode Free egress IP that was just refused. PREV_UNTIL is the end of the IP's
 # previous block (0: none). A refusal within FREE_BACKOFF_WINDOW (7200 s) after it is a failed probe: the block doubles (FREE_BLOCK_SECONDS 3600 x 2^step,
 # step 0-3, kept in the epoch's last four bits as 12 + step, which an older, unmarked block rarely has); a refusal after a longer quiet spell starts at step 0.
-# RETRY_AFTER (seconds, 0 = the provider named no reset): a reset the provider names (60 s - 24 h) lengthens the block when it is later than the step.
+# RETRY_AFTER (seconds, 0 = the provider named no reset): a reset the provider names (60 s - 7 days, a weekly window included) lengthens the block when it is later than the step.
 free_block_until() {
   local prev="${1:-0}" now="$2" step=0 base="${FREE_BLOCK_SECONDS:-3600}" win="${FREE_BACKOFF_WINDOW:-7200}"
   [[ "$prev" =~ ^[0-9]+$ ]] || prev=0
@@ -665,7 +665,7 @@ free_block_until() {
   local ra="${3:-0}" end
   [[ "$ra" =~ ^[0-9]+$ ]] || ra=0
   end=$(( now + base * (1 << step) ))
-  if [ "$ra" -ge 60 ] && [ "$ra" -le 86400 ] && [ $(( now + ra + 30 )) -gt "$end" ]; then end=$(( now + ra + 30 )); fi
+  if [ "$ra" -ge 60 ] && [ "$ra" -le 604800 ] && [ $(( now + ra + 30 )) -gt "$end" ]; then end=$(( now + ra + 30 )); fi
   echo $(( ((end + 15) / 16) * 16 + 12 + step ))
 }
 stall_flag="$(mktemp)"; rm -f "$stall_flag"; stall_pid=""
@@ -711,13 +711,13 @@ stall_guard_start() {
         fi
       fi
       if [ -n "$qline" ]; then
-        echo "Liveness guard: the provider's quota is used up (${qline:0:200}): stopping the engine" | tee -a "$log"
+        echo "Liveness guard: the provider's quota is used up ($(provider_refusal_text "$qline" | cut -c1-200)): stopping the engine" | tee -a "$log"
         # The whole refusal (the line above is cut at 200 characters, before the provider's own words): whether it names a window or a reset time
         echo "Provider refusal (full): $(provider_refusal_text "$qline")" | tee -a "$log"
         echo "quota $(reset_seconds "$qline")" > "$stall_flag"
       elif [ -n "$line" ]; then
         ra="$(grep -oiE 'retry[-_ ]?after[^0-9]{0,6}[0-9]+' <<<"$line" | grep -oE '[0-9]+$' | tail -n 1)"
-        echo "Liveness guard: OpenCode waits on the provider's rate limit (${line:0:200}), quiet for ${quiet}s: stopping the engine" | tee -a "$log"
+        echo "Liveness guard: OpenCode waits on the provider's rate limit ($(provider_refusal_text "$line" | cut -c1-200)), quiet for ${quiet}s: stopping the engine" | tee -a "$log"
         echo "rate-limit ${ra:-0}" > "$stall_flag"
       elif [ "$quiet" -ge "$limit_s" ]; then
         echo "Liveness guard: no output and no file change for ${mins} min, stopping the engine (stalled)" | tee -a "$log"

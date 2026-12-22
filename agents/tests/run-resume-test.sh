@@ -242,11 +242,15 @@ ok "free_block_until: backoff 1 h -> 2 h -> 4 h -> 8 h on failed probes, reset a
 # a reset the provider names lengthens the block (never shortens it); an absurd one (> 24 h, < 60 s) is ignored
 br="$(free_block_until 0 $n 18000)"; [ $(( br - n )) -ge 18030 ] && [ $(( br - n )) -le 18075 ] && [ $(( br % 16 )) = 12 ] || fail "free block with a named reset of 5 h: $((br - n))"
 bs="$(free_block_until 0 $n 600)"; [ $(( bs - n )) -le 3630 ] || fail "a named reset shorter than the step does not shorten it: $((bs - n))"
-bz="$(free_block_until 0 $n 900000)"; [ $(( bz - n )) -le 3630 ] || fail "a reset over 24 h is ignored: $((bz - n))"
-ok "free_block_until: a reset named by the provider lengthens the block, absurd values are ignored"
+bz="$(free_block_until 0 $n 900000)"; [ $(( bz - n )) -le 3630 ] || fail "a reset over 7 days is ignored: $((bz - n))"
+bw="$(free_block_until 0 $n 176400)"; [ $(( bw - n )) -ge 176430 ] && [ $(( bw - n )) -le 176460 ] || fail "a reset of 2 days 1 h (a weekly window) lengthens the block: $((bw - n))"
+ok "free_block_until: a reset named by the provider lengthens the block, weekly resets count, absurd values are ignored"
 sed -n '/^provider_refusal_text() {/,/^}/p' "$w/agent-run.sh" > "$w/prt.sh"; source "$w/prt.sh"
 t="$(provider_refusal_text 'ERROR message="stream error" error="Free usage limit reached, resets in 5h" Authorization: Bearer sk-abcdefghijklmnopqrstuvwx key=abcdefghijklmnop1234')"
 grep -q "resets in 5h" <<<"$t" && ! grep -q "abcdefghijklmnopqrstuvwx" <<<"$t" && ! grep -q "abcdefghijklmnop1234" <<<"$t" || fail "refusal text: $t"
+t2="$(provider_refusal_text 'OPENCODE_API_KEY=abcdefghijklmnopqrstuvwxyz TOKEN=zyxwvutsrqponmlkjihgfedcba {"api_key":"qwertyuiopasdfghjkl123"} BEARER mnbvcxzlkjhgfdsapoiuy limit reached')"
+for secret in abcdefghijklmnopqrstuvwxyz zyxwvutsrqponmlkjihgfedcba qwertyuiopasdfghjkl123 mnbvcxzlkjhgfdsapoiuy; do ! grep -q "$secret" <<<"$t2" || fail "refusal text keeps a secret ($secret): $t2"; done
+grep -q "limit reached" <<<"$t2" || fail "refusal text lost the message: $t2"
 [ "$(provider_refusal_text "$(head -c 4000 /dev/zero | tr '\0' x)" | wc -c)" -le 1501 ] || fail "refusal text length"
 ok "provider_refusal_text: the provider's words kept, secrets removed, at most 1500 characters"
 t0=$(date +%s)
