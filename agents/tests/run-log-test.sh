@@ -216,6 +216,9 @@ jq '(.items[] | select(.metadata.name == "t4") | .status.steps[0]) += {terminate
 mk f9t "" "" false ""
 jq '(.items[] | select(.metadata.name == "t2") | .status.conditions[0]) = {status: "False", reason: "TaskRunCancelled", message: "TaskRun cancelled as the PipelineRun it belongs to has timed out."}' "$w/f9t.json" > "$w/f9tt.json"
 [ "$(fl failed f9tt '.fail.cls')" = '"timeout"' ] || fail "finally timeout must be class timeout: $(fl failed f9tt .fail)"
+# prepare failed before any agent ran (gh / network fault): infra, not other
+jq '(.items[] | select(.metadata.name == "t4") | .status.steps) = [{name: "prepare", terminated: {exitCode: 1, reason: "Error"}}]' "$w/f9.json" > "$w/f9p.json"
+[ "$(fl failed f9p '.fail.cls')" = '"infra"' ] || fail "prepare failure before the agent must be infra: $(fl failed f9p .fail)"
 # A task that times out on its own carries TaskRunTimeout in the reason
 jq '(.items[] | select(.metadata.name == "t4") | .status.conditions[0]) = {status: "False", reason: "TaskRunTimeout", message: "TaskRun failed to finish within 1h0m0s"}' "$w/f9t.json" > "$w/f9tr.json"
 [ "$(fl failed f9tr '.fail.cls')" = '"timeout"' ] || fail "task TaskRunTimeout reason must be class timeout: $(fl failed f9tr .fail)"
