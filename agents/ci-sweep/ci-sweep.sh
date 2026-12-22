@@ -26,11 +26,12 @@ DRY_RUN="${DRY_RUN:-false}"
 NAMESPACE="${NAMESPACE:-ai-factory}"
 TEMPLATE_NAME="${TEMPLATE_NAME:-ci-fix}"
 
+# gh_to: gh with a 60 s limit per call (the Job has a deadline: a hung call must not eat it); a shell function stub (tests) is called as is
+gh_to() { if [ "$(type -t gh)" = file ] && command -v timeout >/dev/null 2>&1; then timeout 60 gh "$@"; else gh "$@"; fi; }
+
 # curl_bearer TOKEN [curl args]: curl with the Authorization header read from a 0600 temp file (-H @file), so the token never
 # shows in the process list (argv); the file is removed right after the call. printf is a builtin: no argv either.
 if ! declare -F curl_bearer >/dev/null; then
-# gh_to: gh with a 60 s limit per call (the Job has a deadline: a hung call must not eat it); a shell function stub (tests) is called as is
-gh_to() { if [ "$(type -t gh)" = file ] && command -v timeout >/dev/null 2>&1; then timeout 60 gh "$@"; else gh "$@"; fi; }
 curl_bearer() {
   local _t="$1" _hf _rc; shift
   _hf="$(umask 077; mktemp)" || return 1
