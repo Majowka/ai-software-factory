@@ -2018,7 +2018,10 @@ pb() { printf '%s' "$1" | jq -Rs "$MIRROR_PARTIAL_DEF"' partial_body'; }
 [ "$(pb $'Refs #9\n\n### What changed')" = true ] && ok "partial body: Refs without the marker (description edited)" || bad "partial body: Refs without marker"
 [ "$(pb $'x\n<!-- factory:partial -->')" = true ] && ok "partial body: the marker" || bad "partial body: marker"
 [ "$(pb $'Resolves #9\n\nbody\nRefs #3')" = false ] && ok "partial body: Resolves with a Refs line stays a full change" || bad "partial body: Resolves + Refs"
-[ "$(pb $'Refs #9\nCloses #4')" = false ] && ok "partial body: a closing keyword wins over Refs" || bad "partial body: Refs + Closes"
+[ "$(pb $'Refs #9\nCloses #4')" = true ] && ok "partial body: a closing keyword for another issue does not cancel Refs" || bad "partial body: Refs #9 + Closes #4"
+[ "$(pb $'Refs #9\ncloses: #9')" = false ] && ok "partial body: a closing keyword for the same issue wins (any case, colon)" || bad "partial body: Refs #9 + closes: #9"
+[ "$(pb $'Refs #9\nFix #9')" = false ] && ok "partial body: Fix #N closes too" || bad "partial body: Refs #9 + Fix #9"
+[ "$(pb $'refs #9\n')" = true ] && ok "partial body: lowercase refs" || bad "partial body: lowercase refs"
 [ "$(pb '')" = false ] && ok "partial body: empty body is not partial" || bad "partial body: empty"
 
 exit "$fail"
