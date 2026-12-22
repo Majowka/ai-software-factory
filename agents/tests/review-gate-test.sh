@@ -201,6 +201,14 @@ new_fix refused-other
 echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "price can be None"}]}' > "$w/out/review.json"
 GH_REFUSE_RC=1 GH_REFUSE_MSG="HTTP 502 Bad Gateway" publish auto
 check "REQUEST_CHANGES refused for another reason: still a comment saying changes are needed, without claiming the own-PR rule" 'posted_body | grep -q "verdict is that changes are needed" && ! posted_body | grep -q "does not let the factory"'
+new_fix no-remark-verdict
+echo '{"verdict": "request_changes", "findings": []}' > "$w/out/review.json"
+publish auto
+check "auto, verdict request_changes with no remark at all: the review says there is nothing to fix inline, auto-merge stays off" 'posted_body | grep -q "listed no remark to fix" && posted_body | grep -q "Auto-merge:\*\* off" && ! grep -q -- "--auto --merge" "$FIX/calls.log"'
+new_fix no-remark-comment-mode
+echo '{"verdict": "request_changes", "findings": []}' > "$w/out/review.json"
+publish comment
+check "comment mode, verdict request_changes with no remark: posted as a comment saying there is nothing to fix inline, not an empty REQUEST_CHANGES" '[ "$(jq -r .event "$FIX"/posted-*reviews.json | tail -n 1)" = COMMENT ] && posted_body | grep -q "listed no remark to fix"'
 new_fix own-pr-manual
 echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "price can be None"}]}' > "$w/out/review.json"
 GH_REFUSE_RC=1 GH_FAIL_PATH=pulls/7/reviews publish comment
