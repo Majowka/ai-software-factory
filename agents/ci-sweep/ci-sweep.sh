@@ -84,6 +84,17 @@ factory_spoke() {
     '[.[] | select(.user.login == $bot and .created_at >= $since and (((.body // "") | (contains("<!-- factory:ci-refresh ") or contains("the base branch moved after the red CI of"))) | not) and ($marker == "" or ((.body // "") | contains($marker))))] | length > 0' <<<"$1" >/dev/null
 }
 
+# factory_run_active COMMENTS_JSON NOW_EPOCH: another factory run is working on this pull request now: the status comment of the factory
+# (`<!-- ai-factory:run-status -->`, bot) says **Running** and was updated in the last 30 min. A fix run started now would queue behind it (one
+# run per task at a time), wait up to an hour and then find the commit stale (mm#9224, 2026-12-22: 50 min of queue, 75 s of run, skipped
+# stale-head). The sweep tries again at the next tick; when that run ended without a push and the CI is still red on the commit, the run is queued
+# then. A stale or missing status comment is no reason to wait.
+factory_run_active() {
+  jq -e --arg bot "$SWEEP_BOT" --argjson now "$2" '
+    [.[] | select(.user.login == $bot and ((.body // "") | contains("<!-- ai-factory:run-status")) and ((.body // "") | contains("**Running**"))
+      and ((.updated_at // "") != "") and (($now - ((.updated_at | fromdateiso8601?) // 0)) < 1800))] | length > 0' <<<"$1" >/dev/null 2>&1
+}
+
 start_run() {
   local run="$1" sa=/var/run/secrets/kubernetes.io/serviceaccount code
   code="$(curl_bearer "$(cat "$sa/token")" -s -o /tmp/response.json -w '%{http_code}' --cacert "$sa/ca.crt" \
@@ -269,6 +280,7 @@ sweep_repo() {
     if factory_spoke "$comments" "$red" "$spoke_marker"; then continue; fi
     # The once-per-commit guard: a sweep marker of this very commit (the run may be pruned by now) is an answer too
     if [ "$followup" = 0 ] && jq -e --arg m "<!-- factory:ci-sweep ${sha} -->" '[.[] | select((.body // "") | contains($m))] | length > 0' <<<"$comments" >/dev/null; then continue; fi
+    if [ "$followup" = 0 ] && factory_run_active "$comments" "$now"; then log "$repo#$n: another factory run is working on this pull request, the fix run waits for the next tick (no queueing behind it)"; continue; fi
     if [ "$started" -ge "$MAX_START" ]; then log "$repo#$n: red ${age}s without a factory comment, over MAX_START: next tick"; continue; fi
     run_name="pr-ci-fix-$sha"; marker="factory:ci-sweep"; [ "$followup" = 1 ] && { run_name="pr-ci-fix-${sha}-r2"; marker="factory:ci-sweep-rerun"; }
     log "$repo#$n ($branch): red since $red ($((age / 60)) min), the factory has not answered$([ "$followup" = 1 ] && echo " (follow-up: red again after the re-run)")"

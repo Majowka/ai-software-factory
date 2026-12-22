@@ -69,6 +69,18 @@ grep -q "would start pr-ci-fix-${S}-r2" <<<"$out" && ok "sweep_repo: follow-up s
 SIM_COMMENTS='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-19T00:05:31Z","body":"<!-- factory:ci-sweep '$S' -->"}]'
 out="$(DRY_RUN=true sweep_repo R 2>&1)"
 grep -q "would start" <<<"$out" && bad "sweep marker without a re-run must block: $out" || ok "sweep_repo: sweep marker without a re-run still blocks (once per commit)"
+# a run of the factory is working on the pull request: the fix run is not queued behind it (mm#9224); when that run ended (no push, CI still red) the next tick queues it
+NOWT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+SIM_COMMENTS='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-19T00:05:31Z","updated_at":"'$NOWT'","body":"<!-- ai-factory:run-status -->\n### status\n:hourglass_flowing_sand: **Running**: Implementation"}]'
+out="$(DRY_RUN=true sweep_repo R 2>&1)"
+grep -q "would start" <<<"$out" && bad "a running factory run must defer the fix run: $out" || ok "sweep_repo: a running factory run defers the fix run (no queue behind it)"
+grep -q "waits for the next tick" <<<"$out" && ok "sweep_repo: the deferral is logged" || bad "deferral log: $out"
+SIM_COMMENTS='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-19T00:05:31Z","updated_at":"'$NOWT'","body":"<!-- ai-factory:run-status -->\n### status\n:white_check_mark: **Finished** in 3 min"}]'
+out="$(DRY_RUN=true sweep_repo R 2>&1)"
+grep -q "would start pr-ci-fix-${S}" <<<"$out" && ok "sweep_repo: the run ended without a push, CI still red: the fix run is queued (not stuck)" || bad "after the run ended: $out"
+SIM_COMMENTS='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-19T00:05:31Z","updated_at":"2026-12-19T00:10:00Z","body":"<!-- ai-factory:run-status -->\n:hourglass_flowing_sand: **Running**: Implementation"}]'
+out="$(DRY_RUN=true sweep_repo R 2>&1)"
+grep -q "would start pr-ci-fix-${S}" <<<"$out" && ok "sweep_repo: a stale Running status (not updated for 30 min) does not defer forever" || bad "stale running status: $out"
 # a marker quoted by a person does not stop the follow-up; a settled startup_failure counts for the follow-up
 cp2="$(jq -c '. + [{"user":{"login":"somebody"},"created_at":"2026-12-19T00:30:00Z","body":"<!-- factory:ci-sweep-rerun '$S' -->"}]' <<<"$cr1")"
 rerun_followup "$cp2" $S 2026-12-19T00:41:14Z && ok "follow-up: a marker by a non-bot does not count" || bad "non-bot marker"
