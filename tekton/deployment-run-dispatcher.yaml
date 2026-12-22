@@ -197,17 +197,25 @@ spec:
               [[ "$st" =~ ^[0-9]+\  ]] && set_gate opencode "${st%% *}" "${st#* }"
               return 0
             }
-            # order_plan: the lines of the plan ("<run> <task> <rev> [aged]", from stdin) in the order they start. One explicit
+            # order_plan [fair]: the lines of the plan ("<run> <task> <rev> [aged]", from stdin) in the order they start. One explicit
             # priority per line (lower starts first), the plan order (oldest first) inside a priority; agents/tests/order-plan-test.sh
-            # holds the table. 0 aged run (any kind, oldest first: a steady flow of pull request runs or reviews must not starve an older issue run), 2 pull request run, 3 new claim, 4 automatic review (A:<pr>).
+            # holds the table. 0 run of the canary repository, 1 pull request run (fix, ci-fix, pr-comment), 2 aged automatic review (A:<pr>),
+            # 3 new claim, 4 automatic review. The age of a run never lifts it above its class: after a block of the engines of days every run
+            # is old, and the repairs of open pull requests must still go before new work. Against starvation `fair` = 1 puts the oldest
+            # run of the plan first whatever its class; the loop below passes 1 once RUN_FAIR_EVERY - 1 starts (default 4 - 1) followed the last fair start, evaluated once per round: with several free slots in a round the guarantee is "at most RUN_FAIR_EVERY - 1 + slots starts".
             order_plan() {
-              awk '{ p = 4
-                if ($0 ~ / aged$/) p = 0
-                else if ($0 !~ / A:/) p = ($1 ~ /^pr-/) ? 2 : 3
+              awk -v fair="${1:-0}" '{ p = 4
+                if ($0 ~ / canary$/) p = 0
+                else if ($0 ~ / A:/) p = ($0 ~ / aged$/) ? 2 : 4
+                else p = ($1 ~ /^pr-/) ? 1 : 3
+                if (fair == 1 && NR == 1) p = -1
                 print p, NR, $0 }' | sort -n -k1,1 -k2,2 | cut -d' ' -f3-
             }
+            # fair_due / fair_count: the counter of the fair start (tests: agents/tests/order-plan-test.sh). fair_n = starts since the last fair one.
+            fair_due() { [ "${fair_n:-0}" -ge $(( ${RUN_FAIR_EVERY:-4} - 1 )) ]; }
+            fair_count() { if [ -n "${2:-}" ] && [ "$1" = "$2" ]; then fair_n=0; else fair_n=$(( ${fair_n:-0} + 1 )); fi; }
             echo "run-dispatcher: at most ${MAX_ACTIVE} active runs, FIFO"
-            last=""; round=0; gate=""; usage_at=0; go_pct=""; reviews=0
+            last=""; round=0; gate=""; usage_at=0; go_pct=""; reviews=0; fair_n=0
             while :; do
               sleep "$POLL_SECONDS"
               round=$((round + 1))
@@ -488,12 +496,12 @@ spec:
               llm_yield=""; [ "$llm_cap" != 0 ] || llm_yield="$llm_why"
               jq -rs --slurpfile closed /tmp/closed.json --arg mode "$lmode" --arg rvmode "$rvmode" --arg yield "$llm_yield" --argjson freeonly "$free_only" --arg freerepos " ${free_repos,,} " --arg planskip "$plan_skip" \
                 --argjson now "$(date +%s)" --argjson deb "${REVIEW_DEBOUNCE_SECONDS:-0}" --argjson aged "${REVIEW_AGED_SECONDS:-600}" \
-                --argjson agedrun "${RUN_AGED_SECONDS:-300}" --argjson qgap "${RESUME_QUOTA_MIN_GAP:-300}" --arg canary "${CANARY_REPO:-Majowka/factory-canary}" --arg ciwait "${REVIEW_WAIT_CI:-off}" --argjson cicap "${REVIEW_CI_WAIT_SECONDS:-1800}" --argjson engok "$([ "${llm_known:-0}" = 1 ] && [ "${llm_cap:-}" != 0 ] && echo 1 || echo 0)" '
-                # " aged" (keep it the last field of the plan line): a run that waited RUN_AGED_SECONDS (a push review: REVIEW_AGED_SECONDS), and
-                # every run of the canary repository, starts before the rest, so a steady flow of pull request runs cannot starve it
-                def aged: .repo == $canary or (($now - (.created | fromdateiso8601)) >= (if .review != null and .low then $aged else $agedrun end));
+                --argjson qgap "${RESUME_QUOTA_MIN_GAP:-300}" --arg canary "${CANARY_REPO:-Majowka/factory-canary}" --arg ciwait "${REVIEW_WAIT_CI:-off}" --argjson cicap "${REVIEW_CI_WAIT_SECONDS:-1800}" --argjson engok "$([ "${llm_known:-0}" = 1 ] && [ "${llm_cap:-}" != 0 ] && echo 1 || echo 0)" '
+                # " aged" (keep it the last field of the plan line): a push review that waited REVIEW_AGED_SECONDS; " canary": every run of the
+                # canary repository. The age of any other run changes nothing (order_plan: class first, `fair` against starvation)
+                def aged: .review != null and .low and (($now - (.created | fromdateiso8601)) >= $aged);
                 def rev: (if .review == null then "-" elif .low then "A:\(.review)" elif .auto and (.personfix | not) then "F:\(.review)" else "M:\(.review)" end)
-                  + (if aged then " aged" else "" end);
+                  + (if .repo == $canary then " canary" elif aged then " aged" else "" end);
                 def hold_key: if $mode == "enforce" then .task else .pr end;
                 def lease: if .task == null or .task == "?" then "-" else .task end;
                 ([.[] | select((.pending | not) and (.done | not)) | hold_key | select(. != null and . != "?") | {key: ., value: true}] | from_entries) as $busy
@@ -561,11 +569,15 @@ spec:
               done < /tmp/plan.txt
               # Runs of pull requests (fix, ci-fix, review: work already claimed) take the free slots before new claims,
               # each group oldest first
-              # and the automatic review runs (field 3 "A:<pr>") come last, except one that waited REVIEW_AGED_SECONDS (a trailing field " aged"; keep it the last field of the plan line), which comes first;
-              # any other run that waited RUN_AGED_SECONDS (default 300 s, so the review debounce is no starvation) or belongs to the canary repository (CANARY_REPO) is "aged" as well
+              # and the automatic review runs (field 3 "A:<pr>") come last, except one that waited REVIEW_AGED_SECONDS (a trailing field " aged"; keep it the last field of the plan line), which goes before the new claims;
+              # a run of the canary repository (CANARY_REPO, a trailing field " canary") starts first. The age of other runs does not lift them above their class (a block of days would make
+              # every run old); about every RUN_FAIR_EVERY-th start (default 4, counted per round) is the oldest run of the plan whatever its class, so no run waits for ever
               if [ "$rvmode" = enforce ]; then
                 sed -n 's/^start //p' /tmp/plan.txt > /tmp/startall.txt
-                order_plan < /tmp/startall.txt > /tmp/waiting.txt
+                fair=0; fair_head=""
+                ! fair_due || fair=1
+                order_plan "$fair" < /tmp/startall.txt > /tmp/waiting.txt
+                [ "$fair" = 0 ] || fair_head="$(head -n1 /tmp/waiting.txt | cut -d' ' -f1)"
               else
                 { sed -n 's/^start \(pr-\)/\1/p' /tmp/plan.txt; sed -n '/^start pr-/d; s/^start //p' /tmp/plan.txt; } > /tmp/waiting.txt
               fi
@@ -742,6 +754,7 @@ spec:
                     echo "$(date -u +%FT%TZ) started ${run}$([ "$task" = - ] || echo " (task ${task})") without Free egress pinning"
                   fi
                   if [ "$inlane" = 1 ]; then rfree=$((rfree - 1)); else free=$((free - 1)); fi
+                  fair_count "$run" "${fair_head:-}"
                   # Counted when it started (enforce only: observe writes nothing); a person's review (M:) is counted too
                   [ "$rvmode" = enforce ] && [ -n "$rkey" ] && { task_review_take "$rkey" "$run" 0 "${REVIEW_WINDOW_SECONDS:-86400}" || task_review_take "$rkey" "$run" 0 "${REVIEW_WINDOW_SECONDS:-86400}" || { echo "could not count the review ${run} of ${rkey}, tried again next round" >&2; echo "$rkey $run" >> /tmp/review-unrecorded.txt; }; }
                 else
