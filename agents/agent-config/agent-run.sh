@@ -5,7 +5,7 @@ task="$(printf '%s' "$1" | tr '[:lower:]-' '[:upper:]_')"; limit="$2"; log="$3"
 # the prompt itself. It never goes into an argument of a process: one argument over the kernel limit (MAX_ARG_STRLEN, 128 KiB)
 # stops the engine from starting ("Argument list too long", exit 126; mm #6985, a long conversation with CI logs).
 if [ "${4-}" = - ]; then prompt="$(cat)"; else prompt="${4-}"; fi
-t0="$(date +%s)"; ran=(); fallback=""; effort_arm=""; ctx_arm=""
+t0="$(date +%s)"; ran=(); fallback=""; effort_arm=""; ctx_arm=""; lspc_arm=""
 # Project configuration of the checkout (settings and hooks of Claude Code, MCP servers, OpenCode project config and
 # plugins) is never loaded by an engine: the checkout may be a pull request branch written by anyone with write access,
 # and the engines run with the factory's secrets. On by default for every task; only AGENT_ISOLATED=0 turns it off
@@ -776,6 +776,13 @@ run_opencode() { # $1: note for the header
     fi
     block_key="opencode-free-${free_ip//./-}"
   fi
+  # Compact answer of the lsp tool's documentSymbol (the plugin /config/lsp-compact.js of opencode.json; 32% of the tokens of a plan on
+  # OpenCode Go were documentSymbol answers, 8-10k tokens each). OPENCODE_LSP_COMPACT_AB_PERCENT (default 100) is the share of runs
+  # that get it, chosen by a hash of the run uid; the rest run with FACTORY_LSP_COMPACT=0 (the plugin does nothing): an A/B on the
+  # same task kind. lspc_arm ("on" or "off", set when the call is about to run) goes to the task line of the run log.
+  local lspc_pend=on lab="${OPENCODE_LSP_COMPACT_AB_PERCENT:-100}"
+  case "$lab" in ''|*[!0-9]*) echo "agent-run.sh: OPENCODE_LSP_COMPACT_AB_PERCENT='$lab' is not a number: the compact answer is off (0)" | tee -a "$log"; lab=0 ;; esac
+  if [ "$((16#$(printf '%s' "${FACTORY_RUN_UID:-${HOSTNAME:-run}}:lspc" | sha256sum | cut -c1-8) % 100))" -ge "$lab" ]; then lspc_pend=off; free_env+=("FACTORY_LSP_COMPACT=0"); fi
   # Context ceiling of the paid OpenCode model. The model's window is 1M tokens, so OpenCode never compacts before the end of
   # the task: a long implement session grows to 400-500k tokens and 95% of the tokens are read in turns above 200k
   # (mm#9195, mm#9201, mm#8663; OpenCode's own prune does nothing in a one-prompt run). OPENCODE_CTX_COMPACT_<TASK>=<tokens>
@@ -811,7 +818,7 @@ run_opencode() { # $1: note for the header
   fi
   llm_slot_acquire "$key" "$log"
   if out_of_time; then llm_slot_release; return; fi
-  ctx_arm="$ctx_pend"
+  ctx_arm="$ctx_pend"; lspc_arm="$lspc_pend"
   oc_start_ms=$(( $(date +%s) * 1000 ))
   deadline=$(( $(date +%s) + $(run_seconds) ))
   # The free model may be slow rather than silent: cap its time when Claude can take over
@@ -1623,11 +1630,11 @@ if [ -d /workspace/out ] && command -v jq >/dev/null 2>&1; then
       | sed -E 's/(gh[pousr]_|github_pat_|sk-|[Bb]earer |sk-ant-)[A-Za-z0-9_.=-]{8,}/[redacted]/g' | head -c 600)" || err_tail=""
   fi
   jq -cn --arg task "$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')" --arg engine "$engine" --arg bug "$bug" --arg err "$err_tail" --arg route "$route_reason" \
-    --arg ea "$effort_arm" --arg ca "$ctx_arm" --arg fb "$fallback" --argjson rc "${rc:-0}" --argjson s "$(( $(date +%s) - t0 ))" --arg tr "$transient" --argjson ra "${retry_after:-0}" \
+    --arg ea "$effort_arm" --arg ca "$ctx_arm" --arg la "$lspc_arm" --arg fb "$fallback" --argjson rc "${rc:-0}" --argjson s "$(( $(date +%s) - t0 ))" --arg tr "$transient" --argjson ra "${retry_after:-0}" \
     --argjson tok "${tok:-null}" --arg mh5 "${max_h5:-}" --arg md7 "${max_d7:-}" \
     --argjson tools "$tools_json" \
     --args '{task: $task, engine: $engine, ran: $ARGS.positional, rc: $rc, s: $s}
-      + (if $ea != "" then {effort: $ea} else {} end) + (if $ca != "" then {ctx: $ca} else {} end)
+      + (if $ea != "" then {effort: $ea} else {} end) + (if $ca != "" then {ctx: $ca} else {} end) + (if $la != "" then {lspc: $la} else {} end)
       + (if $fb != "" then {fallback: $fb} else {} end) + (if $bug != "" then {bug: true} else {} end)
       + (if $tok != null and $tok.t > 0 then {tok: ($tok | del(.usd)), usd: ($tok.usd * 10000 | round / 10000)} else {} end)
       + (if $tools != null then {tools: $tools} else {} end)
