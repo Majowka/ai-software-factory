@@ -24,7 +24,8 @@
 CONFLICT_RUNS_MAX="${CONFLICT_RUNS_MAX:-1}"
 # A conflict run that worked is followed by a new head (its merge). When the base then moves on and that head conflicts again,
 # the first run did not fail: the task may have up to CONFLICT_RUNS_HARD conflict runs in all, a new one only when the base
-# branch has a commit the last run did not see (the same conflict on the same base still goes to a person). Annotation:
+# branch has a commit the last run did not see (the same conflict on the same base still goes to a person; an annotation with
+# no base, from before this or from an unreadable tip, counts as "a base the run did not see"). Annotation:
 # "<head sha> <runs> <merged|run|human|ubfail1> <base sha of the last run>". CONFLICT_RUNS_HARD=1 (or <= CONFLICT_RUNS_MAX)
 # is the old behaviour: one run per task. (mm#9226: second conflict 18 min after the first run ended went to a person.)
 CONFLICT_RUNS_HARD="${CONFLICT_RUNS_HARD:-3}"
@@ -115,7 +116,7 @@ conflict_handle() {
   esac
   # The next conflict on a new head, with a base commit the last run did not see: another run, up to CONFLICT_RUNS_HARD in all
   local again=0 nowbase=""
-  if [ "$runs" -ge "$CONFLICT_RUNS_MAX" ] && [ "$runs" -lt "$CONFLICT_RUNS_HARD" ] && [ "${cur%% *}" != "$sha" ] && [ -n "$lastbase" ]; then
+  if [ "$runs" -ge "$CONFLICT_RUNS_MAX" ] && [ "$runs" -lt "$CONFLICT_RUNS_HARD" ] && [ "${cur%% *}" != "$sha" ]; then
     nowbase="$(conflict_base_sha "$repo" "$base")"
     # The tip could not be read (an API error): not "the base did not move", no verdict for this head, next tick
     [ -n "$nowbase" ] || { echo "conflict: the tip of ${base} could not be read for ${pr}, next tick" >&2; return 0; }
