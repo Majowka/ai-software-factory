@@ -77,7 +77,7 @@ empty_fix_refresh() {
   failed_at="$(gh api --paginate "repos/$1/commits/$2/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null \
     | jq -rs --arg ok "$ok" '[.[] | select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled")) and ((.conclusion == "cancelled" and $ok != "" and (.name | test($ok))) | not)) | .completed_at // empty] | max // empty' 2>/dev/null)" || return 1
   # the merge commit of a re-run is the one of the oldest failed run (a re-run finishes later but does not rebuild it): the base moved since THEN is what counts
-  created_at="$(gh api "repos/$1/actions/runs?head_sha=$2&per_page=50" --jq '[.workflow_runs[]? | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure") | .created_at] | if length == 0 then empty else min end' 2>/dev/null)" || created_at=""
+  created_at="$(gh api --paginate "repos/$1/actions/runs?head_sha=$2&per_page=100" 2>/dev/null | jq -rs '[.[].workflow_runs[]? | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure") | .created_at] | if length == 0 then empty else min end' 2>/dev/null)" || created_at=""
   [ -z "$created_at" ] || [ -z "$failed_at" ] || [[ "$created_at" > "$failed_at" ]] || failed_at="$created_at"
   ci_refresh_stale_branch "$1" "$2" "$failed_at" "${3:-}"
 }

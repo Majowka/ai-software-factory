@@ -135,7 +135,7 @@ last_failed_at() {
 # jobs reuses that merge commit but finishes much later, so the check's completed_at alone hides that the base moved in between (mm#9081 2026-12-22: run 02:51,
 # re-run failed 04:05, develop fixed 03:57, the branch was never updated and the factory gave up). Empty when unknown.
 first_failed_run_created() {
-  gh api "repos/$1/actions/runs?head_sha=$2&per_page=50" --jq '[.workflow_runs[]? | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure") | .created_at] | if length == 0 then empty else min end' 2>/dev/null
+  gh api --paginate "repos/$1/actions/runs?head_sha=$2&per_page=100" 2>/dev/null | jq -rs '[.[].workflow_runs[]? | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure") | .created_at] | if length == 0 then empty else min end' 2>/dev/null
 }
 
 # refresh_stale_branch REPO N SHA BASE FAILED: the base branch moved after the failed check of SHA completed (FAILED = ISO time, see last_failed_at), so the red may
