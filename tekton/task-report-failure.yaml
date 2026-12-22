@@ -165,6 +165,12 @@ spec:
           echo "${REPO_FULL_NAME}#${NUMBER} is closed: no failure comment, no resume"; exit 0
         fi
 
+        # Cancelled on purpose (superseded review, ci-fix takes precedence): not a failure, nothing to report and nothing to resume
+        if run_cancelled /tmp/taskruns.json; then
+          echo '{}' > "$(results.resume.path)"
+          echo "${PIPELINERUN} was cancelled (TaskRunCancelled): no failure comment, no resume"; exit 0
+        fi
+
         # No comment for an instant failure of a resume (it said "will resume" again and again, 29 times on 2026-12-19): the status
         # comment shows that the task waits for a limit; the next resume is created by resume.sh when an engine can take it
         if [ "$(jq -r '.instant // false' <<<"$plan")" = true ]; then
