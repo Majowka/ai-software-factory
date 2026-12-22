@@ -11,4 +11,4 @@ rules:
     verbs: [get]
   - apiGroups: [tekton.dev]
     resources: [pipelineruns]
-    verbs: [create, get, list]  # get, list: the stall detector (observe) reads the runs of the repository
+    verbs: [create]

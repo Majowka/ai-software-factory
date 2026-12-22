@@ -8,6 +8,7 @@ ok() { echo "ok   $*"; }
 bad() { echo "FAIL $*"; fail=1; }
 export CI_SWEEP_LIB=1
 source "$repo_root/agents/ci-sweep/ci-sweep.sh"
+STALL_RUN_STATES=on
 
 tpl="$(python3 - "$repo_root/tekton/triggertemplate-ci-fix.yaml" <<'PY'
 import sys, yaml, json
@@ -431,5 +432,8 @@ printf '#!/bin/sh\necho "$@" > "%s/curl.args"\n' "$gt" > "$gt/curl"; chmod +x "$
 ( unset -f curl_bearer; . "$repo_root/agents/ci-sweep/ci-sweep.sh" >/dev/null 2>&1; PATH="$gt:$PATH"; curl_bearer tok -s http://x >/dev/null )
 grep -q -- '--connect-timeout 10 --max-time 30' "$gt/curl.args" 2>/dev/null && ok "curl_bearer: Kubernetes calls are bounded" || bad "curl_bearer bound: $(cat "$gt/curl.args" 2>&1)"
 rm -rf "$gt"
+
+# without the pipelineruns read permission the run states are off by default: no kube call, no output
+offd="$(mktemp -d)"; ( STALL_RUN_STATES=off; curl_bearer() { echo called > "$offd/called"; return 1; }; SA_DIR=/nonexistent; out="$(stall_runs R '[]' "$(ep 2026-12-22T12:00:00Z)")"; [ -z "$out" ] && [ ! -e "$offd/called" ] ) && ok "stall: STALL_RUN_STATES=off skips the run states without a kube call" || bad "stall run states off"
 
 [ "$fail" = 0 ] && echo "all ok" || { echo "FAILED"; exit 1; }
