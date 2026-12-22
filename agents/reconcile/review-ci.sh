@@ -152,7 +152,7 @@ review_ci_tick() {
         if [ "${REVIEW_CI_RED_SKIP:-off}" = on ] && [ "$was" != 1 ]; then
           code="$(kapi PATCH "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns/${name}" "$STATE/rci-patch.json" \
             -H 'Content-Type: application/merge-patch+json' --data '{"metadata":{"annotations":{"ai-factory/ci-state":"red"}}}')"
-          if [ "$code" = 200 ]; then echo "$(date -u +%FT%TZ) review-ci: ${name}: CI of ${sha} is red (${st#red:}), the review is skipped until a re-run is green, a newer push replaces it, or ${REVIEW_CI_RED_HOLD_SECONDS:-21600} s"
+          if [ "$code" = 200 ]; then echo "$(date -u +%FT%TZ) review-ci: ${name}: CI of ${sha} is red (${st#red:}), the review is skipped until a re-run is green, a newer push replaces it, or the red hold of the dispatcher (REVIEW_CI_RED_HOLD_SECONDS) has passed"
           else echo "review-ci: could not mark ${name} red (HTTP ${code})" >&2; fi
         fi
         continue ;;
