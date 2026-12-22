@@ -232,6 +232,14 @@ mkdir -p "$w/d/tmp"
   run pr-comment-agent-run-x o/r#21 "$T1" true "" ""      # PR of task o/r#20 (task-of) -> waits behind v
   run pr-comment-agent-run-y o/r#22 "$(now_iso -30)" true "" ""  # new PR run, task not known yet -> waits
   run pr-comment-agent-run-z o/r#23 "$T1" true "" ""      # PR run whose task stays unknown for long -> its own task, starts
+  run issue-agent-run-wh o/r#30 "$T1" true "" "" | jq -c '.spec.params += [{name: "started-by", value: "webhook"}]'   # webhook run + a person's @ai run of the same issue -> the webhook run is folded into the comment run
+  run issue-comment-agent-run-pc o/r#30 "$T2" true "" "" | jq -c '.spec.params += [{name: "comment-body", value: "@ai go with the second option"}]'
+  run issue-agent-run-pe o/r#31 "$T1" true "" "" | jq -c '.spec.params += [{name: "started-by", value: "person"}]'   # a person's ai:queued run + a comment run -> not folded (older starts, the other waits)
+  run issue-comment-agent-run-pf o/r#31 "$T2" true "" "" | jq -c '.spec.params += [{name: "comment-body", value: "@ai more"}]'
+  run issue-agent-run-bw o/r#32 "$T1" true "" "" | jq -c '.spec.params += [{name: "started-by", value: "webhook"}]'   # webhook run older + bare @ai implement -> the comment is folded into the webhook run only, the webhook run stays
+  run issue-comment-agent-run-bc o/r#32 "$T2" true "" "" | jq -c '.spec.params += [{name: "comment-body", value: "@ai implement"}]'
+  run issue-comment-agent-run-bd o/r#33 "$T1" true "" "" | jq -c '.spec.params += [{name: "comment-body", value: "@ai implement"}]'   # bare @ai implement OLDER than the webhook run -> both orders keep one run
+  run issue-agent-run-bx o/r#33 "$T2" true "" "" | jq -c '.spec.params += [{name: "started-by", value: "webhook"}]'
   run issue-agent-run-act o/r#25 "$T1" false "" ""        # active, started before task Leases -> takes its Lease
   run issue-comment-agent-run-aw o/r#25 "$T2" true "" ""  # waits behind it
   run issue-agent-run-qq o/r#120 "$T1" false "$T3" true | jq -c '.metadata.labels["ai-factory/resume-quota"] = "3"'   # usage limit, task used its 2 resumes -> resumed anyway
@@ -397,6 +405,12 @@ started issue-agent-run-v && ! started issue-comment-agent-run-w && [ "$(holder 
   && ok "lease: of two waiting runs of one task only the older starts, holding the task Lease" || bad "two runs of one task: $(holder o/r#20)"
 grep -q "folded issue-comment-agent-run-dup into issue-agent-run-v " "$w/d/out.log" && ! started issue-comment-agent-run-dup && ! grep -q "folded issue-comment-agent-run-w " "$w/d/out.log" \
   && ok "dedup: a bare @ai implement is folded into the issue's first run, other comments only wait" || bad "dedup: $(grep -E 'folded|run-dup' "$w/d/out.log")"
+grep -q "folded issue-agent-run-wh into issue-comment-agent-run-pc " "$w/d/out.log" && ! started issue-agent-run-wh && started issue-comment-agent-run-pc \
+  && ok "dedup: a waiting webhook issue run is folded into a person's @ai comment run of the same issue" || bad "reverse fold: $(grep -E 'folded|run-wh|run-pc' "$w/d/out.log")"
+grep -q "folded issue-comment-agent-run-bc into issue-agent-run-bw " "$w/d/out.log" && started issue-agent-run-bw && ! grep -q "folded issue-agent-run-bw" "$w/d/out.log" \
+  && grep -q "folded issue-comment-agent-run-bd into issue-agent-run-bx " "$w/d/out.log" && ! grep -q "folded issue-agent-run-bx" "$w/d/out.log" \
+  && ok "dedup: webhook run + bare @ai implement, in either order, keep exactly one run (the old fold)" || bad "both folds: $(grep -E 'folded|run-b' "$w/d/out.log")"
+grep -q "folded issue-agent-run-pe\|folded issue-comment-agent-run-pf" "$w/d/out.log" && bad "person-started run folded" || ok "dedup: a person-started issue run is not folded"
 started pr-comment-agent-run-x && bad "PR run of a held task started" || ok "lease: a PR run waits behind a run of its issue's task"
 started pr-comment-agent-run-y && bad "PR run without a task started" || ok "lease: a new PR run waits for its task to be known"
 # ... and it is not "held behind a run of the same task": the log says it waits for the task of its pull request, and the
