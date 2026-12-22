@@ -29,6 +29,8 @@ TEMPLATE_NAME="${TEMPLATE_NAME:-ci-fix}"
 # curl_bearer TOKEN [curl args]: curl with the Authorization header read from a 0600 temp file (-H @file), so the token never
 # shows in the process list (argv); the file is removed right after the call. printf is a builtin: no argv either.
 if ! declare -F curl_bearer >/dev/null; then
+# gh_to: gh with a 60 s limit per call (the Job has a deadline: a hung call must not eat it); a shell function stub (tests) is called as is
+gh_to() { if [ "$(type -t gh)" = file ] && command -v timeout >/dev/null 2>&1; then timeout 60 gh "$@"; else gh "$@"; fi; }
 curl_bearer() {
   local _t="$1" _hf _rc; shift
   _hf="$(umask 077; mktemp)" || return 1
@@ -340,7 +342,7 @@ stall_runs() {
   grace=$(( STALL_GRACE_MIN * 60 ))
   runs=""
   while :; do
-    code="$(curl_bearer "$(cat "$sa/token")" -s -o /tmp/stall-runs.json -w '%{http_code}' --cacert "$sa/ca.crt" \
+    code="$(curl_bearer "$(cat "$sa/token")" -s --max-time 30 -o /tmp/stall-runs.json -w '%{http_code}' --cacert "$sa/ca.crt" \
       "https://kubernetes.default.svc/apis/tekton.dev/v1/namespaces/${NAMESPACE}/pipelineruns?limit=200${cont:+&continue=$cont}")" || return 0
     [ "$code" = 200 ] || { log "stall detector: cannot list PipelineRuns (HTTP $code)" >&2; return 0; }
     page="$(jq -c --arg repo "$repo" '.items[] | ((.spec.params // []) | map({key: .name, value: (.value | tostring)}) | from_entries) as $p
@@ -355,7 +357,7 @@ stall_runs() {
   # a resume (or any run) whose not-before has passed and that still waits (the dispatcher starts it as soon as it is due)
   # the human queue (ai:needs-human) is not a stall, for run states as well
   # an unreadable queue is not an empty queue: skip the run states this tick (the heartbeat still counts the PR states)
-  human="$(gh api --paginate "repos/${repo}/issues?labels=ai:needs-human&state=open&per_page=100" 2>/dev/null | jq -cs '[.[][] | .number]')" || { log "stall detector: cannot read the ai:needs-human queue" >&2; return 0; }
+  human="$(gh_to api --paginate "repos/${repo}/issues?labels=ai:needs-human&state=open&per_page=100" 2>/dev/null | jq -cs '[.[][] | .number]')" || { log "stall detector: cannot read the ai:needs-human queue" >&2; return 0; }
   [ -n "$human" ] || return 0
   while IFS=$'\t' read -r n nb created; do
     [ -n "$n" ] || continue
@@ -364,11 +366,11 @@ stall_runs() {
     rel="$(stall_rel "$n" "$prs")"
     jq -e --argjson r "$rel" '[.[] | select((.n | IN($r[])) and (.pending | not) and (.done | not))] | length > 0' <<<"$runs" >/dev/null && continue
     # a resume after an engine limit (any label failure-class, e.g. quota or rate-limit) waits for the engine's reset by design and is not listed; another wait for an engine (all engines blocked, slots) is not visible here, so the term is long (STALL_PENDING_MIN)
-    [ $(( now - nb )) -gt $(( STALL_PENDING_MIN * 60 )) ] || continue
+    [ $(( now - nb )) -gt $(( STALL_PENDING_MIN * 60 + grace )) ] || continue
     stall_emit pending-past-not-before "$repo" "$n" "" "$(date -u -d "@$nb" +%Y-%m-%dT%H:%M:%SZ)" "$now" "run still Pending $(( (now - nb) / 60 )) min after its ai-factory/not-before (created ${created})"
   done < <(jq -r --argjson now "$now" --argjson g "$grace" '.[] | select(.pending and (.done | not) and (.quota | not) and .not_before > 0 and ($now - .not_before) > $g) | [.n, .not_before, .created] | @tsv' <<<"$runs")
   # ai:working with no unfinished run for the item (or, for an issue, for its factory pull request issue-<n>-*)
-  items="$(gh api --paginate "repos/${repo}/issues?labels=ai:working&state=open&per_page=100" 2>/dev/null | jq -cs '[.[][] | select(any(.labels[]?; .name == "ai:needs-human") | not) | {n: .number, updated: .updated_at, pr: (.pull_request != null)}]')" || return 0
+  items="$(gh_to api --paginate "repos/${repo}/issues?labels=ai:working&state=open&per_page=100" 2>/dev/null | jq -cs '[.[][] | select(any(.labels[]?; .name == "ai:needs-human") | not) | {n: .number, updated: .updated_at, pr: (.pull_request != null)}]')" || return 0
   while IFS= read -r item; do
     [ -n "$item" ] || continue
     n="$(jq -r .n <<<"$item")"; since="$(jq -r .updated <<<"$item")"

@@ -373,6 +373,10 @@ grep -q '"n":31' <<<"$out" && ok "stall: Pending 4 h after not-before, nothing r
 ! grep -q '"n":32' <<<"$out" && ok "stall: Pending run whose task has a started run: held by the dispatcher, not a stall" || bad "stall 32: $out"
 out="$(stall_runs R '[]' "$(ep 2026-12-22T08:50:00Z)")"
 [ -z "$out" ] && ok "stall: Pending 50 min after not-before is within the engine-wait term (STALL_PENDING_MIN)" || bad "stall 31 early: $out"
+out="$(stall_runs R '[]' "$(ep 2026-12-22T09:05:00Z)")"
+[ -z "$out" ] && ok "stall: Pending 65 min after not-before: still within term plus grace (70 min)" || bad "stall 31 grace: $out"
+out="$(stall_runs R '[]' "$(ep 2026-12-22T09:15:00Z)")"
+grep -q '"n":31' <<<"$out" && ok "stall: Pending 75 min after not-before: reported" || bad "stall 31 late: $out"
 unset -f curl_bearer gh; unset SA_DIR; rm -rf "$sd2"; STALL_OUT="$(mktemp)"
 # stall_pr: an allowlisted cancelled check does not hide an unreviewed green factory PR
 cr_ok="$(mktemp -d)"; echo '^Task-ID Collision Guard$' > "$cr_ok/ci-cancel-ok--r.txt"
