@@ -144,8 +144,58 @@ refresh_stale_branch() {
 
 refresh_stale_branch_dry() { local d; d="$(gh api "repos/$1/commits/$2" --jq .commit.committer.date 2>/dev/null)" || return 1; [ -n "$d" ] && [[ "$d" > "$3" ]]; }
 
+# rerun_pending COMMENTS_JSON SHA: the ci-fix run ended while the CI was still running (comment `<!-- factory:ci-rerun-pending SHA -->`, the failed jobs cannot be
+# re-run until every job ends) and nothing settled it yet (no `<!-- factory:ci-rerun SHA -->`, `ci-rerun-failed`, `ci-rerun-expired` marker of the bot).
+# Prints the creation time of the pending comment (mm#9079, 2026-12-22: the run held its slot for 25 min and asked a person anyway).
+rerun_pending() {
+  jq -er --arg bot "$SWEEP_BOT" --arg sha "$2" '
+    def has($m): [.[] | select(.user.login == $bot and ((.body // "") | contains("<!-- factory:" + $m + " " + $sha + " -->")))] | length > 0;
+    if has("ci-rerun") or has("ci-rerun-failed") or has("ci-rerun-expired") then empty
+    else ([.[] | select(.user.login == $bot and ((.body // "") | contains("<!-- factory:ci-rerun-pending " + $sha + " -->"))) | .created_at] | max) // empty end' <<<"$1"
+}
+
+# rerun_pending_run REPO N SHA CHECKS_SETTLED PENDING_AT: one tick of a pending re-run. CI ended red (CHECKS_SETTLED non-empty): the failed GitHub Actions
+# runs of SHA run again once (marker `<!-- factory:ci-rerun SHA -->`: the same marker the ci-fix run writes, so a red CI after it queues the follow-up fix run
+# and a second failure is a repeating infrastructure problem). The re-run is refused or there is nothing to re-run, or the CI has not ended PENDING_MAX_MINUTES
+# after the pending comment: a person is asked (comment + ai:needs-human), once (marker ci-rerun-failed / ci-rerun-expired).
+rerun_pending_run() {
+  local repo="$1" n="$2" sha="$3" settled="$4" pending_at="$5" ids id ok=0 age body kind=""
+  age=$(( $(date +%s) - $(date -d "$pending_at" +%s) ))
+  if [ -n "$settled" ]; then
+    ids="$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null \
+      | jq -r 'select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure"))) | .details_url' 2>/dev/null \
+      | grep -oE '/actions/runs/[0-9]+' | cut -d/ -f4 | sort -u)"
+    for id in $ids; do
+      if [ "$DRY_RUN" = true ]; then ok=1; continue; fi
+      gh api -X POST "repos/${repo}/actions/runs/${id}/rerun-failed-jobs" >/dev/null 2>&1 && ok=1 || log "$repo#$n: run ${id} could not be re-run" >&2
+    done
+    if [ "$ok" = 1 ]; then
+      log "$repo#$n: CI of ${sha:0:7} ended, the pending re-run of the failed jobs$([ "$DRY_RUN" = true ] && echo " (dry run: not started)")"
+      [ "$DRY_RUN" = true ] && return 0
+      body="<!-- factory:ci-rerun ${sha} -->
+:information_source: **No changes, reason: infrastructure or a flaky check, not caused by this pull request.** The CI of \`${sha:0:7}\` has ended, so the failed CI jobs were started again (the re-run waited for the end of the CI). If they fail again, a person is asked."
+      gh pr comment "$n" --repo "$repo" --body "$body" >/dev/null 2>&1 || { sleep "${MARKER_RETRY_SLEEP:-5}"; gh pr comment "$n" --repo "$repo" --body "$body" >/dev/null 2>&1; } || log "$repo#$n: could not post the re-run marker" >&2
+      return 0
+    fi
+    kind=ci-rerun-failed
+    body=":x: **No changes, reason: the failed jobs could not be started again (no Actions access or no GitHub Actions job)** after the CI of \`${sha:0:7}\` ended, so this pull request needs a person."
+  elif [ "$age" -ge $(( ${PENDING_MAX_MINUTES:-120} * 60 )) ]; then
+    kind=ci-rerun-expired
+    body=":x: **No changes, reason: the CI of \`${sha:0:7}\` did not end within ${PENDING_MAX_MINUTES:-120} minutes after the failure, so the failed jobs could not be started again.** This pull request needs a person."
+  else
+    return 0
+  fi
+  log "$repo#$n: ${kind} for ${sha:0:7}: a person is asked"
+  [ "$DRY_RUN" = true ] && return 0
+  body="<!-- factory:${kind} ${sha} -->
+${body}"
+  gh pr comment "$n" --repo "$repo" --body "$body" >/dev/null 2>&1 || { sleep "${MARKER_RETRY_SLEEP:-5}"; gh pr comment "$n" --repo "$repo" --body "$body" >/dev/null 2>&1; } || log "$repo#$n: could not post ${kind}" >&2
+  gh api -X POST "repos/${repo}/issues/${n}/labels" -f 'labels[]=ai:needs-human' >/dev/null 2>&1 || log "$repo#$n: could not set ai:needs-human" >&2
+  return 0
+}
+
 sweep_repo() {
-  local repo="$1" min_age spoke_marker followup red_all run_name marker prs pr n sha branch base checks red failed_at author refresh comments tpl run started=0 now age
+  local repo="$1" pending_at min_age spoke_marker followup red_all run_name marker prs pr n sha branch base checks red failed_at author refresh comments tpl run started=0 now age
   prs="$(gh api --paginate "repos/${repo}/pulls?state=open&per_page=100" 2>/dev/null | filter_prs "$repo")" \
     || { log "$repo: cannot list pull requests" >&2; return 1; }
   now="$(date +%s)"
@@ -157,6 +207,10 @@ sweep_repo() {
     red_all="$(red_settled "$checks")"
     [ -n "$red" ] || [ -n "$red_all" ] || continue
     comments="$(gh api --paginate "repos/${repo}/issues/${n}/comments?per_page=100" 2>/dev/null | jq -cs 'add // []')" || { log "$repo#$n: cannot read comments" >&2; continue; }
+    # A ci-fix run that ended while the CI was still running left the one re-run to the sweep (comment ci-rerun-pending): done first, no age wait
+    if pending_at="$(rerun_pending "$comments" "$sha")"; then
+      rerun_pending_run "$repo" "$n" "$sha" "$red_all" "$pending_at"; continue
+    fi
     followup=0
     if [ -n "$red_all" ] && rerun_followup "$comments" "$sha" "$red_all"; then followup=1; red="$red_all"; fi
     [ -n "$red" ] || continue

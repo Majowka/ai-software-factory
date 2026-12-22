@@ -76,6 +76,53 @@ rerun_followup "$cp2" $S 2026-12-19T00:41:14Z && ok "follow-up: a marker by a no
 [ -z "$(red_since "$(cr '[{"status":"completed","conclusion":"startup_failure","completed_at":"2026-12-19T00:40:00Z"}]')")" ] && ok "red_since (ordinary sweep) unchanged" || bad "red_since changed"
 unset -f gh
 
+# the pending re-run (ci-fix run ended while CI was still running): once, after the CI has ended, a person only when it fails or expires
+PEND='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-22T01:01:00Z","body":"<!-- factory:ci-rerun-pending '$S' -->\nCI still running"}]'
+[ "$(rerun_pending "$PEND" $S)" = 2026-12-22T01:01:00Z ] && ok "pending re-run: the pending comment is found" || bad "rerun_pending"
+rerun_pending "$PEND" 0000000000000000000000000000000000000000 >/dev/null && bad "pending of another sha" || ok "pending re-run: another commit does not count"
+for m in ci-rerun ci-rerun-failed ci-rerun-expired; do
+  d="$(jq -c --arg m "$m" --arg s $S '. + [{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-22T01:40:00Z","body":("<!-- factory:" + $m + " " + $s + " -->")}]' <<<"$PEND")"
+  rerun_pending "$d" $S >/dev/null && bad "settled by $m" || ok "pending re-run: settled by the $m marker, once"
+done
+d="$(jq -c '. + [{"user":{"login":"somebody"},"created_at":"2026-12-22T01:40:00Z","body":"<!-- factory:ci-rerun '$S' -->"}]' <<<"$PEND")"
+rerun_pending "$d" $S >/dev/null && ok "pending re-run: a marker by a non-bot does not settle it" || bad "non-bot settles"
+swp="$(mktemp -d)"; : > "$swp/log"
+gh() {
+  echo "$*" >> "$swp/log"
+  case "$*" in
+    *check-runs*--jq*) echo '{"app":{"slug":"github-actions"},"status":"completed","conclusion":"failure","details_url":"https://github.com/R/actions/runs/555/job/1"}';;
+    *rerun-failed-jobs*) [ "${RERUN_RC:-0}" = 0 ] || return 1;;
+  esac
+  return 0
+}
+MARKER_RETRY_SLEEP=0
+rerun_pending_run R 9079 $S 2026-12-22T01:30:00Z 2026-12-22T01:01:00Z
+grep -q "POST repos/R/actions/runs/555/rerun-failed-jobs" "$swp/log" && grep -q "factory:ci-rerun $S" "$swp/log" && ! grep -q "ai:needs-human" "$swp/log" \
+  && ok "pending re-run: CI ended: one re-run and the ci-rerun marker, no person" || bad "pending rerun: $(cat "$swp/log")"
+: > "$swp/log"; RERUN_RC=1 rerun_pending_run R 9079 $S 2026-12-22T01:30:00Z 2026-12-22T01:01:00Z
+grep -q "factory:ci-rerun-failed $S" "$swp/log" && grep -q "labels\[\]=ai:needs-human" "$swp/log" && ! grep -q "factory:ci-rerun $S" "$swp/log" \
+  && ok "pending re-run: refused re-run asks a person once (comment + ai:needs-human)" || bad "pending rerun refused: $(cat "$swp/log")"
+: > "$swp/log"; rerun_pending_run R 9079 $S "" "$(date -u -d '-30 min' +%Y-%m-%dT%H:%M:%SZ)"
+[ ! -s "$swp/log" ] && ok "pending re-run: CI still running, within 2 h: nothing" || bad "pending waits: $(cat "$swp/log")"
+: > "$swp/log"; rerun_pending_run R 9079 $S "" "$(date -u -d '-3 hours' +%Y-%m-%dT%H:%M:%SZ)"
+grep -q "factory:ci-rerun-expired $S" "$swp/log" && grep -q "ai:needs-human" "$swp/log" && ok "pending re-run: CI not ended after 2 h asks a person" || bad "pending expired: $(cat "$swp/log")"
+: > "$swp/log"; DRY_RUN=true rerun_pending_run R 9079 $S 2026-12-22T01:30:00Z 2026-12-22T01:01:00Z
+! grep -qE "POST|pr comment" "$swp/log" && ok "pending re-run: DRY_RUN writes nothing" || bad "dry run wrote: $(cat "$swp/log")"
+# sweep_repo order: the pending comment is handled before the "factory has answered" check (it carries a factory:ci- marker)
+gh() {
+  echo "$*" >> "$swp/log"
+  case "$*" in
+    *"/pulls?state=open"*) echo '[{"number":9079,"user":{"login":"klaudiuszai[bot]"},"head":{"ref":"issue-1-x","sha":"'$S'","repo":{"full_name":"R"}},"base":{"ref":"develop"}}]';;
+    *check-runs*--jq*) echo '{"app":{"slug":"github-actions"},"status":"completed","conclusion":"failure","details_url":"https://github.com/R/actions/runs/555/job/1"}';;
+    *check-runs*) echo '{"check_runs":[{"app":{"slug":"github-actions"},"status":"completed","conclusion":"failure","completed_at":"2026-12-22T01:25:00Z","details_url":"https://github.com/R/actions/runs/555/job/1"}]}';;
+    *comments*) echo "$PEND";;
+  esac
+  return 0
+}
+: > "$swp/log"; sweep_repo R >/dev/null 2>&1
+grep -q "POST repos/R/actions/runs/555/rerun-failed-jobs" "$swp/log" && ok "sweep_repo: a pending re-run is started once the CI ended" || bad "sweep_repo pending: $(cat "$swp/log")"
+unset -f gh; unset MARKER_RETRY_SLEEP; rm -rf "$swp"
+
 # the real PR filter: factory branches (issue-*, bot author) are swept, issue-* of a person is not
 prs='[{"number":1,"user":{"login":"klaudiuszai[bot]"},"head":{"ref":"issue-5-x","repo":{"full_name":"R"}}},{"number":2,"user":{"login":"person"},"head":{"ref":"issue-6-x","repo":{"full_name":"R"}}},{"number":3,"user":{"login":"renovate[bot]"},"head":{"ref":"renovate/a","repo":{"full_name":"R"}}}]'
 [ "$(filter_prs R <<<"$prs" | jq -c '[.[].n]')" = "[1,3]" ] && ok "swept: factory issue-* and renovate; a person's issue-* is not" || bad "pr filter"
