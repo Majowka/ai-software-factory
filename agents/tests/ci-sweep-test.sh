@@ -356,6 +356,29 @@ unset -f curl_bearer gh; unset SA_DIR; rm -rf "$sd"; STALL_OUT="$(mktemp)"
 # allowlisted cancelled check counts as green; a plain cancelled one does not
 gc='{"check_runs":[{"name":"Task-ID Collision Guard","status":"completed","conclusion":"cancelled","completed_at":"2026-12-22T10:00:00Z"},{"name":"tests","status":"completed","conclusion":"success","completed_at":"2026-12-22T10:01:00Z"}]}'
 [ -n "$(checks_green "$gc" '^Task-ID Collision Guard$')" ] && [ -z "$(checks_green "$gc" '')" ] && ok "stall: an allowlisted cancelled check is green for green-no-review, others are not" || bad "checks_green cancel-ok"
+# unreadable ai:needs-human queue: the run states are skipped (not "queue empty")
+sd2="$(mktemp -d)"; echo tok > "$sd2/token"; export SA_DIR="$sd2"; STALL_OUT="$sd2/out"; : > "$STALL_OUT"
+echo "{\"items\":[$(mkrun h1 31 pending "" 2026-12-22T08:00:00Z),$(mkrun h2 32 pending "" 2026-12-22T08:00:00Z),$(mkrun h3 32 run "" "")]}" > "$sd2/runs.json"
+curl_bearer() { local o=; while [ $# -gt 0 ]; do [ "$1" = -o ] && o="$2"; shift; done; cp "$sd2/runs.json" "$o"; echo 200; }
+gh() { case "$*" in *labels=ai:needs-human*) return 1 ;; *) echo '[]' ;; esac; }
+out="$(stall_runs R '[]' "$(ep 2026-12-22T12:00:00Z)" 2>/dev/null)"
+[ -z "$out" ] && ok "stall: needs-human queue unreadable: no run state is reported" || bad "stall unreadable queue: $out"
+gh() { echo '[]'; }
+out="$(stall_runs R '[]' "$(ep 2026-12-22T12:00:00Z)")"
+grep -q '"n":31' <<<"$out" && ok "stall: Pending 4 h after not-before, nothing running for the task: reported" || bad "stall 31: $out"
+! grep -q '"n":32' <<<"$out" && ok "stall: Pending run whose task has a started run: held by the dispatcher, not a stall" || bad "stall 32: $out"
+out="$(stall_runs R '[]' "$(ep 2026-12-22T08:50:00Z)")"
+[ -z "$out" ] && ok "stall: Pending 50 min after not-before is within the engine-wait term (STALL_PENDING_MIN)" || bad "stall 31 early: $out"
+unset -f curl_bearer gh; unset SA_DIR; rm -rf "$sd2"; STALL_OUT="$(mktemp)"
+# stall_pr: an allowlisted cancelled check does not hide an unreviewed green factory PR
+cr_ok="$(mktemp -d)"; echo '^Task-ID Collision Guard$' > "$cr_ok/ci-cancel-ok--r.txt"
+gh() { case "$*" in *"/reviews"*) echo '[]' ;; esac; }
+gcc='{"check_runs":[{"name":"Task-ID Collision Guard","status":"completed","conclusion":"cancelled","completed_at":"2026-12-22T10:00:00Z"},{"name":"tests","status":"completed","conclusion":"success","completed_at":"2026-12-22T10:01:00Z"}]}'
+out="$(CI_CONFIG_DIR="$cr_ok" stall_pr r "$fpr" "$gcc" '[]' "$(ep 2026-12-22T10:35:00Z)")"
+grep -q 'green-no-review' <<<"$out" && ok "stall_pr: green except an allowlisted cancelled check: green-no-review reported" || bad "stall_pr cancel-ok: $out"
+out="$(stall_pr r "$fpr" "$gcc" '[]' "$(ep 2026-12-22T10:35:00Z)")"
+[ -z "$out" ] && ok "stall_pr: the same without the allowlist: a cancelled check is not green" || bad "stall_pr no allowlist: $out"
+unset -f gh; rm -rf "$cr_ok"
 # the heartbeat: one line, one counter per state
 : > "$STALL_OUT"; stall_emit red-unanswered R 1 abc 2026-12-22T10:00:00Z "$(ep 2026-12-22T10:45:00Z)" d >/dev/null; stall_emit red-unanswered R 2 abc 2026-12-22T10:00:00Z "$(ep 2026-12-22T10:45:00Z)" d >/dev/null
 tick="$(stall_tick)"

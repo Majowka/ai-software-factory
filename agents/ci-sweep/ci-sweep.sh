@@ -246,11 +246,12 @@ ${body}"
 # A state is a stall when it is older than its term plus STALL_GRACE_MIN (so it is reported within STALL_GRACE_MIN + one tick of the term). STALL_DETECT=observe only logs
 # (the first version: nothing is written to GitHub); off disables it. A person's own queue (ai:needs-human) is not a stall.
 # Terms (minutes): rerun-pending-ci-ended 0 (the re-run is due when the CI ends); rerun-pending-expired PENDING_MAX_MINUTES (the sweep asks a person then);
-# red-unanswered MIN_AGE (3 factory PR / 30 dependency PR); green-no-review STALL_REVIEW_MIN (20); pending-past-not-before 0 (a resume whose wait is over);
+# red-unanswered MIN_AGE (3 factory PR / 30 dependency PR); green-no-review STALL_REVIEW_MIN (20); pending-past-not-before STALL_PENDING_MIN (60: a resume whose wait is over; the dispatcher also holds a run for a started run of its task or while every engine is blocked, which is not visible here);
 # working-no-run 0 (label ai:working, no unfinished run).
 STALL_DETECT="${STALL_DETECT:-observe}"
 STALL_GRACE_MIN="${STALL_GRACE_MIN:-10}"
 STALL_REVIEW_MIN="${STALL_REVIEW_MIN:-20}"
+STALL_PENDING_MIN="${STALL_PENDING_MIN:-60}"
 STALL_STATES="rerun-pending-ci-ended rerun-pending-expired red-unanswered green-no-review pending-past-not-before working-no-run"
 STALL_OUT="${STALL_OUT:-/tmp/stalls.jsonl}"
 
@@ -325,6 +326,12 @@ stall_pr() {
   stall_emit green-no-review "$repo" "$n" "$sha" "$green_at" "$now" "green CI, no review of this commit and no review comment of the factory (term ${STALL_REVIEW_MIN} min)"
 }
 
+# stall_rel N PRS: the numbers that belong to the item N: itself, the factory pull requests of an issue (issue-<n>-*), and for a pull request the issue of its branch and its sibling pull requests
+stall_rel() {
+  jq -c --argjson n "$1" '([.[] | select(.n == $n) | .branch | capture("^issue-(?<k>[0-9]+)-")? | .k | tonumber] | first) as $k
+    | [$n] + (if $k != null then [$k] + [.[] | select(.branch | startswith("issue-\($k)-")) | .n] else [.[] | select(.branch | startswith("issue-\($n)-")) | .n] end) | unique' <<<"$2"
+}
+
 # stall_runs REPO PRS_JSON NOW: states of runs and labels: a resume past its not-before that still waits, and ai:working without an unfinished run
 stall_runs() {
   local hold rel human repo="$1" prs="$2" now="$3" sa="${SA_DIR:-/var/run/secrets/kubernetes.io/serviceaccount}" runs items item n key since grace nb created last pr_n code cont="" page
@@ -344,7 +351,7 @@ stall_runs() {
     cont="$(jq -r '.metadata.continue // empty | @uri' /tmp/stall-runs.json)"; [ -n "$cont" ] || break
   done
   runs="$(jq -cs '.' <<<"$runs")" || return 0
-  # a resume (or any run) whose not-before has passed and that still waits (the dispatcher starts it as soon as it is due; llm-block waits are in the detail of the heartbeat)
+  # a resume (or any run) whose not-before has passed and that still waits (the dispatcher starts it as soon as it is due)
   # the human queue (ai:needs-human) is not a stall, for run states as well
   # an unreadable queue is not an empty queue: skip the run states this tick (the heartbeat still counts the PR states)
   human="$(gh api --paginate "repos/${repo}/issues?labels=ai:needs-human&state=open&per_page=100" 2>/dev/null | jq -cs '[.[][] | .number]')" || { log "stall detector: cannot read the ai:needs-human queue" >&2; return 0; }
@@ -352,6 +359,11 @@ stall_runs() {
   while IFS=$'\t' read -r n nb created; do
     [ -n "$n" ] || continue
     jq -e --argjson n "$n" 'index($n) != null' <<<"$human" >/dev/null && continue
+    # the dispatcher holds a run while its task has a started, unfinished run: that is work, not a stall
+    rel="$(stall_rel "$n" "$prs")"
+    jq -e --argjson r "$rel" '[.[] | select((.n | IN($r[])) and (.pending | not) and (.done | not))] | length > 0' <<<"$runs" >/dev/null && continue
+    # a wait for an engine (every engine blocked or at its limit) is also normal and not visible here: the term is long (STALL_PENDING_MIN, 60 min after the not-before)
+    [ $(( now - nb )) -gt $(( STALL_PENDING_MIN * 60 )) ] || continue
     stall_emit pending-past-not-before "$repo" "$n" "" "$(date -u -d "@$nb" +%Y-%m-%dT%H:%M:%SZ)" "$now" "run still Pending $(( (now - nb) / 60 )) min after its ai-factory/not-before (created ${created})"
   done < <(jq -r --argjson now "$now" --argjson g "$grace" '.[] | select(.pending and (.done | not) and .not_before > 0 and ($now - .not_before) > $g) | [.n, .not_before, .created] | @tsv' <<<"$runs")
   # ai:working with no unfinished run for the item (or, for an issue, for its factory pull request issue-<n>-*)
@@ -362,8 +374,7 @@ stall_runs() {
     jq -e --argjson n "$n" 'index($n) != null' <<<"$human" >/dev/null && continue
     # the runs of the item: its own number, the factory pull request of an issue (issue-<n>-*), and for a pull request the issue of its branch (issue-<k>-*) and the
     # sibling pull requests of that issue
-    rel="$(jq -c --argjson n "$n" '([.[] | select(.n == $n) | .branch | capture("^issue-(?<k>[0-9]+)-")? | .k | tonumber] | first) as $k
-      | [$n] + (if $k != null then [$k] + [.[] | select(.branch | startswith("issue-\($k)-")) | .n] else [.[] | select(.branch | startswith("issue-\($n)-")) | .n] end) | unique' <<<"$prs")"
+    rel="$(stall_rel "$n" "$prs")"
     if jq -e --argjson r "$rel" '[.[] | select((.n | IN($r[])) and (.done | not))] | length > 0' <<<"$runs" >/dev/null; then continue; fi
     last="$(jq -r --argjson r "$rel" '[.[] | select((.n | IN($r[])) and .done) | .done] | max // empty' <<<"$runs")"
     # the mirror keeps ai:working for 30 min after a finished run while the re-run CI runs (intentional hold): then the term is 30 min plus the grace;
