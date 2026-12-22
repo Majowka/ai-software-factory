@@ -40,4 +40,11 @@ for c in "api -X POST x" "api x -f a=b" "api x -F a=b" "api --method PATCH x" "p
   [ "$rc" = 1 ] && [ "$(cat "$w/n")" = 1 ] || fail "write '$c' must not be repeated on 502: rc=$rc calls=$(cat "$w/n")"
 done
 echo 0 > "$w/n"; gh api x 2>/dev/null; [ "$(cat "$w/n")" = 3 ] || fail "read stays 502: 3 tries, calls=$(cat "$w/n")"
+# A read that stays down after the 3 tries leaves out/net-error (class network, resumed); a write or a plain HTTP error does not
+export GH_NET_MARKER="$w/out/net-error"
+export GH_MODE=s503down; echo 0 > "$w/n"; rm -rf "$w/out"; gh pr view 7 2>/dev/null; [ -s "$GH_NET_MARKER" ] || fail "a read down after 3 tries must leave the net-error marker"
+rm -rf "$w/out"; echo 0 > "$w/n"; gh api -X POST x 2>/dev/null; [ ! -e "$GH_NET_MARKER" ] || fail "a write must not leave the marker"
+export GH_MODE=http; rm -rf "$w/out"; echo 0 > "$w/n"; gh api x 2>/dev/null; [ ! -e "$GH_NET_MARKER" ] || fail "an HTTP 404 must not leave the marker"
+export GH_MODE=net; rm -rf "$w/out"; echo 0 > "$w/n"; gh api x >/dev/null 2>&1; [ ! -e "$GH_NET_MARKER" ] || fail "a read that recovered must not leave the marker"
+unset GH_NET_MARKER
 echo "gh-retry OK"

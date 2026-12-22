@@ -24,7 +24,7 @@ _gh_is_read() { # 0 when the gh call only reads (safe to repeat after an HTTP 5x
   return 1
 }
 gh() {
-  local n=0 rc a prev="" out err read=0
+  local n=0 rc a prev="" out err read=0 fault=0
   _gh_is_read "$@" && read=1
   for a in "$@"; do
     case "$a" in --input=-|--body-file=-) command gh "$@"; return $?;; esac
@@ -35,12 +35,20 @@ gh() {
   while :; do
     rc=0; command gh "$@" > "$out" 2> "$err" || rc=$?
     [ "$rc" -ne 0 ] || break
-    grep -Eiq 'error connecting to|connection reset|could not resolve host|no such host|i/o timeout|TLS handshake timeout|unexpected EOF|connection refused|temporary failure in name resolution|dial tcp' "$err" \
-      || { [ "$read" = 1 ] && grep -Eq 'HTTP 50[234]' "$err"; } || break
+    fault=0
+    if grep -Eiq 'error connecting to|connection reset|could not resolve host|no such host|i/o timeout|TLS handshake timeout|unexpected EOF|connection refused|temporary failure in name resolution|dial tcp' "$err" \
+       || { [ "$read" = 1 ] && grep -Eq 'HTTP 50[234]' "$err"; }; then fault=1; fi
+    [ "$fault" = 1 ] || break
     n=$((n+1)); [ "$n" -lt 3 ] || break
     echo "gh: network or GitHub 5xx fault (try $n of 3), retrying in $((n*5)) s" >&2
     sleep $((n*5))
   done
+  # A read that stayed down after the 3 tries: class network (run-resume.sh reads out/net-error; a run that already pushed or opened a
+  # pull request is never resumed, so a write is not repeated). Not for a call that writes: it may have been applied.
+  if [ "$rc" -ne 0 ] && [ "$fault" = 1 ] && [ "$read" = 1 ] && { [ -n "${GH_NET_MARKER:-}" ] || [ -d /workspace ]; }; then
+    local marker="${GH_NET_MARKER:-/workspace/out/net-error}"
+    { mkdir -p "$(dirname "$marker")" && echo "network: gh $1 $2" > "$marker"; } 2>/dev/null || true
+  fi
   cat "$out"; cat "$err" >&2
   rm -f "$out" "$err"
   return "$rc"
