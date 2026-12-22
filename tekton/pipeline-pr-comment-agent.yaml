@@ -1201,6 +1201,7 @@ spec:
                   PUSHED=1
                   # Every pushed fix refreshes the pipeline parts of the body (verification, plan, cost); a description of the agent (or of a
                   # fix round of verify) also replaces the agent's part of it, without one that part stays (pr-body.sh)
+                  bash /config/scrub-markers.sh /workspace/out/pr-description.md || true   # verify may have replaced it with the fix agent's text
                   ( source /config/pr-body.sh && pr_body_refresh "$REPO_FULL_NAME" "$PR_NUMBER" /workspace/out/pr-description.md ) \
                     || echo "the pull request description was not refreshed"
                 else

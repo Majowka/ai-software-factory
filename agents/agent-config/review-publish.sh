@@ -50,6 +50,12 @@ awk '
     if (oldleft <= 0 && newleft <= 0) inhunk = 0
   }' "$w/pr.diff" | jq -R 'split("\t") | {(.[0] + ":" + .[1]): true}' | jq -s 'add // {}' > "$w/diff-lines.json"
 
+# What the review agent wrote is posted under the factory identity: no HTML comment in it, so it cannot forge a control marker (ci-sweep, mirror and
+# the gate read bot comments with contains(); scrub-markers.sh). The markers of this script are added after this point.
+[ -f "$w/out/review.md" ] && sed -i 's/<!--/\&lt;!--/g' "$w/out/review.md"
+if [ -f "$w/out/review.json" ] && jq 'walk(if type == "string" then gsub("<!--"; "&lt;!--") else . end)' "$w/out/review.json" > "$w/out/review.json.scrubbed" 2>/dev/null; then
+  mv "$w/out/review.json.scrubbed" "$w/out/review.json"
+fi
 # Structured findings of the agent. Missing or invalid: the report is posted as it is, as a comment.
 # Every finding must be complete: one broken entry (e.g. a blocker without text) would otherwise vanish from the review.
 if jq -e '(.findings | type == "array") and (.verdict | type == "string")
@@ -480,6 +486,8 @@ post_advice() {
   [ "$CLASS" = B ] && [ "$GATE_NOTE" != gatefail ] || return 0
   python3 "$APPROVE_GATE" advice --gate "$w/gate.json" --review-json "$w/out/review.json" --findings "$w/findings.json" \
     --repo "$REPO_FULL_NAME" --clone "$w/repo" --out "$w/advice.md" || { echo "Could not build the advice comment"; return 0; }
+  # the advice quotes model text: no forged marker in it (its own marker is written by the builder as the first line and is kept)
+  { head -n 1 "$w/advice.md"; tail -n +2 "$w/advice.md" | sed 's/<!--/\&lt;!--/g'; } > "$w/advice.scrubbed" && mv "$w/advice.scrubbed" "$w/advice.md"
   local old
   old="$(gh api --paginate "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments?per_page=100" \
     --jq '.[] | select(.user.type == "Bot" and (.body | contains("<!-- factory:advice -->"))) | .id' 2>/dev/null | tail -n 1 || true)"

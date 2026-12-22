@@ -37,5 +37,14 @@ for f in pipeline-*.yaml; do
   # the verify note holds the agent-written regression command and is prepended to the summary
   if grep -qF 'cat /workspace/out/verify-note.md' "$f" && ! grep -qF 'scrub-markers.sh /workspace/out/verify-note.md' "$f"; then fail "$f: verify-note.md is posted without scrub"; fi
 done
+# the other agent text paths: the review and advice comments, the PR description sections, the pr-description refresh of the publish step
+grep -q "sed -i 's/<!--/" "$repo_root/agents/agent-config/review-publish.sh" || fail "review-publish.sh does not scrub review.md"
+grep -q 'gsub("<!--"' "$repo_root/agents/agent-config/review-publish.sh" || fail "review-publish.sh does not scrub review.json"
+grep -q 'advice.scrubbed' "$repo_root/agents/agent-config/review-publish.sh" || fail "review-publish.sh does not scrub advice.md"
+grep -q "sed 's/<!--/" "$repo_root/agents/agent-config/pr-body.sh" || fail "pr-body.sh does not scrub the verify sections"
+grep -B1 'pr_body_refresh "$REPO_FULL_NAME" "$PR_NUMBER" /workspace/out/pr-description.md' pipeline-pr-comment-agent.yaml | grep -qF 'scrub-markers.sh /workspace/out/pr-description.md' || fail "publish refreshes the PR body without scrubbing pr-description.md"
+# the sweep reads ci-cancel-ok--<repo>.txt: the CronJob must mount the ConfigMap that holds it
+grep -q 'ci-cancel-ok--majowka--mesh-manager.txt' "$repo_root/agents/agent-config/kustomization.yaml" || fail "ci-cancel-ok file is not in a ConfigMap"
+grep -q 'name: agent-config-repo-mesh-manager' cronjob-ci-sweep.yaml || fail "ci-sweep CronJob does not mount agent-config-repo-mesh-manager"
 echo "agent files are scrubbed in every pipeline: OK"
 echo "scrub-markers test passed"
