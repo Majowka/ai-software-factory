@@ -112,6 +112,7 @@ gh() {
     *"--paginate"*check-runs*) echo '{"check_runs":[{"status":"completed","conclusion":"failure","completed_at":"2026-12-21T09:00:00Z"}]}' ;;
     *"--paginate"*"/comments"*) echo "${COMMENTS:-[]}" ;;
     *commits/develop*) echo "$BASEDATE" ;;
+    *"actions/runs?head_sha="*) [ -z "${RUN_CREATED:-}" ] || echo "$RUN_CREATED" ;;
   esac
 }
 kubectl_get_template() { echo '{}'; }
@@ -121,6 +122,15 @@ run_sweep() { : > "$SW/puts"; : > "$SW/runs"; : > "$SW/comments-posted"; ( sweep
 SWEEP_BOT='klaudiuszai[bot]'; FACTORY_MIN_AGE_MINUTES=3; MAX_START=3; DRY_RUN=false
 PUT_RC=0 COMMENTS='[]' run_sweep
 [ -s "$sw/puts" ] && grep -q 'pulls/7/update-branch.*expected_head_sha=abc' "$sw/puts" && [ ! -s "$sw/runs" ] && ok "sweep_repo: stale base updates the branch, no fix run queued" || bad "sweep wiring: puts=$(cat "$sw/puts") runs=$(cat "$sw/runs")"
+# a re-run finishes late but reuses the merge commit of the first run (mm#9081): failed check 10:00 (re-run), base moved 09:30, first run created 08:00 -> update; unknown -> fix run
+sed_checks_late='{"check_runs":[{"status":"completed","conclusion":"failure","completed_at":"2026-12-21T10:00:00Z"}]}'
+gh_orig="$(declare -f gh)"
+gh() { case "$*" in *"--paginate"*check-runs*) echo "$sed_checks_late" ;; *) eval "gh_o() ${gh_orig#gh ()}"; gh_o "$@" ;; esac; }
+RUN_CREATED=2026-12-21T08:00:00Z PUT_RC=0 COMMENTS='[]' run_sweep
+[ -s "$sw/puts" ] && [ ! -s "$sw/runs" ] && ok "sweep_repo: re-run finished after the base moved, but the first run predates it: branch updated" || bad "re-run base: puts=$(cat "$sw/puts") runs=$(cat "$sw/runs")"
+RUN_CREATED= PUT_RC=0 COMMENTS='[]' run_sweep
+[ ! -s "$sw/puts" ] && [ -s "$sw/runs" ] && ok "sweep_repo: first run time unknown, late check: no refresh (fix run)" || bad "re-run unknown: puts=$(cat "$sw/puts")"
+eval "$gh_orig"
 REFRESH_STALE=false PUT_RC=0 COMMENTS='[]' run_sweep
 [ ! -s "$sw/puts" ] && [ -s "$sw/runs" ] && ok "sweep_repo: REFRESH_STALE=false queues the fix run" || bad "sweep switch-off"
 PUT_RC=1 COMMENTS='[]' run_sweep

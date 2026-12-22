@@ -125,4 +125,19 @@ rc=0; PATH="$w/bin:$PATH" POSTS="$w/posts" CI_CONFIG_DIR="$w/cfg" empty_fix_reru
 # empty_fix_refresh alone (used after a re-run was already made)
 : > "$w/posts"
 PATH="$w/bin:$PATH" POSTS="$w/posts" CI_CONFIG_DIR="$w/cfg" empty_fix_refresh o/r abc 77 2>/dev/null && grep -q 'pulls/77/update-branch' "$w/posts" && ok "empty_fix_refresh updates a stale branch without a re-run" || fail "refresh alone: $(cat "$w/posts")"
+# a re-run finishes after the base moved but reuses the merge commit of the first run (mm#9081): the first run's creation time decides
+cat > "$w/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *"-X PUT"*update-branch*) echo "$*" >> "$POSTS" ;;
+  *commits/abc/pulls*) echo '[{"number":77,"state":"open","head":{"sha":"abc","repo":{"full_name":"o/r"}},"base":{"ref":"develop"}}]' ;;
+  *"actions/runs?head_sha="*) [ -z "${RUN_CREATED:-}" ] || echo "$RUN_CREATED" ;;
+  *check-runs*) echo '{"name":"CI","conclusion":"failure","completed_at":"2026-12-21T10:00:00Z","app":{"slug":"github-actions"},"details_url":"https://github.com/o/r/actions/runs/1/job/1"}' ;;
+  *commits/develop*) echo 2026-12-21T09:30:00Z ;;
+esac
+STUB
+: > "$w/posts"
+PATH="$w/bin:$PATH" POSTS="$w/posts" RUN_CREATED=2026-12-21T08:00:00Z CI_CONFIG_DIR="$w/cfg" empty_fix_refresh o/r abc 77 2>/dev/null && grep -q 'pulls/77/update-branch' "$w/posts" && ok "re-run finished late, first run predates the base: branch updated" || fail "first-run time: $(cat "$w/posts")"
+: > "$w/posts"
+PATH="$w/bin:$PATH" POSTS="$w/posts" RUN_CREATED= CI_CONFIG_DIR="$w/cfg" empty_fix_refresh o/r abc 77 2>/dev/null && fail "unknown first run must not update: $(cat "$w/posts")" || ok "first run time unknown, late failure: not updated"
 echo "all empty-fix tests passed"
