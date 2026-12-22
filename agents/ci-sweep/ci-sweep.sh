@@ -84,6 +84,17 @@ factory_spoke() {
     '[.[] | select(.user.login == $bot and .created_at >= $since and (((.body // "") | (contains("<!-- factory:ci-refresh ") or contains("the base branch moved after the red CI of"))) | not) and ($marker == "" or ((.body // "") | contains($marker))))] | length > 0' <<<"$1" >/dev/null
 }
 
+# factory_run_active COMMENTS_JSON NOW_EPOCH: another factory run is working on this pull request now: the status comment of the factory
+# (`<!-- ai-factory:run-status -->`, bot) says **Running** and was updated in the last 195 min (the pipeline timeout of the ci-fix run, timeouts.pipeline 3h15m in triggertemplate-ci-fix.yaml: a run cannot be alive longer, and a run that waits for an engine or quota does not edit the comment). A fix run started now would queue behind it (one
+# run per task at a time), wait up to an hour and then find the commit stale (mm#9224, 2026-12-22: 50 min of queue, 75 s of run, skipped
+# stale-head). The sweep tries again at the next tick; when that run ended without a push and the CI is still red on the commit, the run is queued
+# then. An older or missing status comment is no reason to wait (the run is dead).
+factory_run_active() {
+  jq -e --arg bot "$SWEEP_BOT" --argjson now "$2" '
+    [.[] | select(.user.login == $bot and ((.body // "") | contains("<!-- ai-factory:run-status")) and ((.body // "") | contains("**Running**"))
+      and ((.updated_at // "") != "") and (($now - ((.updated_at | fromdateiso8601?) // 0)) < 11700))] | length > 0' <<<"$1" >/dev/null 2>&1
+}
+
 start_run() {
   local run="$1" sa=/var/run/secrets/kubernetes.io/serviceaccount code
   code="$(curl_bearer "$(cat "$sa/token")" -s -o /tmp/response.json -w '%{http_code}' --cacert "$sa/ca.crt" \
@@ -437,12 +448,15 @@ sweep_repo() {
     refresh=false; [ "${REFRESH_STALE:-true}" = true ] && case "$author" in "$SWEEP_BOT"|"renovate[bot]"|"dependabot[bot]") refresh=true ;; esac
     if [ "$DRY_RUN" = true ]; then
       if [ "$refresh" = true ] && refresh_stale_branch_dry "$repo" "$base" "$failed_at"; then log "$repo#$n: the base moved after the red, would update the branch instead of starting $run_name"
+      elif factory_run_active "$comments" "$now"; then log "$repo#$n: another factory run is working on this pull request, the fix run waits for the next tick (no queueing behind it)"
       else log "$repo#$n: would start $run_name"; fi
       continue
     fi
     if [ "$refresh" = true ] && refresh_stale_branch "$repo" "$n" "$sha" "$base" "$failed_at"; then
       log "$repo#$n: the base branch moved after the red CI of ${sha:0:7}: branch updated, new CI runs, no fix run queued"; continue
     fi
+    # The branch refresh above needs no slot; only the queued fix run waits for a running factory run of the same pull request
+    if factory_run_active "$comments" "$now"; then log "$repo#$n: another factory run is working on this pull request, the fix run waits for the next tick (no queueing behind it)"; continue; fi
     tpl="$(kubectl_get_template)" || { log "cannot read TriggerTemplate ${TEMPLATE_NAME}" >&2; return 1; }
     run="$(render_template "$tpl" "head-sha=$sha" "event-type=check_suite" "repo-url=https://github.com/${repo}.git" "repo-full-name=$repo" \
       "pr-number=$n" "branch=$branch" "check-app=ci-sweep" "base-branch=$base" "delivery=sweep$([ "$followup" = 1 ] && echo 2)-${sha:0:12}")" || return 1
