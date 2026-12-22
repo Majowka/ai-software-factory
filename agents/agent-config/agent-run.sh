@@ -5,7 +5,7 @@ task="$(printf '%s' "$1" | tr '[:lower:]-' '[:upper:]_')"; limit="$2"; log="$3"
 # the prompt itself. It never goes into an argument of a process: one argument over the kernel limit (MAX_ARG_STRLEN, 128 KiB)
 # stops the engine from starting ("Argument list too long", exit 126; mm #6985, a long conversation with CI logs).
 if [ "${4-}" = - ]; then prompt="$(cat)"; else prompt="${4-}"; fi
-t0="$(date +%s)"; ran=(); fallback=""; effort_arm=""
+t0="$(date +%s)"; ran=(); fallback=""; effort_arm=""; ctx_arm=""
 # Project configuration of the checkout (settings and hooks of Claude Code, MCP servers, OpenCode project config and
 # plugins) is never loaded by an engine: the checkout may be a pull request branch written by anyone with write access,
 # and the engines run with the factory's secrets. On by default for every task; only AGENT_ISOLATED=0 turns it off
@@ -776,6 +776,27 @@ run_opencode() { # $1: note for the header
     fi
     block_key="opencode-free-${free_ip//./-}"
   fi
+  # Context ceiling of the paid OpenCode model. The model's window is 1M tokens, so OpenCode never compacts before the end of
+  # the task: a long implement session grows to 400-500k tokens and 95% of the tokens are read in turns above 200k
+  # (mm#9195, mm#9201, mm#8663; OpenCode's own prune does nothing in a one-prompt run). OPENCODE_CTX_COMPACT_<TASK>=<tokens>
+  # (routing.env) sets limit.input of the model to that value: OpenCode compacts (summarises the session) once the context
+  # reaches it minus OPENCODE_CTX_COMPACT_RESERVED (default 20000). OPENCODE_CTX_COMPACT_AB_PERCENT (default 100) is the share
+  # of runs that get it, chosen by a hash of the run uid (an A/B on the same task kind); ctx_arm ("<tokens>" or "off") goes to
+  # the task line of the run log. Not for Free (its window is 200k already). Passed as OPENCODE_CONFIG_CONTENT, which the
+  # free engine uses for small_model (the last variable wins).
+  # The window and output limits written below are those of OPENCODE_CTX_COMPACT_MODEL (default the paid default model): another model keeps its own.
+  # The arm is logged only when the call is about to run (ctx_pend becomes ctx_arm after the usage-limit check).
+  ctx_arm=""; local ctx_pend="" ctx_tok; ctx_tok="$(pick OPENCODE_CTX_COMPACT)"
+  if [ "$key" != opencode-free ] && [[ "$ctx_tok" =~ ^[0-9]+$ ]] && [ "$ctx_tok" -ge 50000 ] && [ "$model" = "${OPENCODE_CTX_COMPACT_MODEL:-opencode-go/deepseek-v4.1-flash}" ]; then
+    local cab="${OPENCODE_CTX_COMPACT_AB_PERCENT:-100}" cres="${OPENCODE_CTX_COMPACT_RESERVED:-20000}"
+    case "$cab" in ''|*[!0-9]*) echo "agent-run.sh: OPENCODE_CTX_COMPACT_AB_PERCENT='$cab' is not a number: the context ceiling is off (0)" | tee -a "$log"; cab=0 ;; esac
+    [[ "$cres" =~ ^[0-9]+$ ]] || cres=20000
+    if [ "$((16#$(printf '%s' "${FACTORY_RUN_UID:-${HOSTNAME:-run}}:ctx" | sha256sum | cut -c1-8) % 100))" -lt "$cab" ]; then
+      ctx_pend="$ctx_tok"
+      free_env+=("OPENCODE_CONFIG_CONTENT=$(jq -cn --arg p "${model%%/*}" --arg m "${model#*/}" --argjson i "$((ctx_tok + cres))" --argjson r "$cres" \
+        '{compaction: {reserved: $r}, provider: {($p): {models: {($m): {limit: {context: 1048576, input: $i, output: 65536}}}}}}')")
+    else ctx_pend=off; fi
+  fi
   # Usage limit used up (another task saw it): do not call OpenCode before the reset
   until_ts="$(llm_block_until "$block_key")"; now_ts="$(date +%s)"
   if [ "$key" = opencode-free ]; then
@@ -790,6 +811,7 @@ run_opencode() { # $1: note for the header
   fi
   llm_slot_acquire "$key" "$log"
   if out_of_time; then llm_slot_release; return; fi
+  ctx_arm="$ctx_pend"
   oc_start_ms=$(( $(date +%s) * 1000 ))
   deadline=$(( $(date +%s) + $(run_seconds) ))
   # The free model may be slow rather than silent: cap its time when Claude can take over
@@ -1601,11 +1623,12 @@ if [ -d /workspace/out ] && command -v jq >/dev/null 2>&1; then
       | sed -E 's/(gh[pousr]_|github_pat_|sk-|[Bb]earer |sk-ant-)[A-Za-z0-9_.=-]{8,}/[redacted]/g' | head -c 600)" || err_tail=""
   fi
   jq -cn --arg task "$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')" --arg engine "$engine" --arg bug "$bug" --arg err "$err_tail" --arg route "$route_reason" \
-    --arg ea "$effort_arm" --arg fb "$fallback" --argjson rc "${rc:-0}" --argjson s "$(( $(date +%s) - t0 ))" --arg tr "$transient" --argjson ra "${retry_after:-0}" \
+    --arg ea "$effort_arm" --arg ca "$ctx_arm" --arg fb "$fallback" --argjson rc "${rc:-0}" --argjson s "$(( $(date +%s) - t0 ))" --arg tr "$transient" --argjson ra "${retry_after:-0}" \
     --argjson tok "${tok:-null}" --arg mh5 "${max_h5:-}" --arg md7 "${max_d7:-}" \
     --argjson tools "$tools_json" \
     --args '{task: $task, engine: $engine, ran: $ARGS.positional, rc: $rc, s: $s}
-      + (if $ea != "" then {effort: $ea} else {} end) + (if $fb != "" then {fallback: $fb} else {} end) + (if $bug != "" then {bug: true} else {} end)
+      + (if $ea != "" then {effort: $ea} else {} end) + (if $ca != "" then {ctx: $ca} else {} end)
+      + (if $fb != "" then {fallback: $fb} else {} end) + (if $bug != "" then {bug: true} else {} end)
       + (if $tok != null and $tok.t > 0 then {tok: ($tok | del(.usd)), usd: ($tok.usd * 10000 | round / 10000)} else {} end)
       + (if $tools != null then {tools: $tools} else {} end)
       + (if $mh5 != "" or $md7 != "" then {max: ((if $mh5 != "" then {h5: ($mh5 | tonumber)} else {} end) + (if $md7 != "" then {d7: ($md7 | tonumber)} else {} end))} else {} end)
