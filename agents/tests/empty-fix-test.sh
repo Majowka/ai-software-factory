@@ -69,6 +69,20 @@ PATH="$w/bin:$PATH" POSTS="$w/posts" CNT="$w/cnt" EMPTY_FIX_RERUN_POLL=0 empty_f
 rm -f "$w/cnt"; rc=0
 PATH="$w/bin:$PATH" POSTS="$w/posts" CNT="$w/cnt" EMPTY_FIX_RERUN_POLL=0 EMPTY_FIX_RERUN_WAIT=0 empty_fix_rerun o/r abc 2>/dev/null || rc=$?
 [ "$rc" = 2 ] && ok "still in progress after the wait: exit 2" || fail "pending rc=$rc"
+# partial: run 111 is re-run, run 333 still runs at the deadline. Without the sweep the re-run made counts (0); with the sweep covering the PR the answer is "still running" (2)
+cat > "$w/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *check-runs*) printf '%s\n' '{"name":"A","conclusion":"failure","app":{"slug":"github-actions"},"details_url":"https://github.com/o/r/actions/runs/111/job/1"}' '{"name":"B","conclusion":"failure","app":{"slug":"github-actions"},"details_url":"https://github.com/o/r/actions/runs/333/job/1"}' ;;
+  *"-X POST"*runs/111/rerun-failed-jobs*) echo "$*" >> "$POSTS" ;;
+  *"-X POST"*rerun-failed-jobs*) echo "Cannot rerun a workflow run that is still in progress (HTTP 403)" >&2; exit 1 ;;
+  *actions/runs/333*) echo in_progress ;;
+esac
+STUB
+rc=0; : > "$w/posts"; PATH="$w/bin:$PATH" POSTS="$w/posts" EMPTY_FIX_RERUN_POLL=0 EMPTY_FIX_RERUN_WAIT=0 empty_fix_rerun o/r abc 2>/dev/null || rc=$?
+[ "$rc" = 0 ] && ok "partial re-run without the sweep: the re-run made counts" || fail "partial without sweep rc=$rc"
+rc=0; : > "$w/posts"; PATH="$w/bin:$PATH" POSTS="$w/posts" EMPTY_FIX_RERUN_POLL=0 EMPTY_FIX_RERUN_WAIT=0 EMPTY_FIX_PARTIAL_PENDING=1 empty_fix_rerun o/r abc 2>/dev/null || rc=$?
+[ "$rc" = 2 ] && grep -q runs/111/ "$w/posts" && ok "partial re-run with the sweep: exit 2, the finished run was re-run once" || fail "partial with sweep rc=$rc"
 # a completed run that refuses the re-run (no Actions access) is not waited for: exit 1
 cat > "$w/bin/gh" <<'STUB'
 #!/usr/bin/env bash
@@ -125,6 +139,13 @@ rc=0; PATH="$w/bin:$PATH" POSTS="$w/posts" CI_CONFIG_DIR="$w/cfg" empty_fix_reru
 # empty_fix_refresh alone (used after a re-run was already made)
 : > "$w/posts"
 PATH="$w/bin:$PATH" POSTS="$w/posts" CI_CONFIG_DIR="$w/cfg" empty_fix_refresh o/r abc 77 2>/dev/null && grep -q 'pulls/77/update-branch' "$w/posts" && ok "empty_fix_refresh updates a stale branch without a re-run" || fail "refresh alone: $(cat "$w/posts")"
+# ci_sweep_covers: only the pull requests the ci-sweep CronJob looks at can be left to it (ci-rerun-pending)
+(
+  source "$repo_root/agents/agent-config/empty-fix.sh"
+  gh() { case "$*" in *pulls/1*) printf 'issue-5-x\tklaudiuszai[bot]\tR/r\n';; *pulls/2*) printf 'feature/x\tperson\tR/r\n';; *pulls/3*) printf 'renovate/a\trenovate[bot]\tR/r\n';; *pulls/4*) printf 'issue-6-x\tperson\tR/r\n';; *) return 1;; esac; }
+  export SWEEP_REPOS="R/r"
+  ci_sweep_covers R/r 1 && ci_sweep_covers R/r 3 && ! ci_sweep_covers R/r 2 && ! ci_sweep_covers R/r 4 && ! ci_sweep_covers R/r 9 && ! ci_sweep_covers Other/x 1
+) && ok "ci_sweep_covers: factory issue-*, dependency branches; not a person's branch, other repositories or an unreadable PR" || fail "ci_sweep_covers"
 # a re-run finishes after the base moved but reuses the merge commit of the first run (mm#9081): the first run's creation time decides
 cat > "$w/bin/gh" <<'STUB'
 #!/usr/bin/env bash
