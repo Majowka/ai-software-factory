@@ -30,6 +30,12 @@ _gh_is_read() { # 0 when the gh call only reads (safe to repeat after an HTTP 5x
 gh() {
   local n=0 rc a prev="" out err read=0 fault=0
   _gh_is_read "$@" && read=1
+  # Any later gh call: the step went on after a failed read, so the marker of that read (own prefix; markers of git and of the pipelines
+  # stay) no longer says why the run ends. It remains only when the failed read was the last gh call of the step.
+  if [ -n "${GH_NET_MARKER:-}" ] || [ -d /workspace ]; then
+    local m0="${GH_NET_MARKER:-/workspace/out/net-error}"
+    if [ -f "$m0" ] && [[ "$(head -c 18 "$m0" 2>/dev/null)" == "network: gh-retry " ]]; then rm -f "$m0" 2>/dev/null || true; fi
+  fi
   for a in "$@"; do
     case "$a" in --input=-|--body-file=-) command gh "$@"; return $?;; esac
     case "$prev" in --input|--body-file) [ "$a" = "-" ] && { command gh "$@"; return $?; };; esac
@@ -52,11 +58,6 @@ gh() {
   if [ "$rc" -ne 0 ] && [ "$fault" = 1 ] && [ "$read" = 1 ] && { [ -n "${GH_NET_MARKER:-}" ] || [ -d /workspace ]; }; then
     local marker="${GH_NET_MARKER:-/workspace/out/net-error}"
     { mkdir -p "$(dirname "$marker")" && echo "network: gh-retry $1 $2" > "$marker"; } 2>/dev/null || true
-  fi
-  # A later successful gh call: the failed read did not end the step (caller handled it), so its marker no longer says why the run ended
-  if [ "$rc" -eq 0 ] && { [ -n "${GH_NET_MARKER:-}" ] || [ -d /workspace ]; }; then
-    local m="${GH_NET_MARKER:-/workspace/out/net-error}"
-    if [ -f "$m" ] && [[ "$(head -c 18 "$m" 2>/dev/null)" == "network: gh-retry " ]]; then rm -f "$m" 2>/dev/null || true; fi
   fi
   cat "$out"; cat "$err" >&2
   rm -f "$out" "$err"

@@ -17,6 +17,7 @@ esac
 G
 chmod +x "$w/bin/gh"; export PATH="$w/bin:$PATH" GH_STATE="$w/n"
 sleep() { :; }; export -f sleep
+export GH_NET_MARKER="$w/out/net-error"
 source "$d/agent-config/gh-retry.sh"
 export GH_MODE=net; echo 0 > "$w/n"; out="$(gh api x 2>/dev/null)"; rc=$?
 [ "$rc" = 0 ] && [ "$out" = ok ] && [ "$(cat "$w/n")" = 3 ] || fail "network fault: rc=$rc out=$out calls=$(cat "$w/n")"
@@ -50,6 +51,7 @@ export GH_MODE=net; rm -rf "$w/out"; echo 0 > "$w/n"; gh api x >/dev/null 2>&1; 
 # a later successful gh call clears the marker of an ignored read failure; a marker of another writer (git) stays
 export GH_MODE=s503down; echo 0 > "$w/n"; rm -rf "$w/out"; gh pr view 7 2>/dev/null; [ -s "$GH_NET_MARKER" ] || fail "marker expected"
 export GH_MODE=ok; gh api x >/dev/null 2>&1; [ ! -e "$GH_NET_MARKER" ] || fail "a later success must clear the gh marker"
+export GH_MODE=s503down; gh pr view 7 2>/dev/null; export GH_MODE=http; gh api -X POST x 2>/dev/null; [ ! -e "$GH_NET_MARKER" ] || fail "a later failed gh call (HTTP error) must clear the gh marker too"
 mkdir -p "$w/out"; echo "network: gh pr create" > "$GH_NET_MARKER"; gh api x >/dev/null 2>&1; [ -s "$GH_NET_MARKER" ] || fail "a marker of a pipeline writer (network: gh pr create) must stay"
 echo "network: git clone" > "$GH_NET_MARKER"; gh api x >/dev/null 2>&1; [ -s "$GH_NET_MARKER" ] || fail "a git marker must stay"
 unset GH_NET_MARKER
