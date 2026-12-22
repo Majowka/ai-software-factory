@@ -129,7 +129,7 @@ PATH="$w/bin:$PATH" POSTS="$w/posts" CI_CONFIG_DIR="$w/cfg" empty_fix_refresh o/
 (
   source "$repo_root/agents/agent-config/empty-fix.sh"
   gh() { case "$*" in *pulls/1*) printf 'issue-5-x\tklaudiuszai[bot]\tR/r\n';; *pulls/2*) printf 'feature/x\tperson\tR/r\n';; *pulls/3*) printf 'renovate/a\trenovate[bot]\tR/r\n';; *pulls/4*) printf 'issue-6-x\tperson\tR/r\n';; *) return 1;; esac; }
-  export CI_SWEEP_REPOS="R/r"
+  export SWEEP_REPOS="R/r"
   ci_sweep_covers R/r 1 && ci_sweep_covers R/r 3 && ! ci_sweep_covers R/r 2 && ! ci_sweep_covers R/r 4 && ! ci_sweep_covers R/r 9 && ! ci_sweep_covers Other/x 1
 ) && ok "ci_sweep_covers: factory issue-*, dependency branches; not a person's branch, other repositories or an unreadable PR" || fail "ci_sweep_covers"
 echo "all empty-fix tests passed"

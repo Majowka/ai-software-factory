@@ -79,10 +79,10 @@ empty_fix_refresh() {
   ci_refresh_stale_branch "$1" "$2" "$failed_at" "${3:-}"
 }
 # ci_sweep_covers <repo> <pr-number>: the ci-sweep CronJob looks at this pull request (same rules as filter_prs in agents/ci-sweep/ci-sweep.sh: a repository of
-# CI_SWEEP_REPOS (default Majowka/mesh-manager, as cronjob-ci-sweep.yaml), branch renovate/*, dependabot/* or issue-* opened by the factory bot). Only such a PR can
+# SWEEP_REPOS (default Majowka/mesh-manager, as cronjob-ci-sweep.yaml), branch renovate/*, dependabot/* or issue-* opened by the factory bot). Only such a PR can
 # be left to the sweep (ci-rerun-pending); for any other the run keeps waiting for the CI itself. Unreadable PR: not covered (the safe, old behaviour).
 ci_sweep_covers() {
-  local repos="${CI_SWEEP_REPOS:-Majowka/mesh-manager}" r info
+  local repos="${SWEEP_REPOS:-Majowka/mesh-manager}" r info
   case " $repos " in *" $1 "*) ;; *) return 1 ;; esac
   info="$(gh api "repos/$1/pulls/$2" --jq '[.head.ref, .user.login, .head.repo.full_name] | @tsv' 2>/dev/null)" || return 1
   r="$(awk -F'\t' -v repo="$1" -v bot="${SWEEP_BOT:-klaudiuszai[bot]}" '$3 != repo { next } $1 ~ /^(renovate|dependabot)\// { print "yes" } $1 ~ /^issue-/ && $2 == bot { print "yes" }' <<<"$info")"
