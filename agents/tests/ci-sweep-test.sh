@@ -331,7 +331,7 @@ mkrun() { jq -cn --arg n "$1" --argjson num "$2" --arg st "$3" --arg done "$4" -
   '{metadata:{name:$n,creationTimestamp:"2026-12-22T09:00:00Z",annotations:(if $nb=="" then {} else {"ai-factory/not-before":$nb} end)},spec:({params:[{name:"repo-full-name",value:"R"},{name:"issue",value:($num|tostring)}]} + (if $st=="pending" then {status:"PipelineRunPending"} else {} end)),status:(if $done=="" then {} else {completionTime:$done} end)}'; }
 echo "{\"items\":[$(mkrun a 17 pending "" 2026-12-22T10:00:00Z),$(mkrun b 12 run "" ""),$(mkrun c 13 run 2026-12-22T09:30:00Z ""),$(mkrun d 80 run "" "")]}" > "$sd/runs.json"
 curl_bearer() { local o=; while [ $# -gt 0 ]; do [ "$1" = -o ] && o="$2"; shift; done; cp "$sd/runs.json" "$o"; echo 200; }
-gh() { case "$*" in *labels=ai:needs-human*) echo '[{"number":11}]'; return ;; esac; echo '[{"number":11,"updated_at":"2026-12-22T09:00:00Z"},{"number":12,"updated_at":"2026-12-22T09:00:00Z"},{"number":13,"updated_at":"2026-12-22T09:00:00Z"},{"number":14,"updated_at":"2026-12-22T09:00:00Z"},{"number":15,"updated_at":"2026-12-22T11:55:00Z"},{"number":80,"updated_at":"2026-12-22T09:00:00Z"},{"number":16,"updated_at":"2026-12-22T09:00:00Z","labels":[{"name":"ai:working"},{"name":"ai:needs-human"}]}]'; }
+gh() { case "$*" in *labels=ai:needs-human*) echo '[{"number":11}]'; return ;; esac; echo '[{"number":11,"updated_at":"2026-12-22T09:00:00Z"},{"number":12,"updated_at":"2026-12-22T09:00:00Z"},{"number":13,"updated_at":"2026-12-22T09:00:00Z"},{"number":14,"updated_at":"2026-12-22T09:00:00Z"},{"number":15,"updated_at":"2026-12-22T11:55:00Z"},{"number":80,"updated_at":"2026-12-22T09:00:00Z"},{"number":19,"updated_at":"2026-12-22T11:40:00Z"},{"number":16,"updated_at":"2026-12-22T09:00:00Z","labels":[{"name":"ai:working"},{"name":"ai:needs-human"}]}]'; }
 sprs='[{"n":80,"branch":"issue-14-fix"}]'
 out="$(stall_runs R "$sprs" "$(ep 2026-12-22T12:00:00Z)")"
 grep -q '"state":"pending-past-not-before".*"n":17' <<<"$out" && ok "stall: a run Pending 2 h after its not-before is reported" || bad "stall not-before: $out"
@@ -341,6 +341,7 @@ grep -q '"state":"working-no-run".*"n":13' <<<"$out" && ok "stall: ai:working, t
 ! grep -q '"n":80,' <<<"$out" && ok "stall: a PR item resolves to the run of its issue (issue-14-*)" || bad "stall 80"
 ! grep -q '"n":11,' <<<"$out" && ok "stall: ai:needs-human item with a late Pending run: not a stall" || bad "stall 11 human"
 ! grep -q '"n":16,' <<<"$out" && ok "stall: ai:working + ai:needs-human = a person's queue, not a stall" || bad "stall 16"
+grep -q '"state":"working-no-run".*"n":19' <<<"$out" && ok "stall: ai:working with no run at all: grace only (20 min), not the 30 min hold" || bad "stall 19: $out"
 ! grep -q '"n":15,' <<<"$out" && ok "stall: ai:working touched 5 min ago, no run yet: inside the grace" || bad "stall 15"
 # pagination: the continue token is URL-encoded and the run of the second page is seen
 echo "{\"metadata\":{\"continue\":\"a+b/c=d\"},\"items\":[]}" > "$sd/p1.json"
@@ -352,6 +353,9 @@ gh() { case "$*" in *labels=ai:needs-human*) echo '[]' ;; *) echo '[]' ;; esac; 
 grep -q 'continue=a%2Bb%2Fc%3Dd' "$sd/urls" && grep -q '"n":18' <<<"$out" && ok "stall: the continue token is URL-encoded and the second page is read" || bad "stall pagination: $(cat "$sd/urls") $out"
 unset -f curl_bearer gh; unset SA_DIR; rm -rf "$sd"; STALL_OUT="$(mktemp)"
 
+# allowlisted cancelled check counts as green; a plain cancelled one does not
+gc='{"check_runs":[{"name":"Task-ID Collision Guard","status":"completed","conclusion":"cancelled","completed_at":"2026-12-22T10:00:00Z"},{"name":"tests","status":"completed","conclusion":"success","completed_at":"2026-12-22T10:01:00Z"}]}'
+[ -n "$(checks_green "$gc" '^Task-ID Collision Guard$')" ] && [ -z "$(checks_green "$gc" '')" ] && ok "stall: an allowlisted cancelled check is green for green-no-review, others are not" || bad "checks_green cancel-ok"
 # the heartbeat: one line, one counter per state
 : > "$STALL_OUT"; stall_emit red-unanswered R 1 abc 2026-12-22T10:00:00Z "$(ep 2026-12-22T10:45:00Z)" d >/dev/null; stall_emit red-unanswered R 2 abc 2026-12-22T10:00:00Z "$(ep 2026-12-22T10:45:00Z)" d >/dev/null
 tick="$(stall_tick)"

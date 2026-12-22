@@ -266,11 +266,11 @@ stall_emit() {
 # all_done CHECKRUNS_JSON: 1 when there are checks and every one has completed
 checks_done() { jq -r 'if (.check_runs | length) > 0 and ([.check_runs[] | select(.status != "completed")] | length) == 0 then 1 else 0 end' <<<"$1"; }
 
-# checks_green CHECKRUNS_JSON: the time the head turned green (all checks completed, none failed or cancelled), else empty
+# checks_green CHECKRUNS_JSON [CANCEL_OK_REGEX]: the time the head turned green (all checks completed, none failed or cancelled; a cancelled check of the ci-cancel-ok list is green), else empty
 checks_green() {
-  jq -r '[.check_runs[]] as $c
+  jq -r --arg ok "${2:-}" '[.check_runs[]] as $c
     | if ($c | length) == 0 or ([$c[] | select(.status != "completed")] | length) > 0 then empty
-      elif ([$c[] | select(.conclusion | IN("success", "skipped", "neutral") | not)] | length) > 0 then empty
+      elif ([$c[] | select((.conclusion | IN("success", "skipped", "neutral") | not) and ((.conclusion == "cancelled" and $ok != "" and (.name // "" | test($ok))) | not))] | length) > 0 then empty
       else ([$c[].completed_at] | max) end' <<<"$1"
 }
 
@@ -316,7 +316,7 @@ stall_pr() {
   case "$branch" in issue-*) ;; *) return 0 ;; esac
   [ "$author" = "$SWEEP_BOT" ] && [ "$draft" != true ] || return 0
   jq -e 'any(.[]; . == "ai:working" or . == "ai:done" or . == "ai:backlog")' <<<"$labels" >/dev/null && return 0
-  green_at="$(checks_green "$checks")"
+  green_at="$(checks_green "$checks" "$(cancel_ok_regex "$repo")")"
   [ -n "$green_at" ] && [ $(( now - $(date -d "$green_at" +%s) )) -gt $(( STALL_REVIEW_MIN * 60 + grace )) ] || return 0
   # a review comment of the factory after the green (also a superseded / dropped review) or a review of this commit is an answer
   jq -e --arg bot "$SWEEP_BOT" --arg since "$green_at" '[.[] | select(.user.login == $bot and .created_at >= $since and ((.body // "") | contains("<!-- factory:review")))] | length > 0' <<<"$comments" >/dev/null && return 0
@@ -327,7 +327,7 @@ stall_pr() {
 
 # stall_runs REPO PRS_JSON NOW: states of runs and labels: a resume past its not-before that still waits, and ai:working without an unfinished run
 stall_runs() {
-  local rel human repo="$1" prs="$2" now="$3" sa="${SA_DIR:-/var/run/secrets/kubernetes.io/serviceaccount}" runs items item n key since grace nb created last pr_n code cont="" page
+  local hold rel human repo="$1" prs="$2" now="$3" sa="${SA_DIR:-/var/run/secrets/kubernetes.io/serviceaccount}" runs items item n key since grace nb created last pr_n code cont="" page
   [ "$STALL_DETECT" = off ] && return 0
   [ -r "$sa/token" ] || return 0
   grace=$(( STALL_GRACE_MIN * 60 ))
@@ -346,8 +346,9 @@ stall_runs() {
   runs="$(jq -cs '.' <<<"$runs")" || return 0
   # a resume (or any run) whose not-before has passed and that still waits (the dispatcher starts it as soon as it is due; llm-block waits are in the detail of the heartbeat)
   # the human queue (ai:needs-human) is not a stall, for run states as well
-  human="$(gh api --paginate "repos/${repo}/issues?labels=ai:needs-human&state=open&per_page=100" 2>/dev/null | jq -cs '[.[][] | .number]')" || human='[]'
-  [ -n "$human" ] || human='[]'
+  # an unreadable queue is not an empty queue: skip the run states this tick (the heartbeat still counts the PR states)
+  human="$(gh api --paginate "repos/${repo}/issues?labels=ai:needs-human&state=open&per_page=100" 2>/dev/null | jq -cs '[.[][] | .number]')" || { log "stall detector: cannot read the ai:needs-human queue" >&2; return 0; }
+  [ -n "$human" ] || return 0
   while IFS=$'\t' read -r n nb created; do
     [ -n "$n" ] || continue
     jq -e --argjson n "$n" 'index($n) != null' <<<"$human" >/dev/null && continue
@@ -365,9 +366,10 @@ stall_runs() {
       | [$n] + (if $k != null then [$k] + [.[] | select(.branch | startswith("issue-\($k)-")) | .n] else [.[] | select(.branch | startswith("issue-\($n)-")) | .n] end) | unique' <<<"$prs")"
     if jq -e --argjson r "$rel" '[.[] | select((.n | IN($r[])) and (.done | not))] | length > 0' <<<"$runs" >/dev/null; then continue; fi
     last="$(jq -r --argjson r "$rel" '[.[] | select((.n | IN($r[])) and .done) | .done] | max // empty' <<<"$runs")"
-    [ -n "$last" ] && since="$last"
-    # the mirror keeps ai:working for 30 min after a run while the re-run CI runs (intentional hold): the term is 30 min plus the grace
-    [ $(( now - $(date -d "$since" +%s) )) -gt $(( grace + ${STALL_WORKING_HOLD_MIN:-30} * 60 )) ] || continue
+    # the mirror keeps ai:working for 30 min after a finished run while the re-run CI runs (intentional hold): then the term is 30 min plus the grace;
+    # an item with no finished run at all has only the grace
+    hold=0; [ -n "$last" ] && { since="$last"; hold=$(( ${STALL_WORKING_HOLD_MIN:-30} * 60 )); }
+    [ $(( now - $(date -d "$since" +%s) )) -gt $(( grace + hold )) ] || continue
     stall_emit working-no-run "$repo" "$n" "" "$since" "$now" "label ai:working, no unfinished run (last run ended ${last:-unknown}; label updated $(jq -r .updated <<<"$item"))"
   done < <(jq -c '.[]' <<<"$items")
 }
