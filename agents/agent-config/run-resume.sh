@@ -14,7 +14,7 @@ resume_class() {
       elif any($failed[]; ($pods[.pod] // {}) | (.reason == "Evicted" or .reason == "Preempting" or (.disruption // "") != "" or (.gone // false) or (.deleted // false))) then "evicted"
       elif any($failed[]; .text | test("evict|low on resource|DiskPressure|NodeLost|NodeShutdown|node .*not ready|preempt|pods? \"[^\"]*\" not found"; "i")) then "evicted"
       elif any($failed[]; .text | test("ImagePull|pull image|ErrImage"; "i")) then "image-pull"
-      elif any($failed[]; .text | test("CreateContainerConfigError|CreateContainerError|RunContainerError|failed to sync (secret|configmap) cache|couldn.t find key|configmap \"[^\"]*\" not found|secret \"[^\"]*\" not found"; "i")) then "pod-start"
+      elif any($failed[]; .text | test("CreateContainerConfigError|CreateContainerError|RunContainerError|failed to sync (secret|configmap) cache|Failed to create pod due to config error|couldn.t find key|configmap \"[^\"]*\" not found|secret \"[^\"]*\" not found"; "i")) then "pod-start"
       elif any($failed[]; .k137) then "oom"
       else "" end' "$1" 2>/dev/null)"
   [ "$c" = none ] && return 0
@@ -80,6 +80,9 @@ resume_plan() {
   fi
   [ "$ra" -gt "$wait" ] && wait=$(( ra + 30 ))
   [ "$class" = oom ] && wait=0
+  # pod-start: nothing to wait for but the kubelet's own retry (it started the containers seconds after Tekton had marked the TaskRun
+  # failed: mm#9005 and gitops#799, 2026-12-22, failed to sync secret cache), so the resume starts after RUN_RESUME_PODSTART_WAIT, not 5 min
+  if [ "$class" = pod-start ] && [ "$ra" -eq 0 ]; then wait="${RUN_RESUME_PODSTART_WAIT:-30}"; fi
   jq -cn --arg c "$class" --argjson n "$((n + 1))" --argjson m "$max" --argjson w "$wait" \
     '{class: $c, attempt: $n, max: $m, wait_s: $w, after: ((now + $w) | floor | todate)}' \
     | jq -c --argjson i "$instant" 'if $i then . + {instant: true} else . end'
