@@ -2026,6 +2026,8 @@ pb() { printf '%s' "$1" | jq -Rs "$MIRROR_PARTIAL_DEF"' partial_body'; }
 [ "$(pb $'Partial change; Refs #9 stays open')" = true ] && ok "partial body: Refs inline" || bad "partial body: inline Refs"
 [ "$(pb $'Resolves #9\n\nLimitations: the rest is under Refs #3')" = false ] && ok "partial body: the first reference decides, a later Refs does not" || bad "partial body: later Refs"
 [ "$(pb $'Refs #9\n\n### What changed\nthe description replaces Resolves #9 with Refs #9')" = true ] && ok "partial body: a keyword quoted in the summary does not cancel the header Refs" || bad "partial body: quoted Resolves"
+[ "$(pb $'<!-- attribution -->\n_Requested by Kamil_\n\n## Summary\nRefs #9 for now')" = true ] && ok "partial body: a preamble without a reference, the Refs under a heading" || bad "partial body: preamble then heading"
+[ "$(pb $'<!-- attribution -->\n\n## Summary\nResolves #9')" = false ] && ok "partial body: preamble then Resolves under a heading" || bad "partial body: preamble then Resolves"
 [ "$(pb $'prefix #9 and suffix')" = false ] && ok "partial body: no word boundary, no reference" || bad "partial body: prefix"
 [ "$(pb $'refs #9\n')" = true ] && ok "partial body: lowercase refs" || bad "partial body: lowercase refs"
 [ "$(pb '')" = false ] && ok "partial body: empty body is not partial" || bad "partial body: empty"
