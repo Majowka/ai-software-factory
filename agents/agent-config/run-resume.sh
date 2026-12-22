@@ -1,3 +1,11 @@
+# run_cancelled TASKRUNS_JSON: 0 when a TaskRun of the run ended TaskRunCancelled, i.e. the run was cancelled on purpose (dispatcher: superseded by a
+# newer review, or a ci-fix / @ai fix takes precedence). Tekton then ends the PipelineRun Failed and the finally report-failure would post
+# "The agent run failed" and resume it (mm#9139, 2026-12-22: the resume of a review was preempted by ci-fix and reported as failed).
+run_cancelled() {
+  jq -e '[.items[]? | select(.metadata.labels["tekton.dev/pipelineTask"] != "report-failure")
+    | .status.conditions[]? | select(.type == "Succeeded" and .status == "False" and (.reason // "") == "TaskRunCancelled")] | length > 0' "$1" >/dev/null 2>&1
+}
+
 resume_class() {
   local c=""
   if [ -s "$3/pr-url.txt" ] || [ -s "$3/pushed" ]; then return 0; fi
