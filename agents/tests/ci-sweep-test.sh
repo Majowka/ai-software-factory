@@ -342,6 +342,14 @@ grep -q '"state":"working-no-run".*"n":13' <<<"$out" && ok "stall: ai:working, t
 ! grep -q '"n":11,' <<<"$out" && ok "stall: ai:needs-human item with a late Pending run: not a stall" || bad "stall 11 human"
 ! grep -q '"n":16,' <<<"$out" && ok "stall: ai:working + ai:needs-human = a person's queue, not a stall" || bad "stall 16"
 ! grep -q '"n":15,' <<<"$out" && ok "stall: ai:working touched 5 min ago, no run yet: inside the grace" || bad "stall 15"
+# pagination: the continue token is URL-encoded and the run of the second page is seen
+echo "{\"metadata\":{\"continue\":\"a+b/c=d\"},\"items\":[]}" > "$sd/p1.json"
+echo "{\"items\":[$(mkrun p2 18 pending "" 2026-12-22T10:00:00Z)]}" > "$sd/p2.json"
+curl_bearer() { local o= u=; while [ $# -gt 0 ]; do [ "$1" = -o ] && o="$2"; case "$1" in https://*) u="$1" ;; esac; shift; done
+  echo "$u" >> "$sd/urls"; case "$u" in *continue=*) cp "$sd/p2.json" "$o" ;; *) cp "$sd/p1.json" "$o" ;; esac; echo 200; }
+gh() { case "$*" in *labels=ai:needs-human*) echo '[]' ;; *) echo '[]' ;; esac; }
+: > "$sd/urls"; out="$(stall_runs R '[]' "$(ep 2026-12-22T12:00:00Z)")"
+grep -q 'continue=a%2Bb%2Fc%3Dd' "$sd/urls" && grep -q '"n":18' <<<"$out" && ok "stall: the continue token is URL-encoded and the second page is read" || bad "stall pagination: $(cat "$sd/urls") $out"
 unset -f curl_bearer gh; unset SA_DIR; rm -rf "$sd"; STALL_OUT="$(mktemp)"
 
 # the heartbeat: one line, one counter per state
