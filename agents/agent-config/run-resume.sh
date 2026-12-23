@@ -128,6 +128,7 @@ resume_reason() {
     pod-start) echo "the pod could not start its container (CreateContainerConfigError: a Secret, ConfigMap or key was not available on the node yet)" ;;
     rate-limit) echo "the model provider kept answering with its rate limit" ;;
     quota) echo "the model provider's usage limit is used up" ;;
+    slow) echo "the free model hit its time limit and no other engine could take the task (all used up); the next try waits only a few minutes" ;;
     auth) echo "the model provider refused the factory's login (HTTP 401), not a usage limit" ;;
     provider) echo "the model provider was not reachable or answered with a server error" ;;
     stalled) echo "the agent produced no output and changed no file for ${AGENT_STALL_MINUTES:-30} minutes" ;;

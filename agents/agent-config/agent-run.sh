@@ -6,6 +6,20 @@ task="$(printf '%s' "$1" | tr '[:lower:]-' '[:upper:]_')"; limit="$2"; log="$3"
 # stops the engine from starting ("Argument list too long", exit 126; mm #6985, a long conversation with CI logs).
 if [ "${4-}" = - ]; then prompt="$(cat)"; else prompt="${4-}"; fi
 t0="$(date +%s)"; ran=(); fallback=""; effort_arm=""; ctx_arm=""; lspc_arm=""
+# free_slow_class <ran entries after the free attempt>...: 0 when none of them ran an engine, they were all only skipped because the engine is
+# used up (a Lease, a usage threshold). The free model then timed out (rc 124, slow) and nothing else could take the task: the failure is `slow`,
+# a short wait, not `quota` until the reset of another engine (2026-12-23, mm#9442: a ci-fix timed out on a free IP, Claude and agy were used up,
+# the resume got not-before 25.12 22:43Z and waited for the agy reset although free was usable again within the hour).
+free_slow_class() {
+  local e
+  for e in "$@"; do
+    case "$e" in
+      *"usage limit used up"*|*"quota used up"*|*"usage threshold"*|*"usage below the reserve"*|*"egress unknown"*) ;;
+      *) return 1 ;;
+    esac
+  done
+  return 0
+}
 # Project configuration of the checkout (settings and hooks of Claude Code, MCP servers, OpenCode project config and
 # plugins) is never loaded by an engine: the checkout may be a pull request branch written by anyone with write access,
 # and the engines run with the factory's secrets. On by default for every task; only AGENT_ISOLATED=0 turns it off
@@ -1458,6 +1472,7 @@ case "$engine" in
     fi ;;
   opencode-free)
     oc_key=opencode-free; run_opencode ""; oc_key=""
+    free_slow=""; [ "$rc" = 124 ] && [ "$transient" = slow ] && { free_slow=1; free_ran_n="${#ran[@]}"; }
     # Refused ("Free usage limit reached"), rate limited, hung or failed: OpenCode Go takes the task first when its limit is not used up
     # (2026-12-19 22:30Z: free refused, Claude and agy blocked, Go free but skipped: 9 issue runs failed as quota), then Claude Haiku.
     if [ -z "$nofb" ] && [ -n "${OPENCODE_API_KEY:-}" ] && [ "$(llm_block_until opencode)" -le "$(date +%s)" ] \
@@ -1587,6 +1602,11 @@ if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ "${LLM_LAST_RESORT:-}" = agy ] && [
   fallback="${fallback:+${fallback}; }last resort agy"
   effort_arm=""
   run_agy "(last resort)"
+fi
+# The free model timed out and every other engine was only skipped (used up): `slow`, not `quota` (free_slow_class)
+if [ -n "${free_slow:-}" ] && [ "$transient" = quota ] && [ "$rc" -ne 0 ] && free_slow_class "${ran[@]:${free_ran_n:-${#ran[@]}}}"; then
+  echo "The free model timed out (slow) and no other engine could take ${task}: a short wait, not the reset of another engine" | tee -a "$log"
+  transient=slow; retry_after=0; rc=75
 fi
 # No fallback and the quota is used up: the task fails even when the engine exited with 0 after a short quota message
 if [ -n "$nofb" ] && [ "$transient" = quota ] && [ "$rc" -eq 0 ]; then rc=75; fi
