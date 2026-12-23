@@ -270,7 +270,7 @@ if [ "$MODE" = auto ]; then
     if [ "$PIN_ONLY" = true ]; then
       PIN_EXCEPTION=1  # lifted for now; withdrawn below when the review does not end as an approval
     else
-      GATE=hold; GATE_NOTE=human
+      GATE=hold; GATE_NOTE=human; [ "$PIN_WAS_PIN" != 1 ] || GATE_NOTE=pinhold
       echo "Auto-merge and fix round stay off: the pull request is not the factory's own (author is not a bot); advice only"
     fi
   fi
@@ -286,7 +286,7 @@ if [ "$MODE" = auto ]; then
       factory) reason="konfiguracja fabryki" ;;
       optin) reason="auto-merge nie jest włączony dla repo" ;;
       sameengine) reason="recenzja na tym samym silniku co kod" ;;
-      human) reason="PR człowieka (tylko recenzja)" ;;
+      human|pinhold) reason="PR człowieka (tylko recenzja)" ;;
       majors) reason="uwagi do poprawy (verdict: zmiany potrzebne)" ;;
       noremark) reason="werdykt „zmiany potrzebne” bez żadnej uwagi" ;;
       partial) reason="zmiana częściowa lub uwagi po self-review" ;;
@@ -308,6 +308,7 @@ gate_text() {
           elif [ "$GATE_NOTE" = optin ]; then printf '**Auto-merge:** off: auto-merge is not enabled for this repository (the operator opts repositories in), so the review found no blocker but a person merges.\n\n'
           elif [ "$GATE_NOTE" = sameengine ]; then printf '**Auto-merge:** off: this review ran on the same engine that wrote the code (the other one had its usage limit used up), so it is not independent. A person decides.\n\n'
           elif [ "$GATE_NOTE" = partial ]; then printf '**Auto-merge:** off: this pull request is a partial change (or its build verification or self-review left remarks), so a person decides. This review found no blocking remark.\n\n'
+          elif [ "$GATE_NOTE" = pinhold ]; then printf '**Auto-merge:** off: this is a gitops pin opened by a person and this review did not approve it, so the factory withdrew any auto-merge it had requested. A person decides.\n\n'
           elif [ "$GATE_NOTE" = human ]; then printf '**Auto-merge:** not touched: this pull request was not opened by the factory, so this review is advice for a person. The factory turns on no auto-merge and starts no fix round on it.\n\n'
           elif [ "$GATE_NOTE" = factory ]; then printf '**Auto-merge:** off: the pull request changes the factory configuration (`.factory/`), which only a person merges.\n\n'
           elif [ "$GATE_NOTE" = repo ]; then printf '**Auto-merge:** off: the repository'"'"'s factory configuration (`.factory/factory.yaml`) keeps it off for this pull request (%s). A person decides.\n\n' "$(printf '%s' "$FACTORY_HOLD" | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
@@ -373,7 +374,7 @@ fi
 # again with the posted one (GitHub may refuse an approval and the review falls back to a comment)
 pin_recheck() {
   if [ "$PIN_EXCEPTION" = 1 ] && [ "$GATE" = merge ] && [ "$EVENT" != APPROVE ]; then
-    GATE=hold; GATE_NOTE=human; PIN_EXCEPTION=0
+    GATE=hold; GATE_NOTE=pinhold; PIN_EXCEPTION=0
     echo "Auto-merge stays off: the pin of a person is not approved by this review (event ${EVENT}, ${NO_APPROVE_WHY:-no approval}); advice only"
     { echo "PR człowieka (tylko recenzja)" > "${REVIEW_GATE_OUT:-/workspace/out}/needs-human"; } 2>/dev/null || true
   fi
@@ -489,8 +490,12 @@ apply_gate() {
   fi
   # fix / hold: never leave auto-merge on (someone may have turned it on meanwhile)
   # a person's pull request: their auto-merge setting is theirs, except for a pin (the factory may have enabled it there)
-  [ "$GATE_NOTE" != human ] || [ "$PIN_WAS_PIN" = 1 ] || return 0
-  gh pr merge "$PR_NUMBER" --repo "$REPO_FULL_NAME" --disable-auto >/dev/null 2>&1 && echo "auto-merge disabled" || true
+  [ "$GATE_NOTE" != human ] || return 0
+  if gh pr merge "$PR_NUMBER" --repo "$REPO_FULL_NAME" --disable-auto >/dev/null 2>&1; then echo "auto-merge disabled"
+  elif [ "$GATE_NOTE" = pinhold ]; then
+    echo "auto-merge of the held pin could not be withdrawn"
+    gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body "The factory could not withdraw an auto-merge of this pin that it may have requested earlier. Check the pull request by hand." >/dev/null || true
+  fi
   [ "$GATE" = fix ] || return 0
   # shellcheck disable=SC1091
   if ! . "${AGENT_CONFIG_DIR:-/config}/factory-event.sh"; then

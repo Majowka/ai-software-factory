@@ -522,21 +522,21 @@ check "auto, pin of a person (gate: pin): auto-merge is turned on" 'grep -q -- "
 cls_a pinnoapprove "$RUN_OK"; jq '.user = {"type": "User", "login": "kamcio2603"}' "$FIX/GET_repos_Majowka_demo_pulls_7.json" > "$FIX/pr7.tmp" && mv "$FIX/pr7.tmp" "$FIX/GET_repos_Majowka_demo_pulls_7.json"
 echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"; rm -f "$FIX/gate-count"
 GATE_PIN_APPROVE=false APPROVE_GATE="$tmp/gate-wait.py" GATE_COUNT_FILE="$FIX/gate-count" GATE_STUB_MODE="pin" publish auto
-check "auto, pin of a person but the gate refuses an approval: no auto-merge" '! grep -q -- "--auto --merge" "$FIX/calls.log"'
+check "auto, pin of a person but the gate refuses an approval: no auto-merge" '! grep -q -- "--auto --merge" "$FIX/calls.log" && grep -q "pr merge 7 --repo Majowka/demo --disable-auto" "$FIX/calls.log"'
 cls_a pinblocker "$RUN_OK"; jq '.user = {"type": "User", "login": "kamcio2603"}' "$FIX/GET_repos_Majowka_demo_pulls_7.json" > "$FIX/pr7.tmp" && mv "$FIX/pr7.tmp" "$FIX/GET_repos_Majowka_demo_pulls_7.json"
 echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "price can be None"}]}' > "$w/out/review.json"; rm -f "$FIX/gate-count"
 APPROVE_GATE="$tmp/gate-wait.py" GATE_COUNT_FILE="$FIX/gate-count" GATE_STUB_MODE="pin" publish auto
-check "auto, pin of a person with a blocker: no fix round, no auto-merge" '[ ! -f "$FIX/event-factory_review_fix.json" ] && ! grep -q -- "--auto --merge" "$FIX/calls.log"'
+check "auto, pin of a person with a blocker: no fix round, no auto-merge" '[ ! -f "$FIX/event-factory_review_fix.json" ] && ! grep -q -- "--auto --merge" "$FIX/calls.log" && grep -q "pr merge 7 --repo Majowka/demo --disable-auto" "$FIX/calls.log"'
 # the review of a pin ends as a comment (a check is red, so no approval): no auto-merge either, the person decides
 cls_a pincomment "$RUN_OK"; jq '.user = {"type": "User", "login": "kamcio2603"}' "$FIX/GET_repos_Majowka_demo_pulls_7.json" > "$FIX/pr7.tmp" && mv "$FIX/pr7.tmp" "$FIX/GET_repos_Majowka_demo_pulls_7.json"
 echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"; rm -f "$FIX/gate-count"
 APPROVE_GATE="$tmp/gate-wait.py" GATE_COUNT_FILE="$FIX/gate-count" GATE_STUB_MODE="pin" GATE_CHECKS_MODE="red" publish auto
-check "auto, pin of a person whose review is not an approval (red check): no auto-merge" '! grep -q -- "--auto --merge" "$FIX/calls.log" && [ "$(jq -r .event "$FIX"/posted-*reviews.json)" != APPROVE ]'
+check "auto, pin of a person whose review is not an approval (red check): no auto-merge" '! grep -q -- "--auto --merge" "$FIX/calls.log" && [ "$(jq -r .event "$FIX"/posted-*reviews.json)" != APPROVE ] && grep -q "pr merge 7 --repo Majowka/demo --disable-auto" "$FIX/calls.log"'
 # GitHub refuses the approval itself (the review falls back to a comment): no auto-merge either
 cls_a pinrefused "$RUN_OK"; jq '.user = {"type": "User", "login": "kamcio2603"}' "$FIX/GET_repos_Majowka_demo_pulls_7.json" > "$FIX/pr7.tmp" && mv "$FIX/pr7.tmp" "$FIX/GET_repos_Majowka_demo_pulls_7.json"
 echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"; rm -f "$FIX/gate-count"
 GH_REFUSE_RC=1 GH_REFUSE_EVENT=APPROVE GH_REFUSE_MSG="HTTP 422 Unprocessable Entity: Can not approve" APPROVE_GATE="$tmp/gate-wait.py" GATE_COUNT_FILE="$FIX/gate-count" GATE_STUB_MODE="pin" publish auto
-check "auto, pin of a person, the approval is refused by GitHub (comment instead): no auto-merge, the body does not say it is on" '[ "$(jq -r .event "$FIX"/posted-*reviews.json | tail -n 1)" = COMMENT ] && ! grep -q -- "--auto --merge" "$FIX/calls.log" && ! posted_body | grep -q "turned on for commit"'
+check "auto, pin of a person, the approval is refused by GitHub (comment instead): no auto-merge, the body does not say it is on" '[ "$(jq -r .event "$FIX"/posted-*reviews.json | tail -n 1)" = COMMENT ] && ! grep -q -- "--auto --merge" "$FIX/calls.log" && ! posted_body | grep -q "turned on for commit" && grep -q "pr merge 7 --repo Majowka/demo --disable-auto" "$FIX/calls.log" && posted_body | grep -q "withdrew any auto-merge"'
 echo '{"verdict": "approve", "findings": [], "checked": ["docs/archive/a.md"], "advice": {"opinion": "raczej tak", "reason": "small"}}' > "$w/out/review.json"
 cls_a classa-zero '{"check_runs": []}'; publish comment
 check "class A, no check at all -> COMMENT, reason logged" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ]'
