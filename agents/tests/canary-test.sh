@@ -164,6 +164,14 @@ rc=0; run_canary "$w/held.json" "$w/gh-wf.log" || rc=$?
 rc=0; run_canary "$w/none.json" "$w/gh-wf2.log" || rc=$?
 [ "$rc" -eq 2 ] || fail "failed failure status write must exit 2, got $rc"
 cp "$w/bin/gh.ok" "$w/bin/gh"
+# a real failure already on the commit is not replaced by pending
+cp "$w/bin/gh.ok" "$w/bin/gh"
+sed -i 's#  \*"commits/HEAD"\*) echo abc123; exit 0 ;;#  *"commits/HEAD"*) echo abc123; exit 0 ;;\n  *"commits/abc123/statuses"*) echo "${PREV_STATE:-none}"; exit 0 ;;#' "$w/bin/gh"
+PREV_STATE=failure rc=0; PREV_STATE=failure run_canary "$w/held.json" "$w/gh-keep.log" || rc=$?
+[ "$rc" -eq 0 ] || fail "inconclusive over an existing failure must exit 0, got $rc"
+! grep -q 'state=pending' "$w/gh-keep.log" || fail "a real failure on the commit must not be replaced by pending: $(cat "$w/gh-keep.log")"
+rc=0; PREV_STATE=none run_canary "$w/held.json" "$w/gh-keep2.log" || rc=$?
+grep -q 'state=pending' "$w/gh-keep2.log" || fail "no earlier verdict: pending expected"
 # inconclusive_since: the series start survives from commit to commit; a conclusive status ends it
 cat > "$w/bin/gh" <<'SH'
 #!/usr/bin/env bash
