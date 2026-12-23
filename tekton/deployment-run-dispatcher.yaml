@@ -229,7 +229,7 @@ spec:
               date +%s > /tmp/dispatch-alive
               if [ $(( $(date +%s) - ${hb_at:-0} )) -ge "${HEARTBEAT_SECONDS:-60}" ]; then
                 hb_at="$(date +%s)"
-                echo "run-dispatcher heartbeat active=${active:-0} max=${MAX_ACTIVE} waiting=${waiting:-0} startable=$(( ${waiting:-0} - ${held:-0} - ${mapwait:-0} )) oldest_waiting_s=${oldest_waiting:-0} impl=$(( ${active:-0} - ${reviews:-0} )) reviews=${reviews:-0} review_lane=${REVIEW_LANE:-0} ${go_pct:-} gate=${gate:-none} llm_gated=$([ "${llm_cap:-}" = 0 ] && echo 1 || echo 0) llm_fallback=$([ -n "${llm_why:-}" ] && [ "${llm_cap:-}" != 0 ] && echo 1 || echo 0) round=${round}"
+                echo "run-dispatcher heartbeat active=${active:-0} max=${MAX_ACTIVE} waiting=${waiting:-0} startable=$(( ${waiting:-0} - ${held:-0} - ${mapwait:-0} )) oldest_waiting_s=${oldest_waiting:-0} pending_total=${pending_total:-0} oldest_pending_s=${oldest_pending:-0} impl=$(( ${active:-0} - ${reviews:-0} )) reviews=${reviews:-0} review_lane=${REVIEW_LANE:-0} ${go_pct:-} gate=${gate:-none} llm_gated=$([ "${llm_cap:-}" = 0 ] && echo 1 || echo 0) free_only=${free_only:-0} llm_fallback=$([ -n "${llm_why:-}" ] && [ "${llm_cap:-}" != 0 ] && echo 1 || echo 0) round=${round}"
               fi
               if [ $(( $(date +%s) - usage_at )) -ge "${USAGE_POLL_SECONDS:-300}" ]; then usage_at="$(date +%s)"; check_opencode_usage; fi
               # A run deleted for the egress re-creation whose creation failed (API down): created again here (file written below), until it exists
@@ -600,6 +600,10 @@ spec:
               # not-before (engine reset), for a review debounce or that is folded is not waiting for a slot.
               sed -n 's/^\(start\|hold\|mapwait\) \([^ ]*\).*/\2/p' /tmp/plan.txt > /tmp/plan-names.txt
               oldest_waiting="$(jq -rs --rawfile names /tmp/plan-names.txt 'now as $n | ($names | split("\n")) as $in | [.[] | select(.pending and (.done | not) and (.name as $x | $in | index($x))) | .created | fromdateiso8601] | if length == 0 then 0 else ($n - min | floor) end' /tmp/runs.jsonl 2>/dev/null || echo 0)"
+              # Every waiting run, whatever holds it (engine used up, free_only, CI wait, not-before, debounce): `waiting` counts only the plan lines, so
+              # while the plan is empty it reads 0 although runs wait (2026-12-23: 23 reviews waited 3 h with waiting=0, free_only dropped every review)
+              pending_total="$(jq -s '[.[] | select(.pending and (.done | not) and (.cancelling | not))] | length' /tmp/runs.jsonl 2>/dev/null || echo 0)"
+              oldest_pending="$(jq -rs 'now as $n | [.[] | select(.pending and (.done | not) and (.cancelling | not)) | .created | fromdateiso8601] | if length == 0 then 0 else ($n - min | floor) end' /tmp/runs.jsonl 2>/dev/null || echo 0)"
               # Review lane: up to REVIEW_LANE active reviews do not count against MAX_ACTIVE
               reviews="$(jq -s '[.[] | select((.pending | not) and (.done | not) and (.name | startswith("pr-review-agent-")))] | length' /tmp/runs.jsonl)"
               lane="${REVIEW_LANE:-0}"
