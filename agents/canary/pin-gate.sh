@@ -192,10 +192,19 @@ pin_gate_prs() {
     # the candidate: the pull request head rendered like ArgoCD does
     local d="$work/gitops-$n"; mkdir -p "$d"
     # the repository is public: an anonymous fetch (no token in an argument or a URL)
-    if ! { git -C "$d" init -q && timeout 120 git -C "$d" fetch -q --depth 1 "https://github.com/${STATUS_REPO}.git" "pull/$n/head" && git -C "$d" checkout -q FETCH_HEAD; } 2>"$work/err"; then
+    local frc=0
+    { git -C "$d" init -q && timeout 120 git -C "$d" fetch -q --depth 1 "https://github.com/${STATUS_REPO}.git" "pull/$n/head" && git -C "$d" checkout -q FETCH_HEAD; } 2>"$work/err" || frc=$?
+    if [ "$frc" = 124 ]; then
+      # a time limit is not a verdict on the candidate: no terminal status, the pending one expires and the next tick tries again
+      log "PR #$n: fetch of the pull request timed out, retried by a later tick"; ok=1; continue
+    elif [ "$frc" != 0 ]; then
       set_status "$sha" error "cannot fetch the pull request: $(head -c 80 "$work/err" | tr -d '\n')"; continue
     fi
-    if ! timeout 300 kubectl kustomize "$d/$(dirname "$PIN_FILE")" > "$work/render-$n.yaml" 2>"$work/err"; then
+    local krc=0
+    timeout 300 kubectl kustomize "$d/$(dirname "$PIN_FILE")" > "$work/render-$n.yaml" 2>"$work/err" || krc=$?
+    if [ "$krc" = 124 ]; then
+      log "PR #$n: kustomize build of the candidate timed out, retried by a later tick"; ok=1; continue
+    elif [ "$krc" != 0 ]; then
       set_status "$sha" failure "kustomize build of the candidate failed: $(head -c 90 "$work/err" | tr -d '\n')"; continue
     fi
     if ! python3 "$RENDER_PY" "$work/render-$n.yaml" "$id" > "$work/bundle-$n.json" 2>"$work/err"; then
