@@ -75,3 +75,18 @@ check_opencode_usage > /dev/null
 [ "$go_pct" = "go_rolling_pct=20 go_weekly_pct=10" ] || fail "go_pct: [$go_pct]"
 OPENCODE_API_KEY=""; check_opencode_usage > /dev/null; [ -z "$go_pct" ] || fail "go_pct kept without a key: [$go_pct]"
 echo "gauge tests passed"
+# pace_pct: weekly usage / share of the week that has passed (only the weekly window, only with a resetsAt within 7 days)
+r_half="$(date -u -d '+3 days 12 hours' +%Y-%m-%dT%H:%M:%SZ)"
+echo "{\"usage\":{\"rolling\":{\"status\":\"ok\",\"percent\":5,\"resetsAt\":\"$r_half\"},\"weekly\":{\"status\":\"ok\",\"percent\":60,\"resetsAt\":\"$r_half\"}}}" > "$w/usage.json"; OPENCODE_API_KEY=k
+out="$(check_opencode_usage)"
+pace="$(grep -o 'window=weekly.* pace_pct=[0-9]*' <<<"$out" | sed 's/.*pace_pct=//')"
+[ -n "$pace" ] && [ "$pace" -ge 118 ] && [ "$pace" -le 122 ] || fail "pace_pct at half week with 60%: [$pace] $out"
+grep -q 'window=rolling .*pace_pct' <<<"$out" && fail "pace_pct only for the weekly window: $out"
+echo '{"usage":{"weekly":{"status":"ok","percent":60,"resetsAt":"2099-01-01T00:00:00Z"}}}' > "$w/usage.json"
+out="$(check_opencode_usage)"; grep -q 'pace_pct' <<<"$out" && fail "no pace_pct when the reset is over 7 days away: $out"
+echo '{"usage":{"weekly":{"status":"ok","percent":60}}}' > "$w/usage.json"
+out="$(check_opencode_usage)"; grep -q 'resets_at=unknown' <<<"$out" && ! grep -q pace_pct <<<"$out" || fail "no pace_pct without resetsAt: $out"
+# an empty or unparsable resetsAt costs only the pace field: the line of the weekly window and of the windows after it stay
+echo '{"usage":{"weekly":{"status":"ok","percent":60,"resetsAt":""},"rolling":{"status":"ok","percent":10}}}' > "$w/usage.json"
+out="$(check_opencode_usage)"; grep -q 'window=weekly percent=60' <<<"$out" && grep -q 'window=rolling' <<<"$out" && ! grep -q pace_pct <<<"$out" || fail "empty resetsAt hides the log lines: $out"
+echo "pace tests passed"
