@@ -157,6 +157,12 @@ main() {
       local isha ist_token
       ist_token="$(GH_APP_TOKEN_REPOSITORIES="${STATUS_REPO#*/}" GH_APP_TOKEN_PERMISSIONS="statuses=write,contents=read" GH_APP_TOKEN_STRICT=1 bash "${GH_TOKEN_SH:-/config/gh-app-token.sh}")" || { log "no status token"; exit 2; }
       isha="$(GH_TOKEN="$ist_token" gh api "repos/$STATUS_REPO/commits/HEAD" --jq .sha)" || { log "cannot read HEAD of $STATUS_REPO"; exit 2; }
+      # a conclusive failure of an earlier canary on this very commit stays the verdict: a run that tested nothing must not lift the pin block
+      local prev; prev="$(GH_TOKEN="$ist_token" gh api "repos/$STATUS_REPO/commits/$isha/statuses?per_page=100" --jq '[.[] | select(.context == "factory/canary")] | sort_by(.created_at) | last | .state // "none"' 2>/dev/null || echo unknown)"
+      case "$prev" in
+        failure|error) log "factory/canary on $isha is already $prev (a real failure): the inconclusive result does not replace it"; exit 0 ;;
+        unknown) log "cannot read the canary status of $isha: not writing pending over an unknown verdict"; exit 2 ;;
+      esac
       GH_TOKEN="$ist_token" gh api "repos/$STATUS_REPO/statuses/$isha" -f state=pending -f context=factory/canary -f description="canary inconclusive since $(inconclusive_since "$ist_token" "$STATUS_REPO"): run queued ${total}s, no free slot or engine (not a defect)" >/dev/null || { log "status not written"; exit 2; }
     fi
     exit 0
