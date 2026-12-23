@@ -369,13 +369,16 @@ if [ "$EVENT" = APPROVE ] && [ "$(gh pr view "$PR_NUMBER" --repo "$REPO_FULL_NAM
   echo "The head of the pull request is not ${HEAD} any more: no approval, posting a comment"
   EVENT=COMMENT
 fi
-# A person's pin keeps its auto-merge only with the approval this review posts: a comment (checks not green, head moved)
-# leaves it advice only, like any other pull request of a person
-if [ "$PIN_EXCEPTION" = 1 ] && [ "$GATE" = merge ] && [ "$EVENT" != APPROVE ]; then
-  GATE=hold; GATE_NOTE=human; PIN_EXCEPTION=0
-  echo "Auto-merge stays off: the pin of a person is not approved by this review (${NO_APPROVE_WHY:-no approval}); advice only"
-  { echo "PR człowieka (tylko recenzja)" > "${REVIEW_GATE_OUT:-/workspace/out}/needs-human"; } 2>/dev/null || true
-fi
+# A person's pin keeps its auto-merge only with the approval that is really posted: called with the intended event here and
+# again with the posted one (GitHub may refuse an approval and the review falls back to a comment)
+pin_recheck() {
+  if [ "$PIN_EXCEPTION" = 1 ] && [ "$GATE" = merge ] && [ "$EVENT" != APPROVE ]; then
+    GATE=hold; GATE_NOTE=human; PIN_EXCEPTION=0
+    echo "Auto-merge stays off: the pin of a person is not approved by this review (event ${EVENT}, ${NO_APPROVE_WHY:-no approval}); advice only"
+    { echo "PR człowieka (tylko recenzja)" > "${REVIEW_GATE_OUT:-/workspace/out}/needs-human"; } 2>/dev/null || true
+  fi
+}
+pin_recheck
 
 # CI is red on the reviewed commit: say so under the verdict, whatever the model wrote (the verdict is about the code)
 CI_NOTE=""
@@ -562,10 +565,12 @@ if [ -z "$POSTED" ]; then
   fi
   URL="$(jq -r .html_url "$w/comment-posted.json")"; echo "Posted the report as a comment: ${URL}"
   post_advice
+  EVENT=COMMENT; pin_recheck
   apply_gate "c$(jq -r .id "$w/comment-posted.json")"
   exit 0
 fi
 EVENT="${POSTED% *}"
+pin_recheck
 URL="$(jq -r .html_url "$w/review-posted.json")"
 NEW_ID="$(jq -r .id "$w/review-posted.json")"
 echo "Posted ${EVENT} review: ${URL}"

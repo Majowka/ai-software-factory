@@ -40,7 +40,7 @@ for ((i = 0; i < ${#args[@]}; i++)); do
 done
 if [ -n "${GH_FAIL_PATH:-}" ] && [[ "$path" == *"$GH_FAIL_PATH" ]]; then echo "HTTP 502" >&2; exit 1; fi
 if [ -n "${GH_NET_PATH:-}" ] && [[ "$path" == *"$GH_NET_PATH" ]] && [ "$method" = POST ]; then echo 'error connecting to api.github.com' >&2; exit 1; fi
-if [ -n "${GH_REFUSE_RC:-}" ] && [[ "$path" == *pulls/7/reviews ]] && [ "$method" = POST ] && [ -f "$input" ] && jq -e '.event == "REQUEST_CHANGES"' "$input" >/dev/null 2>&1; then echo "${GH_REFUSE_MSG:-HTTP 422 Unprocessable Entity: Review Can not request changes on your own pull request}" >&2; exit 1; fi
+if [ -n "${GH_REFUSE_RC:-}" ] && [[ "$path" == *pulls/7/reviews ]] && [ "$method" = POST ] && [ -f "$input" ] && jq -e '.event == (env.GH_REFUSE_EVENT // "REQUEST_CHANGES")' "$input" >/dev/null 2>&1; then echo "${GH_REFUSE_MSG:-HTTP 422 Unprocessable Entity: Review Can not request changes on your own pull request}" >&2; exit 1; fi
 if [ "$1" = pr ]; then
   case "$2" in
     view) f="$FIX/prview.json" ;;
@@ -532,6 +532,11 @@ cls_a pincomment "$RUN_OK"; jq '.user = {"type": "User", "login": "kamcio2603"}'
 echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"; rm -f "$FIX/gate-count"
 APPROVE_GATE="$tmp/gate-wait.py" GATE_COUNT_FILE="$FIX/gate-count" GATE_STUB_MODE="pin" GATE_CHECKS_MODE="red" publish auto
 check "auto, pin of a person whose review is not an approval (red check): no auto-merge" '! grep -q -- "--auto --merge" "$FIX/calls.log" && [ "$(jq -r .event "$FIX"/posted-*reviews.json)" != APPROVE ]'
+# GitHub refuses the approval itself (the review falls back to a comment): no auto-merge either
+cls_a pinrefused "$RUN_OK"; jq '.user = {"type": "User", "login": "kamcio2603"}' "$FIX/GET_repos_Majowka_demo_pulls_7.json" > "$FIX/pr7.tmp" && mv "$FIX/pr7.tmp" "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"; rm -f "$FIX/gate-count"
+GH_REFUSE_RC=1 GH_REFUSE_EVENT=APPROVE GH_REFUSE_MSG="HTTP 422 Unprocessable Entity: Can not approve" APPROVE_GATE="$tmp/gate-wait.py" GATE_COUNT_FILE="$FIX/gate-count" GATE_STUB_MODE="pin" publish auto
+check "auto, pin of a person, the approval is refused by GitHub (comment instead): no auto-merge" '[ "$(jq -r .event "$FIX"/posted-*reviews.json | tail -n 1)" = COMMENT ] && ! grep -q -- "--auto --merge" "$FIX/calls.log"'
 echo '{"verdict": "approve", "findings": [], "checked": ["docs/archive/a.md"], "advice": {"opinion": "raczej tak", "reason": "small"}}' > "$w/out/review.json"
 cls_a classa-zero '{"check_runs": []}'; publish comment
 check "class A, no check at all -> COMMENT, reason logged" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ]'
