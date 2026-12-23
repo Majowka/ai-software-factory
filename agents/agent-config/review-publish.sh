@@ -376,8 +376,11 @@ pin_recheck() {
   if [ "$PIN_EXCEPTION" = 1 ] && [ "$GATE" = merge ] && [ "$EVENT" != APPROVE ]; then
     GATE=hold; GATE_NOTE=pinhold; PIN_EXCEPTION=0
     echo "Auto-merge stays off: the pin of a person is not approved by this review (event ${EVENT}, ${NO_APPROVE_WHY:-no approval}); advice only"
-    { echo "PR człowieka (tylko recenzja)" > "${REVIEW_GATE_OUT:-/workspace/out}/needs-human"; } 2>/dev/null || true
   fi
+}
+# the marker for a held pin is written once a review went through (a failed attempt must not leave it behind)
+pin_marker() {
+  [ "$GATE_NOTE" != pinhold ] || { echo "PR człowieka (tylko recenzja)" > "${REVIEW_GATE_OUT:-/workspace/out}/needs-human"; } 2>/dev/null || true
 }
 pin_recheck
 
@@ -576,11 +579,13 @@ if [ -z "$POSTED" ]; then
   fi
   URL="$(jq -r .html_url "$w/comment-posted.json")"; echo "Posted the report as a comment: ${URL}"
   post_advice
+  pin_marker
   apply_gate "c$(jq -r .id "$w/comment-posted.json")"
   exit 0
 fi
 EVENT="${POSTED% *}"
 pin_recheck
+pin_marker
 URL="$(jq -r .html_url "$w/review-posted.json")"
 NEW_ID="$(jq -r .id "$w/review-posted.json")"
 echo "Posted ${EVENT} review: ${URL}"
