@@ -489,7 +489,7 @@ if len(sys.argv) > 1 and sys.argv[1] == "checks":
     cnt = os.environ["GATE_COUNT_FILE"]
     n = int(open(cnt).read() or 0) + 1 if os.path.exists(cnt) else 1
     open(cnt, "w").write(str(n))
-    mode = os.environ.get("GATE_STUB_MODE", "")
+    mode = os.environ.get("GATE_CHECKS_MODE", os.environ.get("GATE_STUB_MODE", ""))
     if mode == "red":
         print("check tests is not green"); sys.exit(1)
     if mode == "running" or n <= int(os.environ.get("GATE_RUNNING_TIMES", "0")):
@@ -527,6 +527,11 @@ cls_a pinblocker "$RUN_OK"; jq '.user = {"type": "User", "login": "kamcio2603"}'
 echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "price can be None"}]}' > "$w/out/review.json"; rm -f "$FIX/gate-count"
 APPROVE_GATE="$tmp/gate-wait.py" GATE_COUNT_FILE="$FIX/gate-count" GATE_STUB_MODE="pin" publish auto
 check "auto, pin of a person with a blocker: no fix round, no auto-merge" '[ ! -f "$FIX/event-factory_review_fix.json" ] && ! grep -q -- "--auto --merge" "$FIX/calls.log"'
+# the review of a pin ends as a comment (a check is red, so no approval): no auto-merge either, the person decides
+cls_a pincomment "$RUN_OK"; jq '.user = {"type": "User", "login": "kamcio2603"}' "$FIX/GET_repos_Majowka_demo_pulls_7.json" > "$FIX/pr7.tmp" && mv "$FIX/pr7.tmp" "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"; rm -f "$FIX/gate-count"
+APPROVE_GATE="$tmp/gate-wait.py" GATE_COUNT_FILE="$FIX/gate-count" GATE_STUB_MODE="pin" GATE_CHECKS_MODE="red" publish auto
+check "auto, pin of a person whose review is not an approval (red check): no auto-merge" '! grep -q -- "--auto --merge" "$FIX/calls.log" && [ "$(jq -r .event "$FIX"/posted-*reviews.json)" != APPROVE ]'
 echo '{"verdict": "approve", "findings": [], "checked": ["docs/archive/a.md"], "advice": {"opinion": "raczej tak", "reason": "small"}}' > "$w/out/review.json"
 cls_a classa-zero '{"check_runs": []}'; publish comment
 check "class A, no check at all -> COMMENT, reason logged" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ]'

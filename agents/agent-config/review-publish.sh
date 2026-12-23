@@ -157,7 +157,7 @@ fi
 # approve-gate of the image: class of the pull request (A allowlist, B protected paths, C the rest) and the deterministic
 # checks of an approval. Only for REVIEW_ADVICE_REPOS. Fail-closed: when it cannot decide, the class is B (no auto-merge,
 # no approval) and the reason is said in the review.
-CLASS=""; APPROVE_OK=true; GATE_NOTE=""; PATCH_ID=""
+CLASS=""; APPROVE_OK=true; GATE_NOTE=""; PATCH_ID=""; PIN_EXCEPTION=0; PIN_WAS_PIN=0
 if printf ' %s ' $REVIEW_ADVICE_REPOS | grep -qiF " ${REPO_FULL_NAME} "; then
   BASE_SHA="$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}" --jq .base.sha 2>/dev/null || true)"
   if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && python3 "$APPROVE_GATE" classify --repo "$REPO_FULL_NAME" --pr "$PR_NUMBER" \
@@ -263,11 +263,16 @@ if [ "$MODE" = auto ]; then
   # commit ahead of the old one and on its default branch). Sessions open those under a person's login; they carry no
   # code, so they may merge once approved. Anything else of a person stays advice only.
   # Only for the merge itself (a fix round stays off for a pin) and only when the gate also allows an approval.
-  PIN_ONLY="$(jq -r '.pin // false' "$w/gate.json" 2>/dev/null || echo false)"
+  PIN_ONLY="$(jq -r '.pin // false' "$w/gate.json" 2>/dev/null || echo false)"; PIN_WAS_PIN=0; [ "$PIN_ONLY" != true ] || PIN_WAS_PIN=1
   [ "$GATE" = merge ] && [ "$APPROVE_OK" = true ] || PIN_ONLY=false
-  if [ "$GATE" != hold ] && [ "$PIN_ONLY" != true ] && [ "$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}" --jq .user.type 2>/dev/null || true)" != Bot ]; then
-    GATE=hold; GATE_NOTE=human
-    echo "Auto-merge and fix round stay off: the pull request is not the factory's own (author is not a bot); advice only"
+  PIN_EXCEPTION=0
+  if [ "$GATE" != hold ] && [ "$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}" --jq .user.type 2>/dev/null || true)" != Bot ]; then
+    if [ "$PIN_ONLY" = true ]; then
+      PIN_EXCEPTION=1  # lifted for now; withdrawn below when the review does not end as an approval
+    else
+      GATE=hold; GATE_NOTE=human
+      echo "Auto-merge and fix round stay off: the pull request is not the factory's own (author is not a bot); advice only"
+    fi
   fi
   # The verdict is "changes needed" with a verified major remark: auto-merge stays off. After the checks above, so a person's
   # pull request keeps its advice-only note and a gate failure keeps its own.
@@ -363,6 +368,13 @@ if [ "$EVENT" = COMMENT ] && [ -z "$NO_APPROVE_WHY" ] && [ -n "$CHECKS_WHY" ]; t
 if [ "$EVENT" = APPROVE ] && [ "$(gh pr view "$PR_NUMBER" --repo "$REPO_FULL_NAME" --json headRefOid -q .headRefOid 2>/dev/null || true)" != "$HEAD" ]; then
   echo "The head of the pull request is not ${HEAD} any more: no approval, posting a comment"
   EVENT=COMMENT
+fi
+# A person's pin keeps its auto-merge only with the approval this review posts: a comment (checks not green, head moved)
+# leaves it advice only, like any other pull request of a person
+if [ "$PIN_EXCEPTION" = 1 ] && [ "$GATE" = merge ] && [ "$EVENT" != APPROVE ]; then
+  GATE=hold; GATE_NOTE=human; PIN_EXCEPTION=0
+  echo "Auto-merge stays off: the pin of a person is not approved by this review (${NO_APPROVE_WHY:-no approval}); advice only"
+  { echo "PR człowieka (tylko recenzja)" > "${REVIEW_GATE_OUT:-/workspace/out}/needs-human"; } 2>/dev/null || true
 fi
 
 # CI is red on the reviewed commit: say so under the verdict, whatever the model wrote (the verdict is about the code)
@@ -471,7 +483,8 @@ apply_gate() {
     return 0
   fi
   # fix / hold: never leave auto-merge on (someone may have turned it on meanwhile)
-  [ "$GATE_NOTE" != human ] || return 0  # a person's pull request: their auto-merge setting is theirs
+  # a person's pull request: their auto-merge setting is theirs, except for a pin (the factory may have enabled it there)
+  [ "$GATE_NOTE" != human ] || [ "$PIN_WAS_PIN" = 1 ] || return 0
   gh pr merge "$PR_NUMBER" --repo "$REPO_FULL_NAME" --disable-auto >/dev/null 2>&1 && echo "auto-merge disabled" || true
   [ "$GATE" = fix ] || return 0
   # shellcheck disable=SC1091
