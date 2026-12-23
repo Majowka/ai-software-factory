@@ -90,4 +90,18 @@ PATH="$w/bin:$PATH" CANARY_LIB="" CANARY_REPO=o/c DRY_RUN=true WAIT_S=0 POLL_S=0
 set -e
 grep -q "PATCH repos/o/c/issues/42 -f state=closed" "$w/gh-normal.log" || fail "EXIT trap did not close issue on normal main() return: $(cat "$w/gh-normal.log")"
 
-echo "ok: canary verdict, run selection, and EXIT trap cleanup"
+# canary_engines_blocked: 0 while one paid engine is usable, else the nearest until (free per-IP Leases do not count)
+now=1797000000
+lease() { printf '{"metadata":{"labels":{"ai-factory/llm-block":"%s"},"annotations":{"ai-factory/until":"%s"}}}' "$1" "$2"; }
+all="{\"items\":[$(lease opencode 2026-12-28T00:00:00Z),$(lease claude 2026-12-27T18:00:00Z),$(lease claude-api 2027-01-01T00:00:00Z),$(lease agy-claude 2026-12-25T22:41:51Z),$(lease agy-gemini 2026-12-26T22:44:16Z),$(lease opencode-free-1 2026-12-23T09:00:00Z)]}"
+echo "$all" > "$w/l-all.json"
+now_ts="$(date -u -d 2026-12-23T04:00:00Z +%s)"
+got="$(canary_engines_blocked "$w/l-all.json" "$now_ts")"
+[ "$got" = "$(date -u -d 2026-12-25T22:41:51Z +%s)" ] || fail "all paid engines blocked: nearest until expected 25.12 22:41:51Z (agy), got $got"
+echo "${all/lease_x/}" | jq -c '.items |= map(select(.metadata.labels["ai-factory/llm-block"] != "claude"))' > "$w/l-claude-free.json"
+[ "$(canary_engines_blocked "$w/l-claude-free.json" "$now_ts")" = 0 ] || fail "claude not blocked: a paid engine is usable, expected 0"
+echo '{"items":[]}' > "$w/l-none.json"
+[ "$(canary_engines_blocked "$w/l-none.json" "$now_ts")" = 0 ] || fail "no Lease: expected 0"
+echo 'not json' > "$w/l-bad.json"
+[ "$(canary_engines_blocked "$w/l-bad.json" "$now_ts")" = 0 ] || fail "unreadable Leases: expected 0 (the canary runs as before)"
+echo "ok: canary verdict, run selection, engines blocked, and EXIT trap cleanup"

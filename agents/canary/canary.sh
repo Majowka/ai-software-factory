@@ -50,6 +50,18 @@ pick_run() {
     and .metadata.creationTimestamp >= $s and .status.completionTime != null)] | sort_by(.metadata.creationTimestamp) | last | .metadata.name // empty' "$1"
 }
 
+# canary_engines_blocked <leases json> <now epoch> -> epoch until which no paid engine (opencode, claude, claude-api, agy) can take a run
+# (the nearest `until` of their llm-block Leases), 0 when one is usable or the Leases cannot be read. The canary issue is a mesh-less
+# repository: while only OpenCode free is usable the dispatcher takes no run of it, so the canary cannot prove anything and must not fail
+# (2026-12-23: every engine used up, the canary issue waited 26 min, the Job failed and ArgoCD showed ai-factory Degraded).
+canary_engines_blocked() {
+  jq -r --argjson now "$2" '[.items[]? | {e: (.metadata.labels["ai-factory/llm-block"] // ""), u: ((.metadata.annotations["ai-factory/until"] // "") | fromdateiso8601? // 0)} | select(.u > $now)]
+    | (map({key: .e, value: .u}) | from_entries) as $b
+    | ([$b.agy, (if $b["agy-gemini"] and $b["agy-claude"] then ([$b["agy-gemini"], $b["agy-claude"]] | min) else null end)] | map(select(. != null)) | max) as $agy
+    | [$b.opencode, $b.claude, $b["claude-api"], $agy] as $u
+    | if any($u[]; . == null) then 0 else ($u | min) end' "$1" 2>/dev/null || echo 0
+}
+
 [ -z "${CANARY_LIB:-}" ] || return 0 2>/dev/null || exit 0
 
 log() { echo "canary: $*" >&2; }
@@ -73,6 +85,15 @@ main() {
     rm -rf "$work"
   }
   trap cleanup_canary EXIT
+  # every paid engine used up: nothing to prove, no issue, no failed Job, no status (the last real verdict stays)
+  if kubectl -n "$NAMESPACE" get leases -l ai-factory/llm-block -o json > "$work/leases.json" 2>/dev/null; then
+    local until_ts; until_ts="$(canary_engines_blocked "$work/leases.json" "$(date +%s)")"
+    if [ "${until_ts:-0}" -gt 0 ] 2>/dev/null; then
+      log "skipped: every paid engine is used up until $(date -u -d "@$until_ts" +%FT%TZ) at the earliest, the canary would only wait for a run that cannot start"
+      echo '{"pass":null,"skipped":"engines used up"}'
+      exit 0
+    fi
+  fi
   trap 'exit 143' TERM
   trap 'exit 130' INT
   # shellcheck disable=SC1090
