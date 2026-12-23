@@ -9,7 +9,7 @@ review_fix_body() {
 factory_send_after_free() {
   local ev="$1" head impl
   head="$(jq -r '.head // ""' <<<"$ev")"; impl="$(jq -r '.impl // ""' <<<"$ev")"
-  [[ "$head" =~ ^[0-9a-f]{40}$ && "$impl" =~ ^(opencode|claude|claude-api|agy)$ ]] || { echo "factory_send_after_free: bad fields" >&2; return 1; }
+  [[ "$head" =~ ^[0-9a-f]{40}$ && "$impl" =~ ^(opencode|opencode-free|claude|claude-api|agy)$ ]] || { echo "factory_send_after_free: bad fields" >&2; return 1; }
   # shellcheck disable=SC1091
   ( local AUTO_REVIEW=1 AUTO_REVIEW_ENGINE_FOR_OPENCODE=claude AUTO_REVIEW_ENGINE_FOR_CLAUDE=opencode AUTO_REVIEW_ENGINE_FOR_CLAUDE_API=opencode
     [ -f "${AGENT_CONFIG_DIR:-/config}/review.env" ] && . "${AGENT_CONFIG_DIR:-/config}/review.env"

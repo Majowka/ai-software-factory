@@ -233,6 +233,7 @@ def build():
                     "sources": [
                         {"configMap": {"name": "agent-config"}},
                         {"configMap": {"name": "agent-config-ops"}},
+                        {"configMap": {"name": "agent-config-review"}},
                     ]
                 },
             }],
@@ -260,6 +261,7 @@ def build():
                     '  factory_send_after_free "$EVENT" && exit 0\n'
                     '  GH_TOKEN="$(bash /config/gh-app-token.sh)" && export GH_TOKEN && gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" \\\n'
                     '    --body "The review by a paid engine could not be queued behind the review by the free model. Comment \\`@ai review\\` after the limits reset." >/dev/null\n'
+                    '  gh api -X POST "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/labels" -f "labels[]=ai:needs-human" >/dev/null 2>&1 || true\n'
                     '  exit 0\n'
                     'fi\n'
                     'factory_send_review_fix "$EVENT" && exit 0\n'

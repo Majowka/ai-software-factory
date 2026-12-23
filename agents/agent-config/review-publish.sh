@@ -324,7 +324,8 @@ if [ "$MODE" = auto ]; then
     esac
     # A free-model review leaves no needs-human: the paid review of the same commit is queued behind it (free_review_followup) and the task
     # waits for it. The reason is written only when that review could not be requested (FREE_FOLLOWUP=failed).
-    if [ "$GATE_NOTE" != freemodel ] || [ "${FREE_FOLLOWUP:-}" = failed ]; then
+    # (also with a note kept from an earlier check: for a free review it is the follow-up that decides)
+    if [ "$FREE_REVIEW" != 1 ] || [ "${FREE_FOLLOWUP:-}" = failed ]; then
       { echo "$reason" > "${REVIEW_GATE_OUT:-/workspace/out}/needs-human"; } 2>/dev/null || true
     fi
   fi
