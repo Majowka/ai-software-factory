@@ -368,7 +368,7 @@ spec:
                   echo stale-head > /workspace/skip; exit 0
                 fi
                 ATTEMPTS="$(gh api --paginate "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" \
-                  --jq '.[] | select(.user.type == "Bot" and (.body | contains("<!-- factory:ci-fix -->"))) | .id' | wc -l)"
+                  --jq '.[] | select(.user.type == "Bot" and (.body | contains("<!-- factory:ci-fix -->")) and ((.body | contains("<!-- factory:ci-base-wait ")) | not)) | .id' | wc -l)"
                 echo "Automatic CI fix attempts so far: ${ATTEMPTS} of ${MAX_CI_FIX_ATTEMPTS}"
                 if [ "$ATTEMPTS" -ge "$MAX_CI_FIX_ATTEMPTS" ]; then
                   if ! gh api --paginate "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" --jq '.[].body' | grep -q '<!-- factory:ci-fix-gave-up -->'; then

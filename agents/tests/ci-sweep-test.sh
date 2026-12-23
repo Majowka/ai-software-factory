@@ -152,6 +152,12 @@ BASEDATE=2026-12-21T09:30:00Z PUT_RC=0 COMMENTS="$(bw 2026-12-21T09:20:00Z)" BAS
 OVER="$(jq -c '. + [{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-21T09:30:00Z","body":"<!-- factory:ci-base-wait-over abc -->"}]' <<<"$(bw 2026-12-21T09:20:00Z)")"
 PUT_RC=0 COMMENTS="$OVER" BASE_WAIT_HOURS=1 run_sweep
 [ ! -s "$sw/puts" ] && [ ! -s "$sw/runs" ] && ok "base wait over: not queued twice" || bad "base wait over twice"
+# a wait-over marker of a person does not suppress the escalation; MAX_START bounds the expiry runs
+FAKE="$(jq -c '. + [{"user":{"login":"somebody"},"created_at":"2026-12-21T09:30:00Z","body":"<!-- factory:ci-base-wait-over abc -->"}]' <<<"$(bw 2026-12-21T09:20:00Z)")"
+PUT_RC=0 COMMENTS="$FAKE" BASE_WAIT_HOURS=1 run_sweep
+[ -s "$sw/runs" ] && ok "base wait over: a wait-over marker of a person is ignored" || bad "fake wait-over marker suppressed the escalation"
+MAX_START=0 PUT_RC=0 COMMENTS="$(bw 2026-12-21T09:20:00Z)" BASE_WAIT_HOURS=1 run_sweep
+[ ! -s "$sw/runs" ] && ok "base wait over: MAX_START applies to the expiry runs" || bad "MAX_START ignored by the expiry run"
 unset PR_BRANCH PR_AUTHOR
 unset -f gh kubectl_get_template render_template start_run
 rm -rf "$sw"

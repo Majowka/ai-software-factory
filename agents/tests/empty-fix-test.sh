@@ -129,9 +129,10 @@ PATH="$w/bin:$PATH" POSTS="$w/posts" CI_CONFIG_DIR="$w/cfg" empty_fix_refresh o/
 mkdir -p "$w/bw"
 cat > "$w/bw/gh" <<'STUB'
 #!/usr/bin/env bash
-case "$*" in *issues/*/comments*) cat "$BW_COMMENTS" ;; *) exit 1 ;; esac
+case "$*" in *issues/*/comments*) cat "$BW_COMMENTS" ;; *pulls/*) echo "${BW_BRANCH:-issue-5-x}" ;; *) exit 1 ;; esac
 STUB
 chmod +x "$w/bw/gh"
+export SWEEP_REPOS="o/r"
 bwc() { printf '%s' "$1" > "$w/bwc.json"; PATH="$w/bw:$PATH" BW_COMMENTS="$w/bwc.json" "${@:2}"; }
 recent="$(date -u -d '-1 hour' +%Y-%m-%dT%H:%M:%SZ)"; old="$(date -u -d '-13 hours' +%Y-%m-%dT%H:%M:%SZ)"
 bwc '[]' empty_fix_base_wait o/r 5 && ok "base wait: the first time, wait" || fail "base wait first"
@@ -140,4 +141,7 @@ bwc "[{\"user\":{\"type\":\"Bot\"},\"created_at\":\"$old\",\"body\":\"<!-- facto
 bwc "[{\"user\":{\"type\":\"User\"},\"created_at\":\"$old\",\"body\":\"<!-- factory:ci-base-wait abc -->\"}]" empty_fix_base_wait o/r 5 && ok "base wait: a comment of a person does not count" || fail "base wait person"
 EMPTY_FIX_BASE_WAIT_HOURS=0 bwc '[]' empty_fix_base_wait o/r 5 && fail "base wait switched off" || ok "base wait: EMPTY_FIX_BASE_WAIT_HOURS=0 switches it off"
 PATH="$w/nobw:$PATH" empty_fix_base_wait o/r 5 && fail "base wait: unreadable comments must not wait" || ok "base wait: unreadable comments, a person is asked"
+BW_BRANCH=feature/x bwc '[]' empty_fix_base_wait o/r 5 && fail "base wait: a branch the sweep does not serve must not wait" || ok "base wait: not for a branch the sweep does not serve (feature/x)"
+bwc '[]' empty_fix_base_wait other/repo 5 && fail "base wait: a repository the sweep does not scan must not wait" || ok "base wait: not for a repository the sweep does not scan"
+BASE_WAIT_HOURS=1 bwc "[{\"user\":{\"type\":\"Bot\"},\"created_at\":\"$(date -u -d '-2 hours' +%Y-%m-%dT%H:%M:%SZ)\",\"body\":\"<!-- factory:ci-base-wait abc -->\"}]" empty_fix_base_wait o/r 5 && fail "base wait: BASE_WAIT_HOURS is the shared deadline" || ok "base wait: BASE_WAIT_HOURS overrides, the same name as the sweep"
 echo "all empty-fix tests passed"

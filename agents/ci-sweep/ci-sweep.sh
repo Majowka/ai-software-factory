@@ -155,11 +155,11 @@ base_wait_first() {
 }
 base_wait_over() {
   local first; first="$(base_wait_first "$1")"; [ -n "$first" ] || return 1
-  [ $(( $(date +%s) - $(date -d "$first" +%s) )) -ge $(( ${BASE_WAIT_HOURS:-12} * 3600 )) ]
+  [ $(( $(date +%s) - $(date -d "$first" +%s) )) -ge $(( ${BASE_WAIT_HOURS:-${EMPTY_FIX_BASE_WAIT_HOURS:-12}} * 3600 )) ]
 }
 
 sweep_repo() {
-  local repo="$1" waited_at wait_run min_age spoke_marker followup red_all run_name marker prs pr n sha branch base checks red failed_at author refresh comments tpl run started=0 now age
+  local repo="$1" wait_rc waited_at wait_run min_age spoke_marker followup red_all run_name marker prs pr n sha branch base checks red failed_at author refresh comments tpl run started=0 now age
   prs="$(gh api --paginate "repos/${repo}/pulls?state=open&per_page=100" 2>/dev/null | filter_prs "$repo")" \
     || { log "$repo: cannot list pull requests" >&2; return 1; }
   now="$(date +%s)"
@@ -183,17 +183,18 @@ sweep_repo() {
     if [ -n "$waited_at" ]; then
       failed_at="$(last_failed_at "$checks")"; [ -n "$failed_at" ] || failed_at="$red"
       if base_wait_over "$comments"; then
-        if jq -e --arg m "<!-- factory:ci-base-wait-over ${sha} -->" '[.[] | select((.body // "") | contains($m))] | length > 0' <<<"$comments" >/dev/null; then continue; fi
-        log "$repo#$n: waiting for the base branch longer than ${BASE_WAIT_HOURS:-12} h, the fix run asks a person"
+        if jq -e --arg bot "$SWEEP_BOT" --arg m "<!-- factory:ci-base-wait-over ${sha} -->" '[.[] | select(.user.login == $bot and ((.body // "") | contains($m)))] | length > 0' <<<"$comments" >/dev/null; then continue; fi
+        if [ "$started" -ge "$MAX_START" ]; then log "$repo#$n: wait over, MAX_START reached: next tick"; continue; fi
+        log "$repo#$n: waiting for the base branch longer than ${BASE_WAIT_HOURS:-${EMPTY_FIX_BASE_WAIT_HOURS:-12}} h, the fix run asks a person"
         [ "$DRY_RUN" = true ] && continue
         wait_run="pr-ci-fix-${sha}-w"
         tpl="$(kubectl_get_template)" || { log "cannot read TriggerTemplate ${TEMPLATE_NAME}" >&2; return 1; }
         run="$(render_template "$tpl" "head-sha=$sha" "event-type=check_suite" "repo-url=https://github.com/${repo}.git" "repo-full-name=$repo" \
           "pr-number=$n" "branch=$branch" "check-app=ci-sweep" "base-branch=$base" "delivery=sweepw-${sha:0:12}")" || return 1
         run="$(jq -c --arg n "$wait_run" '.metadata.name = $n' <<<"$run")" || return 1
-        start_run "$run"; case $? in
-          0|2) gh pr comment "$n" --repo "$repo" --body "<!-- factory:ci-base-wait-over ${sha} -->
-:information_source: The base branch stayed red for more than ${BASE_WAIT_HOURS:-12} h, so the automatic CI fix was queued once more: it asks a person." >/dev/null 2>&1 || log "$repo#$n: could not post the marker ci-base-wait-over" >&2 ;;
+        start_run "$run"; wait_rc=$?; case $wait_rc in
+          0|2) [ "$wait_rc" = 0 ] && started=$((started + 1)); gh pr comment "$n" --repo "$repo" --body "<!-- factory:ci-base-wait-over ${sha} -->
+:information_source: The base branch stayed red for more than ${BASE_WAIT_HOURS:-${EMPTY_FIX_BASE_WAIT_HOURS:-12}} h, so the automatic CI fix was queued once more: it asks a person." >/dev/null 2>&1 || log "$repo#$n: could not post the marker ci-base-wait-over" >&2 ;;
           *) return 1 ;;
         esac
         continue
