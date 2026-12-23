@@ -498,7 +498,8 @@ apply_gate() {
   # a person's pull request: their auto-merge setting is theirs, except for a pin (the factory may have enabled it there)
   [ "$GATE_NOTE" != human ] || return 0
   if gh pr merge "$PR_NUMBER" --repo "$REPO_FULL_NAME" --disable-auto >/dev/null 2>&1; then echo "auto-merge disabled"
-  elif [ "$GATE_NOTE" = pinhold ]; then
+  elif [ "$GATE_NOTE" = pinhold ] && [ "$(gh pr view "$PR_NUMBER" --repo "$REPO_FULL_NAME" --json autoMergeRequest -q '.autoMergeRequest != null' 2>/dev/null || echo true)" != false ]; then
+    # only when a request is (or may be) still there: with none, the failed disable is the normal case
     echo "auto-merge of the held pin could not be withdrawn"
     gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body "The factory could not withdraw an auto-merge of this pin that it may have requested earlier. Check the pull request by hand." >/dev/null || true
   fi
