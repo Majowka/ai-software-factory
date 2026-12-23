@@ -179,6 +179,11 @@ grep -q "factory:ci-rerun-expired $S" "$swp/log" && grep -q "ai:needs-human" "$s
 gh() { echo "$*" >> "$swp/log"; case "$*" in *check-runs*) echo '{"app":{"slug":"github-actions"},"status":"completed","conclusion":"success","details_url":"https://github.com/R/actions/runs/555/job/1"}';; esac; return 0; }
 : > "$swp/log"; rerun_pending_run R 9079 $S 1 "$RECENT"
 ! grep -qE "pr comment|labels" "$swp/log" && ok "pending re-run: a green PR gets no comment and no label" || bad "pending green: $(cat "$swp/log")"
+# every tick leaves a line per pending marker, also on the silent paths (mm#9278: no trace why the re-run did not start)
+out="$(rerun_pending_run R 9079 $S 1 "$RECENT" 2>&1)"
+{ grep -q "pending re-run of ${S:0:7}: ci_ended=1" <<<"$out" && grep -q "nothing failed any more" <<<"$out"; } && ok "pending re-run: the settled path leaves a log line" || bad "settled log: $out"
+out="$(rerun_pending_run R 9079 $S 0 "$RECENT" 2>&1)"
+{ grep -q "ci_ended=0" <<<"$out" && grep -q "CI still running, waits" <<<"$out"; } && ok "pending re-run: waiting for the CI leaves a log line" || bad "waiting log: $out"
 # a green PR beyond the 2 h limit is left alone too
 : > "$swp/log"; rerun_pending_run R 9079 $S 1 "$(date -u -d '-3 hours' +%Y-%m-%dT%H:%M:%SZ)"
 ! grep -qE "pr comment|labels" "$swp/log" && ok "pending re-run: a green PR after 2 h gets no expiry comment" || bad "pending green late: $(cat "$swp/log")"

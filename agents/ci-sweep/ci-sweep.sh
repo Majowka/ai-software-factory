@@ -199,12 +199,14 @@ rerun_pending_run() {
   # CI that ended: the limit is measured to the end of the CI (a sweep tick a little later must not turn a re-run in time into "did not end"); CI still running: to now
   end_ts="$(date +%s)"; [ "$done_" = 1 ] && [ -n "$done_at" ] && end_ts="$(date -d "$done_at" +%s)"
   age=$(( end_ts - $(date -d "$pending_at" +%s) ))
+  # every tick leaves one line per pending marker (mm#9278/#9352, 2026-12-22: the re-run did not start and the log said nothing): the next reading is unambiguous
+  log "$repo#$n: pending re-run of ${sha:0:7}: ci_ended=${done_} age=$((age / 60))min refresh=${refresh}"
   # CI ended and nothing failed any more (re-run by hand and green): settled, no comment, no label, whatever the age
   if [ "$done_" = 1 ]; then
-    cr="$(gh_to api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null)" || return 0
+    cr="$(gh_to api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null)" || { log "$repo#$n: pending re-run of ${sha:0:7}: cannot read the check runs, next tick" >&2; return 0; }
     # an allowlisted cancelled check (ci-cancel-ok) is not a failure: only that left = settled, like green
     cok="$(cancel_ok_regex "$repo")"
-    jq -e --arg ok "$cok" 'select((.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled", "action_required")) and ((.conclusion == "cancelled" and $ok != "" and (.name // "" | test($ok))) | not))' <<<"$cr" >/dev/null 2>&1 || return 0
+    jq -e --arg ok "$cok" 'select((.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled", "action_required")) and ((.conclusion == "cancelled" and $ok != "" and (.name // "" | test($ok))) | not))' <<<"$cr" >/dev/null 2>&1 || { log "$repo#$n: pending re-run of ${sha:0:7}: nothing failed any more (settled, no comment)"; return 0; }
   fi
   if [ "$age" -ge $(( max * 60 )) ]; then
     kind=ci-rerun-expired
@@ -221,6 +223,7 @@ rerun_pending_run() {
     ids="$(printf '%s\n' "$cr" \
       | jq -r --arg ok "$cok" 'select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled")) and ((.conclusion == "cancelled" and $ok != "" and (.name // "" | test($ok))) | not)) | .details_url' 2>/dev/null \
       | grep -oE '/actions/runs/[0-9]+' | cut -d/ -f4 | sort -u)"
+    [ -n "$ids" ] || log "$repo#$n: pending re-run of ${sha:0:7}: no failed GitHub Actions run to re-run"
     for id in $ids; do
       if [ "$DRY_RUN" = true ]; then ok=1; continue; fi
       # a run that already has a second attempt was re-run by the factory (partial re-run before the wait ended): one re-run per case
@@ -241,6 +244,7 @@ rerun_pending_run() {
     kind=ci-rerun-failed
     body=":x: **No changes, reason: the failed jobs could not be started again (no Actions access or no GitHub Actions job)** after the CI of \`${sha:0:7}\` ended, so this pull request needs a person."
   else
+    log "$repo#$n: pending re-run of ${sha:0:7}: CI still running, waits"
     return 0
   fi
   log "$repo#$n: ${kind} for ${sha:0:7}: a person is asked"
