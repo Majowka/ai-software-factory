@@ -138,6 +138,23 @@ resume_runs() {
       [ "$code" = 404 ] && [ "$gave" = 0 ] && echo "$new" >> ${RS_DIR}/resumed.txt
       continue
     fi
+    # An automatic review (mode observe) is not in runs.jsonl, so a newer run of the same PR cannot supersede its resume there: the pull request
+    # must still be open at the head named in the run (...-<head 12>[-resume<n>]) when the resume is created, else a newer review would be cancelled
+    # by an old one (the dispatcher keeps the newest). State unknown: not now, maybe later.
+    if jq -e '(.spec.params // []) | any(.name == "mode" and .value == "observe")' ${RS_DIR}/orig.json >/dev/null 2>&1; then
+      orepo="$(jq -r '[.spec.params[]? | select(.name == "repo-full-name") | .value] | first // ""' ${RS_DIR}/orig.json)"
+      onum="$(jq -r '[.spec.params[]? | select(.name == "pr-number") | .value] | first // ""' ${RS_DIR}/orig.json)"
+      ohead="${run%%-resume[0-9]*}"; ohead="${ohead##*-}"
+      gcode="$(gapi_get "repos/${orepo}/pulls/${onum}" "" ${RS_DIR}/opr.json ${RS_DIR}/opr.hdr)"
+      if [ "$gcode" != 200 ]; then
+        echo "$(date -u +%FT%TZ) not resuming ${run} now: the pull request ${orepo}#${onum} could not be read (HTTP ${gcode})"
+        [ -z "$took" ] || task_resume_give "$task" "$new"; continue
+      fi
+      if [ "$(jq -r '.state' ${RS_DIR}/opr.json)" != open ] || [ "$(jq -r '.head.sha[0:12]' ${RS_DIR}/opr.json)" != "$ohead" ]; then
+        echo "$(date -u +%FT%TZ) not resuming ${run}: ${orepo}#${onum} is closed or no longer at the reviewed commit ${ohead}"
+        [ -z "$took" ] || task_resume_give "$task" "$new"; echo "$new" >> ${RS_DIR}/resumed.txt; continue
+      fi
+    fi
     # A limit resume waits for an engine that can take it: while every engine (OpenCode Go, Claude Max, claude-api, agy) is used up, its
     # not-before is the nearest `until` of their llm-block Leases, so it is not started (and not failed at once) before then
     if [ "$class" = quota ] || [ "$class" = rate-limit ]; then
