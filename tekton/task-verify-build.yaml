@@ -197,6 +197,11 @@ spec:
 
         OUT=/workspace/out
         LOG=/workspace/verify.log
+        # Time of each stage of this step for the run log (field vt of task-record-run, seconds): su setup, rs start of the self-review, b one build attempt, rw wait for the self-review, rg regression check,
+        # fr/fv/fb fix agent (regression test / self-review remarks / red build); a label repeats once per occurrence:
+        # the run log held only the gates of the LAST build, so 24 minutes between the review and the fix of mm#9081 (2026-12-22) could not be placed
+        VT_FILE="$OUT/verify-timing.tsv"; : > "$VT_FILE"; T_VERIFY0=$SECONDS
+        vt() { printf '%s\t%s\n' "$1" "$(( SECONDS - $2 ))" >> "$VT_FILE" 2>/dev/null || true; }
         MAX_FIX_ATTEMPTS="${MAX_FIX_ATTEMPTS:-3}"
         SELF_REVIEW_ROUNDS="${SELF_REVIEW_ROUNDS:-1}"
         # No new phase (fix attempt, review round) starts after BUDGET_MINUTES; every agent call stops at AGENT_DEADLINE,
@@ -494,7 +499,7 @@ spec:
           run_note activity "self-review, round ${round}"
           REVIEW_PROMPT="You are a senior reviewer. Another engineer made the change below in this repository (the working tree at ${review_tree} has it applied; the diff against the last commit is in ${diff_file}). The build and tests of the repository (${cmd}) run in parallel with your review and their result is not known yet: do not run them, and do not raise anything that a build or a test would show by itself (a failing test, a syntax error); review the code.
 
-        $([ -s "$(git rev-parse --git-dir)/MERGE_HEAD" ] && printf '%s ' "The change is a merge of the base branch into the pull request branch (the second parent of HEAD in ${review_tree} is the base tip); the pipeline made that merge and owns the git state. Judge the merge result: conflict resolutions, and that the base branch's own changes are all still in the tree (a file the base changed that is back in its older state is a blocker). Never raise the way the merge was made.")The diff in ${diff_file} holds only the changes of this pull request (not the base branch). Read all of it, in as many Read calls with offset and limit as it needs, before you write a verdict: the first line is VERDICT: ok only when you have read the whole diff. If you could not (it is too long for your budget), write exactly 'VERDICT: unsure' and one line saying which part you did not read; that is not a remark.
+        $([ -s "$(git rev-parse --git-dir)/MERGE_HEAD" ] && printf '%s ' "The change is a merge of the base branch into the pull request branch (the second parent of HEAD in ${review_tree} is the base tip); the pipeline made that merge and owns the git state. Judge the merge result: conflict resolutions, and that the base branch's own changes are all still in the tree (a file the base changed that is back in its older state is a blocker). Never raise the way the merge was made.")Judge the change against the base as it is in ${review_tree} (the merge base or the base tip that the pipeline merged), never against origin/develop or another remote branch: the base branch moves while the run is going, and a release or a commit that landed there after this run started is not missing from this pull request (a file that the diff does not touch is not a finding). The diff in ${diff_file} holds only the changes of this pull request (not the base branch). Read all of it, in as many Read calls with offset and limit as it needs, before you write a verdict: the first line is VERDICT: ok only when you have read the whole diff. If you could not (it is too long for your budget), write exactly 'VERDICT: unsure' and one line saying which part you did not read; that is not a remark.
 
         ${stubs_note}Decide whether this change can be merged as it is. A good change gets VERDICT: ok; do not look for something to say. Read the diff with the Read tool (not cat in bash), then open the changed code, its callers and its tests; do not run any tests. You have $((review_minutes - 1)) minutes and at most ${review_calls} tool calls: write a first version of /workspace/out/self-review.md after your first few reads, then refine it; read whole functions in one go instead of many small slices. Check, in this order:
         1. Root cause: does the change fix the cause of the problem described in the task, or only hide a symptom (a retry, a broad try/except, a guard in the wrong layer, an early return)? Follow the failing path through the real code, including other processes or workers that run the same code.
@@ -672,6 +677,7 @@ spec:
         oom_gate=""
         oom_note=""
 
+        vt su "$T_VERIFY0"
         deadline=$(( $(date +%s) + BUDGET_MINUTES * 60 ))
         regression_fixes=0
         regression_ok=true
@@ -684,7 +690,7 @@ spec:
           # The self-review of this tree runs while it is built (rounds as before: at most SELF_REVIEW_FIX_ROUNDS + 1 reviews)
           if [ "$review_round" -le "$SELF_REVIEW_FIX_ROUNDS" ] && [ "$SELF_REVIEW_ROUNDS" -gt 0 ] && [ "$(date +%s)" -lt "$deadline" ]; then
             review_round=$((review_round + 1))
-            self_review_start "$review_round"
+            T_X=$SECONDS; self_review_start "$review_round"; vt rs "$T_X"
           fi
           echo "=== Verify: ${cmd} (fix attempts used: ${attempt}/${MAX_FIX_ATTEMPTS}) ==="
           run_note activity "build and tests$([ "$attempt" -gt 0 ] && echo " after fix attempt ${attempt} of ${MAX_FIX_ATTEMPTS}")$([ "$review_fixes" -gt 0 ] && echo " after the self-review fix")"
@@ -700,6 +706,7 @@ spec:
             env -u OPENCODE_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_IDENTITY_TOKEN_FILE -u ANTHROPIC_ORGANIZATION_ID -u ANTHROPIC_SERVICE_ACCOUNT_ID -u ANTHROPIC_FEDERATION_RULE_ID -u ANTHROPIC_WORKSPACE_ID -u AGY_AUTH -- "${fc_env[@]}" timeout "$(cap_s "$(build_secs)")" bash -c "$cmd" > "$LOG" 2>&1 || build_rc=$?
           fi
           proc_sweep "after the build"
+          vt b "$build_start"
           if [ "$build_rc" -eq 0 ]; then
             # Section headers and their timings (the verify scripts print them), then the end of the log
             grep -E '^=== ' "$LOG" || true
@@ -720,7 +727,7 @@ spec:
             fi
             if [ "$regression_needed" = true ]; then
               regression_ok=true
-              rrc=0; regression_check || rrc=$?
+              T_X=$SECONDS; rrc=0; regression_check || rrc=$?; vt rg "$T_X"
               proc_sweep "after the regression check"
               if [ "$rrc" -ne 0 ]; then
                 regression_ok=false
@@ -736,7 +743,9 @@ spec:
 
         The task:
         $(task_context)"
+                  T_X=$SECONDS
                   bash /config/agent-run.sh fix 20m /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 124) ;; 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; *) echo "The agent exited with $arc (not a time limit): failing the step, never reporting it as a success"; exit 1 ;; esac; echo "Continuing"; }
+                  vt fr "$T_X"
                   unwind  # commits the fix agent made itself and a merge it undid (agent-commits.sh)
                   rm -f .agent-summary.md .agent-pr.txt
                   take_regression_file; take_desc_file
@@ -758,7 +767,7 @@ spec:
             # SELF_REVIEW_FIX_ROUNDS (repository, at most that): how often its remarks go back to the agent. Remarks left after
             # the last fix round: no auto-merge.
             if [ -n "$review_pid" ]; then
-              self_review_finish; verdict=$?
+              T_X=$SECONDS; self_review_finish; verdict=$?; vt rw "$T_X"
               if [ "$verdict" -ne 3 ]; then review_done=1; fi
               if { [ "$verdict" -eq 1 ] || [ "$verdict" -eq 2 ]; } && [ "$review_fixes" -lt "$SELF_REVIEW_FIX_ROUNDS" ] && [ "$(date +%s)" -lt "$deadline" ] && [ ! -s "$OUT/agent-denied" ]; then
                 review_fixes=$((review_fixes + 1))
@@ -775,7 +784,9 @@ spec:
 
         The task:
         $(task_context)"
+                T_X=$SECONDS
                 bash /config/agent-run.sh fix "${VERIFY_REVIEW_FIX_MINUTES:-10}m" /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 124) ;; 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; *) echo "The agent exited with $arc (not a time limit): failing the step, never reporting it as a success"; exit 1 ;; esac; echo "Continuing"; }
+                vt fv "$T_X"
                 unwind  # commits the fix agent made itself and a merge it undid (agent-commits.sh)
                 take_review_reply
                 rm -f .agent-summary.md .agent-pr.txt
@@ -890,7 +901,7 @@ spec:
           # instead of two rounds). Without remarks the review of this tree does not count; the fixed tree is reviewed again.
           review_note=""
           if [ -n "$review_pid" ]; then
-            self_review_finish; rv=$?
+            T_X=$SECONDS; self_review_finish; rv=$?; vt rw "$T_X"
             if { [ "$rv" -eq 1 ] || [ "$rv" -eq 2 ]; } && [ "$review_fixes" -lt "$SELF_REVIEW_FIX_ROUNDS" ]; then
               review_fixes=$((review_fixes + 1))
               echo "$review_fixes" > "$OUT/self-review-fixes"
@@ -919,7 +930,9 @@ spec:
         Last lines of the output:
         $(tail -n 150 "$LOG")${oom_note}${review_note}"
           git add -A -- . ':(exclude)**/target/**'; fix_base="$(git write-tree)"
+          T_X=$SECONDS
           bash /config/agent-run.sh fix "${VERIFY_BUILD_FIX_MINUTES:-10}m" /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 124) ;; 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; *) echo "The agent exited with $arc (not a time limit): failing the step, never reporting it as a success"; exit 1 ;; esac; echo "Continuing"; }
+          vt fb "$T_X"
           unwind  # commits the fix agent made itself and a merge it undid (agent-commits.sh)
           take_review_reply
           rm -f .agent-summary.md .agent-pr.txt

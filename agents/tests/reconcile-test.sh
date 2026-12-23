@@ -106,7 +106,7 @@ gapi_get() { # PATH ETAG OUT HEADERS
 }
 gh_token() { token=x; }
 
-reconcile_tick
+reconcile_tick > "$w/tick.out" 2>&1; cat "$w/tick.out"
 grep -q "^DELETE .*/pipelineruns/issue-agent-run-a .*resourceVersion.*rv-issue-agent-run-a" "$w/k8s.log" \
   && ok "a waiting run of a closed issue is deleted, only if unchanged (resourceVersion)" || bad "waiting run not deleted with a precondition"
 grep -q "^DELETE .*/pipelineruns/issue-agent-run-i-resume1 " "$w/k8s.log" && ok "a resume created after the close counts from its original request" \
@@ -117,6 +117,8 @@ grep -q "pr-comment-agent-run-c" "$w/k8s.log" && bad "run of an open PR touched"
 grep -q "^DELETE .*/pipelineruns/issue-agent-run-j " "$w/k8s.log" && ok "a run requested in the same second as the close counts as before it" \
   || bad "same-second run not deleted"
 grep -q "^DELETE .*/pipelineruns/issue-agent-run-pk " "$w/k8s.log" && ok "no-auto-dispatch added after the run was created: the waiting webhook run is deleted" || bad "parked issue's waiting run not deleted"
+grep -q '^factory-skip {"reason":"no-auto-dispatch","how":"deleted-waiting-run","key":"o/r#60","run":"issue-agent-run-pk"}$' "$w/tick.out" && ok "the deletion leaves a countable factory-skip line" || bad "no factory-skip trace: $(grep factory-skip "$w/tick.out")"
+grep -q '^factory-skip .*issue-agent-run-xl' "$w/tick.out" && bad "a run created again is counted as skipped" || ok "a run created again leaves no factory-skip line"
 grep -q "issue-agent-run-pp2\|issue-agent-run-pa \|issue-agent-run-ok" "$w/k8s.log" && bad "a person's, active or unlabelled run touched" || ok "a person's run, an active run and an unlabelled issue's run are untouched"
 grep -q "^DELETE .*/pipelineruns/issue-agent-run-xl " "$w/k8s.log" && grep -q "^POST .*pipelineruns" "$w/k8s.log" && ok "a label lifted during the delete: the run is created again" || bad "run not recreated: $(cat "$w/k8s.log" | grep -- -xl)"
 grep -q "issue-agent-run-xf" "$w/k8s.log" && bad "run holding a folded @ai request deleted" || ok "a webhook run that holds a folded @ai request is kept"
@@ -232,6 +234,14 @@ mkdir -p "$w/d/tmp"
   run pr-comment-agent-run-x o/r#21 "$T1" true "" ""      # PR of task o/r#20 (task-of) -> waits behind v
   run pr-comment-agent-run-y o/r#22 "$(now_iso -30)" true "" ""  # new PR run, task not known yet -> waits
   run pr-comment-agent-run-z o/r#23 "$T1" true "" ""      # PR run whose task stays unknown for long -> its own task, starts
+  run issue-agent-run-wh o/r#30 "$T1" true "" "" | jq -c '.spec.params += [{name: "started-by", value: "webhook"}]'   # webhook run + a person's @ai run of the same issue -> the webhook run is folded into the comment run
+  run issue-comment-agent-run-pc o/r#30 "$T2" true "" "" | jq -c '.spec.params += [{name: "comment-body", value: "@ai go with the second option"}]'
+  run issue-agent-run-pe o/r#31 "$T1" true "" "" | jq -c '.spec.params += [{name: "started-by", value: "person"}]'   # a person's ai:queued run + a comment run -> not folded (older starts, the other waits)
+  run issue-comment-agent-run-pf o/r#31 "$T2" true "" "" | jq -c '.spec.params += [{name: "comment-body", value: "@ai more"}]'
+  run issue-agent-run-bw o/r#32 "$T1" true "" "" | jq -c '.spec.params += [{name: "started-by", value: "webhook"}]'   # webhook run older + bare @ai implement -> the comment is folded into the webhook run only, the webhook run stays
+  run issue-comment-agent-run-bc o/r#32 "$T2" true "" "" | jq -c '.spec.params += [{name: "comment-body", value: "@ai implement"}]'
+  run issue-comment-agent-run-bd o/r#33 "$T1" true "" "" | jq -c '.spec.params += [{name: "comment-body", value: "@ai implement"}]'   # bare @ai implement OLDER than the webhook run -> both orders keep one run
+  run issue-agent-run-bx o/r#33 "$T2" true "" "" | jq -c '.spec.params += [{name: "started-by", value: "webhook"}]'
   run issue-agent-run-act o/r#25 "$T1" false "" ""        # active, started before task Leases -> takes its Lease
   run issue-comment-agent-run-aw o/r#25 "$T2" true "" ""  # waits behind it
   run issue-agent-run-qq o/r#120 "$T1" false "$T3" true | jq -c '.metadata.labels["ai-factory/resume-quota"] = "3"'   # usage limit, task used its 2 resumes -> resumed anyway
@@ -397,6 +407,12 @@ started issue-agent-run-v && ! started issue-comment-agent-run-w && [ "$(holder 
   && ok "lease: of two waiting runs of one task only the older starts, holding the task Lease" || bad "two runs of one task: $(holder o/r#20)"
 grep -q "folded issue-comment-agent-run-dup into issue-agent-run-v " "$w/d/out.log" && ! started issue-comment-agent-run-dup && ! grep -q "folded issue-comment-agent-run-w " "$w/d/out.log" \
   && ok "dedup: a bare @ai implement is folded into the issue's first run, other comments only wait" || bad "dedup: $(grep -E 'folded|run-dup' "$w/d/out.log")"
+grep -q "folded issue-agent-run-wh into issue-comment-agent-run-pc " "$w/d/out.log" && ! started issue-agent-run-wh && started issue-comment-agent-run-pc \
+  && ok "dedup: a waiting webhook issue run is folded into a person's @ai comment run of the same issue" || bad "reverse fold: $(grep -E 'folded|run-wh|run-pc' "$w/d/out.log")"
+grep -q "folded issue-comment-agent-run-bc into issue-agent-run-bw " "$w/d/out.log" && started issue-agent-run-bw && ! grep -q "folded issue-agent-run-bw" "$w/d/out.log" \
+  && grep -q "folded issue-comment-agent-run-bd into issue-agent-run-bx " "$w/d/out.log" && ! grep -q "folded issue-agent-run-bx" "$w/d/out.log" \
+  && ok "dedup: webhook run + bare @ai implement, in either order, keep exactly one run (the old fold)" || bad "both folds: $(grep -E 'folded|run-b' "$w/d/out.log")"
+grep -q "folded issue-agent-run-pe\|folded issue-comment-agent-run-pf" "$w/d/out.log" && bad "person-started run folded" || ok "dedup: a person-started issue run is not folded"
 started pr-comment-agent-run-x && bad "PR run of a held task started" || ok "lease: a PR run waits behind a run of its issue's task"
 started pr-comment-agent-run-y && bad "PR run without a task started" || ok "lease: a new PR run waits for its task to be known"
 # ... and it is not "held behind a run of the same task": the log says it waits for the task of its pull request, and the
@@ -792,6 +808,9 @@ done <<EOF2
 {active: true};ai:working|;an active run -> working
 {active: true, slot_wait: true};ai:queued|czeka na slot silnika;an active run waiting in its pod for an engine slot -> queued
 {active: true, slot_wait: false};ai:working|;an active run with a slot -> working
+{active: true, review_only: true, issue: {state: "open", is_pr: false, labels: ["no-auto-dispatch"]}};;only a review of the closing PR runs on a no-auto-dispatch issue -> no working (mm#9096)
+{active: true, review_only: false, issue: {state: "open", is_pr: false, labels: ["no-auto-dispatch"]}};ai:working|;a person started issue run on a no-auto-dispatch issue -> working
+{active: true, review_only: true, issue: {state: "open", is_pr: false, labels: ["bug"]}};ai:working|;a review of the closing PR on an ordinary issue -> working
 {active: true, slot_wait: true, human: {label: "ai:backlog"}};ai:backlog|;a stop wins over a slot wait
 {pending: true};ai:queued|w kolejce;a waiting run -> queued (dispatcher has no slot)
 {pending: true, quota_until: ($now + 3600)};ai:queued|czeka na limit do $(date -u -d "@$((now + 3600))" +%FT%TZ);a run waiting for the engine's limit -> queued with the reset
@@ -836,7 +855,34 @@ done <<EOF2
 {pr: {state: "open", mergeable_state: "blocked"}, review: "approved"};ai:review|;approved but blocked -> review
 {pr: {state: "open", mergeable_state: "clean"}, review: ""};ai:review|;no verdict on the head -> review
 {pr: {state: "open"}, review: "unknown"};;reviews not readable -> no write
+{outcome: {status: "succeeded", ci_rerun: true, done: "$(date -u -d "@$((now - 300))" +%FT%TZ)"}, sweep_terminal: "failed", pr: {state: "open", merged: false, auto_merge: false}};ai:needs-human|CI: ponowne uruchomienie nie powiodło się;the sweep gave up (re-run refused) -> stays needs-human, not working
+{outcome: {status: "succeeded"}, sweep_terminal: "expired", pr: {state: "open", merged: false, auto_merge: false}};ai:needs-human|CI nie zakończyło się w 2 h;the sweep expired the pending re-run -> needs-human, not review
+{outcome: {status: "succeeded"}, sweep_terminal: "unknown", pr: {state: "open", merged: false, auto_merge: false}};;the sweep marker could not be read -> no opinion, the label stays
+{outcome: {status: "succeeded"}, sweep_terminal: "expired", pr: {state: "closed", merged: false, auto_merge: false}};ai:needs-human|PR zamknięty;a closed PR keeps its own rule
+{outcome: {status: "succeeded", needs_human: "auto-merge nie jest włączony dla repo"}, sweep_terminal: "failed", pr: {state: "open", merged: false, auto_merge: false}};ai:needs-human|CI: ponowne uruchomienie nie powiodło się;a terminal sweep marker wins over the manual-merge shortcut
 EOF2
+
+# mirror_sweep_terminal: the sweep's ci-rerun-failed / ci-rerun-expired marker of the head commit (bot comments only)
+tm() { # COMMENTS_JSON CODE: the answer for head "abc1234"
+  ( rm -rf "$w/tm"; mkdir -p "$w/tm"; MCACHE="$w/tm"; STATE="$w/tm"
+    gapi_get() { printf '%s' "$tm_body" > "$3"; : > "$4"; echo "$tm_code"; }; backoff() { :; }
+    tm_body="$1" tm_code="${2:-200}"; mirror_sweep_terminal o/r 9 abc1234 )
+}
+c() { jq -cn --arg t "$1" --arg b "$2" '{user: {type: $t}, body: $b}'; }
+[ "$(tm "[$(c Bot '<!-- factory:ci-rerun-failed abc1234 -->
+x')]")" = failed ] && [ "$(tm "[$(c Bot '<!-- factory:ci-rerun-expired abc1234 -->')]")" = expired ] \
+  && ok "mirror_sweep_terminal: failed / expired marker of the head" || bad "mirror_sweep_terminal markers"
+[ -z "$(tm "[$(c Bot '<!-- factory:ci-rerun-failed old9999 -->')]")" ] && [ -z "$(tm "[$(c User '<!-- factory:ci-rerun-failed abc1234 -->')]")" ] && [ -z "$(tm '[]')" ] \
+  && ok "mirror_sweep_terminal: another head or a person's comment is no marker" || bad "mirror_sweep_terminal other"
+# a marker on page 2 (comment 101 or later) is found; an unreadable page 2 is unknown, not "no marker"
+tm2() { # PAGE2_CODE: page 1 has 100 bot comments, page 2 holds the marker
+  ( rm -rf "$w/tm"; mkdir -p "$w/tm"; MCACHE="$w/tm"; STATE="$w/tm"
+    gapi_get() { case "$1" in *page=1) jq -cn '[range(100) | {user: {type: "Bot"}, body: "x"}]' > "$3";; *) printf '%s' "[$(c Bot '<!-- factory:ci-rerun-expired abc1234 -->')]" > "$3";; esac; : > "$4"
+      case "$1" in *page=2) echo "$tm2_code";; *) echo 200;; esac; }; backoff() { :; }
+    tm2_code="$1"; mirror_sweep_terminal o/r 9 abc1234 )
+}
+[ "$(tm2 200)" = expired ] && [ "$(tm2 500)" = unknown ] && ok "mirror_sweep_terminal: reads page 2, unreadable page is unknown" || bad "mirror_sweep_terminal pagination"
+[ "$(tm '{}' 403)" = unknown ] && [ "$(tm '{}' 404)" = unknown ] && ok "mirror_sweep_terminal: unreadable is unknown" || bad "mirror_sweep_terminal errors"
 
 # mirror_review: the latest verdict of each reviewer, only on the head commit
 rv() { # REVIEWS_JSON CODE: the verdict on head "new"
@@ -1192,6 +1238,15 @@ printf '%s\n' '{"key":"o/r#97","outcome":"","mirror":"","intent":"","human":"","
 mt="$(mirror_tasks "$w/ml.jsonl" "$w/mr.jsonl" "$w/slots.txt")"
 [ "$(jq -r 'select(.task == "o/r#97") | .slot_wait' <<<"$mt")" = true ] && [ "$(jq -r 'select(.task == "o/r#98") | .slot_wait' <<<"$mt")" = false ] \
   && ok "mirror: slot_wait only when every released run of the task waits for a slot" || bad "mirror_tasks slot_wait: $mt"
+# mirror_tasks review_only: only runs of pr-review-agent (a review of the PR that closes the issue, mapped to the issue task) are active
+printf '%s\n' '{"key":"o/r#201","outcome":"","mirror":"","intent":"","human":"","accepted":""}' '{"key":"o/r#202","outcome":"","mirror":"","intent":"","human":"","accepted":""}' > "$w/ml.jsonl"
+{ jq -cn '{name: "pr-review-agent-ro1", key: "o/r#301", pipe: "pr-review-agent", pending: false, done: null}'
+  jq -cn '{name: "pr-review-agent-ro2", key: "o/r#302", pipe: "pr-review-agent", pending: false, done: null}'
+  jq -cn '{name: "issue-agent-ro2", key: "o/r#202", pipe: "issue-agent", pending: false, done: null}'; } > "$w/mr.jsonl"
+printf 'o/r#301 o/r#201\no/r#302 o/r#202\n' > "$TASK_OF_FILE"
+mt="$(mirror_tasks "$w/ml.jsonl" "$w/mr.jsonl")"
+[ "$(jq -r 'select(.task == "o/r#201") | .review_only' <<<"$mt")" = true ] && [ "$(jq -r 'select(.task == "o/r#202") | .review_only' <<<"$mt")" = false ] \
+  && ok "mirror: review_only only when every active run of the task is a PR review" || bad "mirror_tasks review_only: $mt"
 (
   kapi() { case "$2" in *leases*) jq -cn --arg t "$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)" --arg o "1970-01-01T00:00:00.000000Z" \
       '{items: [{spec: {holderIdentity: "pod-a-123", renewTime: $t, leaseDurationSeconds: 90}}, {spec: {holderIdentity: "pod-b-9", renewTime: $o, leaseDurationSeconds: 90}}]}' > "$3" ;;
@@ -1224,7 +1279,7 @@ mt="$(mirror_tasks "$w/ml.jsonl" "$w/mr.jsonl")"
   kapi() { case "$2" in *task-lease*) jq -n '{items: [{metadata: {annotations: {"ai-factory/task": "o/r#1", "ai-factory/mirror": "ai:review"}}}]}' > "$3" ;;
     *) echo '{"items":[]}' > "$3" ;; esac; echo 200; }
   gh_token() { token=x; }; gapi_get() { echo 404; }; mirror_prefetch() { :; }; mirror_stale_prs() { :; }; mirror_sweep_closed() { :; }; mirror_sweep_idle() { :; }; mirror_digest() { :; }
-  mirror_review() { echo none; }; mirror_ci_red() { echo green; }; mirror_gate() { return 1; }
+  mirror_review() { echo none; }; mirror_sweep_terminal() { :; }; mirror_ci_red() { echo green; }; mirror_gate() { return 1; }
   declare -A rmi=(
     [issues/1]='{"node_id":"I1","state":"open","state_reason":null,"merged":false,"auto_merge":false,"labels":["ai:review"],"is_pr":false}'
     [pulls/9]='{"node_id":"P9","state":"closed","state_reason":null,"merged":true,"auto_merge":false,"labels":[],"is_pr":true}'
@@ -1496,6 +1551,7 @@ pj='{"state":"open","mergeable_state":"dirty","head_sha":"abcdef0123456789","hea
 ub=422; gapi_req() { echo "req $1 $2 $3" >> "$w/c.log"; echo "$ub"; }
 tl_write() { echo "tl $*" >> "$w/c.log"; return 0; }
 input_template_run() { echo "tt $1 $2 $3" >> "$w/c.log"; }
+gapi_get() { jq -cn '{object: {sha: "base1"}}' > "$3"; : > "$4"; echo 200; }   # the base tip of the conflict tests: base1
 BUDGET_FILE="$w/c-budget.log"; : > "$BUDGET_FILE"; rm -f "$BACKOFF_FILE"
 : > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$pj" "" observe 2>/dev/null)"
 [ -z "$r" ] && [ ! -s "$w/c.log" ] && ok "conflict observe: nothing written" || bad "conflict observe: $(cat "$w/c.log")"
@@ -1509,9 +1565,9 @@ ub=422; : > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$pj" "" enforce 2>/dev
 grep -q '^tt pr-comment pr-comment-agent-conflict-o-r-8-abcdef01 ' "$w/c.log" && grep -q '"comment-body":"@ai fix: this pull request conflicts with main' "$w/c.log" \
   && grep -q '"branch":"issue-7-x"' "$w/c.log" && grep -q 'abcdef0123456789 1 run' "$w/c.log" && [ -z "$r" ] \
   && ok "conflict: a real conflict starts one conflict run of the task" || bad "conflict run: $(cat "$w/c.log")"
-: > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$pj" "abcdef0123456789 1 run" enforce 2>/dev/null)"
+: > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$pj" "abcdef0123456789 1 run base1" enforce 2>/dev/null)"
 [ ! -s "$w/c.log" ] && [ -z "$r" ] && ok "conflict: a head is handled once" || bad "conflict same head: $(cat "$w/c.log")"
-: > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$(jq -c '.head_sha = "1234567890abcdef"' <<<"$pj")" "abcdef0123456789 1 run" enforce 2>/dev/null)"
+: > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$(jq -c '.head_sha = "1234567890abcdef"' <<<"$pj")" "abcdef0123456789 1 run base1" enforce 2>/dev/null)"
 [ "$r" = human ] && ! grep -q '^tt ' "$w/c.log" && grep -q '1234567890abcdef 1 human' "$w/c.log" \
   && ok "conflict: the next conflict goes to a person, no second run" || bad "conflict second: $r $(cat "$w/c.log")"
 r="$(conflict_handle O/R#7 O/R#8 "$(jq -c '.head_sha = "1234567890abcdef"' <<<"$pj")" "1234567890abcdef 1 human" enforce 2>/dev/null)"
@@ -1530,8 +1586,29 @@ r="$(conflict_handle O/R#7 O/R#8 "$pj" "" enforce 2>/dev/null)"
 [ -z "$r" ] && grep -q '^tt pr-comment ' "$w/c.log" && grep -q 'abcdef0123456789 1 run' "$w/c.log" && ! grep -q ' human' "$w/c.log" \
   && ok "conflict: a 403 without rate limit starts the conflict run, not a person" || bad "conflict 403: $r $(cat "$w/c.log")"
 # the run failed / the next head conflicts again: only then a person
-: > "$w/c.log"; ub=403; r="$(conflict_handle O/R#7 O/R#8 "$(jq -c '.head_sha = "1234567890abcdef"' <<<"$pj")" "abcdef0123456789 1 run" enforce 2>/dev/null)"
+: > "$w/c.log"; ub=403; r="$(conflict_handle O/R#7 O/R#8 "$(jq -c '.head_sha = "1234567890abcdef"' <<<"$pj")" "abcdef0123456789 1 run base1" enforce 2>/dev/null)"
 [ "$r" = human ] && ! grep -q '^tt ' "$w/c.log" && ok "conflict: after a 403 and a failed run the task goes to a person" || bad "conflict 403 second: $r $(cat "$w/c.log")"
+# an annotation without a base (older, or the tip could not be read at the run) counts as a base the run did not see
+: > "$w/c.log"; ub=403; r="$(conflict_handle O/R#7 O/R#8 "$(jq -c '.head_sha = "1234567890abcdef"' <<<"$pj")" "abcdef0123456789 1 human" enforce 2>/dev/null)"
+[ -z "$r" ] && grep -q '^tt pr-comment ' "$w/c.log" && grep -q '1234567890abcdef 2 run base1' "$w/c.log" \
+  && ok "conflict: an annotation without a base allows the next run (up to the cap)" || bad "conflict no base: $r $(cat "$w/c.log")"
+# a conflict run that worked, then the base moved on and the new head conflicts again: another run (up to CONFLICT_RUNS_HARD), only for a base commit
+# the last run did not see; the same base, an annotation without a base, the third run's successor and CONFLICT_RUNS_HARD=1 still go to a person
+GB=base2; gapi_get() { jq -cn --arg s "$GB" '{object: {sha: $s}}' > "$3"; : > "$4"; echo 200; }
+nh="$(jq -c '.head_sha = "1234567890abcdef"' <<<"$pj")"; ub=403
+: > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$nh" "abcdef0123456789 1 run base1" enforce 2>/dev/null)"
+[ -z "$r" ] && grep -q '^tt pr-comment ' "$w/c.log" && grep -q '1234567890abcdef 2 run base2' "$w/c.log" \
+  && ok "conflict: a new base commit after a conflict run gives the second run, with the base kept in the annotation" || bad "conflict rerun: $r $(cat "$w/c.log")"
+: > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$nh" "abcdef0123456789 1 run base2" enforce 2>/dev/null)"
+[ "$r" = human ] && ! grep -q '^tt ' "$w/c.log" && ok "conflict: the same base commit again goes to a person" || bad "conflict same base: $r $(cat "$w/c.log")"
+gapi_get() { : > "$3"; : > "$4"; echo 502; }
+: > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$nh" "abcdef0123456789 1 run base1" enforce 2>/dev/null)"
+[ -z "$r" ] && ! grep -q '^tt \| human' "$w/c.log" && ok "conflict: an unreadable base tip gives no verdict (no run, no person), the next tick tries again" || bad "conflict base GET fails: $r $(cat "$w/c.log")"
+GB=base2; gapi_get() { jq -cn --arg s "$GB" '{object: {sha: $s}}' > "$3"; : > "$4"; echo 200; }
+: > "$w/c.log"; r="$(conflict_handle O/R#7 O/R#8 "$nh" "abcdef0123456789 3 run base1" enforce 2>/dev/null)"
+[ "$r" = human ] && ! grep -q '^tt ' "$w/c.log" && ok "conflict: at most CONFLICT_RUNS_HARD (3) conflict runs per task" || bad "conflict hard cap: $r $(cat "$w/c.log")"
+: > "$w/c.log"; r="$(CONFLICT_RUNS_HARD=1 conflict_handle O/R#7 O/R#8 "$nh" "abcdef0123456789 1 run base1" enforce 2>/dev/null)"
+[ "$r" = human ] && ! grep -q '^tt ' "$w/c.log" && ok "conflict: CONFLICT_RUNS_HARD=1 is the old behaviour (one run per task)" || bad "conflict hard=1: $r $(cat "$w/c.log")"
 # JIT token: only listed pull requests, the real call mints, uses and revokes
 conflict_jit_call() { echo "jit $1 $2 $3" >> "$w/c.log"; echo "$ub"; }
 ub=202; : > "$w/c.log"; CONFLICT_JIT_TOKEN=1 CONFLICT_JIT_PRS="O/R#99" conflict_handle O/R#7 O/R#8 "$pj" "" enforce 2>/dev/null
@@ -1777,24 +1854,29 @@ started pr-review-agent-run-f1 && ok "review: the factory's own review (mode aut
 REVIEW_AGED_SECONDS=99999999 review_dispatch enforce 0 3
 started pr-review-agent-run-a2 && ! started pr-review-agent-run-d1 \
   && ok "review: with few free slots the factory's review (mode auto) goes with the pull request runs, a push review (observe) stays last" || bad "priority: $(tail -12 "$w/d/out.log")"
-# Aging: pull request runs take the free slots before new claims, but a run that waited RUN_AGED_SECONDS (default 300 s) and every run
-# of the canary repository start first, so a steady flow of pull request runs cannot starve an issue-comment-agent run (the canary's
-# first run waited 25 min in a queue of pull request runs). PR runs older than 180 s are their own task (TASK_MAP_WAIT), not "mapwait".
+# Order: pull request runs take the free slots before new claims whatever their age (after a block of days every run is old); every run
+# of the canary repository starts first (its first run waited 25 min in a queue of pull request runs); every RUN_FAIR_EVERY-th start is the oldest run. PR runs older than 180 s are their own task (TASK_MAP_WAIT), not "mapwait".
 cp "$w/d/runs.json" "$w/d/runs.reviews.json"
 {
   run pr-comment-agent-run-k1 o/r#71 "$(now_iso -250)" true "" ""
   run pr-comment-agent-run-k2 o/r#72 "$(now_iso -240)" true "" ""
   run issue-comment-agent-run-k3 o/r#73 "$(now_iso -80)" true "" ""                    # young, not canary: behind the PR runs
-  run issue-comment-agent-run-k4 o/r#74 "$(now_iso -400)" true "" ""                   # waited more than 300 s: aged
+  run issue-comment-agent-run-k4 o/r#74 "$(now_iso -400)" true "" ""                   # older, but not above the PR runs
   run issue-comment-agent-run-k5 Majowka/factory-canary#2 "$(now_iso -10)" true "" ""  # a run of the canary repository
 } | jq -s '{items: ., metadata: {}}' > "$w/d/runs.json"
 rm -rf "$w/d/leases" "$w/d/tl"; mkdir -p "$w/d/leases" "$w/d/tl"; : > "$w/d/closed.txt"; : > "$w/d/task-of.txt"
 review_dispatch enforce 0 2
-started issue-comment-agent-run-k4 && started issue-comment-agent-run-k5 && ! started pr-comment-agent-run-k1 && ! started issue-comment-agent-run-k3 \
-  && ok "dispatcher: a run that waited 300 s and a run of the canary repository start before newer pull request runs" || bad "aging: $(grep -E 'started|active' "$w/d/out.log")"
-CANARY_REPO=none RUN_AGED_SECONDS=99999999 review_dispatch enforce 0 2
+started issue-comment-agent-run-k5 && started pr-comment-agent-run-k1 && ! started issue-comment-agent-run-k4 && ! started issue-comment-agent-run-k3 \
+  && ok "dispatcher: a run of the canary repository starts first, then the pull request runs; an older issue run does not pass them" || bad "aging: $(grep -E 'started|active' "$w/d/out.log")"
+CANARY_REPO=none review_dispatch enforce 0 2
 started pr-comment-agent-run-k1 && started pr-comment-agent-run-k2 && ! started issue-comment-agent-run-k4 && ! started issue-comment-agent-run-k5 \
   && ok "dispatcher: without aging and canary priority the pull request runs go first (the old order)" || bad "old order: $(grep -E 'started|active' "$w/d/out.log")"
+RUN_FAIR_EVERY=4 CANARY_REPO=none review_dispatch enforce 0 1
+started pr-comment-agent-run-k1 && ! started issue-comment-agent-run-k4 \
+  && ok "dispatcher: below RUN_FAIR_EVERY the class order holds (the fair counter has not reached the threshold)" || bad "fair threshold: $(grep -E 'started|active' "$w/d/out.log")"
+RUN_FAIR_EVERY=1 CANARY_REPO=none review_dispatch enforce 0 1
+started issue-comment-agent-run-k4 && ! started pr-comment-agent-run-k1 \
+  && ok "dispatcher: every RUN_FAIR_EVERY-th start is the oldest run whatever its class (no run waits for ever)" || bad "fair start: $(grep -E 'started|active' "$w/d/out.log")"
 cp "$w/d/runs.reviews.json" "$w/d/runs.json"
 rm -rf "$w/d/leases" "$w/d/tl"; mkdir -p "$w/d/leases" "$w/d/tl"
 # OpenCode used up: on the Claude fallback an automatic review starts (within the fallback's slots); with no usable
@@ -1997,5 +2079,25 @@ got="$(rew)"; want=$(( $(date +%s) + 900 ))   # agy takes it again when the firs
 [ "$got" -ge $((want - 5)) ] && [ "$got" -le $((want + 5)) ] && ok "resume engine wait: both agy pools used up count as blocked" || bad "engine wait both agy pools: $got"
 rm -rf "$w/d/leases"; mkdir -p "$w/d/leases"
 [ "$(rew)" = 0 ] && ok "resume engine wait: no block, no wait" || bad "engine wait without blocks: $(rew)"
+
+# partial change from the description: the marker, or `Refs #N` without a closing keyword (a description edited by a person or a tool)
+eval "$(sed -n '/^MIRROR_PARTIAL_DEF=/p' "$(dirname "$0")/../reconcile/mirror.sh")"
+pb() { printf '%s' "$1" | jq -Rs "$MIRROR_PARTIAL_DEF"' partial_body'; }
+[ "$(pb $'Refs #9\n\n### What changed')" = true ] && ok "partial body: Refs without the marker (description edited)" || bad "partial body: Refs without marker"
+[ "$(pb $'x\n<!-- factory:partial -->')" = true ] && ok "partial body: the marker" || bad "partial body: marker"
+[ "$(pb $'Resolves #9\n\nbody\nRefs #3')" = false ] && ok "partial body: Resolves with a Refs line stays a full change" || bad "partial body: Resolves + Refs"
+[ "$(pb $'Refs #9\nCloses #4')" = true ] && ok "partial body: a closing keyword for another issue does not cancel Refs" || bad "partial body: Refs #9 + Closes #4"
+[ "$(pb $'Refs #9\ncloses: #9')" = false ] && ok "partial body: a closing keyword for the same issue wins (any case, colon)" || bad "partial body: Refs #9 + closes: #9"
+[ "$(pb $'Refs #9\nFix #9')" = false ] && ok "partial body: Fix #N closes too" || bad "partial body: Refs #9 + Fix #9"
+[ "$(pb $'- Refs #9\nmore')" = true ] && ok "partial body: Refs in a bullet" || bad "partial body: bullet Refs"
+[ "$(pb $'> Refs #9')" = true ] && ok "partial body: Refs in a quote" || bad "partial body: quote Refs"
+[ "$(pb $'Partial change; Refs #9 stays open')" = true ] && ok "partial body: Refs inline" || bad "partial body: inline Refs"
+[ "$(pb $'Resolves #9\n\nLimitations: the rest is under Refs #3')" = false ] && ok "partial body: the first reference decides, a later Refs does not" || bad "partial body: later Refs"
+[ "$(pb $'Refs #9\n\n### What changed\nthe description replaces Resolves #9 with Refs #9')" = true ] && ok "partial body: a keyword quoted in the summary does not cancel the header Refs" || bad "partial body: quoted Resolves"
+[ "$(pb $'<!-- attribution -->\n_Requested by Kamil_\n\n## Summary\nRefs #9 for now')" = true ] && ok "partial body: a preamble without a reference, the Refs under a heading" || bad "partial body: preamble then heading"
+[ "$(pb $'<!-- attribution -->\n\n## Summary\nResolves #9')" = false ] && ok "partial body: preamble then Resolves under a heading" || bad "partial body: preamble then Resolves"
+[ "$(pb $'prefix #9 and suffix')" = false ] && ok "partial body: no word boundary, no reference" || bad "partial body: prefix"
+[ "$(pb $'refs #9\n')" = true ] && ok "partial body: lowercase refs" || bad "partial body: lowercase refs"
+[ "$(pb '')" = false ] && ok "partial body: empty body is not partial" || bad "partial body: empty"
 
 exit "$fail"

@@ -25,4 +25,14 @@ near "$(oldest)" 300 "oldest held run"
 printf '%s\n' "fold folded other" "mapwait waitmap" > "$w/plan.txt"
 near "$(oldest)" 60 "only plan runs count"
 : > "$w/runs.jsonl"; : > "$w/plan.txt"; [ "$(oldest)" = 0 ] || fail "no runs: $(oldest)"
+# pending_total / oldest_pending_s count EVERY waiting run, also the ones the plan left out (free_only dropped the reviews, not-before, CI wait):
+# 2026-12-23: 23 reviews waited 3 h while waiting=0
+python3 -c "import sys,yaml;d=yaml.safe_load(open(sys.argv[1]));print(d['spec']['template']['spec']['containers'][0]['args'][0])" \
+  "$repo_root/tekton/deployment-run-dispatcher.yaml" | grep -E '^ *(pending_total|oldest_pending)="\$\(jq' | sed "s#/tmp/#$w/#g" > "$w/calc2.sh"
+[ "$(wc -l < "$w/calc2.sh")" = 2 ] || fail "pending_total lines not found: $(cat "$w/calc2.sh")"
+pend() { bash -c "$(cat "$w/calc2.sh"); echo \$pending_total \$oldest_pending"; }
+{ run rev1 11700 11700; run rev2 600 600; run going 9000 9000 false; } > "$w/runs.jsonl"; : > "$w/plan.txt"
+set -- $(pend); [ "$1" = 2 ] || fail "pending_total with an empty plan: $1"; near "$2" 11700 "oldest pending with an empty plan"
+[ "$(oldest)" = 0 ] || fail "waiting side stays as before (plan only)"
+: > "$w/runs.jsonl"; set -- $(pend); [ "$1 $2" = "0 0" ] || fail "no runs: $*"
 echo "oldest-waiting tests passed"

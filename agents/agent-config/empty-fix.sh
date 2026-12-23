@@ -70,14 +70,28 @@ ci_refresh_stale_branch() {
 # REFRESH_STALE=false switches it off. Exit 0: branch updated.
 empty_fix_refresh() {
   [ "${REFRESH_STALE:-true}" = true ] || return 1
-  local cok ok="" failed_at
+  local cok ok="" failed_at created_at
   cok="${CI_CONFIG_DIR:-/config}/ci-cancel-ok--$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed 's|/|--|').txt"
   if [ -f "$cok" ]; then ok="$(grep -vE '^[[:space:]]*(#|$)' "$cok" | paste -sd'|' -)"; fi
   if [ -n "$ok" ] && [ "$(jq -en --arg r "$ok" '"x" | test($r)' 2>&1 >/dev/null | wc -l)" -gt 0 ]; then ok=""; fi
   failed_at="$(gh api --paginate "repos/$1/commits/$2/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null \
     | jq -rs --arg ok "$ok" '[.[] | select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled")) and ((.conclusion == "cancelled" and $ok != "" and (.name | test($ok))) | not)) | .completed_at // empty] | max // empty' 2>/dev/null)" || return 1
+  # the merge commit of a re-run is the one of the oldest failed run (a re-run finishes later but does not rebuild it): the base moved since THEN is what counts
+  created_at="$(gh api --paginate "repos/$1/actions/runs?head_sha=$2&per_page=100" 2>/dev/null | jq -rs '[.[].workflow_runs[]? | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure") | .created_at] | if length == 0 then empty else min end' 2>/dev/null)" || created_at=""
+  [ -z "$created_at" ] || [ -z "$failed_at" ] || [[ "$created_at" > "$failed_at" ]] || failed_at="$created_at"
   ci_refresh_stale_branch "$1" "$2" "$failed_at" "${3:-}"
 }
+# ci_sweep_covers <repo> <pr-number>: the ci-sweep CronJob looks at this pull request (same rules as filter_prs in agents/ci-sweep/ci-sweep.sh: a repository of
+# SWEEP_REPOS (default Majowka/mesh-manager, as cronjob-ci-sweep.yaml), branch renovate/*, dependabot/* or issue-* opened by the factory bot). Only such a PR can
+# be left to the sweep (ci-rerun-pending); for any other the run keeps waiting for the CI itself. Unreadable PR: not covered (the safe, old behaviour).
+ci_sweep_covers() {
+  local repos="${SWEEP_REPOS:-Majowka/mesh-manager}" r info
+  case " $repos " in *" $1 "*) ;; *) return 1 ;; esac
+  info="$(gh api "repos/$1/pulls/$2" --jq '[.head.ref, .user.login, .head.repo.full_name] | @tsv' 2>/dev/null)" || return 1
+  r="$(awk -F'\t' -v repo="$1" -v bot="${SWEEP_BOT:-klaudiuszai[bot]}" '$3 != repo { next } $1 ~ /^(renovate|dependabot)\// { print "yes" } $1 ~ /^issue-/ && $2 == bot { print "yes" }' <<<"$info")"
+  [ -n "$r" ]
+}
+
 # empty_fix_rerun <repo> <sha> [pr-number]: run the failed jobs of the GitHub Actions workflow runs of a commit again, once per workflow run.
 # GitHub refuses "rerun-failed-jobs" (HTTP 403 "... still in progress") until EVERY job of that run has ended, and a long CI keeps
 # running for tens of minutes after the first job failed (mm PRs 8288, 8300 on 2026-12-19: asked a person, the run ended 41 min after
@@ -109,6 +123,9 @@ empty_fix_rerun() {
       sleep "$poll"
     done
   done
+  # some runs were re-run but another still ran at the deadline: with EMPTY_FIX_PARTIAL_PENDING=1 (the ci-sweep covers this PR) the answer is "still running" (2),
+  # so the sweep re-runs the rest once the CI ends (it skips the runs that already have a second attempt); otherwise the re-runs made count
+  [ "$n" -gt 0 ] && [ "$pend" = 1 ] && [ "${EMPTY_FIX_PARTIAL_PENDING:-0}" = 1 ] && return 2
   [ "$n" -gt 0 ] && return 0
   [ "$pend" = 1 ] && return 2
   return 1
@@ -119,14 +136,10 @@ empty_fix_rerun() {
 # pull request is younger than BASE_WAIT_HOURS, else EMPTY_FIX_BASE_WAIT_HOURS (default 12; the sweep reads the same pair). The sweep (ci-sweep.sh) updates the branch when the base moves. Exit 1: the wait is over,
 # or the comments cannot be read: a person is asked as before. EMPTY_FIX_BASE_WAIT_HOURS=0 switches the wait off.
 empty_fix_base_wait() {
-  local hours="${BASE_WAIT_HOURS:-${EMPTY_FIX_BASE_WAIT_HOURS:-12}}" first c head r ok=0
+  local hours="${BASE_WAIT_HOURS:-${EMPTY_FIX_BASE_WAIT_HOURS:-12}}" first c
   [ "$hours" -gt 0 ] 2>/dev/null || return 1
-  # Only a pull request the sweep serves can be woken when the base moves or the wait ends (ci-sweep.sh filter_prs: SWEEP_REPOS, issue-* of the bot, renovate/*, dependabot/*);
-  # for any other the wait would never end, so the person is asked at once as before.
-  for r in ${SWEEP_REPOS:-Majowka/mesh-manager}; do [ "$r" = "$1" ] && ok=1; done
-  [ "$ok" = 1 ] || return 1
-  head="$(gh api "repos/$1/pulls/$2" --jq '.head.ref' 2>/dev/null)" || return 1
-  case "$head" in issue-*|renovate/*|dependabot/*) ;; *) return 1 ;; esac
+  # Only a pull request the sweep serves can be woken when the base moves or the wait ends: for any other the wait would never end, a person is asked at once
+  ci_sweep_covers "$1" "$2" || return 1
   c="$(gh api --paginate "repos/$1/issues/$2/comments?per_page=100" 2>/dev/null | jq -cs 'add // []' 2>/dev/null)" || return 1
   [ -n "$c" ] || return 1
   first="$(jq -r '[.[] | select(.user.type == "Bot" and ((.body // "") | contains("<!-- factory:ci-base-wait "))) | .created_at] | min // empty' <<<"$c" 2>/dev/null)" || return 1

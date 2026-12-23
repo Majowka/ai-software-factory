@@ -609,7 +609,7 @@ enables auto-merge and posts the summary on the issue. The commit message and th
 `/config/pr-meta.sh` validates it and falls back to `feat: implement issue #<n>`. When the agent adds
 `scope: partial`, or the self-review of verify marks an acceptance criterion as not met (`- [ ] N.` in its `Acceptance criteria:` list)
 (`criteria_gap` in pr-meta.sh, `CRITERIA_GATE=observe` turns that off), the body says `Refs #<issue>` and carries
-`<!-- factory:partial -->`: the issue stays open and, once the PR merges, the mirror labels it `ai:needs-human` ("częściowo"), not `ai:done`.
+`<!-- factory:partial -->`: the issue stays open and, once the PR merges, the mirror labels it `ai:needs-human` ("częściowo"), not `ai:done`. For this label the mirror also reads the description: its first reference (in the part before the first heading, else the whole text) being `Refs #N` with no closing keyword for the same issue counts as partial even without the marker (a person or tool edited it). The auto-merge gate of the review still looks only at the `factory:no-auto-merge` marker.
 Issues labelled `no-auto-dispatch` start no run on opening (EventListener new-issue). Tooling often adds the label a second after the
 `opened` event, so `authorize-author` also reads the labels when a webhook-started run begins (`started-by` param, default `webhook`) and
 refuses the run (fail closed; the issue is parked as `ai:backlog`). A parked issue is started with `ai:queued` or `@ai`: lifting the
@@ -942,6 +942,8 @@ budget; `enforce` applies both.
 
 **Limits of automatic reviews (switch `review`).** Of the automatic review runs (`pr-review-agent`, `mode=auto` or `observe`) of one pull request only the newest counts: run-dispatcher deletes an older waiting one and cancels an older active one (a push made its head commit old). A waiting one starts after `REVIEW_DEBOUNCE_SECONDS` (60 in the Deployment), never while an engine is used up (`llm-block`), and after every other waiting run. At most `REVIEW_MAX_PER_DAY` (3) of them start per pull request in `REVIEW_WINDOW_SECONDS` (24 h), counted in annotation `ai-factory/review-starts` of the Lease of the pull request; a run over the limit is deleted, so the pull request is left to a person (no auto-merge). `@ai review` by a person is counted but never limited or superseded.
 
+**An automatic review waits for the finished CI (`REVIEW_WAIT_CI`, `on` in both containers of the Deployment; `off` = as before).** 2026-12-22: 81% of the automatic reviews of 24 h started while the CI of their commit was still running and 40% of the pull requests got a second or third review. The reconcile container (`review-ci.sh`, `review_ci_tick`) marks a waiting automatic review run `ai-factory/ci-state=ok` once the required checks of its head commit (`REVIEW_REQUIRED_CHECKS` of the repository; without a list: all checks and the combined status) are finished and not failed (a re-run that is queued counts as running), or after `REVIEW_CI_NONE_SECONDS` (180 s) when the commit has no CI at all; a repository outside the narrow token of reconcile (`FACTORY_REPOS`, gitops) is marked at once. run-dispatcher starts the run only when it carries the mark, or after `REVIEW_CI_WAIT_SECONDS` (1800 s) at the latest (a check that never ends cannot hold a review back for good). The review waits only for `REVIEW_WAIT_CHECKS` of the repository (a quick subset, `review.env`; mesh-manager: Detect Contract, Frontend, Smoke, Release; without a list the required checks), while a failed required check (`REVIEW_REQUIRED_CHECKS`, 35% of the CI runs of mesh-manager) marks the run `ai-factory/ci-state=red` (`REVIEW_CI_RED_SKIP=on`, log line `review-ci: <run>: CI of <sha> is red (<check>), the review is skipped ...`, one per skipped review: count them): such a review does not start at the 1800 s cap, because the ci-fix pushes a new commit and the newer review supersedes it; a re-run of the check on the same commit takes the red mark away: while it is queued or in progress the check no longer counts as failed, so the review starts when the checks it waits for (`REVIEW_WAIT_CHECKS`) are green (otherwise the ordinary 1800 s cap applies) and then runs on the CI as it is at that moment; a run that got an early ok (quick checks green, still waiting for a slot) is looked at again and turns red when a required check fails; switching `REVIEW_CI_RED_SKIP` off removes the red marks; after `REVIEW_CI_RED_HOLD_SECONDS` (21600) a red run starts anyway. A repository without a required list never gets red (a failed check there is an ordinary wait). `@ai review` by a person is never gated. The state of a commit is cached for 60 s and nothing is asked while the GitHub backoff runs.
+
 **A person's request goes before an automatic review; a queued run says why.** A waiting `@ai fix`, ci-fix or conflict run (a `pr-comment-agent` run that is not a plain comment) takes precedence over an automatic review (`mode=auto` or `observe`) of the same pull request or task: run-dispatcher deletes the waiting review or cancels the active one (trace `preempted` in `ai-factory/review-dropped` of the Lease), because the fix pushes a new head and the review would hold the task Lease meanwhile (mm PR 8307: 20 min Pending). `@ai review` by a person is never stopped. A run that still waits 90 s after it was requested gets one comment with the reason (`queue-note.sh` in reconcile): behind which run, or for a free slot or model engine (annotation `ai-factory/queue-noted` of the Lease; `QUEUE_NOTE=0` turns it off).
 
 **Switches, heartbeat, write budget.** ConfigMap `reconcile-mode` (`agents/reconcile/reconcile-mode.yaml`, mounted
@@ -1005,7 +1007,7 @@ independent review's blockers after the fix rounds ("bloker recenzji"); a gate c
 pull request (`MIRROR_GATE_CHECKS`, "Maintainer Gate") does the same, and a person turning auto-merge on wins. A factory
 pull request that conflicts with its base (`agents/reconcile/conflict.sh`, none while a gate waits) is first merged by
 GitHub itself (`update-branch`, a merge commit, no LLM); a real conflict gets one `pr-comment-agent` run that merges the
-base with git and resolves it (`CONFLICT_RUNS_MAX` 1 per task), the next one goes to a person ("konflikt"). `update-branch`
+base with git and resolves it (`CONFLICT_RUNS_MAX` 1 per task; a new conflict on a new head after the base branch moved on gets another run, up to `CONFLICT_RUNS_HARD` 3 in all, `CONFLICT_RUNS_HARD=1` = one per task), the next one goes to a person ("konflikt"). `update-branch`
 needs Contents:write, which the narrowed reconcile token lacks (it answered 403 every time in production, 2026-11-30):
 with `CONFLICT_JIT_TOKEN=1` the call uses a token minted for that call only (contents + pull requests write on that one
 repository, `GH_APP_TOKEN_STRICT=1` so a refused scope never falls back to the full token) and revoked right after it;
@@ -1140,10 +1142,10 @@ With every paid engine used up and OpenCode free the only one left, the run-disp
 
 **Auto-resume.** A run of `issue-agent`, `issue-comment-agent` or `pr-comment-agent` (`RUN_RESUME_PIPELINES`) that
 failed on a cause that may pass is started again from the beginning, at most `RUN_RESUME_MAX` (2) times per request,
-after `RUN_RESUME_BACKOFF` (300, then 1200 seconds). A used-up usage limit (class `quota`) is a wait, not a failure:
+after `RUN_RESUME_BACKOFF` (300, then 1200 seconds); class `pod-start` (a Secret or ConfigMap cache of the kubelet timed out, the TaskRun is `CreateContainerConfigError`) after `RUN_RESUME_PODSTART_WAIT` (30 seconds), because nothing but the kubelet's own retry is awaited. A used-up usage limit (class `quota`) is a wait, not a failure:
 these resumes are counted apart (label `ai-factory/resume-quota`, at most `RUN_RESUME_QUOTA_MAX` (10) per request),
 use up neither `RUN_RESUME_MAX` nor the task's resumes, and stop only when the task is over its budget. Transient causes: the pod was evicted or preempted or its node went
-away (DiskPressure), the image could not be pulled, and in the last agent task the provider's rate limit after all
+away (DiskPressure), the image could not be pulled, the pod could not start its container (`pod-start`), and in the last agent task the provider's rate limit after all
 retries, a provider outage (5xx, connection errors) or the liveness guard. Not transient: a timeout (another try ends
 the same way), a cancel, a failed build or an agent that made no changes, and anything after a push or a pull request.
 `report-failure` decides (`run-resume.sh` in `agent-config`; it reads the run's TaskRuns and pods with Role
@@ -1306,6 +1308,7 @@ step asks for a review instead (`auto_merge_gate` in `review-gate.sh`):
      `pr-comment-agent` with `@ai fix the blocker remarks of the independent review <link>`. After that round a person
      reviews and merges; the counter is the marker `<!-- factory:auto-review-fix -->` in the factory's reviews;
    - no valid `review.json`, or the fix rounds used up: auto-merge stays off, a person decides.
+   - a verdict `request_changes` with a verified major remark, or with no remark at all (`noremark`; the review is a comment that says nothing was listed, reason in `needs-human`): auto-merge stays off, a person decides.
 
 If the event cannot be sent, auto-merge stays off and the summary on the issue says so. `AUTO_REVIEW=0` in `review.env`
 goes back to auto-merge right after the pull request is opened. `agents/tests/review-gate-test.sh` covers the citation

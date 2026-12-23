@@ -417,7 +417,7 @@ spec:
                       --body ":x: **No changes, reason: CI of \`${PR_HEAD:0:7}\` failed again after a re-run and every failed check looks like infrastructure (or was cancelled, e.g. at a job time limit), not code.** This is a repeating infrastructure problem, reported as such: no agent was started and no fix attempt was used; this pull request needs a person (or a change of the CI job limit)." || true
                     echo infra-persistent > /workspace/out/no-change-class
                     echo infra-after-rerun > /workspace/skip; exit 0
-                  elif [ "$EF_HIST_OK" = 1 ] && { EMPTY_FIX_RERUN_WAIT=600 empty_fix_rerun "$REPO_FULL_NAME" "$PR_HEAD" "$PR_NUMBER"; EF_RC=$?; [ "$EF_RC" = 0 ] || [ "$EF_RC" = 3 ]; }; then
+                  elif [ "$EF_HIST_OK" = 1 ] && { if ci_sweep_covers "$REPO_FULL_NAME" "$PR_NUMBER"; then EF_SWEEP=1; EF_W="${CI_RERUN_WAIT_PREPARE:-120}"; else EF_SWEEP=0; EF_W=600; fi; EMPTY_FIX_RERUN_WAIT="$EF_W" EMPTY_FIX_PARTIAL_PENDING="$EF_SWEEP" empty_fix_rerun "$REPO_FULL_NAME" "$PR_HEAD" "$PR_NUMBER"; EF_RC=$?; [ "$EF_RC" = 0 ] || [ "$EF_RC" = 3 ]; }; then
                     if [ "$EF_RC" = 3 ]; then
                       # The base moved after the red CI: the branch was updated, new CI runs on the new commit (no re-run marker: the commit changed)
                       gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" \
@@ -430,6 +430,15 @@ spec:
                     gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body "$EF_BODY" \
                       || { sleep 5; gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body "$EF_BODY"; } || true
                     echo infra-rerun > /workspace/skip; exit 0
+                  elif [ "$EF_HIST_OK" = 1 ] && [ "${EF_RC:-1}" = 2 ] && [ "${EF_SWEEP:-0}" = 1 ]; then
+                    # CI is still running: no agent, no waiting; the sweep (ci-sweep.sh rerun_pending) starts the one re-run when the CI has ended
+                    EF_BODY="<!-- factory:ci-rerun-pending ${PR_HEAD} -->
+              :information_source: **No changes, reason: infrastructure or a flaky check, not caused by this pull request.** Every failed check of \`${PR_HEAD:0:7}\` looks like infrastructure, but the CI is still running, so the failed jobs cannot be started again yet (GitHub allows a re-run only when every job has ended). No agent was started; the factory starts the one re-run by itself when the CI has ended, and a person is asked only when that re-run fails or the CI does not end within 2 h."
+                    gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body "$EF_BODY" \
+                      || { sleep 5; gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body "$EF_BODY"; } \
+                      || { echo "the ci-rerun-pending marker could not be posted: without it the sweep has nothing to retry, so the step fails and the failure is reported" >&2; exit 1; }
+                    mkdir -p /workspace/out && echo infra-rerun-pending > /workspace/out/no-change-class
+                    echo infra-rerun-pending > /workspace/skip; exit 0
                   fi
                 fi
               fi
@@ -707,6 +716,7 @@ spec:
 
               plan_failed=0
               AGENT_ROUTE_TAG=PR bash /config/agent-run.sh plan 15m /workspace/plan.log - <<<"$PLAN_PROMPT" || { arc=$?; case $arc in 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; 75) echo "The model provider's limit is used up (exit 75): failing the step, the run is resumed after the reset"; exit 1 ;; esac; echo "Continuing without a plan"; plan_failed=1; }
+              bash /config/scrub-markers.sh /workspace/out/plan.md || true   # agent text posted under the factory identity carries no control marker
               if [ -s /workspace/out/plan.md ]; then
                 # Footer with the tokens and time of the plan (usage-footer.sh); not part of plan.md, which goes into the pull request description
                 { cat /workspace/out/plan.md; ( source /config/usage-footer.sh && usage_footer plan ) || true; } > /workspace/out/plan-post.md
@@ -932,11 +942,11 @@ spec:
               AGENT_FREE_UNSIZED=1 bash /config/agent-run.sh "$TASK" 65m /workspace/agent.log - <<<"$PROMPT" || { arc=$?; case $arc in 124) ;; 126|127) echo "The agent engine did not start (exit $arc): failing the step"; exit 1 ;; *) echo "The agent exited with $arc (not a time limit): failing the step, never reporting it as a success"; exit 1 ;; esac; echo "Continuing"; }
 
               # Only sources: never commit build output (target/ is tracked in this repo) or the agent summary
-              if [ -f .agent-summary.md ]; then mv .agent-summary.md /workspace/out/summary.md; fi
+              if [ -f .agent-summary.md ]; then mv .agent-summary.md /workspace/out/summary.md; bash /config/scrub-markers.sh /workspace/out/summary.md || true; fi
               if [ -f .agent-thread-replies.json ]; then mv .agent-thread-replies.json /workspace/out/thread-replies.json; fi
               if [ -f .agent-plan-done ]; then head -c 4000 .agent-plan-done > /workspace/out/plan-done.txt; rm -f .agent-plan-done; fi
               if [ -f .agent-pr-description.md ]; then
-                if grep -q '^### What changed and why' .agent-pr-description.md; then mv .agent-pr-description.md /workspace/out/pr-description.md; else rm -f .agent-pr-description.md; fi
+                if grep -q '^### What changed and why' .agent-pr-description.md; then mv .agent-pr-description.md /workspace/out/pr-description.md; bash /config/scrub-markers.sh /workspace/out/pr-description.md || true; else rm -f .agent-pr-description.md; fi
               fi
 
     - name: verify
@@ -1111,6 +1121,7 @@ spec:
 
               # Result of the verify step goes in front of the reply
               if [ -s /workspace/out/verify-note.md ]; then
+                bash /config/scrub-markers.sh /workspace/out/verify-note.md || true   # holds the agent-written regression command
                 { cat /workspace/out/verify-note.md; echo; cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.full.md
                 mv /workspace/out/summary.full.md /workspace/out/summary.md
               fi
@@ -1190,6 +1201,7 @@ spec:
                   PUSHED=1
                   # Every pushed fix refreshes the pipeline parts of the body (verification, plan, cost); a description of the agent (or of a
                   # fix round of verify) also replaces the agent's part of it, without one that part stays (pr-body.sh)
+                  bash /config/scrub-markers.sh /workspace/out/pr-description.md || true   # verify may have replaced it with the fix agent's text
                   ( source /config/pr-body.sh && pr_body_refresh "$REPO_FULL_NAME" "$PR_NUMBER" /workspace/out/pr-description.md ) \
                     || echo "the pull request description was not refreshed"
                 else
@@ -1276,7 +1288,7 @@ spec:
                     mv /workspace/out/summary.ef.md /workspace/out/summary.md
                   elif grep -qF "<!-- factory:ci-rerun ${START_SHA} -->" <<<"$EF_HIST"; then
                     EF_CLASS=code; EF_TAG=infra-persistent; EF_WHY="CI failed again after a re-run of the jobs, so it is not only flaky infrastructure"
-                  elif { empty_fix_rerun "$REPO_FULL_NAME" "$START_SHA" "$PR_NUMBER"; EF_RERUN_RC=$?; [ "$EF_RERUN_RC" = 0 ] || [ "$EF_RERUN_RC" = 3 ]; }; then
+                  elif { if ci_sweep_covers "$REPO_FULL_NAME" "$PR_NUMBER"; then EF_SWEEP=1; EF_W="${CI_RERUN_WAIT_AFTER_AGENT:-120}"; else EF_SWEEP=0; EF_W=1500; fi; EMPTY_FIX_RERUN_WAIT="$EF_W" EMPTY_FIX_PARTIAL_PENDING="$EF_SWEEP" empty_fix_rerun "$REPO_FULL_NAME" "$START_SHA" "$PR_NUMBER"; EF_RERUN_RC=$?; [ "$EF_RERUN_RC" = 0 ] || [ "$EF_RERUN_RC" = 3 ]; }; then
                     if [ "$EF_RERUN_RC" = 3 ]; then
                       # The base moved after the red CI: the branch was updated, new CI runs on the new commit (no ci-rerun flag or marker)
                       EF_TAG=infra-refreshed
@@ -1290,6 +1302,16 @@ spec:
                     { printf '<!-- factory:ci-rerun %s -->\n:information_source: **No changes, reason: infrastructure or a flaky check, not caused by this pull request.** The failed CI jobs of `%s` were started again. If they fail again, a person is asked.\n\n' "$START_SHA" "${START_SHA:0:7}"
                       cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.ef.md
                     fi
+                    mv /workspace/out/summary.ef.md /workspace/out/summary.md
+                  elif [ "$EF_RERUN_RC" = 2 ] && [ "$EF_SWEEP" = 1 ]; then
+                    # CI is still running (GitHub allows a re-run only after every job ended; mm#9079, 2026-12-22: 25 min of waiting that ended with a person anyway).
+                    # The run ends now and frees its slot; the sweep (ci-sweep.sh, `rerun_pending`) starts the one re-run when CI has ended and asks a person only
+                    # when the re-run fails or CI does not end within PENDING_MAX_MINUTES.
+                    EF_TAG=infra-rerun-pending
+                    # no out/ci-rerun here: the mirror would ask a person 30 min after the run while the CI still runs (the re-run is not started yet)
+                    ( source /config/run-note.sh && run_note no-change "CI, infrastructure: re-run waits for the CI to end" ) || true
+                    { printf '<!-- factory:ci-rerun-pending %s -->\n:information_source: **No changes, reason: infrastructure or a flaky check, not caused by this pull request.** CI of `%s` is still running, so the failed jobs cannot be started again yet (GitHub allows a re-run only when every job has ended). The factory starts the one re-run by itself when the CI has ended; a person is asked only when that re-run fails or the CI does not end within 2 h.\n\n' "$START_SHA" "${START_SHA:0:7}"
+                      cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.ef.md
                     mv /workspace/out/summary.ef.md /workspace/out/summary.md
                   else
                     if [ "$EF_RERUN_RC" = 2 ]; then EF_WHY="the failed jobs could not be started again: the CI workflow was still running after the wait (GitHub allows a re-run only when every job has ended)"

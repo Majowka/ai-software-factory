@@ -40,6 +40,7 @@ for ((i = 0; i < ${#args[@]}; i++)); do
 done
 if [ -n "${GH_FAIL_PATH:-}" ] && [[ "$path" == *"$GH_FAIL_PATH" ]]; then echo "HTTP 502" >&2; exit 1; fi
 if [ -n "${GH_NET_PATH:-}" ] && [[ "$path" == *"$GH_NET_PATH" ]] && [ "$method" = POST ]; then echo 'error connecting to api.github.com' >&2; exit 1; fi
+if [ -n "${GH_REFUSE_RC:-}" ] && [[ "$path" == *pulls/7/reviews ]] && [ "$method" = POST ] && [ -f "$input" ] && jq -e '.event == "REQUEST_CHANGES"' "$input" >/dev/null 2>&1; then echo "${GH_REFUSE_MSG:-HTTP 422 Unprocessable Entity: Review Can not request changes on your own pull request}" >&2; exit 1; fi
 if [ "$1" = pr ]; then
   case "$2" in
     view) f="$FIX/prview.json" ;;
@@ -190,6 +191,32 @@ echo '{"user": {"type": "Bot", "login": "klaudiuszai[bot]"}, "body": "Refs #5\n\
 echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "price can be None"}]}' > "$w/out/review.json"
 publish auto
 check "auto, partial change, blocker: the review still requests changes and starts the fix round" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = REQUEST_CHANGES ] && [ -f "$FIX/event-factory_review_fix.json" ]'
+echo '{"verdict": "approve", "findings": [{"severity": "minor", "path": "src/orders.py", "line": 2, "quote": "s = 0", "body": "name"}]}' > "$w/out/review.json"
+
+new_fix own-pr-blocker
+echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "price can be None"}]}' > "$w/out/review.json"
+GH_REFUSE_RC=1 publish auto
+check "own PR of the App: REQUEST_CHANGES refused, comment says the verdict is changes needed, GitHub does not allow it, auto-merge held; inline kept" '[ "$(jq -r .event "$FIX"/posted-*reviews.json | tail -n 1)" = COMMENT ] && posted_body | grep -q "verdict is that changes are needed" && posted_body | grep -q "does not let the factory" && ! grep -q -- "--auto --merge" "$FIX/calls.log" && jq -e ".comments | length > 0" "$FIX"/posted-*reviews.json >/dev/null'
+new_fix refused-other
+echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "price can be None"}]}' > "$w/out/review.json"
+GH_REFUSE_RC=1 GH_REFUSE_MSG="HTTP 502 Bad Gateway" publish auto
+check "REQUEST_CHANGES refused for another reason: still a comment saying changes are needed, without claiming the own-PR rule" 'posted_body | grep -q "verdict is that changes are needed" && ! posted_body | grep -q "does not let the factory"'
+new_fix no-remark-verdict
+echo '{"verdict": "request_changes", "findings": []}' > "$w/out/review.json"
+publish auto
+check "auto, verdict request_changes with no remark at all: the review says there is nothing to fix inline, auto-merge stays off" 'posted_body | grep -q "listed no remark to fix" && posted_body | grep -q "Auto-merge:\*\* off" && ! grep -q -- "--auto --merge" "$FIX/calls.log"'
+new_fix no-remark-comment-mode
+echo '{"verdict": "request_changes", "findings": []}' > "$w/out/review.json"
+publish comment
+check "comment mode, verdict request_changes with no remark: posted as a comment saying there is nothing to fix inline, not an empty REQUEST_CHANGES" '[ "$(jq -r .event "$FIX"/posted-*reviews.json | tail -n 1)" = COMMENT ] && posted_body | grep -q "listed no remark to fix"'
+new_fix own-pr-manual
+echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "price can be None"}]}' > "$w/out/review.json"
+GH_REFUSE_RC=1 GH_FAIL_PATH=pulls/7/reviews publish comment
+check "manual review, every review form refused: the report is still posted as a comment (no set -e abort)" 'ls "$FIX"/posted-*issues_7_comments.json >/dev/null 2>&1'
+new_fix minor-verdict-rc
+echo '{"verdict": "request_changes", "findings": [{"severity": "minor", "path": "src/orders.py", "line": 2, "quote": "s = 0", "body": "name"}]}' > "$w/out/review.json"
+publish auto
+check "auto, request_changes verdict with no verified blocker/major: comment says changes are needed, no contradiction with the gate" 'posted_body | grep -q "verdict is that changes are needed" && ! posted_body | grep -q "A person decides" && posted_body | grep -q "Auto-merge"'
 echo '{"verdict": "approve", "findings": [{"severity": "minor", "path": "src/orders.py", "line": 2, "quote": "s = 0", "body": "name"}]}' > "$w/out/review.json"
 
 new_fix optout

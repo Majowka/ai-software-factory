@@ -134,6 +134,7 @@ echo '{"user": {"login": "kamcio2603"}, "body": "x", "labels": [{"name": "bug"},
 echo '{"user": {"login": "kamcio2603"}, "body": "x", "labels": [{"name": "bug"}]}' > "$w/gh/issue-92.json"
 echo '{"user": {"login": "kamcio2603"}, "body": "x"}' > "$w/gh/issue-93.json"
 [ "$(authorize kamcio2603 91 webhook | cut -d' ' -f1)" != 0 ] && grep -q "no-auto-dispatch" "$w/auth.log" && ok "authorize: a webhook run of an issue with no-auto-dispatch is refused" || bad "authorize 91 webhook: $(cat "$w/auth.log")"
+grep -q '^factory-skip {"reason":"no-auto-dispatch","how":"refused-at-start","key":".*#91"}$' "$w/auth.log" && ok "authorize: the refusal leaves a countable factory-skip line" || bad "authorize 91: no factory-skip line: $(cat "$w/auth.log")"
 [ "$(authorize kamcio2603 91 person)" = "0 kamcio2603" ] && ok "authorize: a person's start (ai:queued) of an issue with no-auto-dispatch passes" || bad "authorize 91 person: $(cat "$w/auth.log")"
 [ "$(authorize kamcio2603 92 webhook)" = "0 kamcio2603" ] && ok "authorize: a webhook run of an issue without the label passes" || bad "authorize 92 webhook: $(cat "$w/auth.log")"
 [ "$(authorize kamcio2603 93 webhook | cut -d' ' -f1)" != 0 ] && grep -q "Could not read the labels" "$w/auth.log" && ok "authorize: unreadable labels refuse a webhook run (fail closed)" || bad "authorize 93 webhook: $(cat "$w/auth.log")"
