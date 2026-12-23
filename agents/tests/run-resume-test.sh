@@ -231,14 +231,31 @@ ok "reset_seconds: '3 days 15 hours', '3d 15h', retry-after"
 sed -n '/^free_block_until() {/,/^}/p' "$w/agent-run.sh" > "$w/fbu.sh"; source "$w/fbu.sh"
 n=1800000000
 b0="$(free_block_until 0 $n)"; d0=$(( b0 - n ))
-[ "$d0" -ge 3600 ] && [ "$d0" -le 3615 ] && [ $(( b0 % 16 )) = 12 ] || fail "free block, first refusal: $d0 s, $((b0 % 16))"
+[ "$d0" -ge 3600 ] && [ "$d0" -le 3630 ] && [ $(( b0 % 16 )) = 12 ] || fail "free block, first refusal: $d0 s, $((b0 % 16))"
 b1="$(free_block_until "$b0" $(( b0 + 30 )))"; d1=$(( b1 - b0 - 30 ))
-[ "$d1" -ge 7200 ] && [ "$d1" -le 7215 ] && [ $(( b1 % 16 )) = 13 ] || fail "free block, failed probe: $d1 s, $((b1 % 16))"
+[ "$d1" -ge 7200 ] && [ "$d1" -le 7230 ] && [ $(( b1 % 16 )) = 13 ] || fail "free block, failed probe: $d1 s, $((b1 % 16))"
 b2="$(free_block_until "$b1" $(( b1 + 30 )))"; [ $(( b2 - b1 - 30 )) -ge 14400 ] && [ $(( b2 % 16 )) = 14 ] || fail "free block, second failed probe: $((b2 - b1 - 30))"
 b3="$(free_block_until "$b2" $(( b2 + 30 )))"; [ $(( b3 - b2 - 30 )) -ge 28800 ] && [ $(( b3 % 16 )) = 15 ] || fail "free block, third: $((b3 - b2 - 30))"
-b4="$(free_block_until "$b3" $(( b3 + 30 )))"; [ $(( b4 - b3 - 30 )) -ge 28800 ] && [ $(( b4 - b3 - 30 )) -le 28815 ] || fail "free block capped at 8 h: $((b4 - b3 - 30))"
-bq="$(free_block_until "$b3" $(( b3 + 8000 )))"; [ $(( bq - b3 - 8000 )) -le 3615 ] || fail "after a quiet spell the block starts again at 1 h: $((bq - b3 - 8000))"
+b4="$(free_block_until "$b3" $(( b3 + 30 )))"; [ $(( b4 - b3 - 30 )) -ge 28800 ] && [ $(( b4 - b3 - 30 )) -le 28830 ] || fail "free block capped at 8 h: $((b4 - b3 - 30))"
+bq="$(free_block_until "$b3" $(( b3 + 8000 )))"; [ $(( bq - b3 - 8000 )) -le 3630 ] || fail "after a quiet spell the block starts again at 1 h: $((bq - b3 - 8000))"
 ok "free_block_until: backoff 1 h -> 2 h -> 4 h -> 8 h on failed probes, reset after a quiet spell"
+# a reset the provider names lengthens the block (never shortens it); an absurd one (> 24 h, < 60 s) is ignored
+br="$(free_block_until 0 $n 18000)"; [ $(( br - n )) -ge 18030 ] && [ $(( br - n )) -le 18075 ] && [ $(( br % 16 )) = 12 ] || fail "free block with a named reset of 5 h: $((br - n))"
+bs="$(free_block_until 0 $n 600)"; [ $(( bs - n )) -ge 3600 ] && [ $(( bs - n )) -le 3630 ] || fail "a named reset shorter than the step does not shorten it: $((bs - n))"
+bz="$(free_block_until 0 $n 900000)"; [ $(( bz - n )) -ge 3600 ] && [ $(( bz - n )) -le 3630 ] || fail "a reset over 7 days is ignored: $((bz - n))"
+bo="$(free_block_until 0 $n 018000)"; [ -n "$bo" ] && [ $(( bo - n )) -ge 18000 ] || fail "a zero-prefixed reset is read as decimal: ${bo:-empty}"
+bw="$(free_block_until 0 $n 176400)"; [ $(( bw - n )) -ge 176430 ] && [ $(( bw - n )) -le 176460 ] || fail "a reset of 2 days 1 h (a weekly window) lengthens the block: $((bw - n))"
+ok "free_block_until: a reset named by the provider lengthens the block, weekly resets count, absurd values are ignored"
+sed -n '/^provider_refusal_text() {/,/^}/p' "$w/agent-run.sh" > "$w/prt.sh"; source "$w/prt.sh"
+t="$(provider_refusal_text 'ERROR message="stream error" error="Free usage limit reached, resets in 5h" Authorization: Bearer sk-abcdefghijklmnopqrstuvwx key=abcdefghijklmnop1234')"
+grep -q "resets in 5h" <<<"$t" && ! grep -q "abcdefghijklmnopqrstuvwx" <<<"$t" && ! grep -q "abcdefghijklmnop1234" <<<"$t" || fail "refusal text: $t"
+t2="$(provider_refusal_text 'OPENCODE_API_KEY=abcdefghijklmnopqrstuvwxyz TOKEN=zyxwvutsrqponmlkjihgfedcba {"api_key":"qwertyuiopasdfghjkl123"} BEARER mnbvcxzlkjhgfdsapoiuy limit reached')"
+for secret in abcdefghijklmnopqrstuvwxyz zyxwvutsrqponmlkjihgfedcba qwertyuiopasdfghjkl123 mnbvcxzlkjhgfdsapoiuy; do ! grep -q "$secret" <<<"$t2" || fail "refusal text keeps a secret ($secret): $t2"; done
+grep -q "limit reached" <<<"$t2" || fail "refusal text lost the message: $t2"
+t3="$(provider_refusal_text 'Authorization: Basic dXNlcjpwYXNzd29yZA== Bearer abcdefghijk password=hunter2 limit resets in 2 days')"
+[[ "$t3" != *dXNlcjpw* && "$t3" != *abcdefghijk* && "$t3" != *hunter2* && "$t3" == *"resets in 2 days"* ]] || fail "short or Basic credentials not redacted: $t3"
+[ "$(provider_refusal_text "$(head -c 4000 /dev/zero | tr '\0' x)" | wc -c)" -le 1501 ] || fail "refusal text length"
+ok "provider_refusal_text: the provider's words kept, secrets removed, at most 1500 characters"
 t0=$(date +%s)
 l="$(run 'mkdir -p "$HOME/.local/share/opencode/log"; echo "ERROR service=session error=weekly usage limit reached. It will reset in 2 days 1 hours. To continue using this model now, enable usage" >> "$HOME/.local/share/opencode/log/run.log"; sleep 30')"
 el=$(( $(date +%s) - t0 ))

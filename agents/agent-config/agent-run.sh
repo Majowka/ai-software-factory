@@ -662,16 +662,26 @@ reset_seconds() {
 # shows it. A used-up quota there (OpenCode Go: "weekly usage limit reached. It will reset in 3 days 15 hours") stops
 # the engine at once and writes `quota <seconds until the reset>`; a rate-limit line with nothing else moving for
 # AGENT_RATE_QUIET_SECONDS (180) writes `rate-limit <Retry-After seconds>` (0 when unknown).
-# free_block_until PREV_UNTIL NOW: the end of a new block of an OpenCode Free egress IP that was just refused. PREV_UNTIL is the end of the IP's
+# provider_refusal_text LINE: the engine's log line of a refusal, secrets removed (tokens, keys, bearer headers), at most 1500 characters
+provider_refusal_text() {
+  printf '%s' "$1" | tr '\n\r' '  ' | sed -E 's/(sk-|ghp_|gho_|ghs_|github_pat_|xox[a-z]-|AIza)[A-Za-z0-9._~+\/=-]+/\1[redacted]/g; s/(basic|bearer)[ ]+[A-Za-z0-9._~+\/=-]+/\1 [redacted]/Ig; s/(authorization|token|api[-_]?key|key|secret|password|passwd)(["'"'"']?[ =:]+["'"'"']?)(basic |bearer )?[^ "'"'"',;&]+/\1\2[redacted]/Ig' | cut -c1-1500
+}
+# free_block_until PREV_UNTIL NOW [RETRY_AFTER]: the end of a new block of an OpenCode Free egress IP that was just refused. PREV_UNTIL is the end of the IP's
 # previous block (0: none). A refusal within FREE_BACKOFF_WINDOW (7200 s) after it is a failed probe: the block doubles (FREE_BLOCK_SECONDS 3600 x 2^step,
 # step 0-3, kept in the epoch's last four bits as 12 + step, which an older, unmarked block rarely has); a refusal after a longer quiet spell starts at step 0.
+# RETRY_AFTER (seconds, 0 = the provider named no reset): a reset the provider names (60 s - 7 days, a weekly window included) lengthens the block when it is later than the step.
 free_block_until() {
   local prev="${1:-0}" now="$2" step=0 base="${FREE_BLOCK_SECONDS:-3600}" win="${FREE_BACKOFF_WINDOW:-7200}"
   [[ "$prev" =~ ^[0-9]+$ ]] || prev=0
   if [ "$prev" -gt 0 ] && [ "$now" -ge "$prev" ] && [ $(( now - prev )) -le "$win" ]; then
     [ $(( prev % 16 )) -ge 12 ] && step=$(( prev % 16 - 12 + 1 )); [ "$step" -le 3 ] || step=3
   fi
-  echo $(( ((now + base * (1 << step)) / 16) * 16 + 12 + step ))
+  local ra="${3:-0}" end
+  [[ "$ra" =~ ^[0-9]+$ ]] || ra=0
+  ra=$((10#$ra))
+  end=$(( now + base * (1 << step) ))
+  if [ "$ra" -ge 60 ] && [ "$ra" -le 604800 ] && [ $(( now + ra + 30 )) -gt "$end" ]; then end=$(( now + ra + 30 )); fi
+  echo $(( ((end + 15) / 16) * 16 + 12 + step ))
 }
 stall_flag="$(mktemp)"; rm -f "$stall_flag"; stall_pid=""
 # OpenCode's log directory outlives the call (an earlier step, e.g. the free model that hit its limit, wrote to it, and a
@@ -716,11 +726,13 @@ stall_guard_start() {
         fi
       fi
       if [ -n "$qline" ]; then
-        echo "Liveness guard: the provider's quota is used up (${qline:0:200}): stopping the engine" | tee -a "$log"
+        echo "Liveness guard: the provider's quota is used up ($(provider_refusal_text "$qline" | cut -c1-200)): stopping the engine" | tee -a "$log"
+        # The whole refusal (the line above is cut at 200 characters, before the provider's own words): whether it names a window or a reset time
+        echo "Provider refusal (full): $(provider_refusal_text "$qline")" | tee -a "$log"
         echo "quota $(reset_seconds "$qline")" > "$stall_flag"
       elif [ -n "$line" ]; then
         ra="$(grep -oiE 'retry[-_ ]?after[^0-9]{0,6}[0-9]+' <<<"$line" | grep -oE '[0-9]+$' | tail -n 1)"
-        echo "Liveness guard: OpenCode waits on the provider's rate limit (${line:0:200}), quiet for ${quiet}s: stopping the engine" | tee -a "$log"
+        echo "Liveness guard: OpenCode waits on the provider's rate limit ($(provider_refusal_text "$line" | cut -c1-200)), quiet for ${quiet}s: stopping the engine" | tee -a "$log"
         echo "rate-limit ${ra:-0}" > "$stall_flag"
       elif [ "$quiet" -ge "$limit_s" ]; then
         echo "Liveness guard: no output and no file change for ${mins} min, stopping the engine (stalled)" | tee -a "$log"
@@ -890,14 +902,14 @@ run_opencode() { # $1: note for the header
   # Used-up usage limit: no task calls OpenCode until the reset; when the reset is unknown, one task tries again
   # after LLM_QUOTA_PROBE_SECONDS (an hour)
   if [ "$transient" = quota ]; then
-    # Free usage limits are per measured egress IP, so only that IP's Lease is closed. Keep the agreed one-hour cooldown
-    # even when the provider's error includes a longer reset time; the next PipelineRun is assigned another available IP.
+    # Free usage limits are per measured egress IP, so only that IP's Lease is closed; the next PipelineRun is assigned another available IP.
+    # The default cooldown is an hour; for opencode-free a reset the provider names (up to 7 days) lengthens it below, never shortens it.
     probe="${LLM_QUOTA_PROBE_SECONDS:-3600}"
     if [ "$key" = opencode-free ]; then
       # Backoff (2026-12-21: free refused every call within 10-24 s for 9+ hours; each hourly probe of each IP cost a step its time and a fallback):
       # a call right after the IP's previous block ended (a failed probe) doubles the block, 1 h -> 2 h -> 4 h -> 8 h; a quiet spell resets it.
       # The step is kept in the last bits of the until (no extra state; seconds of a reset do not matter).
-      until_ts="$(free_block_until "${until_ts:-0}" "$(date +%s)")"
+      until_ts="$(free_block_until "${until_ts:-0}" "$(date +%s)" "${retry_after:-0}")"
     else
       [ "$retry_after" -gt 0 ] && probe="$retry_after"
       until_ts=$(( $(date +%s) + probe ))
