@@ -53,6 +53,9 @@ spec:
                   value: "3"
                 - name: DRY_RUN
                   value: "false"
+                # one open issue "Factory stalls" (repository index, number, state, since; no titles) in this repository
+                - name: STALL_ISSUE_REPO
+                  value: "Majowka/ai-software-factory"
                 - name: HOME
                   value: /tmp
                 - name: NAMESPACE
