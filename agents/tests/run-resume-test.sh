@@ -141,8 +141,18 @@ p="$(resume_plan pod-start 0 issue-comment-agent)"
 p="$(RUN_RESUME_PODSTART_WAIT=10 resume_plan pod-start 1 issue-agent)"
 [ "$(jq -c '[.attempt, .wait_s]' <<<"$p")" = '[2,10]' ] || fail "RUN_RESUME_PODSTART_WAIT: $p"
 p="$(resume_plan pod-start 2 issue-agent)"; [ "$(jq -c .exhausted <<<"$p")" = true ] || fail "pod-start uses RUN_RESUME_MAX: $p"
-# observe runs (pr-review-agent, mode=observe) are not resumed and say nothing: report-failure is skipped by its when
-awk '/- name: report-failure/{f=1} f&&/notin/{n=1} f&&n&&/- observe/{print "ok"; exit}' "$(dirname "$0")/../../tekton/pipeline-pr-review-agent.yaml" | grep -q ok || fail "report-failure of pr-review-agent must be skipped in mode observe"
+# observe runs (pr-review-agent, mode=observe) say nothing on the PR but are resumed after an infrastructure failure
+# (asf#848: the approval of an observed review of a pin starts its auto-merge): report-failure runs in observe mode, gets the mode,
+# and its script ends before the comment for observe
+awk '/- name: report-failure/{f=1} f&&/notin/{n=1} f&&n&&/- observe/{print "bad"; exit}' "$(dirname "$0")/../../tekton/pipeline-pr-review-agent.yaml" | grep -q bad && fail "report-failure of pr-review-agent must run in mode observe too"
+awk '/- name: report-failure/{f=1} f&&/- name: mode/{print "ok"; exit}' "$(dirname "$0")/../../tekton/pipeline-pr-review-agent.yaml" | grep -q ok || fail "report-failure of pr-review-agent must get the mode"
+rf="$(dirname "$0")/../../tekton/task-report-failure.yaml"
+awk '/REVIEW_MODE" = observe/{o=NR} /pod-start\|evicted\|image-pull\|network/{k=NR} /gh api -X POST "repos\/\$\{REPO_FULL_NAME\}\/issues/{c=NR} END{exit !(o && k && c && o < k && k < c)}' "$rf" || fail "report-failure: mode observe must end (class filter) before the failure comment"
+[ "$(run_head12 pr-review-agent-obs-1471545507-847-e3ad70d6bf08)" = e3ad70d6bf08 ] || fail "run_head12"
+[ "$(run_head12 pr-review-agent-obs-1471545507-847-e3ad70d6bf08-resume1)" = e3ad70d6bf08 ] || fail "run_head12 of a resume"
+[ -z "$(run_head12 pr-review-agent-run-abc)" ] || fail "run_head12 of a non-review name"
+p="$(RUN_RESUME_PIPELINES="$(sed -n 's/^RUN_RESUME_PIPELINES="\(.*\)"$/\1/p' "$(dirname "$0")/../agent-config/routing.env")" resume_plan pod-start 0 pr-review-agent)"
+[ "$(jq -c '[.class, .wait_s]' <<<"$p")" = '["pod-start",30]' ] || fail "pr-review-agent is resumed after a pod start: $p"
 ok "resume_plan: waits, limit, pipelines"
 p="$(resume_plan quota 2 issue-agent 1200 0)"
 [ "$(jq -c '[.attempt, .max, .exhausted]' <<<"$p")" = '[3,12,null]' ] || fail "quota after two failures of other classes: $p"

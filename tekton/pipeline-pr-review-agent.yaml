@@ -901,11 +901,10 @@ spec:
           operator: notin
           values:
             - Failed
-        # Observation says nothing on the pull request, a failure included (it is in the run log)
-        - input: $(params.mode)
-          operator: notin
-          values:
-            - observe
+      # Mode observe runs the task too, for the resume only: it says nothing on the pull request, a failure included (it is in
+      # the run log), and resumes an open pull request at its head after an infrastructure failure (pod start, eviction, image pull,
+      # network). Since asf#848 the approval of an observed review of a gate-verified pin starts its auto-merge, so a review lost to
+      # a pod that could not start must not leave the pull request without one.
       taskRef:
         name: report-failure
       # Read-only: out/agent-tasks.jsonl names the failure class and the provider's reset (a Claude usage limit that resets in
@@ -928,6 +927,8 @@ spec:
           value: $(context.pipelineRun.name)
         - name: namespace
           value: $(context.pipelineRun.namespace)
+        - name: mode
+          value: $(params.mode)
     # Always: what the agents did (engines, fallbacks, times) and the PR, for the run log kept by run-pruner
     - name: record-run
       taskRef:
