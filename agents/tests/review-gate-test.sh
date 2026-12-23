@@ -483,7 +483,7 @@ if len(sys.argv) > 1 and sys.argv[1] == "threads":
     sys.exit(int(os.environ.get("GATE_THREADS_RC", "0")))
 if len(sys.argv) > 1 and sys.argv[1] == "classify" and os.environ.get("GATE_STUB_MODE") == "pin":
     out = sys.argv[sys.argv.index("--out") + 1]
-    open(out, "w").write('{"class":"A","approve_ok":true,"pin":true,"files":[],"b_files":[],"lines":2,"n_files":1,"checked":1,"error":null}')
+    open(out, "w").write('{"class":"A","approve_ok":%s,"pin":true,"files":[],"b_files":[],"lines":2,"n_files":1,"checked":1,"error":null}' % os.environ.get("GATE_PIN_APPROVE", "true"))
     sys.exit(0)
 if len(sys.argv) > 1 and sys.argv[1] == "checks":
     cnt = os.environ["GATE_COUNT_FILE"]
@@ -518,6 +518,16 @@ cls_a pinauto "$RUN_OK"; jq '.user = {"type": "User", "login": "kamcio2603"}' "$
 echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"; rm -f "$FIX/gate-count"
 APPROVE_GATE="$tmp/gate-wait.py" GATE_COUNT_FILE="$FIX/gate-count" GATE_STUB_MODE="pin" publish auto
 check "auto, pin of a person (gate: pin): auto-merge is turned on" 'grep -q -- "--auto --merge" "$FIX/calls.log"'
+# the gate refuses an approval (approve_ok false): a pin does not lift the hold; a blocker on a pin starts no fix round
+cls_a pinnoapprove "$RUN_OK"; jq '.user = {"type": "User", "login": "kamcio2603"}' "$FIX/GET_repos_Majowka_demo_pulls_7.json" > "$FIX/pr7.tmp" && mv "$FIX/pr7.tmp" "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"; rm -f "$FIX/gate-count"
+GATE_PIN_APPROVE=false APPROVE_GATE="$tmp/gate-wait.py" GATE_COUNT_FILE="$FIX/gate-count" GATE_STUB_MODE="pin" publish auto
+check "auto, pin of a person but the gate refuses an approval: no auto-merge" '! grep -q -- "--auto --merge" "$FIX/calls.log"'
+cls_a pinblocker "$RUN_OK"; jq '.user = {"type": "User", "login": "kamcio2603"}' "$FIX/GET_repos_Majowka_demo_pulls_7.json" > "$FIX/pr7.tmp" && mv "$FIX/pr7.tmp" "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "price can be None"}]}' > "$w/out/review.json"; rm -f "$FIX/gate-count"
+APPROVE_GATE="$tmp/gate-wait.py" GATE_COUNT_FILE="$FIX/gate-count" GATE_STUB_MODE="pin" publish auto
+check "auto, pin of a person with a blocker: no fix round, no auto-merge" '[ ! -f "$FIX/event-factory_review_fix.json" ] && ! grep -q -- "--auto --merge" "$FIX/calls.log"'
+echo '{"verdict": "approve", "findings": [], "checked": ["docs/archive/a.md"], "advice": {"opinion": "raczej tak", "reason": "small"}}' > "$w/out/review.json"
 cls_a classa-zero '{"check_runs": []}'; publish comment
 check "class A, no check at all -> COMMENT, reason logged" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ]'
 # REVIEW_REQUIRED_CHECKS of review.env reaches the gate: the required context must be a GitHub Actions run (and the rules must

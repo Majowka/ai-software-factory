@@ -262,7 +262,9 @@ if [ "$MODE" = auto ]; then
   # Exception: a gitops pin the approve-gate itself classified as a pin (only 40-hex ref/newTag swaps of the factory, the new
   # commit ahead of the old one and on its default branch). Sessions open those under a person's login; they carry no
   # code, so they may merge once approved. Anything else of a person stays advice only.
+  # Only for the merge itself (a fix round stays off for a pin) and only when the gate also allows an approval.
   PIN_ONLY="$(jq -r '.pin // false' "$w/gate.json" 2>/dev/null || echo false)"
+  [ "$GATE" = merge ] && [ "$APPROVE_OK" = true ] || PIN_ONLY=false
   if [ "$GATE" != hold ] && [ "$PIN_ONLY" != true ] && [ "$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}" --jq .user.type 2>/dev/null || true)" != Bot ]; then
     GATE=hold; GATE_NOTE=human
     echo "Auto-merge and fix round stay off: the pull request is not the factory's own (author is not a bot); advice only"
