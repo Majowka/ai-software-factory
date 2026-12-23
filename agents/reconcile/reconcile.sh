@@ -264,15 +264,27 @@ backlog_load() {
 # Same switch as the runs of closed tasks (cancel): observe only says what it would delete, off does nothing. A run the dispatcher started
 # in the meantime changed (409) and is left alone. The state of a pull request comes from task_state (ETag cache).
 obs_sweep() {
-  local cancel key name rv requested st closed_at code
+  local cancel key name rv requested st closed_at code lines n start i reads t0
   cancel="$(mode cancel)"
   [ "$cancel" != off ] || return 0
   [ -s "$STATE/obs.jsonl" ] || return 0
-  while read -r key name rv requested; do
+  mapfile -t lines < <(jq -r '"\(.key) \(.name) \(.rv) \(.requested)"' "$STATE/obs.jsonl" 2>/dev/null)
+  n="${#lines[@]}"
+  [ "$n" -gt 0 ] || return 0
+  # Bounded per tick (OBS_SWEEP_MAX pull requests read, OBS_SWEEP_SECONDS): the rest follows next tick from the saved position,
+  # so a slow GitHub cannot hold back the heartbeat of the regular reconcile
+  start="$(cat "$STATE/obs.offset" 2>/dev/null || echo 0)"
+  [[ "$start" =~ ^[0-9]+$ ]] || start=0
+  start=$(( start % n )); reads=0; t0="$(date +%s)"
+  for (( i = 0; i < n; i++ )); do
+    if [ "$reads" -ge "${OBS_SWEEP_MAX:-30}" ] || [ $(( $(date +%s) - t0 )) -ge "${OBS_SWEEP_SECONDS:-90}" ]; then break; fi
+    read -r key name rv requested <<< "${lines[$(( (start + i) % n ))]}"
     [ -n "$name" ] || continue
     if [ -n "${FACTORY_REPOS:-}" ] && [[ " $FACTORY_REPOS " != *" ${key%#*} "* ]]; then continue; fi
+    reads=$(( reads + 1 ))
     st="$(task_state "$key")"
-    [ -s "$BACKOFF_FILE" ] && [ "$(cat "$BACKOFF_FILE")" -gt "$(date +%s)" ] && return 0
+    # A rate limit ended the sweep: the tick is not complete (no heartbeat), like every other read that hits it
+    if [ -s "$BACKOFF_FILE" ] && [ "$(cat "$BACKOFF_FILE")" -gt "$(date +%s)" ]; then return 1; fi
     [ "${st%% *}" = closed ] || continue
     closed_at="${st#closed }"
     [[ "$requested" > "$closed_at" ]] && continue
@@ -288,7 +300,9 @@ obs_sweep() {
       409) echo "$(date -u +%FT%TZ) ${name} changed (started?) before it could be deleted: next round" ;;
       *) echo "could not delete ${name} (HTTP ${code}): $(jq -r '.message // .' "$STATE/out.json" 2>/dev/null)" >&2 ;;
     esac
-  done < <(jq -r '"\(.key) \(.name) \(.rv) \(.requested)"' "$STATE/obs.jsonl" 2>/dev/null)
+  done
+  echo $(( (start + i) % n )) > "$STATE/obs.offset"
+  return 0
 }
 
 # reconcile_tick: one round. Writes CLOSED_FILE and TASK_OF_FILE and stops the runs of closed tasks.
@@ -416,7 +430,7 @@ reconcile_tick() {
         fi
       done
   done < <(task_keys "$STATE/runs.jsonl" "$now")
-  obs_sweep
+  obs_sweep || return 1
   sort -u "$STATE/closed.new" > "$STATE/closed.sorted"
   mv "$STATE/closed.sorted" "$CLOSED_FILE"
   # A finished run whose outcome is not written yet keeps its pull request -> task line: task_keys no longer lists it,

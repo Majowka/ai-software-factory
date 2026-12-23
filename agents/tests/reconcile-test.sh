@@ -135,6 +135,15 @@ grep -q "^DELETE .*/pipelineruns/pr-review-agent-run-ob1 .*rv-pr-review-agent-ru
   && ok "a waiting automatic review (observe) of a closed or merged PR is deleted, only if unchanged" || bad "observe review of a closed PR not deleted: $(grep ob1 "$w/k8s.log")"
 grep -q "pr-review-agent-run-ob2\|pr-review-agent-run-ob3\|pr-review-agent-run-ob4" "$w/k8s.log" && bad "an observe review of an open PR, requested after the close, or active was touched" \
   || ok "an automatic review of an open PR, one requested after the close and an active one are untouched"
+# obs_sweep is bounded per tick and keeps its place; a rate limit makes the sweep fail
+( ob="$w/obsb"; mkdir -p "$ob"; STATE="$ob"; BACKOFF_FILE="$ob/backoff"; MODE_DIR="$ob/m"; mkdir -p "$MODE_DIR"; echo observe > "$MODE_DIR/cancel"
+  for k in 1 2 3 4 5; do printf '{"name":"n%s","key":"o/r#%s","rv":"1","requested":"2020-01-01T00:00:00Z"}\n' "$k" "$k"; done > "$ob/obs.jsonl"
+  seen="$ob/seen"; : > "$seen"; task_state() { echo "$1" >> "$seen"; echo "open"; }
+  OBS_SWEEP_MAX=2 obs_sweep; a="$(tr '\n' ' ' < "$seen")"; OBS_SWEEP_MAX=2 obs_sweep; OBS_SWEEP_MAX=2 obs_sweep; b="$(tr '\n' ' ' < "$seen")"
+  [ "$a" = "o/r#1 o/r#2 " ] && [ "$b" = "o/r#1 o/r#2 o/r#3 o/r#4 o/r#5 o/r#1 " ] || { echo "BOUND $a | $b"; exit 1; }
+  task_state() { echo $(( $(date +%s) + 600 )) > "$BACKOFF_FILE"; echo; }
+  obs_sweep && { echo "NOFAIL"; exit 1; }; exit 0 ) > "$w/obsb.out" 2>&1 \
+  && ok "obs_sweep: at most OBS_SWEEP_MAX reads per tick, continues where it stopped, a rate limit fails the tick" || bad "obs_sweep bound: $(cat "$w/obsb.out")"
 grep -q "o/r#7 " "$w/gh.log" && bad "finished task asked" || ok "a task with only an old finished run is not asked"
 grep -qx "o/r#5 $T2" "$CLOSED_FILE" && ok "a recently failed run's closed task is in the closed file" || bad "closed file misses o/r#5: $(cat "$CLOSED_FILE")"
 grep -q "o/r#3" "$CLOSED_FILE" && bad "open task in the closed file" || ok "an open task is not in the closed file"
