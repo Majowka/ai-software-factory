@@ -536,7 +536,7 @@ check "auto, pin of a person whose review is not an approval (red check): no aut
 cls_a pinrefused "$RUN_OK"; jq '.user = {"type": "User", "login": "kamcio2603"}' "$FIX/GET_repos_Majowka_demo_pulls_7.json" > "$FIX/pr7.tmp" && mv "$FIX/pr7.tmp" "$FIX/GET_repos_Majowka_demo_pulls_7.json"
 echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"; rm -f "$FIX/gate-count"
 GH_REFUSE_RC=1 GH_REFUSE_EVENT=APPROVE GH_REFUSE_MSG="HTTP 422 Unprocessable Entity: Can not approve" APPROVE_GATE="$tmp/gate-wait.py" GATE_COUNT_FILE="$FIX/gate-count" GATE_STUB_MODE="pin" publish auto
-check "auto, pin of a person, the approval is refused by GitHub (comment instead): no auto-merge" '[ "$(jq -r .event "$FIX"/posted-*reviews.json | tail -n 1)" = COMMENT ] && ! grep -q -- "--auto --merge" "$FIX/calls.log"'
+check "auto, pin of a person, the approval is refused by GitHub (comment instead): no auto-merge, the body does not say it is on" '[ "$(jq -r .event "$FIX"/posted-*reviews.json | tail -n 1)" = COMMENT ] && ! grep -q -- "--auto --merge" "$FIX/calls.log" && ! posted_body | grep -q "turned on for commit"'
 echo '{"verdict": "approve", "findings": [], "checked": ["docs/archive/a.md"], "advice": {"opinion": "raczej tak", "reason": "small"}}' > "$w/out/review.json"
 cls_a classa-zero '{"check_runs": []}'; publish comment
 check "class A, no check at all -> COMMENT, reason logged" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ]'

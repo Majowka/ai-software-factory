@@ -446,6 +446,8 @@ comments_json() {
   jq '[.findings[] | select(.inline) | {path, line, side: "RIGHT", body: "**\(.severity)**: \(.body)"}]' "$w/findings.json"
 }
 post_review() { # $1 event, $2 inline 1/0
+  # the body says what happens to the merge: for a person's pin that is only on with an approval, so decide it for the event tried
+  EVENT="$1"; pin_recheck
   build_body "$1" "$2" > "$w/review-body.md"
   # Tokens and time of the review (usage-footer.sh, reads $w/out/agent-tasks.jsonl)
   if [ -f "${AGENT_CONFIG_DIR:-/config}/usage-footer.sh" ]; then
@@ -556,6 +558,7 @@ fi
 if [ -z "$POSTED" ]; then
   # Last resort: the report as a plain PR comment. Older reviews stay as they are.
   echo "GitHub refused every form of the review; posting the report as a PR comment"
+  EVENT=COMMENT; pin_recheck
   build_body COMMENT 0 > "$w/review-body.md"
   jq -n --rawfile body "$w/review-body.md" '{body: $body}' > "$w/comment-req.json"
   if ! gh api -X POST "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" --input "$w/comment-req.json" > "$w/comment-posted.json" 2> "$w/comment-err.txt"; then
@@ -565,7 +568,6 @@ if [ -z "$POSTED" ]; then
   fi
   URL="$(jq -r .html_url "$w/comment-posted.json")"; echo "Posted the report as a comment: ${URL}"
   post_advice
-  EVENT=COMMENT; pin_recheck
   apply_gate "c$(jq -r .id "$w/comment-posted.json")"
   exit 0
 fi
