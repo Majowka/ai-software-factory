@@ -360,6 +360,7 @@ spec:
                   | sort_by(.created, .name) as $g | $g[-1] as $newest | ([$g[] | select(.low | not)] | last) as $newauto
                   | $g[] | . as $r | (if $r.low then $newest else $newauto end) as $by
                   | select($by != null and $by.name != $r.name)
+                  | select(($by.afterfree and ($by.name == ($r.name + "-paid"))) | not)
                   | "\(if $r.pending then "delete" else "cancel" end) \($r.name) \($by.name) \($r.review)"' \
                   /tmp/runs.jsonl > /tmp/supersede.txt
                 : > /tmp/gone.txt; : > /tmp/handled.txt
@@ -512,7 +513,7 @@ spec:
                 # " aged" (keep it the last field of the plan line): a push review that waited REVIEW_AGED_SECONDS; " canary": every run of the
                 # canary repository. The age of any other run changes nothing (order_plan: class first, `fair` against starvation)
                 def aged: .review != null and .low and (($now - (.created | fromdateiso8601)) >= $aged);
-                def rev: (if .review == null then "-" elif .low then "A:\(.review)" elif .auto and (.personfix | not) then "F:\(.review)" else "M:\(.review)" end)
+                def rev: (if .review == null then "-" elif .low then "A:\(.review)" elif .auto and (.personfix | not) and (.afterfree | not) then "F:\(.review)" else "M:\(.review)" end)
                   + (if .repo == $canary then " canary" elif aged then " aged" else "" end);
                 def hold_key: if $mode == "enforce" then .task else .pr end;
                 def lease: if .task == null or .task == "?" then "-" else .task end;
@@ -535,7 +536,7 @@ spec:
                         and (" \(.repo | ascii_downcase) " as $rp | $freerepos | contains($rp))))))
                     # An automatic review (mode auto / observe) waits for the finished CI of its commit (reconcile review-ci.sh marks it ai-factory/ci-state=ok),
                     # at most REVIEW_CI_WAIT_SECONDS (a run marked ci-state=red, a required check failed: REVIEW_CI_RED_HOLD_SECONDS, 6 h); `@ai review` of a person is not gated. Switch REVIEW_WAIT_CI=off: as before.
-                    | select($ciwait != "on" or .review == null or (.auto | not) or .ci_ok or ($now - (.created | fromdateiso8601)) >= (if .ci_red then $redcap else $cicap end))
+                    | select($ciwait != "on" or .review == null or (.auto | not) or .afterfree or .ci_ok or ($now - (.created | fromdateiso8601)) >= (if .ci_red then $redcap else $cicap end))
                     | select($rvmode != "enforce" or (.review != null and .auto | not) or ($yield == "" and ((.low | not) or ($now - (.created | fromdateiso8601)) >= $deb)))
                     | select(.key == null or ($closed[0][.key] // "") == "" or ($closed[0][.key] != "unknown" and .requested > $closed[0][.key]))] | sort_by([($freeonly == 1 and .review != null), ($rvmode == "enforce" and .review != null and .low and (($now - (.created | fromdateiso8601)) < $aged)), .created, .name])
                 | reduce .[] as $r ({seen: {}, busy: $busy, out: []};
@@ -639,6 +640,10 @@ spec:
                 rfmax="$(sed -n 's/^REVIEW_FREE_MAX=//p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"
                 [[ "$rfmax" =~ ^[0-9]+$ ]] || rfmax=1
                 [ $((rfmax - reviews)) -ge "$rfree" ] || rfree=$((rfmax - reviews)); [ "$rfree" -gt 0 ] || rfree=0
+                # A review never takes capacity a fix is waiting for: with more fixes eligible than free slots, no review starts (fixes first)
+                nrev_wait="$(sed -n 's/^start //p' /tmp/plan.txt | grep -vc '^pr-review-agent-' || true)"
+                [[ "$nrev_wait" =~ ^[0-9]+$ ]] || nrev_wait=0
+                [ "$nrev_wait" -le "$free" ] || rfree=0
               fi
               egress_added='{}'
               while [ $((free + rfree)) -gt 0 ] && read -r run task rev _; do

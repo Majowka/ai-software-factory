@@ -36,4 +36,13 @@ grep -q '^OPENCODE_FREE_MAX_SECONDS_REVIEW=900' "$repo_root/agents/agent-config/
 ok "model unchanged (deepseek-v4.1-flash-free), review cap 900 s"
 grep -q 'afterfree: ((.metadata.annotations\["ai-factory/review-for"\] // "") == "after-free")' "$d" || fail "dispatcher: afterfree flag missing"
 ok "the follow-up review (review_for after-free) never starts on the free model, starts normally when a paid engine is back"
+grep -qF 'review_suffix' "$repo_root/tekton/eventlistener-new-issue.yaml" && grep -qF '$(extensions.review_suffix)' "$repo_root/tekton/triggerbinding-factory-review.yaml" || fail "the paid follow-up has no run name of its own (-paid)"
+grep -qF '$by.afterfree and ($by.name == ($r.name + "-paid"))' "$d" || fail "dispatcher: the paid follow-up would supersede (cancel) the free review that requests it"
+grep -qF 'and (.afterfree | not) then "F:' "$d" && grep -qF 'or .afterfree or .ci_ok' "$d" || fail "dispatcher: the follow-up is limited by the daily review count or waits for CI"
+grep -qF 'nrev_wait' "$d" && grep -qF '[ "$nrev_wait" -le "$free" ] || rfree=0' "$d" || fail "dispatcher: a free review may take the slot of a waiting fix"
+grep -qF 'OPENCODE_FREE_MAX_SECONDS_REVIEW' "$repo_root/agents/agent-config/agent-run.sh" || fail "agent-run: the free review cap is not applied"
+for f in tekton/pipeline-pr-review-agent.yaml tekton/components/stateless-review/pipeline.yaml; do
+  grep -qF '"$ENG" != opencode-free ] && [ -s /workspace/out/review.md ]' "$repo_root/$f" || fail "$f: a failed free review is recovered and posted"
+done
+ok "own run name for the follow-up, no self-cancel, no daily limit or CI wait for it, fixes before reviews in capacity, review cap applied, no late recovery on free"
 echo "review-on-free tests passed"

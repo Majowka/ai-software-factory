@@ -4,6 +4,17 @@ review_fix_body() {
 }
 # One-pod review (task send-event): publish left {id, url, title, base, round, max}; the payload is rebuilt here from the
 # run's own repository and pull request (REPO_FULL_NAME, PR_NUMBER), never taken as it is.
+# One-pod review of the free model (task send-event): publish left {kind: after-free, head, impl}; the paid review of that head is asked for
+# here, in the pod that holds the webhook secret. The repository and the pull request are the run's own; the fields are checked.
+factory_send_after_free() {
+  local ev="$1" head impl
+  head="$(jq -r '.head // ""' <<<"$ev")"; impl="$(jq -r '.impl // ""' <<<"$ev")"
+  [[ "$head" =~ ^[0-9a-f]{40}$ && "$impl" =~ ^(opencode|claude|claude-api|agy)$ ]] || { echo "factory_send_after_free: bad fields" >&2; return 1; }
+  # shellcheck disable=SC1091
+  ( local AUTO_REVIEW=1 AUTO_REVIEW_ENGINE_FOR_OPENCODE=claude AUTO_REVIEW_ENGINE_FOR_CLAUDE=opencode AUTO_REVIEW_ENGINE_FOR_CLAUDE_API=opencode
+    [ -f "${AGENT_CONFIG_DIR:-/config}/review.env" ] && . "${AGENT_CONFIG_DIR:-/config}/review.env"
+    . "${AGENT_CONFIG_DIR:-/config}/review-gate.sh"; REVIEW_IMPL_ENGINE="$impl"; review_request "$PR_NUMBER" "$head" after-free )
+}
 factory_send_review_fix() {
   local ev="$1" url id base round max payload
   url="$(jq -r '.url // ""' <<<"$ev")"; id="$(jq -r '.id // ""' <<<"$ev")"; base="$(jq -r '.base // ""' <<<"$ev")"

@@ -678,7 +678,8 @@ spec:
               done
               # A run that already wrote a complete review (review.md and a valid review.json) and then failed on a late error (network, timeout)
               # keeps its result: it is published instead of being lost or repeated
-              if [ "$RC" -ne 0 ] && [ -s /workspace/out/review.md ] && jq -e . /workspace/out/review.json >/dev/null 2>&1; then
+              # (not a review by the free model: a timed-out or failed free review is not posted)
+              if [ "$RC" -ne 0 ] && [ "$ENG" != opencode-free ] && [ -s /workspace/out/review.md ] && jq -e . /workspace/out/review.json >/dev/null 2>&1; then
                 echo "The review engine ${ENG} ended with exit ${RC} after writing a complete review: the written result is published"
                 RC=0
               fi

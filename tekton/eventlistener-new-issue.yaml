@@ -381,6 +381,16 @@ spec:
           ref:
             kind: ClusterInterceptor
             name: github
+        # The paid review that follows a review by the free model (review_for after-free) has its own run name (-paid): the free run
+        # of the same commit is still active when it is requested, and a run name is the identity of a review
+        - params:
+            - name: overlays
+              value:
+                - key: review_suffix
+                  expression: "has(body.review_for) && body.review_for == 'after-free' ? '-paid' : ''"
+          ref:
+            kind: ClusterInterceptor
+            name: cel
       name: factory-review
       template:
         ref: pr-review

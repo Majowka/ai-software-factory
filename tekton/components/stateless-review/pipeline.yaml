@@ -698,7 +698,8 @@ spec:
           done
           # A run that already wrote a complete review (review.md and a valid review.json) and then failed on a late error (network, timeout)
           # keeps its result: it is published instead of being lost or repeated
-          if [ "$RC" -ne 0 ] && [ -s /workspace/out/review.md ] && jq -e . /workspace/out/review.json >/dev/null 2>&1; then
+          # (not a review by the free model: a timed-out or failed free review is not posted)
+          if [ "$RC" -ne 0 ] && [ "$ENG" != opencode-free ] && [ -s /workspace/out/review.md ] && jq -e . /workspace/out/review.json >/dev/null 2>&1; then
             echo "The review engine ${ENG} ended with exit ${RC} after writing a complete review: the written result is published"
             RC=0
           fi
@@ -1233,6 +1234,12 @@ spec:
           #!/usr/bin/env bash
           set -uo pipefail
           . /config/factory-event.sh
+          if [ "$(jq -r '.kind // ""' <<<"$EVENT")" = after-free ]; then
+            factory_send_after_free "$EVENT" && exit 0
+            GH_TOKEN="$(bash /config/gh-app-token.sh)" && export GH_TOKEN && gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" \
+              --body "The review by a paid engine could not be queued behind the review by the free model. Comment \`@ai review\` after the limits reset." >/dev/null
+            exit 0
+          fi
           factory_send_review_fix "$EVENT" && exit 0
           GH_TOKEN="$(bash /config/gh-app-token.sh)" && export GH_TOKEN && gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" \
             --body "The automatic fix round for the independent review could not be started. Comment \`@ai\` with what to fix, or fix it by hand." >/dev/null
