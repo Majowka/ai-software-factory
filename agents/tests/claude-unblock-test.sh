@@ -75,7 +75,7 @@ until_of() { jq -r '.metadata.annotations["ai-factory/until"]' "$L/llm-block-$1.
 fresh="$((now - 120))"
 lease claude "$((now + 86400))" "$((now - 7200))"; lease claude-soft "$((now + 86400))" "$((now - 7200))"
 note run-note-a "{\"ai-factory/quota-claude\": \"$((now + 86400)) Claude: 72% okna 7d\"}"
-note run-note-p "{\"ai-factory/claude-max-probe\": \"$fresh hard=ok soft=over h5=10 d7=60\"}"
+note run-note-p "{\"ai-factory/pod\": \"claude-max-probe-29-abc\", \"ai-factory/claude-max-probe\": \"$fresh hard=ok soft=over h5=10 d7=60\"}"
 MODE=observe tick
 check "observe: logs, lifts nothing" 'grep -q "would be lifted" "$w/tickout" && [ "$(until_of claude)" = "$(iso $((now + 86400)))" ]'
 tick
@@ -86,7 +86,7 @@ check "the lifted block records where it came from" 'jq -e ".metadata.annotation
 # quota_tick-like rewrite is impossible: a stale report is gone; a later real report still blocks
 llm_block_write claude "$((now + 7200))" "again" test; check "a new report after the lift blocks again" '[ "$(until_of claude)" = "$(iso $((now + 7200)))" ]'
 # a block written after the reading stays
-note run-note-p "{\"ai-factory/claude-max-probe\": \"$fresh hard=ok soft=ok h5=10 d7=20\"}"
+note run-note-p "{\"ai-factory/pod\": \"claude-max-probe-29-abc\", \"ai-factory/claude-max-probe\": \"$fresh hard=ok soft=ok h5=10 d7=20\"}"
 tick
 check "block written after the reading (set-at newer): stays" '[ "$(until_of claude)" = "$(iso $((now + 7200)))" ]'
 check "soft block lifted when its verdict is ok" '[ "$(date -u -d "$(until_of claude-soft)" +%s)" -le "$(date +%s)" ]'
@@ -98,8 +98,10 @@ note run-note-p '{"ai-factory/claude-max-probe": "garbage"}'; tick
 check "unreadable report: stays" '[ "$(until_of claude)" = "$(iso $((now + 86400)))" ]'
 note run-note-p "{\"ai-factory/claude-max-probe\": \"$fresh hard=over soft=over h5=60 d7=60\"}"; tick
 check "verdict over: stays" '[ "$(until_of claude)" = "$(iso $((now + 86400)))" ]'
-note run-note-p "{\"ai-factory/claude-max-probe\": \"$fresh hard=ok soft=ok h5=10 d7=20\"}"; MODE=off tick
+note run-note-p "{\"ai-factory/pod\": \"claude-max-probe-29-abc\", \"ai-factory/claude-max-probe\": \"$fresh hard=ok soft=ok h5=10 d7=20\"}"; MODE=off tick
 check "switch off: stays" '[ "$(until_of claude)" = "$(iso $((now + 86400)))" ]'
+note run-note-p "{\"ai-factory/pod\": \"pr-comment-agent-x\", \"ai-factory/claude-max-probe\": \"$fresh hard=ok soft=ok h5=10 d7=20\"}"; tick
+check "a report from a pod that is not claude-max-probe: stays" '[ "$(until_of claude)" = "$(iso $((now + 86400)))" ]'
 # OpenCode Go: only a block that the dispatcher gate wrote
 lease opencode "$((now + 86400))" 0
 llm_block_clear opencode r run-dispatcher "" run-dispatcher; rc=$?
