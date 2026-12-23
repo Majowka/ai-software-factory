@@ -9,9 +9,11 @@
 # Needs kapi/api, NAMESPACE (ns), mode, llm_block_clear (llm-block.sh) and the run notes in $STATE/notes.json (quota_tick lists them just before).
 CLAUDE_UNBLOCK_MAX_AGE="${CLAUDE_UNBLOCK_MAX_AGE:-1800}"
 
-# claude_unblock_verdict <notes.json> <now>: "<epoch> <hard> <soft> <h5> <d7>" of the newest fresh report, nothing when there is none
+# claude_unblock_verdict <notes.json> <now>: only from a run note of a claude-max-probe pod (annotation ai-factory/pod, set by run_note from HOSTNAME);
+# any other pod of the same ServiceAccount cannot lift a block with a hand-written report. "<epoch> <hard> <soft> <h5> <d7>" of the newest fresh report, nothing when there is none
 claude_unblock_verdict() {
-  jq -r --argjson now "$2" --argjson max "$CLAUDE_UNBLOCK_MAX_AGE" '[.items[]? | .metadata.annotations["ai-factory/claude-max-probe"] // empty
+  jq -r --argjson now "$2" --argjson max "$CLAUDE_UNBLOCK_MAX_AGE" '[.items[]? | select((.metadata.annotations["ai-factory/pod"] // "") | startswith("claude-max-probe-"))
+      | .metadata.annotations["ai-factory/claude-max-probe"] // empty
       | capture("^(?<t>[0-9]{9,11}) hard=(?<hard>ok|over) soft=(?<soft>ok|over) h5=(?<h5>[0-9]{1,3}) d7=(?<d7>[0-9]{1,3})$")?
       | select((.t | tonumber) <= $now + 60 and (.t | tonumber) >= $now - $max)]
     | sort_by(.t | tonumber) | last // empty | "\(.t) \(.hard) \(.soft) \(.h5) \(.d7)"' "$1" 2>/dev/null

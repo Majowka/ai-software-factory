@@ -206,7 +206,8 @@ spec:
               [[ "$st" =~ ^[0-9]+\  ]] && set_gate opencode "${st%% *}" "${st#* }"
               # Every window ok again: a block that this gate wrote (set-by run-dispatcher) ends now, not at the resetsAt it was closed with
               # (the limit may have been renewed early). A block written from an agent's report stays. Switch claude_unblock: only enforce lifts.
-              if [ "${st%% *}" = 0 ] && [ "$(mode claude_unblock)" = enforce ]; then
+              # (an answer without any window is no confirmation: go_pct is empty then)
+              if [ "${st%% *}" = 0 ] && [ -n "$go_pct" ] && [ "$(mode claude_unblock)" = enforce ]; then
                 llm_block_clear opencode "OpenCode Go usage endpoint: every window ok (blokada zdjęta przed resetem)" run-dispatcher "" run-dispatcher \
                   && echo "$(date -u +%FT%TZ) opencode quota gate lifted: every window ok"
               fi

@@ -9,6 +9,9 @@ metadata:
   name: claude-max-probe
   namespace: ai-factory
 spec:
+  # SUSPENDED (Kamil 2026-12-23: a `claude -p` call carries Claude Code's whole default prompt and tools, which wastes subscription tokens).
+  # Not to be resumed before a cheaper reading is measured and agreed (direct API call with a one-line system prompt, or rate-limit headers).
+  suspend: true
   schedule: "3,18,33,48 * * * *"
   concurrencyPolicy: Forbid
   startingDeadlineSeconds: 600
