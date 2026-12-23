@@ -136,5 +136,19 @@ grep -q 'statuses/abc123 -f state=pending -f context=factory/canary' "$w/gh-held
 rc=0; run_canary "$w/none.json" "$w/gh-none.log" || rc=$?
 [ "$rc" -eq 1 ] || fail "no implement run at all must fail (exit 1), got $rc"
 grep -q 'statuses/abc123 -f state=failure -f context=factory/canary' "$w/gh-none.log" || fail "no run: status must be failure: $(cat "$w/gh-none.log")"
+# inconclusive_since: the series start survives from commit to commit; a conclusive status ends it
+cat > "$w/bin/gh" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *"commits?per_page=20"*) printf '%s\n' c3 c2 c1 ;;
+  *"commits/c3/statuses"*) echo "none|" ;;
+  *"commits/c2/statuses"*) echo "pending|canary inconclusive since 2026-12-21T03:06:00Z: run queued 1514s" ;;
+  *"commits/c1/statuses"*) echo "failure|canary failed: time" ;;
+esac
+SH
+[ "$(PATH="$w/bin:$PATH" inconclusive_since tok o/g)" = 2026-12-21T03:06:00Z ] || fail "series start not kept: $(PATH="$w/bin:$PATH" inconclusive_since tok o/g)"
+sed -i 's#\*"commits/c2/statuses"\*) echo .*#*"commits/c2/statuses"*) echo "success|canary ok" ;;#' "$w/bin/gh"
+[ "$(PATH="$w/bin:$PATH" inconclusive_since tok o/g)" != 2026-12-21T03:06:00Z ] || fail "a success must end the series"
+grep -q 'inconclusive since' "$w/gh-held.log" || fail "status description must say since when: $(cat "$w/gh-held.log")"
 echo "ok: engine-less canary is pending, a real failure is failure"
 echo "ok: canary verdict, run selection, and EXIT trap cleanup"

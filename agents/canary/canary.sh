@@ -62,6 +62,23 @@ queued_run() {
     and .spec.status == "PipelineRunPending")] | sort_by(.metadata.creationTimestamp) | last | .metadata.name // empty' "$1"
 }
 
+# inconclusive_since <statuses token> <repo>: when the canary became inconclusive. Walks the newest commits of the default branch (at most 20) and
+# reads the newest factory/canary status of each: a `pending` one carries "since <time>" in its description (keep that time), success/failure ends
+# the walk (the series starts now), a commit without the status is skipped. A long series of `pending` must not hide that nothing was tested.
+inconclusive_since() {
+  local tok="$1" repo="$2" sha line state desc
+  while read -r sha; do
+    [ -n "$sha" ] || continue
+    line="$(GH_TOKEN="$tok" gh api "repos/$repo/commits/$sha/statuses?per_page=100" --jq '[.[] | select(.context == "factory/canary")] | sort_by(.created_at) | last | (.state // "none") + "|" + (.description // "")' 2>/dev/null || echo "none|")"
+    state="${line%%|*}"; desc="${line#*|}"
+    case "$state" in
+      pending) case "$desc" in *"since "[0-9]*) desc="${desc#*since }"; desc="${desc%% *}"; echo "${desc%:}"; return 0 ;; esac; break ;;
+      success|failure|error) break ;;
+    esac
+  done < <(GH_TOKEN="$tok" gh api "repos/$repo/commits?per_page=20" --jq '.[].sha' 2>/dev/null)
+  date -u +%FT%TZ
+}
+
 [ -z "${CANARY_LIB:-}" ] || return 0 2>/dev/null || exit 0
 
 log() { echo "canary: $*" >&2; }
@@ -129,7 +146,7 @@ main() {
       local isha ist_token
       ist_token="$(GH_APP_TOKEN_REPOSITORIES="${STATUS_REPO#*/}" GH_APP_TOKEN_PERMISSIONS="statuses=write,contents=read" GH_APP_TOKEN_STRICT=1 bash "${GH_TOKEN_SH:-/config/gh-app-token.sh}")" || { log "no status token"; exit 2; }
       isha="$(GH_TOKEN="$ist_token" gh api "repos/$STATUS_REPO/commits/HEAD" --jq .sha)" || { log "cannot read HEAD of $STATUS_REPO"; exit 2; }
-      GH_TOKEN="$ist_token" gh api "repos/$STATUS_REPO/statuses/$isha" -f state=pending -f context=factory/canary -f description="canary inconclusive: run queued ${total}s, no free slot or model engine (not a defect)" >/dev/null || log "status not written"
+      GH_TOKEN="$ist_token" gh api "repos/$STATUS_REPO/statuses/$isha" -f state=pending -f context=factory/canary -f description="canary inconclusive since $(inconclusive_since "$ist_token" "$STATUS_REPO"): run queued ${total}s, no free slot or engine (not a defect)" >/dev/null || log "status not written"
     fi
     exit 0
   fi
