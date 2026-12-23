@@ -1111,10 +1111,6 @@ spec:
       operator: notin
       values:
       - Failed
-    - input: $(params.mode)
-      operator: notin
-      values:
-      - observe
     taskRef:
       name: report-failure
     params:
@@ -1132,6 +1128,8 @@ spec:
       value: $(context.pipelineRun.name)
     - name: namespace
       value: $(context.pipelineRun.namespace)
+    - name: mode
+      value: $(params.mode)
   - name: send-event
     when:
     - input: $(tasks.review.status)
