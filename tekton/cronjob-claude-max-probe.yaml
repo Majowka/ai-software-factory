@@ -1,0 +1,59 @@
+# Every 15 minutes while a Claude block (Lease llm-block-claude / llm-block-claude-soft) is active: one minimal Haiku call with the subscription
+# token measures the 5-hour window and the week (agents/agent-config/claude-max-probe.sh) and reports the verdict on the run note; reconcile
+# lifts the block when the limit is back below the thresholds (agents/reconcile/llm-unblock.sh, switch claude_unblock). Without an active
+# block the job makes no call. The secret is the one the agent steps, run-scorer and run-learner already read; the ServiceAccount is the
+# one of claude-api-probe (run notes only): no new role.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: claude-max-probe
+  namespace: ai-factory
+spec:
+  schedule: "3,18,33,48 * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 240
+      template:
+        spec:
+          serviceAccountName: pipeline
+          restartPolicy: Never
+          volumes:
+            - name: config
+              projected:
+                sources:
+                  - configMap:
+                      name: agent-config
+                  - configMap:
+                      name: agent-config-ops
+                  - configMap:
+                      name: agent-config-runtime
+          containers:
+            - name: probe
+              image: ghcr.io/majowka/factory-agent:latest
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 384Mi
+              env:
+                - name: DRY_RUN
+                  value: "false"
+                - name: PROBE_MODEL
+                  value: haiku
+                - name: HOME
+                  value: /tmp
+                - name: CLAUDE_CODE_OAUTH_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: claude-code-oauth
+                      key: token
+                      optional: true
+              command: [bash, /config/claude-max-probe.sh]
+              volumeMounts:
+                - name: config
+                  mountPath: /config
+                  readOnly: true

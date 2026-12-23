@@ -669,6 +669,9 @@ quota_tick() {
 LB_DIR="${LB_DIR:-$STATE/llm-block}"
 source "$RDIR/llm-block.sh"
 
+# claude_unblock_tick: early end of a Claude Max block by the reading of the claude-max-probe CronJob (switch claude_unblock)
+source "$RDIR/llm-unblock.sh"
+
 # mirror_tick: state labels ai:* as a mirror of the task state (switch mirror)
 source "$RDIR/mirror.sh"
 
@@ -748,6 +751,7 @@ while :; do
   cmd_scan
   # Kubernetes only, also while GitHub asks to wait
   quota_tick
+  claude_unblock_tick
   # RUNS_OK: the run listing of this tick is complete (the idle label sweep removes labels only on a complete one)
   if [ "$rc" = 0 ]; then RUNS_OK=1; elif list_runs "$STATE/runs.jsonl"; then RUNS_OK=1; else RUNS_OK=0; fi
   outcomes_tick

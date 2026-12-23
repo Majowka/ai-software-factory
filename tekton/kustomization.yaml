@@ -43,6 +43,7 @@ resources:
   - role-engine-fallback-canary.yaml
   - rolebinding-engine-fallback-canary.yaml
   - cronjob-claude-api-probe.yaml
+  - cronjob-claude-max-probe.yaml
   - role-claude-api-budget.yaml
   - rolebinding-claude-api-budget.yaml
   - serviceaccount-claude-api-budget.yaml
