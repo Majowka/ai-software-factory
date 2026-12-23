@@ -162,7 +162,7 @@ engine="$(pick AGENT_ENGINE "${AGENT_ENGINE_DEFAULT:-opencode}")"
 # engine that wrote the code, must not count).
 nofb=""
 if [ -n "${AGENT_ENGINE_FIXED:-}" ]; then
-  case "$AGENT_ENGINE_FIXED" in opencode|claude|claude-api|agy) engine="$AGENT_ENGINE_FIXED" ;; *) echo "Invalid AGENT_ENGINE_FIXED '${AGENT_ENGINE_FIXED}'"; exit 2 ;; esac
+  case "$AGENT_ENGINE_FIXED" in opencode|opencode-free|claude|claude-api|agy) engine="$AGENT_ENGINE_FIXED" ;; *) echo "Invalid AGENT_ENGINE_FIXED '${AGENT_ENGINE_FIXED}'"; exit 2 ;; esac
   [ -z "${AGENT_NO_FALLBACK:-}" ] || nofb=1
 fi
 # .factory/factory.yaml (engines section, factory-overlay.sh): in mode enforce the repository's engine, models and

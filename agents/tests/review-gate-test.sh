@@ -831,6 +831,19 @@ check "impl engine: a comment run (ci-fix on claude) is not reported as opencode
 check "impl engine: implement then fix: the last code-writing task counts" '[ "$(eng "implement opencode" "fix claude")" = claude ]'
 check "impl engine: no code-writing task: the old default opencode" '[ "$(eng "plan claude")" = opencode ]'
 
+# Review by the free model (last resort, REVIEW_ON_FREE): advice only, never an approval, never a request for changes, no auto-merge, no fix round
+new_fix free-clean; rm -f "$REVIEW_GATE_OUT/needs-human"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+echo "opencode-free" > "$w/review-engine"
+publish auto
+check "free review, clean: a comment (no approval), auto-merge off, the review says a free model made it" '[ "$(jq -r .event "$FIX"/posted-*reviews.json | tail -n 1)" = COMMENT ] && ! grep -q -- "--auto --merge" "$FIX/calls.log" && posted_body | grep -q "Reviewed by a free model" && posted_body | grep -q "advice only"'
+check "free review, clean: the task is handed to a person (needs-human reason names the free model)" 'grep -q "recenzja modelem free" "$REVIEW_GATE_OUT/needs-human"'
+new_fix free-blocker
+echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "price can be None"}]}' > "$w/out/review.json"
+publish auto
+check "free review, blocker: still a comment (never REQUEST_CHANGES), no fix round, inline remarks kept" '[ "$(jq -r .event "$FIX"/posted-*reviews.json | tail -n 1)" = COMMENT ] && [ ! -f "$FIX/event-factory_review_fix.json" ] && jq -e ".comments | length > 0" "$FIX"/posted-*reviews.json >/dev/null && posted_body | grep -q "Reviewed by a free model"'
+echo "claude sonnet" > "$w/review-engine"
+
 # review of a pull request that closed while it ran: publish ends cleanly (exit 0), never as a failure
 check "publish: closed pull request ends the publish step without failure" 'grep -q "Pull request is closed; the review is not published" "$repo_root/tekton/pipeline-pr-review-agent.yaml"'
 check "publish: closed pull request also covers the last-resort comment" 'grep -q "closed ]; then" "$repo_root/agents/agent-config/review-publish.sh" || grep -q "= closed \]" "$repo_root/agents/agent-config/review-publish.sh"'

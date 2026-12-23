@@ -208,7 +208,26 @@ spec:
                 fi
                 rm -f /workspace/engine-switch
               fi
-              case "$ENGINE" in opencode|claude|claude-api|agy) ;; *) echo "Unknown review engine '${ENGINE}'"; exit 1 ;; esac
+              # Every paid engine used up and this run was sent to a Free egress IP by the dispatcher (OPENCODE_FREE_EXPECTED_EGRESS_IP, free_only
+              # mode of run-dispatcher, REVIEW_ON_FREE): the review runs on the free model as a last resort (advice only, review-publish.sh
+              # never approves or turns auto-merge on for it). A paid engine that is free, even Claude, always goes first.
+              if [ "$ENGINE" != opencode-free ] && [ -n "${OPENCODE_FREE_EXPECTED_EGRESS_IP:-}" ] && [ -f /config/llm-slot.sh ]; then
+                ( set -a; . /config/routing.env; set +a
+                  source /config/llm-slot.sh
+                  [ "${REVIEW_ON_FREE:-off}" = on ] || exit 0
+                  now_ts="$(date +%s)"
+                  for e in opencode claude claude-api agy; do
+                    b="$(llm_block_until "$e" 2>/dev/null || echo 0)"
+                    [[ "$b" =~ ^[0-9]+$ ]] && [ "$b" -gt "$now_ts" ] || exit 0
+                  done
+                  echo opencode-free ) > /workspace/engine-free 2>/dev/null || true
+                if [ "$(cat /workspace/engine-free 2>/dev/null)" = opencode-free ]; then
+                  echo "Every paid engine is used up and the run has a Free egress IP: the review runs on the free model (advice only)"
+                  ENGINE=opencode-free
+                fi
+                rm -f /workspace/engine-free
+              fi
+              case "$ENGINE" in opencode|opencode-free|claude|claude-api|agy) ;; *) echo "Unknown review engine '${ENGINE}'"; exit 1 ;; esac
 
               # Only the code-review skill: the shared skills artifact is not needed for a review
               for d in "$HOME/.config/opencode/skills/code-review" "$HOME/.claude/skills/code-review"; do
@@ -815,7 +834,7 @@ spec:
               : > "$REVIEW_OBSERVE_OUT"
               : > "$REVIEW_RESULT_OUT"
               if [ "$REVIEW_SKIP" != false ]; then echo "Nothing to do"; exit 0; fi
-              case "$REVIEW_ENGINE_LABEL" in opencode|claude|claude-api|agy) ;; *) echo "Invalid engine parameter"; exit 1 ;; esac
+              case "$REVIEW_ENGINE_LABEL" in opencode|opencode-free|claude|claude-api|agy) ;; *) echo "Invalid engine parameter"; exit 1 ;; esac
               if ! [[ "$REVIEW_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then echo "Invalid head commit parameter"; exit 1; fi
               mkdir -p "$HOME" "$REVIEW_WORKDIR/out"
               GH_TOKEN="$(bash /config/gh-app-token.sh)"

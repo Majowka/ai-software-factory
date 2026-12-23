@@ -144,6 +144,9 @@ if [ "$VERDICT" = "approve" ] && [ -s "$w/open-threads.md.threads.json" ] \
 fi
 INLINE="$(jq '[.findings[] | select(.inline)] | length' "$w/findings.json")"
 echo "Findings: $(jq '.findings | length' "$w/findings.json") (blocker ${BLOCKERS}, major ${MAJORS}), ${INLINE} on diff lines, verdict ${VERDICT}"
+# A review by the free model (last resort while every paid engine is used up, REVIEW_ON_FREE) is advice: it never approves, never requests
+# changes, never turns auto-merge on and starts no fix round; a person (or a paid engine after its reset, `@ai review`) decides
+FREE_REVIEW=0; [ "${ENGINE%% *}" != opencode-free ] || FREE_REVIEW=1
 # A verdict "changes needed" with no remark at all (none listed, none cited from an open thread) has nothing to show inline: say so
 # in the review and keep auto-merge off, instead of a verdict without anything to fix
 NOREMARK=0
@@ -267,6 +270,10 @@ if [ "$MODE" = auto ]; then
   # pull request keeps its advice-only note and a gate failure keeps its own.
   if [ "$GATE" = merge ] && [ "$VERDICT" = "request_changes" ] && [ "$VMAJORS" -gt 0 ]; then GATE=hold; GATE_NOTE=majors; fi
   if [ "$GATE" = merge ] && [ "$NOREMARK" = 1 ]; then GATE=hold; GATE_NOTE=noremark; fi
+  if [ "$FREE_REVIEW" = 1 ] && [ "$GATE_NOTE" != gatefail ]; then
+    GATE=hold; GATE_NOTE=freemodel
+    echo "Auto-merge and fix round stay off: the review ran on the free model (${ENGINE%% *}), which is advice only"
+  fi
   echo "Independent review: ${BLOCKING} blocking remark(s) (${AUTO_REVIEW_BLOCKING}), gate ${GATE}"
   # Auto-merge stays off and no fix round is left: the task waits for a person (label ai:needs-human, Powód)
   if [ "$GATE" = hold ]; then
@@ -275,6 +282,7 @@ if [ "$MODE" = auto ]; then
       factory) reason="konfiguracja fabryki" ;;
       optin) reason="auto-merge nie jest włączony dla repo" ;;
       sameengine) reason="recenzja na tym samym silniku co kod" ;;
+      freemodel) reason="recenzja modelem free (tylko porada): potrzebna recenzja platnego silnika po resecie lub czlowieka (@ai review)" ;;
       human) reason="PR człowieka (tylko recenzja)" ;;
       majors) reason="uwagi do poprawy (verdict: zmiany potrzebne)" ;;
       noremark) reason="werdykt „zmiany potrzebne” bez żadnej uwagi" ;;
@@ -295,6 +303,7 @@ gate_text() {
           elif [ "$GATE_NOTE" = majors ]; then printf '**Auto-merge:** off: the verdict is that changes are needed (%s verified major remark(s)). A person decides.\n\n' "$VMAJORS"
           elif [ "$GATE_NOTE" = noremark ]; then printf '**Auto-merge:** off: the verdict is that changes are needed but the reviewer listed no remark to fix. A person decides; comment `@ai review` to run it again.\n\n'
           elif [ "$GATE_NOTE" = optin ]; then printf '**Auto-merge:** off: auto-merge is not enabled for this repository (the operator opts repositories in), so the review found no blocker but a person merges.\n\n'
+          elif [ "$GATE_NOTE" = freemodel ]; then printf '**Auto-merge:** off: this review was made by a free model while every paid engine was used up, so it is advice only. It does not replace the review required before merge; comment `@ai review` after the limits reset, or a person decides.\n\n'
           elif [ "$GATE_NOTE" = sameengine ]; then printf '**Auto-merge:** off: this review ran on the same engine that wrote the code (the other one had its usage limit used up), so it is not independent. A person decides.\n\n'
           elif [ "$GATE_NOTE" = partial ]; then printf '**Auto-merge:** off: this pull request is a partial change (or its build verification or self-review left remarks), so a person decides. This review found no blocking remark.\n\n'
           elif [ "$GATE_NOTE" = human ]; then printf '**Auto-merge:** not touched: this pull request was not opened by the factory, so this review is advice for a person. The factory turns on no auto-merge and starts no fix round on it.\n\n'
@@ -352,6 +361,10 @@ elif [ "$VERDICT" = "approve" ] && [ "$BLOCKERS" -eq 0 ] \
   if [ "$MAJORS" -gt 0 ]; then NO_APPROVE_WHY="${MAJORS} major remark(s)"
   else NO_APPROVE_WHY="$(jq -r '(.reasons // []) | join("; ")' "$w/gate.json" 2>/dev/null | head -c 400)" || true; [ -n "$NO_APPROVE_WHY" ] || NO_APPROVE_WHY="${FACTORY_HOLD:-the repository is not set up for approvals (class B)}"; fi
 fi
+if [ "$FREE_REVIEW" = 1 ] && [ "$EVENT" != COMMENT ]; then
+  echo "Review by the free model: ${EVENT} becomes a comment"; EVENT=COMMENT
+fi
+if [ "$FREE_REVIEW" = 1 ]; then NO_APPROVE_WHY="reviewed by a free model (advice only)"; fi
 if [ "$EVENT" = COMMENT ] && [ -z "$NO_APPROVE_WHY" ] && [ -n "$CHECKS_WHY" ]; then NO_APPROVE_WHY="checks: ${CHECKS_WHY}"; fi
 # An approval only for the commit that was reviewed: ask for the head again right before posting
 if [ "$EVENT" = APPROVE ] && [ "$(gh pr view "$PR_NUMBER" --repo "$REPO_FULL_NAME" --json headRefOid -q .headRefOid 2>/dev/null || true)" != "$HEAD" ]; then
@@ -389,6 +402,7 @@ build_body() { # $1 event, $2 1 = inline comments are posted
        else effect="This review neither approves nor blocks the pull request."
          [ -z "$NO_APPROVE_WHY" ] || effect="${effect} **Why no approval:** $(printf '%s' "$NO_APPROVE_WHY" | tr '\n' ' ' | sed 's/[<>`]//g')."; fi ;;
   esac
+  [ "$FREE_REVIEW" != 1 ] || effect="**Reviewed by a free model (${ENGINE%% *}), because every paid engine was used up: advice only, it is not the review required before merge.** ${effect}"
   if [ "$MODE" = auto ]; then
     printf '%s\n## Independent review before auto-merge\n\n' "$MARKER"
     printf '_Commit %s, reviewed by %s on a fresh clone, with only the linked issue as context; the code was written by %s.%s Read-only: the factory changed nothing on this branch._ %s\n\n' \
