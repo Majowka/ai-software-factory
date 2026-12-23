@@ -67,10 +67,10 @@ mode() { echo "$MODE"; }
 api() { local m="$1" p="$2" out="$3" data=""; shift 3; while [ $# -gt 0 ]; do [ "$1" = --data ] && data="$2"; shift; done
   [[ "$data" == @* ]] && data="$(cat "${data#@}")"
   case "$m $p" in
-    "GET "*labelSelector*) jq -s '{items: .}' "$L"/run-note-*.json > "$out"; echo 200 ;;
+    "GET "*labelSelector*) [ -z "${FAIL_LIST:-}" ] || { echo '{}' > "$out"; echo 503; return; }; jq -s '{items: .}' "$L"/run-note-*.json > "$out"; echo 200 ;;
     "GET "*) f="$L/${p##*/}.json"; if [ -f "$f" ]; then cp "$f" "$out"; echo 200; else echo '{}' > "$out"; echo 404; fi ;;
     "PUT "*) echo "$data" > "$L/${p##*/}.json"; echo 200 ;;
-    "PATCH "*) f="$L/${p##*/}.json"; jq -c --argjson d "$data" '.metadata.annotations |= (. + $d.metadata.annotations | with_entries(select(.value != null)))' "$f" > "$f.n" && mv "$f.n" "$f"; echo 200 ;;
+    "PATCH "*) [ -z "${FAIL_PATCH:-}" ] || { echo 503; return; }; f="$L/${p##*/}.json"; jq -c --argjson d "$data" '.metadata.annotations |= (. + $d.metadata.annotations | with_entries(select(.value != null)))' "$f" > "$f.n" && mv "$f.n" "$f"; echo 200 ;;
   esac; }
 source "$root/agents/reconcile/llm-block.sh"
 source "$root/agents/reconcile/llm-unblock.sh"
@@ -92,6 +92,17 @@ check "the old quota report is removed from the run note (it would write the blo
 check "the lifted block records where it came from" 'jq -e ".metadata.annotations[\"ai-factory/lifted-from\"] != null" "$L/llm-block-claude.json" >/dev/null'
 # quota_tick-like rewrite is impossible: a stale report is gone; a later real report still blocks
 llm_block_write claude "$((now + 7200))" "again" test; check "a new report after the lift blocks again" '[ "$(until_of claude)" = "$(iso $((now + 7200)))" ]'
+# cleanup that fails: the block stays and the reading is still usable next tick
+lease claude "$((now + 86400))" "$((now - 7200))"
+note run-note-a "{\"ai-factory/quota-claude\": \"$((now + 86400)) x\"}"
+note run-note-p "{\"ai-factory/pod\": \"claude-max-probe-29-abc\", \"ai-factory/claude-max-probe\": \"$fresh hard=ok soft=ok h5=10 d7=20\"}"
+FAIL_LIST=1 tick
+check "run notes cannot be listed: the block stays" '[ "$(until_of claude)" = "$(iso $((now + 86400)))" ] && jq -e ".metadata.annotations | has(\"ai-factory/quota-claude\")" "$L/run-note-a.json" >/dev/null'
+FAIL_PATCH=1 tick
+check "a report cannot be cleared: the block stays" '[ "$(until_of claude)" = "$(iso $((now + 86400)))" ]'
+tick
+check "next tick (API back): lifted, report gone" '[ "$(date -u -d "$(until_of claude)" +%s)" -le "$(date +%s)" ] && jq -e ".metadata.annotations | has(\"ai-factory/quota-claude\") | not" "$L/run-note-a.json" >/dev/null'
+llm_block_write claude "$((now + 7200))" "again" test
 # a block written after the reading stays
 note run-note-p "{\"ai-factory/pod\": \"claude-max-probe-29-abc\", \"ai-factory/claude-max-probe\": \"$fresh hard=ok soft=ok h5=10 d7=20\"}"
 tick
