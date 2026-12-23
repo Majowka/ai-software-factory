@@ -1,5 +1,5 @@
-# Every 15 minutes while a Claude block (Lease llm-block-claude / llm-block-claude-soft) is active: one minimal Haiku call with the subscription
-# token measures the 5-hour window and the week (agents/agent-config/claude-max-probe.sh) and reports the verdict on the run note; reconcile
+# Every 15 minutes while a Claude block (Lease llm-block-claude / llm-block-claude-soft) is active: one minimal Messages API call (about 35
+# tokens: one-line system prompt, max_tokens 1; no `claude -p`) with the subscription token measures the 5-hour window and the week (agents/agent-config/claude-max-probe.sh) and reports the verdict on the run note; reconcile
 # lifts the block when the limit is back below the thresholds (agents/reconcile/llm-unblock.sh, switch claude_unblock). Without an active
 # block the job makes no call. The secret is the one the agent steps, run-scorer and run-learner already read; the ServiceAccount is the
 # one of claude-api-probe (run notes only): no new role.
@@ -9,8 +9,8 @@ metadata:
   name: claude-max-probe
   namespace: ai-factory
 spec:
-  # SUSPENDED (Kamil 2026-12-23: a `claude -p` call carries Claude Code's whole default prompt and tools, which wastes subscription tokens).
-  # Not to be resumed before a cheaper reading is measured and agreed (direct API call with a one-line system prompt, or rate-limit headers).
+  # SUSPENDED until Kamil agrees to turn it on (2026-12-23: the first version called `claude -p`, a waste of tokens; this one makes a direct
+  # API call of ~35 tokens whose rate-limit headers carry both windows, measured on the cluster the same day).
   suspend: true
   schedule: "3,18,33,48 * * * *"
   concurrencyPolicy: Forbid
@@ -46,7 +46,7 @@ spec:
                 - name: DRY_RUN
                   value: "false"
                 - name: PROBE_MODEL
-                  value: haiku
+                  value: claude-haiku-5-5
                 - name: HOME
                   value: /tmp
                 - name: CLAUDE_CODE_OAUTH_TOKEN

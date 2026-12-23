@@ -17,40 +17,47 @@ cat > "$w/cfg/llm-slot.sh" <<'N'
 llm_block_until() { case "$1" in claude) echo "${HARD:-0}" ;; claude-soft) echo "${SOFT:-0}" ;; esac; }
 N
 printf 'CLAUDE_MAX_5H_PCT=50\nCLAUDE_MAX_7D_PCT=70\nCLAUDE_MIX_5H_PCT=35\nCLAUDE_MIX_7D_PCT=50\nCLAUDE_MAX_7D_PCT_TEMP=90\nCLAUDE_MAX_PCT_TEMP_UNTIL=%s\n' "$((now - 10))" > "$w/cfg/routing.env"
-cat > "$w/claude" <<'C'
+# stub of curl: logs the arguments and the body, writes the response headers (-D) from $HDRS and answers $CODE
+cat > "$w/curl" <<'C'
 #!/usr/bin/env bash
-cat > /dev/null; echo "$*" > "$ARGS"
-[ -n "${STREAM:-}" ] && printf '%s\n' "$STREAM"
-exit "${CRC:-0}"
+out=""; dh=""; args="$*"
+while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift ;; -D) dh="$2"; shift ;; @/*) cat "${1#@}" >> "$ARGS.hdr" ;; esac; shift; done
+echo "$args" > "$ARGS"
+[ -z "$dh" ] || printf '%s' "${HDRS:-}" > "$dh"
+printf '{}' > "$out"; printf '%s' "${CODE:-200}"
 C
-chmod +x "$w/claude"
-ev() { printf '{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":%s,"resetsAt":%s},"seven_day":{"utilization":%s,"resetsAt":%s}}}}' "$1" "$((now + 3600))" "$2" "$((now + 86400))"; }
-probe() { NOTES="$w/notes"; ARGS="$w/args"; : > "$NOTES"; rm -f "$ARGS"; export NOTES ARGS
-  CONFIG_DIR="$w/cfg" CLAUDE_BIN="$w/claude" CLAUDE_CODE_OAUTH_TOKEN="${TOK-tok}" DRY_RUN="${DRY:-false}" bash "$root/agents/agent-config/claude-max-probe.sh" > "$w/out" 2>&1; }
+chmod +x "$w/curl"
+# headers of an answer: 5 h and 7 d utilization (fractions)
+ev() { printf 'HTTP/2 200\r\nanthropic-ratelimit-unified-5h-utilization: %s\r\nanthropic-ratelimit-unified-5h-reset: %s\r\nanthropic-ratelimit-unified-7d-utilization: %s\r\nanthropic-ratelimit-unified-7d-reset: %s\r\n' "$1" "$((now + 3600))" "$2" "$((now + 86400))"; }
+probe() { NOTES="$w/notes"; ARGS="$w/args"; : > "$NOTES"; rm -f "$ARGS" "$ARGS.hdr"; export NOTES ARGS
+  CONFIG_DIR="$w/cfg" CURL_BIN="$w/curl" CLAUDE_CODE_OAUTH_TOKEN="${TOK-tok-secret}" DRY_RUN="${DRY:-false}" bash "$root/agents/agent-config/claude-max-probe.sh" > "$w/out" 2>&1; }
 HARD=0 SOFT=0 probe
 check "no block: no call, no report" '[ ! -e "$w/args" ] && [ ! -s "$w/notes" ]'
 export HARD=$((now + 3600)) SOFT=0
 TOK= probe
 check "no token: no call" '[ ! -e "$w/args" ] && [ ! -s "$w/notes" ]'
-STREAM="$(ev 0.10 0.20)" probe
+HDRS="$(ev 0.10 0.20)" probe
 check "block + readings below thresholds: hard ok, soft ok" 'grep -qE "^claude-max-probe [0-9]+ hard=ok soft=ok h5=10 d7=20$" "$w/notes"'
-check "one Haiku turn, user settings only" 'grep -q -- "--model haiku" "$w/args" && grep -q -- "--max-turns 1" "$w/args" && grep -q -- "--setting-sources user" "$w/args"'
-STREAM="$(ev 0.40 0.60)" probe
+check "one Messages call, max_tokens 1, oauth beta, no token in argv or output" 'grep -q "/v1/messages" "$w/args" && grep -q "\"max_tokens\":1" "$w/args" && grep -q "oauth-2025-04-20" "$w/args" && ! grep -q secret "$w/args" && ! grep -q secret "$w/out" && grep -q "Bearer tok-secret" "$w/args.hdr"'
+check "the system prompt is the one identity line" 'grep -q "official CLI for Claude" "$w/args"'
+HDRS="$(ev 0.40 0.60)" probe
 check "between soft and hard threshold: hard ok, soft over" 'grep -qE " hard=ok soft=over h5=40 d7=60$" "$w/notes"'
-STREAM="$(ev 0.60 0.20)" probe
+HDRS="$(ev 0.60 0.20)" probe
 check "5 h window over: both over" 'grep -qE " hard=over soft=over " "$w/notes"'
-STREAM="$(ev 40 85)" probe
-check "percent values accepted; week 85 % over 70 % (temporary threshold has run out)" 'grep -qE " hard=over soft=over h5=40 d7=85$" "$w/notes"'
-export CLAUDE_TEMP=1; printf 'CLAUDE_MAX_5H_PCT=50\nCLAUDE_MAX_7D_PCT=70\nCLAUDE_MAX_7D_PCT_TEMP=90\nCLAUDE_MAX_PCT_TEMP_UNTIL=%s\n' "$((now + 600))" > "$w/cfg/routing.env"
-STREAM="$(ev 0.10 0.85)" probe
+HDRS="$(ev 0.40 0.85)" probe
+check "week 85 % over 70 % (temporary threshold has run out)" 'grep -qE " hard=over soft=over h5=40 d7=85$" "$w/notes"'
+printf 'CLAUDE_MAX_5H_PCT=50\nCLAUDE_MAX_7D_PCT=70\nCLAUDE_MAX_7D_PCT_TEMP=90\nCLAUDE_MAX_PCT_TEMP_UNTIL=%s\n' "$((now + 600))" > "$w/cfg/routing.env"
+HDRS="$(ev 0.10 0.85)" probe
 check "temporary threshold counts while it lasts" 'grep -qE " hard=ok " "$w/notes"'
-STREAM='{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.1}}}}' probe
+HDRS="$(printf 'HTTP/2 200\r\nanthropic-ratelimit-unified-5h-utilization: 0.1\r\nanthropic-ratelimit-unified-5h-reset: %s\r\n' "$((now + 60))")" probe
 check "a window without reading: nothing reported" '[ ! -s "$w/notes" ]'
-STREAM='' CRC=1 probe
-check "failed call, no stream: nothing reported" '[ ! -s "$w/notes" ]'
-STREAM="$(ev 0.10 0.20)" CRC=124 probe
-check "readings but the call timed out (rc 124): nothing reported" '[ ! -s "$w/notes" ]'
-STREAM="$(ev 0.10 0.20)" DRY=true probe
+HDRS="$(ev 0.10 0.20 | sed "s/-reset: $((now + 86400))/-reset: $((now - 5))/")" probe
+check "a window whose reset has passed: nothing reported" '[ ! -s "$w/notes" ]'
+HDRS="$(ev 0.10 0.20)" CODE=429 probe
+check "limited call (429) with headers: nothing reported" '[ ! -s "$w/notes" ]'
+HDRS='' CODE=000 probe
+check "no answer: nothing reported" '[ ! -s "$w/notes" ]'
+HDRS="$(ev 0.10 0.20)" DRY=true probe
 check "DRY_RUN writes nothing" '[ ! -s "$w/notes" ]'
 
 # ---- reconcile: claude_unblock_tick / llm_block_clear ----
