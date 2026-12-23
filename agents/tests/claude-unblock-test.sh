@@ -99,8 +99,8 @@ check "block written after the reading (set-at newer): stays" '[ "$(until_of cla
 check "soft block lifted when its verdict is ok" '[ "$(date -u -d "$(until_of claude-soft)" +%s)" -le "$(date +%s)" ]'
 # stale and garbled reports
 lease claude "$((now + 86400))" "$((now - 7200))"
-note run-note-p "{\"ai-factory/claude-max-probe\": \"$((now - 4000)) hard=ok soft=ok h5=10 d7=20\"}"; tick
-check "stale reading (older than 30 min): stays" '[ "$(until_of claude)" = "$(iso $((now + 86400)))" ]'
+note run-note-p "{\"ai-factory/claude-max-probe\": \"$((now - 6000)) hard=ok soft=ok h5=10 d7=20\"}"; tick
+check "stale reading (older than 90 min): stays" '[ "$(until_of claude)" = "$(iso $((now + 86400)))" ]'
 note run-note-p '{"ai-factory/claude-max-probe": "garbage"}'; tick
 check "unreadable report: stays" '[ "$(until_of claude)" = "$(iso $((now + 86400)))" ]'
 note run-note-p "{\"ai-factory/claude-max-probe\": \"$fresh hard=over soft=over h5=60 d7=60\"}"; tick

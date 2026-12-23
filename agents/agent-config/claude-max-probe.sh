@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# claude-max-probe (CronJob claude-max-probe, every 15 min): has the Claude Max limit come back before the reset date of its block?
+# claude-max-probe (CronJob claude-max-probe, every hour): has the Claude Max limit come back before the reset date of its block?
 # While Lease llm-block-claude or llm-block-claude-soft is active no task calls Claude, so nothing reads the usage and a limit that was
 # renewed early (2026-12-23) stayed blocked. This job makes one minimal Messages API call (about 35 tokens, max_tokens 1) with the
 # subscription token while a block is active and reads the unified rate-limit headers of the answer (5-hour window and week). The verdict against the factory's thresholds

@@ -7,7 +7,7 @@
 # claude_unblock_tick lifts the block (llm_block_clear) when the verdict is ok. Fail-closed: no or stale report, an unreadable verdict, a block
 # written after the reading: nothing changes. Switch `claude_unblock` (mode.sh): off | observe (default: logs, writes nothing) | enforce.
 # Needs kapi/api, NAMESPACE (ns), mode, llm_block_clear (llm-block.sh) and the run notes in $STATE/notes.json (quota_tick lists them just before).
-CLAUDE_UNBLOCK_MAX_AGE="${CLAUDE_UNBLOCK_MAX_AGE:-1800}"
+CLAUDE_UNBLOCK_MAX_AGE="${CLAUDE_UNBLOCK_MAX_AGE:-5400}"
 
 # claude_unblock_verdict <notes.json> <now>: only from a run note of a claude-max-probe pod (annotation ai-factory/pod, set by run_note from HOSTNAME);
 # any other pod of the same ServiceAccount cannot lift a block with a hand-written report. "<epoch> <hard> <soft> <h5> <d7>" of the newest fresh report, nothing when there is none
