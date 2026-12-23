@@ -196,8 +196,8 @@ spec:
               jq -r '.usage | to_entries[] | "run-dispatcher engine-usage engine=go window=" + .key + " percent=" + (.value.percent | tostring)
                 + " status=" + (.value.status | tostring) + " resets_at=" + (.value.resetsAt // "unknown" | tostring)
                 + (if .key == "weekly" and ((.value.resetsAt // null) | type) == "string"
-                    then ((.value.resetsAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) as $r | (1 - ($r - now) / 604800) as $el
-                      | if $el >= 0.05 and $el <= 1 then " pace_pct=" + ((.value.percent / $el) | floor | tostring) else "" end)
+                    then (try ((.value.resetsAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) as $r | (1 - ($r - now) / 604800) as $el
+                      | if $el >= 0.05 and $el <= 1 then " pace_pct=" + ((.value.percent / $el) | floor | tostring) else "" end) catch "")
                     else "" end)' /tmp/usage.json 2>/dev/null || true
               go_pct="$(jq -r '[.usage | to_entries[] | "go_" + .key + "_pct=" + (.value.percent | floor | tostring)] | join(" ")' /tmp/usage.json 2>/dev/null)" || go_pct=""
               st="$(jq -r '[.usage | to_entries[] | select(.value.status != "ok")]

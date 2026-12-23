@@ -86,4 +86,7 @@ echo '{"usage":{"weekly":{"status":"ok","percent":60,"resetsAt":"2099-01-01T00:0
 out="$(check_opencode_usage)"; grep -q 'pace_pct' <<<"$out" && fail "no pace_pct when the reset is over 7 days away: $out"
 echo '{"usage":{"weekly":{"status":"ok","percent":60}}}' > "$w/usage.json"
 out="$(check_opencode_usage)"; grep -q 'resets_at=unknown' <<<"$out" && ! grep -q pace_pct <<<"$out" || fail "no pace_pct without resetsAt: $out"
+# an empty or unparsable resetsAt costs only the pace field: the line of the weekly window and of the windows after it stay
+echo '{"usage":{"weekly":{"status":"ok","percent":60,"resetsAt":""},"rolling":{"status":"ok","percent":10}}}' > "$w/usage.json"
+out="$(check_opencode_usage)"; grep -q 'window=weekly percent=60' <<<"$out" && grep -q 'window=rolling' <<<"$out" && ! grep -q pace_pct <<<"$out" || fail "empty resetsAt hides the log lines: $out"
 echo "pace tests passed"
