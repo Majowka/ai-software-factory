@@ -143,7 +143,7 @@ PATH="$w/bin:$PATH" POSTS="$w/posts" CI_CONFIG_DIR="$w/cfg" empty_fix_refresh o/
 mkdir -p "$w/bw"
 cat > "$w/bw/gh" <<'STUB'
 #!/usr/bin/env bash
-case "$*" in *issues/*/comments*) cat "$BW_COMMENTS" ;; *pulls/*) printf '%s\t%s\t%s\n' "${BW_BRANCH:-issue-5-x}" "klaudiuszai[bot]" "o/r" ;; *) exit 1 ;; esac
+case "$*" in *issues/*/comments*) cat "$BW_COMMENTS" ;; *pulls/*) printf '%s\t%s\t%s\n' "${BW_BRANCH:-issue-5-x}" "${BW_AUTHOR:-klaudiuszai[bot]}" "o/r" ;; *) exit 1 ;; esac
 STUB
 chmod +x "$w/bw/gh"
 export SWEEP_REPOS="o/r"
@@ -183,4 +183,6 @@ PATH="$w/bin:$PATH" POSTS="$w/posts" RUN_JSON= CI_CONFIG_DIR="$w/cfg" empty_fix_
 # the first failed run (10:00) is NEWER than the base (09:30): the merge commit already contains it, no update although the check ended later
 : > "$w/posts"
 PATH="$w/bin:$PATH" POSTS="$w/posts" RUN_JSON='{"workflow_runs":[{"conclusion":"failure","created_at":"2026-12-21T10:00:00Z"}]}' CI_CONFIG_DIR="$w/cfg" empty_fix_refresh o/r abc 77 2>/dev/null && fail "base older than the first run must not update: $(cat "$w/posts")" || ok "base older than the first failed run: not updated"
+BW_BRANCH=renovate/x BW_AUTHOR=person bwc '[]' empty_fix_base_wait o/r 5 && fail "base wait: a dependency PR of a person must not wait" || ok "base wait: not for a dependency PR of a person"
+BW_AUTHOR=person bwc '[]' empty_fix_base_wait o/r 5 && fail "base wait: an issue-* PR of a person must not wait" || ok "base wait: not for an issue-* PR of a person"
 echo "all empty-fix tests passed"
