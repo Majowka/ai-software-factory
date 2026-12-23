@@ -698,7 +698,13 @@ gate_backend() {
     [ -n "$d" ] || return 0
     sel="$(backend_delta_select <<<"$d")" || return 1
     while IFS= read -r t; do
-      for p in $(shard_paths "$1"); do case "$t" in "$p"*) out+="$t "; break ;; esac; done
+      # a selected test that no shard covers would run nowhere (every shard skipped = an empty pass): the whole shard instead
+      local hit=0 sh2
+      for sh2 in unit-core unit-api unit-services unit-bridge; do
+        for p in $(shard_paths "$sh2"); do case "$t" in "$p"*) hit=1; [ "$sh2" = "$1" ] && out+="$t "; break ;; esac; done
+        [ "$hit" -eq 1 ] && break
+      done
+      [ "$hit" -eq 1 ] || return 1
     done <<<"$sel"
     printf '%s' "$out"
   }

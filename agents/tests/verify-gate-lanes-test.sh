@@ -112,4 +112,7 @@ reset; RED_SHARDS=unit-services bash "$w/shard-driver.sh" >/dev/null
 echo "$(cat "$w/sh/backend.shard-unit-core.passed-env")x" > "$w/sh/backend.shard-unit-core.passed-env"
 printf 'tests/unit/services/test_x.py\n' > "$w/delta-select"; rm -f "$w/shard-order"; out="$(bash "$w/shard-driver.sh")"
 check "per-shard: a changed script or base branch runs that shard in full" "[ \"\$(order)\" = 'unit-services unit-core ' ]"
+reset; RED_SHARDS=unit-services bash "$w/shard-driver.sh" >/dev/null
+printf 'tests/integration/test_z.py\n' > "$w/delta-select"; rm -f "$w/shard-order"; out="$(bash "$w/shard-driver.sh")"
+check "per-shard: selected tests that no shard covers do not make an empty pass (shards run in full)" "[ \"\$(order)\" = 'unit-services unit-core unit-api unit-bridge ' ] && [ \"\$out\" = rc=0 ]"
 [ "$fails" -eq 0 ] && echo "all ok" || { echo "$fails failed"; exit 1; }
