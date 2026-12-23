@@ -130,3 +130,22 @@ empty_fix_rerun() {
   [ "$pend" = 1 ] && return 2
   return 1
 }
+# empty_fix_base_wait <repo> <pr-number>: the failing checks fail the same way on the base branch (class "unrelated"), so nothing in the pull request can
+# fix them, but the base is expected to become green (mm#9289, 2026-12-22: develop was red for hours, the PR got ai:needs-human at once and merged
+# 5 h later after a plain merge of develop). Exit 0: wait (no person asked): the first wait, or the first `<!-- factory:ci-base-wait -->` comment of the
+# pull request is younger than BASE_WAIT_HOURS, else EMPTY_FIX_BASE_WAIT_HOURS (default 12; the sweep reads the same pair, set it in BOTH the pr-comment-agent pipeline and the ci-sweep CronJob or in neither, nothing wires it today). The sweep (ci-sweep.sh) updates the branch when the base moves. Exit 1: the wait is over,
+# or the comments cannot be read: a person is asked as before. EMPTY_FIX_BASE_WAIT_HOURS=0 switches the wait off.
+empty_fix_base_wait() {
+  local hours="${BASE_WAIT_HOURS:-${EMPTY_FIX_BASE_WAIT_HOURS:-12}}" first c info
+  [ "$hours" -gt 0 ] 2>/dev/null || return 1
+  # Only a pull request the sweep serves can be woken when the base moves or the wait ends: for any other the wait would never end, a person is asked at once
+  ci_sweep_covers "$1" "$2" || return 1
+  # ... and only a factory PR (issue-* of the bot): the timeout fix run of a dependency PR of a person exits at author-not-allowed without asking anyone
+  info="$(gh api "repos/$1/pulls/$2" --jq '[.head.ref, .user.login] | @tsv' 2>/dev/null)" || return 1
+  [ "$(awk -F'\t' -v bot="${SWEEP_BOT:-klaudiuszai[bot]}" '$1 ~ /^issue-/ && $2 == bot { print "yes" }' <<<"$info")" = yes ] || return 1
+  c="$(gh api --paginate "repos/$1/issues/$2/comments?per_page=100" 2>/dev/null | jq -cs 'add // []' 2>/dev/null)" || return 1
+  [ -n "$c" ] || return 1
+  first="$(jq -r '[.[] | select(.user.type == "Bot" and ((.body // "") | contains("<!-- factory:ci-base-wait "))) | .created_at] | min // empty' <<<"$c" 2>/dev/null)" || return 1
+  [ -n "$first" ] || return 0
+  [ $(( $(date +%s) - $(date -d "$first" +%s) )) -lt $(( hours * 3600 )) ]
+}

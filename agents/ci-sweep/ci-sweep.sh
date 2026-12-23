@@ -440,8 +440,22 @@ stall_issue() {
   gh_to api -X PATCH "repos/${STALL_ISSUE_REPO}/issues/${num}" -f body="$body" >/dev/null 2>&1 || log "stall issue: could not update #${num} in ${STALL_ISSUE_REPO}" >&2
 }
 
+# base_wait_at COMMENTS_JSON SHA: the time of the newest `<!-- factory:ci-base-wait SHA -->` comment (the CI fix found that the failing checks fail the same
+# way on the base branch and waits for it instead of asking a person, mm#9289), else empty. base_wait_first COMMENTS_JSON: the oldest such comment of any commit
+# (the wait started then). base_wait_over COMMENTS_JSON: exit 0 when that wait is older than BASE_WAIT_HOURS (default 12; the pipeline asks a person then).
+base_wait_at() {
+  jq -r --arg bot "$SWEEP_BOT" --arg sha "$2" '[.[] | select(.user.login == $bot and ((.body // "") | contains("<!-- factory:ci-base-wait " + $sha + " -->"))) | .created_at] | max // empty' <<<"$1"
+}
+base_wait_first() {
+  jq -r --arg bot "$SWEEP_BOT" '[.[] | select(.user.login == $bot and ((.body // "") | contains("<!-- factory:ci-base-wait "))) | .created_at] | min // empty' <<<"$1"
+}
+base_wait_over() {
+  local first; first="$(base_wait_first "$1")"; [ -n "$first" ] || return 1
+  [ $(( $(date +%s) - $(date -d "$first" +%s) )) -ge $(( ${BASE_WAIT_HOURS:-${EMPTY_FIX_BASE_WAIT_HOURS:-12}} * 3600 )) ]
+}
+
 sweep_repo() {
-  local repo="$1" pending_at min_age spoke_marker followup red_all run_name marker prs pr n sha branch base checks red failed_at created_at author refresh comments tpl run started=0 now age
+  local repo="$1" wait_rc waited_at wait_run pending_at min_age spoke_marker followup red_all run_name marker prs pr n sha branch base checks red failed_at created_at author refresh comments tpl run started=0 now age
   prs="$(gh_to api --paginate "repos/${repo}/pulls?state=open&per_page=100" 2>/dev/null | filter_prs "$repo")" \
     || { log "$repo: cannot list pull requests" >&2; return 1; }
   now="$(date +%s)"
@@ -468,6 +482,36 @@ sweep_repo() {
     age=$(( now - $(date -d "$red" +%s) ))
     min_age="$MIN_AGE_MINUTES"; case "$branch" in issue-*) min_age="$FACTORY_MIN_AGE_MINUTES" ;; esac
     [ "$age" -ge $(( min_age * 60 )) ] || { log "$repo#$n: red for $((age / 60)) min, the trigger may still act"; continue; }
+    # The CI fix waits for a red base branch (comment ci-base-wait of this commit): update the branch when the base moved after it; when the wait is over
+    # (BASE_WAIT_HOURS) queue the fix run once more, the pipeline then asks a person. Otherwise nothing: the wait is the answer.
+    waited_at="$(base_wait_at "$comments" "$sha")"
+    if [ -n "$waited_at" ]; then
+      failed_at="$(last_failed_at "$checks")"; [ -n "$failed_at" ] || failed_at="$red"
+      if base_wait_over "$comments"; then
+        if jq -e --arg bot "$SWEEP_BOT" --arg m "<!-- factory:ci-base-wait-over ${sha} -->" '[.[] | select(.user.login == $bot and ((.body // "") | contains($m)))] | length > 0' <<<"$comments" >/dev/null; then continue; fi
+        if [ "$started" -ge "$MAX_START" ]; then log "$repo#$n: wait over, MAX_START reached: next tick"; continue; fi
+        log "$repo#$n: waiting for the base branch longer than ${BASE_WAIT_HOURS:-${EMPTY_FIX_BASE_WAIT_HOURS:-12}} h, the fix run asks a person"
+        [ "$DRY_RUN" = true ] && continue
+        wait_run="pr-ci-fix-${sha}-w"
+        tpl="$(kubectl_get_template)" || { log "cannot read TriggerTemplate ${TEMPLATE_NAME}" >&2; return 1; }
+        run="$(render_template "$tpl" "head-sha=$sha" "event-type=check_suite" "repo-url=https://github.com/${repo}.git" "repo-full-name=$repo" \
+          "pr-number=$n" "branch=$branch" "check-app=ci-sweep" "base-branch=$base" "delivery=sweepw-${sha:0:12}")" || return 1
+        run="$(jq -c --arg n "$wait_run" '.metadata.name = $n' <<<"$run")" || return 1
+        start_run "$run"; wait_rc=$?; case $wait_rc in
+          0|2) [ "$wait_rc" = 0 ] && started=$((started + 1)); gh pr comment "$n" --repo "$repo" --body "<!-- factory:ci-base-wait-over ${sha} -->
+:information_source: The base branch stayed red for more than ${BASE_WAIT_HOURS:-${EMPTY_FIX_BASE_WAIT_HOURS:-12}} h, so the automatic CI fix was queued once more: it asks a person." >/dev/null 2>&1 || log "$repo#$n: could not post the marker ci-base-wait-over" >&2 ;;
+          *) return 1 ;;
+        esac
+        continue
+      fi
+      refresh=false; [ "${REFRESH_STALE:-true}" = true ] && case "$author" in "$SWEEP_BOT") refresh=true ;; esac
+      if [ "$refresh" = true ] && [ "$DRY_RUN" = true ]; then
+        refresh_stale_branch_dry "$repo" "$base" "$waited_at" && log "$repo#$n: the base moved while the CI fix waited, would update the branch"
+      elif [ "$refresh" = true ] && refresh_stale_branch "$repo" "$n" "$sha" "$base" "$waited_at"; then
+        log "$repo#$n: the base branch moved while the CI fix waited for it: branch updated, new CI runs"
+      fi
+      continue
+    fi
     spoke_marker=""; case "$branch" in issue-*) spoke_marker="<!-- factory:ci-" ;; esac
     if factory_spoke "$comments" "$red" "$spoke_marker"; then continue; fi
     # The once-per-commit guard: a sweep marker of this very commit (the run may be pruned by now) is an answer too

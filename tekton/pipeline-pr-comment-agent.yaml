@@ -368,7 +368,7 @@ spec:
                   echo stale-head > /workspace/skip; exit 0
                 fi
                 ATTEMPTS="$(gh api --paginate "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" \
-                  --jq '.[] | select(.user.type == "Bot" and (.body | contains("<!-- factory:ci-fix -->"))) | .id' | wc -l)"
+                  --jq '.[] | select(.user.type == "Bot" and (.body | contains("<!-- factory:ci-fix -->")) and ((.body | contains("<!-- factory:ci-base-wait ")) | not)) | .id' | wc -l)"
                 echo "Automatic CI fix attempts so far: ${ATTEMPTS} of ${MAX_CI_FIX_ATTEMPTS}"
                 if [ "$ATTEMPTS" -ge "$MAX_CI_FIX_ATTEMPTS" ]; then
                   if ! gh api --paginate "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" --jq '.[].body' | grep -q '<!-- factory:ci-fix-gave-up -->'; then
@@ -1318,6 +1318,16 @@ spec:
                     else EF_WHY="the failed jobs could not be started again (no Actions access or no GitHub Actions job)"; fi
                     EF_CLASS=code; EF_TAG=infra-rerun-failed
                   fi
+                fi
+                # The failing checks fail the same way on the base branch: nothing in this PR can fix them, but the base will turn green
+                # (mm#9289: ai:needs-human at once, merged 5 h later after a merge of develop). Wait without asking a person: the sweep updates
+                # the branch when the base moves; after EMPTY_FIX_BASE_WAIT_HOURS (12) the old path asks a person.
+                if [ "$EF_CLASS" = unrelated ] && empty_fix_base_wait "$REPO_FULL_NAME" "$PR_NUMBER"; then
+                  EF_CLASS=infra; EF_TAG=base-red-wait
+                  ( source /config/run-note.sh && run_note no-change "CI: the base branch is red too, waiting for it" ) || true
+                  { printf '<!-- factory:ci-base-wait %s -->\n:hourglass: **No changes, reason: the failing checks of `%s` fail the same way on the base branch and this pull request does not touch what they check.** No person is asked yet: the branch is updated with the base when it moves (the sweep), and if the base stays red a person is asked after %s hours.\n\n' "$START_SHA" "${START_SHA:0:7}" "${EMPTY_FIX_BASE_WAIT_HOURS:-12}"
+                    cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.ef.md
+                  mv /workspace/out/summary.ef.md /workspace/out/summary.md
                 fi
                 case "$EF_CLASS" in
                   unrelated) EF_NH="CI: brak zmian, awaria nie z tego PR"
