@@ -430,8 +430,10 @@ stall_issue() {
   body="$(printf '<!-- factory:stalls %s -->\nOpen stalls found by ci-sweep (observe mode). Numbers and state only.' "$sum")"
   body="${body}"$'\n\n'
   if [ -n "$list" ]; then body="${body}$(printf '| repo | number | state | since |\n|---|---|---|---|\n%s\n' "$list")"; else body="${body}No open stalls."; fi
-  # only an issue that carries our marker is ours (another issue with the same title is never rewritten); a failed lookup is not "no issue": skip the tick instead of creating a second issue
-  num="$(gh_to api --paginate "repos/${STALL_ISSUE_REPO}/issues?state=open&per_page=100" --jq ".[] | select(.title == \"${title}\" and (.pull_request | not) and ((.body // \"\") | contains(\"<!-- factory:stalls\"))) | .number" 2>/dev/null)" \
+  # only an issue of the factory App (author SWEEP_BOT) that carries our marker is ours: another issue with the same title, or a foreign one that copies the marker, is never rewritten;
+  # a failed lookup is not "no issue": skip the tick instead of creating a second issue
+  num="$(gh_to api --paginate "repos/${STALL_ISSUE_REPO}/issues?state=open&per_page=100" 2>/dev/null \
+    | jq -rs --arg t "$title" --arg bot "$SWEEP_BOT" '[.[][] | select(.title == $t and (.pull_request | not) and .user.login == $bot and ((.body // "") | contains("<!-- factory:stalls")))] | .[0].number // empty')" \
     || { log "stall issue: cannot list the issues of ${STALL_ISSUE_REPO}" >&2; return 0; }
   num="$(printf '%s\n' "$num" | head -n1)"
   if [ -z "$num" ]; then
