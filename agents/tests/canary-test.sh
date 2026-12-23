@@ -136,11 +136,39 @@ grep -q 'statuses/abc123 -f state=pending -f context=factory/canary' "$w/gh-held
 rc=0; run_canary "$w/none.json" "$w/gh-none.log" || rc=$?
 [ "$rc" -eq 1 ] || fail "no implement run at all must fail (exit 1), got $rc"
 grep -q 'statuses/abc123 -f state=failure -f context=factory/canary' "$w/gh-none.log" || fail "no run: status must be failure: $(cat "$w/gh-none.log")"
+# the last poll failed (stale `queued`) and the confirmation fails too: unknown state -> exit 2, no status at all
+cat > "$w/bin/kubectl" <<'SH'
+#!/usr/bin/env bash
+case "$*" in *"get pipelineruns"*) if [ ! -e "$KCOUNT" ]; then : > "$KCOUNT"; cat "$RUNS_JSON"; else exit 1; fi ;; esac
+SH
+rm -f "$w/kcount"; rc=0
+KCOUNT="$w/kcount" run_canary "$w/held.json" "$w/gh-unk.log" || rc=$?
+[ "$rc" -eq 2 ] || fail "unconfirmed queued state must exit 2, got $rc: $(cat "$w/gh-unk.log.out")"
+! grep -q 'context=factory/canary' "$w/gh-unk.log" || fail "unconfirmed state must write no status"
+# a status write that fails is a job failure (exit 2), not a silent success
+cat > "$w/bin/kubectl" <<'SH'
+#!/usr/bin/env bash
+case "$*" in *"get pipelineruns"*) cat "$RUNS_JSON" ;; esac
+SH
+cp "$w/bin/gh" "$w/bin/gh.ok"
+cat > "$w/bin/gh" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *"repos/o/c/issues "*-f\ title=*) echo 42 ;;
+  *"commits/HEAD"*) echo abc123 ;;
+  *"statuses/abc123"*) exit 1 ;;
+esac
+SH
+rc=0; run_canary "$w/held.json" "$w/gh-wf.log" || rc=$?
+[ "$rc" -eq 2 ] || fail "failed pending status write must exit 2, got $rc"
+rc=0; run_canary "$w/none.json" "$w/gh-wf2.log" || rc=$?
+[ "$rc" -eq 2 ] || fail "failed failure status write must exit 2, got $rc"
+cp "$w/bin/gh.ok" "$w/bin/gh"
 # inconclusive_since: the series start survives from commit to commit; a conclusive status ends it
 cat > "$w/bin/gh" <<'SH'
 #!/usr/bin/env bash
 case "$*" in
-  *"commits?per_page=20"*) printf '%s\n' c3 c2 c1 ;;
+  *"commits?per_page=100"*) printf '%s\n' c3 c2 c1 ;;
   *"commits/c3/statuses"*) echo "none|" ;;
   *"commits/c2/statuses"*) echo "pending|canary inconclusive since 2026-12-21T03:06:00Z: run queued 1514s" ;;
   *"commits/c1/statuses"*) echo "failure|canary failed: time" ;;
