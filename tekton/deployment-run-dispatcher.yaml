@@ -190,8 +190,15 @@ spec:
               # Gauge for Grafana/alerts: one line per window every poll (also while all are ok) and the same numbers in the heartbeat
               # (go_<window>_pct), so an alert can see "window barely used while runs wait" in one Loki line. Before the gate
               # computation below, so a window without resetsAt cannot hide it.
+              # pace_pct (weekly window only): the week's usage divided by the share of the week that has passed = the usage at
+              # the reset if the pace holds; over 100 = the window runs out before its reset (alert factory-go-pace). Left out
+              # in the first 5% of the week and when resetsAt is missing or not within 7 days.
               jq -r '.usage | to_entries[] | "run-dispatcher engine-usage engine=go window=" + .key + " percent=" + (.value.percent | tostring)
-                + " status=" + (.value.status | tostring) + " resets_at=" + (.value.resetsAt // "unknown" | tostring)' /tmp/usage.json 2>/dev/null || true
+                + " status=" + (.value.status | tostring) + " resets_at=" + (.value.resetsAt // "unknown" | tostring)
+                + (if .key == "weekly" and ((.value.resetsAt // null) | type) == "string"
+                    then ((.value.resetsAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) as $r | (1 - ($r - now) / 604800) as $el
+                      | if $el >= 0.05 and $el <= 1 then " pace_pct=" + ((.value.percent / $el) | floor | tostring) else "" end)
+                    else "" end)' /tmp/usage.json 2>/dev/null || true
               go_pct="$(jq -r '[.usage | to_entries[] | "go_" + .key + "_pct=" + (.value.percent | floor | tostring)] | join(" ")' /tmp/usage.json 2>/dev/null)" || go_pct=""
               st="$(jq -r '[.usage | to_entries[] | select(.value.status != "ok")]
                 | if length == 0 then "0 all windows ok" else (map(.value.resetsAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) | max | floor | tostring)
