@@ -8,12 +8,12 @@ d="$repo_root/tekton/deployment-run-dispatcher.yaml"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 ok() { echo "ok   $*"; }
 # 1. the plan filter of free_only: with REVIEW_ON_FREE=on a review stays in the plan, fixes keep the lead, the rest stays out
-grep -q 'select($freeonly == 0 or ($revfree == "on" and .review != null) or (.review == null and ((.pipe == "pr-comment-agent"' "$d" || fail "dispatcher: the free_only filter does not admit reviews under REVIEW_ON_FREE"
-sel='[.[] | select($freeonly == 0 or ($revfree == "on" and .review != null) or (.review == null and (.pipe == "pr-comment-agent"))) | .name]'
-runs='[{"name":"rev","review":"A:o/r#1","pipe":"pr-review-agent"},{"name":"fix","review":null,"pipe":"pr-comment-agent"},{"name":"issue","review":null,"pipe":"issue-agent"}]'
-got="$(jq -c --argjson freeonly 1 --arg revfree on "$sel" <<<"$runs")"; [ "$got" = '["rev","fix"]' ] || fail "free_only + REVIEW_ON_FREE=on: $got"
+grep -q 'select($freeonly == 0 or ($revfree == "on" and .review != null and (.afterfree | not)) or (.review == null and ((.pipe == "pr-comment-agent"' "$d" || fail "dispatcher: the free_only filter does not admit reviews under REVIEW_ON_FREE"
+sel='[.[] | select($freeonly == 0 or ($revfree == "on" and .review != null and (.afterfree | not)) or (.review == null and (.pipe == "pr-comment-agent"))) | .name]'
+runs='[{"name":"rev","review":"A:o/r#1","pipe":"pr-review-agent","afterfree":false},{"name":"paid","review":"A:o/r#2","pipe":"pr-review-agent","afterfree":true},{"name":"fix","review":null,"pipe":"pr-comment-agent"},{"name":"issue","review":null,"pipe":"issue-agent"}]'
+got="$(jq -c --argjson freeonly 1 --arg revfree on "$sel" <<<"$runs")"; [ "$got" = '["rev","fix"]' ] || fail "free_only + REVIEW_ON_FREE=on: the follow-up review (after-free) must wait for a paid engine: $got"
 got="$(jq -c --argjson freeonly 1 --arg revfree off "$sel" <<<"$runs")"; [ "$got" = '["fix"]' ] || fail "free_only + REVIEW_ON_FREE=off: $got"
-got="$(jq -c --argjson freeonly 0 --arg revfree off "$sel" <<<"$runs")"; [ "$got" = '["rev","fix","issue"]' ] || fail "not free_only: $got"
+got="$(jq -c --argjson freeonly 0 --arg revfree off "$sel" <<<"$runs")"; [ "$got" = '["rev","paid","fix","issue"]' ] || fail "not free_only (the engine is back): the queued paid review starts like any review: $got"
 ok "free_only plan: reviews join only under REVIEW_ON_FREE=on; off keeps the old rule"
 # 2. fixes first, reviews last, and at most REVIEW_FREE_MAX at a time (a review never takes a normal free start)
 grep -q 'sort_by(\[($freeonly == 1 and .review != null), ' "$d" || fail "dispatcher: in free_only a review sorts after every fix"
@@ -34,4 +34,6 @@ ok "pipeline: opencode-free only with every paid engine blocked and a Free egres
 grep -q '^OPENCODE_FREE_MODEL=opencode/deepseek-v4.1-flash-free' "$repo_root/agents/agent-config/routing.env" || fail "OPENCODE_FREE_MODEL changed"
 grep -q '^OPENCODE_FREE_MAX_SECONDS_REVIEW=900' "$repo_root/agents/agent-config/routing.env" || fail "review cap on free missing"
 ok "model unchanged (deepseek-v4.1-flash-free), review cap 900 s"
+grep -q 'afterfree: ((.metadata.annotations\["ai-factory/review-for"\] // "") == "after-free")' "$d" || fail "dispatcher: afterfree flag missing"
+ok "the follow-up review (review_for after-free) never starts on the free model, starts normally when a paid engine is back"
 echo "review-on-free tests passed"

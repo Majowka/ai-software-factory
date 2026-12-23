@@ -74,8 +74,9 @@ review_pr_is_draft() { [ "$(gh pr view "$1" --json isDraft -q .isDraft 2>/dev/nu
 # the fourth review of the day, after a person's fix, was dropped silently while the reply said it was requested).
 review_request() {
   local number="$1" head="$2" rfor="${3:-}" var payload
-  [ "$rfor" = person-fix ] || rfor=""
-  impl="$(review_impl_engine)"
+  [ "$rfor" = person-fix ] || [ "$rfor" = after-free ] || rfor=""
+  # REVIEW_IMPL_ENGINE: the caller knows the implementing engine (publish of a review by the free model: no engines.txt in that pod)
+  impl="${REVIEW_IMPL_ENGINE:-$(review_impl_engine)}"
   var="AUTO_REVIEW_ENGINE_FOR_$(printf '%s' "$impl" | tr '[:lower:]-' '[:upper:]_')"
   rev="${!var:-}"
   [ -n "$rev" ] || rev="$([ "$impl" = claude ] || [ "$impl" = claude-api ] && echo opencode || echo claude)"

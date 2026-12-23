@@ -279,6 +279,7 @@ spec:
                     then "\($p["repo-full-name"])#\($p["pr-number"])" else null end),
                   auto: ((($p.mode // "comment") == "auto") or (($p.mode // "comment") == "observe")),
                   personfix: ((.metadata.annotations["ai-factory/review-for"] // "") == "person-fix"),
+                  afterfree: ((.metadata.annotations["ai-factory/review-for"] // "") == "after-free"),
                   low: (($p.mode // "comment") == "observe"),
                   cancelling: ((.spec.status // "") | startswith("Cancelled")),
                   pr: (if .spec.pipelineRef.name == "pr-comment-agent" and ($p["pr-number"] // "") != ""
@@ -528,7 +529,7 @@ spec:
                 # not before RESUME_QUOTA_MIN_GAP (300 s) times its number in the chain, and never early while only OpenCode free is usable, except an automatic ci-fix run (pr-ci-fix-*, no plan step, free takes it, the key is unique so it never folds; without that, 2026-12-23, every engine used up, the resumes of fix runs waited 2 days for the agy reset while free was open; the others: a limit resume already ran through free, 2026-12-20: 101 s on a plan free cannot take) (label ai-factory/resume-quota: 5, 10, 15 min ...) after it was created, so a run that fails at once does not start the next one every 2 minutes, 2026-12-17): the not-before is the reset of the engine that failed last (agy, 6 days), another
                 # engine (Claude after its reset, claude-api) may be free long before
                 | [.[] | select(.pending and (.done | not)) | select((.not_before // 0) <= now or ($engok == 1 and ((.quota_resume | not) or (($freeonly == 0 or (.pipe == "pr-comment-agent" and (.name | startswith("pr-ci-fix-")))) and ($now - (.created | fromdateiso8601)) >= ($qgap * ([.quota_n, 1] | max))))))
-                    | select($freeonly == 0 or ($revfree == "on" and .review != null) or (.review == null and ((.pipe == "pr-comment-agent"
+                    | select($freeonly == 0 or ($revfree == "on" and .review != null and (.afterfree | not)) or (.review == null and ((.pipe == "pr-comment-agent"
                         and ((" \(.repo | ascii_downcase) " as $rp | $freerepos | contains($rp)) or .route_free))
                       or (($planskip == "on") and (.pipe == "issue-agent" or .pipe == "issue-comment-agent")
                         and (" \(.repo | ascii_downcase) " as $rp | $freerepos | contains($rp))))))
