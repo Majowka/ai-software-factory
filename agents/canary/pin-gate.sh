@@ -143,7 +143,9 @@ run_cell() {
 
 [ -z "${PIN_GATE_LIB:-}" ] || return 0 2>/dev/null || exit 0
 
-k() { kubectl -n "$NS" --request-timeout=60s "$@"; }
+# No timeout flag of kubectl itself here: in a pod kubectl then drops the ServiceAccount (in-cluster) configuration and falls back
+# to http://localhost:8080 (verified: asf#823 broke every k call from 2026-12-23 01:00Z). The time limit is the external `timeout`.
+k() { timeout 90 kubectl -n "$NS" "$@"; }
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 gh_token() { GH_APP_TOKEN_REPOSITORIES="${STATUS_REPO#*/}" GH_APP_TOKEN_PERMISSIONS="${1:-contents=read,pull_requests=read,statuses=write}" GH_APP_TOKEN_STRICT=1 timeout 60 bash "$GH_TOKEN_SH"; }
 

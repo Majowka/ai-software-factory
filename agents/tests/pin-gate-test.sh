@@ -165,4 +165,8 @@ s="$(summarize "$w/r5")"; [ "$(status_text "$s")" = "matrix FAILED: review/openc
 grep -q 'cannot read the Leases' "$repo_root/agents/canary/pin-gate.sh" || fail "an unreadable Lease list must not mean 'nothing blocked'"
 ! grep -q "echo '{\"items\":\[\]}' > \"\$lease\"" "$repo_root/agents/canary/pin-gate.sh" || fail "empty Lease list substitute is back"
 ok "infra errors are gate errors, real failures stay red"
+# kubectl in a pod: a --request-timeout flag makes it ignore the in-cluster ServiceAccount config (it dials localhost:8080); the time limit is the external `timeout`
+! grep -rnE '^[^#]*kubectl[^|;&]*--(request-timeout|server)[ =]' "$repo_root/agents/canary" "$repo_root/tekton" >/dev/null || fail "kubectl with --request-timeout/--server in a pod script: it falls back to localhost:8080 instead of the ServiceAccount"
+grep -qE '^k\(\) \{ timeout [0-9]+ kubectl -n "\$NS" "\$@"; \}' "$repo_root/agents/canary/pin-gate.sh" || fail "k() must be: timeout N kubectl -n \"\$NS\" \"\$@\""
+ok "kubectl keeps the in-cluster configuration"
 echo "all pin-gate tests passed"
