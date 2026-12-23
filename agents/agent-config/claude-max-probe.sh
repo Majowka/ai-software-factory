@@ -38,6 +38,8 @@ while read -r t u rs; do
   case "$t" in five_hour) h5="$u" ;; seven_day) d7="$u" ;; esac
 done <<<"$rd"
 echo "claude-max probe: call rc=${rc}, 5 h ${h5:-?}%, week ${d7:-?}%"
+# A call that did not end cleanly (timeout, limit, crash) lifts nothing, whatever readings it printed before
+if [ "$rc" != 0 ]; then echo "claude-max probe: the call failed (rc ${rc}): block stays"; exit 0; fi
 if [ -z "$h5" ] || [ -z "$d7" ]; then echo "claude-max probe: a window has no reading (limited call, other stream): block stays"; exit 0; fi
 # thresholds as claude_usage_apply: temporary threshold while CLAUDE_MAX_PCT_TEMP_UNTIL is in the future
 max5="${CLAUDE_MAX_5H_PCT:-50}"; max7="${CLAUDE_MAX_7D_PCT:-70}"

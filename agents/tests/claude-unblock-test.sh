@@ -48,6 +48,8 @@ STREAM='{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_ho
 check "a window without reading: nothing reported" '[ ! -s "$w/notes" ]'
 STREAM='' CRC=1 probe
 check "failed call, no stream: nothing reported" '[ ! -s "$w/notes" ]'
+STREAM="$(ev 0.10 0.20)" CRC=124 probe
+check "readings but the call timed out (rc 124): nothing reported" '[ ! -s "$w/notes" ]'
 STREAM="$(ev 0.10 0.20)" DRY=true probe
 check "DRY_RUN writes nothing" '[ ! -s "$w/notes" ]'
 
