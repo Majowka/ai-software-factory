@@ -157,7 +157,7 @@ fi
 # approve-gate of the image: class of the pull request (A allowlist, B protected paths, C the rest) and the deterministic
 # checks of an approval. Only for REVIEW_ADVICE_REPOS. Fail-closed: when it cannot decide, the class is B (no auto-merge,
 # no approval) and the reason is said in the review.
-CLASS=""; APPROVE_OK=true; GATE_NOTE=""; PATCH_ID=""
+CLASS=""; APPROVE_OK=true; GATE_NOTE=""; PATCH_ID=""; PIN_EXCEPTION=0; PIN_WAS_PIN=0
 if printf ' %s ' $REVIEW_ADVICE_REPOS | grep -qiF " ${REPO_FULL_NAME} "; then
   BASE_SHA="$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}" --jq .base.sha 2>/dev/null || true)"
   if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && python3 "$APPROVE_GATE" classify --repo "$REPO_FULL_NAME" --pr "$PR_NUMBER" \
@@ -259,9 +259,20 @@ if [ "$MODE" = auto ]; then
   fi
   # Advice mode for a pull request of a person (author is not a Bot; fail-closed when unreadable): the review is posted, but
   # the factory neither turns auto-merge on nor starts a fix round on it (an `@ai` push or a person's PR must not merge itself)
+  # Exception: a gitops pin the approve-gate itself classified as a pin (only 40-hex ref/newTag swaps of the factory, the new
+  # commit ahead of the old one and on its default branch). Sessions open those under a person's login; they carry no
+  # code, so they may merge once approved. Anything else of a person stays advice only.
+  # Only for the merge itself (a fix round stays off for a pin) and only when the gate also allows an approval.
+  PIN_ONLY="$(jq -r '.pin // false' "$w/gate.json" 2>/dev/null || echo false)"; PIN_WAS_PIN=0; [ "$PIN_ONLY" != true ] || PIN_WAS_PIN=1
+  [ "$GATE" = merge ] && [ "$APPROVE_OK" = true ] || PIN_ONLY=false
+  PIN_EXCEPTION=0
   if [ "$GATE" != hold ] && [ "$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}" --jq .user.type 2>/dev/null || true)" != Bot ]; then
-    GATE=hold; GATE_NOTE=human
-    echo "Auto-merge and fix round stay off: the pull request is not the factory's own (author is not a bot); advice only"
+    if [ "$PIN_ONLY" = true ]; then
+      PIN_EXCEPTION=1  # lifted for now; withdrawn below when the review does not end as an approval
+    else
+      GATE=hold; GATE_NOTE=human; [ "$PIN_WAS_PIN" != 1 ] || GATE_NOTE=pinhold
+      echo "Auto-merge and fix round stay off: the pull request is not the factory's own (author is not a bot); advice only"
+    fi
   fi
   # The verdict is "changes needed" with a verified major remark: auto-merge stays off. After the checks above, so a person's
   # pull request keeps its advice-only note and a gate failure keeps its own.
@@ -275,7 +286,7 @@ if [ "$MODE" = auto ]; then
       factory) reason="konfiguracja fabryki" ;;
       optin) reason="auto-merge nie jest włączony dla repo" ;;
       sameengine) reason="recenzja na tym samym silniku co kod" ;;
-      human) reason="PR człowieka (tylko recenzja)" ;;
+      human|pinhold) reason="PR człowieka (tylko recenzja)" ;;
       majors) reason="uwagi do poprawy (verdict: zmiany potrzebne)" ;;
       noremark) reason="werdykt „zmiany potrzebne” bez żadnej uwagi" ;;
       partial) reason="zmiana częściowa lub uwagi po self-review" ;;
@@ -297,6 +308,7 @@ gate_text() {
           elif [ "$GATE_NOTE" = optin ]; then printf '**Auto-merge:** off: auto-merge is not enabled for this repository (the operator opts repositories in), so the review found no blocker but a person merges.\n\n'
           elif [ "$GATE_NOTE" = sameengine ]; then printf '**Auto-merge:** off: this review ran on the same engine that wrote the code (the other one had its usage limit used up), so it is not independent. A person decides.\n\n'
           elif [ "$GATE_NOTE" = partial ]; then printf '**Auto-merge:** off: this pull request is a partial change (or its build verification or self-review left remarks), so a person decides. This review found no blocking remark.\n\n'
+          elif [ "$GATE_NOTE" = pinhold ]; then printf '**Auto-merge:** off: this is a gitops pin opened by a person and this review did not approve it, so the factory withdrew any auto-merge it had requested. A person decides.\n\n'
           elif [ "$GATE_NOTE" = human ]; then printf '**Auto-merge:** not touched: this pull request was not opened by the factory, so this review is advice for a person. The factory turns on no auto-merge and starts no fix round on it.\n\n'
           elif [ "$GATE_NOTE" = factory ]; then printf '**Auto-merge:** off: the pull request changes the factory configuration (`.factory/`), which only a person merges.\n\n'
           elif [ "$GATE_NOTE" = repo ]; then printf '**Auto-merge:** off: the repository'"'"'s factory configuration (`.factory/factory.yaml`) keeps it off for this pull request (%s). A person decides.\n\n' "$(printf '%s' "$FACTORY_HOLD" | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
@@ -358,6 +370,19 @@ if [ "$EVENT" = APPROVE ] && [ "$(gh pr view "$PR_NUMBER" --repo "$REPO_FULL_NAM
   echo "The head of the pull request is not ${HEAD} any more: no approval, posting a comment"
   EVENT=COMMENT
 fi
+# A person's pin keeps its auto-merge only with the approval that is really posted: called with the intended event here and
+# again with the posted one (GitHub may refuse an approval and the review falls back to a comment)
+pin_recheck() {
+  if [ "$PIN_EXCEPTION" = 1 ] && [ "$GATE" = merge ] && [ "$EVENT" != APPROVE ]; then
+    GATE=hold; GATE_NOTE=pinhold; PIN_EXCEPTION=0
+    echo "Auto-merge stays off: the pin of a person is not approved by this review (event ${EVENT}, ${NO_APPROVE_WHY:-no approval}); advice only"
+  fi
+}
+# the marker for a held pin is written once a review went through (a failed attempt must not leave it behind)
+pin_marker() {
+  [ "$GATE_NOTE" != pinhold ] || { echo "PR człowieka (tylko recenzja)" > "${REVIEW_GATE_OUT:-/workspace/out}/needs-human"; } 2>/dev/null || true
+}
+pin_recheck
 
 # CI is red on the reviewed commit: say so under the verdict, whatever the model wrote (the verdict is about the code)
 CI_NOTE=""
@@ -425,6 +450,9 @@ comments_json() {
   jq '[.findings[] | select(.inline) | {path, line, side: "RIGHT", body: "**\(.severity)**: \(.body)"}]' "$w/findings.json"
 }
 post_review() { # $1 event, $2 inline 1/0
+  # the body says what happens to the merge: for a person's pin that is only on with an approval, so decide it for the event tried
+  local keep_gate="$GATE" keep_note="$GATE_NOTE" keep_pin="$PIN_EXCEPTION" keep_event="$EVENT"
+  EVENT="$1"; pin_recheck
   build_body "$1" "$2" > "$w/review-body.md"
   # Tokens and time of the review (usage-footer.sh, reads $w/out/agent-tasks.jsonl)
   if [ -f "${AGENT_CONFIG_DIR:-/config}/usage-footer.sh" ]; then
@@ -441,6 +469,8 @@ post_review() { # $1 event, $2 inline 1/0
   gh api -X POST "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}/reviews" --input "$w/review-req.json" > "$w/review-posted.json" 2> "$w/review-err.txt" || rc=$?
   cat "$w/review-err.txt" >&2
   if [ "$rc" -ne 0 ] && is_net_fault "$w/review-err.txt"; then NET_FAULT=1; fi
+  # an attempt that was not posted decides nothing: the hold of a pin is committed for the event that went through
+  [ "$rc" -eq 0 ] || { GATE="$keep_gate"; GATE_NOTE="$keep_note"; PIN_EXCEPTION="$keep_pin"; EVENT="$keep_event"; }
   return "$rc"
 }
 
@@ -465,8 +495,14 @@ apply_gate() {
     return 0
   fi
   # fix / hold: never leave auto-merge on (someone may have turned it on meanwhile)
-  [ "$GATE_NOTE" != human ] || return 0  # a person's pull request: their auto-merge setting is theirs
-  gh pr merge "$PR_NUMBER" --repo "$REPO_FULL_NAME" --disable-auto >/dev/null 2>&1 && echo "auto-merge disabled" || true
+  # a person's pull request: their auto-merge setting is theirs, except for a pin (the factory may have enabled it there)
+  [ "$GATE_NOTE" != human ] || return 0
+  if gh pr merge "$PR_NUMBER" --repo "$REPO_FULL_NAME" --disable-auto >/dev/null 2>&1; then echo "auto-merge disabled"
+  elif [ "$GATE_NOTE" = pinhold ] && [ "$(gh pr view "$PR_NUMBER" --repo "$REPO_FULL_NAME" --json autoMergeRequest -q '.autoMergeRequest != null' 2>/dev/null || echo true)" != false ]; then
+    # only when a request is (or may be) still there: with none, the failed disable is the normal case
+    echo "auto-merge of the held pin could not be withdrawn"
+    gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body "The factory could not withdraw an auto-merge of this pin that it may have requested earlier. Check the pull request by hand." >/dev/null || true
+  fi
   [ "$GATE" = fix ] || return 0
   # shellcheck disable=SC1091
   if ! . "${AGENT_CONFIG_DIR:-/config}/factory-event.sh"; then
@@ -534,6 +570,7 @@ fi
 if [ -z "$POSTED" ]; then
   # Last resort: the report as a plain PR comment. Older reviews stay as they are.
   echo "GitHub refused every form of the review; posting the report as a PR comment"
+  EVENT=COMMENT; pin_recheck
   build_body COMMENT 0 > "$w/review-body.md"
   jq -n --rawfile body "$w/review-body.md" '{body: $body}' > "$w/comment-req.json"
   if ! gh api -X POST "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" --input "$w/comment-req.json" > "$w/comment-posted.json" 2> "$w/comment-err.txt"; then
@@ -543,10 +580,13 @@ if [ -z "$POSTED" ]; then
   fi
   URL="$(jq -r .html_url "$w/comment-posted.json")"; echo "Posted the report as a comment: ${URL}"
   post_advice
+  pin_marker
   apply_gate "c$(jq -r .id "$w/comment-posted.json")"
   exit 0
 fi
 EVENT="${POSTED% *}"
+pin_recheck
+pin_marker
 URL="$(jq -r .html_url "$w/review-posted.json")"
 NEW_ID="$(jq -r .id "$w/review-posted.json")"
 echo "Posted ${EVENT} review: ${URL}"

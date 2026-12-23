@@ -40,7 +40,7 @@ for ((i = 0; i < ${#args[@]}; i++)); do
 done
 if [ -n "${GH_FAIL_PATH:-}" ] && [[ "$path" == *"$GH_FAIL_PATH" ]]; then echo "HTTP 502" >&2; exit 1; fi
 if [ -n "${GH_NET_PATH:-}" ] && [[ "$path" == *"$GH_NET_PATH" ]] && [ "$method" = POST ]; then echo 'error connecting to api.github.com' >&2; exit 1; fi
-if [ -n "${GH_REFUSE_RC:-}" ] && [[ "$path" == *pulls/7/reviews ]] && [ "$method" = POST ] && [ -f "$input" ] && jq -e '.event == "REQUEST_CHANGES"' "$input" >/dev/null 2>&1; then echo "${GH_REFUSE_MSG:-HTTP 422 Unprocessable Entity: Review Can not request changes on your own pull request}" >&2; exit 1; fi
+if [ -n "${GH_REFUSE_RC:-}" ] && [[ "$path" == *pulls/7/reviews ]] && [ "$method" = POST ] && [ -f "$input" ] && jq -e '.event == (env.GH_REFUSE_EVENT // "REQUEST_CHANGES")' "$input" >/dev/null 2>&1; then echo "${GH_REFUSE_MSG:-HTTP 422 Unprocessable Entity: Review Can not request changes on your own pull request}" >&2; exit 1; fi
 if [ "$1" = pr ]; then
   case "$2" in
     view) f="$FIX/prview.json" ;;
@@ -481,11 +481,15 @@ import os, subprocess, sys
 real = "$repo_root/agents/approve-gate/approve_gate.py"
 if len(sys.argv) > 1 and sys.argv[1] == "threads":
     sys.exit(int(os.environ.get("GATE_THREADS_RC", "0")))
+if len(sys.argv) > 1 and sys.argv[1] == "classify" and os.environ.get("GATE_STUB_MODE") == "pin":
+    out = sys.argv[sys.argv.index("--out") + 1]
+    open(out, "w").write('{"class":"A","approve_ok":%s,"pin":true,"files":[],"b_files":[],"lines":2,"n_files":1,"checked":1,"error":null}' % os.environ.get("GATE_PIN_APPROVE", "true"))
+    sys.exit(0)
 if len(sys.argv) > 1 and sys.argv[1] == "checks":
     cnt = os.environ["GATE_COUNT_FILE"]
     n = int(open(cnt).read() or 0) + 1 if os.path.exists(cnt) else 1
     open(cnt, "w").write(str(n))
-    mode = os.environ.get("GATE_STUB_MODE", "")
+    mode = os.environ.get("GATE_CHECKS_MODE", os.environ.get("GATE_STUB_MODE", ""))
     if mode == "red":
         print("check tests is not green"); sys.exit(1)
     if mode == "running" or n <= int(os.environ.get("GATE_RUNNING_TIMES", "0")):
@@ -508,6 +512,32 @@ wait_case wait-timeout running 0 2 1
 check "wait: still running until the limit -> COMMENT after 2 to 4 asks (the limit is elapsed time)" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ] && [ "$(cat "$FIX/gate-count")" -ge 2 ] && [ "$(cat "$FIX/gate-count")" -le 4 ]'
 wait_case wait-poll00 running 0 3 00
 check "wait: REVIEW_CHECKS_POLL=00 falls back to the default (no busy loop) -> COMMENT after at most 4 asks" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ] && [ "$(cat "$FIX/gate-count")" -le 4 ]'
+# a gitops pin of a person (sessions open them under a person's login): the gate says pin -> auto-merge is turned on; the same
+# pull request without the pin flag stays advice only (checked above: "PR of a person")
+cls_a pinauto "$RUN_OK"; jq '.user = {"type": "User", "login": "kamcio2603"}' "$FIX/GET_repos_Majowka_demo_pulls_7.json" > "$FIX/pr7.tmp" && mv "$FIX/pr7.tmp" "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"; rm -f "$FIX/gate-count"
+APPROVE_GATE="$tmp/gate-wait.py" GATE_COUNT_FILE="$FIX/gate-count" GATE_STUB_MODE="pin" publish auto
+check "auto, pin of a person (gate: pin): auto-merge is turned on" 'grep -q -- "--auto --merge" "$FIX/calls.log"'
+# the gate refuses an approval (approve_ok false): a pin does not lift the hold; a blocker on a pin starts no fix round
+cls_a pinnoapprove "$RUN_OK"; jq '.user = {"type": "User", "login": "kamcio2603"}' "$FIX/GET_repos_Majowka_demo_pulls_7.json" > "$FIX/pr7.tmp" && mv "$FIX/pr7.tmp" "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"; rm -f "$FIX/gate-count"
+GATE_PIN_APPROVE=false APPROVE_GATE="$tmp/gate-wait.py" GATE_COUNT_FILE="$FIX/gate-count" GATE_STUB_MODE="pin" publish auto
+check "auto, pin of a person but the gate refuses an approval: no auto-merge" '! grep -q -- "--auto --merge" "$FIX/calls.log" && grep -q "pr merge 7 --repo Majowka/demo --disable-auto" "$FIX/calls.log"'
+cls_a pinblocker "$RUN_OK"; jq '.user = {"type": "User", "login": "kamcio2603"}' "$FIX/GET_repos_Majowka_demo_pulls_7.json" > "$FIX/pr7.tmp" && mv "$FIX/pr7.tmp" "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "price can be None"}]}' > "$w/out/review.json"; rm -f "$FIX/gate-count"
+APPROVE_GATE="$tmp/gate-wait.py" GATE_COUNT_FILE="$FIX/gate-count" GATE_STUB_MODE="pin" publish auto
+check "auto, pin of a person with a blocker: no fix round, no auto-merge" '[ ! -f "$FIX/event-factory_review_fix.json" ] && ! grep -q -- "--auto --merge" "$FIX/calls.log" && grep -q "pr merge 7 --repo Majowka/demo --disable-auto" "$FIX/calls.log"'
+# the review of a pin ends as a comment (a check is red, so no approval): no auto-merge either, the person decides
+cls_a pincomment "$RUN_OK"; jq '.user = {"type": "User", "login": "kamcio2603"}' "$FIX/GET_repos_Majowka_demo_pulls_7.json" > "$FIX/pr7.tmp" && mv "$FIX/pr7.tmp" "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"; rm -f "$FIX/gate-count"
+APPROVE_GATE="$tmp/gate-wait.py" GATE_COUNT_FILE="$FIX/gate-count" GATE_STUB_MODE="pin" GATE_CHECKS_MODE="red" publish auto
+check "auto, pin of a person whose review is not an approval (red check): no auto-merge" '! grep -q -- "--auto --merge" "$FIX/calls.log" && [ "$(jq -r .event "$FIX"/posted-*reviews.json)" != APPROVE ] && grep -q "pr merge 7 --repo Majowka/demo --disable-auto" "$FIX/calls.log"'
+# GitHub refuses the approval itself (the review falls back to a comment): no auto-merge either
+cls_a pinrefused "$RUN_OK"; jq '.user = {"type": "User", "login": "kamcio2603"}' "$FIX/GET_repos_Majowka_demo_pulls_7.json" > "$FIX/pr7.tmp" && mv "$FIX/pr7.tmp" "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"; rm -f "$FIX/gate-count"
+GH_REFUSE_RC=1 GH_REFUSE_EVENT=APPROVE GH_REFUSE_MSG="HTTP 422 Unprocessable Entity: Can not approve" APPROVE_GATE="$tmp/gate-wait.py" GATE_COUNT_FILE="$FIX/gate-count" GATE_STUB_MODE="pin" publish auto
+check "auto, pin of a person, the approval is refused by GitHub (comment instead): no auto-merge, the body does not say it is on" '[ "$(jq -r .event "$FIX"/posted-*reviews.json | tail -n 1)" = COMMENT ] && ! grep -q -- "--auto --merge" "$FIX/calls.log" && ! posted_body | grep -q "turned on for commit" && grep -q "pr merge 7 --repo Majowka/demo --disable-auto" "$FIX/calls.log" && posted_body | grep -q "withdrew any auto-merge"'
+echo '{"verdict": "approve", "findings": [], "checked": ["docs/archive/a.md"], "advice": {"opinion": "raczej tak", "reason": "small"}}' > "$w/out/review.json"
 cls_a classa-zero '{"check_runs": []}'; publish comment
 check "class A, no check at all -> COMMENT, reason logged" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ]'
 # REVIEW_REQUIRED_CHECKS of review.env reaches the gate: the required context must be a GitHub Actions run (and the rules must
