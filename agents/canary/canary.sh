@@ -50,6 +50,18 @@ pick_run() {
     and .metadata.creationTimestamp >= $s and .status.completionTime != null)] | sort_by(.metadata.creationTimestamp) | last | .metadata.name // empty' "$1"
 }
 
+# queued_run <pipelineruns json file> <pipeline> <repo> <param name> <param value> <created not before>: the newest UNFINISHED run of the pipeline for the
+# repo and the issue that the run-dispatcher still holds back (spec.status PipelineRunPending, never started: "waiting for a free slot or for a model
+# engine"), empty when none. 2026-12-23: every paid engine was used up, the canary run waited the whole WAIT_S in this state and the canary wrote
+# failure on main, which blocked every pin although the factory was fine (gitops#829).
+queued_run() {
+  jq -r --arg pl "$2" --arg r "$3" --arg pn "$4" --arg pv "$5" --arg s "$6" '[.items[] | select(.spec.pipelineRef.name == $pl
+    and ([.spec.params[]? | select(.name == "repo-full-name") | .value] | first) == $r
+    and ([.spec.params[]? | select(.name == $pn) | .value | tostring] | first) == $pv
+    and .metadata.creationTimestamp >= $s and .status.completionTime == null and .status.startTime == null
+    and .spec.status == "PipelineRunPending")] | sort_by(.metadata.creationTimestamp) | last | .metadata.name // empty' "$1"
+}
+
 [ -z "${CANARY_LIB:-}" ] || return 0 2>/dev/null || exit 0
 
 log() { echo "canary: $*" >&2; }
@@ -86,11 +98,13 @@ main() {
   gh_api "repos/$CANARY_REPO/issues/$n/comments" -f body='@ai size s' >/dev/null || true
   t0="$(date +%s)"; start="$(date -u +%FT%TZ)"
   gh_api "repos/$CANARY_REPO/issues/$n/comments" -f body='@ai implement' >/dev/null || { log "cannot comment"; exit 2; }
-  deadline=$((t0 + WAIT_S)); impl=""; rev=""
+  deadline=$((t0 + WAIT_S)); impl=""; rev=""; queued=""
   while [ "$(date +%s)" -lt "$deadline" ]; do
     sleep "$POLL_S"
     kubectl -n "$NAMESPACE" get pipelineruns -o json > "$work/all.json" 2>/dev/null || continue
+    queued=""
     if [ -z "$impl" ]; then
+      queued="$(queued_run "$work/all.json" issue-comment-agent "$CANARY_REPO" issue "$n" "$start")"
       impl="$(pick_run "$work/all.json" issue-comment-agent "$CANARY_REPO" issue "$n" "$start")"
       [ -z "$impl" ] || { entry "$impl" || impl=""; }
       [ -z "$impl" ] || { pr_url="$(jq -r '.pr_url // empty' "$work/entry-$impl.json")"; pr_num="${pr_url##*/}"; log "implement run $impl done, PR ${pr_url:-none}"; }
@@ -106,6 +120,19 @@ main() {
   done
   [ "$total" -gt 0 ] || total=$(( $(date +%s) - t0 ))
   [ -s "$work/entry-${impl:-none}.json" ] || echo '{"result":"missing"}' > "$work/entry-${impl:-none}.json"
+  # the implement run never started: the dispatcher still held it (no free slot / every engine used up) when the time ran out. Nothing was tested,
+  # so this is neither a pass nor a defect: the status stays `pending` with the reason (the pin gate refuses only failure/error)
+  if [ -z "$impl" ] && [ -n "$queued" ]; then
+    log "implement run $queued was still queued (no free slot or model engine) after ${total}s: inconclusive"
+    echo "{\"pass\":null,\"inconclusive\":\"queued\",\"run\":\"$queued\",\"total_s\":$total}"
+    if [ "$DRY_RUN" != true ]; then
+      local isha ist_token
+      ist_token="$(GH_APP_TOKEN_REPOSITORIES="${STATUS_REPO#*/}" GH_APP_TOKEN_PERMISSIONS="statuses=write,contents=read" GH_APP_TOKEN_STRICT=1 bash "${GH_TOKEN_SH:-/config/gh-app-token.sh}")" || { log "no status token"; exit 2; }
+      isha="$(GH_TOKEN="$ist_token" gh api "repos/$STATUS_REPO/commits/HEAD" --jq .sha)" || { log "cannot read HEAD of $STATUS_REPO"; exit 2; }
+      GH_TOKEN="$ist_token" gh api "repos/$STATUS_REPO/statuses/$isha" -f state=pending -f context=factory/canary -f description="canary inconclusive: run queued ${total}s, no free slot or model engine (not a defect)" >/dev/null || log "status not written"
+    fi
+    exit 0
+  fi
   local v; v="$(canary_verdict "$work/entry-${impl:-none}.json" "$([ -n "$rev" ] && echo "$work/entry-$rev.json" || echo /dev/null)" "$total")"
   echo "$v"
   # commit status on the head of the default branch of STATUS_REPO: the gate of the next pin
