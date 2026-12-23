@@ -481,6 +481,10 @@ import os, subprocess, sys
 real = "$repo_root/agents/approve-gate/approve_gate.py"
 if len(sys.argv) > 1 and sys.argv[1] == "threads":
     sys.exit(int(os.environ.get("GATE_THREADS_RC", "0")))
+if len(sys.argv) > 1 and sys.argv[1] == "classify" and os.environ.get("GATE_STUB_MODE") == "pin":
+    out = sys.argv[sys.argv.index("--out") + 1]
+    open(out, "w").write('{"class":"A","approve_ok":true,"pin":true,"files":[],"b_files":[],"lines":2,"n_files":1,"checked":1,"error":null}')
+    sys.exit(0)
 if len(sys.argv) > 1 and sys.argv[1] == "checks":
     cnt = os.environ["GATE_COUNT_FILE"]
     n = int(open(cnt).read() or 0) + 1 if os.path.exists(cnt) else 1
@@ -508,6 +512,12 @@ wait_case wait-timeout running 0 2 1
 check "wait: still running until the limit -> COMMENT after 2 to 4 asks (the limit is elapsed time)" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ] && [ "$(cat "$FIX/gate-count")" -ge 2 ] && [ "$(cat "$FIX/gate-count")" -le 4 ]'
 wait_case wait-poll00 running 0 3 00
 check "wait: REVIEW_CHECKS_POLL=00 falls back to the default (no busy loop) -> COMMENT after at most 4 asks" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ] && [ "$(cat "$FIX/gate-count")" -le 4 ]'
+# a gitops pin of a person (sessions open them under a person's login): the gate says pin -> auto-merge is turned on; the same
+# pull request without the pin flag stays advice only (checked above: "PR of a person")
+cls_a pinauto "$RUN_OK"; jq '.user = {"type": "User", "login": "kamcio2603"}' "$FIX/GET_repos_Majowka_demo_pulls_7.json" > "$FIX/pr7.tmp" && mv "$FIX/pr7.tmp" "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"; rm -f "$FIX/gate-count"
+APPROVE_GATE="$tmp/gate-wait.py" GATE_COUNT_FILE="$FIX/gate-count" GATE_STUB_MODE="pin" publish auto
+check "auto, pin of a person (gate: pin): auto-merge is turned on" 'grep -q -- "--auto --merge" "$FIX/calls.log"'
 cls_a classa-zero '{"check_runs": []}'; publish comment
 check "class A, no check at all -> COMMENT, reason logged" '[ "$(jq -r .event "$FIX"/posted-*reviews.json)" = COMMENT ]'
 # REVIEW_REQUIRED_CHECKS of review.env reaches the gate: the required context must be a GitHub Actions run (and the rules must
