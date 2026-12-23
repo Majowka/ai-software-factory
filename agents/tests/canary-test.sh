@@ -53,6 +53,20 @@ JSON
 [ "$(pick_run "$w/runs.json" pr-review-agent o/c pr-number 9 2026-12-03T02:41:00Z)" = review ] || fail "review run selection"
 [ -z "$(pick_run "$w/runs.json" pr-review-agent o/c pr-number 10 2026-12-03T02:41:00Z)" ] || fail "review of another PR picked"
 
+# queued_run: a run the dispatcher still holds (PipelineRunPending, never started) is "queued"; a started, finished or foreign one is not
+cat > "$w/q.json" <<'JSON'
+{"items": [
+ {"metadata": {"name": "held", "creationTimestamp": "2026-12-23T02:41:30Z"}, "status": {}, "spec": {"status": "PipelineRunPending", "pipelineRef": {"name": "issue-comment-agent"}, "params": [{"name": "repo-full-name", "value": "o/c"}, {"name": "issue", "value": "79"}]}},
+ {"metadata": {"name": "running", "creationTimestamp": "2026-12-23T02:41:31Z"}, "status": {"startTime": "2026-12-23T02:45:00Z"}, "spec": {"pipelineRef": {"name": "issue-comment-agent"}, "params": [{"name": "repo-full-name", "value": "o/c"}, {"name": "issue", "value": "80"}]}},
+ {"metadata": {"name": "other", "creationTimestamp": "2026-12-23T02:41:32Z"}, "status": {}, "spec": {"status": "PipelineRunPending", "pipelineRef": {"name": "issue-comment-agent"}, "params": [{"name": "repo-full-name", "value": "o/c"}, {"name": "issue", "value": "81"}]}}
+]}
+JSON
+[ "$(queued_run "$w/q.json" issue-comment-agent o/c issue 79 2026-12-23T02:41:00Z)" = held ] || fail "held run not seen as queued"
+[ -z "$(queued_run "$w/q.json" issue-comment-agent o/c issue 80 2026-12-23T02:41:00Z)" ] || fail "a started run is not queued"
+[ -z "$(queued_run "$w/q.json" issue-comment-agent o/c issue 79 2026-12-23T03:00:00Z)" ] || fail "run older than the start counted as queued"
+# a real failure stays failure: the verdict of a run that did not succeed is unchanged by queued_run (no entry -> implement-missing, failure status)
+[ "$(canary_verdict /dev/null /dev/null 1514 | jq -c '.pass')" = false ] || fail "run without entry must still fail the verdict"
+
 # EXIT trap cleanup: closes opened issue both on failed `@ai implement` comment (exit 2) and on normal main() return (#321)
 mkdir -p "$w/bin"
 cat > "$w/run-log.sh" <<'SH'
@@ -90,4 +104,79 @@ PATH="$w/bin:$PATH" CANARY_LIB="" CANARY_REPO=o/c DRY_RUN=true WAIT_S=0 POLL_S=0
 set -e
 grep -q "PATCH repos/o/c/issues/42 -f state=closed" "$w/gh-normal.log" || fail "EXIT trap did not close issue on normal main() return: $(cat "$w/gh-normal.log")"
 
+# whole run, DRY_RUN=false: a run still held by the dispatcher at the deadline -> exit 0 and status `pending` (inconclusive); no run at all -> exit 1 and `failure`
+cat > "$w/bin/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$GH_LOG"
+case "$*" in
+  *"repos/o/c/issues "*-f\ title=*) echo 42; exit 0 ;;
+  *"commits/HEAD"*) echo abc123; exit 0 ;;
+  *) exit 0 ;;
+esac
+SH
+cat > "$w/bin/kubectl" <<'SH'
+#!/usr/bin/env bash
+case "$*" in *"get pipelineruns"*) cat "$RUNS_JSON" ;; esac
+SH
+chmod +x "$w/bin/gh" "$w/bin/kubectl"
+cat > "$w/held.json" <<'JSON'
+{"items": [{"metadata": {"name": "held-run", "creationTimestamp": "2999-01-01T00:00:00Z"}, "status": {}, "spec": {"status": "PipelineRunPending", "pipelineRef": {"name": "issue-comment-agent"}, "params": [{"name": "repo-full-name", "value": "o/c"}, {"name": "issue", "value": "42"}]}}]}
+JSON
+echo '{"items": []}' > "$w/none.json"
+run_canary() { # runs-json log -> exit code
+  : > "$2"; set +e
+  PATH="$w/bin:$PATH" CANARY_LIB="" CANARY_REPO=o/c STATUS_REPO=o/g DRY_RUN=false WAIT_S=2 POLL_S=0 RUNS_JSON="$1" \
+    RUN_LOG_SH="$w/run-log.sh" GH_TOKEN_SH="$w/gh-token.sh" GH_LOG="$2" bash "$repo_root/agents/canary/canary.sh" >"$2.out" 2>&1
+  local rc=$?; set -e; return $rc
+}
+rc=0; run_canary "$w/held.json" "$w/gh-held.log" || rc=$?
+[ "$rc" -eq 0 ] || fail "a run held by the dispatcher must be inconclusive (exit 0), got $rc: $(cat "$w/gh-held.log.out")"
+grep -q 'statuses/abc123 -f state=pending -f context=factory/canary' "$w/gh-held.log" || fail "queued run: status must be pending: $(cat "$w/gh-held.log")"
+! grep -q 'state=failure' "$w/gh-held.log" || fail "queued run must not write failure"
+rc=0; run_canary "$w/none.json" "$w/gh-none.log" || rc=$?
+[ "$rc" -eq 1 ] || fail "no implement run at all must fail (exit 1), got $rc"
+grep -q 'statuses/abc123 -f state=failure -f context=factory/canary' "$w/gh-none.log" || fail "no run: status must be failure: $(cat "$w/gh-none.log")"
+# the last poll failed (stale `queued`) and the confirmation fails too: unknown state -> exit 2, no status at all
+cat > "$w/bin/kubectl" <<'SH'
+#!/usr/bin/env bash
+case "$*" in *"get pipelineruns"*) if [ ! -e "$KCOUNT" ]; then : > "$KCOUNT"; cat "$RUNS_JSON"; else exit 1; fi ;; esac
+SH
+rm -f "$w/kcount"; rc=0
+KCOUNT="$w/kcount" run_canary "$w/held.json" "$w/gh-unk.log" || rc=$?
+[ "$rc" -eq 2 ] || fail "unconfirmed queued state must exit 2, got $rc: $(cat "$w/gh-unk.log.out")"
+! grep -q 'context=factory/canary' "$w/gh-unk.log" || fail "unconfirmed state must write no status"
+# a status write that fails is a job failure (exit 2), not a silent success
+cat > "$w/bin/kubectl" <<'SH'
+#!/usr/bin/env bash
+case "$*" in *"get pipelineruns"*) cat "$RUNS_JSON" ;; esac
+SH
+cp "$w/bin/gh" "$w/bin/gh.ok"
+cat > "$w/bin/gh" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *"repos/o/c/issues "*-f\ title=*) echo 42 ;;
+  *"commits/HEAD"*) echo abc123 ;;
+  *"statuses/abc123"*) exit 1 ;;
+esac
+SH
+rc=0; run_canary "$w/held.json" "$w/gh-wf.log" || rc=$?
+[ "$rc" -eq 2 ] || fail "failed pending status write must exit 2, got $rc"
+rc=0; run_canary "$w/none.json" "$w/gh-wf2.log" || rc=$?
+[ "$rc" -eq 2 ] || fail "failed failure status write must exit 2, got $rc"
+cp "$w/bin/gh.ok" "$w/bin/gh"
+# inconclusive_since: the series start survives from commit to commit; a conclusive status ends it
+cat > "$w/bin/gh" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *"commits?per_page=100"*) printf '%s\n' c3 c2 c1 ;;
+  *"commits/c3/statuses"*) echo "none|" ;;
+  *"commits/c2/statuses"*) echo "pending|canary inconclusive since 2026-12-21T03:06:00Z: run queued 1514s" ;;
+  *"commits/c1/statuses"*) echo "failure|canary failed: time" ;;
+esac
+SH
+[ "$(PATH="$w/bin:$PATH" inconclusive_since tok o/g)" = 2026-12-21T03:06:00Z ] || fail "series start not kept: $(PATH="$w/bin:$PATH" inconclusive_since tok o/g)"
+sed -i 's#\*"commits/c2/statuses"\*) echo .*#*"commits/c2/statuses"*) echo "success|canary ok" ;;#' "$w/bin/gh"
+[ "$(PATH="$w/bin:$PATH" inconclusive_since tok o/g)" != 2026-12-21T03:06:00Z ] || fail "a success must end the series"
+grep -q 'inconclusive since' "$w/gh-held.log" || fail "status description must say since when: $(cat "$w/gh-held.log")"
+echo "ok: engine-less canary is pending, a real failure is failure"
 echo "ok: canary verdict, run selection, and EXIT trap cleanup"
