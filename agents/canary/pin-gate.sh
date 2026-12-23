@@ -140,9 +140,9 @@ run_cell() {
 
 [ -z "${PIN_GATE_LIB:-}" ] || return 0 2>/dev/null || exit 0
 
-k() { kubectl -n "$NS" "$@"; }
+k() { kubectl -n "$NS" --request-timeout=60s "$@"; }
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
-gh_token() { GH_APP_TOKEN_REPOSITORIES="${STATUS_REPO#*/}" GH_APP_TOKEN_PERMISSIONS="${1:-contents=read,pull_requests=read,statuses=write}" GH_APP_TOKEN_STRICT=1 bash "$GH_TOKEN_SH"; }
+gh_token() { GH_APP_TOKEN_REPOSITORIES="${STATUS_REPO#*/}" GH_APP_TOKEN_PERMISSIONS="${1:-contents=read,pull_requests=read,statuses=write}" GH_APP_TOKEN_STRICT=1 timeout 60 bash "$GH_TOKEN_SH"; }
 
 # run_matrix <id> <agent image> <review image> <sources json> <engines> -> results file path in $work
 run_matrix() {
@@ -167,21 +167,21 @@ run_matrix() {
 
 set_status() { # <sha> <state> <description>
   [ "$DRY_RUN" != true ] || { log "dry-run: status $2 on $1: $3"; return 0; }
-  GH_TOKEN="$st_token" gh api "repos/$STATUS_REPO/statuses/$1" -f state="$2" -f context="$GATE_CONTEXT" -f description="${3:0:140}" >/dev/null || log "status not written"
+  GH_TOKEN="$st_token" timeout 60 gh api "repos/$STATUS_REPO/statuses/$1" -f state="$2" -f context="$GATE_CONTEXT" -f description="${3:0:140}" >/dev/null || log "status not written"
 }
 
 cleanup_id() { k delete configmaps -l "ai-factory/pin-gate=$1" --ignore-not-found >/dev/null 2>&1; }
 
 pin_gate_prs() {
   local prs n sha files ok=0
-  prs="$(GH_TOKEN="$st_token" gh api "repos/$STATUS_REPO/pulls?state=open&per_page=50" --jq '[.[] | {number, sha: .head.sha, draft}]')" || { log "cannot list pull requests"; return 1; }
+  prs="$(GH_TOKEN="$st_token" timeout 60 gh api "repos/$STATUS_REPO/pulls?state=open&per_page=50" --jq '[.[] | {number, sha: .head.sha, draft}]')" || { log "cannot list pull requests"; return 1; }
   while read -r n sha; do
     [ -n "$n" ] || continue
     [ -z "$DRY_RUN_PR" ] || [ "$DRY_RUN_PR" = "$n" ] || continue
-    GH_TOKEN="$st_token" gh api "repos/$STATUS_REPO/pulls/$n/files?per_page=100" > "$work/files-$n.json" 2>/dev/null || continue
+    GH_TOKEN="$st_token" timeout 60 gh api "repos/$STATUS_REPO/pulls/$n/files?per_page=100" > "$work/files-$n.json" 2>/dev/null || continue
     pin_changed "$work/files-$n.json" || continue
     # already judged (any state of this context on this head commit, pending not older than 40 min)
-    local have; have="$(GH_TOKEN="$st_token" gh api "repos/$STATUS_REPO/commits/$sha/statuses?per_page=100" --jq "[.[] | select(.context == \"$GATE_CONTEXT\")] | sort_by(.created_at) | last | (.state // \"none\") + \" \" + (.created_at // \"\")" 2>/dev/null || echo none)"
+    local have; have="$(GH_TOKEN="$st_token" timeout 60 gh api "repos/$STATUS_REPO/commits/$sha/statuses?per_page=100" --jq "[.[] | select(.context == \"$GATE_CONTEXT\")] | sort_by(.created_at) | last | (.state // \"none\") + \" \" + (.created_at // \"\")" 2>/dev/null || echo none)"
     case "$have" in
       success*|failure*|error*) continue ;;
       pending*) local ts="${have#pending }"; [ $(( $(date +%s) - $(date -d "${ts:-1970-01-01}" +%s 2>/dev/null || echo 0) )) -gt 2400 ] || continue ;;
@@ -192,10 +192,10 @@ pin_gate_prs() {
     # the candidate: the pull request head rendered like ArgoCD does
     local d="$work/gitops-$n"; mkdir -p "$d"
     # the repository is public: an anonymous fetch (no token in an argument or a URL)
-    if ! { git -C "$d" init -q && git -C "$d" fetch -q --depth 1 "https://github.com/${STATUS_REPO}.git" "pull/$n/head" && git -C "$d" checkout -q FETCH_HEAD; } 2>"$work/err"; then
+    if ! { git -C "$d" init -q && timeout 120 git -C "$d" fetch -q --depth 1 "https://github.com/${STATUS_REPO}.git" "pull/$n/head" && git -C "$d" checkout -q FETCH_HEAD; } 2>"$work/err"; then
       set_status "$sha" error "cannot fetch the pull request: $(head -c 80 "$work/err" | tr -d '\n')"; continue
     fi
-    if ! kubectl kustomize "$d/$(dirname "$PIN_FILE")" > "$work/render-$n.yaml" 2>"$work/err"; then
+    if ! timeout 300 kubectl kustomize "$d/$(dirname "$PIN_FILE")" > "$work/render-$n.yaml" 2>"$work/err"; then
       set_status "$sha" failure "kustomize build of the candidate failed: $(head -c 90 "$work/err" | tr -d '\n')"; continue
     fi
     if ! python3 "$RENDER_PY" "$work/render-$n.yaml" "$id" > "$work/bundle-$n.json" 2>"$work/err"; then
