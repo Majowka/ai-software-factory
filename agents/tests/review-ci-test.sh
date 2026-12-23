@@ -55,7 +55,7 @@ rm -f "$w/code"
 
 # Start rule of the dispatcher: the select line of the plan
 d="$repo_root/tekton/deployment-run-dispatcher.yaml"
-line='select($ciwait != "on" or .review == null or (.auto | not) or .ci_ok or ($now - (.created | fromdateiso8601)) >= (if .ci_red then $redcap else $cicap end))'
+line='select($ciwait != "on" or .review == null or (.auto | not) or .afterfree or .ci_ok or ($now - (.created | fromdateiso8601)) >= (if .ci_red then $redcap else $cicap end))'
 grep -qF "$line" "$d" && ok "dispatcher: start rule present" || bad "dispatcher rule missing"
 grep -q 'ci_ok: ((.metadata.annotations\["ai-factory/ci-state"\] // "") == "ok")' "$d" && ok "dispatcher: ci_ok read from the annotation" || bad "ci_ok field"
 grep -q -- '--arg ciwait "${REVIEW_WAIT_CI:-off}" --argjson cicap "${REVIEW_CI_WAIT_SECONDS:-1800}" --argjson redcap "${REVIEW_CI_RED_HOLD_SECONDS:-21600}"' "$d" && ok "dispatcher: switch, cap and red hold passed to jq" || bad "args"

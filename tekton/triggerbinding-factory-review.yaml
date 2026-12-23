@@ -15,7 +15,7 @@ spec:
     - name: pr-number
       value: $(body.pull_request.number)
     - name: comment-id
-      value: auto-$(body.pull_request.number)-$(body.pull_request.head_short)
+      value: auto-$(body.pull_request.number)-$(body.pull_request.head_short)$(extensions.review_suffix)
     - name: comment-author
       value: klaudiuszai[bot]
     - name: comment-body

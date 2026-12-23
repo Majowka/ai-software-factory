@@ -144,6 +144,37 @@ if [ "$VERDICT" = "approve" ] && [ -s "$w/open-threads.md.threads.json" ] \
 fi
 INLINE="$(jq '[.findings[] | select(.inline)] | length' "$w/findings.json")"
 echo "Findings: $(jq '.findings | length' "$w/findings.json") (blocker ${BLOCKERS}, major ${MAJORS}), ${INLINE} on diff lines, verdict ${VERDICT}"
+# A review by the free model (last resort while every paid engine is used up, REVIEW_ON_FREE) is advice: it never approves, never requests
+# changes, never turns auto-merge on and starts no fix round; a person (or a paid engine after its reset, `@ai review`) decides
+FREE_REVIEW=0; [ "${ENGINE%% *}" != opencode-free ] || FREE_REVIEW=1
+# The real review stays queued: the free review is one extra comment on this commit. A new review run for the same head (review_for after-free: the
+# dispatcher never starts it on the free model) waits for a paid engine and replaces this comment when it publishes. Only for an open pull
+# request whose head is still the reviewed commit (a newer push has its own review). Not requested = FREE_FOLLOWUP failed: the task goes to a person.
+FREE_FOLLOWUP=""
+if [ "$FREE_REVIEW" = 1 ] && [ "$MODE" = auto ]; then
+  ff_rc=0; ff_now="$(gh pr view "$PR_NUMBER" --repo "$REPO_FULL_NAME" --json state,headRefOid 2>/dev/null)" || ff_rc=$?
+  ff_state="$(jq -r '.state // ""' <<<"$ff_now" 2>/dev/null || true)"; ff_head="$(jq -r '.headRefOid // ""' <<<"$ff_now" 2>/dev/null || true)"
+  if [ "$ff_rc" != 0 ] || [ -z "$ff_state" ] || [ -z "$ff_head" ]; then
+    # The pull request could not be read: not the same as a closed one or a moved head
+    FREE_FOLLOWUP=failed; echo "The pull request could not be read: the paid review of ${HEAD:0:12} is not queued, the task goes to a person"
+  elif [ "$ff_state" = OPEN ] && [ "$ff_head" = "$HEAD" ]; then
+    if [ -n "${FACTORY_EVENT_OUTBOX:-}" ]; then
+      # One-pod review: no way to the event listener from this pod; send-event sends the request (factory_send_after_free) and rebuilds it
+      # from the run's own repository and pull request
+      if jq -cn --arg head "$HEAD" --arg impl "${IMPL:-opencode}" '{kind: "after-free", head: $head, impl: $impl}' > "$FACTORY_EVENT_OUTBOX" 2>/dev/null; then
+        FREE_FOLLOWUP=requested; echo "A review by a paid engine of ${HEAD:0:12} is left for send-event, queued behind the free-model review"
+      else
+        FREE_FOLLOWUP=failed; echo "The review by a paid engine of ${HEAD:0:12} could not be left for send-event: the task goes to a person"
+      fi
+    elif ( . "${AGENT_CONFIG_DIR:-/config}/review-gate.sh"; REVIEW_IMPL_ENGINE="${IMPL:-opencode}"; review_request "$PR_NUMBER" "$HEAD" after-free ) >/dev/null 2>&1; then
+      FREE_FOLLOWUP=requested; echo "A review by a paid engine of ${HEAD:0:12} is queued behind the free-model review"
+    else
+      FREE_FOLLOWUP=failed; echo "The review by a paid engine of ${HEAD:0:12} could not be requested: the task goes to a person"
+    fi
+  else
+    FREE_FOLLOWUP=skipped; echo "The pull request is closed or has a newer head: no paid review is queued behind the free-model review"
+  fi
+fi
 # A verdict "changes needed" with no remark at all (none listed, none cited from an open thread) has nothing to show inline: say so
 # in the review and keep auto-merge off, instead of a verdict without anything to fix
 NOREMARK=0
@@ -267,6 +298,13 @@ if [ "$MODE" = auto ]; then
   # pull request keeps its advice-only note and a gate failure keeps its own.
   if [ "$GATE" = merge ] && [ "$VERDICT" = "request_changes" ] && [ "$VMAJORS" -gt 0 ]; then GATE=hold; GATE_NOTE=majors; fi
   if [ "$GATE" = merge ] && [ "$NOREMARK" = 1 ]; then GATE=hold; GATE_NOTE=noremark; fi
+  # Whatever the other checks decided (a failed classification, a person's pull request: their own note and text stay), a review by the
+  # free model never leaves GATE=merge or GATE=fix
+  if [ "$FREE_REVIEW" = 1 ]; then
+    if [ "$GATE" != hold ]; then GATE=hold; GATE_NOTE=freemodel; fi
+    [ -n "$GATE_NOTE" ] || GATE_NOTE=freemodel
+    echo "Auto-merge and fix round stay off: the review ran on the free model (${ENGINE%% *}), which is advice only"
+  fi
   echo "Independent review: ${BLOCKING} blocking remark(s) (${AUTO_REVIEW_BLOCKING}), gate ${GATE}"
   # Auto-merge stays off and no fix round is left: the task waits for a person (label ai:needs-human, Powód)
   if [ "$GATE" = hold ]; then
@@ -275,6 +313,7 @@ if [ "$MODE" = auto ]; then
       factory) reason="konfiguracja fabryki" ;;
       optin) reason="auto-merge nie jest włączony dla repo" ;;
       sameengine) reason="recenzja na tym samym silniku co kod" ;;
+      freemodel) reason="recenzja modelem free (tylko porada), platne review nie zostalo zlecone" ;;
       human) reason="PR człowieka (tylko recenzja)" ;;
       majors) reason="uwagi do poprawy (verdict: zmiany potrzebne)" ;;
       noremark) reason="werdykt „zmiany potrzebne” bez żadnej uwagi" ;;
@@ -283,7 +322,12 @@ if [ "$MODE" = auto ]; then
       gatefail) reason="bramka nie zdecydowała" ;;
       *) reason="bloker recenzji" ;;
     esac
-    { echo "$reason" > "${REVIEW_GATE_OUT:-/workspace/out}/needs-human"; } 2>/dev/null || true
+    # A free-model review leaves no needs-human: the paid review of the same commit is queued behind it (free_review_followup) and the task
+    # waits for it. The reason is written only when that review could not be requested (FREE_FOLLOWUP=failed).
+    # (also with a note kept from an earlier check: for a free review it is the follow-up that decides)
+    if [ "$FREE_REVIEW" != 1 ] || [ "${FREE_FOLLOWUP:-}" = failed ]; then
+      { echo "$reason" > "${REVIEW_GATE_OUT:-/workspace/out}/needs-human"; } 2>/dev/null || true
+    fi
   fi
 fi
 gate_text() {
@@ -295,6 +339,9 @@ gate_text() {
           elif [ "$GATE_NOTE" = majors ]; then printf '**Auto-merge:** off: the verdict is that changes are needed (%s verified major remark(s)). A person decides.\n\n' "$VMAJORS"
           elif [ "$GATE_NOTE" = noremark ]; then printf '**Auto-merge:** off: the verdict is that changes are needed but the reviewer listed no remark to fix. A person decides; comment `@ai review` to run it again.\n\n'
           elif [ "$GATE_NOTE" = optin ]; then printf '**Auto-merge:** off: auto-merge is not enabled for this repository (the operator opts repositories in), so the review found no blocker but a person merges.\n\n'
+          elif [ "$GATE_NOTE" = freemodel ] && [ "$FREE_FOLLOWUP" = skipped ]; then printf '**Auto-merge:** off: this review was made by a free model while every paid engine was used up, so it is advice only. The pull request was closed or has a newer commit, so no paid review of this commit is queued.\n\n'
+          elif [ "$GATE_NOTE" = freemodel ] && [ "$FREE_FOLLOWUP" = requested ]; then printf '**Auto-merge:** off: this review was made by a free model while every paid engine was used up, so it is advice only. The review by a paid engine of this commit is queued and replaces this comment when a limit resets.\n\n'
+          elif [ "$GATE_NOTE" = freemodel ]; then printf '**Auto-merge:** off: this review was made by a free model while every paid engine was used up, so it is advice only, and the review by a paid engine could not be queued. Comment `@ai review` after the limits reset, or a person decides.\n\n'
           elif [ "$GATE_NOTE" = sameengine ]; then printf '**Auto-merge:** off: this review ran on the same engine that wrote the code (the other one had its usage limit used up), so it is not independent. A person decides.\n\n'
           elif [ "$GATE_NOTE" = partial ]; then printf '**Auto-merge:** off: this pull request is a partial change (or its build verification or self-review left remarks), so a person decides. This review found no blocking remark.\n\n'
           elif [ "$GATE_NOTE" = human ]; then printf '**Auto-merge:** not touched: this pull request was not opened by the factory, so this review is advice for a person. The factory turns on no auto-merge and starts no fix round on it.\n\n'
@@ -352,6 +399,10 @@ elif [ "$VERDICT" = "approve" ] && [ "$BLOCKERS" -eq 0 ] \
   if [ "$MAJORS" -gt 0 ]; then NO_APPROVE_WHY="${MAJORS} major remark(s)"
   else NO_APPROVE_WHY="$(jq -r '(.reasons // []) | join("; ")' "$w/gate.json" 2>/dev/null | head -c 400)" || true; [ -n "$NO_APPROVE_WHY" ] || NO_APPROVE_WHY="${FACTORY_HOLD:-the repository is not set up for approvals (class B)}"; fi
 fi
+if [ "$FREE_REVIEW" = 1 ] && [ "$EVENT" != COMMENT ]; then
+  echo "Review by the free model: ${EVENT} becomes a comment"; EVENT=COMMENT
+fi
+if [ "$FREE_REVIEW" = 1 ]; then NO_APPROVE_WHY="reviewed by a free model (advice only)"; fi
 if [ "$EVENT" = COMMENT ] && [ -z "$NO_APPROVE_WHY" ] && [ -n "$CHECKS_WHY" ]; then NO_APPROVE_WHY="checks: ${CHECKS_WHY}"; fi
 # An approval only for the commit that was reviewed: ask for the head again right before posting
 if [ "$EVENT" = APPROVE ] && [ "$(gh pr view "$PR_NUMBER" --repo "$REPO_FULL_NAME" --json headRefOid -q .headRefOid 2>/dev/null || true)" != "$HEAD" ]; then
@@ -389,6 +440,7 @@ build_body() { # $1 event, $2 1 = inline comments are posted
        else effect="This review neither approves nor blocks the pull request."
          [ -z "$NO_APPROVE_WHY" ] || effect="${effect} **Why no approval:** $(printf '%s' "$NO_APPROVE_WHY" | tr '\n' ' ' | sed 's/[<>`]//g')."; fi ;;
   esac
+  [ "$FREE_REVIEW" != 1 ] || effect="**Reviewed by a free model (${ENGINE%% *}), because every paid engine was used up: advice only, it is not the review required before merge.** ${effect}"
   if [ "$MODE" = auto ]; then
     printf '%s\n## Independent review before auto-merge\n\n' "$MARKER"
     printf '_Commit %s, reviewed by %s on a fresh clone, with only the linked issue as context; the code was written by %s.%s Read-only: the factory changed nothing on this branch._ %s\n\n' \
@@ -559,6 +611,8 @@ gh api --paginate "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}/reviews?per_page=1
   | jq -s --argjson new "$NEW_ID" '[.[] | select(.id < $new)]' > "$w/old-reviews.json" \
   || { echo "Could not list earlier reviews; nothing superseded"; echo '[]' > "$w/old-reviews.json"; }
 
+# A review by the free model is advice: it never retires an earlier review (a paid verdict must stay), only a paid review replaces it
+[ "$FREE_REVIEW" != 1 ] || echo '[]' > "$w/old-reviews.json"
 # Supersede the older reviews: dismiss a verdict, fold the body, hide its inline comments as outdated
 jq -c '.[]' "$w/old-reviews.json" | while IFS= read -r old; do
   id="$(jq -r .id <<<"$old")"; state="$(jq -r .state <<<"$old")"

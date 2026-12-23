@@ -66,6 +66,9 @@ while [ $# -gt 0 ]; do
   shift
 done
 cat > "$FIX/event-$type.json"; printf '%s' "$sig" > "$FIX/event-$type.sig"
+# every send is kept (event-<type>.json holds only the last one): type and review_for, one line each
+printf '%s %s\n' "$type" "$(jq -r '.review_for // ""' "$FIX/event-$type.json" 2>/dev/null)" >> "$FIX/events.log"
+[ -z "${FACTORY_EVENT_FAIL:-}" ] || { printf 500; exit 0; }
 printf 202
 EOF
 chmod +x "$tmp/bin/gh" "$tmp/bin/curl"
@@ -830,6 +833,67 @@ eng() { printf '%s\n' "$@" > "$tmp/engines.txt"; ( source "$AGENT_CONFIG_DIR/rev
 check "impl engine: a comment run (ci-fix on claude) is not reported as opencode" '[ "$(eng "ci-fix claude" "review claude")" = claude ]'
 check "impl engine: implement then fix: the last code-writing task counts" '[ "$(eng "implement opencode" "fix claude")" = claude ]'
 check "impl engine: no code-writing task: the old default opencode" '[ "$(eng "plan claude")" = opencode ]'
+
+# Review by the free model (last resort, REVIEW_ON_FREE): advice only, never an approval, never a request for changes, no auto-merge, no fix round,
+# no needs-human: the paid review of the same commit is queued behind it (review_for after-free), once
+new_fix free-clean; rm -f "$REVIEW_GATE_OUT/needs-human"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+echo "opencode-free" > "$w/review-engine"
+publish auto
+check "free review, clean: a comment (no approval), auto-merge off, the review says a free model made it" '[ "$(jq -r .event "$FIX"/posted-*reviews.json | tail -n 1)" = COMMENT ] && ! grep -q -- "--auto --merge" "$FIX/calls.log" && posted_body | grep -q "Reviewed by a free model" && posted_body | grep -q "advice only"'
+check "free review, clean: exactly one paid review of the same head is queued (review_for after-free), the comment says so" '[ "$(jq -r .review_for "$FIX/event-factory_review.json")" = after-free ] && [ "$(jq -r .pull_request.head_sha "$FIX/event-factory_review.json")" = "$HEAD_SHA" ] && [ "$(grep -c "^factory_review " "$FIX/events.log")" = 1 ] && [ "$(grep -c "^factory_review after-free$" "$FIX/events.log")" = 1 ] && posted_body | grep -q "queued and replaces this comment"'
+check "free review, clean: no needs-human label for the task" '[ ! -e "$REVIEW_GATE_OUT/needs-human" ]'
+new_fix free-blocker; rm -f "$REVIEW_GATE_OUT/needs-human"
+echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "price can be None"}]}' > "$w/out/review.json"
+publish auto
+check "free review, blocker: still a comment (never REQUEST_CHANGES), no fix round, inline remarks kept, no needs-human" '[ "$(jq -r .event "$FIX"/posted-*reviews.json | tail -n 1)" = COMMENT ] && [ ! -f "$FIX/event-factory_review_fix.json" ] && jq -e ".comments | length > 0" "$FIX"/posted-*reviews.json >/dev/null && posted_body | grep -q "Reviewed by a free model" && [ ! -e "$REVIEW_GATE_OUT/needs-human" ]'
+# the paid review after the engine is back: a normal review, no new follow-up, nothing marked needs-human, it replaces the free comment
+# a free review next to an earlier paid verdict leaves it alone (no dismissal, no fold)
+new_fix free-keeps-paid; rm -f "$REVIEW_GATE_OUT/needs-human"
+printf '[{"id": 90, "state": "CHANGES_REQUESTED", "user": {"type": "Bot"}, "body": "<!-- factory:review -->\\npaid verdict"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_reviews.json"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"; echo "opencode-free" > "$w/review-engine"
+publish auto
+check "free review: an earlier paid review is neither dismissed nor folded" '! grep -q "dismissals" "$FIX/calls.log" && ! ls "$FIX"/posted-*PUT_* >/dev/null 2>&1'
+new_fix free-then-paid; rm -f "$REVIEW_GATE_OUT/needs-human"
+# an earlier free-model comment of the factory is there: the paid review folds it away (superseded text), it is the only one touched
+printf '[{"id": 100, "state": "COMMENTED", "user": {"type": "Bot"}, "body": "<!-- factory:review -->\\n**Reviewed by a free model** advice only"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_reviews.json"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+echo "claude sonnet" > "$w/review-engine"
+publish auto
+check "after the free review the engine is back: exactly one paid review, it queues no further review and sets no needs-human" '[ ! -e "$FIX/events.log" ] && [ ! -e "$REVIEW_GATE_OUT/needs-human" ] && grep -q "pr merge 7 --repo Majowka/demo --auto --merge" "$FIX/calls.log" && ! posted_body | grep -q "free model"'
+check "after the free review the paid review replaces the free comment (PUT of the earlier review with the superseded text)" 'grep -q "Superseded review 100" "$FIX/out.log" && jq -r .body "$FIX"/posted-*PUT_repos_Majowka_demo_pulls_7_reviews_100.json | grep -q "Superseded by \[a newer automated review\]" && jq -r .body "$FIX"/posted-*PUT_repos_Majowka_demo_pulls_7_reviews_100.json | grep -q "free model"'
+# the follow-up could not be queued: the task goes to a person after all
+new_fix free-nofollow; rm -f "$REVIEW_GATE_OUT/needs-human"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+echo "opencode-free" > "$w/review-engine"
+FACTORY_EVENT_FAIL=1 publish auto
+check "free review, the paid review could not be queued: needs-human names the free model, the comment says it" 'grep -q "recenzja modelem free" "$REVIEW_GATE_OUT/needs-human" && posted_body | grep -q "could not be queued"'
+# closed or newer head: nothing queued, nothing marked
+new_fix free-newhead; rm -f "$REVIEW_GATE_OUT/needs-human"
+jq -n '{state: "OPEN", isDraft: false, headRefOid: "ffffffffffffffffffffffffffffffffffffffff", baseRefName: "master", title: "t"}' > "$FIX/prview.json"
+publish auto
+check "free review, the head moved on: no paid review queued behind it, no needs-human" '[ ! -e "$FIX/event-factory_review.json" ] && [ ! -e "$REVIEW_GATE_OUT/needs-human" ]'
+echo "claude sonnet" > "$w/review-engine"
+# the state of the pull request cannot be read (not the same as closed or moved): the task goes to a person, not a silent skip
+new_fix free-unreadable; rm -f "$REVIEW_GATE_OUT/needs-human" "$FIX/prview.json"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"
+echo "opencode-free" > "$w/review-engine"
+publish auto
+check "free review, pull request unreadable: no paid review queued, needs-human, the comment does not promise one" '[ ! -e "$FIX/events.log" ] && [ -s "$REVIEW_GATE_OUT/needs-human" ] && ! posted_body | grep -q "is queued"'
+# one-pod review (no secret, an outbox): the request is left for send-event, nothing is sent from the review pod
+new_fix free-outbox; rm -f "$REVIEW_GATE_OUT/needs-human"; ob="$tmp/outbox.json"; : > "$ob"
+FACTORY_EVENT_OUTBOX="$ob" publish auto
+check "free review, one-pod: after-free request left in the outbox (kind, head, engine), nothing sent, no needs-human" '[ ! -e "$FIX/events.log" ] && [ "$(jq -r "[.kind, .head, .impl] | join(\" \")" "$ob")" = "after-free $HEAD_SHA opencode" ] && [ ! -e "$REVIEW_GATE_OUT/needs-human" ]'
+check "send-event: the outbox request becomes one factory_review after-free event for the run's own pull request" '( export REPO_FULL_NAME=Majowka/demo PR_NUMBER=7 FACTORY_WEBHOOK_SECRET=test-secret; . "$AGENT_CONFIG_DIR/factory-event.sh"; factory_send_after_free "$(cat "$ob")" ) >/dev/null 2>&1 && [ "$(cat "$FIX/events.log")" = "factory_review after-free" ] && [ "$(jq -r .pull_request.number "$FIX/event-factory_review.json")" = 7 ]'
+check "send-event: a free implementation engine (opencode-free) is accepted, the review goes to a paid engine" 'rm -f "$FIX/events.log"; ( export REPO_FULL_NAME=Majowka/demo PR_NUMBER=7 FACTORY_WEBHOOK_SECRET=test-secret; . "$AGENT_CONFIG_DIR/factory-event.sh"; factory_send_after_free "{\"head\":\"$HEAD_SHA\",\"impl\":\"opencode-free\"}" ) >/dev/null 2>&1 && [ "$(jq -r .review_engine "$FIX/event-factory_review.json")" != opencode-free ]'
+check "send-event: a head that is not a commit id is refused" '! ( export REPO_FULL_NAME=Majowka/demo PR_NUMBER=7 FACTORY_WEBHOOK_SECRET=test-secret; . "$AGENT_CONFIG_DIR/factory-event.sh"; factory_send_after_free "{\"head\":\"x\",\"impl\":\"opencode\"}" ) >/dev/null 2>&1'
+# a person's pull request keeps its own note (their auto-merge setting is not touched), a failed classification never leaves a fix round
+new_fix free-human; rm -f "$REVIEW_GATE_OUT/needs-human"
+echo '{"user": {"type": "User", "login": "kamcio2603"}}' > "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path": "src/orders.py", "line": 4, "quote": "s += i.price", "body": "price can be None"}]}' > "$w/out/review.json"
+publish auto
+check "free review of a person's PR: their auto-merge is not touched (no pr merge), the person note stays, no fix round" '! grep -q "pr merge" "$FIX/calls.log" && [ ! -f "$FIX/event-factory_review_fix.json" ] && posted_body | grep -q "not opened by the factory"'
+echo "claude sonnet" > "$w/review-engine"
 
 # review of a pull request that closed while it ran: publish ends cleanly (exit 0), never as a failure
 check "publish: closed pull request ends the publish step without failure" 'grep -q "Pull request is closed; the review is not published" "$repo_root/tekton/pipeline-pr-review-agent.yaml"'

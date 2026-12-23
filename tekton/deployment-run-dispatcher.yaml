@@ -279,6 +279,7 @@ spec:
                     then "\($p["repo-full-name"])#\($p["pr-number"])" else null end),
                   auto: ((($p.mode // "comment") == "auto") or (($p.mode // "comment") == "observe")),
                   personfix: ((.metadata.annotations["ai-factory/review-for"] // "") == "person-fix"),
+                  afterfree: ((.metadata.annotations["ai-factory/review-for"] // "") == "after-free"),
                   low: (($p.mode // "comment") == "observe"),
                   cancelling: ((.spec.status // "") | startswith("Cancelled")),
                   pr: (if .spec.pipelineRef.name == "pr-comment-agent" and ($p["pr-number"] // "") != ""
@@ -359,6 +360,7 @@ spec:
                   | sort_by(.created, .name) as $g | $g[-1] as $newest | ([$g[] | select(.low | not)] | last) as $newauto
                   | $g[] | . as $r | (if $r.low then $newest else $newauto end) as $by
                   | select($by != null and $by.name != $r.name)
+                  | select(($by.afterfree and ($by.name == ($r.name + "-paid"))) | not)
                   | "\(if $r.pending then "delete" else "cancel" end) \($r.name) \($by.name) \($r.review)"' \
                   /tmp/runs.jsonl > /tmp/supersede.txt
                 : > /tmp/gone.txt; : > /tmp/handled.txt
@@ -428,6 +430,10 @@ spec:
               # the primary fallback is also blocked), so at most LLM_SLOTS_<ENGINE> runs are active; no usable fallback
               # (none, or all blocked): nothing starts. A blocked Claude needs no gate (it falls back to OpenCode by itself).
               # The rest waits in the queue.
+              # REVIEW_ON_FREE (routing.env, default off here; on in routing.env): while only the free model is usable (free_only), automatic reviews also start,
+              # after every fix and ci-fix, at most REVIEW_FREE_MAX at a time (the free IPs are few and a fix must not wait for a review). The review pipeline
+              # then runs on the free model as advice only (pr-review-agent prepare, review-publish.sh). 2026-12-23: 30 reviews waited 6 h, every engine used up.
+              revfree="$(sed -n 's/^REVIEW_ON_FREE=//p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"; [ "$revfree" = on ] || revfree=off
               llm_cap=""; llm_why=""; llm_engine=""; llm_known=0; free_only=0
               # Every paid engine used up: with PLAN_UNAVAILABLE_SKIP=on the issue runs of FREE_DEFAULT_REPOS start on free too (the plan step skips the
               # plan, plan_unavailable_skip in plan-spec.sh; a size L task fails that step and is resumed after the reset)
@@ -483,7 +489,8 @@ spec:
                       [ "${wide:-0}" -gt "$llm_cap" ] 2>/dev/null && llm_cap="$wide"
                     fi
                     llm_why="${def_engine} used up, on ${use_fb}: at most ${llm_cap} slots in use"
-                    [ "$free_only" != 1 ] || llm_why="${llm_why} (fix and ci-fix runs on pull requests, and with PLAN_UNAVAILABLE_SKIP=on issue runs of the free repositories without a plan; review and triage wait)"
+                    rv_why="review "; [ "$revfree" != on ] || rv_why="reviews start after them as advice only (REVIEW_ON_FREE), "
+                    [ "$free_only" != 1 ] || llm_why="${llm_why} (fix and ci-fix runs on pull requests, and with PLAN_UNAVAILABLE_SKIP=on issue runs of the free repositories without a plan; ${rv_why}and triage wait)"
                     llm_engine="$use_fb"
                   fi
                 fi
@@ -500,13 +507,13 @@ spec:
               # creation; a newer push replaces it meanwhile) and while no engine can take it ($llm_cap 0: the default engine
               # used up with no usable fallback), and starts last. On the fallback it starts within its slots (LLM_SLOTS_<FALLBACK>).
               llm_yield=""; [ "$llm_cap" != 0 ] || llm_yield="$llm_why"
-              jq -rs --slurpfile closed /tmp/closed.json --arg mode "$lmode" --arg rvmode "$rvmode" --arg yield "$llm_yield" --argjson freeonly "$free_only" --arg freerepos " ${free_repos,,} " --arg planskip "$plan_skip" \
+              jq -rs --slurpfile closed /tmp/closed.json --arg mode "$lmode" --arg rvmode "$rvmode" --arg yield "$llm_yield" --argjson freeonly "$free_only" --arg revfree "$revfree" --arg freerepos " ${free_repos,,} " --arg planskip "$plan_skip" \
                 --argjson now "$(date +%s)" --argjson deb "${REVIEW_DEBOUNCE_SECONDS:-0}" --argjson aged "${REVIEW_AGED_SECONDS:-600}" \
                 --argjson qgap "${RESUME_QUOTA_MIN_GAP:-300}" --arg canary "${CANARY_REPO:-Majowka/factory-canary}" --arg ciwait "${REVIEW_WAIT_CI:-off}" --argjson cicap "${REVIEW_CI_WAIT_SECONDS:-1800}" --argjson redcap "${REVIEW_CI_RED_HOLD_SECONDS:-21600}" --argjson engok "$([ "${llm_known:-0}" = 1 ] && [ "${llm_cap:-}" != 0 ] && echo 1 || echo 0)" '
                 # " aged" (keep it the last field of the plan line): a push review that waited REVIEW_AGED_SECONDS; " canary": every run of the
                 # canary repository. The age of any other run changes nothing (order_plan: class first, `fair` against starvation)
                 def aged: .review != null and .low and (($now - (.created | fromdateiso8601)) >= $aged);
-                def rev: (if .review == null then "-" elif .low then "A:\(.review)" elif .auto and (.personfix | not) then "F:\(.review)" else "M:\(.review)" end)
+                def rev: (if .review == null then "-" elif .low then "A:\(.review)" elif .auto and (.personfix | not) and (.afterfree | not) then "F:\(.review)" else "M:\(.review)" end)
                   + (if .repo == $canary then " canary" elif aged then " aged" else "" end);
                 def hold_key: if $mode == "enforce" then .task else .pr end;
                 def lease: if .task == null or .task == "?" then "-" else .task end;
@@ -523,15 +530,15 @@ spec:
                 # not before RESUME_QUOTA_MIN_GAP (300 s) times its number in the chain, and never early while only OpenCode free is usable, except an automatic ci-fix run (pr-ci-fix-*, no plan step, free takes it, the key is unique so it never folds; without that, 2026-12-23, every engine used up, the resumes of fix runs waited 2 days for the agy reset while free was open; the others: a limit resume already ran through free, 2026-12-20: 101 s on a plan free cannot take) (label ai-factory/resume-quota: 5, 10, 15 min ...) after it was created, so a run that fails at once does not start the next one every 2 minutes, 2026-12-17): the not-before is the reset of the engine that failed last (agy, 6 days), another
                 # engine (Claude after its reset, claude-api) may be free long before
                 | [.[] | select(.pending and (.done | not)) | select((.not_before // 0) <= now or ($engok == 1 and ((.quota_resume | not) or (($freeonly == 0 or (.pipe == "pr-comment-agent" and (.name | startswith("pr-ci-fix-")))) and ($now - (.created | fromdateiso8601)) >= ($qgap * ([.quota_n, 1] | max))))))
-                    | select($freeonly == 0 or (.review == null and ((.pipe == "pr-comment-agent"
+                    | select($freeonly == 0 or ($revfree == "on" and .review != null and (.afterfree | not)) or (.review == null and ((.pipe == "pr-comment-agent"
                         and ((" \(.repo | ascii_downcase) " as $rp | $freerepos | contains($rp)) or .route_free))
                       or (($planskip == "on") and (.pipe == "issue-agent" or .pipe == "issue-comment-agent")
                         and (" \(.repo | ascii_downcase) " as $rp | $freerepos | contains($rp))))))
                     # An automatic review (mode auto / observe) waits for the finished CI of its commit (reconcile review-ci.sh marks it ai-factory/ci-state=ok),
                     # at most REVIEW_CI_WAIT_SECONDS (a run marked ci-state=red, a required check failed: REVIEW_CI_RED_HOLD_SECONDS, 6 h); `@ai review` of a person is not gated. Switch REVIEW_WAIT_CI=off: as before.
-                    | select($ciwait != "on" or .review == null or (.auto | not) or .ci_ok or ($now - (.created | fromdateiso8601)) >= (if .ci_red then $redcap else $cicap end))
+                    | select($ciwait != "on" or .review == null or (.auto | not) or .afterfree or .ci_ok or ($now - (.created | fromdateiso8601)) >= (if .ci_red then $redcap else $cicap end))
                     | select($rvmode != "enforce" or (.review != null and .auto | not) or ($yield == "" and ((.low | not) or ($now - (.created | fromdateiso8601)) >= $deb)))
-                    | select(.key == null or ($closed[0][.key] // "") == "" or ($closed[0][.key] != "unknown" and .requested > $closed[0][.key]))] | sort_by([($rvmode == "enforce" and .review != null and .low and (($now - (.created | fromdateiso8601)) < $aged)), .created, .name])
+                    | select(.key == null or ($closed[0][.key] // "") == "" or ($closed[0][.key] != "unknown" and .requested > $closed[0][.key]))] | sort_by([($freeonly == 1 and .review != null), ($rvmode == "enforce" and .review != null and .low and (($now - (.created | fromdateiso8601)) < $aged)), .created, .name])
                 | reduce .[] as $r ({seen: {}, busy: $busy, out: []};
                     if $r.pr != null and .seen["\($r.pr) \($r.fold)"] then .out += ["fold \($r.name) \(.seen["\($r.pr) \($r.fold)"])"]
                     elif $r.bare_implement and $r.key != null and $first[$r.key] then .out += ["fold \($r.name) \($first[$r.key])"]
@@ -629,10 +636,20 @@ spec:
               fi
               [ -z "$llm_cap" ] || [ $((llm_cap - llm_used)) -ge "$free" ] || free=$((llm_cap - llm_used))
               [ "$llm_cap" != 0 ] || rfree=0
+              if [ "$free_only" = 1 ]; then
+                rfmax="$(sed -n 's/^REVIEW_FREE_MAX=//p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"
+                [[ "$rfmax" =~ ^[0-9]+$ ]] || rfmax=1
+                [ $((rfmax - reviews)) -ge "$rfree" ] || rfree=$((rfmax - reviews)); [ "$rfree" -gt 0 ] || rfree=0
+                # A review never takes capacity a fix is waiting for: with more fixes eligible than free slots, no review starts (fixes first)
+                nrev_wait="$(sed -n 's/^start //p' /tmp/plan.txt | grep -vc '^pr-review-agent-' || true)"
+                [[ "$nrev_wait" =~ ^[0-9]+$ ]] || nrev_wait=0
+                [ "$nrev_wait" -le "$free" ] || rfree=0
+              fi
               egress_added='{}'
               while [ $((free + rfree)) -gt 0 ] && read -r run task rev _; do
                 inlane=0
                 if [[ "$run" == pr-review-agent-* ]] && [ "$rfree" -gt 0 ]; then inlane=1
+                elif [ "$free_only" = 1 ] && [[ "$run" == pr-review-agent-* ]]; then continue
                 elif [ "$free" -le 0 ]; then continue
                 fi
                 # Reviews of one pull request: counted in annotation ai-factory/review-starts of its Lease (every started run);

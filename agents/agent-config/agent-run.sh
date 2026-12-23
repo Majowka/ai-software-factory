@@ -162,7 +162,7 @@ engine="$(pick AGENT_ENGINE "${AGENT_ENGINE_DEFAULT:-opencode}")"
 # engine that wrote the code, must not count).
 nofb=""
 if [ -n "${AGENT_ENGINE_FIXED:-}" ]; then
-  case "$AGENT_ENGINE_FIXED" in opencode|claude|claude-api|agy) engine="$AGENT_ENGINE_FIXED" ;; *) echo "Invalid AGENT_ENGINE_FIXED '${AGENT_ENGINE_FIXED}'"; exit 2 ;; esac
+  case "$AGENT_ENGINE_FIXED" in opencode|opencode-free|claude|claude-api|agy) engine="$AGENT_ENGINE_FIXED" ;; *) echo "Invalid AGENT_ENGINE_FIXED '${AGENT_ENGINE_FIXED}'"; exit 2 ;; esac
   [ -z "${AGENT_NO_FALLBACK:-}" ] || nofb=1
 fi
 # .factory/factory.yaml (engines section, factory-overlay.sh): in mode enforce the repository's engine, models and
@@ -837,7 +837,11 @@ run_opencode() { # $1: note for the header
   deadline=$(( $(date +%s) + $(run_seconds) ))
   # The free model may be slow rather than silent: cap its time when Claude can take over
   local capped="" cap
-  if [ "$key" = opencode-free ] && [ -z "$nofb" ] && [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+  # A review on the free model (REVIEW_ON_FREE) has no fallback (AGENT_NO_FALLBACK) and its own cap, which holds with or without a fallback
+  if [ "$key" = opencode-free ] && [ "$task" = REVIEW ] && [ "${AGENT_ENGINE_FIXED:-}" = opencode-free ]; then
+    cap="$(pick OPENCODE_FREE_MAX_SECONDS_REVIEW 900)"; [[ "$cap" =~ ^[0-9]+$ ]] || cap=900
+    if [ "$cap" -gt 0 ] && [ $(( $(date +%s) + cap )) -lt "$deadline" ]; then deadline=$(( $(date +%s) + cap )); capped=1; fi
+  elif [ "$key" = opencode-free ] && [ -z "$nofb" ] && [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
     # A size M task gets its own, longer cap (OPENCODE_FREE_MAX_SECONDS_M); dependency work keeps its (longer) one
     cap="${free_cap_override:-$(pick OPENCODE_FREE_MAX_SECONDS 360)}"
     [ -n "${free_cap_override:-}" ] || [ "${free_size:-}" != M ] || cap="$(pick OPENCODE_FREE_MAX_SECONDS_M "$cap")"

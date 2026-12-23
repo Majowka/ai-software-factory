@@ -113,9 +113,10 @@ for mask in $(seq 0 $(( (1 << ${#ENGINES[@]}) - 1 ))); do
         && ok "$name: no engine, nothing starts and the log says why" || bad "$name: expected no start with a reason: $(grep -E 'LLM|started' "$D/out.log")" ;;
     opencode-free)
       n_free_only=$((n_free_only + 1))
-      started pr-comment-agent-run-fix && started issue-agent-run-code && ! started issue-agent-run-other && [ "$(n_started)" = 2 ] \
-        && grep -q "LLM: opencode used up, on opencode-free: at most $cap slots in use (fix and ci-fix runs on pull requests, and with PLAN_UNAVAILABLE_SKIP=on issue runs of the free repositories without a plan; review and triage wait)" "$D/out.log" \
-        && ok "$name: only OpenCode free left: the fix run and the issue run of a free repository (no plan) start; other repositories and review wait" \
+      # REVIEW_ON_FREE=on in the production routing: the review starts too (one, in the review lane, after the fixes), advice only
+      started pr-comment-agent-run-fix && started issue-agent-run-code && started pr-review-agent-run-rev && ! started issue-agent-run-other && [ "$(n_started)" = 3 ] \
+        && grep -q "LLM: opencode used up, on opencode-free: at most $cap slots in use (fix and ci-fix runs on pull requests, and with PLAN_UNAVAILABLE_SKIP=on issue runs of the free repositories without a plan; reviews start after them as advice only (REVIEW_ON_FREE), and triage wait)" "$D/out.log" \
+        && ok "$name: only OpenCode free left: the fix run, the issue run of a free repository (no plan) and one review (advice only) start; other repositories wait" \
         || bad "$name: free last resort: $(grep -E 'LLM|started' "$D/out.log")" ;;
     *)
       n_fallback=$((n_fallback + 1))
