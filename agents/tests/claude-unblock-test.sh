@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# Early end of a Claude Max block: the probe (claude-max-probe.sh, claude stubbed) and claude_unblock_tick / llm_block_clear
+# (reconcile; Kubernetes API stubbed with files). Needs bash, jq, date.
+set -uo pipefail
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
+failed=0
+check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; failed=1; fi; }
+now="$(date +%s)"; iso() { date -u -d "@$1" +%FT%TZ; }
+
+# ---- probe ----
+mkdir -p "$w/cfg"
+cat > "$w/cfg/run-note.sh" <<'N'
+run_note() { echo "$*" >> "$NOTES"; }
+N
+cat > "$w/cfg/llm-slot.sh" <<'N'
+llm_block_until() { case "$1" in claude) echo "${HARD:-0}" ;; claude-soft) echo "${SOFT:-0}" ;; esac; }
+N
+printf 'CLAUDE_MAX_5H_PCT=50\nCLAUDE_MAX_7D_PCT=70\nCLAUDE_MIX_5H_PCT=35\nCLAUDE_MIX_7D_PCT=50\nCLAUDE_MAX_7D_PCT_TEMP=90\nCLAUDE_MAX_PCT_TEMP_UNTIL=%s\n' "$((now - 10))" > "$w/cfg/routing.env"
+cat > "$w/claude" <<'C'
+#!/usr/bin/env bash
+cat > /dev/null; echo "$*" > "$ARGS"
+[ -n "${STREAM:-}" ] && printf '%s\n' "$STREAM"
+exit "${CRC:-0}"
+C
+chmod +x "$w/claude"
+ev() { printf '{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":%s,"resetsAt":%s},"seven_day":{"utilization":%s,"resetsAt":%s}}}}' "$1" "$((now + 3600))" "$2" "$((now + 86400))"; }
+probe() { NOTES="$w/notes"; ARGS="$w/args"; : > "$NOTES"; rm -f "$ARGS"; export NOTES ARGS
+  CONFIG_DIR="$w/cfg" CLAUDE_BIN="$w/claude" CLAUDE_CODE_OAUTH_TOKEN="${TOK-tok}" DRY_RUN="${DRY:-false}" bash "$root/agents/agent-config/claude-max-probe.sh" > "$w/out" 2>&1; }
+HARD=0 SOFT=0 probe
+check "no block: no call, no report" '[ ! -e "$w/args" ] && [ ! -s "$w/notes" ]'
+export HARD=$((now + 3600)) SOFT=0
+TOK= probe
+check "no token: no call" '[ ! -e "$w/args" ] && [ ! -s "$w/notes" ]'
+STREAM="$(ev 0.10 0.20)" probe
+check "block + readings below thresholds: hard ok, soft ok" 'grep -qE "^claude-max-probe [0-9]+ hard=ok soft=ok h5=10 d7=20$" "$w/notes"'
+check "one Haiku turn, user settings only" 'grep -q -- "--model haiku" "$w/args" && grep -q -- "--max-turns 1" "$w/args" && grep -q -- "--setting-sources user" "$w/args"'
+STREAM="$(ev 0.40 0.60)" probe
+check "between soft and hard threshold: hard ok, soft over" 'grep -qE " hard=ok soft=over h5=40 d7=60$" "$w/notes"'
+STREAM="$(ev 0.60 0.20)" probe
+check "5 h window over: both over" 'grep -qE " hard=over soft=over " "$w/notes"'
+STREAM="$(ev 40 85)" probe
+check "percent values accepted; week 85 % over 70 % (temporary threshold has run out)" 'grep -qE " hard=over soft=over h5=40 d7=85$" "$w/notes"'
+export CLAUDE_TEMP=1; printf 'CLAUDE_MAX_5H_PCT=50\nCLAUDE_MAX_7D_PCT=70\nCLAUDE_MAX_7D_PCT_TEMP=90\nCLAUDE_MAX_PCT_TEMP_UNTIL=%s\n' "$((now + 600))" > "$w/cfg/routing.env"
+STREAM="$(ev 0.10 0.85)" probe
+check "temporary threshold counts while it lasts" 'grep -qE " hard=ok " "$w/notes"'
+STREAM='{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.1}}}}' probe
+check "a window without reading: nothing reported" '[ ! -s "$w/notes" ]'
+STREAM='' CRC=1 probe
+check "failed call, no stream: nothing reported" '[ ! -s "$w/notes" ]'
+STREAM="$(ev 0.10 0.20)" DRY=true probe
+check "DRY_RUN writes nothing" '[ ! -s "$w/notes" ]'
+
+# ---- reconcile: claude_unblock_tick / llm_block_clear ----
+L="$w/leases"; mkdir -p "$L" "$w/state" "$w/lb"
+NAMESPACE=ns STATE="$w/state" LB_DIR="$w/lb"; MODE=enforce
+mode() { echo "$MODE"; }
+api() { local m="$1" p="$2" out="$3" data=""; shift 3; while [ $# -gt 0 ]; do [ "$1" = --data ] && data="$2"; shift; done
+  [[ "$data" == @* ]] && data="$(cat "${data#@}")"
+  case "$m $p" in
+    "GET "*labelSelector*) jq -s '{items: .}' "$L"/run-note-*.json > "$out"; echo 200 ;;
+    "GET "*) f="$L/${p##*/}.json"; if [ -f "$f" ]; then cp "$f" "$out"; echo 200; else echo '{}' > "$out"; echo 404; fi ;;
+    "PUT "*) echo "$data" > "$L/${p##*/}.json"; echo 200 ;;
+    "PATCH "*) f="$L/${p##*/}.json"; jq -c --argjson d "$data" '.metadata.annotations |= (. + $d.metadata.annotations | with_entries(select(.value != null)))' "$f" > "$f.n" && mv "$f.n" "$f"; echo 200 ;;
+  esac; }
+source "$root/agents/reconcile/llm-block.sh"
+source "$root/agents/reconcile/llm-unblock.sh"
+lease() { jq -n --arg n "llm-block-$1" --arg e "$1" --arg u "$(iso "$2")" --arg s "$3" '{metadata: {name: $n, labels: {"ai-factory/llm-block": $e},
+  annotations: {"ai-factory/until": $u, "ai-factory/set-at": $s, "ai-factory/set-by": "reconcile"}}, spec: {}}' > "$L/llm-block-$1.json"; }
+note() { jq -n --arg n "$1" --argjson ann "$2" '{metadata: {name: $n, annotations: $ann}}' > "$L/$1.json"; }
+tick() { jq -s '{items: .}' "$L"/run-note-*.json > "$w/state/notes.json" 2>/dev/null || echo '{"items":[]}' > "$w/state/notes.json"; claude_unblock_tick > "$w/tickout" 2>&1; }
+until_of() { jq -r '.metadata.annotations["ai-factory/until"]' "$L/llm-block-$1.json"; }
+fresh="$((now - 120))"
+lease claude "$((now + 86400))" "$((now - 7200))"; lease claude-soft "$((now + 86400))" "$((now - 7200))"
+note run-note-a "{\"ai-factory/quota-claude\": \"$((now + 86400)) Claude: 72% okna 7d\"}"
+note run-note-p "{\"ai-factory/claude-max-probe\": \"$fresh hard=ok soft=over h5=10 d7=60\"}"
+MODE=observe tick
+check "observe: logs, lifts nothing" 'grep -q "would be lifted" "$w/tickout" && [ "$(until_of claude)" = "$(iso $((now + 86400)))" ]'
+tick
+check "enforce: the hard block ends now" '[ "$(date -u -d "$(until_of claude)" +%s)" -le "$(date +%s)" ] && grep -q "block lifted" "$w/tickout"'
+check "the soft block stays (verdict over)" '[ "$(until_of claude-soft)" = "$(iso $((now + 86400)))" ]'
+check "the old quota report is removed from the run note (it would write the block again)" 'jq -e ".metadata.annotations | has(\"ai-factory/quota-claude\") | not" "$L/run-note-a.json" >/dev/null'
+check "the lifted block records where it came from" 'jq -e ".metadata.annotations[\"ai-factory/lifted-from\"] != null" "$L/llm-block-claude.json" >/dev/null'
+# quota_tick-like rewrite is impossible: a stale report is gone; a later real report still blocks
+llm_block_write claude "$((now + 7200))" "again" test; check "a new report after the lift blocks again" '[ "$(until_of claude)" = "$(iso $((now + 7200)))" ]'
+# a block written after the reading stays
+note run-note-p "{\"ai-factory/claude-max-probe\": \"$fresh hard=ok soft=ok h5=10 d7=20\"}"
+tick
+check "block written after the reading (set-at newer): stays" '[ "$(until_of claude)" = "$(iso $((now + 7200)))" ]'
+check "soft block lifted when its verdict is ok" '[ "$(date -u -d "$(until_of claude-soft)" +%s)" -le "$(date +%s)" ]'
+# stale and garbled reports
+lease claude "$((now + 86400))" "$((now - 7200))"
+note run-note-p "{\"ai-factory/claude-max-probe\": \"$((now - 4000)) hard=ok soft=ok h5=10 d7=20\"}"; tick
+check "stale reading (older than 30 min): stays" '[ "$(until_of claude)" = "$(iso $((now + 86400)))" ]'
+note run-note-p '{"ai-factory/claude-max-probe": "garbage"}'; tick
+check "unreadable report: stays" '[ "$(until_of claude)" = "$(iso $((now + 86400)))" ]'
+note run-note-p "{\"ai-factory/claude-max-probe\": \"$fresh hard=over soft=over h5=60 d7=60\"}"; tick
+check "verdict over: stays" '[ "$(until_of claude)" = "$(iso $((now + 86400)))" ]'
+note run-note-p "{\"ai-factory/claude-max-probe\": \"$fresh hard=ok soft=ok h5=10 d7=20\"}"; MODE=off tick
+check "switch off: stays" '[ "$(until_of claude)" = "$(iso $((now + 86400)))" ]'
+# OpenCode Go: only a block that the dispatcher gate wrote
+lease opencode "$((now + 86400))" 0
+llm_block_clear opencode r run-dispatcher "" run-dispatcher; rc=$?
+check "Go: a block written by reconcile is not lifted by the gate" '[ "$rc" = 3 ] && [ "$(until_of opencode)" = "$(iso $((now + 86400)))" ]'
+jq '.metadata.annotations["ai-factory/set-by"] = "run-dispatcher"' "$L/llm-block-opencode.json" > "$L/x" && mv "$L/x" "$L/llm-block-opencode.json"
+llm_block_clear opencode r run-dispatcher "" run-dispatcher; rc=$?
+check "Go: a block written by the gate is lifted" '[ "$rc" = 0 ] && [ "$(date -u -d "$(until_of opencode)" +%s)" -le "$(date +%s)" ]'
+llm_block_clear opencode r run-dispatcher; check "an ended block: nothing to lift" '[ "$?" = 3 ]'
+llm_block_clear nosuch r x; check "no Lease: nothing to lift" '[ "$?" = 3 ]'
+exit "$failed"

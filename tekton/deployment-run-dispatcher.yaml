@@ -204,6 +204,12 @@ spec:
                 | if length == 0 then "0 all windows ok" else (map(.value.resetsAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) | max | floor | tostring)
                   + " usage endpoint: " + (map(.key + " " + (.value.percent | tostring) + "% " + .value.status) | join(", ")) end' /tmp/usage.json 2>/dev/null)" || return 0
               [[ "$st" =~ ^[0-9]+\  ]] && set_gate opencode "${st%% *}" "${st#* }"
+              # Every window ok again: a block that this gate wrote (set-by run-dispatcher) ends now, not at the resetsAt it was closed with
+              # (the limit may have been renewed early). A block written from an agent's report stays. Switch claude_unblock: only enforce lifts.
+              if [ "${st%% *}" = 0 ] && [ "$(mode claude_unblock)" = enforce ]; then
+                llm_block_clear opencode "OpenCode Go usage endpoint: every window ok (blokada zdjęta przed resetem)" run-dispatcher "" run-dispatcher \
+                  && echo "$(date -u +%FT%TZ) opencode quota gate lifted: every window ok"
+              fi
               return 0
             }
             # order_plan [fair]: the lines of the plan ("<run> <task> <rev> [aged]", from stdin) in the order they start. One explicit

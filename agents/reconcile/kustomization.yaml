@@ -19,6 +19,7 @@ configMapGenerator:
       - gh-budget.sh
       - wake.sh
       - llm-block.sh
+      - llm-unblock.sh
       - input.sh
       - conflict.sh
       - resume.sh
