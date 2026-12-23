@@ -149,4 +149,20 @@ ok "live config sources are an array"
   rm -rf "$w2"
 )
 ok "run_cell: only a vanished pod of a succeeded Job is a skip"
+# gate errors (Job not creatable, Leases unreadable) are no verdict: status "infra", never a red matrix; a real red cell next to them still wins
+printf '%s\n' '{"step":"plan","engine":"opencode","status":"infra","reason":"cannot create the Job: failed to download openapi"}' '{"step":"plan","engine":"claude","status":"skip","reason":"engine blocked"}' > "$w/r4"
+s="$(summarize "$w/r4")"
+[ "$(jq -c '[.ok,.n_fail,.n_infra]' <<<"$s")" = '[false,0,1]' ] || fail "infra summary: $s"
+[[ "$(status_text "$s")" == "gate error:"* ]] || fail "infra text: $(status_text "$s")"
+printf '%s\n' '{"step":"plan","engine":"opencode","status":"infra","reason":"x"}' '{"step":"review","engine":"opencode","status":"fail","reason":"real"}' > "$w/r5"
+s="$(summarize "$w/r5")"; [ "$(status_text "$s")" = "matrix FAILED: review/opencode" ] || fail "real failure must stay red next to infra cells: $(status_text "$s")"
+(
+  w3="$(mktemp -d)"; work="$w3"
+  k() { case "$1" in create) echo "error validating data: failed to download openapi" >&2; return 1 ;; *) return 0 ;; esac; }
+  [ "$(run_cell abc1234 plan opencode img '["cm"]' | jq -r .status)" = infra ] || fail "a Job that cannot be created must be infra, not fail"
+  rm -rf "$w3"
+)
+grep -q 'cannot read the Leases' "$repo_root/agents/canary/pin-gate.sh" || fail "an unreadable Lease list must not mean 'nothing blocked'"
+! grep -q "echo '{\"items\":\[\]}' > \"\$lease\"" "$repo_root/agents/canary/pin-gate.sh" || fail "empty Lease list substitute is back"
+ok "infra errors are gate errors, real failures stay red"
 echo "all pin-gate tests passed"
