@@ -518,6 +518,18 @@ cls_a pinauto "$RUN_OK"; jq '.user = {"type": "User", "login": "kamcio2603"}' "$
 echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"; rm -f "$FIX/gate-count"
 APPROVE_GATE="$tmp/gate-wait.py" GATE_COUNT_FILE="$FIX/gate-count" GATE_STUB_MODE="pin" publish auto
 check "auto, pin of a person (gate: pin): auto-merge is turned on" 'grep -q -- "--auto --merge" "$FIX/calls.log"'
+# the automatic review (observe + REVIEW_AUTO_PUBLISH=1) is the review a pin of a person really gets: a gate-verified pin goes on
+# as an independent review and is auto-merged after its approval; without the pin flag the automatic review never touches the merge
+sed -i 's/^REVIEW_AUTO_PUBLISH=.*/REVIEW_AUTO_PUBLISH=1/' "$AGENT_CONFIG_DIR/review.env"
+cls_a pinobserve "$RUN_OK"; jq '.user = {"type": "User", "login": "kamcio2603"}' "$FIX/GET_repos_Majowka_demo_pulls_7.json" > "$FIX/pr7.tmp" && mv "$FIX/pr7.tmp" "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"; rm -f "$FIX/gate-count"
+APPROVE_GATE="$tmp/gate-wait.py" GATE_COUNT_FILE="$FIX/gate-count" GATE_STUB_MODE="pin" publish observe
+check "observe (automatic review), pin of a person: approved and auto-merge turned on" '[ "$(jq -r .event "$FIX"/posted-*reviews.json | tail -n 1)" = APPROVE ] && grep -q -- "--auto --merge" "$FIX/calls.log"'
+cls_a pinobserve2 "$RUN_OK"; jq '.user = {"type": "User", "login": "kamcio2603"}' "$FIX/GET_repos_Majowka_demo_pulls_7.json" > "$FIX/pr7.tmp" && mv "$FIX/pr7.tmp" "$FIX/GET_repos_Majowka_demo_pulls_7.json"
+echo '{"verdict": "approve", "findings": [], "checked": ["docs/archive/a.md"]}' > "$w/out/review.json"; rm -f "$FIX/gate-count"
+APPROVE_GATE="$tmp/gate-wait.py" GATE_COUNT_FILE="$FIX/gate-count" publish observe
+check "observe (automatic review), not a pin: the merge is never touched" '! grep -q -- "--auto --merge" "$FIX/calls.log" && ! grep -q -- "--disable-auto" "$FIX/calls.log"'
+sed -i 's/^REVIEW_AUTO_PUBLISH=.*/REVIEW_AUTO_PUBLISH=0/' "$AGENT_CONFIG_DIR/review.env"
 # the gate refuses an approval (approve_ok false): a pin does not lift the hold; a blocker on a pin starts no fix round
 cls_a pinnoapprove "$RUN_OK"; jq '.user = {"type": "User", "login": "kamcio2603"}' "$FIX/GET_repos_Majowka_demo_pulls_7.json" > "$FIX/pr7.tmp" && mv "$FIX/pr7.tmp" "$FIX/GET_repos_Majowka_demo_pulls_7.json"
 echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"; rm -f "$FIX/gate-count"
