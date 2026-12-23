@@ -139,6 +139,19 @@ for kind in factory dependency; do
   PUT_RC=1 COMMENTS="[{\"user\":{\"login\":\"klaudiuszai[bot]\"},\"created_at\":\"2026-12-21T09:20:00Z\",\"body\":\"$ORD\"}]" run_sweep
   [ ! -s "$sw/runs" ] && ok "sweep_repo ($kind PR): an ordinary ci-fix comment still counts as an answer" || bad "$kind: ordinary comment must answer"
 done
+# the CI fix waits for a red base branch (comment ci-base-wait of this commit, mm#9289): no fix run, the branch is updated once the base moved after the comment,
+# and once the wait is older than BASE_WAIT_HOURS the fix run is queued again (it asks a person), once
+export PR_BRANCH=issue-7-x PR_AUTHOR='klaudiuszai[bot]'
+bw() { printf '[{"user":{"login":"klaudiuszai[bot]"},"created_at":"%s","body":"<!-- factory:ci-base-wait %s -->\\nwaiting"}]' "$1" "${2:-abc}"; }
+PUT_RC=0 COMMENTS="$(bw 2026-12-21T09:20:00Z)" BASE_WAIT_HOURS=100000 run_sweep
+[ -s "$sw/puts" ] && [ ! -s "$sw/runs" ] && ok "base wait: the base moved after the comment, branch updated, no fix run" || bad "base wait refresh: puts=$(cat "$sw/puts") runs=$(cat "$sw/runs")"
+BASEDATE=2026-12-21T09:10:00Z PUT_RC=0 COMMENTS="$(bw 2026-12-21T09:20:00Z)" BASE_WAIT_HOURS=100000 run_sweep
+[ ! -s "$sw/puts" ] && [ ! -s "$sw/runs" ] && ok "base wait: the base has not moved, nothing happens" || bad "base wait idle"
+BASEDATE=2026-12-21T09:30:00Z PUT_RC=0 COMMENTS="$(bw 2026-12-21T09:20:00Z)" BASE_WAIT_HOURS=1 run_sweep
+[ ! -s "$sw/puts" ] && [ -s "$sw/runs" ] && grep -q 'ci-base-wait-over abc' "$sw/comments-posted" && ok "base wait over: the fix run is queued once and marked" || bad "base wait over: puts=$(cat "$sw/puts") runs=$(cat "$sw/runs") posted=$(cat "$sw/comments-posted")"
+OVER="$(jq -c '. + [{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-21T09:30:00Z","body":"<!-- factory:ci-base-wait-over abc -->"}]' <<<"$(bw 2026-12-21T09:20:00Z)")"
+PUT_RC=0 COMMENTS="$OVER" BASE_WAIT_HOURS=1 run_sweep
+[ ! -s "$sw/puts" ] && [ ! -s "$sw/runs" ] && ok "base wait over: not queued twice" || bad "base wait over twice"
 unset PR_BRANCH PR_AUTHOR
 unset -f gh kubectl_get_template render_template start_run
 rm -rf "$sw"

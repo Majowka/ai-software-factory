@@ -125,4 +125,19 @@ rc=0; PATH="$w/bin:$PATH" POSTS="$w/posts" CI_CONFIG_DIR="$w/cfg" empty_fix_reru
 # empty_fix_refresh alone (used after a re-run was already made)
 : > "$w/posts"
 PATH="$w/bin:$PATH" POSTS="$w/posts" CI_CONFIG_DIR="$w/cfg" empty_fix_refresh o/r abc 77 2>/dev/null && grep -q 'pulls/77/update-branch' "$w/posts" && ok "empty_fix_refresh updates a stale branch without a re-run" || fail "refresh alone: $(cat "$w/posts")"
+# empty_fix_base_wait: the failing checks fail the same way on the base (mm#9289): wait, no person asked, for EMPTY_FIX_BASE_WAIT_HOURS from the first wait comment
+mkdir -p "$w/bw"
+cat > "$w/bw/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in *issues/*/comments*) cat "$BW_COMMENTS" ;; *) exit 1 ;; esac
+STUB
+chmod +x "$w/bw/gh"
+bwc() { printf '%s' "$1" > "$w/bwc.json"; PATH="$w/bw:$PATH" BW_COMMENTS="$w/bwc.json" "${@:2}"; }
+recent="$(date -u -d '-1 hour' +%Y-%m-%dT%H:%M:%SZ)"; old="$(date -u -d '-13 hours' +%Y-%m-%dT%H:%M:%SZ)"
+bwc '[]' empty_fix_base_wait o/r 5 && ok "base wait: the first time, wait" || fail "base wait first"
+bwc "[{\"user\":{\"type\":\"Bot\"},\"created_at\":\"$recent\",\"body\":\"<!-- factory:ci-base-wait abc -->\"}]" empty_fix_base_wait o/r 5 && ok "base wait: 1 h in, still waiting" || fail "base wait recent"
+bwc "[{\"user\":{\"type\":\"Bot\"},\"created_at\":\"$old\",\"body\":\"<!-- factory:ci-base-wait abc -->\"},{\"user\":{\"type\":\"Bot\"},\"created_at\":\"$recent\",\"body\":\"<!-- factory:ci-base-wait def -->\"}]" empty_fix_base_wait o/r 5 && fail "base wait: 13 h since the FIRST wait must end it, a newer commit does not restart it" || ok "base wait: over after 12 h from the first wait comment (a newer commit does not restart it)"
+bwc "[{\"user\":{\"type\":\"User\"},\"created_at\":\"$old\",\"body\":\"<!-- factory:ci-base-wait abc -->\"}]" empty_fix_base_wait o/r 5 && ok "base wait: a comment of a person does not count" || fail "base wait person"
+EMPTY_FIX_BASE_WAIT_HOURS=0 bwc '[]' empty_fix_base_wait o/r 5 && fail "base wait switched off" || ok "base wait: EMPTY_FIX_BASE_WAIT_HOURS=0 switches it off"
+PATH="$w/nobw:$PATH" empty_fix_base_wait o/r 5 && fail "base wait: unreadable comments must not wait" || ok "base wait: unreadable comments, a person is asked"
 echo "all empty-fix tests passed"

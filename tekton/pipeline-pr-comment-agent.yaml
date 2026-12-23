@@ -1297,6 +1297,16 @@ spec:
                     EF_CLASS=code; EF_TAG=infra-rerun-failed
                   fi
                 fi
+                # The failing checks fail the same way on the base branch: nothing in this PR can fix them, but the base will turn green
+                # (mm#9289: ai:needs-human at once, merged 5 h later after a merge of develop). Wait without asking a person: the sweep updates
+                # the branch when the base moves; after EMPTY_FIX_BASE_WAIT_HOURS (12) the old path asks a person.
+                if [ "$EF_CLASS" = unrelated ] && empty_fix_base_wait "$REPO_FULL_NAME" "$PR_NUMBER"; then
+                  EF_CLASS=infra; EF_TAG=base-red-wait
+                  ( source /config/run-note.sh && run_note no-change "CI: the base branch is red too, waiting for it" ) || true
+                  { printf '<!-- factory:ci-base-wait %s -->\n:hourglass: **No changes, reason: the failing checks of `%s` fail the same way on the base branch and this pull request does not touch what they check.** No person is asked yet: the branch is updated with the base when it moves (the sweep), and if the base stays red a person is asked after %s hours.\n\n' "$START_SHA" "${START_SHA:0:7}" "${EMPTY_FIX_BASE_WAIT_HOURS:-12}"
+                    cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.ef.md
+                  mv /workspace/out/summary.ef.md /workspace/out/summary.md
+                fi
                 case "$EF_CLASS" in
                   unrelated) EF_NH="CI: brak zmian, awaria nie z tego PR"
                        [ -n "$EF_WHY" ] || EF_WHY="the failing checks fail the same way on the base branch and this pull request does not touch what they check, so nothing in this pull request can fix them" ;;
