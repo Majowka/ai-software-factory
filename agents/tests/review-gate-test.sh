@@ -848,6 +848,12 @@ echo '{"verdict": "request_changes", "findings": [{"severity": "blocker", "path"
 publish auto
 check "free review, blocker: still a comment (never REQUEST_CHANGES), no fix round, inline remarks kept, no needs-human" '[ "$(jq -r .event "$FIX"/posted-*reviews.json | tail -n 1)" = COMMENT ] && [ ! -f "$FIX/event-factory_review_fix.json" ] && jq -e ".comments | length > 0" "$FIX"/posted-*reviews.json >/dev/null && posted_body | grep -q "Reviewed by a free model" && [ ! -e "$REVIEW_GATE_OUT/needs-human" ]'
 # the paid review after the engine is back: a normal review, no new follow-up, nothing marked needs-human, it replaces the free comment
+# a free review next to an earlier paid verdict leaves it alone (no dismissal, no fold)
+new_fix free-keeps-paid; rm -f "$REVIEW_GATE_OUT/needs-human"
+printf '[{"id": 90, "state": "CHANGES_REQUESTED", "user": {"type": "Bot"}, "body": "<!-- factory:review -->\\npaid verdict"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_reviews.json"
+echo '{"verdict": "approve", "findings": []}' > "$w/out/review.json"; echo "opencode-free" > "$w/review-engine"
+publish auto
+check "free review: an earlier paid review is neither dismissed nor folded" '! grep -q "dismissals" "$FIX/calls.log" && ! ls "$FIX"/posted-*PUT_* >/dev/null 2>&1'
 new_fix free-then-paid; rm -f "$REVIEW_GATE_OUT/needs-human"
 # an earlier free-model comment of the factory is there: the paid review folds it away (superseded text), it is the only one touched
 printf '[{"id": 100, "state": "COMMENTED", "user": {"type": "Bot"}, "body": "<!-- factory:review -->\\n**Reviewed by a free model** advice only"}]' > "$FIX/GET_repos_Majowka_demo_pulls_7_reviews.json"

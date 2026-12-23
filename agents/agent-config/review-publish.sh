@@ -610,6 +610,8 @@ gh api --paginate "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}/reviews?per_page=1
   | jq -s --argjson new "$NEW_ID" '[.[] | select(.id < $new)]' > "$w/old-reviews.json" \
   || { echo "Could not list earlier reviews; nothing superseded"; echo '[]' > "$w/old-reviews.json"; }
 
+# A review by the free model is advice: it never retires an earlier review (a paid verdict must stay), only a paid review replaces it
+[ "$FREE_REVIEW" != 1 ] || echo '[]' > "$w/old-reviews.json"
 # Supersede the older reviews: dismiss a verdict, fold the body, hide its inline comments as outdated
 jq -c '.[]' "$w/old-reviews.json" | while IFS= read -r old; do
   id="$(jq -r .id <<<"$old")"; state="$(jq -r .state <<<"$old")"
