@@ -897,14 +897,12 @@ spec:
           operator: in
           values:
             - Failed
-        - input: $(tasks.authorize.status)
-          operator: notin
-          values:
-            - Failed
       # Mode observe runs the task too, for the resume only: it says nothing on the pull request, a failure included (it is in
       # the run log), and resumes an open pull request at its head after an infrastructure failure (pod start, eviction, image pull,
       # network). Since asf#848 the approval of an observed review of a gate-verified pin starts its auto-merge, so a review lost to
-      # a pod that could not start must not leave the pull request without one.
+      # a pod that could not start must not leave the pull request without one. Also when `authorize` failed: its pod may not have
+      # started, and a rejection has no transient class, so it resumes nothing. The other modes skip a failed authorize inside the
+      # task (a `when` cannot say "authorize not Failed, or mode observe"): a refused author gets no failure comment.
       taskRef:
         name: report-failure
       # Read-only: out/agent-tasks.jsonl names the failure class and the provider's reset (a Claude usage limit that resets in

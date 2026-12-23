@@ -1107,10 +1107,6 @@ spec:
       operator: in
       values:
       - Failed
-    - input: $(tasks.authorize.status)
-      operator: notin
-      values:
-      - Failed
     taskRef:
       name: report-failure
     params:
