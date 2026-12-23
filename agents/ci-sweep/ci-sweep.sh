@@ -465,6 +465,9 @@ sweep_repo() {
       refresh=false; [ "${REFRESH_STALE:-true}" = true ] && case "$author" in "$SWEEP_BOT"|"renovate[bot]"|"dependabot[bot]") refresh=true ;; esac
       rerun_pending_run "$repo" "$n" "$sha" "$done_" "$pending_at" "$base" "$failed_at" "$refresh" "$(jq -r '[.check_runs[].completed_at // empty] | max // empty' <<<"$checks")"; continue
     fi
+    # a pending marker of this head that rerun_pending ignored (settled by ci-rerun / -failed / -expired, or not the bot's): say so, the sweep goes on
+    jq -e --arg sha "$sha" '[.[] | select((.body // "") | contains("<!-- factory:ci-rerun-pending " + $sha + " -->"))] | length > 0' <<<"$comments" >/dev/null 2>&1 \
+      && log "$repo#$n: pending marker of ${sha:0:7} is settled or not the bot's (SWEEP_BOT=${SWEEP_BOT}), the normal rules go on"
     [ -n "$red" ] || [ -n "$red_all" ] || continue
     followup=0
     if [ -n "$red_all" ] && rerun_followup "$comments" "$sha" "$red_all"; then followup=1; red="$red_all"; fi
