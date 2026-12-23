@@ -448,6 +448,7 @@ comments_json() {
 }
 post_review() { # $1 event, $2 inline 1/0
   # the body says what happens to the merge: for a person's pin that is only on with an approval, so decide it for the event tried
+  local keep_gate="$GATE" keep_note="$GATE_NOTE" keep_pin="$PIN_EXCEPTION" keep_event="$EVENT"
   EVENT="$1"; pin_recheck
   build_body "$1" "$2" > "$w/review-body.md"
   # Tokens and time of the review (usage-footer.sh, reads $w/out/agent-tasks.jsonl)
@@ -465,6 +466,8 @@ post_review() { # $1 event, $2 inline 1/0
   gh api -X POST "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}/reviews" --input "$w/review-req.json" > "$w/review-posted.json" 2> "$w/review-err.txt" || rc=$?
   cat "$w/review-err.txt" >&2
   if [ "$rc" -ne 0 ] && is_net_fault "$w/review-err.txt"; then NET_FAULT=1; fi
+  # an attempt that was not posted decides nothing: the hold of a pin is committed for the event that went through
+  [ "$rc" -eq 0 ] || { GATE="$keep_gate"; GATE_NOTE="$keep_note"; PIN_EXCEPTION="$keep_pin"; EVENT="$keep_event"; }
   return "$rc"
 }
 
