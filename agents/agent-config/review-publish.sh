@@ -197,6 +197,14 @@ if [ "$MODE" = observe ]; then
     exit 0
   fi
   echo "observe: publishing (REVIEW_AUTO_PUBLISH=1)"
+  # The automatic review is the one a person's pull request gets, so a gitops pin of a person would only ever be approved
+  # here and never merged. A pin the approve-gate itself classified as a pin goes on as an independent review (auto): the
+  # gate below then decides the merge (approve_ok, no blocker, the person-author exception only for a pin). Anything else
+  # stays observe: never any change of auto-merge or a fix round.
+  if [ "$(jq -r '.pin // false' "$w/gate.json" 2>/dev/null || echo false)" = true ]; then
+    MODE=auto
+    echo "observe: the gate classified this pull request as a pin: published as an independent review (auto-merge decided by the gate)"
+  fi
 fi
 
 # Independent review before auto-merge: what happens to the merge (GATE), decided before posting so the review says it.
