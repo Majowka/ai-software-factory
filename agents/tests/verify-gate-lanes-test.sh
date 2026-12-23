@@ -82,14 +82,37 @@ check "delta: VERIFY_DELTA=0 runs the full gate" "[ \"\$(order)\" = 'unit-core u
 echo manifest > "$w/sh/backend.passed-manifest"; echo "$env_sum" > "$w/sh/backend.passed-env"; rm -f "$w/delta-select" "$w/shard-order"
 out="$(bash "$w/shard-driver.sh")"
 check "delta: a fix the selector refuses (shared file) runs the full gate" "[ \"\$(order)\" = 'unit-core unit-api unit-services unit-bridge ' ]"
-echo manifest > "$w/sh/backend.passed-manifest"; echo wrong > "$w/sh/backend.passed-env"; printf 'tests/unit/api/test_y.py\n' > "$w/delta-select"; rm -f "$w/shard-order"
+rm -f "$w"/sh/backend.shard-*; echo manifest > "$w/sh/backend.passed-manifest"; echo wrong > "$w/sh/backend.passed-env"; printf 'tests/unit/api/test_y.py\n' > "$w/delta-select"; rm -f "$w/shard-order"
 out="$(bash "$w/shard-driver.sh")"
 check "delta: a changed script or base branch runs the full gate" "[ \"\$(order)\" = 'unit-core unit-api unit-services unit-bridge ' ]"
 echo manifest > "$w/sh/backend.passed-manifest"; echo "$env_sum" > "$w/sh/backend.passed-env"; rm -f "$w/shard-order"
 out="$(RED_SHARDS=unit-api bash "$w/shard-driver.sh")"
 check "delta: a red delta test fails the gate and keeps the manifest" "[ \"\$out\" = rc=1 ] && [ -s $w/sh/backend.passed-manifest ]"
 echo manifest > "$w/sh/backend.passed-manifest"; echo "$env_sum" > "$w/sh/backend.passed-env"; rm -f "$w/shard-order"; rm -f "$w/sh/backend.failed-shards"
-printf 'tests/integration/test_z.py\n' > "$w/delta-select"
+rm -f "$w"/sh/backend.shard-*; printf 'tests/integration/test_z.py\n' > "$w/delta-select"
 out="$(bash "$w/shard-driver.sh")"
 check "delta: selected tests outside every shard: full gate, not an empty pass" "[ \"\$(order)\" = 'unit-core unit-api unit-services unit-bridge ' ]"
+# Per-shard memory: the shards that passed in an attempt with a red shard are not run in full again after the fix
+reset() { rm -f "$w"/sh/backend.* "$w/shard-order" "$w/delta-select"; }
+reset; RED_SHARDS=unit-services bash "$w/shard-driver.sh" >/dev/null
+check "per-shard: a red shard leaves manifests for the shards that passed only" "[ -s $w/sh/backend.shard-unit-core.passed-manifest ] && [ -s $w/sh/backend.shard-unit-api.passed-env ] && [ ! -e $w/sh/backend.shard-unit-services.passed-manifest ] && [ ! -e $w/sh/backend.passed-manifest ]"
+rm -f "$w/shard-order"; printf 'tests/unit/services/test_x.py\n' > "$w/delta-select"; out="$(bash "$w/shard-driver.sh")"
+check "per-shard: after the fix only the shard that failed runs, the others have nothing to rerun" "[ \"\$(order)\" = 'unit-services ' ] && [ \"\$out\" = rc=0 ] && grep -q 'unit-core: unchanged' $w/sh/backend.note"
+check "per-shard: a fully run green shard is not written as a whole-gate pass" "[ ! -e $w/sh/backend.passed-manifest ]"
+reset; RED_SHARDS=unit-services bash "$w/shard-driver.sh" >/dev/null
+printf 'tests/unit/api/test_y.py\n' > "$w/delta-select"; rm -f "$w/shard-order"; out="$(RED_SHARDS=unit-api bash "$w/shard-driver.sh")"
+check "per-shard: the fix breaks a shard that was green: its delta test runs and the gate is red" "[ \"\$(order)\" = 'unit-services unit-api ' ] && [ \"\$out\" = rc=1 ] && [ -s $w/sh/backend.shard-unit-api.passed-manifest ] && grep -qw unit-api $w/sh/backend.failed-shards"
+reset; RED_SHARDS=unit-services bash "$w/shard-driver.sh" >/dev/null
+rm -f "$w/shard-order"; out="$(bash "$w/shard-driver.sh")"
+check "per-shard: a change the selector refuses (shared file) runs every shard in full" "[ \"\$(order)\" = 'unit-services unit-core unit-api unit-bridge ' ] && [ \"\$out\" = rc=0 ]"
+reset; RED_SHARDS=unit-services bash "$w/shard-driver.sh" >/dev/null
+printf 'tests/unit/services/test_x.py\n' > "$w/delta-select"; rm -f "$w/shard-order"; out="$(VERIFY_DELTA=0 bash "$w/shard-driver.sh")"
+check "per-shard: VERIFY_DELTA=0 runs every shard in full" "[ \"\$(order)\" = 'unit-services unit-core unit-api unit-bridge ' ]"
+reset; RED_SHARDS=unit-services bash "$w/shard-driver.sh" >/dev/null
+echo "$(cat "$w/sh/backend.shard-unit-core.passed-env")x" > "$w/sh/backend.shard-unit-core.passed-env"
+printf 'tests/unit/services/test_x.py\n' > "$w/delta-select"; rm -f "$w/shard-order"; out="$(bash "$w/shard-driver.sh")"
+check "per-shard: a changed script or base branch runs that shard in full" "[ \"\$(order)\" = 'unit-services unit-core ' ]"
+reset; RED_SHARDS=unit-services bash "$w/shard-driver.sh" >/dev/null
+printf 'tests/integration/test_z.py\n' > "$w/delta-select"; rm -f "$w/shard-order"; out="$(bash "$w/shard-driver.sh")"
+check "per-shard: selected tests that no shard covers do not make an empty pass (shards run in full)" "[ \"\$(order)\" = 'unit-services unit-core unit-api unit-bridge ' ] && [ \"\$out\" = rc=0 ]"
 [ "$fails" -eq 0 ] && echo "all ok" || { echo "$fails failed"; exit 1; }

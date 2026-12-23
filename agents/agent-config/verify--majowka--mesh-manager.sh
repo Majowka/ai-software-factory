@@ -685,18 +685,58 @@ gate_backend() {
   for s in $prev; do case " unit-core unit-api unit-services unit-bridge " in *" $s "*) order+=("$s") ;; esac; done
   for s in unit-core unit-api unit-services unit-bridge; do grep -qw -- "$s" <<<"$prev" || order+=("$s"); done
   : > "${sf}.new"   # moved over $sf after the loop: a gate stopped by fail fast keeps the last list
+  # Per-shard memory: a shard that ran in full and passed leaves its own manifest (backend.shard-<name>.passed-*). On a later
+  # attempt it runs again only as the delta of the files changed since (same selector and fail-safe as the delta mode above:
+  # shared files, too many files, an unknown module run the whole shard); nothing changed = not run. A shard that failed has no
+  # manifest, so it runs in full. The manifest only moves forward when the shard runs in full, so the changes of several fix
+  # rounds add up against the tree it passed on. VERIFY_DELTA=0 runs every shard in full again.
+  local reused=() reuse_tests="" sm
+  shard_reuse() {   # stdout: test files of shard $1 to run (empty = nothing to run); exit 1 = run the whole shard
+    local mp="${GATE_LOGS}/backend.shard-$1.passed-manifest" me="${GATE_LOGS}/backend.shard-$1.passed-env" d sel t p out=""
+    [ "${VERIFY_DELTA:-1}" != 0 ] && [ "${#deselect[@]}" -eq 0 ] && [ -s "$mp" ] && [ "$(cat "$me" 2>/dev/null)" = "$cur_env" ] || return 1
+    d="$(backend_delta_files "$mp" "$mf_now")"
+    [ -n "$d" ] || return 0
+    sel="$(backend_delta_select <<<"$d")" || return 1
+    while IFS= read -r t; do
+      # a selected test that no shard covers would run nowhere (every shard skipped = an empty pass): the whole shard instead
+      local hit=0 sh2
+      for sh2 in unit-core unit-api unit-services unit-bridge; do
+        for p in $(shard_paths "$sh2"); do case "$t" in "$p"*) hit=1; [ "$sh2" = "$1" ] && out+="$t "; break ;; esac; done
+        [ "$hit" -eq 1 ] && break
+      done
+      [ "$hit" -eq 1 ] || return 1
+    done <<<"$sel"
+    printf '%s' "$out"
+  }
   for s in "${order[@]}"; do
     if [ -n "$still" ]; then echo "--- ${s}: not run, ${still} still fails (fail fast) ---"; continue; fi
+    sm="${GATE_LOGS:-/tmp}/backend.shard-${s}.passed-manifest"
+    if reuse_tests="$(shard_reuse "$s")"; then
+      if [ -z "$reuse_tests" ]; then
+        echo "--- ${s}: nothing it covers changed since it passed in an earlier attempt, not run ---"; reused+=("${s}: unchanged"); continue
+      fi
+      echo "--- ${s}: delta, only the tests the changes since its passing run touch ---"
+      reused+=("${s}: $(wc -w <<<"$reuse_tests") test file(s)")
+      # shellcheck disable=SC2086 # paths without spaces
+      if ! shard "$s" $reuse_tests; then
+        rc=1; echo "$s" >> "${sf}.new"
+        if grep -qw -- "$s" <<<"$prev"; then still="$s"; fi
+      fi
+      continue
+    fi
     # shellcheck disable=SC2046 # paths without spaces
     if ! shard "$s" $(shard_paths "$s"); then
-      rc=1; echo "$s" >> "${sf}.new"
+      rc=1; echo "$s" >> "${sf}.new"; rm -f "$sm" "${sm%manifest}env"
       if grep -qw -- "$s" <<<"$prev"; then still="$s"; fi
+    elif [ -s "$mf_now" ]; then
+      cp -f "$mf_now" "$sm"; printf '%s\n' "$cur_env" > "${sm%manifest}env"
     fi
   done
+  [ "${#reused[@]}" -eq 0 ] || printf 'delta: shards that passed in an earlier attempt ran only what the fix touches (%s)\n' "$(IFS=';'; echo "${reused[*]}")" > "${GATE_LOGS}/backend.note"
   mv -f "${sf}.new" "$sf"
   [ -n "$still" ] && echo "error: shard ${still} failed again; the other shards were not run in this attempt (fail fast)"
   rm -f test*.db
-  if [ "$rc" -eq 0 ] && [ -z "$still" ]; then mv -f "$mf_now" "$mf_pass"; printf '%s\n' "$cur_env" > "$mf_env"; else rm -f "$mf_now"; fi
+  if [ "$rc" -eq 0 ] && [ -z "$still" ] && [ "${#reused[@]}" -eq 0 ]; then mv -f "$mf_now" "$mf_pass"; printf '%s\n' "$cur_env" > "$mf_env"; else rm -f "$mf_now"; fi
   if [ "$rc" -eq 0 ] && [ "${#deselect[@]}" -gt 0 ]; then return 3; fi
   return "$rc"
 }
