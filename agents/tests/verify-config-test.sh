@@ -246,6 +246,19 @@ FC="$(bundle '{"verify": {"command": "false", "max_fix_attempts": 3}}')"
 FIX_NOOP=1 run_verify
 check "no-op fix: one fix attempt, not 3" '[ "$(grep -c "^fix" "$w/agent-calls")" = 1 ]'
 
+# A build cut short from outside (signal) with no gate result is no "gate unknown failed" (mm#9709): the reason says how it ended
+setup enforce
+FC="$(bundle '{"verify": {"command": "echo \"=== gate backend: start ===\"; kill -TERM $$", "max_fix_attempts": 1}}')"
+FIX_NOOP=1 run_verify
+check "cut-short build: the log has exit code and cause" 'grep -q "Build ended without a red gate: exit 143, killed by signal 15, gate backend was running" "$w/step.log"'
+check "cut-short build: reason is not gate unknown" '! grep -q "gate unknown" "$w/workspace/out/verify-reason" && grep -q "^Build did not finish .*killed by signal 15" "$w/workspace/out/verify-reason"'
+check "cut-short build: still not green (verify-failed, needs-human, no-auto-merge)" '[ -e "$w/workspace/out/verify-failed" ] && [ -s "$w/workspace/out/needs-human" ] && [ -e "$w/workspace/out/no-auto-merge" ]'
+# A real red gate keeps naming the gate
+setup enforce
+FC="$(bundle '{"verify": {"command": "printf \"| backend | :x: fail |\\n\" > '"$w"'/workspace/out/ci-gates.md; exit 1", "max_fix_attempts": 1}}')"
+FIX_NOOP=1 run_verify
+check "red gate: reason names the gate" 'grep -q "^Build red after .*gate backend failed" "$w/workspace/out/verify-reason"'
+
 if [ "$fails" -gt 0 ]; then echo "$fails test(s) failed"; echo "--- last step log:"; tail -n 30 "$w/step.log"; exit 1; fi
 echo "all tests passed"
 
