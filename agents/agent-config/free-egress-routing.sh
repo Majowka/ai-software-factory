@@ -3,6 +3,8 @@
 # A group of one node (a hostname pin to a single 4-CPU worker) fills up with a few runs and its pod then waits for CPU (24.12: 4.5 min on sysclay-1,
 # a hostname pin cannot be served by Karpenter), so the load is divided by the group's node count: `nodes` of the route, else the hostname values of its
 # matchExpressions, else 8 (a pool).
+# Equal weighted load (idle groups): the group with more nodes first, not the lowest address: a one-node group shares its few CPU with CI runners and a
+# pod pinned to it can wait minutes for CPU (a hostname pin cannot trigger a new node).
 # Args: llm-block Lease list JSON, run-note Lease list JSON, PipelineRun JSONL, routes assigned this dispatch round.
 free_egress_select() {
   local leases="$1" notes="$2" runs="$3" added="$4" now="${5:-$(date +%s)}"
@@ -23,7 +25,7 @@ free_egress_select() {
     | if length == 0 then error("no configured OpenCode Free egress groups") else
         [ .[] | select(.blocked | not) ]
         | if length == 0 then error("all OpenCode Free egress groups are quota-blocked") else
-            sort_by([((.load + .priority) / .nodes), .load, .until, .ip]) | .[0] | {ip, matchExpressions}
+            sort_by([((.load + .priority) / .nodes), .load, (0 - .nodes), .until, .ip]) | .[0] | {ip, matchExpressions}
           end
       end'
 }
