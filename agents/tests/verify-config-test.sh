@@ -250,8 +250,8 @@ check "no-op fix: one fix attempt, not 3" '[ "$(grep -c "^fix" "$w/agent-calls")
 setup enforce
 FC="$(bundle '{"verify": {"command": "echo \"=== gate backend: start ===\"; kill -TERM $$", "max_fix_attempts": 1}}')"
 FIX_NOOP=1 run_verify
-check "cut-short build: the log has exit code and cause" 'grep -q "Build ended without a red gate: exit 143, killed by signal 15, gate backend was running" "$w/step.log"'
-check "cut-short build: reason is not gate unknown" '! grep -q "gate unknown" "$w/workspace/out/verify-reason" && grep -q "^Build did not finish .*killed by signal 15" "$w/workspace/out/verify-reason"'
+check "cut-short build: the log has exit code and cause" 'grep -q "Build ended without a red gate: exit 143, killed by signal 15, running: backend" "$w/step.log"'
+check "cut-short build: reason is not gate unknown" '! grep -q "gate unknown" "$w/workspace/out/verify-reason" && grep -q "^Build red after .*did not finish.*killed by signal 15" "$w/workspace/out/verify-reason"'
 check "cut-short build: still not green (verify-failed, needs-human, no-auto-merge)" '[ -e "$w/workspace/out/verify-failed" ] && [ -s "$w/workspace/out/needs-human" ] && [ -e "$w/workspace/out/no-auto-merge" ]'
 # A real red gate keeps naming the gate
 setup enforce

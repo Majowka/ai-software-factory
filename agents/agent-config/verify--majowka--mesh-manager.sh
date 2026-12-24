@@ -209,6 +209,7 @@ gate_key() {
 declare -gA GATE_HUNG_ONCE=()
 # gate_stacks <pid>: SIGABRT to the python processes below pid (pytest's faulthandler prints the stacks to its stderr, which is the
 # gate log), py-spy dump where the image has it
+gate_descendants() { local c; for c in $(cat /proc/"$1"/task/*/children 2>/dev/null || ps -o pid= --ppid "$1" 2>/dev/null); do echo "$c"; gate_descendants "$c"; done; }
 gate_stacks() {
   local c p
   for c in $(cat /proc/"$1"/task/*/children 2>/dev/null || ps -o pid= --ppid "$1" 2>/dev/null); do gate_stacks "$c"; done
@@ -263,6 +264,12 @@ run_gate() {
   gstall="${!gstall_var:-$([ "$name" = backend ] && echo 420 || echo 0)}"
   glimit="${!glimit_var:-$([ "$name" = backend ] && echo 840 || echo 0)}"
   [[ "$gstall" =~ ^[0-9]+$ ]] || gstall=0; [[ "$glimit" =~ ^[0-9]+$ ]] || glimit=0
+  # The build is cut by its own timeout (VERIFY_BUILD_DEADLINE, epoch seconds, set by the verify task): a gate is stopped 20 s before
+  # that, so its result and the repeat's are recorded instead of the whole build being killed
+  if [[ "${VERIFY_BUILD_DEADLINE:-}" =~ ^[0-9]+$ ]] && { [ "$gstall" -gt 0 ] || [ "$glimit" -gt 0 ]; }; then
+    local grem=$(( VERIFY_BUILD_DEADLINE - $(date +%s) - 20 )); [ "$grem" -ge 60 ] || grem=60
+    { [ "$glimit" -eq 0 ] || [ "$grem" -lt "$glimit" ]; } && glimit=$grem
+  fi
   rm -f "${GATE_LOGS}/${name}.timedout"
   if { [[ "$gstall" =~ ^[0-9]+$ ]] && [ "$gstall" -gt 0 ]; } || { [[ "$glimit" =~ ^[0-9]+$ ]] && [ "$glimit" -gt 0 ]; }; then
     ( t=0; last="$(stat -c %s "${GATE_LOGS}/${name}.log" 2>/dev/null || echo 0)"; idle=0
@@ -276,19 +283,27 @@ run_gate() {
           echo "$why" > "${GATE_LOGS}/${name}.timedout"
           echo "=== gate ${name} hung (${why}): stacks of its processes follow, then it is stopped ===" >> "${GATE_LOGS}/${name}.log"
           gate_stacks "$gpid" >> "${GATE_LOGS}/${name}.log" 2>&1
-          sleep 3; kill_tree "$gpid"; sleep 5; kill -KILL "$gpid" 2>/dev/null
+          # the pids are taken first: a child that outlives its parent is reparented and would not be found again
+          pids="$(gate_descendants "$gpid" | tr '\n' ' ') $gpid"
+          sleep 3; kill -TERM $pids 2>/dev/null; sleep 5; kill -KILL $pids 2>/dev/null
           break
         fi
       done ) &
     gwatch=$!
   fi
   wait "$gpid" || rc=$?
-  [ -n "$gwatch" ] && { kill "$gwatch" 2>/dev/null; wait "$gwatch" 2>/dev/null; }
+  # after a hang the watchdog finishes its cleanup (TERM, then KILL of every process it found) before anything runs again
+  if [ -n "$gwatch" ]; then
+    [ -f "${GATE_LOGS}/${name}.timedout" ] || kill "$gwatch" 2>/dev/null
+    wait "$gwatch" 2>/dev/null
+  fi
   if [ -f "${GATE_LOGS}/${name}.timedout" ]; then
     gwhy="$(cat "${GATE_LOGS}/${name}.timedout")"; rm -f "${GATE_LOGS}/${name}.timedout"
     [ -n "$watcher" ] && { kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null; }
     kill "$sampler" 2>/dev/null; wait "$sampler" 2>/dev/null
-    if [ -z "${GATE_HUNG_ONCE[$name]:-}" ] && [ "${VERIFY_GATE_HANG_REPEAT:-1}" != 0 ]; then
+    local gleft=999999
+    [[ "${VERIFY_BUILD_DEADLINE:-}" =~ ^[0-9]+$ ]] && gleft=$(( VERIFY_BUILD_DEADLINE - $(date +%s) ))
+    if [ -z "${GATE_HUNG_ONCE[$name]:-}" ] && [ "${VERIFY_GATE_HANG_REPEAT:-1}" != 0 ] && [ "$gleft" -ge 240 ]; then
       GATE_HUNG_ONCE[$name]=1
       cp "${GATE_LOGS}/${name}.log" "${GATE_LOGS}/${name}.hung.log" 2>/dev/null || true
       echo "=== gate ${name} hung (${gwhy}) after $((SECONDS - start))s: running it once more on the same tree ==="

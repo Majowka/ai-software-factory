@@ -78,16 +78,17 @@ base_ref=HEAD
 source "$w/funcs.sh"
 source "$w/failfast.sh"
 gate_mem() { echo n/a; }
-rm -f "\$FAIL_FAST_FILE" "$w/hang-count"
-g_backend() { echo started; echo x >> "$w/hang-count"; if [ "\${HANG_TIMES:-9}" -ge "\$(wc -l < "$w/hang-count")" ]; then bash -c 'sleep 30; echo done > "$w/hung-child"'; fi; }
+rm -f "\$FAIL_FAST_FILE" "$w/hang-count" "$w/hung-pids"
+g_backend() { echo started; echo x >> "$w/hang-count"; if [ "\${HANG_TIMES:-9}" -ge "\$(wc -l < "$w/hang-count")" ]; then bash -c 'echo \$\$ >> "$w/hung-pids"; trap "" TERM; sleep 60 & wait'; fi; }
 run_gate backend g_backend py >/dev/null
 printf '%s|%s|%s\n' "\${G_STATUS[*]}" "\${G_NOTE[*]}" "\$(wc -l < "$w/hang-count")"
 DRIVER
 t0=$SECONDS; out="$(VERIFY_GATE_CACHE=0 HANG_TIMES=1 VERIFY_GATE_STALL_BACKEND=2 bash "$w/driver-to.sh" 2>"$w/err")"; dt=$((SECONDS - t0))
 check "one hang: the gate ran twice and passed, within seconds" "[ $dt -lt 25 ] && grep -q '^pass|repeated after a hang (no output for 2s' <<<\"\$out\" && [[ \"\$out\" == *'|2' ]]"
 check "one hang: the hang log is kept" "[ -s $w/home/gates/backend.hung.log ] && grep -q 'hung (no output for 2s)' $w/home/gates/backend.hung.log"
-sleep 1; check "one hang: the hung gate's children are gone" "[ ! -e $w/hung-child ]"
-out="$(VERIFY_GATE_CACHE=0 HANG_TIMES=9 VERIFY_GATE_STALL_BACKEND=2 bash "$w/driver-to.sh" 2>"$w/err")"
+gone() { local st; st="$(ps -o stat= -p "$1" 2>/dev/null)"; [ -z "$st" ] || [[ "$st" == Z* ]]; }
+sleep 1; check "one hang: the hung gate's children (also one that ignores TERM) are gone" '[ -s "$w/hung-pids" ] && gone "$(head -n1 "$w/hung-pids")"'
+out="$(HANG_TIMES=9 VERIFY_GATE_STALL_BACKEND=2 bash "$w/driver-to.sh" 2>"$w/err")"
 check "two hangs: FAIL, not pass" "grep -q '^FAIL|' <<<\"\$out\" && [[ \"\$out\" == *'|2' ]]"
 check "two hangs: no pass key" "[ ! -e $w/home/gates/backend.passed-key ]"
 out="$(VERIFY_GATE_CACHE=0 HANG_TIMES=9 VERIFY_GATE_STALL_BACKEND=2 VERIFY_GATE_HANG_REPEAT=0 bash "$w/driver-to.sh" 2>"$w/err")"
