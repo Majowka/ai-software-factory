@@ -83,8 +83,15 @@ confirm_absent() {
 
 main() {
   local code rc=0 orphans n confirmed="" name age id
-  code="$(curl_bearer "$(cat "$sa/token")" -sS --connect-timeout 10 --max-time 60 --cacert "$sa/ca.crt" -o "$W/runners.json" \
-    -w '%{http_code}' "${k8s}/apis/actions.github.com/v1alpha1/namespaces/${RUNNERS_NS}/ephemeralrunners" 2>/dev/null)" || rc=$?
+  # The kube-apiserver answers 429/5xx when it is busy (the CronJobs on :00 start together): try 3 times, wait between tries
+  local try
+  for try in 1 2 3; do
+    rc=0
+    code="$(curl_bearer "$(cat "$sa/token")" -sS --connect-timeout 10 --max-time 60 --cacert "$sa/ca.crt" -o "$W/runners.json" \
+      -w '%{http_code}' "${k8s}/apis/actions.github.com/v1alpha1/namespaces/${RUNNERS_NS}/ephemeralrunners" 2>/dev/null)" || rc=$?
+    case "$rc:${code:-000}" in 0:429|0:5??) [ "$try" = 3 ] || { log "retry: list EphemeralRunners answered HTTP ${code} (try ${try} of 3)"; sleep "${RETRY_SLEEP_SECONDS:-20}"; continue; } ;; esac
+    break
+  done
   [ "$rc" = 0 ] || { log "ERROR cannot list EphemeralRunners (curl ${rc})"; return 2; }
   [ "${code:-000}" = 200 ] || { log "ERROR cannot list EphemeralRunners (HTTP ${code:-000})"; return 2; }
   jq -e '.items | type == "array"' "$W/runners.json" >/dev/null 2>&1 || { log "ERROR unexpected EphemeralRunner list"; return 2; }

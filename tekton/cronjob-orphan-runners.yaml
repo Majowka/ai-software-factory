@@ -9,7 +9,7 @@ metadata:
   name: orphan-runners
   namespace: ai-factory
 spec:
-  schedule: "*/30 * * * *"
+  schedule: "7,37 * * * *"
   concurrencyPolicy: Forbid
   startingDeadlineSeconds: 600
   successfulJobsHistoryLimit: 1

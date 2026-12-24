@@ -79,12 +79,13 @@ printf '#!/usr/bin/env bash\necho tok\n' > "$GH_TOKEN_SCRIPT"
 # main(): Kubernetes and GitHub stubbed by URL. tczd2 is gone for good (404), "moved" is only missing from the paged list (200 on its own URL)
 sa="$w/sa"; mkdir -p "$sa"; echo kube-token > "$sa/token"; : > "$sa/ca.crt"
 { er tczd2 302400 Running 522977; er moved 302400 Running 777; er noid 302400 Running ""; er ok1 1200 Running 565414; } | list > "$w/k8s.json"
-main_mode=ok
+main_mode=ok; k8s_calls=0; : > "$w/k8s.calls"; export RETRY_SLEEP_SECONDS=0
 curl_bearer() {
   local url="${*: -1}" out="" i prev=""
   for i in "$@"; do [ "$prev" = -o ] && out="$i"; prev="$i"; done
   case "$url" in
-    */ephemeralrunners) cp "$w/k8s.json" "$out"; printf 200 ;;
+    */ephemeralrunners) echo x >> "$w/k8s.calls"; k8s_calls="$(wc -l < "$w/k8s.calls")"
+      if [ "$main_mode" = busy ] && [ "$k8s_calls" -lt 3 ]; then printf 429; elif [ "$main_mode" = busy3 ]; then printf 429; else cp "$w/k8s.json" "$out"; printf 200; fi ;;
     */actions/runners/522977) printf 404 ;;
     */actions/runners/777) if [ "$main_mode" = e500 ]; then printf 500; else printf 200; fi ;;
     */actions/runners\?per_page=100\&page=1) jq -cn '{total_count: 1, runners: [{id: 565414}]}' > "$out"; printf 200 ;;
@@ -96,6 +97,12 @@ out="$(main 2>&1)"; rc=$?
   && ok "main alerts on tczd2 (404 confirmed) and not on a runner that is only missing from the paged list" || bad "main (rc $rc): $out"
 main_mode=e500; out="$(main 2>&1)"; rc=$?
 [ "$rc" = 2 ] && ! grep -q ALERT <<<"$out" && ok "an unclear answer for a candidate is ERROR (exit 2), no alert" || bad "main e500 (rc $rc): $out"
+
+main_mode=busy; : > "$w/k8s.calls"; out="$(main 2>&1)"; rc=$?
+[ "$rc" = 1 ] && [ "$(wc -l < "$w/k8s.calls")" = 3 ] && grep -c 'retry: list EphemeralRunners answered HTTP 429' <<<"$out" | grep -qx 2 && grep -q 'ALERT orphan-runner name=tczd2 ' <<<"$out" \
+  && ok "HTTP 429 from the apiserver is retried and the third try succeeds" || bad "main busy (rc $rc, calls $(wc -l < "$w/k8s.calls")): $out"
+main_mode=busy3; : > "$w/k8s.calls"; out="$(main 2>&1)"; rc=$?
+[ "$rc" = 2 ] && [ "$(wc -l < "$w/k8s.calls")" = 3 ] && grep -q 'ERROR cannot list EphemeralRunners (HTTP 429)' <<<"$out" && ok "three 429 answers in a row are ERROR (exit 2)" || bad "main busy3 (rc $rc, calls $(wc -l < "$w/k8s.calls")): $out"
 
 # structure: the CronJob, ServiceAccount and ConfigMap are wired, and nothing in the script deletes
 grep -q 'cronjob-orphan-runners.yaml' "$repo_root/tekton/kustomization.yaml" && grep -q 'serviceaccount-orphan-runners.yaml' "$repo_root/tekton/kustomization.yaml" \
