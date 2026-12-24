@@ -162,7 +162,8 @@ for f in pipeline-pr-review-agent.yaml components/stateless-review/pipeline.yaml
   # the retry itself: a loop of 3 that fetches the pull ref and the commit with the stall limit, never through net_retry
   grep -q 'for try in 1 2 3; do' "$pf" || fail "prepare of $f: the re-fetch loop is missing (mm#9685)"
   [ "$(grep -c 'GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 git -C /workspace/repo fetch -q origin' "$pf")" -ge 2 ] || fail "prepare of $f: the two re-fetches need the stall limit"
-  ! grep -q 'net_retry git -C /workspace/repo fetch -q origin "+refs/pull/\${PR_NUMBER}/head:refs/remotes/pull/\${PR_NUMBER}" 2>/dev/null' "$pf" || fail "the re-fetch in prepare of $f must not use net_retry (out/net-error would mark a run that succeeds)"
+  # only inside the retry loop (the first fetch above it legitimately uses net_retry)
+  ! sed -n '/is not readable yet/,/checkout -q --detach/p' "$pf" | grep -v '^ *#' | grep -q 'net_retry' || fail "the re-fetch in prepare of $f must not use net_retry (out/net-error would mark a run that succeeds)"
 done
 ok "resume_plan: waits, limit, pipelines"
 p="$(resume_plan quota 2 issue-agent 1200 0)"
