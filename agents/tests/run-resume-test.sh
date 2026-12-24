@@ -157,6 +157,7 @@ grep -q 'is closed or no longer at the reviewed commit' "$(dirname "$0")/../reco
 [ -z "$(run_head12 pr-review-agent-run-abc)" ] || fail "run_head12 of a non-review name"
 p="$(RUN_RESUME_PIPELINES="$(sed -n 's/^RUN_RESUME_PIPELINES="\(.*\)"$/\1/p' "$(dirname "$0")/../agent-config/routing.env")" resume_plan pod-start 0 pr-review-agent)"
 [ "$(jq -c '[.class, .wait_s]' <<<"$p")" = '["pod-start",30]' ] || fail "pr-review-agent is resumed after a pod start: $p"
+grep -q 'refs/pull/<n>/head can lag a push by seconds' "$(dirname "$0")/../../tekton/pipeline-pr-review-agent.yaml" || fail "prepare of pr-review-agent must fetch again when the head commit is not readable yet (mm#9685)"
 ok "resume_plan: waits, limit, pipelines"
 p="$(resume_plan quota 2 issue-agent 1200 0)"
 [ "$(jq -c '[.attempt, .max, .exhausted]' <<<"$p")" = '[3,12,null]' ] || fail "quota after two failures of other classes: $p"

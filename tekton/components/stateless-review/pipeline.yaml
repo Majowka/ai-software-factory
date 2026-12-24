@@ -356,6 +356,17 @@ spec:
           net_retry() { local n=0; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || { mkdir -p /workspace/out 2>/dev/null; echo "network: $1 $2" > /workspace/out/net-error 2>/dev/null; return 1; }; sleep $((n*10)); done; }
           git_retry git clone --no-tags --single-branch --branch "$BASE" -- "$REPO_URL" /workspace/repo
           net_retry git -C /workspace/repo fetch -q origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/pull/${PR_NUMBER}"
+          # refs/pull/<n>/head can lag a push by seconds: a review started 13 s after the push died with "fatal: unable to read tree"
+          # (mm#9685, 2026-12-23, no resume: not a transient class). Fetch the pull ref again (and the commit itself) up to 3 times.
+          if ! git -C /workspace/repo checkout -q --detach "$HEAD" 2>/dev/null; then
+            for try in 1 2 3; do
+              echo "The commit ${HEAD} is not readable yet (try ${try} of 3); fetching again" >&2
+              sleep $((try * 10))
+              net_retry git -C /workspace/repo fetch -q origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/pull/${PR_NUMBER}" || true
+              git -C /workspace/repo fetch -q origin "$HEAD" 2>/dev/null || true
+              git -C /workspace/repo checkout -q --detach "$HEAD" 2>/dev/null && break
+            done
+          fi
           git -C /workspace/repo checkout -q --detach "$HEAD"
           if [ "$(git -C /workspace/repo rev-parse HEAD)" != "$HEAD" ]; then echo "The checkout is not at ${HEAD}"; exit 1; fi
           git -C /workspace/repo diff --no-color "origin/${BASE}...${HEAD}" > /workspace/pr.diff
