@@ -9,7 +9,9 @@ spec:
     admin, maintain or write, read through the GitHub App), or is the factory's own bot. The CEL filters cannot do
     this: the webhook's author_association says NONE for org members whose membership is private. An issue the bot
     created for a requirements issue (req-N, #76) runs as the person who asked for it: its hidden actor marker (only in an
-    issue the bot wrote) names that person, who must have write. Result `actor`: who the run is authorized as.
+    issue the bot wrote) names that person, who must have write. The develop red-twice guard of mesh-manager
+    (develop-ci-red-guard.yml) opens its `bug` issue as github-actions[bot]: only that one issue shape is allowed for that
+    bot (title prefix and `bug` label, no pull request), not the bot in general. Result `actor`: who the run is authorized as.
   params:
     - name: repo-full-name
       type: string
@@ -22,6 +24,14 @@ spec:
       type: string
       default: renovate[bot]
       description: Space-separated logins of other GitHub Apps whose issues may run (exact match; a `[bot]` login cannot be a person).
+    - name: guard-bot
+      type: string
+      default: github-actions[bot]
+      description: The login that opens the develop red-twice issues; allowed only for an issue that matches guard-title (empty = off).
+    - name: guard-title
+      type: string
+      default: "fix: develop CI red twice: "
+      description: Title prefix of the issues of the develop red-twice guard.
     - name: issue
       type: string
       default: ""
@@ -76,6 +86,10 @@ spec:
           value: $(params.issue)
         - name: ALLOWED_BOTS
           value: $(params.allowed-bots)
+        - name: GUARD_BOT
+          value: $(params.guard-bot)
+        - name: GUARD_TITLE
+          value: $(params.guard-title)
         - name: STARTED_BY
           value: $(params.started-by)
       script: |
@@ -117,6 +131,15 @@ spec:
           echo "Issue #${ISSUE} was created by the bot for ${actor} (requirements): checking ${actor}."
           AUTHOR="$actor"
           printf '%s' "$AUTHOR" > "$(results.actor.path)"
+        fi
+        # The develop red-twice guard issue (the factory must pick it up): the guard bot, only for an issue of that shape.
+        # Any other issue, comment or pull request of this bot stays rejected.
+        if [ -n "${GUARD_BOT:-}" ] && [ "$AUTHOR" = "$GUARD_BOT" ] && [[ "$ISSUE" =~ ^[0-9]+$ ]]; then
+          if [ -z "$GH_TOKEN" ]; then GH_TOKEN="$(bash /config/gh-app-token.sh)"; export GH_TOKEN; fi
+          if gh api "repos/${REPO_FULL_NAME}/issues/${ISSUE}" 2>/dev/null | jq -e --arg x "$GUARD_BOT" --arg t "$GUARD_TITLE" \
+               '.user.login == $x and (has("pull_request") | not) and (.title | startswith($t)) and ([.labels[].name] | index("bug") != null)' >/dev/null; then
+            echo "Author ${AUTHOR} opened the develop red-twice issue ${ISSUE}: allowed."; exit 0
+          fi
         fi
         for b in ${ALLOWED_BOTS:-}; do
           if [ "$AUTHOR" = "$b" ]; then echo "Author ${AUTHOR} is an allowed bot: allowed."; exit 0; fi
