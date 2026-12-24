@@ -46,18 +46,23 @@ find_orphans() {
 
 # org_runner_ids OUTFILE: a JSON array of all runner ids of the organisation; fails on any error or an incomplete list
 org_runner_ids() {
-  local page=1 code total=-1 token
-  token="$(GH_APP_TOKEN_PERMISSIONS=organization_self_hosted_runners=read GH_APP_TOKEN_STRICT=1 \
-    bash "${GH_TOKEN_SCRIPT:-/config/gh-app-token.sh}")" && [ -n "$token" ] || { log "ERROR cannot mint the GitHub token"; return 1; }
+  local page=1 code total=-1 first_total="" rc
+  gh_token="$(GH_APP_TOKEN_PERMISSIONS=organization_self_hosted_runners=read GH_APP_TOKEN_STRICT=1 \
+    timeout "${TOKEN_TIMEOUT_SECONDS:-90}" bash "${GH_TOKEN_SCRIPT:-/config/gh-app-token.sh}")" && [ -n "$gh_token" ] || { log "ERROR cannot mint the GitHub token"; return 1; }
   echo '[]' > "$1"
   while [ "$page" -le "$MAX_PAGES" ]; do
-    code="$(curl_bearer "$token" -sS --connect-timeout 10 --max-time 30 -H 'Accept: application/vnd.github+json' \
+    rc=0
+    code="$(curl_bearer "$gh_token" -sS --connect-timeout 10 --max-time 30 -H 'Accept: application/vnd.github+json' \
       -H 'X-GitHub-Api-Version: 2022-11-28' -o "$W/page.json" -w '%{http_code}' \
-      "${GITHUB_API}/orgs/${ORG}/actions/runners?per_page=100&page=${page}" 2>/dev/null)" || true
+      "${GITHUB_API}/orgs/${ORG}/actions/runners?per_page=100&page=${page}" 2>/dev/null)" || rc=$?
+    [ "$rc" = 0 ] || { log "ERROR GitHub runners list: transfer failed (curl ${rc}, page ${page})"; return 1; }
     [ "${code:-000}" = 200 ] || { log "ERROR GitHub runners list: HTTP ${code:-000} (page ${page})"; return 1; }
     jq -e '(.total_count | type == "number") and (.runners | type == "array")' "$W/page.json" >/dev/null 2>&1 \
       || { log "ERROR GitHub runners list: unexpected answer (page ${page})"; return 1; }
     total="$(jq -r .total_count "$W/page.json")"
+    # The list changed while it was read (a registration came or went between pages): the pages no longer add up
+    [ -z "$first_total" ] && first_total="$total"
+    [ "$total" = "$first_total" ] || { log "ERROR GitHub runners list changed while it was read (total ${first_total} -> ${total}, page ${page})"; return 1; }
     jq -c --slurpfile p "$W/page.json" '. + ($p[0].runners | map(.id))' "$1" > "$W/ids.tmp" && mv "$W/ids.tmp" "$1"
     [ "$(jq length "$1")" -ge "$total" ] && return 0
     [ "$(jq '.runners | length' "$W/page.json")" -gt 0 ] || break
@@ -67,20 +72,43 @@ org_runner_ids() {
   return 1
 }
 
+# confirm_absent ID: 0 only when GitHub answers 404 for this very runner (definitive), 1 when it is registered, 2 on any other answer
+confirm_absent() {
+  local code rc=0
+  code="$(curl_bearer "$gh_token" -sS --connect-timeout 10 --max-time 30 -H 'Accept: application/vnd.github+json' \
+    -H 'X-GitHub-Api-Version: 2022-11-28' -o /dev/null -w '%{http_code}' "${GITHUB_API}/orgs/${ORG}/actions/runners/${1}" 2>/dev/null)" || rc=$?
+  [ "$rc" = 0 ] || return 2
+  case "$code" in 404) return 0 ;; 200) return 1 ;; *) return 2 ;; esac
+}
+
 main() {
-  local code
+  local code rc=0 orphans n confirmed="" name age id
   code="$(curl_bearer "$(cat "$sa/token")" -sS --connect-timeout 10 --max-time 60 --cacert "$sa/ca.crt" -o "$W/runners.json" \
-    -w '%{http_code}' "${k8s}/apis/actions.github.com/v1alpha1/namespaces/${RUNNERS_NS}/ephemeralrunners" 2>/dev/null)" || true
+    -w '%{http_code}' "${k8s}/apis/actions.github.com/v1alpha1/namespaces/${RUNNERS_NS}/ephemeralrunners" 2>/dev/null)" || rc=$?
+  [ "$rc" = 0 ] || { log "ERROR cannot list EphemeralRunners (curl ${rc})"; return 2; }
   [ "${code:-000}" = 200 ] || { log "ERROR cannot list EphemeralRunners (HTTP ${code:-000})"; return 2; }
   jq -e '.items | type == "array"' "$W/runners.json" >/dev/null 2>&1 || { log "ERROR unexpected EphemeralRunner list"; return 2; }
   org_runner_ids "$W/org-ids.json" || return 2
-  local orphans n
   orphans="$(find_orphans "$W/runners.json" "$W/org-ids.json" "$(date +%s)")" || { log "ERROR cannot evaluate"; return 2; }
   n="$(jq '.items | length' "$W/runners.json")"
   if [ -z "$orphans" ]; then log "ok: ${n} EphemeralRunners, $(jq length "$W/org-ids.json") runners in ${ORG}, no orphan"; return 0; fi
+  # The list is paged and changes while it is read: a candidate with an id is only an orphan when GitHub itself says 404 for that runner
   while IFS=$'\t' read -r name age id; do
-    log "ALERT orphan-runner name=${name} age_h=${age} runnerId=${id} (Running, not among the runners of ${ORG}; it keeps its node from being removed; kubectl -n ${RUNNERS_NS} delete ephemeralrunner ${name})"
+    case "$id" in
+      none|0) confirmed="${confirmed}${name}"$'\t'"${age}"$'\t'"${id}"$'\n' ;;
+      *) confirm_absent "$id"; rc=$?
+         case "$rc" in
+           0) confirmed="${confirmed}${name}"$'\t'"${age}"$'\t'"${id}"$'\n' ;;
+           1) log "ok: ${name} (runnerId ${id}) is registered after all (the list changed while it was read)" ;;
+           *) log "ERROR cannot confirm that runner ${id} (${name}) is gone"; return 2 ;;
+         esac ;;
+    esac
   done <<< "$orphans"
+  [ -n "$confirmed" ] || { log "ok: ${n} EphemeralRunners, no confirmed orphan"; return 0; }
+  while IFS=$'\t' read -r name age id; do
+    [ -n "$name" ] || continue
+    log "ALERT orphan-runner name=${name} age_h=${age} runnerId=${id} (Running, GitHub answers 404 for this runner in ${ORG}; it keeps its node from being removed; kubectl -n ${RUNNERS_NS} delete ephemeralrunner ${name})"
+  done <<< "$confirmed"
   return 1
 }
 

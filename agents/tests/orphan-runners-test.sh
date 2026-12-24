@@ -21,18 +21,20 @@ list() { jq -cs '{items: .}'; }
 { er tczd2 302400 Running 522977; er ttzqt 1200 Running 565414; er fast-1 5000 Running 565440
   er fast-2 20000 Succeeded 111; er fast-3 600 Pending ""; er fast-4 90000 Running 565448; } | list > "$w/runners.json"
 echo '[565414, 565440, 565448]' > "$w/ids.json"
-out="$(find_orphans "$w/runners.json" "$w/ids.json" "$now")"
-[ "$out" = "$(printf 'tczd2\t84\t522977')" ] && ok "only the Running runner older than 2 h that GitHub does not know is an orphan" || bad "orphans: $out"
+out="$(find_orphans "$w/runners.json" "$w/ids.json" "$now")"; rc=$?
+[ "$rc" = 0 ] && [ "$out" = "$(printf 'tczd2\t84\t522977')" ] && ok "only the Running runner older than 2 h that GitHub does not know is an orphan" || bad "orphans: $out"
 
 # no orphan: the same runner registered; young one that is not registered yet; phase other than Running
 echo '[522977, 565414, 565440, 565448]' > "$w/ids.json"
-[ -z "$(find_orphans "$w/runners.json" "$w/ids.json" "$now")" ] && ok "a registered runner is no orphan" || bad "registered runner reported"
+out="$(find_orphans "$w/runners.json" "$w/ids.json" "$now")"; rc=$?
+[ "$rc" = 0 ] && [ -z "$out" ] && ok "a registered runner is no orphan" || bad "registered runner reported"
 { er young 3000 Running 999; er pend 90000 Pending 999; } | list > "$w/runners2.json"
-[ -z "$(find_orphans "$w/runners2.json" "$w/ids.json" "$now")" ] && ok "a young or non-Running runner is no orphan" || bad "young/pending reported"
+out="$(find_orphans "$w/runners2.json" "$w/ids.json" "$now")"; rc=$?
+[ "$rc" = 0 ] && [ -z "$out" ] && ok "a young or non-Running runner is no orphan" || bad "young/pending reported"
 # Running for days without any runnerId is an orphan too
 { er noid 90000 Running ""; } | list > "$w/runners3.json"
-out="$(find_orphans "$w/runners3.json" "$w/ids.json" "$now")"
-[ "$out" = "$(printf 'noid\t25\tnone')" ] && ok "Running for days with no runnerId is an orphan" || bad "noid: $out"
+out="$(find_orphans "$w/runners3.json" "$w/ids.json" "$now")"; rc=$?
+[ "$rc" = 0 ] && [ "$out" = "$(printf 'noid\t25\tnone')" ] && ok "Running for days with no runnerId is an orphan" || bad "noid: $out"
 
 # org_runner_ids: stubbed GitHub (curl_bearer answers from files; the page number is in the URL)
 export GH_TOKEN_SCRIPT="$w/token.sh"; printf '#!/usr/bin/env bash\necho tok\n' > "$GH_TOKEN_SCRIPT"
@@ -58,6 +60,42 @@ done
 gh_mode=short; msg="$(MAX_PAGES=1 org_runner_ids "$w/o.json" 2>&1)" && bad "incomplete list accepted" || { grep -q 'incomplete: 1 of 5' <<<"$msg" && ok "an incomplete list is an error"; } || bad "short: $msg"
 printf '#!/usr/bin/env bash\nexit 1\n' > "$GH_TOKEN_SCRIPT"
 gh_mode=ok; msg="$(org_runner_ids "$w/o.json" 2>&1)" && bad "token failure accepted" || { grep -q 'cannot mint' <<<"$msg" && ok "a token failure is an error"; } || bad "token: $msg"
+
+# a total that changes between pages, and a transfer error behind HTTP 200, are errors
+printf '#!/usr/bin/env bash\necho tok\n' > "$GH_TOKEN_SCRIPT"
+gh_mode=shift
+curl_bearer() {
+  local url="${*: -1}" out="" i prev=""
+  for i in "$@"; do [ "$prev" = -o ] && out="$i"; prev="$i"; done
+  case "$gh_mode" in
+    shift) case "$url" in *page=1) jq -cn '{total_count: 101, runners: [range(100)|{id: .}]}' > "$out" ;; *) jq -cn '{total_count: 100, runners: []}' > "$out" ;; esac; printf 200 ;;
+    partial) jq -cn '{total_count: 0, runners: []}' > "$out"; printf 200; return 18 ;;
+  esac
+}
+gh_mode=shift; msg="$(org_runner_ids "$w/o.json" 2>&1)" && bad "a shrinking total was accepted" || { grep -q 'changed while it was read' <<<"$msg" && ok "a total that changes between pages is an error"; } || bad "shift: $msg"
+gh_mode=partial; msg="$(org_runner_ids "$w/o.json" 2>&1)" && bad "a partial transfer was accepted" || { grep -q 'transfer failed (curl 18' <<<"$msg" && ok "a transfer error behind HTTP 200 is an error"; } || bad "partial: $msg"
+printf '#!/usr/bin/env bash\necho tok\n' > "$GH_TOKEN_SCRIPT"
+
+# main(): Kubernetes and GitHub stubbed by URL. tczd2 is gone for good (404), "moved" is only missing from the paged list (200 on its own URL)
+sa="$w/sa"; mkdir -p "$sa"; echo kube-token > "$sa/token"; : > "$sa/ca.crt"
+{ er tczd2 302400 Running 522977; er moved 302400 Running 777; er noid 302400 Running ""; er ok1 1200 Running 565414; } | list > "$w/k8s.json"
+main_mode=ok
+curl_bearer() {
+  local url="${*: -1}" out="" i prev=""
+  for i in "$@"; do [ "$prev" = -o ] && out="$i"; prev="$i"; done
+  case "$url" in
+    */ephemeralrunners) cp "$w/k8s.json" "$out"; printf 200 ;;
+    */actions/runners/522977) printf 404 ;;
+    */actions/runners/777) if [ "$main_mode" = e500 ]; then printf 500; else printf 200; fi ;;
+    */actions/runners\?per_page=100\&page=1) jq -cn '{total_count: 1, runners: [{id: 565414}]}' > "$out"; printf 200 ;;
+  esac
+}
+out="$(main 2>&1)"; rc=$?
+[ "$rc" = 1 ] && grep -q 'ALERT orphan-runner name=tczd2 ' <<<"$out" && grep -q 'ALERT orphan-runner name=noid ' <<<"$out" \
+  && ! grep -q 'ALERT orphan-runner name=moved' <<<"$out" && grep -q 'moved (runnerId 777) is registered after all' <<<"$out" \
+  && ok "main alerts on tczd2 (404 confirmed) and not on a runner that is only missing from the paged list" || bad "main (rc $rc): $out"
+main_mode=e500; out="$(main 2>&1)"; rc=$?
+[ "$rc" = 2 ] && ! grep -q ALERT <<<"$out" && ok "an unclear answer for a candidate is ERROR (exit 2), no alert" || bad "main e500 (rc $rc): $out"
 
 # structure: the CronJob, ServiceAccount and ConfigMap are wired, and nothing in the script deletes
 grep -q 'cronjob-orphan-runners.yaml' "$repo_root/tekton/kustomization.yaml" && grep -q 'serviceaccount-orphan-runners.yaml' "$repo_root/tekton/kustomization.yaml" \
