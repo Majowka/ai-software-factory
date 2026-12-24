@@ -10,14 +10,15 @@ free_egress_fit() {
       | ([.spec.initContainers[]? | select(.restartPolicy != "Always") | .resources.requests.cpu | mcpu] | max // 0) as $init
       | ([$app, $init] | max) + $side + (.spec.overhead.cpu | mcpu);
     # a pod that waits for CPU has no node yet: its request counts against the one hostname its required node affinity names
-    def host: .spec.nodeName // (([.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[]?.matchExpressions[]?
+    def host($hostof): (if .spec.nodeName != null then ($hostof[.spec.nodeName] // .spec.nodeName) else null end) // (([.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[]?.matchExpressions[]?
         | select(.key == "kubernetes.io/hostname" and .operator == "In") | .values] | if length == 1 and (.[0] | length) == 1 then .[0][0] else null end));
-    ([$pods[0].items[]? | select(.status.phase | IN("Succeeded", "Failed") | not) | {n: host, c: podreq} | select(.n != null)]
+    ([$nodes[0].items[]? | {key: .metadata.name, value: (.metadata.labels["kubernetes.io/hostname"] // .metadata.name)}] | from_entries) as $hostof
+    | ([$pods[0].items[]? | select(.status.phase | IN("Succeeded", "Failed") | not) | {n: host($hostof), c: podreq} | select(.n != null)]
      | group_by(.n) | map({key: .[0].n, value: (map(.c) | add)}) | from_entries) as $used
     | [$nodes[0].items[]?
        | select((.spec.unschedulable // false | not)
                 and ([.status.conditions[]? | select(.type == "Ready")][0].status == "True"))
-       | {key: .metadata.labels["kubernetes.io/hostname"], value: ((.status.allocatable.cpu | mcpu) - ($used[.metadata.name] // 0))}]
+       | {key: .metadata.labels["kubernetes.io/hostname"], value: ((.status.allocatable.cpu | mcpu) - ($used[.metadata.labels["kubernetes.io/hostname"]] // 0))}]
     | from_entries'
 }
 

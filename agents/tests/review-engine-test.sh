@@ -264,7 +264,7 @@ cat > "$w/pods2.json" <<'JSON'
  {"spec":{"nodeName":"n-one","containers":[{"resources":{"requests":{"cpu":"100m"}}}],"initContainers":[{"resources":{"requests":{"cpu":"3"}}}]},"status":{"phase":"Running"}},
  {"spec":{"nodeName":"n-big","containers":[{"resources":{"requests":{"cpu":"500m"}}}],"initContainers":[{"restartPolicy":"Always","resources":{"requests":{"cpu":"400m"}}}]},"status":{"phase":"Running"}},
  {"spec":{"overhead":{"cpu":"250m"},"nodeName":"n-big","containers":[{"resources":{"requests":{"cpu":"1"}}}]},"status":{"phase":"Running"}},
- {"spec":{"affinity":{"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"In","values":["n-big"]}]}]}}},"containers":[{"resources":{"requests":{"cpu":"1100m"}}}]},"status":{"phase":"Pending"}}]}
+ {"spec":{"affinity":{"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"In","values":["big"]}]}]}}},"containers":[{"resources":{"requests":{"cpu":"1100m"}}}]},"status":{"phase":"Pending"}}]}
 JSON
 [ "$(free_egress_fit "$w/nodes.json" "$w/pods2.json" | jq -c .)" = '{"one":1000,"big":670}' ] || fail "free_egress_fit should count the largest init container, the pod overhead and a Pending pod pinned to one hostname, got $(free_egress_fit "$w/nodes.json" "$w/pods2.json")"
 ok "free egress fit: init container, restartable init, overhead and Pending pinned pods count"
