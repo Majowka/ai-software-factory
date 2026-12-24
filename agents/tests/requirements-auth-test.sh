@@ -112,7 +112,7 @@ create() { # actor
 # ------------------------------------------------------------------ authorize-author
 authorize() { # author issue [started-by]
   : > "$w/gh.log"; rm -f "$w/actor.result"
-  ( export REPO_FULL_NAME=o/r AUTHOR="$1" BOT_LOGIN='klaudiuszai[bot]' ISSUE="$2" ALLOWED_BOTS='renovate[bot]' GUARD_BOT='github-actions[bot]' GUARD_TITLE='fix: develop CI red twice: ' STARTED_BY="${3:-person}"
+  ( export REPO_FULL_NAME=o/r AUTHOR="$1" BOT_LOGIN='klaudiuszai[bot]' ISSUE="$2" ALLOWED_BOTS='renovate[bot]' GUARD_BOT='github-actions[bot]' GUARD_TITLE='fix: develop CI red twice: ' GUARD_REPO="${GUARD_REPO_T:-o/r}" STARTED_BY="${3:-person}"
     bash -c "source '$w/bin-gh'; $(cat "$w/authorize.run.sh")" > "$w/auth.log" 2>&1 ); echo "$? $(cat "$w/actor.result" 2>/dev/null)"
 }
 jq -n '{user: {login: "klaudiuszai[bot]"}, body: "<!-- requirements:2:one -->\n<!-- ai-factory:actor {\"actor\":\"kamcio2603\",\"from\":\"o/r#2\"} -->\n\nB"}' > "$w/gh/issue-77.json"
@@ -134,6 +134,7 @@ g 'github-actions[bot]' 'fix: develop CI red twice: smoke / x' bug true 103
 g 'github-actions[bot]' 'fix: develop CI red twice: smoke / x' question false 104
 g outsider 'fix: develop CI red twice: smoke / x' bug false 105
 [ "$(authorize 'github-actions[bot]' 101)" = "0 github-actions[bot]" ] && ok "authorize: the red-twice guard issue of github-actions[bot] is allowed" || bad "authorize 101: $(cat "$w/auth.log")"
+[ "$(GUARD_REPO_T=o/other authorize 'github-actions[bot]' 101 | cut -d' ' -f1)" != 0 ] && ok "authorize: the guard issue of another repository stays rejected" || bad "authorize 101 other repo"
 [ "$(authorize 'github-actions[bot]' 102 | cut -d' ' -f1)" != 0 ] && ok "authorize: another issue of github-actions[bot] stays rejected" || bad "authorize 102"
 [ "$(authorize 'github-actions[bot]' 103 | cut -d' ' -f1)" != 0 ] && ok "authorize: a pull request of github-actions[bot] stays rejected" || bad "authorize 103"
 [ "$(authorize 'github-actions[bot]' 104 | cut -d' ' -f1)" != 0 ] && ok "authorize: the guard title without the bug label stays rejected" || bad "authorize 104"

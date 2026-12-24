@@ -28,6 +28,10 @@ spec:
       type: string
       default: github-actions[bot]
       description: The login that opens the develop red-twice issues; allowed only for an issue that matches guard-title (empty = off).
+    - name: guard-repo
+      type: string
+      default: Majowka/mesh-manager
+      description: The only repository whose red-twice guard issues are allowed (exact match).
     - name: guard-title
       type: string
       default: "fix: develop CI red twice: "
@@ -90,6 +94,8 @@ spec:
           value: $(params.guard-bot)
         - name: GUARD_TITLE
           value: $(params.guard-title)
+        - name: GUARD_REPO
+          value: $(params.guard-repo)
         - name: STARTED_BY
           value: $(params.started-by)
       script: |
@@ -134,7 +140,7 @@ spec:
         fi
         # The develop red-twice guard issue (the factory must pick it up): the guard bot, only for an issue of that shape.
         # Any other issue, comment or pull request of this bot stays rejected.
-        if [ -n "${GUARD_BOT:-}" ] && [ "$AUTHOR" = "$GUARD_BOT" ] && [[ "$ISSUE" =~ ^[0-9]+$ ]]; then
+        if [ -n "${GUARD_BOT:-}" ] && [ "$AUTHOR" = "$GUARD_BOT" ] && [ "$REPO_FULL_NAME" = "${GUARD_REPO:-}" ] && [[ "$ISSUE" =~ ^[0-9]+$ ]]; then
           if [ -z "$GH_TOKEN" ]; then GH_TOKEN="$(bash /config/gh-app-token.sh)"; export GH_TOKEN; fi
           if gh api "repos/${REPO_FULL_NAME}/issues/${ISSUE}" 2>/dev/null | jq -e --arg x "$GUARD_BOT" --arg t "$GUARD_TITLE" \
                '.user.login == $x and (has("pull_request") | not) and (.title | startswith($t)) and ([.labels[].name] | index("bug") != null)' >/dev/null; then
