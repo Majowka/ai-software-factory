@@ -289,13 +289,13 @@ JSON
 printf '{"one":100,"big":100}' > "$w/fit.json"
 route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000)"
 [ "$(jq -r '.ip' <<<"$route")" = 198.51.100.1 ] || fail "when no group fits the choice should fall back to the load weighting instead of stalling"
-printf '{"one":2000,"big":2000}' > "$w/fit.json"
+printf '{"one":1850,"big":1850}' > "$w/fit.json"
 route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{"198.51.100.1":1}' 2000000000)"
 [ "$(jq -r '.ip' <<<"$route")" = 198.51.100.2 ] || fail "a start already assigned to a group in this round should take one run pod of its free CPU, got $route"
 cat > "$w/routes.json" <<'JSON'
 {"groups":[{"ip":"198.51.100.1","priority":0,"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"In","values":["a","b"]}]},{"ip":"198.51.100.3","priority":8,"matchExpressions":[{"key":"pool","operator":"In","values":["p"]}]}]}
 JSON
-printf '{"a":1500,"b":1500}' > "$w/fit.json"
+printf '{"a":1850,"b":1850}' > "$w/fit.json"
 route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{"198.51.100.1":1}' 2000000000)"
 [ "$(jq -r '.ip' <<<"$route")" = 198.51.100.1 ] || fail "two hosts with room for one run pod each leave a free slot after one start in this round, got $route"
 route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{"198.51.100.1":2}' 2000000000)"

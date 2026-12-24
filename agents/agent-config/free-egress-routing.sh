@@ -26,6 +26,7 @@ free_egress_fit() {
 # A group of one node (a hostname pin to a single 4-CPU worker) fills up with a few runs and its pod then waits for CPU (24.12: 4.5 min on sysclay-1,
 # a hostname pin cannot be served by Karpenter), so the load is divided by the group's node count: `nodes` of the route, else the hostname values of its
 # matchExpressions, else 8 (a pool).
+# FREE_EGRESS_RESERVE_MCPU (default 350) is subtracted from every node for the pods of namespaces the dispatcher does not read (monitoring, kube-system, ...).
 # A group none of whose nodes has 1200 millicpu free (FREE_EGRESS_NEED_MCPU; a run pod requests 1.1 CPU) is skipped while another group fits; the free CPU
 # (the run pods that fit on its nodes, minus the starts already assigned to the group in this round) comes from free_egress_fit (node allocatable minus pod requests, read-only access to nodes and pods) and an unknown capacity counts as fitting.
 # Equal weighted load (idle groups): the group with more nodes first, not the lowest address: a one-node group shares its few CPU with CI runners and a
@@ -39,7 +40,7 @@ free_egress_select() {
   [ -n "$fit" ] || fit='{}'
   jq -cn --slurpfile config "${FREE_EGRESS_ROUTES_FILE:-/egress/routes.json}" --slurpfile leases "$leases" \
     --slurpfile notes "$notes" --slurpfile runs "$runs" --argjson added "$added" --argjson now "$now" \
-    --argjson fit "$fit" --argjson need "${FREE_EGRESS_NEED_MCPU:-1200}" '
+    --argjson fit "$fit" --argjson need "${FREE_EGRESS_NEED_MCPU:-1200}" --argjson reserve "${FREE_EGRESS_RESERVE_MCPU:-350}" '
     ($config[0].groups // []) as $groups
     | [ $groups[] as $g
         | ($g.ip | gsub("\\."; "-")) as $suffix
@@ -52,7 +53,7 @@ free_egress_select() {
         | ($g.nodes // ([$g.matchExpressions[]? | select(.key == "kubernetes.io/hostname" and .operator == "In") | (.values | length)] | add) // 8) as $nodes
         | {ip: $g.ip, matchExpressions: $g.matchExpressions, until: $until, nodes: ($nodes | if . < 1 then 1 else . end),
            fits: (($fit | length) == 0 or ([$g.matchExpressions[]? | select(.key == "kubernetes.io/hostname" and .operator == "In") | .values[]] as $h
-              | ($h | length) == 0 or ([$h[] | (($fit[.] // 0) / $need | floor | if . < 0 then 0 else . end)] | add) > ($added[$g.ip] // 0))),
+              | ($h | length) == 0 or ([$h[] | ((($fit[.] // 0) - $reserve) / $need | floor | if . < 0 then 0 else . end)] | add) > ($added[$g.ip] // 0))),
            blocked: ($until > $now), load: ($active + ($added[$g.ip] // 0)), priority: ($g.priority // 0)} ]
     | if length == 0 then error("no configured OpenCode Free egress groups") else
         . as $all

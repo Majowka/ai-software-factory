@@ -683,10 +683,18 @@ spec:
                   if [ -r /egress/routes.json ]; then
                     if [ -z "$fit_loaded" ]; then
                       # Free CPU per node (allocatable minus pod requests) for the choice: a group whose nodes cannot take a run pod is skipped.
-                      # Read-only (ClusterRole run-dispatcher-capacity), 10 s each; not readable or not parsable: no file, every group counts as fitting.
+                      # Read-only (nodes: ClusterRole run-dispatcher-capacity, pods: Role per namespace; list only), 10 s each; not readable or not parsable: no file, every group counts as fitting.
                       fit_loaded=1
                       fn_code="$(api GET "/api/v1/nodes" /tmp/nodes.json --max-time 10)"
-                      fp_code="$(api GET "/api/v1/pods?fieldSelector=status.phase%21%3DSucceeded%2Cstatus.phase%21%3DFailed" /tmp/pods.json --max-time 10)"
+                      # pods of the namespaces that carry run load (Role per namespace, list only): this one and the runners namespace
+                      fp_code=200; : > /tmp/pods.parts
+                      for _ns in ${FREE_EGRESS_POD_NAMESPACES:-"$NAMESPACE arc-runners"}; do
+                        _c="$(api GET "/api/v1/namespaces/${_ns}/pods?fieldSelector=status.phase%21%3DSucceeded%2Cstatus.phase%21%3DFailed" /tmp/pods.$_ns.json --max-time 10)"
+                        if [ "$_c" = 200 ]; then cat "/tmp/pods.$_ns.json" >> /tmp/pods.parts; else fp_code="${_ns}:${_c}"; fi
+                        rm -f "/tmp/pods.$_ns.json"
+                      done
+                      [ "$fp_code" != 200 ] || jq -s '{items: (map(.items) | add)}' /tmp/pods.parts > /tmp/pods.json 2>/dev/null || fp_code=000
+                      rm -f /tmp/pods.parts
                       if [ "$fn_code" = 200 ] && [ "$fp_code" = 200 ] && free_egress_fit /tmp/nodes.json /tmp/pods.json > /tmp/egress-fit.tmp 2>/dev/null \
                          && [ -s /tmp/egress-fit.tmp ]; then
                         mv /tmp/egress-fit.tmp /tmp/egress-fit.json
