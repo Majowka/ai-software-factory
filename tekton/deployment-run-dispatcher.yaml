@@ -671,7 +671,7 @@ spec:
                     echo "$(date -u +%FT%TZ) observe: would drop ${run}, ${rkey} had ${rcount} reviews in the last $((${REVIEW_WINDOW_SECONDS:-86400} / 3600)) h"
                   fi
                 fi
-                egress_ip=""; egress_expressions="[]"
+                egress_ip=""; egress_expressions="[]"; egress_note=""
                 # Free is also the DEFAULT engine of S/M code-writing steps of FREE_DEFAULT_REPOS (agent-run.sh decides it inside the pod, after the
                 # plan): such a run carries no free-egress annotation, so without this its pod landed on any node, also on a used-up IP (2026-12-20).
                 # The runs that can write code (issue-agent, issue-comment-agent, pr-comment-agent; never a review) of those repositories are pinned too.
@@ -700,7 +700,7 @@ spec:
                       egress_ip="$(jq -r '.ip' <<<"$route")"
                       egress_expressions="$(jq -c '.matchExpressions' <<<"$route")"
                       # Why this group: load, node count and block of every group at the moment of the choice (no other trace of it exists)
-                      echo "$(date -u +%FT%TZ) ${run}: Free egress choice ${egress_ip} of $(jq -r '[.table[]? | "\(.ip) load=\(.load) prio=\(.priority) nodes=\(.nodes) fits=\(.fits) blocked=\(.blocked) until=\(.until)"] | join("; ")' <<<"$route")"
+                      egress_note="$(date -u +%FT%TZ) ${run}: Free egress choice ${egress_ip} of $(jq -r '[.table[]? | "\(.ip) load=\(.load) prio=\(.priority) nodes=\(.nodes) fits=\(.fits) blocked=\(.blocked) until=\(.until)"] | join("; ")' <<<"$route")"
                     else
                       echo "$(date -u +%FT%TZ) ${run} starts without a Free egress route; Free will fall back to Haiku" >&2
                     fi
@@ -788,6 +788,8 @@ spec:
                 fi
                 if [ "$code" = 200 ]; then
                   if [ -n "$egress_ip" ]; then
+                    # only a start that really took the route: not a retry, not a start that fell back to unpinned
+                    [ -z "${egress_note:-}" ] || echo "$egress_note"
                     egress_added="$(jq -c --arg ip "$egress_ip" '.[$ip] = ((.[$ip] // 0) + 1)' <<<"$egress_added")"
                     echo "$(date -u +%FT%TZ) started ${run}$([ "$task" = - ] || echo " (task ${task})") via OpenCode Free egress ${egress_ip}"
                   else
