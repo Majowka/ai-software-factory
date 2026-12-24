@@ -240,7 +240,22 @@ run_gate() {
       done ) &
     watcher=$!
   fi
+  # A gate that hangs (mm#9709: the backend gate never ended and the whole build was cut at 30 min, so no gate had a result) is stopped
+  # after its own limit and recorded as FAIL with the end of its log: red, never green. VERIFY_GATE_TIMEOUT_<NAME> (seconds) overrides, 0 = off
+  local glimit_var="VERIFY_GATE_TIMEOUT_${name^^}" glimit gwatch=""
+  glimit_var="${glimit_var//[^A-Z0-9_]/_}"
+  glimit="${!glimit_var:-$([ "$name" = backend ] && echo 1200 || echo 0)}"
+  rm -f "${GATE_LOGS}/${name}.timedout"
+  if [[ "$glimit" =~ ^[0-9]+$ ]] && [ "$glimit" -gt 0 ]; then
+    ( sleep "$glimit"; if kill -0 "$gpid" 2>/dev/null; then : > "${GATE_LOGS}/${name}.timedout"; kill_tree "$gpid"; sleep 10; kill -KILL "$gpid" 2>/dev/null; fi ) &
+    gwatch=$!
+  fi
   wait "$gpid" || rc=$?
+  [ -n "$gwatch" ] && { kill "$gwatch" 2>/dev/null; wait "$gwatch" 2>/dev/null; }
+  if [ -f "${GATE_LOGS}/${name}.timedout" ]; then
+    echo "error: gate ${name} did not finish within ${glimit}s and was stopped (a hung test or process); last log lines follow" >> "${GATE_LOGS}/${name}.log"
+    rc=1
+  fi
   [ -n "$watcher" ] && { kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null; }
   kill "$sampler" 2>/dev/null; wait "$sampler" 2>/dev/null
   if [ -f "${GATE_LOGS}/${name}.stopped" ]; then

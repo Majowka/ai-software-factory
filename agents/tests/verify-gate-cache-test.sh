@@ -68,4 +68,23 @@ check "fail fast: the running backend gate is stopped within seconds" "[ $dt -lt
 check "fail fast: recorded as skipped with the reason" "grep -q '^skip|stopped: guards failed first' <<<\"\$out\""
 sleep 1; check "fail fast: the gate's child processes are gone" "[ ! -e $w/slow-child ]"
 check "fail fast: no pass key written" "[ ! -e $w/home/gates/backend.passed-key ]"
+# A hung gate (mm#9709): stopped after its own limit, recorded FAIL (red, not green, not skipped), children gone, no pass key
+cat > "$w/driver-to.sh" <<DRIVER
+set -uo pipefail
+HOME="$w/home"; GATE_LOGS="\$HOME/gates"; mkdir -p "\$GATE_LOGS"
+BASH_SOURCE=("$w/script-under-test.sh")
+base_ref=HEAD
+source "$w/funcs.sh"
+source "$w/failfast.sh"
+gate_mem() { echo n/a; }
+rm -f "\$FAIL_FAST_FILE"
+g_backend() { echo started; bash -c 'sleep 30; echo done > "$w/hung-child"'; }
+run_gate backend g_backend py >/dev/null
+printf '%s|%s\n' "\${G_STATUS[*]}" "\${G_NOTE[*]}"
+DRIVER
+t0=$SECONDS; out="$(VERIFY_GATE_CACHE=0 VERIFY_GATE_TIMEOUT_BACKEND=2 bash "$w/driver-to.sh" 2>"$w/err")"; dt=$((SECONDS - t0))
+check "hung gate: stopped at its limit, not after 30 s" "[ $dt -lt 20 ]"
+check "hung gate: recorded FAIL with the reason" "grep -q '^FAIL|.*did not finish within 2s' <<<\"\$out\""
+sleep 1; check "hung gate: child processes are gone" "[ ! -e $w/hung-child ]"
+check "hung gate: no pass key written" "[ ! -e $w/home/gates/backend.passed-key ]"
 [ "$fails" -eq 0 ] && echo "all ok" || { echo "$fails failed"; exit 1; }
