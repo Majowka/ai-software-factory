@@ -19,7 +19,7 @@ free_egress_fit() {
 # a hostname pin cannot be served by Karpenter), so the load is divided by the group's node count: `nodes` of the route, else the hostname values of its
 # matchExpressions, else 8 (a pool).
 # A group none of whose nodes has 1200 millicpu free (FREE_EGRESS_NEED_MCPU; a run pod requests 1.1 CPU) is skipped while another group fits; the free CPU
-# comes from free_egress_fit (node allocatable minus pod requests, read-only access to nodes and pods) and an unknown capacity counts as fitting.
+# (minus one run pod for every start already assigned to the group in this round) comes from free_egress_fit (node allocatable minus pod requests, read-only access to nodes and pods) and an unknown capacity counts as fitting.
 # Equal weighted load (idle groups): the group with more nodes first, not the lowest address: a one-node group shares its few CPU with CI runners and a
 # pod pinned to it can wait minutes for CPU (a hostname pin cannot trigger a new node).
 # Args: llm-block Lease list JSON, run-note Lease list JSON, PipelineRun JSONL, routes assigned this dispatch round.
@@ -44,7 +44,7 @@ free_egress_select() {
         | ($g.nodes // ([$g.matchExpressions[]? | select(.key == "kubernetes.io/hostname" and .operator == "In") | (.values | length)] | add) // 8) as $nodes
         | {ip: $g.ip, matchExpressions: $g.matchExpressions, until: $until, nodes: ($nodes | if . < 1 then 1 else . end),
            fits: (($fit | length) == 0 or ([$g.matchExpressions[]? | select(.key == "kubernetes.io/hostname" and .operator == "In") | .values[]] as $h
-              | ($h | length) == 0 or any($h[]; ($fit[.] // -1) >= $need))),
+              | ($h | length) == 0 or any($h[]; ($fit[.] // -1) >= $need * (1 + ($added[$g.ip] // 0))))),
            blocked: ($until > $now), load: ($active + ($added[$g.ip] // 0)), priority: ($g.priority // 0)} ]
     | if length == 0 then error("no configured OpenCode Free egress groups") else
         . as $all

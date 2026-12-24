@@ -280,6 +280,9 @@ JSON
 printf '{"one":100,"big":100}' > "$w/fit.json"
 route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000)"
 [ "$(jq -r '.ip' <<<"$route")" = 198.51.100.1 ] || fail "when no group fits the choice should fall back to the load weighting instead of stalling"
+printf '{"one":2000,"big":2000}' > "$w/fit.json"
+route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{"198.51.100.1":1}' 2000000000)"
+[ "$(jq -r '.ip' <<<"$route")" = 198.51.100.2 ] || fail "a start already assigned to a group in this round should take one run pod of its free CPU, got $route"
 unset FREE_EGRESS_FIT_FILE
 ok "free egress choice skips groups without free CPU, keeps pools, and never stalls"
 unset FREE_EGRESS_ROUTES_FILE
