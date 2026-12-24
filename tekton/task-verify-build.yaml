@@ -699,11 +699,15 @@ spec:
           # gate that was running when the container was OOM-killed (the log file is only printed after the build)
           exec 3>&1
           build_rc=0
+          # A table of an earlier attempt must not describe this one (a build ended before the summary left the old one behind)
+          rm -f "$OUT/ci-gates.md"
           oom_before="$(oom_kills)"
+          build_limit="$(cap_s "$(build_secs)")"
+          VERIFY_BUILD_DEADLINE=$(( $(date +%s) + build_limit )); export VERIFY_BUILD_DEADLINE
           if [ -n "$fc_script" ]; then
-            env -u OPENCODE_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_IDENTITY_TOKEN_FILE -u ANTHROPIC_ORGANIZATION_ID -u ANTHROPIC_SERVICE_ACCOUNT_ID -u ANTHROPIC_FEDERATION_RULE_ID -u ANTHROPIC_WORKSPACE_ID -u AGY_AUTH -- "${fc_env[@]}" timeout "$(cap_s "$(build_secs)")" bash /dev/fd/4 4<<<"$fc_script" > "$LOG" 2>&1 || build_rc=$?
+            env -u OPENCODE_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_IDENTITY_TOKEN_FILE -u ANTHROPIC_ORGANIZATION_ID -u ANTHROPIC_SERVICE_ACCOUNT_ID -u ANTHROPIC_FEDERATION_RULE_ID -u ANTHROPIC_WORKSPACE_ID -u AGY_AUTH -- "${fc_env[@]}" timeout "$build_limit" bash /dev/fd/4 4<<<"$fc_script" > "$LOG" 2>&1 || build_rc=$?
           else
-            env -u OPENCODE_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_IDENTITY_TOKEN_FILE -u ANTHROPIC_ORGANIZATION_ID -u ANTHROPIC_SERVICE_ACCOUNT_ID -u ANTHROPIC_FEDERATION_RULE_ID -u ANTHROPIC_WORKSPACE_ID -u AGY_AUTH -- "${fc_env[@]}" timeout "$(cap_s "$(build_secs)")" bash -c "$cmd" > "$LOG" 2>&1 || build_rc=$?
+            env -u OPENCODE_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_IDENTITY_TOKEN_FILE -u ANTHROPIC_ORGANIZATION_ID -u ANTHROPIC_SERVICE_ACCOUNT_ID -u ANTHROPIC_FEDERATION_RULE_ID -u ANTHROPIC_WORKSPACE_ID -u AGY_AUTH -- "${fc_env[@]}" timeout "$build_limit" bash -c "$cmd" > "$LOG" 2>&1 || build_rc=$?
           fi
           proc_sweep "after the build"
           vt b "$build_start"
@@ -876,6 +880,19 @@ spec:
           fi
           grep -E '^=== ' "$LOG" || true
           echo "=== Build failed after $((SECONDS - build_start))s ==="
+          # How the build ended, in the log: exit code and cause. A build with no red gate in ci-gates.md was cut short from outside
+          # (timeout 124, a signal), which is no red gate of the change (mm#9709: "gate unknown failed" with no gate result)
+          build_end_cause=""
+          if [ ! -s "$OUT/ci-gates.md" ] || ! grep -q '| :x:' "$OUT/ci-gates.md"; then
+            running_gate="$(awk '/^=== gate [^ ]+: start/ { n = $3; sub(/:$/, "", n); r[n] = 1 } /^=== gate [^ ]+: (pass|warn|FAIL|skipped|infra|stopped)/ { n = $3; sub(/:$/, "", n); delete r[n] } END { for (n in r) print n }' "$LOG" 2>/dev/null | grep -E '^[a-z0-9][a-z0-9._-]{0,39}$' | sort | paste -sd, - | sed 's/,/, /g' || true)"
+            case "$build_rc" in
+              124) build_end_cause="timed out after $((SECONDS - build_start))s (limit ${build_limit}s)" ;;
+              129|1[3-9][0-9]|2[0-4][0-9]|25[0-5]) build_end_cause="killed by signal $((build_rc - 128))" ;;
+              *) build_end_cause="exited with ${build_rc} without a gate result" ;;
+            esac
+            build_end_cause="${build_end_cause}${running_gate:+, running: ${running_gate}}"
+            echo "=== Build ended without a red gate: exit ${build_rc}, ${build_end_cause} ==="
+          fi
           tail -n 100 "$LOG"
           # OOM: one fix attempt with the OOM hint forced; when the build is OOM-killed again (or no attempt is left):
           # the marker out/oom and no pull request
@@ -1004,7 +1021,13 @@ spec:
         cp "$OUT/verify-note.md" "$OUT/verify-failed"
         red_gates="$(awk -F'|' '/\| :x:/ { g = $2; gsub(/^ +| +$/, "", g); print g }' "$OUT/ci-gates.md" 2>/dev/null | paste -sd, - | sed 's/,/, /g' || true)"
         red_line="$(grep -m1 -E '^(--- FAIL|FAIL[[:space:]]|panic:|.*[Ee]rror:|.*timed out)' "$LOG" 2>/dev/null | cut -c1-160 || true)"
-        vreason "Build red after ${attempt} fix attempt(s): gate ${red_gates:-unknown} failed${red_line:+, first error: ${red_line}} (last lines of the build log under Verification below)"
+        if [ -z "$red_gates" ] && { [ "${build_rc:-0}" -eq 124 ] || [ "${build_rc:-0}" -gt 128 ]; }; then
+          vreason "Build red after ${attempt} fix attempt(s): the build did not finish, no gate failed, the build ${build_end_cause}${red_line:+, first error: ${red_line}} (last lines of the build log under Verification below)"
+        elif [ -z "$red_gates" ]; then
+          vreason "Build red after ${attempt} fix attempt(s): exit ${build_rc:-?} and no failed gate in the CI gates table${red_line:+, first error: ${red_line}} (last lines of the build log under Verification below)"
+        else
+          vreason "Build red after ${attempt} fix attempt(s): gate ${red_gates} failed${red_line:+, first error: ${red_line}} (last lines of the build log under Verification below)"
+        fi
         # A red build is never only a comment: the task waits for a person (record-run -> label ai:needs-human) and the pull request
         # description says so on top (pr-body.sh), where a session that approves looks first (mm#8210, #8211, #8215)
         [ -s "$OUT/needs-human" ] || echo "build czerwony po poprawkach" > "$OUT/needs-human"
