@@ -158,9 +158,12 @@ grep -q 'is closed or no longer at the reviewed commit' "$(dirname "$0")/../reco
 p="$(RUN_RESUME_PIPELINES="$(sed -n 's/^RUN_RESUME_PIPELINES="\(.*\)"$/\1/p' "$(dirname "$0")/../agent-config/routing.env")" resume_plan pod-start 0 pr-review-agent)"
 [ "$(jq -c '[.class, .wait_s]' <<<"$p")" = '["pod-start",30]' ] || fail "pr-review-agent is resumed after a pod start: $p"
 for f in pipeline-pr-review-agent.yaml components/stateless-review/pipeline.yaml; do
-  grep -q 'refs/pull/<n>/head can lag a push by seconds' "$(dirname "$0")/../../tekton/$f" || fail "prepare of $f must fetch again when the head commit is not readable yet (mm#9685)"
+  pf="$(dirname "$0")/../../tekton/$f"
+  # the retry itself: a loop of 3 that fetches the pull ref and the commit with the stall limit, never through net_retry
+  grep -q 'for try in 1 2 3; do' "$pf" || fail "prepare of $f: the re-fetch loop is missing (mm#9685)"
+  [ "$(grep -c 'GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 git -C /workspace/repo fetch -q origin' "$pf")" -ge 2 ] || fail "prepare of $f: the two re-fetches need the stall limit"
+  ! grep -q 'net_retry git -C /workspace/repo fetch -q origin "+refs/pull/\${PR_NUMBER}/head:refs/remotes/pull/\${PR_NUMBER}" 2>/dev/null' "$pf" || fail "the re-fetch in prepare of $f must not use net_retry (out/net-error would mark a run that succeeds)"
 done
-grep -q 'net_retry git -C /workspace/repo fetch -q origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/pull/${PR_NUMBER}" || true' "$(dirname "$0")/../../tekton/pipeline-pr-review-agent.yaml" && fail "the re-fetch in prepare must not use net_retry (out/net-error would mark a run that succeeds)"
 ok "resume_plan: waits, limit, pipelines"
 p="$(resume_plan quota 2 issue-agent 1200 0)"
 [ "$(jq -c '[.attempt, .max, .exhausted]' <<<"$p")" = '[3,12,null]' ] || fail "quota after two failures of other classes: $p"

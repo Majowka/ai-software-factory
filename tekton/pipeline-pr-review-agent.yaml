@@ -280,8 +280,8 @@ spec:
                   echo "The commit ${HEAD} is not readable yet (try ${try} of 3); fetching again" >&2
                   sleep $((try * 10))
                   # plain fetch (not net_retry): a failed try must not leave out/net-error for a run that then succeeds
-                  git -C /workspace/repo fetch -q origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/pull/${PR_NUMBER}" 2>/dev/null || true
-                  git -C /workspace/repo fetch -q origin "$HEAD" 2>/dev/null || true
+                  GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 git -C /workspace/repo fetch -q origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/pull/${PR_NUMBER}" 2>/dev/null || true
+                  GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 git -C /workspace/repo fetch -q origin "$HEAD" 2>/dev/null || true
                   git -C /workspace/repo checkout -q --detach "$HEAD" 2>/dev/null && break
                 done
               fi
