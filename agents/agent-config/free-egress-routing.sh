@@ -3,8 +3,8 @@
 # A group of one node (a hostname pin to a single 4-CPU worker) fills up with a few runs and its pod then waits for CPU (24.12: 4.5 min on sysclay-1,
 # a hostname pin cannot be served by Karpenter), so the load is divided by the group's node count: `nodes` of the route, else the hostname values of its
 # matchExpressions, else 8 (a pool).
-# Equal weighted load (idle groups): the group with more nodes first, not the lowest address: a one-node Sysclay group shares its 4 CPU with CI runners and a
-# pod pinned to it waited 16 min for CPU (24.12; 12 of 16 pinned pods had gone to 185.242.34.85, 2 of them waited 642 s and 969 s).
+# Equal weighted load (idle groups): the group with more nodes first, not the lowest address: a one-node group shares its few CPU with CI runners and a
+# pod pinned to it can wait minutes for CPU (a hostname pin cannot trigger a new node).
 # Args: llm-block Lease list JSON, run-note Lease list JSON, PipelineRun JSONL, routes assigned this dispatch round.
 free_egress_select() {
   local leases="$1" notes="$2" runs="$3" added="$4" now="${5:-$(date +%s)}"
