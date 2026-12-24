@@ -236,6 +236,9 @@ route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}
 printf '{"pending":false,"done":false,"egress_ip":"198.51.100.1"}\n' > "$w/runs.jsonl"
 route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000)"
 [ "$(jq -r '.ip' <<<"$route")" = 198.51.100.2 ] || fail "an idle four-node group should win over a one-node group with a run"
+printf '' > "$w/runs.jsonl"
+route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000)"
+[ "$(jq -r '.ip' <<<"$route")" = 198.51.100.2 ] || fail "with every group idle the group with more nodes should win, not the lowest address"
 ok "free route selection weighs the load by the group's node count"
 unset FREE_EGRESS_ROUTES_FILE
 
