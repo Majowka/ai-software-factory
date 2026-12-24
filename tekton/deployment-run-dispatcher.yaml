@@ -453,20 +453,8 @@ spec:
                 echo "could not read recent egress quota reports (HTTP ${notes_code:-none}); per-IP route selection may use Lease state only" >&2
                 printf '{"items":[]}\n' > /tmp/egress-notes.json
               fi
-              # Free CPU of every node (allocatable minus pod requests) for the Free egress choice: a group whose nodes cannot take a run pod is skipped.
-              # Read-only (ClusterRole run-dispatcher-capacity); not readable or not parsable: no file, every group counts as fitting.
-              rm -f /tmp/egress-fit.json
-              if [ -r /egress/routes.json ]; then
-                fn_code="$(api GET "/api/v1/nodes" /tmp/nodes.json)"
-                fp_code="$(api GET "/api/v1/pods?fieldSelector=status.phase%21%3DSucceeded%2Cstatus.phase%21%3DFailed" /tmp/pods.json)"
-                if [ "$fn_code" = 200 ] && [ "$fp_code" = 200 ] && free_egress_fit /tmp/nodes.json /tmp/pods.json > /tmp/egress-fit.tmp 2>/dev/null \
-                   && [ -s /tmp/egress-fit.tmp ]; then
-                  mv /tmp/egress-fit.tmp /tmp/egress-fit.json
-                else
-                  echo "could not read node capacity (nodes HTTP ${fn_code:-none}, pods HTTP ${fp_code:-none}); Free egress choice ignores free CPU" >&2
-                fi
-                rm -f /tmp/nodes.json /tmp/pods.json /tmp/egress-fit.tmp
-              fi
+              # Free CPU of every node is read at the first Free route of the round (not here: a slow node or pod list must not delay the other starts)
+              rm -f /tmp/egress-fit.json; fit_loaded=""
               if [ "$llm_code" = 200 ] && jq -e '.items | type == "array"' /tmp/llmblock.json >/dev/null 2>&1; then
                 llm_known=1
                 blocked=" $(jq -r --argjson now "$(date +%s)" '[.items[] | select((.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0) > $now)
@@ -693,6 +681,20 @@ spec:
                 [ "$free_only" != 1 ] || route_free=true
                 if [ "$route_free" = true ]; then
                   if [ -r /egress/routes.json ]; then
+                    if [ -z "$fit_loaded" ]; then
+                      # Free CPU per node (allocatable minus pod requests) for the choice: a group whose nodes cannot take a run pod is skipped.
+                      # Read-only (ClusterRole run-dispatcher-capacity), 10 s each; not readable or not parsable: no file, every group counts as fitting.
+                      fit_loaded=1
+                      fn_code="$(api GET "/api/v1/nodes" /tmp/nodes.json --max-time 10)"
+                      fp_code="$(api GET "/api/v1/pods?fieldSelector=status.phase%21%3DSucceeded%2Cstatus.phase%21%3DFailed" /tmp/pods.json --max-time 10)"
+                      if [ "$fn_code" = 200 ] && [ "$fp_code" = 200 ] && free_egress_fit /tmp/nodes.json /tmp/pods.json > /tmp/egress-fit.tmp 2>/dev/null \
+                         && [ -s /tmp/egress-fit.tmp ]; then
+                        mv /tmp/egress-fit.tmp /tmp/egress-fit.json
+                      else
+                        echo "could not read node capacity (nodes HTTP ${fn_code:-none}, pods HTTP ${fp_code:-none}); Free egress choice ignores free CPU" >&2
+                      fi
+                      rm -f /tmp/nodes.json /tmp/pods.json /tmp/egress-fit.tmp
+                    fi
                     route="$(free_egress_select /tmp/llmblock.json /tmp/egress-notes.json /tmp/runs.jsonl "$egress_added" 2>/dev/null)" || route=""
                     if [ -n "$route" ]; then
                       egress_ip="$(jq -r '.ip' <<<"$route")"
