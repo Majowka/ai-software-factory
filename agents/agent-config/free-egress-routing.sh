@@ -4,10 +4,11 @@
 free_egress_fit() {
   jq -cn --slurpfile nodes "$1" --slurpfile pods "$2" '
     def mcpu: if . == null then 0 elif type == "number" then . * 1000 elif endswith("m") then (.[:-1] | tonumber) else (tonumber * 1000) end;
-    # what the scheduler reserves for a pod: the larger of the app containers and the biggest init container, plus the pod overhead
+    # what the scheduler reserves for a pod: the larger of the app containers and the biggest init container, plus the restartable (sidecar) init containers and the pod overhead (a slight over-count while init containers run)
     def podreq: ([.spec.containers[]?.resources.requests.cpu | mcpu] | add // 0) as $app
-      | ([.spec.initContainers[]?.resources.requests.cpu | mcpu] | max // 0) as $init
-      | ([$app, $init] | max) + (.spec.overhead.cpu | mcpu);
+      | ([.spec.initContainers[]? | select(.restartPolicy == "Always") | .resources.requests.cpu | mcpu] | add // 0) as $side
+      | ([.spec.initContainers[]? | select(.restartPolicy != "Always") | .resources.requests.cpu | mcpu] | max // 0) as $init
+      | ([$app, $init] | max) + $side + (.spec.overhead.cpu | mcpu);
     # a pod that waits for CPU has no node yet: its request counts against the one hostname its required node affinity names
     def host: .spec.nodeName // (([.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[]?.matchExpressions[]?
         | select(.key == "kubernetes.io/hostname" and .operator == "In") | .values] | if length == 1 and (.[0] | length) == 1 then .[0][0] else null end));
