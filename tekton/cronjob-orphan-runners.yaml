@@ -1,0 +1,75 @@
+# Every 30 minutes: alerts on orphaned ARC runners (EphemeralRunner Running for 2 h or more whose runner is no longer
+# registered in the GitHub organisation); one of them kept a Karpenter node alive for 3.5 days (2026-12-24). Script and rules:
+# agents/orphan-runners/orphan-runners.sh (ConfigMap orphan-runners). Alerts only: the Job fails with a log line `ALERT
+# orphan-runner` (exit 1) or `ERROR` (exit 2, a GitHub/Kubernetes error never counts as "runner gone"); nothing is deleted.
+# The read access to EphemeralRunners in arc-runners (Role/RoleBinding, get+list only) is granted in gitops (apps/arc-runner-set-org).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: orphan-runners
+  namespace: ai-factory
+spec:
+  schedule: "*/30 * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 300
+      template:
+        spec:
+          serviceAccountName: orphan-runners
+          restartPolicy: Never
+          volumes:
+            - name: script
+              configMap:
+                name: orphan-runners
+            - name: config
+              projected:
+                sources:
+                  - configMap:
+                      name: agent-config
+                  - configMap:
+                      name: agent-config-ops
+          containers:
+            - name: orphan-runners
+              image: ghcr.io/majowka/factory-agent:latest
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 64Mi
+              env:
+                - name: ORG
+                  value: Majowka
+                - name: RUNNERS_NS
+                  value: arc-runners
+                # Orphan: Running at least this long (a GitHub job lasts 6 h at most by default; the runner is registered within a minute)
+                - name: MIN_AGE_HOURS
+                  value: "2"
+                - name: HOME
+                  value: /tmp
+                - name: GITHUB_APP_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: github-app
+                      key: app-id
+                - name: GITHUB_APP_INSTALLATION_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: github-app
+                      key: installation-id
+                - name: GITHUB_APP_PRIVATE_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: github-app
+                      key: private-key.pem
+              command: [bash, /script/orphan-runners.sh]
+              volumeMounts:
+                - name: script
+                  mountPath: /script
+                  readOnly: true
+                - name: config
+                  mountPath: /config
+                  readOnly: true

@@ -25,6 +25,7 @@ resources:
   - rolebinding-run-resume.yaml
   - cronjob-run-pruner.yaml
   - cronjob-webhook-replay.yaml
+  - cronjob-orphan-runners.yaml
   - cronjob-ci-sweep.yaml
   - role-ci-sweep.yaml
   - rolebinding-ci-sweep.yaml
@@ -50,6 +51,7 @@ resources:
   - role-webhook-replay.yaml
   - rolebinding-webhook-replay.yaml
   - serviceaccount-webhook-replay.yaml
+  - serviceaccount-orphan-runners.yaml
   - cronjob-factory-canary.yaml
   - role-factory-canary.yaml
   - rolebinding-factory-canary.yaml
