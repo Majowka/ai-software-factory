@@ -241,6 +241,47 @@ route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}
 [ "$(jq -r '.ip' <<<"$route")" = 198.51.100.2 ] || fail "with every group idle the group with more nodes should win, not the lowest address"
 [ "$(jq -r '[.table[] | select(.ip == "198.51.100.1")] | .[0] | "\(.nodes) \(.load) \(.blocked)"' <<<"$route")" = "1 0 false" ] || fail "the route should carry a table with the node count, load and block of every group (for the dispatcher log)"
 ok "free route selection weighs the load by the group's node count"
+# --- Free egress: a group whose nodes cannot take a run pod (free CPU from nodes and pods) is skipped, unless none fits or the capacity is unknown ---
+cat > "$w/nodes.json" <<'JSON'
+{"items":[
+ {"metadata":{"name":"n-one","labels":{"kubernetes.io/hostname":"one"}},"spec":{},"status":{"allocatable":{"cpu":"4"},"conditions":[{"type":"Ready","status":"True"}]}},
+ {"metadata":{"name":"n-big","labels":{"kubernetes.io/hostname":"big"}},"spec":{},"status":{"allocatable":{"cpu":"3920m"},"conditions":[{"type":"Ready","status":"True"}]}},
+ {"metadata":{"name":"n-off","labels":{"kubernetes.io/hostname":"off"}},"spec":{"unschedulable":true},"status":{"allocatable":{"cpu":"8"},"conditions":[{"type":"Ready","status":"True"}]}}]}
+JSON
+cat > "$w/pods.json" <<'JSON'
+{"items":[
+ {"spec":{"nodeName":"n-one","containers":[{"resources":{"requests":{"cpu":"2500m"}}},{"resources":{"requests":{"cpu":"500m"}}}]},"status":{"phase":"Running"}},
+ {"spec":{"nodeName":"n-one","containers":[{"resources":{}}]},"status":{"phase":"Running"}},
+ {"spec":{"nodeName":"n-one","containers":[{"resources":{"requests":{"cpu":"1"}}}]},"status":{"phase":"Succeeded"}},
+ {"spec":{"nodeName":"n-big","containers":[{"resources":{"requests":{"cpu":"1"}}}]},"status":{"phase":"Running"}},
+ {"spec":{"containers":[{"resources":{"requests":{"cpu":"1"}}}]},"status":{"phase":"Pending"}}]}
+JSON
+fit="$(free_egress_fit "$w/nodes.json" "$w/pods.json")"
+[ "$(jq -c . <<<"$fit")" = '{"one":1000,"big":2920}' ] || fail "free_egress_fit should give the free millicpu of every Ready schedulable node, got $fit"
+ok "free egress fit: allocatable minus the requests of unfinished pods, unschedulable nodes left out"
+cat > "$w/routes.json" <<'JSON'
+{"groups":[{"ip":"198.51.100.1","priority":0,"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"In","values":["one"]}]},{"ip":"198.51.100.2","priority":1,"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"In","values":["big","off"]}]},{"ip":"198.51.100.3","priority":8,"matchExpressions":[{"key":"pool","operator":"In","values":["p"]}]}]}
+JSON
+printf '' > "$w/runs.jsonl"
+export FREE_EGRESS_FIT_FILE="$w/fit.json"
+printf '%s' "$fit" > "$w/fit.json"
+route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000)"
+[ "$(jq -r '.ip' <<<"$route")" = 198.51.100.2 ] || fail "an idle one-node group with 1000 millicpu free should be skipped for the group that fits, got $route"
+[ "$(jq -r '[.table[] | select(.fits | not) | .ip] | join(",")' <<<"$route")" = 198.51.100.1 ] || fail "the table should mark the group that does not fit"
+printf '{"one":1000,"big":900}' > "$w/fit.json"
+route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000)"
+[ "$(jq -r '.ip' <<<"$route")" = 198.51.100.3 ] || fail "a pool group (no hostname pin) always fits and should be chosen when the pinned groups do not, got $route"
+printf '{}' > "$w/fit.json"
+route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000)"
+[ "$(jq -r '.ip' <<<"$route")" = 198.51.100.1 ] || fail "an unknown capacity should leave the choice to the load weighting"
+cat > "$w/routes.json" <<'JSON'
+{"groups":[{"ip":"198.51.100.1","priority":0,"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"In","values":["one"]}]},{"ip":"198.51.100.2","priority":1,"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"In","values":["big"]}]}]}
+JSON
+printf '{"one":100,"big":100}' > "$w/fit.json"
+route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000)"
+[ "$(jq -r '.ip' <<<"$route")" = 198.51.100.1 ] || fail "when no group fits the choice should fall back to the load weighting instead of stalling"
+unset FREE_EGRESS_FIT_FILE
+ok "free egress choice skips groups without free CPU, keeps pools, and never stalls"
 unset FREE_EGRESS_ROUTES_FILE
 
 # --- isolation: AGENT_ISOLATED=1 keeps project configuration out of the engines ---

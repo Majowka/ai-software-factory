@@ -1,15 +1,37 @@
 #!/usr/bin/env bash
+# free_egress_fit NODES_JSON PODS_JSON: {"<hostname>": <free millicpu>} for every Ready, schedulable node: allocatable CPU minus the CPU requests
+# of its pods that are not finished (what a new pod can still request). Used to skip a group whose nodes cannot take a run pod.
+free_egress_fit() {
+  jq -cn --slurpfile nodes "$1" --slurpfile pods "$2" '
+    def mcpu: if . == null then 0 elif type == "number" then . * 1000 elif endswith("m") then (.[:-1] | tonumber) else (tonumber * 1000) end;
+    ([$pods[0].items[]? | select(.spec.nodeName != null and (.status.phase | IN("Succeeded", "Failed") | not))
+      | {n: .spec.nodeName, c: ([.spec.containers[]?.resources.requests.cpu | mcpu] | add // 0)}]
+     | group_by(.n) | map({key: .[0].n, value: (map(.c) | add)}) | from_entries) as $used
+    | [$nodes[0].items[]?
+       | select((.spec.unschedulable // false | not)
+                and ([.status.conditions[]? | select(.type == "Ready")][0].status == "True"))
+       | {key: .metadata.labels["kubernetes.io/hostname"], value: ((.status.allocatable.cpu | mcpu) - ($used[.metadata.name] // 0))}]
+    | from_entries'
+}
+
 # Pick a measured OpenCode Free egress route that is not quota-blocked, preferring the least-loaded IP.
 # A group of one node (a hostname pin to a single 4-CPU worker) fills up with a few runs and its pod then waits for CPU (24.12: 4.5 min on sysclay-1,
 # a hostname pin cannot be served by Karpenter), so the load is divided by the group's node count: `nodes` of the route, else the hostname values of its
 # matchExpressions, else 8 (a pool).
+# A group none of whose nodes has 1200 millicpu free (FREE_EGRESS_NEED_MCPU; a run pod requests 1.1 CPU) is skipped while another group fits; the free CPU
+# comes from free_egress_fit (node allocatable minus pod requests, read-only access to nodes and pods) and an unknown capacity counts as fitting.
 # Equal weighted load (idle groups): the group with more nodes first, not the lowest address: a one-node group shares its few CPU with CI runners and a
 # pod pinned to it can wait minutes for CPU (a hostname pin cannot trigger a new node).
 # Args: llm-block Lease list JSON, run-note Lease list JSON, PipelineRun JSONL, routes assigned this dispatch round.
 free_egress_select() {
   local leases="$1" notes="$2" runs="$3" added="$4" now="${5:-$(date +%s)}"
+  # Free CPU per hostname (free_egress_fit), read from FREE_EGRESS_FIT_FILE when it exists; without it every group counts as fitting
+  local fit='{}'
+  [ ! -s "${FREE_EGRESS_FIT_FILE:-/tmp/egress-fit.json}" ] || fit="$(jq -c . "${FREE_EGRESS_FIT_FILE:-/tmp/egress-fit.json}" 2>/dev/null)" || fit='{}'
+  [ -n "$fit" ] || fit='{}'
   jq -cn --slurpfile config "${FREE_EGRESS_ROUTES_FILE:-/egress/routes.json}" --slurpfile leases "$leases" \
-    --slurpfile notes "$notes" --slurpfile runs "$runs" --argjson added "$added" --argjson now "$now" '
+    --slurpfile notes "$notes" --slurpfile runs "$runs" --argjson added "$added" --argjson now "$now" \
+    --argjson fit "$fit" --argjson need "${FREE_EGRESS_NEED_MCPU:-1200}" '
     ($config[0].groups // []) as $groups
     | [ $groups[] as $g
         | ($g.ip | gsub("\\."; "-")) as $suffix
@@ -21,14 +43,18 @@ free_egress_select() {
         | ([$runs[] | select((.pending | not) and (.done | not) and .egress_ip == $g.ip)] | length) as $active
         | ($g.nodes // ([$g.matchExpressions[]? | select(.key == "kubernetes.io/hostname" and .operator == "In") | (.values | length)] | add) // 8) as $nodes
         | {ip: $g.ip, matchExpressions: $g.matchExpressions, until: $until, nodes: ($nodes | if . < 1 then 1 else . end),
+           fits: (($fit | length) == 0 or ([$g.matchExpressions[]? | select(.key == "kubernetes.io/hostname" and .operator == "In") | .values[]] as $h
+              | ($h | length) == 0 or any($h[]; ($fit[.] // -1) >= $need))),
            blocked: ($until > $now), load: ($active + ($added[$g.ip] // 0)), priority: ($g.priority // 0)} ]
     | if length == 0 then error("no configured OpenCode Free egress groups") else
         . as $all
         | [ .[] | select(.blocked | not) ]
         | if length == 0 then error("all OpenCode Free egress groups are quota-blocked") else
-            sort_by([((.load + .priority) / .nodes), .load, (0 - .nodes), .until, .ip]) | .[0]
+            # A group without a node that has the CPU for a run pod is skipped; when none has it (or the capacity is unknown) the choice is as before
+            (if any(.[]; .fits) then [ .[] | select(.fits) ] else . end)
+            | sort_by([((.load + .priority) / .nodes), .load, (0 - .nodes), .until, .ip]) | .[0]
             | {ip, matchExpressions,
-               table: [$all[] | {ip, load, nodes, priority, blocked, until}]}
+               table: [$all[] | {ip, load, nodes, priority, fits, blocked, until}]}
           end
       end'
 }

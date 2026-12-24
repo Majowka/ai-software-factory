@@ -453,6 +453,20 @@ spec:
                 echo "could not read recent egress quota reports (HTTP ${notes_code:-none}); per-IP route selection may use Lease state only" >&2
                 printf '{"items":[]}\n' > /tmp/egress-notes.json
               fi
+              # Free CPU of every node (allocatable minus pod requests) for the Free egress choice: a group whose nodes cannot take a run pod is skipped.
+              # Read-only (ClusterRole run-dispatcher-capacity); not readable or not parsable: no file, every group counts as fitting.
+              rm -f /tmp/egress-fit.json
+              if [ -r /egress/routes.json ]; then
+                fn_code="$(api GET "/api/v1/nodes" /tmp/nodes.json)"
+                fp_code="$(api GET "/api/v1/pods?fieldSelector=status.phase%21%3DSucceeded%2Cstatus.phase%21%3DFailed" /tmp/pods.json)"
+                if [ "$fn_code" = 200 ] && [ "$fp_code" = 200 ] && free_egress_fit /tmp/nodes.json /tmp/pods.json > /tmp/egress-fit.tmp 2>/dev/null \
+                   && [ -s /tmp/egress-fit.tmp ]; then
+                  mv /tmp/egress-fit.tmp /tmp/egress-fit.json
+                else
+                  echo "could not read node capacity (nodes HTTP ${fn_code:-none}, pods HTTP ${fp_code:-none}); Free egress choice ignores free CPU" >&2
+                fi
+                rm -f /tmp/nodes.json /tmp/pods.json /tmp/egress-fit.tmp
+              fi
               if [ "$llm_code" = 200 ] && jq -e '.items | type == "array"' /tmp/llmblock.json >/dev/null 2>&1; then
                 llm_known=1
                 blocked=" $(jq -r --argjson now "$(date +%s)" '[.items[] | select((.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0) > $now)
@@ -684,7 +698,7 @@ spec:
                       egress_ip="$(jq -r '.ip' <<<"$route")"
                       egress_expressions="$(jq -c '.matchExpressions' <<<"$route")"
                       # Why this group: load, node count and block of every group at the moment of the choice (no other trace of it exists)
-                      echo "$(date -u +%FT%TZ) ${run}: Free egress choice ${egress_ip} of $(jq -r '[.table[]? | "\(.ip) load=\(.load) prio=\(.priority) nodes=\(.nodes) blocked=\(.blocked) until=\(.until)"] | join("; ")' <<<"$route")"
+                      echo "$(date -u +%FT%TZ) ${run}: Free egress choice ${egress_ip} of $(jq -r '[.table[]? | "\(.ip) load=\(.load) prio=\(.priority) nodes=\(.nodes) fits=\(.fits) blocked=\(.blocked) until=\(.until)"] | join("; ")' <<<"$route")"
                     else
                       echo "$(date -u +%FT%TZ) ${run} starts without a Free egress route; Free will fall back to Haiku" >&2
                     fi

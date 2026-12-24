@@ -3,6 +3,8 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - clusterrolebinding-issue-agent-listener.yaml
+  - clusterrole-run-dispatcher-capacity.yaml
+  - clusterrolebinding-run-dispatcher-capacity.yaml
   - cronjob-requirements-scan.yaml
   - cronjob-standing-flaky.yaml
   - role-standing-detector.yaml
