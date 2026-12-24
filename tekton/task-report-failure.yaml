@@ -114,7 +114,13 @@ spec:
             -o "$2" -w '%{http_code}' "https://kubernetes.default.svc$1" 2>/dev/null)" = 200 ]
         }
         echo '{"items":[]}' > /tmp/taskruns.json; echo '{}' > /tmp/pods.json
-        if k8s "/apis/tekton.dev/v1/namespaces/${PIPELINERUN_NAMESPACE}/taskruns?labelSelector=tekton.dev%2FpipelineRun%3D${PIPELINERUN}" /tmp/tr.json; then
+        # The API may be restarting (rolling k3s upgrade): the TaskRun list is asked again, 4 tries, 5 s apart
+        tr_ok=false
+        for _try in 1 2 3 4; do
+          if k8s "/apis/tekton.dev/v1/namespaces/${PIPELINERUN_NAMESPACE}/taskruns?labelSelector=tekton.dev%2FpipelineRun%3D${PIPELINERUN}" /tmp/tr.json; then tr_ok=true; break; fi
+          [ "$_try" -lt 4 ] && sleep 5
+        done
+        if [ "$tr_ok" = true ]; then
           mv /tmp/tr.json /tmp/taskruns.json
           for pod in $(jq -r '.items[] | select(any(.status.conditions[]?; .type == "Succeeded" and .status == "False")) | .status.podName // empty' /tmp/taskruns.json); do
             # A pod that is gone (404) or being deleted although its step ended in error was taken away from outside (kubectl delete,
@@ -123,8 +129,8 @@ spec:
             for _try in 1 2 3 4; do
               pcode="$(curl_bearer "$(cat "$sa/token" 2>/dev/null)" -sS --max-time 20 --cacert "$sa/ca.crt" \
                 -o /tmp/pod.json -w '%{http_code}' "https://kubernetes.default.svc/api/v1/namespaces/${PIPELINERUN_NAMESPACE}/pods/${pod}" 2>/dev/null)"
-              case "$pcode" in 200|404) break ;; esac
-              sleep 5
+              case "$pcode" in 200|404|401|403) break ;; esac   # 401/403 (Role run-resume) is permanent
+              [ "$_try" -lt 4 ] && sleep 5
             done
             case "$pcode" in
               200) jq --arg p "$pod" --slurpfile pod /tmp/pod.json '.[$p] = {reason: ($pod[0].status.reason // ""),
