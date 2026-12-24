@@ -224,6 +224,19 @@ ok "free route selection skips quota-blocked IPs"
 jq -cn --arg until "$blocked_until" '{items:[{metadata:{name:"llm-block-opencode-free",annotations:{"ai-factory/until":$until}}}]}' > "$w/leases.json"
 if free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000 >/dev/null 2>&1; then fail "Free route selection must refuse when all IPs are blocked"; fi
 ok "free route selection waits for an available IP"
+cat > "$w/routes.json" <<'JSON'
+{"groups":[{"ip":"198.51.100.1","priority":0,"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"In","values":["one"]}]},{"ip":"198.51.100.2","priority":0,"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"In","values":["a","b","c","d"]}]}]}
+JSON
+printf '{"items":[]}\n' > "$w/leases.json"
+# a one-node group (24.12: a pod pinned to one 4-CPU worker waited 4.5 min for CPU) takes a run only when a four-node group is loaded below its own node count
+for n in 0 1 2; do printf '{"pending":false,"done":false,"egress_ip":"198.51.100.2"}\n'; done > "$w/runs.jsonl"
+printf '{"pending":false,"done":false,"egress_ip":"198.51.100.1"}\n' >> "$w/runs.jsonl"
+route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000)"
+[ "$(jq -r '.ip' <<<"$route")" = 198.51.100.2 ] || fail "a one-node group with a run should lose to a four-node group with three"
+printf '{"pending":false,"done":false,"egress_ip":"198.51.100.1"}\n' > "$w/runs.jsonl"
+route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000)"
+[ "$(jq -r '.ip' <<<"$route")" = 198.51.100.2 ] || fail "an idle four-node group should win over a one-node group with a run"
+ok "free route selection weighs the load by the group's node count"
 unset FREE_EGRESS_ROUTES_FILE
 
 # --- isolation: AGENT_ISOLATED=1 keeps project configuration out of the engines ---
