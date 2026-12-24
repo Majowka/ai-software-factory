@@ -28,7 +28,7 @@ free_egress_select() {
         | if length == 0 then error("all OpenCode Free egress groups are quota-blocked") else
             sort_by([((.load + .priority) / .nodes), .load, (0 - .nodes), .until, .ip]) | .[0]
             | {ip, matchExpressions,
-               table: [$all[] | {ip, load, nodes, blocked, until}]}
+               table: [$all[] | {ip, load, nodes, priority, blocked, until}]}
           end
       end'
 }
