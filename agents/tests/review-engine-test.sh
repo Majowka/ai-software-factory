@@ -239,6 +239,7 @@ route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}
 printf '' > "$w/runs.jsonl"
 route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000)"
 [ "$(jq -r '.ip' <<<"$route")" = 198.51.100.2 ] || fail "with every group idle the group with more nodes should win, not the lowest address"
+[ "$(jq -r '[.table[] | select(.ip == "198.51.100.1")] | .[0] | "\(.nodes) \(.load) \(.blocked)"' <<<"$route")" = "1 0 false" ] || fail "the route should carry a table with the node count, load and block of every group (for the dispatcher log)"
 ok "free route selection weighs the load by the group's node count"
 unset FREE_EGRESS_ROUTES_FILE
 

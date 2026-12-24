@@ -23,9 +23,12 @@ free_egress_select() {
         | {ip: $g.ip, matchExpressions: $g.matchExpressions, until: $until, nodes: ($nodes | if . < 1 then 1 else . end),
            blocked: ($until > $now), load: ($active + ($added[$g.ip] // 0)), priority: ($g.priority // 0)} ]
     | if length == 0 then error("no configured OpenCode Free egress groups") else
-        [ .[] | select(.blocked | not) ]
+        . as $all
+        | [ .[] | select(.blocked | not) ]
         | if length == 0 then error("all OpenCode Free egress groups are quota-blocked") else
-            sort_by([((.load + .priority) / .nodes), .load, (0 - .nodes), .until, .ip]) | .[0] | {ip, matchExpressions}
+            sort_by([((.load + .priority) / .nodes), .load, (0 - .nodes), .until, .ip]) | .[0]
+            | {ip, matchExpressions,
+               table: [$all[] | {ip, load, nodes, blocked, until}]}
           end
       end'
 }

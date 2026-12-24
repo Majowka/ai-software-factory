@@ -683,6 +683,8 @@ spec:
                     if [ -n "$route" ]; then
                       egress_ip="$(jq -r '.ip' <<<"$route")"
                       egress_expressions="$(jq -c '.matchExpressions' <<<"$route")"
+                      # Why this group: load, node count and block of every group at the moment of the choice (no other trace of it exists)
+                      echo "$(date -u +%FT%TZ) ${run}: Free egress choice ${egress_ip} of $(jq -r '[.table[]? | "\(.ip) load=\(.load) nodes=\(.nodes) blocked=\(.blocked) until=\(.until)"] | join("; ")' <<<"$route")"
                     else
                       echo "$(date -u +%FT%TZ) ${run} starts without a Free egress route; Free will fall back to Haiku" >&2
                     fi
