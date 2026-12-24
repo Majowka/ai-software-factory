@@ -206,8 +206,21 @@ gate_key() {
       | xargs -0 -r sha256sum 2>/dev/null
   } | sha256sum | cut -d' ' -f1
 }
+declare -gA GATE_HUNG_ONCE=()
+# gate_stacks <pid>: SIGABRT to the python processes below pid (pytest's faulthandler prints the stacks to its stderr, which is the
+# gate log), py-spy dump where the image has it
+gate_stacks() {
+  local c p
+  for c in $(cat /proc/"$1"/task/*/children 2>/dev/null || ps -o pid= --ppid "$1" 2>/dev/null); do gate_stacks "$c"; done
+  case "$(tr '\0' ' ' < /proc/"$1"/cmdline 2>/dev/null)" in
+    *python*)
+      if command -v py-spy >/dev/null 2>&1; then echo "--- py-spy dump $1"; timeout 20 py-spy dump --pid "$1" 2>&1 | head -n 80; fi
+      kill -ABRT "$1" 2>/dev/null ;;
+  esac
+}
 run_gate() {
   local name="$1" fn="$2" rc=0 start=$SECONDS key="" kf="${GATE_LOGS}/${1}.passed-key"
+  local orig_args=("${@:3}")
   shift 2
   if [ "${VERIFY_GATE_CACHE:-1}" != 0 ] && [ "$#" -gt 0 ]; then
     key="$(gate_key "$name" "$@")"
@@ -240,20 +253,52 @@ run_gate() {
       done ) &
     watcher=$!
   fi
-  # A gate that hangs (mm#9709: the backend gate never ended and the whole build was cut at 30 min, so no gate had a result) is stopped
-  # after its own limit and recorded as FAIL with the end of its log: red, never green. VERIFY_GATE_TIMEOUT_<NAME> (seconds) overrides, 0 = off
-  local glimit_var="VERIFY_GATE_TIMEOUT_${name^^}" glimit gwatch=""
-  glimit_var="${glimit_var//[^A-Z0-9_]/_}"
-  glimit="${!glimit_var:-$([ "$name" = backend ] && echo 1200 || echo 0)}"
+  # A gate that hangs (mm#9709: the backend gate never ended, the whole build was cut at 30 min and no gate had a result) is stopped
+  # when its log stops growing for VERIFY_GATE_STALL_<NAME> seconds, or after VERIFY_GATE_TIMEOUT_<NAME> seconds in all (backend:
+  # 420 / 840, two tries fit the 1800 s build limit; a green backend takes 280-500 s and prints per test; 0 = off). Python processes get SIGABRT first (pytest's
+  # faulthandler prints the stacks into the log), then the tree is killed. The gate then runs ONCE more on the same tree (no agent: the
+  # code is not at fault when a gate hangs); a second hang is FAIL, red.
+  local gvar="${name^^}"; gvar="${gvar//[^A-Z0-9_]/_}"
+  local gstall_var="VERIFY_GATE_STALL_${gvar}" glimit_var="VERIFY_GATE_TIMEOUT_${gvar}" gstall glimit gwatch="" gwhy=""
+  gstall="${!gstall_var:-$([ "$name" = backend ] && echo 420 || echo 0)}"
+  glimit="${!glimit_var:-$([ "$name" = backend ] && echo 840 || echo 0)}"
+  [[ "$gstall" =~ ^[0-9]+$ ]] || gstall=0; [[ "$glimit" =~ ^[0-9]+$ ]] || glimit=0
   rm -f "${GATE_LOGS}/${name}.timedout"
-  if [[ "$glimit" =~ ^[0-9]+$ ]] && [ "$glimit" -gt 0 ]; then
-    ( sleep "$glimit"; if kill -0 "$gpid" 2>/dev/null; then : > "${GATE_LOGS}/${name}.timedout"; kill_tree "$gpid"; sleep 10; kill -KILL "$gpid" 2>/dev/null; fi ) &
+  if { [[ "$gstall" =~ ^[0-9]+$ ]] && [ "$gstall" -gt 0 ]; } || { [[ "$glimit" =~ ^[0-9]+$ ]] && [ "$glimit" -gt 0 ]; }; then
+    ( t=0; last="$(stat -c %s "${GATE_LOGS}/${name}.log" 2>/dev/null || echo 0)"; idle=0
+      while kill -0 "$gpid" 2>/dev/null; do
+        sleep 5; t=$((t + 5)); cur="$(stat -c %s "${GATE_LOGS}/${name}.log" 2>/dev/null || echo 0)"
+        if [ "$cur" != "$last" ]; then last="$cur"; idle=0; else idle=$((idle + 5)); fi
+        why=""
+        [ "$gstall" -gt 0 ] && [ "$idle" -ge "$gstall" ] && why="no output for ${gstall}s"
+        [ -z "$why" ] && [ "$glimit" -gt 0 ] && [ "$t" -ge "$glimit" ] && why="still running after ${glimit}s"
+        if [ -n "$why" ]; then
+          echo "$why" > "${GATE_LOGS}/${name}.timedout"
+          echo "=== gate ${name} hung (${why}): stacks of its processes follow, then it is stopped ===" >> "${GATE_LOGS}/${name}.log"
+          gate_stacks "$gpid" >> "${GATE_LOGS}/${name}.log" 2>&1
+          sleep 3; kill_tree "$gpid"; sleep 5; kill -KILL "$gpid" 2>/dev/null
+          break
+        fi
+      done ) &
     gwatch=$!
   fi
   wait "$gpid" || rc=$?
   [ -n "$gwatch" ] && { kill "$gwatch" 2>/dev/null; wait "$gwatch" 2>/dev/null; }
   if [ -f "${GATE_LOGS}/${name}.timedout" ]; then
-    echo "error: gate ${name} did not finish within ${glimit}s and was stopped (a hung test or process); last log lines follow" >> "${GATE_LOGS}/${name}.log"
+    gwhy="$(cat "${GATE_LOGS}/${name}.timedout")"; rm -f "${GATE_LOGS}/${name}.timedout"
+    [ -n "$watcher" ] && { kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null; }
+    kill "$sampler" 2>/dev/null; wait "$sampler" 2>/dev/null
+    if [ -z "${GATE_HUNG_ONCE[$name]:-}" ] && [ "${VERIFY_GATE_HANG_REPEAT:-1}" != 0 ]; then
+      GATE_HUNG_ONCE[$name]=1
+      cp "${GATE_LOGS}/${name}.log" "${GATE_LOGS}/${name}.hung.log" 2>/dev/null || true
+      echo "=== gate ${name} hung (${gwhy}) after $((SECONDS - start))s: running it once more on the same tree ==="
+      { echo "=== gate ${name} hung (${gwhy}): repeating once ===" >&3; } 2>/dev/null || true
+      run_gate "$name" "$fn" "${orig_args[@]}"
+      local li=$((${#G_NOTE[@]} - 1))
+      G_NOTE[$li]="repeated after a hang (${gwhy}; stacks in ${name}.hung.log): ${G_NOTE[$li]}"
+      return 0
+    fi
+    echo "error: gate ${name} hung twice (${gwhy}) and was stopped (a hung test or process; the stacks are in the log above)" >> "${GATE_LOGS}/${name}.log"
     rc=1
   fi
   [ -n "$watcher" ] && { kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null; }
