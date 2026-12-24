@@ -119,8 +119,13 @@ spec:
           for pod in $(jq -r '.items[] | select(any(.status.conditions[]?; .type == "Succeeded" and .status == "False")) | .status.podName // empty' /tmp/taskruns.json); do
             # A pod that is gone (404) or being deleted although its step ended in error was taken away from outside (kubectl delete,
             # drain, node removal): class evicted, like an eviction (asf: a deleted pod ended as "exit 255", no resume, 2026-12-08)
-            pcode="$(curl_bearer "$(cat "$sa/token" 2>/dev/null)" -sS --max-time 20 --cacert "$sa/ca.crt" \
-              -o /tmp/pod.json -w '%{http_code}' "https://kubernetes.default.svc/api/v1/namespaces/${PIPELINERUN_NAMESPACE}/pods/${pod}" 2>/dev/null)"
+            # The API may be restarting (rolling k3s upgrade 24.12): a reply that is neither 200 nor 404 is asked again, 4 times
+            for _try in 1 2 3 4; do
+              pcode="$(curl_bearer "$(cat "$sa/token" 2>/dev/null)" -sS --max-time 20 --cacert "$sa/ca.crt" \
+                -o /tmp/pod.json -w '%{http_code}' "https://kubernetes.default.svc/api/v1/namespaces/${PIPELINERUN_NAMESPACE}/pods/${pod}" 2>/dev/null)"
+              case "$pcode" in 200|404) break ;; esac
+              sleep 5
+            done
             case "$pcode" in
               200) jq --arg p "$pod" --slurpfile pod /tmp/pod.json '.[$p] = {reason: ($pod[0].status.reason // ""),
                      deleted: ($pod[0].metadata.deletionTimestamp != null),
