@@ -1,0 +1,14 @@
+# Read-only view of node capacity for run-dispatcher: the Free egress choice skips a node group whose nodes cannot take a run pod
+# (a pod pinned to one hostname waits for CPU for minutes and no new node is added for it). `nodes` is cluster-scoped, so only this part is
+# a ClusterRole, and only `list`; the pods are read per namespace (Role run-dispatcher here, a Role for the runners namespace in gitops).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: run-dispatcher-capacity
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - nodes
+    verbs:
+      - list

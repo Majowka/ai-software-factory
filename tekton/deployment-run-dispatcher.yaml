@@ -453,6 +453,8 @@ spec:
                 echo "could not read recent egress quota reports (HTTP ${notes_code:-none}); per-IP route selection may use Lease state only" >&2
                 printf '{"items":[]}\n' > /tmp/egress-notes.json
               fi
+              # Free CPU of every node is read at the first Free route of the round (not here: a slow node or pod list must not delay the other starts)
+              rm -f /tmp/egress-fit.json; fit_loaded=""
               if [ "$llm_code" = 200 ] && jq -e '.items | type == "array"' /tmp/llmblock.json >/dev/null 2>&1; then
                 llm_known=1
                 blocked=" $(jq -r --argjson now "$(date +%s)" '[.items[] | select((.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0) > $now)
@@ -669,7 +671,7 @@ spec:
                     echo "$(date -u +%FT%TZ) observe: would drop ${run}, ${rkey} had ${rcount} reviews in the last $((${REVIEW_WINDOW_SECONDS:-86400} / 3600)) h"
                   fi
                 fi
-                egress_ip=""; egress_expressions="[]"
+                egress_ip=""; egress_expressions="[]"; egress_note=""
                 # Free is also the DEFAULT engine of S/M code-writing steps of FREE_DEFAULT_REPOS (agent-run.sh decides it inside the pod, after the
                 # plan): such a run carries no free-egress annotation, so without this its pod landed on any node, also on a used-up IP (2026-12-20).
                 # The runs that can write code (issue-agent, issue-comment-agent, pr-comment-agent; never a review) of those repositories are pinned too.
@@ -679,10 +681,34 @@ spec:
                 [ "$free_only" != 1 ] || route_free=true
                 if [ "$route_free" = true ]; then
                   if [ -r /egress/routes.json ]; then
+                    if [ -z "$fit_loaded" ]; then
+                      # Free CPU per node (allocatable minus pod requests) for the choice: a group whose nodes cannot take a run pod is skipped.
+                      # Read-only (nodes: ClusterRole run-dispatcher-capacity, pods: Role per namespace; list only), 10 s each; not readable or not parsable: no file, every group counts as fitting.
+                      fit_loaded=1
+                      fn_code="$(api GET "/api/v1/nodes" /tmp/nodes.json --max-time 10)"
+                      # pods of the namespaces that carry run load (Role per namespace, list only): this one and the runners namespace
+                      fp_code=200; : > /tmp/pods.parts
+                      for _ns in ${FREE_EGRESS_POD_NAMESPACES:-"$NAMESPACE arc-runners"}; do
+                        _c="$(api GET "/api/v1/namespaces/${_ns}/pods?fieldSelector=status.phase%21%3DSucceeded%2Cstatus.phase%21%3DFailed" /tmp/pods.$_ns.json --max-time 10)"
+                        if [ "$_c" = 200 ]; then cat "/tmp/pods.$_ns.json" >> /tmp/pods.parts; else fp_code="${_ns}:${_c}"; fi
+                        rm -f "/tmp/pods.$_ns.json"
+                      done
+                      [ "$fp_code" != 200 ] || jq -s '{items: (map(.items) | add)}' /tmp/pods.parts > /tmp/pods.json 2>/dev/null || fp_code=000
+                      rm -f /tmp/pods.parts
+                      if [ "$fn_code" = 200 ] && [ "$fp_code" = 200 ] && free_egress_fit /tmp/nodes.json /tmp/pods.json > /tmp/egress-fit.tmp 2>/dev/null \
+                         && [ -s /tmp/egress-fit.tmp ]; then
+                        mv /tmp/egress-fit.tmp /tmp/egress-fit.json
+                      else
+                        echo "could not read node capacity (nodes HTTP ${fn_code:-none}, pods HTTP ${fp_code:-none}); Free egress choice ignores free CPU" >&2
+                      fi
+                      rm -f /tmp/nodes.json /tmp/pods.json /tmp/egress-fit.tmp
+                    fi
                     route="$(free_egress_select /tmp/llmblock.json /tmp/egress-notes.json /tmp/runs.jsonl "$egress_added" 2>/dev/null)" || route=""
                     if [ -n "$route" ]; then
                       egress_ip="$(jq -r '.ip' <<<"$route")"
                       egress_expressions="$(jq -c '.matchExpressions' <<<"$route")"
+                      # Why this group: load, node count and block of every group at the moment of the choice (no other trace of it exists)
+                      egress_note="$(date -u +%FT%TZ) ${run}: Free egress choice ${egress_ip} of $(jq -r '[.table[]? | "\(.ip) load=\(.load) prio=\(.priority) nodes=\(.nodes) fits=\(.fits) blocked=\(.blocked) until=\(.until)"] | join("; ")' <<<"$route")"
                     else
                       echo "$(date -u +%FT%TZ) ${run} starts without a Free egress route; Free will fall back to Haiku" >&2
                     fi
@@ -770,6 +796,8 @@ spec:
                 fi
                 if [ "$code" = 200 ]; then
                   if [ -n "$egress_ip" ]; then
+                    # only a start that really took the route: not a retry, not a start that fell back to unpinned
+                    [ -z "${egress_note:-}" ] || echo "$egress_note"
                     egress_added="$(jq -c --arg ip "$egress_ip" '.[$ip] = ((.[$ip] // 0) + 1)' <<<"$egress_added")"
                     echo "$(date -u +%FT%TZ) started ${run}$([ "$task" = - ] || echo " (task ${task})") via OpenCode Free egress ${egress_ip}"
                   else

@@ -52,3 +52,10 @@ rules:
       - triggertemplates
     verbs:
       - get
+  # CPU requests of the pods in this namespace for the Free egress choice (list only; the other namespaces with run load get their own Role)
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - list
