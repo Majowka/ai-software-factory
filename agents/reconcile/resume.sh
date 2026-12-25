@@ -198,8 +198,8 @@ resume_runs() {
       400|422) # The API refuses the run itself (an invalid name or spec): the same request is refused every tick (55 times in 55 min
                # for mm#9788, 25.12), so it is given back and not asked again; the failed run stays as it is
          echo "could not create ${new} (HTTP ${code}, refused for good, not asked again): $(jq -r '.message // .' ${RS_DIR}/created.json 2>/dev/null)" >&2
-         echo "$new" >> ${RS_DIR}/resumed.txt
-         [ -z "$took" ] || task_resume_give "$task" "$new" ;;
+         # done only when the budget is given back (or none was taken): a failed give is tried again next tick
+         if [ -z "$took" ] || task_resume_give "$task" "$new"; then echo "$new" >> ${RS_DIR}/resumed.txt; fi ;;
       *) echo "could not create ${new} (HTTP ${code}): $(jq -r '.message // .' ${RS_DIR}/created.json 2>/dev/null)" >&2
          [ -z "$took" ] || task_resume_give "$task" "$new" ;;
     esac
