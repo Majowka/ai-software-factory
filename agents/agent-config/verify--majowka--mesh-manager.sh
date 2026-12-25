@@ -339,7 +339,10 @@ run_gate() {
     record "$name" warn $((SECONDS - start)) "$(grep -E '^warning:' "${GATE_LOGS}/${name}.log" | tail -n 1 | cut -c1-200)"
   else
     tail -n 80 "${GATE_LOGS}/${name}.log"
-    record "$name" FAIL $((SECONDS - start)) "$(grep -vE '^\s*$' "${GATE_LOGS}/${name}.log" | tail -n 1 | cut -c1-160)"
+    # The note names the failed tests (pytest "FAILED path::test - reason", first 3) when the log has them; the last line of a long
+    # assertion diff or "shard done (exit 1)" said nothing (mm#8310, 25.12: the fix agent "never identified" the 2 failed tests)
+    failed_tests="$(grep -E '^(FAILED|ERROR) ' "${GATE_LOGS}/${name}.log" | head -n 3 | cut -c1-150 | paste -sd';' - | sed 's/;/; /g')"
+    record "$name" FAIL $((SECONDS - start)) "${failed_tests:-$(grep -vE '^\s*$' "${GATE_LOGS}/${name}.log" | tail -n 1 | cut -c1-160)}"
   fi
   echo "=== gate ${name}: $(case "$rc" in 0) echo pass ;; 3) echo warn ;; 4) echo infra ;; *) echo FAIL ;; esac) in $((SECONDS - start))s ==="
   { echo "=== gate ${name}: $(case "$rc" in 0) echo pass ;; 3) echo warn ;; 4) echo infra ;; *) echo FAIL ;; esac) in $((SECONDS - start))s (container memory peak since start: $(gate_mem peak)) ===" >&3; } 2>/dev/null || true
@@ -694,7 +697,7 @@ gate_backend() {
     r=$(cat "${shard_log}.rc" 2>/dev/null || echo 137)
     # a failed shard prints its own tail to the step log now: the combined gate log is capped, and a later shard's output
     # would otherwise push the failing test and its traceback out of it
-    if [ "$r" -ne 0 ] && [ "$r" -ne 5 ]; then { echo "=== backend shard ${shard_name} FAILED (exit ${r}), last 80 lines ==="; tail -n 80 "${shard_log}"; } >&3 2>/dev/null || true; fi
+    if [ "$r" -ne 0 ] && [ "$r" -ne 5 ]; then { echo "=== backend shard ${shard_name} FAILED (exit ${r}), failed tests, then last 80 lines ==="; grep -E '^(FAILED|ERROR) ' "${shard_log}" | head -n 20 | cut -c1-300; tail -n 80 "${shard_log}"; } >&3 2>/dev/null || true; fi
     echo "--- shard done in $((SECONDS - s))s (exit ${r}) ---"
     { echo "=== backend shard done in $((SECONDS - s))s, exit ${r} (container memory peak since start: $(gate_mem peak)) ===" >&3; } 2>/dev/null || true
     # 5 = no tests collected: a branch older than these test paths, not a failure of the change
