@@ -444,3 +444,10 @@ for m in 'EPROTO: The TLS handshake failed' 'write EPIPE' 'ECONNABORTED' 'UND_ER
 done
 ok "TLS and socket errors are the transient class provider"
 
+
+# The namespaces the dispatcher reads pods of are split on spaces: a quote inside ${VAR:-"a b"} made one name "ai-factory arc-runners" (403 on every round, 2026-12-24)
+nsline="$(grep -E '^[[:space:]]*_nss=' "$repo_root/tekton/deployment-run-dispatcher.yaml" | head -1 | sed 's/^[[:space:]]*//; s/[[:space:]]*#.*$//')"
+[ -n "$nsline" ] || fail "the dispatcher has no _nss namespace list"
+got="$(NAMESPACE=ai-factory bash -c "$nsline"'; for _ns in $_nss; do printf "[%s]" "$_ns"; done')"
+[ "$got" = "[ai-factory][arc-runners]" ] || fail "pod namespaces should split into two, got $got"
+ok "the pod namespaces of the free egress read split into ai-factory and arc-runners"

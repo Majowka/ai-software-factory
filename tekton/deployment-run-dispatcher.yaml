@@ -688,8 +688,9 @@ spec:
                       fn_code="$(api GET "/api/v1/nodes" /tmp/nodes.json --max-time 10)"
                       # pods of the namespaces that carry run load (Role per namespace, list only): this one and the runners namespace
                       fp_code=200; : > /tmp/pods.parts
-                      for _ns in ${FREE_EGRESS_POD_NAMESPACES:-"$NAMESPACE arc-runners"}; do
-                        _c="$(api GET "/api/v1/namespaces/${_ns}/pods?fieldSelector=status.phase%21%3DSucceeded%2Cstatus.phase%21%3DFailed" /tmp/pods.$_ns.json --max-time 10)"
+                      _nss="${FREE_EGRESS_POD_NAMESPACES:-$NAMESPACE arc-runners}"   # a list: split on spaces below (a quote inside ${:-} made it one name)
+                      for _ns in $_nss; do
+                        _c="$(api GET "/api/v1/namespaces/${_ns}/pods?fieldSelector=status.phase%21%3DSucceeded%2Cstatus.phase%21%3DFailed" /tmp/pods.$_ns.json --max-time 10)"; _c="${_c: -3}"
                         if [ "$_c" = 200 ]; then cat "/tmp/pods.$_ns.json" >> /tmp/pods.parts; else fp_code="${_ns}:${_c}"; fi
                         rm -f "/tmp/pods.$_ns.json"
                       done
