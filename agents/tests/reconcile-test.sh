@@ -269,6 +269,8 @@ mkdir -p "$w/d/tmp"
   run issue-agent-run-dd o/r#29 "$T1" true "" ""           # waiting, state of o/r#29 unknown (GitHub error) -> not started
   run issue-agent-run-ee o/r#29 "$T0" false "$T1" true      # failed, resume due, state unknown -> not resumed
   run issue-agent-run-g404 o/r#36 "$T0" false "$T1" true    # failed, resume due, but the run is gone when read -> resume given back
+  run issue-agent-run-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa o/r#37 "$T0" false "$T1" true   # a run name of 59 characters: its -resume1 is cut to 63, not refused with HTTP 400
+  run issue-agent-run-g400 o/r#38 "$T0" false "$T1" true    # failed, resume due, the API refuses the new run (HTTP 400) -> given back, not asked again
   # oom resumes wait for ai-factory/reconciled of the run (the history is in the Lease before the re-plan), at most 10 min
   run issue-agent-run-oa o/r#110 "$T1" false "$(now_iso -120)" true     # oom, ended 2 min ago, not reconciled -> waits
   run issue-agent-run-ob o/r#111 "$T1" false "$(now_iso -1200)" true    # oom, ended 20 min ago, still not reconciled -> resumed without history
@@ -288,6 +290,8 @@ jq -n --arg d "$due" '{items: [
   {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-bb"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}},
   {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-ee"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}},
   {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-g404"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}},
+  {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}},
+  {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-g400"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 1, max: 2, after: $d} | tojson)}]}},
   {metadata: {labels: {"tekton.dev/pipelineRun": "issue-agent-run-cc-resume2"}}, status: {results: [{name: "resume", value: ({class: "evicted", attempt: 3, max: 3, after: $d} | tojson)}]}}]}' \
   > "$w/d/taskruns.json"
 printf 'o/r#1 %s\no/r#4 %s\no/r#5 %s\no/r#29 unknown\n' "$T2" "$T2" "$T2" > "$w/d/closed.txt"
@@ -361,7 +365,8 @@ curl() {
       [ "$(jq -r .metadata.resourceVersion "$body")" = "$(jq -r .metadata.resourceVersion "$D/leases/$a.json")" ] || { printf 409; return; }
       jq '.metadata.resourceVersion |= (tonumber + 1 | tostring)' "$body" > "$D/leases/$a.json"; printf 200; return ;;
     "DELETE "*/leases/*) rm -f "$D/leases/${url##*/}.json"; echo '{}' > "$out" ;;
-    "POST "*) cp "$body" "$D/posted.json"; grep -q 'issue-agent-run-qq-resume' "$body" && cp "$body" "$D/quota.json"; echo '{}' > "$out"; printf 201; return ;;
+    "POST "*) grep -q 'issue-agent-run-g400-resume' "$body" && { echo '{"message":"refused"}' > "$out"; printf 400; return; }
+      cp "$body" "$D/posted.json"; grep -q 'issue-agent-run-qq-resume' "$body" && cp "$body" "$D/quota.json"; echo '{}' > "$out"; printf 201; return ;;
     *) echo '{}' > "$out" ;;
   esac
   printf 200
@@ -412,6 +417,11 @@ grep -q "resuming issue-agent-run-ob (oom) without the task history" "$w/d/out.l
 grep -q "resumed issue-agent-run-oc as issue-agent-run-oc-resume1 (resume 1/2, oom)" "$w/d/out.log" && ! grep -q "run-oc (oom)" "$w/d/out.log" \
   && grep -q "resumed issue-agent-run-od as issue-agent-run-od-resume1 (resume 1/2, evicted)" "$w/d/out.log" \
   && ok "resume: a reconciled oom run resumes at once; other classes are not held back" || bad "oom reconciled / evicted: $(grep -E -- '-o[cd]' "$w/d/out.log")"
+grep -q "HTTP 400, refused for good" "$w/d/out.log" && grep -qx issue-agent-run-g400-resume1 "$w/d/tmp/resumed.txt" \
+  && [ "$(jq -r '.metadata.annotations["ai-factory/resumes"] // "0"' "$(lf o/r#38)")" = 0 ] \
+  && ok "dispatcher: a resume the API refuses (HTTP 400) is given back and not asked again" || bad "400 resume: $(grep g400 "$w/d/out.log") $(jq -c .metadata.annotations "$(lf o/r#38)" 2>/dev/null)"
+grep -E "resumed issue-agent-run-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa as .{1,63} \(" "$w/d/out.log" >/dev/null && ! grep -q "could not create issue-agent-run-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" "$w/d/out.log" \
+  && ok "dispatcher: the resume of a long run name is created under a name of at most 63 characters" || bad "long name resume: $(grep aaaaaaaa "$w/d/out.log")"
 grep -qx issue-agent-run-g404-resume1 "$w/d/tmp/resumed.txt" \
   && [ "$(jq -r '.metadata.annotations["ai-factory/resumes"] + "|" + (.metadata.annotations["ai-factory/resumed-runs"] // "")' "$(lf o/r#36)")" = "0|" ] \
   && ok "dispatcher: a resume whose run is gone is given back on its task, then marked done" \

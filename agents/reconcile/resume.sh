@@ -60,6 +60,18 @@ resume_superseded() {
       and (.pipe != "pr-review-agent" or $o.pipe == "pr-review-agent"))' "$2" >/dev/null
 }
 
+# resume_fit NAME: NAME (<run>-resume<n>) as a valid resource name (at most 63 characters). A longer one (a conflict run of a PR of
+# mesh-manager: pr-comment-agent-conflict-<repo 24>-<sha8>-resume1 = 67) is cut in its middle: the head is shortened and gets
+# 6 hex of the sha1 of the whole base name, the tail (the last 13 characters: -<sha12> that review-ci.sh reads, or -<sha8>) and
+# -resume<n> stay. The same base gives the same name (idempotent); a name that already fits is left alone.
+resume_fit() {
+  local n="$1" sfx base t p h keep
+  [ "${#n}" -le 63 ] && { printf '%s\n' "$n"; return; }
+  sfx="-${n##*-}"; base="${n%"$sfx"}"; t="${base: -13}"; p="${base:0:$(( ${#base} - 13 ))}"
+  h="$(printf '%s' "$base" | sha1sum | cut -c1-6)"; keep=$(( 63 - ${#sfx} - 13 - 7 ))
+  p="${p:0:keep}"; printf '%s-%s%s%s\n' "${p%-}" "$h" "$t" "$sfx"
+}
+
 resume_runs() {
   local code run new attempt task seen
   code="$(api GET "/apis/tekton.dev/v1/namespaces/${NAMESPACE}/taskruns?labelSelector=tekton.dev%2FpipelineTask%3Dreport-failure" ${RS_DIR}/rf.json)"
@@ -80,6 +92,7 @@ resume_runs() {
     ${RS_DIR}/rf.json 2> ${RS_DIR}/resume.err > ${RS_DIR}/resume.txt \
     || { : > ${RS_DIR}/resume.txt; echo "resume: could not read the report-failure results, no run is resumed this tick: $(head -c 300 ${RS_DIR}/resume.err)" >&2; }
   while read -r run new attempt class max notbefore instant; do
+    new="$(resume_fit "$new")"
     grep -qxF "$new" ${RS_DIR}/resumed.txt 2>/dev/null && continue
     # The issue / PR was closed after this run started (container reconcile): no resume
     # (state unknown: not now, maybe later, so it is not marked as done)
@@ -182,6 +195,11 @@ resume_runs() {
     case "$code" in
       201) echo "$(date -u +%FT%TZ) resumed ${run} as ${new} (resume ${attempt}/${max}, ${class})"; echo "$new" >> ${RS_DIR}/resumed.txt ;;
       409) echo "$new" >> ${RS_DIR}/resumed.txt ;;
+      400|422) # The API refuses the run itself (an invalid name or spec): the same request is refused every tick (55 times in 55 min
+               # for mm#9788, 25.12), so it is given back and not asked again; the failed run stays as it is
+         echo "could not create ${new} (HTTP ${code}, refused for good, not asked again): $(jq -r '.message // .' ${RS_DIR}/created.json 2>/dev/null)" >&2
+         # done only when the budget is given back (or none was taken): a failed give is tried again next tick
+         if [ -z "$took" ] || task_resume_give "$task" "$new"; then echo "$new" >> ${RS_DIR}/resumed.txt; fi ;;
       *) echo "could not create ${new} (HTTP ${code}): $(jq -r '.message // .' ${RS_DIR}/created.json 2>/dev/null)" >&2
          [ -z "$took" ] || task_resume_give "$task" "$new" ;;
     esac
