@@ -168,11 +168,11 @@ main() {
     queued="$(queued_run "$work/all.json" issue-comment-agent "$CANARY_REPO" issue "$n" "$start")"
   fi
   [ -s "$work/entry-${impl:-none}.json" ] || echo '{"result":"missing"}' > "$work/entry-${impl:-none}.json"
-  # the implement run never started: the dispatcher still held it (no free slot / every engine used up) when the time ran out. Nothing was tested,
-  # so this is neither a pass nor a defect: the status stays `pending` with the reason (the pin gate refuses only failure/error)
-  if [ -z "$impl" ] && [ -n "$queued" ]; then
-    log "implement run $queued was still queued (no free slot or model engine) after ${total}s: inconclusive"
-    echo "{\"pass\":null,\"inconclusive\":\"queued\",\"run\":\"$queued\",\"total_s\":$total}"
+  # inconclusive <json kind> <run name> <log text> <status text>: nothing was tested (no free slot or model engine), so this is neither a pass nor a
+  # defect: the status stays `pending` with the reason (the pin gate refuses only failure/error). Exits.
+  inconclusive() {
+    log "$3 after ${total}s: inconclusive"
+    echo "{\"pass\":null,\"inconclusive\":\"$1\",\"run\":\"$2\",\"total_s\":$total}"
     if [ "$DRY_RUN" != true ]; then
       local isha ist_token
       ist_token="$(GH_APP_TOKEN_REPOSITORIES="${STATUS_REPO#*/}" GH_APP_TOKEN_PERMISSIONS="statuses=write,contents=read" GH_APP_TOKEN_STRICT=1 bash "${GH_TOKEN_SH:-/config/gh-app-token.sh}")" || { log "no status token"; exit 2; }
@@ -183,9 +183,23 @@ main() {
         failure|error) log "factory/canary on $isha is already $prev (a real failure): the inconclusive result does not replace it"; exit 0 ;;
         unknown) log "cannot read the canary status of $isha: not writing pending over an unknown verdict"; exit 2 ;;
       esac
-      GH_TOKEN="$ist_token" gh api "repos/$STATUS_REPO/statuses/$isha" -f state=pending -f context=factory/canary -f description="canary inconclusive since $(inconclusive_since "$ist_token" "$STATUS_REPO"): run queued ${total}s, no free slot or engine (not a defect)" >/dev/null || { log "status not written"; exit 2; }
+      GH_TOKEN="$ist_token" gh api "repos/$STATUS_REPO/statuses/$isha" -f state=pending -f context=factory/canary -f description="canary inconclusive since $(inconclusive_since "$ist_token" "$STATUS_REPO"): $4 (not a defect)" >/dev/null || { log "status not written"; exit 2; }
     fi
     exit 0
+  }
+  # the implement run never started: the dispatcher still held it (no free slot / every engine used up) when the time ran out
+  if [ -z "$impl" ] && [ -n "$queued" ]; then
+    inconclusive queued "$queued" "implement run $queued was still queued (no free slot or model engine)" "run queued ${total}s, no free slot or engine"
+  fi
+  # a run that did start but ended on the engine limit (fail class `limit`: rc 75, quota, rate limit, every engine closed, 2026-12-26 13:14Z when agy
+  # was believed free) says nothing about the factory either; any other failure class, or a pass, stays a verdict
+  local lim="" lr
+  for lr in "$impl" "$rev"; do
+    [ -n "$lr" ] && [ -s "$work/entry-$lr.json" ] || continue
+    [ "$(jq -r '.fail.cls // ""' "$work/entry-$lr.json")" = limit ] && { lim="$lr"; break; }
+  done
+  if [ -n "$lim" ]; then
+    inconclusive engines "$lim" "run $lim ended on the engine limit (rc 75 / quota: no engine free)" "run ended on the engine limit after ${total}s, no engine free"
   fi
   # the phases of both runs go to the log before the verdict, whatever the verdict is (the TaskRuns are pruned within hours)
   [ -z "$impl" ] || phase_report "$impl"
