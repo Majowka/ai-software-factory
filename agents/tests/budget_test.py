@@ -135,9 +135,11 @@ class Window(unittest.TestCase):
     def test_not_started_yet(self):
         self.assertIsNone(self.w({"BUDGET_PERIOD_START": "2026-12-28"}, dt.datetime(2026, 12, 26, tzinfo=dt.timezone.utc)))
 
-    def test_start_in_an_earlier_month_is_held_inside_the_month(self):
-        env = {"BUDGET_PERIOD_START": "2026-11-20", "BUDGET_PERIOD_END": "2027-01-05T00:00:00Z"}
-        self.assertEqual(self.w(env, dt.datetime(2026, 12, 26, tzinfo=dt.timezone.utc))[0], dt.date(2026, 12, 1))
+    def test_window_reaching_into_another_month_is_ignored(self):
+        n = dt.datetime(2026, 12, 26, tzinfo=dt.timezone.utc)
+        self.assertIsNone(self.w({"BUDGET_PERIOD_START": "2026-12-25", "BUDGET_PERIOD_END": "2027-01-05T00:00:00Z"}, n))
+        self.assertIsNone(self.w({"BUDGET_PERIOD_START": "2026-11-20", "BUDGET_PERIOD_END": "2026-12-27T00:00:00Z"}, n))
+        self.assertIsNotNone(self.w({"BUDGET_PERIOD_START": "2026-12-25", "BUDGET_PERIOD_END": "2027-01-01T00:00:00Z"}, n))
 
     def test_spend_counts_only_from_the_start_day(self):
         class Log:
@@ -147,6 +149,10 @@ class Window(unittest.TestCase):
         self.assertEqual((total, sorted(days)), (20.0, ["2026-12-25", "2026-12-26"]))
         total, days, inc = B.month_spend(Log(), dt.date(2026, 12, 3), {})
         self.assertEqual(len(days), 3)
+        # closed days (2+ days back) come from the cache, also with a start day
+        cache = {"2026-12-25": 7.0}
+        total, days, inc = B.month_spend(Log(), dt.date(2026, 12, 28), cache, since=dt.date(2026, 12, 25))
+        self.assertEqual((days["2026-12-25"], total), (7.0, 7.0 + 30.0))
 
     def test_ratchet_of_a_window_does_not_take_the_month_figure(self):
         st = {"ai-factory/month": "2026-12", "ai-factory/spent-usd": "98.4927"}
@@ -247,6 +253,12 @@ class Report(unittest.TestCase):
         self.assertIn("82.50 USD z 100 USD (82.5%)", out)
         self.assertIn("OSTRZEŻENIE", out)
         self.assertEqual(L.render_budget({}), "")
+        w = dict(ann, **{"ai-factory/period": "2026-12-25", "ai-factory/state": "blocked"})
+        out = L.render_budget(w)
+        self.assertIn("Okno od 2026-12-25", out)
+        self.assertIn("do końca okna", out)
+        self.assertNotIn("1. dnia następnego miesiąca", out)
+        self.assertIn("1. dnia następnego miesiąca", L.render_budget(dict(ann, **{"ai-factory/state": "blocked"})))
 
 
 if __name__ == "__main__":

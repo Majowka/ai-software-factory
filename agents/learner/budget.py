@@ -21,7 +21,9 @@ Budget window (optional, a decision of the owner, e.g. when the provider side re
 (YYYY-MM-DD, UTC) and BUDGET_PERIOD_END (ISO time, optional). While now is inside the window the spend counts only from the start day (not from the
 1st), the ratchet has its own key (the figure of the calendar month does not carry over), BUDGET_USD is the limit of the window, and a used-up
 window reports the engine used up until BUDGET_PERIOD_END. Without an end the window stops with the month of its start. Outside the window (not
-started, or after the end; at 00:00 UTC on the 1st at the latest) the calendar month rule above applies again. Without the two variables nothing changes. Rollback: remove them.
+started, or after the end; at 00:00 UTC on the 1st at the latest) the calendar month rule above applies again: the spend of the whole month, including what was
+spent before the window, counts once more, so a window that ends early in the month hands the engine back to the (probably used up) month budget.
+A window must lie inside one month (a longer one is ignored with a warning); changing START in the middle of a window restarts its count. Without the two variables nothing changes. Rollback: remove them.
 """
 import concurrent.futures
 import datetime as dt
@@ -148,6 +150,11 @@ def period_window(env, now):
     # Without an end the window stops with the month of its start: on the 1st at 00:00 UTC the calendar month rule applies again
     # (the limit of the new month, nothing carried over from the window)
     end = end or next_month_start(dt.datetime(start.year, start.month, 1, tzinfo=dt.timezone.utc))
+    # A window lives inside one month: the day cache, the ratchet and the report work per month. One that reaches into the next month (or starts
+    # in an earlier one) would lose the spend of the earlier days at the month change and could leave the engine open: the calendar month rule applies
+    if end > next_month_start(dt.datetime(start.year, start.month, 1, tzinfo=dt.timezone.utc)):
+        print(f"WARNING: the budget window {s!r}..{e!r} reaches into another month: the calendar month rule applies", file=sys.stderr)
+        return None
     if start > now.date() or now >= end:
         return None
     return max(start, now.date().replace(day=1)), end
