@@ -84,7 +84,7 @@ first_red_since() {
 # first version (asf#767, without the marker) is matched too.
 factory_spoke() {
   jq -e --arg bot "$SWEEP_BOT" --arg since "$2" --arg marker "${3:-}" \
-    '[.[] | select(.user.login == $bot and .created_at >= $since and (((.body // "") | (contains("<!-- factory:ci-refresh ") or contains("the base branch moved after the red CI of"))) | not) and ($marker == "" or ((.body // "") | contains($marker))))] | length > 0' <<<"$1" >/dev/null
+    '[.[] | select(.user.login == $bot and .created_at >= $since and (((.body // "") | (contains("<!-- factory:ci-refresh ") or contains("<!-- factory-diag:") or contains("the base branch moved after the red CI of"))) | not) and ($marker == "" or ((.body // "") | contains($marker))))] | length > 0' <<<"$1" >/dev/null
 }
 
 # factory_run_active COMMENTS_JSON NOW_EPOCH: another factory run is working on this pull request now: the status comment of the factory
@@ -194,7 +194,7 @@ rerun_pending() {
 # A person is asked (comment + ai:needs-human, once; marker ci-rerun-failed / ci-rerun-expired) when the re-run is refused or there is nothing to re-run, or when
 # more than PENDING_MAX_MINUTES passed since the pending comment (whether the CI ended or not).
 rerun_pending_run() {
-  local repo="$1" n="$2" sha="$3" done_="$4" pending_at="$5" base="${6:-}" failed_at="${7:-}" refresh="${8:-false}" done_at="${9:-}" ids id att cok ok=0 refused=0 age body kind="" cr
+  local repo="$1" n="$2" sha="$3" done_="$4" pending_at="$5" base="${6:-}" failed_at="${7:-}" refresh="${8:-false}" done_at="${9:-}" checks_json="${10:-}" ids id att cok ok=0 refused=0 age body kind="" cr jrc
   local max="${PENDING_MAX_MINUTES:-120}" end_ts
   # CI that ended: the limit is measured to the end of the CI (a sweep tick a little later must not turn a re-run in time into "did not end"); CI still running: to now
   end_ts="$(date +%s)"; [ "$done_" = 1 ] && [ -n "$done_at" ] && end_ts="$(date -d "$done_at" +%s)"
@@ -203,10 +203,23 @@ rerun_pending_run() {
   log "$repo#$n: pending re-run of ${sha:0:7}: ci_ended=${done_} age=$((age / 60))min refresh=${refresh}"
   # CI ended and nothing failed any more (re-run by hand and green): settled, no comment, no label, whatever the age
   if [ "$done_" = 1 ]; then
-    cr="$(gh_to api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null)" || { log "$repo#$n: pending re-run of ${sha:0:7}: cannot read the check runs, next tick" >&2; return 0; }
+    # the check runs the tick already read (the same data the stall detector judged: mm#9788, 2026-12-25: this function read them a second time with `gh --paginate --jq`
+    # in the container and judged "nothing failed any more" on a red commit); a caller without them gets one read
+    if [ -n "$checks_json" ]; then
+      cr="$(jq -c '.check_runs[]?' <<<"$checks_json" 2>/dev/null)" || { log "$repo#$n: pending re-run of ${sha:0:7}: cannot parse the check runs, next tick" >&2; return 0; }
+    else
+      cr="$(gh_to api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null)" || { log "$repo#$n: pending re-run of ${sha:0:7}: cannot read the check runs, next tick" >&2; return 0; }
+    fi
     # an allowlisted cancelled check (ci-cancel-ok) is not a failure: only that left = settled, like green
     cok="$(cancel_ok_regex "$repo")"
-    jq -e --arg ok "$cok" 'select((.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled", "action_required")) and ((.conclusion == "cancelled" and $ok != "" and (.name // "" | test($ok))) | not))' <<<"$cr" >/dev/null 2>&1 || { log "$repo#$n: pending re-run of ${sha:0:7}: nothing failed any more (settled, no comment)"; return 0; }
+    jq -e --arg ok "$cok" 'select((.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled", "action_required")) and ((.conclusion == "cancelled" and $ok != "" and (.name // "" | test($ok))) | not))' <<<"$cr" >/dev/null 2>&1
+    jrc=$?
+    # 0 = something failed; 1 / 4 = nothing failed (settled); anything else is a jq error, not a verdict: logged, the next tick tries again
+    if [ "$jrc" -ne 0 ]; then
+      if [ "$jrc" = 1 ] || [ "$jrc" = 4 ]; then log "$repo#$n: pending re-run of ${sha:0:7}: nothing failed any more (settled, no comment, jq rc ${jrc}, $(printf '%s\n' "$cr" | grep -c .) check runs)"
+      else log "$repo#$n: pending re-run of ${sha:0:7}: jq failed on the check runs (rc ${jrc}), next tick" >&2; fi
+      return 0
+    fi
   fi
   if [ "$age" -ge $(( max * 60 )) ]; then
     kind=ci-rerun-expired
@@ -254,6 +267,31 @@ ${body}"
   gh_to pr comment "$n" --repo "$repo" --body "$body" >/dev/null 2>&1 || { sleep "${MARKER_RETRY_SLEEP:-5}"; gh_to pr comment "$n" --repo "$repo" --body "$body" >/dev/null 2>&1; } || log "$repo#$n: could not post ${kind}" >&2
   gh_to api -X POST "repos/${repo}/issues/${n}/labels" -f 'labels[]=ai:needs-human' >/dev/null 2>&1 || log "$repo#$n: could not set ai:needs-human" >&2
   return 0
+}
+
+# pending_stuck_report REPO N SHA DONE DONE_AT PENDING_AT REFRESH FAILED_AT CHECKS TICK_LOG NOW: the CI of SHA ended more than 10 minutes ago and the pending re-run is
+# still not settled after this tick (mm#9788, 2026-12-25: the re-run did not start for 21 min and the cluster log was lost, Loki refused the writes). One comment
+# per commit (marker factory-diag:rerun-stuck, not a `<!-- factory:ci-` marker: it is no answer to a red CI) with the state the tick saw, so the cause is readable on GitHub itself. It asks nobody and sets no label.
+pending_stuck_report() {
+  local repo="$1" n="$2" sha="$3" done_="$4" done_at="$5" pending_at="$6" refresh="$7" failed_at="$8" checks="$9" tick_log="${10}" now="${11}" fresh nfail nact body
+  [ "$done_" = 1 ] && [ -n "$done_at" ] && [ "$DRY_RUN" != true ] || return 0
+  [ $(( now - $(date -d "$done_at" +%s) )) -ge 600 ] || return 0
+  fresh="$(gh_to api --paginate "repos/${repo}/issues/${n}/comments?per_page=100" 2>/dev/null | jq -cs 'add // []')" || return 0
+  rerun_pending "$fresh" "$sha" >/dev/null || return 0
+  jq -e --arg bot "$SWEEP_BOT" --arg m "<!-- factory-diag:rerun-stuck ${sha} -->" '[.[] | select(.user.login == $bot and ((.body // "") | contains($m)))] | length > 0' <<<"$fresh" >/dev/null 2>&1
+  # 1 = no diagnostic of this commit yet; anything else (0 = there is one, 2/5 = jq error) posts nothing
+  [ $? = 1 ] || return 0
+  nfail="$(jq -r '[.check_runs[] | select(.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled", "action_required"))] | length' <<<"$checks" 2>/dev/null)"
+  # nothing red any more, or the tick itself settled it (green, only an allowlisted cancelled check): no marker is written then, and no diagnostic either
+  [ "${nfail:-0}" -gt 0 ] 2>/dev/null || return 0
+  case "$tick_log" in *"nothing failed any more"*|*"branch updated instead"*|*"the pending re-run of the failed jobs"*) return 0 ;; esac
+  nact="$(jq -r '[.check_runs[] | select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled")))] | length' <<<"$checks" 2>/dev/null)"
+  body="<!-- factory-diag:rerun-stuck ${sha} -->
+:warning: **Diagnostics, no action needed from a person:** the CI of \`${sha:0:7}\` ended at ${done_at}, the pending re-run is still not settled after the tick at $(date -u -d "@${now}" +%H:%M:%SZ). State of the sweep: pending comment ${pending_at}, refresh=${refresh}, newest failure ${failed_at:-none}, failing checks ${nfail:-?} (GitHub Actions ${nact:-?}). Log of this tick:
+\`\`\`
+$(printf '%s' "$tick_log" | tail -n 12 | sed 's/`/'"'"'/g' | cut -c1-300)
+\`\`\`"
+  gh_to pr comment "$n" --repo "$repo" --body "$body" >/dev/null 2>&1 || log "$repo#$n: could not post rerun-stuck" >&2
 }
 
 # ---- Stall detector (observe) --------------------------------------------------------------------------------------------------------------------
@@ -479,7 +517,11 @@ sweep_repo() {
       done_=$(jq -r 'if (.check_runs | length) > 0 and ([.check_runs[] | select(.status != "completed")] | length) == 0 then 1 else 0 end' <<<"$checks")
       failed_at="$(last_failed_at "$checks")"
       refresh=false; [ "${REFRESH_STALE:-true}" = true ] && case "$author" in "$SWEEP_BOT"|"renovate[bot]"|"dependabot[bot]") refresh=true ;; esac
-      rerun_pending_run "$repo" "$n" "$sha" "$done_" "$pending_at" "$base" "$failed_at" "$refresh" "$(jq -r '[.check_runs[].completed_at // empty] | max // empty' <<<"$checks")"; continue
+      done_at="$(jq -r '[.check_runs[].completed_at // empty] | max // empty' <<<"$checks")"
+      pend_out="$(rerun_pending_run "$repo" "$n" "$sha" "$done_" "$pending_at" "$base" "$failed_at" "$refresh" "$done_at" "$checks" 2>&1)"
+      [ -z "$pend_out" ] || printf '%s\n' "$pend_out"
+      pending_stuck_report "$repo" "$n" "$sha" "$done_" "$done_at" "$pending_at" "$refresh" "$failed_at" "$checks" "$pend_out" "$now"
+      continue
     fi
     # a pending marker of this head that rerun_pending ignored (settled by ci-rerun / -failed / -expired, or not the bot's): say so, the sweep goes on
     jq -e --arg sha "$sha" '[.[] | select((.body // "") | contains("<!-- factory:ci-rerun-pending " + $sha + " -->"))] | length > 0' <<<"$comments" >/dev/null 2>&1 \
