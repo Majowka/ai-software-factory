@@ -43,7 +43,7 @@ canary_verdict() {
 
 # phase_lines <pipelinerun json> <taskruns json> -> one JSON line per task of the run: how long the run waited for its start and how long each
 # task ran (task, started, secs, pod). The nightly canary of 2026-12-26 took 1181 s (24.12: 777 s) and the pruner had already removed the
-# TaskRuns when someone looked: the phases are written to the log while they still exist, so a slow night can be explained (which task, which node).
+# TaskRuns when someone looked: the phases are written to the log while they still exist, so a slow night can be explained (which task was slow).
 phase_lines() {
   jq -cn --slurpfile pr "$1" --slurpfile tr "$2" '
     def secs($a; $b): if ($a // "") == "" or ($b // "") == "" then null else (($b | fromdateiso8601) - ($a | fromdateiso8601)) end;
@@ -54,14 +54,11 @@ phase_lines() {
            secs: secs(.status.startTime; .status.completionTime), pod: (.status.podName // "")})'
 }
 
-# phase_report <pipelinerun name>: phase_lines plus the node of every task pod (a pod that is gone gives no node), to the log
+# phase_report <pipelinerun name>: phase_lines to the log. The node of a task pod is NOT read: Role factory-canary has no `pods` permission (only
+# pipelineruns and taskruns); adding it is a permission change that is left to Kamil. The pod name is in the line.
 phase_report() {
-  local line pod node
-  phase_lines "$work/pr-$1.json" "$work/tr-$1.json" 2>/dev/null | while read -r line; do
-    pod="$(jq -r '.pod // empty' <<<"$line")"; node=""
-    [ -z "$pod" ] || node="$(kubectl -n "$NAMESPACE" get pod "$pod" -o jsonpath='{.spec.nodeName}' 2>/dev/null || true)"
-    log "phase $(jq -c --arg n "$node" '. + (if $n != "" then {node: $n} else {} end)' <<<"$line")"
-  done
+  local line
+  phase_lines "$work/pr-$1.json" "$work/tr-$1.json" 2>/dev/null | while read -r line; do log "phase $line"; done
 }
 
 # pick_run <pipelineruns json file> <pipeline> <repo> <param name> <param value> <created not before>: the newest finished run of the pipeline for the

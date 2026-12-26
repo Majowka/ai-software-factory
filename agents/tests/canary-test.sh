@@ -66,7 +66,7 @@ cat > "$w/ph-tr.json" <<'JSON'
 JSON
 pl="$(phase_lines "$w/ph-pr.json" "$w/ph-tr.json")"
 [ "$(head -n1 <<<"$pl" | jq -c '[.phase, .queued_s, .ran_s]')" = '["run",19,628]' ] || fail "run phase: $(head -n1 <<<"$pl")"
-[ "$(sed -n 2p <<<"$pl" | jq -r '[.task, .secs, .pod] | join(" ")')" = "later  " ] || [ "$(sed -n 2p <<<"$pl" | jq -r .task)" = later ] || fail "unstarted task first: $pl"
+[ "$(sed -n 2p <<<"$pl" | jq -c '[.task, .started, .secs, .pod]')" = '["later","",null,""]' ] || fail "unstarted task must come first with empty fields: $pl"
 [ "$(grep '"clone"' <<<"$pl" | jq -r .secs)" = 87 ] && [ "$(grep '"implement"' <<<"$pl" | jq -r .secs)" = 520 ] || fail "task durations: $pl"
 
 # queued_run: a run the dispatcher still holds (PipelineRunPending, never started) is "queued"; a started, finished or foreign one is not
