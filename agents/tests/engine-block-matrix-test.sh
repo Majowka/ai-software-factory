@@ -193,6 +193,17 @@ grep -q "on claude: at most" "$D/out.log" && ok "claude-api spent, Claude usable
 rm -f "$D/leases/claude-api-spend.json"; set_blocks opencode claude; dispatch
 grep -q "on claude-api: at most" "$D/out.log" && ok "no spend Lease: claude-api stays usable" || bad "no spend Lease: $(grep -E 'LLM|started' "$D/out.log")"
 
+# A counter that is not written any more (CronJob claude-api-budget failed): a log line (alert factory-claude-api-budget-stale), the routing stays as it is
+spend_at() { jq -n --arg p "$1" --arg u "$2" '{metadata: {name: "claude-api-spend", labels: {"ai-factory/llm-spend": "claude-api"}, annotations: {"ai-factory/pct": $p, "ai-factory/updated": $u}}, spec: {}}' > "$D/leases/claude-api-spend.json"; }
+spend_at 40 "$(date -u -d '-45 min' +%Y-%m-%dT%H:%M:%SZ)"; set_blocks opencode claude; dispatch
+grep -q "claude-api-spend stale: counter updated 4[4-6] min ago" "$D/out.log" && grep -q "on claude-api: at most" "$D/out.log" \
+  && ok "claude-api counter 45 min old: stale warning logged, claude-api still takes the runs (routing unchanged)" || bad "stale counter: $(grep -E 'LLM|stale' "$D/out.log")"
+spend_at 40 "$(date -u -d '-5 min' +%Y-%m-%dT%H:%M:%SZ)"; dispatch
+! grep -q "claude-api-spend stale" "$D/out.log" && ok "claude-api counter 5 min old: no warning" || bad "fresh counter warned: $(grep stale "$D/out.log")"
+spend 50; dispatch
+! grep -q "claude-api-spend stale" "$D/out.log" && ok "counter without an updated annotation: no warning" || bad "no annotation warned"
+rm -f "$D/leases/claude-api-spend.json"
+
 # claude-api reserve (agy used up too): the automatic ci-fix run starts as well as the review; a plan / implement / person's fix run waits
 cp "$D/runs.json" "$D/runs.reserve.json"
 { jq -c '.items[]' "$D/runs.reserve.json"

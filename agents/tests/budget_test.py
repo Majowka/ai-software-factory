@@ -345,5 +345,30 @@ class Report(unittest.TestCase):
         self.assertIn("do końca cyklu", out)
 
 
+class K8sRetry(unittest.TestCase):
+    def test_timeout_once_then_ok_and_twice_fails(self):
+        import io
+        import urllib.error
+        import unittest.mock as m
+        B.K8S_PAUSE = 0
+        sa = m.mock_open(read_data="x")
+        resp = m.MagicMock()
+        resp.__enter__.return_value.read.return_value = b'{"a": 1}'
+        with m.patch("builtins.open", sa), m.patch.object(B.ssl, "create_default_context"), \
+                m.patch.object(B.urllib.request, "urlopen", side_effect=[urllib.error.URLError("timed out"), resp]) as u:
+            self.assertEqual(B.k8s("GET", "/x"), {"a": 1})
+            self.assertEqual(u.call_count, 2)
+        with m.patch("builtins.open", sa), m.patch.object(B.ssl, "create_default_context"), \
+                m.patch.object(B.urllib.request, "urlopen", side_effect=urllib.error.URLError("timed out")) as u:
+            with self.assertRaises(urllib.error.URLError):
+                B.k8s("GET", "/x")
+            self.assertEqual(u.call_count, 2)
+        err = urllib.error.HTTPError("u", 404, "nf", {}, io.BytesIO(b""))
+        with m.patch("builtins.open", sa), m.patch.object(B.ssl, "create_default_context"), \
+                m.patch.object(B.urllib.request, "urlopen", side_effect=err) as u:
+            self.assertIsNone(B.k8s("GET", "/x"))
+            self.assertEqual(u.call_count, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
