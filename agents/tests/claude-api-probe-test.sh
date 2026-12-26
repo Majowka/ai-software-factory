@@ -44,6 +44,8 @@ check "refused with a date: blocked until that date" 'grep -q "^quota-claude-api
 nm="$(date -u -d "$(date -u +%Y-%m-01) +1 month" +%s)"
 run 400 "$limit"'"}}'
 check "refused without a date: next month" 'grep -q "^quota-claude-api $nm " "$w/notes"'
+run 400 '{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing."}}'
+check "credit balance too low: reported for about an hour, with the reason" 'u="$(sed -n "s/^quota-claude-api \([0-9]*\) .*credit balance too low.*/\1/p" "$w/notes")"; [ -n "$u" ] && [ "$u" -gt "$(( $(date +%s) + 3000 ))" ] && [ "$u" -le "$(( $(date +%s) + 3700 ))" ] && grep -q "^claude-api-probe refused " "$w/notes"'
 run 400 "$limit"' You will regain access on 2001-01-01."}}'
 check "refused with a past date: next month" 'grep -q "^quota-claude-api $nm " "$w/notes"'
 run 400 "$limit"'"}}' true

@@ -6,6 +6,8 @@
 #   refused ("reached your specified API usage limits"): reports claude-api as used up until the date of the message ("regain access on
 #     YYYY-MM-DD") or the first day of the next month, 00:00 UTC (run-note annotation ai-factory/quota-claude-api; reconcile writes
 #     llm-block-claude-api within a minute and never shortens it)
+#   refused ("credit balance is too low", HTTP 400: the plan's API credit of the billing cycle and bought credit used up): reported for
+#     CREDIT_BLOCK_SECONDS (3600), since a top-up ends it at any moment; the next probe reports again or finds ok
 #   ok / auth (401, 403, token exchange) / error: only the status, in annotation ai-factory/claude-api-probe of the run-note of this pod
 # The run-note of this pod is deleted by run-status after about 15 min, so the status annotation lasts that long (the job log has it too).
 # To lift a block early (the provider restored access): suspend the CronJob, wait until its run-notes are gone, then delete Lease
@@ -46,6 +48,9 @@ if grep -qiE '(reached|hit) your specified API usage limits?' "$probe_out"; then
   d="$(grep -oiE 'regain access on [0-9]{4}-[0-9]{2}-[0-9]{2}' "$probe_out" | tail -n1 | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}')"
   until_ts=""; [ -n "$d" ] && until_ts="$(date -u -d "$d 00:00:00" +%s 2>/dev/null || true)"
   if ! [[ "$until_ts" =~ ^[0-9]+$ ]] || [ "$until_ts" -le "$now" ]; then until_ts="$(date -u -d "$(date -u +%Y-%m-01) +1 month" +%s)"; fi
+elif grep -qiE 'credit balance (is )?too low' "$probe_out"; then
+  # No credit (the plan's API credit of the billing cycle and bought credit used up): HTTP 400. A top-up ends it at any moment, so only an hour
+  status=refused; refusal="credit balance too low"; until_ts=$(( now + ${CREDIT_BLOCK_SECONDS:-3600} ))
 elif [ -z "$token" ] || [ "$code" = 401 ] || [ "$code" = 403 ]; then status=auth
 elif [ "$code" = 200 ]; then status=ok
 else status=error
@@ -54,6 +59,6 @@ echo "claude-api probe: ${status} (${call} HTTP ${code:-none})${until_ts:+, refu
 [ "$status" = ok ] || [ "$call $code" = "token exchange 200" ] || head -c 400 "$probe_out" | tr '\n' ' ' | sed 's/^/  /'; echo
 [ "${DRY_RUN:-false}" = true ] && { echo "DRY_RUN: nothing written"; exit 0; }
 # The report first: it matters more than the status
-[ "$status" = refused ] && run_note quota-claude-api "${until_ts} provider refused the probe (specified API usage limits)"
+[ "$status" = refused ] && run_note quota-claude-api "${until_ts} provider refused the probe (${refusal:-specified API usage limits})"
 run_note claude-api-probe "${status} $(date -u +%FT%TZ)"
 exit 0

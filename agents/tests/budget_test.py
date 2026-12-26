@@ -171,6 +171,85 @@ class Window(unittest.TestCase):
         # without an end of its own: the first of the next month, as before
         self.assertEqual(B.decide(100, 100, 80, 0, NOW)[1], dt.datetime(2027, 1, 1, tzinfo=dt.timezone.utc))
 
+class Cycle(unittest.TestCase):
+    """BUDGET_CYCLE_DAY: the plan's API credit renews every billing cycle (2026-12-26)."""
+    def c(self, day, y, m, d, h=12):
+        return B.cycle_window({"BUDGET_CYCLE_DAY": str(day)}, dt.datetime(y, m, d, h, tzinfo=dt.timezone.utc))
+
+    def u(self, y, m, d):
+        return dt.datetime(y, m, d, tzinfo=dt.timezone.utc)
+
+    def test_not_set_or_garbage(self):
+        n = dt.datetime(2026, 12, 26, tzinfo=dt.timezone.utc)
+        for v in ("", "x", "0", "32", "-1", "2.5"):
+            self.assertIsNone(B.cycle_window({"BUDGET_CYCLE_DAY": v}, n), v)
+        self.assertIsNone(B.cycle_window({}, n))
+
+    def test_inside_and_before_the_day_of_the_month(self):
+        self.assertEqual(self.c(25, 2026, 12, 26), (dt.date(2026, 12, 25), self.u(2027, 1, 25)))
+        self.assertEqual(self.c(25, 2026, 12, 25, 0), (dt.date(2026, 12, 25), self.u(2027, 1, 25)))
+        self.assertEqual(self.c(25, 2026, 12, 24, 23), (dt.date(2026, 11, 25), self.u(2026, 12, 25)))
+
+    def test_year_change(self):
+        # January before the day: the cycle began in the previous December
+        self.assertEqual(self.c(25, 2027, 1, 10), (dt.date(2026, 12, 25), self.u(2027, 1, 25)))
+        self.assertEqual(self.c(25, 2027, 1, 25, 0), (dt.date(2027, 1, 25), self.u(2027, 2, 25)))
+        self.assertEqual(self.c(1, 2027, 1, 1, 0), (dt.date(2027, 1, 1), self.u(2027, 2, 1)))
+        self.assertEqual(self.c(1, 2026, 12, 31, 23), (dt.date(2026, 12, 1), self.u(2027, 1, 1)))
+
+    def test_short_months(self):
+        # day 31: the last day of a short month
+        self.assertEqual(self.c(31, 2027, 2, 28, 12), (dt.date(2027, 2, 28), self.u(2027, 3, 31)))
+        self.assertEqual(self.c(31, 2027, 3, 30), (dt.date(2027, 2, 28), self.u(2027, 3, 31)))
+        self.assertEqual(self.c(31, 2027, 4, 29), (dt.date(2027, 3, 31), self.u(2027, 4, 30)))
+        self.assertEqual(self.c(31, 2027, 4, 30, 0), (dt.date(2027, 4, 30), self.u(2027, 5, 31)))
+        # leap year: 29 February exists, day 30 clamps to it
+        self.assertEqual(self.c(30, 2028, 2, 29, 12), (dt.date(2028, 2, 29), self.u(2028, 3, 30)))
+        self.assertEqual(self.c(30, 2027, 2, 28, 12), (dt.date(2027, 2, 28), self.u(2027, 3, 30)))
+        self.assertEqual(self.c(29, 2027, 3, 5), (dt.date(2027, 2, 28), self.u(2027, 3, 29)))
+
+    def test_cycle_start_helper(self):
+        self.assertEqual(B.cycle_start(31, 2026, 12), dt.date(2026, 12, 31))
+        self.assertEqual(B.cycle_start(31, 2026, 11), dt.date(2026, 11, 30))
+
+    def test_spend_reaches_over_the_month_and_year_change(self):
+        class Log:
+            def list_keys(self, prefix): return [prefix + "a.json"]
+            def get_json(self, key): return {"agents": [{"ran": ["claude-api"], "usd": 1.0}]}
+        total, days, inc = B.month_spend(Log(), dt.date(2027, 1, 3), {}, since=dt.date(2026, 12, 30))
+        self.assertEqual((total, sorted(days)), (5.0, ["2026-12-30", "2026-12-31", "2027-01-01", "2027-01-02", "2027-01-03"]))
+
+    def test_used_up_cycle_blocks_until_the_next_start(self):
+        s, e = self.c(25, 2026, 12, 26)
+        self.assertEqual(B.decide(100, 100, 80, 0, NOW, e), ("blocked", self.u(2027, 1, 25)))
+
+    def test_main_sets_cycle_state_and_blocks_to_the_cycle_end(self):
+        class Log:
+            def __init__(self, *a): pass
+            def list_keys(self, prefix): return [prefix + "a.json"]
+            def get_json(self, key): return {"agents": [{"ran": ["claude-api"], "usd": 50.0}]}
+        notes, written = [], {}
+        orig = (B.learner.RunLog, B.read_state, B.write_state, B.write_note, B.clear_note)
+        try:
+            B.learner.RunLog = Log
+            B.read_state = lambda ns: {"ai-factory/day-2026-12-20": "99.0", "ai-factory/day-2026-12-25": "1.0"}
+            B.write_state = lambda ns, ann: written.update(ann)
+            B.write_note = lambda ns, engine, until, reason: notes.append((until, reason))
+            B.clear_note = lambda ns, engine: False
+            env = {"BUDGET_CYCLE_DAY": "25", "BUDGET_USD": "100", "DRY_RUN": "false", "RUN_LOG_URL": "u", "RUN_LOG_ACCESS_KEY_ID": "a",
+                   "RUN_LOG_SECRET_ACCESS_KEY": "b"}
+            B.main(env, dt.datetime(2026, 12, 26, 12, tzinfo=dt.timezone.utc))
+        finally:
+            B.learner.RunLog, B.read_state, B.write_state, B.write_note, B.clear_note = orig
+        # 25.12 is a closed? no (yesterday): read again = 50, today 50: 100 -> blocked until 25.01.2027; the day before the cycle is not counted and is dropped
+        self.assertEqual(written["ai-factory/period"], "2026-12-25")
+        self.assertEqual(written["ai-factory/month"], "cycle-2026-12-25")
+        self.assertEqual(written["ai-factory/spent-usd"], "100.0000")
+        self.assertIsNone(written["ai-factory/day-2026-12-20"])
+        self.assertEqual(notes[0][0], dt.datetime(2027, 1, 25, tzinfo=dt.timezone.utc))
+        self.assertIn("cycle from 2026-12-25", notes[0][1])
+
+
 class PermanentError(unittest.TestCase):
     def test_http_403_is_not_retried_but_503_is(self):
         import urllib.error
@@ -259,6 +338,10 @@ class Report(unittest.TestCase):
         self.assertIn("do końca okna", out)
         self.assertNotIn("1. dnia następnego miesiąca", out)
         self.assertIn("1. dnia następnego miesiąca", L.render_budget(dict(ann, **{"ai-factory/state": "blocked"})))
+        c = dict(w, **{"ai-factory/month": "cycle-2026-12-25"})
+        out = L.render_budget(c)
+        self.assertIn("Cykl rozliczeniowy od 2026-12-25", out)
+        self.assertIn("do końca cyklu", out)
 
 
 if __name__ == "__main__":

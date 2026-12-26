@@ -768,9 +768,10 @@ def render_budget(ann):
         return ""
     st = ann.get("ai-factory/state", "ok")
     period = ann.get("ai-factory/period") or ""
-    until = "końca okna" if period else "1. dnia następnego miesiąca"
+    cycle = (ann.get("ai-factory/month") or "").startswith("cycle-")
+    until = "końca cyklu" if cycle else "końca okna" if period else "1. dnia następnego miesiąca"
     flag = {"warn": " — OSTRZEŻENIE: ponad próg", "blocked": f" — LIMIT WYCZERPANY: claude-api zablokowany do {until}"}.get(st, "")
-    label = f"Okno od {safe(period)} (miesiąc {safe(ann.get('ai-factory/month'))})" if period else f"Miesiąc {safe(ann.get('ai-factory/month'))}"
+    label = f"Cykl rozliczeniowy od {safe(period)}" if cycle else f"Okno od {safe(period)} (miesiąc {safe(ann.get('ai-factory/month'))})" if period else f"Miesiąc {safe(ann.get('ai-factory/month'))}"
     return (f"## Wydatki claude-api\n\n{label}: {spent:.2f} USD z {limit:.0f} USD ({pct:g}%){flag}. "
             f"Stan z {safe(ann.get('ai-factory/updated'))}.")
 

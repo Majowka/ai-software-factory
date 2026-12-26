@@ -119,6 +119,12 @@ ok "claude-api budget refusal without a date: blocked until the start of the nex
 got="$(api_block "You will regain access on 2020-01-01 at 00:00 UTC.")"
 [ "$got" = "$next_month" ] || fail "claude-api refusal with a past date: next month ($next_month), got '${got:-none}' ($(tail -n 5 "$w/log"))"
 ok "claude-api budget refusal with a past date: blocked until the start of the next month"
+# No credit left (HTTP 400, the plan's API credit of the billing cycle used up): blocked for about an hour, not 5 h and not until the 1st
+refused="API Error: 400 Your credit balance is too low to access the Anthropic API."
+got="$(api_block "Please go to Plans & Billing.")"
+now="$(date +%s)"
+{ [ -n "$got" ] && [ "$got" -gt $(( now + 3000 )) ] && [ "$got" -le $(( now + 3700 )) ]; } || fail "claude-api credit balance too low: block for about 1 h, got '${got:-none}' ($(tail -n 5 "$w/log"))"
+ok "claude-api credit balance too low: blocked for about an hour"
 rm -f "$w/config/llm-slot.sh"
 
 # Pipelines: no agent-run.sh call that goes on after a failure lets an exit other than 0 and 124 (nor 75 of a plan) pass
