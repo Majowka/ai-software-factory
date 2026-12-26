@@ -752,6 +752,7 @@ while :; do
   # Kubernetes only, also while GitHub asks to wait
   quota_tick
   claude_unblock_tick
+  claude_api_unblock_tick
   # RUNS_OK: the run listing of this tick is complete (the idle label sweep removes labels only on a complete one)
   if [ "$rc" = 0 ]; then RUNS_OK=1; elif list_runs "$STATE/runs.jsonl"; then RUNS_OK=1; else RUNS_OK=0; fi
   outcomes_tick

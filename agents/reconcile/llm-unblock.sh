@@ -44,3 +44,43 @@ claude_unblock_tick() {
   done
   return 0
 }
+
+# claude-api: early end of a block that the provider's refusal caused. The CronJob claude-api-probe (agents/agent-config/claude-api-probe.sh)
+# reports "refused" (quota-claude-api, the date of the message or the first of the next month) and, on every later run, "ok <ISO time>" on its
+# run note (annotation ai-factory/claude-api-probe) when count_tokens answers 200. Before this, nothing lifted the block on "ok": the Lease ran to the
+# date of the refusal (2026-12-17 -> 2027-01-01) although the provider took calls again on 2026-12-25.
+# Lifted only when ALL hold: the report is from a claude-api-probe pod and fresh; the block is running and was written by a claude-api-probe report
+# before the reading; no fresh report of the budget job (claude-api-budget) is on the run notes - the 100 USD month budget is not touched by this, and
+# claude_api_budget_spent (the counter, 98 %) keeps working whatever the Lease says. Same switch as above (claude_unblock).
+# claude_api_probe_ok <notes.json> <now>: epoch of the newest fresh "ok" report of a claude-api-probe pod, nothing when there is none
+claude_api_probe_ok() {
+  jq -r --argjson now "$2" --argjson max "$CLAUDE_UNBLOCK_MAX_AGE" '[.items[]? | select((.metadata.annotations["ai-factory/pod"] // "") | startswith("claude-api-probe-"))
+      | .metadata.annotations["ai-factory/claude-api-probe"] // empty
+      | capture("^ok (?<t>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$")? | (.t | fromdateiso8601? // empty)
+      | select(. <= $now + 60 and . >= $now - $max)] | max // empty' "$1" 2>/dev/null
+}
+
+claude_api_unblock_tick() {
+  local m t now code by rc
+  m="$(mode claude_unblock)"; [ "$m" != off ] || return 0
+  [ -s "$STATE/notes.json" ] || return 0
+  now="$(date +%s)"
+  t="$(claude_api_probe_ok "$STATE/notes.json" "$now")"; [ -n "$t" ] || return 0
+  # a fresh report of the budget job: the budget, not the provider, may be the reason of the block
+  jq -e '[.items[]? | select((.metadata.annotations["ai-factory/pod"] // "") | startswith("claude-api-budget-"))
+      | select(.metadata.annotations["ai-factory/quota-claude-api"] != null)] | length > 0' "$STATE/notes.json" >/dev/null 2>&1 && return 0
+  code="$(api GET "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases/llm-block-claude-api" "$LB_DIR/probe-lease.json")"
+  [ "$code" = 200 ] || return 0
+  by="$(jq -r '.metadata.annotations["ai-factory/set-by"] // ""' "$LB_DIR/probe-lease.json" 2>/dev/null)"
+  case "$by" in "reconcile (reported by claude-api-probe-"*) ;; *) return 0 ;; esac
+  if [ "$m" = observe ]; then
+    jq -e --argjson now "$now" --argjson t "$t" '(.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0) > $now
+      and ((.metadata.annotations["ai-factory/set-at"] // "0" | tonumber? // 0) <= $t)' "$LB_DIR/probe-lease.json" >/dev/null 2>&1 \
+      && echo "$(date -u +%FT%TZ) claude-api block would be lifted (observe): the probe got HTTP 200 at $(date -u -d "@${t}" +%FT%TZ)"
+    return 0
+  fi
+  llm_block_clear claude-api "claude-api: sonda count_tokens HTTP 200, dostawca przyjmuje wywołania (blokada po odmowie zdjęta przed datą)" \
+    "reconcile (claude-api-probe ok)" "$t" "$by"; rc=$?
+  [ "$rc" != 0 ] || echo "$(date -u +%FT%TZ) claude-api block lifted: the probe got HTTP 200 at $(date -u -d "@${t}" +%FT%TZ); the month budget counter still applies"
+  return 0
+}
