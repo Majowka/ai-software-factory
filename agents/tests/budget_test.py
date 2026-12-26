@@ -241,11 +241,12 @@ class Cycle(unittest.TestCase):
             B.main(env, dt.datetime(2026, 12, 26, 12, tzinfo=dt.timezone.utc))
         finally:
             B.learner.RunLog, B.read_state, B.write_state, B.write_note, B.clear_note = orig
-        # 25.12 is a closed? no (yesterday): read again = 50, today 50: 100 -> blocked until 25.01.2027; the day before the cycle is not counted and is dropped
+        # yesterday (25.12) is read again (50) and so is today (50): 100 -> blocked until 25.01.2027; 20.12 is before the cycle: not counted
         self.assertEqual(written["ai-factory/period"], "2026-12-25")
         self.assertEqual(written["ai-factory/month"], "cycle-2026-12-25")
         self.assertEqual(written["ai-factory/spent-usd"], "100.0000")
-        self.assertIsNone(written["ai-factory/day-2026-12-20"])
+        self.assertNotIn("ai-factory/day-2026-12-20", written)  # a day of the month before the cycle stays in the cache (the calendar rule needs it later)
+        self.assertIsNone(written.get("ai-factory/day-2026-11-30"))
         self.assertEqual(notes[0][0], dt.datetime(2027, 1, 25, tzinfo=dt.timezone.utc))
         self.assertIn("cycle from 2026-12-25", notes[0][1])
 

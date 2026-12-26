@@ -303,8 +303,8 @@ def main(env=os.environ, now=None):
     for k in state:  # days before the month / window / cycle are dropped
         if k.startswith("ai-factory/day-"):
             try:
-                if dt.date.fromisoformat(k[len("ai-factory/day-"):]) < lo:
-                    ann[k] = None
+                if dt.date.fromisoformat(k[len("ai-factory/day-"):]) < min(lo, now.date().replace(day=1)):
+                    ann[k] = None  # (days of the month before a window stay: the calendar month rule needs them once the window is over)
             except ValueError:
                 ann[k] = None
     write_state(ns, ann)

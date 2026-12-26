@@ -24,6 +24,7 @@ export HOME="${HOME:-/tmp}"
 pct="$(llm_spend_pct 2>/dev/null || echo 0)"; [[ "$pct" =~ ^[0-9]+$ ]] || pct=0
 blk="$(llm_block_until claude-api 2>/dev/null || echo 0)"; [[ "$blk" =~ ^[0-9]+$ ]] || blk=0
 if [ "$pct" -lt "${PROBE_FROM_PCT:-90}" ] && [ "$blk" -le "$(date +%s)" ]; then echo "claude-api probe: spend ${pct}% < ${PROBE_FROM_PCT:-90}% and no block, no call"; exit 0; fi
+credit_secs() { local v="${!1:-3600}"; [[ "$v" =~ ^[0-9]+$ ]] && echo "$v" || echo 3600; }  # seconds of a credit-balance block: a number, else an hour
 probe_out="$(mktemp)"; hdr="$(mktemp)"; trap 'rm -f "$probe_out" "$hdr"' EXIT
 api="https://api.anthropic.com"
 # post <path> <header args...>: body from stdin, answer to $probe_out, prints the HTTP code. No credential in argv.
@@ -50,7 +51,7 @@ if grep -qiE '(reached|hit) your specified API usage limits?' "$probe_out"; then
   if ! [[ "$until_ts" =~ ^[0-9]+$ ]] || [ "$until_ts" -le "$now" ]; then until_ts="$(date -u -d "$(date -u +%Y-%m-01) +1 month" +%s)"; fi
 elif grep -qiE 'credit balance (is )?too low' "$probe_out"; then
   # No credit (the plan's API credit of the billing cycle and bought credit used up): HTTP 400. A top-up ends it at any moment, so only an hour
-  status=refused; refusal="credit balance too low"; until_ts=$(( now + ${CREDIT_BLOCK_SECONDS:-3600} ))
+  status=refused; refusal="credit balance too low"; until_ts=$(( now + $(credit_secs CREDIT_BLOCK_SECONDS) ))
 elif [ -z "$token" ] || [ "$code" = 401 ] || [ "$code" = 403 ]; then status=auth
 elif [ "$code" = 200 ]; then status=ok
 else status=error
