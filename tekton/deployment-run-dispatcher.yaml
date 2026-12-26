@@ -509,6 +509,24 @@ spec:
                 llm_cap=0; llm_why="the llm-block leases could not be read (HTTP ${llm_code:-none} or an unreadable answer)"
               fi
               [ "$llm_why" = "${llm_last:-}" ] || { echo "$(date -u +%FT%TZ) LLM: ${llm_why:-every engine usable}"; llm_last="$llm_why"; }
+              # Engine state, stage S1 (ai-factory/engine-state-design-v2.1.md): engine_decide runs NEXT TO the decision above and only logs. It starts and
+              # stops nothing. Switch ENGINE_STATE in routing.env (off | observe); every failure here is swallowed.
+              if [ "$llm_known" = 1 ] && [ "$(sed -n 's/^ENGINE_STATE=//p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)" = observe ] \
+                && [ -r /config/engine-state.sh ]; then
+                (
+                  source /config/engine-state.sh || exit 0
+                  es_mine=default; [ "$llm_cap" != 0 ] || es_mine=none
+                  { [ "$llm_cap" != 0 ] && [ -n "$llm_engine" ]; } && es_mine="$llm_engine $llm_cap"
+                  es_got="$(engine_decide "${blocked# }" "${ROUTING_ENV:-/config/routing.env}")" || exit 0
+                  [ "${es_got%% *}" = default ] && es_got=default
+                  if [ "$es_mine" != "$es_got" ]; then
+                    es_msg="engine-state mismatch: dispatcher=${es_mine} engine_decide=${es_got} blocked=[${blocked# }]"
+                    [ "$es_msg" = "$(cat /tmp/engine-state-last 2>/dev/null)" ] || { echo "$(date -u +%FT%TZ) ${es_msg}"; printf '%s' "$es_msg" > /tmp/engine-state-last; }
+                  elif [ -s /tmp/engine-state-last ]; then
+                    echo "$(date -u +%FT%TZ) engine-state agree again: ${es_got} blocked=[${blocked# }]"; : > /tmp/engine-state-last
+                  fi
+                ) 2>/dev/null || true
+              fi
               # Oldest first: a waiting comment run of a PR is folded into an older waiting run of the same PR; a run is held
               # while its task has an active run (or an older candidate in this round) or while its PR waits for its task
               # Switch lease observe / off: the old rule (one pr-comment-agent run per PR), the task is only recorded
