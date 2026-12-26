@@ -30,4 +30,8 @@ AGY_NO_POOL_BLOCK_SECONDS=120 agy_no_pool_block $(( now + 36000 )) >/dev/null; r
 # the review case: Claude blocked for 2 h (min_until), Gemini ran out with a reset in 10 min (tried_until): block ends with the nearest
 got="$(agy_no_pool_block "$(agy_earlier $(( now + 7200 )) $(( now + 600 )))")"
 [ "$got" -ge $(( now + 590 )) ] && [ "$got" -le $(( now + 610 )) ] && ok "a pool tried in the same call keeps its earlier reopening time" || fail "tried pool: $got"
+# an observe run kept out only by its stricter reserve must not close agy for ordinary tasks (asf#868 review): the call is guarded by obs_skip
+src="$repo_root/agents/agent-config/agent-run.sh"
+grep -q 'obs_skip=1' "$src" && grep -q '\[ "\$obs_skip" = 1 \] || agy_no_pool_block' "$src" \
+  && ok "run_agy: the observe reserve alone does not publish the agy block" || fail "obs_skip guard missing"
 echo "agy-no-pool-block-test: passed"

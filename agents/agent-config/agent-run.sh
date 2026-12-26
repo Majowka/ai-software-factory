@@ -1232,7 +1232,7 @@ agy_no_pool_block() {
 }
 run_agy() { # $1: note for the header
   local model raw err out agy_prompt agy_mark until_ts now_ts t s u ucache="${agy_usage_cache:-$HOME/.agy-usage.json}"
-  local pool p bu gu g5f gwf min_until tried="" tried_until=0 obs_min
+  local pool p bu gu g5f gwf min_until tried="" tried_until=0 obs_min obs_skip=0
   until_ts="$(llm_block_until agy)"; now_ts="$(date +%s)"
   if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -gt "$now_ts" ]; then
     echo "=== ${task}: Antigravity quota used up until $(date -u -d "@${until_ts}" '+%F %H:%M UTC'): not calling agy ===" | tee -a "$log"
@@ -1293,6 +1293,7 @@ run_agy() { # $1: note for the header
           fi
           if [ "${REVIEW_MODE:-}" = observe ] && awk -v v="$g5f" -v m="$obs_min" 'BEGIN{exit !(v*100 < m)}'; then
             echo "=== ${task}: Antigravity ${p} 5h usage below the observe reserve (${obs_min}%): skipping observe run on it ===" | tee -a "$log"
+            obs_skip=1
             { [ "$min_until" -eq 0 ] || [ $(( now_ts + 18000 )) -lt "$min_until" ]; } && min_until=$(( now_ts + 18000 ))
             continue
           fi
@@ -1309,7 +1310,8 @@ run_agy() { # $1: note for the header
       [ "$min_until" -gt "$now_ts" ] || min_until=$(( now_ts + ${LLM_QUOTA_PROBE_SECONDS:-3600} ))
       [ -z "$tried" ] || echo "=== ${task}: agy: no pool left after ${tried# } ===" | tee -a "$log"
       echo "=== ${task}: Antigravity: every pool is below the reserve or used up until $(date -u -d "@${min_until}" '+%F %H:%M UTC'): not calling agy ===" | tee -a "$log"
-      agy_no_pool_block "$min_until" > /dev/null
+      # Not when an observe run was only kept out by its stricter reserve (AGY_OBSERVE_MIN_5H_PCT): ordinary tasks may still use that pool
+      [ "$obs_skip" = 1 ] || agy_no_pool_block "$min_until" > /dev/null
       rc=75; transient=quota; retry_after=$(( min_until - now_ts )); ran+=("agy (usage below the reserve)"); agy_blocked_auth
       return
     fi
