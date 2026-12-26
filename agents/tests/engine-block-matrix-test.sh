@@ -105,6 +105,7 @@ for mask in $(seq 0 $(( (1 << ${#ENGINES[@]}) - 1 ))); do
   read -r eng cap <<<"$(expect_for "$b")"
   grep -q "jq: error" "$D/out.log" && bad "$name: jq error: $(grep 'jq: error' "$D/out.log" | head -2)"
   # engine-state observe hook (stage S1): engine_decide agrees with the dispatcher; the first round of a case may log nothing
+  grep -q "engine-state compared" "$D/out.log" || bad "$name: engine-state hook did not run (no 'engine-state compared' line)"
   grep -q "engine-state mismatch" "$D/out.log" && bad "$name: $(grep 'engine-state mismatch' "$D/out.log" | head -1)"
   case "$eng" in
     default)
