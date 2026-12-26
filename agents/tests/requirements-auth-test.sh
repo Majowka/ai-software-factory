@@ -112,7 +112,7 @@ create() { # actor
 # ------------------------------------------------------------------ authorize-author
 authorize() { # author issue [started-by]
   : > "$w/gh.log"; rm -f "$w/actor.result"
-  ( export REPO_FULL_NAME=o/r AUTHOR="$1" BOT_LOGIN='klaudiuszai[bot]' ISSUE="$2" ALLOWED_BOTS='renovate[bot]' STARTED_BY="${3:-person}"
+  ( export REPO_FULL_NAME=o/r AUTHOR="$1" BOT_LOGIN='klaudiuszai[bot]' ISSUE="$2" ALLOWED_BOTS='renovate[bot]' GUARD_BOT='github-actions[bot]' GUARD_TITLE='fix: develop CI red twice: ' GUARD_REPO="${GUARD_REPO_T:-o/r}" STARTED_BY="${3:-person}"
     bash -c "source '$w/bin-gh'; $(cat "$w/authorize.run.sh")" > "$w/auth.log" 2>&1 ); echo "$? $(cat "$w/actor.result" 2>/dev/null)"
 }
 jq -n '{user: {login: "klaudiuszai[bot]"}, body: "<!-- requirements:2:one -->\n<!-- ai-factory:actor {\"actor\":\"kamcio2603\",\"from\":\"o/r#2\"} -->\n\nB"}' > "$w/gh/issue-77.json"
@@ -126,6 +126,21 @@ jq -n '{user: {login: "outsider"}, body: "<!-- ai-factory:actor {\"actor\":\"kam
 jq -n '{user: {login: "klaudiuszai[bot]"}, body: "plain"}' > "$w/gh/issue-80.json"
 [ "$(authorize 'klaudiuszai[bot]' 80)" = "0 klaudiuszai[bot]" ] && ok "authorize: a bot issue without a marker is allowed as before" || bad "authorize 80: $(cat "$w/auth.log")"
 [ "$(authorize 'renovate[bot]' "")" = "0 renovate[bot]" ] && ok "authorize: renovate[bot] is allowed" || bad "authorize renovate: $(cat "$w/auth.log")"
+# the develop red-twice guard (github-actions[bot]): only its own issue shape; everything else of that bot stays rejected
+g() { jq -n --arg u "$1" --arg t "$2" --arg l "$3" --argjson pr "$4" '{user: {login: $u}, title: $t, labels: [{name: $l}], body: "x"} + (if $pr then {pull_request: {}} else {} end)' > "$w/gh/issue-$5.json"; }
+g 'github-actions[bot]' 'fix: develop CI red twice: smoke / x' bug false 101
+g 'github-actions[bot]' 'chore: something else' bug false 102
+g 'github-actions[bot]' 'fix: develop CI red twice: smoke / x' bug true 103
+g 'github-actions[bot]' 'fix: develop CI red twice: smoke / x' question false 104
+g outsider 'fix: develop CI red twice: smoke / x' bug false 105
+[ "$(authorize 'github-actions[bot]' 101 webhook)" = "0 github-actions[bot]" ] && ok "authorize: the red-twice guard issue of github-actions[bot] is allowed" || bad "authorize 101: $(cat "$w/auth.log")"
+[ "$(GUARD_REPO_T=o/other authorize 'github-actions[bot]' 101 webhook | cut -d' ' -f1)" != 0 ] && ok "authorize: the guard issue of another repository stays rejected" || bad "authorize 101 other repo"
+[ "$(authorize 'github-actions[bot]' 101 | cut -d' ' -f1)" != 0 ] && ok "authorize: a comment-style run (not started by the new issue) of github-actions[bot] stays rejected" || bad "authorize 101 person"
+[ "$(authorize 'github-actions[bot]' 102 webhook | cut -d' ' -f1)" != 0 ] && ok "authorize: another issue of github-actions[bot] stays rejected" || bad "authorize 102"
+[ "$(authorize 'github-actions[bot]' 103 webhook | cut -d' ' -f1)" != 0 ] && ok "authorize: a pull request of github-actions[bot] stays rejected" || bad "authorize 103"
+[ "$(authorize 'github-actions[bot]' 104 webhook | cut -d' ' -f1)" != 0 ] && ok "authorize: the guard title without the bug label stays rejected" || bad "authorize 104"
+[ "$(authorize 'github-actions[bot]' "" | cut -d' ' -f1)" != 0 ] && ok "authorize: github-actions[bot] without an issue stays rejected" || bad "authorize gha empty"
+[ "$(authorize outsider 105 | cut -d' ' -f1)" != 0 ] && ok "authorize: the guard title typed by a person without write stays rejected" || bad "authorize 105"
 [ "$(authorize 'dependabot[bot]' "" | cut -d' ' -f1)" != 0 ] && ok "authorize: other bots stay rejected" || bad "authorize dependabot"
 [ "$(authorize kamcio2603 "")" = "0 kamcio2603" ] && ok "authorize: a person with write as before" || bad "authorize person: $(cat "$w/auth.log")"
 # no-auto-dispatch: a run that started by itself (webhook) is refused when the issue carries the label NOW; a person's start
