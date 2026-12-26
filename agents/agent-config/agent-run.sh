@@ -153,7 +153,7 @@ pick() {
   # person sized THIS pull request M or L (`@ai size` on the pull request, size-scope "run"). A size inherited from the issue
   # does not count: mm #6985 (issue sized L) re-planned a fix of two failing tests on Opus, $1.22 of a $1.81 run.
   if [ -n "${AGENT_ROUTE_TAG:-}" ] && { [ -z "$size" ] || [ "$size" = S ] || { [ "$AGENT_ROUTE_TAG" = PR ] && [ "$scope" != run ]; }; }; then v="${1}_${task}_${AGENT_ROUTE_TAG}"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; return; fi; fi
-  v="${1}_${task}"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; else v="$1"; printf '%s' "${!v:-$2}"; fi
+  v="${1}_${task}"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; else v="$1"; printf '%s' "${!v:-${2:-}}"; fi
 }
 engine="$(pick AGENT_ENGINE "${AGENT_ENGINE_DEFAULT:-opencode}")"
 # AGENT_ENGINE_FIXED (pr-review-agent: the engine decided by its prepare task): final. Neither labels nor routing.env
@@ -1213,6 +1213,17 @@ agy_wide_slots() {
   done
   echo "$w"
 }
+# agy_no_pool_block MIN_UNTIL: no agy pool can take the task (every pool below the reserve, used up, or its usage unreadable): close agy
+# (Lease llm-block-agy, written by reconcile from the run note) until the nearest pool reopens, but at most AGY_NO_POOL_BLOCK_SECONDS (3600)
+# ahead, so one run tests it again after that. Without this the router and the dispatcher kept choosing agy (its Leases had expired or the
+# Claude pool is only read, never closed) and every review started on it ended rc75 within seconds (2026-12-26 09:01-09:46Z, 4 reviews).
+agy_no_pool_block() {
+  local now cap until="${1:-0}"
+  now="$(date +%s)"; cap=$(( now + ${AGY_NO_POOL_BLOCK_SECONDS:-3600} ))
+  { [[ "$until" =~ ^[0-9]+$ ]] && [ "$until" -gt "$now" ] && [ "$until" -le "$cap" ]; } || until="$cap"
+  llm_block_set agy "$until" "agy: every pool is below the reserve, used up or unreadable"
+  echo "$until"
+}
 run_agy() { # $1: note for the header
   local model raw err out agy_prompt agy_mark until_ts now_ts t s u ucache="${agy_usage_cache:-$HOME/.agy-usage.json}"
   local pool p bu gu g5f gwf min_until tried="" obs_min
@@ -1289,6 +1300,7 @@ run_agy() { # $1: note for the header
       [ "$min_until" -gt "$now_ts" ] || min_until=$(( now_ts + ${LLM_QUOTA_PROBE_SECONDS:-3600} ))
       [ -z "$tried" ] || echo "=== ${task}: agy: no pool left after ${tried# } ===" | tee -a "$log"
       echo "=== ${task}: Antigravity: every pool is below the reserve or used up until $(date -u -d "@${min_until}" '+%F %H:%M UTC'): not calling agy ===" | tee -a "$log"
+      agy_no_pool_block "$min_until" > /dev/null
       rc=75; transient=quota; retry_after=$(( min_until - now_ts )); ran+=("agy (usage below the reserve)"); agy_blocked_auth
       return
     fi
