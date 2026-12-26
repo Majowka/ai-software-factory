@@ -1126,6 +1126,7 @@ spec:
                 mv /workspace/out/summary.full.md /workspace/out/summary.md
               fi
 
+              NP_WHY=""  # reason of a missing push (run log no_push), set by the push branches below
               COMMIT_MSG="fix: address comment on pull request #${PR_NUMBER}"
               if [ -f /workspace/ci-fix-request ]; then
                 COMMIT_MSG="fix: failing CI on pull request #${PR_NUMBER}"

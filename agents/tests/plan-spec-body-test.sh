@@ -22,6 +22,8 @@ plan_spec_body "$t/l10n.txt" || fail "tests and translations counted against the
 # the headings of real issue bodies (mesh-manager, 2026-12-22)
 printf '## What\nx\n## Files to Modify\n- src/a.tsx\n## Implementation Steps\n1. do\n## Acceptance Criteria\nok\n' > "$t/real.txt"
 plan_spec_body "$t/real.txt" || fail "Implementation Steps / Acceptance Criteria not detected"
+printf '## What\nx\n## Files to Modify\n- src/a.tsx\n## Implementation Notes\nn\n## Acceptance Criteria\nok\n' > "$t/notes.txt"
+if plan_spec_body "$t/notes.txt"; then fail "Implementation Notes must not count as Steps"; fi
 echo "plan-spec-body-test: detection ok"
 
 plan_spec_escalate || fail "no plan must escalate"
@@ -52,6 +54,7 @@ grep -q 'REVIEW_RESULT_OUT' "$root/agents/agent-config/review-publish.sh" && gre
 # producer of no_push: every failure branch of the push sets its reason, the publish step writes the file when nothing was pushed
 pc="$root/tekton/pipeline-pr-comment-agent.yaml"
 for r in factory_config fetch_failed conflict moved push_failed; do grep -q "NP_WHY=$r" "$pc" || fail "pr-comment: NP_WHY=$r not set"; done
+grep -q 'NP_WHY=""' "$pc" || fail "pr-comment: NP_WHY not reset"
 grep -q 'echo "${NP_WHY:-no_change}" > /workspace/out/no-push-reason' "$pc" || fail "pr-comment: no-push-reason not written"
 grep -q 'no-push-reason' "$rr" || fail "record-run does not read no-push-reason"
 echo "plan-spec-body-test: run log fields ok"
