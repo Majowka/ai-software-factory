@@ -194,7 +194,7 @@ rerun_pending() {
 # A person is asked (comment + ai:needs-human, once; marker ci-rerun-failed / ci-rerun-expired) when the re-run is refused or there is nothing to re-run, or when
 # more than PENDING_MAX_MINUTES passed since the pending comment (whether the CI ended or not).
 rerun_pending_run() {
-  local repo="$1" n="$2" sha="$3" done_="$4" pending_at="$5" base="${6:-}" failed_at="${7:-}" refresh="${8:-false}" done_at="${9:-}" ids id att cok ok=0 refused=0 age body kind="" cr
+  local repo="$1" n="$2" sha="$3" done_="$4" pending_at="$5" base="${6:-}" failed_at="${7:-}" refresh="${8:-false}" done_at="${9:-}" checks_json="${10:-}" ids id att cok ok=0 refused=0 age body kind="" cr jrc
   local max="${PENDING_MAX_MINUTES:-120}" end_ts
   # CI that ended: the limit is measured to the end of the CI (a sweep tick a little later must not turn a re-run in time into "did not end"); CI still running: to now
   end_ts="$(date +%s)"; [ "$done_" = 1 ] && [ -n "$done_at" ] && end_ts="$(date -d "$done_at" +%s)"
@@ -203,10 +203,23 @@ rerun_pending_run() {
   log "$repo#$n: pending re-run of ${sha:0:7}: ci_ended=${done_} age=$((age / 60))min refresh=${refresh}"
   # CI ended and nothing failed any more (re-run by hand and green): settled, no comment, no label, whatever the age
   if [ "$done_" = 1 ]; then
-    cr="$(gh_to api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null)" || { log "$repo#$n: pending re-run of ${sha:0:7}: cannot read the check runs, next tick" >&2; return 0; }
+    # the check runs the tick already read (the same data the stall detector judged: mm#9788, 2026-12-25: this function read them a second time with `gh --paginate --jq`
+    # in the container and judged "nothing failed any more" on a red commit); a caller without them gets one read
+    if [ -n "$checks_json" ]; then
+      cr="$(jq -c '.check_runs[]?' <<<"$checks_json" 2>/dev/null)" || { log "$repo#$n: pending re-run of ${sha:0:7}: cannot parse the check runs, next tick" >&2; return 0; }
+    else
+      cr="$(gh_to api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null)" || { log "$repo#$n: pending re-run of ${sha:0:7}: cannot read the check runs, next tick" >&2; return 0; }
+    fi
     # an allowlisted cancelled check (ci-cancel-ok) is not a failure: only that left = settled, like green
     cok="$(cancel_ok_regex "$repo")"
-    jq -e --arg ok "$cok" 'select((.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled", "action_required")) and ((.conclusion == "cancelled" and $ok != "" and (.name // "" | test($ok))) | not))' <<<"$cr" >/dev/null 2>&1 || { log "$repo#$n: pending re-run of ${sha:0:7}: nothing failed any more (settled, no comment)"; return 0; }
+    jq -e --arg ok "$cok" 'select((.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled", "action_required")) and ((.conclusion == "cancelled" and $ok != "" and (.name // "" | test($ok))) | not))' <<<"$cr" >/dev/null 2>&1
+    jrc=$?
+    # 0 = something failed; 1 / 4 = nothing failed (settled); anything else is a jq error, not a verdict: logged, the next tick tries again
+    if [ "$jrc" -ne 0 ]; then
+      if [ "$jrc" = 1 ] || [ "$jrc" = 4 ]; then log "$repo#$n: pending re-run of ${sha:0:7}: nothing failed any more (settled, no comment, jq rc ${jrc}, $(printf '%s\n' "$cr" | grep -c .) check runs)"
+      else log "$repo#$n: pending re-run of ${sha:0:7}: jq failed on the check runs (rc ${jrc}), next tick" >&2; fi
+      return 0
+    fi
   fi
   if [ "$age" -ge $(( max * 60 )) ]; then
     kind=ci-rerun-expired
@@ -500,7 +513,7 @@ sweep_repo() {
       failed_at="$(last_failed_at "$checks")"
       refresh=false; [ "${REFRESH_STALE:-true}" = true ] && case "$author" in "$SWEEP_BOT"|"renovate[bot]"|"dependabot[bot]") refresh=true ;; esac
       done_at="$(jq -r '[.check_runs[].completed_at // empty] | max // empty' <<<"$checks")"
-      pend_out="$(rerun_pending_run "$repo" "$n" "$sha" "$done_" "$pending_at" "$base" "$failed_at" "$refresh" "$done_at" 2>&1)"
+      pend_out="$(rerun_pending_run "$repo" "$n" "$sha" "$done_" "$pending_at" "$base" "$failed_at" "$refresh" "$done_at" "$checks" 2>&1)"
       [ -z "$pend_out" ] || printf '%s\n' "$pend_out"
       pending_stuck_report "$repo" "$n" "$sha" "$done_" "$done_at" "$pending_at" "$refresh" "$failed_at" "$checks" "$pend_out" "$now"
       continue
