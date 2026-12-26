@@ -259,6 +259,17 @@ FC="$(bundle '{"verify": {"command": "printf \"| backend | :x: fail |\\n\" > '"$
 FIX_NOOP=1 run_verify
 check "red gate: reason names the gate" 'grep -q "^Build red after .*gate backend failed" "$w/workspace/out/verify-reason"'
 
+# Every build attempt is kept in out/debug/verify-attempts.jsonl (a red first attempt that the fix cured left nothing in the run log)
+setup enforce
+cmd='H="| Gate | Result | Time | Note |\n|---|---|---|---|\n"; if [ -e '"$w"'/m ]; then printf "$H| backend | :white_check_mark: pass | 40s | |\n" > '"$w"'/workspace/out/ci-gates.md; exit 0; fi; touch '"$w"'/m; echo "=== gate backend: FAIL (exit 1) ==="; echo "FAILED tests/unit/test_a.py::test_x - assert 0 == 1"; printf "$H| backend | :x: fail | 90s | FAILED tests/unit/test_a.py::test_x | \n" > '"$w"'/workspace/out/ci-gates.md; exit 1'
+FC="$(bundle "$(jq -nc --arg c "$cmd" '{verify: {command: $c, max_fix_attempts: 2}}')")"
+run_verify
+att="$w/workspace/out/debug/verify-attempts.jsonl"
+check "attempts record: one line per build attempt" '[ "$(wc -l < "$att")" = 2 ]'
+check "attempts record: first attempt red with exit code, gate, test name and log lines" 'jq -e -s ".[0] | .attempt == 1 and .rc == 1 and .gates[0].g == \"backend\" and .gates[0].r == \"f\" and .gates[0].s == 90 and (.gates[0].n | test(\"test_x\")) and (.why | test(\"gate backend: FAIL\"))" "$att" >/dev/null'
+check "attempts record: second attempt green" 'jq -e -s ".[1] | .attempt == 2 and .rc == 0 and .gates[0].r == \"p\"" "$att" >/dev/null'
+check "attempts record: reason is bounded" '[ "$(jq -s "[.[].why | length] | max" "$att")" -le 3000 ]'
+
 if [ "$fails" -gt 0 ]; then echo "$fails test(s) failed"; echo "--- last step log:"; tail -n 30 "$w/step.log"; exit 1; fi
 echo "all tests passed"
 

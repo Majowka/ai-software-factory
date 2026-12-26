@@ -145,6 +145,17 @@ export CURL_LOG="$w/curl.log"; : > "$CURL_LOG"
 env PATH="$w/bin:$PATH" RUN_UID=11111111-2222-3333-4444-555555555555 RUN_LOG_URL=https://acc.r2.example/bucket RUN_LOG_ACCESS_KEY_ID=a \
   RUN_LOG_SECRET_ACCESS_KEY=b bash "$w/upload.sh" > "$w/upload.out" 2>&1 || fail "upload step failed: $(cat "$w/upload.out")"
 [ "$(wc -l < "$CURL_LOG")" = 1 ] || fail "expected one PUT, got: $(cat "$CURL_LOG")"
+# The verify step's own record is uploaded too (and scrubbed), other names stay refused
+echo '{"why":"Bearer abcdefghijklmnopqrstuvwx"}' > "$w/workspace/out/debug/verify-attempts.jsonl"; echo z > "$w/workspace/out/debug/verify-attempts.txt"
+: > "$CURL_LOG"
+env PATH="$w/bin:$PATH" RUN_UID=11111111-2222-3333-4444-555555555555 RUN_LOG_URL=https://acc.r2.example/bucket RUN_LOG_ACCESS_KEY_ID=a \
+  RUN_LOG_SECRET_ACCESS_KEY=b bash "$w/upload.sh" > "$w/upload.out" 2>&1 || fail "upload step failed: $(cat "$w/upload.out")"
+grep -q '/11111111-2222-3333-4444-555555555555/verify-attempts.jsonl.gz$' "$CURL_LOG" || fail "verify-attempts not uploaded: $(cat "$CURL_LOG")"
+grep -q 'verify-attempts.txt' "$CURL_LOG" && fail "other verify-attempts name uploaded"
+grep -q abcdefghijklmnopqrstuvwx "$CURL_LOG.body" && fail "token in verify-attempts uploaded"
+rm -f "$w/workspace/out/debug/verify-attempts.jsonl" "$w/workspace/out/debug/verify-attempts.txt"; : > "$CURL_LOG"
+env PATH="$w/bin:$PATH" RUN_UID=11111111-2222-3333-4444-555555555555 RUN_LOG_URL=https://acc.r2.example/bucket RUN_LOG_ACCESS_KEY_ID=a \
+  RUN_LOG_SECRET_ACCESS_KEY=b bash "$w/upload.sh" > "$w/upload.out" 2>&1 || fail "upload step failed"
 grep -q '/debug/[0-9/]*/11111111-2222-3333-4444-555555555555/plan-claude.jsonl.gz$' "$CURL_LOG" || fail "key: $(cat "$CURL_LOG")"
 grep -q abcdefghijklmnopqrstuvwx "$CURL_LOG.body" && fail "token uploaded"
 ok "upload: only agent-run.sh's names, scrubbed again, key under the run's uid"

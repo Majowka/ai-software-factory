@@ -283,8 +283,8 @@ spec:
         for f in "$d"/*; do
           [ -f "$f" ] && [ ! -L "$f" ] || continue
           b="$(basename "$f")"
-          # Names written by agent-run.sh only; the agent could have put anything else there
-          [[ "$b" =~ ^[a-z0-9][a-z0-9-]{0,40}-(opencode|claude|claude-api|agy)\.(jsonl|log)$ ]] || continue
+          # Names written by agent-run.sh and by the verify step (verify-attempts.jsonl) only; the agent could have put anything else there
+          [[ "$b" =~ ^[a-z0-9][a-z0-9-]{0,40}-(opencode|claude|claude-api|agy)\.(jsonl|log)$ || "$b" = verify-attempts.jsonl ]] || continue
           n=$((n + 1)); [ "$n" -le 20 ] || break
           head -c 26214400 "$f" | debug_scrub_patterns | gzip -c > /tmp/debug-upload.gz || continue
           run_log_put_key /tmp/debug-upload.gz "debug/${day}/${RUN_UID}/${b}.gz" application/gzip >/dev/null \
