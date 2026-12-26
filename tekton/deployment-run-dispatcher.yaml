@@ -464,9 +464,18 @@ spec:
                 # claude-api whose budget counter is at CLAUDE_API_SPENT_PCT (98 %) is run by the subscription (claude_api_budget_spent, llm-slot.sh), also with no
                 # Lease llm-block-claude-api: with Claude blocked it is blocked too, or a run started on it ends rc75 within seconds (2026-12-26: 46 reviews
                 # failed from 14:20Z once the probe had lifted the Lease while the counter stood at 98.5 %)
+                # The counter is written every 10 min by CronJob claude-api-budget: when ai-factory/updated is older than CLAUDE_API_SPEND_STALE_SECONDS
+                # (1800) the pct stands still and does not stop the spending before the credit ends (a log line only, alert factory-claude-api-budget-stale in infrastructure#2485, not deployed;
+                # routing is not changed: the provider refuses at the end of the credit)
+                sp_code="$(api GET "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases/claude-api-spend" /tmp/claude-api-spend.json)"
+                if [ "$sp_code" = 200 ]; then
+                  sp_upd="$(jq -r '.metadata.annotations["ai-factory/updated"] // empty | fromdateiso8601? // empty' /tmp/claude-api-spend.json 2>/dev/null)"
+                  if [[ "$sp_upd" =~ ^[0-9]+$ ]] && [ $(( $(date +%s) - sp_upd )) -gt "${CLAUDE_API_SPEND_STALE_SECONDS:-1800}" ]; then
+                    echo "WARNING: claude-api-spend stale: counter updated $(( ($(date +%s) - sp_upd) / 60 )) min ago (claude-api-budget CronJob not writing)"
+                  fi
+                fi
                 if [[ "$blocked" == *" claude "* && "$blocked" != *" claude-api "* ]] \
                   && grep -qE '^CLAUDE_API_SPENT_ENGINE=claude[[:space:]]*$' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null; then
-                  sp_code="$(api GET "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases/claude-api-spend" /tmp/claude-api-spend.json)"
                   sp_pct="$(jq -r '.metadata.annotations["ai-factory/pct"] // "0"' /tmp/claude-api-spend.json 2>/dev/null | cut -d. -f1)"
                   [ "$sp_code" = 200 ] && [[ "$sp_pct" =~ ^[0-9]+$ ]] && [ "$sp_pct" -ge "${CLAUDE_API_SPENT_PCT:-98}" ] && blocked="${blocked}claude-api "
                 fi

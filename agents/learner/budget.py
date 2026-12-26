@@ -200,19 +200,27 @@ def decide(spent, limit, warn_pct, margin, now, until=None):
     return ("warn" if pct >= warn_pct else "ok"), None
 
 
+K8S_ATTEMPTS, K8S_PAUSE = 2, 5.0
+
+
 # ---- Kubernetes (service account of the job) -----------------------------------------------------------------------------
 def k8s(method, path, body=None, ct="application/json"):
     sa = "/var/run/secrets/kubernetes.io/serviceaccount"
     req = urllib.request.Request("https://kubernetes.default.svc" + path, method=method,
                                  data=None if body is None else json.dumps(body).encode(),
                                  headers={"Authorization": "Bearer " + open(f"{sa}/token").read(), "Content-Type": ct})
-    try:
-        with urllib.request.urlopen(req, timeout=30, context=ssl.create_default_context(cafile=f"{sa}/ca.crt")) as r:
-            return json.loads(r.read() or b"{}")
-    except urllib.error.HTTPError as ex:
-        if ex.code == 404:
-            return None
-        raise
+    for attempt in range(K8S_ATTEMPTS):
+        try:
+            with urllib.request.urlopen(req, timeout=30, context=ssl.create_default_context(cafile=f"{sa}/ca.crt")) as r:
+                return json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as ex:
+            if ex.code == 404:
+                return None
+            raise
+        except (urllib.error.URLError, OSError):  # a timeout of the API server (job failed 2026-12-25 22:40Z): once more, then the job fails
+            if attempt + 1 >= K8S_ATTEMPTS or method == "POST":  # a POST is not repeated: the first may have been created (409 on the second)
+                raise
+            time.sleep(K8S_PAUSE)
 
 
 def lease_path(ns, name=None):
