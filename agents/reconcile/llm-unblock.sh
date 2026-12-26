@@ -50,7 +50,7 @@ claude_unblock_tick() {
 # run note (annotation ai-factory/claude-api-probe) when count_tokens answers 200. Before this, nothing lifted the block on "ok": the Lease ran to the
 # date of the refusal (2026-12-17 -> 2027-01-01) although the provider took calls again on 2026-12-25.
 # Lifted only when ALL hold: the report is from a claude-api-probe pod and fresh; the block is running and was written by a claude-api-probe report
-# before the reading; no fresh report of the budget job (claude-api-budget) is on the run notes - the 100 USD month budget is not touched by this, and
+# before the reading; no report of quota-claude-api by any pod other than the probe (the budget job, a refused agent) is on the run notes - the 100 USD month budget is not touched by this, and
 # claude_api_budget_spent (the counter, 98 %) keeps working whatever the Lease says. Same switch as above (claude_unblock).
 # claude_api_probe_ok <notes.json> <now>: epoch of the newest fresh "ok" report of a claude-api-probe pod, nothing when there is none
 claude_api_probe_ok() {
@@ -66,8 +66,9 @@ claude_api_unblock_tick() {
   [ -s "$STATE/notes.json" ] || return 0
   now="$(date +%s)"
   t="$(claude_api_probe_ok "$STATE/notes.json" "$now")"; [ -n "$t" ] || return 0
-  # a fresh report of the budget job: the budget, not the provider, may be the reason of the block
-  jq -e '[.items[]? | select((.metadata.annotations["ai-factory/pod"] // "") | startswith("claude-api-budget-"))
+  # a report of quota-claude-api from any pod other than the probe (the budget job writes the persistent note run-note-claude-api-budget with pod
+  # "claude-api-budget"; an agent that was refused reports too): the budget or another reason may hold the block, the probe's HTTP 200 does not lift it
+  jq -e '[.items[]? | select((.metadata.annotations["ai-factory/pod"] // "") | startswith("claude-api-probe-") | not)
       | select(.metadata.annotations["ai-factory/quota-claude-api"] != null)] | length > 0' "$STATE/notes.json" >/dev/null 2>&1 && return 0
   code="$(api GET "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases/llm-block-claude-api" "$LB_DIR/probe-lease.json")"
   [ "$code" = 200 ] || return 0
