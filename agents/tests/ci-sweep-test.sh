@@ -234,21 +234,28 @@ gh() {
 : > "$swp/log"; sweep_repo R >/dev/null 2>&1
 grep -q "POST repos/R/actions/runs/555/rerun-failed-jobs" "$swp/log" && ok "sweep_repo: the pending re-run goes by the check runs of the tick, not by a second read" || bad "second read: $(cat "$swp/log")"
 # the CI ended long ago and the pending marker is still there after the tick (here the stub never settles it): one diagnostic comment, none when it exists or the CI ended just now
-grep -q "ci-rerun-stuck $S" "$swp/log" && ok "sweep_repo: a pending marker still open 10 min after the CI ended leaves a diagnostic comment" || bad "stuck comment missing: $(cat "$swp/log")"
-PEND_STUCK="$(jq -c --arg s "$S" '. + [{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-22T02:00:00Z","body":("<!-- factory:ci-rerun-stuck " + $s + " -->")}]' <<<"$PEND_NOW")"
+grep -q "rerun-stuck $S" "$swp/log" && ok "sweep_repo: a pending marker still open 10 min after the CI ended leaves a diagnostic comment" || bad "stuck comment missing: $(cat "$swp/log")"
+PEND_STUCK="$(jq -c --arg s "$S" '. + [{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-22T02:00:00Z","body":("<!-- factory-diag:rerun-stuck " + $s + " -->")}]' <<<"$PEND_NOW")"
 gh() { echo "$*" >> "$swp/log"; case "$*" in
     *"/pulls?state=open"*) echo '[{"number":9079,"user":{"login":"klaudiuszai[bot]"},"head":{"ref":"issue-1-x","sha":"'$S'","repo":{"full_name":"R"}},"base":{"ref":"develop"}}]';;
     *check-runs*) echo '{"check_runs":[{"app":{"slug":"github-actions"},"status":"completed","conclusion":"failure","completed_at":"2026-12-22T01:25:00Z","details_url":"https://github.com/R/actions/runs/555/job/1"}]}';;
     *comments*) echo "$PEND_STUCK";; esac; return 0; }
 : > "$swp/log"; sweep_repo R >/dev/null 2>&1
-! grep -q "pr comment .*ci-rerun-stuck" "$swp/log" && ok "sweep_repo: the diagnostic comment is posted once per commit" || bad "stuck twice: $(cat "$swp/log")"
+! grep -q "pr comment .*rerun-stuck" "$swp/log" && ok "sweep_repo: the diagnostic comment is posted once per commit" || bad "stuck twice: $(cat "$swp/log")"
+# green CI (nothing failed any more): no diagnostic although the marker stays
+gh() { echo "$*" >> "$swp/log"; case "$*" in
+    *"/pulls?state=open"*) echo '[{"number":9079,"user":{"login":"klaudiuszai[bot]"},"head":{"ref":"issue-1-x","sha":"'$S'","repo":{"full_name":"R"}},"base":{"ref":"develop"}}]';;
+    *check-runs*) echo '{"check_runs":[{"app":{"slug":"github-actions"},"status":"completed","conclusion":"success","completed_at":"2026-12-22T01:25:00Z","details_url":"https://github.com/R/actions/runs/555/job/1"}]}';;
+    *comments*) echo "$PEND_NOW";; esac; return 0; }
+: > "$swp/log"; sweep_repo R >/dev/null 2>&1
+! grep -q "rerun-stuck" "$swp/log" && ok "sweep_repo: a green CI with a leftover pending marker gets no diagnostic comment" || bad "stuck on green: $(cat "$swp/log")"
 NOWC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 gh() { echo "$*" >> "$swp/log"; case "$*" in
     *"/pulls?state=open"*) echo '[{"number":9079,"user":{"login":"klaudiuszai[bot]"},"head":{"ref":"issue-1-x","sha":"'$S'","repo":{"full_name":"R"}},"base":{"ref":"develop"}}]';;
     *check-runs*) echo '{"check_runs":[{"app":{"slug":"github-actions"},"status":"completed","conclusion":"failure","completed_at":"'$NOWC'","details_url":"https://github.com/R/actions/runs/555/job/1"}]}';;
     *comments*) echo "$PEND_NOW";; esac; return 0; }
 : > "$swp/log"; sweep_repo R >/dev/null 2>&1
-! grep -q "ci-rerun-stuck" "$swp/log" && ok "sweep_repo: no diagnostic comment while the CI ended less than 10 min ago" || bad "stuck too early: $(cat "$swp/log")"
+! grep -q "rerun-stuck" "$swp/log" && ok "sweep_repo: no diagnostic comment while the CI ended less than 10 min ago" || bad "stuck too early: $(cat "$swp/log")"
 # a dependency PR whose check still runs (red_since empty) and a pending older than 2 h: the person is asked
 gh() {
   echo "$*" >> "$swp/log"

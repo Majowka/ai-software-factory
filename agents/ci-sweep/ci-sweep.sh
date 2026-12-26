@@ -271,22 +271,25 @@ ${body}"
 
 # pending_stuck_report REPO N SHA DONE DONE_AT PENDING_AT REFRESH FAILED_AT CHECKS TICK_LOG NOW: the CI of SHA ended more than 10 minutes ago and the pending re-run is
 # still not settled after this tick (mm#9788, 2026-12-25: the re-run did not start for 21 min and the cluster log was lost, Loki refused the writes). One comment
-# per commit (marker ci-rerun-stuck) with the state the tick saw, so the cause is readable on GitHub itself. It asks nobody and sets no label.
+# per commit (marker factory-diag:rerun-stuck, not a `<!-- factory:ci-` marker: it is no answer to a red CI) with the state the tick saw, so the cause is readable on GitHub itself. It asks nobody and sets no label.
 pending_stuck_report() {
   local repo="$1" n="$2" sha="$3" done_="$4" done_at="$5" pending_at="$6" refresh="$7" failed_at="$8" checks="$9" tick_log="${10}" now="${11}" fresh nfail nact body
   [ "$done_" = 1 ] && [ -n "$done_at" ] && [ "$DRY_RUN" != true ] || return 0
   [ $(( now - $(date -d "$done_at" +%s) )) -ge 600 ] || return 0
   fresh="$(gh_to api --paginate "repos/${repo}/issues/${n}/comments?per_page=100" 2>/dev/null | jq -cs 'add // []')" || return 0
   rerun_pending "$fresh" "$sha" >/dev/null || return 0
-  jq -e --arg bot "$SWEEP_BOT" --arg m "<!-- factory:ci-rerun-stuck ${sha} -->" '[.[] | select(.user.login == $bot and ((.body // "") | contains($m)))] | length > 0' <<<"$fresh" >/dev/null 2>&1 && return 0
+  jq -e --arg bot "$SWEEP_BOT" --arg m "<!-- factory-diag:rerun-stuck ${sha} -->" '[.[] | select(.user.login == $bot and ((.body // "") | contains($m)))] | length > 0' <<<"$fresh" >/dev/null 2>&1 && return 0
   nfail="$(jq -r '[.check_runs[] | select(.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled", "action_required"))] | length' <<<"$checks" 2>/dev/null)"
+  # nothing red any more, or the tick itself settled it (green, only an allowlisted cancelled check): no marker is written then, and no diagnostic either
+  [ "${nfail:-0}" -gt 0 ] 2>/dev/null || return 0
+  case "$tick_log" in *"nothing failed any more"*) return 0 ;; esac
   nact="$(jq -r '[.check_runs[] | select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled")))] | length' <<<"$checks" 2>/dev/null)"
-  body="<!-- factory:ci-rerun-stuck ${sha} -->
+  body="<!-- factory-diag:rerun-stuck ${sha} -->
 :warning: **Diagnostics, no action needed from a person:** the CI of \`${sha:0:7}\` ended at ${done_at}, the pending re-run is still not settled after the tick at $(date -u -d "@${now}" +%H:%M:%SZ). State of the sweep: pending comment ${pending_at}, refresh=${refresh}, newest failure ${failed_at:-none}, failing checks ${nfail:-?} (GitHub Actions ${nact:-?}). Log of this tick:
 \`\`\`
 $(printf '%s' "$tick_log" | tail -n 12 | sed 's/`/'"'"'/g' | cut -c1-300)
 \`\`\`"
-  gh_to pr comment "$n" --repo "$repo" --body "$body" >/dev/null 2>&1 || log "$repo#$n: could not post ci-rerun-stuck" >&2
+  gh_to pr comment "$n" --repo "$repo" --body "$body" >/dev/null 2>&1 || log "$repo#$n: could not post rerun-stuck" >&2
 }
 
 # ---- Stall detector (observe) --------------------------------------------------------------------------------------------------------------------
