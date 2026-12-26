@@ -173,6 +173,20 @@ set_blocks opencode claude claude-api agy-gemini; dispatch
 set_blocks opencode claude claude-api agy-claude; dispatch
 [ "$(n_started)" = "$(ef_starts "$(ef_conf "$D/routing.env" LLM_SLOTS_AGY_WIDE)" "$max_active" "$review_lane")" ] && grep -q "on agy: at most $(ef_conf "$D/routing.env" LLM_SLOTS_AGY_WIDE) slots" "$D/out.log" && ok "agy: the Claude pool used up, the Gemini pool still takes runs (wide cap)" || bad "agy other half blocked: $(grep -E 'LLM|started' "$D/out.log")"
 
+# claude-api with the budget counter at 98 % and Claude Max blocked, no Lease llm-block-claude-api (2026-12-26: the probe lifted the Lease, the counter stood at
+# 98.5 %, 46 reviews started on claude-api and ended rc75): claude-api counts as used up, the runs go on agy
+spend() { jq -n --arg p "$1" '{metadata: {name: "claude-api-spend", labels: {"ai-factory/llm-spend": "claude-api"}, annotations: {"ai-factory/pct": $p}}, spec: {}}' > "$D/leases/claude-api-spend.json"; }
+spend 98.5; set_blocks opencode claude; dispatch
+read -r eng_s cap_s <<<"$(expect_for " opencode claude claude-api ")"
+[ "$eng_s" = agy ] && [ "$(n_started)" = "$(ef_starts "$cap_s" "$max_active" "$review_lane")" ] && grep -q "on agy: at most $cap_s slots" "$D/out.log" \
+  && ok "claude-api at 98.5 % of its budget and Claude blocked: counts as used up, the runs go on agy" || bad "claude-api spent, Claude blocked: $(grep -E 'LLM|started' "$D/out.log")"
+spend 50; dispatch
+grep -q "on claude-api: at most" "$D/out.log" && ok "claude-api at 50 % of its budget: takes the runs" || bad "claude-api under budget: $(grep -E 'LLM|started' "$D/out.log")"
+spend 99; set_blocks opencode; dispatch
+grep -q "on claude: at most" "$D/out.log" && ok "claude-api spent, Claude usable: Claude takes the runs (the subscription stands in)" || bad "claude-api spent, Claude usable: $(grep -E 'LLM|started' "$D/out.log")"
+rm -f "$D/leases/claude-api-spend.json"; set_blocks opencode claude; dispatch
+grep -q "on claude-api: at most" "$D/out.log" && ok "no spend Lease: claude-api stays usable" || bad "no spend Lease: $(grep -E 'LLM|started' "$D/out.log")"
+
 # Start patches. OpenCode free only: the egress pinning (pod template) is added; the server refuses it ("only status updates are allowed: spec",
 # #720): the run starts without it, with a status-only spec.
 set_blocks opencode claude claude-api agy-gemini agy-claude; dispatch

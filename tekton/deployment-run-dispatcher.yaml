@@ -461,6 +461,15 @@ spec:
                   | .metadata.labels["ai-factory/llm-block"] // empty] | unique | join(" ")' /tmp/llmblock.json 2>/dev/null) "
                 # agy has two independent pools (Leases llm-block-agy-gemini / llm-block-agy-claude): agy counts as blocked only when both are
                 [[ "$blocked" == *" agy-gemini "* && "$blocked" == *" agy-claude "* && "$blocked" != *" agy "* ]] && blocked="${blocked}agy "
+                # claude-api whose budget counter is at CLAUDE_API_SPENT_PCT (98 %) is run by the subscription (claude_api_budget_spent, llm-slot.sh), also with no
+                # Lease llm-block-claude-api: with Claude blocked it is blocked too, or a run started on it ends rc75 within seconds (2026-12-26: 46 reviews
+                # failed from 14:20Z once the probe had lifted the Lease while the counter stood at 98.5 %)
+                if [[ "$blocked" == *" claude "* && "$blocked" != *" claude-api "* ]] \
+                  && grep -qE '^CLAUDE_API_SPENT_ENGINE=claude[[:space:]]*$' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null; then
+                  sp_code="$(api GET "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases/claude-api-spend" /tmp/claude-api-spend.json)"
+                  sp_pct="$(jq -r '.metadata.annotations["ai-factory/pct"] // "0"' /tmp/claude-api-spend.json 2>/dev/null | cut -d. -f1)"
+                  [ "$sp_code" = 200 ] && [[ "$sp_pct" =~ ^[0-9]+$ ]] && [ "$sp_pct" -ge "${CLAUDE_API_SPENT_PCT:-98}" ] && blocked="${blocked}claude-api "
+                fi
                 def_engine="$(sed -n 's/^AGENT_ENGINE_DEFAULT=//p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"; def_engine="${def_engine:-opencode}"
                 fallback="$(sed -n 's/^LLM_QUOTA_FALLBACK=//p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"; fallback="${fallback:-none}"
                 last_resort="$(sed -n 's/^LLM_LAST_RESORT=//p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"; last_resort="${last_resort:-none}"

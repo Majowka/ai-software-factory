@@ -627,6 +627,7 @@ debug_save_agy() {
 quota_re='usage limit reached|hit your ([a-z0-9-]+ )?limit|limit will reset|turn on extra usage|upgrade to go plus|insufficient (balance|credits?)|quota (exceeded|exhausted)|GoUsageLimitError'
 # reset_seconds <text>: seconds until the reset named in a quota message ("resets in 3d 15h", "reset in 2 days
 # 4 hours 5 minutes", "retry-after: 3600"), 0 when it names none
+credit_secs() { local v="${!1:-3600}"; [[ "$v" =~ ^[0-9]+$ ]] && echo "$v" || echo 3600; }  # seconds of a credit-balance block: a number, else an hour
 reset_seconds() {
   local t s=0 n u ra
   t="$(grep -oiE 'resets? in( *[0-9]+ *(d|days?|h|hours?|m|min|minutes?|s|sec|seconds?)\b,?)+' <<<"$1" | head -n 1)"
@@ -1141,6 +1142,10 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
         # Budget refusal of the provider (Console monthly limit): lasts until the stated date, else the start of the next month (UTC), never 5 h
         until_ts="$(date -u -d "$(grep -oiE 'regain access on [0-9]{4}-[0-9]{2}-[0-9]{2}' "$out" | tail -n1 | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}') 00:00:00" +%s 2>/dev/null || true)"
         if ! [[ "$until_ts" =~ ^[0-9]+$ ]] || [ "$until_ts" -le "$now_ts" ]; then until_ts="$(date -u -d "$(date -u +%Y-%m-01) +1 month" +%s)"; fi
+      elif [ "$api_mode" = api ] && grep -qiE 'credit balance (is )?too low' "$out"; then
+        # The plan's API credit (renewed per billing cycle, nothing carried over) and bought credit are used up; a top-up (auto-reload) ends it at any
+        # moment, so only CLAUDE_API_CREDIT_BLOCK_SECONDS (3600): the probe (claude-api-probe) and the next task look again
+        until_ts=$(( now_ts + $(credit_secs CLAUDE_API_CREDIT_BLOCK_SECONDS) ))
       elif grep -qiE 'weekly|week' "$out"; then
         until_ts=$(( now_ts + 86400 ))
       else

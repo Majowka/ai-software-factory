@@ -24,6 +24,12 @@ window reports the engine used up until BUDGET_PERIOD_END. Without an end the wi
 started, or after the end; at 00:00 UTC on the 1st at the latest) the calendar month rule above applies again: the spend of the whole month, including what was
 spent before the window, counts once more, so a window that ends early in the month hands the engine back to the (probably used up) month budget.
 A window must lie inside one month (a longer one is ignored with a warning); changing START in the middle of a window restarts its count. Without the two variables nothing changes. Rollback: remove them.
+
+Billing cycle (optional): BUDGET_CYCLE_DAY (1-31, UTC) = the day of the month the plan's API credit renews (a Claude Max plan includes API credit per
+billing cycle; it expires with the cycle, nothing carries over). The budget then is the spend since the latest such day (a day beyond the end of a short month
+is the last day of it: 31 -> 28/29/30), BUDGET_USD is the limit of the cycle and a used-up cycle reports the engine used up until the start of the next one.
+A cycle may reach into the next month (and year). Without BUDGET_CYCLE_DAY the calendar month rule applies; BUDGET_PERIOD_START/END, when set and
+inside its window, win over the cycle. Rollback: remove BUDGET_CYCLE_DAY.
 """
 import concurrent.futures
 import datetime as dt
@@ -107,9 +113,7 @@ def month_spend(log, today, cache, engine="claude-api", since=None):
     always read again, and so is a day that was incomplete (it never enters the cache). since: first day that counts (a budget
     window inside the month); earlier days of the month are neither read nor summed."""
     days, total, incomplete = {}, 0.0, []
-    d = today.replace(day=1)
-    if since is not None and since > d:
-        d = since
+    d = since if since is not None else today.replace(day=1)
     while d <= today:
         k = d.isoformat()
         if (today - d).days >= 2 and k in cache:
@@ -158,6 +162,33 @@ def period_window(env, now):
     if start > now.date() or now >= end:
         return None
     return max(start, now.date().replace(day=1)), end
+
+
+def cycle_start(day, y, m):
+    """The date of cycle day `day` in month y-m (a day beyond the end of a short month is its last day)."""
+    last = (dt.date(y + (m == 12), m % 12 + 1, 1) - dt.timedelta(days=1)).day
+    return dt.date(y, m, min(day, last))
+
+
+def cycle_window(env, now):
+    """The billing cycle of BUDGET_CYCLE_DAY that contains `now`: (start date, end datetime 00:00 UTC of the next start), else None
+    (not set or unreadable: the calendar month rule applies)."""
+    raw = env.get("BUDGET_CYCLE_DAY", "").strip()
+    if not raw:
+        return None
+    try:
+        day = int(raw)
+        if not 1 <= day <= 31:
+            raise ValueError(raw)
+    except ValueError:
+        print(f"WARNING: BUDGET_CYCLE_DAY unreadable ({raw!r}, expected 1-31): the calendar month rule applies", file=sys.stderr)
+        return None
+    today = now.date()
+    start = cycle_start(day, today.year, today.month)
+    if start > today:
+        start = cycle_start(day, today.year - (today.month == 1), (today.month - 2) % 12 + 1)
+    nxt = cycle_start(day, start.year + (start.month == 12), start.month % 12 + 1)
+    return start, dt.datetime(nxt.year, nxt.month, nxt.day, tzinfo=dt.timezone.utc)
 
 
 def decide(spent, limit, warn_pct, margin, now, until=None):
@@ -236,16 +267,21 @@ def main(env=os.environ, now=None):
     log = learner.RunLog(env["RUN_LOG_URL"], env["RUN_LOG_ACCESS_KEY_ID"], env["RUN_LOG_SECRET_ACCESS_KEY"], env.get("RUN_LOG_REGION", "auto"))
     month = f"{now:%Y-%m}"
     state = {} if dry and not os.path.exists("/var/run/secrets/kubernetes.io/serviceaccount/token") else read_state(ns)
+    win = period_window(env, now)
+    cyc = None if win else cycle_window(env, now)
+    since, wend = win or cyc or (None, None)
+    period = f"{since.isoformat()}" if since else ""
+    if cyc:
+        month = f"cycle-{period}"  # a cycle reaches over a month change: its own key for the ratchet
+    lo = since or now.date().replace(day=1)
     cache = {}
     for k, v in state.items():
-        if k.startswith("ai-factory/day-" + month):
+        if k.startswith("ai-factory/day-"):
             try:
-                cache[k[len("ai-factory/day-"):]] = float(v)
+                if dt.date.fromisoformat(k[len("ai-factory/day-"):]) >= lo:
+                    cache[k[len("ai-factory/day-"):]] = float(v)
             except ValueError:
                 pass
-    win = period_window(env, now)
-    since, wend = win if win else (None, None)
-    period = f"{since.isoformat()}" if since else ""
     spent, days, incomplete = month_spend(log, now.date(), cache, engine, since)
     spent = ratchet(spent, state, month, period)
     pct = round(100.0 * spent / limit, 1) if limit > 0 else 100.0
@@ -264,12 +300,16 @@ def main(env=os.environ, now=None):
     for k, v in days.items():
         if k not in incomplete:  # an incomplete day is not cached
             ann[f"ai-factory/day-{k}"] = f"{v:.4f}"
-    for k in state:  # days of other months are dropped
-        if k.startswith("ai-factory/day-") and not k.startswith("ai-factory/day-" + month):
-            ann[k] = None
+    for k in state:  # days before the month / window / cycle are dropped
+        if k.startswith("ai-factory/day-"):
+            try:
+                if dt.date.fromisoformat(k[len("ai-factory/day-"):]) < min(lo, now.date().replace(day=1)):
+                    ann[k] = None  # (days of the month before a window stay: the calendar month rule needs them once the window is over)
+            except ValueError:
+                ann[k] = None
     write_state(ns, ann)
     if until:
-        write_note(ns, engine, until, f"budget {limit:.0f} USD used up ({spent:.2f} USD in {('window from ' + period) if period else month})")
+        write_note(ns, engine, until, f"budget {limit:.0f} USD used up ({spent:.2f} USD in {(('cycle from ' if cyc else 'window from ') + period) if period else month})")
         print(f"{engine} reported used up until {iso(until)} (reconcile writes llm-block-{engine})")
     elif clear_note(ns, engine):
         print(f"{engine} report of a used-up limit cleared (spend below the limit); now delete Lease llm-block-{engine} by hand if it is still there (not before: reconcile would rebuild it from the report)")
