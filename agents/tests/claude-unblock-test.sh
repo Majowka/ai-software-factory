@@ -129,4 +129,45 @@ llm_block_clear opencode r run-dispatcher "" run-dispatcher; rc=$?
 check "Go: a block written by the gate is lifted" '[ "$rc" = 0 ] && [ "$(date -u -d "$(until_of opencode)" +%s)" -le "$(date +%s)" ]'
 llm_block_clear opencode r run-dispatcher; check "an ended block: nothing to lift" '[ "$?" = 3 ]'
 llm_block_clear nosuch r x; check "no Lease: nothing to lift" '[ "$?" = 3 ]'
+
+# ---- claude-api: claude_api_unblock_tick (the probe answers 200, the block came from its own refusal) ----
+okiso() { date -u -d "@$1" +%FT%TZ; }
+apilease() { lease claude-api "$((now + 86400 * 5))" "$1"; jq --arg b "$2" '.metadata.annotations["ai-factory/set-by"] = $b' "$L/llm-block-claude-api.json" > "$L/x" && mv "$L/x" "$L/llm-block-claude-api.json"; }
+PB="reconcile (reported by claude-api-probe-29959987-kt2zf)"
+apitick() { jq -s '{items: .}' "$L"/run-note-*.json > "$w/state/notes.json" 2>/dev/null || echo '{"items":[]}' > "$w/state/notes.json"; claude_api_unblock_tick > "$w/tickout" 2>&1; }
+rm -f "$L"/run-note-*.json
+note run-note-q "{\"ai-factory/pod\": \"claude-api-probe-29959987-kt2zf\", \"ai-factory/quota-claude-api\": \"$((now + 86400 * 5)) provider refused the probe\"}"
+note run-note-pa "{\"ai-factory/pod\": \"claude-api-probe-29971357-hccnt\", \"ai-factory/claude-api-probe\": \"ok $(okiso "$fresh")\"}"
+apilease "$((now - 86400))" "$PB"
+MODE=observe apitick
+check "claude-api observe: logs, lifts nothing" 'grep -q "would be lifted" "$w/tickout" && [ "$(until_of claude-api)" = "$(iso $((now + 86400 * 5)))" ]'
+apitick
+check "claude-api: probe ok lifts the block that its own refusal wrote" '[ "$(date -u -d "$(until_of claude-api)" +%s)" -le "$(date +%s)" ] && grep -q "block lifted" "$w/tickout"'
+check "claude-api: the old refusal report is removed (quota_tick would write the block again)" 'jq -e ".metadata.annotations | has(\"ai-factory/quota-claude-api\") | not" "$L/run-note-q.json" >/dev/null'
+# a block of the budget job (or anything else) is not the probe's to lift
+apilease "$((now - 86400))" "reconcile (reported by claude-api-budget-29970640-x)"; note run-note-q "{\"ai-factory/quota-claude-api\": \"$((now + 86400 * 5)) budget\"}"
+apitick
+check "claude-api: a block written from the budget report stays" '[ "$(until_of claude-api)" = "$(iso $((now + 86400 * 5)))" ]'
+apilease "$((now - 86400))" "$PB"
+note run-note-b "{\"ai-factory/pod\": \"claude-api-budget\", \"ai-factory/quota-claude-api\": \"$((now + 86400 * 5)) budget\"}"
+apitick
+check "claude-api: the report of the budget job (pod claude-api-budget, as budget.py writes it) keeps the block (the month budget is not bypassed)" '[ "$(until_of claude-api)" = "$(iso $((now + 86400 * 5)))" ]'
+note run-note-b "{\"ai-factory/pod\": \"pr-review-agent-x\", \"ai-factory/quota-claude-api\": \"$((now + 86400 * 5)) refused\"}"
+apitick
+check "claude-api: a report of a refused agent keeps the block too" '[ "$(until_of claude-api)" = "$(iso $((now + 86400 * 5)))" ]'
+rm -f "$L/run-note-b.json"
+apilease "$((now - 60))" "$PB"
+apitick
+check "claude-api: a block written after the reading stays" '[ "$(until_of claude-api)" = "$(iso $((now + 86400 * 5)))" ]'
+apilease "$((now - 86400))" "$PB"
+note run-note-pa "{\"ai-factory/pod\": \"claude-api-probe-29971357-hccnt\", \"ai-factory/claude-api-probe\": \"ok $(okiso $((now - 6000)))\"}"; apitick
+check "claude-api: a stale ok (older than 90 min) stays" '[ "$(until_of claude-api)" = "$(iso $((now + 86400 * 5)))" ]'
+for st in "refused $(okiso "$fresh")" "auth $(okiso "$fresh")" "error $(okiso "$fresh")" "ok garbage"; do
+  note run-note-pa "{\"ai-factory/pod\": \"claude-api-probe-29971357-hccnt\", \"ai-factory/claude-api-probe\": \"$st\"}"; apitick
+  check "claude-api: report '${st%% *}' does not lift" '[ "$(until_of claude-api)" = "$(iso $((now + 86400 * 5)))" ]'
+done
+note run-note-pa "{\"ai-factory/pod\": \"pr-comment-agent-x\", \"ai-factory/claude-api-probe\": \"ok $(okiso "$fresh")\"}"; apitick
+check "claude-api: a report from another pod does not lift" '[ "$(until_of claude-api)" = "$(iso $((now + 86400 * 5)))" ]'
+note run-note-pa "{\"ai-factory/pod\": \"claude-api-probe-29971357-hccnt\", \"ai-factory/claude-api-probe\": \"ok $(okiso "$fresh")\"}"; MODE=off apitick
+check "claude-api: switch off stays" '[ "$(until_of claude-api)" = "$(iso $((now + 86400 * 5)))" ]'
 exit "$failed"
