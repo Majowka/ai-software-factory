@@ -5,7 +5,7 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 ok() { echo "ok: $*"; }
-eval "$(sed -n '/^agy_no_pool_block() {/,/^}/p' "$repo_root/agents/agent-config/agent-run.sh")"
+eval "$(sed -n '/^agy_earlier() {/,/^}/p;/^agy_no_pool_block() {/,/^}/p' "$repo_root/agents/agent-config/agent-run.sh")"
 set_log="$(mktemp)"; trap 'rm -f "$set_log"' EXIT
 llm_block_set() { printf '%s %s %s\n' "$1" "$2" "$3" > "$set_log"; }
 now="$(date +%s)"
@@ -24,4 +24,10 @@ done
 ok "unknown or past closing time: 6 h"
 AGY_NO_POOL_BLOCK_SECONDS=120 agy_no_pool_block $(( now + 36000 )) >/dev/null; read -r eng until reason < "$set_log"
 [ "$until" -le $(( now + 130 )) ] && ok "AGY_NO_POOL_BLOCK_SECONDS sets the cap" || fail "env cap: $until"
+# agy_earlier: the earlier known reopening time; 0 or junk = unknown (a pool that ran out in the same call must not be lost, and 0 must not win)
+[ "$(agy_earlier 0 500)" = 500 ] && [ "$(agy_earlier 500 0)" = 500 ] && [ "$(agy_earlier 300 500)" = 300 ] && [ "$(agy_earlier 500 300)" = 300 ] \
+  && [ "$(agy_earlier 0 0)" = 0 ] && [ "$(agy_earlier abc 700)" = 700 ] && [ "$(agy_earlier '' '')" = 0 ] && ok "agy_earlier: the earlier known time, unknown loses" || fail "agy_earlier"
+# the review case: Claude blocked for 2 h (min_until), Gemini ran out with a reset in 10 min (tried_until): block ends with the nearest
+got="$(agy_no_pool_block "$(agy_earlier $(( now + 7200 )) $(( now + 600 )))")"
+[ "$got" -ge $(( now + 590 )) ] && [ "$got" -le $(( now + 610 )) ] && ok "a pool tried in the same call keeps its earlier reopening time" || fail "tried pool: $got"
 echo "agy-no-pool-block-test: passed"
