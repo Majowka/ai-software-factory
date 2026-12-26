@@ -124,8 +124,8 @@ for mask in $(seq 0 $(( (1 << ${#ENGINES[@]}) - 1 ))); do
       n_fallback=$((n_fallback + 1))
       want="$(ef_starts "$cap" "$max_active" "$review_lane")"
       # claude-api is the reserve for CLAUDE_API_TASKS (REVIEW CI_FIX) while agy is used up too: only the review run of the four starts (api_only round)
-      if [ "$eng" = claude-api ] && [[ "$b" == *" agy-gemini "* && "$b" == *" agy-claude "* ]]; then
-        want=1; started pr-review-agent-run-rev || bad "$name: claude-api reserve: the review run did not start: $(grep -E 'LLM|started' "$D/out.log")"
+      if [ "$eng" = claude-api ] && ef_api_only "$b" "$D/routing.env"; then
+        want="$(ef_api_only_starts "$review_lane")"; started pr-review-agent-run-rev || bad "$name: claude-api reserve: the review run did not start: $(grep -E 'LLM|started' "$D/out.log")"
         n_apionly=$((n_apionly + 1))
       fi
       [ "$(n_started)" = "$want" ] && grep -q "LLM: opencode used up, on $eng: at most $cap slots in use" "$D/out.log" \

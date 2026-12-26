@@ -24,6 +24,9 @@ case "$eng" in
   none) echo "$(date -u +%FT%TZ) LLM: opencode used up, no usable fallback"; names="" ;;
   opencode-free) echo "$(date -u +%FT%TZ) LLM: opencode used up, on opencode-free: at most $cap slots in use (fix and ci-fix runs on pull requests, and with PLAN_UNAVAILABLE_SKIP=on issue runs of the free repositories without a plan; review and triage wait)"; names="pr-comment-agent-sim-fix issue-agent-sim-code" ;;
   default) names="issue-agent-sim-code pr-comment-agent-sim-fix issue-agent-sim-other pr-review-agent-sim-review" ;;
+  claude-api) echo "$(date -u +%FT%TZ) LLM: opencode used up, on $eng: at most $cap slots in use"
+    if ef_api_only "$blocked" "$ROUTING"; then names="pr-review-agent-sim-review"   # the reserve: only the review (CLAUDE_API_TASKS)
+    else names="$(echo pr-review-agent-sim-review issue-agent-sim-code pr-comment-agent-sim-fix issue-agent-sim-other | tr ' ' '\n' | head -n "$(ef_starts "$cap" "${MAX_ACTIVE:-6}" "${REVIEW_LANE:-0}")" | tr '\n' ' ')"; fi ;;
   *) echo "$(date -u +%FT%TZ) LLM: opencode used up, on $eng: at most $cap slots in use"; names="$(echo pr-review-agent-sim-review issue-agent-sim-code pr-comment-agent-sim-fix issue-agent-sim-other | tr ' ' '\n' | head -n "$(ef_starts "$cap" "${MAX_ACTIVE:-6}" "${REVIEW_LANE:-0}")" | tr '\n' ' ')" ;;
 esac
 echo "$(date -u +%FT%TZ) active 0/6, waiting 4 (0 held behind a run of the same task, 0 waiting for the task of their pull request)"

@@ -92,7 +92,7 @@ ca() { # <task> <claude block: none|hard> -> routed engine | claude_api_open rc
     llm_block_until() { case "$1:$CB" in claude:hard|claude-soft:hard) echo 9999999999 ;; opencode:*) echo 9999999999 ;; *) echo 0 ;; esac; }
     grep() { if [ "$1" = -qw ]; then return 0; fi; command grep "$@"; }
     pick() { local v="$1"; shift; printf '%s' "${!v:-${1:-}}"; }
-    CB="$2"; task="$1"; engine=claude; ROUTER_CLAUDE_ENGINE=claude CLAUDE_API_TASKS="REVIEW CI_FIX" ANTHROPIC_API_KEY=k CLAUDE_CODE_OAUTH_TOKEN=t
+    CB="$2"; task="$1"; engine=claude; ROUTER_CLAUDE_ENGINE=claude CLAUDE_API_TASKS="REVIEW CI_FIX FIX" ANTHROPIC_API_KEY=k CLAUDE_CODE_OAUTH_TOKEN=t
     export ROUTER_CLAUDE_ENGINE CLAUDE_API_TASKS ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN
     r="$(router_pick && echo "$engine_routed" || echo none)"; claude_api_open && o=open || o=closed; echo "$r $o" )
 }
@@ -103,7 +103,8 @@ r="$(ca REVIEW hard)"; check "reserve: Max blocked, OpenCode blocked: the review
 r="$(ca CI_FIX hard)"; check "reserve: Max blocked: the ci-fix may fall back to claude-api (open)" '[[ "$r" == *" open" ]]'
 r="$(ca IMPLEMENT hard)"; check "reserve: Max blocked: the implementation never falls back to claude-api (closed)" '[[ "$r" == *" closed" ]]'
 r="$(ca PLAN hard)"; check "reserve: Max blocked: the plan never falls back to claude-api (closed)" '[[ "$r" == *" closed" ]]'
-r="$(ca FIX hard)"; check "reserve: Max blocked: a person's fix never falls back to claude-api (closed)" '[[ "$r" == *" closed" ]]'
+r="$(ca FIX hard)"; check "reserve: Max blocked: a fix round of verify-build may fall back to claude-api (open; the dispatcher starts no person's fix on it)" '[[ "$r" == *" open" ]]'
+r="$(ca TRIAGE hard)"; check "reserve: Max blocked: triage never falls back to claude-api (closed)" '[[ "$r" == *" closed" ]]'
 r="$(ca REVIEW none)"; check "reserve: Max back (not blocked): new steps go to Max" '[[ "$r" == "claude "* ]]'
 check "router_pick never unpacks AGY_AUTH into shared HOME" '[ ! -e "$w/home/auth" ]'
 rem_agy() {

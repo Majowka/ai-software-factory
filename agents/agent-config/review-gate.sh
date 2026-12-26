@@ -62,7 +62,16 @@ review_engine_route() {
     sc="$(awk -v a="$sc" -v b="${sp:-1}" 'BEGIN{printf "%.4f", a * b}')"
     if awk -v x="$sc" -v y="$bs" 'BEGIN{exit !(x > y)}'; then best="$e"; bs="$sc"; fi
   done
-  if [ -n "$best" ] && awk -v x="$bs" 'BEGIN{exit !(x > 0)}'; then printf '%s' "$best"; else printf '%s' "$def"; fi
+  if [ -n "$best" ] && awk -v x="$bs" 'BEGIN{exit !(x > 0)}'; then printf '%s' "$best"; return; fi
+  # Nobody scores (OpenCode, Max and agy used up) and claude-api is the RESERVE (ROUTER_CLAUDE_ENGINE=claude, CLAUDE_API_FALLBACK on, not blocked, a
+  # reviewer other than claude-api itself): it reviews at once, not after a start of the fixed Claude that ends rc75 (2026-12-26)
+  if [ "$ce" = claude ] && [ "$def" = claude ] && [ "$fam" != claude ] \
+    && [ "$(sed -n 's/^[[:space:]]*CLAUDE_API_FALLBACK=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)" != off ] \
+    && [ "$( . "$cfg/llm-slot.sh" >/dev/null 2>&1; b="$(llm_block_until claude-api 2>/dev/null || echo 0)"; case "$b" in ''|*[!0-9]*) b=0 ;; esac; [ "$b" -gt "$now" ] && echo 1 || echo 0 )" = 0 ] \
+    && ! ( . "$cfg/llm-slot.sh" >/dev/null 2>&1; claude_api_budget_spent ) 2>/dev/null; then
+    printf '%s' claude-api; return
+  fi
+  printf '%s' "$def"
 }
 # review_pr_is_draft <PR URL>: exit 0 when the pull request is a draft (pr-review-agent in mode auto skips drafts)
 review_pr_is_draft() { [ "$(gh pr view "$1" --json isDraft -q .isDraft 2>/dev/null || true)" = true ]; }
