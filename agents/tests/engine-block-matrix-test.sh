@@ -193,7 +193,7 @@ grep -q "on claude: at most" "$D/out.log" && ok "claude-api spent, Claude usable
 rm -f "$D/leases/claude-api-spend.json"; set_blocks opencode claude; dispatch
 grep -q "on claude-api: at most" "$D/out.log" && ok "no spend Lease: claude-api stays usable" || bad "no spend Lease: $(grep -E 'LLM|started' "$D/out.log")"
 
-# A counter that is not written any more (CronJob claude-api-budget failed): a log line (alert factory-claude-api-budget-stale), the routing stays as it is
+# A counter that is not written any more (CronJob claude-api-budget failed): a log line (alert factory-claude-api-budget-stale in infrastructure#2485, not deployed), the routing stays as it is
 spend_at() { jq -n --arg p "$1" --arg u "$2" '{metadata: {name: "claude-api-spend", labels: {"ai-factory/llm-spend": "claude-api"}, annotations: {"ai-factory/pct": $p, "ai-factory/updated": $u}}, spec: {}}' > "$D/leases/claude-api-spend.json"; }
 spend_at 40 "$(date -u -d '-45 min' +%Y-%m-%dT%H:%M:%SZ)"; set_blocks opencode claude; dispatch
 grep -q "claude-api-spend stale: counter updated 4[4-6] min ago" "$D/out.log" && grep -q "on claude-api: at most" "$D/out.log" \

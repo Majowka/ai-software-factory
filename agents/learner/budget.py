@@ -218,7 +218,7 @@ def k8s(method, path, body=None, ct="application/json"):
                 return None
             raise
         except (urllib.error.URLError, OSError):  # a timeout of the API server (job failed 2026-12-25 22:40Z): once more, then the job fails
-            if attempt + 1 >= K8S_ATTEMPTS:
+            if attempt + 1 >= K8S_ATTEMPTS or method == "POST":  # a POST is not repeated: the first may have been created (409 on the second)
                 raise
             time.sleep(K8S_PAUSE)
 

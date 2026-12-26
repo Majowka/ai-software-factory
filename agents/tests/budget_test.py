@@ -350,6 +350,7 @@ class K8sRetry(unittest.TestCase):
         import io
         import urllib.error
         import unittest.mock as m
+        self.addCleanup(setattr, B, "K8S_PAUSE", B.K8S_PAUSE)
         B.K8S_PAUSE = 0
         sa = m.mock_open(read_data="x")
         resp = m.MagicMock()
@@ -367,6 +368,11 @@ class K8sRetry(unittest.TestCase):
         with m.patch("builtins.open", sa), m.patch.object(B.ssl, "create_default_context"), \
                 m.patch.object(B.urllib.request, "urlopen", side_effect=err) as u:
             self.assertIsNone(B.k8s("GET", "/x"))
+            self.assertEqual(u.call_count, 1)
+        with m.patch("builtins.open", sa), m.patch.object(B.ssl, "create_default_context"), \
+                m.patch.object(B.urllib.request, "urlopen", side_effect=urllib.error.URLError("timed out")) as u:
+            with self.assertRaises(urllib.error.URLError):
+                B.k8s("POST", "/x", {})
             self.assertEqual(u.call_count, 1)
 
 

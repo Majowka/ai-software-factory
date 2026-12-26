@@ -465,7 +465,7 @@ spec:
                 # Lease llm-block-claude-api: with Claude blocked it is blocked too, or a run started on it ends rc75 within seconds (2026-12-26: 46 reviews
                 # failed from 14:20Z once the probe had lifted the Lease while the counter stood at 98.5 %)
                 # The counter is written every 10 min by CronJob claude-api-budget: when ai-factory/updated is older than CLAUDE_API_SPEND_STALE_SECONDS
-                # (1800) the pct stands still and does not stop the spending before the credit ends (a log line only, alert factory-claude-api-budget-stale;
+                # (1800) the pct stands still and does not stop the spending before the credit ends (a log line only, alert factory-claude-api-budget-stale in infrastructure#2485, not deployed;
                 # routing is not changed: the provider refuses at the end of the credit)
                 sp_code="$(api GET "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases/claude-api-spend" /tmp/claude-api-spend.json)"
                 if [ "$sp_code" = 200 ]; then
