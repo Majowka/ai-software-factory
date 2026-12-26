@@ -36,3 +36,16 @@ ef_expect() {
 # pr-review-agent-*, as in production), on an engine with <slots> slots (99 = no cap, the default engine): the non-review runs take
 # min(slots, MAX_ACTIVE, 3); the review runs in its own lane (REVIEW_LANE > 0) on top of that, as the dispatcher does.
 ef_starts() { local n=$1; [ "$n" -le "$2" ] || n=$2; [ "$n" -le 3 ] || n=3; [ "${3:-0}" -gt 0 ] && n=$((n + 1)); echo "$n"; }
+# ef_api_only "<blocked engines>" <routing.env>: true when the round is the claude-api RESERVE of the dispatcher (api_only): claude-api is the engine
+# chosen (see ef_expect), CLAUDE_API_TASKS is not empty and agy, the last resort, is used up too (or none). Then only the review (and the automatic
+# ci-fix) runs start; the plan, implement and fix runs wait (2026-12-26). With agy usable the agent routes them to agy and nothing is held back.
+ef_api_only() {
+  local b="$1" r="$2" last tasks
+  ef_has "$b" agy-gemini && ef_has "$b" agy-claude && b="$b agy"
+  [ "$(ef_expect "$b" "$r" | cut -d' ' -f1)" = claude-api ] || return 1
+  tasks="$(ef_conf "$r" CLAUDE_API_TASKS)"; [ -n "${tasks// /}" ] || return 1
+  last="$(ef_conf "$r" LLM_LAST_RESORT)"; last="${last:-none}"
+  [ "$last" = none ] || ef_has "$b" "$last"
+}
+# ef_api_only_starts <REVIEW_LANE>: runs that start in an api_only round out of the three non-review runs and one review run: only the review
+ef_api_only_starts() { [ "${1:-0}" -gt 0 ] && echo 1 || echo 0; }

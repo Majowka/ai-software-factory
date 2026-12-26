@@ -28,13 +28,19 @@ check "agent-run: another engine stays" '[ "$(run 0 opencode-free)" = "opencode-
 check "agent-run: an engine:claude-api label stays" '[ "$(run 0 claude-api engine:claude-api)" = "claude-api claude off" ]'
 check "agent-run: without the subscription token nothing changes" '[ "$(run 0 claude-api "" "")" = "claude-api claude-api on" ]'
 # claude_api_open: a FALLBACK to claude-api needs credentials AND no active block (mm ci-fix 2026-12-21 00:40Z: fallback -> "usage threshold" -> agy)
-awk '/^claude_api_open\(\) \{/ { print }' "$cm/agent-run.sh" > "$w/open.sh"
+awk '/^claude_api_task_ok\(\) \{/ { print } /^claude_api_open\(\) \{/ { print }' "$cm/agent-run.sh" > "$w/open.sh"
 check "claude_api_open is defined" '[ -s "$w/open.sh" ]'
-open() { ( claude_api_ready() { [ "${READY:-1}" = 1 ]; }; llm_block_until() { echo "${B:-0}"; }; source "$w/open.sh"; claude_api_open ); }
+open() { ( claude_api_ready() { [ "${READY:-1}" = 1 ]; }; llm_block_until() { echo "${B:-0}"; }; pick() { local v="$1"; shift; printf '%s' "${!v:-${1:-}}"; }; source "$w/open.sh"; claude_api_open ); }
 check "claude_api_open: credentials, no block: open" 'open'
 check "claude_api_open: block active (budget / provider refusal / unreadable Lease): closed" '! B=$(( $(date +%s) + 600 )) open'
 check "claude_api_open: block over: open" 'B=$(( $(date +%s) - 5 )) open'
 check "claude_api_open: no credentials: closed" '! READY=0 open'
+# CLAUDE_API_TASKS: the reserve of the review and the automatic ci-fix (2026-12-26); empty = every task
+check "claude_api_open: CLAUDE_API_TASKS lists the task: open" 'task=REVIEW CLAUDE_API_TASKS="REVIEW CI_FIX" open && task=CI_FIX CLAUDE_API_TASKS="REVIEW CI_FIX" open && task=CI_FIX CLAUDE_API_TASKS="REVIEW,CI_FIX" open'
+check "claude_api_open: FIX is listed (fix rounds of verify-build after a ci-fix)" 'task=FIX CLAUDE_API_TASKS="REVIEW CI_FIX FIX" open && ! task=FIX CLAUDE_API_TASKS="REVIEW CI_FIX" open'
+check "claude_api_open: CLAUDE_API_TASKS does not list the task (plan, implement, fix, triage): closed" '! task=IMPLEMENT CLAUDE_API_TASKS="REVIEW CI_FIX" open && ! task=PLAN CLAUDE_API_TASKS="REVIEW CI_FIX" open && ! task=TRIAGE CLAUDE_API_TASKS="REVIEW CI_FIX" open'
+check "claude_api_open: CLAUDE_API_TASKS empty: every task" 'task=IMPLEMENT CLAUDE_API_TASKS="" open && task=PLAN open'
+check "claude_api_open: a task name that only contains a listed one (CI_FIX_X) is closed" '! task=CI_FIX_X CLAUDE_API_TASKS="REVIEW CI_FIX" open'
 # every entry to claude-api outside the claude-api case itself and the router's own read goes through claude_api_open
 left="$(grep -n 'claude_api_ready' "$cm/agent-run.sh" | grep -v '^[0-9]*:claude_api_ready()' | grep -v 'claude_api_ready || { echo "-"' | grep -v '! claude_api_ready' | grep -v 'claude_api_open()' | grep -v ':# ')"
 check "agent-run: no fallback to claude-api checks only the credentials (claude_api_ready left in: ${left:-none})" '[ -z "$left" ]'
@@ -46,4 +52,16 @@ printf 'llm_block_until() { case "$1" in opencode|agy) echo 9999999999 ;; *) ech
 rv() { ( source "$w/rev.sh"; review_engine_route "$1" "$2" ); }
 check "review: below the budget claude-api reviews" '[ "$(SPENT=0 rv opencode claude-api)" = claude-api ]'
 check "review: used up: the subscription reviews" '[ "$(SPENT=1 rv opencode claude-api)" = claude ]'
+# claude-api as the RESERVE (ROUTER_CLAUDE_ENGINE=claude): with OpenCode, Max and agy used up the review goes to claude-api at once (not a start of the fixed Claude that ends rc75)
+printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_ENGINE=claude\nCLAUDE_API_FALLBACK=on\n' > "$w/cfg/routing.env"
+printf 'llm_block_until() { case "$1" in opencode|agy|claude) echo 9999999999 ;; claude-api) echo "${CAB:-0}" ;; *) echo 0 ;; esac; }\nllm_spend_pct() { echo 0; }\nclaude_api_budget_spent() { [ "${SPENT:-}" = 1 ]; }\n' > "$w/cfg/llm-slot.sh"
+check "review reserve: OpenCode, Max, agy blocked: claude-api reviews" '[ "$(rv opencode claude)" = claude-api ]'
+check "review reserve: claude-api blocked too: the default reviewer stays (waits)" '[ "$(CAB=9999999999 rv opencode claude)" = claude ]'
+check "review reserve: the budget used up (subscription stands in): no claude-api" '[ "$(SPENT=1 rv opencode claude)" = claude ]'
+printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_ENGINE=claude\nCLAUDE_API_FALLBACK=off\n' > "$w/cfg/routing.env"
+check "review reserve: CLAUDE_API_FALLBACK=off: no claude-api" '[ "$(rv opencode claude)" = claude ]'
+# agy before claude-api (CLAUDE_API_TASKS reserve): with OpenCode and Max used up but agy usable the review goes to agy, claude-api keeps its credit
+printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_ENGINE=claude\nCLAUDE_API_FALLBACK=on\nROUTER_REVIEW_SPEED_AGY=0.8\n' > "$w/cfg/routing.env"
+printf 'llm_block_until() { case "$1" in opencode|claude) echo 9999999999 ;; *) echo 0 ;; esac; }\nllm_spend_pct() { echo 0; }\nclaude_api_budget_spent() { return 1; }\n' > "$w/cfg/llm-slot.sh"
+check "review reserve: OpenCode and Max used up, agy usable: agy reviews, not claude-api" '[ "$(rv opencode claude)" = agy ]'
 [ "$failed" = 0 ] || { echo "$failed failed"; exit 1; }

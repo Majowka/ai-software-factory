@@ -442,7 +442,7 @@ spec:
               # the primary fallback is also blocked), so at most LLM_SLOTS_<ENGINE> runs are active; no usable fallback
               # (none, or all blocked): nothing starts. A blocked Claude needs no gate (it falls back to OpenCode by itself).
               # The rest waits in the queue.
-              llm_cap=""; llm_why=""; llm_engine=""; llm_known=0; free_only=0
+              llm_cap=""; llm_why=""; llm_engine=""; llm_known=0; free_only=0; api_only=0; api_rev=0; api_cifix=0
               # Every paid engine used up: with PLAN_UNAVAILABLE_SKIP=on the issue runs of FREE_DEFAULT_REPOS start on free too (the plan step skips the
               # plan, plan_unavailable_skip in plan-spec.sh; a size L task fails that step and is resumed after the reset)
               plan_skip="$(sed -n 's/^PLAN_UNAVAILABLE_SKIP=["'"'"']\{0,1\}\([A-Za-z]*\).*/\1/p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"
@@ -480,6 +480,11 @@ spec:
                     use_fb="$fallback"
                   elif [ "$fallback" = claude ] && [ "$claude_api_fb" = on ] && [[ "$blocked" != *" claude-api "* ]]; then
                     use_fb="claude-api"
+                    # CLAUDE_API_TASKS (routing.env; empty = all): the credit is a reserve for these tasks only, the runs of the others wait (a plan or an
+                    # implementation started here would end rc75 in the pod, claude_api_task_ok, and resume in a loop; 2026-12-26)
+                    api_tasks=" $(sed -n 's/^CLAUDE_API_TASKS=["'"'"']\{0,1\}\([^"'"'"']*\).*/\1/p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1 | tr ',' ' ') "
+                    # (only while the last resort is used up too: with agy usable the agent routes the other tasks to agy, claude_api_task_ok is false for them)
+                    { [ -z "${api_tasks// /}" ] || { [ "$last_resort" != none ] && [[ "$blocked" != *" ${last_resort} "* ]]; }; } || { api_only=1; api_rev=0; api_cifix=0; [[ "$api_tasks" != *" REVIEW "* ]] || api_rev=1; [[ "$api_tasks" != *" CI_FIX "* ]] || api_cifix=1; }
                   elif [ "$last_resort" != none ] && [ "$last_resort" != "$def_engine" ] && [[ "$blocked" != *" ${last_resort} "* ]]; then
                     use_fb="$last_resort"
                   fi
@@ -556,7 +561,7 @@ spec:
               # creation; a newer push replaces it meanwhile) and while no engine can take it ($llm_cap 0: the default engine
               # used up with no usable fallback), and starts last. On the fallback it starts within its slots (LLM_SLOTS_<FALLBACK>).
               llm_yield=""; [ "$llm_cap" != 0 ] || llm_yield="$llm_why"
-              jq -rs --slurpfile closed /tmp/closed.json --arg mode "$lmode" --arg rvmode "$rvmode" --arg yield "$llm_yield" --argjson freeonly "$free_only" --arg freerepos " ${free_repos,,} " --arg planskip "$plan_skip" \
+              jq -rs --slurpfile closed /tmp/closed.json --arg mode "$lmode" --arg rvmode "$rvmode" --arg yield "$llm_yield" --argjson freeonly "$free_only" --argjson apionly "$api_only" --argjson apirev "$api_rev" --argjson apicifix "$api_cifix" --arg freerepos " ${free_repos,,} " --arg planskip "$plan_skip" \
                 --argjson now "$(date +%s)" --argjson deb "${REVIEW_DEBOUNCE_SECONDS:-0}" --argjson aged "${REVIEW_AGED_SECONDS:-600}" \
                 --argjson qgap "${RESUME_QUOTA_MIN_GAP:-300}" --arg canary "${CANARY_REPO:-Majowka/factory-canary}" --arg ciwait "${REVIEW_WAIT_CI:-off}" --argjson cicap "${REVIEW_CI_WAIT_SECONDS:-1800}" --argjson redcap "${REVIEW_CI_RED_HOLD_SECONDS:-21600}" --argjson engok "$([ "${llm_known:-0}" = 1 ] && [ "${llm_cap:-}" != 0 ] && echo 1 || echo 0)" '
                 # " aged" (keep it the last field of the plan line): a push review that waited REVIEW_AGED_SECONDS; " canary": every run of the
@@ -579,6 +584,7 @@ spec:
                 # not before RESUME_QUOTA_MIN_GAP (300 s) times its number in the chain, and never early while only OpenCode free is usable, except an automatic ci-fix run (pr-ci-fix-*, no plan step, free takes it, the key is unique so it never folds; without that, 2026-12-23, every engine used up, the resumes of fix runs waited 2 days for the agy reset while free was open; the others: a limit resume already ran through free, 2026-12-20: 101 s on a plan free cannot take) (label ai-factory/resume-quota: 5, 10, 15 min ...) after it was created, so a run that fails at once does not start the next one every 2 minutes, 2026-12-17): the not-before is the reset of the engine that failed last (agy, 6 days), another
                 # engine (Claude after its reset, claude-api) may be free long before
                 | [.[] | select(.pending and (.done | not)) | select((.not_before // 0) <= now or ($engok == 1 and ((.quota_resume | not) or (($freeonly == 0 or (.pipe == "pr-comment-agent" and (.name | startswith("pr-ci-fix-")))) and ($now - (.created | fromdateiso8601)) >= ($qgap * ([.quota_n, 1] | max))))))
+                    | select($apionly == 0 or (.review != null and $apirev == 1) or (.pipe == "pr-comment-agent" and (.name | startswith("pr-ci-fix-")) and $apicifix == 1))
                     | select($freeonly == 0 or (.review == null and ((.pipe == "pr-comment-agent"
                         and ((" \(.repo | ascii_downcase) " as $rp | $freerepos | contains($rp)) or .route_free))
                       or (($planskip == "on") and (.pipe == "issue-agent" or .pipe == "issue-comment-agent")
