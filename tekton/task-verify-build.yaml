@@ -202,6 +202,27 @@ spec:
         # the run log held only the gates of the LAST build, so 24 minutes between the review and the fix of mm#9081 (2026-12-22) could not be placed
         VT_FILE="$OUT/verify-timing.tsv"; : > "$VT_FILE"; T_VERIFY0=$SECONDS
         vt() { printf '%s\t%s\n' "$1" "$(( SECONDS - $2 ))" >> "$VT_FILE" 2>/dev/null || true; }
+        # One line per build attempt in out/debug/verify-attempts.jsonl (the debug-upload step of record-run puts it into the run log bucket):
+        # exit code, seconds, EVERY gate of the attempt with its note and a short reason from the log (hang, kill and failure lines, then the end of
+        # the log). The run log holds the gates of the last attempt only and the pod is gone an hour after the run, so a red or hung first attempt
+        # that a later one fixed left nothing to measure (mm#9653, 2026-12-26). Cut to 3 KB of reason; debug-upload scrubs it again. Never fails the step.
+        attempt_record() { # <exit code> <seconds>
+          local gj="[]" why=""
+          mkdir -p "$OUT/debug" 2>/dev/null || return 0
+          if [ -s "$OUT/ci-gates.md" ]; then
+            gj="$({ awk -F'|' 'NR > 2 && NF >= 4 {
+                n = $2; r = $3; t = $4; o = $5; gsub(/^ +| +$/, "", n); gsub(/^ +| +$/, "", t); gsub(/^ +| +$/, "", o); sub(/s$/, "", t)
+                st = (r ~ /:white_check_mark:/) ? "p" : (r ~ /:x:/) ? "f" : (r ~ /:warning:/) ? "w" : (r ~ /:construction:/) ? "i" : ""
+                if (st != "" && n ~ /^[a-z0-9][a-z0-9._-]{0,39}$/) printf "%s\t%s\t%s\t%s\n", n, st, (t ~ /^[0-9]+$/ ? t : 0), o
+              }' "$OUT/ci-gates.md" 2>/dev/null || true; } | head -n 12 | jq -Rsc '[split("\n")[] | select(length > 0) | split("\t") | {g: .[0], r: .[1], s: (.[2] | tonumber), n: ((.[3] // "") | .[0:160])}]' 2>/dev/null || echo '[]')"
+            [ -n "$gj" ] || gj="[]"
+          fi
+          why="$({ grep -E '^=== (Build ended|gate [^ ]+ hung|gate [^ ]+: (FAIL|stopped))|^error: gate [^ ]+ hung|repeated after a hang' "$LOG" 2>/dev/null | head -n 12
+                   if [ "$1" -ne 0 ]; then echo '--- end of the log ---'; tail -n 15 "$LOG" 2>/dev/null; fi; } | cut -c1-300 | head -c 3000 || true)"
+          jq -nc --argjson n "$(( $(wc -l < "$OUT/debug/verify-attempts.jsonl" 2>/dev/null || echo 0) + 1 ))" --argjson rc "$1" --argjson s "$2" --argjson gates "$gj" --arg why "$why" \
+            '{attempt: $n, rc: $rc, s: $s, gates: $gates, why: $why}' >> "$OUT/debug/verify-attempts.jsonl" 2>/dev/null || true
+          return 0
+        }
         MAX_FIX_ATTEMPTS="${MAX_FIX_ATTEMPTS:-3}"
         SELF_REVIEW_ROUNDS="${SELF_REVIEW_ROUNDS:-1}"
         # No new phase (fix attempt, review round) starts after BUDGET_MINUTES; every agent call stops at AGENT_DEADLINE,
@@ -216,7 +237,7 @@ spec:
           [ "$left" -lt "$want" ] && want="$left"; [ "$want" -ge 30 ] || want=30; echo "$want"
         }
         build_secs() { local t="${VERIFY_BUILD_TIMEOUT:-30m}" n; n="${t%[smh]}"; case "$t" in *m) echo $((n * 60));; *h) echo $((n * 3600));; *) echo "$n";; esac; }
-        rm -f "$OUT/verify-note.md" "$OUT/verify-failed" "$OUT/self-review.md" "$OUT/regression-check.md" "$OUT/no-auto-merge" "$OUT/ci-gates.md" "$OUT/stub-scan.md" "$OUT/oom" "$OUT/self-review-failed" "$OUT/verify-reason"
+        rm -f "$OUT/verify-note.md" "$OUT/verify-failed" "$OUT/self-review.md" "$OUT/regression-check.md" "$OUT/no-auto-merge" "$OUT/ci-gates.md" "$OUT/stub-scan.md" "$OUT/oom" "$OUT/self-review-failed" "$OUT/verify-reason" "$OUT/debug/verify-attempts.jsonl"
         # The dependency guard (dep-downgrade-guard.py) ran before this task: its merge hold survives the clean-up above
         [ -f "$OUT/dep-hold" ] && touch "$OUT/no-auto-merge"
         # Notes for the status comment on the issue / PR (run-note.sh)
@@ -711,6 +732,7 @@ spec:
           fi
           proc_sweep "after the build"
           vt b "$build_start"
+          attempt_record "$build_rc" "$((SECONDS - build_start))"
           if [ "$build_rc" -eq 0 ]; then
             # Section headers and their timings (the verify scripts print them), then the end of the log
             grep -E '^=== ' "$LOG" || true
