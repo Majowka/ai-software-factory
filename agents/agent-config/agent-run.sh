@@ -1220,19 +1220,27 @@ agy_earlier() {
   if [ "$a" -eq 0 ]; then echo "$b"; elif [ "$b" -eq 0 ] || [ "$a" -le "$b" ]; then echo "$a"; else echo "$b"; fi
 }
 # agy_no_pool_block MIN_UNTIL: no agy pool can take the task (every pool below the reserve, used up, or its usage unreadable): close agy
-# (Lease llm-block-agy, written by reconcile from the run note) until the nearest pool reopens, but at most AGY_NO_POOL_BLOCK_SECONDS (21600 = 6 h)
-# ahead, so one run tests it again after that. Without this the router and the dispatcher kept choosing agy (its Leases had expired or the
-# Claude pool is only read, never closed) and every review started on it ended rc75 within seconds (2026-12-26 09:01-09:46Z, 4 reviews).
+# (Lease llm-block-agy, written by reconcile from the run note). MIN_UNTIL is the nearest reopening time READ from a pool (its Lease, or the
+# usage reading): when it is known the block lasts exactly until then (at most AGY_NO_POOL_BLOCK_MAX_SECONDS, 12 h, so an unreadable pool is tried again and a
+# bogus date cannot hold agy for long), so the queue does not try agy again while every pool is known to be closed (2026-12-26: a 6 h cap ended at 19:41Z, the
+# Gemini pool reopens at 22:44Z, a burst of runs would have failed in between). Only when no time is known (0, past, junk) the block lasts
+# AGY_NO_POOL_BLOCK_SECONDS (21600 = 6 h) and one run tests agy again after that. Without the block the router and the dispatcher kept choosing
+# agy (its Leases had expired or the Claude pool is only read, never closed) and every review started on it ended rc75 within seconds
+# (2026-12-26 09:01-09:46Z, 4 reviews).
 agy_no_pool_block() {
-  local now cap until="${1:-0}"
-  now="$(date +%s)"; cap=$(( now + ${AGY_NO_POOL_BLOCK_SECONDS:-21600} ))
-  { [[ "$until" =~ ^[0-9]+$ ]] && [ "$until" -gt "$now" ] && [ "$until" -le "$cap" ]; } || until="$cap"
+  local now until="${1:-0}"
+  now="$(date +%s)"
+  if [[ "$until" =~ ^[0-9]+$ ]] && [ "$until" -gt "$now" ]; then
+    [ "$until" -le $(( now + ${AGY_NO_POOL_BLOCK_MAX_SECONDS:-43200} )) ] || until=$(( now + ${AGY_NO_POOL_BLOCK_MAX_SECONDS:-43200} ))
+  else
+    until=$(( now + ${AGY_NO_POOL_BLOCK_SECONDS:-21600} ))
+  fi
   llm_block_set agy "$until" "agy: every pool is below the reserve, used up or unreadable"
   echo "$until"
 }
 run_agy() { # $1: note for the header
   local model raw err out agy_prompt agy_mark until_ts now_ts t s u ucache="${agy_usage_cache:-$HOME/.agy-usage.json}"
-  local pool p bu gu g5f gwf min_until tried="" tried_until=0 obs_min
+  local pool p bu gu g5f gwf min_until known_until tried="" tried_until=0 obs_min obs_skip=0
   until_ts="$(llm_block_until agy)"; now_ts="$(date +%s)"
   if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -gt "$now_ts" ]; then
     echo "=== ${task}: Antigravity quota used up until $(date -u -d "@${until_ts}" '+%F %H:%M UTC'): not calling agy ===" | tee -a "$log"
@@ -1293,6 +1301,7 @@ run_agy() { # $1: note for the header
           fi
           if [ "${REVIEW_MODE:-}" = observe ] && awk -v v="$g5f" -v m="$obs_min" 'BEGIN{exit !(v*100 < m)}'; then
             echo "=== ${task}: Antigravity ${p} 5h usage below the observe reserve (${obs_min}%): skipping observe run on it ===" | tee -a "$log"
+            obs_skip=1
             { [ "$min_until" -eq 0 ] || [ $(( now_ts + 18000 )) -lt "$min_until" ]; } && min_until=$(( now_ts + 18000 ))
             continue
           fi
@@ -1306,10 +1315,12 @@ run_agy() { # $1: note for the header
       # A pool that ran out during this very call is skipped above (tried) and its reopening time was left out of min_until: add it back,
       # or the block for agy would outlast the nearest pool (CodeRabbit, asf#868)
       [ "$tried_until" -le "$now_ts" ] || min_until="$(agy_earlier "$min_until" "$tried_until")"
+      known_until="$min_until"
       [ "$min_until" -gt "$now_ts" ] || min_until=$(( now_ts + ${LLM_QUOTA_PROBE_SECONDS:-3600} ))
       [ -z "$tried" ] || echo "=== ${task}: agy: no pool left after ${tried# } ===" | tee -a "$log"
       echo "=== ${task}: Antigravity: every pool is below the reserve or used up until $(date -u -d "@${min_until}" '+%F %H:%M UTC'): not calling agy ===" | tee -a "$log"
-      agy_no_pool_block "$min_until" > /dev/null
+      # Not when an observe run was only kept out by its stricter reserve (AGY_OBSERVE_MIN_5H_PCT): ordinary tasks may still use that pool
+      [ "$obs_skip" = 1 ] || agy_no_pool_block "$known_until" > /dev/null
       rc=75; transient=quota; retry_after=$(( min_until - now_ts )); ran+=("agy (usage below the reserve)"); agy_blocked_auth
       return
     fi
