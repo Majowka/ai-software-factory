@@ -105,6 +105,66 @@ class Ratchet(unittest.TestCase):
         self.assertEqual(B.ratchet(1.0, {"ai-factory/month": "2026-12", "ai-factory/spent-usd": "x"}, "2026-12"), 1.0)
 
 
+
+class Window(unittest.TestCase):
+    """BUDGET_PERIOD_START / BUDGET_PERIOD_END: an allowance renewed in the middle of a month (2026-12-26)."""
+    def w(self, env, now):
+        return B.period_window(env, now)
+
+    def test_not_set_or_garbage_is_the_calendar_month(self):
+        n = dt.datetime(2026, 12, 26, 15, tzinfo=dt.timezone.utc)
+        self.assertIsNone(self.w({}, n))
+        self.assertIsNone(self.w({"BUDGET_PERIOD_START": ""}, n))
+        self.assertIsNone(self.w({"BUDGET_PERIOD_START": "not-a-date"}, n))
+        self.assertIsNone(self.w({"BUDGET_PERIOD_START": "2026-12-25", "BUDGET_PERIOD_END": "soon"}, n))
+
+    def test_version_a_start_without_end_lasts_to_the_end_of_the_month(self):
+        env = {"BUDGET_PERIOD_START": "2026-12-25"}
+        s, e = self.w(env, dt.datetime(2026, 12, 26, 15, tzinfo=dt.timezone.utc))
+        self.assertEqual((s, e), (dt.date(2026, 12, 25), dt.datetime(2027, 1, 1, tzinfo=dt.timezone.utc)))
+        # the last second of December still inside, 1 January 00:00:00Z: the calendar month rule again
+        self.assertIsNotNone(self.w(env, dt.datetime(2026, 12, 31, 23, 59, 59, tzinfo=dt.timezone.utc)))
+        self.assertIsNone(self.w(env, dt.datetime(2027, 1, 1, 0, 0, 0, tzinfo=dt.timezone.utc)))
+        self.assertIsNone(self.w(env, dt.datetime(2027, 1, 20, tzinfo=dt.timezone.utc)))
+
+    def test_version_b_end_time(self):
+        env = {"BUDGET_PERIOD_START": "2026-12-25", "BUDGET_PERIOD_END": "2026-12-27T18:00:00Z"}
+        self.assertEqual(self.w(env, dt.datetime(2026, 12, 27, 17, 59, tzinfo=dt.timezone.utc))[1], dt.datetime(2026, 12, 27, 18, tzinfo=dt.timezone.utc))
+        self.assertIsNone(self.w(env, dt.datetime(2026, 12, 27, 18, 0, tzinfo=dt.timezone.utc)))
+
+    def test_not_started_yet(self):
+        self.assertIsNone(self.w({"BUDGET_PERIOD_START": "2026-12-28"}, dt.datetime(2026, 12, 26, tzinfo=dt.timezone.utc)))
+
+    def test_start_in_an_earlier_month_is_held_inside_the_month(self):
+        env = {"BUDGET_PERIOD_START": "2026-11-20", "BUDGET_PERIOD_END": "2027-01-05T00:00:00Z"}
+        self.assertEqual(self.w(env, dt.datetime(2026, 12, 26, tzinfo=dt.timezone.utc))[0], dt.date(2026, 12, 1))
+
+    def test_spend_counts_only_from_the_start_day(self):
+        class Log:
+            def list_keys(self, prefix): return [prefix + "a.json"]
+            def get_json(self, key): return {"agents": [{"ran": ["claude-api"], "usd": 10.0}]}
+        total, days, inc = B.month_spend(Log(), dt.date(2026, 12, 26), {}, since=dt.date(2026, 12, 25))
+        self.assertEqual((total, sorted(days)), (20.0, ["2026-12-25", "2026-12-26"]))
+        total, days, inc = B.month_spend(Log(), dt.date(2026, 12, 3), {})
+        self.assertEqual(len(days), 3)
+
+    def test_ratchet_of_a_window_does_not_take_the_month_figure(self):
+        st = {"ai-factory/month": "2026-12", "ai-factory/spent-usd": "98.4927"}
+        self.assertEqual(B.ratchet(0.01, st, "2026-12", "2026-12-25"), 0.01)
+        self.assertEqual(B.ratchet(0.01, st, "2026-12"), 98.4927)
+        stw = {"ai-factory/month": "2026-12", "ai-factory/period": "2026-12-25", "ai-factory/spent-usd": "12.5"}
+        self.assertEqual(B.ratchet(3.0, stw, "2026-12", "2026-12-25"), 12.5)
+        # the window is over: the stored window figure is not a month figure
+        self.assertEqual(B.ratchet(99.5, stw, "2026-12"), 99.5)
+
+    def test_used_up_window_blocks_until_its_end(self):
+        end = dt.datetime(2026, 12, 27, 18, tzinfo=dt.timezone.utc)
+        self.assertEqual(B.decide(30, 30, 80, 0, NOW, end), ("blocked", end))
+        self.assertEqual(B.decide(10, 30, 80, 0, NOW, end), ("ok", None))
+        self.assertEqual(B.decide(25, 30, 80, 0, NOW, end), ("warn", None))
+        # without an end of its own: the first of the next month, as before
+        self.assertEqual(B.decide(100, 100, 80, 0, NOW)[1], dt.datetime(2027, 1, 1, tzinfo=dt.timezone.utc))
+
 class PermanentError(unittest.TestCase):
     def test_http_403_is_not_retried_but_503_is(self):
         import urllib.error
