@@ -152,6 +152,31 @@ grep -q 'statuses/abc123 -f state=pending -f context=factory/canary' "$w/gh-held
 rc=0; run_canary "$w/none.json" "$w/gh-none.log" || rc=$?
 [ "$rc" -eq 1 ] || fail "no implement run at all must fail (exit 1), got $rc"
 grep -q 'statuses/abc123 -f state=failure -f context=factory/canary' "$w/gh-none.log" || fail "no run: status must be failure: $(cat "$w/gh-none.log")"
+# a run that started and ended on the engine limit (rc 75, fail class `limit`) is inconclusive too (2026-12-26 13:14Z: "implement-failed,review-missing" with
+# every engine closed); a real failure class (verify) still fails
+cat > "$w/done.json" <<'JSON'
+{"items": [{"metadata": {"name": "done-run", "creationTimestamp": "2999-01-01T00:00:00Z"}, "status": {"startTime": "2999-01-01T00:00:01Z", "completionTime": "2999-01-01T00:00:09Z"}, "spec": {"pipelineRef": {"name": "issue-comment-agent"}, "params": [{"name": "repo-full-name", "value": "o/c"}, {"name": "issue", "value": "42"}]}}]}
+JSON
+cat > "$w/bin/kubectl" <<'SH'
+#!/usr/bin/env bash
+case "$*" in *"get pipelineruns -o json"*) cat "$RUNS_JSON" ;; *"get pipelinerun "*|*"get taskruns"*) echo '{}' ;; esac
+SH
+cat > "$w/run-log.sh" <<'SH'
+run_log_entry() { echo "$ENTRY"; }
+SH
+export ENTRY='{"result":"failed","fail":{"cls":"limit"}}'
+rc=0; run_canary "$w/done.json" "$w/gh-lim.log" || rc=$?
+[ "$rc" -eq 0 ] || fail "a run ended on the engine limit must be inconclusive (exit 0), got $rc: $(cat "$w/gh-lim.log.out")"
+grep -q 'statuses/abc123 -f state=pending -f context=factory/canary' "$w/gh-lim.log" || fail "limit: status must be pending: $(cat "$w/gh-lim.log")"
+! grep -q 'state=failure' "$w/gh-lim.log" || fail "limit must not write failure"
+export ENTRY='{"result":"failed","fail":{"cls":"verify"}}'
+rc=0; run_canary "$w/done.json" "$w/gh-vf.log" || rc=$?
+[ "$rc" -eq 1 ] || fail "a verify failure must fail the canary (exit 1), got $rc"
+grep -q 'state=failure' "$w/gh-vf.log" || fail "verify failure: status must be failure"
+unset ENTRY
+cat > "$w/run-log.sh" <<'SH'
+run_log_entry() { echo '{"result":"succeeded"}'; }
+SH
 # the last poll failed (stale `queued`) and the confirmation fails too: unknown state -> exit 2, no status at all
 cat > "$w/bin/kubectl" <<'SH'
 #!/usr/bin/env bash
