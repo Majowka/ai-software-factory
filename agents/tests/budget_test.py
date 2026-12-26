@@ -250,6 +250,44 @@ class Cycle(unittest.TestCase):
         self.assertEqual(notes[0][0], dt.datetime(2027, 1, 25, tzinfo=dt.timezone.utc))
         self.assertIn("cycle from 2026-12-25", notes[0][1])
 
+    def test_day_26_new_year_keeps_the_counter_and_26_january_resets_it(self):
+        """BUDGET_CYCLE_DAY=26 (credit of 2026-12-26): on 1 January the counter goes on (the cycle began 26.12), on 26 January it starts at 0."""
+        class Log:
+            def __init__(self, *a): pass
+            def list_keys(self, prefix): return [prefix + "a.json"]
+            def get_json(self, key): return {"agents": [{"ran": ["claude-api"], "usd": 2.0}]}
+
+        def go(state, now):
+            written = {}
+            orig = (B.learner.RunLog, B.read_state, B.write_state, B.write_note, B.clear_note)
+            try:
+                B.learner.RunLog = Log
+                B.read_state = lambda ns: dict(state)
+                B.write_state = lambda ns, ann: written.update(ann)
+                B.write_note = lambda ns, engine, until, reason: None
+                B.clear_note = lambda ns, engine: False
+                env = {"BUDGET_CYCLE_DAY": "26", "BUDGET_USD": "100", "DRY_RUN": "false", "RUN_LOG_URL": "u", "RUN_LOG_ACCESS_KEY_ID": "a",
+                       "RUN_LOG_SECRET_ACCESS_KEY": "b"}
+                B.main(env, now)
+            finally:
+                B.learner.RunLog, B.read_state, B.write_state, B.write_note, B.clear_note = orig
+            return written
+        t = lambda y, m, d, h=12: dt.datetime(y, m, d, h, tzinfo=dt.timezone.utc)
+        dec = {f"ai-factory/day-2026-12-{d}": "2.0" for d in range(26, 32)}  # 26.-31.12: 6 closed days x 2 USD in the cache
+        # 1 January: the same cycle key, days 26.12-01.01 = 7 days x 2 USD (1.01 is today, read again)
+        w = go(dec, t(2027, 1, 1))
+        self.assertEqual((w["ai-factory/month"], w["ai-factory/period"], w["ai-factory/spent-usd"]), ("cycle-2026-12-26", "2026-12-26", "14.0000"))
+        self.assertIn("ai-factory/day-2026-12-26", w)  # the December days stay in the cache after the year change
+        # 2 January: the counter goes on (8 days), the ratchet of the same key does not lower it
+        w = go({**dec, "ai-factory/month": "cycle-2026-12-26", "ai-factory/spent-usd": "14.0000"}, t(2027, 1, 2))
+        self.assertEqual((w["ai-factory/month"], w["ai-factory/spent-usd"]), ("cycle-2026-12-26", "16.0000"))
+        # 25 January 23:00: still the old cycle; 26 January 00:30: a new key, only the new day counts (2 USD), even with the old ratchet in the state
+        self.assertEqual(go(dec, t(2027, 1, 25, 23))["ai-factory/month"], "cycle-2026-12-26")
+        old = {**dec, "ai-factory/month": "cycle-2026-12-26", "ai-factory/spent-usd": "90.0000", "ai-factory/period": "2026-12-26"}
+        w = go(old, t(2027, 1, 26, 1))
+        self.assertEqual((w["ai-factory/month"], w["ai-factory/period"]), ("cycle-2027-01-26", "2027-01-26"))
+        self.assertEqual(w["ai-factory/spent-usd"], "2.0000")  # only 26.01 counts: 25.01 (yesterday) is before the new cycle, the old ratchet (90) is another key
+
 
 class PermanentError(unittest.TestCase):
     def test_http_403_is_not_retried_but_503_is(self):
