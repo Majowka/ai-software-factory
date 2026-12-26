@@ -21,7 +21,7 @@ case "$url" in
 esac
 C
 chmod +x "$w/curl"; printf 'jwt-secret\n' > "$w/jwt"
-printf 'llm_spend_pct() { echo "${SPEND:-95}"; }\n' > "$w/cfg/llm-slot.sh"
+printf 'llm_spend_pct() { echo "${SPEND:-95}"; }\nllm_block_until() { echo "${BLOCK:-0}"; }\n' > "$w/cfg/llm-slot.sh"
 run() { # <count_tokens code> <body> [DRY_RUN]
   NOTES="$w/notes"; CALLS="$w/calls"; : > "$NOTES"; : > "$CALLS"; export NOTES CALLS
   CONFIG_DIR="$w/cfg" CURL_BIN="$w/curl" STUB_CODE="$1" STUB_BODY="$2" DRY_RUN="${3:-false}" ANTHROPIC_IDENTITY_TOKEN_FILE="$w/jwt" \
@@ -50,4 +50,8 @@ run 400 "$limit"'"}}' true
 check "DRY_RUN writes nothing" '[ ! -s "$w/notes" ]'
 SPEND=50 run 400 "$limit"'"}}'
 check "below 90 %: no call, nothing written" '[ ! -s "$w/notes" ] && [ ! -s "$w/calls" ] && grep -q "no call" "$w/out"'
+SPEND=2 BLOCK="$(( $(date +%s) + 86400 ))" run 200 '{"input_tokens":8}'
+check "below 90 % but llm-block-claude-api active (a budget window reset the counter): the probe still calls and reports ok" 'grep -q "^claude-api-probe ok " "$w/notes" && grep -q count_tokens "$w/calls"'
+SPEND=2 BLOCK="$(( $(date +%s) - 60 ))" run 200 '{"input_tokens":8}'
+check "below 90 % and the block has ended: no call" '[ ! -s "$w/calls" ] && grep -q "no call" "$w/out"'
 [ "$failed" = 0 ] || { echo "failed"; exit 1; }

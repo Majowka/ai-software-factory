@@ -16,9 +16,12 @@ cfg="${CONFIG_DIR:-/config}"
 [ -r "$cfg/run-note.sh" ] && source "$cfg/run-note.sh" || run_note() { :; }
 [ -r "$cfg/llm-slot.sh" ] && source "$cfg/llm-slot.sh"
 export HOME="${HOME:-/tmp}"
-# No call while the estimate is far from the limit: only from PROBE_FROM_PCT (90) of the monthly budget by our counter
+# No call while the estimate is far from the limit: only from PROBE_FROM_PCT (90) of the budget by our counter, OR while Lease
+# llm-block-claude-api is active whatever the counter says (a budget window moved or reset the counter on 2026-12-26: without this the
+# probe stopped and a block written from its own refusal could never be lifted by an ok answer, claude_api_unblock_tick)
 pct="$(llm_spend_pct 2>/dev/null || echo 0)"; [[ "$pct" =~ ^[0-9]+$ ]] || pct=0
-if [ "$pct" -lt "${PROBE_FROM_PCT:-90}" ]; then echo "claude-api probe: spend ${pct}% < ${PROBE_FROM_PCT:-90}%, no call"; exit 0; fi
+blk="$(llm_block_until claude-api 2>/dev/null || echo 0)"; [[ "$blk" =~ ^[0-9]+$ ]] || blk=0
+if [ "$pct" -lt "${PROBE_FROM_PCT:-90}" ] && [ "$blk" -le "$(date +%s)" ]; then echo "claude-api probe: spend ${pct}% < ${PROBE_FROM_PCT:-90}% and no block, no call"; exit 0; fi
 probe_out="$(mktemp)"; hdr="$(mktemp)"; trap 'rm -f "$probe_out" "$hdr"' EXIT
 api="https://api.anthropic.com"
 # post <path> <header args...>: body from stdin, answer to $probe_out, prints the HTTP code. No credential in argv.
