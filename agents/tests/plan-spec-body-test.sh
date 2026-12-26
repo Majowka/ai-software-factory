@@ -19,6 +19,11 @@ sed 's|^- src/b.ts|- src/b.ts src/c.ts src/d.ts src/e.ts src/f.ts src/g.ts|' "$t
 if plan_spec_body "$t/many.txt"; then fail "more than 6 files"; fi
 awk '{print} /^## Files/ {for (i = 1; i <= 8; i++) printf "- frontend/public/locales/x%d/a.json\n- frontend/src/x%d.test.ts\n", i, i}' "$t/issue.txt" > "$t/l10n.txt"
 plan_spec_body "$t/l10n.txt" || fail "tests and translations counted against the file limit"
+# the headings of real issue bodies (mesh-manager, 2026-12-22)
+printf '## What\nx\n## Files to Modify\n- src/a.tsx\n## Implementation Steps\n1. do\n## Acceptance Criteria\nok\n' > "$t/real.txt"
+plan_spec_body "$t/real.txt" || fail "Implementation Steps / Acceptance Criteria not detected"
+printf '## What\nx\n## Files to Modify\n- src/a.tsx\n## Implementation Notes\nn\n## Acceptance Criteria\nok\n' > "$t/notes.txt"
+if plan_spec_body "$t/notes.txt"; then fail "Implementation Notes must not count as Steps"; fi
 echo "plan-spec-body-test: detection ok"
 
 plan_spec_escalate || fail "no plan must escalate"
@@ -46,6 +51,12 @@ echo "### Implementation plan" > "$t/plan.md"
 rr="$root/tekton/task-record-run.yaml"
 grep -q 'plan_esc=.*(kept|no_plan|questions|no_json|low_confidence|size_l|files)' "$rr" || fail "record-run: plan_esc closed set"
 grep -q 'REVIEW_RESULT_OUT' "$root/agents/agent-config/review-publish.sh" && grep -q 'name: review-result' "$root/tekton/pipeline-pr-review-agent.yaml" && grep -q 'name: review-result' "$root/tekton/components/stateless-review/pipeline.yaml" || fail "review result not passed to the run log"
+# producer of no_push: every failure branch of the push sets its reason, the publish step writes the file when nothing was pushed
+pc="$root/tekton/pipeline-pr-comment-agent.yaml"
+for r in factory_config fetch_failed conflict moved push_failed; do grep -q "NP_WHY=$r" "$pc" || fail "pr-comment: NP_WHY=$r not set"; done
+grep -q 'NP_WHY=""' "$pc" || fail "pr-comment: NP_WHY not reset"
+grep -q 'echo "${NP_WHY:-no_change}" > /workspace/out/no-push-reason' "$pc" || fail "pr-comment: no-push-reason not written"
+grep -q 'no-push-reason' "$rr" || fail "record-run does not read no-push-reason"
 echo "plan-spec-body-test: run log fields ok"
 
 j S '"a"'; plan_spec_floor; [ "$(jq -r .size "$t/plan.json")" = M ] || fail "S not raised to M"
