@@ -41,6 +41,26 @@ canary_verdict() {
     | {pass: (length == 0), failed: ., total_s: $total, lsp: ($t.lsp_ok // $t.by.lsp // 0), denied: ($t.denied // 0), waits: ($t.waits // 0)}'
 }
 
+# phase_lines <pipelinerun json> <taskruns json> -> one JSON line per task of the run: how long the run waited for its start and how long each
+# task ran (task, started, secs, pod). The nightly canary of 2026-12-26 took 1181 s (24.12: 777 s) and the pruner had already removed the
+# TaskRuns when someone looked: the phases are written to the log while they still exist, so a slow night can be explained (which task was slow).
+phase_lines() {
+  jq -cn --slurpfile pr "$1" --slurpfile tr "$2" '
+    def secs($a; $b): if ($a // "") == "" or ($b // "") == "" then null else (($b | fromdateiso8601) - ($a | fromdateiso8601)) end;
+    ($pr[0] // {}) as $p
+    | {phase: "run", name: ($p.metadata.name // ""), queued_s: secs($p.metadata.creationTimestamp; $p.status.startTime), ran_s: secs($p.status.startTime; $p.status.completionTime)},
+      (($tr[0].items // []) | sort_by(.status.startTime // "") | .[]
+        | {phase: "task", task: (.metadata.labels["tekton.dev/pipelineTask"] // .metadata.name), started: (.status.startTime // ""),
+           secs: secs(.status.startTime; .status.completionTime), pod: (.status.podName // "")})'
+}
+
+# phase_report <pipelinerun name>: phase_lines to the log. The node of a task pod is NOT read: Role factory-canary has no `pods` permission (only
+# pipelineruns and taskruns); adding it is a permission change that is left to Kamil. The pod name is in the line.
+phase_report() {
+  local line
+  phase_lines "$work/pr-$1.json" "$work/tr-$1.json" 2>/dev/null | while read -r line; do log "phase $line"; done
+}
+
 # pick_run <pipelineruns json file> <pipeline> <repo> <param name> <param value> <created not before>: the newest finished run of the pipeline for the
 # repo and the issue / pull request, created at or after the given time (empty when none)
 pick_run() {
@@ -167,6 +187,9 @@ main() {
     fi
     exit 0
   fi
+  # the phases of both runs go to the log before the verdict, whatever the verdict is (the TaskRuns are pruned within hours)
+  [ -z "$impl" ] || phase_report "$impl"
+  [ -z "$rev" ] || phase_report "$rev"
   local v; v="$(canary_verdict "$work/entry-${impl:-none}.json" "$([ -n "$rev" ] && echo "$work/entry-$rev.json" || echo /dev/null)" "$total")"
   echo "$v"
   # commit status on the head of the default branch of STATUS_REPO: the gate of the next pin

@@ -53,6 +53,22 @@ JSON
 [ "$(pick_run "$w/runs.json" pr-review-agent o/c pr-number 9 2026-12-03T02:41:00Z)" = review ] || fail "review run selection"
 [ -z "$(pick_run "$w/runs.json" pr-review-agent o/c pr-number 10 2026-12-03T02:41:00Z)" ] || fail "review of another PR picked"
 
+# phase_lines: queue wait and the duration of every task, in order of start
+cat > "$w/ph-pr.json" <<'JSON'
+{"metadata": {"name": "run1", "creationTimestamp": "2026-12-26T02:41:03Z"}, "status": {"startTime": "2026-12-26T02:41:22Z", "completionTime": "2026-12-26T02:51:50Z"}}
+JSON
+cat > "$w/ph-tr.json" <<'JSON'
+{"items": [
+ {"metadata": {"name": "run1-implement", "labels": {"tekton.dev/pipelineTask": "implement"}}, "status": {"startTime": "2026-12-26T02:43:00Z", "completionTime": "2026-12-26T02:51:40Z", "podName": "run1-implement-pod"}},
+ {"metadata": {"name": "run1-clone", "labels": {"tekton.dev/pipelineTask": "clone"}}, "status": {"startTime": "2026-12-26T02:41:23Z", "completionTime": "2026-12-26T02:42:50Z", "podName": "run1-clone-pod"}},
+ {"metadata": {"name": "run1-notstarted", "labels": {"tekton.dev/pipelineTask": "later"}}, "status": {}}
+]}
+JSON
+pl="$(phase_lines "$w/ph-pr.json" "$w/ph-tr.json")"
+[ "$(head -n1 <<<"$pl" | jq -c '[.phase, .queued_s, .ran_s]')" = '["run",19,628]' ] || fail "run phase: $(head -n1 <<<"$pl")"
+[ "$(sed -n 2p <<<"$pl" | jq -c '[.task, .started, .secs, .pod]')" = '["later","",null,""]' ] || fail "unstarted task must come first with empty fields: $pl"
+[ "$(grep '"clone"' <<<"$pl" | jq -r .secs)" = 87 ] && [ "$(grep '"implement"' <<<"$pl" | jq -r .secs)" = 520 ] || fail "task durations: $pl"
+
 # queued_run: a run the dispatcher still holds (PipelineRunPending, never started) is "queued"; a started, finished or foreign one is not
 cat > "$w/q.json" <<'JSON'
 {"items": [
