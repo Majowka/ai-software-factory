@@ -22,6 +22,22 @@ spec:
       labels:
         app: verify-postgres
     spec:
+      # Not on Karpenter KRA nodes (it would pin them and count toward the 25-node limit);
+      # prefer not the pve02 workers (memory overcommitted).
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: karpenter.sh/nodepool
+                    operator: DoesNotExist
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: NotIn
+                    values: [k3s-worker4, k3s-worker5, k3s-worker6]
       securityContext:
         runAsUser: 1000
         runAsGroup: 1000
