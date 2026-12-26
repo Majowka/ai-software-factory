@@ -97,7 +97,7 @@ slots_of() { ef_slots "$D/routing.env" "$1"; }
 ENGINES=(opencode claude claude-api agy-gemini agy-claude opencode-free)
 expect_for() { ef_expect "$1" "$D/routing.env"; }
 
-n_free_only=0; n_none=0; n_fallback=0
+n_free_only=0; n_none=0; n_fallback=0; n_apionly=0
 for mask in $(seq 0 $(( (1 << ${#ENGINES[@]}) - 1 ))); do
   blocked=(); for i in "${!ENGINES[@]}"; do [ $(( (mask >> i) & 1 )) = 1 ] && blocked+=("${ENGINES[$i]}"); done
   set_blocks "${blocked[@]}"; dispatch
@@ -123,10 +123,16 @@ for mask in $(seq 0 $(( (1 << ${#ENGINES[@]}) - 1 ))); do
     *)
       n_fallback=$((n_fallback + 1))
       want="$(ef_starts "$cap" "$max_active" "$review_lane")"
+      # claude-api is the reserve for CLAUDE_API_TASKS (REVIEW CI_FIX) while agy is used up too: only the review run of the four starts (api_only round)
+      if [ "$eng" = claude-api ] && ef_api_only "$b" "$D/routing.env"; then
+        want="$(ef_api_only_starts "$review_lane")"; started pr-review-agent-run-rev || bad "$name: claude-api reserve: the review run did not start: $(grep -E 'LLM|started' "$D/out.log")"
+        n_apionly=$((n_apionly + 1))
+      fi
       [ "$(n_started)" = "$want" ] && grep -q "LLM: opencode used up, on $eng: at most $cap slots in use" "$D/out.log" \
         && ok "$name: on $eng, $want run(s) start within its $cap slots" || bad "$name: expected $want start(s) on $eng: $(grep -E 'LLM|started' "$D/out.log")" ;;
   esac
 done
+[ "$n_apionly" -gt 0 ] && ok "claude-api reserve: $n_apionly combination(s) start only the review (the plan, implement and fix runs wait)" || bad "no claude-api api_only combination ran"
 ok "matrix: $(( 1 << ${#ENGINES[@]} )) combinations ($n_fallback on a fallback engine, $n_free_only on OpenCode free only, $n_none with nothing usable)"
 
 # Lease llm-block-agy itself (written by the agent when no agy pool can take a task, agy_no_pool_block): agy counts as used up although its pool
@@ -186,6 +192,19 @@ spend 99; set_blocks opencode; dispatch
 grep -q "on claude: at most" "$D/out.log" && ok "claude-api spent, Claude usable: Claude takes the runs (the subscription stands in)" || bad "claude-api spent, Claude usable: $(grep -E 'LLM|started' "$D/out.log")"
 rm -f "$D/leases/claude-api-spend.json"; set_blocks opencode claude; dispatch
 grep -q "on claude-api: at most" "$D/out.log" && ok "no spend Lease: claude-api stays usable" || bad "no spend Lease: $(grep -E 'LLM|started' "$D/out.log")"
+
+# claude-api reserve (agy used up too): the automatic ci-fix run starts as well as the review; a plan / implement / person's fix run waits
+cp "$D/runs.json" "$D/runs.reserve.json"
+{ jq -c '.items[]' "$D/runs.reserve.json"
+  jq -cn --arg c "$(now_iso -900)" '{metadata: {name: "pr-ci-fix-abc", creationTimestamp: $c, resourceVersion: "rv"}, spec: {pipelineRef: {name: "pr-comment-agent"}, status: "PipelineRunPending",
+    params: [{name: "repo-full-name", value: "Majowka/mesh-manager"}, {name: "pr-number", value: "7"}]}}'
+} | jq -s '{items: ., metadata: {}}' > "$D/runs.json"
+set_blocks opencode claude agy-gemini agy-claude; dispatch
+started pr-ci-fix-abc && started pr-review-agent-run-rev && ! started issue-agent-run-code && ! started issue-agent-run-other && ! started pr-comment-agent-run-fix \
+  && ok "claude-api reserve: the review and the automatic ci-fix start, the implementation and the person's fix wait" || bad "claude-api reserve ci-fix: $(grep -E 'LLM|started' "$D/out.log")"
+set_blocks opencode claude agy-gemini; dispatch
+started issue-agent-run-code && ok "claude-api, agy usable (Gemini pool closed only: agy is not blocked): no api_only restriction, the agent routes to agy" || bad "agy usable: $(grep -E 'LLM|started' "$D/out.log")"
+cp "$D/runs.reserve.json" "$D/runs.json"
 
 # Start patches. OpenCode free only: the egress pinning (pod template) is added; the server refuses it ("only status updates are allowed: spec",
 # #720): the run starts without it, with a status-only spec.

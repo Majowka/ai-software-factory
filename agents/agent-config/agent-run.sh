@@ -1011,7 +1011,10 @@ claude_api_ready() {
 # claude_api_open: claude-api has credentials AND its block (llm-block-claude-api: the budget, a provider refusal, an unreadable Lease) is not active.
 # Every FALLBACK to claude-api asks this, so a blocked claude-api is never entered (mm ci-fix 2026-12-21 00:40Z: fallback -> "usage threshold" -> agy).
 # The engine:claude-api label and the router keep claude_api_ready / their own block read.
-claude_api_open() { claude_api_ready && [ "$(llm_block_until claude-api)" -le "$(date +%s)" ]; }
+# claude_api_task_ok: CLAUDE_API_TASKS (routing.env, e.g. "REVIEW CI_FIX"; commas allowed) lists the tasks that may run on claude-api; empty = all. The credit is the plan's
+# 100 USD per billing cycle: Max first, claude-api a reserve for the review and the automatic ci-fix (2026-12-26). Every fallback and the router ask this through claude_api_open.
+claude_api_task_ok() { local l; l="$(pick CLAUDE_API_TASKS '')"; l="${l//,/ }"; [ -z "${l// /}" ] || [[ " $l " == *" ${task} "* ]]; }
+claude_api_open() { claude_api_ready && claude_api_task_ok && [ "$(llm_block_until claude-api)" -le "$(date +%s)" ]; }
 run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (claude-api), empty for OAuth subscription. Sets claude_limited when Claude Code hit its limit or was refused.
   local api_mode="${2:-}" eng_name="claude" slot_key="claude" model out raw err until_ts now_ts lsp_root lsp_dir lsp_args=() stream_args=()
   local -a auth_env=(-u ANTHROPIC_API_KEY -u ANTHROPIC_IDENTITY_TOKEN_FILE -u ANTHROPIC_ORGANIZATION_ID -u ANTHROPIC_SERVICE_ACCOUNT_ID -u ANTHROPIC_FEDERATION_RULE_ID -u ANTHROPIC_WORKSPACE_ID)
@@ -1416,6 +1419,7 @@ router_remaining() { # $1 engine -> fraction 0..1 (0 = unusable), "-" = no crede
       elif [ "$(llm_block_until claude-soft)" -gt "$(date +%s)" ]; then echo "$(pick ROUTER_CLAUDE_SOFT 0.4)"; else echo 1; fi ;;
     claude-api)
       claude_api_ready || { echo "-"; return; }
+      claude_api_task_ok || { echo "-"; return; }
       if [ "$(llm_block_until claude-api)" -gt "$(date +%s)" ]; then echo 0; else echo 1; fi ;;
     opencode)
       [ -n "${OPENCODE_API_KEY:-}" ] || { echo "-"; return; }

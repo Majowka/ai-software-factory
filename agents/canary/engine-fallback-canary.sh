@@ -125,7 +125,14 @@ for blocked in "${SCENARIOS[@]}"; do
     opencode-free) { [ "$nstarted" = 2 ] && [[ "$started" == *"pr-comment-agent-sim-fix "* && "$started" == *"issue-agent-sim-code "* ]] && grep -q "on opencode-free: at most $cap slots in use (fix and ci-fix runs on pull requests" "$work/out.log"; } \
       || bad="expected the fix run and the issue run of $free_repo on opencode-free (no plan), not the other repository or the review, started: ${started:-none}; $(grep -E 'LLM' "$work/out.log" | tail -n1)" ;;
     *) want="$(ef_starts "$cap" "${MAX_ACTIVE:-6}" "${REVIEW_LANE:-0}")"
-       { [ "$nstarted" = "$want" ] && grep -q "on $eng: at most $cap slots in use" "$work/out.log"; } || bad="expected $want start(s) on $eng, got $nstarted; $(grep -E 'LLM' "$work/out.log" | tail -n1)" ;;
+       # claude-api as the reserve (CLAUDE_API_TASKS, agy used up too): only the review starts; the plan, implement and fix runs wait
+       if [ "$eng" = claude-api ] && ef_api_only " $blocked " "$ROUTING_ENV"; then
+         want="$(ef_api_only_starts "${REVIEW_LANE:-0}")"
+         if [ "$nstarted" = "$want" ] && ! [[ "$started" == *"issue-agent-sim-"* || "$started" == *"pr-comment-agent-sim-fix "* ]] && grep -q "on $eng: at most $cap slots in use" "$work/out.log"; then :
+         else bad="expected only the review to start on the claude-api reserve, got $nstarted: ${started:-none}; $(grep -E 'LLM' "$work/out.log" | tail -n1)"; fi
+       else
+       { [ "$nstarted" = "$want" ] && grep -q "on $eng: at most $cap slots in use" "$work/out.log"; } || bad="expected $want start(s) on $eng, got $nstarted; $(grep -E 'LLM' "$work/out.log" | tail -n1)"
+       fi ;;
   esac
   [ -z "$bad" ] || true
   [ -z "$bad" ] && [ "$eng" != none ] && [ -n "${lat:-}" ] && [ "$lat" -gt "$START_MAX_S" ] && bad="first start after ${lat}s (limit ${START_MAX_S}s)"

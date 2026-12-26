@@ -737,7 +737,7 @@ map_pid=$!
 # The long phases (mirror, sync) take webhook deliveries and people's moves in between their items (wake.sh, pulse)
 PULSE=1
 # lap NAME: the seconds since the last lap, for the log of a slow tick
-lap() { local t; t="$(date +%s)"; laps="${laps} $1=$(( t - lap_at ))s"; lap_at="$t"; }
+lap() { local t; t="$(date +%s)"; laps="${laps} $1=$(( t - lap_at ))s"; lap_at="$t"; date +%s > "$ALIVE_FILE"; }  # a finished stage is progress: a tick of 6+ min with many tasks must not trip the 600 s liveness (2026-12-26: restarts 14:5xZ, 15:04Z)
 while :; do
   # A new version of the ConfigMap (mounted as a volume, updated in place): start over with it
   if [ "$(cat "$DIR"/*.sh 2>/dev/null | sha256sum)" != "$self" ]; then
