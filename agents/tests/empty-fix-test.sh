@@ -69,6 +69,20 @@ PATH="$w/bin:$PATH" POSTS="$w/posts" CNT="$w/cnt" EMPTY_FIX_RERUN_POLL=0 empty_f
 rm -f "$w/cnt"; rc=0
 PATH="$w/bin:$PATH" POSTS="$w/posts" CNT="$w/cnt" EMPTY_FIX_RERUN_POLL=0 EMPTY_FIX_RERUN_WAIT=0 empty_fix_rerun o/r abc 2>/dev/null || rc=$?
 [ "$rc" = 2 ] && ok "still in progress after the wait: exit 2" || fail "pending rc=$rc"
+# partial: run 111 is re-run, run 333 still runs at the deadline. Without the sweep the re-run made counts (0); with the sweep covering the PR the answer is "still running" (2)
+cat > "$w/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *check-runs*) printf '%s\n' '{"name":"A","conclusion":"failure","app":{"slug":"github-actions"},"details_url":"https://github.com/o/r/actions/runs/111/job/1"}' '{"name":"B","conclusion":"failure","app":{"slug":"github-actions"},"details_url":"https://github.com/o/r/actions/runs/333/job/1"}' ;;
+  *"-X POST"*runs/111/rerun-failed-jobs*) echo "$*" >> "$POSTS" ;;
+  *"-X POST"*rerun-failed-jobs*) echo "Cannot rerun a workflow run that is still in progress (HTTP 403)" >&2; exit 1 ;;
+  *actions/runs/333*) echo in_progress ;;
+esac
+STUB
+rc=0; : > "$w/posts"; PATH="$w/bin:$PATH" POSTS="$w/posts" EMPTY_FIX_RERUN_POLL=0 EMPTY_FIX_RERUN_WAIT=0 empty_fix_rerun o/r abc 2>/dev/null || rc=$?
+[ "$rc" = 0 ] && ok "partial re-run without the sweep: the re-run made counts" || fail "partial without sweep rc=$rc"
+rc=0; : > "$w/posts"; PATH="$w/bin:$PATH" POSTS="$w/posts" EMPTY_FIX_RERUN_POLL=0 EMPTY_FIX_RERUN_WAIT=0 EMPTY_FIX_PARTIAL_PENDING=1 empty_fix_rerun o/r abc 2>/dev/null || rc=$?
+[ "$rc" = 2 ] && grep -q runs/111/ "$w/posts" && ok "partial re-run with the sweep: exit 2, the finished run was re-run once" || fail "partial with sweep rc=$rc"
 # a completed run that refuses the re-run (no Actions access) is not waited for: exit 1
 cat > "$w/bin/gh" <<'STUB'
 #!/usr/bin/env bash
@@ -125,6 +139,32 @@ rc=0; PATH="$w/bin:$PATH" POSTS="$w/posts" CI_CONFIG_DIR="$w/cfg" empty_fix_reru
 # empty_fix_refresh alone (used after a re-run was already made)
 : > "$w/posts"
 PATH="$w/bin:$PATH" POSTS="$w/posts" CI_CONFIG_DIR="$w/cfg" empty_fix_refresh o/r abc 77 2>/dev/null && grep -q 'pulls/77/update-branch' "$w/posts" && ok "empty_fix_refresh updates a stale branch without a re-run" || fail "refresh alone: $(cat "$w/posts")"
+# empty_fix_base_wait: the failing checks fail the same way on the base (mm#9289): wait, no person asked, for EMPTY_FIX_BASE_WAIT_HOURS from the first wait comment
+mkdir -p "$w/bw"
+cat > "$w/bw/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in *issues/*/comments*) cat "$BW_COMMENTS" ;; *pulls/*) printf '%s\t%s\t%s\n' "${BW_BRANCH:-issue-5-x}" "${BW_AUTHOR:-klaudiuszai[bot]}" "o/r" ;; *) exit 1 ;; esac
+STUB
+chmod +x "$w/bw/gh"
+export SWEEP_REPOS="o/r"
+bwc() { printf '%s' "$1" > "$w/bwc.json"; PATH="$w/bw:$PATH" BW_COMMENTS="$w/bwc.json" "${@:2}"; }
+recent="$(date -u -d '-1 hour' +%Y-%m-%dT%H:%M:%SZ)"; old="$(date -u -d '-13 hours' +%Y-%m-%dT%H:%M:%SZ)"
+bwc '[]' empty_fix_base_wait o/r 5 && ok "base wait: the first time, wait" || fail "base wait first"
+bwc "[{\"user\":{\"type\":\"Bot\"},\"created_at\":\"$recent\",\"body\":\"<!-- factory:ci-base-wait abc -->\"}]" empty_fix_base_wait o/r 5 && ok "base wait: 1 h in, still waiting" || fail "base wait recent"
+bwc "[{\"user\":{\"type\":\"Bot\"},\"created_at\":\"$old\",\"body\":\"<!-- factory:ci-base-wait abc -->\"},{\"user\":{\"type\":\"Bot\"},\"created_at\":\"$recent\",\"body\":\"<!-- factory:ci-base-wait def -->\"}]" empty_fix_base_wait o/r 5 && fail "base wait: 13 h since the FIRST wait must end it, a newer commit does not restart it" || ok "base wait: over after 12 h from the first wait comment (a newer commit does not restart it)"
+bwc "[{\"user\":{\"type\":\"User\"},\"created_at\":\"$old\",\"body\":\"<!-- factory:ci-base-wait abc -->\"}]" empty_fix_base_wait o/r 5 && ok "base wait: a comment of a person does not count" || fail "base wait person"
+EMPTY_FIX_BASE_WAIT_HOURS=0 bwc '[]' empty_fix_base_wait o/r 5 && fail "base wait switched off" || ok "base wait: EMPTY_FIX_BASE_WAIT_HOURS=0 switches it off"
+PATH="$w/nobw:$PATH" empty_fix_base_wait o/r 5 && fail "base wait: unreadable comments must not wait" || ok "base wait: unreadable comments, a person is asked"
+BW_BRANCH=feature/x bwc '[]' empty_fix_base_wait o/r 5 && fail "base wait: a branch the sweep does not serve must not wait" || ok "base wait: not for a branch the sweep does not serve (feature/x)"
+bwc '[]' empty_fix_base_wait other/repo 5 && fail "base wait: a repository the sweep does not scan must not wait" || ok "base wait: not for a repository the sweep does not scan"
+BASE_WAIT_HOURS=1 bwc "[{\"user\":{\"type\":\"Bot\"},\"created_at\":\"$(date -u -d '-2 hours' +%Y-%m-%dT%H:%M:%SZ)\",\"body\":\"<!-- factory:ci-base-wait abc -->\"}]" empty_fix_base_wait o/r 5 && fail "base wait: BASE_WAIT_HOURS is the shared deadline" || ok "base wait: BASE_WAIT_HOURS overrides, the same name as the sweep"
+# ci_sweep_covers: only the pull requests the ci-sweep CronJob looks at can be left to it (ci-rerun-pending)
+(
+  source "$repo_root/agents/agent-config/empty-fix.sh"
+  gh() { case "$*" in *pulls/1*) printf 'issue-5-x\tklaudiuszai[bot]\tR/r\n';; *pulls/2*) printf 'feature/x\tperson\tR/r\n';; *pulls/3*) printf 'renovate/a\trenovate[bot]\tR/r\n';; *pulls/4*) printf 'issue-6-x\tperson\tR/r\n';; *) return 1;; esac; }
+  export SWEEP_REPOS="R/r"
+  ci_sweep_covers R/r 1 && ci_sweep_covers R/r 3 && ! ci_sweep_covers R/r 2 && ! ci_sweep_covers R/r 4 && ! ci_sweep_covers R/r 9 && ! ci_sweep_covers Other/x 1
+) && ok "ci_sweep_covers: factory issue-*, dependency branches; not a person's branch, other repositories or an unreadable PR" || fail "ci_sweep_covers"
 # a re-run finishes after the base moved but reuses the merge commit of the first run (mm#9081): the first run's creation time decides
 cat > "$w/bin/gh" <<'STUB'
 #!/usr/bin/env bash
@@ -143,4 +183,6 @@ PATH="$w/bin:$PATH" POSTS="$w/posts" RUN_JSON= CI_CONFIG_DIR="$w/cfg" empty_fix_
 # the first failed run (10:00) is NEWER than the base (09:30): the merge commit already contains it, no update although the check ended later
 : > "$w/posts"
 PATH="$w/bin:$PATH" POSTS="$w/posts" RUN_JSON='{"workflow_runs":[{"conclusion":"failure","created_at":"2026-12-21T10:00:00Z"}]}' CI_CONFIG_DIR="$w/cfg" empty_fix_refresh o/r abc 77 2>/dev/null && fail "base older than the first run must not update: $(cat "$w/posts")" || ok "base older than the first failed run: not updated"
+BW_BRANCH=renovate/x BW_AUTHOR=person bwc '[]' empty_fix_base_wait o/r 5 && fail "base wait: a dependency PR of a person must not wait" || ok "base wait: not for a dependency PR of a person"
+BW_AUTHOR=person bwc '[]' empty_fix_base_wait o/r 5 && fail "base wait: an issue-* PR of a person must not wait" || ok "base wait: not for an issue-* PR of a person"
 echo "all empty-fix tests passed"

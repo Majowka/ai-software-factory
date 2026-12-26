@@ -3,6 +3,8 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - clusterrolebinding-issue-agent-listener.yaml
+  - clusterrole-run-dispatcher-capacity.yaml
+  - clusterrolebinding-run-dispatcher-capacity.yaml
   - cronjob-requirements-scan.yaml
   - cronjob-standing-flaky.yaml
   - role-standing-detector.yaml
@@ -25,6 +27,7 @@ resources:
   - rolebinding-run-resume.yaml
   - cronjob-run-pruner.yaml
   - cronjob-webhook-replay.yaml
+  - cronjob-orphan-runners.yaml
   - cronjob-ci-sweep.yaml
   - role-ci-sweep.yaml
   - rolebinding-ci-sweep.yaml
@@ -43,12 +46,14 @@ resources:
   - role-engine-fallback-canary.yaml
   - rolebinding-engine-fallback-canary.yaml
   - cronjob-claude-api-probe.yaml
+  - cronjob-claude-max-probe.yaml
   - role-claude-api-budget.yaml
   - rolebinding-claude-api-budget.yaml
   - serviceaccount-claude-api-budget.yaml
   - role-webhook-replay.yaml
   - rolebinding-webhook-replay.yaml
   - serviceaccount-webhook-replay.yaml
+  - serviceaccount-orphan-runners.yaml
   - cronjob-factory-canary.yaml
   - role-factory-canary.yaml
   - rolebinding-factory-canary.yaml

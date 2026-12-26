@@ -141,11 +141,19 @@ reduce_runs='.items[] | select(((.spec.params // []) | any(.name == "mode" and .
 # list_runs OUTFILE: every run of the namespace, reduced; 0 when all pages came
 list_runs() {
   local out="$1" cont="" code
-  : > "$out.part"; : > "$STATE/unreconciled.part"
+  : > "$out.part"; : > "$STATE/unreconciled.part"; : > "$STATE/obs.part"
   while :; do
     code="$(kapi GET "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns?limit=50${cont:+&continue=$cont}" "$STATE/page.json")"
     if [ "$code" != 200 ]; then echo "could not list PipelineRuns (HTTP ${code})" >&2; return 1; fi
     jq -c "$reduce_runs" "$STATE/page.json" >> "$out.part" || return 1
+    # Waiting automatic reviews (mode observe) are invisible to everything above; only obs_sweep looks at them: one that waits for a pull
+    # request that has been closed or merged is not needed (2026-12-23: 36 of 76 waiting reviews belonged to merged pull requests)
+    jq -c '.items[] | select(.spec.status == "PipelineRunPending" and .spec.pipelineRef.name == "pr-review-agent"
+        and ((.spec.params // []) | any(.name == "mode" and .value == "observe")))
+      | ((.spec.params // []) | map({key: .name, value: (.value | tostring)}) | from_entries) as $p
+      | select(($p["repo-full-name"] // "") != "" and (($p["pr-number"] // "") != ""))
+      | {name: .metadata.name, key: "\($p["repo-full-name"])#\($p["pr-number"])", rv: .metadata.resourceVersion,
+         requested: (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp)}' "$STATE/page.json" >> "$STATE/obs.part"
     # Finished runs whose outcome is not recorded yet (outcomes_tick; run-pruner waits for ai-factory/reconciled)
     jq -c '.items[] | select(.status.completionTime != null and .metadata.annotations["ai-factory/reconciled"] == null)
       | ((.spec.params // []) | map({key: .name, value: (.value | tostring)}) | from_entries) as $p
@@ -155,7 +163,7 @@ list_runs() {
          status: ((.status.conditions // [])[0] | if . == null then "unknown" elif .status == "True" then "succeeded"
            elif ((.reason // "") | test("Cancel")) then "cancelled" else "failed" end)}' "$STATE/page.json" >> "$STATE/unreconciled.part"
     cont="$(jq -r '.metadata.continue // "" | @uri' "$STATE/page.json")"
-    [ -n "$cont" ] || { mv "$STATE/unreconciled.part" "$STATE/unreconciled.jsonl"; mv "$out.part" "$out"; return 0; }
+    [ -n "$cont" ] || { mv "$STATE/unreconciled.part" "$STATE/unreconciled.jsonl"; mv "$STATE/obs.part" "$STATE/obs.jsonl"; mv "$out.part" "$out"; return 0; }
   done
 }
 
@@ -252,6 +260,51 @@ backlog_load() {
     | "\($a["ai-factory/task"]) \($h[1] | tonumber | todate)"' "$STATE/bl.json" > "$1" 2>/dev/null || : > "$1"
 }
 
+# obs_sweep: deletes the waiting automatic reviews (mode observe) of pull requests that are closed or merged (requested before the close).
+# Same switch as the runs of closed tasks (cancel): observe only says what it would delete, off does nothing. A run the dispatcher started
+# in the meantime changed (409) and is left alone. The state of a pull request comes from task_state (ETag cache).
+obs_sweep() {
+  local cancel key name rv requested st closed_at code lines n start i reads t0
+  cancel="$(mode cancel)"
+  [ "$cancel" != off ] || return 0
+  [ -s "$STATE/obs.jsonl" ] || return 0
+  mapfile -t lines < <(jq -r '"\(.key) \(.name) \(.rv) \(.requested)"' "$STATE/obs.jsonl" 2>/dev/null)
+  n="${#lines[@]}"
+  [ "$n" -gt 0 ] || return 0
+  # Bounded per tick (OBS_SWEEP_MAX pull requests read, OBS_SWEEP_SECONDS): the rest follows next tick from the saved position,
+  # so a slow GitHub cannot hold back the heartbeat of the regular reconcile
+  start="$(cat "$STATE/obs.offset" 2>/dev/null || echo 0)"
+  [[ "$start" =~ ^[0-9]+$ ]] || start=0
+  start=$(( start % n )); reads=0; t0="$(date +%s)"
+  for (( i = 0; i < n; i++ )); do
+    if [ "$reads" -ge "${OBS_SWEEP_MAX:-30}" ] || [ $(( $(date +%s) - t0 )) -ge "${OBS_SWEEP_SECONDS:-90}" ]; then break; fi
+    read -r key name rv requested <<< "${lines[$(( (start + i) % n ))]}"
+    [ -n "$name" ] || continue
+    if [ -n "${FACTORY_REPOS:-}" ] && [[ " $FACTORY_REPOS " != *" ${key%#*} "* ]]; then continue; fi
+    reads=$(( reads + 1 ))
+    st="$(task_state "$key")"
+    # A rate limit ended the sweep: the tick is not complete (no heartbeat), like every other read that hits it
+    if [ -s "$BACKOFF_FILE" ] && [ "$(cat "$BACKOFF_FILE")" -gt "$(date +%s)" ]; then return 1; fi
+    [ "${st%% *}" = closed ] || continue
+    closed_at="${st#closed }"
+    [[ "$requested" > "$closed_at" ]] && continue
+    if [ "$cancel" = observe ]; then
+      echo "$(date -u +%FT%TZ) observe: would delete ${name}: ${key} was closed or merged at ${closed_at}"
+      continue
+    fi
+    code="$(kapi DELETE "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns/${name}" "$STATE/out.json" \
+      -H 'Content-Type: application/json' --data "{\"preconditions\":{\"resourceVersion\":\"${rv}\"}}")"
+    case "$code" in
+      200|202) echo "$(date -u +%FT%TZ) deleted waiting run ${name}: ${key} was closed or merged at ${closed_at} (automatic review, nobody needs it)" ;;
+      404) ;;
+      409) echo "$(date -u +%FT%TZ) ${name} changed (started?) before it could be deleted: next round" ;;
+      *) echo "could not delete ${name} (HTTP ${code}): $(jq -r '.message // .' "$STATE/out.json" 2>/dev/null)" >&2 ;;
+    esac
+  done
+  echo $(( (start + i) % n )) > "$STATE/obs.offset"
+  return 0
+}
+
 # reconcile_tick: one round. Writes CLOSED_FILE and TASK_OF_FILE and stops the runs of closed tasks.
 reconcile_tick() {
   local now key st closed_at name pending cancelling code task cancel
@@ -327,6 +380,9 @@ reconcile_tick() {
                   annotations: ((.metadata.annotations // {}) | with_entries(select(.key | startswith("ai-factory/")))) }, spec: .spec}' "$STATE/run-copy.json" > "$STATE/run-new.json"
                 code="$(kapi POST "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns" "$STATE/out.json" -H 'Content-Type: application/json' --data "$(cat "$STATE/run-new.json")")"
                 echo "$(date -u +%FT%TZ) ${key}: the label was lifted during the delete: ${name} created again (HTTP ${code})"
+              else
+                # Countable trace (Loki): one line per skipped run (not for a run created again), same prefix as authorize-author
+                printf 'factory-skip %s\n' "$(jq -cn --arg k "$key" --arg r "$name" '{reason: "no-auto-dispatch", how: "deleted-waiting-run", key: $k, run: $r}')"
               fi ;;
             404) ;;
             409) echo "$(date -u +%FT%TZ) ${name} changed (started?) before it could be deleted: next round" ;;
@@ -374,6 +430,7 @@ reconcile_tick() {
         fi
       done
   done < <(task_keys "$STATE/runs.jsonl" "$now")
+  obs_sweep || return 1
   sort -u "$STATE/closed.new" > "$STATE/closed.sorted"
   mv "$STATE/closed.sorted" "$CLOSED_FILE"
   # A finished run whose outcome is not written yet keeps its pull request -> task line: task_keys no longer lists it,
@@ -385,7 +442,7 @@ reconcile_tick() {
   mv "$STATE/taskof.sorted" "$TASK_OF_FILE"
   date +%s > "$OK_FILE.tmp" && mv "$OK_FILE.tmp" "$OK_FILE"
   # Forget the cache of tasks without runs (pruned)
-  jq -r '.key' "$STATE/runs.jsonl" | tr '/#' '__' | sort -u > "$STATE/known.txt"
+  { jq -r '.key' "$STATE/runs.jsonl"; jq -r '.key' "$STATE/obs.jsonl" 2>/dev/null; } | tr '/#' '__' | sort -u > "$STATE/known.txt"
   for f in "$STATE"/cache/*; do
     [ -e "$f" ] || continue
     grep -qxF "$(basename "$f" .pr)" "$STATE/known.txt" || rm -f "$f"
@@ -612,6 +669,9 @@ quota_tick() {
 LB_DIR="${LB_DIR:-$STATE/llm-block}"
 source "$RDIR/llm-block.sh"
 
+# claude_unblock_tick: early end of a Claude Max block by the reading of the claude-max-probe CronJob (switch claude_unblock)
+source "$RDIR/llm-unblock.sh"
+
 # mirror_tick: state labels ai:* as a mirror of the task state (switch mirror)
 source "$RDIR/mirror.sh"
 
@@ -631,6 +691,8 @@ source "$RDIR/sync.sh"
 source "$RDIR/review-drop.sh"
 # Runs that wait in the queue: a note with the reason on the pull request (queue-note.sh)
 source "$RDIR/queue-note.sh"
+# Automatic reviews wait for the finished CI of their commit (review-ci.sh; switch REVIEW_WAIT_CI)
+source "$RDIR/review-ci.sh"
 
 # tick_sleep: the pause before the next tick. RECONCILE_BUSY_SECONDS (15) while a task has a waiting or working run or one that
 # finished in the last 5 minutes (its outcome and the next label are due), otherwise RECONCILE_SECONDS: a transition of the
@@ -689,6 +751,8 @@ while :; do
   cmd_scan
   # Kubernetes only, also while GitHub asks to wait
   quota_tick
+  claude_unblock_tick
+  claude_api_unblock_tick
   # RUNS_OK: the run listing of this tick is complete (the idle label sweep removes labels only on a complete one)
   if [ "$rc" = 0 ]; then RUNS_OK=1; elif list_runs "$STATE/runs.jsonl"; then RUNS_OK=1; else RUNS_OK=0; fi
   outcomes_tick
@@ -704,6 +768,7 @@ while :; do
   mirror_tick; lap mirror
   sync_tick; lap sync
   review_drop_tick
+  review_ci_tick
   queue_note_tick
   date +%s > "$ALIVE_FILE"
   heartbeat "$rc" $(( $(date +%s) - start ))

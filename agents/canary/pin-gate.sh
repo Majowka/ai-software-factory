@@ -45,14 +45,16 @@ cell_list() {
 # summarize <results file: one PROBE_RESULT json per line> -> {ok, n_ok, n_skip, n_fail, failed:[step/engine: reason], skipped:[...]}
 summarize() {
   jq -cs '(map(select(.status == "ok")) | length) as $ok
-    | (map(select(.status == "skip"))) as $sk | (map(select(.status == "fail"))) as $f
-    | {ok: (($f | length) == 0 and $ok > 0), n_ok: $ok, n_skip: ($sk | length), n_fail: ($f | length),
+    | (map(select(.status == "skip"))) as $sk | (map(select(.status == "fail"))) as $f | (map(select(.status == "infra"))) as $in
+    | {ok: (($f | length) == 0 and ($in | length) == 0 and $ok > 0), n_ok: $ok, n_skip: ($sk | length), n_fail: ($f | length), n_infra: ($in | length),
+       infra: ($in | map(.step + "/" + .engine + ": " + .reason)),
        failed: ($f | map(.step + "/" + .engine + ": " + .reason)), skipped: ($sk | map(.step + "/" + .engine + ": " + .reason))}' "$1"
 }
 
 # status_text <summary json>: the description of the commit status (140 characters at most)
 status_text() {
   jq -r 'if .ok then "matrix ok: \(.n_ok) cells ok, \(.n_skip) skipped (engine without credentials/limit/route)"
+    elif .n_fail == 0 and (.n_infra // 0) > 0 then "gate error: \(.n_infra) cells could not be run (API/Job creation), retried by the next tick"
     elif .n_ok == 0 and .n_fail == 0 then "matrix inconclusive: every cell skipped (no engine available), not blocking; engine-return smoke follows"
     else "matrix FAILED: " + (.failed | map(split(":")[0]) | join(", ")) end' <<<"$1" | cut -c1-140
 }
@@ -101,13 +103,14 @@ job_json() {
 # run_cell <id> <step> <engine> <image> <sources json> -> echoes one PROBE_RESULT json (also when the Job never produced one)
 run_cell() {
   local id="$1" step="$2" eng="$3" image="$4" sources="$5" name phase="" i res
-  if ! job_json "$id" "$step" "$eng" "$image" "$sources" > "$work/job-$id-$step-$eng.json" 2>"$work/err" || [ ! -s "$work/job-$id-$step-$eng.json" ]; then
-    jq -cn --arg s "$step" --arg e "$eng" --arg r "cannot create the Job: bad manifest input ($(head -c 100 "$work/err" | tr '\n' ' '))" '{step: $s, engine: $e, status: "fail", reason: $r}'; return
+  if ! job_json "$id" "$step" "$eng" "$image" "$sources" > "$work/job-$id-$step-$eng.json" 2>"$work/err-$id-$step-$eng" || [ ! -s "$work/job-$id-$step-$eng.json" ]; then
+    jq -cn --arg s "$step" --arg e "$eng" --arg r "cannot create the Job: bad manifest input ($(head -c 100 "$work/err-$id-$step-$eng" | tr '\n' ' '))" '{step: $s, engine: $e, status: "infra", reason: $r}'; return
   fi
   name="$(jq -r .metadata.name "$work/job-$id-$step-$eng.json")"
   k delete job "$name" --ignore-not-found >/dev/null 2>&1
-  if ! k create -f "$work/job-$id-$step-$eng.json" >/dev/null 2>"$work/err"; then
-    jq -cn --arg s "$step" --arg e "$eng" --arg r "cannot create the Job: $(head -c 120 "$work/err")" '{step: $s, engine: $e, status: "fail", reason: $r}'; return
+  # a Job that cannot be created is the gate's (API) fault, never a verdict on the candidate: "infra", the status stays open and a later tick retries
+  if ! k create -f "$work/job-$id-$step-$eng.json" >/dev/null 2>"$work/err-$id-$step-$eng"; then
+    jq -cn --arg s "$step" --arg e "$eng" --arg r "cannot create the Job: $(head -c 120 "$work/err-$id-$step-$eng")" '{step: $s, engine: $e, status: "infra", reason: $r}'; return
   fi
   for ((i = 0; i < CELL_WAIT_S / 10; i++)); do
     phase="$(k get job "$name" -o json 2>/dev/null | jq -r 'if (.status.succeeded // 0) > 0 then "done" elif (.status.failed // 0) > 0 then "failed" else "wait" end')"
@@ -140,15 +143,22 @@ run_cell() {
 
 [ -z "${PIN_GATE_LIB:-}" ] || return 0 2>/dev/null || exit 0
 
-k() { kubectl -n "$NS" "$@"; }
+# No timeout flag of kubectl itself here: in a pod kubectl then drops the ServiceAccount (in-cluster) configuration and falls back
+# to http://localhost:8080 (verified: asf#823 broke every k call from 2026-12-23 01:00Z). The time limit is the external `timeout`.
+k() { timeout 90 kubectl -n "$NS" "$@"; }
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
-gh_token() { GH_APP_TOKEN_REPOSITORIES="${STATUS_REPO#*/}" GH_APP_TOKEN_PERMISSIONS="${1:-contents=read,pull_requests=read,statuses=write}" GH_APP_TOKEN_STRICT=1 bash "$GH_TOKEN_SH"; }
+gh_token() { GH_APP_TOKEN_REPOSITORIES="${STATUS_REPO#*/}" GH_APP_TOKEN_PERMISSIONS="${1:-contents=read,pull_requests=read,statuses=write}" GH_APP_TOKEN_STRICT=1 timeout 60 bash "$GH_TOKEN_SH"; }
 
 # run_matrix <id> <agent image> <review image> <sources json> <engines> -> results file path in $work
 run_matrix() {
   local id="$1" image="$2" rimage="$3" sources="$4" engines="$5" out="$work/results-$1.jsonl" lease="$work/leases.json" line step eng until img running=0
   : > "$out"
-  k get leases -o json > "$lease" 2>/dev/null || echo '{"items":[]}' > "$lease"
+  # an unreadable Lease list is not "nothing is blocked": retried, then the whole matrix is a gate error (no probe may start on a blocked engine)
+  local li=0
+  until k get leases -o json > "$lease" 2>/dev/null; do
+    li=$((li + 1)); [ "$li" -lt 3 ] || { jq -cn '{step: "*", engine: "*", status: "infra", reason: "cannot read the Leases"}' >> "$out"; echo "$out"; return; }
+    sleep 5
+  done
   while read -r step eng; do
     [ -n "$eng" ] || continue
     until="$(blocked_until_epoch "$lease" "$eng")"
@@ -167,24 +177,25 @@ run_matrix() {
 
 set_status() { # <sha> <state> <description>
   [ "$DRY_RUN" != true ] || { log "dry-run: status $2 on $1: $3"; return 0; }
-  GH_TOKEN="$st_token" gh api "repos/$STATUS_REPO/statuses/$1" -f state="$2" -f context="$GATE_CONTEXT" -f description="${3:0:140}" >/dev/null || log "status not written"
+  GH_TOKEN="$st_token" timeout 60 gh api "repos/$STATUS_REPO/statuses/$1" -f state="$2" -f context="$GATE_CONTEXT" -f description="${3:0:140}" >/dev/null || log "status not written"
 }
 
 cleanup_id() { k delete configmaps -l "ai-factory/pin-gate=$1" --ignore-not-found >/dev/null 2>&1; }
 
 pin_gate_prs() {
   local prs n sha files ok=0
-  prs="$(GH_TOKEN="$st_token" gh api "repos/$STATUS_REPO/pulls?state=open&per_page=50" --jq '[.[] | {number, sha: .head.sha, draft}]')" || { log "cannot list pull requests"; return 1; }
+  prs="$(GH_TOKEN="$st_token" timeout 60 gh api "repos/$STATUS_REPO/pulls?state=open&per_page=50" --jq '[.[] | {number, sha: .head.sha, draft}]')" || { log "cannot list pull requests"; return 1; }
   while read -r n sha; do
     [ -n "$n" ] || continue
     [ -z "$DRY_RUN_PR" ] || [ "$DRY_RUN_PR" = "$n" ] || continue
-    GH_TOKEN="$st_token" gh api "repos/$STATUS_REPO/pulls/$n/files?per_page=100" > "$work/files-$n.json" 2>/dev/null || continue
+    GH_TOKEN="$st_token" timeout 60 gh api "repos/$STATUS_REPO/pulls/$n/files?per_page=100" > "$work/files-$n.json" 2>/dev/null || continue
     pin_changed "$work/files-$n.json" || continue
     # already judged (any state of this context on this head commit, pending not older than 40 min)
-    local have; have="$(GH_TOKEN="$st_token" gh api "repos/$STATUS_REPO/commits/$sha/statuses?per_page=100" --jq "[.[] | select(.context == \"$GATE_CONTEXT\")] | sort_by(.created_at) | last | (.state // \"none\") + \" \" + (.created_at // \"\")" 2>/dev/null || echo none)"
+    local have; have="$(GH_TOKEN="$st_token" timeout 60 gh api "repos/$STATUS_REPO/commits/$sha/statuses?per_page=100" --jq "[.[] | select(.context == \"$GATE_CONTEXT\")] | sort_by(.created_at) | last | (.state // \"none\") + \" \" + (.created_at // \"\") + \" \" + (.description // \"\")" 2>/dev/null || echo none)"
     case "$have" in
       success*|failure*|error*) continue ;;
-      pending*) local ts="${have#pending }"; [ $(( $(date +%s) - $(date -d "${ts:-1970-01-01}" +%s 2>/dev/null || echo 0) )) -gt 2400 ] || continue ;;
+      pending*gate\ error*) ;;  # a gate error is retried by the next tick
+      pending*) local ts="${have#pending }"; ts="${ts%% *}"; [ $(( $(date +%s) - $(date -d "${ts:-1970-01-01}" +%s 2>/dev/null || echo 0) )) -gt 2400 ] || continue ;;
     esac
     local id="${sha:0:7}"
     log "PR #$n ($sha): the pin changes, running the matrix"
@@ -192,21 +203,33 @@ pin_gate_prs() {
     # the candidate: the pull request head rendered like ArgoCD does
     local d="$work/gitops-$n"; mkdir -p "$d"
     # the repository is public: an anonymous fetch (no token in an argument or a URL)
-    if ! { git -C "$d" init -q && git -C "$d" fetch -q --depth 1 "https://github.com/${STATUS_REPO}.git" "pull/$n/head" && git -C "$d" checkout -q FETCH_HEAD; } 2>"$work/err"; then
+    local frc=0
+    { git -C "$d" init -q && timeout 120 git -C "$d" fetch -q --depth 1 "https://github.com/${STATUS_REPO}.git" "pull/$n/head" && git -C "$d" checkout -q FETCH_HEAD; } 2>"$work/err" || frc=$?
+    if [ "$frc" = 124 ]; then
+      # a time limit is not a verdict on the candidate: no terminal status, the pending one expires and the next tick tries again
+      log "PR #$n: fetch of the pull request timed out, retried by a later tick"; ok=1; continue
+    elif [ "$frc" != 0 ]; then
       set_status "$sha" error "cannot fetch the pull request: $(head -c 80 "$work/err" | tr -d '\n')"; continue
     fi
-    if ! kubectl kustomize "$d/$(dirname "$PIN_FILE")" > "$work/render-$n.yaml" 2>"$work/err"; then
+    local krc=0
+    timeout 300 kubectl kustomize "$d/$(dirname "$PIN_FILE")" > "$work/render-$n.yaml" 2>"$work/err" || krc=$?
+    if [ "$krc" = 124 ]; then
+      log "PR #$n: kustomize build of the candidate timed out, retried by a later tick"; ok=1; continue
+    elif [ "$krc" != 0 ]; then
       set_status "$sha" failure "kustomize build of the candidate failed: $(head -c 90 "$work/err" | tr -d '\n')"; continue
     fi
     if ! python3 "$RENDER_PY" "$work/render-$n.yaml" "$id" > "$work/bundle-$n.json" 2>"$work/err"; then
       set_status "$sha" failure "$(head -c 130 "$work/err" | tr -d '\n')"; continue
     fi
-    while read -r cm; do printf '%s' "$cm" | k apply -f - >/dev/null || { log "cannot apply a ConfigMap of the candidate"; ok=1; }; done < <(jq -c '.configmaps[]' "$work/bundle-$n.json")
+    local capply=0
+    while read -r cm; do printf '%s' "$cm" | k apply -f - >/dev/null || { log "cannot apply a ConfigMap of the candidate"; capply=1; }; done < <(jq -c '.configmaps[]' "$work/bundle-$n.json")
+    if [ "$capply" = 1 ]; then ok=1; cleanup_id "$id"; set_status "$sha" pending "gate error: candidate ConfigMaps not applied, retried by the next tick"; continue; fi
     local out sum
     out="$(run_matrix "$id" "$(jq -r .agent_image "$work/bundle-$n.json")" "$(jq -r .review_image "$work/bundle-$n.json")" "$(jq -c .sources "$work/bundle-$n.json")" "$ENGINES")"
     sum="$(summarize "$out")"
     jq -c --argjson n "$n" --arg sha "$sha" '{suite: "pin-gate", trigger: "pin", pr: $n, sha: $sha} + .' <<<"$sum"
-    if jq -e .ok <<<"$sum" >/dev/null; then set_status "$sha" success "$(status_text "$sum")"
+    if [ "$(jq -r '.n_fail' <<<"$sum")" = 0 ] && [ "$(jq -r '.n_infra' <<<"$sum")" != 0 ]; then ok=1; cleanup_id "$id"; set_status "$sha" pending "$(status_text "$sum")"; continue  # gate error: not a verdict, the next tick runs the matrix again
+    elif jq -e .ok <<<"$sum" >/dev/null; then set_status "$sha" success "$(status_text "$sum")"
     elif [ "$(jq -r '.n_fail' <<<"$sum")" = 0 ]; then set_status "$sha" success "$(status_text "$sum")"  # inconclusive (every cell skipped, e.g. all engines limited): neutral, never a blocking error; the engine-return smoke tests each engine when it comes back
     else set_status "$sha" failure "$(status_text "$sum")"; fi  # a red matrix is a result (status + log), not a Job failure
     cleanup_id "$id"
@@ -240,7 +263,7 @@ engine_return() {
     jq -c --arg e "$eng" '{suite: "pin-gate", trigger: "engine-return", engine: $e} + .' <<<"$sum"
     # red cells are reported by the log line above (alert factory-pin-gate-failed), not by the Job's exit code
     # marked as tested only when at least one cell really ran (a matrix of skips or of Jobs that could not be created is tried again)
-    if [ "$(jq -r '.n_ok + .n_fail' <<<"$sum")" -gt 0 ] && ! jq -e '.failed | map(test("cannot create the Job")) | any' <<<"$sum" >/dev/null; then
+    if [ "$(jq -r '.n_ok + .n_fail' <<<"$sum")" -gt 0 ] && [ "$(jq -r '.n_infra' <<<"$sum")" = 0 ]; then
       k create configmap "$STATE_CM" --dry-run=client -o yaml 2>"$work/err-state" | k apply -f - >/dev/null 2>"$work/err-state" || log "state ConfigMap not ensured: $(head -c 200 "$work/err-state" | tr '\n' ' ')"
       k patch configmap "$STATE_CM" --type merge -p "$(jq -cn --arg k "$name" --arg v "$until" '{data: {($k): $v}}')" >/dev/null 2>"$work/err-state" || { log "state not written: $(head -c 200 "$work/err-state" | tr '\n' ' ')"; rc=1; }
     fi

@@ -31,7 +31,9 @@ configMapGenerator:
       - run-resume.sh
       - run-note.sh
       - claude-api-probe.sh
+      - claude-max-probe.sh
       - free-egress-routing.sh
+      - engine-state.sh
       - debug-scrub.sh
       - factory-event.sh
       - factory-overlay.sh
@@ -50,6 +52,7 @@ configMapGenerator:
       - deny-full-suite.sh
       - deny-workflow-edit.sh
       - lsp-gate.sh
+      - lsp-compact.js
       - read-guard.sh
       - deny-reread.sh
   - name: agent-config-review
@@ -69,6 +72,7 @@ configMapGenerator:
       - pr-open-work.sh
       - self-review-carry.sh
       - pr-thread-replies.sh
+      - scrub-markers.sh
       - pr-review-settled.sh
       - issue-branch.sh
       - empty-fix.sh

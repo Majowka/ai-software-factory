@@ -97,6 +97,13 @@ resume_plan() {
     '{class: $c, attempt: $n, max: $m, wait_s: $w, after: ((now + $w) | floor | todate)}' \
     | jq -c --argjson i "$instant" 'if $i then . + {instant: true} else . end'
 }
+# run_head12 <PipelineRun name>: the 12 characters of the head commit at the end of the name of an automatic review
+# (pr-review-agent-obs-<repo id>-<pr>-<head 12>, also with -resume<n>), empty for any other name
+run_head12() {
+  local n="${1%%-resume[0-9]*}"; n="${n##*-}"
+  [[ "$n" =~ ^[0-9a-f]{12}$ ]] && printf '%s' "$n"
+  return 0
+}
 # resume_duration <seconds>: "3 h 20 min", "45 min"
 resume_duration() {
   local s="${1:-0}"
@@ -128,6 +135,7 @@ resume_reason() {
     pod-start) echo "the pod could not start its container (CreateContainerConfigError: a Secret, ConfigMap or key was not available on the node yet)" ;;
     rate-limit) echo "the model provider kept answering with its rate limit" ;;
     quota) echo "the model provider's usage limit is used up" ;;
+    slow) echo "the free model hit its time limit and no other engine could take the task (all used up); the next try waits only a few minutes" ;;
     auth) echo "the model provider refused the factory's login (HTTP 401), not a usage limit" ;;
     provider) echo "the model provider was not reachable or answered with a server error" ;;
     stalled) echo "the agent produced no output and changed no file for ${AGENT_STALL_MINUTES:-30} minutes" ;;

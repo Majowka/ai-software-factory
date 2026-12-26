@@ -19,6 +19,7 @@ configMapGenerator:
       - gh-budget.sh
       - wake.sh
       - llm-block.sh
+      - llm-unblock.sh
       - input.sh
       - conflict.sh
       - resume.sh
@@ -26,6 +27,7 @@ configMapGenerator:
       - plan-state.sh
       - review-drop.sh
       - queue-note.sh
+      - review-ci.sh
   - name: reconcile-sync
     files:
       - mirror.sh

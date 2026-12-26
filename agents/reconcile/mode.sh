@@ -9,6 +9,7 @@
 #   sync    the project board <-> label sync (reconcile)
 #   wake    wake-ups from webhook events (reconcile)
 #   review  automatic review runs: newest per PR, limit per day, debounce (dispatch)
+#   claude_unblock  early end of a Claude Max / OpenCode Go block when the provider's own reading is below the threshold (llm-unblock.sh, dispatcher usage poll)
 # observe logs the same decision as enforce and writes nothing. A missing file or another value means the default.
 
 # mode NAME: the switch of a feature

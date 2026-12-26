@@ -224,6 +224,84 @@ ok "free route selection skips quota-blocked IPs"
 jq -cn --arg until "$blocked_until" '{items:[{metadata:{name:"llm-block-opencode-free",annotations:{"ai-factory/until":$until}}}]}' > "$w/leases.json"
 if free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000 >/dev/null 2>&1; then fail "Free route selection must refuse when all IPs are blocked"; fi
 ok "free route selection waits for an available IP"
+cat > "$w/routes.json" <<'JSON'
+{"groups":[{"ip":"198.51.100.1","priority":0,"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"In","values":["one"]}]},{"ip":"198.51.100.2","priority":0,"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"In","values":["a","b","c","d"]}]}]}
+JSON
+printf '{"items":[]}\n' > "$w/leases.json"
+# a one-node group (24.12: a pod pinned to one 4-CPU worker waited 4.5 min for CPU) takes a run only when a four-node group is loaded below its own node count
+for n in 0 1 2; do printf '{"pending":false,"done":false,"egress_ip":"198.51.100.2"}\n'; done > "$w/runs.jsonl"
+printf '{"pending":false,"done":false,"egress_ip":"198.51.100.1"}\n' >> "$w/runs.jsonl"
+route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000)"
+[ "$(jq -r '.ip' <<<"$route")" = 198.51.100.2 ] || fail "a one-node group with a run should lose to a four-node group with three"
+printf '{"pending":false,"done":false,"egress_ip":"198.51.100.1"}\n' > "$w/runs.jsonl"
+route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000)"
+[ "$(jq -r '.ip' <<<"$route")" = 198.51.100.2 ] || fail "an idle four-node group should win over a one-node group with a run"
+printf '' > "$w/runs.jsonl"
+route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000)"
+[ "$(jq -r '.ip' <<<"$route")" = 198.51.100.2 ] || fail "with every group idle the group with more nodes should win, not the lowest address"
+[ "$(jq -r '[.table[] | select(.ip == "198.51.100.1")] | .[0] | "\(.nodes) \(.load) \(.blocked)"' <<<"$route")" = "1 0 false" ] || fail "the route should carry a table with the node count, load and block of every group (for the dispatcher log)"
+ok "free route selection weighs the load by the group's node count"
+# --- Free egress: a group whose nodes cannot take a run pod (free CPU from nodes and pods) is skipped, unless none fits or the capacity is unknown ---
+cat > "$w/nodes.json" <<'JSON'
+{"items":[
+ {"metadata":{"name":"n-one","labels":{"kubernetes.io/hostname":"one"}},"spec":{},"status":{"allocatable":{"cpu":"4"},"conditions":[{"type":"Ready","status":"True"}]}},
+ {"metadata":{"name":"n-big","labels":{"kubernetes.io/hostname":"big"}},"spec":{},"status":{"allocatable":{"cpu":"3920m"},"conditions":[{"type":"Ready","status":"True"}]}},
+ {"metadata":{"name":"n-off","labels":{"kubernetes.io/hostname":"off"}},"spec":{"unschedulable":true},"status":{"allocatable":{"cpu":"8"},"conditions":[{"type":"Ready","status":"True"}]}}]}
+JSON
+cat > "$w/pods.json" <<'JSON'
+{"items":[
+ {"spec":{"nodeName":"n-one","containers":[{"resources":{"requests":{"cpu":"2500m"}}},{"resources":{"requests":{"cpu":"500m"}}}]},"status":{"phase":"Running"}},
+ {"spec":{"nodeName":"n-one","containers":[{"resources":{}}]},"status":{"phase":"Running"}},
+ {"spec":{"nodeName":"n-one","containers":[{"resources":{"requests":{"cpu":"1"}}}]},"status":{"phase":"Succeeded"}},
+ {"spec":{"nodeName":"n-big","containers":[{"resources":{"requests":{"cpu":"1"}}}]},"status":{"phase":"Running"}},
+ {"spec":{"containers":[{"resources":{"requests":{"cpu":"1"}}}]},"status":{"phase":"Pending"}}]}
+JSON
+fit="$(free_egress_fit "$w/nodes.json" "$w/pods.json")"
+[ "$(jq -c . <<<"$fit")" = '{"one":1000,"big":2920}' ] || fail "free_egress_fit should give the free millicpu of every Ready schedulable node, got $fit"
+ok "free egress fit: allocatable minus the requests of unfinished pods, unschedulable nodes left out"
+cat > "$w/pods2.json" <<'JSON'
+{"items":[
+ {"spec":{"nodeName":"n-one","containers":[{"resources":{"requests":{"cpu":"100m"}}}],"initContainers":[{"resources":{"requests":{"cpu":"3"}}}]},"status":{"phase":"Running"}},
+ {"spec":{"nodeName":"n-big","containers":[{"resources":{"requests":{"cpu":"500m"}}}],"initContainers":[{"restartPolicy":"Always","resources":{"requests":{"cpu":"400m"}}}]},"status":{"phase":"Running"}},
+ {"spec":{"overhead":{"cpu":"250m"},"nodeName":"n-big","containers":[{"resources":{"requests":{"cpu":"1"}}}]},"status":{"phase":"Running"}},
+ {"spec":{"affinity":{"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"In","values":["big"]}]}]}}},"containers":[{"resources":{"requests":{"cpu":"1100m"}}}]},"status":{"phase":"Pending"}}]}
+JSON
+[ "$(free_egress_fit "$w/nodes.json" "$w/pods2.json" | jq -c .)" = '{"one":1000,"big":670}' ] || fail "free_egress_fit should count the largest init container, the pod overhead and a Pending pod pinned to one hostname, got $(free_egress_fit "$w/nodes.json" "$w/pods2.json")"
+ok "free egress fit: init container, restartable init, overhead and Pending pinned pods count"
+cat > "$w/routes.json" <<'JSON'
+{"groups":[{"ip":"198.51.100.1","priority":0,"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"In","values":["one"]}]},{"ip":"198.51.100.2","priority":1,"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"In","values":["big","off"]}]},{"ip":"198.51.100.3","priority":8,"matchExpressions":[{"key":"pool","operator":"In","values":["p"]}]}]}
+JSON
+printf '' > "$w/runs.jsonl"
+export FREE_EGRESS_FIT_FILE="$w/fit.json"
+printf '%s' "$fit" > "$w/fit.json"
+route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000)"
+[ "$(jq -r '.ip' <<<"$route")" = 198.51.100.2 ] || fail "an idle one-node group with 1000 millicpu free should be skipped for the group that fits, got $route"
+[ "$(jq -r '[.table[] | select(.fits | not) | .ip] | join(",")' <<<"$route")" = 198.51.100.1 ] || fail "the table should mark the group that does not fit"
+printf '{"one":1000,"big":900}' > "$w/fit.json"
+route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000)"
+[ "$(jq -r '.ip' <<<"$route")" = 198.51.100.3 ] || fail "a pool group (no hostname pin) always fits and should be chosen when the pinned groups do not, got $route"
+printf '{}' > "$w/fit.json"
+route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000)"
+[ "$(jq -r '.ip' <<<"$route")" = 198.51.100.1 ] || fail "an unknown capacity should leave the choice to the load weighting"
+cat > "$w/routes.json" <<'JSON'
+{"groups":[{"ip":"198.51.100.1","priority":0,"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"In","values":["one"]}]},{"ip":"198.51.100.2","priority":1,"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"In","values":["big"]}]}]}
+JSON
+printf '{"one":100,"big":100}' > "$w/fit.json"
+route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{}' 2000000000)"
+[ "$(jq -r '.ip' <<<"$route")" = 198.51.100.1 ] || fail "when no group fits the choice should fall back to the load weighting instead of stalling"
+printf '{"one":1850,"big":1850}' > "$w/fit.json"
+route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{"198.51.100.1":1}' 2000000000)"
+[ "$(jq -r '.ip' <<<"$route")" = 198.51.100.2 ] || fail "a start already assigned to a group in this round should take one run pod of its free CPU, got $route"
+cat > "$w/routes.json" <<'JSON'
+{"groups":[{"ip":"198.51.100.1","priority":0,"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"In","values":["a","b"]}]},{"ip":"198.51.100.3","priority":8,"matchExpressions":[{"key":"pool","operator":"In","values":["p"]}]}]}
+JSON
+printf '{"a":1850,"b":1850}' > "$w/fit.json"
+route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{"198.51.100.1":1}' 2000000000)"
+[ "$(jq -r '.ip' <<<"$route")" = 198.51.100.1 ] || fail "two hosts with room for one run pod each leave a free slot after one start in this round, got $route"
+route="$(free_egress_select "$w/leases.json" "$w/notes.json" "$w/runs.jsonl" '{"198.51.100.1":2}' 2000000000)"
+[ "$(jq -r '.ip' <<<"$route")" = 198.51.100.3 ] || fail "a group whose slots are used up in this round should give way to the pool, got $route"
+unset FREE_EGRESS_FIT_FILE
+ok "free egress choice skips groups without free CPU, keeps pools, and never stalls"
 unset FREE_EGRESS_ROUTES_FILE
 
 # --- isolation: AGENT_ISOLATED=1 keeps project configuration out of the engines ---
@@ -366,3 +444,10 @@ for m in 'EPROTO: The TLS handshake failed' 'write EPIPE' 'ECONNABORTED' 'UND_ER
 done
 ok "TLS and socket errors are the transient class provider"
 
+
+# The namespaces the dispatcher reads pods of are split on spaces: a quote inside ${VAR:-"a b"} made one name "ai-factory arc-runners" (403 on every round, 2026-12-24)
+nsline="$(grep -E '^[[:space:]]*_nss=' "$repo_root/tekton/deployment-run-dispatcher.yaml" | head -1 | sed 's/^[[:space:]]*//; s/[[:space:]]*#.*$//')"
+[ -n "$nsline" ] || fail "the dispatcher has no _nss namespace list"
+got="$(NAMESPACE=ai-factory bash -c "$nsline"'; for _ns in $_nss; do printf "[%s]" "$_ns"; done')"
+[ "$got" = "[ai-factory][arc-runners]" ] || fail "pod namespaces should split into two, got $got"
+ok "the pod namespaces of the free egress read split into ai-factory and arc-runners"

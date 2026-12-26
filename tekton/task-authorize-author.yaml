@@ -96,6 +96,7 @@ spec:
           fi
           if printf '%s\n' "$labels" | grep -qx 'no-auto-dispatch'; then
             echo "Issue ${REPO_FULL_NAME}#${ISSUE} carries no-auto-dispatch and no person started this run: refused (parked). A person starts it with ai:queued or @ai." >&2
+            printf 'factory-skip %s\n' "$(jq -cn --arg k "${REPO_FULL_NAME}#${ISSUE}" '{reason: "no-auto-dispatch", how: "refused-at-start", key: $k}')" >&2
             exit 1
           fi
         fi

@@ -273,6 +273,18 @@ spec:
               net_retry() { local n=0; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || { mkdir -p /workspace/out 2>/dev/null; echo "network: $1 $2" > /workspace/out/net-error 2>/dev/null; return 1; }; sleep $((n*10)); done; }
               git_retry git clone --no-tags --single-branch --branch "$BASE" -- "$REPO_URL" /workspace/repo
               net_retry git -C /workspace/repo fetch -q origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/pull/${PR_NUMBER}"
+              # refs/pull/<n>/head can lag a push by seconds: a review started 13 s after the push died with "fatal: unable to read tree"
+              # (mm#9685, 2026-12-23, no resume: not a transient class). Fetch the pull ref again (and the commit itself) up to 3 times.
+              if ! git -C /workspace/repo checkout -q --detach "$HEAD" 2>/dev/null; then
+                for try in 1 2 3; do
+                  echo "The commit ${HEAD} is not readable yet (try ${try} of 3); fetching again" >&2
+                  sleep $((try * 10))
+                  # plain fetch (not net_retry): a failed try must not leave out/net-error for a run that then succeeds
+                  GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 git -C /workspace/repo fetch -q origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/pull/${PR_NUMBER}" 2>/dev/null || true
+                  GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 git -C /workspace/repo fetch -q origin "$HEAD" 2>/dev/null || true
+                  git -C /workspace/repo checkout -q --detach "$HEAD" 2>/dev/null && break
+                done
+              fi
               git -C /workspace/repo checkout -q --detach "$HEAD"
               if [ "$(git -C /workspace/repo rev-parse HEAD)" != "$HEAD" ]; then echo "The checkout is not at ${HEAD}"; exit 1; fi
               git -C /workspace/repo diff --no-color "origin/${BASE}...${HEAD}" > /workspace/pr.diff
@@ -897,15 +909,12 @@ spec:
           operator: in
           values:
             - Failed
-        - input: $(tasks.authorize.status)
-          operator: notin
-          values:
-            - Failed
-        # Observation says nothing on the pull request, a failure included (it is in the run log)
-        - input: $(params.mode)
-          operator: notin
-          values:
-            - observe
+      # Mode observe runs the task too, for the resume only: it says nothing on the pull request, a failure included (it is in
+      # the run log), and resumes an open pull request at its head after an infrastructure failure (pod start, eviction, image pull,
+      # network). Since asf#848 the approval of an observed review of a gate-verified pin starts its auto-merge, so a review lost to
+      # a pod that could not start must not leave the pull request without one. Also when `authorize` failed: its pod may not have
+      # started, and a rejection has no transient class, so it resumes nothing. The other modes skip a failed authorize inside the
+      # task (a `when` cannot say "authorize not Failed, or mode observe"): a refused author gets no failure comment.
       taskRef:
         name: report-failure
       # Read-only: out/agent-tasks.jsonl names the failure class and the provider's reset (a Claude usage limit that resets in
@@ -928,6 +937,8 @@ spec:
           value: $(context.pipelineRun.name)
         - name: namespace
           value: $(context.pipelineRun.namespace)
+        - name: mode
+          value: $(params.mode)
     # Always: what the agents did (engines, fallbacks, times) and the PR, for the run log kept by run-pruner
     - name: record-run
       taskRef:

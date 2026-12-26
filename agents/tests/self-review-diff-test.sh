@@ -54,4 +54,6 @@ grep -q 'outside its verdict part' "$f" || { echo "FAIL: remarks before the verd
 printf '%s\n' 'VERDICT: ok' 'VERDICT: unsure' 'did not read all' > "$lg"
 [ -z "$(awk "$awk_prog" "$lg")" ] || { echo "FAIL: ok then unsure kept"; exit 1; }
 grep -q 'No "| grep -q" on a pipe' "$f" && ! grep -q 'self-review.log | grep -qiE' "$f" || { echo "FAIL: pipe into grep -q"; exit 1; }
+# mm#9005 (PR 9082): the reviewer compared the tree with a newer origin/develop and blocked a release that landed after the run started
+grep -q 'never against origin/develop or another remote branch' "$f" && grep -q 'a file that the diff does not touch is not a finding' "$f" || { echo "FAIL: self-review prompt lacks the moving-base rule"; exit 1; }
 rm -f "$lg"; echo "self-review-diff-test: text-verdict ok"

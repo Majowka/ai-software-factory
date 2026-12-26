@@ -212,6 +212,20 @@ mk f9 "" "" false "step failed"
 jq '(.items[] | select(.metadata.name == "t4") | .status.steps[0]) += {terminated: {reason: "OOMKilled", exitCode: 137}}' "$w/f9.json" > "$w/f9o.json"
 [ "$(fl failed f9o '.fail.cls')" = '"oom"' ] || fail "oom from a step OOMKilled: $(fl failed f9o .fail)"
 [ "$(fl failed f9 '.fail.cls')" = '"other"' ] || fail "failed step without OOM"
+# The finally section (record-run) timed out pulling its image: the run is "Failed" but the class is timeout, not other
+mk f9t "" "" false ""
+jq '(.items[] | select(.metadata.name == "t2") | .status.conditions[0]) = {status: "False", reason: "TaskRunCancelled", message: "TaskRun cancelled as the PipelineRun it belongs to has timed out."}' "$w/f9t.json" > "$w/f9tt.json"
+[ "$(fl failed f9tt '.fail.cls')" = '"timeout"' ] || fail "finally timeout must be class timeout: $(fl failed f9tt .fail)"
+# A purposely cancelled run whose finally task also timed out stays unclassified (cancelled never a failure class)
+jq '.status.conditions[0] = {status: "False", reason: "Cancelled"}' "$w/failed.json" > "$w/cx.json"
+mk fcx "" "" false ""; jq '(.items[] | select(.metadata.name == "t2") | .status.conditions[0]) = {status: "False", reason: "TaskRunCancelled", message: "TaskRun cancelled as the PipelineRun it belongs to has timed out."}' "$w/fcx.json" > "$w/fcx2.json"
+[ "$(fl cx fcx2 'has("fail")')" = false ] || fail "cancelled run with a timed-out finally task must have no fail class: $(fl cx fcx2 .fail)"
+# prepare failed before any agent ran (gh / network fault): infra, not other
+jq '(.items[] | select(.metadata.name == "t4") | .status.steps) = [{name: "prepare", terminated: {exitCode: 1, reason: "Error"}}]' "$w/f9.json" > "$w/f9p.json"
+[ "$(fl failed f9p '.fail.cls')" = '"infra"' ] || fail "prepare failure before the agent must be infra: $(fl failed f9p .fail)"
+# A task that times out on its own carries TaskRunTimeout in the reason
+jq '(.items[] | select(.metadata.name == "t4") | .status.conditions[0]) = {status: "False", reason: "TaskRunTimeout", message: "TaskRun failed to finish within 1h0m0s"}' "$w/f9t.json" > "$w/f9tr.json"
+[ "$(fl failed f9tr '.fail.cls')" = '"timeout"' ] || fail "task TaskRunTimeout reason must be class timeout: $(fl failed f9tr .fail)"
 [ "$(fl timeout f8o '.fail.cls')" = '"timeout"' ] || fail "timeout before oom"
 mk f10 "" "" false ""; jq '(.items[] | select(.metadata.name == "t4") | .status.steps[0]) += {terminated: {reason: "Error", exitCode: 137}}' "$w/f10.json" > "$w/f10o.json"
 [ "$(fl run f10o 'has("fail")')" = false ] || fail "exit 137 alone is not oom in the run log"

@@ -767,8 +767,11 @@ def render_budget(ann):
     except (KeyError, TypeError, ValueError):
         return ""
     st = ann.get("ai-factory/state", "ok")
-    flag = {"warn": " — OSTRZEŻENIE: ponad próg", "blocked": " — LIMIT WYCZERPANY: claude-api zablokowany do 1. dnia następnego miesiąca"}.get(st, "")
-    return (f"## Wydatki claude-api\n\nMiesiąc {safe(ann.get('ai-factory/month'))}: {spent:.2f} USD z {limit:.0f} USD ({pct:g}%){flag}. "
+    period = ann.get("ai-factory/period") or ""
+    until = "końca okna" if period else "1. dnia następnego miesiąca"
+    flag = {"warn": " — OSTRZEŻENIE: ponad próg", "blocked": f" — LIMIT WYCZERPANY: claude-api zablokowany do {until}"}.get(st, "")
+    label = f"Okno od {safe(period)} (miesiąc {safe(ann.get('ai-factory/month'))})" if period else f"Miesiąc {safe(ann.get('ai-factory/month'))}"
+    return (f"## Wydatki claude-api\n\n{label}: {spent:.2f} USD z {limit:.0f} USD ({pct:g}%){flag}. "
             f"Stan z {safe(ann.get('ai-factory/updated'))}.")
 
 

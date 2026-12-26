@@ -16,3 +16,5 @@ data:
   sync: enforce
   wake: enforce
   review: enforce
+  # early end of a Claude Max / OpenCode Go block by the provider's own reading (agents/reconcile/llm-unblock.sh); observe logs only
+  claude_unblock: enforce

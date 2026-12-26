@@ -16,6 +16,14 @@ Days before yesterday are cached in the Lease (a closed day does not change), so
 The run log lags a run by up to ~15 min (run-pruner), so the limit can be overshot by the runs that were in flight: BUDGET_MARGIN_USD
 (default 0) lowers the trigger. Environment: RUN_LOG_URL, RUN_LOG_ACCESS_KEY_ID, RUN_LOG_SECRET_ACCESS_KEY, RUN_LOG_REGION, NAMESPACE,
 BUDGET_USD (100), BUDGET_WARN_PCT (80), BUDGET_MARGIN_USD (0), BUDGET_ENGINE (claude-api), DRY_RUN (true: print only).
+
+Budget window (optional, a decision of the owner, e.g. when the provider side renewed the allowance in the middle of a month): BUDGET_PERIOD_START
+(YYYY-MM-DD, UTC) and BUDGET_PERIOD_END (ISO time, optional). While now is inside the window the spend counts only from the start day (not from the
+1st), the ratchet has its own key (the figure of the calendar month does not carry over), BUDGET_USD is the limit of the window, and a used-up
+window reports the engine used up until BUDGET_PERIOD_END. Without an end the window stops with the month of its start. Outside the window (not
+started, or after the end; at 00:00 UTC on the 1st at the latest) the calendar month rule above applies again: the spend of the whole month, including what was
+spent before the window, counts once more, so a window that ends early in the month hands the engine back to the (probably used up) month budget.
+A window must lie inside one month (a longer one is ignored with a warning); changing START in the middle of a window restarts its count. Without the two variables nothing changes. Rollback: remove them.
 """
 import concurrent.futures
 import datetime as dt
@@ -64,12 +72,12 @@ def retry(fn, tries=4, base=1.0, sleep=time.sleep):
             sleep(base * (2 ** i))
 
 
-def ratchet(spent, state, month):
+def ratchet(spent, state, month, period=""):
     """The month's spend only grows: a tick that could not read some objects must not lower what an earlier tick saw.
     Intended side effect: a legitimately lower figure (a removed or corrected run object) is not taken until the month changes.
-    A stored value from another month is ignored."""
+    A stored value from another month, or from another budget window (`period`, "" = the calendar month), is ignored."""
     try:
-        if state.get("ai-factory/month") == month:
+        if state.get("ai-factory/month") == month and state.get("ai-factory/period", "") == period:
             return max(spent, float(state.get("ai-factory/spent-usd", 0)))
     except ValueError:
         pass
@@ -94,11 +102,14 @@ def day_usd(log, day, engine, workers=16):
     return round(sum(p for p in parts if p is not None), 4), all(p is not None for p in parts)
 
 
-def month_spend(log, today, cache, engine="claude-api"):
+def month_spend(log, today, cache, engine="claude-api", since=None):
     """(total, per-day dict, days with an unreadable object). cache: {'YYYY-MM-DD': usd} of closed days; today and yesterday are
-    always read again, and so is a day that was incomplete (it never enters the cache)."""
+    always read again, and so is a day that was incomplete (it never enters the cache). since: first day that counts (a budget
+    window inside the month); earlier days of the month are neither read nor summed."""
     days, total, incomplete = {}, 0.0, []
     d = today.replace(day=1)
+    if since is not None and since > d:
+        d = since
     while d <= today:
         k = d.isoformat()
         if (today - d).days >= 2 and k in cache:
@@ -121,11 +132,40 @@ def iso(ts):
     return ts.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def decide(spent, limit, warn_pct, margin, now):
-    """-> (state, until). state: ok|warn|blocked; until: datetime the engine is reported used up until (first of the next month) or None."""
+def period_window(env, now):
+    """The budget window of BUDGET_PERIOD_START / BUDGET_PERIOD_END that contains `now`: (start date, end datetime or None), else None
+    (not set, unreadable, not started yet, or already over: the calendar month rule applies). The start is held inside the current month:
+    the day cache and the monthly report work per month."""
+    s, e = env.get("BUDGET_PERIOD_START", "").strip(), env.get("BUDGET_PERIOD_END", "").strip()
+    if not s:
+        return None
+    try:
+        start = dt.date.fromisoformat(s)
+        end = dt.datetime.fromisoformat(e.replace("Z", "+00:00")) if e else None
+    except ValueError:
+        print(f"WARNING: BUDGET_PERIOD_START/END unreadable ({s!r}, {e!r}): the calendar month rule applies", file=sys.stderr)
+        return None
+    if end is not None and end.tzinfo is None:
+        end = end.replace(tzinfo=dt.timezone.utc)
+    # Without an end the window stops with the month of its start: on the 1st at 00:00 UTC the calendar month rule applies again
+    # (the limit of the new month, nothing carried over from the window)
+    end = end or next_month_start(dt.datetime(start.year, start.month, 1, tzinfo=dt.timezone.utc))
+    # A window lives inside one month: the day cache, the ratchet and the report work per month. One that reaches into the next month (or starts
+    # in an earlier one) would lose the spend of the earlier days at the month change and could leave the engine open: the calendar month rule applies
+    if end > next_month_start(dt.datetime(start.year, start.month, 1, tzinfo=dt.timezone.utc)):
+        print(f"WARNING: the budget window {s!r}..{e!r} reaches into another month: the calendar month rule applies", file=sys.stderr)
+        return None
+    if start > now.date() or now >= end:
+        return None
+    return max(start, now.date().replace(day=1)), end
+
+
+def decide(spent, limit, warn_pct, margin, now, until=None):
+    """-> (state, until). state: ok|warn|blocked; until: datetime the engine is reported used up until (`until`, a window's end,
+    else the first of the next month) or None."""
     pct = 100.0 * spent / limit if limit > 0 else 100.0
     if spent >= limit - margin:
-        return "blocked", next_month_start(now)
+        return "blocked", until or next_month_start(now)
     return ("warn" if pct >= warn_pct else "ok"), None
 
 
@@ -203,11 +243,14 @@ def main(env=os.environ, now=None):
                 cache[k[len("ai-factory/day-"):]] = float(v)
             except ValueError:
                 pass
-    spent, days, incomplete = month_spend(log, now.date(), cache, engine)
-    spent = ratchet(spent, state, month)
+    win = period_window(env, now)
+    since, wend = win if win else (None, None)
+    period = f"{since.isoformat()}" if since else ""
+    spent, days, incomplete = month_spend(log, now.date(), cache, engine, since)
+    spent = ratchet(spent, state, month, period)
     pct = round(100.0 * spent / limit, 1) if limit > 0 else 100.0
-    st, until = decide(spent, limit, warn_pct, margin, now)
-    print(f"{engine} {month}: spent {spent:.2f} USD of {limit:.0f} ({pct}%): {st}" + (f", reported used up until {iso(until)}" if until else ""))
+    st, until = decide(spent, limit, warn_pct, margin, now, wend)
+    print(f"{engine} {month}{' from ' + period if period else ''}: spent {spent:.2f} USD of {limit:.0f} ({pct}%): {st}" + (f", reported used up until {iso(until)}" if until else ""))
     if incomplete:
         print(f"WARNING: run log objects of {', '.join(incomplete)} could not be read: the spend may be undercounted", file=sys.stderr)
     if st != "ok":
@@ -215,7 +258,7 @@ def main(env=os.environ, now=None):
     if dry:
         print("DRY_RUN: nothing written", file=sys.stderr)
         return 0
-    ann = {"ai-factory/month": month, "ai-factory/spent-usd": f"{spent:.4f}", "ai-factory/limit-usd": f"{limit:.2f}",
+    ann = {"ai-factory/month": month, "ai-factory/period": period, "ai-factory/spent-usd": f"{spent:.4f}", "ai-factory/limit-usd": f"{limit:.2f}",
            "ai-factory/pct": str(pct), "ai-factory/state": st, "ai-factory/updated": iso(now)}
     ann["ai-factory/incomplete-days"] = ",".join(incomplete)
     for k, v in days.items():
@@ -226,7 +269,7 @@ def main(env=os.environ, now=None):
             ann[k] = None
     write_state(ns, ann)
     if until:
-        write_note(ns, engine, until, f"monthly budget {limit:.0f} USD used up ({spent:.2f} USD in {month})")
+        write_note(ns, engine, until, f"budget {limit:.0f} USD used up ({spent:.2f} USD in {('window from ' + period) if period else month})")
         print(f"{engine} reported used up until {iso(until)} (reconcile writes llm-block-{engine})")
     elif clear_note(ns, engine):
         print(f"{engine} report of a used-up limit cleared (spend below the limit); now delete Lease llm-block-{engine} by hand if it is still there (not before: reconcile would rebuild it from the report)")

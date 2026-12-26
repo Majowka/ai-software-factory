@@ -5,7 +5,21 @@ task="$(printf '%s' "$1" | tr '[:lower:]-' '[:upper:]_')"; limit="$2"; log="$3"
 # the prompt itself. It never goes into an argument of a process: one argument over the kernel limit (MAX_ARG_STRLEN, 128 KiB)
 # stops the engine from starting ("Argument list too long", exit 126; mm #6985, a long conversation with CI logs).
 if [ "${4-}" = - ]; then prompt="$(cat)"; else prompt="${4-}"; fi
-t0="$(date +%s)"; ran=(); fallback=""; effort_arm=""
+t0="$(date +%s)"; ran=(); fallback=""; effort_arm=""; ctx_arm=""; lspc_arm=""
+# free_slow_class <ran entries after the free attempt>...: 0 when none of them ran an engine, they were all only skipped because the engine is
+# used up (a Lease, a usage threshold). The free model then timed out (rc 124, slow) and nothing else could take the task: the failure is `slow`,
+# a short wait, not `quota` until the reset of another engine (2026-12-23, mm#9442: a ci-fix timed out on a free IP, Claude and agy were used up,
+# the resume got not-before 25.12 22:43Z and waited for the agy reset although free was usable again within the hour).
+free_slow_class() {
+  local e
+  for e in "$@"; do
+    case "$e" in
+      *"usage limit used up"*|*"quota used up"*|*"usage threshold"*|*"usage below the reserve"*|*"egress unknown"*) ;;
+      *) return 1 ;;
+    esac
+  done
+  return 0
+}
 # Project configuration of the checkout (settings and hooks of Claude Code, MCP servers, OpenCode project config and
 # plugins) is never loaded by an engine: the checkout may be a pull request branch written by anyone with write access,
 # and the engines run with the factory's secrets. On by default for every task; only AGENT_ISOLATED=0 turns it off
@@ -139,7 +153,7 @@ pick() {
   # person sized THIS pull request M or L (`@ai size` on the pull request, size-scope "run"). A size inherited from the issue
   # does not count: mm #6985 (issue sized L) re-planned a fix of two failing tests on Opus, $1.22 of a $1.81 run.
   if [ -n "${AGENT_ROUTE_TAG:-}" ] && { [ -z "$size" ] || [ "$size" = S ] || { [ "$AGENT_ROUTE_TAG" = PR ] && [ "$scope" != run ]; }; }; then v="${1}_${task}_${AGENT_ROUTE_TAG}"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; return; fi; fi
-  v="${1}_${task}"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; else v="$1"; printf '%s' "${!v:-$2}"; fi
+  v="${1}_${task}"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; else v="$1"; printf '%s' "${!v:-${2:-}}"; fi
 }
 engine="$(pick AGENT_ENGINE "${AGENT_ENGINE_DEFAULT:-opencode}")"
 # AGENT_ENGINE_FIXED (pr-review-agent: the engine decided by its prepare task): final. Neither labels nor routing.env
@@ -648,16 +662,26 @@ reset_seconds() {
 # shows it. A used-up quota there (OpenCode Go: "weekly usage limit reached. It will reset in 3 days 15 hours") stops
 # the engine at once and writes `quota <seconds until the reset>`; a rate-limit line with nothing else moving for
 # AGENT_RATE_QUIET_SECONDS (180) writes `rate-limit <Retry-After seconds>` (0 when unknown).
-# free_block_until PREV_UNTIL NOW: the end of a new block of an OpenCode Free egress IP that was just refused. PREV_UNTIL is the end of the IP's
+# provider_refusal_text LINE: the engine's log line of a refusal, secrets removed (tokens, keys, bearer headers), at most 1500 characters
+provider_refusal_text() {
+  printf '%s' "$1" | tr '\n\r' '  ' | sed -E 's/(sk-|ghp_|gho_|ghs_|github_pat_|xox[a-z]-|AIza)[A-Za-z0-9._~+\/=-]+/\1[redacted]/g; s/(basic|bearer)[ ]+[A-Za-z0-9._~+\/=-]+/\1 [redacted]/Ig; s/(authorization|token|api[-_]?key|key|secret|password|passwd)(["'"'"']?[ =:]+["'"'"']?)(basic |bearer )?[^ "'"'"',;&]+/\1\2[redacted]/Ig' | cut -c1-1500
+}
+# free_block_until PREV_UNTIL NOW [RETRY_AFTER]: the end of a new block of an OpenCode Free egress IP that was just refused. PREV_UNTIL is the end of the IP's
 # previous block (0: none). A refusal within FREE_BACKOFF_WINDOW (7200 s) after it is a failed probe: the block doubles (FREE_BLOCK_SECONDS 3600 x 2^step,
 # step 0-3, kept in the epoch's last four bits as 12 + step, which an older, unmarked block rarely has); a refusal after a longer quiet spell starts at step 0.
+# RETRY_AFTER (seconds, 0 = the provider named no reset): a reset the provider names (60 s - 7 days, a weekly window included) lengthens the block when it is later than the step.
 free_block_until() {
   local prev="${1:-0}" now="$2" step=0 base="${FREE_BLOCK_SECONDS:-3600}" win="${FREE_BACKOFF_WINDOW:-7200}"
   [[ "$prev" =~ ^[0-9]+$ ]] || prev=0
   if [ "$prev" -gt 0 ] && [ "$now" -ge "$prev" ] && [ $(( now - prev )) -le "$win" ]; then
     [ $(( prev % 16 )) -ge 12 ] && step=$(( prev % 16 - 12 + 1 )); [ "$step" -le 3 ] || step=3
   fi
-  echo $(( ((now + base * (1 << step)) / 16) * 16 + 12 + step ))
+  local ra="${3:-0}" end
+  [[ "$ra" =~ ^[0-9]+$ ]] || ra=0
+  ra=$((10#$ra))
+  end=$(( now + base * (1 << step) ))
+  if [ "$ra" -ge 60 ] && [ "$ra" -le 604800 ] && [ $(( now + ra + 30 )) -gt "$end" ]; then end=$(( now + ra + 30 )); fi
+  echo $(( ((end + 15) / 16) * 16 + 12 + step ))
 }
 stall_flag="$(mktemp)"; rm -f "$stall_flag"; stall_pid=""
 # OpenCode's log directory outlives the call (an earlier step, e.g. the free model that hit its limit, wrote to it, and a
@@ -702,11 +726,13 @@ stall_guard_start() {
         fi
       fi
       if [ -n "$qline" ]; then
-        echo "Liveness guard: the provider's quota is used up (${qline:0:200}): stopping the engine" | tee -a "$log"
+        echo "Liveness guard: the provider's quota is used up ($(provider_refusal_text "$qline" | cut -c1-200)): stopping the engine" | tee -a "$log"
+        # The whole refusal (the line above is cut at 200 characters, before the provider's own words): whether it names a window or a reset time
+        echo "Provider refusal (full): $(provider_refusal_text "$qline")" | tee -a "$log"
         echo "quota $(reset_seconds "$qline")" > "$stall_flag"
       elif [ -n "$line" ]; then
         ra="$(grep -oiE 'retry[-_ ]?after[^0-9]{0,6}[0-9]+' <<<"$line" | grep -oE '[0-9]+$' | tail -n 1)"
-        echo "Liveness guard: OpenCode waits on the provider's rate limit (${line:0:200}), quiet for ${quiet}s: stopping the engine" | tee -a "$log"
+        echo "Liveness guard: OpenCode waits on the provider's rate limit ($(provider_refusal_text "$line" | cut -c1-200)), quiet for ${quiet}s: stopping the engine" | tee -a "$log"
         echo "rate-limit ${ra:-0}" > "$stall_flag"
       elif [ "$quiet" -ge "$limit_s" ]; then
         echo "Liveness guard: no output and no file change for ${mins} min, stopping the engine (stalled)" | tee -a "$log"
@@ -776,6 +802,34 @@ run_opencode() { # $1: note for the header
     fi
     block_key="opencode-free-${free_ip//./-}"
   fi
+  # Compact answer of the lsp tool's documentSymbol (the plugin /config/lsp-compact.js of opencode.json; 32% of the tokens of a plan on
+  # OpenCode Go were documentSymbol answers, 8-10k tokens each). OPENCODE_LSP_COMPACT_AB_PERCENT (default 100) is the share of runs
+  # that get it, chosen by a hash of the run uid; the rest run with FACTORY_LSP_COMPACT=0 (the plugin does nothing): an A/B on the
+  # same task kind. lspc_arm ("on" or "off", set when the call is about to run) goes to the task line of the run log.
+  local lspc_pend=on lab="${OPENCODE_LSP_COMPACT_AB_PERCENT:-100}"
+  case "$lab" in ''|*[!0-9]*) echo "agent-run.sh: OPENCODE_LSP_COMPACT_AB_PERCENT='$lab' is not a number: the compact answer is off (0)" | tee -a "$log"; lab=0 ;; esac
+  if [ "$((16#$(printf '%s' "${FACTORY_RUN_UID:-${HOSTNAME:-run}}:lspc" | sha256sum | cut -c1-8) % 100))" -ge "$lab" ]; then lspc_pend=off; free_env+=("FACTORY_LSP_COMPACT=0"); fi
+  # Context ceiling of the paid OpenCode model. The model's window is 1M tokens, so OpenCode never compacts before the end of
+  # the task: a long implement session grows to 400-500k tokens and 95% of the tokens are read in turns above 200k
+  # (mm#9195, mm#9201, mm#8663; OpenCode's own prune does nothing in a one-prompt run). OPENCODE_CTX_COMPACT_<TASK>=<tokens>
+  # (routing.env) sets limit.input of the model to that value: OpenCode compacts (summarises the session) once the context
+  # reaches it minus OPENCODE_CTX_COMPACT_RESERVED (default 20000). OPENCODE_CTX_COMPACT_AB_PERCENT (default 100) is the share
+  # of runs that get it, chosen by a hash of the run uid (an A/B on the same task kind); ctx_arm ("<tokens>" or "off") goes to
+  # the task line of the run log. Not for Free (its window is 200k already). Passed as OPENCODE_CONFIG_CONTENT, which the
+  # free engine uses for small_model (the last variable wins).
+  # The window and output limits written below are those of OPENCODE_CTX_COMPACT_MODEL (default the paid default model): another model keeps its own.
+  # The arm is logged only when the call is about to run (ctx_pend becomes ctx_arm after the usage-limit check).
+  ctx_arm=""; local ctx_pend="" ctx_tok; ctx_tok="$(pick OPENCODE_CTX_COMPACT)"
+  if [ "$key" != opencode-free ] && [[ "$ctx_tok" =~ ^[0-9]+$ ]] && [ "$ctx_tok" -ge 50000 ] && [ "$model" = "${OPENCODE_CTX_COMPACT_MODEL:-opencode-go/deepseek-v4.1-flash}" ]; then
+    local cab="${OPENCODE_CTX_COMPACT_AB_PERCENT:-100}" cres="${OPENCODE_CTX_COMPACT_RESERVED:-20000}"
+    case "$cab" in ''|*[!0-9]*) echo "agent-run.sh: OPENCODE_CTX_COMPACT_AB_PERCENT='$cab' is not a number: the context ceiling is off (0)" | tee -a "$log"; cab=0 ;; esac
+    [[ "$cres" =~ ^[0-9]+$ ]] || cres=20000
+    if [ "$((16#$(printf '%s' "${FACTORY_RUN_UID:-${HOSTNAME:-run}}:ctx" | sha256sum | cut -c1-8) % 100))" -lt "$cab" ]; then
+      ctx_pend="$ctx_tok"
+      free_env+=("OPENCODE_CONFIG_CONTENT=$(jq -cn --arg p "${model%%/*}" --arg m "${model#*/}" --argjson i "$((ctx_tok + cres))" --argjson r "$cres" \
+        '{compaction: {reserved: $r}, provider: {($p): {models: {($m): {limit: {context: 1048576, input: $i, output: 65536}}}}}}')")
+    else ctx_pend=off; fi
+  fi
   # Usage limit used up (another task saw it): do not call OpenCode before the reset
   until_ts="$(llm_block_until "$block_key")"; now_ts="$(date +%s)"
   if [ "$key" = opencode-free ]; then
@@ -790,6 +844,7 @@ run_opencode() { # $1: note for the header
   fi
   llm_slot_acquire "$key" "$log"
   if out_of_time; then llm_slot_release; return; fi
+  ctx_arm="$ctx_pend"; lspc_arm="$lspc_pend"
   oc_start_ms=$(( $(date +%s) * 1000 ))
   deadline=$(( $(date +%s) + $(run_seconds) ))
   # The free model may be slow rather than silent: cap its time when Claude can take over
@@ -847,14 +902,14 @@ run_opencode() { # $1: note for the header
   # Used-up usage limit: no task calls OpenCode until the reset; when the reset is unknown, one task tries again
   # after LLM_QUOTA_PROBE_SECONDS (an hour)
   if [ "$transient" = quota ]; then
-    # Free usage limits are per measured egress IP, so only that IP's Lease is closed. Keep the agreed one-hour cooldown
-    # even when the provider's error includes a longer reset time; the next PipelineRun is assigned another available IP.
+    # Free usage limits are per measured egress IP, so only that IP's Lease is closed; the next PipelineRun is assigned another available IP.
+    # The default cooldown is an hour; for opencode-free a reset the provider names (up to 7 days) lengthens it below, never shortens it.
     probe="${LLM_QUOTA_PROBE_SECONDS:-3600}"
     if [ "$key" = opencode-free ]; then
       # Backoff (2026-12-21: free refused every call within 10-24 s for 9+ hours; each hourly probe of each IP cost a step its time and a fallback):
       # a call right after the IP's previous block ended (a failed probe) doubles the block, 1 h -> 2 h -> 4 h -> 8 h; a quiet spell resets it.
       # The step is kept in the last bits of the until (no extra state; seconds of a reset do not matter).
-      until_ts="$(free_block_until "${until_ts:-0}" "$(date +%s)")"
+      until_ts="$(free_block_until "${until_ts:-0}" "$(date +%s)" "${retry_after:-0}")"
     else
       [ "$retry_after" -gt 0 ] && probe="$retry_after"
       until_ts=$(( $(date +%s) + probe ))
@@ -1158,9 +1213,34 @@ agy_wide_slots() {
   done
   echo "$w"
 }
+# agy_earlier A B: the earlier of two reopening times (epoch); 0 or junk means "none known", so the other one wins (0 when neither is known)
+agy_earlier() {
+  local a="${1:-0}" b="${2:-0}"
+  [[ "$a" =~ ^[0-9]+$ ]] || a=0; [[ "$b" =~ ^[0-9]+$ ]] || b=0
+  if [ "$a" -eq 0 ]; then echo "$b"; elif [ "$b" -eq 0 ] || [ "$a" -le "$b" ]; then echo "$a"; else echo "$b"; fi
+}
+# agy_no_pool_block MIN_UNTIL: no agy pool can take the task (every pool below the reserve, used up, or its usage unreadable): close agy
+# (Lease llm-block-agy, written by reconcile from the run note). MIN_UNTIL is the nearest reopening time READ from a pool (its Lease, or the
+# usage reading): when it is known the block lasts exactly until then (at most AGY_NO_POOL_BLOCK_MAX_SECONDS, 12 h, so an unreadable pool is tried again and a
+# bogus date cannot hold agy for long), so the queue does not try agy again while every pool is known to be closed (2026-12-26: a 6 h cap ended at 19:41Z, the
+# Gemini pool reopens at 22:44Z, a burst of runs would have failed in between). Only when no time is known (0, past, junk) the block lasts
+# AGY_NO_POOL_BLOCK_SECONDS (21600 = 6 h) and one run tests agy again after that. Without the block the router and the dispatcher kept choosing
+# agy (its Leases had expired or the Claude pool is only read, never closed) and every review started on it ended rc75 within seconds
+# (2026-12-26 09:01-09:46Z, 4 reviews).
+agy_no_pool_block() {
+  local now until="${1:-0}"
+  now="$(date +%s)"
+  if [[ "$until" =~ ^[0-9]+$ ]] && [ "$until" -gt "$now" ]; then
+    [ "$until" -le $(( now + ${AGY_NO_POOL_BLOCK_MAX_SECONDS:-43200} )) ] || until=$(( now + ${AGY_NO_POOL_BLOCK_MAX_SECONDS:-43200} ))
+  else
+    until=$(( now + ${AGY_NO_POOL_BLOCK_SECONDS:-21600} ))
+  fi
+  llm_block_set agy "$until" "agy: every pool is below the reserve, used up or unreadable"
+  echo "$until"
+}
 run_agy() { # $1: note for the header
   local model raw err out agy_prompt agy_mark until_ts now_ts t s u ucache="${agy_usage_cache:-$HOME/.agy-usage.json}"
-  local pool p bu gu g5f gwf min_until tried="" obs_min
+  local pool p bu gu g5f gwf min_until known_until tried="" tried_until=0 obs_min obs_skip=0
   until_ts="$(llm_block_until agy)"; now_ts="$(date +%s)"
   if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -gt "$now_ts" ]; then
     echo "=== ${task}: Antigravity quota used up until $(date -u -d "@${until_ts}" '+%F %H:%M UTC'): not calling agy ===" | tee -a "$log"
@@ -1221,6 +1301,7 @@ run_agy() { # $1: note for the header
           fi
           if [ "${REVIEW_MODE:-}" = observe ] && awk -v v="$g5f" -v m="$obs_min" 'BEGIN{exit !(v*100 < m)}'; then
             echo "=== ${task}: Antigravity ${p} 5h usage below the observe reserve (${obs_min}%): skipping observe run on it ===" | tee -a "$log"
+            obs_skip=1
             { [ "$min_until" -eq 0 ] || [ $(( now_ts + 18000 )) -lt "$min_until" ]; } && min_until=$(( now_ts + 18000 ))
             continue
           fi
@@ -1231,9 +1312,15 @@ run_agy() { # $1: note for the header
       pool="$p"; break
     done
     if [ -z "$pool" ]; then
+      # A pool that ran out during this very call is skipped above (tried) and its reopening time was left out of min_until: add it back,
+      # or the block for agy would outlast the nearest pool (CodeRabbit, asf#868)
+      [ "$tried_until" -le "$now_ts" ] || min_until="$(agy_earlier "$min_until" "$tried_until")"
+      known_until="$min_until"
       [ "$min_until" -gt "$now_ts" ] || min_until=$(( now_ts + ${LLM_QUOTA_PROBE_SECONDS:-3600} ))
       [ -z "$tried" ] || echo "=== ${task}: agy: no pool left after ${tried# } ===" | tee -a "$log"
       echo "=== ${task}: Antigravity: every pool is below the reserve or used up until $(date -u -d "@${min_until}" '+%F %H:%M UTC'): not calling agy ===" | tee -a "$log"
+      # Not when an observe run was only kept out by its stricter reserve (AGY_OBSERVE_MIN_5H_PCT): ordinary tasks may still use that pool
+      [ "$obs_skip" = 1 ] || agy_no_pool_block "$known_until" > /dev/null
       rc=75; transient=quota; retry_after=$(( min_until - now_ts )); ran+=("agy (usage below the reserve)"); agy_blocked_auth
       return
     fi
@@ -1298,7 +1385,7 @@ run_agy() { # $1: note for the header
   rm -f "$out" "$raw" "$err" "$agy_prompt"
   # One pool used up: the other pool of agy (Claude <-> Gemini) takes the task before the caller falls back to another engine
   if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ "$transient" = quota ] && [ -n "$t" ]; then
-    tried="${tried} ${pool}"; transient=""; retry_after=0; rc=0
+    tried="${tried} ${pool}"; tried_until="$(agy_earlier "$tried_until" "$until_ts")"; transient=""; retry_after=0; rc=0
     echo "=== ${task}: agy ${pool} pool used up: trying the other pool ===" | tee -a "$log"
     continue
   fi
@@ -1429,6 +1516,7 @@ case "$engine" in
     fi ;;
   opencode-free)
     oc_key=opencode-free; run_opencode ""; oc_key=""
+    free_slow=""; [ "$rc" = 124 ] && [ "$transient" = slow ] && { free_slow=1; free_ran_n="${#ran[@]}"; }
     # Refused ("Free usage limit reached"), rate limited, hung or failed: OpenCode Go takes the task first when its limit is not used up
     # (2026-12-19 22:30Z: free refused, Claude and agy blocked, Go free but skipped: 9 issue runs failed as quota), then Claude Haiku.
     if [ -z "$nofb" ] && [ -n "${OPENCODE_API_KEY:-}" ] && [ "$(llm_block_until opencode)" -le "$(date +%s)" ] \
@@ -1559,6 +1647,11 @@ if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ "${LLM_LAST_RESORT:-}" = agy ] && [
   effort_arm=""
   run_agy "(last resort)"
 fi
+# The free model timed out and every other engine was only skipped (used up): `slow`, not `quota` (free_slow_class)
+if [ -n "${free_slow:-}" ] && [ "$transient" = quota ] && [ "$rc" -ne 0 ] && free_slow_class "${ran[@]:${free_ran_n:-${#ran[@]}}}"; then
+  echo "The free model timed out (slow) and no other engine could take ${task}: a short wait, not the reset of another engine" | tee -a "$log"
+  transient=slow; retry_after=0; rc=75
+fi
 # No fallback and the quota is used up: the task fails even when the engine exited with 0 after a short quota message
 if [ -n "$nofb" ] && [ "$transient" = quota ] && [ "$rc" -eq 0 ]; then rc=75; fi
 # A used-up limit (the engine's or its provider's) ends the task with 75 whatever the engine's own code was (Claude Code exits 1):
@@ -1601,11 +1694,12 @@ if [ -d /workspace/out ] && command -v jq >/dev/null 2>&1; then
       | sed -E 's/(gh[pousr]_|github_pat_|sk-|[Bb]earer |sk-ant-)[A-Za-z0-9_.=-]{8,}/[redacted]/g' | head -c 600)" || err_tail=""
   fi
   jq -cn --arg task "$(printf '%s' "$task" | tr '[:upper:]_' '[:lower:]-')" --arg engine "$engine" --arg bug "$bug" --arg err "$err_tail" --arg route "$route_reason" \
-    --arg ea "$effort_arm" --arg fb "$fallback" --argjson rc "${rc:-0}" --argjson s "$(( $(date +%s) - t0 ))" --arg tr "$transient" --argjson ra "${retry_after:-0}" \
+    --arg ea "$effort_arm" --arg ca "$ctx_arm" --arg la "$lspc_arm" --arg fb "$fallback" --argjson rc "${rc:-0}" --argjson s "$(( $(date +%s) - t0 ))" --arg tr "$transient" --argjson ra "${retry_after:-0}" \
     --argjson tok "${tok:-null}" --arg mh5 "${max_h5:-}" --arg md7 "${max_d7:-}" \
     --argjson tools "$tools_json" \
     --args '{task: $task, engine: $engine, ran: $ARGS.positional, rc: $rc, s: $s}
-      + (if $ea != "" then {effort: $ea} else {} end) + (if $fb != "" then {fallback: $fb} else {} end) + (if $bug != "" then {bug: true} else {} end)
+      + (if $ea != "" then {effort: $ea} else {} end) + (if $ca != "" then {ctx: $ca} else {} end) + (if $la != "" then {lspc: $la} else {} end)
+      + (if $fb != "" then {fallback: $fb} else {} end) + (if $bug != "" then {bug: true} else {} end)
       + (if $tok != null and $tok.t > 0 then {tok: ($tok | del(.usd)), usd: ($tok.usd * 10000 | round / 10000)} else {} end)
       + (if $tools != null then {tools: $tools} else {} end)
       + (if $mh5 != "" or $md7 != "" then {max: ((if $mh5 != "" then {h5: ($mh5 | tonumber)} else {} end) + (if $md7 != "" then {d7: ($md7 | tonumber)} else {} end))} else {} end)

@@ -206,8 +206,22 @@ gate_key() {
       | xargs -0 -r sha256sum 2>/dev/null
   } | sha256sum | cut -d' ' -f1
 }
+declare -gA GATE_HUNG_ONCE=()
+# gate_stacks <pid>: SIGABRT to the python processes below pid (pytest's faulthandler prints the stacks to its stderr, which is the
+# gate log), py-spy dump where the image has it
+gate_descendants() { local c; for c in $(cat /proc/"$1"/task/*/children 2>/dev/null || ps -o pid= --ppid "$1" 2>/dev/null); do echo "$c"; gate_descendants "$c"; done; }
+gate_stacks() {
+  local c p
+  for c in $(cat /proc/"$1"/task/*/children 2>/dev/null || ps -o pid= --ppid "$1" 2>/dev/null); do gate_stacks "$c"; done
+  case "$(tr '\0' ' ' < /proc/"$1"/cmdline 2>/dev/null)" in
+    *python*)
+      if command -v py-spy >/dev/null 2>&1; then echo "--- py-spy dump $1"; timeout 20 py-spy dump --pid "$1" 2>&1 | head -n 80; fi
+      kill -ABRT "$1" 2>/dev/null ;;
+  esac
+}
 run_gate() {
   local name="$1" fn="$2" rc=0 start=$SECONDS key="" kf="${GATE_LOGS}/${1}.passed-key"
+  local orig_args=("${@:3}")
   shift 2
   if [ "${VERIFY_GATE_CACHE:-1}" != 0 ] && [ "$#" -gt 0 ]; then
     key="$(gate_key "$name" "$@")"
@@ -240,7 +254,68 @@ run_gate() {
       done ) &
     watcher=$!
   fi
+  # A gate that hangs (mm#9709: the backend gate never ended, the whole build was cut at 30 min and no gate had a result) is stopped
+  # when its log stops growing for VERIFY_GATE_STALL_<NAME> seconds, or after VERIFY_GATE_TIMEOUT_<NAME> seconds in all (backend:
+  # 420 / 840, two tries fit the 1800 s build limit; a green backend takes 280-500 s and prints per test; 0 = off). Python processes get SIGABRT first (pytest's
+  # faulthandler prints the stacks into the log), then the tree is killed. The gate then runs ONCE more on the same tree (no agent: the
+  # code is not at fault when a gate hangs); a second hang is FAIL, red.
+  local gvar="${name^^}"; gvar="${gvar//[^A-Z0-9_]/_}"
+  local gstall_var="VERIFY_GATE_STALL_${gvar}" glimit_var="VERIFY_GATE_TIMEOUT_${gvar}" gstall glimit gwatch="" gwhy=""
+  gstall="${!gstall_var:-$([ "$name" = backend ] && echo 420 || echo 0)}"
+  glimit="${!glimit_var:-$([ "$name" = backend ] && echo 840 || echo 0)}"
+  [[ "$gstall" =~ ^[0-9]+$ ]] || gstall=0; [[ "$glimit" =~ ^[0-9]+$ ]] || glimit=0
+  # The build is cut by its own timeout (VERIFY_BUILD_DEADLINE, epoch seconds, set by the verify task): a gate is stopped 20 s before
+  # that, so its result and the repeat's are recorded instead of the whole build being killed
+  if [[ "${VERIFY_BUILD_DEADLINE:-}" =~ ^[0-9]+$ ]] && { [ "$gstall" -gt 0 ] || [ "$glimit" -gt 0 ]; }; then
+    local grem=$(( VERIFY_BUILD_DEADLINE - $(date +%s) - 20 )); [ "$grem" -ge 60 ] || grem=60
+    { [ "$glimit" -eq 0 ] || [ "$grem" -lt "$glimit" ]; } && glimit=$grem
+  fi
+  rm -f "${GATE_LOGS}/${name}.timedout"
+  if { [[ "$gstall" =~ ^[0-9]+$ ]] && [ "$gstall" -gt 0 ]; } || { [[ "$glimit" =~ ^[0-9]+$ ]] && [ "$glimit" -gt 0 ]; }; then
+    ( t=0; last="$(stat -c %s "${GATE_LOGS}/${name}.log" 2>/dev/null || echo 0)"; idle=0
+      while kill -0 "$gpid" 2>/dev/null; do
+        sleep 5; t=$((t + 5)); cur="$(stat -c %s "${GATE_LOGS}/${name}.log" 2>/dev/null || echo 0)"
+        if [ "$cur" != "$last" ]; then last="$cur"; idle=0; else idle=$((idle + 5)); fi
+        why=""
+        [ "$gstall" -gt 0 ] && [ "$idle" -ge "$gstall" ] && why="no output for ${gstall}s"
+        [ -z "$why" ] && [ "$glimit" -gt 0 ] && [ "$t" -ge "$glimit" ] && why="still running after ${glimit}s"
+        if [ -n "$why" ]; then
+          echo "$why" > "${GATE_LOGS}/${name}.timedout"
+          echo "=== gate ${name} hung (${why}): stacks of its processes follow, then it is stopped ===" >> "${GATE_LOGS}/${name}.log"
+          gate_stacks "$gpid" >> "${GATE_LOGS}/${name}.log" 2>&1
+          # the pids are taken first: a child that outlives its parent is reparented and would not be found again
+          pids="$(gate_descendants "$gpid" | tr '\n' ' ') $gpid"
+          sleep 3; kill -TERM $pids 2>/dev/null; sleep 5; kill -KILL $pids 2>/dev/null
+          break
+        fi
+      done ) &
+    gwatch=$!
+  fi
   wait "$gpid" || rc=$?
+  # after a hang the watchdog finishes its cleanup (TERM, then KILL of every process it found) before anything runs again
+  if [ -n "$gwatch" ]; then
+    [ -f "${GATE_LOGS}/${name}.timedout" ] || kill "$gwatch" 2>/dev/null
+    wait "$gwatch" 2>/dev/null
+  fi
+  if [ -f "${GATE_LOGS}/${name}.timedout" ]; then
+    gwhy="$(cat "${GATE_LOGS}/${name}.timedout")"; rm -f "${GATE_LOGS}/${name}.timedout"
+    [ -n "$watcher" ] && { kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null; }
+    kill "$sampler" 2>/dev/null; wait "$sampler" 2>/dev/null
+    local gleft=999999
+    [[ "${VERIFY_BUILD_DEADLINE:-}" =~ ^[0-9]+$ ]] && gleft=$(( VERIFY_BUILD_DEADLINE - $(date +%s) ))
+    if [ -z "${GATE_HUNG_ONCE[$name]:-}" ] && [ "${VERIFY_GATE_HANG_REPEAT:-1}" != 0 ] && [ "$gleft" -ge 240 ]; then
+      GATE_HUNG_ONCE[$name]=1
+      cp "${GATE_LOGS}/${name}.log" "${GATE_LOGS}/${name}.hung.log" 2>/dev/null || true
+      echo "=== gate ${name} hung (${gwhy}) after $((SECONDS - start))s: running it once more on the same tree ==="
+      { echo "=== gate ${name} hung (${gwhy}): repeating once ===" >&3; } 2>/dev/null || true
+      run_gate "$name" "$fn" "${orig_args[@]}"
+      local li=$((${#G_NOTE[@]} - 1))
+      G_NOTE[$li]="repeated after a hang (${gwhy}; stacks in ${name}.hung.log): ${G_NOTE[$li]}"
+      return 0
+    fi
+    echo "error: gate ${name} hung twice (${gwhy}) and was stopped (a hung test or process; the stacks are in the log above)" >> "${GATE_LOGS}/${name}.log"
+    rc=1
+  fi
   [ -n "$watcher" ] && { kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null; }
   kill "$sampler" 2>/dev/null; wait "$sampler" 2>/dev/null
   if [ -f "${GATE_LOGS}/${name}.stopped" ]; then
@@ -264,7 +339,10 @@ run_gate() {
     record "$name" warn $((SECONDS - start)) "$(grep -E '^warning:' "${GATE_LOGS}/${name}.log" | tail -n 1 | cut -c1-200)"
   else
     tail -n 80 "${GATE_LOGS}/${name}.log"
-    record "$name" FAIL $((SECONDS - start)) "$(grep -vE '^\s*$' "${GATE_LOGS}/${name}.log" | tail -n 1 | cut -c1-160)"
+    # The note names the failed tests (pytest "FAILED path::test - reason", first 3) when the log has them; the last line of a long
+    # assertion diff or "shard done (exit 1)" said nothing (mm#8310, 25.12: the fix agent "never identified" the 2 failed tests)
+    failed_tests="$(grep -E '^(FAILED|ERROR) ' "${GATE_LOGS}/${name}.log" | head -n 3 | cut -c1-150 | paste -sd';' - | sed 's/;/; /g')"
+    record "$name" FAIL $((SECONDS - start)) "${failed_tests:-$(grep -vE '^\s*$' "${GATE_LOGS}/${name}.log" | tail -n 1 | cut -c1-160)}"
   fi
   echo "=== gate ${name}: $(case "$rc" in 0) echo pass ;; 3) echo warn ;; 4) echo infra ;; *) echo FAIL ;; esac) in $((SECONDS - start))s ==="
   { echo "=== gate ${name}: $(case "$rc" in 0) echo pass ;; 3) echo warn ;; 4) echo infra ;; *) echo FAIL ;; esac) in $((SECONDS - start))s (container memory peak since start: $(gate_mem peak)) ===" >&3; } 2>/dev/null || true
@@ -619,7 +697,7 @@ gate_backend() {
     r=$(cat "${shard_log}.rc" 2>/dev/null || echo 137)
     # a failed shard prints its own tail to the step log now: the combined gate log is capped, and a later shard's output
     # would otherwise push the failing test and its traceback out of it
-    if [ "$r" -ne 0 ] && [ "$r" -ne 5 ]; then { echo "=== backend shard ${shard_name} FAILED (exit ${r}), last 80 lines ==="; tail -n 80 "${shard_log}"; } >&3 2>/dev/null || true; fi
+    if [ "$r" -ne 0 ] && [ "$r" -ne 5 ]; then { echo "=== backend shard ${shard_name} FAILED (exit ${r}), failed tests, then last 80 lines ==="; grep -E '^(FAILED|ERROR) ' "${shard_log}" | head -n 20 | cut -c1-300; tail -n 80 "${shard_log}"; } >&3 2>/dev/null || true; fi
     echo "--- shard done in $((SECONDS - s))s (exit ${r}) ---"
     { echo "=== backend shard done in $((SECONDS - s))s, exit ${r} (container memory peak since start: $(gate_mem peak)) ===" >&3; } 2>/dev/null || true
     # 5 = no tests collected: a branch older than these test paths, not a failure of the change
@@ -685,18 +763,58 @@ gate_backend() {
   for s in $prev; do case " unit-core unit-api unit-services unit-bridge " in *" $s "*) order+=("$s") ;; esac; done
   for s in unit-core unit-api unit-services unit-bridge; do grep -qw -- "$s" <<<"$prev" || order+=("$s"); done
   : > "${sf}.new"   # moved over $sf after the loop: a gate stopped by fail fast keeps the last list
+  # Per-shard memory: a shard that ran in full and passed leaves its own manifest (backend.shard-<name>.passed-*). On a later
+  # attempt it runs again only as the delta of the files changed since (same selector and fail-safe as the delta mode above:
+  # shared files, too many files, an unknown module run the whole shard); nothing changed = not run. A shard that failed has no
+  # manifest, so it runs in full. The manifest only moves forward when the shard runs in full, so the changes of several fix
+  # rounds add up against the tree it passed on. VERIFY_DELTA=0 runs every shard in full again.
+  local reused=() reuse_tests="" sm
+  shard_reuse() {   # stdout: test files of shard $1 to run (empty = nothing to run); exit 1 = run the whole shard
+    local mp="${GATE_LOGS}/backend.shard-$1.passed-manifest" me="${GATE_LOGS}/backend.shard-$1.passed-env" d sel t p out=""
+    [ "${VERIFY_DELTA:-1}" != 0 ] && [ "${#deselect[@]}" -eq 0 ] && [ -s "$mp" ] && [ "$(cat "$me" 2>/dev/null)" = "$cur_env" ] || return 1
+    d="$(backend_delta_files "$mp" "$mf_now")"
+    [ -n "$d" ] || return 0
+    sel="$(backend_delta_select <<<"$d")" || return 1
+    while IFS= read -r t; do
+      # a selected test that no shard covers would run nowhere (every shard skipped = an empty pass): the whole shard instead
+      local hit=0 sh2
+      for sh2 in unit-core unit-api unit-services unit-bridge; do
+        for p in $(shard_paths "$sh2"); do case "$t" in "$p"*) hit=1; [ "$sh2" = "$1" ] && out+="$t "; break ;; esac; done
+        [ "$hit" -eq 1 ] && break
+      done
+      [ "$hit" -eq 1 ] || return 1
+    done <<<"$sel"
+    printf '%s' "$out"
+  }
   for s in "${order[@]}"; do
     if [ -n "$still" ]; then echo "--- ${s}: not run, ${still} still fails (fail fast) ---"; continue; fi
+    sm="${GATE_LOGS:-/tmp}/backend.shard-${s}.passed-manifest"
+    if reuse_tests="$(shard_reuse "$s")"; then
+      if [ -z "$reuse_tests" ]; then
+        echo "--- ${s}: nothing it covers changed since it passed in an earlier attempt, not run ---"; reused+=("${s}: unchanged"); continue
+      fi
+      echo "--- ${s}: delta, only the tests the changes since its passing run touch ---"
+      reused+=("${s}: $(wc -w <<<"$reuse_tests") test file(s)")
+      # shellcheck disable=SC2086 # paths without spaces
+      if ! shard "$s" $reuse_tests; then
+        rc=1; echo "$s" >> "${sf}.new"
+        if grep -qw -- "$s" <<<"$prev"; then still="$s"; fi
+      fi
+      continue
+    fi
     # shellcheck disable=SC2046 # paths without spaces
     if ! shard "$s" $(shard_paths "$s"); then
-      rc=1; echo "$s" >> "${sf}.new"
+      rc=1; echo "$s" >> "${sf}.new"; rm -f "$sm" "${sm%manifest}env"
       if grep -qw -- "$s" <<<"$prev"; then still="$s"; fi
+    elif [ -s "$mf_now" ]; then
+      cp -f "$mf_now" "$sm"; printf '%s\n' "$cur_env" > "${sm%manifest}env"
     fi
   done
+  [ "${#reused[@]}" -eq 0 ] || printf 'delta: shards that passed in an earlier attempt ran only what the fix touches (%s)\n' "$(IFS=';'; echo "${reused[*]}")" > "${GATE_LOGS}/backend.note"
   mv -f "${sf}.new" "$sf"
   [ -n "$still" ] && echo "error: shard ${still} failed again; the other shards were not run in this attempt (fail fast)"
   rm -f test*.db
-  if [ "$rc" -eq 0 ] && [ -z "$still" ]; then mv -f "$mf_now" "$mf_pass"; printf '%s\n' "$cur_env" > "$mf_env"; else rm -f "$mf_now"; fi
+  if [ "$rc" -eq 0 ] && [ -z "$still" ] && [ "${#reused[@]}" -eq 0 ]; then mv -f "$mf_now" "$mf_pass"; printf '%s\n' "$cur_env" > "$mf_env"; else rm -f "$mf_now"; fi
   if [ "$rc" -eq 0 ] && [ "${#deselect[@]}" -gt 0 ]; then return 3; fi
   return "$rc"
 }

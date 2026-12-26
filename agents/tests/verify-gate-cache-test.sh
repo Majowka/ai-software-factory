@@ -68,4 +68,46 @@ check "fail fast: the running backend gate is stopped within seconds" "[ $dt -lt
 check "fail fast: recorded as skipped with the reason" "grep -q '^skip|stopped: guards failed first' <<<\"\$out\""
 sleep 1; check "fail fast: the gate's child processes are gone" "[ ! -e $w/slow-child ]"
 check "fail fast: no pass key written" "[ ! -e $w/home/gates/backend.passed-key ]"
+# A hung gate (mm#9709): stopped when its log stops growing, run once more on the same tree; green on the repeat = pass with a note,
+# a second hang = FAIL (red); children gone, no pass key after a hang
+cat > "$w/driver-to.sh" <<DRIVER
+set -uo pipefail
+HOME="$w/home"; GATE_LOGS="\$HOME/gates"; mkdir -p "\$GATE_LOGS"
+BASH_SOURCE=("$w/script-under-test.sh")
+base_ref=HEAD
+source "$w/funcs.sh"
+source "$w/failfast.sh"
+gate_mem() { echo n/a; }
+rm -f "\$FAIL_FAST_FILE" "$w/hang-count" "$w/hung-pids"
+g_backend() { echo started; echo x >> "$w/hang-count"; if [ "\${HANG_TIMES:-9}" -ge "\$(wc -l < "$w/hang-count")" ]; then bash -c 'echo \$\$ >> "$w/hung-pids"; trap "" TERM; sleep 60 & wait'; fi; }
+run_gate backend g_backend py >/dev/null
+printf '%s|%s|%s\n' "\${G_STATUS[*]}" "\${G_NOTE[*]}" "\$(wc -l < "$w/hang-count")"
+DRIVER
+t0=$SECONDS; out="$(VERIFY_GATE_CACHE=0 HANG_TIMES=1 VERIFY_GATE_STALL_BACKEND=2 bash "$w/driver-to.sh" 2>"$w/err")"; dt=$((SECONDS - t0))
+check "one hang: the gate ran twice and passed, within seconds" "[ $dt -lt 25 ] && grep -q '^pass|repeated after a hang (no output for 2s' <<<\"\$out\" && [[ \"\$out\" == *'|2' ]]"
+check "one hang: the hang log is kept" "[ -s $w/home/gates/backend.hung.log ] && grep -q 'hung (no output for 2s)' $w/home/gates/backend.hung.log"
+gone() { local st; st="$(ps -o stat= -p "$1" 2>/dev/null)"; [ -z "$st" ] || [[ "$st" == Z* ]]; }
+sleep 1; check "one hang: the hung gate's children (also one that ignores TERM) are gone" '[ -s "$w/hung-pids" ] && gone "$(head -n1 "$w/hung-pids")"'
+out="$(HANG_TIMES=9 VERIFY_GATE_STALL_BACKEND=2 bash "$w/driver-to.sh" 2>"$w/err")"
+check "two hangs: FAIL, not pass" "grep -q '^FAIL|' <<<\"\$out\" && [[ \"\$out\" == *'|2' ]]"
+check "two hangs: no pass key" "[ ! -e $w/home/gates/backend.passed-key ]"
+out="$(VERIFY_GATE_CACHE=0 HANG_TIMES=9 VERIFY_GATE_STALL_BACKEND=2 VERIFY_GATE_HANG_REPEAT=0 bash "$w/driver-to.sh" 2>"$w/err")"
+check "repeat off: one run, FAIL" "grep -q '^FAIL|' <<<\"\$out\" && [[ \"\$out\" == *'|1' ]]"
+# A failed gate names the failed tests in its note (mm#8310): pytest "FAILED path::test - reason" lines, first 3
+cat > "$w/driver-fn.sh" <<DRIVER
+set -uo pipefail
+HOME="$w/home"; GATE_LOGS="\$HOME/gates"; mkdir -p "\$GATE_LOGS"
+BASH_SOURCE=("$w/script-under-test.sh")
+base_ref=HEAD
+source "$w/funcs.sh"
+source "$w/failfast.sh"
+gate_mem() { echo n/a; }
+g_red() { printf 'E   assert a == b\nFAILED tests/unit/a_test.py::test_one - AssertionError: x\nFAILED tests/unit/b_test.py::test_two - KeyError\n=== 2 failed in 1s ===\n--- shard done in 1s (exit 1) ---\n'; return 1; }
+g_plain() { echo 'only this line'; return 1; }
+run_gate red g_red >/dev/null; run_gate plain g_plain >/dev/null
+printf '%s\n' "\${G_NOTE[0]}" "\${G_NOTE[1]}"
+DRIVER
+out="$(VERIFY_GATE_CACHE=0 bash "$w/driver-fn.sh" 2>"$w/err")"
+check "failed gate: the note names the failed tests" "grep -q '^FAILED tests/unit/a_test.py::test_one - AssertionError: x; FAILED tests/unit/b_test.py::test_two - KeyError\$' <<<\"\$out\""
+check "failed gate without pytest lines: the last line, as before" "[ \"\$(tail -n1 <<<\"\$out\")\" = 'only this line' ]"
 [ "$fails" -eq 0 ] && echo "all ok" || { echo "$fails failed"; exit 1; }
