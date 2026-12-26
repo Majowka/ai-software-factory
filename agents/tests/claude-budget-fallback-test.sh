@@ -60,4 +60,8 @@ check "review reserve: claude-api blocked too: the default reviewer stays (waits
 check "review reserve: the budget used up (subscription stands in): no claude-api" '[ "$(SPENT=1 rv opencode claude)" = claude ]'
 printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_ENGINE=claude\nCLAUDE_API_FALLBACK=off\n' > "$w/cfg/routing.env"
 check "review reserve: CLAUDE_API_FALLBACK=off: no claude-api" '[ "$(rv opencode claude)" = claude ]'
+# agy before claude-api (CLAUDE_API_TASKS reserve): with OpenCode and Max used up but agy usable the review goes to agy, claude-api keeps its credit
+printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_ENGINE=claude\nCLAUDE_API_FALLBACK=on\nROUTER_REVIEW_SPEED_AGY=0.8\n' > "$w/cfg/routing.env"
+printf 'llm_block_until() { case "$1" in opencode|claude) echo 9999999999 ;; *) echo 0 ;; esac; }\nllm_spend_pct() { echo 0; }\nclaude_api_budget_spent() { return 1; }\n' > "$w/cfg/llm-slot.sh"
+check "review reserve: OpenCode and Max used up, agy usable: agy reviews, not claude-api" '[ "$(rv opencode claude)" = agy ]'
 [ "$failed" = 0 ] || { echo "$failed failed"; exit 1; }

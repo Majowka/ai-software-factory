@@ -105,6 +105,7 @@ r="$(ca IMPLEMENT hard)"; check "reserve: Max blocked: the implementation never 
 r="$(ca PLAN hard)"; check "reserve: Max blocked: the plan never falls back to claude-api (closed)" '[[ "$r" == *" closed" ]]'
 r="$(ca FIX hard)"; check "reserve: Max blocked: a fix round of verify-build may fall back to claude-api (open; the dispatcher starts no person's fix on it)" '[[ "$r" == *" open" ]]'
 r="$(ca TRIAGE hard)"; check "reserve: Max blocked: triage never falls back to claude-api (closed)" '[[ "$r" == *" closed" ]]'
+r="$(ca CI_FIX hard)"; check "reserve: ci-fix, Max and OpenCode blocked, agy usable: the router picks agy before the claude-api reserve" '[[ "$r" == "agy "* ]]'
 r="$(ca REVIEW none)"; check "reserve: Max back (not blocked): new steps go to Max" '[[ "$r" == "claude "* ]]'
 check "router_pick never unpacks AGY_AUTH into shared HOME" '[ ! -e "$w/home/auth" ]'
 rem_agy() {
