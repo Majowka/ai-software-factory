@@ -509,6 +509,37 @@ spec:
                 llm_cap=0; llm_why="the llm-block leases could not be read (HTTP ${llm_code:-none} or an unreadable answer)"
               fi
               [ "$llm_why" = "${llm_last:-}" ] || { echo "$(date -u +%FT%TZ) LLM: ${llm_why:-every engine usable}"; llm_last="$llm_why"; }
+              # Engine state, stage S1 (ai-factory/engine-state-design-v2.1.md): engine_decide runs NEXT TO the decision above and only logs. It starts and
+              # stops nothing. Switch ENGINE_STATE in routing.env (off | observe); every failure here is swallowed.
+              if [ "$llm_known" = 1 ] && [ "$(sed -n 's/^ENGINE_STATE=//p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)" = observe ] \
+                && [ -r /config/engine-state.sh ]; then
+                (
+                  source /config/engine-state.sh || exit 0
+                  es_mine=default; [ "$llm_cap" != 0 ] || es_mine=none
+                  { [ "$llm_cap" != 0 ] && [ -n "$llm_engine" ]; } && es_mine="$llm_engine $llm_cap"
+                  es_got="$(engine_decide "${blocked# }" "${ROUTING_ENV:-/config/routing.env}")" || exit 0
+                  [ "${es_got%% *}" = default ] && es_got=default
+                  # Counters (files in /tmp, per container life): rounds compared, rounds with >= 2 engines used up, mismatches. One summary line
+                  # every 60 rounds and one line whenever the blocked set changes, so the reading counts the comparisons, not only the mismatches.
+                  es_n=$(( $(cat /tmp/engine-state-n 2>/dev/null || echo 0) + 1 )); es_nb=0; es_m="$(cat /tmp/engine-state-m 2>/dev/null || echo 0)"
+                  es_c="$(wc -w <<<"${blocked# }")"; [ "$es_c" -lt 2 ] || es_nb=$(( $(cat /tmp/engine-state-n2 2>/dev/null || echo 0) + 1 ))
+                  [ "$es_c" -lt 2 ] || echo "$es_nb" > /tmp/engine-state-n2
+                  if [ "$es_mine" != "$es_got" ]; then
+                    es_m=$((es_m + 1)); echo "$es_m" > /tmp/engine-state-m
+                    es_msg="engine-state mismatch: dispatcher=${es_mine} engine_decide=${es_got} blocked=[${blocked# }]"
+                    [ "$es_msg" = "$(cat /tmp/engine-state-last 2>/dev/null)" ] || { echo "$(date -u +%FT%TZ) ${es_msg}"; printf '%s' "$es_msg" > /tmp/engine-state-last; }
+                  elif [ -s /tmp/engine-state-last ]; then
+                    echo "$(date -u +%FT%TZ) engine-state agree again: ${es_got} blocked=[${blocked# }]"; : > /tmp/engine-state-last
+                  fi
+                  echo "$es_n" > /tmp/engine-state-n
+                  es_set="${blocked# }"
+                  if [ "$es_set" != "$(cat /tmp/engine-state-set 2>/dev/null)" ]; then
+                    printf '%s' "$es_set" > /tmp/engine-state-set
+                    echo "$(date -u +%FT%TZ) engine-state compared: blocked=[${es_set}] dispatcher=${es_mine} engine_decide=${es_got} $([ "$es_mine" = "$es_got" ] && echo agree || echo MISMATCH)"
+                  fi
+                  [ $((es_n % 60)) -ne 0 ] || echo "$(date -u +%FT%TZ) engine-state summary: rounds=${es_n} rounds_with_2plus_blocked=$(cat /tmp/engine-state-n2 2>/dev/null || echo 0) mismatches=${es_m}"
+                ) 2>/dev/null || true
+              fi
               # Oldest first: a waiting comment run of a PR is folded into an older waiting run of the same PR; a run is held
               # while its task has an active run (or an older candidate in this round) or while its PR waits for its task
               # Switch lease observe / off: the old rule (one pr-comment-agent run per PR), the task is only recorded

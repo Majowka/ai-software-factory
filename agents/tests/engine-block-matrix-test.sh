@@ -81,7 +81,7 @@ dispatch() { # run one dispatch round; the output is $D/out.log
   ( export D FREE_EGRESS_ROUTES_FILE="$D/routes.json" MAX_ACTIVE="$max_active" REVIEW_LANE="$review_lane" POLL_SECONDS=0 RESUME_EVERY=1 NAMESPACE=ai-factory CLOSED_FILE="$D/closed.txt" OK_FILE="$D/ok" \
       TASK_OF_FILE="$D/task-of.txt" TASK_LEASE_SH="$repo_root/agents/reconcile/task-lease.sh" LLM_BLOCK_SH="$repo_root/agents/reconcile/llm-block.sh" \
       LB_DIR="$D/lb" TL_DIR="$D/tl" FACTORY_REPOS="$FREE_REPO $OTHER_REPO" MODE_DIR="$D/mode" MODE_SH="$repo_root/agents/reconcile/mode.sh" ROUTING_ENV="$D/routing.env"
-    cd "$D" && bash -c "source '$D/stub.sh'; $(sed "s#/tmp/#$D/tmp/#g; s#/var/run/secrets/kubernetes.io/serviceaccount#$w/sa#; s#/egress/routes.json#$D/routes.json#g; s#/config/free-egress-routing.sh#$repo_root/agents/agent-config/free-egress-routing.sh#g" "$w/dispatch.sh")" > "$D/out.log" 2>&1 ) || true
+    cd "$D" && bash -c "source '$D/stub.sh'; $(sed "s#/tmp/#$D/tmp/#g; s#/var/run/secrets/kubernetes.io/serviceaccount#$w/sa#; s#/egress/routes.json#$D/routes.json#g; s#/config/free-egress-routing.sh#$repo_root/agents/agent-config/free-egress-routing.sh#g; s#/config/engine-state.sh#$repo_root/agents/agent-config/engine-state.sh#g" "$w/dispatch.sh")" > "$D/out.log" 2>&1 ) || true
 }
 set_blocks() { # engine names... : leases llm-block-<engine> (only these) until one hour ahead
   find "$D/leases" -name 'llm-block-*' -delete
@@ -104,6 +104,9 @@ for mask in $(seq 0 $(( (1 << ${#ENGINES[@]}) - 1 ))); do
   b=" ${blocked[*]:-} "; name="blocked: ${blocked[*]:-nothing}"
   read -r eng cap <<<"$(expect_for "$b")"
   grep -q "jq: error" "$D/out.log" && bad "$name: jq error: $(grep 'jq: error' "$D/out.log" | head -2)"
+  # engine-state observe hook (stage S1): engine_decide agrees with the dispatcher; the first round of a case may log nothing
+  grep -q "engine-state compared" "$D/out.log" || bad "$name: engine-state hook did not run (no 'engine-state compared' line)"
+  grep -q "engine-state mismatch" "$D/out.log" && bad "$name: $(grep 'engine-state mismatch' "$D/out.log" | head -1)"
   case "$eng" in
     default)
       [ "$(n_started)" = "$(ef_starts 99 "$max_active" "$review_lane")" ] && ok "$name: Go usable, all four runs start" || bad "$name: Go usable but $(n_started) of 4 runs started: $(grep -E 'LLM|started' "$D/out.log")" ;;

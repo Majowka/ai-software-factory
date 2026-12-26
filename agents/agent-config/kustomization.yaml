@@ -33,6 +33,7 @@ configMapGenerator:
       - claude-api-probe.sh
       - claude-max-probe.sh
       - free-egress-routing.sh
+      - engine-state.sh
       - debug-scrub.sh
       - factory-event.sh
       - factory-overlay.sh
