@@ -2127,4 +2127,13 @@ pb() { printf '%s' "$1" | jq -Rs "$MIRROR_PARTIAL_DEF"' partial_body'; }
 [ "$(pb $'refs #9\n')" = true ] && ok "partial body: lowercase refs" || bad "partial body: lowercase refs"
 [ "$(pb '')" = false ] && ok "partial body: empty body is not partial" || bad "partial body: empty"
 
+# A finished stage of a tick is progress for the liveness probe (/shared/reconcile-alive, limit 600 s): a tick of 6+ min with many tasks restarted the container
+# (2026-12-26 14:5xZ, 15:04Z). lap writes the heartbeat.
+lapfn="$(grep -E '^lap\(\) \{' "$repo_root/agents/reconcile/reconcile.sh" 2>/dev/null || grep -E '^lap\(\) \{' "$(dirname "$0")/../reconcile/reconcile.sh")"
+alive="$(mktemp)"; echo 0 > "$alive"
+( ALIVE_FILE="$alive"; eval "$lapfn"; laps=""; lap_at="$(( $(date +%s) - 400 ))"; lap mirror; echo "$laps" > "$alive.laps" )
+now="$(date +%s)"; ts="$(cat "$alive")"
+[ "$ts" -ge $(( now - 5 )) ] && grep -q "mirror=40[0-9]s" "$alive.laps" && ok "lap: a finished stage refreshes the liveness heartbeat" || bad "lap does not write ALIVE_FILE (got $ts, laps $(cat "$alive.laps"))"
+rm -f "$alive" "$alive.laps"
+
 exit "$fail"

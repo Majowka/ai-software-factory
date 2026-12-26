@@ -74,6 +74,7 @@ r="$(AGY_5H=0.05 run PLAN claude hard 1 || echo none)"; check "everything blocke
 r="$(
   ( source "$w/h.sh"
     claude_api_ready() { [ -n "${ANTHROPIC_API_KEY:-}" ]; }
+    claude_api_task_ok() { return 0; }
     source "$w/router.sh"
     llm_block_until() { echo 0; }
     grep() { if [ "$1" = -qw ]; then return 0; fi; command grep "$@"; }
@@ -82,6 +83,28 @@ r="$(
 )"
 check "ROUTER_CLAUDE_ENGINE=claude-api picks claude-api over claude OAuth" '[[ "$r" == claude-api\|* ]]'
 echo "$r" > /dev/null
+# claude-api as the RESERVE (2026-12-26): ROUTER_CLAUDE_ENGINE=claude, CLAUDE_API_TASKS="REVIEW CI_FIX"
+ca() { # <task> <claude block: none|hard> -> routed engine | claude_api_open rc
+  ( source "$w/h.sh"
+    claude_api_ready() { [ -n "${ANTHROPIC_API_KEY:-}" ]; }
+    source "$w/router.sh"
+    eval "$(awk '/^claude_api_task_ok\(\) \{/ { print } /^claude_api_open\(\) \{/ { print }' "$cm_agent_run")"
+    llm_block_until() { case "$1:$CB" in claude:hard|claude-soft:hard) echo 9999999999 ;; opencode:*) echo 9999999999 ;; *) echo 0 ;; esac; }
+    grep() { if [ "$1" = -qw ]; then return 0; fi; command grep "$@"; }
+    pick() { local v="$1"; shift; printf '%s' "${!v:-${1:-}}"; }
+    CB="$2"; task="$1"; engine=claude; ROUTER_CLAUDE_ENGINE=claude CLAUDE_API_TASKS="REVIEW CI_FIX" ANTHROPIC_API_KEY=k CLAUDE_CODE_OAUTH_TOKEN=t
+    export ROUTER_CLAUDE_ENGINE CLAUDE_API_TASKS ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN
+    r="$(router_pick && echo "$engine_routed" || echo none)"; claude_api_open && o=open || o=closed; echo "$r $o" )
+}
+cm_agent_run="$repo_root/agents/agent-config/agent-run.sh"
+r="$(ca PLAN none)"; check "reserve: Max open, plan: Claude Max, never claude-api" '[[ "$r" == "claude "* ]]'
+r="$(ca REVIEW none)"; check "reserve: Max open, review: Claude Max (claude-api is not the first choice, 0 steps on it)" '[[ "$r" == "claude "* ]]'
+r="$(ca REVIEW hard)"; check "reserve: Max blocked, OpenCode blocked: the review may fall back to claude-api (open)" '[[ "$r" == *" open" ]]'
+r="$(ca CI_FIX hard)"; check "reserve: Max blocked: the ci-fix may fall back to claude-api (open)" '[[ "$r" == *" open" ]]'
+r="$(ca IMPLEMENT hard)"; check "reserve: Max blocked: the implementation never falls back to claude-api (closed)" '[[ "$r" == *" closed" ]]'
+r="$(ca PLAN hard)"; check "reserve: Max blocked: the plan never falls back to claude-api (closed)" '[[ "$r" == *" closed" ]]'
+r="$(ca FIX hard)"; check "reserve: Max blocked: a person's fix never falls back to claude-api (closed)" '[[ "$r" == *" closed" ]]'
+r="$(ca REVIEW none)"; check "reserve: Max back (not blocked): new steps go to Max" '[[ "$r" == "claude "* ]]'
 check "router_pick never unpacks AGY_AUTH into shared HOME" '[ ! -e "$w/home/auth" ]'
 rem_agy() {
   ( source "$w/h.sh"; source "$w/router.sh"

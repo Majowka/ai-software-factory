@@ -28,13 +28,18 @@ check "agent-run: another engine stays" '[ "$(run 0 opencode-free)" = "opencode-
 check "agent-run: an engine:claude-api label stays" '[ "$(run 0 claude-api engine:claude-api)" = "claude-api claude off" ]'
 check "agent-run: without the subscription token nothing changes" '[ "$(run 0 claude-api "" "")" = "claude-api claude-api on" ]'
 # claude_api_open: a FALLBACK to claude-api needs credentials AND no active block (mm ci-fix 2026-12-21 00:40Z: fallback -> "usage threshold" -> agy)
-awk '/^claude_api_open\(\) \{/ { print }' "$cm/agent-run.sh" > "$w/open.sh"
+awk '/^claude_api_task_ok\(\) \{/ { print } /^claude_api_open\(\) \{/ { print }' "$cm/agent-run.sh" > "$w/open.sh"
 check "claude_api_open is defined" '[ -s "$w/open.sh" ]'
-open() { ( claude_api_ready() { [ "${READY:-1}" = 1 ]; }; llm_block_until() { echo "${B:-0}"; }; source "$w/open.sh"; claude_api_open ); }
+open() { ( claude_api_ready() { [ "${READY:-1}" = 1 ]; }; llm_block_until() { echo "${B:-0}"; }; pick() { local v="$1"; shift; printf '%s' "${!v:-${1:-}}"; }; source "$w/open.sh"; claude_api_open ); }
 check "claude_api_open: credentials, no block: open" 'open'
 check "claude_api_open: block active (budget / provider refusal / unreadable Lease): closed" '! B=$(( $(date +%s) + 600 )) open'
 check "claude_api_open: block over: open" 'B=$(( $(date +%s) - 5 )) open'
 check "claude_api_open: no credentials: closed" '! READY=0 open'
+# CLAUDE_API_TASKS: the reserve of the review and the automatic ci-fix (2026-12-26); empty = every task
+check "claude_api_open: CLAUDE_API_TASKS lists the task: open" 'task=REVIEW CLAUDE_API_TASKS="REVIEW CI_FIX" open && task=CI_FIX CLAUDE_API_TASKS="REVIEW CI_FIX" open && task=CI_FIX CLAUDE_API_TASKS="REVIEW,CI_FIX" open'
+check "claude_api_open: CLAUDE_API_TASKS does not list the task (plan, implement, fix, triage): closed" '! task=IMPLEMENT CLAUDE_API_TASKS="REVIEW CI_FIX" open && ! task=PLAN CLAUDE_API_TASKS="REVIEW CI_FIX" open && ! task=FIX CLAUDE_API_TASKS="REVIEW CI_FIX" open && ! task=TRIAGE CLAUDE_API_TASKS="REVIEW CI_FIX" open'
+check "claude_api_open: CLAUDE_API_TASKS empty: every task" 'task=IMPLEMENT CLAUDE_API_TASKS="" open && task=PLAN open'
+check "claude_api_open: a task name that only contains a listed one (CI_FIX_X) is closed" '! task=CI_FIX_X CLAUDE_API_TASKS="REVIEW CI_FIX" open'
 # every entry to claude-api outside the claude-api case itself and the router's own read goes through claude_api_open
 left="$(grep -n 'claude_api_ready' "$cm/agent-run.sh" | grep -v '^[0-9]*:claude_api_ready()' | grep -v 'claude_api_ready || { echo "-"' | grep -v '! claude_api_ready' | grep -v 'claude_api_open()' | grep -v ':# ')"
 check "agent-run: no fallback to claude-api checks only the credentials (claude_api_ready left in: ${left:-none})" '[ -z "$left" ]'
