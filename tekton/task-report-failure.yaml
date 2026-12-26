@@ -230,9 +230,9 @@ spec:
           t0="$(jq -r '[.items[].status.startTime // empty | fromdateiso8601] | if length == 0 then empty else min end' /tmp/taskruns.json 2>/dev/null || true)"
           [ -n "$t0" ] || t0="$(( $(date +%s) - 3600 ))"
           glink="$(jq -rn --arg base "$FACTORY_LOGS_URL" --arg ns "$PIPELINERUN_NAMESPACE" --arg run "$PIPELINERUN" --argjson from "$t0" --argjson to "$(date +%s)" '
-            ({a: {datasource: "grafanacloud-logs",
+            ({a: {datasource: "eg89ftrit4su8b",
                   queries: [{refId: "A", expr: "{namespace=\"\($ns)\", pod=~\"\($run)-.+-pod\"}", queryType: "range",
-                             datasource: {type: "loki", uid: "grafanacloud-logs"}}],
+                             datasource: {type: "loki", uid: "eg89ftrit4su8b"}}],
                   range: {from: (($from - 300) * 1000 | floor | tostring), to: (($to + 900) * 1000 | floor | tostring)}}} | tojson | @uri) as $panes
             | "\($base | rtrimstr("/"))/explore?schemaVersion=1&orgId=1&panes=\($panes)"' 2>/dev/null || true)"
         fi

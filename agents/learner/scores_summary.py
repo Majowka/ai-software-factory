@@ -57,8 +57,8 @@ def logs_link(base, ns, run, now):
     """Grafana Explore on the pod logs of the run (same shape as run-status), the last 3 days; empty without a base URL."""
     if not base:
         return ""
-    panes = {"a": {"datasource": "grafanacloud-logs", "queries": [{"refId": "A", "expr": '{namespace="%s", pod=~"%s-.+-pod"}' % (ns, run),
-              "queryType": "range", "datasource": {"type": "loki", "uid": "grafanacloud-logs"}}],
+    panes = {"a": {"datasource": "eg89ftrit4su8b", "queries": [{"refId": "A", "expr": '{namespace="%s", pod=~"%s-.+-pod"}' % (ns, run),
+              "queryType": "range", "datasource": {"type": "loki", "uid": "eg89ftrit4su8b"}}],
               "range": {"from": str(int((now.timestamp() - 3 * 86400) * 1000)), "to": str(int(now.timestamp() * 1000))}}}
     return " ([logi](%s/explore?schemaVersion=1&orgId=1&panes=%s))" % (base.rstrip("/"), urllib.parse.quote(json.dumps(panes, separators=(",", ":")), safe=""))
 
