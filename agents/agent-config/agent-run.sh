@@ -1214,12 +1214,12 @@ agy_wide_slots() {
   echo "$w"
 }
 # agy_no_pool_block MIN_UNTIL: no agy pool can take the task (every pool below the reserve, used up, or its usage unreadable): close agy
-# (Lease llm-block-agy, written by reconcile from the run note) until the nearest pool reopens, but at most AGY_NO_POOL_BLOCK_SECONDS (3600)
+# (Lease llm-block-agy, written by reconcile from the run note) until the nearest pool reopens, but at most AGY_NO_POOL_BLOCK_SECONDS (21600 = 6 h)
 # ahead, so one run tests it again after that. Without this the router and the dispatcher kept choosing agy (its Leases had expired or the
 # Claude pool is only read, never closed) and every review started on it ended rc75 within seconds (2026-12-26 09:01-09:46Z, 4 reviews).
 agy_no_pool_block() {
   local now cap until="${1:-0}"
-  now="$(date +%s)"; cap=$(( now + ${AGY_NO_POOL_BLOCK_SECONDS:-3600} ))
+  now="$(date +%s)"; cap=$(( now + ${AGY_NO_POOL_BLOCK_SECONDS:-21600} ))
   { [[ "$until" =~ ^[0-9]+$ ]] && [ "$until" -gt "$now" ] && [ "$until" -le "$cap" ]; } || until="$cap"
   llm_block_set agy "$until" "agy: every pool is below the reserve, used up or unreadable"
   echo "$until"
