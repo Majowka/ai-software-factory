@@ -126,6 +126,14 @@ for mask in $(seq 0 $(( (1 << ${#ENGINES[@]}) - 1 ))); do
 done
 ok "matrix: $(( 1 << ${#ENGINES[@]} )) combinations ($n_fallback on a fallback engine, $n_free_only on OpenCode free only, $n_none with nothing usable)"
 
+# Lease llm-block-agy itself (written by the agent when no agy pool can take a task, agy_no_pool_block): agy counts as used up although its pool
+# Leases are open, so the review waits and only the free runs start (2026-12-26: reviews started on agy and ended rc75 within seconds)
+set_blocks opencode claude claude-api agy; dispatch
+started pr-comment-agent-run-fix && started issue-agent-run-code && ! started issue-agent-run-other && [ "$(n_started)" = 2 ] \
+  && grep -q "LLM: opencode used up, on opencode-free" "$D/out.log" \
+  && ok "llm-block-agy with OpenCode and Claude used up: review waits, the fix and free-repository issue runs start on free" \
+  || bad "llm-block-agy: $(grep -E 'LLM|started' "$D/out.log")"
+
 # "Everything except X" (the review of the plan asked for it by name): X is the only usable engine
 for x in claude claude-api agy opencode-free; do
   bl=(); for e in "${ENGINES[@]}"; do

@@ -153,7 +153,7 @@ pick() {
   # person sized THIS pull request M or L (`@ai size` on the pull request, size-scope "run"). A size inherited from the issue
   # does not count: mm #6985 (issue sized L) re-planned a fix of two failing tests on Opus, $1.22 of a $1.81 run.
   if [ -n "${AGENT_ROUTE_TAG:-}" ] && { [ -z "$size" ] || [ "$size" = S ] || { [ "$AGENT_ROUTE_TAG" = PR ] && [ "$scope" != run ]; }; }; then v="${1}_${task}_${AGENT_ROUTE_TAG}"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; return; fi; fi
-  v="${1}_${task}"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; else v="$1"; printf '%s' "${!v:-$2}"; fi
+  v="${1}_${task}"; if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; else v="$1"; printf '%s' "${!v:-${2:-}}"; fi
 }
 engine="$(pick AGENT_ENGINE "${AGENT_ENGINE_DEFAULT:-opencode}")"
 # AGENT_ENGINE_FIXED (pr-review-agent: the engine decided by its prepare task): final. Neither labels nor routing.env
@@ -1213,9 +1213,26 @@ agy_wide_slots() {
   done
   echo "$w"
 }
+# agy_earlier A B: the earlier of two reopening times (epoch); 0 or junk means "none known", so the other one wins (0 when neither is known)
+agy_earlier() {
+  local a="${1:-0}" b="${2:-0}"
+  [[ "$a" =~ ^[0-9]+$ ]] || a=0; [[ "$b" =~ ^[0-9]+$ ]] || b=0
+  if [ "$a" -eq 0 ]; then echo "$b"; elif [ "$b" -eq 0 ] || [ "$a" -le "$b" ]; then echo "$a"; else echo "$b"; fi
+}
+# agy_no_pool_block MIN_UNTIL: no agy pool can take the task (every pool below the reserve, used up, or its usage unreadable): close agy
+# (Lease llm-block-agy, written by reconcile from the run note) until the nearest pool reopens, but at most AGY_NO_POOL_BLOCK_SECONDS (21600 = 6 h)
+# ahead, so one run tests it again after that. Without this the router and the dispatcher kept choosing agy (its Leases had expired or the
+# Claude pool is only read, never closed) and every review started on it ended rc75 within seconds (2026-12-26 09:01-09:46Z, 4 reviews).
+agy_no_pool_block() {
+  local now cap until="${1:-0}"
+  now="$(date +%s)"; cap=$(( now + ${AGY_NO_POOL_BLOCK_SECONDS:-21600} ))
+  { [[ "$until" =~ ^[0-9]+$ ]] && [ "$until" -gt "$now" ] && [ "$until" -le "$cap" ]; } || until="$cap"
+  llm_block_set agy "$until" "agy: every pool is below the reserve, used up or unreadable"
+  echo "$until"
+}
 run_agy() { # $1: note for the header
   local model raw err out agy_prompt agy_mark until_ts now_ts t s u ucache="${agy_usage_cache:-$HOME/.agy-usage.json}"
-  local pool p bu gu g5f gwf min_until tried="" obs_min
+  local pool p bu gu g5f gwf min_until tried="" tried_until=0 obs_min
   until_ts="$(llm_block_until agy)"; now_ts="$(date +%s)"
   if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -gt "$now_ts" ]; then
     echo "=== ${task}: Antigravity quota used up until $(date -u -d "@${until_ts}" '+%F %H:%M UTC'): not calling agy ===" | tee -a "$log"
@@ -1286,9 +1303,13 @@ run_agy() { # $1: note for the header
       pool="$p"; break
     done
     if [ -z "$pool" ]; then
+      # A pool that ran out during this very call is skipped above (tried) and its reopening time was left out of min_until: add it back,
+      # or the block for agy would outlast the nearest pool (CodeRabbit, asf#868)
+      [ "$tried_until" -le "$now_ts" ] || min_until="$(agy_earlier "$min_until" "$tried_until")"
       [ "$min_until" -gt "$now_ts" ] || min_until=$(( now_ts + ${LLM_QUOTA_PROBE_SECONDS:-3600} ))
       [ -z "$tried" ] || echo "=== ${task}: agy: no pool left after ${tried# } ===" | tee -a "$log"
       echo "=== ${task}: Antigravity: every pool is below the reserve or used up until $(date -u -d "@${min_until}" '+%F %H:%M UTC'): not calling agy ===" | tee -a "$log"
+      agy_no_pool_block "$min_until" > /dev/null
       rc=75; transient=quota; retry_after=$(( min_until - now_ts )); ran+=("agy (usage below the reserve)"); agy_blocked_auth
       return
     fi
@@ -1353,7 +1374,7 @@ run_agy() { # $1: note for the header
   rm -f "$out" "$raw" "$err" "$agy_prompt"
   # One pool used up: the other pool of agy (Claude <-> Gemini) takes the task before the caller falls back to another engine
   if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ "$transient" = quota ] && [ -n "$t" ]; then
-    tried="${tried} ${pool}"; transient=""; retry_after=0; rc=0
+    tried="${tried} ${pool}"; tried_until="$(agy_earlier "$tried_until" "$until_ts")"; transient=""; retry_after=0; rc=0
     echo "=== ${task}: agy ${pool} pool used up: trying the other pool ===" | tee -a "$log"
     continue
   fi
