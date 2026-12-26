@@ -45,12 +45,13 @@ def step_state:
   else "pending" end;
 
 def logs_link($base; $ns; $run; $from; $to):
-  # Grafana Explore on the pod logs of the run (Loki keeps them after the pods are gone); empty when FACTORY_LOGS_URL is not set
+  # Grafana Explore on the pod logs of the run (Loki keeps them after the pods are gone); empty when FACTORY_LOGS_URL is not set.
+  # Datasource: loki-sysclay (uid eg89ftrit4su8b); Grafana Cloud Loki has no pod logs of the k3s cluster (26.12: 0 lines of ai-factory)
   if ($base // "") == "" then ""
   else
-    ({a: {datasource: "grafanacloud-logs",
+    ({a: {datasource: "eg89ftrit4su8b",
           queries: [{refId: "A", expr: "{namespace=\"\($ns)\", pod=~\"\($run)-.+-pod\"}", queryType: "range",
-                     datasource: {type: "loki", uid: "grafanacloud-logs"}}],
+                     datasource: {type: "loki", uid: "eg89ftrit4su8b"}}],
           range: {from: (($from - 300) * 1000 | floor | tostring), to: (($to + 900) * 1000 | floor | tostring)}}} | tojson | @uri) as $panes
     | "[pod logs in Grafana](\($base | rtrimstr("/"))/explore?schemaVersion=1&orgId=1&panes=\($panes))"
   end;

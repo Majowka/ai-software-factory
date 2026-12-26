@@ -29,6 +29,7 @@ grep -q 'fix: 41 tool calls · lsp 3 · bash file reads 7' <<<"$b15" && echo "ok
 grep -q 'tkn pipelinerun logs pr-comment-agent-run-b -n ai-factory' <<<"$b15" && echo "ok   logs hint" || { echo "FAIL logs hint"; fail=1; }
 b15g="$(jq '.logs_url = "https://example.grafana.net"' agents/tests/fixtures/run-status-input.json | jq -r -f agents/run-status/render.jq | jq -r '.[] | select(.target == "Majowka/x#15") | .body')"
 grep -q 'Logs (kept in Loki): \[pod logs in Grafana\](https://example.grafana.net/explore?' <<<"$b15g" && echo "ok   durable logs link when FACTORY_LOGS_URL is set" || { echo "FAIL durable logs link"; fail=1; }
+python3 -c 'import sys,urllib.parse as u,re; t=sys.stdin.read(); m=re.search(r"panes=([^)\s]+)", t); d=u.unquote(m.group(1)); sys.exit(0 if "eg89ftrit4su8b" in d and "grafanacloud-logs" not in d else 1)' <<<"$b15g" && echo "ok   logs link points at loki-sysclay" || { echo "FAIL logs link datasource"; fail=1; }
 grep -q 'Logs (kept in Loki)' <<<"$b15" && { echo "FAIL logs link without FACTORY_LOGS_URL"; fail=1; } || echo "ok   no Grafana link when FACTORY_LOGS_URL is unset"
 b30="$(body 'Majowka/x#30')"; b31="$(body 'Majowka/x#31')"; b32="$(body 'Majowka/x#32')"
 grep -q 'resumes this run by itself (resume 1 of 2) at about 21:25 UTC: the pod was evicted' <<<"$b30" && echo "ok   planned resume shown" || { echo "FAIL planned resume"; fail=1; }
