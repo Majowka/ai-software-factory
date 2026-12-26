@@ -84,7 +84,7 @@ first_red_since() {
 # first version (asf#767, without the marker) is matched too.
 factory_spoke() {
   jq -e --arg bot "$SWEEP_BOT" --arg since "$2" --arg marker "${3:-}" \
-    '[.[] | select(.user.login == $bot and .created_at >= $since and (((.body // "") | (contains("<!-- factory:ci-refresh ") or contains("the base branch moved after the red CI of"))) | not) and ($marker == "" or ((.body // "") | contains($marker))))] | length > 0' <<<"$1" >/dev/null
+    '[.[] | select(.user.login == $bot and .created_at >= $since and (((.body // "") | (contains("<!-- factory:ci-refresh ") or contains("<!-- factory-diag:") or contains("the base branch moved after the red CI of"))) | not) and ($marker == "" or ((.body // "") | contains($marker))))] | length > 0' <<<"$1" >/dev/null
 }
 
 # factory_run_active COMMENTS_JSON NOW_EPOCH: another factory run is working on this pull request now: the status comment of the factory
@@ -278,11 +278,13 @@ pending_stuck_report() {
   [ $(( now - $(date -d "$done_at" +%s) )) -ge 600 ] || return 0
   fresh="$(gh_to api --paginate "repos/${repo}/issues/${n}/comments?per_page=100" 2>/dev/null | jq -cs 'add // []')" || return 0
   rerun_pending "$fresh" "$sha" >/dev/null || return 0
-  jq -e --arg bot "$SWEEP_BOT" --arg m "<!-- factory-diag:rerun-stuck ${sha} -->" '[.[] | select(.user.login == $bot and ((.body // "") | contains($m)))] | length > 0' <<<"$fresh" >/dev/null 2>&1 && return 0
+  jq -e --arg bot "$SWEEP_BOT" --arg m "<!-- factory-diag:rerun-stuck ${sha} -->" '[.[] | select(.user.login == $bot and ((.body // "") | contains($m)))] | length > 0' <<<"$fresh" >/dev/null 2>&1
+  # 1 = no diagnostic of this commit yet; anything else (0 = there is one, 2/5 = jq error) posts nothing
+  [ $? = 1 ] || return 0
   nfail="$(jq -r '[.check_runs[] | select(.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled", "action_required"))] | length' <<<"$checks" 2>/dev/null)"
   # nothing red any more, or the tick itself settled it (green, only an allowlisted cancelled check): no marker is written then, and no diagnostic either
   [ "${nfail:-0}" -gt 0 ] 2>/dev/null || return 0
-  case "$tick_log" in *"nothing failed any more"*) return 0 ;; esac
+  case "$tick_log" in *"nothing failed any more"*|*"branch updated instead"*|*"the pending re-run of the failed jobs"*) return 0 ;; esac
   nact="$(jq -r '[.check_runs[] | select(.app.slug == "github-actions" and (.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled")))] | length' <<<"$checks" 2>/dev/null)"
   body="<!-- factory-diag:rerun-stuck ${sha} -->
 :warning: **Diagnostics, no action needed from a person:** the CI of \`${sha:0:7}\` ended at ${done_at}, the pending re-run is still not settled after the tick at $(date -u -d "@${now}" +%H:%M:%SZ). State of the sweep: pending comment ${pending_at}, refresh=${refresh}, newest failure ${failed_at:-none}, failing checks ${nfail:-?} (GitHub Actions ${nact:-?}). Log of this tick:
