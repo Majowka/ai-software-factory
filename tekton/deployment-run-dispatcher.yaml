@@ -531,6 +531,35 @@ spec:
                 # usable; 2026-12-13 15:00 two runs started while opencode, agy and Claude were all blocked and failed at once)
                 llm_cap=0; llm_why="the llm-block leases could not be read (HTTP ${llm_code:-none} or an unreadable answer)"
               fi
+              # Half-open (ai-factory/engine-state-design-final.md, section 8-9): the engine the dispatcher chose (llm_engine) whose block expired less than
+              # ENGINE_HALF_OPEN_SECONDS (600) ago is not confirmed: nothing has run on it since. The first runs on it can end rc75 in seconds (2026-12-26/27: plan
+              # and implement of mm#9905, mm#10022, mm#10025, 4 failed runs after each opening of agy). While it is unconfirmed ONE run probes it: with claude-api
+              # usable only a run that can fall back to claude-api (the REVIEW / CI_FIX of CLAUDE_API_TASKS), else any one run. The state ends by itself with the
+              # window (a failed probe writes the block again, a good one leaves it expired), so the queue never waits longer than the window. Another working
+              # engine is never held by this. ENGINE_HALF_OPEN in routing.env: off | observe (default, logs only) | enforce.
+              ho_mode="$(sed -n 's/^ENGINE_HALF_OPEN=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"; ho_mode="${ho_mode:-observe}"
+              if [ "$ho_mode" != off ] && [ "$llm_known" = 1 ] && [ -n "$llm_engine" ] && [ "$llm_cap" != 0 ]; then
+                # The engine that takes the runs claude-api cannot take: with claude-api chosen and not api_only (the last resort is usable) that is the last resort (agy)
+                ho_e="$llm_engine"; { [ "$llm_engine" = claude-api ] && [ "$api_only" = 0 ] && [ "$last_resort" != none ]; } && ho_e="$last_resort"
+                ho_age="$(jq -r --arg e "$ho_e" --argjson now "$(date +%s)" '[.items[] | (.metadata.labels["ai-factory/llm-block"] // "") as $l
+                  | select($l == $e or ($e == "agy" and ($l | startswith("agy-")))) | ((.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0)) as $u
+                  | select($u > 0 and $u <= $now) | ($now - $u)] | min // empty' /tmp/llmblock.json 2>/dev/null)"
+                if [[ "$ho_age" =~ ^[0-9]+$ ]] && [ "$ho_age" -lt "${ENGINE_HALF_OPEN_SECONDS:-600}" ]; then
+                  ho_api=0; ho_t=""
+                  if [ "$llm_engine" = claude-api ] || { [ "$claude_api_fb" = on ] && [[ "$blocked" != *" claude-api "* ]]; }; then
+                    ho_t=" $(sed -n 's/^CLAUDE_API_TASKS=["'"'"']\{0,1\}\([^"'"'"']*\).*/\1/p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1 | tr ',' ' ') "
+                    [ -z "${ho_t// /}" ] || ho_api=1
+                  fi
+                  ho_msg="${ho_e} unconfirmed ${ho_age}s after its block expired: one probe run$([ "$ho_api" = 1 ] && echo ", only a run that can fall back to claude-api (${ho_t# })")"
+                  if [ "$ho_mode" = enforce ]; then
+                    llm_cap=1
+                    if [ "$ho_api" = 1 ]; then api_only=1; api_rev=0; api_cifix=0; [[ "$ho_t" != *" REVIEW "* ]] || api_rev=1; [[ "$ho_t" != *" CI_FIX "* ]] || api_cifix=1; fi
+                    llm_why="${llm_why}; ${ho_msg}"
+                  else
+                    echo "$(date -u +%FT%TZ) engine-state half-open (observe, would hold): ${ho_msg}"
+                  fi
+                fi
+              fi
               [ "$llm_why" = "${llm_last:-}" ] || { echo "$(date -u +%FT%TZ) LLM: ${llm_why:-every engine usable}"; llm_last="$llm_why"; }
               # Engine state, stage S1 (ai-factory/engine-state-design-v2.1.md): engine_decide runs NEXT TO the decision above and only logs. It starts and
               # stops nothing. Switch ENGINE_STATE in routing.env (off | observe); every failure here is swallowed.
