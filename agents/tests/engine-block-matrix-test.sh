@@ -143,6 +143,45 @@ started pr-comment-agent-run-fix && started issue-agent-run-code && ! started is
   && ok "llm-block-agy with OpenCode and Claude used up: review waits, the fix and free-repository issue runs start on free" \
   || bad "llm-block-agy: $(grep -E 'LLM|started' "$D/out.log")"
 
+# Half-open (ENGINE_HALF_OPEN, 2026-12-27; mm#9905, mm#10022, mm#10025: plan/implement started on agy seconds after its block expired and ended rc75):
+# the engine that takes the runs claude-api cannot take is unconfirmed for ENGINE_HALF_OPEN_SECONDS (600) after its Lease ran out
+expired_lease() { # engine seconds_ago: a Lease whose block ran out
+  jq -n --arg e "$1" --arg u "$(now_iso -$2)" '{metadata: {name: ("llm-block-" + $e), labels: {"ai-factory/llm-block": $e}, annotations: {"ai-factory/until": $u}}, spec: {}}' > "$D/leases/llm-block-$1.json"
+}
+ho_mode() { sed -i '/^ENGINE_HALF_OPEN=/d' "$D/routing.env"; echo "ENGINE_HALF_OPEN=$1" >> "$D/routing.env"; }
+ho_mode enforce
+set_blocks opencode claude; dispatch; base_n="$(n_started)"
+expired_lease agy 120; dispatch
+started pr-review-agent-run-rev && [ "$(n_started)" = 1 ] && grep -q "agy unconfirmed 1[0-9][0-9]s after its block expired: one probe run, only a run that can fall back to claude-api" "$D/out.log" \
+  && ok "half-open: agy block ran out 2 min ago, claude-api usable: only the review (can fall back to claude-api) starts, one probe" \
+  || bad "half-open, claude-api usable: $(grep -E 'LLM|started' "$D/out.log")"
+set_blocks opencode claude claude-api; expired_lease agy 120; dispatch
+# the free route (fix runs of the free repositories, its own slots) is another working engine: it is not held
+[ "$(grep " started " "$D/out.log" | grep -vc 'via OpenCode Free egress')" = 1 ] && grep -q "agy unconfirmed .*: one probe run" "$D/out.log" && ! grep -q "fall back to claude-api" "$D/out.log" \
+  && ok "half-open: agy block ran out 2 min ago, claude-api blocked: one probe run of any kind" || bad "half-open, no claude-api: $(grep -E 'LLM|started' "$D/out.log")"
+expired_lease agy 1200; dispatch
+[ "$(n_started)" -gt 1 ] && ! grep -q "unconfirmed" "$D/out.log" && ok "half-open: the window (600 s) is over: agy takes its normal slots (the queue is never held longer)" || bad "half-open window over: $(grep -E 'LLM|started' "$D/out.log")"
+set_blocks opencode; expired_lease agy 120; dispatch; n_other="$(n_started)"
+set_blocks opencode; dispatch
+[ "$n_other" = "$(n_started)" ] && ! grep -q "unconfirmed" "$D/out.log" && ok "half-open: another engine works (Claude takes the runs): an unconfirmed agy holds nothing" || bad "half-open with a working engine: $n_other vs $(n_started)"
+# A block lifted by a probe (llm_block_clear: until=now plus lifted-from) is a confirmed engine: no hold
+set_blocks opencode claude claude-api; expired_lease agy 120
+jq '.metadata.annotations["ai-factory/lifted-from"] = "2026-12-27T21:00:00Z"' "$D/leases/llm-block-agy.json" > "$D/x.json" && mv "$D/x.json" "$D/leases/llm-block-agy.json"; dispatch
+[ "$(n_started)" -gt 1 ] && ! grep -q "unconfirmed" "$D/out.log" && ok "half-open: a block lifted by a probe is not an unconfirmed engine (no hold)" || bad "half-open lifted: $(grep -E 'LLM|started' "$D/out.log")"
+# agy has two pools: one pool that ran out long ago and works confirms agy; both lately = unconfirmed
+set_blocks opencode claude claude-api; expired_lease agy-gemini 120; expired_lease agy-claude 5000; dispatch
+[ "$(n_started)" -gt 1 ] && ! grep -q "unconfirmed" "$D/out.log" && ok "half-open: one agy pool ran out long ago (confirmed): agy is not held" || bad "half-open one pool: $(grep -E 'LLM|started' "$D/out.log")"
+set_blocks opencode claude claude-api; expired_lease agy-gemini 120; expired_lease agy-claude 200; dispatch
+grep -q "agy unconfirmed" "$D/out.log" && ok "half-open: both agy pools ran out lately: unconfirmed" || bad "half-open both pools: $(grep -E 'LLM|started' "$D/out.log")"
+ho_mode observe
+set_blocks opencode claude; dispatch; base_n="$(n_started)"
+expired_lease agy 120; dispatch
+[ "$(n_started)" = "$base_n" ] && grep -q "engine-state half-open (observe, would hold): agy unconfirmed" "$D/out.log" \
+  && ok "half-open observe (the default): the same runs start, the log says what enforce would hold" || bad "half-open observe: $base_n vs $(n_started): $(grep -E 'LLM|half-open|started' "$D/out.log")"
+ho_mode off; dispatch
+[ "$(n_started)" = "$base_n" ] && ! grep -q "half-open" "$D/out.log" && ok "half-open off: no log, no hold" || bad "half-open off: $(grep -E 'half-open' "$D/out.log")"
+ho_mode observe
+
 # "Everything except X" (the review of the plan asked for it by name): X is the only usable engine
 for x in claude claude-api agy opencode-free; do
   bl=(); for e in "${ENGINES[@]}"; do
