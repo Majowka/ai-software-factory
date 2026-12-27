@@ -33,7 +33,9 @@ hit="$(printf '%s\n' "$cmd" | awk '
 # bypass the deny rules (git push, gh, sleep): Claude Code checks them against the new command (tested with Claude Code 2.1.335).
 # The note has no quotes, brackets or shell operators, so it stays valid inside quotes too (bash -c 'x; cat a.go; y'); a part with an odd
 # number of quotes (bash -c 'x; cat a.go') straddles a quoted string: the whole command is refused.
-note="echo factory: not run, printing a source file in bash is refused here, read it with the Read tool or the LSP tool"
+lsp_or=" or the LSP tool"; lsp_ask=" or ask the LSP tool"; lsp_dot=" or the LSP tool"
+if [ -n "${FACTORY_LSP_OFF:-}" ]; then lsp_or=""; lsp_ask=""; lsp_dot=""; fi  # label lsp:off: no LSP tool in this run
+note="echo factory: not run, printing a source file in bash is refused here, read it with the Read tool${lsp_or}"
 new="$cmd"; left="$cmd"; ok=1
 while IFS= read -r seg; do
   seg="${seg#"${seg%%[![:space:]]*}"}"; seg="${seg%"${seg##*[![:space:]]}"}"
@@ -52,12 +54,12 @@ if [ "$ok" = 1 ] && [ -n "$(printf '%s' "$left" | sed -E 's/[0-9]*>&[0-9-]+//g; 
         printf '%s\n' "$bg_out"
         exit 0
       fi
-      jq -c --arg c "$new" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: (.tool_input + {command: $c}),
-        permissionDecisionReason: "The parts of this command that print a source file were replaced by an echo; the rest ran. Read source files with the Read tool (offset and limit) or the LSP tool."}}' <<<"$in"
+      jq -c --arg c "$new" --arg l "$lsp_dot" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: (.tool_input + {command: $c}),
+        permissionDecisionReason: ("The parts of this command that print a source file were replaced by an echo; the rest ran. Read source files with the Read tool (offset and limit)" + $l + ".")}}' <<<"$in"
       exit 0
     fi
   fi
 fi
 hit="$(head -n 1 <<<"$hit")"
-jq -cn --arg h "$(printf '%s' "$hit" | cut -c1-120)" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny",
-  permissionDecisionReason: ("Printing a source file through bash is not allowed here (" + $h + "). Nothing in this command ran. Read the file with the Read tool (offset and limit) or ask the LSP tool, then run the command again WITHOUT that part (the rest of it is fine). Do not retry it unchanged.")}}'
+jq -cn --arg h "$(printf '%s' "$hit" | cut -c1-120)" --arg l "$lsp_ask" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny",
+  permissionDecisionReason: ("Printing a source file through bash is not allowed here (" + $h + "). Nothing in this command ran. Read the file with the Read tool (offset and limit)" + $l + ", then run the command again WITHOUT that part (the rest of it is fine). Do not retry it unchanged.")}}'

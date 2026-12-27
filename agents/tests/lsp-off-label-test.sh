@@ -17,3 +17,8 @@ call() { printf '{"session_id":"s1","tool_name":"Edit","tool_input":{"file_path"
 call 1 | grep -q '"deny"' || { echo "FAIL control: the edit gate did not refuse"; exit 1; }
 [ -z "$(FACTORY_LSP_OFF=1 call 2)" ] || { echo "FAIL the edit gate refuses with lsp:off"; exit 1; }
 echo "ok   lsp:off removes the LSP rules, the default is unchanged"
+# the denial messages of the Bash guard do not send the agent to a tool that does not exist
+bg() { printf '{"session_id":"s9","cwd":"%s","tool_input":{"command":"sed -i s/x/y/ a.py"}}' "$w/r" | FACTORY_LSP_GATE_DIR="$w/g9" python3 agents/agent-config/bash-guard.py; }
+bg | grep -q 'LSP' || { echo "FAIL control: the bash guard message has no LSP wording"; exit 1; }
+! FACTORY_LSP_OFF=1 bg | grep -q 'LSP' || { echo "FAIL the bash guard message names LSP with lsp:off"; exit 1; }
+echo "ok   lsp:off denial messages"

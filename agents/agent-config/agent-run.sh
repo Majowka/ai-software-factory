@@ -56,7 +56,10 @@ base_prompt="$prompt"
 # Label lsp:off on the issue or pull request: this run has no lsp tool in any engine and no LSP rules in the prompt (the
 # control arm of an A/B measurement). Without the label nothing changes.
 lsp_off=""
-if grep -qx 'lsp:off' "${FACTORY_LABELS_FILE:-/workspace/agent-labels}" 2>/dev/null; then lsp_off=1; export FACTORY_LSP_OFF=1; fi
+# The labels come from the reader that checks the bundle by digest (factory_labels, regression-test.sh), not from a file the agent can write.
+[ -f /config/regression-test.sh ] && source /config/regression-test.sh
+if declare -F factory_labels >/dev/null; then lsp_labels="$(factory_labels 2>/dev/null)" || lsp_labels=""; else lsp_labels="$(cat /workspace/agent-labels 2>/dev/null || true)"; fi
+if grep -qx 'lsp:off' <<<"$lsp_labels"; then lsp_off=1; export FACTORY_LSP_OFF=1; fi
 if [ -f /config/agent-policy.sh ]; then
   source /config/agent-policy.sh
   prompt="${prompt}$(agent_policy_prompt "$task")"
@@ -994,7 +997,7 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
   stream_args=(--output-format json)
   if [ "$api_mode" != api ] && [ "$(pick CLAUDE_USAGE_STREAM off)" = on ]; then stream_args=(--output-format stream-json --verbose); fi
   "${engine_session[@]}" \
-    env "${auth_env[@]}" ${otel_env[@]+"${otel_env[@]}"} CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 ENABLE_TOOL_SEARCH=false ENABLE_LSP_TOOL=1 FACTORY_LSP_READ_GATE="$lsp_read_gate" FACTORY_TARGETED_TESTS="$targeted_tests" timeout "$(run_seconds)" claude -p --model "$model" ${effort:+--effort "$effort"} --settings /config/claude-settings.json \
+    env "${auth_env[@]}" ${otel_env[@]+"${otel_env[@]}"} CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 ENABLE_TOOL_SEARCH=false ${lsp_off:-ENABLE_LSP_TOOL=1} FACTORY_LSP_READ_GATE="$lsp_read_gate" FACTORY_TARGETED_TESTS="$targeted_tests" timeout "$(run_seconds)" claude -p --model "$model" ${effort:+--effort "$effort"} --settings /config/claude-settings.json \
     ${lsp_args[@]+"${lsp_args[@]}"} \
     ${iso:+--setting-sources user --strict-mcp-config} ${stream_args[@]+"${stream_args[@]}"} < "$prompt_file" > "$raw" 2> "$err" &
   wait $!; rc=$?
