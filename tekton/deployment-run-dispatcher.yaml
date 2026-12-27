@@ -272,6 +272,7 @@ spec:
                   pending: (.spec.status == "PipelineRunPending"), done: (.status.completionTime != null),
                   egress_ip: (.metadata.annotations["ai-factory/egress-ip"] // ""),
                   route_free: ((.metadata.annotations["ai-factory/free-egress"] // "false") == "true"),
+                  probe: (.metadata.annotations["ai-factory/half-open-probe"] // ""),
                   started: ((.status.startTime // "") | fromdateiso8601? // 0),
                   not_before: ((.metadata.annotations["ai-factory/not-before"] // "") | fromdateiso8601? // 0),
                   ci_ok: ((.metadata.annotations["ai-factory/ci-state"] // "") == "ok"),
@@ -535,7 +536,7 @@ spec:
               # ENGINE_HALF_OPEN_SECONDS (1800) ago and no run has confirmed it is not confirmed: nothing has run on it since. The first runs on it can end rc75 in seconds (2026-12-26/27: plan
               # and implement of mm#9905, mm#10022, mm#10025, 4 failed runs after each opening of agy). While it is unconfirmed ONE run probes it: with claude-api
               # usable only a run that can fall back to claude-api (the REVIEW / CI_FIX of CLAUDE_API_TASKS), else any one run. The state ends by itself with the
-              # window (a failed probe writes the block again, a good one leaves it expired), so the queue never waits longer than the window. Another working
+              # window (ENGINE_HALF_OPEN_SECONDS) or earlier by the probe run that stays active (confirmation), so the queue never waits longer than the window. Another working
               # engine is never held by this. ENGINE_HALF_OPEN in routing.env: off | observe (default, logs only) | enforce.
               ho_mode="$(sed -n 's/^ENGINE_HALF_OPEN=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"; ho_mode="${ho_mode:-observe}"
               if [ "$ho_mode" != off ] && [ "$llm_known" = 1 ] && [ -n "$llm_engine" ] && [ "$llm_cap" != 0 ]; then
@@ -554,13 +555,13 @@ spec:
                           | if $z == null then "open" elif $z.u > $now then "closed" elif ($now - $z.u) < $win then "fresh" else "open" end] ) as $st
                         | if ($st | index("open")) == null and ($st | index("fresh")) != null then ([$x[] | select(.l == "agy-gemini" or .l == "agy-claude" ) | .a] | min) else null end)
                     else ([$x[] | select(.l == $e) | .a] | min) end // empty' /tmp/llmblock.json 2>/dev/null)"
-                # The state ends when the engine is confirmed: a run that started after the block ran out is still active after ENGINE_HALF_OPEN_CONFIRM_SECONDS
+                # The state ends when the engine is confirmed: the probe run the dispatcher started on it (annotation ai-factory/half-open-probe, set in enforce) is still active after ENGINE_HALF_OPEN_CONFIRM_SECONDS
                 # (120; a run refused by the agent ends within ~10 s and writes the block again), or when ENGINE_HALF_OPEN_SECONDS (1800) is over. A time window alone let
                 # the whole queue start when it ended and fail together (2026-12-27: the 12 h cut of llm-block-agy, agy-gemini closed until 30.12, a pool absent from the reading).
                 ho_conf=0
                 if [[ "$ho_age" =~ ^[0-9]+$ ]]; then
-                  ho_conf="$(jq -s --argjson now "$(date +%s)" --argjson u "$(( $(date +%s) - ho_age ))" --argjson c "${ENGINE_HALF_OPEN_CONFIRM_SECONDS:-120}" \
-                    '[.[] | select((.pending | not) and (.done | not) and .started > $u and ($now - .started) >= $c)] | length' /tmp/runs.jsonl 2>/dev/null || echo 0)"
+                  ho_conf="$(jq -s --argjson now "$(date +%s)" --argjson u "$(( $(date +%s) - ho_age ))" --argjson c "${ENGINE_HALF_OPEN_CONFIRM_SECONDS:-120}" --arg e "$ho_e" \
+                    '[.[] | select((.pending | not) and (.done | not) and .probe == $e and .started > $u and ($now - .started) >= $c)] | length' /tmp/runs.jsonl 2>/dev/null || echo 0)"
                   [[ "$ho_conf" =~ ^[0-9]+$ ]] || ho_conf=0
                 fi
                 if [[ "$ho_age" =~ ^[0-9]+$ ]] && [ "$ho_conf" = 0 ] && [ "$ho_age" -lt "${ENGINE_HALF_OPEN_SECONDS:-1800}" ]; then
@@ -838,11 +839,12 @@ spec:
                   fi
                   meta="$(task_run_meta "$task")"
                 fi
-                dispatch_patch="$(jq -cn --argjson m "$meta" --arg ip "$egress_ip" --argjson expr "$egress_expressions" '
+                dispatch_patch="$(jq -cn --argjson m "$meta" --arg ip "$egress_ip" --argjson expr "$egress_expressions" --arg probe "$([ -n "$egress_ip" ] || echo "$ho_held")" '
                   $m
                   | .metadata = ((.metadata // {}) + {annotations: ((.metadata.annotations // {}) + {"ai-factory/egress-ip": $ip})})
                   | .metadata.annotations |= with_entries(select(.key != "ai-factory/egress-ip"))
                   | .spec = ((.spec // {}) + {status: null})
+                  | if $probe == "" then . else .metadata.annotations["ai-factory/half-open-probe"] = $probe end
                   | if $ip == "" then . else
                       .metadata.annotations["ai-factory/egress-ip"] = $ip
                       | .spec.taskRunTemplate = ((.spec.taskRunTemplate // {}) + {podTemplate:
