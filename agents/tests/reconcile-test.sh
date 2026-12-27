@@ -2084,11 +2084,23 @@ QUEUE_NOTE=0 queue_note_tick; : > "$w/gh.log"; QUEUE_NOTE=0 queue_note_tick
     "ai-factory/review-dropped": "\($now - 60):pr-review-agent-auto-91-0123456789ab:limit"}}}' > "$w/rd-lease3.json"
   api() { case "$1" in GET) cp "$w/rd-lease3.json" "$3"; echo 200 ;; PUT) shift 3; for a in "$@"; do [[ "$a" == @* ]] && cp "${a#@}" "$w/rd-lease3.json"; done; echo '{}' > "$w/rdtl403/o.json"; echo 200 ;; esac; }
   kapi() { case "$2" in *task-lease*) jq '{items: [.]}' "$w/rd-lease3.json" > "$3"; echo 200 ;; esac; }
-  gapi_post() { printf 'post %s\n' "$1" >> "$w/gh3.log"; echo 403; }
+  gapi_post() { printf 'post %s\n' "$1" >> "$w/gh3.log"; printf 'HTTP/2 403\nx-ratelimit-remaining: 4000\n' > "$STATE/post.headers"; echo '{"message":"Resource not accessible by integration"}' > "$STATE/rd-out.json"; echo 403; }
   : > "$w/gh3.log"; review_drop_tick >"$w/rd3.out" 2>&1; review_drop_tick >>"$w/rd3.out" 2>&1
   [ "$(grep -c issues/91 "$w/gh3.log")" = 1 ] && [ "$(grep -c "no note possible (HTTP 403)" "$w/rd3.out")" = 1 ] \
     && [ "$(jq -r '.metadata.annotations["ai-factory/review-drop-noted"]' "$w/rd-lease3.json")" = "$(( now - 60 ))" ]
 ) && ok "review drop: a 403 is remembered after one attempt, not retried every tick" || bad "review drop 403: $(cat "$w/gh3.log" "$w/rd3.out" 2>/dev/null)"
+
+# review drop: a 403 that is a rate limit is NOT remembered (tried again after the backoff)
+( source "$repo_root/agents/reconcile/task-lease.sh"
+  TL_DIR="$w/rdtl429"; mkdir -p "$TL_DIR"; NAMESPACE=ai-factory
+  jq -n --argjson now "$now" '{metadata: {name: "x", resourceVersion: "1", labels: {"ai-factory/task-lease": "true"}, annotations: {"ai-factory/task": "o/r#92",
+    "ai-factory/review-dropped": "\($now - 60):pr-review-agent-auto-92-0123456789ab:limit"}}}' > "$w/rd-lease4.json"
+  api() { case "$1" in GET) cp "$w/rd-lease4.json" "$3"; echo 200 ;; PUT) shift 3; for a in "$@"; do [[ "$a" == @* ]] && cp "${a#@}" "$w/rd-lease4.json"; done; echo '{}' > "$w/rdtl429/o.json"; echo 200 ;; esac; }
+  kapi() { case "$2" in *task-lease*) jq '{items: [.]}' "$w/rd-lease4.json" > "$3"; echo 200 ;; esac; }
+  gapi_post() { printf 'post %s\n' "$1" >> "$w/gh4.log"; printf 'HTTP/2 403\nretry-after: 60\n' > "$STATE/post.headers"; echo '{"message":"You have exceeded a secondary rate limit"}' > "$STATE/rd-out.json"; echo 403; }
+  : > "$w/gh4.log"; review_drop_tick >"$w/rd4.out" 2>&1
+  [ "$(grep -c issues/92 "$w/gh4.log")" = 1 ] && [ "$(jq -r '.metadata.annotations["ai-factory/review-drop-noted"] // "none"' "$w/rd-lease4.json")" = none ]
+) && ok "review drop: a rate-limit 403 is not remembered (tried again)" || bad "review drop rate limit: $(cat "$w/gh4.log" "$w/rd4.out" 2>/dev/null)"
 
 # Manifest check (#265): dispatch and reconcile containers in run-dispatcher share the exact same FACTORY_REPOS
 disp_repos="$(awk '
