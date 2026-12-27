@@ -270,6 +270,13 @@ _run_log_loki_to() {
     case "$code" in 2*) _loki_spent_by[$dest]=$(( ${_loki_spent_by[$dest]:-0} + SECONDS - t0 )); return 0 ;; esac
     echo "loki ($dest): push HTTP ${code:-000} (attempt $try/$tries) $(head -c 200 /tmp/loki-resp.txt 2>/dev/null)" >&2
     case "${code:-000}" in 000|408|429|5*) ;; *) break ;; esac
+    # 429 "limit: 0 bytes/sec": the stack accepts no logs at all (Grafana Cloud free limit of 50 GB, until the end of the month), so a retry cannot
+    # help and 3 tries cost about 8 s per entry. Give up on this destination for the rest of the job at once (2026-12-27: the cloud retries ate
+    # the time of the pruner job). A normal 429 (rate limit with a real number) is still retried.
+    if [ "${code:-000}" = 429 ] && grep -qE 'limit: 0 bytes/sec' /tmp/loki-resp.txt 2>/dev/null; then
+      echo "loki ($dest): the destination accepts no logs (limit 0): not retrying, skipping it for the rest of this job" >&2
+      _loki_spent_by[$dest]=$(( budget + 1 )); _loki_said_by[$dest]=1; return 1
+    fi
     [ "$try" -lt "$tries" ] || break
     [ $(( ${_loki_spent_by[$dest]:-0} + SECONDS - t0 )) -lt "$budget" ] || break
     sleep $(( try * 2 )); try=$(( try + 1 ))

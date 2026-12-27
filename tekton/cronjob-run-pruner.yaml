@@ -235,8 +235,9 @@ spec:
                         echo "run log: could not write $run, next time" >&2; failed=1; continue
                       fi
                       echo "run log: $run -> $key"
-                      run_log_loki /tmp/entry.json || true
+                      # The own Loki first: the alert rules read it, and a slow or full Grafana Cloud must not use up the time of the job before it
                       run_log_loki_own /tmp/entry.json || true
+                      run_log_loki /tmp/entry.json || true
                       printf '%s\n' "$run" >> /tmp/logged.txt
                       code="$(API_CT=application/merge-patch+json api PATCH "$runs_path/$run" /tmp/response.json \
                         --data "$(jq -cn --arg k "$key" '{metadata: {annotations: {"ai-factory/run-log": $k}}}')")"
