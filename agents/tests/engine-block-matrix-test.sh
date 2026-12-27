@@ -164,6 +164,15 @@ expired_lease agy 1200; dispatch
 set_blocks opencode; expired_lease agy 120; dispatch; n_other="$(n_started)"
 set_blocks opencode; dispatch
 [ "$n_other" = "$(n_started)" ] && ! grep -q "unconfirmed" "$D/out.log" && ok "half-open: another engine works (Claude takes the runs): an unconfirmed agy holds nothing" || bad "half-open with a working engine: $n_other vs $(n_started)"
+# A block lifted by a probe (llm_block_clear: until=now plus lifted-from) is a confirmed engine: no hold
+set_blocks opencode claude claude-api; expired_lease agy 120
+jq '.metadata.annotations["ai-factory/lifted-from"] = "2026-12-27T21:00:00Z"' "$D/leases/llm-block-agy.json" > "$D/x.json" && mv "$D/x.json" "$D/leases/llm-block-agy.json"; dispatch
+[ "$(n_started)" -gt 1 ] && ! grep -q "unconfirmed" "$D/out.log" && ok "half-open: a block lifted by a probe is not an unconfirmed engine (no hold)" || bad "half-open lifted: $(grep -E 'LLM|started' "$D/out.log")"
+# agy has two pools: one pool that ran out long ago and works confirms agy; both lately = unconfirmed
+set_blocks opencode claude claude-api; expired_lease agy-gemini 120; expired_lease agy-claude 5000; dispatch
+[ "$(n_started)" -gt 1 ] && ! grep -q "unconfirmed" "$D/out.log" && ok "half-open: one agy pool ran out long ago (confirmed): agy is not held" || bad "half-open one pool: $(grep -E 'LLM|started' "$D/out.log")"
+set_blocks opencode claude claude-api; expired_lease agy-gemini 120; expired_lease agy-claude 200; dispatch
+grep -q "agy unconfirmed" "$D/out.log" && ok "half-open: both agy pools ran out lately: unconfirmed" || bad "half-open both pools: $(grep -E 'LLM|started' "$D/out.log")"
 ho_mode observe
 set_blocks opencode claude; dispatch; base_n="$(n_started)"
 expired_lease agy 120; dispatch

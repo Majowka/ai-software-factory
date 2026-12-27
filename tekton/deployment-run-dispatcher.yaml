@@ -442,7 +442,7 @@ spec:
               # the primary fallback is also blocked), so at most LLM_SLOTS_<ENGINE> runs are active; no usable fallback
               # (none, or all blocked): nothing starts. A blocked Claude needs no gate (it falls back to OpenCode by itself).
               # The rest waits in the queue.
-              llm_cap=""; llm_why=""; llm_engine=""; llm_known=0; free_only=0; api_only=0; api_rev=0; api_cifix=0
+              llm_cap=""; llm_why=""; llm_engine=""; ho_held=""; llm_known=0; free_only=0; api_only=0; api_rev=0; api_cifix=0
               # Every paid engine used up: with PLAN_UNAVAILABLE_SKIP=on the issue runs of FREE_DEFAULT_REPOS start on free too (the plan step skips the
               # plan, plan_unavailable_skip in plan-spec.sh; a size L task fails that step and is resumed after the reset)
               plan_skip="$(sed -n 's/^PLAN_UNAVAILABLE_SKIP=["'"'"']\{0,1\}\([A-Za-z]*\).*/\1/p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"
@@ -541,9 +541,14 @@ spec:
               if [ "$ho_mode" != off ] && [ "$llm_known" = 1 ] && [ -n "$llm_engine" ] && [ "$llm_cap" != 0 ]; then
                 # The engine that takes the runs claude-api cannot take: with claude-api chosen and not api_only (the last resort is usable) that is the last resort (agy)
                 ho_e="$llm_engine"; { [ "$llm_engine" = claude-api ] && [ "$api_only" = 0 ] && [ "$last_resort" != none ]; } && ho_e="$last_resort"
-                ho_age="$(jq -r --arg e "$ho_e" --argjson now "$(date +%s)" '[.items[] | (.metadata.labels["ai-factory/llm-block"] // "") as $l
-                  | select($l == $e or ($e == "agy" and ($l | startswith("agy-")))) | ((.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0)) as $u
-                  | select($u > 0 and $u <= $now) | ($now - $u)] | min // empty' /tmp/llmblock.json 2>/dev/null)"
+                # Age of the expired block of ho_e. A block lifted by a probe (annotation lifted-from, llm_block_clear) is a confirmed engine, not an expired one.
+                # agy: Lease llm-block-agy (agy_no_pool_block) counts alone; else only when BOTH pool Leases exist and ran out lately (a pool that works confirms agy).
+                ho_age="$(jq -r --arg e "$ho_e" --argjson now "$(date +%s)" --argjson win "${ENGINE_HALF_OPEN_SECONDS:-600}" '
+                  [.items[] | select((.metadata.annotations["ai-factory/lifted-from"] // "") == "") | {l: (.metadata.labels["ai-factory/llm-block"] // ""),
+                     u: ((.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0))} | select(.u > 0 and .u <= $now) | .a = ($now - .u)] as $x
+                  | if $e == "agy" then
+                      ([$x[] | select(.l == "agy") | .a] | min) // (if ([$x[] | select(.l == "agy-gemini" or .l == "agy-claude")] | length) == 2 then ([$x[] | .a] | max) else null end)
+                    else ([$x[] | select(.l == $e) | .a] | min) end // empty' /tmp/llmblock.json 2>/dev/null)"
                 if [[ "$ho_age" =~ ^[0-9]+$ ]] && [ "$ho_age" -lt "${ENGINE_HALF_OPEN_SECONDS:-600}" ]; then
                   ho_api=0; ho_t=""
                   if [ "$llm_engine" = claude-api ] || { [ "$claude_api_fb" = on ] && [[ "$blocked" != *" claude-api "* ]]; }; then
@@ -552,11 +557,11 @@ spec:
                   fi
                   ho_msg="${ho_e} unconfirmed ${ho_age}s after its block expired: one probe run$([ "$ho_api" = 1 ] && echo ", only a run that can fall back to claude-api (${ho_t# })")"
                   if [ "$ho_mode" = enforce ]; then
-                    llm_cap=1
+                    llm_cap=1; ho_held="$ho_e"
                     if [ "$ho_api" = 1 ]; then api_only=1; api_rev=0; api_cifix=0; [[ "$ho_t" != *" REVIEW "* ]] || api_rev=1; [[ "$ho_t" != *" CI_FIX "* ]] || api_cifix=1; fi
                     llm_why="${llm_why}; ${ho_msg}"
                   else
-                    echo "$(date -u +%FT%TZ) engine-state half-open (observe, would hold): ${ho_msg}"
+                    [ "${ho_msg%% [0-9]*}" = "${ho_last:-}" ] || { echo "$(date -u +%FT%TZ) engine-state half-open (observe, would hold): ${ho_msg}"; ho_last="${ho_msg%% [0-9]*}"; }
                   fi
                 fi
               fi
@@ -721,6 +726,14 @@ spec:
                 && [ "$(api GET "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases?labelSelector=ai-factory%2Fllm-queue%3D${llm_engine}" /tmp/llmqueue.json)" = 200 ]; then
                 eng_used="$(jq -s --argjson now "$(date +%s)" '[.[].items[] | select((.spec.holderIdentity // "") != "" and
                   (((.spec.renewTime // "1970-01-01T00:00:00Z") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) + (.spec.leaseDurationSeconds // 0) > $now))] | length' /tmp/llmslots.json /tmp/llmqueue.json 2>/dev/null)"
+                # Half-open probe on another engine than llm_engine (claude-api chosen, agy unconfirmed): its tickets count too, so ONE probe run is a real limit
+                if [ -n "$ho_held" ] && [ "$ho_held" != "$llm_engine" ] \
+                  && [ "$(api GET "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases?labelSelector=ai-factory%2Fllm-slot%3D${ho_held}" /tmp/llmslots2.json)" = 200 ] \
+                  && [ "$(api GET "/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases?labelSelector=ai-factory%2Fllm-queue%3D${ho_held}" /tmp/llmqueue2.json)" = 200 ]; then
+                  ho_used="$(jq -s --argjson now "$(date +%s)" '[.[].items[] | select((.spec.holderIdentity // "") != "" and
+                    (((.spec.renewTime // "1970-01-01T00:00:00Z") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) + (.spec.leaseDurationSeconds // 0) > $now))] | length' /tmp/llmslots2.json /tmp/llmqueue2.json 2>/dev/null)"
+                  [[ "$ho_used" =~ ^[0-9]+$ ]] && [[ "$eng_used" =~ ^[0-9]+$ ]] && eng_used=$((eng_used + ho_used))
+                fi
                 young="$(jq -s --argjson now "$(date +%s)" --argjson g "${LLM_START_GRACE_SECONDS:-180}" \
                   '[.[] | select((.pending | not) and (.done | not) and (.started == 0 or ($now - .started) < $g))] | length' /tmp/runs.jsonl 2>/dev/null)"
                 if [[ "$eng_used" =~ ^[0-9]+$ ]] && [[ "$young" =~ ^[0-9]+$ ]]; then
