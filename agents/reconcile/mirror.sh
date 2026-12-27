@@ -296,12 +296,13 @@ mirror_review() {
     404) return 0 ;;
     *) echo unknown; return 0 ;;
   esac
-  # "stale-changes": no verdict on this head, but the latest verdict of a reviewer on an older commit is still CHANGES_REQUESTED (a later review was dropped,
-  # e.g. by the daily review cap): GitHub keeps blocking the merge until it is dismissed or renewed. Everywhere but the auto-merge rule it counts as no verdict ("").
+  # "stale-changes": no change request on this head, but the latest verdict of a reviewer on an older commit is still CHANGES_REQUESTED (a later review was dropped,
+  # e.g. by the daily review cap): GitHub keeps blocking the merge until it is dismissed or renewed, also when another reviewer approves the head. Everywhere but the auto-merge rule it counts as no verdict ("").
   jq -r --arg sha "$sha" '[group_by(.user)[] | last] as $l
     | [$l[] | select(.sha == $sha) | .state] as $h
-    | if ($h | index("CHANGES_REQUESTED")) then "changes" elif ($h | index("APPROVED")) then "approved"
-      elif ($l | map(.state) | index("CHANGES_REQUESTED")) then "stale-changes" else "" end' "$base.json" 2>/dev/null || echo unknown
+    | if ($h | index("CHANGES_REQUESTED")) then "changes"
+      elif ($l | map(.state) | index("CHANGES_REQUESTED")) then "stale-changes"
+      elif ($h | index("APPROVED")) then "approved" else "" end' "$base.json" 2>/dev/null || echo unknown
 }
 
 # mirror_sweep_terminal REPO NUMBER HEAD_SHA: the ci-sweep gave up on this head and asked a person: a bot comment `<!-- factory:ci-rerun-failed SHA -->` or
