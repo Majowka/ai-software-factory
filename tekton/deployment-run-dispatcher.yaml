@@ -543,13 +543,18 @@ spec:
                 # The engine that takes the runs claude-api cannot take: with claude-api chosen and not api_only (the last resort is usable) that is the last resort (agy)
                 ho_e="$llm_engine"; { [ "$llm_engine" = claude-api ] && [ "$api_only" = 0 ] && [ "$last_resort" != none ]; } && ho_e="$last_resort"
                 # Age of the expired block of ho_e. A block lifted by a probe (annotation lifted-from, llm_block_clear) is a confirmed engine, not an expired one.
-                # agy: Lease llm-block-agy (agy_no_pool_block) counts alone; else only when BOTH pool Leases exist and ran out lately (a pool that works confirms agy).
+                # agy: Lease llm-block-agy (agy_no_pool_block) counts alone; else agy is unconfirmed when NO pool works: every pool Lease is active (closed) or ran out
+                # less than the window ago (unconfirmed), at least one of the latter; a pool with no Lease or one that ran out long ago is open and confirms agy.
                 ho_now="$(date +%s)"
-                ho_age="$(jq -r --arg e "$ho_e" --argjson now "$ho_now" '
+                ho_age="$(jq -r --arg e "$ho_e" --argjson now "$ho_now" --argjson win "${ENGINE_HALF_OPEN_SECONDS:-1800}" '
                   [.items[] | select((.metadata.annotations["ai-factory/lifted-from"] // "") == "") | {l: (.metadata.labels["ai-factory/llm-block"] // ""),
-                     u: ((.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0))} | select(.u > 0 and .u <= $now) | .a = ($now - .u)] as $x
+                     u: ((.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0))} | select(.u > 0)] as $all
+                  | [$all[] | select(.u <= $now) | .a = ($now - .u)] as $x
                   | if $e == "agy" then
-                      ([$x[] | select(.l == "agy") | .a] | min) // (if ([$x[] | select(.l == "agy-gemini" or .l == "agy-claude")] | length) == 2 then ([$x[] | .a] | max) else null end)
+                      ([$x[] | select(.l == "agy") | .a] | min) // (
+                        ([("gemini", "claude") as $p | ($all | map(select(.l == "agy-" + $p)) | max_by(.u)) as $z
+                          | if $z == null then "open" elif $z.u > $now then "closed" elif ($now - $z.u) < $win then "fresh" else "open" end] ) as $st
+                        | if ($st | index("open")) == null and ($st | index("fresh")) != null then ([$x[] | select(.l == "agy-gemini" or .l == "agy-claude" ) | .a] | min) else null end)
                     else ([$x[] | select(.l == $e) | .a] | min) end // empty' /tmp/llmblock.json 2>/dev/null)"
                 # The state ends when the engine is confirmed: the probe run the dispatcher started on it (annotation ai-factory/half-open-probe, set in enforce) is still active after ENGINE_HALF_OPEN_CONFIRM_SECONDS
                 # (120; a run refused by the agent ends within ~10 s and writes the block again), or when ENGINE_HALF_OPEN_SECONDS (1800) is over. A time window alone let
