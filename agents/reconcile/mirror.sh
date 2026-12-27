@@ -223,7 +223,7 @@ mirror_want() {
       # nothing is wrong, a person only has to merge. State ai:merge (Powód "czeka na merge człowieka"), not ai:needs-human, so the
       # needs-human list holds only what is stuck
       elif ($o.needs_human // "") == "auto-merge nie jest włączony dla repo" and $f.pr != null and $f.pr.state == "open"
-        and ($f.review // "") != "changes" and ($f.review // "") != "unknown" and ($f.gate // "") == "" and ($f.conflict // "") != "human"
+        and ($f.review // "") != "changes" and ($f.review // "") != "stale-changes" and ($f.review // "") != "unknown" and ($f.gate // "") == "" and ($f.conflict // "") != "human"
         then out("ai:merge"; "czeka na merge człowieka")
       elif ($o.needs_human // "") != "" then out("ai:needs-human"; $o.needs_human)
       elif ($f.gate // "") != "" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; $f.gate)
@@ -280,7 +280,7 @@ mirror_gate() {
 }
 
 # mirror_review REPO NUMBER HEAD_SHA: the review verdict on the head commit of the pull request, from the latest approving /
-# change-requesting review of each reviewer: "changes", "approved" or empty (no verdict on this head: it waits for a
+# change-requesting review of each reviewer: "changes", "stale-changes" (a change request on an older commit still stands), "approved" or empty (no verdict on this head: it waits for a
 # review), "unknown" when GitHub could not be read. A verdict on an older commit does not count. Conditional request.
 mirror_review() {
   local repo="$1" n="$2" sha="$3" base code etag
