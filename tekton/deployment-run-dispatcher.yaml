@@ -835,6 +835,7 @@ spec:
                   fi
                   meta="$(task_run_meta "$task")"
                 fi
+                # Probe mark (half-open): not for a run on the Free egress route; it runs on OpenCode Free, not on the engine being confirmed, and is never held
                 dispatch_patch="$(jq -cn --argjson m "$meta" --arg ip "$egress_ip" --argjson expr "$egress_expressions" --arg probe "$([ -n "$egress_ip" ] || echo "$ho_held")" '
                   $m
                   | .metadata = ((.metadata // {}) + {annotations: ((.metadata.annotations // {}) + {"ai-factory/egress-ip": $ip})})
