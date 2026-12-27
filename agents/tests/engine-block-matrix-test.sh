@@ -181,6 +181,20 @@ set_blocks opencode claude claude-api; expired_lease agy-gemini 120; expired_lea
 [ "$(n_started)" -gt 1 ] && ! grep -q "unconfirmed" "$D/out.log" && ok "half-open: one agy pool ran out long ago (confirmed): agy is not held" || bad "half-open one pool: $(grep -E 'LLM|started' "$D/out.log")"
 set_blocks opencode claude claude-api; expired_lease agy-gemini 120; expired_lease agy-claude 200; dispatch
 grep -q "agy unconfirmed" "$D/out.log" && ok "half-open: both agy pools ran out lately: unconfirmed" || bad "half-open both pools: $(grep -E 'LLM|started' "$D/out.log")"
+# mm#10022 (2026-12-27): agy-gemini closed until 30.12, the Claude pool is not in the usage reading (the agent wrote its own Lease "not in the usage reading", 6 h), llm-block-agy
+# (12 h cut) ran out: the SECOND opening, 12 h later; at most ONE run tests agy, not the whole queue
+set_blocks opencode claude claude-api
+jq -n --arg u "$(now_iso 200000)" '{metadata: {name: "llm-block-agy-gemini", labels: {"ai-factory/llm-block": "agy-gemini"}, annotations: {"ai-factory/until": $u}}, spec: {}}' > "$D/leases/llm-block-agy-gemini.json"
+expired_lease agy-claude 120; expired_lease agy 120; dispatch
+[ "$(grep " started " "$D/out.log" | grep -vc 'via OpenCode Free egress')" = 1 ] && grep -q "agy unconfirmed" "$D/out.log" \
+  && ok "half-open: agy-gemini closed until 30.12, Claude pool and llm-block-agy ran out: one probe run on the second opening" || bad "mm#10022 second opening: $(grep -E 'LLM|started' "$D/out.log")"
+rm -f "$D/leases/llm-block-agy.json"; dispatch
+grep -q "agy unconfirmed" "$D/out.log" && ok "half-open: only the Claude pool Lease ran out, Gemini closed: agy is unconfirmed" || bad "pool lease only: $(grep -E 'LLM|started' "$D/out.log")"
+expired_lease agy-claude 5000; dispatch
+! grep -q "unconfirmed" "$D/out.log" && ok "half-open: the Claude pool ran out long ago (open): agy is not held" || bad "pool open: $(grep -E 'LLM|unconfirmed' "$D/out.log")"
+# the agent writes the state of a pool that is not in the usage reading (run_agy)
+grep -q 'pool not in the usage reading' "$repo_root/agents/agent-config/agent-run.sh" && grep -q 'AGY_POOL_UNREADABLE_SECONDS' "$repo_root/agents/agent-config/agent-run.sh" \
+  && ok "run_agy writes llm-block-agy-<pool> for a pool that is not in the usage reading" || bad "run_agy: pool not in the reading is not written"
 ho_mode observe
 set_blocks opencode claude; dispatch; base_n="$(n_started)"
 expired_lease agy 120; dispatch
