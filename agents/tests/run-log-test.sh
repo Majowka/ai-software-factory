@@ -361,6 +361,21 @@ printf '%s\n' 000 000 000 > "$w/codes"; rm -f "$w/n"
 PATH="$w/rbin:$PATH" RETRY_N="$w/n" RETRY_CODES="$w/codes" LOKI_OWN_URL=https://loki.example LOKI_OWN_USER=u LOKI_OWN_PASSWORD=p run_log_loki_own "$w/entry.json" 2>"$w/err" && fail "loki own: three failures reported as success"
 grep -q 'loki (own): GAVE UP' "$w/err" || fail "loki own: giving up not loud"
 loki_try 204 || fail "loki: cloud push after a failed own push"
+# 429 "limit: 0 bytes/sec" (the cloud stack accepts nothing): one attempt, no sleep, the rest of the job skips it; a normal 429 is still retried
+mkdir -p "$w/zbin"; cat > "$w/zbin/curl" <<'FAKE'
+#!/usr/bin/env bash
+out=""; while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2 ;; -K) cat >/dev/null; shift 2 ;; *) shift ;; esac; done
+n=$(cat "$RETRY_N" 2>/dev/null || echo 0); echo $((n+1)) > "$RETRY_N"
+printf 'ingestion rate limit exceeded for user x (limit: 0 bytes/sec) while attempting to ingest' > "$out"; printf 429
+FAKE
+chmod +x "$w/zbin/curl"
+_loki_spent_by[cloud]=0; _loki_said_by[cloud]=; rm -f "$w/n"
+PATH="$w/zbin:$PATH" RETRY_N="$w/n" LOKI_URL=https://logs.example/p LOKI_USER=1 LOKI_TOKEN=t run_log_loki "$w/entry.json" 2>"$w/err" && fail "loki limit 0: reported as success"
+[ "$(cat "$w/n")" = 1 ] || fail "loki limit 0: retried ($(cat "$w/n") attempts)"
+grep -q 'accepts no logs' "$w/err" || fail "loki limit 0: not said"
+PATH="$w/zbin:$PATH" RETRY_N="$w/n" LOKI_URL=https://logs.example/p LOKI_USER=1 LOKI_TOKEN=t run_log_loki "$w/entry.json" 2>/dev/null && fail "loki limit 0: the next entry was tried"
+[ "$(cat "$w/n")" = 1 ] || fail "loki limit 0: the next entry reached curl"
+_loki_spent_by[cloud]=0; _loki_said_by[cloud]=
 unset -f sleep
 echo "run-log loki retry OK"
 echo "run-log loki OK"
