@@ -321,8 +321,23 @@ grep -qx 'user = "1:t"' "$w/lc.cfg" && ! grep -q '1:t' "$w/lc" && grep -qx 'http
 [ "$(jq -c '.streams[0].stream' "$w/lc.body")" = '{"service_name":"factory-run","pipeline":"issue-agent","result":"succeeded","repo":"o/r"}' ] || fail "loki labels"
 [ "$(jq -r '.streams[0].values[0][0]' "$w/lc.body")" = 1795898110000000000 ] || fail "loki ts $(jq -r '.streams[0].values[0][0]' "$w/lc.body")"
 jq -r '.streams[0].values[0][1]' "$w/lc.body" | jq -e '(has("author") | not) and .uid == "u-1"' >/dev/null || fail "loki line"
-_loki_spent=999 PATH="$w/lbin:$PATH" CURL_ARGS="$w/lc2" LOKI_URL=https://logs.example/p LOKI_USER=1 LOKI_TOKEN=t run_log_loki "$w/entry.json" 2>/dev/null && fail "loki: pushed over the time budget"
+_loki_spent_by[cloud]=999; PATH="$w/lbin:$PATH" CURL_ARGS="$w/lc2" LOKI_URL=https://logs.example/p LOKI_USER=1 LOKI_TOKEN=t run_log_loki "$w/entry.json" 2>/dev/null && fail "loki: pushed over the time budget"
 [ ! -e "$w/lc2" ] || fail "loki: curl ran over the budget"
+# the own Loki: off without LOKI_OWN_URL, base URL gets /loki/api/v1/push, basic auth through stdin, same labels and line; its budget and failures are its own
+PATH="$w/lbin:$PATH" CURL_ARGS="$w/lo" run_log_loki_own "$w/entry.json"; [ ! -e "$w/lo" ] || fail "loki own: pushed without LOKI_OWN_URL"
+PATH="$w/lbin:$PATH" CURL_ARGS="$w/lo" LOKI_OWN_URL=https://loki.example/ LOKI_OWN_USER=u LOKI_OWN_PASSWORD=p run_log_loki_own "$w/entry.json" || fail "loki own push"
+grep -qx 'user = "u:p"' "$w/lo.cfg" && ! grep -q 'u:p' "$w/lo" && grep -qx 'https://loki.example/loki/api/v1/push' "$w/lo" || fail "loki own auth/url"
+[ "$(jq -c '.streams[0].stream' "$w/lo.body")" = '{"service_name":"factory-run","pipeline":"issue-agent","result":"succeeded","repo":"o/r"}' ] || fail "loki own labels"
+# a password with a backslash and a double quote reaches curl escaped (curl config syntax), so it is read back unchanged
+rm -f "$w/lo" "$w/lo.cfg"; PATH="$w/lbin:$PATH" CURL_ARGS="$w/lo" LOKI_OWN_URL=https://loki.example LOKI_OWN_USER=u LOKI_OWN_PASSWORD='pa\ss"w' run_log_loki_own "$w/entry.json" || fail "loki own push (special password)"
+[ "$(cat "$w/lo.cfg")" = 'user = "u:pa\\ss\"w"' ] || fail "loki own: password not escaped for curl: $(cat "$w/lo.cfg")"
+# the own budget is its own and short by default (10 s): spent = skipped, the cloud one is untouched
+_loki_spent_by[own]=10; rm -f "$w/lo"; PATH="$w/lbin:$PATH" CURL_ARGS="$w/lo" LOKI_OWN_URL=https://loki.example LOKI_OWN_USER=u LOKI_OWN_PASSWORD=p run_log_loki_own "$w/entry.json" 2>/dev/null && fail "loki own: pushed over its 10 s budget"
+[ ! -e "$w/lo" ] || fail "loki own: curl ran over the own budget"; _loki_spent_by[own]=0
+# the cloud budget is spent (above): the own Loki is still pushed, and an own failure does not touch the cloud counter
+rm -f "$w/lo"; PATH="$w/lbin:$PATH" CURL_ARGS="$w/lo" LOKI_OWN_URL=https://loki.example LOKI_OWN_USER=u LOKI_OWN_PASSWORD=p run_log_loki_own "$w/entry.json" || fail "loki own: blocked by the cloud budget"
+[ -s "$w/lo" ] || fail "loki own: curl did not run after the cloud budget was spent"
+_loki_spent_by[cloud]=0
 # Loki retry: a one-off HTTP 000 / 5xx is retried, a 4xx is not, and giving up is said loudly
 mkdir -p "$w/rbin"; cat > "$w/rbin/curl" <<'FAKE'
 #!/usr/bin/env bash
@@ -332,7 +347,7 @@ c="$(sed -n "$((n+1))p" "$RETRY_CODES")"; printf '%s' "${c:-204}"
 FAKE
 chmod +x "$w/rbin/curl"
 sleep() { :; }
-loki_try() { printf '%s\n' "$@" > "$w/codes"; rm -f "$w/n"; PATH="$w/rbin:$PATH" RETRY_N="$w/n" RETRY_CODES="$w/codes" LOKI_URL=https://logs.example/p LOKI_USER=1 LOKI_TOKEN=t _loki_spent=0 run_log_loki "$w/entry.json" 2>"$w/err"; }
+loki_try() { _loki_spent_by[cloud]=0; printf '%s\n' "$@" > "$w/codes"; rm -f "$w/n"; PATH="$w/rbin:$PATH" RETRY_N="$w/n" RETRY_CODES="$w/codes" LOKI_URL=https://logs.example/p LOKI_USER=1 LOKI_TOKEN=t run_log_loki "$w/entry.json" 2>"$w/err"; }
 loki_try 000 204 || fail "loki retry: one-off 000 not retried"
 [ "$(cat "$w/n")" = 2 ] || fail "loki retry: attempts $(cat "$w/n")"
 loki_try 503 429 204 || fail "loki retry: 503, 429 then 204"
@@ -341,6 +356,11 @@ loki_try 000 000 000 && fail "loki retry: three failures reported as success"
 grep -q 'GAVE UP' "$w/err" || fail "loki retry: giving up not loud"
 loki_try 400 204 && fail "loki retry: 400 retried"
 [ "$(cat "$w/n")" = 1 ] || fail "loki retry: 400 attempts $(cat "$w/n")"
+# a down own Loki gives up loudly and returns 1 (the caller ignores it), and the cloud push after it still works
+printf '%s\n' 000 000 000 > "$w/codes"; rm -f "$w/n"
+PATH="$w/rbin:$PATH" RETRY_N="$w/n" RETRY_CODES="$w/codes" LOKI_OWN_URL=https://loki.example LOKI_OWN_USER=u LOKI_OWN_PASSWORD=p run_log_loki_own "$w/entry.json" 2>"$w/err" && fail "loki own: three failures reported as success"
+grep -q 'loki (own): GAVE UP' "$w/err" || fail "loki own: giving up not loud"
+loki_try 204 || fail "loki: cloud push after a failed own push"
 unset -f sleep
 echo "run-log loki retry OK"
 echo "run-log loki OK"
