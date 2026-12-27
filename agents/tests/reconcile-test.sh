@@ -849,6 +849,9 @@ done <<EOF2
 {pr: {state: "open", merged: false, auto_merge: false, verify_red: true}, outcome: {status: "succeeded", pipeline: "pr-review-agent"}};ai:needs-human|weryfikacja fabryki czerwona;red verification on the PR keeps needs-human after a later review outcome
 {pr: {state: "open", merged: false, auto_merge: false, verify_red: true, verify_red_self_review: true}};ai:needs-human|self-review: otwarty bloker (build zielony);a self-review blocker left with a green build says so, not "verification red" (mm#8663)
 {pr: {state: "open", merged: false, auto_merge: true, verify_red: true}};ai:merge|;a person turned auto-merge on: decided, even with a red verification
+{pr: {state: "open", merged: false, auto_merge: true}, review: "changes"};ai:needs-human|recenzja: wymagane zmiany, auto-merge czeka;auto-merge on but the head has a requested-changes review: nothing merges, a person answers (not ai:merge)
+{active: true, pr: {state: "open", merged: false, auto_merge: true}, review: "changes"};ai:working|;auto-merge on, requested changes, a fix run works -> working
+{pr: {state: "open", merged: false, auto_merge: true}, review: "approved"};ai:merge|;auto-merge on and approved -> merge
 {active: true, pr: {state: "open", merged: false, auto_merge: false, verify_red: true}};ai:working|;a running run still shows ai:working
 {pr: {state: "open", merged: false, auto_merge: false, verify_red: false}, outcome: {status: "succeeded", pipeline: "pr-review-agent"}};ai:review|;green verification: the label follows the PR again
 {issue: {state: "closed", state_reason: "completed"}, pr: {state: "closed", merged: true, auto_merge: false, partial: true}};ai:done|;partial PR merged, issue closed by a person -> done

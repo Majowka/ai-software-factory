@@ -205,6 +205,9 @@ mirror_want() {
       elif $o.rejected then (if $f.pr != null and $f.pr.state == "open" then out("ai:review"; "") else empty end)
       elif ($o.status // "") == "failed" then out("ai:needs-human"; "błąd\(if ($o.failure_class // "") != "" then ": \($o.failure_class)" else "" end)")
       elif ($o.status // "") == "cancelled" then out("ai:needs-human"; "run anulowany")
+      # Auto-merge is on, but the review of the head still asks for changes (and no run works on it): GitHub does not merge a pull request with a requested-changes
+      # review or an open review thread, so ai:merge would promise a merge nobody does (infrastructure 27.12: 8 pull requests stood for days under ai:merge). A person has to answer the remarks.
+      elif $f.pr != null and $f.pr.state == "open" and $f.pr.auto_merge and ($f.review // "") == "changes" then out("ai:needs-human"; "recenzja: wymagane zmiany, auto-merge czeka")
       elif $f.pr != null and $f.pr.auto_merge then out("ai:merge"; "")
       # The factory verification of the pull request is red (the CAUTION block that verify-build puts on top of the description, pr-body.sh;
       # every later verify run renews or removes it): the label stays until a green verification or a decision of a person, whatever
