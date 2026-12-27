@@ -219,7 +219,7 @@ spec:
                 fi
 
                 # Run log: the entry of every finished run that is not in it yet, then the annotation
-                : > /tmp/logged.txt
+                : > /tmp/logged.txt; rm -rf /tmp/loki-batch; mkdir -p /tmp/loki-batch
                 if [ -n "$log_on" ] && [ -n "$(ls /tmp/runs)" ]; then
                   source /config/run-log.sh
                   if [ -z "${RUN_LOG_ACCESS_KEY_ID:-}" ] || [ -z "${RUN_LOG_SECRET_ACCESS_KEY:-}" ]; then
@@ -240,15 +240,30 @@ spec:
                         echo "run log: could not write $run, next time" >&2; failed=1; continue
                       fi
                       echo "run log: $run -> $key"
-                      # The own Loki first: the alert rules read it, and a slow or full Grafana Cloud must not use up the time of the job before it
-                      run_log_loki_own /tmp/entry.json || true
+                      # Grafana Cloud per entry as before (a stack with limit 0 is skipped after one try); the own Loki, where the alert rules read, gets
+                      # all entries of this pass in few requests below, and the entry is marked only after that
                       run_log_loki /tmp/entry.json || true
-                      printf '%s\n' "$run" >> /tmp/logged.txt
-                      code="$(API_CT=application/merge-patch+json api PATCH "$runs_path/$run" /tmp/response.json \
-                        --data "$(jq -cn --arg k "$key" '{metadata: {annotations: {"ai-factory/run-log": $k}}}')")"
-                      # Not marked: the next pass writes the same object again, nothing is duplicated
-                      case "$code" in 200|404) ;; *) echo "run log: could not mark $run (HTTP $code)" >&2 ;; esac
+                      cp /tmp/entry.json "/tmp/loki-batch/$run.json"; printf '%s\n' "$key" > "/tmp/loki-batch/$run.key"
                     done
+                    # The own Loki: one request per 150 entries. Not delivered: the run stays unmarked and the next pass writes the same objects and pushes
+                    # again (Loki drops identical entries), but a run older than LOKI_RETRY_MINUTES (45) is marked anyway, so a Loki that is down for hours
+                    # does not hold the runs and their disks (R2 has every entry)
+                    batch_ok=1
+                    if [ "$DRY_RUN" != "true" ] && ls /tmp/loki-batch/*.json > /dev/null 2>&1; then
+                      run_log_loki_own_batch /tmp/loki-batch/*.json || batch_ok=0
+                      for f in /tmp/loki-batch/*.json; do
+                        run="$(basename "$f" .json)"; key="$(cat "/tmp/loki-batch/$run.key")"
+                        age=$(( now - $(date -u -d "$(jq -r .finished "$f")" +%s 2>/dev/null || echo "$now") ))
+                        if [ "$batch_ok" != 1 ] && [ "$age" -lt $(( ${LOKI_RETRY_MINUTES:-45} * 60 )) ]; then
+                          echo "run log: $run is not in the own Loki yet, not marked, next pass" >&2; continue
+                        fi
+                        printf '%s\n' "$run" >> /tmp/logged.txt
+                        code="$(API_CT=application/merge-patch+json api PATCH "$runs_path/$run" /tmp/response.json \
+                          --data "$(jq -cn --arg k "$key" '{metadata: {annotations: {"ai-factory/run-log": $k}}}')")"
+                        # Not marked: the next pass writes the same object again, nothing is duplicated
+                        case "$code" in 200|404) ;; *) echo "run log: could not mark $run (HTTP $code)" >&2 ;; esac
+                      done
+                    fi
                   fi
                 fi
 

@@ -245,6 +245,39 @@ run_log_loki() { _run_log_loki_to cloud "${LOKI_BUDGET_S:-30}" "$1" "${LOKI_URL:
 run_log_loki_own() { [ -n "${LOKI_OWN_URL:-}" ] || return 0; _run_log_loki_to own "${LOKI_OWN_BUDGET_S:-10}" "$1" "${LOKI_OWN_URL%/}/loki/api/v1/push" "${LOKI_OWN_USER:-}" "${LOKI_OWN_PASSWORD:-}"; }
 
 declare -gA _loki_spent_by=() _loki_said_by=()
+# run_log_loki_own_batch <entry file>...: all the entries of one pruner pass to the own Loki in few requests (CHUNK lines, default 150) instead of
+# one request per entry: the own Loki answers in 1-17 s per request (2026-12-27), so one request per entry let through 2 of about 24. Returns 0 only
+# when every request got a 2xx (or the own Loki is off), so the caller marks an entry as delivered only then; the same entries pushed again are
+# not duplicated (same stream, same time, same line). Per stream the lines go in ascending time, and the chunks by finish time.
+run_log_loki_own_batch() {
+  [ -n "${LOKI_OWN_URL:-}" ] && [ -n "${LOKI_OWN_USER:-}" ] && [ -n "${LOKI_OWN_PASSWORD:-}" ] || return 0
+  [ "$#" -gt 0 ] || return 0
+  local chunk="${LOKI_OWN_CHUNK:-150}" budget="${LOKI_OWN_BUDGET_S:-10}" url="${LOKI_OWN_URL%/}/loki/api/v1/push" t0=$SECONDS cu cp code try tries="${LOKI_TRIES:-3}" ok=0 n=0
+  cu="${LOKI_OWN_USER//\\/\\\\}"; cu="${cu//\"/\\\"}"; cp="${LOKI_OWN_PASSWORD//\\/\\\\}"; cp="${cp//\"/\\\"}"
+  local sorted=() f
+  while IFS= read -r f; do sorted+=("$f"); done < <(for f in "$@"; do printf '%s %s\n' "$(jq -r '.finished // ""' "$f")" "$f"; done | sort | cut -d' ' -f2-)
+  while [ "$n" -lt "${#sorted[@]}" ]; do
+    jq -cs '[.[] | select(.finished != null) | (.finished | sub("\\.[0-9]+"; "") | fromdateiso8601) as $sec
+        | {labels: {service_name: "factory-run", pipeline: (.pipeline // "unknown"), result: (.result // "unknown"), repo: (.repo // "unknown")},
+           sec: $sec, line: (del(.author) | tojson)}]
+      | group_by(.labels) | map({stream: .[0].labels, values: (sort_by(.sec) | map([((.sec | tostring) + "000000000"), .line]))}) | {streams: .}' \
+      "${sorted[@]:$n:$chunk}" > /tmp/loki-batch-body.json || { echo "loki (own): could not build the batch" >&2; return 1; }
+    try=1; ok=0
+    while :; do
+      code="$(printf 'user = "%s:%s"\n' "$cu" "$cp" | curl -q -sS -o /tmp/loki-resp.txt -w '%{http_code}' --connect-timeout 5 --max-time 60 \
+        -X POST -K - -H 'Content-Type: application/json' --data-binary @/tmp/loki-batch-body.json "$url" || true)"
+      case "$code" in 2*) ok=1; break ;; esac
+      echo "loki (own): batch push HTTP ${code:-000} (attempt $try/$tries) $(head -c 200 /tmp/loki-resp.txt 2>/dev/null)" >&2
+      case "${code:-000}" in 000|408|429|5*) ;; *) break ;; esac
+      [ "$try" -lt "$tries" ] && [ $(( SECONDS - t0 )) -lt "${LOKI_OWN_BATCH_BUDGET_S:-$(( budget * 6 ))}" ] || break
+      sleep $(( try * 2 )); try=$(( try + 1 ))
+    done
+    [ "$ok" = 1 ] || { echo "loki (own): GAVE UP on a batch of ${#sorted[@]} entries (from entry $n), last HTTP ${code:-000}; R2 has the entries" >&2; return 1; }
+    n=$(( n + chunk ))
+  done
+  return 0
+}
+
 # _run_log_loki_to <destination tag> <budget seconds> <entry file> <push URL> <user> <token>
 _run_log_loki_to() {
   local dest="$1" budget="$2" file="$3" url="$4" user="$5" token="$6" ns code t0 cu cp
