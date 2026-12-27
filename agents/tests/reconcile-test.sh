@@ -2102,6 +2102,18 @@ QUEUE_NOTE=0 queue_note_tick; : > "$w/gh.log"; QUEUE_NOTE=0 queue_note_tick
   [ "$(grep -c issues/92 "$w/gh4.log")" = 1 ] && [ "$(jq -r '.metadata.annotations["ai-factory/review-drop-noted"] // "none"' "$w/rd-lease4.json")" = none ]
 ) && ok "review drop: a rate-limit 403 is not remembered (tried again)" || bad "review drop rate limit: $(cat "$w/gh4.log" "$w/rd4.out" 2>/dev/null)"
 
+# review drop: a repository outside FACTORY_REPOS gets no post at all (the token cannot write there)
+( source "$repo_root/agents/reconcile/task-lease.sh"
+  TL_DIR="$w/rdtl5"; mkdir -p "$TL_DIR"; NAMESPACE=ai-factory; FACTORY_REPOS="o/r"
+  jq -n --argjson now "$now" '{metadata: {name: "x", resourceVersion: "1", labels: {"ai-factory/task-lease": "true"}, annotations: {"ai-factory/task": "o/other#93",
+    "ai-factory/review-dropped": "\($now - 60):pr-review-agent-auto-93-0123456789ab:limit"}}}' > "$w/rd-lease5.json"
+  api() { case "$1" in GET) cp "$w/rd-lease5.json" "$3"; echo 200 ;; PUT) shift 3; for a in "$@"; do [[ "$a" == @* ]] && cp "${a#@}" "$w/rd-lease5.json"; done; echo '{}' > "$w/rdtl5/o.json"; echo 200 ;; esac; }
+  kapi() { case "$2" in *task-lease*) jq '{items: [.]}' "$w/rd-lease5.json" > "$3"; echo 200 ;; esac; }
+  gapi_post() { printf 'post %s\n' "$1" >> "$w/gh5.log"; echo 201; }
+  : > "$w/gh5.log"; review_drop_tick >/dev/null 2>&1
+  [ ! -s "$w/gh5.log" ] && [ "$(jq -r '.metadata.annotations["ai-factory/review-drop-noted"]' "$w/rd-lease5.json")" = "$(( now - 60 ))" ]
+) && ok "review drop: a repository outside FACTORY_REPOS is remembered, nothing posted" || bad "review drop outside repos: $(cat "$w/gh5.log" 2>/dev/null)"
+
 # Manifest check (#265): dispatch and reconcile containers in run-dispatcher share the exact same FACTORY_REPOS
 disp_repos="$(awk '
   /^        - name: / { c = $3 }

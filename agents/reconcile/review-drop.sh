@@ -41,6 +41,12 @@ review_drop_tick() {
   while read -r key t run noted; do
     [ -n "$key" ] || continue
     repo="${key%#*}"; n="${key##*#}"
+    # A repository outside FACTORY_REPOS (when set) is outside the token's scope: gitops#875/#876/#894 gave 541 x 403 in 48 h
+    # (2026-12-27, "Resource not accessible by integration"). The drop is only remembered, nothing is posted.
+    if [ -n "${FACTORY_REPOS:-}" ] && [[ " $FACTORY_REPOS " != *" ${repo} "* ]]; then
+      tl_write "$key" '.metadata.annotations["ai-factory/review-drop-noted"] = $drop' --arg drop "$t" >/dev/null 2>&1 || true
+      continue
+    fi
     if [ $(( now - t )) -gt "$REVIEW_DROP_NOTE_MAX_AGE" ] || [ $(( t - noted )) -lt "$REVIEW_DROP_NOTE_EVERY" ]; then
       # Too old to tell, or a note went out just before: only remembered
       tl_write "$key" '.metadata.annotations["ai-factory/review-drop-noted"] = $drop' --arg drop "$t" >/dev/null 2>&1 || true
