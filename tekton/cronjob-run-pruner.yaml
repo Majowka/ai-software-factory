@@ -108,6 +108,10 @@ spec:
                 - name: LOKI_OWN_PASSWORD
                   valueFrom:
                     secretKeyRef: {name: factory-loki-own, key: password, optional: true}
+                # loki-sysclay answers in 1-17 s (median about 6 s, 2026-12-27, overloaded host), so the default 10 s let through 2 entries of about
+                # 24 new ones per run. 45 s lets through the new entries of one run and stays far below the 840 s deadline of the job.
+                - name: LOKI_OWN_BUDGET_S
+                  value: "45"
                 - name: HOME
                   value: /tmp
                 - name: NAMESPACE
