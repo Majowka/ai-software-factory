@@ -133,7 +133,7 @@ def load_entries(log, days, today, max_objects=5000, capped=None, workers=16, ba
     def fetch(key):
         try:
             return log.get_json(key)
-        except (urllib.error.URLError, OSError, ValueError) as ex:
+        except (urllib.error.URLError, ValueError) as ex:
             print(f"skipped {key}: {ex}", file=sys.stderr)
             return None
 
