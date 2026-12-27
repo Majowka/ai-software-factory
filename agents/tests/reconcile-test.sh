@@ -1781,6 +1781,25 @@ printf '%s\n' '{"task":"o/r#4","labels":["ai:review"],"status":"Recenzja","etap"
 echo '{"key":"o/r#4","outcome":"","resumes":0}' > "$w/cand4-l.jsonl"
 [ "$(sync_candidates "$w/cand4.jsonl" "$w/cand4-l.jsonl" | jq -r .task)" = "o/r#4" ] \
   && ok "sync: a card with Wznowienia whose Lease count is back at 0 is a candidate (cleared)" || bad "sync_candidates Wznowienia clear"
+# sync_stage_tick: Etap is what a live run does now; written on change only, given back when the run is over
+printf '%s\n' '{"item":"IT5","task":"o/r#5","etap":"implement"}' '{"item":"IT6","task":"o/r#6","etap":""}' '{"item":"IT7","task":"o/r#7","etap":"▶ kod"}' '{"item":"IT8","task":"o/r#8","etap":"fix"}' > "$SYNC_DIR/items.jsonl"
+printf '%s\n' '{"name":"issue-5","key":"o/r#5","pipe":"issue-agent","created":"2026-12-01T00:00:00Z","done":null,"pending":false,"cancelling":false}' \
+  '{"name":"pr-6","key":"o/r#6","pipe":"pr-review-agent","created":"2026-12-01T00:00:00Z","done":null,"pending":false,"cancelling":false}' \
+  '{"name":"issue-8","key":"o/r#8","pipe":"issue-agent","created":"2026-12-01T00:00:00Z","done":null,"pending":true,"cancelling":false}' > "$STATE_DIR/runs.jsonl"
+echo '{"key":"o/r#7","outcome":"{\"stage\":\"implement\"}"}' > "$STATE_DIR/mleases.jsonl"
+saved_kapi="$(declare -f kapi || true)"
+kapi() { local step=agent t=implement; [[ "$2" != *pr-6 ]] || { step=agent; t=review; }
+  jq -n --arg s "$step" --arg t "$t" '{items: [{metadata: {labels: {"tekton.dev/pipelineTask": $t}}, status: {steps: [{name: "prepare", terminated: {exitCode: 0}}, {name: $s, running: {}}]}}]}' > "$3"; echo 200; }
+echo enforce > "$MODE_DIR/sync"; : > "$w/sgql.log"; : > "$BUDGET_FILE"
+RUNS_OK=1 sync_stage_tick >/dev/null 2>&1
+mq="$(grep '^{"query":"mutation' "$w/sgql.log" || true)"
+[ "$(grep -c . <<<"$mq")" = 1 ] && [ "$(jq -r .etap "$SYNC_DIR/items.jsonl" | tr '\n' '|')" = "▶ kod|▶ review|implement|fix|" ] \
+  && ok "sync stage: Etap of a live run, the outcome's stage after it, one request" || bad "sync stage: $mq $(jq -r .etap "$SYNC_DIR/items.jsonl" | tr '\n' '|')"
+: > "$w/sgql.log"; RUNS_OK=1 sync_stage_tick >/dev/null 2>&1
+! grep -q mutation "$w/sgql.log" && ok "sync stage: an unchanged Etap is not written again" || bad "sync stage no-op: $(cat "$w/sgql.log")"
+: > "$STATE_DIR/runs.jsonl"; : > "$w/sgql.log"; RUNS_OK=0 sync_stage_tick >/dev/null 2>&1
+! grep -q mutation "$w/sgql.log" && ok "sync stage: an incomplete run listing writes nothing" || bad "sync stage RUNS_OK: $(cat "$w/sgql.log")"
+unset -f kapi; [ -z "$saved_kapi" ] || eval "$saved_kapi"
 # card -> label: a move by a person with write is the label move of input.sh
 calls=""; input_apply() { calls="$1"; }
 sync_input '{"delivery":"d","event":"projects_v2_item","action":"edited","actor":"kamil","actor_type":"User","project":"PVT_test","content":"I104","field":"Status","to":"W kolejce"}'

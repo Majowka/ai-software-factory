@@ -1032,6 +1032,9 @@ and its run, and while its run waits for an engine's used-up limit (Powód "czek
 delivery (Worker `FACTORY_PROJECT_IDS`, EventListener trigger `wake`) and is the same move as the label: Backlog,
 Triage and W kolejce by someone with write on the item's repository; anything else is taken back. Draft issues, bots
 and other projects are ignored.
+While a run works, **Etap** says what it is doing now (`▶ start`, `▶ plan`, `▶ kod`, `▶ testy`, `▶ PR`, `▶ review`,
+`▶ analiza`), updated every tick on the card of the task and of its pull request, only when it changes and under 70 % of
+the write budget; after the run it is the last agent task again (or empty).
 Setup (enforce, once): the title, the eight columns and the fields are created when missing. Views (board,
 "Do mnie" = Potrzebny człowiek assigned to me, by repository), the project's base role (No access, write only for named
 people) and auto-archive of Done after 7 days are set by hand: GitHub has no API for them.

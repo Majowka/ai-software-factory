@@ -766,7 +766,8 @@ while :; do
   if list_runs "$STATE/runs.jsonl"; then RUNS_OK=1; else RUNS_OK=0; fi
   lap outcomes
   mirror_tick; lap mirror
-  sync_tick; lap sync
+  sync_tick
+  sync_stage_tick; lap sync
   review_drop_tick
   review_ci_tick
   queue_note_tick
