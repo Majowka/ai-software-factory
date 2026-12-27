@@ -318,7 +318,8 @@ plan_spec_body() {
   ! { declare -F factory_labels >/dev/null && factory_labels 2>/dev/null | grep -qxE 'engine(-plan)?:(opencode|agy)'; } || return 1
   # a size a person or the triage already set routes the plan by itself
   [ -z "$(factory_size 2>/dev/null)" ] || return 1
-  grep -qiE '^##+[[:space:]]+(files|pliki)' "$f" && grep -qiE '^##+[[:space:]]+(steps|kroki)' "$f" \
+  # Real issue bodies (2026-12-22, 0 of 60 matched the plain words): "Files to Modify", "Implementation Steps", "Acceptance Criteria"
+  grep -qiE '^##+[[:space:]]+(files|pliki)' "$f" && grep -qiE '^##+[[:space:]]+((implementation|implementacja)[[:space:]]+)?(steps|kroki)' "$f" \
     && grep -qiE '^##+[[:space:]]+(verification|weryfikacja|acceptance|kryteria)' "$f" || return 1
   n="$(awk 'tolower($0) ~ /^##+[[:space:]]+(files|pliki)/ { s = 1; next } /^##+[[:space:]]/ { s = 0 } s' "$f" \
     | grep -oE '[A-Za-z0-9_@./-]+\.(tsx?|jsx?|go|py|json|css|md|ya?ml)' \
