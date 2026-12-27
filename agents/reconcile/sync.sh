@@ -15,7 +15,7 @@
 #                  person with write on the item's repository; a bot-owned column is taken back by the next full read.
 #                  Draft issues, items of repositories outside FACTORY_REPOS and moves by bots are ignored.
 #   tidy           what the project's built-in workflows would do (no API turns them on): an open card with no state label
-#                  and no Status, or a Status that claims work (W kolejce, W pracy, Recenzja, Merge), goes to Backlog; a closed or merged one (an issue: with no open pull request that closes it)
+#                  and no Status, or a Status that claims work (W pracy, Recenzja, Merge), goes to Backlog; a closed or merged one (an issue: with no open pull request that closes it)
 #                  to Done; a card in Done for SYNC_ARCHIVE_DAYS (2) is archived, SYNC_ARCHIVE_PER_TICK (20) a read.
 # Setup (once, enforce): the project is named SYNC_PROJECT_TITLE ("Fabryka"), Status gets the eight columns, the
 # fields are created when missing. Views (board, "Do mnie", by repository) and the project's base role are set by hand
@@ -170,8 +170,9 @@ sync_tidy() {
   elif [ "$(jq -r '.labels | length' <<<"$line")" != 0 ]; then return 1
   else
     # No state label: a new card, or one whose label was removed (idle sweep) and would otherwise say "in progress" for
-    # ever. Columns of the factory's work only; a column people added to the board themselves is theirs.
-    case "$status" in ""|"W pracy"|"W kolejce"|"Recenzja"|"Merge") want=Backlog ;; *) return 1 ;; esac
+    # ever. Columns of the factory's work only; a column people added to the board themselves is theirs, and W kolejce
+    # holds a person's move until its run exists.
+    case "$status" in ""|"W pracy"|"Recenzja"|"Merge") want=Backlog ;; *) return 1 ;; esac
   fi
   age=$(( $(date +%s) - $(jq -rn --arg a "$at" '$a | fromdateiso8601? // 0') ))
   if [ "$status" = "$want" ]; then
@@ -205,7 +206,7 @@ sync_candidates() {
        "ai:merge": "Merge", "ai:done": "Done", "ai:needs-human": "Potrzebny człowiek"} as $col
     | select(.task != null)
     | if (.finished // false) then select(.status != "Done" or ((.status_at // "") | fromdateiso8601? // $now) <= $now - $arch)
-      elif (.labels | length) == 0 and ((.status // "") | IN("", "W pracy", "W kolejce", "Recenzja", "Merge")) then .
+      elif (.labels | length) == 0 and ((.status // "") | IN("", "W pracy", "Recenzja", "Merge")) then .
       else select((.labels | length) == 1 and (.status != $col[.labels[0]]
         or ($o[.task] as $v | $v != null and ((($v[0:4] | any(. != "")) and $v[0:4] != [.etap, .silnik, .porazka, .pr]) or $v[4] != (if (.wznowienia // 0) > 0 then (.wznowienia | tostring) else "" end))))) end' "$1" 2>/dev/null \
     || cat "$1"

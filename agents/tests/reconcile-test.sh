@@ -1735,7 +1735,8 @@ t3="$(SYNC_ARCHIVED=0; sync_tidy observe "$(card true Done "$old")")"; t4="$(SYN
 [[ "$t1" == *"- -> Backlog"* && "$t2" == *"Recenzja -> Done"* && "$t3" == *"Done -> archive"* && -z "$t4" ]]   && ok "sync tidy: Backlog, Done and archive rules" || bad "sync tidy: $t1 | $t2 | $t3 | $t4"
 t5="$(SYNC_ARCHIVED=0; sync_tidy observe "$(card false "W pracy" "$old")")"
 [[ "$t5" == *"W pracy -> Backlog"* ]] && ! sync_tidy observe "$(card false "Zrob review" "$old")" \
-  && ok "sync tidy: a card in work without a state label goes to Backlog, a people's column is left" || bad "sync tidy stale: $t5"
+  && ! sync_tidy observe "$(card false "W kolejce" "$old")" \
+  && ok "sync tidy: a card in work without a state label goes to Backlog, W kolejce and a people's column are left" || bad "sync tidy stale: $t5"
 ! sync_tidy observe "$(card false Triage "$old")" && ok "sync tidy: an open card with a Status is left to its label" || bad "sync tidy open"
 mm="$(sync_mutations s0 IT2 ai:needs-human "pytania")"
 [ "$(grep -c . <<<"$mm")" = 2 ] && grep -q 'value: {singleSelectOptionId: "o8"}' <<<"$mm" && grep -q 'fieldId: "FP", value: {text: "\[człowiek\] pytania"}' <<<"$mm" \
@@ -1825,6 +1826,9 @@ input_review '{"actor":"kamil","delivery":"ab-12"}' o/r#5; input_review '{"actor
 input_review '{"actor":"eve","delivery":"ef"}' o/r#5
 [ "$calls" = "pr-review pr-review-agent-bab12 5;triage triage-agent-bcd34 6;comment o/r#5;" ] \
   && ok "sync: a card in Zrob review: PR review, issue triage, nothing without write" || bad "input_review: $calls"
+calls=""; input_template_run() { return 1; }
+input_review '{"actor":"kamil","delivery":"ab-12"}' o/r#5; input_review '{"actor":"kamil","delivery":"cd-34"}' o/r#6
+[ "$calls" = "comment o/r#5;comment o/r#6;" ] && ok "sync: a Zrob review run that cannot be created is said, not dropped" || bad "input_review failed run: $calls"
 source "$repo_root/agents/reconcile/input.sh"
 rm -f "$MODE_DIR/sync"; SYNC_PROJECT_ID=""
 

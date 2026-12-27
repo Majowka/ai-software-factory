@@ -210,21 +210,25 @@ input_review() {
   code="$(gapi_get "repos/${repo}/issues/${n}" "" "$STATE/issue.json" "$STATE/issue.headers")"
   [ "$code" = 200 ] || { echo "input: could not read ${task} (HTTP ${code})" >&2; return 2; }
   [ "$(jq -r .state "$STATE/issue.json")" = open ] || { echo "$(date -u +%FT%TZ) input: ${task} is closed, no review"; return 0; }
+  # a run that could not be created is said on the card's issue, never dropped silently
+  local failed="@${actor} \`Zrob review\`: nie udało się uruchomić przeglądu, przenieś kartę jeszcze raz."
   d="$(jq -r '.delivery // ""' <<<"$rec")"; name="b$(tr -cd 'a-f0-9' <<<"$d" | cut -c1-10)"
   if jq -e '.pull_request != null' "$STATE/issue.json" >/dev/null; then
     input_template_run pr-review "pr-review-agent-${name}" "$(jq -cn --arg r "$repo" --arg n "$n" --arg a "$actor" --arg c "$name" --arg d "$d" \
       '{"repo-url": "https://github.com/\($r).git", "repo-full-name": $r, "pr-number": $n, "comment-id": $c, "comment-author": $a,
         "comment-body": "@ai review", delivery: $d}')" \
-      "$(jq -cn --arg a "$actor" '{"ai-factory/actor": $a, "ai-factory/started-by": "card Zrob review"}')"
+      "$(jq -cn --arg a "$actor" '{"ai-factory/actor": $a, "ai-factory/started-by": "card Zrob review"}')" \
+      || input_revert "$repo" "$n" "" "$failed" card
   else
     code="$(gapi_get "repos/${repo}" "" "$STATE/repo.json" "$STATE/repo.headers")"
     [ "$code" = 200 ] || { echo "input: could not read ${repo} (HTTP ${code})" >&2; return 2; }
     base="$(jq -r '.default_branch // "master"' "$STATE/repo.json" 2>/dev/null)"
-    input_template_run triage "triage-agent-${name}" "$(jq -c --arg r "$repo" --arg b "$base" --arg a "$actor" --arg d "$d" --arg c "$name" \
+    if input_template_run triage "triage-agent-${name}" "$(jq -c --arg r "$repo" --arg b "$base" --arg a "$actor" --arg d "$d" --arg c "$name" \
       '{"event-type": "label", "repo-url": "https://github.com/\($r).git", "repo-full-name": $r, issue: (.number | tostring),
         "issue-title": .title, "comment-id": $c, "comment-author": $a, "comment-body": "", "base-branch": $b, delivery: $d}' "$STATE/issue.json")" \
-      "$(jq -cn --arg a "$actor" '{"ai-factory/actor": $a, "ai-factory/started-by": "card Zrob review"}')" \
-      && input_human "$task" ai:triage "$(date +%s)" "$actor"
+      "$(jq -cn --arg a "$actor" '{"ai-factory/actor": $a, "ai-factory/started-by": "card Zrob review"}')"
+    then input_human "$task" ai:triage "$(date +%s)" "$actor"
+    else input_revert "$repo" "$n" "" "$failed" card; fi
   fi
 }
 
