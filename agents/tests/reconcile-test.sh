@@ -852,6 +852,8 @@ done <<EOF2
 {pr: {state: "open", merged: false, auto_merge: true}, review: "changes"};ai:needs-human|recenzja: wymagane zmiany, auto-merge czeka;auto-merge on but the head has a requested-changes review: nothing merges, a person answers (not ai:merge)
 {active: true, pr: {state: "open", merged: false, auto_merge: true}, review: "changes"};ai:working|;auto-merge on, requested changes, a fix run works -> working
 {pr: {state: "open", merged: false, auto_merge: true}, review: "approved"};ai:merge|;auto-merge on and approved -> merge
+{pr: {state: "open", merged: false, auto_merge: true}, review: "stale-changes"};ai:needs-human|recenzja: zmiany na starszym commicie, auto-merge czeka;auto-merge on, a requested-changes review on an older commit still blocks the merge (infrastructure#2492)
+{pr: {state: "open", merged: false, auto_merge: false}, review: "stale-changes"};ai:review|;a stale requested-changes review without auto-merge: no verdict on this head -> review
 {active: true, pr: {state: "open", merged: false, auto_merge: false, verify_red: true}};ai:working|;a running run still shows ai:working
 {pr: {state: "open", merged: false, auto_merge: false, verify_red: false}, outcome: {status: "succeeded", pipeline: "pr-review-agent"}};ai:review|;green verification: the label follows the PR again
 {issue: {state: "closed", state_reason: "completed"}, pr: {state: "closed", merged: true, auto_merge: false, partial: true}};ai:done|;partial PR merged, issue closed by a person -> done
@@ -921,7 +923,7 @@ rv() { # REVIEWS_JSON CODE: the verdict on head "new"
     rv_body="$1" rv_code="${2:-200}"; mirror_review o/r 9 new )
 }
 r() { printf '{"user":{"login":"%s"},"state":"%s","commit_id":"%s"}' "$1" "$2" "$3"; }
-[ "$(rv "[$(r a CHANGES_REQUESTED new)]")" = changes ] && [ -z "$(rv "[$(r a CHANGES_REQUESTED old)]")" ]   && ok "mirror_review: a change request counts only on the head" || bad "mirror_review head"
+[ "$(rv "[$(r a CHANGES_REQUESTED new)]")" = changes ] && [ "$(rv "[$(r a CHANGES_REQUESTED old)]")" = stale-changes ] && [ -z "$(rv "[$(r a CHANGES_REQUESTED old),$(r a APPROVED old)]")" ] && [ -z "$(rv "[$(r a CHANGES_REQUESTED old),$(r a DISMISSED old)]")" ]   && ok "mirror_review: a change request counts as a verdict only on the head; on an older commit it is stale-changes (until a later verdict or a dismissal)" || bad "mirror_review head"
 [ "$(rv "[$(r a CHANGES_REQUESTED new),$(r a APPROVED new),$(r a COMMENTED new)]")" = approved ]   && [ "$(rv "[$(r a APPROVED new),$(r b CHANGES_REQUESTED new)]")" = changes ]   && ok "mirror_review: the latest verdict of each reviewer; one change request wins" || bad "mirror_review latest"
 [ -z "$(rv "[$(r a DISMISSED new)]")" ] && ok "mirror_review: a dismissed review is no verdict" || bad "mirror_review dismissed"
 [ "$(rv '{}' 403)" = unknown ] && [ "$(rv '{}' 502)" = unknown ] && [ -z "$(rv '{}' 404)" ]   && ok "mirror_review: an unreadable answer is unknown, 404 is no verdict" || bad "mirror_review errors"
