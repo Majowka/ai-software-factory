@@ -2077,6 +2077,19 @@ QUEUE_NOTE=0 queue_note_tick; : > "$w/gh.log"; QUEUE_NOTE=0 queue_note_tick
 ) && ok "review drop: the real Lease write stores the drop's epoch, a second tick posts nothing" \
   || bad "review drop two ticks: $(cat "$w/gh2.log" 2>/dev/null) $(jq -c .metadata.annotations "$w/rd-lease.json" 2>/dev/null)"
 
+# review drop: a 403 (no write access) is remembered after one log line, not retried every tick
+( source "$repo_root/agents/reconcile/task-lease.sh"
+  TL_DIR="$w/rdtl403"; mkdir -p "$TL_DIR"; NAMESPACE=ai-factory
+  jq -n --argjson now "$now" '{metadata: {name: "x", resourceVersion: "1", labels: {"ai-factory/task-lease": "true"}, annotations: {"ai-factory/task": "o/r#91",
+    "ai-factory/review-dropped": "\($now - 60):pr-review-agent-auto-91-0123456789ab:limit"}}}' > "$w/rd-lease3.json"
+  api() { case "$1" in GET) cp "$w/rd-lease3.json" "$3"; echo 200 ;; PUT) shift 3; for a in "$@"; do [[ "$a" == @* ]] && cp "${a#@}" "$w/rd-lease3.json"; done; echo '{}' > "$w/rdtl403/o.json"; echo 200 ;; esac; }
+  kapi() { case "$2" in *task-lease*) jq '{items: [.]}' "$w/rd-lease3.json" > "$3"; echo 200 ;; esac; }
+  gapi_post() { printf 'post %s\n' "$1" >> "$w/gh3.log"; echo 403; }
+  : > "$w/gh3.log"; review_drop_tick >"$w/rd3.out" 2>&1; review_drop_tick >>"$w/rd3.out" 2>&1
+  [ "$(grep -c issues/91 "$w/gh3.log")" = 1 ] && [ "$(grep -c "no note possible (HTTP 403)" "$w/rd3.out")" = 1 ] \
+    && [ "$(jq -r '.metadata.annotations["ai-factory/review-drop-noted"]' "$w/rd-lease3.json")" = "$(( now - 60 ))" ]
+) && ok "review drop: a 403 is remembered after one attempt, not retried every tick" || bad "review drop 403: $(cat "$w/gh3.log" "$w/rd3.out" 2>/dev/null)"
+
 # Manifest check (#265): dispatch and reconcile containers in run-dispatcher share the exact same FACTORY_REPOS
 disp_repos="$(awk '
   /^        - name: / { c = $3 }

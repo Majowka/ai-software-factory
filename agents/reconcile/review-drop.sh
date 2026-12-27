@@ -4,7 +4,7 @@
 # request (annotation ai-factory/review-dropped, "<epoch>:<run>:limit", task_review_note); review_drop_tick posts one
 # comment for the newest such drop and remembers it in annotation ai-factory/review-drop-noted (its epoch). Drops older
 # than REVIEW_DROP_NOTE_MAX_AGE (1 h) are only remembered, never posted (no burst of old notes after a deploy), and at
-# most one note per pull request in REVIEW_DROP_NOTE_EVERY (1 h). A failed post is tried again next tick.
+# most one note per pull request in REVIEW_DROP_NOTE_EVERY (1 h). A failed post is tried again next tick, except 403/404/410/422 (no write access): remembered, not retried.
 # REVIEW_DROP_NOTE=0 turns it off. Sourced by reconcile.sh; needs kapi, gapi_post, gh_token, budget_take, tl_write, STATE, ns.
 
 REVIEW_DROP_NOTE_MAX_AGE="${REVIEW_DROP_NOTE_MAX_AGE:-3600}"
@@ -49,6 +49,13 @@ review_drop_tick() {
     gh_token || { echo "review-drop: no GitHub token, ${key} waits" >&2; return 0; }
     budget_take 1 || { echo "$(date -u +%FT%TZ) review-drop: ${key} waits: ${BUDGET_WHY:-budget}" >&2; return 0; }
     code="$(gapi_post "repos/${repo}/issues/${n}/comments" "$(review_drop_body "$run")" "$STATE/rd-out.json")"
+    # The token may not write to this repository (403/404/410/422, e.g. gitops#876: 82 lines in 16 h, 2026-12-27): said once in the
+    # log, the drop is remembered, never retried (a retry every tick spends the GitHub write budget for nothing)
+    case "$code" in 403|404|410|422)
+      echo "$(date -u +%FT%TZ) review-drop: ${key}: no note possible (HTTP ${code}), ${run} is remembered and not tried again" >&2
+      tl_write "$key" '.metadata.annotations["ai-factory/review-drop-noted"] = $drop' --arg drop "$t" >/dev/null 2>&1 || true
+      continue ;;
+    esac
     if [ "$code" = 201 ]; then
       echo "$(date -u +%FT%TZ) review-drop: ${key}: said on the pull request that ${run} was skipped at the daily limit"
       tl_write "$key" '.metadata.annotations["ai-factory/review-drop-noted"] = $drop' --arg drop "$t" >/dev/null 2>&1 \
