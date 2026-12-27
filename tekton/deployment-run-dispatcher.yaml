@@ -269,7 +269,7 @@ spec:
                 jq -c '.items[] | ((.spec.params // []) | map({key: .name, value: .value}) | from_entries) as $p
                   | {name: .metadata.name, created: .metadata.creationTimestamp,
                   requested: (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp),
-                  pending: (.spec.status == "PipelineRunPending"), done: (.status.completionTime != null),
+                  pending: (.spec.status == "PipelineRunPending"), done: (.status.completionTime != null), ended: ((.status.completionTime // "") | fromdateiso8601? // 0),
                   egress_ip: (.metadata.annotations["ai-factory/egress-ip"] // ""),
                   route_free: ((.metadata.annotations["ai-factory/free-egress"] // "false") == "true"),
                   probe: (.metadata.annotations["ai-factory/half-open-probe"] // ""),
@@ -545,7 +545,8 @@ spec:
                 # Age of the expired block of ho_e. A block lifted by a probe (annotation lifted-from, llm_block_clear) is a confirmed engine, not an expired one.
                 # agy: Lease llm-block-agy (agy_no_pool_block) counts alone; else agy is unconfirmed when NO pool works: every pool Lease is active (closed) or ran out
                 # less than the window ago (unconfirmed), at least one of the latter; a pool with no Lease or one that ran out long ago is open and confirms agy.
-                ho_age="$(jq -r --arg e "$ho_e" --argjson now "$(date +%s)" --argjson win "${ENGINE_HALF_OPEN_SECONDS:-1800}" '
+                ho_now="$(date +%s)"
+                ho_age="$(jq -r --arg e "$ho_e" --argjson now "$ho_now" --argjson win "${ENGINE_HALF_OPEN_SECONDS:-1800}" '
                   [.items[] | select((.metadata.annotations["ai-factory/lifted-from"] // "") == "") | {l: (.metadata.labels["ai-factory/llm-block"] // ""),
                      u: ((.metadata.annotations["ai-factory/until"] // "" | fromdateiso8601? // 0))} | select(.u > 0)] as $all
                   | [$all[] | select(.u <= $now) | .a = ($now - .u)] as $x
@@ -560,8 +561,8 @@ spec:
                 # the whole queue start when it ended and fail together (2026-12-27: the 12 h cut of llm-block-agy, agy-gemini closed until 30.12, a pool absent from the reading).
                 ho_conf=0
                 if [[ "$ho_age" =~ ^[0-9]+$ ]]; then
-                  ho_conf="$(jq -s --argjson now "$(date +%s)" --argjson u "$(( $(date +%s) - ho_age ))" --argjson c "${ENGINE_HALF_OPEN_CONFIRM_SECONDS:-120}" --arg e "$ho_e" \
-                    '[.[] | select((.pending | not) and (.done | not) and .probe == $e and .started > $u and ($now - .started) >= $c)] | length' /tmp/runs.jsonl 2>/dev/null || echo 0)"
+                  ho_conf="$(jq -s --argjson now "$ho_now" --argjson u "$(( ho_now - ho_age ))" --argjson c "${ENGINE_HALF_OPEN_CONFIRM_SECONDS:-120}" --arg e "$ho_e" \
+                    '[.[] | select((.pending | not) and .probe == $e and .started >= $u and (((if .done then .ended else $now end) - .started) >= $c))] | length' /tmp/runs.jsonl 2>/dev/null || echo 0)"
                   [[ "$ho_conf" =~ ^[0-9]+$ ]] || ho_conf=0
                 fi
                 if [[ "$ho_age" =~ ^[0-9]+$ ]] && [ "$ho_conf" = 0 ] && [ "$ho_age" -lt "${ENGINE_HALF_OPEN_SECONDS:-1800}" ]; then
