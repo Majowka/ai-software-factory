@@ -306,6 +306,30 @@ class S3(unittest.TestCase):
         self.assertEqual(sig(mine), sig(r.headers["Authorization"]))
 
 
+class LoadEntries(unittest.TestCase):
+    class Log:
+        def list_keys(self, prefix):
+            return [f"{prefix}{i}" for i in range(5)]
+
+        def get_json(self, key):
+            if key.endswith("3"):
+                raise ValueError("bad")
+            return {"k": key}
+
+    def test_parallel_load_keeps_order_cap_and_skips_bad_objects(self):
+        capped = []
+        out = L.load_entries(self.Log(), 3, dt.date(2026, 12, 27), max_objects=11, capped=capped, batch=4)
+        self.assertEqual(capped, [True])
+        # 11 readable entries (the cap counts entries, not keys); runs/.../3 are unreadable
+        expected = ([f"runs/2026/12/{d}/{i}" for d in (27, 26) for i in (0, 1, 2, 4)] + ["runs/2026/12/25/0", "runs/2026/12/25/1", "runs/2026/12/25/2"])
+        self.assertEqual([e["k"] for e in out], expected)
+
+    def test_no_cap_flag_when_everything_fits(self):
+        capped = []
+        out = L.load_entries(self.Log(), 1, dt.date(2026, 12, 27), max_objects=4, capped=capped)
+        self.assertEqual((len(out), capped), (4, []))
+
+
 class TimeSection(unittest.TestCase):
     def runs(self, n=10):
         return [e(number=i, duration_s=600, tasks={"verify": {"r": "Succeeded", "s": 300}, "bad name!": {"s": 5}},
