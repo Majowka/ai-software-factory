@@ -108,6 +108,11 @@ spec:
                 - name: LOKI_OWN_PASSWORD
                   valueFrom:
                     secretKeyRef: {name: factory-loki-own, key: password, optional: true}
+                # loki-sysclay answers in 1-17 s (median about 6 s, 2026-12-27, overloaded host) and the pushes run one after another, so the default
+                # 10 s let through 2 entries per run. 45 s lets through about 7 entries at 6 s (a run of the pruner normally has about 6 new ones, 2026-12-27
+                # 20:45Z), not all of a burst: the entries that do not fit are not retried by a later run, R2 keeps them and a one-off backfill closes the gap.
+                - name: LOKI_OWN_BUDGET_S
+                  value: "45"
                 - name: HOME
                   value: /tmp
                 - name: NAMESPACE
