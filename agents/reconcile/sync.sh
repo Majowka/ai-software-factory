@@ -205,6 +205,71 @@ sync_candidates() {
     || cat "$1"
 }
 
+# sync_stage_tick: Etap says what a run is doing NOW ("▶ plan", "▶ kod", "▶ testy", "▶ review", ...) on the card of its
+# task and of the run's own pull request, so the board moves within one tick and not only every SYNC_EVERY seconds. Read
+# from the TaskRuns of the live runs (Kubernetes only, no GitHub read); written only when the value changes, and under 70 %
+# of the write budget. When the run is over (or waits again) the "▶ " value gives way to the outcome's stage, or is cleared;
+# the card itself (items.jsonl) is the only memory, so a restarted pod cleans up what the old one left. Needs the cards of
+# the last full read (sync_tick) and a complete run listing (RUNS_OK).
+sync_stage_tick() {
+  local m f="$SYNC_DIR/fields.json" items="$SYNC_DIR/items.jsonl" name key pipe task stage fid muts="" count n=0 item cur want code
+  local live="$SYNC_DIR/live.txt" set="$SYNC_DIR/stage.set"
+  m="$(mode sync)"; [ "$m" = off ] && return 0
+  [ -n "$SYNC_PROJECT_ID" ] && [ "${RUNS_OK:-0}" = 1 ] && [ -s "$f" ] && [ -s "$items" ] || return 0
+  fid="$(jq -r '.etap // ""' "$f")"; [ -n "$fid" ] || return 0
+  [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && return 0
+  # "<task or run key> <stage>" per live run, newest first ("?": between two steps, the card keeps what it says)
+  : > "$live"
+  while IFS=$'\x1f' read -r name key pipe; do
+    stage="?"
+    if [ "$(kapi GET "/apis/tekton.dev/v1/namespaces/${ns}/taskruns?labelSelector=tekton.dev%2FpipelineRun%3D${name}" "$SYNC_DIR/taskruns.json")" = 200 ]; then
+      stage="$(jq -r --arg p "$pipe" '[.items[] | (.metadata.labels["tekton.dev/pipelineTask"] // "") as $t
+          | select($t != "report-failure" and $t != "record-run") | .status.steps[]? | select(.running) | {t: $t, s: .name}] | first
+        | if . == null then "?"
+          elif $p == "pr-review-agent" then "▶ review"
+          elif $p == "requirements-agent" then "▶ analiza"
+          elif .t == "verify" then "▶ testy"
+          elif .s == "plan" then "▶ plan"
+          elif .s == "agent" then "▶ kod"
+          elif .s == "publish" then "▶ PR"
+          else "▶ start" end' "$SYNC_DIR/taskruns.json" 2>/dev/null)"
+    fi
+    task="$(awk -v k="$key" '$1 == k { print $2 }' "$TASK_OF_FILE" 2>/dev/null | tail -n 1)"
+    printf '%s %s\n' "${task:-$key}" "${stage:-?}" >> "$live"
+    [ -z "$task" ] || [ "$task" = "$key" ] || printf '%s %s\n' "$key" "${stage:-?}" >> "$live"
+  done < <(jq -rs 'map(select(.done == null and (.pending | not) and (.cancelling | not))) | sort_by(.created) | reverse | .[]
+    | [.name, .key, .pipe] | join("\u001f")' "$STATE/runs.jsonl" 2>/dev/null)
+  : > "$set"
+  while IFS=$'\x1f' read -r item task cur; do
+    want="$(awk -v k="$task" '$1 == k { sub(/^[^ ]+ /, ""); print; exit }' "$live")"
+    if [ "$want" = "?" ]; then
+      case "$cur" in "▶ "*) continue ;; esac
+      want="▶ start"
+    elif [ -z "$want" ]; then
+      case "$cur" in "▶ "*) ;; *) continue ;; esac
+      key="$(awk -v k="$task" '$1 == k { print $2 }' "$TASK_OF_FILE" 2>/dev/null | tail -n 1)"
+      want="$(jq -r --arg t "${key:-$task}" 'select(.key == $t) | (.outcome | fromjson? // {}) | .stage // ""' "$STATE/mleases.jsonl" 2>/dev/null | head -n 1)"
+    fi
+    [ "$want" != "$cur" ] || continue
+    if [ "$m" = observe ]; then echo "$(date -u +%FT%TZ) observe: sync: card ${task}: Etap ${cur:--} -> ${want:--}"; continue; fi
+    muts+="$(jq -rn --arg a "st$n" --arg p "$SYNC_PROJECT_ID" --arg i "$item" --arg f "$fid" --arg v "$want" '
+      "projectId: \($p | tojson), itemId: \($i | tojson), fieldId: \($f | tojson)" as $ids
+      | if $v == "" then "\($a): clearProjectV2ItemFieldValue(input: {\($ids)}) { clientMutationId }"
+        else "\($a): updateProjectV2ItemFieldValue(input: {\($ids), value: {text: \($v | tojson)}}) { clientMutationId }" end') "
+    jq -cn --arg i "$item" --arg v "$want" '{key: $i, value: $v}' >> "$set"
+    n=$((n + 1))
+    echo "$(date -u +%FT%TZ) sync: card ${task}: Etap ${cur:--} -> ${want:--}"
+    [ "$n" -lt 20 ] || break
+  done < <(jq -r 'select(.task != null) | [.item, .task, (.etap // "")] | join("\u001f")' "$items")
+  [ -n "$muts" ] || return 0
+  [ "$(budget_count 3600)" -lt $(( GH_WRITE_BUDGET * 7 / 10 )) ] && budget_take "$n" || return 0
+  gh_token || return 1
+  code="$(gql "$(jq -cn --arg m "mutation { $muts}" '{query: $m}')" "$SYNC_DIR/stage.json")"
+  [ "$code" = 200 ] || { echo "sync: Etap of ${n} cards not written (HTTP ${code})" >&2; return 1; }
+  # The cards as they are now, so that the next tick writes only what changes again
+  jq -c --slurpfile s "$set" '($s | from_entries) as $v | if $v[.item] != null then .etap = $v[.item] else . end' "$items" > "$items.new" && mv "$items.new" "$items"
+}
+
 # sync_tick: setup and the full read every SYNC_EVERY seconds (switch sync observe or enforce)
 sync_tick() {
   local m line item task label want status at cur muts count body code now es row e sv fc pr wz at_s human_at reason
@@ -241,7 +306,8 @@ sync_tick() {
     # the outcome has one (a Lease with no outcome yet clears nothing)
     if [ -n "$row" ] && [ "$(budget_count 3600)" -lt $(( GH_WRITE_BUDGET * 7 / 10 )) ]; then
       if [ -n "${e}${sv}${fc}${pr}" ]; then
-        [ "$e" = "$(jq -r .etap <<<"$line")" ] || es+="e"; [ "$sv" = "$(jq -r .silnik <<<"$line")" ] || es+="v"
+        # (a "▶ " Etap belongs to sync_stage_tick while its run works)
+        [ "$e" = "$(jq -r .etap <<<"$line")" ] || [[ "$(jq -r .etap <<<"$line")" == "▶ "* ]] || es+="e"; [ "$sv" = "$(jq -r .silnik <<<"$line")" ] || es+="v"
         [ "$fc" = "$(jq -r '.porazka // ""' <<<"$line")" ] || es+="f"; [ "$pr" = "$(jq -r '.pr // ""' <<<"$line")" ] || es+="r"
       fi
       [ "${wz:-0}" = "$(jq -r 'if (.wznowienia // 0) > 0 then (.wznowienia | tostring) else "0" end' <<<"$line")" ] || es+="w"

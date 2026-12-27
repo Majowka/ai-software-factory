@@ -849,6 +849,12 @@ done <<EOF2
 {pr: {state: "open", merged: false, auto_merge: false, verify_red: true}, outcome: {status: "succeeded", pipeline: "pr-review-agent"}};ai:needs-human|weryfikacja fabryki czerwona;red verification on the PR keeps needs-human after a later review outcome
 {pr: {state: "open", merged: false, auto_merge: false, verify_red: true, verify_red_self_review: true}};ai:needs-human|self-review: otwarty bloker (build zielony);a self-review blocker left with a green build says so, not "verification red" (mm#8663)
 {pr: {state: "open", merged: false, auto_merge: true, verify_red: true}};ai:merge|;a person turned auto-merge on: decided, even with a red verification
+{pr: {state: "open", merged: false, auto_merge: true}, review: "changes"};ai:needs-human|recenzja: wymagane zmiany, auto-merge czeka;auto-merge on but the head has a requested-changes review: nothing merges, a person answers (not ai:merge)
+{active: true, pr: {state: "open", merged: false, auto_merge: true}, review: "changes"};ai:working|;auto-merge on, requested changes, a fix run works -> working
+{pr: {state: "open", merged: false, auto_merge: true}, review: "approved"};ai:merge|;auto-merge on and approved -> merge
+{pr: {state: "open", merged: false, auto_merge: true}, review: "stale-changes"};ai:needs-human|recenzja: zmiany na starszym commicie, auto-merge czeka;auto-merge on, a requested-changes review on an older commit still blocks the merge (infrastructure#2492)
+{pr: {state: "open", merged: false, auto_merge: false}, review: "stale-changes"};ai:review|;a stale requested-changes review without auto-merge: no verdict on this head -> review
+{outcome: {status: "succeeded", needs_human: "auto-merge nie jest włączony dla repo"}, pr: {state: "open", merged: false, auto_merge: false}, review: "stale-changes"};ai:needs-human|auto-merge nie jest włączony dla repo;a stale requested-changes review: not "czeka na merge człowieka" (GitHub blocks the merge)
 {active: true, pr: {state: "open", merged: false, auto_merge: false, verify_red: true}};ai:working|;a running run still shows ai:working
 {pr: {state: "open", merged: false, auto_merge: false, verify_red: false}, outcome: {status: "succeeded", pipeline: "pr-review-agent"}};ai:review|;green verification: the label follows the PR again
 {issue: {state: "closed", state_reason: "completed"}, pr: {state: "closed", merged: true, auto_merge: false, partial: true}};ai:done|;partial PR merged, issue closed by a person -> done
@@ -918,7 +924,7 @@ rv() { # REVIEWS_JSON CODE: the verdict on head "new"
     rv_body="$1" rv_code="${2:-200}"; mirror_review o/r 9 new )
 }
 r() { printf '{"user":{"login":"%s"},"state":"%s","commit_id":"%s"}' "$1" "$2" "$3"; }
-[ "$(rv "[$(r a CHANGES_REQUESTED new)]")" = changes ] && [ -z "$(rv "[$(r a CHANGES_REQUESTED old)]")" ]   && ok "mirror_review: a change request counts only on the head" || bad "mirror_review head"
+[ "$(rv "[$(r a CHANGES_REQUESTED new)]")" = changes ] && [ "$(rv "[$(r a CHANGES_REQUESTED old)]")" = stale-changes ] && [ -z "$(rv "[$(r a CHANGES_REQUESTED old),$(r a APPROVED old)]")" ] && [ -z "$(rv "[$(r a CHANGES_REQUESTED old),$(r a DISMISSED old)]")" ] && [ "$(rv "[$(r a CHANGES_REQUESTED old),$(r b APPROVED new)]")" = stale-changes ]   && ok "mirror_review: a change request counts as a verdict only on the head; on an older commit it is stale-changes (until a later verdict or a dismissal)" || bad "mirror_review head"
 [ "$(rv "[$(r a CHANGES_REQUESTED new),$(r a APPROVED new),$(r a COMMENTED new)]")" = approved ]   && [ "$(rv "[$(r a APPROVED new),$(r b CHANGES_REQUESTED new)]")" = changes ]   && ok "mirror_review: the latest verdict of each reviewer; one change request wins" || bad "mirror_review latest"
 [ -z "$(rv "[$(r a DISMISSED new)]")" ] && ok "mirror_review: a dismissed review is no verdict" || bad "mirror_review dismissed"
 [ "$(rv '{}' 403)" = unknown ] && [ "$(rv '{}' 502)" = unknown ] && [ -z "$(rv '{}' 404)" ]   && ok "mirror_review: an unreadable answer is unknown, 404 is no verdict" || bad "mirror_review errors"
@@ -1778,6 +1784,25 @@ printf '%s\n' '{"task":"o/r#4","labels":["ai:review"],"status":"Recenzja","etap"
 echo '{"key":"o/r#4","outcome":"","resumes":0}' > "$w/cand4-l.jsonl"
 [ "$(sync_candidates "$w/cand4.jsonl" "$w/cand4-l.jsonl" | jq -r .task)" = "o/r#4" ] \
   && ok "sync: a card with Wznowienia whose Lease count is back at 0 is a candidate (cleared)" || bad "sync_candidates Wznowienia clear"
+# sync_stage_tick: Etap is what a live run does now; written on change only, given back when the run is over
+printf '%s\n' '{"item":"IT5","task":"o/r#5","etap":"implement"}' '{"item":"IT6","task":"o/r#6","etap":""}' '{"item":"IT7","task":"o/r#7","etap":"▶ kod"}' '{"item":"IT8","task":"o/r#8","etap":"fix"}' > "$SYNC_DIR/items.jsonl"
+printf '%s\n' '{"name":"issue-5","key":"o/r#5","pipe":"issue-agent","created":"2026-12-01T00:00:00Z","done":null,"pending":false,"cancelling":false}' \
+  '{"name":"pr-6","key":"o/r#6","pipe":"pr-review-agent","created":"2026-12-01T00:00:00Z","done":null,"pending":false,"cancelling":false}' \
+  '{"name":"issue-8","key":"o/r#8","pipe":"issue-agent","created":"2026-12-01T00:00:00Z","done":null,"pending":true,"cancelling":false}' > "$STATE_DIR/runs.jsonl"
+echo '{"key":"o/r#7","outcome":"{\"stage\":\"implement\"}"}' > "$STATE_DIR/mleases.jsonl"
+saved_kapi="$(declare -f kapi || true)"
+kapi() { local step=agent t=implement; [[ "$2" != *pr-6 ]] || { step=agent; t=review; }
+  jq -n --arg s "$step" --arg t "$t" '{items: [{metadata: {labels: {"tekton.dev/pipelineTask": $t}}, status: {steps: [{name: "prepare", terminated: {exitCode: 0}}, {name: $s, running: {}}]}}]}' > "$3"; echo 200; }
+echo enforce > "$MODE_DIR/sync"; : > "$w/sgql.log"; : > "$BUDGET_FILE"
+RUNS_OK=1 sync_stage_tick >/dev/null 2>&1
+mq="$(grep '^{"query":"mutation' "$w/sgql.log" || true)"
+[ "$(grep -c . <<<"$mq")" = 1 ] && [ "$(jq -r .etap "$SYNC_DIR/items.jsonl" | tr '\n' '|')" = "▶ kod|▶ review|implement|fix|" ] \
+  && ok "sync stage: Etap of a live run, the outcome's stage after it, one request" || bad "sync stage: $mq $(jq -r .etap "$SYNC_DIR/items.jsonl" | tr '\n' '|')"
+: > "$w/sgql.log"; RUNS_OK=1 sync_stage_tick >/dev/null 2>&1
+! grep -q mutation "$w/sgql.log" && ok "sync stage: an unchanged Etap is not written again" || bad "sync stage no-op: $(cat "$w/sgql.log")"
+: > "$STATE_DIR/runs.jsonl"; : > "$w/sgql.log"; RUNS_OK=0 sync_stage_tick >/dev/null 2>&1
+! grep -q mutation "$w/sgql.log" && ok "sync stage: an incomplete run listing writes nothing" || bad "sync stage RUNS_OK: $(cat "$w/sgql.log")"
+unset -f kapi; [ -z "$saved_kapi" ] || eval "$saved_kapi"
 # card -> label: a move by a person with write is the label move of input.sh
 calls=""; input_apply() { calls="$1"; }
 sync_input '{"delivery":"d","event":"projects_v2_item","action":"edited","actor":"kamil","actor_type":"User","project":"PVT_test","content":"I104","field":"Status","to":"W kolejce"}'

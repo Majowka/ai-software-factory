@@ -205,6 +205,10 @@ mirror_want() {
       elif $o.rejected then (if $f.pr != null and $f.pr.state == "open" then out("ai:review"; "") else empty end)
       elif ($o.status // "") == "failed" then out("ai:needs-human"; "błąd\(if ($o.failure_class // "") != "" then ": \($o.failure_class)" else "" end)")
       elif ($o.status // "") == "cancelled" then out("ai:needs-human"; "run anulowany")
+      # Auto-merge is on, but the review of the head still asks for changes (and no run works on it): GitHub does not merge a pull request with a requested-changes
+      # review or an open review thread, so ai:merge would promise a merge nobody does (infrastructure 27.12: 8 pull requests stood for days under ai:merge). A person has to answer the remarks.
+      elif $f.pr != null and $f.pr.state == "open" and $f.pr.auto_merge and ($f.review // "") == "changes" then out("ai:needs-human"; "recenzja: wymagane zmiany, auto-merge czeka")
+      elif $f.pr != null and $f.pr.state == "open" and $f.pr.auto_merge and ($f.review // "") == "stale-changes" then out("ai:needs-human"; "recenzja: zmiany na starszym commicie, auto-merge czeka")
       elif $f.pr != null and $f.pr.auto_merge then out("ai:merge"; "")
       # The factory verification of the pull request is red (the CAUTION block that verify-build puts on top of the description, pr-body.sh;
       # every later verify run renews or removes it): the label stays until a green verification or a decision of a person, whatever
@@ -219,7 +223,7 @@ mirror_want() {
       # nothing is wrong, a person only has to merge. State ai:merge (Powód "czeka na merge człowieka"), not ai:needs-human, so the
       # needs-human list holds only what is stuck
       elif ($o.needs_human // "") == "auto-merge nie jest włączony dla repo" and $f.pr != null and $f.pr.state == "open"
-        and ($f.review // "") != "changes" and ($f.review // "") != "unknown" and ($f.gate // "") == "" and ($f.conflict // "") != "human"
+        and ($f.review // "") != "changes" and ($f.review // "") != "stale-changes" and ($f.review // "") != "unknown" and ($f.gate // "") == "" and ($f.conflict // "") != "human"
         then out("ai:merge"; "czeka na merge człowieka")
       elif ($o.needs_human // "") != "" then out("ai:needs-human"; $o.needs_human)
       elif ($f.gate // "") != "" and $f.pr != null and $f.pr.state == "open" then out("ai:needs-human"; $f.gate)
@@ -276,7 +280,7 @@ mirror_gate() {
 }
 
 # mirror_review REPO NUMBER HEAD_SHA: the review verdict on the head commit of the pull request, from the latest approving /
-# change-requesting review of each reviewer: "changes", "approved" or empty (no verdict on this head: it waits for a
+# change-requesting review of each reviewer: "changes", "stale-changes" (a change request on an older commit still stands), "approved" or empty (no verdict on this head: it waits for a
 # review), "unknown" when GitHub could not be read. A verdict on an older commit does not count. Conditional request.
 mirror_review() {
   local repo="$1" n="$2" sha="$3" base code etag
@@ -292,8 +296,13 @@ mirror_review() {
     404) return 0 ;;
     *) echo unknown; return 0 ;;
   esac
-  jq -r --arg sha "$sha" '[group_by(.user)[] | last | select(.sha == $sha) | .state]
-    | if index("CHANGES_REQUESTED") then "changes" elif index("APPROVED") then "approved" else "" end' "$base.json" 2>/dev/null || echo unknown
+  # "stale-changes": no change request on this head, but the latest verdict of a reviewer on an older commit is still CHANGES_REQUESTED (a later review was dropped,
+  # e.g. by the daily review cap): GitHub keeps blocking the merge until it is dismissed or renewed, also when another reviewer approves the head. Everywhere but the auto-merge rule it counts as no verdict ("").
+  jq -r --arg sha "$sha" '[group_by(.user)[] | last] as $l
+    | [$l[] | select(.sha == $sha) | .state] as $h
+    | if ($h | index("CHANGES_REQUESTED")) then "changes"
+      elif ($l | map(.state) | index("CHANGES_REQUESTED")) then "stale-changes"
+      elif ($h | index("APPROVED")) then "approved" else "" end' "$base.json" 2>/dev/null || echo unknown
 }
 
 # mirror_sweep_terminal REPO NUMBER HEAD_SHA: the ci-sweep gave up on this head and asked a person: a bot comment `<!-- factory:ci-rerun-failed SHA -->` or
