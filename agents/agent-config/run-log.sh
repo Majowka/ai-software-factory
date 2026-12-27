@@ -54,6 +54,8 @@ run_log_entry() {
     | ($sum.needs_human // "") as $nh
     | (if $c_timeout != "" then "timeout"
        elif $cancelled then ""
+       # The authorize task refused the author (result unauthorized): a correct refusal, not a failure class (mm#9387, 2026-12-22)
+       elif ([$items[] | select(ptask == "authorize") | .status.conditions[0].status] == ["False"]) and ($evicted or $oomk or $podstart | not) then ""
        elif $evicted then "eviction"
        elif ($sum.oom // false) or $oomk then "oom"
        # The pod never started its container (config of the node, image pull): infrastructure, not the agent (was "other", 2026-12-20)
