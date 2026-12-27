@@ -306,6 +306,25 @@ class S3(unittest.TestCase):
         self.assertEqual(sig(mine), sig(r.headers["Authorization"]))
 
 
+class LoadEntries(unittest.TestCase):
+    class Log:
+        def list_keys(self, prefix):
+            return [f"{prefix}{i}" for i in range(5)]
+
+        def get_json(self, key):
+            if key.endswith("3"):
+                raise ValueError("bad")
+            return {"k": key}
+
+    def test_parallel_load_keeps_order_cap_and_skips_bad_objects(self):
+        capped = []
+        out = L.load_entries(self.Log(), 3, dt.date(2026, 12, 27), max_objects=11, capped=capped)
+        self.assertEqual(capped, [True])
+        self.assertEqual(len(out), 9)  # 11 keys, 2 unreadable
+        self.assertEqual(out[0]["k"], "runs/2026/12/27/0")
+        self.assertEqual(out[-1]["k"], "runs/2026/12/25/0")
+
+
 class TimeSection(unittest.TestCase):
     def runs(self, n=10):
         return [e(number=i, duration_s=600, tasks={"verify": {"r": "Succeeded", "s": 300}, "bad name!": {"s": 5}},

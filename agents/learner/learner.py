@@ -9,6 +9,7 @@ through a registry (ConfigMap run-learner-registry) that is written BEFORE an is
 Environment: RUN_LOG_URL, RUN_LOG_ACCESS_KEY_ID, RUN_LOG_SECRET_ACCESS_KEY, RUN_LOG_REGION (auto), WINDOW_DAYS (28),
 MIN_TASKS (3), MIN_N (10), MODE (weekly|daily|candidates), KNOWN_GATES (candidates: known gate names, comma separated), LLM_ANALYSIS (1: daily analysis by Claude, default 0), LLM_MODEL (claude-sonnet-5-5), LLM_TIMEOUT (240 s), CLAUDE_CODE_OAUTH_TOKEN (for it), REPORT_REPO (owner/name), DRY_RUN (true: print the report only), GH_TOKEN_CMD (prints a token).
 """
+import concurrent.futures
 import time
 import datetime as dt
 import hashlib
@@ -119,24 +120,32 @@ def s3_get(*args, attempts=4, pause=5.0, sleep=time.sleep, **kw):
         print(f"s3_get: attempt {n + 1}/{attempts} failed ({type(err).__name__}: {err}), retrying", file=sys.stderr)
         sleep(pause * (n + 1))
 
-def load_entries(log, days, today, max_objects=5000, capped=None):
-    entries = []
+def load_entries(log, days, today, max_objects=5000, capped=None, workers=16):
+    """Entries of the last `days` days, newest day first, at most max_objects. The objects are fetched in parallel (one GET each, 20000 in
+    daily mode: sequentially the daily job took 13-14 min and hit its 15 min deadline on 2026-12-27); order and the cap are as before."""
+    keys = []
     for i in range(days):
         d = today - dt.timedelta(days=i)
         for key in log.list_keys(f"runs/{d:%Y}/{d:%m}/{d:%d}/"):
-            if len(entries) >= max_objects:
+            if len(keys) >= max_objects:
                 print(f"run log: the cap of {max_objects} entries is reached, older days are incomplete", file=sys.stderr)
                 if capped is not None:
                     capped.append(True)
-                return entries
-            try:
-                e = log.get_json(key)
-            except (urllib.error.URLError, ValueError) as ex:
-                print(f"skipped {key}: {ex}", file=sys.stderr)
-                continue
-            if isinstance(e, dict):
-                entries.append(e)
-    return entries
+                break
+            keys.append(key)
+        else:
+            continue
+        break
+
+    def fetch(key):
+        try:
+            return log.get_json(key)
+        except (urllib.error.URLError, OSError, ValueError) as ex:
+            print(f"skipped {key}: {ex}", file=sys.stderr)
+            return None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        return [e for e in pool.map(fetch, keys) if isinstance(e, dict)]
 
 
 # ---- analysis (deterministic) ------------------------------------------------------------------------------------------
