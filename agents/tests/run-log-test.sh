@@ -375,6 +375,23 @@ PATH="$w/zbin:$PATH" RETRY_N="$w/n" LOKI_URL=https://logs.example/p LOKI_USER=1 
 grep -q 'accepts no logs' "$w/err" || fail "loki limit 0: not said"
 PATH="$w/zbin:$PATH" RETRY_N="$w/n" LOKI_URL=https://logs.example/p LOKI_USER=1 LOKI_TOKEN=t run_log_loki "$w/entry.json" 2>/dev/null && fail "loki limit 0: the next entry was tried"
 [ "$(cat "$w/n")" = 1 ] || fail "loki limit 0: the next entry reached curl"
+# batch push to the own Loki: all entries in one request, per stream ascending in time, delivered only when every request got a 2xx
+for i in 1 2 3; do jq -n --arg i "$i" --arg p "$([ "$i" = 2 ] && echo pr-comment-agent || echo issue-agent)" \
+  --arg f "2026-12-27T20:0$((4 - i)):00Z" '{uid: ("b-" + $i), finished: $f, pipeline: $p, result: "succeeded", repo: "o/r", author: "a"}' > "$w/b$i.json"; done
+rm -f "$w/n"; printf '%s\n' 204 204 > "$w/codes"; PATH="$w/rbin:$PATH" RETRY_N="$w/n" RETRY_CODES="$w/codes" LOKI_OWN_URL=https://loki.example LOKI_OWN_USER=u LOKI_OWN_PASSWORD=p \
+  run_log_loki_own_batch "$w/b1.json" "$w/b2.json" "$w/b3.json" 2>"$w/err" || fail "loki batch: not delivered"
+[ "$(cat "$w/n")" = 1 ] || fail "loki batch: $(cat "$w/n") requests for 3 entries"
+[ "$(jq '.streams | length' /tmp/loki-batch-body.json)" = 2 ] || fail "loki batch: streams $(jq '.streams | length' /tmp/loki-batch-body.json)"
+[ "$(jq -r '.streams[] | select(.stream.pipeline == "issue-agent") | [.values[][1] | fromjson | .uid] | join(",")' /tmp/loki-batch-body.json)" = b-3,b-1 ] || fail "loki batch: not ascending in time per stream"
+jq -e '[.streams[].values[][1] | fromjson | has("author")] | any | not' /tmp/loki-batch-body.json >/dev/null || fail "loki batch: author in a line"
+rm -f "$w/n"; printf '%s\n' 204 204 > "$w/codes"; PATH="$w/rbin:$PATH" RETRY_N="$w/n" RETRY_CODES="$w/codes" LOKI_OWN_CHUNK=2 LOKI_OWN_URL=https://loki.example LOKI_OWN_USER=u LOKI_OWN_PASSWORD=p \
+  run_log_loki_own_batch "$w/b1.json" "$w/b2.json" "$w/b3.json" 2>/dev/null || fail "loki batch: chunks not delivered"
+[ "$(cat "$w/n")" = 2 ] || fail "loki batch: chunk of 2 gave $(cat "$w/n") requests for 3 entries"
+rm -f "$w/n"; printf '%s\n' 400 > "$w/codes"; PATH="$w/rbin:$PATH" RETRY_N="$w/n" RETRY_CODES="$w/codes" LOKI_OWN_URL=https://loki.example LOKI_OWN_USER=u LOKI_OWN_PASSWORD=p \
+  run_log_loki_own_batch "$w/b1.json" 2>"$w/err" && fail "loki batch: a 400 reported as delivered"
+grep -q 'GAVE UP on a batch' "$w/err" || fail "loki batch: giving up not loud"
+rm -f "$w/n"; PATH="$w/rbin:$PATH" RETRY_N="$w/n" run_log_loki_own_batch "$w/b1.json" || fail "loki batch: off without LOKI_OWN_URL must return 0"
+[ ! -e "$w/n" ] || fail "loki batch: pushed without LOKI_OWN_URL"
 _loki_spent_by[cloud]=0; _loki_said_by[cloud]=
 unset -f sleep
 echo "run-log loki retry OK"
