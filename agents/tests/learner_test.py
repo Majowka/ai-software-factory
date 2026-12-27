@@ -318,11 +318,16 @@ class LoadEntries(unittest.TestCase):
 
     def test_parallel_load_keeps_order_cap_and_skips_bad_objects(self):
         capped = []
-        out = L.load_entries(self.Log(), 3, dt.date(2026, 12, 27), max_objects=11, capped=capped)
+        out = L.load_entries(self.Log(), 3, dt.date(2026, 12, 27), max_objects=11, capped=capped, batch=4)
         self.assertEqual(capped, [True])
-        self.assertEqual(len(out), 9)  # 11 keys, 2 unreadable
-        self.assertEqual(out[0]["k"], "runs/2026/12/27/0")
-        self.assertEqual(out[-1]["k"], "runs/2026/12/25/0")
+        # 11 readable entries (the cap counts entries, not keys); runs/.../3 are unreadable
+        expected = ([f"runs/2026/12/{d}/{i}" for d in (27, 26) for i in (0, 1, 2, 4)] + ["runs/2026/12/25/0", "runs/2026/12/25/1", "runs/2026/12/25/2"])
+        self.assertEqual([e["k"] for e in out], expected)
+
+    def test_no_cap_flag_when_everything_fits(self):
+        capped = []
+        out = L.load_entries(self.Log(), 1, dt.date(2026, 12, 27), max_objects=4, capped=capped)
+        self.assertEqual((len(out), capped), (4, []))
 
 
 class TimeSection(unittest.TestCase):
