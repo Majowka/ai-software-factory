@@ -1235,6 +1235,12 @@ agy_earlier() {
 # AGY_NO_POOL_BLOCK_SECONDS (21600 = 6 h) and one run tests agy again after that. Without the block the router and the dispatcher kept choosing
 # agy (its Leases had expired or the Claude pool is only read, never closed) and every review started on it ended rc75 within seconds
 # (2026-12-26 09:01-09:46Z, 4 reviews).
+# A pool that is not in the usage reading: Lease llm-block-agy-<pool> until now + AGY_POOL_UNREADABLE_SECONDS (6 h); prints that time
+agy_pool_unreadable() { # pool now_ts
+  local gu=$(( $2 + $(pick AGY_POOL_UNREADABLE_SECONDS 21600) ))
+  llm_block_set "agy-${1}" "$gu" "agy ${1} pool not in the usage reading"
+  echo "$gu"
+}
 agy_no_pool_block() {
   local now until="${1:-0}"
   now="$(date +%s)"
@@ -1302,8 +1308,7 @@ run_agy() { # $1: note for the header
             # A pool that is not in the usage reading is neither used nor known open: its own state "unreadable, try again at T" (Lease llm-block-agy-<pool>) makes
             # the dispatcher and the resume see agy closed with this agent (2026-12-27: the Claude pool was skipped here with no Lease, so agy counted as open
             # for the dispatcher, whose runs ended rc75; at T the half-open state lets ONE run test the pool, not the whole queue)
-            gu=$(( now_ts + $(pick AGY_POOL_UNREADABLE_SECONDS 21600) ))
-            llm_block_set "agy-${p}" "$gu" "agy ${p} pool not in the usage reading"
+            gu="$(agy_pool_unreadable "$p" "$now_ts")"
             echo "=== ${task}: Antigravity ${p} pool is not in the usage reading: not used until $(date -u -d "@${gu}" '+%F %H:%M UTC') ===" | tee -a "$log"
             { [ "$min_until" -eq 0 ] || [ "$gu" -lt "$min_until" ]; } && min_until="$gu"
           fi

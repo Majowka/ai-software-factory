@@ -200,8 +200,15 @@ grep -q "agy unconfirmed" "$D/out.log" && ok "half-open: only the Claude pool Le
 expired_lease agy-claude 5000; dispatch
 ! grep -q "unconfirmed" "$D/out.log" && ok "half-open: the Claude pool ran out long ago (open): agy is not held" || bad "pool open: $(grep -E 'LLM|unconfirmed' "$D/out.log")"
 # the agent writes the state of a pool that is not in the usage reading (run_agy)
-grep -q 'pool not in the usage reading' "$repo_root/agents/agent-config/agent-run.sh" && grep -q 'AGY_POOL_UNREADABLE_SECONDS' "$repo_root/agents/agent-config/agent-run.sh" \
-  && ok "run_agy writes llm-block-agy-<pool> for a pool that is not in the usage reading" || bad "run_agy: pool not in the reading is not written"
+(
+  eval "$(sed -n '/^agy_pool_unreadable() {/,/^}/p' "$repo_root/agents/agent-config/agent-run.sh")"
+  pick() { eval "echo \"\${$1:-$2}\""; }
+  llm_block_set() { printf '%s %s %s\n' "$1" "$2" "$3" > "$D/pool-set.log"; }
+  t0=1000000; got="$(agy_pool_unreadable claude "$t0")"; read -r eng until reason < "$D/pool-set.log"
+  [ "$eng" = agy-claude ] && [ "$until" = $(( t0 + 21600 )) ] && [ "$got" = "$until" ] && [ "$reason" = "agy claude pool not in the usage reading" ] \
+    && AGY_POOL_UNREADABLE_SECONDS=300 agy_pool_unreadable claude "$t0" > /dev/null && read -r _ until _ < "$D/pool-set.log" && [ "$until" = $(( t0 + 300 )) ]
+) && ok "agy_pool_unreadable writes llm-block-agy-<pool> for 6 h (AGY_POOL_UNREADABLE_SECONDS sets it)" || bad "agy_pool_unreadable: $(cat "$D/pool-set.log" 2>&1)"
+grep -q 'agy_pool_unreadable "$p" "$now_ts"' "$repo_root/agents/agent-config/agent-run.sh" && ok "run_agy calls it for a non-gemini pool missing from the reading" || bad "run_agy does not call agy_pool_unreadable"
 ho_mode observe
 set_blocks opencode claude; dispatch; base_n="$(n_started)"
 expired_lease agy 120; dispatch
