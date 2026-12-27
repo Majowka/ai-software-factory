@@ -159,8 +159,16 @@ set_blocks opencode claude claude-api; expired_lease agy 120; dispatch
 # the free route (fix runs of the free repositories, its own slots) is another working engine: it is not held
 [ "$(grep " started " "$D/out.log" | grep -vc 'via OpenCode Free egress')" = 1 ] && grep -q "agy unconfirmed .*: one probe run" "$D/out.log" && ! grep -q "fall back to claude-api" "$D/out.log" \
   && ok "half-open: agy block ran out 2 min ago, claude-api blocked: one probe run of any kind" || bad "half-open, no claude-api: $(grep -E 'LLM|started' "$D/out.log")"
-expired_lease agy 1200; dispatch
-[ "$(n_started)" -gt 1 ] && ! grep -q "unconfirmed" "$D/out.log" && ok "half-open: the window (600 s) is over: agy takes its normal slots (the queue is never held longer)" || bad "half-open window over: $(grep -E 'LLM|started' "$D/out.log")"
+expired_lease agy 2400; dispatch
+[ "$(n_started)" -gt 1 ] && ! grep -q "unconfirmed" "$D/out.log" && ok "half-open: the window (1800 s) is over: agy takes its normal slots (the queue is never held longer)" || bad "half-open window over: $(grep -E 'LLM|started' "$D/out.log")"
+# still unconfirmed after 12 minutes (no run since the block ran out); confirmed once a run that started after it ran out is still active after 120 s
+set_blocks opencode claude claude-api; expired_lease agy 720; dispatch
+grep -q "agy unconfirmed 7[0-9][0-9]s" "$D/out.log" && ok "half-open: 12 min after the block ran out and no run confirmed agy: still one probe" || bad "half-open 12 min: $(grep -E 'LLM|started' "$D/out.log")"
+cp "$D/runs.json" "$D/runs.keep.json"
+jq -s '{items: (.[0].items + [{metadata: {name: "issue-agent-run-confirmer", creationTimestamp: (now - 400 | todate)}, spec: {pipelineRef: {name: "issue-agent"}, params: [{name: "repo-full-name", value: "Majowka/other"}, {name: "issue", value: "9"}]}, status: {startTime: (now - 300 | todate)}}]), metadata: {}}' "$D/runs.keep.json" > "$D/runs.json"
+dispatch
+! grep -q "unconfirmed" "$D/out.log" && ok "half-open: a run started after the block ran out is still active after 120 s: agy is confirmed, no hold" || bad "half-open confirmed: $(grep -E 'LLM|unconfirmed' "$D/out.log")"
+cp "$D/runs.keep.json" "$D/runs.json"
 set_blocks opencode; expired_lease agy 120; dispatch; n_other="$(n_started)"
 set_blocks opencode; dispatch
 [ "$n_other" = "$(n_started)" ] && ! grep -q "unconfirmed" "$D/out.log" && ok "half-open: another engine works (Claude takes the runs): an unconfirmed agy holds nothing" || bad "half-open with a working engine: $n_other vs $(n_started)"
