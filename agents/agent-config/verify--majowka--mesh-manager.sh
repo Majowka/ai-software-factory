@@ -769,12 +769,17 @@ gate_backend() {
   # manifest, so it runs in full. The manifest only moves forward when the shard runs in full, so the changes of several fix
   # rounds add up against the tree it passed on. VERIFY_DELTA=0 runs every shard in full again.
   local reused=() reuse_tests="" sm
+  rm -f "${GATE_LOGS}/backend.reuse-reason"
   shard_reuse() {   # stdout: test files of shard $1 to run (empty = nothing to run); exit 1 = run the whole shard
-    local mp="${GATE_LOGS}/backend.shard-$1.passed-manifest" me="${GATE_LOGS}/backend.shard-$1.passed-env" d sel t p out=""
-    [ "${VERIFY_DELTA:-1}" != 0 ] && [ "${#deselect[@]}" -eq 0 ] && [ -s "$mp" ] && [ "$(cat "$me" 2>/dev/null)" = "$cur_env" ] || return 1
+    local mp="${GATE_LOGS}/backend.shard-$1.passed-manifest" me="${GATE_LOGS}/backend.shard-$1.passed-env" d sel t p out="" rf="${GATE_LOGS}/backend.reuse-reason"
+    # why a shard runs in full goes to $rf and from there into the step log (the caller prints it): without it the share of reused shards is not measurable
+    if [ "${VERIFY_DELTA:-1}" = 0 ]; then echo "VERIFY_DELTA=0" > "$rf"; return 1; fi
+    if [ "${#deselect[@]}" -ne 0 ]; then echo "a test is deselected (several Alembic heads)" > "$rf"; return 1; fi
+    if [ ! -s "$mp" ]; then echo "it has no earlier pass on this tree (first attempt, or it failed last time)" > "$rf"; return 1; fi
+    if [ "$(cat "$me" 2>/dev/null)" != "$cur_env" ]; then echo "the verify script or the base branch changed since its pass" > "$rf"; return 1; fi
     d="$(backend_delta_files "$mp" "$mf_now")"
     [ -n "$d" ] || return 0
-    sel="$(backend_delta_select <<<"$d")" || return 1
+    sel="$(backend_delta_select <<<"$d")" || { echo "the selector refused $(grep -c . <<<"$d") changed file(s): $(head -n 6 <<<"$d" | tr '\n' ' ')" > "$rf"; return 1; }
     while IFS= read -r t; do
       # a selected test that no shard covers would run nowhere (every shard skipped = an empty pass): the whole shard instead
       local hit=0 sh2
@@ -782,7 +787,7 @@ gate_backend() {
         for p in $(shard_paths "$sh2"); do case "$t" in "$p"*) hit=1; [ "$sh2" = "$1" ] && out+="$t "; break ;; esac; done
         [ "$hit" -eq 1 ] && break
       done
-      [ "$hit" -eq 1 ] || return 1
+      [ "$hit" -eq 1 ] || { echo "a selected test belongs to no shard: ${t}" > "$rf"; return 1; }
     done <<<"$sel"
     printf '%s' "$out"
   }
@@ -791,9 +796,11 @@ gate_backend() {
     sm="${GATE_LOGS:-/tmp}/backend.shard-${s}.passed-manifest"
     if reuse_tests="$(shard_reuse "$s")"; then
       if [ -z "$reuse_tests" ]; then
-        echo "--- ${s}: nothing it covers changed since it passed in an earlier attempt, not run ---"; reused+=("${s}: unchanged"); continue
+        echo "--- ${s}: nothing it covers changed since it passed in an earlier attempt, not run ---"; reused+=("${s}: unchanged")
+        { echo "=== backend shard ${s}: not run, nothing it covers changed since it passed ===" >&3; } 2>/dev/null || true; continue
       fi
       echo "--- ${s}: delta, only the tests the changes since its passing run touch ---"
+      { echo "=== backend shard ${s}: delta, $(wc -w <<<"$reuse_tests") test file(s) ===" >&3; } 2>/dev/null || true
       reused+=("${s}: $(wc -w <<<"$reuse_tests") test file(s)")
       # shellcheck disable=SC2086 # paths without spaces
       if ! shard "$s" $reuse_tests; then
@@ -802,6 +809,7 @@ gate_backend() {
       fi
       continue
     fi
+    { echo "=== backend shard ${s}: full run, $(cat "${GATE_LOGS}/backend.reuse-reason" 2>/dev/null || echo 'no reason recorded') ===" >&3; } 2>/dev/null || true
     # shellcheck disable=SC2046 # paths without spaces
     if ! shard "$s" $(shard_paths "$s"); then
       rc=1; echo "$s" >> "${sf}.new"; rm -f "$sm" "${sm%manifest}env"

@@ -49,6 +49,7 @@ awk '/^  shard_paths\(\) \{/ { on = 1 } on { print } on && /still fails|failed a
 check "shard block extracted" "grep -q 'shard_paths()' $w/shards.sh && grep -q 'failed again' $w/shards.sh"
 cat > "$w/shard-driver.sh" <<DRIVER
 set -uo pipefail
+exec 3>>"$w/fd3"
 GATE_LOGS="$w/sh"; mkdir -p "\$GATE_LOGS"
 shard() { echo "\$1" >> "$w/shard-order"; ! grep -qw -- "\$1" <<<"\${RED_SHARDS:-}"; }
 ROOT="$w"; base_ref=HEAD; git() { echo basehash; }
@@ -115,4 +116,11 @@ check "per-shard: a changed script or base branch runs that shard in full" "[ \"
 reset; RED_SHARDS=unit-services bash "$w/shard-driver.sh" >/dev/null
 printf 'tests/integration/test_z.py\n' > "$w/delta-select"; rm -f "$w/shard-order"; out="$(bash "$w/shard-driver.sh")"
 check "per-shard: selected tests that no shard covers do not make an empty pass (shards run in full)" "[ \"\$(order)\" = 'unit-services unit-core unit-api unit-bridge ' ] && [ \"\$out\" = rc=0 ]"
+# The step log says why a shard ran in full and which shards were reused (the share of reuse is measurable from it)
+reset; rm -f "$w/fd3"; RED_SHARDS=unit-services bash "$w/shard-driver.sh" >/dev/null
+check "log: first attempt names why each shard runs in full" "grep -q 'backend shard unit-core: full run, it has no earlier pass' $w/fd3"
+printf 'tests/unit/services/test_x.py\n' > "$w/delta-select"; rm -f "$w/fd3"; bash "$w/shard-driver.sh" >/dev/null
+check "log: a reused shard is named in the step log" "grep -q 'backend shard unit-core: not run, nothing it covers changed' $w/fd3"
+reset; RED_SHARDS=unit-services bash "$w/shard-driver.sh" >/dev/null; rm -f "$w/fd3"; bash "$w/shard-driver.sh" >/dev/null
+check "log: a selector refusal names the changed files" "grep -q 'unit-core: full run, the selector refused 1 changed file(s): backend/tests/unit/api/test_y.py' $w/fd3"
 [ "$fails" -eq 0 ] && echo "all ok" || { echo "$fails failed"; exit 1; }
