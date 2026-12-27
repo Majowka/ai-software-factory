@@ -171,7 +171,10 @@ dispatch
 grep -q "agy unconfirmed" "$D/out.log" && ok "half-open: a long active run that was NOT the probe of agy (another engine) does not confirm agy" || bad "half-open foreign run confirmed agy: $(grep -E 'LLM|unconfirmed' "$D/out.log")"
 jq '.items |= map(if .metadata.name == "issue-agent-run-confirmer" then .metadata.annotations = {"ai-factory/half-open-probe": "agy"} else . end)' "$D/runs.json" > "$D/x.json" && mv "$D/x.json" "$D/runs.json"
 dispatch
-! grep -q "unconfirmed" "$D/out.log" && ok "half-open: the probe run of agy is still active after 120 s: agy is confirmed, no hold" || bad "half-open confirmed: $(grep -E 'LLM|unconfirmed' "$D/out.log")"
+! grep -q "unconfirmed" "$D/out.log" && ok "half-open: the probe run of agy is still active after 120 s: agy is confirmed, no hold"
+jq '.items |= map(if .metadata.name == "issue-agent-run-confirmer" then .status.completionTime = (now - 60 | todate) else . end)' "$D/runs.json" > "$D/x.json" && mv "$D/x.json" "$D/runs.json"
+dispatch
+! grep -q "unconfirmed" "$D/out.log" && ok "half-open: the probe of agy ran >120 s and has completed: confirmation stays (no new block)" || bad "half-open confirmed: $(grep -E 'LLM|unconfirmed' "$D/out.log")"
 cp "$D/runs.keep.json" "$D/runs.json"
 set_blocks opencode; expired_lease agy 120; dispatch; n_other="$(n_started)"
 set_blocks opencode; dispatch
