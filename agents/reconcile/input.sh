@@ -185,6 +185,49 @@ input_apply() {
   esac
 }
 
+# input_review REC TASK: a card moved to the people's column "Zrob review" of the board (sync.sh): a person with write
+# orders a review of it. A pull request gets the run `@ai review` would start (TriggerTemplate pr-review, reads only); an
+# issue gets an assessment of its description (TriggerTemplate triage, as ai:triage). 2 on a GitHub error (again next tick).
+input_review() {
+  local rec="$1" task="$2" im repo n actor code name base d
+  im="$(mode input)"; [ "$im" = off ] && return 0
+  repo="${task%#*}"; n="${task##*#}"; actor="$(jq -r '.actor // ""' <<<"$rec")"
+  if [ -n "$FACTORY_REPOS" ] && [[ " $FACTORY_REPOS " != *" ${repo} "* ]]; then
+    echo "$(date -u +%FT%TZ) input: ${task} is outside FACTORY_REPOS, review card ignored"; return 0
+  fi
+  printf '%s\n' "$task" >> "$STATE/input.touched"
+  input_can_write "$actor" "$repo"; code=$?
+  [ "$code" = 2 ] && return 2
+  if [ "$im" = observe ]; then echo "$(date -u +%FT%TZ) observe: input: review card ${task} by ${actor}: would act"; return 0; fi
+  if [ "$code" != 0 ]; then
+    input_revert "$repo" "$n" "" "@${actor} \`Zrob review\` nie uruchamia fabryki: potrzebne jest prawo zapisu do ${repo}." card
+    return 0
+  fi
+  if [ -n "$(input_task_runs "$task")" ]; then
+    input_revert "$repo" "$n" "" "@${actor} \`Zrob review\`: run tego zadania już trwa albo czeka, drugi nie startuje." card
+    return 0
+  fi
+  code="$(gapi_get "repos/${repo}/issues/${n}" "" "$STATE/issue.json" "$STATE/issue.headers")"
+  [ "$code" = 200 ] || { echo "input: could not read ${task} (HTTP ${code})" >&2; return 2; }
+  [ "$(jq -r .state "$STATE/issue.json")" = open ] || { echo "$(date -u +%FT%TZ) input: ${task} is closed, no review"; return 0; }
+  d="$(jq -r '.delivery // ""' <<<"$rec")"; name="b$(tr -cd 'a-f0-9' <<<"$d" | cut -c1-10)"
+  if jq -e '.pull_request != null' "$STATE/issue.json" >/dev/null; then
+    input_template_run pr-review "pr-review-agent-${name}" "$(jq -cn --arg r "$repo" --arg n "$n" --arg a "$actor" --arg c "$name" --arg d "$d" \
+      '{"repo-url": "https://github.com/\($r).git", "repo-full-name": $r, "pr-number": $n, "comment-id": $c, "comment-author": $a,
+        "comment-body": "@ai review", delivery: $d}')" \
+      "$(jq -cn --arg a "$actor" '{"ai-factory/actor": $a, "ai-factory/started-by": "card Zrob review"}')"
+  else
+    code="$(gapi_get "repos/${repo}" "" "$STATE/repo.json" "$STATE/repo.headers")"
+    [ "$code" = 200 ] || { echo "input: could not read ${repo} (HTTP ${code})" >&2; return 2; }
+    base="$(jq -r '.default_branch // "master"' "$STATE/repo.json" 2>/dev/null)"
+    input_template_run triage "triage-agent-${name}" "$(jq -c --arg r "$repo" --arg b "$base" --arg a "$actor" --arg d "$d" --arg c "$name" \
+      '{"event-type": "label", "repo-url": "https://github.com/\($r).git", "repo-full-name": $r, issue: (.number | tostring),
+        "issue-title": .title, "comment-id": $c, "comment-author": $a, "comment-body": "", "base-branch": $b, delivery: $d}' "$STATE/issue.json")" \
+      "$(jq -cn --arg a "$actor" '{"ai-factory/actor": $a, "ai-factory/started-by": "card Zrob review"}')" \
+      && input_human "$task" ai:triage "$(date +%s)" "$actor"
+  fi
+}
+
 # input_tick: the labeled deliveries that wake.sh logged since the last tick (switch input observe or enforce; off: they
 # are skipped, so turning it on later does not replay old ones)
 input_tick() {

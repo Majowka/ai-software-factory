@@ -1030,7 +1030,9 @@ time the run was created), not by a card's position in a column. A task waiting 
 (`ai:queued`, Powód "w kolejce"), W pracy only once the run is released; W kolejce also holds a task between a person's move
 and its run, and while its run waits for an engine's used-up limit (Powód "czeka na limit do X"). A person's card move arrives as a `projects_v2_item` `edited`
 delivery (Worker `FACTORY_PROJECT_IDS`, EventListener trigger `wake`) and is the same move as the label: Backlog,
-Triage and W kolejce by someone with write on the item's repository; anything else is taken back. Draft issues, bots
+Triage and W kolejce by someone with write on the item's repository; anything else is taken back. The column
+**Zrob review** (added to the board by hand) orders a review: a pull request card gets the run `@ai review` starts, an
+issue card gets a triage assessment of its description; the card then moves on with the task's state. Draft issues, bots
 and other projects are ignored.
 While a run works, **Etap** says what it is doing now (`▶ start`, `▶ plan`, `▶ kod`, `▶ testy`, `▶ PR`, `▶ review`,
 `▶ analiza`), updated every tick on the card of the task and of its pull request, only when it changes and under 70 % of

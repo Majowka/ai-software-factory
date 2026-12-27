@@ -1733,6 +1733,9 @@ old="$(date -u -d '3 days ago' +%FT%TZ)"
 t1="$(SYNC_ARCHIVED=0; sync_tidy observe "$(card false "" "")")"; t2="$(SYNC_ARCHIVED=0; sync_tidy observe "$(card true "Recenzja" "$old")")"
 t3="$(SYNC_ARCHIVED=0; sync_tidy observe "$(card true Done "$old")")"; t4="$(SYNC_ARCHIVED=0; sync_tidy observe "$(card true Done "$(date -u +%FT%TZ)")")"
 [[ "$t1" == *"- -> Backlog"* && "$t2" == *"Recenzja -> Done"* && "$t3" == *"Done -> archive"* && -z "$t4" ]]   && ok "sync tidy: Backlog, Done and archive rules" || bad "sync tidy: $t1 | $t2 | $t3 | $t4"
+t5="$(SYNC_ARCHIVED=0; sync_tidy observe "$(card false "W pracy" "$old")")"
+[[ "$t5" == *"W pracy -> Backlog"* ]] && ! sync_tidy observe "$(card false "Zrob review" "$old")" \
+  && ok "sync tidy: a card in work without a state label goes to Backlog, a people's column is left" || bad "sync tidy stale: $t5"
 ! sync_tidy observe "$(card false Triage "$old")" && ok "sync tidy: an open card with a Status is left to its label" || bad "sync tidy open"
 mm="$(sync_mutations s0 IT2 ai:needs-human "pytania")"
 [ "$(grep -c . <<<"$mm")" = 2 ] && grep -q 'value: {singleSelectOptionId: "o8"}' <<<"$mm" && grep -q 'fieldId: "FP", value: {text: "\[człowiek\] pytania"}' <<<"$mm" \
@@ -1812,6 +1815,17 @@ sync_input '{"project":"PVT_test","field":"Etap","to":"x","content":"I104"}'
 sync_input '{"project":"PVT_test","field":"Status","to":"W kolejce","content":""}'
 [ -z "$calls" ] && ok "sync: another project, another field or a draft changes nothing" || bad "sync_input ignored: $calls"
 unset -f input_apply; source "$repo_root/agents/reconcile/input.sh"
+# the column "Zrob review": a pull request gets the pr-review run, an issue the triage run; no write: only a comment
+calls=""; input_can_write() { [ "$1" = kamil ]; }; input_task_runs() { :; }; input_human() { :; }
+input_template_run() { calls+="$1 $2 $(jq -r '."pr-number" // .issue' <<<"$3");"; }
+input_revert() { calls+="comment $1#$2;"; }
+gapi_get() { case "$1" in */issues/5) echo '{"number":5,"state":"open","title":"t","pull_request":{}}' > "$3" ;; */issues/6) echo '{"number":6,"state":"open","title":"t"}' > "$3" ;; *) echo '{"default_branch":"main"}' > "$3" ;; esac; echo 200; }
+echo enforce > "$MODE_DIR/input"
+input_review '{"actor":"kamil","delivery":"ab-12"}' o/r#5; input_review '{"actor":"kamil","delivery":"cd-34"}' o/r#6
+input_review '{"actor":"eve","delivery":"ef"}' o/r#5
+[ "$calls" = "pr-review pr-review-agent-bab12 5;triage triage-agent-bcd34 6;comment o/r#5;" ] \
+  && ok "sync: a card in Zrob review: PR review, issue triage, nothing without write" || bad "input_review: $calls"
+source "$repo_root/agents/reconcile/input.sh"
 rm -f "$MODE_DIR/sync"; SYNC_PROJECT_ID=""
 
 # Review runs (switch review): newest automatic review per PR, limit per day, debounce, low priority
