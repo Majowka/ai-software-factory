@@ -328,6 +328,12 @@ PATH="$w/lbin:$PATH" CURL_ARGS="$w/lo" run_log_loki_own "$w/entry.json"; [ ! -e 
 PATH="$w/lbin:$PATH" CURL_ARGS="$w/lo" LOKI_OWN_URL=https://loki.example/ LOKI_OWN_USER=u LOKI_OWN_PASSWORD=p run_log_loki_own "$w/entry.json" || fail "loki own push"
 grep -qx 'user = "u:p"' "$w/lo.cfg" && ! grep -q 'u:p' "$w/lo" && grep -qx 'https://loki.example/loki/api/v1/push' "$w/lo" || fail "loki own auth/url"
 [ "$(jq -c '.streams[0].stream' "$w/lo.body")" = '{"service_name":"factory-run","pipeline":"issue-agent","result":"succeeded","repo":"o/r"}' ] || fail "loki own labels"
+# a password with a backslash and a double quote reaches curl escaped (curl config syntax), so it is read back unchanged
+rm -f "$w/lo" "$w/lo.cfg"; PATH="$w/lbin:$PATH" CURL_ARGS="$w/lo" LOKI_OWN_URL=https://loki.example LOKI_OWN_USER=u LOKI_OWN_PASSWORD='pa\ss"w' run_log_loki_own "$w/entry.json" || fail "loki own push (special password)"
+[ "$(cat "$w/lo.cfg")" = 'user = "u:pa\\ss\"w"' ] || fail "loki own: password not escaped for curl: $(cat "$w/lo.cfg")"
+# the own budget is its own and short by default (10 s): spent = skipped, the cloud one is untouched
+_loki_spent_by[own]=10; rm -f "$w/lo"; PATH="$w/lbin:$PATH" CURL_ARGS="$w/lo" LOKI_OWN_URL=https://loki.example LOKI_OWN_USER=u LOKI_OWN_PASSWORD=p run_log_loki_own "$w/entry.json" 2>/dev/null && fail "loki own: pushed over its 10 s budget"
+[ ! -e "$w/lo" ] || fail "loki own: curl ran over the own budget"; _loki_spent_by[own]=0
 # the cloud budget is spent (above): the own Loki is still pushed, and an own failure does not touch the cloud counter
 rm -f "$w/lo"; PATH="$w/lbin:$PATH" CURL_ARGS="$w/lo" LOKI_OWN_URL=https://loki.example LOKI_OWN_USER=u LOKI_OWN_PASSWORD=p run_log_loki_own "$w/entry.json" || fail "loki own: blocked by the cloud budget"
 [ -s "$w/lo" ] || fail "loki own: curl did not run after the cloud budget was spent"

@@ -236,40 +236,42 @@ run_log_put_key() {
 # LOKI_USER and LOKI_TOKEN (access policy token, logs:write only). Labels stay few (service_name, pipeline, result, repo);
 # the rest is in the line as JSON, without the author. The same entry pushed twice is dropped by Loki (same time and line).
 # Fail-open: returns 1 and says why on stderr, the caller does not stop on it. Needs jq and curl.
-run_log_loki() { _run_log_loki_to cloud "$1" "${LOKI_URL:-}" "${LOKI_USER:-}" "${LOKI_TOKEN:-}"; }
+run_log_loki() { _run_log_loki_to cloud "${LOKI_BUDGET_S:-30}" "$1" "${LOKI_URL:-}" "${LOKI_USER:-}" "${LOKI_TOKEN:-}"; }
 
 # run_log_loki_own <entry file>: the same entry to the own Loki (loki-sysclay, https://loki.majowka.me), where the factory alert rules read
 # (Grafana Cloud Loki is full since 2026-12-24: the stream factory-run was missing in loki-sysclay, so runs-failing, run-slow, cost-day,
 # the scorer rules saw no data). LOKI_OWN_URL (base URL, /loki/api/v1/push is added; empty = off), LOKI_OWN_USER, LOKI_OWN_PASSWORD (basic auth).
-# Own time budget and own failure: a Loki that is down never blocks the push to the other one, and neither stops the caller.
-run_log_loki_own() { [ -n "${LOKI_OWN_URL:-}" ] || return 0; _run_log_loki_to own "$1" "${LOKI_OWN_URL%/}/loki/api/v1/push" "${LOKI_OWN_USER:-}" "${LOKI_OWN_PASSWORD:-}"; }
+# Own time budget (LOKI_OWN_BUDGET_S, default 10 s: the pruner has a fixed deadline and archives and cleans up after the push) and own failure: a Loki that is down never blocks the push to the other one, and neither stops the caller.
+run_log_loki_own() { [ -n "${LOKI_OWN_URL:-}" ] || return 0; _run_log_loki_to own "${LOKI_OWN_BUDGET_S:-10}" "$1" "${LOKI_OWN_URL%/}/loki/api/v1/push" "${LOKI_OWN_USER:-}" "${LOKI_OWN_PASSWORD:-}"; }
 
 declare -gA _loki_spent_by=() _loki_said_by=()
-# _run_log_loki_to <destination tag> <entry file> <push URL> <user> <token>
+# _run_log_loki_to <destination tag> <budget seconds> <entry file> <push URL> <user> <token>
 _run_log_loki_to() {
-  local dest="$1" file="$2" url="$3" user="$4" token="$5" ns code t0
+  local dest="$1" budget="$2" file="$3" url="$4" user="$5" token="$6" ns code t0 cu cp
   [ -n "$url" ] && [ -n "$user" ] && [ -n "$token" ] || return 0
   # Time budget for all pushes of one job (LOKI_BUDGET_S, default 30 s), so a slow Loki cannot eat the time the job needs to prune
-  if [ "${_loki_spent_by[$dest]:-0}" -ge "${LOKI_BUDGET_S:-30}" ]; then
+  if [ "${_loki_spent_by[$dest]:-0}" -ge "$budget" ]; then
     [ -n "${_loki_said_by[$dest]:-}" ] || echo "loki ($dest): time budget spent, the rest of the entries are not pushed (R2 has them)" >&2
     _loki_said_by[$dest]=1; return 1
   fi
   ns="$(date -u -d "$(jq -r .finished "$file")" +%s 2>/dev/null)" || { echo "loki ($dest): entry without finish time" >&2; return 1; }
   jq -c --arg ns "${ns}000000000" '{streams: [{stream: {service_name: "factory-run", pipeline: (.pipeline // "unknown"),
       result: (.result // "unknown"), repo: (.repo // "unknown")}, values: [[$ns, (del(.author) | tojson)]]}]}' "$file" > /tmp/loki-body.json
+  # curl config format: a backslash or a double quote in the user or the password must be escaped, or curl drops it (a valid password could not log in)
+  cu="${user//\\/\\\\}"; cu="${cu//\"/\\\"}"; cp="${token//\\/\\\\}"; cp="${cp//\"/\\\"}"
   t0=$SECONDS
   # Up to LOKI_TRIES attempts (default 3) with a backoff of 2 s, 4 s...: a one-off HTTP 000 (connect failure) or 429/5xx must not
   # lose the entry. Other 4xx are final. The budget is checked between attempts, so one entry can overrun LOKI_BUDGET_S by up to one sleep plus one attempt (about 14 s at most); the sleeps count into it.
   local try=1 tries="${LOKI_TRIES:-3}"
   while :; do
     # credentials through stdin (-K -), not in the argument list (visible in /proc)
-    code="$(printf 'user = "%s:%s"\n' "$user" "$token" | curl -q -sS -o /tmp/loki-resp.txt -w '%{http_code}' --connect-timeout 5 --max-time 10 \
+    code="$(printf 'user = "%s:%s"\n' "$cu" "$cp" | curl -q -sS -o /tmp/loki-resp.txt -w '%{http_code}' --connect-timeout 5 --max-time 10 \
       -X POST -K - -H 'Content-Type: application/json' --data-binary @/tmp/loki-body.json "$url" || true)"
     case "$code" in 2*) _loki_spent_by[$dest]=$(( ${_loki_spent_by[$dest]:-0} + SECONDS - t0 )); return 0 ;; esac
     echo "loki ($dest): push HTTP ${code:-000} (attempt $try/$tries) $(head -c 200 /tmp/loki-resp.txt 2>/dev/null)" >&2
     case "${code:-000}" in 000|408|429|5*) ;; *) break ;; esac
     [ "$try" -lt "$tries" ] || break
-    [ $(( ${_loki_spent_by[$dest]:-0} + SECONDS - t0 )) -lt "${LOKI_BUDGET_S:-30}" ] || break
+    [ $(( ${_loki_spent_by[$dest]:-0} + SECONDS - t0 )) -lt "$budget" ] || break
     sleep $(( try * 2 )); try=$(( try + 1 ))
   done
   _loki_spent_by[$dest]=$(( ${_loki_spent_by[$dest]:-0} + SECONDS - t0 ))
