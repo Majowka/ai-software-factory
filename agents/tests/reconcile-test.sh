@@ -2286,6 +2286,32 @@ grep -q "pipelineruns/pr-review-agent-101" "$w/k8s-seen.log" && ok "review seen:
 gapi_post() { printf 'post %s %s\n' "$1" "$2" >> "$w/gh.log"; echo 201; }
 : > "$w/gh.log"; REVIEW_SEEN=0 review_seen_tick; [ ! -s "$w/gh.log" ] && ok "review seen: REVIEW_SEEN=0 does nothing" || bad "review seen switch"
 
+# A waiting request and an older active one on a commit the pull request has left: the older one is cancelled (not while it publishes, not on the same commit)
+now="$(date +%s)"; H1="$(printf 'a%.0s' $(seq 40))"; H2="$(printf 'b%.0s' $(seq 40))"
+st_run() { jq -cn --arg n "$1" --arg c "$(date -u -d "@$((now - $2))" +%FT%TZ)" --arg pend "$3" --arg body "$4" '{metadata: {name: $n, creationTimestamp: $c, annotations: {"ai-factory/author-ok": "true"}},
+  spec: ({params: [{name: "repo-full-name", value: "o/r"}, {name: "pr-number", value: "5"}, {name: "comment-id", value: ($n | ltrimstr("pr-review-agent-"))}, {name: "mode", value: "comment"}, {name: "comment-body", value: $body}]} + (if $pend == "1" then {status: "PipelineRunPending"} else {} end)),
+  status: {}}'; }
+{ echo '{"items":['; { st_run pr-review-agent-301 600 0 "@ai review"; st_run pr-review-agent-302 60 1 "@ai review"; } | paste -sd, -; echo ']}'; } > "$w/rs-page.json"
+st_tr() { jq -cn --arg h "$1" --arg pub "$2" '{items: ([{metadata: {labels: {"tekton.dev/pipelineTask": "prepare"}}, status: {results: [{name: "head-sha", value: $h}]}}] + (if $pub == "1" then [{metadata: {labels: {"tekton.dev/pipelineTask": "publish"}}}] else [] end))}'; }
+mode() { echo enforce; }; gh_token() { return 0; }; task_review_note() { echo "note $*" >> "$w/k8s-seen.log"; }
+gapi_get() { jq -cn --arg h "$PRHEAD" '{head: {sha: $h}}' > "$3"; echo 200; }
+kapi() { case "$1" in
+  GET) case "$2" in *pipelineruns*) cp "$w/rs-page.json" "$3"; echo 200 ;; *taskruns*) cp "$w/tr.json" "$3"; echo 200 ;; *) echo '{"items":[]}' > "$3"; echo 200 ;; esac ;;
+  PATCH) echo "patch $2 ${*:4}" >> "$w/k8s-seen.log"; echo '{}' > "$3"; echo 200 ;; *) echo '{}' > "$3"; echo 200 ;; esac; }
+stale_reset() { : > "$w/k8s-seen.log"; rm -f "$STATE"/stale.* "$BACKOFF_FILE"; : > "$BUDGET_FILE"; }
+PRHEAD="$H2"; st_tr "$H1" 0 > "$w/tr.json"; stale_reset; review_stale_tick "$w/rs-page.json" > "$w/st.out" 2>&1
+grep -q "patch .*pipelineruns/pr-review-agent-301 .*CancelledRunFinally" "$w/k8s-seen.log" && grep -q "note o/r#5 pr-review-agent-301 cancelled pr-review-agent-302" "$w/k8s-seen.log" \
+  && ok "review stale: the older active review of a commit that is no longer the head is cancelled and noted" || bad "review stale cancel: $(cat "$w/k8s-seen.log" "$w/st.out")"
+PRHEAD="$H1"; stale_reset; review_stale_tick "$w/rs-page.json" > "$w/st.out" 2>&1
+[ ! -s "$w/k8s-seen.log" ] && ok "review stale: the same commit is not touched" || bad "review stale same commit: $(cat "$w/k8s-seen.log")"
+PRHEAD="$H2"; st_tr "$H1" 1 > "$w/tr.json"; stale_reset; review_stale_tick "$w/rs-page.json" > "$w/st.out" 2>&1
+[ ! -s "$w/k8s-seen.log" ] && ok "review stale: a review that already publishes is never cut off" || bad "review stale publish: $(cat "$w/k8s-seen.log")"
+st_tr "$H1" 0 > "$w/tr.json"; stale_reset; { echo '{"items":['; { st_run pr-review-agent-301 600 0 "@ai review check the migration"; st_run pr-review-agent-302 60 1 "@ai review"; } | paste -sd, -; echo ']}'; } > "$w/rs-page.json"
+review_stale_tick "$w/rs-page.json" > "$w/st.out" 2>&1
+[ ! -s "$w/k8s-seen.log" ] && ok "review stale: a focus that the newer request does not contain is kept" || bad "review stale focus: $(cat "$w/k8s-seen.log")"
+stale_reset; { echo '{"items":['; { st_run pr-review-agent-301 600 0 "@ai review"; st_run pr-review-agent-302 60 1 "@ai review"; } | paste -sd, -; echo ']}'; } > "$w/rs-page.json"
+REVIEW_STALE_CANCEL=off review_stale_tick "$w/rs-page.json"; [ ! -s "$w/k8s-seen.log" ] && ok "review stale: REVIEW_STALE_CANCEL=off does nothing" || bad "review stale switch"
+
 # The queue note through the fast loop with the default threshold (15 s): a manual review waiting 30 s is noted, one waiting 5 s is not
 now="$(date +%s)"; RUNS_OK=1
 { echo '{"items":['; { rs_run pr-review-agent-201 "$(date -u -d "@$((now - 30))" +%FT%TZ)" x 601; rs_run pr-review-agent-202 "$(date -u -d "@$((now - 5))" +%FT%TZ)" x 602; } | paste -sd, -; echo ']}'; } > "$w/rs-page.json"
