@@ -198,7 +198,10 @@ input_review() {
   printf '%s\n' "$task" >> "$STATE/input.touched"
   input_can_write "$actor" "$repo"; code=$?
   [ "$code" = 2 ] && return 2
-  if [ "$im" = observe ]; then echo "$(date -u +%FT%TZ) observe: input: review card ${task} by ${actor}: would act"; return 0; fi
+  if [ "$im" = observe ]; then
+    d="would start a review"; [ "$code" = 0 ] || d="would refuse (no write)"
+    echo "$(date -u +%FT%TZ) observe: input: review card ${task} by ${actor}: ${d}"; return 0
+  fi
   if [ "$code" != 0 ]; then
     input_revert "$repo" "$n" "" "@${actor} \`Zrob review\` nie uruchamia fabryki: potrzebne jest prawo zapisu do ${repo}." card || return 2
     return 0

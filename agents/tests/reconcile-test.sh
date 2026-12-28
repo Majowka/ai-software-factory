@@ -1819,6 +1819,9 @@ calls=""; sync_input '{"project":"PVT_other","field":"Status","to":"W kolejce","
 sync_input '{"project":"PVT_test","field":"Etap","to":"x","content":"I104"}'
 sync_input '{"project":"PVT_test","field":"Status","to":"W kolejce","content":""}'
 [ -z "$calls" ] && ok "sync: another project, another field or a draft changes nothing" || bad "sync_input ignored: $calls"
+calls=""; input_review() { calls="$2"; }
+sync_input '{"delivery":"d","actor":"kamil","actor_type":"User","project":"PVT_test","content":"I104","field":"Status","to":"Zrob review"}'
+[ "$calls" = "o/r#104" ] && ok "sync: a card moved to Zrob review orders a review" || bad "sync_input review: $calls"
 unset -f input_apply; source "$repo_root/agents/reconcile/input.sh"
 # the column "Zrob review": a pull request gets the pr-review run, an issue the triage run; no write: only a comment
 calls=""; input_can_write() { [ "$1" = kamil ]; }; input_task_runs() { :; }; input_human() { :; }
@@ -1833,6 +1836,13 @@ input_review '{"actor":"eve","delivery":"ef"}' o/r#5
 calls=""; input_template_run() { return 1; }
 input_review '{"actor":"kamil","delivery":"ab-12"}' o/r#5; input_review '{"actor":"kamil","delivery":"cd-34"}' o/r#6
 [ "$calls" = "comment o/r#5;comment o/r#6;" ] && ok "sync: a Zrob review run that cannot be created is said, not dropped" || bad "input_review failed run: $calls"
+calls=""; input_task_runs() { echo "r true 1"; }
+input_review '{"actor":"kamil","delivery":"ab-12"}' o/r#5
+[ "$calls" = "comment o/r#5;" ] && ok "sync: Zrob review with a live run: only a comment" || bad "input_review live run: $calls"
+calls=""; input_task_runs() { :; }; echo observe > "$MODE_DIR/input"
+t6="$(input_review '{"actor":"kamil"}' o/r#5)"; t7="$(input_review '{"actor":"eve"}' o/r#5)"
+[[ -z "$calls" && "$t6" == *"would start a review"* && "$t7" == *"would refuse"* ]] && ok "sync: Zrob review in observe only logs" || bad "input_review observe: $t6 | $t7"
+echo enforce > "$MODE_DIR/input"
 input_revert() { return 1; }
 input_review '{"actor":"kamil","delivery":"ab-12"}' o/r#5; [ $? = 2 ] && ok "sync: a Zrob review comment over budget is tried again" || bad "input_review comment retry"
 source "$repo_root/agents/reconcile/input.sh"
@@ -1841,6 +1851,11 @@ source "$repo_root/agents/reconcile/input.sh"
     jq -cn --argjson p "$pending" '{key: "o/r#9", name: "pr-1", pending: $p, rv: "1", done: null, cancelling: false}' > "$STATE/runs.jsonl"
     [ -n "$(input_task_runs o/r#9)" ] && [ -n "$(input_task_runs o/r#1)" ] || exit 1
   done ) && ok "input: a pull request of a task finds its waiting and working runs" || bad "input_task_runs for a PR"
+( TASK_OF_FILE="$STATE/of.txt"; echo "o/r#9 o/r#1" > "$TASK_OF_FILE"
+  echo '{"key":"o/r#9","name":"pr-1","pending":false,"rv":"1","done":null,"cancelling":false}' > "$STATE/runs.jsonl"
+  line="$(card false Recenzja "$old")"   # card of o/r#9, a pull request of o/r#1
+  sync_tidy observe "$line" > "$STATE/tidy.log" && [ ! -s "$STATE/tidy.log" ] ) \
+  && ok "sync tidy: a pull request card with a live run stays" || bad "sync tidy PR card"
 ( budget_take() { :; }; gapi_post() { echo 500; }; ! input_revert o/r 5 "" x card 2>/dev/null ) \
   && ok "input: a comment GitHub refuses is a failure" || bad "input_revert HTTP 500"
 rm -f "$MODE_DIR/sync"; SYNC_PROJECT_ID=""
