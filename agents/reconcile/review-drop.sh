@@ -115,7 +115,7 @@ review_replaced_tick() {
   while read -r key run newer age; do
     [ -n "$key" ] || continue
     repo="${key%#*}"; n="${key##*#}"
-    if { [ -n "${FACTORY_REPOS:-}" ] && [[ " $FACTORY_REPOS " != *" ${repo} "* ]]; } || [ "$age" -gt "$REVIEW_DROP_NOTE_MAX_AGE" ]; then
+    if { [ -n "${REVIEW_SEEN_REPOS:-${FACTORY_REPOS:-}}" ] && [[ " ${REVIEW_SEEN_REPOS:-$FACTORY_REPOS} " != *" ${repo} "* ]]; } || [ "$age" -gt "$REVIEW_DROP_NOTE_MAX_AGE" ]; then
       tl_write "$key" "$remember" --arg run "$run" >/dev/null 2>&1 || true
       continue
     fi
