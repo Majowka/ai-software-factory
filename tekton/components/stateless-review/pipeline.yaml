@@ -808,7 +808,7 @@ spec:
           [ -n "$BASE" ] || { echo "No base branch from the API"; exit 1; }
           gh auth setup-git
           G=(git -c core.fsmonitor= -c core.hooksPath=/dev/null)
-          git_retry "${G[@]}" clone -q --no-tags --single-branch --branch "$BASE" -- "https://github.com/${REPO_FULL_NAME}.git" "$W/repo"
+          git_retry "${G[@]}" clone -q --no-tags --single-branch --filter=blob:none --branch "$BASE" -- "https://github.com/${REPO_FULL_NAME}.git" "$W/repo"
           net_retry "${G[@]}" -C "$W/repo" fetch -q origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/pull/${PR_NUMBER}" || true
           "${G[@]}" -C "$W/repo" checkout -q --detach "$REVIEW_HEAD_SHA" \
             || { "${G[@]}" -C "$W/repo" fetch -q origin "$REVIEW_HEAD_SHA" && "${G[@]}" -C "$W/repo" checkout -q --detach "$REVIEW_HEAD_SHA"; }
