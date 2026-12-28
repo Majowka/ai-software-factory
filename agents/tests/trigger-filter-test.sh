@@ -49,6 +49,8 @@ def comment_matches(trig_name, text):
     neg = [m.replace("\\\\", "\\") for m in re.findall(r"!body\.comment\.body\.matches\('([^']+)'\)", f)]
     pos = [p for p in pos if not p.startswith("\\A@ai")]
     neg = [p for p in neg if not p.startswith("\\A@ai")]
+    pos = [p.replace("\\z", "\\Z") for p in pos]  # RE2 \z = end of text, Python \Z
+    neg = [p.replace("\\z", "\\Z") for p in neg]
     return bool(pos) and all(re.search(p, text) is not None for p in pos) and all(re.search(p, text) is None for p in neg)
 
 for text in ("@ai triage", "@ai Triage", "@ai TRIAGE", "@ai Triage focus on auth", "@ai\tTrIaGe\nmore"):
@@ -64,6 +66,14 @@ for text in ("@ai review", "@ai Review", "@ai REVIEW", "@ai Review focus on auth
 for text in ("@ai reviewer", "@ai please fix"):
     check(f"pr-review-request ignores {text!r}", not comment_matches("pr-review-request", text))
     check(f"pr-conversation-comment matches {text!r}", comment_matches("pr-conversation-comment", text))
+
+# `@ai review` at the END of a comment (pr-review-request-tail): a person writes the request after the explanation
+for text in ("Fixed all 5 remarks. @ai review", "Fixed.\n@ai review", "Fixed. @ai Review.", "done @ai REVIEW!\n", "line1\nline2 @ai review  \n\n"):
+    check(f"pr-review-request-tail matches {text!r}", comment_matches("pr-review-request-tail", text))
+    check(f"pr-review-request does not also match {text!r}", not comment_matches("pr-review-request", text))
+    check(f"pr-conversation-comment ignores {text!r}", not comment_matches("pr-conversation-comment", text))
+for text in ("@ai review", "@ai review\nthanks @ai review", "@ai fix\nthen @ai review", "see @ai review please", "ask @aidevops review", "not an @ai reviewer", "x @ai_x review", "no command here", "@ai reviewing"):
+    check(f"pr-review-request-tail ignores {text!r}", not comment_matches("pr-review-request-tail", text))
 
 # --- pr-auto-review (automatic review in mode observe): the CEL filter, translated to Python, and the wiring ---
 import os
