@@ -45,7 +45,7 @@ MIRROR_IDLE_PER_TICK="${MIRROR_IDLE_PER_TICK:-15}"
 MIRROR_IDLE_PER_TICK_BUSY="${MIRROR_IDLE_PER_TICK_BUSY:-3}"
 MIRROR_BUSY_BUDGET="${MIRROR_BUSY_BUDGET:-20}"
 # While a run works: open-PR tasks (ai:review / ai:merge) taken per pass from their own cursor, exempt from the busy budget
-MIRROR_OPEN_PER_TICK="${MIRROR_OPEN_PER_TICK:-4}"
+MIRROR_OPEN_PER_TICK="${MIRROR_OPEN_PER_TICK:-2}"
 MIRROR_ECHO_FILE="${MIRROR_ECHO_FILE:-/shared/mirror-echo.log}"
 MCACHE="$STATE/mcache"
 mkdir -p "$MCACHE" "$STATE/mirror"
