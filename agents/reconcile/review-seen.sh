@@ -47,7 +47,7 @@ review_seen_tick() {
     [ -n "$run" ] || continue
     # The list comes from the API server's cache (resourceVersion=0: no etcd read) and can be a moment old: a run marked a second ago is not done twice
     grep -qxF "$run" "$STATE/seen.done" 2>/dev/null && continue
-    if [ "$age" -gt "$REVIEW_SEEN_MAX_AGE" ] || { [ -n "${FACTORY_REPOS:-}" ] && [[ " $FACTORY_REPOS " != *" ${repo} "* ]]; }; then
+    if [ "$age" -gt "$REVIEW_SEEN_MAX_AGE" ] || { [ -n "${REVIEW_SEEN_REPOS:-${FACTORY_REPOS:-}}" ] && [[ " ${REVIEW_SEEN_REPOS:-$FACTORY_REPOS} " != *" ${repo} "* ]]; }; then
       review_seen_mark "$run" >/dev/null; continue
     fi
     gh_token || { echo "review-seen: no GitHub token, ${run} waits" >&2; return 0; }
