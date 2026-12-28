@@ -1884,7 +1884,7 @@ rrun() { # name pr created pending(true|false) mode: a pr-review-agent run
   rrun pr-review-agent-run-b2 51 "$T1" true auto      # ... superseded by a newer one -> cancelled
   rrun pr-review-agent-run-c1 52 "$T1" true auto      # PR 52 had 3 reviews today -> dropped
   rrun pr-review-agent-run-m1 53 "$T1" true comment   # `@ai review` by a person on PR 53 with 3 reviews today -> starts
-  rrun pr-review-agent-run-m2 53 "$T2" true comment   # a second one of a person waits behind m1, is not superseded
+  rrun pr-review-agent-run-m2 53 "$T2" true comment   # a second one of a person replaces the waiting m1 (MANUAL_REVIEW_SUPERSEDE), is never limited
   rrun pr-review-agent-run-d1 54 "$(now_iso -600)" true observe  # PR 54 (a push, observe): starts only after the debounce
   rrun pr-review-agent-run-g1 56 "$(now_iso -500)" true auto     # PR 56: the factory's review, older ...
   rrun pr-review-agent-run-g2 56 "$(now_iso -450)" true observe  # ... a push review arrives later: it must not take the merge review away
@@ -1927,8 +1927,9 @@ grep -q "^DELETE .*/pipelineruns/pr-review-agent-run-a1$" "$w/d/calls.log" && st
   && ok "review: an active automatic review superseded by a newer one is cancelled" || bad "supersede active: $(cat "$w/d/out.log")"
 grep -q "^DELETE .*/pipelineruns/pr-review-agent-run-c1$" "$w/d/calls.log" && ! started pr-review-agent-run-c1 && grep -q "review limit: pr-review-agent-run-c1 dropped" "$w/d/out.log" \
   && ok "review: the 4th automatic review of a PR in 24 h is dropped" || bad "limit: $(cat "$w/d/out.log")"
-started pr-review-agent-run-m1 && ! grep -q "DELETE .*run-m" "$w/d/calls.log" \
-  && ok "review: \`@ai review\` by a person is neither limited nor superseded" || bad "manual reviews: $(cat "$w/d/out.log")"
+started pr-review-agent-run-m2 && ! started pr-review-agent-run-m1 && grep -q "^DELETE .*/pipelineruns/pr-review-agent-run-m1$" "$w/d/calls.log" \
+  && grep -q "replaced by pr-review-agent-run-m2" "$w/d/out.log" && ! grep -q "DELETE .*run-m2" "$w/d/calls.log" \
+  && ok "review: \`@ai review\` by a person is never limited; a waiting one is replaced by a newer one of the same PR (the newest starts)" || bad "manual reviews: $(cat "$w/d/out.log")"
 ! grep -q "DELETE .*pipelineruns/pr-review-agent-run-g1$" "$w/d/calls.log" && ! grep -q "superseded.*run-g1" "$w/d/out.log" \
   && ok "review: a later push review (observe) does not supersede the factory's review (mode auto)" || bad "auto kept: $(cat "$w/d/out.log")"
 grep -q "DELETE .*pipelineruns/pr-review-agent-run-h1$" "$w/d/calls.log" \
@@ -2241,6 +2242,60 @@ pb() { printf '%s' "$1" | jq -Rs "$MIRROR_PARTIAL_DEF"' partial_body'; }
 [ "$(pb $'prefix #9 and suffix')" = false ] && ok "partial body: no word boundary, no reference" || bad "partial body: prefix"
 [ "$(pb $'refs #9\n')" = true ] && ok "partial body: lowercase refs" || bad "partial body: lowercase refs"
 [ "$(pb '')" = false ] && ok "partial body: empty body is not partial" || bad "partial body: empty"
+
+# --- queue note scope: the requests of people (`@ai review`, pr-review-agent-<comment id>) go to the fast loop (review-seen.sh) ---
+now="$(date +%s)"; RUNS_OK=1
+{ qn_run pr-review-agent-777001 o/r#96 120; qn_run pr-comment-agent-run-q97 o/r#97 200; } > "$STATE/runs.jsonl"
+: > "$w/gh.log"; : > "$w/tl.log"; : > "$BUDGET_FILE"; rm -f "$BUDGET_REMAINING_FILE" "$BACKOFF_FILE"
+REVIEW_SEEN=1 queue_note_tick > "$w/qn.out" 2>&1
+! grep -q "issues/96/" "$w/gh.log" && grep -q "issues/97/" "$w/gh.log" \
+  && ok "queue note scope: the main tick leaves a manual review to the fast loop" || bad "scope rest: $(cat "$w/gh.log")"
+: > "$w/gh.log"; : > "$BUDGET_FILE"
+QN_SCOPE=manual QUEUE_NOTE_AFTER=15 queue_note_tick > "$w/qn.out" 2>&1
+grep -q "issues/96/" "$w/gh.log" && ! grep -q "issues/97/" "$w/gh.log" \
+  && ok "queue note scope: the fast loop notes a manual review after 15 s and nothing else" || bad "scope manual: $(cat "$w/gh.log")"
+: > "$w/gh.log"; : > "$BUDGET_FILE"
+REVIEW_SEEN=0 queue_note_tick > "$w/qn.out" 2>&1
+grep -q "issues/96/" "$w/gh.log" && ok "queue note scope: with REVIEW_SEEN=0 the main tick notes the manual reviews too" || bad "scope all: $(cat "$w/gh.log")"
+
+# --- review_seen_tick: eyes within seconds of an `@ai review` (review-seen.sh) ---
+source "$repo_root/agents/reconcile/review-seen.sh"
+now="$(date +%s)"
+rs_run() { jq -cn --arg n "$1" --arg c "$2" --arg a "${3:-}" --arg cid "${4:-555}" --arg mode "${5:-comment}" --arg done "${6:-}" '{metadata: ({name: $n, creationTimestamp: $c} + (if $a != "" then {annotations: {"ai-factory/seen": $a}} else {} end)),
+  spec: {status: "PipelineRunPending", params: [{name: "repo-full-name", value: "o/r"}, {name: "pr-number", value: "5"}, {name: "comment-id", value: $cid}, {name: "mode", value: $mode}]},
+  status: (if $done != "" then {completionTime: $done} else {} end)}'; }
+t0="$(date -u -d "@$((now - 4))" +%FT%TZ)"; told="$(date -u -d "@$((now - 7200))" +%FT%TZ)"
+{ echo '{"items":['; { rs_run pr-review-agent-101 "$t0"; rs_run pr-review-agent-102 "$t0" 2026-12-28T00:00:00Z 556; rs_run pr-review-agent-auto-5-abc "$t0" "" 557 auto
+  rs_run pr-review-agent-103 "$told" "" 558; rs_run pr-review-agent-104 "$t0" "" 559 comment "$t0"; } | paste -sd, -; echo ']}'; } > "$w/rs-page.json"
+got="$(review_seen_pending "$w/rs-page.json" "$now" | awk '{print $1 " " $3}' | tr '\n' ';')"
+[ "$got" = "pr-review-agent-101 555;pr-review-agent-103 558;" ] && ok "review seen: runs of people without the mark are picked (not marked, automatic or finished ones)" || bad "review seen pending: $got"
+kapi() { case "$1" in
+  GET) case "$2" in *pipelineruns*) cp "$w/rs-page.json" "$3"; echo 200 ;; *) echo '{"items":[]}' > "$3"; echo 200 ;; esac ;;
+  PATCH) echo "patch $2" >> "$w/k8s-seen.log"; echo '{}' > "$3"; echo 200 ;; *) echo '{}' > "$3"; echo 200 ;; esac; }
+gapi_post() { printf 'post %s %s\n' "$1" "$2" >> "$w/gh.log"; echo 201; }
+: > "$w/gh.log"; : > "$w/k8s-seen.log"; : > "$BUDGET_FILE"; rm -f "$BACKOFF_FILE"; REVIEW_SEEN_MAX_AGE=3600
+review_seen_tick > "$w/rs.out" 2>&1
+grep -q 'post repos/o/r/issues/comments/555/reactions {"content":"eyes"}' "$w/gh.log" && ! grep -q "comments/558/" "$w/gh.log" && ! grep -q "comments/556/" "$w/gh.log" \
+  && grep -q "patch /apis/tekton.dev/v1/namespaces/.*/pipelineruns/pr-review-agent-101" "$w/k8s-seen.log" && grep -q "pipelineruns/pr-review-agent-103" "$w/k8s-seen.log" \
+  && ok "review seen: eyes on the comment and the mark on the run; a request older than an hour is only marked" || bad "review seen tick: $(cat "$w/gh.log" "$w/k8s-seen.log" "$w/rs.out")"
+: > "$w/gh.log"; gapi_post() { echo 403; }; echo '{}' > "$STATE/post.headers"; : > "$w/k8s-seen.log"
+review_seen_tick > "$w/rs.out" 2>&1
+grep -q "pipelineruns/pr-review-agent-101" "$w/k8s-seen.log" && ok "review seen: a refused reaction (no permission) is remembered, not retried" || bad "review seen 403: $(cat "$w/k8s-seen.log" "$w/rs.out")"
+gapi_post() { printf 'post %s %s\n' "$1" "$2" >> "$w/gh.log"; echo 201; }
+: > "$w/gh.log"; REVIEW_SEEN=0 review_seen_tick; [ ! -s "$w/gh.log" ] && ok "review seen: REVIEW_SEEN=0 does nothing" || bad "review seen switch"
+
+# --- review_replaced_tick: a replaced `@ai review` is said on the pull request (review-drop.sh) ---
+now="$(date +%s)"
+rr_leases() { jq -n --argjson now "$now" '{items: [
+  {metadata: {annotations: {"ai-factory/task": "o/r#110", "ai-factory/review-dropped": "\($now - 20):pr-review-agent-9001:replaced:pr-review-agent-9005 \($now - 30):pr-review-agent-9002:replaced:pr-review-agent-9005"}}},
+  {metadata: {annotations: {"ai-factory/task": "o/r#111", "ai-factory/review-dropped": "\($now - 20):pr-review-agent-9101:replaced:pr-review-agent-9105", "ai-factory/review-replaced-noted": "pr-review-agent-9101"}}},
+  {metadata: {annotations: {"ai-factory/task": "o/r#112", "ai-factory/review-dropped": "\($now - 7200):pr-review-agent-9201:replaced:pr-review-agent-9205"}}}]}'; }
+kapi() { case "$2" in *task-lease*) rr_leases > "$3"; echo 200 ;; *) echo '{}' > "$3"; echo 200 ;; esac; }
+: > "$w/gh.log"; : > "$w/tl.log"; : > "$BUDGET_FILE"; rm -f "$BACKOFF_FILE"
+review_replaced_tick > "$w/rr.out" 2>&1
+[ "$(grep -c "issues/110/comments" "$w/gh.log")" = 2 ] && grep -q "issuecomment-9001" "$w/gh.log" && grep -q "issuecomment-9005" "$w/gh.log" && grep -q "ai-factory:review-replaced pr-review-agent-9002" "$w/gh.log" \
+  && ! grep -q "issues/111/" "$w/gh.log" && ! grep -q "issues/112/" "$w/gh.log" && grep -q "tl o/r#112 .*review-replaced-noted" "$w/tl.log" \
+  && ok "review replaced: one note per replaced request with links to both comments; noted and old ones are not posted again" || bad "review replaced: $(cat "$w/gh.log" "$w/tl.log" "$w/rr.out")"
 
 # A finished stage of a tick is progress for the liveness probe (/shared/reconcile-alive, limit 600 s): a tick of 6+ min with many tasks restarted the container
 # (2026-12-26 14:5xZ, 15:04Z). lap writes the heartbeat.

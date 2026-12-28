@@ -77,3 +77,60 @@ review_drop_tick() {
   done < <(review_drop_pending "$STATE/rd.json" "$now")
   return 0
 }
+
+# A waiting `@ai review` of a person that a newer `@ai review` of the same pull request replaced (run-dispatcher, MANUAL_REVIEW_SUPERSEDE):
+# the dispatcher notes it on the Lease ("<epoch>:<run>:replaced:<newer run>", task_review_note). One short comment per replaced request, so
+# a request that gets no review of its own is never silent. Remembered in annotation ai-factory/review-replaced-noted (the last 10 runs).
+# Older than REVIEW_DROP_NOTE_MAX_AGE is only remembered. 403/404/410/422: remembered, not retried (as review_drop_tick).
+
+# review_replaced_pending LEASES_JSON NOW: "<key> <run> <newer run>" per replaced request not noted yet
+review_replaced_pending() {
+  jq -r --argjson now "$2" --argjson max "$REVIEW_DROP_NOTE_MAX_AGE" '.items[]? | (.metadata.annotations // {}) as $a
+    | ($a["ai-factory/task"] // "") as $k | select($k | test("^[^#/ ]+/[^# ]+#[0-9]+$"))
+    | (($a["ai-factory/review-replaced-noted"] // "") | split(" ")) as $noted
+    | ($a["ai-factory/review-dropped"] // "") | split(" ")[] | split(":") | select(length >= 4 and .[2] == "replaced")
+    | select(([.[1]] | inside($noted)) | not) | "\($k) \(.[1]) \(.[3]) \($now - ((.[0] | tonumber?) // 0))"' "$1" 2>/dev/null
+}
+
+review_replaced_body() {
+  local run="$1" newer="$2" cid="" ncid="" key="$3"
+  [[ "$run" =~ ^pr-review-agent-([0-9]+)$ ]] && cid="${BASH_REMATCH[1]}"
+  [[ "$newer" =~ ^pr-review-agent-([0-9]+)$ ]] && ncid="${BASH_REMATCH[1]}"
+  jq -cn --arg run "$run" --arg c "$cid" --arg n "$ncid" --arg u "https://github.com/${key%#*}/pull/${key##*#}" '{body: (
+    "<!-- ai-factory:review-replaced \($run) -->\n:information_source: **Review request replaced:** "
+    + (if $c != "" then "your earlier [`@ai review`](\($u)#issuecomment-\($c))" else "an earlier `@ai review`" end)
+    + " had not started when a newer one"
+    + (if $n != "" then " ([comment](\($u)#issuecomment-\($n)))" else "" end)
+    + " arrived for this pull request, so only the newer one runs. A review that is already running is never stopped.")}'
+}
+
+review_replaced_tick() {
+  [ "${REVIEW_DROP_NOTE:-1}" = 1 ] || return 0
+  local now key run newer age code n repo
+  now="$(date +%s)"
+  code="$(kapi GET "/apis/coordination.k8s.io/v1/namespaces/${ns}/leases?labelSelector=ai-factory%2Ftask-lease%3Dtrue" "$STATE/rr.json")"
+  [ "$code" = 200 ] || { echo "review-replaced: could not list the task Leases (HTTP ${code})" >&2; return 0; }
+  local remember='(((.metadata.annotations["ai-factory/review-replaced-noted"] // "") | split(" ") | map(select(. != ""))) + [$run] | .[-10:] | join(" ")) as $v
+      | .metadata.annotations["ai-factory/review-replaced-noted"] = $v'
+  while read -r key run newer age; do
+    [ -n "$key" ] || continue
+    repo="${key%#*}"; n="${key##*#}"
+    if { [ -n "${FACTORY_REPOS:-}" ] && [[ " $FACTORY_REPOS " != *" ${repo} "* ]]; } || [ "$age" -gt "$REVIEW_DROP_NOTE_MAX_AGE" ]; then
+      tl_write "$key" "$remember" --arg run "$run" >/dev/null 2>&1 || true
+      continue
+    fi
+    gh_token || { echo "review-replaced: no GitHub token, ${key} waits" >&2; return 0; }
+    budget_take 1 || { echo "$(date -u +%FT%TZ) review-replaced: ${key} waits: ${BUDGET_WHY:-budget}" >&2; return 0; }
+    code="$(gapi_post "repos/${repo}/issues/${n}/comments" "$(review_replaced_body "$run" "$newer" "$key")" "$STATE/rr-out.json")"
+    if [ "$code" = 403 ] && rate_limited "$STATE/post.headers" "$STATE/rr-out.json"; then
+      echo "review-replaced: could not comment on ${key} (HTTP 403, rate limit), tried again after the backoff" >&2; continue
+    fi
+    case "$code" in 201|403|404|410|422)
+      [ "$code" = 201 ] && echo "$(date -u +%FT%TZ) review-replaced: ${key}: said on the pull request that ${run} was replaced by ${newer}" \
+        || echo "$(date -u +%FT%TZ) review-replaced: ${key}: no note possible (HTTP ${code}), ${run} is remembered and not tried again" >&2
+      tl_write "$key" "$remember" --arg run "$run" >/dev/null 2>&1 || echo "review-replaced: could not remember the note on the Lease of ${key}" >&2 ;;
+    *) echo "review-replaced: could not comment on ${key} (HTTP ${code}), next tick" >&2 ;;
+    esac
+  done < <(review_replaced_pending "$STATE/rr.json" "$now")
+  return 0
+}
