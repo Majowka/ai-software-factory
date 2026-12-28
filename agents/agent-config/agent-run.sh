@@ -545,7 +545,7 @@ debug_dir=/workspace/out/debug
 debug_on() { [ "$(pick AGENT_DEBUG 1)" = 1 ] && [ -d /workspace/out ] && declare -F debug_scrub_patterns >/dev/null; }
 debug_scrub() { # stdin -> stdout
   local a=() v name
-  for name in OPENCODE_API_KEY CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY GH_TOKEN GITHUB_TOKEN AGY_AUTH; do
+  for name in OPENCODE_API_KEY CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY GH_TOKEN GITHUB_TOKEN AGY_AUTH AGY_AUTH_2; do
     v="${!name:-}"; [ "${#v}" -ge 8 ] && [[ "$v" != *$'\n'* ]] || continue
     a+=(-e "s|$(printf '%s' "$v" | sed 's/[][\\.*^$|&\/(){}+?]/\\&/g')|[redacted]|g")
   done
@@ -1169,10 +1169,44 @@ agy_blocked_auth() { [ -z "$claude_auth_refused" ] || { transient=auth; retry_af
 # agy has two independent usage pools (`agy -p /usage` groups): "Gemini Models" and "Claude and GPT models", each with its own 5 h and
 # weekly window. Each pool has its own Lease (llm-block-agy-gemini / llm-block-agy-claude, via llm_block_set); llm_block_until agy
 # is "both pools closed" (llm-slot.sh), plus the whole-engine Lease llm-block-agy (no login). AGY_POOLS (order = preference).
-agy_pool_re() { case "$1" in gemini) echo "Gemini" ;; claude) echo "Claude" ;; *) echo "$1" ;; esac; }
+agy_pool_re() { case "$1" in gemini|gemini2) echo "Gemini" ;; claude) echo "Claude" ;; *) echo "$1" ;; esac; }
+# Second agy account (Google AI Plus, secret antigravity-auth-2 -> AGY_AUTH_2): the unit "gemini2" in AGY_POOLS. It has its own login, its own
+# usage reading, reserve (AGY_MIN_*_GEMINI2), model (AGY_MODEL_GEMINI2), slots (LLM_SLOTS_AGY2) and Lease (llm-block-agy-gemini-a2). The engine stays
+# "agy": while gemini2 is in AGY_POOLS the first account's Gemini Lease is llm-block-agy-gemini-a1 and the pool Lease llm-block-agy-gemini (the one the
+# dispatcher and the router read) is written only when BOTH accounts are closed, until the earlier reopening (agy_gemini_sync).
+agy_has2() { case " $(pick AGY_POOLS 'gemini claude') " in *" gemini2 "*) return 0 ;; esac; return 1; }
+agy_unit_lease() { # unit -> name of its Lease
+  case "$1" in gemini2) echo agy-gemini-a2 ;; gemini) if agy_has2; then echo agy-gemini-a1; else echo agy-gemini; fi ;; *) echo "agy-$1" ;; esac
+}
+agy_gemini_sync() {
+  agy_has2 || return 0
+  local a b now m; now="$(date +%s)"
+  a="$(llm_block_until agy-gemini-a1)"; b="$(llm_block_until agy-gemini-a2)"
+  [[ "$a" =~ ^[0-9]+$ ]] && [[ "$b" =~ ^[0-9]+$ ]] && [ "$a" -gt "$now" ] && [ "$b" -gt "$now" ] || return 0
+  m="$a"; [ "$b" -lt "$m" ] && m="$b"
+  llm_block_set agy-gemini "$m" "both agy Gemini accounts are closed"
+}
+agy_lease_set() { llm_block_set "$(agy_unit_lease "$1")" "$2" "$3"; agy_gemini_sync; } # unit until reason
+# agy_login <account 1|2> <dir>: unpack that account's login into dir
+agy_login() {
+  if [ "$1" = 2 ]; then printf '%s' "${AGY_AUTH_2:-}" | base64 -d 2>/dev/null | tar -xz -C "$2" 2>/dev/null
+  else printf '%s' "${AGY_AUTH:-}" | base64 -d 2>/dev/null | tar -xz -C "$2" 2>/dev/null; fi
+}
+agy_unit_account() { [ "$1" = gemini2 ] && echo 2 || echo 1; }
+# agy_read_usage <account>: `agy -p /usage` JSON of that account (own temporary HOME), empty when unreadable
+agy_read_usage() {
+  local h u
+  h="$(mktemp -d)" || return 0; chmod 700 "$h" || { rm -rf "$h"; return 0; }
+  if agy_login "$1" "$h"; then
+    u="$(HOME="$h" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout 40 agy -p /usage --output-format json --print-timeout 20s 2>/dev/null)" || u=""
+    printf '%s' "$u"
+  fi
+  rm -rf "$h"
+}
 agy_pool_model() { # $1 pool -> model for --model ("" = agy's default)
   case "$1" in
     gemini) pick AGY_MODEL_GEMINI "$(pick AGY_MODEL '')" ;;
+    gemini2) pick AGY_MODEL_GEMINI2 "$(pick AGY_MODEL_GEMINI "$(pick AGY_MODEL '')")" ;;
     claude) pick AGY_MODEL_CLAUDE "claude-sonnet-5-5-medium" ;;
   esac
 }
@@ -1238,7 +1272,7 @@ agy_earlier() {
 # A pool that is not in the usage reading: Lease llm-block-agy-<pool> until now + AGY_POOL_UNREADABLE_SECONDS (6 h); prints that time
 agy_pool_unreadable() { # pool now_ts
   local gu=$(( $2 + $(pick AGY_POOL_UNREADABLE_SECONDS 21600) ))
-  llm_block_set "agy-${1}" "$gu" "agy ${1} pool not in the usage reading"
+  agy_lease_set "$1" "$gu" "agy ${1} pool not in the usage reading"
   echo "$gu"
 }
 agy_no_pool_block() {
@@ -1254,7 +1288,7 @@ agy_no_pool_block() {
 }
 run_agy() { # $1: note for the header
   local model raw err out agy_prompt agy_mark until_ts now_ts t s u ucache="${agy_usage_cache:-$HOME/.agy-usage.json}"
-  local pool p bu gu g5f gwf min_until known_until tried="" tried_until=0 obs_min obs_skip=0
+  local pool p bu gu g5f gwf min_until known_until tried="" tried_until=0 obs_min obs_skip=0 a1_ok=1 cur_acct=1 u2="" u2_read=0 pu blind want
   until_ts="$(llm_block_until agy)"; now_ts="$(date +%s)"
   if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -gt "$now_ts" ]; then
     echo "=== ${task}: Antigravity quota used up until $(date -u -d "@${until_ts}" '+%F %H:%M UTC'): not calling agy ===" | tee -a "$log"
@@ -1273,7 +1307,11 @@ run_agy() { # $1: note for the header
   fi
   mkdir -p "$HOME"
   scrub_engine_home
-  if ! printf '%s' "${AGY_AUTH:-}" | base64 -d 2>/dev/null | tar -xz -C "$HOME" 2>/dev/null; then
+  if ! agy_login 1 "$HOME" && agy_has2 && [ -n "${AGY_AUTH_2:-}" ]; then
+    # the second account can still take the task: only the units of the first one are skipped
+    echo "=== ${task}: no usable agy login (secret antigravity-auth): only the second agy account is tried ===" | tee -a "$log"
+    a1_ok=0
+  elif [ "$a1_ok" = 1 ] && ! agy_login 1 "$HOME"; then
     echo "=== ${task}: no usable agy login (secret antigravity-auth): not calling agy ===" | tee -a "$log"
     # A missing or broken login is the same for every task: close agy for a quarter of an hour, so the router (the review routing
     # reads only the Leases) stops choosing it, instead of losing one review after another (a review has no fallback)
@@ -1285,7 +1323,9 @@ run_agy() { # $1: note for the header
   # the first pool of AGY_POOLS that is not closed (Lease llm-block-agy-<pool>) and has more than the reserve left (AGY_MIN_5H_PCT /
   # AGY_MIN_WEEKLY_PCT; the weekly limit is shared with Kamil's IDE) takes the task, with that pool's model. A failed or empty read
   # does not block: the Gemini pool still runs (the quota messages below block it); the Claude pool only runs on a positive reading.
-  if [ -f "$ucache" ]; then
+  if [ "$a1_ok" = 0 ]; then
+    u=""
+  elif [ -f "$ucache" ]; then
     u="$(cat "$ucache")"; rm -f "$ucache"
   else
     u="$(AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout 40 agy -p /usage --output-format json --print-timeout 20s 2>/dev/null)" || u=""
@@ -1296,15 +1336,31 @@ run_agy() { # $1: note for the header
     pool=""; min_until=0; now_ts="$(date +%s)"
     for p in $(pick AGY_POOLS "gemini claude"); do
       case " $tried " in *" $p "*) continue ;; esac
-      bu="$(llm_block_until "agy-${p}")"
+      bu="$(llm_block_until "$(agy_unit_lease "$p")")"
       if [[ "$bu" =~ ^[0-9]+$ ]] && [ "$bu" -gt "$now_ts" ]; then
         { [ "$min_until" -eq 0 ] || [ "$bu" -lt "$min_until" ]; } && min_until="$bu"
         continue
       fi
-      if [ -n "$u" ]; then
-        read -r gu g5f gwf <<<"$(agy_pool_gate "$u" "$p")"
+      # Account of this unit: the first one's login and reading are read above; the second one's login must exist, its reading is read once here
+      blind=0; case "$p" in gemini|gemini2) blind=1 ;; esac
+      if [ "$(agy_unit_account "$p")" = 2 ]; then
+        if [ -z "${AGY_AUTH_2:-}" ]; then
+          gu=$(( now_ts + ${AGY_NO_LOGIN_BLOCK_SECONDS:-900} ))
+          agy_lease_set "$p" "$gu" "no agy login for the second account (secret antigravity-auth-2)"
+          echo "=== ${task}: agy ${p}: no login in the secret antigravity-auth-2: not used until $(date -u -d "@${gu}" '+%F %H:%M UTC') ===" | tee -a "$log"
+          { [ "$min_until" -eq 0 ] || [ "$gu" -lt "$min_until" ]; } && min_until="$gu"
+          continue
+        fi
+        if [ "$u2_read" = 0 ]; then u2="$(agy_read_usage 2)"; u2_read=1; [ -n "$(jq -r '.command.data.groups // empty' <<<"$u2" 2>/dev/null)" ] || u2=""; fi
+        pu="$u2"
+      else
+        [ "$a1_ok" = 1 ] || continue
+        pu="$u"
+      fi
+      if [ -n "$pu" ]; then
+        read -r gu g5f gwf <<<"$(agy_pool_gate "$pu" "$p")"
         if [ "$gu" = "-" ]; then
-          if [ "$p" != gemini ]; then
+          if [ "$blind" = 0 ]; then
             # A pool that is not in the usage reading is neither used nor known open: its own state "unreadable, try again at T" (Lease llm-block-agy-<pool>) makes
             # the dispatcher and the resume see agy closed with this agent (2026-12-27: the Claude pool was skipped here with no Lease, so agy counted as open
             # for the dispatcher, whose runs ended rc75; at T the half-open state lets ONE run test the pool, not the whole queue)
@@ -1312,11 +1368,11 @@ run_agy() { # $1: note for the header
             echo "=== ${task}: Antigravity ${p} pool is not in the usage reading: not used until $(date -u -d "@${gu}" '+%F %H:%M UTC') ===" | tee -a "$log"
             { [ "$min_until" -eq 0 ] || [ "$gu" -lt "$min_until" ]; } && min_until="$gu"
           fi
-          [ "$p" = gemini ] || continue
+          [ "$blind" = 1 ] || continue
         else
           echo "=== ${task}: agy ${p} usage left: 5h ${g5f}, weekly ${gwf} (fractions) ===" | tee -a "$log"
           if [ "$gu" -gt "$now_ts" ]; then
-            llm_block_set "agy-${p}" "$gu" "agy ${p} usage below the reserve"
+            agy_lease_set "$p" "$gu" "agy ${p} usage below the reserve"
             echo "=== ${task}: Antigravity ${p} pool below the reserve: no task calls it until $(date -u -d "@${gu}" '+%F %H:%M UTC') ===" | tee -a "$log"
             { [ "$min_until" -eq 0 ] || [ "$gu" -lt "$min_until" ]; } && min_until="$gu"
             continue
@@ -1328,7 +1384,7 @@ run_agy() { # $1: note for the header
             continue
           fi
         fi
-      elif [ "$p" != gemini ]; then
+      elif [ "$blind" = 0 ]; then
         continue
       fi
       pool="$p"; break
@@ -1348,7 +1404,7 @@ run_agy() { # $1: note for the header
     fi
     model="$(agy_pool_model "$pool")"
   # Own queue (and slot count) per pool: the Claude pool of agy has a small weekly quota (LLM_SLOTS_AGY_CLAUDE)
-  slot_engine=agy; [ "$pool" = gemini ] || slot_engine="agy-${pool}"
+  case "$pool" in gemini) slot_engine=agy ;; gemini2) slot_engine=agy2 ;; *) slot_engine="agy-${pool}" ;; esac
   local base_slots="${LLM_SLOTS_AGY:-}" wide
   if [ "$pool" = gemini ] && wide="$(agy_wide_slots "$u" "$g5f" "$gwf")"; then
     LLM_SLOTS_AGY="$wide"; echo "=== ${task}: OpenCode and Claude are used up, agy Gemini pool has room: up to ${wide} agy slots (base ${base_slots:-0}) ===" | tee -a "$log"
@@ -1356,6 +1412,17 @@ run_agy() { # $1: note for the header
   llm_slot_acquire "$slot_engine" "$log"
   LLM_SLOTS_AGY="$base_slots"
   if out_of_time; then llm_slot_release; return; fi
+  # The login of the account that takes the task goes into HOME (the first one was unpacked above)
+  want="$(agy_unit_account "$pool")"
+  if [ "$want" != "$cur_acct" ]; then
+    if agy_login "$want" "$HOME"; then cur_acct="$want"
+    else
+      llm_slot_release
+      echo "=== ${task}: no usable login for agy ${pool} (account ${want}): trying the next unit ===" | tee -a "$log"
+      agy_lease_set "$pool" $(( $(date +%s) + ${AGY_NO_LOGIN_BLOCK_SECONDS:-900} )) "no usable agy login (account ${want})"
+      tried="${tried} ${pool}"; continue
+    fi
+  fi
   echo "=== ${task}: agy ${pool} ${model:-default}${bug:+ (bug)}${1:+ $1} ===" | tee -a "$log"
   run_note activity "" "engine-${t_note}" "agy ${pool} ${model:-default}${1:+ $1}" "calls-${t_note}" "$calls"
   out="$(mktemp)"; raw="$(mktemp)"; err="$(mktemp)"; agy_prompt="$(mktemp)"
@@ -1399,7 +1466,7 @@ run_agy() { # $1: note for the header
     if [ -n "$s" ] && s="$(date -d "$s" +%s 2>/dev/null)" && [ "$s" -gt "$(date +%s)" ]; then until_ts="$s"
     else until_ts=$(( $(date +%s) + ${LLM_QUOTA_PROBE_SECONDS:-3600} )); fi
     retry_after=$(( until_ts - $(date +%s) ))
-    llm_block_set "agy-${pool}" "$until_ts" "quota used up (${pool} pool)"
+    agy_lease_set "$pool" "$until_ts" "quota used up (${pool} pool)"
     echo "Antigravity ${pool} pool quota used up (${t:0:200}): no task calls it until $(date -u -d "@${until_ts}" '+%F %H:%M UTC')" | tee -a "$log"
   fi
   llm_slot_release
@@ -1443,30 +1510,41 @@ router_remaining() { # $1 engine -> fraction 0..1 (0 = unusable), "-" = no crede
       if [ "${r:-0}" -gt 0 ] 2>/dev/null; then echo 0; return; fi
       jq -r '[.usage[]? | (.percent // 0)] | (if length == 0 then 1 else (1 - (max / 100)) end) | (. / 0.5) | if . < 0 then 0 elif . > 1 then 1 else . end' <<<"$u" 2>/dev/null || echo 1 ;;
     agy)
-      [ -n "${AGY_AUTH:-}" ] || { echo "-"; return; }
+      local ucache="${agy_usage_cache:-$HOME/.agy-usage.json}" pp gu g5f gwf now_ts best=0 x a1ok=1 has2=0 u2r empty_json='{}'
+      agy_has2 && [ -n "${AGY_AUTH_2:-}" ] && has2=1
+      [ -n "${AGY_AUTH:-}" ] || [ "$has2" = 1 ] || { echo "-"; return; }
       if [ "$(llm_block_until agy)" -gt "$(date +%s)" ]; then echo 0; return; fi
       grep -qw pclmulqdq /proc/cpuinfo 2>/dev/null || { echo 0; return; }
+      rm -f "$ucache"
+      # First account: its login and reading (the second one is read per unit below); with the second account configured a broken first
+      # account only drops its own units
       agy_home="$(mktemp -d)" || { echo 0; return; }
       chmod 700 "$agy_home" || { rm -rf "$agy_home"; echo 0; return; }
-      if ! printf '%s' "${AGY_AUTH:-}" | base64 -d 2>/dev/null | tar -xz -C "$agy_home" 2>/dev/null; then
-        rm -rf "$agy_home"; echo 0; return
+      if [ -z "${AGY_AUTH:-}" ] || ! agy_login 1 "$agy_home"; then
+        rm -rf "$agy_home"; [ "$has2" = 1 ] || { echo 0; return; }
+        a1ok=0; u=""
+      else
+        u="$(HOME="$agy_home" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout 40 agy -p /usage --output-format json --print-timeout 20s 2>/dev/null)" || { rm -rf "$agy_home"; [ "$has2" = 1 ] || { echo 1; return; }; a1ok=0; u=""; }
+        rm -rf "$agy_home"
+        [ "$a1ok" = 0 ] || printf '%s' "$u" > "$ucache"
       fi
-      local ucache="${agy_usage_cache:-$HOME/.agy-usage.json}" pp gu g5f gwf now_ts best=0 x
-      rm -f "$ucache"
-      u="$(HOME="$agy_home" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout 40 agy -p /usage --output-format json --print-timeout 20s 2>/dev/null)" || { rm -rf "$agy_home"; echo 1; return; }
-      printf '%s' "$u" > "$ucache"
-      rm -rf "$agy_home"
       now_ts="$(date +%s)"
       # The two pools of agy (Gemini, Claude and GPT) are independent: agy is as usable as its best pool that is not closed
       for pp in $(pick AGY_POOLS "gemini claude"); do
-        [ "$(llm_block_until "agy-${pp}")" -gt "$now_ts" ] && continue
-        read -r gu g5f gwf <<<"$(agy_pool_gate "$u" "$pp")"
+        [ "$(llm_block_until "$(agy_unit_lease "$pp")")" -gt "$now_ts" ] && continue
+        if [ "$pp" = gemini2 ]; then
+          [ -n "${AGY_AUTH_2:-}" ] || continue
+          [ -n "${u2r+x}" ] || { u2r="$(agy_read_usage 2)"; [ -n "$(jq -r '.command.data.groups // empty' <<<"$u2r" 2>/dev/null)" ] || u2r=""; }
+          read -r gu g5f gwf <<<"$(agy_pool_gate "${u2r:-$empty_json}" "$pp")"
+        elif [ "$a1ok" = 0 ]; then continue
+        else read -r gu g5f gwf <<<"$(agy_pool_gate "$u" "$pp")"
+        fi
         if [ "$gu" = "-" ]; then
-          [ "$pp" = gemini ] || continue
+          { [ "$pp" = gemini ] || [ "$pp" = gemini2 ]; } || continue
           g5f=1; gwf=1; gu=0
         fi
         if [ "$gu" -gt "$now_ts" ]; then
-          declare -F llm_block_set >/dev/null && llm_block_set "agy-${pp}" "$gu" "agy ${pp} usage below the reserve" >/dev/null
+          declare -F llm_block_set >/dev/null && agy_lease_set "$pp" "$gu" "agy ${pp} usage below the reserve" >/dev/null
           continue
         fi
         x="$(awk -v a="$g5f" -v b="$gwf" 'BEGIN{ x = (a < b ? a : b) / 0.5; print (x > 1 ? 1 : x) }')"
@@ -1663,7 +1741,7 @@ esac
 # Last resort: OpenCode and Claude Code could not take the task (used-up quota, usage limit, refused or missing
 # credentials, as the fallbacks above): agy tries it. Not with AGENT_NO_FALLBACK (nofb): a fixed engine, e.g. an independent
 # review, must fail instead of running on another one.
-if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ "${LLM_LAST_RESORT:-}" = agy ] && [ "$engine" != agy ] && [ -z "$nofb" ] && [ -n "${AGY_AUTH:-}" ] \
+if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ "${LLM_LAST_RESORT:-}" = agy ] && [ "$engine" != agy ] && [ -z "$nofb" ] && { [ -n "${AGY_AUTH:-}" ] || [ -n "${AGY_AUTH_2:-}" ]; } \
    && { [ "$transient" = quota ] || [ -n "${claude_limited:-}" ] || [ "$rc" -eq 75 ]; }; then
   echo "OpenCode and Claude Code could not take ${task}: last resort agy" | tee -a "$log"
   fallback="${fallback:+${fallback}; }last resort agy"

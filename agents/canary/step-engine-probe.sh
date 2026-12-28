@@ -35,7 +35,7 @@ case "$engine" in
   opencode) [ -n "${OPENCODE_API_KEY:-}" ] || skip "no OpenCode Go key" ;;
   claude) [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || skip "no Claude OAuth token" ;;
   claude-api) { [ -r "${ANTHROPIC_IDENTITY_TOKEN_FILE:-}" ] && [ -n "${ANTHROPIC_ORGANIZATION_ID:-}" ] && [ -n "${ANTHROPIC_SERVICE_ACCOUNT_ID:-}" ] && [ -n "${ANTHROPIC_FEDERATION_RULE_ID:-}" ]; } || skip "no claude-api federation" ;;
-  agy) [ -n "${AGY_AUTH:-}" ] || skip "no agy login" ;;
+  agy) [ -n "${AGY_AUTH:-}${AGY_AUTH_2:-}" ] || skip "no agy login" ;;
 esac
 [ -x "$run" ] || [ -f "$run" ] || bad "no agent-run.sh at $run" 2
 
