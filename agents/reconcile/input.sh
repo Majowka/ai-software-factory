@@ -84,11 +84,11 @@ input_template_run() {
   esac
 }
 
-# input_task_runs TASK: the runs of TASK (directly or through a pull request of it) that wait or work: "name pending rv"
+# input_task_runs TASK: the runs of TASK (directly or through a pull request of it; TASK may be such a pull request) that wait or work: "name pending rv"
 input_task_runs() {
   jq -r --arg t "$1" --rawfile m "$TASK_OF_FILE" '
     ($m | split("\n") | map(select(length > 0) | split(" ") | {key: .[0], value: .[1]}) | from_entries) as $of
-    | select(.key != null and ($of[.key] // .key) == $t and .done == null and (.cancelling | not)) | "\(.name) \(.pending) \(.rv)"' \
+    | select(.key != null and ($of[.key] // .key) == ($of[$t] // $t) and .done == null and (.cancelling | not)) | "\(.name) \(.pending) \(.rv)"' \
     "$STATE/runs.jsonl" 2>/dev/null
 }
 
@@ -203,9 +203,7 @@ input_review() {
     input_revert "$repo" "$n" "" "@${actor} \`Zrob review\` nie uruchamia fabryki: potrzebne jest prawo zapisu do ${repo}." card || return 2
     return 0
   fi
-  # a pull request of a task counts as that task (TASK_OF_FILE), as in input_task_runs
-  d="$(awk -v k="$task" '$1 == k { v = $2 } END { print v }' "$TASK_OF_FILE" 2>/dev/null)"
-  if [ -n "$(input_task_runs "${d:-$task}")" ]; then
+  if [ -n "$(input_task_runs "$task")" ]; then
     input_revert "$repo" "$n" "" "@${actor} \`Zrob review\`: run tego zadania już trwa albo czeka, drugi nie startuje." card || return 2
     return 0
   fi
