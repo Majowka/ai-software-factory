@@ -420,7 +420,7 @@ PY
 mkdir -p "$w/rr/out" "$w/rr/res"
 for t in plan implement fix review fix review fix review fix review fix review; do
   jq -cn --arg t "$t" '{task: $t, engine: "claude", ran: ["claude sonnet", "opencode m"], rc: 0, s: 100, usd: 0.1234, tok: {i: 1000, o: 2000, r: 3, cr: 40000, cw: 5000, t: 48003},
-    fallback: "limit or refused (exit 1) limit or refused (exit 1) limit or refused (exit 1) ", tools: {n: 55, by: {lsp: 2, Read: 20, Bash: 30, Edit: 4, Grep: 9, Glob: 1}, waits: 0, denied: 0, reads: [{f: "x/y/z.go", n: 3}], bash_reads: 3, bash_read_ex: ["sed -n '1,20p' \"a.go\"", "cat b", "a<b>&c"]}}' >> "$w/rr/out/agent-tasks.jsonl"
+    fallback: "limit or refused (exit 1) limit or refused (exit 1) limit or refused (exit 1) ", tools: {n: 55, by: {lsp: 2, Read: 20, Bash: 30, Edit: 4, Grep: 9, Glob: 1}, waits: 0, denied: 2, denied_lsp: 1, reads: [{f: "x/y/z.go", n: 3}], bash_reads: 3, bash_read_ex: ["sed -n '1,20p' \"a.go\"", "cat b", "a<b>&c"]}}' >> "$w/rr/out/agent-tasks.jsonl"
 done
 printf '| Gate | Result | Time |\n|---|---|---|\n| guards | :white_check_mark: | 82s |\n| go | :x: | 240s |\n' > "$w/rr/out/ci-gates.md"
 sed "s#/workspace#$w/rr#g; s#\$(results.summary.path)#$w/rr/res/summary#" "$w/rr.sh" > "$w/rr2.sh"
@@ -432,6 +432,8 @@ jq -e '(.agents | length) >= 1 and (.agents[0].task == "plan") and .tokens.t > 0
 jq -e '.agents | length >= 1 and all(.[]; .tok.t > 0 and .usd > 0)' "$w/rr/res/summary" >/dev/null || fail "record-run summary: agent lines lost their tok.t: $(cat "$w/rr/res/summary")"
 jq -e '[.agents[] | select(.task == "fix")] | length >= 1' "$w/rr/res/summary" >/dev/null || fail "record-run summary: no fix line left: $(cat "$w/rr/res/summary")"
 jq -e '.gates == [["guards","p",82],["go","f",240]]' "$w/rr/res/summary" >/dev/null || fail "record-run summary: a long run lost its gates: $(cat "$w/rr/res/summary")"
+# denied_lsp (refusals of lsp-gate) stays in the run-level tools after the per-agent tools are shrunk away: 12 agent lines x 1 = 12 of 24 denied
+jq -e '.tools.denied == 24 and .tools.denied_lsp == 12' "$w/rr/res/summary" >/dev/null || fail "record-run summary: run-level denied/denied_lsp lost: $(jq -c .tools "$w/rr/res/summary")"
 echo "record-run summary escaped size OK"
 
 # The budget of the summary comes from the termination messages of the pod (12288 B shared by all containers: 2457 B per container for this

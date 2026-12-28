@@ -498,7 +498,8 @@ tool_calls_claude() { # <marker file older than the run>
     # Refused calls: a tool_result with is_error that carries the text of a permission denial or of our PreToolUse hooks
     jq -c 'select(.type == "user") | .message.content? | arrays | .[] | select(.type == "tool_result" and .is_error == true) | .tool_use_id as $id
       | (.content | if type == "array" then map(.text? // "") | join(" ") else tostring end)
-      | select(test("has been denied|requested permissions|not allowed here|Not edited:|Do not retry this command|hook.{0,20}(denied|blocked)"; "i")) | {d: 1, id: $id}' "$f" >> "$denied_file" 2>/dev/null || true
+      | select(test("has been denied|requested permissions|not allowed here|Not edited:|Do not retry this command|hook.{0,20}(denied|blocked)"; "i"))
+      | {d: 1, id: $id, k: (if test("LSP call before the first"; "i") then "lsp" else "other" end)}' "$f" >> "$denied_file" 2>/dev/null || true
   done < <(find "$HOME/.claude/projects" -name '*.jsonl' -newer "$1" 2>/dev/null)
 }
 # tool_summary: {n, by: {tool: count} (lsp = all calls, also failed and empty ones), lsp_ok (lsp calls with a non-empty result; Claude Code: all calls, its result is not kept), lsp_empty (error, [], "No LSP server available"; "No diagnostics" is a valid answer and counts as ok), out_chars: {tool: characters of the results kept in the context (OpenCode only)}, bash_reads (bash commands that START with a print of file parts: sed -n, cat, head, tail, nl, od; a filter after a pipe is not one, nor is a write: a redirect or heredoc into a file), bash_read_ex (the first 3 of them, 70 characters each), reads: [{f, n}] (files with a repeated read: a read whose offset/limit range overlaps an earlier read of the same file, so other ranges of one file are not repeats; n = 1 + its repeated reads, so n - 1 counts them; at most 3, the last 50 characters of the path: the summary of record-run must fit in about 2100 B escaped: the termination message of a container is 2457 B, see tekton/task-record-run.yaml)} of tools_file, or null
@@ -530,9 +531,10 @@ tool_summary() {
     reads: ($rep | group_by(.) | map(. as $f | {f: (.[0] | .[-50:]), n: (length + 1)}) | sort_by(-.n) | .[0:3]),
     repeat_reads: ($rep | length), read_calls: ($ev | length),
     waits: ([.[] | select((.tool | IN("monitor", "taskoutput", "taskstop")) or (.tool == "bash" and ((.a.c // "") | test("(^|[;&| ])sleep "))))] | length)}
-    + {denied: $denied}' \
+    + {denied: $denied} + (if $dlsp > 0 then {denied_lsp: $dlsp} else {} end)' \
     --argjson den "$(jq -cs '[.[] | .id? // empty]' "$denied_file" 2>/dev/null || echo '[]')" \
-    --argjson denied "$(wc -l < "$denied_file" 2>/dev/null | tr -d ' ' | grep -E '^[0-9]+$' || echo 0)" "$tools_file" 2>/dev/null || echo null
+    --argjson denied "$(wc -l < "$denied_file" 2>/dev/null | tr -d ' ' | grep -E '^[0-9]+$' || echo 0)" \
+    --argjson dlsp "$(n="$(grep -c '"k":"lsp"' "$denied_file" 2>/dev/null || true)"; echo "${n:-0}")" "$tools_file" 2>/dev/null || echo null
 }
 # Debug record of the task (AGENT_DEBUG in routing.env, on by default; 0 switches it off): what the agent did and thought, kept for
 # the run's own look afterwards. Both engines already store the whole session under HOME: OpenCode the message and part rows
