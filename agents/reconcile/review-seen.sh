@@ -41,10 +41,11 @@ review_seen_mark() {
 # reviews) when ALL hold: the newer request is by a person with write access (author-ok), its focus contains the older one's (no instruction is
 # lost), the older run has not started its publish step (a review is never cut off while it is posted), its prepare step has reported the
 # commit it reviews and that is not the head of the pull request now (same commit: the running review is not touched). The person is told
-# (task_review_note kind "cancelled", review-drop.sh). REVIEW_STALE_CANCEL=off turns it off; every cancel is a log line. A check per older run
+# (task_review_note kind "stale", review-drop.sh). REVIEW_STALE_CANCEL=off turns it off; every cancel is a log line. A check per older run
 # at most every REVIEW_STALE_EVERY (30 s).
 REVIEW_STALE_CANCEL="${REVIEW_STALE_CANCEL:-on}"
 REVIEW_STALE_EVERY="${REVIEW_STALE_EVERY:-30}"
+# Cancelling is wider than the reaction the token of REVIEW_SEEN_REPOS was given for: its own list (default FACTORY_REPOS, gitops is not in it)
 
 # review_stale_pairs PAGE_JSON: "<older run> <newer run> <repo> <pr>" per older active manual run that a newer waiting request covers
 review_stale_pairs() {
@@ -60,7 +61,7 @@ review_stale_pairs() {
          focus: ({comment: $p["comment-body"]} | focus)}]
     | group_by(.repo + "#" + .pr)[] | . as $g
     | $g[] | select(.pending | not) | . as $a
-    | ([$g[] | select(.pending and .ok and .created > $a.created and ($a.focus == "" or (.focus | contains($a.focus))))] | last) as $n
+    | ([$g[] | select(.pending and .ok and .created > $a.created and ($a.focus == "" or (.focus | contains($a.focus))))] | sort_by(.created, .name) | last) as $n
     | select($n != null) | "\($a.name) \($n.name) \($a.repo) \($a.pr)"' "$1" 2>/dev/null
 }
 
@@ -74,7 +75,7 @@ review_stale_tick() {
     grep -qxF "$old" "$STATE/stale.done" 2>/dev/null && continue
     last="$(cat "$STATE/stale.$old" 2>/dev/null || echo 0)"; [ $(( now - last )) -ge "$REVIEW_STALE_EVERY" ] || continue
     echo "$now" > "$STATE/stale.$old"
-    [ -n "${REVIEW_SEEN_REPOS:-${FACTORY_REPOS:-}}" ] && [[ " ${REVIEW_SEEN_REPOS:-$FACTORY_REPOS} " != *" ${repo} "* ]] && continue
+    [ -n "${REVIEW_STALE_REPOS:-${FACTORY_REPOS:-}}" ] && [[ " ${REVIEW_STALE_REPOS:-$FACTORY_REPOS} " != *" ${repo} "* ]] && continue
     # The step reports of the older run: no `publish` TaskRun yet, `prepare` finished with the commit it reviews
     code="$(kapi GET "/apis/tekton.dev/v1/namespaces/${ns}/taskruns?labelSelector=tekton.dev%2FpipelineRun%3D${old}" "$STATE/stale-tr.json")"
     [ "$code" = 200 ] || { echo "review-stale: could not list the TaskRuns of ${old} (HTTP ${code})" >&2; continue; }
@@ -91,11 +92,14 @@ review_stale_tick() {
     cur="$(jq -r '.head.sha // ""' "$STATE/stale-pr.json" 2>/dev/null)"
     [[ "$cur" =~ ^[0-9a-f]{40}$ ]] || continue
     [ "$cur" != "$head" ] || continue
+    # Once more just before the cancel: `review` may have ended during the GitHub read and `publish` begun (the window stays a few milliseconds)
+    code="$(kapi GET "/apis/tekton.dev/v1/namespaces/${ns}/taskruns?labelSelector=tekton.dev%2FpipelineRun%3D${old}" "$STATE/stale-tr.json")"
+    [ "$code" = 200 ] && ! jq -e '[.items[]? | select(.metadata.labels["tekton.dev/pipelineTask"] == "publish")] | length > 0' "$STATE/stale-tr.json" >/dev/null 2>&1 || continue
     code="$(kapi PATCH "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns/${old}" "$STATE/stale-cancel.json" -H 'Content-Type: application/merge-patch+json' --data '{"spec":{"status":"CancelledRunFinally"}}')"
     if [ "$code" = 200 ]; then
       echo "$old" >> "$STATE/stale.done"; key="${repo}#${pr}"
       echo "$(date -u +%FT%TZ) review-stale: cancelled ${old}: it reviews ${head:0:7}, ${key} is at ${cur:0:7} now and ${new} waits"
-      task_review_note "$key" "$old" cancelled "$new" || task_review_note "$key" "$old" cancelled "$new" || echo "could not note the cancelled review ${old}" >&2
+      task_review_note "$key" "$old" stale "$new" || task_review_note "$key" "$old" stale "$new" || echo "could not note the cancelled review ${old}" >&2
     else echo "review-stale: could not cancel ${old} (HTTP ${code})" >&2; fi
   done < <(review_stale_pairs "$1")
   return 0

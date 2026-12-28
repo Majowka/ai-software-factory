@@ -2300,7 +2300,7 @@ kapi() { case "$1" in
   PATCH) echo "patch $2 ${*:4}" >> "$w/k8s-seen.log"; echo '{}' > "$3"; echo 200 ;; *) echo '{}' > "$3"; echo 200 ;; esac; }
 stale_reset() { : > "$w/k8s-seen.log"; rm -f "$STATE"/stale.* "$BACKOFF_FILE"; : > "$BUDGET_FILE"; }
 PRHEAD="$H2"; st_tr "$H1" 0 > "$w/tr.json"; stale_reset; review_stale_tick "$w/rs-page.json" > "$w/st.out" 2>&1
-grep -q "patch .*pipelineruns/pr-review-agent-301 .*CancelledRunFinally" "$w/k8s-seen.log" && grep -q "note o/r#5 pr-review-agent-301 cancelled pr-review-agent-302" "$w/k8s-seen.log" \
+grep -q "patch .*pipelineruns/pr-review-agent-301 .*CancelledRunFinally" "$w/k8s-seen.log" && grep -q "note o/r#5 pr-review-agent-301 stale pr-review-agent-302" "$w/k8s-seen.log" \
   && ok "review stale: the older active review of a commit that is no longer the head is cancelled and noted" || bad "review stale cancel: $(cat "$w/k8s-seen.log" "$w/st.out")"
 PRHEAD="$H1"; stale_reset; review_stale_tick "$w/rs-page.json" > "$w/st.out" 2>&1
 [ ! -s "$w/k8s-seen.log" ] && ok "review stale: the same commit is not touched" || bad "review stale same commit: $(cat "$w/k8s-seen.log")"
@@ -2311,6 +2311,14 @@ review_stale_tick "$w/rs-page.json" > "$w/st.out" 2>&1
 [ ! -s "$w/k8s-seen.log" ] && ok "review stale: a focus that the newer request does not contain is kept" || bad "review stale focus: $(cat "$w/k8s-seen.log")"
 stale_reset; { echo '{"items":['; { st_run pr-review-agent-301 600 0 "@ai review"; st_run pr-review-agent-302 60 1 "@ai review"; } | paste -sd, -; echo ']}'; } > "$w/rs-page.json"
 REVIEW_STALE_CANCEL=off review_stale_tick "$w/rs-page.json"; [ ! -s "$w/k8s-seen.log" ] && ok "review stale: REVIEW_STALE_CANCEL=off does nothing" || bad "review stale switch"
+
+# Scope: gitops (in REVIEW_SEEN_REPOS for the reaction only) is not cancelled; with two newer requests the newest is named
+PRHEAD="$H2"; st_tr "$H1" 0 > "$w/tr.json"; stale_reset
+REVIEW_STALE_REPOS="o/other" review_stale_tick "$w/rs-page.json" > "$w/st.out" 2>&1
+[ ! -s "$w/k8s-seen.log" ] && ok "review stale: a repository outside REVIEW_STALE_REPOS is not cancelled" || bad "review stale scope: $(cat "$w/k8s-seen.log")"
+stale_reset; { echo '{"items":['; { st_run pr-review-agent-301 600 0 "@ai review"; st_run pr-review-agent-303 30 1 "@ai review"; st_run pr-review-agent-302 60 1 "@ai review"; } | paste -sd, -; echo ']}'; } > "$w/rs-page2.json"
+review_stale_tick "$w/rs-page2.json" > "$w/st.out" 2>&1
+grep -q "note o/r#5 pr-review-agent-301 stale pr-review-agent-303" "$w/k8s-seen.log" && ok "review stale: the newest waiting request is the one named" || bad "review stale newest: $(cat "$w/k8s-seen.log")"
 
 # The queue note through the fast loop with the default threshold (15 s): a manual review waiting 30 s is noted, one waiting 5 s is not
 now="$(date +%s)"; RUNS_OK=1
@@ -2326,13 +2334,16 @@ now="$(date +%s)"
 rr_leases() { jq -n --argjson now "$now" '{items: [
   {metadata: {annotations: {"ai-factory/task": "o/r#110", "ai-factory/review-dropped": "\($now - 20):pr-review-agent-9001:replaced:pr-review-agent-9005 \($now - 30):pr-review-agent-9002:replaced:pr-review-agent-9005"}}},
   {metadata: {annotations: {"ai-factory/task": "o/r#111", "ai-factory/review-dropped": "\($now - 20):pr-review-agent-9101:replaced:pr-review-agent-9105", "ai-factory/review-replaced-noted": "pr-review-agent-9101"}}},
-  {metadata: {annotations: {"ai-factory/task": "o/r#112", "ai-factory/review-dropped": "\($now - 7200):pr-review-agent-9201:replaced:pr-review-agent-9205"}}}]}'; }
+  {metadata: {annotations: {"ai-factory/task": "o/r#112", "ai-factory/review-dropped": "\($now - 7200):pr-review-agent-9201:replaced:pr-review-agent-9205"}}},
+  {metadata: {annotations: {"ai-factory/task": "o/r#113", "ai-factory/review-dropped": "\($now - 10):pr-review-agent-9301:stale:pr-review-agent-9305"}}}]}'; }
 kapi() { case "$2" in *task-lease*) rr_leases > "$3"; echo 200 ;; *) echo '{}' > "$3"; echo 200 ;; esac; }
 : > "$w/gh.log"; : > "$w/tl.log"; : > "$BUDGET_FILE"; rm -f "$BACKOFF_FILE"
 review_replaced_tick > "$w/rr.out" 2>&1
 [ "$(grep -c "issues/110/comments" "$w/gh.log")" = 2 ] && grep -q "issuecomment-9001" "$w/gh.log" && grep -q "issuecomment-9005" "$w/gh.log" && grep -q "ai-factory:review-replaced pr-review-agent-9002" "$w/gh.log" \
   && ! grep -q "issues/111/" "$w/gh.log" && ! grep -q "issues/112/" "$w/gh.log" && grep -q "tl o/r#112 .*review-replaced-noted" "$w/tl.log" \
   && ok "review replaced: one note per replaced request with links to both comments; noted and old ones are not posted again" || bad "review replaced: $(cat "$w/gh.log" "$w/tl.log" "$w/rr.out")"
+grep "issues/113/comments" "$w/gh.log" | grep -q "was reviewing a commit that this pull request had left" && grep "issues/113/comments" "$w/gh.log" | grep -q "issuecomment-9305" \
+  && ok "review replaced: a stale-cancelled review is said on the pull request with its own text" || bad "review stale note: $(cat "$w/gh.log")"
 
 # A finished stage of a tick is progress for the liveness probe (/shared/reconcile-alive, limit 600 s): a tick of 6+ min with many tasks restarted the container
 # (2026-12-26 14:5xZ, 15:04Z). lap writes the heartbeat.
