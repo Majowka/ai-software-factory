@@ -16,17 +16,17 @@ now="$(date +%s)"
 
 # without gemini2 in AGY_POOLS nothing changes: the first account uses the pool Lease itself
 unset AGY_POOLS
-[ "$(agy_unit_lease gemini)" = agy-gemini ] && [ "$(agy_unit_lease claude)" = agy-claude ] && ok "one account: Leases as before"
+[ "$(agy_unit_lease gemini)" = agy-gemini ] && [ "$(agy_unit_lease claude)" = agy-claude ] && ok "one account: Leases as before" || fail "one account leases"
 agy_lease_set gemini $((now + 600)) x
 [ "$(cat "$log")" = "agy-gemini $((now + 600))" ] && ok "one account: pool Lease written directly" || fail "one account: $(cat "$log")"
 
 # with gemini2: account Leases, pool Lease only when both are closed
 : > "$log"; until_of=()
 AGY_POOLS="gemini claude gemini2"
-[ "$(agy_unit_lease gemini)" = agy-gemini-a1 ] && [ "$(agy_unit_lease gemini2)" = agy-gemini-a2 ] && ok "two accounts: own Lease per account"
-[ "$(agy_pool_re gemini2)" = Gemini ] && ok "gemini2 reads the Gemini group of its own usage reading"
+[ "$(agy_unit_lease gemini)" = agy-gemini-a1 ] && [ "$(agy_unit_lease gemini2)" = agy-gemini-a2 ] && ok "two accounts: own Lease per account" || fail "two account leases"
+[ "$(agy_pool_re gemini2)" = Gemini ] && ok "gemini2 reads the Gemini group of its own usage reading" || fail "pool_re"
 agy_lease_set gemini $((now + 600)) x
-! grep -q '^agy-gemini ' "$log" && ok "account 1 closed alone: pool Lease not written (agy stays open for the dispatcher)" || fail "pool Lease too early"
+if grep -q '^agy-gemini ' "$log"; then fail "pool Lease too early"; else ok "account 1 closed alone: pool Lease not written (agy stays open for the dispatcher)"; fi
 agy_lease_set gemini2 $((now + 9000)) x
 grep -q "^agy-gemini $((now + 600))\$" "$log" && ok "both closed: pool Lease until the earlier reopening" || fail "both closed: $(cat "$log")"
 # account 1 reopens (Lease expired), account 2 stays closed: the pool Lease is not extended
@@ -40,5 +40,9 @@ echo one > "$a/f"; echo two > "$b/f"
 AGY_AUTH="$(tar -czf - -C "$a" f | base64 -w0)"; AGY_AUTH_2="$(tar -czf - -C "$b" f | base64 -w0)"
 agy_login 1 "$d/h1"; agy_login 2 "$d/h2"
 [ "$(cat "$d/h1/f")" = one ] && [ "$(cat "$d/h2/f")" = two ] && ok "agy_login unpacks the login of the right account" || fail login
-AGY_AUTH_2=""; ! agy_login 2 "$d/h2" && ok "no second login: agy_login fails" || fail "empty login"
+AGY_AUTH_2=""; if agy_login 2 "$d/h2"; then fail "empty login"; else ok "no second login: agy_login fails"; fi
+# a broken archive must not overwrite the active login (staging)
+echo keep > "$d/h2/f"; AGY_AUTH_2="$(tar -czf - -C "$b" f | base64 -w0 | head -c 40)"
+if agy_login 2 "$d/h2"; then fail "broken archive accepted"; fi
+[ "$(cat "$d/h2/f")" = keep ] && ok "a broken archive leaves the active login untouched" || fail "login overwritten by a broken archive"
 echo "agy2-account-test: passed"

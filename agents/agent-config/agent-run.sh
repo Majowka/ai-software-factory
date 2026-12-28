@@ -1187,19 +1187,27 @@ agy_gemini_sync() {
   llm_block_set agy-gemini "$m" "both agy Gemini accounts are closed"
 }
 agy_lease_set() { llm_block_set "$(agy_unit_lease "$1")" "$2" "$3"; agy_gemini_sync; } # unit until reason
-# agy_login <account 1|2> <dir>: unpack that account's login into dir
+# agy_login <account 1|2> <dir>: unpack that account's login into dir. Extracted into a private staging directory first and copied over only
+# when it is complete, so a broken archive never overwrites the login that is active in dir.
 agy_login() {
-  if [ "$1" = 2 ]; then printf '%s' "${AGY_AUTH_2:-}" | base64 -d 2>/dev/null | tar -xz -C "$2" 2>/dev/null
-  else printf '%s' "${AGY_AUTH:-}" | base64 -d 2>/dev/null | tar -xz -C "$2" 2>/dev/null; fi
+  local a st
+  if [ "$1" = 2 ]; then a="${AGY_AUTH_2:-}"; else a="${AGY_AUTH:-}"; fi
+  st="$(mktemp -d)" || return 1
+  if printf '%s' "$a" | base64 -d 2>/dev/null | tar -xz -C "$st" 2>/dev/null && [ -n "$(ls -A "$st" 2>/dev/null)" ]; then
+    cp -a "$st"/. "$2"/ 2>/dev/null; local r=$?; rm -rf "$st"; return $r
+  fi
+  rm -rf "$st"; return 1
 }
 agy_unit_account() { [ "$1" = gemini2 ] && echo 2 || echo 1; }
-# agy_read_usage <account>: `agy -p /usage` JSON of that account (own temporary HOME), empty when unreadable
+# agy_read_usage <account>: `agy -p /usage` JSON of that account (own temporary HOME), empty when unreadable; rc 3 when its login archive is unusable
 agy_read_usage() {
   local h u
-  h="$(mktemp -d)" || return 0; chmod 700 "$h" || { rm -rf "$h"; return 0; }
+  h="$(mktemp -d)" || return 3; chmod 700 "$h" || { rm -rf "$h"; return 3; }
   if agy_login "$1" "$h"; then
     u="$(HOME="$h" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true AGY_CLI_DISABLE_AUTO_UPDATE=true timeout 40 agy -p /usage --output-format json --print-timeout 20s 2>/dev/null)" || u=""
     printf '%s' "$u"
+  else
+    rm -rf "$h"; return 3 # unusable login archive (not the same as an unreadable usage reading)
   fi
   rm -rf "$h"
 }
@@ -1419,8 +1427,9 @@ run_agy() { # $1: note for the header
     else
       llm_slot_release
       echo "=== ${task}: no usable login for agy ${pool} (account ${want}): trying the next unit ===" | tee -a "$log"
-      agy_lease_set "$pool" $(( $(date +%s) + ${AGY_NO_LOGIN_BLOCK_SECONDS:-900} )) "no usable agy login (account ${want})"
-      tried="${tried} ${pool}"; continue
+      gu=$(( $(date +%s) + ${AGY_NO_LOGIN_BLOCK_SECONDS:-900} ))
+      agy_lease_set "$pool" "$gu" "no usable agy login (account ${want})"
+      tried="${tried} ${pool}"; tried_until="$(agy_earlier "$tried_until" "$gu")"; continue
     fi
   fi
   echo "=== ${task}: agy ${pool} ${model:-default}${bug:+ (bug)}${1:+ $1} ===" | tee -a "$log"
@@ -1510,7 +1519,7 @@ router_remaining() { # $1 engine -> fraction 0..1 (0 = unusable), "-" = no crede
       if [ "${r:-0}" -gt 0 ] 2>/dev/null; then echo 0; return; fi
       jq -r '[.usage[]? | (.percent // 0)] | (if length == 0 then 1 else (1 - (max / 100)) end) | (. / 0.5) | if . < 0 then 0 elif . > 1 then 1 else . end' <<<"$u" 2>/dev/null || echo 1 ;;
     agy)
-      local ucache="${agy_usage_cache:-$HOME/.agy-usage.json}" pp gu g5f gwf now_ts best=0 x a1ok=1 has2=0 u2r empty_json='{}'
+      local ucache="${agy_usage_cache:-$HOME/.agy-usage.json}" pp gu g5f gwf now_ts best=0 x a1ok=1 has2=0 u2r u2rc u2chk empty_json='{}'
       agy_has2 && [ -n "${AGY_AUTH_2:-}" ] && has2=1
       [ -n "${AGY_AUTH:-}" ] || [ "$has2" = 1 ] || { echo "-"; return; }
       if [ "$(llm_block_until agy)" -gt "$(date +%s)" ]; then echo 0; return; fi
@@ -1534,7 +1543,11 @@ router_remaining() { # $1 engine -> fraction 0..1 (0 = unusable), "-" = no crede
         [ "$(llm_block_until "$(agy_unit_lease "$pp")")" -gt "$now_ts" ] && continue
         if [ "$pp" = gemini2 ]; then
           [ -n "${AGY_AUTH_2:-}" ] || continue
-          [ -n "${u2r+x}" ] || { u2r="$(agy_read_usage 2)"; [ -n "$(jq -r '.command.data.groups // empty' <<<"$u2r" 2>/dev/null)" ] || u2r=""; }
+          if [ -z "${u2chk:-}" ]; then
+            u2rc=0; u2r="$(agy_read_usage 2)" || u2rc=$?; u2chk=1
+            [ -n "$(jq -r '.command.data.groups // empty' <<<"$u2r" 2>/dev/null)" ] || u2r=""
+          fi
+          [ "${u2rc:-0}" -ne 3 ] || continue
           read -r gu g5f gwf <<<"$(agy_pool_gate "${u2r:-$empty_json}" "$pp")"
         elif [ "$a1ok" = 0 ]; then continue
         else read -r gu g5f gwf <<<"$(agy_pool_gate "$u" "$pp")"
