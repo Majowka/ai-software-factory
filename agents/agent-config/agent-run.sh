@@ -1296,7 +1296,7 @@ agy_no_pool_block() {
 }
 run_agy() { # $1: note for the header
   local model raw err out agy_prompt agy_mark until_ts now_ts t s u ucache="${agy_usage_cache:-$HOME/.agy-usage.json}"
-  local pool p bu gu g5f gwf min_until known_until tried="" tried_until=0 obs_min obs_skip=0 a1_ok=1 cur_acct=1 u2="" u2_read=0 pu blind want
+  local pool p bu gu g5f gwf min_until known_until tried="" tried_until=0 obs_min obs_skip=0 a1_ok=1 cur_acct=1 u2="" u2_read=0 u2rc=0 pu blind want
   until_ts="$(llm_block_until agy)"; now_ts="$(date +%s)"
   if [[ "$until_ts" =~ ^[0-9]+$ ]] && [ "$until_ts" -gt "$now_ts" ]; then
     echo "=== ${task}: Antigravity quota used up until $(date -u -d "@${until_ts}" '+%F %H:%M UTC'): not calling agy ===" | tee -a "$log"
@@ -1359,7 +1359,17 @@ run_agy() { # $1: note for the header
           { [ "$min_until" -eq 0 ] || [ "$gu" -lt "$min_until" ]; } && min_until="$gu"
           continue
         fi
-        if [ "$u2_read" = 0 ]; then u2="$(agy_read_usage 2)"; u2_read=1; [ -n "$(jq -r '.command.data.groups // empty' <<<"$u2" 2>/dev/null)" ] || u2=""; fi
+        if [ "$u2_read" = 0 ]; then
+          u2rc=0; u2="$(agy_read_usage 2)" || u2rc=$?; u2_read=1
+          [ -n "$(jq -r '.command.data.groups // empty' <<<"$u2" 2>/dev/null)" ] || u2=""
+        fi
+        if [ "$u2rc" = 3 ]; then # unusable login archive: closed before a slot is taken
+          gu=$(( now_ts + ${AGY_NO_LOGIN_BLOCK_SECONDS:-900} ))
+          agy_lease_set "$p" "$gu" "no usable agy login (account 2)"
+          echo "=== ${task}: agy ${p}: the login in antigravity-auth-2 is unusable: not used until $(date -u -d "@${gu}" '+%F %H:%M UTC') ===" | tee -a "$log"
+          { [ "$min_until" -eq 0 ] || [ "$gu" -lt "$min_until" ]; } && min_until="$gu"
+          continue
+        fi
         pu="$u2"
       else
         [ "$a1_ok" = 1 ] || continue
