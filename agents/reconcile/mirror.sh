@@ -44,6 +44,8 @@ MIRROR_IDLE_PER_TICK="${MIRROR_IDLE_PER_TICK:-15}"
 # still taken (the rest next tick): a full pass took 40-65 s and held ai:queued / ai:working back by a whole tick
 MIRROR_IDLE_PER_TICK_BUSY="${MIRROR_IDLE_PER_TICK_BUSY:-3}"
 MIRROR_BUSY_BUDGET="${MIRROR_BUSY_BUDGET:-20}"
+# While a run works: open-PR tasks (ai:review / ai:merge) taken per pass from their own cursor, exempt from the busy budget
+MIRROR_OPEN_PER_TICK="${MIRROR_OPEN_PER_TICK:-4}"
 MIRROR_ECHO_FILE="${MIRROR_ECHO_FILE:-/shared/mirror-echo.log}"
 MCACHE="$STATE/mcache"
 mkdir -p "$MCACHE" "$STATE/mirror"
@@ -638,7 +640,7 @@ mirror_tick() {
     [ "$n" -lt "$MIRROR_PER_TICK" ] || break
     # A run waits or works: past the budget only the hot tasks are taken, the others (first in the next tick) wait
     if [ "$hot_any" = 1 ] && [ $(( $(date +%s) - t0 )) -ge "$MIRROR_BUSY_BUDGET" ] \
-       && ! jq -e '.active or .pending or (.slot_wait // false) or ((.mirror // "") | test("^ai:(working|queued)( |$)"))' <<<"$line" >/dev/null 2>&1; then over=1; continue; fi
+       && ! jq -e '.active or .pending or (.slot_wait // false) or (.sweep // false) or ((.mirror // "") | test("^ai:(working|queued)( |$)"))' <<<"$line" >/dev/null 2>&1; then over=1; continue; fi
     task="$(jq -r .task <<<"$line")"; repo="${task%#*}"; number="${task##*#}"
     seen=$((seen + 1))
     pulse
@@ -777,15 +779,16 @@ mirror_tick() {
 # first, then MIRROR_IDLE_PER_TICK of the others, in turn: a pass over all of them takes minutes and held back ai:queued /
 # ai:working of new runs.
 mirror_order() {
-  local at n hot=0 tick
+  local at oat n hot=0 tick on="$MIRROR_OPEN_PER_TICK"
   at="$(cat "$STATE/mirror.cursor" 2>/dev/null || echo 0)"
+  oat="$(cat "$STATE/mirror.cursor.open" 2>/dev/null || echo 0)"
   # While a run waits or works only a few of the idle tasks go with it (and the cursor moves by as many)
   n="$MIRROR_IDLE_PER_TICK"
   jq -se 'any(.[]; .active or .pending or (.slot_wait // false))' "$1" >/dev/null 2>&1 && n="$MIRROR_IDLE_PER_TICK_BUSY" && hot=1
   # While a run waits or works, tasks finished more than 5 minutes ago (their review / gate / CI may still change) only in every
   # third pass: each costs several GitHub reads
   tick="$(cat "$STATE/mirror.tickno" 2>/dev/null || echo 0)"; echo $(( tick + 1 )) > "$STATE/mirror.tickno"
-  jq -c -s --argjson hot "$hot" --argjson tick "$tick" --argjson now "$2" --argjson at "$at" --argjson n "$n" --argjson keep "${MIRROR_DONE_SECONDS:-172800}" '
+  jq -c -s --argjson hot "$hot" --argjson tick "$tick" --argjson now "$2" --argjson at "$at" --argjson oat "$oat" --argjson on "$on" --argjson n "$n" --argjson keep "${MIRROR_DONE_SECONDS:-172800}" '
     def hotf: .active or .pending or (.slot_wait // false);
     def busy: .active or .pending or ((.outcome.done // "" | fromdateiso8601? // 0) > $now - 1800);
     # A state label of a run (working / queued) on a task that has no run: wrong now, taken in every pass (mm#8412 kept ai:working for hours)
@@ -797,13 +800,22 @@ mirror_order() {
     # Done: out of the rounds at once without a pull request, with one after MIRROR_DONE_SECONDS (2 days). The Lease stays.
     def old: ((.mirror // "") | test("^ai:done( |$)")) and (((.prs // []) | length) == 0
       or ((.renewed // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // $now) < $now - $keep);
+    def settled: (hotf | not) and (stale | not);
+    # While a run works, the open-PR tasks that finished nothing lately were taken only in every third pass, one place further each
+    # time, and after the busy budget not at all: with 90 tasks a pull request waited for days (infrastructure 27.12: 8 pull
+    # requests with changes requested stayed under ai:merge). Now MIRROR_OPEN_PER_TICK of them go every pass from a cursor of their
+    # own, marked "sweep" (the busy budget does not skip them), so a pass over all of them takes a known number of passes.
     (map(select(hotf)) + map(select(stale))
-      + (map(select((busy or openpr) and (hotf | not) and (stale | not)
+      + (map(select((busy or (openpr and $hot == 0)) and settled
       and ($hot == 0 or $tick % 3 == 0 or ((.outcome.done // "" | fromdateiso8601? // 0) > $now - 300)))) | length as $k
       | if $k < 2 then . else .[($tick % $k):] + .[:($tick % $k)] end)
+      + (if $hot == 1 then (map(select(openpr and (busy | not))) | . as $o | length as $l
+          | (if $l <= $on then $o else ($o + $o)[($oat % $l):($oat % $l) + $on] end) | map(. + {sweep: true})) else [] end)
       + (map(select((busy or old or openpr or stale) | not)) | . as $i | length as $l
       | if $l <= $n then $i else ($i + $i)[($at % $l):($at % $l) + $n] end)) | .[]' "$1"
   echo $(( at + n )) > "$STATE/mirror.cursor"
+  [ "$hot" = 1 ] && echo $(( oat + on )) > "$STATE/mirror.cursor.open"
+  return 0
 }
 
 # mirror_digest TASKS: (mtasks.all: one writer per issue / pull request. A Lease of a pull request owned by an issue's task is

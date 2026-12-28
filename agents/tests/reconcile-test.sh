@@ -965,7 +965,14 @@ printf '%s
 ordd() { ( STATE="$w/ord5"; rm -rf "$STATE"; mkdir -p "$STATE"; echo "$1" > "$STATE/mirror.tickno"; MIRROR_IDLE_PER_TICK=1 MIRROR_IDLE_PER_TICK_BUSY=1; mirror_order "$w/order3.jsonl" "$now" | jq -r .task | tr '
 ' ' ' ); }
 [ "$(ordd 0)" = "p1 p2 p3 " ] && [ "$(ordd 1)" = "p2 p3 p1 " ] && [ "$(ordd 2)" = "p3 p1 p2 " ] && ok "mirror_order: open-PR tasks rotate between passes" || bad "mirror_order rotation: $(ordd 0) | $(ordd 1) | $(ordd 2)"
-grep -qF '(.mirror // "") | test("^ai:(working|queued)( |$)"))'"'"' <<<"$line"' agents/reconcile/mirror.sh && ok "mirror: the busy budget does not skip a stale state label" || bad "mirror busy budget wiring"
+# While a run works the open-PR tasks go from a cursor of their own, a few every pass, marked sweep (infrastructure 27.12: 8 PRs starved under ai:merge)
+printf '%s
+' '{"task":"h","active":true}' '{"task":"q1","mirror":"ai:merge"}' '{"task":"q2","mirror":"ai:merge"}' '{"task":"q3","mirror":"ai:review"}' '{"task":"q4","mirror":"ai:merge"}' '{"task":"q5","mirror":"ai:merge"}' > "$w/order4.jsonl"
+orde() { ( STATE="$w/ord6"; mkdir -p "$STATE"; echo "$1" > "$STATE/mirror.tickno"; MIRROR_OPEN_PER_TICK=2 MIRROR_IDLE_PER_TICK=1 MIRROR_IDLE_PER_TICK_BUSY=1; mirror_order "$w/order4.jsonl" "$now" | jq -r 'if .sweep then "\(.task)*" else .task end' | tr '
+' ' ' ); }
+rm -rf "$w/ord6"; o1="$(orde 1)"; o2="$(orde 2)"; o3="$(orde 4)"
+[ "$o1" = "h q1* q2* " ] && [ "$o2" = "h q3* q4* " ] && [ "$o3" = "h q5* q1* " ] && ok "mirror_order: hot pass takes a few open-PR tasks from their own cursor, every pass" || bad "mirror_order open cursor: $o1 | $o2 | $o3"
+grep -qF '(.sweep // false) or ((.mirror // "") | test("^ai:(working|queued)( |$)"))'"'"' <<<"$line"' agents/reconcile/mirror.sh && ok "mirror: the busy budget does not skip a stale state label" || bad "mirror busy budget wiring"
 
 # mget: a prefetched answer is taken once, then GitHub is asked again
 ( STATE="$w/pre-t"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"
