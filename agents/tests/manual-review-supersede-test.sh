@@ -62,4 +62,7 @@ got="$(jq -c -f "$w/list.jq" "$w/page2.json" | jq -rs -f "$w/sup.jq")"
 { echo '{"items":['; { run d1 2026-12-27T22:00:00Z pending '@ai review check x'; run d2 2026-12-27T22:10:00Z pending '@ai review check x and y'; run d3 2026-12-27T22:20:00Z pending '@ai review check z'; } | paste -sd, -; echo ']}'; } > "$w/page5.json"
 got="$(jq -c -f "$w/list.jq" "$w/page5.json" | jq -rs -f "$w/sup.jq" | tr '\n' ';')"
 [ "$got" = "d1 d2 o/r#7 rv-d1;" ] || fail "an unrelated newest request hid the covering one: '$got'"
+# Case of the focus text counts (Foo.go is not foo.go); the command itself is case-insensitive
+{ echo '{"items":['; { run e1 2026-12-27T22:00:00Z pending '@ai review check Foo.go'; run e2 2026-12-27T22:10:00Z pending '@AI Review check foo.go'; } | paste -sd, -; echo ']}'; } > "$w/page6.json"
+[ -z "$(jq -c -f "$w/list.jq" "$w/page6.json" | jq -rs -f "$w/sup.jq")" ] || fail "focus case was ignored"
 echo "ok   manual review supersede: waiting plain requests are replaced by the newest, an active run and a request with its own focus are kept"
