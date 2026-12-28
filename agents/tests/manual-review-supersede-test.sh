@@ -55,4 +55,11 @@ got="$(jq -c -f "$w/list.jq" "$w/page2.json" | jq -rs -f "$w/sup.jq")"
 # A newer request whose author was not found to have write access (no author-ok) replaces nothing
 { echo '{"items":['; { run b1 2026-12-27T22:00:00Z pending '@ai review'; run b2 2026-12-27T22:10:00Z pending '@ai review' 7 comment "" false; } | paste -sd, -; echo ']}'; } > "$w/page3.json"
 [ -z "$(jq -c -f "$w/list.jq" "$w/page3.json" | jq -rs -f "$w/sup.jq")" ] || fail "a request of a person without write access replaced another one"
+# A horizontal rule inside the request is text, not a footer: the instruction after it is kept; only the generated footer is cut
+{ echo '{"items":['; { run c1 2026-12-27T22:00:00Z pending $'@ai review\n\n---\nCheck the migration'; run c2 2026-12-27T22:10:00Z pending '@ai review'; } | paste -sd, -; echo ']}'; } > "$w/page4.json"
+[ -z "$(jq -c -f "$w/list.jq" "$w/page4.json" | jq -rs -f "$w/sup.jq")" ] || fail "an instruction after a horizontal rule was dropped"
+# A (focus X), B covers X, C unrelated and newest: B still replaces A
+{ echo '{"items":['; { run d1 2026-12-27T22:00:00Z pending '@ai review check x'; run d2 2026-12-27T22:10:00Z pending '@ai review check x and y'; run d3 2026-12-27T22:20:00Z pending '@ai review check z'; } | paste -sd, -; echo ']}'; } > "$w/page5.json"
+got="$(jq -c -f "$w/list.jq" "$w/page5.json" | jq -rs -f "$w/sup.jq" | tr '\n' ';')"
+[ "$got" = "d1 d2 o/r#7 rv-d1;" ] || fail "an unrelated newest request hid the covering one: '$got'"
 echo "ok   manual review supersede: waiting plain requests are replaced by the newest, an active run and a request with its own focus are kept"

@@ -2286,6 +2286,15 @@ grep -q "pipelineruns/pr-review-agent-101" "$w/k8s-seen.log" && ok "review seen:
 gapi_post() { printf 'post %s %s\n' "$1" "$2" >> "$w/gh.log"; echo 201; }
 : > "$w/gh.log"; REVIEW_SEEN=0 review_seen_tick; [ ! -s "$w/gh.log" ] && ok "review seen: REVIEW_SEEN=0 does nothing" || bad "review seen switch"
 
+# The queue note through the fast loop with the default threshold (15 s): a manual review waiting 30 s is noted, one waiting 5 s is not
+now="$(date +%s)"; RUNS_OK=1
+{ echo '{"items":['; { rs_run pr-review-agent-201 "$(date -u -d "@$((now - 30))" +%FT%TZ)" x 601; rs_run pr-review-agent-202 "$(date -u -d "@$((now - 5))" +%FT%TZ)" x 602; } | paste -sd, -; echo ']}'; } > "$w/rs-page.json"
+: > "$w/gh.log"; : > "$BUDGET_FILE"; rm -f "$STATE/qn.last" "$BACKOFF_FILE"; unset QUEUE_NOTE_AFTER
+kapi() { case "$1:$2" in GET:*pipelineruns*) cp "$w/rs-page.json" "$3"; echo 200 ;; GET:*task-lease*) qn_leases > "$3"; echo 200 ;; *) echo '{}' > "$3"; echo 200 ;; esac; }
+review_seen_tick > "$w/rs.out" 2>&1
+grep -q "ai-factory:queued pr-review-agent-201" "$w/gh.log" && ! grep -q "ai-factory:queued pr-review-agent-202" "$w/gh.log" \
+  && ok "review seen: the queue note of a manual review comes from the fast loop after 15 s (default threshold)" || bad "review seen note: $(cat "$w/gh.log" "$w/rs.out")"
+
 # --- review_replaced_tick: a replaced `@ai review` is said on the pull request (review-drop.sh) ---
 now="$(date +%s)"
 rr_leases() { jq -n --argjson now "$now" '{items: [

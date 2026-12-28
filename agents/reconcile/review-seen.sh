@@ -27,8 +27,12 @@ review_seen_pending() {
 # review_seen_mark RUN [ok]: annotation ai-factory/seen on the run; with `ok` also ai-factory/author-ok (the author may write to the repository:
 # only such a request may replace another one, run-dispatcher)
 review_seen_mark() {
-  kapi PATCH "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns/$1" "$STATE/mark.json" -H 'Content-Type: application/merge-patch+json' \
-    --data "$(jq -cn --arg t "$(date -u +%FT%TZ)" --arg ok "${2:-}" '{metadata: {annotations: ({"ai-factory/seen": $t} + (if $ok == "ok" then {"ai-factory/author-ok": "true"} else {} end))}}')"
+  local code
+  code="$(kapi PATCH "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns/$1" "$STATE/mark.json" -H 'Content-Type: application/merge-patch+json' \
+    --data "$(jq -cn --arg t "$(date -u +%FT%TZ)" --arg ok "${2:-}" '{metadata: {annotations: ({"ai-factory/seen": $t} + (if $ok == "ok" then {"ai-factory/author-ok": "true"} else {} end))}}')")"
+  # 404: the run is gone, nothing to mark; any other answer is tried again next pass
+  case "$code" in 200|404) echo "$1" >> "$STATE/seen.done"; return 0 ;; esac
+  echo "review-seen: could not mark ${1} (HTTP ${code}), next pass" >&2; return 1
 }
 
 # review_seen_tick: one pass; 0 always
@@ -44,14 +48,15 @@ review_seen_tick() {
     # The list comes from the API server's cache (resourceVersion=0: no etcd read) and can be a moment old: a run marked a second ago is not done twice
     grep -qxF "$run" "$STATE/seen.done" 2>/dev/null && continue
     if [ "$age" -gt "$REVIEW_SEEN_MAX_AGE" ] || { [ -n "${FACTORY_REPOS:-}" ] && [[ " $FACTORY_REPOS " != *" ${repo} "* ]]; }; then
-      review_seen_mark "$run" >/dev/null; echo "$run" >> "$STATE/seen.done"; continue
+      review_seen_mark "$run" >/dev/null; continue
     fi
     gh_token || { echo "review-seen: no GitHub token, ${run} waits" >&2; return 0; }
     # A person without write access gets no sign (authorize-author refuses the run; a sign would promise a review) and cannot replace another request
+    [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && return 0
     input_can_write "$author" "$repo"; rc=$?
     if [ "$rc" = 2 ]; then echo "review-seen: could not read the permission of ${author} on ${repo}, ${run} waits" >&2; continue; fi
     if [ "$rc" = 1 ]; then
-      review_seen_mark "$run" >/dev/null; echo "$run" >> "$STATE/seen.done"
+      review_seen_mark "$run" >/dev/null
       echo "$(date -u +%FT%TZ) review-seen: ${run}: ${author} cannot write to ${repo}, no sign"; continue
     fi
     budget_take 1 || { echo "$(date -u +%FT%TZ) review-seen: ${run} waits: ${BUDGET_WHY:-budget}" >&2; return 0; }
@@ -60,7 +65,7 @@ review_seen_tick() {
     # A 403 that is a rate limit is tried again after the backoff (gapi_post set it); any other refusal is remembered
     if grep -q 'HTTP 403' "$STATE/seen.err" 2>/dev/null && rate_limited "$STATE/post.headers" "$STATE/out.json"; then cat "$STATE/seen.err" >&2; continue; fi
     [ "$rc" = 0 ] || cat "$STATE/seen.err" >&2
-    review_seen_mark "$run" ok >/dev/null; echo "$run" >> "$STATE/seen.done"
+    review_seen_mark "$run" ok >/dev/null
     echo "$(date -u +%FT%TZ) review-seen: ${run}: eyes on comment ${cid} of ${repo} after ${age} s"
   done < <(review_seen_pending "$STATE/page.json" "$now")
   # The queue note: only when a manual review still waits after REVIEW_QUEUE_NOTE_AFTER
