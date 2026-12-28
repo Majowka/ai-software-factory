@@ -237,7 +237,9 @@ spec:
             - name: filter
               value: body.action == 'created' && body.issue.state == 'open'
                 && has(body.issue.pull_request) && body.sender.type != 'Bot'
-                && body.comment.body.matches('^@ai\\s+(?i:review)(\\s|$)')
+                && (body.comment.body.matches('^@ai\\s+(?i:review)(\\s|$)')
+                  || (!body.comment.body.matches('^@ai(\\s|$)')
+                    && body.comment.body.matches('(?i)(?:^|\\n)(?:[^>\\n][^\\n]*\\s)?@ai\\s+review\\s*$')))
           ref:
             kind: ClusterInterceptor
             name: cel
