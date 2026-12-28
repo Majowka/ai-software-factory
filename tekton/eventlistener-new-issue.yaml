@@ -244,6 +244,36 @@ spec:
       name: pr-review-request
       template:
         ref: pr-review
+    # The same review when `@ai review` is the END of a comment that starts with other text ("Fixed all 5 remarks. @ai review"):
+    # a person writes the request after the explanation. Only `review`, and only as the last words (an optional `.` or `!`
+    # after it); a comment that starts with `@ai` keeps its own trigger above, so one comment never starts two runs.
+    - bindings:
+        - kind: TriggerBinding
+          ref: pr-review-request
+      interceptors:
+        - params:
+            - name: secretRef
+              value:
+                secretKey: secret
+                secretName: github-webhook-secret
+            - name: eventTypes
+              value:
+                - issue_comment
+          ref:
+            kind: ClusterInterceptor
+            name: github
+        - params:
+            - name: filter
+              value: body.action == 'created' && body.issue.state == 'open'
+                && has(body.issue.pull_request) && body.sender.type != 'Bot'
+                && !body.comment.body.matches('^@ai(\\s|$)')
+                && body.comment.body.matches('\\s@ai\\s+(?i:review)[.!]?\\s*\\z')
+          ref:
+            kind: ClusterInterceptor
+            name: cel
+      name: pr-review-request-tail
+      template:
+        ref: pr-review
     # `@ai ...` on the conversation of any open pull request (also human ones), except `@ai review`: the agent works on the
     # PR head branch and pushes a new commit as the bot (never a force push). `@ai fix` alone fixes the failing CI of the
     # head commit. authorize-author checks the commenter (write or more), prepare refuses pull requests from forks.
