@@ -20,8 +20,8 @@ b = s.index("'", a)
 open(sys.argv[2] + "/sup.jq", "w").write(s[a:b])
 PY
 [ -s "$w/list.jq" ] && [ -s "$w/sup.jq" ] || fail "the jq programs were not found in the dispatcher"
-run() { # NAME CREATED STATUS COMMENT_BODY [PR] [MODE] [DONE]
-  jq -cn --arg n "$1" --arg c "$2" --arg st "$3" --arg b "$4" --arg pr "${5:-7}" --arg mode "${6:-comment}" --arg done "${7:-}" '{metadata: {name: $n, creationTimestamp: $c},
+run() { # NAME CREATED STATUS COMMENT_BODY [PR] [MODE] [DONE] [AUTHOR_OK=true]
+  jq -cn --arg n "$1" --arg c "$2" --arg st "$3" --arg b "$4" --arg pr "${5:-7}" --arg mode "${6:-comment}" --arg done "${7:-}" --arg ok "${8:-true}" '{metadata: {name: $n, creationTimestamp: $c, resourceVersion: ("rv-" + $n), annotations: (if $ok == "true" then {"ai-factory/author-ok": "true"} else {} end)},
     spec: ({pipelineRef: {name: "pr-review-agent"}, params: [{name: "repo-full-name", value: "o/r"}, {name: "pr-number", value: $pr}, {name: "comment-body", value: $b},
       {name: "mode", value: $mode}]} + (if $st == "pending" then {status: "PipelineRunPending"} else {} end)),
     status: (if $done != "" then {completionTime: $done} else {} end)}'; }
@@ -43,12 +43,16 @@ jq -c -f "$w/list.jq" "$w/page.json" > "$w/runs.jsonl"
 [ "$(jq -r 'select(.name == "pr-review-agent-4") | .focus' "$w/runs.jsonl")" = "check the migration" ] || fail "focus of a request with a text"
 [ "$(jq -r 'select(.name == "pr-review-agent-auto-9-aaaaaaaaaaaa") | .manual' "$w/runs.jsonl")" = false ] || fail "an automatic review is not manual"
 got="$(jq -rs -f "$w/sup.jq" "$w/runs.jsonl" | sort | tr '\n' ';')"
+# every run is author-ok here; each line ends with the resourceVersion of the older run (the delete precondition)
 # PR 7: 1 (plain) -> by 5; 2 (plain) -> by 5; 3 is active (kept); 4 has a focus that 5 does not contain (kept); 5 is the newest.
 # PR 8: 6 has a longer focus than 7 (7 does not contain it): kept; 7 is the newest. PR 9: only one manual one. PR 10: 10 is done, 11 alone.
-want='pr-review-agent-1 pr-review-agent-5 o/r#7;pr-review-agent-2 pr-review-agent-5 o/r#7;'
+want='pr-review-agent-1 pr-review-agent-5 o/r#7 rv-pr-review-agent-1;pr-review-agent-2 pr-review-agent-5 o/r#7 rv-pr-review-agent-2;'
 [ "$got" = "$want" ] || fail "supersede: got '$got', want '$want'"
 # A newer request that contains the focus of the older one replaces it
 { echo '{"items":['; { run a1 2026-12-27T22:00:00Z pending '@ai review check the migration'; run a2 2026-12-27T22:10:00Z pending '@ai review check the migration and the tests'; } | paste -sd, -; echo ']}'; } > "$w/page2.json"
 got="$(jq -c -f "$w/list.jq" "$w/page2.json" | jq -rs -f "$w/sup.jq")"
-[ "$got" = "a1 a2 o/r#7" ] || fail "a newer request with the same focus and more: got '$got'"
+[ "$got" = "a1 a2 o/r#7 rv-a1" ] || fail "a newer request with the same focus and more: got '$got'"
+# A newer request whose author was not found to have write access (no author-ok) replaces nothing
+{ echo '{"items":['; { run b1 2026-12-27T22:00:00Z pending '@ai review'; run b2 2026-12-27T22:10:00Z pending '@ai review' 7 comment "" false; } | paste -sd, -; echo ']}'; } > "$w/page3.json"
+[ -z "$(jq -c -f "$w/list.jq" "$w/page3.json" | jq -rs -f "$w/sup.jq")" ] || fail "a request of a person without write access replaced another one"
 echo "ok   manual review supersede: waiting plain requests are replaced by the newest, an active run and a request with its own focus are kept"

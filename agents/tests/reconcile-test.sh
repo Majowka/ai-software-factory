@@ -1875,7 +1875,7 @@ prc() { # name pr created comment-body: a pr-comment-agent run (pending)
 rrun() { # name pr created pending(true|false) mode: a pr-review-agent run
   jq -cn --arg n "$1" --arg nr "$2" --arg c "$3" --arg pend "$4" --arg m "$5" '{metadata: {name: $n, creationTimestamp: $c, resourceVersion: "rv-\($n)"},
     spec: ({pipelineRef: {name: "pr-review-agent"}, params: [{name: "repo-full-name", value: "o/r"}, {name: "pr-number", value: $nr}, {name: "mode", value: $m}]}
-      + (if $pend == "true" then {status: "PipelineRunPending"} else {} end)), status: {}}'
+      + (if $pend == "true" then {status: "PipelineRunPending"} else {} end)), status: {}} | .metadata.annotations = {"ai-factory/author-ok": "true"}'
 }
 {
   rrun pr-review-agent-run-a1 50 "$T0" true auto      # older waiting auto review of PR 50 -> deleted
@@ -2262,23 +2262,25 @@ grep -q "issues/96/" "$w/gh.log" && ok "queue note scope: with REVIEW_SEEN=0 the
 source "$repo_root/agents/reconcile/review-seen.sh"
 now="$(date +%s)"
 rs_run() { jq -cn --arg n "$1" --arg c "$2" --arg a "${3:-}" --arg cid "${4:-555}" --arg mode "${5:-comment}" --arg done "${6:-}" '{metadata: ({name: $n, creationTimestamp: $c} + (if $a != "" then {annotations: {"ai-factory/seen": $a}} else {} end)),
-  spec: {status: "PipelineRunPending", params: [{name: "repo-full-name", value: "o/r"}, {name: "pr-number", value: "5"}, {name: "comment-id", value: $cid}, {name: "mode", value: $mode}]},
+  spec: {status: "PipelineRunPending", params: [{name: "repo-full-name", value: "o/r"}, {name: "pr-number", value: "5"}, {name: "comment-id", value: $cid}, {name: "mode", value: $mode}, {name: "comment-author", value: (if $cid == "560" then "stranger" else "kamil" end)}]},
   status: (if $done != "" then {completionTime: $done} else {} end)}'; }
 t0="$(date -u -d "@$((now - 4))" +%FT%TZ)"; told="$(date -u -d "@$((now - 7200))" +%FT%TZ)"
-{ echo '{"items":['; { rs_run pr-review-agent-101 "$t0"; rs_run pr-review-agent-102 "$t0" 2026-12-28T00:00:00Z 556; rs_run pr-review-agent-auto-5-abc "$t0" "" 557 auto
+{ echo '{"items":['; { rs_run pr-review-agent-101 "$t0"; rs_run pr-review-agent-105 "$t0" "" 560; rs_run pr-review-agent-102 "$t0" 2026-12-28T00:00:00Z 556; rs_run pr-review-agent-auto-5-abc "$t0" "" 557 auto
   rs_run pr-review-agent-103 "$told" "" 558; rs_run pr-review-agent-104 "$t0" "" 559 comment "$t0"; } | paste -sd, -; echo ']}'; } > "$w/rs-page.json"
-got="$(review_seen_pending "$w/rs-page.json" "$now" | awk '{print $1 " " $3}' | tr '\n' ';')"
-[ "$got" = "pr-review-agent-101 555;pr-review-agent-103 558;" ] && ok "review seen: runs of people without the mark are picked (not marked, automatic or finished ones)" || bad "review seen pending: $got"
+got="$(review_seen_pending "$w/rs-page.json" "$now" | awk '{print $1 " " $3 " " $5}' | tr '\n' ';')"
+[ "$got" = "pr-review-agent-101 555 kamil;pr-review-agent-105 560 stranger;pr-review-agent-103 558 kamil;" ] && ok "review seen: runs of people without the mark are picked (not marked, automatic or finished ones)" || bad "review seen pending: $got"
 kapi() { case "$1" in
   GET) case "$2" in *pipelineruns*) cp "$w/rs-page.json" "$3"; echo 200 ;; *) echo '{"items":[]}' > "$3"; echo 200 ;; esac ;;
-  PATCH) echo "patch $2" >> "$w/k8s-seen.log"; echo '{}' > "$3"; echo 200 ;; *) echo '{}' > "$3"; echo 200 ;; esac; }
+  PATCH) echo "patch $2 ${*:4}" >> "$w/k8s-seen.log"; echo '{}' > "$3"; echo 200 ;; *) echo '{}' > "$3"; echo 200 ;; esac; }
 gapi_post() { printf 'post %s %s\n' "$1" "$2" >> "$w/gh.log"; echo 201; }
-: > "$w/gh.log"; : > "$w/k8s-seen.log"; : > "$BUDGET_FILE"; rm -f "$BACKOFF_FILE"; REVIEW_SEEN_MAX_AGE=3600
+input_can_write() { [ "$1" != stranger ]; }
+: > "$w/gh.log"; : > "$w/k8s-seen.log"; : > "$BUDGET_FILE"; rm -f "$BACKOFF_FILE" "$STATE/seen.done"; REVIEW_SEEN_MAX_AGE=3600
 review_seen_tick > "$w/rs.out" 2>&1
 grep -q 'post repos/o/r/issues/comments/555/reactions {"content":"eyes"}' "$w/gh.log" && ! grep -q "comments/558/" "$w/gh.log" && ! grep -q "comments/556/" "$w/gh.log" \
   && grep -q "patch /apis/tekton.dev/v1/namespaces/.*/pipelineruns/pr-review-agent-101" "$w/k8s-seen.log" && grep -q "pipelineruns/pr-review-agent-103" "$w/k8s-seen.log" \
-  && ok "review seen: eyes on the comment and the mark on the run; a request older than an hour is only marked" || bad "review seen tick: $(cat "$w/gh.log" "$w/k8s-seen.log" "$w/rs.out")"
-: > "$w/gh.log"; gapi_post() { echo 403; }; echo '{}' > "$STATE/post.headers"; : > "$w/k8s-seen.log"
+  && ! grep -q "comments/560/" "$w/gh.log" && grep -q "pipelineruns/pr-review-agent-105" "$w/k8s-seen.log" && grep -q "author-ok" "$w/k8s-seen.log" \
+  && ok "review seen: eyes on the comment and the mark on the run; no sign for a person without write access; a request older than an hour is only marked" || bad "review seen tick: $(cat "$w/gh.log" "$w/k8s-seen.log" "$w/rs.out")"
+: > "$w/gh.log"; gapi_post() { echo 403; }; echo '{}' > "$STATE/post.headers"; : > "$w/k8s-seen.log"; rm -f "$STATE/seen.done"
 review_seen_tick > "$w/rs.out" 2>&1
 grep -q "pipelineruns/pr-review-agent-101" "$w/k8s-seen.log" && ok "review seen: a refused reaction (no permission) is remembered, not retried" || bad "review seen 403: $(cat "$w/k8s-seen.log" "$w/rs.out")"
 gapi_post() { printf 'post %s %s\n' "$1" "$2" >> "$w/gh.log"; echo 201; }

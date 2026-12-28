@@ -294,6 +294,8 @@ spec:
                     then "\($p["repo-full-name"])#\($p["pr-number"])" else null end),
                   auto: ((($p.mode // "comment") == "auto") or (($p.mode // "comment") == "observe")),
                   personfix: ((.metadata.annotations["ai-factory/review-for"] // "") == "person-fix"),
+                  rv: .metadata.resourceVersion,
+                  author_ok: ((.metadata.annotations["ai-factory/author-ok"] // "") == "true"),
                   manual: (.spec.pipelineRef.name == "pr-review-agent" and ($p["pr-number"] // "") != "" and (($p.mode // "comment") == "comment")),
                   focus: ((($p["comment-body"] // "" | tostring) + "\n") | split("\n---\n")[0] | ascii_downcase | gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "")
                     | sub("^@ai review"; "") | sub("^ "; "") | sub(" $"; "")),
@@ -379,10 +381,10 @@ spec:
               if [ "${MANUAL_REVIEW_SUPERSEDE:-on}" = on ] && [ "$rvmode" != off ]; then
                 jq -rs '[.[] | select(.manual and (.done | not) and (.cancelling | not))] | group_by(.review)[] | sort_by(.created, .name) as $g
                   | $g[] | . as $r | select($r.pending)
-                  | ([$g[] | select(.name != $r.name and (.created > $r.created or (.created == $r.created and .name > $r.name)))] | last) as $by
+                  | ([$g[] | select(.author_ok and .name != $r.name and (.created > $r.created or (.created == $r.created and .name > $r.name)))] | last) as $by
                   | select($by != null and ($r.focus == "" or ($by.focus | contains($r.focus))))
-                  | "\($r.name) \($by.name) \($r.review)"' /tmp/runs.jsonl > /tmp/manual-supersede.txt 2>/dev/null || : > /tmp/manual-supersede.txt
-                while read -r run newer rkey; do
+                  | "\($r.name) \($by.name) \($r.review) \($r.rv)"' /tmp/runs.jsonl > /tmp/manual-supersede.txt 2>/dev/null || : > /tmp/manual-supersede.txt
+                while read -r run newer rkey rv; do
                   [ -n "$run" ] || continue
                   if [ "$rvmode" != enforce ]; then
                     grep -qxF "$run" /tmp/review-observed.txt 2>/dev/null && continue
@@ -390,10 +392,12 @@ spec:
                     echo "$(date -u +%FT%TZ) observe: would delete ${run} (replaced by ${newer}, a newer \`@ai review\` of ${rkey})"
                     continue
                   fi
-                  code="$(api DELETE "${runs_path}/${run}" /tmp/delete.json)"
+                  # Only the version that was listed as waiting: a run that started meanwhile (resourceVersion changed) answers 409 and is kept
+                  code="$(api DELETE "${runs_path}/${run}" /tmp/delete.json -H 'Content-Type: application/json' --data "{\"preconditions\":{\"resourceVersion\":\"${rv}\"}}")"
                   case "$code" in
                     200|202|404) echo "$run" >> /tmp/gone.txt; echo "$(date -u +%FT%TZ) deleted ${run}: replaced by ${newer}, a newer \`@ai review\` of ${rkey} (HTTP ${code})"
                       task_review_note "$rkey" "$run" replaced "$newer" || task_review_note "$rkey" "$run" replaced "$newer" || echo "could not note the replaced review ${run} on the Lease of ${rkey}" >&2 ;;
+                    409) echo "$(date -u +%FT%TZ) ${run} changed while it was to be replaced (started?): kept" ;;
                     *) echo "could not delete ${run} (HTTP ${code}), it is tried again: $(jq -r '.message // .' /tmp/delete.json 2>/dev/null)" >&2 ;;
                   esac
                 done < /tmp/manual-supersede.txt
