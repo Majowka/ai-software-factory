@@ -26,6 +26,21 @@ out="$(tool_summary)"
 [ "$(jq -c '[.repeat_reads, .read_calls]' <<<"$out")" = '[1,5]' ] || { echo "FAIL denied/bash ranges: $out" >&2; exit 1; }
 [ "$(jq -c '.denied' <<<"$out")" = 2 ] || { echo "FAIL denied: $out" >&2; exit 1; }
 echo "ok: only reads of an overlapping range count as repeats; refused attempts are left out, bash ranges count"
+# denied_lsp: refusals of lsp-gate.sh (a read or an edit before the first LSP call) are counted apart, so an alert can tell them from a refused permission rule
+printf '{"d":1,"id":"d1","k":"lsp"}\n{"d":1,"id":"d3","k":"other"}\n{"d":1,"id":"d4","k":"lsp"}\n' > "$denied_file"
+out="$(tool_summary)"
+[ "$(jq -c '[.denied, .denied_lsp]' <<<"$out")" = '[3,2]' ] || { echo "FAIL denied_lsp: $out" >&2; exit 1; }
+printf '{"d":1,"id":"d1","k":"other"}\n' > "$denied_file"; out="$(tool_summary)"
+[ "$(jq -c 'has("denied_lsp")' <<<"$out")" = false ] || { echo "FAIL denied_lsp must be absent without lsp-gate refusals: $out" >&2; exit 1; }
+python3 - "$repo_root/agents/agent-config" <<'PY2' || { echo "FAIL lsp-gate refusal text vs denied_lsp pattern" >&2; exit 1; }
+import os, re, sys
+txt = open(os.path.join(sys.argv[1], "lsp-gate.sh")).read()
+reasons = re.findall(r'permissionDecisionReason: \((.*?)\)\}\}', txt, re.S)
+assert len(reasons) == 2, reasons
+for r in reasons:
+    assert re.search("LSP call before the first", r, re.I), "lsp-gate refusal does not match the denied_lsp pattern: " + r[:60]
+print("ok: both refusals of lsp-gate.sh match the denied_lsp pattern")
+PY2
 # the refusal text of deny-full-suite.sh must match the pattern that counts tools.denied (agent-run.sh, tool_calls_claude)
 python3 - "$repo_root/agents/agent-config" "$w" <<'PY'
 import os, sys, re
