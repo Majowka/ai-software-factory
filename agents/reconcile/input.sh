@@ -200,11 +200,13 @@ input_review() {
   [ "$code" = 2 ] && return 2
   if [ "$im" = observe ]; then echo "$(date -u +%FT%TZ) observe: input: review card ${task} by ${actor}: would act"; return 0; fi
   if [ "$code" != 0 ]; then
-    input_revert "$repo" "$n" "" "@${actor} \`Zrob review\` nie uruchamia fabryki: potrzebne jest prawo zapisu do ${repo}." card
+    input_revert "$repo" "$n" "" "@${actor} \`Zrob review\` nie uruchamia fabryki: potrzebne jest prawo zapisu do ${repo}." card || return 2
     return 0
   fi
-  if [ -n "$(input_task_runs "$task")" ]; then
-    input_revert "$repo" "$n" "" "@${actor} \`Zrob review\`: run tego zadania już trwa albo czeka, drugi nie startuje." card
+  # a pull request of a task counts as that task (TASK_OF_FILE), as in input_task_runs
+  d="$(awk -v k="$task" '$1 == k { v = $2 } END { print v }' "$TASK_OF_FILE" 2>/dev/null)"
+  if [ -n "$(input_task_runs "${d:-$task}")" ]; then
+    input_revert "$repo" "$n" "" "@${actor} \`Zrob review\`: run tego zadania już trwa albo czeka, drugi nie startuje." card || return 2
     return 0
   fi
   code="$(gapi_get "repos/${repo}/issues/${n}" "" "$STATE/issue.json" "$STATE/issue.headers")"
@@ -218,7 +220,7 @@ input_review() {
       '{"repo-url": "https://github.com/\($r).git", "repo-full-name": $r, "pr-number": $n, "comment-id": $c, "comment-author": $a,
         "comment-body": "@ai review", delivery: $d}')" \
       "$(jq -cn --arg a "$actor" '{"ai-factory/actor": $a, "ai-factory/started-by": "card Zrob review"}')" \
-      || input_revert "$repo" "$n" "" "$failed" card
+      || input_revert "$repo" "$n" "" "$failed" card || return 2
   else
     code="$(gapi_get "repos/${repo}" "" "$STATE/repo.json" "$STATE/repo.headers")"
     [ "$code" = 200 ] || { echo "input: could not read ${repo} (HTTP ${code})" >&2; return 2; }
@@ -228,7 +230,7 @@ input_review() {
         "issue-title": .title, "comment-id": $c, "comment-author": $a, "comment-body": "", "base-branch": $b, delivery: $d}' "$STATE/issue.json")" \
       "$(jq -cn --arg a "$actor" '{"ai-factory/actor": $a, "ai-factory/started-by": "card Zrob review"}')"
     then input_human "$task" ai:triage "$(date +%s)" "$actor"
-    else input_revert "$repo" "$n" "" "$failed" card; fi
+    else input_revert "$repo" "$n" "" "$failed" card || return 2; fi
   fi
 }
 

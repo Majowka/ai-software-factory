@@ -173,6 +173,8 @@ sync_tidy() {
     # ever. Columns of the factory's work only; a column people added to the board themselves is theirs, and W kolejce
     # holds a person's move until its run exists.
     case "$status" in ""|"W pracy"|"Recenzja"|"Merge") want=Backlog ;; *) return 1 ;; esac
+    # a run of the task still waits or works (the label was just taken off): the card stays, the mirror labels it again
+    [ -z "$status" ] || [ -z "$(input_task_runs "$task")" ] || return 0
   fi
   age=$(( $(date +%s) - $(jq -rn --arg a "$at" '$a | fromdateiso8601? // 0') ))
   if [ "$status" = "$want" ]; then

@@ -1737,6 +1737,10 @@ t5="$(SYNC_ARCHIVED=0; sync_tidy observe "$(card false "W pracy" "$old")")"
 [[ "$t5" == *"W pracy -> Backlog"* ]] && ! sync_tidy observe "$(card false "Zrob review" "$old")" \
   && ! sync_tidy observe "$(card false "W kolejce" "$old")" \
   && ok "sync tidy: a card in work without a state label goes to Backlog, W kolejce and a people's column are left" || bad "sync tidy stale: $t5"
+input_task_runs() { echo "r true 1"; }
+sync_tidy observe "$(card false "W pracy" "$old")" > "$STATE/tidy.log" && [ ! -s "$STATE/tidy.log" ] \
+  && ok "sync tidy: a card whose task has a live run stays" || bad "sync tidy live run"
+source "$repo_root/agents/reconcile/input.sh"
 ! sync_tidy observe "$(card false Triage "$old")" && ok "sync tidy: an open card with a Status is left to its label" || bad "sync tidy open"
 mm="$(sync_mutations s0 IT2 ai:needs-human "pytania")"
 [ "$(grep -c . <<<"$mm")" = 2 ] && grep -q 'value: {singleSelectOptionId: "o8"}' <<<"$mm" && grep -q 'fieldId: "FP", value: {text: "\[człowiek\] pytania"}' <<<"$mm" \
@@ -1829,6 +1833,8 @@ input_review '{"actor":"eve","delivery":"ef"}' o/r#5
 calls=""; input_template_run() { return 1; }
 input_review '{"actor":"kamil","delivery":"ab-12"}' o/r#5; input_review '{"actor":"kamil","delivery":"cd-34"}' o/r#6
 [ "$calls" = "comment o/r#5;comment o/r#6;" ] && ok "sync: a Zrob review run that cannot be created is said, not dropped" || bad "input_review failed run: $calls"
+input_revert() { return 1; }
+input_review '{"actor":"kamil","delivery":"ab-12"}' o/r#5; [ $? = 2 ] && ok "sync: a Zrob review comment over budget is tried again" || bad "input_review comment retry"
 source "$repo_root/agents/reconcile/input.sh"
 rm -f "$MODE_DIR/sync"; SYNC_PROJECT_ID=""
 
