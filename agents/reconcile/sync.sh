@@ -14,8 +14,8 @@
 #                  wake-up ConfigMap) becomes the label move of input.sh (sync_input): Backlog, Triage and W kolejce by a
 #                  person with write on the item's repository; a bot-owned column is taken back by the next full read.
 #                  Draft issues, items of repositories outside FACTORY_REPOS and moves by bots are ignored.
-#   tidy           what the project's built-in workflows would do (no API turns them on): an open card with no Status and no
-#                  state label goes to Backlog; a closed or merged one (an issue: with no open pull request that closes it)
+#   tidy           what the project's built-in workflows would do (no API turns them on): an open card with no state label
+#                  and no Status, or a Status that claims work (W pracy, Recenzja, Merge), goes to Backlog; a closed or merged one (an issue: with no open pull request that closes it)
 #                  to Done; a card in Done for SYNC_ARCHIVE_DAYS (2) is archived, SYNC_ARCHIVE_PER_TICK (20) a read.
 # Setup (once, enforce): the project is named SYNC_PROJECT_TITLE ("Fabryka"), Status gets the eight columns, the
 # fields are created when missing. Views (board, "Do mnie", by repository) and the project's base role are set by hand
@@ -28,6 +28,8 @@ SYNC_EVERY="${SYNC_EVERY:-300}"
 SYNC_MAX_ITEMS="${SYNC_MAX_ITEMS:-2000}"
 SYNC_ARCHIVE_DAYS="${SYNC_ARCHIVE_DAYS:-2}"
 SYNC_ARCHIVE_PER_TICK="${SYNC_ARCHIVE_PER_TICK:-20}"
+# A column people added to the board by hand: a card moved there orders a review (input.sh input_review)
+SYNC_REVIEW_COLUMN="${SYNC_REVIEW_COLUMN:-Zrob review}"
 SYNC_DIR="$STATE/sync"
 mkdir -p "$SYNC_DIR"
 
@@ -165,8 +167,15 @@ sync_tidy() {
   local m="$1" line="$2" item task status at f="$SYNC_DIR/fields.json" want="" age muts cur
   IFS=$'' read -r item task status at <<<"$(jq -r '[.item, .task, (.status // ""), (.status_at // "")] | join("")' <<<"$line")"
   if [ "$(jq -r '.finished // false' <<<"$line")" = true ]; then want=Done
-  elif [ -z "$status" ] && [ "$(jq -r '.labels | length' <<<"$line")" = 0 ]; then want=Backlog
-  else return 1; fi
+  elif [ "$(jq -r '.labels | length' <<<"$line")" != 0 ]; then return 1
+  else
+    # No state label: a new card, or one whose label was removed (idle sweep) and would otherwise say "in progress" for
+    # ever. Columns of the factory's work only; a column people added to the board themselves is theirs, and W kolejce
+    # holds a person's move until its run exists.
+    case "$status" in ""|"W pracy"|"Recenzja"|"Merge") want=Backlog ;; *) return 1 ;; esac
+    # a run of the task still waits or works (the label was just taken off): the card stays, the mirror labels it again
+    [ -z "$status" ] || [ -z "$(input_task_runs "$task")" ] || return 0
+  fi
   age=$(( $(date +%s) - $(jq -rn --arg a "$at" '$a | fromdateiso8601? // 0') ))
   if [ "$status" = "$want" ]; then
     [ "$want" = Done ] && [ -n "$at" ] && [ "$age" -ge $(( SYNC_ARCHIVE_DAYS * 86400 )) ] || return 0
@@ -199,7 +208,7 @@ sync_candidates() {
        "ai:merge": "Merge", "ai:done": "Done", "ai:needs-human": "Potrzebny człowiek"} as $col
     | select(.task != null)
     | if (.finished // false) then select(.status != "Done" or ((.status_at // "") | fromdateiso8601? // $now) <= $now - $arch)
-      elif (.status // "") == "" and (.labels | length) == 0 then .
+      elif (.labels | length) == 0 and ((.status // "") | IN("", "W pracy", "Recenzja", "Merge")) then .
       else select((.labels | length) == 1 and (.status != $col[.labels[0]]
         or ($o[.task] as $v | $v != null and ((($v[0:4] | any(. != "")) and $v[0:4] != [.etap, .silnik, .porazka, .pr]) or $v[4] != (if (.wznowienia // 0) > 0 then (.wznowienia | tostring) else "" end))))) end' "$1" 2>/dev/null \
     || cat "$1"
@@ -357,7 +366,7 @@ sync_input() {
   [ -n "$SYNC_PROJECT_ID" ] && [ "$(jq -r '.project // ""' <<<"$rec")" = "$SYNC_PROJECT_ID" ] || return 0
   [ "$(jq -r '.field // ""' <<<"$rec")" = Status ] || return 0
   to="$(jq -r '.to // ""' <<<"$rec")"; label="$(sync_label "$to")"
-  [ -n "$label" ] || return 0
+  [ -n "$label" ] || [ "$to" = "$SYNC_REVIEW_COLUMN" ] || return 0
   content="$(jq -r '.content // ""' <<<"$rec")"
   [ -n "$content" ] || { echo "$(date -u +%FT%TZ) input: card move without an issue (draft), ignored"; return 0; }
   q="$(jq -cn --arg c "$content" '{query: "query($c: ID!) { node(id: $c) { __typename ... on Issue { number repository { nameWithOwner } } ... on PullRequest { number repository { nameWithOwner } } } }", variables: {c: $c}}')"
@@ -376,5 +385,6 @@ sync_input() {
   fi
   # The card goes back to its label's column with the next full read unless the move is taken
   touch "$SYNC_DIR/now"
+  [ "$to" != "$SYNC_REVIEW_COLUMN" ] || { input_review "$rec" "$task"; return; }
   input_apply "$(jq -c --arg t "$task" --arg l "$label" '. + {task: $t, label: $l, via: "card"}' <<<"$rec")"
 }
