@@ -1029,8 +1029,12 @@ spec:
             # The org project board "Fabryka" (#62, agents/reconcile/sync.sh; switch sync)
             - name: SYNC_PROJECT_ID
               value: PVT_kwDOEDXnfs4BUW3b
+            # gitops (1239095803) is in the token only for the eyes of `@ai review` (review-seen.sh, REVIEW_SEEN_REPOS);
+            # it stays out of FACTORY_REPOS (board sync, CI wait and task Leases do not apply to it)
             - name: GH_APP_TOKEN_REPOSITORY_IDS
-              value: "1471545507,1041602102,1195616591,1482078480"
+              value: "1471545507,1041602102,1195616591,1482078480,1239095803"
+            - name: REVIEW_SEEN_REPOS
+              value: "Majowka/ai-software-factory Majowka/mesh-manager Majowka/infrastructure Majowka/factory-canary Majowka/gitops"
             # The same repositories by name: input and sync act only on these (I11)
             - name: FACTORY_REPOS
               value: "Majowka/ai-software-factory Majowka/mesh-manager Majowka/infrastructure Majowka/factory-canary"
