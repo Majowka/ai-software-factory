@@ -808,12 +808,14 @@ spec:
           [ -n "$BASE" ] || { echo "No base branch from the API"; exit 1; }
           gh auth setup-git
           G=(git -c core.fsmonitor= -c core.hooksPath=/dev/null)
-          git_retry "${G[@]}" clone -q --no-tags --single-branch --branch "$BASE" -- "https://github.com/${REPO_FULL_NAME}.git" "$W/repo"
+          git_retry "${G[@]}" clone -q --no-tags --single-branch --filter=blob:none --branch "$BASE" -- "https://github.com/${REPO_FULL_NAME}.git" "$W/repo"
           net_retry "${G[@]}" -C "$W/repo" fetch -q origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/pull/${PR_NUMBER}" || true
+          # The clone has no blobs (--filter=blob:none): the checkout and the diff fetch them from GitHub, so both get the same
+          # bounded retries and the network marker as the clone. --output truncates the file on every try.
           "${G[@]}" -C "$W/repo" checkout -q --detach "$REVIEW_HEAD_SHA" \
-            || { "${G[@]}" -C "$W/repo" fetch -q origin "$REVIEW_HEAD_SHA" && "${G[@]}" -C "$W/repo" checkout -q --detach "$REVIEW_HEAD_SHA"; }
+            || { net_retry "${G[@]}" -C "$W/repo" fetch -q origin "$REVIEW_HEAD_SHA" && net_retry "${G[@]}" -C "$W/repo" checkout -q --detach "$REVIEW_HEAD_SHA"; }
           [ "$("${G[@]}" -C "$W/repo" rev-parse HEAD)" = "$REVIEW_HEAD_SHA" ] || { echo "The clean clone is not at the reviewed commit"; exit 1; }
-          "${G[@]}" -C "$W/repo" diff --no-color "origin/${BASE}...${REVIEW_HEAD_SHA}" > "$W/pr.diff"
+          net_retry "${G[@]}" -C "$W/repo" diff --no-color --output="$W/pr.diff" "origin/${BASE}...${REVIEW_HEAD_SHA}"
           bash /config/ci-failures.sh "$REPO_FULL_NAME" "$REVIEW_HEAD_SHA" "$W/ci-failures.md"
           # Recompute linked issues and flag any factory-authored issue lacking human confirmation
           : > "$W/unconfirmed-factory-issues.txt"
