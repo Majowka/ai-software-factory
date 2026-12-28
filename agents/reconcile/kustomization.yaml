@@ -27,6 +27,7 @@ configMapGenerator:
       - plan-state.sh
       - review-drop.sh
       - queue-note.sh
+      - review-seen.sh
       - review-ci.sh
   - name: reconcile-sync
     files:

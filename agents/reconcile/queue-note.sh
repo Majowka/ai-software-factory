@@ -13,11 +13,12 @@ QUEUE_NOTE_MAX_AGE="${QUEUE_NOTE_MAX_AGE:-21600}"
 
 # queue_note_pending LEASES_JSON RUNS_JSONL TASK_OF NOW: one line "<task> <run> <key> <holder or -> <age>" per waiting run not noted yet
 queue_note_pending() {
-  jq -rn --argjson now "$4" --argjson after "$QUEUE_NOTE_AFTER" --slurpfile l "$1" --rawfile m "$3" --slurpfile r "$2" '
+  jq -rn --arg scope "${QN_SCOPE:-$([ "${REVIEW_SEEN:-1}" = 1 ] && echo rest || echo all)}" --argjson now "$4" --argjson after "$QUEUE_NOTE_AFTER" --slurpfile l "$1" --rawfile m "$3" --slurpfile r "$2" '
     ($m | split("\n") | map(select(length > 0) | split(" ")) | map({key: .[0], value: .[1]}) | from_entries) as $of
     | ([$l[0].items[]? | (.metadata.annotations // {}) as $a | select(($a["ai-factory/task"] // "") != "")
         | {key: $a["ai-factory/task"], value: {holder: (.spec.holderIdentity // ""), noted: (($a["ai-factory/queue-noted"] // "") | split(" "))}}] | from_entries) as $lease
     | $r[] | select(.pending == true and (.done == null) and (.cancelling | not) and .key != null and (.name | startswith("pr-review-agent-auto-") | not))
+    | select(($scope == "all") or (($scope == "manual") == (.name | test("^pr-review-agent-[0-9]+$"))))
     | ($of[.key] // .key) as $task | ($lease[$task] // {holder: "", noted: []}) as $le
     | (.name) as $name | select(($le.noted | index($name)) == null)
     | ($now - ((.requested // .created) | fromdateiso8601)) as $age | select($age >= $after)

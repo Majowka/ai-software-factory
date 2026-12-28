@@ -693,6 +693,8 @@ source "$RDIR/review-drop.sh"
 source "$RDIR/queue-note.sh"
 # Automatic reviews wait for the finished CI of their commit (review-ci.sh; switch REVIEW_WAIT_CI)
 source "$RDIR/review-ci.sh"
+# `@ai review` of a person: eyes and the queue note within seconds, on its own clock (review-seen.sh)
+source "$RDIR/review-seen.sh"
 
 # tick_sleep: the pause before the next tick. RECONCILE_BUSY_SECONDS (15) while a task has a waiting or working run or one that
 # finished in the last 5 minutes (its outcome and the next label are due), otherwise RECONCILE_SECONDS: a transition of the
@@ -734,6 +736,9 @@ echo "reconcile: runs of closed issues / pull requests in ${ns}, every ${RECONCI
 ( STATE="$STATE/map"; mkdir -p "$STATE/cache"
   while kill -0 "$$" 2>/dev/null; do sleep "${MAP_POLL_SECONDS:-10}"; map_waiting; done ) &
 map_pid=$!
+# The `@ai review` requests of people: eyes within seconds (review-seen.sh), next to the tick, with its own state directory
+( review_seen_loop ) &
+seen_pid=$!
 # The long phases (mirror, sync) take webhook deliveries and people's moves in between their items (wake.sh, pulse)
 PULSE=1
 # lap NAME: the seconds since the last lap, for the log of a slow tick
@@ -741,7 +746,7 @@ lap() { local t; t="$(date +%s)"; laps="${laps} $1=$(( t - lap_at ))s"; lap_at="
 while :; do
   # A new version of the ConfigMap (mounted as a volume, updated in place): start over with it
   if [ "$(cat "$DIR"/*.sh 2>/dev/null | sha256sum)" != "$self" ]; then
-    echo "$(date -u +%FT%TZ) configuration changed, restarting"; kill "$map_pid" 2>/dev/null; exec bash "$DIR/reconcile.sh"
+    echo "$(date -u +%FT%TZ) configuration changed, restarting"; kill "$map_pid" "$seen_pid" 2>/dev/null; exec bash "$DIR/reconcile.sh"
   fi
   start="$(date +%s)"; laps=""; lap_at="$start"
   # People first: a backlog stops in the reconcile round right after it
@@ -769,6 +774,7 @@ while :; do
   sync_tick
   sync_stage_tick; lap sync
   review_drop_tick
+  review_replaced_tick
   review_ci_tick
   queue_note_tick
   date +%s > "$ALIVE_FILE"
