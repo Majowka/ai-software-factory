@@ -1836,6 +1836,8 @@ input_review '{"actor":"kamil","delivery":"ab-12"}' o/r#5; input_review '{"actor
 input_revert() { return 1; }
 input_review '{"actor":"kamil","delivery":"ab-12"}' o/r#5; [ $? = 2 ] && ok "sync: a Zrob review comment over budget is tried again" || bad "input_review comment retry"
 source "$repo_root/agents/reconcile/input.sh"
+( budget_take() { :; }; gapi_post() { echo 500; }; ! input_revert o/r 5 "" x card 2>/dev/null ) \
+  && ok "input: a comment GitHub refuses is a failure" || bad "input_revert HTTP 500"
 rm -f "$MODE_DIR/sync"; SYNC_PROJECT_ID=""
 
 # Review runs (switch review): newest automatic review per PR, limit per day, debounce, low priority

@@ -60,7 +60,7 @@ input_revert() {
     printf '%s %s %s\n' "${repo}#${n}" "-${label}" "$(date +%s)" >> "$MIRROR_ECHO_FILE" 2>/dev/null
   fi
   code="$(gapi_post "repos/${repo}/issues/${n}/comments" "$(jq -cn --arg b "$msg" '{body: $b}')" "$STATE/out.json")"
-  [ "$code" = 201 ] || echo "input: could not comment on ${repo}#${n} (HTTP ${code})" >&2
+  [ "$code" = 201 ] || { echo "input: could not comment on ${repo}#${n} (HTTP ${code})" >&2; return 1; }
 }
 
 # input_template_run TEMPLATE NAME PARAMS_JSON ANNOTATIONS_JSON: creates the PipelineRun of a TriggerTemplate (read
