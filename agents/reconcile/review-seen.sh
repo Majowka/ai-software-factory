@@ -117,9 +117,10 @@ REVIEW_CLOSED_EVERY="${REVIEW_CLOSED_EVERY:-60}"
 review_closed_tick() {
   [ "$REVIEW_CLOSED_CANCEL" = on ] || return 0
   [ -n "${REVIEW_SEEN_REPOS:-}" ] || return 0
-  [ "$(mode cancel 2>/dev/null || echo observe)" = enforce ] || return 0
-  local run repo pr code last now state; now="$(date +%s)"
-  while read -r run repo pr; do
+  local cmode; cmode="$(mode cancel 2>/dev/null || echo observe)"
+  [ "$cmode" = off ] && return 0
+  local run repo pr pending rv code last now state; now="$(date +%s)"
+  while read -r run repo pr pending rv; do
     [ -n "$run" ] || continue
     [[ " $REVIEW_SEEN_REPOS " == *" ${repo} "* ]] || continue
     # The main tick already stops the runs of the repositories it knows
@@ -134,6 +135,18 @@ review_closed_tick() {
     [ "$code" = 200 ] || { echo "review-closed: could not read ${repo}#${pr} (HTTP ${code})" >&2; continue; }
     state="$(jq -r '.state // ""' "$STATE/closed-pr.json" 2>/dev/null)"
     [ "$state" = closed ] || continue
+    if [ "$cmode" != enforce ]; then echo "$(date -u +%FT%TZ) observe: would $([ "$pending" = true ] && echo delete || echo cancel) ${run}: ${repo}#${pr} is closed"; continue; fi
+    if [ "$pending" = true ]; then
+      # A waiting run is deleted (as reconcile.sh does), only if unchanged: CancelledRunFinally on a pending run would leave it running until the timeout
+      code="$(kapi DELETE "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns/${run}" "$STATE/closed-cancel.json" -H 'Content-Type: application/json' --data "{\"preconditions\":{\"resourceVersion\":\"${rv}\"}}")"
+      case "$code" in
+        200|202) echo "$run" >> "$STATE/closed.done"; echo "$(date -u +%FT%TZ) review-closed: deleted waiting ${run}: ${repo}#${pr} is closed" ;;
+        404) echo "$run" >> "$STATE/closed.done" ;;
+        409) echo "$(date -u +%FT%TZ) review-closed: ${run} changed (started?) before it could be deleted: next round" ;;
+        *) echo "review-closed: could not delete ${run} (HTTP ${code})" >&2 ;;
+      esac
+      continue
+    fi
     code="$(kapi PATCH "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns/${run}" "$STATE/closed-cancel.json" -H 'Content-Type: application/merge-patch+json' --data '{"spec":{"status":"CancelledRunFinally"}}')"
     case "$code" in
       200) echo "$run" >> "$STATE/closed.done"; echo "$(date -u +%FT%TZ) review-closed: cancelled ${run}: ${repo}#${pr} is closed" ;;
@@ -143,7 +156,7 @@ review_closed_tick() {
   done < <(jq -r '.items[]? | select(.status.completionTime == null and ((.spec.status // "") | startswith("Cancelled") | not) and (.metadata.name | test("^pr-review-agent-[0-9]+$")))
       | ((.spec.params // []) | map({key: .name, value: (.value | tostring)}) | from_entries) as $p
       | select(($p.mode // "comment") == "comment" and ($p["pr-number"] // "") != "" and ($p["repo-full-name"] // "") != "")
-      | "\(.metadata.name) \($p["repo-full-name"]) \($p["pr-number"])"' "$1" 2>/dev/null)
+      | "\(.metadata.name) \($p["repo-full-name"]) \($p["pr-number"]) \((.spec.status // "") == "PipelineRunPending") \(.metadata.resourceVersion)"' "$1" 2>/dev/null)
   return 0
 }
 

@@ -2335,6 +2335,18 @@ closed_reset; REVIEW_SEEN_REPOS="o/other" FACTORY_REPOS="o/x" review_closed_tick
 [ ! -s "$w/k8s-seen.log" ] && ok "review closed: a repository outside REVIEW_SEEN_REPOS is not touched" || bad "review closed scope: $(cat "$w/k8s-seen.log")"
 closed_reset; REVIEW_CLOSED_CANCEL=off REVIEW_SEEN_REPOS="o/r" FACTORY_REPOS="o/x" review_closed_tick "$w/rc-page.json" > "$w/rc.out" 2>&1
 [ ! -s "$w/k8s-seen.log" ] && ok "review closed: REVIEW_CLOSED_CANCEL=off does nothing" || bad "review closed switch"
+# A waiting review of a closed pull request is deleted (resourceVersion precondition), not patched; cancel=observe only logs
+{ echo '{"items":['; { st_run pr-review-agent-402 60 1 "@ai review" | jq -c '.metadata.resourceVersion = "77"'; } | paste -sd, -; echo ']}'; } > "$w/rc-page2.json"
+kapi_closed_keep="$(declare -f kapi)"
+kapi() { case "$1" in DELETE) echo "delete $2 ${*:4}" >> "$w/k8s-seen.log"; echo '{}' > "$3"; echo 200 ;; PATCH) echo "patch $2 ${*:4}" >> "$w/k8s-seen.log"; echo '{}' > "$3"; echo 200 ;; *) echo '{}' > "$3"; echo 200 ;; esac; }
+PRSTATE=closed; closed_reset; REVIEW_SEEN_REPOS="o/r" FACTORY_REPOS="o/other" review_closed_tick "$w/rc-page2.json" > "$w/rc.out" 2>&1
+grep -q 'delete .*pipelineruns/pr-review-agent-402 .*"resourceVersion":"77"' "$w/k8s-seen.log" && ! grep -q "^patch" "$w/k8s-seen.log" && grep -q "review-closed: deleted waiting pr-review-agent-402" "$w/rc.out" \
+  && ok "review closed: a waiting review of a closed pull request is deleted with a resourceVersion precondition, not patched" || bad "review closed pending: $(cat "$w/k8s-seen.log" "$w/rc.out")"
+mode() { echo observe; }
+closed_reset; REVIEW_SEEN_REPOS="o/r" FACTORY_REPOS="o/other" review_closed_tick "$w/rc-page.json" > "$w/rc.out" 2>&1
+[ ! -s "$w/k8s-seen.log" ] && grep -q "observe: would cancel pr-review-agent-401: o/r#5 is closed" "$w/rc.out" \
+  && ok "review closed: cancel=observe logs the decision and writes nothing" || bad "review closed observe: $(cat "$w/k8s-seen.log" "$w/rc.out")"
+mode() { echo enforce; }; eval "$kapi_closed_keep"
 
 # The queue note through the fast loop with the default threshold (15 s): a manual review waiting 30 s is noted, one waiting 5 s is not
 now="$(date +%s)"; RUNS_OK=1
