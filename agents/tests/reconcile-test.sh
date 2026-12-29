@@ -2320,6 +2320,22 @@ stale_reset; { echo '{"items":['; { st_run pr-review-agent-301 600 0 "@ai review
 review_stale_tick "$w/rs-page2.json" > "$w/st.out" 2>&1
 grep -q "note o/r#5 pr-review-agent-301 stale pr-review-agent-303" "$w/k8s-seen.log" && ok "review stale: the newest waiting request is the one named" || bad "review stale newest: $(cat "$w/k8s-seen.log")"
 
+# A review of a repository outside FACTORY_REPOS (only the token for the reaction) whose pull request is closed: the run is cancelled (review-closed)
+{ echo '{"items":['; { st_run pr-review-agent-401 600 0 "@ai review"; } | paste -sd, -; echo ']}'; } > "$w/rc-page.json"
+gapi_get() { jq -cn --arg s "$PRSTATE" '{state: $s}' > "$3"; echo 200; }
+closed_reset() { : > "$w/k8s-seen.log"; rm -f "$STATE"/closed.* "$BACKOFF_FILE"; : > "$BUDGET_FILE"; }
+PRSTATE=closed; closed_reset; REVIEW_SEEN_REPOS="o/r" FACTORY_REPOS="o/other" review_closed_tick "$w/rc-page.json" > "$w/rc.out" 2>&1
+grep -q "patch .*pipelineruns/pr-review-agent-401 .*CancelledRunFinally" "$w/k8s-seen.log" && grep -q "review-closed: cancelled pr-review-agent-401: o/r#5 is closed" "$w/rc.out" \
+  && ok "review closed: the review of a closed pull request outside FACTORY_REPOS is cancelled" || bad "review closed cancel: $(cat "$w/k8s-seen.log" "$w/rc.out")"
+PRSTATE=open; closed_reset; REVIEW_SEEN_REPOS="o/r" FACTORY_REPOS="o/other" review_closed_tick "$w/rc-page.json" > "$w/rc.out" 2>&1
+[ ! -s "$w/k8s-seen.log" ] && ok "review closed: an open pull request is not touched" || bad "review closed open: $(cat "$w/k8s-seen.log")"
+PRSTATE=closed; closed_reset; REVIEW_SEEN_REPOS="o/r" FACTORY_REPOS="o/r" review_closed_tick "$w/rc-page.json" > "$w/rc.out" 2>&1
+[ ! -s "$w/k8s-seen.log" ] && ok "review closed: a repository in FACTORY_REPOS is left to the main tick" || bad "review closed factory repo: $(cat "$w/k8s-seen.log")"
+closed_reset; REVIEW_SEEN_REPOS="o/other" FACTORY_REPOS="o/x" review_closed_tick "$w/rc-page.json" > "$w/rc.out" 2>&1
+[ ! -s "$w/k8s-seen.log" ] && ok "review closed: a repository outside REVIEW_SEEN_REPOS is not touched" || bad "review closed scope: $(cat "$w/k8s-seen.log")"
+closed_reset; REVIEW_CLOSED_CANCEL=off REVIEW_SEEN_REPOS="o/r" FACTORY_REPOS="o/x" review_closed_tick "$w/rc-page.json" > "$w/rc.out" 2>&1
+[ ! -s "$w/k8s-seen.log" ] && ok "review closed: REVIEW_CLOSED_CANCEL=off does nothing" || bad "review closed switch"
+
 # The queue note through the fast loop with the default threshold (15 s): a manual review waiting 30 s is noted, one waiting 5 s is not
 now="$(date +%s)"; RUNS_OK=1
 { echo '{"items":['; { rs_run pr-review-agent-201 "$(date -u -d "@$((now - 30))" +%FT%TZ)" x 601; rs_run pr-review-agent-202 "$(date -u -d "@$((now - 5))" +%FT%TZ)" x 602; } | paste -sd, -; echo ']}'; } > "$w/rs-page.json"
