@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# lsp-compact.js (OpenCode plugin: one line per symbol for the lsp tool's documentSymbol) and OPENCODE_LSP_COMPACT_AB_PERCENT of
-# agent-run.sh (FACTORY_LSP_COMPACT=0 for the "off" arm; the arm is `lspc` of the task line).
+# lsp-compact.js (OpenCode plugin: one line per symbol for the lsp tool's documentSymbol; FACTORY_LSP_COMPACT=0 turns it off).
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
@@ -55,26 +54,3 @@ ok "documentSymbol: flat list and hierarchy become one line per symbol (kind, na
 ok "other operations, other tools and foreign answers stay as they are"
 [ "$(j .off | head -c1)" = '[' ] || fail "FACTORY_LSP_COMPACT=0 did not turn it off"
 ok "FACTORY_LSP_COMPACT=0 turns it off"
-# A/B in agent-run.sh
-mkdir -p "$w/config" "$w/workspace/out" "$w/bin"
-for f in agent-run.sh agent-policy.sh; do sed -e "s#/config/#$w/config/#g" -e "s#/workspace/#$w/workspace/#g" "$repo_root/agents/agent-config/$f" > "$w/${f}.tmp"; done
-mv "$w/agent-run.sh.tmp" "$w/agent-run.sh"; mv "$w/agent-policy.sh.tmp" "$w/config/agent-policy.sh"
-printf '#!/usr/bin/env bash\n[ "${1:-}" = run ] || exit 0\nprintf "%%s\\n" "${FACTORY_LSP_COMPACT:-unset}" >> %s/env\necho ok\n' "$w" > "$w/bin/opencode"
-printf '#!/usr/bin/env bash\nshift\n"$@"\n' > "$w/bin/timeout"; chmod +x "$w/bin/"*
-run() { : > "$w/env"; rm -f "$w/workspace/out/agent-tasks.jsonl"; printf '%s\n' "AGENT_ENGINE_DEFAULT=opencode" "OPENCODE_MODEL=opencode-go/deepseek-v4.1-flash" "$1" > "$w/config/routing.env"
-  PATH="$w/bin:$PATH" FACTORY_RUN_UID="$2" OPENCODE_API_KEY=x AGENT_NO_FALLBACK=1 bash "$w/agent-run.sh" plan 2m "$w/log" prompt > /dev/null 2>&1 || true; }
-run "X=1" run-a
-[ "$(cat "$w/env")" = unset ] && [ "$(jq -r .lspc "$w/workspace/out/agent-tasks.jsonl")" = on ] || fail "default must be on: $(cat "$w/env")"
-ok "default: on for every run, arm logged"
-run "OPENCODE_LSP_COMPACT_AB_PERCENT=0" run-a
-[ "$(cat "$w/env")" = 0 ] && [ "$(jq -r .lspc "$w/workspace/out/agent-tasks.jsonl")" = off ] || fail "0% must switch it off"
-run "OPENCODE_LSP_COMPACT_AB_PERCENT=bogus" run-a
-[ "$(cat "$w/env")" = 0 ] || fail "a bad percentage must switch it off"
-ok "0% and a bad percentage switch it off"
-on=0; off=0
-for i in $(seq 1 24); do
-  run "OPENCODE_LSP_COMPACT_AB_PERCENT=50" "uid-$i"
-  case "$(jq -r .lspc "$w/workspace/out/agent-tasks.jsonl")" in on) on=$((on+1)) ;; off) off=$((off+1)) ;; esac
-done
-[ "$on" -gt 3 ] && [ "$off" -gt 3 ] || fail "A/B 50% gave on=$on off=$off"
-ok "A/B split: on=$on off=$off"
