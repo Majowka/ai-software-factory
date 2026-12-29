@@ -189,6 +189,20 @@ spec:
               if [ -z "$ENGINE" ]; then
                 ENGINE="$(set -a; . /config/routing.env; printf '%s' "${AGENT_ENGINE_REVIEW:-${AGENT_ENGINE_DEFAULT:-opencode}}")"
               fi
+              # manual-review-route:begin
+              # `@ai review` by a person names no engine (REVIEW_ENGINE empty): routing.env's default would be OpenCode Go every time (201 of 218 manual
+              # reviews 2026-12-28..29, a month of Go in two days) and neither ROUTER_REVIEW_SPEED_* nor the pace of Go would count. The review router
+              # (review-gate.sh review_engine_route, the one the automatic reviews use; no implementation engine is known here, so no family is left out) picks
+              # the reviewer; unreadable, off or nobody scoring: the default stays. A blocked engine scores 0, so the choice is never one that is closed.
+              if [ -z "$REVIEW_ENGINE" ] && [ -r /config/review-gate.sh ] && [ -r /config/llm-slot.sh ]; then
+                ROUTED="$( set +eu; AGENT_CONFIG_DIR=/config; source /config/review-gate.sh >/dev/null 2>&1; review_engine_route "" "$ENGINE" 2>/dev/null )" || ROUTED=""
+                case "$ROUTED" in
+                  opencode|claude|claude-api|agy)
+                    [ "$ROUTED" = "$ENGINE" ] || echo "Manual review: engine ${ENGINE} -> ${ROUTED} (review router)"
+                    ENGINE="$ROUTED" ;;
+                esac
+              fi
+              # manual-review-route:end
               # OpenCode's usage limit is used up (Lease llm-block-opencode): the review step has no fallback, so it would fail
               # with 75 until the reset, for an automatic review too (mode auto names the engine that did not write the code,
               # opencode after a Claude implementation). It moves to Claude when that is allowed (LLM_QUOTA_FALLBACK_REVIEW, else
