@@ -20,6 +20,10 @@ mk() { # <file> <changed lines> <path...>
 }
 mk "$w/a" 40 frontend/src/A.tsx frontend/src/B.tsx
 [ "$(review_diff_size "$w/a")" = S ] && ok "40 lines, 2 files: S" || fail "small diff"
+mk "$w/b300" 300 frontend/src/A.tsx
+[ "$(review_diff_size "$w/b300")" = S ] && ok "300 lines (REVIEW_SMALL_MAX_LINES default): S" || fail "300 lines are small"
+mk "$w/b301" 301 frontend/src/A.tsx
+[ -z "$(review_diff_size "$w/b301")" ] && ok "301 lines: default" || fail "301 lines are not small"
 mk "$w/b" 400 frontend/src/A.tsx
 [ -z "$(review_diff_size "$w/b")" ] && ok "400 lines: default" || fail "big diff"
 mk "$w/c" 10 a/1 a/2 a/3 a/4 a/5 a/6 a/7
@@ -32,8 +36,8 @@ ok "manifest, auth, CI, migration, Dockerfile, lock: default"
 : > "$w/e"; [ -z "$(review_diff_size "$w/e")" ] && ok "empty diff: default" || fail "empty"
 [ -z "$(review_diff_size "$w/missing")" ] && ok "no diff file: default" || fail "missing"
 # hunk content that looks like a file header is counted (a removed SQL comment is `--- comment`)
-{ printf 'diff --git a/q.sql b/q.sql\n--- a/q.sql\n+++ b/q.sql\n@@ -1,300 +1 @@\n'; for ((i = 0; i < 300; i++)); do echo "--- comment $i"; done; } > "$w/f"
-[ -z "$(review_diff_size "$w/f")" ] && ok "300 removed '-- ' lines are counted: default" || fail "header-like content skipped"
+{ printf 'diff --git a/q.sql b/q.sql\n--- a/q.sql\n+++ b/q.sql\n@@ -1,301 +1 @@\n'; for ((i = 0; i < 301; i++)); do echo "--- comment $i"; done; } > "$w/f"
+[ -z "$(review_diff_size "$w/f")" ] && ok "301 removed '-- ' lines are counted: default" || fail "header-like content skipped"
 # paths with spaces, quoted headers, renames, more manifests, the factory's own code
 mkh() { printf '%s\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n+x\n' "$1" > "$w/h"; }
 mkh 'diff --git a/auth/login form.py b/auth/login form.py'; [ -z "$(review_diff_size "$w/h")" ] || fail "space in auth path"
