@@ -20,6 +20,7 @@ configMapGenerator:
       - agent-run.sh
       - agent-policy.sh
       - llm-slot.sh
+      - engine_pace.py
       - agent-home.sh
       - proc-sweep.sh
       - agent-commits.sh
