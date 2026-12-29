@@ -62,17 +62,20 @@ curl_bearer() {
 }
 fi
 # kapi METHOD PATH OUTFILE [curl args]: prints the HTTP code (000 = no response). A GET that gets no answer or a 502/503/504
-# is retried (KAPI_TRIES times, KAPI_RETRY_SLEEP seconds apart, doubling: 3+6+12 s, about 21 s in all): the API server drops out for 10-30 s now and then
+# is retried (KAPI_TRIES attempts in all, so KAPI_TRIES-1 retries, KAPI_RETRY_SLEEP seconds apart and doubling: 3+6+12 s, about 21 s of waiting): the API server drops out for 10-30 s now and then
 # (etcd snapshot / IO stall on a master) and a list that failed once would otherwise skip the whole tick. Writes are not
-# retried (a repeated POST/PATCH could double-apply).
+# retried (a repeated POST/PATCH could double-apply). An attempt that hung for more than KAPI_HANG_MAX seconds (default 20) is
+# not retried: a server that accepts the connection and never answers would otherwise block one call for 4 x 60 s and starve
+# the liveness heartbeat; only quick failures (refused, reset, 502/503/504) are worth another try.
 kapi() {
-  local method="$1" path="$2" out="$3" code try=1 wait="${KAPI_RETRY_SLEEP:-3}" tries="${KAPI_TRIES:-4}"; shift 3
+  local method="$1" path="$2" out="$3" code try=1 wait="${KAPI_RETRY_SLEEP:-3}" tries="${KAPI_TRIES:-4}" t0; shift 3
   while :; do
+    t0="$SECONDS"
     # curl prints 000 itself (-w) when it gets no answer and exits non-zero: keep its output, never append a second 000
     code="$(curl_bearer "$(cat "$sa/token")" -sS --connect-timeout 10 --max-time 60 --cacert "$sa/ca.crt" \
       -o "$out" -w '%{http_code}' -X "$method" "${k8s}${path}" "$@" 2>/dev/null)" || true
     code="${code: -3}"; [ "${#code}" = 3 ] || code=000
-    case "$code" in 000|502|503|504) [ "$method" = GET ] && [ "$try" -lt "$tries" ] || break ;; *) break ;; esac
+    case "$code" in 000|502|503|504) [ "$method" = GET ] && [ "$try" -lt "$tries" ] && [ $(( SECONDS - t0 )) -le "${KAPI_HANG_MAX:-20}" ] || break ;; *) break ;; esac
     sleep "$wait"; wait=$(( wait * 2 )); try=$(( try + 1 ))
   done
   echo "$code"
