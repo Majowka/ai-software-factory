@@ -358,6 +358,8 @@ stall_pr() {
     fi
     return 0
   fi
+  # a draft pull request is red by design (the sweep starts no fix run on it): not a stall
+  [ "${SKIP_DRAFT_PRS:-true}" = true ] && [ "$draft" = true ] && return 0
   # red CI that the factory has not answered
   min_age="$MIN_AGE_MINUTES"; case "$branch" in issue-*) min_age="$FACTORY_MIN_AGE_MINUTES"; red="$(first_red_since "$checks")" ;; *) red="$(red_since "$checks")" ;; esac
   red_all="$(red_settled "$checks")"
@@ -527,6 +529,11 @@ sweep_repo() {
     jq -e --arg sha "$sha" '[.[] | select((.body // "") | contains("<!-- factory:ci-rerun-pending " + $sha + " -->"))] | length > 0' <<<"$comments" >/dev/null 2>&1 \
       && log "$repo#$n: pending marker of ${sha:0:7} is settled or not the bot's (SWEEP_BOT=${SWEEP_BOT}), the normal rules go on"
     [ -n "$red" ] || [ -n "$red_all" ] || continue
+    # A draft pull request has red CI by design: the contract of the repository fails closed on drafts ("Draft pull request: Tests run once this PR is no longer
+    # a draft", mm#10133, 2026-12-28 22:00: the fix run found nothing to fix and asked a person). The fix waits until the PR is ready for review.
+    if [ "${SKIP_DRAFT_PRS:-true}" = true ] && [ "$(jq -r '.draft // false' <<<"$pr")" = true ]; then
+      log "$repo#$n: draft pull request, red CI of ${sha:0:7} is the draft gate: no fix run until it is ready for review"; continue
+    fi
     followup=0
     if [ -n "$red_all" ] && rerun_followup "$comments" "$sha" "$red_all"; then followup=1; red="$red_all"; fi
     [ -n "$red" ] || continue
