@@ -62,11 +62,11 @@ curl_bearer() {
 }
 fi
 # kapi METHOD PATH OUTFILE [curl args]: prints the HTTP code (000 = no response). A GET that gets no answer or a 502/503/504
-# is retried (KAPI_TRIES times, KAPI_RETRY_SLEEP seconds apart, doubling): the API server drops out for 10-30 s now and then
+# is retried (KAPI_TRIES times, KAPI_RETRY_SLEEP seconds apart, doubling: 3+6+12 s, about 21 s in all): the API server drops out for 10-30 s now and then
 # (etcd snapshot / IO stall on a master) and a list that failed once would otherwise skip the whole tick. Writes are not
 # retried (a repeated POST/PATCH could double-apply).
 kapi() {
-  local method="$1" path="$2" out="$3" code try=1 wait="${KAPI_RETRY_SLEEP:-3}" tries="${KAPI_TRIES:-3}"; shift 3
+  local method="$1" path="$2" out="$3" code try=1 wait="${KAPI_RETRY_SLEEP:-3}" tries="${KAPI_TRIES:-4}"; shift 3
   while :; do
     # curl prints 000 itself (-w) when it gets no answer and exits non-zero: keep its output, never append a second 000
     code="$(curl_bearer "$(cat "$sa/token")" -sS --connect-timeout 10 --max-time 60 --cacert "$sa/ca.crt" \
