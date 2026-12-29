@@ -271,25 +271,32 @@ spec:
               # git_retry is only for `git clone <url> <dir>`: it deletes its last argument between tries. Other git calls use net_retry.
               git_retry() { local n=0 d="${@: -1}"; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || { mkdir -p /workspace/out 2>/dev/null; echo "network: $1 $2" > /workspace/out/net-error 2>/dev/null; return 1; }; echo "git failed (try $n of 3); retrying" >&2; rm -rf "$d"; sleep $((n*10)); done; }
               net_retry() { local n=0; until GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 "$@"; do n=$((n+1)); [ "$n" -lt 3 ] || { mkdir -p /workspace/out 2>/dev/null; echo "network: $1 $2" > /workspace/out/net-error 2>/dev/null; return 1; }; sleep $((n*10)); done; }
-              git_retry git clone --no-tags --single-branch --branch "$BASE" -- "$REPO_URL" /workspace/repo
+              # Partial clone (blob:none): the history of commits and trees, the blobs of the checkout and of the diff only (about 10x less than a
+              # full clone on mesh-manager). The review step has no network: git blame / git show of old commits fail loudly (skill tells the
+              # agent to say so). Prefetching file history was measured at ~1 s per commit, so it is not done.
+              git_retry git clone --no-tags --single-branch --filter=blob:none --branch "$BASE" -- "$REPO_URL" /workspace/repo
               net_retry git -C /workspace/repo fetch -q origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/pull/${PR_NUMBER}"
               # refs/pull/<n>/head can lag a push by seconds: a review started 13 s after the push died with "fatal: unable to read tree"
               # (mm#9685, 2026-12-23, no resume: not a transient class). Fetch the pull ref again (and the commit itself) up to 3 times.
-              if ! git -C /workspace/repo checkout -q --detach "$HEAD" 2>/dev/null; then
+              if ! GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 git -C /workspace/repo checkout -q --detach "$HEAD" 2>/dev/null; then
                 for try in 1 2 3; do
                   echo "The commit ${HEAD} is not readable yet (try ${try} of 3); fetching again" >&2
                   sleep $((try * 10))
                   # plain fetch (not net_retry): a failed try must not leave out/net-error for a run that then succeeds
                   GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 git -C /workspace/repo fetch -q origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/pull/${PR_NUMBER}" 2>/dev/null || true
                   GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 git -C /workspace/repo fetch -q origin "$HEAD" 2>/dev/null || true
-                  git -C /workspace/repo checkout -q --detach "$HEAD" 2>/dev/null && break
+                  GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 git -C /workspace/repo checkout -q --detach "$HEAD" 2>/dev/null && break
                 done
               fi
-              git -C /workspace/repo checkout -q --detach "$HEAD"
+              # blob:none: this checkout can fetch blobs. With the commit present, a network failure is retried and marked (net-error = resumable);
+              # a commit that is still missing keeps the old unmarked failure.
+              if git -C /workspace/repo cat-file -e "${HEAD}^{commit}" 2>/dev/null; then net_retry git -C /workspace/repo checkout -q --detach "$HEAD"
+              else GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 git -C /workspace/repo checkout -q --detach "$HEAD"; fi
               if [ "$(git -C /workspace/repo rev-parse HEAD)" != "$HEAD" ]; then echo "The checkout is not at ${HEAD}"; exit 1; fi
-              git -C /workspace/repo diff --no-color "origin/${BASE}...${HEAD}" > /workspace/pr.diff
-              git -C /workspace/repo diff --stat=200 "origin/${BASE}...${HEAD}" > /workspace/pr-files.txt
+              net_retry git -C /workspace/repo diff --no-color --output=/workspace/pr.diff "origin/${BASE}...${HEAD}"
+              net_retry git -C /workspace/repo diff --stat=200 --output=/workspace/pr-files.txt "origin/${BASE}...${HEAD}"
               echo "Diff: $(wc -l < /workspace/pr.diff) lines"
+              echo "Clone: $(du -sm /workspace/repo/.git | cut -f1) MB in .git"
 
               # Approval carried over (no model): when the last approval of the factory was for the same change (patch-id of
               # base...head) and the pull request is still class A with green checks and no open thread, approve the new head

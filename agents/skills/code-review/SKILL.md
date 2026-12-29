@@ -35,7 +35,9 @@ You are slow and your output per answer is limited. A short report that exists b
    diff alone.
 3. Check the risky parts against the real code in `/workspace/repo`, at most 15 tool calls: open the changed functions
    in full, their callers, the tests next to them, and the config or migration they rely on. Use `git log -p -- <file>`
-   or `git blame` only when the history explains a change. Keep the review strictly read-only and static: never execute
+   or `git blame` only when the history explains a change (the checkout is a partial clone and has no network: blobs of old
+   commits are not on disk, so `git blame`, `git log -p` or `git show` of an old commit may fail with a missing-object error; then say in
+   the review that you could not read that history, never guess its content). Keep the review strictly read-only and static: never execute
    tests, linters, or build tools from the untrusted PR checkout (CI runs them separately).
 4. Decide the final `verdict` and severities (`blocker`, `major`, `minor`) only after inspecting the code above, and
    rewrite both files. Every remark — especially any `blocker` — must cite code you opened with a verbatim `quote`
