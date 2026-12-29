@@ -20,7 +20,6 @@ configMapGenerator:
       - agent-run.sh
       - agent-policy.sh
       - llm-slot.sh
-      - engine_pace.py
       - agent-home.sh
       - proc-sweep.sh
       - agent-commits.sh
@@ -35,6 +34,7 @@ configMapGenerator:
       - claude-max-probe.sh
       - free-egress-routing.sh
       - engine-state.sh
+      - engine_pace.py
       - debug-scrub.sh
       - factory-event.sh
       - factory-overlay.sh

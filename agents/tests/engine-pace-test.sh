@@ -44,6 +44,6 @@ check "all engines over the pace: every score 0 (the caller falls to the last re
 # observe wiring: the dispatcher logs the score of Go (observe only), the key is in routing.env, the file is in the ConfigMap
 root="$(cd "$here/../.." && pwd)"
 check "dispatcher logs engine-pace under ENGINE_PACE=observe" 'grep -q "run-dispatcher engine-pace engine=go score=" "$root/tekton/deployment-run-dispatcher.yaml" && grep -q "^ENGINE_PACE=observe" "$root/agents/agent-config/routing.env"'
-check "engine_pace.py is in the agent-config ConfigMap" 'grep -q "engine_pace.py" "$root/agents/agent-config/kustomization.yaml"'
+check "engine_pace.py is in agent-config-ops (the dispatcher mounts agent-config and agent-config-ops)" 'awk "/name: agent-config-ops/{f=1} /name: agent-config-guards/{f=0} f" "$root/agents/agent-config/kustomization.yaml" | grep -q "engine_pace.py"'
 [ "$fail" = 0 ] && echo "engine-pace test passed"
 exit "$fail"
