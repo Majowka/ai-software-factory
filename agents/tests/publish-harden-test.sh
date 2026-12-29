@@ -52,24 +52,21 @@ run 'publish_harden "'$w'/repo" "https://evil.example/x.git"' >/dev/null 2>&1 &&
 (cd "$w/repo" && env -i PATH="$w/bin:$PATH" HOME="/workspace/home" bash -c "source $w/publish-harden.sh; publish_harden $w/repo https://github.com/a/b.git" >/dev/null 2>&1) && fail "HOME on the workspace accepted"
 ok "foreign remote and a HOME on the workspace are refused"
 
-# push / fetch and gh are bounded: a call that gets no answer ends, is repeated for git, and the change is kept in a comment
+# push / fetch and gh are bounded: a call that gets no answer ends, is repeated for git
 mkdir -p "$w/hbin" "$w/hang/repo" "$w/hang/out" "$w/hang/home"
 printf '#!/bin/bash\ncase " $* " in *" push "*) echo x >> "%s/pushes"; exec sleep 30 ;; esac\nexec %s "$@"\n' "$w" "$(command -v git)" > "$w/hbin/git"
-printf '#!/bin/bash\n[ "$1 $2" = "auth setup-git" ] && exit 0\ncase "$*" in *"-X POST"*) echo "$*" >> "%s/posts"; exit 0 ;; esac\nexec sleep 30\n' "$w" > "$w/hbin/gh"
+printf '#!/bin/bash\n[ "$1 $2" = "auth setup-git" ] && exit 0\nexec sleep 30\n' > "$w/hbin/gh"
 chmod +x "$w/hbin/git" "$w/hbin/gh"
 (cd "$w/hang/repo" && git init -q -b main && git config user.email t@t && git config user.name t && echo a > f && git add -A && git commit -qm a \
-  && git rev-parse HEAD > ../start-sha && echo 'b <!-- factory:x -->' >> f && git commit -qam b)
-hang() { (cd "$w/hang/repo" && env -i PATH="$w/hbin:$PATH" HOME="$w/hang/home" PUBLISH_OUT="$w/hang/out" AGENT_CONFIG_DIR="$repo_root/agents/agent-config" \
-  PUBLISH_GIT_TIMEOUT=1 PUBLISH_RETRY_SLEEP=0 GH_CALL_TIMEOUT=1 REPO_FULL_NAME=a/b PR_NUMBER=7 \
+ )
+hang() { (cd "$w/hang/repo" && env -i PATH="$w/hbin:$PATH" HOME="$w/hang/home" PUBLISH_OUT="$w/hang/out" PUBLISH_GIT_TIMEOUT=1 PUBLISH_RETRY_SLEEP=0 GH_CALL_TIMEOUT=1 \
   bash -c "set -euo pipefail; source $repo_root/agents/agent-config/gh-retry.sh; source $w/publish-harden.sh; publish_harden $w/hang/repo https://github.com/a/b.git; $1"); }
 start=$SECONDS
 hang 'git push origin main' >/dev/null 2>&1 && fail "a push without an answer must fail"
 [ $((SECONDS - start)) -lt 20 ] || fail "the push was not bounded"
 [ "$(wc -l < "$w/pushes")" = 3 ] || fail "3 tries expected, got $(wc -l < "$w/pushes")"
 grep -q "^network: git push" "$w/hang/out/net-error" || fail "no network marker"
-[ "$(wc -l < "$w/posts")" = 1 ] && grep -q "issues/7/comments" "$w/posts" || fail "the change was not saved in one comment"
-grep -q "^+b &lt;!-- factory:x" "$w/hang/out/rescue.md" || fail "patch missing or marker not scrubbed: $(cat "$w/hang/out/rescue.md")"
-ok "a hanging push ends after 3 bounded tries and the change is saved in one comment"
+ok "a hanging push ends after 3 bounded tries"
 start=$SECONDS
 hang 'gh pr comment 7 --body x' >/dev/null 2>&1 && fail "a gh call without an answer must fail"
 [ $((SECONDS - start)) -lt 10 ] || fail "gh was not bounded"

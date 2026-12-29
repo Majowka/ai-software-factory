@@ -78,6 +78,30 @@ spec:
                 labelSelector:
                   matchExpressions:
                     - {key: tekton.dev/pipelineRun, operator: Exists}
+        # The work volume is local to one node: once it is bound, every later task must be able to start there, also when the node
+        # was cordoned in the meantime (2026-12-29: publish Pending for 1 h on a cordoned kamil-poc node, work lost). Not for the
+        # tasks before it: a new run must not pick a cordoned node.
+        taskRunSpecs:
+          - pipelineTaskName: handle-pr-comment
+            podTemplate:
+              tolerations:
+                - {key: node.kubernetes.io/unschedulable, operator: Exists, effect: NoSchedule}
+          - pipelineTaskName: verify
+            podTemplate:
+              tolerations:
+                - {key: node.kubernetes.io/unschedulable, operator: Exists, effect: NoSchedule}
+          - pipelineTaskName: publish
+            podTemplate:
+              tolerations:
+                - {key: node.kubernetes.io/unschedulable, operator: Exists, effect: NoSchedule}
+          - pipelineTaskName: report-failure
+            podTemplate:
+              tolerations:
+                - {key: node.kubernetes.io/unschedulable, operator: Exists, effect: NoSchedule}
+          - pipelineTaskName: record-run
+            podTemplate:
+              tolerations:
+                - {key: node.kubernetes.io/unschedulable, operator: Exists, effect: NoSchedule}
         timeouts:
           pipeline: 3h15m0s
           tasks: 3h0m0s
