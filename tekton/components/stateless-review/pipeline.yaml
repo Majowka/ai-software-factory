@@ -339,6 +339,20 @@ spec:
           echo "PR #${PR_NUMBER} state=${PR_STATE} ${BASE} <- ${BRANCH} head=${HEAD} fork=${FORK}"
           echo "+$(jq -r .additions <<<"$PR") -$(jq -r .deletions <<<"$PR") in $(jq -r .changedFiles <<<"$PR") files"
           if [ "$PR_STATE" != "open" ]; then skip "Pull request is not open; nothing to review" pr-not-open; fi
+          # one-review-per-commit:begin
+          # One review per commit (2026-12-29: 218 of 369 review starts in two days were manual `@ai review`, a median 13 min apart on the same PR; 11 starts on
+          # one head). A manual request for a commit that already has a PUBLISHED review of the factory (a bot review with the marker `factory:review` on
+          # this head) does not start a new one: it points to that review. A review that was never published (failed, cancelled, superseded before posting) leaves
+          # no such review, so a retry runs as before. On purpose: `@ai review again` at the start of the comment (the tail form "text @ai review" has no "again").
+          if [ "$REVIEW_MODE" = comment ] && ! printf '%s' "$COMMENT_BODY" | grep -qiE '^[[:space:]]*@ai[[:space:]]+review[[:space:]]+again([[:space:][:punct:]]|$)'; then
+            DONE_URL="$(gh api --paginate "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}/reviews?per_page=100" \
+              --jq '.[] | select(.user.type == "Bot" and .commit_id == "'"$HEAD"'" and .state != "PENDING" and ((.body // "") | contains("<!-- factory:review -->"))) | .html_url' 2>/dev/null | tail -n 1 || true)"
+            if [ -n "$DONE_URL" ]; then
+              gh api -X POST "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" -f body="This commit (\`${HEAD:0:7}\`) already has a published review: ${DONE_URL}. A new review starts with the next push; to review the same commit again on purpose, comment \`@ai review again\`." >/dev/null || true
+              skip "Commit ${HEAD} already has a published review (${DONE_URL}); say '@ai review again' to repeat it" review-already-published
+            fi
+          fi
+          # one-review-per-commit:end
           if [ "$REVIEW_MODE" = auto ] && [ "$IS_DRAFT" = true ]; then
             skip "Pull request is a draft (no auto-merge); no independent review" draft-no-automerge
           fi
