@@ -42,10 +42,11 @@ unset LEASE_CODE
 pcfg on ""; check "no end date: unknown (exit 1)" '! score claude-api >/dev/null'
 pcfg on 2020-01-01; check "end date passed (routing.env not moved on): unknown, not zero" '! score claude-api >/dev/null && ! zero claude-api'
 pcfg on "$today"; check "the last day: the whole rest may be spent today" '[ "$(score claude-api)" = 1.0000 ]'
-pcfg off; check "ENGINE_PACE=off: unknown (no pace)" '! score claude-api >/dev/null'
+pcfg off; check "ENGINE_PACE=off: claude-api is still scored (its daily pace does not depend on the switch of Go)" '[ "$(score claude-api)" = 1.0000 ]'
 pcfg
 # Go: the score that the dispatcher wrote, fresh (15 min) or unknown
 gl() { LEASE_JSON="{\"metadata\":{\"annotations\":{\"ai-factory/pace\":\"$1\",\"ai-factory/pace-at\":\"$(( $(date +%s) - $2 ))\"}}}"; export LEASE_JSON; }
+gl 0.0000 60; pcfg off; check "Go: ENGINE_PACE=off: unknown whatever the Lease says" '! score opencode >/dev/null'; pcfg
 gl 0.0000 60;   check "Go: fresh score 0: zero" '[ "$(score opencode)" = 0.0000 ] && zero opencode'
 gl 0.4000 60;   check "Go: fresh score 0.4: that score, not zero" '[ "$(score opencode)" = 0.4000 ] && ! zero opencode'
 gl 0.0000 1000; check "Go: older than 15 min: unknown, not zero (fails open)" '! score opencode >/dev/null && ! zero opencode'

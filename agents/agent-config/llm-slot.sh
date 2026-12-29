@@ -308,13 +308,14 @@ llm_spend_pct() {
 # llm_pace_score <engine>: the one pace rule (engine_pace.py, plan R step 2) as a number 0..1 (1 = room, 0 = over the pace). opencode (Go): the score that
 # the dispatcher writes to Lease llm-block-pace-opencode (annotations ai-factory/pace, ai-factory/pace-at; older than 15 min = unknown). claude-api: today's
 # spend (UTC, annotation ai-factory/day-<date> of Lease claude-api-spend) against the credit left / the days to CLAUDE_API_PACE_END (routing.env), the same
-# function. Prints 1 and returns 1 when the score is unknown (ENGINE_PACE not on, Lease or file unreadable, no end date): the caller fails open.
+# function. Prints 1 and returns 1 when the score is unknown (Go: ENGINE_PACE not on; Lease or file unreadable; no end date): the caller fails open.
 llm_pace_score() {
   local lease eng="$1" cfg="${AGENT_CONFIG_DIR:-/config}" out code v at end today lim spent day
-  [ "$(sed -n 's/^[[:space:]]*ENGINE_PACE=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "$cfg/routing.env" 2>/dev/null | tail -n 1)" = on ] || { echo 1; return 1; }
   [ -r "$_llm_sa/token" ] && command -v jq >/dev/null && [ -r "$cfg/engine_pace.py" ] || { echo 1; return 1; }
   case "$eng" in
-    opencode) lease=llm-block-pace-opencode ;;
+    opencode) lease=llm-block-pace-opencode
+      # the score of Go exists only while the dispatcher writes it (ENGINE_PACE=on); claude-api is computed here and does not depend on that switch
+      [ "$(sed -n 's/^[[:space:]]*ENGINE_PACE=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "$cfg/routing.env" 2>/dev/null | tail -n 1)" = on ] || { echo 1; return 1; } ;;
     claude-api) lease=claude-api-spend
       end="$(sed -n 's/^[[:space:]]*CLAUDE_API_PACE_END=["'"'"']\{0,1\}\([0-9-]*\).*/\1/p' "$cfg/routing.env" 2>/dev/null | tail -n 1)"; [ -n "$end" ] || { echo 1; return 1; } ;;
     *) echo 1; return 1 ;;
