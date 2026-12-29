@@ -33,7 +33,7 @@ cp "$repo_root/agents/agent-config/review-complete.sh" "$w/cfg/review-complete.s
 printf '%s\n' 'diff --git a/a.py b/a.py' '--- a/a.py' '+++ b/a.py' '@@ -1 +1 @@' '-x' '+y' > "$w/pr.diff"
 cat > "$w/cfg/llm-slot.sh" <<'LS'
 llm_block_until() { v="B_$(printf '%s' "$1" | tr '[:lower:]-' '[:upper:]_')"; [ "${!v:-0}" = 1 ] && echo 9999999999 || echo 0; }
-llm_pace_score() { [ "${GUNKNOWN:-0}" = 1 ] && { echo 1; return 1; }; echo 1; }
+llm_pace_score() { [ "${GUNKNOWN:-0}" = 1 ] && { echo 1; return 1; }; [ "$1" = opencode ] && [ "${GZERO:-0}" = 1 ] && { echo 0.0000; return 0; }; echo 1; }
 llm_pace_zero() { case "$1" in opencode) [ "${GZERO:-0}" = 1 ] ;; claude-api) [ "${AZERO:-0}" = 1 ] ;; *) return 1 ;; esac; }
 LS
 run() { # <engine> <implementation> -> prints the calls and the result, exit code of the block

@@ -23,10 +23,15 @@ ann() { jq -r --arg k "$1" '.metadata.annotations[$k] // ""' "$f"; }
 llm_pace_write opencode 0.0000
 check "no Lease: created as llm-block-pace-opencode with the score and the time" '[ "$(ann ai-factory/pace)" = 0.0000 ] && [[ "$(ann ai-factory/pace-at)" =~ ^[0-9]+$ ]]'
 check "no label ai-factory/llm-block, no until (not a block for the readers of the blocks)" '[ "$(jq -r ".metadata.labels // {} | length" "$f")" = 0 ] && [ -z "$(ann ai-factory/until)" ]'
-: > "$w/calls"; llm_pace_write opencode 0.0500
-check "score moved by 0.05 within 10 min: nothing written" '! grep -q "^PUT" "$w/calls" && [ "$(ann ai-factory/pace)" = 0.0000 ]'
+llm_pace_write opencode 0.3000
+check "score came back from 0 to 0.3: written at once" '[ "$(ann ai-factory/pace)" = 0.3000 ]'
+: > "$w/calls"; llm_pace_write opencode 0.3500
+check "score moved by 0.05 within 10 min (still above 0): nothing written" '! grep -q "^PUT" "$w/calls" && [ "$(ann ai-factory/pace)" = 0.3000 ]'
+llm_pace_write opencode 0.6000
+check "score moved by 0.3 (still above 0): written" '[ "$(ann ai-factory/pace)" = 0.6000 ]'
+llm_pace_write opencode 0.0000
+check "0.6 then 0.0: the move to zero is written at once (the readers must not keep a positive score)" '[ "$(ann ai-factory/pace)" = 0.0000 ]'
 llm_pace_write opencode 0.2000
-check "score moved by 0.2: written" '[ "$(ann ai-factory/pace)" = 0.2000 ]'
 jq --arg t "$(( $(date +%s) - 700 ))" '.metadata.annotations["ai-factory/pace-at"] = $t' "$f" > "$f.n" && mv "$f.n" "$f"
 : > "$w/calls"; llm_pace_write opencode 0.2000
 check "same score, last write 700 s old: refreshed (the readers drop 15 min)" 'grep -q "^PUT" "$w/calls" && [ "$(( $(date +%s) - $(ann ai-factory/pace-at) ))" -lt 5 ]'

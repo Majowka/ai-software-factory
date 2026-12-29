@@ -54,7 +54,7 @@ run_blk() { # $1 = routing.env content ("-" = none), $2 = 1 to leave out engine_
   usage 49 2027-01-04T00:00:00.000Z 90 2027-01-19T21:56:00.000Z; cp "$w/u.json" "$w/usage.json"
   : > "$w/pw"; bash -c "llm_pace_write() { echo \"pace-write \$*\" >> $w/pw; }; ${blk//\/config\//$cfg/}"$'\n' 2>&1
 }
-blk="${blk//\/tmp\/usage.json/$w/usage.json}"
+blk="${blk//\/tmp\/usage.json/$w/usage.json --now $now}"
 check "ENGINE_PACE=on: the line engine-pace engine=go score=0.0000 mode=on and the score written for the agents (llm_pace_write opencode 0.0000)" '[ "$(run_blk "ENGINE_PACE=on" 0)" = "run-dispatcher engine-pace engine=go score=0.0000 mode=on" ] && [ "$(cat "$w/pw")" = "pace-write opencode 0.0000" ]'
 check "ENGINE_PACE=observe or off: no line, nothing written" '[ -z "$(run_blk "ENGINE_PACE=observe" 0)" ] && [ ! -s "$w/pw" ] && [ -z "$(run_blk "ENGINE_PACE=off" 0)" ] && [ ! -s "$w/pw" ]'
 check "no routing.env: no line" '[ -z "$(run_blk - 0)" ]'

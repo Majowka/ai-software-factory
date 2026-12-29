@@ -93,6 +93,6 @@ check "reserve: no CLAUDE_API_PACE_END: no daily cap, as before" '[ "$(OB=1 CB=1
 cfg 2027-01-25
 # 28.12: Go (a week and a month over the pace) took 293 of 296 reviews; every score is 0 or blocked: the empty list does not name Go
 check "28.12: Go over its pace (0), Max blocked, agy blocked, claude-api at 0: the last resort is the default (Max), never Go" '[ "$(OB=0 GPACE=0 CB=1 AB=1 APACE=0 rv agy claude)" = claude ]'
-check "28.12: implementation on Max, Go over its pace, agy blocked, claude-api over twice the pace: the default reviewer waits" '[ "$(OB=0 GPACE=0 AB=1 APACE=0 rv claude opencode)" = opencode ]'
+check "28.12: implementation on Max, Go over its pace, agy blocked, claude-api over twice the pace: nobody scores, the default reviewer (opencode, as passed) is returned" '[ "$(OB=0 GPACE=0 AB=1 APACE=0 rv claude opencode)" = opencode ]'
 [ "$failed" = 0 ] || { echo "FAILED"; exit 1; }
 echo "all ok"
