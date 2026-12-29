@@ -318,11 +318,11 @@ llm_api_pace_ok() {
   code="$(curl_bearer "$(cat "$_llm_sa/token")" -sS -o "$out" -w '%{http_code}' --max-time 10 --cacert "$_llm_sa/ca.crt" \
     "${_llm_api}/apis/coordination.k8s.io/v1/namespaces/$(cat "$_llm_sa/namespace")/leases/claude-api-spend" 2>/dev/null || echo 000)"
   if [ "$code" != 200 ]; then rm -f "$out"; return 1; fi
-  read -r lim spent day <<<"$(jq -r --arg d "ai-factory/day-${today}" '[(.metadata.annotations["ai-factory/limit-usd"] // "0"), (.metadata.annotations["ai-factory/spent-usd"] // "0"), (.metadata.annotations[$d] // "0")] | join(" ")' "$out" 2>/dev/null)"
+  read -r lim spent day <<<"$(jq -r --arg d "ai-factory/day-${today}" '[(.metadata.annotations["ai-factory/limit-usd"] // "0"), (.metadata.annotations["ai-factory/spent-usd"] // "0"), (.metadata.annotations[$d] // "0")] | map(if type == "string" and test("^[0-9.]+$") then . else "0" end) | join(" ")' "$out" 2>/dev/null)"
   rm -f "$out"
   left="$(( ( $(date -u -d "${end}" +%s 2>/dev/null || echo 0) - $(date -u -d "${today}" +%s) ) / 86400 + 1 ))"
   [ "$left" -ge 1 ] 2>/dev/null || return 1
-  awk -v l="${lim:-0}" -v s="${spent:-0}" -v d="${day:-0}" -v n="$left" -v m="$mult" 'BEGIN{ rem = l - (s - d); exit (l > 0 && rem > 0 && d < m * rem / n) ? 0 : 2 }'
+  awk -v l="${lim:-0}" -v s="${spent:-0}" -v d="${day:-0}" -v n="$left" -v m="$mult" 'BEGIN{ rem = l * 0.98 - (s - d); exit (l > 0 && rem > 0 && d < m * rem / n) ? 0 : 2 }'
 }
 # claude_api_budget_spent: the monthly claude-api budget is used up (CLAUDE_API_SPENT_PCT, default 98 %: the Console cut claude-api off at 98.4 % by our count on 2026-12-17; in Lease claude-api-spend, written only by a live
 # claude-api-budget job, never with its DRY_RUN=true) and routing.env lets the subscription take over (CLAUDE_API_SPENT_ENGINE=claude;

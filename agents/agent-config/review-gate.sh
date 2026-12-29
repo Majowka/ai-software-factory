@@ -31,7 +31,7 @@ review_engine_effective() {
 # each score times ROUTER_REVIEW_SPEED_<ENGINE> (agy 0.8: agy reviews only when the others are short of limit; 1.2 = agy reviews while its window is free).
 # Never the implementing engine. Off (ROUTER_REVIEW not on), no Lease reading or no candidate: the default reviewer.
 review_engine_route() {
-  local impl="$1" def="$2" cfg="${AGENT_CONFIG_DIR:-/config}" e fam efam best="" bs=-1 sc now soft sp ce
+  local impl="$1" def="$2" cfg="${AGENT_CONFIG_DIR:-/config}" e fam efam best="" bs=-1 sc now soft sp ce pace
   [ -f "$cfg/routing.env" ] && ce="$(sed -n 's/^[[:space:]]*ROUTER_CLAUDE_ENGINE=["'"'"']\{0,1\}\([a-z-]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)" || ce=""
   ce="${ce:-claude}"
   # claude-api budget used up: the subscription stands in its place (claude_api_budget_spent). No token check as in agent-run.sh: this
@@ -51,7 +51,7 @@ review_engine_route() {
   # (llm_api_pace_ok: credit left / days to CLAUDE_API_PACE_END). The credit expires at the end of the cycle, so Max (5 h and week windows) keeps its
   # room for plans and implementations and the credit is not eaten on one day; over the pace the old order stands (Max, then the reserve).
   pace=""; [ "$ce" = claude ] && [ "$(sed -n 's/^[[:space:]]*CLAUDE_API_PACE=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)" = on ] && pace=1
-  CLAUDE_API_PACE_END="${CLAUDE_API_PACE_END:-$(sed -n 's/^[[:space:]]*CLAUDE_API_PACE_END=["'"'"']\{0,1\}\([0-9-]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)}"; export CLAUDE_API_PACE_END
+  [ -z "$pace" ] || { CLAUDE_API_PACE_END="$(sed -n 's/^[[:space:]]*CLAUDE_API_PACE_END=["'"'"']\{0,1\}\([0-9-]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)"; export CLAUDE_API_PACE_END; }
   for e in opencode ${pace:+claude-api-pace} "$ce" agy; do
     efam="$e"; case "$efam" in claude-api|claude-api-pace) efam=claude ;; esac
     [ "$efam" != "$fam" ] || continue
