@@ -2389,13 +2389,15 @@ rm -f "$alive" "$alive.laps"
   sa="$w/sa"; mkdir -p "$sa"; echo tok > "$sa/token"; : > "$sa/ca.crt"; k8s="https://x"
   export KAPI_RETRY_SLEEP=0 KAPI_TRIES=3
   codes=""
-  curl_bearer() { n=$(( $(cat "$w/kapi-n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$w/kapi-n"; set -- $codes; local c="${!n:-200}"; echo '{}' > "$out_file"; printf '%s' "$c"; }
+  curl_bearer() { n=$(( $(cat "$w/kapi-n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$w/kapi-n"; set -- $codes; local c="${!n:-200}"; echo '{}' > "$out_file"; printf '%s' "$c"; [ "$c" != 000 ]; }   # like curl: it prints 000 itself and exits non-zero
   out_file="$w/kapi-out"
   run_kapi() { rm -f "$w/kapi-n"; codes="$1"; kapi "$2" /p "$out_file"; }
   [ "$(run_kapi "000 503" GET)" = 200 ] && [ "$(cat "$w/kapi-n")" = 3 ] && echo "ok  kapi: a GET that gets no answer and then a 503 is repeated until it answers" || echo "FAIL kapi GET retry (tries $(cat "$w/kapi-n"))"
   [ "$(run_kapi "000 000 000 000" GET)" = 000 ] && [ "$(cat "$w/kapi-n")" = 3 ] && echo "ok  kapi: gives up after KAPI_TRIES tries and reports the failure" || echo "FAIL kapi GET gives up (tries $(cat "$w/kapi-n"))"
   [ "$(run_kapi "503 200" POST)" = 503 ] && [ "$(cat "$w/kapi-n")" = 1 ] && echo "ok  kapi: a write is never repeated" || echo "FAIL kapi POST retried (tries $(cat "$w/kapi-n"))"
   [ "$(run_kapi "404 200" GET)" = 404 ] && [ "$(cat "$w/kapi-n")" = 1 ] && echo "ok  kapi: a 404 is an answer, not retried" || echo "FAIL kapi 404 retried"
-) | { while IFS= read -r l; do case "$l" in ok*) ok "${l#ok  }" ;; *) bad "$l" ;; esac; done; }
+) > "$w/kapi-results.txt"
+while IFS= read -r l; do case "$l" in ok*) ok "${l#ok  }" ;; *) bad "$l" ;; esac; done < "$w/kapi-results.txt"
+[ "$(grep -c '^ok' "$w/kapi-results.txt")" = 4 ] || bad "kapi: fewer than 4 checks ran"
 
 exit "$fail"

@@ -68,8 +68,10 @@ fi
 kapi() {
   local method="$1" path="$2" out="$3" code try=1 wait="${KAPI_RETRY_SLEEP:-3}" tries="${KAPI_TRIES:-3}"; shift 3
   while :; do
+    # curl prints 000 itself (-w) when it gets no answer and exits non-zero: keep its output, never append a second 000
     code="$(curl_bearer "$(cat "$sa/token")" -sS --connect-timeout 10 --max-time 60 --cacert "$sa/ca.crt" \
-      -o "$out" -w '%{http_code}' -X "$method" "${k8s}${path}" "$@" 2>/dev/null || echo 000)"
+      -o "$out" -w '%{http_code}' -X "$method" "${k8s}${path}" "$@" 2>/dev/null)" || true
+    code="${code: -3}"; [ "${#code}" = 3 ] || code=000
     case "$code" in 000|502|503|504) [ "$method" = GET ] && [ "$try" -lt "$tries" ] || break ;; *) break ;; esac
     sleep "$wait"; wait=$(( wait * 2 )); try=$(( try + 1 ))
   done
