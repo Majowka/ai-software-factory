@@ -31,7 +31,7 @@ review_engine_effective() {
 # each score times ROUTER_REVIEW_SPEED_<ENGINE> (agy 0.8: agy reviews only when the others are short of limit; 1.2 = agy reviews while its window is free).
 # Never the implementing engine. Off (ROUTER_REVIEW not on), no Lease reading or no candidate: the default reviewer.
 review_engine_route() {
-  local impl="$1" def="$2" cfg="${AGENT_CONFIG_DIR:-/config}" e fam efam best="" bs=-1 sc now soft sp ce pace gpmode gosoft
+  local impl="$1" def="$2" cfg="${AGENT_CONFIG_DIR:-/config}" e fam efam best="" bs=-1 sc now soft sp ce pace
   [ -f "$cfg/routing.env" ] && ce="$(sed -n 's/^[[:space:]]*ROUTER_CLAUDE_ENGINE=["'"'"']\{0,1\}\([a-z-]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)" || ce=""
   ce="${ce:-claude}"
   # claude-api budget used up: the subscription stands in its place (claude_api_budget_spent). No token check as in agent-run.sh: this
@@ -45,8 +45,6 @@ review_engine_route() {
     && [ "$(sed -n 's/^[[:space:]]*ROUTER_REVIEW=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)" = on ] || { printf '%s' "$def"; return; }
   soft="$(sed -n 's/^[[:space:]]*ROUTER_CLAUDE_SOFT=["'"'"']\{0,1\}\([0-9.]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)"; soft="${soft:-0.4}"
   now="$(date +%s)"
-  gpmode="$(sed -n 's/^[[:space:]]*GO_PACE=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)"; gpmode="${gpmode:-off}"
-  gosoft="$(sed -n 's/^[[:space:]]*ROUTER_GO_SOFT=["'"'"']\{0,1\}\([0-9.]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)"; gosoft="${gosoft:-0.4}"
   sspct="$(sed -n 's/^[[:space:]]*REVIEW_SPEND_SOFT_PCT=["'"'"']\{0,1\}\([0-9]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)"; sspct="${sspct:-50}"
   fam="$impl"; case "$fam" in opencode-free) fam=opencode ;; claude-api) fam=claude ;; esac
   # CLAUDE_API_PACE=on (ROUTER_CLAUDE_ENGINE=claude): claude-api is a candidate of its own, in front of Max, while today's spend is below the daily pace
@@ -66,8 +64,6 @@ review_engine_route() {
       fi
       b="$(llm_block_until "$e" 2>/dev/null || true)"; case "$b" in ''|*[!0-9]*) b=0 ;; esac
       if [ "$b" -gt "$now" ]; then echo 0
-      elif [ "$e" = opencode ] && [ "$gpmode" != off ] && [ "$(llm_block_until opencode-soft 2>/dev/null || echo 0)" -gt "$now" ]; then
-        if [ "$gpmode" = enforce ]; then echo "$gosoft"; else echo "review: go-pace observe: OpenCode Go is over its pace, would weigh $gosoft" >&2; echo 1; fi
       elif [ "$e" = claude ] && [ "$(llm_block_until claude-soft 2>/dev/null || echo 0)" -gt "$now" ]; then echo "$soft"
       # claude-api past REVIEW_SPEND_SOFT_PCT (50) of its monthly budget: soft like Claude above its mix threshold, so agy (weight 0.8) reviews
       elif [ "$e" = claude-api ] && [ "$(llm_spend_pct 2>/dev/null || echo 0)" -ge "${sspct:-50}" ]; then echo "$soft"

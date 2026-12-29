@@ -79,18 +79,3 @@ llm_block_clear() {
   case "$code" in 200|201) ;; *) echo "could not lift ${name} (HTTP ${code})" >&2; return 1 ;; esac
   return 0
 }
-
-# go_pace_worst USAGE_JSON "<window>:<seconds> ..." [NOW_EPOCH]: the pace of the OpenCode Go windows named in the list = usage % divided by the share of the window
-# that has passed (resetsAt minus now, over the window length): 100 = the window ends exactly empty at its reset, 300 = it runs out at a third of its time.
-# Prints "<window> <pace %>" of the worst one, nothing when no window can be judged (no resetsAt, less than 5 % of the window passed, resetsAt more than a
-# window away). The 5 h window is left out of the default list: a burst there ends in hours and the provider's own gate handles it.
-go_pace_worst() {
-  jq -r --arg w "$2" --argjson now "${3:-$(date +%s)}" '
-    ($w | split(" ") | map(select(length > 0) | split(":") | {k: .[0], len: (.[1] | tonumber)})) as $ws
-    | [ $ws[] as $x | (.usage[$x.k]? // empty) as $v
-        | select(($v.resetsAt // null) | type == "string")
-        | (try ($v.resetsAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch null) as $r | select($r != null)
-        | (1 - ($r - $now) / $x.len) as $el | select($el >= 0.05 and $el <= 1)
-        | {w: $x.k, p: ((($v.percent // 0) / $el) | floor)} ]
-    | if length == 0 then empty else (max_by(.p) | "\(.w) \(.p)") end' "$1" 2>/dev/null
-}
