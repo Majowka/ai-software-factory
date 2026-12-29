@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# OPENCODE_CTX_COMPACT_<TASK> and OPENCODE_CTX_COMPACT_AB_PERCENT of agent-run.sh: the paid OpenCode model gets limit.input (so
-# it compacts at that many tokens) through OPENCODE_CONFIG_CONTENT for the share of runs that the hash of the run uid picks;
-# the arm is `ctx` of the task line.
+# OPENCODE_CTX_COMPACT_<TASK> of agent-run.sh: the paid OpenCode model gets limit.input (so it compacts at that many tokens)
+# through OPENCODE_CONFIG_CONTENT.
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
@@ -24,31 +23,16 @@ run implement "$M
 OPENCODE_CTX_COMPACT_IMPLEMENT=200000" run-a
 [ "$(jq -r '.provider["opencode-go"].models["deepseek-v4.1-flash"].limit.input' "$w/cfg")" = 220000 ] || fail "limit.input not passed: $(cat "$w/cfg")"
 [ "$(jq -r .compaction.reserved "$w/cfg")" = 20000 ] || fail "reserved missing: $(cat "$w/cfg")"
-[ "$(jq -r .ctx "$w/workspace/out/agent-tasks.jsonl")" = 200000 ] || fail "run log lacks the ctx arm"
-ok "configured task gets the ceiling and the run log arm"
+ok "configured task gets the ceiling"
 run fix "$M
 OPENCODE_CTX_COMPACT_IMPLEMENT=200000" run-a
-[ "$(cat "$w/cfg")" = none ] && [ "$(jq -r '.ctx // "none"' "$w/workspace/out/agent-tasks.jsonl")" = none ] || fail "another task got a ceiling: $(cat "$w/cfg")"
+[ "$(cat "$w/cfg")" = none ] || fail "another task got a ceiling: $(cat "$w/cfg")"
 ok "a task that is not configured is left alone"
-run implement "$M
-OPENCODE_CTX_COMPACT_IMPLEMENT=200000
-OPENCODE_CTX_COMPACT_AB_PERCENT=bogus" run-a
-[ "$(cat "$w/cfg")" = none ] && [ "$(jq -r .ctx "$w/workspace/out/agent-tasks.jsonl")" = off ] || fail "a bad percentage must turn the ceiling off"
-ok "a bad percentage turns the ceiling off"
 run implement "$M
 OPENCODE_CTX_COMPACT_IMPLEMENT=1000" run-a
 [ "$(cat "$w/cfg")" = none ] || fail "a ceiling below 50000 must be ignored"
 ok "an absurdly low ceiling is ignored"
 run implement "OPENCODE_MODEL=opencode-go/some-other-model
 OPENCODE_CTX_COMPACT_IMPLEMENT=200000" run-a
-[ "$(cat "$w/cfg")" = none ] && [ "$(jq -r '.ctx // "none"' "$w/workspace/out/agent-tasks.jsonl")" = none ] || fail "another model must keep its own limits"
+[ "$(cat "$w/cfg")" = none ] || fail "another model must keep its own limits"
 ok "another model is left alone"
-on=0; off=0
-for i in $(seq 1 24); do
-  run implement "$M
-OPENCODE_CTX_COMPACT_IMPLEMENT=200000
-OPENCODE_CTX_COMPACT_AB_PERCENT=50" "uid-$i"
-  case "$(jq -r .ctx "$w/workspace/out/agent-tasks.jsonl")" in 200000) on=$((on+1)) ;; off) off=$((off+1)) ;; esac
-done
-[ "$on" -gt 3 ] && [ "$off" -gt 3 ] || fail "A/B 50% gave on=$on off=$off"
-ok "A/B split: on=$on off=$off"
