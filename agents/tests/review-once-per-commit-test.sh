@@ -23,7 +23,7 @@ run() { # <mode> <comment> <reviews json | FAIL> [block]: prints "skip:<reason>"
              [ "$REVIEWS" = FAIL ] && return 1
              shift 2; local jqexpr=""; while [ $# -gt 0 ]; do [ "$1" = --jq ] && jqexpr="$2"; shift; done
              printf '%s' "$REVIEWS" | jq -r ".[] | ${jqexpr#.[] | }"
-           elif [ "$1" = api ] && [ "$2" = -X ]; then echo posted > "$w/posted"; fi; }
+           elif [ "$1" = api ] && [ "$2" = -X ]; then [ "${POST:-ok}" = fail ] && return 1; echo posted > "$w/posted"; fi; }
     skip() { [ -s "$w/posted" ] && echo commented; echo "skip:$2"; exit 0; }
     REVIEWS="$3"; source "${4:-$w/block1.sh}"; echo run )
 }
@@ -31,6 +31,8 @@ M="<!-- factory:review -->"
 check "manual, published review on this head: pointer comment posted, then skip" '[ "$(run comment "@ai review" "$(reviews $HEAD Bot "$M text")")" = "$(printf "commented\nskip:review-already-published")" ]'
 check "manual, ai review again: reviews" '[ "$(run comment "@ai review again" "$(reviews $HEAD Bot "$M text")")" = run ]'
 check "manual, AI Review Again please (any case, trailing word): reviews" '[ "$(run comment "@AI Review Again please" "$(reviews $HEAD Bot "$M text")")" = run ]'
+check "manual, a later line says review again: still suppressed (the comment must START with it)" '[ "$(run comment "$(printf "@ai review\n\nPrevious: @ai review again")" "$(reviews $HEAD Bot "$M text")")" = "$(printf "commented\nskip:review-already-published")" ]'
+check "manual, a pointer comment that fails: the review runs, the request is not lost" '[ "$(POST=fail run comment "@ai review" "$(reviews $HEAD Bot "$M text")")" = run ]'
 check "manual, another head has the review: reviews" '[ "$(run comment "@ai review" "$(reviews $OTHER Bot "$M text")")" = run ]'
 check "manual, a bot review without the factory marker (CodeRabbit): reviews" '[ "$(run comment "@ai review" "$(reviews $HEAD Bot "looks good")")" = run ]'
 check "manual, a person review with the marker text: reviews" '[ "$(run comment "@ai review" "$(reviews $HEAD User "$M text")")" = run ]'

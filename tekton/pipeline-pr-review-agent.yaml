@@ -194,7 +194,9 @@ spec:
               # reviews 2026-12-28..29, a month of Go in two days) and neither ROUTER_REVIEW_SPEED_* nor the pace of Go would count. The review router
               # (review-gate.sh review_engine_route, the one the automatic reviews use; no implementation engine is known here, so no family is left out) picks
               # the reviewer; unreadable, off or nobody scoring: the default stays. A blocked engine scores 0, so the choice is never one that is closed.
-              if [ -z "$REVIEW_ENGINE" ] && [ -r /config/review-gate.sh ] && [ -r /config/llm-slot.sh ]; then
+              # Only with the router on (ROUTER and ROUTER_REVIEW): review_engine_route changes its default (claude -> claude-api) before it checks the flags.
+              if [ -z "$REVIEW_ENGINE" ] && [ -r /config/review-gate.sh ] && [ -r /config/llm-slot.sh ] \
+                 && [ "$( set -a; . /config/routing.env >/dev/null 2>&1; printf '%s%s' "${ROUTER:-off}" "${ROUTER_REVIEW:-off}" )" = onon ]; then
                 ROUTED="$( set +eu; AGENT_CONFIG_DIR=/config; source /config/review-gate.sh >/dev/null 2>&1; review_engine_route "" "$ENGINE" 2>/dev/null )" || ROUTED=""
                 case "$ROUTED" in
                   opencode|claude|claude-api|agy)
@@ -261,12 +263,16 @@ spec:
               # one head). A manual request for a commit that already has a PUBLISHED review of the factory (a bot review with the marker `factory:review` on
               # this head) does not start a new one: it points to that review. A review that was never published (failed, cancelled, superseded before posting) leaves
               # no such review, so a retry runs as before. On purpose: `@ai review again` at the start of the comment (the tail form "text @ai review" has no "again").
-              if [ "$REVIEW_MODE" = comment ] && ! printf '%s' "$COMMENT_BODY" | grep -qiE '^[[:space:]]*@ai[[:space:]]+review[[:space:]]+again([[:space:][:punct:]]|$)'; then
+              REVIEW_AGAIN_RE='^[[:space:]]*@ai[[:space:]]+review[[:space:]]+again([[:space:]]|[[:punct:]]|$)'
+              COMMENT_LC="${COMMENT_BODY,,}"
+              if [ "$REVIEW_MODE" = comment ] && ! [[ "$COMMENT_LC" =~ $REVIEW_AGAIN_RE ]]; then
                 DONE_URL="$(gh api --paginate "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}/reviews?per_page=100" \
                   --jq '.[] | select(.user.type == "Bot" and .commit_id == "'"$HEAD"'" and .state != "PENDING" and ((.body // "") | contains("<!-- factory:review -->"))) | .html_url' 2>/dev/null | tail -n 1 || true)"
                 if [ -n "$DONE_URL" ]; then
-                  gh api -X POST "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" -f body="This commit (\`${HEAD:0:7}\`) already has a published review: ${DONE_URL}. A new review starts with the next push; to review the same commit again on purpose, comment \`@ai review again\`." >/dev/null || true
-                  skip "Commit ${HEAD} already has a published review (${DONE_URL}); say '@ai review again' to repeat it" review-already-published
+                  # Skip only when the pointer reached the requester; a failed comment falls through to a normal review (the request is never lost silently)
+                  if gh api -X POST "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" -f body="This commit (\`${HEAD:0:7}\`) already has a published review: ${DONE_URL}. A new review starts with the next push; to review the same commit again on purpose, comment \`@ai review again\`." >/dev/null; then
+                    skip "Commit ${HEAD} already has a published review (${DONE_URL}); say '@ai review again' to repeat it" review-already-published
+                  fi
                 fi
               fi
               # one-review-per-commit:end
