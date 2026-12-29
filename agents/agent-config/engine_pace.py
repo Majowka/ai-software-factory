@@ -50,7 +50,7 @@ def month_before(ts):
     return d.replace(year=y, month=m, day=day).timestamp()
 
 
-def go_score(usage, now):
+def go_score(usage, now, skipped=None):
     """usage: the 'usage' object of the Go endpoint. Weekly: 7 days back from resetsAt; monthly: one calendar month back."""
     best = 1.0
     for name, w in (usage or {}).items():
@@ -58,8 +58,10 @@ def go_score(usage, now):
             end = parse_ts(w["resetsAt"])
             pct = float(w["percent"])
             if not math.isfinite(pct):
-                continue
-        except Exception:
+                raise ValueError("percent is not finite")
+        except Exception as e:
+            if skipped is not None and name in ("weekly", "monthly"):
+                skipped.append("%s: %s" % (name, e))
             continue
         if name == "weekly":
             start = end - 7 * 86400
@@ -108,7 +110,10 @@ def main(argv=None):
     try:
         if args.cmd == "go":
             with open(args.usage_json) as f:
-                v = go_score(json.load(f).get("usage"), now)
+                skipped = []
+                v = go_score(json.load(f).get("usage"), now, skipped)
+            for m in skipped:  # a window that could not be read does not count, but it is said
+                print("engine_pace: unreadable window skipped (%s)" % m, file=sys.stderr)
         else:
             v = api_score(args.limit, args.spent, args.today, args.end, now)
     except Exception as e:  # fail open, say so on stderr

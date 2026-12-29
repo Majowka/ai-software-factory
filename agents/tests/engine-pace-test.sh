@@ -44,7 +44,24 @@ a="$(go)"; b="$(api 100 17.48 6.5 2027-01-25)"
 check "all engines over the pace: every score 0 (the caller falls to the last resort, not to a block)" '[ "$a" = 0.0000 ] && [ "$b" = 0.0000 ]'
 # observe wiring: the dispatcher logs the score of Go (observe only), the key is in routing.env, the file is in the ConfigMap
 root="$(cd "$here/../.." && pwd)"
-check "dispatcher logs engine-pace under ENGINE_PACE=observe" 'grep -q "run-dispatcher engine-pace engine=go score=" "$root/tekton/deployment-run-dispatcher.yaml" && grep -q "^ENGINE_PACE=observe" "$root/agents/agent-config/routing.env"'
+# the real block of the dispatcher (cut out of the manifest), run with a stub usage.json and a temporary config dir
+blk="$(awk '/if \[ -r \/config\/engine_pace.py \]/{f=1} f{print} f&&/^ *fi$/{exit}' "$root/tekton/deployment-run-dispatcher.yaml")"
+check "the dispatcher block was found" '[ -n "$blk" ] && echo "$blk" | grep -q "engine-pace engine=go score="'
+cfg="$w/config"; mkdir -p "$cfg"; cp "$py" "$cfg/engine_pace.py"
+run_blk() { # $1 = routing.env content ("-" = none), $2 = 1 to leave out engine_pace.py
+  [ "$2" = 1 ] && rm -f "$cfg/engine_pace.py" || cp "$py" "$cfg/engine_pace.py"
+  if [ "$1" = - ]; then rm -f "$cfg/routing.env"; else printf '%s\n' "$1" > "$cfg/routing.env"; fi
+  usage 49 2027-01-04T00:00:00.000Z 90 2027-01-19T21:56:00.000Z; cp "$w/u.json" "$w/usage.json"
+  bash -c "${blk//\/config\//$cfg/}"$'\n' 2>&1 | sed "s#/tmp/usage.json#$w/usage.json#"
+}
+blk="${blk//\/tmp\/usage.json/$w/usage.json}"
+check "ENGINE_PACE=observe: the line engine-pace engine=go score=0.0000 mode=observe" '[ "$(run_blk "ENGINE_PACE=observe" 0)" = "run-dispatcher engine-pace engine=go score=0.0000 mode=observe" ]'
+check "ENGINE_PACE=off: no line" '[ -z "$(run_blk "ENGINE_PACE=off" 0)" ]'
+check "no routing.env: no line" '[ -z "$(run_blk - 0)" ]'
+check "engine_pace.py missing from /config: no line (and no error)" '[ -z "$(run_blk "ENGINE_PACE=observe" 1)" ]'
+check "ENGINE_PACE=observe is in routing.env" 'grep -q "^ENGINE_PACE=observe" "$root/agents/agent-config/routing.env"'
+printf '{"usage":{"weekly":{"percent":"x","resetsAt":"2027-01-04T00:00:00Z"},"monthly":{"percent":90,"resetsAt":"2027-01-19T21:56:00.000Z"}}}' > "$w/u.json"
+check "a malformed window is skipped with a line on stderr, the valid one still scores" '[ "$(go 2>&1 >/dev/null | grep -c "unreadable window skipped (weekly")" = 1 ] && [ "$(go 2>/dev/null)" = 0.0000 ]'
 check "engine_pace.py is in agent-config-ops (the dispatcher mounts agent-config and agent-config-ops)" 'awk "/name: agent-config-ops/{f=1} /name: agent-config-guards/{f=0} f" "$root/agents/agent-config/kustomization.yaml" | grep -q "engine_pace.py"'
 [ "$fail" = 0 ] && echo "engine-pace test passed"
 exit "$fail"
