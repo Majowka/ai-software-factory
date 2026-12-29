@@ -16,7 +16,7 @@ N
 cat > "$w/cfg/llm-slot.sh" <<'N'
 llm_block_until() { case "$1" in claude) echo "${HARD:-0}" ;; claude-soft) echo "${SOFT:-0}" ;; esac; }
 N
-printf 'CLAUDE_MAX_5H_PCT=50\nCLAUDE_MAX_7D_PCT=70\nCLAUDE_MIX_5H_PCT=35\nCLAUDE_MIX_7D_PCT=50\nCLAUDE_MAX_7D_PCT_TEMP=90\nCLAUDE_MAX_PCT_TEMP_UNTIL=%s\n' "$((now - 10))" > "$w/cfg/routing.env"
+printf 'CLAUDE_MAX_5H_PCT=50\nCLAUDE_MAX_7D_PCT=70\nCLAUDE_MIX_5H_PCT=35\nCLAUDE_MIX_7D_PCT=50\n' > "$w/cfg/routing.env"
 # stub of curl: logs the arguments and the body, writes the response headers (-D) from $HDRS and answers $CODE
 cat > "$w/curl" <<'C'
 #!/usr/bin/env bash
@@ -45,10 +45,7 @@ check "between soft and hard threshold: hard ok, soft over" 'grep -qE " hard=ok 
 HDRS="$(ev 0.60 0.20)" probe
 check "5 h window over: both over" 'grep -qE " hard=over soft=over " "$w/notes"'
 HDRS="$(ev 0.40 0.85)" probe
-check "week 85 % over 70 % (temporary threshold has run out)" 'grep -qE " hard=over soft=over h5=40 d7=85$" "$w/notes"'
-printf 'CLAUDE_MAX_5H_PCT=50\nCLAUDE_MAX_7D_PCT=70\nCLAUDE_MAX_7D_PCT_TEMP=90\nCLAUDE_MAX_PCT_TEMP_UNTIL=%s\n' "$((now + 600))" > "$w/cfg/routing.env"
-HDRS="$(ev 0.10 0.85)" probe
-check "temporary threshold counts while it lasts" 'grep -qE " hard=ok " "$w/notes"'
+check "week 85 % over 70 %" 'grep -qE " hard=over soft=over h5=40 d7=85$" "$w/notes"'
 HDRS="$(printf 'HTTP/2 200\r\nanthropic-ratelimit-unified-5h-utilization: 0.1\r\nanthropic-ratelimit-unified-5h-reset: %s\r\n' "$((now + 60))")" probe
 check "a window without reading: nothing reported" '[ ! -s "$w/notes" ]'
 HDRS="$(ev 0.10 0.20 | sed "s/-reset: $((now + 86400))/-reset: $((now - 5))/")" probe
