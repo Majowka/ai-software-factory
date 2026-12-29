@@ -211,6 +211,11 @@ mirror_want() {
       # review or an open review thread, so ai:merge would promise a merge nobody does (infrastructure 27.12: 8 pull requests stood for days under ai:merge). A person has to answer the remarks.
       elif $f.pr != null and $f.pr.state == "open" and $f.pr.auto_merge and ($f.review // "") == "changes" then out("ai:needs-human"; "recenzja: wymagane zmiany, auto-merge czeka")
       elif $f.pr != null and $f.pr.state == "open" and $f.pr.auto_merge and ($f.review // "") == "stale-changes" then out("ai:needs-human"; "recenzja: zmiany na starszym commicie, auto-merge czeka")
+      # Auto-merge is on and the CI is green, but nobody approved the head: GitHub does not merge it (infrastructure 29.12: 11 pull requests under ai:merge, 3 of them over
+      # 24 h, "behind" and without an approval; the factory review of a pull request of a person only comments when it has remarks, or the gate says class B). A person has to approve.
+      # Only with a green CI (a CI that is still running or red has its own labels) and only where the head is "behind" or "blocked" (not "clean": that one merges itself)
+      elif $f.pr != null and $f.pr.state == "open" and $f.pr.auto_merge and ($f.review // "") == "" and ($f.ci_green // "") == "green" and (($f.pr.mergeable_state // "") | IN("behind", "blocked"))
+        then out("ai:needs-human"; "auto-merge czeka: brak approve na head\(if ($f.pr.mergeable_state // "") == "behind" then ", gałąź za main" else "" end)")
       elif $f.pr != null and $f.pr.auto_merge then out("ai:merge"; "")
       # The factory verification of the pull request is red (the CAUTION block that verify-build puts on top of the description, pr-body.sh;
       # every later verify run renews or removes it): the label stays until a green verification or a decision of a person, whatever
@@ -363,6 +368,38 @@ mirror_ci_red() {
   fi
   printf '%s' "$red" > "$base.res"
   printf '%s' "$red"
+  return 0
+}
+
+# mirror_ci_green REPO HEAD_SHA: "green" when the head commit has at least one check run, the latest of each name has completed as success /
+# neutral / skipped, and no commit status is failure / error / pending; empty when anything is running, red, missing or could not be read
+# (no opinion). Kept for 5 minutes per commit. Only asked for a pull request that has auto-merge on and no approval of its head.
+mirror_ci_green() {
+  local repo="$1" sha="$2" base code page=1 all="[]" green=""
+  [ -n "$sha" ] || return 0
+  base="$MCACHE/$(printf '%s' "${repo}_cigreen_${sha}" | tr '/ ' '__')"
+  if [ -n "$(find "$base.res" -mmin -5 2>/dev/null)" ]; then cat "$base.res"; return 0; fi
+  while [ "$page" -le 10 ]; do
+    code="$(gapi_get "repos/${repo}/commits/${sha}/check-runs?per_page=100&page=${page}" "" "$STATE/c.json" "$STATE/c.headers")"
+    case "$code" in
+      200) ;;
+      403|429) backoff "$STATE/c.headers" "$STATE/c.json" || true; return 0 ;;
+      *) return 0 ;;
+    esac
+    all="$(jq -c --slurpfile n "$STATE/c.json" '. + [$n[0].check_runs[]? | {name, status, conclusion, at: (.started_at // "")}]' <<<"$all" 2>/dev/null)" || return 0
+    [ "$(jq '.check_runs | length' "$STATE/c.json" 2>/dev/null || echo 0)" -ge 100 ] || break
+    page=$((page + 1))
+  done
+  if jq -e 'length > 0 and ([group_by(.name)[] | max_by(.at)] | all(.[]; .status == "completed" and (.conclusion | IN("success", "neutral", "skipped"))))' <<<"$all" >/dev/null 2>&1; then
+    code="$(gapi_get "repos/${repo}/commits/${sha}/status" "" "$STATE/c.json" "$STATE/c.headers")"
+    case "$code" in
+      200) jq -e 'any(.statuses[]?; .state | IN("failure", "error", "pending")) | not' "$STATE/c.json" >/dev/null 2>&1 && green=green ;;
+      403|429) backoff "$STATE/c.headers" "$STATE/c.json" || true; return 0 ;;
+      *) return 0 ;;
+    esac
+  fi
+  printf '%s' "$green" > "$base.res"
+  printf '%s' "$green"
   return 0
 }
 
@@ -708,16 +745,20 @@ mirror_tick() {
     if [ "$pr_json" != null ] && [ -z "$gate" ] && [ "$(jq -r '"\(.state) \(.mergeable_state)"' <<<"$pr_json")" = "open dirty" ]; then
       conflict="$(conflict_handle "$task" "$(jq -r '.key // empty' <<<"$pr_json")" "$pr_json" "$(jq -r .conflict <<<"$line")" "$m")"
     fi
-    review=""
+    review=""; ci_green=""
     if [ "$pr_json" != null ] && [ "$(jq -r '.state' <<<"$pr_json")" = open ]; then
       # The pull request's own key (its repository may differ from the issue's); a PR task has none and is the task itself
       pr="$(jq -r '.key // empty' <<<"$pr_json")"; pr="${pr:-$task}"
       review="$(mirror_review "${pr%#*}" "${pr##*#}" "$(jq -r '.head_sha // empty' <<<"$pr_json")")"
+      # CI green only matters for the "auto-merge waits for an approval" label: asked for that case alone (two GitHub reads, kept 5 minutes)
+      if [ -z "$review" ] && [ "$(jq -r '.auto_merge // false' <<<"$pr_json")" = true ] && [ "$(jq -r '.mergeable_state // ""' <<<"$pr_json")" = behind -o "$(jq -r '.mergeable_state // ""' <<<"$pr_json")" = blocked ]; then
+        ci_green="$(mirror_ci_green "${pr%#*}" "$(jq -r '.head_sha // empty' <<<"$pr_json")")"
+      fi
     fi
-    facts="$(jq -cn --slurpfile i "$issue_json" --argjson p "$pr_json" --argjson t "$line" --argjson q "${quota:-0}" --argjson now "$now" --arg gate "$gate" --arg conflict "$conflict" --arg ci_red "$ci_red" --arg review "$review" --arg sweep_terminal "$sweep_terminal" \
+    facts="$(jq -cn --slurpfile i "$issue_json" --argjson p "$pr_json" --argjson t "$line" --argjson q "${quota:-0}" --argjson now "$now" --arg gate "$gate" --arg conflict "$conflict" --arg ci_red "$ci_red" --arg review "$review" --arg ci_green "$ci_green" --arg sweep_terminal "$sweep_terminal" \
       '{issue: ($i[0] + (if $i[0].is_pr then {merged: ($p.merged // false)} else {} end)),
         pr: $p, active: $t.active, review_only: ($t.review_only // false), pending: $t.pending, slot_wait: ($t.slot_wait // false), quota_until: ([$q, ($t.not_before // 0)] | max), now: $now, outcome: $t.outcome,
-        human: (if $t.human_done then null else $t.human end), accepted: ($t.accepted // ""), gate: $gate, conflict: $conflict, ci_red: $ci_red, review: $review, sweep_terminal: $sweep_terminal}')"
+        human: (if $t.human_done then null else $t.human end), accepted: ($t.accepted // ""), gate: $gate, conflict: $conflict, ci_red: $ci_red, ci_green: $ci_green, review: $review, sweep_terminal: $sweep_terminal}')"
     want="$(mirror_want "$facts")"
     [ -n "$want" ] || continue
     label="${want%%$'\t'*}"; reason="${want#*$'\t'}"
