@@ -25,6 +25,7 @@ now_iso() { date -u -d "@$(( $(date +%s) + $1 ))" +%FT%TZ; }
 # ---------------------------------------------------------------------------------------------------- reconcile.sh
 export FACTORY_REPOS="o/r q/x" STATE_DIR="$w/state" CLOSED_FILE="$w/closed-tasks.txt" OK_FILE="$w/reconcile-ok" TASK_OF_FILE="$w/task-of.txt" RECONCILE_LIB=1 NAMESPACE=ai-factory
 source "$repo_root/agents/reconcile/reconcile.sh"
+real_kapi="$(declare -f kapi)"   # the real one, before the tests replace kapi with fakes
 set +e
 T0="$(now_iso -7200)"; T1="$(now_iso -3600)"; T2="$(now_iso -600)"; T3="$(now_iso -300)"
 {
@@ -2381,5 +2382,20 @@ alive="$(mktemp)"; echo 0 > "$alive"
 now="$(date +%s)"; ts="$(cat "$alive")"
 [ "$ts" -ge $(( now - 5 )) ] && grep -q "mirror=40[0-9]s" "$alive.laps" && ok "lap: a finished stage refreshes the liveness heartbeat" || bad "lap does not write ALIVE_FILE (got $ts, laps $(cat "$alive.laps"))"
 rm -f "$alive" "$alive.laps"
+
+# ------------------------------------------------------------------------------------------------ kapi retries a short API outage
+(
+  eval "$real_kapi"
+  sa="$w/sa"; mkdir -p "$sa"; echo tok > "$sa/token"; : > "$sa/ca.crt"; k8s="https://x"
+  export KAPI_RETRY_SLEEP=0 KAPI_TRIES=3
+  codes=""
+  curl_bearer() { n=$(( $(cat "$w/kapi-n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$w/kapi-n"; set -- $codes; local c="${!n:-200}"; echo '{}' > "$out_file"; printf '%s' "$c"; }
+  out_file="$w/kapi-out"
+  run_kapi() { rm -f "$w/kapi-n"; codes="$1"; kapi "$2" /p "$out_file"; }
+  [ "$(run_kapi "000 503" GET)" = 200 ] && [ "$(cat "$w/kapi-n")" = 3 ] && echo "ok  kapi: a GET that gets no answer and then a 503 is repeated until it answers" || echo "FAIL kapi GET retry (tries $(cat "$w/kapi-n"))"
+  [ "$(run_kapi "000 000 000 000" GET)" = 000 ] && [ "$(cat "$w/kapi-n")" = 3 ] && echo "ok  kapi: gives up after KAPI_TRIES tries and reports the failure" || echo "FAIL kapi GET gives up (tries $(cat "$w/kapi-n"))"
+  [ "$(run_kapi "503 200" POST)" = 503 ] && [ "$(cat "$w/kapi-n")" = 1 ] && echo "ok  kapi: a write is never repeated" || echo "FAIL kapi POST retried (tries $(cat "$w/kapi-n"))"
+  [ "$(run_kapi "404 200" GET)" = 404 ] && [ "$(cat "$w/kapi-n")" = 1 ] && echo "ok  kapi: a 404 is an answer, not retried" || echo "FAIL kapi 404 retried"
+) | { while IFS= read -r l; do case "$l" in ok*) ok "${l#ok  }" ;; *) bad "$l" ;; esac; done; }
 
 exit "$fail"

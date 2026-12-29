@@ -61,11 +61,19 @@ curl_bearer() {
   rm -f "$_hf"; return "$_rc"
 }
 fi
-# kapi METHOD PATH OUTFILE [curl args]: prints the HTTP code (000 = no response)
+# kapi METHOD PATH OUTFILE [curl args]: prints the HTTP code (000 = no response). A GET that gets no answer or a 502/503/504
+# is retried (KAPI_TRIES times, KAPI_RETRY_SLEEP seconds apart, doubling): the API server drops out for 10-30 s now and then
+# (etcd snapshot / IO stall on a master) and a list that failed once would otherwise skip the whole tick. Writes are not
+# retried (a repeated POST/PATCH could double-apply).
 kapi() {
-  local method="$1" path="$2" out="$3"; shift 3
-  curl_bearer "$(cat "$sa/token")" -sS --connect-timeout 10 --max-time 60 --cacert "$sa/ca.crt" \
-    -o "$out" -w '%{http_code}' -X "$method" "${k8s}${path}" "$@" 2>/dev/null || echo 000
+  local method="$1" path="$2" out="$3" code try=1 wait="${KAPI_RETRY_SLEEP:-3}" tries="${KAPI_TRIES:-3}"; shift 3
+  while :; do
+    code="$(curl_bearer "$(cat "$sa/token")" -sS --connect-timeout 10 --max-time 60 --cacert "$sa/ca.crt" \
+      -o "$out" -w '%{http_code}' -X "$method" "${k8s}${path}" "$@" 2>/dev/null || echo 000)"
+    case "$code" in 000|502|503|504) [ "$method" = GET ] && [ "$try" -lt "$tries" ] || break ;; *) break ;; esac
+    sleep "$wait"; wait=$(( wait * 2 )); try=$(( try + 1 ))
+  done
+  echo "$code"
 }
 # GitHub: installation token from gh-app-token.sh (agent-config), renewed every 45 minutes
 token="" token_at=0
