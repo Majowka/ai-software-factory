@@ -45,13 +45,11 @@ review_engine_route() {
     && [ "$(sed -n 's/^[[:space:]]*ROUTER_REVIEW=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)" = on ] || { printf '%s' "$def"; return; }
   soft="$(sed -n 's/^[[:space:]]*ROUTER_CLAUDE_SOFT=["'"'"']\{0,1\}\([0-9.]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)"; soft="${soft:-0.4}"
   now="$(date +%s)"
-  sspct="$(sed -n 's/^[[:space:]]*REVIEW_SPEND_SOFT_PCT=["'"'"']\{0,1\}\([0-9]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)"; sspct="${sspct:-50}"
   fam="$impl"; case "$fam" in opencode-free) fam=opencode ;; claude-api) fam=claude ;; esac
-  # CLAUDE_API_PACE=on (ROUTER_CLAUDE_ENGINE=claude): claude-api is a candidate of its own, in front of Max, while today's spend is below the daily pace
-  # (llm_api_pace_ok: credit left / days to CLAUDE_API_PACE_END). The credit expires at the end of the cycle, so Max (5 h and week windows) keeps its
-  # room for plans and implementations and the credit is not eaten on one day; over the pace the old order stands (Max, then the reserve).
-  pace=""; [ "$ce" = claude ] && [ "$(sed -n 's/^[[:space:]]*CLAUDE_API_PACE=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)" = on ] && pace=1
-  [ -z "$pace" ] || { CLAUDE_API_PACE_END="$(sed -n 's/^[[:space:]]*CLAUDE_API_PACE_END=["'"'"']\{0,1\}\([0-9-]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)"; export CLAUDE_API_PACE_END; }
+  # The pace of the engines (ENGINE_PACE=on, engine_pace.py via llm_pace_score): OpenCode Go reviews only with room in its weekly and monthly windows; with
+  # ROUTER_CLAUDE_ENGINE=claude and CLAUDE_API_PACE_END set, claude-api is a candidate of its own in front of Max while today's spend is below the daily pace
+  # (credit left / days to the end of the cycle: it expires unused, so it is spread over the days, and Max keeps its room for plans and implementations).
+  pace=""; [ "$ce" = claude ] && [ -n "$(sed -n 's/^[[:space:]]*CLAUDE_API_PACE_END=["'"'"']\{0,1\}\([0-9-]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)" ] && pace=1
   for e in opencode ${pace:+claude-api-pace} "$ce" agy; do
     efam="$e"; case "$efam" in claude-api|claude-api-pace) efam=claude ;; esac
     [ "$efam" != "$fam" ] || continue
@@ -59,30 +57,34 @@ review_engine_route() {
       if [ "$e" = claude-api-pace ]; then
         b="$(llm_block_until claude-api 2>/dev/null || true)"; case "$b" in ''|*[!0-9]*) b=0 ;; esac
         if [ "$b" -gt "$now" ] || claude_api_budget_spent 2>/dev/null; then echo 0
-        elif llm_api_pace_ok 1 2>/dev/null; then echo 1; else echo 0; fi
+        else v="$(llm_pace_score claude-api 2>/dev/null)" && echo "$v" || echo 0; fi
         exit 0
       fi
       b="$(llm_block_until "$e" 2>/dev/null || true)"; case "$b" in ''|*[!0-9]*) b=0 ;; esac
       if [ "$b" -gt "$now" ]; then echo 0
       elif [ "$e" = claude ] && [ "$(llm_block_until claude-soft 2>/dev/null || echo 0)" -gt "$now" ]; then echo "$soft"
-      # claude-api past REVIEW_SPEND_SOFT_PCT (50) of its monthly budget: soft like Claude above its mix threshold, so agy (weight 0.8) reviews
-      elif [ "$e" = claude-api ] && [ "$(llm_spend_pct 2>/dev/null || echo 0)" -ge "${sspct:-50}" ]; then echo "$soft"
+      # Go without a score (the Lease is stale or missing, ENGINE_PACE not on) is not proven to have room: 0.5, so it reviews only when Max and claude-api
+      # have none (it burned 294 reviews a day when nothing held it back)
+      elif [ "$e" = opencode ]; then v="$(llm_pace_score opencode 2>/dev/null)" && echo "$v" || echo 0.5
       else echo 1; fi )" || sc=1
     # weight of the review (ROUTER_REVIEW_SPEED_<ENGINE>, default 1): below 1 an engine wins only when the others are short of limit
     [ "$e" != claude-api-pace ] || e=claude-api
     sp="$(sed -n "s/^[[:space:]]*ROUTER_REVIEW_SPEED_$(printf '%s' "$e" | tr '[:lower:]-' '[:upper:]_')=[\"']\{0,1\}\([0-9.]*\).*/\1/p" "$cfg/routing.env" | tail -n 1)"
     sc="$(awk -v a="$sc" -v b="${sp:-1}" 'BEGIN{printf "%.4f", a * b}')"
+    scores="${scores:+$scores }$e=$sc"
     if awk -v x="$sc" -v y="$bs" 'BEGIN{exit !(x > y)}'; then best="$e"; bs="$sc"; fi
   done
+  # one line for the reading of a route (engine-pace B6): the score of every candidate and the choice
+  echo "review-route impl=$impl default=$def scores: ${scores:-none} -> ${best:-none} (${bs})" >&2
   if [ -n "$best" ] && awk -v x="$bs" 'BEGIN{exit !(x > 0)}'; then printf '%s' "$best"; return; fi
   # Nobody scores (OpenCode, Max and agy used up) and claude-api is the RESERVE (ROUTER_CLAUDE_ENGINE=claude, CLAUDE_API_FALLBACK on, not blocked, a
-  # reviewer other than claude-api itself): it reviews at once, not after a start of the fixed Claude that ends rc75 (2026-12-26). With CLAUDE_API_PACE not
+  # reviewer other than claude-api itself): it reviews at once, not after a start of the fixed Claude that ends rc75 (2026-12-26). With CLAUDE_API_PACE_END set and the score above 0 (llm_pace_zero) not
   # beyond twice the daily pace (the credit must not be gone before the end of the cycle); an unreadable Lease does not stop it.
   if [ "$ce" = claude ] && [ "$def" = claude ] && [ "$fam" != claude ] \
     && [ "$(sed -n 's/^[[:space:]]*CLAUDE_API_FALLBACK=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)" != off ] \
     && [ "$( . "$cfg/llm-slot.sh" >/dev/null 2>&1; b="$(llm_block_until claude-api 2>/dev/null || echo 0)"; case "$b" in ''|*[!0-9]*) b=0 ;; esac; [ "$b" -gt "$now" ] && echo 1 || echo 0 )" = 0 ] \
     && ! ( . "$cfg/llm-slot.sh" >/dev/null 2>&1; claude_api_budget_spent ) 2>/dev/null \
-    && ! { [ -n "$pace" ] && ( . "$cfg/llm-slot.sh" >/dev/null 2>&1; llm_api_pace_ok 2 >/dev/null 2>&1; [ "$?" = 2 ] ); }; then
+    && ! { [ -n "$pace" ] && ( . "$cfg/llm-slot.sh" >/dev/null 2>&1; llm_pace_zero claude-api ); }; then
     printf '%s' claude-api; return
   fi
   printf '%s' "$def"

@@ -43,6 +43,37 @@ llm_block_write() {
   echo "could not write ${name}: changed by someone else three times" >&2; return 1
 }
 
+# llm_pace_write ENGINE SCORE: the pace score of an engine (engine_pace.py) for the agents, in Lease llm-block-pace-<engine> (annotations ai-factory/pace and
+# ai-factory/pace-at = now). Not a block: no label ai-factory/llm-block and no until, so nobody that lists the blocks sees it. Written when the score moved by 0.1
+# or more, when it went to or came back from 0 (always), or the last write is 10 min old (the readers treat 15 min as unknown, llm_pace_score). 0 written or unchanged, 1 on an error (fails open for the readers).
+llm_pace_write() {
+  local engine="$1" score="$2" name="llm-block-pace-$1" path code cur at try
+  path="/apis/coordination.k8s.io/v1/namespaces/${NAMESPACE}/leases"
+  for try in 1 2 3; do
+    code="$(api GET "${path}/${name}" "$LB_DIR/lease.json")"
+    case "$code" in
+      404)
+        jq -cn --arg n "$name" --arg s "$score" '{apiVersion: "coordination.k8s.io/v1", kind: "Lease", spec: {},
+          metadata: {name: $n, annotations: {"ai-factory/pace": $s, "ai-factory/pace-at": (now | floor | tostring)}}}' > "$LB_DIR/new.json"
+        code="$(api POST "$path" "$LB_DIR/out.json" -H 'Content-Type: application/json' --data @"$LB_DIR/new.json")" ;;
+      200)
+        cur="$(jq -r '.metadata.annotations["ai-factory/pace"] // ""' "$LB_DIR/lease.json" 2>/dev/null)"
+        at="$(jq -r '.metadata.annotations["ai-factory/pace-at"] // "0"' "$LB_DIR/lease.json" 2>/dev/null)"
+        if [[ "$cur" =~ ^[01](\.[0-9]+)?$ ]] && [[ "$at" =~ ^[0-9]+$ ]] && [ $(( $(date +%s) - at )) -lt 600 ] \
+          && awk -v a="$cur" -v b="$score" 'BEGIN{d = a - b; if (d < 0) d = -d; z = ((a + 0 == 0) != (b + 0 == 0)); exit !(d < 0.1 && !z)}'; then return 0; fi
+        jq -c --arg s "$score" '.metadata.annotations += {"ai-factory/pace": $s, "ai-factory/pace-at": (now | floor | tostring)}' "$LB_DIR/lease.json" > "$LB_DIR/new.json"
+        code="$(api PUT "${path}/${name}" "$LB_DIR/out.json" -H 'Content-Type: application/json' --data @"$LB_DIR/new.json")" ;;
+      *) echo "could not read ${name} (HTTP ${code})" >&2; return 1 ;;
+    esac
+    case "$code" in
+      200|201) return 0 ;;
+      409) continue ;;
+      *) echo "could not write ${name} (HTTP ${code})" >&2; return 1 ;;
+    esac
+  done
+  echo "could not write ${name}: changed by someone else three times" >&2; return 1
+}
+
 # llm_block_clear ENGINE REASON BY [AFTER_EPOCH [ONLY_SET_BY]]: lifts a block early, because the provider's own reading says the limit is back
 # (Claude Max probe, OpenCode Go usage endpoint). The only writer that shortens a block: until becomes now. 0 when lifted, 3 when
 # there is nothing to lift (no Lease, ended, written after AFTER_EPOCH: a newer report than the reading that lifts it, or

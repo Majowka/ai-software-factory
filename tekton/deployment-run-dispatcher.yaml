@@ -200,10 +200,13 @@ spec:
                       | if $el >= 0.05 and $el <= 1 then " pace_pct=" + ((.value.percent / $el) | floor | tostring) else "" end) catch "")
                     else "" end)' /tmp/usage.json 2>/dev/null || true
               go_pct="$(jq -r '[.usage | to_entries[] | "go_" + .key + "_pct=" + (.value.percent | floor | tostring)] | join(" ")' /tmp/usage.json 2>/dev/null)" || go_pct=""
-              # Plan R step 2 (ENGINE_PACE=observe): the one pace rule on the same reading, a log line only (no effect on any decision):
-              # score 0..1 of Go (weekly and monthly window against the time passed), read by the review of the log in 'engine-pace' lines
-              if [ -r /config/engine_pace.py ] && [ "$(sed -n 's/^ENGINE_PACE=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)" = observe ]; then
-                echo "run-dispatcher engine-pace engine=go score=$(python3 -I /config/engine_pace.py go /tmp/usage.json || echo unknown) mode=observe"
+              # Plan R step 2 (ENGINE_PACE=on): the one pace rule on this reading. Score 0..1 of Go (weekly and monthly window against the time passed) is logged
+              # ('engine-pace' lines) and written to Lease llm-block-pace-opencode for the review routers (llm_pace_score). No reading at all never gets here (the function returns above) and the
+              # Lease goes stale after 15 min = unknown = the readers fail open; an unparsable one scores 1
+              if [ -r /config/engine_pace.py ] && [ "$(sed -n 's/^ENGINE_PACE=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n 1)" = on ]; then
+                pace="$(python3 -I /config/engine_pace.py go /tmp/usage.json)" && [[ "$pace" =~ ^[01](\.[0-9]+)?$ ]] || pace=""
+                echo "run-dispatcher engine-pace engine=go score=${pace:-unknown} mode=on"
+                [ -z "$pace" ] || llm_pace_write opencode "$pace" || true
               fi
               st="$(jq -r '[.usage | to_entries[] | select(.value.status != "ok")]
                 | if length == 0 then "0 all windows ok" else (map(.value.resetsAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) | max | floor | tostring)
