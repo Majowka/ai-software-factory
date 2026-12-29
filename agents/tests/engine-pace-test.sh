@@ -18,8 +18,8 @@ usage 10 2027-01-04T00:00:00.000Z 20 2027-01-19T21:56:00.000Z
 check "Go with room (10 % of the week, 20 % of the month): 1" '[ "$(go)" = 1.0000 ]'
 usage 10 2027-01-04T00:00:00.000Z 90 2027-01-19T21:56:00.000Z
 check "the monthly window alone decides (the minimum): 0" '[ "$(go)" = 0.0000 ]'
-usage 30 2026-12-29T18:00:00Z 20 2027-01-19T21:56:00.000Z
-check "burn between 1.0 and 1.5 gives a score in between" '[ "$(go)" != 0.0000 ] || [ "$(go)" != 1.0000 ]'
+usage 27 2027-01-04T00:00:00.000Z 20 2027-01-19T21:56:00.000Z   # week: 21.4 % passed, 27 % used = burn 1.26
+check "burn between 1.0 and 1.5 gives a score in between (0.48)" '[ "$(go)" = 0.4800 ]'
 # start of a window: the weekly reset was 1 h ago (resetsAt in 7 days minus 1 h, < 5 % of the week): the absolute rule
 usage 4 2027-01-05T11:00:00Z 4 2027-01-19T21:56:00.000Z
 check "start of the week, 4 % used: 1 (no stampede, no false alarm)" '[ "$(go)" = 1.0000 ]'
