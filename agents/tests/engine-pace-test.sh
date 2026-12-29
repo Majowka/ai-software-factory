@@ -41,5 +41,9 @@ check "claude-api unreadable number: 1" '[ "$(api x y z 2027-01-25 2>/dev/null)"
 usage 49 2027-01-04T00:00:00.000Z 90 2027-01-19T21:56:00.000Z
 a="$(go)"; b="$(api 100 17.48 6.5 2027-01-25)"
 check "all engines over the pace: every score 0 (the caller falls to the last resort, not to a block)" '[ "$a" = 0.0000 ] && [ "$b" = 0.0000 ]'
+# observe wiring: the dispatcher logs the score of Go (observe only), the key is in routing.env, the file is in the ConfigMap
+root="$(cd "$here/../.." && pwd)"
+check "dispatcher logs engine-pace under ENGINE_PACE=observe" 'grep -q "run-dispatcher engine-pace engine=go score=" "$root/tekton/deployment-run-dispatcher.yaml" && grep -q "^ENGINE_PACE=observe" "$root/agents/agent-config/routing.env"'
+check "engine_pace.py is in the agent-config ConfigMap" 'grep -q "engine_pace.py" "$root/agents/agent-config/kustomization.yaml"'
 [ "$fail" = 0 ] && echo "engine-pace test passed"
 exit "$fail"
