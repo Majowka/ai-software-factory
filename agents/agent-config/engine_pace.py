@@ -12,6 +12,7 @@ Fails open: unreadable input -> 1 (the caller logs that). Pure functions, no I/O
 """
 import argparse
 import calendar
+import math
 import datetime as dt
 import json
 import sys
@@ -56,6 +57,8 @@ def go_score(usage, now):
         try:
             end = parse_ts(w["resetsAt"])
             pct = float(w["percent"])
+            if not math.isfinite(pct):
+                continue
         except Exception:
             continue
         if name == "weekly":
@@ -74,6 +77,8 @@ def api_score(limit_usd, spent_usd, today_usd, end_date, now):
         today = dt.datetime.fromtimestamp(now, dt.timezone.utc).date()
         left = (dt.date.fromisoformat(end_date) - today).days + 1
         rem = float(limit_usd) * 0.98 - (float(spent_usd) - float(today_usd))
+        if not all(math.isfinite(float(v)) for v in (limit_usd, spent_usd, today_usd)):
+            return 1.0
     except Exception:
         return 1.0
     if left < 1 or float(limit_usd) <= 0 or rem <= 0:

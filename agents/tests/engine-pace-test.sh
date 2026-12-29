@@ -32,7 +32,8 @@ check "no file: 1" '[ "$(python3 -I "$py" go "$w/none.json" --now "$now" 2>/dev/
 # claude-api: credit 100 USD, 17.48 spent of which up to 6.5 today, cycle ends 2027-01-25 (28 days with today): pace = (98 - spent before today) / 28
 check "claude-api today under the pace (pace 2.99 USD/day): 1" '[ "$(api 100 17.48 2.5 2027-01-25)" = 1.0000 ]'
 check "claude-api today twice the pace: 0" '[ "$(api 100 17.48 6.5 2027-01-25)" = 0.0000 ]'
-check "claude-api between: in between" '[ "$(api 100 17.48 4.5 2027-01-25)" != 0.0000 ] && [ "$(api 100 17.48 4.5 2027-01-25)" != 1.0000 ]'
+check "claude-api between: 0.5180" '[ "$(api 100 17.48 4.5 2027-01-25)" = 0.5180 ]'
+check "NaN input: 1 (fail open)" '[ "$(api 100 17.48 NaN 2027-01-25)" = 1.0000 ]'
 check "claude-api the last day: the whole rest may be spent" '[ "$(api 100 50 5 2026-12-29)" = 1.0000 ]'
 check "claude-api end date passed: 0 (nothing left to pace)" '[ "$(api 100 50 5 2020-01-01)" = 0.0000 ]'
 check "claude-api no credit left: 0" '[ "$(api 100 99 1 2027-01-25)" = 0.0000 ]'
