@@ -199,6 +199,23 @@ spec:
                     then (try ((.value.resetsAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) as $r | (1 - ($r - now) / 604800) as $el
                       | if $el >= 0.05 and $el <= 1 then " pace_pct=" + ((.value.percent / $el) | floor | tostring) else "" end) catch "")
                     else "" end)' /tmp/usage.json 2>/dev/null || true
+              # GO_PACE (routing.env, off | observe | enforce): the pace of the weekly and monthly windows (go_pace_worst, llm-block.sh). Over GO_PACE_SOFT_PCT
+              # (percent of the even pace, default 130) the soft mark Lease llm-block-opencode-soft is kept for 15 minutes (enforce; observe only logs): the routers
+              # (agent-run.sh router_remaining, review-gate.sh review_engine_route) then weigh Go like Claude above its mix threshold (ROUTER_GO_SOFT, 0.4), so it is
+              # the engine of the last pick, not the first, and nothing stops: a task that nobody else can take still runs on Go.
+              gp_mode="$(sed -n 's/^GO_PACE=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"
+              if [ "${gp_mode:-off}" = observe ] || [ "${gp_mode:-off}" = enforce ]; then
+                gp_win="$(sed -n 's/^GO_PACE_WINDOWS=["'"'"']\{0,1\}\([^"'"'"']*\).*/\1/p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"
+                gp_lim="$(sed -n 's/^GO_PACE_SOFT_PCT=["'"'"']\{0,1\}\([0-9]*\).*/\1/p' "${ROUTING_ENV:-/config/routing.env}" 2>/dev/null | tail -n1)"
+                read -r gp_w gp_p <<<"$(go_pace_worst /tmp/usage.json "${gp_win:-weekly:604800 monthly:2678400}")"
+                if [ -n "${gp_p:-}" ]; then
+                  gp_over=0; [ "$gp_p" -gt "${gp_lim:-130}" ] 2>/dev/null && gp_over=1
+                  echo "run-dispatcher go-pace mode=${gp_mode} window=${gp_w} pace_pct=${gp_p} soft_over=${gp_lim:-130} over=${gp_over}"
+                  if [ "$gp_over" = 1 ] && [ "$gp_mode" = enforce ]; then
+                    llm_block_write opencode-soft "$(( $(date +%s) + 900 ))" "Go pace ${gp_p}% of the even pace (${gp_w} window)" run-dispatcher >/dev/null 2>&1 || true
+                  fi
+                fi
+              fi
               go_pct="$(jq -r '[.usage | to_entries[] | "go_" + .key + "_pct=" + (.value.percent | floor | tostring)] | join(" ")' /tmp/usage.json 2>/dev/null)" || go_pct=""
               st="$(jq -r '[.usage | to_entries[] | select(.value.status != "ok")]
                 | if length == 0 then "0 all windows ok" else (map(.value.resetsAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) | max | floor | tostring)

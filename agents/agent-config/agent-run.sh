@@ -1443,7 +1443,14 @@ router_remaining() { # $1 engine -> fraction 0..1 (0 = unusable), "-" = no crede
       u="$(curl -q -sf --max-time 8 -H "Authorization: Bearer ${OPENCODE_API_KEY}" "${OPENCODE_USAGE_URL:-https://opencode.ai/zen/go/v1/usage}" 2>/dev/null)" || { echo 1; return; }
       r="$(jq -r '[.usage[]? | select(.status != "ok") | 1] | length' <<<"$u" 2>/dev/null)"
       if [ "${r:-0}" -gt 0 ] 2>/dev/null; then echo 0; return; fi
-      jq -r '[.usage[]? | (.percent // 0)] | (if length == 0 then 1 else (1 - (max / 100)) end) | (. / 0.5) | if . < 0 then 0 elif . > 1 then 1 else . end' <<<"$u" 2>/dev/null || echo 1 ;;
+      r="$(jq -r '[.usage[]? | (.percent // 0)] | (if length == 0 then 1 else (1 - (max / 100)) end) | (. / 0.5) | if . < 0 then 0 elif . > 1 then 1 else . end' <<<"$u" 2>/dev/null)" || r=1
+      # GO_PACE: the dispatcher marks Go soft (Lease llm-block-opencode-soft) while the weekly or monthly window runs ahead of its time (llm-block.sh go_pace_worst).
+      # enforce: weight ROUTER_GO_SOFT (0.4, as Claude above its mix threshold); observe: only the log line. Go is never 0 for this: when nobody else can take the task it still runs.
+      if [ "$(pick GO_PACE off)" != off ] && [ "$(llm_block_until opencode-soft)" -gt "$(date +%s)" ]; then
+        if [ "$(pick GO_PACE off)" = enforce ]; then r="$(awk -v r="${r:-1}" -v s="$(pick ROUTER_GO_SOFT 0.4)" 'BEGIN{printf "%.3f", (r < s ? r : s)}')"
+        else echo "Router: go-pace observe: OpenCode Go is over its pace, would weigh at most $(pick ROUTER_GO_SOFT 0.4)" >&2; fi
+      fi
+      echo "${r:-1}" ;;
     agy)
       [ -n "${AGY_AUTH:-}" ] || { echo "-"; return; }
       if [ "$(llm_block_until agy)" -gt "$(date +%s)" ]; then echo 0; return; fi
