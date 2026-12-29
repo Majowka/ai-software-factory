@@ -855,6 +855,12 @@ done <<EOF2
 {pr: {state: "open", merged: false, auto_merge: true}, review: "approved"};ai:merge|;auto-merge on and approved -> merge
 {pr: {state: "open", merged: false, auto_merge: true}, review: "stale-changes"};ai:needs-human|recenzja: zmiany na starszym commicie, auto-merge czeka;auto-merge on, a requested-changes review on an older commit still blocks the merge (infrastructure#2492)
 {pr: {state: "open", merged: false, auto_merge: false}, review: "stale-changes"};ai:review|;a stale requested-changes review without auto-merge: no verdict on this head -> review
+{pr: {state: "open", merged: false, auto_merge: true, mergeable_state: "behind"}, review: "", ci_green: "green"};ai:needs-human|auto-merge czeka: brak approve na head, gałąź za main;auto-merge on, CI green, no approval, branch behind (infrastructure 29.12)
+{pr: {state: "open", merged: false, auto_merge: true, mergeable_state: "blocked"}, review: "", ci_green: "green"};ai:needs-human|auto-merge czeka: brak approve na head;auto-merge on, CI green, no approval, blocked
+{pr: {state: "open", merged: false, auto_merge: true, mergeable_state: "behind"}, review: "", ci_green: ""};ai:merge|;CI not known green (running, red or unreadable): the label stays
+{pr: {state: "open", merged: false, auto_merge: true, mergeable_state: "clean"}, review: "", ci_green: "green"};ai:merge|;clean merges itself: no needs-human
+{pr: {state: "open", merged: false, auto_merge: true, mergeable_state: "behind"}, review: "approved", ci_green: "green"};ai:merge|;approved on the head: ai:merge
+{pr: {state: "open", merged: false, auto_merge: true, mergeable_state: "behind"}, review: "unknown", ci_green: "green"};ai:merge|;review unreadable: no opinion
 {outcome: {status: "succeeded", needs_human: "auto-merge nie jest włączony dla repo"}, pr: {state: "open", merged: false, auto_merge: false}, review: "stale-changes"};ai:needs-human|auto-merge nie jest włączony dla repo;a stale requested-changes review: not "czeka na merge człowieka" (GitHub blocks the merge)
 {active: true, pr: {state: "open", merged: false, auto_merge: false, verify_red: true}};ai:working|;a running run still shows ai:working
 {pr: {state: "open", merged: false, auto_merge: false, verify_red: false}, outcome: {status: "succeeded", pipeline: "pr-review-agent"}};ai:review|;green verification: the label follows the PR again
@@ -974,6 +980,22 @@ orde() { ( STATE="$w/ord6"; mkdir -p "$STATE"; echo "$1" > "$STATE/mirror.tickno
 rm -rf "$w/ord6"; o1="$(orde 1)"; o2="$(orde 2)"; o3="$(orde 4)"
 [ "$o1" = "h q1* q2* " ] && [ "$o2" = "h q3* q4* " ] && [ "$o3" = "h q5* q1* " ] && ok "mirror_order: hot pass takes a few open-PR tasks from their own cursor, every pass" || bad "mirror_order open cursor: $o1 | $o2 | $o3"
 grep -qF '(.sweep // false) or ((.mirror // "") | test("^ai:(working|queued)( |$)"))'"'"' <<<"$line"' agents/reconcile/mirror.sh && ok "mirror: the busy budget does not skip a stale state label" || bad "mirror busy budget wiring"
+
+# mirror_ci_green: green only when every latest check run completed fine, there is at least one, and no commit status fails or is pending
+cg() { ( STATE="$w/cg-$1"; rm -rf "$STATE"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"
+  gapi_get() { case "$1" in
+      *check-runs*) echo "$CG_RUNS" > "$3"; : > "$4"; echo 200 ;;
+      *status*) echo "$CG_STATUS" > "$3"; : > "$4"; echo "${CG_CODE:-200}" ;;
+    esac; }
+  CG_RUNS="$2" CG_STATUS="${3:-{\"statuses\":[]}}" CG_CODE="${4:-200}" mirror_ci_green o/r abc123 ); }
+[ "$(cg 1 '{"check_runs":[{"name":"a","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"},{"name":"b","status":"completed","conclusion":"skipped","started_at":"2026-01-01T00:00:00Z"}]}')" = green ] \
+  && [ -z "$(cg 2 '{"check_runs":[{"name":"a","status":"in_progress","conclusion":null,"started_at":"2026-01-01T00:00:00Z"}]}')" ] \
+  && [ -z "$(cg 3 '{"check_runs":[{"name":"a","status":"completed","conclusion":"failure","started_at":"2026-01-01T00:00:00Z"}]}')" ] \
+  && [ -z "$(cg 4 '{"check_runs":[]}')" ] \
+  && [ "$(cg 5 '{"check_runs":[{"name":"a","status":"completed","conclusion":"failure","started_at":"2026-01-01T00:00:00Z"},{"name":"a","status":"completed","conclusion":"success","started_at":"2026-01-01T01:00:00Z"}]}')" = green ] \
+  && [ -z "$(cg 6 '{"check_runs":[{"name":"a","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"}]}' '{"statuses":[{"state":"pending"}]}')" ] \
+  && [ -z "$(cg 7 '{"check_runs":[{"name":"a","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"}]}' '{}' 500)" ] \
+  && ok "mirror_ci_green: green only for completed good checks (latest per name), no failing or pending status, unreadable = no opinion" || bad "mirror_ci_green: $(cg 1 '{"check_runs":[{"name":"a","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"}]}') | $(cg 2 '{"check_runs":[]}')"
 
 # mget: a prefetched answer is taken once, then GitHub is asked again
 ( STATE="$w/pre-t"; mkdir -p "$STATE"; MCACHE="$STATE/mc"; mkdir -p "$MCACHE"; FACTORY_REPOS="o/r"
