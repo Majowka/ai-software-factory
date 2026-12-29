@@ -79,20 +79,26 @@ grep -q "waits for the next tick" <<<"$out" && ok "sweep_repo: the deferral is l
 SIM_COMMENTS='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-19T00:05:31Z","updated_at":"'$NOWT'","body":"<!-- ai-factory:run-status -->\n### status\n:white_check_mark: **Finished** in 3 min"}]'
 out="$(DRY_RUN=true sweep_repo R 2>&1)"
 grep -q "would start pr-ci-fix-${S}" <<<"$out" && ok "sweep_repo: the run ended without a push, CI still red: the fix run is queued (not stuck)" || bad "after the run ended: $out"
-# a draft pull request has red CI by design (mm#10133): no fix run, logged; a ready one is queued (control)
+# a draft pull request whose failed checks are all draft gates gets no fix run (mm#10133); a real failure on a draft, or a repository without the list, keeps it
 SIM_COMMENTS='[]'
 orig_gh="$(declare -f gh)"
+dgcfg="$(mktemp -d)"; printf '%s\n' '# draft gates' '^CI / (Backend|Frontend)$' '^📊 Quality Gates$' > "$dgcfg/ci-draft-gates--r.txt"
+DG_CHECKS='{"check_runs":[{"name":"CI / Backend","status":"completed","conclusion":"failure","completed_at":"2026-12-19T00:37:38Z"},{"name":"📊 Quality Gates","status":"completed","conclusion":"failure","completed_at":"2026-12-19T00:37:40Z"}]}'
 gh() {
   case "$*" in
     *"/pulls?state=open"*) echo '[{"number":10133,"user":{"login":"klaudiuszai[bot]"},"draft":true,"head":{"ref":"issue-1-x","sha":"'$S'","repo":{"full_name":"R"}},"base":{"ref":"develop"}}]';;
-    *check-runs*) echo '{"check_runs":[{"status":"completed","conclusion":"failure","completed_at":"2026-12-19T00:37:38Z"}]}';;
+    *check-runs*) echo "$DG_CHECKS";;
     *comments*) echo "$SIM_COMMENTS";;
   esac
 }
-out="$(DRY_RUN=true sweep_repo R 2>&1)"
-{ ! grep -q "would start" <<<"$out" && grep -q "draft pull request" <<<"$out"; } && ok "sweep_repo: a draft pull request gets no fix run (the red CI is the draft gate)" || bad "draft: $out"
-out="$(SKIP_DRAFT_PRS=false DRY_RUN=true sweep_repo R 2>&1)"
-grep -q "would start" <<<"$out" && ok "sweep_repo: SKIP_DRAFT_PRS=false restores the fix run on drafts" || bad "draft switch: $out"
+out="$(CI_CONFIG_DIR="$dgcfg" DRY_RUN=true sweep_repo R 2>&1)"
+{ ! grep -q "would start" <<<"$out" && grep -q "draft gates only" <<<"$out"; } && ok "sweep_repo: a draft whose failed checks are all draft gates gets no fix run" || bad "draft gates: $out"
+DG_CHECKS='{"check_runs":[{"name":"CI / Backend","status":"completed","conclusion":"failure","completed_at":"2026-12-19T00:37:38Z"},{"name":"test-suite unit-core","status":"completed","conclusion":"failure","completed_at":"2026-12-19T00:37:40Z"}]}'
+out="$(CI_CONFIG_DIR="$dgcfg" DRY_RUN=true sweep_repo R 2>&1)"
+grep -q "would start" <<<"$out" && ok "sweep_repo: a real failure on a draft keeps the fix run" || bad "draft real failure: $out"
+DG_CHECKS='{"check_runs":[{"name":"CI / Backend","status":"completed","conclusion":"failure","completed_at":"2026-12-19T00:37:38Z"}]}'
+out="$(CI_CONFIG_DIR="$(mktemp -d)" DRY_RUN=true sweep_repo R 2>&1)"
+grep -q "would start" <<<"$out" && ok "sweep_repo: a repository without a draft-gates list keeps the fix run on drafts" || bad "draft no list: $out"
 eval "$orig_gh"
 SIM_COMMENTS='[{"user":{"login":"klaudiuszai[bot]"},"created_at":"2026-12-19T00:05:31Z","updated_at":"2026-12-19T00:10:00Z","body":"<!-- ai-factory:run-status -->\n:hourglass_flowing_sand: **Running**: Implementation"}]'
 out="$(DRY_RUN=true sweep_repo R 2>&1)"
@@ -427,7 +433,9 @@ out="$(stall_pr R "$dpr" "$red" '[]' "$(ep 2026-12-22T10:45:00Z)")"; grep -q 're
 out="$(stall_pr R "$dpr" "$red" "[{\"user\":{\"login\":\"klaudiuszai[bot]\"},\"created_at\":\"2026-12-22T10:20:00Z\",\"body\":\"x\"}]" "$(ep 2026-12-22T10:45:00Z)")"; [ -z "$out" ] && ok "stall: red but the factory answered: not a stall" || bad "stall red answered: $out"
 fpr="$(jq -cn '{n:70,sha:"abc",branch:"issue-7-x",base:"develop",author:"klaudiuszai[bot]",labels:[],draft:false}')"
 out="$(stall_pr R "$fpr" "$red" '[]' "$(ep 2026-12-22T10:14:00Z)")"; grep -q 'red-unanswered' <<<"$out" && ok "stall: factory PR red 14 min (term 3 + 10): reported" || bad "stall factory red: $out"
-out="$(stall_pr R "$(jq -c '.draft=true' <<<"$fpr")" "$red" '[]' "$(ep 2026-12-22T10:14:00Z)")"; [ -z "$out" ] && ok "stall: a draft red by design is not a stall (the sweep starts no fix run on it)" || bad "stall draft red: $out"
+red_gate='{"check_runs":[{"name":"CI / Backend","status":"completed","conclusion":"failure","completed_at":"2026-12-22T10:00:00Z"}]}'
+out="$(CI_CONFIG_DIR="$dgcfg" stall_pr R "$(jq -c '.draft=true' <<<"$fpr")" "$red_gate" '[]' "$(ep 2026-12-22T10:14:00Z)")"; [ -z "$out" ] && ok "stall: a draft red only by its draft gates is not a stall" || bad "stall draft gates: $out"
+out="$(CI_CONFIG_DIR="$dgcfg" stall_pr R "$(jq -c '.draft=true' <<<"$fpr")" "$red" '[]' "$(ep 2026-12-22T10:14:00Z)")"; grep -q 'red-unanswered' <<<"$out" && ok "stall: a draft with another red check is still reported" || bad "stall draft real: $out"
 # green factory PR without a review
 green='{"check_runs":[{"status":"completed","conclusion":"success","completed_at":"2026-12-22T10:00:00Z"}]}'
 gh() { case "$*" in *"/reviews"*) echo "${REVIEWS:-[]}" ;; esac; }
