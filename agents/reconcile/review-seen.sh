@@ -105,6 +105,62 @@ review_stale_tick() {
   return 0
 }
 
+# A manual review of a repository that only has the token for the reaction (REVIEW_SEEN_REPOS without FACTORY_REPOS, ans_playbooks): the main tick
+# does not look at its pull requests ("outside FACTORY_REPOS: its closed state is not checked"), so a review of a pull request that was closed (replaced by
+# another one, merged) went on to the end (2026-12-28, ans_playbooks#501 and #502: 17 and 32 minutes after the close, nothing published). The run is
+# cancelled (CancelledRunFinally) when the pull request is closed now. A check per run at most every REVIEW_CLOSED_EVERY (60 s), one GitHub read
+# (budget_take 1). Only with the `cancel` switch on enforce (as for the other repositories); REVIEW_CLOSED_CANCEL=off turns it off.
+REVIEW_CLOSED_CANCEL="${REVIEW_CLOSED_CANCEL:-on}"
+REVIEW_CLOSED_EVERY="${REVIEW_CLOSED_EVERY:-60}"
+
+# review_closed_tick PAGE_JSON: one pass; 0 always
+review_closed_tick() {
+  [ "$REVIEW_CLOSED_CANCEL" = on ] || return 0
+  [ -n "${REVIEW_SEEN_REPOS:-}" ] || return 0
+  local cmode; cmode="$(mode cancel 2>/dev/null || echo observe)"
+  [ "$cmode" = off ] && return 0
+  local run repo pr pending rv code last now state; now="$(date +%s)"
+  while read -r run repo pr pending rv; do
+    [ -n "$run" ] || continue
+    [[ " $REVIEW_SEEN_REPOS " == *" ${repo} "* ]] || continue
+    # The main tick already stops the runs of the repositories it knows
+    [ -z "${FACTORY_REPOS:-}" ] || [[ " $FACTORY_REPOS " != *" ${repo} "* ]] || continue
+    grep -qxF "$run" "$STATE/closed.done" 2>/dev/null && continue
+    last="$(cat "$STATE/closed.$run" 2>/dev/null || echo 0)"; [ $(( now - last )) -ge "$REVIEW_CLOSED_EVERY" ] || continue
+    echo "$now" > "$STATE/closed.$run"
+    gh_token || continue
+    [ "$(cat "$BACKOFF_FILE" 2>/dev/null || echo 0)" -gt "$(date +%s)" ] && return 0
+    budget_take 1 || return 0
+    code="$(gapi_get "repos/${repo}/pulls/${pr}" "" "$STATE/closed-pr.json" "$STATE/closed-pr.headers")"
+    [ "$code" = 200 ] || { echo "review-closed: could not read ${repo}#${pr} (HTTP ${code})" >&2; continue; }
+    state="$(jq -r '.state // ""' "$STATE/closed-pr.json" 2>/dev/null)"
+    [ "$state" = closed ] || continue
+    if [ "$cmode" != enforce ]; then echo "$(date -u +%FT%TZ) observe: would $([ "$pending" = true ] && echo delete || echo cancel) ${run}: ${repo}#${pr} is closed"; continue; fi
+    if [ "$pending" = true ]; then
+      # A waiting run is deleted (as reconcile.sh does), only if unchanged: CancelledRunFinally on a pending run would leave it running until the timeout
+      code="$(kapi DELETE "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns/${run}" "$STATE/closed-cancel.json" -H 'Content-Type: application/json' --data "{\"preconditions\":{\"resourceVersion\":\"${rv}\"}}")"
+      case "$code" in
+        200|202) echo "$run" >> "$STATE/closed.done"; echo "$(date -u +%FT%TZ) review-closed: deleted waiting ${run}: ${repo}#${pr} is closed" ;;
+        404) echo "$run" >> "$STATE/closed.done" ;;
+        409) echo "$(date -u +%FT%TZ) review-closed: ${run} changed (started?) before it could be deleted: next round" ;;
+        *) echo "review-closed: could not delete ${run} (HTTP ${code})" >&2 ;;
+      esac
+      continue
+    fi
+    code="$(kapi PATCH "/apis/tekton.dev/v1/namespaces/${ns}/pipelineruns/${run}" "$STATE/closed-cancel.json" -H 'Content-Type: application/merge-patch+json' --data '{"spec":{"status":"CancelledRunFinally"}}')"
+    case "$code" in
+      200) echo "$run" >> "$STATE/closed.done"; echo "$(date -u +%FT%TZ) review-closed: cancelled ${run}: ${repo}#${pr} is closed" ;;
+      404) echo "$run" >> "$STATE/closed.done" ;;
+      *) echo "review-closed: could not cancel ${run} (HTTP ${code})" >&2 ;;
+    esac
+  done < <(jq -r '.items[]? | select(.status.completionTime == null and ((.spec.status // "") | startswith("Cancelled") | not) and (.metadata.name | test("^pr-review-agent-[0-9]+$")))
+      | ((.spec.params // []) | map({key: .name, value: (.value | tostring)}) | from_entries) as $p
+      | select(($p.mode // "comment") == "comment" and ($p["pr-number"] // "") != "" and ($p["repo-full-name"] // "") != "")
+      | "\(.metadata.name) \($p["repo-full-name"]) \($p["pr-number"]) \((.spec.status // "") == "PipelineRunPending") \(.metadata.resourceVersion)"' "$1" 2>/dev/null)
+  return 0
+}
+
+
 # review_seen_tick: one pass; 0 always
 review_seen_tick() {
   [ "$REVIEW_SEEN" = 1 ] || return 0
@@ -139,6 +195,7 @@ review_seen_tick() {
     echo "$(date -u +%FT%TZ) review-seen: ${run}: eyes on comment ${cid} of ${repo} after ${age} s"
   done < <(review_seen_pending "$STATE/page.json" "$now")
   review_stale_tick "$STATE/page.json"
+  review_closed_tick "$STATE/page.json"
   # The queue note: only when a manual review still waits after REVIEW_QUEUE_NOTE_AFTER
   jq -c "$reduce_runs" "$STATE/page.json" > "$STATE/runs.jsonl" 2>/dev/null || return 0
   waiting="$(jq -s --argjson now "$now" --argjson after "$REVIEW_QUEUE_NOTE_AFTER" 'any(.[]; .pending == true and .done == null and (.cancelling | not)
