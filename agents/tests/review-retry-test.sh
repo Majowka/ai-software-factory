@@ -33,7 +33,7 @@ cp "$repo_root/agents/agent-config/review-complete.sh" "$w/cfg/review-complete.s
 printf '%s\n' 'diff --git a/a.py b/a.py' '--- a/a.py' '+++ b/a.py' '@@ -1 +1 @@' '-x' '+y' > "$w/pr.diff"
 cat > "$w/cfg/llm-slot.sh" <<'LS'
 llm_block_until() { v="B_$(printf '%s' "$1" | tr '[:lower:]-' '[:upper:]_')"; [ "${!v:-0}" = 1 ] && echo 9999999999 || echo 0; }
-llm_api_pace_ok() { return "${PACE2:-0}"; }
+llm_pace_zero() { case "$1" in opencode) [ "${GZERO:-0}" = 1 ] ;; claude-api) [ "${AZERO:-0}" = 1 ] ;; *) return 1 ;; esac; }
 LS
 run() { # <engine> <implementation> -> prints the calls and the result, exit code of the block
   rm -f "$w/calls" "$w/out/review.md" "$w/out/review.json" "$w/result"
@@ -97,13 +97,13 @@ printf '%s\n' 'diff --git a/a.py b/a.py' '--- a/a.py' '+++ b/a.py' '@@ -1 +1 @@'
 check "exit 0 without review.md: the next engine reviews" '[ "$(NOWR_OPENCODE=1 run opencode claude)" = "opencode,agy|agy|0" ]'
 check "exit 0 without review.md, no other engine free: one more try on the same engine, then exit 1" '[ "$(NOWR_AGY=1 B_OPENCODE=1 B_CLAUDE=1 run agy claude)" = "agy,agy|agy|1" ]'
 check "exit 124 without review.md stays unretried" '[ "$(RC_AGY=124 run agy claude)" = "agy|agy|124" ]'
-# routing.env of 2026-12-29: Go weight 0 and the claude-api pace also hold for the retry
-printf 'ROUTER_REVIEW_SPEED_OPENCODE=0\nCLAUDE_API_PACE=on\nCLAUDE_API_PACE_END=2027-01-25\n' > "$w/cfg/routing.env"
-check "Go weight 0: agy cannot start, implementation on opencode: Claude reviews" '[ "$(RC_AGY=75 run agy opencode)" = "agy,claude|claude|0" ]'
-check "Go weight 0: agy cannot start, implementation on claude, agy out: Go as the last resort" '[ "$(RC_AGY=75 run agy claude)" = "agy,opencode|opencode|0" ]'
-check "Go weight 0: implementation on none, agy out: claude before Go" '[ "$(RC_AGY=75 run agy none)" = "agy,claude|claude|0" ]'
-check "Go weight 0: implementation on agy, claude-api first engine out (75): Claude, not Go" '[ "$(RC_CLAUDE_API=75 run claude-api agy)" = "claude-api,claude|claude|0" ]'
-check "pace: claude-api over 2x pace is not tried in the retry (Max next)" '[ "$(API=1 PACE2=2 RC_AGY=75 B_CLAUDE=1 B_OPENCODE=1 run agy opencode)" = "agy|agy|75" ]'
-check "pace: claude-api under 2x pace is tried when agy and Max cannot" '[ "$(API=1 RC_AGY=75 B_CLAUDE=1 B_OPENCODE=1 run agy opencode)" = "agy,claude-api|claude-api|0" ]'
+# 2026-12-29, plan R step 2: an engine over its pace (llm_pace_zero: Go over its weekly or monthly window, claude-api over twice its daily pace) is not tried in the retry either
+check "Go over its pace: agy cannot start, implementation on opencode: Claude reviews" '[ "$(GZERO=1 RC_AGY=75 run agy opencode)" = "agy,claude|claude|0" ]'
+check "Go over its pace: agy cannot start, implementation on claude, agy out: Go as the last resort" '[ "$(GZERO=1 RC_AGY=75 run agy claude)" = "agy,opencode|opencode|0" ]'
+check "Go over its pace: implementation on none, agy out: claude before Go" '[ "$(GZERO=1 RC_AGY=75 run agy none)" = "agy,claude|claude|0" ]'
+check "Go over its pace: implementation on agy, claude-api first engine out (75): Claude, not Go" '[ "$(GZERO=1 RC_CLAUDE_API=75 run claude-api agy)" = "claude-api,claude|claude|0" ]'
+check "Go with room: agy cannot start, implementation on claude: Go is tried in its turn" '[ "$(RC_AGY=75 run agy claude)" = "agy,opencode|opencode|0" ]'
+check "pace: claude-api over twice its pace is not tried in the retry (Max next)" '[ "$(API=1 AZERO=1 RC_AGY=75 B_CLAUDE=1 B_OPENCODE=1 run agy opencode)" = "agy|agy|75" ]'
+check "pace: claude-api with room is tried when agy and Max cannot" '[ "$(API=1 RC_AGY=75 B_CLAUDE=1 B_OPENCODE=1 run agy opencode)" = "agy,claude-api|claude-api|0" ]'
 rm -f "$w/cfg/routing.env"
 [ "$fails" -eq 0 ] && echo "all tests passed" || { echo "$fails failed"; exit 1; }

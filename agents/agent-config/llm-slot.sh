@@ -305,25 +305,40 @@ llm_spend_pct() {
   [[ "$p" =~ ^[0-9]+$ ]] || p=0
   echo "$p"
 }
-# llm_api_pace_ok [multiplier]: claude-api may take one more REVIEW today (exit 0) when the spend of today (UTC, annotation ai-factory/day-<date> of Lease
-# claude-api-spend) is below multiplier (default 1) x the pace = (credit left at the start of today) / (days to CLAUDE_API_PACE_END, today included).
-# The credit of the plan (100 USD, cycle 26.12 - 25.01) expires unused, so it is spread over the days left instead of eaten on the first day; a day cannot
-# eat the credit of the next ones. Unreadable Lease or missing end date: exit 1 (unknown); read and today's spend at or over the pace: exit 2. Needs jq, awk.
-llm_api_pace_ok() {
-  local mult="${1:-1}" out code end today lim spent day left
-  [ -r "$_llm_sa/token" ] && command -v jq >/dev/null || return 1
-  end="${CLAUDE_API_PACE_END:-}"; [ -n "$end" ] || return 1
-  today="$(date -u +%F)"
+# llm_pace_score <engine>: the one pace rule (engine_pace.py, plan R step 2) as a number 0..1 (1 = room, 0 = over the pace). opencode (Go): the score that
+# the dispatcher writes to Lease llm-block-pace-opencode (annotations ai-factory/pace, ai-factory/pace-at; older than 15 min = unknown). claude-api: today's
+# spend (UTC, annotation ai-factory/day-<date> of Lease claude-api-spend) against the credit left / the days to CLAUDE_API_PACE_END (routing.env), the same
+# function. Prints 1 and returns 1 when the score is unknown (ENGINE_PACE not on, Lease or file unreadable, no end date): the caller fails open.
+llm_pace_score() {
+  local lease eng="$1" cfg="${AGENT_CONFIG_DIR:-/config}" out code v at end today lim spent day
+  [ "$(sed -n 's/^[[:space:]]*ENGINE_PACE=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "$cfg/routing.env" 2>/dev/null | tail -n 1)" = on ] || { echo 1; return 1; }
+  [ -r "$_llm_sa/token" ] && command -v jq >/dev/null && [ -r "$cfg/engine_pace.py" ] || { echo 1; return 1; }
+  case "$eng" in
+    opencode) lease=llm-block-pace-opencode ;;
+    claude-api) lease=claude-api-spend
+      end="$(sed -n 's/^[[:space:]]*CLAUDE_API_PACE_END=["'"'"']\{0,1\}\([0-9-]*\).*/\1/p' "$cfg/routing.env" 2>/dev/null | tail -n 1)"; [ -n "$end" ] || { echo 1; return 1; } ;;
+    *) echo 1; return 1 ;;
+  esac
   out="$(mktemp)"
   code="$(curl_bearer "$(cat "$_llm_sa/token")" -sS -o "$out" -w '%{http_code}' --max-time 10 --cacert "$_llm_sa/ca.crt" \
-    "${_llm_api}/apis/coordination.k8s.io/v1/namespaces/$(cat "$_llm_sa/namespace")/leases/claude-api-spend" 2>/dev/null || echo 000)"
-  if [ "$code" != 200 ]; then rm -f "$out"; return 1; fi
-  read -r lim spent day <<<"$(jq -r --arg d "ai-factory/day-${today}" '[(.metadata.annotations["ai-factory/limit-usd"] // "0"), (.metadata.annotations["ai-factory/spent-usd"] // "0"), (.metadata.annotations[$d] // "0")] | map(if type == "string" and test("^[0-9.]+$") then . else "0" end) | join(" ")' "$out" 2>/dev/null)"
-  rm -f "$out"
-  left="$(( ( $(date -u -d "${end}" +%s 2>/dev/null || echo 0) - $(date -u -d "${today}" +%s) ) / 86400 + 1 ))"
-  [ "$left" -ge 1 ] 2>/dev/null || return 1
-  awk -v l="${lim:-0}" -v s="${spent:-0}" -v d="${day:-0}" -v n="$left" -v m="$mult" 'BEGIN{ rem = l * 0.98 - (s - d); exit (l > 0 && rem > 0 && d < m * rem / n) ? 0 : 2 }'
+    "${_llm_api}/apis/coordination.k8s.io/v1/namespaces/$(cat "$_llm_sa/namespace")/leases/$lease" 2>/dev/null || echo 000)"
+  if [ "$code" != 200 ]; then rm -f "$out"; echo 1; return 1; fi
+  if [ "$eng" = opencode ]; then
+    read -r v at <<<"$(jq -r '[(.metadata.annotations["ai-factory/pace"] // ""), (.metadata.annotations["ai-factory/pace-at"] // "0")] | join(" ")' "$out" 2>/dev/null)"
+    rm -f "$out"
+    [[ "$v" =~ ^[01](\.[0-9]+)?$ ]] && [[ "$at" =~ ^[0-9]+$ ]] && [ $(( $(date +%s) - at )) -le 900 ] || { echo 1; return 1; }
+  else
+    today="$(date -u +%F)"
+    [[ "$end" < "$today" ]] && { rm -f "$out"; echo 1; return 1; }  # the cycle is over and routing.env was not updated: unknown, not zero
+    read -r lim spent day <<<"$(jq -r --arg d "ai-factory/day-${today}" '[(.metadata.annotations["ai-factory/limit-usd"] // "0"), (.metadata.annotations["ai-factory/spent-usd"] // "0"), (.metadata.annotations[$d] // "0")] | map(if type == "string" and test("^[0-9.]+$") then . else "0" end) | join(" ")' "$out" 2>/dev/null)"
+    rm -f "$out"
+    v="$(python3 -I "$cfg/engine_pace.py" api --limit "${lim:-0}" --spent "${spent:-0}" --today "${day:-0}" --end "$end" 2>/dev/null)" || { echo 1; return 1; }
+    [[ "$v" =~ ^[01](\.[0-9]+)?$ ]] || { echo 1; return 1; }
+  fi
+  echo "$v"
 }
+# llm_pace_zero <engine>: exit 0 when the score is known and 0 (over the pace); a score that is unknown or above 0 is not zero
+llm_pace_zero() { local v; v="$(llm_pace_score "$1")" || return 1; awk -v v="$v" 'BEGIN{exit !(v + 0 == 0)}'; }
 # claude_api_budget_spent: the monthly claude-api budget is used up (CLAUDE_API_SPENT_PCT, default 98 %: the Console cut claude-api off at 98.4 % by our count on 2026-12-17; in Lease claude-api-spend, written only by a live
 # claude-api-budget job, never with its DRY_RUN=true) and routing.env lets the subscription take over (CLAUDE_API_SPENT_ENGINE=claude;
 # empty = off). It also holds while Lease llm-block-claude-api is active: the provider itself refused claude-api ("You have reached your

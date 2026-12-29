@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# claude-api daily pace (llm-slot.sh llm_api_pace_ok, review-gate.sh review_engine_route with CLAUDE_API_PACE=on): the credit of the plan is spread over the
-# days to CLAUDE_API_PACE_END; claude-api reviews in front of Max while today's spend is below the pace, the reserve may spend up to twice the pace.
+# The pace of the engines (plan R step 2; llm-slot.sh llm_pace_score / llm_pace_zero, review-gate.sh review_engine_route): the credit of claude-api is spread over the
+# days to CLAUDE_API_PACE_END (engine_pace.py api: score 1 up to the daily pace, 0 from twice the pace); OpenCode Go reads the score that the dispatcher writes to
+# Lease llm-block-pace-opencode. claude-api reviews in front of Max while its score is above 0; the reserve needs a score above 0 too.
 # Needs bash, jq, awk, GNU date.
 set -uo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"; cm="$root/agents/agent-config"
@@ -16,65 +17,79 @@ out=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done
 printf '%s' "${LEASE_CODE:-200}"
 CU
 chmod +x "$w/bin/curl"; export PATH="$w/bin:$PATH"
-awk '/^llm_api_pace_ok\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh" > "$w/fn.sh"
+awk '/^llm_pace_score\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh" > "$w/fn.sh"
+awk '/^llm_pace_zero\(\) \{/ { print }' "$cm/llm-slot.sh" >> "$w/fn.sh"
 awk '/^curl_bearer\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh" >> "$w/fn.sh"
+cp "$cm/engine_pace.py" "$w/cfg/engine_pace.py"
 today="$(date -u +%F)"
 lease() { # <limit> <spent> <today's spend>
   LEASE_JSON="{\"metadata\":{\"annotations\":{\"ai-factory/limit-usd\":\"$1\",\"ai-factory/spent-usd\":\"$2\",\"ai-factory/day-${today}\":\"$3\"}}}"; export LEASE_JSON; }
-pace() { ( _llm_sa="$w/sa"; _llm_api=https://x; source "$w/fn.sh"; llm_api_pace_ok "$@" ); }
-export CLAUDE_API_PACE_END="$(date -u -d '+26 days' +%F)"   # 27 days left, today included
-# credit left at the start of the day: 100 - (20 - 1) = 81 -> pace 81 / 27 = 3.0 per day
-lease 100 20 1;     check "pace: 1.0 spent today of 3.0: ok" 'pace 1'
-lease 100 20 2.9;   check "pace: 2.9 of 3.0: ok" 'pace 1'
-lease 100 20 3.1;   check "pace: 3.1 of 3.0: over (exit 2)" '! pace 1; [ "$(pace 1; echo $?)" = 2 ]'
-lease 100 20 5.9;   check "pace x2: 5.9 of 6.0: ok (reserve)" 'pace 2'
-lease 100 20 7;     check "pace x2: 7 of 6.4: over" '[ "$(pace 2; echo $?)" = 2 ]'
-lease 100 100 0;    check "credit spent: over" '[ "$(pace 1; echo $?)" = 2 ]'
-lease 0 0 0;        check "no limit in the Lease: over (not unknown)" '[ "$(pace 1; echo $?)" = 2 ]'
+export AGENT_CONFIG_DIR="$w/cfg"
+pcfg() { printf 'ENGINE_PACE=%s\nCLAUDE_API_PACE_END=%s\n' "${1:-on}" "${2-$(date -u -d '+26 days' +%F)}" > "$w/cfg/routing.env"; }   # 27 days left, today included
+score() { ( _llm_sa="$w/sa"; _llm_api=https://x; source "$w/fn.sh"; llm_pace_score "$@" ); }
+zero() { ( _llm_sa="$w/sa"; _llm_api=https://x; source "$w/fn.sh"; llm_pace_zero "$@" ); }
+pcfg
+# credit left at the start of the day: 100 - (20 - 1) = 81 -> pace 81 / 27 = 3.0 per day; score 1 up to the pace, 0 from twice the pace
+lease 100 20 1;     check "pace: 1.0 spent today of 3.0: score 1" '[ "$(score claude-api)" = 1.0000 ]'
+lease 100 20 2.9;   check "pace: 2.9 of 3.0: score 1" '[ "$(score claude-api)" = 1.0000 ]'
+lease 100 20 4.5;   check "pace: 4.5 against about 3.06 a day (burn 1.47): in between, not zero" '[ "$(score claude-api)" = 0.5273 ] && ! zero claude-api'
+lease 100 20 6.5;   check "pace: 6.5 (over twice the pace): score 0, zero" '[ "$(score claude-api)" = 0.0000 ] && zero claude-api'
+lease 100 100 0;    check "credit spent: 0" '[ "$(score claude-api)" = 0.0000 ]'
+lease 0 0 0;        check "no limit in the Lease: 0 (not unknown)" '[ "$(score claude-api)" = 0.0000 ]'
 lease 100 20 1; LEASE_CODE=500; export LEASE_CODE
-check "Lease unreadable: unknown (exit 1)" '[ "$(pace 1; echo $?)" = 1 ]'
+check "Lease unreadable: 1 and unknown (exit 1), not zero" '[ "$(score claude-api)" = 1 ] && ! score claude-api >/dev/null && ! zero claude-api'
 unset LEASE_CODE
-check "no end date: unknown (exit 1)" '[ "$(CLAUDE_API_PACE_END= pace 1; echo $?)" = 1 ]'
-check "end date passed: unknown (exit 1)" '[ "$(CLAUDE_API_PACE_END=2020-01-01 pace 1; echo $?)" = 1 ]'
-check "the last day: the whole rest may be spent today" 'CLAUDE_API_PACE_END="$today" pace 1'
+pcfg on ""; check "no end date: unknown (exit 1)" '! score claude-api >/dev/null'
+pcfg on 2020-01-01; check "end date passed (routing.env not moved on): unknown, not zero" '! score claude-api >/dev/null && ! zero claude-api'
+pcfg on "$today"; check "the last day: the whole rest may be spent today" '[ "$(score claude-api)" = 1.0000 ]'
+pcfg off; check "ENGINE_PACE=off: unknown (no pace)" '! score claude-api >/dev/null'
+pcfg
+# Go: the score that the dispatcher wrote, fresh (15 min) or unknown
+gl() { LEASE_JSON="{\"metadata\":{\"annotations\":{\"ai-factory/pace\":\"$1\",\"ai-factory/pace-at\":\"$(( $(date +%s) - $2 ))\"}}}"; export LEASE_JSON; }
+gl 0.0000 60;   check "Go: fresh score 0: zero" '[ "$(score opencode)" = 0.0000 ] && zero opencode'
+gl 0.4000 60;   check "Go: fresh score 0.4: that score, not zero" '[ "$(score opencode)" = 0.4000 ] && ! zero opencode'
+gl 0.0000 1000; check "Go: older than 15 min: unknown, not zero (fails open)" '! score opencode >/dev/null && ! zero opencode'
+gl x 60;        check "Go: garbage in the annotation: unknown" '! score opencode >/dev/null'
+LEASE_CODE=404; export LEASE_CODE; check "Go: no Lease: unknown" '! score opencode >/dev/null'; unset LEASE_CODE
 # review route
 awk '/^review_engine_route\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/review-gate.sh" > "$w/rev.sh"
-export AGENT_CONFIG_DIR="$w/cfg"
-cfg() { printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_ENGINE=claude\nCLAUDE_API_FALLBACK=on\nCLAUDE_API_PACE=%s\nCLAUDE_API_PACE_END=2027-01-25\nROUTER_REVIEW_SPEED_AGY=0.8\n' "$1" > "$w/cfg/routing.env"; }
-# stubs: OB = opencode blocked, CB = claude blocked, CS = claude soft, AB = agy blocked, PACE = rc of llm_api_pace_ok 1 (and 2 as PACE2)
+cfg() { printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_ENGINE=claude\nCLAUDE_API_FALLBACK=on\nCLAUDE_API_PACE_END=%s\nROUTER_REVIEW_SPEED_AGY=0.8\n' "$1" > "$w/cfg/routing.env"; }
+# stubs: OB = opencode blocked, CB = claude blocked, CS = claude soft, AB = agy blocked, APACE / GPACE = pace score of claude-api / Go ("unknown" = exit 1)
 stub() { cat > "$w/cfg/llm-slot.sh" <<'S'
-llm_block_until() { case "$1" in opencode) [ "${OB:-}" = 1 ] && echo 9999999999 || echo 0 ;; claude) [ "${CB:-}" = 1 ] && echo 9999999999 || echo 0 ;; claude-soft) [ "${CS:-}" = 1 ] && echo 9999999999 || echo 0 ;; agy) [ "${AB:-}" = 1 ] && echo 9999999999 || echo 0 ;; *) echo "${CAB:-0}" ;; esac; }
+llm_block_until() { case "$1" in opencode) [ "${OB:-}" = 1 ] && echo 9999999999 || echo 0 ;; claude) [ "${CB:-}" = 1 ] && echo 9999999999 || echo 0 ;; claude-soft) [ "${CS:-}" = 1 ] && echo 9999999999 || echo 0 ;; agy) [ "${AB:-}" = 1 ] && echo 9999999999 || echo 0 ;; claude-api) echo "${CAB:-0}" ;; *) echo 0 ;; esac; }
 llm_spend_pct() { echo "${PCT:-0}"; }
 claude_api_budget_spent() { [ "${SPENT:-}" = 1 ]; }
-llm_api_pace_ok() { if [ "${1:-1}" = 2 ]; then return "${PACE2:-0}"; fi; return "${PACE:-0}"; }
+llm_pace_score() { local v; case "$1" in claude-api) v="${APACE:-1}" ;; opencode) v="${GPACE:-1}" ;; esac; [ "$v" = unknown ] && { echo 1; return 1; }; echo "$v"; }
+llm_pace_zero() { local v; v="$(llm_pace_score "$1")" || return 1; awk -v v="$v" 'BEGIN{exit !(v + 0 == 0)}'; }
 S
 }
 stub
 rv() { ( source "$w/rev.sh"; review_engine_route "$1" "$2" ); }
-cfg on
-check "route: Go blocked, pace ok: claude-api reviews in front of Max" '[ "$(OB=1 PACE=0 rv opencode claude)" = claude-api ]'
-check "route: Go free, pace ok: Go keeps the review (no pace for Go in this step)" '[ "$(OB=0 PACE=0 rv claude opencode)" = opencode ]'
-check "route: Go blocked, over the pace: Max reviews" '[ "$(OB=1 PACE=2 rv opencode claude)" = claude ]'
-check "route: Max low (soft), pace ok: claude-api relieves Max" '[ "$(OB=1 CS=1 PACE=0 rv opencode claude)" = claude-api ]'
-check "route: Max soft (0.4), over the pace: agy (0.8) reviews, the old order" '[ "$(OB=1 CS=1 PACE=2 rv opencode claude)" = agy ]'
-check "route: pace unreadable (rc 1): the old order, Max" '[ "$(OB=1 PACE=1 rv opencode claude)" = claude ]'
-check "route: budget spent: no claude-api" '[ "$(OB=1 SPENT=1 PACE=0 rv opencode claude)" = claude ]'
-check "route: claude-api blocked by the provider: no claude-api" '[ "$(OB=1 CAB=9999999999 PACE=0 rv opencode claude)" = claude ]'
-check "route: the implementation was claude-api (family claude): not the reviewer" '[ "$(OB=0 PACE=0 rv claude-api opencode)" = opencode ]'
-cfg off
-check "route: CLAUDE_API_PACE=off: Max as before" '[ "$(OB=1 PACE=0 rv opencode claude)" = claude ]'
-cfg on
-# everything else used up: the reserve spends up to twice the pace, over it the review waits on the default (Max, rc75 and resume)
-check "reserve: Go, Max, agy used up, under 2x pace: claude-api" '[ "$(OB=1 CB=1 AB=1 PACE=2 PACE2=0 rv opencode claude)" = claude-api ]'
-check "reserve: Go, Max, agy used up, over 2x pace: the default waits (credit stays for the next days)" '[ "$(OB=1 CB=1 AB=1 PACE=2 PACE2=2 rv opencode claude)" = claude ]'
-check "reserve: Lease unreadable (rc 1): the reserve still works" '[ "$(OB=1 CB=1 AB=1 PACE=1 PACE2=1 rv opencode claude)" = claude-api ]'
-cfg off
-check "reserve: CLAUDE_API_PACE=off: no daily cap, as before" '[ "$(OB=1 CB=1 AB=1 PACE2=2 rv opencode claude)" = claude-api ]'
-# Go keeps its rest: ROUTER_REVIEW_SPEED_OPENCODE=0 takes the reviews off OpenCode Go
-cfg on; echo 'ROUTER_REVIEW_SPEED_OPENCODE=0' >> "$w/cfg/routing.env"
-check "Go speed 0: implementation on Go, reviewer claude-api (pace) not Go" '[ "$(OB=0 PACE=0 rv opencode claude)" = claude-api ]'
-check "Go speed 0: Go free, implementation on agy: claude-api (pace) reviews, not Go" '[ "$(OB=0 PACE=0 rv agy opencode)" = claude-api ]'
-check "Go speed 0: over the pace, Max free: Max reviews, not Go" '[ "$(OB=0 PACE=2 rv agy opencode)" = claude ]'
-check "Go speed 0: Max, claude-api and agy used up and the implementation on claude: last resort Go (default reviewer)" '[ "$(OB=0 CB=1 AB=1 PACE=2 PACE2=2 rv claude opencode)" = opencode ]'
+cfg 2027-01-25
+check "route: Go blocked, claude-api under the pace: claude-api reviews in front of Max" '[ "$(OB=1 rv opencode claude)" = claude-api ]'
+check "route: Go free with room (score 1), claude-api under the pace: Go first (a tie goes to Go)" '[ "$(OB=0 rv claude opencode)" = opencode ]'
+check "route: Go over its pace (0): not Go, claude-api reviews" '[ "$(OB=0 GPACE=0 rv agy opencode)" = claude-api ]'
+check "route: Go half over its pace (0.5), claude-api room (1): claude-api" '[ "$(OB=0 GPACE=0.5 rv agy opencode)" = claude-api ]'
+check "route: Go over its pace, claude-api at 0.3: Go is out, claude-api (0.3) still ahead of agy (0.8 x 1)? no: agy" '[ "$(OB=0 GPACE=0 APACE=0.3 CB=1 rv claude opencode)" = agy ]'
+check "route: Go blocked, claude-api over twice the pace (0): Max reviews" '[ "$(OB=1 APACE=0 rv opencode claude)" = claude ]'
+check "route: Max low (soft), claude-api under the pace: claude-api relieves Max" '[ "$(OB=1 CS=1 rv opencode claude)" = claude-api ]'
+check "route: Max soft (0.4), claude-api over the pace (0): agy (0.8) reviews" '[ "$(OB=1 CS=1 APACE=0 rv opencode claude)" = agy ]'
+check "route: pace unknown (exit 1): claude-api scores 0 as a candidate, the old order, Max" '[ "$(OB=1 APACE=unknown rv opencode claude)" = claude ]'
+check "route: budget spent: no claude-api" '[ "$(OB=1 SPENT=1 rv opencode claude)" = claude ]'
+check "route: claude-api blocked by the provider: no claude-api" '[ "$(OB=1 CAB=9999999999 rv opencode claude)" = claude ]'
+check "route: the implementation was claude-api (family claude): not the reviewer" '[ "$(OB=0 rv claude-api opencode)" = opencode ]'
+cfg ""
+check "route: no CLAUDE_API_PACE_END: claude-api has no pace, Max as before" '[ "$(OB=1 rv opencode claude)" = claude ]'
+cfg 2027-01-25
+# everything else used up: the reserve needs a score above 0 (under twice the pace), at 0 the review waits on the default (Max, rc75 and resume)
+check "reserve: Go, Max, agy used up, under twice the pace: claude-api" '[ "$(OB=1 CB=1 AB=1 rv opencode claude)" = claude-api ]'
+check "reserve: Go, Max, agy used up, over twice the pace: the default waits (credit stays for the next days)" '[ "$(OB=1 CB=1 AB=1 APACE=0 rv opencode claude)" = claude ]'
+check "reserve: pace unknown: the reserve still works" '[ "$(OB=1 CB=1 AB=1 APACE=unknown rv opencode claude)" = claude-api ]'
+cfg ""
+check "reserve: no CLAUDE_API_PACE_END: no daily cap, as before" '[ "$(OB=1 CB=1 AB=1 APACE=0 rv opencode claude)" = claude-api ]'
+cfg 2027-01-25
+# 28.12: Go (a week and a month over the pace) took 293 of 296 reviews; every score is 0 or blocked: the empty list does not name Go
+check "28.12: Go over its pace (0), Max blocked, agy blocked, claude-api at 0: the last resort is the default (Max), never Go" '[ "$(OB=0 GPACE=0 CB=1 AB=1 APACE=0 rv agy claude)" = claude ]'
+check "28.12: implementation on Max, Go over its pace, agy blocked, claude-api over twice the pace: the default reviewer waits" '[ "$(OB=0 GPACE=0 AB=1 APACE=0 rv claude opencode)" = opencode ]'
 [ "$failed" = 0 ] || { echo "FAILED"; exit 1; }
 echo "all ok"

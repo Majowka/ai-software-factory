@@ -52,14 +52,17 @@ run_blk() { # $1 = routing.env content ("-" = none), $2 = 1 to leave out engine_
   [ "$2" = 1 ] && rm -f "$cfg/engine_pace.py" || cp "$py" "$cfg/engine_pace.py"
   if [ "$1" = - ]; then rm -f "$cfg/routing.env"; else printf '%s\n' "$1" > "$cfg/routing.env"; fi
   usage 49 2027-01-04T00:00:00.000Z 90 2027-01-19T21:56:00.000Z; cp "$w/u.json" "$w/usage.json"
-  bash -c "${blk//\/config\//$cfg/}"$'\n' 2>&1 | sed "s#/tmp/usage.json#$w/usage.json#"
+  : > "$w/pw"; bash -c "llm_pace_write() { echo \"pace-write \$*\" >> $w/pw; }; ${blk//\/config\//$cfg/}"$'\n' 2>&1
 }
 blk="${blk//\/tmp\/usage.json/$w/usage.json}"
-check "ENGINE_PACE=observe: the line engine-pace engine=go score=0.0000 mode=observe" '[ "$(run_blk "ENGINE_PACE=observe" 0)" = "run-dispatcher engine-pace engine=go score=0.0000 mode=observe" ]'
-check "ENGINE_PACE=off: no line" '[ -z "$(run_blk "ENGINE_PACE=off" 0)" ]'
+check "ENGINE_PACE=on: the line engine-pace engine=go score=0.0000 mode=on and the score written for the agents (llm_pace_write opencode 0.0000)" '[ "$(run_blk "ENGINE_PACE=on" 0)" = "run-dispatcher engine-pace engine=go score=0.0000 mode=on" ] && [ "$(cat "$w/pw")" = "pace-write opencode 0.0000" ]'
+check "ENGINE_PACE=observe or off: no line, nothing written" '[ -z "$(run_blk "ENGINE_PACE=observe" 0)" ] && [ ! -s "$w/pw" ] && [ -z "$(run_blk "ENGINE_PACE=off" 0)" ] && [ ! -s "$w/pw" ]'
 check "no routing.env: no line" '[ -z "$(run_blk - 0)" ]'
-check "engine_pace.py missing from /config: no line (and no error)" '[ -z "$(run_blk "ENGINE_PACE=observe" 1)" ]'
-check "ENGINE_PACE=observe is in routing.env" 'grep -q "^ENGINE_PACE=observe" "$root/agents/agent-config/routing.env"'
+check "engine_pace.py missing from /config: no line (and no error)" '[ -z "$(run_blk "ENGINE_PACE=on" 1)" ] && [ ! -s "$w/pw" ]'
+# a reading that cannot be parsed scores 1 (fail open, a line on stderr); no reading at all never reaches the block (check_opencode_usage returns before it)
+printf 'not json' > "$w/usage.json"
+check "an unparsable reading: score 1.0000 (fail open) is what the agents read" '[ "$( cp "$py" "$cfg/engine_pace.py"; printf "ENGINE_PACE=on\n" > "$cfg/routing.env"; : > "$w/pw"; bash -c "llm_pace_write() { echo \"w \$*\" >> $w/pw; }; ${blk//\/config\//$cfg/}" 2>/dev/null )" = "run-dispatcher engine-pace engine=go score=1.0000 mode=on" ] && [ "$(cat "$w/pw")" = "w opencode 1.0000" ]'
+check "ENGINE_PACE=on is in routing.env" 'grep -q "^ENGINE_PACE=on" "$root/agents/agent-config/routing.env"'
 printf '{"usage":{"weekly":{"percent":"x","resetsAt":"2027-01-04T00:00:00Z"},"monthly":{"percent":90,"resetsAt":"2027-01-19T21:56:00.000Z"}}}' > "$w/u.json"
 check "a malformed window is skipped with a line on stderr, the valid one still scores" '[ "$(go 2>&1 >/dev/null | grep -c "unreadable window skipped (weekly")" = 1 ] && [ "$(go 2>/dev/null)" = 0.0000 ]'
 check "engine_pace.py is in agent-config-ops (the dispatcher mounts agent-config and agent-config-ops)" 'awk "/name: agent-config-ops/{f=1} /name: agent-config-guards/{f=0} f" "$root/agents/agent-config/kustomization.yaml" | grep -q "engine_pace.py"'

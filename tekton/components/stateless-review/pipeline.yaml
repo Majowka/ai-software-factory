@@ -668,17 +668,14 @@ spec:
           # goes to the result `engine`, which publish reports.
           ENG="${AGENT_ENGINE_FIXED}"; TRIED="$ENG"
           printf '%s' "$ENG" > "$(step.results.engine.path)"
-          # routing.env (2026-12-29): ROUTER_REVIEW_SPEED_OPENCODE=0 keeps OpenCode Go out of the retry too (last resort only: the implementation ran on Claude),
-          # and with CLAUDE_API_PACE=on claude-api is not tried above twice its daily pace (review-gate.sh review_engine_route, llm_api_pace_ok)
-          rv_go_off=""; [ "$(sed -n 's/^[[:space:]]*ROUTER_REVIEW_SPEED_OPENCODE=["'"'"']\{0,1\}\([0-9.]*\).*/\1/p' /config/routing.env 2>/dev/null | tail -n 1)" = 0 ] && rv_go_off=1
-          rv_pace=""; [ "$(sed -n 's/^[[:space:]]*CLAUDE_API_PACE=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' /config/routing.env 2>/dev/null | tail -n 1)" = on ] && rv_pace=1
-          CLAUDE_API_PACE_END="$(sed -n 's/^[[:space:]]*CLAUDE_API_PACE_END=["'"'"']\{0,1\}\([0-9-]*\).*/\1/p' /config/routing.env 2>/dev/null | tail -n 1)"; export CLAUDE_API_PACE_END
+          # Pace (ENGINE_PACE=on, engine_pace.py via llm_pace_score): an engine over its pace (OpenCode Go: weekly and monthly window; claude-api: today's
+          # spend against the credit left / the days of the cycle) is not tried; Go is the last resort only after a Claude implementation (go_last)
           next_engine() {
             local e blk go_last=""
             for e in agy opencode claude claude-api; do
               case " $TRIED ${IMPLEMENT_ENGINE:-} " in *" $e "*) continue ;; esac
-              if [ "$e" = opencode ] && [ -n "$rv_go_off" ]; then go_last=1; continue; fi
-              if [ "$e" = claude-api ] && [ -n "$rv_pace" ] && ( . /config/llm-slot.sh >/dev/null 2>&1; llm_api_pace_ok 2 >/dev/null 2>&1; [ "$?" = 2 ] ); then continue; fi
+              if [ "$e" = opencode ] && ( . /config/llm-slot.sh >/dev/null 2>&1; llm_pace_zero opencode ); then go_last=1; continue; fi
+              if [ "$e" = claude-api ] && ( . /config/llm-slot.sh >/dev/null 2>&1; llm_pace_zero claude-api ); then continue; fi
               case "$e" in
                 agy) [ -n "${AGY_AUTH:-}" ] || continue ;;
                 opencode) [ -n "${OPENCODE_API_KEY:-}" ] || continue ;;

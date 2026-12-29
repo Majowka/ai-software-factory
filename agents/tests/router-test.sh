@@ -157,10 +157,6 @@ printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_SOFT=0.4\nROUTER_REVIEW_SPEED
 check "review: ROUTER_CLAUDE_ENGINE=claude-api reviews opencode via claude-api" '[ "$(rv opencode claude-api)" = claude-api ]'
 check "review: ROUTER_CLAUDE_ENGINE=claude-api never reviews claude via claude-api" '[ "$(B_OC=1 rv claude opencode)" = agy ]'
 check "review: claude-api at 49% of the monthly budget: still claude-api" '[ "$(SPEND=49 rv opencode claude-api)" = claude-api ]'
-check "review: claude-api at 50% of the monthly budget: agy reviews (soft 0.4 < 0.8)" '[ "$(SPEND=50 rv opencode claude-api)" = agy ]'
-check "review: claude-api at 80%, agy blocked: claude-api still reviews (0.4 > 0)" '[ "$(SPEND=80 B_AGY=1 rv opencode claude-api)" = claude-api ]'
-printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_SOFT=0.4\nROUTER_REVIEW_SPEED_AGY=0.8\nROUTER_CLAUDE_ENGINE=claude-api\nREVIEW_SPEND_SOFT_PCT=70\n' > "$w/cfg/routing.env"
-check "review: REVIEW_SPEND_SOFT_PCT=70: 60% still claude-api, 70% agy" '[ "$(SPEND=60 rv opencode claude-api)" = claude-api ] && [ "$(SPEND=70 rv opencode claude-api)" = agy ]'
 printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_SOFT=0.4\nROUTER_REVIEW_SPEED_AGY=0.8\nROUTER_CLAUDE_ENGINE=claude-api\n' > "$w/cfg/routing.env"
 check "review: ROUTER_CLAUDE_ENGINE=claude-api never reviews claude-api via claude-api" '[ "$(B_OC=1 rv claude-api opencode)" = agy ]'
 printf 'ROUTER=on\nROUTER_REVIEW=off\n' > "$w/cfg/routing.env"
