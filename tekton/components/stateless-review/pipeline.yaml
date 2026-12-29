@@ -634,10 +634,17 @@ spec:
           # goes to the result `engine`, which publish reports.
           ENG="${AGENT_ENGINE_FIXED}"; TRIED="$ENG"
           printf '%s' "$ENG" > "$(step.results.engine.path)"
+          # routing.env (2026-12-29): ROUTER_REVIEW_SPEED_OPENCODE=0 keeps OpenCode Go out of the retry too (last resort only: the implementation ran on Claude),
+          # and with CLAUDE_API_PACE=on claude-api is not tried above twice its daily pace (review-gate.sh review_engine_route, llm_api_pace_ok)
+          rv_go_off=""; [ "$(sed -n 's/^[[:space:]]*ROUTER_REVIEW_SPEED_OPENCODE=["'"'"']\{0,1\}\([0-9.]*\).*/\1/p' /config/routing.env 2>/dev/null | tail -n 1)" = 0 ] && rv_go_off=1
+          rv_pace=""; [ "$(sed -n 's/^[[:space:]]*CLAUDE_API_PACE=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' /config/routing.env 2>/dev/null | tail -n 1)" = on ] && rv_pace=1
+          CLAUDE_API_PACE_END="$(sed -n 's/^[[:space:]]*CLAUDE_API_PACE_END=["'"'"']\{0,1\}\([0-9-]*\).*/\1/p' /config/routing.env 2>/dev/null | tail -n 1)"; export CLAUDE_API_PACE_END
           next_engine() {
-            local e blk
+            local e blk go_last=""
             for e in agy opencode claude claude-api; do
               case " $TRIED ${IMPLEMENT_ENGINE:-} " in *" $e "*) continue ;; esac
+              if [ "$e" = opencode ] && [ -n "$rv_go_off" ]; then go_last=1; continue; fi
+              if [ "$e" = claude-api ] && [ -n "$rv_pace" ] && ( . /config/llm-slot.sh >/dev/null 2>&1; llm_api_pace_ok 2 >/dev/null 2>&1; [ "$?" = 2 ] ); then continue; fi
               case "$e" in
                 agy) [ -n "${AGY_AUTH:-}" ] || continue ;;
                 opencode) [ -n "${OPENCODE_API_KEY:-}" ] || continue ;;
@@ -648,6 +655,11 @@ spec:
               if [[ "$blk" =~ ^[0-9]+$ ]] && [ "$blk" -gt "$(date +%s)" ]; then continue; fi
               echo "$e"; return 0
             done
+            # Last resort of the weight 0: OpenCode Go reviews after a Claude implementation when agy, Max and claude-api are not free
+            if [ -n "$go_last" ] && [ -n "${OPENCODE_API_KEY:-}" ] && [[ "${IMPLEMENT_ENGINE:-}" == claude* ]]; then
+              blk="$( . /config/llm-slot.sh >/dev/null 2>&1; llm_block_until opencode 2>/dev/null || echo 0 )"
+              if ! [[ "$blk" =~ ^[0-9]+$ ]] || [ "$blk" -le "$(date +%s)" ]; then echo opencode; return 0; fi
+            fi
             # No independent engine is free (agy below its reserve, OpenCode blocked): a review by the implementing engine, when it
             # has credentials and no block, is better than a lost one. The review is then less independent (IMPLEMENT_ENGINE is the
             # engine that reviewed, review-publish.sh says so). Only after every other engine was tried.
