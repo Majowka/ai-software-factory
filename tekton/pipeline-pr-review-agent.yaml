@@ -654,7 +654,8 @@ spec:
                 local e blk go_last=""
                 for e in agy opencode claude claude-api; do
                   case " $TRIED ${IMPLEMENT_ENGINE:-} " in *" $e "*) continue ;; esac
-                  if [ "$e" = opencode ] && ( . /config/llm-slot.sh >/dev/null 2>&1; llm_pace_zero opencode ); then go_last=1; continue; fi
+                  # Go is tried in its turn only with a known score above 0 (a stale or missing score is not proof of room: last resort like a score of 0)
+                  if [ "$e" = opencode ] && ! ( . /config/llm-slot.sh >/dev/null 2>&1; llm_pace_score opencode >/dev/null && ! llm_pace_zero opencode ); then go_last=1; continue; fi
                   if [ "$e" = claude-api ] && ( . /config/llm-slot.sh >/dev/null 2>&1; llm_pace_zero claude-api ); then continue; fi
                   case "$e" in
                     agy) [ -n "${AGY_AUTH:-}" ] || continue ;;

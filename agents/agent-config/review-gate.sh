@@ -63,7 +63,9 @@ review_engine_route() {
       b="$(llm_block_until "$e" 2>/dev/null || true)"; case "$b" in ''|*[!0-9]*) b=0 ;; esac
       if [ "$b" -gt "$now" ]; then echo 0
       elif [ "$e" = claude ] && [ "$(llm_block_until claude-soft 2>/dev/null || echo 0)" -gt "$now" ]; then echo "$soft"
-      elif [ "$e" = opencode ]; then v="$(llm_pace_score opencode 2>/dev/null)"; echo "${v:-1}"
+      # Go without a score (the Lease is stale or missing, ENGINE_PACE not on) is not proven to have room: 0.5, so it reviews only when Max and claude-api
+      # have none (it burned 294 reviews a day when nothing held it back)
+      elif [ "$e" = opencode ]; then v="$(llm_pace_score opencode 2>/dev/null)" && echo "$v" || echo 0.5
       else echo 1; fi )" || sc=1
     # weight of the review (ROUTER_REVIEW_SPEED_<ENGINE>, default 1): below 1 an engine wins only when the others are short of limit
     [ "$e" != claude-api-pace ] || e=claude-api
@@ -73,7 +75,7 @@ review_engine_route() {
   done
   if [ -n "$best" ] && awk -v x="$bs" 'BEGIN{exit !(x > 0)}'; then printf '%s' "$best"; return; fi
   # Nobody scores (OpenCode, Max and agy used up) and claude-api is the RESERVE (ROUTER_CLAUDE_ENGINE=claude, CLAUDE_API_FALLBACK on, not blocked, a
-  # reviewer other than claude-api itself): it reviews at once, not after a start of the fixed Claude that ends rc75 (2026-12-26). With CLAUDE_API_PACE not
+  # reviewer other than claude-api itself): it reviews at once, not after a start of the fixed Claude that ends rc75 (2026-12-26). With CLAUDE_API_PACE_END set and the score above 0 (llm_pace_zero) not
   # beyond twice the daily pace (the credit must not be gone before the end of the cycle); an unreadable Lease does not stop it.
   if [ "$ce" = claude ] && [ "$def" = claude ] && [ "$fam" != claude ] \
     && [ "$(sed -n 's/^[[:space:]]*CLAUDE_API_FALLBACK=["'"'"']\{0,1\}\([a-z]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)" != off ] \

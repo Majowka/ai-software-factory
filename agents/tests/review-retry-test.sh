@@ -33,6 +33,7 @@ cp "$repo_root/agents/agent-config/review-complete.sh" "$w/cfg/review-complete.s
 printf '%s\n' 'diff --git a/a.py b/a.py' '--- a/a.py' '+++ b/a.py' '@@ -1 +1 @@' '-x' '+y' > "$w/pr.diff"
 cat > "$w/cfg/llm-slot.sh" <<'LS'
 llm_block_until() { v="B_$(printf '%s' "$1" | tr '[:lower:]-' '[:upper:]_')"; [ "${!v:-0}" = 1 ] && echo 9999999999 || echo 0; }
+llm_pace_score() { [ "${GUNKNOWN:-0}" = 1 ] && { echo 1; return 1; }; echo 1; }
 llm_pace_zero() { case "$1" in opencode) [ "${GZERO:-0}" = 1 ] ;; claude-api) [ "${AZERO:-0}" = 1 ] ;; *) return 1 ;; esac; }
 LS
 run() { # <engine> <implementation> -> prints the calls and the result, exit code of the block
@@ -102,6 +103,7 @@ check "Go over its pace: agy cannot start, implementation on opencode: Claude re
 check "Go over its pace: agy cannot start, implementation on claude, agy out: Go as the last resort" '[ "$(GZERO=1 RC_AGY=75 run agy claude)" = "agy,opencode|opencode|0" ]'
 check "Go over its pace: implementation on none, agy out: claude before Go" '[ "$(GZERO=1 RC_AGY=75 run agy none)" = "agy,claude|claude|0" ]'
 check "Go over its pace: implementation on agy, claude-api first engine out (75): Claude, not Go" '[ "$(GZERO=1 RC_CLAUDE_API=75 run claude-api agy)" = "claude-api,claude|claude|0" ]'
+check "Go score unknown (stale Lease): Go is the last resort, not the first retry" '[ "$(GUNKNOWN=1 RC_AGY=75 run agy none)" = "agy,claude|claude|0" ]'
 check "Go with room: agy cannot start, implementation on claude: Go is tried in its turn" '[ "$(RC_AGY=75 run agy claude)" = "agy,opencode|opencode|0" ]'
 check "pace: claude-api over twice its pace is not tried in the retry (Max next)" '[ "$(API=1 AZERO=1 RC_AGY=75 B_CLAUDE=1 B_OPENCODE=1 run agy opencode)" = "agy|agy|75" ]'
 check "pace: claude-api with room is tried when agy and Max cannot" '[ "$(API=1 RC_AGY=75 B_CLAUDE=1 B_OPENCODE=1 run agy opencode)" = "agy,claude-api|claude-api|0" ]'

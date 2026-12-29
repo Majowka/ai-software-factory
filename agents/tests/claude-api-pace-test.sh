@@ -69,6 +69,8 @@ cfg 2027-01-25
 check "route: Go blocked, claude-api under the pace: claude-api reviews in front of Max" '[ "$(OB=1 rv opencode claude)" = claude-api ]'
 check "route: Go free with room (score 1), claude-api under the pace: Go first (a tie goes to Go)" '[ "$(OB=0 rv claude opencode)" = opencode ]'
 check "route: Go over its pace (0): not Go, claude-api reviews" '[ "$(OB=0 GPACE=0 rv agy opencode)" = claude-api ]'
+check "route: Go score unknown (stale Lease, dispatcher down): 0.5, claude-api (1) reviews, not Go" '[ "$(OB=0 GPACE=unknown rv agy opencode)" = claude-api ]'
+check "route: Go score unknown, claude-api over its pace, Max blocked, agy blocked: Go (0.5) is still the last name before the default" '[ "$(OB=0 GPACE=unknown APACE=0 CB=1 AB=1 rv claude opencode)" = opencode ]'
 check "route: Go half over its pace (0.5), claude-api room (1): claude-api" '[ "$(OB=0 GPACE=0.5 rv agy opencode)" = claude-api ]'
 check "route: Go over its pace, claude-api at 0.3: Go is out, claude-api (0.3) still ahead of agy (0.8 x 1)? no: agy" '[ "$(OB=0 GPACE=0 APACE=0.3 CB=1 rv claude opencode)" = agy ]'
 check "route: Go blocked, claude-api over twice the pace (0): Max reviews" '[ "$(OB=1 APACE=0 rv opencode claude)" = claude ]'
