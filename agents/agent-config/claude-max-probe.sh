@@ -3,7 +3,7 @@
 # While Lease llm-block-claude or llm-block-claude-soft is active no task calls Claude, so nothing reads the usage and a limit that was
 # renewed early (2026-12-23) stayed blocked. This job makes one minimal Messages API call (about 35 tokens, max_tokens 1) with the
 # subscription token while a block is active and reads the unified rate-limit headers of the answer (5-hour window and week). The verdict against the factory's thresholds
-# (routing.env: CLAUDE_MAX_5H_PCT / CLAUDE_MAX_7D_PCT hard, CLAUDE_MIX_5H_PCT / CLAUDE_MIX_7D_PCT soft, the temporary threshold included)
+# (routing.env: CLAUDE_MAX_5H_PCT / CLAUDE_MAX_7D_PCT hard, CLAUDE_MIX_5H_PCT / CLAUDE_MIX_7D_PCT soft)
 # goes to the run note of this pod: annotation ai-factory/claude-max-probe = "<epoch> hard=ok|over soft=ok|over h5=<n> d7=<n>".
 # Reconcile (agents/reconcile/llm-unblock.sh, switch claude_unblock) lifts the block on `ok`. Fail-closed: no token, a failed or
 # limited call, a missing window: nothing is reported and every block stays.
