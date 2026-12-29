@@ -71,8 +71,11 @@ review_engine_route() {
     [ "$e" != claude-api-pace ] || e=claude-api
     sp="$(sed -n "s/^[[:space:]]*ROUTER_REVIEW_SPEED_$(printf '%s' "$e" | tr '[:lower:]-' '[:upper:]_')=[\"']\{0,1\}\([0-9.]*\).*/\1/p" "$cfg/routing.env" | tail -n 1)"
     sc="$(awk -v a="$sc" -v b="${sp:-1}" 'BEGIN{printf "%.4f", a * b}')"
+    scores="${scores:+$scores }$e=$sc"
     if awk -v x="$sc" -v y="$bs" 'BEGIN{exit !(x > y)}'; then best="$e"; bs="$sc"; fi
   done
+  # one line for the reading of a route (engine-pace B6): the score of every candidate and the choice
+  echo "review-route impl=$impl default=$def scores: ${scores:-none} -> ${best:-none} (${bs})" >&2
   if [ -n "$best" ] && awk -v x="$bs" 'BEGIN{exit !(x > 0)}'; then printf '%s' "$best"; return; fi
   # Nobody scores (OpenCode, Max and agy used up) and claude-api is the RESERVE (ROUTER_CLAUDE_ENGINE=claude, CLAUDE_API_FALLBACK on, not blocked, a
   # reviewer other than claude-api itself): it reviews at once, not after a start of the fixed Claude that ends rc75 (2026-12-26). With CLAUDE_API_PACE_END set and the score above 0 (llm_pace_zero) not

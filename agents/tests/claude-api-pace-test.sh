@@ -67,6 +67,7 @@ S
 stub
 rv() { ( source "$w/rev.sh"; review_engine_route "$1" "$2" ); }
 cfg 2027-01-25
+check "route: one log line with the score of every candidate and the choice" '[ "$(OB=1 rv opencode claude 2>&1 >/dev/null | grep -c "^review-route impl=opencode default=claude scores: claude-api=1.0000 claude=1.0000 agy=0.8000 -> claude-api (1.0000)$")" = 1 ]'
 check "route: Go blocked, claude-api under the pace: claude-api reviews in front of Max" '[ "$(OB=1 rv opencode claude)" = claude-api ]'
 check "route: Go free with room (score 1), claude-api under the pace: Go first (a tie goes to Go)" '[ "$(OB=0 rv claude opencode)" = opencode ]'
 check "route: Go over its pace (0): not Go, claude-api reviews" '[ "$(OB=0 GPACE=0 rv agy opencode)" = claude-api ]'
