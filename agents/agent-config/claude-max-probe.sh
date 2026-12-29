@@ -3,7 +3,7 @@
 # While Lease llm-block-claude or llm-block-claude-soft is active no task calls Claude, so nothing reads the usage and a limit that was
 # renewed early (2026-12-23) stayed blocked. This job makes one minimal Messages API call (about 35 tokens, max_tokens 1) with the
 # subscription token while a block is active and reads the unified rate-limit headers of the answer (5-hour window and week). The verdict against the factory's thresholds
-# (routing.env: CLAUDE_MAX_5H_PCT / CLAUDE_MAX_7D_PCT hard, CLAUDE_MIX_5H_PCT / CLAUDE_MIX_7D_PCT soft, the temporary threshold included)
+# (routing.env: CLAUDE_MAX_5H_PCT / CLAUDE_MAX_7D_PCT hard, CLAUDE_MIX_5H_PCT / CLAUDE_MIX_7D_PCT soft)
 # goes to the run note of this pod: annotation ai-factory/claude-max-probe = "<epoch> hard=ok|over soft=ok|over h5=<n> d7=<n>".
 # Reconcile (agents/reconcile/llm-unblock.sh, switch claude_unblock) lifts the block on `ok`. Fail-closed: no token, a failed or
 # limited call, a missing window: nothing is reported and every block stays.
@@ -45,12 +45,8 @@ echo "claude-max probe: HTTP ${code}, 5 h ${h5:-?}%, week ${d7:-?}%"
 # A call that did not end cleanly (timeout, limit, crash) lifts nothing, whatever readings it printed before
 if [ "$rc" != 0 ]; then echo "claude-max probe: the call failed (rc ${rc}): block stays"; exit 0; fi
 if [ -z "$h5" ] || [ -z "$d7" ]; then echo "claude-max probe: a window has no reading (limited call, other stream): block stays"; exit 0; fi
-# thresholds as claude_usage_apply: temporary threshold while CLAUDE_MAX_PCT_TEMP_UNTIL is in the future
+# thresholds as claude_usage_apply
 max5="${CLAUDE_MAX_5H_PCT:-50}"; max7="${CLAUDE_MAX_7D_PCT:-70}"
-if [[ "${CLAUDE_MAX_PCT_TEMP_UNTIL:-0}" =~ ^[0-9]+$ ]] && [ "${CLAUDE_MAX_PCT_TEMP_UNTIL:-0}" -gt "$now" ]; then
-  [[ "${CLAUDE_MAX_5H_PCT_TEMP:-}" =~ ^[0-9]{1,3}$ ]] && max5="$CLAUDE_MAX_5H_PCT_TEMP"
-  [[ "${CLAUDE_MAX_7D_PCT_TEMP:-}" =~ ^[0-9]{1,3}$ ]] && max7="$CLAUDE_MAX_7D_PCT_TEMP"
-fi
 soft5="${CLAUDE_MIX_5H_PCT:-35}"; soft7="${CLAUDE_MIX_7D_PCT:-50}"
 hard=over; [ "$h5" -lt "$max5" ] && [ "$d7" -lt "$max7" ] && hard=ok
 soft=over; [ "$h5" -lt "$soft5" ] && [ "$d7" -lt "$soft7" ] && soft=ok
