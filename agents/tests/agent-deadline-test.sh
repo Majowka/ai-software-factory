@@ -26,7 +26,7 @@ run() { # <task> <limit> [deadline]
 }
 now() { date +%s; }
 
-# The free opencode path sets its own deadline and then passes what is left of it, so a second boundary gives 599
+# The opencode path sets its own deadline and then passes what is left of it, so a second boundary gives 599
 full() { local l; l="$(cat "$w/limits")"; [ "$l" -le 600 ] && [ "$l" -ge 595 ]; }
 run implement 10m && full || fail "no deadline: limit 10m, got $(cat "$w/limits")"
 ok "no deadline: the task's own limit"
