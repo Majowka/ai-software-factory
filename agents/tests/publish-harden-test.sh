@@ -52,6 +52,32 @@ run 'publish_harden "'$w'/repo" "https://evil.example/x.git"' >/dev/null 2>&1 &&
 (cd "$w/repo" && env -i PATH="$w/bin:$PATH" HOME="/workspace/home" bash -c "source $w/publish-harden.sh; publish_harden $w/repo https://github.com/a/b.git" >/dev/null 2>&1) && fail "HOME on the workspace accepted"
 ok "foreign remote and a HOME on the workspace are refused"
 
+# push / fetch and gh are bounded: a call that gets no answer ends, is repeated for git
+mkdir -p "$w/hbin" "$w/hang/repo" "$w/hang/out" "$w/hang/home"
+printf '#!/bin/bash\ncase " $* " in *" push "*) echo x >> "%s/pushes"; exec sleep 30 ;; esac\nexec %s "$@"\n' "$w" "$(command -v git)" > "$w/hbin/git"
+printf '#!/bin/bash\n[ "$1 $2" = "auth setup-git" ] && exit 0\necho x >> "%s/comments"\nexec sleep 30\n' "$w" > "$w/hbin/gh"
+chmod +x "$w/hbin/git" "$w/hbin/gh"
+(cd "$w/hang/repo" && git init -q -b main && git config user.email t@t && git config user.name t && echo a > f && git add -A && git commit -qm a \
+ )
+hang() { (cd "$w/hang/repo" && env -i PATH="$w/hbin:$PATH" HOME="$w/hang/home" PUBLISH_OUT="$w/hang/out" PUBLISH_GIT_TIMEOUT=1 PUBLISH_RETRY_SLEEP=0 GH_CALL_TIMEOUT=1 \
+  bash -c "set -euo pipefail; source $repo_root/agents/agent-config/gh-retry.sh; source $w/publish-harden.sh; publish_harden $w/hang/repo https://github.com/a/b.git; $1"); }
+start=$SECONDS
+hang 'git push origin main' >/dev/null 2>&1 && fail "a push without an answer must fail"
+[ $((SECONDS - start)) -lt 20 ] || fail "the push was not bounded"
+[ "$(wc -l < "$w/pushes")" = 3 ] || fail "3 tries expected, got $(wc -l < "$w/pushes")"
+grep -q "^network: git push" "$w/hang/out/net-error" || fail "no network marker"
+ok "a hanging push ends after 3 bounded tries"
+start=$SECONDS
+rc=0; hang 'gh pr comment 7 --body x' >/dev/null 2>&1 || rc=$?
+[ "$rc" = 124 ] || fail "a gh call without an answer must end as a time-out (124), got $rc"
+[ "$(wc -l < "$w/comments")" = 1 ] || fail "a timed-out write must not be repeated"
+[ $((SECONDS - start)) -lt 10 ] || fail "gh was not bounded"
+ok "a hanging gh call ends once, as a time-out"
+printf '#!/bin/bash\ncase " $* " in *" push "*) echo x >> "%s/rejected"; echo " ! [rejected] HEAD -> fix-tls-timed-out (non-fast-forward)" >&2; exit 1 ;; esac\nexec %s "$@"\n' "$w" "$(command -v git)" > "$w/hbin/git"
+hang 'git push origin main' >/dev/null 2>&1 && fail "a rejected push must fail"
+[ "$(wc -l < "$w/rejected")" = 1 ] || fail "a rejected push was repeated"
+ok "a rejected push is not repeated, whatever the branch name"
+
 # the pipelines: HOME outside the workspace, hardening right after the token, hooks never run by commit
 python3 - "$repo_root" <<'PY' || fail "pipeline structure"
 import sys, yaml

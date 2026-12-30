@@ -28,6 +28,27 @@ for f in sys.argv[1:]:
             fails += 1
     # finally tasks run after all tasks
     print(f"ok   {f.split('/')[-1]}: work is first bound by a pod that also has skills")
+# A cordon must not strand a run whose work volume is already bound (2026-12-29: publish Pending for 1 h on a cordoned node):
+# every task from the agent step on tolerates it, the tasks before (they choose the node) do not.
+import glob, os
+toleration = {"key": "node.kubernetes.io/unschedulable", "operator": "Exists", "effect": "NoSchedule"}
+root = os.path.dirname(sys.argv[1])
+pipelines = {d["metadata"]["name"]: d for d in (yaml.safe_load(open(f)) for f in sys.argv[1:])}
+for f in sorted(glob.glob(f"{root}/triggertemplate-*.yaml")):
+    for r in yaml.safe_load(open(f))["spec"]["resourcetemplates"]:
+        p = pipelines.get(((r.get("spec") or {}).get("pipelineRef") or {}).get("name"))
+        if not p or p["metadata"]["name"] not in ("issue-agent", "issue-comment-agent", "pr-comment-agent"):
+            continue
+        tasks = {t["name"] for t in p["spec"]["tasks"] + p["spec"].get("finally", [])}
+        want = tasks - {"authorize", "load-factory-config"}
+        have = {s["pipelineTaskName"] for s in r["spec"].get("taskRunSpecs", [])
+                if toleration in (s.get("podTemplate") or {}).get("tolerations", [])}
+        shared = (r["spec"]["taskRunTemplate"].get("podTemplate") or {}).get("tolerations", [])
+        if have != want or toleration in shared:
+            print(f"FAIL {os.path.basename(f)}: cordon toleration on {sorted(have)}, expected {sorted(want)}")
+            fails += 1
+        else:
+            print(f"ok   {os.path.basename(f)}: tasks after the volume is bound tolerate a cordon")
 sys.exit(1 if fails else 0)
 PY
 rc=$?

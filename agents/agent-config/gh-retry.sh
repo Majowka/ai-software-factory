@@ -27,6 +27,14 @@ _gh_is_read() { # 0 when the gh call only reads (safe to repeat after an HTTP 5x
   esac
   return 1
 }
+# The gh binary; with GH_CALL_TIMEOUT (set by publish_harden) a call that gets no answer ends after that many seconds (rc 124).
+_gh_bin() {
+  [ -n "${GH_CALL_TIMEOUT:-}" ] || { command gh "$@"; return $?; }
+  local rc=0
+  timeout -k 10 "$GH_CALL_TIMEOUT" gh "$@" || rc=$?
+  [ "$rc" != 124 ] && [ "$rc" != 137 ] || echo "gh: no answer within ${GH_CALL_TIMEOUT} s (i/o timeout)" >&2
+  return "$rc"
+}
 gh() {
   local n=0 rc a prev="" out err read=0 fault=0
   _gh_is_read "$@" && read=1
@@ -37,17 +45,18 @@ gh() {
     if [ -f "$m0" ] && [[ "$(head -c 18 "$m0" 2>/dev/null)" == "network: gh-retry " ]]; then rm -f "$m0" 2>/dev/null || true; fi
   fi
   for a in "$@"; do
-    case "$a" in --input=-|--body-file=-) command gh "$@"; return $?;; esac
-    case "$prev" in --input|--body-file) [ "$a" = "-" ] && { command gh "$@"; return $?; };; esac
+    case "$a" in --input=-|--body-file=-) _gh_bin "$@"; return $?;; esac
+    case "$prev" in --input|--body-file) [ "$a" = "-" ] && { _gh_bin "$@"; return $?; };; esac
     prev="$a"
   done
-  out="$(mktemp 2>/dev/null)" && err="$(mktemp 2>/dev/null)" || { rm -f "$out"; command gh "$@"; return $?; }
+  out="$(mktemp 2>/dev/null)" && err="$(mktemp 2>/dev/null)" || { rm -f "$out"; _gh_bin "$@"; return $?; }
   while :; do
-    rc=0; command gh "$@" > "$out" 2> "$err" || rc=$?
+    rc=0; _gh_bin "$@" > "$out" 2> "$err" || rc=$?
     [ "$rc" -ne 0 ] || break
     fault=0
     if grep -Eiq 'error connecting to|connection reset|could not resolve host|no such host|i/o timeout|TLS handshake timeout|unexpected EOF|connection refused|temporary failure in name resolution|dial tcp' "$err" \
        || { [ "$read" = 1 ] && grep -Eq 'HTTP 50[234]' "$err"; }; then fault=1; fi
+    if [ "$read" = 0 ] && { [ "$rc" = 124 ] || [ "$rc" = 137 ]; }; then fault=0; fi
     [ "$fault" = 1 ] || break
     n=$((n+1)); [ "$n" -lt 3 ] || break
     echo "gh: network or GitHub 5xx fault (try $n of 3), retrying in $((n*5)) s" >&2
@@ -63,4 +72,4 @@ gh() {
   rm -f "$out" "$err"
   return "$rc"
 }
-export -f gh _gh_is_read 2>/dev/null || true
+export -f gh _gh_is_read _gh_bin 2>/dev/null || true
