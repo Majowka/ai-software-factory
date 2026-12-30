@@ -29,7 +29,7 @@ review_engine_effective() {
 # review_engine_route <implementation engine> <default reviewer>: prints the reviewer. Scores: OpenCode 0 while llm-block-opencode,
 # agy 0 while llm-block-agy, else 1; Claude 0 above the hard threshold, 0.4 above the mix threshold, else 1;
 # each score times ROUTER_REVIEW_SPEED_<ENGINE> (agy 0.8: agy reviews only when the others are short of limit; 1.2 = agy reviews while its window is free).
-# Never the implementing engine. Off (ROUTER_REVIEW not on), no Lease reading or no candidate: the default reviewer.
+# Never the implementing engine, except that the Claude family (claude-api, Max) stands in when no other family scores. Off (ROUTER_REVIEW not on), no Lease reading or no candidate: the default reviewer.
 review_engine_route() {
   local impl="$1" def="$2" cfg="${AGENT_CONFIG_DIR:-/config}" e fam efam best="" bs=-1 sbest="" sbs=-1 sc now sp ce pace
   [ -f "$cfg/routing.env" ] && ce="$(sed -n 's/^[[:space:]]*ROUTER_CLAUDE_ENGINE=["'"'"']\{0,1\}\([a-z-]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)" || ce=""
@@ -68,6 +68,8 @@ review_engine_route() {
   # one line for the reading of a route (engine-pace B6): the score of every candidate and the choice
   echo "review-route impl=$impl default=$def scores: ${scores:-none} -> ${best:-none} (${bs})" >&2
   if [ -n "$best" ] && awk -v x="$bs" 'BEGIN{exit !(x > 0)}'; then printf '%s' "$best"; return; fi
+  # Go with a score of 0 (over its pace or blocked) is never the answer, not even as the default: the Claude family stands in (less independent), claude-api or Max by their own blocks
+  if [ "$def" = opencode ] && awk -v v="$( . "$cfg/llm-slot.sh" >/dev/null 2>&1; llm_engine_score opencode 2>/dev/null )" 'BEGIN{exit !(v != "" && v + 0 == 0)}'; then def="$ce"; fi
   # Nobody scores (OpenCode, Max and agy used up) and claude-api is the RESERVE (ROUTER_CLAUDE_ENGINE=claude, CLAUDE_API_FALLBACK on, not blocked, a
   # reviewer other than claude-api itself): it reviews at once, not after a start of the fixed Claude that ends rc75 (2026-12-26). With CLAUDE_API_PACE_END set and the score above 0 (llm_pace_zero) not
   # beyond twice the daily pace (the credit must not be gone before the end of the cycle); an unreadable Lease does not stop it.
@@ -78,8 +80,6 @@ review_engine_route() {
     && ! { [ -n "$pace" ] && ( . "$cfg/llm-slot.sh" >/dev/null 2>&1; llm_pace_zero claude-api ); }; then
     printf '%s' claude-api; return
   fi
-  # Go with a score of 0 (over its pace or blocked) is never the answer, not even as the default: the Claude family stands in (less independent), claude-api or Max by their own blocks
-  if [ "$def" = opencode ] && awk -v v="$( . "$cfg/llm-slot.sh" >/dev/null 2>&1; llm_engine_score opencode 2>/dev/null )" 'BEGIN{exit !(v != "" && v + 0 == 0)}'; then def="$ce"; fi
   printf '%s' "$def"
 }
 # review_pr_is_draft <PR URL>: exit 0 when the pull request is a draft (pr-review-agent in mode auto skips drafts)

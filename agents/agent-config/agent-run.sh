@@ -1440,6 +1440,8 @@ router_pick() {
       opencode) [ -n "${OPENCODE_API_KEY:-}" ] || continue ;;
       # fix and ci-fix go to claude-api only on Haiku (Kamil 2026-12-30: Haiku more often): a Sonnet fix would eat the daily share of the reviews
       claude-api) claude_api_open || continue
+        # plan, implement and triage never run on claude-api through the pace, whatever CLAUDE_API_TASKS says (only ROUTER_CLAUDE_ENGINE=claude-api, the old way back, allows it)
+        [ "$(pick ROUTER_CLAUDE_ENGINE claude)" = claude-api ] || case "$task" in PLAN|IMPLEMENT|TRIAGE) continue ;; esac
         case "$task" in FIX|CI_FIX) [[ "$(pick CLAUDE_API_MODEL "$(pick CLAUDE_MODEL sonnet)")" == *haiku* ]] || continue ;; esac ;;
       claude) [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || continue ;;
       agy) [ -n "${AGY_AUTH:-}" ] || continue ;;

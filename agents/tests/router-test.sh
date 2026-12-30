@@ -109,6 +109,9 @@ r="$(ca PLAN none)"; check "reserve: Max open, plan: Claude Max, never claude-ap
 r="$(ca REVIEW none)"; check "pace: Max open, review, claude-api under its daily pace (score 1): claude-api first (a tie goes before Max)" '[[ "$r" == "claude-api "* ]]'
 r="$(CA_PACE=0 ca REVIEW none)"; check "pace: Max open, review, claude-api over its daily pace (0): Claude Max" '[[ "$r" == "claude "* ]]'
 r="$(CLAUDE_MODEL=haiku ca CI_FIX none)"; check "pace: ci-fix (on Haiku) may run on claude-api (CLAUDE_API_TASKS) while under the pace" '[[ "$r" == "claude-api "* ]]'
+r="$(CLAUDE_API_TASKS="" ca PLAN none)"; check "pace: CLAUDE_API_TASKS empty (every task may use claude-api): plan still not claude-api" '[[ "$r" != "claude-api "* ]]'
+r="$(CLAUDE_API_TASKS="" ca IMPLEMENT none)"; check "pace: CLAUDE_API_TASKS empty: implement still not claude-api" '[[ "$r" != "claude-api "* ]]'
+r="$(CLAUDE_API_TASKS="" ca TRIAGE none)"; check "pace: CLAUDE_API_TASKS empty: triage still not claude-api" '[[ "$r" != "claude-api "* ]]'
 r="$(ca IMPLEMENT none)"; check "pace: implement never goes to claude-api even with the pace at 1 (0 steps)" '[[ "$r" == "claude "* ]]'
 r="$(ca PLAN hard)"; check "pace: plan with Max blocked never goes to claude-api" '[[ "$r" != "claude-api "* ]]'
 r="$(ca FIX none)"; check "pace: fix on Sonnet (CLAUDE_MODEL=sonnet): not claude-api, it would eat the share of the reviews" '[[ "$r" == "claude "* ]]'
@@ -220,7 +223,7 @@ check "empty /usage fraction does not block agy" '(
   [ "$rc" -eq 0 ] && [ ! -s "$BLOCK_LOG" ]
 )'
 
-# 2. usage read once (router_remaining caches /usage for run_agy; below-reserve blocks agy directly)
+# 2. usage read once (agy_remaining caches /usage for run_agy; below-reserve blocks agy directly)
 check "usage read once" '(
   export HOME="$w/home-once" BLOCK_LOG="$w/block-once.log" AGY_USAGE_COUNT="$w/usage-count"
   mkdir -p "$HOME"; rm -f "$BLOCK_LOG" "$AGY_USAGE_COUNT"
@@ -231,7 +234,7 @@ check "usage read once" '(
   router_pick && [ "$engine_routed" = agy ] || exit 1
   engine="$engine_routed"; run_agy "" >/dev/null 2>&1
   [ "$rc" -eq 0 ] && [ "$(cat "$AGY_USAGE_COUNT" 2>/dev/null)" = 1 ] || exit 1
-  # below reserve in router_remaining blocks agy directly with reset time
+  # below reserve in agy_remaining blocks agy directly with reset time
   rm -f "$BLOCK_LOG"
   rem="$(AGY_5H=0.05 AGY_5H_RESET=2099-12-08T00:00:00Z agy_remaining)"
   want_ts="$(date -d "2099-12-08T00:00:00Z" +%s)"
