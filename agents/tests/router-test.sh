@@ -150,7 +150,7 @@ check "review: ROUTER_REVIEW_SPEED_AGY=0.8 (the switch back): Claude fresh wins 
 check "review: ROUTER_REVIEW_SPEED_AGY=0.8, Claude above the mix threshold: agy" '[ "$(B_CLS=1 rv opencode claude)" = agy ]'
 check "review: implemented by agy, OpenCode blocked: Claude" '[ "$(B_OC=1 rv agy claude)" = claude ]'
 check "review: implemented by OpenCode, agy blocked: Claude" '[ "$(B_AGY=1 rv opencode claude)" = claude ]'
-check "review: implemented by Claude, OpenCode and agy blocked: the default reviewer" '[ "$(B_OC=1 B_AGY=1 rv claude opencode)" = opencode ]'
+check "review: implemented by Claude, OpenCode and agy blocked: the Claude family stands in (less independent)" '[ "$(B_OC=1 B_AGY=1 rv claude opencode)" = claude ]'
 check "review: implemented by opencode-free, agy blocked: Claude (never opencode)" '[ "$(B_AGY=1 rv opencode-free claude)" = claude ]'
 check "review: implemented by opencode-free (default opencode), agy blocked: Claude (never opencode)" '[ "$(B_AGY=1 rv opencode-free opencode)" = claude ]'
 check "review: implemented by opencode-free, Claude soft-blocked: agy (never opencode)" '[ "$(B_CLS=1 rv opencode-free claude)" = agy ]'

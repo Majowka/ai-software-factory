@@ -31,7 +31,7 @@ review_engine_effective() {
 # each score times ROUTER_REVIEW_SPEED_<ENGINE> (agy 0.8: agy reviews only when the others are short of limit; 1.2 = agy reviews while its window is free).
 # Never the implementing engine. Off (ROUTER_REVIEW not on), no Lease reading or no candidate: the default reviewer.
 review_engine_route() {
-  local impl="$1" def="$2" cfg="${AGENT_CONFIG_DIR:-/config}" e fam efam best="" bs=-1 sc now soft sp ce pace
+  local impl="$1" def="$2" cfg="${AGENT_CONFIG_DIR:-/config}" e fam efam best="" bs=-1 sbest="" sbs=-1 sc now soft sp ce pace
   [ -f "$cfg/routing.env" ] && ce="$(sed -n 's/^[[:space:]]*ROUTER_CLAUDE_ENGINE=["'"'"']\{0,1\}\([a-z-]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)" || ce=""
   ce="${ce:-claude}"
   # claude-api budget used up: the subscription stands in its place (claude_api_budget_spent). No token check as in agent-run.sh: this
@@ -52,7 +52,6 @@ review_engine_route() {
   pace=""; [ "$ce" = claude ] && [ -n "$(sed -n 's/^[[:space:]]*CLAUDE_API_PACE_END=["'"'"']\{0,1\}\([0-9-]*\).*/\1/p' "$cfg/routing.env" | tail -n 1)" ] && pace=1
   for e in opencode ${pace:+claude-api-pace} "$ce" agy; do
     efam="$e"; case "$efam" in claude-api|claude-api-pace) efam=claude ;; esac
-    [ "$efam" != "$fam" ] || continue
     sc="$( . "$cfg/llm-slot.sh" >/dev/null 2>&1
       if [ "$e" = claude-api-pace ]; then
         b="$(llm_block_until claude-api 2>/dev/null || true)"; case "$b" in ''|*[!0-9]*) b=0 ;; esac
@@ -72,8 +71,14 @@ review_engine_route() {
     sp="$(sed -n "s/^[[:space:]]*ROUTER_REVIEW_SPEED_$(printf '%s' "$e" | tr '[:lower:]-' '[:upper:]_')=[\"']\{0,1\}\([0-9.]*\).*/\1/p" "$cfg/routing.env" | tail -n 1)"
     sc="$(awk -v a="$sc" -v b="${sp:-1}" 'BEGIN{printf "%.4f", a * b}')"
     scores="${scores:+$scores }$e=$sc"
+    # the family of the implementation is a candidate only when no other family scores (the review is then less independent)
+    if [ "$efam" = "$fam" ]; then
+      [ "$fam" != claude ] || if awk -v x="$sc" -v y="$sbs" 'BEGIN{exit !(x > y)}'; then sbest="$e"; sbs="$sc"; fi
+      continue
+    fi
     if awk -v x="$sc" -v y="$bs" 'BEGIN{exit !(x > y)}'; then best="$e"; bs="$sc"; fi
   done
+  [ -n "$best" ] && awk -v x="$bs" 'BEGIN{exit !(x > 0)}' || { best="$sbest"; bs="$sbs"; }
   # one line for the reading of a route (engine-pace B6): the score of every candidate and the choice
   echo "review-route impl=$impl default=$def scores: ${scores:-none} -> ${best:-none} (${bs})" >&2
   if [ -n "$best" ] && awk -v x="$bs" 'BEGIN{exit !(x > 0)}'; then printf '%s' "$best"; return; fi
@@ -87,6 +92,8 @@ review_engine_route() {
     && ! { [ -n "$pace" ] && ( . "$cfg/llm-slot.sh" >/dev/null 2>&1; llm_pace_zero claude-api ); }; then
     printf '%s' claude-api; return
   fi
+  # Go with a known score of 0 is never the answer, not even as the default: the Claude family stands in (less independent), claude-api or Max by their own blocks
+  if [ "$def" = opencode ] && ( . "$cfg/llm-slot.sh" >/dev/null 2>&1; llm_pace_zero opencode ); then def="$ce"; fi
   printf '%s' "$def"
 }
 # review_pr_is_draft <PR URL>: exit 0 when the pull request is a draft (pr-review-agent in mode auto skips drafts)
