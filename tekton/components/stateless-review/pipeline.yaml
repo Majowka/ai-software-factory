@@ -1060,7 +1060,7 @@ spec:
           # Adding a step to this task lowers the budget (agents/tests/run-log-test.sh checks the step count).
           # Shrink steps, only while too big: 1 shorten texts, per-agent tools to {n, lsp, waits, denied}; 2 per-agent tok shrinks to {t} (the total stays: fix rounds need a cost), drop transient/retry_after_s and the
           # tools of all but the first implement line (the run-level `tools` and `tokens` stay: LSP use, refusals and cost remain measurable); 3 drop approach
-          # (gates stay: they are small, and without them a long run has no gate results in the run log); 4 drop fallback and closed-set plan fields; 5 (last resort) agent lines from the end, `truncated`.
+          # (gates stay: they are small, and without them a long run has no gate results in the run log); 4 drop fallback and the bigger closed-set fields (plan_comment_id, plan_gate, skills, diff_gate; plan_esc and no_push are a few bytes and stay: the indicators of the cheap plan and of the push read them, 2026-12-30: 8 of 13 cheap plans lost plan_esc here); 5 (last resort) agent lines from the end, `truncated`.
           size() { local n; n="$(printf '%s' "$summary" | jq -Rs 'tojson | gsub("[<>&]"; "\\u0000") | utf8bytelength' 2>/dev/null)"; case "$n" in ''|*[!0-9]*) printf '%s' "$summary" | wc -c ;; *) echo "$n" ;; esac; }
           shrink() { local n; if n="$(printf '%s' "$summary" | jq -c "$1" 2>/dev/null)" && [ -n "$n" ]; then summary="$n"; fi; }  # a failed step keeps the summary as it is
           if [ "$(size)" -gt 2100 ]; then
@@ -1069,7 +1069,7 @@ spec:
           fi
           if [ "$(size)" -gt 2100 ]; then shrink '([.agents[].task] | index("implement")) as $ix | .agents |= [. as $a | range(0; length) as $j | $a[$j] | (if .tok then .tok |= {t} else . end) | del(.transient, .retry_after_s) | if $j != $ix then del(.tools) else . end]'; fi
           if [ "$(size)" -gt 2100 ]; then shrink 'del(.approach)'; fi
-          if [ "$(size)" -gt 2100 ]; then shrink '.agents |= map(del(.fallback)) | del(.plan_comment_id, .plan_gate, .skills, .diff_gate, .plan_esc)'; fi
+          if [ "$(size)" -gt 2100 ]; then shrink '.agents |= map(del(.fallback)) | del(.plan_comment_id, .plan_gate, .skills, .diff_gate)'; fi
           while [ "$(size)" -gt 2100 ]; do
             if [ "$(printf '%s' "$summary" | jq '.agents | length' 2>/dev/null || echo 0)" -eq 0 ]; then
               summary='{"agents":[],"truncated":true}'
