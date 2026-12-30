@@ -74,11 +74,11 @@ stranded_tick() {
       echo "$(date -u +%FT%TZ) observe: would cancel ${run} (pod ${pod} cannot be scheduled: its volume is on node ${node}, which no longer exists) and create ${new}"
       continue
     fi
-    jq -c --arg n "$new" --arg a "$((cur + 1))" '{apiVersion, kind,
+    jq -c --arg n "$new" --arg a "$((cur + 1))" --arg m "${STRANDED_MAX:-3}" '{apiVersion, kind,
       metadata: {name: $n,
         labels: ((.metadata.labels // {}) | with_entries(select(.key | startswith("tekton.dev/") | not))
           | . + {"ai-factory/resume-attempt": $a, "ai-factory/failure-class": "stranded"}),
-        annotations: ({"ai-factory/resume-of": .metadata.name, "ai-factory/resume-max": "3",
+        annotations: ({"ai-factory/resume-of": .metadata.name, "ai-factory/resume-max": $m,
           "ai-factory/requested-at": (.metadata.annotations["ai-factory/requested-at"] // .metadata.creationTimestamp)}
           + (if .metadata.annotations["ai-factory/delivery"] then {"ai-factory/delivery": .metadata.annotations["ai-factory/delivery"]} else {} end))},
       spec: (.spec | .status = "PipelineRunPending")}' "$d/orig.json" > "$d/new.json" || continue
