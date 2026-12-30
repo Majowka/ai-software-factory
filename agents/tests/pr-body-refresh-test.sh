@@ -92,9 +92,9 @@ mkdir -p "$tmp/bin"
 cat > "$tmp/bin/gh" <<'GH'
 #!/usr/bin/env bash
 case "$*" in
-  *"pr ready"*) echo "$*" >> "$GH_READY" ;;
+  *"pr ready"*) echo "$*" >> "$GH_READY"; [ "${GH_READY_FAIL:-0}" = 0 ] ;;
   *"--jq .draft"*) echo "${GH_DRAFT:-true}" ;;
-  *"-X PATCH"*) for a in "$@"; do case "$a" in body=*) printf '%s' "${a#body=}" > "$GH_OUT" ;; esac; done ;;
+  *"-X PATCH"*) [ "${GH_PATCH_FAIL:-0}" = 0 ] || exit 1; for a in "$@"; do case "$a" in body=*) printf '%s' "${a#body=}" > "$GH_OUT" ;; esac; done ;;
   *) cat "$GH_IN" ;;
 esac
 GH
@@ -130,11 +130,19 @@ undraft_case() { # <name> <body fn> <draft state> <files to create in PR_BODY_OU
 }
 undraft_case "green after red: draft goes ready" red_body true "verify-note.md" 1
 undraft_case "still red: stays draft" red_body true "verify-note.md verify-failed" 0
-undraft_case "self-review remark left: stays draft" red_body true "verify-note.md no-auto-merge" 0
+undraft_case "non-blocking self-review remark: still goes ready" red_body true "verify-note.md no-auto-merge" 1
 undraft_case "no warning block (draft of a person): stays draft" plain_body true "verify-note.md" 0
 undraft_case "already ready: no call" red_body false "verify-note.md" 0
 undraft_case "verify did not run (no note): stays draft" red_body true "" 0
 rm -f "$PR_BODY_OUT/verify-failed" "$PR_BODY_OUT/no-auto-merge" "$PR_BODY_OUT/verify-note.md"
+# gh pr ready fails: the warning block stays in the description so the next green run retries
+rm -f "$GH_READY"; echo note > "$PR_BODY_OUT/verify-note.md"; red_body > "$GH_IN"
+GH_READY_FAIL=1 GH_DRAFT=true PATH="$tmp/bin:$PATH" pr_body_refresh o/r 7 "$tmp/desc2.md" >/dev/null
+grep -q 'verify-red:start' "$GH_OUT" && echo "ok   failed undraft keeps the warning block (retry)" || { echo "FAIL failed undraft drops the warning block"; fails=$((fails + 1)); }
+# a failed description PATCH is reported by the exit status
+red_body > "$GH_IN"
+if GH_PATCH_FAIL=1 PATH="$tmp/bin:$PATH" pr_body_refresh o/r 7 "$tmp/desc2.md" >/dev/null; then echo "FAIL failed PATCH reported as success"; fails=$((fails + 1)); else echo "ok   failed PATCH keeps its exit status"; fi
+rm -f "$PR_BODY_OUT/verify-note.md"
 
 [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
 echo "all passed"

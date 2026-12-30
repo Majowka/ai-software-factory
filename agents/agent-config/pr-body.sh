@@ -165,35 +165,38 @@ pr_body_refresh() {
   # The warning at the top is renewed by this run's outcome: gone when the fix made verification pass, there when it still fails.
   # The old block and the one blank line after it are cut out; the rest of the description is not touched.
   # The factory opened or kept this pull request a draft because of a red verification: the warning block is its mark (a draft that a
-  # person set, or one kept for another reason, has no such block in the description)
-  local had_red=0
-  grep -q '^<!-- factory:verify-red:start -->$' <<<"$body" && had_red=1
+  # person set, or one kept for another reason, has no such block in the description). A green run takes it out of the draft BEFORE the
+  # block is cut out; when that fails the block stays, so the next green run tries again.
+  local keep_red=0
+  if grep -q '^<!-- factory:verify-red:start -->$' <<<"$body"; then
+    pr_undraft_after_green "$repo" "$pr" || keep_red=1
+  fi
+  if [ "$keep_red" = 0 ]; then
   body="$(printf '%s\n' "$body" | awk '/^<!-- factory:verify-red:start -->$/ { skip = 1; next }
     skip == 1 { if ($0 ~ /^<!-- factory:verify-red:end -->$/) skip = 2; next }
     skip == 2 { skip = 0; if ($0 == "") next }
     { print }')"
+  fi
   if [ -f "${PR_BODY_OUT:-/workspace/out}/verify-failed" ]; then
     body="$(printf '%s\n' "$body" | CAUTION="$(pr_body_caution)" awk 'NR == 1 { print; print ""; print ENVIRON["CAUTION"]; next } { print }')"
   fi
   body="$(printf '%s\n' "$body" | pr_body_splice "$( [ -s "$f.capped" ] && echo "$f.capped" )" "$vf" "$pf" "$uf")" || { echo "pr_body_refresh: the description has not the factory's sections, left as it is"; return 0; }
   gh api -X PATCH "repos/${repo}/pulls/${pr}" -f body="$body" >/dev/null && echo "pull request description refreshed"
-  [ "$had_red" = 1 ] && pr_undraft_after_green "$repo" "$pr"
-  return 0
 }
 # pr_undraft_after_green REPO PR: a fix run that made verification pass takes the pull request out of the draft that the red verification
-# put it in (a draft gets only the quick CI jobs and no automatic review: mm#10133). Only when verification ran in this run and left nothing
-# open (no verify-failed, no no-auto-merge = no self-review remark), and only a draft that still is one. Never fails the run.
+# put it in (a draft gets only the quick CI jobs and no automatic review: mm#10133). Only when verification ran in this run and left no
+# blocker (no verify-failed; a self-review blocker, a red build and a refused edit all write it), and only a draft that still is one.
+# Succeeds when there is nothing to do or the draft is lifted; fails only when `gh pr ready` fails (the caller keeps the mark and retries).
 pr_undraft_after_green() {
   local repo="$1" pr="$2" out="${PR_BODY_OUT:-/workspace/out}" draft
   [ -f "$out/verify-failed" ] && return 0
-  [ -f "$out/no-auto-merge" ] && return 0
   [ -s "$out/verify-note.md" ] || return 0
   draft="$(gh api "repos/${repo}/pulls/${pr}" --jq '.draft' 2>/dev/null || echo unknown)"
   [ "$draft" = true ] || return 0
   if gh pr ready "$pr" --repo "$repo" >/dev/null 2>&1; then
     echo "verification passed: the pull request is out of the draft"
   else
-    echo "the pull request could not be taken out of the draft"
+    echo "the pull request could not be taken out of the draft (retried by the next green run)"
+    return 1
   fi
-  return 0
 }
