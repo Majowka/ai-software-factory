@@ -11,4 +11,5 @@ configMapGenerator:
       - learner.py
       - scorer.py
       - scores_summary.py
+      - no_change_summary.py
       - budget.py
