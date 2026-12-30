@@ -603,11 +603,6 @@ sweep_repo() {
     if [ "$(jq -r '.draft // false' <<<"$pr")" = true ] && draft_only_gates "$repo" "$checks"; then
       log "$repo#$n: draft pull request, the red CI of ${sha:0:7} is the draft gates only: no fix run until it is ready for review"; continue
     fi
-    # A draft that still gets a fix run: name the failed checks that are not on the draft-gate list, so a new gate of the repository shows up in the log (mm#10225, 2026-12-30:
-    # three gates were missing from the list and the run ended "all failed checks are draft-only gates"). The check runs carry no text that tells a gate apart (annotations: "exit code 1").
-    if [ "$(jq -r '.draft // false' <<<"$pr")" = true ]; then
-      log "$repo#$n: WARN draft pull request gets a fix run, failed checks outside the draft-gate list: $(draft_unlisted_failures "$repo" "$checks")"
-    fi
     followup=0
     if [ -n "$red_all" ] && rerun_followup "$comments" "$sha" "$red_all"; then followup=1; red="$red_all"; fi
     [ -n "$red" ] || continue
@@ -651,6 +646,11 @@ sweep_repo() {
     if [ "$started" -ge "$MAX_START" ]; then log "$repo#$n: red ${age}s without a factory comment, over MAX_START: next tick"; continue; fi
     run_name="pr-ci-fix-$sha"; marker="factory:ci-sweep"; [ "$followup" = 1 ] && { run_name="pr-ci-fix-${sha}-r2"; marker="factory:ci-sweep-rerun"; }
     log "$repo#$n ($branch): red since $red ($((age / 60)) min), the factory has not answered$([ "$followup" = 1 ] && echo " (follow-up: red again after the re-run)")"
+    # A draft whose fix run is about to start: name the failed checks that are not on the draft-gate list, so a new gate of the repository shows up in the log (mm#10225, 2026-12-30:
+    # three gates were missing from the list and the run ended "all failed checks are draft-only gates"). The check runs carry no text that tells a gate apart (annotations: "exit code 1").
+    if [ "$(jq -r '.draft // false' <<<"$pr")" = true ]; then
+      log "$repo#$n: WARN draft pull request gets a fix run, failed checks outside the draft-gate list: $(draft_unlisted_failures "$repo" "$checks")"
+    fi
     failed_at="$(last_failed_at "$checks")"; [ -n "$failed_at" ] || failed_at="$red"
     created_at="$(first_failed_run_created "$repo" "$sha")"; [ -z "$created_at" ] || [[ "$created_at" > "$failed_at" ]] || failed_at="$created_at"
     # the branch is written only for the bots the sweep serves (Tekton enforced the same boundary for the fix run): a person's branch named renovate/* is not touched
