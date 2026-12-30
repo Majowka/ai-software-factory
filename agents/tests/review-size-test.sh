@@ -72,4 +72,15 @@ done
 ok "layout, size and visibility changes count"
 swap "$w/s7" 3 frontend/src/A.tsx '  <p className="p-2 hover:bg-gray-100 border-b border-slate-200 dark:border-slate-700">x</p>' '  <p className="p-2 hover:bg-muted border-b border-border">x</p>'
 [ "$(diff_mechanical_lines "$w/s7")" = 6 ] && ok "variants and opacity: colour swap" || fail "variant swap"
+# claude-api tier: agent-run.sh gives REVIEW_SMALL_MAX_LINES_CLAUDE_API (1000) to a review fixed to claude-api, other engines keep 300
+grep -q 'AGENT_ENGINE_FIXED:-}" = claude-api \] && ml="${REVIEW_SMALL_MAX_LINES_CLAUDE_API:-1000}"' "$repo_root/agents/agent-config/agent-run.sh" && ok "claude-api review raises the line limit to 1000" || fail "claude-api tier missing in agent-run.sh"
+mk "$w/g600" 600 frontend/src/A.tsx
+[ -z "$(review_diff_size "$w/g600")" ] && ok "600 lines at the default limit: default" || fail "600 lines at 300"
+[ "$(REVIEW_SMALL_MAX_LINES=1000 review_diff_size "$w/g600")" = S ] && ok "600 lines at the claude-api limit: S" || fail "600 lines at 1000"
+mk "$w/g1001" 1001 frontend/src/A.tsx
+[ -z "$(REVIEW_SMALL_MAX_LINES=1000 review_diff_size "$w/g1001")" ] && ok "1001 lines at the claude-api limit: default" || fail "1001 lines at 1000"
+mk "$w/g600r" 600 agents/agent-config/x.sh
+[ -z "$(REVIEW_SMALL_MAX_LINES=1000 review_diff_size "$w/g600r")" ] && ok "agents/ path at the claude-api limit: still Sonnet" || fail "risky path at 1000"
+mk "$w/g600l" 600 package-lock.json
+[ -z "$(REVIEW_SMALL_MAX_LINES=1000 review_diff_size "$w/g600l")" ] && ok "lock file at the claude-api limit: still Sonnet" || fail "lock file at 1000"
 echo "review-size-test: all ok"
