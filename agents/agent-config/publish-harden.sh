@@ -48,3 +48,36 @@ _publish_git_net() {
   rm -f "$err"
   return "$rc"
 }
+
+# publish_core_dump_gate: run after `git add -A`, before the commit. A crashed build or test leaves a core dump in the workspace (mm#10200,
+# 2026-12-30: backend/core, 432.62 MB) and `git add -A` staged it: GitHub refused the push (GH001, 100 MB) and the run failed three times.
+#  - a staged ELF core dump (magic 7f 45 4c 46 and e_type ET_CORE = 4, by content, never by name) above 1 MB is taken out of the index and
+#    deleted, with a notice, whatever its size (a dump of 60 MB is as unwanted as one of 400 MB);
+#  - any other staged file above PUBLISH_MAX_FILE_MB (default 90) stops the publish with a clear message (return 1): silently dropping it would
+#    open a pull request without part of the change. A git failure also stops it (the gate never passes by default).
+# Notices go to stdout and to $PUBLISH_OUT/core-dumps.txt.
+publish_core_dump_gate() {
+  local f sz max h t list out="${PUBLISH_OUT:-/workspace/out}" big=0
+  max="${PUBLISH_MAX_FILE_MB:-90}"; case "$max" in ''|*[!0-9]*) max=90 ;; esac
+  list="$(mktemp)" || return 1
+  git diff --cached --name-only -z --no-renames --diff-filter=ACM > "$list" || { rm -f "$list"; echo "publish: STOPPED: the staged file list could not be read"; return 1; }
+  while IFS= read -r -d '' f; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    sz="$(stat -c %s -- "$f" 2>/dev/null || echo 0)"
+    [ "$sz" -gt 1048576 ] || continue
+    h="$(head -c 18 -- "$f" 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+    # 7f454c46 + 12 bytes (class, data, version, abi, pad) + e_type (little endian 0400, or big endian 0004)
+    t="${h:32:4}"
+    if [ "${h:0:8}" = 7f454c46 ] && { [ "$t" = 0400 ] || [ "$t" = 0004 ]; }; then
+      echo "publish: dropped a core dump from the commit: $f ($((sz / 1048576)) MB). Something crashed in the build or tests of this run."
+      { mkdir -p "$out" && echo "$f $((sz / 1048576)) MB" >> "$out/core-dumps.txt"; } 2>/dev/null || true
+      git rm -q --cached -f -- "$f" 2>/dev/null || true
+      rm -f -- "$f"
+    elif [ "$sz" -gt $((max * 1024 * 1024)) ]; then
+      echo "publish: STOPPED: $f is $((sz / 1048576)) MB, above the GitHub limit (PUBLISH_MAX_FILE_MB=$max). Not a core dump, so it is not dropped silently: the pull request would lose part of the change. Remove the file or use Git LFS."
+      big=1
+    fi
+  done < "$list"
+  rm -f "$list"
+  [ "$big" = 0 ]
+}
