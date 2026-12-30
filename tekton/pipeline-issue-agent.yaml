@@ -589,6 +589,7 @@ spec:
               source /config/agent-commits.sh && agent_commits_unwind "$(cat /workspace/start-sha 2>/dev/null)"
               if [ -z "$(git status --porcelain -uall -- . ':(exclude)**/target/**')" ]; then
                 echo "No changes generated"
+                mkdir -p /workspace/out && echo agent-no-diff > /workspace/out/no-change-class || true   # run log no_change_class
                 exit 1
               fi
 
@@ -761,6 +762,13 @@ spec:
                 mv /workspace/out/summary.full.md /workspace/out/summary.md
               fi
 
+              # The workflow guard refused an edit during the run: say so in the summary (comment and pull request), whatever else the run did
+              wf_note="$(source /config/pr-body.sh; pr_workflow_note 2>/dev/null || true)"
+              if [ -n "$wf_note" ]; then
+                { [ ! -s /workspace/out/summary.md ] || { cat /workspace/out/summary.md; echo; }; echo "**Needs a person:** $wf_note"; } > /workspace/out/summary.wf.md
+                mv /workspace/out/summary.wf.md /workspace/out/summary.md
+              fi
+
               # Conventional Commits title proposed by the agent (validated, with a safe default) and Closes/Refs by scope
               source /config/pr-meta.sh
               pr_meta "feat: implement issue #${ISSUE_NUMBER}"
@@ -779,12 +787,23 @@ spec:
                 && [ "$(git rev-list --count "origin/${BASE_BRANCH}..HEAD")" = 0 ]; then
                 echo "no file changes: no pull request; the summary goes on the issue"
                 ( source /config/run-note.sh && run_note no-change "agent made no file changes" ) || true
+                mkdir -p /workspace/out && echo publish-empty > /workspace/out/no-change-class || true   # run log no_change_class
                 if [ -s /workspace/out/summary.md ]; then
                   { echo "No pull request was opened: the agent made no file changes."; echo; cat /workspace/out/summary.md; ( source /config/usage-footer.sh && usage_footer publish ) || true; } > /workspace/out/summary.post.md
                   gh issue comment "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --body-file /workspace/out/summary.post.md || true
                 else
-                  gh issue comment "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --body "The agent made no file changes, so no pull request was opened. To retry, comment \`@ai\` with an instruction." || true
+                  gh issue comment "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --body "The agent made no file changes, so no pull request was opened.${wf_note:+ $wf_note} To retry, comment \`@ai\` with an instruction." || true
                 fi
+                exit 0
+              fi
+              # Rival pull request of the same issue opened while this run worked (`@ai go` run side by side): nothing is pushed
+              source /config/issue-branch.sh
+              RIVAL="$(issue_rival_pr "$REPO_FULL_NAME" "$ISSUE_NUMBER" "$BRANCH")"
+              if [ -n "$RIVAL" ]; then
+                echo "Open pull request $RIVAL of this issue appeared meanwhile; not pushing $BRANCH"
+                ( source /config/run-note.sh && run_note activity "skipped publish: open pull request $RIVAL" ) || true
+                gh issue comment "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --body "No second pull request: $RIVAL already comes from this issue. Continue there with \`@ai fix\`." || true
+                touch /workspace/skip
                 exit 0
               fi
               git commit --no-verify -m "$PR_TITLE" -m "Refs #${ISSUE_NUMBER}"

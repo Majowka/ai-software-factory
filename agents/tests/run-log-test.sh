@@ -244,6 +244,18 @@ jq '(.items[] | select(.metadata.name == "t2") | .status.results[0].value) |= (f
 [ "$(fl run np1 '.no_push')" = '"conflict"' ] || fail "no_push: $(fl run np1 .no_push)"
 jq '(.items[] | select(.metadata.name == "t2") | .status.results[0].value) |= (fromjson | .no_push = "free text" | tojson)' "$w/f8.json" > "$w/np2.json"
 [ "$(fl run np2 '.no_push')" = null ] || fail "no_push outside the closed set"
+# no_change_class derived when the run wrote none: from no_push (push-conflict ...) and from the plan that accepted nothing; never for a run that pushed
+[ "$(fl run np1 '.no_change_class')" = '"push-conflict"' ] || fail "no_change_class from no_push=conflict: $(fl run np1 .no_change_class)"
+for pair in push_failed:push-failed moved:push-moved fetch_failed:fetch-failed factory_config:factory-config no_change:agent-no-diff; do
+  jq --arg v "${pair%%:*}" '(.items[] | select(.metadata.name == "t2") | .status.results[0].value) |= (fromjson | .no_push = $v | tojson)' "$w/f8.json" > "$w/npd.json"
+  [ "$(fl run npd '.no_change_class')" = "\"${pair##*:}\"" ] || fail "no_change_class for no_push=${pair%%:*}: $(fl run npd .no_change_class)"
+done
+jq '(.items[] | select(.metadata.name == "t2") | .status.results[0].value) |= (fromjson | .no_push = "conflict" | .pushed = "abc1234" | tojson)' "$w/f8.json" > "$w/npd.json"
+[ "$(fl run npd '.no_change_class')" = null ] || fail "no_change_class on a run that pushed"
+jq '(.items[] | select(.metadata.name == "t2") | .status.results[0].value) |= (fromjson | .no_push = "conflict" | .no_change_class = "env" | tojson)' "$w/f8.json" > "$w/npd.json"
+[ "$(fl run npd '.no_change_class')" = '"env"' ] || fail "a class the run wrote wins over the derived one"
+jq '(.items[] | select(.metadata.name == "t2") | .status.results[0].value) |= (fromjson | .skipped = true | .skip_reason = "plan-no-changes" | tojson)' "$w/f8.json" > "$w/npd.json"
+[ "$(fl run npd '.no_change_class')" = '"plan-no-changes"' ] || fail "no_change_class of a plan without changes: $(fl run npd .no_change_class)"
 
 # origin: label ai-factory/origin or param origin, allowlisted; absent otherwise
 jq '.metadata.labels["ai-factory/origin"] = "standing:flaky"' "$w/run.json" > "$w/o1.json"

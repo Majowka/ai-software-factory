@@ -69,6 +69,10 @@ nochg '### Implementation plan\n_No code changes._\n\n### Not doing\n- "Check th
 nochg '### Implementation plan\n- [ ] e2e-tests/package.json: change typescript back to ^5.0.0\n\n### Acceptance criteria\n- builds\n\n### Not doing\n- Downgrading frontend: already on ^5.2.2.\n' && fail "no_changes: plan with a step and rejected remarks" || ok "no_changes: steps plus rejected remarks goes on"
 nochg '### Implementation plan\n\n- [ ] Fix it\n' && fail "no_changes: a plan with steps" || ok "no_changes: not for a plan with steps"
 nochg '### Implementation plan\n\n_No code changes._\n- [ ] but a step\n' && fail "no_changes: mixed" || ok "no_changes: not when a step exists"
+# a task that is only a workflow change (mm#10151): no checklist item, the workflow file named under 'Needs a person' -> the run ends at the plan
+nochg '### Implementation plan\n\n_No code changes._\n\n### Needs a person\n- `.github/workflows/shared-security-scan.yml`: add the scan step\n' && ok "no_changes: workflow-only plan ends at the plan" || fail "no_changes: workflow-only plan not detected"
+# a workflow bullet under 'Needs a person' next to real steps goes on to implementation
+nochg '### Implementation plan\n\n- [ ] Fix client.py\n\n### Needs a person\n- `.github/workflows/ci.yml`: list the test\n' && fail "no_changes: partly workflow plan" || ok "no_changes: partly workflow plan is implemented"
 new_run; plan_no_changes && fail "no_changes: no plan.md" || ok "no_changes: no plan.md"
 new_run; export PLAN_SKIP_FILE="$w/skip"; rm -f "$PLAN_SKIP_FILE"; plan_stop_no_changes >/dev/null; [ "$(cat "$PLAN_SKIP_FILE" 2>/dev/null)" = plan-no-changes ] && ok "stop_no_changes: skip file with skip_reason" || fail "stop_no_changes: no skip file"; unset PLAN_SKIP_FILE
 long="$(printf 'b%.0s' $(seq 300))"

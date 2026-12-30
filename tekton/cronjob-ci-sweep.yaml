@@ -58,6 +58,13 @@ spec:
                   value: "Majowka/ai-software-factory"
                 - name: HOME
                   value: /tmp
+                # signs the event factory_review of rereview_stale_head (a green head that was never reviewed)
+                - name: FACTORY_WEBHOOK_SECRET
+                  valueFrom:
+                    secretKeyRef:
+                      name: github-webhook-secret
+                      key: secret
+                      optional: true
                 - name: NAMESPACE
                   valueFrom:
                     fieldRef:

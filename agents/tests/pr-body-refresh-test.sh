@@ -144,5 +144,16 @@ red_body > "$GH_IN"
 if GH_PATCH_FAIL=1 PATH="$tmp/bin:$PATH" pr_body_refresh o/r 7 "$tmp/desc2.md" >/dev/null; then echo "FAIL failed PATCH reported as success"; fails=$((fails + 1)); else echo "ok   failed PATCH keeps its exit status"; fi
 rm -f "$PR_BODY_OUT/verify-note.md"
 
+
+# pr_workflow_note (workflow guard refusals of the run, out/workflow-denied): nothing without the file, a note naming the files with it, and it is in the description
+wo="$(mktemp -d)"; trap 'rm -rf "$tmp" "$wo"' EXIT
+[ -z "$(PR_BODY_OUT="$wo" pr_workflow_note)" ] && echo "ok   workflow note: none without a refusal" || { echo "FAIL workflow note without a refusal"; fails=$((fails + 1)); }
+printf '%s\n' '/workspace/repo/.github/workflows/shared-security-scan.yml' 'this `command`' > "$wo/workflow-denied"
+n="$(PR_BODY_OUT="$wo" pr_workflow_note)"
+if [[ "$n" == *"shared-security-scan.yml"* && "$n" == *"a person has to make it"* && "$n" != *'`command`'* ]]; then echo "ok   workflow note: names the file, strips backticks"; else echo "FAIL workflow note: $n"; fails=$((fails + 1)); fi
+# the description carries the note right after the Resolves line
+out="$(PR_BODY_OUT="$wo" pr_body 7 2>/dev/null)" || true
+[[ "$out" == *"shared-security-scan.yml"* ]] && echo "ok   workflow note: in the description" || { echo "FAIL workflow note not in pr_body"; fails=$((fails + 1)); }
 [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
 echo "all passed"
+

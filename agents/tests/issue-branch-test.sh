@@ -47,11 +47,22 @@ grep -q 'issue_branch_pick' "$p" && grep -q 'touch /workspace/skip' "$p" && ok "
 
 c="$repo_root/tekton/pipeline-issue-comment-agent.yaml"
 grep -q 'issue_branch_pick' "$c" && ok "comment pipeline wiring" || bad "comment pipeline wiring"
-re="$(grep -o "grep -qiE '[^']*implement[^']*'" "$c" | head -n1 | cut -d"'" -f2)"
+# Gate for runs that start new work: bare `@ai implement` and an approved-plan `@ai go`
 for b in '@ai implement' $'  @AI implement\r' $'text\n@ai implement only the docs'; do
-  printf '%s\n' "$b" | tr -d '\r' | grep -qiE "$re" && ok "implement command: ${b@Q}" || bad "implement not matched: ${b@Q}"
+  rival_gate_applies "" "$b" && ok "implement command: ${b@Q}" || bad "implement not matched: ${b@Q}"
 done
-for b in '@ai how would you implement this?' '@ai implementation notes?' '@ai fix'; do
-  printf '%s\n' "$b" | grep -qiE "$re" && bad "matched: $b" || ok "not an implement command: $b"
+for b in '@ai how would you implement this?' '@ai implementation notes?' '@ai fix' '@ai go'; do
+  rival_gate_applies "" "$b" && bad "matched: $b" || ok "not an implement command: $b"
 done
+rival_gate_applies "plan-comment-id-1" "@ai go" && ok "go run (approved plan): gated" || bad "go run not gated"
+grep -q 'rival_gate_applies "\$APPROVED_PLAN" "\$COMMENT_BODY"' "$c" && ok "comment prepare uses the shared gate" || bad "comment prepare gate"
+grep -q '/workspace/rival-gate' "$c" && grep -q 'issue_rival_pr' "$c" && grep -q 'issue_rival_pr' "$p" && ok "pre-publish check wired in both pipelines" || bad "pre-publish wiring"
+
+# Scenario mesh-manager#10169/#10170: label run and `@ai go` run of one issue; the second finds the first one's PR right before publishing
+echo '[{"headRefName":"issue-5-x","url":"https://github.com/o/r/pull/1"}]' > "$FIX/prs.json"
+[ "$(issue_rival_pr o/r 5 issue-5-x-c77)" = "https://github.com/o/r/pull/1" ] && ok "rival PR of the issue found before publish" || bad "rival not found"
+[ -z "$(issue_rival_pr o/r 5 issue-5-x)" ] && ok "own branch is not a rival" || bad "own branch counted"
+[ -z "$(issue_rival_pr o/r 55 issue-55-x)" ] && ok "issue-5 PR is not a rival of issue 55" || bad "prefix rival"
+echo '[]' > "$FIX/prs.json"
+[ -z "$(issue_rival_pr o/r 5 issue-5-x)" ] && ok "no PR: publish goes on" || bad "false rival"
 exit $fail

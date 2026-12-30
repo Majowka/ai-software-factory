@@ -36,6 +36,7 @@ configMapGenerator:
       - engine-state.sh
       - engine_pace.py
       - debug-scrub.sh
+      - git-error-tail.sh
       - factory-event.sh
       - factory-overlay.sh
       - factory-protected.sh
