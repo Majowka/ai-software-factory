@@ -18,19 +18,28 @@
 STRANDED_DIR="${STRANDED_DIR:-$STATE/stranded}"
 mkdir -p "$STRANDED_DIR"
 
-# stranded_note: remembers where the volume of each run is (<run> <claim> <node>, the last reading wins), read from every pod that
-# mounts a PVC. The earlier pods of a run are deleted by the pod garbage collector once their node is gone (completed ones too), so the
-# node of the volume cannot be read afterwards, only noted before. Kept in $STRANDED_DIR/volume-node.txt (the last 2000 lines).
-# A pod without a workspace (authorize) mounts no PVC and is not noted: it may run on another node.
+# stranded_note: remembers where the volume of each run is, on the run itself: one annotation ai-factory/volume-node-<10 hex of the
+# sha1 of the claim name> = "<claim> <node>" per claim, read from every pod that mounts a PVC. The earlier pods of a run are deleted by
+# the pod garbage collector once their node is gone (completed ones too), so the node of the volume cannot be read afterwards, only
+# noted before; a run annotation survives a restart of this container and needs no new permission (pipelineruns patch). A pod without
+# a workspace (authorize) mounts no PVC and is not noted: it may run on another node. $STRANDED_DIR/patched.txt (the last 2000 lines)
+# only saves the repeated patches; losing it costs one idempotent patch per run.
 stranded_note() {
-  local d="$STRANDED_DIR" code
+  local d="$STRANDED_DIR" code run claim node key
   code="$(api GET "/api/v1/namespaces/${NAMESPACE}/pods?labelSelector=tekton.dev%2FpipelineRun" "$d/all-pods.json" --max-time 20)"
   [ "${code: -3}" = 200 ] || return 0
   jq -r '.items[] | select((.spec.nodeName // "") != "") | .spec.nodeName as $n | .metadata.labels["tekton.dev/pipelineRun"] as $r
     | select($r != null) | .spec.volumes[]? | select(.persistentVolumeClaim != null) | "\($r) \(.persistentVolumeClaim.claimName) \($n)"' \
     "$d/all-pods.json" 2>/dev/null | sort -u > "$d/noted.txt" || return 0
-  [ -s "$d/noted.txt" ] || return 0
-  { cat "$d/volume-node.txt" 2>/dev/null; cat "$d/noted.txt"; } | tail -n 2000 > "$d/volume-node.new" && mv "$d/volume-node.new" "$d/volume-node.txt"
+  while read -r run claim node; do
+    [ -n "$node" ] || continue
+    grep -qxF "$run $claim $node" "$d/patched.txt" 2>/dev/null && continue
+    key="ai-factory/volume-node-$(printf '%s' "$claim" | sha1sum | cut -c1-10)"
+    code="$(api PATCH "/apis/tekton.dev/v1/namespaces/${NAMESPACE}/pipelineruns/${run}" "$d/note.json" -H 'Content-Type: application/merge-patch+json' \
+      --data "$(jq -cn --arg k "$key" --arg v "$claim $node" '{metadata:{annotations:{($k): $v}}}')")"
+    case "${code: -3}" in 200|404) echo "$run $claim $node" >> "$d/patched.txt" ;; esac
+  done < "$d/noted.txt"
+  [ ! -f "$d/patched.txt" ] || { tail -n 2000 "$d/patched.txt" > "$d/patched.new" && mv "$d/patched.new" "$d/patched.txt"; }
 }
 
 # stranded_find: lines "<run> <pod> <node>" of the stranded runs, nothing when none or when something cannot be read
@@ -52,8 +61,11 @@ stranded_find() {
   jq -e '.items | length > 0' "$d/nodes.json" >/dev/null 2>&1 || return 0
   local run pod claim node
   while read -r run pod claim; do
-    # the node of this claim, as noted while its earlier pods still existed
-    node="$(awk -v r="$run" -v c="$claim" '$1 == r && $2 == c { n = $3 } END { print n }' "$d/volume-node.txt" 2>/dev/null)"
+    # the node of this claim, as noted on the run while its earlier pods still existed
+    code="$(api GET "/apis/tekton.dev/v1/namespaces/${NAMESPACE}/pipelineruns/${run}" "$d/run-note.json" --max-time 20)"
+    [ "${code: -3}" = 200 ] || continue
+    node="$(jq -r --arg c "$claim" '[.metadata.annotations // {} | to_entries[] | select(.key | startswith("ai-factory/volume-node-"))
+      | .value | split(" ") | select(.[0] == $c) | .[1]] | first // ""' "$d/run-note.json" 2>/dev/null)"
     [ -n "$node" ] || continue
     jq -e --arg n "$node" 'any(.items[]; .metadata.name == $n)' "$d/nodes.json" >/dev/null 2>&1 && continue
     echo "$run $pod $node"

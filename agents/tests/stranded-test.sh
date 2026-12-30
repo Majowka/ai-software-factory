@@ -30,7 +30,9 @@ allpods() { cat <<J
 ]}
 J
 }
-orig() { jq -cn --arg n "$1" '{apiVersion:"tekton.dev/v1",kind:"PipelineRun",metadata:{name:$n,labels:{"tekton.dev/pipeline":"p","ai-factory/x":"1"},annotations:{"ai-factory/requested-at":"2026-12-29T13:24:23Z","ai-factory/delivery":"d1"}},spec:{pipelineRef:{name:"pr-comment-agent"},params:[{name:"pr-number",value:"10176"}]}}'; }
+mkdir -p "$w/ann"
+# the annotations written by PATCH (stranded_note) come back on GET, as on the cluster
+orig() { local a='{}'; [ ! -f "$w/ann/$1" ] || a="$(cat "$w/ann/$1")"; jq -cn --arg n "$1" --argjson a "$a" '{apiVersion:"tekton.dev/v1",kind:"PipelineRun",metadata:{name:$n,labels:{"tekton.dev/pipeline":"p","ai-factory/x":"1"},annotations:({"ai-factory/requested-at":"2026-12-29T13:24:23Z","ai-factory/delivery":"d1"} + $a)},spec:{pipelineRef:{name:"pr-comment-agent"},params:[{name:"pr-number",value:"10176"}]}}'; }
 : > "$w/k8s.log"
 api() { local m="$1" p="$2" out="$3"; shift 3; echo "$m $p $*" >> "$w/k8s.log"
   case "$m $p" in
@@ -39,17 +41,21 @@ api() { local m="$1" p="$2" out="$3"; shift 3; echo "$m $p $*" >> "$w/k8s.log"
     "GET /api/v1/nodes") cp "$w/nodes.json" "$out"; echo 200 ;;
     "GET /apis/tekton.dev/v1/namespaces/ai-factory/pipelineruns/"*) orig "${p##*/}" > "$out"; echo 200 ;;
     "POST "*) echo '{}' > "$out"; echo 201 ;;
-    "PATCH "*) echo '{}' > "$out"; echo 200 ;;
+    "PATCH "*) echo '{}' > "$out"
+      # a merge patch of annotations: kept per run; the cancel patch (spec.status) has none
+      jq -c '.metadata.annotations // empty' <<<"${*: -1}" 2>/dev/null > "$w/ann.new" || true
+      [ ! -s "$w/ann.new" ] || { r="${p##*/}"; jq -c -s '.[0] + .[1]' <(cat "$w/ann/$r" 2>/dev/null || echo '{}') "$w/ann.new" > "$w/ann.m" && mv "$w/ann.m" "$w/ann/$r"; }
+      echo 200 ;;
     *) echo '{}' > "$out"; echo 404 ;; esac; }
 GONE_PODS=0
 echo enforce > "$MODE_DIR/stranded"
 out="$(stranded_tick 2>&1)"; echo "$out" | sed 's/^/  | /'
 check "stranded run is created again as <run>-resume1" "grep -q '^POST .*pipelineruns ' '$w/k8s.log' && [ \"\$(grep -c '^POST ' '$w/k8s.log')\" = 1 ]"
 check "the new run is waiting, class stranded, resume-of the old one" "jq -e '.metadata.name == \"gone-run-resume1\" and .spec.status == \"PipelineRunPending\" and .metadata.labels[\"ai-factory/failure-class\"] == \"stranded\" and .metadata.annotations[\"ai-factory/resume-of\"] == \"gone-run\" and .metadata.annotations[\"ai-factory/delivery\"] == \"d1\" and (.metadata.labels | has(\"tekton.dev/pipeline\") | not)' '$STATE/stranded/new.json' >/dev/null"
-check "the old run is cancelled, and only it" "[ \"\$(grep '^PATCH ' '$w/k8s.log' | wc -l)\" = 1 ] && grep -q '^PATCH .*pipelineruns/gone-run .*Cancelled' '$w/k8s.log'"
+check "the old run is cancelled" "grep -q '^PATCH .*pipelineruns/gone-run .*Cancelled' '$w/k8s.log'"
 check "authorize pod on a live node, workspace node gone: detected (pod order and the authorize node do not matter)" "grep -q 'gone-run gone-run-pod kamil-poc-gone' '$STATE/stranded/found.txt'"
 check "workspace node alive, authorize node gone: not detected" "! grep -q 'live-run' '$STATE/stranded/found.txt'"
-check "node still exists / fresh / other reason: untouched" "! grep -q 'live-run\|fresh-run\|other-run' <<<\"\$(grep '^POST \|^PATCH ' '$w/k8s.log')\""
+check "node still exists / fresh / other reason: untouched" "! grep -q 'live-run\|fresh-run\|other-run' <<<\"\$(grep '^POST \|^PATCH .*Cancelled' '$w/k8s.log')\""
 check "used-up chain (resume3) is left and said so" "grep -q 'max-run-resume3.*used up' <<<\"\$out\" && ! grep -q 'max-run-resume4' '$w/k8s.log'"
 check "the log line factory.stranded is written" "grep -q 'factory.stranded {\"run\":\"gone-run\"' <<<\"\$out\""
 : > "$w/k8s.log"; echo observe > "$MODE_DIR/stranded"; rm -f "$STATE/stranded/seen.txt"
@@ -62,7 +68,11 @@ check "off reads nothing" "[ ! -s '$w/k8s.log' ]"
 : > "$w/k8s.log"; echo enforce > "$MODE_DIR/stranded"; GONE_PODS=1
 stranded_tick >/dev/null 2>&1
 check "earlier pods deleted: the noted node still detects it" "grep -q '^PATCH .*pipelineruns/gone-run ' '$w/k8s.log'"
+# a restart of the container loses the state directory: the node is on the run annotation, so it still detects it
 rm -rf "$STATE/stranded"; mkdir -p "$STATE/stranded"; : > "$w/k8s.log"
+stranded_tick >/dev/null 2>&1
+check "container restart (state lost), earlier pods deleted: the run annotation still detects it" "grep -q '^PATCH .*pipelineruns/gone-run .*Cancelled' '$w/k8s.log'"
+rm -rf "$STATE/stranded" "$w/ann"; mkdir -p "$STATE/stranded" "$w/ann"; : > "$w/k8s.log"
 stranded_tick >/dev/null 2>&1
 check "earlier pods deleted and never noted: nothing is touched" "! grep -q '^POST \|^PATCH ' '$w/k8s.log'"
 echo "$fails failed"; exit $((fails > 0))
