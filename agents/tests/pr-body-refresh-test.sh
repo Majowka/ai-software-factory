@@ -93,7 +93,7 @@ cat > "$tmp/bin/gh" <<'GH'
 #!/usr/bin/env bash
 case "$*" in
   *"pr ready"*) echo "$*" >> "$GH_READY"; [ "${GH_READY_FAIL:-0}" = 0 ] ;;
-  *"--jq .draft"*) echo "${GH_DRAFT:-true}" ;;
+  *"--jq .draft"*) [ "${GH_DRAFT_FAIL:-0}" = 0 ] || exit 1; echo "${GH_DRAFT:-true}" ;;
   *"-X PATCH"*) [ "${GH_PATCH_FAIL:-0}" = 0 ] || exit 1; for a in "$@"; do case "$a" in body=*) printf '%s' "${a#body=}" > "$GH_OUT" ;; esac; done ;;
   *) cat "$GH_IN" ;;
 esac
@@ -108,8 +108,9 @@ out="$(cat "$GH_OUT")"
 [ "$(grep -c 'verify-red:start' <<<"$out")" = 1 ] && [ "$(sed -n 1p <<<"$out")" = "Resolves #5" ] && [ "$(sed -n 3p <<<"$out")" = "<!-- factory:verify-red:start -->" ] \
   && grep -q '^<!-- factory:verify-red:end -->$' <<<"$out" && grep -q '^### What changed and why$' <<<"$out" \
   && echo "ok   refresh adds the warning once, on top" || { echo "FAIL refresh adds the warning"; printf '%s\n' "$out"; fails=$((fails + 1)); }
-rm -f "$PR_BODY_OUT/verify-failed"; cp "$GH_OUT" "$GH_IN"
+rm -f "$PR_BODY_OUT/verify-failed"; cp "$GH_OUT" "$GH_IN"; echo note > "$PR_BODY_OUT/verify-note.md"
 PATH="$tmp/bin:$PATH" pr_body_refresh o/r 1 "$tmp/desc2.md" >/dev/null
+rm -f "$PR_BODY_OUT/verify-note.md"
 out="$(cat "$GH_OUT")"
 [ "$(grep -c 'verify-red' <<<"$out")" = 0 ] && [ "$(sed -n 1,3p <<<"$out" | paste -sd'|')" = "Resolves #5||### What changed and why" ] \
   && echo "ok   refresh removes the warning after a green verification" || { echo "FAIL refresh removes the warning"; printf '%s\n' "$out"; fails=$((fails + 1)); }
@@ -139,6 +140,13 @@ rm -f "$PR_BODY_OUT/verify-failed" "$PR_BODY_OUT/no-auto-merge" "$PR_BODY_OUT/ve
 rm -f "$GH_READY"; echo note > "$PR_BODY_OUT/verify-note.md"; red_body > "$GH_IN"
 GH_READY_FAIL=1 GH_DRAFT=true PATH="$tmp/bin:$PATH" pr_body_refresh o/r 7 "$tmp/desc2.md" >/dev/null
 grep -q 'verify-red:start' "$GH_OUT" && echo "ok   failed undraft keeps the warning block (retry)" || { echo "FAIL failed undraft drops the warning block"; fails=$((fails + 1)); }
+# no verification note / failed draft lookup: the block stays too (the draft is not settled in this run)
+rm -f "$PR_BODY_OUT/verify-note.md"; red_body > "$GH_IN"
+PATH="$tmp/bin:$PATH" pr_body_refresh o/r 7 "$tmp/desc2.md" >/dev/null
+grep -q 'verify-red:start' "$GH_OUT" && echo "ok   no verification note keeps the warning block" || { echo "FAIL no note drops the warning block"; fails=$((fails + 1)); }
+echo note > "$PR_BODY_OUT/verify-note.md"; red_body > "$GH_IN"
+GH_DRAFT_FAIL=1 PATH="$tmp/bin:$PATH" pr_body_refresh o/r 7 "$tmp/desc2.md" >/dev/null
+grep -q 'verify-red:start' "$GH_OUT" && echo "ok   failed draft lookup keeps the warning block" || { echo "FAIL failed lookup drops the warning block"; fails=$((fails + 1)); }
 # a failed description PATCH is reported by the exit status
 red_body > "$GH_IN"
 if GH_PATCH_FAIL=1 PATH="$tmp/bin:$PATH" pr_body_refresh o/r 7 "$tmp/desc2.md" >/dev/null; then echo "FAIL failed PATCH reported as success"; fails=$((fails + 1)); else echo "ok   failed PATCH keeps its exit status"; fi

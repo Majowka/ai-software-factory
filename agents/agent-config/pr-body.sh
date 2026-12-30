@@ -195,13 +195,15 @@ pr_body_refresh() {
 }
 # pr_undraft_after_green REPO PR: a fix run that made verification pass takes the pull request out of the draft that the red verification
 # put it in (a draft gets only the quick CI jobs and no automatic review: mm#10133). Only when verification ran in this run and left no
-# blocker (no verify-failed; a self-review blocker, a red build and a refused edit all write it), and only a draft that still is one.
-# Succeeds when there is nothing to do or the draft is lifted; fails only when `gh pr ready` fails (the caller keeps the mark and retries).
+# blocker (no verify-failed; a self-review blocker, a red build and a refused edit all write it).
+# Succeeds when the warning block may go: the build is red again (the block is renewed anyway), the PR is no draft or the draft is lifted.
+# Fails when the draft cannot be settled in this run (no verification note, lookup or `gh pr ready` failed): the caller keeps the block,
+# so a later green run tries again.
 pr_undraft_after_green() {
   local repo="$1" pr="$2" out="${PR_BODY_OUT:-/workspace/out}" draft
   [ -f "$out/verify-failed" ] && return 0
-  [ -s "$out/verify-note.md" ] || return 0
-  draft="$(gh api "repos/${repo}/pulls/${pr}" --jq '.draft' 2>/dev/null || echo unknown)"
+  [ -s "$out/verify-note.md" ] || return 1
+  draft="$(gh api "repos/${repo}/pulls/${pr}" --jq '.draft' 2>/dev/null)" || return 1
   [ "$draft" = true ] || return 0
   if gh pr ready "$pr" --repo "$repo" >/dev/null 2>&1; then
     echo "verification passed: the pull request is out of the draft"
