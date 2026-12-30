@@ -180,6 +180,13 @@ repo_regex() {
 # cancel_ok_regex REPO: the checks of the repository that may end as `cancelled` (ci-cancel-ok--<owner>--<repo>.txt, the same file as ci-failures.sh / empty_fix_rerun)
 cancel_ok_regex() { repo_regex ci-cancel-ok "$1"; }
 
+# draft_unlisted_failures REPO CHECKS_JSON: the failed checks that are not on the draft-gate list of the repository, comma separated (all of them without a list)
+draft_unlisted_failures() {
+  local rx
+  rx="$(repo_regex ci-draft-gates "$1")"; [ -n "$rx" ] || rx='^$.^'
+  jq -r --arg rx "$rx" '[.check_runs[] | select(.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled", "action_required")) | (.name // "") | select(test($rx) | not)] | unique | join(", ")' <<<"$2" 2>/dev/null
+}
+
 # draft_only_gates REPO CHECKS_JSON: succeeds when something failed and EVERY failed check is a draft gate of the repository (ci-draft-gates--<owner>--<repo>.txt:
 # checks that fail closed on a draft pull request by design, mm#10133). Without the file nothing is a draft gate, so a draft keeps its fix run.
 draft_only_gates() {
@@ -639,6 +646,11 @@ sweep_repo() {
     if [ "$started" -ge "$MAX_START" ]; then log "$repo#$n: red ${age}s without a factory comment, over MAX_START: next tick"; continue; fi
     run_name="pr-ci-fix-$sha"; marker="factory:ci-sweep"; [ "$followup" = 1 ] && { run_name="pr-ci-fix-${sha}-r2"; marker="factory:ci-sweep-rerun"; }
     log "$repo#$n ($branch): red since $red ($((age / 60)) min), the factory has not answered$([ "$followup" = 1 ] && echo " (follow-up: red again after the re-run)")"
+    # A draft whose fix run is about to start: name the failed checks that are not on the draft-gate list, so a new gate of the repository shows up in the log (mm#10225, 2026-12-30:
+    # three gates were missing from the list and the run ended "all failed checks are draft-only gates"). The check runs carry no text that tells a gate apart (annotations: "exit code 1").
+    if [ "$(jq -r '.draft // false' <<<"$pr")" = true ]; then
+      log "$repo#$n: WARN draft pull request gets a fix run, failed checks outside the draft-gate list: $(draft_unlisted_failures "$repo" "$checks")"
+    fi
     failed_at="$(last_failed_at "$checks")"; [ -n "$failed_at" ] || failed_at="$red"
     created_at="$(first_failed_run_created "$repo" "$sha")"; [ -z "$created_at" ] || [[ "$created_at" > "$failed_at" ]] || failed_at="$created_at"
     # the branch is written only for the bots the sweep serves (Tekton enforced the same boundary for the fix run): a person's branch named renovate/* is not touched
