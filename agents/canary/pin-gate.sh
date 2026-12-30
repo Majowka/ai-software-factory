@@ -97,7 +97,7 @@ job_json() {
              {name: "ANTHROPIC_IDENTITY_TOKEN_FILE", value: "/var/run/secrets/anthropic/token"},
              sec("ANTHROPIC_ORGANIZATION_ID"; "claude-api-wif"; "org-id"), sec("ANTHROPIC_SERVICE_ACCOUNT_ID"; "claude-api-wif"; "service-account-id"),
              sec("ANTHROPIC_FEDERATION_RULE_ID"; "claude-api-wif"; "federation-rule-id"), sec("ANTHROPIC_WORKSPACE_ID"; "claude-api-wif"; "workspace-id"),
-             sec("AGY_AUTH"; "antigravity-auth"; "auth.tgz.b64")]}]}}}}'
+             sec("AGY_AUTH"; "antigravity-auth"; "auth.tgz.b64"), sec("AGY_AUTH_2"; "antigravity-auth-2"; "auth.tgz.b64")]}]}}}}'
 }
 
 # run_cell <id> <step> <engine> <image> <sources json> -> echoes one PROBE_RESULT json (also when the Job never produced one)

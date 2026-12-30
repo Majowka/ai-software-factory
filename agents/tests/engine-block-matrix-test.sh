@@ -201,7 +201,7 @@ expired_lease agy-claude 5000; dispatch
 ! grep -q "unconfirmed" "$D/out.log" && ok "half-open: the Claude pool ran out long ago (open): agy is not held" || bad "pool open: $(grep -E 'LLM|unconfirmed' "$D/out.log")"
 # the agent writes the state of a pool that is not in the usage reading (run_agy)
 (
-  eval "$(sed -n '/^agy_pool_unreadable() {/,/^}/p' "$repo_root/agents/agent-config/agent-run.sh")"
+  eval "$(sed -n '/^agy_pool_unreadable() {/,/^}/p;/^agy_has2() {/p;/^agy_unit_lease() {/,/^}/p;/^agy_gemini_sync() {/,/^}/p;/^agy_lease_set() {/p' "$repo_root/agents/agent-config/agent-run.sh")"
   pick() { eval "echo \"\${$1:-$2}\""; }
   llm_block_set() { printf '%s %s %s\n' "$1" "$2" "$3" > "$D/pool-set.log"; }
   t0=1000000; got="$(agy_pool_unreadable claude "$t0")"; read -r eng until reason < "$D/pool-set.log"

@@ -630,6 +630,12 @@ spec:
               name: antigravity-auth
               key: auth.tgz.b64
               optional: true
+        - name: AGY_AUTH_2
+          valueFrom:
+            secretKeyRef:
+              name: antigravity-auth-2
+              key: auth.tgz.b64
+              optional: true
         - name: GIT_CONFIG_COUNT
           value: '1'
         - name: GIT_CONFIG_KEY_0
@@ -678,7 +684,7 @@ spec:
               if [ "$e" = opencode ] && ! ( . /config/llm-slot.sh >/dev/null 2>&1; v="$(llm_pace_score opencode)" && awk -v v="$v" 'BEGIN{exit !(v + 0 > 0)}' ); then go_last=1; continue; fi
               if [ "$e" = claude-api ] && ( . /config/llm-slot.sh >/dev/null 2>&1; llm_pace_zero claude-api ); then continue; fi
               case "$e" in
-                agy) [ -n "${AGY_AUTH:-}" ] || continue ;;
+                agy) [ -n "${AGY_AUTH:-}${AGY_AUTH_2:-}" ] || continue ;;
                 opencode) [ -n "${OPENCODE_API_KEY:-}" ] || continue ;;
                 claude) [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || continue ;;
                 claude-api) [ -r "${ANTHROPIC_IDENTITY_TOKEN_FILE:-}" ] && [ -n "${ANTHROPIC_ORGANIZATION_ID:-}" ] && [ -n "${ANTHROPIC_SERVICE_ACCOUNT_ID:-}" ] && [ -n "${ANTHROPIC_FEDERATION_RULE_ID:-}" ] || continue ;;
@@ -701,7 +707,7 @@ spec:
               claude) [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || return 0 ;;
               claude-api) [ -r "${ANTHROPIC_IDENTITY_TOKEN_FILE:-}" ] && [ -n "${ANTHROPIC_ORGANIZATION_ID:-}" ] && [ -n "${ANTHROPIC_SERVICE_ACCOUNT_ID:-}" ] && [ -n "${ANTHROPIC_FEDERATION_RULE_ID:-}" ] || return 0 ;;
               opencode) [ -n "${OPENCODE_API_KEY:-}" ] || return 0 ;;
-              agy) [ -n "${AGY_AUTH:-}" ] || return 0 ;;
+              agy) [ -n "${AGY_AUTH:-}${AGY_AUTH_2:-}" ] || return 0 ;;
               *) return 0 ;;
             esac
             blk="$( . /config/llm-slot.sh >/dev/null 2>&1; llm_block_until "$e" 2>/dev/null || echo 0 )"

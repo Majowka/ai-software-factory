@@ -416,6 +416,12 @@ spec:
                     name: antigravity-auth
                     key: auth.tgz.b64
                     optional: true
+              - name: AGY_AUTH_2
+                valueFrom:
+                  secretKeyRef:
+                    name: antigravity-auth-2
+                    key: auth.tgz.b64
+                    optional: true
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
@@ -594,6 +600,12 @@ spec:
                 valueFrom:
                   secretKeyRef:
                     name: antigravity-auth
+                    key: auth.tgz.b64
+                    optional: true
+              - name: AGY_AUTH_2
+                valueFrom:
+                  secretKeyRef:
+                    name: antigravity-auth-2
                     key: auth.tgz.b64
                     optional: true
             script: |

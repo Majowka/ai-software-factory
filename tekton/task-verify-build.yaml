@@ -177,6 +177,12 @@ spec:
               name: antigravity-auth
               key: auth.tgz.b64
               optional: true
+        - name: AGY_AUTH_2
+          valueFrom:
+            secretKeyRef:
+              name: antigravity-auth-2
+              key: auth.tgz.b64
+              optional: true
       # Build and test the working tree after the agent step. When the build fails, the agent gets the log and fixes it
       # (up to MAX_FIX_ATTEMPTS times, within VERIFY_BUDGET_MINUTES). A green build goes to a self-review; remarks that
       # need a change go back to the agent and the build runs again (up to SELF_REVIEW_ROUNDS times). It never fails the
@@ -626,7 +632,7 @@ spec:
             echo "=== Regression test: ${rcmd} ==="
             run_note activity "regression test check (fails on the base commit, passes with the change)"
             echo "Test files of the change:"; while IFS= read -r f; do [ -n "$f" ] && printf '  %s\n' "$f"; done <<<"$tests"
-            if ! timeout "$(cap_s 900)" env -u OPENCODE_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_IDENTITY_TOKEN_FILE -u ANTHROPIC_ORGANIZATION_ID -u ANTHROPIC_SERVICE_ACCOUNT_ID -u ANTHROPIC_FEDERATION_RULE_ID -u ANTHROPIC_WORKSPACE_ID -u AGY_AUTH bash -c "${run_env}${rcmd}" > /workspace/regression-after.log 2>&1; then
+            if ! timeout "$(cap_s 900)" env -u OPENCODE_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_IDENTITY_TOKEN_FILE -u ANTHROPIC_ORGANIZATION_ID -u ANTHROPIC_SERVICE_ACCOUNT_ID -u ANTHROPIC_FEDERATION_RULE_ID -u ANTHROPIC_WORKSPACE_ID -u AGY_AUTH -u AGY_AUTH_2 bash -c "${run_env}${rcmd}" > /workspace/regression-after.log 2>&1; then
               why="The regression test command fails with the change applied. Last lines:
         $(tail -n 60 /workspace/regression-after.log)"
             else
@@ -634,7 +640,7 @@ spec:
               git worktree remove --force "$base" 2>/dev/null || true
               git worktree add -q --detach "$base" HEAD
               while IFS= read -r f; do mkdir -p "$base/$(dirname "$f")"; cp "$f" "$base/$f"; done <<<"$tests"
-              if (cd "$base" && timeout "$(cap_s 900)" env -u OPENCODE_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_IDENTITY_TOKEN_FILE -u ANTHROPIC_ORGANIZATION_ID -u ANTHROPIC_SERVICE_ACCOUNT_ID -u ANTHROPIC_FEDERATION_RULE_ID -u ANTHROPIC_WORKSPACE_ID -u AGY_AUTH bash -c "${run_env}${rcmd}") > /workspace/regression-base.log 2>&1; then
+              if (cd "$base" && timeout "$(cap_s 900)" env -u OPENCODE_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_IDENTITY_TOKEN_FILE -u ANTHROPIC_ORGANIZATION_ID -u ANTHROPIC_SERVICE_ACCOUNT_ID -u ANTHROPIC_FEDERATION_RULE_ID -u ANTHROPIC_WORKSPACE_ID -u AGY_AUTH -u AGY_AUTH_2 bash -c "${run_env}${rcmd}") > /workspace/regression-base.log 2>&1; then
                 why="The regression test passes on the base commit too (the code without your fix, with your test files copied in), so it does not reproduce the bug. Make it exercise the failing path through the real code. Last lines on the base commit:
         $(tail -n 40 /workspace/regression-base.log)"
               else
@@ -726,9 +732,9 @@ spec:
           build_limit="$(cap_s "$(build_secs)")"
           VERIFY_BUILD_DEADLINE=$(( $(date +%s) + build_limit )); export VERIFY_BUILD_DEADLINE
           if [ -n "$fc_script" ]; then
-            env -u OPENCODE_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_IDENTITY_TOKEN_FILE -u ANTHROPIC_ORGANIZATION_ID -u ANTHROPIC_SERVICE_ACCOUNT_ID -u ANTHROPIC_FEDERATION_RULE_ID -u ANTHROPIC_WORKSPACE_ID -u AGY_AUTH -- "${fc_env[@]}" timeout "$build_limit" bash /dev/fd/4 4<<<"$fc_script" > "$LOG" 2>&1 || build_rc=$?
+            env -u OPENCODE_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_IDENTITY_TOKEN_FILE -u ANTHROPIC_ORGANIZATION_ID -u ANTHROPIC_SERVICE_ACCOUNT_ID -u ANTHROPIC_FEDERATION_RULE_ID -u ANTHROPIC_WORKSPACE_ID -u AGY_AUTH -u AGY_AUTH_2 -- "${fc_env[@]}" timeout "$build_limit" bash /dev/fd/4 4<<<"$fc_script" > "$LOG" 2>&1 || build_rc=$?
           else
-            env -u OPENCODE_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_IDENTITY_TOKEN_FILE -u ANTHROPIC_ORGANIZATION_ID -u ANTHROPIC_SERVICE_ACCOUNT_ID -u ANTHROPIC_FEDERATION_RULE_ID -u ANTHROPIC_WORKSPACE_ID -u AGY_AUTH -- "${fc_env[@]}" timeout "$build_limit" bash -c "$cmd" > "$LOG" 2>&1 || build_rc=$?
+            env -u OPENCODE_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_IDENTITY_TOKEN_FILE -u ANTHROPIC_ORGANIZATION_ID -u ANTHROPIC_SERVICE_ACCOUNT_ID -u ANTHROPIC_FEDERATION_RULE_ID -u ANTHROPIC_WORKSPACE_ID -u AGY_AUTH -u AGY_AUTH_2 -- "${fc_env[@]}" timeout "$build_limit" bash -c "$cmd" > "$LOG" 2>&1 || build_rc=$?
           fi
           proc_sweep "after the build"
           vt b "$build_start"
