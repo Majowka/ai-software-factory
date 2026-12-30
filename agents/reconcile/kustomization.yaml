@@ -23,6 +23,7 @@ configMapGenerator:
       - input.sh
       - conflict.sh
       - resume.sh
+      - stranded.sh
       - reserved-command.sh
       - plan-state.sh
       - review-drop.sh

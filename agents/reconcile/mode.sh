@@ -9,13 +9,14 @@
 #   sync    the project board <-> label sync (reconcile)
 #   wake    wake-ups from webhook events (reconcile)
 #   review  automatic review runs: newest per PR, limit per day, debounce (dispatch)
+#   stranded  a run whose volume node is gone: created again, the old one cancelled (stranded.sh)
 #   claude_unblock  early end of a Claude Max / OpenCode Go block when the provider's own reading is below the threshold (llm-unblock.sh, dispatcher usage poll)
 # observe logs the same decision as enforce and writes nothing. A missing file or another value means the default.
 
 # mode NAME: the switch of a feature
 mode() {
   local v d
-  case "$1" in cancel) d=enforce ;; lease|mirror|review) d=observe ;; *) d=off ;; esac
+  case "$1" in cancel) d=enforce ;; lease|mirror|review|stranded) d=observe ;; *) d=off ;; esac
   v="$(tr -d '[:space:]' 2>/dev/null < "${MODE_DIR:-/mode}/$1")"
   case "$v" in off|observe|enforce) echo "$v" ;; *) echo "$d" ;; esac
 }
