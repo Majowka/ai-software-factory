@@ -92,11 +92,13 @@ mkdir -p "$tmp/bin"
 cat > "$tmp/bin/gh" <<'GH'
 #!/usr/bin/env bash
 case "$*" in
-  *"-X PATCH"*) for a in "$@"; do case "$a" in body=*) printf '%s' "${a#body=}" > "$GH_OUT" ;; esac; done ;;
+  *"pr ready"*) echo "$*" >> "$GH_READY"; [ "${GH_READY_FAIL:-0}" = 0 ] ;;
+  *"--jq .draft"*) [ "${GH_DRAFT_FAIL:-0}" = 0 ] || exit 1; echo "${GH_DRAFT:-true}" ;;
+  *"-X PATCH"*) [ "${GH_PATCH_FAIL:-0}" = 0 ] || exit 1; for a in "$@"; do case "$a" in body=*) printf '%s' "${a#body=}" > "$GH_OUT" ;; esac; done ;;
   *) cat "$GH_IN" ;;
 esac
 GH
-chmod +x "$tmp/bin/gh"; export GH_IN="$tmp/body_in.md" GH_OUT="$tmp/body_out.md"
+chmod +x "$tmp/bin/gh"; export GH_IN="$tmp/body_in.md" GH_OUT="$tmp/body_out.md" GH_READY="$tmp/ready.log"
 printf 'Resolves #5\n\n### What changed and why\nold\n\n\nkept double blank\n\n### Verification (pipeline)\n\nold verify\n\n---\n_Opened by the AI factory._\n' > "$GH_IN"
 printf '### What changed and why\nnewer\n' > "$tmp/desc2.md"
 touch "$PR_BODY_OUT/verify-failed"
@@ -106,11 +108,50 @@ out="$(cat "$GH_OUT")"
 [ "$(grep -c 'verify-red:start' <<<"$out")" = 1 ] && [ "$(sed -n 1p <<<"$out")" = "Resolves #5" ] && [ "$(sed -n 3p <<<"$out")" = "<!-- factory:verify-red:start -->" ] \
   && grep -q '^<!-- factory:verify-red:end -->$' <<<"$out" && grep -q '^### What changed and why$' <<<"$out" \
   && echo "ok   refresh adds the warning once, on top" || { echo "FAIL refresh adds the warning"; printf '%s\n' "$out"; fails=$((fails + 1)); }
-rm -f "$PR_BODY_OUT/verify-failed"; cp "$GH_OUT" "$GH_IN"
+rm -f "$PR_BODY_OUT/verify-failed"; cp "$GH_OUT" "$GH_IN"; echo note > "$PR_BODY_OUT/verify-note.md"
 PATH="$tmp/bin:$PATH" pr_body_refresh o/r 1 "$tmp/desc2.md" >/dev/null
+rm -f "$PR_BODY_OUT/verify-note.md"
 out="$(cat "$GH_OUT")"
 [ "$(grep -c 'verify-red' <<<"$out")" = 0 ] && [ "$(sed -n 1,3p <<<"$out" | paste -sd'|')" = "Resolves #5||### What changed and why" ] \
   && echo "ok   refresh removes the warning after a green verification" || { echo "FAIL refresh removes the warning"; printf '%s\n' "$out"; fails=$((fails + 1)); }
+
+# A green verification takes a draft that the red verification made out of the draft (mm#10133); never one that stays red, has a self-review
+# remark left, was no draft of the factory (no warning block in the body), is no draft any more or comes from a run where verify did not run
+red_body() { printf 'Resolves #5\n\n<!-- factory:verify-red:start -->\n> [!CAUTION]\n<!-- factory:verify-red:end -->\n\n### What changed and why\nold\n\n### Verification (pipeline)\n\nold verify\n\n---\n_Opened by the AI factory._\n'; }
+plain_body() { printf 'Resolves #5\n\n### What changed and why\nold\n\n### Verification (pipeline)\n\nold verify\n\n---\n_Opened by the AI factory._\n'; }
+undraft_case() { # <name> <body fn> <draft state> <files to create in PR_BODY_OUT> <expected ready calls>
+  local name="$1" fn="$2" draft="$3" files="$4" want="$5" f n
+  rm -f "$PR_BODY_OUT/verify-failed" "$PR_BODY_OUT/no-auto-merge" "$PR_BODY_OUT/verify-note.md" "$GH_READY"
+  for f in $files; do : > "$PR_BODY_OUT/$f"; done
+  [ -f "$PR_BODY_OUT/verify-note.md" ] && echo note > "$PR_BODY_OUT/verify-note.md"
+  "$fn" > "$GH_IN"
+  GH_DRAFT="$draft" PATH="$tmp/bin:$PATH" pr_body_refresh o/r 7 "$tmp/desc2.md" >/dev/null
+  n="$( [ -f "$GH_READY" ] && grep -c 'pr ready 7 --repo o/r' "$GH_READY" || echo 0 )"
+  [ "$n" = "$want" ] && echo "ok   $name" || { echo "FAIL $name: ready calls $n, want $want"; fails=$((fails + 1)); }
+}
+undraft_case "green after red: draft goes ready" red_body true "verify-note.md" 1
+undraft_case "still red: stays draft" red_body true "verify-note.md verify-failed" 0
+undraft_case "non-blocking self-review remark: still goes ready" red_body true "verify-note.md no-auto-merge" 1
+undraft_case "no warning block (draft of a person): stays draft" plain_body true "verify-note.md" 0
+undraft_case "already ready: no call" red_body false "verify-note.md" 0
+undraft_case "verify did not run (no note): stays draft" red_body true "" 0
+rm -f "$PR_BODY_OUT/verify-failed" "$PR_BODY_OUT/no-auto-merge" "$PR_BODY_OUT/verify-note.md"
+# gh pr ready fails: the warning block stays in the description so the next green run retries
+rm -f "$GH_READY"; echo note > "$PR_BODY_OUT/verify-note.md"; red_body > "$GH_IN"
+GH_READY_FAIL=1 GH_DRAFT=true PATH="$tmp/bin:$PATH" pr_body_refresh o/r 7 "$tmp/desc2.md" >/dev/null
+grep -q 'verify-red:start' "$GH_OUT" && echo "ok   failed undraft keeps the warning block (retry)" || { echo "FAIL failed undraft drops the warning block"; fails=$((fails + 1)); }
+# no verification note / failed draft lookup: the block stays too (the draft is not settled in this run)
+rm -f "$PR_BODY_OUT/verify-note.md"; red_body > "$GH_IN"
+PATH="$tmp/bin:$PATH" pr_body_refresh o/r 7 "$tmp/desc2.md" >/dev/null
+grep -q 'verify-red:start' "$GH_OUT" && echo "ok   no verification note keeps the warning block" || { echo "FAIL no note drops the warning block"; fails=$((fails + 1)); }
+echo note > "$PR_BODY_OUT/verify-note.md"; red_body > "$GH_IN"
+GH_DRAFT_FAIL=1 PATH="$tmp/bin:$PATH" pr_body_refresh o/r 7 "$tmp/desc2.md" >/dev/null
+grep -q 'verify-red:start' "$GH_OUT" && echo "ok   failed draft lookup keeps the warning block" || { echo "FAIL failed lookup drops the warning block"; fails=$((fails + 1)); }
+# a failed description PATCH is reported by the exit status
+red_body > "$GH_IN"
+if GH_PATCH_FAIL=1 PATH="$tmp/bin:$PATH" pr_body_refresh o/r 7 "$tmp/desc2.md" >/dev/null; then echo "FAIL failed PATCH reported as success"; fails=$((fails + 1)); else echo "ok   failed PATCH keeps its exit status"; fi
+rm -f "$PR_BODY_OUT/verify-note.md"
+
 
 # pr_workflow_note (workflow guard refusals of the run, out/workflow-denied): nothing without the file, a note naming the files with it, and it is in the description
 wo="$(mktemp -d)"; trap 'rm -rf "$tmp" "$wo"' EXIT
