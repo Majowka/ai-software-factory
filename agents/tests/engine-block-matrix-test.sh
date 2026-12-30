@@ -217,6 +217,13 @@ expired_lease agy 120; dispatch
 ho_mode off; dispatch
 [ "$(n_started)" = "$base_n" ] && ! grep -q "half-open" "$D/out.log" && ok "half-open off: no log, no hold" || bad "half-open off: $(grep -E 'half-open' "$D/out.log")"
 ho_mode observe
+# Scope (2026-12-28 00:00Z, opencode's block ran out while Claude Max was usable, 30.12 reading: 0 "would hold" lines at 7 expiries): half-open holds only the
+# engine the dispatcher named for the runs (llm_engine). With Claude chosen, the expiry of opencode is not a half-open state of the runs.
+set_blocks; expired_lease opencode 120; dispatch
+{ ! grep -q "half-open" "$D/out.log"; } && ok "half-open scope: opencode ran out 2 min ago, Claude is usable and chosen: no half-open line" || bad "scope claude chosen: $(grep -E 'LLM|half-open' "$D/out.log")"
+# Known limit: with the dispatcher at "default" (no engine named, e.g. only Claude blocked and opencode just reopened) half-open is not evaluated and the agent
+# chain decides at run time; the engine function of plan R (routing-council/05) is where a reopened engine in the chain is covered.
+ho_mode observe
 
 # "Everything except X" (the review of the plan asked for it by name): X is the only usable engine
 for x in claude claude-api agy opencode-free; do
