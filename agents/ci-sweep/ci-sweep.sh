@@ -180,6 +180,13 @@ repo_regex() {
 # cancel_ok_regex REPO: the checks of the repository that may end as `cancelled` (ci-cancel-ok--<owner>--<repo>.txt, the same file as ci-failures.sh / empty_fix_rerun)
 cancel_ok_regex() { repo_regex ci-cancel-ok "$1"; }
 
+# draft_unlisted_failures REPO CHECKS_JSON: the failed checks that are not on the draft-gate list of the repository, comma separated (all of them without a list)
+draft_unlisted_failures() {
+  local rx
+  rx="$(repo_regex ci-draft-gates "$1")"; [ -n "$rx" ] || rx='^$.^'
+  jq -r --arg rx "$rx" '[.check_runs[] | select(.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled", "action_required")) | (.name // "") | select(test($rx) | not)] | unique | join(", ")' <<<"$2" 2>/dev/null
+}
+
 # draft_only_gates REPO CHECKS_JSON: succeeds when something failed and EVERY failed check is a draft gate of the repository (ci-draft-gates--<owner>--<repo>.txt:
 # checks that fail closed on a draft pull request by design, mm#10133). Without the file nothing is a draft gate, so a draft keeps its fix run.
 draft_only_gates() {
@@ -595,6 +602,11 @@ sweep_repo() {
     # a draft", mm#10133, 2026-12-28 22:00: the fix run found nothing to fix and asked a person) waits for the end of the draft; a real failure on a draft still gets its run
     if [ "$(jq -r '.draft // false' <<<"$pr")" = true ] && draft_only_gates "$repo" "$checks"; then
       log "$repo#$n: draft pull request, the red CI of ${sha:0:7} is the draft gates only: no fix run until it is ready for review"; continue
+    fi
+    # A draft that still gets a fix run: name the failed checks that are not on the draft-gate list, so a new gate of the repository shows up in the log (mm#10225, 2026-12-30:
+    # three gates were missing from the list and the run ended "all failed checks are draft-only gates"). The check runs carry no text that tells a gate apart (annotations: "exit code 1").
+    if [ "$(jq -r '.draft // false' <<<"$pr")" = true ]; then
+      log "$repo#$n: WARN draft pull request gets a fix run, failed checks outside the draft-gate list: $(draft_unlisted_failures "$repo" "$checks")"
     fi
     followup=0
     if [ -n "$red_all" ] && rerun_followup "$comments" "$sha" "$red_all"; then followup=1; red="$red_all"; fi

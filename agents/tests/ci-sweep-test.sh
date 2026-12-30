@@ -95,7 +95,7 @@ out="$(CI_CONFIG_DIR="$dgcfg" DRY_RUN=true sweep_repo R 2>&1)"
 { ! grep -q "would start" <<<"$out" && grep -q "draft gates only" <<<"$out"; } && ok "sweep_repo: a draft whose failed checks are all draft gates gets no fix run" || bad "draft gates: $out"
 DG_CHECKS='{"check_runs":[{"name":"CI / Backend","status":"completed","conclusion":"failure","completed_at":"2026-12-19T00:37:38Z"},{"name":"test-suite unit-core","status":"completed","conclusion":"failure","completed_at":"2026-12-19T00:37:40Z"}]}'
 out="$(CI_CONFIG_DIR="$dgcfg" DRY_RUN=true sweep_repo R 2>&1)"
-grep -q "would start" <<<"$out" && ok "sweep_repo: a real failure on a draft keeps the fix run" || bad "draft real failure: $out"
+grep -q "would start" <<<"$out" && grep -q "WARN draft pull request gets a fix run, failed checks outside the draft-gate list: test-suite unit-core" <<<"$out" && ok "sweep_repo: a real failure on a draft keeps the fix run and the log names the unlisted check" || bad "draft real failure: $out"
 DG_CHECKS='{"check_runs":[{"name":"CI / Backend","status":"completed","conclusion":"failure","completed_at":"2026-12-19T00:37:38Z"}]}'
 out="$(CI_CONFIG_DIR="$(mktemp -d)" DRY_RUN=true sweep_repo R 2>&1)"
 grep -q "would start" <<<"$out" && ok "sweep_repo: a repository without a draft-gates list keeps the fix run on drafts" || bad "draft no list: $out"
