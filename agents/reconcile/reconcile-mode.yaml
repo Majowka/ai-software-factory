@@ -16,5 +16,7 @@ data:
   sync: enforce
   wake: enforce
   review: enforce
+  # a run whose pod can never be scheduled because the node of its volume is gone (agents/reconcile/stranded.sh); observe notes the volume node as a run annotation only
+  stranded: enforce
   # early end of a Claude Max / OpenCode Go block by the provider's own reading (agents/reconcile/llm-unblock.sh); observe logs only
   claude_unblock: enforce

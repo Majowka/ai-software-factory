@@ -696,6 +696,8 @@ source "$RDIR/input.sh"
 source "$RDIR/commands.sh"
 # resume_tick: auto-resume after a transient failure (moved here from the dispatch container)
 source "$RDIR/resume.sh"
+# stranded_tick: a run whose volume node is gone (its pod can never be scheduled) is created again and the old one cancelled
+source "$RDIR/stranded.sh"
 # conflict_handle: conflicts of the factory's pull requests with their base (from mirror_tick)
 source "$RDIR/conflict.sh"
 # sync_tick: the project board "Fabryka" (switch sync)
@@ -777,7 +779,7 @@ while :; do
   # The `@ai go` commands that waited for a run of their task (commands.sh): after the outcomes are in the Leases
   go_tick
   # Only after a complete tick: the closed tasks are known (fail-closed, as the dispatcher did)
-  [ "$rc" = 0 ] && resume_tick
+  [ "$rc" = 0 ] && { resume_tick; stranded_tick; }
   # The runs listed earlier do not include the ones go_tick / resume_tick just created: list again for the mirror (its idle
   # sweep needs a complete, current listing, RUNS_OK)
   # A failed listing leaves the earlier (complete) one in place
