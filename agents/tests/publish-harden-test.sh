@@ -55,7 +55,7 @@ ok "foreign remote and a HOME on the workspace are refused"
 # push / fetch and gh are bounded: a call that gets no answer ends, is repeated for git
 mkdir -p "$w/hbin" "$w/hang/repo" "$w/hang/out" "$w/hang/home"
 printf '#!/bin/bash\ncase " $* " in *" push "*) echo x >> "%s/pushes"; exec sleep 30 ;; esac\nexec %s "$@"\n' "$w" "$(command -v git)" > "$w/hbin/git"
-printf '#!/bin/bash\n[ "$1 $2" = "auth setup-git" ] && exit 0\nexec sleep 30\n' > "$w/hbin/gh"
+printf '#!/bin/bash\n[ "$1 $2" = "auth setup-git" ] && exit 0\necho x >> "%s/comments"\nexec sleep 30\n' "$w" > "$w/hbin/gh"
 chmod +x "$w/hbin/git" "$w/hbin/gh"
 (cd "$w/hang/repo" && git init -q -b main && git config user.email t@t && git config user.name t && echo a > f && git add -A && git commit -qm a \
  )
@@ -68,9 +68,15 @@ hang 'git push origin main' >/dev/null 2>&1 && fail "a push without an answer mu
 grep -q "^network: git push" "$w/hang/out/net-error" || fail "no network marker"
 ok "a hanging push ends after 3 bounded tries"
 start=$SECONDS
-hang 'gh pr comment 7 --body x' >/dev/null 2>&1 && fail "a gh call without an answer must fail"
+rc=0; hang 'gh pr comment 7 --body x' >/dev/null 2>&1 || rc=$?
+[ "$rc" = 124 ] || fail "a gh call without an answer must end as a time-out (124), got $rc"
+[ "$(wc -l < "$w/comments")" = 1 ] || fail "a timed-out write must not be repeated"
 [ $((SECONDS - start)) -lt 10 ] || fail "gh was not bounded"
-ok "a hanging gh call ends"
+ok "a hanging gh call ends once, as a time-out"
+printf '#!/bin/bash\ncase " $* " in *" push "*) echo x >> "%s/rejected"; echo " ! [rejected] HEAD -> fix-tls-timed-out (non-fast-forward)" >&2; exit 1 ;; esac\nexec %s "$@"\n' "$w" "$(command -v git)" > "$w/hbin/git"
+hang 'git push origin main' >/dev/null 2>&1 && fail "a rejected push must fail"
+[ "$(wc -l < "$w/rejected")" = 1 ] || fail "a rejected push was repeated"
+ok "a rejected push is not repeated, whatever the branch name"
 
 # the pipelines: HOME outside the workspace, hardening right after the token, hooks never run by commit
 python3 - "$repo_root" <<'PY' || fail "pipeline structure"

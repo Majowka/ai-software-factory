@@ -33,7 +33,9 @@ _publish_git_net() {
       git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@" 2> "$err" || rc=$?
     cat "$err" >&2
     [ "$rc" != 0 ] || break
-    [ "$rc" = 124 ] || [ "$rc" = 137 ] || grep -Eiq 'could not resolve host|failed to connect|connection (reset|refused|timed out)|operation too slow|timed out|early EOF|unexpected disconnect|hung up unexpectedly|RPC failed|TLS|returned error: 50[0234]' "$err" || break
+    # a rejected push is deterministic, whatever words its branch name holds
+    if grep -Eq '\[(remote )?rejected\]' "$err"; then break; fi
+    [ "$rc" = 124 ] || [ "$rc" = 137 ] || grep -Eiq 'could not resolve host|failed to connect|connection (reset|refused|timed out)|operation (too slow|timed out)|early EOF|unexpected disconnect|hung up unexpectedly|RPC failed|TLS (handshake|connection)|gnutls_handshake|SSL_ERROR|returned error: 50[0234]' "$err" || break
     n=$((n+1))
     if [ "$n" -ge 3 ]; then
       # class network (run-resume.sh): a run that pushed nothing is resumed
