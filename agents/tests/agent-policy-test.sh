@@ -47,6 +47,10 @@ case "$(parts REVIEW)" in nav) ;; *) fail "the self-review (not isolated) has LS
 for t in IMPLEMENT FIX CI_FIX; do policy_has "$t" tests || fail "$t misses the targeted-test rule"; done
 for t in PLAN REVIEW TRIAGE REQUIREMENTS; do ! policy_has "$t" tests || fail "$t has a test rule but runs no tests (documented exception list is out of date)"; done
 policy_has PLAN plan || fail "PLAN misses the plan-shape rule"
+policy_has PLAN workflow || fail "PLAN misses the workflow rule (the planner must not plan .github/workflows/ edits, mm#10151)"
+for t in IMPLEMENT FIX CI_FIX REVIEW TRIAGE REQUIREMENTS; do ! policy_has "$t" workflow || fail "$t has the planner's workflow rule"; done
+p_wf="$(agent_policy_prompt PLAN)"
+for want in "Needs a person" "_No code changes._" ".github/workflows/"; do grep -qF -- "$want" <<<"$p_wf" || fail "the PLAN workflow rule lacks: $want"; done
 for t in IMPLEMENT FIX CI_FIX; do policy_has "$t" deps || fail "$t misses the dependency rule (npm install and lock file updates must be allowed)"; done
 for t in PLAN REVIEW TRIAGE REQUIREMENTS; do ! policy_has "$t" deps || fail "$t has a dependency rule but installs nothing"; done
 grep -q "export npm_config_ignore_scripts=true" "$w/agent-run.sh" || fail "agent-run.sh does not export npm_config_ignore_scripts=true (install scripts must stay off)"

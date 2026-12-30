@@ -982,6 +982,16 @@ denied_edits() {
     echo "Claude Code was refused the edit of: $(paste -sd' ' /workspace/out/agent-denied)" | tee -a "$log"
   else rm -f /workspace/out/agent-denied.tmp; fi
 }
+# workflow_denied_collect: the .github/workflows/ edits that deny-workflow-edit.sh refused go (unique, one per line) to /workspace/out/workflow-denied,
+# so that publish tells the person why the change is missing (mm#10151: the plan named a workflow, the run ended with "the agent made no file changes").
+workflow_denied_collect() {
+  case "$task" in IMPLEMENT|FIX|CI_FIX) ;; *) return 0 ;; esac
+  local f="${FACTORY_LSP_GATE_DIR:-/tmp/factory-lsp-gate}/workflow-denied"
+  [ -s "$f" ] && [ -d /workspace/out ] || return 0
+  { cat /workspace/out/workflow-denied 2>/dev/null; grep -v '^$' "$f"; } | sort -u > /workspace/out/workflow-denied.tmp \
+    && mv /workspace/out/workflow-denied.tmp /workspace/out/workflow-denied || rm -f /workspace/out/workflow-denied.tmp
+  return 0
+}
 claude_api_ready() {
   [ -n "${ANTHROPIC_API_KEY:-}" ] && return 0
   [ -n "${ANTHROPIC_IDENTITY_TOKEN_FILE:-}" ] && [ -r "${ANTHROPIC_IDENTITY_TOKEN_FILE}" ] \
@@ -1101,6 +1111,7 @@ run_claude() { # $1: note for the header, $2: "api" for Anthropic API / WIF (cla
   [ "$api_mode" = api ] || claude_usage "$raw.usage"
   [ "$api_mode" = api ] || claude_usage_stream
   denied_edits "$raw"
+  workflow_denied_collect
   rm -f "$raw" "$err" "$raw.usage"
   tool_calls_claude "$cl_mark"; debug_save_claude "$cl_mark"; rm -f "$cl_mark"
   classify_failure "$out"

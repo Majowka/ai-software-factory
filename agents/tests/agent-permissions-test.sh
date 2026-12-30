@@ -523,6 +523,8 @@ for t, a in allow:
 # refused edits are not a protected file that stops the fix rounds (denied_edits leaves out refused-paths)
 paths = open(w + "/gate-wf/refused-paths").read().split()
 assert "/workspace/repo/.github/workflows/ci-backend.yml" in paths and ".github/workflows/new.yml" in paths, paths
+wd = open(w + "/gate-wf/workflow-denied").read().split()
+assert ".github/workflows/new.yml" in wd or "this command" in wd or any("ci-backend.yml" in x for x in wd), wd
 print("ok: workflow guard refuses edits of .github/workflows/ with the right fix, reads stay allowed")
 PY3
 # the fast path alone must not pass programs that run through awk pipes or options (review of asf#552); the old scan never judged these, so only the fast path is checked
