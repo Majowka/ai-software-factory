@@ -43,9 +43,10 @@ spec:
         fails on the base commit and passes with the change. off: no such check (pr-comment-agent, where HEAD is not the base).
     - name: self-review-rounds
       type: string
-      # 1: review, fix, build, and a last review that only reports. On mesh-manager (2026-11-25) every review asked for
-      # changes and one review + fix + build round took 25-40 minutes, so a second fix round rarely fits.
-      default: "1"
+      # 2: review, fix, build, review, fix, build, and a last review that only reports. With one round, 9 of 38 green
+      # mesh-manager verifications (29-30.12) were published with self-review remarks still open. No round starts after
+      # the budget of the step, so a slow run still ends after one.
+      default: "2"
       description: >-
         How many times a self-review may send the change back for a fix (each fix is followed by the build and another
         review). 0 disables the self-review.
@@ -224,7 +225,7 @@ spec:
           return 0
         }
         MAX_FIX_ATTEMPTS="${MAX_FIX_ATTEMPTS:-3}"
-        SELF_REVIEW_ROUNDS="${SELF_REVIEW_ROUNDS:-1}"
+        SELF_REVIEW_ROUNDS="${SELF_REVIEW_ROUNDS:-2}"
         # No new phase (fix attempt, review round) starts after BUDGET_MINUTES; every agent call stops at AGENT_DEADLINE,
         # 15 minutes before the 1h20m timeout of the verify task in the pipelines, so a fix cut short is still verified
         BUDGET_MINUTES="${VERIFY_BUDGET_MINUTES:-50}"

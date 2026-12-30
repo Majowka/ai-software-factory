@@ -564,7 +564,7 @@ pipeline are shared `Task` resources (`tekton/task-*.yaml`), referenced with `ta
 The pipelines keep only what differs: the event parameters and the `prepare`, `plan`, `agent` and
 `publish` logic. Two optional parameters control `verify`: `verify-command` (default:
 `mvn -B -ntp verify` when there is a `pom.xml`, `skip` disables it) and `max-fix-attempts`
-(default `3`); the task's `self-review-rounds` (default `1`, `0` disables it) caps the self-review fixes. Two workspaces are volumes that every `PipelineRun` creates for itself: `skills`
+(default `3`); the task's `self-review-rounds` (default `2`, `0` disables it) caps the self-review fixes. Two workspaces are volumes that every `PipelineRun` creates for itself: `skills`
 (the unpacked skills) and `work` (the clone, the plan, the labels and the summary, shared by all tasks
 after `load-factory-config`). Every `PipelineRun` runs under the `pipeline` service account.
 
@@ -727,7 +727,7 @@ With hosted models this also caps how much of your subscription limits parallel 
    `max-fix-attempts` times. A green build then gets a **self-review** (task `REVIEW`, at most 6 minutes and 15 tool calls, no test runs): the agent reads
    its own diff against the task, looking for a symptom fixed instead of the root cause, broken error or
    rollback paths and tests that would pass with the bug. Only numbered remarks marked `[blocker]` or `[major]`, each tied to a concrete failing case, count; style and other minor points go under `Notes:` and do not trigger a fix. Remarks that need a change go back to the agent
-   (task `FIX`) and the build and review run again, up to `self-review-rounds` (1) fix rounds, then a last review that only reports; all of it
+   (task `FIX`) and the build and review run again, up to `self-review-rounds` (2) fix rounds, then a last review that only reports; all of it
    within 50 minutes (no new phase starts later; every agent call stops 65 minutes after the start of verify, 15 minutes
    before the 1h20m timeout of the task). The step never fails: it leaves a note with the result, and a blocker the last
    review still reports keeps the pull request a draft. A self-review cut off without a verdict turns auto-merge off.
