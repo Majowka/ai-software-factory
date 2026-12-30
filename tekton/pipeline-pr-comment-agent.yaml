@@ -1151,6 +1151,7 @@ spec:
               source /config/agent-commits.sh && agent_commits_unwind "$START_SHA"
               if [ -n "$(git status --porcelain -uall -- . ':(exclude)**/target/**')" ] || [ -f "$(git rev-parse --git-dir)/MERGE_HEAD" ]; then
                 git add -A -- . ':(exclude)**/target/**'
+                publish_core_dump_gate || exit 1
                 # Diff gate, observe only (D1): what the staged change would hold for a person; logs and writes out/diff-gate.json, never stops the publish.
                 # Measured from the head of the PR before the run (delta), so a fix does not count what the PR already touched.
                 ( source /config/factory-protected.sh && factory_diff_gate "$REPO_FULL_NAME" "$(cat /workspace/base-branch 2>/dev/null)" "$START_SHA" ) || true
