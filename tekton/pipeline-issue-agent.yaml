@@ -794,6 +794,16 @@ spec:
                 fi
                 exit 0
               fi
+              # Rival pull request of the same issue opened while this run worked (`@ai go` run side by side): nothing is pushed
+              source /config/issue-branch.sh
+              RIVAL="$(issue_rival_pr "$REPO_FULL_NAME" "$ISSUE_NUMBER" "$BRANCH")"
+              if [ -n "$RIVAL" ]; then
+                echo "Open pull request $RIVAL of this issue appeared meanwhile; not pushing $BRANCH"
+                ( source /config/run-note.sh && run_note activity "skipped publish: open pull request $RIVAL" ) || true
+                gh issue comment "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --body "No second pull request: $RIVAL already comes from this issue. Continue there with \`@ai fix\`." || true
+                touch /workspace/skip
+                exit 0
+              fi
               git commit --no-verify -m "$PR_TITLE" -m "Refs #${ISSUE_NUMBER}"
               git push origin "$BRANCH"
 

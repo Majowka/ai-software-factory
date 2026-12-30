@@ -307,14 +307,17 @@ spec:
               cd /workspace/repo
               git remote set-head origin "$BASE_BRANCH"
 
-              # `@ai implement` while a pull request of this issue is open would make a rival one: skip (that work goes on with `@ai fix`)
-              if [ -z "$APPROVED_PLAN" ] && printf '%s\n' "$COMMENT_BODY" | tr -d '\r' | grep -qiE '^[[:space:]]*@ai[[:space:]]+implement([[:space:]]|$)'; then
-                source /config/issue-branch.sh
+              # `@ai implement` or an approved-plan `@ai go` while a pull request of this issue is open would make a rival one: skip with a short
+              # comment linking it (that work goes on with `@ai fix`). Marker for publish, which checks again right before pushing
+              source /config/issue-branch.sh
+              if rival_gate_applies "$APPROVED_PLAN" "$COMMENT_BODY"; then
+                touch /workspace/rival-gate
                 PICK="$(issue_branch_pick "$REPO_FULL_NAME" "$ISSUE_NUMBER" "issue-${ISSUE_NUMBER}")"
                 case "$PICK" in
                   SKIP*)
                     echo "Open pull request ${PICK#SKIP } already comes from this issue; nothing to do in this run (use '@ai fix' on it)"
                     ( source /config/run-note.sh && run_note activity "skipped: open pull request ${PICK#SKIP } (use '@ai fix' on it)" ) || true
+                    gh issue comment "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --body "No new pull request: ${PICK#SKIP } already comes from this issue. Continue there with \`@ai fix\`." || true
                     touch /workspace/skip
                     exit 0 ;;
                 esac
@@ -849,6 +852,19 @@ spec:
                 bash /config/scrub-markers.sh /workspace/out/verify-note.md || true   # holds the agent-written regression command
                 { cat /workspace/out/verify-note.md; echo; cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.full.md
                 mv /workspace/out/summary.full.md /workspace/out/summary.md
+              fi
+
+              # Rival pull request of the same issue opened while this run worked (label run and `@ai go` side by side): nothing is pushed
+              if [ -f /workspace/rival-gate ] && [ -n "$(git status --porcelain -uall -- . ':(exclude)**/target/**')" ]; then
+                source /config/issue-branch.sh
+                RIVAL="$(issue_rival_pr "$REPO_FULL_NAME" "$ISSUE_NUMBER" "$BRANCH")"
+                if [ -n "$RIVAL" ]; then
+                  echo "Open pull request $RIVAL of this issue appeared meanwhile; not pushing $BRANCH"
+                  ( source /config/run-note.sh && run_note activity "skipped publish: open pull request $RIVAL" ) || true
+                  gh issue comment "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --body "No second pull request: $RIVAL already comes from this issue. Continue there with \`@ai fix\`." || true
+                  touch /workspace/skip
+                  exit 0
+                fi
               fi
 
               if [ -n "$(git status --porcelain -uall -- . ':(exclude)**/target/**')" ]; then
