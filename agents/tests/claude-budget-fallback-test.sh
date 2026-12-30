@@ -49,12 +49,14 @@ check "agent-run: engine=claude-api by ROUTER_CLAUDE_ENGINE needs claude_api_ope
 awk '/^review_engine_route\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/review-gate.sh" > "$w/rev.sh"
 printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_ENGINE=claude-api\n' > "$w/cfg/routing.env"
 printf 'llm_block_until() { case "$1" in opencode|agy) echo 9999999999 ;; *) echo 0 ;; esac; }\nllm_spend_pct() { echo 0; }\nclaude_api_budget_spent() { [ "${SPENT:-}" = 1 ]; }\n' > "$w/cfg/llm-slot.sh"
+awk '/^llm_engine_score\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh" >> "$w/cfg/llm-slot.sh"; printf 'llm_pace_score() { echo 1; return 1; }\n' >> "$w/cfg/llm-slot.sh"
 rv() { ( source "$w/rev.sh"; review_engine_route "$1" "$2" ); }
 check "review: below the budget claude-api reviews" '[ "$(SPENT=0 rv opencode claude-api)" = claude-api ]'
 check "review: used up: the subscription reviews" '[ "$(SPENT=1 rv opencode claude-api)" = claude ]'
 # claude-api as the RESERVE (ROUTER_CLAUDE_ENGINE=claude): with OpenCode, Max and agy used up the review goes to claude-api at once (not a start of the fixed Claude that ends rc75)
 printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_ENGINE=claude\nCLAUDE_API_FALLBACK=on\n' > "$w/cfg/routing.env"
 printf 'llm_block_until() { case "$1" in opencode|agy|claude) echo 9999999999 ;; claude-api) echo "${CAB:-0}" ;; *) echo 0 ;; esac; }\nllm_spend_pct() { echo 0; }\nclaude_api_budget_spent() { [ "${SPENT:-}" = 1 ]; }\n' > "$w/cfg/llm-slot.sh"
+awk '/^llm_engine_score\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh" >> "$w/cfg/llm-slot.sh"; printf 'llm_pace_score() { echo 1; return 1; }\n' >> "$w/cfg/llm-slot.sh"
 check "review reserve: OpenCode, Max, agy blocked: claude-api reviews" '[ "$(rv opencode claude)" = claude-api ]'
 check "review reserve: claude-api blocked too: the default reviewer stays (waits)" '[ "$(CAB=9999999999 rv opencode claude)" = claude ]'
 check "review reserve: the budget used up (subscription stands in): no claude-api" '[ "$(SPENT=1 rv opencode claude)" = claude ]'
@@ -63,5 +65,6 @@ check "review reserve: CLAUDE_API_FALLBACK=off: no claude-api" '[ "$(rv opencode
 # agy before claude-api (CLAUDE_API_TASKS reserve): with OpenCode and Max used up but agy usable the review goes to agy, claude-api keeps its credit
 printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_ENGINE=claude\nCLAUDE_API_FALLBACK=on\nROUTER_REVIEW_SPEED_AGY=0.8\n' > "$w/cfg/routing.env"
 printf 'llm_block_until() { case "$1" in opencode|claude) echo 9999999999 ;; *) echo 0 ;; esac; }\nllm_spend_pct() { echo 0; }\nclaude_api_budget_spent() { return 1; }\n' > "$w/cfg/llm-slot.sh"
+awk '/^llm_engine_score\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh" >> "$w/cfg/llm-slot.sh"; printf 'llm_pace_score() { echo 1; return 1; }\n' >> "$w/cfg/llm-slot.sh"
 check "review reserve: OpenCode and Max used up, agy usable: agy reviews, not claude-api" '[ "$(rv opencode claude)" = agy ]'
 [ "$failed" = 0 ] || { echo "$failed failed"; exit 1; }
