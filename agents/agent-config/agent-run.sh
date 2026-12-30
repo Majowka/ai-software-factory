@@ -1397,7 +1397,7 @@ run_agy() { # $1: note for the header
 # Router (Kamil 2026-12-07: mix the engines' limits by what is left). For a task without a label, a fixed engine or a factory.yaml engine, every engine
 # with credentials gets a score and the best one runs the task (the fallbacks below stay): llm_engine_score (llm-slot.sh, the same one the review router
 # reads: a block = 0, Go and claude-api by the pace of engine_pace.py, Max 0.4 under the soft block) and, for agy, its own `/usage` reading
-# (agy_remaining). Ties go to the first of opencode, claude-api, claude, agy: Max keeps its room. claude-api is a candidate only for the tasks of
+# (agy_remaining). Ties go to the first of opencode, claude-api, claude, agy (the old home bonus of the engine in routing.env is gone: Max kept its ties against agy by it). claude-api is a candidate only for the tasks of
 # CLAUDE_API_TASKS. agy counts 0.6 on the critical path (plan, implement, fix, ci-fix: it is slower there). Decision and reason go to the log and
 # the run log (route).
 route_reason=""

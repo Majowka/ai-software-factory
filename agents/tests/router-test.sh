@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Router of agent-run.sh (router_remaining / router_pick): the score of an engine is remaining x speed x home bonus; the speed
-# counts only for the critical-path tasks. The functions are cut out of the ConfigMap and run with stubs for pick,
-# llm_block_until, curl and agy. Needs bash, jq, awk.
+# Router of agent-run.sh (router_pick / agy_remaining): the score of an engine is llm_engine_score (llm-slot.sh: blocks and pace), agy by its
+# /usage reading x 0.6 on the critical path. The functions are cut out of the ConfigMap and run with stubs for pick, llm_block_until,
+# llm_pace_score and agy. Needs bash, jq, awk.
 set -uo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
@@ -57,26 +57,32 @@ H
 run() { # <task> <engine> <claude block: none|soft|hard> <oc block 0/1> -> route_reason
   ( source "$w/h.sh"; source "$w/router.sh"
     llm_block_until() { case "$1:$CB:$OB" in claude:hard:*) echo 9999999999 ;; claude-soft:soft:*|claude-soft:hard:*) echo 9999999999 ;; opencode:*:1) echo 9999999999 ;; *) echo 0 ;; esac; }
+    eval "$(awk '/^llm_engine_score\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh")"
+    llm_pace_score() { case "$1" in opencode) echo "${GO_PACE:-1}" ;; claude-api) echo "${CA_PACE:-1}" ;; esac; }
+    claude_api_budget_spent() { return 1; }
+    claude_api_open() { return 1; }
     grep() { if [ "$1" = -qw ]; then return 0; fi; command grep "$@"; }
     task="$1"; engine="$2"; CB="$3"; OB="$4"; router_pick && echo "$engine_routed|$route_reason" )
 }
 sed -i 's/^pick()/pick()/' "$w/h.sh"
-export ROUTER_SPEED_OPENCODE=1 ROUTER_SPEED_CLAUDE=1 ROUTER_SPEED_AGY=0.6 ROUTER_CLAUDE_SOFT=0.4 ROUTER_HOME_BONUS=1.1
-r="$(run IMPLEMENT opencode none 0)"; check "implement, OpenCode 20% used (80% left counts as full): OpenCode (home engine)" '[[ "$r" == opencode\|* ]]'
-r="$(OC_PCT=70 run IMPLEMENT opencode none 0)"; check "implement, OpenCode 70% used: Claude takes over" '[[ "$r" == claude\|* ]]'
+r="$(run IMPLEMENT opencode none 0)"; check "implement, Go with room (pace 1): OpenCode (a tie goes to the first)" '[[ "$r" == opencode\|* ]]'
+r="$(GO_PACE=0 run IMPLEMENT opencode none 0)"; check "implement, Go over its pace (0): Claude takes over" '[[ "$r" == claude\|* ]]'
 r="$(run TRIAGE claude soft 0)"; check "triage, Claude above the mix threshold, OpenCode free: OpenCode (no Claude load)" '[[ "$r" == opencode\|* ]]'
 r="$(run PLAN claude none 1)"; check "plan, OpenCode out, Claude fresh: Claude" '[[ "$r" == claude\|* ]]'
-r="$(run PLAN claude soft 1)"; check "plan, OpenCode out, Claude above the mix threshold: agy (0.6 > 0.44)" '[[ "$r" == agy\|* ]]'
-r="$(run TRIAGE opencode none 1)"; check "triage, OpenCode out: agy (no speed penalty, ties spare Claude), reason is logged" '[[ "$r" == agy\|*"(not-critical;"* ]]'
+r="$(run PLAN claude soft 1)"; check "plan, OpenCode out, Claude above the mix threshold: agy (0.6 > 0.4)" '[[ "$r" == agy\|* ]]'
+r="$(run TRIAGE opencode none 1)"; check "triage, OpenCode out: Claude (a tie goes to Max before agy), reason is logged" '[[ "$r" == claude\|*"(not-critical;"* ]]'
 r="$(run PLAN claude hard 1)"; check "plan, Claude and OpenCode blocked: agy" '[[ "$r" == agy\|* ]]'
-r="$(run IMPLEMENT opencode none 0)"; check "agy is not read when it cannot beat OpenCode (critical, 0.6 < 1.1)" '[[ "$r" == opencode\|* && "$r" != *agy=* ]]'
+r="$(run IMPLEMENT opencode none 0)"; check "agy is not read when it cannot beat OpenCode (critical, 0.6 < 1)" '[[ "$r" == opencode\|* && "$r" != *agy=* ]]'
 r="$(AGY_5H=0.05 run PLAN claude hard 1 || echo none)"; check "everything blocked or under the reserve: no pick" '[ "$r" = none ]'
 r="$(
   ( source "$w/h.sh"
     claude_api_ready() { [ -n "${ANTHROPIC_API_KEY:-}" ]; }
     claude_api_task_ok() { return 0; }
+    claude_api_open() { claude_api_ready && claude_api_task_ok; }
     source "$w/router.sh"
-    llm_block_until() { echo 0; }
+    llm_block_until() { [ "$1" = opencode ] && echo 9999999999 || echo 0; }
+    eval "$(awk '/^llm_engine_score\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh")"
+    llm_pace_score() { echo 1; }; claude_api_budget_spent() { return 1; }
     grep() { if [ "$1" = -qw ]; then return 0; fi; command grep "$@"; }
     ROUTER_CLAUDE_ENGINE=claude-api ANTHROPIC_API_KEY=k task=PLAN engine=claude-api
     router_pick && echo "$engine_routed|$route_reason" )
@@ -90,6 +96,8 @@ ca() { # <task> <claude block: none|hard> -> routed engine | claude_api_open rc
     source "$w/router.sh"
     eval "$(awk '/^claude_api_task_ok\(\) \{/ { print } /^claude_api_open\(\) \{/ { print }' "$cm_agent_run")"
     llm_block_until() { case "$1:$CB" in claude:hard|claude-soft:hard) echo 9999999999 ;; opencode:*) echo 9999999999 ;; *) echo 0 ;; esac; }
+    eval "$(awk '/^llm_engine_score\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh")"
+    llm_pace_score() { echo "${CA_PACE:-1}"; }; claude_api_budget_spent() { return 1; }
     grep() { if [ "$1" = -qw ]; then return 0; fi; command grep "$@"; }
     pick() { local v="$1"; shift; printf '%s' "${!v:-${1:-}}"; }
     CB="$2"; task="$1"; engine=claude; ROUTER_CLAUDE_ENGINE=claude CLAUDE_API_TASKS="REVIEW CI_FIX FIX" ANTHROPIC_API_KEY=k CLAUDE_CODE_OAUTH_TOKEN=t
@@ -98,54 +106,58 @@ ca() { # <task> <claude block: none|hard> -> routed engine | claude_api_open rc
 }
 cm_agent_run="$repo_root/agents/agent-config/agent-run.sh"
 r="$(ca PLAN none)"; check "reserve: Max open, plan: Claude Max, never claude-api" '[[ "$r" == "claude "* ]]'
-r="$(ca REVIEW none)"; check "reserve: Max open, review: Claude Max (claude-api is not the first choice, 0 steps on it)" '[[ "$r" == "claude "* ]]'
+r="$(ca REVIEW none)"; check "pace: Max open, review, claude-api under its daily pace (score 1): claude-api first (a tie goes before Max)" '[[ "$r" == "claude-api "* ]]'
+r="$(CA_PACE=0 ca REVIEW none)"; check "pace: Max open, review, claude-api over its daily pace (0): Claude Max" '[[ "$r" == "claude "* ]]'
+r="$(ca CI_FIX none)"; check "pace: ci-fix may run on claude-api (CLAUDE_API_TASKS) while under the pace" '[[ "$r" == "claude-api "* ]]'
 r="$(ca REVIEW hard)"; check "reserve: Max blocked, OpenCode blocked: the review may fall back to claude-api (open)" '[[ "$r" == *" open" ]]'
 r="$(ca CI_FIX hard)"; check "reserve: Max blocked: the ci-fix may fall back to claude-api (open)" '[[ "$r" == *" open" ]]'
 r="$(ca IMPLEMENT hard)"; check "reserve: Max blocked: the implementation never falls back to claude-api (closed)" '[[ "$r" == *" closed" ]]'
 r="$(ca PLAN hard)"; check "reserve: Max blocked: the plan never falls back to claude-api (closed)" '[[ "$r" == *" closed" ]]'
 r="$(ca FIX hard)"; check "reserve: Max blocked: a fix round of verify-build may fall back to claude-api (open; the dispatcher starts no person's fix on it)" '[[ "$r" == *" open" ]]'
 r="$(ca TRIAGE hard)"; check "reserve: Max blocked: triage never falls back to claude-api (closed)" '[[ "$r" == *" closed" ]]'
-r="$(ca CI_FIX hard)"; check "reserve: ci-fix, Max and OpenCode blocked, agy usable: the router picks agy before the claude-api reserve" '[[ "$r" == "agy "* ]]'
-r="$(ca REVIEW none)"; check "reserve: Max back (not blocked): new steps go to Max" '[[ "$r" == "claude "* ]]'
+r="$(ca CI_FIX hard)"; check "pace: ci-fix, Max and OpenCode blocked, claude-api under its pace: claude-api (a tie goes before agy)" '[[ "$r" == "claude-api "* ]]'
+r="$(CA_PACE=0 ca CI_FIX hard)"; check "pace: ci-fix, Max and OpenCode blocked, claude-api over its pace: agy" '[[ "$r" == "agy "* ]]'
 check "router_pick never unpacks AGY_AUTH into shared HOME" '[ ! -e "$w/home/auth" ]'
 rem_agy() {
   ( source "$w/h.sh"; source "$w/router.sh"
     llm_block_until() { echo 0; }
     grep() { if [ "$1" = -qw ]; then return 0; fi; command grep "$@"; }
-    router_remaining agy )
+    agy_remaining )
 }
 rm -f "$w/agy-home.log"
 r="$(AGY_HOME_LOG="$w/agy-home.log" rem_agy)"
 IFS='|' read -r agy_h agy_mode agy_has_auth < "$w/agy-home.log"
-check "router_remaining agy runs agy in a private (0700) temp HOME with unpacked auth, not shared HOME" \
+check "agy_remaining runs agy in a private (0700) temp HOME with unpacked auth, not shared HOME" \
   '[ -n "$agy_h" ] && [ "$agy_h" != "$w/home" ] && [ "$agy_mode" = 700 ] && [ "$agy_has_auth" = yes ] && [ ! -e "$w/home/auth" ]'
-check "router_remaining agy removes the private temp HOME after success" '[ ! -e "$agy_h" ]'
+check "agy_remaining removes the private temp HOME after success" '[ ! -e "$agy_h" ]'
 rm -f "$w/agy-home.log"
 r="$(AGY_FAIL=1 AGY_HOME_LOG="$w/agy-home.log" rem_agy)"
 IFS='|' read -r agy_h_fail _ _ < "$w/agy-home.log"
-check "router_remaining agy removes the private temp HOME when agy fails" \
+check "agy_remaining removes the private temp HOME when agy fails" \
   '[ "$r" = 1 ] && [ -n "$agy_h_fail" ] && [ "$agy_h_fail" != "$w/home" ] && [ ! -e "$agy_h_fail" ]'
 mkdir -p "$w/agy-tmp"
 r="$(TMPDIR="$w/agy-tmp" AGY_AUTH=not-valid-base64 rem_agy)"
-check "router_remaining agy removes the private temp HOME when AGY_AUTH fails to unpack" \
+check "agy_remaining removes the private temp HOME when AGY_AUTH fails to unpack" \
   '[ "$r" = 0 ] && [ -z "$(ls -A "$w/agy-tmp")" ]'
 
 # --- review_engine_route (review-gate.sh): the reviewer is the best engine other than the implementing one -------------------------
 awk '/^review_engine_route\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/review-gate.sh" > "$w/rev.sh"
 check "review_engine_route found" '[ -s "$w/rev.sh" ] && grep -q "^review_engine_route()" "$w/rev.sh"'
 mkdir -p "$w/cfg"
-printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_SOFT=0.4\nROUTER_REVIEW_SPEED_AGY=1.2\n' > "$w/cfg/routing.env"
+printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_REVIEW_SPEED_AGY=1.2\n' > "$w/cfg/routing.env"
 cat > "$w/cfg/llm-slot.sh" <<'LS'
 llm_block_until() { case "$1" in opencode) [ "${B_OC:-0}" = 1 ] && echo 9999999999 || echo 0 ;; agy) [ "${B_AGY:-0}" = 1 ] && echo 9999999999 || echo 0 ;; claude) [ "${B_CL:-0}" = 1 ] && echo 9999999999 || echo 0 ;; claude-soft) [ "${B_CLS:-0}" = 1 ] && echo 9999999999 || echo 0 ;; esac; }
 llm_spend_pct() { echo "${SPEND:-0}"; }
 llm_pace_score() { echo "${GO_PACE:-1}"; }
+claude_api_budget_spent() { return 1; }
 LS
+awk '/^llm_engine_score\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh" >> "$w/cfg/llm-slot.sh"
 rv() { ( AGENT_CONFIG_DIR="$w/cfg"; source "$w/rev.sh"; review_engine_route "$1" "$2" ); }
 check "review: implemented by Claude, OpenCode blocked: agy reviews" '[ "$(B_OC=1 rv claude opencode)" = agy ]'
 check "review: implemented by OpenCode, Claude fresh: agy (1.2 > 1, spares Claude)" '[ "$(rv opencode claude)" = agy ]'
 check "review: implemented by OpenCode, Claude above the mix threshold (0.4): agy (0.8 > 0.4)" '[ "$(B_CLS=1 rv opencode claude)" = agy ]'
 check "review: implemented by Claude, OpenCode and agy both free: agy" '[ "$(rv claude opencode)" = agy ]'
-printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_SOFT=0.4\nROUTER_REVIEW_SPEED_AGY=0.8\n' > "$w/cfg/routing.env"
+printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_REVIEW_SPEED_AGY=0.8\n' > "$w/cfg/routing.env"
 check "review: ROUTER_REVIEW_SPEED_AGY=0.8 (the switch back): Claude fresh wins over agy" '[ "$(rv opencode claude)" = claude ]'
 check "review: ROUTER_REVIEW_SPEED_AGY=0.8, Claude above the mix threshold: agy" '[ "$(B_CLS=1 rv opencode claude)" = agy ]'
 check "review: implemented by agy, OpenCode blocked: Claude" '[ "$(B_OC=1 rv agy claude)" = claude ]'
@@ -154,11 +166,11 @@ check "review: implemented by Claude, OpenCode and agy blocked: the Claude famil
 check "review: implemented by opencode-free, agy blocked: Claude (never opencode)" '[ "$(B_AGY=1 rv opencode-free claude)" = claude ]'
 check "review: implemented by opencode-free (default opencode), agy blocked: Claude (never opencode)" '[ "$(B_AGY=1 rv opencode-free opencode)" = claude ]'
 check "review: implemented by opencode-free, Claude soft-blocked: agy (never opencode)" '[ "$(B_CLS=1 rv opencode-free claude)" = agy ]'
-printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_SOFT=0.4\nROUTER_REVIEW_SPEED_AGY=0.8\nROUTER_CLAUDE_ENGINE=claude-api\n' > "$w/cfg/routing.env"
+printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_REVIEW_SPEED_AGY=0.8\nROUTER_CLAUDE_ENGINE=claude-api\n' > "$w/cfg/routing.env"
 check "review: ROUTER_CLAUDE_ENGINE=claude-api reviews opencode via claude-api" '[ "$(rv opencode claude-api)" = claude-api ]'
 check "review: ROUTER_CLAUDE_ENGINE=claude-api never reviews claude via claude-api" '[ "$(B_OC=1 rv claude opencode)" = agy ]'
 check "review: claude-api at 49% of the monthly budget: still claude-api" '[ "$(SPEND=49 rv opencode claude-api)" = claude-api ]'
-printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_CLAUDE_SOFT=0.4\nROUTER_REVIEW_SPEED_AGY=0.8\nROUTER_CLAUDE_ENGINE=claude-api\n' > "$w/cfg/routing.env"
+printf 'ROUTER=on\nROUTER_REVIEW=on\nROUTER_REVIEW_SPEED_AGY=0.8\nROUTER_CLAUDE_ENGINE=claude-api\n' > "$w/cfg/routing.env"
 check "review: ROUTER_CLAUDE_ENGINE=claude-api never reviews claude-api via claude-api" '[ "$(B_OC=1 rv claude-api opencode)" = agy ]'
 printf 'ROUTER=on\nROUTER_REVIEW=off\n' > "$w/cfg/routing.env"
 check "review: ROUTER_REVIEW off: the default reviewer" '[ "$(B_OC=1 rv claude opencode)" = opencode ]'
@@ -214,7 +226,7 @@ check "usage read once" '(
   [ "$rc" -eq 0 ] && [ "$(cat "$AGY_USAGE_COUNT" 2>/dev/null)" = 1 ] || exit 1
   # below reserve in router_remaining blocks agy directly with reset time
   rm -f "$BLOCK_LOG"
-  rem="$(AGY_5H=0.05 AGY_5H_RESET=2099-12-08T00:00:00Z router_remaining agy)"
+  rem="$(AGY_5H=0.05 AGY_5H_RESET=2099-12-08T00:00:00Z agy_remaining)"
   want_ts="$(date -d "2099-12-08T00:00:00Z" +%s)"
   [ "$rem" = 0 ] && grep -q "^agy-gemini ${want_ts} " "$BLOCK_LOG"
 )'

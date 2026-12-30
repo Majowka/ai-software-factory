@@ -63,6 +63,7 @@ claude_api_budget_spent() { [ "${SPENT:-}" = 1 ]; }
 llm_pace_score() { local v; case "$1" in claude-api) v="${APACE:-1}" ;; opencode) v="${GPACE:-1}" ;; esac; [ "$v" = unknown ] && { echo 1; return 1; }; echo "$v"; }
 llm_pace_zero() { local v; v="$(llm_pace_score "$1")" || return 1; awk -v v="$v" 'BEGIN{exit !(v + 0 == 0)}'; }
 S
+  awk '/^llm_engine_score\(\) \{/ { on = 1 } on { print } on && /^}$/ { exit }' "$cm/llm-slot.sh" >> "$w/cfg/llm-slot.sh"
 }
 stub
 rv() { ( source "$w/rev.sh"; review_engine_route "$1" "$2" ); }
