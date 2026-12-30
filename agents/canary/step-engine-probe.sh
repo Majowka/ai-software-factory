@@ -65,7 +65,7 @@ if [ "$engine" = opencode-free ]; then
   # No other engine's credentials: a failed free attempt must not end green on a fallback (agent-run.sh, case opencode-free: OpenCode Go, then Claude
   # Haiku, then claude-api). A probe checks ONE engine and never calls another, paid one (2026-12-30: pg-live-opencode-free-* fell back to OpenCode Go
   # every ~2 h while Go was used up).
-  unset CLAUDE_CODE_OAUTH_TOKEN OPENCODE_API_KEY ANTHROPIC_IDENTITY_TOKEN_FILE ANTHROPIC_ORGANIZATION_ID ANTHROPIC_SERVICE_ACCOUNT_ID ANTHROPIC_FEDERATION_RULE_ID AGY_AUTH
+  unset CLAUDE_CODE_OAUTH_TOKEN OPENCODE_API_KEY ANTHROPIC_API_KEY ANTHROPIC_IDENTITY_TOKEN_FILE ANTHROPIC_ORGANIZATION_ID ANTHROPIC_SERVICE_ACCOUNT_ID ANTHROPIC_FEDERATION_RULE_ID AGY_AUTH
   export FREE_PROBE=1
 else
   export AGENT_ENGINE_FIXED="$engine" AGENT_NO_FALLBACK=1

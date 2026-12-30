@@ -74,11 +74,11 @@ ok "opencode-free: quota used up is a skip, any other fallback is a failure"
 cat > "$w/run-env.sh" <<'RUN'
 #!/usr/bin/env bash
 cat >/dev/null
-echo "seen:${OPENCODE_API_KEY:-}${CLAUDE_CODE_OAUTH_TOKEN:-}${ANTHROPIC_IDENTITY_TOKEN_FILE:-}${ANTHROPIC_ORGANIZATION_ID:-}${ANTHROPIC_SERVICE_ACCOUNT_ID:-}${ANTHROPIC_FEDERATION_RULE_ID:-}${AGY_AUTH:-}:end"
+echo "seen:${OPENCODE_API_KEY:-}${ANTHROPIC_API_KEY:-}${CLAUDE_CODE_OAUTH_TOKEN:-}${ANTHROPIC_IDENTITY_TOKEN_FILE:-}${ANTHROPIC_ORGANIZATION_ID:-}${ANTHROPIC_SERVICE_ACCOUNT_ID:-}${ANTHROPIC_FEDERATION_RULE_ID:-}${AGY_AUTH:-}:end"
 echo PROBE_OK
 RUN
 printf 'x' > "$w/idtoken"
-probe "$w/run-env.sh" implement opencode-free OPENCODE_API_KEY=go CLAUDE_CODE_OAUTH_TOKEN=cl ANTHROPIC_IDENTITY_TOKEN_FILE="$w/idtoken" ANTHROPIC_ORGANIZATION_ID=o ANTHROPIC_SERVICE_ACCOUNT_ID=s ANTHROPIC_FEDERATION_RULE_ID=f AGY_AUTH=a >/dev/null
+probe "$w/run-env.sh" implement opencode-free OPENCODE_API_KEY=go ANTHROPIC_API_KEY=k CLAUDE_CODE_OAUTH_TOKEN=cl ANTHROPIC_IDENTITY_TOKEN_FILE="$w/idtoken" ANTHROPIC_ORGANIZATION_ID=o ANTHROPIC_SERVICE_ACCOUNT_ID=s ANTHROPIC_FEDERATION_RULE_ID=f AGY_AUTH=a >/dev/null
 grep -q 'seen::end' "$w/work/out/probe-implement-opencode-free.out" || fail "the free cell saw credentials of a paid engine: $(cat "$w/work/out/probe-implement-opencode-free.out" 2>/dev/null)"
 ok "opencode-free cell runs without any paid engine's credentials"
 echo "all step-engine-probe tests passed"
