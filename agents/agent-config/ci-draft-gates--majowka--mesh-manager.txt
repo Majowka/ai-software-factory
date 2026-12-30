@@ -1,4 +1,7 @@
 # check names (regex) that fail closed on a draft pull request by design (detect-changes is skipped, the domain sentinels and the gates report it), see ci-sweep.sh draft_only_gates
+# full set of a draft run, mm#10225 (ff39c5e, 2026-12-30 19:15Z): all ten failed, none was a code or test failure
 ^📢 CI Status Report$
 ^📊 Quality Gates$
-^CI / (Backend|Frontend|Artifacts|Release|Smoke)$
+^CI / (Detect Contract|Backend|Frontend|Artifacts|Release|Smoke)$
+^🌉 Bridge Platform Gate$
+^🐍 Bridge Pipeline Gate$
